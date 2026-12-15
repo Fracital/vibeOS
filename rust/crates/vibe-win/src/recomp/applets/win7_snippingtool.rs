@@ -2334,10 +2334,9 @@ impl Win7SnippingToolRecomp {
             };
             fill_rect_rgba32(buf, width, height, box_x, box_y, box_w, box_h, box_bg);
             draw_rect_outline_rgba32(buf, width, height, box_x, box_y, box_w, box_h, [0xAB, 0xAD, 0xB3, 0xFF], 1);
-            draw_text_5x7(
+            draw_text_snip(
                 buf,
                 width,
-                height,
                 box_x + 8,
                 box_y + 10,
                 &self.instruction_text,
@@ -2357,10 +2356,9 @@ impl Win7SnippingToolRecomp {
                 format!("Delay: {}s", self.delay_seconds)
             };
             let status_line = format!("{} | {}", mode_label, delay_label);
-            draw_text_5x7(
+            draw_text_snip(
                 buf,
                 width,
-                height,
                 box_x + 8,
                 box_y + 26,
                 &status_line,
@@ -2445,10 +2443,9 @@ impl Win7SnippingToolRecomp {
         // Menu bar.
         fill_rect_rgba32(buf, width, height, 0, 0, width as i32, EDITOR_MENU_BAR_H, [0xF5, 0xF6, 0xF7, 0xFF]);
         fill_rect_rgba32(buf, width, height, 0, EDITOR_MENU_BAR_H - 1, width as i32, 1, [0xD9, 0xD9, 0xD9, 0xFF]);
-        draw_text_5x7(
+        draw_text_snip(
             buf,
             width,
-            height,
             8,
             6,
             "File   Edit   Tools   Help",
@@ -2518,10 +2515,9 @@ impl Win7SnippingToolRecomp {
                 snip.height,
             );
             if let Some(url) = snip.source_url.as_ref() {
-                draw_text_5x7(
+                draw_text_snip(
                     buf,
                     width,
-                    height,
                     cx,
                     cy + ch + 6,
                     url,
@@ -2567,10 +2563,9 @@ impl Win7SnippingToolRecomp {
                 fill_rect_rgba32(buf, width, height, btn.x + 4, btn.y + btn.h - 4, btn.w - 8, 2, swatch);
             }
 
-            draw_text_5x7(
+            draw_text_snip(
                 buf,
                 width,
-                height,
                 btn.x + 5,
                 btn.y + 8,
                 btn.label,
@@ -2603,10 +2598,9 @@ impl Win7SnippingToolRecomp {
                 fill_rect_rgba32(buf, width, height, ix + 2, iy + 2, w - 4, h - 4, [0xD9, 0xEC, 0xFF, 0xFF]);
                 fill_rect_rgba32(buf, width, height, ix + 6, iy + 8, 4, 4, [0x00, 0x5A, 0x9E, 0xFF]);
             }
-            draw_text_5x7(
+            draw_text_snip(
                 buf,
                 width,
-                height,
                 ix + 16,
                 iy + 6,
                 label,
@@ -3083,104 +3077,26 @@ fn blit_scaled_rgba32(
     }
 }
 
-fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch.to_ascii_uppercase() {
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-        'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
-        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
-        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
-        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
-        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100],
-        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
-        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
-        '|' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b01000],
-        _ => [0; 7],
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
-fn draw_text_5x7(
+fn draw_text_snip(
     buf: &mut [u8],
     width: u32,
-    height: u32,
     x: i32,
     y: i32,
     text: &str,
     color: [u8; 4],
     max_width: i32,
 ) {
-    if crate::ported::text_render::has_host_text_renderer() {
-        crate::ported::text_render::draw_text_rgba32(
-            buf,
-            width as usize,
-            x,
-            y,
-            text,
-            color,
-            crate::ported::text_render::TextStyle::regular(11.0),
-            (x + max_width.max(0)).min(width as i32),
-        );
-        return;
-    }
-    let mut cx = x;
-    let limit = x + max_width.max(0);
-    for ch in text.chars() {
-        if cx + 5 > limit {
-            break;
-        }
-        let rows = glyph_5x7(ch);
-        for (ry, &bits) in rows.iter().enumerate() {
-            let py = y + ry as i32;
-            if py < 0 || py >= height as i32 {
-                continue;
-            }
-            for rx in 0..5 {
-                if (bits & (1 << (4 - rx))) != 0 {
-                    let px = cx + rx;
-                    if px >= 0 && px < width as i32 {
-                        let idx = ((py as usize) * (width as usize) + (px as usize)) * 4;
-                        if idx + 3 < buf.len() {
-                            buf[idx..idx + 4].copy_from_slice(&color);
-                        }
-                    }
-                }
-            }
-        }
-        cx += 6;
-    }
+    crate::ported::text_render::draw_text_rgba32(
+        buf,
+        width as usize,
+        x,
+        y,
+        text,
+        color,
+        crate::ported::text_render::TextStyle::regular(11.0),
+        (x + max_width.max(0)).min(width as i32),
+    );
 }
 
 #[cfg(test)]

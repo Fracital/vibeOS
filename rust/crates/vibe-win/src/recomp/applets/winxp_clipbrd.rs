@@ -1511,6 +1511,459 @@ impl WinXpClipbrdRecomp {
             .as_ref()
             .map(|tree| tree.render_rgba32(width, height, [0xD4, 0xD0, 0xC8, 0xFF]))
     }
+
+    /// Returns `(x, y, w, h)` of ClipBook toolbar button `index` (`0..7`).
+    pub fn toolbar_button_rect(index: usize) -> (i32, i32, i32, i32) {
+        (6 + (index as i32) * 52, 24, 48, 22)
+    }
+
+    /// Returns `(x, y, w, h)` of MDI child switcher tab `index` (`0` = Local ClipBook, `1` = Clipboard).
+    pub fn child_tab_rect(&self, index: usize) -> (i32, i32, i32, i32) {
+        let top = if self.toolbar_visible { 52 } else { 24 };
+        (6 + (index as i32) * 116, top, 112, 20)
+    }
+
+    /// Returns `(x, y, w, h)` of the workspace content pane.
+    pub fn content_rect(&self, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let top = if self.toolbar_visible { 74 } else { 46 };
+        let bottom = if self.status_bar_visible { 24 } else { 6 };
+        (6, top, (width as i32 - 12).max(40), (height as i32 - top - bottom).max(40))
+    }
+
+    /// Returns `(x, y, w, h)` of page item `index` in `ListView` or `Previews` mode.
+    pub fn page_item_rect(&self, index: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let (cx, cy, cw, _) = self.content_rect(width, height);
+        match self.view_mode {
+            ClipBookViewMode::Previews => {
+                let card_w = 104i32;
+                let card_h = 74i32;
+                let cols = ((cw - 12) / (card_w + 8)).max(1) as usize;
+                let col = (index % cols) as i32;
+                let row = (index / cols) as i32;
+                (cx + 8 + col * (card_w + 8), cy + 8 + row * (card_h + 8), card_w, card_h)
+            }
+            _ => (cx + 4, cy + 4 + (index as i32) * 22, (cw - 8).max(32), 20),
+        }
+    }
+
+    /// Handles a left mouse click on toolbar buttons, child tabs, page items, or PageView controls.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.active_dialog.is_some() {
+            return false;
+        }
+        if self.toolbar_visible {
+            let cmds = [
+                IDM_COPY,
+                IDM_KEEP,
+                IDM_DELETE,
+                IDM_LISTVIEW,
+                IDM_PREVIEWS,
+                IDM_PAGEVIEW,
+                IDM_SHARE,
+            ];
+            for (i, &cmd) in cmds.iter().enumerate() {
+                let (bx, by, bw, bh) = Self::toolbar_button_rect(i);
+                if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                    return self.wm_command(cmd);
+                }
+            }
+        }
+        for (i, kind) in [MdiChildKind::LocalClipBook, MdiChildKind::Clipboard]
+            .into_iter()
+            .enumerate()
+        {
+            let (tx, ty, tw, th) = self.child_tab_rect(i);
+            if x >= tx && x < tx + tw && y >= ty && y < ty + th {
+                self.active_child = kind;
+                self.update_n_of_m_status();
+                return true;
+            }
+        }
+        if matches!(
+            self.active_child,
+            MdiChildKind::LocalClipBook | MdiChildKind::RemoteClipBook(_)
+        ) {
+            if self.view_mode == ClipBookViewMode::PageView {
+                let (cx, cy, cw, _) = self.content_rect(width, height);
+                if y >= cy + 4 && y < cy + 24 {
+                    if x >= cx + cw - 110 && x < cx + cw - 58 {
+                        return self.wm_command(IDM_PREVPAGE);
+                    }
+                    if x >= cx + cw - 54 && x < cx + cw - 4 {
+                        return self.wm_command(IDM_NEXTPAGE);
+                    }
+                }
+            } else {
+                for i in 0..self.local_pages.len() {
+                    let (ix, iy, iw, ih) = self.page_item_rect(i, width, height);
+                    if x >= ix && x < ix + iw && y >= iy && y < iy + ih {
+                        self.selected_page = Some(i);
+                        self.update_n_of_m_status();
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Handles keyboard navigation (`Up`/`Down`/`Left`/`Right`/`Delete`/`Return`/`Esc`/`F5`/`Tab`).
+    pub fn wm_keydown(&mut self, vk: u32) -> bool {
+        if self.active_dialog.is_some() {
+            return match vk {
+                0x0D => self.dlg_command(IDOK).is_some(),
+                0x1B => self.dlg_command(IDCANCEL).is_some(),
+                _ => false,
+            };
+        }
+        match vk {
+            0x26 | 0x25 => self.wm_command(IDM_PREVPAGE),
+            0x28 | 0x27 => self.wm_command(IDM_NEXTPAGE),
+            0x2E => self.wm_command(IDM_DELETE),
+            0x74 => self.wm_command(IDM_REFRESH),
+            0x09 => {
+                self.active_child = match self.active_child {
+                    MdiChildKind::Clipboard => MdiChildKind::LocalClipBook,
+                    _ => MdiChildKind::Clipboard,
+                };
+                self.update_n_of_m_status();
+                true
+            }
+            0x0D => {
+                let next = if self.view_mode == ClipBookViewMode::PageView {
+                    IDM_LISTVIEW
+                } else {
+                    IDM_PAGEVIEW
+                };
+                self.wm_command(next)
+            }
+            0x1B => self.wm_command(IDM_LISTVIEW),
+            _ => false,
+        }
+    }
+
+    /// Renders either the active modal dialog or the interactive ClipBook Viewer client surface to RGBA32.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let bg = [0xD4, 0xD0, 0xC8, 0xFF];
+        if let Some(dlg) = &self.active_dialog {
+            return dlg.render_rgba32(width, height, bg);
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_shadow = [0x80, 0x80, 0x80, 0xFF];
+        let c_dark = [0x40, 0x40, 0x40, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_accent = [0x0A, 0x24, 0x6A, 0xFF];
+
+        // 1. Classic menu bar.
+        clipbrd_fill_rect(&mut buf, w, h, 0, 0, w as i32, 20, bg);
+        clipbrd_fill_rect(&mut buf, w, h, 0, 19, w as i32, 1, c_shadow);
+        let mut mx = 8i32;
+        for item in ["File", "Edit", "Security", "View", "Window", "Help"] {
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                mx,
+                4,
+                item,
+                c_black,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                (w as i32 - 4).max(mx),
+            );
+            mx += (item.len() as i32) * 7 + 12;
+        }
+
+        // 2. Classic 3D toolbar.
+        if self.toolbar_visible {
+            let btns = [
+                ("Copy", false),
+                ("Paste", false),
+                ("Del", false),
+                ("List", self.view_mode == ClipBookViewMode::ListView),
+                ("Thumb", self.view_mode == ClipBookViewMode::Previews),
+                ("Page", self.view_mode == ClipBookViewMode::PageView),
+                ("Share", false),
+            ];
+            for (i, (lbl, active)) in btns.iter().enumerate() {
+                let (bx, by, bw, bh) = Self::toolbar_button_rect(i);
+                if *active {
+                    clipbrd_fill_rect(&mut buf, w, h, bx, by, bw, bh, c_accent);
+                    clipbrd_draw_sunken(&mut buf, w, h, bx, by, bw, bh, c_dark, c_white);
+                } else {
+                    clipbrd_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
+                }
+                let fg = if *active { c_white } else { c_black };
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    bx + 6,
+                    by + 5,
+                    lbl,
+                    fg,
+                    crate::ported::text_render::TextStyle::regular(10.5),
+                    (bx + bw - 3).max(bx + 6),
+                );
+            }
+        }
+
+        // 3. MDI child switcher tabs (Local ClipBook / Clipboard).
+        let is_clipboard = matches!(self.active_child, MdiChildKind::Clipboard);
+        for (i, (label, active)) in [
+            ("Local ClipBook", !is_clipboard),
+            ("Clipboard", is_clipboard),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (tx, ty, tw, th) = self.child_tab_rect(i);
+            let face = if *active { c_accent } else { bg };
+            let fg = if *active { c_white } else { c_black };
+            clipbrd_draw_raised(&mut buf, w, h, tx, ty, tw, th, face, c_white, c_dark);
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                tx + 8,
+                ty + 4,
+                label,
+                fg,
+                crate::ported::text_render::TextStyle::bold(10.5),
+                (tx + tw - 4).max(tx + 8),
+            );
+        }
+
+        // 4. Main MDI content pane.
+        let (cx, cy, cw, ch) = self.content_rect(width, height);
+        clipbrd_fill_rect(&mut buf, w, h, cx, cy, cw, ch, c_white);
+        clipbrd_draw_sunken(&mut buf, w, h, cx, cy, cw, ch, c_dark, c_white);
+
+        if is_clipboard {
+            let body = self
+                .clipboard_text
+                .as_deref()
+                .unwrap_or("(Clipboard is empty)");
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                cx + 10,
+                cy + 10,
+                body,
+                c_black,
+                crate::ported::text_render::TextStyle::regular(11.5),
+                (cx + cw - 10).max(cx + 10),
+            );
+        } else if self.local_pages.is_empty() {
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                cx + 10,
+                cy + 12,
+                "Local ClipBook has 0 saved pages. Click Paste to keep clipboard text.",
+                c_shadow,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                (cx + cw - 10).max(cx + 10),
+            );
+        } else {
+            match self.view_mode {
+                ClipBookViewMode::ListView => {
+                    for (i, page) in self.local_pages.iter().enumerate() {
+                        let (ix, iy, iw, ih) = self.page_item_rect(i, width, height);
+                        if iy + ih > cy + ch - 2 {
+                            break;
+                        }
+                        let selected = self.selected_page == Some(i);
+                        if selected {
+                            clipbrd_fill_rect(&mut buf, w, h, ix, iy, iw, ih, c_accent);
+                        }
+                        let fg = if selected { c_white } else { c_black };
+                        let shared_tag = if page.shared { " [Shared]" } else { "" };
+                        let line = format!("{}{} - {}", page.name, shared_tag, page.text);
+                        crate::ported::text_render::draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            ix + 6,
+                            iy + 4,
+                            &line,
+                            fg,
+                            crate::ported::text_render::TextStyle::regular(11.0),
+                            (ix + iw - 6).max(ix + 6),
+                        );
+                    }
+                }
+                ClipBookViewMode::Previews => {
+                    for (i, page) in self.local_pages.iter().enumerate() {
+                        let (ix, iy, iw, ih) = self.page_item_rect(i, width, height);
+                        if iy + ih > cy + ch - 2 {
+                            break;
+                        }
+                        let selected = self.selected_page == Some(i);
+                        let card_bg = if selected { [0xDC, 0xEA, 0xFA, 0xFF] } else { [0xF8, 0xF8, 0xF4, 0xFF] };
+                        let border = if selected { c_accent } else { c_shadow };
+                        clipbrd_draw_raised(&mut buf, w, h, ix, iy, iw, ih, card_bg, c_white, border);
+                        crate::ported::text_render::draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            ix + 6,
+                            iy + 6,
+                            &page.name,
+                            c_black,
+                            crate::ported::text_render::TextStyle::bold(10.5),
+                            (ix + iw - 6).max(ix + 6),
+                        );
+                        crate::ported::text_render::draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            ix + 6,
+                            iy + 24,
+                            &page.text,
+                            c_dark,
+                            crate::ported::text_render::TextStyle::regular(9.5),
+                            (ix + iw - 6).max(ix + 6),
+                        );
+                    }
+                }
+                ClipBookViewMode::PageView => {
+                    let idx = self.selected_page.unwrap_or(0).min(self.local_pages.len() - 1);
+                    let page = &self.local_pages[idx];
+                    clipbrd_fill_rect(&mut buf, w, h, cx + 2, cy + 2, cw - 4, 24, [0xEE, 0xEC, 0xE6, 0xFF]);
+                    clipbrd_fill_rect(&mut buf, w, h, cx + 2, cy + 25, cw - 4, 1, c_shadow);
+                    let header = format!(
+                        "{} (Page {} of {})",
+                        page.name,
+                        idx + 1,
+                        self.local_pages.len()
+                    );
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        cx + 8,
+                        cy + 7,
+                        &header,
+                        c_black,
+                        crate::ported::text_render::TextStyle::bold(11.0),
+                        (cx + cw - 116).max(cx + 8),
+                    );
+                    clipbrd_draw_raised(&mut buf, w, h, cx + cw - 110, cy + 4, 52, 18, bg, c_white, c_dark);
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        cx + cw - 102,
+                        cy + 7,
+                        "Prev",
+                        c_black,
+                        crate::ported::text_render::TextStyle::regular(10.0),
+                        cx + cw - 60,
+                    );
+                    clipbrd_draw_raised(&mut buf, w, h, cx + cw - 54, cy + 4, 50, 18, bg, c_white, c_dark);
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        cx + cw - 46,
+                        cy + 7,
+                        "Next",
+                        c_black,
+                        crate::ported::text_render::TextStyle::regular(10.0),
+                        cx + cw - 6,
+                    );
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        cx + 10,
+                        cy + 34,
+                        &page.text,
+                        c_black,
+                        crate::ported::text_render::TextStyle::regular(11.5),
+                        (cx + cw - 10).max(cx + 10),
+                    );
+                }
+            }
+        }
+
+        // 5. Status bar.
+        if self.status_bar_visible && h >= 24 {
+            let status_y = h as i32 - 20;
+            clipbrd_draw_sunken(&mut buf, w, h, 2, status_y, (w as i32 - 4).max(16), 18, c_shadow, c_white);
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                8,
+                status_y + 4,
+                &self.status_text,
+                c_black,
+                crate::ported::text_render::TextStyle::regular(10.5),
+                (w as i32 - 8).max(8),
+            );
+        }
+
+        buf
+    }
+}
+
+fn clipbrd_fill_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    rgba: [u8; 4],
+) {
+    let x0 = x.max(0) as usize;
+    let y0 = y.max(0) as usize;
+    let x1 = (x + rw).clamp(0, w as i32) as usize;
+    let y1 = (y + rh).clamp(0, h as i32) as usize;
+    for py in y0..y1 {
+        let row = py * w * 4;
+        for px in x0..x1 {
+            let idx = row + px * 4;
+            buf[idx..idx + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+fn clipbrd_draw_raised(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    face: [u8; 4],
+    light: [u8; 4],
+    dark: [u8; 4],
+) {
+    clipbrd_fill_rect(buf, w, h, x, y, rw, rh, face);
+    clipbrd_fill_rect(buf, w, h, x, y, rw, 1, light);
+    clipbrd_fill_rect(buf, w, h, x, y, 1, rh, light);
+    clipbrd_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, dark);
+    clipbrd_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, dark);
+}
+
+fn clipbrd_draw_sunken(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    dark: [u8; 4],
+    light: [u8; 4],
+) {
+    clipbrd_fill_rect(buf, w, h, x, y, rw, 1, dark);
+    clipbrd_fill_rect(buf, w, h, x, y, 1, rh, dark);
+    clipbrd_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, light);
+    clipbrd_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, light);
 }
 
 #[cfg(test)]
@@ -1693,6 +2146,55 @@ mod tests {
         assert_eq!(app.display_format, 13);
         assert_eq!(app.translate_accelerator(0x09, 0x0056), Some(IDM_KEEP as u16));
         assert_eq!(app.translate_accelerator(0x09, 0x0022), Some(IDM_NEXTPAGE as u16));
+    }
+
+    #[test]
+    fn interactive_clipbrd_clicks_keys_and_rgba32_frame_diff() {
+        let mut app = WinXpClipbrdRecomp::new();
+        app.set_clipboard_text("Clip Alpha");
+        assert!(app.wm_command(IDM_KEEP));
+        app.active_dialog_mut()
+            .unwrap()
+            .set_dlg_item_text(IDC_KEEPAS_EDIT, "Alpha");
+        assert_eq!(app.dlg_command(IDOK), Some(1));
+
+        app.set_clipboard_text("Clip Beta");
+        assert!(app.wm_command(IDM_KEEP));
+        app.active_dialog_mut()
+            .unwrap()
+            .set_dlg_item_text(IDC_KEEPAS_EDIT, "Beta");
+        assert_eq!(app.dlg_command(IDOK), Some(1));
+
+        let (w, h) = (440, 280);
+        let list_frame = app.render_rgba32(w, h);
+        assert_eq!(list_frame.len(), (w * h * 4) as usize);
+
+        // Click first page item in ListView.
+        let (ix, iy, _, _) = app.page_item_rect(0, w, h);
+        assert!(app.wm_lbuttondown(ix + 8, iy + 8, w, h));
+        assert_eq!(app.selected_page, Some(0));
+        let selected_frame = app.render_rgba32(w, h);
+        assert_ne!(list_frame, selected_frame, "selecting a ClipBook row must change RGBA32 frame");
+
+        // Click Thumbnails toolbar button (index 4).
+        let (tx, ty, _, _) = WinXpClipbrdRecomp::toolbar_button_rect(4);
+        assert!(app.wm_lbuttondown(tx + 8, ty + 8, w, h));
+        assert_eq!(app.view_mode, ClipBookViewMode::Previews);
+        let thumb_frame = app.render_rgba32(w, h);
+        assert_ne!(selected_frame, thumb_frame, "switching to Previews must change RGBA32 frame");
+
+        // Press Return to open PageView, then Down arrow to go to page 2.
+        assert!(app.wm_keydown(0x0D));
+        assert_eq!(app.view_mode, ClipBookViewMode::PageView);
+        assert!(app.wm_keydown(0x28));
+        assert_eq!(app.selected_page, Some(1));
+
+        // Click Clipboard tab (index 1).
+        let (ct_x, ct_y, _, _) = app.child_tab_rect(1);
+        assert!(app.wm_lbuttondown(ct_x + 12, ct_y + 8, w, h));
+        assert_eq!(app.active_child, MdiChildKind::Clipboard);
+        let clip_frame = app.render_rgba32(w, h);
+        assert_ne!(thumb_frame, clip_frame, "switching to Clipboard tab must change RGBA32 frame");
     }
 }
 

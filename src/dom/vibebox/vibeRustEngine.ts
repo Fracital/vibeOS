@@ -54,7 +54,8 @@ export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
 // PS/2 Set-1 scancode sequences for Win+<key> accelerators forwarded directly to the guest
 // (LWin 0xE0 0x5B + key make + key break + LWin break 0xE0 0xDB) so the host OS/browser
 // does not hijack Win+S (Search), Win+R (Run), Win+E (Explorer), Win+Tab (Task View),
-// Win+D (Show Desktop), or Win+Arrow (Aero Snap).
+// Win+D (Show Desktop), Win+L (Lock), Win+M (Minimize All), Win+X (Quick Link),
+// or Win+Arrow (Aero Snap).
 export function winMetaShortcutScancode(
 	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey'>
 ): number[] | null {
@@ -70,6 +71,12 @@ export function winMetaShortcutScancode(
 			return [0xe0, 0x5b, 0x0f, 0x8f, 0xe0, 0xdb];
 		case 'KeyD':
 			return [0xe0, 0x5b, 0x20, 0xa0, 0xe0, 0xdb];
+		case 'KeyL':
+			return [0xe0, 0x5b, 0x26, 0xa6, 0xe0, 0xdb];
+		case 'KeyM':
+			return [0xe0, 0x5b, 0x32, 0xb2, 0xe0, 0xdb];
+		case 'KeyX':
+			return [0xe0, 0x5b, 0x2d, 0xad, 0xe0, 0xdb];
 		case 'ArrowLeft':
 			return [0xe0, 0x5b, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xdb];
 		case 'ArrowRight':
@@ -89,6 +96,8 @@ export interface NativeSnapshotController {
 	persistNativeSnapshot?(): Promise<boolean>;
 	restorePersistedNativeSnapshot?(): Promise<boolean>;
 	clearPersistedNativeSnapshot?(): Promise<boolean>;
+	exportNativeSnapshotBlob?(): Blob | null;
+	importNativeSnapshotBuffer?(buf: ArrayBuffer | Uint8Array): boolean;
 }
 
 // wasm32 Vec capacity ceiling (isize::MAX == 2 GiB - 1 == 2047 MiB).

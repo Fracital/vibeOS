@@ -3036,6 +3036,8 @@ enum PopupMenuAction {
     RunDialogPaste(u32),
     RunDialogDelete(u32),
     RunDialogSelectAll(u32),
+    LockScreen,
+    OpenProfileMenu(i32, i32),
 }
 
 #[derive(Clone, Debug)]
@@ -4777,6 +4779,7 @@ pub struct NativeWinEngine {
     virtual_desktops: Vec<String>,
     active_desktop: usize,
     show_desktop_minimized: Vec<u32>,
+    locked: bool,
     snap_preview_rect: Option<DwmRect>,
     aero_snap_state: AeroSnapState,
     snap_layouts_win: Option<u32>,
@@ -5196,6 +5199,7 @@ impl NativeWinEngine {
             virtual_desktops: vec!["Desktop 1".to_string()],
             active_desktop: 0,
             show_desktop_minimized: Vec::new(),
+            locked: false,
             snap_preview_rect: None,
             aero_snap_state: AeroSnapState::new(),
             snap_layouts_win: None,
@@ -5652,6 +5656,574 @@ impl NativeWinEngine {
                 .rev()
                 .find(|w| !w.minimized && w.desktop_idx == self.active_desktop)
                 .map(|w| w.id);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    pub fn lock_screen(&mut self) {
+        self.locked = true;
+        self.set_start_menu_open(false);
+        self.close_all_tray_flyouts();
+        self.close_task_view();
+        self.close_search_flyout();
+        self.popup_menu = None;
+        self.popup_submenu = None;
+        self.alt_tab_active = false;
+        self.drag_win = None;
+        self.resize_win = None;
+        self.captured_caption_btn = None;
+        self.captured_start_btn = false;
+        self.hovered_taskbar_btn = None;
+        self.active_preview_layout = None;
+        self.active_preview_btn_idx = None;
+    }
+
+    pub fn unlock_screen(&mut self) {
+        self.locked = false;
+    }
+
+    pub fn lock_screen_unlock_rect(&self) -> DwmRect {
+        let w = self.width as i32;
+        let h = self.height as i32;
+        match self.edition {
+            WindowsEdition::Win10 | WindowsEdition::Win11 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                let cx = w / 2;
+                let avatar_y = (h / 2 - 44).max(168);
+                let btn_w = 136;
+                let btn_h = 34;
+                DwmRect::new(cx - btn_w / 2, avatar_y + 144, btn_w, btn_h)
+            }
+            WindowsEdition::Win7 | WindowsEdition::WinVista => {
+                let cx = w / 2;
+                let cy = h / 2;
+                let btn_w = 124;
+                let btn_h = 30;
+                DwmRect::new(cx - btn_w / 2, cy + 44, btn_w, btn_h)
+            }
+            WindowsEdition::WinXp => {
+                let mid_x = w / 2;
+                let tile_w = 244.min((w - mid_x - 32).max(160));
+                let tile_h = 68;
+                let tile_x = mid_x + 28;
+                let tile_y = (h - tile_h) / 2;
+                DwmRect::new(tile_x, tile_y, tile_w, tile_h)
+            }
+            _ => {
+                let dlg_w = 380.min((w - 32).max(260));
+                let dlg_h = 168;
+                let dlg_x = (w - dlg_w) / 2;
+                let dlg_y = (h - dlg_h) / 2;
+                let btn_w = 92;
+                let btn_h = 26;
+                DwmRect::new(dlg_x + (dlg_w - btn_w) / 2, dlg_y + dlg_h - 42, btn_w, btn_h)
+            }
+        }
+    }
+
+    fn minimize_all_windows_on_active_desktop(&mut self) {
+        self.set_start_menu_open(false);
+        self.close_all_tray_flyouts();
+        self.close_task_view();
+        self.close_search_flyout();
+        self.popup_menu = None;
+        self.popup_submenu = None;
+        self.show_desktop_minimized.clear();
+        for w in &mut self.windows {
+            if w.desktop_idx == self.active_desktop {
+                w.minimized = true;
+            }
+        }
+        self.focused_win = None;
+    }
+
+    pub fn open_power_user_menu(&mut self) -> bool {
+        if !matches!(
+            self.edition,
+            WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win10 | WindowsEdition::Win11
+        ) {
+            return false;
+        }
+        self.set_start_menu_open(false);
+        self.close_all_tray_flyouts();
+        self.close_task_view();
+        self.close_search_flyout();
+        let is_win11 = self.edition == WindowsEdition::Win11;
+        let apps_label = if is_win11 { "&Installed apps" } else { "Apps and &Features" };
+        let term_label = if is_win11 { "&Terminal" } else { "Windows Power&Shell" };
+        let items = vec![
+            PopupMenuItem::item(apps_label, "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)),
+            PopupMenuItem::item("Power &Options", "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)),
+            PopupMenuItem::item("Event &Viewer", "", PopupMenuAction::OpenApp(NativeAppKind::EventVwr)),
+            PopupMenuItem::item("&System", "", PopupMenuAction::OpenApp(NativeAppKind::MsInfo32)),
+            PopupMenuItem::item("Device &Manager", "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)),
+            PopupMenuItem::sep(),
+            PopupMenuItem::item(term_label, "", PopupMenuAction::OpenApp(NativeAppKind::PowerShell)),
+            PopupMenuItem::item("&Command Prompt", "", PopupMenuAction::OpenApp(NativeAppKind::CmdPrompt)),
+            PopupMenuItem::item("Tas&k Manager", "", PopupMenuAction::OpenApp(NativeAppKind::TaskManager)),
+            PopupMenuItem::item("Setti&ngs", "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)),
+            PopupMenuItem::item("File &Explorer", "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::Computer)),
+            PopupMenuItem::item("&Search", "", PopupMenuAction::OpenSearch),
+            PopupMenuItem::item("&Run", "", PopupMenuAction::OpenApp(NativeAppKind::RunDialog)),
+            PopupMenuItem::sep(),
+            PopupMenuItem::item("&Lock", "Win+L", PopupMenuAction::LockScreen),
+            PopupMenuItem::item("Shut down or sign o&ut", "", PopupMenuAction::OpenApp(NativeAppKind::TurnOffComputer)),
+            PopupMenuItem::item("&Desktop", "", PopupMenuAction::MinimizeAllWindows),
+        ];
+        let sb = self.start_button_rect();
+        let menu_h = (items.len() as i32) * 24 + 8;
+        let anchor_y = (self.height as i32 - self.taskbar_height() - menu_h).max(4);
+        self.open_popup_clamped(PopupMenu {
+            x: sb.x.max(4),
+            y: anchor_y,
+            w: 232,
+            items,
+            dark: self.edition == WindowsEdition::Win10,
+            rounded: is_win11,
+            source_win: None,
+            source_menu_idx: None,
+        });
+        true
+    }
+
+    fn lock_screen_date_time_strings(&self) -> (String, String) {
+        let (year, m, d, hour24, minute, _) = live_datetime_parts();
+        let hour12 = match hour24 {
+            0 => 12,
+            1..=12 => hour24,
+            _ => hour24 - 12,
+        };
+        let time_str = format!("{hour12}:{minute:02}");
+        let month_name = match m {
+            1 => "January",
+            2 => "February",
+            3 => "March",
+            4 => "April",
+            5 => "May",
+            6 => "June",
+            7 => "July",
+            8 => "August",
+            9 => "September",
+            10 => "October",
+            11 => "November",
+            _ => "December",
+        };
+        // Sakamoto's algorithm for day of week (0 = Sunday).
+        let t = [0i32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+        let y = if m < 3 { year - 1 } else { year };
+        let dow = ((y + y / 4 - y / 100 + y / 400 + t[(m as usize).saturating_sub(1).min(11)] + d as i32) % 7 + 7) % 7;
+        let day_name = match dow {
+            0 => "Sunday",
+            1 => "Monday",
+            2 => "Tuesday",
+            3 => "Wednesday",
+            4 => "Thursday",
+            5 => "Friday",
+            _ => "Saturday",
+        };
+        let date_str = format!("{day_name}, {month_name} {d}");
+        (time_str, date_str)
+    }
+
+    fn draw_lock_screen(&self, surf: &mut Surface) {
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let cx = w / 2;
+        let cy = h / 2;
+        let user = self.active_username();
+        let unlock_r = self.lock_screen_unlock_rect();
+        let unlock_hover = unlock_r.contains(self.mouse_x, self.mouse_y);
+        let ui_reg = edition_ui_regular(self.edition);
+        let ui_bold = edition_ui_bold(self.edition);
+
+        match self.edition {
+            WindowsEdition::Win10 | WindowsEdition::Win11 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
+                // Darkened wallpaper backdrop
+                fill_rect_alpha(surf, DwmRect::new(0, 0, w, h), Rgba8::new(10, 16, 28, 156));
+                let (time_str, date_str) = self.lock_screen_date_time_strings();
+
+                // Centered large digital clock & date
+                let clock_y = (h / 8).max(36);
+                let (tw, _, _) = measure_text_ft(FontStyle::UiRegular, 54.0, &time_str);
+                draw_text_shadow_ft(
+                    surf,
+                    cx - (tw as i32) / 2,
+                    clock_y,
+                    FontStyle::UiRegular,
+                    54.0,
+                    &time_str,
+                    Rgba8::new(255, 255, 255, 255),
+                    Rgba8::new(0, 0, 0, 140),
+                    w - 16,
+                );
+                let (dw, _, _) = measure_text_ft(FontStyle::UiRegular, 18.0, &date_str);
+                draw_text_shadow_ft(
+                    surf,
+                    cx - (dw as i32) / 2,
+                    clock_y + 62,
+                    FontStyle::UiRegular,
+                    18.0,
+                    &date_str,
+                    Rgba8::new(236, 242, 250, 255),
+                    Rgba8::new(0, 0, 0, 128),
+                    w - 16,
+                );
+
+                // Darcy Reed circular avatar
+                let avatar_sz = 104;
+                let avatar_y = (h / 2 - 44).max(168);
+                let av_r = DwmRect::new(cx - avatar_sz / 2, avatar_y, avatar_sz, avatar_sz);
+                let rad = (avatar_sz as f32) * 0.5;
+                if let Some(av_sp) = real_user_avatar_photo() {
+                    blit_sprite_scaled_circle(surf, av_sp, av_r);
+                } else {
+                    fill_rounded_rect_aa(surf, av_r, rad, rad, rad, rad, Rgba8::new(0, 120, 215, 255));
+                    let init = &user[..1.min(user.len())];
+                    let (iw, _, _) = measure_text_ft(ui_bold, 38.0, init);
+                    draw_text_ft(
+                        surf,
+                        cx - (iw as i32) / 2,
+                        center_text_y(av_r, ui_bold, 38.0),
+                        ui_bold,
+                        38.0,
+                        init,
+                        Rgba8::new(255, 255, 255, 255),
+                        av_r.right(),
+                    );
+                }
+                stroke_rounded_rect_aa(surf, av_r, rad, rad, rad, rad, Rgba8::new(255, 255, 255, 196));
+
+                // User name
+                let (uw, _, _) = measure_text_ft(ui_reg, 22.0, user);
+                draw_text_shadow_ft(
+                    surf,
+                    cx - (uw as i32) / 2,
+                    avatar_y + avatar_sz + 12,
+                    ui_reg,
+                    22.0,
+                    user,
+                    Rgba8::new(255, 255, 255, 255),
+                    Rgba8::new(0, 0, 0, 140),
+                    w - 16,
+                );
+
+                // Sign in button
+                let btn_rad = if self.edition == WindowsEdition::Win11 { 6.0 } else { 2.0 };
+                let btn_fill = if unlock_hover {
+                    Rgba8::new(255, 255, 255, 88)
+                } else {
+                    Rgba8::new(255, 255, 255, 52)
+                };
+                fill_rounded_rect_aa(surf, unlock_r, btn_rad, btn_rad, btn_rad, btn_rad, btn_fill);
+                stroke_rounded_rect_aa(
+                    surf,
+                    unlock_r,
+                    btn_rad,
+                    btn_rad,
+                    btn_rad,
+                    btn_rad,
+                    Rgba8::new(255, 255, 255, 180),
+                );
+                let (bw, _, _) = measure_text_ft(ui_reg, 13.5, "Sign in");
+                draw_text_ft(
+                    surf,
+                    unlock_r.x + (unlock_r.w - bw as i32) / 2,
+                    center_text_y(unlock_r, ui_reg, 13.5),
+                    ui_reg,
+                    13.5,
+                    "Sign in",
+                    Rgba8::new(255, 255, 255, 255),
+                    unlock_r.right() - 4,
+                );
+            }
+            WindowsEdition::Win7 | WindowsEdition::WinVista => {
+                // Aero blue logon backdrop
+                let mid_h = h / 2;
+                fill_vgradient(
+                    surf,
+                    DwmRect::new(0, 0, w, mid_h),
+                    Rgba8::new(0x0B, 0x3B, 0x78, 255),
+                    Rgba8::new(0x1D, 0x72, 0xBC, 255),
+                );
+                fill_vgradient(
+                    surf,
+                    DwmRect::new(0, mid_h, w, h - mid_h),
+                    Rgba8::new(0x1D, 0x72, 0xBC, 255),
+                    Rgba8::new(0x0A, 0x2F, 0x5E, 255),
+                );
+                // Soft Aero light glow band
+                fill_rect_alpha(
+                    surf,
+                    DwmRect::new(0, (h / 3).max(0), w, (h / 5).max(60)),
+                    Rgba8::new(110, 196, 255, 32),
+                );
+
+                // Darcy Reed 68x68 Aero Glass user tile
+                let av_r = DwmRect::new(cx - 34, cy - 66, 68, 68);
+                draw_drop_shadow(surf, av_r, 6.0, 12, 80);
+                draw_win7_user_avatar_frame(surf, av_r);
+
+                // User name with Aero drop shadow
+                let (uw, _, _) = measure_text_ft(ui_reg, 18.0, user);
+                draw_text_shadow_ft(
+                    surf,
+                    cx - (uw as i32) / 2,
+                    cy + 12,
+                    ui_reg,
+                    18.0,
+                    user,
+                    Rgba8::new(255, 255, 255, 255),
+                    Rgba8::new(0, 20, 48, 180),
+                    w - 16,
+                );
+
+                // Glossy Aero Sign in button
+                let top_col = if unlock_hover {
+                    Rgba8::new(98, 174, 240, 224)
+                } else {
+                    Rgba8::new(66, 138, 206, 208)
+                };
+                let bot_col = if unlock_hover {
+                    Rgba8::new(42, 114, 184, 236)
+                } else {
+                    Rgba8::new(24, 82, 144, 224)
+                };
+                fill_vgradient(surf, unlock_r, top_col, bot_col);
+                fill_rect_alpha(
+                    surf,
+                    DwmRect::new(unlock_r.x + 1, unlock_r.y + 1, unlock_r.w - 2, unlock_r.h / 2),
+                    Rgba8::new(255, 255, 255, 58),
+                );
+                stroke_rounded_rect_aa(surf, unlock_r, 4.0, 4.0, 4.0, 4.0, Rgba8::new(210, 236, 255, 220));
+                let (bw, _, _) = measure_text_ft(ui_reg, 12.5, "Sign in");
+                draw_text_shadow_ft(
+                    surf,
+                    unlock_r.x + (unlock_r.w - bw as i32) / 2,
+                    center_text_y(unlock_r, ui_reg, 12.5),
+                    ui_reg,
+                    12.5,
+                    "Sign in",
+                    Rgba8::new(255, 255, 255, 255),
+                    Rgba8::new(0, 20, 48, 160),
+                    unlock_r.right() - 4,
+                );
+
+                let brand = if self.edition == WindowsEdition::WinVista {
+                    "Windows Vista"
+                } else {
+                    "Windows 7"
+                };
+                let (brw, _, _) = measure_text_ft(ui_reg, 16.0, brand);
+                draw_text_shadow_ft(
+                    surf,
+                    cx - (brw as i32) / 2,
+                    h - 46,
+                    ui_reg,
+                    16.0,
+                    brand,
+                    Rgba8::new(236, 246, 255, 224),
+                    Rgba8::new(0, 18, 42, 150),
+                    w - 16,
+                );
+            }
+            WindowsEdition::WinXp => {
+                // Luna blue welcome screen with top/bottom dark blue bands
+                let band_h = 68.min(h / 5);
+                surf.fill_rect(DwmRect::new(0, 0, w, band_h), Rgba8::new(0x00, 0x30, 0x9C, 255));
+                surf.fill_rect(DwmRect::new(0, h - band_h, w, band_h), Rgba8::new(0x00, 0x30, 0x9C, 255));
+                let mid_y = band_h;
+                let mid_h = (h - band_h * 2).max(1);
+                fill_vgradient(
+                    surf,
+                    DwmRect::new(0, mid_y, w, mid_h),
+                    Rgba8::new(0x5A, 0x7E, 0xDC, 255),
+                    Rgba8::new(0x52, 0x74, 0xD4, 255),
+                );
+                // Top white-blue divider & bottom amber-orange divider
+                surf.fill_rect(DwmRect::new(0, band_h, w, 2), Rgba8::new(0xC2, 0xD8, 0xFF, 255));
+                surf.fill_rect(DwmRect::new(0, h - band_h - 2, w, 2), Rgba8::new(0xE8, 0x94, 0x36, 255));
+                // Center vertical translucent divider
+                fill_rect_alpha(
+                    surf,
+                    DwmRect::new(cx, mid_y + 24, 1, (mid_h - 48).max(1)),
+                    Rgba8::new(255, 255, 255, 110),
+                );
+
+                // Left welcome branding
+                let (tw, _, _) = measure_text_ft(ui_bold, 24.0, "Windows XP");
+                draw_text_shadow_ft(
+                    surf,
+                    (cx - tw as i32 - 32).max(16),
+                    cy - 26,
+                    ui_bold,
+                    24.0,
+                    "Windows XP",
+                    Rgba8::new(255, 255, 255, 255),
+                    Rgba8::new(0, 24, 84, 160),
+                    cx - 12,
+                );
+                let hint = "To begin, click your user name";
+                let (hw, _, _) = measure_text_ft(ui_reg, 12.5, hint);
+                draw_text_shadow_ft(
+                    surf,
+                    (cx - hw as i32 - 32).max(16),
+                    cy + 8,
+                    ui_reg,
+                    12.5,
+                    hint,
+                    Rgba8::new(236, 244, 255, 255),
+                    Rgba8::new(0, 24, 84, 140),
+                    cx - 12,
+                );
+
+                // Right Darcy Reed clickable user tile
+                let tile_bg = if unlock_hover {
+                    Rgba8::new(0x16, 0x48, 0xB8, 232)
+                } else {
+                    Rgba8::new(0x28, 0x58, 0xC6, 212)
+                };
+                fill_rounded_rect_aa(surf, unlock_r, 6.0, 6.0, 6.0, 6.0, tile_bg);
+                stroke_rounded_rect_aa(
+                    surf,
+                    unlock_r,
+                    6.0,
+                    6.0,
+                    6.0,
+                    6.0,
+                    if unlock_hover {
+                        Rgba8::new(0xFF, 0xD4, 0x5A, 255)
+                    } else {
+                        Rgba8::new(0xB8, 0xD2, 0xFF, 220)
+                    },
+                );
+                let av_frame = DwmRect::new(unlock_r.x + 8, unlock_r.y + 8, 52, 52);
+                fill_rounded_rect_aa(surf, av_frame, 4.0, 4.0, 4.0, 4.0, Rgba8::new(255, 255, 255, 255));
+                let av_inner = DwmRect::new(av_frame.x + 2, av_frame.y + 2, 48, 48);
+                if let Some(av_sp) = real_user_avatar_photo() {
+                    blit_sprite_scaled(surf, av_sp, av_inner.x, av_inner.y, 48, 48);
+                } else {
+                    surf.fill_rect(av_inner, Rgba8::new(0x4C, 0x94, 0xE6, 255));
+                }
+                draw_text_shadow_ft(
+                    surf,
+                    av_frame.right() + 12,
+                    unlock_r.y + 14,
+                    ui_bold,
+                    15.0,
+                    user,
+                    Rgba8::new(255, 255, 255, 255),
+                    Rgba8::new(0, 20, 72, 160),
+                    unlock_r.right() - 8,
+                );
+                draw_text_ft(
+                    surf,
+                    av_frame.right() + 12,
+                    unlock_r.y + 38,
+                    ui_reg,
+                    11.5,
+                    "Locked - Click to unlock",
+                    Rgba8::new(212, 228, 255, 255),
+                    unlock_r.right() - 8,
+                );
+            }
+            _ => {
+                // Classic (Win95/98/ME/NT4/2K): solid classic desktop + "Computer Locked" 3D dialog
+                let bg_col = if self.edition == WindowsEdition::Win2000 {
+                    Rgba8::new(0x3A, 0x6E, 0xA5, 255)
+                } else {
+                    Rgba8::new(0x00, 0x80, 0x80, 255)
+                };
+                surf.fill_rect(DwmRect::new(0, 0, w, h), bg_col);
+
+                let dlg_w = 380.min((w - 32).max(260));
+                let dlg_h = 168;
+                let dlg_r = DwmRect::new((w - dlg_w) / 2, (h - dlg_h) / 2, dlg_w, dlg_h);
+                let face = if self.edition == WindowsEdition::Win2000 {
+                    Rgba8::new(0xD4, 0xD0, 0xC8, 255)
+                } else {
+                    Rgba8::new(0xC0, 0xC0, 0xC0, 255)
+                };
+                surf.fill_rect(dlg_r, face);
+                // Classic 3D raised dialog border
+                surf.fill_rect(DwmRect::new(dlg_r.x, dlg_r.y, dlg_r.w, 1), Rgba8::new(255, 255, 255, 255));
+                surf.fill_rect(DwmRect::new(dlg_r.x, dlg_r.y, 1, dlg_r.h), Rgba8::new(255, 255, 255, 255));
+                surf.fill_rect(DwmRect::new(dlg_r.x, dlg_r.bottom() - 1, dlg_r.w, 1), Rgba8::new(0x40, 0x40, 0x40, 255));
+                surf.fill_rect(DwmRect::new(dlg_r.right() - 1, dlg_r.y, 1, dlg_r.h), Rgba8::new(0x40, 0x40, 0x40, 255));
+                surf.fill_rect(DwmRect::new(dlg_r.x + 1, dlg_r.bottom() - 2, dlg_r.w - 2, 1), Rgba8::new(0x80, 0x80, 0x80, 255));
+                surf.fill_rect(DwmRect::new(dlg_r.right() - 2, dlg_r.y + 1, 1, dlg_r.h - 2), Rgba8::new(0x80, 0x80, 0x80, 255));
+
+                // Title bar
+                let tb_r = DwmRect::new(dlg_r.x + 3, dlg_r.y + 3, dlg_r.w - 6, 22);
+                let tb_col = if matches!(self.edition, WindowsEdition::Win2000 | WindowsEdition::WinMe) {
+                    Rgba8::new(0x0A, 0x24, 0x6A, 255)
+                } else {
+                    Rgba8::new(0x00, 0x00, 0x80, 255)
+                };
+                surf.fill_rect(tb_r, tb_col);
+                draw_text_ft(
+                    surf,
+                    tb_r.x + 6,
+                    center_text_y(tb_r, ui_bold, 11.5),
+                    ui_bold,
+                    11.5,
+                    "Computer Locked",
+                    Rgba8::new(255, 255, 255, 255),
+                    tb_r.right() - 6,
+                );
+
+                // Classic lock icon badge
+                let icon_r = DwmRect::new(dlg_r.x + 18, dlg_r.y + 44, 34, 34);
+                surf.fill_rect(icon_r, Rgba8::new(0xE8, 0xD0, 0x68, 255));
+                stroke_rect(surf, icon_r, Rgba8::new(0x60, 0x4C, 0x10, 255));
+                draw_ui_glyph_centered(surf, UiGlyph::Lock, icon_r, 18, 1.5, Rgba8::new(0x28, 0x20, 0x08, 255));
+
+                // Message text
+                let msg_x = icon_r.right() + 14;
+                draw_text_ft(
+                    surf,
+                    msg_x,
+                    dlg_r.y + 48,
+                    ui_reg,
+                    11.5,
+                    "This computer is in use and has been",
+                    Rgba8::new(0, 0, 0, 255),
+                    dlg_r.right() - 14,
+                );
+                let line2 = format!("locked by {user}.");
+                draw_text_ft(
+                    surf,
+                    msg_x,
+                    dlg_r.y + 66,
+                    ui_reg,
+                    11.5,
+                    &line2,
+                    Rgba8::new(0, 0, 0, 255),
+                    dlg_r.right() - 14,
+                );
+
+                // Classic 3D Unlock button
+                surf.fill_rect(unlock_r, if unlock_hover { Rgba8::new(0xE0, 0xDC, 0xD4, 255) } else { face });
+                surf.fill_rect(DwmRect::new(unlock_r.x, unlock_r.y, unlock_r.w, 1), Rgba8::new(255, 255, 255, 255));
+                surf.fill_rect(DwmRect::new(unlock_r.x, unlock_r.y, 1, unlock_r.h), Rgba8::new(255, 255, 255, 255));
+                surf.fill_rect(DwmRect::new(unlock_r.x, unlock_r.bottom() - 1, unlock_r.w, 1), Rgba8::new(0x40, 0x40, 0x40, 255));
+                surf.fill_rect(DwmRect::new(unlock_r.right() - 1, unlock_r.y, 1, unlock_r.h), Rgba8::new(0x40, 0x40, 0x40, 255));
+                surf.fill_rect(DwmRect::new(unlock_r.x + 1, unlock_r.bottom() - 2, unlock_r.w - 2, 1), Rgba8::new(0x80, 0x80, 0x80, 255));
+                surf.fill_rect(DwmRect::new(unlock_r.right() - 2, unlock_r.y + 1, 1, unlock_r.h - 2), Rgba8::new(0x80, 0x80, 0x80, 255));
+                let (bw, _, _) = measure_text_ft(ui_reg, 11.5, "Unlock");
+                draw_text_ft(
+                    surf,
+                    unlock_r.x + (unlock_r.w - bw as i32) / 2,
+                    center_text_y(unlock_r, ui_reg, 11.5),
+                    ui_reg,
+                    11.5,
+                    "Unlock",
+                    Rgba8::new(0, 0, 0, 255),
+                    unlock_r.right() - 4,
+                );
+            }
         }
     }
 
@@ -7650,7 +8222,11 @@ impl NativeWinEngine {
                 out.push((DwmRect::new(rx, menu.y + 300, rw, 24), PopupMenuAction::OpenApp(NativeAppKind::HelpAndSupport)));
             }
             WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => {
-                // Left rail clickable targets (Documents, Settings, Power)
+                // Left rail clickable targets (User Profile, Documents, Settings, Power)
+                out.push((
+                    DwmRect::new(menu.x, menu.bottom() - 160, 48, 36),
+                    PopupMenuAction::OpenProfileMenu(menu.x + 4, menu.bottom() - 252),
+                ));
                 out.push((DwmRect::new(menu.x, menu.bottom() - 120, 48, 36), PopupMenuAction::OpenExplorerAt(ExplorerLocation::Documents)));
                 out.push((DwmRect::new(menu.x, menu.bottom() - 80, 48, 36), PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel)));
                 out.push((DwmRect::new(menu.x, menu.bottom() - 40, 48, 36), PopupMenuAction::OpenApp(NativeAppKind::TurnOffComputer)));
@@ -7697,6 +8273,11 @@ impl NativeWinEngine {
                 out.push((
                     DwmRect::new(menu.right() - 96, menu.y + 62, 72, 22),
                     PopupMenuAction::OpenAllProgramsMenu(menu.right() - 230, menu.y + 84),
+                ));
+                // User profile button in footer (opens Profile menu with Lock)
+                out.push((
+                    DwmRect::new(menu.x + 18, menu.bottom() - 46, 176, 36),
+                    PopupMenuAction::OpenProfileMenu(menu.x + 18, menu.bottom() - 144),
                 ));
                 // Power button in footer
                 out.push((DwmRect::new(menu.right() - 48, menu.bottom() - 40, 28, 28), PopupMenuAction::OpenApp(NativeAppKind::TurnOffComputer)));
@@ -9712,10 +10293,35 @@ impl NativeWinEngine {
                 }
             }
             PopupMenuAction::MinimizeAllWindows => {
-                for w in &mut self.windows {
-                    w.minimized = true;
-                }
-                self.focused_win = None;
+                self.minimize_all_windows_on_active_desktop();
+            }
+            PopupMenuAction::LockScreen => {
+                self.lock_screen();
+            }
+            PopupMenuAction::OpenProfileMenu(px, py) => {
+                let items = vec![
+                    PopupMenuItem::item(
+                        "Change account settings",
+                        "",
+                        PopupMenuAction::OpenExplorerAt(ExplorerLocation::ControlPanel),
+                    ),
+                    PopupMenuItem::item("Lock", "Win+L", PopupMenuAction::LockScreen),
+                    PopupMenuItem::item(
+                        "Sign out",
+                        "",
+                        PopupMenuAction::OpenApp(NativeAppKind::TurnOffComputer),
+                    ),
+                ];
+                self.open_popup_clamped(PopupMenu {
+                    x: px,
+                    y: py,
+                    w: 196,
+                    items,
+                    dark: self.edition == WindowsEdition::Win10,
+                    rounded: self.edition == WindowsEdition::Win11,
+                    source_win: None,
+                    source_menu_idx: None,
+                });
             }
             PopupMenuAction::ToggleLockTaskbar => {
                 self.taskbar_settings.lock_taskbar = !self.taskbar_settings.lock_taskbar;
@@ -10269,6 +10875,9 @@ impl NativeWinEngine {
                 "P&roperties"
             };
             if self.start_button_rect().contains(x, y) {
+                if self.open_power_user_menu() {
+                    return;
+                }
                 let items = vec![
                     PopupMenuItem::item("&Open", "", PopupMenuAction::OpenExplorerAt(ExplorerLocation::Desktop)),
                     PopupMenuItem::item("&Explore", "", PopupMenuAction::OpenApp(NativeAppKind::Explorer)),
@@ -10838,8 +11447,12 @@ impl NativeWinEngine {
             if is_win7 && self.start_shutdown_flyout {
                 let flyout = DwmRect::new(menu_rect.right() - 12, menu_rect.bottom() - 156, 134, 148);
                 if flyout.contains(x, y) {
+                    let lock_item = DwmRect::new(flyout.x + 4, flyout.y + 58, flyout.w - 8, 24);
                     self.start_shutdown_flyout = false;
                     self.set_start_menu_open(false);
+                    if lock_item.contains(x, y) {
+                        self.lock_screen();
+                    }
                     return;
                 }
             }
@@ -10966,7 +11579,10 @@ impl NativeWinEngine {
                 }
                 for (rect, action) in self.start_menu_extra_targets() {
                     if rect.contains(x, y) {
-                        if !matches!(action, PopupMenuAction::OpenAllProgramsMenu(..)) {
+                        if !matches!(
+                            action,
+                            PopupMenuAction::OpenAllProgramsMenu(..) | PopupMenuAction::OpenProfileMenu(..)
+                        ) {
                             self.set_start_menu_open(false);
                         }
                         self.execute_popup_action(action);
@@ -25447,6 +26063,7 @@ impl NativeWinEngine {
         self.conhost_props_dialog = None;
         self.task_view_open = false;
         self.show_desktop_minimized.clear();
+        self.locked = false;
         self.set_start_menu_open(false);
 
         if let Some(ref d) = ext {
@@ -25965,6 +26582,9 @@ impl Engine for NativeWinEngine {
     }
 
     fn cursor_name(&self) -> Option<&'static str> {
+        if self.locked {
+            return Some("default");
+        }
         let (x, y) = (self.mouse_x, self.mouse_y);
         if self.drag_win.is_some()
             || self.captured_caption_btn.is_some()
@@ -26058,6 +26678,11 @@ impl Engine for NativeWinEngine {
             return;
         }
         if code == 0x38 {
+            if self.locked {
+                self.alt_down = !released;
+                self.alt_used_combo = false;
+                return;
+            }
             if !released {
                 if !self.alt_down {
                     self.alt_used_combo = false;
@@ -26086,6 +26711,11 @@ impl Engine for NativeWinEngine {
             return;
         }
         if code == 0x5B || code == 0x5C {
+            if self.locked {
+                self.win_down = !released;
+                self.win_used_combo = false;
+                return;
+            }
             if !released {
                 if !self.win_down {
                     self.win_used_combo = false;
@@ -26101,6 +26731,12 @@ impl Engine for NativeWinEngine {
             return;
         }
         if released {
+            return;
+        }
+        if self.locked {
+            if code == 0x1C || code == 0x39 {
+                self.unlock_screen();
+            }
             return;
         }
         if self.win_down {
@@ -26572,6 +27208,21 @@ impl Engine for NativeWinEngine {
         // Win+D toggles Show Desktop for the active virtual desktop
         if code == 0x20 && self.win_down {
             self.toggle_show_desktop();
+            return;
+        }
+        // Win+L locks the workstation
+        if code == 0x26 && self.win_down {
+            self.lock_screen();
+            return;
+        }
+        // Win+M minimizes all windows on the active virtual desktop
+        if code == 0x32 && self.win_down {
+            self.minimize_all_windows_on_active_desktop();
+            return;
+        }
+        // Win+X opens the Win8.1/10/11 Power User menu
+        if code == 0x2D && self.win_down {
+            let _ = self.open_power_user_menu();
             return;
         }
         // Win+Arrow keyboard Aero Snap (Vista/7/8/8.1/10/11 only; no-op on Win1.0-XP)
@@ -27060,6 +27711,16 @@ impl Engine for NativeWinEngine {
         self.mouse_x = nx;
         self.mouse_y = ny;
 
+        if self.locked {
+            let left_now = (buttons & 1) != 0;
+            let left_prev = (self.prev_buttons & 1) != 0;
+            if left_now && !left_prev && self.lock_screen_unlock_rect().contains(self.mouse_x, self.mouse_y) {
+                self.unlock_screen();
+            }
+            self.prev_buttons = buttons;
+            return;
+        }
+
         if let ShellHost::Modern { tray, .. } = &mut self.shell {
             let _ = tray.pointer_move(self.mouse_x, self.mouse_y);
             let _ = matches!(tray.hit_test(self.mouse_x, self.mouse_y), TrayHitTarget::StartButton);
@@ -27526,7 +28187,7 @@ impl Engine for NativeWinEngine {
     }
 
     fn mouse_wheel(&mut self, notches: i32) {
-        if notches == 0 {
+        if notches == 0 || self.locked {
             return;
         }
         let target_id = self
@@ -27603,6 +28264,20 @@ impl Engine for NativeWinEngine {
             frame = self.wallpaper.clone();
         } else {
             frame.pixels.copy_from_slice(&self.wallpaper.pixels);
+        }
+        if self.locked {
+            self.draw_lock_screen(&mut frame);
+            if !self.host_cursor_active {
+                self.draw_cursor(&mut frame);
+            }
+            let pixel_count = (self.width as usize) * (self.height as usize);
+            out.clear();
+            out.reserve(pixel_count);
+            for chunk in frame.pixels.chunks_exact(4) {
+                out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], 0xFF]));
+            }
+            self.frame_scratch = frame;
+            return (self.width, self.height);
         }
         // Block hover propagation to underlying Explorer/desktop/taskbar UI when pointer is over an open menu or submenu.
         let over_open_menu = self
@@ -35498,5 +36173,169 @@ mod tests {
         assert_eq!(dst.windows.iter().find(|w| w.id == id_d1).unwrap().desktop_idx, 0);
         assert_eq!(dst.windows.iter().find(|w| w.id == id_d2).unwrap().desktop_idx, 1);
         assert_eq!(dst.windows.iter().find(|w| w.id == id_d3).unwrap().desktop_idx, 2);
+    }
+
+    #[test]
+    fn win_l_lock_screen_across_eras_click_and_enter_unlock() {
+        let send_win_key = |eng: &mut NativeWinEngine, sc: u8| {
+            eng.key(0x5B);
+            eng.key(sc);
+            eng.key(sc | 0x80);
+            eng.key(0x5B | 0x80);
+        };
+
+        for ed in [
+            WindowsEdition::Win98,
+            WindowsEdition::Win2000,
+            WindowsEdition::WinXp,
+            WindowsEdition::Win7,
+            WindowsEdition::Win10,
+            WindowsEdition::Win11,
+        ] {
+            let mut eng = NativeWinEngine::new(ed);
+            eng.set_host_cursor_active(true);
+            let id_np = eng.open_app(NativeAppKind::Notepad);
+            let id_cmd = eng.open_app(NativeAppKind::CmdPrompt);
+            eng.focus_window(id_np);
+
+            let mut pre_lock = Vec::new();
+            let (w, h) = eng.render(&mut pre_lock);
+            assert!(w > 0 && h > 0 && pre_lock.len() == (w as usize) * (h as usize));
+
+            // Win+L locks the workstation and produces a distinct RGBA32 frame.
+            send_win_key(&mut eng, 0x26);
+            assert!(eng.is_locked(), "{ed:?}: Win+L must lock screen");
+
+            let mut locked_frame = Vec::new();
+            eng.render(&mut locked_frame);
+            assert_eq!(locked_frame.len(), pre_lock.len());
+            let diff_pixels = pre_lock
+                .iter()
+                .zip(locked_frame.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                diff_pixels > pre_lock.len() / 5,
+                "{ed:?}: lock screen must differ substantially from desktop (diff={diff_pixels})"
+            );
+
+            // Desktop/window/taskbar key & mouse interactions are suppressed while locked.
+            let win_count_before = eng.windows.len();
+            send_win_key(&mut eng, 0x13); // Win+R suppressed
+            eng.key(0x1E); // 'a' suppressed
+            eng.key(0x1E | 0x80);
+            eng.mouse_abs(8, 8, 1);
+            eng.mouse_abs(8, 8, 0);
+            assert!(eng.is_locked(), "{ed:?}: non-unlock click/keys must keep screen locked");
+            assert_eq!(eng.windows.len(), win_count_before);
+            assert!(!eng.is_start_menu_open());
+
+            // Click unlock/Sign-in button restores exact pre-lock desktop.
+            let ur = eng.lock_screen_unlock_rect();
+            eng.mouse_abs(ur.x + ur.w / 2, ur.y + ur.h / 2, 1);
+            eng.mouse_abs(ur.x + ur.w / 2, ur.y + ur.h / 2, 0);
+            assert!(!eng.is_locked(), "{ed:?}: clicking unlock button must unlock");
+            assert_eq!(eng.focused_win, Some(id_np));
+            assert!(eng.windows.iter().any(|w| w.id == id_np && !w.minimized));
+            assert!(eng.windows.iter().any(|w| w.id == id_cmd && !w.minimized));
+            let mut post_click = Vec::new();
+            eng.render(&mut post_click);
+            assert_eq!(post_click, pre_lock, "{ed:?}: click unlock must restore exact pre-lock frame");
+
+            // Enter key unlocks cleanly too.
+            send_win_key(&mut eng, 0x26);
+            assert!(eng.is_locked());
+            eng.key(0x1C);
+            eng.key(0x1C | 0x80);
+            assert!(!eng.is_locked(), "{ed:?}: Enter must unlock");
+            let mut post_enter = Vec::new();
+            eng.render(&mut post_enter);
+            assert_eq!(post_enter, pre_lock, "{ed:?}: Enter unlock must restore exact pre-lock frame");
+
+            // Space key unlocks cleanly too.
+            send_win_key(&mut eng, 0x26);
+            assert!(eng.is_locked());
+            eng.key(0x39);
+            eng.key(0x39 | 0x80);
+            assert!(!eng.is_locked(), "{ed:?}: Space must unlock");
+        }
+
+        // Start/Profile menu "Lock" action on Win7 shutdown flyout and Win11 profile menu.
+        let mut w7 = NativeWinEngine::new(WindowsEdition::Win7);
+        w7.set_start_menu_open(true);
+        w7.start_shutdown_flyout = true;
+        let menu_r = w7.start_menu_rect();
+        let flyout = DwmRect::new(menu_r.right() - 12, menu_r.bottom() - 156, 134, 148);
+        w7.mouse_abs(flyout.x + 24, flyout.y + 68, 1);
+        w7.mouse_abs(flyout.x + 24, flyout.y + 68, 0);
+        assert!(w7.is_locked(), "Win7 Start shutdown flyout Lock must lock screen");
+
+        let mut w11 = NativeWinEngine::new(WindowsEdition::Win11);
+        w11.set_start_menu_open(true);
+        let m11 = w11.start_menu_rect();
+        w11.mouse_abs(m11.x + 48, m11.bottom() - 28, 1);
+        w11.mouse_abs(m11.x + 48, m11.bottom() - 28, 0);
+        assert!(w11.has_popup_menu(), "Win11 Start profile click must open profile menu");
+        let lock_idx = w11
+            .popup_menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .position(|it| it.label == "Lock")
+            .expect("Profile menu must contain Lock item");
+        let pr = w11.popup_menu_rect().unwrap();
+        let ly = pr.y + 4 + (lock_idx as i32) * 24 + 12;
+        w11.mouse_abs(pr.x + 24, ly, 1);
+        w11.mouse_abs(pr.x + 24, ly, 0);
+        assert!(w11.is_locked(), "Win11 Profile menu Lock must lock screen");
+    }
+
+    #[test]
+    fn win_m_minimize_all_and_win_x_power_user_menu() {
+        let send_win_key = |eng: &mut NativeWinEngine, sc: u8| {
+            eng.key(0x5B);
+            eng.key(sc);
+            eng.key(sc | 0x80);
+            eng.key(0x5B | 0x80);
+        };
+
+        // Win+M minimizes all windows on active_desktop only.
+        let mut eng = NativeWinEngine::new(WindowsEdition::Win11);
+        let id_d1_a = eng.open_app(NativeAppKind::Notepad);
+        let id_d1_b = eng.open_app(NativeAppKind::CmdPrompt);
+        let d2 = eng.create_virtual_desktop();
+        assert_eq!(d2, 1);
+        let id_d2 = eng.open_app(NativeAppKind::Calculator);
+        eng.switch_virtual_desktop(0);
+
+        send_win_key(&mut eng, 0x32); // Win+M
+        assert!(eng.windows.iter().find(|w| w.id == id_d1_a).unwrap().minimized);
+        assert!(eng.windows.iter().find(|w| w.id == id_d1_b).unwrap().minimized);
+        assert!(!eng.windows.iter().find(|w| w.id == id_d2).unwrap().minimized);
+        assert_eq!(eng.focused_win, None);
+
+        // Win+X opens Power User menu on Win8.1/10/11 and is a no-op on Win7/XP.
+        for ed in [WindowsEdition::Win81, WindowsEdition::Win10, WindowsEdition::Win11] {
+            let mut e = NativeWinEngine::new(ed);
+            send_win_key(&mut e, 0x2D); // Win+X
+            assert!(e.has_popup_menu(), "{ed:?}: Win+X must open Power User menu");
+            let labels: Vec<&str> = e
+                .popup_menu
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|i| i.label.as_str())
+                .collect();
+            assert!(labels.iter().any(|l| l.contains("Task Manager") || l.contains("Tas&k Manager")));
+            assert!(labels.iter().any(|l| l.contains("&Run")));
+            assert!(labels.iter().any(|l| l.contains("&Lock")));
+        }
+        for ed in [WindowsEdition::Win7, WindowsEdition::WinXp] {
+            let mut e = NativeWinEngine::new(ed);
+            send_win_key(&mut e, 0x2D); // Win+X
+            assert!(!e.has_popup_menu(), "{ed:?}: Win+X must not open Power User menu");
+        }
     }
 }

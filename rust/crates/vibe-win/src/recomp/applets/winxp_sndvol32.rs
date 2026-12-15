@@ -1216,6 +1216,13 @@ pub struct CmdLineOptions {
     pub style_flags: u32,
 }
 
+/// Active pointer drag target inside the Volume Control mixer client area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SndVolDrag {
+    Volume(usize),
+    Balance(usize),
+}
+
 /// Live reassembled Windows XP `sndvol32.exe` session state.
 #[derive(Clone, Debug)]
 pub struct WinXpSndVol32Recomp {
@@ -1233,6 +1240,9 @@ pub struct WinXpSndVol32Recomp {
     pub about_shown: bool,
     pub help_requested: bool,
     pub speaker_volume_opened: bool,
+    pub focused_strip: usize,
+    pub dragging: Option<SndVolDrag>,
+    pub meter_tick: u32,
 }
 
 impl Default for WinXpSndVol32Recomp {
@@ -1320,6 +1330,9 @@ impl WinXpSndVol32Recomp {
             about_shown: false,
             help_requested: false,
             speaker_volume_opened: false,
+            focused_strip: 0,
+            dragging: None,
+            meter_tick: 0,
         };
         app.rebuild_main_tree();
         app
@@ -1648,15 +1661,513 @@ impl WinXpSndVol32Recomp {
             .map(|a| a.cmd)
     }
 
-    /// Renders either the active modal dialog or the main Volume Control dialog to RGBA32.
+    /// Advances the VU peak meter animation tick.
+    pub fn tick(&mut self) -> bool {
+        self.meter_tick = self.meter_tick.wrapping_add(1);
+        true
+    }
+
+    /// Returns indices of currently visible mixer strips.
+    pub fn visible_strip_indices(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .strips
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.visible)
+            .map(|(i, _)| i)
+            .collect();
+        if out.is_empty() && !self.strips.is_empty() {
+            out.push(0);
+        }
+        out
+    }
+
+    /// Returns `(x, y, w, h)` of visible strip `vis_idx` in client coordinates.
+    pub fn strip_rect(&self, vis_idx: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let count = self.visible_strip_indices().len().max(1) as i32;
+        let top = if (self.style_flags & FLAGS_SMALL_MODE) != 0 { 4 } else { 24 };
+        let bottom_pad = if (self.style_flags & FLAGS_STATUSBAR) != 0 { 22 } else { 4 };
+        let strip_w = ((width as i32) / count).max(64);
+        let strip_h = (height as i32 - top - bottom_pad).max(120);
+        ((vis_idx as i32) * strip_w, top, strip_w, strip_h)
+    }
+
+    /// Returns `(x, y, w, h)` of the horizontal Balance trackbar for visible strip `vis_idx`.
+    pub fn balance_track_rect(&self, vis_idx: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let (sx, sy, sw, _) = self.strip_rect(vis_idx, width, height);
+        (sx + 12, sy + 36, (sw - 24).max(24), 14)
+    }
+
+    /// Returns `(x, y, w, h)` of the vertical Volume trackbar for visible strip `vis_idx`.
+    pub fn volume_track_rect(&self, vis_idx: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let (sx, sy, sw, sh) = self.strip_rect(vis_idx, width, height);
+        let track_top = sy + 68;
+        let reserved_bottom = if (self.style_flags & FLAGS_ADVANCED) != 0 { 60 } else { 36 };
+        let track_h = (sh - 68 - reserved_bottom).max(40);
+        let track_x = sx + (sw / 2) - 10;
+        (track_x, track_top, 20, track_h)
+    }
+
+    /// Returns `(x, y, w, h)` of the Mute/Select checkbox row for visible strip `vis_idx`.
+    pub fn mute_checkbox_rect(&self, vis_idx: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let (sx, sy, sw, sh) = self.strip_rect(vis_idx, width, height);
+        let y = if (self.style_flags & FLAGS_ADVANCED) != 0 {
+            sy + sh - 52
+        } else {
+            sy + sh - 28
+        };
+        (sx + 8, y, (sw - 16).max(32), 18)
+    }
+
+    /// Returns `(x, y, w, h)` of the Advanced button for visible strip `vis_idx`.
+    pub fn advanced_button_rect(&self, vis_idx: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let (sx, sy, sw, sh) = self.strip_rect(vis_idx, width, height);
+        (sx + 10, sy + sh - 28, (sw - 20).max(44), 22)
+    }
+
+    fn apply_volume_pixel(&mut self, strip_idx: usize, vis_idx: usize, y: i32, width: u32, height: u32) -> bool {
+        let (_, ty, _, th) = self.volume_track_rect(vis_idx, width, height);
+        if th <= 0 {
+            return false;
+        }
+        let rel = (y - ty).clamp(0, th) as u32;
+        let pos = (rel * TRACKBAR_MAX) / (th as u32);
+        let ctrl_id = ((strip_idx as u32) + 1) * 1000 + 1;
+        self.wm_scroll(ctrl_id, pos)
+    }
+
+    fn apply_balance_pixel(&mut self, strip_idx: usize, vis_idx: usize, x: i32, width: u32, height: u32) -> bool {
+        let (bx, _, bw, _) = self.balance_track_rect(vis_idx, width, height);
+        if bw <= 0 {
+            return false;
+        }
+        let rel = (x - bx).clamp(0, bw) as u32;
+        let pos = (rel * 64) / (bw as u32);
+        let ctrl_id = ((strip_idx as u32) + 1) * 1000 + 2;
+        self.wm_scroll(ctrl_id, pos)
+    }
+
+    /// Handles a left mouse button press on menu items, sliders, mute checkboxes, or Advanced buttons.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.active_dialog.is_some() {
+            return false;
+        }
+        if (self.style_flags & FLAGS_SMALL_MODE) == 0 && y >= 0 && y < 20 {
+            if x >= 4 && x < 62 {
+                return self.wm_command(IDM_PROPERTIES);
+            }
+            if x >= 62 && x < 108 {
+                return self.wm_command(IDM_HELP_TOPICS);
+            }
+        }
+        let visible = self.visible_strip_indices();
+        for (vis_idx, &strip_idx) in visible.iter().enumerate() {
+            let (sx, sy, sw, sh) = self.strip_rect(vis_idx, width, height);
+            if x < sx || x >= sx + sw || y < sy || y >= sy + sh {
+                continue;
+            }
+            self.focused_strip = strip_idx;
+
+            let (bx, by, bw, bh) = self.balance_track_rect(vis_idx, width, height);
+            if x >= bx - 2 && x <= bx + bw + 2 && y >= by - 2 && y <= by + bh + 2 {
+                self.dragging = Some(SndVolDrag::Balance(strip_idx));
+                return self.apply_balance_pixel(strip_idx, vis_idx, x, width, height);
+            }
+
+            let (vx, vy, vw, vh) = self.volume_track_rect(vis_idx, width, height);
+            if x >= vx - 4 && x <= vx + vw + 4 && y >= vy - 4 && y <= vy + vh + 4 {
+                self.dragging = Some(SndVolDrag::Volume(strip_idx));
+                return self.apply_volume_pixel(strip_idx, vis_idx, y, width, height);
+            }
+
+            let (mx, my, mw, mh) = self.mute_checkbox_rect(vis_idx, width, height);
+            if x >= mx && x < mx + mw && y >= my && y < my + mh {
+                let ctrl_id = ((strip_idx as u32) + 1) * 1000;
+                return self.wm_command(ctrl_id);
+            }
+
+            if (self.style_flags & FLAGS_ADVANCED) != 0
+                && self.strips.get(strip_idx).map(|s| s.supports_advanced).unwrap_or(false)
+            {
+                let (ax, ay, aw, ah) = self.advanced_button_rect(vis_idx, width, height);
+                if x >= ax && x < ax + aw && y >= ay && y < ay + ah {
+                    let ctrl_id = ((strip_idx as u32) + 1) * 1000 + 22;
+                    return self.wm_command(ctrl_id);
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Handles pointer movement while dragging a volume or balance slider thumb.
+    pub fn wm_mousemove(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        let Some(drag) = self.dragging else {
+            return false;
+        };
+        let visible = self.visible_strip_indices();
+        match drag {
+            SndVolDrag::Volume(strip_idx) => {
+                if let Some(vis_idx) = visible.iter().position(|&i| i == strip_idx) {
+                    return self.apply_volume_pixel(strip_idx, vis_idx, y, width, height);
+                }
+            }
+            SndVolDrag::Balance(strip_idx) => {
+                if let Some(vis_idx) = visible.iter().position(|&i| i == strip_idx) {
+                    return self.apply_balance_pixel(strip_idx, vis_idx, x, width, height);
+                }
+            }
+        }
+        false
+    }
+
+    /// Ends any active slider drag.
+    pub fn wm_lbuttonup(&mut self) -> bool {
+        self.dragging.take().is_some()
+    }
+
+    /// Handles keyboard navigation and volume/mute shortcuts (`Left`/`Right`/`Up`/`Down`/`PgUp`/`PgDn`/`M`/`S`/`A`/`Esc`).
+    pub fn wm_keydown(&mut self, vk: u32) -> bool {
+        if self.active_dialog.is_some() {
+            if vk == 0x1B {
+                return self.wm_command(IDCANCEL);
+            }
+            if vk == 0x0D {
+                return self.wm_command(IDOK);
+            }
+            return false;
+        }
+        let visible = self.visible_strip_indices();
+        if visible.is_empty() {
+            return false;
+        }
+        let cur_vis = visible
+            .iter()
+            .position(|&i| i == self.focused_strip)
+            .unwrap_or(0);
+        let strip_idx = visible[cur_vis];
+        let ctrl_base = ((strip_idx as u32) + 1) * 1000;
+        match vk {
+            0x25 => {
+                // VK_LEFT
+                let prev = cur_vis.saturating_sub(1);
+                self.focused_strip = visible[prev];
+                true
+            }
+            0x27 => {
+                // VK_RIGHT
+                let next = (cur_vis + 1).min(visible.len() - 1);
+                self.focused_strip = visible[next];
+                true
+            }
+            0x26 => {
+                // VK_UP -> louder (lower trackbar pos)
+                let cur = self.strips[strip_idx].volume_pos;
+                self.wm_scroll(ctrl_base + 1, cur.saturating_sub(25))
+            }
+            0x28 => {
+                // VK_DOWN -> quieter (higher trackbar pos)
+                let cur = self.strips[strip_idx].volume_pos;
+                self.wm_scroll(ctrl_base + 1, (cur + 25).min(TRACKBAR_MAX))
+            }
+            0x21 => {
+                // VK_PRIOR (Page Up)
+                let cur = self.strips[strip_idx].volume_pos;
+                self.wm_scroll(ctrl_base + 1, cur.saturating_sub(100))
+            }
+            0x22 => {
+                // VK_NEXT (Page Down)
+                let cur = self.strips[strip_idx].volume_pos;
+                self.wm_scroll(ctrl_base + 1, (cur + 100).min(TRACKBAR_MAX))
+            }
+            0x4D => self.wm_command(ctrl_base),          // 'M' -> Mute / Select
+            0x53 => self.wm_command(IDM_SMALLMODE),      // 'S' -> Small Mode
+            0x41 => self.wm_command(IDM_ADVANCED),       // 'A' -> Advanced Controls
+            _ => false,
+        }
+    }
+
+    /// Renders either the active modal dialog or the interactive multi-strip Volume Control surface to RGBA32.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         let bg = [0xD4, 0xD0, 0xC8, 0xFF];
         if let Some(dlg) = &self.active_dialog {
-            dlg.render_rgba32(width, height, bg)
-        } else {
-            self.main_tree.render_rgba32(width, height, bg)
+            return dlg.render_rgba32(width, height, bg);
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_shadow = [0x80, 0x80, 0x80, 0xFF];
+        let c_dark = [0x40, 0x40, 0x40, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_accent = [0x0A, 0x24, 0x6A, 0xFF];
+
+        // 1. Classic menu bar (hidden in Small Mode).
+        if (self.style_flags & FLAGS_SMALL_MODE) == 0 {
+            sndvol_fill_rect(&mut buf, w, h, 0, 0, w as i32, 20, bg);
+            sndvol_fill_rect(&mut buf, w, h, 0, 19, w as i32, 1, c_shadow);
+            sndvol_fill_rect(&mut buf, w, h, 0, 20, w as i32, 1, c_white);
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                8,
+                4,
+                "Options",
+                c_black,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                64,
+            );
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                66,
+                4,
+                "Help",
+                c_black,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                110,
+            );
+        }
+
+        // 2. Mixer strips.
+        let visible = self.visible_strip_indices();
+        for (vis_idx, &strip_idx) in visible.iter().enumerate() {
+            let strip = &self.strips[strip_idx];
+            let (sx, sy, sw, sh) = self.strip_rect(vis_idx, width, height);
+
+            // Etched vertical divider between strips.
+            if vis_idx > 0 {
+                sndvol_fill_rect(&mut buf, w, h, sx, sy + 2, 1, sh - 4, c_shadow);
+                sndvol_fill_rect(&mut buf, w, h, sx + 1, sy + 2, 1, sh - 4, c_white);
+            }
+
+            // Focus highlight bar on focused strip header.
+            if strip_idx == self.focused_strip {
+                sndvol_fill_rect(&mut buf, w, h, sx + 4, sy + 2, sw - 8, 16, c_accent);
+            }
+            let title_fg = if strip_idx == self.focused_strip { c_white } else { c_black };
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                sx + 6,
+                sy + 4,
+                &strip.name,
+                title_fg,
+                crate::ported::text_render::TextStyle::bold(10.5),
+                (sx + sw - 4).max(sx + 6),
+            );
+
+            // Balance label and horizontal slider.
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                sx + 8,
+                sy + 21,
+                "Balance:",
+                c_black,
+                crate::ported::text_render::TextStyle::regular(10.0),
+                (sx + sw - 6).max(sx + 8),
+            );
+            let (bx, by, bw, bh) = self.balance_track_rect(vis_idx, width, height);
+            let b_mid_y = by + bh / 2;
+            sndvol_draw_sunken(&mut buf, w, h, bx, b_mid_y - 2, bw, 4, c_shadow, c_white);
+            // Center tick mark.
+            sndvol_fill_rect(&mut buf, w, h, bx + bw / 2, by + bh - 2, 1, 3, c_dark);
+            let bal_thumb_x = bx + (((strip.balance_pos.min(64) as i32) * (bw - 8).max(1)) / 64);
+            sndvol_draw_raised(&mut buf, w, h, bal_thumb_x, by + 1, 8, bh - 2, bg, c_white, c_dark);
+
+            // Volume label + percentage readout.
+            let pct = 100u32.saturating_sub((strip.volume_pos.min(TRACKBAR_MAX) * 100) / TRACKBAR_MAX);
+            let vol_lbl = format!("Vol: {}%", pct);
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                sx + 8,
+                sy + 52,
+                &vol_lbl,
+                c_black,
+                crate::ported::text_render::TextStyle::regular(10.0),
+                (sx + sw - 6).max(sx + 8),
+            );
+
+            // Vertical volume trackbar + tick marks + thumb.
+            let (vx, vy, vw, vh) = self.volume_track_rect(vis_idx, width, height);
+            let groove_x = vx + vw / 2 - 2;
+            sndvol_draw_sunken(&mut buf, w, h, groove_x, vy, 4, vh, c_shadow, c_white);
+            // Side tick marks.
+            for t in 0..=8 {
+                let ty = vy + (t * (vh - 1)) / 8;
+                sndvol_fill_rect(&mut buf, w, h, groove_x - 6, ty, 4, 1, c_dark);
+                sndvol_fill_rect(&mut buf, w, h, groove_x + 6, ty, 4, 1, c_dark);
+            }
+            let thumb_y = vy + (((strip.volume_pos.min(TRACKBAR_MAX) as i32) * (vh - 10).max(1)) / (TRACKBAR_MAX as i32));
+            let thumb_bg = if self.dragging == Some(SndVolDrag::Volume(strip_idx)) {
+                [0xC2, 0xD6, 0xEB, 0xFF]
+            } else {
+                bg
+            };
+            sndvol_draw_raised(&mut buf, w, h, vx + 1, thumb_y, vw - 2, 10, thumb_bg, c_white, c_dark);
+
+            // Live VU peak meter bar beside the volume fader.
+            let vu_x = vx + vw + 6;
+            if vu_x + 6 < sx + sw - 4 {
+                sndvol_draw_sunken(&mut buf, w, h, vu_x, vy, 6, vh, c_dark, c_white);
+                sndvol_fill_rect(&mut buf, w, h, vu_x + 1, vy + 1, 4, (vh - 2).max(0), [0x18, 0x20, 0x18, 0xFF]);
+                if !strip.muted_or_selected && pct > 0 {
+                    let wave = ((self.meter_tick.wrapping_add(strip_idx as u32 * 5)) % 7) as i32;
+                    let level_frac = ((pct as i32) * (80 + wave * 3) / 100).clamp(0, 100);
+                    let lit_h = ((vh - 2) * level_frac) / 100;
+                    for seg in 0..lit_h {
+                        let py = vy + vh - 2 - seg;
+                        let ratio = (seg * 100) / (vh.max(1));
+                        let col = if ratio > 80 {
+                            [0xE0, 0x30, 0x20, 0xFF]
+                        } else if ratio > 60 {
+                            [0xE6, 0xC8, 0x20, 0xFF]
+                        } else {
+                            [0x24, 0xC8, 0x3C, 0xFF]
+                        };
+                        sndvol_fill_rect(&mut buf, w, h, vu_x + 1, py, 4, 1, col);
+                    }
+                }
+            }
+
+            // Mute / Select checkbox.
+            let (mx, my, mw, _) = self.mute_checkbox_rect(vis_idx, width, height);
+            sndvol_draw_sunken(&mut buf, w, h, mx, my + 2, 13, 13, c_dark, c_white);
+            sndvol_fill_rect(&mut buf, w, h, mx + 1, my + 3, 11, 11, c_white);
+            if strip.muted_or_selected {
+                // Crisp 3D checkmark inside checkbox.
+                for d in 0..3 {
+                    sndvol_fill_rect(&mut buf, w, h, mx + 3 + d, my + 8 + d, 2, 2, c_black);
+                }
+                for d in 0..5 {
+                    sndvol_fill_rect(&mut buf, w, h, mx + 5 + d, my + 10 - d, 2, 2, c_black);
+                }
+            }
+            let chk_lbl = match self.mode {
+                MixerMode::Recording => "Select",
+                _ if strip_idx == 0 => "Mute all",
+                _ => "Mute",
+            };
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                mx + 17,
+                my + 3,
+                chk_lbl,
+                c_black,
+                crate::ported::text_render::TextStyle::regular(10.5),
+                (mx + mw).max(mx + 17),
+            );
+
+            // Optional Advanced button.
+            if (self.style_flags & FLAGS_ADVANCED) != 0 && strip.supports_advanced {
+                let (ax, ay, aw, ah) = self.advanced_button_rect(vis_idx, width, height);
+                sndvol_draw_raised(&mut buf, w, h, ax, ay, aw, ah, bg, c_white, c_dark);
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    ax + 6,
+                    ay + 5,
+                    "Advanced",
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.0),
+                    (ax + aw - 4).max(ax + 6),
+                );
+            }
+        }
+
+        // 3. Classic sunken status bar.
+        if (self.style_flags & FLAGS_STATUSBAR) != 0 && h >= 24 {
+            let status_y = h as i32 - 20;
+            sndvol_draw_sunken(&mut buf, w, h, 2, status_y, (w as i32 - 4).max(16), 18, c_shadow, c_white);
+            let mode_str = match self.mode {
+                MixerMode::Playback => "Playback",
+                MixerMode::Recording => "Recording",
+                MixerMode::Other => "Other",
+            };
+            let status = format!("{} ({})", self.device_name, mode_str);
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                8,
+                status_y + 4,
+                &status,
+                c_black,
+                crate::ported::text_render::TextStyle::regular(10.5),
+                (w as i32 - 8).max(8),
+            );
+        }
+
+        buf
+    }
+}
+
+fn sndvol_fill_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    rgba: [u8; 4],
+) {
+    let x0 = x.max(0) as usize;
+    let y0 = y.max(0) as usize;
+    let x1 = (x + rw).clamp(0, w as i32) as usize;
+    let y1 = (y + rh).clamp(0, h as i32) as usize;
+    for py in y0..y1 {
+        let row = py * w * 4;
+        for px in x0..x1 {
+            let idx = row + px * 4;
+            buf[idx..idx + 4].copy_from_slice(&rgba);
         }
     }
+}
+
+fn sndvol_draw_raised(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    face: [u8; 4],
+    light: [u8; 4],
+    dark: [u8; 4],
+) {
+    sndvol_fill_rect(buf, w, h, x, y, rw, rh, face);
+    sndvol_fill_rect(buf, w, h, x, y, rw, 1, light);
+    sndvol_fill_rect(buf, w, h, x, y, 1, rh, light);
+    sndvol_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, dark);
+    sndvol_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, dark);
+}
+
+fn sndvol_draw_sunken(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    dark: [u8; 4],
+    light: [u8; 4],
+) {
+    sndvol_fill_rect(buf, w, h, x, y, rw, 1, dark);
+    sndvol_fill_rect(buf, w, h, x, y, 1, rh, dark);
+    sndvol_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, light);
+    sndvol_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, light);
 }
 
 #[cfg(test)]
@@ -1819,5 +2330,49 @@ mod tests {
         let rec_small = WinXpSndVol32Recomp::from_cmdline("-r /s");
         assert_eq!(rec_small.mode, MixerMode::Recording);
         assert_eq!(rec_small.active_main_template_id(), IDD_MASTER_SMALL);
+    }
+
+    #[test]
+    fn interactive_sliders_mute_keyboard_and_rgba32_frame_diff() {
+        let mut app = WinXpSndVol32Recomp::default();
+        let (w, h) = (440, 260);
+        let initial = app.render_rgba32(w, h);
+        assert_eq!(initial.len(), (w * h * 4) as usize);
+
+        // Drag master volume slider down near minimum.
+        let (vx, vy, vw, vh) = app.volume_track_rect(0, w, h);
+        assert!(app.wm_lbuttondown(vx + vw / 2, vy + vh - 4, w, h));
+        assert_eq!(app.dragging, Some(SndVolDrag::Volume(0)));
+        assert!(app.strips[0].volume_pos > 400);
+        assert!(app.wm_mousemove(vx + vw / 2, vy + 4, w, h));
+        assert!(app.strips[0].volume_pos < 80);
+        assert!(app.wm_lbuttonup());
+        assert!(app.dragging.is_none());
+
+        let after_vol = app.render_rgba32(w, h);
+        assert_ne!(initial, after_vol, "dragging volume fader must change RGBA32 output");
+
+        // Drag balance slider to right.
+        let (bx, by, bw, bh) = app.balance_track_rect(0, w, h);
+        assert!(app.wm_lbuttondown(bx + bw - 2, by + bh / 2, w, h));
+        assert!(app.strips[0].balance_pos >= 56);
+        assert!(app.wm_lbuttonup());
+
+        // Click mute checkbox on master strip.
+        let (mx, my, _, _) = app.mute_checkbox_rect(0, w, h);
+        assert!(app.wm_lbuttondown(mx + 6, my + 6, w, h));
+        assert!(app.strips[0].muted_or_selected);
+        let after_mute = app.render_rgba32(w, h);
+        assert_ne!(after_vol, after_mute, "toggling mute checkbox must change RGBA32 output");
+
+        // Keyboard focus move Right, volume Down, and 'M' mute on Wave strip.
+        assert!(app.wm_keydown(0x27)); // VK_RIGHT
+        assert_eq!(app.focused_strip, 1);
+        let before_wave_vol = app.strips[1].volume_pos;
+        assert!(app.wm_keydown(0x28)); // VK_DOWN
+        assert_eq!(app.strips[1].volume_pos, before_wave_vol + 25);
+        assert!(app.wm_keydown(0x4D)); // 'M'
+        assert!(app.strips[1].muted_or_selected);
+        assert!(app.tick());
     }
 }

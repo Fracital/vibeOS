@@ -655,13 +655,16 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			return { prevented, stopped };
 		};
 
-		// 2. Win+S/R/E/Tab/D/Arrows forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
+		// 2. Win+S/R/E/Tab/D/L/M/X/Arrows forward clean LWin (0xE05B) + key make/break + LWin break and preventDefault.
 		for (const [code, key, sc] of [
 			['KeyS', 's', 0x1f],
 			['KeyR', 'r', 0x13],
 			['KeyE', 'e', 0x12],
 			['Tab', 'Tab', 0x0f],
 			['KeyD', 'd', 0x20],
+			['KeyL', 'l', 0x26],
+			['KeyM', 'm', 0x32],
+			['KeyX', 'x', 0x2d],
 			['ArrowLeft', 'ArrowLeft', 0xe04b],
 			['ArrowRight', 'ArrowRight', 0xe04d],
 			['ArrowUp', 'ArrowUp', 0xe048],
@@ -989,4 +992,81 @@ test('OpfsNativeWinSnapshotStorage falls back to in-memory storage when OPFS thr
 
 	assert.equal(await session.clearPersistedNativeSnapshot(), true);
 	assert.equal(await session.restorePersistedNativeSnapshot(), false);
+});
+
+test('VibeNativeWinSession exportNativeSnapshotBlob and importNativeSnapshotBuffer validate VBS2 magic and roundtrip', async () => {
+	const mem = new WebAssembly.Memory({ initial: 2 });
+	const memU8 = new Uint8Array(mem.buffer);
+	const vbs2Payload = new Uint8Array([0x56, 0x42, 0x53, 0x32, 0x01, 0x00, 0x04, 0x00, 0xca, 0xfe, 0xba, 0xbe]);
+	const snapOffset = 256;
+	memU8.set(vbs2Payload, snapOffset);
+
+	let allocCalls = 0;
+	let restoreCalls = 0;
+	let restoredBytes = null;
+	let saveLen = vbs2Payload.byteLength;
+
+	const session = new VibeNativeWinSession({
+		id: 'test-native-vbs2-blob-io',
+		name: 'Windows 10',
+		presetKey: 'vibedos-tiny10',
+		osFamily: 'win10',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: false,
+	});
+	session.wasm = {
+		memory: mem,
+		vibe_alloc: () => {
+			allocCalls++;
+			return 1024;
+		},
+		vibe_free: () => {},
+		vibe_native_win_save_snapshot: () => saveLen,
+		vibe_native_win_snapshot_ptr: () => snapOffset,
+		vibe_native_win_restore_snapshot: (_h, ptr, len) => {
+			restoreCalls++;
+			restoredBytes = new Uint8Array(mem.buffer, ptr, len).slice();
+			return 0;
+		},
+	};
+	session.handle = 11;
+
+	// Export valid VBS2 snapshot as Blob and verify bytes.
+	const blob = session.exportNativeSnapshotBlob();
+	assert.ok(blob instanceof Blob);
+	assert.equal(blob.type, 'application/octet-stream');
+	const exportedBuf = await blob.arrayBuffer();
+	assert.deepEqual(Array.from(new Uint8Array(exportedBuf)), Array.from(vbs2Payload));
+
+	// Import from ArrayBuffer succeeds and passes exact VBS2 payload to WASM.
+	assert.equal(session.importNativeSnapshotBuffer(exportedBuf), true);
+	assert.equal(restoreCalls, 1);
+	assert.deepEqual(Array.from(restoredBytes), Array.from(vbs2Payload));
+
+	// Import from Uint8Array subarray view (non-zero byteOffset) succeeds.
+	const padded = new Uint8Array(vbs2Payload.byteLength + 6);
+	padded.set(vbs2Payload, 3);
+	const view = padded.subarray(3, 3 + vbs2Payload.byteLength);
+	restoredBytes = null;
+	assert.equal(session.importNativeSnapshotBuffer(view), true);
+	assert.equal(restoreCalls, 2);
+	assert.deepEqual(Array.from(restoredBytes), Array.from(vbs2Payload));
+
+	// Reject non-VBS2 magic (VDS1, arbitrary bytes, truncated header, empty) without touching WASM.
+	const prevAlloc = allocCalls;
+	const prevRestore = restoreCalls;
+	assert.equal(session.importNativeSnapshotBuffer(new Uint8Array([0x56, 0x44, 0x53, 0x31, 0x00, 0x00])), false);
+	assert.equal(session.importNativeSnapshotBuffer(new Uint8Array([0x00, 0x01, 0x02, 0x03]).buffer), false);
+	assert.equal(session.importNativeSnapshotBuffer(new Uint8Array([0x56, 0x42, 0x53])), false);
+	assert.equal(session.importNativeSnapshotBuffer(new ArrayBuffer(0)), false);
+	assert.equal(session.importNativeSnapshotBuffer(new Uint8Array(0)), false);
+	assert.equal(allocCalls, prevAlloc);
+	assert.equal(restoreCalls, prevRestore);
+
+	// Export returns null when WASM returns non-VBS2 bytes or zero-length save.
+	memU8.set([0x56, 0x44, 0x53, 0x31], snapOffset);
+	assert.equal(session.exportNativeSnapshotBlob(), null);
+	saveLen = 0;
+	assert.equal(session.exportNativeSnapshotBlob(), null);
 });

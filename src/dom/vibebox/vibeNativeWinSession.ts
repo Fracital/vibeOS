@@ -68,6 +68,20 @@ const GUEST_PERSIST_DEBOUNCE_MS = 400;
 const GUEST_NOTEPAD_DRAFT_PATH = 'notepad/unsaved.txt';
 const SHUTDOWN_AUDIO_DISPOSE_DELAY_MS = 1200;
 const WALLPAPER_FRAME1_TIMEOUT_MS = 350;
+const VBS2_MAGIC_0 = 0x56; // 'V'
+const VBS2_MAGIC_1 = 0x42; // 'B'
+const VBS2_MAGIC_2 = 0x53; // 'S'
+const VBS2_MAGIC_3 = 0x32; // '2'
+
+export function isVbs2SnapshotBytes(bytes: Uint8Array): boolean {
+	return (
+		bytes.byteLength >= 4 &&
+		bytes[0] === VBS2_MAGIC_0 &&
+		bytes[1] === VBS2_MAGIC_1 &&
+		bytes[2] === VBS2_MAGIC_2 &&
+		bytes[3] === VBS2_MAGIC_3
+	);
+}
 
 function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
 	const handle = timer as unknown as { unref?: () => void };
@@ -3871,6 +3885,27 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 
 	async clearPersistedNativeSnapshot(): Promise<boolean> {
 		return this.nativeSnapshotStorage.clear(this.nativeSnapshotStorageKey());
+	}
+
+	exportNativeSnapshotBlob(): Blob | null {
+		const bytes = this.saveNativeSnapshot();
+		if (!bytes || !isVbs2SnapshotBytes(bytes)) return null;
+		const copy = new Uint8Array(bytes.byteLength);
+		copy.set(bytes);
+		return new Blob([copy.buffer], { type: 'application/octet-stream' });
+	}
+
+	importNativeSnapshotBuffer(buf: ArrayBuffer | Uint8Array): boolean {
+		let bytes: Uint8Array;
+		if (buf instanceof Uint8Array) {
+			bytes = buf;
+		} else if (buf instanceof ArrayBuffer) {
+			bytes = new Uint8Array(buf);
+		} else {
+			return false;
+		}
+		if (!isVbs2SnapshotBytes(bytes)) return false;
+		return this.restoreNativeSnapshot(bytes);
 	}
 
 	async saveState(): Promise<ArrayBuffer> {

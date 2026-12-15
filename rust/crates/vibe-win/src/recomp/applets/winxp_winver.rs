@@ -618,6 +618,9 @@ pub struct WinXpWinverRecomp {
     pub closed: bool,
     pub exit_code: i32,
     pub pending_actions: Vec<WinverAction>,
+    pub eula_viewer_open: bool,
+    pub hovered_eula: bool,
+    pub ok_pressed: bool,
 }
 
 impl Default for WinXpWinverRecomp {
@@ -692,6 +695,9 @@ impl WinXpWinverRecomp {
             closed: false,
             exit_code: 0,
             pending_actions,
+            eula_viewer_open: false,
+            hovered_eula: false,
+            ok_pressed: false,
         }
     }
 
@@ -706,6 +712,7 @@ impl WinXpWinverRecomp {
                 true
             }
             (IDD_EULA, BN_CLICKED) => {
+                self.eula_viewer_open = !self.eula_viewer_open;
                 self.pending_actions
                     .push(WinverAction::OpenEula("eula.txt"));
                 true
@@ -745,10 +752,320 @@ impl WinXpWinverRecomp {
         false
     }
 
-    /// Renders the live `RecompDialogTree` into an RGBA32 framebuffer.
+    /// Returns `(x, y, w, h)` of the clickable EULA link in client coordinates.
+    pub fn eula_link_rect(width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let y = (height as i32 - 84).max(168);
+        (56, y, (width as i32 - 76).max(160), 18)
+    }
+
+    /// Returns `(x, y, w, h)` of the bottom-right OK button in client coordinates.
+    pub fn ok_button_rect(width: u32, height: u32) -> (i32, i32, i32, i32) {
+        ((width as i32 - 88).max(16), (height as i32 - 34).max(40), 75, 23)
+    }
+
+    /// Handles a left mouse button press on the EULA link or OK button.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.closed {
+            return false;
+        }
+        let (ox, oy, ow, oh) = Self::ok_button_rect(width, height);
+        if x >= ox && x < ox + ow && y >= oy && y < oy + oh {
+            self.ok_pressed = true;
+            return true;
+        }
+        let (ex, ey, ew, eh) = Self::eula_link_rect(width, height);
+        if x >= ex && x < ex + ew && y >= ey && y < ey + eh {
+            return self.wm_command(IDD_EULA, BN_CLICKED);
+        }
+        self.click_at(x, y)
+    }
+
+    /// Updates hover state for the clickable EULA link.
+    pub fn wm_mousemove(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.closed {
+            return false;
+        }
+        let (ex, ey, ew, eh) = Self::eula_link_rect(width, height);
+        let over = x >= ex && x < ex + ew && y >= ey && y < ey + eh;
+        if over != self.hovered_eula {
+            self.hovered_eula = over;
+            return true;
+        }
+        false
+    }
+
+    /// Completes an OK button click on mouse release.
+    pub fn wm_lbuttonup(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if !self.ok_pressed {
+            return false;
+        }
+        self.ok_pressed = false;
+        let (ox, oy, ow, oh) = Self::ok_button_rect(width, height);
+        if x >= ox && x < ox + ow && y >= oy && y < oy + oh {
+            return self.wm_command(IDOK, BN_CLICKED);
+        }
+        true
+    }
+
+    /// Dispatches a Win32 virtual key (`VK_RETURN`, `VK_SPACE`, `VK_ESCAPE`, `'E'` for EULA).
+    pub fn wm_keydown(&mut self, vk: u32) -> bool {
+        if self.closed {
+            return false;
+        }
+        match vk {
+            0x0D => self.press_key(WinverKey::Enter),
+            0x20 => self.press_key(WinverKey::Space),
+            0x1B => {
+                if self.eula_viewer_open {
+                    self.eula_viewer_open = false;
+                    true
+                } else {
+                    self.press_key(WinverKey::Escape)
+                }
+            }
+            0x45 => self.wm_command(IDD_EULA, BN_CLICKED),
+            _ => false,
+        }
+    }
+
+    /// Renders the Windows XP `About Windows` dialog with authentic banner and `draw_text_rgba32`.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
-        self.dialog_tree
-            .render_rgba32(width, height, XP_DIALOG_BG_RGBA)
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&XP_DIALOG_BG_RGBA);
+        }
+
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_shadow = [0x80, 0x80, 0x80, 0xFF];
+        let c_dark = [0x40, 0x40, 0x40, 0xFF];
+
+        // 1. Royal-blue Windows XP header banner + orange accent bar.
+        let banner_h = 68i32.min(h as i32);
+        for py in 0..banner_h {
+            let t = (py as u32 * 255) / (banner_h.max(1) as u32);
+            let r = (18 + (t * 36) / 255) as u8;
+            let g = (58 + (t * 68) / 255) as u8;
+            let b = (158 + (t * 62) / 255) as u8;
+            winver_fill_rect(&mut buf, w, h, 0, py, w as i32, 1, [r, g, b, 0xFF]);
+        }
+        // 4-color Windows XP flag mark on left of banner.
+        winver_fill_rect(&mut buf, w, h, 16, 16, 14, 14, [0xE8, 0x4C, 0x24, 0xFF]);
+        winver_fill_rect(&mut buf, w, h, 32, 16, 14, 14, [0x7C, 0xB8, 0x2F, 0xFF]);
+        winver_fill_rect(&mut buf, w, h, 16, 32, 14, 14, [0x24, 0x98, 0xE8, 0xFF]);
+        winver_fill_rect(&mut buf, w, h, 32, 32, 14, 14, [0xF6, 0xBD, 0x22, 0xFF]);
+
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            58,
+            14,
+            "Microsoft",
+            [0xD8, 0xE8, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::regular(11.0),
+            (w as i32 - 12).max(58),
+        );
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            58,
+            28,
+            "Windows XP",
+            c_white,
+            crate::ported::text_render::TextStyle::bold(18.0),
+            (w as i32 - 12).max(58),
+        );
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            58,
+            49,
+            "Professional",
+            [0xE6, 0xF0, 0xFF, 0xFF],
+            crate::ported::text_render::TextStyle::regular(11.0),
+            (w as i32 - 12).max(58),
+        );
+        // Classic XP orange-gold separator stripe.
+        winver_fill_rect(&mut buf, w, h, 0, banner_h, w as i32, 3, [0xE6, 0x95, 0x28, 0xFF]);
+
+        // 2. Body: either inline EULA preview or standard About Windows details.
+        let max_x = (w as i32 - 16).max(60);
+        if self.eula_viewer_open {
+            let box_h = (h as i32 - banner_h - 60).max(40);
+            winver_fill_rect(&mut buf, w, h, 16, banner_h + 12, (w as i32 - 32).max(40), box_h, c_white);
+            winver_draw_sunken(&mut buf, w, h, 16, banner_h + 12, (w as i32 - 32).max(40), box_h, c_dark, c_white);
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                24,
+                banner_h + 18,
+                "END-USER LICENSE AGREEMENT FOR MICROSOFT SOFTWARE",
+                c_black,
+                crate::ported::text_render::TextStyle::bold(10.5),
+                max_x - 8,
+            );
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                24,
+                banner_h + 36,
+                "IMPORTANT-READ CAREFULLY: This End-User License Agreement (EULA)",
+                c_black,
+                crate::ported::text_render::TextStyle::regular(10.0),
+                max_x - 8,
+            );
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                24,
+                banner_h + 52,
+                "is a legal agreement between you and Microsoft Corporation.",
+                c_black,
+                crate::ported::text_render::TextStyle::regular(10.0),
+                max_x - 8,
+            );
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                24,
+                banner_h + 72,
+                "Click the link below or press Esc to return to About Windows.",
+                c_shadow,
+                crate::ported::text_render::TextStyle::regular(10.0),
+                max_x - 8,
+            );
+        } else {
+            let app_name = self.dialog_tree.get_dlg_item_text(IDD_APPNAME).unwrap_or("Microsoft Windows");
+            let version = self.dialog_tree.get_dlg_item_text(IDD_VERSION).unwrap_or("Version 5.1");
+            let copyright = self.dialog_tree.get_dlg_item_text(IDD_COPYRIGHT).unwrap_or("");
+            let other = self.dialog_tree.get_dlg_item_text(IDD_OTHERSTUFF).unwrap_or("");
+            let user = self.dialog_tree.get_dlg_item_text(IDD_USERNAME).unwrap_or("");
+            let org = self.dialog_tree.get_dlg_item_text(IDD_COMPANYNAME).unwrap_or("");
+
+            let mut cy = banner_h + 14;
+            for line in [app_name, version, copyright] {
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    56,
+                    cy,
+                    line,
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(11.0),
+                    max_x,
+                );
+                cy += 16;
+            }
+            if !other.is_empty() {
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    56,
+                    cy + 2,
+                    other,
+                    [0x8B, 0x1A, 0x1A, 0xFF],
+                    crate::ported::text_render::TextStyle::bold(10.5),
+                    max_x,
+                );
+                cy += 18;
+            }
+            cy += 8;
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                56,
+                cy,
+                "This product is licensed under the terms of the:",
+                c_black,
+                crate::ported::text_render::TextStyle::regular(10.5),
+                max_x,
+            );
+            cy += 18;
+            for lic_line in [user, org] {
+                if !lic_line.is_empty() {
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        72,
+                        cy,
+                        lic_line,
+                        c_black,
+                        crate::ported::text_render::TextStyle::regular(10.5),
+                        max_x,
+                    );
+                    cy += 15;
+                }
+            }
+        }
+
+        // 3. Clickable EULA hyperlink.
+        let (ex, ey, ew, eh) = Self::eula_link_rect(width, height);
+        let link_col = if self.hovered_eula {
+            [0xCC, 0x22, 0x22, 0xFF]
+        } else {
+            [0x00, 0x33, 0x99, 0xFF]
+        };
+        let link_text = if self.eula_viewer_open {
+            "Back to About Windows"
+        } else {
+            "End-User License Agreement"
+        };
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            ex,
+            ey + 2,
+            link_text,
+            link_col,
+            crate::ported::text_render::TextStyle::regular(10.5),
+            (ex + ew).min(max_x),
+        );
+        winver_fill_rect(&mut buf, w, h, ex, ey + eh - 3, 156.min(ew), 1, link_col);
+
+        // 4. Etched divider + physical memory line.
+        let div_y = (h as i32 - 60).max(ey + eh + 4);
+        winver_fill_rect(&mut buf, w, h, 16, div_y, (w as i32 - 32).max(16), 1, c_shadow);
+        winver_fill_rect(&mut buf, w, h, 16, div_y + 1, (w as i32 - 32).max(16), 1, c_white);
+        let mem = self
+            .dialog_tree
+            .get_dlg_item_text(IDD_PHYSICAL_MEM)
+            .unwrap_or("Physical memory available to Windows: 524,288 KB");
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            56,
+            div_y + 8,
+            mem,
+            c_black,
+            crate::ported::text_render::TextStyle::regular(10.5),
+            max_x,
+        );
+
+        // 5. Classic 3D OK button.
+        let (ox, oy, ow, oh) = Self::ok_button_rect(width, height);
+        if self.ok_pressed {
+            winver_fill_rect(&mut buf, w, h, ox, oy, ow, oh, [0xC4, 0xC0, 0xB8, 0xFF]);
+            winver_draw_sunken(&mut buf, w, h, ox, oy, ow, oh, c_dark, c_white);
+        } else {
+            winver_draw_raised(&mut buf, w, h, ox, oy, ow, oh, XP_DIALOG_BG_RGBA, c_white, c_dark);
+        }
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            ox + 28,
+            oy + 6,
+            "OK",
+            c_black,
+            crate::ported::text_render::TextStyle::bold(11.0),
+            ox + ow - 4,
+        );
+
+        buf
     }
 
     fn close_with_result(&mut self, dialog_result: u32) {
@@ -758,6 +1075,65 @@ impl WinXpWinverRecomp {
             .push(WinverAction::EndDialog(dialog_result));
         self.pending_actions.push(WinverAction::PostQuitMessage(0));
     }
+}
+
+fn winver_fill_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    rgba: [u8; 4],
+) {
+    let x0 = x.max(0) as usize;
+    let y0 = y.max(0) as usize;
+    let x1 = (x + rw).clamp(0, w as i32) as usize;
+    let y1 = (y + rh).clamp(0, h as i32) as usize;
+    for py in y0..y1 {
+        let row = py * w * 4;
+        for px in x0..x1 {
+            let idx = row + px * 4;
+            buf[idx..idx + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+fn winver_draw_raised(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    face: [u8; 4],
+    light: [u8; 4],
+    dark: [u8; 4],
+) {
+    winver_fill_rect(buf, w, h, x, y, rw, rh, face);
+    winver_fill_rect(buf, w, h, x, y, rw, 1, light);
+    winver_fill_rect(buf, w, h, x, y, 1, rh, light);
+    winver_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, dark);
+    winver_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, dark);
+}
+
+fn winver_draw_sunken(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    dark: [u8; 4],
+    light: [u8; 4],
+) {
+    winver_fill_rect(buf, w, h, x, y, rw, 1, dark);
+    winver_fill_rect(buf, w, h, x, y, 1, rh, dark);
+    winver_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, light);
+    winver_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, light);
 }
 
 #[cfg(test)]
@@ -986,5 +1362,39 @@ mod tests {
             .contains(&WinverAction::EndDialog(IDCANCEL)));
         // Further commands after close are ignored.
         assert!(!app.press_key(WinverKey::Enter));
+    }
+
+    #[test]
+    fn interactive_eula_hover_click_ok_and_rgba32_frame_diff() {
+        let mut app = WinXpWinverRecomp::new();
+        let (w, h) = (420, 320);
+        let initial = app.render_rgba32(w, h);
+        assert_eq!(initial.len(), (w * h * 4) as usize);
+
+        // Hover and click EULA link -> opens inline EULA viewer and changes RGBA32 output.
+        let (ex, ey, _, _) = WinXpWinverRecomp::eula_link_rect(w, h);
+        assert!(app.wm_mousemove(ex + 10, ey + 6, w, h));
+        assert!(app.hovered_eula);
+        let hovered = app.render_rgba32(w, h);
+        assert_ne!(initial, hovered, "hovering EULA link must change RGBA32 frame");
+
+        assert!(app.wm_lbuttondown(ex + 10, ey + 6, w, h));
+        assert!(app.eula_viewer_open);
+        let eula_open = app.render_rgba32(w, h);
+        assert_ne!(hovered, eula_open, "opening inline EULA viewer must change RGBA32 frame");
+
+        // Escape closes EULA viewer without closing dialog.
+        assert!(app.wm_keydown(0x1B));
+        assert!(!app.eula_viewer_open);
+        assert!(!app.closed);
+
+        // Press and release OK button closes the dialog.
+        let (ox, oy, _, _) = WinXpWinverRecomp::ok_button_rect(w, h);
+        assert!(app.wm_lbuttondown(ox + 12, oy + 10, w, h));
+        assert!(app.ok_pressed);
+        let ok_down = app.render_rgba32(w, h);
+        assert_ne!(initial, ok_down, "pressing OK button must change RGBA32 frame");
+        assert!(app.wm_lbuttonup(ox + 12, oy + 10, w, h));
+        assert!(app.closed);
     }
 }

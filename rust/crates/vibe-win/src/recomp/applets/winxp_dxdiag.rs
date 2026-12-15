@@ -5155,6 +5155,546 @@ impl WinXpDxDiagRecomp {
             _ => false,
         }
     }
+
+    /// Returns `(x, y, w, h)` of top tab `index` (`0..8`) in client coordinates.
+    pub fn tab_rect(index: usize, width: u32) -> (i32, i32, i32, i32) {
+        let count = 8i32;
+        let avail = (width as i32 - 16).max(240);
+        let tw = (avail / count).max(48);
+        (8 + (index as i32) * tw, 8, tw - 2, 22)
+    }
+
+    /// Returns `(x, y, w, h)` of footer button `index` (`0`=Help, `1`=Next Page, `2`=Save All, `3`=Exit).
+    pub fn footer_button_rect(index: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        let y = (height as i32 - 32).max(120);
+        let widths = [74i32, 88, 134, 68];
+        let total_w: i32 = widths.iter().sum::<i32>() + 18;
+        let mut x = (width as i32 - 10 - total_w).max(8);
+        for w in widths.iter().take(index) {
+            x += *w + 6;
+        }
+        (x, y, widths[index.min(3)], 23)
+    }
+
+    /// Returns `(x, y, w, h)` of the Sound Hardware Acceleration slider groove on the Sound tab.
+    pub fn sound_slider_rect(width: u32) -> (i32, i32, i32, i32) {
+        (24, 152, (width as i32 - 160).clamp(120, 280), 18)
+    }
+
+    /// Returns `(x, y, w, h)` of interactive action button `row` (`0..3`) on Display/Sound/Music/Network/MoreHelp tabs.
+    pub fn page_action_button_rect(row: usize, col: usize) -> (i32, i32, i32, i32) {
+        (24 + (col as i32) * 144, 128 + (row as i32) * 28, 136, 22)
+    }
+
+    /// Handles a left mouse click on tabs, active-page controls, or footer buttons.
+    pub fn wm_lbuttondown(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
+        if self.closed || self.active_modal.is_some() {
+            return false;
+        }
+        for i in 0..8 {
+            let (tx, ty, tw, th) = Self::tab_rect(i, width);
+            if x >= tx && x < tx + tw && y >= ty && y < ty + th {
+                return self.main_dlg_proc(WM_NOTIFY, TCN_SELCHANGE, i as u32);
+            }
+        }
+        let footer_cmds = [IDC_HELP_BTN, IDC_NEXTPAGE, IDC_SAVEINFO, IDC_EXIT];
+        for (i, &cmd) in footer_cmds.iter().enumerate() {
+            let (bx, by, bw, bh) = Self::footer_button_rect(i, width, height);
+            if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                return self.main_dlg_proc(WM_COMMAND, cmd, 0);
+            }
+        }
+        match self.active_tab {
+            DxDiagTab::Display => {
+                let btns = [
+                    (0, 0, IDC_TOGGLE_DDRAW),
+                    (0, 1, IDC_TEST_DDRAW),
+                    (1, 0, IDC_TOGGLE_D3D),
+                    (1, 1, IDC_TEST_D3D),
+                    (2, 0, IDC_TOGGLE_AGP),
+                ];
+                for (r, c, cmd) in btns {
+                    let (bx, by, bw, bh) = Self::page_action_button_rect(r, c);
+                    if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                        return self.tab_page_dlg_proc(WM_COMMAND, cmd, 0);
+                    }
+                }
+            }
+            DxDiagTab::Sound => {
+                let (sx, sy, sw, sh) = Self::sound_slider_rect(width);
+                if x >= sx - 4 && x <= sx + sw + 4 && y >= sy - 4 && y <= sy + sh + 4 {
+                    let rel = (x - sx).clamp(0, sw) as u32;
+                    let level = ((rel * 3 + (sw as u32) / 2) / (sw as u32).max(1)).min(3);
+                    return self.tab_page_dlg_proc(WM_HSCROLL, level << 16, 0);
+                }
+                let (bx, by, bw, bh) = Self::page_action_button_rect(2, 0);
+                if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                    return self.tab_page_dlg_proc(WM_COMMAND, IDC_TEST_DSOUND, 0);
+                }
+            }
+            DxDiagTab::Music => {
+                let (bx, by, bw, bh) = Self::page_action_button_rect(1, 0);
+                if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                    return self.tab_page_dlg_proc(WM_COMMAND, IDC_TEST_DMUSIC, 0);
+                }
+            }
+            DxDiagTab::Network => {
+                let (bx, by, bw, bh) = Self::page_action_button_rect(1, 0);
+                if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                    return self.tab_page_dlg_proc(WM_COMMAND, IDC_TEST_DPLAY, 0);
+                }
+                let (vx, vy, vw, vh) = Self::page_action_button_rect(1, 1);
+                if x >= vx && x < vx + vw && y >= vy && y < vy + vh {
+                    return self.tab_page_dlg_proc(WM_COMMAND, IDC_DPLAY_VOICE_BTN, 0);
+                }
+            }
+            DxDiagTab::MoreHelp => {
+                let (bx, by, bw, bh) = Self::page_action_button_rect(1, 0);
+                if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                    return self.tab_page_dlg_proc(WM_COMMAND, IDC_OVERRIDE_BTN, 0);
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Handles keyboard navigation (`Left`/`Right` tabs, `Tab` next page, `F1` help, `Esc` close).
+    pub fn wm_keydown(&mut self, vk: u32) -> bool {
+        if self.closed {
+            return false;
+        }
+        if self.active_modal.is_some() {
+            if vk == 0x1B {
+                self.active_modal = None;
+                return true;
+            }
+            return false;
+        }
+        match vk {
+            0x25 => {
+                // VK_LEFT -> previous tab
+                let prev = self.active_tab.index().saturating_sub(1);
+                self.main_dlg_proc(WM_NOTIFY, TCN_SELCHANGE, prev as u32)
+            }
+            0x27 => {
+                // VK_RIGHT -> next tab
+                let next = (self.active_tab.index() + 1).min(7);
+                self.main_dlg_proc(WM_NOTIFY, TCN_SELCHANGE, next as u32)
+            }
+            0x09 => self.main_dlg_proc(WM_COMMAND, IDC_NEXTPAGE, 0),
+            0x70 => self.main_dlg_proc(WM_COMMAND, IDC_HELP_BTN, 0),
+            0x1B => self.main_dlg_proc(WM_COMMAND, IDC_EXIT, 0),
+            _ => false,
+        }
+    }
+
+    /// Renders either the active modal dialog or the interactive 8-tab DirectX Diagnostic Tool to RGBA32.
+    pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let bg = [0xD4, 0xD0, 0xC8, 0xFF];
+        if let Some(modal) = &self.active_modal {
+            return modal.render_rgba32(width, height, bg);
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_shadow = [0x80, 0x80, 0x80, 0xFF];
+        let c_dark = [0x40, 0x40, 0x40, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_accent = [0x0A, 0x24, 0x6A, 0xFF];
+
+        // 1. 8-tab strip.
+        let tab_labels = [
+            "System", "DX Files", "Display", "Sound", "Music", "Input", "Network", "Help",
+        ];
+        for (i, label) in tab_labels.iter().enumerate() {
+            let (tx, ty, tw, th) = Self::tab_rect(i, width);
+            let active = self.active_tab.index() == i;
+            let y_adj = if active { ty - 2 } else { ty };
+            let h_adj = if active { th + 3 } else { th };
+            let face = if active { [0xEC, 0xE9, 0xD8, 0xFF] } else { bg };
+            dxdiag_draw_raised(&mut buf, w, h, tx, y_adj, tw, h_adj, face, c_white, c_dark);
+            if active {
+                dxdiag_fill_rect(&mut buf, w, h, tx + 1, y_adj + h_adj - 1, tw - 2, 2, face);
+            }
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                tx + 5,
+                y_adj + 5,
+                label,
+                c_black,
+                if active {
+                    crate::ported::text_render::TextStyle::bold(10.0)
+                } else {
+                    crate::ported::text_render::TextStyle::regular(10.0)
+                },
+                (tx + tw - 3).max(tx + 5),
+            );
+        }
+
+        // 2. Main tab page container.
+        let page_x = 8i32;
+        let page_y = 30i32;
+        let page_w = (w as i32 - 16).max(160);
+        let page_h = (h as i32 - 70).max(120);
+        let page_bg = [0xEC, 0xE9, 0xD8, 0xFF];
+        dxdiag_draw_raised(&mut buf, w, h, page_x, page_y, page_w, page_h, page_bg, c_white, c_dark);
+
+        let max_x = page_x + page_w - 12;
+        let heading = match self.active_tab {
+            DxDiagTab::System => "System Information",
+            DxDiagTab::DirectXFiles => "DirectX Files",
+            DxDiagTab::Display => "DirectX Features - Display",
+            DxDiagTab::Sound => "DirectX Features - Sound",
+            DxDiagTab::Music => "DirectMusic Ports & Synthesizer",
+            DxDiagTab::Input => "DirectInput Devices",
+            DxDiagTab::Network => "DirectPlay Service Providers",
+            DxDiagTab::MoreHelp => "DirectX Diagnostic Tools",
+        };
+        crate::ported::text_render::draw_text_rgba32(
+            &mut buf,
+            w,
+            page_x + 14,
+            page_y + 12,
+            heading,
+            c_accent,
+            crate::ported::text_render::TextStyle::bold(12.0),
+            max_x,
+        );
+        dxdiag_fill_rect(&mut buf, w, h, page_x + 14, page_y + 30, page_w - 28, 1, c_shadow);
+
+        match self.active_tab {
+            DxDiagTab::System => {
+                let rows = [
+                    "Operating System: Microsoft Windows XP Professional (5.1, Build 2600)",
+                    "System Manufacturer: vibeOS Virtual Machine",
+                    "Processor: x86 Family 6 Model 15, ~2400 MHz",
+                    "Memory: 512MB RAM",
+                    "DirectX Version: DirectX 9.0c (4.09.0000.0904)",
+                ];
+                for (i, line) in rows.iter().enumerate() {
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        page_x + 16,
+                        page_y + 42 + (i as i32) * 18,
+                        line,
+                        c_black,
+                        crate::ported::text_render::TextStyle::regular(10.5),
+                        max_x,
+                    );
+                }
+            }
+            DxDiagTab::DirectXFiles => {
+                let files = [
+                    "ddraw.dll      5.03.2600.5512  Final Retail  Signed",
+                    "d3d9.dll       5.03.2600.5512  Final Retail  Signed",
+                    "dsound.dll     5.03.2600.5512  Final Retail  Signed",
+                    "dinput8.dll    5.03.2600.5512  Final Retail  Signed",
+                    "dplayx.dll     5.03.2600.5512  Final Retail  Signed",
+                ];
+                dxdiag_fill_rect(&mut buf, w, h, page_x + 14, page_y + 38, page_w - 28, 110, c_white);
+                dxdiag_draw_sunken(&mut buf, w, h, page_x + 14, page_y + 38, page_w - 28, 110, c_dark, c_white);
+                for (i, line) in files.iter().enumerate() {
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        page_x + 20,
+                        page_y + 46 + (i as i32) * 18,
+                        line,
+                        c_black,
+                        crate::ported::text_render::TextStyle::regular(10.0),
+                        max_x - 8,
+                    );
+                }
+            }
+            DxDiagTab::Display => {
+                let status_line = format!(
+                    "DirectDraw: {}   Direct3D: {}   AGP Texture: {}",
+                    if self.ddraw_accel_enabled { "Enabled" } else { "Disabled" },
+                    if self.d3d_accel_enabled { "Enabled" } else { "Disabled" },
+                    if self.agp_accel_enabled { "Enabled" } else { "Disabled" },
+                );
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    page_x + 16,
+                    page_y + 44,
+                    &status_line,
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.5),
+                    max_x,
+                );
+                let btns = [
+                    (0, 0, if self.ddraw_accel_enabled { "Disable DirectDraw" } else { "Enable DirectDraw" }),
+                    (0, 1, "Test DirectDraw"),
+                    (1, 0, if self.d3d_accel_enabled { "Disable Direct3D" } else { "Enable Direct3D" }),
+                    (1, 1, "Test Direct3D"),
+                    (2, 0, if self.agp_accel_enabled { "Disable AGP" } else { "Enable AGP" }),
+                ];
+                for (r, c, lbl) in btns {
+                    let (bx, by, bw, bh) = Self::page_action_button_rect(r, c);
+                    dxdiag_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        bx + 8,
+                        by + 5,
+                        lbl,
+                        c_black,
+                        crate::ported::text_render::TextStyle::regular(10.0),
+                        (bx + bw - 4).max(bx + 8),
+                    );
+                }
+            }
+            DxDiagTab::Sound => {
+                let level_name = match self.sound_accel_level {
+                    0 => "No acceleration",
+                    1 => "Basic acceleration",
+                    2 => "Standard acceleration",
+                    _ => "Full acceleration",
+                };
+                let lbl = format!("Hardware Sound Acceleration Level: {}", level_name);
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    page_x + 16,
+                    page_y + 44,
+                    &lbl,
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.5),
+                    max_x,
+                );
+                let (sx, sy, sw, sh) = Self::sound_slider_rect(width);
+                dxdiag_draw_sunken(&mut buf, w, h, sx, sy + sh / 2 - 2, sw, 4, c_shadow, c_white);
+                for tick in 0..=3 {
+                    let tx = sx + (tick * (sw - 1)) / 3;
+                    dxdiag_fill_rect(&mut buf, w, h, tx, sy + sh - 3, 1, 4, c_dark);
+                }
+                let thumb_x = sx + ((self.sound_accel_level.min(3) as i32) * (sw - 10).max(1)) / 3;
+                dxdiag_draw_raised(&mut buf, w, h, thumb_x, sy + 1, 10, sh - 2, bg, c_white, c_dark);
+
+                let (bx, by, bw, bh) = Self::page_action_button_rect(2, 0);
+                dxdiag_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    bx + 8,
+                    by + 5,
+                    "Test DirectSound",
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.0),
+                    (bx + bw - 4).max(bx + 8),
+                );
+            }
+            DxDiagTab::Music => {
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    page_x + 16,
+                    page_y + 44,
+                    "Default Port: Microsoft Synthesizer (Software)",
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.5),
+                    max_x,
+                );
+                let (bx, by, bw, bh) = Self::page_action_button_rect(1, 0);
+                dxdiag_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    bx + 8,
+                    by + 5,
+                    "Test DirectMusic",
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.0),
+                    (bx + bw - 4).max(bx + 8),
+                );
+            }
+            DxDiagTab::Input => {
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    page_x + 16,
+                    page_y + 44,
+                    "Attached Devices: Mouse (PS/2), Keyboard (Enhanced 101/102-Key)",
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.5),
+                    max_x,
+                );
+            }
+            DxDiagTab::Network => {
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    page_x + 16,
+                    page_y + 44,
+                    "Registered DirectPlay Service Providers: TCP/IP, Serial, Modem",
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.5),
+                    max_x,
+                );
+                for (c, lbl) in [(0, "Test DirectPlay"), (1, "DirectPlay Voice")] {
+                    let (bx, by, bw, bh) = Self::page_action_button_rect(1, c);
+                    dxdiag_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        bx + 8,
+                        by + 5,
+                        lbl,
+                        c_black,
+                        crate::ported::text_render::TextStyle::regular(10.0),
+                        (bx + bw - 4).max(bx + 8),
+                    );
+                }
+            }
+            DxDiagTab::MoreHelp => {
+                let hz_line = match self.override_refresh_hz {
+                    Some(hz) => format!("DirectDraw Refresh Rate Override: {} Hz", hz),
+                    None => "DirectDraw Refresh Rate Override: Default".to_string(),
+                };
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    page_x + 16,
+                    page_y + 44,
+                    &hz_line,
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.5),
+                    max_x,
+                );
+                let (bx, by, bw, bh) = Self::page_action_button_rect(1, 0);
+                dxdiag_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    bx + 8,
+                    by + 5,
+                    "Override...",
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.0),
+                    (bx + bw - 4).max(bx + 8),
+                );
+            }
+        }
+
+        // 3. Notes box inside bottom of tab page.
+        let notes_y = page_y + page_h - 54;
+        if notes_y > page_y + 60 {
+            dxdiag_fill_rect(&mut buf, w, h, page_x + 14, notes_y, page_w - 28, 42, c_white);
+            dxdiag_draw_sunken(&mut buf, w, h, page_x + 14, notes_y, page_w - 28, 42, c_dark, c_white);
+            let note = if let Some(ev) = self.events.last() {
+                format!("Notes: Last diagnostic event: {:?}", ev)
+            } else {
+                "Notes: No problems found.".to_string()
+            };
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                page_x + 20,
+                notes_y + 10,
+                &note,
+                c_black,
+                crate::ported::text_render::TextStyle::regular(10.0),
+                max_x - 8,
+            );
+        }
+
+        // 4. Footer command buttons.
+        let next_enabled = self.active_tab != DxDiagTab::MoreHelp;
+        let footer_labels = [
+            ("Help", true),
+            ("Next Page", next_enabled),
+            ("Save All Information...", true),
+            ("Exit", true),
+        ];
+        for (i, (lbl, enabled)) in footer_labels.iter().enumerate() {
+            let (bx, by, bw, bh) = Self::footer_button_rect(i, width, height);
+            dxdiag_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
+            let fg = if *enabled { c_black } else { c_shadow };
+            crate::ported::text_render::draw_text_rgba32(
+                &mut buf,
+                w,
+                bx + 8,
+                by + 6,
+                lbl,
+                fg,
+                crate::ported::text_render::TextStyle::regular(10.5),
+                (bx + bw - 4).max(bx + 8),
+            );
+        }
+
+        buf
+    }
+}
+
+fn dxdiag_fill_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    rgba: [u8; 4],
+) {
+    let x0 = x.max(0) as usize;
+    let y0 = y.max(0) as usize;
+    let x1 = (x + rw).clamp(0, w as i32) as usize;
+    let y1 = (y + rh).clamp(0, h as i32) as usize;
+    for py in y0..y1 {
+        let row = py * w * 4;
+        for px in x0..x1 {
+            let idx = row + px * 4;
+            buf[idx..idx + 4].copy_from_slice(&rgba);
+        }
+    }
+}
+
+fn dxdiag_draw_raised(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    face: [u8; 4],
+    light: [u8; 4],
+    dark: [u8; 4],
+) {
+    dxdiag_fill_rect(buf, w, h, x, y, rw, rh, face);
+    dxdiag_fill_rect(buf, w, h, x, y, rw, 1, light);
+    dxdiag_fill_rect(buf, w, h, x, y, 1, rh, light);
+    dxdiag_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, dark);
+    dxdiag_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, dark);
+}
+
+fn dxdiag_draw_sunken(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    dark: [u8; 4],
+    light: [u8; 4],
+) {
+    dxdiag_fill_rect(buf, w, h, x, y, rw, 1, dark);
+    dxdiag_fill_rect(buf, w, h, x, y, 1, rh, dark);
+    dxdiag_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, light);
+    dxdiag_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, light);
 }
 
 #[cfg(test)]
@@ -5310,6 +5850,45 @@ mod tests {
         assert!(app.main_dlg_proc(WM_COMMAND, IDC_EXIT, 0));
         assert!(app.closed);
         assert!(app.events.contains(&DxDiagEvent::ExitRequested));
+    }
+
+    #[test]
+    fn interactive_dxdiag_tabs_sliders_buttons_and_rgba32_frame_diff() {
+        let mut app = WinXpDxDiagRecomp::new();
+        let (w, h) = (560, 360);
+        let sys_frame = app.render_rgba32(w, h);
+        assert_eq!(sys_frame.len(), (w * h * 4) as usize);
+
+        // Click Display tab (index 2).
+        let (tx, ty, _, _) = WinXpDxDiagRecomp::tab_rect(2, w);
+        assert!(app.wm_lbuttondown(tx + 8, ty + 8, w, h));
+        assert_eq!(app.active_tab, DxDiagTab::Display);
+        let disp_frame = app.render_rgba32(w, h);
+        assert_ne!(sys_frame, disp_frame, "clicking Display tab must change RGBA32 output");
+
+        // Toggle DirectDraw acceleration via button click.
+        let (bx, by, _, _) = WinXpDxDiagRecomp::page_action_button_rect(0, 0);
+        assert!(app.wm_lbuttondown(bx + 10, by + 8, w, h));
+        assert!(!app.ddraw_accel_enabled);
+
+        // Press Right arrow to switch to Sound tab, then click Sound acceleration slider near Basic (level 1).
+        assert!(app.wm_keydown(0x27));
+        assert_eq!(app.active_tab, DxDiagTab::Sound);
+        let snd_before = app.render_rgba32(w, h);
+        let (sx, sy, sw, sh) = WinXpDxDiagRecomp::sound_slider_rect(w);
+        assert!(app.wm_lbuttondown(sx + sw / 3, sy + sh / 2, w, h));
+        assert_eq!(app.sound_accel_level, 1);
+        let snd_after = app.render_rgba32(w, h);
+        assert_ne!(snd_before, snd_after, "moving sound acceleration slider must change RGBA32 output");
+
+        // Click Next Page footer button (index 1) -> advances to Music tab.
+        let (nx, ny, _, _) = WinXpDxDiagRecomp::footer_button_rect(1, w, h);
+        assert!(app.wm_lbuttondown(nx + 10, ny + 8, w, h));
+        assert_eq!(app.active_tab, DxDiagTab::Music);
+
+        // Press Escape -> exits cleanly.
+        assert!(app.wm_keydown(0x1B));
+        assert!(app.closed);
     }
 }
 
