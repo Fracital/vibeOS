@@ -2769,6 +2769,19 @@ impl<'a> CharmapCanvas<'a> {
     }
 
     fn draw_text(&mut self, x: i32, y: i32, text: &str, rgba: [u8; 4]) {
+        if crate::ported::text_render::has_host_text_renderer() {
+            crate::ported::text_render::draw_text_rgba32(
+                self.buf,
+                self.w as usize,
+                x,
+                y,
+                text,
+                rgba,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                self.w,
+            );
+            return;
+        }
         let mut cx = x;
         for ch in text.chars() {
             self.draw_glyph_scaled(ch, cx, y, 1, rgba, false);
@@ -2777,6 +2790,19 @@ impl<'a> CharmapCanvas<'a> {
     }
 
     fn draw_text_clipped(&mut self, x: i32, y: i32, text: &str, max_w: i32, rgba: [u8; 4]) {
+        if crate::ported::text_render::has_host_text_renderer() {
+            crate::ported::text_render::draw_text_rgba32(
+                self.buf,
+                self.w as usize,
+                x,
+                y,
+                text,
+                rgba,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                (x + max_w.max(0)).min(self.w),
+            );
+            return;
+        }
         let mut cx = x;
         for ch in text.chars() {
             if cx + 5 > x + max_w {
@@ -2796,6 +2822,22 @@ impl<'a> CharmapCanvas<'a> {
         rgba: [u8; 4],
         is_symbol: bool,
     ) {
+        if !is_symbol && crate::ported::text_render::has_host_text_renderer() {
+            let mut utf8 = [0u8; 4];
+            let s = ch.encode_utf8(&mut utf8);
+            let size_px = (11.0 * (scale.max(1) as f32)).clamp(11.0, 48.0);
+            crate::ported::text_render::draw_text_rgba32(
+                self.buf,
+                self.w as usize,
+                x,
+                y,
+                s,
+                rgba,
+                crate::ported::text_render::TextStyle::regular(size_px),
+                self.w,
+            );
+            return;
+        }
         let rows = glyph_5x7(ch, is_symbol);
         for (ry, &bits) in rows.iter().enumerate() {
             for rx in 0..5 {

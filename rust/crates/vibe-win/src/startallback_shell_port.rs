@@ -427,6 +427,33 @@ impl OrbStripSpec {
     }
 }
 
+/// Visual parameters for the Windows 7 Start Orb gloss crescent, subtle outer cyan glow,
+/// and centered 4-color Windows flag emblem across Normal / Hot / Pressed states.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrbGlossProfile {
+    /// Upper elliptical gloss crescent peak opacity (`0.0..=1.0`).
+    pub top_gloss_alpha: f32,
+    /// Subtle outer radial cyan glow radius in pixels beyond the orb rim.
+    pub outer_glow_radius_px: i32,
+    /// Subtle outer radial cyan glow peak opacity (`0.0..=1.0`).
+    pub outer_glow_alpha: f32,
+    /// Outer glow tint color (`#48D0FF`).
+    pub outer_glow_color: Rgba8,
+    /// Centered 4-color Windows flag bounding box inside `dest_rect`.
+    pub flag_rect: RectI32,
+}
+
+impl OrbState {
+    /// Returns `(top_gloss_alpha, outer_glow_radius_px, outer_glow_alpha)` for this orb state.
+    pub const fn gloss_metrics(self) -> (f32, i32, f32) {
+        match self {
+            Self::Normal => (0.52, 3, 0.24),
+            Self::Hot => (0.68, 5, 0.54),
+            Self::Pressed => (0.76, 6, 0.68),
+        }
+    }
+}
+
 /// Compositor snapshot for painting the Start Orb with buffered crossfade.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbRenderFrame {
@@ -438,6 +465,34 @@ pub struct OrbRenderFrame {
     pub to_state: OrbState,
     pub to_src_rect: RectI32,
     pub to_alpha: f32,
+}
+
+impl OrbRenderFrame {
+    /// Computes blended gloss crescent, outer hover/open glow, and exact centered
+    /// 4-color Windows flag rectangle for this crossfade frame.
+    pub fn gloss_profile(&self) -> OrbGlossProfile {
+        let (fg, fr, fa) = self.from_state.gloss_metrics();
+        let (tg, tr, ta) = self.to_state.gloss_metrics();
+        let w_from = clamp_unit(self.from_alpha);
+        let w_to = clamp_unit(self.to_alpha);
+        let denom = (w_from + w_to).max(0.0001);
+        let top_gloss_alpha = clamp_unit((fg * w_from + tg * w_to) / denom);
+        let outer_glow_radius_px =
+            ((fr as f32 * w_from + tr as f32 * w_to) / denom).round() as i32;
+        let outer_glow_alpha = clamp_unit((fa * w_from + ta * w_to) / denom);
+
+        // Center the 4-color flag cleanly inside the orb circle (even symmetry around orb center).
+        let flag_size = ((self.dest_rect.width.min(self.dest_rect.height) * 14) / 54).max(10);
+        let flag_x = self.dest_rect.x + (self.dest_rect.width - flag_size) / 2;
+        let flag_y = self.dest_rect.y + (self.dest_rect.height - flag_size) / 2;
+        OrbGlossProfile {
+            top_gloss_alpha,
+            outer_glow_radius_px,
+            outer_glow_alpha,
+            outer_glow_color: Rgba8::new(0x48, 0xD0, 0xFF, (outer_glow_alpha * 255.0).round() as u8),
+            flag_rect: RectI32::new(flag_x, flag_y, flag_size, flag_size),
+        }
+    }
 }
 
 /// Start Orb state machine with 180 ms hover crossfade, instant press,
@@ -628,6 +683,37 @@ impl AeroGlassPillVisual {
             corner_radius_px: 3,
         }
     }
+}
+
+/// Windows 7 Aero Glass window frame reflection bands and inner 1px white highlight border.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AeroGlassFrameSpec {
+    pub outer_border: Rgba8,
+    pub inner_white_highlight: Rgba8,
+    pub primary_reflection_alpha: u8,
+    pub secondary_reflection_alpha: u8,
+    pub top_gloss_shelf_alpha: u8,
+}
+
+impl AeroGlassFrameSpec {
+    /// Active Windows 7 Aero Glass frame: crisp inner 1px white highlight border
+    /// and pronounced diagonal DWM reflection ribbons.
+    pub const ACTIVE: Self = Self {
+        outer_border: Rgba8::new(0x1D, 0x35, 0x4D, 0xE6),
+        inner_white_highlight: Rgba8::new(0xFF, 0xFF, 0xFF, 0xC8),
+        primary_reflection_alpha: 0x32,
+        secondary_reflection_alpha: 0x1A,
+        top_gloss_shelf_alpha: 0x22,
+    };
+
+    /// Inactive Windows 7 Aero Glass frame: softer inner rim and muted diagonal reflections.
+    pub const INACTIVE: Self = Self {
+        outer_border: Rgba8::new(0x4A, 0x60, 0x76, 0xB8),
+        inner_white_highlight: Rgba8::new(0xFF, 0xFF, 0xFF, 0x70),
+        primary_reflection_alpha: 0x18,
+        secondary_reflection_alpha: 0x0C,
+        top_gloss_shelf_alpha: 0x10,
+    };
 }
 
 /// Left-pane MFU (Most Frequently Used) or pinned program entry.
@@ -2090,6 +2176,48 @@ mod tests {
         assert_eq!(
             buttons[3].stack_tab_rects[1].x,
             buttons[3].stack_tab_rects[0].right()
+        );
+    }
+
+    #[test]
+    fn start_orb_gloss_profile_and_aero_frame_spec() {
+        let mut orb = StartOrbController::win7_default();
+        let idle = orb.render_frame(0, 1040).gloss_profile();
+
+        // Flag is centered inside the 54x54 orb dest rect.
+        let dest = orb.dest_rect(0, 1040);
+        let orb_cx = dest.x + dest.width / 2;
+        let orb_cy = dest.y + dest.height / 2;
+        let flag_cx = idle.flag_rect.x + idle.flag_rect.width / 2;
+        let flag_cy = idle.flag_rect.y + idle.flag_rect.height / 2;
+        assert!((orb_cx - flag_cx).abs() <= 1);
+        assert!((orb_cy - flag_cy).abs() <= 1);
+
+        // Hovering increases outer glow radius, outer glow alpha, and top gloss highlight.
+        orb.on_pointer_enter();
+        orb.tick(ORB_HOVER_FADE_MS);
+        let hot = orb.render_frame(0, 1040).gloss_profile();
+        assert!(hot.outer_glow_alpha > idle.outer_glow_alpha);
+        assert!(hot.outer_glow_radius_px > idle.outer_glow_radius_px);
+        assert!(hot.top_gloss_alpha > idle.top_gloss_alpha);
+
+        // Opening Start Menu snaps to Pressed with strongest glow and gloss.
+        orb.set_menu_open(true);
+        let open = orb.render_frame(0, 1040).gloss_profile();
+        assert!(open.outer_glow_alpha > hot.outer_glow_alpha);
+        assert!(open.top_gloss_alpha > hot.top_gloss_alpha);
+
+        // Active Aero Glass frame has brighter 1px white inner highlight and stronger diagonal reflections.
+        assert_eq!(AeroGlassFrameSpec::ACTIVE.inner_white_highlight.r, 0xFF);
+        assert_eq!(AeroGlassFrameSpec::ACTIVE.inner_white_highlight.g, 0xFF);
+        assert_eq!(AeroGlassFrameSpec::ACTIVE.inner_white_highlight.b, 0xFF);
+        assert!(
+            AeroGlassFrameSpec::ACTIVE.inner_white_highlight.a
+                > AeroGlassFrameSpec::INACTIVE.inner_white_highlight.a
+        );
+        assert!(
+            AeroGlassFrameSpec::ACTIVE.primary_reflection_alpha
+                > AeroGlassFrameSpec::INACTIVE.primary_reflection_alpha
         );
     }
 }

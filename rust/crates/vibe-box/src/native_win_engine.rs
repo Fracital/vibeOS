@@ -140,7 +140,8 @@ use vibe_win::ported::explorer::{
 use vibe_win::recomp::core_c_ports::edge_fluent_c::EdgeFluentApp;
 use vibe_win::ported::text_render::{
     FontSmoothingModeGuard, HostTextRendererGuard, TextStyle as PortedTextStyle,
-    WindowsFontSmoothingMode, install_font_smoothing_mode, install_host_text_renderer,
+    WindowsFontSmoothingMode, blend_cleartype_rgb_pixel, current_font_smoothing_mode,
+    install_font_smoothing_mode, install_host_text_renderer,
 };
 use vibe_win::ported::edition_app_variants::{
     Rect as VariantRect, Rgba as VariantRgba,
@@ -668,19 +669,25 @@ enum HelpOpenMode {
 const DEFAULT_WIDTH: u32 = 1024;
 const DEFAULT_HEIGHT: u32 = 768;
 
+const VHC_GLYPH_MODE_GRAY: c_int = 0;
+const VHC_GLYPH_MODE_MONO: c_int = 1;
+const VHC_GLYPH_MODE_LCD: c_int = 2;
+
 unsafe extern "C" {
     fn vhc_font_open(path: *const c_char) -> c_int;
     fn vhc_font_metrics(face: c_int, px: f32, ascent: *mut f32, descent: *mut f32);
-    fn vhc_glyph(
+    fn vhc_glyph_mode(
         face: c_int,
         px: f32,
         cp: u32,
+        mode: c_int,
         w: *mut c_int,
         h: *mut c_int,
         pitch: *mut c_int,
         left: *mut c_int,
         top: *mut c_int,
         advance: *mut f32,
+        channels: *mut c_int,
     ) -> *const u8;
 }
 
@@ -3363,6 +3370,7 @@ struct CachedGlyph {
     left: i32,
     top: i32,
     advance: f32,
+    channels: u8,
     cov: Vec<u8>,
 }
 
@@ -3370,7 +3378,7 @@ struct CachedGlyph {
 struct FtFontCache {
     faces: HashMap<FontStyle, i32>,
     metrics: HashMap<(i32, u32), (f32, f32)>,
-    glyphs: HashMap<(i32, u32, u32), Option<Arc<CachedGlyph>>>,
+    glyphs: HashMap<(i32, u32, u32, u8), Option<Arc<CachedGlyph>>>,
 }
 
 static FT_CACHE: OnceLock<Mutex<FtFontCache>> = OnceLock::new();
@@ -3521,34 +3529,64 @@ fn ft_metrics(face: i32, px: f32) -> (f32, f32) {
     (asc, desc)
 }
 
-fn ft_glyph(face: i32, px: f32, cp: u32) -> Option<Arc<CachedGlyph>> {
+fn ft_glyph_for_mode(face: i32, px: f32, cp: u32, mode: u8) -> Option<Arc<CachedGlyph>> {
     if face < 0 {
         return None;
     }
-    let key = (face, (px * 4.0).round() as u32, cp);
+    let key = (face, (px * 4.0).round() as u32, cp, mode);
     let cache = FT_CACHE.get_or_init(|| Mutex::new(FtFontCache::default()));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(g) = guard.glyphs.get(&key) {
         return g.clone();
     }
     let g = crate::native::with_engine_lock(|| {
-        let (mut w, mut h, mut pitch, mut left, mut top, mut adv) = (0, 0, 0, 0, 0, 0f32);
+        let (mut w, mut h, mut pitch, mut left, mut top, mut adv, mut ch) =
+            (0, 0, 0, 0, 0, 0f32, 1);
         let p = unsafe {
-            vhc_glyph(face, px, cp, &mut w, &mut h, &mut pitch, &mut left, &mut top, &mut adv)
+            vhc_glyph_mode(
+                face,
+                px,
+                cp,
+                mode as c_int,
+                &mut w,
+                &mut h,
+                &mut pitch,
+                &mut left,
+                &mut top,
+                &mut adv,
+                &mut ch,
+            )
         };
         if p.is_null() {
             None
         } else {
-            let mut cov = vec![0u8; (w.max(0) as usize) * (h.max(0) as usize)];
+            let channels = if ch == 3 { 3u8 } else { 1u8 };
+            let row_bytes = (w.max(0) as usize) * (channels as usize);
+            let mut cov = vec![0u8; row_bytes * (h.max(0) as usize)];
             for y in 0..h {
-                let row = unsafe { std::slice::from_raw_parts(p.offset((y * pitch) as isize), w as usize) };
-                cov[(y * w) as usize..((y + 1) * w) as usize].copy_from_slice(row);
+                let row = unsafe {
+                    std::slice::from_raw_parts(p.offset((y * pitch) as isize), row_bytes)
+                };
+                cov[(y as usize) * row_bytes..((y + 1) as usize) * row_bytes]
+                    .copy_from_slice(row);
             }
-            Some(Arc::new(CachedGlyph { w, h, left, top, advance: adv, cov }))
+            Some(Arc::new(CachedGlyph {
+                w,
+                h,
+                left,
+                top,
+                advance: adv,
+                channels,
+                cov,
+            }))
         }
     });
     guard.glyphs.insert(key, g.clone());
     g
+}
+
+fn ft_glyph(face: i32, px: f32, cp: u32) -> Option<Arc<CachedGlyph>> {
+    ft_glyph_for_mode(face, px, cp, VHC_GLYPH_MODE_GRAY as u8)
 }
 
 fn measure_text_ft(style: FontStyle, px: f32, text: &str) -> (f32, f32, f32) {
@@ -3676,9 +3714,27 @@ fn text_gamma_luts() -> &'static ([u8; 256], [u8; 256]) {
     })
 }
 
-/// Draws FreeType text where `y` is the top of the text box.
-/// Uses 1-bit binary thresholding for aliased Classic fonts and gamma-sharpened AA for XP/modern.
-fn draw_text_ft_rgba_slice(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+enum FtTextSmoothing {
+    Mono1Bit,
+    GrayscaleAa,
+    ClearType(WindowsFontSmoothingMode),
+}
+
+fn resolve_ft_text_smoothing(style: FontStyle, mode: WindowsFontSmoothingMode) -> FtTextSmoothing {
+    if style.is_aliased() || mode == WindowsFontSmoothingMode::Aliased1Bit {
+        FtTextSmoothing::Mono1Bit
+    } else {
+        FtTextSmoothing::ClearType(mode)
+    }
+}
+
+/// Draws FreeType text where `y` is the top of the text box, using an explicit
+/// smoothing pipeline: 1-bit monochrome (`FT_LOAD_TARGET_MONO`), 8-bit grayscale AA
+/// (`FT_LOAD_TARGET_LIGHT`), or 3-channel RGB ClearType (`FT_LOAD_TARGET_LCD`).
+#[allow(clippy::too_many_arguments)]
+fn draw_text_ft_rgba_slice_with_smoothing(
     pixels: &mut [u8],
     width: u32,
     height: u32,
@@ -3689,13 +3745,18 @@ fn draw_text_ft_rgba_slice(
     text: &str,
     col: Rgba8,
     max_x: i32,
+    smoothing: FtTextSmoothing,
 ) {
     let face = ft_face(style);
-    if face < 0 || width == 0 || height == 0 {
+    if face < 0 || width == 0 || height == 0 || col.a == 0 {
         return;
     }
+    let glyph_mode = match smoothing {
+        FtTextSmoothing::Mono1Bit => VHC_GLYPH_MODE_MONO as u8,
+        FtTextSmoothing::GrayscaleAa => VHC_GLYPH_MODE_GRAY as u8,
+        FtTextSmoothing::ClearType(_) => VHC_GLYPH_MODE_LCD as u8,
+    };
     let (lut_classic_xp, lut_modern) = text_gamma_luts();
-    let is_aliased = style.is_aliased();
     let use_xp_lut = matches!(
         style,
         FontStyle::TahomaRegular
@@ -3704,13 +3765,14 @@ fn draw_text_ft_rgba_slice(
             | FontStyle::MonoClassic
     );
     let cov_lut = if use_xp_lut { lut_classic_xp } else { lut_modern };
+    let fg = [col.r, col.g, col.b, col.a];
     let (asc, _) = ft_metrics(face, px);
     let baseline = y as f32 + asc;
     let mut pen = x as f32;
     let w_i32 = width as i32;
     let h_i32 = height as i32;
     for ch in text.chars() {
-        let Some(g) = ft_glyph(face, px, ch as u32) else {
+        let Some(g) = ft_glyph_for_mode(face, px, ch as u32, glyph_mode) else {
             pen += px * 0.45;
             continue;
         };
@@ -3730,22 +3792,46 @@ fn draw_text_ft_rgba_slice(
                 if px_x < 0 || px_x >= max_x || px_x >= w_i32 {
                     continue;
                 }
-                let raw_cov = g.cov[(yy * g.w + xx) as usize];
-                let cov = if is_aliased {
-                    if raw_cov >= 128 { 255 } else { 0 }
-                } else {
-                    cov_lut[raw_cov as usize]
-                };
-                if cov != 0 {
-                    let a = ((cov as u32 * col.a as u32 + 127) / 255) as u32;
-                    if a > 0 {
-                        let o = row_off + (px_x as usize) * 4;
-                        if o + 3 < pixels.len() {
-                            let inv = 255 - a;
-                            pixels[o] = ((col.r as u32 * a + pixels[o] as u32 * inv + 127) / 255) as u8;
-                            pixels[o + 1] = ((col.g as u32 * a + pixels[o + 1] as u32 * inv + 127) / 255) as u8;
-                            pixels[o + 2] = ((col.b as u32 * a + pixels[o + 2] as u32 * inv + 127) / 255) as u8;
-                            pixels[o + 3] = 255;
+                let o = row_off + (px_x as usize) * 4;
+                if o + 3 >= pixels.len() {
+                    continue;
+                }
+                match smoothing {
+                    FtTextSmoothing::Mono1Bit => {
+                        let raw = g.cov[(yy * g.w + xx) as usize];
+                        if raw >= 128 {
+                            blend_cleartype_rgb_pixel(
+                                &mut pixels[o..o + 4],
+                                fg,
+                                [255, 255, 255],
+                                WindowsFontSmoothingMode::Aliased1Bit,
+                            );
+                        }
+                    }
+                    FtTextSmoothing::GrayscaleAa => {
+                        let raw_cov = g.cov[(yy * g.w + xx) as usize];
+                        let cov = cov_lut[raw_cov as usize];
+                        if cov != 0 {
+                            let a = ((cov as u32 * col.a as u32 + 127) / 255) as u32;
+                            if a > 0 {
+                                let inv = 255 - a;
+                                pixels[o] = ((col.r as u32 * a + pixels[o] as u32 * inv + 127) / 255) as u8;
+                                pixels[o + 1] = ((col.g as u32 * a + pixels[o + 1] as u32 * inv + 127) / 255) as u8;
+                                pixels[o + 2] = ((col.b as u32 * a + pixels[o + 2] as u32 * inv + 127) / 255) as u8;
+                                pixels[o + 3] = 255;
+                            }
+                        }
+                    }
+                    FtTextSmoothing::ClearType(ct_mode) => {
+                        let cov_rgb = if g.channels == 3 {
+                            let idx = ((yy * g.w + xx) * 3) as usize;
+                            [g.cov[idx], g.cov[idx + 1], g.cov[idx + 2]]
+                        } else {
+                            let c = g.cov[(yy * g.w + xx) as usize];
+                            [c, c, c]
+                        };
+                        if cov_rgb != [0, 0, 0] {
+                            blend_cleartype_rgb_pixel(&mut pixels[o..o + 4], fg, cov_rgb, ct_mode);
                         }
                     }
                 }
@@ -3753,6 +3839,27 @@ fn draw_text_ft_rgba_slice(
         }
         pen += g.advance;
     }
+}
+
+/// Draws FreeType text where `y` is the top of the text box, honoring the active
+/// thread-local `WindowsFontSmoothingMode` (1-bit mono for classic Windows, 3-channel
+/// RGB ClearType for XP through Windows 11).
+fn draw_text_ft_rgba_slice(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    style: FontStyle,
+    px: f32,
+    text: &str,
+    col: Rgba8,
+    max_x: i32,
+) {
+    let smoothing = resolve_ft_text_smoothing(style, current_font_smoothing_mode());
+    draw_text_ft_rgba_slice_with_smoothing(
+        pixels, width, height, x, y, style, px, text, col, max_x, smoothing,
+    );
 }
 
 fn draw_text_ft(
@@ -3945,12 +4052,18 @@ fn draw_text_shadow_gaussian_ft(
     if face < 0 || text.is_empty() {
         return;
     }
+    let smoothing = resolve_ft_text_smoothing(style, current_font_smoothing_mode());
+    let glyph_mode = match smoothing {
+        FtTextSmoothing::Mono1Bit => VHC_GLYPH_MODE_MONO as u8,
+        FtTextSmoothing::GrayscaleAa => VHC_GLYPH_MODE_GRAY as u8,
+        FtTextSmoothing::ClearType(_) => VHC_GLYPH_MODE_LCD as u8,
+    };
     let (asc, _) = ft_metrics(face, px);
     let baseline = y as f32 + asc;
     let mut pen = x as f32;
     let mut glyphs: Vec<(i32, i32, Arc<CachedGlyph>)> = Vec::new();
     for ch in text.chars() {
-        let Some(g) = ft_glyph(face, px, ch as u32) else {
+        let Some(g) = ft_glyph_for_mode(face, px, ch as u32, glyph_mode) else {
             pen += px * 0.45;
             continue;
         };
@@ -3982,8 +4095,19 @@ fn draw_text_shadow_gaussian_ft(
         let mut convolved: Vec<(i32, i32, Vec<u8>, usize, usize, i32, i32)> =
             Vec::with_capacity(glyphs.len());
         for (gx, gy, g) in &glyphs {
+            let mono_cov: Vec<u8>;
+            let cov_1ch: &[u8] = if g.channels == 3 {
+                mono_cov = g
+                    .cov
+                    .chunks_exact(3)
+                    .map(|rgb| ((rgb[0] as u32 + rgb[1] as u32 + rgb[2] as u32 + 1) / 3) as u8)
+                    .collect();
+                &mono_cov
+            } else {
+                &g.cov
+            };
             let (mask, sw, sh, pad_x, pad_y) =
-                shadow_params.convolve_mask(&g.cov, g.w as usize, g.h as usize);
+                shadow_params.convolve_mask(cov_1ch, g.w as usize, g.h as usize);
             if mask.is_empty() {
                 continue;
             }
@@ -4065,39 +4189,42 @@ fn draw_text_shadow_gaussian_ft(
     }
 
     // Pass 3: Blit all foreground glyphs on top of the completed line shadow.
-    let (lut_classic_xp, lut_modern) = text_gamma_luts();
-    let is_aliased = style.is_aliased();
-    let use_classic_xp = is_aliased
-        || matches!(
-            style,
-            FontStyle::TahomaRegular
-                | FontStyle::TahomaBold
-                | FontStyle::TahomaBoldItalic
-                | FontStyle::MonoClassic
-        );
-    let cov_lut = if use_classic_xp { lut_classic_xp } else { lut_modern };
+    let fg = [col.r, col.g, col.b, col.a];
+    let blend_mode = match smoothing {
+        FtTextSmoothing::Mono1Bit => WindowsFontSmoothingMode::Aliased1Bit,
+        FtTextSmoothing::GrayscaleAa => WindowsFontSmoothingMode::DirectWriteClearType,
+        FtTextSmoothing::ClearType(m) => m,
+    };
+    let surf_stride = surf.width as usize;
     for (gx, gy, g) in &glyphs {
         for yy in 0..g.h {
             let py = gy + yy;
             if py < 0 || py >= surf_h {
                 continue;
             }
+            let row_off = (py as usize) * surf_stride * 4;
             for xx in 0..g.w {
                 let px_x = gx + xx;
                 if px_x < 0 || px_x >= clip_right {
                     continue;
                 }
-                let raw_cov = g.cov[(yy * g.w + xx) as usize];
-                let cov = if is_aliased {
-                    if raw_cov >= 128 { 255 } else { 0 }
+                let o = row_off + (px_x as usize) * 4;
+                if o + 3 >= surf.pixels.len() {
+                    continue;
+                }
+                let cov_rgb = if g.channels == 3 {
+                    let idx = ((yy * g.w + xx) * 3) as usize;
+                    [g.cov[idx], g.cov[idx + 1], g.cov[idx + 2]]
                 } else {
-                    cov_lut[raw_cov as usize]
-                };
-                if cov != 0 {
-                    let a = ((cov as u32 * col.a as u32 + 127) / 255) as u8;
-                    if a > 0 {
-                        surf.blend_pixel(px_x, py, Rgba8::new(col.r, col.g, col.b, a));
+                    let c = g.cov[(yy * g.w + xx) as usize];
+                    if smoothing == FtTextSmoothing::Mono1Bit {
+                        if c >= 128 { [255, 255, 255] } else { [0, 0, 0] }
+                    } else {
+                        [c, c, c]
                     }
+                };
+                if cov_rgb != [0, 0, 0] {
+                    blend_cleartype_rgb_pixel(&mut surf.pixels[o..o + 4], fg, cov_rgb, blend_mode);
                 }
             }
         }
@@ -32829,5 +32956,110 @@ mod tests {
         eng.handle_right_down(sr.x + sr.w / 2, sr.y + sr.h / 2);
         assert!(eng.has_popup_menu(), "Right-clicking Start button must open Start context menu");
         assert_eq!(eng.popup_menu.as_ref().unwrap().items[0].label, "&Open");
+    }
+
+    #[test]
+    fn ft_font_smoothing_mono_gray_and_cleartype_rgb_parity() {
+        let face = ft_face(FontStyle::UiRegular);
+        assert!(face >= 0, "UiRegular FreeType face must load");
+
+        // 1. FreeType 1-bit monochrome glyph: 1 channel, strictly 0 or 255.
+        let g_mono = ft_glyph_for_mode(face, 13.0, 'R' as u32, VHC_GLYPH_MODE_MONO as u8)
+            .expect("mono glyph for 'R' must render");
+        assert_eq!(g_mono.channels, 1);
+        assert!(g_mono.w > 0 && g_mono.h > 0);
+        assert!(g_mono.cov.iter().all(|&v| v == 0 || v == 255));
+        assert!(g_mono.cov.iter().any(|&v| v == 255));
+
+        // 2. FreeType grayscale AA glyph: 1 channel, smooth intermediate coverage.
+        let g_gray = ft_glyph_for_mode(face, 13.0, 'R' as u32, VHC_GLYPH_MODE_GRAY as u8)
+            .expect("gray glyph for 'R' must render");
+        assert_eq!(g_gray.channels, 1);
+        assert!(g_gray.cov.iter().any(|&v| v > 0 && v < 255));
+
+        // 3. FreeType LCD ClearType glyph: 3 channels, distinct R/G/B subpixel coverage.
+        let g_lcd = ft_glyph_for_mode(face, 13.0, 'R' as u32, VHC_GLYPH_MODE_LCD as u8)
+            .expect("LCD glyph for 'R' must render");
+        assert_eq!(g_lcd.channels, 3);
+        assert_eq!(g_lcd.cov.len(), (g_lcd.w * g_lcd.h * 3) as usize);
+        assert!(
+            g_lcd.cov.chunks_exact(3).any(|rgb| rgb[0] != rgb[1] || rgb[1] != rgb[2]),
+            "LCD glyph must contain per-channel R/G/B subpixel variation"
+        );
+
+        let w = 96usize;
+        let h = 28usize;
+        let style = PortedTextStyle::regular(13.0);
+        let black = [0u8, 0, 0, 255];
+
+        // 4. ported_host_draw_text_ft under Aliased1Bit -> strictly binary black/white pixels.
+        let mut mono_buf = vec![255u8; w * h * 4];
+        {
+            PORTED_TEXT_EDITION.with(|c| c.set(WindowsEdition::Win95));
+            let _guard = install_font_smoothing_mode(WindowsFontSmoothingMode::Aliased1Bit);
+            ported_host_draw_text_ft(&mut mono_buf, w, 4, 4, "Start Run", black, style, w as i32);
+        }
+        let mut mono_ink = 0usize;
+        for px in mono_buf.chunks_exact(4) {
+            let is_white = px == [255, 255, 255, 255];
+            let is_black = px == [0, 0, 0, 255];
+            assert!(
+                is_white || is_black,
+                "Aliased1Bit must emit only binary pixels, got {:?}",
+                px
+            );
+            if is_black {
+                mono_ink += 1;
+            }
+        }
+        assert!(mono_ink > 20, "Aliased1Bit must draw visible ink pixels");
+
+        // 5. Standard grayscale AA -> uniform R==G==B intermediate gray pixels.
+        let mut gray_buf = vec![255u8; w * h * 4];
+        draw_text_ft_rgba_slice_with_smoothing(
+            &mut gray_buf,
+            w as u32,
+            h as u32,
+            4,
+            4,
+            FontStyle::UiRegular,
+            13.0,
+            "Start Run",
+            Rgba8::new(0, 0, 0, 255),
+            w as i32,
+            FtTextSmoothing::GrayscaleAa,
+        );
+        let mut gray_mid = 0usize;
+        for px in gray_buf.chunks_exact(4) {
+            assert!(
+                px[0] == px[1] && px[1] == px[2],
+                "GrayscaleAa must keep R==G==B, got {:?}",
+                px
+            );
+            if px[0] > 0 && px[0] < 255 {
+                gray_mid += 1;
+            }
+        }
+        assert!(gray_mid > 10, "GrayscaleAa must emit smooth intermediate gray pixels");
+
+        // 6. ported_host_draw_text_ft under ClearTypeGdiRgb and DirectWriteClearType ->
+        //    true 3-channel RGB subpixel pixels (R != G or G != B).
+        for (ed, mode) in [
+            (WindowsEdition::WinXp, WindowsFontSmoothingMode::ClearTypeGdiRgb),
+            (WindowsEdition::Win11, WindowsFontSmoothingMode::DirectWriteClearType),
+        ] {
+            let mut ct_buf = vec![255u8; w * h * 4];
+            PORTED_TEXT_EDITION.with(|c| c.set(ed));
+            let _guard = install_font_smoothing_mode(mode);
+            ported_host_draw_text_ft(&mut ct_buf, w, 4, 4, "Start Run", black, style, w as i32);
+            let rgb_subpixel_count = ct_buf
+                .chunks_exact(4)
+                .filter(|px| px[0] != px[1] || px[1] != px[2])
+                .count();
+            assert!(
+                rgb_subpixel_count > 10,
+                "{mode:?} must produce true 3-channel RGB subpixel pixels, got {rgb_subpixel_count}"
+            );
+        }
     }
 }

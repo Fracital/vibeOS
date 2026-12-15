@@ -3142,6 +3142,19 @@ fn draw_text_5x7(
     color: [u8; 4],
     max_width: i32,
 ) {
+    if crate::ported::text_render::has_host_text_renderer() {
+        crate::ported::text_render::draw_text_rgba32(
+            buf,
+            width as usize,
+            x,
+            y,
+            text,
+            color,
+            crate::ported::text_render::TextStyle::regular(11.0),
+            (x + max_width.max(0)).min(width as i32),
+        );
+        return;
+    }
     let mut cx = x;
     let limit = x + max_width.max(0);
     for ch in text.chars() {

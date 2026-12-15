@@ -413,6 +413,66 @@ pub fn render_vertical_banner_rgba32(
         }
     }
 
+    if crate::ported::text_render::has_host_text_renderer() {
+        let scratch_w = height as usize;
+        let scratch_h = spec.width as usize;
+        let mut scratch = vec![0u8; scratch_w * scratch_h * 4];
+        let mut cx = spec.bottom_padding_px as i32;
+        let cy = 3i32;
+        let color = [
+            spec.text_color.r,
+            spec.text_color.g,
+            spec.text_color.b,
+            spec.text_color.a,
+        ];
+        for seg in spec.segments {
+            let style = crate::ported::text_render::TextStyle::new(14.0, seg.bold, false, false);
+            crate::ported::text_render::draw_text_rgba32(
+                &mut scratch,
+                scratch_w,
+                cx,
+                cy,
+                seg.text,
+                color,
+                style,
+                scratch_w as i32,
+            );
+            cx += crate::ported::text_render::measure_text_px(seg.text, style);
+        }
+        // Rotate 90 degrees CCW onto the vertical banner strip with alpha blending.
+        for sy in 0..scratch_h {
+            let px = dst_x + sy as i32;
+            if px < 0 || px >= stride_px as i32 {
+                continue;
+            }
+            for sx in 0..scratch_w {
+                let sidx = (sy * scratch_w + sx) * 4;
+                let sa = scratch[sidx + 3];
+                if sa == 0 {
+                    continue;
+                }
+                let py = dst_y + h - 1 - sx as i32;
+                if py < dst_y || py >= dst_y + h || py < 0 || py >= buf_h as i32 {
+                    continue;
+                }
+                let didx = ((py as usize) * (stride_px as usize) + (px as usize)) * 4;
+                if didx + 4 > buf.len() {
+                    continue;
+                }
+                let a = sa as u32;
+                let inv = 255 - a;
+                buf[didx] = ((scratch[sidx] as u32 * a + buf[didx] as u32 * inv + 127) / 255) as u8;
+                buf[didx + 1] =
+                    ((scratch[sidx + 1] as u32 * a + buf[didx + 1] as u32 * inv + 127) / 255) as u8;
+                buf[didx + 2] =
+                    ((scratch[sidx + 2] as u32 * a + buf[didx + 2] as u32 * inv + 127) / 255) as u8;
+                buf[didx + 3] = buf[didx + 3].max(sa);
+            }
+        }
+        return;
+    }
+
+    // Fallback when no host TrueType font renderer is registered:
     // Center the 9px glyph ascent horizontally inside the 21px strip.
     let x_offset = (w - GLYPH_HEIGHT) / 2;
     let mut cursor_y = dst_y + h - 1 - (spec.bottom_padding_px as i32);

@@ -1156,6 +1156,7 @@ impl PaintCanvas {
     }
 
     /// Internal text rasterizer with optional clip rectangle `(left, top, right, bottom)`.
+    /// Uses the host TrueType text renderer when installed, falling back to 5x7 bitmap glyphs.
     pub fn draw_text_clipped(
         &mut self,
         x: i32,
@@ -1183,6 +1184,91 @@ impl PaintCanvas {
                     self.set_pixel(px, py, style.bg_color);
                 }
             }
+        }
+
+        if crate::ported::text_render::has_host_text_renderer() {
+            let host_style = crate::ported::text_render::TextStyle::new(
+                (11.0 * (scale as f32)).clamp(8.0, 72.0),
+                style.bold,
+                style.italic,
+                false,
+            );
+            let line_h = ((host_style.size_px * 1.25).ceil() as i32).max(metrics.line_height);
+            let mut max_line_w = 0i32;
+            let mut total_h = 0i32;
+            let mut cursor_y = y;
+
+            for raw_line in text.split('\n') {
+                let line = raw_line.trim_end_matches('\r');
+                let lw = crate::ported::text_render::measure_text_px(line, host_style).max(0);
+                max_line_w = max_line_w.max(lw);
+                if !line.is_empty() && lw > 0 {
+                    let sw = (lw + 8).min(self.width as i32 + 8).max(1) as usize;
+                    let sh = (line_h + 4).max(1) as usize;
+                    let mut scratch = vec![0u8; sw * sh * 4];
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut scratch,
+                        sw,
+                        0,
+                        0,
+                        line,
+                        style.fg_color.to_bytes(),
+                        host_style,
+                        sw as i32,
+                    );
+                    for sy in 0..sh {
+                        let py = cursor_y + sy as i32;
+                        for sx in 0..sw {
+                            let idx = (sy * sw + sx) * 4;
+                            let sa = scratch[idx + 3];
+                            if sa == 0 {
+                                continue;
+                            }
+                            let px = x + sx as i32;
+                            if let Some((cl, ct, cr, cb)) = clip {
+                                if px < cl || px > cr || py < ct || py > cb {
+                                    continue;
+                                }
+                            }
+                            if let Some(dst) = self.get_pixel(px, py) {
+                                let a = sa as u32;
+                                let inv = 255 - a;
+                                let blended = Rgba {
+                                    r: ((scratch[idx] as u32 * a + dst.r as u32 * inv + 127) / 255)
+                                        as u8,
+                                    g: ((scratch[idx + 1] as u32 * a
+                                        + dst.g as u32 * inv
+                                        + 127)
+                                        / 255) as u8,
+                                    b: ((scratch[idx + 2] as u32 * a
+                                        + dst.b as u32 * inv
+                                        + 127)
+                                        / 255) as u8,
+                                    a: dst.a.max(sa),
+                                };
+                                self.set_pixel(px, py, blended);
+                            }
+                        }
+                    }
+                    if style.underline {
+                        let uy = cursor_y + (line_h - 2).max(1);
+                        for ux in x..(x + lw) {
+                            for sy in 0..scale {
+                                let py = uy + sy;
+                                if let Some((cl, ct, cr, cb)) = clip {
+                                    if ux < cl || ux > cr || py < ct || py > cb {
+                                        continue;
+                                    }
+                                }
+                                self.set_pixel(ux, py, style.fg_color);
+                            }
+                        }
+                    }
+                }
+                cursor_y += line_h;
+                total_h += line_h;
+            }
+            return (max_line_w.max(measured_w), total_h.max(measured_h));
         }
 
         let mut cursor_x = x;

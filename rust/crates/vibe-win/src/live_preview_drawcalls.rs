@@ -1240,18 +1240,51 @@ pub fn build_live_preview_scene(
         end: tb_r,
         horizontal: true,
     });
+    if theme == PreviewTheme::AeroGlass && active {
+        // Active Win7 Aero glass inner 1px white highlight border.
+        scene.push(PreviewDrawOp::NineSlice {
+            rect: PreviewRect::new(1, 1, (w - 2).max(0), (h - 2).max(0)),
+            part: NineSlicePart::WindowFrame,
+            bg: Rgba::rgba(0, 0, 0, 0),
+            border: Rgba::rgba(0xFF, 0xFF, 0xFF, 0xB8),
+            radius: pal.corner_radius.saturating_sub(1),
+        });
+    }
     scene.push(PreviewDrawOp::Icon {
         rect: PreviewRect::new(6, (tb_h - 14) / 2 + 1, 14, 14),
         glyph: handles.app_kind.icon_glyph(),
         primary: pal.titlebar_text,
         secondary: pal.selection_bg,
     });
+    let (caption_font, caption_size_px, caption_bold) = match theme {
+        PreviewTheme::LunaBlue => ("Trebuchet MS, Tahoma, sans-serif", 13, true),
+        PreviewTheme::AeroGlass => ("Segoe UI, sans-serif", 12, false),
+        _ => (pal.font_family, pal.font_size_px, true),
+    };
+    let caption_rect = PreviewRect::new(24, 2, (w - 92).max(40), tb_h - 2);
+    if theme == PreviewTheme::LunaBlue && active {
+        // Authentic 1px dark-blue (#0A1883) WinXP Luna caption drop shadow.
+        scene.push(PreviewDrawOp::TextRun {
+            rect: PreviewRect::new(
+                caption_rect.x + 1,
+                caption_rect.y + 1,
+                caption_rect.w,
+                caption_rect.h,
+            ),
+            text: handles.title.clone(),
+            font_family: caption_font.to_string(),
+            font_size_px: caption_size_px,
+            bold: caption_bold,
+            color: Rgba::rgb(0x0A, 0x18, 0x83),
+            align: TextAlign::Left,
+        });
+    }
     scene.push(PreviewDrawOp::TextRun {
-        rect: PreviewRect::new(24, 2, (w - 92).max(40), tb_h - 2),
+        rect: caption_rect,
         text: handles.title.clone(),
-        font_family: pal.font_family.to_string(),
-        font_size_px: pal.font_size_px,
-        bold: true,
+        font_family: caption_font.to_string(),
+        font_size_px: caption_size_px,
+        bold: caption_bold,
         color: pal.titlebar_text,
         align: TextAlign::Left,
     });

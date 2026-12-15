@@ -15,7 +15,10 @@ use crate::recomp::applets::{
     winxp_charmap::WinXpCharmap,
     winxp_clipbrd::WinXpClipbrdRecomp,
     winxp_dxdiag::WinXpDxDiagRecomp,
-    winxp_mplay32::WinXpMPlay32Recomp,
+    winxp_mplay32::{
+        IDM_EJECT, IDM_PAUSE, IDM_PLAYTOGGLE, IDM_STOP, MCI_MODE_OPEN, MCI_MODE_PAUSE,
+        MCI_MODE_PLAY, MCI_MODE_STOP, WinXpMPlay32Recomp,
+    },
     winxp_mshearts::WinXpMsHeartsRecomp,
     winxp_osk::WinXpOskRecomp,
     winxp_pinball::WinxpPinballRecomp,
@@ -51,7 +54,7 @@ use crate::recomp::modern::{
     settings_win11::Win11SettingsRecomp,
     terminal_win11::WindowsTerminalWin11Recomp,
 };
-use crate::recomp::mspaint::winxp::WinXpMsPaintRecomp;
+use crate::recomp::mspaint::winxp::{PaintButton, PaintTool, WinXpMsPaintRecomp};
 use crate::recomp::notepad::{
     win10::Win10NotepadRecomp, win11::Win11NotepadRecomp, win2k_xp::Win2kXpNotepadRecomp,
     win7::Win7NotepadRecomp,
@@ -83,7 +86,10 @@ use crate::recomp::thirdparty::{
     wmp::WmpRecomp,
 };
 use crate::recomp::uxtheme::{self, ControlState, ThemeEra, ThemePart, ThemeRect};
-use crate::recomp::wordpad::{win2k::Win2kWordPadRecomp, winxp::WinXpWordPadRecomp};
+use crate::recomp::wordpad::{
+    win2k::{ID_CHAR_BOLD, ID_CHAR_ITALIC, ID_CHAR_UNDERLINE, Win2kWordPadRecomp},
+    winxp::WinXpWordPadRecomp,
+};
 use crate::recomp::{PxRect, dialog_bg_for_era, era_from_edition_id};
 
 const WM_KEYDOWN: u32 = 0x0100;
@@ -93,6 +99,8 @@ const VK_BACK: u32 = 0x08;
 const VK_RETURN: u32 = 0x0D;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
+const VK_F2: u32 = 0x71;
+const VK_F3: u32 = 0x72;
 
 /// Identifier for every PE-reassembled application supported by the unified launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -356,6 +364,224 @@ impl<T> ConsoleShellState<T> {
     }
 }
 
+/// Interactive wrapper around `Win2kFreeCellRecomp` tracking card selection.
+#[derive(Debug)]
+struct FreeCellState {
+    app: Win2kFreeCellRecomp,
+    selected: Option<FreeCellSource>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FreeCellSource {
+    FreeCell(usize),
+    Column(usize),
+}
+
+/// Interactive wrapper around `WinXpSpiderRecomp` tracking selected column.
+#[derive(Debug)]
+struct SpiderState {
+    app: WinXpSpiderRecomp,
+    selected_slot: Option<usize>,
+}
+
+/// Interactive wrapper around `Win2kIeRecomp` with live address input and navigation.
+#[derive(Debug)]
+struct IeWin2kState {
+    app: Win2kIeRecomp,
+    address_input: String,
+    address_focused: bool,
+}
+
+impl IeWin2kState {
+    fn new() -> Self {
+        let mut app = Win2kIeRecomp::default();
+        let home = if app.home_page.is_empty() {
+            "http://www.msn.com/".to_string()
+        } else {
+            app.home_page.clone()
+        };
+        app.navigate(&home, "MSN.com - Microsoft Internet Explorer");
+        app.finish_load(
+            "Welcome to Microsoft Internet Explorer 5.\n\
+             Type an address above and press Enter or click Go.\n\
+             Use Back, Fwd, Stop, Refresh, or Home to navigate.",
+        );
+        Self {
+            address_input: home,
+            app,
+            address_focused: false,
+        }
+    }
+
+    fn navigate_to(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        let url = if trimmed.is_empty() {
+            self.app.home_page.clone()
+        } else if trimmed.contains("://") || trimmed.starts_with("about:") {
+            trimmed.to_string()
+        } else {
+            format!("http://{trimmed}")
+        };
+        let title = format!("{url} - Microsoft Internet Explorer");
+        self.app.navigate(&url, &title);
+        self.app.finish_load(format!(
+            "Loaded {url}\n\
+             Document ready in Microsoft Internet Explorer.\n\
+             History entries: {}",
+            self.app.travel_log.len()
+        ));
+        self.address_input = url;
+    }
+}
+
+/// Interactive wrapper around `WinxpPinballRecomp` with live playfield physics and flippers.
+#[derive(Debug)]
+struct PinballState {
+    app: WinxpPinballRecomp,
+    score: u32,
+    ball_num: u32,
+    ball_x: f32,
+    ball_y: f32,
+    ball_vx: f32,
+    ball_vy: f32,
+    left_flipper_up: bool,
+    right_flipper_up: bool,
+    bumper_hits: u32,
+}
+
+impl PinballState {
+    fn new() -> Self {
+        Self {
+            app: WinxpPinballRecomp::new(),
+            score: 0,
+            ball_num: 1,
+            ball_x: 0.90,
+            ball_y: 0.84,
+            ball_vx: 0.0,
+            ball_vy: 0.0,
+            left_flipper_up: false,
+            right_flipper_up: false,
+            bumper_hits: 0,
+        }
+    }
+
+    fn reset_game(&mut self) {
+        self.app.winmain_new_game();
+        self.score = 0;
+        self.ball_num = 1;
+        self.ball_x = 0.90;
+        self.ball_y = 0.84;
+        self.ball_vx = 0.0;
+        self.ball_vy = 0.0;
+        self.left_flipper_up = false;
+        self.right_flipper_up = false;
+        self.bumper_hits = 0;
+    }
+
+    fn launch_plunger(&mut self) {
+        self.app.ball_launched = true;
+        self.app.paused = false;
+        self.ball_x = 0.52;
+        self.ball_y = 0.28;
+        self.ball_vx = -0.14;
+        self.ball_vy = -0.18;
+        self.bumper_hits = self.bumper_hits.saturating_add(1);
+        self.score = self.score.saturating_add(1500);
+    }
+
+    fn trigger_flipper(&mut self, left: bool) {
+        if self.app.paused {
+            self.app.winmain_end_pause();
+        }
+        if !self.app.ball_launched {
+            self.launch_plunger();
+        }
+        self.left_flipper_up = left;
+        self.right_flipper_up = !left;
+        self.ball_vx = if left { 0.16 } else { -0.16 };
+        self.ball_vy = -0.22;
+        self.ball_x = (self.ball_x + self.ball_vx).clamp(0.12, 0.84);
+        self.ball_y = (self.ball_y + self.ball_vy).clamp(0.16, 0.82);
+        if self.ball_y <= 0.30 {
+            self.ball_y = 0.42;
+            self.bumper_hits = self.bumper_hits.saturating_add(1);
+            self.score = self.score.saturating_add(750);
+        } else {
+            self.score = self.score.saturating_add(250);
+        }
+    }
+}
+
+/// Interactive wrapper around `WinXpOskRecomp` tracking clicked keys and typed preview.
+#[derive(Debug)]
+struct OskState {
+    app: WinXpOskRecomp,
+    last_key: Option<&'static str>,
+    typed_text: String,
+    shift: bool,
+    caps: bool,
+}
+
+impl OskState {
+    fn new(base_hwnd: u32) -> Self {
+        Self {
+            app: WinXpOskRecomp::new(base_hwnd),
+            last_key: None,
+            typed_text: String::new(),
+            shift: false,
+            caps: false,
+        }
+    }
+
+    fn press_virtual_key(&mut self, label: &'static str) {
+        self.last_key = Some(label);
+        match label {
+            "Shft" => {
+                self.shift = !self.shift;
+            }
+            "Caps" => {
+                self.caps = !self.caps;
+            }
+            "Bksp" => {
+                self.typed_text.pop();
+            }
+            "Spc" => {
+                self.typed_text.push(' ');
+            }
+            "Tab" => {
+                self.typed_text.push('\t');
+            }
+            "Ent" => {
+                self.typed_text.push(' ');
+            }
+            "Esc" => {
+                self.typed_text.clear();
+            }
+            other => {
+                if let Some(ch) = other.chars().next() {
+                    let out = if ch.is_ascii_alphabetic() {
+                        if self.shift ^ self.caps {
+                            ch.to_ascii_uppercase()
+                        } else {
+                            ch.to_ascii_lowercase()
+                        }
+                    } else {
+                        ch
+                    };
+                    self.typed_text.push(out);
+                    if self.shift {
+                        self.shift = false;
+                    }
+                }
+            }
+        }
+        if self.typed_text.len() > 120 {
+            let trim = self.typed_text.len() - 120;
+            self.typed_text.drain(0..trim);
+        }
+    }
+}
+
 /// Live PE-reassembled application instance wrapping the exact `recomp::*` state machine
 /// selected for `(app_id, edition_id)`.
 pub struct RecompAppInstance {
@@ -418,21 +644,21 @@ enum RecompAppInner {
     SettingsWin11(Box<Win11SettingsRecomp>),
 
     // Browser
-    IeWin2k(Box<Win2kIeRecomp>),
+    IeWin2k(Box<IeWin2kState>),
     EdgeWin11(Box<EdgeWin11Recomp>),
 
     // Applets & Games
     Minesweeper(Box<Win2kWinmineRecomp>),
     Solitaire(Box<Win2kSolRecomp>),
-    FreeCell(Box<Win2kFreeCellRecomp>),
-    Spider(Box<WinXpSpiderRecomp>),
+    FreeCell(Box<FreeCellState>),
+    Spider(Box<SpiderState>),
     Hearts(Box<WinXpMsHeartsRecomp>),
-    Pinball(Box<WinxpPinballRecomp>),
+    Pinball(Box<PinballState>),
     DxDiag(Box<WinXpDxDiagRecomp>),
     CharMap(Box<WinXpCharmap>),
     Clipbrd(Box<WinXpClipbrdRecomp>),
     SndVol32(Box<WinXpSndVol32Recomp>),
-    Osk(Box<WinXpOskRecomp>),
+    Osk(Box<OskState>),
     MPlay32(Box<WinXpMPlay32Recomp>),
     SnippingTool(Box<Win7SnippingToolRecomp>),
     WinVer(Box<WinXpWinverRecomp>),
@@ -613,7 +839,7 @@ impl RecompAppInstance {
                 ThemeEra::Win10Fluent | ThemeEra::Win11WinUi3 => {
                     RecompAppInner::EdgeWin11(Box::new(EdgeWin11Recomp::new()))
                 }
-                _ => RecompAppInner::IeWin2k(Box::new(Win2kIeRecomp::default())),
+                _ => RecompAppInner::IeWin2k(Box::new(IeWin2kState::new())),
             },
             RecompAppId::Minesweeper => {
                 RecompAppInner::Minesweeper(Box::new(Win2kWinmineRecomp::default()))
@@ -622,23 +848,50 @@ impl RecompAppInstance {
                 RecompAppInner::Solitaire(Box::new(Win2kSolRecomp::new(base_hwnd)))
             }
             RecompAppId::FreeCell => {
-                RecompAppInner::FreeCell(Box::new(Win2kFreeCellRecomp::new(base_hwnd)))
+                let mut fc = Win2kFreeCellRecomp::new(base_hwnd);
+                fc.deal_game(1);
+                RecompAppInner::FreeCell(Box::new(FreeCellState {
+                    app: fc,
+                    selected: None,
+                }))
             }
             RecompAppId::Spider => {
-                RecompAppInner::Spider(Box::new(WinXpSpiderRecomp::new(base_hwnd)))
+                let mut sp = WinXpSpiderRecomp::new(base_hwnd);
+                if sp.slots.iter().all(|s| s.is_empty()) {
+                    sp.new_game();
+                }
+                RecompAppInner::Spider(Box::new(SpiderState {
+                    app: sp,
+                    selected_slot: None,
+                }))
             }
             RecompAppId::Hearts => {
-                RecompAppInner::Hearts(Box::new(WinXpMsHeartsRecomp::new(base_hwnd)))
+                let mut ht = WinXpMsHeartsRecomp::new(base_hwnd);
+                if ht.hands[0].is_empty() {
+                    ht.deal_hand();
+                }
+                RecompAppInner::Hearts(Box::new(ht))
             }
-            RecompAppId::Pinball => RecompAppInner::Pinball(Box::new(WinxpPinballRecomp::new())),
+            RecompAppId::Pinball => RecompAppInner::Pinball(Box::new(PinballState::new())),
             RecompAppId::DxDiag => RecompAppInner::DxDiag(Box::new(WinXpDxDiagRecomp::new())),
             RecompAppId::CharMap => RecompAppInner::CharMap(Box::new(WinXpCharmap::new())),
             RecompAppId::Clipbrd => RecompAppInner::Clipbrd(Box::new(WinXpClipbrdRecomp::new())),
             RecompAppId::SndVol32 => {
                 RecompAppInner::SndVol32(Box::new(WinXpSndVol32Recomp::default()))
             }
-            RecompAppId::Osk => RecompAppInner::Osk(Box::new(WinXpOskRecomp::new(base_hwnd))),
-            RecompAppId::MPlay32 => RecompAppInner::MPlay32(Box::new(WinXpMPlay32Recomp::default())),
+            RecompAppId::Osk => RecompAppInner::Osk(Box::new(OskState::new(base_hwnd))),
+            RecompAppId::MPlay32 => {
+                let mut mp = WinXpMPlay32Recomp::default();
+                if mp.cmdline_file.is_empty() {
+                    mp.cmdline_file = "Windows XP Startup.wav".to_string();
+                }
+                if mp.gw_device_id == 0 {
+                    mp.gw_device_id = 1;
+                    mp.gdw_media_length = 100;
+                    mp.gw_status = MCI_MODE_STOP;
+                }
+                RecompAppInner::MPlay32(Box::new(mp))
+            }
             RecompAppId::SnippingTool => {
                 RecompAppInner::SnippingTool(Box::new(Win7SnippingToolRecomp::new()))
             }
@@ -884,7 +1137,9 @@ impl RecompAppInstance {
             RecompAppInner::TaskMgrWin7(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::TaskMgrWin10(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::TaskMgrWin11(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::PaintWinXp(app) => render_winxp_paint(app, buf, w, h, era),
+            RecompAppInner::PaintWinXp(app) => {
+                copy_frame(buf, &app.render_window_rgba32(w, h));
+            }
             RecompAppInner::PaintWin7(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::PaintWin11(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::RegEditWin2kXp(app) => copy_frame(buf, &app.render_rgba32(w, h)),
@@ -915,50 +1170,23 @@ impl RecompAppInstance {
                 copy_frame(buf, &app.render_fluent_rgba32(w, h))
             }
             RecompAppInner::SettingsWin11(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::IeWin2k(app) => render_win2k_ie(app, buf, w, h, era),
+            RecompAppInner::IeWin2k(st) => render_win2k_ie(st, buf, w, h, era),
             RecompAppInner::EdgeWin11(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::Minesweeper(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::Solitaire(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::FreeCell(app) => render_card_table(
-                app.active_dialog(),
-                buf,
-                w,
-                h,
-                era,
-                &["Game", "Help"],
-                "FreeCell",
-                8,
-            ),
-            RecompAppInner::Spider(app) => render_card_table(
-                app.active_dialog(),
-                buf,
-                w,
-                h,
-                era,
-                &["Game", "Help"],
-                "Spider Solitaire",
-                10,
-            ),
-            RecompAppInner::Hearts(app) => render_card_table(
-                app.active_dialog(),
-                buf,
-                w,
-                h,
-                era,
-                &["Game", "Help"],
-                "Microsoft Hearts",
-                4,
-            ),
-            RecompAppInner::Pinball(app) => render_winxp_pinball(app, buf, w, h, era),
+            RecompAppInner::FreeCell(st) => render_freecell(st, buf, w, h, era),
+            RecompAppInner::Spider(st) => render_spider(st, buf, w, h, era),
+            RecompAppInner::Hearts(app) => render_hearts(app, buf, w, h, era),
+            RecompAppInner::Pinball(st) => render_winxp_pinball(st, buf, w, h, era),
             RecompAppInner::DxDiag(app) => {
                 app.active_page.render_rgba32_themed_into(buf, w, h, era);
             }
             RecompAppInner::CharMap(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::Clipbrd(app) => render_winxp_clipbrd(app, buf, w, h, era),
             RecompAppInner::SndVol32(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Osk(app) => render_winxp_osk(app, buf, w, h, era),
+            RecompAppInner::Osk(st) => render_winxp_osk(st, buf, w, h, era),
             RecompAppInner::MPlay32(app) => render_winxp_mplay32(app, buf, w, h, era),
-            RecompAppInner::SnippingTool(app) => render_win7_snipping_tool(app, buf, w, h, era),
+            RecompAppInner::SnippingTool(app) => app.render_rgba32_into(buf, w, h),
             RecompAppInner::WinVer(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::AppWizCpl(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::MainCpl(app) => copy_frame(buf, &app.render_rgba32(w, h)),
@@ -1011,11 +1239,14 @@ impl RecompAppInstance {
             RecompAppInner::CalcWin2kXp(app) => app.handle_click(x, y).is_some(),
             RecompAppInner::CalcWin7(app) => app.handle_click(x, y).is_some(),
             RecompAppInner::CalcWin10Uwp(app) => app.click_at(x, y).is_some(),
+            RecompAppInner::PaintWinXp(app) => handle_winxp_paint_click(app, x, y, w, h),
             RecompAppInner::PaintWin7(app) => app.handle_click(x, y, w, h).is_some(),
             RecompAppInner::PaintWin11(app) => {
                 let _ = app.handle_click(w, h, x, y);
                 true
             }
+            RecompAppInner::WordPadWin2k(app) => handle_win2k_wordpad_click(app, x, y, w, h),
+            RecompAppInner::IeWin2k(st) => handle_win2k_ie_click(st, x, y, w, h),
             RecompAppInner::TaskMgrWin2kXp(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             RecompAppInner::TaskMgrWin7(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             RecompAppInner::TaskMgrWin10(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
@@ -1038,8 +1269,22 @@ impl RecompAppInstance {
                 let up = app.on_mouse_up(x, y, w, h);
                 down || up
             }
-            RecompAppInner::Spider(app) => app.handle_event(WM_LBUTTONDOWN, 1, lp32) != 0,
-            RecompAppInner::Osk(app) => app.wnd_proc(WM_LBUTTONDOWN, 1, lp32),
+            RecompAppInner::FreeCell(st) => handle_freecell_click(st, x, y, w, h),
+            RecompAppInner::Spider(st) => handle_spider_click(st, x, y, w, h, lp32),
+            RecompAppInner::Hearts(app) => handle_hearts_click(app, x, y, w, h),
+            RecompAppInner::Pinball(st) => handle_pinball_click(st, x, y, w, h),
+            RecompAppInner::CharMap(app) => {
+                let down = app.wm_lbuttondown(x, y);
+                let up = app.wm_lbuttonup(x, y);
+                down || up
+            }
+            RecompAppInner::Osk(st) => handle_osk_click(st, x, y, w, h, lp32),
+            RecompAppInner::MPlay32(app) => handle_mplay32_click(app, x, y, w, h),
+            RecompAppInner::SnippingTool(app) => {
+                let down = app.wm_lbuttondown(x, y, w, h);
+                let up = app.wm_lbuttonup(x, y, w, h);
+                down || up
+            }
             RecompAppInner::WinVer(app) => app.click_at(x, y),
             RecompAppInner::DxDiag(app) => {
                 if let Some(cid) = app.active_page.hit_test_control(x, y) {
@@ -1175,6 +1420,26 @@ impl RecompAppInstance {
                 }
                 app.handle_key_down(vk as u16, false, false)
             }
+            RecompAppInner::PaintWinXp(app) => {
+                if vk == VK_ESCAPE {
+                    return app.cancel_interaction();
+                }
+                if app.active_text().is_some() {
+                    if vk == VK_RETURN {
+                        return app.commit_text();
+                    }
+                    if let Some(c) = ch {
+                        return app.key_char(c);
+                    }
+                }
+                if vk == VK_BACK || vk == ('Z' as u32) {
+                    return app.undo();
+                }
+                if let Some(c) = ch {
+                    return app.key_char(c);
+                }
+                false
+            }
             RecompAppInner::WordPadWin2k(app) => {
                 let mut text = app.text().to_string();
                 if edit_text_buffer(&mut text, vk, ch) {
@@ -1182,6 +1447,21 @@ impl RecompAppInstance {
                     true
                 } else {
                     false
+                }
+            }
+            RecompAppInner::IeWin2k(st) => {
+                if vk == VK_RETURN {
+                    let target = st.address_input.clone();
+                    st.navigate_to(&target);
+                    st.address_focused = false;
+                    true
+                } else if vk == VK_ESCAPE {
+                    st.app.stop();
+                    st.address_focused = false;
+                    true
+                } else {
+                    st.address_focused = true;
+                    edit_text_buffer(&mut st.address_input, vk, ch)
                 }
             }
             RecompAppInner::CmdWinXp(st) => {
@@ -1303,7 +1583,68 @@ impl RecompAppInstance {
                 true
             }
             RecompAppInner::Solitaire(app) => app.on_key_down(vk),
-            RecompAppInner::Pinball(app) => app.wm_keydown(vk as u16, false),
+            RecompAppInner::FreeCell(st) => {
+                if vk == VK_F2 {
+                    let next = st.app.seed.saturating_add(1).max(1);
+                    st.app.deal_game(next);
+                    st.selected = None;
+                    true
+                } else if vk == ('U' as u32) || vk == ('Z' as u32) {
+                    st.selected = None;
+                    st.app.undo_last_move()
+                } else if vk == VK_ESCAPE {
+                    st.selected.take().is_some()
+                } else {
+                    false
+                }
+            }
+            RecompAppInner::Hearts(app) => {
+                if vk == VK_F2 {
+                    app.deal_hand();
+                    true
+                } else if vk == VK_SPACE || vk == VK_RETURN {
+                    play_hearts_south_card(app, 0)
+                } else {
+                    false
+                }
+            }
+            RecompAppInner::Pinball(st) => {
+                let handled_recomp = st.app.wm_keydown(vk as u16, false);
+                let handled_play = match vk {
+                    VK_F2 => {
+                        st.reset_game();
+                        true
+                    }
+                    VK_F3 => true,
+                    VK_SPACE => {
+                        st.launch_plunger();
+                        true
+                    }
+                    v if v == ('Z' as u32) || v == 0x25 => {
+                        st.trigger_flipper(true);
+                        true
+                    }
+                    v if v == 0xBF || v == ('M' as u32) || v == 0x27 => {
+                        st.trigger_flipper(false);
+                        true
+                    }
+                    _ => false,
+                };
+                handled_recomp || handled_play
+            }
+            RecompAppInner::CharMap(app) => app.wm_keydown(vk as u16, false),
+            RecompAppInner::MPlay32(app) => match vk {
+                VK_SPACE => {
+                    let ok = app.wm_command(IDM_PLAYTOGGLE);
+                    if app.gw_status == MCI_MODE_PLAY && app.gdw_media_length > 0 {
+                        app.position = (app.position + 10).min(app.gdw_media_length);
+                    }
+                    ok
+                }
+                VK_ESCAPE => app.wm_command(IDM_STOP),
+                _ => false,
+            },
+            RecompAppInner::SnippingTool(app) => app.wm_keydown(vk as u16, false, false),
             RecompAppInner::WinVer(app) => match vk {
                 VK_RETURN => app.press_key(WinverKey::Enter),
                 VK_ESCAPE => app.press_key(WinverKey::Escape),
@@ -1315,8 +1656,28 @@ impl RecompAppInstance {
             RecompAppInner::TaskMgrWin10(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
             RecompAppInner::TaskMgrWin11(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
             RecompAppInner::RegEditWin2kXp(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
-            RecompAppInner::Spider(app) => app.handle_event(WM_KEYDOWN, vk, 0) != 0,
-            RecompAppInner::Osk(app) => app.wnd_proc(WM_KEYDOWN, vk, 0),
+            RecompAppInner::Spider(st) => {
+                if vk == VK_F2 {
+                    st.app.new_game();
+                    st.selected_slot = None;
+                    true
+                } else if vk == ('D' as u32) || vk == VK_SPACE {
+                    st.selected_slot = None;
+                    st.app.deal_new_row()
+                } else if vk == ('Z' as u32) || vk == ('U' as u32) {
+                    st.selected_slot = None;
+                    st.app.undo()
+                } else if vk == ('M' as u32) {
+                    st.app.show_next_available_move().is_some()
+                } else {
+                    st.app.handle_event(WM_KEYDOWN, vk, 0) != 0
+                }
+            }
+            RecompAppInner::Osk(st) => {
+                let edited = edit_text_buffer(&mut st.typed_text, vk, ch);
+                let handled = st.app.wnd_proc(WM_KEYDOWN, vk, 0);
+                edited || handled
+            }
             RecompAppInner::AppWizCpl(app) => !matches!(
                 app.wnd_proc(WM_KEYDOWN, vk as usize, 0),
                 crate::recomp::cpl::appwiz_cpl::WndProcResult::Unhandled
@@ -1541,60 +1902,769 @@ fn draw_menu_bar(buf: &mut [u8], w: usize, h: usize, era: ThemeEra, items: &[&st
     }
 }
 
+const CARD_RANKS: [&str; 14] = [
+    "", "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K",
+];
+const CARD_SUITS: [&str; 4] = ["C", "D", "H", "S"];
+
 #[allow(clippy::too_many_arguments)]
-fn render_card_table(
-    active_dialog: Option<&crate::recomp::RecompDialogTree>,
+fn draw_playing_card(
     buf: &mut [u8],
-    w: u32,
-    h: u32,
-    era: ThemeEra,
-    menus: &[&str],
-    title: &str,
-    columns: i32,
+    uw: usize,
+    uh: usize,
+    r: PxRect,
+    rank_1_to_13: u8,
+    suit_0_to_3: u8,
+    face_up: bool,
+    selected: bool,
 ) {
-    if let Some(dlg) = active_dialog {
+    if r.w < 8 || r.h < 10 {
+        return;
+    }
+    let border = if selected {
+        [0xFF, 0xE0, 0x20, 0xFF]
+    } else {
+        [0x10, 0x30, 0x18, 0xFF]
+    };
+    fill_px_rect(buf, uw, uh, r, [0xFF, 0xFF, 0xFF, 0xFF]);
+    draw_rect_1px(buf, uw, uh, r, border);
+    if selected {
+        draw_rect_1px(
+            buf,
+            uw,
+            uh,
+            PxRect {
+                x: r.x + 1,
+                y: r.y + 1,
+                w: (r.w - 2).max(1),
+                h: (r.h - 2).max(1),
+            },
+            border,
+        );
+    }
+    if !face_up {
+        fill_px_rect(
+            buf,
+            uw,
+            uh,
+            PxRect {
+                x: r.x + 3,
+                y: r.y + 3,
+                w: (r.w - 6).max(1),
+                h: (r.h - 6).max(1),
+            },
+            [0x1D, 0x5B, 0xA8, 0xFF],
+        );
+        return;
+    }
+    let rank_str = CARD_RANKS.get(rank_1_to_13 as usize).copied().unwrap_or("?");
+    let suit_idx = (suit_0_to_3 % 4) as usize;
+    let suit_str = CARD_SUITS[suit_idx];
+    let is_red = suit_idx == 1 || suit_idx == 2;
+    let fg = if is_red {
+        [0xCC, 0x10, 0x10, 0xFF]
+    } else {
+        [0x12, 0x12, 0x12, 0xFF]
+    };
+    let label = format!("{rank_str}{suit_str}");
+    draw_text_rgba32(
+        buf,
+        uw,
+        r.x + 3,
+        r.y + 2,
+        &label,
+        fg,
+        TextStyle::bold(10.0),
+        r.x + r.w - 2,
+    );
+}
+
+fn freecell_layout(w: u32, h: u32) -> (i32, i32, i32, i32) {
+    let card_w = ((w as i32 - 24) / 8 - 4).clamp(24, 58);
+    let card_h = ((card_w * 7) / 5).clamp(32, 72);
+    let top_y = 26;
+    let tab_y = top_y + card_h + 10;
+    let _ = h;
+    (card_w, card_h, top_y, tab_y)
+}
+
+fn render_freecell(st: &FreeCellState, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
+    if let Some(dlg) = st.app.active_dialog() {
         dlg.render_rgba32_themed_into(buf, w, h, era);
         return;
     }
     let uw = w as usize;
     let uh = h as usize;
     fill_solid(buf, uw, uh, [0x00, 0x7A, 0x33, 0xFF]);
-    draw_menu_bar(buf, uw, uh, era, menus);
+    draw_menu_bar(buf, uw, uh, era, &["Game", "Help"]);
 
-    let cols = columns.max(1);
-    let card_w = ((w as i32 - 20) / cols - 6).clamp(24, 58);
-    let card_h = ((card_w * 7) / 5).clamp(34, 78);
-    for c in 0..cols {
-        let x = 10 + c * (card_w + 6);
-        let y = 32;
-        if x + card_w > w as i32 - 4 {
+    let (card_w, card_h, top_y, tab_y) = freecell_layout(w, h);
+    let step = card_w + 4;
+
+    // 4 Free Cells (top-left)
+    for i in 0..4 {
+        let r = PxRect {
+            x: 8 + (i as i32) * step,
+            y: top_y,
+            w: card_w,
+            h: card_h,
+        };
+        if let Some(card) = st.app.free_cells[i] {
+            let sel = st.selected == Some(FreeCellSource::FreeCell(i));
+            draw_playing_card(buf, uw, uh, r, (card / 4) + 1, card % 4, true, sel);
+        } else {
+            fill_px_rect(buf, uw, uh, r, [0x00, 0x64, 0x28, 0xFF]);
+            draw_rect_1px(buf, uw, uh, r, [0x00, 0xA8, 0x48, 0xFF]);
+        }
+    }
+
+    // 4 Foundation Cells (top-right)
+    for i in 0..4 {
+        let r = PxRect {
+            x: 16 + ((i + 4) as i32) * step,
+            y: top_y,
+            w: card_w,
+            h: card_h,
+        };
+        if let Some(card) = st.app.foundations[i] {
+            draw_playing_card(buf, uw, uh, r, (card / 4) + 1, card % 4, true, false);
+        } else {
+            fill_px_rect(buf, uw, uh, r, [0x00, 0x5C, 0x24, 0xFF]);
+            draw_rect_1px(buf, uw, uh, r, [0xA0, 0xD8, 0xB0, 0xFF]);
+            draw_text_rgba32(
+                buf,
+                uw,
+                r.x + (r.w / 2 - 4).max(2),
+                r.y + (r.h / 2 - 5).max(2),
+                "A",
+                [0xA0, 0xD8, 0xB0, 0xFF],
+                TextStyle::bold(10.0),
+                r.x + r.w - 2,
+            );
+        }
+    }
+
+    // 8 Tableau Columns
+    let max_tab_h = (h as i32 - tab_y - 22).max(card_h);
+    for col in 0..8 {
+        let x = 10 + (col as i32) * step;
+        if x + card_w > w as i32 - 2 {
             break;
         }
-        let cr = PxRect { x, y, w: card_w, h: card_h };
-        fill_px_rect(buf, uw, uh, cr, [0xFF, 0xFF, 0xFF, 0xFF]);
-        draw_rect_1px(buf, uw, uh, cr, [0x10, 0x30, 0x18, 0xFF]);
-        fill_px_rect(
-            buf,
-            uw,
-            uh,
-            PxRect { x: x + 3, y: y + 3, w: card_w - 6, h: card_h - 6 },
-            [0x1D, 0x5B, 0xA8, 0xFF],
-        );
+        let pile = &st.app.columns[col];
+        if pile.is_empty() {
+            draw_rect_1px(
+                buf,
+                uw,
+                uh,
+                PxRect {
+                    x,
+                    y: tab_y,
+                    w: card_w,
+                    h: card_h,
+                },
+                [0x00, 0x99, 0x40, 0xFF],
+            );
+            continue;
+        }
+        let dy = if pile.len() > 1 {
+            ((max_tab_h - card_h) / (pile.len() as i32 - 1)).clamp(8, 16)
+        } else {
+            14
+        };
+        for (idx, &card) in pile.iter().enumerate() {
+            let y = tab_y + (idx as i32) * dy;
+            let sel =
+                st.selected == Some(FreeCellSource::Column(col)) && idx + 1 == pile.len();
+            draw_playing_card(
+                buf,
+                uw,
+                uh,
+                PxRect {
+                    x,
+                    y,
+                    w: card_w,
+                    h: card_h,
+                },
+                (card / 4) + 1,
+                card % 4,
+                true,
+                sel,
+            );
+        }
     }
+
+    let status = format!(
+        "FreeCell #{}  Cards Left: {}  [F2 New, U Undo]",
+        st.app.seed, st.app.cards_left
+    );
     draw_text_rgba32(
         buf,
         uw,
         10,
-        (h as i32 - 22).max(24),
-        title,
+        (h as i32 - 18).max(24),
+        &status,
         [0xE6, 0xF4, 0xEA, 0xFF],
         TextStyle::regular(11.0),
-        w as i32 - 10,
+        w as i32 - 8,
     );
 }
 
-fn render_winxp_osk(app: &WinXpOskRecomp, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
+fn handle_freecell_click(st: &mut FreeCellState, x: i32, y: i32, w: u32, h: u32) -> bool {
+    if y < 20 && x < 50 {
+        let next = st.app.seed.saturating_add(1).max(1);
+        st.app.deal_game(next);
+        st.selected = None;
+        return true;
+    }
+    let (card_w, card_h, top_y, tab_y) = freecell_layout(w, h);
+    let step = card_w + 4;
+
+    // Hit-test 4 Free Cells
+    if y >= top_y && y < top_y + card_h {
+        for i in 0..4 {
+            let fx = 8 + (i as i32) * step;
+            if x >= fx && x < fx + card_w {
+                match st.selected {
+                    None => {
+                        if st.app.free_cells[i].is_some() {
+                            st.selected = Some(FreeCellSource::FreeCell(i));
+                            return true;
+                        }
+                    }
+                    Some(FreeCellSource::FreeCell(src)) if src == i => {
+                        st.selected = None;
+                        return true;
+                    }
+                    Some(FreeCellSource::Column(col)) => {
+                        if st.app.free_cells[i].is_none() {
+                            if let Some(card) = st.app.columns[col].pop() {
+                                st.app.free_cells[i] = Some(card);
+                                st.selected = None;
+                                return true;
+                            }
+                        }
+                        st.selected = None;
+                        return true;
+                    }
+                    Some(FreeCellSource::FreeCell(src)) => {
+                        if st.app.free_cells[i].is_none() {
+                            st.app.free_cells[i] = st.app.free_cells[src].take();
+                        }
+                        st.selected = None;
+                        return true;
+                    }
+                }
+            }
+        }
+        // Hit-test 4 Foundation Cells
+        for i in 0..4 {
+            let hx = 16 + ((i + 4) as i32) * step;
+            if x >= hx && x < hx + card_w {
+                if let Some(src) = st.selected.take() {
+                    let card_opt = match src {
+                        FreeCellSource::FreeCell(fc) => st.app.free_cells[fc],
+                        FreeCellSource::Column(c) => st.app.columns[c].last().copied(),
+                    };
+                    if let Some(card) = card_opt {
+                        let rank = card / 4;
+                        let suit = card % 4;
+                        let can_place = match st.app.foundations[i] {
+                            None => rank == 0,
+                            Some(top) => (top % 4) == suit && (top / 4) + 1 == rank,
+                        };
+                        if can_place {
+                            match src {
+                                FreeCellSource::FreeCell(fc) => {
+                                    st.app.free_cells[fc] = None;
+                                }
+                                FreeCellSource::Column(c) => {
+                                    st.app.columns[c].pop();
+                                }
+                            }
+                            st.app.foundations[i] = Some(card);
+                            st.app.cards_left = st.app.cards_left.saturating_sub(1);
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+        }
+    }
+
+    // Hit-test 8 Tableau Columns
+    if y >= tab_y {
+        for col in 0..8 {
+            let cx = 10 + (col as i32) * step;
+            if x >= cx && x < cx + card_w {
+                match st.selected {
+                    None => {
+                        if !st.app.columns[col].is_empty() {
+                            st.selected = Some(FreeCellSource::Column(col));
+                            return true;
+                        }
+                    }
+                    Some(FreeCellSource::Column(src)) if src == col => {
+                        st.selected = None;
+                        // Double-click / re-click column top tries moving to a free cell.
+                        return st.app.move_column_top_to_freecell(col);
+                    }
+                    Some(src) => {
+                        let card_opt = match src {
+                            FreeCellSource::FreeCell(fc) => st.app.free_cells[fc],
+                            FreeCellSource::Column(c) => st.app.columns[c].last().copied(),
+                        };
+                        if let Some(card) = card_opt {
+                            let legal = match st.app.columns[col].last().copied() {
+                                None => true,
+                                Some(dst) => {
+                                    let src_red = (card % 4) == 1 || (card % 4) == 2;
+                                    let dst_red = (dst % 4) == 1 || (dst % 4) == 2;
+                                    src_red != dst_red && (card / 4) + 1 == (dst / 4)
+                                }
+                            };
+                            if legal {
+                                match src {
+                                    FreeCellSource::FreeCell(fc) => {
+                                        st.app.free_cells[fc] = None;
+                                    }
+                                    FreeCellSource::Column(c) => {
+                                        st.app.columns[c].pop();
+                                    }
+                                }
+                                st.app.columns[col].push(card);
+                                st.selected = None;
+                                return true;
+                            }
+                        }
+                        st.selected = if !st.app.columns[col].is_empty() {
+                            Some(FreeCellSource::Column(col))
+                        } else {
+                            None
+                        };
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn spider_stock_rect(w: u32, h: u32) -> PxRect {
+    PxRect {
+        x: (w as i32 - 58).max(10),
+        y: (h as i32 - 48).max(26),
+        w: 48,
+        h: 36,
+    }
+}
+
+fn render_spider(st: &SpiderState, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
+    if let Some(dlg) = st.app.active_dialog() {
+        dlg.render_rgba32_themed_into(buf, w, h, era);
+        return;
+    }
+    let uw = w as usize;
+    let uh = h as usize;
+    fill_solid(buf, uw, uh, [0x00, 0x7A, 0x33, 0xFF]);
+    draw_menu_bar(buf, uw, uh, era, &["Game", "Help"]);
+
+    let card_w = ((w as i32 - 16) / 10 - 3).clamp(20, 50);
+    let card_h = ((card_w * 7) / 5).clamp(28, 66);
+    let step = card_w + 3;
+    let top_y = 26;
+    let max_tab_h = (h as i32 - top_y - 54).max(card_h);
+
+    for slot in 0..10 {
+        let x = 8 + (slot as i32) * step;
+        if x + card_w > w as i32 - 2 {
+            break;
+        }
+        let pile = &st.app.slots[slot];
+        if pile.is_empty() {
+            draw_rect_1px(
+                buf,
+                uw,
+                uh,
+                PxRect {
+                    x,
+                    y: top_y,
+                    w: card_w,
+                    h: card_h,
+                },
+                [0x00, 0x9E, 0x44, 0xFF],
+            );
+            continue;
+        }
+        let dy = if pile.len() > 1 {
+            ((max_tab_h - card_h) / (pile.len() as i32 - 1)).clamp(6, 14)
+        } else {
+            12
+        };
+        for (idx, card) in pile.iter().enumerate() {
+            let y = top_y + (idx as i32) * dy;
+            let sel = st.selected_slot == Some(slot) && idx + 1 == pile.len();
+            draw_playing_card(
+                buf,
+                uw,
+                uh,
+                PxRect {
+                    x,
+                    y,
+                    w: card_w,
+                    h: card_h,
+                },
+                card.val + 1,
+                card.suit,
+                card.shown,
+                sel,
+            );
+        }
+    }
+
+    // Stock deal pile (bottom-right)
+    let remaining_deals = st.app.deck.len().saturating_sub(st.app.deck_pos) / 10;
+    let stock_r = spider_stock_rect(w, h);
+    if remaining_deals > 0 {
+        draw_playing_card(buf, uw, uh, stock_r, 1, 3, false, false);
+        draw_text_rgba32(
+            buf,
+            uw,
+            stock_r.x + 8,
+            stock_r.y + 12,
+            &format!("x{remaining_deals}"),
+            [0xFF, 0xFF, 0xFF, 0xFF],
+            TextStyle::bold(10.0),
+            stock_r.x + stock_r.w - 2,
+        );
+    } else {
+        draw_rect_1px(buf, uw, uh, stock_r, [0x00, 0x9E, 0x44, 0xFF]);
+    }
+
+    let status = format!(
+        "Spider  Score: {}  Moves: {}  Deals: {}  [D Deal, U Undo]",
+        st.app.score, st.app.moves, remaining_deals
+    );
+    draw_text_rgba32(
+        buf,
+        uw,
+        10,
+        (h as i32 - 20).max(24),
+        &status,
+        [0xE6, 0xF4, 0xEA, 0xFF],
+        TextStyle::regular(11.0),
+        stock_r.x - 6,
+    );
+}
+
+fn handle_spider_click(
+    st: &mut SpiderState,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    lp32: u32,
+) -> bool {
+    if y < 20 && x < 50 {
+        st.app.new_game();
+        st.selected_slot = None;
+        return true;
+    }
+    let stock_r = spider_stock_rect(w, h);
+    if x >= stock_r.x && x < stock_r.x + stock_r.w && y >= stock_r.y && y < stock_r.y + stock_r.h {
+        st.selected_slot = None;
+        return st.app.deal_new_row();
+    }
+    let card_w = ((w as i32 - 16) / 10 - 3).clamp(20, 50);
+    let step = card_w + 3;
+    if y >= 26 && y < stock_r.y {
+        for slot in 0..10 {
+            let cx = 8 + (slot as i32) * step;
+            if x >= cx && x < cx + card_w {
+                match st.selected_slot {
+                    None => {
+                        if !st.app.slots[slot].is_empty() {
+                            st.selected_slot = Some(slot);
+                            return true;
+                        }
+                    }
+                    Some(from) if from == slot => {
+                        st.selected_slot = None;
+                        return true;
+                    }
+                    Some(from) => {
+                        let mut moved = false;
+                        let len = st.app.slots[from].len();
+                        for start in 0..len {
+                            if st.app.is_valid_source(from, start)
+                                && st.app.move_cards(from, start, slot)
+                            {
+                                moved = true;
+                                break;
+                            }
+                        }
+                        if moved {
+                            st.selected_slot = None;
+                            return true;
+                        }
+                        st.selected_slot = if !st.app.slots[slot].is_empty() {
+                            Some(slot)
+                        } else {
+                            None
+                        };
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    st.app.handle_event(WM_LBUTTONDOWN, 1, lp32) != 0
+}
+
+fn play_hearts_south_card(app: &mut WinXpMsHeartsRecomp, hand_idx: usize) -> bool {
+    if app.hands[0].is_empty() {
+        app.deal_hand();
+        return true;
+    }
+    let idx = hand_idx.min(app.hands[0].len() - 1);
+    let card = app.hands[0][idx];
+    let _ = app.play_card(0, card);
+    let lead_suit = card % 4;
+    // Have AI seats 1..=3 follow suit when possible so the trick resolves live.
+    for seat in 1..4 {
+        if let Some(&ai_card) = app.hands[seat]
+            .iter()
+            .find(|&&c| c % 4 == lead_suit)
+            .or_else(|| app.hands[seat].first())
+        {
+            let _ = app.play_card(seat, ai_card);
+        }
+    }
+    true
+}
+
+fn render_hearts(app: &WinXpMsHeartsRecomp, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
     if let Some(dlg) = app.active_dialog() {
+        dlg.render_rgba32_themed_into(buf, w, h, era);
+        return;
+    }
+    let uw = w as usize;
+    let uh = h as usize;
+    fill_solid(buf, uw, uh, [0x00, 0x7A, 0x33, 0xFF]);
+    draw_menu_bar(buf, uw, uh, era, &["Game", "Help"]);
+
+    // Player score headers (North, West, East)
+    let north = format!("{} ({})", app.player_names[2], app.total_scores[2]);
+    let west = format!("{} ({})", app.player_names[1], app.total_scores[1]);
+    let east = format!("{} ({})", app.player_names[3], app.total_scores[3]);
+    let south = format!(
+        "{} ({})  Tricks: {}  [Click card to play, F2 Deal]",
+        app.player_names[0], app.total_scores[0], app.tricks_played
+    );
+    draw_text_rgba32(
+        buf,
+        uw,
+        (w as i32 / 2 - 42).max(8),
+        26,
+        &north,
+        [0xE6, 0xF4, 0xEA, 0xFF],
+        TextStyle::bold(11.0),
+        w as i32 - 8,
+    );
+    draw_text_rgba32(
+        buf,
+        uw,
+        8,
+        (h as i32 / 2 - 20).max(44),
+        &west,
+        [0xE6, 0xF4, 0xEA, 0xFF],
+        TextStyle::regular(11.0),
+        w as i32 / 2,
+    );
+    draw_text_rgba32(
+        buf,
+        uw,
+        (w as i32 - 92).max(w as i32 / 2 + 20),
+        (h as i32 / 2 - 20).max(44),
+        &east,
+        [0xE6, 0xF4, 0xEA, 0xFF],
+        TextStyle::regular(11.0),
+        w as i32 - 6,
+    );
+
+    // Center trick cards (4 seats)
+    let cx = w as i32 / 2;
+    let cy = (h as i32 / 2 - 14).max(52);
+    let trick_pos = [
+        (cx - 18, cy + 8),  // South
+        (cx - 56, cy - 10), // West
+        (cx - 18, cy - 30), // North
+        (cx + 22, cy - 10), // East
+    ];
+    for (seat, &(tx, ty)) in trick_pos.iter().enumerate() {
+        let r = PxRect {
+            x: tx,
+            y: ty,
+            w: 36,
+            h: 48,
+        };
+        if let Some(card) = app.trick_cards[seat] {
+            draw_playing_card(buf, uw, uh, r, (card / 4) + 1, card % 4, true, false);
+        } else {
+            draw_rect_1px(buf, uw, uh, r, [0x00, 0x99, 0x40, 0xFF]);
+        }
+    }
+
+    // South's interactive fanned hand along bottom
+    let hand = &app.hands[0];
+    let card_w = 34;
+    let card_h = 48;
+    let hand_y = (h as i32 - card_h - 22).max(cy + 36);
+    if !hand.is_empty() {
+        let avail = (w as i32 - 20 - card_w).max(1);
+        let step = if hand.len() > 1 {
+            (avail / (hand.len() as i32 - 1)).clamp(14, card_w + 4)
+        } else {
+            card_w
+        };
+        for (idx, &card) in hand.iter().enumerate() {
+            let x = 10 + (idx as i32) * step;
+            draw_playing_card(
+                buf,
+                uw,
+                uh,
+                PxRect {
+                    x,
+                    y: hand_y,
+                    w: card_w,
+                    h: card_h,
+                },
+                (card / 4) + 1,
+                card % 4,
+                true,
+                false,
+            );
+        }
+    }
+
+    draw_text_rgba32(
+        buf,
+        uw,
+        10,
+        (h as i32 - 18).max(24),
+        &south,
+        [0xE6, 0xF4, 0xEA, 0xFF],
+        TextStyle::regular(11.0),
+        w as i32 - 8,
+    );
+}
+
+fn handle_hearts_click(app: &mut WinXpMsHeartsRecomp, x: i32, y: i32, w: u32, h: u32) -> bool {
+    if y < 20 && x < 50 {
+        app.deal_hand();
+        return true;
+    }
+    let card_w = 34;
+    let card_h = 48;
+    let cy = (h as i32 / 2 - 14).max(52);
+    let hand_y = (h as i32 - card_h - 22).max(cy + 36);
+    if y >= hand_y && y <= hand_y + card_h {
+        let hand_len = app.hands[0].len();
+        if hand_len == 0 {
+            app.deal_hand();
+            return true;
+        }
+        let avail = (w as i32 - 20 - card_w).max(1);
+        let step = if hand_len > 1 {
+            (avail / (hand_len as i32 - 1)).clamp(14, card_w + 4)
+        } else {
+            card_w
+        };
+        if x >= 10 {
+            let idx = ((x - 10) / step.max(1)).clamp(0, hand_len as i32 - 1) as usize;
+            return play_hearts_south_card(app, idx);
+        }
+    }
+    false
+}
+
+fn handle_winxp_paint_click(app: &mut WinXpMsPaintRecomp, x: i32, y: i32, w: u32, h: u32) -> bool {
+    const TOOLS: [PaintTool; 16] = [
+        PaintTool::FreeFormSelect,
+        PaintTool::Select,
+        PaintTool::Eraser,
+        PaintTool::FillWithColor,
+        PaintTool::PickColor,
+        PaintTool::Magnifier,
+        PaintTool::Pencil,
+        PaintTool::Brush,
+        PaintTool::Airbrush,
+        PaintTool::Text,
+        PaintTool::Line,
+        PaintTool::Curve,
+        PaintTool::Rectangle,
+        PaintTool::Polygon,
+        PaintTool::Ellipse,
+        PaintTool::RoundedRectangle,
+    ];
+    let iw = w.max(1) as i32;
+    let ih = h.max(1) as i32;
+    let status_h = if app.show_statusbar && ih > 40 { 20 } else { 0 };
+    let color_h = if app.show_colorbox && ih > status_h + 60 {
+        36
+    } else {
+        0
+    };
+    let tool_w = if app.show_toolbox && iw > 80 { 56 } else { 0 };
+    let canvas_h = (ih - status_h - color_h).max(1);
+
+    // Hit-test left toolbox (16 tools, 2x8 grid)
+    if tool_w > 0 && x >= 4 && x < tool_w && y >= 4 && y < canvas_h {
+        let col = (x - 4) / 24;
+        let row = (y - 4) / 24;
+        if (0..2).contains(&col) && (0..8).contains(&row) {
+            let idx = (row * 2 + col) as usize;
+            if let Some(&tool) = TOOLS.get(idx) {
+                app.set_tool(tool);
+                return true;
+            }
+        }
+    }
+
+    // Hit-test bottom 28-color palette
+    if color_h > 0 {
+        let cy = ih - status_h - color_h;
+        if y >= cy + 4 && y < cy + 34 && x >= 40 {
+            let col = (x - 40) / 16;
+            let row = (y - (cy + 4)) / 15;
+            if (0..14).contains(&col) && (0..2).contains(&row) {
+                let idx = (row * 14 + col) as usize;
+                return app.select_palette_color(idx, PaintButton::Left).is_some();
+            }
+        }
+    }
+
+    // Hit-test canvas viewport
+    if x >= tool_w && y >= 0 && y < canvas_h {
+        let (cx, cy) = app.screen_to_canvas(x - tool_w, y);
+        let down = app.pointer_down(cx, cy, PaintButton::Left);
+        let up = app.pointer_up(cx, cy);
+        return down || up;
+    }
+    false
+}
+
+const OSK_ROWS: [&[&str]; 4] = [
+    &["Esc", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Bksp"],
+    &["Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+    &["Caps", "A", "S", "D", "F", "G", "H", "J", "K", "L", "Ent"],
+    &["Shft", "Z", "X", "C", "V", "B", "N", "M", ",", ".", "Spc"],
+];
+
+fn render_winxp_osk(st: &OskState, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
+    if let Some(dlg) = st.app.active_dialog() {
         dlg.render_rgba32_themed_into(buf, w, h, era);
         return;
     }
@@ -1604,15 +2674,38 @@ fn render_winxp_osk(app: &WinXpOskRecomp, buf: &mut [u8], w: u32, h: u32, era: T
     fill_solid(buf, uw, uh, bg);
     draw_menu_bar(buf, uw, uh, era, &["File", "Keyboard", "Settings", "Help"]);
 
-    const ROWS: [&[&str]; 4] = [
-        &["Esc", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Bksp"],
-        &["Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
-        &["Caps", "A", "S", "D", "F", "G", "H", "J", "K", "L", "Ent"],
-        &["Shft", "Z", "X", "C", "V", "B", "N", "M", ",", ".", "Spc"],
-    ];
+    // Typed output strip
+    let preview = ThemeRect::new(8, 24, (w as i32 - 16).max(20), 20);
+    uxtheme::draw_theme_background_rgba32(
+        buf,
+        uw,
+        uh,
+        era,
+        ThemePart::Edit,
+        ControlState::Normal,
+        preview,
+        None,
+        0,
+    );
+    let shown = if st.typed_text.is_empty() {
+        "Click keys below to type..."
+    } else {
+        st.typed_text.as_str()
+    };
+    draw_text_rgba32(
+        buf,
+        uw,
+        preview.x + 6,
+        preview.y + 4,
+        shown,
+        era.palette().control_text,
+        TextStyle::regular(11.0),
+        preview.right() - 6,
+    );
+
     let key_h = 26i32;
-    for (r_idx, keys) in ROWS.iter().enumerate() {
-        let y = 26 + (r_idx as i32) * (key_h + 4);
+    for (r_idx, keys) in OSK_ROWS.iter().enumerate() {
+        let y = 50 + (r_idx as i32) * (key_h + 4);
         if y + key_h > h as i32 - 4 {
             break;
         }
@@ -1622,19 +2715,48 @@ fn render_winxp_osk(app: &WinXpOskRecomp, buf: &mut [u8], w: u32, h: u32, era: T
             if x + kw > w as i32 - 4 {
                 break;
             }
+            let pressed = st.last_key == Some(label)
+                || (label == "Shft" && st.shift)
+                || (label == "Caps" && st.caps);
             uxtheme::draw_theme_background_rgba32(
                 buf,
                 uw,
                 uh,
                 era,
                 ThemePart::Button,
-                ControlState::Normal,
+                if pressed {
+                    ControlState::Pressed
+                } else {
+                    ControlState::Normal
+                },
                 ThemeRect::new(x, y, kw, key_h),
                 Some(label),
                 0,
             );
         }
     }
+}
+
+fn handle_osk_click(st: &mut OskState, x: i32, y: i32, w: u32, h: u32, lp32: u32) -> bool {
+    let key_h = 26i32;
+    for (r_idx, keys) in OSK_ROWS.iter().enumerate() {
+        let ky = 50 + (r_idx as i32) * (key_h + 4);
+        if ky + key_h > h as i32 - 4 {
+            break;
+        }
+        if y >= ky && y < ky + key_h {
+            let kw = ((w as i32 - 16) / (keys.len() as i32) - 3).clamp(18, 36);
+            for (k_idx, &label) in keys.iter().enumerate() {
+                let kx = 8 + (k_idx as i32) * (kw + 3);
+                if x >= kx && x < kx + kw {
+                    st.press_virtual_key(label);
+                    let _ = st.app.wnd_proc(WM_LBUTTONDOWN, 1, lp32);
+                    return true;
+                }
+            }
+        }
+    }
+    st.app.wnd_proc(WM_LBUTTONDOWN, 1, lp32)
 }
 
 fn render_winxp_mplay32(app: &WinXpMPlay32Recomp, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
@@ -1648,12 +2770,17 @@ fn render_winxp_mplay32(app: &WinXpMPlay32Recomp, buf: &mut [u8], w: u32, h: u32
     fill_solid(buf, uw, uh, bg);
     draw_menu_bar(buf, uw, uh, era, &["File", "Edit", "Device", "Scale", "Help"]);
 
-    // Seek trackbar groove + thumb
+    // Seek trackbar groove + live progress fill
     let track_r = PxRect {
         x: 12,
         y: 34,
         w: (w as i32 - 24).max(40),
         h: 12,
+    };
+    let progress = if app.gdw_media_length > 0 {
+        ((app.position.min(app.gdw_media_length) * 100) / app.gdw_media_length) as u8
+    } else {
+        0
     };
     uxtheme::draw_theme_background_rgba32(
         buf,
@@ -1664,123 +2791,84 @@ fn render_winxp_mplay32(app: &WinXpMPlay32Recomp, buf: &mut [u8], w: u32, h: u32
         ControlState::Normal,
         ThemeRect::new(track_r.x, track_r.y, track_r.w, track_r.h),
         None,
-        0,
+        progress,
     );
 
-    // Transport buttons (Play, Pause, Stop, Eject)
+    // Transport buttons (Play, Pause, Stop, Eject) reflecting real MCI state
+    let modes = [MCI_MODE_PLAY, MCI_MODE_PAUSE, MCI_MODE_STOP, MCI_MODE_OPEN];
     for (i, lbl) in ["Play", "Pause", "Stop", "Eject"].iter().enumerate() {
+        let state = if app.gw_status == modes[i] {
+            ControlState::Pressed
+        } else {
+            ControlState::Normal
+        };
         uxtheme::draw_theme_background_rgba32(
             buf,
             uw,
             uh,
             era,
             ThemePart::Button,
-            ControlState::Normal,
+            state,
             ThemeRect::new(12 + (i as i32) * 54, 56, 48, 22),
             Some(lbl),
             0,
         );
     }
 
-    let status = if app.cmdline_file.is_empty() {
-        "Media Player - Ready (No file loaded)"
+    let state_label = match app.gw_status {
+        MCI_MODE_PLAY => "Playing",
+        MCI_MODE_PAUSE => "Paused",
+        MCI_MODE_STOP => "Stopped",
+        MCI_MODE_OPEN => "Ejected",
+        _ => "Ready",
+    };
+    let file = if app.cmdline_file.is_empty() {
+        "No file loaded"
     } else {
         app.cmdline_file.as_str()
     };
+    let status = format!(
+        "{file} - {state_label} ({}/{})",
+        app.position, app.gdw_media_length
+    );
     draw_text_rgba32(
         buf,
         uw,
         12,
         88,
-        status,
+        &status,
         era.palette().control_text,
         TextStyle::regular(11.0),
         w as i32 - 12,
     );
 }
 
-fn render_winxp_paint(app: &WinXpMsPaintRecomp, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
-    if let Some(dlg) = app.render_active_dialog_rgba32(w, h) {
-        copy_frame(buf, &dlg);
-        return;
+fn handle_mplay32_click(app: &mut WinXpMPlay32Recomp, x: i32, y: i32, w: u32, _h: u32) -> bool {
+    let track_w = (w as i32 - 24).max(40);
+    if y >= 32 && y <= 48 && x >= 12 && x <= 12 + track_w {
+        if app.gdw_media_length > 0 {
+            let rel = (x - 12).clamp(0, track_w) as u32;
+            app.position = (rel * app.gdw_media_length) / (track_w as u32);
+            return true;
+        }
     }
-    let uw = w as usize;
-    let uh = h as usize;
-    let bg = dialog_bg_for_era(era);
-    fill_solid(buf, uw, uh, bg);
-    draw_menu_bar(
-        buf,
-        uw,
-        uh,
-        era,
-        &["File", "Edit", "View", "Image", "Colors", "Help"],
-    );
-
-    // Left toolbox strip (56px wide)
-    let tb_h = (h as i32 - 66).max(20);
-    fill_px_rect(buf, uw, uh, PxRect { x: 0, y: 20, w: 56, h: tb_h }, bg);
-    for i in 0..16 {
-        let col = i % 2;
-        let row = i / 2;
-        let btn = ThemeRect::new(4 + col * 24, 24 + row * 24, 22, 22);
-        let st = if i == 6 {
-            ControlState::Pressed
-        } else {
-            ControlState::Normal
-        };
-        uxtheme::draw_theme_background_rgba32(buf, uw, uh, era, ThemePart::Button, st, btn, None, 0);
-    }
-
-    // Canvas viewport
-    let view = PxRect {
-        x: 58,
-        y: 22,
-        w: (w as i32 - 62).max(16),
-        h: (h as i32 - 70).max(16),
-    };
-    fill_px_rect(buf, uw, uh, view, [0x80, 0x80, 0x80, 0xFF]);
-    let cw = (app.width as i32).min(view.w - 8).max(1);
-    let ch = (app.height as i32).min(view.h - 8).max(1);
-    let ox = view.x + 4;
-    let oy = view.y + 4;
-    for py in 0..ch {
-        for px in 0..cw {
-            let src = ((py as usize) * (app.width as usize) + (px as usize)) * 4;
-            let dst = (((oy + py) as usize) * uw + ((ox + px) as usize)) * 4;
-            if src + 4 <= app.pixels.len() && dst + 4 <= buf.len() {
-                buf[dst..dst + 4].copy_from_slice(&app.pixels[src..src + 4]);
+    if y >= 56 && y <= 78 {
+        let cmds = [IDM_PLAYTOGGLE, IDM_PAUSE, IDM_STOP, IDM_EJECT];
+        for (i, &cmd) in cmds.iter().enumerate() {
+            let bx = 12 + (i as i32) * 54;
+            if x >= bx && x < bx + 48 {
+                let ok = app.wm_command(cmd);
+                if cmd == IDM_PLAYTOGGLE
+                    && app.gw_status == MCI_MODE_PLAY
+                    && app.gdw_media_length > 0
+                {
+                    app.position = (app.position + 10).min(app.gdw_media_length);
+                }
+                return ok;
             }
         }
     }
-    draw_rect_1px(
-        buf,
-        uw,
-        uh,
-        PxRect { x: ox - 1, y: oy - 1, w: cw + 2, h: ch + 2 },
-        [0x40, 0x40, 0x40, 0xFF],
-    );
-
-    // Bottom classic 28-color palette bar
-    let pal_y = (h as i32 - 42).max(24);
-    fill_px_rect(buf, uw, uh, PxRect { x: 4, y: pal_y, w: 30, h: 30 }, [0xFF, 0xFF, 0xFF, 0xFF]);
-    draw_rect_1px(buf, uw, uh, PxRect { x: 4, y: pal_y, w: 30, h: 30 }, [0x80, 0x80, 0x80, 0xFF]);
-    fill_px_rect(buf, uw, uh, PxRect { x: 14, y: pal_y + 12, w: 14, h: 14 }, app.bg_color);
-    fill_px_rect(buf, uw, uh, PxRect { x: 8, y: pal_y + 6, w: 14, h: 14 }, app.fg_color);
-    const PALETTE: [[u8; 4]; 14] = [
-        [0x00, 0x00, 0x00, 0xFF], [0x80, 0x80, 0x80, 0xFF], [0x80, 0x00, 0x00, 0xFF],
-        [0x80, 0x80, 0x00, 0xFF], [0x00, 0x80, 0x00, 0xFF], [0x00, 0x80, 0x80, 0xFF],
-        [0x00, 0x00, 0x80, 0xFF], [0x80, 0x00, 0x80, 0xFF], [0xFF, 0x00, 0x00, 0xFF],
-        [0xFF, 0xFF, 0x00, 0xFF], [0x00, 0xFF, 0x00, 0xFF], [0x00, 0xFF, 0xFF, 0xFF],
-        [0x00, 0x00, 0xFF, 0xFF], [0xFF, 0x00, 0xFF, 0xFF],
-    ];
-    for (i, &col) in PALETTE.iter().enumerate() {
-        let sx = 40 + (i as i32) * 16;
-        if sx + 14 > w as i32 {
-            break;
-        }
-        fill_px_rect(buf, uw, uh, PxRect { x: sx, y: pal_y + 2, w: 14, h: 12 }, col);
-        draw_rect_1px(buf, uw, uh, PxRect { x: sx, y: pal_y + 2, w: 14, h: 12 }, [0x80, 0x80, 0x80, 0xFF]);
-    }
+    false
 }
 
 fn render_win2k_wordpad(app: &Win2kWordPadRecomp, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
@@ -1799,7 +2887,7 @@ fn render_win2k_wordpad(app: &Win2kWordPadRecomp, buf: &mut [u8], w: u32, h: u32
         era,
         &["File", "Edit", "View", "Insert", "Format", "Help"],
     );
-    // Formatting toolbar strip
+    // Formatting toolbar strip bound to live CharFormat
     uxtheme::draw_theme_background_rgba32(
         buf,
         uw,
@@ -1808,9 +2896,10 @@ fn render_win2k_wordpad(app: &Win2kWordPadRecomp, buf: &mut [u8], w: u32, h: u32
         ThemePart::ComboBox,
         ControlState::Normal,
         ThemeRect::new(6, 24, 130, 20),
-        Some("Times New Roman"),
+        Some(&app.char_format.font_name),
         0,
     );
+    let size_label = app.char_format.font_size_pt.to_string();
     uxtheme::draw_theme_background_rgba32(
         buf,
         uw,
@@ -1819,9 +2908,14 @@ fn render_win2k_wordpad(app: &Win2kWordPadRecomp, buf: &mut [u8], w: u32, h: u32
         ThemePart::ComboBox,
         ControlState::Normal,
         ThemeRect::new(142, 24, 48, 20),
-        Some("10"),
+        Some(&size_label),
         0,
     );
+    let fmt_flags = [
+        app.char_format.bold,
+        app.char_format.italic,
+        app.char_format.underline,
+    ];
     for (i, lbl) in ["B", "I", "U"].iter().enumerate() {
         uxtheme::draw_theme_background_rgba32(
             buf,
@@ -1829,7 +2923,11 @@ fn render_win2k_wordpad(app: &Win2kWordPadRecomp, buf: &mut [u8], w: u32, h: u32
             uh,
             era,
             ThemePart::Button,
-            ControlState::Normal,
+            if fmt_flags[i] {
+                ControlState::Pressed
+            } else {
+                ControlState::Normal
+            },
             ThemeRect::new(198 + (i as i32) * 24, 24, 22, 20),
             Some(lbl),
             0,
@@ -1848,27 +2946,104 @@ fn render_win2k_wordpad(app: &Win2kWordPadRecomp, buf: &mut [u8], w: u32, h: u32
         None,
         0,
     );
+    let font_px = (app.char_format.font_size_pt as f32).clamp(10.0, 22.0);
+    let style = TextStyle::new(
+        font_px,
+        app.char_format.bold,
+        app.char_format.italic,
+        app.char_format.font_name.eq_ignore_ascii_case("Courier New"),
+    );
+    let line_step = (font_px as i32 + 5).max(14);
     let mut y = doc_r.y + 6;
-    for line in app.text().lines() {
-        if y + 14 > doc_r.bottom() - 4 {
-            break;
-        }
+    let body = app.text();
+    if body.is_empty() {
         draw_text_rgba32(
             buf,
             uw,
             doc_r.x + 8,
             y,
-            line,
+            "_",
             [0x00, 0x00, 0x00, 0xFF],
-            TextStyle::regular(12.0),
+            style,
             doc_r.right() - 8,
         );
-        y += 16;
+    } else {
+        for line in body.lines() {
+            if y + line_step > doc_r.bottom() - 4 {
+                break;
+            }
+            draw_text_rgba32(
+                buf,
+                uw,
+                doc_r.x + 8,
+                y,
+                line,
+                [0x00, 0x00, 0x00, 0xFF],
+                style,
+                doc_r.right() - 8,
+            );
+            if app.char_format.underline && !line.is_empty() {
+                let uw_line = ((line.len() as i32) * 7).min(doc_r.w - 16);
+                fill_px_rect(
+                    buf,
+                    uw,
+                    uh,
+                    PxRect {
+                        x: doc_r.x + 8,
+                        y: y + line_step - 4,
+                        w: uw_line.max(1),
+                        h: 1,
+                    },
+                    [0x00, 0x00, 0x00, 0xFF],
+                );
+            }
+            y += line_step;
+        }
     }
 }
 
-fn render_win2k_ie(app: &Win2kIeRecomp, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
-    if let Some(dlg) = app.render_active_dialog_rgba32(w, h) {
+fn handle_win2k_wordpad_click(
+    app: &mut Win2kWordPadRecomp,
+    x: i32,
+    y: i32,
+    _w: u32,
+    _h: u32,
+) -> bool {
+    if y >= 24 && y < 44 {
+        if (6..136).contains(&x) {
+            const FONTS: [&str; 4] = ["Times New Roman", "Arial", "Courier New", "Tahoma"];
+            let idx = FONTS
+                .iter()
+                .position(|f| f.eq_ignore_ascii_case(&app.char_format.font_name))
+                .map(|i| (i + 1) % FONTS.len())
+                .unwrap_or(0);
+            app.char_format.font_name = FONTS[idx].to_string();
+            return true;
+        }
+        if (142..190).contains(&x) {
+            app.char_format.font_size_pt = match app.char_format.font_size_pt {
+                10 => 12,
+                12 => 14,
+                14 => 16,
+                _ => 10,
+            };
+            return true;
+        }
+        if (198..220).contains(&x) {
+            return app.wm_command(ID_CHAR_BOLD);
+        }
+        if (222..244).contains(&x) {
+            return app.wm_command(ID_CHAR_ITALIC);
+        }
+        if (246..268).contains(&x) {
+            return app.wm_command(ID_CHAR_UNDERLINE);
+        }
+    }
+    y >= 50
+}
+
+fn render_win2k_ie(st: &IeWin2kState, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
+    if let Some(dlg) = st.app.render_active_dialog_rgba32(w, h) {
         copy_frame(buf, &dlg);
         return;
     }
@@ -1883,6 +3058,33 @@ fn render_win2k_ie(app: &Win2kIeRecomp, buf: &mut [u8], w: u32, h: u32, era: The
         era,
         &["File", "Edit", "View", "Favorites", "Tools", "Help"],
     );
+
+    // Navigation toolbar: Back, Fwd, Stop, Refresh, Home
+    let nav_buttons = [
+        ("Back", st.app.travel_log.can_go_back()),
+        ("Fwd", st.app.travel_log.can_go_forward()),
+        ("Stop", true),
+        ("Refresh", true),
+        ("Home", true),
+    ];
+    for (i, &(lbl, enabled)) in nav_buttons.iter().enumerate() {
+        uxtheme::draw_theme_background_rgba32(
+            buf,
+            uw,
+            uh,
+            era,
+            ThemePart::Button,
+            if enabled {
+                ControlState::Normal
+            } else {
+                ControlState::Disabled
+            },
+            ThemeRect::new(6 + (i as i32) * 54, 22, 50, 20),
+            Some(lbl),
+            0,
+        );
+    }
+
     // Address bar
     uxtheme::draw_theme_text_rgba32(
         buf,
@@ -1890,11 +3092,16 @@ fn render_win2k_ie(app: &Win2kIeRecomp, buf: &mut [u8], w: u32, h: u32, era: The
         era,
         ControlState::Normal,
         6,
-        28,
+        50,
         "Address",
         None,
         58,
     );
+    let shown_url = if st.address_focused {
+        format!("{}_", st.address_input)
+    } else {
+        st.address_input.clone()
+    };
     uxtheme::draw_theme_background_rgba32(
         buf,
         uw,
@@ -1902,8 +3109,8 @@ fn render_win2k_ie(app: &Win2kIeRecomp, buf: &mut [u8], w: u32, h: u32, era: The
         era,
         ThemePart::ComboBox,
         ControlState::Normal,
-        ThemeRect::new(60, 24, (w as i32 - 110).max(40), 20),
-        Some(&app.home_page),
+        ThemeRect::new(60, 46, (w as i32 - 110).max(40), 20),
+        Some(&shown_url),
         0,
     );
     uxtheme::draw_theme_background_rgba32(
@@ -1913,12 +3120,13 @@ fn render_win2k_ie(app: &Win2kIeRecomp, buf: &mut [u8], w: u32, h: u32, era: The
         era,
         ThemePart::Button,
         ControlState::Normal,
-        ThemeRect::new((w as i32 - 44).max(104), 24, 38, 20),
+        ThemeRect::new((w as i32 - 44).max(104), 46, 38, 20),
         Some("Go"),
         0,
     );
+
     // Viewport
-    let vp = ThemeRect::new(4, 48, (w as i32 - 8).max(16), (h as i32 - 68).max(16));
+    let vp = ThemeRect::new(4, 70, (w as i32 - 8).max(16), (h as i32 - 90).max(16));
     uxtheme::draw_theme_background_rgba32(
         buf,
         uw,
@@ -1930,30 +3138,137 @@ fn render_win2k_ie(app: &Win2kIeRecomp, buf: &mut [u8], w: u32, h: u32, era: The
         None,
         0,
     );
+    let title = if st.app.current_title.is_empty() {
+        "Microsoft Internet Explorer"
+    } else {
+        st.app.current_title.as_str()
+    };
     draw_text_rgba32(
         buf,
         uw,
-        vp.x + 12,
-        vp.y + 12,
-        "Microsoft Internet Explorer",
+        vp.x + 10,
+        vp.y + 10,
+        title,
         [0x00, 0x33, 0x99, 0xFF],
-        TextStyle::bold(14.0),
-        vp.right() - 12,
+        TextStyle::bold(13.0),
+        vp.right() - 10,
     );
+    let mut y = vp.y + 30;
+    for line in st.app.page_text.lines() {
+        if y + 14 > vp.bottom() - 24 {
+            break;
+        }
+        draw_text_rgba32(
+            buf,
+            uw,
+            vp.x + 10,
+            y,
+            line,
+            [0x20, 0x20, 0x20, 0xFF],
+            TextStyle::regular(11.0),
+            vp.right() - 10,
+        );
+        y += 15;
+    }
+    // Quick link bar inside viewport
+    let link_y = (vp.bottom() - 20).max(y + 4);
+    if link_y + 12 < vp.bottom() {
+        draw_text_rgba32(
+            buf,
+            uw,
+            vp.x + 10,
+            link_y,
+            "[MSN Home]   [Windows Update]   [about:blank]",
+            [0x00, 0x00, 0xCC, 0xFF],
+            TextStyle::regular(11.0),
+            vp.right() - 8,
+        );
+    }
+
+    // Status bar
+    let status = if st.app.status_text.is_empty() {
+        "Done"
+    } else {
+        st.app.status_text.as_str()
+    };
     draw_text_rgba32(
         buf,
         uw,
-        vp.x + 12,
-        vp.y + 34,
-        &app.home_page,
-        [0x20, 0x20, 0x20, 0xFF],
-        TextStyle::regular(11.0),
-        vp.right() - 12,
+        8,
+        (h as i32 - 16).max(24),
+        status,
+        era.palette().control_text,
+        TextStyle::regular(10.0),
+        w as i32 - 8,
     );
 }
 
-fn render_winxp_pinball(app: &WinxpPinballRecomp, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
-    if let Some(dlg) = app.active_dialog() {
+fn handle_win2k_ie_click(st: &mut IeWin2kState, x: i32, y: i32, w: u32, h: u32) -> bool {
+    if (22..42).contains(&y) {
+        let idx = (x - 6) / 54;
+        if x >= 6 && (0..5).contains(&idx) {
+            match idx {
+                0 => {
+                    if st.app.go_back() {
+                        st.address_input = st.app.current_url.clone();
+                    }
+                    return true;
+                }
+                1 => {
+                    if st.app.go_forward() {
+                        st.address_input = st.app.current_url.clone();
+                    }
+                    return true;
+                }
+                2 => {
+                    st.app.stop();
+                    return true;
+                }
+                3 => {
+                    st.app.refresh(false);
+                    return true;
+                }
+                4 => {
+                    st.app.go_home();
+                    st.address_input = st.app.current_url.clone();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if (46..66).contains(&y) {
+        let go_x = (w as i32 - 44).max(104);
+        if x >= go_x && x < go_x + 38 {
+            let target = st.address_input.clone();
+            st.navigate_to(&target);
+            st.address_focused = false;
+            return true;
+        }
+        if x >= 60 && x < go_x {
+            st.address_focused = true;
+            return true;
+        }
+    }
+    // Quick links near bottom of viewport
+    let vp_bottom = 70 + (h as i32 - 90).max(16);
+    if y >= vp_bottom - 24 && y < vp_bottom {
+        if x < 95 {
+            st.navigate_to("http://www.msn.com/");
+            return true;
+        } else if x < 215 {
+            st.navigate_to("http://windowsupdate.microsoft.com/");
+            return true;
+        } else {
+            st.navigate_to("about:blank");
+            return true;
+        }
+    }
+    false
+}
+
+fn render_winxp_pinball(st: &PinballState, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
+    if let Some(dlg) = st.app.active_dialog() {
         dlg.render_rgba32_themed_into(buf, w, h, era);
         return;
     }
@@ -1961,37 +3276,203 @@ fn render_winxp_pinball(app: &WinxpPinballRecomp, buf: &mut [u8], w: u32, h: u32
     let uh = h as usize;
     fill_solid(buf, uw, uh, [0x0A, 0x0E, 0x1E, 0xFF]);
     draw_menu_bar(buf, uw, uh, era, &["Game", "Options", "Help"]);
-    // Playfield + score panel
-    let split = ((w as i32) * 65) / 100;
+
+    let split = ((w as i32) * 64) / 100;
     let field = PxRect {
         x: 6,
         y: 26,
-        w: (split - 12).max(20),
-        h: (h as i32 - 32).max(20),
+        w: (split - 12).max(40),
+        h: (h as i32 - 32).max(40),
     };
     fill_px_rect(buf, uw, uh, field, [0x12, 0x1C, 0x3A, 0xFF]);
     draw_rect_1px(buf, uw, uh, field, [0x4B, 0x7A, 0xC6, 0xFF]);
-    draw_text_rgba32(
+
+    // 3 glowing bumpers in upper playfield
+    let bumpers = [
+        (field.x + field.w / 3, field.y + field.h / 4),
+        (field.x + (field.w * 2) / 3, field.y + field.h / 4),
+        (field.x + field.w / 2, field.y + (field.h * 2) / 5),
+    ];
+    for (idx, &(bx, by)) in bumpers.iter().enumerate() {
+        let lit = st.bumper_hits > 0 && (st.bumper_hits as usize % 3) == idx;
+        let col = if lit {
+            [0xFF, 0xE2, 0x4A, 0xFF]
+        } else {
+            [0xD8, 0x4A, 0x38, 0xFF]
+        };
+        fill_px_rect(
+            buf,
+            uw,
+            uh,
+            PxRect {
+                x: bx - 8,
+                y: by - 8,
+                w: 16,
+                h: 16,
+            },
+            col,
+        );
+        draw_rect_1px(
+            buf,
+            uw,
+            uh,
+            PxRect {
+                x: bx - 8,
+                y: by - 8,
+                w: 16,
+                h: 16,
+            },
+            [0xFF, 0xFF, 0xFF, 0xFF],
+        );
+    }
+
+    // Left and right flippers near bottom of playfield
+    let fy = field.y + field.h - 24;
+    let lf_y = if st.left_flipper_up { fy - 8 } else { fy };
+    let rf_y = if st.right_flipper_up { fy - 8 } else { fy };
+    let fl_w = (field.w / 4).clamp(18, 44);
+    fill_px_rect(
         buf,
         uw,
-        field.x + 12,
-        field.y + 14,
-        "3D PINBALL - SPACE CADET",
+        uh,
+        PxRect {
+            x: field.x + field.w / 4 - fl_w / 2,
+            y: lf_y,
+            w: fl_w,
+            h: 6,
+        },
         [0xF6, 0xD5, 0x6A, 0xFF],
-        TextStyle::bold(13.0),
-        field.x + field.w - 8,
     );
-    let status = if app.paused { "PAUSED" } else { "READY - PRESS F2" };
+    fill_px_rect(
+        buf,
+        uw,
+        uh,
+        PxRect {
+            x: field.x + (field.w * 3) / 4 - fl_w / 2,
+            y: rf_y,
+            w: fl_w,
+            h: 6,
+        },
+        [0xF6, 0xD5, 0x6A, 0xFF],
+    );
+
+    // Pinball sphere
+    let ball_px = field.x + ((field.w as f32) * st.ball_x) as i32;
+    let ball_py = field.y + ((field.h as f32) * st.ball_y) as i32;
+    fill_px_rect(
+        buf,
+        uw,
+        uh,
+        PxRect {
+            x: ball_px - 4,
+            y: ball_py - 4,
+            w: 9,
+            h: 9,
+        },
+        [0xE8, 0xEE, 0xF8, 0xFF],
+    );
+
+    // Right HUD panel
+    let hud_x = split + 6;
     draw_text_rgba32(
         buf,
         uw,
-        split + 8,
-        36,
-        status,
+        hud_x,
+        30,
+        "SPACE CADET",
+        [0xF6, 0xD5, 0x6A, 0xFF],
+        TextStyle::bold(12.0),
+        w as i32 - 6,
+    );
+    let score_str = format!("SCORE: {}", st.score);
+    draw_text_rgba32(
+        buf,
+        uw,
+        hud_x,
+        52,
+        &score_str,
         [0x66, 0xFF, 0x88, 0xFF],
         TextStyle::mono(11.0),
-        w as i32 - 8,
+        w as i32 - 6,
     );
+    let ball_str = format!("BALL: {}  RANK: {}", st.ball_num, st.app.rank_name());
+    draw_text_rgba32(
+        buf,
+        uw,
+        hud_x,
+        70,
+        &ball_str,
+        [0xC8, 0xDC, 0xFF, 0xFF],
+        TextStyle::regular(10.0),
+        w as i32 - 6,
+    );
+    let status = if st.app.paused {
+        "PAUSED"
+    } else if st.app.ball_launched {
+        "IN PLAY"
+    } else {
+        "READY (SPACE)"
+    };
+    draw_text_rgba32(
+        buf,
+        uw,
+        hud_x,
+        90,
+        status,
+        [0xFF, 0xD0, 0x66, 0xFF],
+        TextStyle::mono(10.0),
+        w as i32 - 6,
+    );
+
+    // Interactive HUD buttons: Launch & New Game
+    let btn_w = (w as i32 - hud_x - 8).clamp(50, 96);
+    uxtheme::draw_theme_background_rgba32(
+        buf,
+        uw,
+        uh,
+        era,
+        ThemePart::Button,
+        ControlState::Normal,
+        ThemeRect::new(hud_x, 114, btn_w, 22),
+        Some("Launch"),
+        0,
+    );
+    uxtheme::draw_theme_background_rgba32(
+        buf,
+        uw,
+        uh,
+        era,
+        ThemePart::Button,
+        ControlState::Normal,
+        ThemeRect::new(hud_x, 142, btn_w, 22),
+        Some("New Game"),
+        0,
+    );
+}
+
+fn handle_pinball_click(st: &mut PinballState, x: i32, y: i32, w: u32, _h: u32) -> bool {
+    if y < 20 && x < 50 {
+        st.reset_game();
+        return true;
+    }
+    let split = ((w as i32) * 64) / 100;
+    let hud_x = split + 6;
+    if x >= hud_x {
+        if (114..136).contains(&y) {
+            st.launch_plunger();
+            return true;
+        }
+        if (142..164).contains(&y) {
+            st.reset_game();
+            return true;
+        }
+    }
+    if x >= 6 && x < split && y >= 26 {
+        let left = x < (6 + split) / 2;
+        st.trigger_flipper(left);
+        return true;
+    }
+    false
 }
 
 fn render_winxp_clipbrd(app: &WinXpClipbrdRecomp, buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
@@ -2029,64 +3510,6 @@ fn render_winxp_clipbrd(app: &WinXpClipbrdRecomp, buf: &mut [u8], w: u32, h: u32
         [0x00, 0x00, 0x00, 0xFF],
         TextStyle::regular(11.0),
         vp.right() - 8,
-    );
-}
-
-fn render_win7_snipping_tool(
-    app: &Win7SnippingToolRecomp,
-    buf: &mut [u8],
-    w: u32,
-    h: u32,
-    era: ThemeEra,
-) {
-    let uw = w as usize;
-    let uh = h as usize;
-    let bg = dialog_bg_for_era(era);
-    fill_solid(buf, uw, uh, bg);
-    // Toolbar row: New, Cancel, Options
-    for (i, lbl) in ["New", "Cancel", "Options"].iter().enumerate() {
-        uxtheme::draw_theme_background_rgba32(
-            buf,
-            uw,
-            uh,
-            era,
-            ThemePart::Button,
-            if i == 0 {
-                ControlState::Defaulted
-            } else {
-                ControlState::Normal
-            },
-            ThemeRect::new(8 + (i as i32) * 74, 8, 68, 24),
-            Some(lbl),
-            0,
-        );
-    }
-    let body = ThemeRect::new(8, 40, (w as i32 - 16).max(16), (h as i32 - 48).max(16));
-    uxtheme::draw_theme_background_rgba32(
-        buf,
-        uw,
-        uh,
-        era,
-        ThemePart::Edit,
-        ControlState::Normal,
-        body,
-        None,
-        0,
-    );
-    let msg = if app.instruction_text.is_empty() {
-        "Select a snip type from the menu or click the New button."
-    } else {
-        app.instruction_text.as_str()
-    };
-    draw_text_rgba32(
-        buf,
-        uw,
-        body.x + 10,
-        body.y + 12,
-        msg,
-        era.palette().control_text,
-        TextStyle::regular(11.0),
-        body.right() - 10,
     );
 }
 
@@ -2283,5 +3706,173 @@ mod tests {
         } else {
             panic!("expected Audacity");
         }
+    }
+
+    #[test]
+    fn upgraded_interactive_recomp_apps_handle_clicks_keys_and_update_frames() {
+        let w = 480u32;
+        let h = 320u32;
+        let mut before = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut after = vec![0u8; (w as usize) * (h as usize) * 4];
+
+        // 1. FreeCell: select column 0 and move top card to free cell 0.
+        let mut fc = RecompAppInstance::open(RecompAppId::FreeCell, 5);
+        fc.render_rgba32(&mut before, w, h);
+        let (card_w, _card_h, top_y, tab_y) = freecell_layout(w, h);
+        assert!(fc.handle_click(12, tab_y + 10, w, h));
+        assert!(fc.handle_click(10 + card_w / 2, top_y + 10, w, h));
+        fc.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "FreeCell move must update rendered board");
+        assert!(fc.handle_key(VK_F2, None));
+
+        // 2. Spider: click stock pile to deal a new row.
+        let mut sp = RecompAppInstance::open(RecompAppId::Spider, 6);
+        sp.render_rgba32(&mut before, w, h);
+        let sr = spider_stock_rect(w, h);
+        assert!(sp.handle_click(sr.x + 8, sr.y + 8, w, h));
+        sp.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "Spider stock click must deal and update board");
+
+        // 3. Hearts: play a card from South's hand.
+        let mut ht = RecompAppInstance::open(RecompAppId::Hearts, 6);
+        ht.render_rgba32(&mut before, w, h);
+        assert!(ht.handle_key(VK_SPACE, Some(' ')));
+        ht.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "Hearts play must update table");
+
+        // 4. PaintWinXp: select red swatch and paint a pixel on canvas.
+        let mut pt = RecompAppInstance::open(RecompAppId::Paint, 6);
+        pt.render_rgba32(&mut before, w, h);
+        // Select a color from palette row 0 (col 2 = dark red)
+        let color_y = (h as i32 - 20 - 36) + 8;
+        assert!(pt.handle_click(40 + 2 * 16 + 4, color_y, w, h));
+        // Paint inside canvas
+        assert!(pt.handle_click(100, 80, w, h));
+        pt.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "PaintWinXp stroke must update canvas");
+
+        // 5. WordPadWin2k: toggle bold and type text.
+        let mut wp = RecompAppInstance::open(RecompAppId::WordPad, 5);
+        wp.render_rgba32(&mut before, w, h);
+        assert!(wp.handle_click(205, 32, w, h)); // Bold button
+        assert!(wp.handle_key('H' as u32, Some('H')));
+        wp.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "WordPadWin2k bold + typing must update view");
+
+        // 6. IeWin2k: navigate to new URL and go back.
+        let mut ie = RecompAppInstance::open(RecompAppId::Edge, 5);
+        ie.render_rgba32(&mut before, w, h);
+        assert!(ie.handle_click(150, h as i32 - 30, w, h)); // Quick link
+        ie.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "IeWin2k link navigation must update page");
+        assert!(ie.handle_click(20, 30, w, h)); // Back button
+
+        // 7. Pinball: launch plunger and fire flipper.
+        let mut pb = RecompAppInstance::open(RecompAppId::Pinball, 6);
+        pb.render_rgba32(&mut before, w, h);
+        assert!(pb.handle_key(VK_SPACE, Some(' ')));
+        assert!(pb.handle_click(80, 180, w, h));
+        pb.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "Pinball launch and flipper must update score/ball");
+
+        // 8. OSK: click virtual key and verify typed preview updates.
+        let mut osk = RecompAppInstance::open(RecompAppId::Osk, 6);
+        osk.render_rgba32(&mut before, w, h);
+        assert!(osk.handle_click(50, 88, w, h)); // Row 1 key
+        osk.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "OSK key click must update pressed state and preview");
+
+        // 9. MPlay32: click Play button and seek bar.
+        let mut mp = RecompAppInstance::open(RecompAppId::MPlay32, 6);
+        mp.render_rgba32(&mut before, w, h);
+        assert!(mp.handle_click(24, 64, w, h)); // Play
+        assert!(mp.handle_click(200, 40, w, h)); // Seek
+        mp.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "MPlay32 play + seek must update progress and state");
+
+        // 10. SnippingTool: real Win7SnippingToolRecomp renderer and input.
+        let mut sn = RecompAppInstance::open(RecompAppId::SnippingTool, 8);
+        sn.render_rgba32(&mut before, w, h);
+        assert!(sn.handle_key(VK_ESCAPE, None) || sn.handle_click(30, 18, w, h));
+
+        // 11. CharMap: real WinXpCharmap keyboard navigation.
+        let mut cm = RecompAppInstance::open(RecompAppId::CharMap, 6);
+        cm.render_rgba32(&mut before, w, h);
+        assert!(cm.handle_key(0x27, None)); // VK_RIGHT
+        cm.render_rgba32(&mut after, w, h);
+        assert_ne!(before, after, "CharMap arrow key must move selection");
+    }
+
+    #[test]
+    fn upgraded_text_paths_delegate_to_host_truetype_renderer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static HOST_DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn mock_draw(
+            buf: &mut [u8],
+            stride_px: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: TextStyle,
+            _max_x: i32,
+        ) {
+            HOST_DRAW_CALLS.fetch_add(1, Ordering::SeqCst);
+            if !text.is_empty() && x >= 0 && y >= 0 && stride_px > 0 {
+                let idx = (y as usize) * stride_px * 4 + (x as usize) * 4;
+                if idx + 4 <= buf.len() {
+                    buf[idx..idx + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+
+        fn mock_measure(text: &str, _style: TextStyle) -> i32 {
+            (text.chars().count() as i32) * 7
+        }
+
+        let _guard = crate::ported::text_render::install_host_text_renderer(mock_draw, mock_measure);
+
+        // 1. mspaint/canvas.rs
+        HOST_DRAW_CALLS.store(0, Ordering::SeqCst);
+        let mut canvas = crate::ported::mspaint::canvas::PaintCanvas::new(
+            120,
+            40,
+            crate::ported::mspaint::canvas::Rgba::WHITE,
+        );
+        canvas.draw_text(
+            4,
+            4,
+            "Hello",
+            crate::ported::mspaint::canvas::TextStyle::default(),
+        );
+        assert!(HOST_DRAW_CALLS.load(Ordering::SeqCst) > 0, "mspaint canvas must call host text renderer");
+
+        // 2. start_menu_exact/banner.rs
+        HOST_DRAW_CALLS.store(0, Ordering::SeqCst);
+        let _banner = crate::ported::start_menu_exact::banner::render_vertical_banner_to_vec(
+            200,
+            crate::ported::start_menu_exact::banner::ClassicEdition::Win2000,
+        );
+        assert!(HOST_DRAW_CALLS.load(Ordering::SeqCst) > 0, "start menu banner must call host text renderer");
+
+        // 3. win2k_games.rs (Solitaire)
+        HOST_DRAW_CALLS.store(0, Ordering::SeqCst);
+        let sol = Win2kSolRecomp::new(0x1000);
+        let _sol_buf = sol.render_rgba32(480, 320);
+        assert!(HOST_DRAW_CALLS.load(Ordering::SeqCst) > 0, "win2k_games Solitaire must call host text renderer");
+
+        // 4. win7_snippingtool.rs
+        HOST_DRAW_CALLS.store(0, Ordering::SeqCst);
+        let sn = Win7SnippingToolRecomp::new();
+        let _sn_buf = sn.render_rgba32(480, 320);
+        assert!(HOST_DRAW_CALLS.load(Ordering::SeqCst) > 0, "win7_snippingtool must call host text renderer");
+
+        // 5. winxp_charmap.rs
+        HOST_DRAW_CALLS.store(0, Ordering::SeqCst);
+        let cm = WinXpCharmap::new();
+        let _cm_buf = cm.render_rgba32(480, 360);
+        assert!(HOST_DRAW_CALLS.load(Ordering::SeqCst) > 0, "winxp_charmap must call host text renderer");
     }
 }

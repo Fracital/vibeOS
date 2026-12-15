@@ -2827,6 +2827,19 @@ impl SolCanvas {
     }
 
     fn draw_text(&mut self, mut x: i32, y: i32, text: &str, color: [u8; 4]) {
+        if crate::ported::text_render::has_host_text_renderer() {
+            crate::ported::text_render::draw_text_rgba32(
+                &mut self.pixels,
+                self.w,
+                x,
+                y,
+                text,
+                color,
+                crate::ported::text_render::TextStyle::regular(11.0),
+                self.w as i32,
+            );
+            return;
+        }
         for ch in text.chars() {
             let glyph = glyph_5x7(ch);
             for (ry, bits) in glyph.iter().enumerate() {

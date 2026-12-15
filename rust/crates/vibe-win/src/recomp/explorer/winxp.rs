@@ -2914,6 +2914,9 @@ pub const WINXP_COLOR_3DFACE: [u8; 4] = [0xEC, 0xE9, 0xD8, 0xFF];
 pub const WINXP_COLOR_WINDOW: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 pub const WINXP_COLOR_WINDOW_TEXT: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
 pub const WINXP_COLOR_CAPTION_TEXT: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+/// Authentic Windows XP Luna Start button text drop shadow (`#1E4D1E`).
+pub const WINXP_COLOR_START_SHADOW: [u8; 4] = [0x1E, 0x4D, 0x1E, 0xFF];
+/// Authentic Windows XP Luna titlebar text drop shadow (`#0A1883`).
 pub const WINXP_COLOR_CAPTION_SHADOW: [u8; 4] = [0x0A, 0x18, 0x83, 0xFF];
 pub const WINXP_COLOR_FRAME_OUTER: [u8; 4] = [0x00, 0x13, 0x8C, 0xFF];
 pub const WINXP_COLOR_FRAME_MID: [u8; 4] = [0x00, 0x54, 0xE3, 0xFF];
@@ -3485,10 +3488,10 @@ fn draw_winxp_luna_window_frame(
         }
     }
 
-    // Bold Trebuchet-era white caption text with 1px #0A1883 drop shadow.
+    // Authentic Trebuchet MS Bold 10pt (13px) white caption text with 1px #0A1883 drop shadow.
     let title_x = win_r.x + WINXP_LUNA_FRAME_BORDER + 24;
-    let title_y = win_r.y + 9;
-    let title_style = TextStyle::bold(12.0);
+    let title_y = win_r.y + 8;
+    let title_style = TextStyle::bold(13.0);
     if left_of_buttons > title_x + 8 {
         draw_text_rgba32(
             buf,
@@ -3764,44 +3767,69 @@ fn draw_winxp_taskbar(
         hline(buf, w, h, 0, taskbar_y + row, wi, col);
     }
 
-    // Authentic green glossy Start button (98x30, rounded right edge).
+    // Authentic green glossy Start button (98x30, rounded right-edge bevel, top specular gradient).
     let start_w = WINXP_LUNA_START_BTN_WIDTH.min(wi);
     let pressed = exp.start_menu_open;
-    let (s_top_spec, s_top, s_mid, s_bot, s_bevel) = if pressed {
-        (
-            [0x3E, 0x8F, 0x3E, 0xFF],
-            [0x24, 0x73, 0x24, 0xFF],
-            [0x1E, 0x6A, 0x1E, 0xFF],
-            [0x15, 0x5E, 0x15, 0xFF],
-            [0x0F, 0x45, 0x0F, 0xFF],
-        )
-    } else {
-        (
-            [0x7A, 0xD6, 0x7A, 0xFF],
-            [0x3C, 0x9F, 0x3C, 0xFF],
-            [0x2B, 0x8A, 0x2B, 0xFF],
-            [0x1D, 0x7E, 0x1D, 0xFF],
-            [0x13, 0x59, 0x13, 0xFF],
-        )
-    };
+    let (s_top_spec, s_top, s_mid, s_bot, s_bot_inner, s_right_hi, s_right_mid, s_bevel) =
+        if pressed {
+            (
+                [0x4A, 0x9C, 0x4A, 0xFF],
+                [0x24, 0x73, 0x24, 0xFF],
+                [0x1E, 0x6A, 0x1E, 0xFF],
+                [0x15, 0x5E, 0x15, 0xFF],
+                [0x12, 0x52, 0x12, 0xFF],
+                [0x39, 0x8A, 0x39, 0xFF],
+                [0x19, 0x5A, 0x19, 0xFF],
+                [0x0F, 0x45, 0x0F, 0xFF],
+            )
+        } else {
+            (
+                [0x9A, 0xE2, 0x9A, 0xFF],
+                [0x3E, 0xA4, 0x3E, 0xFF],
+                [0x2C, 0x8D, 0x2C, 0xFF],
+                [0x1D, 0x7E, 0x1D, 0xFF],
+                [0x17, 0x68, 0x17, 0xFF],
+                [0x6E, 0xC8, 0x6E, 0xFF],
+                [0x1E, 0x6B, 0x1E, 0xFF],
+                [0x13, 0x59, 0x13, 0xFF],
+            )
+        };
     for row in 0..tb_h {
         let t = row as f32 / denom;
         // Rounded right-hand curve on the XP green Start pill.
         let dist_mid = ((row as f32 - tb_h as f32 * 0.5).abs() / (tb_h as f32 * 0.5)).min(1.0);
         let right_trim = (dist_mid * dist_mid * 9.0).round() as i32;
         let span = (start_w - right_trim).max(0);
-        let col = if row == 0 {
+        let col = if row == 0 || row == tb_h - 1 {
             s_bevel
-        } else if row <= 2 {
-            s_top_spec
-        } else if row == tb_h - 1 {
-            s_bevel
-        } else if t < 0.5 {
-            lerp_rgba(s_top, s_mid, (t - 0.1).max(0.0) / 0.4)
+        } else if row <= 5 {
+            // Smooth top specular highlight gradient tapering into the upper green body.
+            let spec_t = (row - 1) as f32 / 4.0;
+            lerp_rgba(s_top_spec, s_top, spec_t)
+        } else if row == tb_h - 2 {
+            s_bot_inner
+        } else if t < 0.55 {
+            lerp_rgba(s_top, s_mid, ((t - 0.16) / 0.39).clamp(0.0, 1.0))
         } else {
-            lerp_rgba(s_mid, s_bot, (t - 0.5) / 0.5)
+            lerp_rgba(s_mid, s_bot, ((t - 0.55) / 0.45).clamp(0.0, 1.0))
         };
         hline(buf, w, h, 0, taskbar_y + row, span, col);
+        // Authentic 3-layer rounded right-edge bevel (inner specular rim, mid transition, dark outer).
+        if row > 0 && row < tb_h - 1 {
+            if span > 3 {
+                put_px(
+                    buf,
+                    w,
+                    h,
+                    span - 3,
+                    taskbar_y + row,
+                    lerp_rgba(col, s_right_hi, 0.45),
+                );
+            }
+            if span > 2 {
+                put_px(buf, w, h, span - 2, taskbar_y + row, s_right_mid);
+            }
+        }
         if span > 1 {
             put_px(buf, w, h, span - 1, taskbar_y + row, s_bevel);
         }
@@ -3819,14 +3847,14 @@ fn draw_winxp_taskbar(
         let start_label = load_string(578).unwrap_or("start");
         let start_style = TextStyle::new(14.0, true, true, false);
         let tx = 30 + shift;
-        let ty = taskbar_y + ((tb_h - 12) / 2).max(3) + shift;
+        let ty = taskbar_y + ((tb_h - 14) / 2).max(2) + shift;
         draw_text_rgba32(
             buf,
             w,
             tx + 1,
             ty + 1,
             start_label,
-            [0x1E, 0x4A, 0x10, 0xFF],
+            WINXP_COLOR_START_SHADOW,
             start_style,
             start_w - 8,
         );

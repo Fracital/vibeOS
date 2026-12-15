@@ -2440,6 +2440,38 @@ fn blend_rect_1px(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
     blend_vline(buf, w, h, r.x + r.w - 1, r.y + 1, (r.h - 2).max(0), col);
 }
 
+/// Evaluates the soft-feathered diagonal DWM Aero Glass specular reflection alpha at `(px, py)`.
+///
+/// Produces authentic diagonal light ribbons (a broad primary band with feathered edges,
+/// a crisp secondary streak, and a subtle ambient sheen) matching Windows 7 `uDWM.dll` glass.
+#[inline]
+fn aero_diagonal_reflection_alpha(px: i32, py: i32, peak_alpha: u8) -> u8 {
+    if peak_alpha == 0 {
+        return 0;
+    }
+    let diag = (px + py * 2).rem_euclid(180);
+    // Primary broad feathered diagonal band (20..60, peak across 28..52).
+    let primary = if (20..60).contains(&diag) {
+        (diag - 20).min(59 - diag).min(8) as f32 / 8.0
+    } else {
+        0.0
+    };
+    // Secondary narrow crisp reflection streak (66..80).
+    let secondary = if (66..80).contains(&diag) {
+        ((diag - 66).min(79 - diag).min(4) as f32 / 4.0) * 0.55
+    } else {
+        0.0
+    };
+    // Subtle wide ambient reflection band (118..146).
+    let ambient = if (118..146).contains(&diag) {
+        ((diag - 118).min(145 - diag).min(6) as f32 / 6.0) * 0.28
+    } else {
+        0.0
+    };
+    let strength = primary.max(secondary).max(ambient);
+    (strength * peak_alpha as f32).round() as u8
+}
+
 /// Blends an authentic Windows 7 DWM translucent Aero Glass surface with diagonal
 /// specular reflection streaks over the existing framebuffer backdrop.
 fn draw_aero_glass_surface(
@@ -2465,19 +2497,9 @@ fn draw_aero_glass_surface(
         let base = lerp_rgba(top_tint, bot_tint, t);
         for x in x0..x1 {
             blend_px(buf, w, h, x, y, base);
-            if streak_alpha > 0 {
-                // Iconic DWM Aero Glass diagonal light reflection ribbons.
-                let diag = (x + y * 2).rem_euclid(180);
-                let boost = if (22..56).contains(&diag) {
-                    streak_alpha
-                } else if (62..74).contains(&diag) {
-                    streak_alpha / 2
-                } else {
-                    0
-                };
-                if boost > 0 {
-                    blend_px(buf, w, h, x, y, [0xFF, 0xFF, 0xFF, boost]);
-                }
+            let boost = aero_diagonal_reflection_alpha(x, y, streak_alpha);
+            if boost > 0 {
+                blend_px(buf, w, h, x, y, [0xFF, 0xFF, 0xFF, boost]);
             }
         }
     }
@@ -2792,16 +2814,24 @@ fn draw_win7_aero_window_frame(
                 continue;
             }
             blend_px(buf, w, h, px, py, glass_col);
-            // Diagonal DWM specular glass reflection bands.
-            let diag = (px + py * 2).rem_euclid(180);
-            if (20..56).contains(&diag) {
-                blend_px(buf, w, h, px, py, [0xFF, 0xFF, 0xFF, 0x26]);
-            } else if (62..74).contains(&diag) {
-                blend_px(buf, w, h, px, py, [0xFF, 0xFF, 0xFF, 0x14]);
+            // Subtle upper Aero caption gloss shelf across the top half of the 30px titlebar.
+            if row >= 2 && row < th / 2 {
+                let gloss_t = 1.0 - ((row - 2) as f32 / ((th / 2 - 2).max(1) as f32));
+                let shelf_a = (gloss_t * 34.0).round() as u8;
+                if shelf_a > 0 {
+                    blend_px(buf, w, h, px, py, [0xFF, 0xFF, 0xFF, shelf_a]);
+                }
+            }
+            // Feathered diagonal DWM specular glass reflection bands.
+            let streak_peak = if row < th { 0x34 } else { 0x26 };
+            let boost = aero_diagonal_reflection_alpha(px, py, streak_peak);
+            if boost > 0 {
+                blend_px(buf, w, h, px, py, [0xFF, 0xFF, 0xFF, boost]);
             }
         }
 
-        // Crisp 1px outer dark glass border + 1px inner icy white specular rim.
+        // Crisp 1px outer dark glass border + 1px inner white highlight border on active windows.
+        let inner_white = [0xFF, 0xFF, 0xFF, 0xC8];
         if row == 0 {
             blend_hline(buf, w, h, x_start, py, x_end - x_start, WIN7_COLOR_AERO_FRAME_OUTER);
         } else if row == 1 {
@@ -2814,7 +2844,7 @@ fn draw_win7_aero_window_frame(
                 x_start + 1,
                 py,
                 (x_end - x_start - 2).max(0),
-                WIN7_COLOR_AERO_FRAME_INNER,
+                inner_white,
             );
         } else if row == win_r.h - 1 {
             blend_hline(buf, w, h, x_start, py, x_end - x_start, WIN7_COLOR_AERO_FRAME_OUTER);
@@ -2828,14 +2858,23 @@ fn draw_win7_aero_window_frame(
                 x_start + 1,
                 py,
                 (x_end - x_start - 2).max(0),
-                WIN7_COLOR_AERO_FRAME_INNER,
+                inner_white,
             );
         } else {
             blend_px(buf, w, h, x_start, py, WIN7_COLOR_AERO_FRAME_OUTER);
             blend_px(buf, w, h, x_end - 1, py, WIN7_COLOR_AERO_FRAME_OUTER);
             if x_end - x_start > 2 {
-                blend_px(buf, w, h, x_start + 1, py, WIN7_COLOR_AERO_FRAME_INNER);
-                blend_px(buf, w, h, x_end - 2, py, WIN7_COLOR_AERO_FRAME_INNER);
+                blend_px(buf, w, h, x_start + 1, py, inner_white);
+                blend_px(buf, w, h, x_end - 2, py, inner_white);
+                // Trace the inner 1px white highlight smoothly around rounded top corners.
+                if row < rad {
+                    let prev_trim = aero_top_corner_trim(row - 1, rad);
+                    if prev_trim > trim {
+                        let span = (prev_trim - trim).min((x_end - x_start) / 2 - 1).max(0);
+                        blend_hline(buf, w, h, x_start + 1, py, span, inner_white);
+                        blend_hline(buf, w, h, x_end - 1 - span, py, span, inner_white);
+                    }
+                }
             }
         }
     }
@@ -3104,25 +3143,7 @@ fn draw_win7_explorer_window(buf: &mut [u8], w: usize, h: usize, win_r: PxRect) 
             w: client_r.w,
             h: cmd_h,
         };
-        fill_vgrad(
-            buf,
-            w,
-            h,
-            cmd_r,
-            [0xF6, 0xFA, 0xFF, 0xFF],
-            [0xD8, 0xE5, 0xF5, 0xFF],
-        );
-        hline(buf, w, h, cmd_r.x, cmd_r.y + cmd_r.h - 1, cmd_r.w, [0xB6, 0xC7, 0xDC, 0xFF]);
-        draw_text_rgba32(
-            buf,
-            w,
-            cmd_r.x + 12,
-            cmd_r.y + 8,
-            "Organize     System properties     Uninstall or change a program     Map network drive",
-            [0x1E, 0x39, 0x5B, 0xFF],
-            TextStyle::regular(11.0),
-            cmd_r.x + cmd_r.w - 8,
-        );
+        draw_win7_explorer_command_bar(buf, w, h, cmd_r);
     }
 
     // 3. Body split: Left Navigation Pane + Right Content Pane + Bottom Details Pane.
@@ -3303,6 +3324,270 @@ fn draw_win7_explorer_window(buf: &mut [u8], w: usize, h: usize, win_r: PxRect) 
             TextStyle::regular(11.0),
             det_r.x + det_r.w - 8,
         );
+    }
+}
+
+/// Draws a crisp 5x3 downward dropdown chevron at `(x, y)`.
+fn draw_small_dropdown_chevron(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, col: [u8; 4]) {
+    hline(buf, w, h, x, y, 5, col);
+    hline(buf, w, h, x + 1, y + 1, 3, col);
+    put_px(buf, w, h, x + 2, y + 2, col);
+}
+
+/// Draws the authentic Windows 7 Explorer Command Bar:
+/// - Aero blue-silver multi-stop vertical gradient with white top rim and steel-blue bottom divider
+/// - Left commands: `Organize` (with subtle Aero hover bevel + dropdown chevron),
+///   `Include in library`, `Share with`, `Burn`, `New folder`, separated by 1px etched ticks
+/// - Right controls: view mode split-button, preview pane toggle, and circular blue Help `?` icon
+fn draw_win7_explorer_command_bar(buf: &mut [u8], w: usize, h: usize, cmd_r: PxRect) {
+    if cmd_r.w <= 0 || cmd_r.h < 16 {
+        return;
+    }
+
+    // 1. Authentic Aero blue-silver multi-stop vertical gradient.
+    let mid_y = cmd_r.h / 2;
+    for row in 0..cmd_r.h {
+        let py = cmd_r.y + row;
+        let col = if row == 0 {
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        } else if row == cmd_r.h - 1 {
+            [0xB6, 0xC7, 0xDC, 0xFF]
+        } else if row < mid_y {
+            let t = (row - 1) as f32 / (mid_y - 1).max(1) as f32;
+            lerp_rgba([0xF5, 0xF9, 0xFE, 0xFF], [0xE6, 0xF0, 0xFA, 0xFF], t)
+        } else {
+            let t = (row - mid_y) as f32 / (cmd_r.h - 1 - mid_y).max(1) as f32;
+            lerp_rgba([0xDC, 0xE8, 0xF7, 0xFF], [0xE8, 0xF1, 0xFC, 0xFF], t)
+        };
+        hline(buf, w, h, cmd_r.x, py, cmd_r.w, col);
+    }
+
+    // 2. Right-side controls: View mode split-button | Preview pane toggle | Help '?' badge.
+    let btn_h = (cmd_r.h - 6).clamp(14, 22);
+    let btn_y = cmd_r.y + (cmd_r.h - btn_h) / 2;
+    let mut right_limit = cmd_r.x + cmd_r.w - 6;
+
+    // 2a. Circular blue Aero Help '?' icon (18x18 slot at far right).
+    if right_limit - 22 > cmd_r.x + 80 {
+        let help_x = right_limit - 18;
+        let help_cx = help_x + 9;
+        let help_cy = cmd_r.y + cmd_r.h / 2;
+        for dy in -7i32..=7 {
+            for dx in -7i32..=7 {
+                let d2 = dx * dx + dy * dy;
+                if d2 <= 49 {
+                    let col = if d2 >= 36 {
+                        [0x1D, 0x5B, 0x9C, 0xFF]
+                    } else if dy < 0 {
+                        [0x56, 0xA8, 0xEE, 0xFF]
+                    } else {
+                        [0x28, 0x76, 0xC8, 0xFF]
+                    };
+                    put_px(buf, w, h, help_cx + dx, help_cy + dy, col);
+                }
+            }
+        }
+        // Crisp white '?' glyph inside the circular help badge.
+        let white = [0xFF, 0xFF, 0xFF, 0xFF];
+        hline(buf, w, h, help_cx - 2, help_cy - 4, 4, white);
+        put_px(buf, w, h, help_cx - 2, help_cy - 3, white);
+        put_px(buf, w, h, help_cx + 2, help_cy - 3, white);
+        put_px(buf, w, h, help_cx + 1, help_cy - 2, white);
+        put_px(buf, w, h, help_cx, help_cy - 1, white);
+        put_px(buf, w, h, help_cx, help_cy, white);
+        put_px(buf, w, h, help_cx, help_cy + 2, white);
+        put_px(buf, w, h, help_cx, help_cy + 3, white);
+        right_limit = help_x - 6;
+    }
+
+    // 2b. Preview pane toggle button (22px wide with miniature split-pane icon).
+    if right_limit - 26 > cmd_r.x + 80 {
+        let prev_r = PxRect {
+            x: right_limit - 22,
+            y: btn_y,
+            w: 22,
+            h: btn_h,
+        };
+        draw_rect_1px(buf, w, h, prev_r, [0xA9, 0xC0, 0xDC, 0xFF]);
+        let ic_x = prev_r.x + 4;
+        let ic_y = prev_r.y + (btn_h - 10) / 2;
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: ic_x, y: ic_y, w: 14, h: 10 },
+            [0xFF, 0xFF, 0xFF, 0xFF],
+        );
+        // Right preview pane tint inside the miniature icon.
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: ic_x + 8, y: ic_y + 1, w: 5, h: 8 },
+            [0x86, 0xBD, 0xF2, 0xFF],
+        );
+        draw_rect_1px(
+            buf,
+            w,
+            h,
+            PxRect { x: ic_x, y: ic_y, w: 14, h: 10 },
+            [0x4A, 0x6F, 0x99, 0xFF],
+        );
+        vline(buf, w, h, ic_x + 7, ic_y + 1, 8, [0x4A, 0x6F, 0x99, 0xFF]);
+        right_limit = prev_r.x - 5;
+    }
+
+    // 2c. View mode split-button (34px wide: view icon | divider | dropdown chevron).
+    if right_limit - 38 > cmd_r.x + 80 {
+        let view_r = PxRect {
+            x: right_limit - 34,
+            y: btn_y,
+            w: 34,
+            h: btn_h,
+        };
+        fill_vgrad(
+            buf,
+            w,
+            h,
+            view_r,
+            [0xF9, 0xFC, 0xFF, 0xFF],
+            [0xDC, 0xE9, 0xF8, 0xFF],
+        );
+        draw_rect_1px(buf, w, h, view_r, [0x98, 0xB8, 0xDC, 0xFF]);
+        // Miniature details/tiles view icon on the left half of the split button.
+        let vx = view_r.x + 5;
+        let vy = view_r.y + (btn_h - 10) / 2;
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: vx, y: vy, w: 5, h: 4 },
+            [0x5E, 0x9E, 0xE2, 0xFF],
+        );
+        fill_rect(
+            buf,
+            w,
+            h,
+            PxRect { x: vx, y: vy + 6, w: 5, h: 4 },
+            [0x5E, 0x9E, 0xE2, 0xFF],
+        );
+        hline(buf, w, h, vx + 7, vy + 1, 5, [0x3D, 0x5B, 0x7C, 0xFF]);
+        hline(buf, w, h, vx + 7, vy + 3, 4, [0x7A, 0x96, 0xB4, 0xFF]);
+        hline(buf, w, h, vx + 7, vy + 7, 5, [0x3D, 0x5B, 0x7C, 0xFF]);
+        hline(buf, w, h, vx + 7, vy + 9, 4, [0x7A, 0x96, 0xB4, 0xFF]);
+        // Vertical split divider inside the view mode button.
+        vline(
+            buf,
+            w,
+            h,
+            view_r.x + 21,
+            view_r.y + 2,
+            (view_r.h - 4).max(0),
+            [0xB2, 0xC6, 0xDD, 0xFF],
+        );
+        draw_small_dropdown_chevron(
+            buf,
+            w,
+            h,
+            view_r.x + 25,
+            view_r.y + btn_h / 2 - 1,
+            [0x1E, 0x39, 0x5B, 0xFF],
+        );
+        right_limit = view_r.x - 8;
+    }
+
+    // 3. Left-side command buttons with authentic Aero hover bevel, dropdown chevrons, and separator ticks.
+    let items: [(&str, bool, bool); 5] = [
+        ("Organize", true, true),
+        ("Include in library", true, false),
+        ("Share with", true, false),
+        ("Burn", false, false),
+        ("New folder", false, false),
+    ];
+    let text_style = TextStyle::regular(11.0);
+    let text_col = [0x1E, 0x39, 0x5B, 0xFF];
+    let text_y = cmd_r.y + ((cmd_r.h - 11) / 2).max(2);
+    let mut cur_x = cmd_r.x + 8;
+
+    for (idx, &(label, has_dropdown, show_hover_bevel)) in items.iter().enumerate() {
+        let label_w = measure_text_px(label, text_style).max(label.len() as i32 * 5);
+        let btn_w = label_w + if has_dropdown { 22 } else { 14 };
+        if cur_x + btn_w > right_limit {
+            break;
+        }
+        let item_r = PxRect {
+            x: cur_x,
+            y: btn_y,
+            w: btn_w,
+            h: btn_h,
+        };
+        if show_hover_bevel {
+            // Subtle Aero glass hover bevel on the primary Organize command.
+            fill_vgrad(
+                buf,
+                w,
+                h,
+                item_r,
+                [0xFC, 0xFE, 0xFF, 0xFF],
+                [0xD2, 0xE6, 0xFC, 0xFF],
+            );
+            draw_rect_1px(buf, w, h, item_r, [0x8E, 0xB3, 0xDC, 0xFF]);
+            draw_rect_1px(
+                buf,
+                w,
+                h,
+                PxRect {
+                    x: item_r.x + 1,
+                    y: item_r.y + 1,
+                    w: (item_r.w - 2).max(0),
+                    h: (item_r.h - 2).max(0),
+                },
+                [0xF2, 0xF8, 0xFF, 0xFF],
+            );
+        }
+        draw_text_rgba32(
+            buf,
+            w,
+            item_r.x + 7,
+            text_y,
+            label,
+            text_col,
+            text_style,
+            (item_r.x + item_r.w - 4).min(right_limit),
+        );
+        if has_dropdown {
+            draw_small_dropdown_chevron(
+                buf,
+                w,
+                h,
+                item_r.x + item_r.w - 11,
+                cmd_r.y + cmd_r.h / 2 - 1,
+                text_col,
+            );
+        }
+        cur_x += btn_w + 4;
+        // Crisp 2px etched vertical separator tick between command buttons.
+        if idx + 1 < items.len() && cur_x + 6 < right_limit {
+            vline(
+                buf,
+                w,
+                h,
+                cur_x,
+                cmd_r.y + 5,
+                (cmd_r.h - 10).max(4),
+                [0xB8, 0xCA, 0xDF, 0xFF],
+            );
+            vline(
+                buf,
+                w,
+                h,
+                cur_x + 1,
+                cmd_r.y + 5,
+                (cmd_r.h - 10).max(4),
+                [0xF6, 0xFA, 0xFF, 0xFF],
+            );
+            cur_x += 6;
+        }
     }
 }
 
@@ -3559,20 +3844,20 @@ fn draw_win7_start_orb(
     let rf = radius as f32;
 
     // Outer luminous cyan halo when Start Menu is open (and subtle ambient glow when idle).
-    let halo_r = radius + if is_open { 6 } else { 3 };
+    let halo_r = radius + if is_open { 7 } else { 3 };
     let halo_max = halo_r as f32;
     for dy in -halo_r..=halo_r {
         for dx in -halo_r..=halo_r {
             let d = ((dx * dx + dy * dy) as f32).sqrt();
             if d > rf && d <= halo_max {
                 let falloff = (1.0 - (d - rf) / (halo_max - rf).max(1.0)).clamp(0.0, 1.0);
-                let alpha = (falloff * falloff * if is_open { 165.0 } else { 70.0 }) as u8;
+                let alpha = (falloff * falloff * if is_open { 175.0 } else { 72.0 }) as u8;
                 blend_px(buf, w, h, cx + dx, cy + dy, [0x48, 0xD0, 0xFF, alpha]);
             }
         }
     }
 
-    // Circular glass orb body with bottom radial cyan glow + upper glossy reflection.
+    // Circular glass orb body with bottom radial cyan glow + curved elliptical gloss dome.
     for dy in -radius..=radius {
         for dx in -radius..=radius {
             let d = ((dx * dx + dy * dy) as f32).sqrt();
@@ -3588,8 +3873,9 @@ fn draw_win7_start_orb(
                 continue;
             }
             if d > rf - 2.2 {
-                // 1px bright cyan-white inner glass bevel.
-                blend_px(buf, w, h, px, py, [0x9E, 0xDE, 0xFF, 0xCC]);
+                // 1px bright cyan-white inner glass bevel (brighter along top arc).
+                let rim_a = if dy < 0 { 0xDE } else { 0xBC };
+                blend_px(buf, w, h, px, py, [0xA8, 0xE4, 0xFF, rim_a]);
                 continue;
             }
 
@@ -3598,66 +3884,62 @@ fn draw_win7_start_orb(
             let gy = (dy as f32 - rf * 0.55) / rf;
             let glow_d = (gx * gx + gy * gy).sqrt().clamp(0.0, 1.25);
             let glow = (1.0 - glow_d / 1.25).clamp(0.0, 1.0);
-            let boost = if is_open { 1.25 } else { 1.0 };
+            let boost = if is_open { 1.28 } else { 1.0 };
 
             let base_r = (14.0 + glow * glow * 64.0 * boost).clamp(0.0, 255.0) as u8;
             let base_g = (52.0 + glow * 165.0 * boost).clamp(0.0, 255.0) as u8;
             let base_b = (96.0 + glow * 155.0 * boost).clamp(0.0, 255.0) as u8;
             put_px(buf, w, h, px, py, [base_r, base_g, base_b, 0xFF]);
 
-            // Glossy upper specular crescent highlight.
-            if dy < 0 {
-                let spec_t = (-dy as f32 / rf).clamp(0.0, 1.0);
-                let edge_t = (1.0 - (dx.abs() as f32 / rf)).clamp(0.0, 1.0);
-                let spec_a = (spec_t * edge_t * if is_open { 145.0 } else { 125.0 }) as u8;
-                blend_px(buf, w, h, px, py, [0xE8, 0xFA, 0xFF, spec_a]);
+            // Authentic curved elliptical upper gloss highlight dome on the Win7 Start Orb.
+            if dy < 1 {
+                let ex = dx as f32 / (rf * 0.84);
+                let ey = (dy as f32 + rf * 0.44) / (rf * 0.52);
+                let ellipse_d = ex * ex + ey * ey;
+                if ellipse_d <= 1.0 {
+                    let dome = (1.0 - ellipse_d).sqrt();
+                    let top_bias = ((-dy as f32) / rf).clamp(0.15, 1.0);
+                    let peak = if is_open { 175.0 } else { 150.0 };
+                    let spec_a = (dome * top_bias * peak).clamp(0.0, 255.0) as u8;
+                    blend_px(buf, w, h, px, py, [0xF0, 0xFB, 0xFF, spec_a]);
+                }
             }
         }
     }
 
-    // Authentic 4-pane waving Windows 7 flag emblem in the orb center.
+    // Authentic 4-pane waving Windows 7 flag emblem symmetrically centered on (cx, cy).
     let p = if small_icons { 4 } else { 6 };
     let gap = 2;
-    let ox = cx - p - gap / 2;
-    let oy = cy - p - gap / 2;
-    // Red (top-left), Green (top-right), Blue (bottom-left), Yellow (bottom-right).
-    fill_rect(buf, w, h, PxRect { x: ox, y: oy, w: p, h: p }, [0xF2, 0x50, 0x22, 0xFF]);
-    fill_rect(
-        buf,
-        w,
-        h,
-        PxRect {
-            x: ox + p + gap,
-            y: oy + 1,
-            w: p,
-            h: p,
-        },
-        [0x7F, 0xBA, 0x00, 0xFF],
-    );
-    fill_rect(
-        buf,
-        w,
-        h,
-        PxRect {
-            x: ox,
-            y: oy + p + gap,
-            w: p,
-            h: p,
-        },
-        [0x00, 0xA4, 0xEF, 0xFF],
-    );
-    fill_rect(
-        buf,
-        w,
-        h,
-        PxRect {
-            x: ox + p + gap,
-            y: oy + p + gap + 1,
-            w: p,
-            h: p,
-        },
-        [0xFF, 0xB9, 0x00, 0xFF],
-    );
+    let total_w = p * 2 + gap;
+    let total_h = p * 2 + gap + 1;
+    let ox = cx - total_w / 2;
+    let oy = cy - total_h / 2;
+    let panes: [(PxRect, [u8; 4]); 4] = [
+        (PxRect { x: ox, y: oy, w: p, h: p }, [0xF2, 0x50, 0x22, 0xFF]),
+        (
+            PxRect { x: ox + p + gap, y: oy + 1, w: p, h: p },
+            [0x7F, 0xBA, 0x00, 0xFF],
+        ),
+        (
+            PxRect { x: ox, y: oy + p + gap, w: p, h: p },
+            [0x00, 0xA4, 0xEF, 0xFF],
+        ),
+        (
+            PxRect { x: ox + p + gap, y: oy + p + gap + 1, w: p, h: p },
+            [0xFF, 0xB9, 0x00, 0xFF],
+        ),
+    ];
+    // Subtle 1px dark drop shadow under each flag pane for crisp contrast against glass.
+    for &(r, _) in &panes {
+        for sy in (r.y + 1)..(r.y + r.h + 1) {
+            for sx in (r.x + 1)..(r.x + r.w + 1) {
+                blend_px(buf, w, h, sx, sy, [0x06, 0x1A, 0x30, 0x70]);
+            }
+        }
+    }
+    for &(r, col) in &panes {
+        fill_rect(buf, w, h, r, col);
+    }
 }
 
 /// Renders the recessed 15px Windows 7 Aero Peek "Show desktop" glass sliver.
@@ -4906,5 +5188,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn explorer_command_bar_gradient_bevels_and_right_controls() {
+        let exp = Win7ExplorerRecomp::new(1024, 768);
+        let rgba = exp.render_rgba32(1024, 768);
+        let work_r = compute_work_area(&exp, 1024, 768);
+        let win_r = compute_default_explorer_window_rect(work_r);
+        let client_x = win_r.x + WIN7_AERO_BORDER_WIDTH;
+        let client_w = win_r.w - WIN7_AERO_BORDER_WIDTH * 2;
+        let nav_h = 34.min(win_r.h - WIN7_AERO_TITLEBAR_HEIGHT - WIN7_AERO_BORDER_WIDTH);
+        let cmd_y = win_r.y + WIN7_AERO_TITLEBAR_HEIGHT + nav_h;
+        let cmd_h = 28;
+
+        // Top highlight line is pure white, bottom divider is steel blue (#B6C7DC).
+        assert_eq!(px_at(&rgba, 1024, client_x + 2, cmd_y), [0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(
+            px_at(&rgba, 1024, client_x + 2, cmd_y + cmd_h - 1),
+            [0xB6, 0xC7, 0xDC, 0xFF]
+        );
+
+        // Right-side circular blue Help '?' badge renders crisp blue and white '?' pixels.
+        let help_cx = client_x + client_w - 6 - 9;
+        let help_cy = cmd_y + cmd_h / 2;
+        let mut blue_badge_px = 0usize;
+        let mut white_q_px = 0usize;
+        for dy in -7..=7 {
+            for dx in -7..=7 {
+                let p = px_at(&rgba, 1024, help_cx + dx, help_cy + dy);
+                if p == [0xFF, 0xFF, 0xFF, 0xFF] {
+                    white_q_px += 1;
+                } else if p[2] > p[0].saturating_add(40) {
+                    blue_badge_px += 1;
+                }
+            }
+        }
+        assert!(blue_badge_px >= 60, "expected blue Help badge, got {blue_badge_px}");
+        assert!(white_q_px >= 8, "expected white '?' glyph in Help badge, got {white_q_px}");
+
+        // Active Aero Glass inner 1px white highlight border at row 1 is brighter than row 0 outer rim.
+        let outer_top = px_at(&rgba, 1024, win_r.x + 40, win_r.y);
+        let inner_top = px_at(&rgba, 1024, win_r.x + 40, win_r.y + 1);
+        let lum = |p: [u8; 4]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+        assert!(
+            lum(inner_top) > lum(outer_top) + 120,
+            "inner 1px white highlight border should be noticeably brighter than outer rim: inner={inner_top:?} outer={outer_top:?}"
+        );
     }
 }

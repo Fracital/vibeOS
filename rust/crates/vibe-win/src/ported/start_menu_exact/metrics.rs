@@ -97,9 +97,11 @@ pub const WIN11_MENU_HEIGHT: i32 = 720;
 pub const WIN11_MENU_BOTTOM_GAP: i32 = 12;
 pub const WIN11_MENU_CORNER_RADIUS: i32 = 8;
 
-/// Canonical Windows Start Menu font family names.
+/// Canonical Windows Start Menu and chrome font family names.
 pub const FONT_MS_SANS_SERIF: &str = "MS Sans Serif";
 pub const FONT_TAHOMA: &str = "Tahoma";
+pub const FONT_TREBUCHET_MS: &str = "Trebuchet MS";
+pub const FONT_FRANKLIN_GOTHIC_MEDIUM: &str = "Franklin Gothic Medium";
 pub const FONT_SEGOE_UI: &str = "Segoe UI";
 
 /// Canonical 96-DPI font metrics for Windows Start Menu eras.
@@ -109,6 +111,28 @@ pub const TAHOMA_FONT_PT: u8 = 8;
 pub const TAHOMA_FONT_PX: i32 = 11;
 pub const SEGOE_UI_FONT_PT: u8 = 9;
 pub const SEGOE_UI_FONT_PX: i32 = 12;
+
+/// Authentic Windows XP Luna titlebar caption typography (Trebuchet MS Bold 10pt / 13px)
+/// and Start button typography (Franklin Gothic Medium Bold Italic 14px).
+pub const XP_LUNA_CAPTION_FONT_PT: u8 = 10;
+pub const XP_LUNA_CAPTION_FONT_PX: i32 = 13;
+pub const XP_LUNA_CAPTION_SHADOW: Rgba = Rgba::rgb(0x0A, 0x18, 0x83);
+pub const XP_LUNA_START_BTN_FONT_PT: u8 = 11;
+pub const XP_LUNA_START_BTN_FONT_PX: i32 = 14;
+pub const XP_LUNA_START_BTN_SHADOW: Rgba = Rgba::rgb(0x1E, 0x4D, 0x1E);
+
+/// Typography specification for a window titlebar caption or Start button label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChromeLabelTypography {
+    pub font_family: &'static str,
+    pub font_size_pt: u8,
+    pub font_size_px: i32,
+    pub bold: bool,
+    pub italic: bool,
+    pub shadow_color: Option<Rgba>,
+    pub shadow_offset_x: i32,
+    pub shadow_offset_y: i32,
+}
 
 /// Exact typography and hover highlight padding for a Windows Start Menu era.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,6 +354,99 @@ impl StartEra {
     pub const fn font_size_px(self) -> i32 {
         self.typography().font_size_px
     }
+
+    /// Returns the authentic window titlebar caption typography for this era.
+    ///
+    /// Windows XP Luna uses Trebuchet MS Bold 10pt (13px) with a 1px `#0A1883` drop shadow
+    /// rather than Tahoma.
+    pub const fn titlebar_caption_typography(self) -> ChromeLabelTypography {
+        match self {
+            StartEra::Win95 | StartEra::Win98 | StartEra::WinMe | StartEra::WinNt4 => {
+                ChromeLabelTypography {
+                    font_family: FONT_MS_SANS_SERIF,
+                    font_size_pt: CLASSIC_FONT_PT,
+                    font_size_px: CLASSIC_FONT_PX,
+                    bold: true,
+                    italic: false,
+                    shadow_color: None,
+                    shadow_offset_x: 0,
+                    shadow_offset_y: 0,
+                }
+            }
+            StartEra::Win2000 => ChromeLabelTypography {
+                font_family: FONT_TAHOMA,
+                font_size_pt: TAHOMA_FONT_PT,
+                font_size_px: TAHOMA_FONT_PX,
+                bold: true,
+                italic: false,
+                shadow_color: None,
+                shadow_offset_x: 0,
+                shadow_offset_y: 0,
+            },
+            StartEra::WinXpLuna => ChromeLabelTypography {
+                font_family: FONT_TREBUCHET_MS,
+                font_size_pt: XP_LUNA_CAPTION_FONT_PT,
+                font_size_px: XP_LUNA_CAPTION_FONT_PX,
+                bold: true,
+                italic: false,
+                shadow_color: Some(XP_LUNA_CAPTION_SHADOW),
+                shadow_offset_x: 1,
+                shadow_offset_y: 1,
+            },
+            StartEra::Win7Aero | StartEra::Win10 | StartEra::Win11 => ChromeLabelTypography {
+                font_family: FONT_SEGOE_UI,
+                font_size_pt: SEGOE_UI_FONT_PT,
+                font_size_px: SEGOE_UI_FONT_PX,
+                bold: false,
+                italic: false,
+                shadow_color: None,
+                shadow_offset_x: 0,
+                shadow_offset_y: 0,
+            },
+        }
+    }
+
+    /// Returns the authentic Start button label typography for eras that display a text label.
+    ///
+    /// Windows XP Luna uses Franklin Gothic Medium Bold Italic (14px) with a 1px `#1E4D1E`
+    /// dark-green drop shadow.
+    pub const fn start_button_typography(self) -> Option<ChromeLabelTypography> {
+        match self {
+            StartEra::Win95 | StartEra::Win98 | StartEra::WinMe | StartEra::WinNt4 => {
+                Some(ChromeLabelTypography {
+                    font_family: FONT_MS_SANS_SERIF,
+                    font_size_pt: CLASSIC_FONT_PT,
+                    font_size_px: CLASSIC_FONT_PX,
+                    bold: true,
+                    italic: false,
+                    shadow_color: None,
+                    shadow_offset_x: 0,
+                    shadow_offset_y: 0,
+                })
+            }
+            StartEra::Win2000 => Some(ChromeLabelTypography {
+                font_family: FONT_TAHOMA,
+                font_size_pt: TAHOMA_FONT_PT,
+                font_size_px: TAHOMA_FONT_PX,
+                bold: true,
+                italic: false,
+                shadow_color: None,
+                shadow_offset_x: 0,
+                shadow_offset_y: 0,
+            }),
+            StartEra::WinXpLuna => Some(ChromeLabelTypography {
+                font_family: FONT_FRANKLIN_GOTHIC_MEDIUM,
+                font_size_pt: XP_LUNA_START_BTN_FONT_PT,
+                font_size_px: XP_LUNA_START_BTN_FONT_PX,
+                bold: true,
+                italic: true,
+                shadow_color: Some(XP_LUNA_START_BTN_SHADOW),
+                shadow_offset_x: 1,
+                shadow_offset_y: 1,
+            }),
+            StartEra::Win7Aero | StartEra::Win10 | StartEra::Win11 => None,
+        }
+    }
 }
 
 /// Exact Win32 `DT_VCENTER` integer vertical centering formula.
@@ -469,6 +586,8 @@ pub fn compute_start_button_layout(
 ) -> StartButtonLayout {
     let effective_text_h = if text_h > 0 {
         text_h
+    } else if era == StartEra::WinXpLuna {
+        XP_LUNA_START_BTN_FONT_PX
     } else {
         era.font_size_px()
     };
@@ -1791,5 +1910,32 @@ mod tests {
         // Activating leaf row 7 ("Shut Down...") closes the menu.
         assert_eq!(state.key_activate(&win7), Some(7));
         assert!(!state.open);
+    }
+
+    #[test]
+    fn winxp_luna_caption_and_start_button_typography() {
+        let cap = StartEra::WinXpLuna.titlebar_caption_typography();
+        assert_eq!(cap.font_family, "Trebuchet MS");
+        assert_eq!(cap.font_size_pt, 10);
+        assert_eq!(cap.font_size_px, 13);
+        assert!(cap.bold);
+        assert!(!cap.italic);
+        assert_eq!(cap.shadow_color, Some(Rgba::rgb(0x0A, 0x18, 0x83)));
+        assert_eq!((cap.shadow_offset_x, cap.shadow_offset_y), (1, 1));
+
+        let sb = StartEra::WinXpLuna
+            .start_button_typography()
+            .expect("XP Luna Start button has typography");
+        assert_eq!(sb.font_family, "Franklin Gothic Medium");
+        assert_eq!(sb.font_size_px, 14);
+        assert!(sb.bold);
+        assert!(sb.italic);
+        assert_eq!(sb.shadow_color, Some(Rgba::rgb(0x1E, 0x4D, 0x1E)));
+        assert_eq!((sb.shadow_offset_x, sb.shadow_offset_y), (1, 1));
+
+        // Passing text_h = 0 defaults to authentic 14px height on XP Luna.
+        let layout = compute_start_button_layout(StartEra::WinXpLuna, 738, 1024, 0);
+        let tr = layout.text_rect.expect("XP Luna Start button text rect");
+        assert_eq!(tr.h, 14);
     }
 }
