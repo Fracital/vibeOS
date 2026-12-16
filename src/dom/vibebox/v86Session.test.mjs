@@ -49,11 +49,15 @@ globalThis.document ??= {
 const {
 	V86Session,
 	V86HleBridge,
+	V86VextBlockBuffer,
 	V86_WASM_URL,
 	V86_BIOS_URL,
 	V86_VGA_BIOS_URL,
+	V86_MAX_MEMORY_MB,
 	buildV86Config,
 	computeV86BootOrder,
+	is64BitOnlyV86Preset,
+	isVextDiskUrl,
 	resolveV86RelayUrl,
 } = await import('./v86Session.ts');
 const { createVmSession } = await import('./runtime.ts');
@@ -337,4 +341,57 @@ test('V86Session wires start, saveState/restoreState, input, resize, and createV
 	await session.destroy();
 	assert.equal(mock.__state().destroyed, true);
 	assert.equal(session.isRunning(), false);
+});
+
+test('v86Session clamps memory <= 512MB, wraps .vext.br in V86VextBlockBuffer, fails fast on 64-bit presets, and surfaces download-error', async () => {
+	// 1. Memory clamp for wasm32 safety
+	const bigRamVm = makeTestVm({ memoryMb: 2048 });
+	assert.equal(buildV86Config(bigRamVm).memory_size, V86_MAX_MEMORY_MB * 1024 * 1024);
+
+	// 2. .vext.br disk wraps in V86VextBlockBuffer with v86 load/get/set contract
+	assert.equal(isVextDiskUrl('https://pages.eli.gift/vibedos/disks/winxp.vext.br'), true);
+	assert.equal(isVextDiskUrl('https://i.copy.sh/winxp.img'), false);
+	const vextVm = makeTestVm({
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'winxp.vext.br',
+				url: 'https://pages.eli.gift/vibedos/disks/winxp.vext.br',
+				size: 1024 * 1024 * 1024,
+			},
+		},
+	});
+	const vextCfg = buildV86Config(vextVm);
+	assert.ok(vextCfg.hda instanceof V86VextBlockBuffer);
+	assert.equal(typeof vextCfg.hda.load, 'function');
+	assert.equal(typeof vextCfg.hda.get, 'function');
+	assert.equal(typeof vextCfg.hda.set, 'function');
+
+	// 3. 64-bit presets fail fast instead of hanging
+	const win11Vm = makeTestVm({ id: 'vibedos-tiny11', name: 'Tiny 11', osFamily: 'win11', presetKey: 'vibedos-tiny11' });
+	assert.equal(is64BitOnlyV86Preset(win11Vm), true);
+	assert.equal(is64BitOnlyV86Preset(makeTestVm()), false);
+	const x64Session = new V86Session(win11Vm);
+	let x64Err = '';
+	await assert.rejects(
+		() => x64Session.start({}, { onError: (m) => { x64Err = m; } }),
+		/32-bit x86/i,
+	);
+	assert.match(x64Err, /32-bit x86/i);
+
+	// 4. download-progress & download-error surface cleanly
+	const mock = createMockV86();
+	const s = new V86Session(makeTestVm(), { createV86: () => mock });
+	const progressLabels = [];
+	let dlErr = '';
+	await s.start({}, {
+		onProgress: (label) => progressLabels.push(label),
+		onError: (m) => { dlErr = m; },
+	});
+	mock.__emit('download-progress', { file_name: '/scripts/v86/v86.wasm', loaded: 50, total: 100 });
+	mock.__emit('download-error', { file_name: 'winxp.img', request: { status: 404 } });
+	assert.ok(progressLabels.some((l) => l.includes('v86.wasm')));
+	assert.match(dlErr, /404/);
+	await s.destroy();
 });

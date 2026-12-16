@@ -1368,3 +1368,60 @@ test('16. Direct WASM hleCall executes 0xFE 0x38 0xC0 inside JIT blocks (registe
 	assert.equal(cpuPf.regs[3] >>> 0, 0x02, 'IDT #PF handler must receive exact error code 0x02');
 	assert.equal(cpuPf.regs[2] >>> 0, 0x23005, 'IDT #PF handler must receive exact restartable trap EIP 0x23005');
 });
+
+test('17. DosWasmJit asyncCompile installs hot blocks via WebAssembly.instantiate without sync stall and discards on clearCache', async () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const cpu = new Cpu16(mem);
+	setupFlatPmode(mem, cpu, false);
+	cpu.jit.hotThreshold = 1;
+	cpu.jit.asyncCompile = true;
+
+	// Simple PM32 block at 0x26000: inc eax; inc eax; ret
+	writeBytes(mem, 0x26000, [0x40, 0x40, 0xC3]);
+
+	// First execution triggers async WebAssembly.instantiate and returns via interpreter immediately.
+	let syncModuleCalls = 0;
+	const OrigMod = WebAssembly.Module;
+	WebAssembly.Module = function (...args) {
+		syncModuleCalls++;
+		return new OrigMod(...args);
+	};
+	try {
+		cpu.eip = 0x26000;
+		cpu.regs[0] = 10;
+		cpu.regs[4] = 0x40000;
+		mem.write32(0x40000, 0x26010);
+		mem.write8(0x26010, 0xF4); // hlt
+		cpu.run(10);
+	} finally {
+		WebAssembly.Module = OrigMod;
+	}
+	assert.equal(syncModuleCalls, 0, 'asyncCompile must not invoke synchronous WebAssembly.Module');
+	assert.equal(cpu.regs[0] >>> 0, 12);
+
+	// Wait for background WebAssembly.instantiate promise to install the block.
+	await new Promise((r) => setTimeout(r, 25));
+	assert.ok(cpu.jit.stats.compiledBlocks >= 1, 'async compiled block should be installed in cache');
+
+	// Next execution hits the installed WASM JIT block directly.
+	cpu.halted = false;
+	cpu.eip = 0x26000;
+	cpu.regs[0] = 100;
+	cpu.regs[4] = 0x40000;
+	mem.write32(0x40000, 0x26010);
+	cpu.run(10);
+	assert.equal(cpu.regs[0] >>> 0, 102);
+	assert.ok(cpu.jit.stats.jitInstructions >= 3, 'second execution must hit async-installed JIT block');
+
+	// clearCache() while compile is pending safely discards stale async result.
+	cpu.jit.clearCache();
+	const beforeCount = cpu.jit.stats.compiledBlocks;
+	cpu.halted = false;
+	cpu.eip = 0x26000;
+	cpu.regs[4] = 0x40000;
+	mem.write32(0x40000, 0x26010);
+	cpu.run(10);
+	cpu.jit.clearCache();
+	await new Promise((r) => setTimeout(r, 25));
+	assert.equal(cpu.jit.stats.compiledBlocks, beforeCount, 'stale async compile must be discarded after clearCache');
+});

@@ -280,7 +280,13 @@ function stateLabel(state: VmState): string {
 }
 
 function cleanVmDisplayName(name: string): string {
-	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name;
+	return (
+		name
+			.replace(/\s*\((?:vibeDOS|v86|Tiny[^)]*|x86|x64|32-bit|64-bit|SMP)\)\s*/gi, ' ')
+			.replace(/\s+\b(?:Professional|Workstation|Home Edition|Enterprise)\b\s*$/i, '')
+			.replace(/\s{2,}/g, ' ')
+			.trim() || name
+	);
 }
 
 function formatBytes(bytes?: number): string {

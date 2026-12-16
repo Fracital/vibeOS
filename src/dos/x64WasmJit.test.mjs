@@ -862,3 +862,56 @@ test('X64WasmJit executes 0xFE 0x38 0xC0 (CB_GUEST_HLE) directly via WASM hleCal
 		assert.equal(GUEST_KERNEL_HLE_PRESETS.has(preset), true, `Missing ${preset} in GUEST_KERNEL_HLE_PRESETS`);
 	}
 });
+
+test('12. X64WasmJit asyncCompile installs hot blocks via WebAssembly.instantiate without sync stall and discards on clearCache', async () => {
+	const phys = new SimplePhysMemory(16 * 1024 * 1024);
+	const cpu = new X64Engine(phys);
+	setupIdentity4LevelPaging(phys, cpu);
+	cpu.jit.hotThreshold = 1;
+	cpu.jit.asyncCompile = true;
+
+	// Simple 64-bit block at 0x10000: add rax, 5; add rax, 7; hlt
+	const code = [
+		0x48, 0x83, 0xC0, 0x05, // add rax, 5
+		0x48, 0x83, 0xC0, 0x07, // add rax, 7
+		0xF4,                   // hlt
+	];
+	for (let i = 0; i < code.length; i++) phys.writeU8(0x10000n + BigInt(i), code[i]);
+
+	let syncModuleCalls = 0;
+	const OrigMod = WebAssembly.Module;
+	WebAssembly.Module = function (...args) {
+		syncModuleCalls++;
+		return new OrigMod(...args);
+	};
+	try {
+		cpu.rip = 0x10000n;
+		cpu.regs[REG_RAX] = 10n;
+		cpu.regs[REG_RSP] = 0x30000n;
+		cpu.run(10);
+	} finally {
+		WebAssembly.Module = OrigMod;
+	}
+	assert.equal(syncModuleCalls, 0, 'X64 asyncCompile must not call synchronous WebAssembly.Module');
+	assert.equal(cpu.regs[REG_RAX], 22n);
+
+	await new Promise((r) => setTimeout(r, 25));
+	assert.ok(cpu.jit.stats.compiledBlocks >= 1, 'async compiled x64 block should be installed');
+
+	cpu.halted = false;
+	cpu.rip = 0x10000n;
+	cpu.regs[REG_RAX] = 100n;
+	cpu.run(10);
+	assert.equal(cpu.regs[REG_RAX], 112n);
+	assert.ok(cpu.jit.stats.jitInstructions >= 2, 'second execution must hit async-installed x64 JIT block');
+
+	// clearCache() while compile is pending discards stale async result.
+	cpu.jit.clearCache();
+	const beforeCount = cpu.jit.stats.compiledBlocks;
+	cpu.halted = false;
+	cpu.rip = 0x10000n;
+	cpu.run(10);
+	cpu.jit.clearCache();
+	await new Promise((r) => setTimeout(r, 25));
+	assert.equal(cpu.jit.stats.compiledBlocks, beforeCount, 'stale x64 async compile must be discarded after clearCache');
+});

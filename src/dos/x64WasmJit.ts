@@ -1590,7 +1590,11 @@ export interface X64WasmJitStats {
 
 export class X64WasmJit {
 	enabled = true;
-	hotThreshold = 3;
+	asyncCompile = false;
+	hotThreshold = 32;
+	maxCompileMsPerBurst = 3;
+	private burstCompileMs = 0;
+	private readonly pendingCompiles = new Set<bigint>();
 
 	private readonly engine: X64Engine;
 	private readonly wasmMem: WebAssembly.Memory;
@@ -1864,7 +1868,12 @@ export class X64WasmJit {
 	}
 
 	clearCache(): void {
-		if (this.blocks.size > 0 || this.blocksAlias.size > 0 || this.uncompilable.size > 0) {
+		if (
+			this.blocks.size > 0 ||
+			this.blocksAlias.size > 0 ||
+			this.uncompilable.size > 0 ||
+			this.pendingCompiles.size > 0
+		) {
 			for (const b of this.blocks.values()) this.retireBlock(b);
 			for (const b of this.blocksAlias.values()) this.retireBlock(b);
 			for (const page of this.jitCodePages) {
@@ -1876,8 +1885,10 @@ export class X64WasmJit {
 			this.blocksByPage.clear();
 			this.jitCodePages.clear();
 			this.uncompilable.clear();
+			this.pendingCompiles.clear();
 			this.hitTags.fill(0);
 			this.hitCounts.fill(0);
+			this.cacheGen++;
 			this.stats.cacheFlushes++;
 		}
 		this.flushTlb();
@@ -2189,10 +2200,37 @@ export class X64WasmJit {
 		return paddr;
 	}
 
+	private insertDispatchEntry(b: CompiledX64Block, isUser: boolean, sseAllowed: boolean): void {
+		if (b.tableIdx > 0 && (sseAllowed || !b.usesXmm)) {
+			const dSlot = b.dispatchSlot;
+			this.dispatchRip[dSlot] = b.startRip;
+			this.dispatchIdx[dSlot] = isUser ? ((b.tableIdx | 0x80000000) >>> 0) : b.tableIdx;
+		}
+	}
+
+	private preseedDispatchSuccessor(
+		sBlk: CompiledX64Block | null,
+		parentVpn: bigint,
+		isUser: boolean,
+		sseAllowed: boolean,
+		expectGen: number,
+	): void {
+		if (sBlk === null || sBlk.cacheGen === 0 || sBlk.isUser !== isUser || sBlk.secondPhysPage >= 0n) return;
+		if (
+			sBlk.startVpn === parentVpn ||
+			(this.execTlbGen[sBlk.execSlot] === expectGen &&
+				this.execTlbVpn[sBlk.execSlot] === sBlk.startVpn &&
+				this.execTlbPhys[sBlk.execSlot] === sBlk.physPage)
+		) {
+			this.insertDispatchEntry(sBlk, isUser, sseAllowed);
+		}
+	}
+
 	// Execute up to `maxInstrs` instructions in compiled WASM i64 blocks.
 	// Returns number of instructions executed (0 if caller should step interpreter).
 	tryExecuteBurst(maxInstrs: number): number {
 		if (!this.enabled || maxInstrs <= 0) return 0;
+		this.burstCompileMs = 0;
 		const eng = this.engine;
 		if (eng.halted) return 0;
 		if ((eng.msr.efer & EFER_LMA) === 0n) return 0;
@@ -2255,26 +2293,7 @@ export class X64WasmJit {
 			}
 		};
 
-		const insertDispatch = (b: CompiledX64Block): void => {
-			if (b.tableIdx > 0 && (sseAllowed || !b.usesXmm)) {
-				const dSlot = b.dispatchSlot;
-				this.dispatchRip[dSlot] = b.startRip;
-				this.dispatchIdx[dSlot] = isUser ? ((b.tableIdx | 0x80000000) >>> 0) : b.tableIdx;
-			}
-		};
-
 		const expectGen = (this.execTlbCurGen << 1) | (isUser ? 1 : 0);
-		const preseedSuccessor = (sBlk: CompiledX64Block | null, parentVpn: bigint): void => {
-			if (sBlk === null || sBlk.cacheGen === 0 || sBlk.isUser !== isUser || sBlk.secondPhysPage >= 0n) return;
-			if (
-				sBlk.startVpn === parentVpn ||
-				(this.execTlbGen[sBlk.execSlot] === expectGen &&
-					this.execTlbVpn[sBlk.execSlot] === sBlk.startVpn &&
-					this.execTlbPhys[sBlk.execSlot] === sBlk.physPage)
-			) {
-				insertDispatch(sBlk);
-			}
-		};
 
 		let totalExecuted = 0;
 		let remaining = maxInstrs;
@@ -2283,10 +2302,10 @@ export class X64WasmJit {
 			if (totalExecuted > 0 && block.instrCount > remaining) break;
 			if (block.usesXmm && !ensureXmmSynced()) break;
 			if (useTailCall) {
-				insertDispatch(block);
+				this.insertDispatchEntry(block, isUser, sseAllowed);
 				// Pre-seed verified successors so return_call_indirect chains in WASM without returning to JS.
-				preseedSuccessor(block.nextTaken, block.startVpn);
-				preseedSuccessor(block.nextFallthrough, block.startVpn);
+				this.preseedDispatchSuccessor(block.nextTaken, block.startVpn, isUser, sseAllowed, expectGen);
+				this.preseedDispatchSuccessor(block.nextFallthrough, block.startVpn, isUser, sseAllowed, expectGen);
 			}
 			if (totalExecuted > 0) {
 				s[STATE_OFF.TSC >>> 3] = (eng.tsc + BigInt(totalExecuted)) & MASK64;
@@ -2496,16 +2515,53 @@ export class X64WasmJit {
 				return null;
 			}
 		}
+		if (this.asyncCompile) {
+			if (this.pendingCompiles.has(uncompKey) || this.pendingCompiles.size >= 256) {
+				return null;
+			}
+			this.hitCounts[hitSlot] = 0;
+			const hasPrimary = this.blocks.has(paddr);
+			const key = hasPrimary ? `${isUser ? 'u' : 'k'}:${startRip.toString(16)}:${paddr.toString(16)}` : '';
+			const scheduled = this.compileBlock(key, startRip, paddr, physPage, isUser, {
+				uncompKey,
+				paddr,
+				physPage,
+				fastSlot,
+				gen: this.cacheGen,
+				smcVer: this.stats.smcInvalidations,
+			});
+			if (scheduled === null && !this.pendingCompiles.has(uncompKey)) {
+				this.uncompilable.add(uncompKey);
+			}
+			return null;
+		}
+
+		if (this.maxCompileMsPerBurst > 0 && this.burstCompileMs >= this.maxCompileMsPerBurst) {
+			return null;
+		}
 		this.hitCounts[hitSlot] = 0;
 
 		const hasPrimary = this.blocks.has(paddr);
 		const key = hasPrimary ? `${isUser ? 'u' : 'k'}:${startRip.toString(16)}:${paddr.toString(16)}` : '';
+		const compileT0 = this.maxCompileMsPerBurst > 0 && typeof performance !== 'undefined' ? performance.now() : 0;
 		const compiled = this.compileBlock(key, startRip, paddr, physPage, isUser);
+		if (compileT0 > 0) {
+			this.burstCompileMs += performance.now() - compileT0;
+		}
 		if (!compiled) {
 			this.uncompilable.add(uncompKey);
 			return null;
 		}
+		this.installCompiledBlock(compiled, paddr, physPage, fastSlot);
+		return compiled;
+	}
 
+	private installCompiledBlock(
+		compiled: CompiledX64Block,
+		paddr: bigint,
+		physPage: bigint,
+		fastSlot: number,
+	): void {
 		if (this.blocks.size + this.blocksAlias.size >= MAX_CACHE_BLOCKS) {
 			this.evictOldestBlocks(MAX_CACHE_BLOCKS >>> 2);
 		}
@@ -2514,7 +2570,7 @@ export class X64WasmJit {
 			this.blocks.set(paddr, compiled);
 		} else {
 			if (compiled.key.length === 0) {
-				compiled.key = `${isUser ? 'u' : 'k'}:${startRip.toString(16)}:${paddr.toString(16)}`;
+				compiled.key = `${compiled.isUser ? 'u' : 'k'}:${compiled.startRip.toString(16)}:${paddr.toString(16)}`;
 			}
 			this.blocksAlias.set(compiled.key, compiled);
 		}
@@ -2544,7 +2600,6 @@ export class X64WasmJit {
 			}
 		}
 		this.stats.compiledBlocks++;
-		return compiled;
 	}
 
 	private compileBlock(
@@ -2553,6 +2608,14 @@ export class X64WasmJit {
 		physStart: bigint,
 		physPage: bigint,
 		isUser: boolean,
+		asyncInstall?: {
+			uncompKey: bigint;
+			paddr: bigint;
+			physPage: bigint;
+			fastSlot: number;
+			gen: number;
+			smcVer: number;
+		},
 	): CompiledX64Block | null {
 		const pageOff = Number(startRip & 0xFFFn);
 		const firstPageBytes = Math.min(0x1000 - pageOff, 512);
@@ -5362,52 +5425,77 @@ export class X64WasmJit {
 
 		try {
 			const bytes = buildX64WasmModuleBytes(full.code, this.memPages, this.isShared, useTailCall);
-			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
-			const inst = new WebAssembly.Instance(mod, isUser ? this.userImports : this.kernelImports);
-			const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
-			let tableIdx = 0;
-			if (this.funcTable !== null) {
-				const recycled = this.freeTableSlots.pop();
-				if (recycled !== undefined) {
-					tableIdx = recycled;
-				} else if (this.nextTableIdx < FUNC_TABLE_MAX) {
-					if (this.nextTableIdx >= this.funcTable.length) {
-						const growBy = Math.min(4096, FUNC_TABLE_MAX - this.funcTable.length);
-						if (growBy > 0) this.funcTable.grow(growBy);
-					}
-					if (this.nextTableIdx < this.funcTable.length) {
-						tableIdx = this.nextTableIdx++;
-					}
-				}
-				if (tableIdx > 0) {
-					this.funcTable.set(tableIdx, fn);
-				}
-			}
+			const imports = isUser ? this.userImports : this.kernelImports;
 			const startLo32 = Number(BigInt.asUintN(32, startRip));
-			return {
-				key,
-				startRip,
-				startVpn: startRip >> 12n,
-				dispatchSlot: (startLo32 ^ (startLo32 >>> 11)) & DISPATCH_MASK,
-				execSlot: (startLo32 >>> 12) & EXEC_TLB_MASK,
-				endRip,
-				physPage,
-				secondPhysPage,
-				physStart,
-				physEnd: physStart + BigInt(cursor),
-				instrCount,
-				isSelfLoop,
-				isUser,
-				usesXmm,
-				cacheGen: this.cacheGen,
-				lastUsed: this.stats.jitExecutions,
-				targetRip: blockTargetRip,
-				fallthroughRip: blockFallthroughRip,
-				nextTaken: null,
-				nextFallthrough: null,
-				tableIdx,
-				fn,
+			const buildBlock = (fn: (maxInstrs: number, prevExec: number) => number): CompiledX64Block => {
+				let tableIdx = 0;
+				if (this.funcTable !== null) {
+					const recycled = this.freeTableSlots.pop();
+					if (recycled !== undefined) {
+						tableIdx = recycled;
+					} else if (this.nextTableIdx < FUNC_TABLE_MAX) {
+						if (this.nextTableIdx >= this.funcTable.length) {
+							const growBy = Math.min(4096, FUNC_TABLE_MAX - this.funcTable.length);
+							if (growBy > 0) this.funcTable.grow(growBy);
+						}
+						if (this.nextTableIdx < this.funcTable.length) {
+							tableIdx = this.nextTableIdx++;
+						}
+					}
+					if (tableIdx > 0) {
+						this.funcTable.set(tableIdx, fn);
+					}
+				}
+				return {
+					key,
+					startRip,
+					startVpn: startRip >> 12n,
+					dispatchSlot: (startLo32 ^ (startLo32 >>> 11)) & DISPATCH_MASK,
+					execSlot: (startLo32 >>> 12) & EXEC_TLB_MASK,
+					endRip,
+					physPage,
+					secondPhysPage,
+					physStart,
+					physEnd: physStart + BigInt(cursor),
+					instrCount,
+					isSelfLoop,
+					isUser,
+					usesXmm,
+					cacheGen: this.cacheGen,
+					lastUsed: this.stats.jitExecutions,
+					targetRip: blockTargetRip,
+					fallthroughRip: blockFallthroughRip,
+					nextTaken: null,
+					nextFallthrough: null,
+					tableIdx,
+					fn,
+				};
 			};
+			if (asyncInstall) {
+				this.pendingCompiles.add(asyncInstall.uncompKey);
+				WebAssembly.instantiate(bytes as unknown as BufferSource, imports)
+					.then((res) => {
+						this.pendingCompiles.delete(asyncInstall.uncompKey);
+						if (
+							!this.enabled ||
+							this.cacheGen !== asyncInstall.gen ||
+							this.stats.smcInvalidations !== asyncInstall.smcVer
+						) {
+							return;
+						}
+						const fn = res.instance.exports.run as (maxInstrs: number, prevExec: number) => number;
+						const compiled = buildBlock(fn);
+						this.installCompiledBlock(compiled, asyncInstall.paddr, asyncInstall.physPage, asyncInstall.fastSlot);
+					})
+					.catch(() => {
+						this.pendingCompiles.delete(asyncInstall.uncompKey);
+					});
+				return null;
+			}
+			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
+			const inst = new WebAssembly.Instance(mod, imports);
+			const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
+			return buildBlock(fn);
 		} catch {
 			return null;
 		}

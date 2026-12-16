@@ -1,6 +1,7 @@
 // vibeBox VM Settings dialog (1:1 10-category VirtualBox settings built on vqt with real VirtualBox icons).
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { VBOX_WINDOW_ICON } from './dialogs';
+import { is64BitOnlyV86Preset } from './v86Session';
 import {
 	QCheckBox,
 	QComboBox,
@@ -113,7 +114,13 @@ const ADAPTER_TYPE_OPTIONS: Array<{ value: NetworkAdapterType; label: string }> 
 ];
 
 function cleanVmDisplayName(name: string): string {
-	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name;
+	return (
+		name
+			.replace(/\s*\((?:vibeDOS|v86|Tiny[^)]*|x86|x64|32-bit|64-bit|SMP)\)\s*/gi, ' ')
+			.replace(/\s+\b(?:Professional|Workstation|Home Edition|Enterprise)\b\s*$/i, '')
+			.replace(/\s{2,}/g, ' ')
+			.trim() || name
+	);
 }
 
 function formatBytes(size?: number): string {
@@ -714,15 +721,22 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	cpuForm.addRow('Processor(s):', cpuRowWrap);
 
 	const engineCombo = new QComboBox();
-	const engineOrder: VibeDosEngine[] = ['ts', 'v86', 'rust', 'native'];
+	const is64Bit = is64BitOnlyV86Preset(draft);
+	const engineOrder: VibeDosEngine[] = is64Bit
+		? ['ts', 'rust', 'native']
+		: ['ts', 'v86', 'rust', 'native'];
 	for (const eng of engineOrder) {
-		engineCombo.addItem(VIBEDOS_ENGINE_LABELS[eng], eng);
+		const label = eng === 'v86' ? 'v86 (32-bit x86)' : VIBEDOS_ENGINE_LABELS[eng];
+		engineCombo.addItem(label, eng);
 	}
-	const initialEngine = vibeDosEngineOf(draft);
+	const rawInitialEngine = vibeDosEngineOf(draft);
+	const initialEngine: VibeDosEngine = is64Bit && rawInitialEngine === 'v86' ? 'ts' : rawInitialEngine;
 	draft.vibeDosEngine = initialEngine;
 	engineCombo.setCurrentData(initialEngine);
 	engineCombo.setToolTip(
-		'Selects the execution engine for this virtual machine. Dynamic WASM JIT is always enabled.'
+		is64Bit
+			? 'Selects the execution engine for this 64-bit virtual machine (v86 is 32-bit x86 only). Dynamic WASM JIT is always enabled.'
+			: 'Selects the execution engine for this virtual machine. Dynamic WASM JIT is always enabled.'
 	);
 	engineCombo.currentIndexChanged.connect(() => {
 		const selected = engineCombo.currentData();

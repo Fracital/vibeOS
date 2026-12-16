@@ -55,7 +55,7 @@ const PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
 const WORKER_RUNNER_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const TELEMETRY_INTERVAL_MS = 250;
 const BOOT_PROGRESS_MIN_INTERVAL_MS = 120;
-const GPU_INIT_TIMEOUT_MS = 4000;
+const GPU_INIT_TIMEOUT_MS = 1500;
 const HELLO_RETRY_INTERVAL_MS = 400;
 const HELLO_MAX_RETRIES = 15;
 // pointer moves reach the worker at most this often: Chromium already aligns pointermove to

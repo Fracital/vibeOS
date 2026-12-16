@@ -385,7 +385,13 @@ const LED_ICONS: Record<string, LedIconSet> = {
 };
 
 function cleanVmDisplayName(name: string): string {
-	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name;
+	return (
+		name
+			.replace(/\s*\((?:vibeDOS|v86|Tiny[^)]*|x86|x64|32-bit|64-bit|SMP)\)\s*/gi, ' ')
+			.replace(/\s+\b(?:Professional|Workstation|Home Edition|Enterprise)\b\s*$/i, '')
+			.replace(/\s{2,}/g, ' ')
+			.trim() || name
+	);
 }
 
 const BOOT_KEY_SCANCODES: Record<string, number[]> = {
@@ -505,7 +511,7 @@ export function launchVmRuntime(
 	const initY = initBounds.top;
 
 	const win = api.openWindow({
-		title: `${cleanVmDisplayName(vm.name)} [Running] - vibeBox`,
+		title: cleanVmDisplayName(vm.name),
 		appId: 'vibebox-runtime',
 		icon: vbIconUrl(vbOsIconFile(vm.osFamily, vm.id)),
 		width: defaultWinWidth,
@@ -648,7 +654,8 @@ export function launchVmRuntime(
 
 			const updateWindowTitle = (): void => {
 				const st = vibeBoxStore.getState(vmId);
-				windowHandle.setTitle(`${cleanVmDisplayName(vm.name)} [${stateTitleTag(st)}] - vibeBox`);
+				const shortName = cleanVmDisplayName(vm.name);
+				windowHandle.setTitle(st === 'running' ? shortName : `${shortName} [${stateTitleTag(st)}]`);
 				windowHandle.setIcon(vbIconUrl(vbOsIconFile(vm.osFamily, vm.id)));
 			};
 

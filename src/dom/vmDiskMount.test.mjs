@@ -416,8 +416,8 @@ test('running VM registers into GVfsManager, exposes /mnt/vm/<id>, and supports 
 	assert.ok(resolved);
 	assert.equal(resolved.mount.key, 'vm:vibedos-win95');
 	assert.equal(resolved.mount.label, 'Windows 95');
-	assert.equal(resolved.mount.pixelatedIcon, true);
-	assert.ok(resolved.mount.iconUrl?.includes('crispEdges'));
+	assert.equal(resolved.mount.pixelatedIcon, false);
+	assert.ok(decodeURIComponent(resolved.mount.iconUrl ?? '').includes('viewBox="0 0 64 64"'));
 	assert.ok(resolved.mount.dimmedIconUrl?.includes('opacity%3D%220.46%22'));
 	assert.equal(resolved.relPath, '/AUTOEXEC.BAT');
 
@@ -508,7 +508,7 @@ test('getVmOsIconDataUri returns authentic 9x Start-button flag and distinct cri
 
 	for (const uri of [win95, winnt4, win2k, winxp, win11, linux, dos]) {
 		assert.ok(uri.startsWith('data:image/svg+xml,'));
-		assert.ok(uri.includes('crispEdges'));
+		assert.ok(decodeURIComponent(uri).includes('viewBox="0 0 64 64"'));
 	}
 	// Win95 / WinNT4 / Win2000 each have distinct crisp pixelated flags with dark outlines
 	assert.notEqual(win95, winnt4);

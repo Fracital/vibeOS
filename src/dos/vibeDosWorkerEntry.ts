@@ -1629,6 +1629,15 @@ export class VibeDosDedicatedWorker {
 				machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 256, maxTimeMs: 24 });
 			}
 
+			// Enable non-blocking background WebAssembly.instantiate compilation for live browser/worker
+			// execution so hot block compilation never stalls a 10ms slice (v86-style async JIT).
+			machine.cpu.jit.asyncCompile = true;
+			if (machine.cpu.x64?.jit) machine.cpu.x64.jit.asyncCompile = true;
+			for (const ap of machine.apCpus) {
+				ap.jit.asyncCompile = true;
+				if (ap.x64?.jit) ap.x64.jit.asyncCompile = true;
+			}
+
 			// Spawn SMP AP workers after snapshot restore so AP threads never race with RAM restore
 			// and restored protected-mode APs continue running inline with their exact register state.
 			if (canUseSmpWorkers && machine.memory.isShared && !this.hasRestoredActiveOrProtectedAp(machine)) {
@@ -2314,8 +2323,23 @@ export class VibeDosDedicatedWorker {
 			const mailboxBuffer = new SharedArrayBuffer((maxApWorkers + 1) * SMP_AP_MAILBOX_INTS * 4);
 			const mailbox = new Int32Array(mailboxBuffer);
 			const workers: Worker[] = [];
+			const fallbackToInlineAps = (reason: string): void => {
+				if (!machine.externalApWorkers) return;
+				console.warn('[vibedos] AP worker error; falling back to inline SMP execution:', reason);
+				this.terminateApWorkers();
+				machine.externalApWorkers = false;
+				machine.externalApWorkerCount = 0;
+				machine.onSmpIpi = null;
+			};
 			for (let apicId = 1; apicId <= maxApWorkers; apicId++) {
 				const w = new Worker(new URL('./vibeDosApWorker.ts', import.meta.url), { type: 'module' });
+				w.onerror = (ev) => {
+					ev.preventDefault?.();
+					fallbackToInlineAps(ev.message || `AP#${apicId} worker error`);
+				};
+				w.onmessageerror = () => {
+					fallbackToInlineAps(`AP#${apicId} message deserialization error`);
+				};
 				const initMsg: ApWorkerInitMessage = {
 					type: 'init-ap',
 					apicId,
@@ -2707,7 +2731,7 @@ export class VibeDosDedicatedWorker {
 				// so incoming input messages are serviced within MAX_SLICE_BUDGET_MS.
 				this.scheduleNextSlice(0);
 			} else {
-				if (this.aotIdleWarmups < 24 && !this.hasPendingSharedInput()) {
+				if (this.aotIdleWarmups < 24 && !this.hasPendingSharedInput() && !this.machine.cpu.isLongMode64()) {
 					const cpu = this.machine.cpu;
 					const idleKey = `${cpu.mmu.cr0 >>> 0}:${cpu.mmu.cr3 >>> 0}:${cpu.eip >>> 0}`;
 					if (idleKey !== this.lastAotIdleKey) {

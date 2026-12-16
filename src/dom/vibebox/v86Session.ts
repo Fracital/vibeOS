@@ -4,6 +4,7 @@
 
 import { assetUrl } from '../types';
 import { getRelayUrl } from '../relayEndpoints';
+import { CatalogExtentBlockDevice } from './core/catalogExtentBlockDevice';
 import type { VmConfig, VmStorageSlot } from './model';
 import type { NetworkTelemetry } from './network';
 import {
@@ -17,6 +18,9 @@ export const V86_LIB_URL = '/scripts/v86/libv86.js';
 export const V86_WASM_URL = '/scripts/v86/v86.wasm';
 export const V86_BIOS_URL = '/scripts/v86/bios/seabios.bin';
 export const V86_VGA_BIOS_URL = '/scripts/v86/bios/vgabios.bin';
+export const V86_MAX_MEMORY_MB = 512;
+const V86_SCRIPT_LOAD_TIMEOUT_MS = 15_000;
+const V86_BOOT_READY_TIMEOUT_MS = 30_000;
 
 export interface V86DiskSpec {
 	url: string;
@@ -25,6 +29,24 @@ export interface V86DiskSpec {
 	fixed_chunk_size?: number;
 	use_parts?: boolean;
 }
+
+export interface V86AsyncBufferLike {
+	byteLength: number;
+	onload?: (ev?: { buffer?: ArrayBuffer }) => void;
+	onprogress?: (ev: { loaded: number; total: number }) => void;
+	load(): void;
+	get(
+		offset: number,
+		len: number,
+		fn: (data: Uint8Array) => void,
+		opts?: { signal?: AbortSignal },
+	): void;
+	set(offset: number, slice: Uint8Array, fn: () => void): void;
+	get_state?(): unknown[];
+	set_state?(state: unknown[]): void;
+}
+
+export type V86DriveOption = V86DiskSpec | V86AsyncBufferLike;
 
 export interface V86Options {
 	wasm_path: string;
@@ -38,9 +60,9 @@ export interface V86Options {
 	disable_speaker: boolean;
 	autostart: boolean;
 	screen_container?: HTMLElement;
-	hda?: V86DiskSpec;
-	cdrom?: V86DiskSpec;
-	fda?: V86DiskSpec;
+	hda?: V86DriveOption;
+	cdrom?: V86DriveOption;
+	fda?: V86DriveOption;
 	network_relay_url?: string;
 	initial_state?: { buffer: ArrayBuffer } | { url: string };
 }
@@ -102,10 +124,180 @@ export function resolveV86RelayUrl(vm: Pick<VmConfig, 'adapters'>): string | und
 	return raw || getRelayUrl();
 }
 
-export function mapStorageSlotToV86(slot?: VmStorageSlot): V86DiskSpec | undefined {
+export function is64BitOnlyV86Preset(vm: Pick<VmConfig, 'osFamily' | 'presetKey' | 'name'>): boolean {
+	if (vm.osFamily === 'win81' || vm.osFamily === 'win10' || vm.osFamily === 'win11') {
+		return true;
+	}
+	const key = `${vm.presetKey ?? ''} ${vm.name ?? ''}`.toLowerCase();
+	return /\b(tiny81|tiny10|tiny11|x64|amd64|64-?bit)\b/.test(key);
+}
+
+export function isVextDiskUrl(url?: string): boolean {
+	if (!url) return false;
+	const clean = url.split('?')[0].toLowerCase();
+	return clean.endsWith('.vext') || clean.endsWith('.vext.br');
+}
+
+/**
+ * v86-compatible async block buffer backed by vibeOS's `.vext.br` streamed
+ * `CatalogExtentBlockDevice`, so v86 can boot our streamed Windows/DOS disk images
+ * directly without raw whole-file XHR failures.
+ */
+export class V86VextBlockBuffer implements V86AsyncBufferLike {
+	byteLength: number;
+	onload?: (ev?: { buffer?: ArrayBuffer }) => void;
+	onprogress?: (ev: { loaded: number; total: number }) => void;
+
+	readonly url: string;
+	private readonly fetcher: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
+	private readonly onError?: (msg: string) => void;
+	private dev: CatalogExtentBlockDevice | null = null;
+	private initPromise: Promise<CatalogExtentBlockDevice> | null = null;
+
+	constructor(
+		url: string,
+		initialSizeBytes = 0,
+		opts?: {
+			fetcher?: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
+			onError?: (msg: string) => void;
+		},
+	) {
+		this.url = url;
+		this.byteLength = Math.max(0, initialSizeBytes);
+		this.onError = opts?.onError;
+		this.fetcher =
+			opts?.fetcher ??
+			(async (targetUrl: string, signal?: AbortSignal): Promise<Uint8Array> => {
+				const res = await fetch(targetUrl, signal ? { signal } : undefined);
+				if (!res.ok) {
+					throw new Error(`HTTP ${res.status} fetching ${targetUrl}`);
+				}
+				return new Uint8Array(await res.arrayBuffer());
+			});
+	}
+
+	private async ensureLoaded(signal?: AbortSignal): Promise<CatalogExtentBlockDevice> {
+		if (this.dev) return this.dev;
+		if (this.initPromise) return this.initPromise;
+		this.initPromise = (async () => {
+			const raw = await this.fetcher(this.url, signal);
+			const dev = CatalogExtentBlockDevice.fromExtentMapBytes(raw, { readOnly: false });
+			this.dev = dev;
+			this.byteLength = dev.sizeBytes;
+			return dev;
+		})().catch((err) => {
+			this.initPromise = null;
+			throw err;
+		});
+		return this.initPromise;
+	}
+
+	load(): void {
+		void this.ensureLoaded()
+			.then((dev) => {
+				this.byteLength = dev.sizeBytes;
+				this.onprogress?.({ loaded: dev.sizeBytes, total: dev.sizeBytes });
+				this.onload?.({});
+			})
+			.catch((err) => {
+				const msg = `Failed to load v86 streamed disk (${this.url}): ${String((err as Error)?.message ?? err)}`;
+				this.onError?.(msg);
+			});
+	}
+
+	get(
+		offset: number,
+		len: number,
+		fn: (data: Uint8Array) => void,
+		opts?: { signal?: AbortSignal },
+	): void {
+		if (len <= 0) {
+			fn(new Uint8Array(0));
+			return;
+		}
+		const startLba = Math.floor(offset / 512);
+		const endLba = Math.floor((offset + len - 1) / 512);
+		const sectorCount = endLba - startLba + 1;
+		const leadBytes = offset - startLba * 512;
+
+		void this.ensureLoaded(opts?.signal)
+			.then(async (dev) => {
+				const missing = dev.collectMissingPackIdsForRange(startLba, sectorCount);
+				if (missing.length > 0) {
+					await dev.preloadPacks((u) => this.fetcher(u, opts?.signal), missing);
+				}
+				const sectors = dev.readSectors(startLba, sectorCount);
+				fn(sectors.subarray(leadBytes, leadBytes + len));
+			})
+			.catch((err) => {
+				if (!opts?.signal?.aborted) {
+					this.onError?.(`v86 disk read error: ${String((err as Error)?.message ?? err)}`);
+				}
+				fn(new Uint8Array(len));
+			});
+	}
+
+	set(offset: number, slice: Uint8Array, fn: () => void): void {
+		const len = slice.byteLength;
+		if (len <= 0) {
+			fn();
+			return;
+		}
+		const startLba = Math.floor(offset / 512);
+		const endLba = Math.floor((offset + len - 1) / 512);
+		const sectorCount = endLba - startLba + 1;
+		const leadBytes = offset - startLba * 512;
+
+		void this.ensureLoaded()
+			.then(async (dev) => {
+				if (leadBytes === 0 && len % 512 === 0) {
+					dev.writeSectors(startLba, slice);
+				} else {
+					const missing = dev.collectMissingPackIdsForRange(startLba, sectorCount);
+					if (missing.length > 0) {
+						await dev.preloadPacks((u) => this.fetcher(u), missing);
+					}
+					const buf = dev.readSectors(startLba, sectorCount);
+					buf.set(slice, leadBytes);
+					dev.writeSectors(startLba, buf);
+				}
+				fn();
+			})
+			.catch(() => {
+				fn();
+			});
+	}
+
+	get_state(): unknown[] {
+		return [];
+	}
+
+	set_state(_state: unknown[]): void {
+		// Extent-backed disk state persists via CatalogExtentBlockDevice's write overlay.
+	}
+}
+
+export function createV86VextBuffer(
+	url: string,
+	initialSizeBytes = 0,
+	opts?: {
+		fetcher?: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
+		onError?: (msg: string) => void;
+	},
+): V86VextBlockBuffer {
+	return new V86VextBlockBuffer(url, initialSizeBytes, opts);
+}
+
+export function mapStorageSlotToV86(
+	slot?: VmStorageSlot,
+	opts?: { onError?: (msg: string) => void },
+): V86DriveOption | undefined {
 	if (!slot || slot.source === 'none') return undefined;
 	const rawUrl = slot.url?.trim() || (slot.image?.trim() ? assetUrl(slot.image.trim()) : '');
 	if (!rawUrl) return undefined;
+	if (isVextDiskUrl(rawUrl)) {
+		return createV86VextBuffer(rawUrl, slot.size ?? 0, { onError: opts?.onError });
+	}
 	const spec: V86DiskSpec = {
 		url: rawUrl,
 		async: slot.async ?? Boolean(slot.useParts || slot.fixedChunkSize),
@@ -154,9 +346,12 @@ export function buildV86Config(
 		initialState?: ArrayBuffer | { url: string };
 		relayUrl?: string | null;
 		cold?: boolean;
+		onDiskError?: (msg: string) => void;
 	},
 ): V86Options {
-	const memMb = Math.max(16, Math.min(2048, Math.round(vm.memoryMb || 128)));
+	// v86 runs in 32-bit WebAssembly linear memory; clamp RAM to <= 512 MB so WASM allocation
+	// never hangs or OOMs on presets configured for 1024-2048 MB.
+	const memMb = Math.max(16, Math.min(V86_MAX_MEMORY_MB, Math.round(vm.memoryMb || 128)));
 	const vgaMb = Math.max(2, Math.min(64, Math.round(vm.vgaMemoryMb || 8)));
 	const options: V86Options = {
 		wasm_path: assetUrl(V86_WASM_URL),
@@ -175,9 +370,9 @@ export function buildV86Config(
 		options.screen_container = opts.screenContainer;
 	}
 
-	const hda = mapStorageSlotToV86(vm.storage?.hda);
-	const cdrom = mapStorageSlotToV86(vm.storage?.cdrom);
-	const fda = mapStorageSlotToV86(vm.storage?.fda);
+	const hda = mapStorageSlotToV86(vm.storage?.hda, { onError: opts?.onDiskError });
+	const cdrom = mapStorageSlotToV86(vm.storage?.cdrom, { onError: opts?.onDiskError });
+	const fda = mapStorageSlotToV86(vm.storage?.fda, { onError: opts?.onDiskError });
 	if (hda) options.hda = hda;
 	if (cdrom) options.cdrom = cdrom;
 	if (fda) options.fda = fda;
@@ -374,29 +569,85 @@ let v86ScriptPromise: Promise<V86Constructor> | null = null;
 
 async function loadV86Constructor(): Promise<V86Constructor> {
 	const g = globalThis as unknown as { V86?: V86Constructor; V86Starter?: V86Constructor };
-	if (typeof g.V86 === 'function') return g.V86;
-	if (typeof g.V86Starter === 'function') return g.V86Starter;
+	const getGlobalCtor = (): V86Constructor | null =>
+		typeof g.V86 === 'function' ? g.V86 : typeof g.V86Starter === 'function' ? g.V86Starter : null;
+
+	const immediate = getGlobalCtor();
+	if (immediate) return immediate;
 	if (v86ScriptPromise) return v86ScriptPromise;
 	if (typeof document === 'undefined') {
 		throw new Error('v86 script loader requires a browser DOM or injected createV86');
 	}
+
 	v86ScriptPromise = new Promise<V86Constructor>((resolve, reject) => {
+		let settled = false;
+		let pollTimer: ReturnType<typeof setInterval> | null = null;
+		let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+		const cleanup = (): void => {
+			if (pollTimer !== null) {
+				clearInterval(pollTimer);
+				pollTimer = null;
+			}
+			if (timeoutTimer !== null) {
+				clearTimeout(timeoutTimer);
+				timeoutTimer = null;
+			}
+		};
+		const finishOk = (ctor: V86Constructor): void => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			resolve(ctor);
+		};
+		const finishErr = (msg: string): void => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			v86ScriptPromise = null;
+			reject(new Error(msg));
+		};
+
+		// Reuse existing <script src=".../libv86.js"> (e.g. index.astro defer script) if present.
+		const existingScript =
+			typeof document.querySelector === 'function'
+				? (document.querySelector('script[src*="libv86.js"]') as HTMLScriptElement | null)
+				: null;
+
+		const onLoad = (): void => {
+			const ctor = getGlobalCtor();
+			if (ctor) finishOk(ctor);
+			else finishErr('libv86.js loaded without exposing window.V86');
+		};
+		const onError = (): void => {
+			finishErr(`Failed to load ${V86_LIB_URL}`);
+		};
+
+		// Poll every 50ms in case the defer script already completed before listener attachment.
+		pollTimer = setInterval(() => {
+			const ctor = getGlobalCtor();
+			if (ctor) finishOk(ctor);
+		}, 50);
+
+		timeoutTimer = setTimeout(() => {
+			const ctor = getGlobalCtor();
+			if (ctor) finishOk(ctor);
+			else finishErr(`Timed out waiting for ${V86_LIB_URL} to initialize`);
+		}, V86_SCRIPT_LOAD_TIMEOUT_MS);
+
+		if (existingScript) {
+			existingScript.addEventListener('load', onLoad, { once: true });
+			existingScript.addEventListener('error', onError, { once: true });
+			const already = getGlobalCtor();
+			if (already) finishOk(already);
+			return;
+		}
+
 		const script = document.createElement('script');
 		script.src = assetUrl(V86_LIB_URL);
 		script.async = true;
-		script.onload = () => {
-			const ctor = g.V86 ?? g.V86Starter;
-			if (typeof ctor === 'function') {
-				resolve(ctor);
-			} else {
-				v86ScriptPromise = null;
-				reject(new Error('libv86.js loaded without exposing window.V86'));
-			}
-		};
-		script.onerror = () => {
-			v86ScriptPromise = null;
-			reject(new Error(`Failed to load ${V86_LIB_URL}`));
-		};
+		script.onload = onLoad;
+		script.onerror = onError;
 		document.head.appendChild(script);
 	});
 	return v86ScriptPromise;
@@ -426,6 +677,8 @@ export class V86Session implements VmSession {
 	private diskReads = 0;
 	private diskWrites = 0;
 	private onPointerLockListener: (() => void) | null = null;
+	private readyWatchdog: ReturnType<typeof setTimeout> | null = null;
+	private readyFired = false;
 
 	constructor(config: VmConfig, deps: V86SessionDeps = {}) {
 		this.config = config;
@@ -453,6 +706,14 @@ export class V86Session implements VmSession {
 		}
 		this.callbacks = callbacks;
 		this.screenRoot = screenContainer;
+		this.readyFired = false;
+
+		// v86 is strictly 32-bit IA-32; fail fast on 64-bit presets instead of hanging silently.
+		if (is64BitOnlyV86Preset(this.config)) {
+			const msg = `${this.config.name} requires a 64-bit x86-64 CPU. v86 only supports 32-bit x86 guests; switch Execution Engine to vibeDOS WASM JIT or vibeDOS Rust in Settings -> Processor.`;
+			callbacks.onError?.(msg);
+			throw new Error(msg);
+		}
 
 		// Build v86's expected child structure (text <div> + graphical <canvas>).
 		let v86Container = screenContainer;
@@ -468,10 +729,18 @@ export class V86Session implements VmSession {
 			host.style.justifyContent = 'center';
 			const textDiv = document.createElement('div');
 			textDiv.style.whiteSpace = 'pre';
-			textDiv.style.font = '14px monospace';
-			textDiv.style.lineHeight = '14px';
+			textDiv.style.fontFamily = 'monospace';
+			textDiv.style.fontSize = '14px';
+			textDiv.style.lineHeight = '16px';
+			textDiv.style.color = '#d0d0d0';
+			textDiv.style.background = '#000';
+			textDiv.style.padding = '4px 6px';
+			textDiv.style.overflow = 'visible';
 			const canvas = document.createElement('canvas');
 			canvas.style.display = 'none';
+			canvas.style.width = '100%';
+			canvas.style.height = '100%';
+			canvas.style.objectFit = 'contain';
 			host.appendChild(textDiv);
 			host.appendChild(canvas);
 			screenContainer.appendChild(host);
@@ -482,19 +751,34 @@ export class V86Session implements VmSession {
 
 		callbacks.onProgress?.('Loading v86 WASM engine...', 0.2);
 
+		const reportError = (msg: string): void => {
+			if (this.readyWatchdog !== null) {
+				clearTimeout(this.readyWatchdog);
+				this.readyWatchdog = null;
+			}
+			callbacks.onError?.(msg);
+		};
+
 		const v86Options = buildV86Config(this.config, {
 			screenContainer: v86Container,
 			cold: options?.cold,
 			initialState: options?.initialState,
 			relayUrl: this.cableConnected ? resolveV86RelayUrl(this.config) : null,
+			onDiskError: reportError,
 		});
 
 		let emu: V86InstanceLike;
-		if (this.deps.createV86) {
-			emu = this.deps.createV86(v86Options);
-		} else {
-			const V86Ctor = await loadV86Constructor();
-			emu = new V86Ctor(v86Options);
+		try {
+			if (this.deps.createV86) {
+				emu = this.deps.createV86(v86Options);
+			} else {
+				const V86Ctor = await loadV86Constructor();
+				emu = new V86Ctor(v86Options);
+			}
+		} catch (err) {
+			const msg = `v86 failed to initialize: ${String((err as Error)?.message ?? err)}`;
+			reportError(msg);
+			throw err;
 		}
 
 		this.emulator = emu;
@@ -505,7 +789,31 @@ export class V86Session implements VmSession {
 
 		this.hleBridge.attach(emu);
 
+		this.readyWatchdog = setTimeout(() => {
+			this.readyWatchdog = null;
+			if (!this.readyFired && this.emulator === emu) {
+				callbacks.onError?.('v86 timed out waiting for WASM engine / disk images to finish loading.');
+			}
+		}, V86_BOOT_READY_TIMEOUT_MS);
+
+		emu.add_listener('download-progress', (ev: unknown) => {
+			if (!ev || typeof ev !== 'object') return;
+			const e = ev as { file_name?: string; loaded?: number; total?: number };
+			const frac = e.total && e.total > 0 ? Math.min(0.95, Math.max(0.2, (e.loaded ?? 0) / e.total)) : 0.5;
+			const file = e.file_name ? e.file_name.split('/').pop() : 'v86 assets';
+			callbacks.onProgress?.(`Loading ${file}...`, frac);
+		});
+		emu.add_listener('download-error', (ev: unknown) => {
+			const e = (ev && typeof ev === 'object' ? ev : {}) as { file_name?: string; request?: { status?: number } };
+			const status = e.request?.status ? ` (HTTP ${e.request.status})` : '';
+			reportError(`v86 failed to download ${e.file_name ?? 'asset'}${status}`);
+		});
 		emu.add_listener('emulator-ready', () => {
+			this.readyFired = true;
+			if (this.readyWatchdog !== null) {
+				clearTimeout(this.readyWatchdog);
+				this.readyWatchdog = null;
+			}
 			this.hleBridge.refreshMemoryViews();
 			callbacks.onProgress?.('v86 ready', 1);
 			callbacks.onReady?.();
@@ -779,6 +1087,10 @@ export class V86Session implements VmSession {
 	}
 
 	async destroy(): Promise<void> {
+		if (this.readyWatchdog !== null) {
+			clearTimeout(this.readyWatchdog);
+			this.readyWatchdog = null;
+		}
 		if (this.onPointerLockListener && typeof document !== 'undefined') {
 			document.removeEventListener('pointerlockchange', this.onPointerLockListener);
 			this.onPointerLockListener = null;

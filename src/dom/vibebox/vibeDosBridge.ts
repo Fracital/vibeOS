@@ -270,7 +270,7 @@ export function selectBootDrive(
 }
 
 const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
-const RUNNER_HANDSHAKE_TIMEOUT_MS = 12000;
+const RUNNER_HANDSHAKE_TIMEOUT_MS = 4000;
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
 const REMOTE_MAIN_CACHE_MAX_CHUNKS = 256;
 const MAX_VEXT_PREFETCH_IN_FLIGHT = 4;
@@ -464,6 +464,18 @@ export function selectVibeDosOrigin(): VibeDosOriginTarget {
 		} catch {
 			// Fall through to automatic origin selection if override URL is invalid.
 		}
+	}
+
+	// When the parent page is already cross-origin isolated (COEP + COOP), a cross-origin
+	// iframe without delegated cross-origin-isolated cannot use SharedArrayBuffer and would
+	// always fail the isolation check and fall back to same-origin anyway. Use same-origin
+	// directly to eliminate the wasted cross-origin mount/teardown hang.
+	if (typeof self !== 'undefined' && Boolean((self as { crossOriginIsolated?: boolean }).crossOriginIsolated)) {
+		return {
+			origin: location.origin,
+			url: `${location.origin}/vibedos-host`,
+			crossOrigin: false,
+		};
 	}
 
 	if (location.hostname === 'vibeos.fracit.al') {

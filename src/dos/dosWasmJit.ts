@@ -2487,6 +2487,7 @@ export class DosWasmJit {
 	private readonly hitCounts = new Uint16Array(FAST_TABLE_SIZE);
 	private readonly uncompilable = new Set<number>();
 	private readonly uncompilableByPage = new Map<number, Set<number>>();
+	private readonly pendingCompiles = new Set<number>();
 
 	private lastSmcVersion = 0;
 	private smcInvalidatedInRun = false;
@@ -2498,6 +2499,7 @@ export class DosWasmJit {
 	private activeBurstFlushXmm: (() => void) | null = null;
 
 	enabled = true;
+	asyncCompile = false;
 	hotThreshold = HOT_THRESHOLD;
 	// server-side precompiled blocks for the restored state (vmAot.ts), consulted before a block
 	// is interpreted until hot; and the recorder tooling/build-vm-aot.mjs sets to collect them
@@ -2849,13 +2851,14 @@ export class DosWasmJit {
 	}
 
 	clearCache(): void {
-		if (this.blocks.size > 0 || this.uncompilable.size > 0) {
+		if (this.blocks.size > 0 || this.uncompilable.size > 0 || this.pendingCompiles.size > 0) {
 			this.blocks.clear();
 			this.blocksByPage.clear();
 			this.fastBlocks.fill(null);
 			this.hitCounts.fill(0);
 			this.uncompilable.clear();
 			this.uncompilableByPage.clear();
+			this.pendingCompiles.clear();
 			this.memory.clearJitCodePages();
 			this.cacheGen++;
 			this.stats.cacheFlushes++;
@@ -2966,6 +2969,37 @@ export class DosWasmJit {
 			}
 			this.hitCounts[slot] = 0;
 			if (this.uncompilable.has(key)) return null;
+			if (this.asyncCompile) {
+				if (this.pendingCompiles.has(key) || this.pendingCompiles.size >= 256) return null;
+				const emitted = this.emitBlockBody(
+					key,
+					startEip,
+					csBase,
+					is32,
+					isPaged,
+					isUser,
+					undefined,
+					pretranslatedPhysPage,
+					isPm16,
+					csLimit,
+				);
+				if (emitted === null) {
+					const uncompPage =
+						pretranslatedPhysPage >= 0
+							? pretranslatedPhysPage
+							: (((is32 ? startEip : (csBase + startEip)) & 0xFFFFF000) >>> 0);
+					this.uncompilable.add(key);
+					let pageSet = this.uncompilableByPage.get(uncompPage);
+					if (!pageSet) {
+						pageSet = new Set<number>();
+						this.uncompilableByPage.set(uncompPage, pageSet);
+					}
+					pageSet.add(key);
+					return null;
+				}
+				this.scheduleAsyncInstantiate(emitted, slot);
+				return null;
+			}
 		}
 
 		block = aotBlock ?? this.compileBlock(key, startEip, csBase, is32, isPaged, isUser, undefined, pretranslatedPhysPage, isPm16, csLimit);
@@ -4054,6 +4088,71 @@ export class DosWasmJit {
 		} catch {
 			return null;
 		}
+	}
+
+	private scheduleAsyncInstantiate(emitted: EmittedDosBlock, slot: number): void {
+		const key = emitted.key;
+		const gen = this.cacheGen;
+		const smcVer = this.memory.smcVersion;
+		let bytes: Uint8Array;
+		try {
+			bytes = buildWasmModuleBytes(emitted.code, this.memPages, this.memShared, emitted.branchHints);
+		} catch {
+			return;
+		}
+		const imports = emitted.isPaged
+			? (emitted.isUser ? this.pagedUserImports : this.pagedImports)
+			: this.physImports;
+		this.pendingCompiles.add(key);
+		WebAssembly.instantiate(bytes as unknown as BufferSource, imports)
+			.then((result) => {
+				this.pendingCompiles.delete(key);
+				if (!this.enabled || this.cacheGen !== gen || this.memory.smcVersion !== smcVer || this.blocks.has(key)) {
+					return;
+				}
+				const fn = result.instance.exports.run as (maxIters: number) => number;
+				const block: CompiledDosBlock = {
+					key: emitted.key,
+					startEip: emitted.startEip,
+					endEip: emitted.endEip,
+					csBase: emitted.csBase,
+					physPage: emitted.physPage,
+					secondPhysPage: emitted.secondPhysPage,
+					physStart: emitted.physStart,
+					physEnd: emitted.physEnd,
+					fastSlot: emitted.fastSlot,
+					instrCount: emitted.instrCount,
+					isSelfLoop: emitted.isSelfLoop,
+					countsInstructions: emitted.countsInstructions,
+					is32: emitted.is32,
+					isPaged: emitted.isPaged,
+					isUser: emitted.isUser,
+					usesFs: emitted.usesFs,
+					usesEs: emitted.usesEs,
+					usesXmm: emitted.usesXmm,
+					cacheGen: this.cacheGen,
+					targetEip: emitted.targetEip,
+					fallthroughEip: emitted.fallthroughEip,
+					nextTaken: null,
+					nextFallthrough: null,
+					fn,
+				};
+				if (this.blocks.size >= MAX_CACHE_BLOCKS) {
+					this.evictOldestBlocks();
+				}
+				this.blocks.set(key, block);
+				this.trackBlockPage(block);
+				this.fastBlocks[slot] = block;
+				this.memory.markJitCodePage(
+					block.physPage + ((emitted.csBase + emitted.startEip) & 0xFFF),
+					Math.max(16, (block.endEip - block.startEip) & 0xFFF),
+				);
+				this.lastSmcVersion = this.memory.smcVersion;
+				this.stats.compiledBlocks++;
+			})
+			.catch(() => {
+				this.pendingCompiles.delete(key);
+			});
 	}
 
 	private instantiateEmittedBatch(

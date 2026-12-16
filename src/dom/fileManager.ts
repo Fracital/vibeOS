@@ -278,7 +278,9 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					const vmImg = node('img');
 					vmImg.src = entry.iconUrl;
 					vmImg.alt = '';
-					vmImg.style.imageRendering = 'pixelated';
+					vmImg.style.width = '16px';
+					vmImg.style.height = '16px';
+					vmImg.style.objectFit = 'contain';
 					header.prepend(vmImg);
 					header.dataset.vm = entry.vmId;
 					header.dataset.path = entry.mountPath;
@@ -308,7 +310,9 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 							const img = node('img');
 							img.src = vmDriveIcon(disk);
 							img.alt = '';
-							img.style.imageRendering = 'pixelated';
+							img.style.width = '16px';
+							img.style.height = '16px';
+							img.style.objectFit = 'contain';
 							devBtn.prepend(img);
 							devBtn.dataset.path = disk.mountPath;
 							if (location === disk.mountPath || location.startsWith(`${disk.mountPath}/`)) {
