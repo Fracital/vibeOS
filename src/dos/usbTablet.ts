@@ -59,6 +59,7 @@ export const UHCI_PORT_CSC = 0x0002;
 export const UHCI_PORT_PE = 0x0004;
 export const UHCI_PORT_PEC = 0x0008;
 export const UHCI_PORT_LINE_DPLUS = 0x0010;
+export const UHCI_PORT_RD = 0x0040;
 export const UHCI_PORT_ALWAYS_ONE = 0x0080;
 export const UHCI_PORT_LSDA = 0x0100;
 export const UHCI_PORT_PR = 0x0200;
@@ -645,9 +646,28 @@ export class UsbHidTablet implements IoPortHandler {
 		return this.keyboardEnabled && this.kbConfiguration !== 0 && (this.portSc2 & UHCI_PORT_PE) !== 0;
 	}
 
-	// True once the guest OS has enumerated and configured the USB HID Boot Keyboard and UHCI is running.
+	// True once the guest OS has enumerated and configured the USB HID Boot Keyboard and UHCI is running (or suspended).
 	isKeyboardActive(): boolean {
-		return this.isRunning() && this.isKeyboardConfigured();
+		const suspended = this.frBaseAdd !== 0 && ((this.usbCmd & UHCI_CMD_EGSM) !== 0 || (this.portSc2 & UHCI_PORT_SUSP) !== 0);
+		return (this.isRunning() || suspended) && this.isKeyboardConfigured();
+	}
+
+	// Raises UHCI Resume Detect (UHCI_STS_RD + UHCI_PORT_RD) when host input arrives while the guest
+	// placed the controller in global suspend or suspended the target root port.
+	private wakeFromSuspend(port: 1 | 2): void {
+		if (this.frBaseAdd === 0) return;
+		const portSuspended = port === 1
+			? (this.portSc1 & UHCI_PORT_SUSP) !== 0
+			: (this.portSc2 & UHCI_PORT_SUSP) !== 0;
+		const hostSuspended = (this.usbCmd & UHCI_CMD_EGSM) !== 0 || (this.usbCmd & UHCI_CMD_RS) === 0;
+		if (!portSuspended && !hostSuspended) return;
+		if (port === 1 && (this.portSc1 & UHCI_PORT_SUSP) !== 0) {
+			this.portSc1 = (this.portSc1 | UHCI_PORT_RD) & 0xFFFF;
+		} else if (port === 2 && (this.portSc2 & UHCI_PORT_SUSP) !== 0) {
+			this.portSc2 = (this.portSc2 | UHCI_PORT_RD) & 0xFFFF;
+		}
+		this.usbSts = (this.usbSts | UHCI_STS_RD) & 0xFFFF;
+		this.updateIrq(true);
 	}
 
 	getKeyboardDeviceAddress(): number {
@@ -714,28 +734,31 @@ export class UsbHidTablet implements IoPortHandler {
 				this.kbReportQueue.shift();
 			}
 			this.kbReportQueue.push(this.getKeyboardReportBytes());
-			if (this.isRunning() && this.frBaseAdd !== 0) {
+			if (this.isRunning() && this.frBaseAdd !== 0 && (this.portSc2 & UHCI_PORT_SUSP) === 0) {
 				// Windows usbuhci.sys schedules the keyboard interrupt IN endpoint every 8 frames;
 				// walk up to 8 frames so the report lands in the active TD immediately.
 				for (let f = 0; f < 8; f++) {
 					this.processFrame();
 					if (this.kbReportQueue.length === 0) break;
 				}
+			} else if (this.isKeyboardConfigured()) {
+				this.wakeFromSuspend(2);
 			}
 		}
 	}
 
 	isRunning(): boolean {
-		return (this.usbCmd & UHCI_CMD_RS) !== 0;
+		return (this.usbCmd & UHCI_CMD_RS) !== 0 && (this.usbCmd & UHCI_CMD_EGSM) === 0;
 	}
 
 	isConfigured(): boolean {
 		return this.configuration !== 0 && (this.portSc1 & UHCI_PORT_PE) !== 0;
 	}
 
-	// True once the guest OS has enumerated and configured the USB HID Tablet and UHCI is running.
+	// True once the guest OS has enumerated and configured the USB HID Tablet and UHCI is running (or suspended).
 	isActive(): boolean {
-		return this.isRunning() && this.isConfigured();
+		const suspended = this.frBaseAdd !== 0 && ((this.usbCmd & UHCI_CMD_EGSM) !== 0 || (this.portSc1 & UHCI_PORT_SUSP) !== 0);
+		return (this.isRunning() || suspended) && this.isConfigured();
 	}
 
 	getDeviceAddress(): number {
@@ -795,11 +818,13 @@ export class UsbHidTablet implements IoPortHandler {
 			this.reportQueue.push({ x: nx, y: ny, buttons: btn, wheel: wh });
 		}
 
-		if (this.isRunning() && this.frBaseAdd !== 0) {
+		if (this.isRunning() && this.frBaseAdd !== 0 && (this.portSc1 & UHCI_PORT_SUSP) === 0) {
 			for (let f = 0; f < 8; f++) {
 				this.processFrame();
 				if (!this.reportPending) break;
 			}
+		} else if (this.isConfigured()) {
+			this.wakeFromSuspend(1);
 		}
 	}
 
@@ -1358,6 +1383,38 @@ export class UsbHidTablet implements IoPortHandler {
 		}
 	}
 
+	// PORTSC write: CSC/PEC are write-one-to-clear, PE/PR/SUSP read-write, and the falling
+	// edge of PR resets the attached function to address 0.
+	private static portWrite(cur: number, v: number): { next: number; resetEdge: boolean } {
+		const prevReset = (cur & UHCI_PORT_PR) !== 0;
+		const nextReset = (v & UHCI_PORT_PR) !== 0;
+		// Clear W1C change bits (CSC, PEC)
+		let next = cur & ~(v & (UHCI_PORT_CSC | UHCI_PORT_PEC));
+		// Update R/W control bits (PE, PR, SUSP)
+		const prevPe = (next & UHCI_PORT_PE) !== 0;
+		const wantPe = (v & UHCI_PORT_PE) !== 0 && !nextReset;
+		if (wantPe) next |= UHCI_PORT_PE;
+		else next &= ~UHCI_PORT_PE;
+		if (prevPe !== wantPe) {
+			next |= UHCI_PORT_PEC;
+		}
+		if (nextReset) {
+			next |= UHCI_PORT_PR;
+			next &= ~UHCI_PORT_PE;
+		} else {
+			next &= ~UHCI_PORT_PR;
+		}
+		if ((v & UHCI_PORT_SUSP) !== 0) {
+			next |= UHCI_PORT_SUSP;
+		} else {
+			next &= ~(UHCI_PORT_SUSP | UHCI_PORT_RD);
+		}
+		return {
+			next: (next | UHCI_PORT_CCS | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE) & 0xFFFF,
+			resetEdge: prevReset && !nextReset,
+		};
+	}
+
 	out16(port: number, value: number): void {
 		const off = this.regOffset(port);
 		const v = value & 0xFFFF;
@@ -1377,10 +1434,14 @@ export class UsbHidTablet implements IoPortHandler {
 						: UHCI_PORT_ALWAYS_ONE;
 				}
 				this.usbCmd = v & ~UHCI_CMD_HCRESET;
-				if ((this.usbCmd & UHCI_CMD_RS) !== 0) {
+				if ((this.usbCmd & UHCI_CMD_RS) !== 0 && (this.usbCmd & UHCI_CMD_EGSM) === 0) {
 					this.usbSts &= ~UHCI_STS_HCHALTED;
 				} else {
 					this.usbSts |= UHCI_STS_HCHALTED;
+				}
+				if ((this.usbCmd & UHCI_CMD_FGR) !== 0) {
+					this.usbSts |= UHCI_STS_RD;
+					this.updateIrq();
 				}
 				break;
 			}
@@ -1412,32 +1473,12 @@ export class UsbHidTablet implements IoPortHandler {
 				break;
 			}
 			case UHCI_REG_PORTSC1: {
-				const prevReset = (this.portSc1 & UHCI_PORT_PR) !== 0;
-				const nextReset = (v & UHCI_PORT_PR) !== 0;
-				// Clear W1C change bits (CSC, PEC)
-				let next = this.portSc1 & ~(v & (UHCI_PORT_CSC | UHCI_PORT_PEC));
-				// Update R/W control bits (PE, PR, SUSP)
-				const prevPe = (next & UHCI_PORT_PE) !== 0;
-				const wantPe = (v & UHCI_PORT_PE) !== 0 && !nextReset;
-				if (wantPe) next |= UHCI_PORT_PE;
-				else next &= ~UHCI_PORT_PE;
-				if (prevPe !== wantPe) {
-					next |= UHCI_PORT_PEC;
-				}
-				if (nextReset) {
-					next |= UHCI_PORT_PR;
-					next &= ~UHCI_PORT_PE;
-				} else {
-					next &= ~UHCI_PORT_PR;
-				}
-				if ((v & UHCI_PORT_SUSP) !== 0) next |= UHCI_PORT_SUSP;
-				else next &= ~UHCI_PORT_SUSP;
-
+				const { next, resetEdge } = UsbHidTablet.portWrite(this.portSc1, v);
 				// Falling edge of Port Reset resets the attached USB HID Tablet to address 0.
-				if (prevReset && !nextReset) {
+				if (resetEdge) {
 					this.resetDevice();
 				}
-				this.portSc1 = (next | UHCI_PORT_CCS | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
+				this.portSc1 = next;
 				break;
 			}
 			case UHCI_REG_PORTSC2: {
@@ -1446,33 +1487,13 @@ export class UsbHidTablet implements IoPortHandler {
 					this.portSc2 = ((this.portSc2 & ~(v & (UHCI_PORT_CSC | UHCI_PORT_PEC))) | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
 					break;
 				}
-				const prevReset = (this.portSc2 & UHCI_PORT_PR) !== 0;
-				const nextReset = (v & UHCI_PORT_PR) !== 0;
-				// Clear W1C change bits (CSC, PEC)
-				let next = this.portSc2 & ~(v & (UHCI_PORT_CSC | UHCI_PORT_PEC));
-				// Update R/W control bits (PE, PR, SUSP)
-				const prevPe = (next & UHCI_PORT_PE) !== 0;
-				const wantPe = (v & UHCI_PORT_PE) !== 0 && !nextReset;
-				if (wantPe) next |= UHCI_PORT_PE;
-				else next &= ~UHCI_PORT_PE;
-				if (prevPe !== wantPe) {
-					next |= UHCI_PORT_PEC;
-				}
-				if (nextReset) {
-					next |= UHCI_PORT_PR;
-					next &= ~UHCI_PORT_PE;
-				} else {
-					next &= ~UHCI_PORT_PR;
-				}
-				if ((v & UHCI_PORT_SUSP) !== 0) next |= UHCI_PORT_SUSP;
-				else next &= ~UHCI_PORT_SUSP;
-
+				const { next, resetEdge } = UsbHidTablet.portWrite(this.portSc2, v);
 				// Falling edge of Port Reset resets the device on port 2 to address 0.
-				if (prevReset && !nextReset) {
+				if (resetEdge) {
 					this.resetKeyboardDevice();
 					this.storage?.reset();
 				}
-				this.portSc2 = (next | UHCI_PORT_CCS | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
+				this.portSc2 = next;
 				break;
 			}
 			default:

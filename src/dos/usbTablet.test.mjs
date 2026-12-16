@@ -13,13 +13,18 @@ registerHooks({
 
 const { DosMemory } = await import('./memory.ts');
 const { VibeDosMachine } = await import('./vibeDos.ts');
-const { ChunkedRemoteIdeBlockDevice, VibeDosDedicatedWorker } = await import('./vibeDosWorkerEntry.ts');
+const { ChunkedRemoteIdeBlockDevice, VibeDosDedicatedWorker, supportsLegacyWindowScan } = await import('./vibeDosWorkerEntry.ts');
 const {
 	UHCI_CMD_CF,
+	UHCI_CMD_EGSM,
+	UHCI_CMD_FGR,
 	UHCI_CMD_RS,
 	UHCI_INTR_IOC,
+	UHCI_INTR_RESUME,
 	UHCI_PORT_PE,
 	UHCI_PORT_PR,
+	UHCI_PORT_RD,
+	UHCI_PORT_SUSP,
 	UHCI_REG_FRBASEADD,
 	UHCI_REG_FRNUM,
 	UHCI_REG_PORTSC1,
@@ -27,6 +32,8 @@ const {
 	UHCI_REG_USBCMD,
 	UHCI_REG_USBINTR,
 	UHCI_REG_USBSTS,
+	UHCI_STS_HCHALTED,
+	UHCI_STS_RD,
 	UHCI_STS_USBINT,
 	UHCI_TD_CTRL_ACTIVE,
 	UHCI_TD_CTRL_IOC,
@@ -345,4 +352,141 @@ test('6. ChunkedRemoteIdeBlockDevice evicts oldest non-zero chunks even when chu
 		dev.seedChunk(i, chunk);
 	}
 	assert.equal(dev.getCachedChunkCount(), 8);
+});
+
+test('7. Tablet and keyboard signal UHCI remote wakeup when suspended', () => {
+	const vm = new VibeDosMachine({ memoryMb: 16 });
+	const mem = vm.memory;
+	const uhci = vm.usbTablet;
+
+	// Enable Local APIC and level-triggered IOAPIC IRQ10 -> vector 0x5A.
+	vm.apic.write32(0x0F0, 0x1FF);
+	vm.ioApic.write32(0x00, 0x10 + 10 * 2);
+	vm.ioApic.write32(0x10, (1 << 15) | 0x5A);
+	vm.ioApic.write32(0x00, 0x10 + 10 * 2 + 1);
+	vm.ioApic.write32(0x10, 0);
+
+	const ioBase = USB_UHCI_IO_BASE;
+	mem.out32(ioBase + UHCI_REG_FRBASEADD, 0x20000);
+	mem.out16(ioBase + UHCI_REG_PORTSC1, UHCI_PORT_PR);
+	mem.out16(ioBase + UHCI_REG_PORTSC1, UHCI_PORT_PE);
+	mem.out16(ioBase + UHCI_REG_PORTSC2, UHCI_PORT_PR);
+	mem.out16(ioBase + UHCI_REG_PORTSC2, UHCI_PORT_PE);
+
+	const st = uhci.exportState();
+	st.devAddress = 1;
+	st.configuration = 1;
+	st.kbDevAddress = 2;
+	st.kbConfiguration = 1;
+	uhci.importState(st, mem);
+
+	// Guest puts controller in Global Suspend + Port 1 & Port 2 suspend with INTR_RESUME enabled.
+	mem.out16(ioBase + UHCI_REG_USBINTR, UHCI_INTR_IOC | UHCI_INTR_RESUME);
+	mem.out16(ioBase + UHCI_REG_PORTSC1, UHCI_PORT_PE | UHCI_PORT_SUSP);
+	mem.out16(ioBase + UHCI_REG_PORTSC2, UHCI_PORT_PE | UHCI_PORT_SUSP);
+	mem.out16(ioBase + UHCI_REG_USBCMD, UHCI_CMD_EGSM);
+
+	assert.equal(uhci.isRunning(), false);
+	assert.notEqual(mem.in16(ioBase + UHCI_REG_USBSTS) & UHCI_STS_HCHALTED, 0);
+	assert.equal(uhci.isActive(), true, 'configured tablet in UHCI suspend stays active for wakeup');
+	assert.equal(uhci.isKeyboardActive(), true, 'configured keyboard in UHCI suspend stays active for wakeup');
+
+	uhci.setAbsolutePosition(100, 200, 1024, 768, 1, 0);
+	assert.notEqual(mem.in16(ioBase + UHCI_REG_USBSTS) & UHCI_STS_RD, 0);
+	assert.notEqual(mem.in16(ioBase + UHCI_REG_PORTSC1) & UHCI_PORT_RD, 0);
+	assert.equal(uhci.exportState().reportPending, true);
+	assert.equal(uhci.isIrqAsserted(), true);
+	assert.notEqual(vm.ioApic.irqLineState & (1 << 10), 0);
+	assert.equal(vm.apic.takePendingVector(), 0x5A);
+
+	// Clear STS_RD + port 1 RD and test keyboard wakeup on port 2.
+	mem.out16(ioBase + UHCI_REG_USBSTS, UHCI_STS_RD);
+	mem.out16(ioBase + UHCI_REG_PORTSC1, UHCI_PORT_PE);
+	assert.equal(mem.in16(ioBase + UHCI_REG_PORTSC1) & UHCI_PORT_RD, 0);
+	vm.apic.write32(0x0B0, 0);
+	assert.equal(vm.ioApic.irqLineState & (1 << 10), 0);
+
+	uhci.injectUsbKeyScancode(0x1E, false);
+	assert.notEqual(mem.in16(ioBase + UHCI_REG_USBSTS) & UHCI_STS_RD, 0);
+	assert.notEqual(mem.in16(ioBase + UHCI_REG_PORTSC2) & UHCI_PORT_RD, 0);
+	assert.ok(uhci.exportState().kbReportQueue.length > 0);
+	assert.equal(uhci.isIrqAsserted(), true);
+	assert.notEqual(vm.ioApic.irqLineState & (1 << 10), 0);
+	assert.equal(vm.apic.takePendingVector(), 0x5A);
+
+	// Clearing USBSTS and driving Force Global Resume (CMD_FGR) asserts STS_RD and clears PORT_RD on resume.
+	mem.out16(ioBase + UHCI_REG_USBSTS, UHCI_STS_RD);
+	mem.out16(ioBase + UHCI_REG_PORTSC2, UHCI_PORT_PE);
+	assert.equal(mem.in16(ioBase + UHCI_REG_PORTSC2) & UHCI_PORT_RD, 0);
+	vm.apic.write32(0x0B0, 0);
+	mem.out16(ioBase + UHCI_REG_USBCMD, UHCI_CMD_FGR);
+	assert.notEqual(mem.in16(ioBase + UHCI_REG_USBSTS) & UHCI_STS_RD, 0);
+	assert.equal(vm.apic.takePendingVector(), 0x5A);
+});
+
+test('8. supportsLegacyWindowScan skips known-unsupported guests and keeps supported ones enabled', () => {
+	const unsupportedUrls = [
+		'https://pages.eli.gift/vibedos/extents/winnt351.vext.br',
+		'https://pages.eli.gift/vibedos/extents/winnt31.vext.br',
+		'https://pages.eli.gift/vibedos/extents/reactos.vext.br',
+		'https://pages.eli.gift/vibedos/images/win101-extras.img',
+		'https://pages.eli.gift/vibedos/extents/win2.vext.br',
+		'https://pages.eli.gift/vibedos/images/windows2.img',
+		'https://pages.eli.gift/vibedos/extents/win30.vext.br',
+		'https://pages.eli.gift/vibedos/extents/msdos.vext.br',
+		'https://pages.eli.gift/vibedos/extents/freedos.vext.br',
+		'https://pages.eli.gift/vibedos/extents/drdos9.vext.br',
+		'https://pages.eli.gift/vibedos/extents/bl3-5.vext.br',
+		'https://pages.eli.gift/vibedos/images/TinyCore-11.0.iso',
+		'https://pages.eli.gift/vibedos/extents/openbsd.vext.br',
+		'https://pages.eli.gift/vibedos/extents/freebsd.vext.br',
+		'https://pages.eli.gift/vibedos/extents/netbsd.vext.br',
+	];
+	for (const url of unsupportedUrls) {
+		assert.equal(supportsLegacyWindowScan(url), false, `expected skip for ${url}`);
+	}
+	for (const splash of ['win1', 'win2', 'win30', 'winnt31', 'winnt35']) {
+		assert.equal(supportsLegacyWindowScan(null, splash), false, `expected skip for splash ${splash}`);
+	}
+
+	const supportedUrls = [
+		'https://pages.eli.gift/vibedos/extents/winxp.vext.br',
+		'https://pages.eli.gift/vibedos/extents/win2k.vext.br',
+		'https://pages.eli.gift/vibedos/extents/win2k-smp.vext.br',
+		'https://pages.eli.gift/vibedos/extents/winnt4.vext.br',
+		'https://pages.eli.gift/vibedos/extents/win95.vext.br',
+		'https://pages.eli.gift/vibedos/extents/win98.vext.br',
+		'https://pages.eli.gift/vibedos/extents/winme.vext.br',
+		'https://pages.eli.gift/vibedos/extents/win31.vext.br',
+		'https://pages.eli.gift/vibedos/extents/win7.vext.br',
+		'https://pages.eli.gift/vibedos/tiny7-x86.img',
+		'https://example.test/custom.img',
+		null,
+		undefined,
+	];
+	for (const url of supportedUrls) {
+		assert.equal(supportsLegacyWindowScan(url), true, `expected enabled for ${String(url)}`);
+	}
+	assert.equal(supportsLegacyWindowScan(null, 'winxp'), true);
+	assert.equal(supportsLegacyWindowScan(null, 'win7'), true);
+
+	// Worker maybeReportGuestWindows must skip scanning guest RAM for unsupported guests.
+	const worker = new VibeDosDedicatedWorker(() => {});
+	const machine = new VibeDosMachine({ memoryMb: 16 });
+	machine.cpu.mmu.cr0 = 0x80000001;
+	machine.svga.isEnabled = () => true;
+	let detectCalled = false;
+	worker.machine = machine;
+	worker.guestWindowsWatch = { children: false, hideCursor: false, intervalMs: 16 };
+	worker.lastHdaRemote = { url: 'https://pages.eli.gift/vibedos/extents/winnt351.vext.br', totalSize: 0, chunkSize: 0, useParts: false };
+	worker.guestWindowSync.detect = () => {
+		detectCalled = true;
+		return null;
+	};
+	worker.maybeReportGuestWindows();
+	assert.equal(detectCalled, false, 'winnt351 skips GuestWindowSync.detect');
+
+	worker.lastHdaRemote = { url: 'https://pages.eli.gift/vibedos/extents/winxp.vext.br', totalSize: 0, chunkSize: 0, useParts: false };
+	worker.maybeReportGuestWindows();
+	assert.equal(detectCalled, true, 'winxp runs GuestWindowSync.detect');
 });

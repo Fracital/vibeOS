@@ -186,6 +186,62 @@ export interface VibeDosRemoteDiskConfig {
 	syncDataBuffer?: SharedArrayBuffer;
 }
 
+const UNSUPPORTED_WINDOW_SCAN_SPLASH_KINDS = new Set<WindowsBootSplashKind>([
+	'win1',
+	'win2',
+	'win30',
+	'winnt31',
+	'winnt35',
+]);
+
+const UNSUPPORTED_WINDOW_SCAN_TAGS: readonly string[] = [
+	'winnt31',
+	'winnt35',
+	'nt 3.1',
+	'nt 3.5',
+	'reactos',
+	'openbsd',
+	'freebsd',
+	'netbsd',
+	'tinycore',
+	'kolibri',
+	'basiclinux',
+	'bl3-5',
+	'elks',
+	'linux',
+	'msdos',
+	'freedos',
+	'drdos',
+	'psychdos',
+	'cpm386',
+	'freegem',
+	'86dos',
+	'win101',
+	'windows101',
+	'win30',
+	'windows30',
+];
+
+// Returns false for guests known not to use GuestWindowSync layouts (NT 3.1/3.51, ReactOS,
+// DOS, Win1-3.0, BSD/Linux) so maybeReportGuestWindows avoids a 256+ MiB RAM scan.
+export function supportsLegacyWindowScan(
+	diskUrl: string | null | undefined,
+	splashKind?: WindowsBootSplashKind | null,
+): boolean {
+	if (splashKind && UNSUPPORTED_WINDOW_SCAN_SPLASH_KINDS.has(splashKind)) {
+		return false;
+	}
+	const lower = (diskUrl ?? '').toLowerCase();
+	if (!lower) return true;
+	if (UNSUPPORTED_WINDOW_SCAN_TAGS.some((tag) => lower.includes(tag))) {
+		return false;
+	}
+	if (/(?:^|[/._-])win(?:dows)?2(?:03)?(?=\.|$)/.test(lower)) {
+		return false;
+	}
+	return true;
+}
+
 export function buildRemoteChunkUrl(
 	baseUrl: string,
 	chunkIndex: number,
@@ -766,6 +822,7 @@ export class VibeDosDedicatedWorker {
 	private bootTurboEnded = false;
 	// set while the page's boot splash hides the VM (see SPLASH_SAMPLE_INTERVAL_MS)
 	private splashHoldKind: WindowsBootSplashKind | null = null;
+	private lastSplashKind: WindowsBootSplashKind | null = null;
 	private splashHoldSinceMs = 0;
 	private splashLastSampleMs = 0;
 	private splashDesktopSamples = 0;
@@ -1389,6 +1446,7 @@ export class VibeDosDedicatedWorker {
 		this.paused = false;
 		this.bootTurboEnded = false;
 		this.pendingDisplayResize = null;
+		this.lastSplashKind = msg.splashHold ?? null;
 		this.setSplashHold(msg.splashHold ?? null);
 
 		this.lastDiskBytes = msg.diskBytes ?? null;
@@ -2071,6 +2129,7 @@ export class VibeDosDedicatedWorker {
 		const watch = this.guestWindowsWatch;
 		if (!machine || !watch) return;
 		if (this.splashHoldKind !== null) return;
+		if (!supportsLegacyWindowScan(this.lastHdaRemote?.url, this.lastSplashKind)) return;
 		if (machine.cpu.isLongMode64() || (machine.cpu.mmu.cr0 & 1) === 0) return;
 		if (!machine.svga.isEnabled() && machine.vga.isTextMode()) return;
 		const now = performance.now();
@@ -2574,6 +2633,7 @@ export class VibeDosDedicatedWorker {
 	}
 
 	private setSplashHold(kind: WindowsBootSplashKind | null): void {
+		if (kind !== null) this.lastSplashKind = kind;
 		this.splashHoldKind = kind;
 		this.splashHoldSinceMs = 0;
 		this.splashLastSampleMs = 0;

@@ -455,7 +455,7 @@ impl UsbTablet {
 			}
 			let r = self.keyboard_report_bytes();
 			self.kb_queue.push_back(r);
-			if self.is_running() && self.fr_base_add != 0 {
+			if self.is_running() && self.fr_base_add != 0 && self.port_sc2 & PORT_SUSP == 0 {
 				// Windows usbuhci.sys schedules the keyboard interrupt IN endpoint every 8 frames;
 				// walk up to 8 frames so the report lands in the active TD immediately.
 				for _ in 0..8 {
@@ -541,7 +541,7 @@ impl UsbTablet {
 			}
 			self.report_queue.push_back((nx, ny, btn, wh));
 		}
-		if self.is_running() && self.fr_base_add != 0 {
+		if self.is_running() && self.fr_base_add != 0 && self.port_sc1 & PORT_SUSP == 0 {
 			// Windows usbuhci.sys schedules the 10 ms interrupt IN endpoint every 8 frames;
 			// walk up to 8 frames so the report lands in the active TD immediately.
 			for _ in 0..8 {
@@ -1390,6 +1390,45 @@ mod tests {
 		assert_ne!(tab.usb_sts & STS_RD, 0);
 		assert_ne!(tab.port_sc2 & PORT_RD, 0);
 		assert!(!tab.kb_queue.is_empty());
+		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+	}
+
+	#[test]
+	fn per_port_selective_suspend_triggers_resume_detect_while_controller_runs() {
+		let mut tab = UsbTablet::default();
+		let mut ram = vec![0u8; 0x10000];
+		let mut irq = IrqSink::default();
+		setup_uhci_tablet_in_ram(&mut ram, &mut tab, &mut irq, 0);
+
+		tab.port_sc2 = PORT_CCS | PORT_PE | PORT_SUSP | PORT_LINE_DPLUS | PORT_ALWAYS_ONE;
+		tab.kb_dev_address = 2;
+		tab.kb_configuration = 1;
+		tab.out16(&mut irq, IO_BASE + REG_USBINTR, INTR_IOC | INTR_RESUME);
+		assert!(tab.is_running());
+
+		// Port 2 is selectively suspended while controller stays running: keyboard input must raise RD.
+		irq.events.clear();
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.inject_usb_key_scancode(&mut ctx, 0x1E, false);
+		}
+		assert_ne!(tab.usb_sts & STS_RD, 0);
+		assert_ne!(tab.port_sc2 & PORT_RD, 0);
+		assert_eq!(tab.kb_queue.len(), 1);
+		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+
+		// Clear RD, unsuspend port 2, selectively suspend port 1: tablet move must raise RD.
+		tab.out16(&mut irq, IO_BASE + REG_USBSTS, STS_RD);
+		tab.out16(&mut irq, IO_BASE + REG_PORTSC2, PORT_PE);
+		tab.out16(&mut irq, IO_BASE + REG_PORTSC1, PORT_PE | PORT_SUSP);
+		irq.events.clear();
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.set_absolute_position(&mut ctx, 120.0, 240.0, 1024.0, 768.0, 1, 0.0);
+		}
+		assert_ne!(tab.usb_sts & STS_RD, 0);
+		assert_ne!(tab.port_sc1 & PORT_RD, 0);
+		assert!(tab.is_report_pending());
 		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
 	}
 }
