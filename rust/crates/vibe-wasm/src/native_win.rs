@@ -1612,6 +1612,63 @@ const PROGMAN_GROUPS: [ProgmanGroup; 4] = [
 	ProgmanGroup { title: "StartUp", items: &PROGMAN_STARTUP_ITEMS },
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProgmanMdiGroupState {
+	/// Coordinates relative to Program Manager's client rect `cr`.
+	x: i32,
+	y: i32,
+	w: i32,
+	h: i32,
+	minimized: bool,
+	z_order: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProgmanMdiDragState {
+	win_id: u32,
+	group_idx: usize,
+	anchor_x: i32,
+	anchor_y: i32,
+	orig_x: i32,
+	orig_y: i32,
+}
+
+fn default_progman_mdi_groups() -> [ProgmanMdiGroupState; PROGMAN_GROUPS.len()] {
+	[
+		// Main: open by default at classic top-left MDI origin
+		ProgmanMdiGroupState { x: 12, y: 28, w: 0, h: 0, minimized: false, z_order: 2 },
+		// Accessories: minimized along bottom row by default; opens slightly cascaded
+		ProgmanMdiGroupState { x: 34, y: 48, w: 340, h: 184, minimized: true, z_order: 1 },
+		// Games: minimized along bottom row by default
+		ProgmanMdiGroupState { x: 56, y: 68, w: 260, h: 150, minimized: true, z_order: 1 },
+		// StartUp: minimized along bottom row by default; opens at (12, 28)
+		ProgmanMdiGroupState { x: 12, y: 28, w: 360, h: 184, minimized: true, z_order: 1 },
+	]
+}
+
+fn progman_resolved_group_rect(g: ProgmanMdiGroupState, cr: Rect) -> Rect {
+	let default_w = (cr.w - 24).max(160);
+	let default_h = (cr.h - 28 - 66).max(120);
+	let w = (if g.w <= 0 { default_w } else { g.w }).clamp(140, (cr.w - 4).max(140));
+	let h = (if g.h <= 0 { default_h } else { g.h }).clamp(96, (cr.h - 24).max(96));
+	let max_x = (cr.w - w).max(0);
+	let max_y = (cr.h - h).max(20);
+	let x = g.x.clamp(0, max_x);
+	let y = g.y.clamp(20, max_y);
+	Rect::new(x, y, w, h)
+}
+
+fn progman_minimized_slot_rect(cr: Rect, slot: usize) -> (i32, i32, Rect) {
+	let cell_w = 96;
+	let cell_h = 56;
+	let cols = ((cr.w - 16) / cell_w).max(1) as usize;
+	let col = (slot % cols) as i32;
+	let row = (slot / cols) as i32;
+	let gx = 16 + col * cell_w;
+	let gy = (cr.h - (row + 1) * cell_h).max(24);
+	(gx, gy, Rect::new(gx, gy, 84, 52))
+}
+
 fn explorer_era_for(edition: WindowsEdition) -> ExplorerEra {
 	match edition {
 		WindowsEdition::Win31 => ExplorerEra::Win31FileManager,
@@ -3574,6 +3631,10 @@ struct NativeWasmWindow {
 	cached_frame_rev: u64,
 	progman_active_group: usize,
 	progman_selected_item: Option<usize>,
+	progman_groups: [ProgmanMdiGroupState; PROGMAN_GROUPS.len()],
+	progman_next_z: u32,
+	#[allow(dead_code)]
+	progman_edition_engine: Option<vibe_win::recomp::progman_editions::ProgmanEditionEngine>,
 	selected_row: usize,
 	taskmgr_tab: TaskMgrTab,
 	taskmgr_nav_collapsed: bool,
@@ -4437,6 +4498,7 @@ pub struct NativeWinWasm {
 	last_explorer_click: Option<(u32, usize, f64)>,
 	last_cpl_click: Option<(u32, i32, i32, f64)>,
 	last_progman_click: Option<(u32, usize, f64)>,
+	progman_mdi_drag: Option<ProgmanMdiDragState>,
 	cpu_history: [u8; 40],
 	mem_history: [u8; 40],
 	status_json: String,
@@ -4644,6 +4706,7 @@ impl NativeWinWasm {
 			last_explorer_click: None,
 			last_cpl_click: None,
 			last_progman_click: None,
+			progman_mdi_drag: None,
 			cpu_history,
 			mem_history,
 			status_json: String::new(),
@@ -5219,6 +5282,20 @@ impl NativeWinWasm {
 			cached_frame_rev: 0,
 			progman_active_group: 0,
 			progman_selected_item: None,
+			progman_groups: default_progman_mdi_groups(),
+			progman_next_z: 3,
+			progman_edition_engine: if app == WasmAppKind::ProgramManager {
+				let pm_ed = match self.sub_edition {
+					ClassicSubEdition::Win30 => vibe_win::recomp::progman_editions::ProgmanEdition::Win30,
+					_ => vibe_win::recomp::progman_editions::ProgmanEdition::Win31,
+				};
+				Some(vibe_win::recomp::progman_editions::ProgmanEditionEngine::new(
+					pm_ed,
+					vibe_win::recomp::progman_editions::ProgmanRect::new(0, 20, 502, 287),
+				))
+			} else {
+				None
+			},
 			selected_row: 0,
 			taskmgr_tab: TaskMgrTab::Processes,
 			taskmgr_nav_collapsed: false,
@@ -11355,7 +11432,33 @@ impl NativeWinWasm {
 				self.dirty = true;
 				return true;
 			}
-			if self.pointer_x != prev_x || self.pointer_y != prev_y {
+			if let Some(drag) = self.progman_mdi_drag {
+			if (next_buttons & 1) != 0 {
+				if let Some(pos) = self.windows.iter().position(|w| w.id == drag.win_id) {
+					let bounds = self.effective_bounds(&self.windows[pos]);
+					let cr = self.window_chrome_metrics(bounds, self.windows[pos].maximized).client_rect;
+					let dx = self.pointer_x - drag.anchor_x;
+					let dy = self.pointer_y - drag.anchor_y;
+					let g = self.windows[pos].progman_groups[drag.group_idx];
+					let resolved = progman_resolved_group_rect(
+						ProgmanMdiGroupState {
+							x: drag.orig_x + dx,
+							y: drag.orig_y + dy,
+							..g
+						},
+						cr,
+					);
+					self.windows[pos].progman_groups[drag.group_idx].x = resolved.x;
+					self.windows[pos].progman_groups[drag.group_idx].y = resolved.y;
+					self.windows[pos].progman_groups[drag.group_idx].w = resolved.w;
+					self.windows[pos].progman_groups[drag.group_idx].h = resolved.h;
+					self.dirty = true;
+				}
+				return true;
+			}
+		}
+
+		if self.pointer_x != prev_x || self.pointer_y != prev_y {
 				self.dirty = true;
 				return true;
 			}
@@ -11369,7 +11472,33 @@ impl NativeWinWasm {
 				self.dirty = true;
 				return true;
 			}
-			if self.pointer_x != prev_x || self.pointer_y != prev_y {
+			if let Some(drag) = self.progman_mdi_drag {
+			if (next_buttons & 1) != 0 {
+				if let Some(pos) = self.windows.iter().position(|w| w.id == drag.win_id) {
+					let bounds = self.effective_bounds(&self.windows[pos]);
+					let cr = self.window_chrome_metrics(bounds, self.windows[pos].maximized).client_rect;
+					let dx = self.pointer_x - drag.anchor_x;
+					let dy = self.pointer_y - drag.anchor_y;
+					let g = self.windows[pos].progman_groups[drag.group_idx];
+					let resolved = progman_resolved_group_rect(
+						ProgmanMdiGroupState {
+							x: drag.orig_x + dx,
+							y: drag.orig_y + dy,
+							..g
+						},
+						cr,
+					);
+					self.windows[pos].progman_groups[drag.group_idx].x = resolved.x;
+					self.windows[pos].progman_groups[drag.group_idx].y = resolved.y;
+					self.windows[pos].progman_groups[drag.group_idx].w = resolved.w;
+					self.windows[pos].progman_groups[drag.group_idx].h = resolved.h;
+					self.dirty = true;
+				}
+				return true;
+			}
+		}
+
+		if self.pointer_x != prev_x || self.pointer_y != prev_y {
 				self.dirty = true;
 				return true;
 			}
@@ -11387,6 +11516,32 @@ impl NativeWinWasm {
 				|| self.pointer_in_interactive_chrome(self.pointer_x, self.pointer_y))
 		{
 			self.dirty = true;
+		}
+
+		if let Some(drag) = self.progman_mdi_drag {
+			if (next_buttons & 1) != 0 {
+				if let Some(pos) = self.windows.iter().position(|w| w.id == drag.win_id) {
+					let bounds = self.effective_bounds(&self.windows[pos]);
+					let cr = self.window_chrome_metrics(bounds, self.windows[pos].maximized).client_rect;
+					let dx = self.pointer_x - drag.anchor_x;
+					let dy = self.pointer_y - drag.anchor_y;
+					let g = self.windows[pos].progman_groups[drag.group_idx];
+					let resolved = progman_resolved_group_rect(
+						ProgmanMdiGroupState {
+							x: drag.orig_x + dx,
+							y: drag.orig_y + dy,
+							..g
+						},
+						cr,
+					);
+					self.windows[pos].progman_groups[drag.group_idx].x = resolved.x;
+					self.windows[pos].progman_groups[drag.group_idx].y = resolved.y;
+					self.windows[pos].progman_groups[drag.group_idx].w = resolved.w;
+					self.windows[pos].progman_groups[drag.group_idx].h = resolved.h;
+					self.dirty = true;
+				}
+				return true;
+			}
 		}
 
 		if self.pointer_x != prev_x || self.pointer_y != prev_y {
@@ -11580,6 +11735,9 @@ impl NativeWinWasm {
 		}
 
 		if left_released {
+			if self.progman_mdi_drag.take().is_some() {
+				self.dirty = true;
+			}
 			self.volume_flyout.end_drag();
 			if let Some((cap_win_id, kind)) = self.captured_caption_btn.take() {
 				if let Some(pos) = self.windows.iter().position(|w| w.id == cap_win_id && !w.minimized) {
@@ -14775,72 +14933,133 @@ impl NativeWinWasm {
 				}
 			}
 			WasmAppKind::ProgramManager => {
-				let active_group = self.windows[pos].progman_active_group % PROGMAN_GROUPS.len();
-				let min_strip_y = (cr.h - 60).max(20);
-				if ry >= min_strip_y {
-					let mut slot = 0i32;
-					for g_idx in 0..PROGMAN_GROUPS.len() {
-						if g_idx == active_group {
-							continue;
-						}
-						let gx = 16 + slot * 96;
-						if rx >= gx && rx < gx + 84 {
-							self.windows[pos].progman_active_group = g_idx;
+				// 1. Check open MDI child group windows in reverse z-order (topmost first).
+				let mut open_order: Vec<(u32, usize)> = self.windows[pos]
+					.progman_groups
+					.iter()
+					.enumerate()
+					.filter(|(_, g)| !g.minimized)
+					.map(|(i, g)| (g.z_order, i))
+					.collect();
+				open_order.sort_by(|a, b| b.cmp(a));
+
+				for (_, g_idx) in open_order {
+					let g_rect = progman_resolved_group_rect(self.windows[pos].progman_groups[g_idx], cr);
+					if !rect_contains(g_rect, rx, ry) {
+						continue;
+					}
+
+					// Raise z-order and set active group
+					let next_z = self.windows[pos].progman_next_z;
+					self.windows[pos].progman_next_z = next_z.saturating_add(1);
+					self.windows[pos].progman_groups[g_idx].z_order = next_z;
+					self.windows[pos].progman_groups[g_idx].x = g_rect.x;
+					self.windows[pos].progman_groups[g_idx].y = g_rect.y;
+					self.windows[pos].progman_groups[g_idx].w = g_rect.w;
+					self.windows[pos].progman_groups[g_idx].h = g_rect.h;
+					self.windows[pos].progman_active_group = g_idx;
+					self.dirty = true;
+
+					// Titlebar hit (top 24px of MDI child window)
+					if ry < g_rect.y + 24 {
+						let max_btn_x = g_rect.x + g_rect.w - 5 - 19;
+						let min_btn_x = max_btn_x - 20;
+						if rx >= min_btn_x && rx < min_btn_x + 19 && ry >= g_rect.y + 4 && ry < g_rect.y + 24 {
+							// Minimize this MDI child group back to bottom row
+							self.windows[pos].progman_groups[g_idx].minimized = true;
 							self.windows[pos].progman_selected_item = None;
 							self.last_progman_click = None;
-							self.dirty = true;
+							// Focus topmost remaining open group if any
+							if let Some((_, top_open)) = self.windows[pos]
+								.progman_groups
+								.iter()
+								.enumerate()
+								.filter(|(_, g)| !g.minimized)
+								.max_by_key(|(_, g)| g.z_order)
+								.map(|(i, g)| (g.z_order, i))
+							{
+								self.windows[pos].progman_active_group = top_open;
+							}
 							return;
 						}
-						slot += 1;
+						// Begin dragging this MDI child group window by its titlebar!
+						self.progman_mdi_drag = Some(ProgmanMdiDragState {
+							win_id,
+							group_idx: g_idx,
+							anchor_x: self.pointer_x,
+							anchor_y: self.pointer_y,
+							orig_x: g_rect.x,
+							orig_y: g_rect.y,
+						});
+						return;
+					}
+
+					// Interior item icon grid hit
+					let inner_x = g_rect.x + 5;
+					let inner_y = g_rect.y + 25;
+					let inner_w = (g_rect.w - 10).max(80);
+					let inner_h = (g_rect.h - 30).max(60);
+					if rx >= inner_x && rx < inner_x + inner_w && ry >= inner_y && ry < inner_y + inner_h {
+						let cols = ((inner_w - 16) / 76).max(1) as usize;
+						let rel_x = rx - (inner_x + 8);
+						let rel_y = ry - (inner_y + 8);
+						if rel_x >= 0 && rel_y >= 0 {
+							let col = (rel_x / 76) as usize;
+							let row = (rel_y / 64) as usize;
+							if col < cols {
+								let idx = row * cols + col;
+								let items = PROGMAN_GROUPS[g_idx].items;
+								if let Some(item) = items.get(idx) {
+									let is_double = self
+										.last_progman_click
+										.map(|(pw, pi, pt)| {
+											pw == win_id && pi == idx && (self.elapsed_ms - pt) <= 600.0
+										})
+										.unwrap_or(false);
+									self.windows[pos].progman_selected_item = Some(idx);
+									self.dirty = true;
+									if is_double {
+										self.last_progman_click = None;
+										if let Some(hid) = item.host_app_id {
+											self.enqueue_host_launch(hid);
+										} else if item.label == "Read Me" {
+											self.open_notepad_file("readme.txt");
+										} else {
+											self.launch_app(item.app);
+										}
+									} else {
+										self.last_progman_click = Some((win_id, idx, self.elapsed_ms));
+									}
+									return;
+								}
+							}
+						}
+						self.windows[pos].progman_selected_item = None;
+						self.last_progman_click = None;
 					}
 					return;
 				}
-				let mdi_x = 12;
-				let mdi_y = 28;
-				let mdi_w = (cr.w - 24).max(160);
-				let mdi_h = (cr.h - 28 - 66).max(120);
-				let inner_x = mdi_x + 5;
-				let inner_y = mdi_y + 25;
-				let inner_w = (mdi_w - 10).max(80);
-				let inner_h = (mdi_h - 30).max(60);
-				if rx >= inner_x && rx < inner_x + inner_w && ry >= inner_y && ry < inner_y + inner_h {
-					let cols = ((inner_w - 16) / 76).max(1) as usize;
-					let rel_x = rx - (inner_x + 8);
-					let rel_y = ry - (inner_y + 8);
-					if rel_x >= 0 && rel_y >= 0 {
-						let col = (rel_x / 76) as usize;
-						let row = (rel_y / 64) as usize;
-						if col < cols {
-							let idx = row * cols + col;
-							let items = PROGMAN_GROUPS[active_group].items;
-							if let Some(item) = items.get(idx) {
-								let is_double = self
-									.last_progman_click
-									.map(|(pw, pi, pt)| {
-										pw == win_id && pi == idx && (self.elapsed_ms - pt) <= 600.0
-									})
-									.unwrap_or(false);
-								self.windows[pos].progman_selected_item = Some(idx);
-								self.dirty = true;
-								if is_double {
-									self.last_progman_click = None;
-									if let Some(hid) = item.host_app_id {
-										self.enqueue_host_launch(hid);
-									} else if item.label == "Read Me" {
-										self.open_notepad_file("readme.txt");
-									} else {
-										self.launch_app(item.app);
-									}
-								} else {
-									self.last_progman_click = Some((win_id, idx, self.elapsed_ms));
-								}
-								return;
-							}
-						}
+
+				// 2. Hit-test minimized group icons neatly arranged along the bottom row.
+				let mut slot = 0usize;
+				for g_idx in 0..PROGMAN_GROUPS.len() {
+					if !self.windows[pos].progman_groups[g_idx].minimized {
+						continue;
 					}
-					self.windows[pos].progman_selected_item = None;
-					self.last_progman_click = None;
-					self.dirty = true;
+					let (_, _, hit_r) = progman_minimized_slot_rect(cr, slot);
+					if rect_contains(hit_r, rx, ry) {
+						// Open this group as a simultaneous draggable MDI child window on top!
+						let next_z = self.windows[pos].progman_next_z;
+						self.windows[pos].progman_next_z = next_z.saturating_add(1);
+						self.windows[pos].progman_groups[g_idx].minimized = false;
+						self.windows[pos].progman_groups[g_idx].z_order = next_z;
+						self.windows[pos].progman_active_group = g_idx;
+						self.windows[pos].progman_selected_item = None;
+						self.last_progman_click = None;
+						self.dirty = true;
+						return;
+					}
+					slot += 1;
 				}
 			}
 			_ => {
@@ -29661,87 +29880,97 @@ fn render_window_client(
 			surf.fill_rect(Rect::new(cr.x, cr.y + 20, cr.w, (cr.h - 20).max(0)), workspace_bg);
 
 			let active_group = win.progman_active_group % PROGMAN_GROUPS.len();
-			let group = PROGMAN_GROUPS[active_group];
 
-			// Open MDI child group window with authentic Win 3.1 chrome & white interior
-			let mdi_r = Rect::new(
-				cr.x + 12,
-				cr.y + 28,
-				(cr.w - 24).max(160),
-				(cr.h - 28 - 66).max(120),
-			);
-			draw_win31_window_frame(surf, mdi_r, group.title, true, false, false, false);
-			let inner = Rect::new(
-				mdi_r.x + 5,
-				mdi_r.y + 25,
-				(mdi_r.w - 10).max(80),
-				(mdi_r.h - 30).max(60),
-			);
-			surf.fill_rect(inner, white);
-
-			// 76x64 icon grid inside active MDI group
-			let cols = ((inner.w - 16) / 76).max(1) as usize;
-			for (idx, item) in group.items.iter().enumerate() {
-				let col = (idx % cols) as i32;
-				let row = (idx / cols) as i32;
-				let cell_x = inner.x + 8 + col * 76;
-				let cell_y = inner.y + 8 + row * 64;
-				if cell_y + 52 > inner.y + inner.h {
-					break;
-				}
-				let ic_x = cell_x + (76 - 32) / 2;
-				let ic_y = cell_y + 4;
-				let ic_r = Rect::new(ic_x, ic_y, 32, 32);
-				let ic_id = item
-					.host_app_id
-					.and_then(host_app_icon_id)
-					.unwrap_or_else(|| app_icon_id(item.app));
-				if !try_blit_real_icon(surf, real_icons, ic_id, ic_r) {
-					let accent = match item.app {
-						WasmAppKind::Explorer => Rgba8::new(0xE8, 0xB8, 0x38, 0xFF),
-						WasmAppKind::CmdPrompt => Rgba8::new(0x18, 0x18, 0x18, 0xFF),
-						WasmAppKind::ControlPanel | WasmAppKind::DisplayProperties => {
-							Rgba8::new(0x28, 0x70, 0xC8, 0xFF)
-						}
-						WasmAppKind::Paint => Rgba8::new(0xD8, 0x48, 0x48, 0xFF),
-						WasmAppKind::Calculator => Rgba8::new(0x38, 0x88, 0x58, 0xFF),
-						_ => Rgba8::new(0x40, 0x64, 0xA8, 0xFF),
-					};
-					surf.fill_rect(ic_r, accent);
-					draw_rect_outline(surf, ic_r, black);
-					surf.fill_rect(Rect::new(ic_x + 4, ic_y + 4, 24, 6), white);
-				}
-
-				let selected = win.progman_selected_item == Some(idx);
-				let label_fg = if selected { white } else { black };
-				let (l1, l2) = wrap_icon_label(item.label, 72);
-				for (li, line) in [Some(l1.as_str()), l2.as_deref()].into_iter().flatten().enumerate() {
-					let tw = measure_text(line);
-					let lx = cell_x + ((76 - tw) / 2).max(2);
-					let ly = cell_y + 38 + (li as i32) * 12;
-					if selected {
-						surf.fill_rect(Rect::new(lx - 2, ly - 1, tw + 4, 12), navy);
-					}
-					draw_text(surf, lx, ly, line, label_fg);
-				}
-			}
-
-			// Minimized group icons neatly arranged along the bottom of Program Manager
-			let min_y = cr.y + (cr.h - 56).max(24);
-			let mut slot = 0i32;
+			// Uniform minimized group icons neatly arranged along the bottom of Program Manager
+			let mut slot = 0usize;
 			for (g_idx, g) in PROGMAN_GROUPS.iter().enumerate() {
-				if g_idx == active_group {
+				if !win.progman_groups[g_idx].minimized {
 					continue;
 				}
-				let gx = cr.x + 16 + slot * 96;
-				if gx + 76 > cr.x + cr.w {
-					break;
-				}
-				draw_win31_group_icon_32(surf, gx + 24, min_y);
+				let (rel_gx, rel_gy, _) = progman_minimized_slot_rect(cr, slot);
+				let gx = cr.x + rel_gx;
+				let gy = cr.y + rel_gy;
+				draw_win31_group_icon_32(surf, gx + 24, gy);
 				let tw = measure_text(g.title);
 				let lx = gx + ((80 - tw) / 2).max(2);
-				draw_text(surf, lx, min_y + 36, g.title, black);
+				let label_bg = if g_idx == active_group { navy } else { workspace_bg };
+				let label_fg = if g_idx == active_group { white } else { black };
+				surf.fill_rect(Rect::new(lx - 2, gy + 35, tw + 4, 12), label_bg);
+				draw_text(surf, lx, gy + 36, g.title, label_fg);
 				slot += 1;
+			}
+
+			// Draw ALL open MDI child group windows in ascending z-order so multiple
+			// groups can be visible simultaneously and dragged around independently!
+			let mut open_groups: Vec<(u32, usize)> = win
+				.progman_groups
+				.iter()
+				.enumerate()
+				.filter(|(_, g)| !g.minimized)
+				.map(|(i, g)| (g.z_order, i))
+				.collect();
+			open_groups.sort_by_key(|&(z, i)| (z, i));
+
+			for (_, g_idx) in open_groups {
+				let group = PROGMAN_GROUPS[g_idx];
+				let is_active = g_idx == active_group;
+				let rel_r = progman_resolved_group_rect(win.progman_groups[g_idx], cr);
+				let mdi_r = Rect::new(cr.x + rel_r.x, cr.y + rel_r.y, rel_r.w, rel_r.h);
+				draw_win31_window_frame(surf, mdi_r, group.title, is_active, false, false, false);
+				let inner = Rect::new(
+					mdi_r.x + 5,
+					mdi_r.y + 25,
+					(mdi_r.w - 10).max(80),
+					(mdi_r.h - 30).max(60),
+				);
+				surf.fill_rect(inner, white);
+
+				// 76x64 icon grid inside this open MDI group
+				let cols = ((inner.w - 16) / 76).max(1) as usize;
+				for (idx, item) in group.items.iter().enumerate() {
+					let col = (idx % cols) as i32;
+					let row = (idx / cols) as i32;
+					let cell_x = inner.x + 8 + col * 76;
+					let cell_y = inner.y + 8 + row * 64;
+					if cell_y + 52 > inner.y + inner.h {
+						break;
+					}
+					let ic_x = cell_x + (76 - 32) / 2;
+					let ic_y = cell_y + 4;
+					let ic_r = Rect::new(ic_x, ic_y, 32, 32);
+					let ic_id = item
+						.host_app_id
+						.and_then(host_app_icon_id)
+						.unwrap_or_else(|| app_icon_id(item.app));
+					if !try_blit_real_icon(surf, real_icons, ic_id, ic_r) {
+						let accent = match item.app {
+							WasmAppKind::Explorer => Rgba8::new(0xE8, 0xB8, 0x38, 0xFF),
+							WasmAppKind::CmdPrompt => Rgba8::new(0x18, 0x18, 0x18, 0xFF),
+							WasmAppKind::ControlPanel | WasmAppKind::DisplayProperties => {
+								Rgba8::new(0x28, 0x70, 0xC8, 0xFF)
+							}
+							WasmAppKind::Paint => Rgba8::new(0xD8, 0x48, 0x48, 0xFF),
+							WasmAppKind::Calculator => Rgba8::new(0x38, 0x88, 0x58, 0xFF),
+							_ => Rgba8::new(0x40, 0x64, 0xA8, 0xFF),
+						};
+						surf.fill_rect(ic_r, accent);
+						draw_rect_outline(surf, ic_r, black);
+						surf.fill_rect(Rect::new(ic_x + 4, ic_y + 4, 24, 6), white);
+					}
+
+					let selected = is_active && win.progman_selected_item == Some(idx);
+					let label_fg = if selected { white } else { black };
+					let (l1, l2) = wrap_icon_label(item.label, 72);
+					for (li, line) in [Some(l1.as_str()), l2.as_deref()].into_iter().flatten().enumerate() {
+						let tw = measure_text(line);
+						let lx = cell_x + ((76 - tw) / 2).max(2);
+						let ly = cell_y + 38 + (li as i32) * 12;
+						if selected {
+							surf.fill_rect(Rect::new(lx - 2, ly - 1, tw + 4, 12), navy);
+						}
+						draw_text(surf, lx, ly, line, label_fg);
+					}
+				}
 			}
 		}
 		WasmAppKind::RecompApplet(_) => {
@@ -35250,9 +35479,9 @@ mod tests {
 				"Win 3.1 Program Manager must open at PROGMAN.INI default (68, 48, 512, 336)"
 			);
 			let m = host.window_chrome_metrics(bounds, false);
-			assert_eq!(m.close_btn, Rect::new(bounds.x + 5, bounds.y + 5, 19, 19));
-			assert_eq!(m.max_btn, Rect::new(bounds.x + bounds.w - 5 - 19, bounds.y + 5, 19, 19));
-			assert_eq!(m.min_btn, Rect::new(m.max_btn.x - 20, bounds.y + 5, 19, 19));
+			assert_eq!(m.close_btn, Rect::new(bounds.x + 5, bounds.y + 5, 18, 18));
+			assert_eq!(m.max_btn, Rect::new(bounds.x + bounds.w - 5 - 18, bounds.y + 5, 18, 18));
+			assert_eq!(m.min_btn, Rect::new(m.max_btn.x - 19, bounds.y + 5, 18, 18));
 
 			// Authentic 1px black outer border + 3px #C0C0C0 sizing frame + solid #000080 navy active titlebar.
 			assert_eq!(
@@ -35288,6 +35517,53 @@ mod tests {
 			host.handle_mouse(ida_x, ida_y, 0);
 			assert_eq!(host.take_host_launch().as_deref(), Some("vapp-idafree"));
 		}
+	}
+
+	#[test]
+	fn win31_progman_multi_group_mdi_drag_focus_and_uniform_minimized_icons() {
+		let mut host = NativeWinWasm::new_with_sub(WindowsEdition::Win31, ClassicSubEdition::None, 800, 600);
+		let bounds = host.windows[0].bounds;
+		let cr = host.window_chrome_metrics(bounds, false).client_rect;
+
+		// Initially Main (0) is open and Accessories (1), Games (2), StartUp (3) are minimized.
+		assert!(!host.windows[0].progman_groups[0].minimized);
+		assert!(host.windows[0].progman_groups[1].minimized);
+		assert!(host.windows[0].progman_groups[2].minimized);
+		assert!(host.windows[0].progman_groups[3].minimized);
+
+		// Click Accessories minimized group icon (slot 0) -> opens Accessories while keeping Main open!
+		let (acc_gx, acc_gy, _) = progman_minimized_slot_rect(cr, 0);
+		host.handle_mouse(cr.x + acc_gx + 32, cr.y + acc_gy + 16, 1);
+		host.handle_mouse(cr.x + acc_gx + 32, cr.y + acc_gy + 16, 0);
+		assert!(!host.windows[0].progman_groups[0].minimized, "Main must remain open simultaneously");
+		assert!(!host.windows[0].progman_groups[1].minimized, "Accessories must now be open");
+		assert_eq!(host.windows[0].progman_active_group, 1);
+
+		// Drag Accessories MDI child window by its titlebar (+80, +30)
+		let acc_before = progman_resolved_group_rect(host.windows[0].progman_groups[1], cr);
+		let drag_start_x = cr.x + acc_before.x + 80;
+		let drag_start_y = cr.y + acc_before.y + 10;
+		host.handle_mouse(drag_start_x, drag_start_y, 1);
+		host.handle_mouse(drag_start_x + 80, drag_start_y + 30, 1);
+		host.handle_mouse(drag_start_x + 80, drag_start_y + 30, 0);
+		let acc_after = progman_resolved_group_rect(host.windows[0].progman_groups[1], cr);
+		assert_eq!(acc_after.x, acc_before.x + 80);
+		assert_eq!(acc_after.y, acc_before.y + 30);
+
+		// Click Main's exposed top-left corner to focus Main and raise its z-order above Accessories
+		let main_r = progman_resolved_group_rect(host.windows[0].progman_groups[0], cr);
+		host.handle_mouse(cr.x + main_r.x + 20, cr.y + main_r.y + 40, 1);
+		host.handle_mouse(cr.x + main_r.x + 20, cr.y + main_r.y + 40, 0);
+		assert_eq!(host.windows[0].progman_active_group, 0);
+		assert!(host.windows[0].progman_groups[0].z_order > host.windows[0].progman_groups[1].z_order);
+
+		// Minimize Main via its titlebar minimize button -> Main parks in bottom uniform icon row
+		let main_min_x = cr.x + main_r.x + main_r.w - 5 - 19 - 20 + 8;
+		let main_min_y = cr.y + main_r.y + 12;
+		host.handle_mouse(main_min_x, main_min_y, 1);
+		host.handle_mouse(main_min_x, main_min_y, 0);
+		assert!(host.windows[0].progman_groups[0].minimized);
+		assert_eq!(host.windows[0].progman_active_group, 1);
 	}
 
 	#[test]

@@ -21,7 +21,13 @@ import { openVibeosApp } from './appRegistry';
 import { defaultStompBookmarks, loadBrowserBookmarks, saveBrowserBookmarks } from './bookmarks';
 import type { BrowserBookmark } from './bookmarks';
 import { getRelayUrl, resolveRelayUrl } from './relayEndpoints';
-import { createStompTransportConfig, type StompTransportDescriptor } from './holyWispClient';
+import {
+	createStompTransportConfig,
+	sharedHostsTable,
+	sharedLoopbackRouter,
+	type StompLoopbackHandler,
+	type StompTransportDescriptor,
+} from './holyWispClient';
 
 interface StompConstructor {
 	new (options: {
@@ -29,6 +35,8 @@ interface StompConstructor {
 		transport: StompTransportDescriptor;
 		directory: string;
 		codec: string;
+		hosts?: Record<string, string>;
+		loopbackHandler?: StompLoopbackHandler;
 		onOpen(url: string, source?: StompFrame): void;
 	}): StompControllerInstance;
 	register(directory: string, options?: { assets?: { serviceWorker?: string } }): Promise<ServiceWorkerRegistration>;
@@ -251,6 +259,8 @@ function getController(): Promise<StompControllerInstance> {
 			transport: createStompTransportConfig(await resolveRelayUrl()),
 			directory: stompDirectory,
 			codec: 'xor',
+			hosts: sharedHostsTable.toStompHostsMap(),
+			loopbackHandler: sharedLoopbackRouter.createStompLoopbackHandler(sharedHostsTable),
 			onOpen: (url, source) => openFromProxy(url, source),
 		});
 		await controller.wait();

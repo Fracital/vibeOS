@@ -9,9 +9,17 @@ import {
 	WISP_SEND_BUFFER_LIMIT,
 	createLoopbackPair,
 	defaultWinNetStreamOpener,
+	wrapLoopbackConnectionAsWinNetStream,
 	type WinNetStream,
 	type WinNetStreamOpener,
 } from './wispStream';
+import {
+	sharedHostsTable,
+	sharedLoopbackRouter,
+	type HostsTable,
+	type LoopbackBindingHandle,
+	type LoopbackRouter,
+} from '../../dom/holyWispClient';
 import { hotWininetCrackUrl } from './vibeHotBridges';
 
 export interface WinNetFetchInit {
@@ -430,6 +438,9 @@ interface GuestSocket {
 	connectedAt: number;
 	// shutdown(SD_RECEIVE) by the app, which makes recv fail; shutdownRecv alone is the remote EOF
 	localShutRecv: boolean;
+	// unified LoopbackRouter binding for 127.0.0.1 / ::1 / wildcard listeners
+	loopbackBinding?: LoopbackBindingHandle;
+	localIp6?: string;
 }
 
 interface PendingOverlappedRecv {
@@ -2592,6 +2603,12 @@ export class Win32NetEngine {
 		if (trimmed.length === 0 || trimmed.toLowerCase() === 'localhost') {
 			return parseIpv4ToNetOrder('127.0.0.1')!;
 		}
+		// Check unified HostsTable (vibeos > holywisp > os) before synthetic 10.200.x.y fallback.
+		const hostsIp = sharedHostsTable.resolve(trimmed, 'ipv4');
+		if (hostsIp) {
+			const parsedHostsIp = parseIpv4ToNetOrder(hostsIp);
+			if (parsedHostsIp !== null) return parsedHostsIp;
+		}
 		// the machine's own name is its adapter address, which programs look up to find their LAN IP
 		if (trimmed.toLowerCase() === this.hostname) return parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!;
 		const literal = parseIpv4ToNetOrder(trimmed);
@@ -2856,24 +2873,60 @@ export class Win32NetEngine {
 				};
 				if (!sock) return fail(WSAENOTSOCK);
 				if (namePtr === 0 || namelen < 16) return fail(WSAEFAULT);
-				if (mem.readU16(namePtr) !== AF_INET) return fail(WSAEAFNOSUPPORT);
+				const family = mem.readU16(namePtr);
+				if (family !== sock.af || (family !== AF_INET && family !== AF_INET6)) return fail(WSAEAFNOSUPPORT);
+				if (family === AF_INET6 && namelen < 28) return fail(WSAEFAULT);
 				if (sock.bound) return fail(WSAEINVAL);
 				let port = swap16(mem.readU16((namePtr + 2) >>> 0));
-				const ip = mem.readU32((namePtr + 4) >>> 0);
-				const firstOctet = ip & 0xff;
-				const multicast = firstOctet >= 224 && firstOctet <= 239;
-				if (!this.isLocalIp(ip) && !(multicast && sock.type === SOCK_DGRAM)) return fail(WSAEADDRNOTAVAIL);
+				let ip = 0;
+				let bindAddrStr = '0.0.0.0';
+				let multicast = false;
+				if (family === AF_INET) {
+					ip = mem.readU32((namePtr + 4) >>> 0);
+					const firstOctet = ip & 0xff;
+					multicast = firstOctet >= 224 && firstOctet <= 239;
+					if (!this.isLocalIp(ip) && !(multicast && sock.type === SOCK_DGRAM)) return fail(WSAEADDRNOTAVAIL);
+					bindAddrStr = formatNetOrderIpv4(ip);
+				} else {
+					let allZero = true;
+					let isV6Loopback = true;
+					for (let i = 0; i < 16; i++) {
+						const b = mem.readU8((namePtr + 8 + i) >>> 0);
+						if (b !== 0) allZero = false;
+						if (i < 15 ? b !== 0 : b !== 1) isV6Loopback = false;
+					}
+					if (!allZero && !isV6Loopback) return fail(WSAEADDRNOTAVAIL);
+					bindAddrStr = isV6Loopback ? '::1' : '::';
+					ip = isV6Loopback ? parseIpv4ToNetOrder('127.0.0.1')! : 0;
+				}
+				const reuse = this.optInt(sock, SOL_SOCKET, SO_REUSEADDR) !== 0;
+				const exclusiveSock = this.optInt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE) !== 0;
 				if (port === 0) {
 					port = this.ephemeralPort();
 				} else {
 					const holder = this.portInUse(port, sock.type, sock);
-					const reuse = this.optInt(sock, SOL_SOCKET, SO_REUSEADDR) !== 0;
 					const exclusive = holder !== null && this.optInt(holder, SOL_SOCKET, SO_EXCLUSIVEADDRUSE) !== 0;
-					if (holder && (!reuse || exclusive)) return fail(WSAEADDRINUSE);
+					if (holder && (!reuse || exclusive || exclusiveSock)) return fail(WSAEADDRINUSE);
+				}
+				if (!multicast) {
+					try {
+						sock.loopbackBinding = sharedLoopbackRouter.bind({
+							proto: sock.type === SOCK_DGRAM ? 'udp' : 'tcp',
+							address: bindAddrStr,
+							port,
+							reuseAddr: reuse,
+							exclusiveAddrUse: exclusiveSock,
+							ownerId: `win32-sock-${sock.handle}`,
+						});
+						port = sock.loopbackBinding.port;
+					} catch {
+						return fail(WSAEADDRINUSE);
+					}
 				}
 				sock.bound = true;
 				sock.localPort = port;
 				sock.localIp = multicast ? 0 : ip;
+				if (family === AF_INET6) sock.localIp6 = bindAddrStr;
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 3);
 				return true;
@@ -2894,6 +2947,31 @@ export class Win32NetEngine {
 				sock.listening = true;
 				// SOMAXCONN (0x7fffffff) is "the provider's maximum", 200 on server SKUs
 				sock.backlogMax = backlog <= 0 ? 1 : Math.min(backlog, 200);
+				if (sock.loopbackBinding) {
+					sock.loopbackBinding.listen((conn) => {
+						if (!sock.listening || sock.backlog.length >= sock.backlogMax) {
+							conn.close();
+							return;
+						}
+						const accepted = this.newSocket(sock.af, SOCK_STREAM, sock.protocol);
+						this.sockets.delete(accepted.handle);
+						const peerIp = parseIpv4ToNetOrder(conn.remoteAddress) ?? parseIpv4ToNetOrder('127.0.0.1')!;
+						accepted.bound = true;
+						accepted.localIp = sock.localIp || parseIpv4ToNetOrder('127.0.0.1')!;
+						accepted.localPort = sock.localPort;
+						accepted.remoteIp = peerIp;
+						accepted.remotePort = conn.remotePort;
+						accepted.remoteHost = conn.remoteAddress;
+						accepted.connected = true;
+						accepted.writeArmed = true;
+						accepted.connectedAt = this.nowMs();
+						const wrapped = wrapLoopbackConnectionAsWinNetStream(conn, 'tcp');
+						accepted.stream = wrapped;
+						wrapped.onReadable = () => this.notifySocket(accepted);
+						sock.backlog.push(accepted);
+						this.notifySocket(sock);
+					}, sock.backlogMax);
+				}
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 2);
 				return true;
@@ -2974,10 +3052,26 @@ export class Win32NetEngine {
 				}
 
 				if (namePtr === 0 || namelen < 16) return fail(WSAEFAULT);
-				if (mem.readU16(namePtr) !== AF_INET) return fail(WSAEAFNOSUPPORT);
+				const connectFamily = mem.readU16(namePtr);
+				if (connectFamily !== sock.af || (connectFamily !== AF_INET && connectFamily !== AF_INET6)) return fail(WSAEAFNOSUPPORT);
+				if (connectFamily === AF_INET6 && namelen < 28) return fail(WSAEFAULT);
 				if (sock.listening) return fail(WSAEINVAL);
 				const netPort = mem.readU16((namePtr + 2) >>> 0);
-				const netIp = mem.readU32((namePtr + 4) >>> 0);
+				let netIp = 0;
+				let connectAddrStr = '';
+				if (connectFamily === AF_INET) {
+					netIp = mem.readU32((namePtr + 4) >>> 0);
+					connectAddrStr = formatNetOrderIpv4(netIp);
+				} else {
+					let isV6Loopback = true;
+					for (let i = 0; i < 16; i++) {
+						const b = mem.readU8((namePtr + 8 + i) >>> 0);
+						if (i < 15 ? b !== 0 : b !== 1) isV6Loopback = false;
+					}
+					if (!isV6Loopback) return fail(WSAEADDRNOTAVAIL);
+					netIp = parseIpv4ToNetOrder('127.0.0.1')!;
+					connectAddrStr = '::1';
+				}
 				const port = swap16(netPort);
 				if (sock.type === SOCK_STREAM) {
 					if (sock.connecting) return fail(WSAEALREADY);
@@ -2989,7 +3083,7 @@ export class Win32NetEngine {
 				}
 				sock.remotePort = port;
 				sock.remoteIp = netIp;
-				sock.remoteHost = this.ipToHost.get(netIp) ?? formatNetOrderIpv4(netIp);
+				sock.remoteHost = connectFamily === AF_INET6 ? '::1' : (this.ipToHost.get(netIp) ?? connectAddrStr);
 				sock.pendingError = 0;
 				this.ensureBound(sock);
 				if (sock.localIp === 0) sock.localIp = parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!;
@@ -3000,14 +3094,27 @@ export class Win32NetEngine {
 				}
 
 				const opener = this.streamOpener();
-				if (this.isLocalIp(netIp)) {
-					const err = this.connectLoopback(sock, netIp, port);
-					if (err !== 0 && opener === null && !this.hasListeners()) {
-						// node runs with no relay keep the fetch based HTTP bridge for any address
-						sock.connected = true;
-						return ok();
+				if (connectFamily === AF_INET6 || this.isLocalIp(netIp)) {
+					const routed = sharedLoopbackRouter.connect({
+						address: connectAddrStr,
+						port,
+						clientPort: sock.localPort,
+					});
+					if (routed) {
+						sock.stream?.close();
+						const wrapped = wrapLoopbackConnectionAsWinNetStream(routed, 'tcp');
+						sock.stream = wrapped;
+						wrapped.onReadable = () => this.notifySocket(sock);
+						sock.pendingError = 0;
+					} else {
+						const err = this.connectLoopback(sock, netIp, port);
+						if (err !== 0 && opener === null && !this.hasListeners()) {
+							// node runs with no relay keep the fetch based HTTP bridge for any address
+							sock.connected = true;
+							return ok();
+						}
+						sock.pendingError = err;
 					}
-					sock.pendingError = err;
 				} else if (opener) {
 					// the relay resolves the name; the synthetic address only carried it here
 					sock.stream?.close();
@@ -3299,6 +3406,8 @@ export class Win32NetEngine {
 					return true;
 				}
 				this.sockets.delete(s);
+				closing.loopbackBinding?.unbind();
+				closing.loopbackBinding = undefined;
 				closing.stream?.close();
 				if (closing.udpStreams) for (const u of closing.udpStreams.values()) u.close();
 				for (const child of closing.backlog) child.stream?.close();

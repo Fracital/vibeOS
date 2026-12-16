@@ -25,6 +25,7 @@ pub mod modern;
 pub mod mspaint;
 pub mod notepad;
 pub mod powershell;
+pub mod progman_editions;
 pub mod regedit;
 pub mod runtime_guard;
 pub mod shell32;

@@ -9,6 +9,12 @@
 // that answers v1 gets the v1 protocol unchanged.
 
 import { getRelayUrl, reportRelayFailure } from '../../dom/relayEndpoints';
+import {
+	sharedLoopbackRouter,
+	type LoopbackBindingHandle,
+	type LoopbackConnection,
+	type LoopbackRouter,
+} from '../../dom/holyWispClient';
 import { emptyVlanState, publishVlanState, registerVlanController, vlanRefusedText, type VlanAdapterState } from '../../dom/networkState';
 import {
 	EXT_CREDIT,
@@ -16,15 +22,18 @@ import {
 	EXT_UDP,
 	EXT_UPLOAD_CREDIT,
 	EXT_VLAN,
+	VLAN_ANNOUNCE,
 	VLAN_FLAG_UDP,
 	VLAN_JOIN,
 	VLAN_LEAVE,
 	VLAN_LISTEN,
 	VLAN_UNLISTEN,
+	VLAN_WITHDRAW,
 	buildVlan,
 	loadVlanClientKey,
 	parseVlan,
 	vipFrom,
+	vlanAnnounceBody,
 	vlanJoinBody,
 	vlanPortBody,
 	WISP_INFO,
@@ -389,15 +398,46 @@ export class WispMux {
 		this.vlanEnsure();
 	}
 
-	// LISTEN on proto/port at this page's vIP; returns the UNLISTEN
-	vlanListen(proto: 'tcp' | 'udp', port: number, onAccept: VlanAcceptHandler): () => void {
+	// LISTEN on proto/port at this page's vIP (0xE6 VLAN_LISTEN) and optionally local-mode loopback;
+	// returns the UNLISTEN cleanup.
+	vlanListen(
+		proto: 'tcp' | 'udp',
+		port: number,
+		onAccept: VlanAcceptHandler,
+		options?: { localLoopback?: boolean; address?: string; reuseAddr?: boolean; router?: LoopbackRouter },
+	): () => void {
 		const key = `${proto}:${port}`;
 		this.vlanListeners.set(key, onAccept);
 		if (!this.vlan.listeners.some((l) => l.proto === proto && l.port === port)) this.vlan.listeners.push({ proto, port });
-		if (this.vlan.state === 'joined' && this.ready) this.wireNow(buildVlan(0, VLAN_LISTEN, vlanPortBody(proto === 'tcp' ? 0x01 : 0x02, port)));
-		else this.vlanEnsure();
+
+		let localBinding: LoopbackBindingHandle | null = null;
+		if (options?.localLoopback) {
+			const router = options.router ?? sharedLoopbackRouter;
+			localBinding = router.bind({
+				proto,
+				address: options.address ?? '127.0.0.1',
+				port,
+				reuseAddr: options.reuseAddr ?? true,
+				ownerId: 'wisp-vlan-0xe6',
+			});
+			localBinding.listen((conn) => {
+				const stream = wrapLoopbackConnectionAsWinNetStream(conn, proto);
+				const srcVip = conn.remoteAddress === '::1' ? 0x7f000001 : 0x7f000001;
+				onAccept(stream, { srcVip, srcPort: conn.remotePort, dstPort: conn.localPort });
+			});
+		}
+
+		if (this.vlan.state === 'joined' && this.ready) {
+			this.wireNow(buildVlan(0, VLAN_LISTEN, vlanPortBody(proto === 'tcp' ? 0x01 : 0x02, port)));
+		} else if (!options?.localLoopback) {
+			this.vlanEnsure();
+		}
 		this.vlanChanged();
 		return () => {
+			if (localBinding) {
+				localBinding.unbind();
+				localBinding = null;
+			}
 			if (this.vlanListeners.get(key) !== onAccept) return;
 			this.vlanListeners.delete(key);
 			this.vlan.listeners = this.vlan.listeners.filter((l) => !(l.proto === proto && l.port === port));
@@ -405,6 +445,27 @@ export class WispMux {
 				this.wireNow(buildVlan(0, VLAN_UNLISTEN, vlanPortBody(proto === 'tcp' ? 0x01 : 0x02, port)));
 			}
 			this.vlanChanged();
+		};
+	}
+
+	// ANNOUNCE a service over holyWisp 0xE6 (VLAN_ANNOUNCE 0x05); returns the WITHDRAW cleanup.
+	vlanAnnounce(
+		serviceId: number,
+		proto: 'tcp' | 'udp',
+		port: number,
+		name: string,
+		txt: Uint8Array = new Uint8Array(0),
+	): () => void {
+		const body = vlanAnnounceBody(serviceId, proto === 'tcp' ? 0x01 : 0x02, port, name, txt);
+		if (this.vlan.state === 'joined' && this.ready) {
+			this.wireNow(buildVlan(0, VLAN_ANNOUNCE, body));
+		}
+		return () => {
+			if (this.vlan.state === 'joined' && this.ws && this.ready) {
+				const withdrawBody = new Uint8Array(2);
+				new DataView(withdrawBody.buffer).setUint16(0, serviceId & 0xffff, true);
+				this.wireNow(buildVlan(0, VLAN_WITHDRAW, withdrawBody));
+			}
 		};
 	}
 
@@ -958,4 +1019,57 @@ if (typeof WebSocket === 'function' && typeof location !== 'undefined' && typeof
 
 export function winNetStreamStats(): WispMuxStats | null {
 	return sharedMux ? sharedMux.stats() : null;
+}
+
+export function wrapLoopbackConnectionAsWinNetStream(
+	conn: LoopbackConnection,
+	kind: WinNetStreamKind = 'tcp',
+): WinNetStream {
+	let onReadableCb: (() => void) | null = null;
+	conn.onReadable = () => onReadableCb?.();
+	return {
+		kind,
+		host: conn.remoteAddress,
+		port: conn.remotePort,
+		get available(): number {
+			return conn.available;
+		},
+		get closed(): boolean {
+			return conn.closed;
+		},
+		get closeReason(): number {
+			return conn.closed ? WISP_CLOSE_VOLUNTARY : 0;
+		},
+		get established(): boolean {
+			return true;
+		},
+		get bufferedAmount(): number {
+			return 0;
+		},
+		send(data: Uint8Array): void {
+			conn.send(data);
+		},
+		read(max: number, peek?: boolean): Uint8Array | null {
+			return conn.read(max, peek);
+		},
+		waitReadable(timeoutMs?: number): Promise<void> {
+			return conn.waitReadable(timeoutMs);
+		},
+		waitEstablished(): Promise<void> {
+			return Promise.resolve();
+		},
+		waitWritable(): Promise<void> {
+			return Promise.resolve();
+		},
+		close(): void {
+			conn.close();
+		},
+		get onReadable(): (() => void) | null {
+			return onReadableCb;
+		},
+		set onReadable(cb: (() => void) | null) {
+			onReadableCb = cb;
+			conn.onReadable = cb;
+		},
+	};
 }
