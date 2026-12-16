@@ -142,6 +142,22 @@ export interface ExeLockstepTarget {
 	readonly trackedRoutines: readonly string[];
 }
 
+// Core OS shell/compositor processes that run on our 1:1 Rust ports as primary
+// instead of spawning slow background x86 Win32SessionWorker instances.
+export const RUST_PORT_PRIMARY_SHELL_EXES: ReadonlySet<string> = new Set([
+	'explorer.exe',
+	'dwm.exe',
+]);
+
+export function isRustPortPrimaryExe(exe: string): boolean {
+	const base = String(exe || '')
+		.trim()
+		.toLowerCase()
+		.replace(/^.*[/\\]/, '');
+	if (!base) return false;
+	return RUST_PORT_PRIMARY_SHELL_EXES.has(base) || RUST_PORT_PRIMARY_SHELL_EXES.has(`${base}.exe`);
+}
+
 // Every fake/reimplemented Windows app starts explicitly marked PROVISIONAL_FAKE_IMPL
 // until real-EXE lockstep parity passes with zero unresolved divergences.
 export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
@@ -1572,6 +1588,12 @@ export class VibeExeCoExecutor {
 		// Replace any stale session sharing the same winId.
 		if (this.sessions.has(ev.winId)) {
 			this.closeSession(ev.winId);
+		}
+
+		// Keep our 1:1 Rust ports primary for explorer.exe and dwm.exe so the OS
+		// shell/compositor never spawns a slow background x86 Win32SessionWorker.
+		if (isRustPortPrimaryExe(ev.exe)) {
+			return;
 		}
 
 		const edition = normalizeEditionSlug(ev.edition ?? this.defaultEdition);

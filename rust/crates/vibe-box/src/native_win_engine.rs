@@ -1108,6 +1108,16 @@ impl NativeAppKind {
     }
 }
 
+fn is_rust_port_primary_exe(exe: &str) -> bool {
+    let base = exe
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(base.as_str(), "explorer.exe" | "explorer" | "dwm.exe" | "dwm")
+}
+
 #[derive(Clone, Debug)]
 struct DesktopShortcut {
     id: u32,
@@ -10748,7 +10758,8 @@ impl NativeWinEngine {
             exe_surface_rev: 0,
             exe_frames_rendered: 0,
             native_port_ticks: 0,
-            exe_replacement_primary: true,
+            exe_replacement_primary: app != NativeAppKind::Explorer
+                && !is_rust_port_primary_exe(app.exe_name()),
             vab_bundle_id: vibe_win::full_app_catalog::lookup_entry(
                 app.exe_name(),
                 edition_to_recomp_id(self.edition),
@@ -39172,7 +39183,14 @@ mod tests {
         let mut eng = NativeWinEngine::new(WindowsEdition::WinXp);
         eng.captured_atlas = None;
 
-        // 1. Newly opened windows default to exe_replacement_primary == true.
+        // 1. Newly opened user app windows default to exe_replacement_primary == true,
+        //    while Explorer uses our 1:1 Rust port as primary (exe_replacement_primary == false).
+        let exp_id = eng.open_app(NativeAppKind::Explorer);
+        let exp_win = eng.windows.iter().find(|w| w.id == exp_id).unwrap();
+        assert!(
+            !exp_win.exe_replacement_primary,
+            "Explorer window must use 1:1 Rust port primary (exe_replacement_primary == false)"
+        );
         let np_id = eng.open_app(NativeAppKind::Notepad);
         let calc_id = eng.open_app(NativeAppKind::Calculator);
         for wid in [np_id, calc_id] {

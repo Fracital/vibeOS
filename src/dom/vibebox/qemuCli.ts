@@ -510,17 +510,27 @@ export function registerEmulatorCommands(manager: ProcessManager, fs: FSBackend)
 	const vibeboxUsrBinPath = '/usr/bin/vibebox';
 	manager.registerStreamingHostBinary(vibeboxBinPath, ({ args, stdout, stderr }) => {
 		const exit = (async (): Promise<number> => {
-			if (args.includes('-h') || args.includes('--help')) {
+			if (args.includes('-h') || args.includes('--help') || args[0] === 'help') {
 				const usage = [
-					'Usage: vibebox [options] [vm-name]',
-					'Open vibeBox Manager inside the vibeOS desktop.',
+					'Usage: vibebox [command] [options] [preset|vm-name]',
+					'Open vibeBox Manager or start a VM inside the vibeOS desktop.',
+					'',
+					'Commands:',
+					'  gui [preset]        Open vibeBox Manager (optionally starting a VM)',
+					'  run <preset>        Start a saved vibeBox VM by preset or name',
+					'  list                List saved vibeBox VMs',
 					'',
 					'Options:',
 					'  --list              List saved vibeBox VMs',
 					'  --vm <name>         Select and start a saved vibeBox VM',
+					'  -V, --version       Show version information',
 					'  -h, --help          Show this help message',
 				].join('\n');
 				await stdout(encoder.encode(usage + '\n')).catch(() => undefined);
+				return 0;
+			}
+			if (args.includes('-V') || args.includes('--version') || args[0] === 'version') {
+				await stdout(encoder.encode('vibebox 0.1.0 (vibeOS in-browser CLI)\n')).catch(() => undefined);
 				return 0;
 			}
 			if (args.includes('--list') || args[0] === 'list') {

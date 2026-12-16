@@ -3639,6 +3639,16 @@ impl NativeWasmWindow {
 	}
 }
 
+fn is_rust_port_primary_exe(exe: &str) -> bool {
+	let base = exe
+		.trim()
+		.rsplit(['/', '\\'])
+		.next()
+		.unwrap_or("")
+		.to_ascii_lowercase();
+	matches!(base.as_str(), "explorer.exe" | "explorer" | "dwm.exe" | "dwm")
+}
+
 fn start_menu_item_label(default_label: &'static str, app: WasmAppKind, edition: WindowsEdition) -> &'static str {
 	if app == WasmAppKind::Explorer {
 		match edition {
@@ -4742,6 +4752,12 @@ impl NativeWinWasm {
 		let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
 			return;
 		};
+		if !win.exe_replacement_mode_primary
+			|| win.app == WasmAppKind::Explorer
+			|| is_rust_port_primary_exe(&win.exe)
+		{
+			return;
+		}
 		let bounds = self.effective_bounds(win);
 		let metrics = self.window_chrome_metrics(bounds, win.maximized);
 		let cr = metrics.client_rect;
@@ -5245,7 +5261,8 @@ impl NativeWinWasm {
 			exe_surface_rev: 0,
 			exe_frames_rendered: 0,
 			native_port_ticks: 0,
-			exe_replacement_mode_primary: true,
+			exe_replacement_mode_primary: app != WasmAppKind::Explorer
+				&& !is_rust_port_primary_exe(app.exe_name()),
 			vab_bundle_id: vab_bundle_id_for(app.exe_name(), self.edition_id()),
 		};
 		self.windows.push(win);
@@ -5574,6 +5591,7 @@ impl NativeWinWasm {
 					if let Some(win) = self.windows.iter_mut().find(|w| w.id == wid) {
 						win.title = plan.entry.display_name.to_string();
 						win.exe = plan.entry.exe_name.to_string();
+						win.exe_replacement_mode_primary = !is_rust_port_primary_exe(&win.exe);
 						win.resizable = true;
 						win.pure_recomp_window = true;
 						win.vab_bundle_id = plan
@@ -22398,7 +22416,7 @@ impl NativeWinWasm {
 				"minimized": w.minimized,
 				"maximized": w.maximized,
 				"resizable": w.resizable,
-				"exeReplacementMode": if w.exe_replacement_mode_primary { "real_exe_primary" } else { "native_port_only" },
+				"exeReplacementMode": if w.exe_replacement_mode_primary { "real_exe_primary" } else { "rust_port_primary" },
 				"activeRenderer": w.active_renderer_tag(),
 				"exeFramesRendered": w.exe_frames_rendered,
 				"nativePortTicks": w.native_port_ticks,
@@ -36055,11 +36073,18 @@ mod tests {
 		for app in apps {
 			let wid = host.launch_app(app);
 			let win = host.windows.iter().find(|w| w.id == wid).unwrap();
-			assert!(
-				win.exe_replacement_mode_primary,
-				"expected real_exe_primary default for {:?}",
-				app
-			);
+			if app == WasmAppKind::Explorer {
+				assert!(
+					!win.exe_replacement_mode_primary,
+					"expected rust_port_primary (exe_replacement_mode_primary == false) for Explorer"
+				);
+			} else {
+				assert!(
+					win.exe_replacement_mode_primary,
+					"expected real_exe_primary default for {:?}",
+					app
+				);
+			}
 			assert!(
 				win.recomp_app.is_some() || (app == WasmAppKind::SystemInfo && win.msinfo32.is_some()),
 				"expected PE-recomp or MsInfo32 instance for {:?}",
@@ -36080,7 +36105,14 @@ mod tests {
 		let wins = status["windows"].as_array().unwrap();
 		assert_eq!(wins.len(), apps.len() + 1);
 		for w in wins {
-			assert_eq!(w["exeReplacementMode"], "real_exe_primary");
+			let expected_mode = if w["app"] == "explorer"
+				|| is_rust_port_primary_exe(w["exe"].as_str().unwrap_or(""))
+			{
+				"rust_port_primary"
+			} else {
+				"real_exe_primary"
+			};
+			assert_eq!(w["exeReplacementMode"], expected_mode);
 			assert!(w["activeRenderer"].as_str().is_some());
 			assert!(w["vabBundleId"].as_str().is_some());
 			assert!(w["nativePortTicks"].as_u64().unwrap() >= 1);
@@ -36089,11 +36121,13 @@ mod tests {
 
 		let events_json = host.poll_exe_events_json();
 		let events: Vec<serde_json::Value> = serde_json::from_str(&events_json).unwrap();
-		assert_eq!(events.len(), apps.len() + 1);
+		// Explorer uses the 1:1 Rust port primary path (no x86 open event), while all other apps + devcpp emit open.
+		assert_eq!(events.len(), apps.len());
 		for ev in &events {
 			assert_eq!(ev["type"], "open");
 			assert!(ev["winId"].as_u64().unwrap() >= 1);
-			assert!(ev["exe"].as_str().is_some());
+			let ev_exe = ev["exe"].as_str().unwrap();
+			assert!(!is_rust_port_primary_exe(ev_exe));
 			assert!(ev["bundleId"].as_str().is_some());
 			assert_eq!(ev["edition"], "Windows XP");
 		}
@@ -39891,14 +39925,26 @@ mod tests {
 			let wid = host.launch_app(app);
 			let events: Vec<serde_json::Value> =
 				serde_json::from_str(&host.poll_exe_events_json()).unwrap();
-			assert!(
-				events.iter().any(|ev| {
-					ev["type"] == "open"
-						&& ev["winId"].as_u64() == Some(wid as u64)
-						&& ev["exe"] == expected_exe
-				}),
-				"launching {app:?} must emit open event for {expected_exe}, got {events:?}"
-			);
+			if app == WasmAppKind::Explorer || is_rust_port_primary_exe(expected_exe) {
+				let win = host.windows.iter().find(|w| w.id == wid).unwrap();
+				assert!(
+					!win.exe_replacement_mode_primary,
+					"launching {app:?} must stay rust_port_primary"
+				);
+				assert!(
+					!events.iter().any(|ev| ev["type"] == "open" && ev["winId"].as_u64() == Some(wid as u64)),
+					"launching {app:?} must NOT emit x86 open event for {expected_exe}, got {events:?}"
+				);
+			} else {
+				assert!(
+					events.iter().any(|ev| {
+						ev["type"] == "open"
+							&& ev["winId"].as_u64() == Some(wid as u64)
+							&& ev["exe"] == expected_exe
+					}),
+					"launching {app:?} must emit open event for {expected_exe}, got {events:?}"
+				);
+			}
 			host.close_window_by_id(wid);
 		}
 

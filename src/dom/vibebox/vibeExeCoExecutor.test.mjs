@@ -42,10 +42,12 @@ globalThis.document ??= { createElement: () => ({}), addEventListener: () => {},
 const {
 	VibeExeCoExecutor,
 	CORE_LOCKSTEP_EXE_TARGETS,
+	RUST_PORT_PRIMARY_SHELL_EXES,
 	PROVISIONAL_FAKE_IMPL,
 	VIBEDOS_BUGCHECK_STOP_CODE,
 	VIBEDOS_BUGCHECK_NAME,
 	getExeLockstepTarget,
+	isRustPortPrimaryExe,
 	isProvisionalFakeImpl,
 	normalizeExeFrameRgba,
 	resolveWin32KeyCode,
@@ -622,4 +624,65 @@ test('real-EXE primary path normalizes Rust pointer action, Set-1 scancodes, and
 		const diskPath = join(publicDir, res.entry.url.replace(/^\/+/, ''));
 		assert.equal(existsSync(diskPath), true, `missing .vab on disk for ${exe}: ${diskPath}`);
 	}
+});
+
+test('explorer.exe and dwm.exe use 1:1 Rust ports as primary (zero x86 worker spawn) while user EXEs remain real-EXE primary', async () => {
+	assert.equal(RUST_PORT_PRIMARY_SHELL_EXES.has('explorer.exe'), true);
+	assert.equal(RUST_PORT_PRIMARY_SHELL_EXES.has('dwm.exe'), true);
+
+	assert.equal(isRustPortPrimaryExe('explorer.exe'), true);
+	assert.equal(isRustPortPrimaryExe('C:\\Windows\\EXPLORER.EXE'), true);
+	assert.equal(isRustPortPrimaryExe('dwm.exe'), true);
+	assert.equal(isRustPortPrimaryExe('C:\\Windows\\System32\\DWM.EXE'), true);
+
+	for (const userExe of [
+		'notepad.exe',
+		'calc.exe',
+		'mspaint.exe',
+		'wordpad.exe',
+		'regedit.exe',
+		'winmine.exe',
+		'sol.exe',
+		'charmap.exe',
+		'sndvol32.exe',
+		'taskmgr.exe',
+		'winver.exe',
+		'dxdiag.exe',
+		'iexplore.exe',
+		'msedge.exe',
+		'cmd.exe',
+	]) {
+		assert.equal(isRustPortPrimaryExe(userExe), false, `${userExe} must remain real-EXE primary`);
+	}
+
+	const spawned = [];
+	const coExec = new VibeExeCoExecutor({
+		onSurface: () => {},
+		loadBundleIndex: async () => realBundleIndex,
+		spawnBackend: async (opts) => {
+			spawned.push(opts.event.exe);
+			return {
+				sendPointer: () => {},
+				sendKey: () => {},
+				resize: () => {},
+				dispose: () => {},
+			};
+		},
+	});
+
+	// Open events for explorer.exe and dwm.exe must NOT spawn x86 workers.
+	coExec.handleEvent({ type: 'open', winId: 101, exe: 'explorer.exe', edition: 'win11', width: 800, height: 560 });
+	coExec.handleEvent({ type: 'open', winId: 102, exe: 'dwm.exe', edition: 'win11', width: 1024, height: 768 });
+	await new Promise((r) => setTimeout(r, 10));
+	assert.deepEqual(spawned, []);
+	assert.equal(coExec.getActiveSessions().size, 0);
+
+	// Open events for real user apps (notepad.exe, calc.exe) still spawn x86 workers as primary.
+	coExec.handleEvent({ type: 'open', winId: 103, exe: 'notepad.exe', edition: 'winxp', width: 640, height: 480 });
+	coExec.handleEvent({ type: 'open', winId: 104, exe: 'calc.exe', edition: 'winxp', width: 320, height: 300 });
+	await new Promise((r) => setTimeout(r, 20));
+	assert.deepEqual(spawned, ['notepad.exe', 'calc.exe']);
+	assert.equal(coExec.getActiveSessions().size, 2);
+
+	coExec.dispose();
 });

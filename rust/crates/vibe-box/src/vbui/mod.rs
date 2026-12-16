@@ -138,6 +138,7 @@ fn fs_host(name: &str, arg: &str) -> String {
 }
 
 pub fn run(profile: Option<String>) -> Result<(), String> {
+	crate::check_graphical_display("vibebox gui")?;
 	let desktop_theme = crate::theme::detect_desktop_theme();
 	let (js, css) = ensure_bundle()?;
 	let html = document(&css, &desktop_theme)?;

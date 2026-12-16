@@ -42,6 +42,16 @@ const EDITIONS = [
 	{ slug: 'win11', label: 'Win11', editionId: 12, titlebarH: 32 },
 ];
 
+const RUST_PORT_PRIMARY_SHELL_EXES = new Set(['explorer.exe', 'dwm.exe']);
+
+function isRustPortPrimaryExe(exe) {
+	const base = String(exe || '')
+		.trim()
+		.toLowerCase()
+		.replace(/^.*[/\\]/, '');
+	return RUST_PORT_PRIMARY_SHELL_EXES.has(base) || RUST_PORT_PRIMARY_SHELL_EXES.has(`${base}.exe`);
+}
+
 const CORE_EXES = [
 	'notepad.exe',
 	'calc.exe',
@@ -330,9 +340,12 @@ function countColorMatches(frame, win, titlebarH, targetR, targetG, targetB) {
 // ---------------------------------------------------------------------------
 
 function verifyExeInEdition(edition, exe, bundleIndex) {
+	const rustPortPrimary = isRustPortPrimaryExe(exe);
 	const res = {
 		edition: edition.slug,
 		exe,
+		rustPortPrimary,
+		exeReplacementMode: null,
 		windowCreated: false,
 		launchEventEmitted: false,
 		launchEventExe: null,
@@ -368,14 +381,25 @@ function verifyExeInEdition(edition, exe, bundleIndex) {
 			return res;
 		}
 		res.windowCreated = true;
+		res.exeReplacementMode = win.exeReplacementMode || null;
 
-		// 1. Verify poll_exe_events emitted an 'open' event for this window.
+		// 1. Verify poll_exe_events: rust_port_primary shell EXEs (explorer.exe, dwm.exe)
+		//    must NOT emit an x86 'open' event; all other core EXEs must emit 'open'.
 		const openEvents = session.pollExeEvents();
 		const openEv = openEvents.find((ev) => ev && ev.type === 'open' && ev.winId === win.id);
 		if (openEv) {
 			res.launchEventEmitted = true;
 			res.launchEventExe = openEv.exe || null;
 			res.launchEventBundleId = openEv.bundleId || null;
+		}
+
+		if (rustPortPrimary) {
+			if (res.exeReplacementMode !== 'rust_port_primary') {
+				res.error = `expected_rust_port_primary_got_${res.exeReplacementMode}`;
+			} else if (res.launchEventEmitted) {
+				res.error = 'unexpected_x86_open_event_for_rust_port_primary_exe';
+			}
+			return res;
 		}
 
 		// 2. Verify resolveExeBundle finds a real PE .vab bundle on disk.
@@ -478,9 +502,13 @@ function main() {
 	const perExe = CORE_EXES.map((exe) => {
 		const rows = details.filter((r) => r.exe === exe);
 		const n = rows.length;
-		const sampleBundle = rows.find((r) => r.bundleKey)?.bundleKey || 'MISSING';
+		const rustPortPrimary = isRustPortPrimaryExe(exe);
+		const sampleBundle = rustPortPrimary
+			? 'RUST_1TO1_PORT'
+			: rows.find((r) => r.bundleKey)?.bundleKey || 'MISSING';
 		return {
 			exe,
+			mode: rustPortPrimary ? 'rust_port_primary' : 'real_exe_primary',
 			editions: n,
 			launchEvents: rows.filter((r) => r.launchEventEmitted).length,
 			bundleResolved: rows.filter((r) => r.bundleResolved).length,
@@ -523,11 +551,11 @@ function main() {
 
 	console.log('=== Real-EXE Primary Execution & Surface Replacement Report (5 Editions x 17 Core EXEs) ===');
 	console.log(
-		`${'EXE'.padEnd(15)} ${'OPEN'.padEnd(6)} ${'VAB'.padEnd(6)} ${'RGBA'.padEnd(6)} ${'RGBX0'.padEnd(6)} ${'MENU'.padEnd(6)} ${'CLICK'.padEnd(6)} ${'KEY'.padEnd(6)} BUNDLE_KEY`,
+		`${'EXE'.padEnd(15)} ${'MODE'.padEnd(18)} ${'OPEN'.padEnd(6)} ${'VAB'.padEnd(6)} ${'RGBA'.padEnd(6)} ${'RGBX0'.padEnd(6)} ${'MENU'.padEnd(6)} ${'CLICK'.padEnd(6)} ${'KEY'.padEnd(6)} BUNDLE_KEY`,
 	);
 	for (const row of perExe) {
 		console.log(
-			`${row.exe.padEnd(15)} ${`${row.launchEvents}/${row.editions}`.padEnd(6)} ${`${row.bundleOnDisk}/${row.editions}`.padEnd(6)} ${`${row.rgbaBlitted}/${row.editions}`.padEnd(6)} ${`${row.rgbxBlitted}/${row.editions}`.padEnd(6)} ${`${row.menuFwd}/${row.editions}`.padEnd(6)} ${`${row.clientFwd}/${row.editions}`.padEnd(6)} ${`${row.keyFwd}/${row.editions}`.padEnd(6)} ${row.sampleBundle}`,
+			`${row.exe.padEnd(15)} ${row.mode.padEnd(18)} ${`${row.launchEvents}/${row.editions}`.padEnd(6)} ${`${row.bundleOnDisk}/${row.editions}`.padEnd(6)} ${`${row.rgbaBlitted}/${row.editions}`.padEnd(6)} ${`${row.rgbxBlitted}/${row.editions}`.padEnd(6)} ${`${row.menuFwd}/${row.editions}`.padEnd(6)} ${`${row.clientFwd}/${row.editions}`.padEnd(6)} ${`${row.keyFwd}/${row.editions}`.padEnd(6)} ${row.sampleBundle}`,
 		);
 	}
 	console.log('');

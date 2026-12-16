@@ -788,10 +788,54 @@ pub(crate) fn run(mut o: RunOpts) -> Result<(), String> {
 	run_steps(e.as_mut(), &o, &mut tools)
 }
 
+fn has_graphical_display() -> bool {
+	#[cfg(unix)]
+	{
+		let has_env = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+		has_env("DISPLAY") || has_env("WAYLAND_DISPLAY")
+	}
+	#[cfg(not(unix))]
+	{
+		true
+	}
+}
+
+pub(crate) fn check_graphical_display(cmd: &str) -> Result<(), String> {
+	if has_graphical_display() {
+		return Ok(());
+	}
+	Err(format!(
+		"{cmd}: no graphical display available (DISPLAY and WAYLAND_DISPLAY are unset); \
+		use headless commands such as 'vibebox list', 'vibebox run <preset> --ms 1000', \
+		or 'vibebox desktop --headless --ms 1000'"
+	))
+}
+
 fn run_desktop(extra: &[String]) -> ExitCode {
+	if extra.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+		println!(
+			"usage: vibebox desktop [options]\n\
+			  open the full native vibeOS desktop (windowed by default)\n\
+			options:\n\
+			  --headless       run without opening a GTK4 window\n\
+			  --size WxH       viewport size (default: 1280x800)\n\
+			  --ms N           run for N milliseconds then exit\n\
+			  --frames N       render N frames then exit\n\
+			  --png PATH       save framebuffer screenshot to PATH\n\
+			  --click X,Y      send a mouse click at (X, Y)\n\
+			  --hot            enable live CSS/JS/WASM hot reload"
+		);
+		return ExitCode::SUCCESS;
+	}
 	let entry = repo_root().join("rust/crates/vibe-box/native/desktop/entry.ts");
 	let has_headless = extra.iter().any(|a| matches!(a.as_str(), "--ms" | "--png" | "--frames" | "--headless" | "--bench"));
 	let has_window = extra.iter().any(|a| a == "--window");
+	if !has_headless {
+		if let Err(msg) = check_graphical_display("vibeos desktop") {
+			eprintln!("{msg}");
+			return ExitCode::FAILURE;
+		}
+	}
 	let mut native_args: Vec<String> = Vec::with_capacity(extra.len() + 3);
 	native_args.push("run".into());
 	native_args.push(entry.display().to_string());
@@ -819,8 +863,12 @@ fn main() -> ExitCode {
 	if invoked_as_vibeos {
 		match args.first().map(String::as_str) {
 			None => return run_desktop(&[]),
-			Some("-h" | "--help") => {
-				eprintln!("{USAGE}");
+			Some("-h" | "--help" | "help") => {
+				println!("{USAGE}");
+				return ExitCode::SUCCESS;
+			}
+			Some("-V" | "--version" | "version") => {
+				println!("vibeos {}", env!("CARGO_PKG_VERSION"));
 				return ExitCode::SUCCESS;
 			}
 			Some(a) if a.starts_with('-') => return run_desktop(&args),
@@ -828,17 +876,41 @@ fn main() -> ExitCode {
 		}
 	}
 	match args.first().map(String::as_str) {
+		Some("-h" | "--help" | "help") => {
+			println!("{USAGE}");
+			ExitCode::SUCCESS
+		}
+		Some("-V" | "--version" | "version") => {
+			println!("vibebox {}", env!("CARGO_PKG_VERSION"));
+			ExitCode::SUCCESS
+		}
 		// no arguments (the desktop entry, or typing `vibebox`): vibeBox's own interface, the
 		// browser vibeBox in the vibeNative runtime; `gui PRESET` selects and starts a machine
-		None | Some("gui") => match vbui::run(args.get(1).cloned()) {
-			Ok(()) => ExitCode::SUCCESS,
-			Err(e) => {
-				eprintln!("vibebox: {e}");
-				ExitCode::FAILURE
+		None | Some("gui") => {
+			if args.get(1).is_some_and(|a| matches!(a.as_str(), "-h" | "--help")) {
+				println!(
+					"usage: vibebox [gui [PRESET]]\n\
+					  open vibeBox Manager on the vibeNative GTK4 runtime.\n\
+					  If PRESET is given, select and start that VM immediately."
+				);
+				return ExitCode::SUCCESS;
 			}
-		},
+			match vbui::run(args.get(1).cloned()) {
+				Ok(()) => ExitCode::SUCCESS,
+				Err(e) => {
+					eprintln!("vibebox: {e}");
+					ExitCode::FAILURE
+				}
+			}
+		}
 		Some("desktop") => run_desktop(&args[1..]),
-		Some("list") => list(),
+		Some("list") => {
+			if args.get(1).is_some_and(|a| matches!(a.as_str(), "-h" | "--help")) {
+				println!("usage: vibebox list\n  list all built-in VM presets, snapshot states, and disks");
+				return ExitCode::SUCCESS;
+			}
+			list()
+		}
 		Some("native") => match native::main(&args[1..]) {
 			Ok(()) => ExitCode::SUCCESS,
 			Err(e) => {
@@ -882,6 +954,10 @@ fn main() -> ExitCode {
 			}
 		},
 		Some(cmd @ ("run" | "aot-compile")) => {
+			if args[1..].iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+				println!("{USAGE}");
+				return ExitCode::SUCCESS;
+			}
 			let mut o = match parse_run(&args[1..]) {
 				Ok(o) => o,
 				Err(e) => {
