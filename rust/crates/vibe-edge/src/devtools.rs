@@ -289,6 +289,7 @@ pub struct NetworkRecord {
     pub response_headers: BTreeMap<String, String>,
     pub timing: NetworkTiming,
     pub started_at_ms: i64,
+    #[serde(rename = "proxied")]
     pub proxied_via_stomp: bool,
 }
 

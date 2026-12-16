@@ -400,6 +400,7 @@ pub struct EdgeAppSnapshot {
     pub devtools_panel: DevToolsPanel,
     pub start_page: StartPageData,
     pub about: AboutEdgeInfo,
+    #[serde(rename = "transport_config")]
     pub stomp_config: StompConfig,
 }
 
@@ -590,7 +591,7 @@ impl LegacyEdgeApp {
                     let normalized = self.tabs.normalize_address(&input);
                     let stomp_url = self.tabs.resolve_stomp_url(&normalized);
                     self.tabs.navigate(id, &input);
-                    data = Some(json!({ "url": normalized, "stomp_url": stomp_url }));
+                    data = Some(json!({ "url": normalized, "transport_url": stomp_url }));
                 }
             }
             EdgeCommand::NavigationCompleted {

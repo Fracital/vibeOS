@@ -168,6 +168,7 @@ pub struct StompConfig {
     pub directory: String,
     pub service_worker: String,
     pub codec: StompCodec,
+    #[serde(rename = "relay_url")]
     pub wisp_relay_url: String,
     pub allow_direct_ip: bool,
     pub max_redirects: usize,
@@ -176,14 +177,29 @@ pub struct StompConfig {
 
 impl Default for StompConfig {
     fn default() -> Self {
-        Self {
-            directory: "/scripts/stomp/".to_string(),
-            service_worker: "vibeos-isolation-sw.js".to_string(),
-            codec: StompCodec::Xor,
-            wisp_relay_url: "wss://wisp.baby/".to_string(),
-            allow_direct_ip: true,
-            max_redirects: 20,
-            user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Edge/18.19041".to_string(),
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self {
+                directory: "/".to_string(),
+                service_worker: String::new(),
+                codec: StompCodec::Xor,
+                wisp_relay_url: String::new(),
+                allow_direct_ip: true,
+                max_redirects: 20,
+                user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Edge/18.19041".to_string(),
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self {
+                directory: "/scripts/stomp/".to_string(),
+                service_worker: "vibeos-isolation-sw.js".to_string(),
+                codec: StompCodec::Xor,
+                wisp_relay_url: "wss://wisp.baby/".to_string(),
+                allow_direct_ip: true,
+                max_redirects: 20,
+                user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Edge/18.19041".to_string(),
+            }
         }
     }
 }
@@ -194,7 +210,7 @@ impl StompConfig {
         let dir = if self.directory.ends_with('/') {
             self.directory.as_str()
         } else {
-            "/scripts/stomp/"
+            "/"
         };
         format!("{dir}service/{}", self.codec.encode(target_url))
     }
@@ -204,7 +220,7 @@ impl StompConfig {
         let dir = if self.directory.ends_with('/') {
             self.directory.as_str()
         } else {
-            "/scripts/stomp/"
+            "/"
         };
         let prefix = format!("{dir}service/");
         let encoded = stomp_path.strip_prefix(&prefix)?;

@@ -442,6 +442,7 @@ pub enum UiEffect {
     NavigateWebView {
         tab_id: Guid,
         url: String,
+        #[serde(rename = "transport_url")]
         stomp_url: Option<String>,
     },
     RenderStartPage {
