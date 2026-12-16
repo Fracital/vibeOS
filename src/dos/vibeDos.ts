@@ -212,6 +212,7 @@ export class VibeDosMachine {
 	private pitInsnAccum = 0;
 	private guestTimeNs = 0;
 	private rtcWarpAccumNs = 0;
+	private usbFrameAccumNs = 0;
 	private lastMouseX: number | null = null;
 	private lastMouseY: number | null = null;
 	private lastMouseButtons = 0;
@@ -353,9 +354,17 @@ export class VibeDosMachine {
 			}
 		});
 		this.ioApic.attachToMemory(this.memory);
+		this.usbTablet.onIrqLower = (irq: number) => {
+			if (((this.ioApic.redirLo[irq] >>> 15) & 0x01) !== 0) {
+				this.ioApic.lowerIrq(irq);
+			}
+		};
 		this.memory.onIrq = (irq: number) => {
 			this.ioApic.raiseIrq(irq);
-			this.ioApic.lowerIrq(irq);
+			const isLevel = ((this.ioApic.redirLo[irq] >>> 15) & 0x01) !== 0;
+			if (!isLevel || irq !== this.usbTablet.irq || !this.usbTablet.isIrqAsserted()) {
+				this.ioApic.lowerIrq(irq);
+			}
 			// ACPI MADT Interrupt Source Override maps ISA IRQ 0 (PIT) to I/O APIC GSI 2.
 			// When HPET legacy replacement is off, PIT must also assert GSI 2 so APIC-mode
 			// ACPI OSes (Win7/8.1/10/11) receive HalpClockInterrupt.
@@ -1109,15 +1118,26 @@ export class VibeDosMachine {
 				if (this.memory.pit.tick(ticks)) {
 					this.memory.raiseIrq(0);
 					this.memory.tickRtc();
-					if (this.usbTablet.isRunning()) {
-						this.usbTablet.processFrame();
-					}
 				}
 			}
 			// Match PIT's ~10 ns/insn rate (84 insns per 838 ns PIT tick) so HPET and ACPI PM
 			// timers stay coherent with PIT-calibrated stall loops (e.g. Win11 HalpTimerInitSystem).
 			const elapsedNs = Math.max(100, timeInsns * 10);
 			this.guestTimeNs += elapsedNs;
+			if (this.usbTablet.isRunning()) {
+				this.usbFrameAccumNs += elapsedNs;
+				let usbFrames = 0;
+				while (this.usbFrameAccumNs >= 1_000_000 && usbFrames < 8) {
+					this.usbFrameAccumNs -= 1_000_000;
+					this.usbTablet.processFrame();
+					usbFrames++;
+				}
+				if (this.usbFrameAccumNs >= 1_000_000) {
+					this.usbFrameAccumNs %= 1_000_000;
+				}
+			} else {
+				this.usbFrameAccumNs = 0;
+			}
 			this.hpet.tick(elapsedNs);
 			this.acpiPm.advanceNs(elapsedNs);
 			this.apic.tick(timeInsns);
@@ -1272,7 +1292,8 @@ export class VibeDosMachine {
 		const ny = Math.round(y);
 		const dx = this.lastMouseX === null ? 0 : nx - this.lastMouseX;
 		const dy = this.lastMouseY === null ? 0 : ny - this.lastMouseY;
-		const changed = dx !== 0 || dy !== 0 || btn !== this.lastMouseButtons;
+		const prevBtn = this.lastMouseButtons;
+		const changed = dx !== 0 || dy !== 0 || btn !== prevBtn;
 		this.lastMouseX = nx;
 		this.lastMouseY = ny;
 		this.lastMouseButtons = btn;
@@ -1304,7 +1325,13 @@ export class VibeDosMachine {
 		}
 
 		if (changed) {
-			this.dispatchRelativeMouse(dx, dy, btn);
+			if ((dx !== 0 || dy !== 0) && btn !== prevBtn) {
+				// Keep button transitions separate from motion so direct clicks never turn into drags.
+				this.dispatchRelativeMouse(dx, dy, prevBtn);
+				this.dispatchRelativeMouse(0, 0, btn);
+			} else {
+				this.dispatchRelativeMouse(dx, dy, btn);
+			}
 			this.cpu.halted = false;
 		}
 		this.bios.setMouseState(nx, ny, btn, this.cpu);
@@ -1367,7 +1394,8 @@ export class VibeDosMachine {
 		const baseY = this.lastMouseY ?? this.bios.mouse.y;
 		const nx = Math.max(0, Math.min(Math.max(0, screen.width - 1), Math.round(baseX + dx)));
 		const ny = Math.max(0, Math.min(Math.max(0, screen.height - 1), Math.round(baseY + dy)));
-		const changed = dx !== 0 || dy !== 0 || btn !== this.lastMouseButtons;
+		const prevBtn = this.lastMouseButtons;
+		const changed = dx !== 0 || dy !== 0 || btn !== prevBtn;
 		this.lastMouseX = nx;
 		this.lastMouseY = ny;
 		this.lastMouseButtons = btn;

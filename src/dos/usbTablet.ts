@@ -523,6 +523,7 @@ export class UsbHidTablet implements IoPortHandler {
 	// sends a report, even to the same coordinates
 	private resyncPending = true;
 	private irqAsserted = false;
+	onIrqLower: ((irq: number) => void) | null = null;
 
 	constructor(ioBase = USB_UHCI_IO_BASE, irq = USB_UHCI_DEFAULT_IRQ) {
 		this._ioBase = ioBase & 0xFFE0;
@@ -595,7 +596,11 @@ export class UsbHidTablet implements IoPortHandler {
 		this.portSc2 = this.port2Present()
 			? (UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE)
 			: UHCI_PORT_ALWAYS_ONE;
+		const wasAsserted = this.irqAsserted;
 		this.irqAsserted = false;
+		if (wasAsserted) {
+			this.onIrqLower?.(this.irq);
+		}
 		this.resetDevice();
 		this.resetKeyboardDevice();
 		this.storage?.reset();
@@ -710,7 +715,12 @@ export class UsbHidTablet implements IoPortHandler {
 			}
 			this.kbReportQueue.push(this.getKeyboardReportBytes());
 			if (this.isRunning() && this.frBaseAdd !== 0) {
-				this.processFrame();
+				// Windows usbuhci.sys schedules the keyboard interrupt IN endpoint every 8 frames;
+				// walk up to 8 frames so the report lands in the active TD immediately.
+				for (let f = 0; f < 8; f++) {
+					this.processFrame();
+					if (this.kbReportQueue.length === 0) break;
+				}
 			}
 		}
 	}
@@ -793,6 +803,10 @@ export class UsbHidTablet implements IoPortHandler {
 		}
 	}
 
+	isIrqAsserted(): boolean {
+		return this.irqAsserted;
+	}
+
 	private updateIrq(reassert = false): void {
 		let want = false;
 		if ((this.usbSts & UHCI_STS_USBINT) !== 0 && (this.usbIntr & (UHCI_INTR_IOC | UHCI_INTR_SP)) !== 0) {
@@ -810,8 +824,12 @@ export class UsbHidTablet implements IoPortHandler {
 				this.memory?.raiseIrq(this.irq);
 			}
 		} else {
+			const wasAsserted = this.irqAsserted;
 			this.irqAsserted = false;
 			this.memory?.lowerIrq(this.irq);
+			if (wasAsserted) {
+				this.onIrqLower?.(this.irq);
+			}
 		}
 	}
 
@@ -1256,25 +1274,27 @@ export class UsbHidTablet implements IoPortHandler {
 
 		while ((ptr & 0x01) === 0 && steps < maxSteps) {
 			steps++;
-			const addr = ptr & 0xFFFFFFF0;
+			const addr = (ptr & 0xFFFFFFF0) >>> 0;
 			if ((ptr & 0x02) !== 0) {
 				// Queue Head (QH)
 				const horizLink = this.readPhys32(addr);
-				let elemPtr = this.readPhys32(addr + 4);
+				let qhAddr = addr;
+				let elemPtr = this.readPhys32(qhAddr + 4);
 				let qhSteps = 0;
 				while ((elemPtr & 0x01) === 0 && qhSteps < 64) {
 					qhSteps++;
 					if ((elemPtr & 0x02) !== 0) {
-						// Nested QH
-						elemPtr = this.readPhys32((elemPtr & 0xFFFFFFF0) + 4);
+						// Nested QH: advance qhAddr so completed TDs update this QH's element pointer.
+						qhAddr = (elemPtr & 0xFFFFFFF0) >>> 0;
+						elemPtr = this.readPhys32(qhAddr + 4);
 						continue;
 					}
-					const res = this.executeTd(elemPtr & 0xFFFFFFF0);
+					const res = this.executeTd((elemPtr & 0xFFFFFFF0) >>> 0);
 					if (!res.completed) {
 						break;
 					}
 					elemPtr = res.linkPtr;
-					this.writePhys32(addr + 4, elemPtr);
+					this.writePhys32(qhAddr + 4, elemPtr);
 				}
 				ptr = horizLink;
 			} else {

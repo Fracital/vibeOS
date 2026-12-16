@@ -656,7 +656,13 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				}
 				m.executor = Some(Box::new(vibe_jit::machine::JitExecutor::with_config(jc)));
 			}
-			Ok(Box::new(RustEngine::new(m)))
+			let mut eng = RustEngine::new(m);
+			eng.set_legacy_root_scan_enabled(engine::supports_legacy_window_scan(
+				&o.title,
+				&o.snapshot,
+				o.vext.as_deref(),
+			));
+			Ok(Box::new(eng))
 		}
 		EngineKind::Native => {
 			let eng = engine::NativeWinEngine::from_preset(&o.title, &o.snapshot);

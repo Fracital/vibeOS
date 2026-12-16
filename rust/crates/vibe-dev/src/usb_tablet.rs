@@ -29,6 +29,8 @@ const REG_PORTSC2: u16 = 0x12;
 const CMD_RS: u16 = 0x0001;
 const CMD_HCRESET: u16 = 0x0002;
 const CMD_GRESET: u16 = 0x0004;
+const CMD_EGSM: u16 = 0x0008;
+const CMD_FGR: u16 = 0x0010;
 
 const STS_USBINT: u16 = 0x0001;
 const STS_USBERRINT: u16 = 0x0002;
@@ -45,6 +47,7 @@ const PORT_CSC: u16 = 0x0002;
 const PORT_PE: u16 = 0x0004;
 const PORT_PEC: u16 = 0x0008;
 const PORT_LINE_DPLUS: u16 = 0x0010;
+const PORT_RD: u16 = 0x0040;
 const PORT_ALWAYS_ONE: u16 = 0x0080;
 const PORT_PR: u16 = 0x0200;
 const PORT_SUSP: u16 = 0x1000;
@@ -362,7 +365,32 @@ impl UsbTablet {
 	}
 
 	pub fn is_keyboard_active(&self) -> bool {
-		self.is_running() && self.is_keyboard_configured()
+		let suspended = self.fr_base_add != 0 && (self.usb_cmd & CMD_EGSM != 0 || self.port_sc2 & PORT_SUSP != 0);
+		(self.is_running() || suspended) && self.is_keyboard_configured()
+	}
+
+	/// Raises UHCI Resume Detect (`STS_RD` + `PORT_RD`) when host input arrives while the guest
+	/// placed the controller in global suspend or suspended the target root port.
+	fn wake_from_suspend(&mut self, irq: &mut IrqSink, port: u8) {
+		if self.fr_base_add == 0 {
+			return;
+		}
+		let port_suspended = if port == 1 {
+			self.port_sc1 & PORT_SUSP != 0
+		} else {
+			self.port_sc2 & PORT_SUSP != 0
+		};
+		let host_suspended = self.usb_cmd & CMD_EGSM != 0 || self.usb_cmd & CMD_RS == 0;
+		if !port_suspended && !host_suspended {
+			return;
+		}
+		if port == 1 && self.port_sc1 & PORT_SUSP != 0 {
+			self.port_sc1 |= PORT_RD;
+		} else if port == 2 && self.port_sc2 & PORT_SUSP != 0 {
+			self.port_sc2 |= PORT_RD;
+		}
+		self.usb_sts |= STS_RD;
+		self.update_irq(irq, true);
 	}
 
 	pub fn keyboard_device_address(&self) -> u8 {
@@ -436,21 +464,24 @@ impl UsbTablet {
 						break;
 					}
 				}
+			} else if self.is_keyboard_configured() {
+				self.wake_from_suspend(ctx.irq, 2);
 			}
 		}
 	}
 
 	pub fn is_running(&self) -> bool {
-		self.usb_cmd & CMD_RS != 0
+		self.usb_cmd & CMD_RS != 0 && self.usb_cmd & CMD_EGSM == 0
 	}
 
 	pub fn is_configured(&self) -> bool {
 		self.configuration != 0 && self.port_sc1 & PORT_PE != 0
 	}
 
-	/// The guest enumerated and configured the tablet and the schedule runs.
+	/// The guest enumerated and configured the tablet and the schedule runs (or is suspended).
 	pub fn is_active(&self) -> bool {
-		self.is_running() && self.is_configured()
+		let suspended = self.fr_base_add != 0 && (self.usb_cmd & CMD_EGSM != 0 || self.port_sc1 & PORT_SUSP != 0);
+		(self.is_running() || suspended) && self.is_configured()
 	}
 
 	pub fn device_address(&self) -> u8 {
@@ -519,6 +550,8 @@ impl UsbTablet {
 					break;
 				}
 			}
+		} else if self.is_configured() {
+			self.wake_from_suspend(ctx.irq, 1);
 		}
 	}
 
@@ -898,7 +931,7 @@ impl UsbTablet {
 		if v & PORT_SUSP != 0 {
 			next |= PORT_SUSP;
 		} else {
-			next &= !PORT_SUSP;
+			next &= !(PORT_SUSP | PORT_RD);
 		}
 		(next | PORT_CCS | PORT_LINE_DPLUS | PORT_ALWAYS_ONE, prev_reset && !next_reset)
 	}
@@ -917,10 +950,14 @@ impl UsbTablet {
 					self.port_sc2 = self.port2_default();
 				}
 				self.usb_cmd = v & !CMD_HCRESET;
-				if self.usb_cmd & CMD_RS != 0 {
+				if self.usb_cmd & CMD_RS != 0 && self.usb_cmd & CMD_EGSM == 0 {
 					self.usb_sts &= !STS_HCHALTED;
 				} else {
 					self.usb_sts |= STS_HCHALTED;
+				}
+				if self.usb_cmd & CMD_FGR != 0 {
+					self.usb_sts |= STS_RD;
+					self.update_irq(irq, false);
 				}
 			}
 			REG_USBSTS => {
@@ -1310,5 +1347,49 @@ mod tests {
 		assert_eq!(read_u32(&ram, td + 4) & 0x7FF, 7);
 		assert_eq!(ram[buf..buf + 8], [0, 0, 0x04, 0, 0, 0, 0, 0]);
 		assert_ne!(tab.usb_sts & STS_USBINT, 0);
+	}
+
+	#[test]
+	fn tablet_and_keyboard_signal_remote_wakeup_when_suspended() {
+		let mut tab = UsbTablet::default();
+		let mut ram = vec![0u8; 0x10000];
+		let mut irq = IrqSink::default();
+		setup_uhci_tablet_in_ram(&mut ram, &mut tab, &mut irq, 0);
+
+		// Enable keyboard on port 2 as well.
+		tab.port_sc2 = PORT_CCS | PORT_PE | PORT_SUSP | PORT_LINE_DPLUS | PORT_ALWAYS_ONE;
+		tab.kb_dev_address = 2;
+		tab.kb_configuration = 1;
+
+		// Guest puts controller in Global Suspend + Port 1 suspend with INTR_RESUME enabled.
+		tab.out16(&mut irq, IO_BASE + REG_USBINTR, INTR_IOC | INTR_RESUME);
+		tab.out16(&mut irq, IO_BASE + REG_PORTSC1, PORT_PE | PORT_SUSP);
+		tab.out16(&mut irq, IO_BASE + REG_USBCMD, CMD_EGSM);
+		assert!(!tab.is_running());
+		assert!(tab.is_active(), "configured tablet in UHCI suspend must stay active for wakeup");
+		assert!(tab.is_keyboard_active(), "configured keyboard in UHCI suspend must stay active for wakeup");
+
+		irq.events.clear();
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.set_absolute_position(&mut ctx, 100.0, 200.0, 1024.0, 768.0, 1, 0.0);
+		}
+		assert_ne!(tab.usb_sts & STS_RD, 0);
+		assert_ne!(tab.port_sc1 & PORT_RD, 0);
+		assert!(tab.is_report_pending());
+		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+
+		// Clear status/port RD and test keyboard wakeup on port 2.
+		tab.out16(&mut irq, IO_BASE + REG_USBSTS, STS_RD);
+		tab.out16(&mut irq, IO_BASE + REG_PORTSC2, PORT_PE | PORT_SUSP);
+		irq.events.clear();
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.inject_usb_key_scancode(&mut ctx, 0x1E, false);
+		}
+		assert_ne!(tab.usb_sts & STS_RD, 0);
+		assert_ne!(tab.port_sc2 & PORT_RD, 0);
+		assert!(!tab.kb_queue.is_empty());
+		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
 	}
 }

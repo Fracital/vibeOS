@@ -109,6 +109,7 @@ pub trait Engine {
 pub struct RustEngine {
 	pub m: Machine,
 	host_cursor_active: bool,
+	legacy_root_scan_enabled: bool,
 	last_mouse: Option<(i32, i32)>,
 	last_buttons: u8,
 	guest_mouse_sync: GuestKernelMouseSync,
@@ -126,6 +127,7 @@ impl RustEngine {
 		RustEngine {
 			m,
 			host_cursor_active: true,
+			legacy_root_scan_enabled: true,
 			last_mouse: None,
 			last_buttons: 0,
 			guest_mouse_sync: GuestKernelMouseSync::default(),
@@ -135,6 +137,12 @@ impl RustEngine {
 			last_cursor_poll: None,
 			last_cursor_shape: None,
 		}
+	}
+
+	/// Enables or disables the legacy `guest_windows::detect` RAM scan (useful for skipping
+	/// known-unsupported 32-bit guests such as NT 3.1/3.51, ReactOS, and BSD/Linux).
+	pub fn set_legacy_root_scan_enabled(&mut self, enabled: bool) {
+		self.legacy_root_scan_enabled = enabled;
 	}
 
 	fn screen_dimensions(&self) -> (u32, u32) {
@@ -175,11 +183,13 @@ impl RustEngine {
 				self.last_root_scan = None;
 			}
 		}
-		// guest_windows::detect only knows 32-bit pre-Win10 layouts; skip on 64-bit and >=1 GiB
-		// modern guests (Win7/8.1/10/11 use ModernCursorSuppressor) to avoid 776ms-1.3s RAM scans
-		// inside render(), and back off to 15s after a miss.
-		let skip_legacy_root_scan =
-			self.m.cpu.sys.long_mode() || self.m.board.hw.ram.len() >= 1024 * 1024 * 1024;
+		// guest_windows::detect only knows 32-bit Win16/Win9x/NT4/2k/XP/Win7 layouts; skip on
+		// known-unsupported guests (e.g. NT 3.51/3.1, ReactOS, BSD/Linux), 64-bit, and >=1 GiB
+		// modern guests (Win7/8.1/10/11 use ModernCursorSuppressor) to avoid 100ms-1.3s RAM
+		// scans inside render(), and back off to 15s after a miss.
+		let skip_legacy_root_scan = !self.legacy_root_scan_enabled
+			|| self.m.cpu.sys.long_mode()
+			|| self.m.board.hw.ram.len() >= 1024 * 1024 * 1024;
 		if !skip_legacy_root_scan
 			&& self.windows_root.is_none()
 			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(15))
@@ -423,8 +433,59 @@ impl Engine for RustEngine {
 	}
 }
 
+/// Returns false for guests known not to use `guest_windows::detect` layouts (NT 3.1/3.51,
+/// ReactOS, DOS/Win1-3.0, BSD/Linux) so `RustEngine::render` avoids a 100-400 ms RAM scan on frame 1.
+pub fn supports_legacy_window_scan(title: &str, snapshot: &str, vext: Option<&str>) -> bool {
+	let hay = format!(
+		"{} {} {}",
+		title.to_ascii_lowercase(),
+		snapshot.to_ascii_lowercase(),
+		vext.unwrap_or("").to_ascii_lowercase()
+	);
+	const UNSUPPORTED: &[&str] = &[
+		"winnt31",
+		"winnt35",
+		"nt 3.1",
+		"nt 3.5",
+		"reactos",
+		"openbsd",
+		"freebsd",
+		"netbsd",
+		"tinycore",
+		"kolibri",
+		"basiclinux",
+		"elks",
+		"msdos",
+		"freedos",
+		"drdos",
+		"psychdos",
+		"cpm386",
+		"freegem",
+		"86dos",
+		"win101",
+		"win203",
+		"win30",
+	];
+	!UNSUPPORTED.iter().any(|tag| hay.contains(tag))
+}
+
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn supports_legacy_window_scan_skips_unsupported_guests_only() {
+		assert!(!super::supports_legacy_window_scan("Windows NT 3.51", "https://pages.eli.gift/vibedos/states/winnt35.vds.br", Some("winnt351")));
+		assert!(!super::supports_legacy_window_scan("Windows NT 3.1", "winnt31.vds.br", Some("winnt31")));
+		assert!(!super::supports_legacy_window_scan("ReactOS", "reactos.vds.br", Some("reactos")));
+		assert!(!super::supports_legacy_window_scan("OpenBSD", "openbsd.vds.br", Some("openbsd")));
+
+		assert!(super::supports_legacy_window_scan("Windows NT 4.0", "winnt4.vds.br", Some("winnt4")));
+		assert!(super::supports_legacy_window_scan("Windows 2000", "win2k.vds.br", Some("win2k")));
+		assert!(super::supports_legacy_window_scan("Windows XP", "winxp.vds.br", Some("winxp")));
+		assert!(super::supports_legacy_window_scan("Windows 98", "win98.vds.br", Some("win98")));
+		assert!(super::supports_legacy_window_scan("Windows 3.1", "win31.vds.br", Some("win31")));
+		assert!(super::supports_legacy_window_scan("custom.vds.br", "custom.vds.br", None));
+	}
+
 	#[test]
 	fn key_chord_parser_handles_win_and_ctrl_shortcuts() {
 		let (mods, main) = crate::parse_key_chord("Win+R").unwrap();

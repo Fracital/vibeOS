@@ -260,9 +260,14 @@ export class ChunkedRemoteIdeBlockDevice implements IdeBlockDevice {
 		}
 		this.chunkCache.set(chunkIndex, normalized);
 		while (this.chunkCache.size > this.maxCachedChunks) {
-			const oldest = this.chunkCache.keys().next().value;
-			if (oldest === undefined || oldest === 0) break;
-			this.chunkCache.delete(oldest);
+			let evicted = false;
+			for (const key of this.chunkCache.keys()) {
+				if (key === 0) continue;
+				this.chunkCache.delete(key);
+				evicted = true;
+				break;
+			}
+			if (!evicted) break;
 		}
 	}
 
@@ -751,7 +756,8 @@ export class VibeDosDedicatedWorker {
 	private frameInFlight = false;
 	private lastFrameSentAtMs = 0;
 	private pendingFrameFlush = false;
-	private lastMouseStatusPollMs = 0;
+	private lastMouseStatusPollMs = -Infinity;
+	private lastCursorShapePollMs = -Infinity;
 	private lastAotIdleKey = '';
 	private aotIdleWarmups = 0;
 	// Boot turbo is for the cold-boot splash phase only. A restored snapshot is past boot,
@@ -1243,6 +1249,7 @@ export class VibeDosDedicatedWorker {
 			this.lastSerialInitEpoch = this.machine.serialMouse.getInitEpoch();
 			this.lastMouseScreenW = 0;
 			this.lastMouseScreenH = 0;
+			this.lastCursorShapePollMs = -Infinity;
 			this.sandboXpMouseActive = false;
 			this.guestMouseSync.reset();
 			this.xpCursorState.reset();
@@ -1688,6 +1695,7 @@ export class VibeDosDedicatedWorker {
 			this.lastSerialInitEpoch = machine.serialMouse.getInitEpoch();
 			this.lastMouseScreenW = 0;
 			this.lastMouseScreenH = 0;
+			this.lastCursorShapePollMs = -Infinity;
 			this.sandboXpMouseActive = false;
 			this.guestMouseSync.reset();
 			this.xpCursorState.reset();
@@ -1778,16 +1786,18 @@ export class VibeDosDedicatedWorker {
 
 		// Windows 95's VMMouse driver lands absolute packets 1 or 2 pixels off; with its kernel cursor
 		// known, the sync's pre-offset nudge (sent as a VMMouse relative packet) is exact.
-		if (
-			machine.vmmouse.isAbsoluteActive() &&
-			this.guestMouseSync.isActive() &&
-			this.guestMouseSync.apply(machine, tx, ty, mask)
-		) {
-			this.lastMouseX = tx;
-			this.lastMouseY = ty;
-			this.lastMouseButtons = mask;
-			this.maybeReportMouseStatus();
-			return;
+		if (machine.vmmouse.isAbsoluteActive() && this.guestMouseSync.isActive()) {
+			const synced = mask !== this.lastMouseButtons
+				? this.guestMouseSync.apply(machine, tx, ty, this.lastMouseButtons) &&
+					this.guestMouseSync.apply(machine, tx, ty, mask)
+				: this.guestMouseSync.apply(machine, tx, ty, mask);
+			if (synced) {
+				this.lastMouseX = tx;
+				this.lastMouseY = ty;
+				this.lastMouseButtons = mask;
+				this.maybeReportMouseStatus();
+				return;
+			}
 		}
 
 		// Hardware absolute pointers (VMMouse backdoor > USB HID Tablet) bypass relative corner-homing.
@@ -1809,12 +1819,27 @@ export class VibeDosDedicatedWorker {
 		}
 
 		// Direct kernel-RAM 1:1 cursor sync for Windows 1.01, 2.03, 3.0, 3.1, 95, 98, ME, NT 4.0, 2000, XP.
-		if (this.guestMouseSync.apply(machine, tx, ty, mask)) {
-			this.lastMouseX = tx;
-			this.lastMouseY = ty;
-			this.lastMouseButtons = mask;
-			this.maybeReportMouseStatus();
-			return;
+		// Never run full >=1 GiB RAM scans on modern 64-bit / Win7-11 guests while waiting for USB tablet enumeration.
+		const screenForSync = machine.getScreenSize();
+		const is64 = machine.cpu.isLongMode64();
+		const isModernCursorGuest = is64 || modernCursorSetFromDiskUrl(this.lastHdaRemote?.url) !== null;
+		const skipLegacySync =
+			isModernCursorGuest ||
+			(ram.length >= 1024 * 1024 * 1024 &&
+				!this.guestMouseSync.isActive() &&
+				!this.guestMouseSync.detect(ram, screenForSync.width, screenForSync.height, false, false));
+		if (!skipLegacySync) {
+			const synced = mask !== this.lastMouseButtons
+				? this.guestMouseSync.apply(machine, tx, ty, this.lastMouseButtons) &&
+					this.guestMouseSync.apply(machine, tx, ty, mask)
+				: this.guestMouseSync.apply(machine, tx, ty, mask);
+			if (synced) {
+				this.lastMouseX = tx;
+				this.lastMouseY = ty;
+				this.lastMouseButtons = mask;
+				this.maybeReportMouseStatus();
+				return;
+			}
 		}
 
 		const screen = machine.getScreenSize();
@@ -2045,6 +2070,9 @@ export class VibeDosDedicatedWorker {
 		const machine = this.machine;
 		const watch = this.guestWindowsWatch;
 		if (!machine || !watch) return;
+		if (this.splashHoldKind !== null) return;
+		if (machine.cpu.isLongMode64() || (machine.cpu.mmu.cr0 & 1) === 0) return;
+		if (!machine.svga.isEnabled() && machine.vga.isTextMode()) return;
 		const now = performance.now();
 		if (now - this.guestWindowsAtMs < watch.intervalMs) return;
 		this.guestWindowsAtMs = now;
@@ -2072,13 +2100,22 @@ export class VibeDosDedicatedWorker {
 			this.sandboXpMouseActive = true;
 		}
 		const screen = machine.getScreenSize();
+		const isGraphical = machine.svga.isEnabled() || !machine.vga.isTextMode();
 		const isModernCursorGuest = is64 || modernCursorSetFromDiskUrl(this.lastHdaRemote?.url) !== null;
-		const kernelMouseActive = isModernCursorGuest
+		const kernelMouseActive = isModernCursorGuest || !isGraphical
 			? false
 			: this.guestMouseSync.isActive() ||
 				this.guestMouseSync.detect(machine.memory.ram, screen.width, screen.height) !== null;
-		if (!isModernCursorGuest) this.reportXpCursorShape(machine);
-		this.reportModernCursorShape(machine);
+		// Throttle cursor-shape RAM readers so 120 Hz mouse moves cannot trigger 64 MiB/event scans
+		// while ModernGuestCursorState is locating or blanking cursor surfaces.
+		if (isGraphical && now - this.lastCursorShapePollMs >= MOUSE_STATUS_SLICE_INTERVAL_MS) {
+			this.lastCursorShapePollMs = now;
+			if (!isModernCursorGuest) this.reportXpCursorShape(machine);
+			const cr0 = machine.cpu.mmu.cr0;
+			if ((cr0 & 1) !== 0 && (cr0 & 0x80000000) !== 0) {
+				this.reportModernCursorShape(machine);
+			}
+		}
 		const active = this.sandboXpMouseActive || kernelMouseActive || machine.isGuestMouseActive();
 		const absolute = this.sandboXpMouseActive || kernelMouseActive || machine.isAbsoluteMouseActive();
 		const rawCapture = !this.sandboXpMouseActive && !kernelMouseActive && machine.isGuestRawCaptureActive();
@@ -2092,7 +2129,6 @@ export class VibeDosDedicatedWorker {
 			hwCursor.width > 0 &&
 			hwCursor.height > 0 &&
 			hwCursor.rgba !== null;
-		const isGraphical = machine.svga.isEnabled() || !machine.vga.isTextMode();
 		const softwareCursor = isGraphical && active && !hasHardwareCursor;
 
 		if (hwCursor.revision !== this.lastHwCursorRevision) {

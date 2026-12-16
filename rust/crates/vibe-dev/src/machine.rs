@@ -763,6 +763,9 @@ impl Hw {
 					IrqEvent::Lower(n) => {
 						self.chip.lower_irq(n);
 						if self.ioapic.is_level_triggered(n as i32) {
+							if n < 16 {
+								self.chip.irq_out.raise &= !(1 << n);
+							}
 							self.ioapic.lower_irq(n as i32);
 						}
 					}
@@ -1566,6 +1569,10 @@ pub struct Machine {
 	pub host_worker_threads: u32,
 	/// Whether artificial CPU/RAM/VRAM caps are lifted for this machine.
 	pub unrestricted_resources: bool,
+	/// Calibrated guest TSC frequency in Hz (`3 GHz` default, or `100 MHz` for restored legacy/vibeDos snapshots).
+	tsc_freq_hz: u64,
+	/// Sub-cycle nanosecond remainder accumulator for exact ns-to-TSC conversion.
+	tsc_rem_ns: u64,
 }
 
 /// A runner for compiled guest blocks, installed with `Machine::executor`. `execute` has the
@@ -2407,6 +2414,8 @@ impl Machine {
 			mouse_engine: MouseEngine::default(),
 			host_worker_threads,
 			unrestricted_resources: cfg.unrestricted_resources,
+			tsc_freq_hz: DEFAULT_HV_TSC_FREQ_HZ,
+			tsc_rem_ns: 0,
 		})
 	}
 
@@ -2425,6 +2434,7 @@ impl Machine {
 			"machine": {
 				"cpuCount": self.cpu.sys.cpu_count,
 				"guestTimeNs": hw.now_ns,
+				"tscFreqHz": self.tsc_freq_hz,
 			},
 			"cpu": export_cpu(&self.cpu),
 			"apCpus": self.ap_cpus.iter().map(export_cpu).collect::<Vec<_>>(),
@@ -2653,7 +2663,21 @@ impl Machine {
 		if meta["hyperv"].is_object() {
 			hyperv.import_state(&meta["hyperv"]);
 		}
-		let hv_ref_tsc = HvRefTscPage::new(DEFAULT_HV_TSC_FREQ_HZ as f64, 0);
+		let bsp_cycles = effective_tsc(&cpu);
+		let tsc_freq_hz = {
+			let explicit = num(&meta["machine"], "tscFreqHz");
+			if explicit > 0 {
+				explicit
+			} else if (guest_time_ns > 0 && bsp_cycles > 0 && (bsp_cycles as u128) * 2 < (guest_time_ns as u128))
+				|| (guest_time_ns == 0 && !meta["hyperv"].is_object() && bsp_cycles >= 1_000_000)
+			{
+				// vibeDos-booted and 100 MHz-calibrated snapshots run TSC at 1 cycle / 10 ns.
+				100_000_000
+			} else {
+				DEFAULT_HV_TSC_FREQ_HZ
+			}
+		};
+		let hv_ref_tsc = HvRefTscPage::new(tsc_freq_hz as f64, 0);
 		let mut serial_mouse = SerialMouse::default();
 		let serial_explicit = meta["serialMouse"].is_object() && meta["serialMouse"]["mouseAttached"].is_boolean();
 		if meta["serialMouse"].is_object() {
@@ -2858,6 +2882,8 @@ impl Machine {
 			mouse_engine: MouseEngine::default(),
 			host_worker_threads,
 			unrestricted_resources: cfg.unrestricted_resources,
+			tsc_freq_hz,
+			tsc_rem_ns: 0,
 		})
 	}
 
@@ -2887,6 +2913,23 @@ impl Machine {
 		self.active_runnable_vcpus().min(self.host_worker_threads.max(1))
 	}
 
+	/// Converts elapsed guest/host nanoseconds to TSC cycles at `self.tsc_freq_hz`,
+	/// keeping any sub-cycle remainder in `self.tsc_rem_ns`, and applies it uniformly to BSP and APs.
+	#[inline]
+	fn advance_all_tsc_ns(&mut self, ns: u64) {
+		if ns == 0 {
+			return;
+		}
+		let total = (ns as u128) * (self.tsc_freq_hz as u128) + (self.tsc_rem_ns as u128);
+		let cycles = (total / 1_000_000_000) as u64;
+		self.tsc_rem_ns = (total % 1_000_000_000) as u64;
+		let next_tsc = effective_tsc(&self.cpu).wrapping_add(cycles);
+		set_effective_tsc(&mut self.cpu, next_tsc);
+		for ap in &mut self.ap_cpus {
+			set_effective_tsc(ap, next_tsc);
+		}
+	}
+
 	/// Advances the PIT (and the RTC and TSC with it) to host time `now`.
 	/// Clamps single-step host time deltas to 100 ms so post-restore pauses or backgrounded
 	/// tabs never inject multi-second TSC or timer spikes. Returns the clamped elapsed ns.
@@ -2901,10 +2944,7 @@ impl Machine {
 		let ticks_f = dt.as_secs_f64() * PIT_HZ + self.pit_frac;
 		let ticks = ticks_f.floor() as i64;
 		self.pit_frac = ticks_f - ticks as f64;
-		self.cpu.sys.tsc = self.cpu.sys.tsc.wrapping_add(dt_ns.saturating_mul(3));
-		for ap in &mut self.ap_cpus {
-			ap.sys.tsc = self.cpu.sys.tsc;
-		}
+		self.advance_all_tsc_ns(dt_ns);
 		if ticks <= 0 {
 			return dt_ns;
 		}
@@ -3264,11 +3304,7 @@ impl Machine {
 	fn sync_warp_tsc(&mut self) {
 		let warp_ns = std::mem::take(&mut self.board.hw.pit_warp_tsc_ns);
 		if warp_ns > 0 {
-			let next_tsc = effective_tsc(&self.cpu).wrapping_add(warp_ns.saturating_mul(3));
-			set_effective_tsc(&mut self.cpu, next_tsc);
-			for ap in &mut self.ap_cpus {
-				set_effective_tsc(ap, next_tsc);
-			}
+			self.advance_all_tsc_ns(warp_ns);
 		}
 	}
 
@@ -3590,11 +3626,7 @@ impl Machine {
 						hw.chip.raise_irq(0);
 						hw.tick_rtc();
 					}
-					let next_tsc = effective_tsc(&self.cpu).wrapping_add(wait_ns.saturating_mul(3));
-					set_effective_tsc(&mut self.cpu, next_tsc);
-					for ap in &mut self.ap_cpus {
-						set_effective_tsc(ap, next_tsc);
-					}
+					self.advance_all_tsc_ns(wait_ns);
 					self.idle_devices(wait_ns);
 					warp_rounds += 1;
 					if !self.all_cpus_halted() {
@@ -3640,11 +3672,7 @@ impl Machine {
 					hw.chip.raise_irq(0);
 					hw.tick_rtc();
 				}
-				let next_tsc = effective_tsc(&self.cpu).wrapping_add(wait_ns.saturating_mul(3));
-				set_effective_tsc(&mut self.cpu, next_tsc);
-				for ap in &mut self.ap_cpus {
-					set_effective_tsc(ap, next_tsc);
-				}
+				self.advance_all_tsc_ns(wait_ns);
 				self.idle_devices(wait_ns);
 				done += 1;
 			}
@@ -4958,5 +4986,119 @@ mod tests {
 		}
 		assert_eq!(m.board.hw.vmmouse.queue_len(), 0, "Win95 VMMouse driver should drain queue via port 0x5658");
 		assert_eq!(m.board.hw.chip.kbd_queue_len().1, 0, "Win95 PS/2 AUX doorbell should be drained");
+	}
+
+	#[test]
+	fn restored_100mhz_snapshot_preserves_100mhz_tsc_and_smp_ap_sync() {
+		let ram_size = 0x20_0000usize;
+		let ram = vec![0u8; ram_size];
+		let vram = vec![0u8; 4 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		// tiny10/tiny11-style 100 MHz snapshot: ~1 cycle per 10 ns of guestTimeNs.
+		let meta = serde_json::json!({
+			"version": 1,
+			"machine": { "cpuCount": 2, "guestTimeNs": 160_000_000_000u64 },
+			"cpu": {
+				"regs": [0, 0, 0, 0, 0x7C00u32, 0, 0, 0],
+				"eip": 0x7C00u32,
+				"eflags": 0x202u32,
+				"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+				"gdtr": { "base": 0, "limit": 0xFFFF },
+				"idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0],
+				"segCache": [],
+				"dr": [0, 0, 0, 0, 0, 0, 0, 0],
+				"msrs": [],
+				"halted": false,
+				"irqInhibit": false,
+				"apicId": 0,
+				"cpuCount": 2,
+				"cycles": 16_000_000_000u64,
+				"cpl": 0,
+			},
+			"apCpus": [{
+				"regs": [0, 0, 0, 0, 0x7C00u32, 0, 0, 0],
+				"eip": 0x7C00u32,
+				"eflags": 0x202u32,
+				"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+				"gdtr": { "base": 0, "limit": 0xFFFF },
+				"idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0],
+				"segCache": [],
+				"dr": [0, 0, 0, 0, 0, 0, 0, 0],
+				"msrs": [],
+				"halted": true,
+				"irqInhibit": false,
+				"apicId": 1,
+				"cpuCount": 2,
+				"cycles": 16_000_000_000u64,
+				"cpl": 0,
+			}],
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"vga": {},
+			"svga": {},
+			"pci": {},
+			"bios": {},
+			"apic": { "apicId": 0, "svr": 0x1FF },
+		});
+		let vds = snapshot::serialize(&meta, &ram, &vram, &planes).unwrap();
+		let mut m = Machine::restore(&vds, MachineConfig::default()).unwrap();
+		assert_eq!(m.tsc_freq_hz, 100_000_000);
+		assert_eq!(m.board.hw.hv_ref_tsc.tsc_freq_hz, 100_000_000.0);
+
+		// Simulate icount divergence between BSP and AP before advance_time.
+		m.cpu.sys.icount = 5000;
+		m.ap_cpus[0].sys.icount = 1200;
+		let before_bsp = effective_tsc(&m.cpu);
+		let next_now = m.pit_time + Duration::from_millis(50);
+		m.advance_time(next_now);
+		// 50 ms at 100 MHz = 5,000,000 cycles (not 150,000,000 at 3 GHz).
+		assert_eq!(effective_tsc(&m.cpu) - before_bsp, 5_000_000);
+		assert_eq!(effective_tsc(&m.ap_cpus[0]), effective_tsc(&m.cpu));
+
+		// Round-trip save/restore preserves 100 MHz tscFreqHz.
+		let saved = m.save().unwrap();
+		let m2 = Machine::restore(&saved, MachineConfig::default()).unwrap();
+		assert_eq!(m2.tsc_freq_hz, 100_000_000);
+	}
+
+	#[test]
+	fn service_slow_raise_then_lower_level_irq_stays_lowered() {
+		let mut m = Machine::restore(
+			&snapshot::serialize(
+				&serde_json::json!({
+					"version": 1,
+					"cpu": {
+						"regs": [0, 0, 0, 0, 0x7C00u32, 0, 0, 0], "eip": 0x7C00u32, "eflags": 0x202u32,
+						"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+						"gdtr": { "base": 0, "limit": 0xFFFF }, "idtr": { "base": 0, "limit": 0x3FF },
+						"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+						"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+						"sregs": [0, 0, 0, 0, 0, 0], "segCache": [], "dr": [0, 0, 0, 0, 0, 0, 0, 0], "msrs": [],
+						"halted": false, "irqInhibit": false, "apicId": 0, "cpuCount": 1, "cycles": 0, "cpl": 0,
+					},
+					"memory": { "ramSize": 0x20_0000usize, "a20Enabled": true },
+					"vga": {}, "svga": {}, "pci": {}, "bios": {},
+					"ioApic": {
+						"redirLo": [0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80A1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+						"redirHi": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+					},
+				}),
+				&vec![0u8; 0x20_0000],
+				&vec![0u8; 4 << 20],
+				&[vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]],
+			).unwrap(),
+			MachineConfig::default(),
+		).unwrap();
+
+		m.board.hw.irq.raise(10);
+		m.board.hw.irq.lower(10);
+		m.board.hw.service();
+		assert_eq!(m.board.hw.chip.irq_out.raise & (1 << 10), 0);
+		assert_eq!(m.board.hw.lapic.irr[0xA1 >> 5] & (1 << (0xA1 & 31)), 0);
 	}
 }
