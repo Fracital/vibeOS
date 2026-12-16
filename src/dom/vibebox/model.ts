@@ -926,7 +926,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 512,
 		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'cdrom', 'fda'],
-		stateImageUrl: 'https://pages.eli.gift/vibedos/states/winnt35.vds.br',
+		stateImageUrl: '/vibedos-states/winnt35.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',

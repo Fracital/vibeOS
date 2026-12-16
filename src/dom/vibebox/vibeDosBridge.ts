@@ -349,7 +349,9 @@ const WIN2K_EARLY_BOOT_PACK_IDS: readonly number[] = [
 	0, 1, 7, 67, 86, 87, 143, 145, 164, 165, 222, 232, 236, 249, 250, 251, 252, 257, 263, 275, 277,
 ];
 
-const SNAPSHOT_CACHE_NAME = 'vibebox-snapshots-v1';
+const SNAPSHOT_CACHE_NAME = 'vibebox-snapshots-v21';
+const LEGACY_SNAPSHOT_CACHE_NAMES = ['vibebox-snapshots-v1'];
+let legacySnapshotCachesPurged = false;
 const snapshotPrefetchInFlight = new Map<string, Promise<void>>();
 const snapshotRevalidateInFlight = new Set<string>();
 
@@ -358,6 +360,12 @@ async function openSnapshotCache(): Promise<Cache | null> {
 		return null;
 	}
 	try {
+		if (!legacySnapshotCachesPurged && typeof caches.delete === 'function') {
+			legacySnapshotCachesPurged = true;
+			for (const oldName of LEGACY_SNAPSHOT_CACHE_NAMES) {
+				void caches.delete(oldName).catch(() => {});
+			}
+		}
 		return await caches.open(SNAPSHOT_CACHE_NAME);
 	} catch {
 		return null;
