@@ -52,6 +52,7 @@ const {
 	normalizeExeFrameRgba,
 	resolveWin32KeyCode,
 	resolveExeBundle,
+	compatProfileForEdition,
 	parseCoExecEventsJson,
 } = await import('./vibeExeCoExecutor.ts');
 const { VibeNativeWinSession } = await import('./vibeNativeWinSession.ts');
@@ -832,4 +833,200 @@ test('Audacity routes to real vapp-audacity@win2k and compositeWin32TreeFrame co
 	// Pixel inside child (7, 6) is composited blue #0078D7.
 	const hitOff = (6 * 40 + 7) * 4;
 	assert.deepEqual([...composited.rgba.subarray(hitOff, hitOff + 4)], [0x00, 0x78, 0xd7, 255]);
+});
+
+test('cross-edition fallback .vab propagates active guest edition and GetSysColor matches every Windows era', async () => {
+	// 1. compatProfileForEdition preserves distinct Windows eras without collapsing Win8.1/Win11/Win98/Win3.1.
+	assert.equal(compatProfileForEdition('win31'), 'win95');
+	assert.equal(compatProfileForEdition('win95'), 'win95');
+	assert.equal(compatProfileForEdition('win98'), 'win98');
+	assert.equal(compatProfileForEdition('winme'), 'winme');
+	assert.equal(compatProfileForEdition('winnt4'), 'winnt4');
+	assert.equal(compatProfileForEdition('win2k'), 'win2k');
+	assert.equal(compatProfileForEdition('winxp'), 'winxp');
+	assert.equal(compatProfileForEdition('win7'), 'win7');
+	assert.equal(compatProfileForEdition('win81'), 'win81');
+	assert.equal(compatProfileForEdition('win10'), 'win10');
+	assert.equal(compatProfileForEdition('win11'), 'win11');
+
+	// 2. Booting a WinXP fallback bundle (vapp-mspaint@winxp) inside Win11/Win8.1/Win7/Win98/Win3.1
+	// passes the ACTIVE guest edition (not the bundle's winxp targetEdition) to spawnBackend.
+	const mockIndex = {
+		version: 1,
+		bundles: {
+			'vapp-mspaint@winxp': {
+				id: 'vapp-mspaint',
+				os: 'winxp',
+				exe: 'mspaint.exe',
+				url: '/app-bundles/vapp-mspaint@winxp.vab',
+				size: 1024,
+			},
+		},
+	};
+	for (const guestEd of ['win31', 'win95', 'win98', 'win7', 'win81', 'win10', 'win11']) {
+		let captured = null;
+		const coexec = new VibeExeCoExecutor({
+			edition: guestEd,
+			onSurface: () => {},
+			loadBundleIndex: async () => mockIndex,
+			spawnBackend: async (req) => {
+				captured = req;
+				return { sendPointer() {}, sendKey() {}, resize() {}, dispose() {} };
+			},
+		});
+		coexec.handleEvent({ type: 'open', winId: 77, exe: 'mspaint.exe' });
+		await new Promise((r) => setTimeout(r, 15));
+		assert.ok(captured, `spawnBackend must fire for ${guestEd}`);
+		assert.equal(captured.resolved.bundleKey, 'vapp-mspaint@winxp');
+		assert.equal(captured.resolved.targetEdition, 'winxp');
+		assert.equal(captured.guestEdition, guestEd, `guestEdition must stay ${guestEd}`);
+		assert.equal(captured.event.edition, guestEd, `event.edition must stay ${guestEd}`);
+		coexec.dispose();
+	}
+
+	// 3. GdiEngine.setCompatProfile emits era-authentic GetSysColor values for every Windows era.
+	const { GdiEngine } = await import('../../nt/x86hle/gdi.ts');
+	const gdi = new GdiEngine();
+
+	gdi.setCompatProfile('win31');
+	assert.equal(gdi.getSysColor(15), 0x00c0_c0c0); // COLOR_3DFACE #c0c0c0
+	assert.equal(gdi.getSysColor(2), 0x0080_0000); // COLOR_ACTIVECAPTION #000080
+	assert.equal(gdi.getSysColor(13), 0x0080_0000); // COLOR_HIGHLIGHT #000080
+
+	gdi.setCompatProfile('win98');
+	assert.equal(gdi.getSysColor(15), 0x00c0_c0c0);
+	assert.equal(gdi.getSysColor(27), 0x00d0_8410); // COLOR_GRADIENTACTIVECAPTION #1084d0
+
+	gdi.setCompatProfile('win2k');
+	assert.equal(gdi.getSysColor(15), 0x00c8_d0d4); // #d4d0c8
+
+	gdi.setCompatProfile('winxp');
+	assert.equal(gdi.getSysColor(15), 0x00d8_e9ec); // #ece9d8
+	assert.equal(gdi.getSysColor(2), 0x00e3_5400); // #0054e3 Luna blue
+	assert.equal(gdi.getSysColor(13), 0x00c5_6a31); // #316ac5
+
+	gdi.setCompatProfile('win7');
+	assert.equal(gdi.getSysColor(15), 0x00f0_f0f0);
+	assert.equal(gdi.getSysColor(13), 0x00ff_9933); // #3399ff
+
+	gdi.setCompatProfile('win81');
+	assert.equal(gdi.getSysColor(15), 0x00f0_f0f0);
+	assert.equal(gdi.getSysColor(13), 0x00ff_9933);
+
+	gdi.setCompatProfile('win10');
+	assert.equal(gdi.getSysColor(15), 0x00f0_f0f0);
+	assert.equal(gdi.getSysColor(13), 0x00d7_7800); // #0078d7
+
+	gdi.setCompatProfile('win11');
+	assert.equal(gdi.getSysColor(15), 0x00f3_f3f3); // #f3f3f3 Mica
+	assert.equal(gdi.getSysColor(13), 0x00c0_6700); // #0067c0
+});
+
+test('prepareWin32CoExecLaunchArgs adds /e,C:\\ for explorer.exe and compositeWin32TreeFrame rasterizes standard Win32 child controls with era palette', async () => {
+	const {
+		prepareWin32CoExecLaunchArgs,
+		compositeWin32TreeFrame,
+		getEraCompositePalette,
+	} = await import('./vibeExeCoExecutor.ts');
+
+	// 1. explorer.exe without explicit args gets /e,C:\ so it opens CabinetWClass instead of Shell_TrayWnd
+	const expDefault = prepareWin32CoExecLaunchArgs('explorer.exe', 'C:\\WINDOWS\\explorer.exe');
+	assert.equal(expDefault.commandLine, 'C:\\WINDOWS\\explorer.exe /e,C:\\');
+	assert.deepEqual(expDefault.args, ['/e,C:\\']);
+
+	const expExplicit = prepareWin32CoExecLaunchArgs('explorer.exe', 'explorer.exe /root,D:\\', ['/root,D:\\']);
+	assert.equal(expExplicit.commandLine, 'explorer.exe /root,D:\\');
+	assert.deepEqual(expExplicit.args, ['/root,D:\\']);
+
+	const notepadSpec = prepareWin32CoExecLaunchArgs('notepad.exe', 'notepad.exe');
+	assert.equal(notepadSpec.commandLine, 'notepad.exe');
+	assert.equal(notepadSpec.args, undefined);
+
+	// 2. compositeWin32TreeFrame rasterizes DOM-backed standard controls (calc.exe / sndvol32 / dxdiag)
+	const w = 260;
+	const h = 180;
+	const makeBg = (r, g, b) => {
+		const rgba = new Uint8Array(w * h * 4);
+		for (let i = 0; i < w * h; i++) {
+			rgba[i * 4] = r;
+			rgba[i * 4 + 1] = g;
+			rgba[i * 4 + 2] = b;
+			rgba[i * 4 + 3] = 255;
+		}
+		return rgba;
+	};
+
+	const tree = [
+		{
+			hwnd: 100,
+			className: 'SciCalc',
+			visible: true,
+			rect: { left: 0, top: 0, right: w, bottom: h },
+			children: [
+				{
+					hwnd: 101,
+					className: 'EDIT',
+					text: '0.',
+					style: 0x0002, // ES_RIGHT
+					visible: true,
+					rect: { left: 10, top: 10, right: 240, bottom: 34 },
+				},
+				{
+					hwnd: 102,
+					className: 'BUTTON',
+					text: '7',
+					style: 0x0000,
+					visible: true,
+					rect: { left: 10, top: 44, right: 50, bottom: 72 },
+				},
+				{
+					hwnd: 103,
+					className: 'msctls_trackbar32',
+					style: 0x0002, // TBS_VERT
+					visible: true,
+					rect: { left: 60, top: 44, right: 92, bottom: 130 },
+					trackbar: { min: 0, max: 100, pos: 50 },
+				},
+				{
+					hwnd: 104,
+					className: 'SysTabControl32',
+					visible: true,
+					rect: { left: 100, top: 44, right: 246, bottom: 140 },
+					tabs: { items: ['System', 'Display'], selectedIndex: 0 },
+				},
+				{
+					hwnd: 105,
+					className: 'msctls_statusbar32',
+					visible: true,
+					rect: { left: 0, top: 158, right: w, bottom: h },
+					statusParts: ['Ready', '100%'],
+					statusPartWidths: [140, -1],
+				},
+			],
+		},
+	];
+
+	for (const edition of ['win95', 'winxp', 'win11']) {
+		const pal = getEraCompositePalette(edition);
+		const hwndFrames = new Map([
+			[100, { width: w, height: h, rgba: makeBg(pal.face[0], pal.face[1], pal.face[2]) }],
+		]);
+		const composited = compositeWin32TreeFrame(100, tree, hwndFrames, edition);
+		assert.ok(composited);
+		const uniqueColors = new Set();
+		for (let i = 0; i < composited.rgba.length; i += 4) {
+			uniqueColors.add(
+				(composited.rgba[i] << 16) | (composited.rgba[i + 1] << 8) | composited.rgba[i + 2],
+			);
+		}
+		assert.ok(
+			uniqueColors.size >= 4,
+			`Expected multi-color rasterized Win32 controls on ${edition}, got ${uniqueColors.size} colors`,
+		);
+		// Verify EDIT interior at (20, 20) is white (#ffffff)
+		const editOff = (20 * w + 20) * 4;
+		assert.equal(composited.rgba[editOff], 255);
+		assert.equal(composited.rgba[editOff + 1], 255);
+		assert.equal(composited.rgba[editOff + 2], 255);
+	}
 });

@@ -451,6 +451,7 @@ export interface CoExecBackendSpawnRequest {
 	winId: number;
 	resolved: CoExecResolvedBundle;
 	event: CoExecOpenEvent;
+	guestEdition?: string;
 	onFrame: (rgba: Uint8Array, width: number, height: number) => void;
 	onExit: (code: number) => void;
 	onError: (message: string) => void;
@@ -546,7 +547,7 @@ function normalizeEditionSlug(raw: string | undefined): string {
 	if (!s) return 'winxp';
 	if (s.includes('win11') || s.includes('tiny11')) return 'win11';
 	if (s.includes('win10') || s.includes('tiny10')) return 'win10';
-	if (s.includes('win81') || s.includes('tiny81') || s.includes('win8')) return 'win7';
+	if (s.includes('win81') || s.includes('tiny81') || s.includes('win8')) return 'win81';
 	if (s.includes('win7') || s.includes('tiny7') || s.includes('vista')) return 'win7';
 	if (s.includes('winxp') || s === 'xp') return 'winxp';
 	if (s.includes('win2k') || s.includes('2000')) return 'win2k';
@@ -554,12 +555,16 @@ function normalizeEditionSlug(raw: string | undefined): string {
 	if (s.includes('win98')) return 'win98';
 	if (s.includes('win95')) return 'win95';
 	if (s.includes('winnt4') || s.includes('nt4')) return 'winnt4';
+	if (s.includes('win31') || s.includes('win3.1') || s === '3.1') return 'win31';
 	return s;
 }
 
 function buildEditionFallbackList(edition?: string): string[] {
 	const primary = normalizeEditionSlug(edition);
 	const list: string[] = [primary];
+	if (primary === 'win81') {
+		list.push('win7');
+	}
 	for (const ed of EDITION_FALLBACK_ORDER) {
 		if (!list.includes(ed)) list.push(ed);
 	}
@@ -849,20 +854,27 @@ export function parseCoExecEventsJson(eventsJson: string | null | undefined): Co
 	}
 }
 
-function compatProfileForEdition(edition: string): Win32CompatProfile {
+export function compatProfileForEdition(edition: string): Win32CompatProfile {
 	switch (normalizeEditionSlug(edition)) {
+		case 'win31':
 		case 'win95':
-		case 'win98':
-		case 'winme':
 			return 'win95';
-		case 'win2k':
+		case 'win98':
+			return 'win98';
+		case 'winme':
+			return 'winme';
 		case 'winnt4':
+			return 'winnt4';
+		case 'win2k':
 			return 'win2k';
 		case 'win7':
 			return 'win7';
+		case 'win81':
+			return 'win81';
 		case 'win10':
-		case 'win11':
 			return 'win10';
+		case 'win11':
+			return 'win11';
 		case 'winxp':
 		default:
 			return 'winxp';
@@ -1060,11 +1072,33 @@ async function collectDirFiles(fs: NtFsLike, dirPath: string, out: Record<string
 export interface Win32TreeCompositeNode {
 	hwnd: number;
 	parentHwnd?: number;
+	className?: string;
+	text?: string;
+	style?: number;
+	exStyle?: number;
 	x?: number;
 	y?: number;
 	width?: number;
 	height?: number;
+	rect?: { left: number; top: number; right: number; bottom: number };
 	visible?: boolean;
+	enabled?: boolean;
+	isStandardControl?: boolean;
+	tabs?: { items: string[]; selectedIndex: number };
+	listView?: {
+		columns: Array<{ text: string; width: number }>;
+		rows: string[][];
+		selectedIndex: number;
+	};
+	treeView?: {
+		nodes: Array<{ text: string; expanded?: boolean; depth?: number }>;
+		selectedHItem?: number;
+	};
+	statusParts?: string[];
+	statusPartWidths?: number[];
+	listItems?: string[];
+	selectedIndex?: number;
+	trackbar?: { min: number; max: number; pos: number };
 	children?: Win32TreeCompositeNode[];
 }
 
@@ -1072,6 +1106,493 @@ export interface Win32HwndFramebuffer {
 	width: number;
 	height: number;
 	rgba: Uint8Array;
+}
+
+type RgbTuple = readonly [number, number, number];
+
+interface EraCompositePalette {
+	face: RgbTuple;
+	window: RgbTuple;
+	windowText: RgbTuple;
+	btnText: RgbTuple;
+	grayText: RgbTuple;
+	hilight: RgbTuple;
+	shadow: RgbTuple;
+	dkShadow: RgbTuple;
+	accent: RgbTuple;
+	accentText: RgbTuple;
+	modernFlat: boolean;
+}
+
+export function getEraCompositePalette(edition?: string): EraCompositePalette {
+	const norm = normalizeEditionSlug(edition);
+	switch (norm) {
+		case 'win31':
+		case 'win95':
+		case 'win98':
+		case 'winme':
+		case 'winnt4':
+			return {
+				face: [0xc0, 0xc0, 0xc0],
+				window: [0xff, 0xff, 0xff],
+				windowText: [0x00, 0x00, 0x00],
+				btnText: [0x00, 0x00, 0x00],
+				grayText: [0x80, 0x80, 0x80],
+				hilight: [0xff, 0xff, 0xff],
+				shadow: [0x80, 0x80, 0x80],
+				dkShadow: [0x00, 0x00, 0x00],
+				accent: [0x00, 0x00, 0x80],
+				accentText: [0xff, 0xff, 0xff],
+				modernFlat: false,
+			};
+		case 'win2k':
+			return {
+				face: [0xd4, 0xd0, 0xc8],
+				window: [0xff, 0xff, 0xff],
+				windowText: [0x00, 0x00, 0x00],
+				btnText: [0x00, 0x00, 0x00],
+				grayText: [0x80, 0x80, 0x80],
+				hilight: [0xff, 0xff, 0xff],
+				shadow: [0x80, 0x80, 0x80],
+				dkShadow: [0x40, 0x40, 0x40],
+				accent: [0x0a, 0x24, 0x6a],
+				accentText: [0xff, 0xff, 0xff],
+				modernFlat: false,
+			};
+		case 'win7':
+			return {
+				face: [0xf0, 0xf0, 0xf0],
+				window: [0xff, 0xff, 0xff],
+				windowText: [0x00, 0x00, 0x00],
+				btnText: [0x00, 0x00, 0x00],
+				grayText: [0x6d, 0x6d, 0x6d],
+				hilight: [0xff, 0xff, 0xff],
+				shadow: [0xa0, 0xa0, 0xa0],
+				dkShadow: [0x69, 0x69, 0x69],
+				accent: [0x33, 0x99, 0xff],
+				accentText: [0xff, 0xff, 0xff],
+				modernFlat: false,
+			};
+		case 'win81':
+		case 'win10':
+			return {
+				face: [0xf0, 0xf0, 0xf0],
+				window: [0xff, 0xff, 0xff],
+				windowText: [0x00, 0x00, 0x00],
+				btnText: [0x00, 0x00, 0x00],
+				grayText: [0x6d, 0x6d, 0x6d],
+				hilight: [0xff, 0xff, 0xff],
+				shadow: [0xad, 0xad, 0xad],
+				dkShadow: [0x7a, 0x7a, 0x7a],
+				accent: [0x00, 0x78, 0xd7],
+				accentText: [0xff, 0xff, 0xff],
+				modernFlat: true,
+			};
+		case 'win11':
+			return {
+				face: [0xf3, 0xf3, 0xf3],
+				window: [0xff, 0xff, 0xff],
+				windowText: [0x1a, 0x1a, 0x1a],
+				btnText: [0x1a, 0x1a, 0x1a],
+				grayText: [0x76, 0x76, 0x76],
+				hilight: [0xff, 0xff, 0xff],
+				shadow: [0xcc, 0xcc, 0xcc],
+				dkShadow: [0x8a, 0x8a, 0x8a],
+				accent: [0x00, 0x67, 0xc0],
+				accentText: [0xff, 0xff, 0xff],
+				modernFlat: true,
+			};
+		case 'winxp':
+		default:
+			return {
+				face: [0xec, 0xe9, 0xd8],
+				window: [0xff, 0xff, 0xff],
+				windowText: [0x00, 0x00, 0x00],
+				btnText: [0x00, 0x00, 0x00],
+				grayText: [0xac, 0xa8, 0x99],
+				hilight: [0xff, 0xff, 0xff],
+				shadow: [0xac, 0xa8, 0x99],
+				dkShadow: [0x71, 0x6f, 0x64],
+				accent: [0x31, 0x6a, 0xc5],
+				accentText: [0xff, 0xff, 0xff],
+				modernFlat: false,
+			};
+	}
+}
+
+// Compact 5x7 uppercase/ASCII bitmap glyphs for rasterizing standard Win32 child controls
+// (BUTTON, EDIT, STATIC, COMBOBOX, LISTBOX, SysTabControl32, msctls_trackbar32, etc.)
+const CTRL_FONT_5X7: Record<string, readonly number[]> = {
+	' ': [0, 0, 0, 0, 0, 0, 0],
+	'!': [4, 4, 4, 4, 4, 0, 4],
+	'%': [17, 18, 4, 8, 17, 0, 0],
+	'(': [2, 4, 8, 8, 8, 4, 2],
+	')': [8, 4, 2, 2, 2, 4, 8],
+	'*': [0, 4, 21, 14, 21, 4, 0],
+	'+': [0, 4, 4, 31, 4, 4, 0],
+	',': [0, 0, 0, 0, 4, 4, 8],
+	'-': [0, 0, 0, 31, 0, 0, 0],
+	'.': [0, 0, 0, 0, 0, 6, 6],
+	'/': [1, 2, 2, 4, 8, 8, 16],
+	'0': [14, 17, 19, 21, 25, 17, 14],
+	'1': [4, 12, 4, 4, 4, 4, 14],
+	'2': [14, 17, 1, 6, 8, 16, 31],
+	'3': [30, 1, 1, 14, 1, 1, 30],
+	'4': [2, 6, 10, 18, 31, 2, 2],
+	'5': [31, 16, 30, 1, 1, 17, 14],
+	'6': [14, 16, 30, 17, 17, 17, 14],
+	'7': [31, 1, 2, 4, 8, 8, 8],
+	'8': [14, 17, 17, 14, 17, 17, 14],
+	'9': [14, 17, 17, 15, 1, 2, 12],
+	':': [0, 6, 6, 0, 6, 6, 0],
+	'=': [0, 0, 31, 0, 31, 0, 0],
+	'?': [14, 17, 2, 4, 4, 0, 4],
+	A: [14, 17, 17, 31, 17, 17, 17],
+	B: [30, 17, 17, 30, 17, 17, 30],
+	C: [14, 17, 16, 16, 16, 17, 14],
+	D: [28, 18, 17, 17, 17, 18, 28],
+	E: [31, 16, 16, 30, 16, 16, 31],
+	F: [31, 16, 16, 30, 16, 16, 16],
+	G: [14, 17, 16, 23, 17, 17, 15],
+	H: [17, 17, 17, 31, 17, 17, 17],
+	I: [14, 4, 4, 4, 4, 4, 14],
+	J: [7, 2, 2, 2, 18, 18, 12],
+	K: [17, 18, 20, 24, 20, 18, 17],
+	L: [16, 16, 16, 16, 16, 16, 31],
+	M: [17, 27, 21, 21, 17, 17, 17],
+	N: [17, 25, 21, 19, 17, 17, 17],
+	O: [14, 17, 17, 17, 17, 17, 14],
+	P: [30, 17, 17, 30, 16, 16, 16],
+	Q: [14, 17, 17, 17, 21, 18, 13],
+	R: [30, 17, 17, 30, 20, 18, 17],
+	S: [15, 16, 16, 14, 1, 1, 30],
+	T: [31, 4, 4, 4, 4, 4, 4],
+	U: [17, 17, 17, 17, 17, 17, 14],
+	V: [17, 17, 17, 17, 17, 10, 4],
+	W: [17, 17, 17, 21, 21, 27, 17],
+	X: [17, 17, 10, 4, 10, 17, 17],
+	Y: [17, 17, 10, 4, 4, 4, 4],
+	Z: [31, 1, 2, 4, 8, 16, 31],
+	'\\': [16, 8, 8, 4, 2, 2, 1],
+	_: [0, 0, 0, 0, 0, 0, 31],
+};
+
+function fillRectRgba(
+	out: Uint8Array,
+	pw: number,
+	ph: number,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	rgb: RgbTuple
+): void {
+	const x0 = Math.max(0, x | 0);
+	const y0 = Math.max(0, y | 0);
+	const x1 = Math.min(pw, (x + w) | 0);
+	const y1 = Math.min(ph, (y + h) | 0);
+	if (x0 >= x1 || y0 >= y1) return;
+	const [r, g, b] = rgb;
+	for (let py = y0; py < y1; py++) {
+		let off = (py * pw + x0) * 4;
+		for (let px = x0; px < x1; px++) {
+			out[off] = r;
+			out[off + 1] = g;
+			out[off + 2] = b;
+			out[off + 3] = 255;
+			off += 4;
+		}
+	}
+}
+
+function drawBevelRgba(
+	out: Uint8Array,
+	pw: number,
+	ph: number,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	sunken: boolean,
+	pal: EraCompositePalette
+): void {
+	if (w < 2 || h < 2) return;
+	if (pal.modernFlat) {
+		const border = sunken ? pal.dkShadow : pal.shadow;
+		fillRectRgba(out, pw, ph, x, y, w, 1, border);
+		fillRectRgba(out, pw, ph, x, y + h - 1, w, 1, border);
+		fillRectRgba(out, pw, ph, x, y, 1, h, border);
+		fillRectRgba(out, pw, ph, x + w - 1, y, 1, h, border);
+		return;
+	}
+	const tlOuter = sunken ? pal.shadow : pal.hilight;
+	const brOuter = sunken ? pal.hilight : pal.dkShadow;
+	const tlInner = sunken ? pal.dkShadow : pal.face;
+	const brInner = sunken ? pal.face : pal.shadow;
+	fillRectRgba(out, pw, ph, x, y, w, 1, tlOuter);
+	fillRectRgba(out, pw, ph, x, y, 1, h, tlOuter);
+	fillRectRgba(out, pw, ph, x, y + h - 1, w, 1, brOuter);
+	fillRectRgba(out, pw, ph, x + w - 1, y, 1, h, brOuter);
+	if (w >= 4 && h >= 4) {
+		fillRectRgba(out, pw, ph, x + 1, y + 1, w - 2, 1, tlInner);
+		fillRectRgba(out, pw, ph, x + 1, y + 1, 1, h - 2, tlInner);
+		fillRectRgba(out, pw, ph, x + 1, y + h - 2, w - 2, 1, brInner);
+		fillRectRgba(out, pw, ph, x + w - 2, y + 1, 1, h - 2, brInner);
+	}
+}
+
+function drawCtrlTextRgba(
+	out: Uint8Array,
+	pw: number,
+	ph: number,
+	rawText: string,
+	clipX: number,
+	clipY: number,
+	clipW: number,
+	clipH: number,
+	rgb: RgbTuple,
+	align: 'left' | 'center' | 'right' = 'left'
+): void {
+	const text = rawText.replace(/&([^&])/g, '$1').replace(/&&/g, '&').trim();
+	if (!text || clipW <= 2 || clipH <= 2) return;
+	const charW = 6;
+	const charH = 7;
+	const maxChars = Math.max(1, Math.floor((clipW - 4) / charW));
+	const shown = text.length > maxChars ? text.slice(0, maxChars) : text;
+	const textW = shown.length * charW - 1;
+	let startX = clipX + 3;
+	if (align === 'center') startX = clipX + Math.max(2, Math.floor((clipW - textW) / 2));
+	else if (align === 'right') startX = clipX + Math.max(2, clipW - textW - 4);
+	const startY = clipY + Math.max(1, Math.floor((clipH - charH) / 2));
+	const [r, g, b] = rgb;
+	const xMin = Math.max(0, clipX);
+	const yMin = Math.max(0, clipY);
+	const xMax = Math.min(pw, clipX + clipW);
+	const yMax = Math.min(ph, clipY + clipH);
+
+	for (let i = 0; i < shown.length; i++) {
+		const ch = shown[i]!.toUpperCase();
+		const glyph = CTRL_FONT_5X7[ch];
+		if (!glyph) continue;
+		const gx = startX + i * charW;
+		for (let row = 0; row < 7; row++) {
+			const bits = glyph[row]!;
+			if (bits === 0) continue;
+			const py = startY + row;
+			if (py < yMin || py >= yMax) continue;
+			for (let col = 0; col < 5; col++) {
+				if ((bits & (16 >> col)) === 0) continue;
+				const px = gx + col;
+				if (px < xMin || px >= xMax) continue;
+				const off = (py * pw + px) * 4;
+				out[off] = r;
+				out[off + 1] = g;
+				out[off + 2] = b;
+				out[off + 3] = 255;
+			}
+		}
+	}
+}
+
+function rasterizeStandardWin32Control(
+	out: Uint8Array,
+	pw: number,
+	ph: number,
+	node: Win32TreeCompositeNode,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	pal: EraCompositePalette
+): boolean {
+	const cls = (node.className ?? '').trim().toLowerCase();
+	if (!cls || w <= 0 || h <= 0) return false;
+	const style = node.style ?? 0;
+	const text = node.text ?? '';
+	const fg = node.enabled === false ? pal.grayText : pal.btnText;
+
+	if (cls === 'button') {
+		const bsType = style & 0x0f;
+		if (bsType === 0x07 /* BS_GROUPBOX */) {
+			drawBevelRgba(out, pw, ph, x, y + 5, w, Math.max(2, h - 5), true, pal);
+			if (text) {
+				const labelW = Math.min(w - 16, text.length * 6 + 6);
+				fillRectRgba(out, pw, ph, x + 8, y, labelW, 11, pal.face);
+				drawCtrlTextRgba(out, pw, ph, text, x + 8, y, labelW, 11, fg, 'left');
+			}
+			return true;
+		}
+		if (bsType === 0x02 || bsType === 0x03 || bsType === 0x04 || bsType === 0x09) {
+			// Checkbox / radio button
+			const boxY = y + Math.max(0, Math.floor((h - 12) / 2));
+			fillRectRgba(out, pw, ph, x + 1, boxY, 12, 12, pal.window);
+			drawBevelRgba(out, pw, ph, x + 1, boxY, 12, 12, true, pal);
+			drawCtrlTextRgba(out, pw, ph, text, x + 16, y, Math.max(0, w - 16), h, fg, 'left');
+			return true;
+		}
+		fillRectRgba(out, pw, ph, x, y, w, h, pal.face);
+		drawBevelRgba(out, pw, ph, x, y, w, h, false, pal);
+		drawCtrlTextRgba(out, pw, ph, text, x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4), fg, 'center');
+		return true;
+	}
+
+	if (cls === 'edit' || cls === 'richedit' || cls === 'richedit20w' || cls === 'richedit20a') {
+		fillRectRgba(out, pw, ph, x, y, w, h, pal.window);
+		drawBevelRgba(out, pw, ph, x, y, w, h, true, pal);
+		const align = (style & 0x0002 /* ES_RIGHT */) !== 0 ? 'right' : (style & 0x0001 /* ES_CENTER */) !== 0 ? 'center' : 'left';
+		drawCtrlTextRgba(out, pw, ph, text, x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4), pal.windowText, align);
+		return true;
+	}
+
+	if (cls === 'static') {
+		const ssType = style & 0x1f;
+		if (ssType === 0x10 || ssType === 0x11 || ssType === 0x12) {
+			drawBevelRgba(out, pw, ph, x, y, w, h, true, pal);
+			return true;
+		}
+		if (text) {
+			const align = ssType === 0x01 ? 'center' : ssType === 0x02 ? 'right' : 'left';
+			drawCtrlTextRgba(out, pw, ph, text, x, y, w, h, fg, align);
+		}
+		return true;
+	}
+
+	if (cls === 'combobox') {
+		const boxH = Math.min(h, 22);
+		fillRectRgba(out, pw, ph, x, y, w, boxH, pal.window);
+		drawBevelRgba(out, pw, ph, x, y, w, boxH, true, pal);
+		const btnW = Math.min(16, Math.max(8, w - 4));
+		fillRectRgba(out, pw, ph, x + w - btnW - 2, y + 2, btnW, Math.max(2, boxH - 4), pal.face);
+		drawBevelRgba(out, pw, ph, x + w - btnW - 2, y + 2, btnW, Math.max(2, boxH - 4), false, pal);
+		const selText = text || (node.listItems && node.selectedIndex !== undefined ? node.listItems[node.selectedIndex] ?? '' : '');
+		drawCtrlTextRgba(out, pw, ph, selText, x + 2, y + 2, Math.max(0, w - btnW - 6), Math.max(0, boxH - 4), pal.windowText, 'left');
+		return true;
+	}
+
+	if (cls === 'listbox') {
+		fillRectRgba(out, pw, ph, x, y, w, h, pal.window);
+		drawBevelRgba(out, pw, ph, x, y, w, h, true, pal);
+		const items = node.listItems ?? [];
+		const rowH = 14;
+		for (let i = 0; i < items.length && (i + 1) * rowH < h - 4; i++) {
+			const ry = y + 2 + i * rowH;
+			const selected = i === node.selectedIndex;
+			if (selected) fillRectRgba(out, pw, ph, x + 2, ry, Math.max(0, w - 4), rowH, pal.accent);
+			drawCtrlTextRgba(out, pw, ph, items[i]!, x + 3, ry, Math.max(0, w - 6), rowH, selected ? pal.accentText : pal.windowText, 'left');
+		}
+		return true;
+	}
+
+	if (cls === 'systabcontrol32') {
+		const tabH = 20;
+		const items = node.tabs?.items ?? [];
+		const sel = node.tabs?.selectedIndex ?? 0;
+		fillRectRgba(out, pw, ph, x, y + tabH, w, Math.max(0, h - tabH), pal.face);
+		drawBevelRgba(out, pw, ph, x, y + tabH, w, Math.max(0, h - tabH), false, pal);
+		let tx = x + 2;
+		for (let i = 0; i < items.length && tx < x + w - 8; i++) {
+			const label = items[i] ?? '';
+			const tw = Math.min(x + w - tx - 2, Math.max(44, label.length * 6 + 14));
+			const ty = i === sel ? y : y + 2;
+			const th = i === sel ? tabH + 1 : tabH - 2;
+			fillRectRgba(out, pw, ph, tx, ty, tw, th, pal.face);
+			drawBevelRgba(out, pw, ph, tx, ty, tw, th, false, pal);
+			drawCtrlTextRgba(out, pw, ph, label, tx + 2, ty + 2, tw - 4, th - 4, fg, 'center');
+			tx += tw + 1;
+		}
+		return true;
+	}
+
+	if (cls === 'msctls_trackbar32') {
+		fillRectRgba(out, pw, ph, x, y, w, h, pal.face);
+		const vert = (style & 0x0002 /* TBS_VERT */) !== 0 || h > w * 1.5;
+		const min = node.trackbar?.min ?? 0;
+		const max = node.trackbar?.max ?? 100;
+		const pos = node.trackbar?.pos ?? min;
+		const ratio = max > min ? Math.max(0, Math.min(1, (pos - min) / (max - min))) : 0;
+		if (vert) {
+			const gx = x + Math.floor(w / 2) - 2;
+			drawBevelRgba(out, pw, ph, gx, y + 6, 4, Math.max(4, h - 12), true, pal);
+			const thumbY = y + 6 + Math.round(ratio * Math.max(0, h - 22));
+			fillRectRgba(out, pw, ph, x + Math.max(2, Math.floor(w / 2) - 9), thumbY, Math.min(18, Math.max(6, w - 4)), 10, pal.face);
+			drawBevelRgba(out, pw, ph, x + Math.max(2, Math.floor(w / 2) - 9), thumbY, Math.min(18, Math.max(6, w - 4)), 10, false, pal);
+		} else {
+			const gy = y + Math.floor(h / 2) - 2;
+			drawBevelRgba(out, pw, ph, x + 6, gy, Math.max(4, w - 12), 4, true, pal);
+			const thumbX = x + 6 + Math.round(ratio * Math.max(0, w - 22));
+			fillRectRgba(out, pw, ph, thumbX, y + Math.max(2, Math.floor(h / 2) - 9), 10, Math.min(18, Math.max(6, h - 4)), pal.face);
+			drawBevelRgba(out, pw, ph, thumbX, y + Math.max(2, Math.floor(h / 2) - 9), 10, Math.min(18, Math.max(6, h - 4)), false, pal);
+		}
+		return true;
+	}
+
+	if (cls === 'syslistview32') {
+		fillRectRgba(out, pw, ph, x, y, w, h, pal.window);
+		drawBevelRgba(out, pw, ph, x, y, w, h, true, pal);
+		const cols = node.listView?.columns ?? [];
+		const headerH = cols.length > 0 ? 18 : 0;
+		let colX = x + 2;
+		for (const col of cols) {
+			const cw = Math.min(x + w - 2 - colX, Math.max(24, col.width || 80));
+			if (cw <= 0) break;
+			fillRectRgba(out, pw, ph, colX, y + 2, cw, headerH, pal.face);
+			drawBevelRgba(out, pw, ph, colX, y + 2, cw, headerH, false, pal);
+			drawCtrlTextRgba(out, pw, ph, col.text, colX + 2, y + 2, cw - 4, headerH, fg, 'left');
+			colX += cw;
+		}
+		const rows = node.listView?.rows ?? [];
+		const selIdx = node.listView?.selectedIndex ?? -1;
+		const rowH = 15;
+		for (let r = 0; r < rows.length && headerH + 2 + (r + 1) * rowH <= h - 2; r++) {
+			const ry = y + 2 + headerH + r * rowH;
+			const isSel = r === selIdx;
+			if (isSel) fillRectRgba(out, pw, ph, x + 2, ry, Math.max(0, w - 4), rowH, pal.accent);
+			let rx = x + 2;
+			const row = rows[r]!;
+			for (let c = 0; c < Math.max(1, cols.length); c++) {
+				const cw = cols[c] ? Math.max(24, cols[c]!.width || 80) : Math.max(0, w - 4);
+				const avail = Math.min(cw, x + w - 2 - rx);
+				if (avail <= 0) break;
+				drawCtrlTextRgba(out, pw, ph, row[c] ?? '', rx + 2, ry, avail - 4, rowH, isSel ? pal.accentText : pal.windowText, 'left');
+				rx += cw;
+			}
+		}
+		return true;
+	}
+
+	if (cls === 'systreeview32') {
+		fillRectRgba(out, pw, ph, x, y, w, h, pal.window);
+		drawBevelRgba(out, pw, ph, x, y, w, h, true, pal);
+		const nodes = node.treeView?.nodes ?? [];
+		const rowH = 15;
+		for (let i = 0; i < nodes.length && (i + 1) * rowH <= h - 4; i++) {
+			const tn = nodes[i]!;
+			const indent = 6 + (tn.depth ?? 0) * 14;
+			drawCtrlTextRgba(out, pw, ph, tn.text, x + indent, y + 2 + i * rowH, Math.max(0, w - indent - 4), rowH, pal.windowText, 'left');
+		}
+		return true;
+	}
+
+	if (cls === 'msctls_statusbar32') {
+		fillRectRgba(out, pw, ph, x, y, w, h, pal.face);
+		const parts = node.statusParts ?? (text ? [text] : []);
+		const count = Math.max(1, parts.length);
+		const widths = node.statusPartWidths;
+		for (let i = 0; i < count; i++) {
+			const left = i === 0 ? 0 : (widths && widths[i - 1]! >= 0 ? widths[i - 1]! : Math.floor((w * i) / count));
+			const right = widths && i < widths.length
+				? (widths[i]! < 0 ? w : Math.min(w, widths[i]!))
+				: (i === count - 1 ? w : Math.floor((w * (i + 1)) / count));
+			const pwPane = Math.max(0, right - left - 2);
+			if (pwPane > 2) {
+				drawBevelRgba(out, pw, ph, x + left + 1, y + 2, pwPane, Math.max(2, h - 4), true, pal);
+				drawCtrlTextRgba(out, pw, ph, parts[i] ?? '', x + left + 3, y + 2, pwPane - 4, Math.max(0, h - 4), fg, 'left');
+			}
+		}
+		return true;
+	}
+
+	return false;
 }
 
 /**
@@ -1084,7 +1605,8 @@ export interface Win32HwndFramebuffer {
 export function compositeWin32TreeFrame(
 	primaryHwnd: number,
 	rootNodes: readonly Win32TreeCompositeNode[],
-	hwndFrames: ReadonlyMap<number, Win32HwndFramebuffer>
+	hwndFrames: ReadonlyMap<number, Win32HwndFramebuffer>,
+	edition?: string
 ): Win32HwndFramebuffer | null {
 	const primaryFrame = hwndFrames.get(primaryHwnd);
 	if (!primaryFrame || primaryFrame.width <= 0 || primaryFrame.height <= 0) {
@@ -1107,11 +1629,14 @@ export function compositeWin32TreeFrame(
 		return primaryFrame;
 	}
 
+	const pal = getEraCompositePalette(edition);
 	const out = new Uint8Array(primaryFrame.rgba.subarray(0, pw * ph * 4));
 	const blitChild = (node: Win32TreeCompositeNode, ox: number, oy: number): void => {
 		if (node.visible === false) return;
-		const cx = ox + Math.round(node.x ?? 0);
-		const cy = oy + Math.round(node.y ?? 0);
+		const cx = ox + Math.round(node.x ?? node.rect?.left ?? 0);
+		const cy = oy + Math.round(node.y ?? node.rect?.top ?? 0);
+		const cwNode = Math.round(node.width ?? (node.rect ? node.rect.right - node.rect.left : 0));
+		const chNode = Math.round(node.height ?? (node.rect ? node.rect.bottom - node.rect.top : 0));
 		const frame = hwndFrames.get(node.hwnd);
 		if (frame && frame.width > 0 && frame.height > 0 && frame.rgba.byteLength >= frame.width * frame.height * 4) {
 			const cw = frame.width;
@@ -1145,6 +1670,8 @@ export function compositeWin32TreeFrame(
 					}
 				}
 			}
+		} else if (cwNode > 0 && chNode > 0) {
+			rasterizeStandardWin32Control(out, pw, ph, node, cx, cy, cwNode, chNode, pal);
 		}
 		if (node.children && node.children.length > 0) {
 			for (const child of node.children) {
@@ -1157,6 +1684,27 @@ export function compositeWin32TreeFrame(
 		blitChild(child, 0, 0);
 	}
 	return { width: pw, height: ph, rgba: out };
+}
+
+export function prepareWin32CoExecLaunchArgs(
+	exeName: string,
+	commandLine: string,
+	args?: readonly string[]
+): { commandLine: string; args: string[] | undefined } {
+	const base = exeName.trim().toLowerCase().replace(/^.*[/\\]/, '');
+	const argList = args && args.length > 0 ? [...args] : undefined;
+	if (base === 'explorer.exe') {
+		const hasExplicitTarget =
+			(argList !== undefined && argList.length > 0) ||
+			/\s+(?:\/e|\/root|\/select|\/shell|[a-z]:\\)/i.test(commandLine);
+		if (!hasExplicitTarget) {
+			return {
+				commandLine: `${commandLine} /e,C:\\`,
+				args: ['/e,C:\\'],
+			};
+		}
+	}
+	return { commandLine, args: argList };
 }
 
 let nextCoExecPid = 4100;
@@ -1239,9 +1787,12 @@ async function spawnDefaultWin32WorkerBackend(
 	let latestTreeNodes: Win32TreeCompositeNode[] = [];
 	const hwndFrames = new Map<number, Win32HwndFramebuffer>();
 
+	const visualEdition = req.guestEdition ?? req.event.edition ?? req.resolved.targetEdition;
+	const launchSpec = prepareWin32CoExecLaunchArgs(exeName, commandLine, req.event.args);
+
 	const emitCompositedPrimary = (): void => {
 		if (primaryHwnd === 0) return;
-		const composited = compositeWin32TreeFrame(primaryHwnd, latestTreeNodes, hwndFrames);
+		const composited = compositeWin32TreeFrame(primaryHwnd, latestTreeNodes, hwndFrames, visualEdition);
 		if (composited) {
 			req.onFrame(composited.rgba, composited.width, composited.height);
 		}
@@ -1249,12 +1800,12 @@ async function spawnDefaultWin32WorkerBackend(
 
 	const worker: Win32SessionWorker = new workerMod.Win32SessionWorker(
 		{
-			compatProfile: compatProfileForEdition(req.resolved.targetEdition),
+			compatProfile: compatProfileForEdition(visualEdition),
 			hives: [],
 			exeName,
 			files,
-			commandLine,
-			args: req.event.args,
+			commandLine: launchSpec.commandLine,
+			args: launchSpec.args,
 			cwd,
 			pid: nextCoExecPid++,
 			resolvesDlls: true,
@@ -1281,6 +1832,8 @@ async function spawnDefaultWin32WorkerBackend(
 					const hit = await appBundlesMod.waitBundledCatalogBinary(ed, name, 'x86');
 					if (hit) return hit.bytes;
 				}
+				const companion = await appBundlesMod.waitBundledCompanionDll(name);
+				if (companion) return companion;
 				return null;
 			},
 			fetch: (url, init) => appBundlesMod.fetchWithAppBundle(url, init),
@@ -1311,14 +1864,24 @@ async function spawnDefaultWin32WorkerBackend(
 					if (Array.isArray(tree.windows)) {
 						latestTreeNodes = tree.windows;
 					}
-					if (typeof tree.primaryHwnd === 'number' && tree.primaryHwnd > 0) {
-						primaryHwnd = tree.primaryHwnd;
-					} else if (latestTreeNodes.length > 0) {
-						const firstVisible =
-							latestTreeNodes.find((w) => w.visible !== false) ?? latestTreeNodes[0];
-						if (firstVisible && firstVisible.hwnd > 0) {
-							primaryHwnd = firstVisible.hwnd;
+					if (latestTreeNodes.length > 0) {
+						const nonShellVisible = latestTreeNodes.find((w) => {
+							const cls = (w.className ?? '').toLowerCase();
+							return w.visible !== false && cls !== 'shell_traywnd' && cls !== 'progman';
+						});
+						if (nonShellVisible && nonShellVisible.hwnd > 0) {
+							primaryHwnd = nonShellVisible.hwnd;
+						} else if (typeof tree.primaryHwnd === 'number' && tree.primaryHwnd > 0) {
+							primaryHwnd = tree.primaryHwnd;
+						} else {
+							const firstVisible =
+								latestTreeNodes.find((w) => w.visible !== false) ?? latestTreeNodes[0];
+							if (firstVisible && firstVisible.hwnd > 0) {
+								primaryHwnd = firstVisible.hwnd;
+							}
 						}
+					} else if (typeof tree.primaryHwnd === 'number' && tree.primaryHwnd > 0) {
+						primaryHwnd = tree.primaryHwnd;
 					}
 					emitCompositedPrimary();
 					return;
@@ -1767,7 +2330,8 @@ export class VibeExeCoExecutor {
 			const backend = await this.spawnBackendFn({
 				winId: session.winId,
 				resolved,
-				event: ev,
+				event: { ...ev, edition: session.edition },
+				guestEdition: session.edition,
 				onFrame: (rgba, width, height) => {
 					if (this.disposed || session.disposed || this.sessions.get(session.winId) !== session) return;
 					const normalized = normalizeExeFrameRgba(rgba, width, height);

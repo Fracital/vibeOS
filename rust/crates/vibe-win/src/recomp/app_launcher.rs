@@ -871,52 +871,46 @@ impl RecompAppInstance {
                     base_hwnd, 640, 420,
                 ))),
             },
-            RecompAppId::CmdPrompt => match era {
-                ThemeEra::Win31 | ThemeEra::Classic9x2k | ThemeEra::WinXpLuna => {
-                    RecompAppInner::CmdWinXp(Box::new(ConsoleShellState::new(
-                        WinXpCmdRecomp::new(),
-                        &[
-                            "Microsoft Windows XP [Version 5.1.2600]",
-                            "(C) Copyright 1985-2001 Microsoft Corp.",
-                            "",
-                        ],
-                        false,
-                    )))
+            RecompAppId::CmdPrompt => {
+                let banner = cmd_banner_for_edition(edition_id);
+                match era {
+                    ThemeEra::Win31 | ThemeEra::Classic9x2k | ThemeEra::WinXpLuna => {
+                        RecompAppInner::CmdWinXp(Box::new(ConsoleShellState::new(
+                            WinXpCmdRecomp::new(),
+                            &banner,
+                            false,
+                        )))
+                    }
+                    ThemeEra::Win7Aero => {
+                        RecompAppInner::CmdWin7(Box::new(ConsoleShellState::new(
+                            Win7CmdRecomp::new(),
+                            &banner,
+                            false,
+                        )))
+                    }
+                    ThemeEra::Win81Metro => {
+                        RecompAppInner::CmdWin7(Box::new(ConsoleShellState::new(
+                            Win7CmdRecomp::new_win81(),
+                            &banner,
+                            false,
+                        )))
+                    }
+                    ThemeEra::Win10Fluent => {
+                        RecompAppInner::CmdWin10(Box::new(ConsoleShellState::new(
+                            CmdWin10::new(),
+                            &banner,
+                            false,
+                        )))
+                    }
+                    ThemeEra::Win11WinUi3 => {
+                        RecompAppInner::CmdWin11(Box::new(ConsoleShellState::new(
+                            CmdWin11::new(),
+                            &banner,
+                            false,
+                        )))
+                    }
                 }
-                ThemeEra::Win7Aero | ThemeEra::Win81Metro => {
-                    RecompAppInner::CmdWin7(Box::new(ConsoleShellState::new(
-                        Win7CmdRecomp::new(),
-                        &[
-                            "Microsoft Windows [Version 6.1.7601]",
-                            "Copyright (c) 2009 Microsoft Corporation. All rights reserved.",
-                            "",
-                        ],
-                        false,
-                    )))
-                }
-                ThemeEra::Win10Fluent => {
-                    RecompAppInner::CmdWin10(Box::new(ConsoleShellState::new(
-                        CmdWin10::new(),
-                        &[
-                            "Microsoft Windows [Version 10.0.19045]",
-                            "(c) Microsoft Corporation. All rights reserved.",
-                            "",
-                        ],
-                        false,
-                    )))
-                }
-                ThemeEra::Win11WinUi3 => {
-                    RecompAppInner::CmdWin11(Box::new(ConsoleShellState::new(
-                        CmdWin11::new(),
-                        &[
-                            "Microsoft Windows [Version 10.0.22621]",
-                            "(c) Microsoft Corporation. All rights reserved.",
-                            "",
-                        ],
-                        false,
-                    )))
-                }
-            },
+            }
             RecompAppId::PowerShell => match era {
                 ThemeEra::Win10Fluent | ThemeEra::Win11WinUi3 => {
                     RecompAppInner::TerminalWin11(Box::new(WindowsTerminalWin11Recomp::new()))
@@ -1059,6 +1053,28 @@ impl RecompAppInstance {
 
     pub fn edition_id(&self) -> u32 {
         self.edition_id
+    }
+
+    /// Updates the active Windows edition ID, re-theming or re-selecting the inner
+    /// recomp implementation when transitioning across Windows eras.
+    pub fn set_edition_id(&mut self, edition_id: u32) {
+        if self.edition_id == edition_id {
+            return;
+        }
+        let old_era = era_from_edition_id(self.edition_id);
+        let new_era = era_from_edition_id(edition_id);
+        self.edition_id = edition_id;
+
+        if let RecompAppInner::CalcWin10Uwp(app) = &mut self.inner {
+            if matches!(new_era, ThemeEra::Win10Fluent | ThemeEra::Win11WinUi3) {
+                app.set_theme_era(new_era);
+                return;
+            }
+        }
+        if old_era != new_era || self.app_id == RecompAppId::CmdPrompt {
+            let reopened = Self::open(self.app_id, edition_id);
+            self.inner = reopened.inner;
+        }
     }
 
     /// Returns the authentic Windows PE binary filename backing this reassembled instance.
@@ -1269,9 +1285,13 @@ impl RecompAppInstance {
             }
             RecompAppInner::PaintWin7(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::PaintWin11(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::RegEditWin2kXp(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::RegEditWin2kXp(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
             RecompAppInner::WordPadWin2k(app) => render_win2k_wordpad(app, buf, w, h, era),
-            RecompAppInner::WordPadWinXp(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::WordPadWinXp(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
             RecompAppInner::CmdWinXp(st) => {
                 let prompt = st.shell.format_prompt();
                 st.render_console(&prompt, buf, w, h);
@@ -1299,8 +1319,12 @@ impl RecompAppInstance {
             RecompAppInner::SettingsWin11(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::IeWin2k(st) => render_win2k_ie(st, buf, w, h, era),
             RecompAppInner::EdgeWin11(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Minesweeper(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Solitaire(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::Minesweeper(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
+            RecompAppInner::Solitaire(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
             RecompAppInner::FreeCell(st) => render_freecell(st, buf, w, h, era),
             RecompAppInner::Spider(st) => render_spider(st, buf, w, h, era),
             RecompAppInner::Hearts(app) => render_hearts(app, buf, w, h, era),
@@ -1308,25 +1332,44 @@ impl RecompAppInstance {
             RecompAppInner::DxDiag(app) => {
                 app.active_page.render_rgba32_themed_into(buf, w, h, era);
             }
-            RecompAppInner::CharMap(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::CharMap(app) => copy_frame_for_era(buf, &app.render_rgba32(w, h), era),
             RecompAppInner::Clipbrd(app) => render_winxp_clipbrd(app, buf, w, h, era),
-            RecompAppInner::SndVol32(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::SndVol32(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
             RecompAppInner::Osk(st) => render_winxp_osk(st, buf, w, h, era),
             RecompAppInner::MPlay32(app) => render_winxp_mplay32(app, buf, w, h, era),
-            RecompAppInner::SnippingTool(app) => app.render_rgba32_into(buf, w, h),
-            RecompAppInner::WinVer(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::AppWizCpl(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::MainCpl(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::NcpaCpl(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::ServicesMsc(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::MsConfig(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::EventVwr(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::DiskMgmt(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::IntlCpl(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::PowerCfg(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::FirewallCpl(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::WinFile(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::ProgMan(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::SnippingTool(app) => {
+                app.render_rgba32_into(buf, w, h);
+                apply_era_chrome_remap(buf, w, h, era);
+            }
+            RecompAppInner::WinVer(app) => copy_frame_for_era(buf, &app.render_rgba32(w, h), era),
+            RecompAppInner::AppWizCpl(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
+            RecompAppInner::MainCpl(app) => copy_frame_for_era(buf, &app.render_rgba32(w, h), era),
+            RecompAppInner::NcpaCpl(app) => copy_frame_for_era(buf, &app.render_rgba32(w, h), era),
+            RecompAppInner::ServicesMsc(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
+            RecompAppInner::MsConfig(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
+            RecompAppInner::EventVwr(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
+            RecompAppInner::DiskMgmt(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
+            RecompAppInner::IntlCpl(app) => copy_frame_for_era(buf, &app.render_rgba32(w, h), era),
+            RecompAppInner::PowerCfg(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
+            RecompAppInner::FirewallCpl(app) => {
+                copy_frame_for_era(buf, &app.render_rgba32(w, h), era)
+            }
+            RecompAppInner::WinFile(app) => copy_frame_for_era(buf, &app.render_rgba32(w, h), era),
+            RecompAppInner::ProgMan(app) => copy_frame_for_era(buf, &app.render_rgba32(w, h), era),
             RecompAppInner::NotepadPlusPlus(app) => {
                 app.wm_size(w, h);
                 copy_frame(buf, &app.render_rgba32(w, h));
@@ -1993,9 +2036,118 @@ impl RecompAppInstance {
 // Rendering Helpers for Recomp State Machines Without Built-In Full Framebuffer
 // ============================================================================
 
+/// Returns the authentic Windows Command Prompt startup banner for `edition_id`.
+pub const fn cmd_banner_for_edition(edition_id: u32) -> [&'static str; 3] {
+    match edition_id {
+        0 | 31 => [
+            "MS-DOS Prompt - Microsoft Windows 3.1",
+            "(C)Copyright Microsoft Corp 1981-1992.",
+            "",
+        ],
+        1 | 95 => [
+            "Microsoft(R) Windows 95",
+            "   (C)Copyright Microsoft Corp 1981-1995.",
+            "",
+        ],
+        2 | 98 => [
+            "Microsoft(R) Windows 98",
+            "   (C)Copyright Microsoft Corp 1981-1998.",
+            "",
+        ],
+        3 => [
+            "Microsoft(R) Windows Millennium Edition",
+            "   (C)Copyright Microsoft Corp 1981-2000.",
+            "",
+        ],
+        4 => [
+            "Microsoft(R) Windows NT(TM) [Version 4.00.1381]",
+            "(C) Copyright 1985-1996 Microsoft Corp.",
+            "",
+        ],
+        5 | 2000 => [
+            "Microsoft Windows 2000 [Version 5.00.2195]",
+            "(C) Copyright 1985-2000 Microsoft Corp.",
+            "",
+        ],
+        6 => [
+            "Microsoft Windows XP [Version 5.1.2600]",
+            "(C) Copyright 1985-2001 Microsoft Corp.",
+            "",
+        ],
+        7 => [
+            "Microsoft Windows [Version 6.0.6002]",
+            "Copyright (c) 2006 Microsoft Corporation. All rights reserved.",
+            "",
+        ],
+        8 => [
+            "Microsoft Windows [Version 6.1.7601]",
+            "Copyright (c) 2009 Microsoft Corporation. All rights reserved.",
+            "",
+        ],
+        9 | 81 => [
+            "Microsoft Windows [Version 6.3.9600]",
+            "(c) 2013 Microsoft Corporation. All rights reserved.",
+            "",
+        ],
+        10 => [
+            "Microsoft Windows [Version 10.0.19045]",
+            "(c) Microsoft Corporation. All rights reserved.",
+            "",
+        ],
+        _ => [
+            "Microsoft Windows [Version 10.0.22621]",
+            "(c) Microsoft Corporation. All rights reserved.",
+            "",
+        ],
+    }
+}
+
 fn copy_frame(dst: &mut [u8], src: &[u8]) {
     let n = dst.len().min(src.len());
     dst[..n].copy_from_slice(&src[..n]);
+}
+
+/// Copies an RGBA32 frame into `dst` and remaps hardcoded Win2k/WinXP dialog face
+/// and selection accent chrome colors to match the active Windows `era`.
+fn copy_frame_for_era(dst: &mut [u8], src: &[u8], era: ThemeEra) {
+    let n = dst.len().min(src.len());
+    dst[..n].copy_from_slice(&src[..n]);
+    apply_era_chrome_remap_slice(&mut dst[..n], era);
+}
+
+fn apply_era_chrome_remap(buf: &mut [u8], w: u32, h: u32, era: ThemeEra) {
+    let n = (w as usize)
+        .saturating_mul(h as usize)
+        .saturating_mul(4)
+        .min(buf.len());
+    apply_era_chrome_remap_slice(&mut buf[..n], era);
+}
+
+fn apply_era_chrome_remap_slice(buf: &mut [u8], era: ThemeEra) {
+    let pal = era.palette();
+    let target_face = match era {
+        ThemeEra::Win31 => [0xC0u8, 0xC0, 0xC0],
+        ThemeEra::Classic9x2k => [0xD4, 0xD0, 0xC8],
+        ThemeEra::WinXpLuna => [0xEC, 0xE9, 0xD8],
+        ThemeEra::Win7Aero => [0xF0, 0xF0, 0xF0],
+        ThemeEra::Win81Metro => [0xF0, 0xF0, 0xF0],
+        ThemeEra::Win10Fluent => [0xF0, 0xF0, 0xF0],
+        ThemeEra::Win11WinUi3 => [0xF3, 0xF3, 0xF3],
+    };
+    let target_accent = [pal.accent[0], pal.accent[1], pal.accent[2]];
+
+    for px in buf.chunks_exact_mut(4) {
+        let rgb = [px[0], px[1], px[2]];
+        if rgb == [0xD4, 0xD0, 0xC8] || rgb == [0xEC, 0xE9, 0xD8] {
+            px[0] = target_face[0];
+            px[1] = target_face[1];
+            px[2] = target_face[2];
+        } else if rgb == [0x0A, 0x24, 0x6A] || rgb == [0x31, 0x6A, 0xC5] {
+            px[0] = target_accent[0];
+            px[1] = target_accent[1];
+            px[2] = target_accent[2];
+        }
+    }
 }
 
 fn fill_solid(buf: &mut [u8], w: usize, h: usize, col: [u8; 4]) {
@@ -4097,6 +4249,88 @@ mod tests {
             let mut f_cls = vec![0u8; 480 * 240 * 4];
             app.render_rgba32(&mut f_cls, 480, 240);
             assert_ne!(f1, f_cls, "{app_id:?} era {era}: cls must update frame");
+        }
+    }
+
+    #[test]
+    fn cmd_banners_match_every_windows_edition_authentically() {
+        let cases: &[(u32, &str)] = &[
+            (0, "Windows 3.1"),
+            (1, "Windows 95"),
+            (2, "Windows 98"),
+            (3, "Millennium Edition"),
+            (4, "Windows NT(TM) [Version 4.00.1381]"),
+            (5, "Windows 2000 [Version 5.00.2195]"),
+            (6, "Windows XP [Version 5.1.2600]"),
+            (7, "Version 6.0.6002"),
+            (8, "Version 6.1.7601"),
+            (9, "Version 6.3.9600"),
+            (10, "Version 10.0.19045"),
+            (11, "Version 10.0.22621"),
+        ];
+        for &(ed_id, expected_substr) in cases {
+            let banner = cmd_banner_for_edition(ed_id);
+            assert!(
+                banner[0].contains(expected_substr),
+                "edition {ed_id} banner {:?} must contain {:?}",
+                banner[0],
+                expected_substr
+            );
+            if ed_id != 6 {
+                assert!(
+                    !banner[0].contains("Windows XP"),
+                    "edition {ed_id} must never print Windows XP banner"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn set_edition_id_rethemes_and_remaps_recomp_chrome_across_eras() {
+        // 1. Multi-era app transitions cleanly via set_edition_id.
+        let mut calc = RecompAppInstance::open(RecompAppId::Calculator, 6); // WinXP
+        assert_eq!(calc.edition_id(), 6);
+        assert_eq!(calc.source_pe(), "calc.exe");
+        calc.set_edition_id(11); // Win11
+        assert_eq!(calc.edition_id(), 11);
+        assert_eq!(calc.source_pe(), "Calculator.exe");
+        calc.set_edition_id(10); // Win10 (in-place theme era switch)
+        assert_eq!(calc.edition_id(), 10);
+        assert_eq!(calc.source_pe(), "Calculator.exe");
+
+        // 2. Single-era recomp (RegEdit / WinVer / ServicesMsc) remaps Win2k/WinXP face
+        // colors cleanly so Win3.1, Win7, Win8.1, Win10, and Win11 never show WinXP #ECE9D8.
+        let mut app = RecompAppInstance::open(RecompAppId::RegEdit, 6);
+        let mut xp_buf = vec![0u8; 320 * 220 * 4];
+        app.render_rgba32(&mut xp_buf, 320, 220);
+
+        for &(ed_id, expected_face) in &[
+            (0u32, [0xC0u8, 0xC0, 0xC0]),
+            (1, [0xD4, 0xD0, 0xC8]),
+            (8, [0xF0, 0xF0, 0xF0]),
+            (9, [0xF0, 0xF0, 0xF0]),
+            (10, [0xF0, 0xF0, 0xF0]),
+            (11, [0xF3, 0xF3, 0xF3]),
+        ] {
+            app.set_edition_id(ed_id);
+            assert_eq!(app.edition_id(), ed_id);
+            let mut buf = vec![0u8; 320 * 220 * 4];
+            app.render_rgba32(&mut buf, 320, 220);
+            let has_xp_face = buf
+                .chunks_exact(4)
+                .any(|p| p[0] == 0xEC && p[1] == 0xE9 && p[2] == 0xD8);
+            assert!(
+                !has_xp_face,
+                "edition {ed_id} RegEdit must not contain raw WinXP #ECE9D8 face pixels"
+            );
+            let has_expected_face = buf
+                .chunks_exact(4)
+                .any(|p| p[0] == expected_face[0] && p[1] == expected_face[1] && p[2] == expected_face[2]);
+            assert!(
+                has_expected_face,
+                "edition {ed_id} RegEdit should render era-matched face {:?}",
+                expected_face
+            );
         }
     }
 }

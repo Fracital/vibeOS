@@ -265,9 +265,12 @@ fn edition_id_for(edition: WindowsEdition) -> u32 {
 	}
 }
 
-fn recomp_app_id_for(app: WasmAppKind) -> Option<RecompAppId> {
+fn recomp_app_id_for(app: WasmAppKind, edition: WindowsEdition) -> Option<RecompAppId> {
 	match app {
-		WasmAppKind::Explorer => Some(RecompAppId::WinFile),
+		WasmAppKind::Explorer => match edition {
+			WindowsEdition::Win31 => Some(RecompAppId::WinFile),
+			_ => None,
+		},
 		WasmAppKind::Calculator => Some(RecompAppId::Calculator),
 		WasmAppKind::Notepad => Some(RecompAppId::Notepad),
 		WasmAppKind::TaskManager => Some(RecompAppId::TaskManager),
@@ -1094,7 +1097,8 @@ enum RecompAppletInstance {
 }
 
 impl RecompAppletInstance {
-	fn new(kind: RecompAppletKind, root_hwnd: u32) -> Self {
+	fn new(kind: RecompAppletKind, root_hwnd: u32, edition: WindowsEdition) -> Self {
+		let era = vibe_win::recomp::era_from_edition_id(edition_id_for(edition));
 		match kind {
 			RecompAppletKind::Winmine => Self::Winmine(Win2kWinmineRecomp::default()),
 			RecompAppletKind::FreeCell => Self::FreeCell(Win2kFreeCellRecomp::new(root_hwnd)),
@@ -1102,9 +1106,16 @@ impl RecompAppletInstance {
 			RecompAppletKind::Spider => Self::Spider(WinXpSpiderRecomp::new(root_hwnd)),
 			RecompAppletKind::Hearts => Self::Hearts(WinXpMsHeartsRecomp::new(root_hwnd)),
 			RecompAppletKind::Charmap => Self::Charmap(WinXpCharmap::new()),
-			RecompAppletKind::SndVol32 => Self::SndVol32(WinXpSndVol32Recomp::default()),
+			RecompAppletKind::SndVol32 => Self::SndVol32(WinXpSndVol32Recomp::for_era(era)),
 			RecompAppletKind::Osk => Self::Osk(WinXpOskRecomp::new(root_hwnd)),
 			RecompAppletKind::MPlay32 => Self::MPlay32(WinXpMPlay32Recomp::default()),
+		}
+	}
+
+	fn sync_edition(&mut self, edition: WindowsEdition) {
+		let era = vibe_win::recomp::era_from_edition_id(edition_id_for(edition));
+		if let Self::SndVol32(app) = self {
+			app.set_theme_era(era);
 		}
 	}
 
@@ -4732,6 +4743,77 @@ impl NativeWinWasm {
 		edition_id_for(self.edition)
 	}
 
+	/// Switches the active Windows edition and synchronizes all open windows'
+	/// PE-recomp apps, era-aware applets, and cached frame revisions.
+	pub fn set_edition(&mut self, edition: WindowsEdition) {
+		self.set_edition_with_sub(edition, ClassicSubEdition::None);
+	}
+
+	/// Switches the active Windows edition and classic sub-edition, synchronizing
+	/// every open window's PE-recomp app, applet, and cached frame revision.
+	pub fn set_edition_with_sub(&mut self, edition: WindowsEdition, sub_edition: ClassicSubEdition) {
+		self.edition = edition;
+		self.sub_edition = sub_edition;
+		self.dwm_style = dwm_style_for_edition(edition);
+		self.wallpaper = build_wallpaper(edition, sub_edition, self.width, self.height);
+		self.wallpaper_cache = Some(pack_surface_u32(&self.wallpaper));
+		self.sync_open_windows_to_edition();
+	}
+
+	/// Synchronizes every open window's `recomp_app`, `recomp_applet`,
+	/// `vab_bundle_id`, and `cached_frame_rev` to `self.edition`.
+	pub fn sync_open_windows_to_edition(&mut self) {
+		let edition = self.edition;
+		let ed_id = self.edition_id();
+		for win in &mut self.windows {
+			if win.pure_recomp_window && !matches!(win.app, WasmAppKind::RecompApplet(_)) {
+				if let Some(recomp) = win.recomp_app.as_ref() {
+					recomp.borrow_mut().set_edition_id(ed_id);
+				}
+			} else {
+				match recomp_app_id_for(win.app, edition) {
+					Some(aid) => {
+						let needs_reopen = win
+							.recomp_app
+							.as_ref()
+							.map(|r| r.borrow().app_id() != aid)
+							.unwrap_or(true);
+						if needs_reopen {
+							win.recomp_app = Some(Rc::new(RefCell::new(
+								RecompAppInstance::open(aid, ed_id),
+							)));
+						} else if let Some(recomp) = win.recomp_app.as_ref() {
+							recomp.borrow_mut().set_edition_id(ed_id);
+						}
+					}
+					None => {
+						win.recomp_app = None;
+					}
+				}
+			}
+			if let WasmAppKind::RecompApplet(kind) = win.app {
+				if let Some(applet) = win.recomp_applet.as_mut() {
+					applet.sync_edition(edition);
+				} else {
+					win.recomp_applet = Some(Box::new(RecompAppletInstance::new(
+						kind,
+						0x0001_0000 + win.id * 0x100,
+						edition,
+					)));
+				}
+			}
+			let exe_for_vab = if win.exe.is_empty() {
+				win.app.exe_name()
+			} else {
+				win.exe.as_str()
+			};
+			win.vab_bundle_id = vab_bundle_id_for(exe_for_vab, ed_id);
+			win.invalidate_frame_cache();
+		}
+		self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+		self.dirty = true;
+	}
+
 	pub fn effective_edition_name(&self) -> &'static str {
 		effective_edition_name(self.edition, self.sub_edition)
 	}
@@ -5322,11 +5404,15 @@ impl NativeWinWasm {
 			notepad_file_path: None,
 			recomp_applet: match app {
 				WasmAppKind::RecompApplet(kind) => {
-					Some(Box::new(RecompAppletInstance::new(kind, 0x0001_0000 + id * 0x100)))
+					Some(Box::new(RecompAppletInstance::new(
+						kind,
+						0x0001_0000 + id * 0x100,
+						self.edition,
+					)))
 				}
 				_ => None,
 			},
-			recomp_app: recomp_app_id_for(app)
+			recomp_app: recomp_app_id_for(app, self.edition)
 				.map(|aid| Rc::new(RefCell::new(RecompAppInstance::open(aid, self.edition_id())))),
 			pure_recomp_window: matches!(app, WasmAppKind::RecompApplet(_)),
 			exe_surface_rgba: Vec::new(),
@@ -23033,8 +23119,7 @@ impl NativeWinWasm {
 				.iter()
 				.any(|w| w.id == fid && !w.minimized && w.desktop_idx == self.active_desktop)
 		});
-		self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
-		self.dirty = true;
+		self.sync_open_windows_to_edition();
 		Ok(())
 	}
 }
@@ -36359,8 +36444,10 @@ mod tests {
 				app
 			);
 			assert!(
-				win.recomp_app.is_some() || (app == WasmAppKind::SystemInfo && win.msinfo32.is_some()),
-				"expected PE-recomp or MsInfo32 instance for {:?}",
+				win.recomp_app.is_some()
+					|| app == WasmAppKind::Explorer
+					|| (app == WasmAppKind::SystemInfo && win.msinfo32.is_some()),
+				"expected PE-recomp, Explorer, or MsInfo32 instance for {:?}",
 				app
 			);
 			assert!(
@@ -40401,5 +40488,105 @@ mod tests {
 		host.handle_mouse(980, 700, 2);
 		host.handle_mouse(980, 700, 0);
 		assert!(host.context_menu.is_none(), "Win3.1 desktop background right-click must not open context menu");
+	}
+
+	#[test]
+	fn explorer_recomp_only_maps_to_winfile_on_win31() {
+		assert_eq!(
+			recomp_app_id_for(WasmAppKind::Explorer, WindowsEdition::Win31),
+			Some(RecompAppId::WinFile)
+		);
+		let modern_editions = [
+			WindowsEdition::Win95,
+			WindowsEdition::Win98,
+			WindowsEdition::WinMe,
+			WindowsEdition::WinNt4,
+			WindowsEdition::Win2000,
+			WindowsEdition::WinXp,
+			WindowsEdition::WinVista,
+			WindowsEdition::Win7,
+			WindowsEdition::Win8,
+			WindowsEdition::Win81,
+			WindowsEdition::Win10,
+			WindowsEdition::Win11,
+		];
+		for ed in modern_editions {
+			assert_eq!(
+				recomp_app_id_for(WasmAppKind::Explorer, ed),
+				None,
+				"Explorer must not fall back to Win3.1 WinFile on {:?}",
+				ed
+			);
+		}
+	}
+
+	#[test]
+	fn recomp_applet_sndvol32_initializes_with_matching_era() {
+		let xp_applet = RecompAppletInstance::new(
+			RecompAppletKind::SndVol32,
+			0x0001_0100,
+			WindowsEdition::WinXp,
+		);
+		match xp_applet {
+			RecompAppletInstance::SndVol32(ref app) => assert!(!app.is_modern_mixer()),
+			_ => panic!("expected SndVol32 applet"),
+		}
+
+		let win11_applet = RecompAppletInstance::new(
+			RecompAppletKind::SndVol32,
+			0x0001_0200,
+			WindowsEdition::Win11,
+		);
+		match win11_applet {
+			RecompAppletInstance::SndVol32(ref app) => assert!(app.is_modern_mixer()),
+			_ => panic!("expected SndVol32 applet"),
+		}
+	}
+
+	#[test]
+	fn edition_switch_syncs_open_recomp_apps_applets_and_invalidates_cache() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win31, 1024, 768);
+		let exp_id = host.launch_app(WasmAppKind::Explorer);
+		let calc_id = host.launch_app(WasmAppKind::Calculator);
+		let vol_id = host.launch_app(WasmAppKind::RecompApplet(RecompAppletKind::SndVol32));
+
+		// On Win3.1, Explorer uses WinFile recomp, Calculator has edition_id 0, SndVol32 is classic.
+		let exp_win = host.windows.iter().find(|w| w.id == exp_id).unwrap();
+		assert_eq!(
+			exp_win.recomp_app.as_ref().map(|r| r.borrow().app_id()),
+			Some(RecompAppId::WinFile)
+		);
+		let exp_rev_before = exp_win.cached_frame_rev;
+
+		let calc_win = host.windows.iter().find(|w| w.id == calc_id).unwrap();
+		assert_eq!(calc_win.recomp_app.as_ref().unwrap().borrow().edition_id(), 0);
+		let calc_rev_before = calc_win.cached_frame_rev;
+
+		let vol_win = host.windows.iter().find(|w| w.id == vol_id).unwrap();
+		assert_eq!(vol_win.recomp_app.as_ref().unwrap().borrow().edition_id(), 0);
+		match vol_win.recomp_applet.as_deref() {
+			Some(RecompAppletInstance::SndVol32(app)) => assert!(!app.is_modern_mixer()),
+			_ => panic!("expected SndVol32 applet"),
+		}
+		let vol_rev_before = vol_win.cached_frame_rev;
+
+		// Transition to Win11: Explorer drops WinFile recomp, Calculator + SndVol32 sync to edition 11.
+		host.set_edition(WindowsEdition::Win11);
+
+		let exp_win = host.windows.iter().find(|w| w.id == exp_id).unwrap();
+		assert!(exp_win.recomp_app.is_none(), "Win11 Explorer must not retain Win3.1 WinFile recomp");
+		assert_ne!(exp_win.cached_frame_rev, exp_rev_before);
+
+		let calc_win = host.windows.iter().find(|w| w.id == calc_id).unwrap();
+		assert_eq!(calc_win.recomp_app.as_ref().unwrap().borrow().edition_id(), 11);
+		assert_ne!(calc_win.cached_frame_rev, calc_rev_before);
+
+		let vol_win = host.windows.iter().find(|w| w.id == vol_id).unwrap();
+		assert_eq!(vol_win.recomp_app.as_ref().unwrap().borrow().edition_id(), 11);
+		match vol_win.recomp_applet.as_deref() {
+			Some(RecompAppletInstance::SndVol32(app)) => assert!(app.is_modern_mixer()),
+			_ => panic!("expected SndVol32 applet"),
+		}
+		assert_ne!(vol_win.cached_frame_rev, vol_rev_before);
 	}
 }

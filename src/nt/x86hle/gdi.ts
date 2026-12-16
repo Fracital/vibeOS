@@ -957,10 +957,26 @@ export class GdiEngine {
 		for (let i = 0; i < WIN2K_SYS_COLORS.length; i++) {
 			this.sysColors[i] = WIN2K_SYS_COLORS[i];
 		}
-		if (profile === 'win11' || profile === 'win10' || profile === 'win81' || profile === 'win7') {
-			// Modern Windows (7 / 8.1 / 10 / 11) light gray dialog face (#f0f0f0) and softer 3D edges
-			const highlight =
-				profile === 'win11' ? 0x00c0_6700 : profile === 'win7' ? 0x00ff_9933 : 0x00d7_7800;
+		if (profile === 'win11') {
+			// Windows 11 Mica light surface (#f3f3f3), fluent blue highlight (#0067c0)
+			this.sysColors[2] = 0x00f3_f3f3; // COLOR_ACTIVECAPTION
+			this.sysColors[4] = 0x00f9_f9f9; // COLOR_MENU
+			this.sysColors[10] = 0x00d0_d0d0; // COLOR_ACTIVEBORDER
+			this.sysColors[11] = 0x00f3_f3f3; // COLOR_INACTIVEBORDER
+			this.sysColors[13] = 0x00c0_6700; // COLOR_HIGHLIGHT (#0067c0)
+			this.sysColors[15] = 0x00f3_f3f3; // COLOR_BTNFACE / COLOR_3DFACE (#f3f3f3)
+			this.sysColors[16] = 0x00a0_a0a0; // COLOR_BTNSHADOW / COLOR_3DSHADOW (#a0a0a0)
+			this.sysColors[21] = 0x0069_6969; // COLOR_3DDKSHADOW (#696969)
+			this.sysColors[22] = 0x00e5_e5e5; // COLOR_3DLIGHT (#e5e5e5)
+			this.sysColors[27] = 0x00f3_f3f3; // COLOR_GRADIENTACTIVECAPTION
+			this.sysColors[29] = 0x00c0_6700; // COLOR_MENUHILIGHT
+			this.sysColors[30] = 0x00f3_f3f3; // COLOR_MENUBAR
+		} else if (profile === 'win10' || profile === 'win81' || profile === 'win7') {
+			// Modern Windows (7 / 8.1 / 10) light gray dialog face (#f0f0f0) and softer 3D edges
+			const highlight = profile === 'win10' ? 0x00d7_7800 : 0x00ff_9933;
+			const activeCaption = profile === 'win10' ? 0x00d7_7800 : 0x00d1_b499;
+			const gradCaption = profile === 'win10' ? 0x00d7_7800 : 0x00ea_d1b9;
+			this.sysColors[2] = activeCaption; // COLOR_ACTIVECAPTION
 			this.sysColors[4] = 0x00f0_f0f0; // COLOR_MENU
 			this.sysColors[10] = 0x00b4_b4b4; // COLOR_ACTIVEBORDER
 			this.sysColors[11] = 0x00fc_f7f4; // COLOR_INACTIVEBORDER
@@ -969,18 +985,42 @@ export class GdiEngine {
 			this.sysColors[16] = 0x00a0_a0a0; // COLOR_BTNSHADOW / COLOR_3DSHADOW (#a0a0a0)
 			this.sysColors[21] = 0x0069_6969; // COLOR_3DDKSHADOW (#696969)
 			this.sysColors[22] = 0x00e3_e3e3; // COLOR_3DLIGHT (#e3e3e3)
+			this.sysColors[27] = gradCaption; // COLOR_GRADIENTACTIVECAPTION
 			this.sysColors[29] = highlight; // COLOR_MENUHILIGHT
 			this.sysColors[30] = 0x00f0_f0f0; // COLOR_MENUBAR
 		} else if (profile === 'winxp') {
-			// Authentic Windows XP Luna dialog face (#ece9d8)
+			// Authentic Windows XP Luna dialog face (#ece9d8) and Luna blue titlebar (#0054e3)
+			this.sysColors[2] = 0x00e3_5400; // COLOR_ACTIVECAPTION (#0054e3)
 			this.sysColors[4] = 0x00d8_e9ec; // COLOR_MENU
 			this.sysColors[13] = 0x00c5_6a31; // COLOR_HIGHLIGHT (#316ac5)
 			this.sysColors[15] = 0x00d8_e9ec; // COLOR_BTNFACE / COLOR_3DFACE (#ece9d8)
 			this.sysColors[16] = 0x0099_a8ac; // COLOR_BTNSHADOW / COLOR_3DSHADOW (#aca899)
 			this.sysColors[21] = 0x0064_6f71; // COLOR_3DDKSHADOW (#716f64)
 			this.sysColors[22] = 0x00e2_eff1; // COLOR_3DLIGHT (#f1efe2)
+			this.sysColors[27] = 0x00ff_953d; // COLOR_GRADIENTACTIVECAPTION (#3d95ff)
 			this.sysColors[29] = 0x00c5_6a31; // COLOR_MENUHILIGHT
 			this.sysColors[30] = 0x00d8_e9ec; // COLOR_MENUBAR
+		} else if (
+			profile === 'win31' ||
+			profile === 'win95' ||
+			profile === 'win98' ||
+			profile === 'winme' ||
+			profile === 'winnt4'
+		) {
+			// Classic Windows 3.1 / 95 / 98 / ME / NT 4.0 silver-gray (#c0c0c0) and navy (#000080)
+			this.sysColors[2] = 0x0080_0000; // COLOR_ACTIVECAPTION (#000080)
+			this.sysColors[3] = 0x0080_8080; // COLOR_INACTIVECAPTION (#808080)
+			this.sysColors[4] = 0x00c0_c0c0; // COLOR_MENU (#c0c0c0)
+			this.sysColors[5] = 0x00ff_ffff; // COLOR_WINDOW (#ffffff)
+			this.sysColors[13] = 0x0080_0000; // COLOR_HIGHLIGHT (#000080)
+			this.sysColors[15] = 0x00c0_c0c0; // COLOR_BTNFACE / COLOR_3DFACE (#c0c0c0)
+			this.sysColors[16] = 0x0080_8080; // COLOR_BTNSHADOW / COLOR_3DSHADOW (#808080)
+			this.sysColors[21] = 0x0000_0000; // COLOR_3DDKSHADOW (#000000)
+			this.sysColors[22] = 0x00df_dfdf; // COLOR_3DLIGHT (#dfdfdf)
+			this.sysColors[27] =
+				profile === 'win98' || profile === 'winme' ? 0x00d0_8410 : 0x0080_0000; // COLOR_GRADIENTACTIVECAPTION
+			this.sysColors[29] = 0x0080_0000; // COLOR_MENUHILIGHT
+			this.sysColors[30] = 0x00c0_c0c0; // COLOR_MENUBAR
 		}
 		for (let i = 0; i < this.sysColors.length; i++) {
 			const h = this.sysColorBrushes.get(i);

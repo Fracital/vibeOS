@@ -151,3 +151,23 @@ test('VerifyVersionInfoW and GetSystemInfo report compat checks and multi-CPU co
 	mem.writeU32(vi + 8, 0);
 	assert.equal(await callApi('kernel32.dll', 'VerifyVersionInfoW', [vi, 0x03, condGe, 0]), 0);
 });
+
+test('VerifyVersionInfoW handles lexicographical SP/build checks under win11 and WaitForMultipleObjects handles 0-count waits', async () => {
+	const { mem, callApi } = await createSubsystem({ compatProfile: 'win11' });
+
+	// Win11 (10.0.22631 SP0) >= Win7 SP1 (6.1 SP1) must pass (major 10 > 6 short-circuits minor & SP).
+	const vi = mem.heapAlloc(284, true);
+	mem.writeU32(vi, 284);
+	mem.writeU32(vi + 4, 6); // dwMajorVersion
+	mem.writeU32(vi + 8, 1); // dwMinorVersion
+	mem.writeU16(vi + 276, 1); // wServicePackMajor
+	// VER_MAJORVERSION (bit 1 -> shift 3), VER_MINORVERSION (bit 0 -> shift 0), VER_SERVICEPACKMAJOR (bit 5 -> shift 15)
+	const condMask = (3 << 15) | (3 << 3) | 3;
+	assert.equal(await callApi('kernel32.dll', 'VerifyVersionInfoW', [vi, 0x23, condMask, 0]), 1);
+
+	// WaitForMultipleObjects(0, validPtr, TRUE, 60000) returns WAIT_OBJECT_0 (0), not WAIT_FAILED (0xffffffff).
+	const handleBuf = mem.heapAlloc(16, true);
+	assert.equal(await callApi('kernel32.dll', 'WaitForMultipleObjects', [0, handleBuf, 1, 60000]), 0);
+	assert.equal(await callApi('kernel32.dll', 'WaitForMultipleObjectsEx', [0, handleBuf, 1, 60000, 0]), 0);
+	assert.equal(await callApi('kernel32.dll', 'WaitForMultipleObjects', [0, 0, 1, 60000]), 0xffff_ffff);
+});

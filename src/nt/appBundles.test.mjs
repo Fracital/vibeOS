@@ -39,12 +39,19 @@ exe[0] = 0x4d;
 exe[1] = 0x5a;
 exe.fill(7, 64);
 const snapshot = new Uint8Array(brotliCompressSync(Buffer.from('VSNP snapshot body')));
+const manifestPayload = new Uint8Array(Buffer.from('{"id":"explorer","versions":[{"versionId":"winxp"}]}'));
+const companionPe = new Uint8Array(256);
+companionPe[0] = 0x4d;
+companionPe[1] = 0x5a;
+companionPe.fill(0x42, 32);
 const bundle = makeBundle('win2k-notepad@winxp', [
 	{
 		meta: { kind: 'bin', osId: 'winxp', name: 'notepad.exe', arch: 'x86', path: 'WINDOWS/system32/notepad.exe', sha256: 'ab', sourceOsId: 'winxp', rawSize: exe.byteLength, encoding: 'br' },
 		stored: new Uint8Array(brotliCompressSync(exe)),
 	},
 	{ meta: { kind: 'url', url: 'https://example.invalid/snapshots/notepad.vsnap.br' }, stored: snapshot },
+	{ meta: { kind: 'url', url: 'https://example.invalid/apps/explorer.manifest.json.br#v=winxp' }, stored: manifestPayload },
+	{ meta: { kind: 'url', url: 'https://example.invalid/companions/mfc42u.dll.br' }, stored: new Uint8Array(brotliCompressSync(companionPe)) },
 ]);
 const sha = createHash('sha256').update(bundle).digest('hex');
 const bundleUrl = `/app-bundles/win2k-notepad.winxp.${sha.slice(0, 12)}.vab`;
@@ -61,12 +68,12 @@ globalThis.fetch = async (input) => {
 	return new Response(null, { status: 404 });
 };
 
-const { openAppBundle, waitBundledCatalogBinary, waitBundledUrl, parseAppBundle, fetchWithAppBundle } = await import('./appBundles.ts');
+const { openAppBundle, waitBundledCatalogBinary, waitBundledCompanionDll, waitBundledUrl, parseAppBundle, fetchWithAppBundle } = await import('./appBundles.ts');
 
 test('parseAppBundle reads the header and payload offsets', () => {
 	const { header, payload } = parseAppBundle(bundle);
 	assert.equal(header.key, 'win2k-notepad@winxp');
-	assert.equal(header.entries.length, 2);
+	assert.equal(header.entries.length, 4);
 	assert.equal(payload.byteLength, header.entries.reduce((s, e) => s + e.size, 0));
 });
 
@@ -100,4 +107,13 @@ test('cross-edition fallback resolves bundled x86 PE binaries for Win10/Win11/Wi
 	assert.ok(hit, 'win10 caller should fall back to loaded winxp notepad.exe');
 	assert.deepEqual(hit.bytes, exe);
 	assert.equal(await waitBundledCatalogBinary('win10', 'notepad.exe', 'x64'), null);
+});
+
+test('waitBundledUrl matches #v= fragment URLs and waitBundledCompanionDll decodes companion PE DLLs', async () => {
+	const manifest = await waitBundledUrl('https://example.invalid/apps/explorer.manifest.json.br');
+	assert.deepEqual(manifest, manifestPayload);
+	const mfc = await waitBundledCompanionDll('C:\\WINDOWS\\system32\\MFC42U.DLL');
+	assert.ok(mfc, 'companion mfc42u.dll must resolve from loaded .vab bundle');
+	assert.deepEqual(mfc, companionPe);
+	assert.equal(await waitBundledCompanionDll('nonexistent.dll'), null);
 });

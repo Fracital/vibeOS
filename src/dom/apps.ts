@@ -2017,9 +2017,11 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		{
 			id: 'welcome',
 			name: 'Getting Started',
-			comment: 'The vibeOS welcome screen',
+			genericName: 'Quickstart and Changelog',
+			comment: 'The vibeOS welcome screen and recent commits changelog',
 			icon: 'categories/16/applications-system.png',
-			categories: ['Settings', 'X-vibeOS-Settings'],
+			categories: ['Utility', 'Settings', 'X-vibeOS-Settings'],
+			keywords: ['welcome', 'quickstart', 'getting started', 'changelog', 'commits', 'help'],
 			launch: () => openWelcome(api),
 		},
 		{
@@ -3817,6 +3819,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 	// except the ones no native program replaces: vibeBrowser, Vesktop,
 	// Visual Studio Code, Emulator, and built-in Games.
 	const menuApps = new Set([
+		'welcome',
 		'browser',
 		'vesktop',
 		'vscode',

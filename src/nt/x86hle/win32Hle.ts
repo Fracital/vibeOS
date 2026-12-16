@@ -2340,6 +2340,7 @@ export class Win32HleSubsystem {
 				return win ? { width: win.width, height: win.height } : null;
 			},
 		});
+		this.libernt.setThemeProfile(this.compatProfile, (idx) => this.gdi.getSysColor(idx));
 		this.libernt.setDrawThemeBackgroundCallback((classList, hdc, partId, stateId, rect, clipRect) => {
 			this.syncDibDc(hdc);
 			const cls = classList.toLowerCase();
@@ -11056,7 +11057,12 @@ export class Win32HleSubsystem {
 				}
 				const tid = this.threads.getCurrentTid();
 				const pollHandles = async (): Promise<number> => {
-					if (nCount === 0) return 0xffff_ffff; // WAIT_FAILED
+					if (nCount === 0) {
+						// SHDOCVW!IEWinMain can call WaitForMultipleObjects(0, lpHandles, TRUE, timeout);
+						// treat a valid pointer with 0 handles as vacuously signaled (WAIT_OBJECT_0)
+						// instead of WAIT_FAILED so IE does not abort startup immediately.
+						return lpHandles !== 0 ? 0 : 0xffff_ffff;
+					}
 					if (bWaitAll) {
 						let allSignaled = true;
 						for (let i = 0; i < handles.length; i++) {
@@ -12520,28 +12526,49 @@ export class Win32HleSubsystem {
 					const expSuite = this.mem.readU16(lpInfo + spOff + 4);
 					const expProd = this.mem.readU8(lpInfo + spOff + 6);
 
-					if ((typeMask & 0x02) !== 0 && !compareVersionCondition(v.majorVersion, expMajor, condFor(1))) {
+					const majorCond = (typeMask & 0x02) !== 0 ? condFor(1) : 0;
+					const minorCond = (typeMask & 0x01) !== 0 ? condFor(0) : 0;
+					const spMajorCond = (typeMask & 0x20) !== 0 ? condFor(5) : 0;
+
+					if ((typeMask & 0x02) !== 0 && !compareVersionCondition(v.majorVersion, expMajor, majorCond)) {
 						ok = false;
 					}
-					if (ok && (typeMask & 0x01) !== 0) {
-						const majorCond = (typeMask & 0x02) !== 0 ? condFor(1) : 0;
-						const skipMinor =
-							(majorCond === 3 || majorCond === 2) && v.majorVersion > expMajor;
-						if (!skipMinor && !compareVersionCondition(v.minorVersion, expMinor, condFor(0))) {
+					const majorStrictlySatisfied =
+						((majorCond === 3 || majorCond === 2) && v.majorVersion > expMajor) ||
+						((majorCond === 5 || majorCond === 4) && v.majorVersion < expMajor);
+					if (ok && (typeMask & 0x01) !== 0 && !majorStrictlySatisfied) {
+						if (!compareVersionCondition(v.minorVersion, expMinor, minorCond)) {
 							ok = false;
 						}
 					}
-					if (ok && (typeMask & 0x04) !== 0 && !compareVersionCondition(v.buildNumber, expBuild, condFor(2))) {
-						ok = false;
+					const minorStrictlySatisfied =
+						majorStrictlySatisfied ||
+						(v.majorVersion === expMajor &&
+							(((minorCond === 3 || minorCond === 2) && v.minorVersion > expMinor) ||
+								((minorCond === 5 || minorCond === 4) && v.minorVersion < expMinor)));
+					if (ok && (typeMask & 0x04) !== 0 && !minorStrictlySatisfied) {
+						if (!compareVersionCondition(v.buildNumber, expBuild, condFor(2))) {
+							ok = false;
+						}
 					}
 					if (ok && (typeMask & 0x08) !== 0 && !compareVersionCondition(v.platformId, expPlatform, condFor(3))) {
 						ok = false;
 					}
-					if (ok && (typeMask & 0x20) !== 0 && !compareVersionCondition(v.servicePackMajor, expSpMajor, condFor(5))) {
-						ok = false;
+					if (ok && (typeMask & 0x20) !== 0 && !minorStrictlySatisfied) {
+						if (!compareVersionCondition(v.servicePackMajor, expSpMajor, spMajorCond)) {
+							ok = false;
+						}
 					}
-					if (ok && (typeMask & 0x10) !== 0 && !compareVersionCondition(v.servicePackMinor, expSpMinor, condFor(4))) {
-						ok = false;
+					const spMajorStrictlySatisfied =
+						minorStrictlySatisfied ||
+						(v.majorVersion === expMajor &&
+							v.minorVersion === expMinor &&
+							(((spMajorCond === 3 || spMajorCond === 2) && v.servicePackMajor > expSpMajor) ||
+								((spMajorCond === 5 || spMajorCond === 4) && v.servicePackMajor < expSpMajor)));
+					if (ok && (typeMask & 0x10) !== 0 && !spMajorStrictlySatisfied) {
+						if (!compareVersionCondition(v.servicePackMinor, expSpMinor, condFor(4))) {
+							ok = false;
+						}
 					}
 					if (ok && (typeMask & 0x40) !== 0 && !compareVersionCondition(v.suiteMask, expSuite, condFor(6))) {
 						ok = false;
@@ -16854,6 +16881,16 @@ export class Win32HleSubsystem {
 					found = w.hwnd;
 					break;
 				}
+				// When explorer.exe is launched as a File Explorer window (/e, or /root,),
+				// report a hidden Shell_TrayWnd sentinel so it opens CabinetWClass instead
+				// of booting into 1024x30 taskbar shell mode.
+				if (
+					found === 0 &&
+					(wantClass === 'shell_traywnd' || wantClass === 'progman') &&
+					/(?:^|\s)(?:\/e,|\/root,)/i.test(this.commandLineStr)
+				) {
+					found = 0x0001_0001;
+				}
 				this.returnStdcall(cpu, found, 2);
 				return;
 			}
@@ -17182,7 +17219,13 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetShellWindow': {
-				this.returnStdcall(cpu, this.registeredShellHwnd, 0);
+				const shellHwnd =
+					this.registeredShellHwnd !== 0
+						? this.registeredShellHwnd
+						: /(?:^|\s)(?:\/e,|\/root,)/i.test(this.commandLineStr)
+							? 0x0001_0001
+							: 0;
+				this.returnStdcall(cpu, shellHwnd, 0);
 				return;
 			}
 

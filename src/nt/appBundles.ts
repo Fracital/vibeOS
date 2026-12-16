@@ -263,7 +263,14 @@ async function registerBundle(bytes: Uint8Array): Promise<void> {
 		if (e.kind === 'url') {
 			const s = { entry: e, stored };
 			if (e.cache) cached.push(s);
-			else urlEntries.set(normalizeUrl(e.url), s);
+			else {
+				const norm = normalizeUrl(e.url);
+				urlEntries.set(norm, s);
+				const hashIdx = norm.indexOf('#');
+				if (hashIdx > 0) {
+					urlEntries.set(norm.slice(0, hashIdx), s);
+				}
+			}
 		} else if (e.kind === 'bin') {
 			binEntries.set(binKey(e.osId, e.name), { entry: e, stored });
 		}
@@ -319,14 +326,50 @@ async function settlePending(): Promise<void> {
 // still loading.
 export async function waitBundledUrl(url: string): Promise<Uint8Array | null> {
 	const key = normalizeUrl(url);
-	let hit = urlEntries.get(key);
+	const lookup = (): StoredEntry<AppBundleUrlEntry> | undefined => {
+		const exact = urlEntries.get(key);
+		if (exact) return exact;
+		const hashIdx = key.indexOf('#');
+		return hashIdx > 0 ? urlEntries.get(key.slice(0, hashIdx)) : undefined;
+	};
+	let hit = lookup();
 	if (!hit && pending.size > 0) {
 		await settlePending();
-		hit = urlEntries.get(key);
+		hit = lookup();
 	}
 	if (hit) return decodedOf(hit);
 	traceRecord()?.urls.push(url);
 	return null;
+}
+
+// Companion DLLs (e.g. mfc42u.dll, cards.dll) are stored in .vab bundles as
+// kind:'url' entries under .../companions/<name>.br. Resolve and brotli-decode
+// them so Win32SessionWorker.resolveDll gets the real PE DLL bytes locally.
+export async function waitBundledCompanionDll(name: string): Promise<Uint8Array | null> {
+	const clean = name.replace(/^.*[/\\]/, '').trim().toLowerCase();
+	if (!clean) return null;
+	const findEntry = (): { url: string; stored: StoredEntry<AppBundleUrlEntry> } | null => {
+		const brSuffix = `/companions/${clean}.br`;
+		const rawSuffix = `/companions/${clean}`;
+		for (const [u, s] of urlEntries.entries()) {
+			const lower = u.split('#')[0].toLowerCase();
+			if (lower.endsWith(brSuffix) || lower.endsWith(rawSuffix)) {
+				return { url: lower, stored: s };
+			}
+		}
+		return null;
+	};
+	let hit = findEntry();
+	if (!hit && pending.size > 0) {
+		await settlePending();
+		hit = findEntry();
+	}
+	if (!hit) return null;
+	const payload = await decodedOf(hit.stored);
+	if (hit.url.endsWith('.br') && !(payload[0] === 0x4d && payload[1] === 0x5a)) {
+		return decodeBrotliForBundle(payload);
+	}
+	return payload;
 }
 
 // fetch, answered from a loaded bundle when it carries the URL

@@ -954,7 +954,24 @@ export class LiberNtDllPack {
 				clipRect: { left: number; top: number; right: number; bottom: number } | null,
 		  ) => void)
 		| null = null;
+	private themeCompatProfile = 'winxp';
+	private getSysColorCallback: ((index: number) => number) | null = null;
 	readonly win3d: Win3dEngine;
+
+	setThemeProfile(profile: string, getSysColor?: (index: number) => number): void {
+		this.themeCompatProfile = (profile || 'winxp').toLowerCase();
+		if (getSysColor) this.getSysColorCallback = getSysColor;
+	}
+
+	private isClassicUnthemedEra(): boolean {
+		const p = this.themeCompatProfile;
+		return p === 'win31' || p === 'win95' || p === 'win98' || p === 'winme' || p === 'winnt4' || p === 'win2k';
+	}
+
+	private resolveThemeSysColor(colorId: number): number {
+		if (this.getSysColorCallback) return this.getSysColorCallback(colorId);
+		return getSysColorValue(colorId);
+	}
 
 	constructor(
 		imports?: HleImportRegistry,
@@ -5847,7 +5864,7 @@ export class LiberNtDllPack {
 		switch (fn) {
 			case 'IsThemeActive':
 			case 'IsAppThemed':
-				returnStdcall(cpu, 1, 0);
+				returnStdcall(cpu, this.isClassicUnthemedEra() ? 0 : 1, 0);
 				return true;
 
 			case 'OpenThemeData':
@@ -5966,10 +5983,17 @@ export class LiberNtDllPack {
 				const pFont = readArg(cpu, 5) >>> 0;
 				if (pFont !== 0) {
 					for (let i = 0; i < 92; i += 4) mem.writeU32((pFont + i) >>> 0, 0);
+					const p = this.themeCompatProfile;
+					const face =
+						p === 'win31' || p === 'win95' || p === 'win98' || p === 'winme' || p === 'winnt4'
+							? 'MS Sans Serif'
+							: p === 'win2k' || p === 'winxp'
+								? 'Tahoma'
+								: 'Segoe UI';
 					mem.writeU32(pFont + 0, (-12) >>> 0);
 					mem.writeU32(pFont + 16, 400);
 					mem.writeU8(pFont + 23, 1);
-					mem.writeWString((pFont + 28) >>> 0, 'Segoe UI');
+					mem.writeWString((pFont + 28) >>> 0, face);
 				}
 				returnStdcall(cpu, S_OK, 6);
 				return true;
@@ -5987,8 +6011,11 @@ export class LiberNtDllPack {
 				const propId = readArg(cpu, 3);
 				const pColor = readArg(cpu, 4);
 				if (pColor !== 0) {
-					// TMT_TEXTCOLOR = 3803 -> black, TMT_FILLCOLOR = 3802 -> light gray
-					mem.writeU32(pColor, propId === 3803 ? 0x0000_0000 : 0x00f0_f0f0);
+					// TMT_TEXTCOLOR = 3803 -> COLOR_WINDOWTEXT, TMT_FILLCOLOR = 3802 -> COLOR_3DFACE
+					mem.writeU32(
+						pColor,
+						propId === 3803 ? this.resolveThemeSysColor(8) : this.resolveThemeSysColor(15),
+					);
 				}
 				returnStdcall(cpu, S_OK, 5);
 				return true;
@@ -5996,7 +6023,7 @@ export class LiberNtDllPack {
 
 			case 'GetThemeSysColor': {
 				const colorId = readArg(cpu, 1);
-				returnStdcall(cpu, getSysColorValue(colorId), 2);
+				returnStdcall(cpu, this.resolveThemeSysColor(colorId), 2);
 				return true;
 			}
 
