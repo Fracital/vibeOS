@@ -32,10 +32,14 @@ use vibe_dev::Machine;
 use vibe_dev::clock::Instant;
 use vibe_dev::disk::{Disk, MemSource, SectorSource};
 use vibe_dev::display::Display;
+use vibe_dev::guest_mouse_sync::{GuestKernelMouseSync, SyncAction};
 use vibe_dev::guest_windows::{self, Root};
 use vibe_dev::machine::MachineConfig;
+use vibe_dev::modern_mouse_sync::{ModernMouseSync, ModernSyncAction};
 
 pub const MIC_BUF_CAP: usize = 16384;
+const LEGACY_SCAN_RAM_LIMIT: u64 = 1024 * 1024 * 1024;
+const ROOT_SCAN_BACKOFF: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub struct Host {
 	ram_mb: u32,
@@ -52,8 +56,13 @@ pub struct Host {
 	text: String,
 	windows_root: Option<Root>,
 	windows_json: String,
+	last_root_scan: Option<Instant>,
 	host_dom_cursor_active: bool,
 	cursor_json: String,
+	last_mouse: Option<(i32, i32)>,
+	last_buttons: u8,
+	guest_mouse_sync: GuestKernelMouseSync,
+	modern_mouse_sync: ModernMouseSync,
 	mic_buf: Vec<i16>,
 }
 
@@ -113,8 +122,13 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		text: String::new(),
 		windows_root: None,
 		windows_json: String::new(),
+		last_root_scan: None,
 		host_dom_cursor_active: true,
 		cursor_json: String::new(),
+		last_mouse: None,
+		last_buttons: 0,
+		guest_mouse_sync: GuestKernelMouseSync::default(),
+		modern_mouse_sync: ModernMouseSync::new(),
 		mic_buf: vec![0i16; MIC_BUF_CAP],
 	}))
 }
@@ -400,7 +414,12 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			h.display.invalidate();
 			h.windows_root = None;
 			h.windows_json.clear();
+			h.last_root_scan = None;
 			h.cursor_json.clear();
+			h.last_mouse = None;
+			h.last_buttons = 0;
+			h.guest_mouse_sync.reset();
+			h.modern_mouse_sync.reset();
 			h.text.clear();
 			h.error.clear();
 			0
@@ -421,7 +440,8 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 pub unsafe extern "C" fn vibe_run_ms(h: *mut Host, max_insns: u32, budget_ms: f64) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	let Some(m) = h.machine.as_mut() else { return 0 };
-	let deadline = Instant::now() + std::time::Duration::from_secs_f64(budget_ms.max(0.0) / 1000.0);
+	let clamped_ms = if budget_ms.is_finite() { budget_ms.clamp(0.0, 60_000.0) } else { 0.0 };
+	let deadline = Instant::now() + std::time::Duration::from_secs_f64(clamped_ms / 1000.0);
 	m.run_frame(max_insns as u64, deadline).instructions as u32
 }
 
@@ -544,6 +564,26 @@ pub unsafe extern "C" fn vibe_display_invalidate(h: *mut Host) {
 	}
 }
 
+fn screen_dimensions(m: &Machine) -> (u32, u32) {
+	let hw = &m.board.hw;
+	if hw.svga.is_enabled() {
+		(hw.svga.xres.max(1), hw.svga.yres.max(1))
+	} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
+		(hw.vga.width as u32, hw.vga.height as u32)
+	} else {
+		let w = (hw.vga.text_cols as u32 * 8).max(640);
+		let h = (hw.vga.text_rows as u32 * 16).max(400);
+		(w, h)
+	}
+}
+
+fn should_skip_legacy_window_scan(m: &Machine) -> bool {
+	!m.cpu.sys.protected()
+		|| (!m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode())
+		|| m.cpu.sys.long_mode()
+		|| m.board.hw.ram.total_size() >= LEGACY_SCAN_RAM_LIMIT
+}
+
 /// Reads the guest's top-level window list from guest RAM (vibe_dev::guest_windows) and returns
 /// its length in bytes as JSON, `{"era":"nt5.1","windows":[...]}` with the fields of
 /// GuestWindowInfo (src/dos/guestWindowSync.ts), at vibe_guest_windows_json. Returns 0 when no
@@ -557,23 +597,38 @@ pub unsafe extern "C" fn vibe_display_invalidate(h: *mut Host) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_guest_windows(h: *mut Host, scan: u32) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
-	let Some(m) = h.machine.as_ref() else { return 0 };
-	let ram: &[u8] = &m.board.hw.ram;
-	let (w, hh) = (h.display.header().width as i32, h.display.header().height as i32);
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	if should_skip_legacy_window_scan(m) {
+		h.windows_root = None;
+		h.windows_json.clear();
+		return 0;
+	}
+	let (hdr_w, hdr_h) = (h.display.header().width as i32, h.display.header().height as i32);
+	let (w, hh) = if hdr_w > 0 && hdr_h > 0 {
+		(hdr_w, hdr_h)
+	} else {
+		let (sw, sh) = screen_dimensions(m);
+		(sw as i32, sh as i32)
+	};
 	if let Some(root) = h.windows_root
-		&& (root.width != w || root.height != hh || !guest_windows::validate(ram, &root))
+		&& (root.width != w || root.height != hh || !guest_windows::validate(&m.board.hw.ram, &root))
 	{
 		h.windows_root = None;
+		h.last_root_scan = None;
 	}
 	if h.windows_root.is_none() && scan != 0 {
-		h.windows_root = guest_windows::detect(ram, w, hh, false);
+		h.last_root_scan = Some(Instant::now());
+		if let Some(root) = guest_windows::detect(&m.board.hw.ram, w, hh, false) {
+			h.windows_root = Some(root);
+			m.set_host_dom_cursor_active(h.host_dom_cursor_active, h.windows_root.as_ref());
+		}
 	}
 	let Some(root) = h.windows_root else {
 		h.windows_json.clear();
 		return 0;
 	};
 	// None means the list was caught mid-update: keep the last one
-	if let Some(list) = guest_windows::enumerate(ram, &root, guest_windows::Options::default()) {
+	if let Some(list) = guest_windows::enumerate(&m.board.hw.ram, &root, guest_windows::Options::default()) {
 		let windows: Vec<serde_json::Value> = list
 			.iter()
 			.map(|wi| {
@@ -623,8 +678,8 @@ pub unsafe extern "C" fn vibe_send_key(h: *mut Host, scancode: u32, pressed: u32
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_send_mouse(h: *mut Host, x: i32, y: i32, buttons: u32) {
-	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return };
-	m.mouse_move_rel(x as f64, y as f64, buttons as u8);
+	let Some(h) = (unsafe { host(h) }) else { return };
+	host_mouse_move_rel(h, x as f64, y as f64, buttons as u8);
 }
 
 /// Sets whether the host DOM cursor is active (1: suppress SVGA hw cursor and guest cursors)
@@ -644,62 +699,129 @@ pub unsafe extern "C" fn vibe_set_host_dom_cursor_active(h: *mut Host, active: u
 
 fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 	let Some(m) = h.machine.as_mut() else { return 0 };
-	if h.width == 0 || h.height == 0 {
-		return m.mouse_move_abs(x, y, buttons) as u32;
+	if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
+		m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
 	}
-	let (screen_w, screen_h) = (h.width.max(1), h.height.max(1));
-	let tr = {
-		let hw = &mut m.board.hw;
-		let mut targets = vibe_dev::mouse::MouseTargets {
-			ram: &mut hw.ram,
-			irq: &mut hw.irq,
-			now_ns: hw.now_ns,
-			chip: &mut hw.chip,
-			svga: &mut hw.svga,
-			serial_mouse: &mut hw.serial_mouse,
-			inport_mouse: &mut hw.inport_mouse,
-			usb_tablet: &mut hw.usb_tablet,
-			vmm_dev: &mut hw.vmm_dev,
-			bios: &mut m.board.bios,
-			win32k: &mut m.board.win32k,
-			screen_w,
-			screen_h,
+	let (sw, sh) = screen_dimensions(m);
+	let tx = x.clamp(0.0, (sw - 1) as f64);
+	let ty = y.clamp(0.0, (sh - 1) as f64);
+	let cx = (tx.round() as i32).clamp(0, (sw - 1) as i32);
+	let cy = (ty.round() as i32).clamp(0, (sh - 1) as i32);
+	let btn = buttons & 7;
+	let prev_buttons = h.last_buttons;
+	let moved = h.last_mouse != Some((cx, cy));
+	let btn_changed = btn != prev_buttons;
+	h.last_mouse = Some((cx, cy));
+	h.last_buttons = btn;
+
+	let transport = m.mouse_transport();
+	if transport.is_absolute() {
+		return m.mouse_move_abs(tx, ty, btn) as u32;
+	}
+
+	if m.board.hw.svga.is_enabled() || !m.board.hw.vga.is_text_mode() {
+		let pair_hint = m.mouse_engine.modern_cursor.pair_pa().map(|pa| {
+			(pa, m.mouse_engine.modern_cursor.ptr_bytes())
+		});
+		let modern_action = {
+			let hw = &mut m.board.hw;
+			h.modern_mouse_sync.sync_move(
+				&mut hw.ram,
+				&mut hw.irq,
+				hw.now_ns,
+				&mut hw.usb_tablet,
+				&mut hw.vmm_dev,
+				cx as f64,
+				cy as f64,
+				sw,
+				sh,
+				btn,
+				0.0,
+				pair_hint,
+			)
 		};
-		m.mouse_engine.router.move_abs(&mut targets, x, y, buttons)
-	};
-	m.board.hw.service();
-	m.cpu.sys.halted = false;
-	tr as u32
+		match modern_action {
+			ModernSyncAction::VmmDevAbsolute { .. } => {
+				if btn_changed && m.board.hw.chip.aux_reporting() {
+					m.board.hw.chip.push_mouse(0, 0, btn);
+				}
+				m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+				m.board.hw.service();
+				m.cpu.sys.halted = false;
+				return m.mouse_transport() as u32;
+			}
+			ModernSyncAction::UsbTabletAbsolute { .. } => {
+				m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+				m.board.hw.service();
+				m.cpu.sys.halted = false;
+				return m.mouse_transport() as u32;
+			}
+			ModernSyncAction::DirectRamWithNudge { dx, dy } => {
+				if (dx != 0 || dy != 0) && btn_changed {
+					// Move the guest cursor to (cx, cy) before asserting or releasing buttons so a direct click never drags.
+					m.mouse_move_rel(dx as f64, dy as f64, prev_buttons);
+					m.mouse_button(btn);
+				} else if dx != 0 || dy != 0 {
+					m.mouse_move_rel(dx as f64, dy as f64, btn);
+				} else if btn_changed {
+					m.mouse_button(btn);
+				}
+				m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+				return m.mouse_transport() as u32;
+			}
+			ModernSyncAction::Fallback => {}
+		}
+
+		#[cfg(target_arch = "wasm32")]
+		{
+			h.guest_mouse_sync.set_clock_ms(vibe_dev::clock::wall_ms());
+		}
+		// Avoid scanning 1-2 GiB (or wasm32 128 MiB flat RAM of >=1 GiB / 64-bit guests) in guest_mouse_sync.
+		let skip_legacy_sync = m.cpu.sys.long_mode()
+			|| m.board.hw.ram.total_size() >= LEGACY_SCAN_RAM_LIMIT;
+		if !skip_legacy_sync {
+			match h.guest_mouse_sync.apply(&mut m.board.hw.ram, cx, cy, sw, sh) {
+				SyncAction::SyncedWithNudge { dx, dy } => {
+					if (dx != 0 || dy != 0) && btn_changed {
+						// Keep button transitions separate from the sync nudge so direct clicks never turn into drags.
+						m.mouse_move_rel(dx as f64, dy as f64, prev_buttons);
+						m.mouse_button(btn);
+					} else if dx != 0 || dy != 0 {
+						m.mouse_move_rel(dx as f64, dy as f64, btn);
+					} else if btn_changed {
+						m.mouse_button(btn);
+					}
+					m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+					return m.mouse_transport() as u32;
+				}
+				SyncAction::Fallback => {}
+			}
+		}
+	}
+
+	if moved && btn_changed {
+		// Split motion and button edge on relative/fallback transports so direct clicks never drag windows.
+		m.mouse_move_abs(tx, ty, prev_buttons);
+		m.mouse_move_abs(tx, ty, btn) as u32
+	} else {
+		m.mouse_move_abs(tx, ty, btn) as u32
+	}
 }
 
 fn host_mouse_move_rel(h: &mut Host, dx: f64, dy: f64, buttons: u8) -> u32 {
 	let Some(m) = h.machine.as_mut() else { return 0 };
-	if h.width == 0 || h.height == 0 {
-		return m.mouse_move_rel(dx, dy, buttons) as u32;
+	let btn = buttons & 7;
+	let prev_buttons = h.last_buttons;
+	let btn_changed = btn != prev_buttons;
+	h.last_buttons = btn;
+	if (dx != 0.0 || dy != 0.0) && btn_changed {
+		m.mouse_move_rel(dx, dy, prev_buttons);
+		m.mouse_button(btn) as u32
+	} else if dx == 0.0 && dy == 0.0 && btn_changed {
+		m.mouse_button(btn) as u32
+	} else {
+		m.mouse_move_rel(dx, dy, btn) as u32
 	}
-	let (screen_w, screen_h) = (h.width.max(1), h.height.max(1));
-	let tr = {
-		let hw = &mut m.board.hw;
-		let mut targets = vibe_dev::mouse::MouseTargets {
-			ram: &mut hw.ram,
-			irq: &mut hw.irq,
-			now_ns: hw.now_ns,
-			chip: &mut hw.chip,
-			svga: &mut hw.svga,
-			serial_mouse: &mut hw.serial_mouse,
-			inport_mouse: &mut hw.inport_mouse,
-			usb_tablet: &mut hw.usb_tablet,
-			vmm_dev: &mut hw.vmm_dev,
-			bios: &mut m.board.bios,
-			win32k: &mut m.board.win32k,
-			screen_w,
-			screen_h,
-		};
-		m.mouse_engine.router.move_rel(&mut targets, dx, dy, buttons)
-	};
-	m.board.hw.service();
-	m.cpu.sys.halted = false;
-	tr as u32
 }
 
 /// Unified absolute pointer move in guest pixels `(x, y)` with button mask `buttons` (bits 0..2).
@@ -733,8 +855,11 @@ pub unsafe extern "C" fn vibe_mouse_move_rel(h: *mut Host, dx: f64, dy: f64, but
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_mouse_set_pos(h: *mut Host, x: f64, y: f64) {
-	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return };
-	m.mouse_engine.router.set_last_pos(x, y);
+	let Some(h) = (unsafe { host(h) }) else { return };
+	h.last_mouse = Some((x.round() as i32, y.round() as i32));
+	if let Some(m) = h.machine.as_mut() {
+		m.mouse_engine.router.set_last_pos(x, y);
+	}
 }
 
 /// Unified mouse button state change (bits 0..2) without movement.
@@ -745,39 +870,15 @@ pub unsafe extern "C" fn vibe_mouse_set_pos(h: *mut Host, x: f64, y: f64) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_mouse_button(h: *mut Host, buttons: u32) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
-	host_mouse_move_rel(h, 0.0, 0.0, buttons as u8)
+	let btn = (buttons as u8) & 7;
+	h.last_buttons = btn;
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	m.mouse_button(btn) as u32
 }
 
 fn host_mouse_wheel(h: &mut Host, notches: i32) -> u32 {
 	let Some(m) = h.machine.as_mut() else { return 0 };
-	if h.width == 0 || h.height == 0 {
-		return m.mouse_wheel(notches) as u32;
-	}
-	let (screen_w, screen_h) = (h.width.max(1), h.height.max(1));
-	let ok = {
-		let hw = &mut m.board.hw;
-		let mut targets = vibe_dev::mouse::MouseTargets {
-			ram: &mut hw.ram,
-			irq: &mut hw.irq,
-			now_ns: hw.now_ns,
-			chip: &mut hw.chip,
-			svga: &mut hw.svga,
-			serial_mouse: &mut hw.serial_mouse,
-			inport_mouse: &mut hw.inport_mouse,
-			usb_tablet: &mut hw.usb_tablet,
-			vmm_dev: &mut hw.vmm_dev,
-			bios: &mut m.board.bios,
-			win32k: &mut m.board.win32k,
-			screen_w,
-			screen_h,
-		};
-		m.mouse_engine.router.wheel(&mut targets, notches)
-	};
-	if ok {
-		m.board.hw.service();
-		m.cpu.sys.halted = false;
-	}
-	ok as u32
+	m.mouse_wheel(notches) as u32
 }
 
 /// Unified mouse wheel notches (`notches` > 0 scrolls down toward the user).
@@ -809,8 +910,38 @@ pub unsafe extern "C" fn vibe_mouse_transport(h: *mut Host) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_poll_cursor_suppression(h: *mut Host) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
-	let root = h.windows_root;
 	let Some(m) = h.machine.as_mut() else { return 0 };
+	if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
+		m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
+	}
+	if !m.cpu.sys.protected()
+		|| !m.cpu.sys.paging()
+		|| (!m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode())
+	{
+		h.cursor_json.clear();
+		return 0;
+	}
+	let (sw, sh) = screen_dimensions(m);
+	let (w_i32, h_i32) = (sw as i32, sh as i32);
+	if let Some(root) = h.windows_root {
+		if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&m.board.hw.ram, &root) {
+			h.windows_root = None;
+			h.last_root_scan = None;
+		}
+	}
+	if m.cpu.sys.long_mode() || m.board.hw.ram.total_size() >= LEGACY_SCAN_RAM_LIMIT {
+		h.windows_root = None;
+	} else if h.windows_root.is_none() {
+		let now = Instant::now();
+		if h.last_root_scan.is_none_or(|t| now.saturating_duration_since(t) >= ROOT_SCAN_BACKOFF) {
+			h.last_root_scan = Some(now);
+			if let Some(root) = guest_windows::detect(&m.board.hw.ram, w_i32, h_i32, false) {
+				h.windows_root = Some(root);
+				m.set_host_dom_cursor_active(h.host_dom_cursor_active, h.windows_root.as_ref());
+			}
+		}
+	}
+	let root = h.windows_root;
 	if let Some(shape) = m.poll_cursor_suppression(root.as_ref()) {
 		h.cursor_json = serde_json::json!({
 			"resourceId": shape.resource_id,
@@ -1159,4 +1290,221 @@ pub unsafe extern "C" fn vibe_push_mic_pcm(h: *mut Host, samples: u32, sample_ra
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_is_audio_recording(h: *mut Host) -> u32 {
 	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.is_audio_recording() as u32).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use vibe_dev::guest_windows::{Era, Paging};
+	use vibe_dev::mouse::MouseTransport;
+
+	fn drain_aux_bytes(m: &mut Machine) -> Vec<u8> {
+		let mut out = Vec::new();
+		while (m.board.hw.chip.in8(0x64) & 0x21) == 0x21 {
+			out.push(m.board.hw.chip.in8(0x60));
+		}
+		out
+	}
+
+	fn build_test_vds(
+		ram_bytes: usize,
+		guest_time_ns: u64,
+		tsc_cycles: u64,
+		long_mode: bool,
+		hpet_recovery_fixture: bool,
+		vmmouse_abs: bool,
+	) -> Vec<u8> {
+		let ram = vec![0u8; ram_bytes];
+		let vram = vec![0u8; 4 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let (cr0, cr4, efer) = if long_mode {
+			(0x8000_0001u32, 0x20u32, 0xD00u32)
+		} else {
+			(0x8000_0001u32, 0u32, 0u32)
+		};
+		let mut meta = serde_json::json!({
+			"version": 1,
+			"machine": { "cpuCount": 1, "guestTimeNs": guest_time_ns },
+			"cpu": {
+				"regs": [0, 0, 0, 0, 0x7C00u32, 0, 0, 0],
+				"eip": 0x7C00u32,
+				"eflags": 0x202u32,
+				"mmu": { "cr0": cr0, "cr2": 0, "cr3": 0, "cr4": cr4 },
+				"gdtr": { "base": 0, "limit": 0xFFFF },
+				"idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0],
+				"segCache": [],
+				"dr": [0, 0, 0, 0, 0, 0, 0, 0],
+				"msrs": [{ "index": 0xC000_0080u32, "value": efer }, { "index": 0x10u32, "value": tsc_cycles }],
+				"halted": false,
+				"irqInhibit": false,
+				"apicId": 0,
+				"cpuCount": 1,
+				"cycles": tsc_cycles,
+				"cpl": 0,
+			},
+			"memory": { "ramSize": ram_bytes, "a20Enabled": true },
+			"vga": {},
+			"svga": { "enable": 0x41u32, "xres": 800u32, "yres": 600u32, "virtWidth": 800u32, "bpp": 32u32 },
+			"pci": { "configAddress": 0, "devices": [] },
+			"bios": {},
+		});
+		if vmmouse_abs {
+			meta["vmmouse"] = serde_json::json!({ "enabled": true, "absolute": true, "status": 0 });
+		}
+		if hpet_recovery_fixture {
+			meta["apic"] = serde_json::json!({ "apicBase": 0xFEE0_0900u32, "svr": 0x1FFu32, "lvtTimer": 0x10000u32 });
+			meta["ioApic"] = serde_json::json!({ "redirLo": [0x10000u32, 0x10000u32, 0x0030u32] });
+			meta["memory"]["picMaster"] = serde_json::json!({ "imr": 0xFFu32 });
+			meta["memory"]["pit"] = serde_json::json!({ "channels": [{ "reload": 0x10000u32 }] });
+			meta["hpet"] = serde_json::json!({
+				"genConf": 0u64,
+				"intStatus": 0u64,
+				"mainCounter": 0u64,
+				"timers": [
+					{ "config": 0u64, "comparator": u64::MAX, "period": 0u64 },
+					{ "config": 0u64, "comparator": u64::MAX, "period": 0u64 },
+					{ "config": 0u64, "comparator": u64::MAX, "period": 0u64 },
+				],
+			});
+		}
+		vibe_dev::snapshot::serialize(&meta, &ram, &vram, &planes).unwrap()
+	}
+
+	unsafe fn make_restored_host(vds: &[u8]) -> *mut Host {
+		let h = vibe_create_machine(64, 1);
+		let rc = unsafe { vibe_restore_snapshot(h, vds.as_ptr(), vds.len()) };
+		assert_eq!(rc, 0, "restore failed");
+		h
+	}
+
+	#[test]
+	fn vmmouse_transport_move_button_and_wheel_route_via_machine() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, true);
+		let h = unsafe { make_restored_host(&vds) };
+		let host_ref = unsafe { &mut *h };
+		let m = host_ref.machine.as_mut().unwrap();
+		m.board.hw.chip.set_aux_state(true, true, Some(true));
+		assert!(m.board.hw.vmmouse.is_absolute_active());
+
+		assert_eq!(unsafe { vibe_mouse_transport(h) }, MouseTransport::VmMouse as u32);
+		assert_eq!(unsafe { vibe_mouse_move_abs(h, 400.0, 300.0, 1) }, MouseTransport::VmMouse as u32);
+		let m = host_ref.machine.as_ref().unwrap();
+		assert_eq!(m.board.hw.vmmouse.queue_len(), 4);
+		assert_eq!(m.board.hw.chip.kbd_queue_len().1, 3);
+
+		// Drain doorbell and test vibe_mouse_button and vibe_mouse_wheel on VmMouse.
+		let _ = drain_aux_bytes(host_ref.machine.as_mut().unwrap());
+		assert_eq!(unsafe { vibe_mouse_button(h, 0) }, MouseTransport::VmMouse as u32);
+		assert_eq!(host_ref.machine.as_ref().unwrap().board.hw.vmmouse.queue_len(), 8);
+		assert_eq!(unsafe { vibe_mouse_wheel(h, 2) }, 1);
+		assert_eq!(host_ref.machine.as_ref().unwrap().board.hw.vmmouse.queue_len(), 12);
+
+		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn direct_click_without_prior_hover_splits_motion_and_button_on_ps2() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = unsafe { make_restored_host(&vds) };
+		let host_ref = unsafe { &mut *h };
+		host_ref.machine.as_mut().unwrap().board.hw.chip.set_aux_state(true, true, Some(true));
+
+		assert_eq!(unsafe { vibe_mouse_transport(h) }, MouseTransport::Ps2Aux as u32);
+		// First click at (220, 140) with button 1 down and no prior hover.
+		let _ = unsafe { vibe_mouse_move_abs(h, 220.0, 140.0, 1) };
+
+		let bytes = drain_aux_bytes(host_ref.machine.as_mut().unwrap());
+		assert!(bytes.len() >= 6 && bytes.len() % 3 == 0);
+		let n = bytes.len();
+		// Last 3-byte PS/2 packet must carry the button-down edge with zero dx/dy so win31/win95 never drags.
+		assert_eq!(bytes[n - 3] & 7, 1);
+		assert_eq!(bytes[n - 2], 0);
+		assert_eq!(bytes[n - 1], 0);
+		// Prior movement packets must keep buttons released (0).
+		for pkt in bytes[..n - 3].chunks_exact(3) {
+			assert_eq!(pkt[0] & 7, 0);
+		}
+
+		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn cursor_suppression_and_window_scan_gates_respect_era_and_64bit() {
+		// 64-bit guest: vibe_guest_windows and vibe_poll_cursor_suppression skip 32-bit/legacy paths.
+		let vds64 = build_test_vds(2 * 1024 * 1024, 0, 0, true, false, false);
+		let h64 = unsafe { make_restored_host(&vds64) };
+		let host64 = unsafe { &mut *h64 };
+		host64.windows_root = Some(Root {
+			era: Era::Nt51,
+			desktop_phys: 0x1000,
+			desktop_va: 0x8000_1000,
+			paging: Paging::Flat,
+			width: 800,
+			height: 600,
+			heap_base: 0,
+			text_base: None,
+			atom_base: None,
+		});
+		assert_eq!(unsafe { vibe_guest_windows(h64, 1) }, 0);
+		assert!(host64.windows_root.is_none());
+
+		// Also verify LegacyCursorSuppressor is skipped on 64-bit and on Nt61.
+		let vds32 = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h32 = unsafe { make_restored_host(&vds32) };
+		let host32 = unsafe { &mut *h32 };
+		host32.windows_root = Some(Root {
+			era: Era::Win9x,
+			desktop_phys: 0x1000,
+			desktop_va: 0x1000,
+			paging: Paging::Flat,
+			width: 800,
+			height: 600,
+			heap_base: 0,
+			text_base: None,
+			atom_base: None,
+		});
+		// Seed a fake Win7 CURS object in RAM; on Era::Win9x, ModernCursorSuppressor must be skipped.
+		{
+			let m = host32.machine.as_mut().unwrap();
+			m.board.hw.ram[0x2000..0x2004].copy_from_slice(b"CURS");
+		}
+		assert_eq!(unsafe { vibe_poll_cursor_suppression(h32) }, 0);
+		assert!(!host32.machine.as_ref().unwrap().mouse_engine.modern_cursor.is_located());
+
+		// Also verify 64-bit skips guest_mouse_sync full RAM scan during vibe_mouse_move_abs.
+		let _ = unsafe { vibe_mouse_move_abs(h64, 300.0, 200.0, 0) };
+		assert!(!host64.guest_mouse_sync.is_active());
+
+		unsafe {
+			vibe_destroy_machine(h64);
+			vibe_destroy_machine(h32);
+		}
+	}
+
+	#[test]
+	fn restore_preserves_100mhz_tsc_and_hpet_64hz_and_keys_route_cleanly() {
+		let vds = build_test_vds(2 * 1024 * 1024, 160_000_000_000, 16_000_000_000, false, true, false);
+		let h = unsafe { make_restored_host(&vds) };
+		let host_ref = unsafe { &mut *h };
+		let m = host_ref.machine.as_ref().unwrap();
+		assert_eq!(m.board.hw.hv_ref_tsc.tsc_freq_hz, 100_000_000.0);
+		assert!(m.board.hw.hpet.is_enabled());
+		assert_eq!(m.board.hw.hpet.timers[0].period, 156_250);
+
+		// vibe_run_ms must handle edge budgets without panicking.
+		let _ = unsafe { vibe_run_ms(h, 100, f64::NAN) };
+		let _ = unsafe { vibe_run_ms(h, 100, f64::INFINITY) };
+
+		// Extended 0xE0 key + normal key route cleanly through Machine::key into 8042.
+		unsafe { vibe_send_key(h, 0xE048, 1) };
+		unsafe { vibe_send_key(h, 0x1E, 1) };
+		let (all, aux) = host_ref.machine.as_ref().unwrap().board.hw.chip.kbd_queue_len();
+		assert_eq!(all, 3);
+		assert_eq!(aux, 0);
+
+		unsafe { vibe_destroy_machine(h) };
+	}
 }
