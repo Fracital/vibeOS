@@ -50,6 +50,13 @@ if (typeof globalThis.location === 'undefined') {
 if (typeof globalThis.window === 'undefined') {
 	globalThis.window = globalThis;
 }
+if (typeof globalThis.self === 'undefined') {
+	globalThis.self = globalThis;
+}
+if (typeof globalThis.window.addEventListener !== 'function') {
+	globalThis.window.addEventListener = () => {};
+	globalThis.window.removeEventListener = () => {};
+}
 if (typeof globalThis.localStorage === 'undefined') {
 	const store = new Map();
 	globalThis.localStorage = {
@@ -75,8 +82,12 @@ const {
 const {
 	RUST_FALLBACK_PRESETS,
 	WASM32_MAX_GUEST_RAM_MB,
+	VibeRustSession,
 	rustEngineFallbackReason,
 } = await import('./vibeRustEngine.ts');
+const { VibeDosSession } = await import('./vibeDosBridge.ts');
+const { VibeNativeWinSession } = await import('./vibeNativeWinSession.ts');
+const { createVmSession, shouldPreferBrowserWasmJit } = await import('./runtime.ts');
 
 test('vibeDosEngineOf unconditionally selects Rust and store migration strips legacy ts overrides', () => {
 	assert.equal(vibeDosEngineOf({ vibeDosEngine: undefined }), 'rust');
@@ -163,6 +174,90 @@ test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypass
 		assert.equal(rustEngineFallbackReason(vmsByPreset.get('vibedos-tiny81')), null);
 		assert.equal(rustEngineFallbackReason(vmsByPreset.get('vibedos-tiny11')), null);
 		assert.equal(rustEngineFallbackReason(customOverCap), null);
+	} finally {
+		delete globalThis.__vibeNativeLaunchXfceApp;
+	}
+});
+
+test('createVmSession routes browser wasm32 Windows VMs (Win3.1 through Win11) to VibeDosSession', () => {
+	const vmsByPreset = new Map(vibeBoxStore.getVms().map((vm) => [vm.presetKey, vm]));
+	const windowsJitPresets = [
+		'vibedos-win31',
+		'vibedos-win95',
+		'vibedos-win98',
+		'vibedos-winme',
+		'vibedos-winnt31',
+		'vibedos-winnt35',
+		'vibedos-winnt4',
+		'vibedos-win2k',
+		'vibedos-win2k-smp',
+		'vibedos-winxp',
+		'vibedos-tiny7',
+		'vibedos-tiny81',
+		'vibedos-tiny10',
+		'vibedos-tiny11',
+	];
+
+	for (const key of windowsJitPresets) {
+		const vm = vmsByPreset.get(key);
+		assert.ok(vm, `missing preset ${key}`);
+		assert.equal(shouldPreferBrowserWasmJit(vm), true, `expected ${key} to prefer browser WASM JIT`);
+		const session = createVmSession(vm);
+		assert.ok(session instanceof VibeDosSession, `expected ${key} to default to VibeDosSession in browser`);
+	}
+
+	const nonWindowsOrRealMode = [
+		'vibedos-win101',
+		'vibedos-win203',
+		'vibedos-win30',
+		'vibedos-msdos',
+		'vibedos-msdos622',
+		'vibedos-freedos',
+		'vibedos-freegem',
+		'vibedos-drdos',
+		'vibedos-linux',
+		'vibedos-freebsd',
+		'vibedos-reactos',
+	];
+
+	for (const key of nonWindowsOrRealMode) {
+		const vm = vmsByPreset.get(key);
+		assert.ok(vm, `missing preset ${key}`);
+		assert.equal(shouldPreferBrowserWasmJit(vm), false, `expected ${key} not to route via Windows WASM JIT`);
+		if (!rustEngineFallbackReason(vm)) {
+			const session = createVmSession(vm);
+			assert.ok(session instanceof VibeRustSession, `expected ${key} with snapshot to stay on VibeRustSession`);
+		}
+	}
+});
+
+test('createVmSession honors explicit engine requests, rustEngine.force, and 64-bit vibeDOS Native', () => {
+	const vmsByPreset = new Map(vibeBoxStore.getVms().map((vm) => [vm.presetKey, vm]));
+	const xp = vmsByPreset.get('vibedos-winxp');
+	const win11 = vmsByPreset.get('vibedos-tiny11');
+	assert.ok(xp && win11);
+
+	// Explicit overrides always win in browser wasm32.
+	assert.ok(createVmSession(xp, false, 'rust') instanceof VibeRustSession);
+	assert.ok(createVmSession(xp, false, 'ts') instanceof VibeDosSession);
+	assert.ok(createVmSession(xp, false, 'native') instanceof VibeNativeWinSession);
+
+	// localStorage override routes browser Windows VMs back to Rust when requested.
+	localStorage.setItem('vibebox.rustEngine.force', '1');
+	try {
+		assert.equal(shouldPreferBrowserWasmJit(xp), false);
+		assert.ok(createVmSession(xp) instanceof VibeRustSession);
+	} finally {
+		localStorage.removeItem('vibebox.rustEngine.force');
+	}
+
+	// 64-bit vibeDOS Native keeps all Windows presets (including >2047 MB Win8.1/Win11) on Rust vibe-jit.
+	globalThis.__vibeNativeLaunchXfceApp = () => ({ ok: true });
+	try {
+		assert.equal(shouldPreferBrowserWasmJit(xp), false);
+		assert.equal(shouldPreferBrowserWasmJit(win11), false);
+		assert.ok(createVmSession(xp) instanceof VibeRustSession);
+		assert.ok(createVmSession(win11) instanceof VibeRustSession);
 	} finally {
 		delete globalThis.__vibeNativeLaunchXfceApp;
 	}

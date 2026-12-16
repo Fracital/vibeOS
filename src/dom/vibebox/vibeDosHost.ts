@@ -61,7 +61,7 @@ const HELLO_MAX_RETRIES = 15;
 // pointer moves reach the worker at most this often: Chromium already aligns pointermove to
 // display frames, and 16-bit serial mouse guests (Windows 1.0 to 3.x) build an IRQ4 backlog
 // when moves arrive faster than about 60 Hz
-const MOUSE_MOVE_MIN_INTERVAL_MS = 15;
+const MOUSE_MOVE_MIN_INTERVAL_MS = 8;
 
 const KNOWN_BOOT_EXE_STEMS = new Set([
 	'ntoskrnl',
@@ -560,7 +560,68 @@ const CSS_CURSOR_MAX = 128;
 
 let cursorScratchCanvas: HTMLCanvasElement | null = null;
 
+export function hasVisibleCursorPixels(rgba: Uint8Array | Uint8ClampedArray | null | undefined): boolean {
+	if (!rgba || rgba.length < 4) return false;
+	for (let i = 3; i < rgba.length; i += 4) {
+		if (rgba[i] > 0) return true;
+	}
+	return false;
+}
+
+export interface VibeDosCanvasCursorPolicyInput {
+	live: boolean;
+	over: boolean;
+	locked: boolean;
+	guestRawCapture: boolean;
+	hostDomCursorActive: boolean;
+	guestMouseActive: boolean;
+	guestSoftwareCursor: boolean;
+	guestHasHardwareCursor: boolean;
+	guestCursorHidden: boolean;
+	hasSystemCursor: boolean;
+	hasPickedBitmap: boolean;
+	cssCursor: string | null;
+}
+
+export interface VibeDosCanvasCursorPolicyResult {
+	allowGuestHide: boolean;
+	showDom: boolean;
+	guestDrawsOwn: boolean;
+	cursor: string;
+	hideHostCursor: boolean;
+}
+
+export function computeVibeDosCanvasCursorPolicy(
+	input: VibeDosCanvasCursorPolicyInput
+): VibeDosCanvasCursorPolicyResult {
+	// Only honor guest-requested cursor hiding while under Pointer Lock / raw capture;
+	// outside Pointer Lock (e.g. XP SPI_SETMOUSEVANISH or transient gCursorLevel < 0),
+	// hiding the host DOM cursor leaves the user with an invisible mouse.
+	const allowGuestHide = input.locked || input.guestRawCapture;
+	const effectiveHasBitmap = !(allowGuestHide && input.guestCursorHidden && input.hasSystemCursor) && input.hasPickedBitmap;
+	const showDom = input.live && input.hostDomCursorActive && input.over && effectiveHasBitmap;
+	// Only suppress the host cursor for guest-drawn cursors when the guest actually paints
+	// a software cursor into the framebuffer (never when softwareCursor is false, e.g. XP
+	// on Bochs VBE or trapped win32k pointer).
+	const guestDrawsOwn =
+		input.live &&
+		input.over &&
+		!effectiveHasBitmap &&
+		input.guestMouseActive &&
+		input.guestSoftwareCursor &&
+		!input.guestHasHardwareCursor;
+	const cursor = input.cssCursor ?? (input.locked || showDom || guestDrawsOwn ? 'none' : 'default');
+	return {
+		allowGuestHide,
+		showDom,
+		guestDrawsOwn,
+		cursor,
+		hideHostCursor: cursor === 'none',
+	};
+}
+
 function rgbaToPngDataUrl(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray): string {
+	if (!hasVisibleCursorPixels(rgba)) return '';
 	if (!cursorScratchCanvas) {
 		cursorScratchCanvas = document.createElement('canvas');
 	}
@@ -2156,6 +2217,35 @@ class VibeDosHostApp {
 						}
 					}
 				}
+				if (msg.ok) {
+					this.guestCursorHidden = false;
+					this.lastSentHostCursor = null;
+					this.lastSentPointerInside = null;
+					this.resetMouseSync();
+					this.syncHostCursorState();
+					if (
+						!this.isPointerLocked() &&
+						this.mouseIntegration &&
+						(this.pointerInsideVideo || this.pointerInsideContainer) &&
+						this.lastPointerClientX >= 0 &&
+						this.lastPointerClientY >= 0
+					) {
+						const rect = this.getCanvasRect();
+						if (rect.width > 0 && rect.height > 0 && this.nativeWidth > 0 && this.nativeHeight > 0) {
+							const mapped = mapClientToGuestCoords(
+								this.lastPointerClientX,
+								this.lastPointerClientY,
+								rect,
+								this.nativeWidth,
+								this.nativeHeight,
+								this.getEffectiveFitMode()
+							);
+							if (mapped.inside) {
+								this.syncGuestCursorTo(mapped.x, mapped.y, this.lastMouseButtons, true, true);
+							}
+						}
+					}
+				}
 				this.postToParent({
 					type: 'restore-state-result',
 					requestId: msg.requestId,
@@ -2209,7 +2299,7 @@ class VibeDosHostApp {
 			}
 
 			case 'guest-cursor-image': {
-				if (msg.rgba && msg.width > 0 && msg.height > 0) {
+				if (msg.rgba && msg.width > 0 && msg.height > 0 && hasVisibleCursorPixels(msg.rgba)) {
 					let url = this.guestCursorImageUrls.get(msg.id);
 					if (!url) {
 						url = rgbaToPngDataUrl(msg.width, msg.height, msg.rgba);
@@ -2235,7 +2325,7 @@ class VibeDosHostApp {
 					this.applyGuestSprite(msg);
 					return;
 				}
-				if (msg.visible && msg.width > 0 && msg.height > 0 && msg.rgba) {
+				if (msg.visible && msg.width > 0 && msg.height > 0 && msg.rgba && hasVisibleCursorPixels(msg.rgba)) {
 					const dataUrl = rgbaToPngDataUrl(msg.width, msg.height, msg.rgba);
 					if (dataUrl) {
 						this.guestCursorBitmap = {
@@ -2246,6 +2336,9 @@ class VibeDosHostApp {
 							hotY: Math.max(0, Math.min(msg.height - 1, Math.trunc(msg.hotY))),
 						};
 						this.guestHasHardwareCursor = true;
+					} else {
+						this.guestCursorBitmap = null;
+						this.guestHasHardwareCursor = false;
 					}
 				} else {
 					this.guestCursorBitmap = null;
@@ -2925,12 +3018,14 @@ class VibeDosHostApp {
 		}
 		if (this.guestSystemCursor) return { bitmap: this.guestSystemCursor, kind: 'system' };
 		if (this.guestSpriteBitmap) return { bitmap: this.guestSpriteBitmap, kind: 'sprite' };
-		if (this.fallbackCursorReady) return { bitmap: this.fallbackCursor, kind: 'fallback' };
+		if (this.fallbackCursorReady || (this.guestMouseActive && !this.guestSoftwareCursor && !this.guestHasHardwareCursor)) {
+			return { bitmap: this.fallbackCursor, kind: 'fallback' };
+		}
 		return null;
 	}
 
 	private applyGuestSprite(msg: Extract<VibeDosWorkerOutMessage, { type: 'mouse-cursor' }>): void {
-		if (msg.visible && msg.rgba && msg.width > 0 && msg.height > 0) {
+		if (msg.visible && msg.rgba && msg.width > 0 && msg.height > 0 && hasVisibleCursorPixels(msg.rgba)) {
 			const id = msg.id ?? 0;
 			let url = id ? this.guestSpriteUrls.get(id) : undefined;
 			if (!url) {
@@ -3070,11 +3165,25 @@ class VibeDosHostApp {
 		const over = locked
 			? !this.guestRawCapture
 			: this.mouseIntegration && (this.pointerInsideVideo || this.pointerInsideContainer);
-		// a guest that hides its cursor (a game, a full-screen video) shows none
-		const picked = this.guestCursorHidden && this.guestSystemCursor ? null : this.pickCursorBitmap();
-		const showDom = live && this.hostDomCursorActive && over && picked !== null;
-		// without a guest pointer driver the host pointer stays visible, as in VirtualBox
-		const guestDrawsOwn = live && over && picked === null && this.guestMouseActive;
+		const allowGuestHide = locked || this.guestRawCapture;
+		const picked = allowGuestHide && this.guestCursorHidden && this.guestSystemCursor ? null : this.pickCursorBitmap();
+		const cssCandidate = live && this.hostDomCursorActive && over && picked && !locked ? this.cssCursorFor(picked.bitmap) : null;
+		const policy = computeVibeDosCanvasCursorPolicy({
+			live,
+			over,
+			locked,
+			guestRawCapture: this.guestRawCapture,
+			hostDomCursorActive: this.hostDomCursorActive,
+			guestMouseActive: this.guestMouseActive,
+			guestSoftwareCursor: this.guestSoftwareCursor,
+			guestHasHardwareCursor: this.guestHasHardwareCursor,
+			guestCursorHidden: this.guestCursorHidden,
+			hasSystemCursor: this.guestSystemCursor !== null,
+			hasPickedBitmap: picked !== null,
+			cssCursor: cssCandidate,
+		});
+		const { showDom, guestDrawsOwn, cursor, hideHostCursor } = policy;
+		const css = showDom && picked && !locked ? cssCandidate : null;
 		if (guestDrawsOwn && this.hostDomCursorActive && !this.fallbackCursorTimer && !this.fallbackCursorReady) {
 			this.fallbackCursorTimer = window.setTimeout(() => {
 				this.fallbackCursorTimer = 0;
@@ -3082,16 +3191,6 @@ class VibeDosHostApp {
 				this.updateCanvasCursor();
 			}, FALLBACK_CURSOR_DELAY_MS);
 		}
-
-		// The guest's shape goes to the browser as a CSS cursor image, so the OS composites it
-		// at the hardware pointer position with no page frame in between: a DOM element moved
-		// from pointermove is drawn one or two display frames behind the pointer (pointermove is
-		// dispatched once per animation frame, then style, paint and composite), which is the
-		// lag that made the guest cursor feel slow. The DOM element stays for Pointer Lock (the
-		// browser hides its cursor) and for shapes above 128 CSS px.
-		const css = showDom && picked && !locked ? this.cssCursorFor(picked.bitmap) : null;
-		const cursor = css ?? (locked || showDom || guestDrawsOwn ? 'none' : 'default');
-		const hideHostCursor = cursor === 'none';
 		this.container.classList.toggle('cursor-hidden', hideHostCursor);
 		this.container.classList.toggle(
 			'vibebox-guest-cursor-active',

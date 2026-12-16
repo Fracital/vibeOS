@@ -1337,6 +1337,7 @@ impl WasmAppKind {
 			"vapp-idafree" | "idafree" | "ida" | "ida64" | "ida free" => Some("vapp-idafree"),
 			"vapp-notepadpp" | "notepadpp" | "notepad++" => Some("vapp-notepadpp"),
 			"vapp-dev-cpp" | "vapp-dev-cpp@win2k" | "devcpp" | "dev-cpp" | "dev-c++" | "devc++" | "dev c++" => Some("vapp-dev-cpp"),
+			"vapp-audacity" | "audacity" => Some("vapp-audacity"),
 			_ => None,
 		}
 	}
@@ -1592,16 +1593,23 @@ const PROGMAN_MAIN_ITEMS: [ProgmanItem; 8] = [
 	ProgmanItem { label: "Read Me", app: WasmAppKind::Notepad, host_app_id: None },
 ];
 
-const PROGMAN_ACCESSORIES_ITEMS: [ProgmanItem; 6] = [
+const PROGMAN_ACCESSORIES_ITEMS: [ProgmanItem; 9] = [
 	ProgmanItem { label: "WordPad", app: WasmAppKind::WordPad, host_app_id: None },
 	ProgmanItem { label: "Paintbrush", app: WasmAppKind::Paint, host_app_id: None },
 	ProgmanItem { label: "Notepad", app: WasmAppKind::Notepad, host_app_id: None },
 	ProgmanItem { label: "Calculator", app: WasmAppKind::Calculator, host_app_id: None },
+	ProgmanItem { label: "Character Map", app: WasmAppKind::RecompApplet(RecompAppletKind::Charmap), host_app_id: None },
+	ProgmanItem { label: "Media Player", app: WasmAppKind::RecompApplet(RecompAppletKind::MPlay32), host_app_id: None },
+	ProgmanItem { label: "Volume Control", app: WasmAppKind::RecompApplet(RecompAppletKind::SndVol32), host_app_id: None },
 	ProgmanItem { label: "Registry Editor", app: WasmAppKind::RegEdit, host_app_id: None },
 	ProgmanItem { label: "Task List", app: WasmAppKind::TaskManager, host_app_id: None },
 ];
 
-const PROGMAN_GAMES_ITEMS: [ProgmanItem; 1] = [
+const PROGMAN_GAMES_ITEMS: [ProgmanItem; 5] = [
+	ProgmanItem { label: "Minesweeper", app: WasmAppKind::RecompApplet(RecompAppletKind::Winmine), host_app_id: None },
+	ProgmanItem { label: "Solitaire", app: WasmAppKind::RecompApplet(RecompAppletKind::Solitaire), host_app_id: None },
+	ProgmanItem { label: "FreeCell", app: WasmAppKind::RecompApplet(RecompAppletKind::FreeCell), host_app_id: None },
+	ProgmanItem { label: "Hearts", app: WasmAppKind::RecompApplet(RecompAppletKind::Hearts), host_app_id: None },
 	ProgmanItem {
 		label: "Prism Launcher (MC)",
 		app: WasmAppKind::Explorer,
@@ -3278,8 +3286,10 @@ impl StartCategory {
 		match self {
 			Self::Accessories => &[
 				("Calculator", WasmAppKind::Calculator, None),
+				("Character Map", WasmAppKind::RecompApplet(RecompAppletKind::Charmap), None),
 				("Command Prompt", WasmAppKind::CmdPrompt, None),
 				("Notepad", WasmAppKind::Notepad, None),
+				("On-Screen Keyboard", WasmAppKind::RecompApplet(RecompAppletKind::Osk), None),
 				("Paint", WasmAppKind::Paint, None),
 				("WordPad", WasmAppKind::WordPad, None),
 				("Windows Explorer", WasmAppKind::Explorer, None),
@@ -3287,9 +3297,12 @@ impl StartCategory {
 			Self::SystemTools => &[
 				("Task Manager", WasmAppKind::TaskManager, None),
 				("Control Panel", WasmAppKind::ControlPanel, None),
+				("Display Properties", WasmAppKind::DisplayProperties, None),
 				("Registry Editor", WasmAppKind::RegEdit, None),
+				("Performance Monitor", WasmAppKind::PerfMon, None),
 				("Services", WasmAppKind::ControlPanel, Some("services.msc")),
 				("System Information", WasmAppKind::SystemInfo, None),
+				("About Windows", WasmAppKind::WinVer, None),
 				("Windows PowerShell", WasmAppKind::PowerShell, None),
 				("Run...", WasmAppKind::RunDialog, None),
 			],
@@ -3311,14 +3324,23 @@ impl StartCategory {
 				("Vesktop", WasmAppKind::Explorer, Some("vesktop")),
 			],
 			Self::Games => &[
+				("Minesweeper", WasmAppKind::RecompApplet(RecompAppletKind::Winmine), None),
+				("Solitaire", WasmAppKind::RecompApplet(RecompAppletKind::Solitaire), None),
+				("FreeCell", WasmAppKind::RecompApplet(RecompAppletKind::FreeCell), None),
+				("Spider Solitaire", WasmAppKind::RecompApplet(RecompAppletKind::Spider), None),
+				("Hearts", WasmAppKind::RecompApplet(RecompAppletKind::Hearts), None),
 				("Prism Launcher (MC)", WasmAppKind::Explorer, Some("prism-launcher")),
 			],
 			Self::Internet => &[
+				("Internet Explorer", WasmAppKind::InternetExplorer, None),
 				("Vesktop", WasmAppKind::Explorer, Some("vesktop")),
 				("Claude", WasmAppKind::Notepad, Some("claude")),
 				("Windows Help and Support", WasmAppKind::HelpAndSupport, None),
 			],
 			Self::Multimedia => &[
+				("Volume Control", WasmAppKind::RecompApplet(RecompAppletKind::SndVol32), None),
+				("Media Player", WasmAppKind::RecompApplet(RecompAppletKind::MPlay32), None),
+				("Audacity", WasmAppKind::RecompApplet(RecompAppletKind::MPlay32), Some("vapp-audacity")),
 				("Paint", WasmAppKind::Paint, None),
 				("WordPad", WasmAppKind::WordPad, None),
 			],
@@ -27480,14 +27502,26 @@ fn build_desktop_icons(
 		WindowsEdition::WinVista | WindowsEdition::Win7 | WindowsEdition::Win8 => "Computer",
 		_ => "My Computer",
 	};
+	let browser_label = match edition {
+		WindowsEdition::Win10 | WindowsEdition::Win11 => "Microsoft Edge",
+		_ => "Internet Explorer",
+	};
 	let mut defs: Vec<(&'static str, WasmAppKind, Option<&'static str>)> = vec![
 		(computer_label, WasmAppKind::Explorer, None),
+		(browser_label, WasmAppKind::InternetExplorer, None),
 		("Command Prompt", WasmAppKind::CmdPrompt, None),
 		("Notepad", WasmAppKind::Notepad, None),
+		("WordPad", WasmAppKind::WordPad, None),
 		("Calculator", WasmAppKind::Calculator, None),
 		("Paint", WasmAppKind::Paint, None),
 		("Control Panel", WasmAppKind::ControlPanel, None),
 		("Task Manager", WasmAppKind::TaskManager, None),
+		("Registry Editor", WasmAppKind::RegEdit, None),
+		("Minesweeper", WasmAppKind::RecompApplet(RecompAppletKind::Winmine), None),
+		("Solitaire", WasmAppKind::RecompApplet(RecompAppletKind::Solitaire), None),
+		("FreeCell", WasmAppKind::RecompApplet(RecompAppletKind::FreeCell), None),
+		("Character Map", WasmAppKind::RecompApplet(RecompAppletKind::Charmap), None),
+		("Volume Control", WasmAppKind::RecompApplet(RecompAppletKind::SndVol32), None),
 		("VS Code", WasmAppKind::Notepad, Some("vscode")),
 		("Claude", WasmAppKind::Notepad, Some("claude")),
 		("Cursor", WasmAppKind::Notepad, Some("cursor")),
@@ -27495,6 +27529,7 @@ fn build_desktop_icons(
 		("Antigravity", WasmAppKind::Notepad, Some("antigravity")),
 		("Vesktop", WasmAppKind::Explorer, Some("vesktop")),
 		("Prism Launcher", WasmAppKind::Explorer, Some("prism-launcher")),
+		("Audacity", WasmAppKind::RecompApplet(RecompAppletKind::MPlay32), Some("vapp-audacity")),
 		("IDA Free", WasmAppKind::SystemInfo, Some("vapp-idafree")),
 		("Notepad++", WasmAppKind::Notepad, Some("vapp-notepadpp")),
 		("Dev-C++", WasmAppKind::Notepad, Some("vapp-dev-cpp")),

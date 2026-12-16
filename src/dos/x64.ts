@@ -997,6 +997,9 @@ export class X64Engine {
 	regs: BigUint64Array;
 	rip: bigint;
 	rflags: bigint;
+	// Direct host HLE callback invoked on 0xFE 0x38 0xC0 (CB_GUEST_HLE).
+	// Returns 0 when handled (updating rip/regs/rflags), or non-zero on fault/unhandled.
+	hleCallback: ((nextRip: bigint) => number) | null = null;
 
 	cr0: bigint;
 	cr2: bigint;
@@ -2466,6 +2469,21 @@ export class X64Engine {
 				return;
 			}
 			case 0xFE: {
+				if (!p.hasRex && !p.p66 && !p.p67 && !p.lock && p.rep === 0) {
+					const savedRip = this.rip;
+					const b1 = this.readV(savedRip, 1);
+					const b2 = b1 === 0x38n ? this.readV((savedRip + 1n) & MASK64, 1) : 0n;
+					if (b1 === 0x38n && b2 === 0xC0n) {
+						const nextRip = (savedRip + 2n) & MASK64;
+						this.rip = nextRip;
+						if (this.hleCallback !== null) {
+							const rc = this.hleCallback(nextRip);
+							if (rc === 0) return;
+						}
+						this.rip = (savedRip - 1n) & MASK64;
+						throw new X64Fault(VEC_UD);
+					}
+				}
 				const m = this.decodeModRm(p);
 				const sub = m.reg & 7;
 				const v = this.readRm(m, 1, p);

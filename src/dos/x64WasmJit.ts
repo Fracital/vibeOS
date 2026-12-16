@@ -119,6 +119,7 @@ const IMP = {
 	W16: 5, // (lo: i32, hi: i32, val: i32) -> void
 	W32: 6, // (lo: i32, hi: i32, val: i32) -> void
 	W64: 7, // (lo: i32, hi: i32) -> void (reads STATE_OFF.MEM_VAL)
+	HLE_CALL: 8, // (rip: i64) -> i32 (direct guest HLE trap 0xFE 0x38 0xC0)
 } as const;
 
 // Byte offsets inside the 64 KiB metadata page at `metaBase`.
@@ -223,7 +224,7 @@ const F_INC_MASK = F_PF | F_AF | F_ZF | F_SF | F_OF;
 
 const MAX_BLOCK_INSTRS = 128;
 const MAX_CACHE_BLOCKS = 98304;
-const MAX_LOOP_INSTRS = 65536;
+const MAX_LOOP_INSTRS = 131072;
 
 // Tracks which X64WasmJit instance currently owns a given (wasmMemory, metaBase) TLB region
 // so SMP CPUs with dedicated metaBase pages never flush each other, while shared metaBase stays coherent.
@@ -1450,18 +1451,20 @@ function getWasmModuleHeader(memPages: number, sharedMem: boolean, useTailCall: 
 	// type 1: (i32, i32) -> i32        (r8, r16, r32)
 	// type 2: (i32, i32) -> void       (r64, w64)
 	// type 3: (i32, i32, i32) -> void  (w8, w16, w32)
+	// type 4: (i64) -> i32             (hleCall)
 	const typeSec: number[] = [
-		4,
+		5,
 		0x60, 2, WASM.TYPE_I32, WASM.TYPE_I32, 1, WASM.TYPE_I32,
 		0x60, 2, WASM.TYPE_I32, WASM.TYPE_I32, 1, WASM.TYPE_I32,
 		0x60, 2, WASM.TYPE_I32, WASM.TYPE_I32, 0,
 		0x60, 3, WASM.TYPE_I32, WASM.TYPE_I32, WASM.TYPE_I32, 0,
+		0x60, 1, WASM.TYPE_I64, 1, WASM.TYPE_I32,
 	];
 	pushSection(out, 1, typeSec);
 
-	// Import section (id=2): mem + 8 functions (+ optional funcref table for tail-call chaining)
+	// Import section (id=2): mem + 9 functions (+ optional funcref table for tail-call chaining)
 	const impSec: number[] = [];
-	pushU32Leb(impSec, useTailCall ? 10 : 9);
+	pushU32Leb(impSec, useTailCall ? 11 : 10);
 	pushAscii(impSec, 'e');
 	pushAscii(impSec, 'm');
 	if (sharedMem) {
@@ -1489,6 +1492,7 @@ function getWasmModuleHeader(memPages: number, sharedMem: boolean, useTailCall: 
 		['w16', 3],
 		['w32', 3],
 		['w64', 2],
+		['hleCall', 4],
 	];
 	for (const [name, typeIdx] of fnImports) {
 		pushAscii(impSec, 'e');
@@ -1500,10 +1504,10 @@ function getWasmModuleHeader(memPages: number, sharedMem: boolean, useTailCall: 
 	// Function section (id=3): 1 function of type 0
 	pushSection(out, 3, [1, 0]);
 
-	// Export section (id=7): export "run" -> func idx 8
+	// Export section (id=7): export "run" -> func idx 9
 	const expSec: number[] = [1];
 	pushAscii(expSec, 'run');
-	expSec.push(0x00, 8);
+	expSec.push(0x00, 9);
 	pushSection(out, 7, expSec);
 
 	const header = new Uint8Array(out);
@@ -1586,7 +1590,7 @@ export interface X64WasmJitStats {
 
 export class X64WasmJit {
 	enabled = true;
-	hotThreshold = 4;
+	hotThreshold = 3;
 
 	private readonly engine: X64Engine;
 	private readonly wasmMem: WebAssembly.Memory;
@@ -2113,6 +2117,23 @@ export class X64WasmJit {
 						return;
 					}
 					writeCross(lo, hi, 8, val);
+				},
+				hleCall: (nextRip: bigint): number => {
+					const s = this.stateU64;
+					for (let r = 0; r < 16; r++) eng.regs[r] = s[r];
+					eng.rflags = s[STATE_OFF.RFLAGS >>> 3];
+					eng.cr8 = s[STATE_OFF.CR8 >>> 3] & 0xFn;
+					eng.rip = BigInt.asUintN(64, nextRip);
+					if (eng.hleCallback === null) {
+						s[STATE_OFF.RIP >>> 3] = (eng.rip - 3n) & MASK64;
+						return -1;
+					}
+					const rc = eng.hleCallback(eng.rip) | 0;
+					for (let r = 0; r < 16; r++) s[r] = eng.regs[r];
+					s[STATE_OFF.RFLAGS >>> 3] = eng.rflags;
+					s[STATE_OFF.CR8 >>> 3] = eng.cr8 & 0xFn;
+					s[STATE_OFF.RIP >>> 3] = eng.rip & MASK64;
+					return rc;
 				},
 			},
 		};
@@ -3865,7 +3886,45 @@ export class X64WasmJit {
 			}
 
 			// Group 4/5: INC (/0), DEC (/1), CALL r/m64 (/2), JMP r/m64 (/4), PUSH r/m64 (/6) (0xFE, 0xFF)
+			// Also handles the 3-byte guest HLE callback trap 0xFE 0x38 0xC0 (CB_GUEST_HLE) directly in WASM.
 			if (op === 0xFE || op === 0xFF) {
+				if (
+					op === 0xFE &&
+					!p.hasRex &&
+					!p.op16 &&
+					p.seg === 0 &&
+					!p.lock &&
+					p.rep === 0 &&
+					cursor + 2 <= maxBytes &&
+					codeBuf[cursor] === 0x38 &&
+					codeBuf[cursor + 1] === 0xC0
+				) {
+					cursor += 2;
+					const nextRip = (startRip + BigInt(cursor)) & MASK64;
+					body.emitSpillState(nextRip);
+					body.i64Const(nextRip);
+					body.call(IMP.HLE_CALL);
+					body.i32Const(0);
+					body.op(WASM.I32_EQ);
+					body.code.push(WASM.IF, WASM.BLOCK_VOID);
+					for (let r = 0; r < 16; r++) {
+						body.loadStateI64(STATE_OFF.REGS + r * 8);
+						body.localSet(LOC.RAX + r);
+					}
+					body.loadStateI64(STATE_OFF.RFLAGS);
+					body.localSet(LOC.RFLAGS);
+					body.loadStateI64(STATE_OFF.RIP);
+					body.localSet(LOC.NEXT_RIP);
+					body.code.push(WASM.ELSE);
+					body.localGet(LOC.PREV_EXEC);
+					body.i32Const(instrCount);
+					body.op(WASM.I32_ADD);
+					body.op(WASM.RETURN);
+					body.op(WASM.END);
+					instrCount++;
+					terminated = true;
+					break;
+				}
 				const sz: 1 | 2 | 4 | 8 = op === 0xFE ? 1 : opSize(p);
 				const m = decodeModRm(p);
 				const sub = m ? (m.reg & 7) : -1;

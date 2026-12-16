@@ -489,6 +489,8 @@ export class VibeRustSession implements VmSession {
 	private hostDomCursorActive = true;
 	private lastCursorSet: string | null = null;
 	private lastCursorName = 'arrow';
+	private lastPointerClient: { clientX: number; clientY: number } | null = null;
+	private syncPointerAfterRestore: (() => void) | null = null;
 	// one canvas per guest top-level window over the screen canvas, from the list the worker reads
 	private windowCanvases = true;
 	private lastWindows: GuestWindowInfo[] = [];
@@ -535,6 +537,7 @@ export class VibeRustSession implements VmSession {
 
 	private syncHostDomCursor(active: boolean): void {
 		this.hostDomCursorActive = active;
+		this.cursor.setAllowHidden(!active);
 		if (this.worker) this.send({ type: 'hostDomCursor', active });
 		if (this.cursor.isGuestDrawsCursor()) {
 			this.cursor.refresh();
@@ -655,6 +658,7 @@ export class VibeRustSession implements VmSession {
 		this.startedAt = Date.now();
 		this.running = true;
 		this.paused = false;
+		this.syncPointerAfterRestore?.();
 		this.syncMicCaptureState();
 		this.publishStats(false);
 		this.send({ type: 'run' });
@@ -725,7 +729,10 @@ export class VibeRustSession implements VmSession {
 				if (set) {
 					this.lastCursorSet = set;
 					if (ev.name) this.lastCursorName = ev.name;
-					this.cursor.shape(set, name, ev.hidden);
+					// Never hide the host DOM cursor while outside Pointer Lock (prevents XP
+					// SPI_SETMOUSEVANISH / transient gCursorLevel < 0 from making the mouse invisible).
+					const hidden = !this.hostDomCursorActive && ev.hidden;
+					this.cursor.shape(set, name, hidden);
 				}
 				break;
 			}
@@ -1081,15 +1088,65 @@ export class VibeRustSession implements VmSession {
 			const dy = ev.movementY * sy;
 			if (dx !== 0 || dy !== 0) this.send({ type: 'mouse', dx, dy, buttons: this.buttons });
 		};
+		let lastSentX = -1;
+		let lastSentY = -1;
+		let lastSentButtons = -1;
+		let lastMoveSentAt = 0;
+		let pendingMove: { x: number; y: number; buttons: number } | null = null;
+		let moveFlushTimer: number | null = null;
+		const MOVE_COALESCE_MS = 8;
+		const flushPendingMove = (): void => {
+			if (moveFlushTimer !== null) {
+				window.clearTimeout(moveFlushTimer);
+				moveFlushTimer = null;
+			}
+			const p = pendingMove;
+			if (!p) return;
+			pendingMove = null;
+			if (p.x === lastSentX && p.y === lastSentY && p.buttons === lastSentButtons) return;
+			lastSentX = p.x;
+			lastSentY = p.y;
+			lastSentButtons = p.buttons;
+			lastMoveSentAt = performance.now();
+			this.send({ type: 'pointer', x: p.x, y: p.y, buttons: p.buttons });
+		};
 		const onMove = (ev: PointerEvent): void => {
+			this.lastPointerClient = { clientX: ev.clientX, clientY: ev.clientY };
 			if (!live() || !this.canvas) return;
 			// Under Pointer Lock, document mousemove handles relative motion exclusively so we never double-inject.
 			if (document.pointerLockElement === this.canvas) return;
+			if (!this.cursor.isGuestDrawsCursor() && this.cursor.isHidden()) {
+				this.cursor.clearHidden();
+			}
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
 			const p = guestXY(ev);
 			if (!p) return;
 			if (!p.inside && this.buttons === 0) return;
-			this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
+			if (p.x === lastSentX && p.y === lastSentY && this.buttons === lastSentButtons) return;
+			const now = performance.now();
+			if (ev.type === 'pointerenter' || now - lastMoveSentAt >= MOVE_COALESCE_MS) {
+				pendingMove = { x: p.x, y: p.y, buttons: this.buttons };
+				flushPendingMove();
+				return;
+			}
+			pendingMove = { x: p.x, y: p.y, buttons: this.buttons };
+			if (moveFlushTimer === null) {
+				moveFlushTimer = window.setTimeout(flushPendingMove, MOVE_COALESCE_MS - (now - lastMoveSentAt));
+			}
+		};
+		this.syncPointerAfterRestore = () => {
+			lastSentX = -1;
+			lastSentY = -1;
+			lastSentButtons = -1;
+			if (!live() || !this.canvas || document.pointerLockElement === this.canvas) return;
+			const last = this.lastPointerClient;
+			if (!last) return;
+			const rect = this.canvas.getBoundingClientRect();
+			if (rect.width <= 0 || rect.height <= 0 || this.width <= 0 || this.height <= 0) return;
+			const mapped = mapClientToGuestCoords(last.clientX, last.clientY, rect, this.width, this.height, fitMode());
+			if (!mapped.inside) return;
+			pendingMove = { x: mapped.x, y: mapped.y, buttons: this.buttons };
+			flushPendingMove();
 		};
 		const pointerButtonBit = (button: number): number => (button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : 0);
 		const onButtons = (ev: PointerEvent): void => {
@@ -1122,9 +1179,22 @@ export class VibeRustSession implements VmSession {
 					// Ignore release errors on synthetic events.
 				}
 			}
+			if (moveFlushTimer !== null) {
+				window.clearTimeout(moveFlushTimer);
+				moveFlushTimer = null;
+			}
+			pendingMove = null;
 			const p = document.pointerLockElement === this.canvas ? null : guestXY(ev);
-			if (p) this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
-			else this.send({ type: 'mouseButton', buttons: this.buttons });
+			if (p) {
+				lastSentX = p.x;
+				lastSentY = p.y;
+				lastSentButtons = this.buttons;
+				lastMoveSentAt = performance.now();
+				this.send({ type: 'pointer', x: p.x, y: p.y, buttons: this.buttons });
+			} else {
+				lastSentButtons = this.buttons;
+				this.send({ type: 'mouseButton', buttons: this.buttons });
+			}
 		};
 		const releaseButtons = (): void => {
 			if (this.buttons === 0) return;
@@ -1147,6 +1217,7 @@ export class VibeRustSession implements VmSession {
 		const onAuxClick = (ev: MouseEvent): void => {
 			if (ev.button === 1) ev.preventDefault();
 		};
+		canvas.addEventListener('pointerenter', onMove);
 		canvas.addEventListener('pointermove', onMove);
 		canvas.addEventListener('pointerdown', onButtons);
 		canvas.addEventListener('pointerup', onButtons);
@@ -1163,9 +1234,16 @@ export class VibeRustSession implements VmSession {
 		window.addEventListener('blur', releaseOnBlur);
 		const cv = canvas;
 		this.cleanup.push(() => {
+			if (moveFlushTimer !== null) {
+				window.clearTimeout(moveFlushTimer);
+				moveFlushTimer = null;
+			}
+			pendingMove = null;
+			this.syncPointerAfterRestore = null;
 			window.removeEventListener('keydown', keydown, true);
 			window.removeEventListener('keyup', keyup, true);
 			window.removeEventListener('paste', onPaste, true);
+			cv.removeEventListener('pointerenter', onMove);
 			cv.removeEventListener('pointermove', onMove);
 			cv.removeEventListener('pointerdown', onButtons);
 			cv.removeEventListener('pointerup', onButtons);
@@ -1604,6 +1682,7 @@ export class VibeRustSession implements VmSession {
 		await restored;
 		this.running = true;
 		this.paused = false;
+		this.syncPointerAfterRestore?.();
 		this.syncMicCaptureState();
 		void this.hydrateHotResumeTable(this.generation);
 		this.publishStats(false);

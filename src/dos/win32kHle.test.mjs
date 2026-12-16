@@ -422,3 +422,78 @@ test('vSrcTranCopyS1D32 writes set bits only', () => {
 		}
 	}
 });
+
+test('32-bit EngSetPointerShape never falls back to guest software sprite on unconvertible shapes', () => {
+	const m = machine();
+	// Pass pso = 0 with non-zero psoMask so readPointerShape returns null (unconvertible).
+	// Must STILL return SPS_ACCEPT_NOEXCLUDE (2) so win32k.sys never draws a ghost cursor!
+	const rSet = m.call('EngSetPointerShape', [0, 0x20000, 0, 0, 4, 4, 250, 180, 0, 0]);
+	assert.equal(rSet.res, 'return');
+	assert.equal(m.cpu.regs[0], 2, 'must return SPS_ACCEPT_NOEXCLUDE (2)');
+	assert.equal(m.w.cursorState().shape, null);
+	assert.equal(m.w.hardwareCursorBitmap().visible, false);
+
+	// Subsequent EngMovePointer must be swallowed by the host (never declined to guest sprite).
+	const rMove = m.call('EngMovePointer', [0, 310, 220, 0]);
+	assert.equal(rMove.res, 'return');
+	assert.equal(m.cpu.regs[0], 0);
+	assert.equal(m.w.cursorState().x, 310);
+	assert.equal(m.w.cursorState().y, 220);
+	assert.equal(m.w.cursorState().visible, true);
+
+	// Hiding pointer (x = -1) hides host cursor and still returns 0.
+	const rHide = m.call('EngMovePointer', [0, 0xffffffff, 0, 0]);
+	assert.equal(rHide.res, 'return');
+	assert.equal(m.w.cursorState().visible, false);
+});
+
+test('64-bit win32k EngSetPointerShape and EngMovePointer traps suppress guest software cursor across win32k modules', async () => {
+	const hle64 = await import('./guestKernelHle64.ts');
+	const ram = new hle64.FlatGuestRam64(64 * 1024);
+	const kernel = new hle64.GuestKernelHle64(ram);
+
+	for (const modName of ['win32k.sys', 'win32kfull.sys', 'win32kbase.sys']) {
+		const setSpec = kernel.getSpec(modName, 'EngSetPointerShape');
+		const moveSpec = kernel.getSpec(modName, 'EngMovePointer');
+		assert.ok(setSpec, `${modName}!EngSetPointerShape must be registered`);
+		assert.ok(moveSpec, `${modName}!EngMovePointer must be registered`);
+
+		const cpu = new hle64.MockCpu64({ cpl: 0, cr3: 0n });
+		const walker = new hle64.GuestPageWalker64(ram, 0n);
+		// Mock ctx with MS x64 fastcall register/stack args.
+		const fakeTrap = {
+			key: `${modName}!EngSetPointerShape`,
+			moduleName: modName,
+			exportName: 'EngSetPointerShape',
+			va: 0xfffff80000010000n,
+			pa: 0n,
+			originalBytes: new Uint8Array([0x90]),
+			trapBytes: new Uint8Array([0x0f, 0x0b]),
+			handler: setSpec.handler,
+			userMode: false,
+			active: true,
+			stats: { hits: 0, declines: 0, retries: 0, savedUs: 0 },
+		};
+		const ctx = new hle64.Hle64CallContext(cpu, walker, fakeTrap);
+		// Arg 0..3 in RCX, RDX, R8, R9; set psoMask (RDX) non-zero.
+		cpu.setReg(hle64.REG64.RCX, 0x1000n);
+		cpu.setReg(hle64.REG64.RDX, 0x2000n);
+		cpu.setReg(hle64.REG64.R8, 0n);
+		cpu.setReg(hle64.REG64.R9, 0n);
+
+		const setAction = setSpec.handler(ctx);
+		assert.deepEqual(setAction, { kind: 'return', value: 2n }, `${modName}!EngSetPointerShape must return SPS_ACCEPT_NOEXCLUDE (2n)`);
+
+		// EngMovePointer(pso, x=412, y=288, prcl)
+		cpu.setReg(hle64.REG64.RCX, 0x1000n);
+		cpu.setReg(hle64.REG64.RDX, 412n);
+		cpu.setReg(hle64.REG64.R8, 288n);
+		cpu.setReg(hle64.REG64.R9, 0n);
+		const moveAction = moveSpec.handler(ctx);
+		assert.deepEqual(moveAction, { kind: 'return', value: 0n }, `${modName}!EngMovePointer must return 0n`);
+		const st = kernel.getCursorState64();
+		assert.equal(st.visible, true);
+		assert.equal(st.x, 412);
+		assert.equal(st.y, 288);
+	}
+});

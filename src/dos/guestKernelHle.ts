@@ -626,6 +626,76 @@ export class GuestHleCallContext {
 		while (i < len && x[i] === y[i]) i++;
 		return i;
 	}
+
+	// Standard C memcmp: probes both ranges before returning unsigned byte difference.
+	memcmpBytes(a: GuestVa, b: GuestVa, len: number): number {
+		if (len <= 0) return 0;
+		const x = this.readBytes(a, len);
+		const y = this.readBytes(b, len);
+		for (let i = 0; i < len; i++) {
+			const diff = x[i] - y[i];
+			if (diff !== 0) return diff;
+		}
+		return 0;
+	}
+
+	// Standard C strlen: scans page-by-page (throws restartable page fault on unmapped page).
+	cStrLen(va: GuestVa, maxLen = 0x100000): number {
+		let count = 0;
+		while (count < maxLen) {
+			const cur: GuestVa = typeof va === 'number' ? (va + count) >>> 0 : (va + BigInt(count)) & MASK64;
+			const pa = this.translateOne(cur, false);
+			const n = Math.min(0x1000 - this.offInPage(cur), maxLen - count);
+			if (this.isRam(pa, n)) {
+				const ram = this.mem.ram;
+				for (let k = 0; k < n; k++) {
+					if (ram[pa + k] === 0) return count + k;
+				}
+			} else {
+				for (let k = 0; k < n; k++) {
+					if (this.mem.readPhys8(pa + k) === 0) return count + k;
+				}
+			}
+			count += n;
+		}
+		return -1;
+	}
+
+	// Standard C wcslen: scans UTF-16LE code units page-by-page (restartable on page fault).
+	wStrLen(va: GuestVa, maxChars = 0x80000): number {
+		let chars = 0;
+		while (chars < maxChars) {
+			const byteOff = chars * 2;
+			const cur: GuestVa = typeof va === 'number' ? (va + byteOff) >>> 0 : (va + BigInt(byteOff)) & MASK64;
+			const inPage = this.offInPage(cur);
+			if (inPage + 2 > 0x1000) {
+				const loPa = this.translateOne(cur, false);
+				const nextVa: GuestVa = typeof cur === 'number' ? (cur + 1) >>> 0 : (cur + 1n) & MASK64;
+				const hiPa = this.translateOne(nextVa, false);
+				const lo = this.isRam(loPa, 1) ? this.mem.ram[loPa] : this.mem.readPhys8(loPa);
+				const hi = this.isRam(hiPa, 1) ? this.mem.ram[hiPa] : this.mem.readPhys8(hiPa);
+				if ((lo | (hi << 8)) === 0) return chars;
+				chars++;
+				continue;
+			}
+			const pa = this.translateOne(cur, false);
+			const availChars = Math.min((0x1000 - inPage) >>> 1, maxChars - chars);
+			if (this.isRam(pa, availChars * 2)) {
+				const ram = this.mem.ram;
+				for (let k = 0; k < availChars; k++) {
+					if (ram[pa + k * 2] === 0 && ram[pa + k * 2 + 1] === 0) return chars + k;
+				}
+			} else {
+				for (let k = 0; k < availChars; k++) {
+					const lo = this.mem.readPhys8(pa + k * 2);
+					const hi = this.mem.readPhys8(pa + k * 2 + 1);
+					if ((lo | hi) === 0) return chars + k;
+				}
+			}
+			chars += availChars;
+		}
+		return -1;
+	}
 }
 
 const MS64_ARG_REGS = [REG_ECX, REG_EDX, REG_R8, REG_R9];
@@ -1192,11 +1262,13 @@ const memsetSpec: GuestHleTrapSpec = {
 	},
 };
 
-function memmoveSpec(name: string): GuestHleTrapSpec {
+function memmoveSpec(name: string, userMode = false): GuestHleTrapSpec {
 	return {
 		name,
 		convention: 'cdecl',
 		argCount: 3,
+		userMode,
+		processImage: userMode,
 		signatures: [
 			// XP, Windows 7, Windows 10
 			'558bec57568b750c8b4d108b7d088bc18bd103c63bfe76083bf80f82',
@@ -1214,6 +1286,109 @@ function memmoveSpec(name: string): GuestHleTrapSpec {
 		},
 	};
 }
+
+function makeUserBulkSpec(base: GuestHleTrapSpec, name = base.name): GuestHleTrapSpec {
+	return { ...base, name, userMode: true, processImage: true };
+}
+
+const memcmpSpec: GuestHleTrapSpec = {
+	name: 'memcmp',
+	convention: 'cdecl',
+	argCount: 3,
+	userMode: true,
+	processImage: true,
+	signatures: [
+		'8b44240c85c074??53568b74240c8b542410',
+		'558bec8b4d1085c974??56578b75088b7d0c',
+	],
+	handler: (ctx) => {
+		const a = ctx.argPtr(0);
+		const b = ctx.argPtr(1);
+		const len = ctx.argSize(2);
+		const diff = ctx.memcmpBytes(a, b, len);
+		ctx.trap.stats.bytes += len;
+		ctx.ret(diff | 0);
+		return 'return';
+	},
+};
+
+const strlenSpec: GuestHleTrapSpec = {
+	name: 'strlen',
+	convention: 'cdecl',
+	argCount: 1,
+	userMode: true,
+	processImage: true,
+	mayDecline: true,
+	signatures: [
+		'8b4c2404f7c10300000074',
+		'558bec8b45088bd08a084084c975',
+	],
+	handler: (ctx) => {
+		const s = ctx.argPtr(0);
+		const len = ctx.cStrLen(s);
+		if (len < 0) return 'decline';
+		ctx.trap.stats.bytes += len + 1;
+		ctx.ret(len >>> 0);
+		return 'return';
+	},
+};
+
+const wcslenSpec: GuestHleTrapSpec = {
+	name: 'wcslen',
+	convention: 'cdecl',
+	argCount: 1,
+	userMode: true,
+	processImage: true,
+	mayDecline: true,
+	signatures: [
+		'8b442404668b0883c0026685c975',
+		'558bec8b45088bd0668b0883c0026685c975',
+	],
+	handler: (ctx) => {
+		const s = ctx.argPtr(0);
+		const len = ctx.wStrLen(s);
+		if (len < 0) return 'decline';
+		ctx.trap.stats.bytes += (len + 1) * 2;
+		ctx.ret(len >>> 0);
+		return 'return';
+	},
+};
+
+export const USER_BULK_SPECS_X86 = {
+	RtlZeroMemory: makeUserBulkSpec(zeroSpec, 'RtlZeroMemory'),
+	RtlFillMemory: makeUserBulkSpec(fillSpec, 'RtlFillMemory'),
+	RtlMoveMemory: makeUserBulkSpec(moveSpec, 'RtlMoveMemory'),
+	RtlCopyMemory: makeUserBulkSpec(moveSpec, 'RtlCopyMemory'),
+	memset: makeUserBulkSpec(memsetSpec, 'memset'),
+	memcpy: memmoveSpec('memcpy', true),
+	memmove: memmoveSpec('memmove', true),
+	memcmp: memcmpSpec,
+	strlen: strlenSpec,
+	wcslen: wcslenSpec,
+} as const;
+
+export const USER_BULK_TARGETS_X86: KernelTarget[] = [
+	{ module: 'ntdll.dll', export: 'RtlZeroMemory', spec: USER_BULK_SPECS_X86.RtlZeroMemory, byDefault: true },
+	{ module: 'ntdll.dll', export: 'RtlFillMemory', spec: USER_BULK_SPECS_X86.RtlFillMemory, byDefault: true },
+	{ module: 'ntdll.dll', export: 'RtlMoveMemory', spec: USER_BULK_SPECS_X86.RtlMoveMemory, byDefault: true },
+	{ module: 'ntdll.dll', export: 'RtlCopyMemory', spec: USER_BULK_SPECS_X86.RtlCopyMemory, byDefault: true },
+	{ module: 'ntdll.dll', export: 'memset', spec: USER_BULK_SPECS_X86.memset, byDefault: true },
+	{ module: 'ntdll.dll', export: 'memcpy', spec: USER_BULK_SPECS_X86.memcpy, byDefault: true },
+	{ module: 'ntdll.dll', export: 'memmove', spec: USER_BULK_SPECS_X86.memmove, byDefault: true },
+	{ module: 'ntdll.dll', export: 'memcmp', spec: USER_BULK_SPECS_X86.memcmp, byDefault: true },
+	{ module: 'ntdll.dll', export: 'strlen', spec: USER_BULK_SPECS_X86.strlen, byDefault: true },
+	{ module: 'ntdll.dll', export: 'wcslen', spec: USER_BULK_SPECS_X86.wcslen, byDefault: true },
+	{ module: 'msvcrt.dll', export: 'memset', spec: USER_BULK_SPECS_X86.memset, byDefault: true },
+	{ module: 'msvcrt.dll', export: 'memcpy', spec: USER_BULK_SPECS_X86.memcpy, byDefault: true },
+	{ module: 'msvcrt.dll', export: 'memmove', spec: USER_BULK_SPECS_X86.memmove, byDefault: true },
+	{ module: 'msvcrt.dll', export: 'memcmp', spec: USER_BULK_SPECS_X86.memcmp, byDefault: true },
+	{ module: 'msvcrt.dll', export: 'strlen', spec: USER_BULK_SPECS_X86.strlen, byDefault: true },
+	{ module: 'msvcrt.dll', export: 'wcslen', spec: USER_BULK_SPECS_X86.wcslen, byDefault: true },
+	{ module: 'kernel32.dll', export: 'RtlZeroMemory', spec: USER_BULK_SPECS_X86.RtlZeroMemory, byDefault: true },
+	{ module: 'kernel32.dll', export: 'RtlFillMemory', spec: USER_BULK_SPECS_X86.RtlFillMemory, byDefault: true },
+	{ module: 'kernel32.dll', export: 'RtlMoveMemory', spec: USER_BULK_SPECS_X86.RtlMoveMemory, byDefault: true },
+	{ module: 'kernel32.dll', export: 'RtlCopyMemory', spec: USER_BULK_SPECS_X86.RtlCopyMemory, byDefault: true },
+];
 
 // LZNT1 chunks decompress independently. Every non-final chunk stands for 4096 output bytes;
 // Windows versions differ on how they pad a short one, so such buffers decline to the guest.

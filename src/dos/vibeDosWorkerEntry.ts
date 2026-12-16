@@ -78,9 +78,9 @@ export const DISK_SYNC_CTRL_INTS = 8;
 
 const DEFAULT_CYCLES_PER_SLICE = 16_000_000;
 const CHUNK_CYCLES = 100_000;
-const MAX_SLICE_BUDGET_MS = 14;
-const BOOT_TURBO_SLICE_BUDGET_MS = 48;
-const FRAME_PUBLISH_INTERVAL_MS = 12;
+const MAX_SLICE_BUDGET_MS = 10;
+const BOOT_TURBO_SLICE_BUDGET_MS = 32;
+const FRAME_PUBLISH_INTERVAL_MS = 16;
 const BOOT_TURBO_FRAME_INTERVAL_MS = 160;
 // While the page's Windows boot splash covers the VM nothing is converted or published;
 // a sampled frame every SPLASH_SAMPLE_INTERVAL_MS is classified for a STOP screen or the
@@ -91,9 +91,9 @@ const SPLASH_SAMPLE_INTERVAL_MS = 250;
 const SPLASH_DESKTOP_CONFIRM_SAMPLES = 2;
 const SPLASH_HOLD_MAX_MS = 300_000;
 const TEXT_BLINK_INTERVAL_MS = 250;
-const HALT_SLEEP_FAST_MS = 2;
+const HALT_SLEEP_FAST_MS = 1;
 const HALT_SLEEP_IDLE_MS = 4;
-const MAX_CONSECUTIVE_IMMEDIATE_SLICES = 12;
+const MAX_CONSECUTIVE_IMMEDIATE_SLICES = 32;
 const DEFAULT_MAX_CACHED_CHUNKS = 512;
 const DISK_SYNC_WAIT_TIMEOUT_MS = 30_000;
 const SANDBOXP_MOUSE_OFFSET = 0x02320008;
@@ -1252,7 +1252,32 @@ export class VibeDosDedicatedWorker {
 			this.lastGuestSoftwareCursor = false;
 			this.lastHwCursorRevision = -1;
 			this.resetCursorSprites();
+			const restoredScreen = this.machine.getScreenSize();
+			if (restoredScreen.width > 0 && restoredScreen.height > 0) {
+				const cx = Math.floor(restoredScreen.width / 2);
+				const cy = Math.floor(restoredScreen.height / 2);
+				this.lastMouseX = cx;
+				this.lastMouseY = cy;
+			} else {
+				this.lastMouseX = null;
+				this.lastMouseY = null;
+			}
 			this.maybeReportMouseStatus();
+			if (
+				this.hostDomCursorActive &&
+				this.machine.usbTablet.isActive() &&
+				restoredScreen.width > 0 &&
+				restoredScreen.height > 0
+			) {
+				// Nudge Win7/8.1/10/11 USB tablet by 1px after blanking the cursor in RAM so
+				// win32k erases any stale software cursor baked into the middle of the snapshot.
+				const cx = Math.floor(restoredScreen.width / 2);
+				const cy = Math.floor(restoredScreen.height / 2);
+				const nx = cx > 0 ? cx - 1 : Math.min(restoredScreen.width - 1, cx + 1);
+				this.machine.usbTablet.setAbsolutePosition(nx, cy, restoredScreen.width, restoredScreen.height, 0, 0);
+				this.lastMouseX = nx;
+				this.lastMouseY = cy;
+			}
 			this.lastAotIdleKey = '';
 			this.aotIdleWarmups = 0;
 			this.consecutiveImmediateSlices = 0;
@@ -1262,7 +1287,6 @@ export class VibeDosDedicatedWorker {
 			this.lastPublishedWidth = 0;
 			this.lastPublishedHeight = 0;
 			this.lastPublishedMode = -1;
-			const restoredScreen = this.machine.getScreenSize();
 			if (this.bridge) {
 				if (capturedFrame) {
 					const now = performance.now();
@@ -2072,6 +2096,17 @@ export class VibeDosDedicatedWorker {
 		}
 	}
 
+	private hasPendingSharedInput(): boolean {
+		const bridge = this.bridge;
+		if (!bridge) return false;
+		const ctrl = bridge.ctrl;
+		const isShared = bridge.isShared;
+		const keyHead = isShared ? Atomics.load(ctrl, CTRL_KEY_HEAD) : ctrl[CTRL_KEY_HEAD];
+		const keyTail = isShared ? Atomics.load(ctrl, CTRL_KEY_TAIL) : ctrl[CTRL_KEY_TAIL];
+		if (keyHead !== keyTail) return true;
+		return bridge.pollMouse(this.lastMouseSeq) !== null;
+	}
+
 	private drainSharedInputs(): void {
 		if (!this.machine || !this.bridge) return;
 		const bridge = this.bridge;
@@ -2624,13 +2659,13 @@ export class VibeDosDedicatedWorker {
 				// so incoming input messages are serviced within MAX_SLICE_BUDGET_MS.
 				this.scheduleNextSlice(0);
 			} else {
-				if (this.aotIdleWarmups < 24) {
+				if (this.aotIdleWarmups < 24 && !this.hasPendingSharedInput()) {
 					const cpu = this.machine.cpu;
 					const idleKey = `${cpu.mmu.cr0 >>> 0}:${cpu.mmu.cr3 >>> 0}:${cpu.eip >>> 0}`;
 					if (idleKey !== this.lastAotIdleKey) {
 						this.lastAotIdleKey = idleKey;
 						this.aotIdleWarmups++;
-						cpu.jit.aotCompileReachable(cpu, { maxBlocks: 128, maxTimeMs: 8 });
+						cpu.jit.aotCompileReachable(cpu, { maxBlocks: 64, maxTimeMs: 4 });
 					}
 				}
 				const ch0Reload = this.machine.memory.pit.channels[0].reload;

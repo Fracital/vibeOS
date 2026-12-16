@@ -13,6 +13,7 @@ import {
 	defaultEnable3d,
 	defaultGraphicsController,
 	is3dCapableController,
+	isVibeNativeHost,
 	vibeBoxStore,
 	vboxIcon,
 	vbOsIconFile,
@@ -62,7 +63,42 @@ function activeNativeEngineLabel(s: VmSession): string | null {
 	return null;
 }
 
-// Real full-system x86 emulation (VibeRustSession / VibeDosSession) is the default engine
+const BROWSER_WASM_JIT_WINDOWS_FAMILIES: ReadonlySet<VmConfig['osFamily']> = new Set([
+	'win31',
+	'win95',
+	'win98',
+	'win2k',
+	'win7',
+	'win81',
+	'win10',
+	'win11',
+]);
+
+// Lightweight 16-bit real-mode Windows 1.x/2.x/3.0 presets stay on vibe-core.wasm by default.
+const REAL_MODE_WINDOWS_PRESETS = new Set([
+	'vibedos-win101',
+	'vibedos-win203',
+	'vibedos-win30',
+]);
+
+// In browser wasm32, vibe-core.wasm runs interpreted vibe-cpu (vibe-jit is native-only),
+// whereas VibeDosSession compiles hot x86/x64 blocks to native browser WASM via DosWasmJit
+// and X64WasmJit plus direct-call guestKernelHle traps. Default browser Windows VMs
+// (Win3.1 through Win11) to VibeDosSession while keeping 64-bit vibeDOS Native on Rust
+// (native vibe-jit) and non-Windows presets on vibe-core.wasm.
+export function shouldPreferBrowserWasmJit(vm: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
+	if (isVibeNativeHost()) return false;
+	try {
+		if (localStorage.getItem('vibebox.rustEngine.force') === '1') return false;
+	} catch {
+		// storage blocked: default policy applies
+	}
+	if (!BROWSER_WASM_JIT_WINDOWS_FAMILIES.has(vm.osFamily)) return false;
+	if (vm.presetKey && REAL_MODE_WINDOWS_PRESETS.has(vm.presetKey)) return false;
+	return true;
+}
+
+// Real full-system x86 emulation (VibeDosSession / VibeRustSession) is the default engine
 // for all VMs, including every Windows edition. VibeNativeWinSession is only used when
 // explicitly selected via requestedEngine === 'native'.
 export function createVmSession(
@@ -78,6 +114,9 @@ export function createVmSession(
 	}
 	if (requestedEngine === 'native') {
 		return new VibeNativeWinSession(vm);
+	}
+	if (shouldPreferBrowserWasmJit(vm)) {
+		return new VibeDosSession(vm);
 	}
 	const reason = rustEngineFallbackReason(vm, { cold });
 	if (!reason) return new VibeRustSession(vm);

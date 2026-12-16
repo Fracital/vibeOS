@@ -12,6 +12,7 @@ import {
 	HotDwmDesktopManager,
 	HotExplorerShell,
 } from '../nt/x86hle/vibeHotBridges';
+import type { HypervisorWasmAccelerator } from './hypervisorWasm';
 
 const MASK64 = 0xFFFFFFFFFFFFFFFFn;
 const CANONICAL_HIGH_MASK = 0xFFFF800000000000n;
@@ -149,7 +150,9 @@ export const KNOWN_WIN11_MODULES = [
 	'ntoskrnl.exe',
 	'hal.dll',
 	'ci.dll',
+	'win32k.sys',
 	'win32kfull.sys',
+	'win32kbase.sys',
 	'newdev.dll',
 	'combase.dll',
 	'StateRepository',
@@ -157,6 +160,7 @@ export const KNOWN_WIN11_MODULES = [
 	'kernel32.dll',
 	'kernelbase.dll',
 	'ntdll.dll',
+	'msvcrt.dll',
 	'dwmapi.dll',
 	'shell32.dll',
 	'user32.dll',
@@ -419,6 +423,194 @@ export class GuestPageWalker64 {
 			chars.push(b);
 		}
 		return String.fromCharCode(...chars);
+	}
+
+	// Probes every destination page before filling so a missing/read-only page leaves RAM untouched.
+	fillBytes(
+		va: bigint,
+		byte: number,
+		len: number,
+		options: TranslateOptions64 = { write: true },
+		bulk?: HypervisorWasmAccelerator | null
+	): boolean {
+		if (len < 0) return false;
+		if (len === 0) return true;
+		const spans: Array<{ pa: bigint; len: number }> = [];
+		let offset = 0;
+		let curVa = va & MASK64;
+		while (offset < len) {
+			const xlat = this.translateDetailed(curVa, { ...options, write: true });
+			if (xlat === null) return false;
+			const pageMask = BigInt(xlat.pageSize - 1);
+			const inPage = Number(curVa & pageMask);
+			const chunk = Math.min(len - offset, xlat.pageSize - inPage);
+			if (xlat.pa + BigInt(chunk) > BigInt(this.phys.size)) return false;
+			spans.push({ pa: xlat.pa, len: chunk });
+			offset += chunk;
+			curVa = (curVa + BigInt(chunk)) & MASK64;
+		}
+		const fillVal = byte & 0xFF;
+		const flat = this.phys instanceof FlatGuestRam64 ? this.phys.ram : null;
+		for (const span of spans) {
+			const start = Number(span.pa);
+			if (bulk && span.len >= 256 && flat && start + span.len <= flat.byteLength) {
+				bulk.repStosB(start, fillVal, span.len);
+				this.phys.noteCodeWrite?.(span.pa, span.len);
+			} else if (flat && start + span.len <= flat.byteLength) {
+				flat.fill(fillVal, start, start + span.len);
+				this.phys.noteCodeWrite?.(span.pa, span.len);
+			} else {
+				const buf = new Uint8Array(span.len);
+				if (fillVal !== 0) buf.fill(fillVal);
+				if (!this.phys.writePhysBytes(span.pa, buf)) return false;
+				this.phys.noteCodeWrite?.(span.pa, span.len);
+			}
+		}
+		return true;
+	}
+
+	// Overlap-safe memmove: probes ALL source and destination pages before writing any byte.
+	moveBytes(
+		dst: bigint,
+		src: bigint,
+		len: number,
+		options: TranslateOptions64 = {},
+		bulk?: HypervisorWasmAccelerator | null
+	): boolean {
+		if (len < 0) return false;
+		if (len === 0) return true;
+		const d = dst & MASK64;
+		const s = src & MASK64;
+		const srcSpans: Array<{ pa: bigint; len: number }> = [];
+		const dstSpans: Array<{ pa: bigint; len: number }> = [];
+		let off = 0;
+		let curS = s;
+		while (off < len) {
+			const xlat = this.translateDetailed(curS, { ...options, write: false });
+			if (xlat === null) return false;
+			const pageMask = BigInt(xlat.pageSize - 1);
+			const inPage = Number(curS & pageMask);
+			const chunk = Math.min(len - off, xlat.pageSize - inPage);
+			if (xlat.pa + BigInt(chunk) > BigInt(this.phys.size)) return false;
+			srcSpans.push({ pa: xlat.pa, len: chunk });
+			off += chunk;
+			curS = (curS + BigInt(chunk)) & MASK64;
+		}
+		off = 0;
+		let curD = d;
+		while (off < len) {
+			const xlat = this.translateDetailed(curD, { ...options, write: true });
+			if (xlat === null) return false;
+			const pageMask = BigInt(xlat.pageSize - 1);
+			const inPage = Number(curD & pageMask);
+			const chunk = Math.min(len - off, xlat.pageSize - inPage);
+			if (xlat.pa + BigInt(chunk) > BigInt(this.phys.size)) return false;
+			dstSpans.push({ pa: xlat.pa, len: chunk });
+			off += chunk;
+			curD = (curD + BigInt(chunk)) & MASK64;
+		}
+		if (d === s) return true;
+		const flat = this.phys instanceof FlatGuestRam64 ? this.phys.ram : null;
+		const overlaps = d > s && d < s + BigInt(len);
+		if (!flat || overlaps) {
+			const tmp = this.readBytes(s, len, { ...options, write: false });
+			if (tmp === null) return false;
+			return this.writeBytes(d, tmp, { ...options, write: true });
+		}
+		let si = 0, di = 0, so = 0, doff = 0;
+		while (si < srcSpans.length && di < dstSpans.length) {
+			const sc = srcSpans[si];
+			const dc = dstSpans[di];
+			const n = Math.min(sc.len - so, dc.len - doff);
+			const spa = Number(sc.pa) + so;
+			const dpa = Number(dc.pa) + doff;
+			if (bulk && n >= 256) bulk.repMovsBulk(dpa, spa, n);
+			else flat.copyWithin(dpa, spa, spa + n);
+			this.phys.noteCodeWrite?.(dc.pa + BigInt(doff), n);
+			so += n;
+			doff += n;
+			if (so === sc.len) { si++; so = 0; }
+			if (doff === dc.len) { di++; doff = 0; }
+		}
+		return true;
+	}
+
+	memcmpBytes(a: bigint, b: bigint, len: number, options: TranslateOptions64 = {}): number | null {
+		if (len < 0) return null;
+		if (len === 0) return 0;
+		const x = this.readBytes(a, len, { ...options, write: false });
+		if (x === null) return null;
+		const y = this.readBytes(b, len, { ...options, write: false });
+		if (y === null) return null;
+		for (let i = 0; i < len; i++) {
+			const diff = x[i] - y[i];
+			if (diff !== 0) return diff;
+		}
+		return 0;
+	}
+
+	cStrLen(va: bigint, maxLen = 0x100000, options: TranslateOptions64 = {}): number | null {
+		if (va === 0n) return null;
+		let count = 0;
+		const flat = this.phys instanceof FlatGuestRam64 ? this.phys.ram : null;
+		while (count < maxLen) {
+			const cur = (va + BigInt(count)) & MASK64;
+			const xlat = this.translateDetailed(cur, { ...options, write: false });
+			if (xlat === null) return null;
+			const pageMask = BigInt(xlat.pageSize - 1);
+			const inPage = Number(cur & pageMask);
+			const n = Math.min(xlat.pageSize - inPage, maxLen - count);
+			const start = Number(xlat.pa);
+			if (flat && start + n <= flat.byteLength) {
+				for (let k = 0; k < n; k++) {
+					if (flat[start + k] === 0) return count + k;
+				}
+			} else {
+				const buf = new Uint8Array(n);
+				if (!this.phys.readPhysBytes(xlat.pa, buf)) return null;
+				for (let k = 0; k < n; k++) {
+					if (buf[k] === 0) return count + k;
+				}
+			}
+			count += n;
+		}
+		return null;
+	}
+
+	wStrLen(va: bigint, maxChars = 0x80000, options: TranslateOptions64 = {}): number | null {
+		if (va === 0n) return null;
+		let chars = 0;
+		const flat = this.phys instanceof FlatGuestRam64 ? this.phys.ram : null;
+		while (chars < maxChars) {
+			const cur = (va + BigInt(chars * 2)) & MASK64;
+			const xlat = this.translateDetailed(cur, { ...options, write: false });
+			if (xlat === null) return null;
+			const pageMask = BigInt(xlat.pageSize - 1);
+			const inPage = Number(cur & pageMask);
+			if (inPage + 2 > xlat.pageSize) {
+				const lo = this.readU8(cur);
+				const hi = this.readU8((cur + 1n) & MASK64);
+				if (lo === null || hi === null) return null;
+				if ((lo | hi) === 0) return chars;
+				chars++;
+				continue;
+			}
+			const availChars = Math.min((xlat.pageSize - inPage) >>> 1, maxChars - chars);
+			const start = Number(xlat.pa);
+			if (flat && start + availChars * 2 <= flat.byteLength) {
+				for (let k = 0; k < availChars; k++) {
+					if (flat[start + k * 2] === 0 && flat[start + k * 2 + 1] === 0) return chars + k;
+				}
+			} else {
+				const buf = new Uint8Array(availChars * 2);
+				if (!this.phys.readPhysBytes(xlat.pa, buf)) return null;
+				for (let k = 0; k < availChars; k++) {
+					if (buf[k * 2] === 0 && buf[k * 2 + 1] === 0) return chars + k;
+				}
+			}
+			chars += availChars;
+		}
+		return null;
 	}
 }
 
@@ -807,6 +999,7 @@ export class GuestKernelHle64 {
 	private appBarState = BigInt(ABS64_ALWAYSONTOP);
 	private appBarEdge = ABE64_BOTTOM;
 	private appBarRect: [number, number, number, number] = [0, 728, 1024, 768];
+	private cursor64 = { visible: false, x: 0, y: 0, shapeSerial: 0, moveCount: 0 };
 	private readonly specs = new Map<string, Hle64TrapSpec>();
 	private readonly trapsByVa = new Map<bigint, InstalledTrap64>();
 	private readonly debugLog: DebugPrintRecord64[] = [];
@@ -855,6 +1048,10 @@ export class GuestKernelHle64 {
 
 	getBalloonsBlocked(): number {
 		return this.balloonsBlocked;
+	}
+
+	getCursorState64(): { visible: boolean; x: number; y: number; shapeSerial: number; moveCount: number } {
+		return { ...this.cursor64 };
 	}
 
 	private getHotDwm(): HotDwmDesktopManager | null {
@@ -907,6 +1104,7 @@ export class GuestKernelHle64 {
 		this.appBarState = BigInt(ABS64_ALWAYSONTOP);
 		this.appBarEdge = ABE64_BOTTOM;
 		this.appBarRect = [0, 728, 1024, 768];
+		this.cursor64 = { visible: false, x: 0, y: 0, shapeSerial: 0, moveCount: 0 };
 	}
 
 	onRestore(): void {
@@ -923,6 +1121,7 @@ export class GuestKernelHle64 {
 		this.appBarState = BigInt(ABS64_ALWAYSONTOP);
 		this.appBarEdge = ABE64_BOTTOM;
 		this.appBarRect = [0, 728, 1024, 768];
+		this.cursor64 = { visible: false, x: 0, y: 0, shapeSerial: 0, moveCount: 0 };
 	}
 
 	getDebugLog(): readonly DebugPrintRecord64[] {
@@ -1546,6 +1745,166 @@ export class GuestKernelHle64 {
 			handler: setProgmanWindowHandler,
 			userMode: true,
 		});
+
+		// 64-bit win32k software cursor suppression traps: always return SPS_ACCEPT_NOEXCLUDE (2)
+		// from EngSetPointerShape and swallow EngMovePointer so x64 Windows 7/8.1/10/11 guests
+		// never paint ghost software mice into VRAM or burn CPU on cursor save-under/blit loops.
+		const SPS64_ACCEPT_NOEXCLUDE = 2n;
+		const engSetPointerShape64Handler: Hle64Handler = (ctx) => {
+			const psoMask = ctx.readArg(1) ?? 0n;
+			const psoColor = ctx.readArg(2) ?? 0n;
+			const x = (ctx.readArg32(6) ?? 0) | 0;
+			const y = (ctx.readArg32(7) ?? 0) | 0;
+			if (psoMask === 0n && psoColor === 0n) {
+				this.cursor64.visible = false;
+			} else {
+				this.cursor64.visible = x !== -1;
+				if (x !== -1) {
+					this.cursor64.x = x;
+					this.cursor64.y = y;
+				}
+			}
+			this.cursor64.shapeSerial += 1;
+			ctx.recordSavedUs(25);
+			return { kind: 'return', value: SPS64_ACCEPT_NOEXCLUDE };
+		};
+		const engMovePointer64Handler: Hle64Handler = (ctx) => {
+			const x = (ctx.readArg32(1) ?? 0) | 0;
+			const y = (ctx.readArg32(2) ?? 0) | 0;
+			if (x === -1) {
+				this.cursor64.visible = false;
+			} else {
+				this.cursor64.visible = true;
+				this.cursor64.x = x;
+				this.cursor64.y = y;
+			}
+			this.cursor64.moveCount += 1;
+			ctx.recordSavedUs(12);
+			return { kind: 'return', value: 0n };
+		};
+		for (const win32kMod of ['win32k.sys', 'win32kfull.sys', 'win32kbase.sys']) {
+			this.registerSpec({
+				moduleName: win32kMod,
+				exportName: 'EngSetPointerShape',
+				handler: engSetPointerShape64Handler,
+			});
+			this.registerSpec({
+				moduleName: win32kMod,
+				exportName: 'EngMovePointer',
+				handler: engMovePointer64Handler,
+			});
+		}
+
+		// Hot user-mode bulk memory & string HLE handlers (ntdll.dll, msvcrt.dll, kernel32.dll).
+		// Every handler probes all touched pages before mutating RAM so page faults decline cleanly.
+		const MAX_BULK64_BYTES = 16 * 1024 * 1024;
+		const readSafeLen = (raw: bigint | null): number | null => {
+			if (raw === null || raw > BigInt(MAX_BULK64_BYTES)) return null;
+			return Number(raw);
+		};
+
+		const rtlZeroMemoryHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const len = readSafeLen(ctx.readArg(1));
+			if (dst === null || len === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.fillBytes(dst, 0, len, { write: true, user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: 0n };
+		};
+
+		const rtlFillMemoryHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const len = readSafeLen(ctx.readArg(1));
+			const fill = ctx.readArg32(2);
+			if (dst === null || len === null || fill === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.fillBytes(dst, fill & 0xFF, len, { write: true, user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: 0n };
+		};
+
+		const rtlMoveMemoryHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const src = ctx.readArg(1);
+			const len = readSafeLen(ctx.readArg(2));
+			if (dst === null || src === null || len === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.moveBytes(dst, src, len, { user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: 0n };
+		};
+
+		const crtMemsetHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const fill = ctx.readArg32(1);
+			const len = readSafeLen(ctx.readArg(2));
+			if (dst === null || fill === null || len === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.fillBytes(dst, fill & 0xFF, len, { write: true, user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: dst };
+		};
+
+		const crtMemcpyHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const src = ctx.readArg(1);
+			const len = readSafeLen(ctx.readArg(2));
+			if (dst === null || src === null || len === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.moveBytes(dst, src, len, { user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: dst };
+		};
+
+		const crtMemcmpHandler: Hle64Handler = (ctx) => {
+			const a = ctx.readArg(0);
+			const b = ctx.readArg(1);
+			const len = readSafeLen(ctx.readArg(2));
+			if (a === null || b === null || len === null) return { kind: 'decline' };
+			const diff = ctx.mem.memcmpBytes(a, b, len, { user: ctx.cpu.getCpl() === 3 });
+			if (diff === null) return { kind: 'decline' };
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: BigInt.asUintN(64, BigInt(diff | 0)) };
+		};
+
+		const crtStrlenHandler: Hle64Handler = (ctx) => {
+			const s = ctx.readArg(0);
+			if (s === null) return { kind: 'decline' };
+			const len = ctx.mem.cStrLen(s, 0x100000, { user: ctx.cpu.getCpl() === 3 });
+			if (len === null) return { kind: 'decline' };
+			ctx.recordSavedUs(Math.max(1, len >>> 8));
+			return { kind: 'return', value: BigInt(len) };
+		};
+
+		const crtWcslenHandler: Hle64Handler = (ctx) => {
+			const s = ctx.readArg(0);
+			if (s === null) return { kind: 'decline' };
+			const len = ctx.mem.wStrLen(s, 0x80000, { user: ctx.cpu.getCpl() === 3 });
+			if (len === null) return { kind: 'decline' };
+			ctx.recordSavedUs(Math.max(1, len >>> 7));
+			return { kind: 'return', value: BigInt(len) };
+		};
+
+		for (const mod of ['ntdll.dll', 'kernel32.dll']) {
+			this.registerSpec({ moduleName: mod, exportName: 'RtlZeroMemory', handler: rtlZeroMemoryHandler, userMode: true });
+			this.registerSpec({ moduleName: mod, exportName: 'RtlFillMemory', handler: rtlFillMemoryHandler, userMode: true });
+			this.registerSpec({ moduleName: mod, exportName: 'RtlMoveMemory', handler: rtlMoveMemoryHandler, userMode: true });
+			this.registerSpec({ moduleName: mod, exportName: 'RtlCopyMemory', handler: rtlMoveMemoryHandler, userMode: true });
+		}
+		for (const mod of ['ntdll.dll', 'msvcrt.dll']) {
+			this.registerSpec({ moduleName: mod, exportName: 'memset', handler: crtMemsetHandler, userMode: true });
+			this.registerSpec({ moduleName: mod, exportName: 'memcpy', handler: crtMemcpyHandler, userMode: true });
+			this.registerSpec({ moduleName: mod, exportName: 'memmove', handler: crtMemcpyHandler, userMode: true });
+			this.registerSpec({ moduleName: mod, exportName: 'memcmp', handler: crtMemcmpHandler, userMode: true });
+			this.registerSpec({ moduleName: mod, exportName: 'strlen', handler: crtStrlenHandler, userMode: true });
+			this.registerSpec({ moduleName: mod, exportName: 'wcslen', handler: crtWcslenHandler, userMode: true });
+		}
 	}
 
 	installTrapAtVa(

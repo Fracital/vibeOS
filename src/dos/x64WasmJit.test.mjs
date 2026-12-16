@@ -774,3 +774,91 @@ test('10. X64WasmJit cross-CPU coherency invalidates compiled blocks when anothe
 	cpu0.run(20);
 	assert.equal(cpu0.regs[REG_RAX], 0x33333333n);
 });
+
+test('X64WasmJit executes 0xFE 0x38 0xC0 (CB_GUEST_HLE) directly via WASM hleCall import with register reload, chaining, and fault exit', async () => {
+	const phys = new SimplePhysMemory(16 * 1024 * 1024);
+	const cpu = new X64Engine(phys);
+	setupIdentity4LevelPaging(phys, cpu);
+	cpu.jit.hotThreshold = 1;
+
+	// Program at 0x10000:
+	//   mov rcx, 0x12340000      (48 C7 C1 00 00 34 12)
+	//   mov rdx, 0x00005678      (48 C7 C2 78 56 00 00)
+	//   0xFE 0x38 0xC0           (CB_GUEST_HLE -> host adds RCX + RDX -> RAX and jumps to 0x10020)
+	// Target at 0x10020:
+	//   add rax, 1               (48 83 C0 01)
+	//   hlt                      (F4)
+	const entryCode = [
+		0x48, 0xC7, 0xC1, 0x00, 0x00, 0x34, 0x12,
+		0x48, 0xC7, 0xC2, 0x78, 0x56, 0x00, 0x00,
+		0xFE, 0x38, 0xC0,
+	];
+	for (let i = 0; i < entryCode.length; i++) phys.writeU8(0x10000n + BigInt(i), entryCode[i]);
+
+	const targetCode = [
+		0x48, 0x83, 0xC0, 0x01,
+		0xF4,
+	];
+	for (let i = 0; i < targetCode.length; i++) phys.writeU8(0x10020n + BigInt(i), targetCode[i]);
+
+	const hleCalls = [];
+	let failNext = false;
+	cpu.hleCallback = (nextRip) => {
+		hleCalls.push({ nextRip, rcx: cpu.regs[REG_RCX], rdx: cpu.regs[REG_RDX] });
+		if (failNext) {
+			// Simulate restartable page fault: rewind RIP to the 3-byte trap and return non-zero.
+			cpu.rip = nextRip - 3n;
+			return 1;
+		}
+		cpu.regs[REG_RAX] = (cpu.regs[REG_RCX] + cpu.regs[REG_RDX]) & 0xFFFFFFFFFFFFFFFFn;
+		cpu.rip = 0x10020n;
+		return 0;
+	};
+
+	// Warm up and run twice so the second run executes entirely inside compiled WASM blocks.
+	for (let round = 0; round < 2; round++) {
+		cpu.halted = false;
+		cpu.rip = 0x10000n;
+		cpu.regs[REG_RAX] = 0n;
+		cpu.regs[REG_RSP] = 0x30000n;
+		cpu.run(20);
+		assert.equal(cpu.regs[REG_RAX], 0x12345679n);
+		assert.equal(cpu.halted, true);
+	}
+	assert.equal(hleCalls.length, 2);
+	assert.equal(hleCalls[1].nextRip, 0x10011n);
+	assert.equal(hleCalls[1].rcx, 0x12340000n);
+	assert.equal(hleCalls[1].rdx, 0x00005678n);
+	assert.ok(cpu.jit.stats.jitInstructions >= 4, `Expected JIT execution of HLE block, got ${cpu.jit.stats.jitInstructions}`);
+
+	// Verify non-zero hleCallback return exits JIT cleanly with rewound RIP (restartable fault path).
+	failNext = true;
+	cpu.halted = false;
+	cpu.rip = 0x10000n;
+	cpu.regs[REG_RAX] = 0n;
+	const ran = cpu.jit.tryExecuteBurst(20);
+	assert.equal(ran, 2); // mov rcx + mov rdx completed before trap bailed out
+	assert.equal(cpu.rip, 0x1000En); // rewound to 0xFE 0x38 0xC0
+
+	// Verify GUEST_KERNEL_HLE_PRESETS covers Win2k through Win11
+	const { registerHooks } = await import('node:module');
+	registerHooks({
+		resolve(specifier, context, next) {
+			if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+				return next(specifier + '.ts', context);
+			}
+			return next(specifier, context);
+		},
+	});
+	const { GUEST_KERNEL_HLE_PRESETS } = await import('../dom/vibebox/model.ts');
+	for (const preset of [
+		'vibedos-win2k',
+		'vibedos-winxp',
+		'vibedos-tiny7',
+		'vibedos-tiny81',
+		'vibedos-tiny10',
+		'vibedos-tiny11',
+	]) {
+		assert.equal(GUEST_KERNEL_HLE_PRESETS.has(preset), true, `Missing ${preset} in GUEST_KERNEL_HLE_PRESETS`);
+	}
+});

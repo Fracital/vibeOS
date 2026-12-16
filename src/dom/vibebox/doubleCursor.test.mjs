@@ -63,9 +63,10 @@ if (typeof globalThis.localStorage === 'undefined') {
 	};
 }
 
-const { RustCursor } = await import('./vibeRustCursor.ts');
+const { RustCursor, hasVisibleCursorPixels } = await import('./vibeRustCursor.ts');
 const { RustGuestPointer } = await import('./vibeRustGuestPointer.ts');
 const { guestDrawsSoftwareCursorByDefault } = await import('./vibeRustEngine.ts');
+const { computeVibeDosCanvasCursorPolicy, hasVisibleCursorPixels: hasVisibleHostCursorPixels } = await import('./vibeDosHost.ts');
 const { Win16GuestCursorState, WIN16_CURSOR_OFFSETS } = await import('./core/guestCursorState.ts');
 
 function writeI16(ram, off, val) {
@@ -362,4 +363,120 @@ test('RustGuestPointer on NT 4.0 (winnt4-user) never emits cursorGuestOwned', ()
 	const report = pointer.cursor();
 	assert.deepEqual(report, { type: 'cursorShape', set: 'nt4', name: null, hidden: false });
 	assert.equal(pointer.cursor(), null);
+});
+
+test('RustCursor never turns invisible on XP hidden cursorShape outside Pointer Lock or all-transparent RGBA sprite', () => {
+	const { canvas } = makeFakeHierarchy();
+	const cursor = new RustCursor(() => canvas, true, false, false, 'xp');
+	cursor.refresh();
+	assert.equal(cursor.describe(), '/vibedos-boot/cursor-xp-arrow.png');
+
+	// Outside Pointer Lock (allowHidden = false), a guest-reported hidden=true (e.g. XP
+	// SPI_SETMOUSEVANISH or transient gCursorLevel < 0) must NEVER hide the host cursor.
+	cursor.shape('xp', 'arrow', true);
+	assert.notEqual(cursor.describe(), 'none');
+	assert.notEqual(canvas.style.getProperty('cursor')?.value, 'none');
+
+	// Passing an all-transparent 16x16 RGBA sprite must fall back to the era arrow instead of
+	// installing a 100% transparent PNG cursor.
+	const blankRgba = new Uint8Array(16 * 16 * 4);
+	assert.equal(hasVisibleCursorPixels(blankRgba), false);
+	cursor.image(42, 16, 16, 0, 0, blankRgba);
+	assert.equal(cursor.describe(), '/vibedos-boot/cursor-xp-arrow.png');
+	assert.notEqual(canvas.style.getProperty('cursor')?.value, 'none');
+
+	// Opaque pixel detection returns true when at least one pixel has alpha > 0.
+	const visibleRgba = new Uint8Array(16 * 16 * 4);
+	visibleRgba[3] = 255;
+	assert.equal(hasVisibleCursorPixels(visibleRgba), true);
+	assert.equal(hasVisibleHostCursorPixels(blankRgba), false);
+	assert.equal(hasVisibleHostCursorPixels(visibleRgba), true);
+
+	// clearHidden() clears transient hidden state cleanly.
+	cursor.shape('xp', 'arrow', true);
+	assert.equal(cursor.isHidden(), true);
+	cursor.clearHidden();
+	assert.equal(cursor.isHidden(), false);
+});
+
+test('computeVibeDosCanvasCursorPolicy never sets cursor: none on XP when guest draws no software cursor or hides cursor outside Pointer Lock', () => {
+	// XP on Bochs VBE with trapped pointer (guestSoftwareCursor = false) and picked = null:
+	// must NOT hide the host cursor.
+	const xpTrappedNoSprite = computeVibeDosCanvasCursorPolicy({
+		live: true,
+		over: true,
+		locked: false,
+		guestRawCapture: false,
+		hostDomCursorActive: true,
+		guestMouseActive: true,
+		guestSoftwareCursor: false,
+		guestHasHardwareCursor: false,
+		guestCursorHidden: false,
+		hasSystemCursor: false,
+		hasPickedBitmap: false,
+		cssCursor: null,
+	});
+	assert.equal(xpTrappedNoSprite.guestDrawsOwn, false);
+	assert.equal(xpTrappedNoSprite.hideHostCursor, false);
+	assert.equal(xpTrappedNoSprite.cursor, 'default');
+
+	// XP reporting guestCursorHidden=true outside Pointer Lock: must keep CSS cursor visible.
+	const xpHiddenOutsideLock = computeVibeDosCanvasCursorPolicy({
+		live: true,
+		over: true,
+		locked: false,
+		guestRawCapture: false,
+		hostDomCursorActive: true,
+		guestMouseActive: true,
+		guestSoftwareCursor: false,
+		guestHasHardwareCursor: false,
+		guestCursorHidden: true,
+		hasSystemCursor: true,
+		hasPickedBitmap: true,
+		cssCursor: 'url("/vibedos-boot/cursors-xp/arrow.png") 0 0, default',
+	});
+	assert.equal(xpHiddenOutsideLock.allowGuestHide, false);
+	assert.equal(xpHiddenOutsideLock.showDom, true);
+	assert.equal(xpHiddenOutsideLock.hideHostCursor, false);
+	assert.ok(xpHiddenOutsideLock.cursor.includes('arrow.png'));
+
+	// Under Pointer Lock / raw capture, hiding the host cursor IS allowed.
+	const lockedGame = computeVibeDosCanvasCursorPolicy({
+		live: true,
+		over: true,
+		locked: true,
+		guestRawCapture: true,
+		hostDomCursorActive: false,
+		guestMouseActive: true,
+		guestSoftwareCursor: true,
+		guestHasHardwareCursor: false,
+		guestCursorHidden: true,
+		hasSystemCursor: true,
+		hasPickedBitmap: false,
+		cssCursor: null,
+	});
+	assert.equal(lockedGame.allowGuestHide, true);
+	assert.equal(lockedGame.hideHostCursor, true);
+	assert.equal(lockedGame.cursor, 'none');
+});
+
+test('RustGuestPointer post-restore pointer sync forwards absolute coordinates immediately after reset', () => {
+	const ram = new Uint8Array(0x10000);
+	const absCalls = [];
+	const pointer = new RustGuestPointer({
+		ram: () => ram,
+		screen: () => ({ width: 1024, height: 768 }),
+		reg: () => 0,
+		halted: () => false,
+		wake: () => {},
+		mouseDelta: () => {},
+		mouseAbs: (x, y, buttons) => absCalls.push({ x, y, buttons }),
+		wheel: () => false,
+	});
+
+	// Simulate snapshot restore: reset() clears cached coords, then the first pointer sync
+	// moves the guest cursor away from center (512, 384) to the host pointer's real position.
+	pointer.reset();
+	pointer.pointer(180, 95, 0);
+	assert.deepEqual(absCalls, [{ x: 180, y: 95, buttons: 0 }]);
 });

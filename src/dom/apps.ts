@@ -3587,6 +3587,22 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				}),
 		},
 		{
+			id: 'vapp-dev-cpp',
+			name: 'Dev-C++',
+			genericName: 'C/C++ IDE',
+			comment: 'Bloodshed Dev-C++ IDE in vibeDOS Suite',
+			icon: winxpIcon('applications-development.png'),
+			categories: ['Wine', 'Development'],
+			keywords: ['devcpp', 'dev-cpp', 'dev-c++', 'c++', 'ide', 'compiler'],
+			launch: (args) =>
+				openPortableVapp(api, 'dev-cpp', {
+					osId: 'win2k',
+					title: 'Dev-C++',
+					icon: winxpIcon('applications-development.png'),
+					args,
+				}),
+		},
+		{
 			id: 'vapp-inkscape',
 			name: 'Inkscape',
 			genericName: 'Vector Graphics',
@@ -3857,6 +3873,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'winxp-wordpad',
 		'winxp-charmap',
 		'winxp-sndvol32',
+		'winxp-cmd',
 		'winxp-winver',
 		'winxp-mplay32',
 		'winxp-osk',
@@ -3903,6 +3920,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'vapp-vlc',
 		'vapp-winamp',
 		'vapp-notepadpp',
+		'vapp-dev-cpp',
 		'vapp-inkscape',
 		'vapp-povray',
 		'vapp-hover',

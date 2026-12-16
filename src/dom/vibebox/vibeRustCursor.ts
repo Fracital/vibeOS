@@ -178,6 +178,14 @@ export function hasBakedCursorShadow(rgba: Uint8ClampedArray | Uint8Array): bool
 	return false;
 }
 
+export function hasVisibleCursorPixels(rgba: Uint8ClampedArray | Uint8Array | null | undefined): boolean {
+	if (!rgba || rgba.length < 4) return false;
+	for (let i = 3; i < rgba.length; i += 4) {
+		if (rgba[i] > 0) return true;
+	}
+	return false;
+}
+
 export type CursorScheme =
 	| 'normal'
 	| 'large'
@@ -871,6 +879,7 @@ export class RustCursor {
 	private lastSet: string | null = null;
 	private lastName: string | null = null;
 	private hidden = false;
+	private allowHidden = false;
 	private known = false;
 	private guestDrawsCursor = false;
 	private disposed = false;
@@ -907,6 +916,24 @@ export class RustCursor {
 		const next = Boolean(active);
 		if (this.guestDrawsCursor === next) return;
 		this.guestDrawsCursor = next;
+		this.apply();
+	}
+
+	setAllowHidden(allow: boolean): void {
+		const next = Boolean(allow);
+		if (this.allowHidden === next) return;
+		this.allowHidden = next;
+		this.apply();
+	}
+
+	isHidden(): boolean {
+		return this.hidden;
+	}
+
+	clearHidden(): void {
+		if (!this.hidden) return;
+		this.hidden = false;
+		this.appliedShapeKey = null;
 		this.apply();
 	}
 
@@ -1093,7 +1120,13 @@ export class RustCursor {
 		this.lastName = null;
 		this.appliedShapeKey = null;
 		this.pendingShapeKey = null;
-		if (!rgba || width <= 0 || height <= 0 || rgba.byteLength !== width * height * 4) {
+		if (
+			!rgba ||
+			width <= 0 ||
+			height <= 0 ||
+			rgba.byteLength !== width * height * 4 ||
+			!hasVisibleCursorPixels(rgba)
+		) {
 			this.known = false;
 			this.current = null;
 			this.apply();
@@ -1116,7 +1149,7 @@ export class RustCursor {
 	// which cursor is on screen, for tests: 'none', 'default', or the image URL
 	describe(): string {
 		if (this.guestDrawsCursor) return 'none';
-		if (this.hidden && this.known) return 'none';
+		if (this.allowHidden && this.hidden && this.known) return 'none';
 		return (this.current ?? this.fallback)?.url ?? 'default';
 	}
 
@@ -1165,7 +1198,7 @@ export class RustCursor {
 		if (this.disposed) return;
 		const el = this.target();
 		if (!el) return;
-		if (this.guestDrawsCursor || (this.hidden && this.known)) {
+		if (this.guestDrawsCursor || (this.allowHidden && this.hidden && this.known)) {
 			this.setElementCursor(el, 'none');
 			return;
 		}

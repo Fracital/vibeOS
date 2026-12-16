@@ -570,10 +570,20 @@ export class Win32kHle {
 		}
 		const shape = this.readPointerShape(ctx, pso, psoMask, psoColor, pxlo, ctx.argU32(4), ctx.argU32(5), fl);
 		if (shape === null) {
-			// a format the host does not convert: the guest's sprite draws it
-			this.guestSprite = true;
+			// Never hand the pointer back to win32k's software sprite engine: always accept
+			// with SPS_ACCEPT_NOEXCLUDE so the guest never draws a ghost cursor into VRAM or
+			// burns CPU on save-under/blit/restore. Keep shape = null so the host renders its
+			// crisp era cursor.
+			if (this.guestSprite) {
+				ctx.setStackArgU32(1, 0);
+				ctx.setStackArgU32(2, 0);
+				this.guestSprite = false;
+				this.setCursor(false, x, y, null);
+				return 'decline';
+			}
 			this.setCursor(false, x, y, null);
-			return 'decline';
+			ctx.ret(SPS_ACCEPT_NOEXCLUDE);
+			return 'return';
 		}
 		if (this.guestSprite) {
 			// take the pointer back: let the guest tear its sprite down (mask and color NULL) and

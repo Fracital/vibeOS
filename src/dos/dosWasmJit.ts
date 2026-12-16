@@ -116,6 +116,8 @@ const WASM = {
 	I64_EXTEND_I32_U: 0xAD,
 } as const;
 
+const CB_GUEST_HLE = 0xC0;
+
 // Imported function indices in every compiled module.
 const IMP = {
 	R8: 0,
@@ -125,6 +127,7 @@ const IMP = {
 	W16: 4,
 	W32: 5,
 	RAISE_EXC: 6,
+	HLE_CALL: 7,
 } as const;
 
 // Offsets in shared 1-page WebAssembly.Memory CPU state block (in bytes).
@@ -2146,9 +2149,9 @@ function getWasmBasePrefix(memPages: number, memShared: boolean): Uint8Array {
 	];
 	pushSection(out, 1, typeSec);
 
-	// Import section (id=2): memory + r8, r16, r32, w8, w16, w32, raiseExc
+	// Import section (id=2): memory + r8, r16, r32, w8, w16, w32, raiseExc, hleCall
 	const impSec: number[] = [];
-	pushU32Leb(impSec, 8);
+	pushU32Leb(impSec, 9);
 	pushAscii(impSec, 'env');
 	pushAscii(impSec, 'memory');
 	impSec.push(0x02, memShared ? 0x03 : 0x01);
@@ -2162,6 +2165,7 @@ function getWasmBasePrefix(memPages: number, memShared: boolean): Uint8Array {
 		['w16', 1],
 		['w32', 1],
 		['raiseExc', 1],
+		['hleCall', 0],
 	];
 	for (const [name, typeIdx] of impFns) {
 		pushAscii(impSec, 'env');
@@ -2182,12 +2186,12 @@ function getWasmSinglePrefix(memPages: number, memShared: boolean): Uint8Array {
 
 	const base = getWasmBasePrefix(memPages, memShared);
 	const tail: number[] = [];
-	// Function section (id=3): 1 function of type 0 (index 7)
+	// Function section (id=3): 1 function of type 0 (index 8)
 	pushSection(tail, 3, [1, 0]);
-	// Export section (id=7): export "run" -> func 7
+	// Export section (id=7): export "run" -> func 8
 	const expSec: number[] = [1];
 	pushAscii(expSec, 'run');
-	expSec.push(0x00, 7);
+	expSec.push(0x00, 8);
 	pushSection(tail, 7, expSec);
 
 	const bytes = new Uint8Array(base.byteLength + tail.length);
@@ -2235,7 +2239,7 @@ function buildWasmModuleBytes(
 		const hintPayload: number[] = [];
 		pushAscii(hintPayload, 'metadata.code.branch_hint');
 		pushU32Leb(hintPayload, 1); // 1 function
-		pushU32Leb(hintPayload, 7); // func_idx = 7
+		pushU32Leb(hintPayload, 8); // func_idx = 8
 		pushU32Leb(hintPayload, branchHints.length);
 		for (let i = 0; i < branchHints.length; i++) {
 			pushU32Leb(hintPayload, localsLen + branchHints[i].offset);
@@ -2314,13 +2318,13 @@ export function buildBatchedWasmModuleBytes(
 	const funcSec: number[] = [];
 	pushSection(funcSec, 3, funcSecPayload);
 
-	// Export section (id=7): export "f0" -> 7, "f1" -> 8, ...
+	// Export section (id=7): export "f0" -> 8, "f1" -> 9, ...
 	const expSecPayload: number[] = [];
 	pushU32Leb(expSecPayload, count);
 	for (let i = 0; i < count; i++) {
 		pushAscii(expSecPayload, `f${i}`);
 		expSecPayload.push(0x00);
-		pushU32Leb(expSecPayload, 7 + i);
+		pushU32Leb(expSecPayload, 8 + i);
 	}
 	const expSec: number[] = [];
 	pushSection(expSec, 7, expSecPayload);
@@ -2338,7 +2342,7 @@ export function buildBatchedWasmModuleBytes(
 		for (let i = 0; i < count; i++) {
 			const hints = blocks[i].branchHints;
 			if (hints.length === 0) continue;
-			pushU32Leb(hintPayload, 7 + i);
+			pushU32Leb(hintPayload, 8 + i);
 			pushU32Leb(hintPayload, hints.length);
 			for (let j = 0; j < hints.length; j++) {
 				pushU32Leb(hintPayload, localsLen + hints[j].offset);
@@ -2442,12 +2446,12 @@ export interface AotCompileResult {
 	timeMs: number;
 }
 
-const HOT_THRESHOLD = 48;
-const MAX_BLOCK_INSTRS = 64;
-const MAX_CACHE_BLOCKS = 24576;
+const HOT_THRESHOLD = 8;
+const MAX_BLOCK_INSTRS = 96;
+const MAX_CACHE_BLOCKS = 49152;
 const EVICT_BATCH_BLOCKS = 64;
-const MAX_LOOP_ITERS = 16384;
-const FAST_TABLE_SIZE = 4096;
+const MAX_LOOP_ITERS = 32768;
+const FAST_TABLE_SIZE = 16384;
 const FAST_TABLE_MASK = FAST_TABLE_SIZE - 1;
 const DEFAULT_AOT_MAX_BLOCKS = 128;
 const DEFAULT_AOT_MAX_TIME_MS = 15;
@@ -2487,6 +2491,8 @@ export class DosWasmJit {
 	private lastSmcVersion = 0;
 	private smcInvalidatedInRun = false;
 	private cacheGen = 1;
+	private activeRunIs32 = true;
+	private pendingHleException: CpuException | null = null;
 
 	enabled = true;
 	hotThreshold = HOT_THRESHOLD;
@@ -2567,6 +2573,42 @@ export class DosWasmJit {
 				this.smcInvalidatedInRun = true;
 			}
 		};
+		const hleCall = (nextEip: number): number => {
+			const s = this.stateU32;
+			const regs = this.cpu.regs;
+			const trapEip = this.activeRunIs32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
+			regs[0] = s[0];
+			regs[1] = s[1];
+			regs[2] = s[2];
+			regs[3] = s[3];
+			regs[4] = s[4];
+			regs[5] = s[5];
+			regs[6] = s[6];
+			regs[7] = s[7];
+			this.cpu.eflags = s[8] >>> 0;
+			this.cpu.eip = this.activeRunIs32 ? (nextEip >>> 0) : (nextEip & 0xFFFF);
+			try {
+				mem.invokeCallback(CB_GUEST_HLE, this.cpu);
+			} catch (err) {
+				if (err instanceof CpuException) {
+					s[9] = trapEip >>> 0;
+					this.pendingHleException = err;
+					return 1;
+				}
+				throw err;
+			}
+			s[0] = regs[0];
+			s[1] = regs[1];
+			s[2] = regs[2];
+			s[3] = regs[3];
+			s[4] = regs[4];
+			s[5] = regs[5];
+			s[6] = regs[6];
+			s[7] = regs[7];
+			s[8] = this.cpu.eflags;
+			s[9] = this.activeRunIs32 ? (this.cpu.eip >>> 0) : (this.cpu.eip & 0xFFFF);
+			return 0;
+		};
 		this.physImports = {
 			env: {
 				memory: this.wasmMem,
@@ -2591,6 +2633,7 @@ export class DosWasmJit {
 				raiseExc: (vec: number, errCode: number) => {
 					throw new CpuException(vec | 0, errCode >>> 0);
 				},
+				hleCall,
 			},
 		};
 		this.pagedImports = {
@@ -2617,6 +2660,7 @@ export class DosWasmJit {
 				raiseExc: (vec: number, errCode: number) => {
 					throw new CpuException(vec | 0, errCode >>> 0);
 				},
+				hleCall,
 			},
 		};
 		this.pagedUserImports = {
@@ -2643,6 +2687,7 @@ export class DosWasmJit {
 				raiseExc: (vec: number, errCode: number) => {
 					throw new CpuException(vec | 0, errCode >>> 0);
 				},
+				hleCall,
 			},
 		};
 		this.memory.onSmcWrite = (physAddr, width) => this.handleSmcWrite(physAddr, width);
@@ -3107,6 +3152,8 @@ export class DosWasmJit {
 		let nextIrqCheck = 64;
 		// instructions already folded into cpu.cycles by an inline callback
 		let cyclesSynced = 0;
+		this.activeRunIs32 = is32;
+		this.pendingHleException = null;
 
 		while (block !== null && remaining > 0) {
 			if (block.instrCount > remaining) break;
@@ -3142,6 +3189,27 @@ export class DosWasmJit {
 					return totalExecuted + 1;
 				}
 				throw err;
+			}
+
+			if (this.pendingHleException !== null) {
+				const hleErr = this.pendingHleException;
+				this.pendingHleException = null;
+				regs[0] = s[0];
+				regs[1] = s[1];
+				regs[2] = s[2];
+				regs[3] = s[3];
+				regs[4] = s[4];
+				regs[5] = s[5];
+				regs[6] = s[6];
+				regs[7] = s[7];
+				flushXmmOut();
+				cpu.eflags = s[8] >>> 0;
+				const faultEip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
+				cpu.eip = faultEip;
+				cpu.cycles += totalExecuted - cyclesSynced + executed;
+				this.stats.jitInstructions += totalExecuted;
+				cpu.raiseException(hleErr, faultEip);
+				return totalExecuted + executed;
 			}
 
 			totalExecuted += executed;
@@ -5798,8 +5866,44 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// Group 4 byte (0xFE): /0 INC r/m8; /1 DEC r/m8
+				// Group 4 byte (0xFE): /0 INC r/m8; /1 DEC r/m8; or direct WASM HLE trap 0xFE 0x38 0xC0 (CB_GUEST_HLE)
 				if (op === 0xFE) {
+					if (
+						!hasLock &&
+						cursor + 2 <= maxBytes &&
+						codeBuf[codeBase + cursor] === 0x38 &&
+						codeBuf[codeBase + cursor + 1] === CB_GUEST_HLE
+					) {
+						if (usesXmm) {
+							cursor = instrStartCursor;
+							body.truncate(codeMark);
+							break;
+						}
+						cursor += 2;
+						const trapEip = (startEip + instrStartCursor) >>> 0;
+						const nextEip = (startEip + cursor) >>> 0;
+						body.emitSpillState(LOC.EFLAGS, trapEip);
+						body.i32Const(nextEip | 0);
+						body.call(IMP.HLE_CALL);
+						body.op(WASM.I32_EQZ);
+						body.op(WASM.IF);
+						body.code.push(WASM.BLOCK_VOID);
+						for (let r = 0; r < 8; r++) {
+							body.i32LoadState(r * 4);
+							body.localSet(REG_BASE + r);
+						}
+						body.i32LoadState(STATE_OFF.EFLAGS);
+						body.localSet(LOC.EFLAGS);
+						body.i32LoadState(STATE_OFF.NEXT_EIP);
+						body.localSet(LOC.NEXT_EIP);
+						body.op(WASM.ELSE);
+						body.i32Const(trapEip | 0);
+						body.localSet(LOC.NEXT_EIP);
+						body.op(WASM.END);
+						instrCount++;
+						terminated = true;
+						break;
+					}
 					const m = decodeModRm32();
 					if (!m || (m.reg !== 0 && m.reg !== 1) || (hasLock && !m.isMem)) {
 						cursor = instrStartCursor;
@@ -7311,8 +7415,38 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// 16-bit Group 4 byte (0xFE): /0 INC r/m8, /1 DEC r/m8
+				// 16-bit Group 4 byte (0xFE): /0 INC r/m8, /1 DEC r/m8, or direct WASM HLE trap 0xFE 0x38 0xC0
 				if (op === 0xFE) {
+					if (
+						cursor + 2 <= maxBytes &&
+						codeBuf[codeBase + cursor] === 0x38 &&
+						codeBuf[codeBase + cursor + 1] === CB_GUEST_HLE
+					) {
+						cursor += 2;
+						const trapEip = (startEip + instrStartCursor) & 0xFFFF;
+						const nextEip = (startEip + cursor) & 0xFFFF;
+						body.emitSpillState(LOC.EFLAGS, trapEip);
+						body.i32Const(nextEip | 0);
+						body.call(IMP.HLE_CALL);
+						body.op(WASM.I32_EQZ);
+						body.op(WASM.IF);
+						body.code.push(WASM.BLOCK_VOID);
+						for (let r = 0; r < 8; r++) {
+							body.i32LoadState(r * 4);
+							body.localSet(REG_BASE + r);
+						}
+						body.i32LoadState(STATE_OFF.EFLAGS);
+						body.localSet(LOC.EFLAGS);
+						body.i32LoadState(STATE_OFF.NEXT_EIP);
+						body.localSet(LOC.NEXT_EIP);
+						body.op(WASM.ELSE);
+						body.i32Const(trapEip | 0);
+						body.localSet(LOC.NEXT_EIP);
+						body.op(WASM.END);
+						commit16();
+						terminated = true;
+						break;
+					}
 					const m = decodeModRm16();
 					if (!m || (m.reg !== 0 && m.reg !== 1)) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const isDec = m.reg === 1;

@@ -200,8 +200,8 @@ test('1. AOT BFS walks CALL/JMP/Jcc/IDT/stack seeds, hits JIT on run #1 without 
 	const memJit = new DosMemory({ memoryMb: 4 });
 	const cpuJit = new Cpu16(memJit);
 	cpuJit.jit.enabled = true;
-	// Keep default high hotThreshold (48) to prove AOT hits on run #1 without warmup.
-	assert.equal(cpuJit.jit.hotThreshold, 48);
+	// Keep default hotThreshold (8) to prove AOT hits on run #1 without warmup.
+	assert.equal(cpuJit.jit.hotThreshold, 8);
 	setupFlatPmode(memJit, cpuJit, false);
 
 	for (const [mem, cpu] of [[memInterp, cpuInterp], [memJit, cpuJit]]) {
@@ -1286,4 +1286,85 @@ test('15. PM32 idle loop with a two-instruction STI window takes a pending inter
 	assert.equal(jit.eax >>> 0, 0x1234, 'JIT takes the interrupt in the STI window');
 	assert.equal(jit.halted, true);
 	assert.ok(jit.jit.getStats().jitInstructions > 100, 'the loop ran in WASM before the interrupt');
+});
+
+test('16. Direct WASM hleCall executes 0xFE 0x38 0xC0 inside JIT blocks (register return, EIP update, restartable fault)', async () => {
+	const { CpuException } = await import('./pmode.ts');
+
+	// Case A: 32-bit flat paged mode, caller invokes HLE-trapped function at 0x22000:
+	//   0x21000: B8 10 00 00 00   MOV EAX, 0x10
+	//   0x21005: B9 25 00 00 00   MOV ECX, 0x25
+	//   0x2100A: E8 F1 0F 00 00   CALL 0x22000
+	//   0x2100F: 83 C0 07         ADD EAX, 7        (returns here directly from HLE trap)
+	//   0x21012: F4               HLT
+	//   0x22000: FE 38 C0         CB_GUEST_HLE      (direct WASM call $hleCall)
+	const mem = new DosMemory({ memoryMb: 4 });
+	const cpu = new Cpu16(mem);
+	cpu.jit.enabled = true;
+	cpu.jit.hotThreshold = 1;
+	setupFlatPmode(mem, cpu, true);
+
+	let hleCalls = 0;
+	let sawEipAfterTrap = 0;
+	mem.registerCallback(0xC0, (c) => {
+		hleCalls++;
+		sawEipAfterTrap = c.eip >>> 0;
+		const retAddr = c.mmu.readLinear32(c.regs[4] >>> 0, false);
+		c.regs[4] = (c.regs[4] + 4) >>> 0;
+		c.regs[0] = ((c.regs[0] >>> 0) + (c.regs[1] >>> 0)) >>> 0; // EAX = EAX + ECX = 0x35
+		c.eip = retAddr >>> 0;
+	}, 'retf');
+
+	writeBytes(mem, 0x21000, [
+		0xB8, 0x10, 0x00, 0x00, 0x00,
+		0xB9, 0x25, 0x00, 0x00, 0x00,
+		0xE8, ...emitRel32(0x2100F, 0x22000),
+		0x83, 0xC0, 0x07,
+		0x83, 0xC0, 0x01,
+		0xF4,
+	]);
+	writeBytes(mem, 0x22000, [0xFE, 0x38, 0xC0]);
+
+	cpu.eip = 0x21000;
+	cpu.regs[4] = 0x00040000;
+	cpu.eflags = 0x00000002;
+	cpu.run(500);
+
+	assert.equal(cpu.halted, true);
+	assert.equal(hleCalls, 1, 'direct WASM hleCall must invoke CB_GUEST_HLE once');
+	assert.equal(sawEipAfterTrap, 0x22003, 'hleCall must receive nextEip = trapEip + 3');
+	assert.equal(cpu.regs[0] >>> 0, 0x3D, 'EAX must carry HLE return value (0x35) + post-call ADD 7 + ADD 1 = 0x3D');
+	assert.equal(cpu.regs[4] >>> 0, 0x00040000, 'ESP must be restored by HLE pop');
+	assert.ok(cpu.jit.getStats().compiledBlocks >= 3, 'caller, HLE trap block, and continuation must compile into WASM');
+
+	// Case B: Restartable page fault inside HLE handler raises #PF (vec 14) at exact trap EIP 0x23005.
+	const memPf = new DosMemory({ memoryMb: 4 });
+	const cpuPf = new Cpu16(memPf);
+	cpuPf.jit.enabled = true;
+	cpuPf.jit.hotThreshold = 1;
+	setupFlatPmode(memPf, cpuPf, true);
+	cpuPf.idtr = { base: 0x2000, limit: 0x7FF };
+	writeIdtGate32(memPf, 0x2000, 14, 0x08, 0x24000);
+
+	//   0x23000: B8 AA 00 00 00   MOV EAX, 0xAA
+	//   0x23005: FE 38 C0         CB_GUEST_HLE (throws restartable #PF)
+	//   0x24000: 5B               POP EBX (error code)
+	//   0x24001: 5A               POP EDX (faulting EIP)
+	//   0x24002: F4               HLT
+	writeBytes(memPf, 0x23000, [0xB8, 0xAA, 0x00, 0x00, 0x00, 0xFE, 0x38, 0xC0]);
+	writeBytes(memPf, 0x24000, [0x5B, 0x5A, 0xF4]);
+
+	memPf.registerCallback(0xC0, () => {
+		throw new CpuException(14, 0x02);
+	}, 'retf');
+
+	cpuPf.eip = 0x23000;
+	cpuPf.regs[4] = 0x00040000;
+	cpuPf.eflags = 0x00000002;
+	cpuPf.run(500);
+
+	assert.equal(cpuPf.halted, true);
+	assert.equal(cpuPf.regs[0] >>> 0, 0xAA, 'pre-trap register EAX must remain intact across restartable HLE fault');
+	assert.equal(cpuPf.regs[3] >>> 0, 0x02, 'IDT #PF handler must receive exact error code 0x02');
+	assert.equal(cpuPf.regs[2] >>> 0, 0x23005, 'IDT #PF handler must receive exact restartable trap EIP 0x23005');
 });

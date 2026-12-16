@@ -39,7 +39,14 @@ export function vibeDosDisplayEngineInfo(): { badge: string; label: string; runt
 
 // presets whose guest kernel HLE (src/dos/guestKernelHle.ts, with the win32k.sys pointer, input and
 // GDI traps of src/dos/win32kHle.ts) is on unless the VM's settings turn it off
-export const GUEST_KERNEL_HLE_PRESETS: ReadonlySet<string> = new Set(['vibedos-winxp']);
+export const GUEST_KERNEL_HLE_PRESETS: ReadonlySet<string> = new Set([
+	'vibedos-win2k',
+	'vibedos-winxp',
+	'vibedos-tiny7',
+	'vibedos-tiny81',
+	'vibedos-tiny10',
+	'vibedos-tiny11',
+]);
 
 export function guestKernelHleOf(vm: Pick<VmConfig, 'guestKernelHle' | 'presetKey'>): boolean {
 	return vm.guestKernelHle ?? (vm.presetKey !== undefined && GUEST_KERNEL_HLE_PRESETS.has(vm.presetKey));

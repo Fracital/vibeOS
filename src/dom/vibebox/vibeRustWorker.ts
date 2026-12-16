@@ -109,7 +109,7 @@ const SLOT_BYTES = TILE * TILE * 4;
 // guest instructions one slice may run; the time budget ends most slices first
 const SLICE_MAX_INSTRUCTIONS = 40_000_000;
 // a slice runs the guest this long, then the worker presents and reads messages (input, acks)
-const SLICE_MS = 10;
+const SLICE_MS = 8;
 // a pool Worker that never reports ready (blocked script, out of memory) fails the start
 const POOL_READY_TIMEOUT_MS = 15_000;
 // window list: walk the cached list this often, and look for one (a RAM scan) this often
@@ -165,6 +165,10 @@ let splashDesktopSamples = 0;
 let restoredMachine = false;
 let pendingDisplayResize: { width: number; height: number } | null = null;
 let lastMicDemand = false;
+let lastGraphical = true;
+let cachedDvBuf: ArrayBuffer | null = null;
+let cachedDv: DataView | null = null;
+let haltedTimer: number | null = null;
 const MIC_BUF_CAP = 16384;
 
 function pollMicDemand(): void {
@@ -267,6 +271,15 @@ const win: RustRenderStats = { threads: 1, threaded: false, frames: 0, slices: 0
 
 function mem(): ArrayBuffer {
 	return memory!.buffer as ArrayBuffer;
+}
+
+function memView(): DataView {
+	const buf = mem();
+	if (cachedDvBuf !== buf || !cachedDv) {
+		cachedDvBuf = buf;
+		cachedDv = new DataView(buf);
+	}
+	return cachedDv;
 }
 
 function str(ptr: number, len: number): string {
@@ -444,22 +457,44 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	splashLastSampleMs = 0;
 	splashDesktopSamples = 0;
 	flushPendingDisplayResize();
-	// Zero-stall first frame: publish the restored framebuffer and cursor state immediately on tick 0
-	// instead of waiting for the 'run' round-trip and first execution slice.
+	// Seed the Rust mouse router to the restored screen center so modern Windows cursor
+	// suppression (Win7/8.1/10/11 CURSOR+ACON blanking) can locate gpcurLogCurrent immediately
+	// on tick 0, then nudge absolute pointer transports by 1px so the guest erases any stale
+	// software cursor baked into the middle of the restored framebuffer.
+	const restoredW = x!.vibe_get_screen_width(h);
+	const restoredH = x!.vibe_get_screen_height(h);
+	if (restoredW > 0 && restoredH > 0) {
+		const cx = Math.floor(restoredW / 2);
+		const cy = Math.floor(restoredH / 2);
+		x!.vibe_mouse_set_pos?.(h, cx, cy);
+	}
+	// Zero-stall first frame: run cursor suppression before publishing the restored frame
+	// and cursor state on tick 0.
 	x!.vibe_display_invalidate(h);
 	inflight = false;
 	lastCursorPoll = 0;
 	const now = performance.now();
-	present(now);
 	if (splashHoldKind === null) pollCursor(now, true);
+	if (hostDomCursorActive && restoredW > 0 && restoredH > 0 && x!.vibe_mouse_move_abs) {
+		const tr = x!.vibe_mouse_transport?.(h) ?? 0;
+		if (tr === 3 || tr === 4 || tr === 5) {
+			const cx = Math.floor(restoredW / 2);
+			const cy = Math.floor(restoredH / 2);
+			const nx = cx > 0 ? cx - 1 : Math.min(restoredW - 1, cx + 1);
+			x!.vibe_mouse_move_abs(h, nx, cy, 0);
+		}
+	}
+	present(now);
 	pollMicDemand();
 	post({ type: 'restored', ms: performance.now() - t0 });
 }
 
 function isGuestGraphical(ex: CoreExports, width: number, height: number): boolean {
+	// Standard VGA text mode is 720x400; any other resolution (e.g. 800x600, 1024x768)
+	// is graphical, so avoid calling vibe_text_screen() on every frame in Windows guests.
+	if (width !== 720 || height !== 400) return true;
 	ex.vibe_text_screen(h);
-	if (ex.vibe_text_len(h) > 0) return false;
-	return !(width === 720 && height === 400);
+	return ex.vibe_text_len(h) === 0;
 }
 
 function setSplashHold(kind: WindowsBootSplashKind | null): void {
@@ -525,7 +560,7 @@ function present(now: number): void {
 	}
 	const t0 = performance.now();
 	const n = ex.vibe_display_present(h);
-	let dv = new DataView(mem());
+	let dv = memView();
 	const seq = dv.getUint32(header + OFF_SEQ, true);
 	if (seq & 1) {
 		if (released !== null) post({ type: 'splashRelease', reason: released });
@@ -539,6 +574,7 @@ function present(now: number): void {
 	const width = dv.getUint32(header + OFF_WIDTH, true);
 	const height = dv.getUint32(header + OFF_HEIGHT, true);
 	const isGraphical = isGuestGraphical(ex, width, height);
+	lastGraphical = isGraphical;
 	const atlas = dv.getUint32(header + OFF_ATLAS, true);
 	const rects = new Uint16Array(n * 4);
 	let total = 0;
@@ -548,7 +584,11 @@ function present(now: number): void {
 		const y0 = (t >>> 16) * TILE;
 		const w = Math.min(TILE, width - x0);
 		const th = Math.min(TILE, height - y0);
-		rects.set([x0, y0, w, th], i * 4);
+		const ri = i * 4;
+		rects[ri] = x0;
+		rects[ri + 1] = y0;
+		rects[ri + 2] = w;
+		rects[ri + 3] = th;
 		total += w * th * 4;
 	}
 	const pixels = new Uint8Array(total);
@@ -564,7 +604,7 @@ function present(now: number): void {
 			off += bytes;
 		}
 	}
-	dv = new DataView(mem());
+	dv = memView();
 	dv.setUint32(header + OFF_CONSUMED, seq, true);
 	inflight = true;
 	win.frames++;
@@ -643,18 +683,39 @@ function stats(now: number): void {
 	win.tiles = 0;
 	win.convertMs = 0;
 	win.runMs = 0;
-	const text = str(ex.vibe_text_screen(h), ex.vibe_text_len(h));
+	const text = lastGraphical ? '' : str(ex.vibe_text_screen(h), ex.vibe_text_len(h));
 	post({ type: 'stats', totalInstructions: insns, halted: ex.vibe_is_halted(h) !== 0, mouseReporting: ex.vibe_mouse_reporting(h) !== 0, kernelMouse: pointer.kernelTarget(), wheel: lastWheelOk, inputState: ex.vibe_input_state(h) >>> 0, inputState2: ex.vibe_input_state2(h) >>> 0, inputState3: ex.vibe_input_state3(h) >>> 0, text, render });
 }
 
 // a MessageChannel post runs the next slice right after pending messages, without the 4 ms clamp
-// nested setTimeout calls get; a halted guest waits 1 ms instead of spinning
+// nested setTimeout calls get; a halted guest waits 1 ms instead of spinning, and wakes immediately
+// whenever host input arrives
 const tickChannel = new MessageChannel();
 tickChannel.port1.onmessage = () => slice();
 
 function schedule(halted: boolean): void {
-	if (halted) self.setTimeout(slice, 1);
-	else tickChannel.port2.postMessage(0);
+	if (haltedTimer !== null) {
+		clearTimeout(haltedTimer);
+		haltedTimer = null;
+	}
+	if (halted) {
+		haltedTimer = self.setTimeout(() => {
+			haltedTimer = null;
+			slice();
+		}, 1);
+	} else {
+		tickChannel.port2.postMessage(0);
+	}
+}
+
+function wakeOnInput(): void {
+	if (!x || !h || !running || failed) return;
+	if (haltedTimer !== null) {
+		clearTimeout(haltedTimer);
+		haltedTimer = null;
+		x.vibe_wake(h);
+		tickChannel.port2.postMessage(0);
+	}
 }
 
 function slice(): void {
@@ -723,6 +784,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'keys':
 				for (const b of msg.bytes) x?.vibe_send_key(h, b & 0x7f, b & 0x80 ? 0 : 1);
+				wakeOnInput();
 				break;
 			case 'pointer':
 				if (x && h) {
@@ -738,6 +800,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 					} else {
 						pointer.pointer(msg.x, msg.y, msg.buttons);
 					}
+					wakeOnInput();
 				}
 				break;
 			case 'hostDomCursor':
@@ -753,6 +816,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				if (x && h) {
 					if (x.vibe_mouse_button) x.vibe_mouse_button(h, msg.buttons & 7);
 					else x.vibe_send_mouse(h, 0, 0, msg.buttons & 7);
+					wakeOnInput();
 				}
 				break;
 			case 'displayResize':
@@ -767,16 +831,21 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 			case 'wheel':
 				if (x && h) {
 					lastWheelOk = x.vibe_mouse_wheel ? x.vibe_mouse_wheel(h, msg.notches) !== 0 : pointer.wheel(msg.notches);
+					wakeOnInput();
 				}
 				break;
 			case 'mouse':
 				if (x && h) {
 					if (x.vibe_mouse_move_rel) x.vibe_mouse_move_rel(h, msg.dx, msg.dy, msg.buttons & 7);
 					else x.vibe_send_mouse(h, msg.dx | 0, msg.dy | 0, msg.buttons & 7);
+					wakeOnInput();
 				}
 				break;
 			case 'ack':
 				inflight = false;
+				if (running && !failed && x && h && haltedTimer !== null) {
+					present(performance.now());
+				}
 				break;
 			case 'bench':
 				if (x && h) bench(msg.n);
