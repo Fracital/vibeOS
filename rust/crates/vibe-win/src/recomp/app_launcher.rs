@@ -979,7 +979,7 @@ impl RecompAppInstance {
             RecompAppId::CharMap => RecompAppInner::CharMap(Box::new(WinXpCharmap::new())),
             RecompAppId::Clipbrd => RecompAppInner::Clipbrd(Box::new(WinXpClipbrdRecomp::new())),
             RecompAppId::SndVol32 => {
-                RecompAppInner::SndVol32(Box::new(WinXpSndVol32Recomp::default()))
+                RecompAppInner::SndVol32(Box::new(WinXpSndVol32Recomp::for_era(era)))
             }
             RecompAppId::Osk => RecompAppInner::Osk(Box::new(OskState::new(base_hwnd))),
             RecompAppId::MPlay32 => {
@@ -1098,7 +1098,13 @@ impl RecompAppInstance {
             RecompAppInner::DxDiag(_) => "dxdiag.exe",
             RecompAppInner::CharMap(_) => "charmap.exe",
             RecompAppInner::Clipbrd(_) => "clipbrd.exe",
-            RecompAppInner::SndVol32(_) => "sndvol32.exe",
+            RecompAppInner::SndVol32(app) => {
+                if app.is_modern_mixer() {
+                    "SndVol.exe"
+                } else {
+                    "sndvol32.exe"
+                }
+            }
             RecompAppInner::Osk(_) => "osk.exe",
             RecompAppInner::MPlay32(_) => "mplay32.exe",
             RecompAppInner::SnippingTool(_) => "SnippingTool.exe",
@@ -1175,7 +1181,13 @@ impl RecompAppInstance {
             RecompAppInner::DxDiag(_) => "DirectX Diagnostic Tool",
             RecompAppInner::CharMap(_) => "Character Map",
             RecompAppInner::Clipbrd(_) => "ClipBook Viewer",
-            RecompAppInner::SndVol32(_) => "Volume Control",
+            RecompAppInner::SndVol32(app) => {
+                if app.is_modern_mixer() {
+                    "Volume Mixer - Speakers"
+                } else {
+                    "Volume Control"
+                }
+            }
             RecompAppInner::Osk(_) => "On-Screen Keyboard",
             RecompAppInner::MPlay32(_) => "Media Player",
             RecompAppInner::SnippingTool(_) => "Snipping Tool",

@@ -1086,6 +1086,275 @@ pub(crate) fn draw_aa_arc(
     }
 }
 
+/// Signed-distance antialiased filled circle (used for division dots).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_aa_disc(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    rgba: [u8; 4],
+) {
+    let pad = radius + 1.5;
+    let min_x = (cx - pad).floor() as i32;
+    let max_x = (cx + pad).ceil() as i32;
+    let min_y = (cy - pad).floor() as i32;
+    let max_y = (cy + pad).ceil() as i32;
+
+    for py in min_y..=max_y {
+        let fy = py as f32 + 0.5;
+        for px in min_x..=max_x {
+            let fx = px as f32 + 0.5;
+            let dist = ((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy)).sqrt();
+            let cov = (radius + 0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_pixel_aa(pixels, width, height, px, py, rgba, cov);
+            }
+        }
+    }
+}
+
+/// Renders crisp, centered anti-aliased vector glyphs for non-ASCII Calculator button labels
+/// that would otherwise fall back to `?` in the ASCII-only TrueType font atlas.
+/// Returns `true` if `label` was rendered as a vector/composite glyph.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_calc_vector_label_aa(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    rect: Rect,
+    label: &str,
+    fg: [u8; 4],
+    style: TextStyle,
+    pressed_shift: i32,
+) -> bool {
+    let stride_px = width as usize;
+    let cx = rect.x as f32 + rect.w as f32 * 0.5 + pressed_shift as f32;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5 + pressed_shift as f32;
+    let min_dim = rect.w.min(rect.h) as f32;
+    let h = (min_dim * 0.21).clamp(4.0, 7.5);
+    let t = (h * 0.22).clamp(1.15, 1.55);
+
+    match label {
+        "←" => {
+            // Left-pointing Backspace arrow (Win 7 / Win 8.1).
+            let x_tip = cx - h * 1.05;
+            let x_tail = cx + h * 1.10;
+            let x_wing = cx - h * 0.25;
+            let dy_wing = h * 0.68;
+            draw_aa_line(pixels, width, height, x_tip, cy, x_tail, cy, t, fg);
+            draw_aa_line(pixels, width, height, x_tip, cy, x_wing, cy - dy_wing, t, fg);
+            draw_aa_line(pixels, width, height, x_tip, cy, x_wing, cy + dy_wing, t, fg);
+            true
+        }
+        "±" => {
+            // Plus-Minus symbol (Win 7 / Win 8.1).
+            let half_w = h * 0.68;
+            let plus_cy = cy - h * 0.22;
+            let plus_half_h = h * 0.64;
+            let minus_y = cy + h * 0.80;
+            draw_aa_line(pixels, width, height, cx - half_w, plus_cy, cx + half_w, plus_cy, t, fg);
+            draw_aa_line(
+                pixels,
+                width,
+                height,
+                cx,
+                plus_cy - plus_half_h,
+                cx,
+                plus_cy + plus_half_h,
+                t,
+                fg,
+            );
+            draw_aa_line(pixels, width, height, cx - half_w, minus_y, cx + half_w, minus_y, t, fg);
+            true
+        }
+        "√" => {
+            // Square root radical (Win 7 / Win 8.1).
+            let x0 = cx - h * 0.95;
+            let y0 = cy + h * 0.14;
+            let x1 = cx - h * 0.62;
+            let y1 = cy + h * 0.02;
+            let x2 = cx - h * 0.22;
+            let y2 = cy + h * 0.82;
+            let x3 = cx + h * 0.28;
+            let y3 = cy - h * 0.82;
+            let x4 = cx + h * 0.98;
+            draw_aa_line(pixels, width, height, x0, y0, x1, y1, t, fg);
+            draw_aa_line(pixels, width, height, x1, y1, x2, y2, t, fg);
+            draw_aa_line(pixels, width, height, x2, y2, x3, y3, t, fg);
+            draw_aa_line(pixels, width, height, x3, y3, x4, y3, t, fg);
+            true
+        }
+        "⌫" => {
+            // Backspace keycap outline with centered X (Win 10 / Win 11).
+            let st = (t * 0.88).max(1.1);
+            let x_tip = cx - h * 1.25;
+            let x_left = cx - h * 0.55;
+            let x_right = cx + h * 1.15;
+            let y_top = cy - h * 0.72;
+            let y_bot = cy + h * 0.72;
+            draw_aa_line(pixels, width, height, x_tip, cy, x_left, y_top, st, fg);
+            draw_aa_line(pixels, width, height, x_left, y_top, x_right, y_top, st, fg);
+            draw_aa_line(pixels, width, height, x_right, y_top, x_right, y_bot, st, fg);
+            draw_aa_line(pixels, width, height, x_right, y_bot, x_left, y_bot, st, fg);
+            draw_aa_line(pixels, width, height, x_left, y_bot, x_tip, cy, st, fg);
+            let x_cx = cx + h * 0.28;
+            let xr = h * 0.34;
+            draw_aa_line(pixels, width, height, x_cx - xr, cy - xr, x_cx + xr, cy + xr, st, fg);
+            draw_aa_line(pixels, width, height, x_cx - xr, cy + xr, x_cx + xr, cy - xr, st, fg);
+            true
+        }
+        "÷" => {
+            // Division sign: horizontal bar with top and bottom AA discs (Win 10 / Win 11).
+            let half_w = h * 0.85;
+            let dot_dy = h * 0.58;
+            let dot_r = (t * 0.72).max(1.1);
+            draw_aa_line(pixels, width, height, cx - half_w, cy, cx + half_w, cy, t, fg);
+            draw_aa_disc(pixels, width, height, cx, cy - dot_dy, dot_r, fg);
+            draw_aa_disc(pixels, width, height, cx, cy + dot_dy, dot_r, fg);
+            true
+        }
+        "×" => {
+            // Multiplication sign (Win 10 / Win 11).
+            let d = h * 0.65;
+            draw_aa_line(pixels, width, height, cx - d, cy - d, cx + d, cy + d, t, fg);
+            draw_aa_line(pixels, width, height, cx - d, cy + d, cx + d, cy - d, t, fg);
+            true
+        }
+        "−" => {
+            // Mathematical minus sign (Win 10 / Win 11).
+            let half_w = h * 0.78;
+            draw_aa_line(pixels, width, height, cx - half_w, cy, cx + half_w, cy, t, fg);
+            true
+        }
+        "x²" => {
+            // x-squared rendered with ASCII 'x' and superscript '2'.
+            let sup_style = TextStyle::regular((style.size_px * 0.68).max(8.5));
+            let w_x = measure_text_px("x", style);
+            let w_2 = measure_text_px("2", sup_style);
+            let lh = text_line_h(style);
+            let total_w = w_x + w_2;
+            let x0 = rect.x + (rect.w - total_w).max(0) / 2 + pressed_shift;
+            let y_x = rect.y + (rect.h - lh).max(0) / 2 + pressed_shift + 1;
+            let y_2 = (y_x - (lh as f32 * 0.28).round() as i32).max(rect.y + 1);
+            draw_text_rgba32(pixels, stride_px, x0, y_x, "x", fg, style, rect.right() - 1);
+            draw_text_rgba32(
+                pixels,
+                stride_px,
+                x0 + w_x,
+                y_2,
+                "2",
+                fg,
+                sup_style,
+                rect.right() - 1,
+            );
+            true
+        }
+        "²√x" => {
+            // Square root of x: superscript ASCII '2' + AA radical + ASCII 'x' under overbar.
+            let sup_style = TextStyle::regular((style.size_px * 0.64).max(8.0));
+            let w_2 = measure_text_px("2", sup_style);
+            let w_x = measure_text_px("x", style);
+            let lh = text_line_h(style);
+            let rad_lead = (h * 0.95).max(5.0);
+            let total_w = w_2 as f32 + rad_lead + w_x as f32 + 2.0;
+            let x0 = cx - total_w * 0.5;
+            let y_2 = (cy - h * 1.05).round() as i32;
+            draw_text_rgba32(
+                pixels,
+                stride_px,
+                x0.round() as i32,
+                y_2.max(rect.y + 1),
+                "2",
+                fg,
+                sup_style,
+                rect.right() - 1,
+            );
+            let rx = x0 + w_2 as f32 - 0.5;
+            let r_st = (t * 0.85).max(1.1);
+            let y_top = cy - h * 0.85;
+            let y_bot = cy + h * 0.82;
+            draw_aa_line(
+                pixels,
+                width,
+                height,
+                rx,
+                cy + h * 0.14,
+                rx + rad_lead * 0.36,
+                y_bot,
+                r_st,
+                fg,
+            );
+            draw_aa_line(
+                pixels,
+                width,
+                height,
+                rx + rad_lead * 0.36,
+                y_bot,
+                rx + rad_lead,
+                y_top,
+                r_st,
+                fg,
+            );
+            draw_aa_line(
+                pixels,
+                width,
+                height,
+                rx + rad_lead,
+                y_top,
+                rx + rad_lead + w_x as f32 + 2.5,
+                y_top,
+                r_st,
+                fg,
+            );
+            let tx = (rx + rad_lead + 1.0).round() as i32;
+            let ty = (cy - lh as f32 * 0.40).round() as i32;
+            draw_text_rgba32(pixels, stride_px, tx, ty, "x", fg, style, rect.right() - 1);
+            true
+        }
+        "¹/x" => {
+            // Reciprocal: superscript ASCII '1' + AA diagonal slash + ASCII 'x'.
+            let sup_style = TextStyle::regular((style.size_px * 0.68).max(8.5));
+            let w_1 = measure_text_px("1", sup_style);
+            let w_x = measure_text_px("x", style);
+            let lh = text_line_h(style);
+            let slash_w = (h * 0.70).max(4.0);
+            let total_w = w_1 as f32 + slash_w + w_x as f32;
+            let x0 = cx - total_w * 0.5;
+            let y_1 = (cy - h * 0.95).round() as i32;
+            draw_text_rgba32(
+                pixels,
+                stride_px,
+                x0.round() as i32,
+                y_1.max(rect.y + 1),
+                "1",
+                fg,
+                sup_style,
+                rect.right() - 1,
+            );
+            let sx = x0 + w_1 as f32;
+            draw_aa_line(
+                pixels,
+                width,
+                height,
+                sx + slash_w,
+                cy - h * 0.75,
+                sx,
+                cy + h * 0.75,
+                (t * 0.85).max(1.1),
+                fg,
+            );
+            let tx = (sx + slash_w).round() as i32;
+            let ty = (cy - lh as f32 * 0.35).round() as i32;
+            draw_text_rgba32(pixels, stride_px, tx, ty, "x", fg, style, rect.right() - 1);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Draws a crisp antialiased 3-bar hamburger navigation icon centered in `rect`.
 pub(crate) fn draw_hamburger_icon_aa(
     pixels: &mut [u8],
@@ -1443,9 +1712,12 @@ pub fn render_calc_variant_rgba32(
         } else {
             TextStyle::regular(base_sz)
         };
+        let shift = if is_pressed { 1 } else { 0 };
+        if draw_calc_vector_label_aa(pixels, iw, ih, btn.rect, btn.label, fg, style, shift) {
+            continue;
+        }
         let lw = measure_text_px(btn.label, style);
         let lh = text_line_h(style);
-        let shift = if is_pressed { 1 } else { 0 };
         let tx = btn.rect.x + (btn.rect.w - lw).max(0) / 2 + shift;
         let ty = btn.rect.y + (btn.rect.h - lh).max(0) / 2 + shift;
         draw_text_rgba32(
@@ -1660,5 +1932,107 @@ pub fn render_calc_variant_with_history_rgba32(
 
     if let Some(cr) = panel.clear_btn_rect {
         draw_trash_icon_aa(pixels, iw, ih, cr, [0x22, 0x22, 0x22, 0xFF]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static RECORDED_TEXT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn record_draw(
+        _buf: &mut [u8],
+        _stride_px: usize,
+        _x: i32,
+        _y: i32,
+        text: &str,
+        _rgba: [u8; 4],
+        _style: TextStyle,
+        _max_x: i32,
+    ) {
+        RECORDED_TEXT.with(|v| v.borrow_mut().push(text.to_string()));
+    }
+
+    fn record_measure(text: &str, style: TextStyle) -> i32 {
+        RECORDED_TEXT.with(|v| v.borrow_mut().push(text.to_string()));
+        let char_w = (style.size_px * 0.55).round().max(4.0) as i32;
+        (text.chars().count() as i32) * char_w
+    }
+
+    #[test]
+    fn calc_all_editions_never_pass_non_ascii_to_text_renderer() {
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(record_draw, record_measure);
+        for ed in CalcEdition::ALL {
+            RECORDED_TEXT.with(|v| v.borrow_mut().clear());
+            let (w, h) = ed.default_client_size();
+            let layout = compute_calc_layout(ed, Rect::new(0, 0, w, h));
+            let mut fb = vec![0u8; (w as usize) * (h as usize) * 4];
+            render_calc_variant_rgba32(
+                &layout,
+                "0",
+                "12 + 3 =",
+                None,
+                None,
+                false,
+                &mut fb,
+                w as u32,
+                h as u32,
+            );
+            RECORDED_TEXT.with(|v| {
+                for s in v.borrow().iter() {
+                    assert!(
+                        s.bytes().all(|b| (0x20..=0x7E).contains(&b)),
+                        "{:?} passed non-ASCII string {:?} to host text renderer",
+                        ed,
+                        s
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn calc_vector_glyphs_draw_visible_pixels_for_all_non_ascii_labels() {
+        let labels = ["←", "±", "√", "÷", "×", "−", "⌫", "x²", "²√x", "¹/x"];
+        let rect = Rect::new(4, 4, 44, 34);
+        let bg = [0xF0u8, 0xF0, 0xF0, 0xFF];
+        let fg = [0x1Au8, 0x1A, 0x1A, 0xFF];
+        for label in labels {
+            let mut fb = vec![0u8; 56 * 44 * 4];
+            for px in fb.chunks_exact_mut(4) {
+                px.copy_from_slice(&bg);
+            }
+            let drawn = draw_calc_vector_label_aa(
+                &mut fb,
+                56,
+                44,
+                rect,
+                label,
+                fg,
+                TextStyle::regular(12.0),
+                0,
+            );
+            assert!(drawn, "label {:?} was not handled by vector renderer", label);
+            let mut ink_pixels = 0usize;
+            for y in rect.y..rect.bottom() {
+                for x in rect.x..rect.right() {
+                    let idx = ((y as usize) * 56 + (x as usize)) * 4;
+                    if fb[idx] != bg[0] || fb[idx + 1] != bg[1] || fb[idx + 2] != bg[2] {
+                        ink_pixels += 1;
+                    }
+                }
+            }
+            assert!(
+                ink_pixels >= 8,
+                "label {:?} drew only {} ink pixels",
+                label,
+                ink_pixels
+            );
+        }
     }
 }

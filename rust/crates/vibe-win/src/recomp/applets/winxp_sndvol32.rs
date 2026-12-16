@@ -16,8 +16,8 @@
 #![forbid(unsafe_code)]
 
 use crate::recomp::{
-    DialogBaseUnits, RecompAccel, RecompControlSpec, RecompDialogSpec, RecompDialogTree,
-    RecompMenuItem,
+    uxtheme::ThemeEra, DialogBaseUnits, RecompAccel, RecompControlSpec, RecompDialogSpec,
+    RecompDialogTree, RecompMenuItem,
 };
 
 pub const PE_FILE_NAME: &str = "sndvol32.exe";
@@ -1243,6 +1243,7 @@ pub struct WinXpSndVol32Recomp {
     pub focused_strip: usize,
     pub dragging: Option<SndVolDrag>,
     pub meter_tick: u32,
+    pub theme_era: ThemeEra,
 }
 
 impl Default for WinXpSndVol32Recomp {
@@ -1252,6 +1253,37 @@ impl Default for WinXpSndVol32Recomp {
 }
 
 impl WinXpSndVol32Recomp {
+    /// Creates an edition-aware Volume Control / Volume Mixer instance.
+    pub fn for_era(era: ThemeEra) -> Self {
+        let mut app = Self::from_cmdline("");
+        app.theme_era = era;
+        if app.is_modern_mixer() {
+            // Set realistic per-session levels for the modern Volume Mixer (Speakers, System Sounds, Edge, Explorer).
+            let modern_levels: [u32; 4] = [250, 350, 200, 450];
+            for (idx, &pos) in modern_levels.iter().enumerate() {
+                if let Some(strip) = app.strips.get_mut(idx) {
+                    strip.volume_pos = pos;
+                }
+            }
+        }
+        app
+    }
+
+    /// Returns `true` when rendering the modern Windows Volume Mixer (`SndVol.exe` for Win7/8.1/10/11).
+    pub const fn is_modern_mixer(&self) -> bool {
+        matches!(
+            self.theme_era,
+            ThemeEra::Win7Aero
+                | ThemeEra::Win81Metro
+                | ThemeEra::Win10Fluent
+                | ThemeEra::Win11WinUi3
+        )
+    }
+
+    /// Sets the visual theme era used for rendering.
+    pub fn set_theme_era(&mut self, era: ThemeEra) {
+        self.theme_era = era;
+    }
     /// Parses `sndvol32.exe` command-line switches matching `sub_1004192` (`WinMain`).
     pub fn parse_cmdline(cmdline: &str) -> CmdLineOptions {
         let mut opts = CmdLineOptions::default();
@@ -1333,6 +1365,7 @@ impl WinXpSndVol32Recomp {
             focused_strip: 0,
             dragging: None,
             meter_tick: 0,
+            theme_era: ThemeEra::WinXpLuna,
         };
         app.rebuild_main_tree();
         app
@@ -1684,6 +1717,20 @@ impl WinXpSndVol32Recomp {
 
     /// Returns `(x, y, w, h)` of visible strip `vis_idx` in client coordinates.
     pub fn strip_rect(&self, vis_idx: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
+        if self.is_modern_mixer() {
+            let pad_x = 10;
+            let divider_gap = 14;
+            let usable_w = (width as i32 - pad_x * 2 - divider_gap).max(160);
+            let col_w = usable_w / 4;
+            let col_y = 28;
+            let col_h = (height as i32 - col_y - 8).max(120);
+            let x = if vis_idx == 0 {
+                pad_x
+            } else {
+                pad_x + col_w + divider_gap + ((vis_idx as i32 - 1) * col_w)
+            };
+            return (x, col_y, col_w, col_h);
+        }
         let count = self.visible_strip_indices().len().max(1) as i32;
         let top = if (self.style_flags & FLAGS_SMALL_MODE) != 0 { 4 } else { 24 };
         let bottom_pad = if (self.style_flags & FLAGS_STATUSBAR) != 0 { 22 } else { 4 };
@@ -1701,6 +1748,12 @@ impl WinXpSndVol32Recomp {
     /// Returns `(x, y, w, h)` of the vertical Volume trackbar for visible strip `vis_idx`.
     pub fn volume_track_rect(&self, vis_idx: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
         let (sx, sy, sw, sh) = self.strip_rect(vis_idx, width, height);
+        if self.is_modern_mixer() {
+            let track_top = sy + 50;
+            let track_h = (sh - 50 - 38).max(48);
+            let track_x = sx + (sw / 2) - 12;
+            return (track_x, track_top, 20, track_h);
+        }
         let track_top = sy + 68;
         let reserved_bottom = if (self.style_flags & FLAGS_ADVANCED) != 0 { 60 } else { 36 };
         let track_h = (sh - 68 - reserved_bottom).max(40);
@@ -1711,6 +1764,13 @@ impl WinXpSndVol32Recomp {
     /// Returns `(x, y, w, h)` of the Mute/Select checkbox row for visible strip `vis_idx`.
     pub fn mute_checkbox_rect(&self, vis_idx: usize, width: u32, height: u32) -> (i32, i32, i32, i32) {
         let (sx, sy, sw, sh) = self.strip_rect(vis_idx, width, height);
+        if self.is_modern_mixer() {
+            let btn_w = 28;
+            let btn_h = 24;
+            let bx = sx + (sw - btn_w) / 2;
+            let by = sy + sh - btn_h - 4;
+            return (bx, by, btn_w, btn_h);
+        }
         let y = if (self.style_flags & FLAGS_ADVANCED) != 0 {
             sy + sh - 52
         } else {
@@ -1750,6 +1810,28 @@ impl WinXpSndVol32Recomp {
     /// Handles a left mouse button press on menu items, sliders, mute checkboxes, or Advanced buttons.
     pub fn wm_lbuttondown(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
         if self.active_dialog.is_some() {
+            return false;
+        }
+        if self.is_modern_mixer() {
+            let modern_count = self.strips.len().min(4);
+            for col_idx in 0..modern_count {
+                let (sx, sy, sw, sh) = self.strip_rect(col_idx, width, height);
+                if x < sx || x >= sx + sw || y < sy || y >= sy + sh {
+                    continue;
+                }
+                self.focused_strip = col_idx;
+                let (vx, vy, vw, vh) = self.volume_track_rect(col_idx, width, height);
+                if x >= vx - 4 && x <= vx + vw + 10 && y >= vy - 6 && y <= vy + vh + 6 {
+                    self.dragging = Some(SndVolDrag::Volume(col_idx));
+                    return self.apply_volume_pixel(col_idx, col_idx, y, width, height);
+                }
+                let (mx, my, mw, mh) = self.mute_checkbox_rect(col_idx, width, height);
+                if x >= mx && x < mx + mw && y >= my && y < my + mh {
+                    let ctrl_id = ((col_idx as u32) + 1) * 1000;
+                    return self.wm_command(ctrl_id);
+                }
+                return true;
+            }
             return false;
         }
         if (self.style_flags & FLAGS_SMALL_MODE) == 0 && y >= 0 && y < 20 {
@@ -1887,11 +1969,15 @@ impl WinXpSndVol32Recomp {
         }
     }
 
-    /// Renders either the active modal dialog or the interactive multi-strip Volume Control surface to RGBA32.
+    /// Renders either the active modal dialog, the modern Windows Volume Mixer (Win7/8.1/10/11),
+    /// or the classic multi-strip Volume Control (Win95/98/2000/XP) to RGBA32.
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
         let bg = [0xD4, 0xD0, 0xC8, 0xFF];
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, bg);
+        }
+        if self.is_modern_mixer() {
+            return self.render_modern_mixer_rgba32(width, height);
         }
         let w = width as usize;
         let h = height as usize;
@@ -1950,18 +2036,21 @@ impl WinXpSndVol32Recomp {
 
             // Focus highlight bar on focused strip header.
             if strip_idx == self.focused_strip {
-                sndvol_fill_rect(&mut buf, w, h, sx + 4, sy + 2, sw - 8, 16, c_accent);
+                sndvol_fill_rect(&mut buf, w, h, sx + 3, sy + 2, sw - 6, 16, c_accent);
             }
             let title_fg = if strip_idx == self.focused_strip { c_white } else { c_black };
-            crate::ported::text_render::draw_text_rgba32(
+            // Auto-fit classic strip header text so "Volume Control" and "Compact Disc" never clip.
+            sndvol_draw_fitted_text(
                 &mut buf,
                 w,
-                sx + 6,
+                sx + 3,
                 sy + 4,
+                (sw - 6).max(16),
                 &strip.name,
                 title_fg,
-                crate::ported::text_render::TextStyle::bold(10.5),
-                (sx + sw - 4).max(sx + 6),
+                10.0,
+                true,
+                true,
             );
 
             // Balance label and horizontal slider.
@@ -2040,7 +2129,7 @@ impl WinXpSndVol32Recomp {
             }
 
             // Mute / Select checkbox.
-            let (mx, my, mw, _) = self.mute_checkbox_rect(vis_idx, width, height);
+            let (mx, my, _, _) = self.mute_checkbox_rect(vis_idx, width, height);
             sndvol_draw_sunken(&mut buf, w, h, mx, my + 2, 13, 13, c_dark, c_white);
             sndvol_fill_rect(&mut buf, w, h, mx + 1, my + 3, 11, 11, c_white);
             if strip.muted_or_selected {
@@ -2057,15 +2146,17 @@ impl WinXpSndVol32Recomp {
                 _ if strip_idx == 0 => "Mute all",
                 _ => "Mute",
             };
-            crate::ported::text_render::draw_text_rgba32(
+            sndvol_draw_fitted_text(
                 &mut buf,
                 w,
-                mx + 17,
+                mx + 16,
                 my + 3,
+                (sx + sw - (mx + 18)).max(16),
                 chk_lbl,
                 c_black,
-                crate::ported::text_render::TextStyle::regular(10.5),
-                (mx + mw).max(mx + 17),
+                10.0,
+                false,
+                false,
             );
 
             // Optional Advanced button.
@@ -2108,6 +2199,743 @@ impl WinXpSndVol32Recomp {
         }
 
         buf
+    }
+
+    /// Renders the authentic modern Windows Volume Mixer (`SndVol.exe`) for Win7, Win8.1, Win10, and Win11.
+    fn render_modern_mixer_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
+        let w = width as usize;
+        let h = height as usize;
+        let mut buf = vec![0u8; w.saturating_mul(h).saturating_mul(4)];
+        if w == 0 || h == 0 {
+            return buf;
+        }
+        let wi = w as i32;
+        let hi = h as i32;
+
+        let is_win11 = self.theme_era == ThemeEra::Win11WinUi3;
+        let is_win10 = self.theme_era == ThemeEra::Win10Fluent;
+        let is_win81 = self.theme_era == ThemeEra::Win81Metro;
+        let is_win7 = self.theme_era == ThemeEra::Win7Aero;
+
+        let bg = if is_win11 {
+            [0xF3, 0xF3, 0xF3, 0xFF]
+        } else if is_win7 {
+            [0xF4, 0xF6, 0xF9, 0xFF]
+        } else {
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        };
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+
+        let card_bg = [0xFF, 0xFF, 0xFF, 0xFF];
+        let card_border = if is_win11 {
+            [0xE2, 0xE2, 0xE2, 0xFF]
+        } else {
+            [0xD5, 0xDF, 0xE5, 0xFF]
+        };
+        let header_fg = if is_win7 {
+            [0x00, 0x33, 0x99, 0xFF]
+        } else if is_win81 {
+            [0x00, 0x5A, 0x9E, 0xFF]
+        } else {
+            [0x1A, 0x1A, 0x1A, 0xFF]
+        };
+        let label_fg = [0x1F, 0x1F, 0x1F, 0xFF];
+        let subtle_fg = [0x5F, 0x66, 0x6D, 0xFF];
+        let rule_col = if is_win7 {
+            [0xD2, 0xDC, 0xE6, 0xFF]
+        } else {
+            [0xE5, 0xE5, 0xE5, 0xFF]
+        };
+        let divider_col = if is_win7 {
+            [0xC8, 0xD2, 0xDC, 0xFF]
+        } else {
+            [0xDC, 0xDC, 0xDC, 0xFF]
+        };
+        let accent = if is_win11 {
+            [0x00, 0x67, 0xC0, 0xFF]
+        } else if is_win10 || is_win81 {
+            [0x00, 0x78, 0xD7, 0xFF]
+        } else {
+            // Win7 Aero blue
+            [0x2D, 0x89, 0xEF, 0xFF]
+        };
+        let track_bg = if is_win7 {
+            [0xE2, 0xE7, 0xEC, 0xFF]
+        } else if is_win11 {
+            [0xD1, 0xD1, 0xD1, 0xFF]
+        } else {
+            [0xD6, 0xD6, 0xD6, 0xFF]
+        };
+        let track_border = [0xB8, 0xC2, 0xCC, 0xFF];
+        let meter_bg = if is_win11 {
+            [0xEC, 0xEF, 0xF2, 0xFF]
+        } else {
+            [0xE8, 0xEC, 0xEF, 0xFF]
+        };
+        let meter_green = if is_win11 {
+            [0x22, 0xB1, 0x4C, 0xFF]
+        } else {
+            [0x28, 0xC0, 0x4E, 0xFF]
+        };
+        let meter_green_hi = [0x42, 0xD9, 0x66, 0xFF];
+
+        let (c0x, c0y, c0w, c0h) = self.strip_rect(0, width, height);
+        let (c1x, _, _, _) = self.strip_rect(1, width, height);
+        let (c3x, _, c3w, _) = self.strip_rect(3, width, height);
+        let apps_right = c3x + c3w;
+
+        // 1. Background surface cards (Win11 Mica cards or Win7/8.1/10 crisp surface + divider).
+        if is_win11 {
+            sndvol_fill_rounded_rect(&mut buf, w, h, c0x - 4, 6, c0w + 8, hi - 12, 6, card_bg);
+            sndvol_stroke_rounded_rect(&mut buf, w, h, c0x - 4, 6, c0w + 8, hi - 12, 6, card_border);
+            let apps_card_x = c1x - 4;
+            let apps_card_w = (apps_right - c1x) + 8;
+            sndvol_fill_rounded_rect(&mut buf, w, h, apps_card_x, 6, apps_card_w, hi - 12, 6, card_bg);
+            sndvol_stroke_rounded_rect(
+                &mut buf,
+                w,
+                h,
+                apps_card_x,
+                6,
+                apps_card_w,
+                hi - 12,
+                6,
+                card_border,
+            );
+            // Subtle vertical divider in the Mica gap between Device and Applications cards.
+            let div_x = (c0x + c0w + c1x) / 2;
+            sndvol_fill_rect(&mut buf, w, h, div_x, 14, 1, (hi - 28).max(16), divider_col);
+        } else {
+            // Subtle top header band for Win7 Aero; clean flat white for Win8.1/10.
+            if is_win7 {
+                sndvol_fill_rect(&mut buf, w, h, 0, 0, wi, 27, [0xFA, 0xFC, 0xFE, 0xFF]);
+                sndvol_fill_rect(&mut buf, w, h, 0, 27, wi, (hi - 27).max(0), card_bg);
+            }
+            sndvol_fill_rect(&mut buf, w, h, 8, 26, (wi - 16).max(8), 1, rule_col);
+            // Subtle vertical divider separating Device from Applications.
+            let div_x = (c0x + c0w + c1x) / 2;
+            sndvol_fill_rect(&mut buf, w, h, div_x, 10, 1, (hi - 20).max(16), divider_col);
+            if is_win7 {
+                sndvol_fill_rect(&mut buf, w, h, div_x + 1, 10, 1, (hi - 20).max(16), [0xFF, 0xFF, 0xFF, 0xFF]);
+            }
+        }
+
+        // 2. Section headers ("Device" and "Applications").
+        let header_y = if is_win11 { 11 } else { 8 };
+        sndvol_draw_fitted_text(
+            &mut buf,
+            w,
+            c0x + 2,
+            header_y,
+            (c0w - 4).max(20),
+            "Device",
+            header_fg,
+            10.5,
+            true,
+            true,
+        );
+        sndvol_draw_fitted_text(
+            &mut buf,
+            w,
+            c1x + 4,
+            header_y,
+            (apps_right - c1x - 8).max(40),
+            "Applications",
+            header_fg,
+            10.5,
+            true,
+            false,
+        );
+        if is_win11 {
+            sndvol_fill_rect(&mut buf, w, h, c0x + 2, 27, (c0w - 4).max(8), 1, rule_col);
+            sndvol_fill_rect(&mut buf, w, h, c1x + 2, 27, (apps_right - c1x - 4).max(8), 1, rule_col);
+        }
+
+        // 3. Render the 4 columns: Device (Speakers) + Applications (System Sounds, Microsoft Edge, Windows Explorer).
+        const MODERN_LABELS: [&str; 4] = [
+            "Speakers",
+            "System Sounds",
+            "Microsoft Edge",
+            "Windows Explorer",
+        ];
+
+        for col_idx in 0..4 {
+            let strip = self.strips.get(col_idx);
+            let vol_pos = strip.map(|s| s.volume_pos).unwrap_or(250);
+            let muted = strip.map(|s| s.muted_or_selected).unwrap_or(false);
+            let master_muted = self.strips.first().map(|s| s.muted_or_selected).unwrap_or(false);
+            let effective_muted = muted || (col_idx > 0 && master_muted);
+            let pct = 100u32.saturating_sub((vol_pos.min(TRACKBAR_MAX) * 100) / TRACKBAR_MAX);
+
+            let (sx, sy, sw, _sh) = self.strip_rect(col_idx, width, height);
+            let col_cx = sx + sw / 2;
+
+            // Subtle column separator between application columns.
+            if col_idx >= 2 {
+                let sep_col = if is_win11 {
+                    [0xF0, 0xF0, 0xF0, 0xFF]
+                } else {
+                    [0xEE, 0xEE, 0xEE, 0xFF]
+                };
+                sndvol_fill_rect(&mut buf, w, h, sx, c0y + 6, 1, (c0h - 14).max(20), sep_col);
+            }
+
+            // Crisp 24x24 vector icon above each column.
+            let icon_cy = sy + 18;
+            match col_idx {
+                0 => draw_modern_speaker_icon_24(&mut buf, w, h, col_cx, icon_cy, accent, muted),
+                1 => draw_modern_syssounds_icon_24(&mut buf, w, h, col_cx, icon_cy, accent),
+                2 => draw_modern_edge_icon_24(&mut buf, w, h, col_cx, icon_cy),
+                _ => draw_modern_explorer_icon_24(&mut buf, w, h, col_cx, icon_cy, accent),
+            }
+
+            // Column label centered with auto-fit so nothing ever clips.
+            let label_y = sy + 33;
+            sndvol_draw_fitted_text(
+                &mut buf,
+                w,
+                sx + 3,
+                label_y,
+                (sw - 6).max(20),
+                MODERN_LABELS[col_idx],
+                label_fg,
+                9.5,
+                false,
+                true,
+            );
+
+            // Vertical modern slider track + green peak level meter.
+            let (vx, vy, vw, vh) = self.volume_track_rect(col_idx, width, height);
+            let track_x = vx + vw / 2 - 2;
+            let track_w = 4;
+            let thumb_span = (vh - 12).max(1);
+            let thumb_cy = vy + 6 + (((vol_pos.min(TRACKBAR_MAX) as i32) * thumb_span) / (TRACKBAR_MAX as i32));
+
+            // Subtle tick marks along the left side of the slider (authentic SndVol.exe).
+            let tick_col = [0xC4, 0xC9, 0xCF, 0xFF];
+            for t in 0..=6 {
+                let ty = vy + (t * (vh - 1)) / 6;
+                let tw = if t == 0 || t == 3 || t == 6 { 5 } else { 3 };
+                sndvol_fill_rect(&mut buf, w, h, track_x - tw - 4, ty, tw, 1, tick_col);
+            }
+
+            // Slider track background groove.
+            if is_win11 || is_win10 {
+                sndvol_fill_rounded_rect(&mut buf, w, h, track_x, vy, track_w, vh, 2, track_bg);
+            } else if is_win7 {
+                sndvol_fill_rect(&mut buf, w, h, track_x, vy, track_w, vh, track_bg);
+                sndvol_stroke_rect(&mut buf, w, h, track_x, vy, track_w, vh, track_border);
+            } else {
+                sndvol_fill_rect(&mut buf, w, h, track_x, vy, track_w, vh, track_bg);
+            }
+
+            // Active accent blue fill below the thumb.
+            let fill_top = thumb_cy.clamp(vy, vy + vh);
+            let fill_h = (vy + vh - fill_top).max(0);
+            if fill_h > 0 {
+                let fill_col = if effective_muted {
+                    [0xA8, 0xB2, 0xBC, 0xFF]
+                } else {
+                    accent
+                };
+                if is_win11 || is_win10 {
+                    sndvol_fill_rounded_rect(&mut buf, w, h, track_x, fill_top, track_w, fill_h, 2, fill_col);
+                } else {
+                    sndvol_fill_rect(&mut buf, w, h, track_x, fill_top, track_w, fill_h, fill_col);
+                }
+            }
+
+            // Live green peak level meter right beside the slider track.
+            let meter_x = track_x + track_w + 8;
+            let meter_w = 5;
+            if is_win11 {
+                sndvol_fill_rounded_rect(&mut buf, w, h, meter_x, vy, meter_w, vh, 2, meter_bg);
+            } else {
+                sndvol_fill_rect(&mut buf, w, h, meter_x, vy, meter_w, vh, meter_bg);
+                sndvol_stroke_rect(&mut buf, w, h, meter_x, vy, meter_w, vh, [0xD2, 0xD8, 0xDE, 0xFF]);
+            }
+            if !effective_muted && pct > 0 {
+                let wave = ((self.meter_tick.wrapping_add(col_idx as u32 * 5)) % 7) as i32;
+                let level_frac = ((pct as i32) * (66 + wave * 4) / 100).clamp(0, 100);
+                let lit_h = ((vh - 2) * level_frac) / 100;
+                if lit_h > 0 {
+                    let lit_y = vy + vh - 1 - lit_h;
+                    if is_win11 {
+                        sndvol_fill_rounded_rect(&mut buf, w, h, meter_x + 1, lit_y, meter_w - 2, lit_h, 1, meter_green);
+                    } else {
+                        sndvol_fill_rect(&mut buf, w, h, meter_x + 1, lit_y, meter_w - 2, lit_h, meter_green);
+                        if lit_h > 4 {
+                            sndvol_fill_rect(&mut buf, w, h, meter_x + 1, lit_y, meter_w - 2, 2, meter_green_hi);
+                        }
+                    }
+                }
+            }
+
+            // Edition-authentic slider thumb.
+            let dragging_this = self.dragging == Some(SndVolDrag::Volume(col_idx));
+            if is_win11 {
+                // Win11 circular thumb with white outer ring and accent inner dot.
+                let tcx = track_x + track_w / 2;
+                sndvol_fill_circle(&mut buf, w, h, tcx, thumb_cy, 7, [0xC6, 0xC6, 0xC6, 0xFF]);
+                sndvol_fill_circle(&mut buf, w, h, tcx, thumb_cy, 6, [0xFF, 0xFF, 0xFF, 0xFF]);
+                let inner_r = if dragging_this { 4 } else { 3 };
+                sndvol_fill_circle(&mut buf, w, h, tcx, thumb_cy, inner_r, accent);
+            } else if is_win10 {
+                // Win10 Fluent rounded capsule thumb.
+                let thumb_col = if dragging_this {
+                    [0x00, 0x5A, 0x9E, 0xFF]
+                } else {
+                    accent
+                };
+                sndvol_fill_rounded_rect(&mut buf, w, h, track_x - 7, thumb_cy - 4, 18, 8, 3, thumb_col);
+            } else if is_win81 {
+                // Win8.1 Metro flat crisp rectangular thumb.
+                let thumb_col = if dragging_this {
+                    [0x00, 0x5A, 0x9E, 0xFF]
+                } else {
+                    accent
+                };
+                sndvol_fill_rect(&mut buf, w, h, track_x - 7, thumb_cy - 4, 18, 8, thumb_col);
+                sndvol_stroke_rect(&mut buf, w, h, track_x - 7, thumb_cy - 4, 18, 8, [0x00, 0x54, 0x99, 0xFF]);
+            } else {
+                // Win7 Aero silver-blue beveled slider thumb.
+                let tx = track_x - 7;
+                let ty = thumb_cy - 4;
+                let top_col = if dragging_this {
+                    [0xD8, 0xEC, 0xFC, 0xFF]
+                } else {
+                    [0xF4, 0xF8, 0xFC, 0xFF]
+                };
+                let bot_col = if dragging_this {
+                    [0xA6, 0xD2, 0xF5, 0xFF]
+                } else {
+                    [0xD4, 0xE2, 0xEE, 0xFF]
+                };
+                sndvol_fill_rect(&mut buf, w, h, tx, ty, 18, 4, top_col);
+                sndvol_fill_rect(&mut buf, w, h, tx, ty + 4, 18, 5, bot_col);
+                sndvol_stroke_rect(&mut buf, w, h, tx, ty, 18, 9, [0x3C, 0x7F, 0xB1, 0xFF]);
+                sndvol_fill_rect(&mut buf, w, h, tx + 1, ty + 1, 16, 1, [0xFF, 0xFF, 0xFF, 0xFF]);
+            }
+
+            // Mute toggle button below the slider with crisp speaker icon (+ red slash when muted).
+            let (mx, my, mw, mh) = self.mute_checkbox_rect(col_idx, width, height);
+            let btn_bg = if muted {
+                [0xFD, 0xF2, 0xF2, 0xFF]
+            } else if is_win11 {
+                [0xFB, 0xFB, 0xFB, 0xFF]
+            } else if is_win7 {
+                [0xF2, 0xF6, 0xFA, 0xFF]
+            } else {
+                [0xF5, 0xF5, 0xF5, 0xFF]
+            };
+            let btn_border = if muted {
+                [0xD9, 0x8C, 0x8C, 0xFF]
+            } else if col_idx == self.focused_strip {
+                accent
+            } else if is_win11 {
+                [0xDD, 0xDD, 0xDD, 0xFF]
+            } else {
+                [0xC2, 0xCC, 0xD6, 0xFF]
+            };
+            if is_win11 || is_win7 {
+                let rad = if is_win11 { 4 } else { 3 };
+                sndvol_fill_rounded_rect(&mut buf, w, h, mx, my, mw, mh, rad, btn_bg);
+                sndvol_stroke_rounded_rect(&mut buf, w, h, mx, my, mw, mh, rad, btn_border);
+            } else {
+                sndvol_fill_rect(&mut buf, w, h, mx, my, mw, mh, btn_bg);
+                sndvol_stroke_rect(&mut buf, w, h, mx, my, mw, mh, btn_border);
+            }
+            draw_modern_mute_icon_16(
+                &mut buf,
+                w,
+                h,
+                mx + mw / 2,
+                my + mh / 2,
+                muted,
+                subtle_fg,
+            );
+        }
+
+        buf
+    }
+}
+
+/// Draws text fitted inside `max_w` by scaling font size down if needed, optionally centered.
+#[allow(clippy::too_many_arguments)]
+fn sndvol_draw_fitted_text(
+    buf: &mut [u8],
+    w: usize,
+    x: i32,
+    y: i32,
+    max_w: i32,
+    text: &str,
+    rgba: [u8; 4],
+    base_size: f32,
+    bold: bool,
+    centered: bool,
+) {
+    let mut size = base_size;
+    let mut style = if bold {
+        crate::ported::text_render::TextStyle::bold(size)
+    } else {
+        crate::ported::text_render::TextStyle::regular(size)
+    };
+    let mut tw = crate::ported::text_render::measure_text_px(text, style);
+    while tw > max_w && size > 7.5 {
+        size -= 0.5;
+        style = if bold {
+            crate::ported::text_render::TextStyle::bold(size)
+        } else {
+            crate::ported::text_render::TextStyle::regular(size)
+        };
+        tw = crate::ported::text_render::measure_text_px(text, style);
+    }
+    let draw_x = if centered && tw < max_w {
+        x + (max_w - tw) / 2
+    } else {
+        x
+    };
+    crate::ported::text_render::draw_text_rgba32(
+        buf,
+        w,
+        draw_x,
+        y,
+        text,
+        rgba,
+        style,
+        x + max_w,
+    );
+}
+
+fn sndvol_put_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, rgba: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let idx = (y as usize * w + x as usize) * 4;
+    let alpha = rgba[3] as u32;
+    if alpha >= 255 {
+        buf[idx..idx + 4].copy_from_slice(&rgba);
+    } else if alpha > 0 {
+        let inv = 255 - alpha;
+        buf[idx] = ((rgba[0] as u32 * alpha + buf[idx] as u32 * inv) / 255) as u8;
+        buf[idx + 1] = ((rgba[1] as u32 * alpha + buf[idx + 1] as u32 * inv) / 255) as u8;
+        buf[idx + 2] = ((rgba[2] as u32 * alpha + buf[idx + 2] as u32 * inv) / 255) as u8;
+        buf[idx + 3] = 0xFF;
+    }
+}
+
+fn sndvol_stroke_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    rgba: [u8; 4],
+) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    sndvol_fill_rect(buf, w, h, x, y, rw, 1, rgba);
+    sndvol_fill_rect(buf, w, h, x, y + rh - 1, rw, 1, rgba);
+    sndvol_fill_rect(buf, w, h, x, y, 1, rh, rgba);
+    sndvol_fill_rect(buf, w, h, x + rw - 1, y, 1, rh, rgba);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sndvol_fill_rounded_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    radius: i32,
+    rgba: [u8; 4],
+) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    let r = radius.clamp(0, (rw / 2).min(rh / 2));
+    if r == 0 {
+        sndvol_fill_rect(buf, w, h, x, y, rw, rh, rgba);
+        return;
+    }
+    let r2 = r * r;
+    for dy in 0..rh {
+        for dx in 0..rw {
+            let cx = if dx < r {
+                r - dx
+            } else if dx >= rw - r {
+                dx - (rw - r - 1)
+            } else {
+                0
+            };
+            let cy = if dy < r {
+                r - dy
+            } else if dy >= rh - r {
+                dy - (rh - r - 1)
+            } else {
+                0
+            };
+            if cx * cx + cy * cy <= r2 {
+                sndvol_put_px(buf, w, h, x + dx, y + dy, rgba);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sndvol_stroke_rounded_rect(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    radius: i32,
+    rgba: [u8; 4],
+) {
+    if rw <= 1 || rh <= 1 {
+        return;
+    }
+    let r = radius.clamp(0, (rw / 2).min(rh / 2));
+    if r == 0 {
+        sndvol_stroke_rect(buf, w, h, x, y, rw, rh, rgba);
+        return;
+    }
+    let r_out2 = r * r;
+    let r_in = (r - 1).max(0);
+    let r_in2 = r_in * r_in;
+    for dy in 0..rh {
+        for dx in 0..rw {
+            let on_straight = (dy == 0 || dy == rh - 1) && dx >= r && dx < rw - r
+                || (dx == 0 || dx == rw - 1) && dy >= r && dy < rh - r;
+            if on_straight {
+                sndvol_put_px(buf, w, h, x + dx, y + dy, rgba);
+                continue;
+            }
+            let cx = if dx < r {
+                r - dx
+            } else if dx >= rw - r {
+                dx - (rw - r - 1)
+            } else {
+                continue;
+            };
+            let cy = if dy < r {
+                r - dy
+            } else if dy >= rh - r {
+                dy - (rh - r - 1)
+            } else {
+                continue;
+            };
+            let d2 = cx * cx + cy * cy;
+            if d2 <= r_out2 && d2 >= r_in2 {
+                sndvol_put_px(buf, w, h, x + dx, y + dy, rgba);
+            }
+        }
+    }
+}
+
+fn sndvol_fill_circle(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    r: i32,
+    rgba: [u8; 4],
+) {
+    let r2 = r * r;
+    for dy in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dy * dy <= r2 {
+                sndvol_put_px(buf, w, h, cx + dx, cy + dy, rgba);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sndvol_draw_line(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    thickness: i32,
+    rgba: [u8; 4],
+) {
+    let dx = (x1 - x0).abs();
+    let dy = (y1 - y0).abs();
+    let steps = dx.max(dy).max(1);
+    let half = thickness / 2;
+    for s in 0..=steps {
+        let px = x0 + ((x1 - x0) * s) / steps;
+        let py = y0 + ((y1 - y0) * s) / steps;
+        for oy in -half..=half {
+            for ox in -half..=half {
+                sndvol_put_px(buf, w, h, px + ox, py + oy, rgba);
+            }
+        }
+    }
+}
+
+/// Crisp 24x24 vector speaker icon for the Device (`Speakers`) column.
+fn draw_modern_speaker_icon_24(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    accent: [u8; 4],
+    muted: bool,
+) {
+    let body = [0x3B, 0x47, 0x54, 0xFF];
+    let body_hi = [0x60, 0x72, 0x85, 0xFF];
+    // Left cabinet block.
+    sndvol_fill_rounded_rect(buf, w, h, cx - 10, cy - 4, 5, 9, 1, body);
+    sndvol_fill_rect(buf, w, h, cx - 9, cy - 3, 2, 7, body_hi);
+    // Flared acoustic cone.
+    for dx in 0..6 {
+        let half_h = 4 + dx;
+        sndvol_fill_rect(buf, w, h, cx - 5 + dx, cy - half_h, 1, half_h * 2 + 1, body);
+        if dx >= 1 && dx <= 4 {
+            sndvol_fill_rect(buf, w, h, cx - 5 + dx, cy - half_h + 1, 1, 2, body_hi);
+        }
+    }
+    if muted {
+        let red = [0xC4, 0x2B, 0x1C, 0xFF];
+        sndvol_draw_line(buf, w, h, cx + 3, cy - 5, cx + 10, cy + 5, 2, red);
+        sndvol_draw_line(buf, w, h, cx + 10, cy - 5, cx + 3, cy + 5, 2, red);
+    } else {
+        // Two crisp sound-wave arcs on the right.
+        for dy in -4..=4 {
+            let dx = 4 - (dy * dy) / 7;
+            sndvol_put_px(buf, w, h, cx + dx, cy + dy, accent);
+            sndvol_put_px(buf, w, h, cx + dx + 1, cy + dy, accent);
+        }
+        for dy in -7..=7 {
+            let dx = 8 - (dy * dy) / 14;
+            sndvol_put_px(buf, w, h, cx + dx, cy + dy, accent);
+            sndvol_put_px(buf, w, h, cx + dx + 1, cy + dy, accent);
+        }
+    }
+}
+
+/// Crisp 24x24 vector System Sounds icon (speaker + golden chime/bell badge).
+fn draw_modern_syssounds_icon_24(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    accent: [u8; 4],
+) {
+    // Sleek window/system card frame behind the sound glyph.
+    sndvol_fill_rounded_rect(buf, w, h, cx - 10, cy - 9, 18, 16, 2, [0xE6, 0xF0, 0xFA, 0xFF]);
+    sndvol_stroke_rounded_rect(buf, w, h, cx - 10, cy - 9, 18, 16, 2, accent);
+    sndvol_fill_rect(buf, w, h, cx - 9, cy - 8, 16, 3, accent);
+    // Golden musical note / chime bell overlay in lower-right.
+    let gold = [0xE5, 0xA0, 0x0D, 0xFF];
+    let gold_dark = [0xB3, 0x77, 0x00, 0xFF];
+    sndvol_fill_circle(buf, w, h, cx + 2, cy + 5, 3, gold_dark);
+    sndvol_fill_circle(buf, w, h, cx + 2, cy + 5, 2, gold);
+    sndvol_fill_rect(buf, w, h, cx + 4, cy - 3, 2, 8, gold_dark);
+    sndvol_fill_rect(buf, w, h, cx + 4, cy - 4, 6, 3, gold);
+    sndvol_fill_rect(buf, w, h, cx + 8, cy - 3, 2, 7, gold_dark);
+    sndvol_fill_circle(buf, w, h, cx + 7, cy + 4, 2, gold);
+}
+
+/// Crisp 24x24 vector Microsoft Edge blue-teal swirl orb icon.
+fn draw_modern_edge_icon_24(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32) {
+    let deep_blue = [0x00, 0x78, 0xD4, 0xFF];
+    let bright_cyan = [0x00, 0xA8, 0xE8, 0xFF];
+    let emerald = [0x38, 0xD4, 0x9E, 0xFF];
+    let white = [0xFF, 0xFF, 0xFF, 0xFF];
+    // Outer blue orb.
+    sndvol_fill_circle(buf, w, h, cx, cy, 10, deep_blue);
+    // Upper-right cyan/emerald wave crest.
+    for dy in -10..=2 {
+        for dx in -4..=10 {
+            if dx * dx + dy * dy <= 100 && dy <= 1 - dx / 4 {
+                let col = if dx + (-dy) > 5 { emerald } else { bright_cyan };
+                sndvol_put_px(buf, w, h, cx + dx, cy + dy, col);
+            }
+        }
+    }
+    // Inner white crescent cutout forming the stylized Edge wave.
+    sndvol_fill_circle(buf, w, h, cx + 1, cy + 2, 4, white);
+    sndvol_fill_circle(buf, w, h, cx - 1, cy + 1, 3, deep_blue);
+    sndvol_fill_rect(buf, w, h, cx - 1, cy + 1, 9, 2, white);
+}
+
+/// Crisp 24x24 vector Windows Explorer folder icon.
+fn draw_modern_explorer_icon_24(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    accent: [u8; 4],
+) {
+    let tab_col = [0xD9, 0x9B, 0x16, 0xFF];
+    let front_col = [0xF5, 0xC5, 0x42, 0xFF];
+    let front_hi = [0xFD, 0xDB, 0x6D, 0xFF];
+    let edge_col = [0xB5, 0x7D, 0x0A, 0xFF];
+    // Back folder tab.
+    sndvol_fill_rounded_rect(buf, w, h, cx - 10, cy - 8, 9, 5, 1, tab_col);
+    sndvol_fill_rounded_rect(buf, w, h, cx - 10, cy - 5, 20, 14, 2, front_col);
+    sndvol_fill_rect(buf, w, h, cx - 9, cy - 4, 18, 2, front_hi);
+    sndvol_stroke_rounded_rect(buf, w, h, cx - 10, cy - 5, 20, 14, 2, edge_col);
+    // Explorer blue binder clip accent at bottom center.
+    sndvol_fill_rect(buf, w, h, cx - 4, cy + 5, 8, 4, accent);
+    sndvol_fill_rect(buf, w, h, cx - 2, cy + 6, 4, 2, [0xE6, 0xF2, 0xFF, 0xFF]);
+}
+
+/// Crisp 16x16 vector speaker icon inside the mute toggle button (with red slash when muted).
+fn draw_modern_mute_icon_16(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: i32,
+    cy: i32,
+    muted: bool,
+    wave_col: [u8; 4],
+) {
+    let body = if muted {
+        [0x6A, 0x6A, 0x6A, 0xFF]
+    } else {
+        [0x2B, 0x2B, 0x2B, 0xFF]
+    };
+    // Small speaker body + cone.
+    sndvol_fill_rect(buf, w, h, cx - 7, cy - 2, 3, 5, body);
+    for dx in 0..4 {
+        let half_h = 2 + dx;
+        sndvol_fill_rect(buf, w, h, cx - 4 + dx, cy - half_h, 1, half_h * 2 + 1, body);
+    }
+    if muted {
+        let red = [0xC4, 0x2B, 0x1C, 0xFF];
+        sndvol_draw_line(buf, w, h, cx + 2, cy - 4, cx + 7, cy + 4, 1, red);
+        sndvol_draw_line(buf, w, h, cx + 7, cy - 4, cx + 2, cy + 4, 1, red);
+        // Diagonal red slash across the speaker icon as well.
+        sndvol_draw_line(buf, w, h, cx - 7, cy - 5, cx + 7, cy + 6, 1, red);
+    } else {
+        for dy in -3..=3 {
+            let dx = 3 - (dy * dy) / 5;
+            sndvol_put_px(buf, w, h, cx + dx, cy + dy, wave_col);
+        }
+        for dy in -5..=5 {
+            let dx = 6 - (dy * dy) / 10;
+            sndvol_put_px(buf, w, h, cx + dx, cy + dy, wave_col);
+        }
     }
 }
 
@@ -2374,5 +3202,45 @@ mod tests {
         assert!(app.wm_keydown(0x4D)); // 'M'
         assert!(app.strips[1].muted_or_selected);
         assert!(app.tick());
+    }
+
+    #[test]
+    fn modern_volume_mixer_renders_distinct_editions_and_handles_mute() {
+        let (w, h) = (452, 246);
+        let xp = WinXpSndVol32Recomp::for_era(ThemeEra::WinXpLuna);
+        assert!(!xp.is_modern_mixer());
+        let xp_frame = xp.render_rgba32(w, h);
+        // Classic WinXP background pixel is classic beige #D4D0C8.
+        assert_eq!(&xp_frame[0..4], &[0xD4, 0xD0, 0xC8, 0xFF]);
+
+        let w7 = WinXpSndVol32Recomp::for_era(ThemeEra::Win7Aero);
+        let w81 = WinXpSndVol32Recomp::for_era(ThemeEra::Win81Metro);
+        let mut w10 = WinXpSndVol32Recomp::for_era(ThemeEra::Win10Fluent);
+        let w11 = WinXpSndVol32Recomp::for_era(ThemeEra::Win11WinUi3);
+        assert!(w7.is_modern_mixer());
+        assert!(w81.is_modern_mixer());
+        assert!(w10.is_modern_mixer());
+        assert!(w11.is_modern_mixer());
+
+        let f7 = w7.render_rgba32(w, h);
+        let f81 = w81.render_rgba32(w, h);
+        let f10 = w10.render_rgba32(w, h);
+        let f11 = w11.render_rgba32(w, h);
+
+        assert_ne!(xp_frame, f7, "Win7 must render modern Volume Mixer, not WinXP classic");
+        assert_ne!(f7, f81, "Win7 Aero and Win8.1 Metro must be visually distinct");
+        assert_ne!(f81, f10, "Win8.1 Metro and Win10 Fluent must be visually distinct");
+        assert_ne!(f10, f11, "Win10 Fluent and Win11 Mica must be visually distinct");
+        // Win11 Mica backdrop corner pixel is #F3F3F3.
+        assert_eq!(&f11[0..4], &[0xF3, 0xF3, 0xF3, 0xFF]);
+        // Win10 clean white surface corner pixel is #FFFFFF.
+        assert_eq!(&f10[0..4], &[0xFF, 0xFF, 0xFF, 0xFF]);
+
+        // Interactive mute toggle on modern Win10 Speakers column changes frame.
+        let (mx, my, mw, mh) = w10.mute_checkbox_rect(0, w, h);
+        assert!(w10.wm_lbuttondown(mx + mw / 2, my + mh / 2, w, h));
+        assert!(w10.strips[0].muted_or_selected);
+        let f10_muted = w10.render_rgba32(w, h);
+        assert_ne!(f10, f10_muted, "muting Speakers in modern mixer must draw red mute slash");
     }
 }

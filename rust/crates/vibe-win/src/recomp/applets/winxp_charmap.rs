@@ -2827,6 +2827,313 @@ impl<'a> CharmapCanvas<'a> {
         }
     }
 
+    fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, thickness: i32, rgba: [u8; 4]) {
+        let t = thickness.max(1);
+        let dx = (x1 - x0).abs();
+        let dy = (y1 - y0).abs();
+        let steps = dx.max(dy).max(1);
+        for i in 0..=steps {
+            let px = x0 + ((x1 - x0) * i + steps / 2) / steps;
+            let py = y0 + ((y1 - y0) * i + steps / 2) / steps;
+            self.fill_rect(px, py, t, t, rgba);
+        }
+    }
+
+    fn draw_host_ascii_centered(
+        &mut self,
+        text: &str,
+        center_x: i32,
+        y: i32,
+        size_px: f32,
+        rgba: [u8; 4],
+    ) {
+        let style = crate::ported::text_render::TextStyle::regular(size_px);
+        let tw = crate::ported::text_render::measure_text_px(text, style);
+        crate::ported::text_render::draw_text_rgba32(
+            self.buf,
+            self.w as usize,
+            center_x - tw / 2,
+            y,
+            text,
+            rgba,
+            style,
+            self.w,
+        );
+    }
+
+    fn draw_bitmap_9x13(&mut self, rows: &[u16; 13], x: i32, y: i32, scale: i32, rgba: [u8; 4]) {
+        let s = scale.max(1);
+        let px = (s / 2).max(1);
+        let ox = x + (5 * s - 9 * px) / 2;
+        let oy = y + (7 * s - 13 * px) / 2;
+        for (ry, &bits) in rows.iter().enumerate() {
+            if bits == 0 {
+                continue;
+            }
+            for rx in 0..9 {
+                if (bits & (1u16 << (8 - rx))) != 0 {
+                    self.fill_rect(ox + rx * px, oy + (ry as i32) * px, px, px, rgba);
+                }
+            }
+        }
+    }
+
+    fn draw_diacritic(
+        &mut self,
+        kind: LatinDiacritic,
+        cx: i32,
+        top_y: i32,
+        u: i32,
+        rgba: [u8; 4],
+    ) {
+        match kind {
+            LatinDiacritic::Grave => {
+                self.fill_rect(cx - u, top_y, u, u, rgba);
+                self.fill_rect(cx, top_y + u, u, u, rgba);
+                self.fill_rect(cx + u, top_y + 2 * u, u, u, rgba);
+            }
+            LatinDiacritic::Acute => {
+                self.fill_rect(cx + u, top_y, u, u, rgba);
+                self.fill_rect(cx, top_y + u, u, u, rgba);
+                self.fill_rect(cx - u, top_y + 2 * u, u, u, rgba);
+            }
+            LatinDiacritic::Circumflex => {
+                self.fill_rect(cx, top_y, u, u, rgba);
+                self.fill_rect(cx - u, top_y + u, u, u, rgba);
+                self.fill_rect(cx + u, top_y + u, u, u, rgba);
+                self.fill_rect(cx - 2 * u, top_y + 2 * u, u, u, rgba);
+                self.fill_rect(cx + 2 * u, top_y + 2 * u, u, u, rgba);
+            }
+            LatinDiacritic::Tilde => {
+                self.fill_rect(cx - 2 * u, top_y + u, u, u, rgba);
+                self.fill_rect(cx - u, top_y, u, u, rgba);
+                self.fill_rect(cx, top_y + u, u, u, rgba);
+                self.fill_rect(cx + u, top_y + u, u, u, rgba);
+                self.fill_rect(cx + 2 * u, top_y, u, u, rgba);
+            }
+            LatinDiacritic::Diaeresis => {
+                self.fill_rect(cx - 2 * u, top_y + u, u, u, rgba);
+                self.fill_rect(cx + 2 * u, top_y + u, u, u, rgba);
+            }
+            LatinDiacritic::Ring => {
+                self.fill_rect(cx, top_y, u, u, rgba);
+                self.fill_rect(cx - u, top_y + u, u, u, rgba);
+                self.fill_rect(cx + u, top_y + u, u, u, rgba);
+                self.fill_rect(cx, top_y + 2 * u, u, u, rgba);
+            }
+            LatinDiacritic::Cedilla => {
+                self.fill_rect(cx, top_y, u, u, rgba);
+                self.fill_rect(cx + u, top_y + u, u, u, rgba);
+                self.fill_rect(cx, top_y + 2 * u, u, u, rgba);
+                self.fill_rect(cx - u, top_y + 2 * u, u, u, rgba);
+            }
+            LatinDiacritic::Stroke => {}
+        }
+    }
+
+    fn draw_composed_latin1(
+        &mut self,
+        ch: char,
+        x: i32,
+        y: i32,
+        scale: i32,
+        rgba: [u8; 4],
+        use_host: bool,
+    ) -> bool {
+        let s = scale.max(1);
+        let u = (s / 2).max(1);
+        let cx = x + (5 * s) / 2;
+
+        // No-break space renders blank (matching Win32 charmap.exe).
+        if ch == '\u{00A0}' {
+            return true;
+        }
+
+        // Accented Latin-1 letters (0xC0..=0xFF): compose base letter + crisp diacritic.
+        if let Some((base, diacritic)) = decompose_latin1_accent(ch) {
+            let is_upper = base.is_ascii_uppercase();
+            if use_host {
+                let mut b = [0u8; 4];
+                let base_str = base.encode_utf8(&mut b);
+                match diacritic {
+                    LatinDiacritic::Cedilla => {
+                        let size = if is_upper {
+                            (10.0 * s as f32).clamp(10.0, 44.0)
+                        } else {
+                            (11.0 * s as f32).clamp(11.0, 48.0)
+                        };
+                        let by = if is_upper { y - u } else { y };
+                        self.draw_host_ascii_centered(base_str, cx, by, size, rgba);
+                        self.draw_diacritic(LatinDiacritic::Cedilla, cx, y + 13 * u, u, rgba);
+                    }
+                    LatinDiacritic::Stroke => {
+                        let size = if is_upper {
+                            (10.5 * s as f32).clamp(10.5, 46.0)
+                        } else {
+                            (11.0 * s as f32).clamp(11.0, 48.0)
+                        };
+                        self.draw_host_ascii_centered(base_str, cx, y, size, rgba);
+                        let (sx0, sy0, sx1, sy1) = if is_upper {
+                            (cx - 4 * u, y + 13 * u, cx + 4 * u, y + u)
+                        } else {
+                            (cx - 3 * u, y + 13 * u, cx + 3 * u, y + 4 * u)
+                        };
+                        self.draw_line(sx0, sy0, sx1, sy1, u, rgba);
+                    }
+                    _ => {
+                        if base == 'i' {
+                            // Dotless lowercase 'i' stem so diacritic sits cleanly above.
+                            self.fill_rect(cx - u / 2, y + 5 * u, (u + 1).min(2 * u), 8 * u, rgba);
+                            self.draw_diacritic(diacritic, cx, y + u, u, rgba);
+                        } else if is_upper {
+                            let size = (9.5 * s as f32).clamp(9.5, 42.0);
+                            self.draw_host_ascii_centered(base_str, cx, y + u, size, rgba);
+                            self.draw_diacritic(diacritic, cx, y - 2 * u, u, rgba);
+                        } else {
+                            let size = (11.0 * s as f32).clamp(11.0, 48.0);
+                            self.draw_host_ascii_centered(base_str, cx, y, size, rgba);
+                            self.draw_diacritic(diacritic, cx, y + u, u, rgba);
+                        }
+                    }
+                }
+                return true;
+            }
+
+            // Headless bitmap fallback for accented Latin-1 letters.
+            if base == 'i' {
+                self.fill_rect(cx - u / 2, y + 5 * u, (u + 1).min(2 * u), 8 * u, rgba);
+                self.draw_diacritic(diacritic, cx, y + u, u, rgba);
+                return true;
+            }
+            let base_y = if is_upper && diacritic != LatinDiacritic::Cedilla && diacritic != LatinDiacritic::Stroke {
+                y + 2 * u
+            } else {
+                y
+            };
+            let rows = glyph_5x7(base, false);
+            for (ry, &bits) in rows.iter().enumerate() {
+                for rx in 0..5 {
+                    if (bits & (1 << (4 - rx))) != 0 {
+                        self.fill_rect(x + rx * s, base_y + (ry as i32) * s, s, s, rgba);
+                    }
+                }
+            }
+            match diacritic {
+                LatinDiacritic::Cedilla => {
+                    self.draw_diacritic(LatinDiacritic::Cedilla, cx, y + 14 * u, u, rgba);
+                }
+                LatinDiacritic::Stroke => {
+                    self.draw_line(cx - 4 * u, y + 13 * u, cx + 4 * u, y + u, u, rgba);
+                }
+                _ => {
+                    let ay = if is_upper { y - u } else { y + u };
+                    self.draw_diacritic(diacritic, cx, ay, u, rgba);
+                }
+            }
+            return true;
+        }
+
+        // Composed TrueType Latin-1 symbols, ligatures, superscripts, and fractions.
+        if use_host {
+            match ch {
+                '\u{00A2}' => {
+                    // Cent sign: c + vertical bar
+                    self.draw_host_ascii_centered("c", cx, y, (11.0 * s as f32).clamp(11.0, 48.0), rgba);
+                    self.fill_rect(cx, y + 3 * u, u, 12 * u, rgba);
+                    return true;
+                }
+                '\u{00A5}' => {
+                    // Yen sign: Y + double horizontal bar
+                    self.draw_host_ascii_centered("Y", cx, y, (10.5 * s as f32).clamp(10.5, 46.0), rgba);
+                    self.fill_rect(cx - 3 * u, y + 8 * u, 7 * u, u, rgba);
+                    self.fill_rect(cx - 3 * u, y + 11 * u, 7 * u, u, rgba);
+                    return true;
+                }
+                '\u{00AA}' => {
+                    // Feminine ordinal indicator
+                    self.draw_host_ascii_centered("a", cx, y - u, (7.0 * s as f32).clamp(7.0, 30.0), rgba);
+                    self.fill_rect(cx - 2 * u, y + 8 * u, 5 * u, u, rgba);
+                    return true;
+                }
+                '\u{00BA}' => {
+                    // Masculine ordinal indicator
+                    self.draw_host_ascii_centered("o", cx, y - u, (7.0 * s as f32).clamp(7.0, 30.0), rgba);
+                    self.fill_rect(cx - 2 * u, y + 8 * u, 5 * u, u, rgba);
+                    return true;
+                }
+                '\u{00B9}' => {
+                    self.draw_host_ascii_centered("1", cx, y - u, (7.5 * s as f32).clamp(7.5, 32.0), rgba);
+                    return true;
+                }
+                '\u{00B2}' => {
+                    self.draw_host_ascii_centered("2", cx, y - u, (7.5 * s as f32).clamp(7.5, 32.0), rgba);
+                    return true;
+                }
+                '\u{00B3}' => {
+                    self.draw_host_ascii_centered("3", cx, y - u, (7.5 * s as f32).clamp(7.5, 32.0), rgba);
+                    return true;
+                }
+                '\u{00BC}' | '\u{00BD}' | '\u{00BE}' => {
+                    let (num, den) = match ch {
+                        '\u{00BC}' => ("1", "4"),
+                        '\u{00BD}' => ("1", "2"),
+                        _ => ("3", "4"),
+                    };
+                    let fsz = (6.5 * s as f32).clamp(6.5, 28.0);
+                    self.draw_host_ascii_centered(num, cx - 3 * u, y - u, fsz, rgba);
+                    self.draw_line(cx - 3 * u, y + 12 * u, cx + 3 * u, y + 2 * u, u, rgba);
+                    self.draw_host_ascii_centered(den, cx + 3 * u, y + 5 * u, fsz, rgba);
+                    return true;
+                }
+                '\u{00C6}' => {
+                    let lsz = (9.0 * s as f32).clamp(9.0, 40.0);
+                    self.draw_host_ascii_centered("A", cx - 3 * u, y + u, lsz, rgba);
+                    self.draw_host_ascii_centered("E", cx + 3 * u, y + u, lsz, rgba);
+                    return true;
+                }
+                '\u{00D0}' => {
+                    self.draw_host_ascii_centered("D", cx, y, (10.5 * s as f32).clamp(10.5, 46.0), rgba);
+                    self.fill_rect(cx - 5 * u, y + 7 * u, 5 * u, u, rgba);
+                    return true;
+                }
+                '\u{00E6}' => {
+                    let lsz = (9.5 * s as f32).clamp(9.5, 42.0);
+                    self.draw_host_ascii_centered("a", cx - 3 * u, y + u, lsz, rgba);
+                    self.draw_host_ascii_centered("e", cx + 3 * u, y + u, lsz, rgba);
+                    return true;
+                }
+                _ => {}
+            }
+            if let Some(latin_eq) = greek_capital_latin_equivalent(ch) {
+                let mut b = [0u8; 4];
+                let s_eq = latin_eq.encode_utf8(&mut b);
+                let size_px = (11.0 * s as f32).clamp(11.0, 48.0);
+                self.draw_host_ascii_centered(s_eq, cx, y, size_px, rgba);
+                return true;
+            }
+        } else if let Some(latin_eq) = greek_capital_latin_equivalent(ch) {
+            let rows = glyph_5x7(latin_eq, false);
+            for (ry, &bits) in rows.iter().enumerate() {
+                for rx in 0..5 {
+                    if (bits & (1 << (4 - rx))) != 0 {
+                        self.fill_rect(x + rx * s, y + (ry as i32) * s, s, s, rgba);
+                    }
+                }
+            }
+            return true;
+        }
+
+        // High-resolution 9x13 bitmap glyphs for Latin-1 symbols and distinct Greek capitals.
+        if s >= 2 {
+            if let Some(rows) = glyph_9x13(ch) {
+                self.draw_bitmap_9x13(&rows, x, y, s, rgba);
+                return true;
+            }
+        }
+
+        false
+    }
+
     fn draw_glyph_scaled(
         &mut self,
         ch: char,
@@ -2836,21 +3143,28 @@ impl<'a> CharmapCanvas<'a> {
         rgba: [u8; 4],
         is_symbol: bool,
     ) {
-        if !is_symbol && crate::ported::text_render::has_host_text_renderer() {
-            let mut utf8 = [0u8; 4];
-            let s = ch.encode_utf8(&mut utf8);
-            let size_px = (11.0 * (scale.max(1) as f32)).clamp(11.0, 48.0);
-            crate::ported::text_render::draw_text_rgba32(
-                self.buf,
-                self.w as usize,
-                x,
-                y,
-                s,
-                rgba,
-                crate::ported::text_render::TextStyle::regular(size_px),
-                self.w,
-            );
-            return;
+        if !is_symbol {
+            let use_host = crate::ported::text_render::has_host_text_renderer();
+            let cp = ch as u32;
+            if use_host && (0x20..=0x7E).contains(&cp) {
+                let mut utf8 = [0u8; 4];
+                let s = ch.encode_utf8(&mut utf8);
+                let size_px = (11.0 * (scale.max(1) as f32)).clamp(11.0, 48.0);
+                crate::ported::text_render::draw_text_rgba32(
+                    self.buf,
+                    self.w as usize,
+                    x,
+                    y,
+                    s,
+                    rgba,
+                    crate::ported::text_render::TextStyle::regular(size_px),
+                    self.w,
+                );
+                return;
+            }
+            if cp >= 0x80 && self.draw_composed_latin1(ch, x, y, scale, rgba, use_host) {
+                return;
+            }
         }
         let rows = glyph_5x7(ch, is_symbol);
         for (ry, &bits) in rows.iter().enumerate() {
@@ -2861,6 +3175,358 @@ impl<'a> CharmapCanvas<'a> {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LatinDiacritic {
+    Grave,
+    Acute,
+    Circumflex,
+    Tilde,
+    Diaeresis,
+    Ring,
+    Cedilla,
+    Stroke,
+}
+
+fn decompose_latin1_accent(ch: char) -> Option<(char, LatinDiacritic)> {
+    match ch {
+        '\u{00C0}' => Some(('A', LatinDiacritic::Grave)),
+        '\u{00C1}' => Some(('A', LatinDiacritic::Acute)),
+        '\u{00C2}' => Some(('A', LatinDiacritic::Circumflex)),
+        '\u{00C3}' => Some(('A', LatinDiacritic::Tilde)),
+        '\u{00C4}' => Some(('A', LatinDiacritic::Diaeresis)),
+        '\u{00C5}' => Some(('A', LatinDiacritic::Ring)),
+        '\u{00C7}' => Some(('C', LatinDiacritic::Cedilla)),
+        '\u{00C8}' => Some(('E', LatinDiacritic::Grave)),
+        '\u{00C9}' => Some(('E', LatinDiacritic::Acute)),
+        '\u{00CA}' => Some(('E', LatinDiacritic::Circumflex)),
+        '\u{00CB}' => Some(('E', LatinDiacritic::Diaeresis)),
+        '\u{00CC}' => Some(('I', LatinDiacritic::Grave)),
+        '\u{00CD}' => Some(('I', LatinDiacritic::Acute)),
+        '\u{00CE}' => Some(('I', LatinDiacritic::Circumflex)),
+        '\u{00CF}' => Some(('I', LatinDiacritic::Diaeresis)),
+        '\u{00D1}' => Some(('N', LatinDiacritic::Tilde)),
+        '\u{00D2}' => Some(('O', LatinDiacritic::Grave)),
+        '\u{00D3}' => Some(('O', LatinDiacritic::Acute)),
+        '\u{00D4}' => Some(('O', LatinDiacritic::Circumflex)),
+        '\u{00D5}' => Some(('O', LatinDiacritic::Tilde)),
+        '\u{00D6}' => Some(('O', LatinDiacritic::Diaeresis)),
+        '\u{00D8}' => Some(('O', LatinDiacritic::Stroke)),
+        '\u{00D9}' => Some(('U', LatinDiacritic::Grave)),
+        '\u{00DA}' => Some(('U', LatinDiacritic::Acute)),
+        '\u{00DB}' => Some(('U', LatinDiacritic::Circumflex)),
+        '\u{00DC}' => Some(('U', LatinDiacritic::Diaeresis)),
+        '\u{00DD}' => Some(('Y', LatinDiacritic::Acute)),
+        '\u{00E0}' => Some(('a', LatinDiacritic::Grave)),
+        '\u{00E1}' => Some(('a', LatinDiacritic::Acute)),
+        '\u{00E2}' => Some(('a', LatinDiacritic::Circumflex)),
+        '\u{00E3}' => Some(('a', LatinDiacritic::Tilde)),
+        '\u{00E4}' => Some(('a', LatinDiacritic::Diaeresis)),
+        '\u{00E5}' => Some(('a', LatinDiacritic::Ring)),
+        '\u{00E7}' => Some(('c', LatinDiacritic::Cedilla)),
+        '\u{00E8}' => Some(('e', LatinDiacritic::Grave)),
+        '\u{00E9}' => Some(('e', LatinDiacritic::Acute)),
+        '\u{00EA}' => Some(('e', LatinDiacritic::Circumflex)),
+        '\u{00EB}' => Some(('e', LatinDiacritic::Diaeresis)),
+        '\u{00EC}' => Some(('i', LatinDiacritic::Grave)),
+        '\u{00ED}' => Some(('i', LatinDiacritic::Acute)),
+        '\u{00EE}' => Some(('i', LatinDiacritic::Circumflex)),
+        '\u{00EF}' => Some(('i', LatinDiacritic::Diaeresis)),
+        '\u{00F1}' => Some(('n', LatinDiacritic::Tilde)),
+        '\u{00F2}' => Some(('o', LatinDiacritic::Grave)),
+        '\u{00F3}' => Some(('o', LatinDiacritic::Acute)),
+        '\u{00F4}' => Some(('o', LatinDiacritic::Circumflex)),
+        '\u{00F5}' => Some(('o', LatinDiacritic::Tilde)),
+        '\u{00F6}' => Some(('o', LatinDiacritic::Diaeresis)),
+        '\u{00F8}' => Some(('o', LatinDiacritic::Stroke)),
+        '\u{00F9}' => Some(('u', LatinDiacritic::Grave)),
+        '\u{00FA}' => Some(('u', LatinDiacritic::Acute)),
+        '\u{00FB}' => Some(('u', LatinDiacritic::Circumflex)),
+        '\u{00FC}' => Some(('u', LatinDiacritic::Diaeresis)),
+        '\u{00FD}' => Some(('y', LatinDiacritic::Acute)),
+        '\u{00FF}' => Some(('y', LatinDiacritic::Diaeresis)),
+        _ => None,
+    }
+}
+
+fn greek_capital_latin_equivalent(ch: char) -> Option<char> {
+    match ch {
+        '\u{0391}' => Some('A'),
+        '\u{0392}' => Some('B'),
+        '\u{0395}' => Some('E'),
+        '\u{0396}' => Some('Z'),
+        '\u{0397}' => Some('H'),
+        '\u{0399}' => Some('I'),
+        '\u{039A}' => Some('K'),
+        '\u{039C}' => Some('M'),
+        '\u{039D}' => Some('N'),
+        '\u{039F}' => Some('O'),
+        '\u{03A1}' => Some('P'),
+        '\u{03A4}' => Some('T'),
+        '\u{03A5}' => Some('Y'),
+        '\u{03A7}' => Some('X'),
+        _ => None,
+    }
+}
+
+/// Crisp 9x13 pixel glyphs for Latin-1 Supplement symbols/letters and distinct Greek capitals.
+fn glyph_9x13(ch: char) -> Option<[u16; 13]> {
+    let rows = match ch {
+        // Inverted exclamation mark
+        '\u{00A1}' => [
+            0x000, 0x010, 0x010, 0x000, 0x010, 0x010, 0x010, 0x010, 0x010, 0x010, 0x010, 0x010,
+            0x000,
+        ],
+        // Cent sign (fallback when host text renderer is unavailable)
+        '\u{00A2}' => [
+            0x000, 0x010, 0x010, 0x07C, 0x092, 0x090, 0x090, 0x090, 0x092, 0x07C, 0x010, 0x010,
+            0x000,
+        ],
+        // Pound sign
+        '\u{00A3}' => [
+            0x000, 0x038, 0x044, 0x040, 0x040, 0x0F8, 0x040, 0x040, 0x040, 0x080, 0x1FC, 0x000,
+            0x000,
+        ],
+        // Currency sign
+        '\u{00A4}' => [
+            0x000, 0x000, 0x082, 0x07C, 0x044, 0x044, 0x044, 0x07C, 0x082, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Yen sign (fallback)
+        '\u{00A5}' => [
+            0x000, 0x082, 0x082, 0x044, 0x028, 0x010, 0x0FE, 0x010, 0x0FE, 0x010, 0x010, 0x000,
+            0x000,
+        ],
+        // Broken bar
+        '\u{00A6}' => [
+            0x000, 0x010, 0x010, 0x010, 0x010, 0x010, 0x000, 0x010, 0x010, 0x010, 0x010, 0x010,
+            0x000,
+        ],
+        // Section sign
+        '\u{00A7}' => [
+            0x000, 0x078, 0x084, 0x080, 0x070, 0x088, 0x084, 0x044, 0x038, 0x004, 0x084, 0x078,
+            0x000,
+        ],
+        // Diaeresis
+        '\u{00A8}' => [
+            0x000, 0x000, 0x044, 0x044, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Copyright sign
+        '\u{00A9}' => [
+            0x000, 0x07C, 0x082, 0x139, 0x141, 0x141, 0x141, 0x139, 0x082, 0x07C, 0x000, 0x000,
+            0x000,
+        ],
+        // Feminine ordinal indicator (fallback)
+        '\u{00AA}' => [
+            0x000, 0x038, 0x004, 0x03C, 0x044, 0x03C, 0x000, 0x07C, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Left double angle quotation mark
+        '\u{00AB}' => [
+            0x000, 0x000, 0x000, 0x000, 0x022, 0x044, 0x088, 0x044, 0x022, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Not sign
+        '\u{00AC}' => [
+            0x000, 0x000, 0x000, 0x000, 0x000, 0x0FE, 0x002, 0x002, 0x002, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Soft hyphen
+        '\u{00AD}' => [
+            0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x07C, 0x000, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Registered sign
+        '\u{00AE}' => [
+            0x000, 0x07C, 0x082, 0x171, 0x149, 0x171, 0x151, 0x149, 0x082, 0x07C, 0x000, 0x000,
+            0x000,
+        ],
+        // Macron
+        '\u{00AF}' => [
+            0x000, 0x0FE, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Degree sign
+        '\u{00B0}' => [
+            0x000, 0x038, 0x044, 0x044, 0x038, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Plus-minus sign
+        '\u{00B1}' => [
+            0x000, 0x000, 0x010, 0x010, 0x010, 0x0FE, 0x010, 0x010, 0x010, 0x000, 0x0FE, 0x000,
+            0x000,
+        ],
+        // Superscript two (fallback)
+        '\u{00B2}' => [
+            0x000, 0x038, 0x044, 0x008, 0x010, 0x020, 0x07C, 0x000, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Superscript three (fallback)
+        '\u{00B3}' => [
+            0x000, 0x078, 0x004, 0x038, 0x004, 0x004, 0x078, 0x000, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Acute accent
+        '\u{00B4}' => [
+            0x000, 0x00C, 0x010, 0x020, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Micro sign
+        '\u{00B5}' => [
+            0x000, 0x000, 0x000, 0x000, 0x044, 0x044, 0x044, 0x044, 0x04C, 0x074, 0x040, 0x040,
+            0x040,
+        ],
+        // Pilcrow sign
+        '\u{00B6}' => [
+            0x000, 0x07E, 0x0F4, 0x0F4, 0x0F4, 0x074, 0x014, 0x014, 0x014, 0x014, 0x014, 0x000,
+            0x000,
+        ],
+        // Middle dot
+        '\u{00B7}' => [
+            0x000, 0x000, 0x000, 0x000, 0x000, 0x030, 0x030, 0x000, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Cedilla
+        '\u{00B8}' => [
+            0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x010, 0x008, 0x030,
+            0x000,
+        ],
+        // Superscript one (fallback)
+        '\u{00B9}' => [
+            0x000, 0x010, 0x030, 0x010, 0x010, 0x010, 0x038, 0x000, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Masculine ordinal indicator (fallback)
+        '\u{00BA}' => [
+            0x000, 0x038, 0x044, 0x044, 0x044, 0x038, 0x000, 0x07C, 0x000, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Right double angle quotation mark
+        '\u{00BB}' => [
+            0x000, 0x000, 0x000, 0x000, 0x088, 0x044, 0x022, 0x044, 0x088, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Vulgar fraction 1/4 (fallback)
+        '\u{00BC}' => [
+            0x080, 0x180, 0x082, 0x084, 0x088, 0x010, 0x024, 0x04C, 0x094, 0x11F, 0x004, 0x004,
+            0x000,
+        ],
+        // Vulgar fraction 1/2 (fallback)
+        '\u{00BD}' => [
+            0x080, 0x180, 0x082, 0x084, 0x088, 0x010, 0x02E, 0x051, 0x082, 0x104, 0x008, 0x01F,
+            0x000,
+        ],
+        // Vulgar fraction 3/4 (fallback)
+        '\u{00BE}' => [
+            0x1C0, 0x040, 0x1C2, 0x044, 0x1C8, 0x010, 0x024, 0x04C, 0x094, 0x11F, 0x004, 0x004,
+            0x000,
+        ],
+        // Inverted question mark
+        '\u{00BF}' => [
+            0x000, 0x010, 0x000, 0x010, 0x010, 0x020, 0x040, 0x040, 0x044, 0x038, 0x000, 0x000,
+            0x000,
+        ],
+        // Capital AE (fallback)
+        '\u{00C6}' => [
+            0x000, 0x03F, 0x050, 0x090, 0x090, 0x1FE, 0x110, 0x110, 0x110, 0x110, 0x11F, 0x000,
+            0x000,
+        ],
+        // Capital Eth (fallback)
+        '\u{00D0}' => [
+            0x000, 0x0F8, 0x044, 0x042, 0x042, 0x1E2, 0x042, 0x042, 0x042, 0x044, 0x0F8, 0x000,
+            0x000,
+        ],
+        // Multiplication sign
+        '\u{00D7}' => [
+            0x000, 0x000, 0x000, 0x082, 0x044, 0x028, 0x010, 0x028, 0x044, 0x082, 0x000, 0x000,
+            0x000,
+        ],
+        // Capital Thorn
+        '\u{00DE}' => [
+            0x000, 0x040, 0x040, 0x078, 0x044, 0x044, 0x044, 0x078, 0x040, 0x040, 0x040, 0x000,
+            0x000,
+        ],
+        // Small sharp s (eszett)
+        '\u{00DF}' => [
+            0x000, 0x038, 0x044, 0x044, 0x048, 0x050, 0x048, 0x044, 0x044, 0x044, 0x058, 0x000,
+            0x000,
+        ],
+        // Small ae (fallback)
+        '\u{00E6}' => [
+            0x000, 0x000, 0x000, 0x000, 0x0EE, 0x011, 0x0FF, 0x110, 0x111, 0x0EE, 0x000, 0x000,
+            0x000,
+        ],
+        // Small eth
+        '\u{00F0}' => [
+            0x000, 0x040, 0x028, 0x010, 0x028, 0x038, 0x044, 0x044, 0x044, 0x044, 0x038, 0x000,
+            0x000,
+        ],
+        // Division sign
+        '\u{00F7}' => [
+            0x000, 0x000, 0x010, 0x010, 0x000, 0x0FE, 0x000, 0x010, 0x010, 0x000, 0x000, 0x000,
+            0x000,
+        ],
+        // Small thorn
+        '\u{00FE}' => [
+            0x000, 0x040, 0x040, 0x040, 0x078, 0x044, 0x044, 0x044, 0x078, 0x040, 0x040, 0x040,
+            0x000,
+        ],
+        // Distinct Greek capital letters (0x0391..=0x03A9)
+        '\u{0393}' => [
+            // Gamma
+            0x000, 0x0FE, 0x080, 0x080, 0x080, 0x080, 0x080, 0x080, 0x080, 0x080, 0x080, 0x000,
+            0x000,
+        ],
+        '\u{0394}' => [
+            // Delta
+            0x000, 0x010, 0x010, 0x028, 0x028, 0x044, 0x044, 0x082, 0x082, 0x101, 0x1FF, 0x000,
+            0x000,
+        ],
+        '\u{0398}' => [
+            // Theta
+            0x000, 0x07C, 0x082, 0x101, 0x101, 0x17D, 0x101, 0x101, 0x082, 0x07C, 0x000, 0x000,
+            0x000,
+        ],
+        '\u{039B}' => [
+            // Lamda
+            0x000, 0x010, 0x010, 0x028, 0x028, 0x044, 0x044, 0x082, 0x082, 0x101, 0x101, 0x000,
+            0x000,
+        ],
+        '\u{039E}' => [
+            // Xi
+            0x000, 0x1FF, 0x000, 0x000, 0x000, 0x0FE, 0x000, 0x000, 0x000, 0x000, 0x1FF, 0x000,
+            0x000,
+        ],
+        '\u{03A0}' => [
+            // Pi
+            0x000, 0x1FF, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x101, 0x000,
+            0x000,
+        ],
+        '\u{03A3}' => [
+            // Sigma
+            0x000, 0x1FF, 0x080, 0x040, 0x020, 0x010, 0x020, 0x040, 0x080, 0x100, 0x1FF, 0x000,
+            0x000,
+        ],
+        '\u{03A6}' => [
+            // Phi
+            0x000, 0x010, 0x07C, 0x092, 0x111, 0x111, 0x111, 0x092, 0x07C, 0x010, 0x010, 0x000,
+            0x000,
+        ],
+        '\u{03A8}' => [
+            // Psi
+            0x000, 0x111, 0x111, 0x111, 0x111, 0x092, 0x07C, 0x010, 0x010, 0x010, 0x010, 0x000,
+            0x000,
+        ],
+        '\u{03A9}' => [
+            // Omega
+            0x000, 0x07C, 0x082, 0x101, 0x101, 0x101, 0x082, 0x044, 0x044, 0x1C7, 0x000, 0x000,
+            0x000,
+        ],
+        _ => return None,
+    };
+    Some(rows)
 }
 
 /// Crisp 5x7 bitmap glyph lookup supporting ASCII, Latin-1, Greek, Arrows, Math, Box/Block, and Symbols.
@@ -3498,5 +4164,99 @@ mod tests {
             CALLS.load(Ordering::SeqCst) > 0,
             "winxp_charmap must invoke host text renderer via draw_text_rgba32"
         );
+    }
+
+    #[test]
+    fn latin1_supplement_and_greek_cells_never_pass_non_ascii_to_host_atlas() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NON_ASCII_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static ASCII_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn strict_ascii_draw(
+            buf: &mut [u8],
+            stride: usize,
+            x: i32,
+            y: i32,
+            text: &str,
+            rgba: [u8; 4],
+            _style: crate::ported::text_render::TextStyle,
+            _clip: i32,
+        ) {
+            if text.chars().any(|c| !(0x20..=0x7E).contains(&(c as u32))) {
+                NON_ASCII_CALLS.fetch_add(1, Ordering::SeqCst);
+            } else if !text.is_empty() {
+                ASCII_CALLS.fetch_add(1, Ordering::SeqCst);
+                // Paint a marker pixel so we can verify composed glyphs draw pixels.
+                if x >= 0 && y >= 0 && (x as usize) < stride {
+                    let off = ((y as usize) * stride + (x as usize)) * 4;
+                    if off + 4 <= buf.len() {
+                        buf[off..off + 4].copy_from_slice(&rgba);
+                    }
+                }
+            }
+        }
+        fn strict_measure(text: &str, _style: crate::ported::text_render::TextStyle) -> i32 {
+            (text.chars().count() as i32) * 7
+        }
+
+        let app = WinXpCharmap::new();
+        let (w, h) = (460u32, 480u32);
+
+        // 1. With host text renderer installed, zero non-ASCII strings reach draw_text_rgba32.
+        NON_ASCII_CALLS.store(0, Ordering::SeqCst);
+        ASCII_CALLS.store(0, Ordering::SeqCst);
+        let _guard =
+            crate::ported::text_render::install_host_text_renderer(strict_ascii_draw, strict_measure);
+        let host_frame = app.render_rgba32(w, h);
+        drop(_guard);
+
+        assert_eq!(
+            NON_ASCII_CALLS.load(Ordering::SeqCst),
+            0,
+            "Character Map must never pass non-ASCII glyphs to the ASCII-only host font atlas"
+        );
+        assert!(
+            ASCII_CALLS.load(Ordering::SeqCst) > 140,
+            "ASCII cells and composed Latin-1 base letters must use the host TrueType renderer"
+        );
+
+        // 2. Every visible Latin-1 (0xA1..=0xFF) and Greek capital cell must draw foreground pixels.
+        let headless_frame = app.render_rgba32(w, h);
+        for vis_row in 0..GRID_VISIBLE_ROWS {
+            for col in 0..GRID_COLS {
+                let idx = vis_row * GRID_COLS + col;
+                let Some(&ch) = app.chars.get(idx) else {
+                    continue;
+                };
+                if ch == '\u{00A0}' {
+                    continue;
+                }
+                let (cx, cy, cw, ch_h) = app.cell_rect(col, vis_row).expect("cell rect");
+                let has_ink = |frame: &[u8]| -> bool {
+                    for py in (cy + 1)..(cy + ch_h - 1) {
+                        for px in (cx + 1)..(cx + cw - 1) {
+                            let off = ((py as usize) * (w as usize) + (px as usize)) * 4;
+                            let px_rgba = &frame[off..off + 4];
+                            if px_rgba == [0x00, 0x00, 0x00, 0xFF]
+                                || (idx == app.selected_index && px_rgba == [0xFF, 0xFF, 0xFF, 0xFF])
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                };
+                assert!(
+                    has_ink(&host_frame),
+                    "Cell ({col},{vis_row}) U+{:04X} must draw visible glyph pixels in host mode",
+                    ch as u32
+                );
+                assert!(
+                    has_ink(&headless_frame),
+                    "Cell ({col},{vis_row}) U+{:04X} must draw visible glyph pixels in headless mode",
+                    ch as u32
+                );
+            }
+        }
     }
 }
