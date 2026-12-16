@@ -59,8 +59,11 @@ import {
 	defaultEnable3d,
 	defaultGraphicsController,
 	is3dCapableController,
+	isVibeDosAutoCpuEngine,
+	resolveEffectiveCpuCount,
 	vibeBoxStore,
 	vibeDosDisplayEngineInfo,
+	vibeDosEngineOf,
 	type PortForwardRule,
 	type VirtualNetwork,
 	type VmConfig,
@@ -2213,12 +2216,14 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					hda: 'Hard Disk',
 				};
 				const engineInfo = vibeDosDisplayEngineInfo(vm);
-				const cpuCount = Math.max(1, vm.cpuCount ?? 2);
+				const autoCpu = isVibeDosAutoCpuEngine(vibeDosEngineOf(vm));
+				const cpuCount = resolveEffectiveCpuCount(vm);
 				const coreWord = cpuCount === 1 ? 'core' : 'cores';
+				const cpuLabel = autoCpu ? `${cpuCount} ${coreWord} (host pool)` : `${cpuCount} ${coreWord}`;
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
 						['Base Memory:', `${vm.memoryMb} MB`],
-						['Processors:', `${cpuCount} ${coreWord}`],
+						['Processors:', cpuLabel],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
 						['Engine:', engineInfo.label],
 					])

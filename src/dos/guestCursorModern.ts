@@ -97,7 +97,8 @@ const KNOWN_PAIR_ADDRESSES: readonly number[] = [
 	0x1edd86c0, // Tiny 7 (states/tiny7.vds.br)
 	0x01d9647c, // Tiny 10 (states/tiny10.vds.br)
 	0x0199de40, // Tiny 11 (checkpoint)
-	0x03e76978, // Tiny 8.1 (checkpoint)
+	0x5d1ce978, // Tiny 8.1 (states/tiny81.vds.br)
+	0x03e76978, // Tiny 8.1 (legacy checkpoint)
 ];
 
 interface CursorObject {
@@ -661,6 +662,7 @@ export class ModernGuestCursorState {
 		const to = Math.min(words, this.surfScanAt + (SLICE_BYTES >> 2));
 		for (let i = this.surfScanAt; i < to; i++) {
 			const h = u32[i];
+			if (h === 0 || ((h >>> 16) & 0x7f) !== GDI_TYPE_BITMAP) continue;
 			const isMask = this.maskHandles.has(h);
 			const isColor = !isMask && this.colorHandles.has(h);
 			if (!isMask && !isColor) continue;

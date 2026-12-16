@@ -7,7 +7,7 @@
 // 'rust' (vibe-dev on vibe-cpu with vibe-jit), and 'ts' (the TypeScript engine of src/dos in a
 // V8 isolate of its own), and Machine > Engine switches a running guest between them.
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from '../../../../../src/dom/vibebox/session';
-import { vibeBoxStore, type VmConfig, type VmStorageSlot } from '../../../../../src/dom/vibebox/model';
+import { resolveEffectiveCpuCount, vibeBoxStore, type VmConfig, type VmStorageSlot } from '../../../../../src/dom/vibebox/model';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from '../../../../../src/dom/vibebox/keyboardShortcuts';
 import { host, native, on } from './vn';
 
@@ -101,7 +101,7 @@ export class NativeVmSession implements VmSession {
 			osFamily: this.config.osFamily ?? null,
 			state: options?.cold ? null : this.config.stateImageUrl ?? null,
 			memoryMb: this.config.memoryMb,
-			cpuCount: Math.max(1, this.config.cpuCount ?? 1),
+			cpuCount: resolveEffectiveCpuCount(this.config),
 			engine: this.nativeEngine,
 			surface: this.surfaceName(),
 			hda: slotSpec(this.config.storage.hda),
@@ -142,7 +142,7 @@ export class NativeVmSession implements VmSession {
 		this.canvas = canvas;
 		native?.bindSurface(canvas, this.surfaceName());
 		this.applyGuestCursor(this.guestCursor);
-		if (this.engine === 'native' && typeof ResizeObserver !== 'undefined') {
+		if (this.nativeEngine === 'native' && typeof ResizeObserver !== 'undefined') {
 			let lastReqW = this.width;
 			let lastReqH = this.height;
 			const syncNativeSize = (): void => {
@@ -257,6 +257,7 @@ export class NativeVmSession implements VmSession {
 			ev.preventDefault();
 		};
 		const onUp = (ev: MouseEvent): void => {
+			if (this.buttons === 0 && ev.target !== this.canvas) return;
 			const base = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
 			this.buttons = base & ~bit(ev.button);
 			if (!live()) return;
@@ -470,7 +471,11 @@ export class NativeVmSession implements VmSession {
 
 	setVisible(_visible: boolean): void {}
 
-	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {}
+	setScale(mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {
+		if (this.canvas) {
+			this.canvas.style.objectFit = mode === 'fill' ? 'fill' : 'contain';
+		}
+	}
 
 	requestGuestResize(width: number, height: number): void {
 		host('vm.resize', { vmId: this.vmId, width, height });
@@ -538,7 +543,7 @@ export class NativeVmSession implements VmSession {
 			startedAt: this.startedAt,
 			uptimeMs: this.startedAt ? Date.now() - this.startedAt : 0,
 			memoryMb: this.config.memoryMb,
-			cpuCount: Math.max(1, this.config.cpuCount ?? 1),
+			cpuCount: resolveEffectiveCpuCount(this.config),
 			engine: this.engine,
 			net: { txPackets: 0, rxPackets: 0, txBytes: 0, rxBytes: 0 },
 			diskReads: this.diskReads,

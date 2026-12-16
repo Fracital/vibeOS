@@ -141,6 +141,8 @@ impl RustEngine {
 		let hw = &self.m.board.hw;
 		if hw.svga.is_enabled() {
 			(hw.svga.xres.max(1), hw.svga.yres.max(1))
+		} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
+			(hw.vga.width as u32, hw.vga.height as u32)
 		} else {
 			let w = (hw.vga.text_cols as u32 * 8).max(640);
 			let h = (hw.vga.text_rows as u32 * 16).max(400);
@@ -164,7 +166,6 @@ impl RustEngine {
 		if self.last_cursor_poll.is_some_and(|t| now.duration_since(t) < Duration::from_millis(33)) {
 			return;
 		}
-		self.last_cursor_poll = Some(now);
 
 		let (sw, sh) = self.screen_dimensions();
 		let (w_i32, h_i32) = (sw as i32, sh as i32);
@@ -173,10 +174,14 @@ impl RustEngine {
 				self.windows_root = None;
 			}
 		}
-		if self.windows_root.is_none()
-			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(2))
+		// guest_windows::detect only knows 32-bit NT/9x layouts; skip on 64-bit guests to avoid
+		// 1.3s synchronous 2 GiB RAM scans inside render(), and back off to 15s after a miss.
+		let is_64 = self.m.cpu.sys.long_mode();
+		if !is_64
+			&& self.windows_root.is_none()
+			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(15))
 		{
-			self.last_root_scan = Some(now);
+			self.last_root_scan = Some(Instant::now());
 			if let Some(root) = guest_windows::detect(&self.m.board.hw.ram, w_i32, h_i32, false) {
 				self.windows_root = Some(root);
 				self.m.set_host_dom_cursor_active(self.host_cursor_active, self.windows_root.as_ref());
@@ -187,6 +192,7 @@ impl RustEngine {
 				self.last_cursor_shape = Some(shape);
 			}
 		}
+		self.last_cursor_poll = Some(Instant::now());
 	}
 }
 

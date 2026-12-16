@@ -1045,7 +1045,7 @@ impl Chipset {
 				}
 			}
 			0x3F5 => self.fdc_result.pop_front().unwrap_or(0),
-			0x3F7 => 0x80,
+			0x3F7 => 0x00,
 			_ => 0,
 		}
 	}

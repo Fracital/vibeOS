@@ -130,7 +130,7 @@ export function restore(raw: Uint8Array, cpus: number): string {
 	vm = new VibeDosMachine({
 		memoryMb: Math.max(16, Math.ceil(summary.ramSize / (1024 * 1024))),
 		cpuCount: cpus,
-		guestKernelHle: traceFilters.length > 0,
+		guestKernelHle: true,
 	});
 	if (traceFilters.length > 0) installTrace(vm);
 	for (const [drive, bytes] of pendingDisks) vm.attachDiskImage(drive, bytes, false);
@@ -150,7 +150,7 @@ export function bootCold(memoryMb: number, cpus: number): string {
 	vm = new VibeDosMachine({
 		memoryMb: mem,
 		cpuCount: Math.max(1, Math.round(cpus || 1)),
-		guestKernelHle: traceFilters.length > 0,
+		guestKernelHle: true,
 	});
 	if (traceFilters.length > 0) installTrace(vm);
 	for (const [drive, bytes] of pendingDisks) vm.attachDiskImage(drive, bytes, false);

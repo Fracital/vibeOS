@@ -204,6 +204,7 @@ pub struct UsbTablet {
 	buttons: u8,
 	wheel: i32,
 	report_pending: bool,
+	report_queue: std::collections::VecDeque<(i32, i32, u8, i32)>,
 	// a restored position is often not where the guest cursor is (Tiny 7 saved 0, 0 with its
 	// cursor at 400, 300), so the first host move after a reset or restore always reports
 	resync_pending: bool,
@@ -282,6 +283,7 @@ impl UsbTablet {
 			buttons: 0,
 			wheel: 0,
 			report_pending: false,
+			report_queue: Default::default(),
 			resync_pending: true,
 			irq_asserted: false,
 		}
@@ -309,6 +311,7 @@ impl UsbTablet {
 		self.protocol = 1;
 		self.ctrl = Ctrl::default();
 		self.report_pending = false;
+		self.report_queue.clear();
 		self.resync_pending = true;
 	}
 
@@ -476,22 +479,41 @@ impl UsbTablet {
 		let ny = scale_to_tablet_coord(y, screen_h);
 		let btn = buttons & 7;
 		let wh = wheel.trunc().clamp(-127.0, 127.0) as i32;
-		let changed = self.resync_pending || nx != self.abs_x || ny != self.abs_y || btn != self.buttons || wh != 0;
+		let (prev_x, prev_y, prev_btn) = self
+			.report_queue
+			.back()
+			.map(|&(qx, qy, qb, _)| (qx, qy, qb))
+			.unwrap_or((self.abs_x, self.abs_y, self.buttons));
+		let changed = self.resync_pending || nx != prev_x || ny != prev_y || btn != prev_btn || wh != 0;
 		self.resync_pending = false;
-		self.abs_x = nx;
-		self.abs_y = ny;
-		self.buttons = btn;
-		self.wheel = if self.report_pending { (self.wheel + wh).clamp(-127, 127) } else { wh };
-		if changed {
+		if !changed {
+			return;
+		}
+		if !self.report_pending {
+			self.abs_x = nx;
+			self.abs_y = ny;
+			self.buttons = btn;
+			self.wheel = wh;
 			self.report_pending = true;
-			if self.is_running() && self.fr_base_add != 0 {
-				// Windows usbuhci.sys schedules the 10 ms interrupt IN endpoint every 8 frames;
-				// walk up to 8 frames so the report lands in the active TD immediately.
-				for _ in 0..8 {
-					self.process_frame(ctx);
-					if !self.report_pending {
-						break;
-					}
+		} else if self.report_queue.is_empty() && btn == self.buttons && wh == 0 {
+			self.abs_x = nx;
+			self.abs_y = ny;
+		} else if let Some(tail) = self.report_queue.back_mut().filter(|t| t.2 == btn && wh == 0 && t.3 == 0) {
+			tail.0 = nx;
+			tail.1 = ny;
+		} else {
+			if self.report_queue.len() >= 32 {
+				self.report_queue.pop_front();
+			}
+			self.report_queue.push_back((nx, ny, btn, wh));
+		}
+		if self.is_running() && self.fr_base_add != 0 {
+			// Windows usbuhci.sys schedules the 10 ms interrupt IN endpoint every 8 frames;
+			// walk up to 8 frames so the report lands in the active TD immediately.
+			for _ in 0..8 {
+				self.process_frame(ctx);
+				if !self.report_pending {
+					break;
 				}
 			}
 		}
@@ -734,7 +756,15 @@ impl UsbTablet {
 				let n = r.len().min(max_len);
 				copy_out(ram, buf, &r[..n]);
 				self.wheel = 0;
-				self.report_pending = false;
+				if let Some((nx, ny, nb, nw)) = self.report_queue.pop_front() {
+					self.abs_x = nx;
+					self.abs_y = ny;
+					self.buttons = nb;
+					self.wheel = nw;
+					self.report_pending = true;
+				} else {
+					self.report_pending = false;
+				}
 				act = n;
 			}
 		} else {

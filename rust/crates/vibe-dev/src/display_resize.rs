@@ -216,13 +216,19 @@ impl DisplayResizer {
 			return;
 		}
 
-		// Need protected mode with paging to inspect user-mode USER32.dll.
-		if !cpu.sys.protected() || !cpu.sys.paging() {
+		// Need protected mode with paging and SVGA enabled to inspect user-mode USER32.dll.
+		if !cpu.sys.protected() || !cpu.sys.paging() || !hw.svga.is_enabled() {
+			self.pending = None;
 			return;
 		}
 
 		// Try to discover USER32.dll if we haven't yet.
 		if self.target.is_none() {
+			if polls > 50 {
+				self.note(format!("giving up USER32.dll discovery after {polls} polls"));
+				self.pending = None;
+				return;
+			}
 			let found = if cpu.sys.cpl == 3 {
 				discover_user32(cpu, &hw.ram)
 			} else {

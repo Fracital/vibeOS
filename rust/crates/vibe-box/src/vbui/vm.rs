@@ -201,6 +201,12 @@ impl Machines {
 				args.push("--disk".into());
 				args.push(format!("0={}", p.display()));
 			}
+		} else if let Some(img) = a.get("fda").and_then(|s| s.get("image")).and_then(Json::as_str) {
+			let p = public.join("scripts/v86/images").join(img.trim_start_matches('/'));
+			if p.exists() {
+				args.push("--disk".into());
+				args.push(format!("0={}", p.display()));
+			}
 		}
 		// Keep http(s) state URLs intact so snapcache::resolve_snapshot checks local caches
 		// (/tmp/vibedos-cache/states, ~/.cache/vibebox/states) before fetching remotely.
@@ -330,6 +336,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let mut paused = false;
 	let mut px: Vec<u32> = Vec::new();
 	let (mut last_w, mut last_h) = (0u32, 0u32);
+	let mut last_sent_buttons: u8 = 0;
 	let mut last_cursor: Option<&'static str> = None;
 	let mut last_status = Instant::now();
 	let mut tracker = ProfileTracker::new();
@@ -349,24 +356,17 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			match c {
 				Cmd::Mouse(x, y, b) => {
 					let b = b & 7;
-					match pending_mouse {
-						Some((_, _, pb)) if pb == b => {
-							// Coalesce consecutive pure-motion updates with identical buttons.
-							pending_mouse = Some((x, y, b));
-						}
-						Some((px, py, _)) => {
-							if px != x || py != y {
-								flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
-							} else {
-								pending_mouse = None;
-							}
-							let cx = if last_w > 0 { x.clamp(0, last_w as i32 - 1) } else { x.max(0) };
-							let cy = if last_h > 0 { y.clamp(0, last_h as i32 - 1) } else { y.max(0) };
-							e.mouse_abs(cx, cy, b);
-						}
-						None => {
-							pending_mouse = Some((x, y, b));
-						}
+					if b == last_sent_buttons {
+						// Coalesce consecutive pure-motion updates with identical buttons.
+						pending_mouse = Some((x, y, b));
+					} else {
+						// Flush any buffered motion, then deliver every button edge immediately so
+						// fast clicks and double-clicks are never discarded in one frame drain.
+						flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+						let cx = if last_w > 0 { x.clamp(0, last_w as i32 - 1) } else { x.max(0) };
+						let cy = if last_h > 0 { y.clamp(0, last_h as i32 - 1) } else { y.max(0) };
+						e.mouse_abs(cx, cy, b);
+						last_sent_buttons = b;
 					}
 				}
 				other => {

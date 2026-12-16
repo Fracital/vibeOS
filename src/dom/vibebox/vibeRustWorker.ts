@@ -107,9 +107,9 @@ const BATCH = 64;
 const SLOT_BYTES = TILE * TILE * 4;
 
 // guest instructions one slice may run; the time budget ends most slices first
-const SLICE_MAX_INSTRUCTIONS = 40_000_000;
+const SLICE_MAX_INSTRUCTIONS = 120_000_000;
 // a slice runs the guest this long, then the worker presents and reads messages (input, acks)
-const SLICE_MS = 8;
+const SLICE_MS = 14;
 // a pool Worker that never reports ready (blocked script, out of memory) fails the start
 const POOL_READY_TIMEOUT_MS = 15_000;
 // window list: walk the cached list this often, and look for one (a RAM scan) this often

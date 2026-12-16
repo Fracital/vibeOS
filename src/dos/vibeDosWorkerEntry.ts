@@ -75,9 +75,9 @@ export const DISK_SYNC_CTRL_BYTES = 1; // number of bytes copied into syncDataBu
 export const DISK_SYNC_CTRL_CHUNK = 2; // requested chunk index
 export const DISK_SYNC_CTRL_INTS = 8;
 
-const DEFAULT_CYCLES_PER_SLICE = 16_000_000;
-const CHUNK_CYCLES = 100_000;
-const MAX_SLICE_BUDGET_MS = 10;
+const DEFAULT_CYCLES_PER_SLICE = 64_000_000;
+const CHUNK_CYCLES = 250_000;
+const MAX_SLICE_BUDGET_MS = 16;
 const BOOT_TURBO_SLICE_BUDGET_MS = 32;
 const FRAME_PUBLISH_INTERVAL_MS = 12;
 const FRAME_ACK_WATCHDOG_MS = 250;
@@ -93,8 +93,8 @@ const SPLASH_DESKTOP_CONFIRM_SAMPLES = 2;
 const SPLASH_HOLD_MAX_MS = 300_000;
 const TEXT_BLINK_INTERVAL_MS = 250;
 const HALT_SLEEP_FAST_MS = 1;
-const HALT_SLEEP_IDLE_MS = 4;
-const MAX_CONSECUTIVE_IMMEDIATE_SLICES = 32;
+const HALT_SLEEP_IDLE_MS = 2;
+const MAX_CONSECUTIVE_IMMEDIATE_SLICES = 128;
 const DEFAULT_MAX_CACHED_CHUNKS = 512;
 const DISK_SYNC_WAIT_TIMEOUT_MS = 30_000;
 const SANDBOXP_MOUSE_OFFSET = 0x02320008;
@@ -1476,9 +1476,9 @@ export class VibeDosDedicatedWorker {
 				videoBuf = msg.fbBuffer ?? allocated.videoBuffer;
 			}
 
-			// 64-bit Windows guests (tiny7/81/10/11) use guestKernelHle64 on X64Engine, NOT 32-bit
-			// guestKernelHle, so keep SMP AP workers enabled for multi-CPU 64-bit VMs.
-			const is64BitGuest = /tiny(?:7|81|10|11)|win(?:7|81|10|11).*(?:x64|64)/i.test(
+			// 64-bit Windows guests (tiny81/11, explicit x64) use guestKernelHle64 on X64Engine, NOT 32-bit
+			// guestKernelHle; tiny7 and tiny10 are 32-bit x86 and keep 32-bit guestKernelHle.
+			const is64BitGuest = /tiny(?:81|11)|win(?:7|81|10|11).*(?:x64|64)/i.test(
 				this.lastHdaRemote?.url ?? ''
 			);
 			const guestKernelHle32 = guestKernelHle && !is64BitGuest;
@@ -2072,11 +2072,12 @@ export class VibeDosDedicatedWorker {
 			this.sandboXpMouseActive = true;
 		}
 		const screen = machine.getScreenSize();
-		const kernelMouseActive = is64
+		const isModernCursorGuest = is64 || modernCursorSetFromDiskUrl(this.lastHdaRemote?.url) !== null;
+		const kernelMouseActive = isModernCursorGuest
 			? false
 			: this.guestMouseSync.isActive() ||
 				this.guestMouseSync.detect(machine.memory.ram, screen.width, screen.height) !== null;
-		if (!is64) this.reportXpCursorShape(machine);
+		if (!isModernCursorGuest) this.reportXpCursorShape(machine);
 		this.reportModernCursorShape(machine);
 		const active = this.sandboXpMouseActive || kernelMouseActive || machine.isGuestMouseActive();
 		const absolute = this.sandboXpMouseActive || kernelMouseActive || machine.isAbsoluteMouseActive();
@@ -2320,7 +2321,7 @@ export class VibeDosDedicatedWorker {
 				typeof navigator !== 'undefined' && navigator.hardwareConcurrency
 					? navigator.hardwareConcurrency
 					: 8;
-			const maxApWorkers = Math.min(cpuCount - 1, Math.max(1, hwCores - 1));
+			const maxApWorkers = Math.max(1, Math.min(cpuCount - 1, hwCores));
 			const mailboxBuffer = new SharedArrayBuffer((maxApWorkers + 1) * SMP_AP_MAILBOX_INTS * 4);
 			const mailbox = new Int32Array(mailboxBuffer);
 			const workers: Worker[] = [];

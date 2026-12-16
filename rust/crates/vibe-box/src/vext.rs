@@ -86,7 +86,11 @@ impl VextSource {
 
 	fn pack(&mut self, id: usize) -> Option<&[u8]> {
 		if self.packs[id].is_none() {
-			self.packs[id] = Some(crate::legacy::load_pack(&self.urls[id]).unwrap_or_default());
+			if let Some(bytes) = crate::legacy::load_pack(&self.urls[id]) {
+				self.packs[id] = Some(bytes);
+			} else {
+				return None;
+			}
 		}
 		self.packs[id].as_deref()
 	}

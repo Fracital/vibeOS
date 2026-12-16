@@ -1140,6 +1140,11 @@ impl Bios {
 				self.last_disk_status = 0;
 				Self::set_cf(cpu, hw, false);
 			}
+			0x10 => {
+				self.last_disk_status = 0;
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
 			0x15 => {
 				if drive < 0x80 {
 					set_hi(cpu, AX, 2);
@@ -1150,6 +1155,15 @@ impl Bios {
 					set16(cpu, DX, total as u16);
 				}
 				Self::set_cf(cpu, hw, false);
+			}
+			0x16 => {
+				if drive < 0x80 {
+					self.last_disk_status = 0;
+					set_hi(cpu, AX, 0);
+					Self::set_cf(cpu, hw, false);
+				} else {
+					self.disk_fail(cpu, hw, 1);
+				}
 			}
 			0x41 if drive >= 0x80 => {
 				if r16(cpu, BX) != 0x55AA {

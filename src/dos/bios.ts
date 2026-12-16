@@ -2344,6 +2344,13 @@ export class PcBios {
 			return;
 		}
 
+		if (ah === 0x10) { // Test drive ready
+			this.lastDiskStatus = 0;
+			cpu.ah = 0x00;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+
 		if (ah === 0x15) { // Get disk type
 			if (drive < 0x80) {
 				cpu.ah = 0x02; // Floppy with change-line support
@@ -2354,6 +2361,19 @@ export class PcBios {
 				cpu.dx = totalSectors & 0xFFFF;
 			}
 			cpu.setInterruptCarry(false);
+			return;
+		}
+
+		if (ah === 0x16) { // Detect floppy disk change
+			if (drive < 0x80) {
+				this.lastDiskStatus = 0;
+				cpu.ah = 0x00; // Disk not changed
+				cpu.setInterruptCarry(false);
+			} else {
+				this.lastDiskStatus = 0x01;
+				cpu.ah = 0x01;
+				cpu.setInterruptCarry(true);
+			}
 			return;
 		}
 

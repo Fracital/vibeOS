@@ -35,6 +35,7 @@ import {
 	defaultGraphicsController,
 	generateMac,
 	getHostCpuCount,
+	isVibeDosAutoCpuEngine,
 	is3dCapableController,
 	vibeBoxStore,
 	type GraphicsControllerType,
@@ -673,12 +674,20 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	cpuPane.setLayout(cpuForm);
 
 	const hostCores = getHostCpuCount();
-	const maxCpus = Math.min(VIBEDOS_MAX_CPUS, Math.max(VIBEDOS_MAX_CPUS, Math.max(32, hostCores)));
-	const defaultCpuCount = Math.min(maxCpus, 2);
+	const maxCpus = Math.max(hostCores, 32);
+	const defaultCpuCount = hostCores;
+
+	const rawInitialEngine = vibeDosEngineOf(draft);
+	const is64Bit = is64BitOnlyV86Preset(draft);
+	const initialEngine: VibeDosEngine = (is64Bit ? rawInitialEngine === 'v86' : rawInitialEngine === 'v64') ? 'ts' : rawInitialEngine;
+	draft.vibeDosEngine = initialEngine;
+	const initialAutoCpu = isVibeDosAutoCpuEngine(initialEngine);
 
 	const cpuOptimalEnd = Math.max(1, Math.min(maxCpus - 2, hostCores));
 	const cpuWarningEnd = Math.max(cpuOptimalEnd + 1, Math.min(maxCpus - 1, Math.max(hostCores * 2, 32)));
-	const initialCpus = Math.max(1, Math.min(maxCpus, draft.cpuCount ?? defaultCpuCount));
+	const initialCpus = initialAutoCpu
+		? hostCores
+		: Math.max(1, Math.min(maxCpus, draft.cpuCount ?? defaultCpuCount));
 	draft.cpuCount = initialCpus;
 	const cpuSlider = createColorScaleSliderRow({
 		min: 1,
@@ -687,14 +696,16 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		value: initialCpus,
 		minLabel: '1 CPU',
 		maxLabel: `${maxCpus} CPUs`,
-		toolTip: 'Controls the number of virtual CPUs in the virtual machine (up to 64 vCPUs; host workers multiplex runnable vCPUs across available host cores).',
+		toolTip: 'vibeDOS automatically advertises all available host CPU threads without a core cap. Adjustable when using v86/v64.',
 		segments: [
 			{ from: 1, to: cpuOptimalEnd, tone: 'optimal' },
 			{ from: cpuOptimalEnd, to: cpuWarningEnd, tone: 'warning' },
 			{ from: cpuWarningEnd, to: maxCpus, tone: 'error' },
 		],
 		onChange: (val) => {
-			draft.cpuCount = val;
+			if (!isVibeDosAutoCpuEngine(vibeDosEngineOf(draft))) {
+				draft.cpuCount = val;
+			}
 		},
 	});
 	const cpuRowWrap = document.createElement('div');
@@ -709,19 +720,30 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	cpuHostBar.style.gap = '8px';
 	const cpuHostNote = document.createElement('span');
 	cpuHostNote.className = 'vibebox-note';
-	cpuHostNote.textContent = `Host OS CPU pool: ${hostCores} logical CPUs (max ${maxCpus} vCPUs).`;
 	const matchHostBtn = new QPushButton(`Match Host CPUs (${hostCores})`);
 	matchHostBtn.setToolTip(`Set virtual CPUs to match the host OS pool (${hostCores} CPUs).`);
 	matchHostBtn.clicked.connect(() => {
 		draft.cpuCount = hostCores;
 		cpuSlider.setValue(hostCores);
 	});
+	const syncProcessorControlState = (engine: VibeDosEngine): void => {
+		const autoCpu = isVibeDosAutoCpuEngine(engine);
+		if (autoCpu) {
+			draft.cpuCount = hostCores;
+			cpuSlider.setValue(hostCores);
+			cpuHostNote.textContent = `Auto-managed by vibeDOS: advertising all ${hostCores} host CPU threads (no core cap).`;
+		} else {
+			cpuHostNote.textContent = `Host OS CPU pool: ${hostCores} logical CPUs.`;
+		}
+		cpuSlider.setEnabled(!autoCpu);
+		matchHostBtn.setEnabled(!autoCpu);
+		matchHostBtn.element.style.display = autoCpu ? 'none' : '';
+	};
 	cpuHostBar.append(cpuHostNote, matchHostBtn.element);
 	cpuRowWrap.append(cpuSlider.element, cpuHostBar);
 	cpuForm.addRow('Processor(s):', cpuRowWrap);
 
 	const engineCombo = new QComboBox();
-	const is64Bit = is64BitOnlyV86Preset(draft);
 	const engineOrder: VibeDosEngine[] = is64Bit
 		? ['ts', 'v64', 'rust', 'native']
 		: ['ts', 'v86', 'rust', 'native'];
@@ -729,10 +751,8 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		const label = eng === 'v86' ? 'v86 (32-bit x86)' : VIBEDOS_ENGINE_LABELS[eng];
 		engineCombo.addItem(label, eng);
 	}
-	const rawInitialEngine = vibeDosEngineOf(draft);
-	const initialEngine: VibeDosEngine = (is64Bit ? rawInitialEngine === 'v86' : rawInitialEngine === 'v64') ? 'ts' : rawInitialEngine;
-	draft.vibeDosEngine = initialEngine;
 	engineCombo.setCurrentData(initialEngine);
+	syncProcessorControlState(initialEngine);
 	engineCombo.setToolTip(
 		is64Bit
 			? 'Selects the execution engine for this 64-bit virtual machine (v86 is 32-bit x86 only). Dynamic WASM JIT is always enabled.'
@@ -742,6 +762,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		const selected = engineCombo.currentData();
 		if (selected === 'ts' || selected === 'v86' || selected === 'v64' || selected === 'rust' || selected === 'native') {
 			draft.vibeDosEngine = selected;
+			syncProcessorControlState(selected);
 		}
 	});
 	cpuForm.addRow('Execution Engine:', engineCombo);

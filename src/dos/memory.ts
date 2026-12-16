@@ -2008,7 +2008,7 @@ export class DosMemory {
 			case 0x3F5:
 				return this.fdcResult.length > 0 ? this.fdcResult.shift()! : 0x00;
 			case 0x3F7:
-				return 0x80; // DIR: disk change / no disk
+				return 0x00; // DIR: floppy present, disk unchanged
 			default:
 				return 0x00;
 		}

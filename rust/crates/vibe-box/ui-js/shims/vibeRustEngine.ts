@@ -6,11 +6,9 @@ import { NativeVmSession } from './nativeSession';
 
 export const VIBE_CORE_WASM_URL = '/vibedos-wasm/vibe-core.wasm';
 
-// Presets that currently fall back to the legacy TypeScript engine in V8 on native vibeBox.
-// Windows 8.1 (tiny81) bugchecks at ~22M instructions on Rust vibe-cpu, while V8 legacy runs it cleanly.
-export const RUST_FALLBACK_PRESETS: ReadonlyMap<string, string> = new Map<string, string>([
-	['vibedos-tiny81', 'Windows 8.1 x64 uses the legacy V8 engine until the Rust x64 bugcheck is fixed'],
-]);
+// Presets that fall back to the legacy TypeScript engine in V8 on native vibeBox.
+// Empty: all presets (including Windows 8.1 x64 after the HLE64 UD2 fix) run on Rust JIT natively.
+export const RUST_FALLBACK_PRESETS: ReadonlyMap<string, string> = new Map<string, string>();
 
 function isVextUrl(url: string | undefined): boolean {
 	return Boolean(url && /\.vext(\.br)?($|[?#])/i.test(url));

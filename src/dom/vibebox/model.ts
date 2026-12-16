@@ -307,7 +307,7 @@ export const VIBEDOS_NET_TOOLS_SLOT: VmStorageSlot = {
 	size: 2_621_440,
 };
 export const VIBEDOS_MAX_MEMORY_MB = 65536;
-export const VIBEDOS_MAX_CPUS = 64;
+export const VIBEDOS_MAX_CPUS = 256;
 export const VIBEDOS_MAX_VRAM_MB = 8192;
 
 export function getHostCpuCount(): number {
@@ -316,6 +316,17 @@ export function getHostCpuCount(): number {
 			? Math.floor(navigator.hardwareConcurrency)
 			: 16;
 	return Math.max(1, Math.min(VIBEDOS_MAX_CPUS, hw || 16));
+}
+
+export function isVibeDosAutoCpuEngine(engine: VibeDosEngine): boolean {
+	return engine === 'ts' || engine === 'rust' || engine === 'native';
+}
+
+export function resolveEffectiveCpuCount(vm: Pick<VmConfig, 'cpuCount' | 'vibeDosEngine'>): number {
+	if (isVibeDosAutoCpuEngine(vibeDosEngineOf(vm))) {
+		return getHostCpuCount();
+	}
+	return Math.max(1, Math.min(VIBEDOS_MAX_CPUS, Math.floor(vm.cpuCount ?? getHostCpuCount())));
 }
 const STORAGE_KEY = 'vibebox.v1';
 const edgeImageUrl = (name: string): string => `https://pages.eli.gift/vibedos/images/${name}`;
@@ -466,7 +477,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		stateImageUrl: '/vibedos-states/win101.vds.br',
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
-			fda: { kind: 'fda', source: 'preset', label: 'windows101.img', image: 'windows101.img', size: 1474560 },
+			fda: { kind: 'fda', source: 'preset', label: 'windows101.img', image: 'windows101.img', url: '/scripts/v86/images/windows101.img', size: 1474560 },
 			hda: { kind: 'hda', source: 'preset', label: 'win101-extras.img', url: '/vibedos-disks/win101-extras.img', size: 2064384 },
 		},
 	},
@@ -478,8 +489,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows 2.03 (16-bit)',
 		description: 'Microsoft Windows 2.03 overlapping-window desktop over MS-DOS 3.30 booted natively on vibeDOS with VGA graphics and Wisp networking.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 32,
+		cpuCount: 1,
+		memoryMb: 16,
 		vgaMemoryMb: 8,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
@@ -506,8 +517,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows 3.0 (16-bit)',
 		description: 'Microsoft Windows 3.0 with Program Manager, Accessories, Games, and CorelDRAW booted natively on vibeDOS over Wisp streaming.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 64,
+		cpuCount: 1,
+		memoryMb: 32,
 		vgaMemoryMb: 16,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,

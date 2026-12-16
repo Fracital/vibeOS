@@ -1996,7 +1996,7 @@ export function launchVmRuntime(
 					scheduleGuestResizeHint(vpW, vpH);
 				}
 
-				if (session.isRemote() || session instanceof VibeDosSession) {
+				if (!isVibeNativeHost() && (session.isRemote() || session instanceof VibeDosSession)) {
 					viewport.style.overflow = 'hidden';
 					screenEl.style.width = '100%';
 					screenEl.style.height = '100%';
@@ -2127,6 +2127,9 @@ export function launchVmRuntime(
 					return;
 				}
 				applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 			});
 			viewportResizeObserver.observe(viewport);
 			viewportResizeObserver.observe(windowHandle.content);
@@ -2142,6 +2145,9 @@ export function launchVmRuntime(
 					return;
 				}
 				applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 				if (autoResizeGuest && !scaledMode && !seamlessMode) {
 					if (vpW > 0 && vpH > 0) {
 						scheduleGuestResizeHint(vpW, vpH, true);
@@ -2157,11 +2163,17 @@ export function launchVmRuntime(
 				const winEl = windowHandle.element;
 				if (syncingNativeWinViewport || isWindowInteractivelyMovingOrResizing(winEl)) {
 					applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 					return;
 				}
 				if (isAuto) {
 					if (windowHandle.isMaximized() || userResizedWindow) {
 						applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 						return;
 					}
 				} else {
@@ -2287,6 +2299,9 @@ export function launchVmRuntime(
 				adjustingWindowSize = true;
 				windowHandle.setBounds(nextLeft, nextTop, nextW, nextH);
 				applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				adjustWindowRaf = window.requestAnimationFrame(() => {
 					adjustWindowRaf = 0;
@@ -2295,6 +2310,9 @@ export function launchVmRuntime(
 						lastObservedVpW = viewport.clientWidth;
 						lastObservedVpH = viewport.clientHeight;
 						applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 					}
 				});
 			};
@@ -2310,6 +2328,9 @@ export function launchVmRuntime(
 				if (!showMiniToolbar) miniMenubar?.close();
 				syncMiniToolbarLayout();
 				applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 			};
 
 			const applyFullscreenMode = (enable: boolean): void => {
@@ -2490,6 +2511,9 @@ export function launchVmRuntime(
 			const onSeamlessHostResize = (): void => {
 				if (!seamlessMode || closed) return;
 				applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 				syncSeamlessCanvasRect();
 				if (seamlessHostResizeTimer) window.clearTimeout(seamlessHostResizeTimer);
 				seamlessHostResizeTimer = window.setTimeout(() => {
@@ -2814,6 +2838,9 @@ export function launchVmRuntime(
 					lastSeamlessResizeH = 0;
 					requestSeamlessHostDisplaySize();
 					applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 					syncSeamlessCanvasRect();
 					syncGuestCursorToContainers();
 
@@ -2921,6 +2948,9 @@ export function launchVmRuntime(
 						savedSeamlessGeometry = null;
 					}
 					applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 				}
 				applyChromeVisibility();
 				syncLeds();
@@ -3045,6 +3075,9 @@ export function launchVmRuntime(
 			const applyScaledMode = (enable: boolean): void => {
 				scaledMode = enable;
 				applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 				showStatus(
 					scaledMode
 						? `Scaled mode enabled (press ${hostKeyLabel(vm.hostKey)}+C to exit)`
@@ -3076,6 +3109,9 @@ export function launchVmRuntime(
 				autoResizeGuest = !autoResizeGuest;
 				if (!autoResizeGuest) scaledMode = false;
 				applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 				showStatus(autoResizeGuest ? 'Auto-resize guest display enabled' : 'Auto-resize guest display disabled');
 			};
 
@@ -3084,12 +3120,18 @@ export function launchVmRuntime(
 					scaledMode = false;
 					autoResizeGuest = true;
 					applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 					showStatus('Virtual Screen 1: Auto-fit');
 				} else {
 					scaledMode = false;
 					autoResizeGuest = false;
 					scalePercent = pct;
 					applyDisplayScale();
+				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+					focusVmDisplay();
+				}
 					showStatus(`Virtual Screen 1 scale: ${pct}%`);
 				}
 			};
@@ -5058,6 +5100,10 @@ export function launchVmRuntime(
 				await session.start(
 					screenEl,
 					{
+						onFocusRequest: () => {
+							if (closed) return;
+							windowHandle.focus();
+						},
 						onProgress: (label, fraction) => {
 							if (closed) return;
 							const pct = Math.round(fraction * 100);

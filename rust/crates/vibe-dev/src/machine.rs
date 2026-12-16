@@ -2671,11 +2671,37 @@ impl Machine {
 			hw.chip.raise_irq(14);
 		}
 		hw.service();
+		// Win98 (and Win9x) snapshots can be saved with PS/2 aux disabled/unreported even though
+		// VMOUSE.VXD / USER.EXE is live; auto-enable PS/2 aux so mouse input works immediately.
+		if !hw.chip.aux_enabled()
+			&& !hw.chip.aux_reporting()
+			&& !hw.serial_mouse.is_listening()
+			&& !hw.inport_mouse.is_listening()
+			&& (hw.vmm_dev.mouse_features & 1) == 0
+			&& !hw.usb_tablet.is_active()
+		{
+			let (sw, sh) = if hw.svga.is_enabled() {
+				(hw.svga.xres.max(1), hw.svga.yres.max(1))
+			} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
+				(hw.vga.width as u32, hw.vga.height as u32)
+			} else {
+				(640u32, 480u32)
+			};
+			if let Some(target) = crate::guest_mouse_sync::detect_guest_kernel_mouse(&hw.ram, sw, sh, true) {
+				if target.kind == crate::guest_mouse_sync::GuestKernelMouseKind::Win16User && target.addr >= 0x100_000 {
+					hw.chip.set_aux_state(true, true, Some(true));
+				}
+			}
+		}
 		bios.refresh_rom_stubs(&mut hw.ram);
 		let mut rust_replace = LiveRustReplacer::new();
 		rust_replace.on_restore(&cpu, &mut hw);
 		let mut hle64 = Hle64Bridge::new();
-		if cpu.mode == Mode::Bits64 && cpu.sys.cr3 != 0 && (cpu.sys.cr0 & 0x8000_0001) == 0x8000_0001 {
+		if std::env::var_os("VIBEBOX_HLE64").is_some()
+			&& cpu.mode == Mode::Bits64
+			&& cpu.sys.cr3 != 0
+			&& (cpu.sys.cr0 & 0x8000_0001) == 0x8000_0001
+		{
 			hle64.register_default_win11_traps();
 			hle64.auto_discover_and_patch(&mut hw, cpu.sys.cr3);
 		}
@@ -3527,6 +3553,13 @@ impl Machine {
 			self.cpu.sys.halted = false;
 			return;
 		}
+		if self.board.hw.usb_tablet.is_keyboard_active() {
+			let hw = &mut self.board.hw;
+			let (flat, high) = hw.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut hw.irq, dma: None, now_ns: hw.now_ns };
+			hw.usb_tablet.inject_usb_key_scancode(&mut ctx, scancode, false);
+		}
 		self.board.hw.chip.push_scancode(scancode);
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
@@ -3605,7 +3638,11 @@ impl Machine {
 		hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
 		let bpp = if hw.svga.is_enabled() && hw.svga.bpp >= 16 { hw.svga.bpp } else { 32 };
 		hw.vmm_dev.set_display_change_request(&mut hw.irq, w, h, bpp, 0);
-		if (hw.vmm_dev.guest_filter_mask & crate::vbox_vmmdev::EVENT_DISPLAY_CHANGE_REQUEST) == 0 {
+		if self.cpu.sys.protected()
+			&& self.cpu.sys.paging()
+			&& hw.svga.is_enabled()
+			&& (hw.vmm_dev.guest_filter_mask & crate::vbox_vmmdev::EVENT_DISPLAY_CHANGE_REQUEST) == 0
+		{
 			self.board.display_resize.request(hw, w, h, bpp);
 		}
 		(w, h)
@@ -3615,6 +3652,8 @@ impl Machine {
 		let hw = &self.board.hw;
 		if hw.svga.is_enabled() {
 			(hw.svga.xres.max(1), hw.svga.yres.max(1))
+		} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
+			(hw.vga.width as u32, hw.vga.height as u32)
 		} else {
 			let w = (hw.vga.text_cols as u32 * 8).max(640);
 			let h = (hw.vga.text_rows as u32 * 16).max(400);

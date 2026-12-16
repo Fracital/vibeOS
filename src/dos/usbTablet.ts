@@ -517,6 +517,7 @@ export class UsbHidTablet implements IoPortHandler {
 	private buttons = 0;
 	private wheel = 0;
 	private reportPending = false;
+	private readonly reportQueue: Array<{ x: number; y: number; buttons: number; wheel: number }> = [];
 	// the position a restored state carries is often not where the guest cursor is (Tiny 7 saved
 	// 0, 0 with its cursor at 400, 300), so the first host move after a reset or restore always
 	// sends a report, even to the same coordinates
@@ -563,6 +564,7 @@ export class UsbHidTablet implements IoPortHandler {
 		this.ctrlData = new Uint8Array(0);
 		this.ctrlOffset = 0;
 		this.reportPending = false;
+		this.reportQueue.length = 0;
 		this.resyncPending = true;
 	}
 
@@ -753,17 +755,40 @@ export class UsbHidTablet implements IoPortHandler {
 		const ny = scaleToUsbTabletCoord(y, screenHeight);
 		const btn = buttons & 0x07;
 		const wh = Math.max(-127, Math.min(127, Math.trunc(wheel))) | 0;
-		const changed =
-			this.resyncPending || nx !== this.absX || ny !== this.absY || btn !== this.buttons || wh !== 0;
+		const last = this.reportQueue.length > 0 ? this.reportQueue[this.reportQueue.length - 1] : null;
+		const prevX = last ? last.x : this.absX;
+		const prevY = last ? last.y : this.absY;
+		const prevBtn = last ? last.buttons : this.buttons;
+		const changed = this.resyncPending || nx !== prevX || ny !== prevY || btn !== prevBtn || wh !== 0;
 		this.resyncPending = false;
-		this.absX = nx;
-		this.absY = ny;
-		this.buttons = btn;
-		this.wheel = this.reportPending ? (Math.max(-127, Math.min(127, this.wheel + wh)) | 0) : wh;
-		if (changed) {
+		if (!changed) return;
+
+		if (!this.reportPending) {
+			this.absX = nx;
+			this.absY = ny;
+			this.buttons = btn;
+			this.wheel = wh;
 			this.reportPending = true;
-			if (this.isRunning() && this.frBaseAdd !== 0) {
+		} else if (this.reportQueue.length === 0 && btn === this.buttons && wh === 0) {
+			// Coalesce pure motion into the in-flight report when button state has not changed.
+			this.absX = nx;
+			this.absY = ny;
+		} else if (last && btn === last.buttons && wh === 0 && last.wheel === 0) {
+			// Coalesce pure motion into the tail queued report.
+			last.x = nx;
+			last.y = ny;
+		} else {
+			// Preserve every button edge and wheel tick in FIFO order so button-up never overwrites button-down.
+			if (this.reportQueue.length >= 32) {
+				this.reportQueue.shift();
+			}
+			this.reportQueue.push({ x: nx, y: ny, buttons: btn, wheel: wh });
+		}
+
+		if (this.isRunning() && this.frBaseAdd !== 0) {
+			for (let f = 0; f < 8; f++) {
 				this.processFrame();
+				if (!this.reportPending) break;
 			}
 		}
 	}
@@ -1134,7 +1159,16 @@ export class UsbHidTablet implements IoPortHandler {
 						ram.set(report.subarray(0, copyLen), bufPtr);
 					}
 					this.wheel = 0;
-					this.reportPending = false;
+					const next = this.reportQueue.shift();
+					if (next) {
+						this.absX = next.x;
+						this.absY = next.y;
+						this.buttons = next.buttons;
+						this.wheel = next.wheel;
+						this.reportPending = true;
+					} else {
+						this.reportPending = false;
+					}
 					actLen = copyLen;
 				}
 			} else {

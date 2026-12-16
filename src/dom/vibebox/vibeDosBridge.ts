@@ -11,6 +11,7 @@ import {
 	defaultEnable3d,
 	defaultGraphicsController,
 	is3dCapableController,
+	resolveEffectiveCpuCount,
 	vibeBoxStore,
 } from './model';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from './snapshotGuard';
@@ -1642,7 +1643,7 @@ export class VibeDosSession implements VmSession {
 					this.config.memoryMb || (hdaBytes || hdaStream || hdbBytes ? 64 : 16)
 				)
 			);
-			const cpuCount = Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 2)));
+			const cpuCount = resolveEffectiveCpuCount(this.config);
 			const vramMb = Math.max(
 				2,
 				Math.min(128, Math.round(this.config.vramMb ?? this.config.vgaMemoryMb ?? 8))
@@ -2267,6 +2268,7 @@ export class VibeDosSession implements VmSession {
 			this.focused = true;
 			this.keyboardEnabled = true;
 			this.postToRunner({ type: 'set-input', focused: true, keyboard: true });
+			this.callbacks.onFocusRequest?.();
 		},
 
 		'guest-windows': (msg) => {

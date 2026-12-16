@@ -1591,8 +1591,8 @@ export interface X64WasmJitStats {
 export class X64WasmJit {
 	enabled = true;
 	asyncCompile = false;
-	hotThreshold = 32;
-	maxCompileMsPerBurst = 3;
+	hotThreshold = 16;
+	maxCompileMsPerBurst = 8;
 	private burstCompileMs = 0;
 	private readonly pendingCompiles = new Set<bigint>();
 

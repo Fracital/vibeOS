@@ -574,6 +574,7 @@ export class AhciController {
 
 	private processCommandList(): void {
 		if (!this.memory || !this.device || this.pxClb === 0) return;
+		let ncqCompletedMask = 0;
 
 		for (let slot = 0; slot < 32; slot++) {
 			const bit = (1 << slot) >>> 0;
@@ -648,9 +649,10 @@ export class AhciController {
 				}
 				this.memory.writePhysFast32((hdrAddr + 4) >>> 0, transferred >>> 0);
 				// the device clears its tag with a Set Device Bits FIS; the HBA mirrors it in PxSACT
-				this.pxSact = (this.pxSact & ~((1 << tag) >>> 0)) >>> 0;
+				const tagMask = (1 << tag) >>> 0;
+				this.pxSact = (this.pxSact & ~tagMask) >>> 0;
 				this.pxTfd = 0x50;
-				this.writeSdbFis(0x50, 0, (1 << tag) >>> 0);
+				ncqCompletedMask = (ncqCompletedMask | tagMask) >>> 0;
 				this.pxIs |= PXIS_SDBS;
 				continue;
 			}
@@ -763,6 +765,9 @@ export class AhciController {
 			}
 		}
 
+		if (ncqCompletedMask !== 0) {
+			this.writeSdbFis(0x50, 0, ncqCompletedMask);
+		}
 		this.updateInterrupt();
 	}
 }

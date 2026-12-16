@@ -15,7 +15,7 @@ import { GuestWindowLayer } from './guestWindowLayer';
 import { BrowserMicCapture } from './micCapture';
 import { RustCursor } from './vibeRustCursor';
 import { alignGuestDisplaySize } from './seamlessMode';
-import { isVibeNativeHost, vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
+import { isVibeNativeHost, resolveEffectiveCpuCount, vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import { fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
 import { fetchPersistedSmallAsset } from './vmBootPrefetch';
@@ -298,14 +298,13 @@ export function prewarmRustWasm(): Promise<WebAssembly.Module | null> {
 	return loadModule(VIBE_CORE_WASM_URL).catch(() => null);
 }
 
-// pool Workers for tile conversion: the page thread and the machine Worker keep a core each; 8 is
-// where a 1080p frame stopped getting faster in rust/crates/vibe-dev/tests/wasm_threads
+// Pool Workers for tile conversion and background host work: use all available host threads
+// minus one for the main UI thread (no artificial 8-thread cap).
 function poolThreads(): number {
-	// a measurement override (tooling/probe-vibebox-render.mjs --threads)
 	const forced = Number((globalThis as { __vibeRustPoolThreads?: number }).__vibeRustPoolThreads);
-	if (forced >= 1) return Math.min(16, Math.floor(forced));
+	if (forced >= 1) return Math.floor(forced);
 	const cores = navigator.hardwareConcurrency || 4;
-	return Math.max(1, Math.min(8, cores - 2));
+	return Math.max(1, cores - 1);
 }
 
 // US layout: each printable character as the DOM key code that types it and whether Shift is held
@@ -623,7 +622,7 @@ export class VibeRustSession implements VmSession {
 			if (gen !== this.generation || this.destroyed || this.worker !== worker) return null;
 			const want = mt ? poolThreads() : 1;
 			const ready = this.waitFor('ready');
-			this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: Math.max(1, this.config.cpuCount ?? 2) });
+			this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: resolveEffectiveCpuCount(this.config) });
 			return (await ready) as Extract<EngineWorkerEvent, { type: 'ready' }>;
 		});
 

@@ -20,6 +20,7 @@ export interface VmSessionCallbacks {
 	onPointerLockChange?: (locked: boolean) => void;
 	onScreenSize?: (width: number, height: number, isGraphical: boolean) => void;
 	onSerialChar?: (port: number, byte: number) => void;
+	onFocusRequest?: () => void;
 	onStopped?: () => void;
 	onKilled?: () => void;
 }

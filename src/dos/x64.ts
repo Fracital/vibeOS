@@ -1838,14 +1838,30 @@ export class X64Engine {
 	run(maxSteps = 100000): number {
 		let executed = 0;
 		const jit = this.jit;
+		let jitSkip = 0;
+		let lastRip = 0n;
 		while (!this.halted && executed < maxSteps) {
 			if (jit.enabled) {
-				const ran = jit.tryExecuteBurst(maxSteps - executed);
-				if (ran > 0) {
-					executed += ran;
-					continue;
+				if (jitSkip > 0) {
+					// Re-check JIT immediately on a control-flow change (branch/call/ret), otherwise
+					// avoid paying tryExecuteBurst lookup overhead on every sequential cold/uncompilable insn.
+					const delta = this.rip - lastRip;
+					if (delta < 0n || delta > 15n) {
+						jitSkip = 0;
+					} else {
+						jitSkip--;
+					}
+				}
+				if (jitSkip === 0) {
+					const ran = jit.tryExecuteBurst(maxSteps - executed);
+					if (ran > 0) {
+						executed += ran;
+						continue;
+					}
+					jitSkip = 7;
 				}
 			}
+			lastRip = this.rip;
 			this.step();
 			executed++;
 		}

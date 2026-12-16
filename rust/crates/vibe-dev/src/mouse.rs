@@ -1490,7 +1490,21 @@ impl MouseEngine {
 	pub fn poll_cursor_suppression(&mut self, ram: &mut [u8], root: Option<&Root>) -> Option<ModernCursorShape> {
 		let active = self.router.host_dom_cursor_active;
 		let pos = self.router.last_pos();
-		let shape = self.modern_cursor.read(ram, pos, active);
+		let is_legacy_era = root.is_some_and(|r| {
+			matches!(
+				r.era,
+				crate::guest_windows::Era::Win16
+					| crate::guest_windows::Era::Win9x
+					| crate::guest_windows::Era::Nt4
+					| crate::guest_windows::Era::Nt50
+					| crate::guest_windows::Era::Nt51
+			)
+		});
+		let shape = if is_legacy_era {
+			None
+		} else {
+			self.modern_cursor.read(ram, pos, active)
+		};
 		if shape.is_some() {
 			self.last_modern_shape = shape;
 		}
