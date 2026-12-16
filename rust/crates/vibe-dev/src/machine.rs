@@ -2460,9 +2460,14 @@ impl Machine {
 	}
 
 	fn restore_inner(vds: &[u8], backing: Option<RamBacking>, cfg: MachineConfig) -> Result<Machine, String> {
-		let snap = snapshot::parse(vds)?;
+		let has_backing = backing.is_some();
+		let snap = snapshot::parse_for_restore(vds, |raw_ram| {
+			let snap_ram_size = raw_ram.max(crate::ram::MIN_RAM_SIZE);
+			let ram_size_u64 = cfg.ram_size.unwrap_or(snap_ram_size).max(snap_ram_size).max(crate::ram::MIN_RAM_SIZE);
+			has_backing && ram_size_u64 == snap_ram_size
+		})?;
 		let meta = &snap.meta;
-		let snap_ram_size = num(&meta["memory"], "ramSize").max(crate::ram::MIN_RAM_SIZE);
+		let snap_ram_size = snap.ram_size.max(crate::ram::MIN_RAM_SIZE);
 		let ram_size_u64 = cfg.ram_size.unwrap_or(snap_ram_size).max(snap_ram_size).max(crate::ram::MIN_RAM_SIZE);
 		let ram = match backing {
 			Some(b) if ram_size_u64 == snap_ram_size => Ram::open(b, ram_size_u64 as usize)?,
@@ -2553,7 +2558,14 @@ impl Machine {
 				}
 			}
 		}
-		if let Some(drives) = meta["ide"]["drives"].as_array() {
+		if let Some(ref pre_drives) = snap.ide_drives {
+			for (i, d) in pre_drives.iter().enumerate() {
+				if let Some(disk) = disks.get_mut(&(0x80 + i as u8)) {
+					disk.apply_dirty_parsed(&d.cow);
+					disk.apply_dirty_parsed(&d.device_dirty);
+				}
+			}
+		} else if let Some(drives) = meta["ide"]["drives"].as_array() {
 			for (i, d) in drives.iter().enumerate() {
 				if let Some(disk) = disks.get_mut(&(0x80 + i as u8)) {
 					disk.apply_dirty(&d["cowSectors"]);
@@ -2574,7 +2586,7 @@ impl Machine {
 			}
 		}
 		if meta["ide"].is_object() {
-			ide.import(&meta["ide"]);
+			ide.import_with_preloaded(&meta["ide"], snap.ide_drives.as_deref(), true);
 		}
 		let mut lapic = LocalApic::new(0);
 		if meta["apic"].is_object() {

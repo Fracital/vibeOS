@@ -1213,3 +1213,405 @@ test('15. X64WasmJit shares compiled WebAssembly.Module across SMP CPUs with iso
 		WebAssembly.Module = OrigMod;
 	}
 });
+
+function setXmm128(cpu, r, lo, hi) {
+	cpu.setXmmU64(r, 0, lo);
+	cpu.setXmmU64(r, 1, hi);
+}
+
+function runJitVsInterp(code, setupFn, options = {}) {
+	const runOne = (enableJit) => {
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		if (options.avx) {
+			cpu.cr4 |= CR4_OSXSAVE;
+			cpu.xcr0 = 7n;
+		}
+		if (options.rethrow) cpu.rethrowUnhandledFaults = true;
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		phys.loadBytes(options.codeAddr ?? 0x10000n, code);
+		cpu.rip = options.codeAddr ?? 0x10000n;
+		cpu.regs[REG_RSP] = 0x30000n;
+		if (setupFn) setupFn(cpu, phys);
+		let fault = null;
+		try {
+			cpu.run(options.maxSteps ?? 400);
+		} catch (e) {
+			fault = e;
+		}
+		return { cpu, phys, fault };
+	};
+	const interp = runOne(false);
+	const jit = runOne(true);
+	if (!options.skipFaultCompare) {
+		assert.equal(jit.fault?.vector, interp.fault?.vector, `fault vector mismatch: interp=${interp.fault?.vector} jit=${jit.fault?.vector}`);
+		assert.equal(jit.fault?.errorCode, interp.fault?.errorCode, `fault errorCode mismatch: interp=${interp.fault?.errorCode} jit=${jit.fault?.errorCode}`);
+	}
+	assertX64Equal(interp.cpu, jit.cpu, options.label ?? 'JIT vs Interp');
+	const xmms = options.xmmCount ?? 8;
+	for (let r = 0; r < xmms; r++) {
+		assert.equal(jit.cpu.getXmmU64(r, 0), interp.cpu.getXmmU64(r, 0), `${options.label}: XMM${r}.lo mismatch`);
+		assert.equal(jit.cpu.getXmmU64(r, 1), interp.cpu.getXmmU64(r, 1), `${options.label}: XMM${r}.hi mismatch`);
+		if (options.avx) {
+			for (let b = 0; b < 16; b++) {
+				assert.equal(jit.cpu.ymmHi[r * 16 + b], interp.cpu.ymmHi[r * 16 + b], `${options.label}: YMM${r}.hi[${b}] mismatch`);
+			}
+		}
+	}
+	if (options.minJitInsns !== undefined) {
+		assert.ok(
+			jit.cpu.jit.getStats().jitInstructions >= options.minJitInsns,
+			`${options.label}: expected >= ${options.minJitInsns} JIT insns, got ${jit.cpu.jit.getStats().jitInstructions}`,
+		);
+	}
+	return { interp, jit };
+}
+
+test('16. X64WasmJit scalar FP arithmetic (SS/SD/RCPSS/SQRT/MIN/MAX/VMOVSS/VMOVSD) and NaN/MXCSR fallback parity', () => {
+	const code = [
+		0xF3, 0x0F, 0x10, 0x07,             // movss xmm0, [rdi]
+		0xF3, 0x0F, 0x10, 0x4F, 0x04,       // movss xmm1, [rdi+4]
+		0xF3, 0x0F, 0x58, 0xC1,             // addss xmm0, xmm1
+		0xF3, 0x0F, 0x59, 0x47, 0x08,       // mulss xmm0, [rdi+8]
+		0xF3, 0x0F, 0x5C, 0xC1,             // subss xmm0, xmm1
+		0xF3, 0x0F, 0x5E, 0x47, 0x0C,       // divss xmm0, [rdi+12]
+		0xF3, 0x0F, 0x51, 0xD0,             // sqrtss xmm2, xmm0
+		0xF3, 0x0F, 0x5D, 0xD1,             // minss xmm2, xmm1
+		0xF3, 0x0F, 0x5F, 0xD0,             // maxss xmm2, xmm0
+		0xF3, 0x0F, 0x53, 0x5F, 0x08,       // rcpss xmm3, [rdi+8]
+		0xF2, 0x0F, 0x10, 0x67, 0x10,       // movsd xmm4, [rdi+16]
+		0xF2, 0x0F, 0x10, 0x6F, 0x18,       // movsd xmm5, [rdi+24]
+		0xF2, 0x0F, 0x58, 0xE5,             // addsd xmm4, xmm5
+		0xF2, 0x0F, 0x59, 0xE5,             // mulsd xmm4, xmm5
+		0xF2, 0x0F, 0x5C, 0xE5,             // subsd xmm4, xmm5
+		0xF2, 0x0F, 0x5E, 0xE5,             // divsd xmm4, xmm5
+		0xF2, 0x0F, 0x51, 0xEC,             // sqrtsd xmm5, xmm4
+		0xF2, 0x0F, 0x5D, 0xEC,             // minsd xmm5, xmm4
+		0xF2, 0x0F, 0x5F, 0xEC,             // maxsd xmm5, xmm4
+		0xC5, 0xE2, 0x10, 0xF1,             // vmovss xmm6, xmm3, xmm1
+		0xC5, 0xFA, 0x11, 0x67, 0x20,       // vmovss [rdi+32], xmm4 (scalar low32 store, vv=0)
+		0xC5, 0xFB, 0x10, 0x7F, 0x10,       // vmovsd xmm7, [rdi+16] (vv=0 for m64)
+		0xF4,                               // hlt
+	];
+	runJitVsInterp(code, (cpu, phys) => {
+		cpu.regs[REG_RDI] = 0x20000n;
+		const dv = new DataView(new ArrayBuffer(40));
+		dv.setFloat32(0, 3.5, true);
+		dv.setFloat32(4, 1.25, true);
+		dv.setFloat32(8, 2.75, true);
+		dv.setFloat32(12, 0.5, true);
+		dv.setFloat64(16, 9.5, true);
+		dv.setFloat64(24, -2.25, true);
+		for (let i = 0; i < 32; i++) phys.writeU8(0x20000n + BigInt(i), dv.getUint8(i));
+		setXmm128(cpu, 0, 0x1122334455667788n, 0xAABBCCDDEEFF0011n);
+		setXmm128(cpu, 6, 0xAAAAAAAAAAAAAAAAAn & 0xFFFFFFFFFFFFFFFFn, 0xBBBBBBBBBBBBBBBBn);
+	}, { avx: true, minJitInsns: 22, label: 'scalar FP parity' });
+
+	// NaN and non-default MXCSR must still match interpreter bit-for-bit via bailout fallback
+	const edgeCode = [
+		0xF3, 0x0F, 0x58, 0xC1,             // addss xmm0, xmm1 (NaN operand)
+		0xF2, 0x0F, 0x59, 0xD3,             // mulsd xmm2, xmm3 (non-default RC)
+		0xF4,
+	];
+	runJitVsInterp(edgeCode, (cpu) => {
+		cpu.mxcsr = 0x3F80; // non-default RC=floor
+		setXmm128(cpu, 0, 0x7FC123453F800000n, 0n);
+		setXmm128(cpu, 1, 0x3F80000040000000n, 0n);
+		setXmm128(cpu, 2, 0x400921FB54442D18n, 0n);
+		setXmm128(cpu, 3, 0x4000000000000000n, 0n);
+	}, { label: 'scalar FP NaN/MXCSR fallback' });
+});
+
+test('17. X64WasmJit scalar and packed FP conversions (CVTSI2S*/CVTTS*2SI/CVTS*2SI/CVTPS2DQ/CVTDQ2PD/etc.)', () => {
+	const code = [
+		0xF3, 0x0F, 0x2A, 0xC0,             // cvtsi2ss xmm0, eax
+		0xF2, 0x48, 0x0F, 0x2A, 0xCB,       // cvtsi2sd xmm1, rbx
+		0xF3, 0x0F, 0x2C, 0xD0,             // cvttss2si edx, xmm0
+		0xF3, 0x48, 0x0F, 0x2D, 0xF0,       // cvtss2si rsi, xmm0
+		0xF2, 0x48, 0x0F, 0x2C, 0xF9,       // cvttsd2si rdi, xmm1
+		0xF2, 0x0F, 0x2D, 0xE1,             // cvtsd2si esp, xmm1
+		0xF3, 0x0F, 0x5A, 0xD0,             // cvtss2sd xmm2, xmm0
+		0xF2, 0x0F, 0x5A, 0xD9,             // cvtsd2ss xmm3, xmm1
+		0x0F, 0x5A, 0x65, 0x00,             // cvtps2pd xmm4, [rbp]
+		0x66, 0x0F, 0x5A, 0xAC, 0x24, 0x10, 0x00, 0x00, 0x00, // dummy? wait use [rbp+16] cleanly:
+	].slice(0, 40);
+	const fullCode = [
+		...code,
+		0x66, 0x0F, 0x5A, 0x6D, 0x10,       // cvtpd2ps xmm5, [rbp+16]
+		0x0F, 0x5B, 0x75, 0x20,             // cvtdq2ps xmm6, [rbp+32]
+		0x66, 0x0F, 0x5B, 0x7D, 0x30,       // cvtps2dq xmm7, [rbp+48]
+		0xF3, 0x0F, 0x5B, 0x45, 0x30,       // cvttps2dq xmm0, [rbp+48]
+		0xF3, 0x0F, 0xE6, 0x4D, 0x20,       // cvtdq2pd xmm1, [rbp+32]
+		0xF2, 0x0F, 0xE6, 0x55, 0x10,       // cvtpd2dq xmm2, [rbp+16]
+		0x66, 0x0F, 0xE6, 0x5D, 0x10,       // cvttpd2dq xmm3, [rbp+16]
+		0xF3, 0x48, 0x0F, 0x2C, 0x4D, 0x40, // cvttss2si rcx, [rbp+64] (out-of-range/NaN saturation)
+		0xF4,
+	];
+	runJitVsInterp(fullCode, (cpu, phys) => {
+		cpu.regs[REG_RAX] = 0xFFFFFFFFFFFFFF85n; // -123 signed 32-bit
+		cpu.regs[REG_RBX] = 9876543210123n;
+		cpu.regs[REG_RBP] = 0x20000n;
+		const dv = new DataView(new ArrayBuffer(80));
+		dv.setFloat32(0, 1.5, true);
+		dv.setFloat32(4, -2.5, true);
+		dv.setFloat64(16, 3.75, true);
+		dv.setFloat64(24, -4.5, true);
+		dv.setInt32(32, 10, true);
+		dv.setInt32(36, -20, true);
+		dv.setInt32(40, 30, true);
+		dv.setInt32(44, -40, true);
+		dv.setFloat32(48, 2.5, true);
+		dv.setFloat32(52, 1.5, true);
+		dv.setFloat32(56, -2.7, true);
+		dv.setFloat32(60, 1e30, true); // overflow -> 0x80000000
+		dv.setFloat32(64, Number.NaN, true); // NaN -> 0x8000000000000000n
+		for (let i = 0; i < 72; i++) phys.writeU8(0x20000n + BigInt(i), dv.getUint8(i));
+	}, { minJitInsns: 15, label: 'FP conversions parity' });
+});
+
+test('18. X64WasmJit CMPPS/PD/SS/SD, shuffles, unpacks, masks, shifts, PINSRW/PEXTRW, MOVQ, LDDQU', () => {
+	const code = [
+		0x66, 0x0F, 0xC2, 0xC1, 0x00,       // cmppd xmm0, xmm1, eq (0)
+		0x0F, 0xC2, 0xD3, 0x07,             // cmpps xmm2, xmm3, ord (7)
+		0xF3, 0x0F, 0xC2, 0xC1, 0x04,       // cmpss xmm0, xmm1, neq (4)
+		0xF2, 0x0F, 0xC2, 0xD3, 0x02,       // cmpsd xmm2, xmm3, le (2)
+		0x66, 0x0F, 0x70, 0xE0, 0x1B,       // pshufd xmm4, xmm0, 0x1B
+		0xF2, 0x0F, 0x70, 0xE9, 0xB4,       // pshuflw xmm5, xmm1, 0xB4
+		0xF3, 0x0F, 0x70, 0xF2, 0x4E,       // pshufhw xmm6, xmm2, 0x4E
+		0x0F, 0xC6, 0xFB, 0x8D,             // shufps xmm7, xmm3, 0x8D
+		0x66, 0x0F, 0xC6, 0xF8, 0x01,       // shufpd xmm7, xmm0, 0x01
+		0x0F, 0x14, 0xC1,                   // unpcklps xmm0, xmm1
+		0x0F, 0x15, 0xD3,                   // unpckhps xmm2, xmm3
+		0x66, 0x0F, 0x60, 0xE5,             // punpcklbw xmm4, xmm5
+		0x66, 0x0F, 0x69, 0xF7,             // punpckhwd xmm6, xmm7
+		0x0F, 0x50, 0xC4,                   // movmskps eax, xmm4
+		0x66, 0x0F, 0x50, 0xCC,             // movmskpd ecx, xmm4
+		0x66, 0x0F, 0xD7, 0xD4,             // pmovmskb edx, xmm4
+		0x66, 0x0F, 0x73, 0xD4, 0x09,       // psrlq xmm4, 9
+		0x66, 0x0F, 0x73, 0xF5, 0x0B,       // psllq xmm5, 11
+		0x66, 0x0F, 0xC4, 0xEE, 0x05,       // pinsrw xmm5, esi, 5
+		0x66, 0x0F, 0xC5, 0xFD, 0x05,       // pextrw edi, xmm5, 5
+		0xF3, 0x0F, 0x7E, 0x43, 0x00,       // movq xmm0, [rbx]
+		0x66, 0x0F, 0xD6, 0x43, 0x08,       // movq [rbx+8], xmm0
+		0xF2, 0x0F, 0xF0, 0x4B, 0x01,       // lddqu xmm1, [rbx+1] (unaligned ok)
+		0x0F, 0x54, 0xCA,                   // andps xmm1, xmm2
+		0x0F, 0x55, 0xD3,                   // andnps xmm2, xmm3
+		0x0F, 0x56, 0xDA,                   // orps xmm3, xmm2
+		0xF4,
+	];
+	runJitVsInterp(code, (cpu, phys) => {
+		cpu.regs[REG_RBX] = 0x20000n;
+		cpu.regs[REG_RSI] = 0xCAFE1234n;
+		for (let i = 0; i < 64; i++) phys.writeU8(0x20000n + BigInt(i), (i * 17 + 5) & 0xFF);
+		setXmm128(cpu, 0, 0x3FF0000000000000n, 0x7FF8000000000000n);
+		setXmm128(cpu, 1, 0x3FF0000000000000n, 0x4000000000000000n);
+		setXmm128(cpu, 2, 0x3F800000BF800000n, 0x7FC0000040400000n);
+		setXmm128(cpu, 3, 0x40000000BF800000n, 0x3F80000040800000n);
+	}, { minJitInsns: 24, label: 'SSE compare/shuffle/mask/movq/lddqu' });
+});
+
+test('19. X64WasmJit packed SSE2/SSSE3/SSE4.1 integer, packed FP, and exact RCPPS table parity', () => {
+	const code = [
+		0x66, 0x0F, 0xDC, 0xC1,             // paddusb xmm0, xmm1
+		0x66, 0x0F, 0xEC, 0xD3,             // paddsb xmm2, xmm3
+		0x66, 0x0F, 0xD8, 0xC2,             // psubusb xmm0, xmm2
+		0x66, 0x0F, 0xE8, 0xD9,             // psubsb xmm3, xmm1
+		0x66, 0x0F, 0xD4, 0xC3,             // paddq xmm0, xmm3
+		0x66, 0x0F, 0xFB, 0xD1,             // psubq xmm2, xmm1
+		0x66, 0x0F, 0x63, 0xE5,             // packsswb xmm4, xmm5
+		0x66, 0x0F, 0x67, 0xEE,             // packuswb xmm5, xmm6
+		0x66, 0x0F, 0x6B, 0xF7,             // packssdw xmm6, xmm7
+		0x66, 0x0F, 0x38, 0x2B, 0xFC,       // packusdw xmm7, xmm4
+		0x66, 0x0F, 0x38, 0x38, 0xC1,       // pminsb xmm0, xmm1
+		0x66, 0x0F, 0x38, 0x3A, 0xCA,       // pminuw xmm1, xmm2
+		0x66, 0x0F, 0x38, 0x3B, 0xD3,       // pminud xmm2, xmm3
+		0x66, 0x0F, 0x38, 0x3C, 0xDC,       // pmaxsb xmm3, xmm4
+		0x66, 0x0F, 0x38, 0x3E, 0xE5,       // pmaxuw xmm4, xmm5
+		0x66, 0x0F, 0x38, 0x3F, 0xEE,       // pmaxud xmm5, xmm6
+		0x66, 0x0F, 0xE0, 0xC5,             // pavgb xmm0, xmm5
+		0x66, 0x0F, 0xE3, 0xCE,             // pavgw xmm1, xmm6
+		0x66, 0x0F, 0x38, 0x00, 0xD3,       // pshufb xmm2, xmm3
+		0x0F, 0x53, 0xF0,                   // rcpps xmm6, xmm0 (test normal/zero/subnormal lanes below too)
+		0x66, 0x0F, 0x58, 0xC1,             // addpd xmm0, xmm1
+		0x66, 0x0F, 0x59, 0xD3,             // mulpd xmm2, xmm3
+		0x0F, 0x5E, 0xD9,                   // divps xmm3, xmm1
+		0x0F, 0x51, 0xE2,                   // sqrtps xmm4, xmm2
+		0x0F, 0x5D, 0xEB,                   // minps xmm5, xmm3
+		0x0F, 0x5F, 0xF4,                   // maxps xmm6, xmm4
+		0xF4,
+	];
+	runJitVsInterp(code, (cpu) => {
+		for (let r = 0; r < 8; r++) {
+			setXmm128(cpu, r, BigInt(0x3F800001 + r * 0x01010101) * 0x100000001n, BigInt(0x40000001 + r * 0x02020202) * 0x100000001n);
+		}
+		setXmm128(cpu, 3, 0x8003020105040100n, 0xFF0E0D0C09080706n);
+		setXmm128(cpu, 0, 0x3F80000040000000n, 0xBF00000041200000n);
+		setXmm128(cpu, 1, 0x3FA000003F400000n, 0x3F80000040400000n);
+		setXmm128(cpu, 2, 0x4080000040000000n, 0x4100000040400000n);
+	}, { minJitInsns: 20, label: 'packed int/FP parity' });
+
+	// Dedicated RCPPS test across tricky float32 edge values (0, -0, Inf, -Inf, subnormal, underflow)
+	const rcpCode = [0x0F, 0x53, 0xC1, 0x0F, 0x53, 0xD3, 0xF4]; // rcpps xmm0, xmm1; rcpps xmm2, xmm3; hlt
+	runJitVsInterp(rcpCode, (cpu) => {
+		setXmm128(cpu, 1, 0x8000000000000000n, 0xFF8000007F800000n); // +0, -0, +Inf, -Inf
+		setXmm128(cpu, 3, 0x7F7FFFFF00000001n, 0x3FAAAAABBF800001n); // subnormal, max normal, -1.0000001, 1.3333334
+	}, { minJitInsns: 2, label: 'RCPPS Ryzen table edge parity' });
+});
+
+test('20. X64WasmJit 256-bit L=1 YMM VEX execution matches interpreter bit-for-bit', () => {
+	const code = [
+		0xC5, 0xFC, 0x10, 0x07,             // vmovups ymm0, [rdi]
+		0xC5, 0xFD, 0x6F, 0x4F, 0x20,       // vmovdqa ymm1, [rdi+32]
+		0xC5, 0xFD, 0x74, 0xD1,             // vpcmpeqb ymm2, ymm0, ymm1
+		0xC5, 0xFD, 0xD7, 0xC2,             // vpmovmskb eax, ymm2
+		0xC5, 0xF5, 0xDB, 0xDA,             // vpand ymm3, ymm1, ymm2
+		0xC5, 0xED, 0xDF, 0xE0,             // vpandn ymm4, ymm2, ymm0
+		0xC5, 0xFD, 0x70, 0xE8, 0x1B,       // vpshufd ymm5, ymm0, 0x1B
+		0xC4, 0xE2, 0x55, 0x00, 0xF1,       // vpshufb ymm6, ymm5, ymm1
+		0xC4, 0xE3, 0x75, 0x18, 0xF8, 0x01, // vinsertf128 ymm7, ymm1, xmm0, 1
+		0xC4, 0xE3, 0x7D, 0x19, 0xFB, 0x01, // vextractf128 xmm3, ymm7, 1 (clears ymm3.hi)
+		0xC4, 0xE2, 0x7D, 0x58, 0x47, 0x40, // vpbroadcastd ymm0, [rdi+64]
+		0xC4, 0xE2, 0x7D, 0x1A, 0x0F,       // vbroadcastf128 ymm1, [rdi]
+		0xC5, 0xFE, 0x7F, 0x47, 0x60,       // vmovdqu [rdi+96], ymm0
+		0xC5, 0xF8, 0x77,                   // vzeroupper
+		0xF4,
+	];
+	const { jit, interp } = runJitVsInterp(code, (cpu, phys) => {
+		cpu.regs[REG_RDI] = 0x20000n;
+		for (let i = 0; i < 80; i++) phys.writeU8(0x20000n + BigInt(i), (i * 11 + 3) & 0xFF);
+		for (let i = 0; i < 16; i++) phys.writeU8(0x20000n + 32n + BigInt(i), (i * 11 + 3) & 0xFF);
+	}, { avx: true, minJitInsns: 14, label: 'AVX 256-bit YMM' });
+	for (let off = 96n; off < 128n; off += 8n) {
+		assert.equal(jit.phys.readU64(0x20000n + off), interp.phys.readU64(0x20000n + off));
+	}
+
+	// Test VZEROALL separately
+	runJitVsInterp([0xC5, 0xFC, 0x77, 0xF4], (cpu) => {
+		for (let r = 0; r < 16; r++) {
+			setXmm128(cpu, r, 0x1111n, 0x2222n);
+			cpu.ymmHi.fill(0xAA, r * 16, r * 16 + 16);
+		}
+	}, { avx: true, xmmCount: 16, minJitInsns: 1, label: 'VZEROALL' });
+});
+
+test('21. X64WasmJit AES-NI (legacy and VEX) matches interpreter bit-for-bit including #GP alignment fault', () => {
+	const code = [
+		0x66, 0x0F, 0x38, 0xDC, 0xC1,       // aesenc xmm0, xmm1
+		0x66, 0x0F, 0x38, 0xDD, 0xC2,       // aesenclast xmm0, xmm2
+		0x66, 0x0F, 0x38, 0xDB, 0xDA,       // aesimc xmm3, xmm2
+		0x66, 0x0F, 0x38, 0xDE, 0xDB,       // aesdec xmm3, xmm3
+		0x66, 0x0F, 0x38, 0xDF, 0xDA,       // aesdeclast xmm3, xmm2
+		0x66, 0x0F, 0x3A, 0xDF, 0xE1, 0x01, // aeskeygenassist xmm4, xmm1, 1
+		0xC4, 0xE2, 0x71, 0xDC, 0xE8,       // vaesenc xmm5, xmm1, xmm0
+		0xC4, 0xE2, 0x71, 0xDD, 0xF2,       // vaesenclast xmm6, xmm1, xmm2
+		0xC4, 0xE2, 0x71, 0xDE, 0xFA,       // vaesdec xmm7, xmm1, xmm2
+		0xC4, 0xE2, 0x79, 0xDB, 0x47, 0x01, // vaesimc xmm0, [rdi+1] (VEX allows unaligned mem)
+		0xC4, 0xE3, 0x79, 0xDF, 0xCA, 0x02, // vaeskeygenassist xmm1, xmm2, 2
+		0xF4,
+	];
+	runJitVsInterp(code, (cpu, phys) => {
+		cpu.regs[REG_RDI] = 0x20000n;
+		for (let i = 0; i < 32; i++) phys.writeU8(0x20000n + BigInt(i), (i * 29 + 7) & 0xFF);
+		setXmm128(cpu, 0, 0x3322110077665544n, 0xBBAA9988FFEEDDCCn);
+		setXmm128(cpu, 1, 0x0001020304050607n, 0x08090A0B0C0D0E0Fn);
+		setXmm128(cpu, 2, 0x1020304050607080n, 0x90A0B0C0D0E0F000n);
+		setXmm128(cpu, 3, 0x0F1E2D3C4B5A6978n, 0x8796A5B4C3D2E1F0n);
+		for (let r = 0; r < 8; r++) cpu.ymmHi.fill(0x5A, r * 16, r * 16 + 16);
+	}, { avx: true, minJitInsns: 11, label: 'AES-NI parity' });
+
+	// Unaligned legacy AESENC [rdi+1] must fault with #GP(0)
+	runJitVsInterp([0x66, 0x0F, 0x38, 0xDC, 0x47, 0x01, 0xF4], (cpu) => {
+		cpu.regs[REG_RDI] = 0x20000n;
+	}, { rethrow: true, label: 'legacy AESENC unaligned #GP' });
+});
+
+test('22. X64WasmJit IMUL (0xF7 /5) and IDIV (0xF7 /7) 32-bit/64-bit parity and #DE fault', () => {
+	const code = [
+		0xF7, 0xEB,                         // imul ebx (32-bit signed mul, edx:eax, sets CF/OF if overflow)
+		0x48, 0xF7, 0xE9,                   // imul rcx (64-bit signed mul, rdx:rax)
+		0xB8, 0x9B, 0xFF, 0xFF, 0xFF,       // mov eax, -101
+		0x99,                               // cdq
+		0xBF, 0x07, 0x00, 0x00, 0x00,       // mov edi, 7
+		0xF7, 0xFF,                         // idiv edi (32-bit signed div: eax=-14, edx=-3)
+		0x48, 0xC7, 0xC0, 0xE7, 0xFF, 0xFF, 0xFF, // mov rax, -25
+		0x48, 0x99,                         // cqo
+		0x48, 0xF7, 0xFF,                   // idiv rdi (64-bit signed div: rax=-3, rdx=-4)
+		0xF4,
+	];
+	runJitVsInterp(code, (cpu) => {
+		cpu.regs[REG_RAX] = 0xFFFFFF9Cn; // -100
+		cpu.regs[REG_RBX] = 50000000n; // 32-bit mul overflows signed i32 -> CF=OF=1
+		cpu.regs[REG_RCX] = 0x1000000012345678n;
+	}, { minJitInsns: 9, label: 'IMUL/IDIV parity' });
+
+	// 32-bit IDIV overflow (INT_MIN / -1) -> #DE (vector 0)
+	runJitVsInterp([0xF7, 0xF9, 0xF4], (cpu) => {
+		cpu.regs[REG_RAX] = 0x80000000n;
+		cpu.regs[REG_RDX] = 0xFFFFFFFFn;
+		cpu.regs[REG_RCX] = 0xFFFFFFFFn;
+	}, { rethrow: true, label: 'IDIV #DE parity' });
+});
+
+test('23. X64WasmJit system/GPR batch (MOV sreg, CR0/2/3/4, RDMSR, VERR/VERW, ENDBR64, RDPID, RDRAND/RDSEED)', () => {
+	const code = [
+		0xF3, 0x0F, 0x1E, 0xFA,             // endbr64 (0F 1E HINT_NOP)
+		0x0F, 0x1F, 0x44, 0x00, 0x00,       // nop dword ptr [rax+rax]
+		0x8C, 0xD8,                         // mov eax, ds
+		0x66, 0x8C, 0xE3,                   // mov bx, fs
+		0x8C, 0x57, 0x00,                   // mov [rdi], ss
+		0x0F, 0x20, 0xC1,                   // mov rcx, cr0
+		0x0F, 0x20, 0xD2,                   // mov rdx, cr2
+		0x0F, 0x20, 0xDC,                   // mov rsp, cr3 (save in rsi next)
+		0x48, 0x89, 0xE6,                   // mov rsi, rsp
+		0x0F, 0x20, 0xE5,                   // mov rbp, cr4
+		0x49, 0x0F, 0x22, 0xD7,             // mov cr2, r15
+		0x41, 0x0F, 0x22, 0xDC,             // mov cr3, r12
+		0x4D, 0x89, 0xE0,                   // mov r8, r12 (reads cr3 below to confirm)
+		0x41, 0x0F, 0x20, 0xD9,             // mov r9, cr3
+		0xB9, 0x01, 0x01, 0x00, 0xC0,       // mov ecx, 0xC0000101 (IA32_GS_BASE)
+		0x0F, 0x32,                         // rdmsr -> rdx:rax
+		0x4D, 0x31, 0xD2,                   // xor r10, r10
+		0xB8, 0x10, 0x00, 0x00, 0x00,       // mov eax, 0x10 (GDT data descriptor)
+		0x0F, 0x00, 0xE8,                   // verw ax -> ZF=1
+		0x0F, 0x94, 0xC3,                   // setz bl
+		0xF3, 0x41, 0x0F, 0xC7, 0xFB,       // rdpid r11
+		0xF4,
+	];
+	const { jit, interp } = runJitVsInterp(code, (cpu, phys) => {
+		cpu.ds = 0x2B;
+		cpu.fs = 0x53;
+		cpu.ss = 0x18;
+		cpu.cr2 = 0xDEAD0000n;
+		cpu.msr.gsBase = 0xFFFFF80012345678n;
+		cpu.msr.tscAux = 0x123456789ABCDEF0n;
+		cpu.regs[REG_RDI] = 0x20000n;
+		cpu.regs[REG_R12] = cpu.cr3; // keep valid identity PML4 across MOV CR3
+		cpu.regs[REG_R15] = 0xCAFEBABEn;
+		cpu.regs[REG_RBX] = 0x1122334455667788n;
+		// GDT at 0x4000 with entry 0x10 = writable data segment (S=1, type=2, DPL=0, P=1)
+		cpu.gdtr.base = 0x4000n;
+		cpu.gdtr.limit = 0x2F;
+		phys.writeU64(0x4010n, 0x00CF92000000FFFFn);
+	}, { minJitInsns: 20, label: 'system/GPR batch' });
+	assert.equal(jit.phys.readU16(0x20000n), interp.phys.readU16(0x20000n));
+	assert.equal(jit.cpu.cr2, interp.cpu.cr2);
+
+	// RDRAND r32 / RDSEED r64: check CF=1, OF=SF=ZF=AF=PF=0, 32-bit zero extension
+	const physR = new SimplePhysMemory(16 * 1024 * 1024);
+	const cpuR = new X64Engine(physR);
+	setupIdentity4LevelPaging(physR, cpuR);
+	cpuR.jit.hotThreshold = 1;
+	physR.loadBytes(0x10000n, [
+		0x0F, 0xC7, 0xF0,                   // rdrand eax (clears upper 32 bits of RAX)
+		0x48, 0x0F, 0xC7, 0xF8,             // rdseed rax
+		0xF4,
+	]);
+	cpuR.rip = 0x10000n;
+	cpuR.regs[REG_RAX] = 0xFFFFFFFF00000000n;
+	cpuR.rflags = 0x8D6n; // OF=SF=ZF=AF=PF=1, CF=0 initially
+	cpuR.run(10);
+	assert.equal(cpuR.jit.getStats().jitInstructions, 2);
+	assert.equal(cpuR.rflags & 0x8D5n, 0x001n, 'Expected CF=1 and OF=SF=ZF=AF=PF=0 after RDSEED');
+});

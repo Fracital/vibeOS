@@ -295,15 +295,20 @@ impl Engine for RustEngine {
 				ModernSyncAction::Fallback => {}
 			}
 
-			match self.guest_mouse_sync.apply(&mut self.m.board.hw.ram, cx, cy, sw, sh) {
-				SyncAction::SyncedWithNudge { dx, dy } => {
-					if dx != 0 || dy != 0 || btn_changed {
-						self.m.mouse_move_rel(dx as f64, dy as f64, btn);
+			let skip_legacy_sync = self.m.cpu.sys.long_mode()
+				|| (self.m.board.hw.ram.len() >= 1024 * 1024 * 1024
+					&& !self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh));
+			if !skip_legacy_sync {
+				match self.guest_mouse_sync.apply(&mut self.m.board.hw.ram, cx, cy, sw, sh) {
+					SyncAction::SyncedWithNudge { dx, dy } => {
+						if dx != 0 || dy != 0 || btn_changed {
+							self.m.mouse_move_rel(dx as f64, dy as f64, btn);
+						}
+						self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+						return;
 					}
-					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
-					return;
+					SyncAction::Fallback => {}
 				}
-				SyncAction::Fallback => {}
 			}
 		}
 

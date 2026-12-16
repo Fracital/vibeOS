@@ -266,9 +266,9 @@ impl LiveRustReplacer {
 		self.pending_rearm = still_pending;
 	}
 
-	/// Scans guest RAM (both current CR3 page tables and flat physical RAM) for known
-	/// 32-bit Windows PE32 modules and patches matching exports with `FE 38 C3`.
-	/// Returns the number of newly patched exports.
+	/// Scans active CR3 page tables for known 32-bit Windows PE32 modules and patches matching
+	/// exports with `FE 38 C3`. Avoids linear physical RAM scans so sparse/CoW guest RAM pages
+	/// stay unpaged until the guest touches them. Returns the number of newly patched exports.
 	pub fn scan_and_patch(&mut self, cpu: &Cpu, hw: &mut Hw) -> usize {
 		if !self.enabled {
 			return 0;
@@ -286,8 +286,8 @@ impl LiveRustReplacer {
 		let mut candidates = Vec::new();
 		let mut visited_hdrs = HashSet::new();
 
-		// Pass 1: enumerate PE32 headers mapped in the active CR3 page tables so
-		// scattered physical pages and relocated DLLs resolve with exact VA->PA mapping.
+		// Enumerate PE32 headers mapped in the active CR3 page tables so scattered physical pages
+		// and relocated DLLs resolve with exact VA->PA mapping without faulting unmapped RAM.
 		if let Some(p) = paging {
 			let mapped_mzs = find_mapped_mz_headers(&hw.ram, p);
 			for (image_va, hdr_pa) in mapped_mzs {
@@ -295,21 +295,6 @@ impl LiveRustReplacer {
 					collect_pe32_exports_mapped(&hw.ram, p, image_va, hdr_pa, &mut candidates);
 				}
 			}
-		}
-
-		// Pass 2: scan flat physical RAM in 4 KiB steps for contiguous PE32 images
-		// not currently mapped in the active CR3 (e.g. idle CR3 at restore time).
-		let ram_len = hw.ram.len();
-		let mut hdr_pa = 0x1000usize;
-		while hdr_pa + 0x100 <= ram_len {
-			if (0xA0000..0x100000).contains(&hdr_pa) {
-				hdr_pa = 0x100000;
-				continue;
-			}
-			if hw.ram[hdr_pa] == b'M' && hw.ram[hdr_pa + 1] == b'Z' && visited_hdrs.insert(hdr_pa) {
-				collect_pe32_exports_physical(&hw.ram, hdr_pa, &mut candidates);
-			}
-			hdr_pa += 0x1000;
 		}
 
 		let mut newly_patched = 0usize;
@@ -499,7 +484,6 @@ struct SectionRange {
 }
 
 struct Pe32Header {
-	image_base: u32,
 	size_of_image: u32,
 	export_rva: u32,
 	export_size: u32,
@@ -555,7 +539,6 @@ fn parse_pe32_header(ram: &[u8], hdr_pa: usize) -> Option<Pe32Header> {
 		// Not PE32
 		return None;
 	}
-	let image_base = r32(ram, opt + 28)?;
 	let size_of_image = r32(ram, opt + 56)?;
 	if size_of_image < 0x2000 || size_of_image > 0x1000_0000 {
 		return None;
@@ -591,7 +574,6 @@ fn parse_pe32_header(ram: &[u8], hdr_pa: usize) -> Option<Pe32Header> {
 	}
 
 	Some(Pe32Header {
-		image_base,
 		size_of_image,
 		export_rva,
 		export_size,
@@ -858,24 +840,6 @@ fn collect_pe32_exports_mapped(
 		ram.get(pa).copied()
 	};
 	collect_pe32_exports(&hdr, image_va, rva_to_pa, read_byte, out);
-}
-
-fn collect_pe32_exports_physical(ram: &[u8], hdr_pa: usize, out: &mut Vec<Candidate>) {
-	let Some(hdr) = parse_pe32_header(ram, hdr_pa) else {
-		return;
-	};
-	if hdr_pa.saturating_add(hdr.size_of_image as usize) > ram.len() {
-		return;
-	}
-	let rva_to_pa = |rva: u32| -> Option<usize> {
-		let pa = hdr_pa.checked_add(rva as usize)?;
-		if pa < ram.len() { Some(pa) } else { None }
-	};
-	let read_byte = |rva: u32| -> Option<u8> {
-		let pa = rva_to_pa(rva)?;
-		ram.get(pa).copied()
-	};
-	collect_pe32_exports(&hdr, hdr.image_base, rva_to_pa, read_byte, out);
 }
 
 // -----------------------------------------------------------------------------------------

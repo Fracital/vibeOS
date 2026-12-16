@@ -1255,6 +1255,27 @@ impl IdeController {
 	}
 
 	pub fn import(&mut self, v: &Value) {
+		self.import_inner(v, None, false);
+	}
+
+	/// Imports IDE controller state, optionally using pre-parsed `ParsedIdeDrive` sector lists
+	/// and skipping redundant `deviceDirtySectors` writes when `Machine::restore_inner` has
+	/// already populated the shared `Disk` overlay.
+	pub fn import_with_preloaded(
+		&mut self,
+		v: &Value,
+		drives: Option<&[crate::snapshot::ParsedIdeDrive]>,
+		device_dirty_already_in_disk: bool,
+	) {
+		self.import_inner(v, drives, device_dirty_already_in_disk);
+	}
+
+	fn import_inner(
+		&mut self,
+		v: &Value,
+		preloaded: Option<&[crate::snapshot::ParsedIdeDrive]>,
+		device_dirty_already_in_disk: bool,
+	) {
 		self.error = num(v, "errorReg") as u8;
 		self.features = num(v, "featuresReg") as u8;
 		self.sector_count = num(v, "sectorCountReg") as u8;
@@ -1334,11 +1355,24 @@ impl IdeController {
 				d.udma_mode = u as i8;
 			}
 			d.cow.clear();
-			for (lba, data) in sector_list(&src["cowSectors"]) {
-				d.cow.insert(lba, data);
+			if let Some(pd) = preloaded.and_then(|p| p.get(slot)) {
+				for s in &pd.cow {
+					d.cow.insert(s.lba, s.data.as_slice().to_vec());
+				}
+			} else {
+				for (lba, data) in sector_list(&src["cowSectors"]) {
+					d.cow.insert(lba, data);
+				}
 			}
 			d.device.clear_dirty();
-			let dev_dirty = sector_list(&src["deviceDirtySectors"]);
+			if device_dirty_already_in_disk && !d.use_cow && d.device.can_write() {
+				continue;
+			}
+			let dev_dirty: Vec<DirtySector> = if let Some(pd) = preloaded.and_then(|p| p.get(slot)) {
+				pd.device_dirty.iter().map(|s| (s.lba, s.data.as_slice().to_vec())).collect()
+			} else {
+				sector_list(&src["deviceDirtySectors"])
+			};
 			if !dev_dirty.is_empty() && !d.device.import_dirty(&dev_dirty) {
 				if !d.use_cow && d.device.can_write() {
 					for (lba, data) in &dev_dirty {

@@ -28,6 +28,51 @@ fn u32_at(b: &[u8], pos: usize) -> Result<u32, String> {
 	b.get(pos..pos + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).ok_or_else(|| format!("truncated at {}", pos))
 }
 
+#[derive(Debug)]
+pub enum SectorPayload {
+	Fixed([u8; 512]),
+	Bytes(Vec<u8>),
+}
+
+impl SectorPayload {
+	#[inline]
+	pub fn as_slice(&self) -> &[u8] {
+		match self {
+			SectorPayload::Fixed(a) => a,
+			SectorPayload::Bytes(v) => v,
+		}
+	}
+
+	pub fn into_vec(self) -> Vec<u8> {
+		match self {
+			SectorPayload::Fixed(a) => a.to_vec(),
+			SectorPayload::Bytes(v) => v,
+		}
+	}
+}
+
+#[derive(Debug)]
+pub struct ParsedSector {
+	pub lba: u64,
+	pub data: SectorPayload,
+}
+
+#[derive(Debug, Default)]
+pub struct ParsedIdeDrive {
+	pub cow: Vec<ParsedSector>,
+	pub device_dirty: Vec<ParsedSector>,
+}
+
+#[derive(Debug)]
+pub struct RestoreSnapshot<'a> {
+	pub meta: Value,
+	pub ide_drives: Option<Vec<ParsedIdeDrive>>,
+	pub ram_size: u64,
+	pub ram: Vec<(u32, &'a [u8])>,
+	pub vram: Vec<(u32, &'a [u8])>,
+	pub vga_planes: Vec<(u32, &'a [u8])>,
+}
+
 fn pages<'a>(b: &'a [u8], pos: &mut usize, what: &str) -> Result<Vec<(u32, &'a [u8])>, String> {
 	let n = u32_at(b, *pos).map_err(|e| format!("{} count: {}", what, e))? as usize;
 	*pos += 4;
@@ -45,6 +90,516 @@ fn pages<'a>(b: &'a [u8], pos: &mut usize, what: &str) -> Result<Vec<(u32, &'a [
 		out.push((idx, &entry[4..]));
 	}
 	Ok(out)
+}
+
+/// Validates the page section header and length without touching page payloads,
+/// avoiding page faults on a memory-mapped VDS1 file when guest RAM comes from `.ram`.
+fn skip_pages(b: &[u8], pos: &mut usize, what: &str) -> Result<(), String> {
+	let n = u32_at(b, *pos).map_err(|e| format!("{} count: {}", what, e))? as usize;
+	*pos += 4;
+	const STRIDE: usize = 4 + PAGE;
+	let byte_len = n.checked_mul(STRIDE).ok_or_else(|| format!("truncated {} page 0/{}", what, n))?;
+	let end = pos.checked_add(byte_len).ok_or_else(|| format!("truncated {} page 0/{}", what, n))?;
+	if end > b.len() {
+		let got = b.len().saturating_sub(*pos) / STRIDE;
+		return Err(format!("truncated {} page {}/{}", what, got, n));
+	}
+	*pos = end;
+	Ok(())
+}
+
+#[inline]
+fn skip_ws(b: &[u8], i: &mut usize) {
+	while *i < b.len() && matches!(b[*i], b' ' | b'\t' | b'\n' | b'\r') {
+		*i += 1;
+	}
+}
+
+/// Advances `*i` past a JSON string starting at `*i` (`b[*i] == b'"'`).
+/// Returns `(content_start, content_end, has_escape)`.
+#[inline]
+fn scan_json_string(b: &[u8], i: &mut usize) -> Result<(usize, usize, bool), String> {
+	if *i >= b.len() || b[*i] != b'"' {
+		return Err("expected JSON string".into());
+	}
+	*i += 1;
+	let start = *i;
+	let mut has_escape = false;
+	while *i < b.len() {
+		let c = b[*i];
+		if c == b'"' {
+			let end = *i;
+			*i += 1;
+			return Ok((start, end, has_escape));
+		}
+		if c == b'\\' {
+			has_escape = true;
+			*i += 2;
+			continue;
+		}
+		*i += 1;
+	}
+	Err("unterminated JSON string".into())
+}
+
+/// Advances `*i` past one JSON value (string, object, array, or primitive).
+fn skip_json_value(b: &[u8], i: &mut usize) -> Result<usize, String> {
+	skip_ws(b, i);
+	if *i >= b.len() {
+		return Err("unexpected end of JSON".into());
+	}
+	match b[*i] {
+		b'"' => {
+			scan_json_string(b, i)?;
+			Ok(*i)
+		}
+		b'{' | b'[' => {
+			let mut depth = 0usize;
+			while *i < b.len() {
+				match b[*i] {
+					b'"' => {
+						scan_json_string(b, i)?;
+					}
+					b'{' | b'[' => {
+						depth += 1;
+						*i += 1;
+					}
+					b'}' | b']' => {
+						depth -= 1;
+						*i += 1;
+						if depth == 0 {
+							return Ok(*i);
+						}
+					}
+					_ => *i += 1,
+				}
+			}
+			Err("unterminated JSON container".into())
+		}
+		_ => {
+			while *i < b.len() && !matches!(b[*i], b' ' | b'\t' | b'\n' | b'\r' | b',' | b'}' | b']') {
+				*i += 1;
+			}
+			Ok(*i)
+		}
+	}
+}
+
+#[inline]
+fn parse_ascii_u64(s: &[u8]) -> Option<u64> {
+	if s.is_empty() {
+		return None;
+	}
+	let mut v = 0u64;
+	for &c in s {
+		if !c.is_ascii_digit() {
+			return None;
+		}
+		v = v.checked_mul(10)?.checked_add((c - b'0') as u64)?;
+	}
+	Some(v)
+}
+
+#[inline]
+fn decode_b64_payload(raw: &[u8]) -> Option<SectorPayload> {
+	if raw.len() <= 688 {
+		let mut tmp = [0u8; 516];
+		let n = base64::engine::general_purpose::STANDARD.decode_slice(raw, &mut tmp).ok()?;
+		if n == 512 {
+			let mut fixed = [0u8; 512];
+			fixed.copy_from_slice(&tmp[..512]);
+			return Some(SectorPayload::Fixed(fixed));
+		}
+		return Some(SectorPayload::Bytes(tmp[..n].to_vec()));
+	}
+	let v = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
+	Some(SectorPayload::Bytes(v))
+}
+
+fn parse_sector_object_fallback(obj_bytes: &[u8]) -> Result<ParsedSector, String> {
+	let e: Value = serde_json::from_slice(obj_bytes).map_err(|err| format!("sector JSON: {err}"))?;
+	let lba = num(&e, "lba");
+	let data = if e["data"].is_null() {
+		b64(&e["dataB64"])
+	} else {
+		match &e["data"] {
+			Value::String(_) => b64(&e["data"]),
+			Value::Array(a) => a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect(),
+			_ => Vec::new(),
+		}
+	};
+	if data.len() == 512 {
+		let mut fixed = [0u8; 512];
+		fixed.copy_from_slice(&data);
+		Ok(ParsedSector { lba, data: SectorPayload::Fixed(fixed) })
+	} else {
+		Ok(ParsedSector { lba, data: SectorPayload::Bytes(data) })
+	}
+}
+
+/// Parses a JSON array of `{"lba": u64, "dataB64": "..."}` objects directly into `out`,
+/// bypassing `serde_json::Value` DOM allocations while falling back per-object for unusual forms.
+fn parse_sector_array(b: &[u8], i: &mut usize, out: Option<&mut Vec<ParsedSector>>) -> Result<(), String> {
+	skip_ws(b, i);
+	if b.get(*i) != Some(&b'[') {
+		skip_json_value(b, i)?;
+		return Ok(());
+	}
+	let Some(out) = out else {
+		skip_json_value(b, i)?;
+		return Ok(());
+	};
+	*i += 1;
+	skip_ws(b, i);
+	if b.get(*i) == Some(&b']') {
+		*i += 1;
+		return Ok(());
+	}
+	loop {
+		skip_ws(b, i);
+		let obj_start = *i;
+		if b.get(*i) != Some(&b'{') {
+			return Err("expected sector object in array".into());
+		}
+		*i += 1;
+		let mut lba: Option<u64> = None;
+		let mut b64_range: Option<(usize, usize)> = None;
+		let mut need_fallback = false;
+		loop {
+			skip_ws(b, i);
+			if b.get(*i) == Some(&b'}') {
+				*i += 1;
+				break;
+			}
+			if b.get(*i) != Some(&b'"') {
+				need_fallback = true;
+				break;
+			}
+			let (ks, ke, kesc) = scan_json_string(b, i)?;
+			skip_ws(b, i);
+			if b.get(*i) != Some(&b':') {
+				need_fallback = true;
+				break;
+			}
+			*i += 1;
+			skip_ws(b, i);
+			let key = if kesc { &b""[..] } else { &b[ks..ke] };
+			if key == b"lba" {
+				let vs = *i;
+				while *i < b.len() && b[*i].is_ascii_digit() {
+					*i += 1;
+				}
+				if let Some(v) = parse_ascii_u64(&b[vs..*i]) {
+					lba = Some(v);
+				} else {
+					need_fallback = true;
+					break;
+				}
+			} else if key == b"dataB64" && b.get(*i) == Some(&b'"') {
+				let (vs, ve, vesc) = scan_json_string(b, i)?;
+				if vesc {
+					need_fallback = true;
+					break;
+				}
+				b64_range = Some((vs, ve));
+			} else {
+				need_fallback = true;
+				break;
+			}
+			skip_ws(b, i);
+			match b.get(*i) {
+				Some(&b',') => *i += 1,
+				Some(&b'}') => {
+					*i += 1;
+					break;
+				}
+				_ => {
+					need_fallback = true;
+					break;
+				}
+			}
+		}
+
+		if !need_fallback {
+			if let (Some(lba_val), Some((vs, ve))) = (lba, b64_range) {
+				if let Some(payload) = decode_b64_payload(&b[vs..ve]) {
+					out.push(ParsedSector { lba: lba_val, data: payload });
+				} else {
+					need_fallback = true;
+				}
+			} else {
+				need_fallback = true;
+			}
+		}
+		if need_fallback {
+			*i = obj_start;
+			let obj_end = skip_json_value(b, i)?;
+			out.push(parse_sector_object_fallback(&b[obj_start..obj_end])?);
+		}
+
+		skip_ws(b, i);
+		match b.get(*i) {
+			Some(&b',') => *i += 1,
+			Some(&b']') => {
+				*i += 1;
+				return Ok(());
+			}
+			_ => return Err("expected ',' or ']' in sector array".into()),
+		}
+	}
+}
+
+fn parse_drive_object(b: &[u8], i: &mut usize, small: &mut Vec<u8>, decode: bool) -> Result<ParsedIdeDrive, String> {
+	let mut drive = ParsedIdeDrive::default();
+	skip_ws(b, i);
+	if b.get(*i) != Some(&b'{') {
+		let start = *i;
+		let end = skip_json_value(b, i)?;
+		small.extend_from_slice(&b[start..end]);
+		return Ok(drive);
+	}
+	*i += 1;
+	small.push(b'{');
+	let mut first = true;
+	loop {
+		skip_ws(b, i);
+		if b.get(*i) == Some(&b'}') {
+			*i += 1;
+			small.push(b'}');
+			return Ok(drive);
+		}
+		if !first {
+			small.push(b',');
+		}
+		first = false;
+		let key_start = *i;
+		let (ks, ke, kesc) = scan_json_string(b, i)?;
+		skip_ws(b, i);
+		if b.get(*i) != Some(&b':') {
+			return Err("expected ':' in drive object".into());
+		}
+		*i += 1;
+		let key = if kesc { &b""[..] } else { &b[ks..ke] };
+		if key == b"cowSectors" {
+			small.extend_from_slice(b"\"cowSectors\":[]");
+			parse_sector_array(b, i, decode.then_some(&mut drive.cow))?;
+		} else if key == b"deviceDirtySectors" {
+			small.extend_from_slice(b"\"deviceDirtySectors\":[]");
+			parse_sector_array(b, i, decode.then_some(&mut drive.device_dirty))?;
+		} else {
+			let end = skip_json_value(b, i)?;
+			small.extend_from_slice(&b[key_start..end]);
+		}
+		skip_ws(b, i);
+		match b.get(*i) {
+			Some(&b',') => *i += 1,
+			Some(&b'}') => {
+				*i += 1;
+				small.push(b'}');
+				return Ok(drive);
+			}
+			_ => return Err("expected ',' or '}' in drive object".into()),
+		}
+	}
+}
+
+fn parse_ide_object(b: &[u8], i: &mut usize, small: &mut Vec<u8>, decode: bool) -> Result<Vec<ParsedIdeDrive>, String> {
+	let mut drives = Vec::new();
+	skip_ws(b, i);
+	if b.get(*i) != Some(&b'{') {
+		let start = *i;
+		let end = skip_json_value(b, i)?;
+		small.extend_from_slice(&b[start..end]);
+		return Ok(drives);
+	}
+	*i += 1;
+	small.push(b'{');
+	let mut first = true;
+	loop {
+		skip_ws(b, i);
+		if b.get(*i) == Some(&b'}') {
+			*i += 1;
+			small.push(b'}');
+			return Ok(drives);
+		}
+		if !first {
+			small.push(b',');
+		}
+		first = false;
+		let key_start = *i;
+		let (ks, ke, kesc) = scan_json_string(b, i)?;
+		skip_ws(b, i);
+		if b.get(*i) != Some(&b':') {
+			return Err("expected ':' in ide object".into());
+		}
+		*i += 1;
+		let key = if kesc { &b""[..] } else { &b[ks..ke] };
+		if key == b"drives" {
+			small.extend_from_slice(b"\"drives\":");
+			skip_ws(b, i);
+			if b.get(*i) == Some(&b'[') {
+				*i += 1;
+				small.push(b'[');
+				let mut dfirst = true;
+				loop {
+					skip_ws(b, i);
+					if b.get(*i) == Some(&b']') {
+						*i += 1;
+						small.push(b']');
+						break;
+					}
+					if !dfirst {
+						small.push(b',');
+					}
+					dfirst = false;
+					let d = parse_drive_object(b, i, small, decode)?;
+					drives.push(d);
+					skip_ws(b, i);
+					match b.get(*i) {
+						Some(&b',') => *i += 1,
+						Some(&b']') => {
+							*i += 1;
+							small.push(b']');
+							break;
+						}
+						_ => return Err("expected ',' or ']' in ide.drives".into()),
+					}
+				}
+			} else {
+				let start = *i;
+				let end = skip_json_value(b, i)?;
+				small.extend_from_slice(&b[start..end]);
+			}
+		} else {
+			let end = skip_json_value(b, i)?;
+			small.extend_from_slice(&b[key_start..end]);
+		}
+		skip_ws(b, i);
+		match b.get(*i) {
+			Some(&b',') => *i += 1,
+			Some(&b'}') => {
+				*i += 1;
+				small.push(b'}');
+				return Ok(drives);
+			}
+			_ => return Err("expected ',' or '}' in ide object".into()),
+		}
+	}
+}
+
+/// Parses snapshot JSON metadata while streaming large `ide.drives[*].cowSectors` and
+/// `deviceDirtySectors` arrays directly into `ParsedIdeDrive` instead of `serde_json::Value`.
+fn parse_meta_fast(meta_bytes: &[u8], decode_sectors: bool) -> Result<(Value, Option<Vec<ParsedIdeDrive>>), String> {
+	if meta_bytes.len() < 64 * 1024 {
+		let meta: Value = serde_json::from_slice(meta_bytes).map_err(|e| format!("metadata JSON: {}", e))?;
+		return Ok((meta, None));
+	}
+	let mut i = 0usize;
+	skip_ws(meta_bytes, &mut i);
+	if meta_bytes.get(i) != Some(&b'{') {
+		let meta: Value = serde_json::from_slice(meta_bytes).map_err(|e| format!("metadata JSON: {}", e))?;
+		return Ok((meta, None));
+	}
+	i += 1;
+	let mut small = Vec::with_capacity(128 * 1024);
+	small.push(b'{');
+	let mut drives: Option<Vec<ParsedIdeDrive>> = None;
+	let mut first = true;
+	loop {
+		skip_ws(meta_bytes, &mut i);
+		if meta_bytes.get(i) == Some(&b'}') {
+			small.push(b'}');
+			break;
+		}
+		if !first {
+			small.push(b',');
+		}
+		first = false;
+		let key_start = i;
+		let (ks, ke, kesc) = scan_json_string(meta_bytes, &mut i)?;
+		skip_ws(meta_bytes, &mut i);
+		if meta_bytes.get(i) != Some(&b':') {
+			return Err("metadata JSON: expected ':'".into());
+		}
+		i += 1;
+		let key = if kesc { &b""[..] } else { &meta_bytes[ks..ke] };
+		if key == b"ide" {
+			small.extend_from_slice(b"\"ide\":");
+			drives = Some(parse_ide_object(meta_bytes, &mut i, &mut small, decode_sectors)?);
+		} else {
+			let end = skip_json_value(meta_bytes, &mut i)?;
+			small.extend_from_slice(&meta_bytes[key_start..end]);
+		}
+		skip_ws(meta_bytes, &mut i);
+		match meta_bytes.get(i) {
+			Some(&b',') => i += 1,
+			Some(&b'}') => {
+				small.push(b'}');
+				break;
+			}
+			_ => return Err("metadata JSON: expected ',' or '}'".into()),
+		}
+	}
+	let meta: Value = serde_json::from_slice(&small).map_err(|e| format!("metadata JSON: {}", e))?;
+	Ok((meta, drives))
+}
+
+/// Parses a VDS1 snapshot for `Machine::restore_inner`.
+///
+/// When `should_skip_ram(snap_ram_size)` returns true (because guest RAM will be mapped from a
+/// pre-built `.ram` file), the RAM page section is validated by length and skipped without
+/// touching its payloads in the VDS1 mapping.
+pub fn parse_for_restore<'a, F>(b: &'a [u8], should_skip_ram: F) -> Result<RestoreSnapshot<'a>, String>
+where
+	F: FnOnce(u64) -> bool,
+{
+	if b.len() < 24 || &b[0..4] != b"VDS1" {
+		return Err("not a VDS1 snapshot (bad magic)".into());
+	}
+	let version = u32_at(b, 4)?;
+	if version != 1 {
+		return Err(format!("unsupported VDS1 version {}", version));
+	}
+	let meta_len = u32_at(b, 8)? as usize;
+	let meta_end = 12usize.checked_add(meta_len).ok_or("metadata length out of bounds")?;
+	let meta_bytes = b.get(12..meta_end).ok_or("metadata length out of bounds")?;
+	let (meta, ide_drives) = parse_meta_fast(meta_bytes, true)?;
+	let ram_size = num(&meta["memory"], "ramSize");
+	let mut pos = meta_end;
+	let ram = if should_skip_ram(ram_size) {
+		skip_pages(b, &mut pos, "RAM")?;
+		Vec::new()
+	} else {
+		pages(b, &mut pos, "RAM")?
+	};
+	let vram = pages(b, &mut pos, "SVGA VRAM")?;
+	let vga_planes = pages(b, &mut pos, "VGA plane")?;
+	Ok(RestoreSnapshot { meta, ide_drives, ram_size, ram, vram, vga_planes })
+}
+
+/// Parses only `ramSize` and the RAM pages of a VDS1 snapshot (skipping IDE dirty sector
+/// decoding), for building a flat `.ram` cache image in `snapcache::write_ram`.
+pub fn parse_ram_image(b: &[u8]) -> Result<(u64, Vec<(u32, &[u8])>), String> {
+	if b.len() < 24 || &b[0..4] != b"VDS1" {
+		return Err("not a VDS1 snapshot (bad magic)".into());
+	}
+	let version = u32_at(b, 4)?;
+	if version != 1 {
+		return Err(format!("unsupported VDS1 version {}", version));
+	}
+	let meta_len = u32_at(b, 8)? as usize;
+	let meta_end = 12usize.checked_add(meta_len).ok_or("metadata length out of bounds")?;
+	let meta_bytes = b.get(12..meta_end).ok_or("metadata length out of bounds")?;
+	let (meta, _) = parse_meta_fast(meta_bytes, false)?;
+	let ram_size = num(&meta["memory"], "ramSize");
+	let mut pos = meta_end;
+	let ram = pages(b, &mut pos, "RAM")?;
+	Ok((ram_size, ram))
+}
+
+#[inline]
+pub fn is_zero_slice(page: &[u8]) -> bool {
+	is_zero_page(page)
 }
 
 pub fn parse(b: &[u8]) -> Result<Snapshot<'_>, String> {
@@ -263,5 +818,70 @@ mod tests {
 		let truncated = &bytes[..bytes.len() - 17];
 		let err = parse(truncated).unwrap_err();
 		assert!(err.contains("truncated"), "expected truncated error, got: {err}");
+	}
+
+	#[test]
+	fn parse_for_restore_skips_ram_and_streams_large_ide_dirty_sectors() {
+		let sector0 = vec![0xA5u8; 512];
+		let sector1 = vec![0x5Au8; 512];
+		let b64_0 = base64::engine::general_purpose::STANDARD.encode(&sector0);
+		let b64_1 = base64::engine::general_purpose::STANDARD.encode(&sector1);
+		let mut dirty: Vec<Value> = Vec::new();
+		for idx in 0..120u64 {
+			dirty.push(json!({ "lba": idx * 7, "dataB64": if idx % 2 == 0 { &b64_0 } else { &b64_1 } }));
+		}
+		// Add a fallback object with reversed keys and byte-array "data".
+		dirty.push(json!({ "data": [1, 2, 3, 4], "lba": 9999 }));
+
+		let meta = json!({
+			"version": 1,
+			"memory": { "ramSize": 16 * 1024 * 1024 },
+			"ide": {
+				"errorReg": 3,
+				"drives": [
+					{
+						"currentCylinders": 100,
+						"cowSectors": [{ "dataB64": b64_0, "lba": 42 }],
+						"deviceDirtySectors": dirty
+					},
+					null
+				]
+			}
+		});
+		let mut ram = vec![0u8; PAGE * 3];
+		ram[0] = 0x11;
+		ram[PAGE * 2] = 0x22;
+		let mut vram = vec![0u8; PAGE];
+		vram[5] = 0x77;
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let bytes = serialize(&meta, &ram, &vram, &planes).unwrap();
+
+		let snap = parse_for_restore(&bytes, |sz| sz == 16 * 1024 * 1024).unwrap();
+		assert_eq!(snap.ram_size, 16 * 1024 * 1024);
+		assert!(snap.ram.is_empty(), "RAM section should be skipped when backing matches");
+		assert_eq!(snap.vram.len(), 1);
+		assert_eq!(snap.vram[0].1[5], 0x77);
+		assert_eq!(snap.meta["ide"]["errorReg"], 3);
+		assert_eq!(snap.meta["ide"]["drives"][0]["currentCylinders"], 100);
+		assert!(snap.meta["ide"]["drives"][1].is_null());
+
+		let drives = snap.ide_drives.expect("metadata >= 64 KiB should stream IDE drives");
+		assert_eq!(drives.len(), 2);
+		assert_eq!(drives[0].cow.len(), 1);
+		assert_eq!(drives[0].cow[0].lba, 42);
+		assert_eq!(drives[0].cow[0].data.as_slice(), &sector0[..]);
+		assert_eq!(drives[0].device_dirty.len(), 121);
+		assert_eq!(drives[0].device_dirty[0].lba, 0);
+		assert_eq!(drives[0].device_dirty[0].data.as_slice(), &sector0[..]);
+		assert_eq!(drives[0].device_dirty[1].lba, 7);
+		assert_eq!(drives[0].device_dirty[1].data.as_slice(), &sector1[..]);
+		assert_eq!(drives[0].device_dirty[120].lba, 9999);
+		assert_eq!(drives[0].device_dirty[120].data.as_slice(), &[1, 2, 3, 4]);
+
+		let (ram_sz, ram_pages) = parse_ram_image(&bytes).unwrap();
+		assert_eq!(ram_sz, 16 * 1024 * 1024);
+		assert_eq!(ram_pages.len(), 2);
+		assert_eq!(ram_pages[0].0, 0);
+		assert_eq!(ram_pages[1].0, 2);
 	}
 }

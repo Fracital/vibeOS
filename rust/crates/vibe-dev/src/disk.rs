@@ -228,6 +228,41 @@ impl Disk {
 			}
 		}
 	}
+
+	/// Batch-applies pre-parsed dirty sector records under a single overlay lock.
+	pub fn apply_dirty_parsed(&mut self, sectors: &[crate::snapshot::ParsedSector]) {
+		if sectors.is_empty() {
+			return;
+		}
+		let mut guard = self.lock();
+		let d = &mut *guard;
+		let ra_start = d.ra_start_lba;
+		let ra_end = ra_start.saturating_add(d.ra_sectors as u64);
+		d.overlay.reserve(sectors.len());
+		for entry in sectors {
+			match &entry.data {
+				crate::snapshot::SectorPayload::Fixed(s) => {
+					if d.ra_sectors > 0 && entry.lba >= ra_start && entry.lba < ra_end {
+						let off = (entry.lba - ra_start) as usize * 512;
+						d.ra_buf[off..off + 512].copy_from_slice(s);
+					}
+					d.overlay.insert(entry.lba, *s);
+				}
+				crate::snapshot::SectorPayload::Bytes(data) => {
+					for (i, chunk) in data.chunks(512).enumerate() {
+						let cur_lba = entry.lba + i as u64;
+						let mut s = [0u8; 512];
+						s[..chunk.len()].copy_from_slice(chunk);
+						if d.ra_sectors > 0 && cur_lba >= ra_start && cur_lba < ra_end {
+							let off = (cur_lba - ra_start) as usize * 512;
+							d.ra_buf[off..off + 512].copy_from_slice(&s);
+						}
+						d.overlay.insert(cur_lba, s);
+					}
+				}
+			}
+		}
+	}
 }
 
 #[cfg(test)]

@@ -209,16 +209,16 @@ pub fn resolve_snapshot(spec: &str) -> Result<PathBuf, String> {
 /// Writes the flat RAM image for `vds` to `ram` (through a temporary name). False when the
 /// snapshot does not parse or the write fails.
 fn write_ram(vds: &[u8], ram: &Path) -> bool {
-	let Ok(snap) = vibe_dev::snapshot::parse(vds) else { return false };
+	let Ok((raw_ram_size, ram_pages)) = vibe_dev::snapshot::parse_ram_image(vds) else { return false };
 	// same floor as Machine::restore: the HLE BIOS needs the first MiB plus the HMA
-	let size = (vibe_dev::snapshot::num(&snap.meta["memory"], "ramSize")).max(0x11_0000);
+	let size = raw_ram_size.max(0x11_0000);
 	let tmp = ram.with_extension(format!("ram.{}.tmp", std::process::id()));
 	let ok = (|| -> std::io::Result<()> {
 		let f = File::create(&tmp)?;
 		f.set_len(size)?;
-		for (idx, data) in &snap.ram {
+		for (idx, data) in &ram_pages {
 			let off = *idx as u64 * vibe_dev::snapshot::PAGE as u64;
-			if off + data.len() as u64 <= size && data.iter().any(|b| *b != 0) {
+			if off + data.len() as u64 <= size && !vibe_dev::snapshot::is_zero_slice(data) {
 				f.write_all_at(data, off)?;
 			}
 		}
@@ -279,6 +279,14 @@ fn load_inner(spec: &str) -> Result<(SnapBytes, Origin, Option<PathBuf>), String
 				}
 			}
 		}
+	}
+	if let Some(ref c) = kept {
+		drop(out);
+		if let Ok(m) = map(c) {
+			return Ok((SnapBytes::Mapped(m), Origin::Decoded, kept));
+		}
+		let v = std::fs::read(c).map_err(|e| format!("{}: {e}", c.display()))?;
+		return Ok((SnapBytes::Owned(v), Origin::Decoded, kept));
 	}
 	Ok((SnapBytes::Owned(out), Origin::Decoded, kept))
 }
