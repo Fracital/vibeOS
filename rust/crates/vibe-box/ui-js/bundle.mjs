@@ -28,6 +28,7 @@ const SHIMS = {
 	'/src/dom/vibebox/vibeDosBridge': 'shims/vibeDosBridge.ts',
 	'/src/dom/vibebox/vibeRustEngine': 'shims/vibeRustEngine.ts',
 	'/src/dom/vibebox/vibeNativeWinSession': 'shims/vibeNativeWinSession.ts',
+	'/src/dom/vibebox/v86Session': 'shims/v86Session.ts',
 	'/src/dom/vibebox/vmBootPrefetch': 'shims/vmBootPrefetch.ts',
 	'/src/dom/vmDiskMount': 'shims/vmDiskMount.ts',
 	'/src/dom/fileManager': 'shims/fileManager.ts',

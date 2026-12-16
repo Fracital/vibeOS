@@ -43,6 +43,7 @@ function createDefaultWorker(): V86WorkerLike {
 export class V86WorkerEmulator implements V86InstanceLike {
 	private worker: V86WorkerLike | null = null;
 	private readonly listeners = new Map<string, Set<Listener>>();
+	private readonly earlyEvents: Array<{ event: string; data: unknown }> = [];
 	private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 	private nextId = 1;
 	private instructions = 0;
@@ -103,7 +104,18 @@ export class V86WorkerEmulator implements V86InstanceLike {
 
 	private emit(event: string, data: unknown): void {
 		const set = this.listeners.get(event);
-		if (!set) return;
+		if (!set || set.size === 0) {
+			if (
+				event === 'emulator-ready' ||
+				event === 'download-error' ||
+				event === 'screen-set-size-graphical' ||
+				event === 'screen-set-size-text' ||
+				event === 'mouse-enable'
+			) {
+				this.earlyEvents.push({ event, data });
+			}
+			return;
+		}
 		for (const fn of [...set]) fn(data);
 	}
 
@@ -245,6 +257,18 @@ export class V86WorkerEmulator implements V86InstanceLike {
 		let set = this.listeners.get(event);
 		if (!set) this.listeners.set(event, (set = new Set()));
 		set.add(listener);
+		if (this.earlyEvents.length > 0) {
+			const remaining: Array<{ event: string; data: unknown }> = [];
+			for (const queued of this.earlyEvents) {
+				if (queued.event === event) {
+					listener(queued.data);
+				} else {
+					remaining.push(queued);
+				}
+			}
+			this.earlyEvents.length = 0;
+			this.earlyEvents.push(...remaining);
+		}
 	}
 
 	remove_listener(event: string, listener: Listener): void {
