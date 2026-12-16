@@ -6,6 +6,7 @@ import '../gtkMenubar.css';
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { assetUrl } from '../types';
 import { isWindowInteractivelyMovingOrResizing } from '../xfwmBehavior';
+import { mapClientToGuestCoords } from '../../dos/mouseSync';
 import { QMainWindow, QStatusBar } from '../../vqt/widgets';
 import {
 	STATIC_VIBEDOS_PREVIEWS,
@@ -755,9 +756,56 @@ export function launchVmRuntime(
 				setImportantCursor(screenEl, cur);
 				setImportantCursor(viewport, cur);
 				setImportantCursor(centralWrap, cur);
+				setImportantCursor(mainWin.element, cur);
 				setImportantCursor(seamlessCanvas, cur || 'inherit');
 				protectGuestWindowLayer();
 			};
+			// Forward pointer moves/clicks on the bottom statusbar chin (whose pointer-events: none
+			// background falls through to mainWin.element) to VibeDosSession with clamped guest coords
+			// so hovering the bottom chin never loses guest mouse activity.
+			let lastChinMouseMs = 0;
+			const forwardChinPointer = (ev: PointerEvent, edge: 'move' | 'down' | 'up'): void => {
+				if (closed || !mouseIntegration || !emulatorReady || session.isPaused() || !session.isRunning()) return;
+				if (!(session instanceof VibeDosSession)) return;
+				if (isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
+				if (childDialogs.hasOpen() || miniMenubar?.isOpen()) return;
+				if (
+					ev.target !== mainWin.element &&
+					ev.target !== centralWrap &&
+					ev.target !== viewport &&
+					ev.target !== screenEl
+				) {
+					return;
+				}
+				const now = performance.now();
+				if (edge === 'move' && now - lastChinMouseMs < 8) return;
+				lastChinMouseMs = now;
+				const displayEl = screenEl.querySelector<HTMLElement>('iframe.vibebox-runner-frame') ?? viewport;
+				const rect = displayEl.getBoundingClientRect();
+				if (rect.width <= 0 || rect.height <= 0) return;
+				const native = session.getNativeDisplaySize();
+				if (native.width <= 0 || native.height <= 0) return;
+				const fitMode: 'contain' | 'fill' = scaledMode ? 'fill' : 'contain';
+				const mapped = mapClientToGuestCoords(
+					ev.clientX,
+					ev.clientY,
+					rect,
+					native.width,
+					native.height,
+					fitMode
+				);
+				const btnBit = ev.button === 0 ? 1 : ev.button === 2 ? 2 : ev.button === 1 ? 4 : 0;
+				let buttons = ev.buttons & 0x07;
+				if (edge === 'down') buttons |= btnBit;
+				else if (edge === 'up') buttons &= ~btnBit;
+				session.sendMouse(mapped.x, mapped.y, buttons);
+			};
+			const onChinPointerMove = (ev: PointerEvent): void => forwardChinPointer(ev, 'move');
+			const onChinPointerDown = (ev: PointerEvent): void => forwardChinPointer(ev, 'down');
+			const onChinPointerUp = (ev: PointerEvent): void => forwardChinPointer(ev, 'up');
+			mainWin.element.addEventListener('pointermove', onChinPointerMove);
+			mainWin.element.addEventListener('pointerdown', onChinPointerDown);
+			mainWin.element.addEventListener('pointerup', onChinPointerUp);
 			const cursorStyleObserver = new MutationObserver(syncGuestCursorToContainers);
 			cursorStyleObserver.observe(canvasScreen, { attributes: true, attributeFilter: ['style'] });
 			const guestLayerObserver = new MutationObserver((mutations) => {
@@ -1331,7 +1379,7 @@ export function launchVmRuntime(
 			};
 
 			const focusVmDisplay = (): void => {
-				if (closed || childDialogs.hasOpen()) return;
+				if (closed || childDialogs.hasOpen() || isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
 				if (typeof session.focus === 'function') session.focus();
 				else screenEl.focus({ preventScroll: true });
 				session.setFocused(true);
@@ -2234,7 +2282,13 @@ export function launchVmRuntime(
 					return;
 				}
 				applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					!activelyResizing &&
+					!isWindowInteractivelyMovingOrResizing(winEl) &&
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 			});
@@ -2258,6 +2312,10 @@ export function launchVmRuntime(
 						}
 					} else if (pendingHintTarget && vpW > 0 && vpH > 0) {
 						scheduleGuestResizeHint(vpW, vpH, true);
+					}
+					applyDisplayScale(true);
+					if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+						focusVmDisplay();
 					}
 				}
 				wasInteractivelyResizing = active;
@@ -5558,6 +5616,9 @@ export function launchVmRuntime(
 				window.removeEventListener('keyup', onWindowKeyUp, true);
 				window.removeEventListener('blur', onWindowBlur);
 				window.removeEventListener('resize', onHostWindowResize);
+				mainWin.element.removeEventListener('pointermove', onChinPointerMove);
+				mainWin.element.removeEventListener('pointerdown', onChinPointerDown);
+				mainWin.element.removeEventListener('pointerup', onChinPointerUp);
 				viewportResizeObserver.disconnect();
 				windowResizeClassObserver.disconnect();
 				cursorStyleObserver.disconnect();

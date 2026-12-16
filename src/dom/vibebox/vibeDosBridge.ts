@@ -2039,7 +2039,31 @@ export class VibeDosSession implements VmSession {
 		}
 	}
 
+	private applyHostCursorToContainers(cursor: string): void {
+		const anchor = this.iframe ?? this.screenContainer;
+		if (!anchor) return;
+		const targets: Array<HTMLElement | null> = [
+			this.iframe,
+			this.screenContainer,
+			anchor.closest<HTMLElement>('.vibebox-screen'),
+			anchor.closest<HTMLElement>('.vibebox-viewport'),
+			anchor.closest<HTMLElement>('.vibebox-runtime-central'),
+			anchor.closest<HTMLElement>('.vibebox-runtime'),
+		];
+		const seen = new Set<HTMLElement>();
+		for (const el of targets) {
+			if (!el || seen.has(el)) continue;
+			seen.add(el);
+			if (cursor) {
+				el.style.setProperty('cursor', cursor, 'important');
+			} else {
+				el.style.removeProperty('cursor');
+			}
+		}
+	}
+
 	private unmountIframe(iframe: HTMLIFrameElement, container: HTMLElement | null): void {
+		this.applyHostCursorToContainers('');
 		if (iframe.parentNode) {
 			iframe.parentNode.removeChild(iframe);
 		}
@@ -2605,6 +2629,10 @@ export class VibeDosSession implements VmSession {
 
 		'mouse-cursor': () => {
 			// Guest hardware cursor sprites are rendered directly inside vibedos-host.
+		},
+
+		'host-cursor': (msg) => {
+			this.applyHostCursorToContainers(msg.cursor);
 		},
 
 		'seamless-frame': (msg) => {

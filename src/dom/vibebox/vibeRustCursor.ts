@@ -1164,6 +1164,8 @@ export class RustCursor {
 			if (viewport) this.applyStyleCursor(viewport, value);
 			const central = el.closest<HTMLElement>('.vibebox-runtime-central');
 			if (central) this.applyStyleCursor(central, value);
+			const runtime = el.closest<HTMLElement>('.vibebox-runtime');
+			if (runtime) this.applyStyleCursor(runtime, value);
 		}
 	}
 

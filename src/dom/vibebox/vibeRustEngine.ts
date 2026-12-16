@@ -1160,7 +1160,7 @@ export class VibeRustSession implements VmSession {
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
 			const p = guestXY(ev);
 			if (!p) return;
-			if (!p.inside && this.buttons === 0) return;
+			if (!p.inside && this.buttons === 0 && ev.currentTarget === this.canvas) return;
 			if (p.x === lastSentX && p.y === lastSentY && this.buttons === lastSentButtons) return;
 			const now = performance.now();
 			if (ev.type === 'pointerenter' || now - lastMoveSentAt >= MOVE_COALESCE_MS) {
@@ -1264,6 +1264,20 @@ export class VibeRustSession implements VmSession {
 		canvas.addEventListener('wheel', onWheel, { passive: false });
 		canvas.addEventListener('contextmenu', onContext);
 		canvas.addEventListener('auxclick', onAuxClick);
+		const viewportEl = container.closest<HTMLElement>('.vibebox-viewport');
+		const onViewportMarginMove = (ev: PointerEvent): void => {
+			if (ev.target === canvas) return;
+			onMove(ev);
+		};
+		const onViewportMarginButtons = (ev: PointerEvent): void => {
+			if (ev.target === canvas) return;
+			onButtons(ev);
+		};
+		if (viewportEl) {
+			viewportEl.addEventListener('pointermove', onViewportMarginMove);
+			viewportEl.addEventListener('pointerdown', onViewportMarginButtons);
+			viewportEl.addEventListener('pointerup', onViewportMarginButtons);
+		}
 		const onPointerLockChange = (): void => {
 			const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
 			this.syncHostDomCursor(!locked);
@@ -1290,6 +1304,11 @@ export class VibeRustSession implements VmSession {
 			cv.removeEventListener('wheel', onWheel);
 			cv.removeEventListener('contextmenu', onContext);
 			cv.removeEventListener('auxclick', onAuxClick);
+			if (viewportEl) {
+				viewportEl.removeEventListener('pointermove', onViewportMarginMove);
+				viewportEl.removeEventListener('pointerdown', onViewportMarginButtons);
+				viewportEl.removeEventListener('pointerup', onViewportMarginButtons);
+			}
 			document.removeEventListener('mousemove', sendLockedMove);
 			document.removeEventListener('pointerlockchange', onPointerLockChange);
 			window.removeEventListener('blur', releaseOnBlur);

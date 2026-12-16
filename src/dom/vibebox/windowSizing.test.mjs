@@ -250,3 +250,20 @@ test('guest resize hint delay is 0 ms for maximize/restore/drag-end and debounce
 	assert.equal(computeGuestResizeHintDelay(GUEST_RESIZE_HINT_INTERVAL_MS, false), GUEST_RESIZE_HINT_INTERVAL_MS);
 	assert.equal(computeGuestResizeHintDelay(20, false), GUEST_RESIZE_HINT_INTERVAL_MS);
 });
+
+test('runtime.ts never steals iframe focus during interactive window resize (prevents Win 3.1 / classic VM resize drag abort)', async () => {
+	const { readFileSync } = await import('node:fs');
+	const src = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
+	assert.match(
+		src,
+		/const focusVmDisplay = \(\): void => \{\s*if \(closed \|\| childDialogs\.hasOpen\(\) \|\| isWindowInteractivelyMovingOrResizing\(windowHandle\.element\)\) return;/
+	);
+	assert.match(
+		src,
+		/!activelyResizing &&\s*!isWindowInteractivelyMovingOrResizing\(winEl\) &&\s*windowHandle\.element\.classList\.contains\('is-focused'\)/
+	);
+	assert.match(
+		src,
+		/if \(wasInteractivelyResizing && !active\) \{[\s\S]*?applyDisplayScale\(true\);[\s\S]*?focusVmDisplay\(\);/
+	);
+});

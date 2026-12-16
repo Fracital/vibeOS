@@ -1868,6 +1868,7 @@
 	align-items: center;
 	overflow: hidden;
 	white-space: nowrap;
+	cursor: var(--vo-cursor-default, default) !important;
 }
 
 .vibebox-runtime-menubar .vo-gtk-menubar-item {
@@ -1884,6 +1885,7 @@
 	line-height: 20px;
 	white-space: nowrap;
 	outline: none;
+	cursor: var(--vo-cursor-default, default) !important;
 }
 
 .vibebox-runtime-menubar .vo-gtk-menubar-item:hover {

@@ -268,6 +268,10 @@ export type RunnerToHostMsg =
 		rgba: Uint8Array | null;
 	}
 	| {
+		type: 'host-cursor';
+		cursor: string;
+	}
+	| {
 		type: 'seamless-frame';
 		width: number;
 		height: number;

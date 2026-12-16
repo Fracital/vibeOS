@@ -128,6 +128,7 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 		if (popupTimer != null) clearTimeout(popupTimer);
 		popupTimer = null;
 	};
+	let lastPopupSignature = '';
 	const hidePopup = (): void => {
 		clearTimer();
 		if (overlay.hidden && !popupGroup && !popupMode) return;
@@ -135,6 +136,7 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 		overlay.replaceChildren();
 		popupGroup = null;
 		popupMode = null;
+		lastPopupSignature = '';
 		for (const rec of buttons.values()) {
 			if (rec.expanded !== 'false') {
 				rec.expanded = 'false';
@@ -144,7 +146,7 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 	};
 	const scheduleHide = (): void => {
 		clearTimer();
-		popupTimer = setTimeout(() => hidePopup(), 90);
+		popupTimer = setTimeout(() => hidePopup(), 160);
 	};
 	const setPinned = (id: string, value: boolean): void => {
 		pinned = pinned.filter((entry) => entry !== id);
@@ -244,8 +246,21 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 			hidePopup();
 			return;
 		}
-		overlay.replaceChildren();
 		const launcher = launchers.get(id);
+		const isPinned = pinned.includes(id);
+		const nextSignature =
+			`${mode}\x1e${id}\x1e${isPinned ? 1 : 0}\x1e${launcher?.title ?? ''}\x1e` +
+			instances
+				.map(
+					(item) =>
+						`${item.id}\x1f${item.title}\x1f${item.icon}\x1f${item.isActive() ? 1 : 0}\x1f${item.isMinimized() ? 1 : 0}`
+				)
+				.join('\x1e');
+		if (nextSignature === lastPopupSignature) {
+			return;
+		}
+		lastPopupSignature = nextSignature;
+		overlay.replaceChildren();
 		if (mode === 'preview') {
 			const heading = create('div', 'vo-docklike-popup-heading', launcher?.title || instances[0]?.title || id);
 			overlay.append(heading, ...instances.map((item) => windowRow(item, true)));

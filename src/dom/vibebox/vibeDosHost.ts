@@ -860,6 +860,7 @@ class VibeDosHostApp {
 	} | null = null;
 	private lastViewportFitKey = '';
 	private lastAppliedCursor = '';
+	private lastSentHostCssCursor = '';
 	private lastCursorHiddenClass: boolean | null = null;
 	private lastGuestCursorActiveClass: boolean | null = null;
 	private lastSentPointerInside: boolean | null = null;
@@ -3430,6 +3431,16 @@ class VibeDosHostApp {
 			if (document.body) document.body.style.setProperty('cursor', cursor, 'important');
 			if (document.documentElement) document.documentElement.style.setProperty('cursor', cursor, 'important');
 		}
+		// Keep the parent VM viewport and bottom statusbar chin synced to the active guest cursor
+		// even when the pointer crosses out of the iframe onto the bottom statusbar margin.
+		const parentCursor =
+			live && this.hostDomCursorActive && picked && !locked
+				? (this.cssCursorFor(picked.bitmap) ?? cursor)
+				: cursor;
+		if (this.lastSentHostCssCursor !== parentCursor) {
+			this.lastSentHostCssCursor = parentCursor;
+			this.postToParent({ type: 'host-cursor', cursor: parentCursor });
+		}
 
 		if (showOverlay && picked) {
 			const { bitmap, kind } = picked;
@@ -3800,7 +3811,7 @@ class VibeDosHostApp {
 				this.pointerInsideVideo = mapped.inside;
 				this.updateCanvasCursor();
 			}
-			if (!mapped.inside && edge === 'move' && buttons === 0) {
+			if (!mapped.inside && !this.pointerInsideContainer && edge === 'move' && buttons === 0) {
 				return;
 			}
 			const isButtonEdge = edge === 'down' || edge === 'up';
@@ -3818,13 +3829,15 @@ class VibeDosHostApp {
 			this.pointerInsideContainer = true;
 			forwardMouse(event, 'enter');
 		};
-		this.onCanvasPointerLeave = () => {
-			if (this.seamlessMode && this.port) {
+		this.onCanvasPointerLeave = (event: PointerEvent) => {
+			const staysInContainer =
+				event.relatedTarget instanceof Node && this.container.contains(event.relatedTarget);
+			if (this.seamlessMode && this.port && !staysInContainer) {
 				this.lastSeamlessPointerSentMs = performance.now();
 				this.postToParent({ type: 'seamless-pointer', normX: -1, normY: -1 });
 			}
 			this.pointerInsideVideo = false;
-			if (!this.isPointerLocked()) {
+			if (!this.isPointerLocked() && !staysInContainer) {
 				this.pointerInsideContainer = false;
 				this.hideVirtualCursor();
 			}
@@ -3914,10 +3927,13 @@ class VibeDosHostApp {
 			},
 			{ passive: false }
 		);
-		this.container.addEventListener('pointerenter', () => {
+		this.container.addEventListener('pointerenter', (event: PointerEvent) => {
 			if (!this.pointerInsideContainer) {
 				this.pointerInsideContainer = true;
 				this.updateCanvasCursor();
+			}
+			if (event.target !== this.canvas) {
+				forwardMouse(event, 'enter');
 			}
 		});
 		this.container.addEventListener('pointermove', (event: PointerEvent) => {
@@ -3926,6 +3942,7 @@ class VibeDosHostApp {
 				this.pointerInsideContainer = true;
 				this.updateCanvasCursor();
 			}
+			forwardMouse(event, 'move');
 		});
 		this.container.addEventListener('pointerleave', () => {
 			this.pointerInsideContainer = false;
@@ -3943,7 +3960,9 @@ class VibeDosHostApp {
 				if (this.running && !this.paused && this.mouseEnabled) {
 					this.lockMouse();
 				}
+				return;
 			}
+			forwardMouse(event, 'down');
 		});
 
 		window.addEventListener('pointerup', (event: PointerEvent) => {

@@ -1007,3 +1007,46 @@ test('ModernGuestCursorState.suppressImmediately blanks on tick 0 in a single ca
 	assert.ok(ram.subarray(customMaskPa, customMaskPa + 32).every((b) => b === 0xff));
 	assert.ok(ram.subarray(customMaskPa + 32, customMaskPa + 64).every((b) => b === 0x00));
 });
+
+test('bottom-chin container cursor continuity keeps guest cursor and pointer activity across letterbox and statusbar chin', async () => {
+	const { readFileSync } = await import('node:fs');
+	const hostSrc = readFileSync(new URL('./vibeDosHost.ts', import.meta.url), 'utf8');
+	const bridgeSrc = readFileSync(new URL('./vibeDosBridge.ts', import.meta.url), 'utf8');
+	const runtimeSrc = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
+	const cssSrc = readFileSync(new URL('./vibebox.css', import.meta.url), 'utf8');
+
+	// 1. vibeDosHost.ts: leaving canvas into #screen_container margin keeps pointerInsideContainer true
+	//    and forwards clamped moves/clicks while syncing host-cursor to the parent.
+	assert.match(hostSrc, /const staysInContainer =\s*event\.relatedTarget instanceof Node && this\.container\.contains\(event\.relatedTarget\);/);
+	assert.match(hostSrc, /if \(!this\.isPointerLocked\(\) && !staysInContainer\)/);
+	assert.match(hostSrc, /if \(!mapped\.inside && !this\.pointerInsideContainer && edge === 'move' && buttons === 0\)/);
+	assert.match(hostSrc, /this\.postToParent\(\{ type: 'host-cursor', cursor: parentCursor \}\)/);
+
+	// 2. vibeDosBridge.ts: mirrors host-cursor onto iframe, viewport, central, and .vibebox-runtime (parent of .vibebox-statusbar).
+	assert.match(bridgeSrc, /'host-cursor': \(msg\) => \{/);
+	assert.match(bridgeSrc, /anchor\.closest<HTMLElement>\('\.vibebox-runtime'\)/);
+
+	// 3. runtime.ts: mirrors cursor onto mainWin.element and forwards bottom-chin pointer events to VibeDosSession.
+	assert.match(runtimeSrc, /setImportantCursor\(mainWin\.element, cur\);/);
+	assert.match(runtimeSrc, /const forwardChinPointer = \(ev: PointerEvent, edge: 'move' \| 'down' \| 'up'\): void => \{/);
+	assert.match(runtimeSrc, /mainWin\.element\.addEventListener\('pointermove', onChinPointerMove\);/);
+
+	// 4. RustCursor mirrors onto .vibebox-runtime as well as screen/viewport/central.
+	const { central, viewport, screen, canvas } = makeFakeHierarchy();
+	const runtimeEl = {
+		classes: ['vibebox-runtime'],
+		parent: null,
+		style: central.style,
+		closest(selector) {
+			const cls = selector.startsWith('.') ? selector.slice(1) : selector;
+			return this.classes.includes(cls) ? this : null;
+		},
+	};
+	central.parent = runtimeEl;
+	const rc = new RustCursor(() => canvas, false, false, true);
+	rc.refresh();
+	assert.equal(runtimeEl.style.getProperty('cursor')?.value, 'none');
+
+	// 5. Top menubar keeps host default cursor while bottom statusbar chin inherits guest cursor.
+	assert.match(cssSrc, /\.vibebox-runtime-menubar\.vo-gtk-menubar \{[\s\S]*?cursor:\s*var\(--vo-cursor-default, default\) !important;/);
+});
