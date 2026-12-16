@@ -21,7 +21,7 @@ import { vbIconUrl } from './wizard';
 import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
 import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
-import { VibeNativeWinSession, isNativeWinPreset } from './vibeNativeWinSession';
+import { VibeNativeWinSession } from './vibeNativeWinSession';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { activeVmSessions, type VmSession } from './session';
@@ -62,9 +62,9 @@ function activeNativeEngineLabel(s: VmSession): string | null {
 	return null;
 }
 
-// Native Windows desktop (vibe-win in vibe-wasm) is the sole default engine for all
-// Windows editions everywhere (including web browsers). Non-Windows presets (DOS, Linux,
-// ReactOS, BSD, KolibriOS) boot on VibeRustSession (vibe-dev on vibe-cpu).
+// Real full-system x86 emulation (VibeRustSession / VibeDosSession) is the default engine
+// for all VMs, including every Windows edition. VibeNativeWinSession is only used when
+// explicitly selected via requestedEngine === 'native'.
 export function createVmSession(
 	vm: VmConfig,
 	cold = false,
@@ -76,7 +76,7 @@ export function createVmSession(
 	if (requestedEngine === 'ts') {
 		return new VibeDosSession(vm);
 	}
-	if (requestedEngine === 'native' || isNativeWinPreset(vm)) {
+	if (requestedEngine === 'native') {
 		return new VibeNativeWinSession(vm);
 	}
 	const reason = rustEngineFallbackReason(vm, { cold });
@@ -380,8 +380,7 @@ export function launchVmRuntime(
 	if (!initialVm) return null;
 
 	let vm: VmConfig = initialVm;
-	let selectedEngineOverride: SwitchableNativeEngine | undefined =
-		isNativeWinPreset(vm) ? 'native' : undefined;
+	let selectedEngineOverride: SwitchableNativeEngine | undefined = undefined;
 	let session: VmSession = createVmSession(
 		vm,
 		Boolean(callbacks?.cold || callbacks?.restoreSnapshotBytes || (!callbacks?.cold && vibeBoxStore.getSuspendedState(vmId))),
