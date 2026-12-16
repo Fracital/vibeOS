@@ -128,6 +128,8 @@ pub struct Hw {
 	pub balloon: BalloonController,
 	/// Nanosecond accumulator for periodic ChunkedRam zero-page reclamation.
 	balloon_reclaim_ns: u64,
+	/// Virtual timestamp (`now_ns`) of the last 1 Hz RTC Update-Ended Interrupt (UIE, reg B bit 4).
+	rtc_uie_last_ns: u64,
 	/// PIT Channel 2 gate (port 0x61 bit 0), armed flag, and OUT state (port 0x61 bit 5)
 	/// for fast HAL/bootloader timer calibration loops.
 	pit2_gate: bool,
@@ -881,6 +883,22 @@ impl Hw {
 			}
 		}
 		self.service();
+	}
+
+	/// Fires RTC periodic interrupts (`0x40`) on timer ticks and gates RTC update-ended
+	/// interrupts (`0x10` UIE) to 1 Hz virtual time (`now_ns` delta >= 1_000_000_000 ns).
+	pub fn tick_rtc(&mut self) -> bool {
+		const RTC_UIE_PERIOD_NS: u64 = 1_000_000_000;
+		let allow_uie = if self.now_ns.saturating_sub(self.rtc_uie_last_ns) >= RTC_UIE_PERIOD_NS {
+			self.rtc_uie_last_ns = self.rtc_uie_last_ns.saturating_add(RTC_UIE_PERIOD_NS);
+			if self.now_ns.saturating_sub(self.rtc_uie_last_ns) >= RTC_UIE_PERIOD_NS {
+				self.rtc_uie_last_ns = self.now_ns;
+			}
+			true
+		} else {
+			false
+		};
+		self.chip.tick_rtc_with_uie(allow_uie)
 	}
 
 	/// The MMIO devices past the end of RAM: (region, offset).
@@ -2263,6 +2281,7 @@ impl Machine {
 			kbd_watchdog_ns: 0,
 			balloon: BalloonController::default(),
 			balloon_reclaim_ns: 0,
+			rtc_uie_last_ns: 0,
 			pit2_gate: false,
 			pit2_armed: false,
 			pit2_out: false,
@@ -2631,6 +2650,7 @@ impl Machine {
 			kbd_watchdog_ns: 0,
 			balloon: BalloonController::default(),
 			balloon_reclaim_ns: 0,
+			rtc_uie_last_ns: guest_time_ns,
 			pit2_gate: false,
 			pit2_armed: false,
 			pit2_out: false,
@@ -2780,22 +2800,22 @@ impl Machine {
 		if ticks <= 0 {
 			return dt_ns;
 		}
-		let chip = &mut self.board.hw.chip;
 		// fire channel 0 once per elapsed period, at most a few times per call so a stalled
 		// host does not queue a burst the guest can only see as one IRQ anyway
 		let mut left = ticks;
 		let mut fired = 0;
 		while left > 0 {
-			let step = left.min(chip.pit.ticks_to_fire());
+			let hw = &mut self.board.hw;
+			let step = left.min(hw.chip.pit.ticks_to_fire());
 			left -= step;
-			if chip.pit.tick(step) {
-				chip.raise_irq(0);
-				chip.tick_rtc();
+			if hw.chip.pit.tick(step) {
+				hw.chip.raise_irq(0);
+				hw.tick_rtc();
 				fired += 1;
 				if fired >= 4 {
 					// drop the rest of the backlog
-					let rest = left % chip.pit.ticks_to_fire().max(1);
-					chip.pit.tick(rest);
+					let rest = left % hw.chip.pit.ticks_to_fire().max(1);
+					hw.chip.pit.tick(rest);
 					break;
 				}
 			}
@@ -3457,10 +3477,10 @@ impl Machine {
 					let wait_ns = wait.ceil().max(1.0) as u64;
 					let pit_wait = self.board.hw.chip.pit.ticks_to_fire();
 					let t = ((wait * PIT_HZ / 1e9).ceil() as i64).clamp(1, pit_wait);
-					let chip = &mut self.board.hw.chip;
-					if chip.pit.tick(t) {
-						chip.raise_irq(0);
-						chip.tick_rtc();
+					let hw = &mut self.board.hw;
+					if hw.chip.pit.tick(t) {
+						hw.chip.raise_irq(0);
+						hw.tick_rtc();
 					}
 					let next_tsc = effective_tsc(&self.cpu).wrapping_add(wait_ns.saturating_mul(3));
 					set_effective_tsc(&mut self.cpu, next_tsc);
@@ -3495,11 +3515,11 @@ impl Machine {
 			let k = self.run_slice((n - done).min(slice));
 			done += k;
 			let pit_ticks = (k / 1000).max(1) as i64;
-			let chip = &mut self.board.hw.chip;
-			if chip.pit.tick(pit_ticks) {
-				chip.raise_irq(0);
-				chip.tick_rtc();
-				self.board.hw.service();
+			let hw = &mut self.board.hw;
+			if hw.chip.pit.tick(pit_ticks) {
+				hw.chip.raise_irq(0);
+				hw.tick_rtc();
+				hw.service();
 			}
 			if self.all_cpus_halted() {
 				// warp to the next timer interrupt (PIT, local APIC or HPET)
@@ -3507,10 +3527,10 @@ impl Machine {
 				let wait_ns = wait.ceil().max(1.0) as u64;
 				let pit_wait = self.board.hw.chip.pit.ticks_to_fire();
 				let t = ((wait * PIT_HZ / 1e9).ceil() as i64).clamp(1, pit_wait);
-				let chip = &mut self.board.hw.chip;
-				if chip.pit.tick(t) {
-					chip.raise_irq(0);
-					chip.tick_rtc();
+				let hw = &mut self.board.hw;
+				if hw.chip.pit.tick(t) {
+					hw.chip.raise_irq(0);
+					hw.tick_rtc();
 				}
 				let next_tsc = effective_tsc(&self.cpu).wrapping_add(wait_ns.saturating_mul(3));
 				set_effective_tsc(&mut self.cpu, next_tsc);
@@ -4610,5 +4630,55 @@ mod tests {
 		assert_eq!(resumed.guest_cpu_count(), 32);
 		assert_eq!(resumed.host_worker_threads, 4);
 		assert!(resumed.effective_host_workers() <= 4);
+	}
+
+	#[test]
+	fn rtc_uie_fires_at_1hz_virtual_time_while_pie_ticks_normally() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let hd0 = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_disk(0x80, hd0),
+		)
+		.expect("cold boot");
+
+		// Enable UIE (0x10) only.
+		let hw = &mut m.board.hw;
+		hw.chip.cmos[0x0B] = 0x12;
+		hw.chip.cmos[0x0C] = 0;
+
+		// Before 1s virtual time, tick_rtc must NOT fire UIE.
+		for _ in 0..20 {
+			hw.now_ns += 15_625_000;
+			assert!(!hw.tick_rtc(), "UIE must not fire before 1s virtual time");
+			assert_eq!(hw.chip.cmos[0x0C], 0);
+		}
+
+		// Crossing 1s fires UIE exactly once.
+		hw.now_ns = 1_010_000_000;
+		assert!(hw.tick_rtc(), "UIE must fire at >= 1s virtual time");
+		assert_eq!(hw.chip.cmos[0x0C], 0x90);
+
+		// Reading CMOS 0x0C clears flags; next tick at 1.025s must NOT fire again.
+		hw.chip.cmos[0x0C] = 0;
+		hw.now_ns = 1_025_000_000;
+		assert!(!hw.tick_rtc(), "UIE must wait until 2.0s virtual time");
+		assert_eq!(hw.chip.cmos[0x0C], 0);
+
+		// Crossing 2s fires UIE once more.
+		hw.now_ns = 2_000_000_000;
+		assert!(hw.tick_rtc(), "UIE must fire again at 2.0s virtual time");
+		assert_eq!(hw.chip.cmos[0x0C], 0x90);
+
+		// PIE (0x40) continues to fire on every tick even within < 1s.
+		hw.chip.cmos[0x0B] = 0x42;
+		hw.chip.cmos[0x0C] = 0;
+		hw.now_ns += 15_625_000;
+		assert!(hw.tick_rtc(), "PIE must fire on timer ticks");
+		assert_eq!(hw.chip.cmos[0x0C], 0xC0);
 	}
 }

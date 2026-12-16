@@ -8,7 +8,6 @@
 //   [...]    Sparse 4 KiB SVGA VRAM pages: numVramPages (u32 LE), [pageIdx (u32 LE), 4096B] * N
 //   [...]    Sparse 4 KiB VGA plane pages: numVgaPlanePages (u32 LE), [chunkIdx (u32 LE), 4096B] * N
 
-import { fastCopyNonZeroPages } from './bootTurboVds';
 import type { E1000State } from './e1000';
 import type { DirtySectorEntry } from './ide';
 import type { VibeDosMachine } from './vibeDos';
@@ -121,9 +120,14 @@ function isPageNonZero(buf: Uint8Array, pageOffset: number): boolean {
 // zeroes the pages of [start, end) that hold data, leaving pages that already read as zero
 // untouched: a page the guest never wrote is never committed by the host OS. Eight bytes
 // per compare when the view is 8-byte aligned (v !== 0 misses only -0, which 1 / v < 0 catches).
-function zeroDirtyPages(buf: Uint8Array, start: number, end: number): void {
+function zeroDirtyPages(buf: Uint8Array, start: number, end: number, f64View?: Float64Array | null): void {
 	const aligned = ((buf.byteOffset + start) & 7) === 0;
-	const f64 = aligned ? new Float64Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 3) : null;
+	const f64 =
+		f64View !== undefined
+			? f64View
+			: aligned
+				? new Float64Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 3)
+				: null;
 	for (let off = start; off < end; off += SNAPSHOT_PAGE_SIZE) {
 		const pageEnd = Math.min(end, off + SNAPSHOT_PAGE_SIZE);
 		let dirty = false;
@@ -174,24 +178,20 @@ function restoreSparsePages(
 		if (pageIdx <= prevIdx) ascending = false;
 		prevIdx = pageIdx;
 	}
-	if (!ascending) zeroDirtyPages(dst, 0, dst.byteLength);
+	const dstF64 = (dst.byteOffset & 7) === 0 ? new Float64Array(dst.buffer, dst.byteOffset, dst.byteLength >>> 3) : null;
+	if (!ascending) zeroDirtyPages(dst, 0, dst.byteLength, dstF64);
 	let next = 0;
 	for (let i = 0; i < count; i++) {
 		const dstOff = view.getUint32(pos, true) * SNAPSHOT_PAGE_SIZE;
 		pos += 4;
-		if (ascending && dstOff > next) zeroDirtyPages(dst, next, dstOff);
-		const copied = fastCopyNonZeroPages(
-			dst.subarray(dstOff, dstOff + SNAPSHOT_PAGE_SIZE),
-			buf.subarray(pos, pos + SNAPSHOT_PAGE_SIZE),
-			SNAPSHOT_PAGE_SIZE,
-		);
-		if (copied.copiedPages === 0) {
-			zeroDirtyPages(dst, dstOff, dstOff + SNAPSHOT_PAGE_SIZE);
-		}
+		if (ascending && dstOff > next) zeroDirtyPages(dst, next, dstOff, dstF64);
+		// Sparse VDS1 pages are already non-zero by construction; copy directly without
+		// re-scanning every byte or allocating per-page Float64Array views.
+		dst.set(buf.subarray(pos, pos + SNAPSHOT_PAGE_SIZE), dstOff);
 		next = dstOff + SNAPSHOT_PAGE_SIZE;
 		pos += SNAPSHOT_PAGE_SIZE;
 	}
-	if (ascending && next < dst.byteLength) zeroDirtyPages(dst, next, dst.byteLength);
+	if (ascending && next < dst.byteLength) zeroDirtyPages(dst, next, dst.byteLength, dstF64);
 	return pos;
 }
 
@@ -280,6 +280,8 @@ export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 							currentHeads: d.currentHeads,
 							currentSpt: d.currentSpt,
 							multipleSectors: d.multipleSectors,
+							mwdmaMode: d.mwdmaMode,
+							udmaMode: d.udmaMode,
 							cowSectors: encodeDirtySectors(d.cowSectors),
 							deviceDirtySectors: encodeDirtySectors(d.deviceDirtySectors),
 						}

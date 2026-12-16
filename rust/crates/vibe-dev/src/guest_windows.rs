@@ -295,7 +295,16 @@ struct Known {
 
 /// stock vibeDOS snapshots, checked before any scan (NT entries: desktop physical address
 /// and paging; the kernel address is read from the object)
-const KNOWN: [Known; 8] = [
+const KNOWN: [Known; 9] = [
+	Known {
+		era: Era::Nt51,
+		phys: 0x04c086e8,
+		va: 0,
+		paging: Paging::Pae(0x03680040),
+		heap_base: 0,
+		text_base: None,
+		atom_base: None,
+	},
 	Known {
 		era: Era::Nt51,
 		phys: 0x042c26e8,

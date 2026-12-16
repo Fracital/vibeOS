@@ -2021,23 +2021,28 @@ export class VibeDosSession implements VmSession {
 			};
 			const primaryPromise = stream.fetchChunk(chunkIndex, signal);
 			traceRead(chunkIndex, false, primaryPromise);
-			for (const nextIdx of prefetch) {
-				if (nextIdx < 0 || nextIdx >= stream.totalChunks) continue;
-				const ahead = stream.fetchChunk(nextIdx, signal);
-				traceRead(nextIdx, true, ahead);
-				void ahead
-					.then((prefetched) => {
-						if (this.destroyed || sequence !== this.generation || !this.port) return;
-						const prefetchCopy = new Uint8Array(prefetched.byteLength);
-						prefetchCopy.set(prefetched);
-						this.postToRunner(
-							{ type: 'disk-chunk-prefetch', chunkIndex: nextIdx, data: prefetchCopy },
-							[prefetchCopy.buffer]
-						);
-					})
-					.catch(() => {
-						// Ignore speculative prefetch failures.
-					});
+			// VEXT disks already perform LBA pack read-ahead inside fetchChunkInternal; fanning
+			// out linear chunk prefetches at PRIORITY_BLOCKING saturates Brotli decode and aborts
+			// pack read-ahead during random PE/NTFS reads.
+			if (!stream.isVext) {
+				for (const nextIdx of prefetch) {
+					if (nextIdx < 0 || nextIdx >= stream.totalChunks) continue;
+					const ahead = stream.fetchChunk(nextIdx, signal);
+					traceRead(nextIdx, true, ahead);
+					void ahead
+						.then((prefetched) => {
+							if (this.destroyed || sequence !== this.generation || !this.port) return;
+							const prefetchCopy = new Uint8Array(prefetched.byteLength);
+							prefetchCopy.set(prefetched);
+							this.postToRunner(
+								{ type: 'disk-chunk-prefetch', chunkIndex: nextIdx, data: prefetchCopy },
+								[prefetchCopy.buffer]
+							);
+						})
+						.catch(() => {
+							// Ignore speculative prefetch failures.
+						});
+				}
 			}
 
 			const bytes = await primaryPromise;

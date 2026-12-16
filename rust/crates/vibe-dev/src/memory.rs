@@ -1137,13 +1137,14 @@ impl Chipset {
 	}
 
 	/// Periodic or update-ended RTC interrupt (IRQ 8) when enabled in status register B.
-	pub fn tick_rtc(&mut self) -> bool {
+	/// `allow_uie` gates UIE (`0x10`) to 1 Hz virtual time while PIE (`0x40`) fires on timer ticks.
+	pub fn tick_rtc_with_uie(&mut self, allow_uie: bool) -> bool {
 		let b = self.cmos[0x0B];
 		let mut f = 0;
 		if b & 0x40 != 0 {
 			f |= 0x40;
 		}
-		if b & 0x10 != 0 {
+		if allow_uie && (b & 0x10 != 0) {
 			f |= 0x10;
 		}
 		if f != 0 {
@@ -1152,6 +1153,11 @@ impl Chipset {
 			return true;
 		}
 		false
+	}
+
+	/// Periodic or update-ended RTC interrupt (IRQ 8) when enabled in status register B.
+	pub fn tick_rtc(&mut self) -> bool {
+		self.tick_rtc_with_uie(true)
 	}
 
 	fn read_cmos(&mut self, reg: u8) -> u8 {

@@ -205,6 +205,29 @@ impl MouseRouter {
 		m.buttons = buttons & 7;
 	}
 
+	fn dispatch_relative_from_abs<F>(&mut self, tx: f64, ty: f64, btn: u8, mut emit: F)
+	where
+		F: FnMut(bool, f64, f64, u8, u8),
+	{
+		if let (Some(lx), Some(ly)) = (self.last_x, self.last_y) {
+			let (ix, iy) = self.subpixel.add(tx - lx, ty - ly);
+			if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
+				emit(false, ix, iy, btn, self.last_buttons);
+			}
+			return;
+		}
+		// Home into top-left corner and move to (tx, ty) before asserting a new button
+		// so a first-call click-without-hover lands at (tx, ty).
+		emit(true, 0.0, 0.0, self.last_buttons, self.last_buttons);
+		let (ix, iy) = self.subpixel.add(tx, ty);
+		if ix != 0.0 || iy != 0.0 {
+			emit(false, ix, iy, self.last_buttons, self.last_buttons);
+		}
+		if btn != self.last_buttons {
+			emit(false, 0.0, 0.0, btn, self.last_buttons);
+		}
+	}
+
 	/// Routes an absolute host pointer position `(x, y)` in guest pixels to the single winning transport.
 	pub fn move_abs(&mut self, t: &mut MouseTargets<'_>, x: f64, y: f64, buttons: u8) -> MouseTransport {
 		let w = t.screen_w.max(1);
@@ -262,61 +285,35 @@ impl MouseRouter {
 				t.usb_tablet.set_absolute_position(&mut ctx, tx, ty, w as f64, h as f64, btn, 0.0);
 			}
 			MouseTransport::Ps2Aux => {
-				let (dx, dy) = match (self.last_x, self.last_y) {
-					(Some(lx), Some(ly)) => (tx - lx, ty - ly),
-					_ => {
-						// Home into top-left corner once so subsequent deltas match host pixels,
-						// but never release held buttons during an active drag.
-						if btn == 0 && self.last_buttons == 0 {
-							t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, 0);
-							(tx, ty)
-						} else {
-							(0.0, 0.0)
-						}
+				self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, prev| {
+					if is_home {
+						t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, b);
+					} else {
+						Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), b, prev);
 					}
-				};
-				let (ix, iy) = self.subpixel.add(dx, dy);
-				if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
-					Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
-				}
+				});
 			}
 			MouseTransport::SerialMouse => {
 				let mut ctx = DevCtx { mem: PhysMem { ram: t.ram }, irq: t.irq, dma: None, now_ns: t.now_ns };
-				let (dx, dy) = match (self.last_x, self.last_y) {
-					(Some(lx), Some(ly)) => (tx - lx, ty - ly),
-					_ => {
+				self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, _| {
+					if is_home {
 						t.serial_mouse.reset_fraction();
-						if btn == 0 && self.last_buttons == 0 {
-							t.serial_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), 0, 127.0);
-							(tx, ty)
-						} else {
-							(0.0, 0.0)
-						}
+						t.serial_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), b, 127.0);
+					} else {
+						t.serial_mouse.on_pointer_move(&mut ctx, ix, iy, b, MAX_UNACCEL_MOUSE_STEP as f64);
 					}
-				};
-				let (ix, iy) = self.subpixel.add(dx, dy);
-				if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
-					t.serial_mouse.on_pointer_move(&mut ctx, ix, iy, btn, MAX_UNACCEL_MOUSE_STEP as f64);
-				}
+				});
 			}
 			MouseTransport::InPortMouse => {
 				let mut ctx = DevCtx { mem: PhysMem { ram: t.ram }, irq: t.irq, dma: None, now_ns: t.now_ns };
-				let (dx, dy) = match (self.last_x, self.last_y) {
-					(Some(lx), Some(ly)) => (tx - lx, ty - ly),
-					_ => {
+				self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, _| {
+					if is_home {
 						t.inport_mouse.reset_fraction();
-						if btn == 0 && self.last_buttons == 0 {
-							t.inport_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), 0);
-							(tx, ty)
-						} else {
-							(0.0, 0.0)
-						}
+						t.inport_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), b);
+					} else {
+						t.inport_mouse.on_pointer_move(&mut ctx, ix, iy, b);
 					}
-				};
-				let (ix, iy) = self.subpixel.add(dx, dy);
-				if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
-					t.inport_mouse.on_pointer_move(&mut ctx, ix, iy, btn);
-				}
+				});
 			}
 			MouseTransport::Int33 | MouseTransport::None => {
 				Self::sync_bios_mouse(t.bios, tx, ty, btn);
@@ -2179,5 +2176,140 @@ mod tests {
 		assert_eq!(chip.kbd_queue_len().1, 0, "no trailing partial PS/2 packet bytes");
 		assert!(packets > 1, "expected multi-packet PS/2 split, got {packets}");
 		assert_eq!((sum_x, sum_y_screen), (512, 384));
+	}
+
+	#[test]
+	fn first_call_click_without_hover_homes_and_moves_before_clicking() {
+		// 1. Ps2Aux: first call with btn=1 must corner-home with btn=0, move to (150, 90) with btn=0, then click.
+		{
+			let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+			chip.set_aux_state(true, true, Some(true));
+			let mut engine = MouseEngine::default();
+			let tr = {
+				let mut targets = MouseTargets {
+					ram: &mut ram,
+					irq: &mut irq,
+					now_ns: 0,
+					chip: &mut chip,
+					svga: &mut svga,
+					serial_mouse: &mut serial,
+					inport_mouse: &mut inport,
+					usb_tablet: &mut usb,
+					vmm_dev: &mut vmm,
+					bios: &mut bios,
+					win32k: &mut win32k,
+					screen_w: 800,
+					screen_h: 600,
+				};
+				engine.router.move_abs(&mut targets, 150.0, 90.0, 1)
+			};
+			assert_eq!(tr, MouseTransport::Ps2Aux);
+			assert_eq!(engine.router.last_pos(), Some((150, 90)));
+
+			let mut pkts = Vec::new();
+			while chip.kbd_queue_len().1 >= 3 {
+				let b0 = chip.in8(0x60);
+				let b1 = chip.in8(0x60);
+				let b2 = chip.in8(0x60);
+				let dx = if (b0 & 0x10) != 0 { (b1 as i32) - 256 } else { b1 as i32 };
+				let dy = if (b0 & 0x20) != 0 { (b2 as i32) - 256 } else { b2 as i32 };
+				pkts.push((dx, dy, b0 & 7));
+			}
+			assert!(pkts.len() >= 3, "expected homing, move, and click packets, got {}", pkts.len());
+			// All packets before the final click packet must keep buttons == 0.
+			for p in &pkts[..pkts.len() - 1] {
+				assert_eq!(p.2, 0, "button must stay 0 while homing/moving to target");
+			}
+			// Positive-motion packets (after homing) must sum to (+150, -90 PS/2 Y-up).
+			let move_sum = pkts
+				.iter()
+				.filter(|p| p.0 > 0 || p.1 < 0)
+				.fold((0i32, 0i32), |acc, p| (acc.0 + p.0, acc.1 + p.1));
+			assert_eq!(move_sum, (150, -90));
+			assert_eq!(*pkts.last().unwrap(), (0, 0, 1));
+		}
+
+		// 2. SerialMouse: first call with btn=1 must corner-home with btn=0, move to (100, 50) with btn=0, then click.
+		{
+			let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+			enable_serial_mouse(&mut serial, &mut ram, &mut irq);
+			let mut engine = MouseEngine::default();
+			let tr = {
+				let mut targets = MouseTargets {
+					ram: &mut ram,
+					irq: &mut irq,
+					now_ns: 0,
+					chip: &mut chip,
+					svga: &mut svga,
+					serial_mouse: &mut serial,
+					inport_mouse: &mut inport,
+					usb_tablet: &mut usb,
+					vmm_dev: &mut vmm,
+					bios: &mut bios,
+					win32k: &mut win32k,
+					screen_w: 800,
+					screen_h: 600,
+				};
+				engine.router.move_abs(&mut targets, 100.0, 50.0, 1)
+			};
+			assert_eq!(tr, MouseTransport::SerialMouse);
+			assert_eq!(engine.router.last_pos(), Some((100, 50)));
+
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			let mut pkts = Vec::new();
+			while serial.has_pending_packet() {
+				let b0 = serial.in8(&mut ctx, 0x3F8);
+				let b1 = serial.in8(&mut ctx, 0x3F8);
+				let b2 = serial.in8(&mut ctx, 0x3F8);
+				let dx = ((((b0 & 0x03) << 6) | (b1 & 0x3F)) as i8) as i32;
+				let dy = ((((b0 & 0x0C) << 4) | (b2 & 0x3F)) as i8) as i32;
+				let btn = ((b0 >> 5) & 1) | (((b0 >> 4) & 1) << 1);
+				pkts.push((dx, dy, btn));
+			}
+			assert!(pkts.len() >= 3);
+			for p in &pkts[..pkts.len() - 1] {
+				assert_eq!(p.2, 0, "serial button must stay 0 while homing/moving");
+			}
+			let move_sum = pkts
+				.iter()
+				.filter(|p| p.0 > 0 || p.1 > 0)
+				.fold((0i32, 0i32), |acc, p| (acc.0 + p.0, acc.1 + p.1));
+			assert_eq!(move_sum, (100, 50));
+			assert_eq!(*pkts.last().unwrap(), (0, 0, 1));
+		}
+
+		// 3. InPortMouse: first call with btn=1 must home, move to (100, 50), and assert btn=1.
+		{
+			let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+			{
+				let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+				inport.out8(&mut ctx, 0x23C, 7);
+				inport.out8(&mut ctx, 0x23D, 0x09); // mode: quad/data interrupt enable
+			}
+			let mut engine = MouseEngine::default();
+			let tr = {
+				let mut targets = MouseTargets {
+					ram: &mut ram,
+					irq: &mut irq,
+					now_ns: 0,
+					chip: &mut chip,
+					svga: &mut svga,
+					serial_mouse: &mut serial,
+					inport_mouse: &mut inport,
+					usb_tablet: &mut usb,
+					vmm_dev: &mut vmm,
+					bios: &mut bios,
+					win32k: &mut win32k,
+					screen_w: 800,
+					screen_h: 600,
+				};
+				engine.router.move_abs(&mut targets, 100.0, 50.0, 1)
+			};
+			assert_eq!(tr, MouseTransport::InPortMouse);
+			assert_eq!(engine.router.last_pos(), Some((100, 50)));
+			let snap = inport.export();
+			assert_eq!(snap["buttons"].as_u64(), Some(1));
+			assert_ne!(snap["accumDx"].as_f64().unwrap_or(0.0), 0.0);
+		}
 	}
 }

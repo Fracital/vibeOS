@@ -626,10 +626,11 @@ impl BlockExecutor for JitExecutor {
 		};
 		let inval_gen = self.jit.as_ref().unwrap().inval_generation();
 		let unpaged_flat = !cpu.sys.paging() && board.hw.chip.a20 && !board.hw.ram.is_empty();
+		let pmode = cpu.sys.protected() && cpu.rflags & vibe_cpu::system::FLAG_VM == 0;
 		let mut seg_min_arr = [0u64; 6];
 		let mut seg_lim_arr = [0u32; 6];
 		for i in 0..6 {
-			let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i]);
+			let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i], pmode);
 			seg_min_arr[i] = min;
 			seg_lim_arr[i] = limit;
 		}
@@ -772,11 +773,14 @@ impl BlockExecutor for JitExecutor {
 	}
 }
 
-/// Returns `(min_offset, max_offset)` for a non-64-bit segment. Expand-down data segments
-/// (`attr & 0x1C == 0x14`, used by Win98/WinMe Ring 3) allow offsets strictly above `limit` up to
-/// `0xFFFF` (16-bit) or `0xFFFF_FFFF` (32-bit).
-fn seg_bounds(seg: &vibe_cpu::Segment, attr: u16) -> (u64, u32) {
-	if attr & 0x1C == 0x14 {
+/// Returns `(min_offset, max_offset)` for a non-64-bit segment. Not-present segments in protected
+/// mode return `(1, 0)` so every offset fails the bounds check and falls back to `#GP(0)`/`#SS(0)`.
+/// Expand-down data segments (`attr & 0x1C == 0x14`, used by Win98/WinMe Ring 3) allow offsets
+/// strictly above `limit` up to `0xFFFF` (16-bit) or `0xFFFF_FFFF` (32-bit).
+fn seg_bounds(seg: &vibe_cpu::Segment, attr: u16, pmode: bool) -> (u64, u32) {
+	if pmode && attr & 0x80 == 0 {
+		(1, 0)
+	} else if attr & 0x1C == 0x14 {
 		let upper = if seg.big { 0xFFFF_FFFFu32 } else { 0xFFFFu32 };
 		(seg.limit as u64 + 1, upper)
 	} else {

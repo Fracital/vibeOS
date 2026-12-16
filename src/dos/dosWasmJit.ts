@@ -2293,6 +2293,7 @@ export interface EmittedDosBlock {
 	isUser: boolean;
 	usesFs: boolean;
 	usesEs: boolean;
+	writesDs: boolean;
 	usesXmm: boolean;
 	targetEip: number;
 	fallthroughEip: number;
@@ -2416,6 +2417,7 @@ export interface CompiledDosBlock {
 	isUser: boolean;
 	usesFs: boolean;
 	usesEs: boolean;
+	writesDs: boolean;
 	usesXmm: boolean;
 	cacheGen: number;
 	targetEip: number;
@@ -3094,7 +3096,7 @@ export class DosWasmJit {
 					// 16-bit Protected Mode (Win3.1/Win95/98/ME USER.EXE, GDI.EXE, KRNL386.EXE, VGA.DRV)
 					if (
 						!cs.present ||
-						!ds.present || !isWritableSegment(ds) ||
+						!ds.present ||
 						!ss.present || ss.is32 || !isWritableSegment(ss) || (ss.type & 0x04) !== 0 || ss.limit < 0xFF
 					) {
 						return 0;
@@ -3133,9 +3135,11 @@ export class DosWasmJit {
 		const s = this.stateU32;
 		if (!is32) {
 			if (isPm16 && !isV86) {
+				const ds = cpu.segCache[SREG_DS];
 				const es = cpu.segCache[SREG_ES];
+				if (block.writesDs && !isWritableSegment(ds)) return 0;
 				if (block.usesEs && (!es.present || !isWritableSegment(es))) return 0;
-				s[11] = cpu.segCache[SREG_DS].base >>> 0;
+				s[11] = ds.base >>> 0;
 				s[12] = cpu.segCache[SREG_SS].base >>> 0;
 				s[13] = es.present ? (es.base >>> 0) : 0;
 			} else {
@@ -3386,9 +3390,12 @@ export class DosWasmJit {
 				}
 				if (block.usesXmm && !ensureXmmSynced()) break;
 			}
-			if (block && isPm16 && !isV86 && block.usesEs) {
-				const es = cpu.segCache[SREG_ES];
-				if (!es.present || !isWritableSegment(es)) break;
+			if (block && isPm16 && !isV86) {
+				if (block.writesDs && !isWritableSegment(cpu.segCache[SREG_DS])) break;
+				if (block.usesEs) {
+					const es = cpu.segCache[SREG_ES];
+					if (!es.present || !isWritableSegment(es)) break;
+				}
 			}
 		}
 
@@ -4077,6 +4084,7 @@ export class DosWasmJit {
 				isUser: emitted.isUser,
 				usesFs: emitted.usesFs,
 				usesEs: emitted.usesEs,
+				writesDs: emitted.writesDs,
 				usesXmm: emitted.usesXmm,
 				cacheGen: this.cacheGen,
 				targetEip: emitted.targetEip,
@@ -4129,6 +4137,7 @@ export class DosWasmJit {
 					isUser: emitted.isUser,
 					usesFs: emitted.usesFs,
 					usesEs: emitted.usesEs,
+					writesDs: emitted.writesDs,
 					usesXmm: emitted.usesXmm,
 					cacheGen: this.cacheGen,
 					targetEip: emitted.targetEip,
@@ -4189,6 +4198,7 @@ export class DosWasmJit {
 					isUser: emitted.isUser,
 					usesFs: emitted.usesFs,
 					usesEs: emitted.usesEs,
+					writesDs: emitted.writesDs,
 					usesXmm: emitted.usesXmm,
 					cacheGen: this.cacheGen,
 					targetEip: emitted.targetEip,
@@ -4233,6 +4243,7 @@ export class DosWasmJit {
 			isUser: (f & VMAOT_USER) !== 0,
 			usesFs: (f & VMAOT_USES_FS) !== 0,
 			usesEs: (f & VMAOT_USES_ES) !== 0,
+			writesDs: (f & VMAOT_PM16) !== 0,
 			usesXmm: (f & VMAOT_USES_XMM) !== 0,
 			cacheGen: this.cacheGen,
 			targetEip: r.targetEip,
@@ -4341,6 +4352,8 @@ export class DosWasmJit {
 		let terminated = false;
 		let usesFs = false;
 		let usesEs = false;
+		let writesDs = false;
+		let segOverride16 = 0;
 		let usesXmm = false;
 		let blockTargetEip = -1;
 		let blockFallthroughEip = -1;
@@ -4529,6 +4542,9 @@ export class DosWasmJit {
 			if (!m.isMem) {
 				body.emitWriteReg16FromLocal(m.rm, valLoc);
 			} else {
+				if (segOverride16 === 0x3E || (segOverride16 === 0 && !m.useSs)) {
+					writesDs = true;
+				}
 				body.localGet(LOC.TMP_ADDR);
 				body.localGet(valLoc);
 				emitMemStore(2, eflagsLoc);
@@ -4549,6 +4565,9 @@ export class DosWasmJit {
 			if (!m.isMem) {
 				body.emitWriteReg8FromLocal(m.rm, valLoc);
 			} else {
+				if (segOverride16 === 0x3E || (segOverride16 === 0 && !m.useSs)) {
+					writesDs = true;
+				}
 				body.localGet(LOC.TMP_ADDR);
 				body.localGet(valLoc);
 				emitMemStore(1, eflagsLoc);
@@ -7344,6 +7363,7 @@ export class DosWasmJit {
 					body.truncate(codeMark);
 					break;
 				}
+				segOverride16 = segOverride;
 				const commit16 = (): void => {
 					if (segOverride === 0x26) usesEs = true;
 					instrCount++;
@@ -7661,10 +7681,12 @@ export class DosWasmJit {
 						body.localSet(LOC.TMP_RES);
 						body.emitWriteReg16FromLocal(0, LOC.TMP_RES);
 					} else if (op === 0xA2) {
+						if (segOverride === 0 || segOverride === 0x3E) writesDs = true;
 						emitMoffsAddr16(off16);
 						body.emitReadReg8(0);
 						emitMemStore(1, LOC.EFLAGS);
 					} else {
+						if (segOverride === 0 || segOverride === 0x3E) writesDs = true;
 						emitMoffsAddr16(off16);
 						body.emitReadReg16(0);
 						emitMemStore(2, LOC.EFLAGS);
@@ -8617,6 +8639,7 @@ export class DosWasmJit {
 			isUser,
 			usesFs,
 			usesEs,
+			writesDs,
 			usesXmm,
 			targetEip: blockTargetEip,
 			fallthroughEip: blockFallthroughEip,

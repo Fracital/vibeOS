@@ -1195,7 +1195,14 @@ impl IdeController {
 	}
 
 	pub fn export(&self) -> Value {
-		let sectors = |v: Vec<DirtySector>| -> Value { Value::Array(v.into_iter().map(|(lba, d)| json!({ "lba": lba, "data": jbytes(&d) })).collect()) };
+		use base64::Engine;
+		let sectors = |v: Vec<DirtySector>| -> Value {
+			Value::Array(
+				v.into_iter()
+					.map(|(lba, d)| json!({ "lba": lba, "dataB64": base64::engine::general_purpose::STANDARD.encode(d) }))
+					.collect(),
+			)
+		};
 		let drives: Vec<Value> = self
 			.drives
 			.iter()

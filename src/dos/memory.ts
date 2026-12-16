@@ -1382,11 +1382,15 @@ export class DosMemory {
 			return;
 		}
 		this.kbdQueue.push(entry);
-		if (!isAux && !this.kbdQueue[0].isAux && (apicMode || ((this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0))) {
-			// Re-arm IRQ 1 if a keyboard byte is already at the head but IRQ 1 is neither pending nor in-service.
-			this.raise8042Irq(false);
-		} else if (isAux && this.kbdQueue[0].isAux && (apicMode || ((this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0))) {
-			// Re-arm IRQ 12 if an aux byte is already at the head but IRQ 12 is neither pending nor in-service.
+		if (!this.kbdQueue[0].isAux) {
+			if (apicMode || ((this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0)) {
+				// Re-arm IRQ 1 if a keyboard byte is at the head (including when an aux byte arrives behind it)
+				// and IRQ 1 is neither pending nor in-service.
+				this.raise8042Irq(false);
+			}
+		} else if (apicMode || ((this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0)) {
+			// Re-arm IRQ 12 if an aux byte is at the head (including when a keyboard scancode is
+			// enqueued behind it) and IRQ 12 is neither pending nor in-service.
 			this.raise8042Irq(true);
 		}
 	}

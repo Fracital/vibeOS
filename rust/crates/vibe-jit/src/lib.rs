@@ -721,7 +721,6 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 	let d_min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let s_max_off = if is64 { amask } else { (st.seg_limit[src_seg] as u64).min(amask) };
 	let d_max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
-	let mut buf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
 	let mut done = 0u64;
 	while done < count {
 		let cur_si = si.wrapping_add(done.wrapping_mul(size)) & amask;

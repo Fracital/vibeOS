@@ -383,12 +383,20 @@ impl Tools {
 	pub fn frames(&mut self, e: &mut dyn Engine, n: u64, px: &mut Vec<u32>) -> Result<(), String> {
 		let mut render = Vec::with_capacity(n as usize);
 		let mut insns = 0;
+		let frame_period = Duration::from_secs_f64(1.0 / 60.0);
+		let render_reserve = Duration::from_micros(1500);
+		let min_exec = Duration::from_millis(2);
 		let t = Instant::now();
-		for i in 0..n {
-			let frame_start = t + Duration::from_secs_f64(i as f64 / 60.0);
-			let deadline = frame_start + Duration::from_secs_f64(1.0 / 60.0);
-			// leave room for the render inside the 16.7 ms budget
-			let st = self.run_until(e, deadline - Duration::from_micros(1500))?;
+		let mut deadline = t;
+		for _ in 0..n {
+			let now = Instant::now();
+			let next = deadline + frame_period;
+			// Advance from now when rendering or scheduling pushed us behind the 60 Hz grid so
+			// later frames do not inherit expired deadlines and starve CPU execution.
+			deadline = if now >= next { now + frame_period } else { next };
+			// leave room for the render inside the 16.7 ms budget while guaranteeing CPU progress
+			let exec_deadline = deadline.checked_sub(render_reserve).unwrap_or(deadline).max(now + min_exec);
+			let st = self.run_until(e, exec_deadline)?;
 			insns += st.instructions;
 			let r = Instant::now();
 			e.render(px);

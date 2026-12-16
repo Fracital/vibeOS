@@ -11,6 +11,7 @@ const FLAG_TF = 1n << 8n;
 const WASM = {
 	TYPE_I32: 0x7F,
 	TYPE_I64: 0x7E,
+	TYPE_V128: 0x7B,
 	BLOCK_VOID: 0x40,
 	BLOCK: 0x02,
 	LOOP: 0x03,
@@ -104,8 +105,41 @@ const WASM = {
 	F32_REINTERPRET_I32: 0xBE,
 	F64_REINTERPRET_I64: 0xBF,
 	MISC_PREFIX: 0xFC,
+	SIMD_PREFIX: 0xFD,
 	MEMORY_COPY: 0x0A,
 	MEMORY_FILL: 0x0B,
+} as const;
+
+const SIMD = {
+	V128_LOAD: 0x00,
+	V128_STORE: 0x0B,
+	I8X16_SHUFFLE: 0x0D,
+	I64X2_SPLAT: 0x12,
+	I32X4_EXTRACT_LANE: 0x1B,
+	I32X4_REPLACE_LANE: 0x1C,
+	I64X2_EXTRACT_LANE: 0x1D,
+	I64X2_REPLACE_LANE: 0x1E,
+	V128_AND: 0x4E,
+	V128_OR: 0x50,
+	I8X16_ADD: 0x6E,
+	I16X8_EXTEND_LOW_I8X16_U: 0x89,
+	I16X8_SHL: 0x8B,
+	I16X8_SHR_S: 0x8C,
+	I16X8_SHR_U: 0x8D,
+	I16X8_ADD: 0x8E,
+	I16X8_SUB: 0x91,
+	I16X8_MUL: 0x95,
+	I32X4_SHL: 0xAB,
+	I32X4_SHR_S: 0xAC,
+	I32X4_SHR_U: 0xAD,
+	I32X4_ADD: 0xAE,
+	I32X4_SUB: 0xB1,
+	I32X4_MUL: 0xB5,
+	I32X4_MIN_S: 0xB6,
+	I32X4_MAX_S: 0xB8,
+	F32X4_ADD: 0xE4,
+	F32X4_SUB: 0xE5,
+	F32X4_MUL: 0xE6,
 } as const;
 
 // Imported JS memory helpers (zero BigInt on 8/16/32/64-bit calls: addresses passed as lo/hi i32,
@@ -137,6 +171,7 @@ const STATE_OFF = {
 	TSC_AUX: 200,        // i64 (IA32_TSC_AUX for RDTSCP)
 	KERNEL_GS_BASE: 208, // i64 (IA32_KERNEL_GS_BASE for SWAPGS)
 	MXCSR: 216,          // i32 (MXCSR for LDMXCSR/STMXCSR)
+	XMM_SYNCED: 220,     // i32 (1 when xmmStateU64 matches engine.xmm)
 	XMM: 256,            // 16 * 16 = 256 bytes (XMM0..XMM15, 32 x i64)
 } as const;
 
@@ -165,6 +200,20 @@ const HAS_WASM_TAIL_CALL = (() => {
 			0x03, 0x02, 0x01, 0x00,
 			0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
 			0x0A, 0x09, 0x01, 0x07, 0x00, 0x41, 0x00, 0x13, 0x00, 0x00, 0x0B,
+		]);
+		return WebAssembly.validate(probe);
+	} catch {
+		return false;
+	}
+})();
+
+const HAS_WASM_SIMD = (() => {
+	try {
+		const probe = new Uint8Array([
+			0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+			0x01, 0x07, 0x01, 0x60, 0x02, 0x7B, 0x7B, 0x01, 0x7B,
+			0x03, 0x02, 0x01, 0x00,
+			0x0A, 0x0D, 0x01, 0x0B, 0x00, 0x20, 0x00, 0x20, 0x01, 0xFD, 0x4E, 0xFD, 0x89, 0x01, 0x0B,
 		]);
 		return WebAssembly.validate(probe);
 	} catch {
@@ -446,6 +495,17 @@ class X64WasmEmitter {
 
 	storeMem(opcode: number, alignLog2: number, offset: number): void {
 		this.code.push(opcode, alignLog2);
+		pushU32Leb(this.code, offset >>> 0);
+	}
+
+	simdOp(op: number): void {
+		this.code.push(WASM.SIMD_PREFIX);
+		pushU32Leb(this.code, op);
+	}
+
+	simdMem(op: number, alignLog2: number, offset: number): void {
+		this.simdOp(op);
+		this.code.push(alignLog2);
 		pushU32Leb(this.code, offset >>> 0);
 	}
 
@@ -974,6 +1034,95 @@ class X64WasmEmitter {
 		this.op(WASM.I64_EXTEND_I32_U);
 		this.op(WASM.I64_OR);
 		this.localSet(LOC.RFLAGS);
+	}
+
+	// Load 128-bit XMM or memory operand onto the WASM stack as v128.
+	// When addrComputed is true and m.isMem is true, LOC.TMP_ADDR must already hold the address
+	// and alignment (if required) must already be checked.
+	emitLoadV128(
+		m: X64ModRm,
+		p: X64Prefixes,
+		nextRip: bigint,
+		inlineMem: boolean,
+		isUser: boolean,
+		instrRip: bigint,
+		instrCount: number,
+		aligned16: boolean,
+		addrComputed = false,
+	): void {
+		if (!m.isMem) {
+			this.i32Const(0);
+			this.simdMem(SIMD.V128_LOAD, 0x00, this.metaBase + STATE_OFF.XMM + m.rm * 16);
+			return;
+		}
+		if (!addrComputed) {
+			this.emitEffAddr(m, nextRip, p.seg);
+			if (aligned16) this.emitBailMisaligned16(instrRip, instrCount);
+		}
+		const emitFallback128 = (): void => {
+			this.localGet(LOC.TMP_ADDR);
+			this.emitMemLoad(8, false, isUser, instrRip);
+			this.localSet(LOC.TMP_A);
+			this.localGet(LOC.TMP_ADDR);
+			this.i64Const(8n);
+			this.op(WASM.I64_ADD);
+			this.emitMemLoad(8, false, isUser, instrRip);
+			this.localSet(LOC.TMP_B);
+			this.localGet(LOC.TMP_A);
+			this.simdOp(SIMD.I64X2_SPLAT);
+			this.localGet(LOC.TMP_B);
+			this.simdOp(SIMD.I64X2_REPLACE_LANE);
+			this.op(1);
+		};
+		if (!inlineMem) {
+			emitFallback128();
+			return;
+		}
+		const reqFlags = X64_TLB_READ | (isUser ? X64_TLB_USER : 0);
+		this.localGet(LOC.TMP_ADDR);
+		this.op(WASM.I32_WRAP_I64);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.localTee(LOC.TMP_I32);
+		this.i32Const(0xFF0);
+		this.op(WASM.I32_LE_U);
+
+		this.localGet(LOC.TMP_ADDR);
+		this.i64Const(12n);
+		this.op(WASM.I64_SHR_U);
+		this.localTee(LOC.MEM_VPN);
+		this.op(WASM.I32_WRAP_I64);
+		this.i32Const(TLB_MASK);
+		this.op(WASM.I32_AND);
+		this.localTee(LOC.TLB_SLOT);
+		this.i32Const(3);
+		this.op(WASM.I32_SHL);
+		this.loadMem(WASM.I64_LOAD, 0x03, this.metaBase + TLB_VPN_OFF);
+		this.localGet(LOC.MEM_VPN);
+		this.op(WASM.I64_EQ);
+		this.op(WASM.I32_AND);
+
+		this.localGet(LOC.TLB_SLOT);
+		this.i32Const(2);
+		this.op(WASM.I32_SHL);
+		this.loadMem(WASM.I32_LOAD, 0x02, this.metaBase + TLB_PHYS_FLAGS_OFF);
+		this.localTee(LOC.MEM_PHYS);
+		this.i32Const(reqFlags);
+		this.op(WASM.I32_AND);
+		this.i32Const(reqFlags);
+		this.op(WASM.I32_EQ);
+		this.op(WASM.I32_AND);
+
+		this.code.push(WASM.IF, WASM.TYPE_V128);
+		this.localGet(LOC.MEM_PHYS);
+		this.i32Const(~0xFFF);
+		this.op(WASM.I32_AND);
+		this.localGet(LOC.TMP_I32);
+		this.op(WASM.I32_OR);
+		this.simdMem(SIMD.V128_LOAD, 0x00, 0);
+		this.op(WASM.ELSE);
+		emitFallback128();
+		this.op(WASM.END);
 	}
 
 	// returns to the interpreter at instrRip when TMP_ADDR is not 16-byte aligned, so it raises
@@ -2259,6 +2408,7 @@ export class X64WasmJit {
 			if (!sseAllowed) return false;
 			if (!xmmSynced) {
 				this.xmmStateU64.set(this.engXmmU64);
+				this.stateU32[STATE_OFF.XMM_SYNCED >>> 2] = 1;
 				xmmSynced = true;
 			}
 			return true;
@@ -2268,10 +2418,13 @@ export class X64WasmJit {
 				this.engXmmU64.set(this.xmmStateU64);
 			}
 		};
-		if (block.usesXmm && !ensureXmmSynced()) return 0;
-		// When tail-call chaining is active and SSE is allowed, sync XMM once per burst so
-		// any tail-called block using XMM sees up-to-date registers without returning to JS.
-		if (useTailCall && sseAllowed) ensureXmmSynced();
+		if (block.usesXmm) {
+			if (!ensureXmmSynced()) return 0;
+		} else {
+			// Skip the 256-byte XMM copy when the entry block does not touch XMM;
+			// any tail-called XMM block checks XMM_SYNCED and returns to JS to sync lazily.
+			this.stateU32[STATE_OFF.XMM_SYNCED >>> 2] = 0;
+		}
 
 		// Load CPU state into shared WASM linear memory once for the whole burst.
 		const s = this.stateU64;
@@ -2958,7 +3111,7 @@ export class X64WasmJit {
 					const canBulk =
 						this.inlineMem &&
 						(op === 0xA4 || op === 0xA5 || op === 0xAA || op === 0xAB) &&
-						(sz === 1 || sz === 8);
+						(sz === 1 || sz === 4 || sz === 8);
 					body.regGet(1); // RCX
 					body.i64Const(0n);
 					body.op(WASM.I64_NE);
@@ -2966,7 +3119,7 @@ export class X64WasmJit {
 					if (canBulk) {
 						const reqR = X64_TLB_READ | (isUser ? X64_TLB_USER : 0);
 						const reqW = X64_TLB_WRITE | (isUser ? X64_TLB_USER : 0);
-						const shiftLog = sz === 8 ? 3 : 0;
+						const shiftLog = sz === 8 ? 3 : sz === 4 ? 2 : 0;
 						// Fast bulk path when DF == 0; fallback to slow loop when DF == 1.
 						body.localGet(LOC.RFLAGS);
 						body.op(WASM.I32_WRAP_I64);
@@ -3053,6 +3206,41 @@ export class X64WasmJit {
 								body.op(WASM.MISC_PREFIX);
 								body.op(WASM.MEMORY_FILL);
 								body.op(0x00);
+							} else if (sz === 4) {
+								body.regGet(0);
+								body.op(WASM.I32_WRAP_I64);
+								body.localTee(LOC.TMP_I32);
+								body.localGet(LOC.TMP_I32);
+								body.i32Const(8);
+								body.op(WASM.I32_ROTR);
+								body.op(WASM.I32_EQ);
+								body.code.push(WASM.IF, WASM.BLOCK_VOID);
+								body.localGet(LOC.MEM_PHYS);
+								body.localGet(LOC.TMP_I32);
+								body.localGet(LOC.TMP_B);
+								body.op(WASM.I32_WRAP_I64);
+								body.op(WASM.MISC_PREFIX);
+								body.op(WASM.MEMORY_FILL);
+								body.op(0x00);
+								body.op(WASM.ELSE);
+								body.localGet(LOC.TMP_A);
+								body.op(WASM.I32_WRAP_I64);
+								body.localSet(LOC.TLB_SLOT);
+								body.code.push(WASM.LOOP, WASM.BLOCK_VOID);
+								body.localGet(LOC.MEM_PHYS);
+								body.localGet(LOC.TMP_I32);
+								body.storeMem(WASM.I32_STORE, 0x00, 0);
+								body.localGet(LOC.MEM_PHYS);
+								body.i32Const(4);
+								body.op(WASM.I32_ADD);
+								body.localSet(LOC.MEM_PHYS);
+								body.localGet(LOC.TLB_SLOT);
+								body.i32Const(1);
+								body.op(WASM.I32_SUB);
+								body.localTee(LOC.TLB_SLOT);
+								body.brIf(0);
+								body.op(WASM.END);
+								body.op(WASM.END);
 							} else {
 								body.regGet(0);
 								body.op(WASM.I64_EQZ);
@@ -4860,6 +5048,185 @@ export class X64WasmJit {
 					continue;
 				}
 
+				if (HAS_WASM_SIMD) {
+					const emitBinarySse128 = (
+						m: X64ModRm,
+						simdOp: number,
+						shuffleLanes?: readonly number[],
+					): void => {
+						const nextRip = (startRip + BigInt(cursor)) & MASK64;
+						const dstOff = STATE_OFF.XMM + m.reg * 16;
+						if (m.isMem) {
+							body.emitEffAddr(m, nextRip, p.seg);
+							body.emitBailMisaligned16(instrRip, instrCount);
+						}
+						body.i32Const(0);
+						body.i32Const(0);
+						body.simdMem(SIMD.V128_LOAD, 0x00, this.metaBase + dstOff);
+						body.emitLoadV128(m, p, nextRip, this.inlineMem, isUser, instrRip, instrCount, true, true);
+						body.simdOp(simdOp);
+						if (shuffleLanes) {
+							for (let i = 0; i < 16; i++) body.op(shuffleLanes[i]);
+						}
+						body.simdMem(SIMD.V128_STORE, 0x00, this.metaBase + dstOff);
+					};
+
+					// Two-operand 128-bit packed SSE/SSE2 ops:
+					// ADDPS (0F 58), MULPS (0F 59), SUBPS (0F 5C), PUNPCKLQDQ (66 0F 6C), PUNPCKHQDQ (66 0F 6D),
+					// PMULLW (66 0F D5), PAND (66 0F DB), POR (66 0F EB), PSUBW (66 0F F9),
+					// PADDB (66 0F FC), PADDW (66 0F FD), PADDD (66 0F FE)
+					let simdBinOp = -1;
+					let shuffleLanes: readonly number[] | undefined;
+					if (!p.op16) {
+						if (op2 === 0x58) simdBinOp = SIMD.F32X4_ADD;
+						else if (op2 === 0x59) simdBinOp = SIMD.F32X4_MUL;
+						else if (op2 === 0x5C) simdBinOp = SIMD.F32X4_SUB;
+					} else {
+						if (op2 === 0x6C) {
+							simdBinOp = SIMD.I8X16_SHUFFLE;
+							shuffleLanes = [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23];
+						} else if (op2 === 0x6D) {
+							simdBinOp = SIMD.I8X16_SHUFFLE;
+							shuffleLanes = [8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31];
+						} else if (op2 === 0xD5) simdBinOp = SIMD.I16X8_MUL;
+						else if (op2 === 0xDB) simdBinOp = SIMD.V128_AND;
+						else if (op2 === 0xEB) simdBinOp = SIMD.V128_OR;
+						else if (op2 === 0xF9) simdBinOp = SIMD.I16X8_SUB;
+						else if (op2 === 0xFC) simdBinOp = SIMD.I8X16_ADD;
+						else if (op2 === 0xFD) simdBinOp = SIMD.I16X8_ADD;
+						else if (op2 === 0xFE) simdBinOp = SIMD.I32X4_ADD;
+					}
+					if (simdBinOp >= 0) {
+						const m = decodeModRm(p);
+						if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+						emitBinarySse128(m, simdBinOp, shuffleLanes);
+						usesXmm = true;
+						instrCount++;
+						continue;
+					}
+
+					// PSRLW/PSRAW/PSLLW (66 0F 71 /2,/4,/6 ib) & PSRLD/PSRAD/PSLLD (66 0F 72 /2,/4,/6 ib)
+					if ((op2 === 0x71 || op2 === 0x72) && p.op16) {
+						const m = decodeModRm(p);
+						const sub = m ? (m.reg & 7) : -1;
+						if (!m || m.isMem || (sub !== 2 && sub !== 4 && sub !== 6) || cursor + 1 > maxBytes) {
+							cursor = instrStart; body.truncate(codeMark); break;
+						}
+						const imm = readU8();
+						const bits = op2 === 0x71 ? 16 : 32;
+						const xmmOff = STATE_OFF.XMM + m.rm * 16;
+						if (imm > 0) {
+							if ((sub === 2 || sub === 6) && imm >= bits) {
+								body.storeStateI64Const(xmmOff, 0n);
+								body.storeStateI64Const(xmmOff + 8, 0n);
+							} else {
+								const shiftAmt = sub === 4 ? Math.min(imm, bits - 1) : imm;
+								const shiftOp = op2 === 0x71
+									? (sub === 2 ? SIMD.I16X8_SHR_U : sub === 4 ? SIMD.I16X8_SHR_S : SIMD.I16X8_SHL)
+									: (sub === 2 ? SIMD.I32X4_SHR_U : sub === 4 ? SIMD.I32X4_SHR_S : SIMD.I32X4_SHL);
+								body.i32Const(0);
+								body.i32Const(0);
+								body.simdMem(SIMD.V128_LOAD, 0x00, this.metaBase + xmmOff);
+								body.i32Const(shiftAmt);
+								body.simdOp(shiftOp);
+								body.simdMem(SIMD.V128_STORE, 0x00, this.metaBase + xmmOff);
+							}
+						}
+						usesXmm = true;
+						instrCount++;
+						continue;
+					}
+
+					// Three-byte 0F 38: PMOVZXBW (66 0F 38 30), PMINSD (66 0F 38 39), PMAXSD (66 0F 38 3D), PMULLD (66 0F 38 40)
+					if (op2 === 0x38 && p.op16) {
+						if (cursor >= maxBytes) { cursor = instrStart; body.truncate(codeMark); break; }
+						const op3 = readU8();
+						if (op3 === 0x30) {
+							const m = decodeModRm(p);
+							if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+							const nextRip = (startRip + BigInt(cursor)) & MASK64;
+							const dstOff = STATE_OFF.XMM + m.reg * 16;
+							if (m.isMem) {
+								body.emitEffAddr(m, nextRip, p.seg);
+								body.localGet(LOC.TMP_ADDR);
+								body.emitMemLoad(8, this.inlineMem, isUser, instrRip);
+								body.localSet(LOC.TMP_A);
+								body.i32Const(0);
+								body.localGet(LOC.TMP_A);
+								body.simdOp(SIMD.I64X2_SPLAT);
+							} else {
+								body.i32Const(0);
+								body.i32Const(0);
+								body.simdMem(SIMD.V128_LOAD, 0x00, this.metaBase + STATE_OFF.XMM + m.rm * 16);
+							}
+							body.simdOp(SIMD.I16X8_EXTEND_LOW_I8X16_U);
+							body.simdMem(SIMD.V128_STORE, 0x00, this.metaBase + dstOff);
+							usesXmm = true;
+							instrCount++;
+							continue;
+						}
+						if (op3 === 0x39 || op3 === 0x3D || op3 === 0x40) {
+							const m = decodeModRm(p);
+							if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+							const simdOp = op3 === 0x39 ? SIMD.I32X4_MIN_S : op3 === 0x3D ? SIMD.I32X4_MAX_S : SIMD.I32X4_MUL;
+							emitBinarySse128(m, simdOp);
+							usesXmm = true;
+							instrCount++;
+							continue;
+						}
+						cursor = instrStart; body.truncate(codeMark); break;
+					}
+
+					// Three-byte 0F 3A: PEXTRD/Q (66 0F 3A 16) & PINSRD/Q (66 0F 3A 22)
+					if (op2 === 0x3A && p.op16) {
+						if (cursor >= maxBytes) { cursor = instrStart; body.truncate(codeMark); break; }
+						const op3 = readU8();
+						if (op3 === 0x16 || op3 === 0x22) {
+							const m = decodeModRm(p);
+							if (!m || cursor + 1 > maxBytes) { cursor = instrStart; body.truncate(codeMark); break; }
+							const imm = readU8();
+							const nextRip = (startRip + BigInt(cursor)) & MASK64;
+							const sz: 4 | 8 = p.rexW ? 8 : 4;
+							const lane = sz === 8 ? (imm & 1) : (imm & 3);
+							const xmmOff = STATE_OFF.XMM + m.reg * 16;
+							if (op3 === 0x16) {
+								body.i32Const(0);
+								body.simdMem(SIMD.V128_LOAD, 0x00, this.metaBase + xmmOff);
+								if (sz === 8) {
+									body.simdOp(SIMD.I64X2_EXTRACT_LANE);
+									body.op(lane);
+								} else {
+									body.simdOp(SIMD.I32X4_EXTRACT_LANE);
+									body.op(lane);
+									body.op(WASM.I64_EXTEND_I32_U);
+								}
+								body.localSet(LOC.TMP_RES);
+								emitStoreRm(m, sz, p, LOC.TMP_RES, instrRip, false, nextRip);
+							} else {
+								emitLoadRm(m, sz, p, nextRip, instrRip);
+								body.localSet(LOC.TMP_A);
+								body.i32Const(0);
+								body.i32Const(0);
+								body.simdMem(SIMD.V128_LOAD, 0x00, this.metaBase + xmmOff);
+								body.localGet(LOC.TMP_A);
+								if (sz === 8) {
+									body.simdOp(SIMD.I64X2_REPLACE_LANE);
+									body.op(lane);
+								} else {
+									body.op(WASM.I32_WRAP_I64);
+									body.simdOp(SIMD.I32X4_REPLACE_LANE);
+									body.op(lane);
+								}
+								body.simdMem(SIMD.V128_STORE, 0x00, this.metaBase + xmmOff);
+							}
+							usesXmm = true;
+							instrCount++;
+							continue;
+						}
+						cursor = instrStart; body.truncate(codeMark); break;
+					}
+				}
+
 				// BT (0F A3), BTS (0F AB), BTR (0F B3), BTC (0F BB), and Group 8 (0F BA /4..7)
 				if (op2 === 0xA3 || op2 === 0xAB || op2 === 0xB3 || op2 === 0xBB || op2 === 0xBA) {
 					const sz = opSize(p);
@@ -5327,6 +5694,15 @@ export class X64WasmJit {
 
 		// Assemble full function: prologue + loop/superblock wrapper + epilogue.
 		const full = new X64WasmEmitter(this.metaBase);
+		if (usesXmm) {
+			full.i32Const(0);
+			full.loadMem(WASM.I32_LOAD, 0x02, this.metaBase + STATE_OFF.XMM_SYNCED);
+			full.op(WASM.I32_EQZ);
+			full.code.push(WASM.IF, WASM.BLOCK_VOID);
+			full.localGet(LOC.PREV_EXEC);
+			full.op(WASM.RETURN);
+			full.op(WASM.END);
+		}
 		for (let r = 0; r < 16; r++) {
 			full.loadStateI64(STATE_OFF.REGS + r * 8);
 			full.regSet(r);

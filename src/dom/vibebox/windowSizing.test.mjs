@@ -160,7 +160,7 @@ test('Windows 3.1 and other fixed-resolution guests always scale via fit on wind
 	assert.equal(guestSupportsDynamicResize('win95', 'vibedos-win95'), false);
 	assert.equal(guestSupportsDynamicResize('win98', 'vibedos-win98'), false);
 	assert.equal(guestSupportsDynamicResize('winxp', 'vibedos-winnt4'), false);
-	assert.equal(guestSupportsDynamicResize('win2k', 'vibedos-win2k'), true);
+	assert.equal(guestSupportsDynamicResize('win2k', 'vibedos-win2k'), false);
 	assert.equal(guestSupportsDynamicResize('winxp', 'vibedos-winxp'), true);
 	assert.equal(guestSupportsDynamicResize('win10', 'vibedos-tiny10'), true);
 

@@ -209,6 +209,7 @@ export function run(budget: number, deadlineMs: number): number {
 		lastHalted = r.halted;
 		if (r.terminated) break;
 		if (r.executed === 0) executed += chunk;
+		else if (budget > 0 && r.halted && r.executed < chunk) executed += chunk - r.executed;
 	}
 	totalExecuted += executed;
 	return executed;
@@ -337,8 +338,9 @@ export function videoDirty(): boolean {
 // six segment selectors (es cs ss ds fs gs), the order legacy.rs reads
 export function cpuState(): number[] {
 	const c = machine().cpu;
-	const out: number[] = [c.eip >>> 0];
-	for (let i = 0; i < 8; i++) out.push(c.regs[i] >>> 0);
+	const long64 = c.isLongMode64();
+	const out: number[] = [long64 ? Number(c.x64.rip) : c.eip >>> 0];
+	for (let i = 0; i < 8; i++) out.push(long64 ? Number(c.x64.regs[i]) : c.regs[i] >>> 0);
 	for (let i = 0; i < 6; i++) out.push(c.sregs[i] & 0xffff);
 	return out;
 }

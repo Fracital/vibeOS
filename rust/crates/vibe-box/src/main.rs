@@ -61,8 +61,8 @@ pub(crate) struct Preset {
 	pub(crate) name: &'static str,
 	pub(crate) label: &'static str,
 	pub(crate) state: &'static str,
-	/// BIOS drive and image the state was saved with, when the image is in the repository
-	pub(crate) disk: Option<(u8, &'static str)>,
+	/// BIOS drives and images the state was saved with, when the images are in the repository
+	pub(crate) disks: &'static [(u8, &'static str)],
 	/// streamed hard disk (edgeExtentUrl in src/dom/vibebox/model.ts), attached as drive 0x80
 	pub(crate) vext: Option<&'static str>,
 	pub(crate) cpus: u32,
@@ -72,33 +72,33 @@ pub(crate) struct Preset {
 // the states shipped in public/vibedos-states or hosted on pages.eli.gift/vibedos/states;
 // cpus follow src/dom/vibebox/model.ts and tinyPresets.ts
 pub(crate) const PRESETS: &[Preset] = &[
-	Preset { name: "msdos", label: "MS-DOS 4.0", state: "public/vibedos-states/msdos.vds.br", disk: Some((0, "scripts/v86/images/msdos4.img")), vext: None, cpus: 2, memory_mb: 16 },
-	Preset { name: "msdos622", label: "MS-DOS 6.22", state: "public/vibedos-states/msdos622.vds.br", disk: None, vext: Some("msdos"), cpus: 2, memory_mb: 16 },
-	Preset { name: "freedos", label: "FreeDOS", state: "public/vibedos-states/freedos.vds.br", disk: Some((0, "scripts/v86/images/freedos722.img")), vext: None, cpus: 2, memory_mb: 16 },
-	Preset { name: "freegem", label: "FreeGEM", state: "public/vibedos-states/freegem.vds.br", disk: None, vext: Some("freegem"), cpus: 2, memory_mb: 32 },
-	Preset { name: "drdos", label: "DR-DOS", state: "public/vibedos-states/drdos.vds.br", disk: None, vext: Some("drdos9"), cpus: 2, memory_mb: 32 },
-	Preset { name: "psychdos", label: "PsychDOS", state: "public/vibedos-states/psychdos.vds.br", disk: None, vext: Some("psychdos"), cpus: 2, memory_mb: 128 },
-	Preset { name: "cpm386", label: "CP/M-386", state: "public/vibedos-states/cpm386.vds.br", disk: None, vext: Some("cpm386"), cpus: 2, memory_mb: 64 },
-	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disk: Some((0, "scripts/v86/images/windows101.img")), vext: None, cpus: 2, memory_mb: 16 },
-	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disk: None, vext: Some("win2"), cpus: 2, memory_mb: 16 },
-	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disk: None, vext: Some("win30"), cpus: 2, memory_mb: 32 },
-	Preset { name: "win31", label: "Windows 3.1", state: "public/vibedos-states/win31.vds.br", disk: None, vext: Some("win31"), cpus: 2, memory_mb: 64 },
-	Preset { name: "win95", label: "Windows 95", state: "public/vibedos-states/win95.vds.br", disk: None, vext: Some("win95"), cpus: 2, memory_mb: 128 },
-	Preset { name: "win98", label: "Windows 98", state: "public/vibedos-states/win98.vds.br", disk: None, vext: Some("win98"), cpus: 2, memory_mb: 256 },
-	Preset { name: "winme", label: "Windows Me", state: "public/vibedos-states/winme.vds.br", disk: None, vext: Some("winme"), cpus: 2, memory_mb: 256 },
-	Preset { name: "winnt31", label: "Windows NT 3.1", state: "https://pages.eli.gift/vibedos/states/winnt31.vds.br", disk: None, vext: Some("winnt31"), cpus: 2, memory_mb: 256 },
-	Preset { name: "winnt35", label: "Windows NT 3.51", state: "https://pages.eli.gift/vibedos/states/winnt35.vds.br", disk: None, vext: Some("winnt351"), cpus: 2, memory_mb: 512 },
-	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disk: None, vext: Some("winnt4"), cpus: 2, memory_mb: 256 },
-	Preset { name: "win2k", label: "Windows 2000", state: "https://pages.eli.gift/vibedos/states/win2k.vds.br", disk: None, vext: Some("win2k"), cpus: 2, memory_mb: 1024 },
-	Preset { name: "win2k-smp", label: "Windows 2000 SMP", state: "https://pages.eli.gift/vibedos/states/win2k-smp.vds.br", disk: None, vext: Some("win2k-smp"), cpus: 4, memory_mb: 2048 },
-	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disk: None, vext: Some("winxp"), cpus: 2, memory_mb: 512 },
-	Preset { name: "reactos", label: "ReactOS", state: "public/vibedos-states/reactos.vds.br", disk: None, vext: Some("reactos"), cpus: 2, memory_mb: 512 },
-	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disk: None, vext: Some("win7"), cpus: 4, memory_mb: 2048 },
-	Preset { name: "tiny81", label: "Windows 8.1 (Tiny 8.1)", state: "https://pages.eli.gift/vibedos/states/tiny81.vds.br", disk: None, vext: Some("win81"), cpus: 4, memory_mb: 2048 },
-	Preset { name: "tiny10", label: "Windows 10 (Tiny 10)", state: "https://pages.eli.gift/vibedos/states/tiny10.vds.br", disk: None, vext: Some("win10"), cpus: 4, memory_mb: 2048 },
-	Preset { name: "tiny11", label: "Windows 11 (Tiny 11)", state: "https://pages.eli.gift/vibedos/states/tiny11.vds.br", disk: None, vext: Some("win11"), cpus: 4, memory_mb: 2048 },
-	Preset { name: "elks", label: "ELKS", state: "public/vibedos-states/elks.vds.br", disk: None, vext: Some("elks-hd32-fat"), cpus: 2, memory_mb: 32 },
-	Preset { name: "openbsd", label: "OpenBSD", state: "public/vibedos-states/openbsd.vds.br", disk: None, vext: Some("openbsd"), cpus: 4, memory_mb: 512 },
+	Preset { name: "msdos", label: "MS-DOS 4.0", state: "public/vibedos-states/msdos.vds.br", disks: &[(0, "scripts/v86/images/msdos4.img")], vext: None, cpus: 2, memory_mb: 16 },
+	Preset { name: "msdos622", label: "MS-DOS 6.22", state: "public/vibedos-states/msdos622.vds.br", disks: &[], vext: Some("msdos"), cpus: 2, memory_mb: 16 },
+	Preset { name: "freedos", label: "FreeDOS", state: "public/vibedos-states/freedos.vds.br", disks: &[(0, "scripts/v86/images/freedos722.img")], vext: None, cpus: 2, memory_mb: 16 },
+	Preset { name: "freegem", label: "FreeGEM", state: "public/vibedos-states/freegem.vds.br", disks: &[], vext: Some("freegem"), cpus: 2, memory_mb: 32 },
+	Preset { name: "drdos", label: "DR-DOS", state: "public/vibedos-states/drdos.vds.br", disks: &[], vext: Some("drdos9"), cpus: 2, memory_mb: 32 },
+	Preset { name: "psychdos", label: "PsychDOS", state: "public/vibedos-states/psychdos.vds.br", disks: &[], vext: Some("psychdos"), cpus: 2, memory_mb: 128 },
+	Preset { name: "cpm386", label: "CP/M-386", state: "public/vibedos-states/cpm386.vds.br", disks: &[], vext: Some("cpm386"), cpus: 2, memory_mb: 64 },
+	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disks: &[(0, "scripts/v86/images/windows101.img"), (0x80, "public/vibedos-disks/win101-extras.img")], vext: None, cpus: 2, memory_mb: 16 },
+	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disks: &[], vext: Some("win2"), cpus: 2, memory_mb: 16 },
+	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disks: &[], vext: Some("win30"), cpus: 1, memory_mb: 32 },
+	Preset { name: "win31", label: "Windows 3.1", state: "public/vibedos-states/win31.vds.br", disks: &[], vext: Some("win31"), cpus: 1, memory_mb: 64 },
+	Preset { name: "win95", label: "Windows 95", state: "public/vibedos-states/win95.vds.br", disks: &[], vext: Some("win95"), cpus: 2, memory_mb: 128 },
+	Preset { name: "win98", label: "Windows 98", state: "public/vibedos-states/win98.vds.br", disks: &[], vext: Some("win98"), cpus: 2, memory_mb: 256 },
+	Preset { name: "winme", label: "Windows Me", state: "public/vibedos-states/winme.vds.br", disks: &[], vext: Some("winme"), cpus: 2, memory_mb: 256 },
+	Preset { name: "winnt31", label: "Windows NT 3.1", state: "https://pages.eli.gift/vibedos/states/winnt31.vds.br", disks: &[], vext: Some("winnt31"), cpus: 2, memory_mb: 256 },
+	Preset { name: "winnt35", label: "Windows NT 3.51", state: "https://pages.eli.gift/vibedos/states/winnt35.vds.br", disks: &[], vext: Some("winnt351"), cpus: 2, memory_mb: 256 },
+	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disks: &[], vext: Some("winnt4"), cpus: 2, memory_mb: 256 },
+	Preset { name: "win2k", label: "Windows 2000", state: "https://pages.eli.gift/vibedos/states/win2k.vds.br", disks: &[], vext: Some("win2k"), cpus: 2, memory_mb: 256 },
+	Preset { name: "win2k-smp", label: "Windows 2000 SMP", state: "https://pages.eli.gift/vibedos/states/win2k-smp.vds.br", disks: &[], vext: Some("win2k-smp"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disks: &[], vext: Some("winxp"), cpus: 2, memory_mb: 512 },
+	Preset { name: "reactos", label: "ReactOS", state: "public/vibedos-states/reactos.vds.br", disks: &[], vext: Some("reactos"), cpus: 2, memory_mb: 512 },
+	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disks: &[], vext: Some("win7"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "tiny81", label: "Windows 8.1 (Tiny 8.1)", state: "https://pages.eli.gift/vibedos/states/tiny81.vds.br", disks: &[], vext: Some("win81"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "tiny10", label: "Windows 10 (Tiny 10)", state: "https://pages.eli.gift/vibedos/states/tiny10.vds.br", disks: &[], vext: Some("win10"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "tiny11", label: "Windows 11 (Tiny 11)", state: "https://pages.eli.gift/vibedos/states/tiny11.vds.br", disks: &[], vext: Some("win11"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "elks", label: "ELKS", state: "public/vibedos-states/elks.vds.br", disks: &[], vext: Some("elks-hd32-fat"), cpus: 2, memory_mb: 32 },
+	Preset { name: "openbsd", label: "OpenBSD", state: "public/vibedos-states/openbsd.vds.br", disks: &[], vext: Some("openbsd"), cpus: 4, memory_mb: 512 },
 ];
 
 const USAGE: &str = "usage:
@@ -280,10 +280,15 @@ fn list() -> ExitCode {
 				.map(|m| format!("{:.1} MB", m.len() as f64 / 1e6))
 				.unwrap_or_else(|| if p.state.starts_with("http") { "remote".into() } else { "missing".into() })
 		};
-		let disk = match (p.disk, p.vext) {
-			(Some((d, img)), _) => format!("{d}={img}"),
-			(None, Some(v)) => format!("0x80=streamed {v}.vext.br"),
-			(None, None) => "(none)".into(),
+		let disk = match (p.disks.is_empty(), p.vext) {
+			(false, _) => p
+				.disks
+				.iter()
+				.map(|(d, img)| if *d >= 0x80 { format!("{d:#x}={img}") } else { format!("{d}={img}") })
+				.collect::<Vec<_>>()
+				.join(", "),
+			(true, Some(v)) => format!("0x80=streamed {v}.vext.br"),
+			(true, None) => "(none)".into(),
 		};
 		println!("{:<10} {:<22} {:>10}  {}", p.name, p.label, size, disk);
 	}
@@ -425,8 +430,8 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			if o.memory_mb == 0 {
 				o.memory_mb = p.memory_mb;
 			}
-			if o.disks.is_empty() {
-				if let Some((d, img)) = p.disk {
+			for &(d, img) in p.disks {
+				if !o.disks.iter().any(|(od, _)| *od == d) {
 					o.disks.push((d, root.join(img).display().to_string()));
 				}
 			}

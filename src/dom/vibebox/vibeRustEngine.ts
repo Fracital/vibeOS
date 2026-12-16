@@ -523,14 +523,14 @@ export class VibeRustSession implements VmSession {
 	private defaultCursorSet(): string | null {
 		const fam = this.config.osFamily;
 		if (fam === 'dos') return null;
+		const key = (this.config.presetKey ?? '').toLowerCase();
 		if (fam === 'win11' || fam === 'win10' || fam === 'win81' || fam === 'win7') return fam;
+		if (key.includes('winnt31') || key.includes('winnt35') || key.includes('winnt4')) return 'nt4';
 		if (fam === 'win2k') return 'win2k';
 		if (fam === 'win31') return 'win31';
 		if (fam === 'win95' || fam === 'win98') return 'win9x';
-		const key = (this.config.presetKey ?? '').toLowerCase();
 		if (key.includes('win101') || key.includes('win203') || key.includes('win30') || key.includes('win31')) return 'win31';
 		if (key.includes('win95') || key.includes('win98') || key.includes('winme')) return 'win9x';
-		if (key.includes('winnt31') || key.includes('winnt35') || key.includes('winnt4')) return 'nt4';
 		return 'xp';
 	}
 

@@ -620,6 +620,15 @@ export function computeVibeDosCanvasCursorPolicy(
 	};
 }
 
+function hashCursorRgba(rgba: Uint8Array | Uint8ClampedArray): number {
+	let h = 2166136261;
+	for (let i = 0; i < rgba.byteLength; i++) {
+		h ^= rgba[i];
+		h = Math.imul(h, 16777619);
+	}
+	return h >>> 0;
+}
+
 function rgbaToPngDataUrl(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray): string {
 	if (!hasVisibleCursorPixels(rgba)) return '';
 	if (!cursorScratchCanvas) {
@@ -818,8 +827,8 @@ class VibeDosHostApp {
 	private readonly guestCursorSets = new Map<string, Record<string, GuestCursorEntry> | null>();
 	private guestCursorShapeMsg: { set: string; name: string | null; hidden: boolean } | null = null;
 	private guestCursorAnim: { key: string; frames: PixelCursorBitmap[]; step: number; timer: number } | null = null;
-	// Win16 and 9x cursor images by guest handle (see 'guest-cursor-image')
-	private readonly guestCursorImageUrls = new Map<number, string>();
+	// Win16 and 9x cursor images by guest handle and bitmap signature (see 'guest-cursor-image')
+	private readonly guestCursorImageUrls = new Map<string, string>();
 	private fallbackCursorReady = false;
 	private fallbackCursorTimer = 0;
 	// guest cursor shapes as CSS cursor values, scaled to the guest's pixel scale on screen
@@ -2300,10 +2309,14 @@ class VibeDosHostApp {
 
 			case 'guest-cursor-image': {
 				if (msg.rgba && msg.width > 0 && msg.height > 0 && hasVisibleCursorPixels(msg.rgba)) {
-					let url = this.guestCursorImageUrls.get(msg.id);
+					const imgKey = `${msg.id}|${msg.width}x${msg.height}|${hashCursorRgba(msg.rgba)}`;
+					let url = this.guestCursorImageUrls.get(imgKey);
 					if (!url) {
 						url = rgbaToPngDataUrl(msg.width, msg.height, msg.rgba);
-						if (url) this.guestCursorImageUrls.set(msg.id, url);
+						if (url) {
+							if (this.guestCursorImageUrls.size > 64) this.guestCursorImageUrls.clear();
+							this.guestCursorImageUrls.set(imgKey, url);
+						}
 					}
 					if (url) {
 						this.guestSystemCursor = { dataUrl: url, width: msg.width, height: msg.height, hotX: msg.hotX, hotY: msg.hotY };

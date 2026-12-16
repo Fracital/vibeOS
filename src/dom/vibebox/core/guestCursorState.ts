@@ -958,6 +958,8 @@ function findRealModeDisplayCursor(
 export class Win16GuestCursorState {
 	private offset: number | null = null;
 	private handleTable = -1;
+	private cursorBlockHandle = -1;
+	private inBlockOffset = -1;
 	// Keyed by shapePa: original AND+XOR bytes and decoded image before blanking in guest RAM.
 	private readonly savedShapes = new Map<number, SavedWin16Shape>();
 	// Keyed by `${handle}:${shapePa}`: decoded real cursor image for host DOM rendering.
@@ -968,6 +970,8 @@ export class Win16GuestCursorState {
 	reset(): void {
 		this.offset = null;
 		this.handleTable = -1;
+		this.cursorBlockHandle = -1;
+		this.inBlockOffset = -1;
 		this.savedShapes.clear();
 		this.cachedImages.clear();
 		this.realModeDisplayCursor = null;
@@ -1027,10 +1031,41 @@ export class Win16GuestCursorState {
 		}
 	}
 
+	private realModeRelocatedPa(ram: Uint8Array): number {
+		if (this.cursorBlockHandle < 0 || this.inBlockOffset < 0 || this.handleTable < 0) return -1;
+		const limit = Math.min(ram.length, 0x110000) - 2;
+		if (this.handleTable + this.cursorBlockHandle > limit) return -1;
+		const seg = rd16(ram, this.handleTable + this.cursorBlockHandle);
+		if (seg < 2 || seg * 16 > limit || rd16(ram, (seg - 1) * 16 + 10) !== this.cursorBlockHandle) return -1;
+		const pa = seg * 16 + this.inBlockOffset;
+		return pa >= 0 && pa + 2 <= ram.length ? pa : -1;
+	}
+
+	private cacheRealModeCursorBlock(ram: Uint8Array, pa: number): void {
+		if (this.handleTable < 0 || pa < 16) return;
+		const limit = Math.min(ram.length, 0x110000) - 2;
+		const startArena = (pa & ~15) - 16;
+		const minArena = Math.max(0, pa - 0x10000);
+		for (let arenaPa = startArena; arenaPa >= minArena; arenaPa -= 16) {
+			const h = rd16(ram, arenaPa + 10);
+			if (h === 0 || h === 0xffff || this.handleTable + h > limit) continue;
+			const blockSeg = (arenaPa >>> 4) + 1;
+			if (rd16(ram, this.handleTable + h) !== blockSeg) continue;
+			const sizePara = rd16(ram, arenaPa + 3);
+			const nextSeg = rd16(ram, arenaPa + 8);
+			if (sizePara > 0 && nextSeg > 0 && (arenaPa >>> 4) + 1 + sizePara === nextSeg && pa >= nextSeg * 16) {
+				break;
+			}
+			this.cursorBlockHandle = h;
+			this.inBlockOffset = pa - blockSeg * 16;
+			return;
+		}
+	}
+
 	// real mode: a segment, or a handle looked up in KERNEL's handle table. The arena header in
 	// the paragraph before a moveable block keeps its handle at +10, so the table is the
 	// paragraph whose word at the handle is a segment whose arena points back at that handle.
-	private realModeShape(ram: Uint8Array, value: number): number {
+	private realModeShapeLookup(ram: Uint8Array, value: number): number {
 		if (value === 0 || value === 0xffff) return -1;
 		if (validShapeAt(ram, value * 16)) return value * 16;
 		const limit = Math.min(ram.length, 0x110000) - 2;
@@ -1053,6 +1088,14 @@ export class Win16GuestCursorState {
 		return -1;
 	}
 
+	private realModeShape(ram: Uint8Array, value: number): number {
+		const shapePa = this.realModeShapeLookup(ram, value);
+		if (shapePa >= 0) return shapePa;
+		const relocPa = this.realModeRelocatedPa(ram);
+		if (relocPa < 0) return -1;
+		return this.realModeShapeLookup(ram, rd16(ram, relocPa));
+	}
+
 	// Reads the active Win16 CURSORSHAPE, decodes and caches its real AND/XOR image for the host
 	// DOM cursor, and (when blankInRam is true) blanks the guest RAM AND mask to 0xFF and XOR mask
 	// to 0x00 so DISPLAY.DRV draws zero pixels into VGA VRAM.
@@ -1064,11 +1107,23 @@ export class Win16GuestCursorState {
 	): Win16CursorReadResult | null {
 		const realMode = (cpu.mmu.cr0 & 1) === 0;
 		const tryAt = (off: number): { handle: number; shapePa: number } | null => {
+			if (realMode) {
+				const relocPa = this.realModeRelocatedPa(ram);
+				if (relocPa >= 0) {
+					const handle = rd16(ram, relocPa);
+					const shapePa = this.realModeShapeLookup(ram, handle);
+					if (shapePa >= 0) return { handle, shapePa };
+				}
+			}
 			const pa = ptCursorPa + off;
 			if (pa < 0 || pa + 2 > ram.length) return null;
 			const handle = rd16(ram, pa);
 			const shapePa = realMode ? this.realModeShape(ram, handle) : win16CursorShapeAt(ram, cpu, handle);
-			return shapePa >= 0 ? { handle, shapePa } : null;
+			if (shapePa < 0) return null;
+			if (realMode && this.cursorBlockHandle < 0) {
+				this.cacheRealModeCursorBlock(ram, pa);
+			}
+			return { handle, shapePa };
 		};
 		let found: { handle: number; shapePa: number } | null = null;
 		if (this.offset !== null) {
