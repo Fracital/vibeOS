@@ -130,6 +130,12 @@ export class RustGuestPointer {
 		this.lastButtons = mask;
 	}
 
+	syncButtons(buttons: number): void {
+		const mask = buttons & 7;
+		this.lastButtons = mask;
+		this.sync.syncButtons(mask);
+	}
+
 	// wheel notches, positive scrolling down (toward the user) as DOM deltaY
 	// false when the guest never enabled the IntelliMouse wheel protocol
 	wheel(notches: number): boolean {

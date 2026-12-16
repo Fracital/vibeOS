@@ -609,11 +609,13 @@ export const WIN16_CURSOR_OFFSETS: readonly number[] = [
 	12104, // Windows ME (winme.vds.br)
 ];
 
-// Windows 3.0 runs USER in real mode: the word holds a fixed block's segment, or a moveable
-// handle, an offset into KERNEL's handle table whose word is the block's current segment
-// (table at physical 0x325f0 in win30.vds.br, found per boot)
+// Windows 1.x, 2.x and 3.0 run USER in real mode: the word holds a fixed block's segment, or a
+// moveable handle, an offset into KERNEL's handle table whose word is the block's current segment
+// (found per boot).
 export const WIN16_REAL_MODE_CURSOR_OFFSETS: readonly number[] = [
 	13687, // Windows 3.0 (win30.vds.br)
+	49611, // Windows 1.01 (win101.vds.br)
+	36945, // Windows 2.03 (win203.vds.br)
 ];
 
 export interface Win16CursorImage {
@@ -683,7 +685,11 @@ function validShapeAt(ram: Uint8Array, p: number): boolean {
 	const cy = rd16(ram, p + 6);
 	const wb = rd16(ram, p + 8);
 	if (cx < 8 || cx > 64 || cy < 8 || cy > 64 || hx >= cx || hy >= cy) return false;
-	if (wb < cx / 8 || wb > cx / 8 + 2 || ram[p + 10] !== 1 || ram[p + 11] !== 1) return false;
+	// Windows 3.0+ stores Planes=1, BitsPixel=1 at +10..+11; Windows 1.x/2.x stores csColor=0x0000.
+	const planesOk =
+		(ram[p + 10] === 1 && ram[p + 11] === 1) ||
+		(ram[p + 10] === 0 && ram[p + 11] === 0);
+	if (wb < cx / 8 || wb > cx / 8 + 2 || !planesOk) return false;
 	return p + 12 + wb * cy * 2 <= ram.length;
 }
 
@@ -766,6 +772,76 @@ function headerMatches(ram: Uint8Array, shapePa: number, header: Uint8Array): bo
 	return true;
 }
 
+// Builds DISPLAY.DRV's (wb + 1)-byte/row shifted AND+XOR mask for a real-mode Win 1.x/2.x cursor.
+function buildDisplayDrvShiftedMask(original: Uint8Array, cy: number, wb: number, shift: number): Uint8Array {
+	const stride = wb + 1;
+	const maskLen = cy * stride;
+	const out = new Uint8Array(maskLen * 2);
+	const srcMaskLen = cy * wb;
+	const s = shift & 7;
+	const invS = 8 - s;
+	const leadAnd = s === 0 ? 0 : (0xff << invS) & 0xff;
+	const tailAnd = s === 0 ? 0xff : (1 << invS) - 1;
+	for (let y = 0; y < cy; y++) {
+		const srcAnd = y * wb;
+		const dstAnd = y * stride;
+		const srcXor = srcMaskLen + srcAnd;
+		const dstXor = maskLen + dstAnd;
+		let prevAnd = 0xff;
+		let prevXor = 0x00;
+		for (let i = 0; i < wb; i++) {
+			const a = original[srcAnd + i];
+			const x = original[srcXor + i];
+			if (s === 0) {
+				out[dstAnd + i] = a;
+				out[dstXor + i] = x;
+			} else {
+				out[dstAnd + i] = ((i === 0 ? leadAnd : (prevAnd << invS) & 0xff) | (a >>> s)) & 0xff;
+				out[dstXor + i] = ((i === 0 ? 0 : (prevXor << invS) & 0xff) | (x >>> s)) & 0xff;
+			}
+			prevAnd = a;
+			prevXor = x;
+		}
+		out[dstAnd + wb] = s === 0 ? 0xff : (((prevAnd << invS) & 0xff) | tailAnd) & 0xff;
+		out[dstXor + wb] = s === 0 ? 0x00 : (prevXor << invS) & 0xff;
+	}
+	return out;
+}
+
+function findRealModeDisplayCursor(
+	ram: Uint8Array,
+	original: Uint8Array,
+	cy: number,
+	wb: number,
+	shifts: readonly number[]
+): number {
+	const stride = wb + 1;
+	const totalLen = cy * stride * 2;
+	const end = Math.min(ram.length, 0xa0000) - totalLen;
+	if (end <= 0x500) return -1;
+	for (const shift of shifts) {
+		const expected = buildDisplayDrvShiftedMask(original, cy, wb, shift);
+		const b0 = expected[0];
+		const b1 = expected[1];
+		const bStride = expected[stride];
+		const bXor0 = expected[cy * stride];
+		for (let p = 0x500; p <= end; p++) {
+			if (ram[p] !== b0 || ram[p + 1] !== b1 || ram[p + stride] !== bStride || ram[p + cy * stride] !== bXor0) {
+				continue;
+			}
+			let ok = true;
+			for (let i = 2; i < totalLen; i++) {
+				if (ram[p + i] !== expected[i]) {
+					ok = false;
+					break;
+				}
+			}
+			if (ok) return p;
+		}
+	}
+	return -1;
+}
+
 export class Win16GuestCursorState {
 	private offset: number | null = null;
 	private handleTable = -1;
@@ -773,12 +849,15 @@ export class Win16GuestCursorState {
 	private readonly savedShapes = new Map<number, SavedWin16Shape>();
 	// Keyed by `${handle}:${shapePa}`: decoded real cursor image for host DOM rendering.
 	private readonly cachedImages = new Map<string, Win16CursorImage>();
+	// Real-mode DISPLAY.DRV live shifted cursor copy (cur_and_mask + cur_xor_mask).
+	private realModeDisplayCursor: { pa: number; maskLen: number; original: Uint8Array } | null = null;
 
 	reset(): void {
 		this.offset = null;
 		this.handleTable = -1;
 		this.savedShapes.clear();
 		this.cachedImages.clear();
+		this.realModeDisplayCursor = null;
 	}
 
 	// Restores all blanked Win16 CURSORSHAPE AND/XOR masks in guest RAM (used when Pointer Lock
@@ -793,7 +872,46 @@ export class Win16GuestCursorState {
 			}
 		}
 		this.savedShapes.clear();
+		const disp = this.realModeDisplayCursor;
+		if (disp && disp.pa + disp.original.length <= ram.length) {
+			ram.set(disp.original, disp.pa);
+		}
+		this.realModeDisplayCursor = null;
 		return restored;
+	}
+
+	private blankRealModeDisplayBuffer(
+		ram: Uint8Array,
+		ptCursorPa: number,
+		shapePa: number,
+		original: Uint8Array
+	): void {
+		const cy = rd16(ram, shapePa + 6);
+		const wb = rd16(ram, shapePa + 8);
+		const stride = wb + 1;
+		const maskLen = cy * stride;
+		if (this.realModeDisplayCursor) {
+			const { pa, maskLen: ml } = this.realModeDisplayCursor;
+			if (pa + ml * 2 <= ram.length) {
+				ram.fill(0xff, pa, pa + ml);
+				ram.fill(0x00, pa + ml, pa + ml * 2);
+			}
+			return;
+		}
+		const hotX = rd16(ram, shapePa);
+		const curX = ptCursorPa >= 0 && ptCursorPa + 2 <= ram.length ? rd16(ram, ptCursorPa) : 0;
+		const shift = (curX - hotX) & 7;
+		const shifts = shift === 0 ? [0] : [shift, 0];
+		const pa = findRealModeDisplayCursor(ram, original, cy, wb, shifts);
+		if (pa >= 0) {
+			this.realModeDisplayCursor = {
+				pa,
+				maskLen,
+				original: ram.slice(pa, pa + maskLen * 2),
+			};
+			ram.fill(0xff, pa, pa + maskLen);
+			ram.fill(0x00, pa + maskLen, pa + maskLen * 2);
+		}
 	}
 
 	// real mode: a segment, or a handle looked up in KERNEL's handle table. The arena header in
@@ -879,6 +997,9 @@ export class Win16GuestCursorState {
 					original,
 					image,
 				});
+				if (realMode) {
+					this.blankRealModeDisplayBuffer(ram, ptCursorPa, shapePa, original);
+				}
 			}
 		}
 		return { handle, shapePa, image };

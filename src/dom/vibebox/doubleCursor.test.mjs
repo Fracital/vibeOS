@@ -604,3 +604,88 @@ test('shared-frame blit falls back to a full copy when the frame meta was torn b
 	assert.match(body, /torn/);
 	assert.match(body, /const consecutive = !torn &&/);
 });
+
+test('Windows 1.01 real-mode cursor ownership blanks USER CURSORSHAPE and DISPLAY.DRV shifted mask and syncs ptCursor', () => {
+	const ptCursor = 0x00026995;
+	const handle = 0x003e;
+	const htable = 0x00032150;
+	const shapeSeg = 0x3269;
+	const shapePa = shapeSeg * 16;
+	const dispPa = 0x000171f8;
+	const ram = buildWin16UserRam(0x100000, ptCursor, 640, 350, 123, 120);
+
+	// USER.EXE active cursor handle at Win 1.01 offset (+49611)
+	writeI16(ram, ptCursor + 49611, handle);
+	// KERNEL handle table entry -> shapeSeg, and arena header back-pointer at (shapeSeg - 1)*16 + 10
+	writeI16(ram, htable + handle, shapeSeg);
+	writeI16(ram, (shapeSeg - 1) * 16 + 10, handle);
+
+	// Win 1.01 32x32 monochrome CURSORSHAPE with csColor = 0x0000 (+10..+11 = 0, 0)
+	writeI16(ram, shapePa, 0);
+	writeI16(ram, shapePa + 2, 0);
+	writeI16(ram, shapePa + 4, 32);
+	writeI16(ram, shapePa + 6, 32);
+	writeI16(ram, shapePa + 8, 4);
+	ram[shapePa + 10] = 0;
+	ram[shapePa + 11] = 0;
+	const andAt = shapePa + 12;
+	const xorAt = andAt + 128;
+	ram.fill(0xff, andAt, xorAt);
+	ram.fill(0x00, xorAt, xorAt + 128);
+	// Two visible arrow rows
+	ram[andAt] = 0x3f;
+	ram[andAt + 4] = 0x1f;
+	ram[xorAt + 4] = 0x40;
+	const origAnd = ram.slice(andAt, xorAt);
+	const origXor = ram.slice(xorAt, xorAt + 128);
+
+	// DISPLAY.DRV live 5-byte/row shifted buffer at x=123 (shift = 3)
+	ram.fill(0xff, dispPa, dispPa + 160);
+	ram.fill(0x00, dispPa + 160, dispPa + 320);
+	ram[dispPa] = 0xe7; // 0x3f >> 3 with 1-bits shifted in
+	ram[dispPa + 5] = 0xe3; // 0x1f >> 3 with 1-bits shifted in
+	ram[dispPa + 160 + 5] = 0x08; // 0x40 >> 3 with 0-bits shifted in
+	const origDisp = ram.slice(dispPa, dispPa + 320);
+
+	const deltas = [];
+	const setPosCalls = [];
+	const pointer = new RustGuestPointer({
+		ram: () => ram,
+		screen: () => ({ width: 640, height: 350 }),
+		reg: (which) => (which === 0 ? 0x10 : 0), // real mode CR0 (PE=0)
+		halted: () => false,
+		wake: () => {},
+		mouseDelta: (dx, dy, buttons) => deltas.push([dx, dy, buttons]),
+		setPos: (x, y) => setPosCalls.push([x, y]),
+		wheel: () => false,
+	});
+
+	// 1. Cursor ownership: decodes real Win 1.01 image and blanks BOTH USER CURSORSHAPE and DISPLAY.DRV buffer
+	const rep = pointer.cursor();
+	assert.ok(rep && rep.type === 'cursorImage');
+	assert.equal(rep.id, handle);
+	assert.equal(rep.width, 32);
+	assert.equal(rep.height, 32);
+	assert.equal(hasVisibleCursorPixels(rep.rgba), true);
+	assert.equal(ram[andAt], 0xff);
+	assert.equal(ram[andAt + 4], 0xff);
+	assert.equal(ram[xorAt + 4], 0x00);
+	assert.equal(ram[dispPa], 0xff);
+	assert.equal(ram[dispPa + 5], 0xff);
+	assert.equal(ram[dispPa + 160 + 5], 0x00);
+
+	// 2. Cursor sync: absolute host move writes ptCursor directly (preX = 449, y = 200) and sends a 1-count nudge
+	pointer.pointer(450, 200, 0);
+	const curX = ram[ptCursor] | (ram[ptCursor + 1] << 8);
+	const curY = ram[ptCursor + 2] | (ram[ptCursor + 3] << 8);
+	assert.equal(curX, 449);
+	assert.equal(curY, 200);
+	assert.deepEqual(deltas, [[1, 0, 0]]);
+	assert.deepEqual(setPosCalls, [[450, 200]]);
+
+	// 3. Disabling host DOM cursor (Pointer Lock) restores BOTH USER CURSORSHAPE and DISPLAY.DRV buffer
+	pointer.setHostDomCursorActive(false);
+	assert.deepEqual(ram.slice(andAt, xorAt), origAnd);
+	assert.deepEqual(ram.slice(xorAt, xorAt + 128), origXor);
+	assert.deepEqual(ram.slice(dispPa, dispPa + 320), origDisp);
+});

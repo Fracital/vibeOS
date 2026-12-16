@@ -204,7 +204,10 @@ const pointer = new RustGuestPointer({
 	ram,
 	screen: () => {
 		const dv = new DataView(mem());
-		return { width: dv.getUint32(header + OFF_WIDTH, true), height: dv.getUint32(header + OFF_HEIGHT, true) };
+		const w = dv.getUint32(header + OFF_WIDTH, true);
+		const ht = dv.getUint32(header + OFF_HEIGHT, true);
+		if (w > 0 && ht > 0) return { width: w, height: ht };
+		return { width: x!.vibe_get_screen_width(h), height: x!.vibe_get_screen_height(h) };
 	},
 	reg: (which) => x!.vibe_cpu_reg(h, which),
 	halted: () => x!.vibe_is_halted(h) !== 0,
@@ -476,13 +479,17 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	lastCursorPoll = 0;
 	const now = performance.now();
 	if (splashHoldKind === null) pollCursor(now, true);
-	if (hostDomCursorActive && restoredW > 0 && restoredH > 0 && x!.vibe_mouse_move_abs) {
+	if (hostDomCursorActive && restoredW > 0 && restoredH > 0) {
 		const tr = x!.vibe_mouse_transport?.(h) ?? 0;
-		if (tr === 3 || tr === 4 || tr === 5) {
-			const cx = Math.floor(restoredW / 2);
-			const cy = Math.floor(restoredH / 2);
-			const nx = cx > 0 ? cx - 1 : Math.min(restoredW - 1, cx + 1);
+		const cx = Math.floor(restoredW / 2);
+		const cy = Math.floor(restoredH / 2);
+		const nx = cx > 0 ? cx - 1 : Math.min(restoredW - 1, cx + 1);
+		if ((tr === 3 || tr === 4 || tr === 5) && x!.vibe_mouse_move_abs) {
 			x!.vibe_mouse_move_abs(h, nx, cy, 0);
+		} else if (tr === 6 || tr === 7) {
+			// SerialMouse (6) / InPortMouse (7) on Win 1.x/2.x/3.x: nudge via GuestKernelMouseSync
+			// so DISPLAY.DRV immediately erases the stale cursor baked into the restored framebuffer.
+			pointer.pointer(nx, cy, 0);
 		}
 	}
 	present(now);
@@ -815,6 +822,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'mouseButton':
 				if (x && h) {
+					pointer.syncButtons(msg.buttons);
 					if (x.vibe_mouse_button) x.vibe_mouse_button(h, msg.buttons & 7);
 					else x.vibe_send_mouse(h, 0, 0, msg.buttons & 7);
 					wakeOnInput();
