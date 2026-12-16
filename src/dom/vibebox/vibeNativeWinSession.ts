@@ -50,6 +50,7 @@ import {
 } from './winSnapshotResume';
 import {
 	VibeExeCoExecutor,
+	normalizeExeFrameRgba,
 	type RoutineDivergenceStat,
 	type VibeDosBugCheck,
 } from './vibeExeCoExecutor';
@@ -1865,6 +1866,10 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			edition: iconSlugForEdition(this.editionId),
 			onSurface: (winId, rgba, w, h) => this.pushExeSurface(winId, rgba, w, h),
 			onClearSurface: (winId) => this.clearExeSurface(winId),
+			onShellExecute: (cmd) => {
+				void this.launchNativeCommand(cmd);
+				return true;
+			},
 			onBugCheck: (bugCheck) => this.handleExeParityBugCheck(bugCheck),
 			onBugCheckPushedPast: (bugCheck) => this.handleExeParityBugCheckPushedPast(bugCheck),
 		});
@@ -2859,14 +2864,13 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			return;
 		}
 		if (width <= 0 || height <= 0) return;
+		const normalized = normalizeExeFrameRgba(rgba, width, height);
+		if (!normalized) return;
 		const byteLen = width * height * 4;
-		if (rgba.byteLength < byteLen) return;
 		const ptr = wasm.vibe_alloc(byteLen);
 		if (!ptr) return;
 		try {
-			new Uint8Array(wasm.memory.buffer, ptr, byteLen).set(
-				rgba.byteLength === byteLen ? rgba : rgba.subarray(0, byteLen)
-			);
+			new Uint8Array(wasm.memory.buffer, ptr, byteLen).set(normalized);
 			wasm.vibe_native_win_set_exe_surface(handle, winId, ptr, width, height);
 			if (this.running) {
 				this.schedulePaint();

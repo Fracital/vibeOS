@@ -17,7 +17,7 @@ import type {
 	HleSessionToWorker,
 } from './hleSessionProtocol';
 import type { LiveWin32ProcessInfo, LiberNtSystemProvider } from './liberntDlls';
-import { X86HleKernel, type X86HleStepLoopHandle } from './runner';
+import { X86HleKernel, normalizeOpaqueRgbaInPlace, type X86HleStepLoopHandle } from './runner';
 import { createFetchWinNetTransport } from './winNet';
 
 const scope = self as unknown as {
@@ -171,6 +171,7 @@ async function boot(init: HleSessionInit): Promise<void> {
 			onFramebufferUpdate: (hwnd, width, height, rgba) => {
 				// the guest keeps drawing into its own buffer, so the page gets a copy it can own
 				const copy = new Uint8ClampedArray(rgba);
+				normalizeOpaqueRgbaInPlace(copy);
 				post({ type: 'framebuffer', hwnd, width, height, rgba: copy.buffer }, [copy.buffer]);
 			},
 			onMessageBox: (event) => {
@@ -215,6 +216,7 @@ async function boot(init: HleSessionInit): Promise<void> {
 	for (const w of k.win32.getAllWindows()) {
 		if (w.framebuffer && w.width > 0 && w.height > 0) {
 			const copy = new Uint8ClampedArray(w.framebuffer);
+			normalizeOpaqueRgbaInPlace(copy);
 			post({ type: 'framebuffer', hwnd: w.hwnd, width: w.width, height: w.height, rgba: copy.buffer }, [copy.buffer]);
 		}
 	}

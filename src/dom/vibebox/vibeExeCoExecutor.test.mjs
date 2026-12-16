@@ -47,6 +47,8 @@ const {
 	VIBEDOS_BUGCHECK_NAME,
 	getExeLockstepTarget,
 	isProvisionalFakeImpl,
+	normalizeExeFrameRgba,
+	resolveWin32KeyCode,
 	resolveExeBundle,
 	parseCoExecEventsJson,
 } = await import('./vibeExeCoExecutor.ts');
@@ -560,5 +562,64 @@ test('VibeNativeWinSession renders authentic vibeDOS BSOD overlay on parity dive
 		assert.equal(ranked[0].pushedPastCount, 1);
 	} finally {
 		globalThis.document = prevDoc;
+	}
+});
+
+test('real-EXE primary path normalizes Rust pointer action, Set-1 scancodes, and GDI RGBX alpha=0 frames', async () => {
+	// 1. Rust native_win.rs emits "action" on pointer events (not "kind").
+	const parsed = parseCoExecEventsJson(
+		JSON.stringify([
+			{ type: 'pointer', action: 'down', winId: 4, x: 50, y: 12, buttons: 1 },
+			{ type: 'pointer', action: 'up', winId: 4, x: 50, y: 12, buttons: 0 },
+			{ type: 'pointer', action: 'dblclick', winId: 4, x: 50, y: 12, buttons: 1 },
+			{ type: 'key', winId: 4, scancode: 0x1e, pressed: true, char: 'a' },
+			{ type: 'key', winId: 4, scancode: 0x1e, pressed: false, char: null },
+		])
+	);
+	assert.equal(parsed.length, 5);
+	assert.equal(parsed[0].kind, 'down');
+	assert.equal(parsed[1].kind, 'up');
+	assert.equal(parsed[2].kind, 'dblclick');
+	assert.equal(resolveWin32KeyCode(parsed[3]), 0x41); // VK_A on key-down
+	assert.equal(resolveWin32KeyCode(parsed[4]), 0x41); // VK_A on key-up (even with char=null)
+
+	// 2. GDI RGBX frames (a === 0 with non-zero RGB) promote alpha to 255; all-zero blank frames are skipped.
+	const blank = new Uint8Array(2 * 2 * 4);
+	assert.equal(normalizeExeFrameRgba(blank, 2, 2), null);
+
+	const gdiRgbx = new Uint8Array([
+		0xf0, 0xf0, 0xf0, 0x00,
+		0x10, 0x20, 0x30, 0x00,
+	]);
+	const opaque = normalizeExeFrameRgba(gdiRgbx, 2, 1);
+	assert.ok(opaque);
+	assert.deepEqual(Array.from(opaque), [
+		0xf0, 0xf0, 0xf0, 0xff,
+		0x10, 0x20, 0x30, 0xff,
+	]);
+
+	// 3. Every core bundled Windows EXE resolves to a real .vab bundle on disk.
+	const coreExes = [
+		'notepad.exe',
+		'calc.exe',
+		'mspaint.exe',
+		'wordpad.exe',
+		'regedit.exe',
+		'winmine.exe',
+		'sol.exe',
+		'charmap.exe',
+		'sndvol32.exe',
+		'taskmgr.exe',
+		'explorer.exe',
+		'winver.exe',
+		'dxdiag.exe',
+		'iexplore.exe',
+		'cmd.exe',
+	];
+	for (const exe of coreExes) {
+		const res = resolveExeBundle(exe, undefined, 'winxp', realBundleIndex);
+		assert.ok(res, `expected real .vab bundle for ${exe}`);
+		const diskPath = join(publicDir, res.entry.url.replace(/^\/+/, ''));
+		assert.equal(existsSync(diskPath), true, `missing .vab on disk for ${exe}: ${diskPath}`);
 	}
 });

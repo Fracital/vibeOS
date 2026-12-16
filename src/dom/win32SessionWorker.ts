@@ -134,6 +134,15 @@ export class Win32SessionWorker {
 			this.services.terminateProcess(msg.pid);
 			return;
 		}
+		if (msg.type === 'framebuffer' && msg.width > 0 && msg.height > 0) {
+			const normalized = normalizeWin32FramebufferRgba(new Uint8Array(msg.rgba), msg.width, msg.height);
+			if (!normalized) return;
+			this.onEvent({
+				...msg,
+				rgba: normalized.buffer as ArrayBuffer,
+			});
+			return;
+		}
 		this.onEvent(msg);
 	}
 
@@ -197,6 +206,40 @@ export class Win32SessionWorker {
 				throw new Error(`unknown session request ${op}`);
 		}
 	}
+}
+
+// Normalize Win32 GDI DIB framebuffers so opaque RGBX pixels (a === 0 with non-zero RGB)
+// are promoted to a = 255 before compositing into vibe-wasm's set_exe_surface.
+// Returns null only if the entire frame is 100% blank (all bytes zero).
+export function normalizeWin32FramebufferRgba(
+	rgba: Uint8Array,
+	width: number,
+	height: number
+): Uint8Array | null {
+	const byteLen = width * height * 4;
+	if (width <= 0 || height <= 0 || rgba.byteLength < byteLen) return null;
+	let hasAnyRgb = false;
+	let hasZeroAlphaOnRgb = false;
+	let hasAnyAlpha = false;
+	for (let i = 0; i < byteLen; i += 4) {
+		const r = rgba[i]!;
+		const g = rgba[i + 1]!;
+		const b = rgba[i + 2]!;
+		const a = rgba[i + 3]!;
+		if (a !== 0) hasAnyAlpha = true;
+		if (r !== 0 || g !== 0 || b !== 0) {
+			hasAnyRgb = true;
+			if (a === 0) hasZeroAlphaOnRgb = true;
+		}
+	}
+	if (!hasAnyRgb && !hasAnyAlpha) return null;
+	const out = rgba.byteLength === byteLen ? rgba.slice() : rgba.slice(0, byteLen);
+	if (hasZeroAlphaOnRgb || !hasAnyAlpha) {
+		for (let i = 3; i < byteLen; i += 4) {
+			out[i] = 255;
+		}
+	}
+	return out;
 }
 
 // PE optional header subsystem (2 GUI, 3 console) without a full parse, so the page can

@@ -10819,11 +10819,32 @@ impl NativeWinEngine {
         if rgba.len() != expected {
             return false;
         }
+        let mut has_alpha = false;
+        let mut has_rgb = false;
+        for px in rgba.chunks_exact(4) {
+            if px[3] != 0 {
+                has_alpha = true;
+            }
+            if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+                has_rgb = true;
+            }
+            if has_alpha && has_rgb {
+                break;
+            }
+        }
+        if !has_alpha && !has_rgb {
+            return false;
+        }
         let Some(win) = self.windows.iter_mut().find(|win| win.id == win_id) else {
             return false;
         };
         win.exe_surface_rgba.clear();
         win.exe_surface_rgba.extend_from_slice(rgba);
+        if !has_alpha {
+            for px in win.exe_surface_rgba.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
         win.exe_surface_w = w;
         win.exe_surface_h = h;
         win.exe_surface_rev = win.exe_surface_rev.wrapping_add(1);

@@ -18,6 +18,7 @@ pub mod cpl;
 pub mod dwm;
 pub mod emu_parity_oracle;
 pub mod explorer;
+pub mod explorer_editions;
 pub mod gaps;
 pub mod iexplore;
 pub mod modern;

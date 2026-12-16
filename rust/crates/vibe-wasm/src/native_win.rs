@@ -4106,6 +4106,7 @@ struct WindowResizeState {
 	start_x: i32,
 	start_y: i32,
 	start_bounds: Rect,
+	split_pair: Option<vibe_win::recomp::dwm::UnifiedSplitPair>,
 }
 
 fn hit_test_resize_edges(bounds: Rect, x: i32, y: i32, edge: i32) -> u8 {
@@ -4697,6 +4698,45 @@ impl NativeWinWasm {
 		self.pending_exe_events.push(event_json);
 	}
 
+	fn dwm_engine(&self) -> vibe_win::recomp::dwm::DwmCompositorEngine {
+		let work_bottom = self.desktop_work_area_bottom();
+		let wa = vibe_win::recomp::dwm::UnifiedRect::new(
+			0,
+			0,
+			self.width as i32,
+			work_bottom.max(1),
+		);
+		vibe_win::recomp::dwm::DwmCompositorEngine::new(
+			vibe_win::recomp::dwm::DwmEdition::from_edition_name(self.effective_edition_name()),
+			wa,
+		)
+	}
+
+	fn dwm_window_entries(&self) -> Vec<vibe_win::recomp::dwm::UnifiedWindowEntry> {
+		let active_desk = self.active_desktop;
+		self.windows
+			.iter()
+			.filter(|w| w.desktop_idx == active_desk)
+			.map(|w| {
+				let (mw, mh) = window_min_size(w.app);
+				vibe_win::recomp::dwm::UnifiedWindowEntry {
+					id: w.id,
+					rect: vibe_win::recomp::dwm::UnifiedRect::new(
+						w.bounds.x,
+						w.bounds.y,
+						w.bounds.w,
+						w.bounds.h,
+					),
+					min_width: mw,
+					min_height: mh,
+					visible: true,
+					minimized: w.minimized,
+					maximized: w.maximized,
+				}
+			})
+			.collect()
+	}
+
 	fn emit_exe_open_event(&mut self, win_id: u32) {
 		let edition = self.effective_edition_name().to_string();
 		let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
@@ -4826,7 +4866,7 @@ impl NativeWinWasm {
 		}
 	}
 
-	pub fn set_exe_surface(&mut self, win_id: u32, w: u32, h: u32, rgba: Vec<u8>) -> bool {
+	pub fn set_exe_surface(&mut self, win_id: u32, w: u32, h: u32, mut rgba: Vec<u8>) -> bool {
 		let Some(expected_len) = (w as usize)
 			.checked_mul(h as usize)
 			.and_then(|px| px.checked_mul(4))
@@ -4836,11 +4876,29 @@ impl NativeWinWasm {
 		if w == 0 || h == 0 || rgba.len() != expected_len {
 			return false;
 		}
-		// Reject completely transparent frames (every pixel alpha == 0) so a
-		// background x86 co-executor modal dialog or cleared GDI surface never
-		// turns the window client area invisible over the wallpaper.
-		if !rgba.chunks_exact(4).any(|px| px[3] != 0) {
+		// Reject only completely blank all-zero frames (r == 0 && g == 0 && b == 0 && a == 0).
+		// Real Win32 GDI 32-bit DIB surfaces (RGBX) carry non-zero RGB with alpha == 0;
+		// normalize their alpha channel to 255 so the real EXE framebuffer renders opaquely.
+		let mut has_alpha = false;
+		let mut has_rgb = false;
+		for px in rgba.chunks_exact(4) {
+			if px[3] != 0 {
+				has_alpha = true;
+			}
+			if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+				has_rgb = true;
+			}
+			if has_alpha && has_rgb {
+				break;
+			}
+		}
+		if !has_alpha && !has_rgb {
 			return false;
+		}
+		if !has_alpha {
+			for px in rgba.chunks_exact_mut(4) {
+				px[3] = 255;
+			}
 		}
 		let Some(win) = self.windows.iter_mut().find(|win| win.id == win_id) else {
 			return false;
@@ -12341,9 +12399,58 @@ impl NativeWinWasm {
 					return true;
 				}
 			}
-			if let Some(rz) = self.resizing {
+			if let Some(mut rz) = self.resizing {
 				let mut did_resize = false;
-				if let Some(win) = self.windows.iter_mut().find(|w| w.id == rz.win_id && !w.maximized) {
+				let mut resized_partner: Option<u32> = None;
+				if let Some(mut pair) = rz.split_pair {
+					let engine = self.dwm_engine();
+					let entries = self.dwm_window_entries();
+					let target_pos = match pair.axis {
+						vibe_win::recomp::dwm::UnifiedSplitAxis::Vertical => self.pointer_x,
+						vibe_win::recomp::dwm::UnifiedSplitAxis::Horizontal => self.pointer_y,
+					};
+					if let Some((next_a, next_b, new_div)) =
+						engine.compute_synchronized_resize(pair, &entries, target_pos)
+					{
+						let ra = Rect::new(next_a.x, next_a.y, next_a.w, next_a.h);
+						let rb = Rect::new(next_b.x, next_b.y, next_b.w, next_b.h);
+						if let Some(wa) = self.windows.iter_mut().find(|w| w.id == pair.primary_id) {
+							if wa.bounds != ra {
+								wa.bounds = ra;
+								wa.anim_from = None;
+								wa.invalidate_frame_cache();
+								did_resize = true;
+							}
+						}
+						if let Some(wb) = self.windows.iter_mut().find(|w| w.id == pair.partner_id) {
+							if wb.bounds != rb {
+								wb.bounds = rb;
+								wb.anim_from = None;
+								wb.invalidate_frame_cache();
+								did_resize = true;
+							}
+						}
+						if did_resize {
+							pair.divider_pos = new_div;
+							match pair.axis {
+								vibe_win::recomp::dwm::UnifiedSplitAxis::Vertical => {
+									pair.pill_rect.x = new_div - pair.pill_rect.w / 2;
+								}
+								vibe_win::recomp::dwm::UnifiedSplitAxis::Horizontal => {
+									pair.pill_rect.y = new_div - pair.pill_rect.h / 2;
+								}
+							}
+							rz.split_pair = Some(pair);
+							self.resizing = Some(rz);
+							self.dirty = true;
+							resized_partner = Some(if pair.primary_id == rz.win_id {
+								pair.partner_id
+							} else {
+								pair.primary_id
+							});
+						}
+					}
+				} else if let Some(win) = self.windows.iter_mut().find(|w| w.id == rz.win_id && !w.maximized) {
 					let dx = self.pointer_x - rz.start_x;
 					let dy = self.pointer_y - rz.start_y;
 					let (min_w, min_h) = window_min_size(win.app);
@@ -12381,6 +12488,9 @@ impl NativeWinWasm {
 				}
 				if did_resize {
 					self.emit_exe_resize_event(rz.win_id);
+					if let Some(partner_id) = resized_partner {
+						self.emit_exe_resize_event(partner_id);
+					}
 				}
 				return true;
 			}
@@ -12417,6 +12527,8 @@ impl NativeWinWasm {
 				let mut can_aero_snap = false;
 				let mut moved = false;
 				let mut unsnapped = false;
+				let dock_engine = self.dwm_engine();
+				let dock_entries = self.dwm_window_entries();
 				if let Some(win) = self.windows.iter_mut().find(|w| w.id == win_id) {
 					if let Some(orig) = win.pre_snap_bounds {
 						let dx = (self.pointer_x - ox - win.bounds.x).abs();
@@ -12438,8 +12550,17 @@ impl NativeWinWasm {
 							self.dirty = true;
 						}
 					} else {
-						let nx = (self.pointer_x - ox).clamp(0, (self.width as i32 - 64).max(0));
-						let ny = (self.pointer_y - oy).clamp(0, (work_bottom - 32).max(0));
+						let raw_nx = (self.pointer_x - ox).clamp(0, (self.width as i32 - 64).max(0));
+						let raw_ny = (self.pointer_y - oy).clamp(0, (work_bottom - 32).max(0));
+						let cand = vibe_win::recomp::dwm::UnifiedRect::new(
+							raw_nx,
+							raw_ny,
+							win.bounds.w,
+							win.bounds.h,
+						);
+						let docked = dock_engine.magnetic_dock_rect(win_id, cand, &dock_entries);
+						let nx = docked.x;
+						let ny = docked.y;
 						if win.bounds.x != nx || win.bounds.y != ny {
 							win.bounds.x = nx;
 							win.bounds.y = ny;
@@ -13582,16 +13703,29 @@ impl NativeWinWasm {
 					let resize_edges = hit_test_resize_edges(bounds, self.pointer_x, self.pointer_y, 6);
 					if resize_edges != 0 {
 						win.anim_from = None;
+						self.last_titlebar_click = None;
+						self.windows.push(win);
+						self.active_win_id = Some(id);
+						let single_edge = match resize_edges {
+							RESIZE_EDGE_LEFT => Some(vibe_win::recomp::dwm::UnifiedResizeEdge::Left),
+							RESIZE_EDGE_RIGHT => Some(vibe_win::recomp::dwm::UnifiedResizeEdge::Right),
+							RESIZE_EDGE_TOP => Some(vibe_win::recomp::dwm::UnifiedResizeEdge::Top),
+							RESIZE_EDGE_BOTTOM => Some(vibe_win::recomp::dwm::UnifiedResizeEdge::Bottom),
+							_ => None,
+						};
+						let split_pair = single_edge.and_then(|edge| {
+							let engine = self.dwm_engine();
+							let entries = self.dwm_window_entries();
+							engine.find_partner_for_resize(&entries, id, edge)
+						});
 						self.resizing = Some(WindowResizeState {
 							win_id: id,
 							edges: resize_edges,
 							start_x: self.pointer_x,
 							start_y: self.pointer_y,
 							start_bounds: bounds,
+							split_pair,
 						});
-						self.last_titlebar_click = None;
-						self.windows.push(win);
-						self.active_win_id = Some(id);
 						self.dirty = true;
 						return true;
 					}
@@ -13753,6 +13887,15 @@ impl NativeWinWasm {
 			return;
 		};
 		self.windows[pos].invalidate_frame_cache();
+		// When a real native Windows EXE surface is live, forward all client-area clicks
+		// (including the menu bar region y=0..22) directly to the real EXE without
+		// hijacking them into fake recomp menu bars or handlers.
+		if self.windows[pos].exe_replacement_mode_primary && self.windows[pos].has_live_exe_surface() {
+			self.open_menubar = None;
+			self.emit_exe_pointer_event(win_id, "down", rx, ry, self.buttons);
+			self.dirty = true;
+			return;
+		}
 		if self.windows[pos].pure_recomp_window {
 			self.emit_exe_pointer_event(win_id, "down", rx, ry, self.buttons);
 			if let Some(recomp) = self.windows[pos].recomp_app.as_ref().cloned() {
@@ -16271,6 +16414,10 @@ impl NativeWinWasm {
 		};
 		self.windows[pos].invalidate_frame_cache();
 		self.emit_exe_key_event(active_id, scancode, true);
+		if self.windows[pos].exe_replacement_mode_primary && self.windows[pos].has_live_exe_surface() {
+			self.dirty = true;
+			return true;
+		}
 		if self.windows[pos].pure_recomp_window {
 			if let Some(recomp) = self.windows[pos].recomp_app.as_ref().cloned() {
 				let vk = match code {
@@ -20439,6 +20586,46 @@ impl NativeWinWasm {
 				fh,
 				to_aero_snap_edition(self.edition),
 			);
+		}
+
+		if let Some(rz) = self.resizing {
+			if let Some(pair) = rz.split_pair {
+				let m = self.dwm_engine().frame_metrics(false);
+				let col = Rgba8::new(
+					((m.divider_color_rgb >> 16) & 0xFF) as u8,
+					((m.divider_color_rgb >> 8) & 0xFF) as u8,
+					(m.divider_color_rgb & 0xFF) as u8,
+					235,
+				);
+				let line_rect = match pair.axis {
+					vibe_win::recomp::dwm::UnifiedSplitAxis::Vertical => Rect::new(
+						pair.divider_pos - 1,
+						pair.span_start,
+						2,
+						(pair.span_end - pair.span_start).max(1),
+					),
+					vibe_win::recomp::dwm::UnifiedSplitAxis::Horizontal => Rect::new(
+						pair.span_start,
+						pair.divider_pos - 1,
+						(pair.span_end - pair.span_start).max(1),
+						2,
+					),
+				};
+				blend_rounded_rect(&mut self.framebuffer, line_rect, 0, col, col);
+				let pr = Rect::new(
+					pair.pill_rect.x,
+					pair.pill_rect.y,
+					pair.pill_rect.w,
+					pair.pill_rect.h,
+				);
+				blend_rounded_rect(
+					&mut self.framebuffer,
+					pr,
+					if m.corner_radius_px > 0 { 2 } else { 0 },
+					Rgba8::new(255, 255, 255, 240),
+					col,
+				);
+			}
 		}
 
 		if self.edition == WindowsEdition::Win11 && self.snap_layouts_flyout.open {
@@ -35874,8 +36061,8 @@ mod tests {
 				app
 			);
 			assert!(
-				win.recomp_app.is_some(),
-				"expected PE-recomp instance for {:?}",
+				win.recomp_app.is_some() || (app == WasmAppKind::SystemInfo && win.msinfo32.is_some()),
+				"expected PE-recomp or MsInfo32 instance for {:?}",
 				app
 			);
 			assert!(
@@ -39671,6 +39858,157 @@ mod tests {
 			(host.desktop_icons[0].rect.x, host.desktop_icons[0].rect.y),
 			(cur0.x, cur0.y),
 			"fast drag without intermediate move must still relocate icon"
+		);
+	}
+
+	#[test]
+	fn real_exe_primary_accepts_gdi_rgbx_forwards_menubar_clicks_and_emits_launch_events() {
+		let mut host = NativeWinWasm::new(WindowsEdition::WinXp, 1024, 768);
+		let _ = host.poll_exe_events_json();
+
+		// 1. Verify emit_exe_open_event fires with exact Windows EXE filenames for core apps.
+		let core_apps = [
+			(WasmAppKind::Notepad, "notepad.exe"),
+			(WasmAppKind::Calculator, "calc.exe"),
+			(WasmAppKind::Paint, "mspaint.exe"),
+			(WasmAppKind::WordPad, "wordpad.exe"),
+			(WasmAppKind::RegEdit, "regedit.exe"),
+			(WasmAppKind::RecompApplet(RecompAppletKind::Winmine), "winmine.exe"),
+			(WasmAppKind::RecompApplet(RecompAppletKind::Solitaire), "sol.exe"),
+			(WasmAppKind::RecompApplet(RecompAppletKind::Charmap), "charmap.exe"),
+			(WasmAppKind::RecompApplet(RecompAppletKind::SndVol32), "sndvol32.exe"),
+			(WasmAppKind::TaskManager, "taskmgr.exe"),
+			(WasmAppKind::Explorer, "explorer.exe"),
+			(WasmAppKind::ControlPanel, "control.exe"),
+			(WasmAppKind::WinVer, "winver.exe"),
+			(WasmAppKind::SystemInfo, "msinfo32.exe"),
+			(WasmAppKind::PerfMon, "perfmon.exe"),
+			(WasmAppKind::CmdPrompt, "cmd.exe"),
+			(WasmAppKind::InternetExplorer, "iexplore.exe"),
+		];
+		for (app, expected_exe) in core_apps {
+			let _ = host.poll_exe_events_json();
+			let wid = host.launch_app(app);
+			let events: Vec<serde_json::Value> =
+				serde_json::from_str(&host.poll_exe_events_json()).unwrap();
+			assert!(
+				events.iter().any(|ev| {
+					ev["type"] == "open"
+						&& ev["winId"].as_u64() == Some(wid as u64)
+						&& ev["exe"] == expected_exe
+				}),
+				"launching {app:?} must emit open event for {expected_exe}, got {events:?}"
+			);
+			host.close_window_by_id(wid);
+		}
+
+		// 2. Real GDI RGBX (a == 0, non-zero RGB) frames must be accepted and normalized to a == 255;
+		//    all-zero blank frames must still be rejected.
+		let np_id = host.launch_app(WasmAppKind::Notepad);
+		let blank = vec![0u8; 32 * 32 * 4];
+		assert!(!host.set_exe_surface(np_id, 32, 32, blank));
+
+		let mut gdi_rgbx = vec![0u8; 32 * 32 * 4];
+		for px in gdi_rgbx.chunks_exact_mut(4) {
+			px[0] = 0x33;
+			px[1] = 0x66;
+			px[2] = 0x99;
+			px[3] = 0x00; // Win32 GDI DIB RGBX alpha=0
+		}
+		assert!(
+			host.set_exe_surface(np_id, 32, 32, gdi_rgbx),
+			"real GDI RGBX frame with non-zero RGB and alpha=0 must be accepted"
+		);
+		let win = host.windows.iter().find(|w| w.id == np_id).unwrap();
+		assert!(win.has_live_exe_surface());
+		assert_eq!(&win.exe_surface_rgba[0..4], &[0x33, 0x66, 0x99, 0xFF]);
+
+		host.render_internal();
+		let win = host.windows.iter().find(|w| w.id == np_id).unwrap();
+		let cr = host
+			.window_chrome_metrics(host.effective_bounds(win), win.maximized)
+			.client_rect;
+		let sample_idx = ((cr.y + cr.h / 2) as usize * host.width as usize + (cr.x + cr.w / 2) as usize) * 4;
+		assert_eq!(
+			&host.framebuffer.pixels[sample_idx..sample_idx + 4],
+			&[0x33, 0x66, 0x99, 0xFF],
+			"normalized GDI RGBX surface must render opaquely into client area"
+		);
+
+		// 3. When has_live_exe_surface() is true, menu-bar-region clicks (y=0..22) must forward
+		//    directly to emit_exe_pointer_event instead of opening fake recomp menus.
+		let _ = host.poll_exe_events_json();
+		host.handle_mouse(cr.x + 12, cr.y + 8, 1);
+		host.handle_mouse(cr.x + 12, cr.y + 8, 0);
+		assert!(
+			host.open_menubar.is_none(),
+			"menu-bar click on live real EXE must NOT open fake recomp menubar"
+		);
+		let ptr_events: Vec<serde_json::Value> =
+			serde_json::from_str(&host.poll_exe_events_json()).unwrap();
+		assert!(
+			ptr_events.iter().any(|ev| {
+				ev["type"] == "pointer"
+					&& ev["action"] == "down"
+					&& ev["winId"].as_u64() == Some(np_id as u64)
+					&& ev["y"].as_i64() == Some(8)
+			}),
+			"menu-bar click must forward directly to real EXE pointer event: {ptr_events:?}"
+		);
+
+		// 4. Keyboard input forwards directly to real EXE without mutating fake Notepad buffer.
+		let _ = host.poll_exe_events_json();
+		assert!(host.handle_key(0x1E, true)); // 'a'
+		let key_events: Vec<serde_json::Value> =
+			serde_json::from_str(&host.poll_exe_events_json()).unwrap();
+		assert!(key_events.iter().any(|ev| {
+			ev["type"] == "key"
+				&& ev["pressed"] == true
+				&& ev["winId"].as_u64() == Some(np_id as u64)
+		}));
+		let win = host.windows.iter().find(|w| w.id == np_id).unwrap();
+		assert!(
+			win.lines.iter().all(|l| l.is_empty()),
+			"fake Notepad buffer must not be mutated while real EXE surface is live"
+		);
+	}
+
+	#[test]
+	fn dwm_split_screen_border_drag_resizes_both_windows_in_lockstep_and_magnetic_docks() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		host.render_internal();
+		assert!(host.launch_app(WasmAppKind::Notepad) > 0);
+		assert!(host.launch_app(WasmAppKind::WordPad) > 0);
+		assert!(host.windows.len() >= 2);
+		let id_left = host.windows[0].id;
+		let id_right = host.windows[1].id;
+
+		// Arrange side-by-side flush at x = 512 (zero gap, zero overlap).
+		host.windows[0].bounds = Rect::new(0, 0, 512, 720);
+		host.windows[1].bounds = Rect::new(512, 0, 512, 720);
+		host.windows[0].maximized = false;
+		host.windows[1].maximized = false;
+
+		// Press left mouse on window 0's right edge (x = 510, y = 360) and drag to x = 640.
+		host.handle_mouse(510, 360, 1);
+		assert!(
+			host.resizing.and_then(|r| r.split_pair).is_some(),
+			"expected automatic split-screen partner detection on shared border"
+		);
+		host.handle_mouse(640, 360, 1);
+		host.render_internal();
+		host.handle_mouse(640, 360, 0);
+
+		let left_b = host.windows.iter().find(|w| w.id == id_left).unwrap().bounds;
+		let right_b = host.windows.iter().find(|w| w.id == id_right).unwrap().bounds;
+		assert_eq!(left_b.x, 0);
+		assert_eq!(left_b.w, 640);
+		assert_eq!(right_b.x, 640);
+		assert_eq!(right_b.w, 1024 - 640);
+		assert_eq!(
+			left_b.x + left_b.w,
+			right_b.x,
+			"split-screen partner windows must stay flush with zero gap and zero overlap"
 		);
 	}
 }

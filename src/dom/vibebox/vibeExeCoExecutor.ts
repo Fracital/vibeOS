@@ -27,11 +27,12 @@ export interface CoExecOpenEvent {
 export interface CoExecPointerEvent {
 	type: 'pointer';
 	winId: number;
-	kind?: X86HleMouseKind | 'down' | 'up';
+	kind?: X86HleMouseKind | 'down' | 'up' | 'dblclick' | 'wheel';
 	x: number;
 	y: number;
 	buttons?: number;
 	button?: number;
+	deltaY?: number;
 }
 
 export interface CoExecKeyEvent {
@@ -330,6 +331,38 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		bundleFallbacks: ['vapp-charmap@winxp', 'winxp-charmap@winxp'],
 		trackedRoutines: ['CharMap::RenderGlyphGrid', 'Gdi32::ExtTextOutW'],
 	},
+	{
+		exe: 'sol.exe',
+		displayName: 'Solitaire',
+		aliases: ['sol', 'solitaire'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-sol@winxp', 'win2k-sol@winxp'],
+		trackedRoutines: ['Sol::RenderCardTable', 'Cards::cdtDrawExt'],
+	},
+	{
+		exe: 'sndvol32.exe',
+		displayName: 'Volume Control',
+		aliases: ['sndvol32', 'sndvol'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-sndvol32@winxp', 'winxp-sndvol32@winxp'],
+		trackedRoutines: ['SndVol32::RenderMixerSliders', 'WinMm::mixerGetControlDetailsW'],
+	},
+	{
+		exe: 'winver.exe',
+		displayName: 'About Windows',
+		aliases: ['winver'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-winver@winxp', 'winxp-winver@winxp'],
+		trackedRoutines: ['Shell32::ShellAboutW'],
+	},
+	{
+		exe: 'dxdiag.exe',
+		displayName: 'DirectX Diagnostic Tool',
+		aliases: ['dxdiag'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-dxdiag@winxp', 'winxp-dxdiag@winxp'],
+		trackedRoutines: ['DxDiag::RenderSystemTab', 'User32::PropertySheetW'],
+	},
 ];
 
 export function getExeLockstepTarget(exe: string): ExeLockstepTarget | null {
@@ -431,6 +464,7 @@ export interface VibeExeCoExecutorOptions {
 	onSurface: (winId: number, rgba: Uint8Array, width: number, height: number) => void;
 	onClearSurface?: (winId: number) => void;
 	onError?: (winId: number, exe: string, message: string) => void;
+	onShellExecute?: (command: string) => boolean;
 	onBugCheck?: (bugCheck: VibeDosBugCheck) => void;
 	onBugCheckPushedPast?: (bugCheck: VibeDosBugCheck) => void;
 	loadBundleIndex?: () => Promise<AppBundleIndex | null>;
@@ -714,8 +748,24 @@ export function normalizeCoExecEvent(raw: unknown): CoExecEvent | null {
 			const y = asFiniteInt(rec.y, 0);
 			const buttons = typeof rec.buttons === 'number' ? rec.buttons | 0 : undefined;
 			const button = typeof rec.button === 'number' ? rec.button | 0 : undefined;
-			const kind = typeof rec.kind === 'string' ? (rec.kind as CoExecPointerEvent['kind']) : undefined;
-			return { type: 'pointer', winId, kind, x, y, buttons, button };
+			// Rust native_win.rs emits "action" ("down" | "up" | "move" | "dblclick" | "wheel"),
+			// while TS callers may emit "kind". Accept both so mouse clicks are never dropped.
+			const rawKind =
+				typeof rec.kind === 'string' && rec.kind.trim()
+					? rec.kind.trim().toLowerCase()
+					: typeof rec.action === 'string' && rec.action.trim()
+						? rec.action.trim().toLowerCase()
+						: undefined;
+			const kind = rawKind as CoExecPointerEvent['kind'];
+			const deltaY =
+				typeof rec.deltaY === 'number'
+					? rec.deltaY
+					: typeof rec.delta_y === 'number'
+						? rec.delta_y
+						: typeof rec.notches === 'number'
+							? rec.notches * 120
+							: undefined;
+			return { type: 'pointer', winId, kind, x, y, buttons, button, deltaY };
 		}
 		case 'key': {
 			const kind =
@@ -829,17 +879,67 @@ function pointerEventToMouseKind(ev: CoExecPointerEvent): X86HleMouseKind {
 	return 'move';
 }
 
-// Minimal Set-1 scancode to Win32 VK translation for keys forwarded without a VK code.
+// Complete Set-1 PS/2 scancode to Win32 Virtual-Key (VK_*) translation so both
+// key-down and key-up events from vibe-wasm forward exact VK codes to Win32SessionWorker.
 const SCANCODE_TO_VK: Readonly<Record<number, number>> = {
 	0x01: 0x1b, // Escape
+	0x02: 0x31, // 1
+	0x03: 0x32, // 2
+	0x04: 0x33, // 3
+	0x05: 0x34, // 4
+	0x06: 0x35, // 5
+	0x07: 0x36, // 6
+	0x08: 0x37, // 7
+	0x09: 0x38, // 8
+	0x0a: 0x39, // 9
+	0x0b: 0x30, // 0
+	0x0c: 0xbd, // OEM_MINUS
+	0x0d: 0xbb, // OEM_PLUS
 	0x0e: 0x08, // Backspace
 	0x0f: 0x09, // Tab
+	0x10: 0x51, // Q
+	0x11: 0x57, // W
+	0x12: 0x45, // E
+	0x13: 0x52, // R
+	0x14: 0x54, // T
+	0x15: 0x59, // Y
+	0x16: 0x55, // U
+	0x17: 0x49, // I
+	0x18: 0x4f, // O
+	0x19: 0x50, // P
+	0x1a: 0xdb, // OEM_4 ([)
+	0x1b: 0xdd, // OEM_6 (])
 	0x1c: 0x0d, // Enter
 	0x1d: 0x11, // Control
+	0x1e: 0x41, // A
+	0x1f: 0x53, // S
+	0x20: 0x44, // D
+	0x21: 0x46, // F
+	0x22: 0x47, // G
+	0x23: 0x48, // H
+	0x24: 0x4a, // J
+	0x25: 0x4b, // K
+	0x26: 0x4c, // L
+	0x27: 0xba, // OEM_1 (;)
+	0x28: 0xde, // OEM_7 (')
+	0x29: 0xc0, // OEM_3 (`)
 	0x2a: 0x10, // Shift
+	0x2b: 0xdc, // OEM_5 (\)
+	0x2c: 0x5a, // Z
+	0x2d: 0x58, // X
+	0x2e: 0x43, // C
+	0x2f: 0x56, // V
+	0x30: 0x42, // B
+	0x31: 0x4e, // N
+	0x32: 0x4d, // M
+	0x33: 0xbc, // OEM_COMMA
+	0x34: 0xbe, // OEM_PERIOD
+	0x35: 0xbf, // OEM_2 (/)
 	0x36: 0x10, // Right Shift
+	0x37: 0x6a, // Multiply
 	0x38: 0x12, // Alt
 	0x39: 0x20, // Space
+	0x3a: 0x14, // CapsLock
 	0x3b: 0x70, // F1
 	0x3c: 0x71, // F2
 	0x3d: 0x72, // F3
@@ -853,8 +953,10 @@ const SCANCODE_TO_VK: Readonly<Record<number, number>> = {
 	0x47: 0x24, // Home
 	0x48: 0x26, // Up
 	0x49: 0x21, // PageUp
+	0x4a: 0x6d, // Subtract
 	0x4b: 0x25, // Left
 	0x4d: 0x27, // Right
+	0x4e: 0x6b, // Add
 	0x4f: 0x23, // End
 	0x50: 0x28, // Down
 	0x51: 0x22, // PageDown
@@ -864,15 +966,56 @@ const SCANCODE_TO_VK: Readonly<Record<number, number>> = {
 	0x58: 0x7b, // F12
 };
 
-function resolveWin32KeyCode(ev: CoExecKeyEvent): number {
+export function resolveWin32KeyCode(ev: CoExecKeyEvent): number {
 	if (typeof ev.keyCode === 'number' && ev.keyCode > 0) return ev.keyCode;
 	if (typeof ev.vk === 'number' && ev.vk > 0) return ev.vk;
-	if (ev.char && ev.char.length > 0) return ev.char.charCodeAt(0);
 	if (typeof ev.scancode === 'number') {
 		const low = ev.scancode & 0x7f;
 		if (SCANCODE_TO_VK[low] !== undefined) return SCANCODE_TO_VK[low]!;
 	}
+	if (ev.char && ev.char.length > 0) {
+		const code = ev.char.charCodeAt(0);
+		if (code >= 0x61 && code <= 0x7a) return code - 0x20; // a-z -> VK_A..VK_Z
+		return code;
+	}
 	return 0;
+}
+
+/**
+ * Normalizes a real Win32 GDI DIB framebuffer so opaque RGBX frames (alpha === 0 with
+ * non-zero RGB pixels) are promoted to alpha = 255 before uploading to WASM.
+ * Returns null only when the entire frame is completely blank (all bytes zero).
+ */
+export function normalizeExeFrameRgba(
+	rgba: Uint8Array,
+	width: number,
+	height: number
+): Uint8Array | null {
+	const byteLen = width * height * 4;
+	if (width <= 0 || height <= 0 || rgba.byteLength < byteLen) return null;
+	let hasAnyRgb = false;
+	let hasZeroAlphaOnRgb = false;
+	let hasAnyAlpha = false;
+	for (let i = 0; i < byteLen; i += 4) {
+		const r = rgba[i]!;
+		const g = rgba[i + 1]!;
+		const b = rgba[i + 2]!;
+		const a = rgba[i + 3]!;
+		if (a !== 0) hasAnyAlpha = true;
+		if (r !== 0 || g !== 0 || b !== 0) {
+			hasAnyRgb = true;
+			if (a === 0) hasZeroAlphaOnRgb = true;
+		}
+	}
+	if (!hasAnyRgb && !hasAnyAlpha) return null;
+	if (!hasZeroAlphaOnRgb && hasAnyAlpha) {
+		return rgba.byteLength === byteLen ? rgba : rgba.subarray(0, byteLen);
+	}
+	const out = rgba.slice(0, byteLen);
+	for (let i = 3; i < byteLen; i += 4) {
+		out[i] = 255;
+	}
+	return out;
 }
 
 async function collectDirFiles(fs: NtFsLike, dirPath: string, out: Record<string, ArrayBuffer>): Promise<void> {
@@ -899,7 +1042,11 @@ let nextCoExecPid = 4100;
 
 async function spawnDefaultWin32WorkerBackend(
 	req: CoExecBackendSpawnRequest,
-	openBundleFn: (bundleKey: string) => Promise<boolean>
+	openBundleFn: (bundleKey: string) => Promise<boolean>,
+	hostCallbacks?: {
+		onShellExecute?: (command: string) => boolean;
+		listProcesses?: () => Array<{ pid: number; name: string }>;
+	}
 ): Promise<CoExecBackendHandle | null> {
 	const [appBundlesMod, workerMod] = await Promise.all([
 		import('../../nt/appBundles'),
@@ -958,9 +1105,10 @@ async function spawnDefaultWin32WorkerBackend(
 
 	const mainBuf = files[exeName];
 	if (!mainBuf) return null;
-	// Keep console-only subsystems (3) on the native host until GUI framebuffers are present.
-	if (workerMod.peSubsystem(new Uint8Array(mainBuf)) === 3) {
-		return null;
+
+	const localFilesByLower = new Map<string, Uint8Array>();
+	for (const [name, buf] of Object.entries(files)) {
+		localFilesByLower.set(name.toLowerCase(), new Uint8Array(buf));
 	}
 
 	let primaryHwnd = 0;
@@ -985,10 +1133,18 @@ async function spawnDefaultWin32WorkerBackend(
 			fileDialog: async () => null,
 			fontDialog: async () => null,
 			colorDialog: async () => null,
-			shellExecute: () => false,
+			shellExecute: (shellReq: unknown) => {
+				if (!hostCallbacks?.onShellExecute) return false;
+				const rec = shellReq && typeof shellReq === 'object' ? (shellReq as Record<string, unknown>) : null;
+				const file = typeof rec?.file === 'string' ? rec.file.trim() : typeof shellReq === 'string' ? shellReq.trim() : '';
+				return file ? hostCallbacks.onShellExecute(file) : false;
+			},
 			runDialog: async () => null,
 			browseFolder: async () => null,
 			resolveDll: async (name: string) => {
+				const lower = name.trim().toLowerCase();
+				const localHit = localFilesByLower.get(lower);
+				if (localHit) return localHit;
 				for (const ed of buildEditionFallbackList(req.resolved.targetEdition)) {
 					const hit = await appBundlesMod.waitBundledCatalogBinary(ed, name, 'x86');
 					if (hit) return hit.bytes;
@@ -996,7 +1152,20 @@ async function spawnDefaultWin32WorkerBackend(
 				return null;
 			},
 			fetch: (url, init) => appBundlesMod.fetchWithAppBundle(url, init),
-			listProcesses: () => [],
+			listProcesses: () =>
+				(hostCallbacks?.listProcesses?.() ?? []).map((p) => ({
+					pid: p.pid,
+					parentPid: 4,
+					sessionId: 1,
+					imageName: p.name,
+					windowTitle: p.name,
+					workingSetBytes: 4 * 1024 * 1024,
+					cpuMs: 10,
+					startedAt: Date.now(),
+					handleCount: 32,
+					threadCount: 1,
+					basePriority: 8,
+				})),
 			terminateProcess: () => {},
 		},
 		(msg: HleSessionToPage) => {
@@ -1045,9 +1214,14 @@ async function spawnDefaultWin32WorkerBackend(
 	return {
 		sendPointer(ev: CoExecPointerEvent): void {
 			if (disposed) return;
-			const kind = pointerEventToMouseKind(ev);
 			const buttons = typeof ev.buttons === 'number' ? ev.buttons : lastButtons;
 			lastButtons = buttons;
+			if (ev.kind === 'dblclick') {
+				worker.post({ type: 'mouse-event', hwnd: primaryHwnd, kind: 'ldown', x: ev.x, y: ev.y, buttons: 1 });
+				worker.post({ type: 'mouse-event', hwnd: primaryHwnd, kind: 'lup', x: ev.x, y: ev.y, buttons: 0 });
+				return;
+			}
+			const kind = pointerEventToMouseKind(ev);
 			worker.post({
 				type: 'mouse-event',
 				hwnd: primaryHwnd,
@@ -1060,15 +1234,29 @@ async function spawnDefaultWin32WorkerBackend(
 		sendKey(ev: CoExecKeyEvent): void {
 			if (disposed) return;
 			const keyCode = resolveWin32KeyCode(ev);
-			if (keyCode <= 0) return;
 			const kind = ev.kind ?? (ev.pressed === false ? 'up' : 'down');
-			worker.post({
-				type: 'key-event',
-				hwnd: primaryHwnd,
-				kind,
-				keyCode,
-				lParam: ev.lParam ?? 0,
-			});
+			if (keyCode > 0) {
+				worker.post({
+					type: 'key-event',
+					hwnd: primaryHwnd,
+					kind,
+					keyCode,
+					lParam: ev.lParam ?? 0,
+				});
+			}
+			// Forward WM_CHAR for printable characters on key-down so real Win32 EDIT/dialog controls receive text.
+			if (kind === 'down' && ev.char && ev.char.length > 0) {
+				const chCode = ev.char.charCodeAt(0);
+				if (chCode >= 0x20 || chCode === 0x08 || chCode === 0x09 || chCode === 0x0d) {
+					worker.post({
+						type: 'key-event',
+						hwnd: primaryHwnd,
+						kind: 'char',
+						keyCode: chCode,
+						lParam: ev.lParam ?? 0,
+					});
+				}
+			}
 		},
 		resize(width: number, height: number): void {
 			if (disposed || width <= 0 || height <= 0) return;
@@ -1092,6 +1280,7 @@ export class VibeExeCoExecutor {
 	private readonly onSurface: (winId: number, rgba: Uint8Array, width: number, height: number) => void;
 	private readonly onClearSurface?: (winId: number) => void;
 	private readonly onError?: (winId: number, exe: string, message: string) => void;
+	private readonly onShellExecute?: (command: string) => boolean;
 	private readonly onBugCheck?: (bugCheck: VibeDosBugCheck) => void;
 	private readonly onBugCheckPushedPast?: (bugCheck: VibeDosBugCheck) => void;
 	private readonly loadBundleIndexFn: () => Promise<AppBundleIndex | null>;
@@ -1114,6 +1303,7 @@ export class VibeExeCoExecutor {
 		this.onSurface = options.onSurface;
 		this.onClearSurface = options.onClearSurface;
 		this.onError = options.onError;
+		this.onShellExecute = options.onShellExecute;
 		this.onBugCheck = options.onBugCheck;
 		this.onBugCheckPushedPast = options.onBugCheckPushedPast;
 		this.loadBundleIndexFn =
@@ -1124,7 +1314,15 @@ export class VibeExeCoExecutor {
 			((bundleKey: string) => import('../../nt/appBundles').then((m) => m.openAppBundle(bundleKey)).catch(() => false));
 		this.spawnBackendFn =
 			options.spawnBackend ??
-			((req: CoExecBackendSpawnRequest) => spawnDefaultWin32WorkerBackend(req, this.openBundleFn));
+			((req: CoExecBackendSpawnRequest) =>
+				spawnDefaultWin32WorkerBackend(req, this.openBundleFn, {
+					onShellExecute: this.onShellExecute,
+					listProcesses: () =>
+						Array.from(this.sessions.values()).map((s) => ({
+							pid: 4100 + s.winId,
+							name: s.exe,
+						})),
+				}));
 	}
 
 	setEnabled(enabled: boolean): void {
@@ -1421,12 +1619,13 @@ export class VibeExeCoExecutor {
 				event: ev,
 				onFrame: (rgba, width, height) => {
 					if (this.disposed || session.disposed || this.sessions.get(session.winId) !== session) return;
-					if (width <= 0 || height <= 0 || rgba.byteLength < width * height * 4) return;
+					const normalized = normalizeExeFrameRgba(rgba, width, height);
+					if (!normalized) return;
 					session.width = width;
 					session.height = height;
 					session.framesReceived++;
 					session.status = 'running';
-					this.onSurface(session.winId, rgba, width, height);
+					this.onSurface(session.winId, normalized, width, height);
 				},
 				onExit: () => {
 					if (session.disposed) return;

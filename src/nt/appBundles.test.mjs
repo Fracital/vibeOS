@@ -94,3 +94,10 @@ test('a URL the bundle does not carry goes to the network', async () => {
 	assert.equal(requests.at(-1), 'https://example.invalid/other.br');
 	assert.equal(await waitBundledCatalogBinary('winxp', 'notepad.exe', 'x64'), null);
 });
+
+test('cross-edition fallback resolves bundled x86 PE binaries for Win10/Win11/Win8.1 callers', async () => {
+	const hit = await waitBundledCatalogBinary('win10', 'notepad.exe', 'x86');
+	assert.ok(hit, 'win10 caller should fall back to loaded winxp notepad.exe');
+	assert.deepEqual(hit.bytes, exe);
+	assert.equal(await waitBundledCatalogBinary('win10', 'notepad.exe', 'x64'), null);
+});

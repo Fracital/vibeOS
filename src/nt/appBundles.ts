@@ -152,17 +152,24 @@ export function loadAppBundleIndex(): Promise<AppBundleIndex | null> {
 	if (typeof fetch !== 'function' || typeof globalThis.location === 'undefined') {
 		return Promise.resolve(null);
 	}
-	indexPromise = (async () => {
+	const run = (async () => {
 		try {
 			const res = await fetch(APP_BUNDLE_INDEX_URL);
-			if (!res.ok) return null;
+			if (!res.ok) {
+				indexPromise = null;
+				return null;
+			}
 			const parsed = (await res.json()) as AppBundleIndex;
-			return parsed && parsed.bundles ? parsed : null;
+			if (parsed && parsed.bundles) return parsed;
+			indexPromise = null;
+			return null;
 		} catch {
+			indexPromise = null;
 			return null;
 		}
 	})();
-	return indexPromise;
+	indexPromise = run;
+	return run;
 }
 
 export function parseAppBundle(bytes: Uint8Array): { header: AppBundleHeader; payload: Uint8Array } {
@@ -329,21 +336,41 @@ export async function fetchWithAppBundle(url: string, init?: RequestInit, fetchI
 	return fetchImpl(url, init);
 }
 
+const FALLBACK_OS_ORDER = ['win11', 'win10', 'win81', 'win7', 'winxp', 'win2k', 'winme', 'win98', 'win95', 'winnt4'];
+
 // A release catalog binary a bundle carries, waiting for bundles that are still loading.
 export async function waitBundledCatalogBinary(
 	osId: string,
 	name: string,
 	preferArch?: string,
 ): Promise<BundledCatalogBinary | null> {
-	const key = binKey(osId, name);
-	let hit = binEntries.get(key);
+	const matchesArch = (candidate: StoredEntry<AppBundleBinEntry> | undefined): boolean =>
+		Boolean(
+			candidate &&
+				(!preferArch ||
+					candidate.entry.arch === preferArch ||
+					!/^(x86|x64|arm64)$/.test(candidate.entry.arch ?? '')),
+		);
+
+	const lookup = (): StoredEntry<AppBundleBinEntry> | undefined => {
+		const exact = binEntries.get(binKey(osId, name));
+		if (matchesArch(exact)) return exact;
+		// Cross-edition fallback: if the active edition (e.g. win10/win11/win81) uses a
+		// bundled Win7/WinXP/Win2k PE binary (such as mspaint.exe, calc.exe, or desk.cpl),
+		// resolve it from the loaded bundle instead of missing.
+		for (const fallbackOs of FALLBACK_OS_ORDER) {
+			const candidate = binEntries.get(binKey(fallbackOs, name));
+			if (matchesArch(candidate)) return candidate;
+		}
+		return undefined;
+	};
+
+	let hit = lookup();
 	if (!hit && pending.size > 0) {
 		await settlePending();
-		hit = binEntries.get(key);
+		hit = lookup();
 	}
-	// preferArch picks between PE builds; a data file (PINBALL.DAT) has no arch to match
-	const archOk = !preferArch || hit?.entry.arch === preferArch || !/^(x86|x64|arm64)$/.test(hit?.entry.arch ?? '');
-	if (hit && archOk) return { entry: hit.entry, bytes: await decodedOf(hit) };
+	if (hit) return { entry: hit.entry, bytes: await decodedOf(hit) };
 	traceRecord()?.bins.push({ osId, name, preferArch });
 	return null;
 }

@@ -288,6 +288,35 @@ export interface X86HleRunOptions {
 	resolveDllBytes?: (dllName: string) => Promise<Uint8Array | null>;
 }
 
+/**
+ * Normalizes a Win32 GDI RGBX/BGRX framebuffer in place so non-transparent pixels
+ * painted with alpha=0 (common on 32bpp DIBSections and StretchDIBits) become opaque
+ * RGBA32 (`alpha = 255`). Leaves genuine all-zero uninitialized buffers untouched.
+ * Returns `true` if any pixel has non-zero RGB or alpha.
+ */
+export function normalizeOpaqueRgbaInPlace(rgba: Uint8ClampedArray): boolean {
+	let hasAnyAlpha = false;
+	let hasAnyRgb = false;
+	for (let i = 0; i + 3 < rgba.length; i += 4) {
+		const r = rgba[i];
+		const g = rgba[i + 1];
+		const b = rgba[i + 2];
+		const a = rgba[i + 3];
+		if (a !== 0) {
+			hasAnyAlpha = true;
+		} else if (r !== 0 || g !== 0 || b !== 0) {
+			rgba[i + 3] = 255;
+			hasAnyRgb = true;
+		}
+	}
+	if (!hasAnyAlpha && hasAnyRgb) {
+		for (let i = 3; i < rgba.length; i += 4) {
+			rgba[i] = 255;
+		}
+	}
+	return hasAnyAlpha || hasAnyRgb;
+}
+
 export interface X86HleRunResult {
 	exitCode: number;
 	exited: boolean;
@@ -2383,6 +2412,7 @@ export function attachX86HleWorkerPort(
 		onShutdown: (flags) => port.postMessage({ type: 'shutdown', flags }),
 		onFramebufferUpdate: (hwnd, width, height, rgba) => {
 			const copy = new Uint8ClampedArray(rgba);
+			normalizeOpaqueRgbaInPlace(copy);
 			port.postMessage(
 				{ type: 'framebuffer', hwnd, width, height, rgba: copy.buffer },
 				[copy.buffer],
