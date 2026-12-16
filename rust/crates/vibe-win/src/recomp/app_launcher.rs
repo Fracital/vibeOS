@@ -1230,6 +1230,19 @@ impl RecompAppInstance {
         ALL_RECOMP_APP_IDS
     }
 
+    /// Returns the preferred client area `(width, height)` for fixed-layout applets
+    /// whose client dimensions depend on internal state (for example Minesweeper
+    /// Beginner 9x9 = 168x211, Intermediate 16x16 = 280x323, Expert 30x16 = 504x323).
+    pub fn preferred_client_size(&self) -> Option<(u32, u32)> {
+        match &self.inner {
+            RecompAppInner::Minesweeper(app) => {
+                let c = app.client_size();
+                Some((c.w.max(1) as u32, c.h.max(1) as u32))
+            }
+            _ => None,
+        }
+    }
+
     /// Renders the application client area into `buf` (`w * h * 4` RGBA32 bytes),
     /// applying the [`ThemeEra`] corresponding to [`Self::edition_id`].
     pub fn render_rgba32(&mut self, buf: &mut [u8], w: u32, h: u32) {

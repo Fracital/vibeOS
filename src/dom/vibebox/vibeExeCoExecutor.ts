@@ -76,6 +76,321 @@ export interface CoExecResolvedBundle {
 
 export type CoExecSessionStatus = 'resolving' | 'booting' | 'running' | 'fallback' | 'error' | 'closed';
 
+export const PROVISIONAL_FAKE_IMPL = 'PROVISIONAL_FAKE_IMPL' as const;
+export type ExeImplementationStatus = typeof PROVISIONAL_FAKE_IMPL | 'LOCKSTEP_VERIFIED';
+
+export const VIBEDOS_BUGCHECK_STOP_CODE = '0x000000E7' as const;
+export const VIBEDOS_BUGCHECK_NAME = 'EXE_PARITY_DIVERGENCE' as const;
+
+export type DivergenceKind = 'ui' | 'api' | 'state';
+
+export interface VibeDosBugCheck {
+	readonly id: string;
+	readonly stopCode: typeof VIBEDOS_BUGCHECK_STOP_CODE;
+	readonly bugCheckName: typeof VIBEDOS_BUGCHECK_NAME;
+	readonly exeName: string;
+	readonly winId: number;
+	readonly routineName: string;
+	readonly divergenceKind: DivergenceKind;
+	readonly divergenceScore: number;
+	readonly expectedTrace: string;
+	readonly actualTrace: string;
+	readonly implementationStatus: ExeImplementationStatus;
+	readonly timestampMs: number;
+	pushedPast: boolean;
+}
+
+export interface RoutineDivergenceStat {
+	exeName: string;
+	routineName: string;
+	divergenceKind: DivergenceKind;
+	count: number;
+	maxScore: number;
+	totalScore: number;
+	pushedPastCount: number;
+	lastExpectedTrace: string;
+	lastActualTrace: string;
+}
+
+export interface ParityUiSurfaceSample {
+	width: number;
+	height: number;
+	rgba: Uint8Array;
+	routineName?: string;
+}
+
+export interface ParityApiTraceSample {
+	routineName: string;
+	expectedCalls: readonly string[];
+	actualCalls: readonly string[];
+}
+
+export interface ParityStateSample {
+	routineName: string;
+	expectedState: string;
+	actualState: string;
+	divergenceScore?: number;
+}
+
+export interface ExeLockstepTarget {
+	readonly exe: string;
+	readonly displayName: string;
+	readonly aliases: readonly string[];
+	readonly implementationStatus: ExeImplementationStatus;
+	readonly bundleFallbacks: readonly string[];
+	readonly trackedRoutines: readonly string[];
+}
+
+// Every fake/reimplemented Windows app starts explicitly marked PROVISIONAL_FAKE_IMPL
+// until real-EXE lockstep parity passes with zero unresolved divergences.
+export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
+	{
+		exe: 'msedge.exe',
+		displayName: 'Microsoft Edge',
+		aliases: ['edge', 'msedge', 'microsoftedge', 'microsoftedgecp'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['win10-msedge@win10', 'vapp-msedge@win10', 'vapp-internet-explorer@win2k'],
+		trackedRoutines: [
+			'EdgeChrome::PaintTitleBarAndTabStrip',
+			'EdgeOmnibox::LayoutAndRenderAddressBar',
+			'EdgeTabs::RenderTabButtonsAndCloseHitTest',
+			'EdgeToolbar::RenderProfileIconAndAvatar',
+			'EdgeFavoritesBar::RenderBookmarksStrip',
+			'EdgeWebView::NavigateAndCompositePage',
+			'Win32::CreateWindowExW',
+			'Win32::DwmExtendFrameIntoClientArea',
+		],
+	},
+	{
+		exe: 'explorer.exe',
+		displayName: 'Windows Explorer',
+		aliases: ['explorer'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-explorer@winxp'],
+		trackedRoutines: [
+			'ExplorerShell::RenderTaskbarAndStartButton',
+			'ExplorerView::RenderFolderListView',
+			'Shell32::SHGetFileInfoW',
+			'Win32::CreateWindowExW',
+		],
+	},
+	{
+		exe: 'notepad.exe',
+		displayName: 'Notepad',
+		aliases: ['notepad'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['win10-notepad@win10', 'win7-notepad@win7', 'vapp-notepad@winxp', 'win2k-notepad@winxp'],
+		trackedRoutines: [
+			'NotepadEdit::RenderClientEditControl',
+			'NotepadMenu::DispatchMenuCommand',
+			'User32::CreateWindowExW(EDIT)',
+		],
+	},
+	{
+		exe: 'calc.exe',
+		displayName: 'Calculator',
+		aliases: ['calc', 'calculator'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['win7-calc@win7', 'win2k-calc@winxp'],
+		trackedRoutines: [
+			'CalcDisplay::RenderDigitReadout',
+			'CalcKeypad::HitTestAndDispatchButton',
+			'User32::DialogBoxParamW',
+		],
+	},
+	{
+		exe: 'mspaint.exe',
+		displayName: 'Paint',
+		aliases: ['mspaint', 'paint', 'pbrush'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-mspaint@winxp', 'winxp-mspaint@winxp'],
+		trackedRoutines: [
+			'MsPaintCanvas::BitBltSurface',
+			'MsPaintToolbox::RenderToolPalette',
+			'Gdi32::StretchDIBits',
+		],
+	},
+	{
+		exe: 'taskmgr.exe',
+		displayName: 'Task Manager',
+		aliases: ['taskmgr'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-taskmgr@winxp', 'win2k-taskmgr@winxp'],
+		trackedRoutines: [
+			'TaskMgr::RenderProcessListView',
+			'TaskMgr::RenderPerformanceGraphs',
+			'NtDll::NtQuerySystemInformation',
+		],
+	},
+	{
+		exe: 'cmd.exe',
+		displayName: 'Command Prompt',
+		aliases: ['cmd', 'command'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['win10-cmd@win10', 'win7-cmd@win7', 'vapp-cmd@winxp', 'winxp-cmd@winxp'],
+		trackedRoutines: [
+			'ConHost::RenderTextBufferCells',
+			'Kernel32::WriteConsoleW',
+			'Kernel32::ReadConsoleInputW',
+		],
+	},
+	{
+		exe: 'control.exe',
+		displayName: 'Control Panel',
+		aliases: ['control', 'controlpanel'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-explorer@winxp'],
+		trackedRoutines: [
+			'ControlPanel::RenderCategoryView',
+			'ControlPanel::InvokeCplApplet',
+			'Shell32::Control_RunDLLW',
+		],
+	},
+	{
+		exe: 'regedit.exe',
+		displayName: 'Registry Editor',
+		aliases: ['regedit'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-regedit@winxp', 'win2k-regedit@winxp'],
+		trackedRoutines: [
+			'RegEdit::RenderKeyTreeView',
+			'RegEdit::RenderValueListView',
+			'Advapi32::RegEnumKeyExW',
+		],
+	},
+	{
+		exe: 'wordpad.exe',
+		displayName: 'WordPad',
+		aliases: ['wordpad', 'write'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-wordpad@winxp', 'winxp-wordpad@winxp'],
+		trackedRoutines: [
+			'WordPad::RenderRichEditDocument',
+			'WordPad::RenderFormatToolbar',
+			'Riched20::CreateTextServices',
+		],
+	},
+	{
+		exe: 'iexplore.exe',
+		displayName: 'Internet Explorer',
+		aliases: ['iexplore', 'internet-explorer'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-internet-explorer@win2k'],
+		trackedRoutines: [
+			'IEFrame::RenderToolbarAndAddressBar',
+			'MsHtml::LayoutAndPaintDocument',
+			'WinInet::InternetOpenUrlW',
+		],
+	},
+	{
+		exe: 'devcpp.exe',
+		displayName: 'Dev-C++',
+		aliases: ['devcpp', 'dev-cpp'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-dev-cpp@win2k'],
+		trackedRoutines: ['DevCpp::RenderIdeWorkspace', 'User32::DispatchMessageW'],
+	},
+	{
+		exe: 'notepad++.exe',
+		displayName: 'Notepad++',
+		aliases: ['notepad++', 'notepadpp', 'npp'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-notepadpp@win2k'],
+		trackedRoutines: ['Scintilla::PaintEditorSurface', 'User32::DispatchMessageW'],
+	},
+	{
+		exe: 'audacity.exe',
+		displayName: 'Audacity',
+		aliases: ['audacity'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-audacity@win2k'],
+		trackedRoutines: ['Audacity::RenderWaveformTrack', 'WinMm::waveOutOpen'],
+	},
+	{
+		exe: 'winmine.exe',
+		displayName: 'Minesweeper',
+		aliases: ['winmine', 'minesweeper'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-winmine@winxp', 'win2k-winmine@winxp'],
+		trackedRoutines: ['WinMine::RenderMineGrid', 'Gdi32::BitBlt'],
+	},
+	{
+		exe: 'freecell.exe',
+		displayName: 'FreeCell',
+		aliases: ['freecell'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-freecell@winxp', 'win2k-freecell@winxp'],
+		trackedRoutines: ['FreeCell::RenderCardTable', 'Cards::cdtDrawExt'],
+	},
+	{
+		exe: 'charmap.exe',
+		displayName: 'Character Map',
+		aliases: ['charmap'],
+		implementationStatus: PROVISIONAL_FAKE_IMPL,
+		bundleFallbacks: ['vapp-charmap@winxp', 'winxp-charmap@winxp'],
+		trackedRoutines: ['CharMap::RenderGlyphGrid', 'Gdi32::ExtTextOutW'],
+	},
+];
+
+export function getExeLockstepTarget(exe: string): ExeLockstepTarget | null {
+	const cleaned = exe.trim().replace(/^["']|["']$/g, '');
+	const base = (cleaned.split(/[\\/]/).pop() ?? cleaned).toLowerCase();
+	const rawStem = base.replace(/\.(exe|com|msc|cpl|bat|cmd)$/i, '');
+	for (const target of CORE_LOCKSTEP_EXE_TARGETS) {
+		if (target.exe.toLowerCase() === base || target.aliases.includes(rawStem)) {
+			return target;
+		}
+	}
+	return null;
+}
+
+export function isProvisionalFakeImpl(exe: string): boolean {
+	const target = getExeLockstepTarget(exe);
+	// Assume every Windows EXE is a provisional fake implementation until verified by lockstep.
+	return target ? target.implementationStatus === PROVISIONAL_FAKE_IMPL : true;
+}
+
+export function computeSurfaceDivergenceMae(
+	aRgba: Uint8Array,
+	aW: number,
+	aH: number,
+	bRgba: Uint8Array,
+	bW: number,
+	bH: number
+): { mae: number; changedPixelRatio: number; comparedPixels: number } {
+	const ow = Math.min(aW, bW);
+	const oh = Math.min(aH, bH);
+	if (ow <= 0 || oh <= 0 || aRgba.byteLength === 0 || bRgba.byteLength === 0) {
+		return { mae: 0, changedPixelRatio: 0, comparedPixels: 0 };
+	}
+	let totalAbs = 0;
+	let totalPx = 0;
+	let changedPx = 0;
+	for (let y = 0; y < oh; y++) {
+		const aRow = y * aW * 4;
+		const bRow = y * bW * 4;
+		for (let x = 0; x < ow; x++) {
+			const ao = aRow + x * 4;
+			const bo = bRow + x * 4;
+			if (ao + 3 >= aRgba.byteLength || bo + 3 >= bRgba.byteLength) continue;
+			const dr = Math.abs(aRgba[ao]! - bRgba[bo]!);
+			const dg = Math.abs(aRgba[ao + 1]! - bRgba[bo + 1]!);
+			const db = Math.abs(aRgba[ao + 2]! - bRgba[bo + 2]!);
+			const da = Math.abs(aRgba[ao + 3]! - bRgba[bo + 3]!);
+			totalAbs += dr + dg + db + da;
+			totalPx++;
+			if (dr > 4 || dg > 4 || db > 4 || da > 4) {
+				changedPx++;
+			}
+		}
+	}
+	return {
+		mae: totalPx > 0 ? Number((totalAbs / (totalPx * 4)).toFixed(4)) : 0,
+		changedPixelRatio: totalPx > 0 ? Number((changedPx / totalPx).toFixed(5)) : 0,
+		comparedPixels: totalPx,
+	};
+}
+
 export interface CoExecBackendHandle {
 	sendPointer(ev: CoExecPointerEvent): void;
 	sendKey(ev: CoExecKeyEvent): void;
@@ -97,21 +412,27 @@ export interface CoExecExeSession {
 	readonly exe: string;
 	readonly edition: string;
 	readonly requestedBundleId?: string;
+	implementationStatus: ExeImplementationStatus;
 	bundleKey: string | null;
 	status: CoExecSessionStatus;
 	width: number;
 	height: number;
 	framesReceived: number;
+	divergenceCount: number;
 	lastError: string | null;
 	disposed: boolean;
 }
 
 export interface VibeExeCoExecutorOptions {
 	enabled?: boolean;
+	strictParityMode?: boolean;
+	uiMaeThreshold?: number;
 	edition?: string;
 	onSurface: (winId: number, rgba: Uint8Array, width: number, height: number) => void;
 	onClearSurface?: (winId: number) => void;
 	onError?: (winId: number, exe: string, message: string) => void;
+	onBugCheck?: (bugCheck: VibeDosBugCheck) => void;
+	onBugCheckPushedPast?: (bugCheck: VibeDosBugCheck) => void;
 	loadBundleIndex?: () => Promise<AppBundleIndex | null>;
 	openBundle?: (bundleKey: string) => Promise<boolean>;
 	spawnBackend?: (req: CoExecBackendSpawnRequest) => Promise<CoExecBackendHandle | null>;
@@ -132,6 +453,9 @@ const EXE_STEM_ALIASES: Readonly<Record<string, string>> = {
 	'notepad++': 'notepadpp',
 	npp: 'notepadpp',
 	iexplore: 'internet-explorer',
+	msedge: 'msedge',
+	edge: 'msedge',
+	microsoftedge: 'msedge',
 	wmplayer: 'windows-media-player',
 	write: 'wordpad',
 	doukutsu: 'cavestory',
@@ -326,6 +650,24 @@ export function resolveExeBundle(
 			targetEdition: editionFromBundleKey(anyInbox, normalizeEditionSlug(edition)),
 			isVapp: false,
 		};
+	}
+
+	// 5. Lockstep target fallback bundles (e.g. msedge.exe -> vapp-internet-explorer@win2k when no msedge .vab exists yet).
+	const target = getExeLockstepTarget(exe);
+	if (target) {
+		for (const fbKey of target.bundleFallbacks) {
+			const matched = bundles[fbKey] ? fbKey : keyByLower.get(fbKey.toLowerCase());
+			if (matched && bundles[matched]) {
+				return {
+					bundleKey: matched,
+					entry: bundles[matched]!,
+					exeName,
+					stem,
+					targetEdition: editionFromBundleKey(matched, normalizeEditionSlug(edition)),
+					isVapp: matched.toLowerCase().startsWith('vapp-'),
+				};
+			}
+		}
 	}
 
 	return null;
@@ -742,26 +1084,38 @@ async function spawnDefaultWin32WorkerBackend(
 
 export class VibeExeCoExecutor {
 	enabled: boolean;
+	strictParityMode: boolean;
 	readonly exeReplacementDefault = true;
 
 	private readonly defaultEdition: string;
+	private readonly uiMaeThreshold: number;
 	private readonly onSurface: (winId: number, rgba: Uint8Array, width: number, height: number) => void;
 	private readonly onClearSurface?: (winId: number) => void;
 	private readonly onError?: (winId: number, exe: string, message: string) => void;
+	private readonly onBugCheck?: (bugCheck: VibeDosBugCheck) => void;
+	private readonly onBugCheckPushedPast?: (bugCheck: VibeDosBugCheck) => void;
 	private readonly loadBundleIndexFn: () => Promise<AppBundleIndex | null>;
 	private readonly openBundleFn: (bundleKey: string) => Promise<boolean>;
 	private readonly spawnBackendFn: (req: CoExecBackendSpawnRequest) => Promise<CoExecBackendHandle | null>;
 
 	private readonly sessions = new Map<number, InternalCoExecSession>();
+	private readonly bugCheckHistory: VibeDosBugCheck[] = [];
+	private readonly routineDivergenceStats = new Map<string, RoutineDivergenceStat>();
+	private activeBugCheck: VibeDosBugCheck | null = null;
+	private bugCheckSeq = 0;
 	private cachedIndexPromise: Promise<AppBundleIndex | null> | null = null;
 	private disposed = false;
 
 	constructor(options: VibeExeCoExecutorOptions) {
 		this.enabled = options.enabled ?? true;
+		this.strictParityMode = options.strictParityMode ?? true;
+		this.uiMaeThreshold = options.uiMaeThreshold ?? 12.0;
 		this.defaultEdition = normalizeEditionSlug(options.edition);
 		this.onSurface = options.onSurface;
 		this.onClearSurface = options.onClearSurface;
 		this.onError = options.onError;
+		this.onBugCheck = options.onBugCheck;
+		this.onBugCheckPushedPast = options.onBugCheckPushedPast;
 		this.loadBundleIndexFn =
 			options.loadBundleIndex ??
 			(() => import('../../nt/appBundles').then((m) => m.loadAppBundleIndex()).catch(() => null));
@@ -778,6 +1132,194 @@ export class VibeExeCoExecutor {
 		if (!enabled) {
 			this.closeAllSessions();
 		}
+	}
+
+	setStrictParityMode(enabled: boolean): void {
+		this.strictParityMode = enabled;
+	}
+
+	getActiveBugCheck(): VibeDosBugCheck | null {
+		return this.activeBugCheck;
+	}
+
+	getBugCheckHistory(): readonly VibeDosBugCheck[] {
+		return this.bugCheckHistory;
+	}
+
+	getRankedDivergingRoutines(): RoutineDivergenceStat[] {
+		return Array.from(this.routineDivergenceStats.values()).sort((a, b) => {
+			if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+			if (b.count !== a.count) return b.count - a.count;
+			return b.maxScore - a.maxScore;
+		});
+	}
+
+	reportBugCheck(params: {
+		winId: number;
+		exeName: string;
+		routineName: string;
+		divergenceKind: DivergenceKind;
+		divergenceScore: number;
+		expectedTrace: string;
+		actualTrace: string;
+	}): VibeDosBugCheck {
+		const session = this.sessions.get(params.winId);
+		if (session) {
+			session.implementationStatus = PROVISIONAL_FAKE_IMPL;
+			session.divergenceCount++;
+		}
+		const score = Number(Math.max(0, Math.min(100, params.divergenceScore)).toFixed(2));
+		const bugCheck: VibeDosBugCheck = {
+			id: `vdbc-${++this.bugCheckSeq}`,
+			stopCode: VIBEDOS_BUGCHECK_STOP_CODE,
+			bugCheckName: VIBEDOS_BUGCHECK_NAME,
+			exeName: params.exeName,
+			winId: params.winId,
+			routineName: params.routineName,
+			divergenceKind: params.divergenceKind,
+			divergenceScore: score,
+			expectedTrace: params.expectedTrace,
+			actualTrace: params.actualTrace,
+			implementationStatus: PROVISIONAL_FAKE_IMPL,
+			timestampMs: Date.now(),
+			pushedPast: false,
+		};
+
+		this.bugCheckHistory.push(bugCheck);
+		const statKey = `${params.exeName.toLowerCase()}!${params.routineName}`;
+		const existing = this.routineDivergenceStats.get(statKey);
+		if (existing) {
+			existing.count++;
+			existing.maxScore = Math.max(existing.maxScore, score);
+			existing.totalScore = Number((existing.totalScore + score).toFixed(2));
+			existing.lastExpectedTrace = params.expectedTrace;
+			existing.lastActualTrace = params.actualTrace;
+		} else {
+			this.routineDivergenceStats.set(statKey, {
+				exeName: params.exeName,
+				routineName: params.routineName,
+				divergenceKind: params.divergenceKind,
+				count: 1,
+				maxScore: score,
+				totalScore: score,
+				pushedPastCount: 0,
+				lastExpectedTrace: params.expectedTrace,
+				lastActualTrace: params.actualTrace,
+			});
+		}
+
+		if (this.strictParityMode) {
+			this.activeBugCheck = bugCheck;
+			this.onBugCheck?.(bugCheck);
+		}
+		return bugCheck;
+	}
+
+	pushPastBugCheck(bugCheckId?: string): VibeDosBugCheck | null {
+		const target =
+			bugCheckId
+				? this.bugCheckHistory.find((b) => b.id === bugCheckId && !b.pushedPast) ?? null
+				: this.activeBugCheck;
+		if (!target) return null;
+		target.pushedPast = true;
+		const statKey = `${target.exeName.toLowerCase()}!${target.routineName}`;
+		const stat = this.routineDivergenceStats.get(statKey);
+		if (stat) {
+			stat.pushedPastCount++;
+		}
+		if (this.activeBugCheck?.id === target.id) {
+			// Advance to any remaining un-dismissed bugcheck or clear the active BSOD overlay.
+			const nextPending = this.bugCheckHistory.find((b) => !b.pushedPast) ?? null;
+			this.activeBugCheck = nextPending;
+		}
+		this.onBugCheckPushedPast?.(target);
+		return target;
+	}
+
+	checkUiSurfaceParity(
+		winId: number,
+		realSurface: ParityUiSurfaceSample,
+		fakeSurface: ParityUiSurfaceSample,
+		exeNameOverride?: string
+	): VibeDosBugCheck | null {
+		if (!this.strictParityMode) return null;
+		const session = this.sessions.get(winId);
+		const exeName = exeNameOverride ?? session?.exe ?? 'unknown.exe';
+		const routineName = realSurface.routineName ?? fakeSurface.routineName ?? 'Gdi32::PresentSurface';
+		const dw = Math.abs(realSurface.width - fakeSurface.width);
+		const dh = Math.abs(realSurface.height - fakeSurface.height);
+		const diff = computeSurfaceDivergenceMae(
+			realSurface.rgba,
+			realSurface.width,
+			realSurface.height,
+			fakeSurface.rgba,
+			fakeSurface.width,
+			fakeSurface.height
+		);
+		if (dw > 2 || dh > 2) {
+			const geomScore = Math.min(100, 35 + Math.round((dw + dh) * 0.5));
+			return this.reportBugCheck({
+				winId,
+				exeName,
+				routineName,
+				divergenceKind: 'ui',
+				divergenceScore: geomScore,
+				expectedTrace: `real_surface=${realSurface.width}x${realSurface.height} mae=${diff.mae}`,
+				actualTrace: `fake_surface=${fakeSurface.width}x${fakeSurface.height} dw=${dw} dh=${dh}`,
+			});
+		}
+		if (diff.comparedPixels > 0 && diff.mae > this.uiMaeThreshold) {
+			const visualScore = Math.min(100, Number(((diff.mae / 255) * 100 + diff.changedPixelRatio * 40).toFixed(2)));
+			return this.reportBugCheck({
+				winId,
+				exeName,
+				routineName,
+				divergenceKind: 'ui',
+				divergenceScore: visualScore,
+				expectedTrace: `real_surface=${realSurface.width}x${realSurface.height} threshold_mae<=${this.uiMaeThreshold}`,
+				actualTrace: `fake_surface=${fakeSurface.width}x${fakeSurface.height} mae=${diff.mae} changed=${(diff.changedPixelRatio * 100).toFixed(1)}%`,
+			});
+		}
+		return null;
+	}
+
+	checkApiSequenceParity(winId: number, exeName: string, sample: ParityApiTraceSample): VibeDosBugCheck | null {
+		if (!this.strictParityMode) return null;
+		const maxLen = Math.max(sample.expectedCalls.length, sample.actualCalls.length);
+		if (maxLen === 0) return null;
+		let mismatches = 0;
+		let firstMismatchIdx = -1;
+		for (let i = 0; i < maxLen; i++) {
+			if (sample.expectedCalls[i] !== sample.actualCalls[i]) {
+				mismatches++;
+				if (firstMismatchIdx < 0) firstMismatchIdx = i;
+			}
+		}
+		if (mismatches === 0) return null;
+		const score = Math.min(100, Math.max(15, Number(((mismatches / maxLen) * 100).toFixed(2))));
+		return this.reportBugCheck({
+			winId,
+			exeName,
+			routineName: sample.routineName,
+			divergenceKind: 'api',
+			divergenceScore: score,
+			expectedTrace: `seq[${firstMismatchIdx}]=${sample.expectedCalls[firstMismatchIdx] ?? '<eof>'} (${sample.expectedCalls.join(' -> ')})`,
+			actualTrace: `seq[${firstMismatchIdx}]=${sample.actualCalls[firstMismatchIdx] ?? '<eof>'} (${sample.actualCalls.join(' -> ')})`,
+		});
+	}
+
+	checkStateParity(winId: number, exeName: string, sample: ParityStateSample): VibeDosBugCheck | null {
+		if (!this.strictParityMode) return null;
+		if (sample.expectedState.trim() === sample.actualState.trim()) return null;
+		return this.reportBugCheck({
+			winId,
+			exeName,
+			routineName: sample.routineName,
+			divergenceKind: 'state',
+			divergenceScore: sample.divergenceScore ?? 55,
+			expectedTrace: sample.expectedState,
+			actualTrace: sample.actualState,
+		});
 	}
 
 	getActiveSessions(): ReadonlyMap<number, CoExecExeSession> {
@@ -840,11 +1382,13 @@ export class VibeExeCoExecutor {
 			exe: ev.exe,
 			edition,
 			requestedBundleId: ev.bundleId,
+			implementationStatus: PROVISIONAL_FAKE_IMPL,
 			bundleKey: null,
 			status: 'resolving',
 			width: ev.width ?? 640,
 			height: ev.height ?? 480,
 			framesReceived: 0,
+			divergenceCount: 0,
 			lastError: null,
 			disposed: false,
 			backend: null,
@@ -893,6 +1437,18 @@ export class VibeExeCoExecutor {
 					session.status = 'error';
 					session.lastError = message;
 					this.onError?.(session.winId, session.exe, message);
+					if (this.strictParityMode) {
+						const routineMatch = /([A-Za-z0-9_]+(?:![A-Za-z0-9_]+|::[A-Za-z0-9_]+))/.exec(message);
+						this.reportBugCheck({
+							winId: session.winId,
+							exeName: session.exe,
+							routineName: routineMatch ? routineMatch[1]! : 'Win32::UnhandledRoutine',
+							divergenceKind: 'api',
+							divergenceScore: 85,
+							expectedTrace: `real_exe(${session.exe}) clean Win32 execution`,
+							actualTrace: `unhandled_error: ${message}`,
+						});
+					}
 				},
 			});
 

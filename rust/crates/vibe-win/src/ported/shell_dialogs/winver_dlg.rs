@@ -359,6 +359,42 @@ pub fn compute_winver_dialog_layout(
     }
 }
 
+/// Computed logo and title placement inside the `winver.exe` edition banner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WinverBannerGeometry {
+    pub logo_rect: Rect,
+    pub title_x: i32,
+    pub title_y: i32,
+    pub title_scale: i32,
+    pub eyebrow_y: Option<i32>,
+}
+
+/// Compute non-overlapping logo and title geometry inside `banner_rect`.
+pub const fn compute_winver_banner_geometry(
+    banner_rect: Rect,
+    spec: &WinverEditionSpec,
+) -> WinverBannerGeometry {
+    let logo_w = 26;
+    let logo_h = 28;
+    let flag_x = banner_rect.x + 18;
+    let flag_y = banner_rect.y + (banner_rect.h - logo_h) / 2;
+    // Always place the heading cleanly to the right of the logo with a 14px gap.
+    let title_x = flag_x + logo_w + 14;
+    let title_scale = if spec.banner_title.len() <= 16 { 2 } else { 1 };
+    let (eyebrow_y, title_y) = if title_scale == 1 {
+        (Some(banner_rect.y + 18), banner_rect.y + 32)
+    } else {
+        (None, banner_rect.y + (banner_rect.h - 18) / 2)
+    };
+    WinverBannerGeometry {
+        logo_rect: Rect::new(flag_x, flag_y, logo_w, logo_h),
+        title_x,
+        title_y,
+        title_scale,
+        eyebrow_y,
+    }
+}
+
 /// Render `About Windows` (`DLG_ABOUT`) into an RGBA32 pixel buffer.
 // PORT-REF: shell32.dll:about.c:AboutDlgProc
 pub fn render_winver_dialog_rgba32(
@@ -366,13 +402,25 @@ pub fn render_winver_dialog_rgba32(
     width: u32,
     height: u32,
 ) -> Vec<u8> {
+    render_winver_dialog_rgba32_with_banner(state, width, height, true)
+}
+
+/// Render `About Windows` (`DLG_ABOUT`) into an RGBA32 pixel buffer, optionally
+/// suppressing the procedural logo/title in the banner when the host composites
+/// an authentic edition banner bitmap over `banner_rect`.
+pub fn render_winver_dialog_rgba32_with_banner(
+    state: &WinverDialogState,
+    width: u32,
+    height: u32,
+    draw_procedural_banner_content: bool,
+) -> Vec<u8> {
     let era = state.edition.era();
     let theme = DialogTheme::for_era(era);
     let spec = state.spec();
     let layout = compute_winver_dialog_layout(width, height, state);
     let mut canvas = Canvas::new(width, height, theme.dialog_bg);
 
-    draw_edition_banner(&mut canvas, layout.banner_rect, &spec);
+    draw_edition_banner(&mut canvas, layout.banner_rect, &spec, draw_procedural_banner_content);
 
     // 1px horizontal divider line directly below the edition banner.
     canvas.draw_hline(0, layout.top_divider_y, width as i32, theme.divider);
@@ -430,28 +478,43 @@ pub fn render_winver_dialog_rgba32(
     canvas.into_pixels()
 }
 
-fn draw_edition_banner(canvas: &mut Canvas, r: Rect, spec: &WinverEditionSpec) {
+fn draw_edition_banner(
+    canvas: &mut Canvas,
+    r: Rect,
+    spec: &WinverEditionSpec,
+    draw_content: bool,
+) {
     canvas.fill_vgradient(r, spec.banner_bg_top, spec.banner_bg_bottom);
 
     if let Some(stripe) = spec.banner_accent_stripe {
         canvas.fill_rect(Rect::new(r.x, r.bottom() - 4, r.w, 4), stripe);
     }
 
-    let flag_x = r.x + 18;
-    let flag_y = r.y + (r.h - 28) / 2;
-    draw_windows_flag(canvas, flag_x, flag_y, spec.edition);
+    if !draw_content {
+        return;
+    }
 
-    let title_x = flag_x + 40;
-    let title_scale = if spec.banner_title.len() <= 16 { 2 } else { 1 };
-    let title_h = 7 * title_scale;
-    let title_y = r.y + (r.h - title_h) / 2;
+    let geom = compute_winver_banner_geometry(r, spec);
+    draw_windows_flag(canvas, geom.logo_rect.x, geom.logo_rect.y, spec.edition);
 
-    if title_scale == 1 {
+    if let Some(eyebrow_y) = geom.eyebrow_y {
         // Draw small "Microsoft" eyebrow above longer edition names.
-        canvas.draw_text(title_x, title_y - 10, "Microsoft", spec.banner_text_color);
-        canvas.draw_text_scaled(title_x, title_y + 2, spec.banner_title, spec.banner_text_color, 1);
+        canvas.draw_text(geom.title_x, eyebrow_y, "Microsoft", spec.banner_text_color);
+        canvas.draw_text_scaled(
+            geom.title_x,
+            geom.title_y,
+            spec.banner_title,
+            spec.banner_text_color,
+            1,
+        );
     } else {
-        canvas.draw_text_scaled(title_x, title_y, spec.banner_title, spec.banner_text_color, 2);
+        canvas.draw_text_scaled(
+            geom.title_x,
+            geom.title_y,
+            spec.banner_title,
+            spec.banner_text_color,
+            geom.title_scale,
+        );
     }
 }
 
@@ -643,5 +706,87 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn banner_logo_and_title_never_overlap_across_all_editions() {
+        for edition in WindowsEdition::ALL {
+            let state = WinverDialogState::new(edition);
+            let spec = state.spec();
+            let layout = compute_winver_dialog_layout(
+                WINVER_DEFAULT_WIDTH,
+                WINVER_DEFAULT_HEIGHT,
+                &state,
+            );
+            let geom = compute_winver_banner_geometry(layout.banner_rect, &spec);
+            assert!(
+                geom.title_x >= geom.logo_rect.right() + 14,
+                "edition {:?} logo ({:?}) overlaps title_x={}",
+                edition,
+                geom.logo_rect,
+                geom.title_x
+            );
+
+            let bg_only = render_winver_dialog_rgba32_with_banner(
+                &state,
+                WINVER_DEFAULT_WIDTH,
+                WINVER_DEFAULT_HEIGHT,
+                false,
+            );
+            let full = render_winver_dialog_rgba32(
+                &state,
+                WINVER_DEFAULT_WIDTH,
+                WINVER_DEFAULT_HEIGHT,
+            );
+            let stride = (WINVER_DEFAULT_WIDTH * 4) as usize;
+
+            // Verify logo region contains painted pixels differing from banner background.
+            let mut logo_diff = 0usize;
+            for py in geom.logo_rect.y..geom.logo_rect.bottom() {
+                for px in geom.logo_rect.x..geom.logo_rect.right() {
+                    let off = (py as usize) * stride + (px as usize) * 4;
+                    if full[off..off + 4] != bg_only[off..off + 4] {
+                        logo_diff += 1;
+                    }
+                }
+            }
+            assert!(logo_diff > 100, "edition {:?} logo did not render", edition);
+
+            // Verify the horizontal gap strip between logo and title has zero painted pixels.
+            let gap_x0 = geom.logo_rect.right() + 1;
+            let gap_x1 = geom.title_x - 1;
+            for py in layout.banner_rect.y..(layout.banner_rect.bottom() - 4) {
+                for px in gap_x0..gap_x1 {
+                    let off = (py as usize) * stride + (px as usize) * 4;
+                    assert_eq!(
+                        full[off..off + 4],
+                        bg_only[off..off + 4],
+                        "edition {:?} painted into logo/title gap at ({}, {})",
+                        edition,
+                        px,
+                        py
+                    );
+                }
+            }
+
+            // Verify title region contains painted text pixels.
+            let mut title_diff = 0usize;
+            for py in layout.banner_rect.y..(layout.banner_rect.bottom() - 4) {
+                for px in geom.title_x..(layout.banner_rect.right() - 4) {
+                    let off = (py as usize) * stride + (px as usize) * 4;
+                    if full[off..off + 4] != bg_only[off..off + 4] {
+                        title_diff += 1;
+                    }
+                }
+            }
+            assert!(title_diff > 40, "edition {:?} banner title did not render", edition);
+        }
+
+        // Verify WinXP uses the authentic blue gradient + orange stripe banner (not Win7 white).
+        let xp_spec = winver_spec_for_edition(WindowsEdition::WinXp);
+        assert_eq!(xp_spec.banner_title, "Windows XP Professional");
+        assert_eq!(xp_spec.banner_bg_top, Rgba::from_hex(0x235AD7));
+        assert_eq!(xp_spec.banner_bg_bottom, Rgba::from_hex(0x5C8CEB));
+        assert_eq!(xp_spec.banner_accent_stripe, Some(Rgba::from_hex(0xF28D28)));
     }
 }

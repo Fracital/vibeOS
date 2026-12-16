@@ -1182,7 +1182,7 @@ pub const CONTROLS_CONFIRM_DELETE_PARTITION: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: IDC_DEL_TARGET_INFO,
         class_name: "STATIC",
-        text: "Target: Data (D:) - 12.00 GB NTFS",
+        text: "Target: New Volume - 0 MB",
         style: WS_CHILD | WS_VISIBLE | SS_LEFT,
         ex_style: 0,
         x: 7,
@@ -1811,8 +1811,10 @@ impl DiskRegion {
         if !self.is_volume() {
             return "Unallocated";
         }
-        if self.is_system && self.is_boot {
-            "Healthy (System)"
+        if self.is_boot {
+            "Healthy (Boot, Page File)"
+        } else if self.is_system && self.is_active {
+            "Healthy (System, Active)"
         } else if self.is_system {
             "Healthy (System)"
         } else if self.is_active {
@@ -1967,47 +1969,32 @@ impl DiskMgmtMscRecomp {
                 DiskRegion {
                     id: 1,
                     kind: PartitionKind::Primary,
-                    label: "Local Disk".to_string(),
-                    drive_letter: Some('C'),
+                    label: "System Reserved".to_string(),
+                    drive_letter: None,
                     mount_paths: Vec::new(),
                     file_system: Some(FileSystemKind::Ntfs),
-                    capacity_mb: 20_480,
-                    free_mb: 14_336,
+                    capacity_mb: 100,
+                    free_mb: 72,
                     is_system: true,
-                    is_boot: true,
+                    is_boot: false,
                     is_active: true,
                     compressed: false,
-                    indexed: true,
+                    indexed: false,
                 },
                 DiskRegion {
                     id: 2,
                     kind: PartitionKind::Primary,
-                    label: "Data".to_string(),
-                    drive_letter: Some('D'),
+                    label: "Local Disk".to_string(),
+                    drive_letter: Some('C'),
                     mount_paths: Vec::new(),
                     file_system: Some(FileSystemKind::Ntfs),
-                    capacity_mb: 12_288,
-                    free_mb: 10_240,
-                    is_system: false,
-                    is_boot: false,
+                    capacity_mb: 39_836,
+                    free_mb: 28_672,
+                    is_system: true,
+                    is_boot: true,
                     is_active: false,
                     compressed: false,
                     indexed: true,
-                },
-                DiskRegion {
-                    id: 3,
-                    kind: PartitionKind::Unallocated,
-                    label: String::new(),
-                    drive_letter: None,
-                    mount_paths: Vec::new(),
-                    file_system: None,
-                    capacity_mb: 7_168,
-                    free_mb: 7_168,
-                    is_system: false,
-                    is_boot: false,
-                    is_active: false,
-                    compressed: false,
-                    indexed: false,
                 },
             ],
         }];
@@ -2025,7 +2012,7 @@ impl DiskMgmtMscRecomp {
             disks,
             optical_drives,
             selected_disk_idx: 0,
-            selected_region_idx: 0,
+            selected_region_idx: 1,
             top_pane_view: DiskMgmtPaneView::VolumeList,
             bottom_pane_view: DiskMgmtPaneView::GraphicalView,
             pending_format: PendingFormatState {
@@ -2063,7 +2050,7 @@ impl DiskMgmtMscRecomp {
             drive_letter_changes: 0,
             open_requests: Vec::new(),
             closed: false,
-            next_region_id: 4,
+            next_region_id: 3,
             focused_edit_id: None,
             selected_cdl_item: 0,
             active_context_menu: None,
@@ -2163,16 +2150,19 @@ impl DiskMgmtMscRecomp {
             let count = disk.regions.len().max(1) as i32;
             let mut cursor_x = bars_x;
 
+            let min_seg_w = (bars_w / count.max(3)).clamp(48, 128) as i64;
             for (ri, reg) in disk.regions.iter().enumerate() {
                 let remaining_w = (bars_x + bars_w - cursor_x).max(0);
+                let tail_regions = (disk.regions.len() - 1 - ri) as i32;
+                let max_for_this = (remaining_w - tail_regions * 48).max(48).min(remaining_w);
                 let seg_w = if ri + 1 == disk.regions.len() {
                     remaining_w
                 } else if self.equal_bar_scaling {
-                    (bars_w / count).max(48).min(remaining_w)
+                    (bars_w / count).max(48).min(max_for_this)
                 } else {
                     (((reg.capacity_mb as i64) * (bars_w as i64)) / total_mb)
-                        .max(48)
-                        .min(remaining_w as i64) as i32
+                        .max(min_seg_w)
+                        .min(max_for_this as i64) as i32
                 };
                 if seg_w <= 4 {
                     continue;
@@ -4199,13 +4189,12 @@ impl DiskMgmtMscRecomp {
         }
 
         let c_vol = r.x + 6;
-        let c_layout = r.x + (r.w * 20 / 100).max(95);
-        let c_type = r.x + (r.w * 32 / 100).max(150);
-        let c_fs = r.x + (r.w * 42 / 100).max(195);
-        let c_status = r.x + (r.w * 54 / 100).max(245);
-        let c_cap = r.x + (r.w * 72 / 100).max(335);
-        let c_free = r.x + (r.w * 84 / 100).max(395);
-        let c_pct = r.x + (r.w * 93 / 100).max(445);
+        let c_layout = r.x + (r.w * 19 / 100).max(100);
+        let c_type = r.x + (r.w * 29 / 100).max(155);
+        let c_fs = r.x + (r.w * 37 / 100).max(200);
+        let c_status = r.x + (r.w * 49 / 100).max(268);
+        let c_cap = r.x + (r.w * 75 / 100).max(400);
+        let c_free = r.x + (r.w * 87 / 100).max(465);
 
         let headers = [
             (c_vol, "Volume", c_layout - 4),
@@ -4214,8 +4203,7 @@ impl DiskMgmtMscRecomp {
             (c_fs, "File System", c_status - 4),
             (c_status, "Status", c_cap - 4),
             (c_cap, "Capacity", c_free - 4),
-            (c_free, "Free Space", c_pct - 4),
-            (c_pct, "% Free", r.x + r.w - 4),
+            (c_free, "Free Space", r.x + r.w - 4),
         ];
         for (idx, (hx, label, max_x)) in headers.iter().enumerate() {
             if idx > 0 {
@@ -4271,7 +4259,6 @@ impl DiskMgmtMscRecomp {
             let fs = reg.file_system.map(FileSystemKind::as_str).unwrap_or("");
             let cap = format_mb_gb(reg.capacity_mb);
             let free = format_mb_gb(reg.free_mb);
-            let pct = format!("{} %", reg.free_percent());
 
             draw_text_rgba32(buf, w, c_vol, ry + 2, &name, fg, TextStyle::regular(11.0), c_layout - 4);
             draw_text_rgba32(
@@ -4297,13 +4284,12 @@ impl DiskMgmtMscRecomp {
                 c_cap - 4,
             );
             draw_text_rgba32(buf, w, c_cap, ry + 2, &cap, fg, TextStyle::regular(11.0), c_free - 4);
-            draw_text_rgba32(buf, w, c_free, ry + 2, &free, fg, TextStyle::regular(11.0), c_pct - 4);
             draw_text_rgba32(
                 buf,
                 w,
-                c_pct,
+                c_free,
                 ry + 2,
-                &pct,
+                &free,
                 fg,
                 TextStyle::regular(11.0),
                 r.x + r.w - 4,
@@ -5126,10 +5112,67 @@ mod tests {
         assert!(dm.last_error.contains("system volume"));
     }
 
+    fn new_with_scratch_volume() -> DiskMgmtMscRecomp {
+        let mut dm = DiskMgmtMscRecomp::new();
+        dm.disks[0].regions[1].capacity_mb = 20_480;
+        dm.disks[0].regions[1].free_mb = 14_336;
+        dm.disks[0].regions.push(DiskRegion {
+            id: 3,
+            kind: PartitionKind::Primary,
+            label: "ScratchVol".to_string(),
+            drive_letter: Some('S'),
+            mount_paths: Vec::new(),
+            file_system: Some(FileSystemKind::Ntfs),
+            capacity_mb: 12_188,
+            free_mb: 10_240,
+            is_system: false,
+            is_boot: false,
+            is_active: false,
+            compressed: false,
+            indexed: true,
+        });
+        dm.disks[0].regions.push(DiskRegion {
+            id: 4,
+            kind: PartitionKind::Unallocated,
+            label: String::new(),
+            drive_letter: None,
+            mount_paths: Vec::new(),
+            file_system: None,
+            capacity_mb: 7_168,
+            free_mb: 7_168,
+            is_system: false,
+            is_boot: false,
+            is_active: false,
+            compressed: false,
+            indexed: false,
+        });
+        dm.next_region_id = 5;
+        dm.sync_active_dialog_controls();
+        dm
+    }
+
+    #[test]
+    fn default_disk0_has_only_system_reserved_and_c_drive() {
+        let dm = DiskMgmtMscRecomp::new();
+        assert_eq!(dm.disks.len(), 1);
+        assert_eq!(dm.disks[0].regions.len(), 2);
+        assert_eq!(dm.disks[0].regions[0].label, "System Reserved");
+        assert_eq!(dm.disks[0].regions[0].drive_letter, None);
+        assert_eq!(dm.disks[0].regions[0].capacity_mb, 100);
+        assert_eq!(dm.disks[0].regions[1].label, "Local Disk");
+        assert_eq!(dm.disks[0].regions[1].drive_letter, Some('C'));
+        assert!(dm.disks[0].regions[1].is_boot);
+        assert!(dm
+            .volumes()
+            .iter()
+            .all(|(_, _, reg)| reg.drive_letter != Some('D')));
+        assert_eq!(dm.current_region().drive_letter, Some('C'));
+    }
+
     #[test]
     fn format_volume_workflow_updates_filesystem_and_freespace() {
-        let mut dm = DiskMgmtMscRecomp::new();
-        assert!(dm.select_volume_by_letter('D'));
+        let mut dm = new_with_scratch_volume();
+        assert!(dm.select_volume_by_letter('S'));
 
         // Open Format via Ctrl+F accelerator
         assert_eq!(
@@ -5170,8 +5213,8 @@ mod tests {
 
     #[test]
     fn change_drive_letter_and_remove_workflow() {
-        let mut dm = DiskMgmtMscRecomp::new();
-        assert!(dm.select_volume_by_letter('D'));
+        let mut dm = new_with_scratch_volume();
+        assert!(dm.select_volume_by_letter('S'));
 
         // Open Change Drive Letter via Ctrl+L accelerator
         assert_eq!(
@@ -5180,14 +5223,14 @@ mod tests {
         );
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::ChangeDriveLetter);
 
-        // Click Change... -> opens AssignDriveLetter with first free letter ('F')
+        // Click Change... -> opens AssignDriveLetter with first free letter ('D')
         assert_eq!(
             dm.wnd_proc(WM_COMMAND, IDC_CDL_BTN_CHANGE as usize, 0),
             WndProcResult::Handled
         );
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::AssignDriveLetter);
 
-        // Select second available letter ('G') via CBN_SELCHANGE
+        // Select second available letter ('F') via CBN_SELCHANGE
         assert_eq!(
             dm.wnd_proc(
                 WM_COMMAND,
@@ -5196,15 +5239,15 @@ mod tests {
             ),
             WndProcResult::Handled
         );
-        assert_eq!(dm.pending_assign.selected_letter, 'G');
+        assert_eq!(dm.pending_assign.selected_letter, 'F');
 
-        // Commit via IDOK -> returns to ChangeDriveLetter with G:
+        // Commit via IDOK -> returns to ChangeDriveLetter with F:
         assert_eq!(
             dm.wnd_proc(WM_COMMAND, IDOK as usize, 0),
             WndProcResult::Handled
         );
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::ChangeDriveLetter);
-        assert_eq!(dm.current_region().drive_letter, Some('G'));
+        assert_eq!(dm.current_region().drive_letter, Some('F'));
         assert_eq!(dm.drive_letter_changes, 1);
 
         // Remove drive letter -> becomes unlettered
@@ -5225,9 +5268,9 @@ mod tests {
 
     #[test]
     fn new_partition_split_and_delete_coalesce_workflow() {
-        let mut dm = DiskMgmtMscRecomp::new();
+        let mut dm = new_with_scratch_volume();
         assert!(dm.select_unallocated_on_disk(0));
-        assert_eq!(dm.disks[0].regions.len(), 3);
+        assert_eq!(dm.disks[0].regions.len(), 4);
 
         // Open New Partition Wizard via Ctrl+N
         assert_eq!(
@@ -5248,15 +5291,15 @@ mod tests {
             WndProcResult::Handled
         );
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::MainConsole);
-        // Disk 0 now has C:, D:, F: (4096 MB), and Unallocated (3072 MB)
-        assert_eq!(dm.disks[0].regions.len(), 4);
+        // Disk 0 now has System Reserved, C:, S:, Games (4096 MB), and Unallocated (3072 MB)
+        assert_eq!(dm.disks[0].regions.len(), 5);
         assert_eq!(dm.current_region().label, "Games");
-        assert_eq!(dm.current_region().drive_letter, Some('F'));
+        assert_eq!(dm.current_region().drive_letter, Some('D'));
         assert_eq!(dm.current_region().kind, PartitionKind::Logical);
-        assert_eq!(dm.disks[0].regions[3].kind, PartitionKind::Unallocated);
-        assert_eq!(dm.disks[0].regions[3].capacity_mb, 3072);
+        assert_eq!(dm.disks[0].regions[4].kind, PartitionKind::Unallocated);
+        assert_eq!(dm.disks[0].regions[4].capacity_mb, 3072);
 
-        // Delete F: via Delete accelerator -> confirms and coalesces with trailing 3072 MB
+        // Delete newly created partition via Delete accelerator -> confirms and coalesces with trailing 3072 MB
         assert_eq!(
             dm.dispatch_accel(FVIRTKEY, VK_DELETE),
             WndProcResult::Handled
@@ -5270,25 +5313,25 @@ mod tests {
             WndProcResult::Handled
         );
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::MainConsole);
-        assert_eq!(dm.disks[0].regions.len(), 3);
-        assert_eq!(dm.disks[0].regions[2].kind, PartitionKind::Unallocated);
-        assert_eq!(dm.disks[0].regions[2].capacity_mb, 7168);
+        assert_eq!(dm.disks[0].regions.len(), 4);
+        assert_eq!(dm.disks[0].regions[3].kind, PartitionKind::Unallocated);
+        assert_eq!(dm.disks[0].regions[3].capacity_mb, 7168);
     }
 
     #[test]
     fn wm_notify_wm_size_properties_and_render_rgba32() {
         let mut dm = DiskMgmtMscRecomp::new();
 
-        // Select second volume (D:) via WM_NOTIFY LVN_ITEMCHANGED
+        // Select first volume (System Reserved) via WM_NOTIFY LVN_ITEMCHANGED
         assert_eq!(
             dm.wnd_proc(
                 WM_NOTIFY,
                 IDC_DM_VOLUME_LIST as usize,
-                make_notify_lparam(LVN_ITEMCHANGED, 1),
+                make_notify_lparam(LVN_ITEMCHANGED, 0),
             ),
             WndProcResult::Handled
         );
-        assert_eq!(dm.current_region().drive_letter, Some('D'));
+        assert_eq!(dm.current_region().label, "System Reserved");
 
         // Resize main console via WM_SIZE and render RGBA32
         assert_eq!(
@@ -5302,10 +5345,8 @@ mod tests {
         assert_eq!(frame.len(), 760 * 480 * 4);
         // Verify graphical partition bar primary color (#000080) is rendered
         assert!(frame.chunks_exact(4).any(|px| px == COLOR_PRIMARY_PARTITION));
-        // Verify unallocated black legend color is rendered
-        assert!(frame.chunks_exact(4).any(|px| px == COLOR_UNALLOCATED));
 
-        // Double-click volume opens Volume Properties and renders capacity bar
+        // Double-click volume (C:) opens Volume Properties and renders capacity bar
         assert_eq!(
             dm.wnd_proc(
                 WM_NOTIFY,
@@ -5353,34 +5394,34 @@ mod tests {
 
     #[test]
     fn interactive_disk0_partition_bar_selection_and_double_click() {
-        let mut dm = DiskMgmtMscRecomp::new();
+        let mut dm = new_with_scratch_volume();
         assert_eq!(
             dm.wnd_proc(WM_SIZE, 0, make_lparam(760, 480)),
             WndProcResult::Handled
         );
 
         let bars = dm.partition_bar_rects();
-        assert_eq!(bars.len(), 3);
+        assert_eq!(bars.len(), 4);
         let frame_c = dm.render_rgba32(760, 480);
 
-        // Click Disk 0 partition bar 1 (Data D:)
-        let (_, _, d_rect) = bars[1];
+        // Click Disk 0 partition bar 2 (ScratchVol S:)
+        let (_, _, s_rect) = bars[2];
         assert_eq!(
             dm.wnd_proc(
                 WM_LBUTTONDOWN,
                 1,
-                make_lparam(d_rect.x + d_rect.w / 2, d_rect.y + d_rect.h / 2),
+                make_lparam(s_rect.x + s_rect.w / 2, s_rect.y + s_rect.h / 2),
             ),
             WndProcResult::Handled
         );
-        assert_eq!(dm.selected_region_idx, 1);
-        assert_eq!(dm.current_region().drive_letter, Some('D'));
-        assert!(dm.status_text.contains("Data (D:)"));
+        assert_eq!(dm.selected_region_idx, 2);
+        assert_eq!(dm.current_region().drive_letter, Some('S'));
+        assert!(dm.status_text.contains("ScratchVol (S:)"));
 
-        let frame_d = dm.render_rgba32(760, 480);
-        assert_ne!(frame_c, frame_d);
+        let frame_s = dm.render_rgba32(760, 480);
+        assert_ne!(frame_c, frame_s);
 
-        // Format and Delete toolbar buttons must now be enabled for D:
+        // Format and Delete toolbar buttons must now be enabled for S:
         let fmt_btn = dm
             .dialog_tree
             .children
@@ -5389,8 +5430,8 @@ mod tests {
             .unwrap();
         assert!(fmt_btn.enabled);
 
-        // Click Disk 0 partition bar 2 (Unallocated)
-        let (_, _, unalloc_rect) = bars[2];
+        // Click Disk 0 partition bar 3 (Unallocated)
+        let (_, _, unalloc_rect) = bars[3];
         assert_eq!(
             dm.wnd_proc(
                 WM_LBUTTONDOWN,
@@ -5402,7 +5443,7 @@ mod tests {
             ),
             WndProcResult::Handled
         );
-        assert_eq!(dm.selected_region_idx, 2);
+        assert_eq!(dm.selected_region_idx, 3);
         assert_eq!(dm.current_region().kind, PartitionKind::Unallocated);
         assert!(dm.status_text.contains("Unallocated"));
 
@@ -5427,12 +5468,12 @@ mod tests {
         );
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::MainConsole);
 
-        // Double-click D: bar opens Volume Properties
+        // Double-click S: bar opens Volume Properties
         assert_eq!(
             dm.wnd_proc(
                 WM_LBUTTONDBLCLK,
                 1,
-                make_lparam(d_rect.x + d_rect.w / 2, d_rect.y + d_rect.h / 2),
+                make_lparam(s_rect.x + s_rect.w / 2, s_rect.y + s_rect.h / 2),
             ),
             WndProcResult::Handled
         );
@@ -5441,19 +5482,19 @@ mod tests {
 
     #[test]
     fn interactive_context_menu_on_disk0_bars() {
-        let mut dm = DiskMgmtMscRecomp::new();
+        let mut dm = new_with_scratch_volume();
         dm.wnd_proc(WM_SIZE, 0, make_lparam(760, 480));
         let bars = dm.partition_bar_rects();
-        let (_, _, d_rect) = bars[1];
+        let (_, _, s_rect) = bars[2];
 
-        // Right-click D: partition bar opens volume context menu
-        let rx = d_rect.x + 12;
-        let ry = d_rect.y + 12;
+        // Right-click S: partition bar opens volume context menu
+        let rx = s_rect.x + 12;
+        let ry = s_rect.y + 12;
         assert_eq!(
             dm.wnd_proc(WM_RBUTTONDOWN, 2, make_lparam(rx, ry)),
             WndProcResult::Handled
         );
-        assert_eq!(dm.selected_region_idx, 1);
+        assert_eq!(dm.selected_region_idx, 2);
         assert_eq!(dm.active_context_menu(), Some((IDR_VOLUME_CONTEXT_MENU, rx, ry)));
 
         let popup_frame = dm.render_rgba32(760, 480);
@@ -5482,15 +5523,15 @@ mod tests {
 
     #[test]
     fn interactive_format_dialog_clicks_and_keyboard_editing() {
-        let mut dm = DiskMgmtMscRecomp::new();
+        let mut dm = new_with_scratch_volume();
         dm.wnd_proc(WM_SIZE, 0, make_lparam(760, 480));
 
-        // Select D: via partition bar click, then click Format toolbar button
-        let (_, _, d_rect) = dm.partition_bar_rects()[1];
+        // Select S: via partition bar click, then click Format toolbar button
+        let (_, _, s_rect) = dm.partition_bar_rects()[2];
         dm.wnd_proc(
             WM_LBUTTONDOWN,
             1,
-            make_lparam(d_rect.x + 10, d_rect.y + 20),
+            make_lparam(s_rect.x + 10, s_rect.y + 20),
         );
         let (fx, fy) = ctrl_center(&dm, IDC_DM_BTN_FORMAT);
         assert_eq!(
@@ -5499,8 +5540,8 @@ mod tests {
         );
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::FormatVolume);
 
-        // Edit label via keyboard backspace and WM_CHAR
-        for _ in 0..4 {
+        // Edit label via keyboard backspace and WM_CHAR ("ScratchVol" = 10 chars)
+        for _ in 0..10 {
             dm.wnd_proc(WM_KEYDOWN, VK_BACK as usize, 0);
         }
         for ch in "Scratch".bytes() {
@@ -5540,8 +5581,8 @@ mod tests {
 
     #[test]
     fn interactive_change_drive_letter_mount_paths_and_removal() {
-        let mut dm = DiskMgmtMscRecomp::new();
-        assert!(dm.select_volume_by_letter('D'));
+        let mut dm = new_with_scratch_volume();
+        assert!(dm.select_volume_by_letter('S'));
         dm.begin_change_drive_letter();
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::ChangeDriveLetter);
 
@@ -5556,11 +5597,11 @@ mod tests {
         assert!(!dm.pending_assign.use_letter);
         assert!(dm.pending_assign.mount_path.starts_with("C:\\Mounts\\Volume"));
 
-        // Click OK -> returns to ChangeDriveLetter with both D: and mount path
+        // Click OK -> returns to ChangeDriveLetter with both S: and mount path
         let (ox, oy) = ctrl_center(&dm, IDOK);
         dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(ox, oy));
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::ChangeDriveLetter);
-        assert_eq!(dm.current_region().drive_letter, Some('D'));
+        assert_eq!(dm.current_region().drive_letter, Some('S'));
         assert_eq!(dm.current_region().mount_paths.len(), 1);
 
         // Render ChangeDriveLetter dialog with listbox highlight
@@ -5572,34 +5613,34 @@ mod tests {
         assert_eq!(dm.selected_cdl_item(), 1);
         let (rx, ry) = ctrl_center(&dm, IDC_CDL_BTN_REMOVE);
         dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(rx, ry));
-        assert_eq!(dm.current_region().drive_letter, Some('D'));
+        assert_eq!(dm.current_region().drive_letter, Some('S'));
         assert!(dm.current_region().mount_paths.is_empty());
 
         // Click Change... and cycle available drive letter via combo click
         let (cx, cy) = ctrl_center(&dm, IDC_CDL_BTN_CHANGE);
         dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(cx, cy));
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::AssignDriveLetter);
-        assert_eq!(dm.pending_assign.selected_letter, 'F');
+        assert_eq!(dm.pending_assign.selected_letter, 'D');
         let (lx, ly) = ctrl_center(&dm, IDC_ADL_COMBO_LETTER);
         dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(lx, ly));
-        assert_eq!(dm.pending_assign.selected_letter, 'G');
+        assert_eq!(dm.pending_assign.selected_letter, 'F');
         let (ox2, oy2) = ctrl_center(&dm, IDOK);
         dm.wnd_proc(WM_LBUTTONDOWN, 1, make_lparam(ox2, oy2));
-        assert_eq!(dm.current_region().drive_letter, Some('G'));
+        assert_eq!(dm.current_region().drive_letter, Some('F'));
     }
 
     #[test]
     fn interactive_properties_dialog_cleanup_apply_and_keyboard_navigation() {
-        let mut dm = DiskMgmtMscRecomp::new();
+        let mut dm = new_with_scratch_volume();
         dm.wnd_proc(WM_SIZE, 0, make_lparam(760, 480));
 
-        // Keyboard navigation on MainConsole: VK_RIGHT moves C: -> D:
-        assert_eq!(dm.selected_region_idx, 0);
-        dm.wnd_proc(WM_KEYDOWN, VK_RIGHT as usize, 0);
+        // Keyboard navigation on MainConsole: VK_RIGHT moves C: (idx 1) -> S: (idx 2)
         assert_eq!(dm.selected_region_idx, 1);
-        assert_eq!(dm.current_region().drive_letter, Some('D'));
+        dm.wnd_proc(WM_KEYDOWN, VK_RIGHT as usize, 0);
+        assert_eq!(dm.selected_region_idx, 2);
+        assert_eq!(dm.current_region().drive_letter, Some('S'));
 
-        // VK_RETURN opens Volume Properties for D:
+        // VK_RETURN opens Volume Properties for S:
         dm.wnd_proc(WM_KEYDOWN, VK_RETURN as usize, 0);
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::VolumeProperties);
 
@@ -5646,7 +5687,7 @@ mod tests {
         dm.wnd_proc(WM_CHAR, b'2' as usize, 0);
         dm.wnd_proc(WM_KEYDOWN, VK_RETURN as usize, 0);
         assert_eq!(dm.active_dialog, DiskMgmtActiveDialog::MainConsole);
-        assert_eq!(dm.current_region().label, "Data2");
+        assert_eq!(dm.current_region().label, "ScratchVol2");
 
         // View settings & Disk List view render cleanly
         assert_eq!(
@@ -5667,7 +5708,7 @@ mod tests {
 
     #[test]
     fn interactive_volume_rows_partition_blocks_and_up_down_rgba32_diffs() {
-        let mut dm = DiskMgmtMscRecomp::new();
+        let mut dm = new_with_scratch_volume();
         let w = 760u32;
         let h = 480u32;
         dm.wnd_proc(WM_SIZE, 0, make_lparam(w as i32, h as i32));
@@ -5675,32 +5716,32 @@ mod tests {
         let frame_c = dm.render_rgba32(w, h);
         assert_eq!(dm.current_region().drive_letter, Some('C'));
 
-        // 1. Click the second volume row (D:) in the top Volume List
+        // 1. Click the third volume row (S:) in the top Volume List
         let vol_rows = dm.volume_list_row_rects();
-        assert!(vol_rows.len() >= 2);
-        let (_, _, row_d) = vol_rows[1];
+        assert!(vol_rows.len() >= 3);
+        let (_, _, row_s) = vol_rows[2];
         assert_eq!(
             dm.wnd_proc(
                 WM_LBUTTONDOWN,
                 1,
-                make_lparam(row_d.x + 24, row_d.y + row_d.h / 2),
+                make_lparam(row_s.x + 24, row_s.y + row_s.h / 2),
             ),
             WndProcResult::Handled
         );
-        assert_eq!(dm.selected_region_idx, 1);
-        assert_eq!(dm.current_region().drive_letter, Some('D'));
-        let status_d = dm
+        assert_eq!(dm.selected_region_idx, 2);
+        assert_eq!(dm.current_region().drive_letter, Some('S'));
+        let status_s = dm
             .dialog_tree
             .get_dlg_item_text(IDC_DM_STATUSBAR)
             .unwrap_or_default();
-        assert!(status_d.contains("D:"));
-        let frame_d = dm.render_rgba32(w, h);
-        assert_ne!(frame_d, frame_c);
+        assert!(status_s.contains("S:"));
+        let frame_s = dm.render_rgba32(w, h);
+        assert_ne!(frame_s, frame_c);
 
         // 2. Click the Unallocated graphical partition block in Disk 0
         let bars = dm.partition_bar_rects();
-        assert!(bars.len() >= 3);
-        let (_, _, unalloc_bar) = bars[2];
+        assert!(bars.len() >= 4);
+        let (_, _, unalloc_bar) = bars[3];
         assert_eq!(
             dm.wnd_proc(
                 WM_LBUTTONDOWN,
@@ -5709,7 +5750,7 @@ mod tests {
             ),
             WndProcResult::Handled
         );
-        assert_eq!(dm.selected_region_idx, 2);
+        assert_eq!(dm.selected_region_idx, 3);
         assert!(!dm.current_region().is_volume());
         let status_unalloc = dm
             .dialog_tree
@@ -5717,23 +5758,23 @@ mod tests {
             .unwrap_or_default();
         assert!(status_unalloc.contains("Unallocated"));
         let frame_unalloc = dm.render_rgba32(w, h);
-        assert_ne!(frame_unalloc, frame_d);
+        assert_ne!(frame_unalloc, frame_s);
 
-        // 3. Keyboard VK_UP navigates back to D:, then VK_UP to C:, then VK_DOWN to D:
+        // 3. Keyboard VK_UP navigates back to S:, then VK_UP to C:, then VK_DOWN to S:
+        assert_eq!(dm.wnd_proc(WM_KEYDOWN, VK_UP as usize, 0), WndProcResult::Handled);
+        assert_eq!(dm.selected_region_idx, 2);
+        let frame_up_s = dm.render_rgba32(w, h);
+        assert_ne!(frame_up_s, frame_unalloc);
+
         assert_eq!(dm.wnd_proc(WM_KEYDOWN, VK_UP as usize, 0), WndProcResult::Handled);
         assert_eq!(dm.selected_region_idx, 1);
-        let frame_up_d = dm.render_rgba32(w, h);
-        assert_ne!(frame_up_d, frame_unalloc);
-
-        assert_eq!(dm.wnd_proc(WM_KEYDOWN, VK_UP as usize, 0), WndProcResult::Handled);
-        assert_eq!(dm.selected_region_idx, 0);
         assert_eq!(dm.current_region().drive_letter, Some('C'));
         let frame_up_c = dm.render_rgba32(w, h);
-        assert_ne!(frame_up_c, frame_up_d);
+        assert_ne!(frame_up_c, frame_up_s);
 
         assert_eq!(dm.wnd_proc(WM_KEYDOWN, VK_DOWN as usize, 0), WndProcResult::Handled);
-        assert_eq!(dm.selected_region_idx, 1);
-        let frame_down_d = dm.render_rgba32(w, h);
-        assert_ne!(frame_down_d, frame_up_c);
+        assert_eq!(dm.selected_region_idx, 2);
+        let frame_down_s = dm.render_rgba32(w, h);
+        assert_ne!(frame_down_s, frame_up_c);
     }
 }

@@ -4994,30 +4994,64 @@ impl EdgeWin11Recomp {
         let pcx = layout.profile_btn.x as f32 + layout.profile_btn.w as f32 * 0.5;
         let pcy = layout.profile_btn.y as f32 + layout.profile_btn.h as f32 * 0.5;
         fill_aa_circle(&mut buf, w, h, pcx, pcy, 13.5, prof_bg);
-        let avatar_rect = PxRect {
-            x: layout.profile_btn.x + 3,
-            y: layout.profile_btn.y + 3,
-            w: layout.profile_btn.w - 6,
-            h: layout.profile_btn.h - 6,
-        };
-        let avatar_col = if self.in_private {
-            [0x4B, 0x3F, 0x8A, 0xFF]
+        if !self.in_private && self.profile_name == "Darcy Reed" {
+            fill_aa_circle_avatar(&mut buf, w, h, pcx, pcy, 10.8);
+            draw_aa_arc(
+                &mut buf,
+                w,
+                h,
+                pcx,
+                pcy,
+                10.8,
+                1.0,
+                0.0,
+                std::f32::consts::TAU,
+                [0x00, 0x00, 0x00, 0x24],
+            );
         } else {
-            pal.accent
-        };
-        fill_aa_circle(&mut buf, w, h, pcx, pcy, 10.6, avatar_col);
-        draw_aa_arc(
-            &mut buf,
-            w,
-            h,
-            pcx,
-            pcy,
-            10.2,
-            1.0,
-            0.0,
-            std::f32::consts::TAU,
-            [0xFF, 0xFF, 0xFF, 0x36],
-        );
+            let avatar_rect = PxRect {
+                x: layout.profile_btn.x + 3,
+                y: layout.profile_btn.y + 3,
+                w: layout.profile_btn.w - 6,
+                h: layout.profile_btn.h - 6,
+            };
+            let avatar_col = if self.in_private {
+                [0x4B, 0x3F, 0x8A, 0xFF]
+            } else {
+                pal.accent
+            };
+            fill_aa_circle(&mut buf, w, h, pcx, pcy, 10.6, avatar_col);
+            draw_aa_arc(
+                &mut buf,
+                w,
+                h,
+                pcx,
+                pcy,
+                10.2,
+                1.0,
+                0.0,
+                std::f32::consts::TAU,
+                [0xFF, 0xFF, 0xFF, 0x36],
+            );
+            let avatar_initial = if self.in_private {
+                "I"
+            } else if self.profile_name.starts_with('W') {
+                "W"
+            } else {
+                "P"
+            };
+            let av_tw = measure_text_px(avatar_initial, TextStyle::bold(9.5));
+            draw_text_rgba32(
+                &mut buf,
+                w,
+                avatar_rect.x + ((avatar_rect.w - av_tw) / 2).max(1),
+                avatar_rect.y + 5,
+                avatar_initial,
+                [0xFF, 0xFF, 0xFF, 0xFF],
+                TextStyle::bold(9.5),
+                avatar_rect.x + avatar_rect.w - 1,
+            );
+        }
         if prof_open || prof_hovered {
             draw_aa_arc(
                 &mut buf,
@@ -5032,26 +5066,6 @@ impl EdgeWin11Recomp {
                 pal.accent,
             );
         }
-        let avatar_initial = if self.in_private {
-            "I"
-        } else if self.profile_name == "Darcy Reed" {
-            "DR"
-        } else if self.profile_name.starts_with('W') {
-            "W"
-        } else {
-            "P"
-        };
-        let av_tw = measure_text_px(avatar_initial, TextStyle::bold(9.5));
-        draw_text_rgba32(
-            &mut buf,
-            w,
-            avatar_rect.x + ((avatar_rect.w - av_tw) / 2).max(1),
-            avatar_rect.y + 5,
-            avatar_initial,
-            [0xFF, 0xFF, 0xFF, 0xFF],
-            TextStyle::bold(9.5),
-            avatar_rect.x + avatar_rect.w - 1,
-        );
         draw_toolbar_icon_btn(
             &mut buf,
             w,
@@ -5781,32 +5795,48 @@ impl EdgeWin11Recomp {
                     w: 40,
                     h: 40,
                 };
-                let av_col = if self.in_private {
-                    [0x4B, 0x3F, 0x8A, 0xFF]
+                if !self.in_private && self.profile_name == "Darcy Reed" {
+                    let avcx = av.x as f32 + av.w as f32 * 0.5;
+                    let avcy = av.y as f32 + av.h as f32 * 0.5;
+                    fill_aa_circle_avatar(buf, w, h, avcx, avcy, 20.0);
+                    draw_aa_arc(
+                        buf,
+                        w,
+                        h,
+                        avcx,
+                        avcy,
+                        19.5,
+                        1.0,
+                        0.0,
+                        std::f32::consts::TAU,
+                        [0x00, 0x00, 0x00, 0x24],
+                    );
                 } else {
-                    pal.accent
-                };
-                fill_rounded_rect(buf, w, h, av, 20, av_col);
-                let init = if self.in_private {
-                    "IP"
-                } else if self.profile_name == "Darcy Reed" {
-                    "DR"
-                } else if self.profile_name.starts_with('W') {
-                    "W"
-                } else {
-                    "P"
-                };
-                let itw = measure_text_px(init, TextStyle::bold(13.0));
-                draw_text_rgba32(
-                    buf,
-                    w,
-                    av.x + ((av.w - itw) / 2).max(2),
-                    av.y + 12,
-                    init,
-                    [0xFF, 0xFF, 0xFF, 0xFF],
-                    TextStyle::bold(13.0),
-                    av.x + av.w - 2,
-                );
+                    let av_col = if self.in_private {
+                        [0x4B, 0x3F, 0x8A, 0xFF]
+                    } else {
+                        pal.accent
+                    };
+                    fill_rounded_rect(buf, w, h, av, 20, av_col);
+                    let init = if self.in_private {
+                        "IP"
+                    } else if self.profile_name.starts_with('W') {
+                        "W"
+                    } else {
+                        "P"
+                    };
+                    let itw = measure_text_px(init, TextStyle::bold(13.0));
+                    draw_text_rgba32(
+                        buf,
+                        w,
+                        av.x + ((av.w - itw) / 2).max(2),
+                        av.y + 12,
+                        init,
+                        [0xFF, 0xFF, 0xFF, 0xFF],
+                        TextStyle::bold(13.0),
+                        av.x + av.w - 2,
+                    );
+                }
                 let title = if self.in_private {
                     "InPrivate"
                 } else {
@@ -6562,6 +6592,31 @@ fn fill_aa_circle(buf: &mut [u8], w: usize, h: usize, cx: f32, cy: f32, radius: 
             let cov = (0.5 - dist).clamp(0.0, 1.0);
             if cov > 0.0 {
                 blend_pixel_cov(buf, w, h, x, y, color, cov);
+            }
+        }
+    }
+}
+
+fn fill_aa_circle_avatar(buf: &mut [u8], w: usize, h: usize, cx: f32, cy: f32, radius: f32) {
+    if radius <= 0.0 {
+        return;
+    }
+    let min_x = (cx - radius - 1.0).floor() as i32;
+    let max_x = (cx + radius + 1.0).ceil() as i32;
+    let min_y = (cy - radius - 1.0).floor() as i32;
+    let max_y = (cy + radius + 1.0).ceil() as i32;
+    let inv_diam = 0.5 / radius;
+    for y in min_y..=max_y {
+        let dy = y as f32 + 0.5 - cy;
+        let v = (dy * inv_diam + 0.5).clamp(0.0, 1.0);
+        for x in min_x..=max_x {
+            let dx = x as f32 + 0.5 - cx;
+            let dist = (dx * dx + dy * dy).sqrt() - radius;
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let u = (dx * inv_diam + 0.5).clamp(0.0, 1.0);
+                let (r, g, b) = crate::ported::user_avatar::sample_user_avatar_rgb(u, v);
+                blend_pixel_cov(buf, w, h, x, y, [r, g, b, 255], cov);
             }
         }
     }
@@ -7930,8 +7985,8 @@ mod tests {
                 "Profile flyout must draw Sync is on via host TrueType renderer"
             );
             assert!(
-                texts.iter().any(|t| t == "DR"),
-                "Profile avatar must draw DR via host TrueType renderer"
+                !texts.iter().any(|t| t == "DR"),
+                "Profile avatar must render the real avatar photo rather than DR initials"
             );
         });
     }
@@ -7980,13 +8035,12 @@ mod tests {
         // Toolbar buttons and NTP quick-link tiles must not draw single-letter ASCII fallbacks.
         DRAWN_NTP_TEXTS.with(|v| {
             let texts = v.borrow();
-            for forbidden in ["<", ">", "R", "H", "*", "F", "T", "D", "V", "GH", "M", "..."] {
+            for forbidden in ["<", ">", "R", "H", "*", "F", "T", "D", "V", "GH", "M", "...", "DR"] {
                 assert!(
                     !texts.iter().any(|t| t == forbidden),
                     "unexpected letter-box or ASCII icon fallback drawn: {forbidden}"
                 );
             }
-            assert!(texts.iter().any(|t| t == "DR"));
             assert!(texts.iter().any(|t| t == "Microsoft Edge"));
         });
 

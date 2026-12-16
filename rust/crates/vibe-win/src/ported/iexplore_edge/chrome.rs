@@ -25,7 +25,6 @@ enum EdgeSiteIconKind {
     GitHub,
     Docs,
     Msn,
-    NewTab,
 }
 
 struct EdgeFavoriteBarItem {
@@ -37,11 +36,10 @@ struct EdgeFavoriteBarItem {
 
 fn edge_favorites_bar_items(width: i32) -> Vec<EdgeFavoriteBarItem> {
     let fav_y = EDGE_TAB_STRIP_H + EDGE_NAV_TOOLBAR_H;
-    let defs: [(&str, &str, EdgeSiteIconKind); 4] = [
+    let defs: [(&str, &str, EdgeSiteIconKind); 3] = [
         ("vibeOS", "https://vibeos.dev", EdgeSiteIconKind::VibeOs),
         ("GitHub", "https://github.com", EdgeSiteIconKind::GitHub),
         ("Docs", "https://vibeos.dev/docs", EdgeSiteIconKind::Docs),
-        ("New Tab", "edge://newtab", EdgeSiteIconKind::NewTab),
     ];
     let style = TextStyle::regular(11.0);
     let mut items = Vec::with_capacity(defs.len());
@@ -481,8 +479,8 @@ pub fn compute_chrome_layout(
             // Three-row Fluent Microsoft Edge chrome:
             // Row 1 (38px): Tab Search chevron + 8px top-rounded active tab + '+' new tab button.
             // Row 2 (42px): Circular Back/Forward/Reload, 14px full-pill omnibox with lock icon
-            //               and Favorites star, Extensions, Profile ("Darcy Reed"), "...".
-            // Row 3 (28px): Favorites Bar (vibeOS, GitHub, Docs, New Tab).
+            //               and Favorites star, Extensions, circular Profile avatar, "...".
+            // Row 3 (28px): Favorites Bar (vibeOS, GitHub, Docs).
             let tab_h = EDGE_TAB_STRIP_H;
             let nav_h = EDGE_NAV_TOOLBAR_H;
             let fav_h = EDGE_FAVORITES_BAR_H;
@@ -515,7 +513,7 @@ pub fn compute_chrome_layout(
             let reload_rect = Rect::new(68, tab_h + 7, 28, 28);
 
             let more_rect = Rect::new(w - 36, tab_h + 7, 28, 28);
-            let profile_w = if w >= 520 { 96 } else { 28 };
+            let profile_w = 28;
             let profile_rect = Rect::new(more_rect.x - profile_w - 6, tab_h + 7, profile_w, 28);
             let ext_rect = Rect::new(profile_rect.x - 32, tab_h + 7, 28, 28);
 
@@ -559,7 +557,7 @@ pub fn compute_chrome_layout(
                     kind: ToolbarButtonKind::Profile,
                     rect: profile_rect,
                     enabled: true,
-                    circular: false,
+                    circular: true,
                 },
                 ToolbarButtonLayout {
                     kind: ToolbarButtonKind::MoreMenu,
@@ -1404,7 +1402,7 @@ fn render_fluent_edge(
         );
     }
 
-    // Back, Forward, Reload, Extensions, Profile ("DR" / "Darcy Reed"), "..."
+    // Back, Forward, Reload, Extensions, circular Profile avatar, "..."
     for btn in &layout.toolbar_buttons {
         let cx = btn.rect.x as f32 + btn.rect.w as f32 * 0.5;
         let cy = btn.rect.y as f32 + btn.rect.h as f32 * 0.5;
@@ -1438,58 +1436,21 @@ fn render_fluent_edge(
                 draw_edge_puzzle_icon(fb, cx, cy, Rgba::from_hex(0x3C4043));
             }
             ToolbarButtonKind::Profile => {
-                let pill_r = CornerRadii::uniform(14.0);
-                let chip_bg = if is_win11 {
-                    Rgba::from_hex(0xEAF0F7)
-                } else {
-                    Rgba::from_hex(0xEFEFEF)
-                };
-                fb.fill_rounded_rect_sdf(btn.rect, pill_r, chip_bg);
-                fb.stroke_rounded_rect_sdf(btn.rect, pill_r, 1.0, Rgba::new(0, 0, 0, 16));
-
-                let avatar_rect = Rect::new(btn.rect.x + 3, btn.rect.y + 3, 22, 22);
-                let acx = avatar_rect.x as f32 + 11.0;
-                let acy = avatar_rect.y as f32 + 11.0;
-                fb.fill_aa_circle(acx, acy, 10.6, Rgba::from_hex(0x0067C0));
+                fb.fill_rounded_rect_sdf(
+                    btn.rect,
+                    CornerRadii::uniform(14.0),
+                    Rgba::new(0, 0, 0, 8),
+                );
+                fb.fill_aa_circle_avatar(cx, cy, 11.5);
                 fb.draw_aa_arc(
-                    acx,
-                    acy,
-                    10.2,
+                    cx,
+                    cy,
+                    11.5,
                     1.0,
                     0.0,
                     std::f32::consts::TAU,
-                    Rgba::new(255, 255, 255, 48),
+                    Rgba::new(0, 0, 0, 28),
                 );
-                let init_style = TextStyle::bold(9.5);
-                let init_w = measure_text_px("DR", init_style);
-                let init_x = avatar_rect.x + ((avatar_rect.w - init_w) / 2).max(1);
-                fb.draw_text_styled(
-                    init_x,
-                    avatar_rect.y + 6,
-                    "DR",
-                    Rgba::from_hex(0xFFFFFF),
-                    init_style,
-                    avatar_rect.right(),
-                );
-
-                if btn.rect.w > 40 {
-                    let name_x = avatar_rect.right() + 5;
-                    let name_clip = btn.rect.right() - 6;
-                    let name_style = TextStyle::regular(11.0);
-                    let name = truncate_to_width_styled(
-                        &session.profile_name,
-                        (name_clip - name_x).max(0),
-                        name_style,
-                    );
-                    fb.draw_text_styled(
-                        name_x,
-                        btn.rect.y + 8,
-                        &name,
-                        Rgba::from_hex(0x1F1F1F),
-                        name_style,
-                        name_clip,
-                    );
-                }
             }
             ToolbarButtonKind::MoreMenu => {
                 fb.fill_rounded_rect_sdf(
@@ -1513,7 +1474,7 @@ fn render_fluent_edge(
         }
     }
 
-    // Favorites Bar (vibeOS, GitHub, Docs, New Tab)
+    // Favorites Bar (vibeOS, GitHub, Docs)
     let fav_bar = Rect::new(
         0,
         EDGE_TAB_STRIP_H + EDGE_NAV_TOOLBAR_H,
@@ -1887,23 +1848,6 @@ fn draw_edge_site_icon(
                     Rgba::from_hex(0x374151),
                 );
             }
-        }
-        EdgeSiteIconKind::NewTab => {
-            // Crisp teal-to-blue Fluent new-tab ring with white plus
-            let r = 12.2 * s;
-            fb.fill_aa_circle(cx, cy, r, Rgba::from_hex(0x0D9488));
-            fb.draw_aa_arc(
-                cx,
-                cy,
-                r - 1.2 * s,
-                2.0 * s,
-                -0.8,
-                std::f32::consts::PI,
-                Rgba::from_hex(0x00A4EF),
-            );
-            let white = Rgba::from_hex(0xFFFFFF);
-            fb.draw_aa_line(cx - 4.8 * s, cy, cx + 4.8 * s, cy, (2.0 * s).max(1.2), white);
-            fb.draw_aa_line(cx, cy - 4.8 * s, cx, cy + 4.8 * s, (2.0 * s).max(1.2), white);
         }
     }
 }
@@ -2448,6 +2392,31 @@ impl Framebuffer {
                 let cov = (0.5 - dist).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     self.blend_pixel(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    fn fill_aa_circle_avatar(&mut self, cx: f32, cy: f32, radius: f32) {
+        if radius <= 0.0 {
+            return;
+        }
+        let min_x = (cx - radius - 1.0).floor() as i32;
+        let max_x = (cx + radius + 1.0).ceil() as i32;
+        let min_y = (cy - radius - 1.0).floor() as i32;
+        let max_y = (cy + radius + 1.0).ceil() as i32;
+        let inv_diam = 0.5 / radius;
+        for y in min_y..=max_y {
+            let dy = y as f32 + 0.5 - cy;
+            let v = (dy * inv_diam + 0.5).clamp(0.0, 1.0);
+            for x in min_x..=max_x {
+                let dx = x as f32 + 0.5 - cx;
+                let dist = (dx * dx + dy * dy).sqrt() - radius;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let u = (dx * inv_diam + 0.5).clamp(0.0, 1.0);
+                    let (r, g, b) = crate::ported::user_avatar::sample_user_avatar_rgb(u, v);
+                    self.blend_pixel(x, y, Rgba::new(r, g, b, 255), cov);
                 }
             }
         }

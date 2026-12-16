@@ -791,11 +791,30 @@ impl<'a> Canvas<'a> {
         self.fill_rect(Rect::new(cx - 1, cy - 6, 2, 7), color);
     }
 
-    fn draw_user_avatar(&mut self, cx: i32, cy: i32, radius: i32, accent: u32) {
-        self.fill_circle(cx, cy, radius, accent);
+    fn draw_user_avatar(&mut self, cx: i32, cy: i32, radius: i32, _accent: u32) {
+        if radius <= 0 {
+            return;
+        }
+        let rf = radius as f32;
+        let inv_diam = 0.5 / rf;
+        for dy in -(radius + 1)..=(radius + 1) {
+            let v = (dy as f32 * inv_diam + 0.5).clamp(0.0, 1.0);
+            for dx in -(radius + 1)..=(radius + 1) {
+                let dist = ((dx * dx + dy * dy) as f32).sqrt();
+                let cov = (rf + 0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let u = (dx as f32 * inv_diam + 0.5).clamp(0.0, 1.0);
+                    let (r, g, b) = crate::ported::user_avatar::sample_user_avatar_rgb(u, v);
+                    let a = (cov * 255.0).round().clamp(0.0, 255.0) as u32;
+                    self.blend_pixel(
+                        cx + dx,
+                        cy + dy,
+                        (a << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32),
+                    );
+                }
+            }
+        }
         self.draw_circle_ring(cx, cy, radius, (radius - 1).max(0), 0x60FF_FFFF);
-        let r = Rect::new(cx - radius, cy - radius, radius * 2, radius * 2);
-        self.draw_text_centered(r, "DR", 0xFFFF_FFFF, TextStyle::bold(11.0));
     }
 }
 

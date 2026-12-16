@@ -294,7 +294,13 @@ mod tests {
         assert!(le.tab_strip_rect.is_some());
         assert!(le.lock_icon_rect.is_some());
         assert!(le.favorite_star_rect.is_some());
-        assert!(le.profile_rect.is_some());
+        let pr = le.profile_rect.expect("edge profile rect");
+        assert_eq!(pr.w, 28);
+        assert_eq!(pr.h, 28);
+        assert!(le
+            .toolbar_buttons
+            .iter()
+            .any(|b| b.kind == ToolbarButtonKind::Profile && b.circular));
         assert_eq!(edge.profile_name, "Darcy Reed");
         assert!(le
             .toolbar_buttons
@@ -511,27 +517,39 @@ line 2</pre>
         };
         assert_eq!(fb.len(), (w * h * 4) as usize);
 
-        // Monogram letter boxes ("V", "GH", "D", "M", "G", "N") must never be drawn.
+        // Monogram letter boxes ("V", "GH", "D", "M", "G", "N") and invented profile/bookmark
+        // text ("DR", "Darcy Reed", "New Tab") must never be drawn on Edge chrome.
         DRAWN_CHROME_TEXTS.with(|v| {
             let texts = v.borrow();
-            for forbidden in ["V", "GH", "D", "M", "G", "N"] {
+            for forbidden in ["V", "GH", "D", "M", "G", "N", "DR", "Darcy Reed", "New Tab"] {
                 assert!(
                     !texts.iter().any(|t| t == forbidden),
-                    "unexpected NTP or bookmarks monogram letter box drawn: {forbidden}"
+                    "unexpected monogram or invented Edge chrome text drawn: {forbidden}"
                 );
             }
             assert!(texts.iter().any(|t| t == "vibeOS"));
             assert!(texts.iter().any(|t| t == "GitHub"));
             assert!(texts.iter().any(|t| t == "Docs"));
             assert!(texts.iter().any(|t| t == "MSN"));
-            assert!(texts.iter().any(|t| t == "DR"));
-            assert!(texts.iter().any(|t| t == "Darcy Reed"));
         });
 
         // Verify the NTP quick-link band contains rich multi-color anti-aliased vector pixels.
         let wi = w as i32;
         let hi = h as i32;
         let layout = compute_chrome_layout(&session, wi, hi);
+        let pr = layout.profile_rect.expect("edge profile rect");
+        let mut avatar_colors = HashSet::new();
+        for py in (pr.y + 3).max(0)..(pr.bottom() - 3).min(hi) {
+            for px in (pr.x + 3).max(0)..(pr.right() - 3).min(wi) {
+                let idx = ((py * wi + px) * 4) as usize;
+                avatar_colors.insert((fb[idx], fb[idx + 1], fb[idx + 2]));
+            }
+        }
+        assert!(
+            avatar_colors.len() >= 20,
+            "Edge circular profile button should render the real multi-color avatar photo, found {} colors",
+            avatar_colors.len()
+        );
         let vp = layout.viewport_rect;
         let mut distinct_colors = HashSet::new();
         for py in (vp.y + 120).max(0)..(vp.y + 240).min(hi) {

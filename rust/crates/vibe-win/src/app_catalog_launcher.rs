@@ -2136,7 +2136,7 @@ pub const APP_CATALOG: &[AppCatalogEntry] = &[
         min_edition: WindowsEdition::Win31,
         max_edition: WindowsEdition::Win11,
         is_inbox: true,
-        default_window_size: (320, 360),
+        default_window_size: (176, 245),
     },
     AppCatalogEntry {
         id: "freecell",

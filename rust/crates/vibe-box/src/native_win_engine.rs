@@ -10534,6 +10534,13 @@ impl NativeWinEngine {
             }
             NativeAppKind::HelpAndSupport => (600, 440),
             NativeAppKind::DevCpp => (820, 560),
+            NativeAppKind::Recomp(RecompAppId::Minesweeper) => {
+                let (chrome_w, chrome_h) = self.window_chrome_overhead();
+                let client =
+                    vibe_win::recomp::applets::win2k_winmine::Win2kWinmineRecomp::default()
+                        .client_size();
+                (client.w + chrome_w, client.h + chrome_h)
+            }
             NativeAppKind::Recomp(rid) => {
                 if let Some(entry) = vibe_win::full_app_catalog::lookup_entry(
                     recomp_id_exe_name(rid),
@@ -10555,7 +10562,12 @@ impl NativeWinEngine {
                 }
             }
         };
-        let w = dw.min(self.width as i32 - 8).max(240);
+        let min_w = if matches!(app, NativeAppKind::Recomp(RecompAppId::Minesweeper)) {
+            168
+        } else {
+            240
+        };
+        let w = dw.min(self.width as i32 - 8).max(min_w);
         let h = dh.min(work_h - 8).max(156);
         let (base_x, base_y) = match app {
             NativeAppKind::ProgramManager => (68, 48),
@@ -10968,6 +10980,39 @@ impl NativeWinEngine {
                 let m = FrameMetrics::for_style(self.dwm_style(), b, false);
                 let tb_h = (m.client_rect.y - b.y).max(m.titlebar_height as i32);
                 (m.min_btn, m.max_btn, m.close_btn, m.client_rect, tb_h)
+            }
+        }
+    }
+
+    fn window_chrome_overhead(&self) -> (i32, i32) {
+        let (_, _, _, client, _) = self.window_layout(DwmRect::new(100, 100, 500, 500));
+        ((500 - client.w).max(0), (500 - client.h).max(0))
+    }
+
+    fn sync_recomp_preferred_size(
+        &mut self,
+        win_id: u32,
+        prev: Option<(u32, u32)>,
+        next: Option<(u32, u32)>,
+    ) {
+        if prev == next {
+            return;
+        }
+        let Some((pw, ph)) = next else {
+            return;
+        };
+        let (chrome_w, chrome_h) = self.window_chrome_overhead();
+        let work_h = (self.height as i32 - self.taskbar_height()).max(160);
+        let max_w = (self.width as i32 - 8).max(168);
+        let max_h = (work_h - 8).max(156);
+        let target_w = (pw as i32 + chrome_w).min(max_w);
+        let target_h = (ph as i32 + chrome_h).min(max_h);
+        if let Some(win) = self.windows.iter_mut().find(|w| w.id == win_id) {
+            if win.pre_max_bounds.is_none() && (win.bounds.w != target_w || win.bounds.h != target_h) {
+                win.bounds.w = target_w;
+                win.bounds.h = target_h;
+                win.bounds.x = win.bounds.x.clamp(0, (self.width as i32 - win.bounds.w).max(0));
+                win.bounds.y = win.bounds.y.clamp(0, (work_h - win.bounds.h).max(0));
             }
         }
     }
@@ -14299,15 +14344,24 @@ impl NativeWinEngine {
             }
 
             if client.contains(x, y) && client.w > 0 && client.h > 0 {
+                let mut pref_change = None;
                 if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
                     if let Some(recomp) = w.recomp_app.as_mut() {
+                        let prev_pref = recomp.preferred_client_size();
                         let _ = recomp.handle_click(
                             x - client.x,
                             y - client.y,
                             client.w as u32,
                             client.h as u32,
                         );
+                        let next_pref = recomp.preferred_client_size();
+                        if prev_pref != next_pref {
+                            pref_change = Some((prev_pref, next_pref));
+                        }
                     }
+                }
+                if let Some((prev_pref, next_pref)) = pref_change {
+                    self.sync_recomp_preferred_size(id, prev_pref, next_pref);
                 }
             }
 
@@ -17012,7 +17066,9 @@ impl NativeWinEngine {
         let Some(pos) = self.windows.iter().position(|w| w.id == win_id) else {
             return;
         };
+        let mut pref_change = None;
         if let Some(recomp) = self.windows[pos].recomp_app.as_mut() {
+            let prev_pref = recomp.preferred_client_size();
             let vk = match ch {
                 '\r' | '\n' => 0x0Du32,
                 '\x08' => 0x08u32,
@@ -17021,6 +17077,13 @@ impl NativeWinEngine {
                 c => (c.to_ascii_uppercase() as u32) & 0xFF,
             };
             let _ = recomp.handle_key(vk, Some(ch));
+            let next_pref = recomp.preferred_client_size();
+            if prev_pref != next_pref {
+                pref_change = Some((prev_pref, next_pref));
+            }
+        }
+        if let Some((prev_pref, next_pref)) = pref_change {
+            self.sync_recomp_preferred_size(win_id, prev_pref, next_pref);
         }
         match self.windows[pos].app {
             NativeAppKind::CmdPrompt => match ch {
@@ -18370,8 +18433,35 @@ impl NativeWinEngine {
             }
         }
 
-        // Translucent ghost drag preview while dragging desktop icon(s) past the 4px threshold.
-        for (ghost_id, ghost_cell) in self.desktop_icon_mgr.drag_ghost_rects() {
+        // Subtle target grid slot highlight + translucent ghost drag preview while dragging
+        // desktop icon(s) past the 4px threshold.
+        let drag_ghosts = self.desktop_icon_mgr.drag_ghost_rects();
+        if !drag_ghosts.is_empty() {
+            let (gw_cell, gh_cell) = self.desktop_icon_mgr.icon_size.cell_size();
+            let grid_ox = self.desktop_icon_mgr.grid_origin_x;
+            let grid_oy = self.desktop_icon_mgr.grid_origin_y;
+            let work_w = self.width as i32;
+            let work_h = (self.height as i32 - self.taskbar_height()).max(gh_cell);
+            let max_cols = ((work_w - grid_ox) / gw_cell).max(1);
+            let max_rows = ((work_h - grid_oy) / gh_cell).max(1);
+            let max_x = (work_w - gw_cell).max(0);
+            let max_y = (work_h - gh_cell).max(0);
+            let slot_r = if is_classic_or_xp { 0.0 } else { 3.0 };
+            for &(_, ghost_cell) in &drag_ghosts {
+                let col = (ghost_cell.x - grid_ox + gw_cell / 2)
+                    .div_euclid(gw_cell)
+                    .clamp(0, max_cols - 1);
+                let row = (ghost_cell.y - grid_oy + gh_cell / 2)
+                    .div_euclid(gh_cell)
+                    .clamp(0, max_rows - 1);
+                let sx = (grid_ox + col * gw_cell).clamp(0, max_x);
+                let sy = (grid_oy + row * gh_cell).clamp(0, max_y);
+                let sr = DwmRect::new(sx, sy, ghost_cell.w, ghost_cell.h);
+                fill_rounded_rect_aa(surf, sr, slot_r, slot_r, slot_r, slot_r, Rgba8::new(100, 175, 255, 44));
+                stroke_rounded_rect_aa(surf, sr, slot_r, slot_r, slot_r, slot_r, Rgba8::new(200, 232, 255, 175));
+            }
+        }
+        for (ghost_id, ghost_cell) in drag_ghosts {
             let gr = DwmRect::new(ghost_cell.x, ghost_cell.y, ghost_cell.w, ghost_cell.h);
             fill_rounded_rect_aa(surf, gr, 3.0, 3.0, 3.0, 3.0, Rgba8::new(140, 195, 255, 84));
             stroke_rounded_rect_aa(surf, gr, 3.0, 3.0, 3.0, 3.0, Rgba8::new(220, 240, 255, 165));
@@ -32215,7 +32305,12 @@ impl Engine for NativeWinEngine {
         self.wrap_desktop_icons_to_work_area();
         for win in &mut self.windows {
             let margin = if win.app == NativeAppKind::MsDosExecutive { 8 } else { 16 };
-            win.bounds.w = win.bounds.w.min(w as i32 - margin).max(240);
+            let min_w = if matches!(win.app, NativeAppKind::Recomp(RecompAppId::Minesweeper)) {
+                168
+            } else {
+                240
+            };
+            win.bounds.w = win.bounds.w.min(w as i32 - margin).max(min_w);
             win.bounds.h = win.bounds.h.min(work_h - margin).max(140);
             win.bounds.x = win.bounds.x.clamp(0, (w as i32 - win.bounds.w).max(0));
             win.bounds.y = win.bounds.y.clamp(0, (work_h - win.bounds.h).max(0));

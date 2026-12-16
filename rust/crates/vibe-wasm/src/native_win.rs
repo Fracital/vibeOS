@@ -146,6 +146,7 @@ use vibe_win::recomp::gaps::comdlg32_file_open_save::{
 use vibe_win::recomp::uxtheme::{NineSliceBitmap, SizingMargins, ThemeRect, draw_9slice_rgba32};
 use vibe_win::win_admin_cli_suite::AdminEnv;
 use vibe_win::win_admin_cli_suite::powershell::run_powershell;
+use vibe_win::win_inbox_apps_extra::msinfo32::MsInfo32App;
 use vibe_win::win_inbox_apps_extra::regedit::{
 	RegFindOptions, RegMatchKind, RegValue, RegeditApp, RegistryHive,
 };
@@ -282,7 +283,7 @@ fn recomp_app_id_for(app: WasmAppKind) -> Option<RecompAppId> {
 		WasmAppKind::HelpAndSupport => Some(RecompAppId::WinVer),
 		WasmAppKind::WinVer => Some(RecompAppId::WinVer),
 		WasmAppKind::InternetExplorer => Some(RecompAppId::Edge),
-		WasmAppKind::SystemInfo => Some(RecompAppId::DxDiag),
+		WasmAppKind::SystemInfo => None,
 		WasmAppKind::ProgramManager => Some(RecompAppId::ProgMan),
 		WasmAppKind::MsDosExecutive => Some(RecompAppId::WinFile),
 		WasmAppKind::RunDialog => Some(RecompAppId::CmdPrompt),
@@ -1064,7 +1065,7 @@ impl RecompAppletKind {
 
 	fn default_size(self) -> (i32, i32) {
 		match self {
-			Self::Winmine => (280, 320),
+			Self::Winmine => (170, 244),
 			Self::FreeCell => (640, 460),
 			Self::Solitaire => (620, 440),
 			Self::Spider => (680, 480),
@@ -3161,6 +3162,7 @@ struct DesktopIcon {
 	host_app_id: Option<&'static str>,
 	rect: Rect,
 	selected: bool,
+	custom_pos: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3584,6 +3586,7 @@ struct NativeWasmWindow {
 	file_props: Option<FilePropertiesState>,
 	run_dlg: Option<RunDialogState>,
 	winver_dlg: Option<WinverDialogState>,
+	msinfo32: Option<MsInfo32App>,
 	notepad_word_wrap: bool,
 	notepad_show_status_bar: bool,
 	notepad_file_path: Option<String>,
@@ -3616,7 +3619,7 @@ impl NativeWasmWindow {
 		if self.exe_replacement_mode_primary && self.has_live_exe_surface() {
 			"real_exe_vab"
 		} else if (self.pure_recomp_window
-			|| matches!(self.app, WasmAppKind::SystemInfo | WasmAppKind::RecompApplet(_)))
+			|| matches!(self.app, WasmAppKind::RecompApplet(_)))
 			&& self.recomp_app.is_some()
 		{
 			"pe_recomp_lockstep"
@@ -4039,6 +4042,20 @@ enum CaptionBtnKind {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct DesktopIconGridLayout {
+	cell_w: i32,
+	cell_h: i32,
+	left_margin: i32,
+	top_margin: i32,
+	icon_w: i32,
+	icon_h: i32,
+	max_cols: i32,
+	max_rows: i32,
+	max_x: i32,
+	max_y: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct DesktopIconDrag {
 	idx: usize,
 	offset_x: i32,
@@ -4126,6 +4143,7 @@ fn window_min_size(app: WasmAppKind) -> (i32, i32) {
 		WasmAppKind::TaskManager => (360, 280),
 		WasmAppKind::Explorer | WasmAppKind::ControlPanel | WasmAppKind::InternetExplorer => (360, 240),
 		WasmAppKind::Paint | WasmAppKind::WordPad | WasmAppKind::RegEdit => (320, 220),
+		WasmAppKind::RecompApplet(RecompAppletKind::Winmine) => (170, 236),
 		_ => (240, 160),
 	}
 }
@@ -4935,6 +4953,11 @@ impl NativeWinWasm {
 			WasmAppKind::MsDosExecutive => (64, 40, 560, 360),
 			// Authentic Win 3.1 PROGMAN.INI default [Settings] Window=68 48 580 384 1 (512x336).
 			WasmAppKind::ProgramManager => (68, 48, 512, 336),
+			WasmAppKind::RecompApplet(RecompAppletKind::Winmine) => {
+				let (chrome_w, chrome_h) = self.window_chrome_overhead();
+				let client = Win2kWinmineRecomp::default().client_size();
+				(120 + offset, 52 + offset, client.w + chrome_w, client.h + chrome_h)
+			}
 			WasmAppKind::RecompApplet(kind) => {
 				let (cw, ch) = kind.default_size();
 				(120 + offset, 52 + offset, cw, ch)
@@ -5033,6 +5056,11 @@ impl NativeWinWasm {
 		} else {
 			None
 		};
+		let msinfo32 = if app == WasmAppKind::SystemInfo {
+			Some(MsInfo32App::for_edition(shell_dialog_edition_for(self.edition)))
+		} else {
+			None
+		};
 		let era_taskmgr = if app == WasmAppKind::TaskManager {
 			Some(EraTaskMgrState::with_sample_data(taskmgr_era_for(self.edition)))
 		} else {
@@ -5122,6 +5150,7 @@ impl NativeWinWasm {
 			file_props,
 			run_dlg,
 			winver_dlg,
+			msinfo32,
 			notepad_word_wrap: false,
 			notepad_show_status_bar: true,
 			notepad_file_path: None,
@@ -5133,7 +5162,7 @@ impl NativeWinWasm {
 			},
 			recomp_app: recomp_app_id_for(app)
 				.map(|aid| Rc::new(RefCell::new(RecompAppInstance::open(aid, self.edition_id())))),
-			pure_recomp_window: matches!(app, WasmAppKind::SystemInfo | WasmAppKind::RecompApplet(_)),
+			pure_recomp_window: matches!(app, WasmAppKind::RecompApplet(_)),
 			exe_surface_rgba: Vec::new(),
 			exe_surface_w: 0,
 			exe_surface_h: 0,
@@ -5182,10 +5211,7 @@ impl NativeWinWasm {
 		(self.height as i32 - tb_h).max(1)
 	}
 
-	fn reflow_desktop_icons(&mut self) {
-		if self.desktop_icons.is_empty() {
-			return;
-		}
+	fn desktop_icon_grid_layout(&self) -> DesktopIconGridLayout {
 		let (cell_w, cell_h) = self.current_desktop_icon_cell_size();
 		let left_margin = desktop_icon_left_margin(self.edition);
 		let top_margin = 8;
@@ -5193,16 +5219,138 @@ impl NativeWinWasm {
 		let work_bottom = self.desktop_work_area_bottom();
 		let icon_w = (cell_w - 2).clamp(1, work_w.max(1));
 		let icon_h = (cell_h - 2).clamp(1, work_bottom.max(1));
-		let max_rows = ((work_bottom - top_margin - icon_h).max(0) / cell_h + 1).max(1) as usize;
-		let max_cols = ((work_w - left_margin - icon_w).max(0) / cell_w + 1).max(1) as i32;
+		let max_rows = ((work_bottom - top_margin - icon_h).max(0) / cell_h + 1).max(1);
+		let max_cols = ((work_w - left_margin - icon_w).max(0) / cell_w + 1).max(1);
 		let max_x = (work_w - icon_w).max(0);
 		let max_y = (work_bottom - icon_h).max(0);
+		DesktopIconGridLayout {
+			cell_w,
+			cell_h,
+			left_margin,
+			top_margin,
+			icon_w,
+			icon_h,
+			max_cols,
+			max_rows,
+			max_x,
+			max_y,
+		}
+	}
+
+	fn desktop_icon_slot_rect(&self, grid: DesktopIconGridLayout, col: i32, row: i32) -> Rect {
+		let c = col.clamp(0, grid.max_cols - 1);
+		let r = row.clamp(0, grid.max_rows - 1);
+		let x = (grid.left_margin + c * grid.cell_w).clamp(0, grid.max_x);
+		let y = (grid.top_margin + r * grid.cell_h).clamp(0, grid.max_y);
+		Rect::new(x, y, grid.icon_w, grid.icon_h)
+	}
+
+	fn desktop_icon_drop_slot(&self, drag: DesktopIconDrag) -> (DesktopIconGridLayout, i32, i32, Rect) {
+		let grid = self.desktop_icon_grid_layout();
+		let drop_x = self.pointer_x - drag.offset_x;
+		let drop_y = self.pointer_y - drag.offset_y;
+		let pref_col = (drop_x - grid.left_margin + grid.cell_w / 2)
+			.div_euclid(grid.cell_w)
+			.clamp(0, grid.max_cols - 1);
+		let pref_row = (drop_y - grid.top_margin + grid.cell_h / 2)
+			.div_euclid(grid.cell_h)
+			.clamp(0, grid.max_rows - 1);
+		let rect = self.desktop_icon_slot_rect(grid, pref_col, pref_row);
+		(grid, pref_col, pref_row, rect)
+	}
+
+	fn find_desktop_icon_at_slot(&self, grid: DesktopIconGridLayout, slot_rect: Rect, ignore_idx: usize) -> Option<usize> {
+		self.desktop_icons.iter().enumerate().find_map(|(j, ic)| {
+			if j != ignore_idx
+				&& (ic.rect.x - slot_rect.x).abs() < grid.cell_w / 2
+				&& (ic.rect.y - slot_rect.y).abs() < grid.cell_h / 2
+			{
+				Some(j)
+			} else {
+				None
+			}
+		})
+	}
+
+	fn find_nearest_free_desktop_slot(
+		&self,
+		grid: DesktopIconGridLayout,
+		pref_col: i32,
+		pref_row: i32,
+		ignore_a: usize,
+		ignore_b: usize,
+	) -> (i32, i32) {
+		let mut best_slot = (pref_col.clamp(0, grid.max_cols - 1), pref_row.clamp(0, grid.max_rows - 1));
+		let mut best_dist = i64::MAX;
+		for col in 0..grid.max_cols {
+			for row in 0..grid.max_rows {
+				let r = self.desktop_icon_slot_rect(grid, col, row);
+				let occupied = self.desktop_icons.iter().enumerate().any(|(j, ic)| {
+					j != ignore_a
+						&& j != ignore_b
+						&& (ic.rect.x - r.x).abs() < grid.cell_w / 2
+						&& (ic.rect.y - r.y).abs() < grid.cell_h / 2
+				});
+				if !occupied {
+					let dc = (col - pref_col) as i64;
+					let dr = (row - pref_row) as i64;
+					let d = dc * dc + dr * dr;
+					if d < best_dist {
+						best_dist = d;
+						best_slot = (col, row);
+					}
+				}
+			}
+		}
+		best_slot
+	}
+
+	fn reflow_desktop_icons(&mut self) {
+		if self.desktop_icons.is_empty() {
+			return;
+		}
+		let grid = self.desktop_icon_grid_layout();
+		let max_rows = grid.max_rows as usize;
 		for (i, icon) in self.desktop_icons.iter_mut().enumerate() {
-			let col = ((i / max_rows) as i32).min(max_cols - 1);
+			let col = ((i / max_rows) as i32).min(grid.max_cols - 1);
 			let row = (i % max_rows) as i32;
-			let x = (left_margin + col * cell_w).clamp(0, max_x);
-			let y = (top_margin + row * cell_h).clamp(0, max_y);
-			icon.rect = Rect::new(x, y, icon_w, icon_h);
+			let x = (grid.left_margin + col * grid.cell_w).clamp(0, grid.max_x);
+			let y = (grid.top_margin + row * grid.cell_h).clamp(0, grid.max_y);
+			icon.rect = Rect::new(x, y, grid.icon_w, grid.icon_h);
+			icon.custom_pos = false;
+		}
+		self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+	}
+
+	fn clamp_desktop_icons_on_resize(&mut self) {
+		if self.desktop_icons.is_empty() {
+			return;
+		}
+		if !self.desktop_icons.iter().any(|ic| ic.custom_pos) {
+			self.reflow_desktop_icons();
+			return;
+		}
+		let grid = self.desktop_icon_grid_layout();
+		let work_w = self.width as i32;
+		let work_bottom = self.desktop_work_area_bottom();
+		for idx in 0..self.desktop_icons.len() {
+			let cur = self.desktop_icons[idx].rect;
+			let in_bounds = cur.x >= 0
+				&& cur.y >= 0
+				&& cur.x + grid.icon_w <= work_w
+				&& cur.y + grid.icon_h <= work_bottom;
+			if in_bounds {
+				self.desktop_icons[idx].rect = Rect::new(cur.x, cur.y, grid.icon_w, grid.icon_h);
+			} else {
+				let pref_col = (cur.x - grid.left_margin + grid.cell_w / 2)
+					.div_euclid(grid.cell_w)
+					.clamp(0, grid.max_cols - 1);
+				let pref_row = (cur.y - grid.top_margin + grid.cell_h / 2)
+					.div_euclid(grid.cell_h)
+					.clamp(0, grid.max_rows - 1);
+				let (fc, fr) = self.find_nearest_free_desktop_slot(grid, pref_col, pref_row, idx, idx);
+				self.desktop_icons[idx].rect = self.desktop_icon_slot_rect(grid, fc, fr);
+			}
 		}
 		self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
 	}
@@ -5304,7 +5452,7 @@ impl NativeWinWasm {
 		self.glass_blur_surface = Surface::new(1, 1, Rgba8::new(0, 0, 0, 255));
 		self.rebuild_wallpaper();
 		self.framebuffer = self.wallpaper.clone();
-		self.reflow_desktop_icons();
+		self.clamp_desktop_icons_on_resize();
 		self.hovered_desktop_icon = None;
 		self.hovered_taskbar_btn = None;
 		self.active_preview_layout = None;
@@ -5519,6 +5667,45 @@ impl NativeWinWasm {
 					titlebar_height: top_h,
 				}
 			}
+		}
+	}
+
+	fn window_chrome_overhead(&self) -> (i32, i32) {
+		let probe = self.window_chrome_metrics(Rect::new(0, 0, 500, 500), false);
+		((500 - probe.client_rect.w).max(0), (500 - probe.client_rect.h).max(0))
+	}
+
+	fn sync_recomp_preferred_size(
+		&mut self,
+		pos: usize,
+		prev: Option<(u32, u32)>,
+		next: Option<(u32, u32)>,
+	) {
+		if prev == next {
+			return;
+		}
+		let Some((pw, ph)) = next else {
+			return;
+		};
+		if pos >= self.windows.len() || self.windows[pos].maximized {
+			return;
+		}
+		let (chrome_w, chrome_h) = self.window_chrome_overhead();
+		let max_w = (self.width as i32 - 16).max(170);
+		let max_h = (self.height as i32 - taskbar_height_for(self.edition) - 16).max(160);
+		let target_w = (pw as i32 + chrome_w).min(max_w);
+		let target_h = (ph as i32 + chrome_h).min(max_h);
+		let win = &mut self.windows[pos];
+		if win.bounds.w != target_w || win.bounds.h != target_h {
+			win.bounds.w = target_w;
+			win.bounds.h = target_h;
+			win.bounds.x = win.bounds.x.clamp(0, (self.width as i32 - win.bounds.w).max(0));
+			win.bounds.y = win.bounds.y.clamp(
+				0,
+				(self.height as i32 - taskbar_height_for(self.edition) - win.bounds.h).max(0),
+			);
+			win.invalidate_frame_cache();
+			self.dirty = true;
 		}
 	}
 
@@ -8353,15 +8540,41 @@ impl NativeWinWasm {
 	}
 
 	fn add_desktop_item_icon(&mut self, label: String, app: WasmAppKind) {
+		let has_custom = self.desktop_icons.iter().any(|ic| ic.custom_pos);
 		let idx = self.desktop_icons.len();
-		self.desktop_icons.push(DesktopIcon {
-			label,
-			app,
-			host_app_id: None,
-			rect: Rect::new(10, 10 + (idx as i32) * 80, 72, 74),
-			selected: false,
-		});
-		self.reflow_desktop_icons_for_size();
+		if has_custom {
+			let grid = self.desktop_icon_grid_layout();
+			let mut placed = None;
+			'outer: for col in 0..grid.max_cols {
+				for row in 0..grid.max_rows {
+					let r = self.desktop_icon_slot_rect(grid, col, row);
+					if self.find_desktop_icon_at_slot(grid, r, idx).is_none() {
+						placed = Some(r);
+						break 'outer;
+					}
+				}
+			}
+			let rect = placed.unwrap_or_else(|| self.desktop_icon_slot_rect(grid, 0, 0));
+			self.desktop_icons.push(DesktopIcon {
+				label,
+				app,
+				host_app_id: None,
+				rect,
+				selected: false,
+				custom_pos: true,
+			});
+			self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+		} else {
+			self.desktop_icons.push(DesktopIcon {
+				label,
+				app,
+				host_app_id: None,
+				rect: Rect::new(10, 10 + (idx as i32) * 80, 72, 74),
+				selected: false,
+				custom_pos: false,
+			});
+			self.reflow_desktop_icons_for_size();
+		}
 	}
 
 	fn begin_explorer_item_rename(&mut self, win_id: u32) {
@@ -8579,8 +8792,13 @@ impl NativeWinWasm {
 					let is_system = matches!(self.desktop_icons[idx].app, WasmAppKind::Explorer)
 						&& self.desktop_icons[idx].host_app_id.is_none();
 					if !is_system {
+						let has_custom = self.desktop_icons.iter().any(|ic| ic.custom_pos);
 						self.desktop_icons.remove(idx);
-						self.reflow_desktop_icons();
+						if has_custom {
+							self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
+						} else {
+							self.reflow_desktop_icons();
+						}
 					}
 				}
 			}
@@ -11096,6 +11314,7 @@ impl NativeWinWasm {
 			let tb_h_now = taskbar_height_for(self.edition);
 			let tb_y_now = self.height as i32 - tb_h_now;
 			let over_overlay = self.has_active_overlay()
+				|| self.dragging_icon.is_some_and(|d| d.active)
 				|| (tb_h_now > 0 && self.pointer_y >= tb_y_now)
 				|| self
 					.windows
@@ -11305,52 +11524,49 @@ impl NativeWinWasm {
 				self.dirty = true;
 			}
 			if let Some(drag) = self.dragging_icon.take() {
-				if drag.active && drag.idx < self.desktop_icons.len() {
-					let (cell_w, cell_h) = self.current_desktop_icon_cell_size();
-					let left_margin = desktop_icon_left_margin(self.edition);
-					let top_margin = 8;
-					let work_w = self.width as i32;
-					let work_bottom = self.desktop_work_area_bottom();
-					let icon_w = (cell_w - 2).clamp(1, work_w.max(1));
-					let icon_h = (cell_h - 2).clamp(1, work_bottom.max(1));
-					let max_rows = ((work_bottom - top_margin - icon_h).max(0) / cell_h + 1).max(1);
-					let max_cols = ((work_w - left_margin - icon_w).max(0) / cell_w + 1).max(1);
-					let max_x = (work_w - icon_w).max(0);
-					let max_y = (work_bottom - icon_h).max(0);
-					let drop_x = self.pointer_x - drag.offset_x;
-					let drop_y = self.pointer_y - drag.offset_y;
-					let pref_col = ((drop_x - left_margin + cell_w / 2) / cell_w).clamp(0, max_cols - 1);
-					let pref_row = ((drop_y - top_margin + cell_h / 2) / cell_h).clamp(0, max_rows - 1);
-					let mut best_slot = (pref_col, pref_row);
-					let mut best_dist = i64::MAX;
-					for col in 0..max_cols {
-						for row in 0..max_rows {
-							let slot_x = (left_margin + col * cell_w).clamp(0, max_x);
-							let slot_y = (top_margin + row * cell_h).clamp(0, max_y);
-							let occupied = self.desktop_icons.iter().enumerate().any(|(j, ic)| {
-								j != drag.idx
-									&& (ic.rect.x - slot_x).abs() < cell_w / 2
-									&& (ic.rect.y - slot_y).abs() < cell_h / 2
-							});
-							if !occupied {
-								let dc = (col - pref_col) as i64;
-								let dr = (row - pref_row) as i64;
-								let d = dc * dc + dr * dr;
-								if d < best_dist {
-									best_dist = d;
-									best_slot = (col, row);
-								}
-							}
-						}
+				let moved = drag.active
+					|| (self.pointer_x - drag.start_x).abs() > 4
+					|| (self.pointer_y - drag.start_y).abs() > 4;
+				if moved && drag.idx < self.desktop_icons.len() {
+					let (grid, pref_col, pref_row, target_rect) = self.desktop_icon_drop_slot(drag);
+					if let Some(occ_idx) = self.find_desktop_icon_at_slot(grid, target_rect, drag.idx) {
+						// Target slot is occupied: move the dragged icon to target_rect and
+						// swap the occupant into the dragged icon's previous slot (or nearest
+						// free slot if that slot is also taken).
+						let orig_rect = self.desktop_icons[drag.idx].rect;
+						let orig_col = (orig_rect.x - grid.left_margin + grid.cell_w / 2)
+							.div_euclid(grid.cell_w)
+							.clamp(0, grid.max_cols - 1);
+						let orig_row = (orig_rect.y - grid.top_margin + grid.cell_h / 2)
+							.div_euclid(grid.cell_h)
+							.clamp(0, grid.max_rows - 1);
+						let swap_rect = self.desktop_icon_slot_rect(grid, orig_col, orig_row);
+						let orig_taken = self.desktop_icons.iter().enumerate().any(|(j, ic)| {
+							j != drag.idx
+								&& j != occ_idx
+								&& (ic.rect.x - swap_rect.x).abs() < grid.cell_w / 2
+								&& (ic.rect.y - swap_rect.y).abs() < grid.cell_h / 2
+						});
+						let occ_dest = if !orig_taken {
+							swap_rect
+						} else {
+							let (fc, fr) =
+								self.find_nearest_free_desktop_slot(grid, pref_col, pref_row, drag.idx, occ_idx);
+							self.desktop_icon_slot_rect(grid, fc, fr)
+						};
+						self.desktop_icons[drag.idx].rect = target_rect;
+						self.desktop_icons[drag.idx].custom_pos = true;
+						self.desktop_icons[occ_idx].rect = occ_dest;
+						self.desktop_icons[occ_idx].custom_pos = true;
+					} else {
+						self.desktop_icons[drag.idx].rect = target_rect;
+						self.desktop_icons[drag.idx].custom_pos = true;
 					}
-					let (best_col, best_row) = best_slot;
-					let snap_x = (left_margin + best_col * cell_w).clamp(0, max_x);
-					let snap_y = (top_margin + best_row * cell_h).clamp(0, max_y);
-					self.desktop_icons[drag.idx].rect = Rect::new(snap_x, snap_y, icon_w, icon_h);
 					self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
 					// Finishing an icon drag must never arm or trigger a double-click launch.
 					self.last_icon_click = None;
-				} else if !drag.active && !drag.ctrl_click && drag.idx < self.desktop_icons.len() {
+					self.hovered_desktop_icon = None;
+				} else if !moved && !drag.ctrl_click && drag.idx < self.desktop_icons.len() {
 					// Collapse multi-selection to the clicked icon when released without dragging.
 					let mut changed = false;
 					for (i, ic) in self.desktop_icons.iter_mut().enumerate() {
@@ -11548,6 +11764,9 @@ impl NativeWinWasm {
 		}
 
 		if right_pressed {
+			if self.dragging_icon.take().is_some() {
+				self.dirty = true;
+			}
 			let tb_h = self.taskbar_height();
 			let tb_y = self.height as i32 - tb_h;
 			let usable_h = (self.height as i32 - tb_h).max(1);
@@ -12057,11 +12276,12 @@ impl NativeWinWasm {
 			}
 			if let Some(mut drag) = self.dragging_icon {
 				if !drag.active
-					&& ((self.pointer_x - drag.start_x).abs() > 8
-						|| (self.pointer_y - drag.start_y).abs() > 8)
+					&& ((self.pointer_x - drag.start_x).abs() > 4
+						|| (self.pointer_y - drag.start_y).abs() > 4)
 				{
 					drag.active = true;
 					self.last_icon_click = None;
+					self.hovered_desktop_icon = None;
 				}
 				self.dragging_icon = Some(drag);
 				if drag.active {
@@ -13518,9 +13738,12 @@ impl NativeWinWasm {
 		if self.windows[pos].pure_recomp_window {
 			self.emit_exe_pointer_event(win_id, "down", rx, ry, self.buttons);
 			if let Some(recomp) = self.windows[pos].recomp_app.as_ref().cloned() {
+				let prev_pref = recomp.borrow().preferred_client_size();
 				let changed = recomp
 					.borrow_mut()
 					.handle_click(rx, ry, cr.w.max(1) as u32, cr.h.max(1) as u32);
+				let next_pref = recomp.borrow().preferred_client_size();
+				self.sync_recomp_preferred_size(pos, prev_pref, next_pref);
 				if changed {
 					self.windows[pos].invalidate_frame_cache();
 					self.dirty = true;
@@ -14304,6 +14527,14 @@ impl NativeWinWasm {
 				if outcome == WinverDialogOutcome::Closed {
 					self.windows.remove(pos);
 					self.active_win_id = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+				}
+			}
+			WasmAppKind::SystemInfo => {
+				if let Some(msinfo) = self.windows[pos].msinfo32.as_mut() {
+					if msinfo.handle_mouse_click(rx, ry, cr.w.max(1) as u32, cr.h.max(1) as u32) {
+						self.windows[pos].invalidate_frame_cache();
+						self.dirty = true;
+					}
 				}
 			}
 			WasmAppKind::MsDosExecutive => {
@@ -16034,7 +16265,10 @@ impl NativeWinWasm {
 				} else {
 					None
 				};
+				let prev_pref = recomp.borrow().preferred_client_size();
 				let changed = recomp.borrow_mut().handle_key(vk, ch);
+				let next_pref = recomp.borrow().preferred_client_size();
+				self.sync_recomp_preferred_size(pos, prev_pref, next_pref);
 				if changed {
 					self.windows[pos].invalidate_frame_cache();
 					self.dirty = true;
@@ -16747,6 +16981,34 @@ impl NativeWinWasm {
 					}
 				}
 				false
+			}
+			WasmAppKind::SystemInfo => {
+				let vk_opt = match code {
+					0x0E => Some(0x08u32), // VK_BACK
+					0x0F => Some(0x09u32), // VK_TAB
+					0x1C => Some(0x0Du32), // VK_RETURN
+					0x01 => Some(0x1Bu32), // VK_ESCAPE
+					0x4B => Some(0x25u32), // VK_LEFT
+					0x48 => Some(0x26u32), // VK_UP
+					0x4D => Some(0x27u32), // VK_RIGHT
+					0x50 => Some(0x28u32), // VK_DOWN
+					_ => None,
+				};
+				let mut changed = false;
+				if let Some(msinfo) = self.windows[pos].msinfo32.as_mut() {
+					if let Some(vk) = vk_opt {
+						changed = msinfo.handle_keydown(vk);
+					} else if code <= 0xFF {
+						if let Some(ch) = scancode_to_ascii(code as u8, self.shift_held) {
+							changed = msinfo.handle_char(ch);
+						}
+					}
+				}
+				if changed {
+					self.windows[pos].invalidate_frame_cache();
+					self.dirty = true;
+				}
+				changed
 			}
 			WasmAppKind::DisplayProperties => {
 				let vk_opt = match code {
@@ -18071,7 +18333,28 @@ impl NativeWinWasm {
 		}
 		if let Some(drag) = self.dragging_icon {
 			if drag.active {
-				if let Some(orig) = self.desktop_icons.get(drag.idx) {
+				if let Some(orig) = self.desktop_icons.get(drag.idx).cloned() {
+					// 1. Subtle target grid slot highlight where the icon will land on release.
+					let (_, _, _, target_rect) = self.desktop_icon_drop_slot(drag);
+					let slot_radius = match self.edition {
+						WindowsEdition::Win31
+						| WindowsEdition::Win95
+						| WindowsEdition::Win98
+						| WindowsEdition::WinMe
+						| WindowsEdition::WinNt4
+						| WindowsEdition::Win2000 => 0,
+						WindowsEdition::Win11 => 4,
+						_ => 3,
+					};
+					blend_rounded_rect(
+						&mut self.framebuffer,
+						target_rect,
+						slot_radius,
+						Rgba8::new(100, 175, 255, 44),
+						Rgba8::new(200, 232, 255, 175),
+					);
+
+					// 2. Crisp translucent drag preview following the cursor.
 					let gw = orig.rect.w.max(1) as u32;
 					let gh = orig.rect.h.max(1) as u32;
 					let needed = (gw as usize) * (gh as usize) * 4;
@@ -18083,8 +18366,8 @@ impl NativeWinWasm {
 						height: gh,
 						pixels,
 					};
-					let mut ghost_icon = orig.clone();
-					ghost_icon.rect = Rect::new(0, 0, orig.rect.w, orig.rect.h);
+					let mut ghost_icon = orig;
+					ghost_icon.rect = Rect::new(0, 0, gw as i32, gh as i32);
 					ghost_icon.selected = false;
 					draw_desktop_icon(
 						&mut ghost_surf,
@@ -18095,6 +18378,13 @@ impl NativeWinWasm {
 					);
 					let gx0 = self.pointer_x - drag.offset_x;
 					let gy0 = self.pointer_y - drag.offset_y;
+					blend_rounded_rect(
+						&mut self.framebuffer,
+						Rect::new(gx0, gy0, gw as i32, gh as i32),
+						slot_radius,
+						Rgba8::new(120, 185, 255, 56),
+						Rgba8::new(225, 242, 255, 165),
+					);
 					for ly in 0..gh as i32 {
 						let dy = gy0 + ly;
 						if dy < 0 || dy >= self.framebuffer.height as i32 {
@@ -18115,7 +18405,7 @@ impl NativeWinWasm {
 										ghost_surf.pixels[o],
 										ghost_surf.pixels[o + 1],
 										ghost_surf.pixels[o + 2],
-										a / 2,
+										((a as u16) * 165 / 255) as u8,
 									),
 								);
 							}
@@ -18523,14 +18813,16 @@ impl NativeWinWasm {
 						draw_app_icon_16(&mut self.framebuffer, icon_x, icon_y, win_app, &self.real_icons);
 						let title_x = icon_x + 20;
 						let title_y = bounds.y + ((metrics.titlebar_height as i32 - 11) / 2).max(4);
-						let max_title_w = (metrics.min_btn.x - title_x - 8).max(16);
-						let title_shown = truncate_to_width(&self.windows[win_idx].title, max_title_w);
-						let title_col = if active {
-							Rgba8::new(0x10, 0x18, 0x24, 0xFF)
-						} else {
-							Rgba8::new(0x64, 0x6C, 0x78, 0xFF)
-						};
-						draw_text(&mut self.framebuffer, title_x, title_y, &title_shown, title_col);
+						let avail_title_w = metrics.min_btn.x - title_x - 4;
+						if avail_title_w >= 12 {
+							let title_shown = truncate_to_width(&self.windows[win_idx].title, avail_title_w);
+							let title_col = if active {
+								Rgba8::new(0x10, 0x18, 0x24, 0xFF)
+							} else {
+								Rgba8::new(0x64, 0x6C, 0x78, 0xFF)
+							};
+							draw_text(&mut self.framebuffer, title_x, title_y, &title_shown, title_col);
+						}
 					}
 					metrics.client_rect
 				}
@@ -22190,8 +22482,10 @@ impl NativeWinWasm {
 					.find(|ic| ic.label == *lbl)
 				{
 					icon.rect = *rect;
+					icon.custom_pos = true;
 				} else if let Some(icon) = self.desktop_icons.get_mut(idx) {
 					icon.rect = *rect;
+					icon.custom_pos = true;
 				}
 			}
 		} else {
@@ -26674,6 +26968,7 @@ fn build_desktop_icons(
 				host_app_id,
 				rect: Rect::new(left_margin + col * cell_w, 8 + row * cell_h, cell_w - 2, cell_h - 2),
 				selected: false,
+				custom_pos: false,
 			}
 		})
 		.collect()
@@ -27222,7 +27517,7 @@ fn render_window_client(
 	// Priority 2: for catalog-launched pure PE-recomp applications (Dev-C++, Notepad++, Audacity,
 	// EventVwr, Services, DiskMgmt, etc.) render the live PE-reassembled RecompAppInstance
 	// directly while waiting for the host .vab .exe surface.
-	if win.pure_recomp_window && !matches!(win.app, WasmAppKind::SystemInfo | WasmAppKind::RecompApplet(_)) {
+	if win.pure_recomp_window && !matches!(win.app, WasmAppKind::RecompApplet(_)) {
 		if let Some(recomp) = win.recomp_app.as_ref() {
 			let cw = cr.w.max(1) as u32;
 			let ch = cr.h.max(1) as u32;
@@ -28982,7 +29277,13 @@ fn render_window_client(
 			if let Some(wv) = win.winver_dlg.as_ref() {
 				let cw = cr.w.max(1) as u32;
 				let ch = cr.h.max(1) as u32;
-				let rgba = shell_dialogs::render_winver_dialog_rgba32(wv, cw, ch);
+				let has_real_banner = real_icons.contains_key(&ICON_ID_ABOUT_BANNER);
+				let rgba = shell_dialogs::winver_dlg::render_winver_dialog_rgba32_with_banner(
+					wv,
+					cw,
+					ch,
+					!has_real_banner,
+				);
 				blit_rgba32_rect(surf, cr, &rgba, cw, ch);
 				// Composite uploaded real edition banner bitmap over the banner rect when supplied by the web shell.
 				if let Some((bw, bh, _)) = real_icons.get(&ICON_ID_ABOUT_BANNER) {
@@ -29002,7 +29303,7 @@ fn render_window_client(
 			}
 		}
 		WasmAppKind::SystemInfo => {
-			if let Some(recomp) = win.recomp_app.as_ref() {
+			if let Some(msinfo) = win.msinfo32.as_ref() {
 				let cw = cr.w.max(1) as u32;
 				let ch = cr.h.max(1) as u32;
 				let mut key = 0xcbf2_9ce4_8422_2325u64;
@@ -29019,10 +29320,9 @@ fn render_window_client(
 				{
 					blit_rgba32_rect(surf, cr, &win.cached_frame_rgba, cw, ch);
 				} else {
-					win.cached_frame_rgba.resize(expected_len, 0);
-					win.cached_frame_rgba.fill(0);
-					recomp.borrow_mut().render_rgba32(&mut win.cached_frame_rgba, cw, ch);
-					blit_rgba32_rect(surf, cr, &win.cached_frame_rgba, cw, ch);
+					let rgba = msinfo.render_rgba32(cw, ch);
+					blit_rgba32_rect(surf, cr, &rgba, cw, ch);
+					win.cached_frame_rgba = rgba;
 					win.cached_frame_key = key;
 					win.cached_frame_w = cw;
 					win.cached_frame_h = ch;
@@ -35201,11 +35501,11 @@ mod tests {
 		w11.handle_mouse(calc_cr.x + 20, calc_cr.y + 20, 0);
 		assert!(w11.context_menu.is_none(), "non-interactive Calculator client must not spawn context menu");
 
-		// 4. SystemInfo boots real RecompAppInstance (DxDiag) and renders visible pixels.
+		// 4. SystemInfo boots authentic edition-aware MsInfo32App and renders visible pixels.
 		let sys_id = w11.launch_app(WasmAppKind::SystemInfo);
 		w11.render_internal();
 		let sys_win = w11.windows.iter().find(|w| w.id == sys_id).unwrap();
-		assert!(sys_win.recomp_app.is_some());
+		assert!(sys_win.msinfo32.is_some());
 		assert!(!sys_win.cached_frame_rgba.is_empty());
 
 		// 5. Explorer C:\Program Files lists real folders via ExplorerNavState.
@@ -39136,5 +39436,162 @@ mod tests {
 				"all-transparent exe surface must be rejected"
 			);
 		}
+	}
+
+	#[test]
+	fn desktop_icon_drag_relocates_persists_renders_preview_and_never_launches_across_editions() {
+		let editions = [
+			WindowsEdition::Win95,
+			WindowsEdition::Win98,
+			WindowsEdition::WinMe,
+			WindowsEdition::WinNt4,
+			WindowsEdition::Win2000,
+			WindowsEdition::WinXp,
+			WindowsEdition::WinVista,
+			WindowsEdition::Win7,
+			WindowsEdition::Win8,
+			WindowsEdition::Win81,
+			WindowsEdition::Win10,
+			WindowsEdition::Win11,
+		];
+		for edition in editions {
+			let mut host = NativeWinWasm::new(edition, 1024, 768);
+			assert!(
+				host.desktop_icons.len() >= 2,
+				"{edition:?}: expected at least 2 desktop icons"
+			);
+			let work_bottom = host.desktop_work_area_bottom();
+			let orig = host.desktop_icons[0].rect;
+			let sx = orig.x + orig.w / 2;
+			let sy = orig.y + orig.h / 2;
+
+			host.render_internal();
+			let before_pixels = host.framebuffer.pixels.clone();
+
+			// Pointer down on icon 0.
+			host.handle_mouse(sx, sy, 1);
+			// Sub-threshold move (<= 4px) must not activate drag mode yet.
+			host.handle_mouse(sx + 3, sy + 2, 1);
+			assert!(
+				host.dragging_icon.is_some_and(|d| !d.active),
+				"{edition:?}: <= 4px move must not start drag"
+			);
+
+			// Move > 4px enters drag mode.
+			host.handle_mouse(sx + 5, sy, 1);
+			assert!(
+				host.dragging_icon.is_some_and(|d| d.active),
+				"{edition:?}: > 4px move must activate drag"
+			);
+
+			// Drag to an open area on the desktop and render drag preview + target slot highlight.
+			let tx = sx + 260;
+			let ty = sy + 140;
+			host.handle_mouse(tx, ty, 1);
+			host.render_internal();
+			assert_ne!(
+				host.framebuffer.pixels, before_pixels,
+				"{edition:?}: active drag must render translucent preview and target slot highlight"
+			);
+
+			// Release pointer -> relocates icon, persists across frames & resize, never opens a window.
+			host.handle_mouse(tx, ty, 0);
+			assert!(host.dragging_icon.is_none());
+			assert_eq!(host.windows.len(), 0, "{edition:?}: icon drag must not open a window");
+			assert!(host.take_host_launch().is_none());
+			let moved = host.desktop_icons[0].rect;
+			assert_ne!(
+				(moved.x, moved.y),
+				(orig.x, orig.y),
+				"{edition:?}: icon must move to new desktop grid slot"
+			);
+			assert!(
+				moved.x >= 0
+					&& moved.y >= 0
+					&& moved.x + moved.w <= host.width as i32
+					&& moved.y + moved.h <= work_bottom,
+				"{edition:?}: moved icon {moved:?} must stay inside work area"
+			);
+
+			// Persist across subsequent render frames.
+			host.render_internal();
+			host.render_internal();
+			assert_eq!(
+				host.desktop_icons[0].rect, moved,
+				"{edition:?}: dragged icon position must persist across repaints"
+			);
+
+			// Persist across viewport resize when still in bounds.
+			host.resize(1100, 800);
+			host.render_internal();
+			assert_eq!(
+				(host.desktop_icons[0].rect.x, host.desktop_icons[0].rect.y),
+				(moved.x, moved.y),
+				"{edition:?}: dragged icon position must persist across resize"
+			);
+
+			// Single-clicking empty desktop clears selection.
+			assert!(host.desktop_icons[0].selected);
+			host.handle_mouse(900, 300, 1);
+			host.handle_mouse(900, 300, 0);
+			assert!(
+				host.desktop_icons.iter().all(|ic| !ic.selected),
+				"{edition:?}: clicking empty desktop must clear selection"
+			);
+
+			// Double-clicking moved icon without dragging still launches the app.
+			let mx = moved.x + moved.w / 2;
+			let my = moved.y + moved.h / 2;
+			host.handle_mouse(mx, my, 1);
+			host.handle_mouse(mx, my, 0);
+			host.handle_mouse(mx, my, 1);
+			host.handle_mouse(mx, my, 0);
+			assert_eq!(
+				host.windows.len(),
+				1,
+				"{edition:?}: double-clicking moved icon without dragging must launch app"
+			);
+		}
+	}
+
+	#[test]
+	fn desktop_icon_drag_swaps_occupied_slot_and_fast_drag_relocates() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		let orig0 = host.desktop_icons[0].rect;
+		let orig1 = host.desktop_icons[1].rect;
+
+		// 1. Drag icon 0 directly onto icon 1's occupied slot -> must swap cleanly.
+		let sx0 = orig0.x + orig0.w / 2;
+		let sy0 = orig0.y + orig0.h / 2;
+		let sx1 = orig1.x + orig1.w / 2;
+		let sy1 = orig1.y + orig1.h / 2;
+		host.handle_mouse(sx0, sy0, 1);
+		host.handle_mouse(sx1, sy1, 1);
+		host.handle_mouse(sx1, sy1, 0);
+
+		assert_eq!(host.windows.len(), 0, "swapping icons must not launch an app");
+		assert_eq!(
+			(host.desktop_icons[0].rect.x, host.desktop_icons[0].rect.y),
+			(orig1.x, orig1.y),
+			"dragged icon must land on target occupied slot"
+		);
+		assert_eq!(
+			(host.desktop_icons[1].rect.x, host.desktop_icons[1].rect.y),
+			(orig0.x, orig0.y),
+			"displaced icon must swap cleanly to original slot"
+		);
+
+		// 2. Fast drag (pointerdown -> pointerup > 4px away with no intermediate move).
+		let cur0 = host.desktop_icons[0].rect;
+		let fx = cur0.x + cur0.w / 2;
+		let fy = cur0.y + cur0.h / 2;
+		host.handle_mouse(fx, fy, 1);
+		host.handle_mouse(fx + 300, fy + 150, 0);
+		assert_eq!(host.windows.len(), 0, "fast drag must not launch an app");
+		assert_ne!(
+			(host.desktop_icons[0].rect.x, host.desktop_icons[0].rect.y),
+			(cur0.x, cur0.y),
+			"fast drag without intermediate move must still relocate icon"
+		);
 	}
 }

@@ -1453,7 +1453,7 @@ const fn default_window_size(app_id: RecompAppId) -> (u32, u32) {
         RecompAppId::Calculator => (260, 320),
         RecompAppId::WinVer => (420, 310),
         RecompAppId::CharMap => (520, 400),
-        RecompAppId::Minesweeper => (300, 340),
+        RecompAppId::Minesweeper => (176, 245),
         RecompAppId::DxDiag
         | RecompAppId::MsConfig
         | RecompAppId::AppWizCpl

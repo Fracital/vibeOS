@@ -48,7 +48,11 @@ import {
 	type HotResumeAppAllocation,
 	type HotResumeTableSummary,
 } from './winSnapshotResume';
-import { VibeExeCoExecutor } from './vibeExeCoExecutor';
+import {
+	VibeExeCoExecutor,
+	type RoutineDivergenceStat,
+	type VibeDosBugCheck,
+} from './vibeExeCoExecutor';
 
 export type WinCursorEraSet = 'win31' | 'win9x' | 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
 
@@ -755,20 +759,26 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 					},
 				]
 			: []),
-		{
-			iconId: 25,
-			name: 'about-banner',
-			urls:
-				slug === 'win11'
-					? ['/icons/windows-real/banners/win11-about-banner.png']
-					: slug === 'win10'
-						? ['/icons/windows-real/banners/win10-about-banner.png']
-						: slug === 'win81'
-							? ['/icons/windows-real/banners/win81-about-banner.png']
-							: ['/icons/windows-real/banners/win7-about-banner.png'],
-			maxW: 414,
-			maxH: 96,
-		},
+		...(slug === 'win11' || slug === 'win10' || slug === 'win81' || slug === 'win7' || slug === 'winxp'
+			? [
+					{
+						iconId: 25,
+						name: 'about-banner',
+						urls:
+							slug === 'win11'
+								? ['/icons/windows-real/banners/win11-about-banner.png']
+								: slug === 'win10'
+									? ['/icons/windows-real/banners/win10-about-banner.png']
+									: slug === 'win81'
+										? ['/icons/windows-real/banners/win81-about-banner.png']
+										: slug === 'winxp'
+											? ['/icons/windows-xp/winxp-about-banner.png']
+											: ['/icons/windows-real/banners/win7-about-banner.png'],
+						maxW: 414,
+						maxH: 96,
+					},
+				]
+			: []),
 		{
 			iconId: 26,
 			name: 'powershell',
@@ -1756,6 +1766,9 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 
 	private wasm: NativeWinWasmExports | null = null;
 	private readonly exeCoExecutor: VibeExeCoExecutor;
+	private activeParityBugCheck: VibeDosBugCheck | null = null;
+	private bugCheckOverlayEl: HTMLElement | null = null;
+	private bugCheckKeyListener: ((ev: KeyboardEvent) => void) | null = null;
 	private handle = 0;
 	private callbacks: VmSessionCallbacks = {};
 	private container: HTMLElement | null = null;
@@ -1848,14 +1861,169 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		this.cursor = new RustCursor(() => this.canvas, true, isAeroEra, false);
 		this.exeCoExecutor = new VibeExeCoExecutor({
 			enabled: this.exeReplacementDefault,
+			strictParityMode: true,
 			edition: iconSlugForEdition(this.editionId),
 			onSurface: (winId, rgba, w, h) => this.pushExeSurface(winId, rgba, w, h),
 			onClearSurface: (winId) => this.clearExeSurface(winId),
+			onBugCheck: (bugCheck) => this.handleExeParityBugCheck(bugCheck),
+			onBugCheckPushedPast: (bugCheck) => this.handleExeParityBugCheckPushedPast(bugCheck),
 		});
 	}
 
 	getExeCoExecutor(): VibeExeCoExecutor {
 		return this.exeCoExecutor;
+	}
+
+	getActiveParityBugCheck(): VibeDosBugCheck | null {
+		return this.activeParityBugCheck;
+	}
+
+	pushPastParityBugCheck(bugCheckId?: string): VibeDosBugCheck | null {
+		return this.exeCoExecutor.pushPastBugCheck(bugCheckId);
+	}
+
+	getRankedParityDivergences(): RoutineDivergenceStat[] {
+		return this.exeCoExecutor.getRankedDivergingRoutines();
+	}
+
+	private handleExeParityBugCheck(bugCheck: VibeDosBugCheck): void {
+		if (this.destroyed) return;
+		this.activeParityBugCheck = bugCheck;
+		this.renderParityBugCheckOverlay(bugCheck);
+	}
+
+	private handleExeParityBugCheckPushedPast(_bugCheck: VibeDosBugCheck): void {
+		const next = this.exeCoExecutor.getActiveBugCheck();
+		this.activeParityBugCheck = next;
+		if (next) {
+			this.renderParityBugCheckOverlay(next);
+		} else {
+			this.dismissParityBugCheckOverlay();
+		}
+	}
+
+	private dismissParityBugCheckOverlay(): void {
+		if (this.bugCheckKeyListener && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+			document.removeEventListener('keydown', this.bugCheckKeyListener, true);
+		}
+		this.bugCheckKeyListener = null;
+		if (this.bugCheckOverlayEl) {
+			if (typeof this.bugCheckOverlayEl.remove === 'function') {
+				this.bugCheckOverlayEl.remove();
+			} else if (this.bugCheckOverlayEl.parentNode && typeof this.bugCheckOverlayEl.parentNode.removeChild === 'function') {
+				this.bugCheckOverlayEl.parentNode.removeChild(this.bugCheckOverlayEl);
+			}
+			this.bugCheckOverlayEl = null;
+		}
+	}
+
+	private renderParityBugCheckOverlay(bugCheck: VibeDosBugCheck): void {
+		this.dismissParityBugCheckOverlay();
+		const host = this.container;
+		if (!host || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+			return;
+		}
+		const overlay = document.createElement('div');
+		if (!overlay || typeof overlay.setAttribute !== 'function') {
+			return;
+		}
+		const isModern = this.editionId >= 9;
+		overlay.className = 'vibedos-bsod-parity-overlay';
+		overlay.setAttribute('role', 'alertdialog');
+		overlay.setAttribute('aria-label', `vibeDOS BugCheck ${bugCheck.stopCode} ${bugCheck.bugCheckName}`);
+		overlay.setAttribute('data-stop-code', bugCheck.stopCode);
+		overlay.setAttribute('data-bugcheck-id', bugCheck.id);
+		overlay.setAttribute('data-exe-name', bugCheck.exeName);
+		overlay.setAttribute('data-routine-name', bugCheck.routineName);
+		if (overlay.style) {
+			overlay.style.position = 'absolute';
+			overlay.style.inset = '0';
+			overlay.style.zIndex = '9999';
+			overlay.style.background = isModern ? '#0078D7' : '#0000AA';
+			overlay.style.color = '#FFFFFF';
+			overlay.style.fontFamily = '"Lucida Console", "Consolas", "Courier New", monospace';
+			overlay.style.fontSize = '13px';
+			overlay.style.lineHeight = '1.5';
+			overlay.style.padding = '28px 36px';
+			overlay.style.overflow = 'auto';
+			overlay.style.display = 'flex';
+			overlay.style.flexDirection = 'column';
+			overlay.style.justifyContent = 'space-between';
+			overlay.style.boxSizing = 'border-box';
+		}
+
+		const body = document.createElement('pre');
+		if (body.style) {
+			body.style.margin = '0';
+			body.style.whiteSpace = 'pre-wrap';
+			body.style.wordBreak = 'break-word';
+			body.style.fontFamily = 'inherit';
+		}
+		const lines = [
+			'A parity divergence has been detected and vibeDOS halted to protect 1:1 Windows fidelity.',
+			'',
+			`${bugCheck.bugCheckName}`,
+			'',
+			`*** STOP: ${bugCheck.stopCode} (${bugCheck.divergenceKind.toUpperCase()}, SCORE=${bugCheck.divergenceScore.toFixed(2)}, WIN=${bugCheck.winId})`,
+			`*** ${bugCheck.exeName} - Routine ${bugCheck.routineName}`,
+			`*** IMPLEMENTATION STATUS: ${bugCheck.implementationStatus}`,
+			'',
+			`EXPECTED (REAL EXE TRACE): ${bugCheck.expectedTrace}`,
+			`ACTUAL   (FAKE APP TRACE): ${bugCheck.actualTrace}`,
+			'',
+			'Press ENTER or click "Push past bugcheck & log routine" to log this routine and continue execution.',
+		];
+		body.textContent = lines.join('\n');
+
+		const actions = document.createElement('div');
+		if (actions.style) {
+			actions.style.marginTop = '20px';
+			actions.style.display = 'flex';
+			actions.style.gap = '12px';
+			actions.style.alignItems = 'center';
+		}
+
+		const pushBtn = document.createElement('button');
+		pushBtn.type = 'button';
+		pushBtn.className = 'vibedos-bsod-push-past-btn';
+		pushBtn.textContent = 'Push past bugcheck & log routine';
+		if (pushBtn.style) {
+			pushBtn.style.background = '#FFFFFF';
+			pushBtn.style.color = isModern ? '#0078D7' : '#0000AA';
+			pushBtn.style.border = '2px solid #FFFFFF';
+			pushBtn.style.padding = '8px 16px';
+			pushBtn.style.fontFamily = 'inherit';
+			pushBtn.style.fontWeight = 'bold';
+			pushBtn.style.cursor = 'pointer';
+		}
+		if (typeof pushBtn.addEventListener === 'function') {
+			pushBtn.addEventListener('click', () => {
+				this.pushPastParityBugCheck(bugCheck.id);
+			});
+		}
+
+		if (typeof actions.appendChild === 'function') {
+			actions.appendChild(pushBtn);
+		}
+		if (typeof overlay.appendChild === 'function') {
+			overlay.appendChild(body);
+			overlay.appendChild(actions);
+		}
+		if (typeof host.appendChild === 'function') {
+			host.appendChild(overlay);
+			this.bugCheckOverlayEl = overlay;
+		}
+
+		if (typeof document.addEventListener === 'function') {
+			this.bugCheckKeyListener = (ev: KeyboardEvent) => {
+				if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Escape') {
+					ev.preventDefault();
+					ev.stopPropagation();
+					this.pushPastParityBugCheck(bugCheck.id);
+				}
+			};
+			document.addEventListener('keydown', this.bugCheckKeyListener, true);
+		}
 	}
 
 	getActiveEngine(): 'native' {
@@ -3573,6 +3741,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		}
 		this.flushGuestPersistence();
 		void this.persistNativeSnapshot();
+		this.dismissParityBugCheckOverlay();
+		this.activeParityBugCheck = null;
 		this.exeCoExecutor.dispose();
 		this.clearAudioShutdownDisposeTimer();
 		if (wasRunning && !this.audioMuted) {
@@ -4087,6 +4257,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		if (finalSnapshot && finalSnapshot.byteLength > 0) {
 			void this.nativeSnapshotStorage.save(this.nativeSnapshotStorageKey(), finalSnapshot);
 		}
+		this.dismissParityBugCheckOverlay();
+		this.activeParityBugCheck = null;
 		this.exeCoExecutor.dispose();
 		this.systemAudio.dispose();
 		this.unregisterReplayVerifier();

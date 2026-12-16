@@ -989,20 +989,26 @@ function iconSpecsForEdition(editionId, slug) {
 		{ iconId: 22, name: 'start-orb-hover', urls: ['/icons/windows-real/win7-aero/start-orb-hover.png'], maxW: 54, maxH: 54 },
 		{ iconId: 23, name: 'start-orb-pressed', urls: ['/icons/windows-real/win7-aero/start-orb-pressed.png'], maxW: 54, maxH: 54 },
 		{ iconId: 24, name: 'start-flag', urls: uniq([p(slug, 'start-flag.png'), p('win2k', 'start-flag.png'), p('win95', 'start-flag.png')]), maxW: 48, maxH: 48 },
-		{
-			iconId: 25,
-			name: 'about-banner',
-			urls:
-				slug === 'win11'
-					? ['/icons/windows-real/banners/win11-about-banner.png']
-					: slug === 'win10'
-						? ['/icons/windows-real/banners/win10-about-banner.png']
-						: slug === 'win81'
-							? ['/icons/windows-real/banners/win81-about-banner.png']
-							: ['/icons/windows-real/banners/win7-about-banner.png'],
-			maxW: 414,
-			maxH: 96,
-		},
+		...(slug === 'win11' || slug === 'win10' || slug === 'win81' || slug === 'win7' || slug === 'winxp'
+			? [
+					{
+						iconId: 25,
+						name: 'about-banner',
+						urls:
+							slug === 'win11'
+								? ['/icons/windows-real/banners/win11-about-banner.png']
+								: slug === 'win10'
+									? ['/icons/windows-real/banners/win10-about-banner.png']
+									: slug === 'win81'
+										? ['/icons/windows-real/banners/win81-about-banner.png']
+										: slug === 'winxp'
+											? ['/icons/windows-xp/winxp-about-banner.png']
+											: ['/icons/windows-real/banners/win7-about-banner.png'],
+						maxW: 414,
+						maxH: 96,
+					},
+				]
+			: []),
 		{ iconId: 26, name: 'powershell', urls: ['/icons/windows-real/common/powershell.png'], maxW: 48, maxH: 48 },
 		{ iconId: 43, name: 'vscode', urls: ['/electron-apps/vscode/icon.png'], maxW: 48, maxH: 48 },
 		{ iconId: 44, name: 'claude', urls: ['/electron-apps/claude/icon.png'], maxW: 48, maxH: 48 },
@@ -1772,7 +1778,7 @@ function analyzeWindowClientArea(desktopImg, appImg, win, options = {}) {
 	const wy = Math.round(Number(win.y) || 0);
 	const ww = Math.round(Number(win.width) || 0);
 	const wh = Math.round(Number(win.height) || 0);
-	if (ww < 180 || wh < 120) {
+	if (ww < 150 || wh < 120) {
 		return {
 			pass: false,
 			detail: `bounds too small (${ww}x${wh})`,

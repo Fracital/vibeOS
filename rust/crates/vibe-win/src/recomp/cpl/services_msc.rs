@@ -366,7 +366,7 @@ pub const CONTROLS_SERVICES_CONSOLE: &[RecompControlSpec] = &[
         ex_style: WS_EX_CLIENTEDGE,
         x: 130,
         y: 26,
-        cx: 283,
+        cx: 315,
         cy: 202,
     },
     RecompControlSpec {
@@ -377,7 +377,7 @@ pub const CONTROLS_SERVICES_CONSOLE: &[RecompControlSpec] = &[
         ex_style: 0,
         x: 7,
         y: 230,
-        cx: 406,
+        cx: 438,
         cy: 14,
     },
     RecompControlSpec {
@@ -388,7 +388,7 @@ pub const CONTROLS_SERVICES_CONSOLE: &[RecompControlSpec] = &[
         ex_style: 0,
         x: 0,
         y: 246,
-        cx: 420,
+        cx: 452,
         cy: 14,
     },
 ];
@@ -402,7 +402,7 @@ pub const DLG_SERVICES_CONSOLE: RecompDialogSpec = RecompDialogSpec {
     ex_style: 0,
     x: 0,
     y: 0,
-    cx: 420,
+    cx: 452,
     cy: 260,
     controls: CONTROLS_SERVICES_CONSOLE,
 };
@@ -3693,9 +3693,7 @@ impl ServicesMscRecomp {
         double_click: bool,
     ) -> WndProcResult {
         if self.list_style == ServicesListStyle::Detail && y < r.y + 22 {
-            let col_status = r.x + (r.w * 48 / 100).max(110);
-            let col_startup = r.x + (r.w * 64 / 100).max(160);
-            let col_logon = r.x + (r.w * 80 / 100).max(210);
+            let (col_status, col_startup, col_logon) = Self::detail_column_x(r);
             let col = if x < col_status {
                 ServiceSortColumn::Name
             } else if x < col_startup {
@@ -4893,6 +4891,23 @@ impl ServicesMscRecomp {
         buf
     }
 
+    fn detail_column_x(r: PxRect) -> (i32, i32, i32) {
+        if r.w < 360 {
+            let col_status = r.x + (r.w * 36 / 100).max(80);
+            let col_startup = col_status + (r.w * 14 / 100).max(40);
+            let col_logon = col_startup + (r.w * 22 / 100).max(60);
+            return (col_status, col_startup, col_logon);
+        }
+        let status_w = (r.w * 12 / 100).max(52);
+        let startup_w = (r.w * 20 / 100).max(86);
+        let logon_w = (r.w * 32 / 100).max(128);
+        let name_w = (r.w - status_w - startup_w - logon_w).max(100);
+        let col_status = r.x + name_w;
+        let col_startup = col_status + status_w;
+        let col_logon = col_startup + startup_w;
+        (col_status, col_startup, col_logon)
+    }
+
     fn render_listview_main(&self, buf: &mut [u8], w: usize, h: usize, r: PxRect) {
         fill_rect(buf, w, h, r, [0xFF, 0xFF, 0xFF, 0xFF]);
         stroke_rect(buf, w, h, r, [0x7F, 0x9D, 0xB9, 0xFF]);
@@ -4919,9 +4934,7 @@ impl ServicesMscRecomp {
                     [0xB5, 0xB2, 0xA6, 0xFF],
                 );
                 let col_name = r.x + 16;
-                let col_status = r.x + (r.w * 48 / 100).max(110);
-                let col_startup = r.x + (r.w * 64 / 100).max(160);
-                let col_logon = r.x + (r.w * 80 / 100).max(210);
+                let (col_status, col_startup, col_logon) = Self::detail_column_x(r);
 
                 for divider_x in [col_status - 4, col_startup - 4, col_logon - 4] {
                     fill_rect(
@@ -6196,5 +6209,24 @@ mod tests {
         assert_eq!(click_ctrl(&mut msc, IDC_SVC_BTN_RESTART), WndProcResult::Handled);
         assert_eq!(msc.current_service().status, ServiceStatus::Running);
         assert_eq!(msc.restart_count, restarts_before + 1);
+    }
+
+    #[test]
+    fn detail_columns_leave_unclipped_headers_and_logon() {
+        let msc = ServicesMscRecomp::new();
+        let list_rect = msc
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SVC_LISTVIEW)
+            .expect("services listview")
+            .rect;
+        let (col_status, col_startup, col_logon) = ServicesMscRecomp::detail_column_x(list_rect);
+        let status_w = col_startup - col_status;
+        let startup_w = col_logon - col_startup;
+        let logon_w = (list_rect.x + list_rect.w) - col_logon;
+        assert!(status_w >= 52, "Status column too narrow: {status_w}");
+        assert!(startup_w >= 86, "Startup Type column too narrow: {startup_w}");
+        assert!(logon_w >= 128, "Log On As column too narrow: {logon_w}");
     }
 }

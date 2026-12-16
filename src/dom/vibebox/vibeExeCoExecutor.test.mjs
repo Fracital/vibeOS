@@ -41,6 +41,12 @@ globalThis.document ??= { createElement: () => ({}), addEventListener: () => {},
 
 const {
 	VibeExeCoExecutor,
+	CORE_LOCKSTEP_EXE_TARGETS,
+	PROVISIONAL_FAKE_IMPL,
+	VIBEDOS_BUGCHECK_STOP_CODE,
+	VIBEDOS_BUGCHECK_NAME,
+	getExeLockstepTarget,
+	isProvisionalFakeImpl,
 	resolveExeBundle,
 	parseCoExecEventsJson,
 } = await import('./vibeExeCoExecutor.ts');
@@ -352,4 +358,207 @@ test('parseCoExecEventsJson handles malformed input gracefully', () => {
 	assert.deepEqual(parseCoExecEventsJson(null), []);
 	assert.deepEqual(parseCoExecEventsJson('{not json'), []);
 	assert.deepEqual(parseCoExecEventsJson('[{"type":"unknown","winId":1}]'), []);
+});
+
+test('msedge.exe and all core Windows EXEs are registered as PROVISIONAL_FAKE_IMPL lockstep targets', () => {
+	const requiredExes = [
+		'msedge.exe',
+		'explorer.exe',
+		'notepad.exe',
+		'calc.exe',
+		'mspaint.exe',
+		'taskmgr.exe',
+		'cmd.exe',
+		'control.exe',
+		'regedit.exe',
+		'wordpad.exe',
+	];
+	for (const exe of requiredExes) {
+		const target = getExeLockstepTarget(exe);
+		assert.ok(target, `expected lockstep target registration for ${exe}`);
+		assert.equal(target.implementationStatus, PROVISIONAL_FAKE_IMPL);
+		assert.equal(isProvisionalFakeImpl(exe), true);
+	}
+	// Every entry in CORE_LOCKSTEP_EXE_TARGETS must start as PROVISIONAL_FAKE_IMPL.
+	for (const target of CORE_LOCKSTEP_EXE_TARGETS) {
+		assert.equal(target.implementationStatus, PROVISIONAL_FAKE_IMPL);
+	}
+	// Unknown Windows EXEs are also assumed provisional fake until verified.
+	assert.equal(isProvisionalFakeImpl('some_unverified_app.exe'), true);
+
+	// msedge.exe resolves cleanly through fallback bundles when no msedge .vab is present yet.
+	const edgeResolved = resolveExeBundle('msedge.exe', undefined, 'win10', realBundleIndex);
+	assert.ok(edgeResolved, 'expected fallback bundle resolution for msedge.exe');
+	assert.equal(edgeResolved.bundleKey, 'vapp-internet-explorer@win2k');
+});
+
+test('strict-parity mode fires VibeDosBugCheck 0x000000E7 on UI/API/state divergence, supports push-past, and ranks routines', () => {
+	const emitted = [];
+	const pushed = [];
+	const coExec = new VibeExeCoExecutor({
+		edition: 'win10',
+		strictParityMode: true,
+		onSurface: () => {},
+		onBugCheck: (bc) => emitted.push(bc),
+		onBugCheckPushedPast: (bc) => pushed.push(bc),
+	});
+
+	// 1. UI surface divergence on msedge.exe chrome
+	const realSurface = {
+		width: 4,
+		height: 4,
+		rgba: new Uint8Array(4 * 4 * 4).fill(240),
+		routineName: 'EdgeChrome::PaintTitleBarAndTabStrip',
+	};
+	const fakeSurface = {
+		width: 4,
+		height: 4,
+		rgba: new Uint8Array(4 * 4 * 4).fill(20),
+		routineName: 'EdgeChrome::PaintTitleBarAndTabStrip',
+	};
+	const uiBc = coExec.checkUiSurfaceParity(1, realSurface, fakeSurface, 'msedge.exe');
+	assert.ok(uiBc);
+	assert.equal(uiBc.stopCode, VIBEDOS_BUGCHECK_STOP_CODE);
+	assert.equal(uiBc.bugCheckName, VIBEDOS_BUGCHECK_NAME);
+	assert.equal(uiBc.exeName, 'msedge.exe');
+	assert.equal(uiBc.divergenceKind, 'ui');
+	assert.equal(uiBc.implementationStatus, PROVISIONAL_FAKE_IMPL);
+	assert.ok(uiBc.divergenceScore > 50);
+
+	// 2. Win32 API sequence divergence on msedge.exe omnibox/window creation
+	const apiBc = coExec.checkApiSequenceParity(1, 'msedge.exe', {
+		routineName: 'Win32::CreateWindowExW',
+		expectedCalls: ['RegisterClassExW', 'CreateWindowExW', 'DwmExtendFrameIntoClientArea'],
+		actualCalls: ['RegisterClassExW', 'StubPaintChrome'],
+	});
+	assert.ok(apiBc);
+	assert.equal(apiBc.stopCode, '0x000000E7');
+	assert.equal(apiBc.divergenceKind, 'api');
+
+	// 3. Repeat UI divergence so EdgeChrome ranks #1
+	const uiBc2 = coExec.checkUiSurfaceParity(1, realSurface, fakeSurface, 'msedge.exe');
+	assert.ok(uiBc2);
+
+	// 4. State divergence on notepad.exe
+	const stateBc = coExec.checkStateParity(2, 'notepad.exe', {
+		routineName: 'NotepadMenu::DispatchMenuCommand',
+		expectedState: 'menu=File',
+		actualState: 'menu=none',
+		divergenceScore: 40,
+	});
+	assert.ok(stateBc);
+	assert.equal(stateBc.divergenceKind, 'state');
+
+	assert.equal(emitted.length, 4);
+	assert.equal(coExec.getBugCheckHistory().length, 4);
+
+	// Push past active bugcheck without losing session
+	const dismissed = coExec.pushPastBugCheck();
+	assert.ok(dismissed);
+	assert.equal(dismissed.pushedPast, true);
+	assert.equal(pushed.length, 1);
+
+	// Ranked diverging routines should sort highest totalScore first
+	const ranked = coExec.getRankedDivergingRoutines();
+	assert.equal(ranked.length, 3);
+	assert.equal(ranked[0].exeName, 'msedge.exe');
+	assert.equal(ranked[0].routineName, 'EdgeChrome::PaintTitleBarAndTabStrip');
+	assert.equal(ranked[0].count, 2);
+
+	coExec.dispose();
+});
+
+test('VibeNativeWinSession renders authentic vibeDOS BSOD overlay on parity divergence and clears it on push-past', () => {
+	const makeMockEl = (tag) => {
+		const attrs = {};
+		const listeners = {};
+		const children = [];
+		const el = {
+			tagName: tag.toUpperCase(),
+			className: '',
+			textContent: '',
+			type: '',
+			style: {},
+			children,
+			parentNode: null,
+			setAttribute(k, v) {
+				attrs[k] = String(v);
+			},
+			getAttribute(k) {
+				return attrs[k] ?? null;
+			},
+			appendChild(child) {
+				child.parentNode = el;
+				children.push(child);
+				return child;
+			},
+			removeChild(child) {
+				const idx = children.indexOf(child);
+				if (idx >= 0) children.splice(idx, 1);
+				child.parentNode = null;
+				return child;
+			},
+			remove() {
+				if (el.parentNode) el.parentNode.removeChild(el);
+			},
+			addEventListener(type, fn) {
+				listeners[type] = listeners[type] || [];
+				listeners[type].push(fn);
+			},
+			click() {
+				for (const fn of listeners.click || []) fn();
+			},
+		};
+		return el;
+	};
+
+	const prevDoc = globalThis.document;
+	globalThis.document = {
+		createElement: (tag) => makeMockEl(tag),
+		addEventListener: () => {},
+		removeEventListener: () => {},
+	};
+
+	try {
+		const session = new VibeNativeWinSession({
+			id: 'test-bsod-overlay',
+			name: 'Windows 10',
+			presetKey: 'vibedos-win10',
+			osFamily: 'win10',
+			memoryMb: 1024,
+			cpuCount: 2,
+			audioEnabled: false,
+		});
+		const hostContainer = makeMockEl('div');
+		session.container = hostContainer;
+
+		const coExec = session.getExeCoExecutor();
+		coExec.checkApiSequenceParity(9, 'msedge.exe', {
+			routineName: 'EdgeOmnibox::LayoutAndRenderAddressBar',
+			expectedCalls: ['CreateWindowExW', 'SendMessageW(WM_SETTEXT)'],
+			actualCalls: ['FakeOmniboxPaint'],
+		});
+
+		assert.ok(session.getActiveParityBugCheck());
+		assert.equal(session.getActiveParityBugCheck().stopCode, '0x000000E7');
+		assert.equal(hostContainer.children.length, 1);
+
+		const overlay = hostContainer.children[0];
+		assert.equal(overlay.getAttribute('data-stop-code'), '0x000000E7');
+		assert.equal(overlay.getAttribute('data-exe-name'), 'msedge.exe');
+		assert.match(overlay.children[0].textContent, /EXE_PARITY_DIVERGENCE/);
+		assert.match(overlay.children[0].textContent, /PROVISIONAL_FAKE_IMPL/);
+
+		const pushBtn = overlay.children[1].children[0];
+		assert.equal(pushBtn.textContent, 'Push past bugcheck & log routine');
+		pushBtn.click();
+
+		assert.equal(session.getActiveParityBugCheck(), null);
+		assert.equal(hostContainer.children.length, 0);
+		const ranked = session.getRankedParityDivergences();
+		assert.equal(ranked.length, 1);
+		assert.equal(ranked[0].pushedPastCount, 1);
+	} finally {
+		globalThis.document = prevDoc;
+	}
 });
