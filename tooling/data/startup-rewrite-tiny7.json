@@ -36,15 +36,37 @@
 			"value": "VBoxTray",
 			"why": "remove unused VirtualBox guest tray"
 		},
-		{ "op": "service-start", "service": "wuauserv", "start": 4, "why": "disable Windows Update" },
-		{ "op": "service-start", "service": "TrustedInstaller", "start": 4, "why": "disable Windows Modules Installer" },
-		{ "op": "service-start", "service": "WSearch", "start": 4, "why": "disable Windows Search indexing" },
+		{
+			"op": "reg-delete-value",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows\\CurrentVersion\\Run",
+			"value": "OneDrive",
+			"why": "remove OneDrive startup bloat"
+		},
+		{
+			"op": "reg-delete-value",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows\\CurrentVersion\\Run",
+			"value": "OneDriveSetup",
+			"why": "remove OneDriveSetup startup bloat"
+		},
 		{ "op": "service-start", "service": "WinDefend", "start": 4, "why": "disable Windows Defender" },
+		{ "op": "service-start", "service": "WdNisSvc", "start": 4, "why": "disable Windows Defender Network Inspection" },
+		{ "op": "service-start", "service": "TrustedInstaller", "start": 4, "why": "disable Windows Modules Installer" },
+		{ "op": "service-start", "service": "wuauserv", "start": 4, "why": "disable Windows Update" },
+		{ "op": "service-start", "service": "UsoSvc", "start": 4, "why": "disable Update Orchestrator" },
+		{ "op": "service-start", "service": "WaaSMedicSvc", "start": 4, "why": "disable Windows Update Medic" },
+		{ "op": "service-start", "service": "BITS", "start": 4, "why": "disable Background Intelligent Transfer Service" },
+		{ "op": "service-start", "service": "WSearch", "start": 4, "why": "disable Windows Search indexing" },
 		{ "op": "service-start", "service": "SysMain", "start": 4, "why": "disable Superfetch" },
+		{ "op": "service-start", "service": "DiagTrack", "start": 4, "why": "disable telemetry" },
+		{ "op": "service-start", "service": "dmwappushservice", "start": 4, "why": "disable WAP push telemetry" },
+		{ "op": "service-start", "service": "WerSvc", "start": 4, "why": "disable Windows Error Reporting" },
 		{ "op": "service-start", "service": "defragsvc", "start": 4, "why": "disable background defrag" },
 		{ "op": "service-start", "service": "DPS", "start": 4, "why": "disable Diagnostic Policy Service" },
-		{ "op": "service-start", "service": "WerSvc", "start": 4, "why": "disable Windows Error Reporting" },
 		{ "op": "service-start", "service": "sppsvc", "start": 4, "why": "disable Software Protection Platform" },
+		{ "op": "service-start", "service": "edgeupdate", "start": 4, "why": "disable Edge Update" },
+		{ "op": "service-start", "service": "edgeupdatem", "start": 4, "why": "disable Edge Update manual service" },
 		{ "op": "service-start", "service": "VBoxService", "start": 4, "why": "disable unused VirtualBox guest service" }
 	]
 }

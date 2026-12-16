@@ -48,6 +48,60 @@
 			"service": "W32Time",
 			"start": 4,
 			"why": "Windows Time polls time.windows.com, which the guest cannot reach; the clock comes from the emulated RTC"
+		},
+		{
+			"op": "service-start",
+			"service": "BITS",
+			"start": 4,
+			"why": "Background Intelligent Transfer Service is only used by Windows Update and burns idle CPU cycles"
+		},
+		{
+			"op": "service-start",
+			"service": "ERSvc",
+			"start": 4,
+			"why": "Error Reporting Service cannot reach Microsoft and triggers background telemetry work"
+		},
+		{
+			"op": "service-start",
+			"service": "Schedule",
+			"start": 4,
+			"why": "Task Scheduler fires periodic background tasks that spike CPU at idle"
+		},
+		{
+			"op": "service-start",
+			"service": "CiSvc",
+			"start": 4,
+			"why": "Indexing Service scans the NTFS volume in the background and hogs CPU"
+		},
+		{
+			"op": "service-start",
+			"service": "srservice",
+			"start": 4,
+			"why": "System Restore Service writes checkpoints in the background and bloats the disk overlay"
+		},
+		{
+			"op": "service-start",
+			"service": "HelpSvc",
+			"start": 4,
+			"why": "Help and Support background service is not needed at idle"
+		},
+		{
+			"op": "reg-set",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows NT\\CurrentVersion",
+			"value": "RegisteredOwner",
+			"type": "sz",
+			"data": "Darcy Reed",
+			"why": "Set guest registered owner identity to Darcy Reed"
+		},
+		{
+			"op": "reg-set",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+			"value": "LogonType",
+			"type": "dword",
+			"data": 1,
+			"why": "Enable Welcome Screen logon style so the XP Start Menu renders the user avatar tile and full display name"
 		}
 	]
 }

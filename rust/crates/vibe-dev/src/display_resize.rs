@@ -410,7 +410,13 @@ impl DisplayResizer {
 			return true;
 		}
 
-		// Note: we do NOT require `change_display_va` to be paged in right now; Windows will
+		// Prefer Explorer.EXE / Progman.EXE first (for up to 12 polls) so the shell desktop,
+		// wallpaper, and taskbar realign and repaint immediately ahead of background apps.
+		let is_shell_proc = proc_lower.ends_with("explorer.exe") || proc_lower.ends_with("progman.exe");
+		if !is_shell_proc && req.polls <= 12 {
+			self.note(format!("deferring non-shell '{proc_name}' (poll #{}) so Explorer/Progman realigns first", req.polls));
+			return true;
+		}
 		// demand-page it cleanly as soon as we transfer Ring 3 RIP to it.
 		// We DO need `ret_va` mapped so we can write the 3-byte return trampoline.
 		let Some(ret_phys) = translate_3(cpu, &hw.ram, ret_va) else {

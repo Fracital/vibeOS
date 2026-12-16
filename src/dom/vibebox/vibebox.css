@@ -1780,6 +1780,20 @@
 	padding: 0 6px 0 10px;
 	gap: 6px;
 	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+	pointer-events: none !important;
+	cursor: inherit !important;
+}
+
+.vibebox-statusbar * {
+	pointer-events: none !important;
+	cursor: inherit !important;
+}
+
+.vibebox-statusbar button,
+.vibebox-statusbar .vibebox-led,
+.vibebox-statusbar [role="button"] {
+	pointer-events: auto !important;
+	cursor: inherit !important;
 }
 
 .vibebox-statusbar .vqt-statusbar-right {

@@ -29,6 +29,36 @@
 			"why": "the Messenger service shows net send messages as popup dialogs"
 		},
 		{
+			"op": "reg-set",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows NT\\CurrentVersion",
+			"value": "RegisteredOwner",
+			"type": "sz",
+			"data": "Darcy Reed",
+			"why": "set the Windows 2000 registered owner identity to Darcy Reed"
+		},
+		{
+			"op": "reg-set",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows NT\\CurrentVersion",
+			"value": "RegisteredOrganization",
+			"type": "sz",
+			"data": "vibeOS",
+			"why": "set the Windows 2000 registered organization to vibeOS"
+		},
+		{
+			"op": "service-start",
+			"service": "Schedule",
+			"start": 4,
+			"why": "Task Scheduler polls periodically in the background with no scheduled jobs in the guest"
+		},
+		{
+			"op": "service-start",
+			"service": "CiSvc",
+			"start": 4,
+			"why": "Indexing Service burns background CPU indexing disk files that never change"
+		},
+		{
 			"op": "service-start",
 			"service": "wuauserv",
 			"start": 4,
