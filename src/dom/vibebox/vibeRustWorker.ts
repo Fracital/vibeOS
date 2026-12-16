@@ -187,6 +187,7 @@ function flushPendingDisplayResize(): void {
 	pendingDisplayResize = null;
 	x.vibe_request_display_resize(h, width, height);
 	x.vibe_display_invalidate(h);
+	wakeOnInput();
 }
 
 // guest RAM as a view of the module's memory, rebuilt when memory grows (the old buffer detaches or,

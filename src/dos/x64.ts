@@ -1327,9 +1327,48 @@ export class X64Engine {
 		else this.writeV64(vaddr, val, this.cpl, isStack);
 	}
 
+	// One-entry instruction-fetch translation cache. Valid while the MMU TLB generation, control
+	// registers and CPL are unchanged, so the common sequential byte fetch skips the full
+	// canonical check and TLB walk in mmu.translate.
+	private fcVpn = -1n;
+	private fcPhys = 0n;
+	private fcVer = -1;
+	private fcCpl = -1;
+	private fcCr3 = 0n;
+	private fcCr0 = 0n;
+	private fcCr4 = 0n;
+	private fcEfer = 0n;
+
 	private fetchU8(): number {
-		const b = this.readV8(this.rip, 'exec', this.cpl, false);
-		this.rip = (this.rip + 1n) & MASK64;
+		const rip = this.rip;
+		const vpn = rip >> 12n;
+		const mmu = this.mmu;
+		let paddr: bigint;
+		if (
+			vpn === this.fcVpn &&
+			this.fcVer === mmu.tlbVersion &&
+			this.fcCpl === this.cpl &&
+			this.fcCr3 === mmu.cr3 &&
+			this.fcCr0 === mmu.cr0 &&
+			this.fcCr4 === mmu.cr4 &&
+			this.fcEfer === mmu.efer
+		) {
+			paddr = this.fcPhys | (rip & 0xFFFn);
+		} else {
+			paddr = mmu.translate(rip, 'exec', this.cpl, false);
+			{
+				this.fcVpn = vpn;
+				this.fcPhys = paddr & ~0xFFFn;
+				this.fcVer = mmu.tlbVersion;
+				this.fcCpl = this.cpl;
+				this.fcCr3 = mmu.cr3;
+				this.fcCr0 = mmu.cr0;
+				this.fcCr4 = mmu.cr4;
+				this.fcEfer = mmu.efer;
+			}
+		}
+		const b = this.phys.readU8(paddr);
+		this.rip = (rip + 1n) & MASK64;
 		return b;
 	}
 

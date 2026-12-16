@@ -575,3 +575,32 @@ test('GuestCursorSpriteTracker with blanked Win 3.1 cursor never corrupts text p
 	// Every single pixel of text below the cursor bitmap must be 100% intact
 	assert.deepEqual(frame, expected);
 });
+
+test('Win16 cursor blanking skips a selector whose limit is smaller than the CURSORSHAPE', () => {
+	const win31Addr = 0x00020000;
+	const ldtBase = 0x00010000;
+	const shapePa = 0x00050000;
+	const handle = 0x0014;
+	const ram = buildWin16UserRam(0x100000, win31Addr, 640, 480, 320, 240);
+	writeI16(ram, win31Addr + WIN16_CURSOR_OFFSETS[0], handle);
+	writeLdtDescriptor(ram, ldtBase, handle, shapePa);
+	// Shrink the selector limit to 0x20 bytes: the shape (12 + 2*32 bytes) no longer fits.
+	const desc = ldtBase + ((handle | 1) & ~7);
+	ram[desc] = 0x1f;
+	ram[desc + 1] = 0;
+	const { andAt, xorAt, maskLen, originalAnd, originalXor } = writeWin16CrosshairShape(ram, shapePa);
+	const state = new Win16GuestCursorState();
+	const cpu = { mmu: { cr0: 1 }, ldtr: { base: ldtBase } };
+	assert.equal(state.read(ram, cpu, win31Addr), null);
+	assert.deepEqual(ram.slice(andAt, xorAt), originalAnd);
+	assert.deepEqual(ram.slice(xorAt, xorAt + maskLen), originalXor);
+});
+
+test('shared-frame blit falls back to a full copy when the frame meta was torn by a publish', async () => {
+	const { readFileSync } = await import('node:fs');
+	const src = readFileSync(new URL('./vibeDosHost.ts', import.meta.url), 'utf8');
+	const at = src.indexOf('private scheduleSharedBlit');
+	const body = src.slice(at, src.indexOf('private forwardPendingGuestResize', at));
+	assert.match(body, /torn/);
+	assert.match(body, /const consecutive = !torn &&/);
+});

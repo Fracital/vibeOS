@@ -178,3 +178,37 @@ test('erases the half of an earlier cursor the guest has not cleaned up yet', ()
 	assert.ok(r.sprite);
 	assert.deepEqual(new Uint32Array(px.buffer), clean, 'no cursor pixels left at either position');
 });
+
+test('does not erase the cursor with a background gone stale while it rested nearby', () => {
+	const t = new GuestCursorSpriteTracker();
+	for (const [x, y] of [[170, 125], [40, 30], [70, 50]]) {
+		const px = desktop();
+		paint(px, x, y);
+		t.process(px, W, H, 0, H, { x, y }, true);
+	}
+	assert.ok(t.getActive());
+	// the guest repaints an icon 50 pixels from the resting cursor
+	const patch = (u) => {
+		for (let j = 0; j < 12; j++) for (let i = 0; i < 12; i++) u[(52 + j) * W + 120 + i] = 0xff202020;
+	};
+	let px = desktop();
+	patch(new Uint32Array(px.buffer));
+	paint(px, 70, 50);
+	t.process(px, W, H, 40, 80, { x: 70, y: 50 }, true);
+	// the cursor wanders elsewhere for a while, repainting only rows far from the icon
+	for (let n = 0; n < 8; n++) {
+		px = desktop();
+		patch(new Uint32Array(px.buffer));
+		paint(px, 20 + n * 9, 120);
+		t.process(px, W, H, 110, 145, { x: 20 + n * 9, y: 120 }, true);
+	}
+	// it comes back over the icon: erasing must show the icon, not the pixels from before it
+	px = desktop();
+	patch(new Uint32Array(px.buffer));
+	const clean = paint(px, 116, 52);
+	const patched = new Uint32Array(px.buffer);
+	const r = t.process(px, W, H, 40, 80, { x: 116, y: 52 }, true);
+	assert.ok(r.sprite);
+	const bad = []; for (let i = 0; i < patched.length; i++) if (patched[i] !== clean[i]) bad.push([i % W, (i / W) | 0]);
+	assert.deepEqual(bad.slice(0, 8), [], 'frame equals the guest screen without the cursor');
+});

@@ -659,6 +659,11 @@ export function win16CursorShapeAt(ram: Uint8Array, cpu: Win16CpuLike, handle: n
 	if (wb < cx / 8 || wb > cx / 8 + 2 || ram[p + 10] !== 1 || ram[p + 11] !== 1) return -1;
 	const totalLen = 12 + wb * cy * 2;
 	if (p + totalLen > ram.length) return -1;
+	// The selector limit must cover the whole shape: a freed or reused selector now describing a
+	// smaller object (an icon or heap block) must never be blanked past its end.
+	let limit = rd16(ram, desc) | ((ram[desc + 6] & 0x0f) << 16);
+	if ((ram[desc + 6] & 0x80) !== 0) limit = limit * 4096 + 0xfff;
+	if ((ram[desc + 5] & 0x10) === 0 || limit + 1 < totalLen) return -1;
 	// With paging enabled (Win 3.1 386 Enhanced Mode), ensure a CURSORSHAPE that straddles
 	// a 4 KiB page boundary maps to physically contiguous RAM so blanking never touches an
 	// unrelated physical page.

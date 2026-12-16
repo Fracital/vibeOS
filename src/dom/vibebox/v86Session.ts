@@ -3,8 +3,16 @@
 // (direct attachment to v86's WASM linear memory and I/O hooks for host HLE integration).
 
 import { assetUrl } from '../types';
+import { V86WorkerEmulator, canUseV86Worker, type V86WorkerEmulatorInit } from './v86WorkerClient';
 import { getRelayUrl } from '../relayEndpoints';
-import { CatalogExtentBlockDevice } from './core/catalogExtentBlockDevice';
+import {
+	V86VextBlockBuffer,
+	createV86VextBuffer,
+	isVextDiskUrl,
+	type V86AsyncBufferLike,
+} from './v86Vext';
+
+export { V86VextBlockBuffer, createV86VextBuffer, isVextDiskUrl, type V86AsyncBufferLike };
 import type { VmConfig, VmStorageSlot } from './model';
 import type { NetworkTelemetry } from './network';
 import {
@@ -19,6 +27,11 @@ export const V86_WASM_URL = '/scripts/v86/v86.wasm';
 export const V86_BIOS_URL = '/scripts/v86/bios/seabios.bin';
 export const V86_VGA_BIOS_URL = '/scripts/v86/bios/vgabios.bin';
 export const V86_MAX_MEMORY_MB = 512;
+export const V64_LIB_URL = '/scripts/v64/libv64.js';
+export const V64_WASM_URL = '/scripts/v64/v64.wasm';
+export const V64_MAX_LOW_MEMORY_MB = 3072;
+export const V64_MAX_MEMORY_MB = 16384;
+export type V86Backend = 'v86' | 'v64';
 const V86_SCRIPT_LOAD_TIMEOUT_MS = 15_000;
 const V86_BOOT_READY_TIMEOUT_MS = 30_000;
 
@@ -30,27 +43,13 @@ export interface V86DiskSpec {
 	use_parts?: boolean;
 }
 
-export interface V86AsyncBufferLike {
-	byteLength: number;
-	onload?: (ev?: { buffer?: ArrayBuffer }) => void;
-	onprogress?: (ev: { loaded: number; total: number }) => void;
-	load(): void;
-	get(
-		offset: number,
-		len: number,
-		fn: (data: Uint8Array) => void,
-		opts?: { signal?: AbortSignal },
-	): void;
-	set(offset: number, slice: Uint8Array, fn: () => void): void;
-	get_state?(): unknown[];
-	set_state?(state: unknown[]): void;
-}
-
 export type V86DriveOption = V86DiskSpec | V86AsyncBufferLike;
 
 export interface V86Options {
 	wasm_path: string;
 	memory_size: number;
+	extended_memory_size?: number;
+	long_mode?: boolean;
 	vga_memory_size: number;
 	bios: { url: string };
 	vga_bios: { url: string };
@@ -105,6 +104,27 @@ export type V86Constructor = new (options: V86Options) => V86InstanceLike;
 
 export interface V86SessionDeps {
 	createV86?: (options: V86Options) => V86InstanceLike;
+	backend?: V86Backend;
+	/** Resolves true when the v64 wasm is vendored. Defaults to a HEAD request. */
+	probeAsset?: (url: string) => Promise<boolean>;
+	/** Session used when the v64 backend is not vendored. */
+	createFallback?: () => VmSession;
+	/** Run the emulator in a Web Worker (default true outside tests). */
+	useWorker?: boolean;
+	/** Test hook: build the worker emulator. */
+	createWorkerEmulator?: (init: V86WorkerEmulatorInit) => V86WorkerEmulator;
+}
+
+export async function probeV64Assets(url: string = V64_WASM_URL): Promise<boolean> {
+	if (typeof fetch !== 'function') return false;
+	try {
+		const res = await fetch(assetUrl(url), { method: 'HEAD' });
+		if (!res.ok) return false;
+		const type = res.headers.get('content-type') ?? '';
+		return !/text\/html/i.test(type);
+	} catch {
+		return false;
+	}
 }
 
 export interface V86HleCursorState {
@@ -132,161 +152,6 @@ export function is64BitOnlyV86Preset(vm: Pick<VmConfig, 'osFamily' | 'presetKey'
 	return /\b(tiny81|tiny10|tiny11|x64|amd64|64-?bit)\b/.test(key);
 }
 
-export function isVextDiskUrl(url?: string): boolean {
-	if (!url) return false;
-	const clean = url.split('?')[0].toLowerCase();
-	return clean.endsWith('.vext') || clean.endsWith('.vext.br');
-}
-
-/**
- * v86-compatible async block buffer backed by vibeOS's `.vext.br` streamed
- * `CatalogExtentBlockDevice`, so v86 can boot our streamed Windows/DOS disk images
- * directly without raw whole-file XHR failures.
- */
-export class V86VextBlockBuffer implements V86AsyncBufferLike {
-	byteLength: number;
-	onload?: (ev?: { buffer?: ArrayBuffer }) => void;
-	onprogress?: (ev: { loaded: number; total: number }) => void;
-
-	readonly url: string;
-	private readonly fetcher: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
-	private readonly onError?: (msg: string) => void;
-	private dev: CatalogExtentBlockDevice | null = null;
-	private initPromise: Promise<CatalogExtentBlockDevice> | null = null;
-
-	constructor(
-		url: string,
-		initialSizeBytes = 0,
-		opts?: {
-			fetcher?: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
-			onError?: (msg: string) => void;
-		},
-	) {
-		this.url = url;
-		this.byteLength = Math.max(0, initialSizeBytes);
-		this.onError = opts?.onError;
-		this.fetcher =
-			opts?.fetcher ??
-			(async (targetUrl: string, signal?: AbortSignal): Promise<Uint8Array> => {
-				const res = await fetch(targetUrl, signal ? { signal } : undefined);
-				if (!res.ok) {
-					throw new Error(`HTTP ${res.status} fetching ${targetUrl}`);
-				}
-				return new Uint8Array(await res.arrayBuffer());
-			});
-	}
-
-	private async ensureLoaded(signal?: AbortSignal): Promise<CatalogExtentBlockDevice> {
-		if (this.dev) return this.dev;
-		if (this.initPromise) return this.initPromise;
-		this.initPromise = (async () => {
-			const raw = await this.fetcher(this.url, signal);
-			const dev = CatalogExtentBlockDevice.fromExtentMapBytes(raw, { readOnly: false });
-			this.dev = dev;
-			this.byteLength = dev.sizeBytes;
-			return dev;
-		})().catch((err) => {
-			this.initPromise = null;
-			throw err;
-		});
-		return this.initPromise;
-	}
-
-	load(): void {
-		void this.ensureLoaded()
-			.then((dev) => {
-				this.byteLength = dev.sizeBytes;
-				this.onprogress?.({ loaded: dev.sizeBytes, total: dev.sizeBytes });
-				this.onload?.({});
-			})
-			.catch((err) => {
-				const msg = `Failed to load v86 streamed disk (${this.url}): ${String((err as Error)?.message ?? err)}`;
-				this.onError?.(msg);
-			});
-	}
-
-	get(
-		offset: number,
-		len: number,
-		fn: (data: Uint8Array) => void,
-		opts?: { signal?: AbortSignal },
-	): void {
-		if (len <= 0) {
-			fn(new Uint8Array(0));
-			return;
-		}
-		const startLba = Math.floor(offset / 512);
-		const endLba = Math.floor((offset + len - 1) / 512);
-		const sectorCount = endLba - startLba + 1;
-		const leadBytes = offset - startLba * 512;
-
-		void this.ensureLoaded(opts?.signal)
-			.then(async (dev) => {
-				const missing = dev.collectMissingPackIdsForRange(startLba, sectorCount);
-				if (missing.length > 0) {
-					await dev.preloadPacks((u) => this.fetcher(u, opts?.signal), missing);
-				}
-				const sectors = dev.readSectors(startLba, sectorCount);
-				fn(sectors.subarray(leadBytes, leadBytes + len));
-			})
-			.catch((err) => {
-				if (!opts?.signal?.aborted) {
-					this.onError?.(`v86 disk read error: ${String((err as Error)?.message ?? err)}`);
-				}
-				fn(new Uint8Array(len));
-			});
-	}
-
-	set(offset: number, slice: Uint8Array, fn: () => void): void {
-		const len = slice.byteLength;
-		if (len <= 0) {
-			fn();
-			return;
-		}
-		const startLba = Math.floor(offset / 512);
-		const endLba = Math.floor((offset + len - 1) / 512);
-		const sectorCount = endLba - startLba + 1;
-		const leadBytes = offset - startLba * 512;
-
-		void this.ensureLoaded()
-			.then(async (dev) => {
-				if (leadBytes === 0 && len % 512 === 0) {
-					dev.writeSectors(startLba, slice);
-				} else {
-					const missing = dev.collectMissingPackIdsForRange(startLba, sectorCount);
-					if (missing.length > 0) {
-						await dev.preloadPacks((u) => this.fetcher(u), missing);
-					}
-					const buf = dev.readSectors(startLba, sectorCount);
-					buf.set(slice, leadBytes);
-					dev.writeSectors(startLba, buf);
-				}
-				fn();
-			})
-			.catch(() => {
-				fn();
-			});
-	}
-
-	get_state(): unknown[] {
-		return [];
-	}
-
-	set_state(_state: unknown[]): void {
-		// Extent-backed disk state persists via CatalogExtentBlockDevice's write overlay.
-	}
-}
-
-export function createV86VextBuffer(
-	url: string,
-	initialSizeBytes = 0,
-	opts?: {
-		fetcher?: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
-		onError?: (msg: string) => void;
-	},
-): V86VextBlockBuffer {
-	return new V86VextBlockBuffer(url, initialSizeBytes, opts);
-}
 
 export function mapStorageSlotToV86(
 	slot?: VmStorageSlot,
@@ -347,8 +212,10 @@ export function buildV86Config(
 		relayUrl?: string | null;
 		cold?: boolean;
 		onDiskError?: (msg: string) => void;
+		backend?: V86Backend;
 	},
 ): V86Options {
+	if (opts?.backend === 'v64') return applyV64Config(buildV86Config(vm, { ...opts, backend: 'v86' }), vm);
 	// v86 runs in 32-bit WebAssembly linear memory; clamp RAM to <= 512 MB so WASM allocation
 	// never hangs or OOMs on presets configured for 1024-2048 MB.
 	const memMb = Math.max(16, Math.min(V86_MAX_MEMORY_MB, Math.round(vm.memoryMb || 128)));
@@ -392,6 +259,21 @@ export function buildV86Config(
 
 	return options;
 }
+
+// v64 (github.com/debugdoctor/v64) is the v86 x86-64 fork: same option surface, a 64-bit
+// Long Mode CPU and RAM above 4 GiB through extended_memory_size.
+function applyV64Config(options: V86Options, vm: VmConfig): V86Options {
+	const memMb = Math.max(64, Math.min(V64_MAX_MEMORY_MB, Math.round(vm.memoryMb || 2048)));
+	const lowMb = Math.min(memMb, V64_MAX_LOW_MEMORY_MB);
+	options.wasm_path = assetUrl(V64_WASM_URL);
+	options.memory_size = lowMb * 1024 * 1024;
+	options.long_mode = true;
+	if (memMb > lowMb) options.extended_memory_size = (memMb - lowMb) * 1024 * 1024;
+	return options;
+}
+
+export const V64_MISSING_MESSAGE =
+	'The v64 (x86-64) engine is not vendored: /scripts/v64/v64.wasm and libv64.js are missing. Build github.com/debugdoctor/v64 and copy libv64.js and v64.wasm into scripts/v64/.';
 
 /**
  * Direct WASM-memory + host HLE bridge for v86.
@@ -567,7 +449,8 @@ export class V86HleBridge {
 
 let v86ScriptPromise: Promise<V86Constructor> | null = null;
 
-async function loadV86Constructor(): Promise<V86Constructor> {
+async function loadV86Constructor(backend: V86Backend = 'v86'): Promise<V86Constructor> {
+	if (backend === 'v64') return loadV64Constructor();
 	const g = globalThis as unknown as { V86?: V86Constructor; V86Starter?: V86Constructor };
 	const getGlobalCtor = (): V86Constructor | null =>
 		typeof g.V86 === 'function' ? g.V86 : typeof g.V86Starter === 'function' ? g.V86Starter : null;
@@ -653,6 +536,83 @@ async function loadV86Constructor(): Promise<V86Constructor> {
 	return v86ScriptPromise;
 }
 
+function absoluteUrl(url: string): string {
+	try {
+		return new URL(url, globalThis.location?.href).href;
+	} catch {
+		return url;
+	}
+}
+
+let v64ScriptPromise: Promise<V86Constructor> | null = null;
+
+function loadV64Constructor(): Promise<V86Constructor> {
+	const g = globalThis as unknown as { V64?: V86Constructor };
+	if (typeof g.V64 === 'function') return Promise.resolve(g.V64);
+	if (v64ScriptPromise) return v64ScriptPromise;
+	if (typeof document === 'undefined') return Promise.reject(new Error('v64 script loader requires a browser DOM'));
+	v64ScriptPromise = new Promise<V86Constructor>((resolve, reject) => {
+		const script = document.createElement('script');
+		script.src = assetUrl(V64_LIB_URL);
+		script.async = true;
+		const fail = (msg: string): void => {
+			v64ScriptPromise = null;
+			reject(new Error(msg));
+		};
+		const timer = setTimeout(() => fail(`Timed out waiting for ${V64_LIB_URL}`), V86_SCRIPT_LOAD_TIMEOUT_MS);
+		script.onload = () => {
+			clearTimeout(timer);
+			const ctor = g.V64 ?? (globalThis as unknown as { V86?: V86Constructor }).V86;
+			if (typeof ctor === 'function') resolve(ctor);
+			else fail('libv64.js loaded without exposing V64');
+		};
+		script.onerror = () => {
+			clearTimeout(timer);
+			fail(`Failed to load ${V64_LIB_URL}`);
+		};
+		document.head.appendChild(script);
+	});
+	return v64ScriptPromise;
+}
+
+/**
+ * Session for the v64 backend. When the v64 build is not vendored it hands the VM to the
+ * fallback session (vibeDOS WASM JIT) so the machine still boots, and logs why.
+ */
+export function createV64Session(config: VmConfig, deps: V86SessionDeps = {}): V86Session {
+	const session = new V86Session(config, { ...deps, backend: 'v64' });
+	let fallback: VmSession | null = null;
+	const origStart = session.start.bind(session);
+	return new Proxy(session, {
+		get(target, prop, receiver) {
+			if (prop === 'start') {
+				return async (el: HTMLElement, cb: VmSessionCallbacks = {}, o?: { cold?: boolean; initialState?: ArrayBuffer }) => {
+					const probe = deps.probeAsset ?? probeV64Assets;
+					const ok = deps.createV86 ? true : await probe(V64_WASM_URL);
+					if (!ok && deps.createFallback) {
+						console.warn(V64_MISSING_MESSAGE);
+						cb.onProgress?.('v64 not vendored, using vibeDOS WASM JIT...', 0.1);
+						fallback = deps.createFallback();
+						return fallback.start(el, cb, o);
+					}
+					if (!ok) {
+						cb.onError?.(V64_MISSING_MESSAGE);
+						throw new Error(V64_MISSING_MESSAGE);
+					}
+					return origStart(el, cb, o);
+				};
+			}
+			if (prop === 'isV64Fallback') return () => fallback !== null;
+			if (fallback) {
+				const v = (fallback as unknown as Record<string | symbol, unknown>)[prop];
+				return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(fallback) : v;
+			}
+			const v = Reflect.get(target, prop, receiver === undefined ? target : target);
+			return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+		},
+	});
+}
+
 export class V86Session implements VmSession {
 	readonly vmId: string;
 	readonly config: VmConfig;
@@ -679,6 +639,7 @@ export class V86Session implements VmSession {
 	private onPointerLockListener: (() => void) | null = null;
 	private readyWatchdog: ReturnType<typeof setTimeout> | null = null;
 	private readyFired = false;
+	private usingWorker = false;
 
 	constructor(config: VmConfig, deps: V86SessionDeps = {}) {
 		this.config = config;
@@ -688,8 +649,13 @@ export class V86Session implements VmSession {
 		this.cableConnected = Boolean(resolveV86RelayUrl(config));
 	}
 
-	getActiveEngine(): 'v86' {
-		return 'v86';
+	getActiveEngine(): 'v86' | 'v64' {
+		return this.deps.backend === 'v64' ? 'v64' : 'v86';
+	}
+
+	/** True when the emulator runs in a Web Worker and the page thread only paints frames. */
+	isRunningInWorker(): boolean {
+		return this.usingWorker;
 	}
 
 	getHleBridge(): V86HleBridge {
@@ -709,7 +675,7 @@ export class V86Session implements VmSession {
 		this.readyFired = false;
 
 		// v86 is strictly 32-bit IA-32; fail fast on 64-bit presets instead of hanging silently.
-		if (is64BitOnlyV86Preset(this.config)) {
+		if (this.deps.backend !== 'v64' && is64BitOnlyV86Preset(this.config)) {
 			const msg = `${this.config.name} requires a 64-bit x86-64 CPU. v86 only supports 32-bit x86 guests; switch Execution Engine to vibeDOS WASM JIT or vibeDOS Rust in Settings -> Processor.`;
 			callbacks.onError?.(msg);
 			throw new Error(msg);
@@ -749,7 +715,7 @@ export class V86Session implements VmSession {
 			this.canvasEl = canvas;
 		}
 
-		callbacks.onProgress?.('Loading v86 WASM engine...', 0.2);
+		callbacks.onProgress?.(this.deps.backend === 'v64' ? 'Loading v64 x86-64 WASM engine...' : 'Loading v86 WASM engine...', 0.2);
 
 		const reportError = (msg: string): void => {
 			if (this.readyWatchdog !== null) {
@@ -765,14 +731,41 @@ export class V86Session implements VmSession {
 			initialState: options?.initialState,
 			relayUrl: this.cableConnected ? resolveV86RelayUrl(this.config) : null,
 			onDiskError: reportError,
+			backend: this.deps.backend,
 		});
 
 		let emu: V86InstanceLike;
+		let workerEmu: V86InstanceLike | null = null;
+		const wantWorker =
+			!this.deps.createV86 &&
+			this.deps.useWorker !== false &&
+			(this.deps.createWorkerEmulator !== undefined || canUseV86Worker()) &&
+			this.canvasEl !== null;
+		if (wantWorker) {
+			try {
+				const backend = this.deps.backend ?? 'v86';
+				const { screen_container: _unused, ...headless } = v86Options;
+				const init: V86WorkerEmulatorInit = {
+					options: headless as V86Options,
+					canvas: this.canvasEl!,
+					libUrl: absoluteUrl(assetUrl(backend === 'v64' ? V64_LIB_URL : V86_LIB_URL)),
+					backend,
+				};
+				const we = this.deps.createWorkerEmulator ? this.deps.createWorkerEmulator(init) : new V86WorkerEmulator(init);
+				await we.start();
+				workerEmu = we;
+				this.usingWorker = true;
+			} catch (err) {
+				console.warn(`${this.deps.backend ?? 'v86'} worker unavailable, running on the main thread:`, err);
+			}
+		}
 		try {
-			if (this.deps.createV86) {
+			if (workerEmu) {
+				emu = workerEmu;
+			} else if (this.deps.createV86) {
 				emu = this.deps.createV86(v86Options);
 			} else {
-				const V86Ctor = await loadV86Constructor();
+				const V86Ctor = await loadV86Constructor(this.deps.backend);
 				emu = new V86Ctor(v86Options);
 			}
 		} catch (err) {
@@ -1098,6 +1091,7 @@ export class V86Session implements VmSession {
 		this.hleBridge.detach();
 		const emu = this.emulator;
 		this.emulator = null;
+		this.usingWorker = false;
 		this.running = false;
 		this.paused = false;
 		activeVmSessions.delete(this.vmId);

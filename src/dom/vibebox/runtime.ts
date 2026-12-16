@@ -23,7 +23,7 @@ import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
 import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
 import { VibeNativeWinSession } from './vibeNativeWinSession';
-import { V86Session } from './v86Session';
+import { V86Session, createV64Session } from './v86Session';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { activeVmSessions, type VmSession } from './session';
@@ -41,7 +41,7 @@ import {
 	type WindowsBootSplashController,
 } from './osBootSplash';
 
-export type SwitchableNativeEngine = 'native' | 'rust' | 'ts' | 'v86';
+export type SwitchableNativeEngine = 'native' | 'rust' | 'ts' | 'v86' | 'v64';
 
 interface EngineSwitchableSession {
 	switchEngine(engine: SwitchableNativeEngine): void;
@@ -56,10 +56,11 @@ function asEngineSwitchable(s: VmSession): EngineSwitchableSession | null {
 }
 
 function activeNativeEngineLabel(s: VmSession): string | null {
-	if (s instanceof V86Session) return 'v86';
+	if (s instanceof V86Session) return s.getActiveEngine() === 'v64' ? 'v64 (x86-64)' : 'v86';
 	if (s instanceof VibeNativeWinSession) return 'vibeDOS Native';
 	const eng = asEngineSwitchable(s)?.getActiveEngine();
 	if (eng === 'v86') return 'v86';
+	if (eng === 'v64') return 'v64 (x86-64)';
 	if (eng === 'native') return 'vibeDOS Native';
 	if (eng === 'rust') return 'vibeDOS RS';
 	if (eng === 'ts') return 'vibeDOS TS';
@@ -109,7 +110,10 @@ export function createVmSession(
 	cold = false,
 	requestedEngine?: SwitchableNativeEngine
 ): VmSession {
-	const configuredEngine = requestedEngine ?? ((vm.vibeDosEngine as string | undefined) === 'v86' ? 'v86' : undefined);
+	const configuredEngine = requestedEngine ?? (vm.vibeDosEngine === 'v86' || vm.vibeDosEngine === 'v64' ? vm.vibeDosEngine : undefined);
+	if (configuredEngine === 'v64') {
+		return createV64Session(vm, { createFallback: () => new VibeDosSession(vm) });
+	}
 	if (configuredEngine === 'v86') {
 		return new V86Session(vm);
 	}
@@ -155,6 +159,7 @@ import {
 import {
 	computeClampedWindowBounds,
 	computeGuestAutoResizeTarget,
+	computeGuestResizeHintDelay,
 	computeGuestCanvasFit,
 	getCrtDisplaySize,
 	guestSupportsDynamicResize,
@@ -1881,11 +1886,12 @@ export function launchVmRuntime(
 					guestResizeHintTimer = 0;
 				}
 				// the first size of a drag goes out at once; while the drag continues the guest
-				// gets at most one mode change per 100 ms and always the final size
-				if (immediate || sinceLast >= 100) {
+				// gets at most one mode change per 50 ms and always the final size
+				const hintDelay = computeGuestResizeHintDelay(sinceLast, immediate);
+				if (hintDelay <= 0) {
 					flush();
 				} else {
-					guestResizeHintTimer = window.setTimeout(flush, 100 - sinceLast);
+					guestResizeHintTimer = window.setTimeout(flush, hintDelay);
 				}
 			};
 

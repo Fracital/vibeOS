@@ -5,6 +5,8 @@ import {
 	computeClampedWindowBounds,
 	computeGuestAutoResizeTarget,
 	computeGuestCanvasFit,
+	computeGuestResizeHintDelay,
+	GUEST_RESIZE_HINT_INTERVAL_MS,
 	getCrtDisplaySize,
 	guestSupportsDynamicResize,
 	resolveGuestCanvasScaleMode,
@@ -199,8 +201,9 @@ test('Windows 3.1 and other fixed-resolution guests always scale via fit on wind
 	});
 	assert.equal(win31Fill, 'fill');
 
-	// Dynamic guests (WinXP) stay 'fixed' at 1:1 while waiting for VMMDev mode-set when not overflowing
-	const xpLarger = resolveGuestCanvasScaleMode({
+	// Dynamic guests (WinXP/Win7/Win10) also use 'fit' when Auto-resize Guest Display is on
+	// so the live canvas scales at 0 ms while Explorer/DWM finishes its VMMDev mode-set.
+	const xpAutoResize = resolveGuestCanvasScaleMode({
 		osFamily: 'winxp',
 		presetKey: 'vibedos-winxp',
 		scaledMode: false,
@@ -208,5 +211,42 @@ test('Windows 3.1 and other fixed-resolution guests always scale via fit on wind
 		autoResizeGuest: true,
 		overflowsViewport: false,
 	});
-	assert.equal(xpLarger, 'fixed');
+	assert.equal(xpAutoResize, 'fit');
+
+	// Dynamic guests stay 'fixed' at 1:1 when Auto-resize Guest Display is off and not overflowing.
+	const xpManualZoom = resolveGuestCanvasScaleMode({
+		osFamily: 'winxp',
+		presetKey: 'vibedos-winxp',
+		scaledMode: false,
+		seamlessMode: false,
+		autoResizeGuest: false,
+		overflowsViewport: false,
+	});
+	assert.equal(xpManualZoom, 'fixed');
+
+	// DOS (msdos, freedos, drdos) text mode 720x400 always scales via 'fit' when Auto-resize is on.
+	assert.equal(guestSupportsDynamicResize('dos', 'vibedos-drdos'), false);
+	assert.equal(guestSupportsDynamicResize('other', 'drdos'), false);
+	const dosFit = resolveGuestCanvasScaleMode({
+		osFamily: 'dos',
+		presetKey: 'vibedos-msdos',
+		scaledMode: false,
+		seamlessMode: false,
+		autoResizeGuest: true,
+		overflowsViewport: false,
+	});
+	assert.equal(dosFit, 'fit');
+	const dosTextUpscale = computeGuestCanvasFit(1440, 900, 720, 400, dosFit);
+	assert.equal(dosTextUpscale.allowScroll, false);
+	assert.equal(dosTextUpscale.cssWidth, 1440);
+	assert.equal(dosTextUpscale.cssHeight, 800);
+});
+
+test('guest resize hint delay is 0 ms for maximize/restore and tightly spaced during drags', () => {
+	assert.ok(GUEST_RESIZE_HINT_INTERVAL_MS >= 40 && GUEST_RESIZE_HINT_INTERVAL_MS <= 60);
+	assert.equal(computeGuestResizeHintDelay(0, true), 0);
+	assert.equal(computeGuestResizeHintDelay(10, true), 0);
+	assert.equal(computeGuestResizeHintDelay(1000, false), 0);
+	assert.equal(computeGuestResizeHintDelay(GUEST_RESIZE_HINT_INTERVAL_MS, false), 0);
+	assert.equal(computeGuestResizeHintDelay(20, false), GUEST_RESIZE_HINT_INTERVAL_MS - 20);
 });

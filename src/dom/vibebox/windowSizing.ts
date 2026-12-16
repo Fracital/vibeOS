@@ -344,7 +344,7 @@ export function guestSupportsDynamicResize(osFamily: string, presetKey?: string)
 	if (osFamily === 'dos' || osFamily === 'win31' || osFamily === 'win95' || osFamily === 'win98') {
 		return false;
 	}
-	if (presetKey && /winnt3|winnt4|win101|win203|win30|win31|win95|win98|winme|msdos|freedos/i.test(presetKey)) {
+	if (presetKey && /winnt3|winnt4|win101|win203|win30|win31|win95|win98|winme|msdos|freedos|drdos/i.test(presetKey)) {
 		return false;
 	}
 	return true;
@@ -361,15 +361,28 @@ export interface GuestScaleModeInput {
 
 /**
  * Resolves the effective canvas scaling mode for a vibeBox VM viewport.
- * Fixed-resolution guests (like Windows 3.1) always use 'fit' when Auto-resize Guest Display
- * is enabled so resizing or maximizing the vibeBox window scales the guest display smoothly
- * with exact aspect ratio instead of staying stuck at 640x480.
+ * When Auto-resize Guest Display is enabled, both fixed-resolution guests (DOS, Win 1.x-ME,
+ * NT 3/4) and dynamic guests (WinXP/7/8.1/10/11) use 'fit' so the live canvas scales
+ * immediately (0 ms CSS fit) on every resize frame; dynamic guests also send a VMMDev
+ * mode-set hint and snap to 1:1 native resolution once Explorer/DWM finishes resizing.
  */
 export function resolveGuestCanvasScaleMode(input: GuestScaleModeInput): GuestCanvasFitMode {
 	if (input.scaledMode && !input.seamlessMode) return 'fill';
-	const dynamicResize = guestSupportsDynamicResize(input.osFamily, input.presetKey);
-	if (input.seamlessMode || input.overflowsViewport || (!dynamicResize && input.autoResizeGuest)) {
+	if (input.seamlessMode || input.overflowsViewport || input.autoResizeGuest) {
 		return 'fit';
 	}
 	return 'fixed';
+}
+
+/** Minimum gap between two guest mode-set hints while a window edge is being dragged. */
+export const GUEST_RESIZE_HINT_INTERVAL_MS = 50;
+
+/**
+ * Delay before sending a guest resize hint. Maximize, restore and the first size of a
+ * drag go out at once (0 ms); later sizes of a drag are spaced by the tight interval.
+ * The canvas itself is rescaled synchronously on every frame and never waits on this.
+ */
+export function computeGuestResizeHintDelay(sinceLastMs: number, immediate: boolean): number {
+	if (immediate) return 0;
+	return Math.max(0, GUEST_RESIZE_HINT_INTERVAL_MS - sinceLastMs);
 }

@@ -2622,10 +2622,18 @@ class VibeDosHostApp {
 		requestAnimationFrame(() => {
 			this.frameRafPending = false;
 			if (token !== this.frameWaitToken || !this.sharedBridge?.isShared) return;
-			const meta = this.sharedBridge.readFrameMeta();
+			const bridge = this.sharedBridge;
+			let meta = bridge.readFrameMeta();
+			// the worker may publish while the meta is read: a dirty band from one frame paired
+			// with another frame's sequence leaves the rows of the skipped band stale on screen
+			let torn = bridge.readFrameMeta().seq !== meta.seq;
+			if (torn) {
+				meta = bridge.readFrameMeta();
+				torn = bridge.readFrameMeta().seq !== meta.seq;
+			}
 			if (this.running && !this.paused && this.visible && !document.hidden && meta.seq !== this.lastFrameSeq) {
 				if (meta.width > 0 && meta.height > 0) {
-					const consecutive = this.lastFrameSeq !== 0 && meta.seq === this.lastFrameSeq + 1;
+					const consecutive = !torn && this.lastFrameSeq !== 0 && meta.seq === this.lastFrameSeq + 1;
 					if (consecutive) {
 						this.blitSharedFrame(meta.width, meta.height, meta.dirtyY0, meta.dirtyY1);
 					} else {

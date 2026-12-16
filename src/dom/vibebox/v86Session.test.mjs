@@ -395,3 +395,100 @@ test('v86Session clamps memory <= 512MB, wraps .vext.br in V86VextBlockBuffer, f
 	assert.match(dlErr, /404/);
 	await s.destroy();
 });
+
+test('v64 backend: Long Mode config, extended memory, 64-bit presets allowed, falls back when not vendored', async () => {
+	const { buildV86Config: build, createV64Session, V64_MISSING_MESSAGE } = await import('./v86Session.ts');
+	const vm = makeTestVm({ id: 'vibedos-tiny11', name: 'Tiny 11', osFamily: 'win11', presetKey: 'vibedos-tiny11', memoryMb: 6144 });
+	const cfg = build(vm, { backend: 'v64' });
+	assert.equal(cfg.long_mode, true);
+	assert.match(cfg.wasm_path, /scripts\/v64\/v64\.wasm$/);
+	assert.equal(cfg.memory_size, 3072 * 1024 * 1024);
+	assert.equal(cfg.extended_memory_size, 3072 * 1024 * 1024);
+	assert.equal(build(makeTestVm(), { backend: 'v86' }).long_mode, undefined);
+
+	// vendored: boots v64 with injected constructor, no fallback, 64-bit preset accepted
+	const mock = createMockV86();
+	const ok = createV64Session(vm, { createV86: () => mock });
+	await ok.start({}, {});
+	assert.equal(ok.getActiveEngine(), 'v64');
+	await ok.destroy();
+
+	// not vendored + fallback: delegates to the fallback session
+	let fbStarted = 0;
+	const fallback = { start: async () => { fbStarted++; }, getActiveEngine: () => 'ts' };
+	const fb = createV64Session(vm, { probeAsset: async () => false, createFallback: () => fallback });
+	await fb.start({}, {});
+	assert.equal(fbStarted, 1);
+	assert.equal(fb.getActiveEngine(), 'ts');
+
+	// not vendored, no fallback: actionable error
+	let err = '';
+	const bare = createV64Session(vm, { probeAsset: async () => false });
+	await assert.rejects(() => bare.start({}, { onError: (m) => { err = m; } }), /not vendored/);
+	assert.equal(err, V64_MISSING_MESSAGE);
+});
+
+test('v86 worker protocol: serializes options, maps keys and text to scancodes', async () => {
+	const p = await import('./v86WorkerProtocol.ts');
+	const { V86VextBlockBuffer: Vext } = await import('./v86Session.ts');
+	const opts = {
+		wasm_path: '/scripts/v86/v86.wasm',
+		bios: { url: '/b.bin' },
+		screen_container: { nodeType: 1 },
+		hda: new Vext('/d/winxp.vext.br', 1024),
+		cdrom: { url: '/c.iso', async: true },
+		initial_state: { buffer: new ArrayBuffer(8) },
+		network_relay_url: 'wss://relay.example/wisp/',
+	};
+	const { options, transfer } = p.serializeV86Options(opts, 'https://host.example/app/');
+	assert.equal('screen_container' in options, false);
+	assert.equal(options.wasm_path, 'https://host.example/scripts/v86/v86.wasm');
+	assert.deepEqual(options.hda, { __vext: true, url: 'https://host.example/d/winxp.vext.br', size: 1024 });
+	assert.equal(options.cdrom.url, 'https://host.example/c.iso');
+	assert.equal(options.network_relay_url, 'wss://relay.example/wisp/');
+	assert.equal(options.disable_keyboard, true);
+	assert.equal(options.disable_mouse, true);
+	assert.deepEqual(transfer, []);
+	structuredClone(options);
+
+	assert.deepEqual(p.scancodesForKey('KeyA', true), [0x1e]);
+	assert.deepEqual(p.scancodesForKey('KeyA', false), [0x9e]);
+	assert.deepEqual(p.scancodesForKey('ArrowUp', true), [0xe0, 0x48]);
+	assert.deepEqual(p.scancodesForKey('Delete', false), [0xe0, 0xd3]);
+	assert.equal(p.scancodesForKey('Nope', true), null);
+	assert.deepEqual(p.scancodesForText('a'), [0x1e, 0x9e]);
+	assert.deepEqual(p.scancodesForText('A'), [0x2a, 0x1e, 0x9e, 0xaa]);
+	assert.deepEqual(p.scancodesForText('!'), [0x2a, 0x02, 0x82, 0xaa]);
+});
+
+test('V86Session uses the worker emulator when available and falls back to the main thread when it fails', async () => {
+	const { V86Session: S } = await import('./v86Session.ts');
+	const prevDoc = globalThis.document;
+	const mkEl = () => ({ style: {}, appendChild() {}, set innerHTML(_v) {}, focus() {} });
+	globalThis.document = { head: mkEl(), createElement: () => mkEl(), addEventListener() {}, removeEventListener() {}, pointerLockElement: null };
+	try {
+		const mock = createMockV86();
+		let started = 0;
+		const ok = new S(makeTestVm(), {
+			createWorkerEmulator: () => Object.assign(mock, { start: async () => { started++; } }),
+		});
+		const host = mkEl();
+		await ok.start(host, {});
+		assert.equal(started, 1);
+		assert.equal(ok.isRunningInWorker(), true);
+		await ok.destroy();
+
+		// worker init failure: no createV86 and no real libv86 means the main-thread path also fails,
+		// so inject createV86 through a second session that proves the worker path is skipped
+		const fb = new S(makeTestVm(), { createV86: () => createMockV86(), createWorkerEmulator: () => { throw new Error('no worker'); } });
+		await fb.start(host, {});
+		assert.equal(fb.isRunningInWorker(), false);
+		await fb.destroy();
+
+		const bad = new S(makeTestVm(), { useWorker: true, createWorkerEmulator: () => ({ start: async () => { throw new Error('init failed'); } }) });
+		await assert.rejects(() => bad.start(host, {}));
+		assert.equal(bad.isRunningInWorker(), false);
+	} finally {
+		globalThis.document = prevDoc;
+	}
+});

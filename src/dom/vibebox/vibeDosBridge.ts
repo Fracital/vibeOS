@@ -2513,7 +2513,11 @@ export class VibeDosSession implements VmSession {
 			!force &&
 			this.lastSentGuestResize &&
 			this.lastSentGuestResize.width === this.pendingGuestResize.width &&
-			this.lastSentGuestResize.height === this.pendingGuestResize.height
+			this.lastSentGuestResize.height === this.pendingGuestResize.height &&
+			// a request the guest never reached (dropped while a previous mode-set was in
+			// flight or before the driver was ready) must be sendable again
+			this.nativeWidth === this.pendingGuestResize.width &&
+			this.nativeHeight === this.pendingGuestResize.height
 		) {
 			return;
 		}

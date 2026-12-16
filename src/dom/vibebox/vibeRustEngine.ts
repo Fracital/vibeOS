@@ -1484,6 +1484,7 @@ export class VibeRustSession implements VmSession {
 
 	// the runtime sizes .vibebox-screen from getNativeDisplaySize and the canvas fills it
 	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {
+		this.placeOverlay();
 		requestAnimationFrame(() => this.placeOverlay());
 	}
 

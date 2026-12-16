@@ -6,12 +6,12 @@ export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted'
 
 export type VmEngine = 'vibedos';
 
-export type VibeBoxEngine = 'ts' | 'v86' | 'rust' | 'native';
+export type VibeBoxEngine = 'ts' | 'v86' | 'v64' | 'rust' | 'native';
 export type SwitchableNativeEngine = VibeBoxEngine;
 export type VibeDosEngine = VibeBoxEngine;
 
 export function isVibeDosEngine(value: unknown): value is VibeDosEngine {
-	return value === 'ts' || value === 'v86' || value === 'rust' || value === 'native';
+	return value === 'ts' || value === 'v86' || value === 'v64' || value === 'rust' || value === 'native';
 }
 
 export function isVibeNativeHost(): boolean {
@@ -21,6 +21,7 @@ export function isVibeNativeHost(): boolean {
 export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
 	ts: 'vibeDOS WASM JIT',
 	v86: 'v86',
+	v64: 'v64 (x86-64 WASM)',
 	rust: 'vibeDOS Rust',
 	native: 'vibeDOS Native',
 };
@@ -28,6 +29,7 @@ export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
 export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
 	ts: '',
 	v86: '',
+	v64: '',
 	rust: '',
 	native: '',
 };
@@ -44,6 +46,8 @@ export function vibeDosDisplayEngineInfo(
 	const runtimeDesc =
 		eng === 'v86'
 			? 'v86 WASM JIT + HLE'
+			: eng === 'v64'
+				? 'v64 x86-64 WASM'
 			: eng === 'ts'
 				? 'vibeDOS WASM JIT'
 				: eng === 'rust'

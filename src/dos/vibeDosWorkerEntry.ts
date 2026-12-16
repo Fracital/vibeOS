@@ -1667,6 +1667,7 @@ export class VibeDosDedicatedWorker {
 			// through their Winsock calls (guestWinsockHle.ts)
 			machine.guestKernelHle.winsock.setNetwork({ httpFetcher: hostFetch, wispUrl: this.lastWispUrl });
 			machine.netNic.onRxIrq = () => this.wakeNow();
+			machine.vmmDev.onIrqRaised = () => this.wakeNow();
 			this.netStatsTimer ??= setInterval(() => {
 				if (this.paused || !this.running) return;
 				const net = this.wispNet?.getStats();
@@ -2532,6 +2533,7 @@ export class VibeDosDedicatedWorker {
 		const { width, height } = this.pendingDisplayResize;
 		this.pendingDisplayResize = null;
 		this.machine.requestDisplayResize(width, height);
+		this.wakeNow();
 	}
 
 	private setSplashHold(kind: WindowsBootSplashKind | null): void {

@@ -270,3 +270,13 @@ test('createVmSession honors explicit engine requests, rustEngine.force, and 64-
 		delete globalThis.__vibeNativeLaunchXfceApp;
 	}
 });
+
+test('v64 engine is a valid VibeDosEngine with label and routes through createVmSession', async () => {
+	const m = await import('./model.ts');
+	const { createVmSession } = await import('./runtime.ts');
+	assert.equal(m.isVibeDosEngine('v64'), true);
+	assert.equal(m.vibeDosEngineOf({ vibeDosEngine: 'v64' }), 'v64');
+	assert.equal(m.VIBEDOS_ENGINE_LABELS.v64, 'v64 (x86-64 WASM)');
+	const vm = m.vibeBoxStore.listVms?.()[0] ?? { id: 'v64-x', name: 'Tiny 11', osFamily: 'win11', memoryMb: 2048, vibeDosEngine: 'v64' };
+	assert.equal(createVmSession({ ...vm, vibeDosEngine: 'v64' }).getActiveEngine(), 'v64');
+});

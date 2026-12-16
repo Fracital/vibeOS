@@ -723,14 +723,14 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const engineCombo = new QComboBox();
 	const is64Bit = is64BitOnlyV86Preset(draft);
 	const engineOrder: VibeDosEngine[] = is64Bit
-		? ['ts', 'rust', 'native']
+		? ['ts', 'v64', 'rust', 'native']
 		: ['ts', 'v86', 'rust', 'native'];
 	for (const eng of engineOrder) {
 		const label = eng === 'v86' ? 'v86 (32-bit x86)' : VIBEDOS_ENGINE_LABELS[eng];
 		engineCombo.addItem(label, eng);
 	}
 	const rawInitialEngine = vibeDosEngineOf(draft);
-	const initialEngine: VibeDosEngine = is64Bit && rawInitialEngine === 'v86' ? 'ts' : rawInitialEngine;
+	const initialEngine: VibeDosEngine = (is64Bit ? rawInitialEngine === 'v86' : rawInitialEngine === 'v64') ? 'ts' : rawInitialEngine;
 	draft.vibeDosEngine = initialEngine;
 	engineCombo.setCurrentData(initialEngine);
 	engineCombo.setToolTip(
@@ -740,7 +740,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	);
 	engineCombo.currentIndexChanged.connect(() => {
 		const selected = engineCombo.currentData();
-		if (selected === 'ts' || selected === 'v86' || selected === 'rust' || selected === 'native') {
+		if (selected === 'ts' || selected === 'v86' || selected === 'v64' || selected === 'rust' || selected === 'native') {
 			draft.vibeDosEngine = selected;
 		}
 	});

@@ -1624,6 +1624,11 @@ export class X64WasmJit {
 	private readonly jsTlbFlags = new Uint8Array(2048);
 	// Dedicated fast exec TLB with O(1) generation-counter flush for code page translations.
 	private readonly execTlbVpn = new BigUint64Array(EXEC_TLB_SLOTS);
+	// Number mirrors of execTlbVpn / execTlbPhys (low 32 bits) for the BigInt-free cold-miss fast path.
+	private readonly execTlbVpnN = new Float64Array(EXEC_TLB_SLOTS);
+	private readonly execTlbPhysLo = new Uint32Array(EXEC_TLB_SLOTS);
+	// 1 when any block was installed or attempted for a hit-table slot (conservative; cleared on cache flush).
+	private readonly slotKnown = new Uint8Array(HIT_TABLE_SLOTS);
 	private readonly execTlbPhys = new BigUint64Array(EXEC_TLB_SLOTS);
 	private readonly execTlbGen = new Uint32Array(EXEC_TLB_SLOTS);
 	private execTlbCurGen = 1;
@@ -1888,6 +1893,7 @@ export class X64WasmJit {
 			this.pendingCompiles.clear();
 			this.hitTags.fill(0);
 			this.hitCounts.fill(0);
+			this.slotKnown.fill(0);
 			this.cacheGen++;
 			this.stats.cacheFlushes++;
 		}
@@ -2195,7 +2201,9 @@ export class X64WasmJit {
 		}
 		const paddr = this.engine.mmu.translate(vaddr, 'exec', isUser ? 3 : 0);
 		this.execTlbVpn[slot] = vpn;
+		this.execTlbVpnN[slot] = Number(vpn);
 		this.execTlbPhys[slot] = paddr & ~0xFFFn;
+		this.execTlbPhysLo[slot] = Number(BigInt.asUintN(32, paddr & ~0xFFFn));
 		this.execTlbGen[slot] = expectGen;
 		return paddr;
 	}
@@ -2443,6 +2451,24 @@ export class X64WasmJit {
 			return fb;
 		}
 
+		// BigInt-free cold-miss fast path: if no block was ever installed or attempted in this hit-table
+		// slot, there is nothing to look up, so only the hotness counter needs updating.
+		if (this.execTlbGen[eSlot] === expectGen && this.execTlbVpnN[eSlot] === Number(vpn)) {
+			const pl = (this.execTlbPhysLo[eSlot] | (lo32 & 0xFFF)) >>> 0;
+			const hs = (pl ^ (pl >>> 12)) & HIT_TABLE_MASK;
+			if (this.slotKnown[hs] === 0 && this.hotThreshold > 1) {
+				if (this.hitTags[hs] !== pl) {
+					this.hitTags[hs] = pl;
+					this.hitCounts[hs] = 1;
+					return null;
+				}
+				const h = this.hitCounts[hs] + 1;
+				if (h < this.hotThreshold) {
+					this.hitCounts[hs] = h;
+					return null;
+				}
+			}
+		}
 		let paddr: bigint;
 		let physPage: bigint;
 		if (this.execTlbGen[eSlot] === expectGen && this.execTlbVpn[eSlot] === vpn) {
@@ -2456,7 +2482,9 @@ export class X64WasmJit {
 			}
 			physPage = paddr & ~0xFFFn;
 			this.execTlbVpn[eSlot] = vpn;
+			this.execTlbVpnN[eSlot] = Number(vpn);
 			this.execTlbPhys[eSlot] = physPage;
+			this.execTlbPhysLo[eSlot] = Number(BigInt.asUintN(32, physPage));
 			this.execTlbGen[eSlot] = expectGen;
 		}
 		if (
@@ -2532,6 +2560,7 @@ export class X64WasmJit {
 			});
 			if (scheduled === null && !this.pendingCompiles.has(uncompKey)) {
 				this.uncompilable.add(uncompKey);
+			this.slotKnown[hitSlot] = 1;
 			}
 			return null;
 		}
@@ -2550,6 +2579,7 @@ export class X64WasmJit {
 		}
 		if (!compiled) {
 			this.uncompilable.add(uncompKey);
+			this.slotKnown[hitSlot] = 1;
 			return null;
 		}
 		this.installCompiledBlock(compiled, paddr, physPage, fastSlot);
@@ -2565,6 +2595,7 @@ export class X64WasmJit {
 		if (this.blocks.size + this.blocksAlias.size >= MAX_CACHE_BLOCKS) {
 			this.evictOldestBlocks(MAX_CACHE_BLOCKS >>> 2);
 		}
+		{ const pl = Number(BigInt.asUintN(32, paddr)); this.slotKnown[(pl ^ (pl >>> 12)) & HIT_TABLE_MASK] = 1; }
 		if (!this.blocks.has(paddr)) {
 			compiled.key = '';
 			this.blocks.set(paddr, compiled);

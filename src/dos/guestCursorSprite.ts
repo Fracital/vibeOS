@@ -31,7 +31,12 @@ export interface GuestCursorFrameResult {
 const RGB = 0x00ffffff;
 // every Windows cursor up to Aero fits in 64x64 with its hotspot inside
 const MAX_SPRITE = 64;
-const BOX = MAX_SPRITE;
+// Pixels this far from a recent kernel position are kept out of the cached background. A
+// bigger box leaves the background stale wherever the guest repaints inside it while the
+// cursor rests (an icon highlight, a window opening), and erasing the cursor later over that
+// spot paints the old pixels back as corruption. 32 covers every standard cursor; larger
+// learned or known sprites widen it (see backgroundReach).
+const MIN_BOX = 32;
 const RECENT_POSITIONS = 6;
 const MAX_LIBRARY = 48;
 // a learned sprite is trusted only after it reappears this far from where it was learned,
@@ -331,6 +336,22 @@ export class GuestCursorSpriteTracker {
 		result.sprite = sprite;
 	}
 
+	// how far from a kernel position any sprite we know of can reach, never below MIN_BOX
+	private backgroundReach(): number {
+		let reach = MIN_BOX;
+		const consider = (s: GuestCursorSprite | null): void => {
+			if (!s) return;
+			const r =
+				Math.max(s.hotX, s.width - s.hotX, s.hotY, s.height - s.hotY) + 4;
+			if (r > reach) reach = r;
+		};
+		consider(this.active);
+		consider(this.known);
+		consider(this.tentative ? this.tentative.sprite : null);
+		for (const s of this.library) consider(s);
+		return Math.min(reach, MAX_SPRITE);
+	}
+
 	// keep the last known pixels behind the cursor: copy dirty rows, skipping the boxes the
 	// sprite may cover around the recent kernel positions (the guest draws with some lag)
 	private updateBackground(fb: Uint32Array, y0: number, y1: number): void {
@@ -339,6 +360,7 @@ export class GuestCursorSpriteTracker {
 		if (!bg || !valid) return;
 		const w = this.width;
 		const cuts: Array<[number, number]> = [];
+		const BOX = this.backgroundReach();
 		for (let y = y0; y < y1; y++) {
 			cuts.length = 0;
 			for (const p of this.recent) {
