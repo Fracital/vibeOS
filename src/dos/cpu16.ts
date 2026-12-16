@@ -248,6 +248,7 @@ export class Cpu16 {
 	cpl = 0;
 
 	halted = false;
+	private idleHaltResume = false;
 	terminated = false;
 	exitCode = 0;
 	cycles = 0;
@@ -255,6 +256,7 @@ export class Cpu16 {
 	private _cpuCount = 1;
 	private _cpuidMaxBasicLeaf: number | undefined = undefined;
 	hyperv: HyperVEnlightenments | null = null;
+	onHostLaunchCpuid: ((subleaf: number) => { eax: number; ebx: number; ecx: number; edx: number } | null) | null = null;
 	hvRefTscPage: HyperVReferenceTscPage | null = null;
 	hvApicAssistPage: HyperVApicAssistPage | null = null;
 	localApic: { hasPendingInterrupt(): boolean; takePendingVector(): number } | null = null;
@@ -981,7 +983,12 @@ export class Cpu16 {
 			getXcr0: () => (this.longMode64Active ? this.x64.xcr0 : this.xsaveState.xcr0),
 			getXss: () => this.msrBank.xss,
 			hypervisorPresent: false,
-			onHyperVCpuid: (leaf) => this.hyperv?.cpuid(leaf) ?? null,
+			onHyperVCpuid: (leaf, sub) => {
+				if (leaf === 0x40000099 && this.onHostLaunchCpuid) {
+					return this.onHostLaunchCpuid(sub);
+				}
+				return this.hyperv?.cpuid(leaf) ?? null;
+			},
 		});
 	}
 
@@ -1065,6 +1072,7 @@ export class Cpu16 {
 		this.tr = makeNullSystemSeg();
 		this.cpl = 0;
 		this.halted = false;
+		this.idleHaltResume = false;
 		this.terminated = false;
 		this.exitCode = 0;
 		this.cycles = 0;
@@ -1397,6 +1405,7 @@ export class Cpu16 {
 		};
 		this.cpl = state.cpl & 3;
 		this.halted = Boolean(state.halted);
+		this.idleHaltResume = false;
 		this.terminated = Boolean(state.terminated);
 		this.exitCode = state.exitCode | 0;
 		this.cycles = state.cycles;
@@ -3062,6 +3071,26 @@ export class Cpu16 {
 		this.fetchPtr = -1;
 		this.fetchEndPtr = -1;
 		this.eip = faultEip >>> 0;
+		// Windows 98 without APM loops VMPoll.VXD (INT 2Fh AX=1607h BX=0018h CX=0000h)
+		// via a V86 #UD callback when idle. Halt once until the next IRQ wakes the guest,
+		// then let the resumed #UD return cleanly to VMM32.
+		if (
+			err.vector === 6 &&
+			(this.eflags & FLAG_VM) !== 0 &&
+			(this.eflags & FLAG_IF) !== 0 &&
+			(this.regs[REG_EAX] & 0xFFFF) === 0x1607 &&
+			(this.regs[REG_EBX] & 0xFFFF) === 0x0018 &&
+			(this.regs[REG_ECX] & 0xFFFF) === 0 &&
+			!this.memory.hasPendingIrq() &&
+			!(this.localApic !== null && this.localApic.hasPendingInterrupt())
+		) {
+			if (!this.idleHaltResume) {
+				this.idleHaltResume = true;
+				this.halted = true;
+				return;
+			}
+			this.idleHaltResume = false;
+		}
 		if (!this.pmode) {
 			this.softwareInterrupt(err.vector, false);
 			return;
@@ -4451,7 +4480,31 @@ export class Cpu16 {
 			case 0xCA: this.farRet(this.fetch16()); return;
 			case 0xCB: this.farRet(0); return;
 			case 0xCC: this.softwareInterrupt(3, true); return;
-			case 0xCD: this.softwareInterrupt(this.fetch8(), true); return;
+			case 0xCD: {
+				const vec = this.fetch8();
+				// Windows 3.1 KRNL386 calls INT 2Fh AX=1689h in a tight idle loop.
+				// Halt once before dispatching so the CPU sleeps until the next IRQ,
+				// then executes INT 2Fh normally upon wakeup.
+				if (
+					vec === 0x2F &&
+					(this.regs[REG_EAX] & 0xFFFF) === 0x1689 &&
+					(this.eflags & FLAG_IF) !== 0 &&
+					!this.memory.hasPendingIrq() &&
+					!(this.localApic !== null && this.localApic.hasPendingInterrupt())
+				) {
+					if (!this.idleHaltResume) {
+						this.idleHaltResume = true;
+						this.fetchPtr = -1;
+						this.fetchEndPtr = -1;
+						this.eip = ((this.eip - 2) >>> 0) & (this.op32 ? 0xFFFFFFFF : 0xFFFF);
+						this.halted = true;
+						return;
+					}
+					this.idleHaltResume = false;
+				}
+				this.softwareInterrupt(vec, true);
+				return;
+			}
 			case 0xCE: if (this.getFlag(FLAG_OF)) this.softwareInterrupt(4, true); return;
 			case 0xCF: { // IRET / IRETD
 				this.fetchPtr = -1;

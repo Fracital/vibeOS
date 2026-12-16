@@ -803,8 +803,8 @@ export class CpuIdController {
 		const fn = leaf >>> 0;
 		const sub = subleaf >>> 0;
 
-		// Hyper-V range 0x40000000..0x4000000A
-		if (fn >= 0x40000000 && fn <= 0x4000000A) {
+		// Hypervisor range 0x40000000..0x400000FF (Hyper-V 0x40000000..0x4000000A + vibeOS 0x40000099)
+		if (fn >= 0x40000000 && fn <= 0x400000FF) {
 			if (this.onHyperVCpuid) {
 				const delegated = this.onHyperVCpuid(fn, sub);
 				if (delegated !== null) {

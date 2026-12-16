@@ -2206,11 +2206,19 @@ export function launchVmRuntime(
 					lastObservedVpW > 0 &&
 					lastObservedVpH > 0 &&
 					(Math.abs(vpW - lastObservedVpW) > 1 || Math.abs(vpH - lastObservedVpH) > 1);
+				const readyForUserResize =
+					emulatorReady &&
+					!restoreOverlayActive &&
+					!osBootSplash?.isVisible() &&
+					!preBootCoverActive;
 				if (
 					!windowHandle.isMaximized() &&
 					!fullscreenMode &&
 					!seamlessMode &&
-					(activelyResizing || (!adjustingWindowSize && (winSizeChanged || (winW === 0 && vpSizeChanged))))
+					(activelyResizing ||
+						(readyForUserResize &&
+							!adjustingWindowSize &&
+							(winSizeChanged || (winW === 0 && vpSizeChanged))))
 				) {
 					userResizedWindow = true;
 				}
@@ -5249,6 +5257,10 @@ export function launchVmRuntime(
 							if (closed) return;
 							windowHandle.focus();
 						},
+						onHostLaunchApp: (appId) => {
+							if (closed || !appId) return;
+							api.openApp?.(appId);
+						},
 						onProgress: (label, fraction) => {
 							if (closed) return;
 							const pct = Math.round(fraction * 100);
@@ -5294,6 +5306,10 @@ export function launchVmRuntime(
 											if (!userResizedWindow) {
 												lastGuestResizeW = 0;
 												lastGuestResizeH = 0;
+												lastObservedWinW = 0;
+												lastObservedWinH = 0;
+												lastObservedVpW = 0;
+												lastObservedVpH = 0;
 												syncWindowToGuest(true);
 											} else {
 												applyDisplayScale(true);

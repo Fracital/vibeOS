@@ -35,6 +35,7 @@ export type VibeDosGpuWorkerInMsg =
 		vramMb?: number;
 	}
 	| { type: 'reset' }
+	| { type: 'redraw' }
 	| { type: 'set-active'; active: boolean }
 	| { type: 'set-filter'; filter: VibeDosGpuFilter }
 	| { type: 'set-shader-mode'; mode: VibeDosShaderMode }
@@ -533,6 +534,16 @@ class VibeDosGpuRenderer {
 			case 'reset': {
 				this.lastSeq = 0;
 				this.shadowValid = false;
+				return;
+			}
+
+			case 'redraw': {
+				if (this.backend && this.bridge) {
+					const presented = this.presentLatestIfChanged();
+					if (!presented && this.hasRenderedFrame) {
+						this.drawCurrentTexture();
+					}
+				}
 				return;
 			}
 

@@ -73,6 +73,8 @@ const POLL_INTERVAL_ARMED: u64 = 50_000;
 const WAKE_NUDGE_INTERVAL: u64 = 500_000;
 /// Maximum number of ChangeDisplaySettings attempts before giving up on one request.
 const MAX_ATTEMPTS: u32 = 8;
+/// Maximum polls to defer a known non-shell NT process in favor of Explorer/Progman.
+const SHELL_PRIORITY_POLLS: u32 = 4;
 
 const HOOK_NAMES_NT: &[&str] = &[
 	"PeekMessageW",
@@ -93,6 +95,8 @@ const HOOK_NAMES_9X: &[&str] = &[
 
 #[derive(Clone, Debug)]
 struct ResizeRequest {
+	requested_width: u32,
+	requested_height: u32,
 	width: u32,
 	height: u32,
 	bpp: u32,
@@ -178,6 +182,23 @@ impl DisplayResizer {
 
 	/// Queues a guest display resize to `width` x `height` at `bpp`.
 	pub fn request(&mut self, hw: &mut Hw, width: u32, height: u32, bpp: u32) {
+		// Already at target with no in-flight call: cancel any stale pending resize and return.
+		if self.in_flight.is_none()
+			&& hw.svga.is_enabled()
+			&& hw.svga.xres == width
+			&& hw.svga.yres == height
+		{
+			self.disarm_all_hooks(hw);
+			self.pending = None;
+			return;
+		}
+		// Coalesce duplicate requests for the same target so rapid ResizeObserver events do not
+		// disarm hooks or reset polls/attempts/fallbacks.
+		if let Some(cur) = self.pending.as_ref() {
+			if cur.requested_width == width && cur.requested_height == height && cur.bpp == bpp {
+				return;
+			}
+		}
 		// If a previous request left hooks armed (not in-flight), disarm them cleanly first.
 		if self.in_flight.is_none() {
 			self.disarm_all_hooks(hw);
@@ -190,6 +211,8 @@ impl DisplayResizer {
 		}
 		let fallbacks = fallback_modes_for(width, height);
 		self.pending = Some(ResizeRequest {
+			requested_width: width,
+			requested_height: height,
 			width,
 			height,
 			bpp,
@@ -407,14 +430,15 @@ impl DisplayResizer {
 			|| proc_lower.ends_with("logonui.exe")
 		{
 			self.note(format!("skipping system process '{proc_name}' at {trap_va:#x}"));
+			self.since_poll = POLL_INTERVAL_ARMED;
 			return true;
 		}
 
-		// Prefer Explorer.EXE / Progman.EXE first (for up to 12 polls) so the shell desktop,
-		// wallpaper, and taskbar realign and repaint immediately ahead of background apps.
-		let is_shell_proc = proc_lower.ends_with("explorer.exe") || proc_lower.ends_with("progman.exe");
-		if !is_shell_proc && req.polls <= 12 {
+		// Prefer Explorer.EXE / Progman.EXE briefly on NT when a known non-shell process hits
+		// the hook first. Never defer on Win9x (no NT PEB) or when process name is unavailable.
+		if should_defer_non_shell(target_is_win9x, &proc_lower, req.polls) {
 			self.note(format!("deferring non-shell '{proc_name}' (poll #{}) so Explorer/Progman realigns first", req.polls));
+			self.since_poll = POLL_INTERVAL_ARMED;
 			return true;
 		}
 		// demand-page it cleanly as soon as we transfer Ring 3 RIP to it.
@@ -561,6 +585,8 @@ impl DisplayResizer {
 			// Only clear pending if no newer resize was queued while this call was in flight.
 			if self.pending.as_ref().is_some_and(|p| p.width == saved.width && p.height == saved.height) {
 				self.pending = None;
+			} else if self.pending.is_some() {
+				self.since_poll = POLL_INTERVAL_ARMED;
 			}
 		} else {
 			let mut note_msg = None;
@@ -604,6 +630,9 @@ impl DisplayResizer {
 			}
 			if let Some(msg) = note_msg {
 				self.note(msg);
+			}
+			if self.pending.is_some() {
+				self.since_poll = POLL_INTERVAL_ARMED;
 			}
 		}
 		true
@@ -670,6 +699,15 @@ impl DisplayResizer {
 			self.log.push(msg);
 		}
 	}
+}
+
+/// Returns true when a Ring 3 trap should briefly defer to Explorer/Progman.
+/// Never defers on Win95/98/Me (which lack an NT PEB) or when process name is unavailable.
+fn should_defer_non_shell(is_win9x: bool, proc_lower: &str, polls: u32) -> bool {
+	if is_win9x || proc_lower.is_empty() || polls > SHELL_PRIORITY_POLLS {
+		return false;
+	}
+	!(proc_lower.ends_with("explorer.exe") || proc_lower.ends_with("progman.exe"))
 }
 
 /// Builds a ranked fallback list of standard VBE modes that fit within `(w, h)`,
@@ -1939,5 +1977,58 @@ mod tests {
 		// Anchor remains 2560x1440
 		assert_eq!(read_phys_u32(&ram, vmi50_anchor + 0x08), Some(2560));
 		assert_eq!(read_phys_u32(&ram, vmi50_anchor + 0x0C), Some(1440));
+	}
+
+	#[test]
+	fn shell_priority_never_stalls_win9x_or_unknown_process() {
+		// Win95/98/Me have no NT PEB so proc_name is empty: never defer
+		assert!(!should_defer_non_shell(true, "", 1));
+		assert!(!should_defer_non_shell(true, "notepad.exe", 1));
+		// NT with unavailable process name: never defer
+		assert!(!should_defer_non_shell(false, "", 1));
+		// NT shell processes: never defer
+		assert!(!should_defer_non_shell(false, "explorer.exe", 1));
+		assert!(!should_defer_non_shell(false, "progman.exe", 1));
+		// NT non-shell app: defer briefly (up to SHELL_PRIORITY_POLLS), then proceed
+		assert!(should_defer_non_shell(false, "notepad.exe", 1));
+		assert!(should_defer_non_shell(false, "notepad.exe", SHELL_PRIORITY_POLLS));
+		assert!(!should_defer_non_shell(false, "notepad.exe", SHELL_PRIORITY_POLLS + 1));
+	}
+
+	#[test]
+	fn request_coalesces_duplicates_and_cancels_at_current_svga_size() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		m.board.hw.svga.enable = 1;
+		m.board.hw.svga.xres = 1024;
+		m.board.hw.svga.yres = 768;
+
+		let mut resizer = DisplayResizer::default();
+		resizer.request(&mut m.board.hw, 1280, 720, 32);
+		assert!(resizer.is_active());
+		resizer.pending.as_mut().unwrap().polls = 3;
+		resizer.pending.as_mut().unwrap().attempts = 1;
+
+		// Duplicate request for the same target must not reset polls or attempts.
+		resizer.request(&mut m.board.hw, 1280, 720, 32);
+		assert_eq!(resizer.pending.as_ref().unwrap().polls, 3);
+		assert_eq!(resizer.pending.as_ref().unwrap().attempts, 1);
+
+		// New target replaces pending and resets counters.
+		resizer.request(&mut m.board.hw, 1440, 900, 32);
+		assert_eq!(resizer.pending.as_ref().unwrap().width, 1440);
+		assert_eq!(resizer.pending.as_ref().unwrap().polls, 0);
+
+		// Request matching current SVGA size cancels pending cleanly when not in flight.
+		resizer.request(&mut m.board.hw, 1024, 768, 32);
+		assert!(!resizer.is_active());
 	}
 }

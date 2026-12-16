@@ -106,10 +106,12 @@ function createMockCache(initialEntries = {}) {
 	};
 }
 
-test('resolveVersionedSnapshotUrl appends ?h=<hash> for local manifest entries and preserves remote URLs', () => {
+test('resolveVersionedSnapshotUrl appends ?h=<hash> for local and remote manifest entries and preserves unmapped URLs', () => {
 	const manifest = {
 		'/vibedos-states/winxp.vds.br': '170004310f5f',
 		'/vibedos-states/winxp.aot.br': '1afe1a9a9bcc',
+		'https://pages.eli.gift/vibedos/states/win2k.vds.br': '6498dc7233aa',
+		'https://pages.eli.gift/vibedos/states/tiny7.vds.br': 'b501797d0a83',
 	};
 
 	const xp = resolveVersionedSnapshotUrl('/vibedos-states/winxp.vds.br', manifest);
@@ -123,9 +125,20 @@ test('resolveVersionedSnapshotUrl appends ?h=<hash> for local manifest entries a
 	const withExistingQuery = resolveVersionedSnapshotUrl('/vibedos-states/winxp.vds.br?foo=1&h=old000000000', manifest);
 	assert.equal(withExistingQuery.versionedUrl, '/vibedos-states/winxp.vds.br?foo=1&h=170004310f5f');
 
-	const remote = resolveVersionedSnapshotUrl('https://pages.eli.gift/vibedos/states/win2k.vds.br', manifest);
-	assert.equal(remote.versionedUrl, 'https://pages.eli.gift/vibedos/states/win2k.vds.br');
-	assert.equal(remote.hash, null);
+	const remoteMapped = resolveVersionedSnapshotUrl('https://pages.eli.gift/vibedos/states/win2k.vds.br', manifest);
+	assert.equal(remoteMapped.versionedUrl, 'https://pages.eli.gift/vibedos/states/win2k.vds.br?h=6498dc7233aa');
+	assert.equal(remoteMapped.hash, '6498dc7233aa');
+
+	const remoteWithQuery = resolveVersionedSnapshotUrl(
+		'https://pages.eli.gift/vibedos/states/tiny7.vds.br?h=000000000000',
+		manifest
+	);
+	assert.equal(remoteWithQuery.versionedUrl, 'https://pages.eli.gift/vibedos/states/tiny7.vds.br?h=b501797d0a83');
+	assert.equal(remoteWithQuery.hash, 'b501797d0a83');
+
+	const remoteUnmapped = resolveVersionedSnapshotUrl('https://pages.eli.gift/vibedos/states/other.vds.br', manifest);
+	assert.equal(remoteUnmapped.versionedUrl, 'https://pages.eli.gift/vibedos/states/other.vds.br');
+	assert.equal(remoteUnmapped.hash, null);
 
 	const unmapped = resolveVersionedSnapshotUrl('/vibedos-states/custom.vds.br', manifest);
 	assert.equal(unmapped.versionedUrl, '/vibedos-states/custom.vds.br');
@@ -299,19 +312,44 @@ test('fetchCachedSnapshotBytes falls back gracefully when manifest is unavailabl
 	}
 });
 
-test('generated public/vibedos-states/manifest.json is sorted and matches SHA-256 prefix', () => {
+test('evictStaleSnapshotCacheEntries deletes older and unversioned remote entries for the same origin and pathname only', async () => {
+	const cache = createMockCache({
+		'https://pages.eli.gift/vibedos/states/tiny7.vds.br': 'stale-unversioned',
+		'https://pages.eli.gift/vibedos/states/tiny7.vds.br?h=111111111111': 'stale-old-hash',
+		'https://pages.eli.gift/vibedos/states/tiny7.vds.br?h=b501797d0a83': 'current-hash',
+		'https://pages.eli.gift/vibedos/states/tiny10.vds.br?h=e3c4ea4d6824': 'other-remote',
+	});
+
+	const deleted = await evictStaleSnapshotCacheEntries(
+		cache,
+		'https://pages.eli.gift/vibedos/states/tiny7.vds.br?h=b501797d0a83',
+		'b501797d0a83'
+	);
+	assert.equal(deleted, 2);
+	assert.deepEqual(Array.from(cache.entries.keys()).sort(), [
+		'https://pages.eli.gift/vibedos/states/tiny10.vds.br?h=e3c4ea4d6824',
+		'https://pages.eli.gift/vibedos/states/tiny7.vds.br?h=b501797d0a83',
+	]);
+});
+
+test('generated public/vibedos-states/manifest.json is sorted and matches SHA-256 prefix for local and remote entries', () => {
 	const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 	const manifestPath = resolve(repoRoot, 'public/vibedos-states/manifest.json');
+	const remotePath = resolve(repoRoot, 'tooling/data/remote-state-hashes.json');
 	const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+	const remoteHashes = JSON.parse(readFileSync(remotePath, 'utf8'));
 	const keys = Object.keys(manifest);
 	assert.ok(keys.length > 0, 'manifest should contain snapshot entries');
 	const sorted = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 	assert.deepEqual(keys, sorted, 'manifest keys must be sorted deterministically');
 	for (const [k, v] of Object.entries(manifest)) {
-		assert.match(k, /^\/vibedos-states\/.+\.(?:vds|aot)\.br$/i);
+		assert.match(k, /^(?:\/vibedos-states\/|https?:\/\/.+\/).+\.(?:vds|aot)\.br$/i);
 		assert.match(v, /^[0-9a-f]{12}$/);
 	}
 	const winxpBytes = readFileSync(resolve(repoRoot, 'public/vibedos-states/winxp.vds.br'));
 	const expected = createHash('sha256').update(winxpBytes).digest('hex').slice(0, 12);
 	assert.equal(manifest['/vibedos-states/winxp.vds.br'], expected);
+	for (const [url, hash] of Object.entries(remoteHashes)) {
+		assert.equal(manifest[url], hash.slice(0, 12));
+	}
 });

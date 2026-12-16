@@ -395,8 +395,9 @@ function snapshotBaseOrigin(): string {
 		: 'http://localhost';
 }
 
-function extractLocalSnapshotManifestKey(stateImageUrl: string): string | null {
+function extractSnapshotManifestKey(stateImageUrl: string): string | null {
 	const trimmed = stateImageUrl.trim();
+	if (!trimmed) return null;
 	if (trimmed.startsWith('/vibedos-states/')) {
 		const q = trimmed.indexOf('?');
 		const h = trimmed.indexOf('#');
@@ -409,6 +410,9 @@ function extractLocalSnapshotManifestKey(stateImageUrl: string): string | null {
 		if (parsed.origin === origin && parsed.pathname.startsWith('/vibedos-states/')) {
 			return parsed.pathname;
 		}
+		if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+			return `${parsed.origin}${parsed.pathname}`;
+		}
 	} catch {
 		// Ignore unparseable URLs.
 	}
@@ -420,7 +424,7 @@ export function resolveVersionedSnapshotUrl(
 	manifest: Readonly<Record<string, string>>
 ): { baseUrl: string; versionedUrl: string; hash: string | null } {
 	const baseUrl = assetUrl(stateImageUrl);
-	const key = extractLocalSnapshotManifestKey(stateImageUrl);
+	const key = extractSnapshotManifestKey(stateImageUrl);
 	const hash =
 		key && Object.prototype.hasOwnProperty.call(manifest, key) && manifest[key]
 			? manifest[key]
@@ -2585,6 +2589,12 @@ export class VibeDosSession implements VmSession {
 
 		'guest-windows': (msg) => {
 			this.guestWindowsListener?.(msg.era, msg.windows);
+		},
+
+		'host-launch-app': (msg) => {
+			if (msg.appId) {
+				this.callbacks.onHostLaunchApp?.(msg.appId);
+			}
 		},
 
 		'mouse-status': (msg) => {

@@ -248,6 +248,7 @@ export type RunnerToHostMsg =
 	| { type: 'guest-windows'; era: GuestWindowEra | null; windows: GuestWindowInfo[] }
 	| { type: 'pointer-lock'; locked: boolean }
 	| { type: 'mic-demand'; active: boolean }
+	| { type: 'host-launch-app'; appId: string }
 	| { type: 'focus-request' }
 	| {
 		type: 'mouse-status';

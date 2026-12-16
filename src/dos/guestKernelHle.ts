@@ -1938,12 +1938,14 @@ export class GuestKernelHle {
 			// through the current address space or, when it maps no session space (an idle CPU runs
 			// in the System process), through a user-mode CR3 seen at an earlier poll
 			if (((cpu.mmu.cr0 & 0x80000001) >>> 0) === 0x80000001 && !cpu.isLongMode64()) {
+				const pollDelta = this.sinceWin32kPoll;
+				// Reset before scanning so non-NT paged guests (Win95/98/Me) do not rescan on every frame.
+				this.sinceWin32kPoll = 0;
 				const cur = this.spaceFor(cpu);
 				if (cpu.cpl === 3) this.noteSessionCr3(cur.paging.cr3);
 				const spaces = [cur, ...this.sessionCr3s.filter((c) => c !== cur.paging.cr3).map((c) => this.spaceFor(cpu, c))];
 				for (const space of spaces) {
-					if (this.win32k.poll(space, this.sinceWin32kPoll, () => win32kBaseFromModuleList(space, idtBaseFor(cpu), kpcrBase(cpu, space)))) {
-						this.sinceWin32kPoll = 0;
+					if (this.win32k.poll(space, pollDelta, () => win32kBaseFromModuleList(space, idtBaseFor(cpu), kpcrBase(cpu, space)))) {
 						break;
 					}
 				}

@@ -23,6 +23,12 @@ import { PRIORITY_BLOCKING } from './vmAssetScheduler';
 import { ensureVibeHotLoaded } from './core/vibeHot';
 import { computePaintedVideoRect, mapClientToGuestCoords } from './core/mouseSync';
 import { domCodeToPs2Scancodes, type GuestWindowInfo, type VibeDosSplashReleaseReason } from './vibeDosProtocol';
+import {
+	synthesizeVirtualFatDiskFromManifest,
+	trySynthesizeBuiltinVirtualDisk,
+	virtualFatManifestUrlFor,
+	type VirtualFatManifest,
+} from '../../dos/virtualFatDisk';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import type { WindowsBootSplashKind } from './osBootSplash';
 import type { RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
@@ -403,13 +409,42 @@ function formatGuestHwndHex(hwnd: number): string {
 
 type DiskPart = { type: 'diskVext'; drive: number; map: ArrayBuffer } | { type: 'diskWhole'; drive: number; bytes: ArrayBuffer };
 
-// a streamed (.vext) disk sends only its extent map: the worker fetches packs as the guest reads
+// a streamed (.vext) disk sends only its extent map: the worker fetches packs as the guest reads;
+// small extras disks synthesize their FAT12/FAT16 volume in memory from loose files or a manifest
 async function loadRustDisk(
 	slot: VmStorageSlot | undefined,
 	drive: number,
 	signal: AbortSignal,
 	onProgress: (label: string, fraction: number) => void
 ): Promise<DiskPart | null> {
+	const builtinVirtual = trySynthesizeBuiltinVirtualDisk(slot?.url);
+	if (builtinVirtual) {
+		onProgress(`Synthesizing ${slot?.label || 'virtual FAT disk'}...`, 0.9);
+		const whole =
+			builtinVirtual.byteOffset === 0 && builtinVirtual.byteLength === builtinVirtual.buffer.byteLength
+				? (builtinVirtual.buffer as ArrayBuffer)
+				: (builtinVirtual.slice().buffer as ArrayBuffer);
+		return { type: 'diskWhole', drive, bytes: whole };
+	}
+	const manifestUrl = virtualFatManifestUrlFor(slot?.url);
+	if (manifestUrl) {
+		try {
+			onProgress(`Synthesizing ${slot?.label || manifestUrl}...`, 0.3);
+			const manifestBytes = await fetchPersistedSmallAsset(assetUrl(manifestUrl), PRIORITY_BLOCKING, signal);
+			const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as VirtualFatManifest;
+			const synth = await synthesizeVirtualFatDiskFromManifest(manifest, (url) =>
+				fetchPersistedSmallAsset(assetUrl(url), PRIORITY_BLOCKING, signal)
+			);
+			const whole =
+				synth.byteOffset === 0 && synth.byteLength === synth.buffer.byteLength
+					? (synth.buffer as ArrayBuffer)
+					: (synth.slice().buffer as ArrayBuffer);
+			onProgress(`Synthesized ${slot?.label || manifestUrl}`, 1);
+			return { type: 'diskWhole', drive, bytes: whole };
+		} catch {
+			// Fall back to static disk image if manifest is unavailable
+		}
+	}
 	if (slot?.source === 'remote' && slot.url && isVextUrl(slot.url)) {
 		onProgress(`Loading ${slot.label || slot.url} extent map...`, 0.2);
 		const raw = await fetchPersistedSmallAsset(slot.url, PRIORITY_BLOCKING, signal);
@@ -720,6 +755,11 @@ export class VibeRustSession implements VmSession {
 			}
 			case 'cursorGuestOwned':
 				this.cursor.setGuestDrawsCursor(ev.active);
+				break;
+			case 'hostLaunchApp':
+				if (ev.appId) {
+					this.callbacks.onHostLaunchApp?.(ev.appId);
+				}
 				break;
 			case 'cursorShape': {
 				this.cursor.setGuestDrawsCursor(false);
@@ -1491,6 +1531,13 @@ export class VibeRustSession implements VmSession {
 	requestGuestResize(width: number, height: number): void {
 		const aligned = alignGuestDisplaySize(width, height);
 		if (!aligned) return;
+		if (
+			this.pendingGuestResize &&
+			this.pendingGuestResize.width === aligned.width &&
+			this.pendingGuestResize.height === aligned.height
+		) {
+			return;
+		}
 		this.pendingGuestResize = aligned;
 		if (this.worker) {
 			this.send({ type: 'displayResize', width: aligned.width, height: aligned.height });

@@ -112,6 +112,7 @@ export interface DesktopAPI {
 	openBrowser(url?: string): void;
 	openEmulator(profile?: string): void;
 	openAppManager(): void;
+	openApp?(appId: string): boolean;
 	installWebApp?(url: string, kind: 'stomp' | 'pwa', doc?: Document | null): Promise<void>;
 	changeWallpaper(value: string): void;
 	getWallpaper(): string;

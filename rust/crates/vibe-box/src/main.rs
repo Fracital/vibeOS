@@ -634,7 +634,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 					cfg.disks.push((*drive, Disk::new(Box::new(chunk_disk(spec)?), *drive, false)));
 					continue;
 				}
-				let img = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+				let img = read_or_synthesize_disk(p)?;
 				cfg.disks.push((*drive, Disk::new(Box::new(MemSource(img)), *drive, false)));
 			}
 			if let Some(v) = &o.vext {
@@ -679,7 +679,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 			let mut l = legacy::Legacy::new()?;
 			let t_load = t0.elapsed();
 			for (drive, p) in &o.disks {
-				let img = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+				let img = read_or_synthesize_disk(p)?;
 				l.attach_disk(*drive, &img)?;
 			}
 			if let Some(v) = &o.vext {
@@ -823,6 +823,25 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 	Ok(())
 }
 
+/// Loads a raw disk image from disk, or synthesizes a FAT12/FAT16 disk in memory
+/// when given `dir:<path>` or a directory path on disk.
+fn read_or_synthesize_disk(spec: &str) -> Result<Vec<u8>, String> {
+	if let Some(dir_str) = spec.strip_prefix("dir:") {
+		return vibe_dev::virtual_fat::synthesize_from_dir(
+			std::path::Path::new(dir_str),
+			&vibe_dev::virtual_fat::VirtualFatOptions::default(),
+		);
+	}
+	let path = std::path::Path::new(spec);
+	if path.is_dir() {
+		return vibe_dev::virtual_fat::synthesize_from_dir(
+			path,
+			&vibe_dev::virtual_fat::VirtualFatOptions::default(),
+		);
+	}
+	std::fs::read(path).map_err(|e| format!("{spec}: {e}"))
+}
+
 /// Cold-boots a machine from its attached disk images without a saved snapshot (using the
 /// legacy TypeScript vibeDOS engine in embedded V8, which implements full BIOS/disk cold boot).
 pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
@@ -830,7 +849,7 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 	let mut l = legacy::Legacy::new()?;
 	let t_load = t0.elapsed();
 	for (drive, p) in &o.disks {
-		let img = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+		let img = read_or_synthesize_disk(p)?;
 		l.attach_disk(*drive, &img)?;
 	}
 	if let Some(v) = &o.vext {

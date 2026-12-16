@@ -506,9 +506,29 @@ impl Engine for Legacy {
 	}
 
 	fn run_until(&mut self, deadline: Instant) -> RunStats {
-		let now_ms = START.get().unwrap().elapsed().as_secs_f64() * 1e3;
-		let left = deadline.saturating_duration_since(Instant::now()).as_secs_f64() * 1e3;
-		self.run_js(0, now_ms + left)
+		let t0 = Instant::now();
+		let mut total = 0u64;
+		let mut halted = false;
+		loop {
+			let now = Instant::now();
+			if now >= deadline {
+				break;
+			}
+			let now_ms = START.get().unwrap().elapsed().as_secs_f64() * 1e3;
+			let left = deadline.saturating_duration_since(now).as_secs_f64() * 1e3;
+			let s = self.run_js(0, now_ms + left);
+			total += s.instructions;
+			halted = s.halted;
+			if !halted {
+				continue;
+			}
+			let rem = deadline.saturating_duration_since(Instant::now());
+			if rem.is_zero() {
+				break;
+			}
+			std::thread::sleep(rem.min(std::time::Duration::from_millis(8)));
+		}
+		RunStats { instructions: total, elapsed: t0.elapsed(), halted }
 	}
 
 	fn key(&mut self, scancode: u8) {

@@ -208,8 +208,13 @@ export function run(budget: number, deadlineMs: number): number {
 		executed += r.executed;
 		lastHalted = r.halted;
 		if (r.terminated) break;
-		if (r.executed === 0) executed += chunk;
-		else if (budget > 0 && r.halted && r.executed < chunk) executed += chunk - r.executed;
+		if (budget > 0) {
+			if (r.executed === 0) executed += chunk;
+			else if (r.halted && r.executed < chunk) executed += chunk - r.executed;
+		} else if (r.halted) {
+			// Yield to Rust run_until so halted deadline runs sleep instead of warping timers at 100% CPU.
+			break;
+		}
 	}
 	totalExecuted += executed;
 	return executed;

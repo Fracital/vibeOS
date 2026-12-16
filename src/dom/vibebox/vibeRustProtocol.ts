@@ -80,6 +80,8 @@ export type RustWorkerEvent =
 	| { type: 'cursorGuestOwned'; active: boolean }
 	// true while the guest has an active unpaused SB16 ADC DMA recording transfer
 	| { type: 'micDemand'; active: boolean }
+	// guest requested launching a host vibeOS app via port 0x51A or CPUID 0x40000099
+	| { type: 'hostLaunchApp'; appId: string }
 	| { type: 'error'; message: string; panic: string };
 
 // machine worker to each pool worker, as in rust/crates/vibe-dev/src/pool.rs: first this setup

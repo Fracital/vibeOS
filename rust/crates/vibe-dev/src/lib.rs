@@ -40,6 +40,7 @@ pub mod usb_tablet;
 pub mod vbox_vmmdev;
 pub mod vga;
 pub mod virtio_balloon;
+pub mod virtual_fat;
 pub mod win32k_hle;
 pub mod wisp_net;
 

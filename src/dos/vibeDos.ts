@@ -120,6 +120,10 @@ export {
 };
 export type { DiskImage, DosFsLike, DosMemoryOptions, IdeBlockDevice, NtDirectBootOutcome, SnapshotSummary, SvgaFrame, VideoFrame };
 
+export const VIBEOS_HOST_LAUNCH_PORT = 0x51A;
+export const VIBEOS_HOST_LAUNCH_CPUID_LEAF = 0x40000099;
+const VIBEOS_HOST_LAUNCH_MAX_LEN = 128;
+
 export interface VibeDosOptions {
 	shared?: boolean;
 	memoryBuffer?: ArrayBuffer | SharedArrayBuffer;
@@ -141,6 +145,8 @@ export interface VibeDosOptions {
 	// expose VirtualBox VMMDev (0x80EE:0xCAFE) on PCI 00:05.0 (default false: Windows has no
 	// inbox driver and raises "Found New Hardware: Base System Device" when present)
 	enableVmmDev?: boolean;
+	// callback invoked when the guest triggers a host app launch via port 0x51A or CPUID 0x40000099
+	onHostLaunchApp?: (appId: string) => void;
 }
 
 export type VibeDosMachineOptions = VibeDosOptions;
@@ -203,6 +209,9 @@ export class VibeDosMachine {
 	// an external AP worker got a SIPI and may run guest code that hits a trap it cannot dispatch
 	externalApStarted = false;
 	onSmpIpi: ((destApicId: number, deliveryMode: number, vector: number, shorthand: number) => void) | null = null;
+	onHostLaunchApp: ((appId: string) => void) | null = null;
+	private hostLaunchBuf: number[] = [];
+	private pendingHostLaunches: string[] = [];
 
 	// set when the guest asks for a machine reset (8042 0xFE, port 0x92 bit 0, ACPI 0xCF9). the hle
 	// bios cannot post again in place, so execution stops and the host rebuilds the machine on the
@@ -430,10 +439,16 @@ export class VibeDosMachine {
 		this.dosExtenders = new DosExtenders(this.memory);
 
 		this.cpu = new Cpu16(this.memory);
+		this.onHostLaunchApp = options?.onHostLaunchApp ?? null;
+		const handleHostLaunchCpuid = (sub: number) => {
+			this.writeHostLaunchByte(sub & 0xFF);
+			return { eax: 0x56494245, ebx: 0x4F534C43, ecx: 0, edx: 0 };
+		};
 		this.cpu.apicId = 0;
 		this.cpu.cpuCount = this.cpuCount;
 		this.cpu.cpuidMaxBasicLeaf = options?.cpuidMaxBasicLeaf;
 		this.cpu.hyperv = this.hyperv;
+		this.cpu.onHostLaunchCpuid = handleHostLaunchCpuid;
 		this.cpu.hvRefTscPage = this.hvRefTscPage;
 		this.cpu.hvApicAssistPage = this.hvApicAssistPage;
 		this.cpu.localApic = this.apic;
@@ -454,6 +469,7 @@ export class VibeDosMachine {
 			apApic.getCr8 = () => (ap.isLongMode64() ? Number(ap.x64.cr8 & 0xfn) : 0);
 			ap.cpuidMaxBasicLeaf = options?.cpuidMaxBasicLeaf;
 			ap.hyperv = this.hyperv;
+			ap.onHostLaunchCpuid = handleHostLaunchCpuid;
 			ap.hvRefTscPage = this.hvRefTscPage;
 			ap.hvApicAssistPage = this.hvApicAssistPage;
 			ap.localApic = apApic;
@@ -469,6 +485,12 @@ export class VibeDosMachine {
 		this.memory.registerIoPortRange(ACPI_PM1A_EVT_BLK, ACPI_PM_TMR_BLK + ACPI_PM_TMR_LEN - 1, this.acpiPm);
 		this.memory.registerIoPortRange(ACPI_SMI_CMD_PORT, ACPI_SMI_CMD_PORT, this.acpiPm);
 		this.memory.registerIoPortRange(ACPI_RESET_REG_PORT, ACPI_RESET_REG_PORT, this.acpiPm);
+		this.memory.registerIoPortRange(VIBEOS_HOST_LAUNCH_PORT, VIBEOS_HOST_LAUNCH_PORT, {
+			in8: () => 0x56,
+			out8: (_port: number, val: number) => {
+				this.writeHostLaunchByte(val);
+			},
+		});
 		this.bios.setSvga(this.svga);
 		this.svga.onLegacyVgaMode = (mode: number) => this.vga.setMode(mode);
 		this.vmmDev.onIrqRaised = () => {
@@ -1734,5 +1756,28 @@ export class VibeDosMachine {
 				ap.jit.aotCompileReachable(ap, { maxBlocks: 32, maxTimeMs: 4 });
 			}
 		}
+	}
+
+	writeHostLaunchByte(value: number): void {
+		const b = value & 0xFF;
+		if (b === 0 || b === 0x0A || b === 0x0D) {
+			if (this.hostLaunchBuf.length > 0) {
+				const appId = String.fromCharCode(...this.hostLaunchBuf).trim();
+				this.hostLaunchBuf.length = 0;
+				if (appId.length > 0) {
+					this.pendingHostLaunches.push(appId);
+					this.onHostLaunchApp?.(appId);
+				}
+			}
+			return;
+		}
+		if (b >= 0x20 && b < 0x7F && this.hostLaunchBuf.length < VIBEOS_HOST_LAUNCH_MAX_LEN) {
+			this.hostLaunchBuf.push(b);
+		}
+	}
+
+	takeHostLaunches(): string[] {
+		if (this.pendingHostLaunches.length === 0) return [];
+		return this.pendingHostLaunches.splice(0, this.pendingHostLaunches.length);
 	}
 }

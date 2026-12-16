@@ -1600,6 +1600,7 @@ class VibeDosHostApp {
 				if (msg.mode === 'fixed' && typeof msg.scale === 'number' && msg.scale > 0) {
 					this.fixedScale = msg.scale;
 				}
+				this.lastViewportFitKey = '';
 				this.applyViewportFit();
 				return;
 			}
@@ -1607,6 +1608,13 @@ class VibeDosHostApp {
 			case 'request-guest-resize': {
 				const aligned = alignGuestDisplaySize(msg.width, msg.height);
 				if (aligned) {
+					if (
+						this.pendingGuestResize &&
+						this.pendingGuestResize.width === aligned.width &&
+						this.pendingGuestResize.height === aligned.height
+					) {
+						return;
+					}
 					this.pendingGuestResize = aligned;
 					this.forwardPendingGuestResize();
 				}
@@ -2151,6 +2159,11 @@ class VibeDosHostApp {
 
 			case 'net-stats': {
 				this.netStats = msg.net;
+				return;
+			}
+
+			case 'host-launch-app': {
+				this.postToParent({ type: 'host-launch-app', appId: msg.appId });
 				return;
 			}
 
@@ -2950,6 +2963,11 @@ class VibeDosHostApp {
 		applyCrispRendering(fit.cssWidth / Math.max(1, rawW));
 		this.canvasRectCache = null;
 		this.renderVirtualCursorOverlay();
+		if (this.gpuActive && this.gpuReady) {
+			this.postToGpuWorker({ type: 'redraw' });
+		} else if (!this.gpuActive && this.imageDataValid && this.ctx && this.imageData) {
+			this.ctx.putImageData(this.imageData, 0, 0);
+		}
 	}
 
 	private isPointerLocked(): boolean {
@@ -2979,7 +2997,8 @@ class VibeDosHostApp {
 		el.style.willChange = 'transform';
 		el.style.transformOrigin = '0 0';
 		el.style.lineHeight = '0';
-		el.style.contain = 'strict';
+		el.style.overflow = 'visible';
+		el.style.contain = 'layout style';
 		const img = document.createElement('img');
 		img.alt = '';
 		img.draggable = false;
@@ -3277,13 +3296,18 @@ class VibeDosHostApp {
 	// Windows drop shadow, or null while it is being built or when it exceeds CSS_CURSOR_MAX
 	private cssCursorFor(bitmap: PixelCursorBitmap): string | null {
 		const scale = 1;
-		const pad = 4;
+		const padLeft = 2;
+		const padTop = 2;
+		const padRight = 4;
+		const padBottom = 5;
 		const key = `${scale}|${bitmap.hotX},${bitmap.hotY}|${bitmap.dataUrl}`;
 		const hit = this.cssCursorCache.get(key);
 		if (hit !== undefined) return hit;
 		const w = Math.max(1, Math.round(bitmap.width * scale));
 		const h = Math.max(1, Math.round(bitmap.height * scale));
-		if (w + pad > CSS_CURSOR_MAX || h + pad > CSS_CURSOR_MAX) {
+		const canvasW = w + padLeft + padRight;
+		const canvasH = h + padTop + padBottom;
+		if (canvasW > CSS_CURSOR_MAX || canvasH > CSS_CURSOR_MAX) {
 			this.cssCursorCache.set(key, null);
 			return null;
 		}
@@ -3295,8 +3319,8 @@ class VibeDosHostApp {
 			let value: string | null = null;
 			try {
 				const c = document.createElement('canvas');
-				c.width = w + pad;
-				c.height = h + pad;
+				c.width = canvasW;
+				c.height = canvasH;
 				const cx = c.getContext('2d');
 				if (cx) {
 					cx.imageSmoothingEnabled = true;
@@ -3305,9 +3329,9 @@ class VibeDosHostApp {
 					cx.shadowBlur = 2;
 					cx.shadowOffsetX = 1;
 					cx.shadowOffsetY = 2;
-					cx.drawImage(img, 0, 0, w, h);
-					const hx = Math.min(c.width - 1, Math.round(bitmap.hotX * scale));
-					const hy = Math.min(c.height - 1, Math.round(bitmap.hotY * scale));
+					cx.drawImage(img, padLeft, padTop, w, h);
+					const hx = Math.min(c.width - 1, padLeft + Math.round(bitmap.hotX * scale));
+					const hy = Math.min(c.height - 1, padTop + Math.round(bitmap.hotY * scale));
 					value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
 				}
 			} catch {

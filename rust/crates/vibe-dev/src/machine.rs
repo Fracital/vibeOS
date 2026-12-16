@@ -154,7 +154,17 @@ pub struct Hw {
 	/// Optional external system BIOS ROM image, aliased at the top of the 4 GiB address space
 	/// (`0x1_0000_0000 - rom.len() .. 0x1_0000_0000`) as well as `0xE0000..0x100000`.
 	pub bios_rom: Option<Vec<u8>>,
+	/// Buffered ASCII bytes for the guest-to-host app launch hypercall (port 0x51A / CPUID 0x40000099).
+	host_launch_buf: Vec<u8>,
+	/// Queued host app IDs emitted by the guest, drained by `Machine::take_host_launches`.
+	pending_host_launches: Vec<String>,
 }
+
+/// I/O port for guest-to-host real app launching (ASCII appId terminated by `\n` or `\0`).
+pub const VIBEOS_HOST_LAUNCH_PORT: u16 = 0x51A;
+/// Ring-3-safe CPUID leaf for guest-to-host real app launching (`ECX & 0xFF` = ASCII byte, `\n` or `\0` flushes).
+pub const VIBEOS_HOST_LAUNCH_CPUID_LEAF: u32 = 0x4000_0099;
+const VIBEOS_HOST_LAUNCH_MAX_LEN: usize = 128;
 
 impl Hw {
 	pub fn r16(&self, a: usize) -> u16 {
@@ -334,6 +344,9 @@ impl Hw {
 		if (0x3B0..=0x3DF).contains(&port) {
 			return self.vga.in8(port);
 		}
+		if port == VIBEOS_HOST_LAUNCH_PORT {
+			return 0x56;
+		}
 		if let Some(v) = self.dev_in(port, 1) {
 			return v as u8;
 		}
@@ -375,10 +388,36 @@ impl Hw {
 		if matches!(port, 0x80 | 0xE9 | 0xED) {
 			return;
 		}
+		if port == VIBEOS_HOST_LAUNCH_PORT {
+			self.write_host_launch_byte(v);
+			return;
+		}
 		if self.dev_out(port, 1, v as u32) {
 			return;
 		}
 		self.unknown_ports.insert(port);
+	}
+
+	fn write_host_launch_byte(&mut self, v: u8) {
+		if v == 0 || v == b'\n' || v == b'\r' {
+			if !self.host_launch_buf.is_empty() {
+				if let Ok(raw) = std::str::from_utf8(&self.host_launch_buf) {
+					let trimmed = raw.trim();
+					if !trimmed.is_empty() {
+						self.pending_host_launches.push(trimmed.to_string());
+					}
+				}
+				self.host_launch_buf.clear();
+			}
+			return;
+		}
+		if (0x20..0x7F).contains(&v) && self.host_launch_buf.len() < VIBEOS_HOST_LAUNCH_MAX_LEN {
+			self.host_launch_buf.push(v);
+		}
+	}
+
+	pub fn take_host_launches(&mut self) -> Vec<String> {
+		std::mem::take(&mut self.pending_host_launches)
 	}
 
 	fn ctx(&mut self) -> (DevCtx<'_>, HighRamGuard, &mut IdeController, &mut AcpiPm) {
@@ -1364,7 +1403,11 @@ impl Bus for Board {
 	fn vmware_backdoor(&mut self, regs: &mut [u32; 6]) -> bool {
 		self.hw.vmware_backdoor(regs)
 	}
-	fn cpuid(&mut self, leaf: u32, _sub: u32) -> Option<[u32; 4]> {
+	fn cpuid(&mut self, leaf: u32, sub: u32) -> Option<[u32; 4]> {
+		if leaf == VIBEOS_HOST_LAUNCH_CPUID_LEAF {
+			self.hw.write_host_launch_byte((sub & 0xFF) as u8);
+			return Some([0x5649_4245, 0x4F53_4C43, 0, 0]);
+		}
 		self.hw.hyperv.cpuid(leaf)
 	}
 	fn msr_read(&mut self, idx: u32) -> Option<u64> {
@@ -1644,6 +1687,9 @@ pub struct Machine {
 	pub board: Board,
 	/// Ring 3 `#UD` illegal instruction guard and fallback emulator.
 	pub ud_intercept: UdInterceptor,
+	/// One-shot flag so Win3.1 (INT 2Fh AX=1689h) and Win98 (VMPoll V86 #UD)
+	/// halt until the next IRQ and then execute the idle instruction on wakeup.
+	idle_halt_resume: bool,
 	/// The last unimplemented instructions met (deduplicated), for the host to report.
 	pub unimplemented: Vec<String>,
 	/// Host time the PIT was last advanced to, and the fractional PIT clocks owed.
@@ -2190,13 +2236,68 @@ fn next_insn_is_pause(cpu: &mut Cpu, board: &mut Board) -> bool {
 }
 
 /// Steps one instruction on `cpu`, intercepting Ring 3 `#UD` faults before vector 6 is
-/// dispatched to the guest IDT. Non-Ring-3 steps go straight through `Cpu::run_step`.
+/// dispatched to the guest IDT, and halting on known Win3.1 / Win98 busy-idle polls.
 fn step_cpu_with_ud_guard(
 	cpu: &mut Cpu,
 	board: &mut Board,
 	ud: &mut UdInterceptor,
 	unimplemented: &mut Vec<String>,
+	idle_halt_resume: &mut bool,
 ) {
+	// Win3.1 KRNL386 calls INT 2Fh AX=1689h in a tight idle loop.
+	if (cpu.gpr[0] & 0xFFFF) == 0x1689
+		&& (cpu.rflags & 0x200) != 0
+		&& !board.hw.chip.has_pending_irq()
+		&& !board.hw.lapic.has_pending_interrupt(&mut board.hw.ram)
+	{
+		let lin = match cpu.mode {
+			Mode::Bits64 => cpu.rip,
+			Mode::Bits32 => cpu.seg[CS].base.wrapping_add(cpu.rip & 0xFFFF_FFFF) & 0xFFFF_FFFF,
+			Mode::Bits16 => cpu.seg[CS].base.wrapping_add(cpu.rip & 0xFFFF) & 0xFFFF_FFFF,
+		};
+		let mut bytes = [0u8; 2];
+		if cpu.read_linear(board, lin, &mut bytes) && bytes == [0xCD, 0x2F] {
+			if !*idle_halt_resume {
+				*idle_halt_resume = true;
+				cpu.sys.halted = true;
+				return;
+			}
+			*idle_halt_resume = false;
+		}
+	}
+	// Win98 without APM loops VMPoll.VXD (INT 2Fh AX=1607h BX=0018h CX=0000h) via V86 #UD.
+	if (cpu.rflags & 0x20000) != 0
+		&& (cpu.rflags & 0x200) != 0
+		&& (cpu.gpr[0] & 0xFFFF) == 0x1607
+		&& (cpu.gpr[3] & 0xFFFF) == 0x0018
+		&& (cpu.gpr[1] & 0xFFFF) == 0
+		&& !board.hw.chip.has_pending_irq()
+		&& !board.hw.lapic.has_pending_interrupt(&mut board.hw.ram)
+	{
+		let saved_inhibit = cpu.sys.inhibit;
+		let saved_rip = cpu.rip;
+		cpu.sys.inhibit = false;
+		cpu.sys.icount += 1;
+		match cpu.step(board) {
+			Ok(()) => return,
+			Err(f) if f.vector == vibe_cpu::vector::UD => {
+				cpu.rip = saved_rip;
+				cpu.sys.icount -= 1;
+				cpu.sys.inhibit = saved_inhibit;
+				if !*idle_halt_resume {
+					*idle_halt_resume = true;
+					cpu.sys.halted = true;
+					return;
+				}
+				*idle_halt_resume = false;
+			}
+			Err(_) => {
+				cpu.rip = saved_rip;
+				cpu.sys.icount -= 1;
+				cpu.sys.inhibit = saved_inhibit;
+			}
+		}
+	}
 	if (cpu.seg[CS].selector & 3) == 3 {
 		let saved_inhibit = cpu.sys.inhibit;
 		cpu.sys.inhibit = false;
@@ -2483,6 +2584,8 @@ impl Machine {
 			wake: false,
 			powered_off: false,
 			bios_rom,
+			host_launch_buf: Vec::new(),
+			pending_host_launches: Vec::new(),
 		};
 		hw.service();
 		let now = Instant::now();
@@ -2499,6 +2602,7 @@ impl Machine {
 				rust_replace: LiveRustReplacer::new(),
 			},
 			ud_intercept: UdInterceptor::new(),
+			idle_halt_resume: false,
 			unimplemented: Vec::new(),
 			pit_time: now,
 			pit_frac: 0.0,
@@ -2953,6 +3057,8 @@ impl Machine {
 			wake: false,
 			powered_off: false,
 			bios_rom: None,
+			host_launch_buf: Vec::new(),
+			pending_host_launches: Vec::new(),
 		};
 		if hw.serial_mouse.is_mouse_attached() {
 			hw.serial_mouse.attach_bda(&mut hw.ram);
@@ -3033,6 +3139,7 @@ impl Machine {
 			ap_wait_for_sipi,
 			board: Board { hw, bios, win32k: Win32kHle::default(), hle64, display_resize: DisplayResizer::default(), rust_replace },
 			ud_intercept: UdInterceptor::new(),
+			idle_halt_resume: false,
 			unimplemented: Vec::new(),
 			pit_time: now,
 			pit_frac: 0.0,
@@ -3440,11 +3547,13 @@ impl Machine {
 				}
 			}
 			let is_pause = next_insn_is_pause(&mut self.ap_cpus[i], &mut self.board);
+			let mut ap_idle_resume = false;
 			step_cpu_with_ud_guard(
 				&mut self.ap_cpus[i],
 				&mut self.board,
 				&mut self.ud_intercept,
 				&mut self.unimplemented,
+				&mut ap_idle_resume,
 			);
 			done += 1;
 			if is_pause
@@ -3760,6 +3869,7 @@ impl Machine {
 				&mut self.board,
 				&mut self.ud_intercept,
 				&mut self.unimplemented,
+				&mut self.idle_halt_resume,
 			);
 			done += 1;
 			if is_pause
@@ -4023,6 +4133,11 @@ impl Machine {
 			self.board.display_resize.request(hw, w, h, bpp);
 		}
 		(w, h)
+	}
+
+	/// Drains host app IDs queued by the guest via port 0x51A or CPUID leaf 0x40000099.
+	pub fn take_host_launches(&mut self) -> Vec<String> {
+		self.board.hw.take_host_launches()
 	}
 
 	fn screen_dimensions(&self) -> (u32, u32) {
@@ -5543,5 +5658,34 @@ mod tests {
 		let mut sec4 = [0u8; 512];
 		m2.board.hw.disks.get_mut(&0x00).unwrap().read_sectors(4, 1, &mut sec4);
 		assert_eq!(sec4, [0x5A; 512]);
+	}
+
+	#[test]
+	fn host_launch_port_and_cpuid() {
+		let mut floppy = vec![0u8; 1440 * 1024];
+		floppy[0] = 0xF4; // HLT
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(1)
+				.with_disk(0x00, fd0),
+		)
+		.expect("cold boot floppy");
+
+		assert_eq!(m.board.io_read(VIBEOS_HOST_LAUNCH_PORT, 1), 0x56);
+		for &b in b"claude\n" {
+			m.board.io_write(VIBEOS_HOST_LAUNCH_PORT, 1, b as u32);
+		}
+		assert_eq!(m.take_host_launches(), vec!["claude".to_string()]);
+		assert!(m.take_host_launches().is_empty());
+
+		for &b in b"vapp-audacity\0" {
+			let res = m.board.cpuid(VIBEOS_HOST_LAUNCH_CPUID_LEAF, b as u32);
+			assert_eq!(res, Some([0x5649_4245, 0x4F53_4C43, 0, 0]));
+		}
+		assert_eq!(m.take_host_launches(), vec!["vapp-audacity".to_string()]);
 	}
 }

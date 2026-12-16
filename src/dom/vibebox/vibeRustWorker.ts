@@ -90,6 +90,7 @@ interface CoreExports {
 	vibe_mic_buf_ptr?(h: number): number;
 	vibe_push_mic_pcm?(h: number, samples: number, sampleRate: number): void;
 	vibe_is_audio_recording?(h: number): number;
+	vibe_take_host_launch?(h: number, outPtr: number, maxLen: number): number;
 }
 
 // wasm32 addresses come back from exports as signed i32: every one past 2 GiB (XP and 7 guests with a
@@ -190,6 +191,25 @@ function pollMicDemand(): void {
 	if (active !== lastMicDemand) {
 		lastMicDemand = active;
 		post({ type: 'micDemand', active });
+	}
+}
+
+const HOST_LAUNCH_BUF_LEN = 128;
+let hostLaunchBufPtr = 0;
+
+function pollHostLaunches(): void {
+	if (!x || !h || !x.vibe_take_host_launch) return;
+	if (!hostLaunchBufPtr) {
+		hostLaunchBufPtr = x.vibe_alloc(HOST_LAUNCH_BUF_LEN) >>> 0;
+		if (!hostLaunchBufPtr) return;
+	}
+	for (let i = 0; i < 8; i++) {
+		const n = x.vibe_take_host_launch(h, hostLaunchBufPtr, HOST_LAUNCH_BUF_LEN) >>> 0;
+		if (n === 0) break;
+		const appId = new TextDecoder().decode(new Uint8Array(mem(), hostLaunchBufPtr, n)).trim();
+		if (appId) {
+			post({ type: 'hostLaunchApp', appId });
+		}
 	}
 }
 
@@ -885,6 +905,7 @@ function slice(): void {
 		}
 		stats(t1);
 		pollMicDemand();
+		pollHostLaunches();
 		schedule(x.vibe_is_halted(h) !== 0);
 	} catch (err) {
 		looping = false;

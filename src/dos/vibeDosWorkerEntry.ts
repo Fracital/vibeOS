@@ -598,6 +598,7 @@ export type VibeDosWorkerHostMessage =
 
 export type VibeDosWorkerOutMessage =
 	| { type: 'booted'; isShared: boolean; width: number; height: number; mode: number }
+	| { type: 'host-launch-app'; appId: string }
 	| { type: 'mic-demand'; active: boolean }
 	| { type: 'net-stats'; net: WispNetStats }
 	| { type: 'disk-read-chunk'; chunkIndex: number; prefetch?: number[] }
@@ -1592,6 +1593,9 @@ export class VibeDosDedicatedWorker {
 			machine.audio.setOnMicDemandChange((active) => {
 				this.post({ type: 'mic-demand', active });
 			});
+			machine.onHostLaunchApp = (appId) => {
+				this.post({ type: 'host-launch-app', appId });
+			};
 			this.lastMicStepMs = 0;
 			if (this.lastHdbBytes && msg.bootDrive !== 0xE0) {
 				machine.attachDiskImage(0x81, this.lastHdbBytes, false);

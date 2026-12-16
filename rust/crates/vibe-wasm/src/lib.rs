@@ -64,6 +64,7 @@ pub struct Host {
 	guest_mouse_sync: GuestKernelMouseSync,
 	modern_mouse_sync: ModernMouseSync,
 	mic_buf: Vec<i16>,
+	host_launches: std::collections::VecDeque<String>,
 }
 
 thread_local! {
@@ -130,6 +131,7 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		guest_mouse_sync: GuestKernelMouseSync::default(),
 		modern_mouse_sync: ModernMouseSync::new(),
 		mic_buf: vec![0i16; MIC_BUF_CAP],
+		host_launches: std::collections::VecDeque::new(),
 	}))
 }
 
@@ -1089,6 +1091,33 @@ pub unsafe extern "C" fn vibe_request_display_resize(h: *mut Host, width: u32, h
 	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
 	let (w, hh) = m.request_display_resize(width, height);
 	(w << 16) | hh
+}
+
+/// Drains one queued guest-to-host app launch ID (from port 0x51A or CPUID 0x40000099) into
+/// `out_ptr[..max_len]` as UTF-8 bytes and returns the byte count (0 when the queue is empty).
+///
+/// # Safety
+/// `h` from vibe_create_machine; `out_ptr` valid for `max_len` bytes when `max_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_take_host_launch(h: *mut Host, out_ptr: *mut u8, max_len: u32) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	if let Some(m) = h.machine.as_mut() {
+		for id in m.take_host_launches() {
+			h.host_launches.push_back(id);
+		}
+	}
+	let Some(app_id) = h.host_launches.pop_front() else {
+		return 0;
+	};
+	if out_ptr.is_null() || max_len == 0 {
+		return 0;
+	}
+	let bytes = app_id.as_bytes();
+	let n = bytes.len().min(max_len as usize);
+	unsafe {
+		std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, n);
+	}
+	n as u32
 }
 
 /// Mouse wheel notches through the unified mouse engine, `notches` > 0 scrolling down
