@@ -104,10 +104,10 @@ const RAW_WRITE: u64 = 1 << 9;
 const RAW_NX: u64 = 1 << 10;
 
 const TLB_SIZE: usize = 4096;
-const LARGE_TLB_SIZE: usize = 16;
+const LARGE_TLB_SIZE: usize = 32;
 /// Distinct large-page virtual ranges tracked so INVLPG on a 4 KiB page does not evict
 /// unrelated 2 MiB / 4 MiB / 1 GiB kernel mappings.
-const TLB_LARGE_TRACK: usize = 16;
+const TLB_LARGE_TRACK: usize = 64;
 
 #[inline(always)]
 fn tlb_slot(vpn: u64) -> usize {
@@ -205,10 +205,10 @@ pub struct System {
 	tlb_large_ranges: [(u64, u64); TLB_LARGE_TRACK],
 	/// Number of valid entries in `tlb_large_ranges`, or > TLB_LARGE_TRACK on overflow.
 	tlb_large_count: u8,
-	/// 2-entry MRU inline micro-TLB for data reads (handles alternating stack + heap pages).
-	data_read_cache: [DataPageCache; 2],
-	/// 1-entry inline micro-TLB for data writes.
-	data_write_cache: DataPageCache,
+	/// 4-entry MRU inline micro-TLB for data reads (stack, heap, GS: KPCR/TEB, RIP-rel).
+	data_read_cache: [DataPageCache; 4],
+	/// 2-entry MRU inline micro-TLB for data writes (alternating stack + heap writes).
+	data_write_cache: [DataPageCache; 2],
 	/// Small associative cache for 2 MiB / 4 MiB / 1 GiB large pages.
 	large_tlb: [LargeTlbEntry; LARGE_TLB_SIZE],
 	large_tlb_next: u8,
@@ -258,8 +258,8 @@ impl Default for System {
 			tlb_flush_seq: 1,
 			tlb_large_ranges: [(0, 0); TLB_LARGE_TRACK],
 			tlb_large_count: 0,
-			data_read_cache: [DataPageCache::default(); 2],
-			data_write_cache: DataPageCache::default(),
+			data_read_cache: [DataPageCache::default(); 4],
+			data_write_cache: [DataPageCache::default(); 2],
 			large_tlb: [LargeTlbEntry::default(); LARGE_TLB_SIZE],
 			large_tlb_next: 0,
 		}
@@ -304,9 +304,12 @@ impl System {
 		self.tlb_gen = [TLB_EPOCH_STEP; 4];
 		self.bump_flush_seq();
 		self.tlb_large_count = 0;
-		self.data_read_cache[0].key = u64::MAX;
-		self.data_read_cache[1].key = u64::MAX;
-		self.data_write_cache.key = u64::MAX;
+		for c in self.data_read_cache.iter_mut() {
+			c.key = u64::MAX;
+		}
+		for c in self.data_write_cache.iter_mut() {
+			c.key = u64::MAX;
+		}
 	}
 
 	#[cold]
@@ -404,6 +407,29 @@ impl System {
 		}
 	}
 
+	#[inline(always)]
+	fn push_read_cache(&mut self, key: u64, phys: u64) {
+		self.data_read_cache[3] = self.data_read_cache[2];
+		self.data_read_cache[2] = self.data_read_cache[1];
+		self.data_read_cache[1] = self.data_read_cache[0];
+		self.data_read_cache[0] = DataPageCache { key, phys, flush_seq: self.tlb_flush_seq };
+	}
+
+	#[inline(always)]
+	fn push_write_cache(&mut self, key: u64, phys: u64) {
+		self.data_write_cache[1] = self.data_write_cache[0];
+		self.data_write_cache[0] = DataPageCache { key, phys, flush_seq: self.tlb_flush_seq };
+	}
+
+	#[inline(always)]
+	fn cache_hit(&mut self, acc: Access, key: u64, phys: u64) {
+		match acc {
+			Access::Read => self.push_read_cache(key, phys),
+			Access::Write => self.push_write_cache(key, phys),
+			Access::Fetch => {}
+		}
+	}
+
 	/// Fast-path write translation for RMW instructions (`AluMR`, `AluMI`, `IncDecM`).
 	/// Returns `Some(pa)` only when the page is already present and writable in the TLB,
 	/// so faults on non-present or read-only pages still follow the normal read-then-write path.
@@ -415,16 +441,22 @@ impl System {
 		let user = cpl == 3 && !self.supervisor;
 		let vpn = lin >> 12;
 		let key = vpn | ((user as u64) << 63);
-		let wc = self.data_write_cache;
-		if wc.key == key && wc.flush_seq == self.tlb_flush_seq {
-			return Some(wc.phys | (lin & 0xFFF));
+		let flush_seq = self.tlb_flush_seq;
+		let wc0 = self.data_write_cache[0];
+		if wc0.key == key && wc0.flush_seq == flush_seq {
+			return Some(wc0.phys | (lin & 0xFFF));
+		}
+		let wc1 = self.data_write_cache[1];
+		if wc1.key == key && wc1.flush_seq == flush_seq {
+			self.data_write_cache.swap(0, 1);
+			return Some(wc1.phys | (lin & 0xFFF));
 		}
 		let req_perm = if user { PERM_USER_W } else { PERM_SUP_W };
 		let e = self.tlb[tlb_slot(vpn)];
 		let bucket = ((e.phys_meta >> TLB_BUCKET_SHIFT) & 3) as usize;
 		if e.tag_epoch == (self.tlb_gen[bucket] | vpn) && (e.phys_meta & req_perm) != 0 {
 			let phys = e.phys_meta & !0xFFF;
-			self.data_write_cache = DataPageCache { key, phys, flush_seq: self.tlb_flush_seq };
+			self.push_write_cache(key, phys);
 			return Some(phys | (lin & 0xFFF));
 		}
 		None
@@ -440,22 +472,43 @@ impl System {
 		let user = cpl == 3 && !self.supervisor;
 		let vpn = lin >> 12;
 		let key = vpn | ((user as u64) << 63);
+		let flush_seq = self.tlb_flush_seq;
 		match acc {
 			Access::Read => {
 				let rc0 = self.data_read_cache[0];
-				if rc0.key == key && rc0.flush_seq == self.tlb_flush_seq {
+				if rc0.key == key && rc0.flush_seq == flush_seq {
 					return Ok(rc0.phys | (lin & 0xFFF));
 				}
 				let rc1 = self.data_read_cache[1];
-				if rc1.key == key && rc1.flush_seq == self.tlb_flush_seq {
+				if rc1.key == key && rc1.flush_seq == flush_seq {
 					self.data_read_cache.swap(0, 1);
 					return Ok(rc1.phys | (lin & 0xFFF));
 				}
+				let rc2 = self.data_read_cache[2];
+				if rc2.key == key && rc2.flush_seq == flush_seq {
+					self.data_read_cache[2] = rc1;
+					self.data_read_cache[1] = rc0;
+					self.data_read_cache[0] = rc2;
+					return Ok(rc2.phys | (lin & 0xFFF));
+				}
+				let rc3 = self.data_read_cache[3];
+				if rc3.key == key && rc3.flush_seq == flush_seq {
+					self.data_read_cache[3] = rc2;
+					self.data_read_cache[2] = rc1;
+					self.data_read_cache[1] = rc0;
+					self.data_read_cache[0] = rc3;
+					return Ok(rc3.phys | (lin & 0xFFF));
+				}
 			}
 			Access::Write => {
-				let wc = self.data_write_cache;
-				if wc.key == key && wc.flush_seq == self.tlb_flush_seq {
-					return Ok(wc.phys | (lin & 0xFFF));
+				let wc0 = self.data_write_cache[0];
+				if wc0.key == key && wc0.flush_seq == flush_seq {
+					return Ok(wc0.phys | (lin & 0xFFF));
+				}
+				let wc1 = self.data_write_cache[1];
+				if wc1.key == key && wc1.flush_seq == flush_seq {
+					self.data_write_cache.swap(0, 1);
+					return Ok(wc1.phys | (lin & 0xFFF));
 				}
 			}
 			Access::Fetch => {}
@@ -466,14 +519,7 @@ impl System {
 		let bucket = ((e.phys_meta >> TLB_BUCKET_SHIFT) & 3) as usize;
 		if e.tag_epoch == (self.tlb_gen[bucket] | vpn) && (e.phys_meta & req_perm) != 0 {
 			let phys = e.phys_meta & !0xFFF;
-			match acc {
-				Access::Read => {
-					self.data_read_cache[1] = self.data_read_cache[0];
-					self.data_read_cache[0] = DataPageCache { key, phys, flush_seq: self.tlb_flush_seq };
-				}
-				Access::Write => self.data_write_cache = DataPageCache { key, phys, flush_seq: self.tlb_flush_seq },
-				Access::Fetch => {}
-			}
+			self.cache_hit(acc, key, phys);
 			return Ok(phys | (lin & 0xFFF));
 		}
 		self.translate_slow(bus, lin, acc, user, slot, e, vpn, req_perm, key)
@@ -517,14 +563,7 @@ impl System {
 							tag_epoch: self.tlb_gen[lbucket] | vpn,
 							phys_meta: phys_4k | meta,
 						};
-						match acc {
-							Access::Read => {
-								self.data_read_cache[1] = self.data_read_cache[0];
-								self.data_read_cache[0] = DataPageCache { key, phys: phys_4k, flush_seq: self.tlb_flush_seq };
-							}
-							Access::Write => self.data_write_cache = DataPageCache { key, phys: phys_4k, flush_seq: self.tlb_flush_seq },
-							Access::Fetch => {}
-						}
+						self.cache_hit(acc, key, phys_4k);
 						return Ok(phys_4k | (lin & 0xFFF));
 					} else if !user && (meta & RAW_USER) != 0 {
 						let ok = (acc != Access::Write || (meta & RAW_WRITE) != 0)
@@ -763,14 +802,7 @@ impl System {
 			}
 		}
 		if (meta & req_perm) != 0 {
-			match acc {
-				Access::Read => {
-					self.data_read_cache[1] = self.data_read_cache[0];
-					self.data_read_cache[0] = DataPageCache { key, phys, flush_seq: self.tlb_flush_seq };
-				}
-				Access::Write => self.data_write_cache = DataPageCache { key, phys, flush_seq: self.tlb_flush_seq },
-				Access::Fetch => {}
-			}
+			self.cache_hit(acc, key, phys);
 		}
 		Ok(phys | (lin & 0xFFF))
 	}

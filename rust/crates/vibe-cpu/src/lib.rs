@@ -183,6 +183,66 @@ pub(crate) enum BtOp {
 	Btc = 3,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SseMovKind {
+	Full128Aligned = 0,
+	Full128Unaligned = 1,
+	Low64ZeroHigh = 2,
+	Low32ZeroHigh = 3,
+	Low32KeepHigh = 4,
+	Low64KeepHigh = 5,
+	High64KeepLow = 6,
+	HighToLow64 = 7,
+	LowToHigh64 = 8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SseBinOp {
+	Xor = 0,
+	Or = 1,
+	And = 2,
+	Andn = 3,
+	Pcmpeqb = 4,
+	Pcmpeqw = 5,
+	Pcmpeqd = 6,
+	Pcmpeqq = 7,
+	Paddb = 8,
+	Paddw = 9,
+	Paddd = 10,
+	Paddq = 11,
+	Psubb = 12,
+	Psubw = 13,
+	Psubd = 14,
+	Psubq = 15,
+	Punpcklbw = 16,
+	Punpcklwd = 17,
+	Punpckldq = 18,
+	Punpcklqdq = 19,
+	Punpckhbw = 20,
+	Punpckhwd = 21,
+	Punpckhdq = 22,
+	Punpckhqdq = 23,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum BitCountOp {
+	Tzcnt = 0,
+	Lzcnt = 1,
+	Popcnt = 2,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum MulDivOp {
+	Mul = 0,
+	Imul = 1,
+	Div = 2,
+	Idiv = 3,
+}
+
 /// Pre-decoded micro-op for the hottest x86 instructions, avoiding iced-x86 metadata
 /// lookups and register-save rollback overhead on the fast path.
 #[derive(Clone, Copy, Default)]
@@ -199,6 +259,7 @@ pub(crate) enum FastOp {
 	IncDecR { inc: bool, dst: u8, w: Width },
 	IncDecM { inc: bool, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	NegNotR { neg: bool, dst: u8, w: Width },
+	NegNotM { neg: bool, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	MovRR { dst: u8, src: u8, w: Width },
 	MovRI { dst: u8, w: Width, imm: u64 },
 	MovRM { dst: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
@@ -212,18 +273,29 @@ pub(crate) enum FastOp {
 	ShiftRI { op: ShiftOp, dst: u8, w: Width, imm: u8 },
 	ShiftRC { op: ShiftOp, dst: u8, w: Width },
 	ShiftMI { op: ShiftOp, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64, imm: u8 },
+	ShiftMC { op: ShiftOp, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	CmovRR { cc: u8, dst: u8, src: u8, w: Width },
 	CmovRM { cc: u8, dst: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	SetccR { cc: u8, dst: u8 },
 	SetccM { cc: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	XchgRR { dst: u8, src: u8, w: Width },
+	XchgMR { reg: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	XaddRR { dst: u8, src: u8, w: Width },
+	XaddMR { src: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	CmpxchgRR { dst: u8, src: u8, w: Width },
+	CmpxchgMR { src: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	ImulRR { dst: u8, src: u8, w: Width },
 	ImulRM { dst: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	ImulRRI { dst: u8, src: u8, w: Width, imm: i32 },
+	MulDivR { op: MulDivOp, src: u8, w: Width },
 	BtRR { op: BtOp, dst: u8, src: u8, w: Width },
 	BtRI { op: BtOp, dst: u8, w: Width, bit: u8 },
+	BtMI { op: BtOp, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64, bit: u8 },
 	SignExtAcc { from_w: Width, to_rax: bool },
 	BsfBsrRR { bsr: bool, dst: u8, src: u8, w: Width },
+	BsfBsrRM { bsr: bool, dst: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	BitCountRR { op: BitCountOp, dst: u8, src: u8, w: Width },
+	BitCountRM { op: BitCountOp, dst: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	BswapR { dst: u8, w: Width },
 	Jcc { cc: u8, target: u64 },
 	JmpRel { target: u64 },
@@ -239,7 +311,29 @@ pub(crate) enum FastOp {
 	PushM { size: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	PopR { dst: u8, size: u8 },
 	PopM { size: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	Pushf { size: u8 },
+	Popf { size: u8 },
+	CliSti { sti: bool },
+	MovFromCr8 { dst: u8, w64: bool },
+	MovToCr8 { src: u8 },
+	Swapgs,
+	Rdtsc,
 	FlagMod { bit: u64, set: bool },
+	SseMovRR { kind: SseMovKind, dst: u8, src: u8 },
+	SseMovRM { kind: SseMovKind, dst: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	SseMovMR { kind: SseMovKind, src: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	SseMovGpr { to_xmm: bool, qword: bool, xmm: u8, gpr: u8 },
+	SseBinRR { op: SseBinOp, dst: u8, src: u8 },
+	SseBinRM { op: SseBinOp, dst: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	SsePshufdRR { dst: u8, src: u8, imm: u8 },
+	SsePshufdRM { dst: u8, imm: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	SseShiftImm { right: bool, dst: u8, imm: u8 },
+	SseMovmsk { kind: u8, dst: u8, src: u8 },
+	Vzero { all: bool },
+	VexMovRR { wide: bool, dst: u8, src: u8 },
+	VexMovRM { aligned: bool, wide: bool, dst: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	VexMovMR { aligned: bool, wide: bool, src: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	VexBinRR { op: SseBinOp, wide: bool, dst: u8, src1: u8, src2: u8 },
 	Nop,
 }
 
@@ -725,5 +819,138 @@ mod vmware_backdoor_tests {
 		cpu.rip = 0;
 		let err = cpu.step(&mut bus).unwrap_err();
 		assert_eq!(err.vector, vector::GP);
+	}
+}
+
+#[cfg(test)]
+mod fastop_wave14a_tests {
+	use super::*;
+
+	struct FlatRam(Vec<u8>);
+
+	impl Bus for FlatRam {
+		fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+			let a = addr as usize;
+			if a + buf.len() > self.0.len() {
+				return false;
+			}
+			buf.copy_from_slice(&self.0[a..a + buf.len()]);
+			true
+		}
+		fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+			let a = addr as usize;
+			if a + data.len() > self.0.len() {
+				return false;
+			}
+			self.0[a..a + data.len()].copy_from_slice(data);
+			true
+		}
+	}
+
+	#[test]
+	fn fast_entry_fits_one_cache_line() {
+		assert_eq!(std::mem::size_of::<FastEntry>(), 64);
+		assert!(std::mem::size_of::<FastOp>() <= 32);
+	}
+
+	#[test]
+	fn gs_base_sse2_atomics_and_cr8_fastop_parity() {
+		let mut bus = FlatRam(vec![0u8; 0x40000]);
+		let mut cpu = Cpu::new(Mode::Bits64);
+		cpu.sys.cpl = 0;
+		cpu.seg[GS].base = 0x10000;
+		cpu.seg[FS].base = 0x12000;
+		cpu.gpr[4] = 0x20000; // RSP
+		cpu.gpr[1] = 0x14000; // RCX
+
+		// Write GS:[0x30] = 0xDEAD_BEEF_CAFE_BABE
+		bus.write(0x10030, &0xDEAD_BEEF_CAFE_BABEu64.to_le_bytes());
+		// Write aligned 16 bytes at 0x14000
+		let vec_bytes: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+		bus.write(0x14000, &vec_bytes);
+
+		// Program at 0x1000:
+		// 0: mov rax, gs:[0x30]           ; 65 48 8B 04 25 30 00 00 00
+		// 9: movaps xmm0, [rcx]            ; 0F 28 01
+		// 12: movdqu [rsp+0x20], xmm0      ; F3 0F 7F 44 24 20
+		// 18: pxor xmm1, xmm1              ; 66 0F EF C9
+		// 22: pcmpeqb xmm1, [rcx]          ; 66 0F 74 09
+		// 26: pmovmskb edx, xmm1           ; 66 0F D7 D1
+		// 30: mov r8d, 0x05                ; 41 B8 05 00 00 00
+		// 36: mov cr8, r8                  ; 45 0F 22 C0
+		// 40: mov r9, cr8                  ; 4D 0F 20 C1
+		// 44: cli                          ; FA
+		// 45: pushfq                       ; 9C
+		// 46: sti                          ; FB
+		// 47: popfq                        ; 9D
+		// 48: lock xadd [rcx], r8          ; F0 4C 0F C1 01
+		// 53: mov rax, 0x0807060504030206  ; 48 B8 06 02 03 04 05 06 07 08
+		// 63: lock cmpxchg [rcx], r8       ; F0 4C 0F B1 01
+		// 68: vzeroupper                   ; C5 F8 77
+		let code: &[u8] = &[
+			0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0x00, 0x00, 0x00,
+			0x0F, 0x28, 0x01,
+			0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x20,
+			0x66, 0x0F, 0xEF, 0xC9,
+			0x66, 0x0F, 0x74, 0x09,
+			0x66, 0x0F, 0xD7, 0xD1,
+			0x41, 0xB8, 0x05, 0x00, 0x00, 0x00,
+			0x45, 0x0F, 0x22, 0xC0,
+			0x4D, 0x0F, 0x20, 0xC1,
+			0xFA,
+			0x9C,
+			0xFB,
+			0x9D,
+			0xF0, 0x4C, 0x0F, 0xC1, 0x01,
+			0x48, 0xB8, 0x06, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+			0xF0, 0x4C, 0x0F, 0xB1, 0x01,
+			0xC5, 0xF8, 0x77,
+		];
+		bus.write(0x1000, code);
+		cpu.rip = 0x1000;
+		cpu.fpu.ymmh[0] = 0xAA;
+
+		// Run twice to cover both decode-miss and icache-hit FastOp paths.
+		for pass in 0..2 {
+			bus.write(0x14000, &vec_bytes);
+			cpu.rip = 0x1000;
+			cpu.rflags = 0x202;
+			cpu.fpu.ymmh[0] = 0xAA;
+			while cpu.rip < 0x1000 + code.len() as u64 {
+				cpu.step(&mut bus).unwrap();
+			}
+			assert_eq!(cpu.fpu.xmm[0], u128::from_le_bytes(vec_bytes), "pass {pass} movaps");
+			let mut spilled = [0u8; 16];
+			bus.read(0x20020, &mut spilled);
+			assert_eq!(spilled, vec_bytes, "pass {pass} movdqu");
+			assert_eq!(cpu.gpr[2], 0, "pass {pass} pmovmskb");
+			assert_eq!(cpu.sys.cr8, 5, "pass {pass} cr8");
+			assert_eq!(cpu.gpr[9], 5, "pass {pass} mov r9, cr8");
+			assert_eq!(cpu.rflags & flags::IF, 0, "pass {pass} popfq restored IF=0");
+			let mut q = [0u8; 8];
+			bus.read(0x14000, &mut q);
+			assert_eq!(u64::from_le_bytes(q), 0x0807_0605_0403_0201, "pass {pass} cmpxchg match");
+			assert_eq!(cpu.fpu.ymmh[0], 0, "pass {pass} vzeroupper");
+		}
+	}
+
+	#[test]
+	fn sse_unaligned_and_fault_checks_in_fastop() {
+		let mut bus = FlatRam(vec![0u8; 0x10000]);
+		let mut cpu = Cpu::new(Mode::Bits64);
+		cpu.gpr[1] = 0x4004; // unaligned!
+		// movaps xmm0, [rcx] ; 0F 28 01
+		bus.write(0x1000, &[0x0F, 0x28, 0x01]);
+		cpu.rip = 0x1000;
+		let err = cpu.step(&mut bus).unwrap_err();
+		assert_eq!(err.vector, vector::GP);
+		assert_eq!(cpu.sys.error, Some(0));
+
+		// With CR0.TS set, SSE raises #NM
+		cpu.sys.cr0 |= system::CR0_TS;
+		cpu.gpr[1] = 0x4000;
+		cpu.rip = 0x1000;
+		let err = cpu.step(&mut bus).unwrap_err();
+		assert_eq!(err.vector, vector::NM);
 	}
 }

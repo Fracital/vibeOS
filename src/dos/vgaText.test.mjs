@@ -171,7 +171,7 @@ test('Hardware CRTC cursor renders accurately and toggles at ~533 ms blink caden
 	assert.deepEqual(getPixel(fHidden, pxX, pxY + 13), [0x00, 0x00, 0xAA, 0xFF]);
 });
 
-test('Planar mode 0x12: Write Mode 3 ignores leftover ALU op and incremental dirty-scanline blit tracks exact rows', () => {
+test('Planar mode 0x12: Write Mode 3 applies ALU op and incremental dirty-scanline blit tracks exact rows', () => {
 	const mem = new DosMemory({ memoryMb: 2 });
 	const vga = new VgaController(mem);
 	mem.video = vga;
@@ -187,10 +187,25 @@ test('Planar mode 0x12: Write Mode 3 ignores leftover ALU op and incremental dir
 	mem.out8(0x3CE, 0x08); mem.out8(0x3CF, 0xFF); // Bit Mask = 0xFF
 	vga.writeMem(0xA0000, 0xFF);
 
-	// Latch byte 0 (all planes 0xFF), leave ALU=XOR (0x18), switch to Write Mode 3 with Set/Reset=4 (Red)
+	// Latch byte 0 (all planes 0xFF), set ALU=XOR (0x18), switch to Write Mode 3 with Set/Reset=4 (Red)
+	// VGA hardware applies ALU between Set/Reset and latches before masking: 0x04 XOR 0x0F = 0x0B on top 4 pixels
 	vga.readMem(0xA0000);
-	mem.out8(0x3CE, 0x03); mem.out8(0x3CF, 0x18); // Leftover XOR ALU op (must be ignored by WM3)
+	mem.out8(0x3CE, 0x03); mem.out8(0x3CF, 0x18); // ALU = XOR
 	mem.out8(0x3CE, 0x00); mem.out8(0x3CF, 0x04); // Set/Reset = 4 (plane 2 only)
+	mem.out8(0x3CE, 0x05); mem.out8(0x3CF, 0x03); // Write Mode 3
+	vga.writeMem(0xA0000, 0xF0);
+
+	assert.equal(vga.planes[0][0], 0xFF);
+	assert.equal(vga.planes[1][0], 0xFF);
+	assert.equal(vga.planes[2][0], 0x0F);
+	assert.equal(vga.planes[3][0], 0xFF);
+
+	// Reset byte 0 to white (0xFF), re-latch, then use Write Mode 3 with ALU = None (0x00)
+	mem.out8(0x3CE, 0x05); mem.out8(0x3CF, 0x00);
+	mem.out8(0x3CE, 0x03); mem.out8(0x3CF, 0x00);
+	vga.writeMem(0xA0000, 0xFF);
+	vga.readMem(0xA0000);
+	mem.out8(0x3CE, 0x00); mem.out8(0x3CF, 0x04); // Set/Reset = 4 (Red)
 	mem.out8(0x3CE, 0x05); mem.out8(0x3CF, 0x03); // Write Mode 3
 	vga.writeMem(0xA0000, 0xF0); // Top 4 pixels -> red (4), bottom 4 pixels -> preserved latch white (15)
 

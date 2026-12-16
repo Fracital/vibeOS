@@ -167,7 +167,7 @@ const KNOWN_DESKTOPS: readonly KnownDesktop[] = [
 	{ era: 'nt5.1', wnd: 0x04c086e8, paging: { mode: 'pae', root: 0x03680040 } }, // Windows XP SP3
 	{ era: 'nt5.1', wnd: 0x042c26e8, paging: { mode: 'pae', root: 0x02cc0040 } }, // Windows XP SP3
 	{ era: 'nt5.0', wnd: 0x03fdc6e0, paging: { mode: 'x86', root: 0x00030000 } }, // Windows 2000
-	{ era: 'nt4', wnd: 0x01efd610, paging: { mode: 'x86', root: 0x00030000 } }, // Windows NT 4.0
+	{ era: 'nt4', wnd: 0x01f09610, paging: { mode: 'x86', root: 0x00030000 } }, // Windows NT 4.0
 	{ era: 'nt6.1', wnd: 0x1fb1e618, paging: { mode: 'x86', root: 0x136a2000 } }, // Windows 7 (Tiny 7)
 ];
 

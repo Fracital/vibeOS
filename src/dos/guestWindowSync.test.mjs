@@ -56,10 +56,9 @@ test('Windows XP: desktop list from the stock snapshot and from a cold scan', (t
 	assert.ok(top && top.length > 10);
 	top.forEach((w, i) => assert.equal(w.zOrder, i));
 
-	// the "Found New Hardware" balloon is the front window, Program Manager the back one
+	// no "Found New Hardware" balloon in the clean snapshot; Shell_TrayWnd and Progman are visible
 	assert.equal(top[0].className, 'tooltips_class32');
-	assert.equal(top[0].visible, true);
-	assert.deepEqual([top[0].x, top[0].y, top[0].width, top[0].height], [559, 518, 186, 69]);
+	assert.equal(top[0].visible, false);
 	const progman = top[top.length - 1];
 	assert.equal(progman.className, 'Progman');
 	assert.equal(progman.title, 'Program Manager');
@@ -73,7 +72,7 @@ test('Windows XP: desktop list from the stock snapshot and from a cold scan', (t
 	assert.deepEqual([tray.clientX, tray.clientY, tray.clientWidth, tray.clientHeight], [2, 576, 796, 22]);
 
 	const visibleTop = top.filter((w) => w.visible).map((w) => w.className);
-	assert.deepEqual(visibleTop, ['tooltips_class32', 'Shell_TrayWnd', 'Progman']);
+	assert.deepEqual(visibleTop, ['Shell_TrayWnd', 'Progman']);
 
 	// the desktop icons are list view items inside Progman > SHELLDLL_DefView > SysListView32
 	const all = enumerateGuestWindows(ram, known, { children: true });
@@ -105,18 +104,25 @@ test('Windows XP: hiding the guest cursor writes every input queue show count', 
 	assert.deepEqual(enumerateGuestWindows(ram, root), before);
 });
 
-test('Windows NT 4.0: the Winlogon desktop list', (t) => {
+test('Windows NT 4.0: desktop list from the stock snapshot and from a cold scan', (t) => {
 	const vm = loadSnapshotMachine('winnt4');
 	if (!vm) return t.skip('winnt4 state not present');
 	const ram = vm.memory.ram;
-	const root = detectGuestWindows(ram, 1024, 768, { skipKnown: true });
-	assert.ok(root);
-	assert.equal(root.era, 'nt4');
-	const top = enumerateGuestWindows(ram, root);
-	const logon = top.find((w) => w.title === 'Logon Information');
-	assert.ok(logon);
-	assert.equal(logon.className, '#32770');
-	assert.deepEqual([logon.x, logon.y, logon.width, logon.height], [319, 183, 386, 217]);
+	const known = detectGuestWindows(ram, 1024, 768);
+	assert.ok(known, 'known offset detection');
+	assert.equal(known.era, 'nt4');
+	const cold = detectGuestWindows(ram, 1024, 768, { skipKnown: true });
+	assert.ok(cold, 'cold scan detection');
+	assert.equal(cold.desktopPhys, known.desktopPhys);
+
+	const top = enumerateGuestWindows(ram, known);
+	assert.ok(top && top.length > 10);
+	const visibleTop = top.filter((w) => w.visible);
+	assert.equal(visibleTop.length, 2);
+	const [tray, progman] = visibleTop;
+	assert.deepEqual([tray.x, tray.y, tray.width, tray.height], [-2, 740, 1028, 30]);
+	assert.equal(progman.title, 'Program Manager');
+	assert.deepEqual([progman.x, progman.y, progman.width, progman.height], [0, 0, 1024, 768]);
 });
 
 test('Windows 3.1: Program Manager and its MDI groups', (t) => {

@@ -325,7 +325,7 @@ const KNOWN: [Known; 9] = [
 	},
 	Known {
 		era: Era::Nt4,
-		phys: 0x01efd610,
+		phys: 0x01f09610,
 		va: 0,
 		paging: Paging::X86(0x00030000),
 		heap_base: 0,

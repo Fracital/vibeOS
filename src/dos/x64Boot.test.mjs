@@ -248,14 +248,16 @@ test('1. CPUID Long Mode features, 0x80000008 address sizes, Long Mode MSRs, and
 		return { eax: cpu.eax >>> 0, ebx: cpu.ebx >>> 0, ecx: cpu.ecx >>> 0, edx: cpu.edx >>> 0 };
 	};
 
-	// Leaf 1: SSE2, CMPXCHG16B, POPCNT, XSAVE (unimplemented SSE3/SSSE3/SSE4/AVX stay masked)
+	// Leaf 1: SSE2, SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT, XSAVE (PCID/x2APIC stay masked)
 	const l1 = runCpuid(0x00000001);
 	assert.notEqual(l1.edx & (1 << 26), 0, 'SSE2');
-	assert.equal(l1.ecx & (1 << 0), 0, 'SSE3 masked until decoded');
-	assert.equal(l1.ecx & (1 << 9), 0, 'SSSE3 masked until decoded');
+	assert.notEqual(l1.ecx & (1 << 0), 0, 'SSE3');
+	assert.notEqual(l1.ecx & (1 << 9), 0, 'SSSE3');
 	assert.notEqual(l1.ecx & (1 << 13), 0, 'CMPXCHG16B');
-	assert.equal(l1.ecx & (1 << 19), 0, 'SSE4.1 masked until decoded');
-	assert.equal(l1.ecx & (1 << 20), 0, 'SSE4.2 masked until decoded');
+	assert.equal(l1.ecx & (1 << 17), 0, 'PCID masked');
+	assert.notEqual(l1.ecx & (1 << 19), 0, 'SSE4.1');
+	assert.notEqual(l1.ecx & (1 << 20), 0, 'SSE4.2');
+	assert.equal(l1.ecx & (1 << 21), 0, 'x2APIC masked');
 	assert.notEqual(l1.ecx & (1 << 23), 0, 'POPCNT');
 	assert.notEqual(l1.ecx & (1 << 26), 0, 'XSAVE');
 	assert.equal(l1.ecx & (1 << 27), 0, 'OSXSAVE clear before CR4.OSXSAVE=1');

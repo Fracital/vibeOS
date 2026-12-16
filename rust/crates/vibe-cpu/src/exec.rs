@@ -5,13 +5,20 @@
 //! and BSR of zero, flags marked undefined) the code follows what the reference host CPU
 //! does, since vibe-cpu-diff compares against it; undefined flags are masked by the tests.
 
-use iced_x86::{Code, ConditionCode, Decoder, DecoderError, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
+use iced_x86::{
+	Code, ConditionCode, Decoder, DecoderError, DecoderOptions, EncodingKind, Instruction, InstructionInfoFactory,
+	Mnemonic, OpAccess, OpKind, Register,
+};
 
 use crate::flags::*;
-use crate::system::{Access, ATTR_P, CR0_PG, CR4_SMAP, CR4_SMEP, FLAG_AC};
+use crate::fpu::{CR4_OSXSAVE, MXCSR_MM};
+use crate::system::{
+	Access, ATTR_P, CR0_EM, CR0_PG, CR0_TS, CR4_OSFXSR, CR4_SMAP, CR4_SMEP, CR4_TSD, FLAG_AC, FLAG_ID, FLAG_NT,
+	FLAG_RF, FLAG_VM, IOPL_MASK,
+};
 use crate::{
-	vector, AluOp, BtOp, Bus, CodePageCache, Cpu, FastEntry, FastOp, Fault, Mode, ShiftOp, Width, CS, DS, ES, FS, GS,
-	ICACHE_SIZE, SS,
+	vector, AluOp, BitCountOp, BtOp, Bus, CodePageCache, Cpu, FastEntry, FastOp, Fault, Mode, MulDivOp, ShiftOp,
+	SseBinOp, SseMovKind, Width, CS, DS, ES, FS, GS, ICACHE_SIZE, SS,
 };
 
 #[path = "sysexec.rs"]
@@ -292,6 +299,58 @@ fn may_touch_seg(ins: &Instruction) -> bool {
 	}
 }
 
+#[inline]
+fn xmm_fast(r: Register) -> Option<u8> {
+	if r.is_xmm() {
+		Some((r as usize - Register::XMM0 as usize) as u8)
+	} else {
+		None
+	}
+}
+
+#[inline]
+fn xmm_or_ymm_fast(r: Register) -> Option<(u8, bool)> {
+	if r.is_xmm() {
+		Some(((r as usize - Register::XMM0 as usize) as u8, false))
+	} else if r.is_ymm() {
+		Some(((r as usize - Register::YMM0 as usize) as u8, true))
+	} else {
+		None
+	}
+}
+
+#[inline]
+fn sse_bin_op(m: Mnemonic) -> Option<SseBinOp> {
+	use Mnemonic::*;
+	Some(match m {
+		Pxor | Xorps | Xorpd | Vpxor | Vxorps | Vxorpd => SseBinOp::Xor,
+		Por | Orps | Orpd | Vpor | Vorps | Vorpd => SseBinOp::Or,
+		Pand | Andps | Andpd | Vpand | Vandps | Vandpd => SseBinOp::And,
+		Pandn | Andnps | Andnpd | Vpandn | Vandnps | Vandnpd => SseBinOp::Andn,
+		Pcmpeqb | Vpcmpeqb => SseBinOp::Pcmpeqb,
+		Pcmpeqw | Vpcmpeqw => SseBinOp::Pcmpeqw,
+		Pcmpeqd | Vpcmpeqd => SseBinOp::Pcmpeqd,
+		Pcmpeqq | Vpcmpeqq => SseBinOp::Pcmpeqq,
+		Paddb | Vpaddb => SseBinOp::Paddb,
+		Paddw | Vpaddw => SseBinOp::Paddw,
+		Paddd | Vpaddd => SseBinOp::Paddd,
+		Paddq | Vpaddq => SseBinOp::Paddq,
+		Psubb | Vpsubb => SseBinOp::Psubb,
+		Psubw | Vpsubw => SseBinOp::Psubw,
+		Psubd | Vpsubd => SseBinOp::Psubd,
+		Psubq | Vpsubq => SseBinOp::Psubq,
+		Punpcklbw | Vpunpcklbw => SseBinOp::Punpcklbw,
+		Punpcklwd | Vpunpcklwd => SseBinOp::Punpcklwd,
+		Punpckldq | Unpcklps | Vpunpckldq | Vunpcklps => SseBinOp::Punpckldq,
+		Punpcklqdq | Unpcklpd | Vpunpcklqdq | Vunpcklpd => SseBinOp::Punpcklqdq,
+		Punpckhbw | Vpunpckhbw => SseBinOp::Punpckhbw,
+		Punpckhwd | Vpunpckhwd => SseBinOp::Punpckhwd,
+		Punpckhdq | Unpckhps | Vpunpckhdq | Vunpckhps => SseBinOp::Punpckhdq,
+		Punpckhqdq | Unpckhpd | Vpunpckhqdq | Vunpckhpd => SseBinOp::Punpckhqdq,
+		_ => return None,
+	})
+}
+
 fn classify_fast_op(ins: &Instruction, mode: Mode, raw: &[u8]) -> FastOp {
 	use Mnemonic::*;
 	let m = ins.mnemonic();
@@ -381,10 +440,23 @@ fn classify_fast_op(ins: &Instruction, mode: Mode, raw: &[u8]) -> FastOp {
 			FastOp::Generic
 		}
 		Neg | Not => {
-			if ins.op_kind(0) == OpKind::Register {
-				if let Some((dst, w)) = gpr_fast(ins.op_register(0)) {
-					return FastOp::NegNotR { neg: m == Neg, dst, w };
+			let neg = m == Neg;
+			match ins.op_kind(0) {
+				OpKind::Register => {
+					if let Some((dst, w)) = gpr_fast(ins.op_register(0)) {
+						return FastOp::NegNotR { neg, dst, w };
+					}
 				}
+				OpKind::Memory => {
+					if let Some((seg, base, idx, scale_shift, disp)) = mem_fast(ins) {
+						if seg as usize != CS {
+							if let Some(w) = width_of_bytes(ins.memory_size().size()) {
+								return FastOp::NegNotM { neg, w, seg, base, idx, scale_shift, disp };
+							}
+						}
+					}
+				}
+				_ => {}
 			}
 			FastOp::Generic
 		}
@@ -393,9 +465,23 @@ fn classify_fast_op(ins: &Instruction, mode: Mode, raw: &[u8]) -> FastOp {
 			let k1 = ins.op_kind(1);
 			match (k0, k1) {
 				(OpKind::Register, OpKind::Register) => {
-					if let (Some((dst, w)), Some((src, sw))) = (gpr_fast(ins.op_register(0)), gpr_fast(ins.op_register(1))) {
+					let r0 = ins.op_register(0);
+					let r1 = ins.op_register(1);
+					if let (Some((dst, w)), Some((src, sw))) = (gpr_fast(r0), gpr_fast(r1)) {
 						if w == sw {
 							return FastOp::MovRR { dst, src, w };
+						}
+					} else if r1 == Register::CR8 {
+						if let Some((dst, w)) = gpr_fast(r0) {
+							if dst < 16 && matches!(w, Width::W32 | Width::W64) {
+								return FastOp::MovFromCr8 { dst, w64: w == Width::W64 };
+							}
+						}
+					} else if r0 == Register::CR8 {
+						if let Some((src, w)) = gpr_fast(r1) {
+							if src < 16 && matches!(w, Width::W32 | Width::W64) {
+								return FastOp::MovToCr8 { src };
+							}
 						}
 					}
 				}
@@ -504,6 +590,15 @@ fn classify_fast_op(ins: &Instruction, mode: Mode, raw: &[u8]) -> FastOp {
 						}
 					}
 				}
+				(OpKind::Memory, OpKind::Register) if ins.op_register(1) == Register::CL => {
+					if let Some((seg, base, idx, scale_shift, disp)) = mem_fast(ins) {
+						if seg as usize != CS {
+							if let Some(w) = width_of_bytes(ins.memory_size().size()) {
+								return FastOp::ShiftMC { op, w, seg, base, idx, scale_shift, disp };
+							}
+						}
+					}
+				}
 				_ => {}
 			}
 			FastOp::Generic
@@ -556,18 +651,81 @@ fn classify_fast_op(ins: &Instruction, mode: Mode, raw: &[u8]) -> FastOp {
 			FastOp::Generic
 		}
 		Xchg => {
-			if ins.op_kind(0) == OpKind::Register && ins.op_kind(1) == OpKind::Register {
-				if let (Some((dst, w)), Some((src, sw))) = (gpr_fast(ins.op_register(0)), gpr_fast(ins.op_register(1))) {
-					if w == sw {
-						return FastOp::XchgRR { dst, src, w };
+			match (ins.op_kind(0), ins.op_kind(1)) {
+				(OpKind::Register, OpKind::Register) => {
+					if let (Some((dst, w)), Some((src, sw))) = (gpr_fast(ins.op_register(0)), gpr_fast(ins.op_register(1))) {
+						if w == sw {
+							return FastOp::XchgRR { dst, src, w };
+						}
 					}
+				}
+				(OpKind::Memory, OpKind::Register) => {
+					if let (Some((reg, w)), Some((seg, base, idx, scale_shift, disp))) = (gpr_fast(ins.op_register(1)), mem_fast(ins)) {
+						if seg as usize != CS && ins.memory_size().size() == WIDTH_BYTES[w as usize] {
+							return FastOp::XchgMR { reg, w, seg, base, idx, scale_shift, disp };
+						}
+					}
+				}
+				(OpKind::Register, OpKind::Memory) => {
+					if let (Some((reg, w)), Some((seg, base, idx, scale_shift, disp))) = (gpr_fast(ins.op_register(0)), mem_fast(ins)) {
+						if seg as usize != CS && ins.memory_size().size() == WIDTH_BYTES[w as usize] {
+							return FastOp::XchgMR { reg, w, seg, base, idx, scale_shift, disp };
+						}
+					}
+				}
+				_ => {}
+			}
+			FastOp::Generic
+		}
+		Xadd | Cmpxchg => {
+			let is_cmpxchg = m == Cmpxchg;
+			match (ins.op_kind(0), ins.op_kind(1)) {
+				(OpKind::Register, OpKind::Register) => {
+					if let (Some((dst, w)), Some((src, sw))) = (gpr_fast(ins.op_register(0)), gpr_fast(ins.op_register(1))) {
+						if w == sw {
+							return if is_cmpxchg {
+								FastOp::CmpxchgRR { dst, src, w }
+							} else {
+								FastOp::XaddRR { dst, src, w }
+							};
+						}
+					}
+				}
+				(OpKind::Memory, OpKind::Register) => {
+					if let (Some((src, w)), Some((seg, base, idx, scale_shift, disp))) = (gpr_fast(ins.op_register(1)), mem_fast(ins)) {
+						if seg as usize != CS && ins.memory_size().size() == WIDTH_BYTES[w as usize] {
+							return if is_cmpxchg {
+								FastOp::CmpxchgMR { src, w, seg, base, idx, scale_shift, disp }
+							} else {
+								FastOp::XaddMR { src, w, seg, base, idx, scale_shift, disp }
+							};
+						}
+					}
+				}
+				_ => {}
+			}
+			FastOp::Generic
+		}
+		Mul | Div | Idiv => {
+			if ins.op_count() == 1 && ins.op_kind(0) == OpKind::Register {
+				if let Some((src, w)) = gpr_fast(ins.op_register(0)) {
+					let op = match m {
+						Mul => MulDivOp::Mul,
+						Div => MulDivOp::Div,
+						_ => MulDivOp::Idiv,
+					};
+					return FastOp::MulDivR { op, src, w };
 				}
 			}
 			FastOp::Generic
 		}
 		Imul => {
 			let n = ins.op_count();
-			if n == 2 && ins.op_kind(0) == OpKind::Register {
+			if n == 1 && ins.op_kind(0) == OpKind::Register {
+				if let Some((src, w)) = gpr_fast(ins.op_register(0)) {
+					return FastOp::MulDivR { op: MulDivOp::Imul, src, w };
+				}
+			} else if n == 2 && ins.op_kind(0) == OpKind::Register {
 				if let Some((dst, w)) = gpr_fast(ins.op_register(0)) {
 					if w != Width::W8 {
 						match ins.op_kind(1) {
@@ -610,25 +768,40 @@ fn classify_fast_op(ins: &Instruction, mode: Mode, raw: &[u8]) -> FastOp {
 				Btr => BtOp::Btr,
 				_ => BtOp::Btc,
 			};
-			if ins.op_kind(0) == OpKind::Register {
-				if let Some((dst, w)) = gpr_fast(ins.op_register(0)) {
-					if w != Width::W8 {
-						match ins.op_kind(1) {
-							OpKind::Register => {
-								if let Some((src, sw)) = gpr_fast(ins.op_register(1)) {
-									if w == sw {
-										return FastOp::BtRR { op, dst, src, w };
+			match ins.op_kind(0) {
+				OpKind::Register => {
+					if let Some((dst, w)) = gpr_fast(ins.op_register(0)) {
+						if w != Width::W8 {
+							match ins.op_kind(1) {
+								OpKind::Register => {
+									if let Some((src, sw)) = gpr_fast(ins.op_register(1)) {
+										if w == sw {
+											return FastOp::BtRR { op, dst, src, w };
+										}
 									}
 								}
+								k if is_imm(k) => {
+									let bit = (ins.immediate(1) as u8) & ((WIDTH_BITS[w as usize] - 1) as u8);
+									return FastOp::BtRI { op, dst, w, bit };
+								}
+								_ => {}
 							}
-							k if is_imm(k) => {
-								let bit = (ins.immediate(1) as u8) & ((WIDTH_BITS[w as usize] - 1) as u8);
-								return FastOp::BtRI { op, dst, w, bit };
-							}
-							_ => {}
 						}
 					}
 				}
+				OpKind::Memory if is_imm(ins.op_kind(1)) => {
+					if let Some((seg, base, idx, scale_shift, disp)) = mem_fast(ins) {
+						if op == BtOp::Bt || seg as usize != CS {
+							if let Some(w) = width_of_bytes(ins.memory_size().size()) {
+								if w != Width::W8 {
+									let bit = (ins.immediate(1) as u8) & ((WIDTH_BITS[w as usize] - 1) as u8);
+									return FastOp::BtMI { op, w, seg, base, idx, scale_shift, disp, bit };
+								}
+							}
+						}
+					}
+				}
+				_ => {}
 			}
 			FastOp::Generic
 		}
@@ -639,10 +812,57 @@ fn classify_fast_op(ins: &Instruction, mode: Mode, raw: &[u8]) -> FastOp {
 		Cdq => FastOp::SignExtAcc { from_w: Width::W32, to_rax: false },
 		Cqo => FastOp::SignExtAcc { from_w: Width::W64, to_rax: false },
 		Bsf | Bsr => {
-			if ins.op_kind(0) == OpKind::Register && ins.op_kind(1) == OpKind::Register {
-				if let (Some((dst, w)), Some((src, sw))) = (gpr_fast(ins.op_register(0)), gpr_fast(ins.op_register(1))) {
-					if w == sw && w != Width::W8 {
-						return FastOp::BsfBsrRR { bsr: m == Bsr, dst, src, w };
+			if ins.op_kind(0) == OpKind::Register {
+				if let Some((dst, w)) = gpr_fast(ins.op_register(0)) {
+					if w != Width::W8 {
+						match ins.op_kind(1) {
+							OpKind::Register => {
+								if let Some((src, sw)) = gpr_fast(ins.op_register(1)) {
+									if w == sw {
+										return FastOp::BsfBsrRR { bsr: m == Bsr, dst, src, w };
+									}
+								}
+							}
+							OpKind::Memory => {
+								if let Some((seg, base, idx, scale_shift, disp)) = mem_fast(ins) {
+									if ins.memory_size().size() == WIDTH_BYTES[w as usize] {
+										return FastOp::BsfBsrRM { bsr: m == Bsr, dst, w, seg, base, idx, scale_shift, disp };
+									}
+								}
+							}
+							_ => {}
+						}
+					}
+				}
+			}
+			FastOp::Generic
+		}
+		Tzcnt | Lzcnt | Popcnt => {
+			let op = match m {
+				Tzcnt => BitCountOp::Tzcnt,
+				Lzcnt => BitCountOp::Lzcnt,
+				_ => BitCountOp::Popcnt,
+			};
+			if ins.op_kind(0) == OpKind::Register {
+				if let Some((dst, w)) = gpr_fast(ins.op_register(0)) {
+					if w != Width::W8 {
+						match ins.op_kind(1) {
+							OpKind::Register => {
+								if let Some((src, sw)) = gpr_fast(ins.op_register(1)) {
+									if w == sw {
+										return FastOp::BitCountRR { op, dst, src, w };
+									}
+								}
+							}
+							OpKind::Memory => {
+								if let Some((seg, base, idx, scale_shift, disp)) = mem_fast(ins) {
+									if ins.memory_size().size() == WIDTH_BYTES[w as usize] {
+										return FastOp::BitCountRM { op, dst, w, seg, base, idx, scale_shift, disp };
+									}
+								}
+							}
+							_ => {}
+						}
 					}
 				}
 			}
@@ -662,7 +882,28 @@ fn classify_fast_op(ins: &Instruction, mode: Mode, raw: &[u8]) -> FastOp {
 		Stc => FastOp::FlagMod { bit: CF, set: true },
 		Cld => FastOp::FlagMod { bit: DF, set: false },
 		Std => FastOp::FlagMod { bit: DF, set: true },
-		Nop | Endbr32 | Endbr64 => FastOp::Nop,
+		Cli => FastOp::CliSti { sti: false },
+		Sti => FastOp::CliSti { sti: true },
+		Swapgs => FastOp::Swapgs,
+		Rdtsc => FastOp::Rdtsc,
+		Pushf | Pushfd | Pushfq => {
+			let size = (-ins.stack_pointer_increment()) as u8;
+			if matches!(size, 2 | 4 | 8) {
+				FastOp::Pushf { size }
+			} else {
+				FastOp::Generic
+			}
+		}
+		Popf | Popfd | Popfq => {
+			let size = ins.stack_pointer_increment() as u8;
+			if matches!(size, 2 | 4 | 8) {
+				FastOp::Popf { size }
+			} else {
+				FastOp::Generic
+			}
+		}
+		Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2
+		| Prefetch | Prefetchw => FastOp::Nop,
 		Pause if mode != Mode::Bits64
 			|| !raw[..ins.len()].iter().any(|&b| (0x40..=0x4F).contains(&b) && (b & 1) != 0) =>
 		{
@@ -813,6 +1054,220 @@ fn classify_fast_op(ins: &Instruction, mode: Mode, raw: &[u8]) -> FastOp {
 			}
 			FastOp::Generic
 		}
+		Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Lddqu | Movntdq | Movntps | Movntpd
+		| Movntdqa | Movss | Movsd | Movq | Movd | Movlps | Movlpd | Movhps | Movhpd | Movhlps
+		| Movlhps
+			if ins.encoding() == EncodingKind::Legacy && ins.op_count() == 2 && !ins.code().is_string_instruction() =>
+		{
+			let k0 = ins.op_kind(0);
+			let k1 = ins.op_kind(1);
+			if matches!(m, Movd | Movq) {
+				let qword = m == Movq;
+				let expected_w = if qword { Width::W64 } else { Width::W32 };
+				match (k0, k1) {
+					(OpKind::Register, OpKind::Register) => {
+						let r0 = ins.op_register(0);
+						let r1 = ins.op_register(1);
+						if let (Some(dst), Some(src)) = (xmm_fast(r0), xmm_fast(r1)) {
+							if qword {
+								return FastOp::SseMovRR { kind: SseMovKind::Low64ZeroHigh, dst, src };
+							}
+						} else if let (Some(xmm), Some((gpr, w))) = (xmm_fast(r0), gpr_fast(r1)) {
+							if w == expected_w && gpr < 16 {
+								return FastOp::SseMovGpr { to_xmm: true, qword, xmm, gpr };
+							}
+						} else if let (Some((gpr, w)), Some(xmm)) = (gpr_fast(r0), xmm_fast(r1)) {
+							if w == expected_w && gpr < 16 {
+								return FastOp::SseMovGpr { to_xmm: false, qword, xmm, gpr };
+							}
+						}
+					}
+					(OpKind::Register, OpKind::Memory) => {
+						if let (Some(dst), Some((seg, base, idx, scale_shift, disp))) = (xmm_fast(ins.op_register(0)), mem_fast(ins)) {
+							let need = if qword { 8 } else { 4 };
+							if ins.memory_size().size() == need {
+								let kind = if qword { SseMovKind::Low64ZeroHigh } else { SseMovKind::Low32ZeroHigh };
+								return FastOp::SseMovRM { kind, dst, seg, base, idx, scale_shift, disp };
+							}
+						}
+					}
+					(OpKind::Memory, OpKind::Register) => {
+						if let (Some(src), Some((seg, base, idx, scale_shift, disp))) = (xmm_fast(ins.op_register(1)), mem_fast(ins)) {
+							let need = if qword { 8 } else { 4 };
+							if seg as usize != CS && ins.memory_size().size() == need {
+								let kind = if qword { SseMovKind::Low64ZeroHigh } else { SseMovKind::Low32ZeroHigh };
+								return FastOp::SseMovMR { kind, src, seg, base, idx, scale_shift, disp };
+							}
+						}
+					}
+					_ => {}
+				}
+				return FastOp::Generic;
+			}
+			let mem_bytes = match m {
+				Movss => 4,
+				Movsd | Movlps | Movlpd | Movhps | Movhpd => 8,
+				_ => 16,
+			};
+			let kind_rr = match m {
+				Movaps | Movapd | Movdqa => Some(SseMovKind::Full128Aligned),
+				Movups | Movupd | Movdqu => Some(SseMovKind::Full128Unaligned),
+				Movss => Some(SseMovKind::Low32KeepHigh),
+				Movsd => Some(SseMovKind::Low64KeepHigh),
+				Movhlps => Some(SseMovKind::HighToLow64),
+				Movlhps => Some(SseMovKind::LowToHigh64),
+				_ => None,
+			};
+			let kind_mem = match m {
+				Movaps | Movapd | Movdqa | Movntdq | Movntps | Movntpd | Movntdqa => SseMovKind::Full128Aligned,
+				Movups | Movupd | Movdqu | Lddqu => SseMovKind::Full128Unaligned,
+				Movss => SseMovKind::Low32ZeroHigh,
+				Movsd => SseMovKind::Low64ZeroHigh,
+				Movlps | Movlpd => SseMovKind::Low64KeepHigh,
+				Movhps | Movhpd => SseMovKind::High64KeepLow,
+				_ => return FastOp::Generic,
+			};
+			match (k0, k1) {
+				(OpKind::Register, OpKind::Register) => {
+					if let (Some(kind), Some(dst), Some(src)) = (kind_rr, xmm_fast(ins.op_register(0)), xmm_fast(ins.op_register(1))) {
+						return FastOp::SseMovRR { kind, dst, src };
+					}
+				}
+				(OpKind::Register, OpKind::Memory) => {
+					if let (Some(dst), Some((seg, base, idx, scale_shift, disp))) = (xmm_fast(ins.op_register(0)), mem_fast(ins)) {
+						if ins.memory_size().size() == mem_bytes {
+							return FastOp::SseMovRM { kind: kind_mem, dst, seg, base, idx, scale_shift, disp };
+						}
+					}
+				}
+				(OpKind::Memory, OpKind::Register) => {
+					if let (Some(src), Some((seg, base, idx, scale_shift, disp))) = (xmm_fast(ins.op_register(1)), mem_fast(ins)) {
+						if seg as usize != CS && ins.memory_size().size() == mem_bytes {
+							return FastOp::SseMovMR { kind: kind_mem, src, seg, base, idx, scale_shift, disp };
+						}
+					}
+				}
+				_ => {}
+			}
+			FastOp::Generic
+		}
+		Pxor | Xorps | Xorpd | Por | Orps | Orpd | Pand | Andps | Andpd | Pandn | Andnps | Andnpd
+		| Pcmpeqb | Pcmpeqw | Pcmpeqd | Pcmpeqq | Paddb | Paddw | Paddd | Paddq | Psubb | Psubw
+		| Psubd | Psubq | Punpcklbw | Punpcklwd | Punpckldq | Unpcklps | Punpcklqdq | Unpcklpd
+		| Punpckhbw | Punpckhwd | Punpckhdq | Unpckhps | Punpckhqdq | Unpckhpd
+			if ins.encoding() == EncodingKind::Legacy && ins.op_count() == 2 =>
+		{
+			if let (Some(op), Some(dst)) = (sse_bin_op(m), xmm_fast(ins.op_register(0))) {
+				match ins.op_kind(1) {
+					OpKind::Register => {
+						if let Some(src) = xmm_fast(ins.op_register(1)) {
+							return FastOp::SseBinRR { op, dst, src };
+						}
+					}
+					OpKind::Memory => {
+						if let Some((seg, base, idx, scale_shift, disp)) = mem_fast(ins) {
+							if ins.memory_size().size() == 16 {
+								return FastOp::SseBinRM { op, dst, seg, base, idx, scale_shift, disp };
+							}
+						}
+					}
+					_ => {}
+				}
+			}
+			FastOp::Generic
+		}
+		Pshufd if ins.encoding() == EncodingKind::Legacy && ins.op_count() == 3 && is_imm(ins.op_kind(2)) => {
+			if let Some(dst) = xmm_fast(ins.op_register(0)) {
+				let imm = ins.immediate(2) as u8;
+				match ins.op_kind(1) {
+					OpKind::Register => {
+						if let Some(src) = xmm_fast(ins.op_register(1)) {
+							return FastOp::SsePshufdRR { dst, src, imm };
+						}
+					}
+					OpKind::Memory => {
+						if let Some((seg, base, idx, scale_shift, disp)) = mem_fast(ins) {
+							if ins.memory_size().size() == 16 {
+								return FastOp::SsePshufdRM { dst, imm, seg, base, idx, scale_shift, disp };
+							}
+						}
+					}
+					_ => {}
+				}
+			}
+			FastOp::Generic
+		}
+		Pslldq | Psrldq if ins.encoding() == EncodingKind::Legacy && ins.op_count() == 2 && is_imm(ins.op_kind(1)) => {
+			if let Some(dst) = xmm_fast(ins.op_register(0)) {
+				return FastOp::SseShiftImm { right: m == Psrldq, dst, imm: ins.immediate(1) as u8 };
+			}
+			FastOp::Generic
+		}
+		Pmovmskb | Movmskps | Movmskpd if ins.encoding() == EncodingKind::Legacy && ins.op_count() == 2 => {
+			if let (Some((dst, w)), Some(src)) = (gpr_fast(ins.op_register(0)), xmm_fast(ins.op_register(1))) {
+				if dst < 16 && matches!(w, Width::W32 | Width::W64) {
+					let kind = match m {
+						Pmovmskb => 0,
+						Movmskps => 1,
+						_ => 2,
+					};
+					return FastOp::SseMovmsk { kind, dst, src };
+				}
+			}
+			FastOp::Generic
+		}
+		Vzeroupper | Vzeroall if ins.encoding() == EncodingKind::VEX => FastOp::Vzero { all: m == Vzeroall },
+		Vmovaps | Vmovapd | Vmovdqa | Vmovups | Vmovupd | Vmovdqu | Vlddqu | Vmovntps | Vmovntpd | Vmovntdq
+		| Vmovntdqa
+			if ins.encoding() == EncodingKind::VEX && ins.op_count() == 2 =>
+		{
+			let aligned = matches!(m, Vmovaps | Vmovapd | Vmovdqa | Vmovntps | Vmovntpd | Vmovntdq | Vmovntdqa);
+			match (ins.op_kind(0), ins.op_kind(1)) {
+				(OpKind::Register, OpKind::Register) => {
+					if let (Some((dst, w0)), Some((src, w1))) = (xmm_or_ymm_fast(ins.op_register(0)), xmm_or_ymm_fast(ins.op_register(1))) {
+						if w0 == w1 {
+							return FastOp::VexMovRR { wide: w0, dst, src };
+						}
+					}
+				}
+				(OpKind::Register, OpKind::Memory) => {
+					if let (Some((dst, wide)), Some((seg, base, idx, scale_shift, disp))) = (xmm_or_ymm_fast(ins.op_register(0)), mem_fast(ins)) {
+						let need = if wide { 32 } else { 16 };
+						if ins.memory_size().size() == need {
+							return FastOp::VexMovRM { aligned, wide, dst, seg, base, idx, scale_shift, disp };
+						}
+					}
+				}
+				(OpKind::Memory, OpKind::Register) => {
+					if let (Some((src, wide)), Some((seg, base, idx, scale_shift, disp))) = (xmm_or_ymm_fast(ins.op_register(1)), mem_fast(ins)) {
+						let need = if wide { 32 } else { 16 };
+						if seg as usize != CS && ins.memory_size().size() == need {
+							return FastOp::VexMovMR { aligned, wide, src, seg, base, idx, scale_shift, disp };
+						}
+					}
+				}
+				_ => {}
+			}
+			FastOp::Generic
+		}
+		Vpxor | Vxorps | Vxorpd | Vpor | Vorps | Vorpd | Vpand | Vandps | Vandpd | Vpandn | Vandnps | Vandnpd
+		| Vpcmpeqb | Vpcmpeqw | Vpcmpeqd | Vpcmpeqq | Vpaddb | Vpaddw | Vpaddd | Vpaddq | Vpsubb | Vpsubw
+		| Vpsubd | Vpsubq | Vpunpcklbw | Vpunpcklwd | Vpunpckldq | Vunpcklps | Vpunpcklqdq | Vunpcklpd
+		| Vpunpckhbw | Vpunpckhwd | Vpunpckhdq | Vunpckhps | Vpunpckhqdq | Vunpckhpd
+			if ins.encoding() == EncodingKind::VEX && ins.op_count() == 3 =>
+		{
+			if let (Some(op), Some((dst, w0)), Some((src1, w1)), Some((src2, w2))) = (
+				sse_bin_op(m),
+				xmm_or_ymm_fast(ins.op_register(0)),
+				xmm_or_ymm_fast(ins.op_register(1)),
+				xmm_or_ymm_fast(ins.op_register(2)),
+			) {
+				if w0 == w1 && w0 == w2 {
+					return FastOp::VexBinRR { op, wide: w0, dst, src1, src2 };
+				}
+			}
+			FastOp::Generic
+		}
 		_ => {
 			if may_touch_seg(ins) { FastOp::GenericSys } else { FastOp::Generic }
 		}
@@ -865,7 +1320,7 @@ fn ea_fast(cpu: &Cpu, base: u8, idx: u8, scale_shift: u8, disp: u64, asz: u32) -
 	if idx < 16 {
 		a = a.wrapping_add(cpu.gpr[idx as usize] << (scale_shift & 3));
 	}
-	a & mask(asz)
+	if asz == 64 { a } else { a & ((1u64 << asz) - 1) }
 }
 
 #[inline(always)]
@@ -1098,6 +1553,460 @@ fn cond_fast(rflags: u64, cc: u8) -> bool {
 
 #[cold]
 #[inline(never)]
+fn gp0_fault(cpu: &mut Cpu) -> Result<(), Fault> {
+	cpu.sys.error = Some(0);
+	Err(fault(vector::GP))
+}
+
+#[inline(always)]
+fn check_sse_ready(cpu: &Cpu) -> Result<(), Fault> {
+	if (cpu.sys.cr0 & (CR0_EM | CR0_TS)) != 0 || (cpu.sys.cr4 & CR4_OSFXSR) == 0 {
+		return check_sse_fault(cpu);
+	}
+	Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn check_sse_fault(cpu: &Cpu) -> Result<(), Fault> {
+	if cpu.sys.cr0 & CR0_EM != 0 || cpu.sys.cr4 & CR4_OSFXSR == 0 {
+		Err(fault(vector::UD))
+	} else {
+		Err(fault(vector::NM))
+	}
+}
+
+#[inline(always)]
+fn check_avx_ready(cpu: &Cpu) -> Result<(), Fault> {
+	if (cpu.sys.cr0 & (CR0_EM | CR0_TS)) != 0
+		|| (cpu.sys.cr4 & CR4_OSXSAVE) == 0
+		|| (cpu.sys.xcr0 & 6) != 6
+	{
+		return check_avx_fault(cpu);
+	}
+	Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn check_avx_fault(cpu: &Cpu) -> Result<(), Fault> {
+	if cpu.sys.cr0 & CR0_EM != 0 || (cpu.sys.cr4 & CR4_OSXSAVE) == 0 || (cpu.sys.xcr0 & 6) != 6 {
+		Err(fault(vector::UD))
+	} else {
+		Err(fault(vector::NM))
+	}
+}
+
+#[inline(always)]
+fn check_sse_align(cpu: &mut Cpu, lin: u64) -> Result<(), Fault> {
+	if (lin & 15) != 0 && !(cpu.amd && (cpu.fpu.mxcsr & MXCSR_MM) != 0) {
+		return gp0_fault(cpu);
+	}
+	Ok(())
+}
+
+#[inline(always)]
+fn read_mem128_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64) -> Result<u128, Fault> {
+	let mut b = [0u8; 16];
+	if cpu.sys.cr0 & CR0_PG != 0 {
+		if (lin & 0xFFF) <= 0xFF0 {
+			let pa = xlate_fast(cpu, bus, lin, Access::Read)?;
+			bus.read(pa, &mut b);
+		} else {
+			read_mem_cross(cpu, bus, lin, &mut b)?;
+		}
+	} else if !bus.read(lin, &mut b) {
+		return Err(fault(vector::PF));
+	}
+	Ok(u128::from_le_bytes(b))
+}
+
+#[inline(always)]
+fn write_mem128_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64, v: u128) -> Result<(), Fault> {
+	let bytes = v.to_le_bytes();
+	if cpu.sys.cr0 & CR0_PG != 0 {
+		if (lin & 0xFFF) <= 0xFF0 {
+			let pa = xlate_fast(cpu, bus, lin, Access::Write)?;
+			bus.write(pa, &bytes);
+			return Ok(());
+		}
+		return write_mem_cross(cpu, bus, lin, &bytes);
+	}
+	if bus.write(lin, &bytes) { Ok(()) } else { Err(fault(vector::PF)) }
+}
+
+#[inline(always)]
+fn read_mem256_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64) -> Result<[u128; 2], Fault> {
+	let mut b = [0u8; 32];
+	if cpu.sys.cr0 & CR0_PG != 0 {
+		if (lin & 0xFFF) <= 0xFE0 {
+			let pa = xlate_fast(cpu, bus, lin, Access::Read)?;
+			bus.read(pa, &mut b);
+		} else {
+			read_mem_cross(cpu, bus, lin, &mut b)?;
+		}
+	} else if !bus.read(lin, &mut b) {
+		return Err(fault(vector::PF));
+	}
+	Ok([
+		u128::from_le_bytes(b[..16].try_into().unwrap()),
+		u128::from_le_bytes(b[16..].try_into().unwrap()),
+	])
+}
+
+#[inline(always)]
+fn write_mem256_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, lin: u64, v: [u128; 2]) -> Result<(), Fault> {
+	let mut bytes = [0u8; 32];
+	bytes[..16].copy_from_slice(&v[0].to_le_bytes());
+	bytes[16..].copy_from_slice(&v[1].to_le_bytes());
+	if cpu.sys.cr0 & CR0_PG != 0 {
+		if (lin & 0xFFF) <= 0xFE0 {
+			let pa = xlate_fast(cpu, bus, lin, Access::Write)?;
+			bus.write(pa, &bytes);
+			return Ok(());
+		}
+		return write_mem_cross(cpu, bus, lin, &bytes);
+	}
+	if bus.write(lin, &bytes) { Ok(()) } else { Err(fault(vector::PF)) }
+}
+
+#[inline(always)]
+fn sse_bin_eval(op: SseBinOp, a: u128, b: u128) -> u128 {
+	match op {
+		SseBinOp::Xor => a ^ b,
+		SseBinOp::Or => a | b,
+		SseBinOp::And => a & b,
+		SseBinOp::Andn => !a & b,
+		SseBinOp::Pcmpeqb => {
+			let ab = a.to_le_bytes();
+			let bb = b.to_le_bytes();
+			let mut r = [0u8; 16];
+			for i in 0..16 {
+				r[i] = if ab[i] == bb[i] { 0xFF } else { 0 };
+			}
+			u128::from_le_bytes(r)
+		}
+		SseBinOp::Pcmpeqw => {
+			let mut r = 0u128;
+			for i in 0..8 {
+				let sh = i * 16;
+				if ((a >> sh) as u16) == ((b >> sh) as u16) {
+					r |= 0xFFFFu128 << sh;
+				}
+			}
+			r
+		}
+		SseBinOp::Pcmpeqd => {
+			let mut r = 0u128;
+			for i in 0..4 {
+				let sh = i * 32;
+				if ((a >> sh) as u32) == ((b >> sh) as u32) {
+					r |= 0xFFFF_FFFFu128 << sh;
+				}
+			}
+			r
+		}
+		SseBinOp::Pcmpeqq => {
+			let lo = if (a as u64) == (b as u64) { u64::MAX as u128 } else { 0 };
+			let hi = if ((a >> 64) as u64) == ((b >> 64) as u64) { (u64::MAX as u128) << 64 } else { 0 };
+			lo | hi
+		}
+		SseBinOp::Paddb | SseBinOp::Psubb => {
+			let ab = a.to_le_bytes();
+			let bb = b.to_le_bytes();
+			let mut r = [0u8; 16];
+			if op == SseBinOp::Paddb {
+				for i in 0..16 {
+					r[i] = ab[i].wrapping_add(bb[i]);
+				}
+			} else {
+				for i in 0..16 {
+					r[i] = ab[i].wrapping_sub(bb[i]);
+				}
+			}
+			u128::from_le_bytes(r)
+		}
+		SseBinOp::Paddw | SseBinOp::Psubw => {
+			let mut r = 0u128;
+			for i in 0..8 {
+				let sh = i * 16;
+				let av = (a >> sh) as u16;
+				let bv = (b >> sh) as u16;
+				let rv = if op == SseBinOp::Paddw { av.wrapping_add(bv) } else { av.wrapping_sub(bv) };
+				r |= (rv as u128) << sh;
+			}
+			r
+		}
+		SseBinOp::Paddd | SseBinOp::Psubd => {
+			let mut r = 0u128;
+			for i in 0..4 {
+				let sh = i * 32;
+				let av = (a >> sh) as u32;
+				let bv = (b >> sh) as u32;
+				let rv = if op == SseBinOp::Paddd { av.wrapping_add(bv) } else { av.wrapping_sub(bv) };
+				r |= (rv as u128) << sh;
+			}
+			r
+		}
+		SseBinOp::Paddq | SseBinOp::Psubq => {
+			let (a0, a1) = (a as u64, (a >> 64) as u64);
+			let (b0, b1) = (b as u64, (b >> 64) as u64);
+			let (r0, r1) = if op == SseBinOp::Paddq {
+				(a0.wrapping_add(b0), a1.wrapping_add(b1))
+			} else {
+				(a0.wrapping_sub(b0), a1.wrapping_sub(b1))
+			};
+			(r0 as u128) | ((r1 as u128) << 64)
+		}
+		SseBinOp::Punpcklbw | SseBinOp::Punpckhbw => {
+			let ab = a.to_le_bytes();
+			let bb = b.to_le_bytes();
+			let base = if op == SseBinOp::Punpckhbw { 8 } else { 0 };
+			let mut r = [0u8; 16];
+			for i in 0..8 {
+				r[2 * i] = ab[base + i];
+				r[2 * i + 1] = bb[base + i];
+			}
+			u128::from_le_bytes(r)
+		}
+		SseBinOp::Punpcklwd | SseBinOp::Punpckhwd => {
+			let base = if op == SseBinOp::Punpckhwd { 4 } else { 0 };
+			let mut r = 0u128;
+			for i in 0..4 {
+				let sh = (base + i) * 16;
+				r |= (((a >> sh) as u16) as u128) << (i * 32);
+				r |= (((b >> sh) as u16) as u128) << (i * 32 + 16);
+			}
+			r
+		}
+		SseBinOp::Punpckldq | SseBinOp::Punpckhdq => {
+			let base = if op == SseBinOp::Punpckhdq { 2 } else { 0 };
+			let mut r = 0u128;
+			for i in 0..2 {
+				let sh = (base + i) * 32;
+				r |= (((a >> sh) as u32) as u128) << (i * 64);
+				r |= (((b >> sh) as u32) as u128) << (i * 64 + 32);
+			}
+			r
+		}
+		SseBinOp::Punpcklqdq => (a as u64 as u128) | ((b as u64 as u128) << 64),
+		SseBinOp::Punpckhqdq => (a >> 64) | (b & !0xFFFF_FFFF_FFFF_FFFFu128),
+	}
+}
+
+#[inline(always)]
+fn pshufd_eval(v: u128, imm: u8) -> u128 {
+	let mut r = 0u128;
+	for i in 0..4 {
+		let idx = ((imm >> (2 * i)) & 3) * 32;
+		r |= (((v >> idx) as u32) as u128) << (i * 32);
+	}
+	r
+}
+
+#[cold]
+#[inline(never)]
+fn cli_sti_slow(cpu: &mut Cpu, sti: bool, next: u64) -> Result<(), Fault> {
+	let prot = cpu.sys.protected();
+	let v86 = cpu.rflags & FLAG_VM != 0;
+	let iopl = ((cpu.rflags >> 12) & 3) as u8;
+	let cpl = cpu.sys.cpl;
+	let vme = cpu.sys.cr4 & crate::system::CR4_VME != 0;
+	let pvi = cpu.sys.cr4 & crate::system::CR4_PVI != 0;
+	if v86 && iopl < 3 {
+		if !vme {
+			return gp0_fault(cpu);
+		}
+		if !sti {
+			cpu.rflags &= !crate::system::FLAG_VIF;
+		} else {
+			if cpu.rflags & (crate::system::FLAG_VIP | TF) != 0 {
+				return gp0_fault(cpu);
+			}
+			cpu.rflags |= crate::system::FLAG_VIF;
+		}
+		cpu.rip = next;
+		return Ok(());
+	}
+	if prot && !v86 && cpl > iopl {
+		if cpl == 3 && pvi {
+			if !sti {
+				cpu.rflags &= !crate::system::FLAG_VIF;
+			} else {
+				if cpu.rflags & crate::system::FLAG_VIP != 0 {
+					return gp0_fault(cpu);
+				}
+				cpu.rflags |= crate::system::FLAG_VIF;
+			}
+			cpu.rip = next;
+			return Ok(());
+		}
+		return gp0_fault(cpu);
+	}
+	if !sti {
+		cpu.rflags &= !IF;
+	} else {
+		if cpu.rflags & IF == 0 {
+			cpu.sys.inhibit = true;
+		}
+		cpu.rflags |= IF;
+	}
+	cpu.rip = next;
+	Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn pushf_v86_slow<B: Bus>(cpu: &mut Cpu, bus: &mut B, size: u8, next: u64) -> Result<(), Fault> {
+	let iopl = ((cpu.rflags >> 12) & 3) as u8;
+	let v = if iopl < 3 {
+		if cpu.sys.cr4 & crate::system::CR4_VME == 0 || size != 2 {
+			return gp0_fault(cpu);
+		}
+		let mut v = (cpu.rflags & 0xFFFF) | 2;
+		v = (v & !IF) | IOPL_MASK | if cpu.rflags & crate::system::FLAG_VIF != 0 { IF } else { 0 };
+		v
+	} else {
+		(cpu.rflags & !(FLAG_VM | FLAG_RF) & 0x003F_FFFF) | 2
+	};
+	let sb = stack_width(cpu);
+	let sp = gget_cpu(cpu, RSP as u8, sb).wrapping_sub(size as u64) & WIDTH_MASK[sb as usize];
+	let lin = linear_fast(cpu, SS as u8, sp, size as u64)?;
+	write_mem_fast(cpu, bus, lin, size as usize, v)?;
+	gset_cpu(cpu, RSP as u8, sb, sp);
+	cpu.rip = next;
+	Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn popf_v86_slow<B: Bus>(cpu: &mut Cpu, bus: &mut B, size: u8, next: u64) -> Result<(), Fault> {
+	let iopl = ((cpu.rflags >> 12) & 3) as u8;
+	let sb = stack_width(cpu);
+	let sp = gget_cpu(cpu, RSP as u8, sb);
+	if iopl < 3 {
+		if cpu.sys.cr4 & crate::system::CR4_VME == 0 || size != 2 {
+			return gp0_fault(cpu);
+		}
+		let lin = linear_fast(cpu, SS as u8, sp, 2)?;
+		let v = read_mem_fast(cpu, bus, lin, 2)?;
+		if (v & TF != 0) || ((cpu.rflags & crate::system::FLAG_VIP != 0) && (v & IF != 0)) {
+			return gp0_fault(cpu);
+		}
+		gset_cpu(cpu, RSP as u8, sb, sp.wrapping_add(2) & WIDTH_MASK[sb as usize]);
+		let msk = CF | PF | AF | ZF | SF | DF | OF | FLAG_NT;
+		let vif = if v & IF != 0 { crate::system::FLAG_VIF } else { 0 };
+		cpu.rflags = (cpu.rflags & !(msk | crate::system::FLAG_VIF)) | (v & msk) | vif | 2;
+		cpu.rip = next;
+		return Ok(());
+	}
+	let lin = linear_fast(cpu, SS as u8, sp, size as u64)?;
+	let v = read_mem_fast(cpu, bus, lin, size as usize)?;
+	gset_cpu(cpu, RSP as u8, sb, sp.wrapping_add(size as u64) & WIDTH_MASK[sb as usize]);
+	let mut msk = CF | PF | AF | ZF | SF | TF | DF | OF | FLAG_NT | IF;
+	if size >= 4 {
+		msk |= FLAG_AC | FLAG_ID;
+	}
+	cpu.rflags = (cpu.rflags & !msk) | (v & msk) | 2;
+	if size >= 4 {
+		cpu.rflags &= !FLAG_RF;
+	}
+	cpu.rip = next;
+	Ok(())
+}
+
+#[inline(never)]
+fn div_r_exec(cpu: &mut Cpu, signed: bool, src: u8, w: Width, next: u64) -> Result<(), Fault> {
+	let bits = WIDTH_BITS[w as usize];
+	let mk = WIDTH_MASK[w as usize];
+	let s = gget_cpu(cpu, src, w);
+	if s == 0 {
+		return Err(fault(vector::DE));
+	}
+	let (nlo, nhi) = if w == Width::W8 {
+		(gget_cpu(cpu, RAX as u8, Width::W8), (cpu.gpr[RAX] >> 8) & 0xFF)
+	} else {
+		(gget_cpu(cpu, RAX as u8, w), gget_cpu(cpu, RDX as u8, w))
+	};
+	let n = ((nhi as u128) << bits) | nlo as u128;
+	let (q, r) = if !signed {
+		let q = n / s as u128;
+		if q > mk as u128 {
+			return Err(fault(vector::DE));
+		}
+		(q as u64, (n % s as u128) as u64)
+	} else {
+		let sh = 128 - 2 * bits;
+		let sn = ((n << sh) as i128) >> sh;
+		let sd = sext(s, bits) as i128;
+		let q = sn.checked_div(sd).ok_or(fault(vector::DE))?;
+		let lim = 1i128 << (bits - 1);
+		if q >= lim || q < -lim {
+			return Err(fault(vector::DE));
+		}
+		((q as u64) & mk, ((sn % sd) as u64) & mk)
+	};
+	if w == Width::W8 {
+		gset_cpu(cpu, RAX as u8, Width::W16, (r << 8) | q);
+	} else {
+		gset_cpu(cpu, RAX as u8, w, q);
+		gset_cpu(cpu, RDX as u8, w, r);
+	}
+	cpu.rip = next;
+	Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn cmpxchg_m_slow<B: Bus>(
+	cpu: &mut Cpu,
+	bus: &mut B,
+	lin: u64,
+	size: usize,
+	src: u8,
+	w: Width,
+	next: u64,
+) -> Result<(), Fault> {
+	let bits = WIDTH_BITS[w as usize];
+	let acc = gget_cpu(cpu, RAX as u8, w);
+	let d = read_mem_fast(cpu, bus, lin, size)?;
+	let s = gget_cpu(cpu, src, w);
+	let (_, f) = sub(acc, d, 0, bits);
+	if acc == d {
+		write_mem_fast(cpu, bus, lin, size, s)?;
+	} else {
+		write_mem_fast(cpu, bus, lin, size, d)?;
+		gset_cpu(cpu, RAX as u8, w, d);
+	}
+	cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+	cpu.rip = next;
+	Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn xadd_m_slow<B: Bus>(
+	cpu: &mut Cpu,
+	bus: &mut B,
+	lin: u64,
+	size: usize,
+	src: u8,
+	w: Width,
+	next: u64,
+) -> Result<(), Fault> {
+	let bits = WIDTH_BITS[w as usize];
+	let d = read_mem_fast(cpu, bus, lin, size)?;
+	let s = gget_cpu(cpu, src, w);
+	let (r, f) = add(d, s, 0, bits);
+	write_mem_fast(cpu, bus, lin, size, r)?;
+	gset_cpu(cpu, src, w, d);
+	cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+	cpu.rip = next;
+	Ok(())
+}
+
+#[cold]
+#[inline(never)]
 fn alu_mr_slow<B: Bus>(
 	cpu: &mut Cpu,
 	bus: &mut B,
@@ -1201,10 +2110,16 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			let size = WIDTH_BYTES[w as usize];
 			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
 			let lin = linear_fast(cpu, seg, off, size as u64)?;
-			let ro = matches!(op, AluOp::Cmp | AluOp::Test);
 			let b = gget_cpu(cpu, src, w);
 			let cf = cpu.rflags & CF;
-			if !ro && (lin & 0xFFF) + size as u64 <= 0x1000 {
+			if matches!(op, AluOp::Cmp | AluOp::Test) {
+				let a = read_mem_fast(cpu, bus, lin, size)?;
+				let (_, f) = alu_compute(op, a, b, cf, w);
+				cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+				cpu.rip = next;
+				return Ok(());
+			}
+			if (lin & 0xFFF) + size as u64 <= 0x1000 {
 				if let Some(pa) = cpu.sys.try_translate_write(lin, cpu.sys.cpl) {
 					let mut buf = [0u8; 8];
 					if bus.read(pa, &mut buf[..size]) {
@@ -1223,10 +2138,16 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			let size = WIDTH_BYTES[w as usize];
 			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
 			let lin = linear_fast(cpu, seg, off, size as u64)?;
-			let ro = matches!(op, AluOp::Cmp | AluOp::Test);
 			let b = (imm as i64 as u64) & WIDTH_MASK[w as usize];
 			let cf = cpu.rflags & CF;
-			if !ro && (lin & 0xFFF) + size as u64 <= 0x1000 {
+			if matches!(op, AluOp::Cmp | AluOp::Test) {
+				let a = read_mem_fast(cpu, bus, lin, size)?;
+				let (_, f) = alu_compute(op, a, b, cf, w);
+				cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+				cpu.rip = next;
+				return Ok(());
+			}
+			if (lin & 0xFFF) + size as u64 <= 0x1000 {
 				if let Some(pa) = cpu.sys.try_translate_write(lin, cpu.sys.cpl) {
 					let mut buf = [0u8; 8];
 					if bus.read(pa, &mut buf[..size]) {
@@ -1457,6 +2378,81 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			gset_cpu(cpu, src, w, a);
 			cpu.rip = next;
 			Ok(())
+		}
+		FastOp::XaddRR { dst, src, w } => {
+			let bits = WIDTH_BITS[w as usize];
+			let d = gget_cpu(cpu, dst, w);
+			let s = gget_cpu(cpu, src, w);
+			let (r, f) = add(d, s, 0, bits);
+			gset_cpu(cpu, src, w, d);
+			gset_cpu(cpu, dst, w, r);
+			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::XaddMR { src, w, seg, base, idx, scale_shift, disp } => {
+			let size = WIDTH_BYTES[w as usize];
+			let bits = WIDTH_BITS[w as usize];
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size as u64)?;
+			if (lin & 0xFFF) + size as u64 <= 0x1000 {
+				if let Some(pa) = cpu.sys.try_translate_write(lin, cpu.sys.cpl) {
+					let mut buf = [0u8; 8];
+					if bus.read(pa, &mut buf[..size]) {
+						let d = u64::from_le_bytes(buf);
+						let s = gget_cpu(cpu, src, w);
+						let (r, f) = add(d, s, 0, bits);
+						bus.write(pa, &r.to_le_bytes()[..size]);
+						gset_cpu(cpu, src, w, d);
+						cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+						cpu.rip = next;
+						return Ok(());
+					}
+				}
+			}
+			xadd_m_slow(cpu, bus, lin, size, src, w, next)
+		}
+		FastOp::CmpxchgRR { dst, src, w } => {
+			let bits = WIDTH_BITS[w as usize];
+			let acc = gget_cpu(cpu, RAX as u8, w);
+			let d = gget_cpu(cpu, dst, w);
+			let s = gget_cpu(cpu, src, w);
+			let (_, f) = sub(acc, d, 0, bits);
+			if acc == d {
+				gset_cpu(cpu, dst, w, s);
+			} else {
+				gset_cpu(cpu, RAX as u8, w, d);
+			}
+			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::CmpxchgMR { src, w, seg, base, idx, scale_shift, disp } => {
+			let size = WIDTH_BYTES[w as usize];
+			let bits = WIDTH_BITS[w as usize];
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size as u64)?;
+			if (lin & 0xFFF) + size as u64 <= 0x1000 {
+				if let Some(pa) = cpu.sys.try_translate_write(lin, cpu.sys.cpl) {
+					let mut buf = [0u8; 8];
+					if bus.read(pa, &mut buf[..size]) {
+						let acc = gget_cpu(cpu, RAX as u8, w);
+						let d = u64::from_le_bytes(buf);
+						let s = gget_cpu(cpu, src, w);
+						let (_, f) = sub(acc, d, 0, bits);
+						if acc == d {
+							bus.write(pa, &s.to_le_bytes()[..size]);
+						} else {
+							bus.write(pa, &d.to_le_bytes()[..size]);
+							gset_cpu(cpu, RAX as u8, w, d);
+						}
+						cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+						cpu.rip = next;
+						return Ok(());
+					}
+				}
+			}
+			cmpxchg_m_slow(cpu, bus, lin, size, src, w, next)
 		}
 		FastOp::ImulRR { dst, src, w } => {
 			let a = gget_cpu(cpu, dst, w);
@@ -1718,11 +2714,567 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			cpu.rip = next;
 			Ok(())
 		}
+		FastOp::CliSti { sti } => {
+			let iopl = ((cpu.rflags >> 12) & 3) as u8;
+			if cpu.rflags & FLAG_VM != 0 || (cpu.sys.protected() && cpu.sys.cpl > iopl) {
+				return cli_sti_slow(cpu, sti, next);
+			}
+			if !sti {
+				cpu.rflags &= !IF;
+			} else {
+				if cpu.rflags & IF == 0 {
+					cpu.sys.inhibit = true;
+				}
+				cpu.rflags |= IF;
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MovFromCr8 { dst, w64 } => {
+			if cpu.sys.protected() && (cpu.rflags & FLAG_VM != 0 || cpu.sys.cpl != 0) {
+				return gp0_fault(cpu);
+			}
+			gset_cpu(cpu, dst, if w64 { Width::W64 } else { Width::W32 }, cpu.sys.cr8);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MovToCr8 { src } => {
+			if cpu.sys.protected() && (cpu.rflags & FLAG_VM != 0 || cpu.sys.cpl != 0) {
+				return gp0_fault(cpu);
+			}
+			cpu.sys.cr8 = cpu.gpr[(src & 15) as usize] & 0xF;
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::NegNotM { .. }
+		| FastOp::ShiftMC { .. }
+		| FastOp::XchgMR { .. }
+		| FastOp::MulDivR { .. }
+		| FastOp::BtMI { .. }
+		| FastOp::BsfBsrRM { .. }
+		| FastOp::BitCountRR { .. }
+		| FastOp::BitCountRM { .. }
+		| FastOp::Pushf { .. }
+		| FastOp::Popf { .. }
+		| FastOp::Swapgs
+		| FastOp::Rdtsc
+		| FastOp::SseMovRR { .. }
+		| FastOp::SseMovRM { .. }
+		| FastOp::SseMovMR { .. }
+		| FastOp::SseMovGpr { .. }
+		| FastOp::SseBinRR { .. }
+		| FastOp::SseBinRM { .. }
+		| FastOp::SsePshufdRR { .. }
+		| FastOp::SsePshufdRM { .. }
+		| FastOp::SseShiftImm { .. }
+		| FastOp::SseMovmsk { .. }
+		| FastOp::Vzero { .. }
+		| FastOp::VexMovRR { .. }
+		| FastOp::VexMovRM { .. }
+		| FastOp::VexMovMR { .. }
+		| FastOp::VexBinRR { .. } => exec_fast_ext(cpu, bus, fast, asz, next),
 		FastOp::Nop => {
 			cpu.rip = next;
 			Ok(())
 		}
 		FastOp::Generic | FastOp::GenericSys => unreachable!(),
+	}
+}
+
+#[inline(never)]
+fn exec_fast_ext<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u64) -> Result<(), Fault> {
+	match fast {
+		FastOp::NegNotM { neg, w, seg, base, idx, scale_shift, disp } => {
+			let size = WIDTH_BYTES[w as usize];
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size as u64)?;
+			let a = read_mem_fast(cpu, bus, lin, size)?;
+			if neg {
+				let (r, f) = sub(0, a, 0, WIDTH_BITS[w as usize]);
+				write_mem_fast(cpu, bus, lin, size, r)?;
+				cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			} else {
+				write_mem_fast(cpu, bus, lin, size, !a & WIDTH_MASK[w as usize])?;
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::ShiftMC { op, w, seg, base, idx, scale_shift, disp } => {
+			let size = WIDTH_BYTES[w as usize];
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size as u64)?;
+			let cnt = (cpu.gpr[RCX] & if w == Width::W64 { 0x3F } else { 0x1F }) as u64;
+			let v = read_mem_fast(cpu, bus, lin, size)? & WIDTH_MASK[w as usize];
+			if cnt != 0 {
+				let (r, fmask, f) = shift_compute(op, v, cnt, w);
+				write_mem_fast(cpu, bus, lin, size, r)?;
+				cpu.rflags = (cpu.rflags & !fmask) | (f & fmask);
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::XchgMR { reg, w, seg, base, idx, scale_shift, disp } => {
+			let size = WIDTH_BYTES[w as usize];
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size as u64)?;
+			let new_v = gget_cpu(cpu, reg, w);
+			if (lin & 0xFFF) + size as u64 <= 0x1000 {
+				if let Some(pa) = cpu.sys.try_translate_write(lin, cpu.sys.cpl) {
+					let mut buf = [0u8; 8];
+					if bus.read(pa, &mut buf[..size]) {
+						let old_v = u64::from_le_bytes(buf);
+						bus.write(pa, &new_v.to_le_bytes()[..size]);
+						gset_cpu(cpu, reg, w, old_v);
+						cpu.rip = next;
+						return Ok(());
+					}
+				}
+			}
+			let old_v = read_mem_fast(cpu, bus, lin, size)?;
+			write_mem_fast(cpu, bus, lin, size, new_v)?;
+			gset_cpu(cpu, reg, w, old_v);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::MulDivR { op, src, w } => {
+			if matches!(op, MulDivOp::Div | MulDivOp::Idiv) {
+				return div_r_exec(cpu, op == MulDivOp::Idiv, src, w, next);
+			}
+			let bits = WIDTH_BITS[w as usize];
+			let mk = WIDTH_MASK[w as usize];
+			let s = gget_cpu(cpu, src, w);
+			let a = gget_cpu(cpu, RAX as u8, w);
+			let (lo, hi, ov) = if op == MulDivOp::Mul {
+				let p = a as u128 * s as u128;
+				((p as u64) & mk, ((p >> bits) as u64) & mk, (p >> bits) != 0)
+			} else {
+				let p = sext(a, bits) as i128 * sext(s, bits) as i128;
+				let lo = (p as u64) & mk;
+				(lo, ((p >> bits) as u64) & mk, p != sext(lo, bits) as i128)
+			};
+			if w == Width::W8 {
+				gset_cpu(cpu, RAX as u8, Width::W16, (hi << 8) | lo);
+			} else {
+				gset_cpu(cpu, RAX as u8, w, lo);
+				gset_cpu(cpu, RDX as u8, w, hi);
+			}
+			let f = szp(lo, bits) | if ov { CF | OF } else { 0 };
+			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::BtMI { op, w, seg, base, idx, scale_shift, disp, bit } => {
+			let size = WIDTH_BYTES[w as usize];
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size as u64)?;
+			if op == BtOp::Bt {
+				let v = read_mem_fast(cpu, bus, lin, size)?;
+				let cf = (v >> bit) & 1;
+				cpu.rflags = (cpu.rflags & !CF) | (cf * CF);
+				cpu.rip = next;
+				return Ok(());
+			}
+			if (lin & 0xFFF) + size as u64 <= 0x1000 {
+				if let Some(pa) = cpu.sys.try_translate_write(lin, cpu.sys.cpl) {
+					let mut buf = [0u8; 8];
+					if bus.read(pa, &mut buf[..size]) {
+						let v = u64::from_le_bytes(buf);
+						let cf = (v >> bit) & 1;
+						let r = match op {
+							BtOp::Bts => v | (1u64 << bit),
+							BtOp::Btr => v & !(1u64 << bit),
+							BtOp::Btc => v ^ (1u64 << bit),
+							BtOp::Bt => v,
+						};
+						bus.write(pa, &r.to_le_bytes()[..size]);
+						cpu.rflags = (cpu.rflags & !CF) | (cf * CF);
+						cpu.rip = next;
+						return Ok(());
+					}
+				}
+			}
+			let v = read_mem_fast(cpu, bus, lin, size)?;
+			let cf = (v >> bit) & 1;
+			let r = match op {
+				BtOp::Bts => v | (1u64 << bit),
+				BtOp::Btr => v & !(1u64 << bit),
+				BtOp::Btc => v ^ (1u64 << bit),
+				BtOp::Bt => v,
+			};
+			write_mem_fast(cpu, bus, lin, size, r)?;
+			cpu.rflags = (cpu.rflags & !CF) | (cf * CF);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::BsfBsrRM { bsr, dst, w, seg, base, idx, scale_shift, disp } => {
+			let size = WIDTH_BYTES[w as usize];
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size as u64)?;
+			let s = read_mem_fast(cpu, bus, lin, size)? & WIDTH_MASK[w as usize];
+			if s == 0 {
+				cpu.rflags |= ZF;
+			} else {
+				let r = if bsr { 63 - s.leading_zeros() } else { s.trailing_zeros() } as u64;
+				cpu.rflags &= !ZF;
+				gset_cpu(cpu, dst, w, r);
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::BitCountRR { op, dst, src, w } => {
+			let bits = WIDTH_BITS[w as usize];
+			let s = gget_cpu(cpu, src, w);
+			let r = match op {
+				BitCountOp::Tzcnt => s.trailing_zeros().min(bits) as u64,
+				BitCountOp::Lzcnt => (s.leading_zeros() - (64 - bits)) as u64,
+				BitCountOp::Popcnt => s.count_ones() as u64,
+			};
+			gset_cpu(cpu, dst, w, r);
+			if op == BitCountOp::Popcnt {
+				cpu.rflags = (cpu.rflags & !ARITH) | if s == 0 { ZF } else { 0 };
+			} else {
+				let f = if s == 0 { CF } else { 0 } | if r == 0 { ZF } else { 0 };
+				cpu.rflags = (cpu.rflags & !(CF | ZF)) | f;
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::BitCountRM { op, dst, w, seg, base, idx, scale_shift, disp } => {
+			let size = WIDTH_BYTES[w as usize];
+			let bits = WIDTH_BITS[w as usize];
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size as u64)?;
+			let s = read_mem_fast(cpu, bus, lin, size)? & WIDTH_MASK[w as usize];
+			let r = match op {
+				BitCountOp::Tzcnt => s.trailing_zeros().min(bits) as u64,
+				BitCountOp::Lzcnt => (s.leading_zeros() - (64 - bits)) as u64,
+				BitCountOp::Popcnt => s.count_ones() as u64,
+			};
+			gset_cpu(cpu, dst, w, r);
+			if op == BitCountOp::Popcnt {
+				cpu.rflags = (cpu.rflags & !ARITH) | if s == 0 { ZF } else { 0 };
+			} else {
+				let f = if s == 0 { CF } else { 0 } | if r == 0 { ZF } else { 0 };
+				cpu.rflags = (cpu.rflags & !(CF | ZF)) | f;
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::Pushf { size } => {
+			if cpu.rflags & FLAG_VM != 0 {
+				return pushf_v86_slow(cpu, bus, size, next);
+			}
+			let v = (cpu.rflags & !(FLAG_VM | FLAG_RF) & 0x003F_FFFF) | 2;
+			let sb = stack_width(cpu);
+			let sp = gget_cpu(cpu, RSP as u8, sb).wrapping_sub(size as u64) & WIDTH_MASK[sb as usize];
+			let lin = linear_fast(cpu, SS as u8, sp, size as u64)?;
+			write_mem_fast(cpu, bus, lin, size as usize, v)?;
+			gset_cpu(cpu, RSP as u8, sb, sp);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::Popf { size } => {
+			if cpu.rflags & FLAG_VM != 0 {
+				return popf_v86_slow(cpu, bus, size, next);
+			}
+			let sb = stack_width(cpu);
+			let sp = gget_cpu(cpu, RSP as u8, sb);
+			let lin = linear_fast(cpu, SS as u8, sp, size as u64)?;
+			let v = read_mem_fast(cpu, bus, lin, size as usize)?;
+			gset_cpu(cpu, RSP as u8, sb, sp.wrapping_add(size as u64) & WIDTH_MASK[sb as usize]);
+			let mut msk = CF | PF | AF | ZF | SF | TF | DF | OF | FLAG_NT;
+			if size >= 4 {
+				msk |= FLAG_AC | FLAG_ID;
+			}
+			if !cpu.sys.protected() {
+				msk |= IF | IOPL_MASK;
+			} else {
+				let cpl = cpu.sys.cpl;
+				let iopl = ((cpu.rflags >> 12) & 3) as u8;
+				if cpl == 0 {
+					msk |= IOPL_MASK;
+				}
+				if cpl <= iopl {
+					msk |= IF;
+				}
+			}
+			cpu.rflags = (cpu.rflags & !msk) | (v & msk) | 2;
+			if size >= 4 {
+				cpu.rflags &= !FLAG_RF;
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::Swapgs => {
+			if cpu.mode != Mode::Bits64 {
+				return Err(fault(vector::UD));
+			}
+			if cpu.sys.cpl != 0 {
+				return gp0_fault(cpu);
+			}
+			std::mem::swap(&mut cpu.seg[GS].base, &mut cpu.sys.kernel_gs_base);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::Rdtsc => {
+			if cpu.sys.cr4 & CR4_TSD != 0 && cpu.sys.protected() && cpu.sys.cpl != 0 {
+				return gp0_fault(cpu);
+			}
+			let t = cpu.sys.tsc.wrapping_add(cpu.sys.icount);
+			gset_cpu(cpu, RAX as u8, Width::W32, t & 0xFFFF_FFFF);
+			gset_cpu(cpu, RDX as u8, Width::W32, t >> 32);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SseMovRR { kind, dst, src } => {
+			check_sse_ready(cpu)?;
+			let s = cpu.fpu.xmm[(src & 15) as usize];
+			let d = &mut cpu.fpu.xmm[(dst & 15) as usize];
+			match kind {
+				SseMovKind::Full128Aligned | SseMovKind::Full128Unaligned => *d = s,
+				SseMovKind::Low64ZeroHigh => *d = s & 0xFFFF_FFFF_FFFF_FFFF,
+				SseMovKind::Low32KeepHigh => *d = (*d & !0xFFFF_FFFF) | (s & 0xFFFF_FFFF),
+				SseMovKind::Low64KeepHigh => *d = (*d & !0xFFFF_FFFF_FFFF_FFFF) | (s & 0xFFFF_FFFF_FFFF_FFFF),
+				SseMovKind::HighToLow64 => *d = (*d & !0xFFFF_FFFF_FFFF_FFFF) | (s >> 64),
+				SseMovKind::LowToHigh64 => *d = (*d & 0xFFFF_FFFF_FFFF_FFFF) | (s << 64),
+				SseMovKind::Low32ZeroHigh | SseMovKind::High64KeepLow => unreachable!(),
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SseMovRM { kind, dst, seg, base, idx, scale_shift, disp } => {
+			check_sse_ready(cpu)?;
+			let size: u64 = match kind {
+				SseMovKind::Full128Aligned | SseMovKind::Full128Unaligned => 16,
+				SseMovKind::Low32ZeroHigh => 4,
+				_ => 8,
+			};
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size)?;
+			match kind {
+				SseMovKind::Full128Aligned => {
+					check_sse_align(cpu, lin)?;
+					cpu.fpu.xmm[(dst & 15) as usize] = read_mem128_fast(cpu, bus, lin)?;
+				}
+				SseMovKind::Full128Unaligned => {
+					cpu.fpu.xmm[(dst & 15) as usize] = read_mem128_fast(cpu, bus, lin)?;
+				}
+				SseMovKind::Low64ZeroHigh => {
+					cpu.fpu.xmm[(dst & 15) as usize] = read_mem_fast(cpu, bus, lin, 8)? as u128;
+				}
+				SseMovKind::Low32ZeroHigh => {
+					cpu.fpu.xmm[(dst & 15) as usize] = (read_mem_fast(cpu, bus, lin, 4)? as u32) as u128;
+				}
+				SseMovKind::Low64KeepHigh => {
+					let v = read_mem_fast(cpu, bus, lin, 8)? as u128;
+					let d = &mut cpu.fpu.xmm[(dst & 15) as usize];
+					*d = (*d & !0xFFFF_FFFF_FFFF_FFFF) | v;
+				}
+				SseMovKind::High64KeepLow => {
+					let v = read_mem_fast(cpu, bus, lin, 8)? as u128;
+					let d = &mut cpu.fpu.xmm[(dst & 15) as usize];
+					*d = (*d & 0xFFFF_FFFF_FFFF_FFFF) | (v << 64);
+				}
+				_ => unreachable!(),
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SseMovMR { kind, src, seg, base, idx, scale_shift, disp } => {
+			check_sse_ready(cpu)?;
+			let size: u64 = match kind {
+				SseMovKind::Full128Aligned | SseMovKind::Full128Unaligned => 16,
+				SseMovKind::Low32ZeroHigh => 4,
+				_ => 8,
+			};
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size)?;
+			let s = cpu.fpu.xmm[(src & 15) as usize];
+			match kind {
+				SseMovKind::Full128Aligned => {
+					check_sse_align(cpu, lin)?;
+					write_mem128_fast(cpu, bus, lin, s)?;
+				}
+				SseMovKind::Full128Unaligned => {
+					write_mem128_fast(cpu, bus, lin, s)?;
+				}
+				SseMovKind::Low64ZeroHigh | SseMovKind::Low64KeepHigh => {
+					write_mem_fast(cpu, bus, lin, 8, s as u64)?;
+				}
+				SseMovKind::High64KeepLow => {
+					write_mem_fast(cpu, bus, lin, 8, (s >> 64) as u64)?;
+				}
+				SseMovKind::Low32ZeroHigh => {
+					write_mem_fast(cpu, bus, lin, 4, (s as u32) as u64)?;
+				}
+				_ => unreachable!(),
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SseMovGpr { to_xmm, qword, xmm, gpr } => {
+			check_sse_ready(cpu)?;
+			if to_xmm {
+				let v = cpu.gpr[(gpr & 15) as usize];
+				cpu.fpu.xmm[(xmm & 15) as usize] = if qword { v as u128 } else { (v as u32) as u128 };
+			} else {
+				let v = cpu.fpu.xmm[(xmm & 15) as usize];
+				cpu.gpr[(gpr & 15) as usize] = if qword { v as u64 } else { (v as u32) as u64 };
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SseBinRR { op, dst, src } => {
+			check_sse_ready(cpu)?;
+			let a = cpu.fpu.xmm[(dst & 15) as usize];
+			let b = cpu.fpu.xmm[(src & 15) as usize];
+			cpu.fpu.xmm[(dst & 15) as usize] = sse_bin_eval(op, a, b);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SseBinRM { op, dst, seg, base, idx, scale_shift, disp } => {
+			check_sse_ready(cpu)?;
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, 16)?;
+			check_sse_align(cpu, lin)?;
+			let b = read_mem128_fast(cpu, bus, lin)?;
+			let a = cpu.fpu.xmm[(dst & 15) as usize];
+			cpu.fpu.xmm[(dst & 15) as usize] = sse_bin_eval(op, a, b);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SsePshufdRR { dst, src, imm } => {
+			check_sse_ready(cpu)?;
+			let v = cpu.fpu.xmm[(src & 15) as usize];
+			cpu.fpu.xmm[(dst & 15) as usize] = pshufd_eval(v, imm);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SsePshufdRM { dst, imm, seg, base, idx, scale_shift, disp } => {
+			check_sse_ready(cpu)?;
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, 16)?;
+			check_sse_align(cpu, lin)?;
+			let v = read_mem128_fast(cpu, bus, lin)?;
+			cpu.fpu.xmm[(dst & 15) as usize] = pshufd_eval(v, imm);
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SseShiftImm { right, dst, imm } => {
+			check_sse_ready(cpu)?;
+			let d = &mut cpu.fpu.xmm[(dst & 15) as usize];
+			*d = if imm > 15 {
+				0
+			} else if right {
+				*d >> (imm as u32 * 8)
+			} else {
+				*d << (imm as u32 * 8)
+			};
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::SseMovmsk { kind, dst, src } => {
+			check_sse_ready(cpu)?;
+			let b = cpu.fpu.xmm[(src & 15) as usize];
+			let v = match kind {
+				0 => {
+					let bytes = b.to_le_bytes();
+					let mut m = 0u64;
+					for i in 0..16 {
+						m |= ((bytes[i] >> 7) as u64) << i;
+					}
+					m
+				}
+				1 => {
+					let mut m = 0u64;
+					for i in 0..4 {
+						m |= (((b >> (i * 32 + 31)) & 1) as u64) << i;
+					}
+					m
+				}
+				_ => (((b >> 63) & 1) as u64) | ((((b >> 127) & 1) as u64) << 1),
+			};
+			cpu.gpr[(dst & 15) as usize] = v;
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::Vzero { all } => {
+			check_avx_ready(cpu)?;
+			let k = if cpu.mode == Mode::Bits64 { 16 } else { 8 };
+			for r in 0..k {
+				cpu.fpu.ymmh[r] = 0;
+				if all {
+					cpu.fpu.xmm[r] = 0;
+				}
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::VexMovRR { wide, dst, src } => {
+			check_avx_ready(cpu)?;
+			let s0 = cpu.fpu.xmm[(src & 15) as usize];
+			let s1 = if wide { cpu.fpu.ymmh[(src & 15) as usize] } else { 0 };
+			cpu.fpu.xmm[(dst & 15) as usize] = s0;
+			cpu.fpu.ymmh[(dst & 15) as usize] = s1;
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::VexMovRM { aligned, wide, dst, seg, base, idx, scale_shift, disp } => {
+			check_avx_ready(cpu)?;
+			let size = if wide { 32u64 } else { 16u64 };
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size)?;
+			if aligned && (lin & (size - 1)) != 0 {
+				return gp0_fault(cpu);
+			}
+			if wide {
+				let v = read_mem256_fast(cpu, bus, lin)?;
+				cpu.fpu.xmm[(dst & 15) as usize] = v[0];
+				cpu.fpu.ymmh[(dst & 15) as usize] = v[1];
+			} else {
+				let v = read_mem128_fast(cpu, bus, lin)?;
+				cpu.fpu.xmm[(dst & 15) as usize] = v;
+				cpu.fpu.ymmh[(dst & 15) as usize] = 0;
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::VexMovMR { aligned, wide, src, seg, base, idx, scale_shift, disp } => {
+			check_avx_ready(cpu)?;
+			let size = if wide { 32u64 } else { 16u64 };
+			let off = ea_fast(cpu, base, idx, scale_shift, disp, asz);
+			let lin = linear_fast(cpu, seg, off, size)?;
+			if aligned && (lin & (size - 1)) != 0 {
+				return gp0_fault(cpu);
+			}
+			let s0 = cpu.fpu.xmm[(src & 15) as usize];
+			if wide {
+				let s1 = cpu.fpu.ymmh[(src & 15) as usize];
+				write_mem256_fast(cpu, bus, lin, [s0, s1])?;
+			} else {
+				write_mem128_fast(cpu, bus, lin, s0)?;
+			}
+			cpu.rip = next;
+			Ok(())
+		}
+		FastOp::VexBinRR { op, wide, dst, src1, src2 } => {
+			check_avx_ready(cpu)?;
+			let a0 = cpu.fpu.xmm[(src1 & 15) as usize];
+			let b0 = cpu.fpu.xmm[(src2 & 15) as usize];
+			let r0 = sse_bin_eval(op, a0, b0);
+			let r1 = if wide {
+				let a1 = cpu.fpu.ymmh[(src1 & 15) as usize];
+				let b1 = cpu.fpu.ymmh[(src2 & 15) as usize];
+				sse_bin_eval(op, a1, b1)
+			} else {
+				0
+			};
+			cpu.fpu.xmm[(dst & 15) as usize] = r0;
+			cpu.fpu.ymmh[(dst & 15) as usize] = r1;
+			cpu.rip = next;
+			Ok(())
+		}
+		_ => unreachable!(),
 	}
 }
 
@@ -1876,36 +3428,35 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 			lin
 		};
 		if bus.read(pa, &mut buf16[..15]) {
+			let lo = u64::from_le_bytes(buf16[..8].try_into().unwrap());
 			// the HLE callback trap FE 38 id (FE /7 is otherwise undefined)
-			if buf16[0] == 0xFE && buf16[1] == 0x38 {
+			if (lo as u16) == 0x38FE {
 				return step_hle(cpu, bus, ip, mask_ip, buf16[2]);
 			}
-			let lo = u64::from_le_bytes(buf16[..8].try_into().unwrap());
 			let hi = u64::from_le_bytes(buf16[8..16].try_into().unwrap());
 			let mode_amd = (cpu.mode as u8) | ((cpu.amd as u8) << 2) | 0x80;
 			let slot = ((ip as usize) ^ ((ip as usize) >> 13)) & (ICACHE_SIZE - 1);
 			let e = &cpu.icache_fast[slot];
-			let (mlo, mhi) = LEN_MASK[(e.len as usize) & 15];
-			if e.mode_amd == mode_amd
-				&& e.ip == ip
-				&& (((lo ^ e.raw_lo) & mlo) | ((hi ^ e.raw_hi) & mhi)) == 0
-			{
-				let fast = e.fast;
-				let asz = e.asz as u32;
-				let next = ip.wrapping_add(e.len as u64) & mask_ip;
-				return match fast {
-					FastOp::Generic => {
-						let ins = cpu.icache_ins[slot];
-						let raw: [u8; 15] = buf16[..15].try_into().unwrap();
-						step_generic_nosys(cpu, bus, ins, asz, ip, next, raw)
-					}
-					FastOp::GenericSys => {
-						let ins = cpu.icache_ins[slot];
-						let raw: [u8; 15] = buf16[..15].try_into().unwrap();
-						step_generic_sys(cpu, bus, ins, asz, ip, next, raw)
-					}
-					_ => exec_fast(cpu, bus, fast, asz, next),
-				};
+			if e.ip == ip && e.mode_amd == mode_amd {
+				let (mlo, mhi) = LEN_MASK[(e.len as usize) & 15];
+				if (((lo ^ e.raw_lo) & mlo) | ((hi ^ e.raw_hi) & mhi)) == 0 {
+					let fast = e.fast;
+					let asz = e.asz as u32;
+					let next = ip.wrapping_add(e.len as u64) & mask_ip;
+					return match fast {
+						FastOp::Generic => {
+							let ins = cpu.icache_ins[slot];
+							let raw: [u8; 15] = buf16[..15].try_into().unwrap();
+							step_generic_nosys(cpu, bus, ins, asz, ip, next, raw)
+						}
+						FastOp::GenericSys => {
+							let ins = cpu.icache_ins[slot];
+							let raw: [u8; 15] = buf16[..15].try_into().unwrap();
+							step_generic_sys(cpu, bus, ins, asz, ip, next, raw)
+						}
+						_ => exec_fast(cpu, bus, fast, asz, next),
+					};
+				}
 			}
 			let raw: [u8; 15] = buf16[..15].try_into().unwrap();
 			let (fast, ins, asz, len) = decode_and_cache(cpu, slot, ip, mode_amd, &raw, lo, hi)?;
