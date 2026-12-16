@@ -3151,24 +3151,24 @@ export class PcBios {
 		if (state.mouse) {
 			const m = this.mouse;
 			const s = state.mouse;
-			m.x = s.x;
-			m.y = s.y;
-			m.buttons = s.buttons;
-			m.minX = s.minX;
-			m.maxX = s.maxX;
-			m.minY = s.minY;
-			m.maxY = s.maxY;
-			m.cursorVisible = s.cursorVisible;
-			m.userMask = s.userMask;
-			m.userSeg = s.userSeg;
-			m.userOff = s.userOff;
+			m.x = s.x ?? 0;
+			m.y = s.y ?? 0;
+			m.buttons = s.buttons ?? 0;
+			m.minX = s.minX ?? 0;
+			m.maxX = s.maxX ?? 639;
+			m.minY = s.minY ?? 0;
+			m.maxY = s.maxY ?? 199;
+			m.cursorVisible = s.cursorVisible ?? 0;
+			m.userMask = s.userMask ?? 0;
+			m.userSeg = s.userSeg ?? 0;
+			m.userOff = s.userOff ?? 0;
 			for (let i = 0; i < 3; i++) {
-				m.pressCount[i] = s.pressCount[i] ?? 0;
-				m.releaseCount[i] = s.releaseCount[i] ?? 0;
-				m.lastPressX[i] = s.lastPressX[i] ?? 0;
-				m.lastPressY[i] = s.lastPressY[i] ?? 0;
-				m.lastReleaseX[i] = s.lastReleaseX[i] ?? 0;
-				m.lastReleaseY[i] = s.lastReleaseY[i] ?? 0;
+				m.pressCount[i] = s.pressCount?.[i] ?? 0;
+				m.releaseCount[i] = s.releaseCount?.[i] ?? 0;
+				m.lastPressX[i] = s.lastPressX?.[i] ?? 0;
+				m.lastPressY[i] = s.lastPressY?.[i] ?? 0;
+				m.lastReleaseX[i] = s.lastReleaseX?.[i] ?? 0;
+				m.lastReleaseY[i] = s.lastReleaseY?.[i] ?? 0;
 			}
 		}
 		if (state.extraDiskDirtySectors) {

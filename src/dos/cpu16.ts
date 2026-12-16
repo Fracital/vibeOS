@@ -1359,16 +1359,16 @@ export class Cpu16 {
 			const seg = state.segCache[i];
 			this.segCache[i] = seg
 				? {
-						selector: seg.selector & 0xFFFF,
+						selector: (seg.selector ?? this.sregs[i]) & 0xFFFF,
 						base: seg.base >>> 0,
 						limit: seg.limit >>> 0,
 						access: seg.access & 0xFF,
 						granularity: seg.granularity & 0xFF,
 						is32: Boolean(seg.is32),
 						isLong: Boolean(seg.isLong),
-						dpl: seg.dpl & 3,
-						present: Boolean(seg.present),
-						type: seg.type & 0x1F,
+						dpl: (seg.dpl ?? ((seg.access >> 5) & 3)) & 3,
+						present: seg.present !== undefined ? Boolean(seg.present) : (seg.access & 0x80) !== 0,
+						type: (seg.type ?? (seg.access & 0x1F)) & 0x1F,
 					}
 				: makeRealModeSegment(this.sregs[i]);
 		}
@@ -1382,8 +1382,8 @@ export class Cpu16 {
 			base: state.ldtr.base >>> 0,
 			limit: state.ldtr.limit >>> 0,
 			access: state.ldtr.access & 0xFF,
-			type: state.ldtr.type & 0x1F,
-			present: Boolean(state.ldtr.present),
+			type: (state.ldtr.type ?? (state.ldtr.access & 0x1F)) & 0x1F,
+			present: state.ldtr.present !== undefined ? Boolean(state.ldtr.present) : (state.ldtr.access & 0x80) !== 0,
 			is32: Boolean(state.ldtr.is32),
 		};
 		this.tr = {
@@ -1391,8 +1391,8 @@ export class Cpu16 {
 			base: state.tr.base >>> 0,
 			limit: state.tr.limit >>> 0,
 			access: state.tr.access & 0xFF,
-			type: state.tr.type & 0x1F,
-			present: Boolean(state.tr.present),
+			type: (state.tr.type ?? (state.tr.access & 0x1F)) & 0x1F,
+			present: state.tr.present !== undefined ? Boolean(state.tr.present) : (state.tr.access & 0x80) !== 0,
 			is32: Boolean(state.tr.is32),
 		};
 		this.cpl = state.cpl & 3;

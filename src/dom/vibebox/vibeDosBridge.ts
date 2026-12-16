@@ -351,9 +351,159 @@ const WIN2K_EARLY_BOOT_PACK_IDS: readonly number[] = [
 
 const SNAPSHOT_CACHE_NAME = 'vibebox-snapshots-v21';
 const LEGACY_SNAPSHOT_CACHE_NAMES = ['vibebox-snapshots-v1'];
+const SNAPSHOT_MANIFEST_PATH = '/vibedos-states/manifest.json';
 let legacySnapshotCachesPurged = false;
+let snapshotManifestPromise: Promise<Record<string, string>> | null = null;
+const evictedSnapshotPathHashes = new Set<string>();
 const snapshotPrefetchInFlight = new Map<string, Promise<void>>();
 const snapshotRevalidateInFlight = new Set<string>();
+
+export function resetSnapshotCacheStateForTest(): void {
+	snapshotManifestPromise = null;
+	evictedSnapshotPathHashes.clear();
+	snapshotPrefetchInFlight.clear();
+	snapshotRevalidateInFlight.clear();
+	legacySnapshotCachesPurged = false;
+}
+
+export function loadSnapshotManifest(): Promise<Record<string, string>> {
+	if (snapshotManifestPromise) return snapshotManifestPromise;
+	snapshotManifestPromise = (async (): Promise<Record<string, string>> => {
+		if (typeof fetch !== 'function') return {};
+		try {
+			const res = await fetch(assetUrl(SNAPSHOT_MANIFEST_PATH), { cache: 'no-store' });
+			if (!res.ok) return {};
+			const raw: unknown = await res.json();
+			if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+			const manifest: Record<string, string> = {};
+			for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+				if (typeof value === 'string' && value.trim().length > 0) {
+					manifest[key] = value.trim();
+				}
+			}
+			return manifest;
+		} catch {
+			return {};
+		}
+	})();
+	return snapshotManifestPromise;
+}
+
+function snapshotBaseOrigin(): string {
+	return typeof location !== 'undefined' && location?.origin && location.origin !== 'null'
+		? location.origin
+		: 'http://localhost';
+}
+
+function extractLocalSnapshotManifestKey(stateImageUrl: string): string | null {
+	const trimmed = stateImageUrl.trim();
+	if (trimmed.startsWith('/vibedos-states/')) {
+		const q = trimmed.indexOf('?');
+		const h = trimmed.indexOf('#');
+		const end = q === -1 ? (h === -1 ? trimmed.length : h) : h === -1 ? q : Math.min(q, h);
+		return trimmed.slice(0, end);
+	}
+	try {
+		const origin = snapshotBaseOrigin();
+		const parsed = new URL(trimmed, origin);
+		if (parsed.origin === origin && parsed.pathname.startsWith('/vibedos-states/')) {
+			return parsed.pathname;
+		}
+	} catch {
+		// Ignore unparseable URLs.
+	}
+	return null;
+}
+
+export function resolveVersionedSnapshotUrl(
+	stateImageUrl: string,
+	manifest: Readonly<Record<string, string>>
+): { baseUrl: string; versionedUrl: string; hash: string | null } {
+	const baseUrl = assetUrl(stateImageUrl);
+	const key = extractLocalSnapshotManifestKey(stateImageUrl);
+	const hash =
+		key && Object.prototype.hasOwnProperty.call(manifest, key) && manifest[key]
+			? manifest[key]
+			: null;
+	if (!hash) {
+		return { baseUrl, versionedUrl: baseUrl, hash: null };
+	}
+	const hashIdx = baseUrl.indexOf('#');
+	const withoutFragment = hashIdx === -1 ? baseUrl : baseUrl.slice(0, hashIdx);
+	const fragment = hashIdx === -1 ? '' : baseUrl.slice(hashIdx);
+	const queryIdx = withoutFragment.indexOf('?');
+	const pathPart = queryIdx === -1 ? withoutFragment : withoutFragment.slice(0, queryIdx);
+	const params = new URLSearchParams(queryIdx === -1 ? '' : withoutFragment.slice(queryIdx + 1));
+	params.set('h', hash);
+	return {
+		baseUrl,
+		versionedUrl: `${pathPart}?${params.toString()}${fragment}`,
+		hash,
+	};
+}
+
+export async function evictStaleSnapshotCacheEntries(
+	cache: Cache,
+	versionedUrl: string,
+	expectedHash: string
+): Promise<number> {
+	if (typeof cache.keys !== 'function' || typeof cache.delete !== 'function') {
+		return 0;
+	}
+	const origin = snapshotBaseOrigin();
+	let targetUrl: URL;
+	try {
+		targetUrl = new URL(versionedUrl, origin);
+	} catch {
+		return 0;
+	}
+	let keys: readonly Request[];
+	try {
+		keys = await cache.keys();
+	} catch {
+		return 0;
+	}
+	let deleted = 0;
+	for (const req of keys) {
+		const reqUrlStr = typeof req === 'string' ? req : req?.url;
+		if (!reqUrlStr) continue;
+		let entryUrl: URL;
+		try {
+			entryUrl = new URL(reqUrlStr, origin);
+		} catch {
+			continue;
+		}
+		if (entryUrl.origin !== targetUrl.origin || entryUrl.pathname !== targetUrl.pathname) {
+			continue;
+		}
+		if (entryUrl.searchParams.get('h') !== expectedHash) {
+			try {
+				if (await cache.delete(req)) deleted++;
+			} catch {
+				// Ignore individual CacheStorage delete failures.
+			}
+		}
+	}
+	return deleted;
+}
+
+async function evictStaleSnapshotOnce(
+	cache: Cache,
+	versionedUrl: string,
+	expectedHash: string
+): Promise<void> {
+	const origin = snapshotBaseOrigin();
+	let dedupKey: string;
+	try {
+		const parsed = new URL(versionedUrl, origin);
+		dedupKey = `${parsed.origin}${parsed.pathname}@${expectedHash}`;
+	} catch {
+		dedupKey = `${versionedUrl}@${expectedHash}`;
+	}
+	if (evictedSnapshotPathHashes.has(dedupKey)) return;
+	evictedSnapshotPathHashes.add(dedupKey);
+	await evictStaleSnapshotCacheEntries(cache, versionedUrl, expectedHash);
+}
 
 async function openSnapshotCache(): Promise<Cache | null> {
 	if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') {
@@ -404,19 +554,24 @@ export async function fetchCachedSnapshotBytes(
 	stateImageUrl: string,
 	signal?: AbortSignal
 ): Promise<ArrayBuffer | null> {
-	const url = assetUrl(stateImageUrl);
-	const cache = await openSnapshotCache();
+	const [manifest, cache] = await Promise.all([loadSnapshotManifest(), openSnapshotCache()]);
+	const { baseUrl, versionedUrl, hash } = resolveVersionedSnapshotUrl(stateImageUrl, manifest);
 	if (cache) {
+		if (hash) {
+			await evictStaleSnapshotOnce(cache, versionedUrl, hash);
+		}
 		try {
-			const cached = await cache.match(url);
+			const cached = await cache.match(versionedUrl);
 			if (cached && cached.ok) {
-				revalidateSnapshotInBackground(cache, url, cached);
+				if (!hash) {
+					revalidateSnapshotInBackground(cache, versionedUrl, cached);
+				}
 				return await cached.arrayBuffer();
 			}
 		} catch {
 			// Fall through to network fetch if CacheStorage read fails.
 		}
-		const pendingPrefetch = snapshotPrefetchInFlight.get(url);
+		const pendingPrefetch = snapshotPrefetchInFlight.get(baseUrl);
 		if (pendingPrefetch) {
 			if (signal) {
 				await Promise.race([
@@ -431,7 +586,7 @@ export async function fetchCachedSnapshotBytes(
 				await pendingPrefetch;
 			}
 			try {
-				const afterPrefetch = await cache.match(url);
+				const afterPrefetch = await cache.match(versionedUrl);
 				if (afterPrefetch && afterPrefetch.ok) {
 					return await afterPrefetch.arrayBuffer();
 				}
@@ -441,12 +596,12 @@ export async function fetchCachedSnapshotBytes(
 		}
 	}
 
-	const res = await fetch(url, signal ? { signal } : undefined);
+	const res = await fetch(versionedUrl, signal ? { signal } : undefined);
 	if (!res.ok) return null;
 	if (cache) {
 		try {
 			const toCache = res.clone();
-			void cache.put(url, toCache).catch(() => {
+			void cache.put(versionedUrl, toCache).catch(() => {
 				// Ignore quota or storage errors.
 			});
 		} catch {
@@ -458,29 +613,35 @@ export async function fetchCachedSnapshotBytes(
 
 export function prefetchSnapshot(stateImageUrl: string): void {
 	if (!stateImageUrl || !stateImageUrl.trim()) return;
-	const url = assetUrl(stateImageUrl);
-	if (snapshotPrefetchInFlight.has(url)) return;
+	const baseUrl = assetUrl(stateImageUrl);
+	if (snapshotPrefetchInFlight.has(baseUrl)) return;
 	const task = (async () => {
-		const cache = await openSnapshotCache();
+		const [manifest, cache] = await Promise.all([loadSnapshotManifest(), openSnapshotCache()]);
 		if (!cache) return;
-		const cached = await cache.match(url);
+		const { versionedUrl, hash } = resolveVersionedSnapshotUrl(stateImageUrl, manifest);
+		if (hash) {
+			await evictStaleSnapshotOnce(cache, versionedUrl, hash);
+		}
+		const cached = await cache.match(versionedUrl);
 		if (cached && cached.ok) {
-			revalidateSnapshotInBackground(cache, url, cached);
+			if (!hash) {
+				revalidateSnapshotInBackground(cache, versionedUrl, cached);
+			}
 			return;
 		}
 		const fetchOpts: RequestInit & { priority?: string } = { priority: 'low' };
-		const res = await fetch(url, fetchOpts);
+		const res = await fetch(versionedUrl, fetchOpts);
 		if (res.ok) {
-			await cache.put(url, res);
+			await cache.put(versionedUrl, res);
 		}
 	})()
 		.catch(() => {
 			// Ignore speculative prefetch errors.
 		})
 		.finally(() => {
-			snapshotPrefetchInFlight.delete(url);
+			snapshotPrefetchInFlight.delete(baseUrl);
 		});
-	snapshotPrefetchInFlight.set(url, task);
+	snapshotPrefetchInFlight.set(baseUrl, task);
 }
 
 function hasVds1Magic(buf: ArrayBuffer): boolean {

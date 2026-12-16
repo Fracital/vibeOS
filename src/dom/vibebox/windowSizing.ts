@@ -341,10 +341,10 @@ export function computeGuestCanvasFit(
  * 'fit' when the user resizes or maximizes the vibeBox window.
  */
 export function guestSupportsDynamicResize(osFamily: string, presetKey?: string): boolean {
-	if (osFamily === 'dos' || osFamily === 'win31' || osFamily === 'win95' || osFamily === 'win98') {
+	if (osFamily === 'dos' || osFamily === 'win31' || osFamily === 'win98') {
 		return false;
 	}
-	if (presetKey && /winnt3|winnt4|win2k|win101|win203|win30|win31|win95|win98|winme|msdos|freedos|drdos/i.test(presetKey)) {
+	if (presetKey && /winnt3|winnt4|win2k|win101|win203|win30|win31|win98|winme|msdos|freedos|drdos/i.test(presetKey)) {
 		return false;
 	}
 	return true;

@@ -5,7 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"predev": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs",
-		"prebuild": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs && node tooling/stage-vscode.mjs && node tooling/build-app-bundles.mjs",
+		"prebuild": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs && node tooling/stage-vscode.mjs && node tooling/build-app-bundles.mjs && node tooling/build-snapshot-manifest.mjs",
 		"dev": "astro dev --host",
 		"dev:wisp": "node tooling/dev-holywisp.mjs --bridge",
 		"dev:wisp-local": "node tooling/dev-holywisp.mjs --relay",
