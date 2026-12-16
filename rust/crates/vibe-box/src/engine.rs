@@ -172,12 +172,15 @@ impl RustEngine {
 		if let Some(root) = self.windows_root {
 			if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&self.m.board.hw.ram, &root) {
 				self.windows_root = None;
+				self.last_root_scan = None;
 			}
 		}
-		// guest_windows::detect only knows 32-bit NT/9x layouts; skip on 64-bit guests to avoid
-		// 1.3s synchronous 2 GiB RAM scans inside render(), and back off to 15s after a miss.
-		let is_64 = self.m.cpu.sys.long_mode();
-		if !is_64
+		// guest_windows::detect only knows 32-bit pre-Win10 layouts; skip on 64-bit and >=1 GiB
+		// modern guests (Win7/8.1/10/11 use ModernCursorSuppressor) to avoid 776ms-1.3s RAM scans
+		// inside render(), and back off to 15s after a miss.
+		let skip_legacy_root_scan =
+			self.m.cpu.sys.long_mode() || self.m.board.hw.ram.len() >= 1024 * 1024 * 1024;
+		if !skip_legacy_root_scan
 			&& self.windows_root.is_none()
 			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(15))
 		{

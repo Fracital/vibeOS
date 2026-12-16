@@ -230,7 +230,7 @@ pub fn type_text(e: &mut dyn Engine, text: &str) {
 		let Some((sc, shift)) = scancode(c) else { continue };
 		let mut press = |code: u8| {
 			e.key(code);
-			e.run(20_000);
+			e.run(200_000);
 		};
 		if shift {
 			press(0x2A);

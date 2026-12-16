@@ -591,6 +591,13 @@ impl IoApic {
 		self.deliver(g);
 	}
 
+	pub fn is_level_triggered(&self, gsi: i32) -> bool {
+		if gsi < 0 || gsi as usize >= IOAPIC_ENTRIES {
+			return false;
+		}
+		(self.redir_lo[gsi as usize] >> 15) & 1 == 1
+	}
+
 	pub fn raise_irq(&mut self, gsi: i32) {
 		self.set_irq_level(gsi, true);
 	}

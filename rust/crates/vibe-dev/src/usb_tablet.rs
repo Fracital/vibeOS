@@ -803,12 +803,14 @@ impl UsbTablet {
 			let addr = (ptr & 0xFFFF_FFF0) as u64;
 			if ptr & 2 != 0 {
 				let horiz = rd32(ram, addr);
-				let mut elem = rd32(ram, addr + 4);
+				let mut qh_addr = addr;
+				let mut elem = rd32(ram, qh_addr + 4);
 				let mut qh_steps = 0;
 				while elem & 1 == 0 && qh_steps < 64 {
 					qh_steps += 1;
 					if elem & 2 != 0 {
-						elem = rd32(ram, (elem & 0xFFFF_FFF0) as u64 + 4);
+						qh_addr = (elem & 0xFFFF_FFF0) as u64;
+						elem = rd32(ram, qh_addr + 4);
 						continue;
 					}
 					let r = self.execute_td(ram, (elem & 0xFFFF_FFF0) as u64);
@@ -816,7 +818,7 @@ impl UsbTablet {
 						break;
 					}
 					elem = r.link;
-					wr32(ram, addr + 4, elem);
+					wr32(ram, qh_addr + 4, elem);
 				}
 				ptr = horiz;
 			} else {

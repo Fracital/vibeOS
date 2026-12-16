@@ -464,7 +464,7 @@ const OCR_FIRST: u32 = 32512;
 const OCR_LAST: u32 = 32672;
 const RT_CURSOR: u32 = 1;
 const CURSORF_ACON: u32 = 0x8;
-const SLICE_WORDS: usize = (64 * 1024 * 1024) >> 2;
+const SLICE_WORDS: usize = (4 * 1024 * 1024) >> 2;
 const MAX_CANDIDATES: usize = 32;
 const POS_WINDOW_WORDS: isize = 0x800 >> 2;
 const POOL_TAG_GHAB: u32 = 0x6261_6847;
@@ -1248,6 +1248,9 @@ impl ModernCursorSuppressor {
 		let to = words.min(self.surf_scan_at + SLICE_WORDS);
 		for i in self.surf_scan_at..to {
 			let h = r32_ram(ram, i);
+			if h == 0 || ((h >> 16) & 0x7f) != GDI_TYPE_BITMAP {
+				continue;
+			}
 			let is_mask = self.mask_handles.contains(&h);
 			let is_color = !is_mask && self.color_handles.contains(&h);
 			if (!is_mask && !is_color) || self.blanked_handles.contains(&h) {
@@ -1429,6 +1432,11 @@ impl LegacyCursorSuppressor {
 		let Some(root) = root else {
 			return 0;
 		};
+		// Vista/Win7+ cursor suppression is owned by ModernCursorSuppressor; overwriting
+		// iCursorLevel to -1 on Nt61 clears gpcurLogCurrent and breaks modern cursor tracking.
+		if matches!(root.era, crate::guest_windows::Era::Nt61) {
+			return 0;
+		}
 		// Delegate to guest_windows::hide_cursor for queue discovery, and record prior levels
 		// when possible so Pointer Lock can cleanly restore them.
 		let written = guest_windows::hide_cursor(ram, root).unwrap_or(0);

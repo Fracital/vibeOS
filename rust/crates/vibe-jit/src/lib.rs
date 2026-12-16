@@ -823,32 +823,23 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 					}
 				}
 				(None, None) => {
-					if is_mmio_addr(s_lin) || is_mmio_addr(d_lin) {
-						// VGA Write Mode 1 requires each read to load the 4-plane latch
-						// before its matching write stamps it; never batch read(0..N) then write(0..N).
-						let mut elem = [0u8; 8];
-						let mut ok = true;
-						for i in 0..chunk_elems {
-							let off = i * size;
-							if unsafe { br(st.bus_ctx, s_lin + off, elem.as_mut_ptr(), size as u32) } != 0
-								|| unsafe { bw(st.bus_ctx, d_lin + off, elem.as_ptr(), size as u32) } != 0
-							{
-								done += i;
-								ok = false;
-								break;
-							}
-						}
-						if !ok {
+					// Both source and destination missed the plain-RAM TLB (MMIO/VGA or uncached).
+					// VGA Write Mode 1 requires each read to load the 4-plane latch before its
+					// matching write stamps it, regardless of the kernel virtual address mapping.
+					let mut elem = [0u8; 8];
+					let mut ok = true;
+					for i in 0..chunk_elems {
+						let off = i * size;
+						if unsafe { br(st.bus_ctx, s_lin + off, elem.as_mut_ptr(), size as u32) } != 0
+							|| unsafe { bw(st.bus_ctx, d_lin + off, elem.as_ptr(), size as u32) } != 0
+						{
+							done += i;
+							ok = false;
 							break;
 						}
-					} else {
-						let buf_ptr = buf.as_mut_ptr() as *mut u8;
-						if unsafe { br(st.bus_ctx, s_lin, buf_ptr, chunk_bytes as u32) } != 0 {
-							break;
-						}
-						if unsafe { bw(st.bus_ctx, d_lin, buf_ptr, chunk_bytes as u32) } != 0 {
-							break;
-						}
+					}
+					if !ok {
+						break;
 					}
 				}
 			}

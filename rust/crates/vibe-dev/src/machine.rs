@@ -513,7 +513,9 @@ impl Hw {
 	/// in legacy replacement the PIT's IRQ 0 pulses GSI 2 as the MADT override promises.
 	fn ioapic_isa(&mut self, irq: u8) {
 		self.ioapic.raise_irq(irq as i32);
-		self.ioapic.lower_irq(irq as i32);
+		if !self.ioapic.is_level_triggered(irq as i32) {
+			self.ioapic.lower_irq(irq as i32);
+		}
 		if irq == 0 && !self.hpet.is_legacy_route() {
 			self.ioapic.raise_irq(2);
 			self.ioapic.lower_irq(2);
@@ -730,7 +732,12 @@ impl Hw {
 				busy = true;
 				match e {
 					IrqEvent::Raise(n) => self.chip.raise_irq(n),
-					IrqEvent::Lower(n) => self.chip.lower_irq(n),
+					IrqEvent::Lower(n) => {
+						self.chip.lower_irq(n);
+						if self.ioapic.is_level_triggered(n as i32) {
+							self.ioapic.lower_irq(n as i32);
+						}
+					}
 					IrqEvent::Gsi(g) => {
 						// HpetDevice onIrq in vibeDos.ts
 						if self.hpet.is_legacy_route() && g == 2 {
@@ -3559,6 +3566,9 @@ impl Machine {
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut hw.irq, dma: None, now_ns: hw.now_ns };
 			hw.usb_tablet.inject_usb_key_scancode(&mut ctx, scancode, false);
+			hw.service();
+			self.cpu.sys.halted = false;
+			return;
 		}
 		self.board.hw.chip.push_scancode(scancode);
 		self.board.hw.service();

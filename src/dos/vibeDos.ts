@@ -1156,6 +1156,8 @@ export class VibeDosMachine {
 		}
 		if (this.usbTablet.isKeyboardActive()) {
 			this.usbTablet.injectUsbKeyScancode(scancode);
+			this.cpu.halted = false;
+			return;
 		}
 		this.memory.pushHardwareScancode(scancode);
 		this.cpu.halted = false;
