@@ -552,8 +552,16 @@ export class NativeVmSession implements VmSession {
 
 	setVisible(_visible: boolean): void {}
 
-	setScale(mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {
-		if (this.canvas) {
+	setScale(mode: 'fit' | 'fill' | 'fixed', scale = 1): void {
+		if (!this.canvas) return;
+		if (mode === 'fixed') {
+			const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+			this.canvas.style.width = `${Math.max(1, Math.round(this.width * s))}px`;
+			this.canvas.style.height = `${Math.max(1, Math.round(this.height * s))}px`;
+			this.canvas.style.objectFit = 'contain';
+		} else {
+			this.canvas.style.width = '100%';
+			this.canvas.style.height = '100%';
 			this.canvas.style.objectFit = mode === 'fill' ? 'fill' : 'contain';
 		}
 	}

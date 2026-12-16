@@ -5297,6 +5297,16 @@ export function launchVmRuntime(
 												syncWindowToGuest(true);
 											} else {
 												applyDisplayScale(true);
+												if (
+													dynamicGuestResize &&
+													autoResizeGuest &&
+													!scaledMode &&
+													!seamlessMode &&
+													viewport.clientWidth > 0 &&
+													viewport.clientHeight > 0
+												) {
+													scheduleGuestResizeHint(viewport.clientWidth, viewport.clientHeight, true);
+												}
 											}
 											focusVmDisplay();
 										}
@@ -5327,6 +5337,17 @@ export function launchVmRuntime(
 							syncLeds();
 							if (!osBootSplash?.isVisible() && !preBootCoverActive) {
 								syncWindowToGuest(true);
+								if (
+									dynamicGuestResize &&
+									autoResizeGuest &&
+									!scaledMode &&
+									!seamlessMode &&
+									(userResizedWindow || windowHandle.isMaximized() || fullscreenMode) &&
+									viewport.clientWidth > 0 &&
+									viewport.clientHeight > 0
+								) {
+									scheduleGuestResizeHint(viewport.clientWidth, viewport.clientHeight, true);
+								}
 							}
 							focusVmDisplay();
 							registerRunningVmDisk(vm, { session });

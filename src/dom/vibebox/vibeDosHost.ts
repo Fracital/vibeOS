@@ -2986,7 +2986,8 @@ class VibeDosHostApp {
 		img.style.display = 'block';
 		img.style.pointerEvents = 'none';
 		img.style.cursor = 'inherit';
-		img.style.imageRendering = 'pixelated';
+		img.style.imageRendering = 'auto';
+		img.style.filter = 'drop-shadow(1px 2px 1.5px rgba(0, 0, 0, 0.34))';
 		el.appendChild(img);
 		this.container.appendChild(el);
 		this.virtualCursorEl = el;
@@ -3010,6 +3011,28 @@ class VibeDosHostApp {
 		this.guestCursorHidden = msg.hidden;
 		if (entry && name && (entry.frames ?? 1) > 1) {
 			if (!this.guestCursorAnim) void this.startGuestCursorAnim(key, set, name, entry);
+			this.updateCanvasCursor();
+			return;
+		}
+		// Always drive crisp host-side animated cursors for busy/working states regardless of guest OS FPS.
+		if (name === 'wait' || name === 'appstarting') {
+			if (!this.guestCursorAnim) {
+				const isModernSet = set === 'win7' || set === 'win81' || set === 'win10' || set === 'win11';
+				if (isModernSet) {
+					const fallbackEntry: GuestCursorEntry =
+						name === 'wait'
+							? { file: 'aero_busy.png', width: 32, height: 32, hotX: 16, hotY: 16, frames: 18, rates: Array(18).fill(3) }
+							: { file: 'aero_working.png', width: 32, height: 32, hotX: 0, hotY: 0, frames: 18, rates: Array(18).fill(3) };
+					void this.startGuestCursorAnim(key, 'win11', name, fallbackEntry);
+				} else {
+					const baseUrl = entry
+						? `/vibedos-boot/cursors-${set}/${entry.file ?? `${name}.png`}`
+						: `/vibedos-boot/cursors-xp/${name}.png`;
+					const hotX = entry?.hotX ?? XP_SYSTEM_CURSOR_HOT[name]?.[0] ?? (name === 'wait' ? 16 : 0);
+					const hotY = entry?.hotY ?? XP_SYSTEM_CURSOR_HOT[name]?.[1] ?? (name === 'wait' ? 16 : 0);
+					void this.startClassicBusyCursorAnim(key, name, baseUrl, entry?.width ?? 32, entry?.height ?? 32, hotX, hotY);
+				}
+			}
 			this.updateCanvasCursor();
 			return;
 		}
@@ -3085,6 +3108,82 @@ class VibeDosHostApp {
 			anim.step++;
 			this.updateCanvasCursor();
 			anim.timer = window.setTimeout(tick, Math.max(16, ((rates[i] || 6) * 1000) / 60));
+		};
+		tick();
+	}
+
+	// Host-driven smooth animation for classic eras (XP/2k/NT4/9x) whose static wait/appstarting
+	// cursor sprites have 1 frame: renders a crisp animated spinner/hourglass cycle independent of guest FPS.
+	private async startClassicBusyCursorAnim(
+		key: string,
+		name: 'wait' | 'appstarting',
+		baseUrl: string,
+		width: number,
+		height: number,
+		hotX: number,
+		hotY: number
+	): Promise<void> {
+		const count = 12;
+		const anim = { key, frames: [] as PixelCursorBitmap[], step: 0, timer: 0 };
+		this.guestCursorAnim = anim;
+		let baseImg: HTMLImageElement | null = null;
+		try {
+			const img = new Image();
+			img.src = baseUrl;
+			await img.decode();
+			baseImg = img;
+		} catch {
+			baseImg = null;
+		}
+		if (this.guestCursorAnim !== anim) return;
+		const c = document.createElement('canvas');
+		c.width = width;
+		c.height = height;
+		const cx = c.getContext('2d');
+		if (!cx) return;
+		for (let i = 0; i < count; i++) {
+			cx.clearRect(0, 0, width, height);
+			const angle = (i / count) * Math.PI * 2;
+			if (name === 'wait') {
+				if (baseImg) {
+					cx.save();
+					cx.translate(width / 2, height / 2);
+					// Subtle crisp flip/pulse around center for classic hourglass
+					const tilt = Math.sin(angle) * 0.22;
+					cx.rotate(tilt);
+					cx.drawImage(baseImg, -width / 2, -height / 2, width, height);
+					cx.restore();
+				} else {
+					cx.strokeStyle = '#0078d7';
+					cx.lineWidth = 2.5;
+					cx.beginPath();
+					cx.arc(width / 2, height / 2, 9, angle, angle + Math.PI * 1.35);
+					cx.stroke();
+				}
+			} else {
+				if (baseImg) cx.drawImage(baseImg, 0, 0, width, height);
+				const rx = Math.min(width - 6, 20);
+				const ry = Math.min(height - 6, 20);
+				cx.strokeStyle = '#0078d7';
+				cx.lineWidth = 2;
+				cx.beginPath();
+				cx.arc(rx, ry, 4.5, angle, angle + Math.PI * 1.35);
+				cx.stroke();
+			}
+			anim.frames.push({ dataUrl: c.toDataURL('image/png'), width, height, hotX, hotY });
+		}
+		anim.frames.forEach((f) => this.cssCursorFor(f));
+		const tick = (): void => {
+			if (this.guestCursorAnim !== anim) return;
+			const shown = anim.step > 0 ? anim.frames[(anim.step - 1) % anim.frames.length] : null;
+			if (shown && this.guestSystemCursor !== shown) {
+				this.guestCursorAnim = null;
+				return;
+			}
+			this.guestSystemCursor = anim.frames[anim.step % anim.frames.length];
+			anim.step++;
+			this.updateCanvasCursor();
+			anim.timer = window.setTimeout(tick, 50);
 		};
 		tick();
 	}
@@ -3174,16 +3273,17 @@ class VibeDosHostApp {
 		return painted.width > 0 ? painted.width / w : 1;
 	}
 
-	// the CSS cursor value for BITMAP at the current scale, or null while it is being built or
-	// when it does not fit a CSS cursor; a finished build calls updateCanvasCursor again
+	// the CSS cursor value for BITMAP at crisp 1:1 native desktop size with antialiasing and
+	// Windows drop shadow, or null while it is being built or when it exceeds CSS_CURSOR_MAX
 	private cssCursorFor(bitmap: PixelCursorBitmap): string | null {
-		const scale = Math.round(this.guestPixelScale() * 64) / 64;
+		const scale = 1;
+		const pad = 4;
 		const key = `${scale}|${bitmap.hotX},${bitmap.hotY}|${bitmap.dataUrl}`;
 		const hit = this.cssCursorCache.get(key);
 		if (hit !== undefined) return hit;
 		const w = Math.max(1, Math.round(bitmap.width * scale));
 		const h = Math.max(1, Math.round(bitmap.height * scale));
-		if (w > CSS_CURSOR_MAX || h > CSS_CURSOR_MAX) {
+		if (w + pad > CSS_CURSOR_MAX || h + pad > CSS_CURSOR_MAX) {
 			this.cssCursorCache.set(key, null);
 			return null;
 		}
@@ -3195,15 +3295,19 @@ class VibeDosHostApp {
 			let value: string | null = null;
 			try {
 				const c = document.createElement('canvas');
-				c.width = w;
-				c.height = h;
+				c.width = w + pad;
+				c.height = h + pad;
 				const cx = c.getContext('2d');
 				if (cx) {
-					// guest pixels stay square: nearest neighbor, like the framebuffer around it
-					cx.imageSmoothingEnabled = false;
+					cx.imageSmoothingEnabled = true;
+					cx.imageSmoothingQuality = 'high';
+					cx.shadowColor = 'rgba(0, 0, 0, 0.34)';
+					cx.shadowBlur = 2;
+					cx.shadowOffsetX = 1;
+					cx.shadowOffsetY = 2;
 					cx.drawImage(img, 0, 0, w, h);
-					const hx = Math.min(w - 1, Math.round(bitmap.hotX * scale));
-					const hy = Math.min(h - 1, Math.round(bitmap.hotY * scale));
+					const hx = Math.min(c.width - 1, Math.round(bitmap.hotX * scale));
+					const hy = Math.min(c.height - 1, Math.round(bitmap.hotY * scale));
 					value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
 				}
 			} catch {
@@ -3233,23 +3337,11 @@ class VibeDosHostApp {
 	private placeDomCursor(clientX: number, clientY: number): void {
 		const el = this.virtualCursorEl;
 		if (!el || !this.domCursorVisible) return;
-		const rect = this.getCanvasRect();
-		const w = Math.max(1, this.nativeWidth);
-		const h = Math.max(1, this.nativeHeight);
-		let cached = this.paintedRectCache;
-		if (!cached || cached.rect !== rect || cached.w !== w || cached.h !== h) {
-			const painted = computePaintedVideoRect(rect, w, h, this.getEffectiveFitMode());
-			cached = { rect, w, h, width: painted.width, height: painted.height };
-			this.paintedRectCache = cached;
-		}
-		// Keep the Windows cursor at native 1:1 minimum scale so it never shrinks when the VM
-		// viewport is smaller than the guest framebuffer.
-		const sx = cached.width > 0 ? Math.max(1, cached.width / w) : 1;
-		const sy = cached.height > 0 ? Math.max(1, cached.height / h) : 1;
+		// Keep the Windows cursor at crisp native 1:1 desktop size regardless of guest resolution.
 		const dpr = window.devicePixelRatio || 1;
-		const x = Math.round((clientX - this.activeCursorHotX * sx) * dpr) / dpr;
-		const y = Math.round((clientY - this.activeCursorHotY * sy) * dpr) / dpr;
-		el.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${sx}, ${sy})`;
+		const x = Math.round((clientX - this.activeCursorHotX) * dpr) / dpr;
+		const y = Math.round((clientY - this.activeCursorHotY) * dpr) / dpr;
+		el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
 	}
 
 	private renderVirtualCursorOverlay(): void {

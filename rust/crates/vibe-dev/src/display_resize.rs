@@ -21,6 +21,7 @@ const RSP: usize = 4;
 use crate::guest_windows::{self, Paging};
 use crate::machine::Hw;
 use crate::ram::Ram;
+use crate::svga::{VBE_DYNAMIC_MODE_16BPP, VBE_DYNAMIC_MODE_32BPP};
 
 /// Callback IDs for `FE 38 id` traps owned by `DisplayResizer`.
 pub const CB_DISPLAY_RESIZE: u8 = 0xC1;
@@ -41,18 +42,25 @@ const DISP_CHANGE_BADMODE: i32 = -2;
 /// cannot permanently wedge future resize requests.
 const IN_FLIGHT_TIMEOUT_INSTRS: u64 = 4_000_000_000;
 
-/// Standard VBE modes supported by Windows display drivers (fallback order when an exact
-/// arbitrary window size is rejected with DISP_CHANGE_BADMODE).
+/// Standard VBE and common maximized-desktop modes supported by Windows display drivers
+/// (fallback order when an exact arbitrary window size is rejected with DISP_CHANGE_BADMODE).
 const FALLBACK_MODES: &[(u32, u32)] = &[
 	(2560, 1440),
 	(1920, 1080),
+	(1856, 960),
+	(1840, 968),
+	(1760, 990),
 	(1680, 1050),
 	(1600, 900),
+	(1536, 864),
 	(1440, 900),
 	(1366, 768),
+	(1360, 768),
 	(1280, 1024),
+	(1280, 960),
 	(1280, 800),
 	(1280, 720),
+	(1152, 864),
 	(1024, 768),
 	(800, 600),
 	(640, 480),
@@ -126,10 +134,35 @@ struct SavedCall {
 	include_bpp: bool,
 }
 
+/// Cached physical locations of kernel-RAM display mode tables for the dynamic VBE modes
+/// (`0x0160` 16bpp / `0x0161` 32bpp) so repeated resizes patch in O(1) without rescanning RAM.
+#[derive(Clone, Debug, Default)]
+struct DynamicModeCache {
+	/// `vgapnp.sys` / `vga.sys` 60-byte `VIDEOMODE` entries: `(phys_base, vbe_lfb_mode)`.
+	vgapnp_modes: Vec<(u64, u16)>,
+	/// `win32k.sys` cached `DEVMODEW` entries (220 bytes, `"framebuf"`): `(phys_base, bpp)`.
+	win32k_devmodes: Vec<(u64, u32)>,
+	/// `VIDEO_MODE_INFORMATION` entries (`Length` = `0x74` or `0x50`): `(phys_base, len, bpp)`.
+	vmi_entries: Vec<(u64, u32, u32)>,
+}
+
+impl DynamicModeCache {
+	fn is_empty(&self) -> bool {
+		self.vgapnp_modes.is_empty() && self.win32k_devmodes.is_empty() && self.vmi_entries.is_empty()
+	}
+
+	fn clear(&mut self) {
+		self.vgapnp_modes.clear();
+		self.win32k_devmodes.clear();
+		self.vmi_entries.clear();
+	}
+}
+
 #[derive(Default)]
 pub struct DisplayResizer {
 	pending: Option<ResizeRequest>,
 	target: Option<User32Target>,
+	mode_cache: DynamicModeCache,
 	in_flight: Option<SavedCall>,
 	in_flight_instrs: u64,
 	since_poll: u64,
@@ -148,6 +181,12 @@ impl DisplayResizer {
 		// If a previous request left hooks armed (not in-flight), disarm them cleanly first.
 		if self.in_flight.is_none() {
 			self.disarm_all_hooks(hw);
+		}
+		// Update cached in-RAM Windows video miniport / win32k mode tables for the dynamic VBE
+		// modes (0x0160 / 0x0161) so ChangeDisplaySettingsW accepts arbitrary viewport sizes.
+		let patched = self.patch_guest_dynamic_modes(hw, width, height);
+		if patched > 0 {
+			self.note(format!("patched {patched} in-RAM dynamic mode entries to {width}x{height}"));
 		}
 		let fallbacks = fallback_modes_for(width, height);
 		self.pending = Some(ResizeRequest {
@@ -171,9 +210,42 @@ impl DisplayResizer {
 		self.disarm_ret(hw);
 		self.pending = None;
 		self.target = None;
+		self.mode_cache.clear();
 		self.in_flight = None;
 		self.in_flight_instrs = 0;
 		self.since_poll = 0;
+	}
+
+	/// Locates and updates cached kernel-RAM display mode tables for the dynamic VBE modes
+	/// (`0x0160` 16bpp and `0x0161` 32bpp):
+	/// - `vgapnp.sys` / `vga.sys` 60-byte `VIDEOMODE` entries (`0x4F02`, `0x4160`/`0x4161`)
+	/// - `win32k.sys` cached `DEVMODEW` entries (`"framebuf"`, following `2560x1440x32`)
+	/// - `vbemp.sys` / miniport `VIDEO_MODE_INFORMATION` entries (`Length = 0x74` or `0x50`)
+	///
+	/// Returns the number of entries patched.
+	fn patch_guest_dynamic_modes(&mut self, hw: &mut Hw, width: u32, height: u32) -> usize {
+		let lfb_base = hw.svga.lfb_base;
+		let vram_cap = hw.svga.vram_size().min(u32::MAX as u64) as u32;
+
+		// Fast path: revalidate and patch cached physical addresses without rescanning RAM.
+		if !self.mode_cache.is_empty() {
+			let cache_valid = self.mode_cache.vgapnp_modes.iter().all(|&(pa, mode)| {
+				is_vgapnp_dynamic_entry(&hw.ram, pa, mode, lfb_base)
+			}) && self.mode_cache.win32k_devmodes.iter().all(|&(pa, bpp)| {
+				is_framebuf_devmode(&hw.ram, pa, Some(bpp))
+			}) && self.mode_cache.vmi_entries.iter().all(|&(pa, len, bpp)| {
+				is_vmi_entry(&hw.ram, pa, len, Some(bpp))
+			});
+			if !cache_valid {
+				self.mode_cache.clear();
+			}
+		}
+
+		if self.mode_cache.is_empty() {
+			self.mode_cache = scan_guest_dynamic_modes(&hw.ram, lfb_base);
+		}
+
+		apply_dynamic_mode_patches(&mut hw.ram, &self.mode_cache, width, height, vram_cap)
 	}
 
 	/// Called periodically from `Machine::run_instructions` only while `is_active()` is true.
@@ -614,6 +686,264 @@ fn fallback_modes_for(w: u32, h: u32) -> Vec<(u32, u32)> {
 		fitting.push((640, 480));
 	}
 	fitting
+}
+
+const FRAMEBUF_UTF16: [u8; 18] = [
+	b'f', 0, b'r', 0, b'a', 0, b'm', 0, b'e', 0, b'b', 0, b'u', 0, b'f', 0, 0, 0,
+];
+const DEVMODEW_SIZE: u64 = 220;
+const VGAPNP_MODE_SIZE: u64 = 0x3C;
+const VBE_LFB_DYNAMIC_16BPP: u16 = VBE_DYNAMIC_MODE_16BPP | 0x4000;
+const VBE_LFB_DYNAMIC_32BPP: u16 = VBE_DYNAMIC_MODE_32BPP | 0x4000;
+const DYNAMIC_MODE_SCAN_CAP: usize = 1024 * 1024 * 1024;
+
+fn read_phys_u16(ram: &Ram, pa: u64) -> Option<u16> {
+	let mut b = [0u8; 2];
+	ram.read_phys(pa, &mut b).then(|| u16::from_le_bytes(b))
+}
+
+/// Validates a 60-byte `vgapnp.sys` / `vga.sys` `VIDEOMODE` entry at `pa` for dynamic VBE mode
+/// `0x4160` (16bpp) or `0x4161` (32bpp).
+fn is_vgapnp_dynamic_entry(ram: &Ram, pa: u64, mode: u16, lfb_base: u32) -> bool {
+	if pa < 0x10_0000 || !ram.contains_range(pa, VGAPNP_MODE_SIZE as usize) {
+		return false;
+	}
+	let expected_bpp: u16 = match mode {
+		VBE_LFB_DYNAMIC_16BPP => 16,
+		VBE_LFB_DYNAMIC_32BPP => 32,
+		_ => return false,
+	};
+	let Some(ax) = read_phys_u16(ram, pa + 0x24) else { return false };
+	let Some(bx) = read_phys_u16(ram, pa + 0x26) else { return false };
+	if ax != 0x4F02 || bx != mode {
+		return false;
+	}
+	let Some(lfb) = read_phys_u32(ram, pa + 0x28) else { return false };
+	if lfb != lfb_base && lfb != crate::svga::LFB_BASE_DEFAULT {
+		return false;
+	}
+	let Some(planes) = read_phys_u16(ram, pa + 0x0A) else { return false };
+	let Some(bpp) = read_phys_u16(ram, pa + 0x0C) else { return false };
+	if planes != 1 || bpp != expected_bpp {
+		return false;
+	}
+	let Some(w) = read_phys_u16(ram, pa + 0x12) else { return false };
+	let Some(h) = read_phys_u16(ram, pa + 0x14) else { return false };
+	let Some(stride) = read_phys_u32(ram, pa + 0x18) else { return false };
+	let Some(bitmap_w) = read_phys_u32(ram, pa + 0x38) else { return false };
+	let w32 = w as u32;
+	let h32 = h as u32;
+	(320..=4096).contains(&w32)
+		&& (200..=4096).contains(&h32)
+		&& stride == w32 * (expected_bpp as u32 / 8)
+		&& bitmap_w == w32
+}
+
+/// Validates a 220-byte `win32k.sys` cached `DEVMODEW` entry for `"framebuf"` at `pa`.
+fn is_framebuf_devmode(ram: &Ram, pa: u64, expected_bpp: Option<u32>) -> bool {
+	if pa < 0x10_0000 || !ram.contains_range(pa, DEVMODEW_SIZE as usize) {
+		return false;
+	}
+	let mut name = [0u8; 18];
+	if !ram.read_phys(pa, &mut name) || name != FRAMEBUF_UTF16 {
+		return false;
+	}
+	let Some(dm_size) = read_phys_u16(ram, pa + 68) else { return false };
+	if dm_size != DEVMODEW_SIZE as u16 {
+		return false;
+	}
+	let Some(fields) = read_phys_u32(ram, pa + 72) else { return false };
+	if (fields & (DM_PELSWIDTH | DM_PELSHEIGHT)) != (DM_PELSWIDTH | DM_PELSHEIGHT) {
+		return false;
+	}
+	let Some(bpp) = read_phys_u32(ram, pa + 168) else { return false };
+	if let Some(exp) = expected_bpp {
+		if bpp != exp {
+			return false;
+		}
+	} else if bpp != 16 && bpp != 32 {
+		return false;
+	}
+	let Some(w) = read_phys_u32(ram, pa + 172) else { return false };
+	let Some(h) = read_phys_u32(ram, pa + 176) else { return false };
+	(320..=4096).contains(&w) && (200..=4096).contains(&h)
+}
+
+/// Validates a `VIDEO_MODE_INFORMATION` entry (`Length = 0x74` or `0x50`) at `pa`.
+fn is_vmi_entry(ram: &Ram, pa: u64, expected_len: u32, expected_bpp: Option<u32>) -> bool {
+	if (expected_len != 0x74 && expected_len != 0x50)
+		|| pa < 0x10_0000
+		|| !ram.contains_range(pa, expected_len as usize)
+	{
+		return false;
+	}
+	let Some(len) = read_phys_u32(ram, pa) else { return false };
+	if len != expected_len {
+		return false;
+	}
+	let Some(w) = read_phys_u32(ram, pa + 0x08) else { return false };
+	let Some(h) = read_phys_u32(ram, pa + 0x0C) else { return false };
+	let Some(stride) = read_phys_u32(ram, pa + 0x10) else { return false };
+	let Some(planes) = read_phys_u32(ram, pa + 0x14) else { return false };
+	let Some(bpp) = read_phys_u32(ram, pa + 0x18) else { return false };
+	if planes != 1 || !(320..=4096).contains(&w) || !(200..=4096).contains(&h) {
+		return false;
+	}
+	if let Some(exp) = expected_bpp {
+		if bpp != exp {
+			return false;
+		}
+	} else if bpp != 16 && bpp != 32 {
+		return false;
+	}
+	if stride != w * (bpp / 8) {
+		return false;
+	}
+	let Some(rmask) = read_phys_u32(ram, pa + 0x34) else { return false };
+	let Some(gmask) = read_phys_u32(ram, pa + 0x38) else { return false };
+	let Some(bmask) = read_phys_u32(ram, pa + 0x3C) else { return false };
+	match bpp {
+		32 => rmask == 0x00FF_0000 && gmask == 0x0000_FF00 && bmask == 0x0000_00FF,
+		16 => rmask == 0x0000_F800 && gmask == 0x0000_07E0 && bmask == 0x0000_001F,
+		_ => false,
+	}
+}
+
+/// Scans physical RAM once for kernel-cached dynamic VBE mode entries (`vgapnp.sys` `VIDEOMODE`,
+/// `win32k.sys` `"framebuf"` `DEVMODEW`, and `vbemp.sys` `VIDEO_MODE_INFORMATION`).
+fn scan_guest_dynamic_modes(ram: &Ram, lfb_base: u32) -> DynamicModeCache {
+	let mut cache = DynamicModeCache::default();
+	let scan_end = ram.len().min(DYNAMIC_MODE_SCAN_CAP);
+	if scan_end <= 0x10_0000 + 4 {
+		return cache;
+	}
+
+	let sig_16 = ((VBE_LFB_DYNAMIC_16BPP as u32) << 16) | 0x4F02;
+	let sig_32 = ((VBE_LFB_DYNAMIC_32BPP as u32) << 16) | 0x4F02;
+	const FRAMEBUF_PREFIX: u32 = 0x0072_0066; // "fr" in UTF-16LE
+
+	let mut pa = 0x10_0000usize;
+	while pa + 4 <= scan_end {
+		let word = u32::from_le_bytes([ram[pa], ram[pa + 1], ram[pa + 2], ram[pa + 3]]);
+		if word == sig_16 || word == sig_32 {
+			let mode = (word >> 16) as u16;
+			if let Some(base) = pa.checked_sub(0x24) {
+				let base_pa = base as u64;
+				if is_vgapnp_dynamic_entry(ram, base_pa, mode, lfb_base)
+					&& !cache.vgapnp_modes.contains(&(base_pa, mode))
+				{
+					cache.vgapnp_modes.push((base_pa, mode));
+				}
+			}
+		} else if word == FRAMEBUF_PREFIX {
+			let base_pa = pa as u64;
+			// Anchor on the last fixed VBE mode (0x0152: 2560x1440x32); the dynamic 16bpp and
+			// 32bpp entries (0x0160 / 0x0161) immediately follow at +0xDC and +2*0xDC.
+			if is_framebuf_devmode(ram, base_pa, Some(32))
+				&& read_phys_u32(ram, base_pa + 172) == Some(2560)
+				&& read_phys_u32(ram, base_pa + 176) == Some(1440)
+			{
+				for step in 1..=2u64 {
+					let cand = base_pa + step * DEVMODEW_SIZE;
+					if is_framebuf_devmode(ram, cand, None) {
+						if let Some(bpp) = read_phys_u32(ram, cand + 168) {
+							if !cache.win32k_devmodes.contains(&(cand, bpp)) {
+								cache.win32k_devmodes.push((cand, bpp));
+							}
+						}
+					}
+				}
+			}
+		} else if word == 0x74 || word == 0x50 {
+			let base_pa = pa as u64;
+			if is_vmi_entry(ram, base_pa, word, None) {
+				let mode_idx = read_phys_u32(ram, base_pa + 0x04).unwrap_or(0);
+				let w = read_phys_u32(ram, base_pa + 0x08).unwrap_or(0);
+				let h = read_phys_u32(ram, base_pa + 0x0C).unwrap_or(0);
+				let bpp = read_phys_u32(ram, base_pa + 0x18).unwrap_or(0);
+				let low_mode = (mode_idx & 0x0FFF) as u16;
+				if low_mode == VBE_DYNAMIC_MODE_16BPP || low_mode == VBE_DYNAMIC_MODE_32BPP {
+					if !cache.vmi_entries.contains(&(base_pa, word, bpp)) {
+						cache.vmi_entries.push((base_pa, word, bpp));
+					}
+				} else if w == 2560 && h == 1440 && bpp == 32 {
+					for step in 1..=2u64 {
+						let cand = base_pa + step * (word as u64);
+						if is_vmi_entry(ram, cand, word, None) {
+							if let Some(cbpp) = read_phys_u32(ram, cand + 0x18) {
+								if !cache.vmi_entries.contains(&(cand, word, cbpp)) {
+									cache.vmi_entries.push((cand, word, cbpp));
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		pa += 4;
+	}
+	cache
+}
+
+/// Applies `(width, height)` to every cached kernel-RAM dynamic mode entry.
+fn apply_dynamic_mode_patches(
+	ram: &mut Ram,
+	cache: &DynamicModeCache,
+	width: u32,
+	height: u32,
+	vram_cap: u32,
+) -> usize {
+	let mut count = 0usize;
+	let cap = vram_cap.max(0x20_0000);
+
+	for &(pa, mode) in &cache.vgapnp_modes {
+		let bpp: u32 = if mode == VBE_LFB_DYNAMIC_16BPP { 16 } else { 32 };
+		let stride = width * (bpp / 8);
+		let raw_fb = stride.saturating_mul(height);
+		let fb_size = raw_fb.checked_next_power_of_two().unwrap_or(raw_fb).max(0x20_0000).min(cap);
+		let ok = ram.write_phys(pa + 0x0E, &((width / 8) as u16).to_le_bytes())
+			&& ram.write_phys(pa + 0x10, &((height / 16) as u16).to_le_bytes())
+			&& ram.write_phys(pa + 0x12, &(width as u16).to_le_bytes())
+			&& ram.write_phys(pa + 0x14, &(height as u16).to_le_bytes())
+			&& ram.write_phys(pa + 0x18, &stride.to_le_bytes())
+			&& ram.write_phys(pa + 0x1C, &fb_size.to_le_bytes())
+			&& ram.write_phys(pa + 0x30, &fb_size.to_le_bytes())
+			&& ram.write_phys(pa + 0x34, &fb_size.to_le_bytes())
+			&& ram.write_phys(pa + 0x38, &width.to_le_bytes());
+		if ok {
+			count += 1;
+		}
+	}
+
+	for &(pa, _bpp) in &cache.win32k_devmodes {
+		let ok = ram.write_phys(pa + 172, &width.to_le_bytes())
+			&& ram.write_phys(pa + 176, &height.to_le_bytes());
+		if ok {
+			count += 1;
+		}
+	}
+
+	for &(pa, _len, bpp) in &cache.vmi_entries {
+		let old_w = read_phys_u32(ram, pa + 0x08).unwrap_or(0);
+		let old_h = read_phys_u32(ram, pa + 0x0C).unwrap_or(0);
+		let old_bmw = read_phys_u32(ram, pa + 0x44).unwrap_or(0);
+		let old_bmh = read_phys_u32(ram, pa + 0x48).unwrap_or(0);
+		let stride = width * (bpp / 8);
+		let mut ok = ram.write_phys(pa + 0x08, &width.to_le_bytes())
+			&& ram.write_phys(pa + 0x0C, &height.to_le_bytes())
+			&& ram.write_phys(pa + 0x10, &stride.to_le_bytes());
+		if ok && old_bmw == old_w {
+			ok = ram.write_phys(pa + 0x44, &width.to_le_bytes());
+		}
+		if ok && old_bmh == old_h {
+			ok = ram.write_phys(pa + 0x48, &height.to_le_bytes());
+		}
+		if ok {
+			count += 1;
+		}
+	}
+
+	count
 }
 
 fn write_phys_3(hw: &mut Hw, phys: &[u64; 3], bytes: &[u8; 3]) {
@@ -1444,5 +1774,164 @@ mod tests {
 		// Set export_dir_rva -> accepted
 		page[opt + 96..opt + 100].copy_from_slice(&0x1000u32.to_le_bytes());
 		assert_eq!(pe_dll_image_base(&page, false), Some((0x77E1_0000, false)));
+	}
+
+	#[test]
+	fn fallback_modes_include_maximized_desktop_modes() {
+		let m_max = fallback_modes_for(1860, 980);
+		assert_eq!(m_max[0], (1856, 960));
+		assert_eq!(m_max[1], (1840, 968));
+		assert!(m_max.iter().all(|&(w, h)| w <= 1860 && h <= 980));
+
+		let m_1840 = fallback_modes_for(1840, 970);
+		assert_eq!(m_1840[0], (1840, 968));
+
+		let m_1800 = fallback_modes_for(1800, 1000);
+		assert_eq!(m_1800[0], (1760, 990));
+
+		let m_1550 = fallback_modes_for(1550, 880);
+		assert_eq!(m_1550[0], (1536, 864));
+
+		let m_1364 = fallback_modes_for(1364, 770);
+		assert_eq!(m_1364[0], (1360, 768));
+
+		let m_1280 = fallback_modes_for(1280, 980);
+		assert_eq!(m_1280[0], (1280, 960));
+
+		let m_1200 = fallback_modes_for(1200, 900);
+		assert_eq!(m_1200[0], (1152, 864));
+	}
+
+	fn write_vgapnp_entry(ram: &mut Ram, pa: u64, mode: u16, w: u16, h: u16, bpp: u16) {
+		let stride = (w as u32) * (bpp as u32 / 8);
+		let fb_size = (stride * h as u32).next_power_of_two().max(0x20_0000);
+		assert!(ram.write_phys(pa + 0x06, &1u16.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x08, &0x0103u16.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x0A, &1u16.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x0C, &bpp.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x0E, &(w / 8).to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x10, &(h / 16).to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x12, &w.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x14, &h.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x16, &1u16.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x18, &stride.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x1C, &fb_size.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x24, &0x4F02u16.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x26, &mode.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x28, &crate::svga::LFB_BASE_DEFAULT.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x30, &fb_size.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x34, &fb_size.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x38, &(w as u32).to_le_bytes()));
+	}
+
+	fn write_framebuf_dm(ram: &mut Ram, pa: u64, w: u32, h: u32, bpp: u32) {
+		assert!(ram.write_phys(pa, &FRAMEBUF_UTF16));
+		assert!(ram.write_phys(pa + 68, &(DEVMODEW_SIZE as u16).to_le_bytes()));
+		assert!(ram.write_phys(pa + 72, &(DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT).to_le_bytes()));
+		assert!(ram.write_phys(pa + 168, &bpp.to_le_bytes()));
+		assert!(ram.write_phys(pa + 172, &w.to_le_bytes()));
+		assert!(ram.write_phys(pa + 176, &h.to_le_bytes()));
+	}
+
+	fn write_vmi(ram: &mut Ram, pa: u64, len: u32, mode_idx: u32, w: u32, h: u32, bpp: u32) {
+		let stride = w * (bpp / 8);
+		let (rm, gm, bm): (u32, u32, u32) = if bpp == 32 {
+			(0x00FF_0000, 0x0000_FF00, 0x0000_00FF)
+		} else {
+			(0x0000_F800, 0x0000_07E0, 0x0000_001F)
+		};
+		assert!(ram.write_phys(pa, &len.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x04, &mode_idx.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x08, &w.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x0C, &h.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x10, &stride.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x14, &1u32.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x18, &bpp.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x34, &rm.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x38, &gm.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x3C, &bm.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x44, &w.to_le_bytes()));
+		assert!(ram.write_phys(pa + 0x48, &h.to_le_bytes()));
+	}
+
+	#[test]
+	fn patch_vgapnp_and_win32k_dynamic_modes_in_ram() {
+		let mut ram = Ram::zeroed(4 * 1024 * 1024);
+		let vga_16 = 0x0020_0100u64;
+		let vga_32 = vga_16 + VGAPNP_MODE_SIZE;
+		write_vgapnp_entry(&mut ram, vga_16, VBE_LFB_DYNAMIC_16BPP, 1280, 720, 16);
+		write_vgapnp_entry(&mut ram, vga_32, VBE_LFB_DYNAMIC_32BPP, 1280, 720, 32);
+
+		let dm_anchor = 0x0030_0000u64;
+		let dm_16 = dm_anchor + DEVMODEW_SIZE;
+		let dm_32 = dm_anchor + 2 * DEVMODEW_SIZE;
+		write_framebuf_dm(&mut ram, dm_anchor, 2560, 1440, 32);
+		write_framebuf_dm(&mut ram, dm_16, 1280, 720, 16);
+		write_framebuf_dm(&mut ram, dm_32, 1280, 720, 32);
+
+		let cache = scan_guest_dynamic_modes(&ram, crate::svga::LFB_BASE_DEFAULT);
+		assert_eq!(cache.vgapnp_modes, vec![(vga_16, VBE_LFB_DYNAMIC_16BPP), (vga_32, VBE_LFB_DYNAMIC_32BPP)]);
+		assert_eq!(cache.win32k_devmodes, vec![(dm_16, 16), (dm_32, 32)]);
+
+		let patched = apply_dynamic_mode_patches(&mut ram, &cache, 1800, 960, 32 * 1024 * 1024);
+		assert_eq!(patched, 4);
+
+		// Verify 32bpp vgapnp entry updated cleanly
+		assert_eq!(read_phys_u16(&ram, vga_32 + 0x0E), Some(1800 / 8));
+		assert_eq!(read_phys_u16(&ram, vga_32 + 0x10), Some(960 / 16));
+		assert_eq!(read_phys_u16(&ram, vga_32 + 0x12), Some(1800));
+		assert_eq!(read_phys_u16(&ram, vga_32 + 0x14), Some(960));
+		assert_eq!(read_phys_u32(&ram, vga_32 + 0x18), Some(1800 * 4));
+		assert_eq!(read_phys_u32(&ram, vga_32 + 0x1C), Some(0x80_0000));
+		assert_eq!(read_phys_u32(&ram, vga_32 + 0x38), Some(1800));
+
+		// Verify win32k DEVMODEW dynamic entries updated while 2560x1440 anchor is untouched
+		assert_eq!(read_phys_u32(&ram, dm_anchor + 172), Some(2560));
+		assert_eq!(read_phys_u32(&ram, dm_anchor + 176), Some(1440));
+		assert_eq!(read_phys_u32(&ram, dm_16 + 172), Some(1800));
+		assert_eq!(read_phys_u32(&ram, dm_16 + 176), Some(960));
+		assert_eq!(read_phys_u32(&ram, dm_32 + 172), Some(1800));
+		assert_eq!(read_phys_u32(&ram, dm_32 + 176), Some(960));
+
+		// Re-validate cached entries still match and can be re-patched to a second arbitrary size
+		assert!(is_vgapnp_dynamic_entry(&ram, vga_32, VBE_LFB_DYNAMIC_32BPP, crate::svga::LFB_BASE_DEFAULT));
+		assert!(is_framebuf_devmode(&ram, dm_32, Some(32)));
+		assert_eq!(apply_dynamic_mode_patches(&mut ram, &cache, 1840, 968, 32 * 1024 * 1024), 4);
+		assert_eq!(read_phys_u16(&ram, vga_32 + 0x12), Some(1840));
+		assert_eq!(read_phys_u16(&ram, vga_32 + 0x14), Some(968));
+		assert_eq!(read_phys_u32(&ram, vga_32 + 0x18), Some(1840 * 4));
+		assert_eq!(read_phys_u32(&ram, dm_32 + 172), Some(1840));
+		assert_eq!(read_phys_u32(&ram, dm_32 + 176), Some(968));
+	}
+
+	#[test]
+	fn patch_video_mode_information_in_ram() {
+		let mut ram = Ram::zeroed(4 * 1024 * 1024);
+		// Length = 0x74 entry matched by ModeIndex = 0x0161
+		let vmi74 = 0x0022_0000u64;
+		write_vmi(&mut ram, vmi74, 0x74, VBE_DYNAMIC_MODE_32BPP as u32, 1280, 720, 32);
+
+		// Length = 0x50 array matched by anchor (2560x1440x32) followed by dynamic 32bpp mode
+		let vmi50_anchor = 0x0024_0000u64;
+		let vmi50_dyn = vmi50_anchor + 0x50;
+		write_vmi(&mut ram, vmi50_anchor, 0x50, 30, 2560, 1440, 32);
+		write_vmi(&mut ram, vmi50_dyn, 0x50, 31, 1280, 720, 32);
+
+		let cache = scan_guest_dynamic_modes(&ram, crate::svga::LFB_BASE_DEFAULT);
+		assert_eq!(cache.vmi_entries, vec![(vmi74, 0x74, 32), (vmi50_dyn, 0x50, 32)]);
+
+		let patched = apply_dynamic_mode_patches(&mut ram, &cache, 1800, 960, 32 * 1024 * 1024);
+		assert_eq!(patched, 2);
+
+		for pa in [vmi74, vmi50_dyn] {
+			assert_eq!(read_phys_u32(&ram, pa + 0x08), Some(1800));
+			assert_eq!(read_phys_u32(&ram, pa + 0x0C), Some(960));
+			assert_eq!(read_phys_u32(&ram, pa + 0x10), Some(1800 * 4));
+			assert_eq!(read_phys_u32(&ram, pa + 0x44), Some(1800));
+			assert_eq!(read_phys_u32(&ram, pa + 0x48), Some(960));
+		}
+		// Anchor remains 2560x1440
+		assert_eq!(read_phys_u32(&ram, vmi50_anchor + 0x08), Some(2560));
+		assert_eq!(read_phys_u32(&ram, vmi50_anchor + 0x0C), Some(1440));
 	}
 }
