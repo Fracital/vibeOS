@@ -135,18 +135,34 @@ legacy engine). Options:
 - `--screenshot-diff DIR`: compare every `--png` with `DIR/<same name>` (the first run saves it).
 - `--perf`: FPS, MIPS, render time and RSS once a second, the V8 heap for the legacy engine.
 
-### CLI-first dev, testing, and live kernel HMR
+### MCP-first and CLI-first dev, testing, and live kernel HMR
 
-Drive all future development, testing, visual verification, and live kernel iteration **exclusively**
-through `/home/dev/.local/bin/vibebox` (symlinked as `vibeos`). Do not spin up or drive a website
-or browser dev server for development or testing:
+Drive all future development, testing, visual verification, bugcheck catching, and live kernel
+iteration through the **`vibebox` MCP server** (`vibebox mcp` backed by the `vibebox daemon`
+userspace service on `$XDG_RUNTIME_DIR/vibebox/vibebox.sock`, configured in
+`~/.gemini/config/mcp_config.json`), falling back to `/usr/local/bin/vibebox` (symlinked as
+`vibeos`) only when MCP tools are unavailable. Do not spin up or drive a website or browser dev
+server for development or testing:
 
 ```
-vibebox test [all|rust|win|kernel|jit|dev|hot|ts|ui]  # run Rust, TS, and UI test suites from the CLI
+vibebox service install|status|start|stop|uninstall  # userspace daemon autostart (systemd/launchd/Windows)
+vibebox daemon [--socket PATH]                       # headless multi-VM daemon (Unix socket / Named Pipe)
+vibebox mcp [--socket PATH]                          # native MCP JSON-RPC 2.0 server over stdio (32 tools)
+vibebox test [all|rust|win|kernel|jit|dev|hot|ts|ui] # run Rust, TS, and UI test suites from the CLI
 vibebox hmr <preset> [--window] [--engine=rust|legacy] [--wasm]  # live kernel hot reload
-vibebox watch [--wasm] [--hot] [--core] [--once]      # watch rust/crates/ and rebuild WASM on save
-vibeos --hot                                          # vibeNative desktop with live CSS/JS/WASM HMR
+vibebox watch [--wasm] [--hot] [--core] [--once]     # watch rust/crates/ and rebuild WASM on save
+vibeos --hot                                         # vibeNative desktop with live CSS/JS/WASM HMR
 ```
+
+When using the `vibebox` MCP server:
+- VMs default to headless (`window=false`) and keep ephemeral snapshots/screenshots strictly under
+  `~/.cache/vibebox/snapshots/ephemeral/` (never `/tmp` tmpfs). Always call `vm_destroy`
+  (`delete_snapshots=true` by default) when done so local files are disposed cleanly.
+- Use `instance_spawn(tree_path)` and `instance_hot_rebuild(instance_id)` to build and test
+  patches in an isolated agent-owned worktree daemon with structured `cargo --message-format=json`
+  diagnostics and live snapshot handoff.
+- Use `ssh host-bench` (second Ryzen 9 7950X, keep runs under 12G RAM) for heavy parallel `.vds`
+  snapshot builds and emulator runs.
 
 Every layer of vibeOS supports live hot updating without losing guest state:
 

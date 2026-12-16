@@ -2415,6 +2415,54 @@ fn load_cold_boot_payload(
 }
 
 impl Machine {
+	/// Reboots the guest from cold while preserving all attached disks (including dirty overlay
+	/// sectors written before reset), PCI device configuration, BIOS/VGA/ACPI ROM regions,
+	/// RAM/VRAM sizes, CPU count, and JIT executor.
+	pub fn reboot_preserving_disks(&mut self) -> Result<(), String> {
+		let ram_size = self.board.hw.ram.total_size();
+		let vram_size = self.board.hw.svga.vram.len() as u64;
+		let cpu_count = 1 + self.ap_cpus.len() as u32;
+		let disks: Vec<(u8, Disk)> = self.board.hw.disks.iter().map(|(&drv, d)| (drv, d.clone())).collect();
+		let bios_rom = self.board.hw.bios_rom.clone();
+		let pci_state = self.board.hw.pci.export_state();
+		let ebda_copy = if self.board.hw.ram.len() >= 0xA0000 {
+			Some(self.board.hw.ram[0x9FC00..0xA0000].to_vec())
+		} else {
+			None
+		};
+		let rom_copy = if self.board.hw.ram.len() >= 0xF0000 {
+			Some(self.board.hw.ram[0xC0000..0xF0000].to_vec())
+		} else {
+			None
+		};
+		let cfg = ColdBootConfig {
+			ram_size,
+			cpu_count,
+			vram_size,
+			disks,
+			bios_rom,
+			boot_drive: Some(0x80),
+			..Default::default()
+		};
+		let mut fresh = Machine::boot_cold(cfg)?;
+		fresh.board.hw.pci.import_state(&pci_state, vram_size as u32);
+		if let Some(ebda) = ebda_copy {
+			if fresh.board.hw.ram.len() >= 0xA0000 {
+				fresh.board.hw.ram[0x9FC00..0xA0000].copy_from_slice(&ebda);
+			}
+		}
+		if let Some(rom) = rom_copy {
+			if fresh.board.hw.ram.len() >= 0xF0000 {
+				fresh.board.hw.ram[0xC0000..0xF0000].copy_from_slice(&rom);
+			}
+		}
+		fresh.executor = self.executor.take();
+		fresh.mouse_engine.router.host_dom_cursor_active = self.mouse_engine.router.host_dom_cursor_active;
+		fresh.board.hw.svga.set_host_dom_cursor_active(fresh.mouse_engine.router.host_dom_cursor_active);
+		*self = fresh;
+		Ok(())
+	}
+
 	/// Cold-boots a fresh PC from either an external BIOS ROM (`CS=0xF000, IP=0xFFF0`) or a
 	/// bootable floppy/HDD/CD-ROM disk using the built-in HLE BIOS (`0x7C00` MBR / El Torito
 	/// loader), with no VDS1 snapshot required.
@@ -4304,7 +4352,7 @@ impl Machine {
 		ok
 	}
 
-	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy queue hiding).
+	/// Polls guest cursor suppression (modern CURSOR+ACON blanking, NT4/2k/XP bitmap blanking, and legacy queue hiding).
 	/// Skipped during real-mode, pre-paging early boot, and text-mode frames where no
 	/// Windows win32k guest cursor exists.
 	pub fn poll_cursor_suppression(&mut self, root: Option<&Root>) -> Option<ModernCursorShape> {
@@ -4312,7 +4360,9 @@ impl Machine {
 		if !self.cpu.sys.protected() || !self.cpu.sys.paging() || (!hw.svga.is_enabled() && hw.vga.is_text_mode()) {
 			return None;
 		}
-		self.mouse_engine.poll_cursor_suppression(&mut hw.ram, root)
+		let cr3 = self.cpu.sys.cr3 as u32;
+		let pae = (self.cpu.sys.cr4 & 0x20) != 0;
+		self.mouse_engine.poll_cursor_suppression_with_cpu(&mut hw.ram, root, cr3, pae)
 	}
 
 	/// Synchronously completes guest cursor suppression right after snapshot restore (tick 0)
@@ -4322,7 +4372,9 @@ impl Machine {
 		if !self.cpu.sys.protected() || !self.cpu.sys.paging() || (!hw.svga.is_enabled() && hw.vga.is_text_mode()) {
 			return None;
 		}
-		self.mouse_engine.suppress_cursors_immediately(&mut hw.ram, root)
+		let cr3 = self.cpu.sys.cr3 as u32;
+		let pae = (self.cpu.sys.cr4 & 0x20) != 0;
+		self.mouse_engine.suppress_cursors_immediately_with_cpu(&mut hw.ram, root, cr3, pae)
 	}
 
 	/// Polls real-mode Win16 cursor blanking/restoration when `GuestKernelMouseSync` has located `ptCursor`.
@@ -4332,6 +4384,23 @@ impl Machine {
 			return;
 		}
 		let _ = self.mouse_engine.poll_win16_real_mode_cursor(&mut hw.ram, pt_cursor_pa);
+	}
+
+	/// Polls Win16/Win9x cursor blanking/restoration (both real-mode 1.0/2.0/3.0 and protected-mode 3.1/95/98/ME).
+	pub fn poll_win16_cursor(&mut self, pt_cursor_pa: usize) {
+		let hw = &mut self.board.hw;
+		if !hw.svga.is_enabled() && hw.vga.is_text_mode() {
+			return;
+		}
+		if !self.cpu.sys.protected() {
+			let _ = self.mouse_engine.poll_win16_real_mode_cursor(&mut hw.ram, pt_cursor_pa);
+		} else {
+			let ldtr_base = self.cpu.sys.ldtr.base as u32;
+			let cr0 = self.cpu.sys.cr0 as u32;
+			let cr3 = self.cpu.sys.cr3 as u32;
+			let cr4 = self.cpu.sys.cr4 as u32;
+			let _ = self.mouse_engine.poll_win16_protected_cursor(&mut hw.ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4);
+		}
 	}
 
 	/// Relative mouse motion (dx right, dy down in host terms) and buttons (bit 0 left,

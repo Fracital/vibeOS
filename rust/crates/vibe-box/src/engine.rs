@@ -82,6 +82,10 @@ pub trait Engine {
 	fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {
 		(width, height)
 	}
+	/// Reboots the guest while preserving dirty disk writes.
+	fn reboot(&mut self) -> Result<(), String> {
+		Err("reboot not supported on this engine".into())
+	}
 	fn cpu_state(&mut self) -> CpuState;
 	fn text_screen(&mut self) -> String;
 	/// A VDS1 snapshot of the whole machine, when the engine can save one.
@@ -167,15 +171,19 @@ impl RustEngine {
 		if !self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode() {
 			return;
 		}
-		if !self.m.cpu.sys.protected() {
-			if let Some(target) = self.guest_mouse_sync.target() {
-				if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
-					self.m.poll_win16_real_mode_cursor(target.addr);
+		let (sw, sh) = self.screen_dimensions();
+		if self.guest_mouse_sync.target().is_none() {
+			let _ = self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh);
+		}
+		if let Some(target) = self.guest_mouse_sync.target() {
+			if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
+				self.m.poll_win16_cursor(target.addr);
+				if !self.m.cpu.sys.protected() {
+					return;
 				}
 			}
-			return;
 		}
-		if !self.m.cpu.sys.paging() {
+		if !self.m.cpu.sys.protected() || !self.m.cpu.sys.paging() {
 			return;
 		}
 		let now = Instant::now();
@@ -183,7 +191,6 @@ impl RustEngine {
 			return;
 		}
 
-		let (sw, sh) = self.screen_dimensions();
 		let (w_i32, h_i32) = (sw as i32, sh as i32);
 		if let Some(root) = self.windows_root {
 			if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&self.m.board.hw.ram, &root) {
@@ -228,12 +235,41 @@ impl Engine for RustEngine {
 	}
 
 	fn run_until(&mut self, deadline: Instant) -> RunStats {
-		let s = self.m.run_until(deadline);
-		RunStats { instructions: s.instructions, elapsed: s.elapsed, halted: s.halted }
+		let t0 = Instant::now();
+		let mut total_instr = 0u64;
+		loop {
+			let s = self.m.run_until(deadline);
+			total_instr += s.instructions;
+			if self.m.board.hw.reset_requested {
+				if let Ok(()) = self.m.reboot_preserving_disks() {
+					self.windows_root = None;
+					self.last_root_scan = None;
+					self.last_cursor_poll = None;
+					self.last_cursor_shape = None;
+					self.guest_mouse_sync.reset();
+					self.modern_mouse_sync.reset();
+					if Instant::now() < deadline {
+						continue;
+					}
+				}
+			}
+			return RunStats { instructions: total_instr, elapsed: t0.elapsed(), halted: s.halted };
+		}
 	}
 
 	fn key(&mut self, scancode: u8) {
 		self.m.key(scancode);
+	}
+
+	fn reboot(&mut self) -> Result<(), String> {
+		self.m.reboot_preserving_disks()?;
+		self.windows_root = None;
+		self.last_root_scan = None;
+		self.last_cursor_poll = None;
+		self.last_cursor_shape = None;
+		self.guest_mouse_sync.reset();
+		self.modern_mouse_sync.reset();
+		Ok(())
 	}
 
 	fn mouse_rel(&mut self, dx: i32, dy: i32, buttons: u8) {

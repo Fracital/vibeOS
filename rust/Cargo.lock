@@ -2481,6 +2481,8 @@ dependencies = [
  "memmap2",
  "miniz_oxide 0.8.9",
  "png 0.17.16",
+ "serde",
+ "serde_json",
  "v8",
  "vibe-dev",
  "vibe-jit",
@@ -2540,6 +2542,21 @@ dependencies = [
  "serde_json",
  "vibe-cpu",
  "vibe-io",
+]
+
+[[package]]
+name = "vibe-edge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "vibe-edge-wasm"
+version = "0.1.0"
+dependencies = [
+ "vibe-edge",
 ]
 
 [[package]]

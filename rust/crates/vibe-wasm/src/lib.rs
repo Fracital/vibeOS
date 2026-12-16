@@ -920,14 +920,27 @@ pub unsafe extern "C" fn vibe_poll_cursor_suppression(h: *mut Host) -> u32 {
 	if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
 		m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
 	}
-	if !m.cpu.sys.protected()
-		|| !m.cpu.sys.paging()
-		|| (!m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode())
-	{
+	if !m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode() {
 		h.cursor_json.clear();
 		return 0;
 	}
 	let (sw, sh) = screen_dimensions(m);
+	if h.guest_mouse_sync.target().is_none() {
+		let _ = h.guest_mouse_sync.detect(&m.board.hw.ram, sw, sh);
+	}
+	if let Some(target) = h.guest_mouse_sync.target() {
+		if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
+			m.poll_win16_cursor(target.addr);
+			if !m.cpu.sys.protected() {
+				h.cursor_json.clear();
+				return 0;
+			}
+		}
+	}
+	if !m.cpu.sys.protected() || !m.cpu.sys.paging() {
+		h.cursor_json.clear();
+		return 0;
+	}
 	let (w_i32, h_i32) = (sw as i32, sh as i32);
 	if let Some(root) = h.windows_root {
 		if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&m.board.hw.ram, &root) {

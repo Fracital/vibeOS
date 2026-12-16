@@ -88,6 +88,7 @@ const files = [
 	comLauncher('CLAUDE.COM', 'claude'),
 	comLauncher('DOOM.COM', 'game-doom-win32'),
 	comLauncher('IEXPLORE.COM', 'browser'),
+	comLauncher('MSEDGE.COM', 'msedge'),
 	comLauncher('SOL.COM', 'win2k-sol'),
 	comLauncher('VESKTOP.COM', 'vesktop'),
 	comLauncher('VSCODE.COM', 'vscode'),
@@ -112,6 +113,7 @@ const files = [
 
 	// INTERNET/
 	comLauncher('INTERNET/IEXPLORE.COM', 'browser'),
+	comLauncher('INTERNET/MSEDGE.COM', 'msedge'),
 	comLauncher('INTERNET/KMELEON.COM', 'browser'),
 	comLauncher('INTERNET/LYNX.COM', 'vapp-lynx'),
 	comLauncher('INTERNET/MSIMN.COM', 'vapp-outlook-express'),

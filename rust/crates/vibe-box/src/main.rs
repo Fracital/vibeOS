@@ -18,12 +18,15 @@
 //! `--png PATH` writes the screen. Options are listed in USAGE.
 
 mod chunkdisk;
+mod daemon;
 #[allow(dead_code)]
 mod desktop_parity_suite;
 mod devtools;
 mod engine;
 mod hot_rust;
+mod ipc;
 mod legacy;
+mod mcp;
 mod native;
 mod native_win_engine;
 #[allow(dead_code)]
@@ -35,6 +38,7 @@ mod parity_crawler;
 mod pe_rsrc_loader;
 mod profile;
 mod resnap;
+mod service;
 mod snapcache;
 #[allow(dead_code)]
 mod system_dialogs_render;
@@ -118,6 +122,12 @@ const USAGE: &str = "usage:
                            capture real Windows UI draw calls and interactive state patches
   vibebox resnap <preset|all> [--ms N] [--dismiss-balloons] [--out-dir DIR] [--dry-run] [--verify]
                            warm, settle, and re-take updated .vds.br snapshots on the Rust engine
+  vibebox daemon [--socket PATH]
+                           run the headless multi-VM daemon over local IPC
+  vibebox mcp [--socket PATH]
+                           run the MCP JSON-RPC 2.0 stdio server backed by vibebox daemon
+  vibebox service <install|uninstall|status|start|stop>
+                           manage userspace autostart for vibebox daemon
   vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
                            touch into the AOT cache (default steps: --run 20000000)
 
@@ -399,7 +409,7 @@ fn list() -> ExitCode {
 	ExitCode::SUCCESS
 }
 
-const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--key", "--mouse", "--abs", "--settle", "--resize", "--png", "--save"];
+const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--key", "--mouse", "--abs", "--settle", "--resize", "--reboot", "--png", "--save"];
 
 pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	let mut o = RunOpts {
@@ -760,6 +770,10 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 				let (aw, ah) = e.request_display_resize(w, h);
 				println!("[{tag}] requested display resize {w}x{h} (aligned {aw}x{ah})");
 			}
+			"--reboot" => {
+				e.reboot()?;
+				println!("[{tag}] rebooted preserving disks");
+			}
 			"--mouse" => {
 				// DX,DY,BUTTONS: one relative PS/2 move (right and down positive) with button bits
 				let v: Vec<i32> = val.split(',').map(|p| p.trim().parse::<i32>().map_err(|_| format!("--mouse {val}: want DX,DY,BUTTONS"))).collect::<Result<_, _>>()?;
@@ -1088,6 +1102,9 @@ fn main() -> ExitCode {
 				ExitCode::FAILURE
 			}
 		},
+		Some("daemon") => daemon::cmd_daemon(&args[1..]),
+		Some("mcp") => mcp::cmd_mcp(&args[1..]),
+		Some("service") => service::cmd_service(&args[1..]),
 		Some(cmd @ ("run" | "aot-compile")) => {
 			if args[1..].iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
 				println!("{USAGE}");

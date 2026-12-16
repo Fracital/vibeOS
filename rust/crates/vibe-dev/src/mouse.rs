@@ -1650,6 +1650,592 @@ impl ModernCursorSuppressor {
 }
 
 // ---------------------------------------------------------------------------
+// Legacy Windows (NT 4.0 / Win2k / Win2k-SMP / WinXP) Cursor Bitmap Blanking
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct NtLogicalLayout {
+	cur_name: usize,
+	cur_rt: usize,
+	cur_mask: usize,
+	cur_color: usize,
+	q_spcur: usize,
+}
+
+const NT4_LOGICAL_LAYOUT: NtLogicalLayout = NtLogicalLayout {
+	cur_name: 0x24,
+	cur_rt: 0x2A,
+	cur_mask: 0x3C,
+	cur_color: 0x40,
+	q_spcur: 0xDC,
+};
+
+const WIN2K_LOGICAL_LAYOUT: NtLogicalLayout = NtLogicalLayout {
+	cur_name: 0x18,
+	cur_rt: 0x1E,
+	cur_mask: 0x28,
+	cur_color: 0x2C,
+	q_spcur: 0xD4,
+};
+
+#[derive(Clone, Copy, Debug)]
+struct NtGuestBitmap {
+	scan0: u32,
+	delta: i32,
+	height: u32,
+}
+
+#[derive(Clone, Debug)]
+struct NtBlankedBitmap {
+	bm: NtGuestBitmap,
+	original: Vec<u8>,
+}
+
+/// Native Rust cursor bitmap blanker for NT 4.0, Windows 2000 (UP & SMP), and Windows XP.
+///
+/// Locates win32k's `gasyscur` table directly in physical RAM, resolves a session page root
+/// (even when the CPU is halted in `ntoskrnl` idle loop), locates the GDI handle table, and
+/// blanks every system cursor's (and active custom cursor's) `hbmMask` / `hbmColor` bitmaps
+/// in guest RAM so GDI paints zero cursor pixels into the framebuffer.
+#[derive(Default)]
+pub struct NtLogicalCursorSuppressor {
+	layout: Option<NtLogicalLayout>,
+	page_root: Option<PageRoot>,
+	gasyscur_pa: Option<usize>,
+	table_count: usize,
+	log_pa: Option<usize>,
+	gdi_table_pa: Option<usize>,
+	gdi_searched: bool,
+	blanked: HashMap<u32, (u32, Vec<NtBlankedBitmap>)>,
+	suppressed: bool,
+	failed_scans: u32,
+}
+
+impl NtLogicalCursorSuppressor {
+	pub fn reset(&mut self) {
+		*self = Self::default();
+	}
+
+	pub fn is_suppressed(&self) -> bool {
+		self.suppressed && !self.blanked.is_empty()
+	}
+
+	pub fn blanked_count(&self) -> usize {
+		self.blanked.len()
+	}
+
+	fn r32_va(ram: &[u8], root: PageRoot, va: u32) -> Option<u32> {
+		let p = translate_session_va(ram, root, va, 0)?;
+		if (p & 0xFFF) <= 0xFFC && p + 4 <= ram.len() {
+			return Some(u32::from_le_bytes(ram[p..p + 4].try_into().unwrap()));
+		}
+		let mut b = [0u8; 4];
+		for k in 0..4 {
+			let pk = translate_session_va(ram, root, va.wrapping_add(k as u32), 0)?;
+			if pk >= ram.len() {
+				return None;
+			}
+			b[k] = ram[pk];
+		}
+		Some(u32::from_le_bytes(b))
+	}
+
+	fn cursor_id(ram: &[u8], root: PageRoot, layout: NtLogicalLayout, va: u32) -> Option<u32> {
+		if va < 0x8000_0000 {
+			return None;
+		}
+		let p = translate_session_va(ram, root, va, 0)?;
+		if (p & 0xFFF) > 0xFC0 || p + 0x44 > ram.len() {
+			return None;
+		}
+		let rt = u16::from_le_bytes([ram[p + layout.cur_rt], ram[p + layout.cur_rt + 1]]);
+		if rt != RT_CURSOR as u16 {
+			return None;
+		}
+		let name = u32::from_le_bytes(ram[p + layout.cur_name..p + layout.cur_name + 4].try_into().unwrap());
+		Some(if name < 0x10000 { name } else { 0 })
+	}
+
+	fn verify_root_for_table(
+		ram: &[u8],
+		root: PageRoot,
+		table_pa: usize,
+	) -> Option<(NtLogicalLayout, usize)> {
+		for layout in [WIN2K_LOGICAL_LAYOUT, NT4_LOGICAL_LAYOUT] {
+			let mut count = 0usize;
+			for n in 0..32usize {
+				let off = table_pa + n * 8;
+				if off + 8 > ram.len() {
+					break;
+				}
+				let id = u32::from_le_bytes(ram[off..off + 4].try_into().unwrap()) & 0xFFFF;
+				let cur = u32::from_le_bytes(ram[off + 4..off + 8].try_into().unwrap());
+				if n < 5 && id != (OCR_FIRST + n as u32) {
+					count = 0;
+					break;
+				}
+				if Self::cursor_id(ram, root, layout, cur) != Some(id) {
+					break;
+				}
+				count += 1;
+			}
+			if count >= 5 {
+				return Some((layout, count));
+			}
+		}
+		None
+	}
+
+	fn find_page_root_for_table(
+		ram: &[u8],
+		table_pa: usize,
+		hint_root: Option<&Root>,
+		cpu_cr3: u32,
+		cpu_pae: bool,
+	) -> Option<(PageRoot, NtLogicalLayout, usize)> {
+		let mut candidates = Vec::new();
+		if let Some(r) = hint_root {
+			match r.paging {
+				crate::guest_windows::Paging::Pae(pdpt_pa) => {
+					let cur0 = u32::from_le_bytes(ram[table_pa + 4..table_pa + 8].try_into().unwrap());
+					let quad = (cur0 >> 30) & 3;
+					let pdpt = (pdpt_pa & !0x1F) + (quad as usize) * 8;
+					if pdpt + 8 <= ram.len() {
+						let lo = u32::from_le_bytes(ram[pdpt..pdpt + 4].try_into().unwrap());
+						if (lo & 1) != 0 {
+							candidates.push(PageRoot { mode: PageMode::Pae, root_pa: (lo & !0xFFF) as usize, quad });
+						}
+					}
+				}
+				crate::guest_windows::Paging::X86(pd_pa) => {
+					candidates.push(PageRoot { mode: PageMode::P32, root_pa: pd_pa & !0xFFF, quad: 0 });
+				}
+				crate::guest_windows::Paging::Flat => {}
+			}
+		}
+		if cpu_cr3 != 0 {
+			if cpu_pae {
+				let cur0 = u32::from_le_bytes(ram[table_pa + 4..table_pa + 8].try_into().unwrap());
+				let quad = (cur0 >> 30) & 3;
+				let pdpt = (cpu_cr3 & !0x1F) as usize + (quad as usize) * 8;
+				if pdpt + 8 <= ram.len() {
+					let lo = u32::from_le_bytes(ram[pdpt..pdpt + 4].try_into().unwrap());
+					if (lo & 1) != 0 {
+						candidates.push(PageRoot { mode: PageMode::Pae, root_pa: (lo & !0xFFF) as usize, quad });
+					}
+				}
+			} else {
+				candidates.push(PageRoot { mode: PageMode::P32, root_pa: (cpu_cr3 & !0xFFF) as usize, quad: 0 });
+			}
+		}
+		for cand in candidates {
+			if let Some((layout, count)) = Self::verify_root_for_table(ram, cand, table_pa) {
+				return Some((cand, layout, count));
+			}
+		}
+		// Fallback: scan 4 KiB pages for a 32-bit PD (or PAE PD) mapping gasyscur[0].pcur to a CURSOR.
+		let cur0 = u32::from_le_bytes(ram[table_pa + 4..table_pa + 8].try_into().unwrap());
+		let num_pages = ram.len() >> 12;
+		let pde_word_32 = ((cur0 >> 22) & 0x3FF) as usize;
+		let pde_word_pae = (((cur0 >> 21) & 0x1FF) as usize) * 2;
+		let quad = (cur0 >> 30) & 3;
+		for p in 0..num_pages {
+			let pd_pa = p << 12;
+			if !cpu_pae {
+				let pde = r32_ram(ram, (pd_pa >> 2) + pde_word_32);
+				if (pde & 1) != 0 {
+					let cand = PageRoot { mode: PageMode::P32, root_pa: pd_pa, quad: 0 };
+					if let Some((layout, count)) = Self::verify_root_for_table(ram, cand, table_pa) {
+						return Some((cand, layout, count));
+					}
+				}
+			} else {
+				let lo = r32_ram(ram, (pd_pa >> 2) + pde_word_pae);
+				let hi = r32_ram(ram, (pd_pa >> 2) + pde_word_pae + 1);
+				if (lo & 1) != 0 && (hi & 0x000F_FFFF) == 0 {
+					let cand = PageRoot { mode: PageMode::Pae, root_pa: pd_pa, quad };
+					if let Some((layout, count)) = Self::verify_root_for_table(ram, cand, table_pa) {
+						return Some((cand, layout, count));
+					}
+				}
+			}
+		}
+		None
+	}
+
+	fn locate(&mut self, ram: &[u8], hint_root: Option<&Root>, cpu_cr3: u32, cpu_pae: bool) -> bool {
+		if self.gasyscur_pa.is_some() && self.page_root.is_some() && self.layout.is_some() {
+			return true;
+		}
+		let words = ram.len() >> 2;
+		if words < 16 {
+			return false;
+		}
+		// Scan physical RAM for win32k's gasyscur table: { u16 id, u16 _, u32 pcur } with ids 32512..32516.
+		let end = words.saturating_sub(12);
+		for i in 0..end {
+			if (r32_ram(ram, i) & 0xFFFF) != OCR_FIRST {
+				continue;
+			}
+			let p0 = r32_ram(ram, i + 1);
+			if p0 < 0x8000_0000 {
+				continue;
+			}
+			if (r32_ram(ram, i + 2) & 0xFFFF) != OCR_FIRST + 1 || r32_ram(ram, i + 3) < 0x8000_0000 {
+				continue;
+			}
+			if (r32_ram(ram, i + 4) & 0xFFFF) != OCR_FIRST + 2 || r32_ram(ram, i + 5) < 0x8000_0000 {
+				continue;
+			}
+			if (r32_ram(ram, i + 6) & 0xFFFF) != OCR_FIRST + 3 || r32_ram(ram, i + 7) < 0x8000_0000 {
+				continue;
+			}
+			let table_pa = i * 4;
+			if let Some((page_root, layout, count)) = Self::find_page_root_for_table(ram, table_pa, hint_root, cpu_cr3, cpu_pae) {
+				self.gasyscur_pa = Some(table_pa);
+				self.page_root = Some(page_root);
+				self.layout = Some(layout);
+				self.table_count = count;
+				self.locate_log_pair(ram);
+				return true;
+			}
+		}
+		self.failed_scans += 1;
+		false
+	}
+
+	fn locate_log_pair(&mut self, ram: &[u8]) {
+		if self.log_pa.is_some() {
+			return;
+		}
+		let (Some(table_pa), Some(root), Some(layout)) = (self.gasyscur_pa, self.page_root, self.layout) else {
+			return;
+		};
+		let table_end = table_pa + self.table_count * 8;
+		let start = table_pa.saturating_sub(0x1000) & !3;
+		let end = (table_end + 0x1000).min(ram.len().saturating_sub(8));
+		// Pass 1: exact match where gpcurLogCurrent == gpcurPhysCurrent (both pointing to a valid CURSOR).
+		let mut pa = start;
+		while pa < end {
+			if pa + 4 > table_pa && pa < table_end {
+				pa += 4;
+				continue;
+			}
+			let log = u32::from_le_bytes(ram[pa..pa + 4].try_into().unwrap());
+			let phys = u32::from_le_bytes(ram[pa + 4..pa + 8].try_into().unwrap());
+			if log >= 0x8000_0000 && phys == log && Self::cursor_id(ram, root, layout, log).is_some() {
+				self.log_pa = Some(pa);
+				return;
+			}
+			pa += 4;
+		}
+		// Pass 2: Win2k 32bpp/shadow or ACON where gpcurLogCurrent and gpcurPhysCurrent both point to
+		// valid CURSOR objects (or one is valid and the other is NULL), preferring Win2k's +128 hint.
+		if layout.cur_mask == WIN2K_LOGICAL_LAYOUT.cur_mask {
+			let hint_pa = table_pa + 128;
+			if hint_pa + 8 <= ram.len() {
+				let log = u32::from_le_bytes(ram[hint_pa..hint_pa + 4].try_into().unwrap());
+				let phys = u32::from_le_bytes(ram[hint_pa + 4..hint_pa + 8].try_into().unwrap());
+				let log_ok = log == 0 || Self::cursor_id(ram, root, layout, log).is_some();
+				let phys_ok = phys == 0 || Self::cursor_id(ram, root, layout, phys).is_some();
+				if log_ok && phys_ok {
+					self.log_pa = Some(hint_pa);
+					return;
+				}
+			}
+		}
+		let mut pa = start;
+		while pa < end {
+			if pa + 4 > table_pa && pa < table_end {
+				pa += 4;
+				continue;
+			}
+			let log = u32::from_le_bytes(ram[pa..pa + 4].try_into().unwrap());
+			let phys = u32::from_le_bytes(ram[pa + 4..pa + 8].try_into().unwrap());
+			if log >= 0x8000_0000
+				&& phys >= 0x8000_0000
+				&& Self::cursor_id(ram, root, layout, log).is_some()
+				&& Self::cursor_id(ram, root, layout, phys).is_some()
+			{
+				self.log_pa = Some(pa);
+				return;
+			}
+			pa += 4;
+		}
+	}
+
+	fn find_gdi_table(ram: &[u8], handles: &[u32]) -> Option<usize> {
+		let words = ram.len() >> 2;
+		if words < 16 || handles.is_empty() {
+			return None;
+		}
+		let mut want = HashMap::new();
+		for &h in handles {
+			want.insert(((h >> 16) & 0xFFFF) | (5 << 16), (h & 0xFFFF) as usize);
+		}
+		let mut votes: HashMap<usize, u32> = HashMap::new();
+		for k in 2..words {
+			let w = r32_ram(ram, k) & 0x00FF_FFFF;
+			if ((w >> 16) & 0xFF) != 5 {
+				continue;
+			}
+			let Some(&idx) = want.get(&w) else {
+				continue;
+			};
+			// pobj at k - 2 must be a kernel pointer (>= 0x80000000)
+			if r32_ram(ram, k - 2) < 0x8000_0000 {
+				continue;
+			}
+			let entry_pa = (k - 2) << 2;
+			if let Some(base) = entry_pa.checked_sub(idx * 16) {
+				*votes.entry(base).or_insert(0) += 1;
+			}
+		}
+		votes
+			.into_iter()
+			.filter(|&(_, n)| n >= 2)
+			.max_by_key(|&(_, n)| n)
+			.map(|(base, _)| base)
+	}
+
+	fn bitmap_of(ram: &[u8], root: PageRoot, gdi_table_pa: usize, handle: u32) -> Option<NtGuestBitmap> {
+		let ent = gdi_table_pa + ((handle & 0xFFFF) as usize) * 16;
+		if ent + 16 > ram.len() {
+			return None;
+		}
+		let entry_type = u32::from_le_bytes(ram[ent + 8..ent + 12].try_into().unwrap()) & 0x00FF_FFFF;
+		if entry_type != (((handle >> 16) & 0xFFFF) | (5 << 16)) {
+			return None;
+		}
+		let surf = u32::from_le_bytes(ram[ent..ent + 4].try_into().unwrap());
+		if surf < 0x8000_0000 || Self::r32_va(ram, root, surf) != Some(handle) {
+			return None;
+		}
+		// SURFOBJ: sizlBitmap {cx, cy}, cjBits, pvBits, pvScan0, lDelta
+		let mut o = 0x10u32;
+		while o < 0x60 {
+			let cx = Self::r32_va(ram, root, surf.wrapping_add(o))?;
+			let cy = Self::r32_va(ram, root, surf.wrapping_add(o + 4))?;
+			let cj = Self::r32_va(ram, root, surf.wrapping_add(o + 8))?;
+			let delta = Self::r32_va(ram, root, surf.wrapping_add(o + 20))? as i32;
+			if (8..=256).contains(&cx) && (8..=512).contains(&cy) && delta != 0 {
+				let abs_d = delta.unsigned_abs();
+				if abs_d >= cx / 8 && cj == abs_d.saturating_mul(cy) {
+					let scan0 = Self::r32_va(ram, root, surf.wrapping_add(o + 16))?;
+					if scan0 >= 0x8000_0000 {
+						return Some(NtGuestBitmap { scan0, delta, height: cy });
+					}
+				}
+			}
+			o += 4;
+		}
+		None
+	}
+
+	fn bitmap_pas(ram: &[u8], root: PageRoot, bm: NtGuestBitmap) -> Option<Vec<usize>> {
+		let width = bm.delta.unsigned_abs() as usize;
+		let height = bm.height as usize;
+		let mut pas = Vec::with_capacity(width * height);
+		for y in 0..height {
+			let row_va = bm.scan0.wrapping_add((y as i32).wrapping_mul(bm.delta) as u32);
+			for x in 0..width {
+				let p = translate_session_va(ram, root, row_va.wrapping_add(x as u32), 0)?;
+				if p >= ram.len() {
+					return None;
+				}
+				pas.push(p);
+			}
+		}
+		Some(pas)
+	}
+
+	fn fill_bitmap(ram: &mut [u8], root: PageRoot, bm: NtGuestBitmap, split_row: usize, a: u8, b: u8) -> Option<NtBlankedBitmap> {
+		let pas = Self::bitmap_pas(ram, root, bm)?;
+		let width = bm.delta.unsigned_abs() as usize;
+		let mut original = Vec::with_capacity(pas.len());
+		for (i, &p) in pas.iter().enumerate() {
+			original.push(ram[p]);
+			ram[p] = if (i / width) < split_row { a } else { b };
+		}
+		Some(NtBlankedBitmap { bm, original })
+	}
+
+	fn restore(&mut self, ram: &mut [u8]) -> usize {
+		let Some(root) = self.page_root else {
+			self.blanked.clear();
+			self.suppressed = false;
+			return 0;
+		};
+		let mut restored = 0;
+		for (_, (_, saved)) in self.blanked.drain() {
+			for s in saved {
+				if let Some(pas) = Self::bitmap_pas(ram, root, s.bm) {
+					if pas.len() == s.original.len() {
+						for (p, &orig) in pas.into_iter().zip(s.original.iter()) {
+							ram[p] = orig;
+						}
+						restored += 1;
+					}
+				}
+			}
+		}
+		if restored > 0 {
+			self.force_reshape(ram);
+		}
+		self.suppressed = false;
+		restored
+	}
+
+	fn force_reshape(&self, ram: &mut [u8]) {
+		if let Some(log_pa) = self.log_pa {
+			if log_pa + 8 <= ram.len() {
+				ram[log_pa..log_pa + 8].fill(0);
+			}
+		}
+		// Also clear gpqCursor->spcurCurrent near gasyscur so win32k's next WM_SETCURSOR
+		// unconditionally calls zzzUpdateCursorImage and hands GDI the blanked bitmap.
+		let (Some(table_pa), Some(root), Some(layout)) = (self.gasyscur_pa, self.page_root, self.layout) else {
+			return;
+		};
+		let start = table_pa.saturating_sub(0x400) & !3;
+		let end = (table_pa + 0x400).min(ram.len().saturating_sub(4));
+		let mut pa = start;
+		while pa < end {
+			let gpq = u32::from_le_bytes(ram[pa..pa + 4].try_into().unwrap());
+			if (0xE000_0000..0xF800_0000).contains(&gpq) {
+				if let Some(q_pa) = translate_session_va(ram, root, gpq.wrapping_add(layout.q_spcur as u32), 0) {
+					if (q_pa & 0xFFF) <= 0xFFC && q_pa + 4 <= ram.len() {
+						let spcur = u32::from_le_bytes(ram[q_pa..q_pa + 4].try_into().unwrap());
+						if Self::cursor_id(ram, root, layout, spcur).is_some_and(|id| id > 0) {
+							ram[q_pa..q_pa + 4].fill(0);
+						}
+					}
+				}
+			}
+			pa += 4;
+		}
+	}
+
+	/// Synchronizes NT4 / Win2k / Win2k-SMP / WinXP cursor bitmap blanking with `host_dom_cursor_active`.
+	pub fn sync(
+		&mut self,
+		ram: &mut [u8],
+		hint_root: Option<&Root>,
+		cpu_cr3: u32,
+		cpu_pae: bool,
+		host_dom_cursor_active: bool,
+	) -> usize {
+		if !host_dom_cursor_active {
+			return self.restore(ram);
+		}
+		if self.failed_scans > 12 {
+			return 0;
+		}
+		if !self.locate(ram, hint_root, cpu_cr3, cpu_pae) {
+			return 0;
+		}
+		self.locate_log_pair(ram);
+		let (Some(table_pa), Some(root), Some(layout)) = (self.gasyscur_pa, self.page_root, self.layout) else {
+			return 0;
+		};
+
+		let mut pending: Vec<(u32, u32, u32)> = Vec::new();
+		let mut seen = HashSet::new();
+		let mut enqueue = |cur_va: u32| {
+			if cur_va < 0x8000_0000 || !seen.insert(cur_va) {
+				return;
+			}
+			if Self::cursor_id(ram, root, layout, cur_va).is_none() {
+				return;
+			}
+			let Some(p) = translate_session_va(ram, root, cur_va, 0) else {
+				return;
+			};
+			if (p & 0xFFF) > 0xFC0 || p + 0x44 > ram.len() {
+				return;
+			}
+			let mask = u32::from_le_bytes(ram[p + layout.cur_mask..p + layout.cur_mask + 4].try_into().unwrap());
+			if mask == 0 {
+				return;
+			}
+			if self.blanked.get(&cur_va).is_some_and(|(m, _)| *m == mask) {
+				return;
+			}
+			let color = u32::from_le_bytes(ram[p + layout.cur_color..p + layout.cur_color + 4].try_into().unwrap());
+			pending.push((cur_va, mask, color));
+		};
+
+		for i in 0..self.table_count {
+			let off = table_pa + i * 8 + 4;
+			if off + 4 <= ram.len() {
+				let cur_va = u32::from_le_bytes(ram[off..off + 4].try_into().unwrap());
+				enqueue(cur_va);
+			}
+		}
+		if let Some(log_pa) = self.log_pa {
+			if log_pa + 8 <= ram.len() {
+				let active_log = u32::from_le_bytes(ram[log_pa..log_pa + 4].try_into().unwrap());
+				let active_phys = u32::from_le_bytes(ram[log_pa + 4..log_pa + 8].try_into().unwrap());
+				enqueue(active_log);
+				enqueue(active_phys);
+			}
+		}
+
+		if pending.is_empty() {
+			return self.blanked.len();
+		}
+
+		if self.gdi_table_pa.is_none() && !self.gdi_searched {
+			self.gdi_searched = true;
+			let handles: Vec<u32> = pending.iter().map(|&(_, m, _)| m).collect();
+			self.gdi_table_pa = Self::find_gdi_table(ram, &handles);
+		}
+		let Some(gdi_table_pa) = self.gdi_table_pa else {
+			return 0;
+		};
+
+		let mut changed = false;
+		for (cur_va, mask_h, color_h) in pending {
+			let Some(mask_bm) = Self::bitmap_of(ram, root, gdi_table_pa, mask_h) else {
+				continue;
+			};
+			let mut saved = Vec::new();
+			let complete = if color_h == 0 {
+				if let Some(s) = Self::fill_bitmap(ram, root, mask_bm, (mask_bm.height >> 1) as usize, 0xFF, 0x00) {
+					saved.push(s);
+					true
+				} else {
+					false
+				}
+			} else {
+				let color_bm = Self::bitmap_of(ram, root, gdi_table_pa, color_h);
+				let s1 = Self::fill_bitmap(ram, root, mask_bm, mask_bm.height as usize, 0xFF, 0xFF);
+				let s2 = color_bm.and_then(|cb| Self::fill_bitmap(ram, root, cb, cb.height as usize, 0x00, 0x00));
+				let ok = s1.is_some() && s2.is_some();
+				if let Some(s) = s1 {
+					saved.push(s);
+				}
+				if let Some(s) = s2 {
+					saved.push(s);
+				}
+				ok
+			};
+			if !saved.is_empty() {
+				if complete {
+					self.blanked.insert(cur_va, (mask_h, saved));
+				}
+				changed = true;
+			}
+		}
+		if changed {
+			self.suppressed = true;
+			self.force_reshape(ram);
+		}
+		self.blanked.len()
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Legacy Windows (Win2k / XP / NT4) Reversible Queue Cursor Suppression
 // ---------------------------------------------------------------------------
 
@@ -1720,8 +2306,132 @@ impl LegacyCursorSuppressor {
 	}
 }
 
-/// Protected-mode Win16 `hCursor` offsets relative to `ptCursor` (Win 3.1, Win 98 SE, Win ME).
-pub const WIN16_CURSOR_OFFSETS: &[isize] = &[63069, 3912, 12104];
+/// Protected-mode Win16 `hCursor` offsets relative to `ptCursor` (Win 3.1, Win 95, Win 98 SE, Win ME).
+pub const WIN16_CURSOR_OFFSETS: &[isize] = &[63069, -10526, 3912, 12104];
+
+fn walk_guest_page_tables_32(ram: &[u8], cr3: u32, cr4: u32, va: u32) -> Option<usize> {
+	let limit = ram.len().checked_sub(8)?;
+	if (cr4 & 0x20) != 0 {
+		let pdpt_at = (cr3 & !0x1F) as usize;
+		let pdpte = pdpt_at + (((va >> 30) & 3) as usize) * 8;
+		if pdpte > limit {
+			return None;
+		}
+		let e1 = u32::from_le_bytes(ram[pdpte..pdpte + 4].try_into().unwrap());
+		if (e1 & 1) == 0 || ram[pdpte + 4] != 0 {
+			return None;
+		}
+		let pde = ((e1 & !0xFFF) as usize) + (((va >> 21) & 511) as usize) * 8;
+		if pde > limit {
+			return None;
+		}
+		let e2 = u32::from_le_bytes(ram[pde..pde + 4].try_into().unwrap());
+		if (e2 & 1) == 0 || ram[pde + 4] != 0 {
+			return None;
+		}
+		if (e2 & 0x80) != 0 {
+			let pa = ((e2 & !0x1F_FFFF) as usize) + ((va & 0x1F_FFFF) as usize);
+			return (pa <= limit).then_some(pa);
+		}
+		let pte = ((e2 & !0xFFF) as usize) + (((va >> 12) & 511) as usize) * 8;
+		if pte > limit {
+			return None;
+		}
+		let e3 = u32::from_le_bytes(ram[pte..pte + 4].try_into().unwrap());
+		if (e3 & 1) == 0 || ram[pte + 4] != 0 {
+			return None;
+		}
+		let pa = ((e3 & !0xFFF) as usize) + ((va & 0xFFF) as usize);
+		return (pa <= limit).then_some(pa);
+	}
+	let pde = ((cr3 & !0xFFF) as usize) + ((va >> 22) as usize) * 4;
+	if pde > limit {
+		return None;
+	}
+	let e2 = u32::from_le_bytes(ram[pde..pde + 4].try_into().unwrap());
+	if (e2 & 1) == 0 {
+		return None;
+	}
+	if (e2 & 0x80) != 0 && (cr4 & 0x10) != 0 {
+		let pa = ((e2 & !0x3F_FFFF) as usize) + ((va & 0x3F_FFFF) as usize);
+		return (pa <= limit).then_some(pa);
+	}
+	let pte = ((e2 & !0xFFF) as usize) + (((va >> 12) & 1023) as usize) * 4;
+	if pte > limit {
+		return None;
+	}
+	let e3 = u32::from_le_bytes(ram[pte..pte + 4].try_into().unwrap());
+	if (e3 & 1) == 0 {
+		return None;
+	}
+	let pa = ((e3 & !0xFFF) as usize) + ((va & 0xFFF) as usize);
+	(pa <= limit).then_some(pa)
+}
+
+fn win16_lin_to_pa(ram: &[u8], cr0: u32, cr3: u32, cr4: u32, lin: u32) -> Option<usize> {
+	if (cr0 & 0x8000_0000) == 0 {
+		let p = lin as usize;
+		(p < ram.len()).then_some(p)
+	} else {
+		walk_guest_page_tables_32(ram, cr3, cr4, lin)
+	}
+}
+
+/// Resolves a protected-mode Win16/Win9x `hCursor` LDT selector to its `CURSORSHAPE` physical address.
+pub fn win16_protected_shape_at(
+	ram: &[u8],
+	ldtr_base: u32,
+	cr0: u32,
+	cr3: u32,
+	cr4: u32,
+	handle: u16,
+) -> Option<usize> {
+	if (cr0 & 1) == 0 || (handle & 4) == 0 || handle == 0xFFFF {
+		return None;
+	}
+	let desc_lin = ldtr_base.wrapping_add(((handle | 1) & !7) as u32);
+	let desc = win16_lin_to_pa(ram, cr0, cr3, cr4, desc_lin)?;
+	if desc + 8 > ram.len() || (ram[desc + 5] & 0x80) == 0 {
+		return None;
+	}
+	let base = (win16_rd16(ram, desc + 2) as u32)
+		| ((ram[desc + 4] as u32) << 16)
+		| ((ram[desc + 7] as u32) << 24);
+	let p = win16_lin_to_pa(ram, cr0, cr3, cr4, base)?;
+	if p + 12 > ram.len() {
+		return None;
+	}
+	let hx = win16_rd16(ram, p);
+	let hy = win16_rd16(ram, p + 2);
+	let cx = win16_rd16(ram, p + 4);
+	let cy = win16_rd16(ram, p + 6);
+	let wb = win16_rd16(ram, p + 8);
+	if cx < 8 || cx > 64 || cy < 8 || cy > 64 || hx >= cx || hy >= cy {
+		return None;
+	}
+	if wb < cx / 8 || wb > cx / 8 + 2 || ram[p + 10] != 1 || ram[p + 11] != 1 {
+		return None;
+	}
+	let total_len = 12 + (wb as usize) * (cy as usize) * 2;
+	if p + total_len > ram.len() {
+		return None;
+	}
+	let mut limit = (win16_rd16(ram, desc) as usize) | (((ram[desc + 6] & 0x0F) as usize) << 16);
+	if (ram[desc + 6] & 0x80) != 0 {
+		limit = limit * 4096 + 0xFFF;
+	}
+	if (ram[desc + 5] & 0x10) == 0 || limit + 1 < total_len {
+		return None;
+	}
+	if (cr0 & 0x8000_0000) != 0 && ((base as usize & 0xFFF) + total_len) > 0x1000 {
+		let next_lin = (base & !0xFFF).wrapping_add(0x1000);
+		let next_p = win16_lin_to_pa(ram, cr0, cr3, cr4, next_lin)?;
+		if next_p != ((p & !0xFFF) + 0x1000) {
+			return None;
+		}
+	}
+	Some(p)
+}
 
 /// Real-mode Win16 `hCursor` offsets relative to `ptCursor` (Win 3.0, Win 1.01, Win 2.03).
 pub const WIN16_REAL_MODE_CURSOR_OFFSETS: &[isize] = &[13687, 49611, 36945];
@@ -2182,6 +2892,136 @@ impl Win16GuestCursorState {
 		}
 		Some(Win16CursorReadResult { handle, shape_pa, image })
 	}
+	/// Reads and optionally blanks the active protected-mode Win16/Win9x `CURSORSHAPE`
+	/// (Windows 3.1, 95, 98, ME) in guest RAM.
+	pub fn read_protected_mode(
+		&mut self,
+		ram: &mut [u8],
+		pt_cursor_pa: usize,
+		ldtr_base: u32,
+		cr0: u32,
+		cr3: u32,
+		cr4: u32,
+		blank_in_ram: bool,
+	) -> Option<Win16CursorReadResult> {
+		let try_at = |ram: &[u8], off: isize| -> Option<(u16, usize)> {
+			let pa = pt_cursor_pa.checked_add_signed(off)?;
+			if pa + 2 > ram.len() {
+				return None;
+			}
+			let handle = win16_rd16(ram, pa);
+			let shape_pa = win16_protected_shape_at(ram, ldtr_base, cr0, cr3, cr4, handle)?;
+			Some((handle, shape_pa))
+		};
+
+		let mut found = None;
+		if let Some(off) = self.offset {
+			found = try_at(ram, off);
+		}
+		if found.is_none() {
+			for &off in WIN16_CURSOR_OFFSETS {
+				if let Some(hit) = try_at(ram, off) {
+					self.offset = Some(off);
+					found = Some(hit);
+					break;
+				}
+			}
+		}
+		// Fallback for builds whose USER.EXE hCursor offset is not in the table (e.g. Windows 95):
+		// scan a bounded window around ptCursor in USER's data segment for a valid CURSORSHAPE selector.
+		if found.is_none() {
+			let start = pt_cursor_pa.saturating_sub(0x4000) & !1;
+			let end = (pt_cursor_pa + 0x10000).min(ram.len().saturating_sub(2));
+			let mut pa = start;
+			while pa < end {
+				let handle = win16_rd16(ram, pa);
+				if (handle & 4) != 0 && handle != 0xFFFF {
+					if let Some(shape_pa) = win16_protected_shape_at(ram, ldtr_base, cr0, cr3, cr4, handle) {
+						let cx = win16_rd16(ram, shape_pa + 4);
+						let cy = win16_rd16(ram, shape_pa + 6);
+						if cx == 32 && cy == 32 {
+							self.offset = Some(pa as isize - pt_cursor_pa as isize);
+							found = Some((handle, shape_pa));
+							break;
+						}
+					}
+				}
+				pa += 2;
+			}
+		}
+		let (handle, shape_pa) = found?;
+		let cache_key = (handle, shape_pa);
+		if let Some(saved) = self.saved_shapes.get(&shape_pa) {
+			if win16_header_matches(ram, shape_pa, &saved.header) && is_win16_cursor_shape_blanked(ram, shape_pa) {
+				let image = self.cached_images.entry(cache_key).or_insert_with(|| {
+					let mut img = saved.image.clone();
+					img.handle = handle;
+					img
+				});
+				return Some(Win16CursorReadResult {
+					handle,
+					shape_pa,
+					image: image.clone(),
+				});
+			}
+		}
+		let image = decode_win16_cursor_shape(ram, shape_pa, handle);
+		self.cached_images.insert(cache_key, image.clone());
+		if blank_in_ram {
+			if let Some(original) = blank_win16_cursor_shape(ram, shape_pa) {
+				let mut header = [0u8; 12];
+				header.copy_from_slice(&ram[shape_pa..shape_pa + 12]);
+				self.saved_shapes.insert(
+					shape_pa,
+					SavedWin16Shape {
+						header,
+						original: original.clone(),
+						image: image.clone(),
+					},
+				);
+				// Clear USER.EXE's cached hCursor slot so the next WM_SETCURSOR forces
+				// DISPLAY.DRV!SetCursor to reload the now-blanked transparent CURSORSHAPE.
+				if let Some(off) = self.offset {
+					if let Some(hcur_pa) = pt_cursor_pa.checked_add_signed(off) {
+						if hcur_pa + 2 <= ram.len() {
+							ram[hcur_pa] = 0;
+							ram[hcur_pa + 1] = 0;
+						}
+					}
+				}
+				// Also blank any DISPLAY.DRV / VBEMP.DRV cached copy of the exact AND+XOR mask in RAM
+				// so the currently active cursor disappears immediately on the next mouse move.
+				if original.len() >= 16 {
+					let mask_len = original.len() / 2;
+					let b0 = original[0];
+					let b1 = original[1];
+					let b2 = original[2];
+					let b3 = original[3];
+					let bx0 = original[mask_len];
+					let bx1 = original[mask_len + 1];
+					let limit = ram.len().saturating_sub(original.len());
+					let mut p = 0x1000usize;
+					while p <= limit {
+						if ram[p] == b0
+							&& ram[p + 1] == b1
+							&& ram[p + 2] == b2
+							&& ram[p + 3] == b3
+							&& ram[p + mask_len] == bx0
+							&& ram[p + mask_len + 1] == bx1
+							&& ram[p..p + original.len()] == original[..]
+						{
+							ram[p..p + mask_len].fill(0xFF);
+							ram[p + mask_len..p + original.len()].fill(0x00);
+							p += original.len();
+							continue;
+						}
+						p += 1;
+					}
+				}
+			}
+		}
+		Some(Win16CursorReadResult { handle, shape_pa, image })
+	}
 }
 
 /// Unified Rust Mouse & Cursor Suppression Engine owned by `Machine`.
@@ -2189,6 +3029,7 @@ impl Win16GuestCursorState {
 pub struct MouseEngine {
 	pub router: MouseRouter,
 	pub modern_cursor: ModernCursorSuppressor,
+	pub nt_logical_cursor: NtLogicalCursorSuppressor,
 	pub legacy_cursor: LegacyCursorSuppressor,
 	pub win16_cursor: Win16GuestCursorState,
 	last_modern_shape: Option<ModernCursorShape>,
@@ -2198,6 +3039,7 @@ impl MouseEngine {
 	pub fn reset(&mut self) {
 		self.router.reset();
 		self.modern_cursor.reset();
+		self.nt_logical_cursor.reset();
 		self.legacy_cursor.reset();
 		self.win16_cursor.reset();
 		self.last_modern_shape = None;
@@ -2215,6 +3057,9 @@ impl MouseEngine {
 		if self.modern_cursor.is_located() {
 			self.modern_cursor.sync_suppression(ram, active);
 		}
+		if !active {
+			self.nt_logical_cursor.sync(ram, root, 0, false, false);
+		}
 		self.legacy_cursor.sync(ram, root, active);
 		if !active {
 			self.win16_cursor.restore_win16_cursors(ram);
@@ -2231,8 +3076,37 @@ impl MouseEngine {
 		self.win16_cursor.read_real_mode(ram, pt_cursor_pa, active)
 	}
 
-	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy queue hiding).
+	/// Polls protected-mode Win16/Win9x cursor blanking/restoration (Windows 3.1 / 95 / 98 / ME)
+	/// according to `host_dom_cursor_active`.
+	pub fn poll_win16_protected_cursor(
+		&mut self,
+		ram: &mut [u8],
+		pt_cursor_pa: usize,
+		ldtr_base: u32,
+		cr0: u32,
+		cr3: u32,
+		cr4: u32,
+	) -> Option<Win16CursorReadResult> {
+		let active = self.router.host_dom_cursor_active;
+		if !active {
+			self.win16_cursor.restore_win16_cursors(ram);
+		}
+		self.win16_cursor.read_protected_mode(ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4, active)
+	}
+
+	/// Polls guest cursor suppression (modern CURSOR+ACON blanking, NT4/2k/XP bitmap blanking, and legacy queue hiding).
 	pub fn poll_cursor_suppression(&mut self, ram: &mut [u8], root: Option<&Root>) -> Option<ModernCursorShape> {
+		self.poll_cursor_suppression_with_cpu(ram, root, 0, false)
+	}
+
+	/// Polls guest cursor suppression with CPU paging context (`cr3`, `pae`) for NT4/2k/XP bitmap blanking.
+	pub fn poll_cursor_suppression_with_cpu(
+		&mut self,
+		ram: &mut [u8],
+		root: Option<&Root>,
+		cpu_cr3: u32,
+		cpu_pae: bool,
+	) -> Option<ModernCursorShape> {
 		let active = self.router.host_dom_cursor_active;
 		let pos = self.router.last_pos();
 		let is_legacy_era = root.is_some_and(|r| {
@@ -2241,7 +3115,12 @@ impl MouseEngine {
 				crate::guest_windows::Era::Win16 | crate::guest_windows::Era::Win9x
 			)
 		});
-		let shape = if is_legacy_era {
+		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
+			|| self.modern_cursor.is_located();
+		if !is_legacy_era && !is_modern_nt61 {
+			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
+		}
+		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() {
 			None
 		} else {
 			self.modern_cursor.read(ram, pos, active)
@@ -2256,6 +3135,17 @@ impl MouseEngine {
 	/// Synchronously activates guest cursor suppression on snapshot restore (tick 0) so the
 	/// guest never paints a software pointer or I-beam into the framebuffer.
 	pub fn suppress_cursors_immediately(&mut self, ram: &mut [u8], root: Option<&Root>) -> Option<ModernCursorShape> {
+		self.suppress_cursors_immediately_with_cpu(ram, root, 0, false)
+	}
+
+	/// Synchronously activates guest cursor suppression on snapshot restore (tick 0) with CPU paging context.
+	pub fn suppress_cursors_immediately_with_cpu(
+		&mut self,
+		ram: &mut [u8],
+		root: Option<&Root>,
+		cpu_cr3: u32,
+		cpu_pae: bool,
+	) -> Option<ModernCursorShape> {
 		let active = self.router.host_dom_cursor_active;
 		let pos = self.router.last_pos();
 		let is_legacy_era = root.is_some_and(|r| {
@@ -2264,7 +3154,12 @@ impl MouseEngine {
 				crate::guest_windows::Era::Win16 | crate::guest_windows::Era::Win9x
 			)
 		});
-		let shape = if is_legacy_era {
+		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
+			|| self.modern_cursor.is_located();
+		if !is_legacy_era && !is_modern_nt61 {
+			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
+		}
+		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() {
 			None
 		} else {
 			self.modern_cursor.suppress_immediately(ram, pos, active)

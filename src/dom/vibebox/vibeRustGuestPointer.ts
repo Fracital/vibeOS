@@ -155,9 +155,6 @@ export class RustGuestPointer {
 		const target = this.sync.getTarget() ?? (width > 0 ? this.sync.detect(ram, width, height) : null);
 		if (!target) return null;
 		const cr4 = this.core.reg(REG_CR4);
-		const eip = this.core.reg(REG_EIP);
-		// session space (win32k: 0xa0000000 on NT 4.0 and 2000, 0xbf800000 on XP) or user mode
-		const inSession = (eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000;
 		// Win 1.x/2.x/3.x/9x/ME: read the active CURSORSHAPE, decode and cache its real AND/XOR
 		// bitmap for the instant host DOM cursor, and blank the guest RAM AND/XOR mask so
 		// DISPLAY.DRV paints zero cursor pixels into VGA VRAM.
@@ -200,12 +197,13 @@ export class RustGuestPointer {
 		let shape;
 		if (target.kind === 'winxp-win32k') {
 			this.xpCursor.setLayout(XP_CURSOR_LAYOUT);
-			if (inSession) this.xpCursor.noteCr3(this.core.reg(REG_CR3));
+			// Record CR3 even while halted in ntoskrnl idle loop so session lookups work on tick 0.
+			this.xpCursor.noteCr3(this.core.reg(REG_CR3));
 			shape = this.xpCursor.read(ram, cr4, target.addr);
 		} else if (target.kind === 'winnt4-user' || target.kind === 'winnt-win32k') {
 			set = target.kind === 'winnt4-user' ? 'nt4' : 'win2k';
 			this.ntCursor.setLayout(target.kind === 'winnt4-user' ? NT4_LOGICAL_CURSOR_LAYOUT : WIN2K_LOGICAL_CURSOR_LAYOUT);
-			if (inSession) this.ntCursor.noteCr3(this.core.reg(REG_CR3));
+			this.ntCursor.noteCr3(this.core.reg(REG_CR3));
 			if (!this.hostDomCursorActive) {
 				this.ntCursor.restoreSystemCursors(ram, cr4);
 				return null;

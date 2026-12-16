@@ -272,6 +272,10 @@ function getController(): Promise<StompControllerInstance> {
 	return controllerPromise;
 }
 
+export function getStompController(): Promise<StompControllerInstance> {
+	return getController();
+}
+
 // A fetch through the page's Stomp transport (the one the tabs use), for page code that needs a
 // site that sends no CORS headers: the emulator's copy.sh disks and states. It goes to the
 // transport, not the service worker (the page is not one of its clients), so the proxy's

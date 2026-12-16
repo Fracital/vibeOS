@@ -1,0 +1,1599 @@
+/* Windows 10 Legacy Edge (EdgeHTML 18) visual-parity stylesheet */
+
+.vibe-edge {
+	--edge-accent: #0078d7;
+	--edge-accent-hover: #106ebe;
+	--edge-accent-pressed: #005a9e;
+	--edge-inprivate: #6b2c91;
+	--edge-secure: #007855;
+	--edge-tabbar-bg: #cccccc;
+	--edge-tab-inactive-bg: #cccccc;
+	--edge-tab-inactive-hover: #d9d9d9;
+	--edge-tab-active-bg: #f2f2f2;
+	--edge-tab-border: #b3b3b3;
+	--edge-toolbar-bg: #f2f2f2;
+	--edge-toolbar-border: #d1d1d1;
+	--edge-omnibox-bg: #ffffff;
+	--edge-omnibox-border: #b3b3b3;
+	--edge-fg: #1a1a1a;
+	--edge-fg-muted: #5c5c5c;
+	--edge-btn-hover: rgba(0, 0, 0, 0.08);
+	--edge-btn-active: rgba(0, 0, 0, 0.14);
+	--edge-surface: #ffffff;
+	--edge-surface-alt: #f2f2f2;
+	--edge-rail-bg: #e6e6e6;
+	--edge-border: #d1d1d1;
+	--edge-shadow: 0 4px 18px rgba(0, 0, 0, 0.22);
+	--edge-pdf-toolbar: #2b2b2b;
+	--edge-pdf-canvas: #525659;
+	--edge-devtools-bg: #f7f7f7;
+	--edge-devtools-header: #eaeaea;
+	--edge-devtools-border: #cccccc;
+
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: var(--edge-surface);
+	color: var(--edge-fg);
+	font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+	font-size: 13px;
+	user-select: none;
+	position: relative;
+}
+
+.vibe-edge.is-dark {
+	--edge-tabbar-bg: #1f1f1f;
+	--edge-tab-inactive-bg: #1f1f1f;
+	--edge-tab-inactive-hover: #2d2d2d;
+	--edge-tab-active-bg: #333333;
+	--edge-tab-border: #3a3a3a;
+	--edge-toolbar-bg: #333333;
+	--edge-toolbar-border: #444444;
+	--edge-omnibox-bg: #1a1a1a;
+	--edge-omnibox-border: #555555;
+	--edge-fg: #f2f2f2;
+	--edge-fg-muted: #b0b0b0;
+	--edge-btn-hover: rgba(255, 255, 255, 0.1);
+	--edge-btn-active: rgba(255, 255, 255, 0.18);
+	--edge-surface: #1f1f1f;
+	--edge-surface-alt: #2b2b2b;
+	--edge-rail-bg: #2b2b2b;
+	--edge-border: #444444;
+	--edge-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
+	--edge-devtools-bg: #1e1e1e;
+	--edge-devtools-header: #252526;
+	--edge-devtools-border: #3c3c3c;
+}
+
+.vibe-edge.is-inprivate {
+	--edge-tabbar-bg: #1f1f1f;
+	--edge-tab-inactive-bg: #1f1f1f;
+	--edge-tab-inactive-hover: #2d2d2d;
+	--edge-tab-active-bg: #333333;
+	--edge-toolbar-bg: #333333;
+	--edge-toolbar-border: #444444;
+	--edge-omnibox-bg: #1a1a1a;
+	--edge-omnibox-border: #555555;
+	--edge-fg: #f2f2f2;
+	--edge-fg-muted: #b0b0b0;
+	--edge-btn-hover: rgba(255, 255, 255, 0.1);
+}
+
+.vibe-edge button {
+	font-family: inherit;
+	color: inherit;
+	background: transparent;
+	border: none;
+	padding: 0;
+	cursor: pointer;
+}
+
+.vibe-edge button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+/* Tab Bar (Windows 10 EdgeHTML flat rectangular tabs) */
+.vibe-edge-tabbar {
+	display: flex;
+	align-items: stretch;
+	height: 32px;
+	min-height: 32px;
+	background: var(--edge-tabbar-bg);
+	color: var(--edge-fg);
+	flex-shrink: 0;
+}
+
+.vibe-edge-aside-controls {
+	display: flex;
+	align-items: stretch;
+	flex-shrink: 0;
+}
+
+.vibe-edge-tabbar-btn {
+	width: 38px;
+	height: 32px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--edge-fg);
+	position: relative;
+	flex-shrink: 0;
+}
+
+.vibe-edge-tabbar-btn:hover:not(:disabled) {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-tabbar-btn:active:not(:disabled) {
+	background: var(--edge-btn-active);
+}
+
+.vibe-edge-tabbar-btn.is-active {
+	background: var(--edge-tab-active-bg);
+}
+
+.vibe-edge-aside-badge {
+	position: absolute;
+	top: 3px;
+	right: 4px;
+	min-width: 14px;
+	height: 14px;
+	padding: 0 3px;
+	background: var(--edge-accent);
+	color: #ffffff;
+	font-size: 10px;
+	line-height: 14px;
+	text-align: center;
+	font-weight: 600;
+}
+
+.vibe-edge-inprivate-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 0 10px;
+	height: 22px;
+	margin: 5px 6px 5px 4px;
+	background: var(--edge-inprivate);
+	color: #ffffff;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.2px;
+	flex-shrink: 0;
+}
+
+.vibe-edge-tabs {
+	display: flex;
+	align-items: stretch;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: none;
+	min-width: 0;
+	max-width: calc(100% - 260px);
+}
+
+.vibe-edge-tabs::-webkit-scrollbar {
+	display: none;
+}
+
+.vibe-edge-tab {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 32px;
+	min-width: 120px;
+	max-width: 220px;
+	width: 196px;
+	padding: 0 8px 0 10px;
+	background: var(--edge-tab-inactive-bg);
+	border-right: 1px solid var(--edge-tab-border);
+	color: var(--edge-fg);
+	cursor: pointer;
+	flex-shrink: 0;
+	position: relative;
+	box-sizing: border-box;
+}
+
+.vibe-edge-tab:hover {
+	background: var(--edge-tab-inactive-hover);
+}
+
+.vibe-edge-tab.is-active {
+	background: var(--edge-tab-active-bg);
+	border-right-color: var(--edge-tab-border);
+}
+
+.vibe-edge-tab.is-pinned {
+	min-width: 40px;
+	max-width: 40px;
+	width: 40px;
+	padding: 0;
+	justify-content: center;
+}
+
+.vibe-edge-tab-favicon {
+	width: 16px;
+	height: 16px;
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 12px;
+}
+
+.vibe-edge-tab-favicon img {
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+}
+
+.vibe-edge-tab-title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	line-height: 16px;
+}
+
+.vibe-edge-tab.is-pinned .vibe-edge-tab-title,
+.vibe-edge-tab.is-pinned .vibe-edge-tab-close,
+.vibe-edge-tab.is-pinned .vibe-edge-tab-mute {
+	display: none;
+}
+
+.vibe-edge-tab-mute,
+.vibe-edge-tab-close {
+	width: 20px;
+	height: 20px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 12px;
+	opacity: 0.7;
+	flex-shrink: 0;
+}
+
+.vibe-edge-tab-mute:hover,
+.vibe-edge-tab-close:hover {
+	opacity: 1;
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-tabbar-spacer {
+	flex: 1;
+	min-width: 24px;
+}
+
+/* Windows 10 Caption Controls */
+.vibe-edge-window-controls {
+	display: flex;
+	align-items: stretch;
+	flex-shrink: 0;
+}
+
+.vibe-edge-win-btn {
+	width: 46px;
+	height: 32px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--edge-fg);
+}
+
+.vibe-edge-win-btn:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-win-btn.is-close:hover {
+	background: #e81123;
+	color: #ffffff;
+}
+
+/* Tab Previews Strip (tab-previews.png) */
+.vibe-edge-previews {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 14px;
+	background: var(--edge-tabbar-bg);
+	border-bottom: 1px solid var(--edge-toolbar-border);
+	overflow-x: auto;
+	flex-shrink: 0;
+}
+
+.vibe-edge-previews[hidden] {
+	display: none;
+}
+
+.vibe-edge-preview-card {
+	width: 184px;
+	min-width: 184px;
+	background: var(--edge-surface);
+	border: 1px solid var(--edge-tab-border);
+	display: flex;
+	flex-direction: column;
+	cursor: pointer;
+	box-sizing: border-box;
+}
+
+.vibe-edge-preview-card.is-active {
+	border: 2px solid var(--edge-accent);
+}
+
+.vibe-edge-preview-thumb {
+	height: 98px;
+	background: var(--edge-surface-alt);
+	padding: 8px;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	font-size: 11px;
+	color: var(--edge-fg-muted);
+	border-bottom: 1px solid var(--edge-border);
+}
+
+.vibe-edge-preview-thumb-url {
+	font-size: 10px;
+	color: var(--edge-accent);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vibe-edge-preview-thumb-heading {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--edge-fg);
+	overflow: hidden;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+}
+
+.vibe-edge-preview-footer {
+	height: 30px;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 0 6px 0 8px;
+	background: var(--edge-surface);
+	color: var(--edge-fg);
+}
+
+.vibe-edge-preview-title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+}
+
+/* Main Navigation Toolbar */
+.vibe-edge-toolbar {
+	display: flex;
+	align-items: center;
+	height: 40px;
+	min-height: 40px;
+	padding: 0 4px;
+	gap: 2px;
+	background: var(--edge-toolbar-bg);
+	border-bottom: 1px solid var(--edge-toolbar-border);
+	flex-shrink: 0;
+	position: relative;
+}
+
+.vibe-edge-nav-btn {
+	width: 36px;
+	height: 34px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--edge-fg);
+	flex-shrink: 0;
+}
+
+.vibe-edge-nav-btn:hover:not(:disabled) {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-nav-btn:active:not(:disabled) {
+	background: var(--edge-btn-active);
+}
+
+.vibe-edge-nav-btn.is-active {
+	color: var(--edge-accent);
+	background: var(--edge-btn-hover);
+}
+
+/* Omnibox */
+.vibe-edge-omnibox-wrap {
+	flex: 1;
+	min-width: 120px;
+	margin: 0 6px;
+	position: relative;
+}
+
+.vibe-edge-omnibox {
+	display: flex;
+	align-items: center;
+	height: 30px;
+	background: var(--edge-omnibox-bg);
+	border: 1px solid var(--edge-omnibox-border);
+	box-sizing: border-box;
+}
+
+.vibe-edge-omnibox:focus-within {
+	border-color: var(--edge-accent);
+	outline: 1px solid var(--edge-accent);
+}
+
+.vibe-edge-lock-btn {
+	width: 32px;
+	height: 28px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border-right: 1px solid var(--edge-border);
+	color: var(--edge-fg-muted);
+	flex-shrink: 0;
+}
+
+.vibe-edge-lock-btn.is-secure {
+	color: var(--edge-secure);
+}
+
+.vibe-edge-address {
+	flex: 1;
+	min-width: 0;
+	height: 28px;
+	padding: 0 10px;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: var(--edge-fg);
+	font-family: inherit;
+	font-size: 13px;
+}
+
+.vibe-edge-omnibox-btn {
+	width: 30px;
+	height: 28px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--edge-fg);
+	flex-shrink: 0;
+}
+
+.vibe-edge-omnibox-btn:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-omnibox-btn.is-active {
+	color: var(--edge-accent);
+}
+
+/* Autocomplete Dropdown */
+.vibe-edge-autocomplete {
+	position: absolute;
+	top: 30px;
+	left: 0;
+	right: 0;
+	background: var(--edge-surface);
+	border: 1px solid var(--edge-accent);
+	box-shadow: var(--edge-shadow);
+	z-index: 40;
+	max-height: 260px;
+	overflow-y: auto;
+}
+
+.vibe-edge-autocomplete[hidden] {
+	display: none;
+}
+
+.vibe-edge-suggestion {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 8px 12px;
+	text-align: left;
+	color: var(--edge-fg);
+}
+
+.vibe-edge-suggestion:hover,
+.vibe-edge-suggestion.is-selected {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-suggestion-title {
+	font-size: 13px;
+	font-weight: 500;
+}
+
+.vibe-edge-suggestion-url {
+	font-size: 11px;
+	color: var(--edge-accent);
+	margin-left: auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 55%;
+}
+
+/* Favorites Bar */
+.vibe-edge-favbar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: 28px;
+	padding: 0 8px;
+	background: var(--edge-toolbar-bg);
+	border-bottom: 1px solid var(--edge-toolbar-border);
+	overflow-x: auto;
+	flex-shrink: 0;
+}
+
+.vibe-edge-favbar[hidden] {
+	display: none;
+}
+
+.vibe-edge-favbar-item {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 22px;
+	padding: 0 8px;
+	font-size: 12px;
+	color: var(--edge-fg);
+	white-space: nowrap;
+}
+
+.vibe-edge-favbar-item:hover {
+	background: var(--edge-btn-hover);
+}
+
+/* Find on Page & Web Notes Bar */
+.vibe-edge-subbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 36px;
+	padding: 0 12px;
+	background: var(--edge-surface-alt);
+	border-bottom: 1px solid var(--edge-border);
+	flex-shrink: 0;
+}
+
+.vibe-edge-subbar[hidden] {
+	display: none;
+}
+
+.vibe-edge-subbar.is-webnotes {
+	background: #6b2c91;
+	color: #ffffff;
+	border-bottom-color: #4f1f6c;
+}
+
+.vibe-edge-find-input {
+	width: 220px;
+	height: 24px;
+	padding: 0 8px;
+	background: var(--edge-omnibox-bg);
+	color: var(--edge-fg);
+	border: 1px solid var(--edge-omnibox-border);
+	font-family: inherit;
+	font-size: 12px;
+}
+
+.vibe-edge-subbar-btn {
+	height: 24px;
+	padding: 0 10px;
+	border: 1px solid var(--edge-border);
+	font-size: 12px;
+}
+
+.vibe-edge-subbar-btn:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-subbar.is-webnotes .vibe-edge-subbar-btn {
+	border-color: rgba(255, 255, 255, 0.35);
+	color: #ffffff;
+}
+
+/* Workspace Body: Viewport + Optional Pinned Hub + Dockable DevTools */
+.vibe-edge-body {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	position: relative;
+	overflow: hidden;
+}
+
+.vibe-edge-body.devtools-right {
+	flex-direction: row;
+}
+
+.vibe-edge-stage-row {
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+	display: flex;
+	position: relative;
+	overflow: hidden;
+}
+
+.vibe-edge-viewport {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	position: relative;
+	background: var(--edge-surface);
+	overflow: hidden;
+}
+
+.vibe-edge-tab-panel {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	background: var(--edge-surface);
+}
+
+.vibe-edge-tab-panel[hidden] {
+	display: none;
+}
+
+.vibe-edge-iframe {
+	width: 100%;
+	height: 100%;
+	border: none;
+	background: #ffffff;
+}
+
+/* Web Notes Canvas Overlay */
+.vibe-edge-ink-canvas {
+	position: absolute;
+	inset: 0;
+	z-index: 15;
+	cursor: crosshair;
+}
+
+.vibe-edge-ink-canvas[hidden] {
+	display: none;
+}
+
+/* Start Page (about:start / edge://newtab) */
+.vibe-edge-start {
+	flex: 1;
+	overflow-y: auto;
+	padding: 36px 28px;
+	background: var(--edge-surface);
+	color: var(--edge-fg);
+	user-select: text;
+}
+
+.vibe-edge-start-inner {
+	max-width: 820px;
+	margin: 0 auto;
+	display: flex;
+	flex-direction: column;
+	gap: 24px;
+}
+
+.vibe-edge-start-header {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+}
+
+.vibe-edge-start-logo {
+	width: 40px;
+	height: 40px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--edge-accent);
+}
+
+.vibe-edge-start-title {
+	font-size: 28px;
+	font-weight: 300;
+	margin: 0;
+}
+
+.vibe-edge-start-sub {
+	font-size: 12px;
+	color: var(--edge-fg-muted);
+}
+
+.vibe-edge-start-search {
+	display: flex;
+	max-width: 620px;
+	border: 1px solid var(--edge-omnibox-border);
+	background: var(--edge-omnibox-bg);
+}
+
+.vibe-edge-start-search input {
+	flex: 1;
+	height: 38px;
+	padding: 0 14px;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: var(--edge-fg);
+	font-size: 14px;
+}
+
+.vibe-edge-start-search button {
+	width: 44px;
+	background: var(--edge-accent);
+	color: #ffffff;
+	font-size: 14px;
+}
+
+.vibe-edge-start-search button:hover {
+	background: var(--edge-accent-hover);
+}
+
+.vibe-edge-tiles-label {
+	font-size: 14px;
+	font-weight: 600;
+	margin: 0 0 10px 0;
+	color: var(--edge-fg-muted);
+}
+
+.vibe-edge-tiles {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+	gap: 12px;
+}
+
+.vibe-edge-tile {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	height: 92px;
+	padding: 12px;
+	background: var(--edge-surface-alt);
+	border: 1px solid var(--edge-border);
+	text-align: left;
+	transition: border-color 0.12s ease;
+}
+
+.vibe-edge-tile:hover {
+	border-color: var(--edge-accent);
+}
+
+.vibe-edge-tile-badge {
+	width: 28px;
+	height: 28px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--edge-accent);
+	color: #ffffff;
+	font-weight: 600;
+	font-size: 13px;
+}
+
+.vibe-edge-tile-name {
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--edge-fg);
+}
+
+.vibe-edge-tile-host {
+	font-size: 11px;
+	color: var(--edge-fg-muted);
+}
+
+/* PDF Reader (pdf-reader.png) */
+.vibe-edge-pdf {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	background: var(--edge-pdf-canvas);
+}
+
+.vibe-edge-pdf-toolbar {
+	height: 44px;
+	min-height: 44px;
+	padding: 0 14px;
+	background: var(--edge-pdf-toolbar);
+	color: #ffffff;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-shrink: 0;
+}
+
+.vibe-edge-pdf-name {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 14px;
+	font-weight: 400;
+	margin-right: auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vibe-edge-pdf-btn {
+	height: 30px;
+	min-width: 30px;
+	padding: 0 8px;
+	color: #ffffff;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 12px;
+}
+
+.vibe-edge-pdf-btn:hover {
+	background: rgba(255, 255, 255, 0.14);
+}
+
+.vibe-edge-pdf-btn.is-active {
+	background: var(--edge-accent);
+}
+
+.vibe-edge-pdf-page-input {
+	width: 42px;
+	height: 24px;
+	text-align: center;
+	background: #1a1a1a;
+	color: #ffffff;
+	border: 1px solid #555555;
+	font-size: 12px;
+}
+
+.vibe-edge-pdf-viewport {
+	flex: 1;
+	overflow: auto;
+	padding: 24px;
+	display: flex;
+	justify-content: center;
+	align-items: flex-start;
+	gap: 18px;
+}
+
+.vibe-edge-pdf-pages {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 18px;
+}
+
+.vibe-edge-pdf-pages.is-spread {
+	flex-direction: row;
+	flex-wrap: wrap;
+	justify-content: center;
+}
+
+.vibe-edge-pdf-sheet {
+	width: 612px;
+	min-height: 792px;
+	background: #ffffff;
+	color: #111111;
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+	padding: 56px 64px;
+	box-sizing: border-box;
+	transform-origin: top center;
+	user-select: text;
+}
+
+.vibe-edge-pdf-embed {
+	width: 100%;
+	height: 100%;
+	border: none;
+	background: var(--edge-pdf-canvas);
+}
+
+/* Reading View */
+.vibe-edge-reading {
+	flex: 1;
+	overflow-y: auto;
+	padding: 40px 24px;
+	background: #f5efdc;
+	color: #2c2822;
+	user-select: text;
+}
+
+.vibe-edge.is-dark .vibe-edge-reading {
+	background: #232323;
+	color: #e6e6e6;
+}
+
+.vibe-edge-reading-article {
+	max-width: 680px;
+	margin: 0 auto;
+	line-height: 1.72;
+	font-size: 16px;
+}
+
+.vibe-edge-reading-article h1 {
+	font-size: 28px;
+	font-weight: 400;
+	margin: 0 0 8px 0;
+}
+
+.vibe-edge-reading-meta {
+	font-size: 12px;
+	opacity: 0.7;
+	margin-bottom: 24px;
+}
+
+/* Right Flyouts: Hub (hub.png), Settings (settings-light/dark.png), More Menu, Favorites Flyout */
+.vibe-edge-flyout {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 30;
+	background: var(--edge-surface-alt);
+	border-left: 1px solid var(--edge-border);
+	box-shadow: var(--edge-shadow);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.vibe-edge-flyout[hidden] {
+	display: none;
+}
+
+.vibe-edge-hub {
+	width: 340px;
+}
+
+.vibe-edge-hub.is-pinned {
+	position: relative;
+	box-shadow: none;
+	flex-shrink: 0;
+}
+
+.vibe-edge-hub-nav {
+	display: flex;
+	align-items: stretch;
+	height: 44px;
+	border-bottom: 1px solid var(--edge-border);
+	background: var(--edge-surface-alt);
+	flex-shrink: 0;
+}
+
+.vibe-edge-hub-tab {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--edge-fg);
+	border-bottom: 3px solid transparent;
+}
+
+.vibe-edge-hub-tab:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-hub-tab.is-active {
+	border-bottom-color: var(--edge-accent);
+}
+
+.vibe-edge-hub-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 14px 16px 12px 16px;
+	border-bottom: 1px solid var(--edge-border);
+}
+
+.vibe-edge-hub-title {
+	font-size: 22px;
+	font-weight: 300;
+	margin: 0;
+}
+
+.vibe-edge-hub-pin {
+	width: 32px;
+	height: 32px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-hub-pin.is-pinned {
+	background: var(--edge-accent);
+	color: #ffffff;
+}
+
+.vibe-edge-hub-body {
+	flex: 1;
+	overflow-y: auto;
+	padding: 12px 16px;
+}
+
+.vibe-edge-hub-empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	text-align: center;
+	padding: 56px 20px;
+	gap: 10px;
+	color: var(--edge-fg-muted);
+}
+
+.vibe-edge-hub-empty strong {
+	font-size: 16px;
+	font-weight: 400;
+	color: var(--edge-fg);
+}
+
+.vibe-edge-hub-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.vibe-edge-hub-group {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--edge-fg-muted);
+	margin: 12px 0 6px 0;
+}
+
+.vibe-edge-hub-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px;
+	cursor: pointer;
+}
+
+.vibe-edge-hub-item:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-hub-item-info {
+	flex: 1;
+	min-width: 0;
+}
+
+.vibe-edge-hub-item-title {
+	font-size: 13px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vibe-edge-hub-item-url {
+	font-size: 11px;
+	color: var(--edge-fg-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Settings Two-Column Pane (settings-light.png & settings-dark.png) */
+.vibe-edge-settings {
+	width: 500px;
+	max-width: 100%;
+	flex-direction: row;
+	background: var(--edge-surface);
+}
+
+.vibe-edge-settings-rail {
+	width: 168px;
+	flex-shrink: 0;
+	background: var(--edge-rail-bg);
+	border-right: 1px solid var(--edge-border);
+	display: flex;
+	flex-direction: column;
+	padding: 18px 0 12px 0;
+}
+
+.vibe-edge-settings-rail-title {
+	font-size: 20px;
+	font-weight: 300;
+	padding: 0 18px 16px 18px;
+	margin: 0;
+}
+
+.vibe-edge-settings-nav-btn {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	height: 40px;
+	padding: 0 18px;
+	text-align: left;
+	font-size: 13px;
+	border-left: 3px solid transparent;
+	box-sizing: border-box;
+}
+
+.vibe-edge-settings-nav-btn:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-settings-nav-btn.is-active {
+	border-left-color: var(--edge-accent);
+	font-weight: 500;
+}
+
+.vibe-edge-settings-rail-spacer {
+	flex: 1;
+}
+
+.vibe-edge-settings-main {
+	flex: 1;
+	min-width: 0;
+	padding: 18px 22px;
+	overflow-y: auto;
+	position: relative;
+}
+
+.vibe-edge-settings-close {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	width: 32px;
+	height: 32px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 16px;
+}
+
+.vibe-edge-settings-close:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-settings-heading {
+	font-size: 22px;
+	font-weight: 300;
+	margin: 0 0 18px 0;
+}
+
+.vibe-edge-settings-section {
+	font-size: 16px;
+	font-weight: 400;
+	margin: 18px 0 12px 0;
+}
+
+.vibe-edge-settings-divider {
+	border: none;
+	border-top: 1px solid var(--edge-border);
+	margin: 18px 0;
+}
+
+.vibe-edge-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-bottom: 14px;
+}
+
+.vibe-edge-field label {
+	font-size: 13px;
+}
+
+.vibe-edge-select {
+	height: 32px;
+	padding: 0 10px;
+	background: var(--edge-omnibox-bg);
+	color: var(--edge-fg);
+	border: 1px solid var(--edge-omnibox-border);
+	font-family: inherit;
+	font-size: 13px;
+}
+
+/* Windows 10 Pill Toggle Switch */
+.vibe-edge-toggle-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	cursor: pointer;
+}
+
+.vibe-edge-switch {
+	width: 44px;
+	height: 20px;
+	border-radius: 10px;
+	border: 2px solid var(--edge-fg-muted);
+	background: transparent;
+	position: relative;
+	flex-shrink: 0;
+	box-sizing: border-box;
+	transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.vibe-edge-switch::after {
+	content: '';
+	position: absolute;
+	top: 3px;
+	left: 3px;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--edge-fg);
+	transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.vibe-edge-switch.is-on {
+	background: var(--edge-accent);
+	border-color: var(--edge-accent);
+}
+
+.vibe-edge-switch.is-on::after {
+	transform: translateX(22px);
+	background: #ffffff;
+}
+
+.vibe-edge-action-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 32px;
+	padding: 0 16px;
+	background: var(--edge-accent);
+	color: #ffffff;
+	font-size: 13px;
+	align-self: flex-start;
+}
+
+.vibe-edge-action-btn:hover {
+	background: var(--edge-accent-hover);
+}
+
+.vibe-edge-action-btn.is-secondary {
+	background: var(--edge-btn-hover);
+	color: var(--edge-fg);
+	border: 1px solid var(--edge-border);
+}
+
+/* More (...) Menu & Add Favorite Popover */
+.vibe-edge-menu {
+	position: absolute;
+	top: 40px;
+	right: 4px;
+	width: 268px;
+	background: var(--edge-surface-alt);
+	border: 1px solid var(--edge-border);
+	box-shadow: var(--edge-shadow);
+	z-index: 45;
+	padding: 6px 0;
+}
+
+.vibe-edge-menu[hidden] {
+	display: none;
+}
+
+.vibe-edge-menu-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	height: 34px;
+	padding: 0 16px;
+	text-align: left;
+	font-size: 13px;
+	color: var(--edge-fg);
+}
+
+.vibe-edge-menu-item:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-menu-shortcut {
+	font-size: 11px;
+	color: var(--edge-fg-muted);
+}
+
+.vibe-edge-menu-sep {
+	height: 1px;
+	background: var(--edge-border);
+	margin: 4px 0;
+}
+
+.vibe-edge-menu-zoom {
+	display: flex;
+	align-items: center;
+	padding: 4px 16px;
+	gap: 6px;
+}
+
+.vibe-edge-menu-zoom-label {
+	margin-right: auto;
+	font-size: 13px;
+}
+
+.vibe-edge-menu-zoom-btn {
+	width: 28px;
+	height: 26px;
+	border: 1px solid var(--edge-border);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.vibe-edge-menu-zoom-btn:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-fav-popover {
+	position: absolute;
+	top: 40px;
+	right: 120px;
+	width: 290px;
+	background: var(--edge-surface-alt);
+	border: 1px solid var(--edge-border);
+	box-shadow: var(--edge-shadow);
+	z-index: 45;
+	padding: 14px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.vibe-edge-fav-popover[hidden] {
+	display: none;
+}
+
+.vibe-edge-fav-popover input {
+	height: 30px;
+	padding: 0 8px;
+	background: var(--edge-omnibox-bg);
+	color: var(--edge-fg);
+	border: 1px solid var(--edge-omnibox-border);
+	font-family: inherit;
+	font-size: 13px;
+}
+
+/* Tabs Aside Drawer (left slide-out) */
+.vibe-edge-aside-drawer {
+	position: absolute;
+	top: 0;
+	left: 0;
+	bottom: 0;
+	width: 340px;
+	max-width: 90%;
+	background: var(--edge-surface-alt);
+	border-right: 1px solid var(--edge-border);
+	box-shadow: var(--edge-shadow);
+	z-index: 35;
+	display: flex;
+	flex-direction: column;
+}
+
+.vibe-edge-aside-drawer[hidden] {
+	display: none;
+}
+
+/* F12 DevTools Drawer (Bottom or Right Dock) */
+.vibe-edge-devtools {
+	display: flex;
+	flex-direction: column;
+	height: 240px;
+	min-height: 140px;
+	background: var(--edge-devtools-bg);
+	border-top: 2px solid var(--edge-accent);
+	color: var(--edge-fg);
+	flex-shrink: 0;
+	overflow: hidden;
+	user-select: text;
+}
+
+.vibe-edge-body.devtools-right .vibe-edge-devtools {
+	width: 380px;
+	min-width: 260px;
+	height: auto;
+	border-top: none;
+	border-left: 2px solid var(--edge-accent);
+}
+
+.vibe-edge-devtools[hidden] {
+	display: none;
+}
+
+.vibe-edge-devtools-header {
+	display: flex;
+	align-items: stretch;
+	height: 30px;
+	background: var(--edge-devtools-header);
+	border-bottom: 1px solid var(--edge-devtools-border);
+	padding: 0 6px;
+	gap: 2px;
+	flex-shrink: 0;
+	user-select: none;
+}
+
+.vibe-edge-devtools-tab {
+	padding: 0 10px;
+	font-size: 12px;
+	border-bottom: 2px solid transparent;
+}
+
+.vibe-edge-devtools-tab:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-devtools-tab.is-active {
+	border-bottom-color: var(--edge-accent);
+	font-weight: 600;
+}
+
+.vibe-edge-devtools-badge {
+	margin-left: auto;
+	align-self: center;
+	font-size: 10px;
+	padding: 1px 6px;
+	background: rgba(0, 120, 215, 0.14);
+	color: var(--edge-accent);
+	font-family: Consolas, monospace;
+}
+
+.vibe-edge-devtools-ctrl {
+	width: 26px;
+	height: 28px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 12px;
+}
+
+.vibe-edge-devtools-ctrl:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-devtools-body {
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+	display: flex;
+	font-family: Consolas, 'Cascadia Mono', monospace;
+	font-size: 12px;
+}
+
+.vibe-edge-dt-split {
+	flex: 1;
+	display: flex;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.vibe-edge-dt-tree {
+	flex: 1.4;
+	overflow: auto;
+	padding: 8px 10px;
+	border-right: 1px solid var(--edge-devtools-border);
+}
+
+.vibe-edge-dt-styles {
+	flex: 1;
+	overflow: auto;
+	padding: 8px 10px;
+}
+
+.vibe-edge-dt-node {
+	padding: 2px 4px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.vibe-edge-dt-node:hover {
+	background: var(--edge-btn-hover);
+}
+
+.vibe-edge-dt-node.is-selected {
+	background: rgba(0, 120, 215, 0.22);
+}
+
+.vibe-edge-dt-tag {
+	color: #0078d7;
+}
+
+.vibe-edge-dt-attr {
+	color: #a31515;
+}
+
+.vibe-edge.is-dark .vibe-edge-dt-attr {
+	color: #9cdcfe;
+}
+
+.vibe-edge-dt-console {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.vibe-edge-dt-console-log {
+	flex: 1;
+	overflow-y: auto;
+	padding: 6px 10px;
+}
+
+.vibe-edge-dt-entry {
+	padding: 3px 4px;
+	border-bottom: 1px solid var(--edge-devtools-border);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.vibe-edge-dt-entry.is-warn {
+	color: #9a6700;
+	background: rgba(255, 193, 7, 0.12);
+}
+
+.vibe-edge-dt-entry.is-error {
+	color: #d13438;
+	background: rgba(209, 52, 56, 0.12);
+}
+
+.vibe-edge-dt-entry.is-input {
+	color: var(--edge-accent);
+}
+
+.vibe-edge-dt-repl {
+	display: flex;
+	align-items: center;
+	border-top: 1px solid var(--edge-devtools-border);
+	padding: 4px 8px;
+	gap: 6px;
+	background: var(--edge-omnibox-bg);
+}
+
+.vibe-edge-dt-repl input {
+	flex: 1;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: var(--edge-fg);
+	font-family: inherit;
+	font-size: 12px;
+}
+
+.vibe-edge-dt-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 11px;
+}
+
+.vibe-edge-dt-table th,
+.vibe-edge-dt-table td {
+	text-align: left;
+	padding: 4px 8px;
+	border-bottom: 1px solid var(--edge-devtools-border);
+	white-space: nowrap;
+}
+
+.vibe-edge-dt-table th {
+	background: var(--edge-devtools-header);
+	position: sticky;
+	top: 0;
+}
+
+.vibe-edge-dt-waterfall {
+	display: inline-block;
+	height: 8px;
+	background: var(--edge-accent);
+	min-width: 4px;
+}
+
+.vibe-edge-dt-scroll {
+	flex: 1;
+	overflow: auto;
+	padding: 8px 10px;
+}

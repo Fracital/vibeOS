@@ -412,7 +412,15 @@ export class NtLogicalCursorState {
 				found = this.logAt(ram, cr4, va);
 				log = va;
 			}
-			// the pair is NULL while the cursor is hidden, so a failed search is tried again later
+			// When the cursor is hidden (e.g. iCursorLevel < 0 on tick 0), gpcurLogCurrent and
+			// gpcurPhysCurrent are both 0; accept the hinted slot so system cursors still get blanked.
+			if (!found) {
+				const hintLog = (asyncVa + L.logHint) >>> 0;
+				if (this.rv(ram, cr4, hintLog) === 0 && this.rv(ram, cr4, hintLog + 4) === 0) {
+					log = hintLog;
+					found = true;
+				}
+			}
 			if (!found) continue;
 			this.tableVa = table >>> 0;
 			this.tableCount = count;
@@ -744,6 +752,7 @@ export class NtLogicalCursorState {
 // an application's own cursor shows exactly as the guest would draw it.
 export const WIN16_CURSOR_OFFSETS: readonly number[] = [
 	63069, // Windows 3.1 (win31.vds.br)
+	-10526, // Windows 95 (win95.vds.br)
 	3912, // Windows 98 SE (win98.vds.br)
 	12104, // Windows ME (winme.vds.br)
 ];

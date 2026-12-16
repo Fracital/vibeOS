@@ -1,0 +1,13 @@
+[package]
+name = "vibe-edge-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Thin wasm32 C-ABI wrapper around vibe-edge::LegacyEdgeApp for vibeOS"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vibe-edge = { path = "../vibe-edge" }

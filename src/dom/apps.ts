@@ -141,6 +141,7 @@ import { openMouseSettings } from './mouse';
 import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
 import { openRemminaWindow } from './remmina';
+import { EDGE_ICON_DATA_URL, openLegacyEdge } from './legacyEdge';
 import {
 	getActiveWin32CompatProfile,
 	isModernWin32CompatProfile,
@@ -2064,6 +2065,19 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Network', 'WebBrowser'],
 			accepts: 'urls',
 			launch: (args) => api.openBrowser(args[0]),
+		},
+		{
+			id: 'msedge',
+			name: 'Microsoft Edge (Legacy)',
+			genericName: 'Web Browser',
+			comment: 'Windows 10 Legacy Edge (EdgeHTML 18 / Rust vibe-edge) via Stomp',
+			icon: EDGE_ICON_DATA_URL,
+			categories: ['Network', 'WebBrowser'],
+			keywords: ['edge', 'msedge', 'legacy-edge', 'microsoft-edge', 'browser', 'web', 'internet'],
+			accepts: 'urls',
+			launch: (args) => {
+				openLegacyEdge(api, { initialUrl: args[0] });
+			},
 		},
 		{
 			id: 'cpaitc',
@@ -4071,7 +4085,29 @@ export function registerApplications(api: DesktopAPI): void {
 		setVibeosApplications(vibeosApplications(api));
 		refreshUserApplications();
 	};
+	provideIcon(EDGE_ICON_DATA_URL, EDGE_ICON_DATA_URL);
 	addApplicationResolver((appId) => {
+		const lowerId = appId.toLowerCase();
+		if (lowerId === 'edge' || lowerId === 'legacy-edge' || lowerId === 'microsoft-edge' || lowerId === 'msedge.exe') {
+			return {
+				id: 'msedge',
+				name: 'Microsoft Edge (Legacy)',
+				icon: EDGE_ICON_DATA_URL,
+				categories: ['Network', 'WebBrowser'],
+				launch: (args) => {
+					openLegacyEdge(api, { initialUrl: args[0] });
+				},
+			};
+		}
+		if (lowerId === 'iexplore' || lowerId === 'iexplore.exe') {
+			return {
+				id: 'browser',
+				name: 'Internet Explorer',
+				icon: 'apps/16/internet-web-browser.png',
+				categories: ['Network', 'WebBrowser'],
+				launch: (args) => api.openBrowser(args[0]),
+			};
+		}
 		if (appId.startsWith('site-')) {
 			const site = installedSites().find((item) => siteAppId(item) === appId);
 			if (!site) return null;

@@ -1,0 +1,1057 @@
+# LegacyEdge to vibe-edge line-by-line parity ledger
+
+Upstream repository: `https://github.com/Generalkidd/LegacyEdge` (MIT License, see `UPSTREAM_LICENSE`).
+
+Workflow: Record -> Port -> Differential Replay -> Property -> Gate.
+
+## Summary
+
+| Metric | Value |
+| --- | ---: |
+| Upstream files | 10 |
+| Total upstream lines | 10900 |
+| Ported files (Waves 29A-29D) | 10 (100%) |
+| Ported upstream lines (Waves 29A-29D) | 10900 (100%) |
+| Queued files | 0 |
+| Queued upstream lines | 0 |
+| Enumerated symbols | 931 |
+| Ported symbols (Waves 29A-29D) | 931 (100%) |
+| Queued symbols | 0 |
+
+## File-level parity table
+
+| Upstream file | Lines | Rust module | Symbols | Wave | Status |
+| --- | ---: | --- | ---: | --- | --- |
+| `LegacyEdge/Models/BrowserItem.cs` | 15 | `src/models/browser_item.rs` | 8 | 29a | `ported` |
+| `LegacyEdge/Models/BrowserTab.cs` | 53 | `src/models/browser_tab.rs` | 40 | 29a | `ported` |
+| `LegacyEdge/Models/DownloadItem.cs` | 342 | `src/models/download_item.rs` | 33 | 29a | `ported` |
+| `LegacyEdge/Models/OmniboxSuggestion.cs` | 18 | `src/models/omnibox_suggestion.rs` | 11 | 29a | `ported` |
+| `LegacyEdge/Services/BrowserDataStore.cs` | 546 | `src/services/browser_data_store.rs` | 41 | 29a | `ported` |
+| `LegacyEdge/Services/DownloadCoordinator.cs` | 1029 | `src/services/download_coordinator.rs` | 66 | 29a | `ported` |
+| `LegacyEdge/App.xaml` | 189 | `src/theme.rs` | 85 | 29a | `ported` |
+| `LegacyEdge/App.xaml.cs` | 137 | `src/theme.rs` | 9 | 29a | `ported` |
+| `LegacyEdge/MainPage.xaml` | 881 | `src/ui/layout.rs` | 213 | 29b | `ported` |
+| `LegacyEdge/MainPage.xaml.cs` | 7690 | `src/ui/{tabs_and_navigation,hub_reading_pdf,notes_print_settings}.rs` | 425 | 29b-29d | `ported` |
+
+## Additional vibeOS integration modules (Wave 29A)
+
+| Rust module | Wave | Status | Purpose |
+| --- | --- | --- | --- |
+| `src/util.rs` | 29a | `ported` | Deterministic GUID/UUID formatting, Clock trait, DateTime general formatter, URL scheme/host helpers (wasm32 + x86_64 clean) |
+| `src/stomp_bridge.rs` | 29a | `ported` | Stomp proxy transport bridge (/scripts/stomp/, Wisp relay, XOR/plain URL codec, cookie jar, redirect resolver, download transport hook) |
+| `src/devtools.rs` | 29a | `ported` | F12 Edge DevTools protocol state machine (Elements, Console + js2wasm bridge, Network waterfall, Sources/Breakpoints, Performance, Emulation) |
+| `src/app.rs` | 29d | `ported` | Unified `LegacyEdgeApp` JSON command/snapshot facade (`dispatch_json`, `snapshot_json`) |
+| `../vibe-edge-wasm/src/lib.rs` | 29d | `ported` | Thin wasm32 C-ABI wrapper (`public/vibedos-wasm/vibe-edge.wasm`: `edge_init`, `edge_dispatch`, `edge_snapshot`, `edge_alloc`, `edge_free`, `edge_last_len`) |
+
+## MainPage.xaml.cs non-overlapping wave slices
+
+| Wave | Status | Line range | Lines | Target module | Scope |
+| --- | --- | --- | ---: | --- | --- |
+| 29b | `ported` | L1-L2500 | 2500 | `src/ui/tabs_and_navigation.rs` | Window lifecycle, theme, session, tabs, tab drag/reorder, navigation, webview recovery, address bar |
+| 29c | `ported` | L2501-L5300 | 2800 | `src/ui/hub_reading_pdf.rs` | Omnibox suggestions, Hub (favorites, reading list, history, downloads, set-aside tabs), Reading View, Read Aloud, Find on page, Zoom, Local files, PDF viewer |
+| 29d | `ported` | L5301-L7690 | 2390 | `src/ui/notes_print_settings.rs` | Web Notes, Share, Save page, View source, Printing, Start/NTP HTML generation, Settings panel, Keyboard shortcuts, Status/Infobar popups |
+
+## Symbol-level ledger
+
+### `LegacyEdge/Models/BrowserItem.cs` (15 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `class` | `BrowserItem` | L5-L6 | `src/models/browser_item.rs` | `BrowserItem` | `ported` |
+| `property` | `Title` | L7-L7 | `src/models/browser_item.rs` | `title` | `ported` |
+| `property` | `Url` | L8-L8 | `src/models/browser_item.rs` | `url` | `ported` |
+| `property` | `IconUrl` | L9-L9 | `src/models/browser_item.rs` | `icon_url` | `ported` |
+| `property` | `Token` | L10-L10 | `src/models/browser_item.rs` | `token` | `ported` |
+| `property` | `Folder` | L11-L11 | `src/models/browser_item.rs` | `folder` | `ported` |
+| `property` | `Added` | L12-L12 | `src/models/browser_item.rs` | `added` | `ported` |
+| `property` | `Detail` | L13-L15 | `src/models/browser_item.rs` | `detail` | `ported` |
+
+### `LegacyEdge/Models/BrowserTab.cs` (53 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `class` | `BrowserTab` | L10-L11 | `src/models/browser_tab.rs` | `BrowserTab` | `ported` |
+| `property` | `Id` | L12-L12 | `src/models/browser_tab.rs` | `id` | `ported` |
+| `property` | `View` | L13-L13 | `src/models/browser_tab.rs` | `view` | `ported` |
+| `property` | `ViewGeneration` | L14-L14 | `src/models/browser_tab.rs` | `view_generation` | `ported` |
+| `property` | `NavigationGeneration` | L15-L15 | `src/models/browser_tab.rs` | `navigation_generation` | `ported` |
+| `property` | `PendingAddress` | L16-L16 | `src/models/browser_tab.rs` | `pending_address` | `ported` |
+| `property` | `Title` | L17-L17 | `src/models/browser_tab.rs` | `title` | `ported` |
+| `property` | `Address` | L18-L18 | `src/models/browser_tab.rs` | `address` | `ported` |
+| `property` | `IconUrl` | L19-L19 | `src/models/browser_tab.rs` | `icon_url` | `ported` |
+| `property` | `OriginalAddress` | L20-L20 | `src/models/browser_tab.rs` | `original_address` | `ported` |
+| `property` | `PreviousAddress` | L21-L21 | `src/models/browser_tab.rs` | `previous_address` | `ported` |
+| `property` | `PreviousTitle` | L22-L22 | `src/models/browser_tab.rs` | `previous_title` | `ported` |
+| `property` | `LocalFile` | L23-L23 | `src/models/browser_tab.rs` | `local_file` | `ported` |
+| `property` | `LocalFileToken` | L24-L24 | `src/models/browser_tab.rs` | `local_file_token` | `ported` |
+| `property` | `IsLoading` | L25-L25 | `src/models/browser_tab.rs` | `is_loading` | `ported` |
+| `property` | `LastNavigationSucceeded` | L26-L26 | `src/models/browser_tab.rs` | `last_navigation_succeeded` | `ported` |
+| `property` | `IsReadingView` | L27-L27 | `src/models/browser_tab.rs` | `is_reading_view` | `ported` |
+| `property` | `IsPrivate` | L28-L28 | `src/models/browser_tab.rs` | `is_private` | `ported` |
+| `property` | `IsPinned` | L29-L29 | `src/models/browser_tab.rs` | `is_pinned` | `ported` |
+| `property` | `PreviewImage` | L30-L30 | `src/models/browser_tab.rs` | `preview_image` | `ported` |
+| `property` | `IsPdfView` | L31-L31 | `src/models/browser_tab.rs` | `is_pdf_view` | `ported` |
+| `property` | `PdfSourceAddress` | L32-L32 | `src/models/browser_tab.rs` | `pdf_source_address` | `ported` |
+| `property` | `PdfReturnAddress` | L33-L33 | `src/models/browser_tab.rs` | `pdf_return_address` | `ported` |
+| `property` | `PdfReturnTitle` | L34-L34 | `src/models/browser_tab.rs` | `pdf_return_title` | `ported` |
+| `property` | `PdfFile` | L35-L35 | `src/models/browser_tab.rs` | `pdf_file` | `ported` |
+| `property` | `PdfDocument` | L36-L37 | `src/models/browser_tab.rs` | `pdf_document` | `ported` |
+| `property` | `PdfRasterScale` | L38-L38 | `src/models/browser_tab.rs` | `pdf_raster_scale` | `ported` |
+| `property` | `PdfZoom` | L39-L39 | `src/models/browser_tab.rs` | `pdf_zoom` | `ported` |
+| `property` | `PdfFitWidth` | L40-L40 | `src/models/browser_tab.rs` | `pdf_fit_width` | `ported` |
+| `property` | `PdfRotation` | L41-L41 | `src/models/browser_tab.rs` | `pdf_rotation` | `ported` |
+| `property` | `PdfCurrentPage` | L42-L42 | `src/models/browser_tab.rs` | `pdf_current_page` | `ported` |
+| `property` | `PdfVerticalOffset` | L43-L43 | `src/models/browser_tab.rs` | `pdf_vertical_offset` | `ported` |
+| `property` | `PdfLoadGeneration` | L44-L44 | `src/models/browser_tab.rs` | `pdf_load_generation` | `ported` |
+| `property` | `PdfReturnNeedsReload` | L45-L45 | `src/models/browser_tab.rs` | `pdf_return_needs_reload` | `ported` |
+| `property` | `ZoomPercent` | L46-L46 | `src/models/browser_tab.rs` | `zoom_percent` | `ported` |
+| `property` | `HasPageScrollMetrics` | L47-L47 | `src/models/browser_tab.rs` | `has_page_scroll_metrics` | `ported` |
+| `property` | `PageScrollBarVisible` | L48-L48 | `src/models/browser_tab.rs` | `page_scroll_bar_visible` | `ported` |
+| `property` | `PageScrollMaximum` | L49-L49 | `src/models/browser_tab.rs` | `page_scroll_maximum` | `ported` |
+| `property` | `PageScrollViewport` | L50-L50 | `src/models/browser_tab.rs` | `page_scroll_viewport` | `ported` |
+| `property` | `PageScrollOffset` | L51-L53 | `src/models/browser_tab.rs` | `page_scroll_offset` | `ported` |
+
+### `LegacyEdge/Models/DownloadItem.cs` (342 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `enum` | `LegacyDownloadState` | L8-L24 | `src/models/download_item.rs` | `LegacyDownloadState` | `ported` |
+| `class` | `DownloadItem` | L25-L37 | `src/models/download_item.rs` | `DownloadItem` | `ported` |
+| `property` | `Id` | L38-L73 | `src/models/download_item.rs` | `id` | `ported` |
+| `property` | `Added` | L74-L210 | `src/models/download_item.rs` | `added` | `ported` |
+| `property` | `ProgressValue` | L211-L211 | `src/models/download_item.rs` | `progress_value` | `ported` |
+| `property` | `IsIndeterminate` | L212-L212 | `src/models/download_item.rs` | `is_indeterminate` | `ported` |
+| `property` | `IsActive` | L213-L213 | `src/models/download_item.rs` | `is_active` | `ported` |
+| `property` | `IsTerminal` | L214-L214 | `src/models/download_item.rs` | `is_terminal` | `ported` |
+| `property` | `IsFailure` | L215-L215 | `src/models/download_item.rs` | `is_failure` | `ported` |
+| `property` | `CanPause` | L216-L216 | `src/models/download_item.rs` | `can_pause` | `ported` |
+| `property` | `CanResume` | L217-L217 | `src/models/download_item.rs` | `can_resume` | `ported` |
+| `property` | `CanCancel` | L218-L218 | `src/models/download_item.rs` | `can_cancel` | `ported` |
+| `property` | `CanRetry` | L219-L219 | `src/models/download_item.rs` | `can_retry` | `ported` |
+| `property` | `CanOpen` | L220-L221 | `src/models/download_item.rs` | `can_open` | `ported` |
+| `property` | `ActiveVisibility` | L222-L222 | `src/models/download_item.rs` | `active_visibility` | `ported` |
+| `property` | `TerminalVisibility` | L223-L223 | `src/models/download_item.rs` | `terminal_visibility` | `ported` |
+| `property` | `FailureVisibility` | L224-L224 | `src/models/download_item.rs` | `failure_visibility` | `ported` |
+| `property` | `ProgressVisibility` | L225-L225 | `src/models/download_item.rs` | `progress_visibility` | `ported` |
+| `property` | `PauseVisibility` | L226-L226 | `src/models/download_item.rs` | `pause_visibility` | `ported` |
+| `property` | `ResumeVisibility` | L227-L227 | `src/models/download_item.rs` | `resume_visibility` | `ported` |
+| `property` | `CancelVisibility` | L228-L228 | `src/models/download_item.rs` | `cancel_visibility` | `ported` |
+| `property` | `RetryVisibility` | L229-L229 | `src/models/download_item.rs` | `retry_visibility` | `ported` |
+| `property` | `OpenVisibility` | L230-L230 | `src/models/download_item.rs` | `open_visibility` | `ported` |
+| `property` | `RemoveVisibility` | L231-L232 | `src/models/download_item.rs` | `remove_visibility` | `ported` |
+| `event` | `PropertyChanged` | L233-L234 | `src/models/download_item.rs` | `property_changed` | `ported` |
+| `method` | `IsActiveState` | L235-L245 | `src/models/download_item.rs` | `is_active_state` | `ported` |
+| `method` | `CloneSnapshot` | L246-L264 | `src/models/download_item.rs` | `clone_snapshot` | `ported` |
+| `method` | `CopyPresentationFrom` | L265-L281 | `src/models/download_item.rs` | `copy_presentation_from` | `ported` |
+| `method` | `RefreshPresentation` | L282-L283 | `src/models/download_item.rs` | `refresh_presentation` | `ported` |
+| `method` | `ProgressText` | L284-L291 | `src/models/download_item.rs` | `progress_text` | `ported` |
+| `method` | `FormatBytes` | L292-L304 | `src/models/download_item.rs` | `format_bytes` | `ported` |
+| `method` | `NotifyPresentationChanged` | L305-L338 | `src/models/download_item.rs` | `notify_presentation_changed` | `ported` |
+| `method` | `OnPropertyChanged` | L339-L342 | `src/models/download_item.rs` | `on_property_changed` | `ported` |
+
+### `LegacyEdge/Models/OmniboxSuggestion.cs` (18 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `class` | `OmniboxSuggestion` | L5-L6 | `src/models/omnibox_suggestion.rs` | `OmniboxSuggestion` | `ported` |
+| `property` | `Title` | L7-L7 | `src/models/omnibox_suggestion.rs` | `title` | `ported` |
+| `property` | `Detail` | L8-L8 | `src/models/omnibox_suggestion.rs` | `detail` | `ported` |
+| `property` | `Address` | L9-L9 | `src/models/omnibox_suggestion.rs` | `address` | `ported` |
+| `property` | `Glyph` | L10-L10 | `src/models/omnibox_suggestion.rs` | `glyph` | `ported` |
+| `property` | `Kind` | L11-L11 | `src/models/omnibox_suggestion.rs` | `kind` | `ported` |
+| `property` | `ActionLabel` | L12-L12 | `src/models/omnibox_suggestion.rs` | `action_label` | `ported` |
+| `property` | `TabId` | L13-L13 | `src/models/omnibox_suggestion.rs` | `tab_id` | `ported` |
+| `property` | `Rank` | L14-L14 | `src/models/omnibox_suggestion.rs` | `rank` | `ported` |
+| `property` | `CanDelete` | L15-L15 | `src/models/omnibox_suggestion.rs` | `can_delete` | `ported` |
+| `property` | `AutomationName` | L16-L18 | `src/models/omnibox_suggestion.rs` | `automation_name` | `ported` |
+
+### `LegacyEdge/Services/BrowserDataStore.cs` (546 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `class` | `BrowserDataStore` | L12-L64 | `src/services/browser_data_store.rs` | `BrowserDataStore` | `ported` |
+| `method` | `RecoverHomeButtonAfterChromeFix` | L65-L106 | `src/services/browser_data_store.rs` | `recover_home_button_after_chrome_fix` | `ported` |
+| `method` | `LoadFavorites` | L107-L107 | `src/services/browser_data_store.rs` | `load_favorites` | `ported` |
+| `method` | `SaveFavorites` | L108-L108 | `src/services/browser_data_store.rs` | `save_favorites` | `ported` |
+| `method` | `LoadReadingList` | L109-L109 | `src/services/browser_data_store.rs` | `load_reading_list` | `ported` |
+| `method` | `SaveReadingList` | L110-L110 | `src/services/browser_data_store.rs` | `save_reading_list` | `ported` |
+| `method` | `LoadHistory` | L111-L111 | `src/services/browser_data_store.rs` | `load_history` | `ported` |
+| `method` | `SaveHistory` | L112-L112 | `src/services/browser_data_store.rs` | `save_history` | `ported` |
+| `method` | `LoadDownloads` | L113-L113 | `src/services/browser_data_store.rs` | `load_downloads` | `ported` |
+| `method` | `SaveDownloads` | L114-L114 | `src/services/browser_data_store.rs` | `save_downloads` | `ported` |
+| `method` | `SaveDownloads` | L115-L115 | `src/services/browser_data_store.rs` | `save_downloads` | `ported` |
+| `method` | `LoadSetAsideTabs` | L116-L116 | `src/services/browser_data_store.rs` | `load_set_aside_tabs` | `ported` |
+| `method` | `SaveSetAsideTabs` | L117-L118 | `src/services/browser_data_store.rs` | `save_set_aside_tabs` | `ported` |
+| `method` | `UpsertFavorite` | L119-L136 | `src/services/browser_data_store.rs` | `upsert_favorite` | `ported` |
+| `method` | `RemoveFavorite` | L137-L147 | `src/services/browser_data_store.rs` | `remove_favorite` | `ported` |
+| `method` | `SetReadingListItem` | L148-L159 | `src/services/browser_data_store.rs` | `set_reading_list_item` | `ported` |
+| `method` | `RecordHistory` | L160-L180 | `src/services/browser_data_store.rs` | `record_history` | `ported` |
+| `method` | `RemoveHistoryUrls` | L181-L192 | `src/services/browser_data_store.rs` | `remove_history_urls` | `ported` |
+| `method` | `ClearHistory` | L193-L202 | `src/services/browser_data_store.rs` | `clear_history` | `ported` |
+| `method` | `AddSetAsideTabs` | L203-L214 | `src/services/browser_data_store.rs` | `add_set_aside_tabs` | `ported` |
+| `method` | `RemoveSetAsideTab` | L215-L228 | `src/services/browser_data_store.rs` | `remove_set_aside_tab` | `ported` |
+| `method` | `ClearSetAsideTabs` | L229-L238 | `src/services/browser_data_store.rs` | `clear_set_aside_tabs` | `ported` |
+| `method` | `LoadDownloadRecords` | L239-L276 | `src/services/browser_data_store.rs` | `load_download_records` | `ported` |
+| `method` | `SaveDownloadRecords` | L277-L301 | `src/services/browser_data_store.rs` | `save_download_records` | `ported` |
+| `method` | `UpsertDownloadRecord` | L302-L314 | `src/services/browser_data_store.rs` | `upsert_download_record` | `ported` |
+| `method` | `RemoveDownloadRecord` | L315-L325 | `src/services/browser_data_store.rs` | `remove_download_record` | `ported` |
+| `method` | `ReplaceDownloadRecords` | L326-L328 | `src/services/browser_data_store.rs` | `replace_download_records` | `ported` |
+| `method` | `ParseDownloadRecords` | L329-L363 | `src/services/browser_data_store.rs` | `parse_download_records` | `ported` |
+| `method` | `NormalizeDownloadRecords` | L364-L380 | `src/services/browser_data_store.rs` | `normalize_download_records` | `ported` |
+| `method` | `LoadSession` | L381-L387 | `src/services/browser_data_store.rs` | `load_session` | `ported` |
+| `method` | `SaveSession` | L388-L395 | `src/services/browser_data_store.rs` | `save_session` | `ported` |
+| `method` | `ClearBrowsingData` | L396-L401 | `src/services/browser_data_store.rs` | `clear_browsing_data` | `ported` |
+| `method` | `LoadItems` | L402-L426 | `src/services/browser_data_store.rs` | `load_items` | `ported` |
+| `method` | `SaveItems` | L427-L445 | `src/services/browser_data_store.rs` | `save_items` | `ported` |
+| `method` | `JsonPath` | L446-L447 | `src/services/browser_data_store.rs` | `json_path` | `ported` |
+| `method` | `ReadJson` | L448-L476 | `src/services/browser_data_store.rs` | `read_json` | `ported` |
+| `method` | `WriteJson` | L477-L498 | `src/services/browser_data_store.rs` | `write_json` | `ported` |
+| `method` | `WriteJsonCore` | L499-L524 | `src/services/browser_data_store.rs` | `write_json_core` | `ported` |
+| `method` | `RemoveJson` | L525-L542 | `src/services/browser_data_store.rs` | `remove_json` | `ported` |
+| `method` | `ReadString` | L543-L543 | `src/services/browser_data_store.rs` | `read_string` | `ported` |
+| `method` | `ReadBool` | L544-L546 | `src/services/browser_data_store.rs` | `read_bool` | `ported` |
+
+### `LegacyEdge/Services/DownloadCoordinator.cs` (1029 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `class` | `DownloadSnapshotsChangedEventArgs` | L15-L16 | `src/services/download_coordinator.rs` | `DownloadSnapshotsChangedEventArgs` | `ported` |
+| `constructor` | `DownloadSnapshotsChangedEventArgs` | L17-L24 | `src/services/download_coordinator.rs` | `new` | `ported` |
+| `property` | `Snapshots` | L25-L25 | `src/services/download_coordinator.rs` | `snapshots` | `ported` |
+| `property` | `ChangedId` | L26-L28 | `src/services/download_coordinator.rs` | `changed_id` | `ported` |
+| `class` | `DownloadCoordinator` | L29-L30 | `src/services/download_coordinator.rs` | `DownloadCoordinator` | `ported` |
+| `class` | `RuntimeTransfer` | L31-L32 | `src/services/download_coordinator.rs` | `RuntimeTransfer` | `ported` |
+| `property` | `ItemId` | L33-L33 | `src/services/download_coordinator.rs` | `item_id` | `ported` |
+| `property` | `Operation` | L34-L34 | `src/services/download_coordinator.rs` | `operation` | `ported` |
+| `property` | `Cancellation` | L35-L35 | `src/services/download_coordinator.rs` | `cancellation` | `ported` |
+| `property` | `ObserverTask` | L36-L36 | `src/services/download_coordinator.rs` | `observer_task` | `ported` |
+| `property` | `UserCancelRequested` | L37-L42 | `src/services/download_coordinator.rs` | `user_cancel_requested` | `ported` |
+| `class` | `InlineProgress` | L43-L46 | `src/services/download_coordinator.rs` | `InlineProgress` | `ported` |
+| `constructor` | `InlineProgress` | L47-L48 | `src/services/download_coordinator.rs` | `new` | `ported` |
+| `method` | `Report` | L49-L81 | `src/services/download_coordinator.rs` | `report` | `ported` |
+| `property` | `Current` | L82-L83 | `src/services/download_coordinator.rs` | `current` | `ported` |
+| `event` | `SnapshotsChanged` | L84-L95 | `src/services/download_coordinator.rs` | `snapshots_changed` | `ported` |
+| `method` | `GetSnapshots` | L96-L100 | `src/services/download_coordinator.rs` | `get_snapshots` | `ported` |
+| `method` | `GetSnapshot` | L101-L107 | `src/services/download_coordinator.rs` | `get_snapshot` | `ported` |
+| `method` | `InitializeAsync` | L108-L145 | `src/services/download_coordinator.rs` | `initialize_async` | `ported` |
+| `method` | `RefreshAsync` | L146-L173 | `src/services/download_coordinator.rs` | `refresh_async` | `ported` |
+| `method` | `CreateDefaultDestinationAsync` | L174-L180 | `src/services/download_coordinator.rs` | `create_default_destination_async` | `ported` |
+| `method` | `EnqueueAsync` | L181-L237 | `src/services/download_coordinator.rs` | `enqueue_async` | `ported` |
+| `method` | `EnqueueAsync` | L238-L244 | `src/services/download_coordinator.rs` | `enqueue_async` | `ported` |
+| `method` | `Pause` | L245-L268 | `src/services/download_coordinator.rs` | `pause` | `ported` |
+| `method` | `Pause` | L269-L270 | `src/services/download_coordinator.rs` | `pause` | `ported` |
+| `method` | `Resume` | L271-L294 | `src/services/download_coordinator.rs` | `resume` | `ported` |
+| `method` | `Resume` | L295-L296 | `src/services/download_coordinator.rs` | `resume` | `ported` |
+| `method` | `Cancel` | L297-L315 | `src/services/download_coordinator.rs` | `cancel` | `ported` |
+| `method` | `Cancel` | L316-L317 | `src/services/download_coordinator.rs` | `cancel` | `ported` |
+| `method` | `RetryAsync` | L318-L419 | `src/services/download_coordinator.rs` | `retry_async` | `ported` |
+| `method` | `RetryAsync` | L420-L422 | `src/services/download_coordinator.rs` | `retry_async` | `ported` |
+| `method` | `RecordCompletedFile` | L423-L444 | `src/services/download_coordinator.rs` | `record_completed_file` | `ported` |
+| `method` | `ResolveFileAsync` | L445-L485 | `src/services/download_coordinator.rs` | `resolve_file_async` | `ported` |
+| `method` | `ResolveFileAsync` | L486-L487 | `src/services/download_coordinator.rs` | `resolve_file_async` | `ported` |
+| `method` | `RemoveAsync` | L488-L527 | `src/services/download_coordinator.rs` | `remove_async` | `ported` |
+| `method` | `RemoveAsync` | L528-L530 | `src/services/download_coordinator.rs` | `remove_async` | `ported` |
+| `method` | `ClearTerminalAsync` | L531-L553 | `src/services/download_coordinator.rs` | `clear_terminal_async` | `ported` |
+| `method` | `FlushAsync` | L554-L555 | `src/services/download_coordinator.rs` | `flush_async` | `ported` |
+| `method` | `EnsureInitializedAsync` | L556-L562 | `src/services/download_coordinator.rs` | `ensure_initialized_async` | `ported` |
+| `method` | `ReconcileCoreAsync` | L563-L619 | `src/services/download_coordinator.rs` | `reconcile_core_async` | `ported` |
+| `method` | `CreateRuntimeLocked` | L620-L633 | `src/services/download_coordinator.rs` | `create_runtime_locked` | `ported` |
+| `method` | `FindRuntimeForItemLocked` | L634-L636 | `src/services/download_coordinator.rs` | `find_runtime_for_item_locked` | `ported` |
+| `method` | `StartObserver` | L637-L647 | `src/services/download_coordinator.rs` | `start_observer` | `ported` |
+| `method` | `ObserveAsync` | L648-L689 | `src/services/download_coordinator.rs` | `observe_async` | `ported` |
+| `method` | `ApplyOperationProgress` | L690-L707 | `src/services/download_coordinator.rs` | `apply_operation_progress` | `ported` |
+| `method` | `UpdateFromOperationLocked` | L708-L733 | `src/services/download_coordinator.rs` | `update_from_operation_locked` | `ported` |
+| `method` | `Complete` | L734-L755 | `src/services/download_coordinator.rs` | `complete` | `ported` |
+| `method` | `MarkCanceled` | L756-L767 | `src/services/download_coordinator.rs` | `mark_canceled` | `ported` |
+| `method` | `MarkFailed` | L768-L779 | `src/services/download_coordinator.rs` | `mark_failed` | `ported` |
+| `method` | `MarkMissingIfTerminal` | L780-L791 | `src/services/download_coordinator.rs` | `mark_missing_if_terminal` | `ported` |
+| `method` | `RestoreRetryState` | L792-L804 | `src/services/download_coordinator.rs` | `restore_retry_state` | `ported` |
+| `method` | `RegisterFileAccess` | L805-L849 | `src/services/download_coordinator.rs` | `register_file_access` | `ported` |
+| `method` | `RemoveFileAccess` | L850-L863 | `src/services/download_coordinator.rs` | `remove_file_access` | `ported` |
+| `method` | `CleanupOrphanedManagedTokens` | L864-L886 | `src/services/download_coordinator.rs` | `cleanup_orphaned_managed_tokens` | `ported` |
+| `method` | `TokenFor` | L887-L892 | `src/services/download_coordinator.rs` | `token_for` | `ported` |
+| `method` | `PersistIfDue` | L893-L903 | `src/services/download_coordinator.rs` | `persist_if_due` | `ported` |
+| `method` | `PersistNow` | L904-L923 | `src/services/download_coordinator.rs` | `persist_now` | `ported` |
+| `method` | `PruneTerminalRecordsLocked` | L924-L935 | `src/services/download_coordinator.rs` | `prune_terminal_records_locked` | `ported` |
+| `method` | `CreateSnapshotsLocked` | L936-L938 | `src/services/download_coordinator.rs` | `create_snapshots_locked` | `ported` |
+| `method` | `PublishSnapshots` | L939-L954 | `src/services/download_coordinator.rs` | `publish_snapshots` | `ported` |
+| `method` | `MapState` | L955-L971 | `src/services/download_coordinator.rs` | `map_state` | `ported` |
+| `method` | `SafeStatus` | L972-L977 | `src/services/download_coordinator.rs` | `safe_status` | `ported` |
+| `method` | `TryGetResultFile` | L978-L983 | `src/services/download_coordinator.rs` | `try_get_result_file` | `ported` |
+| `method` | `ValidateSource` | L984-L992 | `src/services/download_coordinator.rs` | `validate_source` | `ported` |
+| `method` | `FriendlyError` | L993-L999 | `src/services/download_coordinator.rs` | `friendly_error` | `ported` |
+| `method` | `FriendlyWebError` | L1000-L1029 | `src/services/download_coordinator.rs` | `friendly_web_error` | `ported` |
+
+### `LegacyEdge/App.xaml` (189 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `xaml:ResourceDictionary` | `Light` | L5-L5 | `src/theme.rs` | `light` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeTitleBarBrush` | L6-L6 | `src/theme.rs` | `edge_title_bar_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeActiveTabBrush` | L7-L7 | `src/theme.rs` | `edge_active_tab_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeToolbarBrush` | L8-L8 | `src/theme.rs` | `edge_toolbar_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeHoverBrush` | L9-L9 | `src/theme.rs` | `edge_hover_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePressedBrush` | L10-L10 | `src/theme.rs` | `edge_pressed_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeBorderBrush` | L11-L11 | `src/theme.rs` | `edge_border_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeTextBrush` | L12-L12 | `src/theme.rs` | `edge_text_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeSecondaryTextBrush` | L13-L13 | `src/theme.rs` | `edge_secondary_text_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeTertiaryTextBrush` | L14-L14 | `src/theme.rs` | `edge_tertiary_text_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeSurfaceBrush` | L15-L15 | `src/theme.rs` | `edge_surface_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeSubtleSurfaceBrush` | L16-L16 | `src/theme.rs` | `edge_subtle_surface_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeElevatedSurfaceBrush` | L17-L17 | `src/theme.rs` | `edge_elevated_surface_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeAddressBackgroundBrush` | L18-L18 | `src/theme.rs` | `edge_address_background_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeAddressBorderBrush` | L19-L19 | `src/theme.rs` | `edge_address_border_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeDividerBrush` | L20-L20 | `src/theme.rs` | `edge_divider_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeToolbarDividerBrush` | L21-L21 | `src/theme.rs` | `edge_toolbar_divider_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePanelBorderBrush` | L22-L22 | `src/theme.rs` | `edge_panel_border_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeSupportBackgroundBrush` | L23-L23 | `src/theme.rs` | `edge_support_background_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeStatusBackgroundBrush` | L24-L24 | `src/theme.rs` | `edge_status_background_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeStatusBorderBrush` | L25-L25 | `src/theme.rs` | `edge_status_border_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePreviewBackgroundBrush` | L26-L26 | `src/theme.rs` | `edge_preview_background_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePreviewCardBrush` | L27-L27 | `src/theme.rs` | `edge_preview_card_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePreviewSelectedBrush` | L28-L28 | `src/theme.rs` | `edge_preview_selected_brush` | `ported` |
+| `xaml:AcrylicBrush` | `EdgeRailBrush` | L29-L29 | `src/theme.rs` | `edge_rail_brush` | `ported` |
+| `xaml:Color` | `ScrollBarThumbBackgroundColor` | L32-L32 | `src/theme.rs` | `scroll_bar_thumb_background_color` | `ported` |
+| `xaml:Color` | `ScrollBarPanningThumbBackgroundColor` | L33-L33 | `src/theme.rs` | `scroll_bar_panning_thumb_background_color` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarThumbBackground` | L34-L34 | `src/theme.rs` | `scroll_bar_thumb_background` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarPanningThumbBackground` | L35-L35 | `src/theme.rs` | `scroll_bar_panning_thumb_background` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarThumbFill` | L36-L36 | `src/theme.rs` | `scroll_bar_thumb_fill` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarThumbFillPointerOver` | L37-L37 | `src/theme.rs` | `scroll_bar_thumb_fill_pointer_over` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarThumbFillPressed` | L38-L38 | `src/theme.rs` | `scroll_bar_thumb_fill_pressed` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarTrackFill` | L39-L39 | `src/theme.rs` | `scroll_bar_track_fill` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarTrackFillPointerOver` | L40-L40 | `src/theme.rs` | `scroll_bar_track_fill_pointer_over` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollViewerScrollBarSeparatorBackground` | L41-L41 | `src/theme.rs` | `scroll_viewer_scroll_bar_separator_background` | `ported` |
+| `xaml:ResourceDictionary` | `Dark` | L43-L43 | `src/theme.rs` | `dark` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeTitleBarBrush` | L44-L44 | `src/theme.rs` | `edge_title_bar_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeActiveTabBrush` | L45-L45 | `src/theme.rs` | `edge_active_tab_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeToolbarBrush` | L46-L46 | `src/theme.rs` | `edge_toolbar_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeHoverBrush` | L47-L47 | `src/theme.rs` | `edge_hover_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePressedBrush` | L48-L48 | `src/theme.rs` | `edge_pressed_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeBorderBrush` | L49-L49 | `src/theme.rs` | `edge_border_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeTextBrush` | L50-L50 | `src/theme.rs` | `edge_text_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeSecondaryTextBrush` | L51-L51 | `src/theme.rs` | `edge_secondary_text_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeTertiaryTextBrush` | L52-L52 | `src/theme.rs` | `edge_tertiary_text_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeSurfaceBrush` | L53-L53 | `src/theme.rs` | `edge_surface_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeSubtleSurfaceBrush` | L54-L54 | `src/theme.rs` | `edge_subtle_surface_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeElevatedSurfaceBrush` | L55-L55 | `src/theme.rs` | `edge_elevated_surface_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeAddressBackgroundBrush` | L56-L56 | `src/theme.rs` | `edge_address_background_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeAddressBorderBrush` | L57-L57 | `src/theme.rs` | `edge_address_border_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeDividerBrush` | L58-L58 | `src/theme.rs` | `edge_divider_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeToolbarDividerBrush` | L59-L59 | `src/theme.rs` | `edge_toolbar_divider_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePanelBorderBrush` | L60-L60 | `src/theme.rs` | `edge_panel_border_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeSupportBackgroundBrush` | L61-L61 | `src/theme.rs` | `edge_support_background_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeStatusBackgroundBrush` | L62-L62 | `src/theme.rs` | `edge_status_background_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeStatusBorderBrush` | L63-L63 | `src/theme.rs` | `edge_status_border_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePreviewBackgroundBrush` | L64-L64 | `src/theme.rs` | `edge_preview_background_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePreviewCardBrush` | L65-L65 | `src/theme.rs` | `edge_preview_card_brush` | `ported` |
+| `xaml:SolidColorBrush` | `EdgePreviewSelectedBrush` | L66-L66 | `src/theme.rs` | `edge_preview_selected_brush` | `ported` |
+| `xaml:AcrylicBrush` | `EdgeRailBrush` | L67-L67 | `src/theme.rs` | `edge_rail_brush` | `ported` |
+| `xaml:Color` | `ScrollBarThumbBackgroundColor` | L68-L68 | `src/theme.rs` | `scroll_bar_thumb_background_color` | `ported` |
+| `xaml:Color` | `ScrollBarPanningThumbBackgroundColor` | L69-L69 | `src/theme.rs` | `scroll_bar_panning_thumb_background_color` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarThumbBackground` | L70-L70 | `src/theme.rs` | `scroll_bar_thumb_background` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarPanningThumbBackground` | L71-L71 | `src/theme.rs` | `scroll_bar_panning_thumb_background` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarThumbFill` | L72-L72 | `src/theme.rs` | `scroll_bar_thumb_fill` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarThumbFillPointerOver` | L73-L73 | `src/theme.rs` | `scroll_bar_thumb_fill_pointer_over` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarThumbFillPressed` | L74-L74 | `src/theme.rs` | `scroll_bar_thumb_fill_pressed` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarTrackFill` | L75-L75 | `src/theme.rs` | `scroll_bar_track_fill` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollBarTrackFillPointerOver` | L76-L76 | `src/theme.rs` | `scroll_bar_track_fill_pointer_over` | `ported` |
+| `xaml:SolidColorBrush` | `ScrollViewerScrollBarSeparatorBackground` | L77-L77 | `src/theme.rs` | `scroll_viewer_scroll_bar_separator_background` | `ported` |
+| `xaml:SolidColorBrush` | `EdgeBlueBrush` | L80-L80 | `src/theme.rs` | `edge_blue_brush` | `ported` |
+| `xaml:Style` | `ChromeButtonStyle` | L85-L85 | `src/theme.rs` | `chrome_button_style` | `ported` |
+| `xaml:Border` | `ChromeRoot` | L101-L101 | `src/theme.rs` | `chrome_root` | `ported` |
+| `xaml:VisualStateGroup` | `CommonStates` | L106-L106 | `src/theme.rs` | `common_states` | `ported` |
+| `xaml:VisualState` | `Normal` | L107-L107 | `src/theme.rs` | `normal` | `ported` |
+| `xaml:VisualState` | `PointerOver` | L108-L108 | `src/theme.rs` | `pointer_over` | `ported` |
+| `xaml:VisualState` | `Pressed` | L115-L115 | `src/theme.rs` | `pressed` | `ported` |
+| `xaml:VisualState` | `Disabled` | L122-L122 | `src/theme.rs` | `disabled` | `ported` |
+| `xaml:Style` | `MenuRowStyle` | L138-L138 | `src/theme.rs` | `menu_row_style` | `ported` |
+| `xaml:Grid` | `MenuRoot` | L151-L151 | `src/theme.rs` | `menu_root` | `ported` |
+| `xaml:VisualStateGroup` | `CommonStates` | L153-L153 | `src/theme.rs` | `common_states` | `ported` |
+| `xaml:VisualState` | `Normal` | L154-L154 | `src/theme.rs` | `normal` | `ported` |
+| `xaml:VisualState` | `PointerOver` | L155-L155 | `src/theme.rs` | `pointer_over` | `ported` |
+| `xaml:VisualState` | `Pressed` | L162-L162 | `src/theme.rs` | `pressed` | `ported` |
+| `xaml:VisualState` | `Disabled` | L169-L169 | `src/theme.rs` | `disabled` | `ported` |
+
+### `LegacyEdge/App.xaml.cs` (137 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `method` | `OnLaunched` | L29-L42 | `src/theme.rs` | `on_launched` | `ported` |
+| `method` | `OnActivated` | L43-L56 | `src/theme.rs` | `on_activated` | `ported` |
+| `method` | `OnFileActivated` | L57-L71 | `src/theme.rs` | `on_file_activated` | `ported` |
+| `method` | `App_UnhandledException` | L72-L76 | `src/theme.rs` | `app__unhandled_exception` | `ported` |
+| `method` | `WriteStartupFailure` | L77-L89 | `src/theme.rs` | `write_startup_failure` | `ported` |
+| `method` | `ClearStartupFailure` | L90-L99 | `src/theme.rs` | `clear_startup_failure` | `ported` |
+| `method` | `ShowWindow` | L100-L119 | `src/theme.rs` | `show_window` | `ported` |
+| `method` | `OnSuspending` | L120-L134 | `src/theme.rs` | `on_suspending` | `ported` |
+| `method` | `OnResuming` | L135-L137 | `src/theme.rs` | `on_resuming` | `ported` |
+
+### `LegacyEdge/MainPage.xaml` (881 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `xaml:Style` | `HubTabStyle` | L15-L15 | `src/ui/layout.rs` | `hub_tab_style` | `ported` |
+| `xaml:Style` | `LegacyFlyoutPresenterStyle` | L23-L23 | `src/ui/layout.rs` | `legacy_flyout_presenter_style` | `ported` |
+| `xaml:Style` | `SettingsNavigationButtonStyle` | L30-L30 | `src/ui/layout.rs` | `settings_navigation_button_style` | `ported` |
+| `xaml:Style` | `SettingsSectionHeaderStyle` | L36-L36 | `src/ui/layout.rs` | `settings_section_header_style` | `ported` |
+| `xaml:Style` | `SettingsLabelStyle` | L41-L41 | `src/ui/layout.rs` | `settings_label_style` | `ported` |
+| `xaml:Style` | `SettingsDescriptionStyle` | L46-L46 | `src/ui/layout.rs` | `settings_description_style` | `ported` |
+| `xaml:Style` | `PageContextMenuPresenterStyle` | L51-L51 | `src/ui/layout.rs` | `page_context_menu_presenter_style` | `ported` |
+| `xaml:Style` | `PageContextMenuItemStyle` | L58-L58 | `src/ui/layout.rs` | `page_context_menu_item_style` | `ported` |
+| `xaml:Style` | `MoreMenuIconStyle` | L65-L65 | `src/ui/layout.rs` | `more_menu_icon_style` | `ported` |
+| `xaml:Grid` | `LayoutRoot` | L74-L74 | `src/ui/layout.rs` | `layout_root` | `ported` |
+| `xaml:Canvas` | `PrintCanvas` | L86-L86 | `src/ui/layout.rs` | `print_canvas` | `ported` |
+| `xaml:Grid` | `TitleBar` | L89-L89 | `src/ui/layout.rs` | `title_bar` | `ported` |
+| `xaml:ColumnDefinition` | `CaptionButtonsColumn` | L96-L96 | `src/ui/layout.rs` | `caption_buttons_column` | `ported` |
+| `xaml:ColumnDefinition` | `TitleSetAsideColumn` | L100-L100 | `src/ui/layout.rs` | `title_set_aside_column` | `ported` |
+| `xaml:StackPanel` | `SetAsideControls` | L106-L106 | `src/ui/layout.rs` | `set_aside_controls` | `ported` |
+| `xaml:ScrollViewer` | `TabsScroller` | L125-L125 | `src/ui/layout.rs` | `tabs_scroller` | `ported` |
+| `xaml:StackPanel` | `TabsPanel` | L126-L126 | `src/ui/layout.rs` | `tabs_panel` | `ported` |
+| `xaml:Button` | `NewTabButton` | L128-L128 | `src/ui/layout.rs` | `new_tab_button` | `ported` |
+| `xaml:Button` | `TabPreviewToggleButton` | L129-L129 | `src/ui/layout.rs` | `tab_preview_toggle_button` | `ported` |
+| `xaml:Grid` | `TitleBarDragRegion` | L130-L130 | `src/ui/layout.rs` | `title_bar_drag_region` | `ported` |
+| `xaml:Border` | `TabPreviewBar` | L133-L133 | `src/ui/layout.rs` | `tab_preview_bar` | `ported` |
+| `xaml:ScrollViewer` | `TabPreviewScroller` | L135-L135 | `src/ui/layout.rs` | `tab_preview_scroller` | `ported` |
+| `xaml:StackPanel` | `TabPreviewPanel` | L136-L136 | `src/ui/layout.rs` | `tab_preview_panel` | `ported` |
+| `xaml:TextBlock` | `TabPreviewEmptyText` | L138-L138 | `src/ui/layout.rs` | `tab_preview_empty_text` | `ported` |
+| `xaml:Grid` | `MainToolbar` | L144-L144 | `src/ui/layout.rs` | `main_toolbar` | `ported` |
+| `xaml:ColumnDefinition` | `HomeButtonColumn` | L150-L150 | `src/ui/layout.rs` | `home_button_column` | `ported` |
+| `xaml:ColumnDefinition` | `ToolbarSpacerColumn` | L151-L151 | `src/ui/layout.rs` | `toolbar_spacer_column` | `ported` |
+| `xaml:ColumnDefinition` | `HubButtonColumn` | L153-L153 | `src/ui/layout.rs` | `hub_button_column` | `ported` |
+| `xaml:ColumnDefinition` | `WebNoteButtonColumn` | L154-L154 | `src/ui/layout.rs` | `web_note_button_column` | `ported` |
+| `xaml:ColumnDefinition` | `ShareButtonColumn` | L155-L155 | `src/ui/layout.rs` | `share_button_column` | `ported` |
+| `xaml:Button` | `BackButton` | L159-L159 | `src/ui/layout.rs` | `back_button` | `ported` |
+| `xaml:Button` | `ForwardButton` | L160-L160 | `src/ui/layout.rs` | `forward_button` | `ported` |
+| `xaml:Button` | `RefreshButton` | L161-L161 | `src/ui/layout.rs` | `refresh_button` | `ported` |
+| `xaml:Button` | `HomeButton` | L162-L162 | `src/ui/layout.rs` | `home_button` | `ported` |
+| `xaml:Grid` | `AddressBarHost` | L164-L164 | `src/ui/layout.rs` | `address_bar_host` | `ported` |
+| `xaml:Button` | `SecurityButton` | L171-L171 | `src/ui/layout.rs` | `security_button` | `ported` |
+| `xaml:Flyout` | `SecurityFlyout` | L173-L173 | `src/ui/layout.rs` | `security_flyout` | `ported` |
+| `xaml:FontIcon` | `SecurityFlyoutIcon` | L179-L179 | `src/ui/layout.rs` | `security_flyout_icon` | `ported` |
+| `xaml:TextBlock` | `SecurityFlyoutHeading` | L180-L180 | `src/ui/layout.rs` | `security_flyout_heading` | `ported` |
+| `xaml:TextBlock` | `SecurityFlyoutHost` | L182-L182 | `src/ui/layout.rs` | `security_flyout_host` | `ported` |
+| `xaml:TextBlock` | `SecurityFlyoutDetail` | L186-L186 | `src/ui/layout.rs` | `security_flyout_detail` | `ported` |
+| `xaml:TextBlock` | `SecurityFlyoutProtocol` | L187-L187 | `src/ui/layout.rs` | `security_flyout_protocol` | `ported` |
+| `xaml:TextBox` | `AddressBox` | L194-L194 | `src/ui/layout.rs` | `address_box` | `ported` |
+| `xaml:Button` | `ReadingViewButton` | L195-L195 | `src/ui/layout.rs` | `reading_view_button` | `ported` |
+| `xaml:Button` | `FavoriteButton` | L196-L196 | `src/ui/layout.rs` | `favorite_button` | `ported` |
+| `xaml:Flyout` | `FavoriteFlyout` | L198-L198 | `src/ui/layout.rs` | `favorite_flyout` | `ported` |
+| `xaml:TextBlock` | `FavoriteFlyoutHeading` | L204-L204 | `src/ui/layout.rs` | `favorite_flyout_heading` | `ported` |
+| `xaml:TextBox` | `FavoriteNameBox` | L209-L209 | `src/ui/layout.rs` | `favorite_name_box` | `ported` |
+| `xaml:ComboBox` | `FavoriteLocationBox` | L211-L211 | `src/ui/layout.rs` | `favorite_location_box` | `ported` |
+| `xaml:Button` | `FavoriteReadingListButton` | L226-L226 | `src/ui/layout.rs` | `favorite_reading_list_button` | `ported` |
+| `xaml:Button` | `FavoriteRemoveButton` | L227-L227 | `src/ui/layout.rs` | `favorite_remove_button` | `ported` |
+| `xaml:Button` | `FavoritePrimaryButton` | L229-L229 | `src/ui/layout.rs` | `favorite_primary_button` | `ported` |
+| `xaml:Button` | `HubButton` | L239-L239 | `src/ui/layout.rs` | `hub_button` | `ported` |
+| `xaml:Button` | `WebNoteButton` | L249-L249 | `src/ui/layout.rs` | `web_note_button` | `ported` |
+| `xaml:Button` | `ShareButton` | L250-L250 | `src/ui/layout.rs` | `share_button` | `ported` |
+| `xaml:Button` | `MoreButton` | L251-L251 | `src/ui/layout.rs` | `more_button` | `ported` |
+| `xaml:Flyout` | `MoreMenu` | L253-L253 | `src/ui/layout.rs` | `more_menu` | `ported` |
+| `xaml:Button` | `ZoomLabelButton` | L266-L266 | `src/ui/layout.rs` | `zoom_label_button` | `ported` |
+| `xaml:Button` | `ShowInToolbarMenuButton` | L274-L274 | `src/ui/layout.rs` | `show_in_toolbar_menu_button` | `ported` |
+| `xaml:Flyout` | `MoreToolsFlyout` | L278-L278 | `src/ui/layout.rs` | `more_tools_flyout` | `ported` |
+| `xaml:Flyout` | `HelpFeedbackFlyout` | L281-L281 | `src/ui/layout.rs` | `help_feedback_flyout` | `ported` |
+| `xaml:ProgressBar` | `LoadingProgress` | L289-L289 | `src/ui/layout.rs` | `loading_progress` | `ported` |
+| `xaml:Border` | `FavoritesBar` | L293-L293 | `src/ui/layout.rs` | `favorites_bar` | `ported` |
+| `xaml:StackPanel` | `FavoritesBarItems` | L295-L295 | `src/ui/layout.rs` | `favorites_bar_items` | `ported` |
+| `xaml:Border` | `FindBar` | L300-L300 | `src/ui/layout.rs` | `find_bar` | `ported` |
+| `xaml:Grid` | `FindBarLayout` | L301-L301 | `src/ui/layout.rs` | `find_bar_layout` | `ported` |
+| `xaml:TextBox` | `FindBox` | L303-L303 | `src/ui/layout.rs` | `find_box` | `ported` |
+| `xaml:TextBlock` | `FindCountText` | L304-L304 | `src/ui/layout.rs` | `find_count_text` | `ported` |
+| `xaml:Border` | `NoteBar` | L312-L312 | `src/ui/layout.rs` | `note_bar` | `ported` |
+| `xaml:InkToolbar` | `NoteInkToolbar` | L315-L315 | `src/ui/layout.rs` | `note_ink_toolbar` | `ported` |
+| `xaml:Border` | `ReadAloudBar` | L324-L324 | `src/ui/layout.rs` | `read_aloud_bar` | `ported` |
+| `xaml:Grid` | `ReadAloudLayout` | L325-L325 | `src/ui/layout.rs` | `read_aloud_layout` | `ported` |
+| `xaml:ColumnDefinition` | `ReadAloudLabelColumn` | L327-L327 | `src/ui/layout.rs` | `read_aloud_label_column` | `ported` |
+| `xaml:ColumnDefinition` | `ReadAloudPositionColumn` | L331-L331 | `src/ui/layout.rs` | `read_aloud_position_column` | `ported` |
+| `xaml:ColumnDefinition` | `ReadAloudVoiceColumn` | L332-L332 | `src/ui/layout.rs` | `read_aloud_voice_column` | `ported` |
+| `xaml:StackPanel` | `ReadAloudLabelHost` | L335-L335 | `src/ui/layout.rs` | `read_aloud_label_host` | `ported` |
+| `xaml:FontIcon` | `ReadAloudLabelIcon` | L336-L336 | `src/ui/layout.rs` | `read_aloud_label_icon` | `ported` |
+| `xaml:TextBlock` | `ReadAloudLabelText` | L337-L337 | `src/ui/layout.rs` | `read_aloud_label_text` | `ported` |
+| `xaml:Button` | `ReadAloudPlayPauseButton` | L340-L340 | `src/ui/layout.rs` | `read_aloud_play_pause_button` | `ported` |
+| `xaml:TextBlock` | `ReadAloudPositionText` | L342-L342 | `src/ui/layout.rs` | `read_aloud_position_text` | `ported` |
+| `xaml:Button` | `ReadAloudOptionsButton` | L343-L343 | `src/ui/layout.rs` | `read_aloud_options_button` | `ported` |
+| `xaml:FontIcon` | `ReadAloudOptionsIcon` | L345-L345 | `src/ui/layout.rs` | `read_aloud_options_icon` | `ported` |
+| `xaml:TextBlock` | `ReadAloudOptionsText` | L346-L346 | `src/ui/layout.rs` | `read_aloud_options_text` | `ported` |
+| `xaml:Flyout` | `ReadAloudOptionsFlyout` | L349-L349 | `src/ui/layout.rs` | `read_aloud_options_flyout` | `ported` |
+| `xaml:TextBlock` | `ReadAloudRateLabel` | L354-L354 | `src/ui/layout.rs` | `read_aloud_rate_label` | `ported` |
+| `xaml:Slider` | `ReadAloudRateSlider` | L360-L360 | `src/ui/layout.rs` | `read_aloud_rate_slider` | `ported` |
+| `xaml:ComboBox` | `ReadAloudVoiceBox` | L364-L364 | `src/ui/layout.rs` | `read_aloud_voice_box` | `ported` |
+| `xaml:MediaElement` | `ReadAloudPlayer` | L371-L371 | `src/ui/layout.rs` | `read_aloud_player` | `ported` |
+| `xaml:Border` | `PdfBar` | L376-L376 | `src/ui/layout.rs` | `pdf_bar` | `ported` |
+| `xaml:StackPanel` | `PdfTitlePanel` | L382-L382 | `src/ui/layout.rs` | `pdf_title_panel` | `ported` |
+| `xaml:TextBlock` | `PdfTitleText` | L384-L384 | `src/ui/layout.rs` | `pdf_title_text` | `ported` |
+| `xaml:StackPanel` | `PdfNavigationControls` | L387-L387 | `src/ui/layout.rs` | `pdf_navigation_controls` | `ported` |
+| `xaml:TextBox` | `PdfPageBox` | L389-L389 | `src/ui/layout.rs` | `pdf_page_box` | `ported` |
+| `xaml:TextBlock` | `PdfPageCountText` | L390-L390 | `src/ui/layout.rs` | `pdf_page_count_text` | `ported` |
+| `xaml:StackPanel` | `PdfExpandedControls` | L393-L393 | `src/ui/layout.rs` | `pdf_expanded_controls` | `ported` |
+| `xaml:Button` | `PdfZoomText` | L396-L396 | `src/ui/layout.rs` | `pdf_zoom_text` | `ported` |
+| `xaml:Button` | `PdfFitButton` | L398-L398 | `src/ui/layout.rs` | `pdf_fit_button` | `ported` |
+| `xaml:Button` | `PdfOverflowButton` | L403-L403 | `src/ui/layout.rs` | `pdf_overflow_button` | `ported` |
+| `xaml:Flyout` | `PdfOverflowFlyout` | L405-L405 | `src/ui/layout.rs` | `pdf_overflow_flyout` | `ported` |
+| `xaml:Button` | `PdfOverflowZoomText` | L413-L413 | `src/ui/layout.rs` | `pdf_overflow_zoom_text` | `ported` |
+| `xaml:Grid` | `ContentArea` | L429-L429 | `src/ui/layout.rs` | `content_area` | `ported` |
+| `xaml:Grid` | `BrowserSurface` | L430-L430 | `src/ui/layout.rs` | `browser_surface` | `ported` |
+| `xaml:ColumnDefinition` | `PageScrollBarColumn` | L433-L433 | `src/ui/layout.rs` | `page_scroll_bar_column` | `ported` |
+| `xaml:Grid` | `BrowserViewport` | L435-L435 | `src/ui/layout.rs` | `browser_viewport` | `ported` |
+| `xaml:Grid` | `BrowserHost` | L436-L436 | `src/ui/layout.rs` | `browser_host` | `ported` |
+| `xaml:primitives:ScrollBar` | `PageScrollBar` | L438-L438 | `src/ui/layout.rs` | `page_scroll_bar` | `ported` |
+| `xaml:Grid` | `PdfSurface` | L441-L441 | `src/ui/layout.rs` | `pdf_surface` | `ported` |
+| `xaml:ScrollViewer` | `PdfScrollViewer` | L442-L442 | `src/ui/layout.rs` | `pdf_scroll_viewer` | `ported` |
+| `xaml:StackPanel` | `PdfPagesPanel` | L443-L443 | `src/ui/layout.rs` | `pdf_pages_panel` | `ported` |
+| `xaml:Border` | `PdfLoadingOverlay` | L445-L445 | `src/ui/layout.rs` | `pdf_loading_overlay` | `ported` |
+| `xaml:ProgressRing` | `PdfLoadingRing` | L447-L447 | `src/ui/layout.rs` | `pdf_loading_ring` | `ported` |
+| `xaml:TextBlock` | `PdfLoadingText` | L448-L448 | `src/ui/layout.rs` | `pdf_loading_text` | `ported` |
+| `xaml:Grid` | `NoteSurface` | L453-L453 | `src/ui/layout.rs` | `note_surface` | `ported` |
+| `xaml:Image` | `NotePreview` | L454-L454 | `src/ui/layout.rs` | `note_preview` | `ported` |
+| `xaml:InkCanvas` | `NoteCanvas` | L455-L455 | `src/ui/layout.rs` | `note_canvas` | `ported` |
+| `xaml:Border` | `StatusBubble` | L458-L458 | `src/ui/layout.rs` | `status_bubble` | `ported` |
+| `xaml:TextBlock` | `StatusText` | L459-L459 | `src/ui/layout.rs` | `status_text` | `ported` |
+| `xaml:Border` | `DownloadShelf` | L464-L464 | `src/ui/layout.rs` | `download_shelf` | `ported` |
+| `xaml:Grid` | `DownloadShelfLayout` | L465-L465 | `src/ui/layout.rs` | `download_shelf_layout` | `ported` |
+| `xaml:RowDefinition` | `DownloadShelfActionsRow` | L468-L468 | `src/ui/layout.rs` | `download_shelf_actions_row` | `ported` |
+| `xaml:StackPanel` | `DownloadShelfTextHost` | L475-L475 | `src/ui/layout.rs` | `download_shelf_text_host` | `ported` |
+| `xaml:TextBlock` | `DownloadShelfTitleText` | L476-L476 | `src/ui/layout.rs` | `download_shelf_title_text` | `ported` |
+| `xaml:TextBlock` | `DownloadShelfDetailText` | L477-L477 | `src/ui/layout.rs` | `download_shelf_detail_text` | `ported` |
+| `xaml:StackPanel` | `DownloadShelfActionHost` | L479-L479 | `src/ui/layout.rs` | `download_shelf_action_host` | `ported` |
+| `xaml:Button` | `DownloadShelfPauseButton` | L480-L480 | `src/ui/layout.rs` | `download_shelf_pause_button` | `ported` |
+| `xaml:Button` | `DownloadShelfOpenButton` | L481-L481 | `src/ui/layout.rs` | `download_shelf_open_button` | `ported` |
+| `xaml:Button` | `DownloadShelfFolderButton` | L482-L482 | `src/ui/layout.rs` | `download_shelf_folder_button` | `ported` |
+| `xaml:Button` | `DownloadShelfCancelButton` | L483-L483 | `src/ui/layout.rs` | `download_shelf_cancel_button` | `ported` |
+| `xaml:Button` | `DownloadShelfViewButton` | L484-L484 | `src/ui/layout.rs` | `download_shelf_view_button` | `ported` |
+| `xaml:Button` | `DownloadShelfCloseButton` | L486-L486 | `src/ui/layout.rs` | `download_shelf_close_button` | `ported` |
+| `xaml:ProgressBar` | `DownloadShelfProgress` | L487-L487 | `src/ui/layout.rs` | `download_shelf_progress` | `ported` |
+| `xaml:Popup` | `OmniboxPopup` | L492-L492 | `src/ui/layout.rs` | `omnibox_popup` | `ported` |
+| `xaml:Border` | `OmniboxBorder` | L493-L493 | `src/ui/layout.rs` | `omnibox_border` | `ported` |
+| `xaml:ListView` | `OmniboxList` | L499-L499 | `src/ui/layout.rs` | `omnibox_list` | `ported` |
+| `xaml:Popup` | `SidePanePopup` | L528-L528 | `src/ui/layout.rs` | `side_pane_popup` | `ported` |
+| `xaml:Border` | `SidePaneBorder` | L529-L529 | `src/ui/layout.rs` | `side_pane_border` | `ported` |
+| `xaml:Grid` | `HubPanel` | L531-L531 | `src/ui/layout.rs` | `hub_panel` | `ported` |
+| `xaml:ColumnDefinition` | `HubNavigationColumn` | L533-L533 | `src/ui/layout.rs` | `hub_navigation_column` | `ported` |
+| `xaml:RowDefinition` | `HubCompactTabsRow` | L536-L536 | `src/ui/layout.rs` | `hub_compact_tabs_row` | `ported` |
+| `xaml:Border` | `HubNavigationRail` | L538-L538 | `src/ui/layout.rs` | `hub_navigation_rail` | `ported` |
+| `xaml:Border` | `HubNavFavoritesIndicator` | L547-L547 | `src/ui/layout.rs` | `hub_nav_favorites_indicator` | `ported` |
+| `xaml:Border` | `HubNavReadingIndicator` | L550-L550 | `src/ui/layout.rs` | `hub_nav_reading_indicator` | `ported` |
+| `xaml:Border` | `HubNavBooksIndicator` | L553-L553 | `src/ui/layout.rs` | `hub_nav_books_indicator` | `ported` |
+| `xaml:Border` | `HubNavHistoryIndicator` | L556-L556 | `src/ui/layout.rs` | `hub_nav_history_indicator` | `ported` |
+| `xaml:Border` | `HubNavDownloadsIndicator` | L559-L559 | `src/ui/layout.rs` | `hub_nav_downloads_indicator` | `ported` |
+| `xaml:Grid` | `HubCompactTabs` | L565-L565 | `src/ui/layout.rs` | `hub_compact_tabs` | `ported` |
+| `xaml:Border` | `HubFavoritesIndicator` | L568-L568 | `src/ui/layout.rs` | `hub_favorites_indicator` | `ported` |
+| `xaml:Border` | `HubReadingIndicator` | L571-L571 | `src/ui/layout.rs` | `hub_reading_indicator` | `ported` |
+| `xaml:Border` | `HubBooksIndicator` | L574-L574 | `src/ui/layout.rs` | `hub_books_indicator` | `ported` |
+| `xaml:Border` | `HubHistoryIndicator` | L577-L577 | `src/ui/layout.rs` | `hub_history_indicator` | `ported` |
+| `xaml:Border` | `HubDownloadsIndicator` | L580-L580 | `src/ui/layout.rs` | `hub_downloads_indicator` | `ported` |
+| `xaml:TextBlock` | `HubHeading` | L592-L592 | `src/ui/layout.rs` | `hub_heading` | `ported` |
+| `xaml:Button` | `HubOpenDownloadsButton` | L593-L593 | `src/ui/layout.rs` | `hub_open_downloads_button` | `ported` |
+| `xaml:Border` | `HubDownloadHeaderDivider` | L594-L594 | `src/ui/layout.rs` | `hub_download_header_divider` | `ported` |
+| `xaml:Button` | `HubExpandButton` | L595-L595 | `src/ui/layout.rs` | `hub_expand_button` | `ported` |
+| `xaml:Button` | `HubPinButton` | L596-L596 | `src/ui/layout.rs` | `hub_pin_button` | `ported` |
+| `xaml:Button` | `HubCloseButton` | L597-L597 | `src/ui/layout.rs` | `hub_close_button` | `ported` |
+| `xaml:Button` | `HubClearButton` | L598-L598 | `src/ui/layout.rs` | `hub_clear_button` | `ported` |
+| `xaml:ListView` | `HubList` | L601-L601 | `src/ui/layout.rs` | `hub_list` | `ported` |
+| `xaml:ScrollViewer` | `DownloadsList` | L614-L614 | `src/ui/layout.rs` | `downloads_list` | `ported` |
+| `xaml:ListView` | `ActiveDownloadsList` | L616-L616 | `src/ui/layout.rs` | `active_downloads_list` | `ported` |
+| `xaml:Grid` | `PastDownloadsHeader` | L651-L651 | `src/ui/layout.rs` | `past_downloads_header` | `ported` |
+| `xaml:ListView` | `PastDownloadsList` | L656-L656 | `src/ui/layout.rs` | `past_downloads_list` | `ported` |
+| `xaml:StackPanel` | `HubEmptyState` | L697-L697 | `src/ui/layout.rs` | `hub_empty_state` | `ported` |
+| `xaml:FontIcon` | `HubEmptyGlyph` | L698-L698 | `src/ui/layout.rs` | `hub_empty_glyph` | `ported` |
+| `xaml:TextBlock` | `HubEmptyTitle` | L699-L699 | `src/ui/layout.rs` | `hub_empty_title` | `ported` |
+| `xaml:TextBlock` | `HubEmptyDetail` | L700-L700 | `src/ui/layout.rs` | `hub_empty_detail` | `ported` |
+| `xaml:Grid` | `SettingsPanel` | L705-L705 | `src/ui/layout.rs` | `settings_panel` | `ported` |
+| `xaml:ColumnDefinition` | `SettingsNavigationColumn` | L707-L707 | `src/ui/layout.rs` | `settings_navigation_column` | `ported` |
+| `xaml:Border` | `SettingsNavigationRail` | L711-L711 | `src/ui/layout.rs` | `settings_navigation_rail` | `ported` |
+| `xaml:Button` | `SettingsGeneralNavigation` | L717-L717 | `src/ui/layout.rs` | `settings_general_navigation` | `ported` |
+| `xaml:Border` | `SettingsGeneralIndicator` | L718-L718 | `src/ui/layout.rs` | `settings_general_indicator` | `ported` |
+| `xaml:Button` | `SettingsPrivacyNavigation` | L720-L720 | `src/ui/layout.rs` | `settings_privacy_navigation` | `ported` |
+| `xaml:Border` | `SettingsPrivacyIndicator` | L721-L721 | `src/ui/layout.rs` | `settings_privacy_indicator` | `ported` |
+| `xaml:Button` | `SettingsPasswordsNavigation` | L723-L723 | `src/ui/layout.rs` | `settings_passwords_navigation` | `ported` |
+| `xaml:Border` | `SettingsPasswordsIndicator` | L724-L724 | `src/ui/layout.rs` | `settings_passwords_indicator` | `ported` |
+| `xaml:Button` | `SettingsAdvancedNavigation` | L726-L726 | `src/ui/layout.rs` | `settings_advanced_navigation` | `ported` |
+| `xaml:Border` | `SettingsAdvancedIndicator` | L727-L727 | `src/ui/layout.rs` | `settings_advanced_indicator` | `ported` |
+| `xaml:Border` | `SettingsCompactHeader` | L740-L740 | `src/ui/layout.rs` | `settings_compact_header` | `ported` |
+| `xaml:ComboBox` | `SettingsCompactSectionBox` | L741-L741 | `src/ui/layout.rs` | `settings_compact_section_box` | `ported` |
+| `xaml:ScrollViewer` | `SettingsGeneralPanel` | L750-L750 | `src/ui/layout.rs` | `settings_general_panel` | `ported` |
+| `xaml:StackPanel` | `SettingsGeneralContent` | L751-L751 | `src/ui/layout.rs` | `settings_general_content` | `ported` |
+| `xaml:ComboBox` | `ThemeBox` | L755-L755 | `src/ui/layout.rs` | `theme_box` | `ported` |
+| `xaml:ToggleSwitch` | `FavoritesBarToggle` | L759-L759 | `src/ui/layout.rs` | `favorites_bar_toggle` | `ported` |
+| `xaml:ComboBox` | `StartupModeBox` | L764-L764 | `src/ui/layout.rs` | `startup_mode_box` | `ported` |
+| `xaml:StackPanel` | `StartupSpecificPagePanel` | L770-L770 | `src/ui/layout.rs` | `startup_specific_page_panel` | `ported` |
+| `xaml:TextBox` | `StartupPageBox` | L772-L772 | `src/ui/layout.rs` | `startup_page_box` | `ported` |
+| `xaml:ComboBox` | `NewTabModeBox` | L775-L775 | `src/ui/layout.rs` | `new_tab_mode_box` | `ported` |
+| `xaml:ScrollViewer` | `SettingsPrivacyPanel` | L783-L783 | `src/ui/layout.rs` | `settings_privacy_panel` | `ported` |
+| `xaml:StackPanel` | `SettingsPrivacyContent` | L784-L784 | `src/ui/layout.rs` | `settings_privacy_content` | `ported` |
+| `xaml:ToggleSwitch` | `SearchSuggestionsToggle` | L794-L794 | `src/ui/layout.rs` | `search_suggestions_toggle` | `ported` |
+| `xaml:ToggleSwitch` | `LegacySupportNoticeToggle` | L797-L797 | `src/ui/layout.rs` | `legacy_support_notice_toggle` | `ported` |
+| `xaml:ScrollViewer` | `SettingsPasswordsPanel` | L801-L801 | `src/ui/layout.rs` | `settings_passwords_panel` | `ported` |
+| `xaml:StackPanel` | `SettingsPasswordsContent` | L802-L802 | `src/ui/layout.rs` | `settings_passwords_content` | `ported` |
+| `xaml:ScrollViewer` | `SettingsAdvancedPanel` | L817-L817 | `src/ui/layout.rs` | `settings_advanced_panel` | `ported` |
+| `xaml:StackPanel` | `SettingsAdvancedContent` | L818-L818 | `src/ui/layout.rs` | `settings_advanced_content` | `ported` |
+| `xaml:ToggleSwitch` | `ShowHomeButtonToggle` | L821-L821 | `src/ui/layout.rs` | `show_home_button_toggle` | `ported` |
+| `xaml:TextBox` | `HomePageBox` | L823-L823 | `src/ui/layout.rs` | `home_page_box` | `ported` |
+| `xaml:ComboBox` | `SearchProviderBox` | L828-L828 | `src/ui/layout.rs` | `search_provider_box` | `ported` |
+| `xaml:StackPanel` | `CustomSearchProviderPanel` | L834-L834 | `src/ui/layout.rs` | `custom_search_provider_panel` | `ported` |
+| `xaml:TextBox` | `SearchTemplateBox` | L836-L836 | `src/ui/layout.rs` | `search_template_box` | `ported` |
+| `xaml:ToggleSwitch` | `AskDownloadToggle` | L842-L842 | `src/ui/layout.rs` | `ask_download_toggle` | `ported` |
+| `xaml:Popup` | `LegacySupportPopup` | L856-L856 | `src/ui/layout.rs` | `legacy_support_popup` | `ported` |
+| `xaml:Border` | `LegacySupportBorder` | L857-L857 | `src/ui/layout.rs` | `legacy_support_border` | `ported` |
+| `xaml:Grid` | `LegacySupportLayout` | L858-L858 | `src/ui/layout.rs` | `legacy_support_layout` | `ported` |
+| `xaml:RowDefinition` | `LegacySupportActionsRow` | L861-L861 | `src/ui/layout.rs` | `legacy_support_actions_row` | `ported` |
+| `xaml:ColumnDefinition` | `LegacySupportDownloadColumn` | L865-L865 | `src/ui/layout.rs` | `legacy_support_download_column` | `ported` |
+| `xaml:ColumnDefinition` | `LegacySupportNotNowColumn` | L866-L866 | `src/ui/layout.rs` | `legacy_support_not_now_column` | `ported` |
+| `xaml:ColumnDefinition` | `LegacySupportCloseColumn` | L867-L867 | `src/ui/layout.rs` | `legacy_support_close_column` | `ported` |
+| `xaml:TextBlock` | `LegacySupportText` | L869-L869 | `src/ui/layout.rs` | `legacy_support_text` | `ported` |
+| `xaml:Button` | `LegacySupportDownloadButton` | L874-L874 | `src/ui/layout.rs` | `legacy_support_download_button` | `ported` |
+| `xaml:Button` | `LegacySupportNotNowButton` | L875-L875 | `src/ui/layout.rs` | `legacy_support_not_now_button` | `ported` |
+| `xaml:Button` | `LegacySupportCloseButton` | L876-L876 | `src/ui/layout.rs` | `legacy_support_close_button` | `ported` |
+
+### `LegacyEdge/MainPage.xaml.cs` (7690 lines, `ported`)
+
+| Kind | Upstream symbol | Lines | Rust module | Rust symbol | Status |
+| --- | --- | --- | --- | --- | --- |
+| `class` | `MainPage` | L45-L48 | `src/ui/tabs_and_navigation.rs` | `MainPage` | `ported` |
+| `class` | `WindowLaunchOptions` | L49-L50 | `src/ui/tabs_and_navigation.rs` | `WindowLaunchOptions` | `ported` |
+| `property` | `Address` | L51-L51 | `src/ui/tabs_and_navigation.rs` | `address` | `ported` |
+| `property` | `IsPrivate` | L52-L52 | `src/ui/tabs_and_navigation.rs` | `is_private` | `ported` |
+| `property` | `File` | L53-L55 | `src/ui/tabs_and_navigation.rs` | `file` | `ported` |
+| `class` | `ReadingBlock` | L56-L57 | `src/ui/tabs_and_navigation.rs` | `ReadingBlock` | `ported` |
+| `property` | `Kind` | L58-L58 | `src/ui/tabs_and_navigation.rs` | `kind` | `ported` |
+| `property` | `Text` | L59-L59 | `src/ui/tabs_and_navigation.rs` | `text` | `ported` |
+| `property` | `Url` | L60-L60 | `src/ui/tabs_and_navigation.rs` | `url` | `ported` |
+| `property` | `Alt` | L61-L61 | `src/ui/tabs_and_navigation.rs` | `alt` | `ported` |
+| `property` | `SpeechIndex` | L62-L64 | `src/ui/tabs_and_navigation.rs` | `speech_index` | `ported` |
+| `class` | `ReadingContent` | L65-L66 | `src/ui/tabs_and_navigation.rs` | `ReadingContent` | `ported` |
+| `property` | `Title` | L67-L67 | `src/ui/tabs_and_navigation.rs` | `title` | `ported` |
+| `property` | `Byline` | L68-L68 | `src/ui/tabs_and_navigation.rs` | `byline` | `ported` |
+| `property` | `Blocks` | L69-L71 | `src/ui/tabs_and_navigation.rs` | `blocks` | `ported` |
+| `class` | `SpeechSegment` | L72-L73 | `src/ui/tabs_and_navigation.rs` | `SpeechSegment` | `ported` |
+| `property` | `Text` | L74-L74 | `src/ui/tabs_and_navigation.rs` | `text` | `ported` |
+| `property` | `ElementIndex` | L75-L77 | `src/ui/tabs_and_navigation.rs` | `element_index` | `ported` |
+| `class` | `TabPreviewCaptureTarget` | L78-L79 | `src/ui/tabs_and_navigation.rs` | `TabPreviewCaptureTarget` | `ported` |
+| `property` | `Tab` | L80-L80 | `src/ui/tabs_and_navigation.rs` | `tab` | `ported` |
+| `property` | `Image` | L81-L81 | `src/ui/tabs_and_navigation.rs` | `image` | `ported` |
+| `property` | `Fallback` | L82-L84 | `src/ui/tabs_and_navigation.rs` | `fallback` | `ported` |
+| `class` | `PdfPageVisual` | L85-L86 | `src/ui/tabs_and_navigation.rs` | `PdfPageVisual` | `ported` |
+| `property` | `PageIndex` | L87-L87 | `src/ui/tabs_and_navigation.rs` | `page_index` | `ported` |
+| `property` | `Host` | L88-L88 | `src/ui/tabs_and_navigation.rs` | `host` | `ported` |
+| `property` | `Canvas` | L89-L89 | `src/ui/tabs_and_navigation.rs` | `canvas` | `ported` |
+| `property` | `Image` | L90-L90 | `src/ui/tabs_and_navigation.rs` | `image` | `ported` |
+| `property` | `Placeholder` | L91-L93 | `src/ui/tabs_and_navigation.rs` | `placeholder` | `ported` |
+| `class` | `HtmlStreamUriResolver` | L94-L97 | `src/ui/tabs_and_navigation.rs` | `HtmlStreamUriResolver` | `ported` |
+| `constructor` | `HtmlStreamUriResolver` | L98-L102 | `src/ui/tabs_and_navigation.rs` | `new` | `ported` |
+| `method` | `UriToStreamAsync` | L103-L107 | `src/ui/tabs_and_navigation.rs` | `uri_to_stream_async` | `ported` |
+| `method` | `CreateStreamAsync` | L108-L248 | `src/ui/tabs_and_navigation.rs` | `create_stream_async` | `ported` |
+| `property` | `IsDarkTheme` | L249-L283 | `src/ui/tabs_and_navigation.rs` | `is_dark_theme` | `ported` |
+| `method` | `ApplyTheme` | L284-L311 | `src/ui/tabs_and_navigation.rs` | `apply_theme` | `ported` |
+| `method` | `CoreTitleBar_LayoutMetricsChanged` | L312-L316 | `src/ui/tabs_and_navigation.rs` | `core_title_bar__layout_metrics_changed` | `ported` |
+| `method` | `UpdateCaptionButtonsWidth` | L317-L326 | `src/ui/tabs_and_navigation.rs` | `update_caption_buttons_width` | `ported` |
+| `method` | `ApplyTitleBarTheme` | L327-L359 | `src/ui/tabs_and_navigation.rs` | `apply_title_bar_theme` | `ported` |
+| `method` | `ApplyWindowPrivacyChrome` | L360-L371 | `src/ui/tabs_and_navigation.rs` | `apply_window_privacy_chrome` | `ported` |
+| `method` | `OnNavigatedTo` | L372-L392 | `src/ui/tabs_and_navigation.rs` | `on_navigated_to` | `ported` |
+| `method` | `Page_Loaded` | L393-L475 | `src/ui/tabs_and_navigation.rs` | `page__loaded` | `ported` |
+| `method` | `Page_Unloaded` | L476-L484 | `src/ui/tabs_and_navigation.rs` | `page__unloaded` | `ported` |
+| `method` | `CompletePageUnload` | L485-L508 | `src/ui/tabs_and_navigation.rs` | `complete_page_unload` | `ported` |
+| `method` | `InitializeDownloadCoordinatorAsync` | L509-L517 | `src/ui/tabs_and_navigation.rs` | `initialize_download_coordinator_async` | `ported` |
+| `method` | `DownloadCoordinator_SnapshotsChanged` | L518-L556 | `src/ui/tabs_and_navigation.rs` | `download_coordinator__snapshots_changed` | `ported` |
+| `method` | `Page_SizeChanged` | L557-L565 | `src/ui/tabs_and_navigation.rs` | `page__size_changed` | `ported` |
+| `method` | `OpenExternalAddress` | L566-L576 | `src/ui/tabs_and_navigation.rs` | `open_external_address` | `ported` |
+| `method` | `OpenExternalFile` | L577-L587 | `src/ui/tabs_and_navigation.rs` | `open_external_file` | `ported` |
+| `method` | `SaveSession` | L588-L593 | `src/ui/tabs_and_navigation.rs` | `save_session` | `ported` |
+| `method` | `CurrentSessionAddresses` | L594-L600 | `src/ui/tabs_and_navigation.rs` | `current_session_addresses` | `ported` |
+| `method` | `UpdateSessionSnapshot` | L601-L610 | `src/ui/tabs_and_navigation.rs` | `update_session_snapshot` | `ported` |
+| `method` | `SaveCombinedSession` | L611-L625 | `src/ui/tabs_and_navigation.rs` | `save_combined_session` | `ported` |
+| `method` | `UnregisterSessionSnapshot` | L626-L636 | `src/ui/tabs_and_navigation.rs` | `unregister_session_snapshot` | `ported` |
+| `method` | `CreateConfiguredWebView` | L637-L661 | `src/ui/tabs_and_navigation.rs` | `create_configured_web_view` | `ported` |
+| `method` | `CreateTab` | L662-L694 | `src/ui/tabs_and_navigation.rs` | `create_tab` | `ported` |
+| `method` | `ShowStartPage` | L695-L705 | `src/ui/tabs_and_navigation.rs` | `show_start_page` | `ported` |
+| `method` | `SwitchTab` | L706-L775 | `src/ui/tabs_and_navigation.rs` | `switch_tab` | `ported` |
+| `method` | `CloseTab` | L776-L810 | `src/ui/tabs_and_navigation.rs` | `close_tab` | `ported` |
+| `method` | `DetachWebView` | L811-L825 | `src/ui/tabs_and_navigation.rs` | `detach_web_view` | `ported` |
+| `method` | `DetachDormantWebView` | L826-L832 | `src/ui/tabs_and_navigation.rs` | `detach_dormant_web_view` | `ported` |
+| `method` | `RetireWebView` | L833-L848 | `src/ui/tabs_and_navigation.rs` | `retire_web_view` | `ported` |
+| `method` | `QuarantineRetiredWebView` | L849-L862 | `src/ui/tabs_and_navigation.rs` | `quarantine_retired_web_view` | `ported` |
+| `method` | `IsLiveWebView` | L863-L868 | `src/ui/tabs_and_navigation.rs` | `is_live_web_view` | `ported` |
+| `method` | `IsPageOperationLive` | L869-L873 | `src/ui/tabs_and_navigation.rs` | `is_page_operation_live` | `ported` |
+| `method` | `TryBeginWebViewCapture` | L874-L880 | `src/ui/tabs_and_navigation.rs` | `try_begin_web_view_capture` | `ported` |
+| `method` | `EndWebViewCapture` | L881-L909 | `src/ui/tabs_and_navigation.rs` | `end_web_view_capture` | `ported` |
+| `method` | `WebView_SeparateProcessLost` | L910-L933 | `src/ui/tabs_and_navigation.rs` | `web_view__separate_process_lost` | `ported` |
+| `method` | `ReplaceLostWebView` | L934-L948 | `src/ui/tabs_and_navigation.rs` | `replace_lost_web_view` | `ported` |
+| `method` | `RestoreTabAfterWebViewLoss` | L949-L971 | `src/ui/tabs_and_navigation.rs` | `restore_tab_after_web_view_loss` | `ported` |
+| `method` | `FindTab` | L972-L973 | `src/ui/tabs_and_navigation.rs` | `find_tab` | `ported` |
+| `method` | `RebuildTabs` | L974-L1146 | `src/ui/tabs_and_navigation.rs` | `rebuild_tabs` | `ported` |
+| `method` | `TabHeader_Tapped` | L1147-L1161 | `src/ui/tabs_and_navigation.rs` | `tab_header__tapped` | `ported` |
+| `method` | `TabHeader_PointerPressed` | L1162-L1203 | `src/ui/tabs_and_navigation.rs` | `tab_header__pointer_pressed` | `ported` |
+| `method` | `TabHeader_PointerMoved` | L1204-L1236 | `src/ui/tabs_and_navigation.rs` | `tab_header__pointer_moved` | `ported` |
+| `method` | `TabHeader_PointerReleased` | L1237-L1257 | `src/ui/tabs_and_navigation.rs` | `tab_header__pointer_released` | `ported` |
+| `method` | `TabHeader_PointerCanceled` | L1258-L1263 | `src/ui/tabs_and_navigation.rs` | `tab_header__pointer_canceled` | `ported` |
+| `method` | `TabHeader_PointerCaptureLost` | L1264-L1269 | `src/ui/tabs_and_navigation.rs` | `tab_header__pointer_capture_lost` | `ported` |
+| `method` | `IsPointerInsideTabButton` | L1270-L1276 | `src/ui/tabs_and_navigation.rs` | `is_pointer_inside_tab_button` | `ported` |
+| `method` | `UpdateTabDragFromLastPointer` | L1277-L1316 | `src/ui/tabs_and_navigation.rs` | `update_tab_drag_from_last_pointer` | `ported` |
+| `method` | `UpdateTabDragAutoScrollDirection` | L1317-L1332 | `src/ui/tabs_and_navigation.rs` | `update_tab_drag_auto_scroll_direction` | `ported` |
+| `method` | `TabDragAutoScrollTimer_Tick` | L1333-L1354 | `src/ui/tabs_and_navigation.rs` | `tab_drag_auto_scroll_timer__tick` | `ported` |
+| `method` | `TabsScroller_ViewChanged` | L1355-L1360 | `src/ui/tabs_and_navigation.rs` | `tabs_scroller__view_changed` | `ported` |
+| `method` | `EndTabPointerGesture` | L1361-L1421 | `src/ui/tabs_and_navigation.rs` | `end_tab_pointer_gesture` | `ported` |
+| `method` | `CommitTabReorder` | L1422-L1441 | `src/ui/tabs_and_navigation.rs` | `commit_tab_reorder` | `ported` |
+| `method` | `SuppressNextTabTap` | L1442-L1456 | `src/ui/tabs_and_navigation.rs` | `suppress_next_tab_tap` | `ported` |
+| `method` | `ScheduleDeferredTabRebuild` | L1457-L1471 | `src/ui/tabs_and_navigation.rs` | `schedule_deferred_tab_rebuild` | `ported` |
+| `method` | `Navigate` | L1472-L1522 | `src/ui/tabs_and_navigation.rs` | `navigate` | `ported` |
+| `method` | `NormalizeAddress` | L1523-L1537 | `src/ui/tabs_and_navigation.rs` | `normalize_address` | `ported` |
+| `method` | `WebView_NavigationStarting` | L1538-L1591 | `src/ui/tabs_and_navigation.rs` | `web_view__navigation_starting` | `ported` |
+| `method` | `WebView_NavigationCompleted` | L1592-L1635 | `src/ui/tabs_and_navigation.rs` | `web_view__navigation_completed` | `ported` |
+| `method` | `FindPageIconAsync` | L1636-L1653 | `src/ui/tabs_and_navigation.rs` | `find_page_icon_async` | `ported` |
+| `method` | `WebView_NewWindowRequested` | L1654-L1660 | `src/ui/tabs_and_navigation.rs` | `web_view__new_window_requested` | `ported` |
+| `method` | `WebView_PermissionRequested` | L1661-L1682 | `src/ui/tabs_and_navigation.rs` | `web_view__permission_requested` | `ported` |
+| `method` | `WebView_UnsupportedUriSchemeIdentified` | L1683-L1727 | `src/ui/tabs_and_navigation.rs` | `web_view__unsupported_uri_scheme_identified` | `ported` |
+| `method` | `WebView_UnviewableContentIdentified` | L1728-L1736 | `src/ui/tabs_and_navigation.rs` | `web_view__unviewable_content_identified` | `ported` |
+| `method` | `WebView_ContainsFullScreenElementChanged` | L1737-L1752 | `src/ui/tabs_and_navigation.rs` | `web_view__contains_full_screen_element_changed` | `ported` |
+| `method` | `WebView_LongRunningScriptDetected` | L1753-L1769 | `src/ui/tabs_and_navigation.rs` | `web_view__long_running_script_detected` | `ported` |
+| `method` | `InstallPageContextHookAsync` | L1770-L1777 | `src/ui/tabs_and_navigation.rs` | `install_page_context_hook_async` | `ported` |
+| `method` | `BrowserViewport_SizeChanged` | L1778-L1787 | `src/ui/tabs_and_navigation.rs` | `browser_viewport__size_changed` | `ported` |
+| `method` | `SizeBrowserHostForPageScrollBar` | L1788-L1796 | `src/ui/tabs_and_navigation.rs` | `size_browser_host_for_page_scroll_bar` | `ported` |
+| `method` | `ApplyPageScrollMetrics` | L1797-L1844 | `src/ui/tabs_and_navigation.rs` | `apply_page_scroll_metrics` | `ported` |
+| `method` | `HidePageScrollBar` | L1845-L1855 | `src/ui/tabs_and_navigation.rs` | `hide_page_scroll_bar` | `ported` |
+| `method` | `ApplyCachedPageScrollMetrics` | L1856-L1866 | `src/ui/tabs_and_navigation.rs` | `apply_cached_page_scroll_metrics` | `ported` |
+| `method` | `PageScrollBar_Scroll` | L1867-L1873 | `src/ui/tabs_and_navigation.rs` | `page_scroll_bar__scroll` | `ported` |
+| `method` | `PageScrollBar_PointerWheelChanged` | L1874-L1885 | `src/ui/tabs_and_navigation.rs` | `page_scroll_bar__pointer_wheel_changed` | `ported` |
+| `method` | `QueuePageScrollRequest` | L1886-L1900 | `src/ui/tabs_and_navigation.rs` | `queue_page_scroll_request` | `ported` |
+| `method` | `CancelPageScrollInteraction` | L1901-L1910 | `src/ui/tabs_and_navigation.rs` | `cancel_page_scroll_interaction` | `ported` |
+| `method` | `FlushPageScrollRequestsAsync` | L1911-L1942 | `src/ui/tabs_and_navigation.rs` | `flush_page_scroll_requests_async` | `ported` |
+| `method` | `ContextPollTimer_Tick` | L1943-L1988 | `src/ui/tabs_and_navigation.rs` | `context_poll_timer__tick` | `ported` |
+| `method` | `OpenKeyboardPageContextMenu` | L1989-L2004 | `src/ui/tabs_and_navigation.rs` | `open_keyboard_page_context_menu` | `ported` |
+| `method` | `BuildPageContextMenu` | L2005-L2065 | `src/ui/tabs_and_navigation.rs` | `build_page_context_menu` | `ported` |
+| `method` | `CreatePageContextItem` | L2066-L2077 | `src/ui/tabs_and_navigation.rs` | `create_page_context_item` | `ported` |
+| `method` | `ContextOpenLink_Click` | L2078-L2078 | `src/ui/tabs_and_navigation.rs` | `context_open_link__click` | `ported` |
+| `method` | `ContextOpenWindowLink_Click` | L2079-L2083 | `src/ui/tabs_and_navigation.rs` | `context_open_window_link__click` | `ported` |
+| `method` | `ContextOpenPrivateLink_Click` | L2084-L2088 | `src/ui/tabs_and_navigation.rs` | `context_open_private_link__click` | `ported` |
+| `method` | `ContextSaveLink_Click` | L2089-L2092 | `src/ui/tabs_and_navigation.rs` | `context_save_link__click` | `ported` |
+| `method` | `ContextCopyLink_Click` | L2093-L2093 | `src/ui/tabs_and_navigation.rs` | `context_copy_link__click` | `ported` |
+| `method` | `ContextOpenImage_Click` | L2094-L2094 | `src/ui/tabs_and_navigation.rs` | `context_open_image__click` | `ported` |
+| `method` | `ContextSaveImage_Click` | L2095-L2098 | `src/ui/tabs_and_navigation.rs` | `context_save_image__click` | `ported` |
+| `method` | `ContextCopyImage_Click` | L2099-L2099 | `src/ui/tabs_and_navigation.rs` | `context_copy_image__click` | `ported` |
+| `method` | `ContextCopySelection_Click` | L2100-L2100 | `src/ui/tabs_and_navigation.rs` | `context_copy_selection__click` | `ported` |
+| `method` | `ContextUndo_Click` | L2101-L2101 | `src/ui/tabs_and_navigation.rs` | `context_undo__click` | `ported` |
+| `method` | `ContextCut_Click` | L2102-L2106 | `src/ui/tabs_and_navigation.rs` | `context_cut__click` | `ported` |
+| `method` | `ContextDelete_Click` | L2107-L2107 | `src/ui/tabs_and_navigation.rs` | `context_delete__click` | `ported` |
+| `method` | `ContextPaste_Click` | L2108-L2120 | `src/ui/tabs_and_navigation.rs` | `context_paste__click` | `ported` |
+| `method` | `ContextSearchSelection_Click` | L2121-L2125 | `src/ui/tabs_and_navigation.rs` | `context_search_selection__click` | `ported` |
+| `method` | `ContextReadAloudSelection_Click` | L2126-L2126 | `src/ui/tabs_and_navigation.rs` | `context_read_aloud_selection__click` | `ported` |
+| `method` | `ContextReadAloud_Click` | L2127-L2127 | `src/ui/tabs_and_navigation.rs` | `context_read_aloud__click` | `ported` |
+| `method` | `ContextBack_Click` | L2128-L2128 | `src/ui/tabs_and_navigation.rs` | `context_back__click` | `ported` |
+| `method` | `ContextForward_Click` | L2129-L2129 | `src/ui/tabs_and_navigation.rs` | `context_forward__click` | `ported` |
+| `method` | `ContextRefresh_Click` | L2130-L2130 | `src/ui/tabs_and_navigation.rs` | `context_refresh__click` | `ported` |
+| `method` | `ContextSavePage_Click` | L2131-L2131 | `src/ui/tabs_and_navigation.rs` | `context_save_page__click` | `ported` |
+| `method` | `ContextPrint_Click` | L2132-L2132 | `src/ui/tabs_and_navigation.rs` | `context_print__click` | `ported` |
+| `method` | `ContextSelectAll_Click` | L2133-L2137 | `src/ui/tabs_and_navigation.rs` | `context_select_all__click` | `ported` |
+| `method` | `ContextViewSource_Click` | L2138-L2139 | `src/ui/tabs_and_navigation.rs` | `context_view_source__click` | `ported` |
+| `method` | `ExecuteContextEditCommandAsync` | L2140-L2149 | `src/ui/tabs_and_navigation.rs` | `execute_context_edit_command_async` | `ported` |
+| `method` | `CopyContextText` | L2150-L2163 | `src/ui/tabs_and_navigation.rs` | `copy_context_text` | `ported` |
+| `method` | `UpdateChrome` | L2164-L2199 | `src/ui/tabs_and_navigation.rs` | `update_chrome` | `ported` |
+| `method` | `AddHistory` | L2200-L2204 | `src/ui/tabs_and_navigation.rs` | `add_history` | `ported` |
+| `method` | `ReplaceItems` | L2205-L2211 | `src/ui/tabs_and_navigation.rs` | `replace_items` | `ported` |
+| `method` | `IsFavorite` | L2212-L2213 | `src/ui/tabs_and_navigation.rs` | `is_favorite` | `ported` |
+| `method` | `RebuildFavoritesBar` | L2214-L2311 | `src/ui/tabs_and_navigation.rs` | `rebuild_favorites_bar` | `ported` |
+| `method` | `NewTab_Click` | L2312-L2317 | `src/ui/tabs_and_navigation.rs` | `new_tab__click` | `ported` |
+| `method` | `Back_Click` | L2318-L2345 | `src/ui/tabs_and_navigation.rs` | `back__click` | `ported` |
+| `method` | `Forward_Click` | L2346-L2346 | `src/ui/tabs_and_navigation.rs` | `forward__click` | `ported` |
+| `method` | `Home_Click` | L2347-L2347 | `src/ui/tabs_and_navigation.rs` | `home__click` | `ported` |
+| `method` | `Refresh_Click` | L2348-L2360 | `src/ui/tabs_and_navigation.rs` | `refresh__click` | `ported` |
+| `method` | `AddressBox_KeyDown` | L2361-L2420 | `src/ui/tabs_and_navigation.rs` | `address_box__key_down` | `ported` |
+| `method` | `AddressBox_GotFocus` | L2421-L2431 | `src/ui/tabs_and_navigation.rs` | `address_box__got_focus` | `ported` |
+| `method` | `FocusAddressBar` | L2432-L2441 | `src/ui/tabs_and_navigation.rs` | `focus_address_bar` | `ported` |
+| `method` | `AddressBox_TextChanged` | L2442-L2448 | `src/ui/tabs_and_navigation.rs` | `address_box__text_changed` | `ported` |
+| `method` | `AddressBox_LostFocus` | L2449-L2457 | `src/ui/tabs_and_navigation.rs` | `address_box__lost_focus` | `ported` |
+| `method` | `UpdateAddressBoxFocusColors` | L2458-L2469 | `src/ui/tabs_and_navigation.rs` | `update_address_box_focus_colors` | `ported` |
+| `method` | `OmniboxList_ItemClick` | L2470-L2474 | `src/ui/tabs_and_navigation.rs` | `omnibox_list__item_click` | `ported` |
+| `method` | `AddressBarHost_SizeChanged` | L2475-L2479 | `src/ui/tabs_and_navigation.rs` | `address_bar_host__size_changed` | `ported` |
+| `method` | `RefreshOmniboxSuggestions` | L2480-L2617 | `src/ui/tabs_and_navigation.rs` | `refresh_omnibox_suggestions` | `ported` |
+| `method` | `ScoreOmniboxMatch` | L2618-L2646 | `src/ui/hub_reading_pdf.rs` | `score_omnibox_match` | `ported` |
+| `method` | `LooksLikeDirectAddressInput` | L2647-L2656 | `src/ui/hub_reading_pdf.rs` | `looks_like_direct_address_input` | `ported` |
+| `method` | `OmniboxAddressKey` | L2657-L2664 | `src/ui/hub_reading_pdf.rs` | `omnibox_address_key` | `ported` |
+| `method` | `DisplayOmniboxAddress` | L2665-L2673 | `src/ui/hub_reading_pdf.rs` | `display_omnibox_address` | `ported` |
+| `method` | `MoveOmniboxSelection` | L2674-L2691 | `src/ui/hub_reading_pdf.rs` | `move_omnibox_selection` | `ported` |
+| `method` | `ActivateOmniboxSuggestion` | L2692-L2718 | `src/ui/hub_reading_pdf.rs` | `activate_omnibox_suggestion` | `ported` |
+| `method` | `DeleteHistorySuggestion` | L2719-L2727 | `src/ui/hub_reading_pdf.rs` | `delete_history_suggestion` | `ported` |
+| `method` | `PositionOmniboxPopup` | L2728-L2747 | `src/ui/hub_reading_pdf.rs` | `position_omnibox_popup` | `ported` |
+| `method` | `DismissOmniboxSelectionPreview` | L2748-L2756 | `src/ui/hub_reading_pdf.rs` | `dismiss_omnibox_selection_preview` | `ported` |
+| `method` | `CloseOmniboxPopup` | L2757-L2765 | `src/ui/hub_reading_pdf.rs` | `close_omnibox_popup` | `ported` |
+| `method` | `SetAddressBoxText` | L2766-L2772 | `src/ui/hub_reading_pdf.rs` | `set_address_box_text` | `ported` |
+| `method` | `IsInsideOmnibox` | L2773-L2782 | `src/ui/hub_reading_pdf.rs` | `is_inside_omnibox` | `ported` |
+| `method` | `FocusCurrentContent` | L2783-L2790 | `src/ui/hub_reading_pdf.rs` | `focus_current_content` | `ported` |
+| `method` | `SecurityFlyout_Opening` | L2791-L2843 | `src/ui/hub_reading_pdf.rs` | `security_flyout__opening` | `ported` |
+| `method` | `FavoriteFlyout_Opening` | L2844-L2861 | `src/ui/hub_reading_pdf.rs` | `favorite_flyout__opening` | `ported` |
+| `method` | `Favorite_Click` | L2862-L2867 | `src/ui/hub_reading_pdf.rs` | `favorite__click` | `ported` |
+| `method` | `SaveFavorite_Click` | L2868-L2891 | `src/ui/hub_reading_pdf.rs` | `save_favorite__click` | `ported` |
+| `method` | `RemoveFavorite_Click` | L2892-L2903 | `src/ui/hub_reading_pdf.rs` | `remove_favorite__click` | `ported` |
+| `method` | `ToggleReadingList_Click` | L2904-L2920 | `src/ui/hub_reading_pdf.rs` | `toggle_reading_list__click` | `ported` |
+| `method` | `CloseFavoriteFlyout_Click` | L2921-L2922 | `src/ui/hub_reading_pdf.rs` | `close_favorite_flyout__click` | `ported` |
+| `method` | `ReadingView_Click` | L2923-L2958 | `src/ui/hub_reading_pdf.rs` | `reading_view__click` | `ported` |
+| `method` | `ReadAloud_Click` | L2959-L2964 | `src/ui/hub_reading_pdf.rs` | `read_aloud__click` | `ported` |
+| `method` | `StartReadAloudAsync` | L2965-L3011 | `src/ui/hub_reading_pdf.rs` | `start_read_aloud_async` | `ported` |
+| `method` | `EnsureReadAloudSynthesizer` | L3012-L3030 | `src/ui/hub_reading_pdf.rs` | `ensure_read_aloud_synthesizer` | `ported` |
+| `method` | `AddSpeechSegments` | L3031-L3063 | `src/ui/hub_reading_pdf.rs` | `add_speech_segments` | `ported` |
+| `method` | `SpeakCurrentSegmentAsync` | L3064-L3104 | `src/ui/hub_reading_pdf.rs` | `speak_current_segment_async` | `ported` |
+| `method` | `ReadAloudPrevious_Click` | L3105-L3111 | `src/ui/hub_reading_pdf.rs` | `read_aloud_previous__click` | `ported` |
+| `method` | `ReadAloudNext_Click` | L3112-L3122 | `src/ui/hub_reading_pdf.rs` | `read_aloud_next__click` | `ported` |
+| `method` | `ReadAloudPlayPause_Click` | L3123-L3149 | `src/ui/hub_reading_pdf.rs` | `read_aloud_play_pause__click` | `ported` |
+| `method` | `ReadAloudPlayer_MediaEnded` | L3150-L3160 | `src/ui/hub_reading_pdf.rs` | `read_aloud_player__media_ended` | `ported` |
+| `method` | `ReadAloudPlayer_MediaFailed` | L3161-L3168 | `src/ui/hub_reading_pdf.rs` | `read_aloud_player__media_failed` | `ported` |
+| `method` | `ReadAloudRateSlider_ValueChanged` | L3169-L3176 | `src/ui/hub_reading_pdf.rs` | `read_aloud_rate_slider__value_changed` | `ported` |
+| `method` | `ReadAloudVoiceBox_SelectionChanged` | L3177-L3183 | `src/ui/hub_reading_pdf.rs` | `read_aloud_voice_box__selection_changed` | `ported` |
+| `method` | `CloseReadAloud_Click` | L3184-L3185 | `src/ui/hub_reading_pdf.rs` | `close_read_aloud__click` | `ported` |
+| `method` | `CompleteReadAloud` | L3186-L3195 | `src/ui/hub_reading_pdf.rs` | `complete_read_aloud` | `ported` |
+| `method` | `StopReadAloud` | L3196-L3217 | `src/ui/hub_reading_pdf.rs` | `stop_read_aloud` | `ported` |
+| `method` | `ReleaseReadAloudStream` | L3218-L3224 | `src/ui/hub_reading_pdf.rs` | `release_read_aloud_stream` | `ported` |
+| `method` | `UpdateReadAloudChrome` | L3225-L3234 | `src/ui/hub_reading_pdf.rs` | `update_read_aloud_chrome` | `ported` |
+| `method` | `HighlightReadAloudElementAsync` | L3235-L3248 | `src/ui/hub_reading_pdf.rs` | `highlight_read_aloud_element_async` | `ported` |
+| `method` | `Hub_Click` | L3249-L3255 | `src/ui/hub_reading_pdf.rs` | `hub__click` | `ported` |
+| `method` | `Favorites_Click` | L3256-L3256 | `src/ui/hub_reading_pdf.rs` | `favorites__click` | `ported` |
+| `method` | `ReadingList_Click` | L3257-L3257 | `src/ui/hub_reading_pdf.rs` | `reading_list__click` | `ported` |
+| `method` | `Books_Click` | L3258-L3258 | `src/ui/hub_reading_pdf.rs` | `books__click` | `ported` |
+| `method` | `History_Click` | L3259-L3259 | `src/ui/hub_reading_pdf.rs` | `history__click` | `ported` |
+| `method` | `Downloads_Click` | L3260-L3260 | `src/ui/hub_reading_pdf.rs` | `downloads__click` | `ported` |
+| `method` | `ShowSetAsideTabs_Click` | L3261-L3270 | `src/ui/hub_reading_pdf.rs` | `show_set_aside_tabs__click` | `ported` |
+| `method` | `SetTabsAside_Click` | L3271-L3306 | `src/ui/hub_reading_pdf.rs` | `set_tabs_aside__click` | `ported` |
+| `method` | `ShowTabs_Click` | L3307-L3321 | `src/ui/hub_reading_pdf.rs` | `show_tabs__click` | `ported` |
+| `method` | `HideTabPreviews` | L3322-L3333 | `src/ui/hub_reading_pdf.rs` | `hide_tab_previews` | `ported` |
+| `method` | `RebuildTabPreviewCards` | L3334-L3446 | `src/ui/hub_reading_pdf.rs` | `rebuild_tab_preview_cards` | `ported` |
+| `method` | `CreateTabFavicon` | L3447-L3476 | `src/ui/hub_reading_pdf.rs` | `create_tab_favicon` | `ported` |
+| `method` | `RefreshTabPreviewImagesAsync` | L3477-L3485 | `src/ui/hub_reading_pdf.rs` | `refresh_tab_preview_images_async` | `ported` |
+| `method` | `CaptureTabPreviewAsync` | L3486-L3541 | `src/ui/hub_reading_pdf.rs` | `capture_tab_preview_async` | `ported` |
+| `method` | `CaptureElementImageAsync` | L3542-L3562 | `src/ui/hub_reading_pdf.rs` | `capture_element_image_async` | `ported` |
+| `method` | `BuildTabContextMenu` | L3563-L3579 | `src/ui/hub_reading_pdf.rs` | `build_tab_context_menu` | `ported` |
+| `method` | `CreateTabContextItem` | L3580-L3591 | `src/ui/hub_reading_pdf.rs` | `create_tab_context_item` | `ported` |
+| `method` | `DuplicateTab` | L3592-L3606 | `src/ui/hub_reading_pdf.rs` | `duplicate_tab` | `ported` |
+| `method` | `ReloadTab` | L3607-L3615 | `src/ui/hub_reading_pdf.rs` | `reload_tab` | `ported` |
+| `method` | `TogglePinnedTab` | L3616-L3627 | `src/ui/hub_reading_pdf.rs` | `toggle_pinned_tab` | `ported` |
+| `method` | `MoveTabToNewWindowAsync` | L3628-L3635 | `src/ui/hub_reading_pdf.rs` | `move_tab_to_new_window_async` | `ported` |
+| `method` | `CloseOtherTabs` | L3636-L3642 | `src/ui/hub_reading_pdf.rs` | `close_other_tabs` | `ported` |
+| `method` | `CloseTabsToRight` | L3643-L3650 | `src/ui/hub_reading_pdf.rs` | `close_tabs_to_right` | `ported` |
+| `method` | `ReopenClosedTab` | L3651-L3655 | `src/ui/hub_reading_pdf.rs` | `reopen_closed_tab` | `ported` |
+| `method` | `OpenHub` | L3656-L3686 | `src/ui/hub_reading_pdf.rs` | `open_hub` | `ported` |
+| `method` | `UpdateHubPresentation` | L3687-L3752 | `src/ui/hub_reading_pdf.rs` | `update_hub_presentation` | `ported` |
+| `method` | `ApplyDownloadSnapshots` | L3753-L3788 | `src/ui/hub_reading_pdf.rs` | `apply_download_snapshots` | `ported` |
+| `method` | `MergeDownloadCollection` | L3789-L3822 | `src/ui/hub_reading_pdf.rs` | `merge_download_collection` | `ported` |
+| `method` | `UpdateDownloadShelf` | L3823-L3872 | `src/ui/hub_reading_pdf.rs` | `update_download_shelf` | `ported` |
+| `method` | `ConfigureDownloadShelfActionButtons` | L3873-L3884 | `src/ui/hub_reading_pdf.rs` | `configure_download_shelf_action_buttons` | `ported` |
+| `method` | `UpdateDownloadShelfLayout` | L3885-L3917 | `src/ui/hub_reading_pdf.rs` | `update_download_shelf_layout` | `ported` |
+| `method` | `UpdateLegacySupportLayout` | L3918-L3948 | `src/ui/hub_reading_pdf.rs` | `update_legacy_support_layout` | `ported` |
+| `method` | `HubNavigationToggle_Click` | L3949-L3964 | `src/ui/hub_reading_pdf.rs` | `hub_navigation_toggle__click` | `ported` |
+| `method` | `SetHubExpanded` | L3965-L3972 | `src/ui/hub_reading_pdf.rs` | `set_hub_expanded` | `ported` |
+| `method` | `IsHubEffectivelyExpanded` | L3973-L3978 | `src/ui/hub_reading_pdf.rs` | `is_hub_effectively_expanded` | `ported` |
+| `method` | `ApplyHubExpansionVisual` | L3979-L3988 | `src/ui/hub_reading_pdf.rs` | `apply_hub_expansion_visual` | `ported` |
+| `method` | `HubPin_Click` | L3989-L3998 | `src/ui/hub_reading_pdf.rs` | `hub_pin__click` | `ported` |
+| `method` | `SetHubPinned` | L3999-L4007 | `src/ui/hub_reading_pdf.rs` | `set_hub_pinned` | `ported` |
+| `method` | `CanDockHub` | L4008-L4013 | `src/ui/hub_reading_pdf.rs` | `can_dock_hub` | `ported` |
+| `method` | `GetDockedPaneWidth` | L4014-L4020 | `src/ui/hub_reading_pdf.rs` | `get_docked_pane_width` | `ported` |
+| `method` | `ApplyHubPinLayout` | L4021-L4039 | `src/ui/hub_reading_pdf.rs` | `apply_hub_pin_layout` | `ported` |
+| `method` | `ClearHub_Click` | L4040-L4058 | `src/ui/hub_reading_pdf.rs` | `clear_hub__click` | `ported` |
+| `method` | `HubList_ItemClick` | L4059-L4093 | `src/ui/hub_reading_pdf.rs` | `hub_list__item_click` | `ported` |
+| `method` | `ClosePane_Click` | L4094-L4095 | `src/ui/hub_reading_pdf.rs` | `close_pane__click` | `ported` |
+| `method` | `UpdateSidePaneWidth` | L4096-L4103 | `src/ui/hub_reading_pdf.rs` | `update_side_pane_width` | `ported` |
+| `method` | `EnsurePinnedHubFits` | L4104-L4116 | `src/ui/hub_reading_pdf.rs` | `ensure_pinned_hub_fits` | `ported` |
+| `method` | `UpdateSettingsLayout` | L4117-L4136 | `src/ui/hub_reading_pdf.rs` | `update_settings_layout` | `ported` |
+| `method` | `PositionSidePane` | L4137-L4150 | `src/ui/hub_reading_pdf.rs` | `position_side_pane` | `ported` |
+| `method` | `PositionLegacySupportPopup` | L4151-L4160 | `src/ui/hub_reading_pdf.rs` | `position_legacy_support_popup` | `ported` |
+| `method` | `GetDownloadShelfInset` | L4161-L4166 | `src/ui/hub_reading_pdf.rs` | `get_download_shelf_inset` | `ported` |
+| `method` | `GetLegacySupportHeight` | L4167-L4172 | `src/ui/hub_reading_pdf.rs` | `get_legacy_support_height` | `ported` |
+| `method` | `BottomNotification_SizeChanged` | L4173-L4177 | `src/ui/hub_reading_pdf.rs` | `bottom_notification__size_changed` | `ported` |
+| `method` | `UpdateBottomNotificationPositions` | L4178-L4183 | `src/ui/hub_reading_pdf.rs` | `update_bottom_notification_positions` | `ported` |
+| `method` | `UpdateLegacySupportPopup` | L4184-L4193 | `src/ui/hub_reading_pdf.rs` | `update_legacy_support_popup` | `ported` |
+| `method` | `DismissLegacySupport_Click` | L4194-L4202 | `src/ui/hub_reading_pdf.rs` | `dismiss_legacy_support__click` | `ported` |
+| `method` | `DownloadModernEdge_Click` | L4203-L4209 | `src/ui/hub_reading_pdf.rs` | `download_modern_edge__click` | `ported` |
+| `method` | `More_Click` | L4210-L4215 | `src/ui/hub_reading_pdf.rs` | `more__click` | `ported` |
+| `method` | `MoreMenu_Opened` | L4216-L4220 | `src/ui/hub_reading_pdf.rs` | `more_menu__opened` | `ported` |
+| `method` | `MoreMenu_Closed` | L4221-L4226 | `src/ui/hub_reading_pdf.rs` | `more_menu__closed` | `ported` |
+| `method` | `MoreSubmenu_Opened` | L4227-L4231 | `src/ui/hub_reading_pdf.rs` | `more_submenu__opened` | `ported` |
+| `method` | `MoreSubmenu_Closed` | L4232-L4236 | `src/ui/hub_reading_pdf.rs` | `more_submenu__closed` | `ported` |
+| `method` | `HideOpenFlyoutAsync` | L4237-L4259 | `src/ui/hub_reading_pdf.rs` | `hide_open_flyout_async` | `ported` |
+| `method` | `DismissActiveMoreSubmenuAsync` | L4260-L4267 | `src/ui/hub_reading_pdf.rs` | `dismiss_active_more_submenu_async` | `ported` |
+| `method` | `FindKeyboardAccelerator_Invoked` | L4268-L4274 | `src/ui/hub_reading_pdf.rs` | `find_keyboard_accelerator__invoked` | `ported` |
+| `method` | `Find_Click` | L4275-L4276 | `src/ui/hub_reading_pdf.rs` | `find__click` | `ported` |
+| `method` | `OpenFindBar` | L4277-L4298 | `src/ui/hub_reading_pdf.rs` | `open_find_bar` | `ported` |
+| `method` | `FocusFindBoxAsync` | L4299-L4315 | `src/ui/hub_reading_pdf.rs` | `focus_find_box_async` | `ported` |
+| `method` | `CloseFind_Click` | L4316-L4333 | `src/ui/hub_reading_pdf.rs` | `close_find__click` | `ported` |
+| `method` | `FindNext_Click` | L4334-L4334 | `src/ui/hub_reading_pdf.rs` | `find_next__click` | `ported` |
+| `method` | `FindPrevious_Click` | L4335-L4335 | `src/ui/hub_reading_pdf.rs` | `find_previous__click` | `ported` |
+| `method` | `FindBox_TextChanged` | L4336-L4341 | `src/ui/hub_reading_pdf.rs` | `find_box__text_changed` | `ported` |
+| `method` | `FindBox_KeyDown` | L4342-L4356 | `src/ui/hub_reading_pdf.rs` | `find_box__key_down` | `ported` |
+| `method` | `TryBeginFindOperationAsync` | L4357-L4369 | `src/ui/hub_reading_pdf.rs` | `try_begin_find_operation_async` | `ported` |
+| `method` | `InitializeFindAsync` | L4370-L4448 | `src/ui/hub_reading_pdf.rs` | `initialize_find_async` | `ported` |
+| `method` | `FindOnPageAsync` | L4449-L4493 | `src/ui/hub_reading_pdf.rs` | `find_on_page_async` | `ported` |
+| `method` | `ClearFindHighlightsAsync` | L4494-L4506 | `src/ui/hub_reading_pdf.rs` | `clear_find_highlights_async` | `ported` |
+| `method` | `ClearFindHighlightsAndRevealAsync` | L4507-L4523 | `src/ui/hub_reading_pdf.rs` | `clear_find_highlights_and_reveal_async` | `ported` |
+| `method` | `TryParseFindResult` | L4524-L4536 | `src/ui/hub_reading_pdf.rs` | `try_parse_find_result` | `ported` |
+| `method` | `BuildClearFindHighlightsScript` | L4537-L4545 | `src/ui/hub_reading_pdf.rs` | `build_clear_find_highlights_script` | `ported` |
+| `method` | `BuildFindInitializationScript` | L4546-L4562 | `src/ui/hub_reading_pdf.rs` | `build_find_initialization_script` | `ported` |
+| `method` | `BuildFindNavigationScript` | L4563-L4570 | `src/ui/hub_reading_pdf.rs` | `build_find_navigation_script` | `ported` |
+| `method` | `UpdateFindStatus` | L4571-L4580 | `src/ui/hub_reading_pdf.rs` | `update_find_status` | `ported` |
+| `method` | `ZoomIn_Click` | L4581-L4581 | `src/ui/hub_reading_pdf.rs` | `zoom_in__click` | `ported` |
+| `method` | `ZoomOut_Click` | L4582-L4582 | `src/ui/hub_reading_pdf.rs` | `zoom_out__click` | `ported` |
+| `method` | `ResetZoom_Click` | L4583-L4595 | `src/ui/hub_reading_pdf.rs` | `reset_zoom__click` | `ported` |
+| `method` | `ChangeZoom` | L4596-L4608 | `src/ui/hub_reading_pdf.rs` | `change_zoom` | `ported` |
+| `method` | `ApplyZoomAsync` | L4609-L4620 | `src/ui/hub_reading_pdf.rs` | `apply_zoom_async` | `ported` |
+| `method` | `LooksLikePdf` | L4621-L4627 | `src/ui/hub_reading_pdf.rs` | `looks_like_pdf` | `ported` |
+| `method` | `OpenFile_Click` | L4628-L4646 | `src/ui/hub_reading_pdf.rs` | `open_file__click` | `ported` |
+| `method` | `OpenStoredFileAsync` | L4647-L4664 | `src/ui/hub_reading_pdf.rs` | `open_stored_file_async` | `ported` |
+| `method` | `OpenLocalFileAsync` | L4665-L4729 | `src/ui/hub_reading_pdf.rs` | `open_local_file_async` | `ported` |
+| `method` | `OpenLocalPdfAsync` | L4730-L4793 | `src/ui/hub_reading_pdf.rs` | `open_local_pdf_async` | `ported` |
+| `method` | `ClearLocalFileState` | L4794-L4813 | `src/ui/hub_reading_pdf.rs` | `clear_local_file_state` | `ported` |
+| `method` | `OpenPdfAsync` | L4814-L4905 | `src/ui/hub_reading_pdf.rs` | `open_pdf_async` | `ported` |
+| `method` | `ShowPdfTab` | L4906-L4923 | `src/ui/hub_reading_pdf.rs` | `show_pdf_tab` | `ported` |
+| `method` | `HidePdfSurface` | L4924-L4935 | `src/ui/hub_reading_pdf.rs` | `hide_pdf_surface` | `ported` |
+| `method` | `ClearPdfState` | L4936-L4964 | `src/ui/hub_reading_pdf.rs` | `clear_pdf_state` | `ported` |
+| `method` | `CalculatePdfFitZoom` | L4965-L4979 | `src/ui/hub_reading_pdf.rs` | `calculate_pdf_fit_zoom` | `ported` |
+| `method` | `BuildPdfPages` | L4980-L5061 | `src/ui/hub_reading_pdf.rs` | `build_pdf_pages` | `ported` |
+| `method` | `RenderVisiblePdfPagesAsync` | L5062-L5114 | `src/ui/hub_reading_pdf.rs` | `render_visible_pdf_pages_async` | `ported` |
+| `method` | `RenderPdfPageAsync` | L5115-L5151 | `src/ui/hub_reading_pdf.rs` | `render_pdf_page_async` | `ported` |
+| `method` | `GetPdfRasterScale` | L5152-L5157 | `src/ui/hub_reading_pdf.rs` | `get_pdf_raster_scale` | `ported` |
+| `method` | `TrimPdfPageCache` | L5158-L5179 | `src/ui/hub_reading_pdf.rs` | `trim_pdf_page_cache` | `ported` |
+| `method` | `SetPdfZoom` | L5180-L5191 | `src/ui/hub_reading_pdf.rs` | `set_pdf_zoom` | `ported` |
+| `method` | `UpdatePdfToolbar` | L5192-L5203 | `src/ui/hub_reading_pdf.rs` | `update_pdf_toolbar` | `ported` |
+| `method` | `GoToPdfPage` | L5204-L5221 | `src/ui/hub_reading_pdf.rs` | `go_to_pdf_page` | `ported` |
+| `method` | `PdfScrollViewer_ViewChanged` | L5222-L5228 | `src/ui/hub_reading_pdf.rs` | `pdf_scroll_viewer__view_changed` | `ported` |
+| `method` | `PdfSurface_SizeChanged` | L5229-L5242 | `src/ui/hub_reading_pdf.rs` | `pdf_surface__size_changed` | `ported` |
+| `method` | `PdfPreviousPage_Click` | L5243-L5243 | `src/ui/hub_reading_pdf.rs` | `pdf_previous_page__click` | `ported` |
+| `method` | `PdfNextPage_Click` | L5244-L5244 | `src/ui/hub_reading_pdf.rs` | `pdf_next_page__click` | `ported` |
+| `method` | `PdfPageBox_KeyDown` | L5245-L5251 | `src/ui/hub_reading_pdf.rs` | `pdf_page_box__key_down` | `ported` |
+| `method` | `PdfZoomOut_Click` | L5252-L5252 | `src/ui/hub_reading_pdf.rs` | `pdf_zoom_out__click` | `ported` |
+| `method` | `PdfZoomIn_Click` | L5253-L5253 | `src/ui/hub_reading_pdf.rs` | `pdf_zoom_in__click` | `ported` |
+| `method` | `PdfActualSize_Click` | L5254-L5254 | `src/ui/hub_reading_pdf.rs` | `pdf_actual_size__click` | `ported` |
+| `method` | `PdfFit_Click` | L5255-L5260 | `src/ui/hub_reading_pdf.rs` | `pdf_fit__click` | `ported` |
+| `method` | `PdfRotate_Click` | L5261-L5261 | `src/ui/hub_reading_pdf.rs` | `pdf_rotate__click` | `ported` |
+| `method` | `RotatePdf` | L5262-L5272 | `src/ui/hub_reading_pdf.rs` | `rotate_pdf` | `ported` |
+| `method` | `PdfSave_Click` | L5273-L5289 | `src/ui/hub_reading_pdf.rs` | `pdf_save__click` | `ported` |
+| `method` | `PdfPrint_Click` | L5290-L5301 | `src/ui/hub_reading_pdf.rs` | `pdf_print__click` | `ported` |
+| `method` | `WebNote_Click` | L5302-L5347 | `src/ui/notes_print_settings.rs` | `web_note__click` | `ported` |
+| `method` | `SaveNote_Click` | L5348-L5374 | `src/ui/notes_print_settings.rs` | `save_note__click` | `ported` |
+| `method` | `ExitNote_Click` | L5375-L5376 | `src/ui/notes_print_settings.rs` | `exit_note__click` | `ported` |
+| `method` | `ExitNoteMode` | L5377-L5393 | `src/ui/notes_print_settings.rs` | `exit_note_mode` | `ported` |
+| `method` | `Share_Click` | L5394-L5399 | `src/ui/notes_print_settings.rs` | `share__click` | `ported` |
+| `method` | `ShareManager_DataRequested` | L5400-L5409 | `src/ui/notes_print_settings.rs` | `share_manager__data_requested` | `ported` |
+| `method` | `SavePage_Click` | L5410-L5440 | `src/ui/notes_print_settings.rs` | `save_page__click` | `ported` |
+| `method` | `ViewSource_Click` | L5441-L5467 | `src/ui/notes_print_settings.rs` | `view_source__click` | `ported` |
+| `method` | `SaveLocalFileCopyAsync` | L5468-L5489 | `src/ui/notes_print_settings.rs` | `save_local_file_copy_async` | `ported` |
+| `method` | `ViewLocalSourceAsync` | L5490-L5505 | `src/ui/notes_print_settings.rs` | `view_local_source_async` | `ported` |
+| `method` | `ViewSourceAsync` | L5506-L5572 | `src/ui/notes_print_settings.rs` | `view_source_async` | `ported` |
+| `method` | `IsSourceDestinationLive` | L5573-L5579 | `src/ui/notes_print_settings.rs` | `is_source_destination_live` | `ported` |
+| `method` | `IsSameHttpDocument` | L5580-L5587 | `src/ui/notes_print_settings.rs` | `is_same_http_document` | `ported` |
+| `method` | `OpenSourceDocument` | L5588-L5644 | `src/ui/notes_print_settings.rs` | `open_source_document` | `ported` |
+| `method` | `BuildSourceViewerHtml` | L5645-L5657 | `src/ui/notes_print_settings.rs` | `build_source_viewer_html` | `ported` |
+| `method` | `RegisterForPrinting` | L5658-L5678 | `src/ui/notes_print_settings.rs` | `register_for_printing` | `ported` |
+| `method` | `UnregisterForPrinting` | L5679-L5700 | `src/ui/notes_print_settings.rs` | `unregister_for_printing` | `ported` |
+| `method` | `PrintManager_PrintTaskRequested` | L5701-L5727 | `src/ui/notes_print_settings.rs` | `print_manager__print_task_requested` | `ported` |
+| `method` | `PrintDocument_Paginate` | L5728-L5734 | `src/ui/notes_print_settings.rs` | `print_document__paginate` | `ported` |
+| `method` | `PrintDocument_GetPreviewPage` | L5735-L5740 | `src/ui/notes_print_settings.rs` | `print_document__get_preview_page` | `ported` |
+| `method` | `PrintDocument_AddPages` | L5741-L5747 | `src/ui/notes_print_settings.rs` | `print_document__add_pages` | `ported` |
+| `method` | `BuildPrintPage` | L5748-L5817 | `src/ui/notes_print_settings.rs` | `build_print_page` | `ported` |
+| `method` | `ClearPrintVisual` | L5818-L5823 | `src/ui/notes_print_settings.rs` | `clear_print_visual` | `ported` |
+| `method` | `RemovePrintPageVisual` | L5824-L5829 | `src/ui/notes_print_settings.rs` | `remove_print_page_visual` | `ported` |
+| `method` | `PreparePrintPreviewAsync` | L5830-L5863 | `src/ui/notes_print_settings.rs` | `prepare_print_preview_async` | `ported` |
+| `method` | `Print_Click` | L5864-L5927 | `src/ui/notes_print_settings.rs` | `print__click` | `ported` |
+| `method` | `WriteDebugPrintReportAsync` | L5928-L5938 | `src/ui/notes_print_settings.rs` | `write_debug_print_report_async` | `ported` |
+| `method` | `FullScreen_Click` | L5939-L5944 | `src/ui/notes_print_settings.rs` | `full_screen__click` | `ported` |
+| `method` | `EnterFullScreen` | L5945-L5960 | `src/ui/notes_print_settings.rs` | `enter_full_screen` | `ported` |
+| `method` | `ExitFullScreen` | L5961-L5973 | `src/ui/notes_print_settings.rs` | `exit_full_screen` | `ported` |
+| `method` | `Settings_Click` | L5974-L6005 | `src/ui/notes_print_settings.rs` | `settings__click` | `ported` |
+| `method` | `SettingsSection_Click` | L6006-L6010 | `src/ui/notes_print_settings.rs` | `settings_section__click` | `ported` |
+| `method` | `SettingsCompactSectionBox_SelectionChanged` | L6011-L6016 | `src/ui/notes_print_settings.rs` | `settings_compact_section_box__selection_changed` | `ported` |
+| `method` | `ShowSettingsSection` | L6017-L6031 | `src/ui/notes_print_settings.rs` | `show_settings_section` | `ported` |
+| `method` | `StartupModeBox_SelectionChanged` | L6032-L6037 | `src/ui/notes_print_settings.rs` | `startup_mode_box__selection_changed` | `ported` |
+| `method` | `NewTabModeBox_SelectionChanged` | L6038-L6042 | `src/ui/notes_print_settings.rs` | `new_tab_mode_box__selection_changed` | `ported` |
+| `method` | `ThemeBox_SelectionChanged` | L6043-L6047 | `src/ui/notes_print_settings.rs` | `theme_box__selection_changed` | `ported` |
+| `method` | `SearchProviderBox_SelectionChanged` | L6048-L6055 | `src/ui/notes_print_settings.rs` | `search_provider_box__selection_changed` | `ported` |
+| `method` | `SettingsToggle_Toggled` | L6056-L6060 | `src/ui/notes_print_settings.rs` | `settings_toggle__toggled` | `ported` |
+| `method` | `SettingsTextBox_LostFocus` | L6061-L6065 | `src/ui/notes_print_settings.rs` | `settings_text_box__lost_focus` | `ported` |
+| `method` | `SidePanePopup_Closed` | L6066-L6073 | `src/ui/notes_print_settings.rs` | `side_pane_popup__closed` | `ported` |
+| `method` | `UpdateSettingsDependentControls` | L6074-L6079 | `src/ui/notes_print_settings.rs` | `update_settings_dependent_controls` | `ported` |
+| `method` | `SaveSettingsFromControls` | L6080-L6121 | `src/ui/notes_print_settings.rs` | `save_settings_from_controls` | `ported` |
+| `method` | `SearchProviderFromTemplate` | L6122-L6130 | `src/ui/notes_print_settings.rs` | `search_provider_from_template` | `ported` |
+| `method` | `SearchTemplateForProvider` | L6131-L6140 | `src/ui/notes_print_settings.rs` | `search_template_for_provider` | `ported` |
+| `method` | `ApplyHomeButtonVisibility` | L6141-L6145 | `src/ui/notes_print_settings.rs` | `apply_home_button_visibility` | `ported` |
+| `method` | `UpdateAdaptiveChrome` | L6146-L6198 | `src/ui/notes_print_settings.rs` | `update_adaptive_chrome` | `ported` |
+| `method` | `OpenProxySettings_Click` | L6199-L6204 | `src/ui/notes_print_settings.rs` | `open_proxy_settings__click` | `ported` |
+| `method` | `ClearData_Click` | L6205-L6222 | `src/ui/notes_print_settings.rs` | `clear_data__click` | `ported` |
+| `method` | `ToggleHomeToolbar_Click` | L6223-L6227 | `src/ui/notes_print_settings.rs` | `toggle_home_toolbar__click` | `ported` |
+| `method` | `ToggleHomeToolbarAsync` | L6228-L6235 | `src/ui/notes_print_settings.rs` | `toggle_home_toolbar_async` | `ported` |
+| `method` | `ToggleFavoritesBar_Click` | L6236-L6243 | `src/ui/notes_print_settings.rs` | `toggle_favorites_bar__click` | `ported` |
+| `method` | `EdgeHelp_Click` | L6244-L6250 | `src/ui/notes_print_settings.rs` | `edge_help__click` | `ported` |
+| `method` | `EdgeFeedback_Click` | L6251-L6257 | `src/ui/notes_print_settings.rs` | `edge_feedback__click` | `ported` |
+| `method` | `About_Click` | L6258-L6268 | `src/ui/notes_print_settings.rs` | `about__click` | `ported` |
+| `method` | `OpenNewWindowAsync` | L6269-L6303 | `src/ui/notes_print_settings.rs` | `open_new_window_async` | `ported` |
+| `method` | `NewWindow_Click` | L6304-L6310 | `src/ui/notes_print_settings.rs` | `new_window__click` | `ported` |
+| `method` | `NewPrivateWindow_Click` | L6311-L6324 | `src/ui/notes_print_settings.rs` | `new_private_window__click` | `ported` |
+| `method` | `DownloadUriAsync` | L6325-L6356 | `src/ui/notes_print_settings.rs` | `download_uri_async` | `ported` |
+| `method` | `ShowDownloadPrompt` | L6357-L6390 | `src/ui/notes_print_settings.rs` | `show_download_prompt` | `ported` |
+| `method` | `PopulateDownloadPromptSizeAsync` | L6391-L6415 | `src/ui/notes_print_settings.rs` | `populate_download_prompt_size_async` | `ported` |
+| `method` | `FormatDownloadSize` | L6416-L6428 | `src/ui/notes_print_settings.rs` | `format_download_size` | `ported` |
+| `method` | `StartPendingDownloadAsync` | L6429-L6472 | `src/ui/notes_print_settings.rs` | `start_pending_download_async` | `ported` |
+| `method` | `RecordDownload` | L6473-L6479 | `src/ui/notes_print_settings.rs` | `record_download` | `ported` |
+| `method` | `ChooseDownloadDestinationAsync` | L6480-L6498 | `src/ui/notes_print_settings.rs` | `choose_download_destination_async` | `ported` |
+| `method` | `SuggestedDownloadFileName` | L6499-L6515 | `src/ui/notes_print_settings.rs` | `suggested_download_file_name` | `ported` |
+| `method` | `DownloadItemFromSender` | L6516-L6521 | `src/ui/notes_print_settings.rs` | `download_item_from_sender` | `ported` |
+| `method` | `DownloadPause_Click` | L6522-L6528 | `src/ui/notes_print_settings.rs` | `download_pause__click` | `ported` |
+| `method` | `DownloadResume_Click` | L6529-L6535 | `src/ui/notes_print_settings.rs` | `download_resume__click` | `ported` |
+| `method` | `DownloadCancel_Click` | L6536-L6542 | `src/ui/notes_print_settings.rs` | `download_cancel__click` | `ported` |
+| `method` | `DownloadRetry_Click` | L6543-L6567 | `src/ui/notes_print_settings.rs` | `download_retry__click` | `ported` |
+| `method` | `DownloadList_ItemClick` | L6568-L6570 | `src/ui/notes_print_settings.rs` | `download_list__item_click` | `ported` |
+| `method` | `DownloadOpen_Click` | L6571-L6573 | `src/ui/notes_print_settings.rs` | `download_open__click` | `ported` |
+| `method` | `OpenDownloadedFileAsync` | L6574-L6585 | `src/ui/notes_print_settings.rs` | `open_downloaded_file_async` | `ported` |
+| `method` | `DownloadShowInFolder_Click` | L6586-L6588 | `src/ui/notes_print_settings.rs` | `download_show_in_folder__click` | `ported` |
+| `method` | `ShowDownloadedFileInFolderAsync` | L6589-L6615 | `src/ui/notes_print_settings.rs` | `show_downloaded_file_in_folder_async` | `ported` |
+| `method` | `DownloadRemove_Click` | L6616-L6622 | `src/ui/notes_print_settings.rs` | `download_remove__click` | `ported` |
+| `method` | `DownloadCopyLink_Click` | L6623-L6632 | `src/ui/notes_print_settings.rs` | `download_copy_link__click` | `ported` |
+| `method` | `DownloadReportUnsafe_Click` | L6633-L6646 | `src/ui/notes_print_settings.rs` | `download_report_unsafe__click` | `ported` |
+| `method` | `DownloadOpenFolder_Click` | L6647-L6656 | `src/ui/notes_print_settings.rs` | `download_open_folder__click` | `ported` |
+| `method` | `DownloadShelfPause_Click` | L6657-L6670 | `src/ui/notes_print_settings.rs` | `download_shelf_pause__click` | `ported` |
+| `method` | `DownloadShelfCancel_Click` | L6671-L6684 | `src/ui/notes_print_settings.rs` | `download_shelf_cancel__click` | `ported` |
+| `method` | `DownloadShelfOpen_Click` | L6685-L6711 | `src/ui/notes_print_settings.rs` | `download_shelf_open__click` | `ported` |
+| `method` | `DownloadShelfFolder_Click` | L6712-L6721 | `src/ui/notes_print_settings.rs` | `download_shelf_folder__click` | `ported` |
+| `method` | `DownloadShelfView_Click` | L6722-L6723 | `src/ui/notes_print_settings.rs` | `download_shelf_view__click` | `ported` |
+| `method` | `DownloadShelfClose_Click` | L6724-L6734 | `src/ui/notes_print_settings.rs` | `download_shelf_close__click` | `ported` |
+| `method` | `TryHandleDebugDownloadActivation` | L6735-L6848 | `src/ui/notes_print_settings.rs` | `try_handle_debug_download_activation` | `ported` |
+| `method` | `RunDebugFeatureQaAsync` | L6849-L6959 | `src/ui/notes_print_settings.rs` | `run_debug_feature_qa_async` | `ported` |
+| `method` | `CaptureDebugLightScrollbarAsync` | L6960-L7009 | `src/ui/notes_print_settings.rs` | `capture_debug_light_scrollbar_async` | `ported` |
+| `method` | `CaptureDebugLightWebViewScrollbarAsync` | L7010-L7118 | `src/ui/notes_print_settings.rs` | `capture_debug_light_web_view_scrollbar_async` | `ported` |
+| `method` | `RunDebugTabOrderStress` | L7119-L7196 | `src/ui/notes_print_settings.rs` | `run_debug_tab_order_stress` | `ported` |
+| `method` | `ValidateDebugTabOrderState` | L7197-L7215 | `src/ui/notes_print_settings.rs` | `validate_debug_tab_order_state` | `ported` |
+| `method` | `RunDebugChromeStressAsync` | L7216-L7268 | `src/ui/notes_print_settings.rs` | `run_debug_chrome_stress_async` | `ported` |
+| `method` | `RunDebugNestedHomeStressAsync` | L7269-L7286 | `src/ui/notes_print_settings.rs` | `run_debug_nested_home_stress_async` | `ported` |
+| `method` | `CaptureDebugNarrowLayoutsAsync` | L7287-L7310 | `src/ui/notes_print_settings.rs` | `capture_debug_narrow_layouts_async` | `ported` |
+| `method` | `CaptureDebugElementAsync` | L7311-L7329 | `src/ui/notes_print_settings.rs` | `capture_debug_element_async` | `ported` |
+| `method` | `CaptureDebugWebViewAsync` | L7330-L7342 | `src/ui/notes_print_settings.rs` | `capture_debug_web_view_async` | `ported` |
+| `method` | `Dispatcher_AcceleratorKeyActivated` | L7343-L7404 | `src/ui/notes_print_settings.rs` | `dispatcher__accelerator_key_activated` | `ported` |
+| `method` | `CycleTab` | L7405-L7411 | `src/ui/notes_print_settings.rs` | `cycle_tab` | `ported` |
+| `method` | `ActivateNumberedTab` | L7412-L7418 | `src/ui/notes_print_settings.rs` | `activate_numbered_tab` | `ported` |
+| `method` | `HandleEscape` | L7419-L7442 | `src/ui/notes_print_settings.rs` | `handle_escape` | `ported` |
+| `method` | `ShowDialogAsync` | L7443-L7451 | `src/ui/notes_print_settings.rs` | `show_dialog_async` | `ported` |
+| `method` | `ShowTransientStatus` | L7452-L7461 | `src/ui/notes_print_settings.rs` | `show_transient_status` | `ported` |
+| `method` | `IsWebAddress` | L7462-L7462 | `src/ui/notes_print_settings.rs` | `is_web_address` | `ported` |
+| `method` | `HostLabel` | L7463-L7463 | `src/ui/notes_print_settings.rs` | `host_label` | `ported` |
+| `method` | `EscapeJavaScript` | L7464-L7465 | `src/ui/notes_print_settings.rs` | `escape_java_script` | `ported` |
+| `method` | `SafeFileName` | L7466-L7472 | `src/ui/notes_print_settings.rs` | `safe_file_name` | `ported` |
+| `method` | `HtmlEncode` | L7473-L7477 | `src/ui/notes_print_settings.rs` | `html_encode` | `ported` |
+| `method` | `ExtractReadingContentAsync` | L7478-L7529 | `src/ui/notes_print_settings.rs` | `extract_reading_content_async` | `ported` |
+| `method` | `NormalizeReadingText` | L7530-L7534 | `src/ui/notes_print_settings.rs` | `normalize_reading_text` | `ported` |
+| `method` | `BuildReadingViewHtml` | L7535-L7583 | `src/ui/notes_print_settings.rs` | `build_reading_view_html` | `ported` |
+| `method` | `BuildStartPageHtml` | L7584-L7690 | `src/ui/notes_print_settings.rs` | `build_start_page_html` | `ported` |
+
+
+## Win10 visual parity reference (6 upstream screenshots)
+
+Verified directly against `/home/dev/.cache/vibebox/legacy-edge-upstream/docs/screenshots/`:
+
+| Screenshot | Verified visual tokens & geometry (`src/theme.rs`) |
+| --- | --- |
+| `browser-overview.jpg` | 40px square-edged title strip (`#CCCCCC` light / `#1F1F1F` dark), 80px left `SetAsideControls`, square active tab (`#F2F2F2` / `#171717`) flush with toolbar, 40px `+` and `v` buttons, 138px caption buttons, 48px nav buttons (`Back`, `Forward`, `Refresh`, `Home`), flat address box (`#FFFFFF` / `#373737`), right action strip (`Hub`, `WebNote`, `Share`, `More`). |
+| `hub.png` | Top icon pivot bar (Favorites, Reading List, Books, History, Downloads, Close) with 3px `#0078D7` (`EDGE_BLUE`) bottom active indicator and right-aligned pin button. |
+| `pdf-reader.png` | Dark charcoal PDF toolbar (`#2B2B2B`, `EDGE_PDF_TOOLBAR_BG`), viewer canvas backdrop (`#4A4A4A`, `EDGE_PDF_CANVAS_BG`), green HTTPS security lock (`#007855`, `EDGE_SECURE_LOCK_GREEN`). |
+| `settings-dark.png` | Split two-pane Settings flyout: dark Acrylic rail (`#202020` @ 0.74 opacity, fallback `#333333`), 4px `#0078D7` left section indicator, `About Legacy Edge` footer, `#1F1F1F` content pane. |
+| `settings-light.png` | Split two-pane Settings flyout: light Acrylic rail (`#E7E7E7` @ 0.88 opacity, fallback `#E7E7E7`), 4px `#0078D7` left section indicator, `#FAFAFA` content pane. |
+| `tab-previews.png` | 138px collapsible `TabPreviewBar` (`#D0D0D0` / `#1F1F1F`), `#F8F8F8` / `#171717` preview cards, active card highlighted with `#0078D7` border and `#EEF6FC` / `#243746` fill, compact icon-only pinned tabs. |
+
+## vibeDOS suite shortcut launch alignment & Windows 1.0-11 compatibility
+
+- `EdgeLaunchDescriptor` (`src/stomp_bridge.rs`) normalizes `msedge`, `msedge.exe`, `legacy-edge`, `edge.com`, `msedge.com`, and `iexplore.exe` across:
+  - Win 1.01 `.COM` shortcut via I/O port `0x051A` (`VibeDosLaunchChannel::ComPort0x51A`)
+  - Win 95 through Win 11 PE32 `.EXE` shortcut via CPUID leaf `0x40000099` (`VibeDosLaunchChannel::Pe32Cpuid0x40000099`)
+  - Native vibeOS desktop (`VibeDosLaunchChannel::NativeDesktop`)
+- `WindowsCompatEra` (`src/theme.rs`) supports Win10 EdgeHTML Fluent Acrylic by default and degrades cleanly down to Windows 1.01 (`supports_acrylic()`, `supports_truecolor()`).
