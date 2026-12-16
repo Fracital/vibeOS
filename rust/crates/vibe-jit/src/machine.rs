@@ -962,6 +962,14 @@ impl BlockExecutor for JitExecutor {
 		st.xmm_ptr = cpu.fpu.xmm.as_mut_ptr();
 		st.ymmh_ptr = cpu.fpu.ymmh.as_mut_ptr();
 		st.ymm_zero_mask = 0;
+		for i in 0..8 {
+			st.mmx[i] = cpu.fpu.st[i].m;
+		}
+		st.fpu_tag = cpu.fpu.tag;
+		st.fpu_sw = cpu.fpu.sw;
+		st.fpu_top = cpu.fpu.top;
+		st.mmx_written = 0;
+		st.mmx_dirty = 0;
 		st.budget = max as i64;
 		self.ctx.cpu = cpu;
 		self.ctx.board = board;
@@ -1068,6 +1076,19 @@ impl BlockExecutor for JitExecutor {
 				mask &= mask - 1;
 			}
 			st.ymm_zero_mask = 0;
+		}
+		if st.mmx_dirty != 0 {
+			cpu.fpu.tag = st.fpu_tag;
+			cpu.fpu.top = st.fpu_top;
+			let mut wm = st.mmx_written;
+			while wm != 0 {
+				let r = wm.trailing_zeros() as usize;
+				cpu.fpu.st[r].m = st.mmx[r];
+				cpu.fpu.st[r].se = 0xFFFF;
+				wm &= wm - 1;
+			}
+			st.mmx_dirty = 0;
+			st.mmx_written = 0;
 		}
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(retired);
 		cpu.sys.inhibit = st.inhibit != 0;
@@ -1355,5 +1376,37 @@ mod tests {
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(2));
 		assert_eq!(cpu.sys.cr0 & (1 << 3), 0);
 		assert_eq!(cpu.fpu.xmm[0], cpu.fpu.xmm[1]);
+	}
+
+	#[test]
+	fn jit_mmx_syncs_fpu_st_tag_and_top() {
+		let mut m = setup_paged_machine(1);
+		// paddw mm0, mm1; ud2
+		let code_mmx = [0x0F, 0xFD, 0xC1, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_0000..0x11_0000 + code_mmx.len()].copy_from_slice(&code_mmx);
+		// emms; ud2
+		let code_emms = [0x0F, 0x77, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_1000..0x11_1000 + code_emms.len()].copy_from_slice(&code_emms);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits64);
+		init_64_cpu(&mut cpu, 0, 0x10_0000, 0, 0x11_0000);
+		cpu.fpu.top = 3;
+		cpu.fpu.tag = 0xAA55;
+		cpu.fpu.st[0].m = 0x0001_0002_0003_0004;
+		cpu.fpu.st[0].se = 0x3FFF;
+		cpu.fpu.st[1].m = 0x0010_0020_0030_0040;
+		cpu.fpu.st[1].se = 0x3FFE;
+
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(cpu.fpu.st[0].m, 0x0011_0022_0033_0044);
+		assert_eq!(cpu.fpu.st[0].se, 0xFFFF);
+		assert_eq!(cpu.fpu.st[1].se, 0x3FFE);
+		assert_eq!(cpu.fpu.top, 0);
+		assert_eq!(cpu.fpu.tag, 0);
+
+		cpu.rip = 0x11_1000;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(cpu.fpu.tag, 0xFFFF);
 	}
 }

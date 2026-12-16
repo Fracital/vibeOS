@@ -55,7 +55,9 @@ const WASM = {
 	END: 0x0B,
 	BR: 0x0C,
 	BR_IF: 0x0D,
+	RETURN: 0x0F,
 	CALL: 0x10,
+	RETURN_CALL_INDIRECT: 0x13,
 	SELECT: 0x1B,
 	LOCAL_GET: 0x20,
 	LOCAL_SET: 0x21,
@@ -116,7 +118,87 @@ const WASM = {
 	I64_CONST: 0x42,
 	I64_EXTEND_I32_S: 0xAC,
 	I64_EXTEND_I32_U: 0xAD,
+	TYPE_V128: 0x7B,
+	SIMD_PREFIX: 0xFD,
 } as const;
+
+const SIMD = {
+	V128_LOAD: 0x00,
+	V128_STORE: 0x0B,
+	I8X16_SHUFFLE: 0x0D,
+	I8X16_SWIZZLE: 0x0E,
+	I8X16_SPLAT: 0x0F,
+	I32X4_SPLAT: 0x11,
+	I64X2_SPLAT: 0x12,
+	I16X8_EXTRACT_LANE_U: 0x19,
+	I16X8_REPLACE_LANE: 0x1A,
+	I32X4_EXTRACT_LANE: 0x1B,
+	I32X4_REPLACE_LANE: 0x1C,
+	I8X16_EQ: 0x23,
+	I8X16_GT_S: 0x25,
+	I16X8_EQ: 0x2D,
+	I16X8_GT_S: 0x2F,
+	I32X4_EQ: 0x37,
+	I32X4_GT_S: 0x39,
+	V128_AND: 0x4E,
+	V128_ANDNOT: 0x4F,
+	V128_OR: 0x50,
+	V128_XOR: 0x51,
+	I8X16_BITMASK: 0x64,
+	I8X16_NARROW_I16X8_S: 0x65,
+	I8X16_NARROW_I16X8_U: 0x66,
+	I8X16_ADD: 0x6E,
+	I8X16_ADD_SAT_S: 0x6F,
+	I8X16_ADD_SAT_U: 0x70,
+	I8X16_SUB: 0x71,
+	I8X16_SUB_SAT_S: 0x72,
+	I8X16_SUB_SAT_U: 0x73,
+	I8X16_MIN_U: 0x77,
+	I8X16_MAX_U: 0x79,
+	I8X16_AVGR_U: 0x7B,
+	I16X8_NARROW_I32X4_S: 0x85,
+	I16X8_NARROW_I32X4_U: 0x86,
+	I16X8_EXTEND_LOW_I8X16_U: 0x89,
+	I16X8_SHL: 0x8B,
+	I16X8_SHR_S: 0x8C,
+	I16X8_SHR_U: 0x8D,
+	I16X8_ADD: 0x8E,
+	I16X8_ADD_SAT_S: 0x8F,
+	I16X8_ADD_SAT_U: 0x90,
+	I16X8_SUB: 0x91,
+	I16X8_SUB_SAT_S: 0x92,
+	I16X8_SUB_SAT_U: 0x93,
+	I16X8_MUL: 0x95,
+	I16X8_MIN_S: 0x96,
+	I16X8_MAX_S: 0x98,
+	I16X8_AVGR_U: 0x9B,
+	I32X4_BITMASK: 0xA4,
+	I32X4_SHL: 0xAB,
+	I32X4_SHR_S: 0xAC,
+	I32X4_SHR_U: 0xAD,
+	I32X4_ADD: 0xAE,
+	I32X4_SUB: 0xB1,
+	I32X4_MUL: 0xB5,
+	I64X2_BITMASK: 0xC4,
+	I64X2_SHL: 0xCB,
+	I64X2_SHR_U: 0xCD,
+	I64X2_ADD: 0xCE,
+	I64X2_SUB: 0xD1,
+} as const;
+
+const HAS_WASM_SIMD = (() => {
+	try {
+		const probe = new Uint8Array([
+			0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+			0x01, 0x07, 0x01, 0x60, 0x02, 0x7B, 0x7B, 0x01, 0x7B,
+			0x03, 0x02, 0x01, 0x00,
+			0x0A, 0x0D, 0x01, 0x0B, 0x00, 0x20, 0x00, 0x20, 0x01, 0xFD, 0x4E, 0xFD, 0x89, 0x01, 0x0B,
+		]);
+		return WebAssembly.validate(probe);
+	} catch {
+		return false;
+	}
+})();
 
 const CB_GUEST_HLE = 0xC0;
 
@@ -195,6 +277,9 @@ const LOC = {
 	TMP_I64_A: 31,
 	TMP_I64_B: 32,
 	EXTRA_I64_LOCALS: 2,
+	TMP_V128_A: 33,
+	TMP_V128_B: 34,
+	EXTRA_V128_LOCALS: 2,
 } as const;
 
 const REG_BASE = LOC.EAX;
@@ -271,10 +356,31 @@ class WasmEmitter {
 	len = 0;
 	readonly branchHints: BranchHint[] = [];
 	readonly stateBase: number;
+	readRegsMask = 0;
+	dirtyRegsMask = 0;
+	readEflags = false;
+	dirtyEflags = false;
+	spillCount = 0;
+	firstSpillMask = 0;
+	firstSpillEflags = false;
+	curInstrCount = 0;
 
 	constructor(stateBase = 0, scratchBuf?: Uint8Array) {
 		this.stateBase = stateBase >>> 0;
 		this.buf = scratchBuf ?? new Uint8Array(65536);
+	}
+
+	reset(seedDirtyMask = 0, seedDirtyEflags = false): void {
+		this.len = 0;
+		this.branchHints.length = 0;
+		this.readRegsMask = 0;
+		this.dirtyRegsMask = seedDirtyMask;
+		this.readEflags = false;
+		this.dirtyEflags = seedDirtyEflags;
+		this.spillCount = 0;
+		this.firstSpillMask = 0;
+		this.firstSpillEflags = false;
+		this.curInstrCount = 0;
 	}
 
 	private ensure(extra: number): void {
@@ -354,18 +460,33 @@ class WasmEmitter {
 	}
 
 	localGet(idx: number): void {
+		if (idx >= REG_BASE && idx < REG_BASE + 8) {
+			this.readRegsMask |= 1 << (idx - REG_BASE);
+		} else if (idx === LOC.EFLAGS) {
+			this.readEflags = true;
+		}
 		this.ensure(6);
 		this.buf[this.len++] = WASM.LOCAL_GET;
 		this.u32Leb(idx);
 	}
 
 	localSet(idx: number): void {
+		if (idx >= REG_BASE && idx < REG_BASE + 8) {
+			this.dirtyRegsMask |= 1 << (idx - REG_BASE);
+		} else if (idx === LOC.EFLAGS) {
+			this.dirtyEflags = true;
+		}
 		this.ensure(6);
 		this.buf[this.len++] = WASM.LOCAL_SET;
 		this.u32Leb(idx);
 	}
 
 	localTee(idx: number): void {
+		if (idx >= REG_BASE && idx < REG_BASE + 8) {
+			this.dirtyRegsMask |= 1 << (idx - REG_BASE);
+		} else if (idx === LOC.EFLAGS) {
+			this.dirtyEflags = true;
+		}
 		this.ensure(6);
 		this.buf[this.len++] = WASM.LOCAL_TEE;
 		this.u32Leb(idx);
@@ -414,6 +535,19 @@ class WasmEmitter {
 		this.i32StoreMem(WASM.I32_STORE, 0x02, this.stateBase + offset);
 	}
 
+	simdOp(op: number): void {
+		this.ensure(4);
+		this.buf[this.len++] = WASM.SIMD_PREFIX;
+		this.u32Leb(op);
+	}
+
+	simdMem(op: number, alignLog2: number, offset: number): void {
+		this.simdOp(op);
+		this.ensure(6);
+		this.buf[this.len++] = alignLog2;
+		this.u32Leb(offset >>> 0);
+	}
+
 	v128Load(offset = 0): void {
 		this.ensure(8);
 		this.buf[this.len++] = 0xFD;
@@ -437,11 +571,363 @@ class WasmEmitter {
 	}
 
 	emitSpillState(eflagsLoc: number, instrEip: number): void {
-		for (let r = 0; r < 8; r++) {
-			this.i32StoreState(r * 4, REG_BASE + r);
+		if (this.spillCount === 0) {
+			this.firstSpillMask = this.dirtyRegsMask;
+			this.firstSpillEflags = this.dirtyEflags;
 		}
-		this.i32StoreState(STATE_OFF.EFLAGS, eflagsLoc);
+		this.spillCount++;
+		const mask = this.dirtyRegsMask;
+		if (mask !== 0) {
+			for (let r = 0; r < 8; r++) {
+				if ((mask & (1 << r)) !== 0) {
+					this.i32StoreState(r * 4, REG_BASE + r);
+				}
+			}
+		}
+		if (this.dirtyEflags) {
+			this.i32StoreState(STATE_OFF.EFLAGS, eflagsLoc);
+		}
 		this.i32StoreStateConst(STATE_OFF.NEXT_EIP, instrEip);
+		this.i32Const(0);
+		this.localGet(LOC.ITERS);
+		if (this.curInstrCount > 0) {
+			this.i32Const(this.curInstrCount);
+			this.op(WASM.I32_ADD);
+		}
+		this.i32StoreMem(WASM.I32_STORE, 0x02, this.stateBase + STATE_OFF.EXECUTED);
+	}
+
+	// Pops nothing (uses LOC.TMP_ADDR if isMem); leaves one v128 on stack.
+	emitLoadV128(
+		isMem: boolean,
+		mRm: number,
+		inlineMem: boolean,
+		isPaged: boolean,
+		isUser: boolean,
+		ramSize: number,
+		metaBase: number,
+		instrEip: number,
+	): void {
+		if (!isMem) {
+			this.i32Const(0);
+			this.v128Load(this.stateBase + 64 + mRm * 16);
+			return;
+		}
+		const emitSlowLoads = (): void => {
+			this.localGet(LOC.TMP_ADDR);
+			this.call(IMP.R32);
+			this.i32x4Splat();
+			for (let lane = 1; lane < 4; lane++) {
+				this.localGet(LOC.TMP_ADDR);
+				this.i32Const(lane * 4);
+				this.op(WASM.I32_ADD);
+				this.call(IMP.R32);
+				this.simdOp(SIMD.I32X4_REPLACE_LANE);
+				this.op(lane);
+			}
+		};
+		if (!inlineMem) {
+			if (isPaged) this.emitSpillState(LOC.EFLAGS, instrEip);
+			emitSlowLoads();
+			return;
+		}
+		if (!isPaged) {
+			this.localGet(LOC.TMP_ADDR);
+			this.i32Const(0xA0000 - 15);
+			this.op(WASM.I32_LT_U);
+			this.localGet(LOC.TMP_ADDR);
+			this.i32Const(0x100000);
+			this.op(WASM.I32_SUB);
+			this.i32Const(ramSize - 15 - 0x100000);
+			this.op(WASM.I32_LT_U);
+			this.op(WASM.I32_OR);
+			this.ifHint(WASM.TYPE_V128, 1);
+			this.localGet(LOC.TMP_ADDR);
+			this.v128Load(0);
+			this.op(WASM.ELSE);
+			emitSlowLoads();
+			this.op(WASM.END);
+			return;
+		}
+		const reqMask = TLB_FLAG_DIRECT_RAM | (isUser ? TLB_FLAG_USER : 0);
+		this.op(WASM.BLOCK);
+		this.op(WASM.TYPE_V128); // $done (result v128)
+		this.op(WASM.BLOCK);
+		this.op(WASM.BLOCK_VOID); // $slow
+
+		this.localGet(LOC.TMP_ADDR);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.i32Const(0xFF0);
+		this.op(WASM.I32_GT_U);
+		this.brIfHint(0, 0);
+
+		this.localGet(LOC.TMP_ADDR);
+		this.i32Const(12);
+		this.op(WASM.I32_SHR_U);
+		this.localTee(LOC.MEM_VPN);
+		this.localGet(LOC.CACHE_R_VPN);
+		this.op(WASM.I32_EQ);
+		this.ifHint(WASM.BLOCK_VOID, 1);
+		this.localGet(LOC.CACHE_R_PHYS);
+		this.localGet(LOC.TMP_ADDR);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.op(WASM.I32_OR);
+		this.v128Load(0);
+		this.op(WASM.BR);
+		this.u32Leb(2);
+		this.op(WASM.END);
+
+		this.localGet(LOC.MEM_VPN);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.localTee(LOC.MEM_PHYS);
+		this.i32Const(2);
+		this.op(WASM.I32_SHL);
+		this.i32LoadMem(WASM.I32_LOAD, 0x02, metaBase + WASM_META_TLB_TAG_OFF);
+		this.localGet(LOC.MEM_VPN);
+		this.op(WASM.I32_NE);
+		this.brIfHint(0, 0);
+
+		this.localGet(LOC.MEM_PHYS);
+		this.i32LoadMem(WASM.I32_LOAD8_U, 0, metaBase + WASM_META_TLB_FLAGS_OFF);
+		this.i32Const(reqMask);
+		this.op(WASM.I32_AND);
+		this.i32Const(reqMask);
+		this.op(WASM.I32_NE);
+		this.brIfHint(0, 0);
+
+		this.localGet(LOC.MEM_VPN);
+		this.localSet(LOC.CACHE_R_VPN);
+		this.localGet(LOC.MEM_PHYS);
+		this.i32Const(2);
+		this.op(WASM.I32_SHL);
+		this.i32LoadMem(WASM.I32_LOAD, 0x02, metaBase + WASM_META_TLB_PHYS_OFF);
+		this.localTee(LOC.CACHE_R_PHYS);
+		this.localGet(LOC.TMP_ADDR);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.op(WASM.I32_OR);
+		this.v128Load(0);
+		this.op(WASM.BR);
+		this.u32Leb(1);
+
+		this.op(WASM.END); // end $slow
+		this.emitSpillState(LOC.EFLAGS, instrEip);
+		emitSlowLoads();
+		this.i32Const(-1);
+		this.localSet(LOC.CACHE_R_VPN);
+		this.i32Const(-1);
+		this.localSet(LOC.CACHE_W_VPN);
+		this.op(WASM.END); // end $done
+	}
+
+	// Stores v128 in `valLoc` to memory at `LOC.TMP_ADDR`.
+	emitStoreV128MemFromLocal(
+		valLoc: number,
+		inlineMem: boolean,
+		isPaged: boolean,
+		isUser: boolean,
+		ramSize: number,
+		metaBase: number,
+		instrEip: number,
+	): void {
+		const emitSlowStores = (): void => {
+			for (let lane = 0; lane < 4; lane++) {
+				this.localGet(LOC.TMP_ADDR);
+				if (lane > 0) {
+					this.i32Const(lane * 4);
+					this.op(WASM.I32_ADD);
+				}
+				this.localGet(valLoc);
+				this.simdOp(SIMD.I32X4_EXTRACT_LANE);
+				this.op(lane);
+				this.call(IMP.W32);
+			}
+		};
+		if (!inlineMem) {
+			if (isPaged) this.emitSpillState(LOC.EFLAGS, instrEip);
+			emitSlowStores();
+			return;
+		}
+		if (!isPaged) {
+			this.op(WASM.BLOCK);
+			this.op(WASM.BLOCK_VOID); // $done
+
+			this.localGet(LOC.TMP_ADDR);
+			this.i32Const(0xA0000 - 15);
+			this.op(WASM.I32_LT_U);
+			this.localGet(LOC.TMP_ADDR);
+			this.i32Const(0x100000);
+			this.op(WASM.I32_SUB);
+			this.i32Const(ramSize - 15 - 0x100000);
+			this.op(WASM.I32_LT_U);
+			this.op(WASM.I32_OR);
+			this.ifHint(WASM.BLOCK_VOID, 1);
+
+			this.localGet(LOC.TMP_ADDR);
+			this.i32Const(0xFFF);
+			this.op(WASM.I32_AND);
+			this.i32Const(0xFF0);
+			this.op(WASM.I32_LE_U);
+			this.ifHint(WASM.BLOCK_VOID, 1);
+
+			this.localGet(LOC.TMP_ADDR);
+			this.i32Const(12);
+			this.op(WASM.I32_SHR_U);
+			this.i32LoadMem(WASM.I32_LOAD8_U, 0, metaBase + WASM_META_JIT_PAGES_OFF);
+			this.op(WASM.I32_EQZ);
+			this.ifHint(WASM.BLOCK_VOID, 1);
+			this.localGet(LOC.TMP_ADDR);
+			this.localGet(valLoc);
+			this.v128Store(0);
+			this.op(WASM.BR);
+			this.u32Leb(3);
+			this.op(WASM.ELSE);
+			this.localGet(LOC.TMP_ADDR);
+			this.i32Const(6);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(0x1FFF);
+			this.op(WASM.I32_AND);
+			this.i32LoadMem(WASM.I32_LOAD8_U, 0, metaBase + WASM_META_JIT_LINES_OFF);
+			this.localGet(LOC.TMP_ADDR);
+			this.i32Const(15);
+			this.op(WASM.I32_ADD);
+			this.i32Const(6);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(0x1FFF);
+			this.op(WASM.I32_AND);
+			this.i32LoadMem(WASM.I32_LOAD8_U, 0, metaBase + WASM_META_JIT_LINES_OFF);
+			this.op(WASM.I32_OR);
+			this.op(WASM.I32_EQZ);
+			this.ifHint(WASM.BLOCK_VOID, 1);
+			this.localGet(LOC.TMP_ADDR);
+			this.localGet(valLoc);
+			this.v128Store(0);
+			this.op(WASM.BR);
+			this.u32Leb(4);
+			this.op(WASM.END);
+			this.op(WASM.END);
+			this.op(WASM.END);
+			this.op(WASM.END);
+
+			emitSlowStores();
+			this.op(WASM.END); // end $done
+			return;
+		}
+		const reqMask =
+			TLB_FLAG_DIRECT_RAM |
+			TLB_FLAG_DIRTY |
+			TLB_FLAG_WRITABLE |
+			(isUser ? TLB_FLAG_USER : 0);
+		this.op(WASM.BLOCK);
+		this.op(WASM.BLOCK_VOID); // $done
+		this.op(WASM.BLOCK);
+		this.op(WASM.BLOCK_VOID); // $slow
+
+		this.localGet(LOC.TMP_ADDR);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.i32Const(0xFF0);
+		this.op(WASM.I32_GT_U);
+		this.brIfHint(0, 0);
+
+		this.localGet(LOC.TMP_ADDR);
+		this.i32Const(12);
+		this.op(WASM.I32_SHR_U);
+		this.localTee(LOC.MEM_VPN);
+		this.localGet(LOC.CACHE_W_VPN);
+		this.op(WASM.I32_EQ);
+		this.ifHint(WASM.BLOCK_VOID, 1);
+		this.localGet(LOC.CACHE_W_PHYS);
+		this.localGet(LOC.TMP_ADDR);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.op(WASM.I32_OR);
+		this.localGet(valLoc);
+		this.v128Store(0);
+		this.op(WASM.BR);
+		this.u32Leb(2);
+		this.op(WASM.END);
+
+		this.localGet(LOC.MEM_VPN);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.localTee(LOC.MEM_PHYS);
+		this.i32Const(2);
+		this.op(WASM.I32_SHL);
+		this.i32LoadMem(WASM.I32_LOAD, 0x02, metaBase + WASM_META_TLB_TAG_OFF);
+		this.localGet(LOC.MEM_VPN);
+		this.op(WASM.I32_NE);
+		this.brIfHint(0, 0);
+
+		this.localGet(LOC.MEM_PHYS);
+		this.i32LoadMem(WASM.I32_LOAD8_U, 0, metaBase + WASM_META_TLB_FLAGS_OFF);
+		this.i32Const(reqMask);
+		this.op(WASM.I32_AND);
+		this.i32Const(reqMask);
+		this.op(WASM.I32_NE);
+		this.brIfHint(0, 0);
+
+		this.localGet(LOC.MEM_PHYS);
+		this.i32Const(2);
+		this.op(WASM.I32_SHL);
+		this.i32LoadMem(WASM.I32_LOAD, 0x02, metaBase + WASM_META_TLB_PHYS_OFF);
+		this.localTee(LOC.MEM_PHYS);
+		this.i32Const(12);
+		this.op(WASM.I32_SHR_U);
+		this.i32LoadMem(WASM.I32_LOAD8_U, 0, metaBase + WASM_META_JIT_PAGES_OFF);
+		this.ifHint(WASM.BLOCK_VOID, 0);
+		this.localGet(LOC.MEM_PHYS);
+		this.localGet(LOC.TMP_ADDR);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.op(WASM.I32_OR);
+		this.localTee(LOC.MEM_PHYS);
+		this.i32Const(6);
+		this.op(WASM.I32_SHR_U);
+		this.i32Const(0x1FFF);
+		this.op(WASM.I32_AND);
+		this.i32LoadMem(WASM.I32_LOAD8_U, 0, metaBase + WASM_META_JIT_LINES_OFF);
+		this.localGet(LOC.MEM_PHYS);
+		this.i32Const(15);
+		this.op(WASM.I32_ADD);
+		this.i32Const(6);
+		this.op(WASM.I32_SHR_U);
+		this.i32Const(0x1FFF);
+		this.op(WASM.I32_AND);
+		this.i32LoadMem(WASM.I32_LOAD8_U, 0, metaBase + WASM_META_JIT_LINES_OFF);
+		this.op(WASM.I32_OR);
+		this.brIfHint(1, 0);
+		this.localGet(LOC.MEM_PHYS);
+		this.localGet(valLoc);
+		this.v128Store(0);
+		this.op(WASM.BR);
+		this.u32Leb(2);
+		this.op(WASM.END);
+
+		this.localGet(LOC.MEM_VPN);
+		this.localSet(LOC.CACHE_W_VPN);
+		this.localGet(LOC.MEM_PHYS);
+		this.localTee(LOC.CACHE_W_PHYS);
+		this.localGet(LOC.TMP_ADDR);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.op(WASM.I32_OR);
+		this.localGet(valLoc);
+		this.v128Store(0);
+		this.op(WASM.BR);
+		this.u32Leb(1);
+
+		this.op(WASM.END); // end $slow
+		this.emitSpillState(LOC.EFLAGS, instrEip);
+		emitSlowStores();
+		this.i32Const(-1);
+		this.localSet(LOC.CACHE_R_VPN);
+		this.i32Const(-1);
+		this.localSet(LOC.CACHE_W_VPN);
+		this.op(WASM.END); // end $done
 	}
 
 	// Pops linear/physical address from stack, leaves loaded value (zero-extended) on stack.
@@ -808,10 +1294,12 @@ class WasmEmitter {
 	}
 
 	regGet(r: number): void {
+		this.readRegsMask |= 1 << r;
 		this.localGet(REG_BASE + r);
 	}
 
 	regSet(r: number): void {
+		this.dirtyRegsMask |= 1 << r;
 		this.localSet(REG_BASE + r);
 	}
 
@@ -2249,14 +2737,26 @@ class WasmEmitter {
 	}
 }
 
-// Cached static locals header: 2 local declaration groups (EXTRA_LOCALS i32 + EXTRA_I64_LOCALS i64).
-const WASM_LOCALS_HEADER: Uint8Array = (() => {
+// Cached static locals headers: scalar-only (i32 + i64) and SIMD (+ 2x v128).
+const WASM_LOCALS_HEADER_BASE: Uint8Array = (() => {
 	const arr: number[] = [];
 	pushU32Leb(arr, 2);
 	pushU32Leb(arr, LOC.EXTRA_LOCALS);
 	arr.push(WASM.TYPE_I32);
 	pushU32Leb(arr, LOC.EXTRA_I64_LOCALS);
 	arr.push(WASM.TYPE_I64);
+	return new Uint8Array(arr);
+})();
+
+const WASM_LOCALS_HEADER_SIMD: Uint8Array = (() => {
+	const arr: number[] = [];
+	pushU32Leb(arr, 3);
+	pushU32Leb(arr, LOC.EXTRA_LOCALS);
+	arr.push(WASM.TYPE_I32);
+	pushU32Leb(arr, LOC.EXTRA_I64_LOCALS);
+	arr.push(WASM.TYPE_I64);
+	pushU32Leb(arr, LOC.EXTRA_V128_LOCALS);
+	arr.push(WASM.TYPE_V128);
 	return new Uint8Array(arr);
 })();
 
@@ -2277,16 +2777,18 @@ function getWasmBasePrefix(memPages: number, memShared: boolean): Uint8Array {
 	];
 
 	// Type section (id=1):
-	// type 0: (i32) -> (i32)       [r8, r16, r32, run]
+	// type 0: (i32) -> (i32)       [r8, r16, r32, hleCall]
 	// type 1: (i32, i32) -> ()     [w8, w16, w32, raiseExc]
+	// type 2: (i32) -> (i32)       [run, f0..]
 	const typeSec: number[] = [
-		2,
+		3,
 		0x60, 1, WASM.TYPE_I32, 1, WASM.TYPE_I32,
 		0x60, 2, WASM.TYPE_I32, WASM.TYPE_I32, 0,
+		0x60, 1, WASM.TYPE_I32, 1, WASM.TYPE_I32,
 	];
 	pushSection(out, 1, typeSec);
 
-	// Import section (id=2): memory + r8, r16, r32, w8, w16, w32, raiseExc, hleCall
+	// Import section (id=2): memory + r8..hleCall
 	const impSec: number[] = [];
 	pushU32Leb(impSec, 9);
 	pushAscii(impSec, 'env');
@@ -2323,8 +2825,8 @@ function getWasmSinglePrefix(memPages: number, memShared: boolean): Uint8Array {
 
 	const base = getWasmBasePrefix(memPages, memShared);
 	const tail: number[] = [];
-	// Function section (id=3): 1 function of type 0 (index 8)
-	pushSection(tail, 3, [1, 0]);
+	// Function section (id=3): 1 function of type 2 (index 8)
+	pushSection(tail, 3, [1, 2]);
 	// Export section (id=7): export "run" -> func 8
 	const expSec: number[] = [1];
 	pushAscii(expSec, 'run');
@@ -2363,9 +2865,11 @@ function buildWasmModuleBytes(
 	memPages: number,
 	memShared: boolean,
 	branchHints?: readonly BranchHint[],
+	useSimd = false,
 ): Uint8Array {
 	const prefix = getWasmSinglePrefix(memPages, memShared);
-	const localsLen = WASM_LOCALS_HEADER.byteLength;
+	const localsHeader = useSimd && HAS_WASM_SIMD ? WASM_LOCALS_HEADER_SIMD : WASM_LOCALS_HEADER_BASE;
+	const localsLen = localsHeader.byteLength;
 	const funcBodyLen = localsLen + bodyCode.length + 1; // + WASM.END
 	const codePayloadLen = 1 + u32LebLength(funcBodyLen) + funcBodyLen; // count(1) + len + body
 	const codeSecLen = 1 + u32LebLength(codePayloadLen) + codePayloadLen;
@@ -2402,7 +2906,7 @@ function buildWasmModuleBytes(
 	pos = writeU32Leb(out, pos, codePayloadLen);
 	out[pos++] = 1; // 1 function body
 	pos = writeU32Leb(out, pos, funcBodyLen);
-	out.set(WASM_LOCALS_HEADER, pos);
+	out.set(localsHeader, pos);
 	pos += localsLen;
 	out.set(bodyCode, pos);
 	pos += bodyCode.length;
@@ -2448,12 +2952,22 @@ export function buildBatchedWasmModuleBytes(
 ): Uint8Array {
 	const count = blocks.length;
 	const base = getWasmBasePrefix(memPages, memShared);
-	const localsLen = WASM_LOCALS_HEADER.byteLength;
+	let anySimd = false;
+	if (HAS_WASM_SIMD) {
+		for (let i = 0; i < count; i++) {
+			if (blocks[i].usesXmm) {
+				anySimd = true;
+				break;
+			}
+		}
+	}
+	const localsHeader = anySimd ? WASM_LOCALS_HEADER_SIMD : WASM_LOCALS_HEADER_BASE;
+	const localsLen = localsHeader.byteLength;
 
-	// Function section (id=3): `count` functions, all of type 0.
+	// Function section (id=3): `count` functions, all of type 2.
 	const funcSecPayload: number[] = [];
 	pushU32Leb(funcSecPayload, count);
-	for (let i = 0; i < count; i++) funcSecPayload.push(0);
+	for (let i = 0; i < count; i++) funcSecPayload.push(2);
 	const funcSec: number[] = [];
 	pushSection(funcSec, 3, funcSecPayload);
 
@@ -2526,7 +3040,7 @@ export function buildBatchedWasmModuleBytes(
 		const code = blocks[i].code;
 		const bodyLen = localsLen + code.length + 1;
 		pos = writeU32Leb(out, pos, bodyLen);
-		out.set(WASM_LOCALS_HEADER, pos);
+		out.set(localsHeader, pos);
 		pos += localsLen;
 		out.set(code, pos);
 		pos += code.length;
@@ -2565,6 +3079,110 @@ export interface CompiledDosBlock {
 	nextFallthrough: CompiledDosBlock | null;
 	fn: (maxIters: number) => number;
 }
+
+function computeUnpackLanes(elemBytes: 1 | 2 | 4 | 8, highHalf: boolean): number[] {
+	const lanes: number[] = new Array(16);
+	const halfBase = highHalf ? 8 : 0;
+	const groups = 8 / elemBytes;
+	let out = 0;
+	for (let g = 0; g < groups; g++) {
+		const bOff = halfBase + g * elemBytes;
+		for (let k = 0; k < elemBytes; k++) lanes[out++] = bOff + k;
+		for (let k = 0; k < elemBytes; k++) lanes[out++] = 16 + bOff + k;
+	}
+	return lanes;
+}
+
+function computeShuffle128Lanes(kind: 'd' | 'lw' | 'hw' | 'ps' | 'pd', imm: number): number[] {
+	const lanes: number[] = new Array(16);
+	if (kind === 'd') {
+		for (let i = 0; i < 4; i++) {
+			const s = ((imm >> (i * 2)) & 3) * 4;
+			for (let k = 0; k < 4; k++) lanes[i * 4 + k] = s + k;
+		}
+	} else if (kind === 'lw') {
+		for (let i = 0; i < 4; i++) {
+			const s = ((imm >> (i * 2)) & 3) * 2;
+			lanes[i * 2] = s;
+			lanes[i * 2 + 1] = s + 1;
+		}
+		for (let i = 8; i < 16; i++) lanes[i] = i;
+	} else if (kind === 'hw') {
+		for (let i = 0; i < 8; i++) lanes[i] = i;
+		for (let i = 0; i < 4; i++) {
+			const s = 8 + ((imm >> (i * 2)) & 3) * 2;
+			lanes[8 + i * 2] = s;
+			lanes[8 + i * 2 + 1] = s + 1;
+		}
+	} else if (kind === 'ps') {
+		for (let i = 0; i < 2; i++) {
+			const s = ((imm >> (i * 2)) & 3) * 4;
+			for (let k = 0; k < 4; k++) lanes[i * 4 + k] = s + k;
+		}
+		for (let i = 2; i < 4; i++) {
+			const s = 16 + ((imm >> (i * 2)) & 3) * 4;
+			for (let k = 0; k < 4; k++) lanes[i * 4 + k] = s + k;
+		}
+	} else {
+		const s0 = (imm & 1) * 8;
+		const s1 = 16 + ((imm >> 1) & 1) * 8;
+		for (let k = 0; k < 8; k++) {
+			lanes[k] = s0 + k;
+			lanes[8 + k] = s1 + k;
+		}
+	}
+	return lanes;
+}
+
+const UNPACK_LANES_BY_OP: Record<number, readonly number[]> = {
+	0x60: computeUnpackLanes(1, false),
+	0x61: computeUnpackLanes(2, false),
+	0x62: computeUnpackLanes(4, false),
+	0x6C: computeUnpackLanes(8, false),
+	0x68: computeUnpackLanes(1, true),
+	0x69: computeUnpackLanes(2, true),
+	0x6A: computeUnpackLanes(4, true),
+	0x6D: computeUnpackLanes(8, true),
+};
+
+const SSE_INT_BIN_OPS: Record<number, number> = {
+	0x63: SIMD.I8X16_NARROW_I16X8_S,
+	0x64: SIMD.I8X16_GT_S,
+	0x65: SIMD.I16X8_GT_S,
+	0x66: SIMD.I32X4_GT_S,
+	0x67: SIMD.I8X16_NARROW_I16X8_U,
+	0x6B: SIMD.I16X8_NARROW_I32X4_S,
+	0x74: SIMD.I8X16_EQ,
+	0x75: SIMD.I16X8_EQ,
+	0x76: SIMD.I32X4_EQ,
+	0xD4: SIMD.I64X2_ADD,
+	0xD5: SIMD.I16X8_MUL,
+	0xD8: SIMD.I8X16_SUB_SAT_U,
+	0xD9: SIMD.I16X8_SUB_SAT_U,
+	0xDA: SIMD.I8X16_MIN_U,
+	0xDB: SIMD.V128_AND,
+	0xDC: SIMD.I8X16_ADD_SAT_U,
+	0xDD: SIMD.I16X8_ADD_SAT_U,
+	0xDE: SIMD.I8X16_MAX_U,
+	0xDF: SIMD.V128_ANDNOT,
+	0xE0: SIMD.I8X16_AVGR_U,
+	0xE3: SIMD.I16X8_AVGR_U,
+	0xE8: SIMD.I8X16_SUB_SAT_S,
+	0xE9: SIMD.I16X8_SUB_SAT_S,
+	0xEA: SIMD.I16X8_MIN_S,
+	0xEB: SIMD.V128_OR,
+	0xEC: SIMD.I8X16_ADD_SAT_S,
+	0xED: SIMD.I16X8_ADD_SAT_S,
+	0xEE: SIMD.I16X8_MAX_S,
+	0xEF: SIMD.V128_XOR,
+	0xF8: SIMD.I8X16_SUB,
+	0xF9: SIMD.I16X8_SUB,
+	0xFA: SIMD.I32X4_SUB,
+	0xFB: SIMD.I64X2_SUB,
+	0xFC: SIMD.I8X16_ADD,
+	0xFD: SIMD.I16X8_ADD,
+	0xFE: SIMD.I32X4_ADD,
+};
 
 export interface DosWasmJitStats {
 	compiledBlocks: number;
@@ -2741,8 +3359,9 @@ export class DosWasmJit {
 				this.cpu.simd.mxcsr = s[48] >>> 0;
 				this.cpu.xsaveState.mxcsr = s[48] >>> 0;
 			}
-			this.cpu.cycles += this.activeBurstTotalExecuted - this.activeBurstCyclesSynced;
-			this.activeBurstCyclesSynced = this.activeBurstTotalExecuted;
+			const inCallExec = s[STATE_OFF.EXECUTED >>> 2] >>> 0;
+			this.cpu.cycles += (this.activeBurstTotalExecuted + inCallExec) - this.activeBurstCyclesSynced;
+			this.activeBurstCyclesSynced = this.activeBurstTotalExecuted + inCallExec;
 			regs[0] = s[0];
 			regs[1] = s[1];
 			regs[2] = s[2];
@@ -3035,6 +3654,14 @@ export class DosWasmJit {
 		this.lastSmcVersion = this.memory.smcVersion;
 	}
 
+	lookupCold32(startEip: number, isPaged: boolean, isUser: boolean): CompiledDosBlock | null {
+		if (!this.enabled) return null;
+		if (this.memory.smcVersion !== this.lastSmcVersion) {
+			this.clearCache();
+		}
+		return this.lookupOrCompile(startEip >>> 0, 0, 0, true, isPaged, isUser, false, 0xFFFF);
+	}
+
 	private isSecondPageValid(b: CompiledDosBlock, csBase: number, isPaged: boolean, isUser: boolean): boolean {
 		if (!isPaged || b.secondPhysPage < 0) return true;
 		const nextLin = (((csBase + b.startEip) & 0xFFFFF000) + 0x1000) >>> 0;
@@ -3259,6 +3886,24 @@ export class DosWasmJit {
 		return this.tryExecuteBurst(maxInstructions);
 	}
 
+	hasCompiled32(eip: number, isUser: boolean): boolean {
+		if (!this.enabled) return false;
+		const slot = (eip ^ (eip >>> 12)) & FAST_TABLE_MASK;
+		const fb = this.fastBlocks[slot];
+		return (
+			fb !== null &&
+			fb.cacheGen === this.cacheGen &&
+			fb.startEip === (eip >>> 0) &&
+			fb.csBase === 0 &&
+			fb.isUser === isUser
+		);
+	}
+
+	getColdBurstLimit(maxRem: number): number {
+		if (!this.enabled || this.hotThreshold <= 1) return 1;
+		return Math.min(maxRem, this.coldSkipRem > 0 ? this.coldSkipRem + 1 : 16);
+	}
+
 	// Executes consecutive compiled blocks in a tight burst without re-syncing registers between blocks.
 	tryExecuteBurst(maxInstructions: number): number {
 		if (!this.enabled || maxInstructions <= 0) return 0;
@@ -3387,6 +4032,8 @@ export class DosWasmJit {
 		}
 
 		const s = this.stateU32;
+		let fsOk = false;
+		let esOk = false;
 		if (!is32) {
 			if (isPm16 && !isV86) {
 				const ds = cpu.segCache[SREG_DS];
@@ -3403,12 +4050,12 @@ export class DosWasmJit {
 			}
 		} else {
 			const fs = cpu.segCache[SREG_FS];
-			if (block.usesFs && !fs.present) return 0;
-			if (block.usesEs) {
-				const es = cpu.segCache[SREG_ES];
-				if (!es.present || es.base !== 0 || !isWritableSegment(es)) return 0;
-			}
-			s[14] = fs.present ? (fs.base >>> 0) : 0;
+			fsOk = fs.present;
+			if (block.usesFs && !fsOk) return 0;
+			const es = cpu.segCache[SREG_ES];
+			esOk = es.present && es.base === 0 && isWritableSegment(es);
+			if (block.usesEs && !esOk) return 0;
+			s[14] = fsOk ? (fs.base >>> 0) : 0;
 		}
 
 		// CR0.EM=0, CR0.TS=0 and CR4.OSFXSR=1; otherwise blocks that touch XMM run in the
@@ -3431,7 +4078,6 @@ export class DosWasmJit {
 			s[52] = (sr[4] & 0xFFFF) | ((sr[5] & 0xFFFF) << 16);
 			sregsSynced = true;
 		}
-
 		const regs = cpu.regs;
 		s[0] = regs[0];
 		s[1] = regs[1];
@@ -3445,6 +4091,10 @@ export class DosWasmJit {
 		s[9] = startEip >>> 0;
 
 		const mem = this.memory;
+		const tlbTag = this.mmu.tlbTag;
+		const tlbPhys = this.mmu.tlbPhys;
+		const tlbFlags = this.mmu.tlbFlags;
+		const apic = cpu.localApic;
 		let totalExecuted = 0;
 		let remaining = maxInstructions;
 		let nextIrqCheck = 256;
@@ -3456,30 +4106,32 @@ export class DosWasmJit {
 		this.activeBurstTotalExecuted = 0;
 		this.activeBurstCyclesSynced = 0;
 
-		while (block !== null && remaining > 0) {
-			if (block.instrCount > remaining) break;
-			const maxIters = block.countsInstructions
-				? Math.min(remaining, MAX_LOOP_ITERS * block.instrCount)
-				: (block.isSelfLoop
-					? Math.min((remaining / block.instrCount) | 0, MAX_LOOP_ITERS)
-					: 1);
-			if (maxIters <= 0) break;
-			if (block.usesRdtsc) {
-				const c = cpu.cycles + totalExecuted - cyclesSynced;
-				s[54] = c >>> 0;
-				s[55] = Math.floor(c / 0x100000000) >>> 0;
-			}
-			this.activeBurstTotalExecuted = totalExecuted;
-			this.activeBurstCyclesSynced = cyclesSynced;
+		try {
+			while (block !== null && remaining > 0) {
+				if (block.instrCount > remaining) break;
+				const maxIters = block.countsInstructions
+					? Math.min(remaining, MAX_LOOP_ITERS * block.instrCount)
+					: (block.isSelfLoop
+						? Math.min((remaining / block.instrCount) | 0, MAX_LOOP_ITERS)
+						: 1);
+				if (maxIters <= 0) break;
+				if (block.usesRdtsc) {
+					const c = cpu.cycles + totalExecuted - cyclesSynced;
+					s[54] = c >>> 0;
+					s[55] = Math.floor(c / 0x100000000) >>> 0;
+				}
+				this.activeBurstTotalExecuted = totalExecuted;
+				this.activeBurstCyclesSynced = cyclesSynced;
 
-			let executed: number;
-			this.smcInvalidatedInRun = false;
-			this.hleCalledInRun = false;
-			const ifBefore = s[8] & FLAG_IF;
-			try {
-				executed = block.fn(maxIters) >>> 0;
-			} catch (err) {
-				if (err instanceof CpuException) {
+				this.smcInvalidatedInRun = false;
+				this.hleCalledInRun = false;
+				const ifBefore = s[8] & FLAG_IF;
+				const executed = block.fn(maxIters) >>> 0;
+
+				cyclesSynced = this.activeBurstCyclesSynced;
+				if (this.pendingHleException !== null) {
+					const hleErr = this.pendingHleException;
+					this.pendingHleException = null;
 					regs[0] = s[0];
 					regs[1] = s[1];
 					regs[2] = s[2];
@@ -3496,18 +4148,176 @@ export class DosWasmJit {
 					cpu.eflags = s[8] >>> 0;
 					const faultEip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
 					cpu.eip = faultEip;
-					cpu.cycles += totalExecuted - this.activeBurstCyclesSynced + 1;
+					cpu.cycles += totalExecuted - cyclesSynced + executed;
 					this.stats.jitInstructions += totalExecuted;
-					cpu.raiseException(err, faultEip);
-					return totalExecuted + 1;
+					cpu.raiseException(hleErr, faultEip);
+					return totalExecuted + executed;
 				}
-				throw err;
-			}
 
-			cyclesSynced = this.activeBurstCyclesSynced;
-			if (this.pendingHleException !== null) {
-				const hleErr = this.pendingHleException;
-				this.pendingHleException = null;
+				totalExecuted += executed;
+				remaining -= executed;
+				this.stats.jitExecutions++;
+
+				if (mem.smcVersion !== this.lastSmcVersion) {
+					this.clearCache();
+					break;
+				}
+				if (this.hleCalledInRun || this.smcInvalidatedInRun || remaining <= 0 || (s[8] & FLAG_TF) !== 0) break;
+				// a block that set IF (it ends one instruction after STI) gets the interrupt check now,
+				// not up to 64 instructions later, when the guest may have cleared IF again
+				if (totalExecuted >= nextIrqCheck || ((s[8] & FLAG_IF) !== 0 && ifBefore === 0)) {
+					nextIrqCheck = totalExecuted + 256;
+					if ((s[8] & FLAG_IF) !== 0 && (mem.hasPendingIrq() || (apic !== null && apic.hasPendingInterrupt()))) break;
+				}
+
+				const nextEip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
+				if (isPm16 && nextEip > csLimit) break;
+				if (ssLimit < 0xFFFF) {
+					const sp = s[4] & 0xFFFF;
+					if (sp < 0x40 || sp > ssLimit) break;
+				}
+
+				// Fast direct block-to-block edge chaining (avoids hash/TLB lookup on taken/fallthrough edges).
+				const prevBlock: CompiledDosBlock = block;
+				let chained: CompiledDosBlock | null = null;
+				const curGen = this.cacheGen;
+				if (nextEip === prevBlock.targetEip && prevBlock.nextTaken !== null && prevBlock.nextTaken.cacheGen === curGen) {
+					chained = prevBlock.nextTaken;
+				} else if (nextEip === prevBlock.fallthroughEip && prevBlock.nextFallthrough !== null && prevBlock.nextFallthrough.cacheGen === curGen) {
+					chained = prevBlock.nextFallthrough;
+				} else if (
+					prevBlock.targetEip === -1 &&
+					prevBlock.nextTaken !== null &&
+					prevBlock.nextTaken.cacheGen === curGen &&
+					prevBlock.nextTaken.startEip === nextEip &&
+					(is32 || prevBlock.nextTaken.csBase === csBase)
+				) {
+					chained = prevBlock.nextTaken;
+				}
+				if (chained !== null) {
+					const nextLin = is32 ? nextEip : ((csBase + nextEip) >>> 0);
+					const prevLin = is32 ? prevBlock.startEip : ((csBase + prevBlock.startEip) >>> 0);
+					if (isPaged && ((nextLin ^ prevLin) >>> 12) !== 0) {
+						const vpn = nextLin >>> 12;
+						const tlbSlot = vpn & 0xFFF;
+						if (
+							tlbTag[tlbSlot] !== vpn ||
+							tlbPhys[tlbSlot] !== chained.physPage ||
+							(tlbFlags[tlbSlot] & TLB_FLAG_DIRECT_RAM) === 0 ||
+							(isUser && (tlbFlags[tlbSlot] & TLB_FLAG_USER) === 0)
+						) {
+							chained = null;
+						}
+					}
+					if (chained !== null && isPaged && chained.secondPhysPage >= 0) {
+						const nextLin2 = ((nextLin & 0xFFFFF000) + 0x1000) >>> 0;
+						const vpn2 = nextLin2 >>> 12;
+						const slot2 = vpn2 & 0xFFF;
+						if (
+							tlbTag[slot2] !== vpn2 ||
+							tlbPhys[slot2] !== chained.secondPhysPage ||
+							(tlbFlags[slot2] & TLB_FLAG_DIRECT_RAM) === 0 ||
+							(isUser && (tlbFlags[slot2] & TLB_FLAG_USER) === 0)
+						) {
+							chained = null;
+						}
+					}
+				}
+
+				if (chained !== null) {
+					block = chained;
+				} else {
+					block = this.lookupOrCompile(nextEip, csBase, csSel, is32, isPaged, isUser, isPm16, csLimit);
+					if (block !== null) {
+						if (nextEip === prevBlock.targetEip || prevBlock.targetEip === -1) {
+							prevBlock.nextTaken = block;
+						} else if (nextEip === prevBlock.fallthroughEip) {
+							prevBlock.nextFallthrough = block;
+						}
+					} else if (is32 && this.inlineCallbackAt(nextEip, isPaged, isUser)) {
+						// same effect as Cpu16 executing the 0xFE 0x38 <id> trap, without leaving the burst
+						regs[0] = s[0];
+						regs[1] = s[1];
+						regs[2] = s[2];
+						regs[3] = s[3];
+						regs[4] = s[4];
+						regs[5] = s[5];
+						regs[6] = s[6];
+						regs[7] = s[7];
+						if (this.activeBurstXmmSynced) {
+							cpu.simd.xmmU32.set(s.subarray(16, 48), 0);
+							cpu.simd.mxcsr = s[48] >>> 0;
+							cpu.xsaveState.mxcsr = s[48] >>> 0;
+						}
+						cpu.eflags = s[8] >>> 0;
+						cpu.eip = (nextEip + 3) >>> 0;
+						totalExecuted++;
+						remaining--;
+						cpu.cycles += totalExecuted - cyclesSynced;
+						cyclesSynced = totalExecuted;
+						try {
+							mem.invokeCallback(this.inlineCallbackId, cpu);
+						} catch (err) {
+							if (err instanceof CpuException) {
+								// restartable: the handler changed no guest state before faulting
+								this.stats.jitInstructions += totalExecuted;
+								cpu.raiseException(err, nextEip);
+								return totalExecuted;
+							}
+							throw err;
+						}
+						s[0] = regs[0];
+						s[1] = regs[1];
+						s[2] = regs[2];
+						s[3] = regs[3];
+						s[4] = regs[4];
+						s[5] = regs[5];
+						s[6] = regs[6];
+						s[7] = regs[7];
+						s[8] = cpu.eflags;
+						s[9] = cpu.eip >>> 0;
+						if (this.activeBurstXmmSynced) {
+							s.set(cpu.simd.xmmU32.subarray(0, 32), 16);
+							s[48] = cpu.simd.mxcsr >>> 0;
+							s[49] = cpu.simd.mxcsrMask >>> 0;
+						}
+						if (mem.smcVersion !== this.lastSmcVersion || this.smcInvalidatedInRun || remaining <= 0) break;
+						block = this.lookupOrCompile(cpu.eip >>> 0, csBase, csSel, is32, isPaged, isUser, isPm16, csLimit);
+					}
+				}
+
+				if (block && is32) {
+					if (block.usesFs && !cpu.segCache[SREG_FS].present) break;
+					if (block.usesEs) {
+						const es = cpu.segCache[SREG_ES];
+						if (!es.present || es.base !== 0 || !isWritableSegment(es)) break;
+					}
+					if (block.usesXmm && !this.activeBurstXmmSynced) {
+						if (!sseAllowed) break;
+						s.set(cpu.simd.xmmU32.subarray(0, 32), 16);
+						s[48] = cpu.simd.mxcsr >>> 0;
+						s[49] = cpu.simd.mxcsrMask >>> 0;
+						this.activeBurstXmmSynced = true;
+					}
+					if (block.usesSregs && !sregsSynced) {
+						const sr = cpu.sregs;
+						s[50] = (sr[0] & 0xFFFF) | ((sr[1] & 0xFFFF) << 16);
+						s[51] = (sr[2] & 0xFFFF) | ((sr[3] & 0xFFFF) << 16);
+						s[52] = (sr[4] & 0xFFFF) | ((sr[5] & 0xFFFF) << 16);
+						sregsSynced = true;
+					}
+				}
+				if (block && isPm16 && !isV86) {
+					if (block.writesDs && !isWritableSegment(cpu.segCache[SREG_DS])) break;
+					if (block.usesEs) {
+						const es = cpu.segCache[SREG_ES];
+						if (!es.present || !isWritableSegment(es)) break;
+					}
+				}
+			}
+		} catch (err) {
+			if (err instanceof CpuException) {
+				const faultDone = s[STATE_OFF.EXECUTED >>> 2] >>> 0;
 				regs[0] = s[0];
 				regs[1] = s[1];
 				regs[2] = s[2];
@@ -3524,172 +4334,12 @@ export class DosWasmJit {
 				cpu.eflags = s[8] >>> 0;
 				const faultEip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
 				cpu.eip = faultEip;
-				cpu.cycles += totalExecuted - cyclesSynced + executed;
-				this.stats.jitInstructions += totalExecuted;
-				cpu.raiseException(hleErr, faultEip);
-				return totalExecuted + executed;
+				cpu.cycles += totalExecuted - this.activeBurstCyclesSynced + faultDone + 1;
+				this.stats.jitInstructions += totalExecuted + faultDone;
+				cpu.raiseException(err, faultEip);
+				return totalExecuted + faultDone + 1;
 			}
-
-			totalExecuted += executed;
-			remaining -= executed;
-			this.stats.jitExecutions++;
-
-			if (this.memory.smcVersion !== this.lastSmcVersion) {
-				this.clearCache();
-				break;
-			}
-			if (this.hleCalledInRun || this.smcInvalidatedInRun || remaining <= 0 || (s[8] & FLAG_TF) !== 0) break;
-			// a block that set IF (it ends one instruction after STI) gets the interrupt check now,
-			// not up to 64 instructions later, when the guest may have cleared IF again
-			if (totalExecuted >= nextIrqCheck || ((s[8] & FLAG_IF) !== 0 && ifBefore === 0)) {
-				nextIrqCheck = totalExecuted + 256;
-				if ((s[8] & FLAG_IF) !== 0 && (mem.hasPendingIrq() || (cpu.localApic !== null && cpu.localApic.hasPendingInterrupt()))) break;
-			}
-
-			const nextEip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
-			if (isPm16 && nextEip > csLimit) break;
-			if (ssLimit < 0xFFFF) {
-				const sp = s[4] & 0xFFFF;
-				if (sp < 0x40 || sp > ssLimit) break;
-			}
-
-			// Fast direct block-to-block edge chaining (avoids hash/TLB lookup on taken/fallthrough edges).
-			const prevBlock: CompiledDosBlock = block;
-			let chained: CompiledDosBlock | null = null;
-			const curGen = this.cacheGen;
-			if (nextEip === prevBlock.targetEip && prevBlock.nextTaken !== null && prevBlock.nextTaken.cacheGen === curGen) {
-				chained = prevBlock.nextTaken;
-			} else if (nextEip === prevBlock.fallthroughEip && prevBlock.nextFallthrough !== null && prevBlock.nextFallthrough.cacheGen === curGen) {
-				chained = prevBlock.nextFallthrough;
-			} else if (
-				prevBlock.targetEip === -1 &&
-				prevBlock.nextTaken !== null &&
-				prevBlock.nextTaken.cacheGen === curGen &&
-				prevBlock.nextTaken.startEip === nextEip &&
-				(is32 || prevBlock.nextTaken.csBase === csBase)
-			) {
-				chained = prevBlock.nextTaken;
-			}
-			if (chained !== null) {
-				const nextLin = is32 ? nextEip : ((csBase + nextEip) >>> 0);
-				const prevLin = is32 ? prevBlock.startEip : ((csBase + prevBlock.startEip) >>> 0);
-				if (isPaged && ((nextLin ^ prevLin) >>> 12) !== 0) {
-					const vpn = nextLin >>> 12;
-					const tlbSlot = vpn & 0xFFF;
-					if (
-						this.mmu.tlbTag[tlbSlot] !== vpn ||
-						this.mmu.tlbPhys[tlbSlot] !== chained.physPage ||
-						(this.mmu.tlbFlags[tlbSlot] & TLB_FLAG_DIRECT_RAM) === 0 ||
-						(isUser && (this.mmu.tlbFlags[tlbSlot] & TLB_FLAG_USER) === 0)
-					) {
-						chained = null;
-					}
-				}
-				if (chained !== null && isPaged && chained.secondPhysPage >= 0) {
-					const nextLin2 = ((nextLin & 0xFFFFF000) + 0x1000) >>> 0;
-					const vpn2 = nextLin2 >>> 12;
-					const slot2 = vpn2 & 0xFFF;
-					if (
-						this.mmu.tlbTag[slot2] !== vpn2 ||
-						this.mmu.tlbPhys[slot2] !== chained.secondPhysPage ||
-						(this.mmu.tlbFlags[slot2] & TLB_FLAG_DIRECT_RAM) === 0 ||
-						(isUser && (this.mmu.tlbFlags[slot2] & TLB_FLAG_USER) === 0)
-					) {
-						chained = null;
-					}
-				}
-			}
-
-			if (chained !== null) {
-				block = chained;
-			} else {
-				block = this.lookupOrCompile(nextEip, csBase, csSel, is32, isPaged, isUser, isPm16, csLimit);
-				if (block !== null) {
-					if (nextEip === prevBlock.targetEip || prevBlock.targetEip === -1) {
-						prevBlock.nextTaken = block;
-					} else if (nextEip === prevBlock.fallthroughEip) {
-						prevBlock.nextFallthrough = block;
-					}
-				} else if (is32 && this.inlineCallbackAt(nextEip, isPaged, isUser)) {
-					// same effect as Cpu16 executing the 0xFE 0x38 <id> trap, without leaving the burst
-					regs[0] = s[0];
-					regs[1] = s[1];
-					regs[2] = s[2];
-					regs[3] = s[3];
-					regs[4] = s[4];
-					regs[5] = s[5];
-					regs[6] = s[6];
-					regs[7] = s[7];
-					if (this.activeBurstXmmSynced) {
-						cpu.simd.xmmU32.set(s.subarray(16, 48), 0);
-						cpu.simd.mxcsr = s[48] >>> 0;
-						cpu.xsaveState.mxcsr = s[48] >>> 0;
-					}
-					cpu.eflags = s[8] >>> 0;
-					cpu.eip = (nextEip + 3) >>> 0;
-					totalExecuted++;
-					remaining--;
-					cpu.cycles += totalExecuted - cyclesSynced;
-					cyclesSynced = totalExecuted;
-					try {
-						mem.invokeCallback(this.inlineCallbackId, cpu);
-					} catch (err) {
-						if (err instanceof CpuException) {
-							// restartable: the handler changed no guest state before faulting
-							this.stats.jitInstructions += totalExecuted;
-							cpu.raiseException(err, nextEip);
-							return totalExecuted;
-						}
-						throw err;
-					}
-					s[0] = regs[0];
-					s[1] = regs[1];
-					s[2] = regs[2];
-					s[3] = regs[3];
-					s[4] = regs[4];
-					s[5] = regs[5];
-					s[6] = regs[6];
-					s[7] = regs[7];
-					s[8] = cpu.eflags;
-					s[9] = cpu.eip >>> 0;
-					if (this.activeBurstXmmSynced) {
-						s.set(cpu.simd.xmmU32.subarray(0, 32), 16);
-						s[48] = cpu.simd.mxcsr >>> 0;
-						s[49] = cpu.simd.mxcsrMask >>> 0;
-					}
-					if (this.memory.smcVersion !== this.lastSmcVersion || this.smcInvalidatedInRun || remaining <= 0) break;
-					block = this.lookupOrCompile(cpu.eip >>> 0, csBase, csSel, is32, isPaged, isUser, isPm16, csLimit);
-				}
-			}
-
-			if (block && is32) {
-				if (block.usesFs && !cpu.segCache[SREG_FS].present) break;
-				if (block.usesEs) {
-					const es = cpu.segCache[SREG_ES];
-					if (!es.present || es.base !== 0 || !isWritableSegment(es)) break;
-				}
-				if (block.usesXmm && !this.activeBurstXmmSynced) {
-					if (!sseAllowed) break;
-					s.set(cpu.simd.xmmU32.subarray(0, 32), 16);
-					s[48] = cpu.simd.mxcsr >>> 0;
-					s[49] = cpu.simd.mxcsrMask >>> 0;
-					this.activeBurstXmmSynced = true;
-				}
-				if (block.usesSregs && !sregsSynced) {
-					const sr = cpu.sregs;
-					s[50] = (sr[0] & 0xFFFF) | ((sr[1] & 0xFFFF) << 16);
-					s[51] = (sr[2] & 0xFFFF) | ((sr[3] & 0xFFFF) << 16);
-					s[52] = (sr[4] & 0xFFFF) | ((sr[5] & 0xFFFF) << 16);
-					sregsSynced = true;
-				}
-			}
-			if (block && isPm16 && !isV86) {
-				if (block.writesDs && !isWritableSegment(cpu.segCache[SREG_DS])) break;
-				if (block.usesEs) {
-					const es = cpu.segCache[SREG_ES];
-					if (!es.present || !isWritableSegment(es)) break;
-				}
-			}
+			throw err;
 		}
 
 		regs[0] = s[0];
@@ -4355,7 +5005,7 @@ export class DosWasmJit {
 
 	private instantiateEmittedBlock(emitted: EmittedDosBlock): CompiledDosBlock | null {
 		try {
-			const bytes = buildWasmModuleBytes(emitted.code, this.memPages, this.memShared, emitted.branchHints);
+			const bytes = buildWasmModuleBytes(emitted.code, this.memPages, this.memShared, emitted.branchHints, emitted.usesXmm);
 			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
 			const imports = emitted.isPaged
 				? (emitted.isUser ? this.pagedUserImports : this.pagedImports)
@@ -4402,7 +5052,7 @@ export class DosWasmJit {
 		const smcVer = this.memory.smcVersion;
 		let bytes: Uint8Array;
 		try {
-			bytes = buildWasmModuleBytes(emitted.code, this.memPages, this.memShared, emitted.branchHints);
+			bytes = buildWasmModuleBytes(emitted.code, this.memPages, this.memShared, emitted.branchHints, emitted.usesXmm);
 		} catch {
 			return;
 		}
@@ -4481,6 +5131,7 @@ export class DosWasmJit {
 			const out: CompiledDosBlock[] = new Array(batch.length);
 			for (let i = 0; i < batch.length; i++) {
 				const emitted = batch[i];
+				const fn = exportsObj[`f${i}`];
 				out[i] = {
 					key: emitted.key,
 					startEip: emitted.startEip,
@@ -4508,7 +5159,7 @@ export class DosWasmJit {
 					fallthroughEip: emitted.fallthroughEip,
 					nextTaken: null,
 					nextFallthrough: null,
-					fn: exportsObj[`f${i}`],
+					fn,
 				};
 			}
 			return out;
@@ -4528,6 +5179,8 @@ export class DosWasmJit {
 		if (hit === null) return null;
 		const r = hit.rec;
 		const f = r.flags;
+		const fn = hit.fn as unknown as (maxIters: number) => number;
+		const is32 = (f & VMAOT_IS32) !== 0;
 		return {
 			key: r.key,
 			startEip: r.startEip,
@@ -4541,7 +5194,7 @@ export class DosWasmJit {
 			instrCount: r.instrCount,
 			isSelfLoop: (f & VMAOT_SELF_LOOP) !== 0,
 			countsInstructions: (f & VMAOT_COUNTS_INSNS) !== 0,
-			is32: (f & VMAOT_IS32) !== 0,
+			is32,
 			isPaged: (f & VMAOT_PAGED) !== 0,
 			isUser: (f & VMAOT_USER) !== 0,
 			usesFs: (f & VMAOT_USES_FS) !== 0,
@@ -4555,7 +5208,7 @@ export class DosWasmJit {
 			fallthroughEip: r.fallthroughEip,
 			nextTaken: null,
 			nextFallthrough: null,
-			fn: hit.fn,
+			fn,
 		};
 	}
 
@@ -4663,9 +5316,11 @@ export class DosWasmJit {
 		let usesSregs = false;
 		let hadRdtsc = false;
 		let hadMemWrite = false;
+		let hadHleCall = false;
 		let blockTargetEip = -1;
 		let blockFallthroughEip = -1;
 		let currentInstrEip = startEip >>> 0;
+		const outTargetsBaseLen = outTargets ? outTargets.length : 0;
 
 		const readU8 = (): number => codeBuf[codeBase + cursor++];
 		const readS8 = (): number => ((codeBuf[codeBase + cursor++] << 24) >> 24);
@@ -4938,8 +5593,34 @@ export class DosWasmJit {
 			}
 		};
 
+		let seedDirtyMask = 0;
+		let seedDirtyEflags = false;
+		for (let pass = 0; pass < 2; pass++) {
+			body.reset(seedDirtyMask, seedDirtyEflags);
+			cursor = 0;
+			instrCount = 0;
+			isSelfLoop = false;
+			sideExits = 0;
+			hadFlagInterruptOp = false;
+			stiWindowAt = -1;
+			terminated = false;
+			usesFs = false;
+			usesEs = false;
+			writesDs = false;
+			segOverride16 = 0;
+			usesXmm = false;
+			usesSregs = false;
+			hadRdtsc = false;
+			hadMemWrite = false;
+			hadHleCall = false;
+			blockTargetEip = -1;
+			blockFallthroughEip = -1;
+			currentInstrEip = startEip >>> 0;
+			if (outTargets) outTargets.length = outTargetsBaseLen;
+
 		while (instrCount < MAX_BLOCK_INSTRS && cursor < maxBytes && cursor < crossPageStop) {
 			if (stiWindowAt >= 0 && instrCount >= stiWindowAt) break;
+			body.curInstrCount = instrCount;
 			const instrStartCursor = cursor;
 			const codeMark = body.len;
 			currentInstrEip = (startEip + instrStartCursor) >>> 0;
@@ -6557,6 +7238,11 @@ export class DosWasmJit {
 							break;
 						}
 						cursor += 2;
+						hadHleCall = true;
+						body.readRegsMask = 0xFF;
+						body.dirtyRegsMask = 0xFF;
+						body.readEflags = true;
+						body.dirtyEflags = true;
 						const trapEip = (startEip + instrStartCursor) >>> 0;
 						const nextEip = (startEip + cursor) >>> 0;
 						body.emitSpillState(LOC.EFLAGS, trapEip);
@@ -6991,10 +7677,27 @@ export class DosWasmJit {
 				if (op === 0x0F) {
 					if (cursor >= maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const op2 = readU8();
-					if (repPrefix !== 0 && !(repPrefix === 0xF3 && !op16 && (op2 === 0x6F || op2 === 0x7F))) {
+					if (
+						repPrefix !== 0 &&
+						!(
+							!op16 &&
+							(
+								(repPrefix === 0xF3 && (op2 === 0x6F || op2 === 0x7F || op2 === 0x7E || op2 === 0x70)) ||
+								(repPrefix === 0xF2 && op2 === 0x70)
+							)
+						)
+					) {
 						cursor = instrStartCursor;
 						body.truncate(codeMark);
 						break;
+					}
+
+					// Multi-byte NOP / PREFETCH (0F 18 .. 0F 1F)
+					if (op2 >= 0x18 && op2 <= 0x1F && !hasLock && repPrefix === 0) {
+						const m = decodeModRm32();
+						if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						instrCount++;
+						continue;
 					}
 
 					// RDTSC (0F 31)
@@ -7365,14 +8068,43 @@ export class DosWasmJit {
 						break;
 					}
 
-					// SSE/SSE2 128-bit zero/xor & aligned/unaligned/non-temporal store/load:
-					// 0F 57 (XORPS), 66 0F 57 (XORPD), 66 0F EF (PXOR)
-					if ((op2 === 0x57 || (op2 === 0xEF && op16)) && !hasLock && repPrefix === 0) {
+					// SSE/SSE2 bitwise packed ops:
+					// ANDPS/PD (0F 54 / 66 0F 54), ANDNPS/PD (0F 55 / 66 0F 55),
+					// ORPS/PD (0F 56 / 66 0F 56), XORPS/PD (0F 57 / 66 0F 57)
+					if (op2 >= 0x54 && op2 <= 0x57 && !hasLock && repPrefix === 0) {
 						const m = decodeModRm32();
-						if (!m || m.isMem) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						if (!m || (!HAS_WASM_SIMD && (m.isMem || op2 !== 0x57))) {
+							cursor = instrStartCursor;
+							body.truncate(codeMark);
+							break;
+						}
 						usesXmm = true;
 						const dstOff = 64 + m.reg * 16;
-						if (m.reg === m.rm) {
+						if (HAS_WASM_SIMD) {
+							if (op2 === 0x57 && !m.isMem && m.reg === m.rm) {
+								body.i32Const(0);
+								body.i32Const(0);
+								body.i32x4Splat();
+								body.v128Store(stateBase + dstOff);
+							} else {
+								if (m.isMem) body.emitAddr32(m, useFs);
+								body.emitLoadV128(m.isMem, m.rm, inlineMem, isPaged, isUser, ramSize, metaBase, currentInstrEip);
+								body.localSet(LOC.TMP_V128_A);
+								body.i32Const(0);
+								if (op2 === 0x55) {
+									body.localGet(LOC.TMP_V128_A);
+									body.i32Const(0);
+									body.v128Load(stateBase + dstOff);
+									body.simdOp(SIMD.V128_ANDNOT);
+								} else {
+									body.i32Const(0);
+									body.v128Load(stateBase + dstOff);
+									body.localGet(LOC.TMP_V128_A);
+									body.simdOp(op2 === 0x54 ? SIMD.V128_AND : op2 === 0x56 ? SIMD.V128_OR : SIMD.V128_XOR);
+								}
+								body.v128Store(stateBase + dstOff);
+							}
+						} else if (m.reg === m.rm) {
 							for (let lane = 0; lane < 16; lane += 4) {
 								body.i32StoreStateConst(dstOff + lane, 0);
 							}
@@ -7402,18 +8134,46 @@ export class DosWasmJit {
 						)
 					) {
 						const m = decodeModRm32();
-						if (!m || !m.isMem || bailCsWrite(true)) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						const nonTemporal = op2 === 0x2B || op2 === 0xE7;
+						if (!m || (nonTemporal && !m.isMem) || bailCsWrite(m.isMem)) {
+							cursor = instrStartCursor;
+							body.truncate(codeMark);
+							break;
+						}
 						usesXmm = true;
 						const srcOff = 64 + m.reg * 16;
-						body.emitAddr32(m, useFs);
-						for (let lane = 0; lane < 16; lane += 4) {
-							body.localGet(LOC.TMP_ADDR);
-							if (lane > 0) {
-								body.i32Const(lane);
-								body.op(WASM.I32_ADD);
+						if (!m.isMem) {
+							const dstOff = 64 + m.rm * 16;
+							if (HAS_WASM_SIMD) {
+								body.i32Const(0);
+								body.i32Const(0);
+								body.v128Load(stateBase + srcOff);
+								body.v128Store(stateBase + dstOff);
+							} else {
+								for (let lane = 0; lane < 16; lane += 4) {
+									body.i32LoadState(srcOff + lane);
+									body.localSet(LOC.TMP_A);
+									body.i32StoreState(dstOff + lane, LOC.TMP_A);
+								}
 							}
-							body.i32LoadState(srcOff + lane);
-							emitMemStore(4, LOC.EFLAGS);
+						} else if (HAS_WASM_SIMD) {
+							body.i32Const(0);
+							body.v128Load(stateBase + srcOff);
+							body.localSet(LOC.TMP_V128_A);
+							body.emitAddr32(m, useFs);
+							hadMemWrite = true;
+							body.emitStoreV128MemFromLocal(LOC.TMP_V128_A, inlineMem, isPaged, isUser, ramSize, metaBase, currentInstrEip);
+						} else {
+							body.emitAddr32(m, useFs);
+							for (let lane = 0; lane < 16; lane += 4) {
+								body.localGet(LOC.TMP_ADDR);
+								if (lane > 0) {
+									body.i32Const(lane);
+									body.op(WASM.I32_ADD);
+								}
+								body.i32LoadState(srcOff + lane);
+								emitMemStore(4, LOC.EFLAGS);
+							}
 						}
 						instrCount++;
 						continue;
@@ -7433,7 +8193,14 @@ export class DosWasmJit {
 						if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 						usesXmm = true;
 						const dstOff = 64 + m.reg * 16;
-						if (m.isMem) {
+						if (HAS_WASM_SIMD) {
+							if (m.isMem) body.emitAddr32(m, useFs);
+							body.emitLoadV128(m.isMem, m.rm, inlineMem, isPaged, isUser, ramSize, metaBase, currentInstrEip);
+							body.localSet(LOC.TMP_V128_A);
+							body.i32Const(0);
+							body.localGet(LOC.TMP_V128_A);
+							body.v128Store(stateBase + dstOff);
+						} else if (m.isMem) {
 							// Load all 4 lanes into locals before committing to XMM state so page faults stay atomic.
 							body.emitAddr32(m, useFs);
 							const laneLocs = [LOC.TMP_A, LOC.TMP_B, LOC.TMP_C, LOC.TMP_RES];
@@ -7453,6 +8220,336 @@ export class DosWasmJit {
 							const srcOff = 64 + m.rm * 16;
 							for (let lane = 0; lane < 16; lane += 4) {
 								body.i32LoadState(srcOff + lane);
+								body.localSet(LOC.TMP_A);
+								body.i32StoreState(dstOff + lane, LOC.TMP_A);
+							}
+						}
+						instrCount++;
+						continue;
+					}
+
+					// MOVD xmm, r/m32 (66 0F 6E) & MOVD r/m32, xmm (66 0F 7E)
+					if ((op2 === 0x6E || op2 === 0x7E) && op16 && !hasLock && repPrefix === 0) {
+						const m = decodeModRm32();
+						if (!m || (op2 === 0x7E && bailCsWrite(m.isMem))) {
+							cursor = instrStartCursor;
+							body.truncate(codeMark);
+							break;
+						}
+						usesXmm = true;
+						if (op2 === 0x6E) {
+							emitLoadRm32(m, useFs);
+							body.localSet(LOC.TMP_A);
+							const dstOff = 64 + m.reg * 16;
+							if (HAS_WASM_SIMD) {
+								body.i32Const(0);
+								body.i32Const(0);
+								body.i32x4Splat();
+								body.localGet(LOC.TMP_A);
+								body.simdOp(SIMD.I32X4_REPLACE_LANE);
+								body.op(0);
+								body.v128Store(stateBase + dstOff);
+							} else {
+								body.i32StoreState(dstOff, LOC.TMP_A);
+								body.i32StoreStateConst(dstOff + 4, 0);
+								body.i32StoreStateConst(dstOff + 8, 0);
+								body.i32StoreStateConst(dstOff + 12, 0);
+							}
+						} else {
+							body.i32LoadState(64 + m.reg * 16);
+							body.localSet(LOC.TMP_A);
+							if (m.isMem) body.emitAddr32(m, useFs);
+							emitStoreRm32FromLocal(m, LOC.TMP_A, LOC.EFLAGS);
+						}
+						instrCount++;
+						continue;
+					}
+
+					// MOVQ xmm, xmm/m64 (F3 0F 7E) & MOVQ xmm/m64, xmm (66 0F D6)
+					if (
+						!hasLock &&
+						((op2 === 0x7E && !op16 && repPrefix === 0xF3) || (op2 === 0xD6 && op16 && repPrefix === 0))
+					) {
+						const m = decodeModRm32();
+						if (!m || (op2 === 0xD6 && bailCsWrite(m.isMem))) {
+							cursor = instrStartCursor;
+							body.truncate(codeMark);
+							break;
+						}
+						usesXmm = true;
+						if (op2 === 0x7E) {
+							const dstOff = 64 + m.reg * 16;
+							if (m.isMem) {
+								body.emitAddr32(m, useFs);
+								body.localGet(LOC.TMP_ADDR);
+								emitMemLoad(4);
+								body.localSet(LOC.TMP_A);
+								body.localGet(LOC.TMP_ADDR);
+								body.i32Const(4);
+								body.op(WASM.I32_ADD);
+								emitMemLoad(4);
+								body.localSet(LOC.TMP_B);
+								body.i32StoreState(dstOff, LOC.TMP_A);
+								body.i32StoreState(dstOff + 4, LOC.TMP_B);
+							} else {
+								const srcOff = 64 + m.rm * 16;
+								body.i32LoadState(srcOff);
+								body.localSet(LOC.TMP_A);
+								body.i32LoadState(srcOff + 4);
+								body.localSet(LOC.TMP_B);
+								body.i32StoreState(dstOff, LOC.TMP_A);
+								body.i32StoreState(dstOff + 4, LOC.TMP_B);
+							}
+							body.i32StoreStateConst(dstOff + 8, 0);
+							body.i32StoreStateConst(dstOff + 12, 0);
+						} else {
+							const srcOff = 64 + m.reg * 16;
+							if (m.isMem) {
+								body.emitAddr32(m, useFs);
+								body.localGet(LOC.TMP_ADDR);
+								body.i32LoadState(srcOff);
+								emitMemStore(4, LOC.EFLAGS);
+								body.localGet(LOC.TMP_ADDR);
+								body.i32Const(4);
+								body.op(WASM.I32_ADD);
+								body.i32LoadState(srcOff + 4);
+								emitMemStore(4, LOC.EFLAGS);
+							} else {
+								const dstOff = 64 + m.rm * 16;
+								body.i32LoadState(srcOff);
+								body.localSet(LOC.TMP_A);
+								body.i32LoadState(srcOff + 4);
+								body.localSet(LOC.TMP_B);
+								body.i32StoreState(dstOff, LOC.TMP_A);
+								body.i32StoreState(dstOff + 4, LOC.TMP_B);
+								body.i32StoreStateConst(dstOff + 8, 0);
+								body.i32StoreStateConst(dstOff + 12, 0);
+							}
+						}
+						instrCount++;
+						continue;
+					}
+
+					if (HAS_WASM_SIMD && !hasLock) {
+						// MOVMSKPS (0F 50) / MOVMSKPD (66 0F 50) / PMOVMSKB (66 0F D7)
+						if (repPrefix === 0 && (op2 === 0x50 || (op2 === 0xD7 && op16))) {
+							const m = decodeModRm32();
+							if (!m || m.isMem) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+							usesXmm = true;
+							body.i32Const(0);
+							body.v128Load(stateBase + 64 + m.rm * 16);
+							body.simdOp(op2 === 0xD7 ? SIMD.I8X16_BITMASK : op16 ? SIMD.I64X2_BITMASK : SIMD.I32X4_BITMASK);
+							body.regSet(m.reg);
+							instrCount++;
+							continue;
+						}
+
+						// Packed shuffles with imm8: PSHUFD (66 0F 70), PSHUFLW (F2 0F 70), PSHUFHW (F3 0F 70)
+						if (op2 === 0x70 && (op16 || repPrefix === 0xF2 || repPrefix === 0xF3)) {
+							const m = decodeModRm32();
+							if (!m || cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+							const imm = readU8();
+							const lanes = computeShuffle128Lanes(op16 ? 'd' : repPrefix === 0xF2 ? 'lw' : 'hw', imm);
+							usesXmm = true;
+							if (m.isMem) body.emitAddr32(m, useFs);
+							body.emitLoadV128(m.isMem, m.rm, inlineMem, isPaged, isUser, ramSize, metaBase, currentInstrEip);
+							body.localSet(LOC.TMP_V128_A);
+							body.i32Const(0);
+							body.localGet(LOC.TMP_V128_A);
+							body.localGet(LOC.TMP_V128_A);
+							body.simdOp(SIMD.I8X16_SHUFFLE);
+							for (let i = 0; i < 16; i++) body.op(lanes[i]);
+							body.v128Store(stateBase + 64 + m.reg * 16);
+							instrCount++;
+							continue;
+						}
+
+						// SHUFPS (0F C6 ib) / SHUFPD (66 0F C6 ib)
+						if (op2 === 0xC6 && repPrefix === 0) {
+							const m = decodeModRm32();
+							if (!m || cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+							const imm = readU8();
+							const lanes = computeShuffle128Lanes(op16 ? 'pd' : 'ps', imm);
+							usesXmm = true;
+							const dstOff = 64 + m.reg * 16;
+							if (m.isMem) body.emitAddr32(m, useFs);
+							body.emitLoadV128(m.isMem, m.rm, inlineMem, isPaged, isUser, ramSize, metaBase, currentInstrEip);
+							body.localSet(LOC.TMP_V128_A);
+							body.i32Const(0);
+							body.i32Const(0);
+							body.v128Load(stateBase + dstOff);
+							body.localGet(LOC.TMP_V128_A);
+							body.simdOp(SIMD.I8X16_SHUFFLE);
+							for (let i = 0; i < 16; i++) body.op(lanes[i]);
+							body.v128Store(stateBase + dstOff);
+							instrCount++;
+							continue;
+						}
+
+						// UNPCKLPS/PD (0F 14 / 66 0F 14), UNPCKHPS/PD (0F 15 / 66 0F 15), PUNPCKL*/PUNPCKH* (66 0F 60..62/68..6A/6C..6D)
+						const unpackLanes =
+							repPrefix === 0 && (op2 === 0x14 || op2 === 0x15)
+								? UNPACK_LANES_BY_OP[op2 === 0x14 ? (op16 ? 0x6C : 0x62) : (op16 ? 0x6D : 0x6A)]
+								: (op16 && repPrefix === 0 ? UNPACK_LANES_BY_OP[op2] : undefined);
+						if (unpackLanes !== undefined) {
+							const m = decodeModRm32();
+							if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+							usesXmm = true;
+							const dstOff = 64 + m.reg * 16;
+							if (m.isMem) body.emitAddr32(m, useFs);
+							body.emitLoadV128(m.isMem, m.rm, inlineMem, isPaged, isUser, ramSize, metaBase, currentInstrEip);
+							body.localSet(LOC.TMP_V128_A);
+							body.i32Const(0);
+							body.i32Const(0);
+							body.v128Load(stateBase + dstOff);
+							body.localGet(LOC.TMP_V128_A);
+							body.simdOp(SIMD.I8X16_SHUFFLE);
+							for (let i = 0; i < 16; i++) body.op(unpackLanes[i]);
+							body.v128Store(stateBase + dstOff);
+							instrCount++;
+							continue;
+						}
+
+						// Packed integer shifts by imm8:
+						// PSRLW/PSRAW/PSLLW (66 0F 71), PSRLD/PSRAD/PSLLD (66 0F 72), PSRLQ/PSLLQ/PSRLDQ/PSLLDQ (66 0F 73)
+						if ((op2 === 0x71 || op2 === 0x72 || op2 === 0x73) && op16 && repPrefix === 0) {
+							const m = decodeModRm32();
+							const sub = m ? (m.reg & 7) : -1;
+							const validSub = op2 === 0x73
+								? (sub === 2 || sub === 3 || sub === 6 || sub === 7)
+								: (sub === 2 || sub === 4 || sub === 6);
+							if (!m || m.isMem || !validSub || cursor + 1 > maxBytes) {
+								cursor = instrStartCursor;
+								body.truncate(codeMark);
+								break;
+							}
+							const imm = readU8();
+							usesXmm = true;
+							const xmmOff = 64 + m.rm * 16;
+							if (op2 === 0x73 && (sub === 3 || sub === 7)) {
+								const bytes = Math.min(imm, 16);
+								if (bytes === 16) {
+									body.i32Const(0);
+									body.i32Const(0);
+									body.i32x4Splat();
+									body.v128Store(stateBase + xmmOff);
+								} else if (bytes > 0) {
+									body.i32Const(0);
+									body.i32Const(0);
+									body.v128Load(stateBase + xmmOff);
+									body.i32Const(0);
+									body.i32x4Splat();
+									body.simdOp(SIMD.I8X16_SHUFFLE);
+									if (sub === 3) {
+										for (let i = 0; i < 16; i++) body.op(i + bytes < 16 ? i + bytes : 16);
+									} else {
+										for (let i = 0; i < 16; i++) body.op(i >= bytes ? i - bytes : 16);
+									}
+									body.v128Store(stateBase + xmmOff);
+								}
+							} else if (imm > 0) {
+								const bits = op2 === 0x71 ? 16 : op2 === 0x72 ? 32 : 64;
+								if ((sub === 2 || sub === 6) && imm >= bits) {
+									body.i32Const(0);
+									body.i32Const(0);
+									body.i32x4Splat();
+									body.v128Store(stateBase + xmmOff);
+								} else {
+									const shiftAmt = sub === 4 ? Math.min(imm, bits - 1) : imm;
+									const shiftOp = op2 === 0x71
+										? (sub === 2 ? SIMD.I16X8_SHR_U : sub === 4 ? SIMD.I16X8_SHR_S : SIMD.I16X8_SHL)
+										: op2 === 0x72
+											? (sub === 2 ? SIMD.I32X4_SHR_U : sub === 4 ? SIMD.I32X4_SHR_S : SIMD.I32X4_SHL)
+											: (sub === 2 ? SIMD.I64X2_SHR_U : SIMD.I64X2_SHL);
+									body.i32Const(0);
+									body.i32Const(0);
+									body.v128Load(stateBase + xmmOff);
+									body.i32Const(shiftAmt);
+									body.simdOp(shiftOp);
+									body.v128Store(stateBase + xmmOff);
+								}
+							}
+							instrCount++;
+							continue;
+						}
+
+						// SSE2 packed integer 2-operand table (66 0F <op2>)
+						const sseIntOp = op16 && repPrefix === 0 ? SSE_INT_BIN_OPS[op2] : undefined;
+						if (sseIntOp !== undefined) {
+							const m = decodeModRm32();
+							if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+							usesXmm = true;
+							const dstOff = 64 + m.reg * 16;
+							if (op2 === 0xEF && !m.isMem && m.reg === m.rm) {
+								body.i32Const(0);
+								body.i32Const(0);
+								body.i32x4Splat();
+								body.v128Store(stateBase + dstOff);
+							} else {
+								if (m.isMem) body.emitAddr32(m, useFs);
+								body.emitLoadV128(m.isMem, m.rm, inlineMem, isPaged, isUser, ramSize, metaBase, currentInstrEip);
+								body.localSet(LOC.TMP_V128_A);
+								body.i32Const(0);
+								if (sseIntOp === SIMD.V128_ANDNOT) {
+									body.localGet(LOC.TMP_V128_A);
+									body.i32Const(0);
+									body.v128Load(stateBase + dstOff);
+								} else {
+									body.i32Const(0);
+									body.v128Load(stateBase + dstOff);
+									body.localGet(LOC.TMP_V128_A);
+								}
+								body.simdOp(sseIntOp);
+								body.v128Store(stateBase + dstOff);
+							}
+							instrCount++;
+							continue;
+						}
+
+						// SSSE3 PSHUFB (66 0F 38 00)
+						if (op2 === 0x38 && op16 && repPrefix === 0) {
+							if (cursor >= maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+							const op3 = readU8();
+							if (op3 === 0x00) {
+								const m = decodeModRm32();
+								if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+								usesXmm = true;
+								const dstOff = 64 + m.reg * 16;
+								if (m.isMem) body.emitAddr32(m, useFs);
+								body.emitLoadV128(m.isMem, m.rm, inlineMem, isPaged, isUser, ramSize, metaBase, currentInstrEip);
+								body.i32Const(0x8F);
+								body.simdOp(SIMD.I8X16_SPLAT);
+								body.simdOp(SIMD.V128_AND);
+								body.localSet(LOC.TMP_V128_A);
+								body.i32Const(0);
+								body.i32Const(0);
+								body.v128Load(stateBase + dstOff);
+								body.localGet(LOC.TMP_V128_A);
+								body.simdOp(SIMD.I8X16_SWIZZLE);
+								body.v128Store(stateBase + dstOff);
+								instrCount++;
+								continue;
+							}
+							cursor = instrStartCursor;
+							body.truncate(codeMark);
+							break;
+						}
+					} else if (op2 === 0xEF && op16 && !hasLock && repPrefix === 0) {
+						// Scalar fallback for PXOR xmm, xmm
+						const m = decodeModRm32();
+						if (!m || m.isMem) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						usesXmm = true;
+						const dstOff = 64 + m.reg * 16;
+						if (m.reg === m.rm) {
+							for (let lane = 0; lane < 16; lane += 4) {
+								body.i32StoreStateConst(dstOff + lane, 0);
+							}
+						} else {
+							const srcOff = 64 + m.rm * 16;
+							for (let lane = 0; lane < 16; lane += 4) {
+								body.i32LoadState(dstOff + lane);
+								body.i32LoadState(srcOff + lane);
+								body.op(WASM.I32_XOR);
 								body.localSet(LOC.TMP_A);
 								body.i32StoreState(dstOff + lane, LOC.TMP_A);
 							}
@@ -7762,7 +8859,7 @@ export class DosWasmJit {
 						// Superblock trace: emit side-exit and continue compiling the fallthrough path
 						// so multi-branch loops stay inside WASM without bouncing to JS on every Jcc.
 						if (
-							sideExits < 4 &&
+							sideExits < 6 &&
 							!hadFlagInterruptOp &&
 							cursor < crossPageStop &&
 							instrCount < MAX_BLOCK_INSTRS - 4
@@ -7818,7 +8915,7 @@ export class DosWasmJit {
 						break;
 					}
 					if (
-						sideExits < 4 &&
+						sideExits < 6 &&
 						!hadFlagInterruptOp &&
 						cursor < crossPageStop &&
 						instrCount < MAX_BLOCK_INSTRS - 4
@@ -7897,6 +8994,7 @@ export class DosWasmJit {
 						!hadMemWrite &&
 						nextOff > cursor &&
 						nextOff < maxBytes &&
+						nextOff < crossPageStop &&
 						((target ^ startEip) >>> 12) === 0 &&
 						instrCount < MAX_BLOCK_INSTRS - 2
 					) {
@@ -9072,6 +10170,18 @@ export class DosWasmJit {
 				break;
 			}
 		}
+			if (
+				pass === 0 &&
+				(isSelfLoop || sideExits > 0) &&
+				body.spillCount > 0 &&
+				(body.dirtyRegsMask !== body.firstSpillMask || (body.dirtyEflags && !body.firstSpillEflags))
+			) {
+				seedDirtyMask = body.dirtyRegsMask;
+				seedDirtyEflags = body.dirtyEflags;
+				continue;
+			}
+			break;
+		}
 		if (outTargets && !terminated) {
 			if (instrCount >= MAX_BLOCK_INSTRS && cursor > 0) {
 				outTargets.push(is32 ? ((startEip + cursor) >>> 0) : ((startEip + cursor) & 0xFFFF));
@@ -9089,14 +10199,20 @@ export class DosWasmJit {
 
 		const endEip = is32 ? ((startEip + cursor) >>> 0) : ((startEip + cursor) & 0xFFFF);
 
-		// Assemble full function: prologue (load state) + body (or self-loop) + epilogue (store state)
+		// Assemble full function: prologue (load touched state) + body (or self-loop) + epilogue (store dirty state)
 		const full = new WasmEmitter(stateBase, this.fullScratch);
+
+		const loadMask = body.readRegsMask | body.dirtyRegsMask;
 		for (let r = 0; r < 8; r++) {
-			full.i32LoadState(r * 4);
-			full.regSet(r);
+			if ((loadMask & (1 << r)) !== 0) {
+				full.i32LoadState(r * 4);
+				full.regSet(r);
+			}
 		}
-		full.i32LoadState(STATE_OFF.EFLAGS);
-		full.localSet(LOC.EFLAGS);
+		if (body.readEflags || body.dirtyEflags) {
+			full.i32LoadState(STATE_OFF.EFLAGS);
+			full.localSet(LOC.EFLAGS);
+		}
 		if (!is32) {
 			full.i32LoadState(STATE_OFF.DS_BASE);
 			full.localSet(LOC.DS_BASE);
@@ -9116,6 +10232,20 @@ export class DosWasmJit {
 			full.i32Const(-1);
 			full.localSet(LOC.CACHE_W_VPN);
 		}
+
+		const storeMask = body.dirtyRegsMask;
+		const storeEflags = body.dirtyEflags;
+		const emitDirtyEpilogueStores = (): void => {
+			for (let r = 0; r < 8; r++) {
+				if ((storeMask & (1 << r)) !== 0) {
+					full.i32StoreState(r * 4, REG_BASE + r);
+				}
+			}
+			if (storeEflags) {
+				full.i32StoreState(STATE_OFF.EFLAGS, LOC.EFLAGS);
+			}
+			full.i32StoreState(STATE_OFF.NEXT_EIP, LOC.NEXT_EIP);
+		};
 
 		const countsInstructions = sideExits > 0 || hadRdtsc;
 		if (countsInstructions) {
@@ -9164,22 +10294,9 @@ export class DosWasmJit {
 			full.op(WASM.END); // end loop
 			full.op(WASM.END); // end block $super_exit
 
-			for (let r = 0; r < 8; r++) {
-				full.i32StoreState(r * 4, REG_BASE + r);
-			}
-			full.i32StoreState(STATE_OFF.EFLAGS, LOC.EFLAGS);
-			full.i32StoreState(STATE_OFF.NEXT_EIP, LOC.NEXT_EIP);
+			emitDirtyEpilogueStores();
 			full.localGet(LOC.ITERS);
 		} else if (isSelfLoop) {
-			// ITERS = 0
-			// loop:
-			//   <body> (leaves cond i32 on stack)
-			//   ITERS++
-			//   if cond != 0:
-			//     if ITERS < MAX_ITERS: br 0 (loop)
-			//     NEXT_EIP = startEip
-			//   else:
-			//     NEXT_EIP = endEip (fallthrough)
 			full.i32Const(0);
 			full.localSet(LOC.ITERS);
 			full.i32Const(endEip | 0);
@@ -9197,7 +10314,6 @@ export class DosWasmJit {
 
 			full.localGet(LOC.TMP_SCRATCH);
 			full.ifHint(WASM.BLOCK_VOID, 1);
-			// Branch taken: if ITERS < MAX_ITERS, continue loop (br 1 jumps to LOOP)
 			full.localGet(LOC.ITERS);
 			full.localGet(LOC.MAX_ITERS);
 			full.op(WASM.I32_LT_S);
@@ -9209,13 +10325,7 @@ export class DosWasmJit {
 
 			full.op(WASM.END); // end loop
 
-			// Write back state and return ITERS * instrCount
-			for (let r = 0; r < 8; r++) {
-				full.i32StoreState(r * 4, REG_BASE + r);
-			}
-			full.i32StoreState(STATE_OFF.EFLAGS, LOC.EFLAGS);
-			full.i32StoreState(STATE_OFF.NEXT_EIP, LOC.NEXT_EIP);
-
+			emitDirtyEpilogueStores();
 			full.localGet(LOC.ITERS);
 			full.i32Const(instrCount);
 			full.op(WASM.I32_MUL);
@@ -9225,12 +10335,7 @@ export class DosWasmJit {
 				full.i32Const(endEip | 0);
 				full.localSet(LOC.NEXT_EIP);
 			}
-			for (let r = 0; r < 8; r++) {
-				full.i32StoreState(r * 4, REG_BASE + r);
-			}
-			full.i32StoreState(STATE_OFF.EFLAGS, LOC.EFLAGS);
-			full.i32StoreState(STATE_OFF.NEXT_EIP, LOC.NEXT_EIP);
-
+			emitDirtyEpilogueStores();
 			full.i32Const(instrCount);
 		}
 

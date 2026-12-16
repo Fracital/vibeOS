@@ -1,7 +1,18 @@
 // vibeDOS i386 16/32-bit x86 CPU (Real Mode, 32-bit Protected Mode, V86, Paging) with DOSBox callback traps.
 
 import { DosMemory } from './memory';
-import { CR0_ET, CR0_PE, CR0_PG, CR0_TS, CR4_PAE, X86Mmu } from './mmu';
+import {
+	CR0_ET,
+	CR0_PE,
+	CR0_PG,
+	CR0_TS,
+	CR4_PAE,
+	TLB_FLAG_DIRECT_RAM,
+	TLB_FLAG_DIRTY,
+	TLB_FLAG_USER,
+	TLB_FLAG_WRITABLE,
+	X86Mmu,
+} from './mmu';
 import { DosWasmJit } from './dosWasmJit';
 import type { HyperVEnlightenments } from './hyperv';
 import {
@@ -137,6 +148,20 @@ for (let i = 0; i < 256; i++) {
 	PARITY_TABLE[i] = (bits & 1) === 0 ? FLAG_PF : 0;
 }
 
+const COLD_PREFIX_OP = new Uint8Array(256);
+for (const p of [0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3]) {
+	COLD_PREFIX_OP[p] = 1;
+}
+
+const COLD_SYS_OP = new Uint8Array(256);
+for (const op of [
+	0x0F, 0x17, 0x6C, 0x6D, 0x6E, 0x6F, 0x8E, 0x90, 0x9A, 0x9D,
+	0xC4, 0xC5, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF,
+	0xE4, 0xE5, 0xE6, 0xE7, 0xEA, 0xEC, 0xED, 0xEE, 0xEF, 0xF1, 0xF4, 0xFA, 0xFB, 0xFE, 0xFF,
+]) {
+	COLD_SYS_OP[op] = 1;
+}
+
 function sign8(v: number): number {
 	return (v << 24) >> 24;
 }
@@ -194,7 +219,13 @@ export class Cpu16 {
 	readonly mmu: X86Mmu;
 	readonly jit: DosWasmJit;
 	private readonly ram: Uint8Array;
+	private readonly ram16: Uint16Array;
+	private readonly ram32: Uint32Array;
 	private readonly ramView: DataView;
+	private readonly jitCodePages: Uint8Array;
+	private readonly tlbTag: Uint32Array;
+	private readonly tlbPhys: Uint32Array;
+	private readonly tlbFlags: Uint8Array;
 	readonly regs = new Uint32Array(8);
 	readonly sregs = new Uint16Array(6);
 	readonly segCache: SegmentReg[] = [
@@ -284,6 +315,10 @@ export class Cpu16 {
 
 	// Cached current 4 KiB code page for 1-array-lookup instruction fetch.
 	private codePageLinear = -1;
+	private fetchPtr = -1;
+	private fetchStartPtr = 0;
+	private fetchEndPtr = -1;
+	private fetchBaseEip = 0;
 
 	// full cr2 of a #PF taken while delivering a compatibility mode int n, see dispatchCompatInterrupt
 	private compatFaultCr2: bigint | null = null;
@@ -301,9 +336,15 @@ export class Cpu16 {
 		this.isAp = isAp;
 		this.memory = memory;
 		this.ram = memory.ram;
+		this.ram16 = memory.ram16;
+		this.ram32 = memory.ram32;
 		this.ramView = memory.ramView;
+		this.jitCodePages = memory.jitCodePages;
 		// Each AP needs its own private TLB so it never aliases or flushes BSP's WASM_META_TLB.
 		this.mmu = new X86Mmu(memory, !isAp);
+		this.tlbTag = this.mmu.tlbTag;
+		this.tlbPhys = this.mmu.tlbPhys;
+		this.tlbFlags = this.mmu.tlbFlags;
 		// Preserve BSP's onSmcWrite hook when constructing an AP's disabled JIT so
 		// self-modifying code and Win16 segment reloads still invalidate BSP JIT blocks.
 		const prevOnSmcWrite = isAp ? memory.onSmcWrite : null;
@@ -1062,12 +1103,16 @@ export class Cpu16 {
 		this.x64.syncMmu();
 		this.x64.mmu.flushTlb(true);
 		this.codePageLinear = -1;
+		this.fetchPtr = -1;
+		this.fetchEndPtr = -1;
 		this.jit.clearCache();
 		this.x64.jit.clearCache();
 	}
 
 	invalidateCodeCache(): void {
 		this.codePageLinear = -1;
+		this.fetchPtr = -1;
+		this.fetchEndPtr = -1;
 	}
 
 	exportState(): {
@@ -1371,6 +1416,8 @@ export class Cpu16 {
 			}
 		}
 		this.codePageLinear = -1;
+		this.fetchPtr = -1;
+		this.fetchEndPtr = -1;
 		this.lastX64Fault = null;
 		const parseHex64 = (s: string | undefined, fallback = 0n): bigint =>
 			s ? BigInt('0x' + s) : fallback;
@@ -1516,6 +1563,8 @@ export class Cpu16 {
 	// 16-bit IP / FLAGS compatibility accessors
 	get ip(): number { return this.eip & 0xFFFF; }
 	set ip(v: number) {
+		this.fetchPtr = -1;
+		this.fetchEndPtr = -1;
 		this.eip = this.pmode
 			? ((this.eip & 0xFFFF0000) | (v & 0xFFFF)) >>> 0
 			: (v & 0xFFFF);
@@ -1601,13 +1650,21 @@ export class Cpu16 {
 			this.segCache[idx].selector = sel;
 			this.segCache[idx].base = (sel << 4) >>> 0;
 		}
-		if (idx === SREG_CS) this.codePageLinear = -1;
+		if (idx === SREG_CS) {
+			this.codePageLinear = -1;
+			this.fetchPtr = -1;
+			this.fetchEndPtr = -1;
+		}
 	}
 
 	setSegmentCache(segIdx: number, desc: SegmentReg): void {
 		this.segCache[segIdx] = desc;
 		this.sregs[segIdx] = desc.selector & 0xFFFF;
-		if (segIdx === SREG_CS) this.codePageLinear = -1;
+		if (segIdx === SREG_CS) {
+			this.codePageLinear = -1;
+			this.fetchPtr = -1;
+			this.fetchEndPtr = -1;
+		}
 	}
 
 	getDescriptorMemory(): DescriptorMemory {
@@ -1649,7 +1706,8 @@ export class Cpu16 {
 	}
 
 	private readMem8(segIdx: number, off: number): number {
-		if ((this.mmu.cr0 & CR0_PE) === 0) {
+		const mmu = this.mmu;
+		if ((mmu.cr0 & CR0_PE) === 0) {
 			const sel = this.sregs[segIdx];
 			const cache = this.segCache[segIdx];
 			if (cache.selector !== sel) {
@@ -1663,17 +1721,34 @@ export class Cpu16 {
 			return this.memory.readPhysFast8((cache.base + effOff) >>> 0);
 		}
 		if ((this.eflags & FLAG_VM) !== 0) {
-			return this.mmu.readLinear8((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), true);
+			return mmu.readLinear8((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), true);
 		}
 		const seg = this.segCache[segIdx];
 		if (!seg.present) {
 			throw new CpuException(EXC_GP, 0);
 		}
-		return this.mmu.readLinear8((seg.base + (off >>> 0)) >>> 0, this.cpl === 3);
+		const lin = (seg.base + (off >>> 0)) >>> 0;
+		const isUser = this.cpl === 3;
+		if (mmu.pagingActive) {
+			const vpn = lin >>> 12;
+			const slot = vpn & 0xFFF;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (
+					(flags & TLB_FLAG_DIRECT_RAM) !== 0 &&
+					(!isUser || (flags & TLB_FLAG_USER) !== 0) &&
+					this.memory.a20Enabled
+				) {
+					return this.ram[(this.tlbPhys[slot] | (lin & 0xFFF)) >>> 0];
+				}
+			}
+		}
+		return mmu.readLinear8(lin, isUser);
 	}
 
 	private writeMem8(segIdx: number, off: number, val: number): void {
-		if ((this.mmu.cr0 & CR0_PE) === 0) {
+		const mmu = this.mmu;
+		if ((mmu.cr0 & CR0_PE) === 0) {
 			const sel = this.sregs[segIdx];
 			const cache = this.segCache[segIdx];
 			if (cache.selector !== sel) {
@@ -1688,18 +1763,40 @@ export class Cpu16 {
 			return;
 		}
 		if ((this.eflags & FLAG_VM) !== 0) {
-			this.mmu.writeLinear8((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), val & 0xFF, true);
+			mmu.writeLinear8((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), val & 0xFF, true);
 			return;
 		}
 		const seg = this.segCache[segIdx];
 		if (!seg.present || !isWritableSegment(seg)) {
 			throw new CpuException(EXC_GP, 0);
 		}
-		this.mmu.writeLinear8((seg.base + (off >>> 0)) >>> 0, val & 0xFF, this.cpl === 3);
+		const lin = (seg.base + (off >>> 0)) >>> 0;
+		const isUser = this.cpl === 3;
+		if (mmu.pagingActive) {
+			const vpn = lin >>> 12;
+			const slot = vpn & 0xFFF;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (
+					(flags & (TLB_FLAG_DIRECT_RAM | TLB_FLAG_DIRTY)) === (TLB_FLAG_DIRECT_RAM | TLB_FLAG_DIRTY) &&
+					(!isUser || (flags & TLB_FLAG_USER) !== 0) &&
+					((flags & TLB_FLAG_WRITABLE) !== 0 || (!isUser && !mmu.wpActive)) &&
+					this.memory.a20Enabled
+				) {
+					const phys = (this.tlbPhys[slot] | (lin & 0xFFF)) >>> 0;
+					if (this.jitCodePages[phys >>> 12] === 0) {
+						this.ram[phys] = val & 0xFF;
+						return;
+					}
+				}
+			}
+		}
+		mmu.writeLinear8(lin, val & 0xFF, isUser);
 	}
 
 	private readMem16(segIdx: number, off: number): number {
-		if ((this.mmu.cr0 & CR0_PE) === 0) {
+		const mmu = this.mmu;
+		if ((mmu.cr0 & CR0_PE) === 0) {
 			const sel = this.sregs[segIdx];
 			const cache = this.segCache[segIdx];
 			if (cache.selector !== sel) {
@@ -1717,17 +1814,36 @@ export class Cpu16 {
 			return this.memory.readPhysFast16((cache.base + effOff) >>> 0);
 		}
 		if ((this.eflags & FLAG_VM) !== 0) {
-			return this.mmu.readLinear16((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), true);
+			return mmu.readLinear16((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), true);
 		}
 		const seg = this.segCache[segIdx];
 		if (!seg.present) {
 			throw new CpuException(EXC_GP, 0);
 		}
-		return this.mmu.readLinear16((seg.base + (off >>> 0)) >>> 0, this.cpl === 3);
+		const lin = (seg.base + (off >>> 0)) >>> 0;
+		const isUser = this.cpl === 3;
+		const pageOff = lin & 0xFFF;
+		if (mmu.pagingActive && pageOff <= 0xFFE) {
+			const vpn = lin >>> 12;
+			const slot = vpn & 0xFFF;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (
+					(flags & TLB_FLAG_DIRECT_RAM) !== 0 &&
+					(!isUser || (flags & TLB_FLAG_USER) !== 0) &&
+					this.memory.a20Enabled
+				) {
+					const phys = (this.tlbPhys[slot] | pageOff) >>> 0;
+					return (phys & 1) === 0 ? this.ram16[phys >>> 1] : this.ramView.getUint16(phys, true);
+				}
+			}
+		}
+		return mmu.readLinear16(lin, isUser);
 	}
 
 	private writeMem16(segIdx: number, off: number, val: number): void {
-		if ((this.mmu.cr0 & CR0_PE) === 0) {
+		const mmu = this.mmu;
+		if ((mmu.cr0 & CR0_PE) === 0) {
 			const sel = this.sregs[segIdx];
 			const cache = this.segCache[segIdx];
 			if (cache.selector !== sel) {
@@ -1747,18 +1863,42 @@ export class Cpu16 {
 			return;
 		}
 		if ((this.eflags & FLAG_VM) !== 0) {
-			this.mmu.writeLinear16((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), val & 0xFFFF, true);
+			mmu.writeLinear16((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), val & 0xFFFF, true);
 			return;
 		}
 		const seg = this.segCache[segIdx];
 		if (!seg.present || !isWritableSegment(seg)) {
 			throw new CpuException(EXC_GP, 0);
 		}
-		this.mmu.writeLinear16((seg.base + (off >>> 0)) >>> 0, val & 0xFFFF, this.cpl === 3);
+		const lin = (seg.base + (off >>> 0)) >>> 0;
+		const isUser = this.cpl === 3;
+		const pageOff = lin & 0xFFF;
+		if (mmu.pagingActive && pageOff <= 0xFFE) {
+			const vpn = lin >>> 12;
+			const slot = vpn & 0xFFF;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (
+					(flags & (TLB_FLAG_DIRECT_RAM | TLB_FLAG_DIRTY)) === (TLB_FLAG_DIRECT_RAM | TLB_FLAG_DIRTY) &&
+					(!isUser || (flags & TLB_FLAG_USER) !== 0) &&
+					((flags & TLB_FLAG_WRITABLE) !== 0 || (!isUser && !mmu.wpActive)) &&
+					this.memory.a20Enabled
+				) {
+					const phys = (this.tlbPhys[slot] | pageOff) >>> 0;
+					if (this.jitCodePages[phys >>> 12] === 0) {
+						if ((phys & 1) === 0) this.ram16[phys >>> 1] = val;
+						else this.ramView.setUint16(phys, val, true);
+						return;
+					}
+				}
+			}
+		}
+		mmu.writeLinear16(lin, val & 0xFFFF, isUser);
 	}
 
 	private readMem32(segIdx: number, off: number): number {
-		if ((this.mmu.cr0 & CR0_PE) === 0) {
+		const mmu = this.mmu;
+		if ((mmu.cr0 & CR0_PE) === 0) {
 			const sel = this.sregs[segIdx];
 			const cache = this.segCache[segIdx];
 			if (cache.selector !== sel) {
@@ -1777,17 +1917,36 @@ export class Cpu16 {
 			return this.memory.readPhysFast32((cache.base + effOff) >>> 0);
 		}
 		if ((this.eflags & FLAG_VM) !== 0) {
-			return this.mmu.readLinear32((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), true);
+			return mmu.readLinear32((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), true);
 		}
 		const seg = this.segCache[segIdx];
 		if (!seg.present) {
 			throw new CpuException(EXC_GP, 0);
 		}
-		return this.mmu.readLinear32((seg.base + (off >>> 0)) >>> 0, this.cpl === 3);
+		const lin = (seg.base + (off >>> 0)) >>> 0;
+		const isUser = this.cpl === 3;
+		const pageOff = lin & 0xFFF;
+		if (mmu.pagingActive && pageOff <= 0xFFC) {
+			const vpn = lin >>> 12;
+			const slot = vpn & 0xFFF;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (
+					(flags & TLB_FLAG_DIRECT_RAM) !== 0 &&
+					(!isUser || (flags & TLB_FLAG_USER) !== 0) &&
+					this.memory.a20Enabled
+				) {
+					const phys = (this.tlbPhys[slot] | pageOff) >>> 0;
+					return (phys & 3) === 0 ? this.ram32[phys >>> 2] : this.ramView.getUint32(phys, true);
+				}
+			}
+		}
+		return mmu.readLinear32(lin, isUser);
 	}
 
 	private writeMem32(segIdx: number, off: number, val: number): void {
-		if ((this.mmu.cr0 & CR0_PE) === 0) {
+		const mmu = this.mmu;
+		if ((mmu.cr0 & CR0_PE) === 0) {
 			const sel = this.sregs[segIdx];
 			const cache = this.segCache[segIdx];
 			if (cache.selector !== sel) {
@@ -1807,14 +1966,37 @@ export class Cpu16 {
 			return;
 		}
 		if ((this.eflags & FLAG_VM) !== 0) {
-			this.mmu.writeLinear32((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), val >>> 0, true);
+			mmu.writeLinear32((((this.sregs[segIdx] << 4) + (off & 0xFFFF)) >>> 0), val >>> 0, true);
 			return;
 		}
 		const seg = this.segCache[segIdx];
 		if (!seg.present || !isWritableSegment(seg)) {
 			throw new CpuException(EXC_GP, 0);
 		}
-		this.mmu.writeLinear32((seg.base + (off >>> 0)) >>> 0, val >>> 0, this.cpl === 3);
+		const lin = (seg.base + (off >>> 0)) >>> 0;
+		const isUser = this.cpl === 3;
+		const pageOff = lin & 0xFFF;
+		if (mmu.pagingActive && pageOff <= 0xFFC) {
+			const vpn = lin >>> 12;
+			const slot = vpn & 0xFFF;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (
+					(flags & (TLB_FLAG_DIRECT_RAM | TLB_FLAG_DIRTY)) === (TLB_FLAG_DIRECT_RAM | TLB_FLAG_DIRTY) &&
+					(!isUser || (flags & TLB_FLAG_USER) !== 0) &&
+					((flags & TLB_FLAG_WRITABLE) !== 0 || (!isUser && !mmu.wpActive)) &&
+					this.memory.a20Enabled
+				) {
+					const phys = (this.tlbPhys[slot] | pageOff) >>> 0;
+					if (this.jitCodePages[phys >>> 12] === 0) {
+						if ((phys & 3) === 0) this.ram32[phys >>> 2] = val >>> 0;
+						else this.ramView.setUint32(phys, val >>> 0, true);
+						return;
+					}
+				}
+			}
+		}
+		mmu.writeLinear32(lin, val >>> 0, isUser);
 	}
 
 	getReg8(idx: number): number {
@@ -2002,7 +2184,37 @@ export class Cpu16 {
 		return v;
 	}
 
+	private syncEipFromFetch(): void {
+		if (this.fetchPtr >= 0) {
+			this.eip = (this.fetchBaseEip + (this.fetchPtr - this.fetchStartPtr)) >>> 0;
+			this.fetchPtr = -1;
+			this.fetchEndPtr = -1;
+		}
+	}
+
+	private branchRel(disp: number): void {
+		if (this.fetchPtr >= 0 && this.op32) {
+			const curIp = (this.fetchBaseEip + (this.fetchPtr - this.fetchStartPtr)) >>> 0;
+			const target = (curIp + disp) >>> 0;
+			const pageOff = (target - this.fetchBaseEip) >>> 0;
+			if (pageOff < 0x1000) {
+				this.fetchPtr = this.fetchStartPtr + pageOff;
+				return;
+			}
+			this.fetchPtr = -1;
+			this.fetchEndPtr = -1;
+			this.eip = target;
+			return;
+		}
+		this.syncEipFromFetch();
+		this.eip = this.maskIp(this.eip + disp);
+	}
+
 	private fetch8(): number {
+		if (this.fetchPtr < this.fetchEndPtr) {
+			return this.ram[this.fetchPtr++];
+		}
+		this.syncEipFromFetch();
 		const curIp = this.eip;
 		const pm = (this.mmu.cr0 & CR0_PE) !== 0;
 		if (
@@ -2034,6 +2246,12 @@ export class Cpu16 {
 	}
 
 	private fetch16(): number {
+		if (this.fetchPtr + 1 < this.fetchEndPtr) {
+			const p = this.fetchPtr;
+			this.fetchPtr = p + 2;
+			return (p & 1) === 0 ? this.ram16[p >>> 1] : this.ramView.getUint16(p, true);
+		}
+		this.syncEipFromFetch();
 		const curIp = this.eip;
 		const pm = (this.mmu.cr0 & CR0_PE) !== 0;
 		if (
@@ -2073,6 +2291,12 @@ export class Cpu16 {
 	}
 
 	private fetch32(): number {
+		if (this.fetchPtr + 3 < this.fetchEndPtr) {
+			const p = this.fetchPtr;
+			this.fetchPtr = p + 4;
+			return (p & 3) === 0 ? this.ram32[p >>> 2] : this.ramView.getUint32(p, true);
+		}
+		this.syncEipFromFetch();
 		const curIp = this.eip;
 		const pm = (this.mmu.cr0 & CR0_PE) !== 0;
 		if (
@@ -2122,7 +2346,7 @@ export class Cpu16 {
 	}
 
 	private decodeModRm(): ModRmResult {
-		const byte = this.fetch8();
+		const byte = this.fetchPtr < this.fetchEndPtr ? this.ram[this.fetchPtr++] : this.fetch8();
 		const mod = (byte >> 6) & 3;
 		const reg = (byte >> 3) & 7;
 		const rm = byte & 7;
@@ -2136,76 +2360,105 @@ export class Cpu16 {
 			return m;
 		}
 
-		if (!this.addr32) {
+		if (this.addr32) {
+			// 32-bit ModRM + SIB decoding
 			let off = 0;
 			let defaultSeg = SREG_DS;
-			if (mod === 0 && rm === 6) {
-				off = this.fetch16();
-			} else {
-				const regs = this.regs;
-				switch (rm) {
-					case 0: off = (regs[REG_BX] & 0xFFFF) + (regs[REG_SI] & 0xFFFF); break;
-					case 1: off = (regs[REG_BX] & 0xFFFF) + (regs[REG_DI] & 0xFFFF); break;
-					case 2: off = (regs[REG_BP] & 0xFFFF) + (regs[REG_SI] & 0xFFFF); defaultSeg = SREG_SS; break;
-					case 3: off = (regs[REG_BP] & 0xFFFF) + (regs[REG_DI] & 0xFFFF); defaultSeg = SREG_SS; break;
-					case 4: off = regs[REG_SI] & 0xFFFF; break;
-					case 5: off = regs[REG_DI] & 0xFFFF; break;
-					case 6: off = regs[REG_BP] & 0xFFFF; defaultSeg = SREG_SS; break;
-					case 7: off = regs[REG_BX] & 0xFFFF; break;
+			if (mod === 0 && rm === 5) {
+				if (this.fetchPtr + 3 < this.fetchEndPtr) {
+					const p = this.fetchPtr;
+					this.fetchPtr = p + 4;
+					off = (p & 3) === 0 ? this.ram32[p >>> 2] : this.ramView.getUint32(p, true);
+				} else {
+					off = this.fetch32();
+				}
+			} else if (rm === 4) {
+				const sib = this.fetchPtr < this.fetchEndPtr ? this.ram[this.fetchPtr++] : this.fetch8();
+				const scale = (sib >> 6) & 3;
+				const index = (sib >> 3) & 7;
+				const base = sib & 7;
+				if (base === 5 && mod === 0) {
+					if (this.fetchPtr + 3 < this.fetchEndPtr) {
+						const p = this.fetchPtr;
+						this.fetchPtr = p + 4;
+						off = (p & 3) === 0 ? this.ram32[p >>> 2] : this.ramView.getUint32(p, true);
+					} else {
+						off = this.fetch32();
+					}
+				} else {
+					off = this.regs[base] >>> 0;
+					if (base === REG_ESP || base === REG_EBP) {
+						defaultSeg = SREG_SS;
+					}
+				}
+				if (index !== 4) {
+					off = (off + (((this.regs[index] >>> 0) << scale) >>> 0)) >>> 0;
 				}
 				if (mod === 1) {
-					off += (this.fetch8() << 24) >> 24;
+					const d8 = this.fetchPtr < this.fetchEndPtr ? this.ram[this.fetchPtr++] : this.fetch8();
+					off = (off + ((d8 << 24) >> 24)) >>> 0;
 				} else if (mod === 2) {
-					off += this.fetch16();
+					let d32: number;
+					if (this.fetchPtr + 3 < this.fetchEndPtr) {
+						const p = this.fetchPtr;
+						this.fetchPtr = p + 4;
+						d32 = (p & 3) === 0 ? this.ram32[p >>> 2] : this.ramView.getUint32(p, true);
+					} else {
+						d32 = this.fetch32();
+					}
+					off = (off + d32) >>> 0;
+				}
+			} else {
+				off = this.regs[rm] >>> 0;
+				if (rm === REG_EBP) {
+					defaultSeg = SREG_SS;
+				}
+				if (mod === 1) {
+					const d8 = this.fetchPtr < this.fetchEndPtr ? this.ram[this.fetchPtr++] : this.fetch8();
+					off = (off + ((d8 << 24) >> 24)) >>> 0;
+				} else if (mod === 2) {
+					let d32: number;
+					if (this.fetchPtr + 3 < this.fetchEndPtr) {
+						const p = this.fetchPtr;
+						this.fetchPtr = p + 4;
+						d32 = (p & 3) === 0 ? this.ram32[p >>> 2] : this.ramView.getUint32(p, true);
+					} else {
+						d32 = this.fetch32();
+					}
+					off = (off + d32) >>> 0;
 				}
 			}
 
 			m.segIdx = this.segOverride >= 0 ? this.segOverride : defaultSeg;
-			m.off = off & 0xFFFF;
+			m.off = off >>> 0;
 			return m;
 		}
 
-		// 32-bit ModRM + SIB decoding
 		let off = 0;
 		let defaultSeg = SREG_DS;
-		if (mod === 0 && rm === 5) {
-			off = this.fetch32();
-		} else if (rm === 4) {
-			// SIB byte
-			const sib = this.fetch8();
-			const scale = (sib >> 6) & 3;
-			const index = (sib >> 3) & 7;
-			const base = sib & 7;
-			if (base === 5 && mod === 0) {
-				off = this.fetch32();
-			} else {
-				off = this.regs[base] >>> 0;
-				if (base === REG_ESP || base === REG_EBP) {
-					defaultSeg = SREG_SS;
-				}
-			}
-			if (index !== 4) {
-				off = (off + (((this.regs[index] >>> 0) << scale) >>> 0)) >>> 0;
-			}
-			if (mod === 1) {
-				off = (off + ((this.fetch8() << 24) >> 24)) >>> 0;
-			} else if (mod === 2) {
-				off = (off + this.fetch32()) >>> 0;
-			}
+		if (mod === 0 && rm === 6) {
+			off = this.fetch16();
 		} else {
-			off = this.regs[rm] >>> 0;
-			if (rm === REG_EBP) {
-				defaultSeg = SREG_SS;
+			const regs = this.regs;
+			switch (rm) {
+				case 0: off = (regs[REG_BX] & 0xFFFF) + (regs[REG_SI] & 0xFFFF); break;
+				case 1: off = (regs[REG_BX] & 0xFFFF) + (regs[REG_DI] & 0xFFFF); break;
+				case 2: off = (regs[REG_BP] & 0xFFFF) + (regs[REG_SI] & 0xFFFF); defaultSeg = SREG_SS; break;
+				case 3: off = (regs[REG_BP] & 0xFFFF) + (regs[REG_DI] & 0xFFFF); defaultSeg = SREG_SS; break;
+				case 4: off = regs[REG_SI] & 0xFFFF; break;
+				case 5: off = regs[REG_DI] & 0xFFFF; break;
+				case 6: off = regs[REG_BP] & 0xFFFF; defaultSeg = SREG_SS; break;
+				case 7: off = regs[REG_BX] & 0xFFFF; break;
 			}
 			if (mod === 1) {
-				off = (off + ((this.fetch8() << 24) >> 24)) >>> 0;
+				off += (this.fetch8() << 24) >> 24;
 			} else if (mod === 2) {
-				off = (off + this.fetch32()) >>> 0;
+				off += this.fetch16();
 			}
 		}
 
 		m.segIdx = this.segOverride >= 0 ? this.segOverride : defaultSeg;
-		m.off = off >>> 0;
+		m.off = off & 0xFFFF;
 		return m;
 	}
 
@@ -2774,6 +3027,7 @@ export class Cpu16 {
 	}
 
 	softwareInterrupt(vec: number, isSoftwareInt = false): void {
+		this.syncEipFromFetch();
 		this.halted = false;
 		if (!this.pmode) {
 			if (isSoftwareInt && vec === 0x28 && (this.eflags & FLAG_IF) !== 0) {
@@ -2805,6 +3059,8 @@ export class Cpu16 {
 		if (err.cr2 !== null) {
 			this.mmu.cr2 = err.cr2 >>> 0;
 		}
+		this.fetchPtr = -1;
+		this.fetchEndPtr = -1;
 		this.eip = faultEip >>> 0;
 		if (!this.pmode) {
 			this.softwareInterrupt(err.vector, false);
@@ -3123,6 +3379,27 @@ export class Cpu16 {
 					continue;
 				}
 			}
+			if (
+				!this.longMode64Active &&
+				!this.halted &&
+				!this.irqInhibit &&
+				(this.mmu.cr0 & CR0_PE) !== 0 &&
+				(this.eflags & (FLAG_VM | FLAG_TF)) === 0 &&
+				this.segCache[SREG_CS].present &&
+				this.segCache[SREG_CS].is32 &&
+				this.segCache[SREG_CS].base === 0 &&
+				((this.eflags & FLAG_IF) === 0 || (!mem.hasPendingIrq() && (this.localApic === null || !this.localApic.hasPendingInterrupt())))
+			) {
+				const coldRan = this.stepColdBurst32(jit.getColdBurstLimit(maxInstructions - count), jit);
+				count += coldRan;
+				if (this.pauseYield) {
+					this.pauseYield = false;
+					break;
+				}
+				if (this.halted || this.terminated) break;
+				checkJit = true;
+				continue;
+			}
 			const prevEip = this.eip;
 			if (!this.step()) break;
 			count++;
@@ -3139,6 +3416,160 @@ export class Cpu16 {
 			}
 		}
 		return count;
+	}
+
+	private stepColdBurst32(maxSteps: number, jit: DosWasmJit): number {
+		const startCpl = this.cpl;
+		const isUser = startCpl === 3;
+		const startIf = this.eflags & FLAG_IF;
+		const singleStepOnly = jit.getColdBurstLimit(2) <= 1;
+		const ram = this.ram;
+		let steps = 0;
+		let stepStartEip = this.eip >>> 0;
+		let stepStartEsp = this.regs[REG_ESP];
+		let stepStartEflags = this.eflags;
+
+		try {
+			while (steps < maxSteps) {
+				this.segOverride = -1;
+				this.repPrefix = 0;
+				this.has66Prefix = false;
+				this.op32 = true;
+				this.addr32 = true;
+
+				if (this.fetchPtr < 0 || this.fetchPtr >= this.fetchEndPtr) {
+					const curEip = this.fetchPtr >= 0
+						? (this.fetchBaseEip + (this.fetchPtr - this.fetchStartPtr)) >>> 0
+						: (this.eip >>> 0);
+					stepStartEip = curEip;
+					this.eip = curEip;
+					const linPage = (curEip & 0xFFFFF000) >>> 0;
+					let physPage: number;
+					if (
+						this.codePageLinear === linPage &&
+						this.mmu.tlbEpoch === this.codePageTlbEpoch &&
+						this.codePagePmode &&
+						!this.codePageV86 &&
+						this.codePageCsIs32 &&
+						this.codePageCsBase === 0 &&
+						this.codePageIsUser === isUser
+					) {
+						physPage = this.codePagePhys;
+					} else {
+						try {
+							physPage = this.mmu.translateCodePage(linPage, isUser);
+						} catch (err) {
+							if (err instanceof CpuException) {
+								this.fetchPtr = -1;
+								this.fetchEndPtr = -1;
+								const pf = err.vector === EXC_PF
+									? new CpuException(EXC_PF, err.errorCode, curEip)
+									: err;
+								this.raiseException(pf, curEip);
+								steps++;
+								break;
+							}
+							throw err;
+						}
+						if (physPage >= 0) {
+							this.codePageLinear = linPage;
+							this.codePagePhys = physPage;
+							this.codePageTlbEpoch = this.mmu.tlbEpoch;
+							this.codePageCsSel = this.sregs[SREG_CS];
+							this.codePageCsBase = 0;
+							this.codePagePmode = true;
+							this.codePageV86 = false;
+							this.codePageIsUser = isUser;
+							this.codePageCsIs32 = true;
+						}
+					}
+					if (physPage >= 0) {
+						this.fetchBaseEip = linPage;
+						this.fetchStartPtr = physPage;
+						this.fetchEndPtr = physPage + 0x1000;
+						this.fetchPtr = physPage + (curEip & 0xFFF);
+					} else {
+						this.fetchPtr = -1;
+						this.fetchEndPtr = -1;
+					}
+				}
+
+				stepStartEip = this.fetchPtr >= 0
+					? (this.fetchBaseEip + (this.fetchPtr - this.fetchStartPtr)) >>> 0
+					: (this.eip >>> 0);
+				stepStartEsp = this.regs[REG_ESP];
+				stepStartEflags = this.eflags;
+
+				let op = this.fetchPtr < this.fetchEndPtr ? ram[this.fetchPtr++] : this.fetch8();
+				if (COLD_PREFIX_OP[op] !== 0) {
+					for (let p = 0; p < 14; p++) {
+						if (op === 0x26) { this.segOverride = SREG_ES; }
+						else if (op === 0x2E) { this.segOverride = SREG_CS; }
+						else if (op === 0x36) { this.segOverride = SREG_SS; }
+						else if (op === 0x3E) { this.segOverride = SREG_DS; }
+						else if (op === 0x64) { this.segOverride = SREG_FS; }
+						else if (op === 0x65) { this.segOverride = SREG_GS; }
+						else if (op === 0x66) { this.has66Prefix = true; this.op32 = false; }
+						else if (op === 0x67) { this.addr32 = false; }
+						else if (op === 0xF2 || op === 0xF3) { this.repPrefix = op; }
+						else if (op !== 0xF0) { break; }
+						op = this.fetchPtr < this.fetchEndPtr ? ram[this.fetchPtr++] : this.fetch8();
+					}
+				}
+
+				this.cycles++;
+				this.execOpcode(op);
+				steps++;
+
+				if (COLD_SYS_OP[op] !== 0) {
+					if (
+						this.halted ||
+						this.irqInhibit ||
+						this.terminated ||
+						this.pauseYield ||
+						this.longMode64Active ||
+						(this.eflags & (FLAG_VM | FLAG_TF)) !== 0 ||
+						this.cpl !== startCpl ||
+						(this.mmu.cr0 & CR0_PE) === 0 ||
+						!this.segCache[SREG_CS].is32 ||
+						this.segCache[SREG_CS].base !== 0 ||
+						((this.eflags & FLAG_IF) !== 0 && startIf === 0) ||
+						op === 0xFE
+					) {
+						this.syncEipFromFetch();
+						break;
+					}
+					if (this.fetchPtr >= 0 && this.mmu.tlbEpoch !== this.codePageTlbEpoch) {
+						this.syncEipFromFetch();
+					}
+				}
+
+				const nextEip = this.fetchPtr >= 0
+					? (this.fetchBaseEip + (this.fetchPtr - this.fetchStartPtr)) >>> 0
+					: (this.eip >>> 0);
+				if (nextEip <= stepStartEip || jit.hasCompiled32(nextEip, isUser)) {
+					this.syncEipFromFetch();
+					break;
+				}
+				if (singleStepOnly && ((nextEip - stepStartEip) >>> 0) > 15) {
+					this.syncEipFromFetch();
+					break;
+				}
+			}
+		} catch (err) {
+			if (err instanceof CpuException) {
+				this.fetchPtr = -1;
+				this.fetchEndPtr = -1;
+				this.regs[REG_ESP] = stepStartEsp;
+				this.eflags = stepStartEflags;
+				this.raiseException(err, stepStartEip);
+				steps++;
+			} else {
+				throw err;
+			}
+		}
+		this.syncEipFromFetch();
+		return steps;
 	}
 
 	private checkIoPermission(port: number, width: number): void {
@@ -3223,6 +3654,7 @@ export class Cpu16 {
 	}
 
 	private farCall(newCs: number, newIp: number): void {
+		this.syncEipFromFetch();
 		if (this.pmode && !this.v86) {
 			const selector = newCs & 0xFFFF;
 			const gate = tryLoadCallGate(this.descMem, selector, this.gdtr, this.ldtr);
@@ -3359,6 +3791,8 @@ export class Cpu16 {
 	}
 
 	private farRet(popBytes: number): void {
+		this.fetchPtr = -1;
+		this.fetchEndPtr = -1;
 		const newIp = this.popOp();
 		const newCs = this.popOp() & 0xFFFF;
 		const oldCpl = this.cpl;
@@ -3501,7 +3935,7 @@ export class Cpu16 {
 		if (op >= 0x70 && op <= 0x7F) {
 			const disp = sign8(this.fetch8());
 			if (this.testCond(op & 0x0F)) {
-				this.eip = this.maskIp(this.eip + disp);
+				this.branchRel(disp);
 			}
 			return;
 		}
@@ -3940,12 +4374,16 @@ export class Cpu16 {
 			// RET / LES / LDS / MOV rm, imm / ENTER / LEAVE / RETF / INT / IRET
 			case 0xC2: {
 				const imm = this.fetch16();
+				this.fetchPtr = -1;
+				this.fetchEndPtr = -1;
 				this.eip = this.maskIp(this.popOp());
 				const sp = this.getStackPtr();
 				this.setStackPtr(this.isStack32() ? ((sp + imm) >>> 0) : ((sp + imm) & 0xFFFF));
 				return;
 			}
 			case 0xC3:
+				this.fetchPtr = -1;
+				this.fetchEndPtr = -1;
 				this.eip = this.maskIp(this.popOp());
 				return;
 			case 0xC4: { // LES, or VEX in protected mode when the next byte has mod 3
@@ -4016,6 +4454,8 @@ export class Cpu16 {
 			case 0xCD: this.softwareInterrupt(this.fetch8(), true); return;
 			case 0xCE: if (this.getFlag(FLAG_OF)) this.softwareInterrupt(4, true); return;
 			case 0xCF: { // IRET / IRETD
+				this.fetchPtr = -1;
+				this.fetchEndPtr = -1;
 				if (!this.pmode) {
 					if (this.op32) {
 						this.eip = this.pop32();
@@ -4120,6 +4560,7 @@ export class Cpu16 {
 						}
 					},
 				} : undefined;
+				this.syncEipFromFetch();
 				const res = this.x87.execX87(op, modrm, {
 					mem,
 					eflags: this.eflags,
@@ -4160,7 +4601,7 @@ export class Cpu16 {
 					this.cx = cnt;
 				}
 				if (cnt !== 0 && !this.getFlag(FLAG_ZF)) {
-					this.eip = this.maskIp(this.eip + disp);
+					this.branchRel(disp);
 				}
 				return;
 			}
@@ -4175,7 +4616,7 @@ export class Cpu16 {
 					this.cx = cnt;
 				}
 				if (cnt !== 0 && this.getFlag(FLAG_ZF)) {
-					this.eip = this.maskIp(this.eip + disp);
+					this.branchRel(disp);
 				}
 				return;
 			}
@@ -4190,7 +4631,7 @@ export class Cpu16 {
 					this.cx = cnt;
 				}
 				if (cnt !== 0) {
-					this.eip = this.maskIp(this.eip + disp);
+					this.branchRel(disp);
 				}
 				return;
 			}
@@ -4198,7 +4639,7 @@ export class Cpu16 {
 				const disp = sign8(this.fetch8());
 				const cnt = this.addr32 ? this.ecx : this.cx;
 				if (cnt === 0) {
-					this.eip = this.maskIp(this.eip + disp);
+					this.branchRel(disp);
 				}
 				return;
 			}
@@ -4266,13 +4707,14 @@ export class Cpu16 {
 			// CALL / JMP
 			case 0xE8: { // CALL rel16/rel32
 				const disp = this.op32 ? sign32(this.fetch32()) : sign16(this.fetch16());
+				this.syncEipFromFetch();
 				this.pushOp(this.op32 ? this.eip : this.ip);
 				this.eip = this.maskIp(this.eip + disp);
 				return;
 			}
 			case 0xE9: { // JMP rel16/rel32
 				const disp = this.op32 ? sign32(this.fetch32()) : sign16(this.fetch16());
-				this.eip = this.maskIp(this.eip + disp);
+				this.branchRel(disp);
 				return;
 			}
 			case 0xEA: { // JMP ptr16:16 / ptr16:32
@@ -4283,7 +4725,7 @@ export class Cpu16 {
 			}
 			case 0xEB: { // JMP rel8
 				const disp = sign8(this.fetch8());
-				this.eip = this.maskIp(this.eip + disp);
+				this.branchRel(disp);
 				return;
 			}
 
@@ -4485,6 +4927,7 @@ export class Cpu16 {
 
 			// Group 4 (0xFE) + DOSBox HLE Callback Trap (0xFE 0x38 <id>)
 			case 0xFE: {
+				this.syncEipFromFetch();
 				const peek = this.readMem8(SREG_CS, this.eip);
 				if (peek === 0x38) {
 					this.fetch8(); // consume 0x38
@@ -4517,6 +4960,7 @@ export class Cpu16 {
 						return;
 					case 2: { // CALL r/m16/32
 						const target = this.readRmOp(m);
+						this.syncEipFromFetch();
 						this.pushOp(this.op32 ? this.eip : this.ip);
 						this.eip = this.maskIp(target);
 						return;
@@ -4528,6 +4972,8 @@ export class Cpu16 {
 						return;
 					}
 					case 4: // JMP r/m16/32
+						this.fetchPtr = -1;
+						this.fetchEndPtr = -1;
 						this.eip = this.maskIp(this.readRmOp(m));
 						return;
 					case 5: { // JMP m16:16 / m16:32
@@ -4554,9 +5000,12 @@ export class Cpu16 {
 
 	private tryVex(b0: number): boolean {
 		if (!this.pmode || this.v86) return false;
+		this.syncEipFromFetch();
 		const save = this.eip;
 		const b1 = this.fetch8();
 		if ((b1 & 0xC0) !== 0xC0) {
+			this.fetchPtr = -1;
+			this.fetchEndPtr = -1;
 			this.eip = save;
 			return false;
 		}
@@ -4721,7 +5170,7 @@ export class Cpu16 {
 		if (op2 >= 0x80 && op2 <= 0x8F) {
 			const disp = this.op32 ? sign32(this.fetch32()) : sign16(this.fetch16());
 			if (this.testCond(op2 & 0x0F)) {
-				this.eip = this.maskIp(this.eip + disp);
+				this.branchRel(disp);
 			}
 			return;
 		}
@@ -5092,6 +5541,8 @@ export class Cpu16 {
 					dpl: 0,
 					type: 0x13,
 				});
+				this.fetchPtr = -1;
+				this.fetchEndPtr = -1;
 				this.esp = espMsr;
 				this.eip = eipMsr;
 				return;
@@ -5127,6 +5578,8 @@ export class Cpu16 {
 					dpl: 3,
 					type: 0x13,
 				});
+				this.fetchPtr = -1;
+				this.fetchEndPtr = -1;
 				this.eip = this.edx >>> 0;
 				this.esp = this.ecx >>> 0;
 				return;
@@ -5536,12 +5989,14 @@ export class Cpu16 {
 			// SSSE3, SSE4.1, SSE4.2, AES-NI, SHA, CRC32, MOVBE, ADX, INVPCID (0F 38) and
 			// SSSE3, SSE4.1, SSE4.2, PCLMULQDQ, AES-NI, SHA (0F 3A)
 			case 0x38: {
+				this.syncEipFromFetch();
 				const op3 = this.fetch8();
 				if (this.exec38Gpr(op3)) return;
 				legacyExecute(this.vexHost ??= this.makeVexHost(), 2, op3, this.legacySimdPrefix(), 0);
 				return;
 			}
 			case 0x3A:
+				this.syncEipFromFetch();
 				legacyExecute(this.vexHost ??= this.makeVexHost(), 3, this.fetch8(), this.legacySimdPrefix(), 0);
 				return;
 
@@ -5562,6 +6017,7 @@ export class Cpu16 {
 			}
 
 			default: {
+				this.syncEipFromFetch();
 				const simdPrefix: 0 | 0x66 | 0xF2 | 0xF3 =
 					this.repPrefix === 0xF2 ? 0xF2 :
 					this.repPrefix === 0xF3 ? 0xF3 :

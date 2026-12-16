@@ -139,7 +139,49 @@ impl Fault {
 	}
 }
 
-pub(crate) const ICACHE_SIZE: usize = 2048;
+pub(crate) const ICACHE_SIZE: usize = 8192;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Width {
+	W8 = 0,
+	W16 = 1,
+	W32 = 2,
+	W64 = 3,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum AluOp {
+	Add = 0,
+	Sub = 1,
+	Cmp = 2,
+	And = 3,
+	Or = 4,
+	Xor = 5,
+	Test = 6,
+	Adc = 7,
+	Sbb = 8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum ShiftOp {
+	Shl = 0,
+	Shr = 1,
+	Sar = 2,
+	Rol = 3,
+	Ror = 4,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum BtOp {
+	Bt = 0,
+	Bts = 1,
+	Btr = 2,
+	Btc = 3,
+}
 
 /// Pre-decoded micro-op for the hottest x86 instructions, avoiding iced-x86 metadata
 /// lookups and register-save rollback overhead on the fast path.
@@ -147,32 +189,63 @@ pub(crate) const ICACHE_SIZE: usize = 2048;
 pub(crate) enum FastOp {
 	#[default]
 	Generic,
-	/// op: 0=Add, 1=Sub, 2=Cmp, 3=And, 4=Or, 5=Xor, 6=Test
-	AluRR { op: u8, dst: u8, src: u8, bits: u8 },
-	AluRI { op: u8, dst: u8, bits: u8, imm: u64 },
-	AluRM { op: u8, dst: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
-	AluMR { op: u8, src: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
-	AluMI { op: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32, imm: i32 },
-	IncDecR { inc: bool, dst: u8, bits: u8 },
-	MovRR { dst: u8, src: u8, bits: u8 },
-	MovRI { dst: u8, bits: u8, imm: u64 },
-	MovRM { dst: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
-	MovMR { src: u8, bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
-	MovMI { bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32, imm: i32 },
-	MovzxRR { dst: u8, src: u8, dst_bits: u8, src_bits: u8 },
-	MovzxRM { dst: u8, dst_bits: u8, src_bits: u8, seg: u8, base: u8, idx: u8, scale: u8, disp: i32 },
-	Lea { dst: u8, bits: u8, base: u8, idx: u8, scale: u8, disp: i32 },
+	/// Generic instruction that may modify segment registers, CR0/CR3/CR4, mode or CPL.
+	GenericSys,
+	AluRR { op: AluOp, dst: u8, src: u8, w: Width },
+	AluRI { op: AluOp, dst: u8, w: Width, imm: u64 },
+	AluRM { op: AluOp, dst: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	AluMR { op: AluOp, src: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	AluMI { op: AluOp, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64, imm: i32 },
+	IncDecR { inc: bool, dst: u8, w: Width },
+	IncDecM { inc: bool, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	NegNotR { neg: bool, dst: u8, w: Width },
+	MovRR { dst: u8, src: u8, w: Width },
+	MovRI { dst: u8, w: Width, imm: u64 },
+	MovRM { dst: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	MovMR { src: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	MovMI { w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64, imm: i32 },
+	MovzxRR { dst: u8, src: u8, dw: Width, sw: Width },
+	MovzxRM { dst: u8, dw: Width, sw: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	MovsxRR { dst: u8, src: u8, dw: Width, sw: Width },
+	MovsxRM { dst: u8, dw: Width, sw: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	Lea { dst: u8, w: Width, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	ShiftRI { op: ShiftOp, dst: u8, w: Width, imm: u8 },
+	ShiftRC { op: ShiftOp, dst: u8, w: Width },
+	ShiftMI { op: ShiftOp, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64, imm: u8 },
+	CmovRR { cc: u8, dst: u8, src: u8, w: Width },
+	CmovRM { cc: u8, dst: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	SetccR { cc: u8, dst: u8 },
+	SetccM { cc: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	XchgRR { dst: u8, src: u8, w: Width },
+	ImulRR { dst: u8, src: u8, w: Width },
+	ImulRM { dst: u8, w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	ImulRRI { dst: u8, src: u8, w: Width, imm: i32 },
+	BtRR { op: BtOp, dst: u8, src: u8, w: Width },
+	BtRI { op: BtOp, dst: u8, w: Width, bit: u8 },
+	SignExtAcc { from_w: Width, to_rax: bool },
+	BsfBsrRR { bsr: bool, dst: u8, src: u8, w: Width },
+	BswapR { dst: u8, w: Width },
 	Jcc { cc: u8, target: u64 },
 	JmpRel { target: u64 },
+	JmpIndR { reg: u8, w: Width },
+	JmpIndM { w: Width, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	CallRel { size: u8, target: u64 },
+	CallIndR { size: u8, reg: u8, w: Width },
+	CallIndM { size: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	RetNear { size: u8, imm16: u16 },
+	Leave { size: u8 },
 	PushR { src: u8, size: u8 },
+	PushI { size: u8, imm: u64 },
+	PushM { size: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
 	PopR { dst: u8, size: u8 },
+	PopM { size: u8, seg: u8, base: u8, idx: u8, scale_shift: u8, disp: u64 },
+	FlagMod { bit: u64, set: bool },
 	Nop,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DecodedEntry {
+#[repr(C, align(64))]
+pub(crate) struct FastEntry {
 	pub(crate) ip: u64,
 	pub(crate) raw_lo: u64,
 	pub(crate) raw_hi: u64,
@@ -180,12 +253,11 @@ pub(crate) struct DecodedEntry {
 	pub(crate) asz: u8,
 	pub(crate) mode_amd: u8,
 	pub(crate) len: u8,
-	pub(crate) ins: iced_x86::Instruction,
 }
 
-impl Default for DecodedEntry {
+impl Default for FastEntry {
 	fn default() -> Self {
-		DecodedEntry {
+		FastEntry {
 			ip: 0,
 			raw_lo: 0,
 			raw_hi: 0,
@@ -193,13 +265,19 @@ impl Default for DecodedEntry {
 			asz: 0,
 			mode_amd: 0,
 			len: 0,
-			ins: iced_x86::Instruction::default(),
 		}
 	}
 }
 
-fn alloc_icache() -> Box<[DecodedEntry; ICACHE_SIZE]> {
-	vec![DecodedEntry::default(); ICACHE_SIZE]
+fn alloc_icache_fast() -> Box<[FastEntry; ICACHE_SIZE]> {
+	vec![FastEntry::default(); ICACHE_SIZE]
+		.into_boxed_slice()
+		.try_into()
+		.unwrap_or_else(|_| unreachable!())
+}
+
+fn alloc_icache_ins() -> Box<[iced_x86::Instruction; ICACHE_SIZE]> {
+	vec![iced_x86::Instruction::default(); ICACHE_SIZE]
 		.into_boxed_slice()
 		.try_into()
 		.unwrap_or_else(|_| unreachable!())
@@ -207,19 +285,17 @@ fn alloc_icache() -> Box<[DecodedEntry; ICACHE_SIZE]> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct CodePageCache {
-	/// Cached virtual page number (lin >> 12), or u64::MAX when invalid.
-	pub(crate) vpn: u64,
+	/// Packed `vpn | ((cpl_smep as u64) << 52)`, or u64::MAX when invalid.
+	pub(crate) tag: u64,
 	/// Cached 4 KiB-aligned physical page base.
 	pub(crate) phys: u64,
 	/// Matches `System::tlb_flush_seq` while valid.
-	pub(crate) flush_seq: u32,
-	/// Packed `(cpl & 3) | ((cr4_smep as u8) << 2)`.
-	pub(crate) cpl_smep: u8,
+	pub(crate) flush_seq: u64,
 }
 
 impl Default for CodePageCache {
 	fn default() -> Self {
-		CodePageCache { vpn: u64::MAX, phys: 0, flush_seq: 0, cpl_smep: 0 }
+		CodePageCache { tag: u64::MAX, phys: 0, flush_seq: 0 }
 	}
 }
 
@@ -306,10 +382,12 @@ pub struct Cpu {
 	pub(crate) journal: Journal,
 	/// State after the last completed iteration of a REP string instruction.
 	checkpoint: Option<([u64; 16], u64, u64)>,
-	/// Page-pinned instruction fetch micro-TLB.
-	pub(crate) code_cache: CodePageCache,
-	/// Direct-mapped verified decoded-instruction cache.
-	pub(crate) icache: Box<[DecodedEntry; ICACHE_SIZE]>,
+	/// 2-entry MRU instruction fetch micro-TLB.
+	pub(crate) code_cache: [CodePageCache; 2],
+	/// Direct-mapped verified fast-op decode cache.
+	pub(crate) icache_fast: Box<[FastEntry; ICACHE_SIZE]>,
+	/// Cold iced-x86 Instruction storage for `FastOp::Generic` / `GenericSys` entries.
+	pub(crate) icache_ins: Box<[iced_x86::Instruction; ICACHE_SIZE]>,
 	/// Cached bitmask of segments (bits 0..6 for ES..GS) known to be flat 32-bit
 	/// (base == 0, limit == 0xFFFF_FFFF, present, not expand-down), updated on segment loads.
 	pub(crate) flat_segs_mask: u8,
@@ -349,8 +427,9 @@ impl Cpu {
 			fpu: fpu::Fpu::default(),
 			journal: Journal::default(),
 			checkpoint: None,
-			code_cache: CodePageCache::default(),
-			icache: alloc_icache(),
+			code_cache: [CodePageCache::default(); 2],
+			icache_fast: alloc_icache_fast(),
+			icache_ins: alloc_icache_ins(),
 			flat_segs_mask: 0,
 		};
 		cpu.refresh_flat_segs();
@@ -393,11 +472,10 @@ impl Cpu {
 
 	#[cold]
 	#[inline(never)]
-	pub(crate) fn rollback_step<B: Bus>(
+	pub(crate) fn rollback_step_nosys<B: Bus>(
 		&mut self,
 		bus: &mut B,
 		saved: ([u64; 16], u64, u64),
-		saved_seg: ([Segment; 6], [u16; 6], Mode, u8),
 	) {
 		self.undo(bus);
 		// a REP string instruction keeps its finished iterations: exec commits each one by
@@ -406,6 +484,17 @@ impl Cpu {
 		self.gpr = c.0;
 		self.rip = c.1;
 		self.rflags = c.2;
+	}
+
+	#[cold]
+	#[inline(never)]
+	pub(crate) fn rollback_step<B: Bus>(
+		&mut self,
+		bus: &mut B,
+		saved: ([u64; 16], u64, u64),
+		saved_seg: ([Segment; 6], [u16; 6], Mode, u8),
+	) {
+		self.rollback_step_nosys(bus, saved);
 		(self.seg, self.sys.seg_attr, self.mode, self.sys.cpl) = saved_seg;
 		self.refresh_flat_segs();
 	}

@@ -242,6 +242,15 @@ pub struct JitState {
 	pub code_watch_pages: u64,
 	/// Host RAM base pointer for selective `tlb_w` invalidation by physical page in `Jit::install`.
 	pub ram_base: *const u8,
+	/// MMX registers (`MM0..MM7`, aliasing `Fpu::st[i].m`), plus x87/MMX tag, status, top,
+	/// written-register mask (`st[i].se = 0xFFFF`), and dirty bit for `machine.rs` sync.
+	pub mmx: [u64; 8],
+	pub fpu_tag: u16,
+	pub fpu_sw: u16,
+	pub fpu_top: u8,
+	pub mmx_written: u8,
+	pub mmx_dirty: u8,
+	pub _pad_mmx: u8,
 }
 
 impl JitState {
@@ -301,6 +310,13 @@ impl JitState {
 			code_watch: std::ptr::null_mut(),
 			code_watch_pages: 0,
 			ram_base: std::ptr::null(),
+			mmx: [0; 8],
+			fpu_tag: 0xFFFF,
+			fpu_sw: 0,
+			fpu_top: 0,
+			mmx_written: 0,
+			mmx_dirty: 0,
+			_pad_mmx: 0,
 		}
 	}
 
@@ -1325,6 +1341,136 @@ unsafe extern "C" fn helper_crypto(st: *mut JitState, op_imm: u32, dst_idx: u32,
 	xmm[dst_idx as usize] = out;
 }
 
+/// SSE4.2/AVX string compare helper (`PCMPESTRI/M`, `PCMPISTRI/M`, `VPCMP*`).
+/// `cfg`: `imm8 | (explicit << 8) | (wide << 9) | (mask_out << 10)`.
+/// `src2_idx < 0` reads `b` from `st.scratch[0..2]`; otherwise from `xmm[src2_idx]`.
+/// For `*i` forms, writes the resulting index to `st.scratch[2]`. Returns RFLAGS bits (`0x08D5`).
+unsafe extern "C" fn helper_pcmpstr(st: *mut JitState, cfg: u32, src1_idx: u32, src2_idx: i32, la_reg: u64, lb_reg: u64) -> u64 {
+	let st = unsafe { &mut *st };
+	let xmm = unsafe { std::slice::from_raw_parts_mut(st.xmm_ptr, 16) };
+	let a = xmm[src1_idx as usize];
+	let b = if src2_idx < 0 {
+		(st.scratch[0] as u128) | ((st.scratch[1] as u128) << 64)
+	} else {
+		xmm[src2_idx as usize]
+	};
+	let imm = (cfg & 0xFF) as u8;
+	let explicit = (cfg >> 8) & 1 != 0;
+	let wide = (cfg >> 9) & 1 != 0;
+	let mask_out = (cfg >> 10) & 1 != 0;
+	let words = imm & 1 != 0;
+	let signed = imm & 2 != 0;
+	let n = if words { 8usize } else { 16usize };
+	let el = |v: u128, i: usize| -> i64 {
+		if words {
+			let x = (v >> (i * 16)) as u16;
+			if signed { x as i16 as i64 } else { x as i64 }
+		} else {
+			let x = (v >> (i * 8)) as u8;
+			if signed { x as i8 as i64 } else { x as i64 }
+		}
+	};
+	let len = |v: u64| -> usize {
+		let s = if wide { v as i64 } else { v as u32 as i32 as i64 };
+		(s.unsigned_abs() as usize).min(n)
+	};
+	let implicit = |v: u128| (0..n).find(|&i| el(v, i) == 0).unwrap_or(n);
+	let la = if explicit { len(la_reg) } else { implicit(a) };
+	let lb = if explicit { len(lb_reg) } else { implicit(b) };
+	let mut r1 = 0u32;
+	match (imm >> 2) & 3 {
+		0 => {
+			for j in 0..lb {
+				if (0..la).any(|i| el(a, i) == el(b, j)) {
+					r1 |= 1 << j;
+				}
+			}
+		}
+		1 => {
+			for j in 0..lb {
+				let bj = el(b, j);
+				if (0..la / 2).any(|k| el(a, 2 * k) <= bj && bj <= el(a, 2 * k + 1)) {
+					r1 |= 1 << j;
+				}
+			}
+		}
+		2 => {
+			for i in 0..n {
+				let (va, vb) = (i < la, i < lb);
+				let eq = match (va, vb) {
+					(false, false) => true,
+					(true, true) => el(a, i) == el(b, i),
+					_ => false,
+				};
+				if eq {
+					r1 |= 1 << i;
+				}
+			}
+		}
+		_ => {
+			for j in 0..n {
+				let ok = (0..n - j).all(|k| {
+					if k >= la {
+						true
+					} else if j + k >= lb {
+						false
+					} else {
+						el(a, k) == el(b, j + k)
+					}
+				});
+				if ok {
+					r1 |= 1 << j;
+				}
+			}
+		}
+	}
+	let all = (1u32 << n) - 1;
+	let res = match (imm >> 4) & 3 {
+		1 => !r1 & all,
+		3 => (r1 ^ ((1u32 << lb) - 1)) & all,
+		_ => r1,
+	};
+	let mut fl = 0u64;
+	if res != 0 {
+		fl |= 1;
+	}
+	if lb < n {
+		fl |= 0x40;
+	}
+	if la < n {
+		fl |= 0x80;
+	}
+	if res & 1 != 0 {
+		fl |= 0x800;
+	}
+	if mask_out {
+		let v = if imm & 0x40 != 0 {
+			let w = 16 / n;
+			let mut r = 0u128;
+			for i in 0..n {
+				if res & (1 << i) != 0 {
+					let mask = if w == 1 { 0xFFu128 } else { 0xFFFFu128 };
+					r |= mask << (i * w * 8);
+				}
+			}
+			r
+		} else {
+			res as u128
+		};
+		xmm[0] = v;
+	} else {
+		let idx = if res == 0 {
+			n as u64
+		} else if imm & 0x40 != 0 {
+			31 - res.leading_zeros() as u64
+		} else {
+			res.trailing_zeros() as u64
+		};
+		st.scratch[2] = idx;
+	}
+	fl
+}
+
 /// How compiled code reaches guest memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryModel {
@@ -2010,6 +2156,7 @@ impl Jit {
 					(compile::RELOC_HELPER, compile::HELPER_REP_SCAS) => helper_rep_scas as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_REP_CMPS) => helper_rep_cmps as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_CRYPTO) => helper_crypto as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_PCMPSTR) => helper_pcmpstr as *const () as u64,
 					_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 				};
 				buf[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());

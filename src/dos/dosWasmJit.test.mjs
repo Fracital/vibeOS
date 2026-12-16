@@ -1583,3 +1583,191 @@ test('18. PM32 JIT Wave 6C: seg overrides (ES/CS/SS/DS), RDTSC, LDMXCSR/STMXCSR,
 	assert.equal(cpuJit.halted, true);
 	assert.equal(cpuJit.regs[0] >>> 0, 0, 'CS: write must raise #GP(0) via interpreter bailout');
 });
+
+test('19. PM32 JIT Wave 13C: v128 SSE2/SSSE3 ops, cross-page unaligned MOVDQU, multi-byte NOPs, dirty spill on loop #PF, and stepColdBurst32 match interpreter', () => {
+	const memInterp = new DosMemory({ memoryMb: 4 });
+	const cpuInterp = new Cpu16(memInterp);
+	cpuInterp.jit.enabled = false;
+
+	const memJit = new DosMemory({ memoryMb: 4 });
+	const cpuJit = new Cpu16(memJit);
+	cpuJit.jit.enabled = true;
+	cpuJit.jit.hotThreshold = 1;
+
+	for (const [mem, cpu] of [[memInterp, cpuInterp], [memJit, cpuJit]]) {
+		setupFlatPmode(mem, cpu, true);
+		cpu.cr4 |= 0x200; // CR4.OSFXSR=1 for SSE
+
+		// Source vectors at 0x61000 & cross-page 0x62FF8..0x63008
+		writeBytes(mem, 0x61000, [
+			0x01, 0x80, 0x03, 0xFE, 0x10, 0x90, 0x7F, 0xFF,
+			0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+		]);
+		writeBytes(mem, 0x61010, [
+			0x01, 0x00, 0x03, 0x00, 0x10, 0x00, 0x7F, 0x00,
+			0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+		]);
+		// PSHUFB shuffle mask (sets lane with bit 7 set to 0)
+		writeBytes(mem, 0x61020, [
+			0x03, 0x02, 0x80, 0x00, 0x07, 0xFF, 0x05, 0x04,
+			0x0F, 0x0E, 0x0D, 0x0C, 0x81, 0x01, 0x02, 0x03,
+		]);
+		// Cross-page 16-byte buffer at 0x62FF8..0x63007
+		writeBytes(mem, 0x62FF8, [
+			0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18,
+			0x29, 0x3A, 0x4B, 0x5C, 0x6D, 0x7E, 0x8F, 0x90,
+		]);
+
+		const code = [
+			// Multi-byte NOPs: 0F 1F 44 00 00, 66 0F 1F 84 00 00 00 00 00
+			0x0F, 0x1F, 0x44, 0x00, 0x00,
+			0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+			// MOVDQA xmm0, [0x61000] (66 0F 6F 05 ...)
+			0x66, 0x0F, 0x6F, 0x05, 0x00, 0x10, 0x06, 0x00,
+			// MOVUPS xmm1, [0x61010] (0F 10 0D ...)
+			0x0F, 0x10, 0x0D, 0x10, 0x10, 0x06, 0x00,
+			// MOVAPS xmm2, xmm0 (0F 28 D0)
+			0x0F, 0x28, 0xD0,
+			// PCMPEQB xmm2, xmm1 (66 0F 74 D1)
+			0x66, 0x0F, 0x74, 0xD1,
+			// PMOVMSKB eax, xmm2 (66 0F D7 C2)
+			0x66, 0x0F, 0xD7, 0xC2,
+			// PSHUFD xmm3, xmm0, 0x1B (66 0F 70 D8 1B)
+			0x66, 0x0F, 0x70, 0xD8, 0x1B,
+			// PSHUFB xmm3, [0x61020] (66 0F 38 00 1D ...)
+			0x66, 0x0F, 0x38, 0x00, 0x1D, 0x20, 0x10, 0x06, 0x00,
+			// PANDN xmm2, xmm0 (66 0F DF D0 -> xmm0 & ~xmm2)
+			0x66, 0x0F, 0xDF, 0xD0,
+			// POR xmm2, xmm1 (66 0F EB D1)
+			0x66, 0x0F, 0xEB, 0xD1,
+			// PUNPCKLBW xmm2, xmm1 (66 0F 60 D1)
+			0x66, 0x0F, 0x60, 0xD1,
+			// PSLLDQ xmm2, 3 (66 0F 73 FA 03)
+			0x66, 0x0F, 0x73, 0xFA, 0x03,
+			// PSRAW xmm2, 20 (clamped to 15) (66 0F 71 E2 14)
+			0x66, 0x0F, 0x71, 0xE2, 0x14,
+			// MOVD xmm4, eax (66 0F 6E E0)
+			0x66, 0x0F, 0x6E, 0xE0,
+			// PSRLD xmm4, 32 (zeros) (66 0F 72 D4 20)
+			0x66, 0x0F, 0x72, 0xD4, 0x20,
+			// MOVD ecx, xmm4 (66 0F 7E E1)
+			0x66, 0x0F, 0x7E, 0xE1,
+			// MOVDQU xmm5, [0x62FF8] cross-page (F3 0F 6F 2D ...)
+			0xF3, 0x0F, 0x6F, 0x2D, 0xF8, 0x2F, 0x06, 0x00,
+			// MOVDQU [0x61040], xmm3 (F3 0F 7F 1D ...)
+			0xF3, 0x0F, 0x7F, 0x1D, 0x40, 0x10, 0x06, 0x00,
+			// MOVQ xmm6, [0x62FF8] (F3 0F 7E 35 ...)
+			0xF3, 0x0F, 0x7E, 0x35, 0xF8, 0x2F, 0x06, 0x00,
+			// MOVQ [0x61050], xmm6 (66 0F D6 35 ...)
+			0x66, 0x0F, 0xD6, 0x35, 0x50, 0x10, 0x06, 0x00,
+			// MOVDQU [0x633F8], xmm5 cross-page store test? Keep inside 0x63FF8 cross-page store!
+			0xF3, 0x0F, 0x7F, 0x2D, 0xF8, 0x3F, 0x06, 0x00,
+			// HLT
+			0xF4,
+		];
+		writeBytes(mem, 0x2A000, code);
+		cpu.eip = 0x2A000;
+		cpu.regs[4] = 0x00040000;
+		cpu.eflags = 0x00000002;
+	}
+
+	cpuInterp.run(200);
+	cpuJit.run(200);
+
+	assert.equal(cpuInterp.halted, true);
+	assert.equal(cpuJit.halted, true);
+	assertCpuEqual(cpuInterp, cpuJit, 'Wave 13C SSE2/SSSE3 parity');
+	for (let off = 0; off < 16; off += 4) {
+		assert.equal(memJit.read32(0x61040 + off), memInterp.read32(0x61040 + off), `0x61040+${off} mismatch`);
+		assert.equal(memJit.read32(0x63FF8 + off), memInterp.read32(0x63FF8 + off), `0x63FF8+${off} mismatch`);
+	}
+	assert.equal(memJit.read32(0x61050), memInterp.read32(0x61050), 'MOVQ low mismatch');
+	assert.equal(memJit.read32(0x61054), memInterp.read32(0x61054), 'MOVQ high mismatch');
+
+	// Verify 2-pass dirty-register spill inside a self-loop on #PF + stepColdBurst32 parity
+	for (const useJit of [false, true]) {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = useJit;
+		cpu.jit.hotThreshold = useJit ? 1 : 96;
+		setupFlatPmode(mem, cpu, true);
+
+		// Unmap linear page 0x90000 in page table (PDE/PTE index for 0x90000 = 0x90)
+		// Page directory at 0x10000, first PT at 0x11000 -> PTE 0x90 at 0x11000 + 0x90*4 = 0x11240
+		mem.write32(0x11240, 0);
+		cpu.mmu.flushTlb(true);
+
+		// Loop at 0x2B000:
+		//   8B 06       MOV EAX, [ESI]    ; faults on iter 2 when ESI becomes 0x90000
+		//   83 C3 07    ADD EBX, 7        ; dirties EBX and EFLAGS AFTER the memory read!
+		//   81 C6 00 10 00 00 ADD ESI, 0x1000
+		//   EB F3       JMP 0x2B000 (rel8 = -13 = 0xF3)
+		writeBytes(mem, 0x2B000, [
+			0x8B, 0x06,
+			0x83, 0xC3, 0x07,
+			0x81, 0xC6, 0x00, 0x10, 0x00, 0x00,
+			0xEB, 0xF3,
+		]);
+		// #PF handler at 0x29000 (IDT 14 set by setupFlatPmode): F4 HLT
+		writeBytes(mem, 0x29000, [0xF4]);
+
+		cpu.eip = 0x2B000;
+		cpu.regs[0] = 0;
+		cpu.regs[3] = 100; // EBX starts at 100 -> must become 114 after 2 iterations before #PF
+		cpu.regs[6] = 0x8E000; // ESI -> 0x8E000 -> 0x8F000 -> 0x90000 (fault!)
+		cpu.regs[4] = 0x40000;
+		mem.write32(0x8E000, 0x12345678);
+		mem.write32(0x8F000, 0x9ABCDEF0);
+
+		cpu.run(50);
+		assert.equal(cpu.halted, true);
+		assert.equal(cpu.regs[3] >>> 0, 114, `EBX dirty across loop iterations must spill on #PF (jit=${useJit})`);
+		assert.equal(cpu.regs[0] >>> 0, 0x9ABCDEF0, `EAX must hold iter 1 value before iter 2 #PF (jit=${useJit})`);
+		assert.equal(cpu.mmu.cr2 >>> 0, 0x90000, `CR2 must be 0x90000 (jit=${useJit})`);
+	}
+
+	// Verify stepColdBurst32 (hotThreshold=96, jit enabled) matches interpreter on multi-instruction cold sequence + branchRel
+	const memColdRef = new DosMemory({ memoryMb: 4 });
+	const cpuColdRef = new Cpu16(memColdRef);
+	cpuColdRef.jit.enabled = false;
+
+	const memCold = new DosMemory({ memoryMb: 4 });
+	const cpuCold = new Cpu16(memCold);
+	cpuCold.jit.enabled = true;
+	cpuCold.jit.hotThreshold = 96;
+
+	for (const [mem, cpu] of [[memColdRef, cpuColdRef], [memCold, cpuCold]]) {
+		setupFlatPmode(mem, cpu, true);
+		// Cold function at 0x2C000:
+		// 0x2C000: B8 05 00 00 00   MOV EAX, 5
+		// 0x2C005: BB 00 00 00 00   MOV EBX, 0
+		// 0x2C00A: 01 C3            ADD EBX, EAX   <-- intra-page loop
+		// 0x2C00C: 48               DEC EAX
+		// 0x2C00D: 75 FB            JNZ 0x2C00A
+		// 0x2C00F: E8 06 00 00 00   CALL 0x2C01A
+		// 0x2C014: 89 1D 00 10 06 00 MOV [0x61000], EBX
+		// 0x2C01A_prev... F4        HLT
+		// 0x2C01B: 83 C3 2A         ADD EBX, 42
+		// 0x2C01E: C3               RET
+		writeBytes(mem, 0x2C000, [
+			0xB8, 0x05, 0x00, 0x00, 0x00,
+			0xBB, 0x00, 0x00, 0x00, 0x00,
+			0x01, 0xC3,
+			0x48,
+			0x75, 0xFB,
+			0xE8, 0x07, 0x00, 0x00, 0x00, // CALL 0x2C01B (0x2C014 + 7 = 0x2C01B)
+			0x89, 0x1D, 0x00, 0x10, 0x06, 0x00,
+			0xF4,
+			0x83, 0xC3, 0x2A,
+			0xC3,
+		]);
+		cpu.eip = 0x2C000;
+		cpu.regs[4] = 0x40000;
+		cpu.eflags = 0x00000002;
+	}
+	cpuColdRef.run(200);
+	cpuCold.run(200);
+	assert.equal(cpuCold.halted, true);
+	assertCpuEqual(cpuColdRef, cpuCold, 'stepColdBurst32 parity');
+	assert.equal(memCold.read32(0x61000), 57, '5+4+3+2+1 + 42 must equal 57');
+});

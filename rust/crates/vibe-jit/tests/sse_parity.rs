@@ -486,10 +486,11 @@ fn alignment_faults_and_mmx_exclusion() {
 	let (_, _, exit) = assert_parity("pcmpeqb_unaligned_gp", &[0x66, 0x0F, 0x74, 0x06, 0x0F, 0x0B], 64, &init);
 	assert_eq!(exit, Exit::Fault(13));
 
-	// MMX instructions must NOT be claimed by supports()
-	assert!(!supports(&[0x0F, 0xFE, 0xC1], 32, false)); // paddd mm0, mm1
-	assert!(!supports(&[0x0F, 0xD7, 0xC0], 32, false)); // pmovmskb eax, mm0
-	assert!(!supports(&[0x0F, 0x71, 0xF0, 0x01], 32, false)); // psllw mm0, 1
+	// MMX instructions are now supported by vibe-jit; x87 stays excluded
+	assert!(supports(&[0x0F, 0xFE, 0xC1], 32, false)); // paddd mm0, mm1
+	assert!(supports(&[0x0F, 0xD7, 0xC0], 32, false)); // pmovmskb eax, mm0
+	assert!(supports(&[0x0F, 0x71, 0xF0, 0x01], 32, false)); // psllw mm0, 1
+	assert!(!supports(&[0xD9, 0xE8], 32, false)); // fld1 (x87)
 	assert!(supports(&[0xF2, 0x0F, 0x10, 0xC1], 64, false)); // movsd xmm0, xmm1
 	assert!(supports(&[0xA5], 32, false)); // string movsd
 
@@ -896,14 +897,14 @@ fn ssse3_sse41_and_sse2_extra_parity() {
 		assert_parity(&format!("cvtsd2si_rc_{rc}"), &code_sd, 64, &init_sd);
 	}
 
-	// MMX forms of newly added mnemonics must NOT be claimed by supports()
-	assert!(!supports(&[0x0F, 0x38, 0x00, 0xC1], 32, false)); // pshufb mm0, mm1
-	assert!(!supports(&[0x0F, 0x67, 0xC1], 32, false)); // packuswb mm0, mm1
-	assert!(!supports(&[0x0F, 0xE0, 0xC1], 32, false)); // pavgb mm0, mm1
-	assert!(!supports(&[0x0F, 0xDC, 0xC1], 32, false)); // paddusb mm0, mm1
-	assert!(!supports(&[0x0F, 0x64, 0xC1], 32, false)); // pcmpgtb mm0, mm1
-	assert!(!supports(&[0x0F, 0xC4, 0xC0, 0x01], 32, false)); // pinsrw mm0, eax, 1
-	assert!(!supports(&[0x0F, 0xC5, 0xC0, 0x01], 32, false)); // pextrw eax, mm0, 1
+	// MMX forms of newly added mnemonics are also supported in Wave 13B
+	assert!(supports(&[0x0F, 0x38, 0x00, 0xC1], 32, false)); // pshufb mm0, mm1
+	assert!(supports(&[0x0F, 0x67, 0xC1], 32, false)); // packuswb mm0, mm1
+	assert!(supports(&[0x0F, 0xE0, 0xC1], 32, false)); // pavgb mm0, mm1
+	assert!(supports(&[0x0F, 0xDC, 0xC1], 32, false)); // paddusb mm0, mm1
+	assert!(supports(&[0x0F, 0x64, 0xC1], 32, false)); // pcmpgtb mm0, mm1
+	assert!(supports(&[0x0F, 0xC4, 0xC0, 0x01], 32, false)); // pinsrw mm0, eax, 1
+	assert!(supports(&[0x0F, 0xC5, 0xC0, 0x01], 32, false)); // pextrw eax, mm0, 1
 }
 
 

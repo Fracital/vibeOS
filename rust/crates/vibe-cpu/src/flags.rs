@@ -33,14 +33,15 @@ pub fn sext(v: u64, bits: u32) -> i64 {
 
 #[inline(always)]
 pub fn parity(v: u64) -> u64 {
-	(((!(v as u8).count_ones()) & 1) as u64) << 2
+	let x = (v ^ (v >> 4)) & 0xF;
+	((0x9669u64 << 2) >> x) & PF
 }
 
 /// SF, ZF and PF of a result.
 #[inline(always)]
 pub fn szp(res: u64, bits: u32) -> u64 {
 	let r = res & mask(bits);
-	let pf = (((!(r as u8).count_ones()) & 1) as u64) << 2;
+	let pf = parity(r);
 	let zf = if r == 0 { ZF } else { 0 };
 	let sf = ((r >> (bits - 1)) & 1) << 7;
 	pf | zf | sf
@@ -52,7 +53,7 @@ pub fn add(a: u64, b: u64, carry: u64, bits: u32) -> (u64, u64) {
 	if bits >= 64 {
 		let (r1, c1) = a.overflowing_add(b);
 		let (r, c2) = r1.overflowing_add(carry);
-		let pf = (((!(r as u8).count_ones()) & 1) as u64) << 2;
+		let pf = parity(r);
 		let zf = if r == 0 { ZF } else { 0 };
 		let sf = (r >> 63) << 7;
 		let cf = (c1 | c2) as u64;
@@ -64,7 +65,7 @@ pub fn add(a: u64, b: u64, carry: u64, bits: u32) -> (u64, u64) {
 	let (a, b) = (a & m, b & m);
 	let wide = a + b + carry;
 	let r = wide & m;
-	let pf = (((!(r as u8).count_ones()) & 1) as u64) << 2;
+	let pf = parity(r);
 	let zf = if r == 0 { ZF } else { 0 };
 	let sf = ((r >> (bits - 1)) & 1) << 7;
 	let cf = (wide >> bits) & 1;
@@ -79,7 +80,7 @@ pub fn sub(a: u64, b: u64, borrow: u64, bits: u32) -> (u64, u64) {
 	if bits >= 64 {
 		let (r1, b1) = a.overflowing_sub(b);
 		let (r, b2) = r1.overflowing_sub(borrow);
-		let pf = (((!(r as u8).count_ones()) & 1) as u64) << 2;
+		let pf = parity(r);
 		let zf = if r == 0 { ZF } else { 0 };
 		let sf = (r >> 63) << 7;
 		let cf = (b1 | b2) as u64;
@@ -90,7 +91,7 @@ pub fn sub(a: u64, b: u64, borrow: u64, bits: u32) -> (u64, u64) {
 	let m = (1u64 << bits) - 1;
 	let (a, b) = (a & m, b & m);
 	let r = a.wrapping_sub(b).wrapping_sub(borrow) & m;
-	let pf = (((!(r as u8).count_ones()) & 1) as u64) << 2;
+	let pf = parity(r);
 	let zf = if r == 0 { ZF } else { 0 };
 	let sf = ((r >> (bits - 1)) & 1) << 7;
 	let cf = ((b + borrow) > a) as u64;
