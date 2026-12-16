@@ -69,14 +69,6 @@ const origManifest = JSON.parse(
 );
 const win101Floppy = readFileSync(resolve('scripts/v86/images/windows101.img'));
 
-// Keep VIBEOS.MSP and CAT.MSP bitmaps from the existing manifest
-const mspByPath = new Map();
-for (const entry of origManifest.files) {
-	if (entry.path === 'VIBEOS.MSP' || entry.path === 'CAT.MSP') {
-		mspByPath.set(entry.path, entry);
-	}
-}
-
 const comLauncher = (path, appId) => ({
 	path,
 	base64: Buffer.from(buildDosComLauncher(appId)).toString('base64'),
@@ -88,59 +80,18 @@ const nativeExe = (path, floppyName) => ({
 });
 
 const files = [
-	{
-		path: 'README.TXT',
-		text:
-			'========================================================\r\n' +
-			'  WINDOWS 1.01 EXTRAS DISK (C:) FOR VIBEDOS\r\n' +
-			'========================================================\r\n\r\n' +
-			'Welcome to Microsoft Windows 1.01 (November 1985)\r\n' +
-			'running natively on vibeDOS!\r\n\r\n' +
-			'BUILT-IN APPS ON DRIVE A:\r\n' +
-			'  CALC.EXE      - Desktop Calculator\r\n' +
-			'  CALENDAR.EXE  - Appointment Calendar\r\n' +
-			'  CARDFILE.EXE  - Index Card Organizer\r\n' +
-			'  CLIPBRD.EXE   - Clipboard Viewer\r\n' +
-			'  CLOCK.EXE     - Analog Wall Clock\r\n' +
-			'  CONTROL.EXE   - Control Panel (Colors, Mouse, Time)\r\n' +
-			'  NOTEPAD.EXE   - Plain Text Editor\r\n' +
-			'  PAINT.EXE     - Monochrome Bitmap Paint\r\n' +
-			'  REVERSI.EXE   - Classic Reversi Board Game\r\n' +
-			'  TERMINAL.EXE  - Serial Terminal\r\n' +
-			'  WRITE.EXE     - Rich Word Processor\r\n\r\n' +
-			'REAL APP LAUNCHERS ON THIS DRIVE (C:):\r\n' +
-			'  GAMES\\        - Minesweeper, Solitaire, DOOM, Reversi, ...\r\n' +
-			'  INTERNET\\     - Browser, Lynx, Outlook Express, Chat, ...\r\n' +
-			'  AIDEV\\        - Claude, Antigravity, VS Code, Cursor, ...\r\n' +
-			'  MEDIA\\        - Paint, Audacity, Blender, Winamp, ...\r\n' +
-			'  UTILS\\        - WinZip, WinRAR, Cinebench, 3DMark, ...\r\n' +
-			'  ACCESS\\       - Notepad, Calc, WordPad, Clock, ...\r\n\r\n' +
-			'Double-click any .COM or .EXE file to launch the real app!\r\n',
-	},
-	{
-		path: 'NOTES.TXT',
-		text:
-			'vibeDOS Windows 1.01 Scratchpad\r\n' +
-			'-------------------------------\r\n\r\n' +
-			'Date: November 20, 1985\r\n' +
-			'System: IBM PC/AT compatible (vibeDOS)\r\n' +
-			'Display: 640x200 / 640x480\r\n\r\n' +
-			'Try opening REVERSI.EXE for a quick game,\r\n' +
-			'or launch CLOCK.EXE and tile it next to NOTEPAD.EXE!\r\n',
-	},
-	{
-		path: 'TODO.TXT',
-		text:
-			'1985 RETRO CHECKLIST\r\n' +
-			'====================\r\n' +
-			'[x] Boot Windows 1.01 on vibeDOS\r\n' +
-			'[ ] Beat the computer at REVERSI.EXE\r\n' +
-			'[ ] Open CAT.MSP in PAINT.EXE and add a hat\r\n' +
-			'[ ] Customize desktop colors in CONTROL.EXE\r\n' +
-			'[ ] Tile CLOCK.EXE next to CALC.EXE\r\n',
-	},
-	mspByPath.get('VIBEOS.MSP'),
-	mspByPath.get('CAT.MSP'),
+	// Top-level real software (.EXE and .COM) on C:\ (zero .TXT / non-software files)
+	nativeExe('CALC.EXE', 'CALC.EXE'),
+	nativeExe('CLOCK.EXE', 'CLOCK.EXE'),
+	nativeExe('NOTEPAD.EXE', 'NOTEPAD.EXE'),
+	nativeExe('REVERSI.EXE', 'REVERSI.EXE'),
+	comLauncher('CLAUDE.COM', 'claude'),
+	comLauncher('DOOM.COM', 'game-doom-win32'),
+	comLauncher('IEXPLORE.COM', 'browser'),
+	comLauncher('SOL.COM', 'win2k-sol'),
+	comLauncher('VESKTOP.COM', 'vesktop'),
+	comLauncher('VSCODE.COM', 'vscode'),
+	comLauncher('WINMINE.COM', 'win2k-winmine'),
 
 	// GAMES/
 	comLauncher('GAMES/WINMINE.COM', 'win2k-winmine'),

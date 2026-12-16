@@ -4315,6 +4315,16 @@ impl Machine {
 		self.mouse_engine.poll_cursor_suppression(&mut hw.ram, root)
 	}
 
+	/// Synchronously completes guest cursor suppression right after snapshot restore (tick 0)
+	/// so no guest cursor pixels are drawn before the first frame.
+	pub fn suppress_cursors_immediately(&mut self, root: Option<&Root>) -> Option<ModernCursorShape> {
+		let hw = &mut self.board.hw;
+		if !self.cpu.sys.protected() || !self.cpu.sys.paging() || (!hw.svga.is_enabled() && hw.vga.is_text_mode()) {
+			return None;
+		}
+		self.mouse_engine.suppress_cursors_immediately(&mut hw.ram, root)
+	}
+
 	/// Polls real-mode Win16 cursor blanking/restoration when `GuestKernelMouseSync` has located `ptCursor`.
 	pub fn poll_win16_real_mode_cursor(&mut self, pt_cursor_pa: usize) {
 		let hw = &mut self.board.hw;

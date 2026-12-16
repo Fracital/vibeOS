@@ -405,6 +405,10 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			h.fb.clear();
 			h.width = w;
 			h.height = hh;
+			if h.host_dom_cursor_active && w > 0 && hh > 0 {
+				m.mouse_engine.router.set_last_pos((w / 2) as f64, (hh / 2) as f64);
+				let _ = m.suppress_cursors_immediately(None);
+			}
 			// Keep VGA/SVGA marked full-dirty and invalidate tile hashes so the first
 			// vibe_display_present / vibe_get_framebuffer always paints the restored screen.
 			m.board.hw.vga.dirty = true;

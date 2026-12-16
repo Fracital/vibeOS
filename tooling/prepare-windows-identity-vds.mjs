@@ -244,6 +244,8 @@ const newHdr = Buffer.alloc(12);
 vdsHdr.copy(newHdr, 0, 0, 8);
 newHdr.writeUInt32LE(newMetaBuf.length, 8);
 
-const outPath = `/tmp/w21c-staged-${preset}.vds`;
+const snapshotsDir = join(os.homedir(), '.cache/vibebox/snapshots');
+mkdirSync(snapshotsDir, { recursive: true });
+const outPath = join(snapshotsDir, `w21c-staged-${preset}.vds`);
 writeFileSync(outPath, Buffer.concat([newHdr, newMetaBuf, tailBuf]));
 console.log(`[${preset}] source=${vdsName} -> staged VDS1 ${outPath} (${((12 + newMetaBuf.length + tailLen) / 1e6).toFixed(1)} MB)`);

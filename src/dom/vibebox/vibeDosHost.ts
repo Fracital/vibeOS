@@ -586,6 +586,7 @@ export interface VibeDosCanvasCursorPolicyInput {
 export interface VibeDosCanvasCursorPolicyResult {
 	allowGuestHide: boolean;
 	showDom: boolean;
+	showOverlay: boolean;
 	guestDrawsOwn: boolean;
 	cursor: string;
 	hideHostCursor: boolean;
@@ -610,10 +611,16 @@ export function computeVibeDosCanvasCursorPolicy(
 		input.guestMouseActive &&
 		input.guestSoftwareCursor &&
 		!input.guestHasHardwareCursor;
-	const cursor = input.cssCursor ?? (input.locked || showDom || guestDrawsOwn ? 'none' : 'default');
+	// Never show a virtual DOM cursor overlay in normal mouse-integration mode: only use the
+	// virtual overlay during explicit desktop Pointer Lock (locked && !guestRawCapture), where
+	// the browser hides the OS cursor. Enforce strict mutual exclusion with CSS cursor.
+	const showOverlay = showDom && input.locked && !input.guestRawCapture;
+	const effectiveCss = showDom && !input.locked ? input.cssCursor : null;
+	const cursor = showOverlay ? 'none' : (effectiveCss ?? (input.locked || guestDrawsOwn ? 'none' : 'default'));
 	return {
 		allowGuestHide,
 		showDom,
+		showOverlay,
 		guestDrawsOwn,
 		cursor,
 		hideHostCursor: cursor === 'none',
@@ -836,7 +843,6 @@ class VibeDosHostApp {
 	private fallbackCursorTimer = 0;
 	// guest cursor shapes as CSS cursor values, scaled to the guest's pixel scale on screen
 	private readonly cssCursorCache = new Map<string, string | null>();
-	private readonly cssCursorPending = new Set<string>();
 	private activeCursorHotX = 0;
 	private activeCursorHotY = 0;
 	private virtualCursorEl: HTMLDivElement | null = null;
@@ -937,6 +943,7 @@ class VibeDosHostApp {
 		const style = document.createElement('style');
 		style.id = 'vibedos-host-cursor-style';
 		style.textContent = [
+			'html, body, #screen_container, #screen_container *, #screen_canvas { user-select: none !important; -webkit-user-select: none !important; }',
 			'#screen_container > *, #screen_container * { cursor: inherit !important; }',
 			'#screen_container.cursor-hidden, #screen_container.cursor-hidden *, .vibebox-guest-cursor-active, .vibebox-guest-cursor-active * { cursor: none !important; }',
 		].join('\n');
@@ -1047,6 +1054,7 @@ class VibeDosHostApp {
 	private resetGuestCursorState(): void {
 		this.stopGuestCursorAnim();
 		this.clearFallbackCursorTimer();
+		this.hideVirtualCursor();
 		this.guestMouseActive = false;
 		this.guestRawCapture = false;
 		this.guestHasHardwareCursor = false;
@@ -2999,19 +3007,29 @@ class VibeDosHostApp {
 		el.style.lineHeight = '0';
 		el.style.overflow = 'visible';
 		el.style.contain = 'layout style';
+		el.style.userSelect = 'none';
 		const img = document.createElement('img');
 		img.alt = '';
 		img.draggable = false;
 		img.style.display = 'block';
 		img.style.pointerEvents = 'none';
 		img.style.cursor = 'inherit';
-		img.style.imageRendering = 'auto';
-		img.style.filter = 'drop-shadow(1px 2px 1.5px rgba(0, 0, 0, 0.34))';
+		img.style.userSelect = 'none';
+		img.style.imageRendering = 'pixelated';
+		img.style.filter = 'none';
 		el.appendChild(img);
 		this.container.appendChild(el);
 		this.virtualCursorEl = el;
 		this.virtualCursorImg = img;
 		return el;
+	}
+
+	private hideVirtualCursor(): void {
+		this.domCursorVisible = false;
+		if (this.virtualCursorEl) {
+			this.virtualCursorEl.style.display = 'none';
+			this.virtualCursorEl.dataset.shape = 'hidden';
+		}
 	}
 
 	// the system cursor the worker named, drawn from cursors-<set>/cursors.json (fetched once per
@@ -3292,62 +3310,23 @@ class VibeDosHostApp {
 		return painted.width > 0 ? painted.width / w : 1;
 	}
 
-	// the CSS cursor value for BITMAP at crisp 1:1 native desktop size with antialiasing and
-	// Windows drop shadow, or null while it is being built or when it exceeds CSS_CURSOR_MAX
+	// Crisp 1:1 native CSS cursor value with zero synthesized drop-shadow blur (no alpha halo
+	// artifacting), or null when the bitmap exceeds CSS_CURSOR_MAX.
 	private cssCursorFor(bitmap: PixelCursorBitmap): string | null {
-		const scale = 1;
-		const padLeft = 2;
-		const padTop = 2;
-		const padRight = 4;
-		const padBottom = 5;
-		const key = `${scale}|${bitmap.hotX},${bitmap.hotY}|${bitmap.dataUrl}`;
-		const hit = this.cssCursorCache.get(key);
-		if (hit !== undefined) return hit;
-		const w = Math.max(1, Math.round(bitmap.width * scale));
-		const h = Math.max(1, Math.round(bitmap.height * scale));
-		const canvasW = w + padLeft + padRight;
-		const canvasH = h + padTop + padBottom;
-		if (canvasW > CSS_CURSOR_MAX || canvasH > CSS_CURSOR_MAX) {
-			this.cssCursorCache.set(key, null);
+		const w = Math.max(1, Math.round(bitmap.width));
+		const h = Math.max(1, Math.round(bitmap.height));
+		if (w > CSS_CURSOR_MAX || h > CSS_CURSOR_MAX) {
 			return null;
 		}
-		if (this.cssCursorPending.has(key)) return null;
-		this.cssCursorPending.add(key);
-		const img = new Image();
-		img.onload = () => {
-			this.cssCursorPending.delete(key);
-			let value: string | null = null;
-			try {
-				const c = document.createElement('canvas');
-				c.width = canvasW;
-				c.height = canvasH;
-				const cx = c.getContext('2d');
-				if (cx) {
-					cx.imageSmoothingEnabled = true;
-					cx.imageSmoothingQuality = 'high';
-					cx.shadowColor = 'rgba(0, 0, 0, 0.34)';
-					cx.shadowBlur = 2;
-					cx.shadowOffsetX = 1;
-					cx.shadowOffsetY = 2;
-					cx.drawImage(img, padLeft, padTop, w, h);
-					const hx = Math.min(c.width - 1, padLeft + Math.round(bitmap.hotX * scale));
-					const hy = Math.min(c.height - 1, padTop + Math.round(bitmap.hotY * scale));
-					value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
-				}
-			} catch {
-				value = null;
-			}
-			if (this.cssCursorCache.size > 64) this.cssCursorCache.clear();
-			this.cssCursorCache.set(key, value);
-			this.updateCanvasCursor();
-		};
-		img.onerror = () => {
-			this.cssCursorPending.delete(key);
-			this.cssCursorCache.set(key, null);
-			this.updateCanvasCursor();
-		};
-		img.src = bitmap.dataUrl;
-		return null;
+		const hx = Math.max(0, Math.min(w - 1, Math.round(bitmap.hotX)));
+		const hy = Math.max(0, Math.min(h - 1, Math.round(bitmap.hotY)));
+		const key = `1|${hx},${hy}|${bitmap.dataUrl}`;
+		const hit = this.cssCursorCache.get(key);
+		if (hit !== undefined) return hit;
+		const value = `url("${bitmap.dataUrl}") ${hx} ${hy}, default`;
+		if (this.cssCursorCache.size > 64) this.cssCursorCache.clear();
+		this.cssCursorCache.set(key, value);
+		return value;
 	}
 
 	private getCanvasRect(): DOMRect {
@@ -3427,8 +3406,7 @@ class VibeDosHostApp {
 			hasPickedBitmap: picked !== null,
 			cssCursor: cssCandidate,
 		});
-		const { showDom, guestDrawsOwn, cursor, hideHostCursor } = policy;
-		const css = showDom && picked && !locked ? cssCandidate : null;
+		const { showDom, showOverlay, guestDrawsOwn, cursor, hideHostCursor } = policy;
 		if (guestDrawsOwn && this.hostDomCursorActive && !this.fallbackCursorTimer && !this.fallbackCursorReady) {
 			this.fallbackCursorTimer = window.setTimeout(() => {
 				this.fallbackCursorTimer = 0;
@@ -3453,7 +3431,7 @@ class VibeDosHostApp {
 			if (document.documentElement) document.documentElement.style.setProperty('cursor', cursor, 'important');
 		}
 
-		if (showDom && picked && !css) {
+		if (showOverlay && picked) {
 			const { bitmap, kind } = picked;
 			const el = this.ensureVirtualCursorElement();
 			const img = this.virtualCursorImg;
@@ -3470,10 +3448,11 @@ class VibeDosHostApp {
 			el.style.display = 'block';
 			this.domCursorVisible = true;
 			this.renderVirtualCursorOverlay();
-		} else if (this.virtualCursorEl) {
-			this.virtualCursorEl.style.display = 'none';
-			this.virtualCursorEl.dataset.shape = picked ? 'hidden' : 'guest';
-			this.domCursorVisible = false;
+		} else {
+			this.hideVirtualCursor();
+			if (this.virtualCursorEl && !picked) {
+				this.virtualCursorEl.dataset.shape = 'guest';
+			}
 		}
 		this.postHostCursorState();
 	}
@@ -3727,6 +3706,10 @@ class VibeDosHostApp {
 
 		window.addEventListener('blur', () => {
 			this.focused = false;
+			this.pointerInsideVideo = false;
+			this.pointerInsideContainer = false;
+			this.hideVirtualCursor();
+			this.updateCanvasCursor();
 			this.releaseAllHeldKeys();
 			this.releaseHeldMouseButtons();
 		});
@@ -3734,6 +3717,10 @@ class VibeDosHostApp {
 		document.addEventListener('visibilitychange', () => {
 			if (document.hidden) {
 				this.focused = false;
+				this.pointerInsideVideo = false;
+				this.pointerInsideContainer = false;
+				this.hideVirtualCursor();
+				this.updateCanvasCursor();
 				this.releaseAllHeldKeys();
 				this.releaseHeldMouseButtons();
 			}
@@ -3836,10 +3823,12 @@ class VibeDosHostApp {
 				this.lastSeamlessPointerSentMs = performance.now();
 				this.postToParent({ type: 'seamless-pointer', normX: -1, normY: -1 });
 			}
-			if (this.pointerInsideVideo) {
-				this.pointerInsideVideo = false;
-				this.updateCanvasCursor();
+			this.pointerInsideVideo = false;
+			if (!this.isPointerLocked()) {
+				this.pointerInsideContainer = false;
+				this.hideVirtualCursor();
 			}
+			this.updateCanvasCursor();
 		};
 		this.onCanvasPointerMove = (event: PointerEvent) => {
 			if (this.seamlessMode && this.port) {
@@ -3939,16 +3928,10 @@ class VibeDosHostApp {
 			}
 		});
 		this.container.addEventListener('pointerleave', () => {
-			let changed = false;
-			if (this.pointerInsideContainer) {
-				this.pointerInsideContainer = false;
-				changed = true;
-			}
-			if (this.pointerInsideVideo) {
-				this.pointerInsideVideo = false;
-				changed = true;
-			}
-			if (changed) this.updateCanvasCursor();
+			this.pointerInsideContainer = false;
+			this.pointerInsideVideo = false;
+			if (!this.isPointerLocked()) this.hideVirtualCursor();
+			this.updateCanvasCursor();
 		});
 		this.container.addEventListener('pointerdown', (event: PointerEvent) => {
 			if (event.target === this.canvas) return;

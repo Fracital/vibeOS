@@ -1538,10 +1538,26 @@
 	font: 14px/16px var(--gtk-mono-font, 'Inconsolata', monospace);
 	color: #d8dee9;
 	background: #000000;
+	user-select: none;
+	-webkit-user-select: none;
 }
 
-/* Zero cursor-reversion spots inside VM viewport and screen container:
+/* Zero cursor-reversion spots and zero native I-beam text selection inside VM viewport and screen container:
    every descendant inherits the guest cursor, and non-interactive overlays never catch pointer events. */
+.vibebox-viewport,
+.vibebox-viewport *,
+.vibebox-vm-viewport,
+.vibebox-vm-viewport *,
+.vibebox-display,
+.vibebox-display *,
+.vibebox-screen,
+.vibebox-screen *,
+#screen_container,
+#screen_container * {
+	user-select: none !important;
+	-webkit-user-select: none !important;
+}
+
 .vibebox-viewport *:not(canvas.vibebox-canvas):not(.vibebox-screen),
 .vibebox-vm-viewport *:not(canvas.vibebox-canvas):not(.vibebox-screen),
 .vibebox-display *:not(canvas.vibebox-canvas):not(.vibebox-screen),

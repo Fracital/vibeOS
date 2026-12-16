@@ -24,11 +24,15 @@ const { buildDosComLauncher, buildWin32ExeLauncher } = await import('../src/dos/
 const TARGETS = {
 	win30:   { dataStart: 190, spc: 4,  mode: 'com' },
 	win31:   { dataStart: 226, spc: 4,  mode: 'com' },
-	win95:   { dataStart: 546, spc: 16, mode: 'com' },
-	win98:   { dataStart: 396, spc: 16, mode: 'com' },
+	win95:   { dataStart: 546, spc: 16, mode: 'exe', fat1: 64, fat2: 289, allocStart: 57350 },
+	win98:   { dataStart: 396, spc: 16, mode: 'exe', fat1: 64, fat2: 214, allocStart: 38150 },
 	winnt35: { dataStart: 400, spc: 8,  mode: 'exe' },
 	winnt4:  { dataStart: 596, spc: 16, mode: 'exe' },
 };
+
+const DOS_COM_LAUNCHER_SIG = Buffer.from([
+	0xbe, 0x0e, 0x01, 0xba, 0x1a, 0x05, 0xac, 0xee, 0x84, 0xc0, 0x75, 0xfa, 0xcd, 0x20,
+]);
 
 const APP_RULES = [
 	[/antigrav/i, 'antigravity'],
@@ -217,53 +221,134 @@ function rebakeSnapshot(snap, cfg) {
 	const targetExt = cfg.mode === 'com' ? 'COM' : 'EXE';
 	const stubClusters = new Map(); // cluster -> { lba, appId, binBytes, oldExt }
 
-	// 1. Identify every mock stub sector in deviceDirtySectors
+	// 1. Identify every mock stub, legacy .COM launcher, or existing Win32 .EXE launcher in deviceDirtySectors
 	for (const [lba, sec] of dirty) {
 		if (lba < cfg.dataStart || (lba - cfg.dataStart) % cfg.spc !== 0) continue;
+		const cl = (lba - cfg.dataStart) / cfg.spc + 2;
+		if (cfg.mode === 'exe' && sec.subarray(0, DOS_COM_LAUNCHER_SIG.length).equals(DOS_COM_LAUNCHER_SIG)) {
+			const nul = sec.indexOf(0, DOS_COM_LAUNCHER_SIG.length);
+			if (nul > DOS_COM_LAUNCHER_SIG.length && nul < 160) {
+				const appId = sec.subarray(DOS_COM_LAUNCHER_SIG.length, nul).toString('ascii');
+				const binBytes = buildWin32ExeLauncher(appId);
+				stubClusters.set(cl, { lba, appId, binBytes, str: '', fromExisting: true });
+				continue;
+			}
+		}
+		// Recognize existing 1024-byte Win32 PE32 launcher (old layout appId at 0x220, new layout at 0x300)
+		if (cfg.mode === 'exe' && sec[0] === 0x4d && sec[1] === 0x5a && sec[0x80] === 0x50 && sec[0x81] === 0x45) {
+			const sec1 = dirty.get(lba + 1);
+			if (sec1 && sec1[0x0a] === 0xb8 && sec1[0x0b] === 0x99 && sec1[0x0e] === 0x40) {
+				const idOff = sec1[0x03] === 0x00 && sec1[0x04] === 0x11 ? 0x100 : 0x20;
+				const nul = sec1.indexOf(0, idOff);
+				if (nul > idOff && nul < idOff + 160) {
+					const appId = sec1.subarray(idOff, nul).toString('ascii');
+					const binBytes = buildWin32ExeLauncher(appId);
+					stubClusters.set(cl, { lba, appId, binBytes, str: '', fromExisting: true });
+					continue;
+				}
+			}
+		}
 		const str = sec.toString('latin1');
 		const isTxt = str.includes('Registered to Darcy Reed');
 		const isBat = str.startsWith('@echo') && str.includes('Darcy Reed');
 		if (!isTxt && !isBat) continue;
-		const cl = (lba - cfg.dataStart) / cfg.spc + 2;
 		const appId = resolveAppId(str, '');
 		const binBytes = cfg.mode === 'com' ? buildDosComLauncher(appId) : buildWin32ExeLauncher(appId);
-		stubClusters.set(cl, { lba, appId, binBytes, str });
+		stubClusters.set(cl, { lba, appId, binBytes, str, fromExisting: false });
 	}
 
-	// 2. Patch FAT16 directory entries in deviceDirtySectors AND in VDS1 RAM payload
+	// 1b. On Win95/98, relocate launcher files to fresh high FAT16 clusters so VCACHE
+	// never serves stale 512-byte cached @echo stub sectors from RAM.
+	if (cfg.allocStart && cfg.fat1 && cfg.fat2) {
+		let nextCl = cfg.allocStart;
+		const markFat = (cl) => {
+			const secIdx = Math.floor(cl / 256);
+			const off = (cl % 256) * 2;
+			for (const fatBase of [cfg.fat1, cfg.fat2]) {
+				const lba = fatBase + secIdx;
+				let sec = dirty.get(lba);
+				if (!sec) {
+					sec = Buffer.alloc(512);
+					dirty.set(lba, sec);
+				}
+				sec.writeUInt16LE(0xffff, off);
+			}
+		};
+		for (const [oldCl, info] of stubClusters) {
+			if (oldCl >= cfg.allocStart) {
+				info.targetCl = oldCl;
+				info.targetLba = info.lba;
+				markFat(oldCl);
+			} else {
+				const newCl = nextCl++;
+				info.targetCl = newCl;
+				info.targetLba = cfg.dataStart + (newCl - 2) * cfg.spc;
+				markFat(newCl);
+			}
+		}
+	} else {
+		for (const [oldCl, info] of stubClusters) {
+			info.targetCl = oldCl;
+			info.targetLba = info.lba;
+		}
+	}
+
+	// 2. Patch FAT16 directory entries in deviceDirtySectors AND in VDS1 RAM payload (including unaligned VCACHE pages)
 	let dirPatchedDisk = 0;
 	let dirPatchedRam = 0;
-	const patchDirBuffer = (buf, isDisk) => {
-		for (let o = 0; o + 32 <= buf.length; o += 32) {
-			const f = buf[o];
-			if (f === 0 || f === 0xe5) continue;
-			const attr = buf[o + 11];
-			if (attr === 0x0f || (attr & 0x18)) continue;
-			const ext = buf.subarray(o + 8, o + 11).toString('ascii');
-			if (ext !== 'TXT' && ext !== 'BAT' && ext !== 'CMD') continue;
-			const cl = buf.readUInt16LE(o + 26);
-			const info = stubClusters.get(cl);
-			if (!info) continue;
-			const size = buf.readUInt32LE(o + 28);
-			// Sanity check: mock stubs are small (< 1024 bytes)
-			if (size === 0 || size > 1024) continue;
-			// Re-resolve with filename if needed
-			const fname = buf.subarray(o, o + 8).toString('ascii').trim();
+	const stubShortNames = new Map(); // 8-byte short name -> { cl, info }
+	const patchDirEntry = (buf, o, isDisk) => {
+		const f = buf[o];
+		if (f === 0 || f === 0xe5) return;
+		const attr = buf[o + 11];
+		if (attr === 0x0f || (attr & 0x18)) return;
+		const ext = buf.subarray(o + 8, o + 11).toString('ascii');
+		if (ext !== 'TXT' && ext !== 'BAT' && ext !== 'CMD' && !(cfg.mode === 'exe' && (ext === 'COM' || ext === 'EXE'))) return;
+		const cl = buf.readUInt16LE(o + 26);
+		const info = stubClusters.get(cl);
+		if (!info) return;
+		const size = buf.readUInt32LE(o + 28);
+		// Sanity check: mock stubs and launchers are <= 1024 bytes
+		if (size === 0 || size > 1024) return;
+		const short8 = buf.subarray(o, o + 8).toString('ascii');
+		if (isDisk) {
+			stubShortNames.set(short8, { cl, info });
+		}
+		// Re-resolve with filename if needed (only for mock stubs; existing launchers already hold exact appId)
+		if (!info.fromExisting) {
+			const fname = short8.trim();
 			const refinedId = resolveAppId(info.str, fname);
 			if (refinedId !== info.appId) {
 				info.appId = refinedId;
 				info.binBytes = cfg.mode === 'com' ? buildDosComLauncher(refinedId) : buildWin32ExeLauncher(refinedId);
 			}
-			buf.write(targetExt, o + 8, 3, 'ascii');
-			buf.writeUInt32LE(info.binBytes.length, o + 28);
-			patchPrecedingLfn(buf, o, ext, targetExt);
-			if (isDisk) dirPatchedDisk++;
-			else dirPatchedRam++;
 		}
+		buf.write(targetExt, o + 8, 3, 'ascii');
+		buf.writeUInt16LE(info.targetCl, o + 26);
+		buf.writeUInt32LE(info.binBytes.length, o + 28);
+		if (ext !== targetExt) {
+			patchPrecedingLfn(buf, o, ext, targetExt);
+		}
+		if (isDisk) dirPatchedDisk++;
+		else dirPatchedRam++;
 	};
 
-	for (const [, sec] of dirty) patchDirBuffer(sec, true);
-	patchDirBuffer(payload, false);
+	for (const [, sec] of dirty) {
+		for (let o = 0; o + 32 <= sec.length; o += 32) {
+			patchDirEntry(sec, o, true);
+		}
+	}
+	// Scan VDS1 RAM payload at ANY alignment for every stub 8.3 short name (Win95/98 VCACHE pages are not 32-byte aligned in payload)
+	for (const [short8] of stubShortNames) {
+		const needle = Buffer.from(short8, 'ascii');
+		let idx = 0;
+		while ((idx = payload.indexOf(needle, idx)) !== -1) {
+			if (idx + 32 <= payload.length) {
+				patchDirEntry(payload, idx, false);
+			}
+			idx += 8;
+		}
+	}
 
 	// On NT4, FastFAT CcCache holds unaligned 4 KiB pages in VDS1 payload; patch C0XX    CMD -> C0XX    EXE directly.
 	if (snap === 'winnt4') {
@@ -282,7 +367,7 @@ function rebakeSnapshot(snap, cfg) {
 		}
 	}
 
-	// 3. Overwrite stub file cluster sectors with real .COM / .EXE binaries
+	// 3. Overwrite target cluster sectors with real .COM / .EXE binaries
 	let sectorsReplaced = 0;
 	for (const [, info] of stubClusters) {
 		const bin = info.binBytes;
@@ -290,7 +375,7 @@ function rebakeSnapshot(snap, cfg) {
 		for (let i = 0; i < numSec; i++) {
 			const sec = Buffer.alloc(512);
 			sec.set(bin.subarray(i * 512, Math.min(bin.length, (i + 1) * 512)), 0);
-			dirty.set(info.lba + i, sec);
+			dirty.set(info.targetLba + i, sec);
 		}
 		sectorsReplaced++;
 	}
@@ -305,20 +390,24 @@ function rebakeSnapshot(snap, cfg) {
 			/(?:C:\\(?:WINDOWS|WINNT35|WINNT)\\)?NOTEPAD\.EXE\s+(C:\\VIBEOS\\DOCS\\[A-Za-z0-9_~!-]+)\.TXT/gi,
 			(m) => `${m[1]}.${targetExt}`
 		);
-		// C:\VIBEOS\FOO.BAT -> C:\VIBEOS\FOO.COM (or .EXE)
+		// C:\VIBEOS\FOO.BAT / .CMD / .TXT / .COM -> C:\VIBEOS\FOO.COM (or .EXE)
 		refsPatched += replaceAsciiPatternInPlace(
 			buf,
-			/(C:\\VIBEOS\\(?:[A-Za-z0-9_~!-]+\\)?[A-Za-z0-9_~!-]+)\.(BAT|CMD|TXT)/gi,
+			/(C:\\VIBEOS\\(?:[A-Za-z0-9_~!-]+\\)?[A-Za-z0-9_~!-]+)\.(BAT|CMD|TXT|COM)/gi,
 			(m) => {
 				const ext = m[2];
+				if (ext.toUpperCase() === targetExt) return null;
 				const repExt = ext === ext.toLowerCase() ? targetExt.toLowerCase() : targetExt;
 				return `${m[1]}.${repExt}`;
 			}
 		);
-		// UTF-16LE .bat / .cmd / .txt paths under VIBEOS
+		// UTF-16LE .bat / .cmd / .txt / .com paths under VIBEOS
 		refsPatched += replaceUtf16ExtensionInPlace(buf, 'bat', targetExt);
 		refsPatched += replaceUtf16ExtensionInPlace(buf, 'cmd', targetExt);
 		refsPatched += replaceUtf16ExtensionInPlace(buf, 'txt', targetExt);
+		if (targetExt !== 'COM') {
+			refsPatched += replaceUtf16ExtensionInPlace(buf, 'com', targetExt);
+		}
 	};
 
 	for (const [, sec] of dirty) patchRefs(sec);
@@ -359,6 +448,8 @@ function rebakeSnapshot(snap, cfg) {
 	);
 }
 
+const requested = process.argv.slice(2);
 for (const [snap, cfg] of Object.entries(TARGETS)) {
+	if (requested.length > 0 && !requested.includes(snap)) continue;
 	rebakeSnapshot(snap, cfg);
 }

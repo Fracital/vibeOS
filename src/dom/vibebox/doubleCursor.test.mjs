@@ -63,7 +63,7 @@ if (typeof globalThis.localStorage === 'undefined') {
 	};
 }
 
-const { RustCursor, hasVisibleCursorPixels } = await import('./vibeRustCursor.ts');
+const { RustCursor, hasVisibleCursorPixels, eraUsesCursorShadow } = await import('./vibeRustCursor.ts');
 const { RustGuestPointer } = await import('./vibeRustGuestPointer.ts');
 const { guestDrawsSoftwareCursorByDefault } = await import('./vibeRustEngine.ts');
 const { computeVibeDosCanvasCursorPolicy, hasVisibleCursorPixels: hasVisibleHostCursorPixels } = await import('./vibeDosHost.ts');
@@ -842,4 +842,168 @@ test('Win16GuestCursorState blanks both Arrow and monochrome XOR-inverting IBeam
 
 	assert.equal(state.restoreWin16Cursors(ram), 2);
 	assert.deepEqual(ram.slice(ibeamShapePa + 12 + 32, ibeamShapePa + 12 + 64), origIbeamXor);
+});
+
+test('cursor drop-shadow artifacting is eliminated across vibeRustCursor.ts, vibeDosHost.ts, and vibedos-host.astro', async () => {
+	for (const era of ['win31', 'win9x', 'nt4', 'win2k', 'xp', 'win7', 'win81', 'win10', 'win11', null]) {
+		assert.equal(eraUsesCursorShadow(era), false, `era ${era} must not synthesize cursor drop shadows`);
+	}
+	const { readFileSync } = await import('node:fs');
+	const hostSrc = readFileSync(new URL('./vibeDosHost.ts', import.meta.url), 'utf8');
+	const rustCursorSrc = readFileSync(new URL('./vibeRustCursor.ts', import.meta.url), 'utf8');
+	const hostAstroSrc = readFileSync(new URL('../../pages/vibedos-host.astro', import.meta.url), 'utf8');
+	const vibeboxCssSrc = readFileSync(new URL('./vibebox.css', import.meta.url), 'utf8');
+
+	assert.equal(hostSrc.includes('shadowBlur'), false, 'vibeDosHost.ts must not use canvas shadowBlur');
+	assert.equal(hostSrc.includes('drop-shadow('), false, 'vibeDosHost.ts must not apply CSS filter drop-shadow to cursor');
+	assert.equal(rustCursorSrc.includes('shadowBlur'), false, 'vibeRustCursor.ts must not use canvas shadowBlur');
+	assert.match(hostAstroSrc, /user-select:\s*none/, 'vibedos-host.astro must set user-select: none');
+	assert.match(vibeboxCssSrc, /\.vibebox-viewport[\s\S]*user-select:\s*none !important/, 'vibebox.css must prevent native text I-beam selection in viewport');
+});
+
+test('computeVibeDosCanvasCursorPolicy enforces strict mutual exclusion and pointerleave cleanup', () => {
+	// Normal mouse-integration mode with CSS cursor: overlay MUST stay hidden.
+	const normalCss = computeVibeDosCanvasCursorPolicy({
+		live: true,
+		over: true,
+		locked: false,
+		guestRawCapture: false,
+		hostDomCursorActive: true,
+		guestMouseActive: true,
+		guestSoftwareCursor: true,
+		guestHasHardwareCursor: false,
+		guestCursorHidden: false,
+		hasSystemCursor: true,
+		hasPickedBitmap: true,
+		cssCursor: 'url("/vibedos-boot/cursors-xp/ibeam.png") 16 16, default',
+	});
+	assert.equal(normalCss.showOverlay, false);
+	assert.ok(normalCss.cursor.includes('ibeam.png'));
+	assert.equal(normalCss.hideHostCursor, false);
+
+	// Normal mouse-integration mode even if cssCursor is null: never spawn a ghost DOM overlay over the canvas.
+	const normalNoCss = computeVibeDosCanvasCursorPolicy({
+		live: true,
+		over: true,
+		locked: false,
+		guestRawCapture: false,
+		hostDomCursorActive: true,
+		guestMouseActive: true,
+		guestSoftwareCursor: true,
+		guestHasHardwareCursor: false,
+		guestCursorHidden: false,
+		hasSystemCursor: true,
+		hasPickedBitmap: true,
+		cssCursor: null,
+	});
+	assert.equal(normalNoCss.showOverlay, false);
+	assert.equal(normalNoCss.cursor, 'default');
+
+	// Pointer leave / blur (over = false): overlay hidden and cursor resets to default (no stale url()).
+	const afterLeave = computeVibeDosCanvasCursorPolicy({
+		live: true,
+		over: false,
+		locked: false,
+		guestRawCapture: false,
+		hostDomCursorActive: true,
+		guestMouseActive: true,
+		guestSoftwareCursor: true,
+		guestHasHardwareCursor: false,
+		guestCursorHidden: false,
+		hasSystemCursor: true,
+		hasPickedBitmap: true,
+		cssCursor: 'url("/vibedos-boot/cursors-xp/arrow.png") 0 0, default',
+	});
+	assert.equal(afterLeave.showOverlay, false);
+	assert.equal(afterLeave.cursor, 'default');
+	assert.equal(afterLeave.hideHostCursor, false);
+
+	// Explicit desktop Pointer Lock (locked = true, guestRawCapture = false): overlay active and CSS cursor MUST be 'none'.
+	const desktopLock = computeVibeDosCanvasCursorPolicy({
+		live: true,
+		over: true,
+		locked: true,
+		guestRawCapture: false,
+		hostDomCursorActive: true,
+		guestMouseActive: true,
+		guestSoftwareCursor: true,
+		guestHasHardwareCursor: false,
+		guestCursorHidden: false,
+		hasSystemCursor: true,
+		hasPickedBitmap: true,
+		cssCursor: 'url("/vibedos-boot/cursors-xp/arrow.png") 0 0, default',
+	});
+	assert.equal(desktopLock.showOverlay, true);
+	assert.equal(desktopLock.cursor, 'none');
+	assert.equal(desktopLock.hideHostCursor, true);
+});
+
+test('ModernGuestCursorState.suppressImmediately blanks on tick 0 in a single call and blanks new custom I-beam in 1 read()', () => {
+	const ram = new Uint8Array(24 * 4096);
+	const pdPa = 0x1000;
+	const ptPa = 0x2000;
+	const arrowPa = 0x3000;
+	const arrowVa = 0xa0003000;
+	const arrowMaskPa = 0x4000;
+	const arrowMaskVa = 0xa0004000;
+	const customPa = 0x8000;
+	const customVa = 0xa0008000;
+	const customMaskPa = 0x9000;
+	const customMaskVa = 0xa0009000;
+	const surfPa = 0xa000;
+	const pairPa = 0xb000;
+
+	writeI32(ram, pdPa + ((arrowVa >>> 22) & 0x3ff) * 4, ptPa | 1);
+	writeI32(ram, ptPa + ((arrowVa >>> 12) & 0x3ff) * 4, arrowPa | 1);
+	writeI32(ram, ptPa + ((arrowMaskVa >>> 12) & 0x3ff) * 4, arrowMaskPa | 1);
+
+	const hArrowMask = (5 << 16) | 0x0001;
+	const hCustomMask = (5 << 16) | 0x0003;
+
+	writeI32(ram, arrowPa + 0x18, arrowVa);
+	writeI32(ram, arrowPa + 0x20, 32512);
+	writeI32(ram, arrowPa + 0x24, 0x0001c001);
+	writeI32(ram, arrowPa + 0x34, hArrowMask);
+	ram.fill(0x33, arrowMaskPa, arrowMaskPa + 64);
+
+	writeI32(ram, surfPa, hArrowMask);
+	writeI32(ram, surfPa + 20, hArrowMask);
+	writeI32(ram, surfPa + 32, 16);
+	writeI32(ram, surfPa + 36, 32);
+	writeI32(ram, surfPa + 40, 64);
+	writeI32(ram, surfPa + 44, arrowMaskVa);
+
+	writeI32(ram, pairPa, arrowVa);
+	writeI32(ram, pairPa + 4, arrowVa);
+	writeI32(ram, pairPa + 24, 200);
+	writeI32(ram, pairPa + 28, 150);
+
+	const st = new ModernGuestCursorState();
+	st.setHostDomCursorActive(true);
+	// Tick 0: a single suppressImmediately() call locates and blanks Arrow immediately.
+	const shape = st.suppressImmediately(ram, { x: 200, y: 150 });
+	assert.equal(shape?.name, 'arrow');
+	assert.equal(st.isSuppressed(), true);
+	assert.ok(ram.subarray(arrowMaskPa, arrowMaskPa + 32).every((b) => b === 0xff));
+	assert.ok(ram.subarray(arrowMaskPa + 32, arrowMaskPa + 64).every((b) => b === 0x00));
+
+	// Transition to a newly created custom I-beam: blanked in ONE read() call with zero multi-tick lag.
+	writeI32(ram, ptPa + ((customVa >>> 12) & 0x3ff) * 4, customPa | 1);
+	writeI32(ram, ptPa + ((customMaskVa >>> 12) & 0x3ff) * 4, customMaskPa | 1);
+	writeI32(ram, customPa + 0x18, customVa);
+	writeI32(ram, customPa + 0x34, hCustomMask);
+	ram.fill(0xff, customMaskPa, customMaskPa + 32);
+	ram.fill(0x24, customMaskPa + 32, customMaskPa + 64);
+	writeI32(ram, surfPa + 0x200, hCustomMask);
+	writeI32(ram, surfPa + 0x200 + 20, hCustomMask);
+	writeI32(ram, surfPa + 0x200 + 32, 16);
+	writeI32(ram, surfPa + 0x200 + 36, 32);
+	writeI32(ram, surfPa + 0x200 + 40, 64);
+	writeI32(ram, surfPa + 0x200 + 44, customMaskVa);
+
+	writeI32(ram, pairPa, customVa);
+	writeI32(ram, pairPa + 4, customVa);
+	st.read(ram, { x: 200, y: 150 });
+	assert.ok(ram.subarray(customMaskPa, customMaskPa + 32).every((b) => b === 0xff));
+	assert.ok(ram.subarray(customMaskPa + 32, customMaskPa + 64).every((b) => b === 0x00));
 });

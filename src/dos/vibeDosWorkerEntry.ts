@@ -1342,18 +1342,28 @@ export class VibeDosDedicatedWorker {
 			this.maybeReportMouseStatus();
 			if (
 				this.hostDomCursorActive &&
-				this.machine.usbTablet.isActive() &&
 				restoredScreen.width > 0 &&
 				restoredScreen.height > 0
 			) {
-				// Nudge Win7/8.1/10/11 USB tablet by 1px after blanking the cursor in RAM so
-				// win32k erases any stale software cursor baked into the middle of the snapshot.
 				const cx = Math.floor(restoredScreen.width / 2);
 				const cy = Math.floor(restoredScreen.height / 2);
-				const nx = cx > 0 ? cx - 1 : Math.min(restoredScreen.width - 1, cx + 1);
-				this.machine.usbTablet.setAbsolutePosition(nx, cy, restoredScreen.width, restoredScreen.height, 0, 0);
-				this.lastMouseX = nx;
-				this.lastMouseY = cy;
+				const cr0 = this.machine.cpu.mmu.cr0;
+				const isModern =
+					this.machine.cpu.isLongMode64() ||
+					modernCursorSetFromDiskUrl(this.lastHdaRemote?.url) !== null;
+				if (isModern && (cr0 & 1) !== 0 && (cr0 & 0x80000000) !== 0) {
+					// Complete modern cursor blanking synchronously on tick 0 BEFORE nudging
+					// the USB tablet so win32k erases any stale snapshot cursor with a blanked bitmap.
+					this.modernCursorState.suppressImmediately(this.machine.memory.ram, { x: cx, y: cy });
+				}
+				if (this.machine.usbTablet.isActive()) {
+					// Nudge Win7/8.1/10/11 USB tablet by 1px after blanking the cursor in RAM so
+					// win32k erases any stale software cursor baked into the middle of the snapshot.
+					const nx = cx > 0 ? cx - 1 : Math.min(restoredScreen.width - 1, cx + 1);
+					this.machine.usbTablet.setAbsolutePosition(nx, cy, restoredScreen.width, restoredScreen.height, 0, 0);
+					this.lastMouseX = nx;
+					this.lastMouseY = cy;
+				}
 			}
 			this.lastAotIdleKey = '';
 			this.aotIdleWarmups = 0;

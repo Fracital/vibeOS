@@ -953,6 +953,15 @@ impl BlockExecutor for JitExecutor {
 			self.overflow_pending = false;
 			self.mark_all_slots_dirty();
 		}
+		if cpu.sys.inhibit {
+			// Run the single instruction in the STI interrupt shadow in the interpreter
+			// so the run loop can deliver pending IRQs right after it (before a following
+			// CLI in patterns like Windows NT KiIdleLoop: sti; nop; nop; cli).
+			let action = Self::classify_interp_tlb_action(cpu, board);
+			self.record_interp_miss(cpu, apic_id, action);
+			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+			return None;
+		}
 		if cpu.rflags & (TF | VM) != 0 || cpu.sys.dr[7] & 0xFF != 0 || cpu.sys.cr4 & CR4_SMAP != 0 {
 			self.mark_vcpu_slots_dirty(apic_id);
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);

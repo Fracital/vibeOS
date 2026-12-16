@@ -1540,8 +1540,19 @@ impl ModernCursorSuppressor {
 					.iter()
 					.any(|h| !self.blanked_handles.contains(h) && !self.surface_pas.contains_key(h));
 				if need_rescan {
+					// Immediately scan until every newly active unblanked cursor handle (e.g.
+					// demand-paged IDC_IBEAM or custom app cursor) is blanked in RAM, so the
+					// guest never paints an overlapping cursor into the framebuffer.
 					self.surf_scan_at = 0;
 					self.suppress_phase = SuppressPhase::Scan;
+					while self.suppress_phase == SuppressPhase::Scan {
+						self.scan_surfaces_slice(ram);
+						if active_unblanked.iter().all(|h| self.blanked_handles.contains(h)) {
+							self.clear_phys_current(ram);
+							self.suppress_phase = SuppressPhase::Blanked;
+							break;
+						}
+					}
 				}
 			}
 			if self.suppress_phase == SuppressPhase::Scan {
@@ -1605,6 +1616,36 @@ impl ModernCursorSuppressor {
 			Some(o) => Some(ModernCursorShape { resource_id: o.id, name: modern_ocr_name(o.id), hidden: false, animated: o.acon }),
 			None => Some(ModernCursorShape { resource_id: 0, name: None, hidden: false, animated: false }),
 		}
+	}
+
+	/// Synchronously completes cursor discovery and surface blanking in a single call
+	/// (used on snapshot restore at tick 0 so the guest never draws a stale or duplicate pointer
+	/// before suppression activates).
+	pub fn suppress_immediately(
+		&mut self,
+		ram: &mut [u8],
+		pos: Option<(u32, u32)>,
+		host_dom_cursor_active: bool,
+	) -> Option<ModernCursorShape> {
+		let max_slices = ((ram.len() / (SLICE_WORDS * 4)) + 4).max(16);
+		for _ in 0..max_slices {
+			if self.locate(ram, pos) || self.phase == ScanPhase::Failed {
+				break;
+			}
+		}
+		if self.phase != ScanPhase::Ready {
+			return None;
+		}
+		let shape = self.read(ram, pos, host_dom_cursor_active);
+		if host_dom_cursor_active {
+			for _ in 0..max_slices {
+				if self.suppress_phase != SuppressPhase::Scan {
+					break;
+				}
+				self.scan_surfaces_slice(ram);
+			}
+		}
+		shape
 	}
 }
 
@@ -2204,6 +2245,29 @@ impl MouseEngine {
 			None
 		} else {
 			self.modern_cursor.read(ram, pos, active)
+		};
+		if shape.is_some() {
+			self.last_modern_shape = shape;
+		}
+		self.legacy_cursor.sync(ram, root, active);
+		shape
+	}
+
+	/// Synchronously activates guest cursor suppression on snapshot restore (tick 0) so the
+	/// guest never paints a software pointer or I-beam into the framebuffer.
+	pub fn suppress_cursors_immediately(&mut self, ram: &mut [u8], root: Option<&Root>) -> Option<ModernCursorShape> {
+		let active = self.router.host_dom_cursor_active;
+		let pos = self.router.last_pos();
+		let is_legacy_era = root.is_some_and(|r| {
+			matches!(
+				r.era,
+				crate::guest_windows::Era::Win16 | crate::guest_windows::Era::Win9x
+			)
+		});
+		let shape = if is_legacy_era {
+			None
+		} else {
+			self.modern_cursor.suppress_immediately(ram, pos, active)
 		};
 		if shape.is_some() {
 			self.last_modern_shape = shape;
@@ -3315,5 +3379,74 @@ mod tests {
 		let restored = state.restore_win16_cursors(&mut ram);
 		assert_eq!(restored, 1);
 		assert_eq!(&ram[shape_pa + 12..shape_pa + 12 + 64], &and_mask[..]);
+	}
+
+	#[test]
+	fn modern_cursor_suppress_immediately_and_single_read_custom_ibeam() {
+		let mut ram = vec![0u8; 24 * 4096];
+		let pd_pa = 0x1000usize;
+		let pt_pa = 0x2000usize;
+		let arrow_pa = 0x3000usize;
+		let arrow_va = 0xA000_3000u32;
+		let arrow_mask_pa = 0x4000usize;
+		let arrow_mask_va = 0xA000_4000u32;
+		let custom_pa = 0x8000usize;
+		let custom_va = 0xA000_8000u32;
+		let custom_mask_pa = 0x9000usize;
+		let custom_mask_va = 0xA000_9000u32;
+		let surf_pa = 0xA000usize;
+		let pair_pa = 0xB000usize;
+
+		w32_ram(&mut ram, (pd_pa >> 2) + ((arrow_va >> 22) & 0x3FF) as usize, (pt_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((arrow_va >> 12) & 0x3FF) as usize, (arrow_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((arrow_mask_va >> 12) & 0x3FF) as usize, (arrow_mask_pa as u32) | 1);
+
+		let h_arrow_mask = (GDI_TYPE_BITMAP << 16) | 0x0001;
+		let h_custom_mask = (GDI_TYPE_BITMAP << 16) | 0x0003;
+
+		w32_ram(&mut ram, (arrow_pa + 0x18) >> 2, arrow_va);
+		w32_ram(&mut ram, (arrow_pa + 0x20) >> 2, 32512);
+		w32_ram(&mut ram, (arrow_pa + 0x24) >> 2, (RT_CURSOR << 16) | 0xC001);
+		w32_ram(&mut ram, (arrow_pa + 0x34) >> 2, h_arrow_mask);
+		ram[arrow_mask_pa..arrow_mask_pa + 64].fill(0x33);
+
+		w32_ram(&mut ram, surf_pa >> 2, h_arrow_mask);
+		w32_ram(&mut ram, (surf_pa + 20) >> 2, h_arrow_mask);
+		w32_ram(&mut ram, (surf_pa + 32) >> 2, 16);
+		w32_ram(&mut ram, (surf_pa + 36) >> 2, 32);
+		w32_ram(&mut ram, (surf_pa + 40) >> 2, 64);
+		w32_ram(&mut ram, (surf_pa + 44) >> 2, arrow_mask_va);
+
+		w32_ram(&mut ram, pair_pa >> 2, arrow_va);
+		w32_ram(&mut ram, (pair_pa + 4) >> 2, arrow_va);
+		w32_ram(&mut ram, (pair_pa + 24) >> 2, 200);
+		w32_ram(&mut ram, (pair_pa + 28) >> 2, 150);
+
+		let mut sup = ModernCursorSuppressor::default();
+		let shape = sup.suppress_immediately(&mut ram, Some((200, 150)), true);
+		assert_eq!(shape.and_then(|s| s.name), Some("arrow"));
+		assert!(sup.is_suppressed());
+		assert!(ram[arrow_mask_pa..arrow_mask_pa + 32].iter().all(|&b| b == 0xFF));
+		assert!(ram[arrow_mask_pa + 32..arrow_mask_pa + 64].iter().all(|&b| b == 0x00));
+
+		// Transition to a newly created custom I-beam: blanked in a single read() call.
+		w32_ram(&mut ram, (pt_pa >> 2) + ((custom_va >> 12) & 0x3FF) as usize, (custom_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((custom_mask_va >> 12) & 0x3FF) as usize, (custom_mask_pa as u32) | 1);
+		w32_ram(&mut ram, (custom_pa + 0x18) >> 2, custom_va);
+		w32_ram(&mut ram, (custom_pa + 0x34) >> 2, h_custom_mask);
+		ram[custom_mask_pa..custom_mask_pa + 32].fill(0xFF);
+		ram[custom_mask_pa + 32..custom_mask_pa + 64].fill(0x24);
+		w32_ram(&mut ram, (surf_pa + 0x200) >> 2, h_custom_mask);
+		w32_ram(&mut ram, (surf_pa + 0x200 + 20) >> 2, h_custom_mask);
+		w32_ram(&mut ram, (surf_pa + 0x200 + 32) >> 2, 16);
+		w32_ram(&mut ram, (surf_pa + 0x200 + 36) >> 2, 32);
+		w32_ram(&mut ram, (surf_pa + 0x200 + 40) >> 2, 64);
+		w32_ram(&mut ram, (surf_pa + 0x200 + 44) >> 2, custom_mask_va);
+
+		w32_ram(&mut ram, pair_pa >> 2, custom_va);
+		w32_ram(&mut ram, (pair_pa + 4) >> 2, custom_va);
+		let _ = sup.read(&mut ram, Some((200, 150)), true);
+		assert!(ram[custom_mask_pa..custom_mask_pa + 32].iter().all(|&b| b == 0xFF));
+		assert!(ram[custom_mask_pa + 32..custom_mask_pa + 64].iter().all(|&b| b == 0x00));
 	}
 }

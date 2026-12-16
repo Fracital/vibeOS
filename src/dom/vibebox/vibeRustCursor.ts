@@ -26,9 +26,7 @@ const AERO_ARROW: CursorBitmap = { url: '/vibedos-boot/cursor-aero-arrow.png', w
 // Chromium refuses cursor images above 128 CSS px
 const CSS_CURSOR_MAX = 128;
 
-// Windows cursor drop shadows (SPI_SETCURSORSHADOW, Windows 2000+).
-// Win 3.1 ('win31'), Win 95/98/ME ('win9x'), and NT 4.0 ('nt4') did not draw cursor shadows.
-const SHADOW_ERAS = new Set(['win2k', 'xp', 'win7', 'win81', 'win10', 'win11']);
+// Cursor drop shadows are disabled globally to prevent alpha halo artifacting on CSS cursor: url().
 
 export function cursorEraForPreset(id: string | null | undefined): string | null {
 	if (!id) return null;
@@ -88,9 +86,10 @@ export function cursorEraForPreset(id: string | null | undefined): string | null
 	return null;
 }
 
-export function eraUsesCursorShadow(era: string | null): boolean {
-	if (!era) return false;
-	return SHADOW_ERAS.has(era.trim().toLowerCase());
+// Synthesized cursor drop shadows are disabled: browser/compositor alpha quantization on
+// cursor: url() produces halo artifacting. Keep cursor bitmaps crisp and unshadowed.
+export function eraUsesCursorShadow(_era: string | null): boolean {
+	return false;
 }
 
 // Windows XOR-inverts ibeam and cross over dark windows; CSS url() cannot XOR-invert,
@@ -530,7 +529,7 @@ const systemCursorCssCache = new Map<string, Promise<string>>();
 
 function renderCursorBitmapToCss(
 	bmp: CursorBitmap,
-	era: string | null,
+	_era: string | null,
 	fallbackKeyword: string
 ): Promise<string> {
 	const hx = Math.max(0, Math.min(CSS_CURSOR_MAX - 1, Math.round(bmp.hotX)));
@@ -546,24 +545,9 @@ function renderCursorBitmapToCss(
 				const w = Math.max(1, Math.min(CSS_CURSOR_MAX, Math.round(bmp.width)));
 				const h = Math.max(1, Math.min(CSS_CURSOR_MAX, Math.round(bmp.height)));
 				const wantsHalo = cursorNeedsWhiteHalo(bmp.name);
-				const wantsShadow = eraUsesCursorShadow(era);
-				let source: CanvasImageSource = img;
-				if (wantsHalo) {
-					const hc = document.createElement('canvas');
-					hc.width = w;
-					hc.height = h;
-					const hcx = hc.getContext('2d');
-					if (hcx) {
-						hcx.drawImage(img, 0, 0, w, h);
-						try {
-							const imgData = hcx.getImageData(0, 0, w, h);
-							const haloed = applyWhiteCursorHalo(imgData.data, w, h);
-							hcx.putImageData(new ImageData(haloed, w, h), 0, 0);
-							source = hc;
-						} catch {
-							// Keep original image on read error.
-						}
-					}
+				if (!wantsHalo) {
+					resolve(rawCss);
+					return;
 				}
 				const c = document.createElement('canvas');
 				c.width = w;
@@ -574,24 +558,13 @@ function renderCursorBitmapToCss(
 					return;
 				}
 				cx.imageSmoothingEnabled = false;
-				cx.drawImage(source, 0, 0, w, h);
-				if (wantsShadow) {
-					let alreadyShadowed = false;
-					try {
-						alreadyShadowed = hasBakedCursorShadow(cx.getImageData(0, 0, w, h).data);
-					} catch {
-						alreadyShadowed = false;
-					}
-					if (!alreadyShadowed) {
-						cx.clearRect(0, 0, w, h);
-						cx.save();
-						cx.shadowColor = 'rgba(0, 0, 0, 0.30)';
-						cx.shadowOffsetX = 2;
-						cx.shadowOffsetY = 3;
-						cx.shadowBlur = 2;
-						cx.drawImage(source, 0, 0, w, h);
-						cx.restore();
-					}
+				cx.drawImage(img, 0, 0, w, h);
+				try {
+					const imgData = cx.getImageData(0, 0, w, h);
+					const haloed = applyWhiteCursorHalo(imgData.data, w, h);
+					cx.putImageData(new ImageData(haloed, w, h), 0, 0);
+				} catch {
+					// Keep original image on read error.
 				}
 				resolve(`url("${c.toDataURL('image/png')}") ${hx} ${hy}, ${fallbackKeyword}`);
 			} catch {
@@ -1219,10 +1192,8 @@ export class RustCursor {
 		const hx = Math.max(0, Math.min(w - 1, Math.round(bmp.hotX * effScale)));
 		const hy = Math.max(0, Math.min(h - 1, Math.round(bmp.hotY * effScale)));
 		const wantsHalo = cursorNeedsWhiteHalo(bmp.name);
-		const wantsShadow = eraUsesCursorShadow(this.era);
 		const haloKey = wantsHalo ? 'halo' : '';
-		const shadowKey = wantsShadow ? (this.era ?? '') : '';
-		const key = `${w}x${h}|${hx},${hy}|${haloKey}|${shadowKey}|${bmp.url}`;
+		const key = `${w}x${h}|${hx},${hy}|${haloKey}|${bmp.url}`;
 		const hit = this.css.get(key);
 		if (hit !== undefined) {
 			this.setElementCursor(el, hit ?? 'default');
@@ -1285,25 +1256,6 @@ export class RustCursor {
 						cx.imageSmoothingQuality = 'high';
 					}
 					cx.drawImage(source, 0, 0, w, h);
-					if (wantsShadow) {
-						let alreadyShadowed = false;
-						try {
-							const data = cx.getImageData(0, 0, w, h).data;
-							alreadyShadowed = hasBakedCursorShadow(data);
-						} catch {
-							alreadyShadowed = false;
-						}
-						if (!alreadyShadowed) {
-							cx.clearRect(0, 0, w, h);
-							cx.save();
-							cx.shadowColor = 'rgba(0, 0, 0, 0.30)';
-							cx.shadowOffsetX = 2 * effScale;
-							cx.shadowOffsetY = 3 * effScale;
-							cx.shadowBlur = 2 * effScale;
-							cx.drawImage(source, 0, 0, w, h);
-							cx.restore();
-						}
-					}
 					value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
 				}
 			} catch {

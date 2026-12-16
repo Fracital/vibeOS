@@ -42,10 +42,10 @@ export function buildDosComLauncher(appId: string): Uint8Array {
 }
 
 /**
- * Builds a minimal 1024-byte valid Win32 GUI PE32 executable (zero DLL imports,
- * ring-3 safe) that streams `<appId>\0` via CPUID leaf 0x40000099 (ECX = byte)
- * and returns cleanly from the entry point.
- * Works on Windows NT 3.51, NT 4.0, 2000, XP, 95, 98, Me, 7, 10, and 11.
+ * Builds a minimal 1024-byte valid Win32 GUI PE32 executable (single
+ * KERNEL32.dll!ExitProcess import for full Win95/98/Me/NT/XP/7/10/11 PE
+ * loader compatibility, ring-3 safe) that streams `<appId>\0` via CPUID leaf
+ * 0x40000099 (ECX = byte) and exits cleanly via ExitProcess(0).
  */
 export function buildWin32ExeLauncher(appId: string): Uint8Array {
 	const id = appId.trim();
@@ -56,9 +56,15 @@ export function buildWin32ExeLauncher(appId: string): Uint8Array {
 	const out = new Uint8Array(1024);
 	const dv = new DataView(out.buffer);
 
-	// DOS header (0x00..0x3F)
+	// DOS header (0x00..0x3F) — e_lfarlc >= 0x40 is required by Win95/98 to follow e_lfanew
 	out[0] = 0x4d; // 'M'
 	out[1] = 0x5a; // 'Z'
+	dv.setUint16(0x02, 0x0090, true); // e_cblp
+	dv.setUint16(0x04, 0x0003, true); // e_cp
+	dv.setUint16(0x08, 0x0004, true); // e_cparhdr = 4 paragraphs (64 bytes)
+	dv.setUint16(0x0c, 0xffff, true); // e_maxalloc
+	dv.setUint16(0x10, 0x00b8, true); // e_sp
+	dv.setUint16(0x18, 0x0040, true); // e_lfarlc = 0x40 (marks NE/PE extended header)
 	dv.setUint32(0x3c, 0x80, true); // e_lfanew = 0x80
 
 	// PE signature + COFF File Header (0x80..0x97)
@@ -77,13 +83,13 @@ export function buildWin32ExeLauncher(appId: string): Uint8Array {
 	dv.setUint32(opt + 4, 0x0200, true); // SizeOfCode
 	dv.setUint32(opt + 16, 0x1000, true); // AddressOfEntryPoint
 	dv.setUint32(opt + 20, 0x1000, true); // BaseOfCode
-	dv.setUint32(opt + 24, 0x2000, true); // BaseOfData
+	dv.setUint32(opt + 24, 0x1000, true); // BaseOfData
 	dv.setUint32(opt + 28, 0x00400000, true); // ImageBase
 	dv.setUint32(opt + 32, 0x1000, true); // SectionAlignment
 	dv.setUint32(opt + 36, 0x0200, true); // FileAlignment
-	dv.setUint16(opt + 40, 3, true); // MajorOperatingSystemVersion = 3 (NT 3.51+)
-	dv.setUint16(opt + 42, 51, true); // MinorOperatingSystemVersion = 51
-	dv.setUint16(opt + 48, 3, true); // MajorSubsystemVersion = 3
+	dv.setUint16(opt + 40, 4, true); // MajorOperatingSystemVersion = 4 (Win95/NT4+)
+	dv.setUint16(opt + 42, 0, true); // MinorOperatingSystemVersion = 0
+	dv.setUint16(opt + 48, 3, true); // MajorSubsystemVersion = 3 (NT 3.51 / Win95+)
 	dv.setUint16(opt + 50, 51, true); // MinorSubsystemVersion = 51
 	dv.setUint32(opt + 56, 0x2000, true); // SizeOfImage
 	dv.setUint32(opt + 60, 0x0200, true); // SizeOfHeaders
@@ -93,6 +99,12 @@ export function buildWin32ExeLauncher(appId: string): Uint8Array {
 	dv.setUint32(opt + 80, 0x00100000, true); // SizeOfHeapReserve
 	dv.setUint32(opt + 84, 0x00001000, true); // SizeOfHeapCommit
 	dv.setUint32(opt + 92, 16, true); // NumberOfRvaAndSizes
+	// DataDirectory[1]: Import Table (RVA 0x1080, size 40)
+	dv.setUint32(opt + 96 + 8, 0x1080, true);
+	dv.setUint32(opt + 96 + 12, 40, true);
+	// DataDirectory[12]: IAT (RVA 0x10BC, size 8)
+	dv.setUint32(opt + 96 + 12 * 8, 0x10bc, true);
+	dv.setUint32(opt + 96 + 12 * 8 + 4, 8, true);
 
 	// Section Header .text (0x178..0x19F)
 	const sec = opt + 0x00e0;
@@ -101,12 +113,13 @@ export function buildWin32ExeLauncher(appId: string): Uint8Array {
 	dv.setUint32(sec + 12, 0x1000, true); // VirtualAddress
 	dv.setUint32(sec + 16, 0x0200, true); // SizeOfRawData
 	dv.setUint32(sec + 20, 0x0200, true); // PointerToRawData
-	dv.setUint32(sec + 36, 0x60000020, true); // Characteristics = CODE | EXECUTE | READ
+	// Writable so the PE loader can resolve IAT[0] in place on Win95/98/NT/XP
+	dv.setUint32(sec + 36, 0xe0000060, true); // CODE | INITIALIZED_DATA | EXECUTE | READ | WRITE
 
 	// .text section at file offset 0x200 (VA 0x00401000)
 	//   0x00: push ebx                 ; 53
 	//   0x01: push esi                 ; 56
-	//   0x02: mov esi, 0x00401020      ; BE 20 10 40 00
+	//   0x02: mov esi, 0x00401100      ; BE 00 11 40 00
 	//   0x07: movzx ecx, byte [esi]    ; 0F B6 0E
 	//   0x0A: mov eax, 0x40000099      ; B8 99 00 00 40
 	//   0x0F: cpuid                    ; 0F A2
@@ -116,13 +129,14 @@ export function buildWin32ExeLauncher(appId: string): Uint8Array {
 	//   0x17: jmp -18 (0x07)           ; EB EE
 	//   0x19: pop esi                  ; 5E
 	//   0x1A: pop ebx                  ; 5B
-	//   0x1B: xor eax, eax             ; 31 C0
-	//   0x1D: ret                      ; C3
-	//   0x20: <appId>, 0x00
+	//   0x1B: push 0                   ; 6A 00
+	//   0x1D: call dword [0x004010BC]  ; FF 15 BC 10 40 00 (ExitProcess)
+	//   0x23: xor eax, eax             ; 31 C0
+	//   0x25: ret                      ; C3
 	const code = new Uint8Array([
 		0x53,
 		0x56,
-		0xbe, 0x20, 0x10, 0x40, 0x00,
+		0xbe, 0x00, 0x11, 0x40, 0x00,
 		0x0f, 0xb6, 0x0e,
 		0xb8, 0x99, 0x00, 0x00, 0x40,
 		0x0f, 0xa2,
@@ -132,11 +146,27 @@ export function buildWin32ExeLauncher(appId: string): Uint8Array {
 		0xeb, 0xee,
 		0x5e,
 		0x5b,
+		0x6a, 0x00,
+		0xff, 0x15, 0xbc, 0x10, 0x40, 0x00,
 		0x31, 0xc0,
 		0xc3,
 	]);
 	out.set(code, 0x200);
-	out.set(idBytes, 0x220);
-	out[0x220 + idBytes.length] = 0;
+
+	// Import Directory Table at file offset 0x280 (RVA 0x1080)
+	dv.setUint32(0x280, 0x10b0, true); // OriginalFirstThunk (ILT)
+	dv.setUint32(0x28c, 0x10c8, true); // Name ("KERNEL32.dll")
+	dv.setUint32(0x290, 0x10bc, true); // FirstThunk (IAT)
+	// ILT at 0x2B0 (RVA 0x10B0) and IAT at 0x2BC (RVA 0x10BC)
+	dv.setUint32(0x2b0, 0x10d8, true);
+	dv.setUint32(0x2bc, 0x10d8, true);
+	// DLL name at 0x2C8 (RVA 0x10C8)
+	out.set(new TextEncoder().encode('KERNEL32.dll'), 0x2c8);
+	// Hint/Name at 0x2D8 (RVA 0x10D8): hint=0 + "ExitProcess\0"
+	out.set(new TextEncoder().encode('ExitProcess'), 0x2da);
+
+	// <appId>\0 at file offset 0x300 (RVA 0x1100, VA 0x00401100)
+	out.set(idBytes, 0x300);
+	out[0x300 + idBytes.length] = 0;
 	return out;
 }

@@ -860,8 +860,19 @@ export class ModernGuestCursorState {
 				}
 				const needRescan = activeUnblanked.some((h) => !this.blankedHandles.has(h) && !this.surfacePas.has(h));
 				if (needRescan) {
+					// Immediately scan until every newly active unblanked cursor handle (e.g.
+					// demand-paged IDC_IBEAM or custom app cursor) is blanked in RAM, so the
+					// guest never paints an overlapping cursor into the framebuffer.
 					this.surfScanAt = 0;
 					this.suppressPhase = 'scan';
+					while (this.suppressPhase === 'scan') {
+						this.scanSurfacesSlice(ram, u32);
+						if (activeUnblanked.every((h) => this.blankedHandles.has(h))) {
+							this.clearPhysCurrent(u32);
+							this.suppressPhase = 'blanked';
+							break;
+						}
+					}
 				}
 			}
 			if (this.suppressPhase === 'scan') {
@@ -910,5 +921,24 @@ export class ModernGuestCursorState {
 		const obj = this.ptr === 8 && hi !== this.vaHigh ? undefined : this.byVa.get(lo);
 		if (!obj) return { resourceId: 0, name: null, hidden: false, animated: false };
 		return { resourceId: obj.id, name: MODERN_OCR_NAMES[obj.id] ?? null, hidden: false, animated: obj.acon };
+	}
+
+	// Synchronously completes cursor discovery and surface blanking on snapshot restore (tick 0)
+	// so the guest never draws a stale or duplicate cursor into the framebuffer.
+	suppressImmediately(ram: Uint8Array, pos: { x: number; y: number } | null): ModernCursorShape | null {
+		const maxSlices = Math.max(16, Math.ceil(ram.byteLength / SLICE_BYTES) + 4);
+		for (let i = 0; i < maxSlices; i++) {
+			if (this.locate(ram, pos) || this.phase === 'failed') break;
+		}
+		if (this.phase !== 'ready') return null;
+		const shape = this.read(ram, pos);
+		const wantBlank = this.hostDomCursorOverride ?? isHostDomCursorActive();
+		if (wantBlank && this.suppressPhase === 'scan' && (ram.byteOffset & 3) === 0) {
+			const u32 = new Uint32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2);
+			for (let i = 0; i < maxSlices && this.suppressPhase === 'scan'; i++) {
+				this.scanSurfacesSlice(ram, u32);
+			}
+		}
+		return shape;
 	}
 }
