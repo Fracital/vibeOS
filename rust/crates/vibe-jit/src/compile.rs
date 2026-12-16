@@ -7,8 +7,8 @@ use cranelift_codegen::ir::{types, AbiParam, BlockArg, ConstantData, Endianness,
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use iced_x86::{
-	Code, ConditionCode, Decoder, DecoderError, DecoderOptions, EncodingKind, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
-	Register,
+	Code, ConditionCode, Decoder, DecoderError, DecoderOptions, EncodingKind, Instruction, InstructionInfoFactory, MemorySize, Mnemonic, OpAccess,
+	OpKind, Register,
 };
 
 use cranelift_codegen::ir::immediates::Imm64;
@@ -31,6 +31,20 @@ pub const HELPER_REP_SCAS: u32 = 7;
 pub const HELPER_REP_CMPS: u32 = 8;
 pub const HELPER_CRYPTO: u32 = 9;
 pub const HELPER_PCMPSTR: u32 = 10;
+pub const HELPER_X87: u32 = 11;
+
+pub const X87_FLD_MEM: u32 = 0;
+pub const X87_FILD: u32 = 1;
+pub const X87_FLD_REG_SLOW: u32 = 2;
+pub const X87_FST_MEM: u32 = 3;
+pub const X87_FIST_MEM: u32 = 4;
+pub const X87_FST_REG_SLOW: u32 = 5;
+pub const X87_BINOP: u32 = 6;
+pub const X87_COM: u32 = 7;
+pub const X87_COMI: u32 = 8;
+pub const X87_CONST_OVERFLOW: u32 = 9;
+pub const X87_UNARY_EMPTY: u32 = 10;
+pub const X87_FXCH_SLOW: u32 = 11;
 
 pub const CRYPTO_AESENC: u32 = 0;
 pub const CRYPTO_AESENCLAST: u32 = 1;
@@ -67,6 +81,7 @@ const MF: u8 = 16;
 const XM: u8 = 19;
 
 const CR0_PE: u64 = 1 << 0;
+const CR0_MP: u64 = 1 << 1;
 const CR0_EM: u64 = 1 << 2;
 const CR0_TS: u64 = 1 << 3;
 const CR0_NE: u64 = 1 << 5;
@@ -930,6 +945,75 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 			let (_, _, _, scalar) = fma_info(m).unwrap();
 			host_has_fma() && vex_3op_vec_ok(ins) && (!scalar || vex_128_ok(ins))
 		}
+		Fld => {
+			ins.op_count() == 1
+				&& ((ins.op0_kind() == OpKind::Register && is_st(ins.op_register(0)))
+					|| (ins.op0_kind() == OpKind::Memory
+						&& matches!(ins.memory_size(), MemorySize::Float32 | MemorySize::Float64 | MemorySize::Float80)))
+		}
+		Fst => {
+			ins.op_count() == 1
+				&& ((ins.op0_kind() == OpKind::Register && is_st(ins.op_register(0)))
+					|| (ins.op0_kind() == OpKind::Memory && matches!(ins.memory_size(), MemorySize::Float32 | MemorySize::Float64)))
+		}
+		Fstp => {
+			ins.op_count() == 1
+				&& ((ins.op0_kind() == OpKind::Register && is_st(ins.op_register(0)))
+					|| (ins.op0_kind() == OpKind::Memory
+						&& matches!(ins.memory_size(), MemorySize::Float32 | MemorySize::Float64 | MemorySize::Float80)))
+		}
+		Fild => {
+			ins.op_count() == 1
+				&& ins.op0_kind() == OpKind::Memory
+				&& matches!(ins.memory_size(), MemorySize::Int16 | MemorySize::Int32 | MemorySize::Int64)
+		}
+		Fist => {
+			ins.op_count() == 1
+				&& ins.op0_kind() == OpKind::Memory
+				&& matches!(ins.memory_size(), MemorySize::Int16 | MemorySize::Int32)
+		}
+		Fistp | Fisttp => {
+			ins.op_count() == 1
+				&& ins.op0_kind() == OpKind::Memory
+				&& matches!(ins.memory_size(), MemorySize::Int16 | MemorySize::Int32 | MemorySize::Int64)
+		}
+		Fadd | Fsub | Fsubr | Fmul | Fdiv | Fdivr => {
+			(ins.op_count() == 1
+				&& ins.op0_kind() == OpKind::Memory
+				&& matches!(ins.memory_size(), MemorySize::Float32 | MemorySize::Float64))
+				|| (ins.op_count() == 2
+					&& ins.op0_kind() == OpKind::Register
+					&& is_st(ins.op_register(0))
+					&& ins.op1_kind() == OpKind::Register
+					&& is_st(ins.op_register(1)))
+		}
+		Faddp | Fsubp | Fsubrp | Fmulp | Fdivp | Fdivrp => {
+			(0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i)))
+		}
+		Fchs | Fabs | Fldz | Fld1 | Fcompp | Fucompp | Fnclex | Fclex => ins.op_count() == 0,
+		Fxch => (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i))),
+		Ffree => ins.op_count() <= 1 && (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i))),
+		Fcom | Fcomp => {
+			(ins.op_count() == 1
+				&& ins.op0_kind() == OpKind::Memory
+				&& matches!(ins.memory_size(), MemorySize::Float32 | MemorySize::Float64))
+				|| (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i)))
+		}
+		Fucom | Fucomp => (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i))),
+		Fcomi | Fcomip | Fucomi | Fucomip => {
+			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& is_st(ins.op0_register())
+				&& ins.op1_kind() == OpKind::Register
+				&& is_st(ins.op1_register())
+		}
+		Fnstsw | Fstsw => {
+			ins.op_count() == 1
+				&& ((ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::AX)
+					|| (ins.op0_kind() == OpKind::Memory && ins.memory_size().size() == 2))
+		}
+		Fnstcw | Fstcw | Fldcw => ins.op_count() == 1 && ins.op0_kind() == OpKind::Memory && ins.memory_size().size() == 2,
+		Wait => ins.op_count() == 0,
 		_ => false,
 	}
 }
@@ -1355,6 +1439,7 @@ struct Tr<'a, 'b> {
 	rep_sig: SigRef,
 	crypto_sig: SigRef,
 	pcmpstr_sig: SigRef,
+	x87_sig: SigRef,
 	mem_base: Option<Value>,
 	mem_size: Option<Value>,
 	tlb_r: Option<Value>,
@@ -1449,11 +1534,14 @@ const OFF_JMP_LEN: i32 = offset_of!(JmpEntry, len) as i32;
 const OFF_JMP_ENTRY_GEN: i32 = offset_of!(JmpEntry, epoch) as i32;
 const OFF_CODE_WATCH: i32 = offset_of!(JitState, code_watch) as i32;
 const OFF_MMX: i32 = offset_of!(JitState, mmx) as i32;
+const OFF_FPU_SE: i32 = offset_of!(JitState, fpu_se) as i32;
 const OFF_FPU_TAG: i32 = offset_of!(JitState, fpu_tag) as i32;
 const OFF_FPU_SW: i32 = offset_of!(JitState, fpu_sw) as i32;
+const OFF_FPU_CW: i32 = offset_of!(JitState, fpu_cw) as i32;
 const OFF_FPU_TOP: i32 = offset_of!(JitState, fpu_top) as i32;
 const OFF_MMX_WRITTEN: i32 = offset_of!(JitState, mmx_written) as i32;
 const OFF_MMX_DIRTY: i32 = offset_of!(JitState, mmx_dirty) as i32;
+const OFF_X87_DIRTY: i32 = offset_of!(JitState, x87_dirty) as i32;
 
 fn mf() -> MemFlagsData {
 	MemFlagsData::trusted()
@@ -1558,6 +1646,12 @@ pub(crate) fn translate(
 	}
 	pcmpstr.returns.push(AbiParam::new(types::I64));
 	let pcmpstr_sig = b.import_signature(pcmpstr);
+	let mut x87_s = Signature::new(CallConv::SystemV);
+	for t in [types::I64, types::I32, types::I64, types::I64] {
+		x87_s.params.push(AbiParam::new(t));
+	}
+	x87_s.returns.push(AbiParam::new(types::I64));
+	let x87_sig = b.import_signature(x87_s);
 
 	let entry = b.create_block();
 	b.append_block_params_for_function_params(entry);
@@ -1635,6 +1729,7 @@ pub(crate) fn translate(
 		rep_sig,
 		crypto_sig,
 		pcmpstr_sig,
+		x87_sig,
 		mem_base,
 		mem_size,
 		tlb_r,
@@ -3859,6 +3954,22 @@ impl Tr<'_, '_> {
 			Vinsertf128 | Vinserti128 | Vextractf128 | Vextracti128 | Vperm2f128 | Vperm2i128 => self.vex_lane128(m),
 			Vzeroupper | Vzeroall => self.vex_zero(m == Vzeroall),
 			_ if fma_info(m).is_some() => self.vex_fma(fma_info(m).unwrap()),
+			Fld => self.x87_fld(),
+			Fst | Fstp => self.x87_fst(m == Fstp),
+			Fild => self.x87_fild(),
+			Fist | Fistp | Fisttp => self.x87_fist(m != Fist, m == Fisttp),
+			Fadd | Faddp | Fsub | Fsubp | Fsubr | Fsubrp | Fmul | Fmulp | Fdiv | Fdivp | Fdivr | Fdivrp => self.x87_binop(m),
+			Fchs | Fabs => self.x87_unary(m == Fabs),
+			Fxch => self.x87_fxch(),
+			Fcom | Fcomp | Fcompp | Fucom | Fucomp | Fucompp => self.x87_com(m),
+			Fcomi | Fcomip | Fucomi | Fucomip => self.x87_comi(m),
+			Fnstsw | Fstsw => self.x87_fnstsw(),
+			Fnstcw | Fstcw => self.x87_fnstcw(),
+			Fldcw => self.x87_fldcw(),
+			Fnclex | Fclex => self.x87_fnclex(),
+			Fldz | Fld1 => self.x87_const(m == Fld1),
+			Ffree => self.x87_ffree(),
+			Wait => self.x87_wait(),
 			Movbe => {
 				let w = self.op_bits(0).max(self.op_bits(1));
 				let v = self.read_op(1);
@@ -7179,6 +7290,8 @@ impl Tr<'_, '_> {
 			let next = self.b.ins().bor_imm_s(cur, 1i64 << r);
 			let next8 = self.b.ins().ireduce(types::I8, next);
 			self.b.ins().store(mf(), next8, self.st, OFF_MMX_WRITTEN);
+			let ffff = self.b.ins().iconst(types::I16, 0xFFFFu16 as i16 as i64);
+			self.b.ins().store(mf(), ffff, self.st, OFF_FPU_SE + (r * 2) as i32);
 		}
 	}
 
@@ -8092,6 +8205,736 @@ impl Tr<'_, '_> {
 		}
 		self.set_arith(fl);
 	}
+
+	fn mem_read_10(&mut self, lin: Value) -> (Value, Value) {
+		match self.opts.memory {
+			MemoryModel::Flat => {
+				let p = self.flat_ptr(lin, 10);
+				let m = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), p, 0);
+				let se = self.b.ins().uload16(types::I64, MemFlagsData::new().with_notrap(), p, 8);
+				(m, se)
+			}
+			MemoryModel::Callback if self.unpaged_flat => {
+				let ok = self.unpaged_ram_ok(lin, 10);
+				let fast = self.b.create_block();
+				let slow = self.b.create_block();
+				let done = self.b.create_block();
+				self.b.set_cold_block(slow);
+				self.b.append_block_param(done, types::I64);
+				self.b.append_block_param(done, types::I64);
+				self.b.ins().brif(ok, fast, &[], slow, &[]);
+
+				self.b.switch_to_block(fast);
+				let base = self.mem_base.unwrap();
+				let hp = self.b.ins().iadd(base, lin);
+				let fm = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, 0);
+				let fse = self.b.ins().uload16(types::I64, MemFlagsData::new().with_notrap(), hp, 8);
+				self.b.ins().jump(done, &[BlockArg::Value(fm), BlockArg::Value(fse)]);
+
+				self.b.switch_to_block(slow);
+				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_READ);
+				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
+				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
+				let len = self.b.ins().iconst(types::I32, 10);
+				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
+				let r = self.b.inst_results(call)[0];
+				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+				self.check(ok, PF_VEC);
+				let sm = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
+				let sse = self.b.ins().uload16(types::I64, mf(), self.st, OFF_SCRATCH + 8);
+				self.b.ins().jump(done, &[BlockArg::Value(sm), BlockArg::Value(sse)]);
+
+				self.b.switch_to_block(done);
+				let p = self.b.block_params(done);
+				(p[0], p[1])
+			}
+			MemoryModel::Callback => {
+				let (ent, hit) = self.tlb_probe(lin, 10, false);
+				let fast = self.b.create_block();
+				let slow = self.b.create_block();
+				let done = self.b.create_block();
+				self.b.set_cold_block(slow);
+				self.b.append_block_param(done, types::I64);
+				self.b.append_block_param(done, types::I64);
+				self.b.ins().brif(hit, fast, &[], slow, &[]);
+
+				self.b.switch_to_block(fast);
+				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+				let hp = self.b.ins().iadd(lin, addend);
+				let fm = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, 0);
+				let fse = self.b.ins().uload16(types::I64, MemFlagsData::new().with_notrap(), hp, 8);
+				self.b.ins().jump(done, &[BlockArg::Value(fm), BlockArg::Value(fse)]);
+
+				self.b.switch_to_block(slow);
+				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_READ);
+				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
+				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
+				let len = self.b.ins().iconst(types::I32, 10);
+				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
+				let r = self.b.inst_results(call)[0];
+				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+				self.check(ok, PF_VEC);
+				let sm = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
+				let sse = self.b.ins().uload16(types::I64, mf(), self.st, OFF_SCRATCH + 8);
+				self.b.ins().jump(done, &[BlockArg::Value(sm), BlockArg::Value(sse)]);
+
+				self.b.switch_to_block(done);
+				let p = self.b.block_params(done);
+				(p[0], p[1])
+			}
+		}
+	}
+
+	fn mem_write_10(&mut self, lin: Value, m: Value, se: Value) {
+		let se16 = self.b.ins().ireduce(types::I16, se);
+		match self.opts.memory {
+			MemoryModel::Flat => {
+				let p = self.flat_ptr(lin, 10);
+				self.b.ins().store(MemFlagsData::new().with_notrap(), m, p, 0);
+				self.b.ins().store(MemFlagsData::new().with_notrap(), se16, p, 8);
+			}
+			MemoryModel::Callback if self.unpaged_flat => {
+				let fast = self.b.create_block();
+				let slow = self.b.create_block();
+				let done = self.b.create_block();
+				self.b.set_cold_block(slow);
+				self.branch_unpaged_write(lin, 10, fast, slow);
+
+				self.b.switch_to_block(fast);
+				let base = self.mem_base.unwrap();
+				let hp = self.b.ins().iadd(base, lin);
+				self.b.ins().store(MemFlagsData::new().with_notrap(), m, hp, 0);
+				self.b.ins().store(MemFlagsData::new().with_notrap(), se16, hp, 8);
+				self.b.ins().jump(done, &[]);
+
+				self.b.switch_to_block(slow);
+				self.b.ins().store(mf(), m, self.st, OFF_SCRATCH);
+				self.b.ins().store(mf(), se16, self.st, OFF_SCRATCH + 8);
+				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_WRITE);
+				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
+				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
+				let len = self.b.ins().iconst(types::I32, 10);
+				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
+				let r = self.b.inst_results(call)[0];
+				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+				self.check(ok, PF_VEC);
+				self.b.ins().jump(done, &[]);
+
+				self.b.switch_to_block(done);
+			}
+			MemoryModel::Callback => {
+				let (ent, hit) = self.tlb_probe(lin, 10, true);
+				let fast = self.b.create_block();
+				let slow = self.b.create_block();
+				let done = self.b.create_block();
+				self.b.set_cold_block(slow);
+				self.b.ins().brif(hit, fast, &[], slow, &[]);
+
+				self.b.switch_to_block(fast);
+				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+				let hp = self.b.ins().iadd(lin, addend);
+				self.b.ins().store(MemFlagsData::new().with_notrap(), m, hp, 0);
+				self.b.ins().store(MemFlagsData::new().with_notrap(), se16, hp, 8);
+				self.b.ins().jump(done, &[]);
+
+				self.b.switch_to_block(slow);
+				self.b.ins().store(mf(), m, self.st, OFF_SCRATCH);
+				self.b.ins().store(mf(), se16, self.st, OFF_SCRATCH + 8);
+				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_WRITE);
+				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
+				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
+				let len = self.b.ins().iconst(types::I32, 10);
+				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
+				let r = self.b.inst_results(call)[0];
+				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+				self.check(ok, PF_VEC);
+				self.b.ins().jump(done, &[]);
+
+				self.b.switch_to_block(done);
+			}
+		}
+	}
+
+	fn check_x87_enabled(&mut self, waits: bool) {
+		if self.simd_checked & 8 == 0 {
+			let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+			let em_ts = self.b.ins().band_imm_s(cr0, (CR0_EM | CR0_TS) as i64);
+			let ok = self.b.ins().icmp_imm_s(IntCC::Equal, em_ts, 0);
+			self.check(ok, NM);
+			self.simd_checked |= 8;
+		}
+		if waits && self.simd_checked & 16 == 0 {
+			let sw = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_SW);
+			let es = self.b.ins().band_imm_s(sw, 0x80);
+			let es_set = self.b.ins().icmp_imm_s(IntCC::NotEqual, es, 0);
+			let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+			let ne = self.b.ins().band_imm_s(cr0, CR0_NE as i64);
+			let ne_set = self.b.ins().icmp_imm_s(IntCC::NotEqual, ne, 0);
+			let mf_hit = self.b.ins().band(es_set, ne_set);
+			let no_mf = self.b.ins().icmp_imm_s(IntCC::Equal, mf_hit, 0);
+			self.check(no_mf, MF);
+			self.simd_checked |= 16;
+		}
+	}
+
+	fn call_x87(&mut self, op: u32, arg0: Value, arg1: Value) -> Value {
+		let op_v = self.b.ins().iconst(types::I32, op as i64);
+		let f = self.sym(RELOC_HELPER, HELPER_X87);
+		let call = self.b.ins().call_indirect(self.x87_sig, f, &[self.st, op_v, arg0, arg1]);
+		self.b.inst_results(call)[0]
+	}
+
+	fn x87_load_reg(&mut self, phys: Value) -> (Value, Value) {
+		let off_m = self.b.ins().ishl_imm_s(phys, 3);
+		let p_m = self.b.ins().iadd(self.st, off_m);
+		let m = self.b.ins().load(types::I64, mf(), p_m, OFF_MMX);
+		let off_se = self.b.ins().ishl_imm_s(phys, 1);
+		let p_se = self.b.ins().iadd(self.st, off_se);
+		let se = self.b.ins().uload16(types::I32, mf(), p_se, OFF_FPU_SE);
+		(m, se)
+	}
+
+	fn x87_store_reg(&mut self, phys: Value, m: Value, se: Value) {
+		let off_m = self.b.ins().ishl_imm_s(phys, 3);
+		let p_m = self.b.ins().iadd(self.st, off_m);
+		self.b.ins().store(mf(), m, p_m, OFF_MMX);
+		let off_se = self.b.ins().ishl_imm_s(phys, 1);
+		let p_se = self.b.ins().iadd(self.st, off_se);
+		let se16 = self.b.ins().ireduce(types::I16, se);
+		self.b.ins().store(mf(), se16, p_se, OFF_FPU_SE);
+	}
+
+	fn x87_reg_class(&mut self, m: Value, se: Value) -> Value {
+		let e = self.b.ins().band_imm_s(se, 0x7FFF);
+		let e_zero = self.b.ins().icmp_imm_s(IntCC::Equal, e, 0);
+		let m_zero = self.b.ins().icmp_imm_s(IntCC::Equal, m, 0);
+		let is_zero = self.b.ins().band(e_zero, m_zero);
+		let e_max = self.b.ins().icmp_imm_s(IntCC::Equal, e, 0x7FFF);
+		let m_hi_clear = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, m, 0);
+		let sp = self.b.ins().bor(e_zero, e_max);
+		let is_special = self.b.ins().bor(sp, m_hi_clear);
+		let c0 = self.b.ins().iconst(types::I32, 0);
+		let c1 = self.b.ins().iconst(types::I32, 1);
+		let c2 = self.b.ins().iconst(types::I32, 2);
+		let t = self.b.ins().select(is_special, c2, c0);
+		self.b.ins().select(is_zero, c1, t)
+	}
+
+	fn x87_set_tag_bits(&mut self, tag: Value, phys: Value, bits: Value) -> Value {
+		let sh = self.b.ins().ishl_imm_s(phys, 1);
+		let three = self.b.ins().iconst(types::I32, 3);
+		let clr = self.b.ins().ishl(three, sh);
+		let nclr = self.b.ins().bnot(clr);
+		let kept = self.b.ins().band(tag, nclr);
+		let put = self.b.ins().ishl(bits, sh);
+		self.b.ins().bor(kept, put)
+	}
+
+	fn x87_tag_is_empty(&mut self, tag: Value, phys: Value) -> Value {
+		let sh = self.b.ins().ishl_imm_s(phys, 1);
+		let t = self.b.ins().ushr(tag, sh);
+		let t2 = self.b.ins().band_imm_s(t, 3);
+		self.b.ins().icmp_imm_s(IntCC::Equal, t2, 3)
+	}
+
+	fn x87_clear_c1(&mut self) {
+		let sw = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_SW);
+		let nsw = self.b.ins().band_imm_s(sw, !0x0200i64);
+		let nsw16 = self.b.ins().ireduce(types::I16, nsw);
+		self.b.ins().store(mf(), nsw16, self.st, OFF_FPU_SW);
+	}
+
+	fn x87_mark_dirty(&mut self) {
+		let one = self.b.ins().iconst(types::I8, 1);
+		self.b.ins().store(mf(), one, self.st, OFF_X87_DIRTY);
+	}
+
+	fn x87_fld(&mut self) {
+		self.check_x87_enabled(true);
+		if self.ins.op0_kind() == OpKind::Memory {
+			let ms = self.ins.memory_size();
+			let (fmt, arg0, arg1) = match ms {
+				MemorySize::Float80 => {
+					let a = self.mem_lin(10, None);
+					let (m, se) = self.mem_read_10(a);
+					(2u32, m, se)
+				}
+				MemorySize::Float32 => {
+					let a = self.mem_lin(4, None);
+					let v = self.mem_read(a, 4);
+					(0u32, v, self.c(0))
+				}
+				_ => {
+					let a = self.mem_lin(8, None);
+					let v = self.mem_read(a, 8);
+					(1u32, v, self.c(0))
+				}
+			};
+			self.call_x87(X87_FLD_MEM | (fmt << 4), arg0, arg1);
+			self.simd_checked &= !(4 | 16);
+			return;
+		}
+		let si = st_idx(self.ins.op_register(0));
+		let top = self.b.ins().uload8(types::I64, mf(), self.st, OFF_FPU_TOP);
+		let tag = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_TAG);
+		let psrc = if si == 0 {
+			top
+		} else {
+			let sum = self.b.ins().iadd_imm_s(top, si as i64);
+			self.b.ins().band_imm_s(sum, 7)
+		};
+		let nt_raw = self.b.ins().iadd_imm_s(top, 7);
+		let new_top = self.b.ins().band_imm_s(nt_raw, 7);
+		let psrc32 = self.b.ins().ireduce(types::I32, psrc);
+		let new_top32 = self.b.ins().ireduce(types::I32, new_top);
+		let src_empty = self.x87_tag_is_empty(tag, psrc32);
+		let dst_empty = self.x87_tag_is_empty(tag, new_top32);
+		let dst_full = self.b.ins().bxor_imm_s(dst_empty, 1);
+		let slow_cond = self.b.ins().bor(src_empty, dst_full);
+		let fast = self.b.create_block();
+		let slow = self.b.create_block();
+		let done = self.b.create_block();
+		self.b.set_cold_block(slow);
+		self.b.ins().brif(slow_cond, slow, &[], fast, &[]);
+
+		self.b.switch_to_block(fast);
+		let (m, se) = self.x87_load_reg(psrc);
+		let cls = self.x87_reg_class(m, se);
+		self.x87_store_reg(new_top, m, se);
+		let new_tag = self.x87_set_tag_bits(tag, new_top32, cls);
+		let new_tag16 = self.b.ins().ireduce(types::I16, new_tag);
+		self.b.ins().store(mf(), new_tag16, self.st, OFF_FPU_TAG);
+		let new_top8 = self.b.ins().ireduce(types::I8, new_top);
+		self.b.ins().store(mf(), new_top8, self.st, OFF_FPU_TOP);
+		self.x87_clear_c1();
+		self.x87_mark_dirty();
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(slow);
+		let z = self.c(0);
+		self.call_x87(X87_FLD_REG_SLOW | ((si as u32) << 8), z, z);
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(done);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_fst(&mut self, pop: bool) {
+		self.check_x87_enabled(true);
+		if self.ins.op0_kind() == OpKind::Memory {
+			let ms = self.ins.memory_size();
+			let (fmt, n) = match ms {
+				MemorySize::Float32 => (0u32, 4usize),
+				MemorySize::Float64 => (1u32, 8usize),
+				_ => (2u32, 10usize),
+			};
+			let z = self.c(0);
+			let res = self.call_x87(X87_FST_MEM | (fmt << 4) | ((pop as u32) << 16), z, z);
+			self.x87_commit_mem_store(res, n);
+			return;
+		}
+		let i = st_idx(self.ins.op_register(0));
+		let top = self.b.ins().uload8(types::I64, mf(), self.st, OFF_FPU_TOP);
+		let top32 = self.b.ins().ireduce(types::I32, top);
+		let tag = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_TAG);
+		let src_empty = self.x87_tag_is_empty(tag, top32);
+		let fast = self.b.create_block();
+		let slow = self.b.create_block();
+		let done = self.b.create_block();
+		self.b.set_cold_block(slow);
+		self.b.ins().brif(src_empty, slow, &[], fast, &[]);
+
+		self.b.switch_to_block(fast);
+		let (m, se) = self.x87_load_reg(top);
+		let pi = if i == 0 {
+			top
+		} else {
+			let sum = self.b.ins().iadd_imm_s(top, i as i64);
+			self.b.ins().band_imm_s(sum, 7)
+		};
+		let pi32 = self.b.ins().ireduce(types::I32, pi);
+		let cls = self.x87_reg_class(m, se);
+		self.x87_store_reg(pi, m, se);
+		let mut new_tag = self.x87_set_tag_bits(tag, pi32, cls);
+		if pop {
+			let three = self.b.ins().iconst(types::I32, 3);
+			new_tag = self.x87_set_tag_bits(new_tag, top32, three);
+			let nt_raw = self.b.ins().iadd_imm_s(top, 1);
+			let nt = self.b.ins().band_imm_s(nt_raw, 7);
+			let nt8 = self.b.ins().ireduce(types::I8, nt);
+			self.b.ins().store(mf(), nt8, self.st, OFF_FPU_TOP);
+		}
+		let new_tag16 = self.b.ins().ireduce(types::I16, new_tag);
+		self.b.ins().store(mf(), new_tag16, self.st, OFF_FPU_TAG);
+		self.x87_clear_c1();
+		self.x87_mark_dirty();
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(slow);
+		let z = self.c(0);
+		self.call_x87(X87_FST_REG_SLOW | ((i as u32) << 8) | ((pop as u32) << 16), z, z);
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(done);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_commit_mem_store(&mut self, res: Value, n: usize) {
+		let v0 = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
+		let v1 = if n == 10 { Some(self.b.ins().uload16(types::I64, mf(), self.st, OFF_SCRATCH + 8)) } else { None };
+		let ui_s = self.b.ins().ushr_imm_s(res, 40);
+		let ui = self.b.ins().band_imm_s(ui_s, 1);
+		let do_write = self.b.ins().icmp_imm_s(IntCC::Equal, ui, 0);
+		let wr = self.b.create_block();
+		let commit = self.b.create_block();
+		self.b.ins().brif(do_write, wr, &[], commit, &[]);
+
+		self.b.switch_to_block(wr);
+		let lin = self.mem_lin(n as u64, None);
+		if let Some(se) = v1 {
+			self.mem_write_10(lin, v0, se);
+		} else {
+			self.mem_write(lin, n, v0);
+		}
+		self.b.ins().jump(commit, &[]);
+
+		self.b.switch_to_block(commit);
+		let sw16 = self.b.ins().ireduce(types::I16, res);
+		let tag_s = self.b.ins().ushr_imm_s(res, 16);
+		let tag16 = self.b.ins().ireduce(types::I16, tag_s);
+		let top_s = self.b.ins().ushr_imm_s(res, 32);
+		let top8 = self.b.ins().ireduce(types::I8, top_s);
+		self.b.ins().store(mf(), sw16, self.st, OFF_FPU_SW);
+		self.b.ins().store(mf(), tag16, self.st, OFF_FPU_TAG);
+		self.b.ins().store(mf(), top8, self.st, OFF_FPU_TOP);
+		self.x87_mark_dirty();
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_fild(&mut self) {
+		self.check_x87_enabled(true);
+		let n = self.ins.memory_size().size();
+		let fmt = match n {
+			2 => 0u32,
+			4 => 1u32,
+			_ => 2u32,
+		};
+		let lin = self.mem_lin(n as u64, None);
+		let v = self.mem_read(lin, n);
+		let z = self.c(0);
+		self.call_x87(X87_FILD | (fmt << 4), v, z);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_fist(&mut self, pop: bool, trunc: bool) {
+		self.check_x87_enabled(true);
+		let n = self.ins.memory_size().size();
+		let fmt = match n {
+			2 => 0u32,
+			4 => 1u32,
+			_ => 2u32,
+		};
+		let z = self.c(0);
+		let op = X87_FIST_MEM | (fmt << 4) | ((pop as u32) << 16) | ((trunc as u32) << 19);
+		let res = self.call_x87(op, z, z);
+		self.x87_commit_mem_store(res, n);
+	}
+
+	fn x87_binop(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_x87_enabled(true);
+		let subop = match m {
+			Fadd | Faddp => 0u32,
+			Fsub | Fsubp => 1u32,
+			Fsubr | Fsubrp => 2u32,
+			Fmul | Fmulp => 3u32,
+			Fdiv | Fdivp => 4u32,
+			_ => 5u32,
+		};
+		let pop = matches!(m, Faddp | Fsubp | Fsubrp | Fmulp | Fdivp | Fdivrp);
+		let has_mem = self.ins.op_count() > 0 && self.ins.op0_kind() == OpKind::Memory;
+		let (dst, src, fmt, arg0) = if has_mem {
+			let n = self.ins.memory_size().size();
+			let fmt = if n == 4 { 0u32 } else { 1u32 };
+			let lin = self.mem_lin(n as u64, None);
+			let v = self.mem_read(lin, n);
+			(0usize, 0usize, fmt, v)
+		} else {
+			let nops = self.ins.op_count();
+			let (d, s) = if nops >= 2 { (st_idx(self.ins.op_register(0)), st_idx(self.ins.op_register(1))) } else { (1, 0) };
+			(d, s, 0u32, self.c(0))
+		};
+		let z = self.c(0);
+		let op = X87_BINOP
+			| (subop << 4)
+			| ((dst as u32) << 8)
+			| ((src as u32) << 12)
+			| ((pop as u32) << 16)
+			| ((has_mem as u32) << 17)
+			| (fmt << 20);
+		self.call_x87(op, arg0, z);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_com(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_x87_enabled(true);
+		let quiet = matches!(m, Fucom | Fucomp | Fucompp);
+		let pops = match m {
+			Fcomp | Fucomp => 1u32,
+			Fcompp | Fucompp => 2u32,
+			_ => 0u32,
+		};
+		let has_mem = self.ins.op_count() > 0 && self.ins.op0_kind() == OpKind::Memory;
+		let (src, fmt, arg0) = if has_mem {
+			let n = self.ins.memory_size().size();
+			let fmt = if n == 4 { 0u32 } else { 1u32 };
+			let lin = self.mem_lin(n as u64, None);
+			let v = self.mem_read(lin, n);
+			(0usize, fmt, v)
+		} else {
+			let nops = self.ins.op_count();
+			let s = if nops >= 2 {
+				st_idx(self.ins.op_register(1))
+			} else if nops == 1 {
+				st_idx(self.ins.op_register(0))
+			} else {
+				1
+			};
+			(s, 0u32, self.c(0))
+		};
+		let z = self.c(0);
+		let op = X87_COM | (pops << 4) | ((src as u32) << 8) | ((has_mem as u32) << 17) | ((quiet as u32) << 18) | (fmt << 20);
+		self.call_x87(op, arg0, z);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_comi(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_x87_enabled(true);
+		self.materialize();
+		let i = if self.ins.op_count() >= 2 { st_idx(self.ins.op_register(1)) } else { 1 };
+		let pop = matches!(m, Fcomip | Fucomip);
+		let quiet = matches!(m, Fucomi | Fucomip);
+		let z = self.c(0);
+		let op = X87_COMI | ((i as u32) << 8) | ((pop as u32) << 16) | ((quiet as u32) << 18);
+		let res = self.call_x87(op, z, z);
+		let update = self.b.ins().icmp_imm_s(IntCC::NotEqual, res, -1i64);
+		let rf = self.b.use_var(self.rflags);
+		let kept = self.b.ins().band_imm_s(rf, !ARITH as i64);
+		let updated = self.b.ins().bor(kept, res);
+		let final_rf = self.b.ins().select(update, updated, rf);
+		self.set_rflags(final_rf);
+		self.flags = Flags::Known;
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_const(&mut self, is_one: bool) {
+		self.check_x87_enabled(true);
+		let top = self.b.ins().uload8(types::I64, mf(), self.st, OFF_FPU_TOP);
+		let tag = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_TAG);
+		let nt_raw = self.b.ins().iadd_imm_s(top, 7);
+		let new_top = self.b.ins().band_imm_s(nt_raw, 7);
+		let new_top32 = self.b.ins().ireduce(types::I32, new_top);
+		let is_empty7 = self.x87_tag_is_empty(tag, new_top32);
+		let fast = self.b.create_block();
+		let slow = self.b.create_block();
+		let done = self.b.create_block();
+		self.b.set_cold_block(slow);
+		self.b.ins().brif(is_empty7, fast, &[], slow, &[]);
+
+		self.b.switch_to_block(fast);
+		let m = self.c(if is_one { 1u64 << 63 } else { 0 });
+		let se = self.b.ins().iconst(types::I32, if is_one { 0x3FFF } else { 0 });
+		self.x87_store_reg(new_top, m, se);
+		let cls = self.b.ins().iconst(types::I32, if is_one { 0 } else { 1 });
+		let new_tag = self.x87_set_tag_bits(tag, new_top32, cls);
+		let new_tag16 = self.b.ins().ireduce(types::I16, new_tag);
+		self.b.ins().store(mf(), new_tag16, self.st, OFF_FPU_TAG);
+		let new_top8 = self.b.ins().ireduce(types::I8, new_top);
+		self.b.ins().store(mf(), new_top8, self.st, OFF_FPU_TOP);
+		self.x87_mark_dirty();
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(slow);
+		let z = self.c(0);
+		self.call_x87(X87_CONST_OVERFLOW, z, z);
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(done);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_unary(&mut self, is_abs: bool) {
+		self.check_x87_enabled(true);
+		let top = self.b.ins().uload8(types::I64, mf(), self.st, OFF_FPU_TOP);
+		let top32 = self.b.ins().ireduce(types::I32, top);
+		let tag = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_TAG);
+		let is_empty = self.x87_tag_is_empty(tag, top32);
+		let fast = self.b.create_block();
+		let slow = self.b.create_block();
+		let done = self.b.create_block();
+		self.b.set_cold_block(slow);
+		self.b.ins().brif(is_empty, slow, &[], fast, &[]);
+
+		self.b.switch_to_block(fast);
+		let off_se = self.b.ins().ishl_imm_s(top, 1);
+		let p_se = self.b.ins().iadd(self.st, off_se);
+		let se = self.b.ins().uload16(types::I32, mf(), p_se, OFF_FPU_SE);
+		let nse = if is_abs { self.b.ins().band_imm_s(se, 0x7FFF) } else { self.b.ins().bxor_imm_s(se, 0x8000) };
+		let nse16 = self.b.ins().ireduce(types::I16, nse);
+		self.b.ins().store(mf(), nse16, p_se, OFF_FPU_SE);
+		self.x87_clear_c1();
+		self.x87_mark_dirty();
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(slow);
+		let z = self.c(0);
+		self.call_x87(X87_UNARY_EMPTY, z, z);
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(done);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_fxch(&mut self) {
+		self.check_x87_enabled(true);
+		let i = if self.ins.op_count() >= 2 { st_idx(self.ins.op_register(1)) } else { 1 };
+		let top = self.b.ins().uload8(types::I64, mf(), self.st, OFF_FPU_TOP);
+		let top32 = self.b.ins().ireduce(types::I32, top);
+		let tag = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_TAG);
+		let pi = if i == 0 {
+			top
+		} else {
+			let sum = self.b.ins().iadd_imm_s(top, i as i64);
+			self.b.ins().band_imm_s(sum, 7)
+		};
+		let pi32 = self.b.ins().ireduce(types::I32, pi);
+		let empty0 = self.x87_tag_is_empty(tag, top32);
+		let emptyi = self.x87_tag_is_empty(tag, pi32);
+		let any_empty = self.b.ins().bor(empty0, emptyi);
+		let fast = self.b.create_block();
+		let slow = self.b.create_block();
+		let done = self.b.create_block();
+		self.b.set_cold_block(slow);
+		self.b.ins().brif(any_empty, slow, &[], fast, &[]);
+
+		self.b.switch_to_block(fast);
+		let (ma, sea) = self.x87_load_reg(top);
+		let (mb, seb) = self.x87_load_reg(pi);
+		self.x87_store_reg(top, mb, seb);
+		self.x87_store_reg(pi, ma, sea);
+		let clsa = self.x87_reg_class(mb, seb);
+		let clsb = self.x87_reg_class(ma, sea);
+		let t1 = self.x87_set_tag_bits(tag, top32, clsa);
+		let t2 = self.x87_set_tag_bits(t1, pi32, clsb);
+		let t2_16 = self.b.ins().ireduce(types::I16, t2);
+		self.b.ins().store(mf(), t2_16, self.st, OFF_FPU_TAG);
+		self.x87_clear_c1();
+		self.x87_mark_dirty();
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(slow);
+		let z = self.c(0);
+		self.call_x87(X87_FXCH_SLOW | ((i as u32) << 8), z, z);
+		self.b.ins().jump(done, &[]);
+
+		self.b.switch_to_block(done);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_ffree(&mut self) {
+		self.check_x87_enabled(true);
+		let i = if self.ins.op_count() >= 1 { st_idx(self.ins.op_register(0)) } else { 0 };
+		let top = self.b.ins().uload8(types::I32, mf(), self.st, OFF_FPU_TOP);
+		let p = if i == 0 {
+			top
+		} else {
+			let sum = self.b.ins().iadd_imm_s(top, i as i64);
+			self.b.ins().band_imm_s(sum, 7)
+		};
+		let tag = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_TAG);
+		let three = self.b.ins().iconst(types::I32, 3);
+		let ntag = self.x87_set_tag_bits(tag, p, three);
+		let ntag16 = self.b.ins().ireduce(types::I16, ntag);
+		self.b.ins().store(mf(), ntag16, self.st, OFF_FPU_TAG);
+		self.x87_mark_dirty();
+	}
+
+	fn x87_fnstsw(&mut self) {
+		self.check_x87_enabled(false);
+		let sw = self.b.ins().uload16(types::I64, mf(), self.st, OFF_FPU_SW);
+		let top = self.b.ins().uload8(types::I64, mf(), self.st, OFF_FPU_TOP);
+		let sw_keep = self.b.ins().band_imm_s(sw, !0x3800i64);
+		let top_masked = self.b.ins().band_imm_s(top, 7);
+		let top_sh = self.b.ins().ishl_imm_s(top_masked, 11);
+		let val = self.b.ins().bor(sw_keep, top_sh);
+		self.write_op(0, val);
+	}
+
+	fn x87_fnstcw(&mut self) {
+		self.check_x87_enabled(false);
+		let cw = self.b.ins().uload16(types::I64, mf(), self.st, OFF_FPU_CW);
+		self.write_op(0, cw);
+	}
+
+	fn x87_fldcw(&mut self) {
+		self.check_x87_enabled(false);
+		let v = self.read_op(0);
+		let masked = self.b.ins().band_imm_s(v, 0x1F3F);
+		let cw = self.b.ins().bor_imm_s(masked, 0x40);
+		let cw16 = self.b.ins().ireduce(types::I16, cw);
+		self.b.ins().store(mf(), cw16, self.st, OFF_FPU_CW);
+		let cw32 = self.b.ins().ireduce(types::I32, cw);
+		let sw = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_SW);
+		let ncw = self.b.ins().bnot(cw32);
+		let pending = self.b.ins().band(sw, ncw);
+		let pending6 = self.b.ins().band_imm_s(pending, 0x3F);
+		let es_on = self.b.ins().icmp_imm_s(IntCC::NotEqual, pending6, 0);
+		let sw_clr = self.b.ins().band_imm_s(sw, !0x8080i64);
+		let sw_set = self.b.ins().bor_imm_s(sw, 0x8080u16 as i16 as i64);
+		let nsw = self.b.ins().select(es_on, sw_set, sw_clr);
+		let nsw16 = self.b.ins().ireduce(types::I16, nsw);
+		self.b.ins().store(mf(), nsw16, self.st, OFF_FPU_SW);
+		self.x87_mark_dirty();
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_fnclex(&mut self) {
+		self.check_x87_enabled(false);
+		let sw = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_SW);
+		let nsw = self.b.ins().band_imm_s(sw, !0x80FFi64);
+		let nsw16 = self.b.ins().ireduce(types::I16, nsw);
+		self.b.ins().store(mf(), nsw16, self.st, OFF_FPU_SW);
+		self.x87_mark_dirty();
+	}
+
+	fn x87_wait(&mut self) {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let ts_mp = self.b.ins().band_imm_s(cr0, (CR0_TS | CR0_MP) as i64);
+		let both = self.b.ins().icmp_imm_s(IntCC::Equal, ts_mp, (CR0_TS | CR0_MP) as i64);
+		let no_nm = self.b.ins().bxor_imm_s(both, 1);
+		self.check(no_nm, NM);
+		if self.simd_checked & 16 == 0 {
+			let sw = self.b.ins().uload16(types::I32, mf(), self.st, OFF_FPU_SW);
+			let es = self.b.ins().band_imm_s(sw, 0x80);
+			let es_set = self.b.ins().icmp_imm_s(IntCC::NotEqual, es, 0);
+			let ne = self.b.ins().band_imm_s(cr0, CR0_NE as i64);
+			let ne_set = self.b.ins().icmp_imm_s(IntCC::NotEqual, ne, 0);
+			let mf_hit = self.b.ins().band(es_set, ne_set);
+			let no_mf = self.b.ins().icmp_imm_s(IntCC::Equal, mf_hit, 0);
+			self.check(no_mf, MF);
+			self.simd_checked |= 16;
+		}
+	}
+}
+
+fn is_st(r: Register) -> bool {
+	matches!(r, Register::ST0 | Register::ST1 | Register::ST2 | Register::ST3 | Register::ST4 | Register::ST5 | Register::ST6 | Register::ST7)
+}
+
+fn st_idx(r: Register) -> usize {
+	r as usize - Register::ST0 as usize
 }
 
 fn xmm_idx(r: Register) -> usize {

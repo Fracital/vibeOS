@@ -242,15 +242,18 @@ pub struct JitState {
 	pub code_watch_pages: u64,
 	/// Host RAM base pointer for selective `tlb_w` invalidation by physical page in `Jit::install`.
 	pub ram_base: *const u8,
-	/// MMX registers (`MM0..MM7`, aliasing `Fpu::st[i].m`), plus x87/MMX tag, status, top,
-	/// written-register mask (`st[i].se = 0xFFFF`), and dirty bit for `machine.rs` sync.
+	/// MMX registers (`MM0..MM7`, aliasing `Fpu::st[i].m`), plus x87/MMX tag, status, control,
+	/// top, written-register mask (`st[i].se = 0xFFFF`), and dirty bits for `machine.rs` sync.
 	pub mmx: [u64; 8],
+	pub fpu_se: [u16; 8],
 	pub fpu_tag: u16,
 	pub fpu_sw: u16,
+	pub fpu_cw: u16,
 	pub fpu_top: u8,
 	pub mmx_written: u8,
 	pub mmx_dirty: u8,
-	pub _pad_mmx: u8,
+	pub x87_dirty: u8,
+	pub _pad_fpu: [u16; 3],
 }
 
 impl JitState {
@@ -311,12 +314,15 @@ impl JitState {
 			code_watch_pages: 0,
 			ram_base: std::ptr::null(),
 			mmx: [0; 8],
+			fpu_se: [0; 8],
 			fpu_tag: 0xFFFF,
 			fpu_sw: 0,
+			fpu_cw: 0x037F,
 			fpu_top: 0,
 			mmx_written: 0,
 			mmx_dirty: 0,
-			_pad_mmx: 0,
+			x87_dirty: 0,
+			_pad_fpu: [0; 3],
 		}
 	}
 
@@ -1471,6 +1477,970 @@ unsafe extern "C" fn helper_pcmpstr(st: *mut JitState, cfg: u32, src1_idx: u32, 
 	fl
 }
 
+mod x87_rt {
+	use std::cmp::Ordering;
+
+	const RN: u8 = 0;
+	const RD: u8 = 1;
+	const RU: u8 = 2;
+	const RZ: u8 = 3;
+
+	const IE: u8 = 0x01;
+	const DE: u8 = 0x02;
+	const ZE: u8 = 0x04;
+	const OE: u8 = 0x08;
+	const UE: u8 = 0x10;
+	const PE: u8 = 0x20;
+
+	const C0: u16 = 0x0100;
+	const C1: u16 = 0x0200;
+	const C2: u16 = 0x0400;
+	const C3: u16 = 0x4000;
+	const SF: u16 = 0x0040;
+	const ES: u16 = 0x0080;
+	const BUSY: u16 = 0x8000;
+
+	#[derive(Clone, Copy, PartialEq, Eq)]
+	enum Kind {
+		Zero,
+		Fin,
+		Inf,
+		NaN,
+	}
+
+	#[derive(Clone, Copy)]
+	struct Unp {
+		sign: bool,
+		kind: Kind,
+		exp: i32,
+		mant: u64,
+	}
+
+	impl Unp {
+		const fn zero(sign: bool) -> Unp {
+			Unp { sign, kind: Kind::Zero, exp: 0, mant: 0 }
+		}
+		const fn inf(sign: bool) -> Unp {
+			Unp { sign, kind: Kind::Inf, exp: 0, mant: 0 }
+		}
+		fn is_nan(&self) -> bool {
+			self.kind == Kind::NaN
+		}
+		fn is_snan(&self) -> bool {
+			self.kind == Kind::NaN && self.mant & (1 << 62) == 0
+		}
+		fn quiet(mut self) -> Unp {
+			self.mant |= 1 << 62;
+			self
+		}
+		fn neg(mut self) -> Unp {
+			self.sign = !self.sign;
+			self
+		}
+		const fn indefinite() -> Unp {
+			Unp { sign: true, kind: Kind::NaN, exp: 0, mant: 1 << 62 }
+		}
+	}
+
+	#[derive(Clone, Copy)]
+	struct Raw {
+		sign: bool,
+		exp: i32,
+		mant: u128,
+	}
+
+	impl Raw {
+		fn from_unp(u: &Unp) -> Raw {
+			Raw { sign: u.sign, exp: u.exp, mant: (u.mant as u128) << 64 }
+		}
+		fn norm(sign: bool, z: u128, e126: i32) -> Raw {
+			let p = 127 - z.leading_zeros() as i32;
+			Raw { sign, exp: e126 + p - 126, mant: z << (127 - p) }
+		}
+	}
+
+	#[derive(Clone, Copy)]
+	struct Fmt {
+		prec: u32,
+		emin: i32,
+		emax: i32,
+		bias: i32,
+	}
+
+	const F32: Fmt = Fmt { prec: 24, emin: -126, emax: 127, bias: 127 };
+	const F64: Fmt = Fmt { prec: 53, emin: -1022, emax: 1023, bias: 1023 };
+	const F80: Fmt = Fmt { prec: 64, emin: -16382, emax: 16383, bias: 16383 };
+
+	impl Fmt {
+		fn x87(pc: u16) -> Fmt {
+			let prec = match pc & 3 {
+				0 => 24,
+				2 => 53,
+				_ => 64,
+			};
+			Fmt { prec, ..F80 }
+		}
+	}
+
+	fn shr_sticky(x: u128, n: u32) -> u128 {
+		if n == 0 {
+			x
+		} else if n >= 128 {
+			(x != 0) as u128
+		} else {
+			(x >> n) | ((x << (128 - n)) != 0) as u128
+		}
+	}
+
+	fn round_up(s: u64, rest: u128, sign: bool, rc: u8) -> bool {
+		match rc {
+			RN => rest > (1u128 << 127) || (rest == (1u128 << 127) && s & 1 != 0),
+			RD => rest != 0 && sign,
+			RU => rest != 0 && !sign,
+			_ => false,
+		}
+	}
+
+	#[derive(Clone, Copy)]
+	struct Rounded {
+		sign: bool,
+		kind: Kind,
+		exp: i32,
+		sig: u64,
+		prec: u32,
+		flags: u8,
+		tiny: bool,
+		up: bool,
+	}
+
+	impl Rounded {
+		fn special(u: Unp) -> Rounded {
+			Rounded { sign: u.sign, kind: u.kind, exp: 0, sig: 0, prec: 64, flags: 0, tiny: false, up: false }
+		}
+	}
+
+	fn round(r: Raw, f: Fmt, rc: u8) -> Rounded {
+		let prec = f.prec;
+		let mut mant = r.mant;
+		let mut e = r.exp;
+		let mut tiny = false;
+		if e < f.emin {
+			tiny = true;
+			if e == f.emin - 1 {
+				let s = (mant >> (128 - prec)) as u64;
+				let ones = u64::MAX >> (64 - prec);
+				if s == ones && round_up(s, mant << prec, r.sign, rc) {
+					tiny = false;
+				}
+			}
+			mant = shr_sticky(mant, (f.emin - e) as u32);
+			e = f.emin;
+		}
+		let s = if prec == 64 { (mant >> 64) as u64 } else { (mant >> (128 - prec)) as u64 };
+		let rest = mant << prec;
+		let inexact = rest != 0;
+		let up = round_up(s, rest, r.sign, rc);
+		let mut sig = s as u128 + up as u128;
+		if sig == 1u128 << prec {
+			sig >>= 1;
+			e += 1;
+		}
+		let mut flags = if inexact { PE } else { 0 };
+		if tiny && inexact {
+			flags |= UE;
+		}
+		if e > f.emax {
+			let to_inf = rc == RN || (rc == RU && !r.sign) || (rc == RD && r.sign);
+			let (kind, sig) = if to_inf { (Kind::Inf, 0) } else { (Kind::Fin, (1u128 << prec) - 1) };
+			return Rounded { sign: r.sign, kind, exp: f.emax, sig: sig as u64, prec, flags: OE | PE, tiny: false, up: to_inf };
+		}
+		let kind = if sig == 0 { Kind::Zero } else { Kind::Fin };
+		Rounded { sign: r.sign, kind, exp: e, sig: sig as u64, prec, flags, tiny, up }
+	}
+
+	fn unpack32(b: u32) -> (Unp, bool) {
+		let sign = b >> 31 != 0;
+		let e = ((b >> 23) & 0xFF) as i32;
+		let frac = (b & 0x7F_FFFF) as u64;
+		match e {
+			0 if frac == 0 => (Unp::zero(sign), false),
+			0 => {
+				let m = frac << 40;
+				let lz = m.leading_zeros() as i32;
+				(Unp { sign, kind: Kind::Fin, exp: -126 - lz, mant: m << lz }, true)
+			}
+			0xFF if frac == 0 => (Unp::inf(sign), false),
+			0xFF => (Unp { sign, kind: Kind::NaN, exp: 0, mant: frac << 40 }, false),
+			_ => (Unp { sign, kind: Kind::Fin, exp: e - 127, mant: (1 << 63) | (frac << 40) }, false),
+		}
+	}
+
+	fn unpack64(b: u64) -> (Unp, bool) {
+		let sign = b >> 63 != 0;
+		let e = ((b >> 52) & 0x7FF) as i32;
+		let frac = b & 0x000F_FFFF_FFFF_FFFF;
+		match e {
+			0 if frac == 0 => (Unp::zero(sign), false),
+			0 => {
+				let m = frac << 11;
+				let lz = m.leading_zeros() as i32;
+				(Unp { sign, kind: Kind::Fin, exp: -1022 - lz, mant: m << lz }, true)
+			}
+			0x7FF if frac == 0 => (Unp::inf(sign), false),
+			0x7FF => (Unp { sign, kind: Kind::NaN, exp: 0, mant: frac << 11 }, false),
+			_ => (Unp { sign, kind: Kind::Fin, exp: e - 1023, mant: (1 << 63) | (frac << 11) }, false),
+		}
+	}
+
+	fn unpack80(m: u64, se: u16) -> (Unp, bool, bool) {
+		let sign = se & 0x8000 != 0;
+		let e = (se & 0x7FFF) as i32;
+		let int = m >> 63 != 0;
+		match e {
+			0 if m == 0 => (Unp::zero(sign), false, false),
+			0 => {
+				let lz = m.leading_zeros() as i32;
+				(Unp { sign, kind: Kind::Fin, exp: -16382 - lz, mant: m << lz }, true, false)
+			}
+			0x7FFF if !int => (Unp::indefinite(), false, true),
+			0x7FFF if m << 1 == 0 => (Unp::inf(sign), false, false),
+			0x7FFF => (Unp { sign, kind: Kind::NaN, exp: 0, mant: m & 0x7FFF_FFFF_FFFF_FFFF }, false, false),
+			_ if !int => (Unp::indefinite(), false, true),
+			_ => (Unp { sign, kind: Kind::Fin, exp: e - 16383, mant: m }, false, false),
+		}
+	}
+
+	fn pack_bits(r: &Rounded, f: Fmt) -> (u64, u64) {
+		match r.kind {
+			Kind::Fin if r.sig >> (r.prec - 1) != 0 => ((r.exp + f.bias) as u64, r.sig),
+			Kind::Fin => (0, r.sig),
+			_ => (0, 0),
+		}
+	}
+
+	fn pack32(r: &Rounded) -> u32 {
+		let s = (r.sign as u32) << 31;
+		match r.kind {
+			Kind::Inf => s | 0x7F80_0000,
+			Kind::NaN => s | 0x7FC0_0000,
+			Kind::Zero => s,
+			Kind::Fin => {
+				let (e, sig) = pack_bits(r, F32);
+				s | ((e as u32) << 23) | (sig as u32 & 0x7F_FFFF)
+			}
+		}
+	}
+
+	fn pack64(r: &Rounded) -> u64 {
+		let s = (r.sign as u64) << 63;
+		match r.kind {
+			Kind::Inf => s | 0x7FF0_0000_0000_0000,
+			Kind::NaN => s | 0x7FF8_0000_0000_0000,
+			Kind::Zero => s,
+			Kind::Fin => {
+				let (e, sig) = pack_bits(r, F64);
+				s | (e << 52) | (sig & 0x000F_FFFF_FFFF_FFFF)
+			}
+		}
+	}
+
+	fn pack80(r: &Rounded) -> (u64, u16) {
+		let s = (r.sign as u16) << 15;
+		match r.kind {
+			Kind::Inf => (1 << 63, s | 0x7FFF),
+			Kind::NaN => (0xC000_0000_0000_0000, s | 0x7FFF),
+			Kind::Zero => (0, s),
+			Kind::Fin => {
+				let (e, sig) = pack_bits(r, F80);
+				(sig << (64 - r.prec), s | e as u16)
+			}
+		}
+	}
+
+	fn nan32(u: &Unp) -> u32 {
+		((u.sign as u32) << 31) | 0x7F80_0000 | (u.mant >> 40) as u32
+	}
+
+	fn nan64(u: &Unp) -> u64 {
+		((u.sign as u64) << 63) | 0x7FF0_0000_0000_0000 | (u.mant >> 11)
+	}
+
+	fn nan80(u: &Unp) -> (u64, u16) {
+		((1 << 63) | u.mant, ((u.sign as u16) << 15) | 0x7FFF)
+	}
+
+	fn exact80(u: &Unp) -> (u64, u16) {
+		match u.kind {
+			Kind::NaN => nan80(u),
+			Kind::Fin => {
+				let r = round(Raw::from_unp(u), F80, RN);
+				pack80(&r)
+			}
+			_ => pack80(&Rounded::special(*u)),
+		}
+	}
+
+	enum Out {
+		Invalid,
+		Exact(Unp),
+		DivZero(bool),
+		Raw(Raw),
+	}
+
+	fn add_raw(a: &Unp, b: &Unp) -> Option<Raw> {
+		let (a, b) = if a.exp >= b.exp { (a, b) } else { (b, a) };
+		let x = (a.mant as u128) << 63;
+		let d = (a.exp - b.exp) as u32;
+		let y = shr_sticky((b.mant as u128) << 63, d);
+		let (sign, z) = if a.sign == b.sign {
+			(a.sign, x + y)
+		} else if x >= y {
+			(a.sign, x - y)
+		} else {
+			(b.sign, y - x)
+		};
+		if z == 0 {
+			return None;
+		}
+		Some(Raw::norm(sign, z, a.exp))
+	}
+
+	fn fadd(a: Unp, b: Unp, rc: u8) -> Out {
+		use Kind::*;
+		match (a.kind, b.kind) {
+			(Inf, Inf) => {
+				if a.sign == b.sign {
+					Out::Exact(a)
+				} else {
+					Out::Invalid
+				}
+			}
+			(Inf, _) => Out::Exact(a),
+			(_, Inf) => Out::Exact(b),
+			(Zero, Zero) => Out::Exact(Unp::zero(if a.sign == b.sign { a.sign } else { rc == RD })),
+			(Zero, _) => Out::Raw(Raw::from_unp(&b)),
+			(_, Zero) => Out::Raw(Raw::from_unp(&a)),
+			_ => match add_raw(&a, &b) {
+				Some(r) => Out::Raw(r),
+				None => Out::Exact(Unp::zero(rc == RD)),
+			},
+		}
+	}
+
+	fn fsub(a: Unp, b: Unp, rc: u8) -> Out {
+		fadd(a, b.neg(), rc)
+	}
+
+	fn fmul(a: Unp, b: Unp) -> Out {
+		use Kind::*;
+		let sign = a.sign ^ b.sign;
+		match (a.kind, b.kind) {
+			(Inf, Zero) | (Zero, Inf) => Out::Invalid,
+			(Inf, _) | (_, Inf) => Out::Exact(Unp::inf(sign)),
+			(Zero, _) | (_, Zero) => Out::Exact(Unp::zero(sign)),
+			_ => {
+				let z = a.mant as u128 * b.mant as u128;
+				Out::Raw(Raw::norm(sign, z, a.exp + b.exp))
+			}
+		}
+	}
+
+	fn fdiv(a: Unp, b: Unp) -> Out {
+		use Kind::*;
+		let sign = a.sign ^ b.sign;
+		match (a.kind, b.kind) {
+			(Inf, Inf) | (Zero, Zero) => Out::Invalid,
+			(Inf, _) => Out::Exact(Unp::inf(sign)),
+			(_, Inf) | (Zero, _) => Out::Exact(Unp::zero(sign)),
+			(_, Zero) => Out::DivZero(sign),
+			_ => {
+				let (ma, mb) = (a.mant as u128, b.mant as u128);
+				let n = ma << 64;
+				let (q1, r1) = (n / mb, n % mb);
+				let n2 = r1 << 62;
+				let (q2, r2) = (n2 / mb, n2 % mb);
+				let z = (q1 << 62) | q2 | (r2 != 0) as u128;
+				Out::Raw(Raw::norm(sign, z, a.exp - b.exp))
+			}
+		}
+	}
+
+	fn fcompare(a: &Unp, b: &Unp) -> Ordering {
+		use Kind::*;
+		let key = |u: &Unp| -> (i8, i32, u64) {
+			match u.kind {
+				Zero => (0, 0, 0),
+				Inf => (2, 0, 0),
+				_ => (1, u.exp, u.mant),
+			}
+		};
+		if a.kind == Zero && b.kind == Zero {
+			return Ordering::Equal;
+		}
+		let (sa, sb) = (a.sign && a.kind != Zero, b.sign && b.kind != Zero);
+		match (sa, sb) {
+			(false, true) => Ordering::Greater,
+			(true, false) => Ordering::Less,
+			(false, false) => key(a).cmp(&key(b)),
+			(true, true) => key(b).cmp(&key(a)),
+		}
+	}
+
+	fn from_u64(v: u64, sign: bool) -> Unp {
+		if v == 0 {
+			return Unp::zero(sign);
+		}
+		let lz = v.leading_zeros() as i32;
+		Unp { sign, kind: Kind::Fin, exp: 63 - lz, mant: v << lz }
+	}
+
+	fn int_unp(v: i64) -> Unp {
+		from_u64(v.unsigned_abs(), v < 0)
+	}
+
+	fn to_int(u: &Unp, rc: u8) -> (u128, bool) {
+		if u.kind != Kind::Fin {
+			return (0, false);
+		}
+		if u.exp >= 64 {
+			return (1 << 65, false);
+		}
+		let x = (u.mant as u128) << 64;
+		let sh = 127 - u.exp;
+		let (ip, rest) = if sh > 128 {
+			(0u128, 1u128)
+		} else if sh == 128 {
+			(0, x)
+		} else {
+			(x >> sh, x << (128 - sh as u32))
+		};
+		let up = round_up(ip as u64, rest, u.sign, rc);
+		(ip + up as u128, rest != 0)
+	}
+
+	fn to_i64(u: &Unp, rc: u8, bits: u32) -> (Option<i64>, bool) {
+		match u.kind {
+			Kind::Zero => (Some(0), false),
+			Kind::Fin => {
+				let (m, inexact) = to_int(u, rc);
+				let lim = 1u128 << (bits - 1);
+				if (!u.sign && m >= lim) || (u.sign && m > lim) {
+					return (None, false);
+				}
+				let v = if u.sign { (m as i128).wrapping_neg() } else { m as i128 };
+				(Some(v as i64), inexact)
+			}
+			_ => (None, false),
+		}
+	}
+
+	#[derive(Clone, Copy)]
+	struct Reg {
+		m: u64,
+		se: u16,
+	}
+
+	const INDEFINITE: Reg = Reg { m: 0xC000_0000_0000_0000, se: 0xFFFF };
+
+	impl Reg {
+		fn unpack(&self) -> (Unp, bool, bool) {
+			unpack80(self.m, self.se)
+		}
+		fn from_unp(u: &Unp) -> Reg {
+			let (m, se) = exact80(u);
+			Reg { m, se }
+		}
+		fn class(&self) -> u16 {
+			let e = self.se & 0x7FFF;
+			if e == 0 && self.m == 0 {
+				1
+			} else if e == 0 || e == 0x7FFF || self.m >> 63 == 0 {
+				2
+			} else {
+				0
+			}
+		}
+	}
+
+	struct Fpu {
+		m: [u64; 8],
+		se: [u16; 8],
+		tag: u16,
+		sw: u16,
+		cw: u16,
+		top: u8,
+	}
+
+	impl Fpu {
+		fn from_state(st: &super::JitState) -> Self {
+			Self { m: st.mmx, se: st.fpu_se, tag: st.fpu_tag, sw: st.fpu_sw, cw: st.fpu_cw, top: st.fpu_top }
+		}
+		fn write_back(&self, st: &mut super::JitState) {
+			st.mmx = self.m;
+			st.fpu_se = self.se;
+			st.fpu_tag = self.tag;
+			st.fpu_sw = self.sw;
+			st.fpu_top = self.top;
+			st.x87_dirty = 1;
+		}
+		fn phys(&self, i: usize) -> usize {
+			(self.top as usize + i) & 7
+		}
+		fn tag_of(&self, p: usize) -> u16 {
+			(self.tag >> (2 * p)) & 3
+		}
+		fn set_tag(&mut self, p: usize, t: u16) {
+			self.tag = (self.tag & !(3 << (2 * p))) | ((t & 3) << (2 * p));
+		}
+		fn empty(&self, i: usize) -> bool {
+			self.tag_of(self.phys(i)) == 3
+		}
+		fn get(&self, i: usize) -> Reg {
+			let p = self.phys(i);
+			Reg { m: self.m[p], se: self.se[p] }
+		}
+		fn set(&mut self, i: usize, r: Reg) {
+			let p = self.phys(i);
+			self.m[p] = r.m;
+			self.se[p] = r.se;
+			self.set_tag(p, r.class());
+		}
+		fn push(&mut self, r: Reg) {
+			self.top = self.top.wrapping_sub(1) & 7;
+			self.set(0, r);
+		}
+		fn pop(&mut self) {
+			let p = self.phys(0);
+			self.set_tag(p, 3);
+			self.top = (self.top + 1) & 7;
+		}
+		fn rc(&self) -> u8 {
+			((self.cw >> 10) & 3) as u8
+		}
+		fn fmt(&self) -> Fmt {
+			Fmt::x87((self.cw >> 8) & 3)
+		}
+		fn unmasked(&self, f: u8) -> bool {
+			f & !(self.cw as u8) & 0x3F != 0
+		}
+		fn update_es(&mut self) {
+			if self.sw & 0x3F & !(self.cw & 0x3F) != 0 {
+				self.sw |= ES | BUSY;
+			} else {
+				self.sw &= !(ES | BUSY);
+			}
+		}
+		fn raise(&mut self, f: u8) {
+			self.sw |= f as u16 & 0x7F;
+			self.update_es();
+		}
+		fn set_c1(&mut self, on: bool) {
+			self.sw = (self.sw & !C1) | if on { C1 } else { 0 };
+		}
+		fn set_cc(&mut self, c3: bool, c2: bool, c1: bool, c0: bool) {
+			self.sw &= !(C3 | C2 | C1 | C0);
+			self.sw |= if c3 { C3 } else { 0 } | if c2 { C2 } else { 0 } | if c1 { C1 } else { 0 } | if c0 { C0 } else { 0 };
+		}
+		fn underflow(&mut self) -> bool {
+			self.set_c1(false);
+			self.raise(IE | SF as u8);
+			self.cw & 1 != 0
+		}
+		fn overflow(&mut self) -> bool {
+			self.set_c1(true);
+			self.raise(IE | SF as u8);
+			self.cw & 1 != 0
+		}
+		fn finish(&self, o: Out) -> (Reg, u8, bool) {
+			match o {
+				Out::Invalid => (INDEFINITE, IE, false),
+				Out::DivZero(s) => (Reg::from_unp(&Unp::inf(s)), ZE, false),
+				Out::Exact(u) => (Reg::from_unp(&u), 0, false),
+				Out::Raw(r) => self.round_to(r, self.fmt()),
+			}
+		}
+		fn round_to(&self, r: Raw, fmt: Fmt) -> (Reg, u8, bool) {
+			let q = round(r, fmt, self.rc());
+			let mut flags = q.flags;
+			if q.tiny && self.cw & UE as u16 == 0 {
+				flags |= UE;
+			}
+			let (m, se) = pack80(&q);
+			(Reg { m, se }, flags, q.up)
+		}
+		fn commit(&mut self, flags: u8, up: bool) -> bool {
+			self.set_c1(up);
+			self.raise(flags);
+			!self.unmasked(flags & (IE | ZE | DE))
+		}
+	}
+
+	type Opnd = (Unp, bool, bool);
+
+	fn pick_nan(a: &Unp, b: &Unp) -> Unp {
+		let r = match (a.is_nan(), b.is_nan()) {
+			(true, true) => {
+				if a.is_snan() && !b.is_snan() {
+					*b
+				} else if b.is_snan() && !a.is_snan() {
+					*a
+				} else if b.mant > a.mant {
+					*b
+				} else {
+					*a
+				}
+			}
+			(true, false) => *a,
+			_ => *b,
+		};
+		r.quiet()
+	}
+
+	fn binop(f: &mut Fpu, op: u32, a: Opnd, b: Opnd) -> Option<Reg> {
+		let (r, flags, up) = if a.2 || b.2 {
+			(INDEFINITE, IE, false)
+		} else if a.0.is_nan() || b.0.is_nan() {
+			let fl = if a.0.is_snan() || b.0.is_snan() { IE } else { 0 };
+			(Reg::from_unp(&pick_nan(&a.0, &b.0)), fl, false)
+		} else {
+			let den = if a.1 || b.1 { DE } else { 0 };
+			let (x, y) = if op == 2 || op == 5 { (b.0, a.0) } else { (a.0, b.0) };
+			let rc = f.rc();
+			let o = match op {
+				0 => fadd(x, y, rc),
+				1 | 2 => fsub(x, y, rc),
+				3 => fmul(x, y),
+				_ => fdiv(x, y),
+			};
+			let (r, fl, up) = f.finish(o);
+			(r, fl | den, up)
+		};
+		if f.commit(flags, up) { Some(r) } else { None }
+	}
+
+	fn compare(a: &Opnd, b: &Opnd, quiet: bool) -> (Option<Ordering>, u8) {
+		if a.2 || b.2 {
+			return (None, IE);
+		}
+		if a.0.is_nan() || b.0.is_nan() {
+			let inv = !quiet || a.0.is_snan() || b.0.is_snan();
+			return (None, if inv { IE } else { 0 });
+		}
+		let den = if a.1 || b.1 { DE } else { 0 };
+		(Some(fcompare(&a.0, &b.0)), den)
+	}
+
+	fn mem_fp_opnd(fmt: u32, v: u64) -> Opnd {
+		if fmt == 0 {
+			let (u, d) = unpack32(v as u32);
+			(u, d, false)
+		} else {
+			let (u, d) = unpack64(v);
+			(u, d, false)
+		}
+	}
+
+	pub unsafe extern "C" fn helper(st: *mut super::JitState, op: u32, arg0: u64, arg1: u64) -> u64 {
+		let st = unsafe { &mut *st };
+		let mut f = Fpu::from_state(st);
+		let kind = op & 0xF;
+		let subop = (op >> 4) & 0xF;
+		let reg0 = ((op >> 8) & 0xF) as usize;
+		let reg1 = ((op >> 12) & 0xF) as usize;
+		let pop = (op >> 16) & 1 != 0;
+		let has_mem = (op >> 17) & 1 != 0;
+		let quiet = (op >> 18) & 1 != 0;
+		let trunc = (op >> 19) & 1 != 0;
+		let mem_fmt = (op >> 20) & 3;
+		match kind {
+			crate::compile::X87_FLD_MEM => {
+				if subop == 2 {
+					let r = Reg { m: arg0, se: arg1 as u16 };
+					if !f.empty(7) && !f.overflow() {
+						f.write_back(st);
+						return 0;
+					}
+					let v = if f.empty(7) { r } else { INDEFINITE };
+					let den = r.se & 0x7FFF == 0 && r.m != 0;
+					f.raise(if den { DE } else { 0 });
+					f.push(v);
+					f.set_c1(false);
+				} else {
+					let (mut u, den, _) = mem_fp_opnd(subop, arg0);
+					if !f.empty(7) {
+						if f.overflow() {
+							f.push(INDEFINITE);
+						}
+						f.write_back(st);
+						return 0;
+					}
+					let mut flags = if den { DE } else { 0 };
+					if u.is_snan() {
+						flags |= IE;
+						u = u.quiet();
+					}
+					if f.commit(flags, false) {
+						f.push(Reg::from_unp(&u));
+						f.set_c1(false);
+					}
+				}
+				f.write_back(st);
+				0
+			}
+			crate::compile::X87_FILD => {
+				if !f.empty(7) {
+					if f.overflow() {
+						f.push(INDEFINITE);
+					}
+					f.write_back(st);
+					return 0;
+				}
+				let iv = match subop {
+					0 => arg0 as i16 as i64,
+					1 => arg0 as i32 as i64,
+					_ => arg0 as i64,
+				};
+				let u = int_unp(iv);
+				if f.commit(0, false) {
+					f.push(Reg::from_unp(&u));
+					f.set_c1(false);
+				}
+				f.write_back(st);
+				0
+			}
+			crate::compile::X87_FLD_REG_SLOW => {
+				if f.empty(reg0) {
+					if f.underflow() {
+						f.push(INDEFINITE);
+					}
+				} else if !f.empty(7) && f.overflow() {
+					f.push(INDEFINITE);
+				}
+				f.write_back(st);
+				0
+			}
+			crate::compile::X87_FST_MEM => {
+				let empty = f.empty(0);
+				let (u, _den, bad) = f.get(0).unpack();
+				let rc = f.rc();
+				let mut flags = 0u8;
+				let mut up = false;
+				if subop == 2 {
+					let r = if empty { INDEFINITE } else { f.get(0) };
+					if empty {
+						flags = IE | SF as u8;
+					}
+					st.scratch[0] = r.m;
+					st.scratch[1] = r.se as u64;
+				} else {
+					let single = subop == 0;
+					let (fmt, ind) = if single { (F32, 0xFFC0_0000u64) } else { (F64, 0xFFF8_0000_0000_0000u64) };
+					let bits = if empty || bad {
+						flags = IE | if empty { SF as u8 } else { 0 };
+						ind
+					} else {
+						match u.kind {
+							Kind::NaN => {
+								if u.is_snan() {
+									flags = IE;
+								}
+								let q = u.quiet();
+								if single { nan32(&q) as u64 } else { nan64(&q) }
+							}
+							Kind::Fin => {
+								let q = round(Raw::from_unp(&u), fmt, rc);
+								flags = q.flags;
+								if q.tiny && f.cw & UE as u16 == 0 {
+									flags |= UE;
+								}
+								up = q.up;
+								if single { pack32(&q) as u64 } else { pack64(&q) }
+							}
+							_ => {
+								let q = Rounded::special(u);
+								if single { pack32(&q) as u64 } else { pack64(&q) }
+							}
+						}
+					};
+					st.scratch[0] = bits;
+				}
+				let unmasked_invalid = flags & IE != 0 && f.cw & 1 == 0;
+				f.commit(flags & !(SF as u8), up);
+				if flags & SF as u8 != 0 {
+					f.sw |= SF;
+					f.set_c1(false);
+				}
+				if !unmasked_invalid && pop {
+					f.pop();
+				}
+				(f.sw as u64) | ((f.tag as u64) << 16) | ((f.top as u64) << 32) | ((unmasked_invalid as u64) << 40)
+			}
+			crate::compile::X87_FIST_MEM => {
+				let empty = f.empty(0);
+				let (u, _den, bad) = f.get(0).unpack();
+				let rc = if trunc { RZ } else { f.rc() };
+				let bits = match subop {
+					0 => 16u32,
+					1 => 32u32,
+					_ => 64u32,
+				};
+				let mut flags = 0u8;
+				let mut up = false;
+				let v = if empty || bad {
+					flags = IE | if empty { SF as u8 } else { 0 };
+					None
+				} else {
+					let (v, inexact) = to_i64(&u, rc, bits);
+					if v.is_none() {
+						flags = IE;
+					} else if inexact {
+						flags = PE;
+						let back = int_unp(v.unwrap());
+						up = fcompare(&back, &u) == if u.sign { Ordering::Less } else { Ordering::Greater };
+					}
+					v
+				};
+				let out = v.unwrap_or(i64::MIN >> (64 - bits)) as u64;
+				st.scratch[0] = out;
+				let unmasked_invalid = flags & IE != 0 && f.cw & 1 == 0;
+				f.commit(flags & !(SF as u8), up);
+				if flags & SF as u8 != 0 {
+					f.sw |= SF;
+					f.set_c1(false);
+				}
+				if !unmasked_invalid && pop {
+					f.pop();
+				}
+				(f.sw as u64) | ((f.tag as u64) << 16) | ((f.top as u64) << 32) | ((unmasked_invalid as u64) << 40)
+			}
+			crate::compile::X87_FST_REG_SLOW => {
+				if f.underflow() {
+					f.set(reg0, INDEFINITE);
+					if pop {
+						f.pop();
+					}
+				}
+				f.write_back(st);
+				0
+			}
+			crate::compile::X87_BINOP => {
+				let empty = f.empty(reg0) || (!has_mem && f.empty(reg1));
+				if empty {
+					if f.underflow() {
+						f.set(reg0, INDEFINITE);
+						if pop {
+							f.pop();
+						}
+					}
+					f.write_back(st);
+					return 0;
+				}
+				let a = f.get(reg0).unpack();
+				let b = if has_mem { mem_fp_opnd(mem_fmt, arg0) } else { f.get(reg1).unpack() };
+				if let Some(r) = binop(&mut f, subop, a, b) {
+					f.set(reg0, r);
+					if pop {
+						f.pop();
+					}
+				}
+				f.write_back(st);
+				0
+			}
+			crate::compile::X87_COM => {
+				let empty = f.empty(0) || (!has_mem && f.empty(reg0));
+				if empty {
+					if f.underflow() {
+						f.set_cc(true, true, false, true);
+						for _ in 0..subop {
+							f.pop();
+						}
+					}
+					f.write_back(st);
+					return 0;
+				}
+				let a = f.get(0).unpack();
+				let b = if has_mem { mem_fp_opnd(mem_fmt, arg0) } else { f.get(reg0).unpack() };
+				let (ord, flags) = compare(&a, &b, quiet);
+				f.raise(flags);
+				if f.unmasked(flags & (IE | DE)) {
+					f.write_back(st);
+					return 0;
+				}
+				let (c3, c2, c0) = match ord {
+					None => (true, true, true),
+					Some(Ordering::Greater) => (false, false, false),
+					Some(Ordering::Less) => (false, false, true),
+					Some(Ordering::Equal) => (true, false, false),
+				};
+				f.set_cc(c3, c2, false, c0);
+				for _ in 0..subop {
+					f.pop();
+				}
+				f.write_back(st);
+				0
+			}
+			crate::compile::X87_COMI => {
+				let ord = if f.empty(0) || f.empty(reg0) {
+					if !f.underflow() {
+						f.write_back(st);
+						return u64::MAX;
+					}
+					None
+				} else {
+					let (ord, flags) = compare(&f.get(0).unpack(), &f.get(reg0).unpack(), quiet);
+					f.raise(flags);
+					if f.unmasked(flags & (IE | DE)) {
+						f.write_back(st);
+						return u64::MAX;
+					}
+					ord
+				};
+				f.set_c1(false);
+				if pop {
+					f.pop();
+				}
+				f.write_back(st);
+				match ord {
+					None => 0x45,
+					Some(Ordering::Less) => 0x01,
+					Some(Ordering::Equal) => 0x40,
+					Some(Ordering::Greater) => 0,
+				}
+			}
+			crate::compile::X87_CONST_OVERFLOW => {
+				if f.overflow() {
+					f.push(INDEFINITE);
+				}
+				f.write_back(st);
+				0
+			}
+			crate::compile::X87_UNARY_EMPTY => {
+				if f.underflow() {
+					f.set(0, INDEFINITE);
+				}
+				f.write_back(st);
+				0
+			}
+			crate::compile::X87_FXCH_SLOW => {
+				if f.underflow() {
+					let a = if f.empty(0) { INDEFINITE } else { f.get(0) };
+					let b = if f.empty(reg0) { INDEFINITE } else { f.get(reg0) };
+					f.set(0, b);
+					f.set(reg0, a);
+					f.set_c1(false);
+				}
+				f.write_back(st);
+				0
+			}
+			_ => 0,
+		}
+	}
+}
+
+unsafe extern "C" fn helper_x87(st: *mut JitState, op: u32, arg0: u64, arg1: u64) -> u64 {
+	unsafe { x87_rt::helper(st, op, arg0, arg1) }
+}
+
 /// How compiled code reaches guest memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryModel {
@@ -2176,6 +3146,7 @@ impl Jit {
 					(compile::RELOC_HELPER, compile::HELPER_REP_CMPS) => helper_rep_cmps as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_CRYPTO) => helper_crypto as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_PCMPSTR) => helper_pcmpstr as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_X87) => helper_x87 as *const () as u64,
 					_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 				};
 				buf[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
@@ -2638,6 +3609,17 @@ mod cpu_conv {
 				self.ymmh = c.fpu.ymmh;
 			}
 			self.ymm_zero_mask = 0;
+			for i in 0..8 {
+				self.mmx[i] = c.fpu.st[i].m;
+				self.fpu_se[i] = c.fpu.st[i].se;
+			}
+			self.fpu_tag = c.fpu.tag;
+			self.fpu_sw = c.fpu.sw;
+			self.fpu_cw = c.fpu.cw;
+			self.fpu_top = c.fpu.top;
+			self.mmx_written = 0;
+			self.mmx_dirty = 0;
+			self.x87_dirty = 0;
 		}
 
 		/// Writes registers, RIP and the materialized flags back into a vibe-cpu interpreter.
@@ -2656,6 +3638,26 @@ mod cpu_conv {
 					let r = mask.trailing_zeros() as usize;
 					c.fpu.ymmh[r] = 0;
 					mask &= mask - 1;
+				}
+			}
+			if self.x87_dirty != 0 {
+				c.fpu.tag = self.fpu_tag;
+				c.fpu.sw = self.fpu_sw;
+				c.fpu.cw = self.fpu_cw;
+				c.fpu.top = self.fpu_top;
+				for r in 0..8 {
+					c.fpu.st[r].m = self.mmx[r];
+					c.fpu.st[r].se = self.fpu_se[r];
+				}
+			} else if self.mmx_dirty != 0 {
+				c.fpu.tag = self.fpu_tag;
+				c.fpu.top = self.fpu_top;
+				let mut wm = self.mmx_written;
+				while wm != 0 {
+					let r = wm.trailing_zeros() as usize;
+					c.fpu.st[r].m = self.mmx[r];
+					c.fpu.st[r].se = 0xFFFF;
+					wm &= wm - 1;
 				}
 			}
 		}

@@ -1771,3 +1771,314 @@ test('19. PM32 JIT Wave 13C: v128 SSE2/SSSE3 ops, cross-page unaligned MOVDQU, m
 	assertCpuEqual(cpuColdRef, cpuCold, 'stepColdBurst32 parity');
 	assert.equal(memCold.read32(0x61000), 57, '5+4+3+2+1 + 42 must equal 57');
 });
+
+test('20. PM32 JIT Wave 16B: scalar FP, packed FP, CMP, SSE3, NaN/MXCSR/unaligned/#NM/#UD bailouts match Cpu16 bit-for-bit', () => {
+	const f32Bits = (v) => {
+		const b = new ArrayBuffer(4);
+		new Float32Array(b)[0] = v;
+		return new Uint32Array(b)[0] >>> 0;
+	};
+	const f64Words = (v) => {
+		const b = new ArrayBuffer(8);
+		new Float64Array(b)[0] = v;
+		const u = new Uint32Array(b);
+		return [u[0] >>> 0, u[1] >>> 0];
+	};
+	const writeF32 = (mem, addr, v) => mem.write32(addr, f32Bits(v));
+	const writeF64 = (mem, addr, v) => {
+		const [lo, hi] = f64Words(v);
+		mem.write32(addr, lo);
+		mem.write32(addr + 4, hi);
+	};
+	const modrmMem32 = (reg, disp32) => [
+		(reg << 3) | 5,
+		disp32 & 0xFF,
+		(disp32 >>> 8) & 0xFF,
+		(disp32 >>> 16) & 0xFF,
+		(disp32 >>> 24) & 0xFF,
+	];
+
+	// Part A: Differential parity of all scalar FP, packed FP, conversions, comparisons, SSE3, and string MOVSD.
+	const memInterp = new DosMemory({ memoryMb: 4 });
+	const cpuInterp = new Cpu16(memInterp);
+	cpuInterp.jit.enabled = false;
+
+	const memJit = new DosMemory({ memoryMb: 4 });
+	const cpuJit = new Cpu16(memJit);
+	cpuJit.jit.enabled = true;
+	cpuJit.jit.hotThreshold = 1;
+
+	for (const [mem, cpu] of [[memInterp, cpuInterp], [memJit, cpuJit]]) {
+		setupFlatPmode(mem, cpu, true);
+
+		// Aligned 16-byte vectors & scalars at 0x62000..
+		// 0x62000: f32[4] = [1.5, -2.25, 4.0, -0.0]
+		writeF32(mem, 0x62000, 1.5);
+		writeF32(mem, 0x62004, -2.25);
+		writeF32(mem, 0x62008, 4.0);
+		writeF32(mem, 0x6200C, -0.0);
+		// 0x62010: f32[4] = [2.5, 3.0, 0.5, +0.0]
+		writeF32(mem, 0x62010, 2.5);
+		writeF32(mem, 0x62014, 3.0);
+		writeF32(mem, 0x62018, 0.5);
+		writeF32(mem, 0x6201C, +0.0);
+		// 0x62020: f64[2] = [9.0, -0.0]
+		writeF64(mem, 0x62020, 9.0);
+		writeF64(mem, 0x62028, -0.0);
+		// 0x62030: f64[2] = [3.0, +0.0]
+		writeF64(mem, 0x62030, 3.0);
+		writeF64(mem, 0x62038, +0.0);
+		// 0x62040: f32 3.75 (for MOVSS / CVTTSS2SI)
+		writeF32(mem, 0x62040, 3.75);
+		// 0x62048: f64 -7.75 (for MOVSD / CVTTSD2SI)
+		writeF64(mem, 0x62048, -7.75);
+		// 0x62050: i32 -1234567 (for CVTSI2SS / CVTSI2SD)
+		mem.write32(0x62050, (-1234567) >>> 0);
+		// 0x62058..0x62068: special f32/f64 values for CVTT*2SI sentinel tests
+		writeF32(mem, 0x62058, 2147483648.0);  // overflow -> 0x80000000
+		writeF64(mem, 0x62060, 2147483647.9);  // trunc -> 2147483647, nearest -> 0x80000000
+		writeF64(mem, 0x62068, -2147483649.0); // underflow -> 0x80000000
+		mem.write32(0x62070, 0x7FC00001);      // f32 QNaN
+		mem.write32(0x62074, 0x00000001);      // f32 denormal (UCOMISS bailout test)
+		writeF64(mem, 0x62078, Infinity);      // f64 +Inf
+		// 0x62080: sentinel output buffer
+		for (let i = 0; i < 0x80; i += 4) mem.write32(0x62080 + i, 0xDEADBEEF);
+		// 0x62100: string MOVSD source
+		mem.write32(0x62100, 0xCAFEBABE);
+		// 0x62FF8: cross-page buffer for LDDQU
+		for (let i = 0; i < 16; i++) mem.write8(0x62FF8 + i, 0x10 + i);
+
+		// Pre-seed XMM0..XMM7 with distinct bit patterns to verify upper-lane preservation vs zeroing.
+		for (let r = 0; r < 8; r++) {
+			for (let l = 0; l < 4; l++) {
+				cpu.simd.xmmU32[r * 4 + l] = ((0xA0 + r) << 24) | ((l + 1) << 16) | 0x5A5A;
+			}
+		}
+
+		const code = [
+			// MOVAPS xmm0, [0x62000]
+			0x0F, 0x28, ...modrmMem32(0, 0x62000),
+			// MOVAPS xmm1, [0x62010]
+			0x0F, 0x28, ...modrmMem32(1, 0x62010),
+			// MOVSS xmm2, [0x62040] (must zero bits 32..127)
+			0xF3, 0x0F, 0x10, ...modrmMem32(2, 0x62040),
+			// MOVSS xmm3, xmm2 (reg-reg 0x10: must preserve bits 32..127 of xmm3)
+			0xF3, 0x0F, 0x10, 0xDA,
+			// MOVSS xmm4, xmm0 (reg-reg 0x11: F3 0F 11 C4 -> rm=4, reg=0 -> preserves bits 32..127 of xmm4)
+			0xF3, 0x0F, 0x11, 0xC4,
+			// MOVSS [0x62080], xmm2
+			0xF3, 0x0F, 0x11, ...modrmMem32(2, 0x62080),
+			// MOVSD xmm5, [0x62048] (must zero bits 64..127)
+			0xF2, 0x0F, 0x10, ...modrmMem32(5, 0x62048),
+			// MOVSD xmm6, xmm5 (reg-reg 0x10: must preserve bits 64..127 of xmm6)
+			0xF2, 0x0F, 0x10, 0xF5,
+			// MOVSD xmm7, xmm5 (reg-reg 0x11: F2 0F 11 EF -> rm=7, reg=5 -> preserves bits 64..127 of xmm7)
+			0xF2, 0x0F, 0x11, 0xEF,
+			// MOVSD [0x62090], xmm5
+			0xF2, 0x0F, 0x11, ...modrmMem32(5, 0x62090),
+
+			// Scalar f32 arithmetic on xmm3 (upper 96 bits must remain preserved):
+			// ADDSS xmm3, xmm1; SUBSS xmm3, [0x62014]; MULSS xmm3, xmm0; DIVSS xmm3, [0x62008]
+			0xF3, 0x0F, 0x58, 0xD9,
+			0xF3, 0x0F, 0x5C, ...modrmMem32(3, 0x62014),
+			0xF3, 0x0F, 0x59, 0xD8,
+			0xF3, 0x0F, 0x5E, ...modrmMem32(3, 0x62008),
+			// SQRTSS xmm3, [0x62008]
+			0xF3, 0x0F, 0x51, ...modrmMem32(3, 0x62008),
+			// MINSS xmm3, [0x6200C] (-0.0) & MAXSS xmm3, [0x6201C] (+0.0)
+			0xF3, 0x0F, 0x5D, ...modrmMem32(3, 0x6200C),
+			0xF3, 0x0F, 0x5F, ...modrmMem32(3, 0x6201C),
+			// MINSS xmm4, [0x6200C] (-0.0) when xmm4 has 1.5; then test MINSS(-0.0, +0.0)
+			0xF3, 0x0F, 0x10, ...modrmMem32(2, 0x6200C), // xmm2 = -0.0
+			0xF3, 0x0F, 0x5D, ...modrmMem32(2, 0x6201C), // minss(-0.0, +0.0) -> +0.0
+
+			// Scalar f64 arithmetic on xmm6 (upper 64 bits must remain preserved):
+			// ADDSD xmm6, [0x62020]; SUBSD xmm6, [0x62030]; MULSD xmm6, [0x62020]; DIVSD xmm6, [0x62030]
+			0xF2, 0x0F, 0x58, ...modrmMem32(6, 0x62020),
+			0xF2, 0x0F, 0x5C, ...modrmMem32(6, 0x62030),
+			0xF2, 0x0F, 0x59, ...modrmMem32(6, 0x62020),
+			0xF2, 0x0F, 0x5E, ...modrmMem32(6, 0x62030),
+			// SQRTSD xmm6, [0x62020]
+			0xF2, 0x0F, 0x51, ...modrmMem32(6, 0x62020),
+			// MINSD xmm6, [0x62038] (+0.0); MAXSD xmm6, [0x62028] (-0.0)
+			0xF2, 0x0F, 0x5D, ...modrmMem32(6, 0x62038),
+			0xF2, 0x0F, 0x5F, ...modrmMem32(6, 0x62028),
+
+			// Conversions:
+			// CVTSI2SS xmm3, [0x62050] & CVTSI2SD xmm6, eax (eax=42)
+			0xB8, 0x2A, 0x00, 0x00, 0x00,
+			0xF3, 0x0F, 0x2A, ...modrmMem32(3, 0x62050),
+			0xF2, 0x0F, 0x2A, 0xF0,
+			// CVTSS2SD xmm7, xmm3 & CVTSD2SS xmm4, xmm6
+			0xF3, 0x0F, 0x5A, 0xFB,
+			0xF2, 0x0F, 0x5A, 0xE6,
+			// CVTTSS2SI ecx, [0x62040] (3.75 -> 3)
+			0xF3, 0x0F, 0x2C, ...modrmMem32(1, 0x62040),
+			// CVTTSD2SI edx, [0x62048] (-7.75 -> -7)
+			0xF2, 0x0F, 0x2C, ...modrmMem32(2, 0x62048),
+			// CVTTSS2SI ebx, [0x62058] (2^31 -> 0x80000000 sentinel)
+			0xF3, 0x0F, 0x2C, ...modrmMem32(3, 0x62058),
+			// CVTTSD2SI eax, [0x62060] (2147483647.9 -> 2147483647)
+			0xF2, 0x0F, 0x2C, ...modrmMem32(0, 0x62060),
+			// PUSH EAX
+			0x50,
+			// CVTSD2SI eax, [0x62060] (nearest 2147483647.9 -> 2147483648 -> 0x80000000 sentinel)
+			0xF2, 0x0F, 0x2D, ...modrmMem32(0, 0x62060),
+			0x50,
+			// CVTTSD2SI eax, [0x62068] (-2147483649.0 -> 0x80000000)
+			0xF2, 0x0F, 0x2C, ...modrmMem32(0, 0x62068),
+			0x50,
+			// CVTTSS2SI eax, [0x62070] (QNaN -> 0x80000000)
+			0xF3, 0x0F, 0x2C, ...modrmMem32(0, 0x62070),
+			0x50,
+			// CVTTSD2SI eax, [0x62078] (+Inf -> 0x80000000)
+			0xF2, 0x0F, 0x2C, ...modrmMem32(0, 0x62078),
+			0x50,
+
+			// Comparisons (push EFLAGS after each):
+			// UCOMISS xmm0, xmm1 (1.5 < 2.5 -> CF=1)
+			0x0F, 0x2E, 0xC1, 0x9C,
+			// COMISS xmm2, [0x6200C] (+0.0 == -0.0 -> ZF=1)
+			0x0F, 0x2F, ...modrmMem32(2, 0x6200C), 0x9C,
+			// UCOMISD xmm5, [0x62020] (-7.75 < 9.0 -> CF=1)
+			0x66, 0x0F, 0x2E, ...modrmMem32(5, 0x62020), 0x9C,
+			// COMISD xmm6, xmm6 (42.0 == 42.0 -> ZF=1)
+			0x66, 0x0F, 0x2F, 0xF6, 0x9C,
+			// UCOMISS xmm0, [0x62070] (QNaN -> bailout -> ZF=PF=CF=1)
+			0x0F, 0x2E, ...modrmMem32(0, 0x62070), 0x9C,
+			// UCOMISS xmm0, [0x62074] (denormal -> bailout)
+			0x0F, 0x2E, ...modrmMem32(0, 0x62074), 0x9C,
+
+			// Packed FP PS: ADDPS, SUBPS, MULPS, DIVPS, SQRTPS, MINPS, MAXPS
+			0x0F, 0x58, ...modrmMem32(0, 0x62010), // ADDPS xmm0, [0x62010]
+			0x0F, 0x5C, 0xC1,                      // SUBPS xmm0, xmm1
+			0x0F, 0x59, 0xC1,                      // MULPS xmm0, xmm1
+			0x0F, 0x5E, ...modrmMem32(0, 0x62010), // DIVPS xmm0, [0x62010]
+			0x0F, 0x51, ...modrmMem32(2, 0x62000), // SQRTPS xmm2, [0x62000]
+			0x0F, 0x5D, ...modrmMem32(2, 0x62010), // MINPS xmm2, [0x62010]
+			0x0F, 0x5F, ...modrmMem32(2, 0x62000), // MAXPS xmm2, [0x62000]
+
+			// Packed FP PD: ADDPD, SUBPD, MULPD, DIVPD, SQRTPD, MINPD, MAXPD
+			0x66, 0x0F, 0x28, ...modrmMem32(4, 0x62020), // MOVAPD xmm4, [0x62020]
+			0x66, 0x0F, 0x58, ...modrmMem32(4, 0x62030), // ADDPD xmm4, [0x62030]
+			0x66, 0x0F, 0x5C, ...modrmMem32(4, 0x62030), // SUBPD xmm4, [0x62030]
+			0x66, 0x0F, 0x59, ...modrmMem32(4, 0x62030), // MULPD xmm4, [0x62030]
+			0x66, 0x0F, 0x5E, ...modrmMem32(4, 0x62030), // DIVPD xmm4, [0x62030]
+			0x66, 0x0F, 0x51, ...modrmMem32(5, 0x62020), // SQRTPD xmm5, [0x62020]
+			0x66, 0x0F, 0x5D, ...modrmMem32(5, 0x62030), // MINPD xmm5, [0x62030]
+			0x66, 0x0F, 0x5F, ...modrmMem32(5, 0x62020), // MAXPD xmm5, [0x62020]
+
+			// CMPSS, CMPSD, CMPPS, CMPPD
+			0xF3, 0x0F, 0xC2, 0xC1, 0x01,          // CMPSS xmm0, xmm1, 1 (LT)
+			0xF2, 0x0F, 0xC2, 0xE5, 0x02,          // CMPSD xmm4, xmm5, 2 (LE)
+			0x0F, 0xC2, ...modrmMem32(0, 0x62010), 0x04, // CMPPS xmm0, [0x62010], 4 (NEQ)
+			0x66, 0x0F, 0xC2, ...modrmMem32(4, 0x62030), 0x00, // CMPPD xmm4, [0x62030], 0 (EQ)
+
+			// SSE3: LDDQU, MOVDDUP, MOVSLDUP, MOVSHDUP
+			0xF2, 0x0F, 0xF0, ...modrmMem32(1, 0x62FF8), // LDDQU xmm1, [0x62FF8]
+			0xF2, 0x0F, 0x12, ...modrmMem32(2, 0x62048), // MOVDDUP xmm2, [0x62048]
+			0xF3, 0x0F, 0x12, 0xC9,                      // MOVSLDUP xmm1, xmm1
+			0xF3, 0x0F, 0x16, ...modrmMem32(3, 0x62000), // MOVSHDUP xmm3, [0x62000]
+
+			// String MOVSD (0xA5) in the same block must still copy 4 bytes [ESI]->[EDI]
+			0xBE, 0x00, 0x21, 0x06, 0x00, // MOV ESI, 0x62100
+			0xBF, 0xA0, 0x20, 0x06, 0x00, // MOV EDI, 0x620A0
+			0xA5,                         // MOVSD
+
+			// NaN-output bailout: DIVSS(0.0, 0.0) -> 0xFFC00000; SQRTSS(-1.0) -> 0xFFC00000
+			0xF3, 0x0F, 0x10, ...modrmMem32(7, 0x6201C), // MOVSS xmm7, +0.0
+			0xF3, 0x0F, 0x5E, ...modrmMem32(7, 0x6201C), // DIVSS xmm7, +0.0 (NaN bailout)
+			0xF3, 0x0F, 0x51, ...modrmMem32(6, 0x62004), // SQRTSS xmm6, -2.25 (NaN bailout)
+			0xF4,
+		];
+
+		writeBytes(mem, 0x2D000, code);
+		cpu.eip = 0x2D000;
+		cpu.regs[4] = 0x00040000;
+		cpu.eflags = 0x00000002;
+	}
+
+	cpuInterp.run(500);
+	cpuJit.run(500);
+
+	assert.equal(cpuInterp.halted, true);
+	assert.equal(cpuJit.halted, true);
+	assertCpuEqual(cpuInterp, cpuJit, 'Wave 16B scalar/packed FP parity');
+	assert.deepEqual(
+		Array.from(cpuJit.simd.xmmU32.subarray(0, 32)),
+		Array.from(cpuInterp.simd.xmmU32.subarray(0, 32)),
+		'Wave 16B XMM0..XMM7 must match Cpu16 bit-for-bit',
+	);
+	assert.equal(memJit.read32(0x62080), memInterp.read32(0x62080), 'MOVSS store dword');
+	assert.equal(memJit.read32(0x62084), 0xDEADBEEF, 'MOVSS store must not overwrite +4');
+	assert.equal(memJit.read32(0x62090), memInterp.read32(0x62090), 'MOVSD store lo');
+	assert.equal(memJit.read32(0x62094), memInterp.read32(0x62094), 'MOVSD store hi');
+	assert.equal(memJit.read32(0x62098), 0xDEADBEEF, 'MOVSD store must not overwrite +8');
+	assert.equal(memJit.read32(0x620A0), 0xCAFEBABE, 'string MOVSD 0xA5 must still copy dword');
+	for (let sp = cpuJit.regs[4]; sp < 0x40000; sp += 4) {
+		assert.equal(memJit.read32(sp), memInterp.read32(sp), `stack push parity at 0x${sp.toString(16)}`);
+	}
+	assert.ok(cpuJit.jit.getStats().jitExecutions >= 1, 'Wave 16B block must execute via WASM JIT');
+
+	// Part B: Non-default MXCSR bailout (RC=RD 0x3F80 -> floor rounding) + unaligned ADDPS #GP(0) + #NM/#UD guards.
+	const runSpecialCase = (useJit, setupFn) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = useJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, true);
+		cpu.idtr = { base: 0x2000, limit: 0x7FF };
+		writeIdtGate32(mem, 0x2000, 6, 0x08, 0x2E100);  // #UD
+		writeIdtGate32(mem, 0x2000, 7, 0x08, 0x2E200);  // #NM
+		writeIdtGate32(mem, 0x2000, 13, 0x08, 0x2E300); // #GP
+		writeBytes(mem, 0x2E100, [0xB8, 0x06, 0x00, 0x00, 0x00, 0xF4]); // MOV EAX, 6; HLT
+		writeBytes(mem, 0x2E200, [0xB8, 0x07, 0x00, 0x00, 0x00, 0xF4]); // MOV EAX, 7; HLT
+		writeBytes(mem, 0x2E300, [0x5B, 0xB8, 0x0D, 0x00, 0x00, 0x00, 0xF4]); // POP EBX; MOV EAX, 13; HLT
+		setupFn(mem, cpu);
+		cpu.eip = 0x2E000;
+		cpu.regs[4] = 0x40000;
+		cpu.run(100);
+		return cpu;
+	};
+
+	// B1: Non-default MXCSR (RC=RD = 0x2000 -> 0x3F80) changes CVTT/CVTSD2SI(-1.25) -> -2
+	const b1Setup = (mem, cpu) => {
+		mem.write32(0x62200, 0x3F80);
+		writeF64(mem, 0x62208, -1.25);
+		writeBytes(mem, 0x2E000, [
+			0x0F, 0xAE, ...modrmMem32(2, 0x62200), // LDMXCSR [0x62200]
+			0xF2, 0x0F, 0x2D, ...modrmMem32(0, 0x62208), // CVTSD2SI EAX, [0x62208] (-2 under RC=RD)
+			0xF4,
+		]);
+	};
+	const b1Interp = runSpecialCase(false, b1Setup);
+	const b1Jit = runSpecialCase(true, b1Setup);
+	assert.equal(b1Jit.regs[0] | 0, -2, 'RC=RD must round -1.25 to -2');
+	assertCpuEqual(b1Interp, b1Jit, 'non-default MXCSR bailout parity');
+
+	// B2: Unaligned 16-byte memory operand on ADDPS must raise #GP(0)
+	const b2Setup = (mem) => {
+		writeBytes(mem, 0x2E000, [
+			0x0F, 0x58, ...modrmMem32(0, 0x62204), // ADDPS xmm0, [0x62204] (unaligned!)
+			0xF4,
+		]);
+	};
+	const b2Interp = runSpecialCase(false, b2Setup);
+	const b2Jit = runSpecialCase(true, b2Setup);
+	assert.equal(b2Jit.regs[0] >>> 0, 13, 'unaligned ADDPS must raise #GP');
+	assert.equal(b2Jit.regs[3] >>> 0, 0, 'unaligned ADDPS error code must be 0');
+	assertCpuEqual(b2Interp, b2Jit, 'unaligned ADDPS #GP(0) parity');
+
+	// B3: CR0.TS=1 raises #NM (vec 7); CR0.EM=1 raises #UD (vec 6)
+	const b3NmSetup = (mem, cpu) => {
+		cpu.cr0 = (cpu.cr0 | 0x08) >>> 0;
+		writeBytes(mem, 0x2E000, [0xF3, 0x0F, 0x58, 0xC1, 0xF4]); // ADDSS xmm0, xmm1
+	};
+	assertCpuEqual(runSpecialCase(false, b3NmSetup), runSpecialCase(true, b3NmSetup), 'CR0.TS=1 #NM parity');
+
+	const b3UdSetup = (mem, cpu) => {
+		cpu.cr0 = (cpu.cr0 | 0x04) >>> 0;
+		writeBytes(mem, 0x2E000, [0xF2, 0x0F, 0x58, 0xC1, 0xF4]); // ADDSD xmm0, xmm1
+	};
+	assertCpuEqual(runSpecialCase(false, b3UdSetup), runSpecialCase(true, b3UdSetup), 'CR0.EM=1 #UD parity');
+});

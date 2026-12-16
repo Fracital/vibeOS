@@ -1159,12 +1159,15 @@ impl BlockExecutor for JitExecutor {
 		st.ymm_zero_mask = 0;
 		for i in 0..8 {
 			st.mmx[i] = cpu.fpu.st[i].m;
+			st.fpu_se[i] = cpu.fpu.st[i].se;
 		}
 		st.fpu_tag = cpu.fpu.tag;
 		st.fpu_sw = cpu.fpu.sw;
+		st.fpu_cw = cpu.fpu.cw;
 		st.fpu_top = cpu.fpu.top;
 		st.mmx_written = 0;
 		st.mmx_dirty = 0;
+		st.x87_dirty = 0;
 		st.budget = max as i64;
 		self.ctx.cpu = cpu;
 		self.ctx.board = board;
@@ -1288,7 +1291,19 @@ impl BlockExecutor for JitExecutor {
 			}
 			st.ymm_zero_mask = 0;
 		}
-		if st.mmx_dirty != 0 {
+		if st.x87_dirty != 0 {
+			cpu.fpu.tag = st.fpu_tag;
+			cpu.fpu.sw = st.fpu_sw;
+			cpu.fpu.cw = st.fpu_cw;
+			cpu.fpu.top = st.fpu_top;
+			for r in 0..8 {
+				cpu.fpu.st[r].m = st.mmx[r];
+				cpu.fpu.st[r].se = st.fpu_se[r];
+			}
+			st.x87_dirty = 0;
+			st.mmx_dirty = 0;
+			st.mmx_written = 0;
+		} else if st.mmx_dirty != 0 {
 			cpu.fpu.tag = st.fpu_tag;
 			cpu.fpu.top = st.fpu_top;
 			let mut wm = st.mmx_written;
@@ -1619,5 +1634,24 @@ mod tests {
 		cpu.rip = 0x11_1000;
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
 		assert_eq!(cpu.fpu.tag, 0xFFFF);
+	}
+
+	#[test]
+	fn jit_x87_syncs_fpu_state() {
+		let mut m = setup_paged_machine(1);
+		// fld1; fld1; faddp st(1), st(0); fnstsw ax; ud2
+		let code = [0xD9, 0xE8, 0xD9, 0xE8, 0xDE, 0xC1, 0xDF, 0xE0, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_0000..0x11_0000 + code.len()].copy_from_slice(&code);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits64);
+		init_64_cpu(&mut cpu, 0, 0x10_0000, 0, 0x11_0000);
+
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(4));
+		assert_eq!(cpu.fpu.top, 7);
+		assert_eq!(cpu.fpu.st[7].m, 1u64 << 63);
+		assert_eq!(cpu.fpu.st[7].se, 0x4000);
+		assert_eq!(cpu.fpu.tag, 0x3FFF);
+		assert_eq!(cpu.gpr[0] & 0xFFFF, (7u64) << 11);
 	}
 }

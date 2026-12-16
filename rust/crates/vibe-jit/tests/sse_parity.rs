@@ -486,11 +486,12 @@ fn alignment_faults_and_mmx_exclusion() {
 	let (_, _, exit) = assert_parity("pcmpeqb_unaligned_gp", &[0x66, 0x0F, 0x74, 0x06, 0x0F, 0x0B], 64, &init);
 	assert_eq!(exit, Exit::Fault(13));
 
-	// MMX instructions are now supported by vibe-jit; x87 stays excluded
+	// MMX and hot x87 instructions are supported by vibe-jit; transcendental x87 stays excluded
 	assert!(supports(&[0x0F, 0xFE, 0xC1], 32, false)); // paddd mm0, mm1
 	assert!(supports(&[0x0F, 0xD7, 0xC0], 32, false)); // pmovmskb eax, mm0
 	assert!(supports(&[0x0F, 0x71, 0xF0, 0x01], 32, false)); // psllw mm0, 1
-	assert!(!supports(&[0xD9, 0xE8], 32, false)); // fld1 (x87)
+	assert!(supports(&[0xD9, 0xE8], 32, false)); // fld1 (x87)
+	assert!(!supports(&[0xD9, 0xFE], 32, false)); // fsin (x87 transcendental stays excluded)
 	assert!(supports(&[0xF2, 0x0F, 0x10, 0xC1], 64, false)); // movsd xmm0, xmm1
 	assert!(supports(&[0xA5], 32, false)); // string movsd
 
