@@ -562,6 +562,85 @@ body.vo-desktop-menu-open iframe,
 	cursor: var(--vo-cursor-default, default);
 }
 
+.vo-window-controls button[hidden],
+.vo-window-controls button[data-xfwm-hidden='true'] {
+	display: none !important;
+}
+
+/* Transient non-resizable dialogs and Win32 WS_EX_TOOLWINDOW tool palettes
+   (such as Paint's floating Fonts bar) show Close only, cleanly right-aligned
+   with zero floating Shade/Min/Max gap. */
+.vo-window.vo-transient-dialog > .vo-titlebar .vo-window-controls > :is(.vo-window-minimize, .vo-window-maximize, .vo-window-shade, .vo-window-stick),
+.vo-window.vo-win32-toolwindow > .vo-titlebar .vo-window-controls > :is(.vo-window-minimize, .vo-window-maximize, .vo-window-shade, .vo-window-stick) {
+	display: none !important;
+}
+
+.vo-window.vo-transient-dialog[data-xfwm-layout='custom'] > .vo-titlebar .vo-window-controls > .vo-window-close {
+	left: auto !important;
+	right: 10px !important;
+}
+
+.vo-window.vo-win32-toolwindow > .vo-titlebar {
+	height: 24px;
+	min-height: 24px;
+}
+
+.vo-window.vo-win32-toolwindow > .vo-titlebar > .vo-title-icon {
+	left: 8px;
+	top: 4px;
+	width: 16px;
+	height: 16px;
+}
+
+.vo-window.vo-win32-toolwindow > .vo-titlebar > .vo-window-title {
+	left: 28px;
+	right: 32px;
+	top: 2px;
+	line-height: 20px;
+	font-size: 12px;
+}
+
+.vo-window.vo-win32-toolwindow > .vo-titlebar > .vo-window-controls {
+	right: 6px;
+	gap: 0;
+}
+
+.vo-window.vo-win32-toolwindow[data-xfwm-layout='custom'] > .vo-titlebar .vo-window-controls > .vo-window-close {
+	left: auto !important;
+	right: 6px !important;
+	top: 3px !important;
+}
+
+.vo-window.vo-win32-toolwindow > .vo-window-content {
+	padding: 0;
+	overflow: visible;
+	box-sizing: border-box;
+}
+
+.vo-window.vo-win32-toolwindow > .vo-window-content select {
+	appearance: none;
+	-webkit-appearance: none;
+	box-sizing: border-box;
+	border-radius: 0;
+	border: 1px solid;
+	border-color: #808080 #ffffff #ffffff #808080;
+	background-color: #ffffff;
+	background-image:
+		linear-gradient(45deg, transparent 50%, #000000 50%),
+		linear-gradient(135deg, #000000 50%, transparent 50%),
+		linear-gradient(to right, #d4d0c8, #d4d0c8);
+	background-position:
+		calc(100% - 8px) 50%,
+		calc(100% - 4px) 50%,
+		100% 0;
+	background-size:
+		4px 4px,
+		4px 4px,
+		15px 100%;
+	background-repeat: no-repeat;
+	padding: 0 18px 0 3px;
+}
+
 .vo-window-minimize {
 	background: transparent url('/tango/window/min_idle.png') center / 18px 18px no-repeat;
 }

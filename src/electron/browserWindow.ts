@@ -11,6 +11,7 @@ import {
 } from './ipc';
 import { BufferShim, EventEmitterShim } from './nodeShims';
 import { wispFetch } from './wispNet';
+import { installCustomContextMenuGuard } from '../dom/vibebox/electronWindowsBridge';
 import { installIdeWebviewBridge } from './ideWebviewProxy';
 
 export type ElectronProtocolResolver = (url: string) => Promise<{ bytes: Uint8Array; mimeType: string } | null>;
@@ -1036,6 +1037,10 @@ export class BrowserWindow extends EventEmitterShim {
 		try {
 			const cleanupWebviewBridge = installIdeWebviewBridge(iframeWin);
 			this.preloadRendererCleanups.push(cleanupWebviewBridge);
+			if (iframeWin.document) {
+				const cleanupCtxMenu = installCustomContextMenuGuard(iframeWin.document);
+				this.preloadRendererCleanups.push(cleanupCtxMenu);
+			}
 		} catch {
 			// Ignore cross-origin or restricted iframe windows.
 		}

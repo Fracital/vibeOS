@@ -17,7 +17,12 @@ import type {
 	HleSessionToWorker,
 } from './hleSessionProtocol';
 import type { LiveWin32ProcessInfo, LiberNtSystemProvider } from './liberntDlls';
-import { X86HleKernel, normalizeOpaqueRgbaInPlace, type X86HleStepLoopHandle } from './runner';
+import {
+	X86HleKernel,
+	computeFramebufferHash,
+	normalizeOpaqueRgbaInPlace,
+	type X86HleStepLoopHandle,
+} from './runner';
 import { createFetchWinNetTransport } from './winNet';
 
 const scope = self as unknown as {
@@ -94,6 +99,41 @@ let hle: X86HleKernel | null = null;
 let loop: X86HleStepLoopHandle | null = null;
 // input that arrives while the image is still loading is applied once it is up
 const early: HleSessionHostInput[] = [];
+// per-HWND last posted framebuffer hash so unchanged frames are never copied or transferred
+const lastFramebufferHashes = new Map<number, number>();
+
+function postFramebufferIfChanged(hwnd: number, width: number, height: number, rgba: Uint8ClampedArray): void {
+	if (width <= 0 || height <= 0 || rgba.length === 0) return;
+	const hash = computeFramebufferHash(rgba, width, height);
+	if (lastFramebufferHashes.get(hwnd) === hash) {
+		return;
+	}
+	const copy = new Uint8ClampedArray(rgba);
+	normalizeOpaqueRgbaInPlace(copy);
+	const normHash = computeFramebufferHash(copy, width, height);
+	if (lastFramebufferHashes.get(hwnd) === normHash) {
+		return;
+	}
+	lastFramebufferHashes.set(hwnd, normHash);
+	post({ type: 'framebuffer', hwnd, width, height, rgba: copy.buffer }, [copy.buffer]);
+}
+
+function enqueueCoalescedEarly(msg: HleSessionHostInput): void {
+	if (msg.type === 'mouse-event' && msg.kind === 'move' && early.length > 0) {
+		const prev = early[early.length - 1];
+		if (prev.type === 'mouse-event' && prev.kind === 'move' && prev.hwnd === msg.hwnd) {
+			early[early.length - 1] = msg;
+			return;
+		}
+	} else if (msg.type === 'resize-window' && early.length > 0) {
+		const prev = early[early.length - 1];
+		if (prev.type === 'resize-window' && prev.hwnd === msg.hwnd) {
+			early[early.length - 1] = msg;
+			return;
+		}
+	}
+	early.push(msg);
+}
 
 function post(msg: HleSessionToPage, transfer?: Transferable[]): void {
 	scope.postMessage(msg, transfer);
@@ -130,6 +170,7 @@ function applyHostInput(k: X86HleKernel, msg: HleSessionHostInput): void {
 			void k.injectTabSelect(msg.hwnd, msg.index);
 			return;
 		case 'resize-window':
+			lastFramebufferHashes.delete(msg.hwnd);
 			void k.resizeWindow(msg.hwnd, msg.width, msg.height);
 			return;
 		case 'timer':
@@ -169,10 +210,7 @@ async function boot(init: HleSessionInit): Promise<void> {
 			onShutdown: (flags) => post({ type: 'shutdown', flags }),
 			onWindowTreeUpdate: (tree) => post({ type: 'window-tree', tree }),
 			onFramebufferUpdate: (hwnd, width, height, rgba) => {
-				// the guest keeps drawing into its own buffer, so the page gets a copy it can own
-				const copy = new Uint8ClampedArray(rgba);
-				normalizeOpaqueRgbaInPlace(copy);
-				post({ type: 'framebuffer', hwnd, width, height, rgba: copy.buffer }, [copy.buffer]);
+				postFramebufferIfChanged(hwnd, width, height, rgba);
 			},
 			onMessageBox: (event) => {
 				post({ type: 'message-box', event });
@@ -215,9 +253,7 @@ async function boot(init: HleSessionInit): Promise<void> {
 	post({ type: 'window-tree', tree: k.getWindowTreeSnapshot() });
 	for (const w of k.win32.getAllWindows()) {
 		if (w.framebuffer && w.width > 0 && w.height > 0) {
-			const copy = new Uint8ClampedArray(w.framebuffer);
-			normalizeOpaqueRgbaInPlace(copy);
-			post({ type: 'framebuffer', hwnd: w.hwnd, width: w.width, height: w.height, rgba: copy.buffer }, [copy.buffer]);
+			postFramebufferIfChanged(w.hwnd, w.width, w.height, w.framebuffer);
 		}
 	}
 	for (const msg of early.splice(0)) applyHostInput(k, msg);
@@ -248,9 +284,10 @@ scope.onmessage = (ev) => {
 		}
 		case 'host':
 			if (hle) applyHostInput(hle, msg.msg);
-			else early.push(msg.msg);
+			else enqueueCoalescedEarly(msg.msg);
 			return;
 		case 'resize-primary': {
+			lastFramebufferHashes.clear();
 			const done = () => post({ type: 'resize-done', id: msg.id });
 			if (!hle) {
 				done();
@@ -266,6 +303,8 @@ scope.onmessage = (ev) => {
 			loop?.stop();
 			loop = null;
 			hle = null;
+			lastFramebufferHashes.clear();
+			early.length = 0;
 			for (const p of pendingRpc.values()) p.reject(new Error('session stopped'));
 			pendingRpc.clear();
 			return;

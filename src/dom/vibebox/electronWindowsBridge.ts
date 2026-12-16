@@ -637,6 +637,260 @@ export function resolveEditionCursorCssVars(editionId: number): Promise<EditionC
 }
 
 export const IFRAME_CURSOR_STYLE_ID = 'vbe-windows-cursor-style';
+export const VBE_CONTEXT_MENU_CLASS = 'vbe-context-menu';
+export const VBE_CONTEXT_MENU_STYLE_ID = 'vbe-context-menu-style';
+
+export interface CustomContextMenuItem {
+	readonly label?: string;
+	readonly separator?: boolean;
+	readonly disabled?: boolean;
+	readonly onSelect?: () => void;
+}
+
+const VBE_CONTEXT_MENU_CSS = [
+	`.${VBE_CONTEXT_MENU_CLASS} {`,
+	'  position: fixed;',
+	'  z-index: 2147483647;',
+	'  min-width: 152px;',
+	'  padding: 4px;',
+	'  background: #f9f9f9;',
+	'  color: #1a1a1a;',
+	'  border: 1px solid #c6c6c6;',
+	'  border-radius: 6px;',
+	'  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);',
+	'  font-family: "Segoe UI", Tahoma, Arial, sans-serif;',
+	'  font-size: 12px;',
+	'  line-height: 1.3;',
+	'  user-select: none;',
+	'  pointer-events: auto;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}-item {`,
+	'  display: flex;',
+	'  align-items: center;',
+	'  width: 100%;',
+	'  padding: 5px 10px;',
+	'  border: 0;',
+	'  border-radius: 4px;',
+	'  background: transparent;',
+	'  color: inherit;',
+	'  font: inherit;',
+	'  text-align: left;',
+	'  cursor: default;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled) {`,
+	'  background: #0078d7;',
+	'  color: #ffffff;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}-item:disabled {`,
+	'  color: #8c8c8c;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}-sep {`,
+	'  height: 1px;',
+	'  margin: 4px 6px;',
+	'  background: #dcdcdc;',
+	'}',
+].join('\n');
+
+const guardedContextMenuDocs = new WeakSet<Document>();
+
+function ensureContextMenuStylesInDoc(doc: Document): void {
+	if (!doc.head) return;
+	const existing =
+		typeof doc.getElementById === 'function' ? doc.getElementById(VBE_CONTEXT_MENU_STYLE_ID) : null;
+	if (existing) return;
+	const style = doc.createElement('style');
+	style.id = VBE_CONTEXT_MENU_STYLE_ID;
+	style.textContent = VBE_CONTEXT_MENU_CSS;
+	doc.head.appendChild(style);
+}
+
+export function dismissCustomContextMenu(doc: Document): void {
+	if (typeof doc.querySelectorAll === 'function') {
+		const existing = doc.querySelectorAll(`.${VBE_CONTEXT_MENU_CLASS}`);
+		for (let i = 0; i < existing.length; i++) {
+			existing[i]?.remove();
+		}
+	}
+}
+
+export function showCustomContextMenu(
+	doc: Document,
+	clientX: number,
+	clientY: number,
+	items: readonly CustomContextMenuItem[]
+): HTMLElement | null {
+	const host = doc.body ?? doc.documentElement;
+	if (!host) return null;
+	ensureContextMenuStylesInDoc(doc);
+	dismissCustomContextMenu(doc);
+
+	const menu = doc.createElement('div');
+	menu.className = VBE_CONTEXT_MENU_CLASS;
+	menu.setAttribute('role', 'menu');
+
+	const close = (): void => {
+		menu.remove();
+		doc.removeEventListener('pointerdown', onOutside, true);
+		doc.removeEventListener('mousedown', onOutside, true);
+		doc.removeEventListener('keydown', onKeyDown, true);
+		doc.removeEventListener('scroll', close, true);
+		const win = doc.defaultView;
+		if (win && typeof win.removeEventListener === 'function') {
+			win.removeEventListener('blur', close);
+		}
+	};
+
+	const onOutside = (ev: Event): void => {
+		const t = ev.target as Node | null;
+		if (t && typeof menu.contains === 'function' && menu.contains(t)) return;
+		close();
+	};
+
+	const onKeyDown = (ev: KeyboardEvent): void => {
+		if (ev.key === 'Escape') {
+			ev.preventDefault();
+			close();
+		}
+	};
+
+	for (const item of items) {
+		if (item.separator) {
+			const sep = doc.createElement('div');
+			sep.className = `${VBE_CONTEXT_MENU_CLASS}-sep`;
+			menu.appendChild(sep);
+			continue;
+		}
+		const btn = doc.createElement('button');
+		btn.type = 'button';
+		btn.className = `${VBE_CONTEXT_MENU_CLASS}-item`;
+		btn.setAttribute('role', 'menuitem');
+		btn.textContent = item.label ?? '';
+		if (item.disabled) {
+			btn.disabled = true;
+		} else {
+			btn.addEventListener('click', (ev) => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				close();
+				try {
+					item.onSelect?.();
+				} catch {
+					// Ignore command failures on restricted frames.
+				}
+			});
+		}
+		menu.appendChild(btn);
+	}
+
+	const win = doc.defaultView;
+	const vw = win?.innerWidth ?? 1024;
+	const vh = win?.innerHeight ?? 640;
+	const x = Math.max(4, Math.min(Math.round(clientX), Math.max(4, vw - 168)));
+	const y = Math.max(4, Math.min(Math.round(clientY), Math.max(4, vh - 160)));
+	menu.style.left = `${x}px`;
+	menu.style.top = `${y}px`;
+	host.appendChild(menu);
+
+	doc.addEventListener('pointerdown', onOutside, true);
+	doc.addEventListener('mousedown', onOutside, true);
+	doc.addEventListener('keydown', onKeyDown, true);
+	doc.addEventListener('scroll', close, true);
+	if (win && typeof win.addEventListener === 'function') {
+		win.addEventListener('blur', close);
+	}
+	return menu;
+}
+
+export function buildStandardEditContextMenuItems(
+	doc: Document,
+	target: EventTarget | null
+): CustomContextMenuItem[] {
+	const win = doc.defaultView;
+	const el =
+		target && typeof target === 'object' && 'tagName' in target ? (target as HTMLElement) : null;
+	const isEditable = Boolean(
+		el &&
+			(el.tagName === 'INPUT' ||
+				el.tagName === 'TEXTAREA' ||
+				el.isContentEditable ||
+				(typeof el.closest === 'function' && el.closest('[contenteditable="true"]')))
+	);
+	const selectedText =
+		(typeof win?.getSelection === 'function' ? win.getSelection()?.toString() : '') || '';
+	const hasSelection = selectedText.length > 0;
+
+	const exec = (cmd: string): void => {
+		try {
+			if (typeof doc.execCommand === 'function') {
+				doc.execCommand(cmd);
+			}
+		} catch {
+			// Ignore unsupported execCommand calls.
+		}
+	};
+
+	return [
+		{ label: 'Cut', disabled: !isEditable || !hasSelection, onSelect: () => exec('cut') },
+		{
+			label: 'Copy',
+			disabled: !hasSelection,
+			onSelect: () => {
+				if (selectedText && typeof win?.navigator?.clipboard?.writeText === 'function') {
+					void win.navigator.clipboard.writeText(selectedText).catch(() => exec('copy'));
+				} else {
+					exec('copy');
+				}
+			},
+		},
+		{
+			label: 'Paste',
+			disabled: !isEditable,
+			onSelect: () => {
+				if (typeof win?.navigator?.clipboard?.readText === 'function' && el) {
+					void win.navigator.clipboard
+						.readText()
+						.then((txt) => {
+							if (!txt) return;
+							if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+								const inp = el as HTMLInputElement | HTMLTextAreaElement;
+								const start = inp.selectionStart ?? inp.value.length;
+								const end = inp.selectionEnd ?? inp.value.length;
+								inp.value = inp.value.slice(0, start) + txt + inp.value.slice(end);
+								inp.dispatchEvent(new Event('input', { bubbles: true }));
+							} else {
+								exec('insertText');
+							}
+						})
+						.catch(() => exec('paste'));
+				} else {
+					exec('paste');
+				}
+			},
+		},
+		{ separator: true },
+		{ label: 'Select All', onSelect: () => exec('selectAll') },
+	];
+}
+
+export function installCustomContextMenuGuard(targetDoc: Document): () => void {
+	if (guardedContextMenuDocs.has(targetDoc)) {
+		return () => {};
+	}
+	guardedContextMenuDocs.add(targetDoc);
+	const onContextMenu = (ev: Event): void => {
+		if (ev.defaultPrevented) return;
+		ev.preventDefault();
+		const me = ev as MouseEvent;
+		const items = buildStandardEditContextMenuItems(targetDoc, ev.target);
+		showCustomContextMenu(targetDoc, me.clientX ?? 8, me.clientY ?? 8, items);
+	};
+	targetDoc.addEventListener('contextmenu', onContextMenu);
+	return () => {
+		targetDoc.removeEventListener('contextmenu', onContextMenu);
+		dismissCustomContextMenu(targetDoc);
+		guardedContextMenuDocs.delete(targetDoc);
+	};
+}
 
 export function buildEditionCursorStylesheet(vars: EditionCursorCssVars): string {
 	return [
@@ -1006,6 +1260,15 @@ const KNOWN_VAB_BUNDLE_PRESETS: readonly KnownVabBundlePreset[] = Object.freeze(
 		guestPath: 'C:\\Program Files\\IDA Free\\idag.exe',
 		aliases: ['vapp-idafree', 'ida free', 'idafree', 'idag', 'idag.exe'],
 	}),
+	Object.freeze({
+		id: 'vapp-audacity',
+		title: 'Audacity',
+		iconUrl: '/icons/windows-real/apps/vapp-audacity.png',
+		defaultWidth: 940,
+		defaultHeight: 620,
+		guestPath: 'C:\\Program Files\\Audacity\\audacity.exe',
+		aliases: ['vapp-audacity', 'audacity', 'audacity.exe'],
+	}),
 ]);
 
 function formatVabBundleTitle(bundleId: string): string {
@@ -1087,6 +1350,60 @@ export function resolveElectronWindowsApp(appIdOrCommand: string): ElectronWindo
 		}
 	}
 	return resolveVabBundleApp(raw);
+}
+
+export function computeElectronResizeBounds(
+	start: WindowBounds,
+	dir: ResizeDirection,
+	dx: number,
+	dy: number,
+	viewportWidth: number,
+	viewportHeight: number,
+	taskbarHeight: number,
+	minWidth: number,
+	minHeight: number
+): WindowBounds {
+	const anchorLeft = Math.round(start.x);
+	const anchorTop = Math.round(start.y);
+	const startW = Math.max(1, Math.round(start.width));
+	const startH = Math.max(1, Math.round(start.height));
+	const anchorRight = anchorLeft + startW;
+	const anchorBottom = anchorTop + startH;
+
+	const effMinW = Math.min(startW, Math.max(1, Math.round(minWidth)));
+	const effMinH = Math.min(startH, Math.max(1, Math.round(minHeight)));
+	const vpW = Math.max(effMinW, Math.round(viewportWidth));
+	const maxBottom = Math.max(effMinH, Math.round(viewportHeight - taskbarHeight));
+
+	const minLeft = Math.min(0, anchorLeft);
+	const minTop = Math.min(0, anchorTop);
+	const maxRight = Math.max(vpW, anchorRight);
+	const maxBottomLimit = Math.max(maxBottom, anchorBottom);
+
+	let left = anchorLeft;
+	let top = anchorTop;
+	let right = anchorRight;
+	let bottom = anchorBottom;
+
+	if (dir.includes('e')) {
+		right = Math.min(maxRight, Math.max(anchorLeft + effMinW, Math.round(anchorRight + dx)));
+	}
+	if (dir.includes('s')) {
+		bottom = Math.min(maxBottomLimit, Math.max(anchorTop + effMinH, Math.round(anchorBottom + dy)));
+	}
+	if (dir.includes('w')) {
+		left = Math.max(minLeft, Math.min(anchorRight - effMinW, Math.round(anchorLeft + dx)));
+	}
+	if (dir.includes('n')) {
+		top = Math.max(minTop, Math.min(anchorBottom - effMinH, Math.round(anchorTop + dy)));
+	}
+
+	return {
+		x: left,
+		y: top,
+		width: right - left,
+		height: bottom - top,
+	};
 }
 
 export function clampWindowBounds(
@@ -2386,6 +2703,10 @@ export class ElectronWindowsHost {
 				return;
 			}
 			injectWindowsCursorIntoIframe(iframe, win.editionId, win.cursorVars);
+			if (loadedDoc) {
+				const cleanupCtx = installCustomContextMenuGuard(loadedDoc);
+				win.cleanupFns.push(cleanupCtx);
+			}
 		};
 		iframe.addEventListener('load', applyIframeCursor);
 		win.cleanupFns.push(() => {
@@ -2871,6 +3192,44 @@ export class ElectronWindowsHost {
 			.catch(() => {
 				// Fallback edition cursor vars are already applied synchronously.
 			});
+
+		// Suppress native browser context menus on .vbe-window (show Titlebar or Edit menu).
+		const onWindowContextMenu = (ev: Event): void => {
+			if (ev.defaultPrevented) return;
+			ev.preventDefault();
+			const me = ev as MouseEvent;
+			const target = ev.target as Node | null;
+			const inTitlebar = Boolean(
+				target && typeof titlebar.contains === 'function' && titlebar.contains(target)
+			);
+			const items: CustomContextMenuItem[] = inTitlebar
+				? [
+						{
+							label: 'Restore',
+							disabled: !managed.maximized && !managed.minimized,
+							onSelect: () => this.restoreWindow(winId),
+						},
+						{
+							label: 'Minimize',
+							disabled: managed.minimized,
+							onSelect: () => this.minimizeWindow(winId),
+						},
+						{
+							label: 'Maximize',
+							disabled: managed.maximized,
+							onSelect: () => this.toggleMaximizeWindow(winId),
+						},
+						{ separator: true },
+						{ label: 'Close', onSelect: () => this.closeWindow(winId) },
+					]
+				: buildStandardEditContextMenuItems(this.doc, ev.target);
+			showCustomContextMenu(this.doc, me.clientX ?? 8, me.clientY ?? 8, items);
+		};
+		el.addEventListener('contextmenu', onWindowContextMenu);
+		managed.cleanupFns.push(() => {
+			el.removeEventListener('contextmenu', onWindowContextMenu);
+			dismissCustomContextMenu(this.doc);
+		});
 
 		// Add 8-edge resize handles with edition-authentic resize cursor shapes.
 		for (const dir of RESIZE_DIRECTIONS) {
@@ -3529,32 +3888,17 @@ export class ElectronWindowsHost {
 			const dx = ev.clientX - startClientX;
 			const dy = ev.clientY - startClientY;
 			const { width: vpW, height: vpH } = this.getViewportSize();
-			const maxBottom = Math.max(win.spec.minHeight, vpH - win.metrics.taskbarHeight);
-
-			let left = start.x;
-			let top = start.y;
-			let right = start.x + start.width;
-			let bottom = start.y + start.height;
-
-			if (dir.includes('e')) {
-				right = Math.min(vpW, Math.max(left + win.spec.minWidth, start.x + start.width + dx));
-			}
-			if (dir.includes('s')) {
-				bottom = Math.min(maxBottom, Math.max(top + win.spec.minHeight, start.y + start.height + dy));
-			}
-			if (dir.includes('w')) {
-				left = Math.max(0, Math.min(right - win.spec.minWidth, start.x + dx));
-			}
-			if (dir.includes('n')) {
-				top = Math.max(0, Math.min(bottom - win.spec.minHeight, start.y + dy));
-			}
-
-			win.bounds = {
-				x: Math.round(left),
-				y: Math.round(top),
-				width: Math.round(right - left),
-				height: Math.round(bottom - top),
-			};
+			win.bounds = computeElectronResizeBounds(
+				start,
+				dir,
+				dx,
+				dy,
+				vpW,
+				vpH,
+				win.metrics.taskbarHeight,
+				win.spec.minWidth,
+				win.spec.minHeight
+			);
 			this.applyBounds(win);
 		};
 

@@ -2731,8 +2731,9 @@ impl Win2kXpTaskMgrRecomp {
             }
         }
 
-        // Draw bottom status bar with the 3 authentic panes.
-        let sb_y = (height as i32 - 18).max(0);
+        // Draw bottom status bar with the 3 authentic weighted panes + 16px resize-grip inset.
+        let sb_h = 20;
+        let sb_y = (height as i32 - sb_h).max(0);
         blit_fill(
             &mut frame,
             w,
@@ -2741,23 +2742,55 @@ impl Win2kXpTaskMgrRecomp {
                 x: 0,
                 y: sb_y,
                 w: width as i32,
-                h: 18,
+                h: sb_h,
             },
             [0xD4, 0xD0, 0xC8, 0xFF],
         );
+        blit_fill(
+            &mut frame,
+            w,
+            h,
+            PxRect {
+                x: 0,
+                y: sb_y,
+                w: width as i32,
+                h: 1,
+            },
+            [0x80, 0x80, 0x80, 0xFF],
+        );
         let (p0, p1, p2) = self.status_bar_text();
-        let pane_w = (width as i32 / 3).max(40);
-        for (idx, text) in [&p0, &p1, &p2].into_iter().enumerate() {
-            let x = idx as i32 * pane_w + 6;
+        let usable_w = (width as i32 - 16).max(120);
+        let w0 = (usable_w * 25 / 100).max(52);
+        let w1 = (usable_w * 25 / 100).max(52);
+        let panes = [
+            (0, w0, &p0),
+            (w0, w1, &p1),
+            (w0 + w1, (usable_w - w0 - w1).max(60), &p2),
+        ];
+        for (px, pw, text) in panes {
+            if px > 0 {
+                blit_fill(
+                    &mut frame,
+                    w,
+                    h,
+                    PxRect {
+                        x: px,
+                        y: sb_y + 3,
+                        w: 1,
+                        h: sb_h - 6,
+                    },
+                    [0xA0, 0xA0, 0xA0, 0xFF],
+                );
+            }
             draw_text_rgba32(
                 &mut frame,
                 w,
-                x,
-                sb_y + 3,
+                px + 6,
+                sb_y + 4,
                 text,
                 [0x00, 0x00, 0x00, 0xFF],
                 TextStyle::regular(11.0),
-                ((idx as i32 + 1) * pane_w - 4).min(width as i32),
+                (px + pw - 4).min(width as i32 - 16),
             );
         }
 
@@ -2819,6 +2852,15 @@ fn draw_scrolling_graph(buf: &mut [u8], w: usize, h: usize, r: PxRect, samples: 
         let bh = ((inner_h as f32) * val.clamp(0.0, 100.0) / 100.0).round() as i32;
         let ty = r.y + r.h - 2 - bh.clamp(1, inner_h);
         blit_fill(buf, w, h, PxRect { x: r.x + 2 + px as i32, y: ty, w: 1, h: 2 }, line_col);
+    }
+    // Crisp 100% / 0% scale labels strictly inside the black graph frame (zero border clipping).
+    if r.w >= 48 && r.h >= 28 {
+        let lbl_col = [0xFF, 0xFF, 0x00, 0xFF];
+        let style = TextStyle::regular(9.0);
+        let rx = (r.x + r.w - 28).max(r.x + 3);
+        draw_text_rgba32(buf, w, rx, r.y + 3, "100%", lbl_col, style, r.x + r.w - 2);
+        let bot_y = (r.y + r.h - 12).max(r.y + 14);
+        draw_text_rgba32(buf, w, (r.x + r.w - 18).max(r.x + 3), bot_y, "0%", lbl_col, style, r.x + r.w - 2);
     }
 }
 

@@ -752,4 +752,71 @@ mod tests {
         assert_eq!(st.active_menu, None);
         assert_eq!(st.hovered_dropdown_item, None);
     }
+
+    #[test]
+    fn notepad_file_new_open_save_saveas_and_edit_find_replace_goto_end_to_end() {
+        let mut st = NotepadState::new();
+        st.replace_selection_text("alpha beta\r\ngamma alpha\r\ndelta alpha");
+        assert!(st.modified);
+
+        // File -> Save on untitled opens SaveAs dialog; complete_save_as appends .txt and clears modified.
+        assert!(np_command(&mut st, M_SAVE, SAMPLE_TIME));
+        assert!(matches!(st.pending_dialog, Some(DialogRequest::SaveAs { .. })));
+        let saved_bytes = st.complete_save_as("C:\\Users\\user\\notes", NpFileType::FtUtf8);
+        assert_eq!(st.file_name, "C:\\Users\\user\\notes.txt");
+        assert!(!st.modified);
+        assert!(!st.untitled);
+        assert!(st.pending_dialog.is_none());
+
+        // Edit -> Find / Find Next / Replace / Replace All / Go To
+        st.set_selection(0, 0);
+        assert!(np_command(&mut st, M_FIND, SAMPLE_TIME));
+        assert!(st.submit_find_next("alpha", false, false));
+        assert_eq!(st.selected_text(), "alpha");
+
+        assert!(np_command(&mut st, M_REPLACE, SAMPLE_TIME));
+        let replaced = st.submit_replace("alpha", "OMEGA", false, true);
+        assert_eq!(replaced, 3);
+        assert!(st.text.contains("OMEGA beta"));
+        assert!(!st.text.contains("alpha"));
+
+        // Edit -> Go To line 3 updates caret and clears dialog
+        assert!(np_command(&mut st, M_GOTO, SAMPLE_TIME));
+        assert!(matches!(st.pending_dialog, Some(DialogRequest::Goto { .. })));
+        assert!(st.submit_goto_dialog("3").is_ok());
+        assert!(st.pending_dialog.is_none());
+        assert_eq!(st.status_line, 3);
+
+        // File -> New on dirty untitled with SaveChangesPrompt -> Yes -> SaveAs completes deferred New
+        // and resets status bar to Ln 1, Col 1.
+        st.untitled = true;
+        st.modified = true;
+        assert!(np_command(&mut st, M_NEW, SAMPLE_TIME));
+        assert!(matches!(
+            st.pending_dialog,
+            Some(DialogRequest::SaveChangesPrompt {
+                action: PendingAction::New,
+                ..
+            })
+        ));
+        assert!(!st.resolve_save_prompt(PromptResponse::Yes));
+        assert!(matches!(st.pending_dialog, Some(DialogRequest::SaveAs { .. })));
+        let _ = st.complete_save_as("C:\\Users\\user\\draft", NpFileType::FtAnsi);
+        assert!(st.untitled);
+        assert!(st.text.is_empty());
+        assert_eq!(st.status_line, 1);
+        assert_eq!(st.status_col, 1);
+
+        // File -> Open reloads saved_bytes cleanly
+        assert!(np_command(&mut st, M_OPEN, SAMPLE_TIME));
+        assert!(matches!(st.pending_dialog, Some(DialogRequest::OpenFile)));
+        assert!(st.load_bytes(
+            "C:\\Users\\user\\notes.txt",
+            &saved_bytes,
+            NpFileType::FtUnknown,
+            SAMPLE_TIME
+        ));
+        assert!(st.text.contains("alpha beta"));
+        assert!(!st.modified);
+    }
 }

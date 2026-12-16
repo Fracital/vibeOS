@@ -564,10 +564,14 @@ impl WinXpCmdRecomp {
         sh.ftype_map.insert("cmdfile".to_string(), "\"%1\" %*".to_string());
 
         sh.mkdir_p("C:\\");
+        sh.mkdir_p("C:\\Program Files");
         sh.mkdir_p("C:\\WINDOWS");
         sh.mkdir_p("C:\\WINDOWS\\system32");
         sh.mkdir_p("C:\\Documents and Settings");
         sh.mkdir_p("C:\\Documents and Settings\\user");
+        sh.mkdir_p("C:\\Documents and Settings\\user\\Desktop");
+        sh.mkdir_p("C:\\Documents and Settings\\user\\My Documents");
+        sh.mkdir_p("C:\\Documents and Settings\\user\\Downloads");
         sh.write_file(
             "C:\\WINDOWS\\system32\\cmd.exe",
             b"MZ\x90\x00".to_vec(),
@@ -1701,8 +1705,21 @@ impl WinXpCmdRecomp {
         if s.len() >= 2 && s[..2].eq_ignore_ascii_case("/D") {
             s = s[2..].trim();
         }
-        let target = unquote(s);
-        let resolved = self.resolve_path(target);
+        let target_raw = unquote(s);
+        let home = self
+            .get_env("USERPROFILE")
+            .unwrap_or_else(|| "C:\\Documents and Settings\\user".to_string());
+        let expanded = if target_raw == "~" {
+            home
+        } else if let Some(rest) = target_raw
+            .strip_prefix("~/")
+            .or_else(|| target_raw.strip_prefix("~\\"))
+        {
+            format!("{home}\\{rest}")
+        } else {
+            target_raw.to_string()
+        };
+        let resolved = self.resolve_path(&expanded);
         if self.is_dir(&resolved) {
             let key = resolved.to_ascii_uppercase();
             if let Some((canon, _)) = self.vfs.get(&key) {

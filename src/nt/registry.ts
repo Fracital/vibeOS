@@ -335,6 +335,73 @@ export class NtRegistry {
 			type: RegValueType.REG_DWORD,
 			data: 0,
 		});
+		// Pre-seed standard Windows audio/multimedia, shell folders, and Audacity/wxWidgets registry keys.
+		this.setValue('HKCU\\Software\\Audacity\\Audacity', 'Initialized', {
+			type: RegValueType.REG_DWORD,
+			data: 1,
+		});
+		this.setValue('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32', 'wave', {
+			type: RegValueType.REG_SZ,
+			data: 'wdmaud.drv',
+		});
+		this.setValue('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32', 'mixer', {
+			type: RegValueType.REG_SZ,
+			data: 'wdmaud.drv',
+		});
+		this.setValue('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32', 'midi', {
+			type: RegValueType.REG_SZ,
+			data: 'wdmaud.drv',
+		});
+		this.setValue('HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32', 'aux', {
+			type: RegValueType.REG_SZ,
+			data: 'wdmaud.drv',
+		});
+		this.setValue('HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Multimedia\\Audio', 'DefaultPlayback', {
+			type: RegValueType.REG_SZ,
+			data: 'Speakers (vibeOS Audio)',
+		});
+		this.setValue('HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Multimedia\\Audio', 'DefaultCapture', {
+			type: RegValueType.REG_SZ,
+			data: 'Microphone (vibeOS Audio)',
+		});
+		const shellFoldersKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders';
+		this.setValue(shellFoldersKey, 'AppData', {
+			type: RegValueType.REG_SZ,
+			data: 'C:\\Users\\user\\AppData\\Roaming',
+		});
+		this.setValue(shellFoldersKey, 'Local AppData', {
+			type: RegValueType.REG_SZ,
+			data: 'C:\\Users\\user\\AppData\\Local',
+		});
+		this.setValue(shellFoldersKey, 'Personal', {
+			type: RegValueType.REG_SZ,
+			data: 'C:\\Users\\user\\Documents',
+		});
+		this.setValue(shellFoldersKey, 'Desktop', {
+			type: RegValueType.REG_SZ,
+			data: 'C:\\Users\\user\\Desktop',
+		});
+		const userShellFoldersKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders';
+		this.setValue(userShellFoldersKey, 'AppData', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: '%USERPROFILE%\\AppData\\Roaming',
+		});
+		this.setValue(userShellFoldersKey, 'Local AppData', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: '%USERPROFILE%\\AppData\\Local',
+		});
+		this.setValue(userShellFoldersKey, 'Personal', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: '%USERPROFILE%\\Documents',
+		});
+		this.setValue(userShellFoldersKey, 'Desktop', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: '%USERPROFILE%\\Desktop',
+		});
+		this.setValue('HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders', 'Common AppData', {
+			type: RegValueType.REG_SZ,
+			data: 'C:\\ProgramData',
+		});
 
 		this.setValue('HKCR\\.txt', '', { type: RegValueType.REG_SZ, data: 'txtfile' });
 		this.setValue('HKCR\\txtfile\\shell\\open\\command', '', {

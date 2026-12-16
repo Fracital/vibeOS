@@ -778,6 +778,7 @@ export interface Win32WindowSnapshot {
 	listView?: Win32ListViewSnapshot;
 	treeView?: Win32TreeViewSnapshot;
 	statusParts?: string[];
+	statusPartWidths?: number[];
 	listItems?: string[];
 	selectedIndex?: number;
 	trackbar?: Win32TrackbarSnapshot;
@@ -1055,6 +1056,7 @@ export interface GuestWindow {
 	listView?: Win32ListViewSnapshot;
 	treeView?: Win32TreeViewSnapshot & { nextItemHandle: number };
 	statusParts?: string[];
+	statusPartWidths?: number[];
 	listItems?: string[];
 	listItemData?: number[];
 	selectedIndex?: number;
@@ -2005,6 +2007,7 @@ export class Win32HleSubsystem {
 	interactiveMode = false;
 	waitingForMessage = false;
 	waitingForConsoleInput = false;
+	private consecutiveEmptyPeeks = 0;
 	sleepUntilMs = 0;
 	waitHandleCount = 0;
 	private onWake: (() => void) | null = null;
@@ -4174,6 +4177,7 @@ export class Win32HleSubsystem {
 						}
 					: {}),
 				...(w.statusParts ? { statusParts: [...w.statusParts] } : {}),
+				...(w.statusPartWidths ? { statusPartWidths: [...w.statusPartWidths] } : {}),
 				...(w.listItems ? { listItems: [...w.listItems] } : {}),
 				...(w.selectedIndex !== undefined ? { selectedIndex: w.selectedIndex } : {}),
 				...(w.trackbar ? { trackbar: { ...w.trackbar } } : {}),
@@ -14199,15 +14203,24 @@ export class Win32HleSubsystem {
 									ptX: this.cursorX,
 									ptY: this.cursorY,
 								};
+								this.consecutiveEmptyPeeks = 0;
 								this.writeMsgStruct(lpMsg, paintMsg, this.isX64Cpu(cpu));
 								this.returnStdcall(cpu, 1, 5);
 								return;
 							}
 						}
 					}
+					this.consecutiveEmptyPeeks++;
+					// Prevent PeekMessage spin-loops (e.g. explorer.exe idle pumps) from burning
+					// 100% CPU: yield the rest of the frame after 16 consecutive empty polls.
+					if (this.consecutiveEmptyPeeks >= 16) {
+						this.waitingForMessage = true;
+						this.consecutiveEmptyPeeks = 0;
+					}
 					this.returnStdcall(cpu, 0, 5);
 					return;
 				}
+				this.consecutiveEmptyPeeks = 0;
 				const msg = (wRemoveMsg & 1) !== 0 ? this.messageQueue.shift()! : this.messageQueue[0];
 				this.writeMsgStruct(lpMsg, msg, this.isX64Cpu(cpu));
 				this.returnStdcall(cpu, 1, 5);
@@ -20004,9 +20017,33 @@ export class Win32HleSubsystem {
 					return col ? col.width : 0;
 				}
 				case 0x101e: { // LVM_SETCOLUMNWIDTH
-					const col = win.listView.columns[wParam | 0];
+					const colIdx = wParam | 0;
+					const col = win.listView.columns[colIdx];
 					if (!col) return 0;
-					if ((lParam | 0) > 0) col.width = lParam | 0;
+					const reqWidth = lParam | 0;
+					if (reqWidth > 0) {
+						col.width = reqWidth;
+					} else if (reqWidth === -1 /* LVSCW_AUTOSIZE */ || reqWidth === -2 /* LVSCW_AUTOSIZE_USEHEADER */) {
+						const hdc = this.gdi.createWindowDc(win.hwnd, win.surface);
+						const fontHandle = win.fontHandle || ((0x8000_0000 | 17 /* DEFAULT_GUI_FONT */) >>> 0);
+						this.gdi.selectObject(hdc, fontHandle);
+						let bestW = 24;
+						if (reqWidth === -2 && col.text) {
+							bestW = Math.max(bestW, this.gdi.getTextExtent(hdc, col.text).cx + 16);
+						}
+						for (const row of win.listView.rows) {
+							const cell = row[colIdx];
+							if (cell) bestW = Math.max(bestW, this.gdi.getTextExtent(hdc, cell).cx + 16);
+						}
+						this.gdi.deleteDc(hdc);
+						if (reqWidth === -2 && colIdx === win.listView.columns.length - 1) {
+							let usedW = 0;
+							for (let i = 0; i < colIdx; i++) usedW += win.listView.columns[i].width;
+							bestW = Math.max(bestW, win.width - usedW - 4);
+						}
+						col.width = Math.max(24, bestW);
+					}
+					this.emitWindowTree();
 					return 1;
 				}
 				case 0x1015: { // LVM_REDRAWITEMS
@@ -20217,9 +20254,16 @@ export class Win32HleSubsystem {
 				return 0;
 			}
 			if (msg === 0x0404 /* SB_SETPARTS */) {
-				const count = Math.max(0, Math.min(16, wParam | 0));
+				const count = Math.max(0, Math.min(256, wParam | 0));
 				while (win.statusParts.length < count) win.statusParts.push('');
 				win.statusParts.length = count;
+				const widths: number[] = [];
+				if (lParam !== 0 && count > 0) {
+					for (let i = 0; i < count; i++) {
+						widths.push(this.mem.readI32((lParam + i * 4) >>> 0));
+					}
+				}
+				win.statusPartWidths = widths.length > 0 ? widths : undefined;
 				this.emitWindowTree();
 				return 1;
 			}
@@ -20260,12 +20304,21 @@ export class Win32HleSubsystem {
 				return 1;
 			}
 			if (msg === 0x040a /* SB_GETRECT */) {
-				const part = Math.max(0, wParam | 0);
+				const part = wParam | 0;
+				const total = Math.max(1, win.statusParts.length);
+				if (part < 0 || part >= total) return 0;
 				if (lParam !== 0) {
-					const count = Math.max(1, win.statusParts.length);
-					const segW = Math.max(1, Math.floor(win.width / count));
-					const left = Math.min(win.width, part * segW);
-					const right = part === count - 1 ? win.width : Math.min(win.width, left + segW);
+					const stored = win.statusPartWidths;
+					let left: number;
+					let right: number;
+					if (stored && part < stored.length) {
+						left = part === 0 ? 0 : (stored[part - 1] < 0 ? win.width : Math.max(0, stored[part - 1]));
+						right = stored[part] < 0 ? win.width : Math.max(left, stored[part]);
+					} else {
+						const segW = Math.max(1, Math.floor(win.width / total));
+						left = Math.min(win.width, part * segW);
+						right = part === total - 1 ? win.width : Math.min(win.width, left + segW);
+					}
 					this.mem.writeU32(lParam + 0, left >>> 0);
 					this.mem.writeU32(lParam + 4, 0);
 					this.mem.writeU32(lParam + 8, right >>> 0);
@@ -20274,7 +20327,19 @@ export class Win32HleSubsystem {
 				return 1;
 			}
 			if (msg === 0x0406 /* SB_GETPARTS */) {
-				return Math.max(1, win.statusParts.length);
+				const total = Math.max(1, win.statusParts.length);
+				const maxOut = Math.max(0, Math.min(total, wParam | 0));
+				if (lParam !== 0 && maxOut > 0) {
+					const stored = win.statusPartWidths;
+					const segW = Math.max(1, Math.floor(win.width / total));
+					for (let i = 0; i < maxOut; i++) {
+						const rightEdge = stored && i < stored.length
+							? stored[i]
+							: (i === total - 1 ? -1 : Math.min(win.width, (i + 1) * segW));
+						this.mem.writeU32((lParam + i * 4) >>> 0, rightEdge >>> 0);
+					}
+				}
+				return total;
 			}
 			if (msg === 0x0407 /* SB_GETBORDERS */) {
 				// horizontal border 0, vertical border 2, gap between parts 2 (comctl32's defaults).
@@ -26067,8 +26132,8 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0, argc);
 					return;
 				}
-				// NT accepts one leading backslash under HKEY_CLASSES_ROOT
-				if (hKey >>> 0 === HKEY_CLASSES_ROOT && subKey.startsWith('\\')) subKey = subKey.slice(1);
+				// Normalize leading/trailing backslashes (wxWidgets/Audacity pass leading slashes)
+				subKey = subKey.replace(/^\\+|\\+$/g, '');
 				const fullPath = subKey ? `${basePath}\\${subKey}` : basePath;
 				const res = this.kernel.NtOpenKey(fullPath);
 				if (!ntSuccess(res.status)) {
@@ -26108,7 +26173,8 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0, argc);
 					return;
 				}
-				const fullPath = subKey ? `${basePath}\\${subKey}` : basePath;
+				const cleanSubKey = subKey.replace(/^\\+|\\+$/g, '');
+				const fullPath = cleanSubKey ? `${basePath}\\${cleanSubKey}` : basePath;
 				const res = this.kernel.NtCreateKey(fullPath);
 				if (!ntSuccess(res.status)) {
 					this.returnStdcall(cpu, 87, argc); // ERROR_INVALID_PARAMETER

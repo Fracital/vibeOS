@@ -112,9 +112,9 @@ const W = 'winmm.dll';
 const MAPPER = 0xffff_ffff;
 const CALLBACK_EVENT = 0x0005_0000;
 
-test('winmm coverage: no capture, MIDI input, aux or joystick hardware', async () => {
+test('winmm coverage: virtual capture device plus no MIDI input, aux or joystick hardware', async () => {
 	const { call, mem } = await createSubsystem();
-	assert.equal((await call(W, 'waveInGetNumDevs')).eax, 0);
+	assert.equal((await call(W, 'waveInGetNumDevs')).eax, 1);
 	assert.equal((await call(W, 'midiInGetNumDevs')).eax, 0);
 	assert.equal((await call(W, 'auxGetNumDevs')).eax, 0);
 	const ph = mem.heapAlloc(4, true);
@@ -122,11 +122,16 @@ test('winmm coverage: no capture, MIDI input, aux or joystick hardware', async (
 	const fmt = mem.heapAlloc(18, true);
 	const r = await call(W, 'waveInOpen', [ph, 0, fmt, 0, 0, 0]);
 	assert.equal(r.popped, 24);
-	assert.equal(r.eax, 2); // MMSYSERR_BADDEVICEID
+	assert.equal(r.eax, 0); // MMSYSERR_NOERROR
+	const hwi = mem.readU32(ph);
+	assert.ok(hwi !== 0);
+	assert.equal((await call(W, 'waveInClose', [hwi])).eax, 0);
+	assert.equal((await call(W, 'waveInOpen', [ph, 1, fmt, 0, 0, 0])).eax, 2); // MMSYSERR_BADDEVICEID
 	assert.equal(mem.readU32(ph), 0);
-	assert.equal((await call(W, 'waveInOpen', [ph, MAPPER, fmt, 0, 0, 0])).eax, 6); // MMSYSERR_NODRIVER
+	assert.equal((await call(W, 'waveInOpen', [ph, MAPPER, fmt, 0, 0, 1])).eax, 0); // WAVE_FORMAT_QUERY
 	const caps = mem.heapAlloc(128, true);
-	assert.equal((await call(W, 'waveInGetDevCapsA', [0, caps, 48])).eax, 2);
+	assert.equal((await call(W, 'waveInGetDevCapsA', [0, caps, 48])).eax, 0);
+	assert.equal((await call(W, 'waveInGetDevCapsA', [1, caps, 48])).eax, 2);
 	assert.equal((await call(W, 'waveInClose', [0x99])).eax, 5);
 	assert.equal((await call(W, 'midiInOpen', [ph, 0, 0, 0, 0])).eax, 2);
 	assert.equal((await call(W, 'auxGetDevCapsW', [0, caps, 80])).eax, 2);

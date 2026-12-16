@@ -441,8 +441,12 @@ impl Default for VirtualFs {
         );
         for dir in [
             "C:\\",
+            "C:\\Program Files",
             "C:\\Users",
             "C:\\Users\\user",
+            "C:\\Users\\user\\Desktop",
+            "C:\\Users\\user\\Documents",
+            "C:\\Users\\user\\Downloads",
             "C:\\Users\\user\\AppData",
             "C:\\Users\\user\\AppData\\Local",
             "C:\\Users\\user\\AppData\\Local\\Temp",
@@ -1990,7 +1994,17 @@ impl CmdWin10 {
             self.last_ret_code = 0;
             return;
         }
-        let resolved = self.fs.resolve(&self.cwd, target);
+        let home = self
+            .get_env("USERPROFILE")
+            .unwrap_or_else(|| "C:\\Users\\user".to_string());
+        let expanded = if target == "~" {
+            home
+        } else if let Some(sub) = target.strip_prefix("~/").or_else(|| target.strip_prefix("~\\")) {
+            format!("{home}\\{sub}")
+        } else {
+            target.to_string()
+        };
+        let resolved = self.fs.resolve(&self.cwd, &expanded);
         let cur_drive = self.cwd.chars().next().unwrap_or('C').to_ascii_uppercase();
         let new_drive = resolved.chars().next().unwrap_or('C').to_ascii_uppercase();
         if !self.fs.is_dir(&resolved) {

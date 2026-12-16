@@ -626,16 +626,17 @@ test('real-EXE primary path normalizes Rust pointer action, Set-1 scancodes, and
 	}
 });
 
-test('explorer.exe and dwm.exe use 1:1 Rust ports as primary (zero x86 worker spawn) while user EXEs remain real-EXE primary', async () => {
-	assert.equal(RUST_PORT_PRIMARY_SHELL_EXES.has('explorer.exe'), true);
+test('dwm.exe stays Rust compositor primary while explorer.exe and all user EXEs run as real-EXE primary', async () => {
 	assert.equal(RUST_PORT_PRIMARY_SHELL_EXES.has('dwm.exe'), true);
+	assert.equal(RUST_PORT_PRIMARY_SHELL_EXES.has('explorer.exe'), false);
 
-	assert.equal(isRustPortPrimaryExe('explorer.exe'), true);
-	assert.equal(isRustPortPrimaryExe('C:\\Windows\\EXPLORER.EXE'), true);
 	assert.equal(isRustPortPrimaryExe('dwm.exe'), true);
 	assert.equal(isRustPortPrimaryExe('C:\\Windows\\System32\\DWM.EXE'), true);
+	assert.equal(isRustPortPrimaryExe('explorer.exe'), false);
+	assert.equal(isRustPortPrimaryExe('C:\\Windows\\EXPLORER.EXE'), false);
 
 	for (const userExe of [
+		'explorer.exe',
 		'notepad.exe',
 		'calc.exe',
 		'mspaint.exe',
@@ -670,19 +671,165 @@ test('explorer.exe and dwm.exe use 1:1 Rust ports as primary (zero x86 worker sp
 		},
 	});
 
-	// Open events for explorer.exe and dwm.exe must NOT spawn x86 workers.
-	coExec.handleEvent({ type: 'open', winId: 101, exe: 'explorer.exe', edition: 'win11', width: 800, height: 560 });
+	// Open event for dwm.exe must NOT spawn an x86 worker.
 	coExec.handleEvent({ type: 'open', winId: 102, exe: 'dwm.exe', edition: 'win11', width: 1024, height: 768 });
 	await new Promise((r) => setTimeout(r, 10));
 	assert.deepEqual(spawned, []);
 	assert.equal(coExec.getActiveSessions().size, 0);
 
-	// Open events for real user apps (notepad.exe, calc.exe) still spawn x86 workers as primary.
+	// Open events for explorer.exe, notepad.exe, and calc.exe spawn real x86 workers as primary.
+	coExec.handleEvent({ type: 'open', winId: 101, exe: 'explorer.exe', edition: 'winxp', width: 800, height: 560 });
 	coExec.handleEvent({ type: 'open', winId: 103, exe: 'notepad.exe', edition: 'winxp', width: 640, height: 480 });
 	coExec.handleEvent({ type: 'open', winId: 104, exe: 'calc.exe', edition: 'winxp', width: 320, height: 300 });
 	await new Promise((r) => setTimeout(r, 20));
-	assert.deepEqual(spawned, ['notepad.exe', 'calc.exe']);
-	assert.equal(coExec.getActiveSessions().size, 2);
+	assert.deepEqual(spawned, ['explorer.exe', 'notepad.exe', 'calc.exe']);
+	assert.equal(coExec.getActiveSessions().size, 3);
 
 	coExec.dispose();
+});
+
+test('explorer CPU optimizations: adaptive idle backoff, framebuffer dedup hash, and WM_MOUSEMOVE/WM_SIZE coalescing', async () => {
+	const { computeAdaptiveIdleBackoffMs, computeFramebufferHash } = await import('../../nt/x86hle/runner.ts');
+	const { coalesceHostInputs } = await import('../win32SessionWorker.ts');
+
+	// 1. Adaptive idle backoff: 16ms -> 50ms -> 100ms, resetting immediately on wake (0 idle frames).
+	assert.equal(computeAdaptiveIdleBackoffMs(0, 16), 16);
+	assert.equal(computeAdaptiveIdleBackoffMs(2, 16), 16);
+	assert.equal(computeAdaptiveIdleBackoffMs(3, 16), 50);
+	assert.equal(computeAdaptiveIdleBackoffMs(8, 16), 50);
+	assert.equal(computeAdaptiveIdleBackoffMs(9, 16), 100);
+	assert.equal(computeAdaptiveIdleBackoffMs(50, 16), 100);
+
+	// 2. Framebuffer FNV-1a dedup hash: unchanged frame matches; pixel or size change differs.
+	const fb1 = new Uint8ClampedArray(64 * 64 * 4);
+	fb1.fill(0xff);
+	const fb2 = new Uint8ClampedArray(fb1);
+	assert.equal(computeFramebufferHash(fb1, 64, 64), computeFramebufferHash(fb2, 64, 64));
+	fb2[fb2.length - 4] = 0x10; // mutate bottom-right pixel
+	assert.notEqual(computeFramebufferHash(fb1, 64, 64), computeFramebufferHash(fb2, 64, 64));
+	assert.notEqual(computeFramebufferHash(fb1, 64, 64), computeFramebufferHash(fb1, 64, 63));
+
+	// 3. Input coalescing collapses consecutive moves & resizes on same HWND while preserving clicks.
+	const q = [];
+	coalesceHostInputs(q, { type: 'mouse-event', hwnd: 1, kind: 'move', x: 10, y: 10, buttons: 0 });
+	coalesceHostInputs(q, { type: 'mouse-event', hwnd: 1, kind: 'move', x: 20, y: 25, buttons: 0 });
+	coalesceHostInputs(q, { type: 'mouse-event', hwnd: 1, kind: 'move', x: 30, y: 40, buttons: 0 });
+	assert.equal(q.length, 1);
+	assert.equal(q[0].x, 30);
+	assert.equal(q[0].y, 40);
+
+	coalesceHostInputs(q, { type: 'mouse-event', hwnd: 1, kind: 'down', x: 30, y: 40, buttons: 1 });
+	coalesceHostInputs(q, { type: 'resize-window', hwnd: 1, width: 700, height: 500 });
+	coalesceHostInputs(q, { type: 'resize-window', hwnd: 1, width: 820, height: 610 });
+	assert.equal(q.length, 3);
+	assert.equal(q[1].kind, 'down');
+	assert.equal(q[2].width, 820);
+	assert.equal(q[2].height, 610);
+});
+
+test('all 22 core Windows EXEs resolve to real .vab bundles cross-compatible across all 5 editions', () => {
+	const all22 = [
+		'explorer.exe',
+		'iexplore.exe',
+		'msedge.exe',
+		'notepad.exe',
+		'calc.exe',
+		'mspaint.exe',
+		'wordpad.exe',
+		'regedit.exe',
+		'taskmgr.exe',
+		'cmd.exe',
+		'powershell.exe',
+		'winmine.exe',
+		'sol.exe',
+		'charmap.exe',
+		'sndvol32.exe',
+		'winver.exe',
+		'dxdiag.exe',
+		'snippingtool.exe',
+		'osk.exe',
+		'mplay32.exe',
+		'spider.exe',
+		'freecell.exe',
+	];
+	for (const edition of ['winxp', 'win7', 'win81', 'win10', 'win11']) {
+		for (const exe of all22) {
+			const resolved = resolveExeBundle(exe, undefined, edition, realBundleIndex);
+			assert.ok(resolved, `expected real .vab bundle for ${exe} on ${edition}`);
+			const diskPath = join(publicDir, resolved.entry.url.replace(/^\/+/, ''));
+			assert.equal(existsSync(diskPath), true, `missing .vab on disk for ${exe} on ${edition}: ${diskPath}`);
+		}
+	}
+	assert.equal(
+		resolveExeBundle('msedge.exe', undefined, 'win11', realBundleIndex)?.bundleKey,
+		'vapp-internet-explorer@win2k',
+	);
+	assert.equal(
+		resolveExeBundle('powershell.exe', undefined, 'win10', realBundleIndex)?.bundleKey,
+		'win11-powershell@win11',
+	);
+	assert.equal(
+		resolveExeBundle('snippingtool.exe', undefined, 'win11', realBundleIndex)?.bundleKey,
+		'win7-snippingtool@win7',
+	);
+});
+
+test('Audacity routes to real vapp-audacity@win2k and compositeWin32TreeFrame composites child HWNDs without stretching', async () => {
+	const { compositeWin32TreeFrame } = await import('./vibeExeCoExecutor.ts');
+	const { resolveVabBundleApp } = await import('./electronWindowsBridge.ts');
+
+	// Audacity resolves to real vapp-audacity in electronWindowsBridge and vapp-audacity@win2k in co-executor.
+	const vabSpec = resolveVabBundleApp('audacity.exe');
+	assert.ok(vabSpec, 'audacity.exe must resolve in resolveVabBundleApp');
+	assert.equal(vabSpec.id, 'vapp-audacity');
+	assert.equal(vabSpec.launchMode, 'vab-bundle');
+	for (const ed of ['winxp', 'win7', 'win81', 'win10', 'win11']) {
+		assert.equal(
+			resolveExeBundle('audacity.exe', undefined, ed, realBundleIndex)?.bundleKey,
+			'vapp-audacity@win2k',
+		);
+	}
+
+	// Primary 40x20 frame (gray #D4D0C8) + child 10x6 toolbar at (5, 4) (blue #0078D7).
+	const primaryRgba = new Uint8Array(40 * 20 * 4);
+	for (let i = 0; i < primaryRgba.length; i += 4) {
+		primaryRgba[i] = 0xd4;
+		primaryRgba[i + 1] = 0xd0;
+		primaryRgba[i + 2] = 0xc8;
+		primaryRgba[i + 3] = 255;
+	}
+	const childRgba = new Uint8Array(10 * 6 * 4);
+	for (let i = 0; i < childRgba.length; i += 4) {
+		childRgba[i] = 0x00;
+		childRgba[i + 1] = 0x78;
+		childRgba[i + 2] = 0xd7;
+		childRgba[i + 3] = 255;
+	}
+
+	const tree = [
+		{
+			hwnd: 0x1001,
+			width: 40,
+			height: 20,
+			visible: true,
+			children: [
+				{ hwnd: 0x1002, parentHwnd: 0x1001, x: 5, y: 4, width: 10, height: 6, visible: true },
+			],
+		},
+	];
+	const frames = new Map([
+		[0x1001, { width: 40, height: 20, rgba: primaryRgba }],
+		[0x1002, { width: 10, height: 6, rgba: childRgba }],
+	]);
+
+	const composited = compositeWin32TreeFrame(0x1001, tree, frames);
+	assert.ok(composited);
+	// Output dimensions MUST stay primary window 40x20 (never overwritten by 10x6 child).
+	assert.equal(composited.width, 40);
+	assert.equal(composited.height, 20);
+	// Pixel outside child (0, 0) remains primary gray #D4D0C8.
+	assert.deepEqual([...composited.rgba.subarray(0, 4)], [0xd4, 0xd0, 0xc8, 255]);
+	// Pixel inside child (7, 6) is composited blue #0078D7.
+	const hitOff = (6 * 40 + 7) * 4;
+	assert.deepEqual([...composited.rgba.subarray(hitOff, hitOff + 4)], [0x00, 0x78, 0xd7, 255]);
 });

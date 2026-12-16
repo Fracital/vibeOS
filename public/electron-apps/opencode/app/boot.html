@@ -84,6 +84,13 @@
           };
           setTimeout(deliverPort, 1500);
         }
+        if (!window.__vibeosCtxMenuGuardInstalled) {
+          window.__vibeosCtxMenuGuardInstalled = true;
+          document.addEventListener('contextmenu', function (ev) {
+            if (ev.defaultPrevented) return;
+            ev.preventDefault();
+          });
+        }
       })();
     </script>
     <script type="module" crossorigin src="./assets/main-CbKflU4N.js"></script>

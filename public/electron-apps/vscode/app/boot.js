@@ -301,3 +301,59 @@ boot().catch((err) => {
 		host.onReady();
 	}
 });
+(function () {
+	if (typeof document === 'undefined' || window.__vibeosCtxMenuGuardInstalled) return;
+	window.__vibeosCtxMenuGuardInstalled = true;
+	const MENU_CLS = 'vbe-context-menu';
+	const dismiss = () => {
+		document.querySelectorAll('.' + MENU_CLS).forEach((n) => n.remove());
+	};
+	document.addEventListener('contextmenu', (ev) => {
+		if (ev.defaultPrevented) return;
+		ev.preventDefault();
+		dismiss();
+		const host = document.body || document.documentElement;
+		if (!host) return;
+		const el = ev.target && ev.target.nodeType === 1 ? ev.target : null;
+		const editable = Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable));
+		const sel = (window.getSelection ? String(window.getSelection()) : '') || '';
+		const menu = document.createElement('div');
+		menu.className = MENU_CLS;
+		menu.setAttribute('role', 'menu');
+		menu.style.cssText = 'position:fixed;z-index:2147483647;min-width:148px;padding:4px;background:#252526;color:#cccccc;border:1px solid #454545;border-radius:5px;box-shadow:0 6px 18px rgba(0,0,0,0.35);font:12px/1.3 "Segoe UI",Tahoma,sans-serif;user-select:none;';
+		for (const it of [
+			{ label: 'Cut', disabled: !editable || !sel, cmd: 'cut' },
+			{ label: 'Copy', disabled: !sel, cmd: 'copy' },
+			{ label: 'Paste', disabled: !editable, cmd: 'paste' },
+			{ sep: true },
+			{ label: 'Select All', disabled: false, cmd: 'selectAll' },
+		]) {
+			if (it.sep) {
+				const sep = document.createElement('div');
+				sep.style.cssText = 'height:1px;margin:4px 6px;background:#454545;';
+				menu.appendChild(sep);
+				continue;
+			}
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.textContent = it.label;
+			btn.disabled = Boolean(it.disabled);
+			btn.style.cssText = 'display:block;width:100%;padding:5px 10px;border:0;border-radius:3px;background:transparent;text-align:left;font:inherit;cursor:default;color:' + (it.disabled ? '#6b6b6b' : '#cccccc') + ';';
+			btn.addEventListener('click', (e) => {
+				e.preventDefault();
+				e.stopPropagation();
+				dismiss();
+				try { document.execCommand(it.cmd); } catch (_) {}
+			});
+			menu.appendChild(btn);
+		}
+		menu.style.left = Math.max(4, Math.min(Math.round(ev.clientX || 8), Math.max(4, (window.innerWidth || 1024) - 164))) + 'px';
+		menu.style.top = Math.max(4, Math.min(Math.round(ev.clientY || 8), Math.max(4, (window.innerHeight || 640) - 160))) + 'px';
+		host.appendChild(menu);
+		const onDown = (e) => { if (!menu.contains(e.target)) { dismiss(); document.removeEventListener('pointerdown', onDown, true); } };
+		const onKey = (e) => { if (e.key === 'Escape') { dismiss(); document.removeEventListener('keydown', onKey, true); } };
+		document.addEventListener('pointerdown', onDown, true);
+		document.addEventListener('keydown', onKey, true);
+		window.addEventListener('blur', dismiss, { once: true });
+	});
+})();

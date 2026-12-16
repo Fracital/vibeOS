@@ -86,6 +86,90 @@ export function getCrtDisplaySize(nativeW: number, nativeH: number): CrtDisplayS
 	return { width: w, height: h, aspectCorrected: false };
 }
 
+export interface DesktopResizeBoundsInput {
+	edge: 'left' | 'right' | 'top' | 'bottom' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+	dx: number;
+	dy: number;
+	minWidth: number;
+	minHeight: number;
+	workarea: { left: number; top: number; right: number; bottom: number };
+	viewportWidth: number;
+	viewportHeight: number;
+	constrainWidth?: (desired: number, maxAllowed: number) => number;
+	constrainHeight?: (desired: number, maxAllowed: number) => number;
+}
+
+export interface DesktopResizeBoundsResult {
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+}
+
+/**
+ * Pure 8-edge desktop window resize calculation that keeps the opposite anchor
+ * edge (right = left + width for West drags, bottom = top + height for North
+ * drags, left for East drags, top for South drags) pinned to the exact pixel,
+ * even when hitting min-size or workarea bounds.
+ */
+export function computeDesktopResizeBounds(input: DesktopResizeBoundsInput): DesktopResizeBoundsResult {
+	const startLeft = Math.round(input.left);
+	const startTop = Math.round(input.top);
+	const startWidth = Math.max(1, Math.round(input.width));
+	const startHeight = Math.max(1, Math.round(input.height));
+	const anchorRight = startLeft + startWidth;
+	const anchorBottom = startTop + startHeight;
+
+	const fromLeft = input.edge.includes('left');
+	const fromRight = input.edge.includes('right');
+	const fromTop = input.edge.includes('top');
+	const fromBottom = input.edge.includes('bottom');
+
+	const desktopWidth = Math.max(1, Math.round(input.viewportWidth - input.workarea.left - input.workarea.right));
+	const desktopHeight = Math.max(1, Math.round(input.viewportHeight - input.workarea.top - input.workarea.bottom));
+
+	const effMinW = Math.min(startWidth, Math.max(1, Math.round(input.minWidth)));
+	const effMinH = Math.min(startHeight, Math.max(1, Math.round(input.minHeight)));
+
+	let newWidth = startWidth;
+	if (fromLeft || fromRight) {
+		const desiredWidth = Math.round(fromLeft ? startWidth - input.dx : startWidth + input.dx);
+		const edgeMaxW = fromLeft
+			? anchorRight - Math.min(Math.round(input.workarea.left), startLeft)
+			: Math.max(Math.round(input.viewportWidth - input.workarea.right), anchorRight) - startLeft;
+		const maxW = Math.max(startWidth, Math.min(desktopWidth, edgeMaxW));
+		if (input.constrainWidth) {
+			newWidth = Math.round(input.constrainWidth(desiredWidth, maxW));
+		} else {
+			newWidth = Math.min(Math.max(effMinW, desiredWidth), maxW);
+		}
+		newWidth = Math.min(Math.max(effMinW, newWidth), maxW);
+	}
+
+	let newHeight = startHeight;
+	if (fromTop || fromBottom) {
+		const desiredHeight = Math.round(fromTop ? startHeight - input.dy : startHeight + input.dy);
+		const edgeMaxH = fromTop
+			? anchorBottom - Math.min(Math.round(input.workarea.top), startTop)
+			: Math.max(Math.round(input.viewportHeight - input.workarea.bottom), anchorBottom) - startTop;
+		const maxH = Math.max(startHeight, Math.min(desktopHeight, edgeMaxH));
+		if (input.constrainHeight) {
+			newHeight = Math.round(input.constrainHeight(desiredHeight, maxH));
+		} else {
+			newHeight = Math.min(Math.max(effMinH, desiredHeight), maxH);
+		}
+		newHeight = Math.min(Math.max(effMinH, newHeight), maxH);
+	}
+
+	const nextLeft = fromLeft ? anchorRight - newWidth : startLeft;
+	const nextTop = fromTop ? anchorBottom - newHeight : startTop;
+	return { left: nextLeft, top: nextTop, width: newWidth, height: newHeight };
+}
+
 /**
  * Computes outer window size and position for a guest display + window chrome,
  * strictly clamped inside the desktop workarea while preserving the guest's

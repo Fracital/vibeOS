@@ -142,10 +142,10 @@ export interface ExeLockstepTarget {
 	readonly trackedRoutines: readonly string[];
 }
 
-// Core OS shell/compositor processes that run on our 1:1 Rust ports as primary
-// instead of spawning slow background x86 Win32SessionWorker instances.
+// Core OS compositor processes that run on our 1:1 Rust port as primary
+// instead of spawning a background x86 Win32SessionWorker instance.
+// explorer.exe runs as real_exe_primary using the optimized x86 HLE worker.
 export const RUST_PORT_PRIMARY_SHELL_EXES: ReadonlySet<string> = new Set([
-	'explorer.exe',
 	'dwm.exe',
 ]);
 
@@ -503,9 +503,12 @@ const EXE_STEM_ALIASES: Readonly<Record<string, string>> = {
 	'notepad++': 'notepadpp',
 	npp: 'notepadpp',
 	iexplore: 'internet-explorer',
-	msedge: 'msedge',
-	edge: 'msedge',
-	microsoftedge: 'msedge',
+	msedge: 'internet-explorer',
+	edge: 'internet-explorer',
+	microsoftedge: 'internet-explorer',
+	pwsh: 'powershell',
+	snip: 'snippingtool',
+	mplayer: 'mplay32',
 	wmplayer: 'windows-media-player',
 	write: 'wordpad',
 	doukutsu: 'cavestory',
@@ -1054,6 +1057,108 @@ async function collectDirFiles(fs: NtFsLike, dirPath: string, out: Record<string
 	}
 }
 
+export interface Win32TreeCompositeNode {
+	hwnd: number;
+	parentHwnd?: number;
+	x?: number;
+	y?: number;
+	width?: number;
+	height?: number;
+	visible?: boolean;
+	children?: Win32TreeCompositeNode[];
+}
+
+export interface Win32HwndFramebuffer {
+	width: number;
+	height: number;
+	rgba: Uint8Array;
+}
+
+/**
+ * Composites a Win32 primary top-level HWND framebuffer together with all visible
+ * descendant child HWNDs (toolbars, Edit controls, buttons, wxWidgets panels,
+ * status bars) at their exact tree-relative `(x, y)` coordinates so multi-HWND
+ * Win32 apps like Audacity, Notepad, Calc, and Explorer render pixel-identically
+ * without any child control ever overwriting or stretching the primary window.
+ */
+export function compositeWin32TreeFrame(
+	primaryHwnd: number,
+	rootNodes: readonly Win32TreeCompositeNode[],
+	hwndFrames: ReadonlyMap<number, Win32HwndFramebuffer>
+): Win32HwndFramebuffer | null {
+	const primaryFrame = hwndFrames.get(primaryHwnd);
+	if (!primaryFrame || primaryFrame.width <= 0 || primaryFrame.height <= 0) {
+		return null;
+	}
+	const pw = primaryFrame.width;
+	const ph = primaryFrame.height;
+	const findNode = (nodes: readonly Win32TreeCompositeNode[]): Win32TreeCompositeNode | null => {
+		for (const n of nodes) {
+			if (n.hwnd === primaryHwnd) return n;
+			if (n.children && n.children.length > 0) {
+				const hit = findNode(n.children);
+				if (hit) return hit;
+			}
+		}
+		return null;
+	};
+	const primaryNode = findNode(rootNodes);
+	if (!primaryNode || !primaryNode.children || primaryNode.children.length === 0) {
+		return primaryFrame;
+	}
+
+	const out = new Uint8Array(primaryFrame.rgba.subarray(0, pw * ph * 4));
+	const blitChild = (node: Win32TreeCompositeNode, ox: number, oy: number): void => {
+		if (node.visible === false) return;
+		const cx = ox + Math.round(node.x ?? 0);
+		const cy = oy + Math.round(node.y ?? 0);
+		const frame = hwndFrames.get(node.hwnd);
+		if (frame && frame.width > 0 && frame.height > 0 && frame.rgba.byteLength >= frame.width * frame.height * 4) {
+			const cw = frame.width;
+			const ch = frame.height;
+			const startX = Math.max(0, cx);
+			const startY = Math.max(0, cy);
+			const endX = Math.min(pw, cx + cw);
+			const endY = Math.min(ph, cy + ch);
+			if (startX < endX && startY < endY) {
+				const src = frame.rgba;
+				for (let dy = startY; dy < endY; dy++) {
+					const sy = dy - cy;
+					let dOff = (dy * pw + startX) * 4;
+					let sOff = (sy * cw + (startX - cx)) * 4;
+					for (let dx = startX; dx < endX; dx++) {
+						const sa = src[sOff + 3]!;
+						if (sa === 255) {
+							out[dOff] = src[sOff]!;
+							out[dOff + 1] = src[sOff + 1]!;
+							out[dOff + 2] = src[sOff + 2]!;
+							out[dOff + 3] = 255;
+						} else if (sa > 0) {
+							const inv = 255 - sa;
+							out[dOff] = ((src[sOff]! * sa + out[dOff]! * inv) / 255) | 0;
+							out[dOff + 1] = ((src[sOff + 1]! * sa + out[dOff + 1]! * inv) / 255) | 0;
+							out[dOff + 2] = ((src[sOff + 2]! * sa + out[dOff + 2]! * inv) / 255) | 0;
+							out[dOff + 3] = 255;
+						}
+						dOff += 4;
+						sOff += 4;
+					}
+				}
+			}
+		}
+		if (node.children && node.children.length > 0) {
+			for (const child of node.children) {
+				blitChild(child, cx, cy);
+			}
+		}
+	};
+
+	for (const child of primaryNode.children) {
+		blitChild(child, 0, 0);
+	}
+	return { width: pw, height: ph, rgba: out };
+}
+
 let nextCoExecPid = 4100;
 
 async function spawnDefaultWin32WorkerBackend(
@@ -1124,12 +1229,23 @@ async function spawnDefaultWin32WorkerBackend(
 
 	const localFilesByLower = new Map<string, Uint8Array>();
 	for (const [name, buf] of Object.entries(files)) {
-		localFilesByLower.set(name.toLowerCase(), new Uint8Array(buf));
+		// Copy before Win32SessionWorker transfers (detaches) init.files ArrayBuffers.
+		localFilesByLower.set(name.toLowerCase(), new Uint8Array(buf.slice(0)));
 	}
 
 	let primaryHwnd = 0;
 	let lastButtons = 0;
 	let disposed = false;
+	let latestTreeNodes: Win32TreeCompositeNode[] = [];
+	const hwndFrames = new Map<number, Win32HwndFramebuffer>();
+
+	const emitCompositedPrimary = (): void => {
+		if (primaryHwnd === 0) return;
+		const composited = compositeWin32TreeFrame(primaryHwnd, latestTreeNodes, hwndFrames);
+		if (composited) {
+			req.onFrame(composited.rgba, composited.width, composited.height);
+		}
+	};
 
 	const worker: Win32SessionWorker = new workerMod.Win32SessionWorker(
 		{
@@ -1188,15 +1304,23 @@ async function spawnDefaultWin32WorkerBackend(
 			if (disposed) return;
 			switch (msg.type) {
 				case 'window-tree': {
-					const tree = msg.tree as { primaryHwnd?: number; windows?: Array<{ hwnd: number; visible?: boolean }> };
+					const tree = msg.tree as {
+						primaryHwnd?: number;
+						windows?: Win32TreeCompositeNode[];
+					};
+					if (Array.isArray(tree.windows)) {
+						latestTreeNodes = tree.windows;
+					}
 					if (typeof tree.primaryHwnd === 'number' && tree.primaryHwnd > 0) {
 						primaryHwnd = tree.primaryHwnd;
-					} else if (Array.isArray(tree.windows)) {
-						const firstVisible = tree.windows.find((w) => w.visible !== false) ?? tree.windows[0];
+					} else if (latestTreeNodes.length > 0) {
+						const firstVisible =
+							latestTreeNodes.find((w) => w.visible !== false) ?? latestTreeNodes[0];
 						if (firstVisible && firstVisible.hwnd > 0) {
 							primaryHwnd = firstVisible.hwnd;
 						}
 					}
+					emitCompositedPrimary();
 					return;
 				}
 				case 'framebuffer': {
@@ -1204,7 +1328,12 @@ async function spawnDefaultWin32WorkerBackend(
 						primaryHwnd = msg.hwnd;
 					}
 					if (msg.width > 0 && msg.height > 0 && msg.rgba.byteLength >= msg.width * msg.height * 4) {
-						req.onFrame(new Uint8Array(msg.rgba), msg.width, msg.height);
+						hwndFrames.set(msg.hwnd, {
+							width: msg.width,
+							height: msg.height,
+							rgba: new Uint8Array(msg.rgba),
+						});
+						emitCompositedPrimary();
 					}
 					return;
 				}
@@ -1590,8 +1719,8 @@ export class VibeExeCoExecutor {
 			this.closeSession(ev.winId);
 		}
 
-		// Keep our 1:1 Rust ports primary for explorer.exe and dwm.exe so the OS
-		// shell/compositor never spawns a slow background x86 Win32SessionWorker.
+		// Keep our 1:1 Rust compositor primary for dwm.exe; explorer.exe and all
+		// user EXEs spawn real x86 Win32SessionWorker instances as primary.
 		if (isRustPortPrimaryExe(ev.exe)) {
 			return;
 		}

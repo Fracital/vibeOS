@@ -2805,18 +2805,38 @@ impl Win7TaskMgrRecomp {
             [0xDF, 0xDF, 0xDF, 0xFF],
         );
         let (p0, p1, p2) = self.status_bar_text();
-        let pane_w = (width as i32 / 3).max(48);
-        for (idx, text) in [&p0, &p1, &p2].into_iter().enumerate() {
-            let x = idx as i32 * pane_w + 8;
+        let usable_w = (width as i32 - 16).max(120);
+        let w0 = (usable_w * 28 / 100).max(52);
+        let w1 = (usable_w * 28 / 100).max(52);
+        let panes = [
+            (0, w0, &p0),
+            (w0, w1, &p1),
+            (w0 + w1, (usable_w - w0 - w1).max(64), &p2),
+        ];
+        for (px, pw, text) in panes {
+            if px > 0 {
+                blit_fill(
+                    &mut frame,
+                    w,
+                    h,
+                    PxRect {
+                        x: px,
+                        y: sb_y + 3,
+                        w: 1,
+                        h: 14,
+                    },
+                    [0xC8, 0xC8, 0xC8, 0xFF],
+                );
+            }
             draw_text_rgba32(
                 &mut frame,
                 w,
-                x,
+                px + 8,
                 sb_y + 4,
                 text,
                 [0x00, 0x00, 0x00, 0xFF],
                 TextStyle::regular(11.0),
-                ((idx as i32 + 1) * pane_w - 4).min(width as i32),
+                (px + pw - 4).min(width as i32 - 16),
             );
         }
 
@@ -2918,6 +2938,15 @@ fn draw_graph_grid(buf: &mut [u8], w: usize, h: usize, r: PxRect, samples: &[u8]
             },
             [0x00, 0xFF, 0x00, 0xFF],
         );
+    }
+    // Crisp 100% / 0% scale labels strictly inside the black graph frame (zero border clipping).
+    if r.w >= 48 && r.h >= 28 {
+        let lbl_col = [0xFF, 0xFF, 0x00, 0xFF];
+        let style = TextStyle::regular(9.0);
+        let rx = (r.x + r.w - 28).max(r.x + 3);
+        draw_text_rgba32(buf, w, rx, r.y + 3, "100%", lbl_col, style, r.x + r.w - 2);
+        let bot_y = (r.y + r.h - 12).max(r.y + 14);
+        draw_text_rgba32(buf, w, (r.x + r.w - 18).max(r.x + 3), bot_y, "0%", lbl_col, style, r.x + r.w - 2);
     }
 }
 

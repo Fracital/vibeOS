@@ -3646,7 +3646,7 @@ fn is_rust_port_primary_exe(exe: &str) -> bool {
 		.next()
 		.unwrap_or("")
 		.to_ascii_lowercase();
-	matches!(base.as_str(), "explorer.exe" | "explorer" | "dwm.exe" | "dwm")
+	matches!(base.as_str(), "dwm.exe" | "dwm")
 }
 
 fn start_menu_item_label(default_label: &'static str, app: WasmAppKind, edition: WindowsEdition) -> &'static str {
@@ -4752,10 +4752,7 @@ impl NativeWinWasm {
 		let Some(win) = self.windows.iter().find(|w| w.id == win_id) else {
 			return;
 		};
-		if !win.exe_replacement_mode_primary
-			|| win.app == WasmAppKind::Explorer
-			|| is_rust_port_primary_exe(&win.exe)
-		{
+		if !win.exe_replacement_mode_primary || is_rust_port_primary_exe(&win.exe) {
 			return;
 		}
 		let bounds = self.effective_bounds(win);
@@ -5261,8 +5258,7 @@ impl NativeWinWasm {
 			exe_surface_rev: 0,
 			exe_frames_rendered: 0,
 			native_port_ticks: 0,
-			exe_replacement_mode_primary: app != WasmAppKind::Explorer
-				&& !is_rust_port_primary_exe(app.exe_name()),
+			exe_replacement_mode_primary: !is_rust_port_primary_exe(app.exe_name()),
 			vab_bundle_id: vab_bundle_id_for(app.exe_name(), self.edition_id()),
 		};
 		self.windows.push(win);
@@ -5557,11 +5553,21 @@ impl NativeWinWasm {
 			.map(|ed| StartHotController::new(ed, w as i32, h as i32, tb_h, start_hot_rect, 96));
 		let max_x = (w as i32 - 96).max(8);
 		let max_y = (h as i32 - tb_h - 64).max(8);
+		let max_w = (w as i32 - 16).max(200);
+		let max_h = (h as i32 - tb_h - 16).max(140);
 		for win in &mut self.windows {
-			win.bounds.x = win.bounds.x.clamp(0, max_x);
-			win.bounds.y = win.bounds.y.clamp(0, max_y);
-			win.bounds.w = win.bounds.w.min((w as i32 - 16).max(200));
-			win.bounds.h = win.bounds.h.min((h as i32 - tb_h - 16).max(140));
+			if win.bounds.x < 0 || win.bounds.x > max_x {
+				win.bounds.x = win.bounds.x.clamp(0, max_x);
+			}
+			if win.bounds.y < 0 || win.bounds.y > max_y {
+				win.bounds.y = win.bounds.y.clamp(0, max_y);
+			}
+			if win.bounds.w > max_w {
+				win.bounds.w = max_w;
+			}
+			if win.bounds.h > max_h {
+				win.bounds.h = max_h;
+			}
 		}
 		self.dirty = true;
 	}
@@ -5657,6 +5663,10 @@ impl NativeWinWasm {
 		outcome.pid as i32
 	}
 
+	fn edition_supports_desktop_context_menu(&self) -> bool {
+		self.edition != WindowsEdition::Win31
+	}
+
 	fn is_win7_or_vista(&self) -> bool {
 		matches!(self.edition, WindowsEdition::WinVista | WindowsEdition::Win7)
 	}
@@ -5666,10 +5676,10 @@ impl NativeWinWasm {
 			WindowsEdition::Win31 => {
 				let border = if maximized { 0 } else { 5 };
 				let cap_y = bounds.y + border;
-				let cap_h = 19;
-				let close_btn = Rect::new(bounds.x + border, cap_y, 19, 19);
-				let max_btn = Rect::new(bounds.x + bounds.w - border - 19, cap_y, 19, 19);
-				let min_btn = Rect::new(max_btn.x - 20, cap_y, 19, 19);
+				let cap_h = 18;
+				let close_btn = Rect::new(bounds.x + border, cap_y, 18, 18);
+				let max_btn = Rect::new(bounds.x + bounds.w - border - 18, cap_y, 18, 18);
+				let min_btn = Rect::new(max_btn.x - 19, cap_y, 18, 18);
 				let client_rect = Rect::new(
 					bounds.x + border,
 					cap_y + cap_h + 1,
@@ -11861,6 +11871,12 @@ impl NativeWinWasm {
 			if self.dragging_icon.take().is_some() {
 				self.dirty = true;
 			}
+			// Pre-Win95 editions (Win 1.01/2.03/3.0/3.1/NT 3.1/NT 3.51) did not have
+			// desktop or Program Manager right-click context menus.
+			if !self.edition_supports_desktop_context_menu() {
+				self.context_menu = None;
+				return self.dirty;
+			}
 			let tb_h = self.taskbar_height();
 			let tb_y = self.height as i32 - tb_h;
 			let usable_h = (self.height as i32 - tb_h).max(1);
@@ -12472,30 +12488,36 @@ impl NativeWinWasm {
 					let dx = self.pointer_x - rz.start_x;
 					let dy = self.pointer_y - rz.start_y;
 					let (min_w, min_h) = window_min_size(win.app);
+					let eff_min_w = min_w.min(rz.start_bounds.w).max(1);
+					let eff_min_h = min_h.min(rz.start_bounds.h).max(1);
 					let tb_h = taskbar_height_for(self.edition);
 					let max_screen_w = self.width as i32;
-					let max_screen_h = (self.height as i32 - tb_h).max(min_h);
+					let max_screen_h = (self.height as i32 - tb_h).max(eff_min_h);
+					let anchor_right = rz.start_bounds.x + rz.start_bounds.w;
+					let anchor_bottom = rz.start_bounds.y + rz.start_bounds.h;
 					let mut left = rz.start_bounds.x;
 					let mut top = rz.start_bounds.y;
-					let mut right = rz.start_bounds.x + rz.start_bounds.w;
-					let mut bottom = rz.start_bounds.y + rz.start_bounds.h;
+					let mut right = anchor_right;
+					let mut bottom = anchor_bottom;
 					if (rz.edges & RESIZE_EDGE_LEFT) != 0 {
-						let max_left = (right - min_w).clamp(0, (max_screen_w - 64).max(0));
-						left = (rz.start_bounds.x + dx).clamp(0, max_left);
+						let min_left = 0.min(rz.start_bounds.x);
+						let max_left = anchor_right - eff_min_w;
+						left = (rz.start_bounds.x + dx).clamp(min_left, max_left);
 					}
 					if (rz.edges & RESIZE_EDGE_RIGHT) != 0 {
-						right = (rz.start_bounds.x + rz.start_bounds.w + dx)
-							.clamp(left + min_w, max_screen_w.max(left + min_w));
+						let max_right = max_screen_w.max(anchor_right);
+						right = (anchor_right + dx).clamp(left + eff_min_w, max_right);
 					}
 					if (rz.edges & RESIZE_EDGE_TOP) != 0 {
-						let max_top = (bottom - min_h).clamp(0, (max_screen_h - 32).max(0));
-						top = (rz.start_bounds.y + dy).clamp(0, max_top);
+						let min_top = 0.min(rz.start_bounds.y);
+						let max_top = anchor_bottom - eff_min_h;
+						top = (rz.start_bounds.y + dy).clamp(min_top, max_top);
 					}
 					if (rz.edges & RESIZE_EDGE_BOTTOM) != 0 {
-						bottom = (rz.start_bounds.y + rz.start_bounds.h + dy)
-							.clamp(top + min_h, max_screen_h.max(top + min_h));
+						let max_bottom = max_screen_h.max(anchor_bottom);
+						bottom = (anchor_bottom + dy).clamp(top + eff_min_h, max_bottom);
 					}
-					let next = Rect::new(left, top, (right - left).max(min_w), (bottom - top).max(min_h));
+					let next = Rect::new(left, top, right - left, bottom - top);
 					if next != win.bounds {
 						win.bounds = next;
 						win.anim_from = None;
@@ -13734,7 +13756,20 @@ impl NativeWinWasm {
 						let split_pair = single_edge.and_then(|edge| {
 							let engine = self.dwm_engine();
 							let entries = self.dwm_window_entries();
-							engine.find_partner_for_resize(&entries, id, edge)
+							let pair = engine.find_partner_for_resize(&entries, id, edge)?;
+							// Only lockstep-resize when the two windows are genuinely flush (<= 1px)
+							// so resizing a standalone window never grabs or teleports a nearby window.
+							let a = self.windows.iter().find(|w| w.id == pair.primary_id)?;
+							let b = self.windows.iter().find(|w| w.id == pair.partner_id)?;
+							let flush = match pair.axis {
+								vibe_win::recomp::dwm::UnifiedSplitAxis::Vertical => {
+									(a.bounds.x + a.bounds.w - b.bounds.x).abs() <= 1
+								}
+								vibe_win::recomp::dwm::UnifiedSplitAxis::Horizontal => {
+									(a.bounds.y + a.bounds.h - b.bounds.y).abs() <= 1
+								}
+							};
+							flush.then_some(pair)
 						});
 						self.resizing = Some(WindowResizeState {
 							win_id: id,
@@ -15120,7 +15155,7 @@ impl NativeWinWasm {
 					out_lines.push("TREE      Graphically displays the directory structure.".to_string());
 					out_lines.push("VER       Displays the Windows version.".to_string());
 				}
-				"echo" | "echo." | "write-output" => {
+				"echo" | "echo." | "write-output" if !rest.contains('>') => {
 					if verb == "echo." {
 						out_lines.push(String::new());
 					} else if rest.is_empty() {
@@ -15132,22 +15167,6 @@ impl NativeWinWasm {
 				"hostname" => {
 					out_lines.push("WINDOWS-PC".to_string());
 				}
-				"pwd" | "get-location" => {
-					out_lines.push(String::new());
-					out_lines.push("Path".to_string());
-					out_lines.push("----".to_string());
-					out_lines.push(cwd.clone());
-				}
-				"type" | "cat" | "get-content" => {
-					if rest.is_empty() {
-						out_lines.push("The syntax of the command is incorrect.".to_string());
-					} else {
-						let fname = rest.trim_matches('"').trim_matches('\'');
-						for l in self.virtual_file_lines(fname) {
-							out_lines.push(l);
-						}
-					}
-				}
 				"systeminfo" => {
 					let (maj, min, build) = effective_version_tuple(self.edition, self.sub_edition);
 					out_lines.push("Host Name:                 WINDOWS-PC".to_string());
@@ -15158,68 +15177,47 @@ impl NativeWinWasm {
 					out_lines.push("System Type:               x64-based PC".to_string());
 					out_lines.push("Total Physical Memory:     8,192 MB".to_string());
 				}
-				"cd" | "chdir" => {
-					if rest.is_empty() {
-						out_lines.push(cwd.clone());
-					} else if rest == "\\" || rest == "/" {
-						self.windows[pos].cmd_cwd = "C:\\".to_string();
-					} else if rest == ".." {
-						let trimmed_cwd = cwd.trim_end_matches('\\');
-						if let Some(slash) = trimmed_cwd.rfind('\\') {
-							let parent = &trimmed_cwd[..slash];
-							self.windows[pos].cmd_cwd = if parent.ends_with(':') {
-								format!("{parent}\\")
-							} else {
-								parent.to_string()
-							};
+				"cd" | "chdir" | "set-location" | "sl" | "cd.." | "cd\\" | "cd/"
+				| "dir" | "ls" | "get-childitem" | "pwd" | "get-location"
+				| "mkdir" | "md" | "rmdir" | "rd" | "del" | "rm"
+				| "type" | "cat" | "get-content" => {
+					if app == WasmAppKind::PowerShell {
+						self.ps_env.cwd = cwd.clone();
+						let res = run_powershell(&mut self.ps_env, &["-Command", &trimmed]);
+						self.windows[pos].cmd_cwd = self.ps_env.cwd.clone();
+						for l in res.stdout.replace("\r\n", "\n").split('\n') {
+							if !l.is_empty() && l.trim() != trimmed {
+								out_lines.push(l.to_string());
+							}
 						}
-					} else if rest.len() >= 2 && rest.as_bytes()[1] == b':' {
-						self.windows[pos].cmd_cwd = rest.replace('/', "\\");
+						for l in res.stderr.replace("\r\n", "\n").split('\n') {
+							if !l.is_empty() {
+								out_lines.push(l.to_string());
+							}
+						}
 					} else {
-						let base = cwd.trim_end_matches('\\');
-						self.windows[pos].cmd_cwd = format!("{}\\{}", base, rest.replace('/', "\\"));
-					}
-				}
-				"dir" | "ls" | "get-childitem" => {
-					let target_dir = if rest.is_empty() {
-						cwd.clone()
-					} else {
-						rest.replace('/', "\\")
-					};
-					out_lines.push(" Volume in drive C has no label.".to_string());
-					out_lines.push(" Volume Serial Number is 4E2A-91C0".to_string());
-					out_lines.push(String::new());
-					out_lines.push(format!(" Directory of {}", target_dir));
-					out_lines.push(String::new());
-					let lower_dir = target_dir.to_ascii_lowercase();
-					if lower_dir.contains("system32") {
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          .".to_string());
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          ..".to_string());
-						out_lines.push("12/13/2026  09:00 AM           345,088 cmd.exe".to_string());
-						out_lines.push("12/13/2026  09:00 AM         1,124,352 kernel32.dll".to_string());
-						out_lines.push("12/13/2026  09:00 AM         1,458,176 ntdll.dll".to_string());
-						out_lines.push("12/13/2026  09:00 AM           214,528 notepad.exe".to_string());
-						out_lines.push("12/13/2026  09:00 AM           852,992 taskmgr.exe".to_string());
-						out_lines.push("               5 File(s)      3,995,136 bytes".to_string());
-						out_lines.push("               2 Dir(s)  12,418,220,032 bytes free".to_string());
-					} else if lower_dir.contains("windows") {
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          .".to_string());
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          ..".to_string());
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          System32".to_string());
-						out_lines.push("12/13/2026  09:00 AM         2,871,808 explorer.exe".to_string());
-						out_lines.push("12/13/2026  09:00 AM           214,528 notepad.exe".to_string());
-						out_lines.push("12/13/2026  09:00 AM               512 win.ini".to_string());
-						out_lines.push("               3 File(s)      3,086,848 bytes".to_string());
-						out_lines.push("               3 Dir(s)  12,418,220,032 bytes free".to_string());
-					} else {
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          .".to_string());
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          ..".to_string());
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          Desktop".to_string());
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          Documents".to_string());
-						out_lines.push("12/13/2026  09:00 AM    <DIR>          Downloads".to_string());
-						out_lines.push("12/13/2026  09:00 AM             1,024 readme.txt".to_string());
-						out_lines.push("               1 File(s)          1,024 bytes".to_string());
-						out_lines.push("               5 Dir(s)  12,418,220,032 bytes free".to_string());
+						self.cmd.cwd = cwd.clone();
+						let batch_path = format!("{}\\interactive.cmd", user_profile_dir(self.edition));
+						let silent_script = format!("@echo off\r\n{}", trimmed);
+						let res = self.cmd.run_batch(&silent_script, &batch_path, &[]);
+						self.windows[pos].cmd_cwd = self.cmd.cwd.clone();
+						let echo_match = format!("{}>{}", cwd, trimmed);
+						for l in res.stdout.replace("\r\n", "\n").split('\n') {
+							let lt = l.trim();
+							if lt.is_empty()
+								|| lt.eq_ignore_ascii_case("@echo off")
+								|| lt == trimmed
+								|| lt.eq_ignore_ascii_case(&echo_match)
+							{
+								continue;
+							}
+							out_lines.push(l.to_string());
+						}
+						for l in res.stderr.replace("\r\n", "\n").split('\n') {
+							if !l.is_empty() {
+								out_lines.push(l.to_string());
+							}
+						}
 					}
 				}
 				"whoami" => {
@@ -15367,7 +15365,9 @@ impl NativeWinWasm {
 					if let Some(target_app) = WasmAppKind::from_command_name(&verb) {
 						spawn_app = Some(target_app);
 					} else if app == WasmAppKind::PowerShell {
+						self.ps_env.cwd = cwd.clone();
 						let res = run_powershell(&mut self.ps_env, &["-Command", &trimmed]);
+						self.windows[pos].cmd_cwd = self.ps_env.cwd.clone();
 						for l in res.stdout.replace("\r\n", "\n").split('\n') {
 							if !l.is_empty() && l.trim() != trimmed {
 								out_lines.push(l.to_string());
@@ -15379,9 +15379,11 @@ impl NativeWinWasm {
 							}
 						}
 					} else {
+						self.cmd.cwd = cwd.clone();
 						let batch_path = format!("{}\\interactive.cmd", user_profile_dir(self.edition));
 						let silent_script = format!("@echo off\r\n{}", trimmed);
 						let res = self.cmd.run_batch(&silent_script, &batch_path, &[]);
+						self.windows[pos].cmd_cwd = self.cmd.cwd.clone();
 						let echo_match = format!("{}>{}", cwd, trimmed);
 						for l in res.stdout.replace("\r\n", "\n").split('\n') {
 							let lt = l.trim();
@@ -27612,6 +27614,7 @@ fn draw_win31_window_frame(
 	let navy = Rgba8::new(0x00, 0x00, 0x80, 0xFF);
 
 	let border = if maximized { 0 } else { 5 };
+	let cap_h = 18;
 	if !maximized {
 		// 1px #000000 outer border
 		draw_rect_outline(surf, bounds, black);
@@ -27625,8 +27628,8 @@ fn draw_win31_window_frame(
 		// 1px #000000 inner border
 		let inner_b = Rect::new(bounds.x + 4, bounds.y + 4, (bounds.w - 8).max(0), (bounds.h - 8).max(0));
 		draw_rect_outline(surf, inner_b, black);
-		// Classic Win 3.1 sizing-frame corner ticks
-		let tick = 22;
+		// Classic Win 3.1 sizing-frame corner ticks aligned 1:1 with button/caption dividers
+		let tick = border + cap_h;
 		if bounds.w > tick * 2 + 8 && bounds.h > tick * 2 + 8 {
 			surf.fill_rect(Rect::new(bounds.x + tick, bounds.y + 1, 1, 3), black);
 			surf.fill_rect(Rect::new(bounds.x + bounds.w - 1 - tick, bounds.y + 1, 1, 3), black);
@@ -27640,27 +27643,26 @@ fn draw_win31_window_frame(
 	}
 
 	let cap_y = bounds.y + border;
-	let cap_h = 19;
 	let inner_x = bounds.x + border;
 	let inner_w = (bounds.w - border * 2).max(0);
 
 	// 1px black separator below titlebar
 	surf.fill_rect(Rect::new(inner_x, cap_y + cap_h, inner_w, 1), black);
 
-	// Left 19x19 [-] system menu box
-	let sys_r = Rect::new(inner_x, cap_y, 19, cap_h);
+	// Left 18x18 [-] system menu box
+	let sys_r = Rect::new(inner_x, cap_y, 18, cap_h);
 	surf.fill_rect(sys_r, silver);
 	surf.fill_rect(Rect::new(sys_r.x + sys_r.w, cap_y, 1, cap_h), black);
 	// Classic horizontal spacebar glyph centered in sys_r
-	let bar_r = Rect::new(sys_r.x + 3, sys_r.y + 8, 13, 3);
+	let bar_r = Rect::new(sys_r.x + 3, sys_r.y + 7, 12, 3);
 	surf.fill_rect(bar_r, white);
 	draw_rect_outline(surf, bar_r, black);
 	surf.fill_rect(Rect::new(bar_r.x + 1, bar_r.y + bar_r.h, bar_r.w, 1), dark_gray);
 	surf.fill_rect(Rect::new(bar_r.x + bar_r.w, bar_r.y + 1, 1, bar_r.h), dark_gray);
 
-	// Right 19x19 maximize (▲) and minimize (▼) buttons
-	let max_r = Rect::new(inner_x + inner_w - 19, cap_y, 19, cap_h);
-	let min_r = Rect::new(max_r.x - 20, cap_y, 19, cap_h);
+	// Right 18x18 maximize (▲) and minimize (▼) buttons
+	let max_r = Rect::new(inner_x + inner_w - 18, cap_y, 18, cap_h);
+	let min_r = Rect::new(max_r.x - 19, cap_y, 18, cap_h);
 	surf.fill_rect(Rect::new(min_r.x - 1, cap_y, 1, cap_h), black);
 	surf.fill_rect(Rect::new(max_r.x - 1, cap_y, 1, cap_h), black);
 
@@ -27700,7 +27702,7 @@ fn draw_win31_window_frame(
 		let shown = truncate_to_width(title, band_w - 8);
 		let tw = measure_text(&shown);
 		let tx = band_x + ((band_w - tw) / 2).max(4);
-		let ty = cap_y + 4;
+		let ty = cap_y + 3;
 		draw_text_bold(surf, tx, ty, &shown, fg);
 	}
 }
@@ -36070,21 +36072,16 @@ mod tests {
 			WasmAppKind::ProgramManager,
 			WasmAppKind::RecompApplet(RecompAppletKind::Winmine),
 		];
+		assert!(is_rust_port_primary_exe("dwm.exe"));
+		assert!(!is_rust_port_primary_exe("explorer.exe"));
 		for app in apps {
 			let wid = host.launch_app(app);
 			let win = host.windows.iter().find(|w| w.id == wid).unwrap();
-			if app == WasmAppKind::Explorer {
-				assert!(
-					!win.exe_replacement_mode_primary,
-					"expected rust_port_primary (exe_replacement_mode_primary == false) for Explorer"
-				);
-			} else {
-				assert!(
-					win.exe_replacement_mode_primary,
-					"expected real_exe_primary default for {:?}",
-					app
-				);
-			}
+			assert!(
+				win.exe_replacement_mode_primary,
+				"expected real_exe_primary default for {:?}",
+				app
+			);
 			assert!(
 				win.recomp_app.is_some() || (app == WasmAppKind::SystemInfo && win.msinfo32.is_some()),
 				"expected PE-recomp or MsInfo32 instance for {:?}",
@@ -36105,14 +36102,7 @@ mod tests {
 		let wins = status["windows"].as_array().unwrap();
 		assert_eq!(wins.len(), apps.len() + 1);
 		for w in wins {
-			let expected_mode = if w["app"] == "explorer"
-				|| is_rust_port_primary_exe(w["exe"].as_str().unwrap_or(""))
-			{
-				"rust_port_primary"
-			} else {
-				"real_exe_primary"
-			};
-			assert_eq!(w["exeReplacementMode"], expected_mode);
+			assert_eq!(w["exeReplacementMode"], "real_exe_primary");
 			assert!(w["activeRenderer"].as_str().is_some());
 			assert!(w["vabBundleId"].as_str().is_some());
 			assert!(w["nativePortTicks"].as_u64().unwrap() >= 1);
@@ -36121,8 +36111,7 @@ mod tests {
 
 		let events_json = host.poll_exe_events_json();
 		let events: Vec<serde_json::Value> = serde_json::from_str(&events_json).unwrap();
-		// Explorer uses the 1:1 Rust port primary path (no x86 open event), while all other apps + devcpp emit open.
-		assert_eq!(events.len(), apps.len());
+		assert_eq!(events.len(), apps.len() + 1);
 		for ev in &events {
 			assert_eq!(ev["type"], "open");
 			assert!(ev["winId"].as_u64().unwrap() >= 1);
@@ -36131,6 +36120,7 @@ mod tests {
 			assert!(ev["bundleId"].as_str().is_some());
 			assert_eq!(ev["edition"], "Windows XP");
 		}
+		assert!(events.iter().any(|ev| ev["exe"] == "explorer.exe"));
 		assert!(events.iter().any(|ev| ev["exe"] == "devcpp.exe"));
 	}
 
@@ -39925,26 +39915,14 @@ mod tests {
 			let wid = host.launch_app(app);
 			let events: Vec<serde_json::Value> =
 				serde_json::from_str(&host.poll_exe_events_json()).unwrap();
-			if app == WasmAppKind::Explorer || is_rust_port_primary_exe(expected_exe) {
-				let win = host.windows.iter().find(|w| w.id == wid).unwrap();
-				assert!(
-					!win.exe_replacement_mode_primary,
-					"launching {app:?} must stay rust_port_primary"
-				);
-				assert!(
-					!events.iter().any(|ev| ev["type"] == "open" && ev["winId"].as_u64() == Some(wid as u64)),
-					"launching {app:?} must NOT emit x86 open event for {expected_exe}, got {events:?}"
-				);
-			} else {
-				assert!(
-					events.iter().any(|ev| {
-						ev["type"] == "open"
-							&& ev["winId"].as_u64() == Some(wid as u64)
-							&& ev["exe"] == expected_exe
-					}),
-					"launching {app:?} must emit open event for {expected_exe}, got {events:?}"
-				);
-			}
+			assert!(
+				events.iter().any(|ev| {
+					ev["type"] == "open"
+						&& ev["winId"].as_u64() == Some(wid as u64)
+						&& ev["exe"] == expected_exe
+				}),
+				"launching {app:?} must emit open event for {expected_exe}, got {events:?}"
+			);
 			host.close_window_by_id(wid);
 		}
 
@@ -40056,5 +40034,96 @@ mod tests {
 			right_b.x,
 			"split-screen partner windows must stay flush with zero gap and zero overlap"
 		);
+	}
+
+	#[test]
+	fn dwm_split_screen_eight_edge_resize_pins_opposite_anchors_and_avoids_position_jumps() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win11, 1024, 768);
+		let wid = host.launch_app(WasmAppKind::Notepad);
+		let start = Rect::new(220, 140, 420, 320);
+		let anchor_right = start.x + start.w;
+		let anchor_bottom = start.y + start.h;
+		let (min_w, min_h) = window_min_size(WasmAppKind::Notepad);
+
+		// 1. Test all 8 edges, including extreme drags past min_size and past screen bounds.
+		let cases: &[(i32, i32, i32, i32, bool, bool, bool, bool)] = &[
+			// (press_x, press_y, drag_x, drag_y, pin_left, pin_right, pin_top, pin_bottom)
+			(start.x + 1, start.y + 100, start.x + 600, start.y + 100, false, true, true, true), // Left past min_w
+			(start.x + 1, start.y + 100, -100, start.y + 100, false, true, true, true),          // Left past x=0
+			(anchor_right - 1, start.y + 100, start.x + 10, start.y + 100, true, false, true, true), // Right past min_w
+			(anchor_right - 1, start.y + 100, 1400, start.y + 100, true, false, true, true),         // Right past screen
+			(start.x + 100, start.y + 1, start.x + 100, start.y + 500, true, true, false, true), // Top past min_h
+			(start.x + 100, start.y + 1, start.x + 100, -100, true, true, false, true),          // Top past y=0
+			(start.x + 100, anchor_bottom - 1, start.x + 100, start.y + 10, true, true, true, false), // Bottom past min_h
+			(start.x + 100, anchor_bottom - 1, start.x + 100, 900, true, true, true, false),          // Bottom past taskbar
+			(start.x + 1, start.y + 1, start.x + 500, start.y + 500, false, true, false, true),       // TopLeft past min
+			(anchor_right - 1, start.y + 1, start.x + 10, start.y + 500, true, false, false, true),   // TopRight past min
+			(start.x + 1, anchor_bottom - 1, start.x + 500, start.y + 10, false, true, true, false),  // BottomLeft past min
+			(anchor_right - 1, anchor_bottom - 1, start.x + 10, start.y + 10, true, false, true, false), // BottomRight past min
+		];
+		for &(px, py, dx, dy, pin_l, pin_r, pin_t, pin_b) in cases {
+			{
+				let w = host.windows.iter_mut().find(|w| w.id == wid).unwrap();
+				w.bounds = start;
+				w.maximized = false;
+			}
+			host.handle_mouse(px, py, 1);
+			assert!(host.resizing.is_some(), "expected resize start at ({px}, {py})");
+			host.handle_mouse(dx, dy, 1);
+			host.handle_mouse(dx, dy, 0);
+			let b = host.windows.iter().find(|w| w.id == wid).unwrap().bounds;
+			assert!(b.w >= min_w, "width {} fell below min_w {}", b.w, min_w);
+			assert!(b.h >= min_h, "height {} fell below min_h {}", b.h, min_h);
+			if pin_l {
+				assert_eq!(b.x, start.x, "left edge drifted on ({px},{py})->({dx},{dy})");
+			}
+			if pin_r {
+				assert_eq!(b.x + b.w, anchor_right, "right anchor drifted on ({px},{py})->({dx},{dy})");
+			}
+			if pin_t {
+				assert_eq!(b.y, start.y, "top edge drifted on ({px},{py})->({dx},{dy})");
+			}
+			if pin_b {
+				assert_eq!(b.y + b.h, anchor_bottom, "bottom anchor drifted on ({px},{py})->({dx},{dy})");
+			}
+		}
+
+		// 2. Non-flush nearby window (5px gap) must NOT trigger split_pair or move the neighbor.
+		let wid2 = host.launch_app(WasmAppKind::WordPad);
+		let b1 = Rect::new(100, 100, 300, 300);
+		let b2 = Rect::new(405, 100, 300, 300);
+		host.windows.iter_mut().find(|w| w.id == wid).unwrap().bounds = b1;
+		host.windows.iter_mut().find(|w| w.id == wid2).unwrap().bounds = b2;
+		host.handle_mouse(399, 250, 1);
+		assert!(
+			host.resizing.and_then(|r| r.split_pair).is_none(),
+			"5px-separated windows must not trigger split_pair"
+		);
+		host.handle_mouse(460, 250, 1);
+		host.handle_mouse(460, 250, 0);
+		assert_eq!(
+			host.windows.iter().find(|w| w.id == wid2).unwrap().bounds,
+			b2,
+			"neighbor window must not teleport when resizing a non-flush window"
+		);
+
+		// 3. Host viewport resize must preserve open window (x, y) when it still fits.
+		host.windows.iter_mut().find(|w| w.id == wid).unwrap().bounds = b1;
+		host.resize(1200, 820);
+		let after_resize = host.windows.iter().find(|w| w.id == wid).unwrap().bounds;
+		assert_eq!(after_resize, b1);
+	}
+
+	#[test]
+	fn win31_right_click_suppresses_desktop_and_progman_context_menu() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win31, 1024, 768);
+		assert!(!host.edition_supports_desktop_context_menu());
+		// Right-click Program Manager background and desktop background
+		host.handle_mouse(200, 200, 2);
+		host.handle_mouse(200, 200, 0);
+		assert!(host.context_menu.is_none(), "Win3.1 Progman background right-click must not open context menu");
+		host.handle_mouse(980, 700, 2);
+		host.handle_mouse(980, 700, 0);
+		assert!(host.context_menu.is_none(), "Win3.1 desktop background right-click must not open context menu");
 	}
 }

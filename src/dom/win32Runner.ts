@@ -2674,6 +2674,223 @@ function openWin32MessageBox(
 	return dlgWin;
 }
 
+const WS_EX_TOOLWINDOW = 0x0000_0080;
+const WS_MINMAXBOX = 0x0003_0000;
+const WIN32_RUNNER_CONTROLS_STYLE_ID = 'vibeos-win32-runner-controls-style';
+
+const CLASSIC_COMBO_ARROW_SVG =
+	"url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='18' viewBox='0 0 16 18'%3E%3Crect x='0' y='0' width='16' height='18' fill='%23d4d0c8'/%3E%3Cpath d='M0 0h15v1H1v16H0z' fill='%23ffffff'/%3E%3Cpath d='M1 1h13v1H2v14H1z' fill='%23ece9d8'/%3E%3Cpath d='M15 0h1v18H0v-1h15z' fill='%23404040'/%3E%3Cpath d='M14 1h1v16H1v-1h13z' fill='%23808080'/%3E%3Cpath d='M5 7h7L8.5 11z' fill='%23000000'/%3E%3C/svg%3E\")";
+
+function ensureWin32RunnerControlStyles(): void {
+	if (typeof document === 'undefined') return;
+	if (document.getElementById(WIN32_RUNNER_CONTROLS_STYLE_ID)) return;
+	const style = document.createElement('style');
+	style.id = WIN32_RUNNER_CONTROLS_STYLE_ID;
+	style.textContent = [
+		'.w32-desktop select,',
+		'.w32-desktop select.w32-combobox {',
+		'  appearance: none !important;',
+		'  -webkit-appearance: none !important;',
+		'  -moz-appearance: none !important;',
+		'  box-sizing: border-box !important;',
+		'  background-color: #ffffff !important;',
+		`  background-image: ${CLASSIC_COMBO_ARROW_SVG} !important;`,
+		'  background-repeat: no-repeat !important;',
+		'  background-position: right 1px center !important;',
+		'  background-size: 16px calc(100% - 2px) !important;',
+		'  border: 1px solid #808080 !important;',
+		'  border-right-color: #ffffff !important;',
+		'  border-bottom-color: #ffffff !important;',
+		'  box-shadow: inset 1px 1px 0 #404040, inset -1px -1px 0 #d4d0c8 !important;',
+		'  border-radius: 0 !important;',
+		'  padding: 1px 19px 1px 4px !important;',
+		'  margin: 0 !important;',
+		'  color: #000000 !important;',
+		'  font-family: Tahoma, "MS Sans Serif", Arial, sans-serif !important;',
+		'  font-size: 11px !important;',
+		'  line-height: 1.2 !important;',
+		'  min-width: 0 !important;',
+		'  max-width: none !important;',
+		'  overflow: hidden !important;',
+		'  text-overflow: ellipsis !important;',
+		'}',
+		'.w32-desktop .w32-toolbar,',
+		'.w32-desktop [data-w32-class="ToolbarWindow32"] {',
+		'  box-sizing: border-box !important;',
+		'  overflow: visible !important;',
+		'}',
+		'.w32-desktop .w32-statusbar {',
+		'  position: relative !important;',
+		'  display: flex !important;',
+		'  align-items: center !important;',
+		'  box-sizing: border-box !important;',
+		'  padding: 1px 2px !important;',
+		'  gap: 2px !important;',
+		'  overflow: hidden !important;',
+		'  font-family: Tahoma, "MS Sans Serif", Arial, sans-serif !important;',
+		'  font-size: 11px !important;',
+		'}',
+		'.w32-desktop .w32-statusbar:has(.w32-statusbar-grip) {',
+		'  padding-right: 18px !important;',
+		'}',
+		'.w32-desktop .w32-statusbar-pane {',
+		'  display: flex !important;',
+		'  align-items: center !important;',
+		'  box-sizing: border-box !important;',
+		'  padding: 0 4px !important;',
+		'  min-width: 0 !important;',
+		'  font-family: Tahoma, "MS Sans Serif", Arial, sans-serif !important;',
+		'  font-size: 11px !important;',
+		'  line-height: 1 !important;',
+		'  overflow: hidden !important;',
+		'  text-overflow: ellipsis !important;',
+		'  white-space: nowrap !important;',
+		'}',
+		'.w32-desktop .w32-statusbar-grip {',
+		'  position: absolute !important;',
+		'  right: 2px !important;',
+		'  bottom: 2px !important;',
+		'  width: 14px !important;',
+		'  height: 14px !important;',
+		'  flex-shrink: 0 !important;',
+		'  pointer-events: none !important;',
+		'}',
+		'.w32-desktop .w32-lv-header {',
+		'  display: flex !important;',
+		'  align-items: stretch !important;',
+		'  box-sizing: border-box !important;',
+		'  border-top: 1px solid var(--w32-light, #ffffff) !important;',
+		'  border-bottom: 1px solid var(--w32-shadow, #808080) !important;',
+		'  background: var(--w32-face, #ece9d8) !important;',
+		'}',
+		'.w32-desktop .w32-lv-col,',
+		'.w32-desktop .w32-header-item {',
+		'  display: flex !important;',
+		'  align-items: center !important;',
+		'  box-sizing: border-box !important;',
+		'  padding: 0 4px !important;',
+		'  height: 18px !important;',
+		'  font-family: Tahoma, "MS Sans Serif", Arial, sans-serif !important;',
+		'  font-size: 11px !important;',
+		'  line-height: 1 !important;',
+		'  border-top: 0 !important;',
+		'  border-bottom: 0 !important;',
+		'  border-left: 1px solid var(--w32-light, #ffffff) !important;',
+		'  border-right: 1px solid var(--w32-shadow, #808080) !important;',
+		'  overflow: hidden !important;',
+		'  text-overflow: ellipsis !important;',
+		'  white-space: nowrap !important;',
+		'}',
+		'.w32-desktop .w32-lv-cell {',
+		'  display: flex !important;',
+		'  align-items: center !important;',
+		'  box-sizing: border-box !important;',
+		'  padding: 0 4px !important;',
+		'  font-family: Tahoma, "MS Sans Serif", Arial, sans-serif !important;',
+		'  font-size: 11px !important;',
+		'  line-height: 1 !important;',
+		'  overflow: hidden !important;',
+		'  text-overflow: ellipsis !important;',
+		'  white-space: nowrap !important;',
+		'}',
+		'.w32-desktop .w32-tab-item {',
+		'  display: inline-flex !important;',
+		'  align-items: center !important;',
+		'  box-sizing: border-box !important;',
+		'  padding: 2px 6px !important;',
+		'  font-family: Tahoma, "MS Sans Serif", Arial, sans-serif !important;',
+		'  font-size: 11px !important;',
+		'  line-height: 1.15 !important;',
+		'}',
+		'.w32-desktop .w32-btn,',
+		'.w32-desktop .w32-static,',
+		'.w32-desktop .w32-groupbox > legend {',
+		'  font-family: Tahoma, "MS Sans Serif", Arial, sans-serif !important;',
+		'  font-size: 11px !important;',
+		'  box-sizing: border-box !important;',
+		'}',
+		'.vo-win32-toolwindow .vo-window-shade,',
+		'.vo-win32-toolwindow .vo-window-min,',
+		'.vo-win32-toolwindow .vo-window-max {',
+		'  display: none !important;',
+		'}',
+	].join('\n');
+	(document.head ?? document.documentElement)?.appendChild(style);
+}
+
+function computeSecondaryClientBounds(snap: Win32WindowSnapshot): { width: number; height: number } {
+	const rawW = Math.max(120, Math.round(snap.clientRect.right - snap.clientRect.left));
+	const rawH = Math.max(44, Math.round(snap.clientRect.bottom - snap.clientRect.top));
+	let maxRight = rawW;
+	let maxBottom = rawH;
+
+	const walk = (children: Win32WindowSnapshot[], offsetX: number, offsetY: number): void => {
+		for (const child of children) {
+			if (!child.visible) continue;
+			const childRight = Math.ceil(offsetX + child.rect.right);
+			const childBottom = Math.ceil(offsetY + child.rect.bottom);
+			if (childRight > maxRight && childRight <= rawW + 160) {
+				maxRight = childRight;
+			}
+			if (childBottom > maxBottom && childBottom <= rawH + 120) {
+				maxBottom = childBottom;
+			}
+			// Account for explicit toolbar button count when ToolbarWindow32 children pack tightly.
+			if (child.toolbarButtons && child.toolbarButtons.length > 0) {
+				const btnW = Math.max(20, child.toolbarButtonWidth ?? 23);
+				let tbWidth = 4;
+				for (const btn of child.toolbarButtons) {
+					tbWidth += (btn.style & 0x01) !== 0 ? 8 : btnW;
+				}
+				const tbRight = Math.ceil(offsetX + child.rect.left + tbWidth + 4);
+				if (tbRight > maxRight && tbRight <= rawW + 160) {
+					maxRight = tbRight;
+				}
+			}
+			if (child.children && child.children.length > 0) {
+				walk(child.children, offsetX + child.rect.left, offsetY + child.rect.top);
+			}
+		}
+	};
+
+	if (snap.children && snap.children.length > 0) {
+		walk(snap.children, 0, 0);
+	}
+	return {
+		width: maxRight > rawW ? maxRight + 4 : rawW,
+		height: maxBottom > rawH ? maxBottom + 4 : rawH,
+	};
+}
+
+function measureRenderedOverflow(container: HTMLElement, baseW: number, baseH: number): { width: number; height: number } {
+	let neededW = baseW;
+	let neededH = baseH;
+	if (container.scrollWidth > neededW && container.scrollWidth <= baseW + 180) {
+		neededW = Math.ceil(container.scrollWidth);
+	}
+	if (container.scrollHeight > neededH && container.scrollHeight <= baseH + 120) {
+		neededH = Math.ceil(container.scrollHeight);
+	}
+	const clientEl = container.querySelector('.w32-client') as HTMLElement | null;
+	if (clientEl) {
+		if (clientEl.scrollWidth > neededW && clientEl.scrollWidth <= baseW + 180) {
+			neededW = Math.ceil(clientEl.scrollWidth);
+		}
+		if (clientEl.scrollHeight > neededH && clientEl.scrollHeight <= baseH + 120) {
+			neededH = Math.ceil(clientEl.scrollHeight);
+		}
+		const children = clientEl.children;
+		for (let i = 0; i < children.length; i++) {
+			const el = children[i] as HTMLElement;
+			const r = Math.ceil(el.offsetLeft + Math.max(el.offsetWidth, el.scrollWidth));
+			const b = Math.ceil(el.offsetTop + Math.max(el.offsetHeight, el.scrollHeight));
+			if (r > neededW && r <= baseW + 180) neededW = r + 4;
+			if (b > neededH && b <= baseH + 120) neededH = b + 4;
+		}
+	}
+	return { width: neededW, height: neededH };
+}
+
 function measureDesktopFrameChrome(targetWin: DesktopWindow): { frameW: number; frameH: number } {
 	const outerW = targetWin.element.offsetWidth;
 	const outerH = targetWin.element.offsetHeight;
@@ -2693,16 +2910,21 @@ function createSecondaryDesktopWindowHost(
 	onUserClose: () => void,
 	osProfile?: Win32CompatProfile,
 ): Win32SecondaryWindowHost {
-	const initClientW = Math.max(120, Math.round(snap.clientRect.right - snap.clientRect.left));
-	const initClientH = Math.max(60, Math.round(snap.clientRect.bottom - snap.clientRect.top));
+	ensureWin32RunnerControlStyles();
+	const initBounds = computeSecondaryClientBounds(snap);
+	const initClientW = initBounds.width;
+	const initClientH = initBounds.height;
 	const initMenuBarH = snap.menu && snap.menu.items.length > 0 ? 19 : 0;
 	const isResizable = (snap.style & WS_THICKFRAME) !== 0;
+	const isToolWindow =
+		((snap.exStyle ?? 0) & WS_EX_TOOLWINDOW) !== 0 ||
+		(!isResizable && (snap.style & WS_MINMAXBOX) === 0 && initClientH <= 96);
 	const initTitle = isCleanWin32Title(snap.text)
 		? snap.text.trim()
 		: (snap.text.trim() || 'Dialog');
 
 	const hostContainer = document.createElement('div');
-	hostContainer.className = `w32-desktop w32-theme-${theme} w32-embedded`;
+	hostContainer.className = `w32-desktop w32-theme-${theme} w32-embedded${isToolWindow ? ' w32-toolwindow' : ''}`;
 	hostContainer.dataset.winTheme = winThemeForProfile(osProfile);
 	if (osProfile) {
 		hostContainer.dataset.w32Os = osProfile;
@@ -2720,10 +2942,10 @@ function createSecondaryDesktopWindowHost(
 		title: initTitle,
 		appId: `${spec.id}-dialog`,
 		icon: iconUrl(spec.icon ?? fallbackIcon),
-		width: initClientW + 6,
-		height: initClientH + initMenuBarH + 33,
+		width: initClientW + 8,
+		height: initClientH + initMenuBarH + 34,
 		minWidth: Math.min(initClientW, 160),
-		minHeight: Math.min(initClientH + initMenuBarH, 80),
+		minHeight: Math.min(initClientH + initMenuBarH, 60),
 		position: 'center',
 		resizable: isResizable,
 		render: (win: DesktopWindow) => {
@@ -2736,7 +2958,26 @@ function createSecondaryDesktopWindowHost(
 			};
 		},
 	});
+	if (isToolWindow) {
+		dlgWin.element.classList.add('vo-win32-toolwindow');
+		dlgWin.element.dataset.win32Toolwindow = 'true';
+	}
 	dlgWin.setTransientFor(parentWin);
+
+	const applyClientSize = (width: number, height: number, menuBarHeight: number, initial: boolean): void => {
+		if (closed) return;
+		const baseW = Math.max(120, Math.round(width));
+		const baseH = Math.max(44, Math.round(height));
+		const fitted = measureRenderedOverflow(hostContainer, baseW, baseH);
+		const { frameW, frameH } = measureDesktopFrameChrome(dlgWin);
+		const targetW = fitted.width + frameW;
+		const targetH = fitted.height + Math.max(0, Math.round(menuBarHeight)) + frameH;
+		dlgWin.setSize(targetW, targetH, { initial });
+	};
+
+	queueMicrotask(() => {
+		applyClientSize(initClientW, initClientH, initMenuBarH, true);
+	});
 
 	return {
 		container: hostContainer,
@@ -2746,11 +2987,7 @@ function createSecondaryDesktopWindowHost(
 			}
 		},
 		setClientSize(width: number, height: number, menuBarHeight: number, initial: boolean): void {
-			if (closed) return;
-			const { frameW, frameH } = measureDesktopFrameChrome(dlgWin);
-			const targetW = Math.max(120, Math.round(width)) + frameW;
-			const targetH = Math.max(60, Math.round(height) + Math.max(0, Math.round(menuBarHeight))) + frameH;
-			dlgWin.setSize(targetW, targetH, { initial });
+			applyClientSize(width, height, menuBarHeight, initial);
 		},
 		focus(): void {
 			if (!closed) {
@@ -2799,6 +3036,7 @@ function createHostWindowSync(
 	let queuedResize = false;
 	let disposed = false;
 	let resizeObserver: ResizeObserver | null = null;
+	ensureWin32RunnerControlStyles();
 
 	const measureFrameChrome = (): { frameW: number; frameH: number } => {
 		const outerW = win.element.offsetWidth;

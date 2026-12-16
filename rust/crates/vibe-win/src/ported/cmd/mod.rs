@@ -94,8 +94,11 @@ impl MemoryFs {
         fs.volumes
             .insert('C', (String::new(), "1234-5678".to_string(), 10_737_418_240));
         let _ = fs.create_dir_all("C:\\");
+        let _ = fs.create_dir_all("C:\\Program Files");
         let _ = fs.create_dir_all("C:\\WINDOWS\\system32");
-        let _ = fs.create_dir_all("C:\\Documents and Settings\\user");
+        let _ = fs.create_dir_all("C:\\Documents and Settings\\user\\Desktop");
+        let _ = fs.create_dir_all("C:\\Documents and Settings\\user\\My Documents");
+        let _ = fs.create_dir_all("C:\\Documents and Settings\\user\\Downloads");
         fs
     }
 
@@ -1281,5 +1284,24 @@ echo after=%X%
         let tk_sys = sh.execute_line("taskkill /PID 4");
         assert_eq!(tk_sys.exit_code, 1);
         assert!(tk_sys.stderr.contains("Access is denied"));
+    }
+
+    #[test]
+    fn test_cd_relative_parent_root_tilde_quoted_and_invalid_path() {
+        let mut sh = CmdShell::default();
+        assert_eq!(sh.execute_line("cd Desktop").exit_code, 0);
+        assert_eq!(sh.cwd(), "C:\\Documents and Settings\\user\\Desktop");
+        assert_eq!(sh.execute_line("cd ..").exit_code, 0);
+        assert_eq!(sh.cwd(), "C:\\Documents and Settings\\user");
+        assert_eq!(sh.execute_line("cd \\").exit_code, 0);
+        assert_eq!(sh.cwd(), "C:\\");
+        assert_eq!(sh.execute_line("cd \"Program Files\"").exit_code, 0);
+        assert_eq!(sh.cwd(), "C:\\Program Files");
+        assert_eq!(sh.execute_line("cd ~").exit_code, 0);
+        assert_eq!(sh.cwd(), "C:\\Documents and Settings\\user");
+        let bad = sh.execute_line("cd NoSuchFolderXYZ");
+        assert_eq!(bad.exit_code, 1);
+        assert!(bad.stderr.contains("cannot find the path"));
+        assert_eq!(sh.cwd(), "C:\\Documents and Settings\\user");
     }
 }

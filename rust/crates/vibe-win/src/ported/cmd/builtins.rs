@@ -489,12 +489,25 @@ pub fn e_chdir<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
         trimmed = rest.trim();
     }
 
-    let target = strip_quotes(trimmed);
-    if target.is_empty() {
+    let target_raw = strip_quotes(trimmed);
+    if target_raw.is_empty() {
         let cwd = shell.cwd().to_string();
         shell.write_stdout(&format!("{cwd}\r\n"));
         return 0;
     }
+    let home = shell
+        .get_env_raw("USERPROFILE")
+        .unwrap_or_else(|| "C:\\Documents and Settings\\user".to_string());
+    let target = if target_raw == "~" {
+        home
+    } else if let Some(rest) = target_raw
+        .strip_prefix("~/")
+        .or_else(|| target_raw.strip_prefix("~\\"))
+    {
+        format!("{home}\\{rest}")
+    } else {
+        target_raw
+    };
 
     let resolved = shell.resolve_path(&target);
     if !shell.fs.is_dir(&resolved) {

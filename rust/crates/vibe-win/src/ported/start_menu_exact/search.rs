@@ -333,6 +333,60 @@ pub fn default_start_catalog() -> Vec<StartCatalogEntry> {
         )
         .with_keywords(&["terminal", "console", "shell"]),
         StartCatalogEntry::app(
+            "powershell",
+            "Windows PowerShell",
+            "powershell.exe",
+            &["Accessories"],
+            false,
+            false,
+        )
+        .with_keywords(&["ps", "shell", "terminal", "console"]),
+        StartCatalogEntry::app(
+            "edge",
+            "Microsoft Edge",
+            "msedge.exe",
+            &[],
+            true,
+            true,
+        )
+        .with_keywords(&["edge", "browser", "web", "internet"]),
+        StartCatalogEntry::app(
+            "control",
+            "Control Panel",
+            "control.exe",
+            &[],
+            false,
+            false,
+        )
+        .with_keywords(&["control", "system", "applet"]),
+        StartCatalogEntry::app(
+            "settings",
+            "Settings",
+            "ms-settings:",
+            &[],
+            true,
+            false,
+        )
+        .with_keywords(&["windows settings", "display", "personalization", "system"]),
+        StartCatalogEntry::app(
+            "regedit",
+            "Registry Editor",
+            "regedit.exe",
+            &["Accessories", "System Tools"],
+            false,
+            false,
+        )
+        .with_keywords(&["registry", "reg"]),
+        StartCatalogEntry::app(
+            "taskmgr",
+            "Task Manager",
+            "taskmgr.exe",
+            &["Accessories", "System Tools"],
+            false,
+            false,
+        )
+        .with_keywords(&["processes", "performance", "cpu"]),
+        StartCatalogEntry::app(
             "snip",
             "Snipping Tool",
             "SnippingTool.exe",
@@ -689,6 +743,47 @@ impl StartMenuSearchController {
         };
         self.last_launched = Some(event.clone());
         Some(event)
+    }
+
+    /// Selects a specific search result row by index (for mouse hover or click).
+    pub fn select_index(&mut self, idx: usize) -> bool {
+        if idx >= self.results.len() {
+            return false;
+        }
+        self.selected_index = Some(idx);
+        self.sync_highlight_flags();
+        true
+    }
+
+    /// Handles Win32 virtual key presses (`VK_UP`, `VK_DOWN`, `VK_RETURN`, `VK_BACK`, `VK_ESCAPE`)
+    /// inside the Start Menu search box. Returns `Some(event)` when Enter launches the highlighted app.
+    pub fn handle_key_down(&mut self, vk: u16) -> Option<StartMenuLaunchEvent> {
+        const VK_BACK: u16 = 0x08;
+        const VK_RETURN: u16 = 0x0D;
+        const VK_ESCAPE: u16 = 0x1B;
+        const VK_UP: u16 = 0x26;
+        const VK_DOWN: u16 = 0x28;
+
+        match vk {
+            VK_DOWN => {
+                self.select_next();
+                None
+            }
+            VK_UP => {
+                self.select_prev();
+                None
+            }
+            VK_RETURN => self.launch_selected(),
+            VK_BACK => {
+                self.backspace();
+                None
+            }
+            VK_ESCAPE => {
+                self.clear_query();
+                None
+            }
+            _ => None,
+        }
     }
 
     /// Toggles Pin/Unpin to Start for the entry matching `id`. Returns the new pinned state.
@@ -1147,5 +1242,55 @@ mod tests {
 
         nav.close_all();
         assert!(nav.open_path().is_empty());
+    }
+
+    #[test]
+    fn start_search_filters_all_core_windows_apps_and_keyboard_launches() {
+        let expected_queries = [
+            ("cmd", "cmd.exe"),
+            ("powershell", "powershell.exe"),
+            ("notepad", "notepad.exe"),
+            ("calc", "calc.exe"),
+            ("paint", "mspaint.exe"),
+            ("explorer", "explorer.exe"),
+            ("control", "control.exe"),
+            ("regedit", "regedit.exe"),
+            ("taskmgr", "taskmgr.exe"),
+            ("edge", "msedge.exe"),
+            ("settings", "ms-settings:"),
+        ];
+
+        for era in StartSearchEra::ALL {
+            let mut ctrl = StartMenuSearchController::new(era);
+            for (query, expected_target) in expected_queries {
+                ctrl.set_query(query);
+                assert!(
+                    !ctrl.results().is_empty(),
+                    "{era:?}: query '{query}' must return at least one result"
+                );
+                let top = ctrl.selected_result().expect("top result highlighted");
+                assert_eq!(
+                    top.launch_target, expected_target,
+                    "{era:?}: query '{query}' expected top target '{expected_target}', got '{}'",
+                    top.launch_target
+                );
+                // Pressing Enter via handle_key_down launches the top match.
+                let launched = ctrl
+                    .handle_key_down(0x0D)
+                    .expect("Enter key must return launch event");
+                assert_eq!(launched.launch_target, expected_target);
+            }
+
+            // Arrow-key movement + Escape clear.
+            ctrl.set_query("p");
+            assert!(ctrl.results().len() >= 3);
+            assert_eq!(ctrl.selected_index(), Some(0));
+            assert!(ctrl.handle_key_down(0x28).is_none()); // VK_DOWN
+            assert_eq!(ctrl.selected_index(), Some(1));
+            assert!(ctrl.handle_key_down(0x26).is_none()); // VK_UP
+            assert_eq!(ctrl.selected_index(), Some(0));
+            assert!(ctrl.handle_key_down(0x1B).is_none()); // VK_ESCAPE
+            assert!(ctrl.results().is_empty());
+        }
     }
 }

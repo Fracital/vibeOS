@@ -464,3 +464,73 @@
     return origFetch(input, init);
   };
 })();
+(function () {
+  if (typeof document === 'undefined' || window.__vibeosCtxMenuGuardInstalled) return;
+  window.__vibeosCtxMenuGuardInstalled = true;
+  var MENU_CLS = 'vbe-context-menu';
+  function dismiss() {
+    var old = document.querySelectorAll('.' + MENU_CLS);
+    for (var i = 0; i < old.length; i++) old[i].remove();
+  }
+  function showEditMenu(x, y, target) {
+    dismiss();
+    var host = document.body || document.documentElement;
+    if (!host) return;
+    var el = target && target.nodeType === 1 ? target : null;
+    var editable = !!(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable || (el.closest && el.closest('[contenteditable="true"]'))));
+    var sel = (window.getSelection ? String(window.getSelection()) : '') || '';
+    var menu = document.createElement('div');
+    menu.className = MENU_CLS;
+    menu.setAttribute('role', 'menu');
+    menu.style.cssText = 'position:fixed;z-index:2147483647;min-width:148px;padding:4px;background:#f9f9f9;color:#1a1a1a;border:1px solid #c6c6c6;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,0.18);font:12px/1.3 "Segoe UI",Tahoma,Arial,sans-serif;user-select:none;';
+    var items = [
+      { label: 'Cut', disabled: !editable || !sel, cmd: 'cut' },
+      { label: 'Copy', disabled: !sel, cmd: 'copy' },
+      { label: 'Paste', disabled: !editable, cmd: 'paste' },
+      { sep: true },
+      { label: 'Select All', disabled: false, cmd: 'selectAll' }
+    ];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.sep) {
+        var sep = document.createElement('div');
+        sep.style.cssText = 'height:1px;margin:4px 6px;background:#dcdcdc;';
+        menu.appendChild(sep);
+        continue;
+      }
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = it.label;
+      btn.disabled = !!it.disabled;
+      btn.style.cssText = 'display:block;width:100%;padding:5px 10px;border:0;border-radius:4px;background:transparent;text-align:left;font:inherit;cursor:default;color:' + (it.disabled ? '#8c8c8c' : '#1a1a1a') + ';';
+      (function (cmd) {
+        btn.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          dismiss();
+          try { document.execCommand(cmd); } catch (_) {}
+        });
+      })(it.cmd);
+      menu.appendChild(btn);
+    }
+    var vw = window.innerWidth || 1024;
+    var vh = window.innerHeight || 640;
+    menu.style.left = Math.max(4, Math.min(Math.round(x), Math.max(4, vw - 164))) + 'px';
+    menu.style.top = Math.max(4, Math.min(Math.round(y), Math.max(4, vh - 160))) + 'px';
+    host.appendChild(menu);
+    var onDown = function (e) { if (!menu.contains(e.target)) { dismiss(); cleanup(); } };
+    var onKey = function (e) { if (e.key === 'Escape') { dismiss(); cleanup(); } };
+    var cleanup = function () {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', function () { dismiss(); cleanup(); }, { once: true });
+  }
+  document.addEventListener('contextmenu', function (ev) {
+    if (ev.defaultPrevented) return;
+    ev.preventDefault();
+    showEditMenu(ev.clientX || 8, ev.clientY || 8, ev.target);
+  });
+})();

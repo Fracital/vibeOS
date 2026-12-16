@@ -3749,4 +3749,133 @@ mod tests {
         .unwrap();
         assert!(tray_state.open);
     }
+
+    #[test]
+    fn cross_edition_context_menu_hover_submenu_expansion_and_dispatch() {
+        let editions = [
+            (MenuEdition::Win11, MenuEra::Win11Light),
+            (MenuEdition::Win10, MenuEra::Win10Light),
+            (MenuEdition::Win81, MenuEra::Win81Metro),
+            (MenuEdition::Win7, MenuEra::Win7),
+            (MenuEdition::WinXp, MenuEra::Xp),
+            (MenuEdition::Win2000, MenuEra::Classic),
+        ];
+
+        for (edition, era) in editions {
+            let model = build_desktop_context_menu(edition, true);
+            // Verify zero dead action items (command_id == 0) in root or any submenu.
+            fn assert_no_dead_actions(items: &[MenuItem]) {
+                for it in items {
+                    if let MenuItemKind::Action { command_id } = it.kind {
+                        if !it.is_show_more_options {
+                            assert_ne!(command_id, 0, "dead menu item: {}", it.label);
+                        }
+                    }
+                    if let Some(children) = it.submenu_children() {
+                        assert!(!children.is_empty(), "empty submenu: {}", it.label);
+                        assert_no_dead_actions(children);
+                    }
+                }
+            }
+            assert_no_dead_actions(&model.items);
+
+            // Test hover highlight + submenu expansion + child item dispatch for New -> Folder / Text Document.
+            let mut state = ContextMenuState::new(era, model.clone());
+            state.open_at(80, 60, 1024, 768);
+            let bg = Rgba::new(0x18, 0x24, 0x38, 0xFF);
+            let initial_fb = render_context_menu_to_vec(&state, 640, 480, bg);
+
+            // Find "New" submenu row and hover over it.
+            let new_idx = model
+                .items
+                .iter()
+                .position(|i| i.display_label() == "New")
+                .expect("New submenu present");
+            let new_row = state.levels[0]
+                .layout
+                .rows
+                .iter()
+                .find(|r| r.item_index == new_idx)
+                .unwrap()
+                .rect;
+            let sx = state.levels[0].rect.x + new_row.x + 12;
+            let sy = state.levels[0].rect.y + new_row.y + new_row.h / 2;
+            assert_eq!(state.on_mouse_move(sx, sy), MenuEvent::HoverChanged);
+            let hover_fb = render_context_menu_to_vec(&state, 640, 480, bg);
+            assert_ne!(initial_fb, hover_fb, "{edition:?}: hover must update RGBA32 frame");
+
+            // Submenu opens after hover delay tick (400ms).
+            assert_eq!(state.tick(450), MenuEvent::SubmenuOpened { level: 1 });
+            assert_eq!(state.levels.len(), 2);
+            let sub_fb = render_context_menu_to_vec(&state, 640, 480, bg);
+            assert_ne!(hover_fb, sub_fb, "{edition:?}: open submenu must update RGBA32 frame");
+
+            // Click "Text Document" inside the New submenu.
+            let sub_items = state.items_at_level(1).expect("submenu items");
+            let txt_idx = sub_items
+                .iter()
+                .position(|i| i.display_label() == "Text Document")
+                .expect("Text Document item");
+            let txt_row = state.levels[1]
+                .layout
+                .rows
+                .iter()
+                .find(|r| r.item_index == txt_idx)
+                .unwrap()
+                .rect;
+            let tx = state.levels[1].rect.x + txt_row.x + 12;
+            let ty = state.levels[1].rect.y + txt_row.y + txt_row.h / 2;
+            let ev = state.on_mouse_down(tx, ty);
+            assert!(
+                matches!(ev, MenuEvent::Invoked { command_id, .. } if command_id == cmd_id::NEW_TEXT_DOC),
+                "{edition:?}: expected NEW_TEXT_DOC, got {ev:?}"
+            );
+            assert!(!state.open);
+
+            // Also verify Sort by / Arrange Icons By -> Date modified and (on Vista+) View -> Large icons.
+            let mut state2 = ContextMenuState::new(era, model.clone());
+            state2.open_at(80, 60, 1024, 768);
+            let sort_idx = model
+                .items
+                .iter()
+                .position(|i| {
+                    let lbl = i.display_label();
+                    lbl == "Sort by" || lbl == "Arrange Icons By"
+                })
+                .expect("Sort submenu present");
+            let sort_row = state2.levels[0]
+                .layout
+                .rows
+                .iter()
+                .find(|r| r.item_index == sort_idx)
+                .unwrap()
+                .rect;
+            let ev_open = state2.on_mouse_down(
+                state2.levels[0].rect.x + sort_row.x + 10,
+                state2.levels[0].rect.y + sort_row.y + sort_row.h / 2,
+            );
+            assert_eq!(ev_open, MenuEvent::SubmenuOpened { level: 1 });
+            let date_idx = state2
+                .items_at_level(1)
+                .unwrap()
+                .iter()
+                .position(|i| i.display_label() == "Date modified")
+                .expect("Date modified item");
+            let date_row = state2.levels[1]
+                .layout
+                .rows
+                .iter()
+                .find(|r| r.item_index == date_idx)
+                .unwrap()
+                .rect;
+            let ev_sort = state2.on_mouse_down(
+                state2.levels[1].rect.x + date_row.x + 10,
+                state2.levels[1].rect.y + date_row.y + date_row.h / 2,
+            );
+            assert!(matches!(
+                ev_sort,
+                MenuEvent::Invoked { command_id, .. } if command_id == cmd_id::SORT_DATE
+            ));
+        }
+    }
 }

@@ -289,6 +289,47 @@ export interface X86HleRunOptions {
 }
 
 /**
+ * Adaptive idle backoff (16ms -> 50ms -> 100ms) for Win32 message pumps so idle
+ * apps (especially explorer.exe) drop to near-0% CPU while still waking
+ * immediately on any incoming pointer, keyboard, resize, or IPC event.
+ */
+export function computeAdaptiveIdleBackoffMs(consecutiveIdleFrames: number, baseIntervalMs = 16): number {
+	const base = Math.max(8, baseIntervalMs);
+	if (consecutiveIdleFrames <= 2) return base;
+	if (consecutiveIdleFrames <= 8) return Math.max(base, 50);
+	return Math.max(base, 100);
+}
+
+/**
+ * Fast O(1) FNV-1a sampling hash over an RGBA32 framebuffer + dimensions to skip
+ * redundant copy/normalize/postMessage transfers when nothing visually changed.
+ */
+export function computeFramebufferHash(
+	rgba: Uint8Array | Uint8ClampedArray,
+	width: number,
+	height: number,
+): number {
+	let h = 0x811c_9dc5;
+	h = Math.imul(h ^ (width & 0xffff), 0x0100_0193);
+	h = Math.imul(h ^ (height & 0xffff), 0x0100_0193);
+	const len = rgba.length;
+	if (len === 0) return h >>> 0;
+	// Sample ~1024 evenly spaced bytes (stride >= 4 aligned to pixel start) plus exact tail.
+	const stride = len <= 4096 ? 4 : Math.max(4, ((len >> 10) & ~3));
+	for (let i = 0; i + 3 < len; i += stride) {
+		const px = (rgba[i] | (rgba[i + 1] << 8) | (rgba[i + 2] << 16) | (rgba[i + 3] << 24)) >>> 0;
+		h = Math.imul(h ^ px, 0x0100_0193);
+	}
+	// Always include the last pixel so bottom-right status/clock updates never collide.
+	const tail = len - 4;
+	if (tail >= 0) {
+		const px = (rgba[tail] | (rgba[tail + 1] << 8) | (rgba[tail + 2] << 16) | (rgba[tail + 3] << 24)) >>> 0;
+		h = Math.imul(h ^ px, 0x0100_0193);
+	}
+	return h >>> 0;
+}
+
+/**
  * Normalizes a Win32 GDI RGBX/BGRX framebuffer in place so non-transparent pixels
  * painted with alpha=0 (common on 32bpp DIBSections and StretchDIBits) become opaque
  * RGBA32 (`alpha = 255`). Leaves genuine all-zero uninitialized buffers untouched.
@@ -1551,6 +1592,7 @@ export class X86HleKernel {
 		let tickInFlight = false;
 		let wakeQueued = false;
 		let wakeMicrotaskQueued = false;
+		let consecutiveIdleFrames = 0;
 		let totalSteps = 0;
 		let rafId: number | null = null;
 		let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -1578,11 +1620,15 @@ export class X86HleKernel {
 					// Completely idle: wait for wakeNow() from input, resize, or network event.
 					return;
 				}
-				if (idleDelay > intervalMs) {
+				const backedOff = Math.max(
+					idleDelay,
+					computeAdaptiveIdleBackoffMs(consecutiveIdleFrames, intervalMs),
+				);
+				if (backedOff > intervalMs) {
 					timeoutId = setTimeout(() => {
 						timeoutId = null;
 						void tick();
-					}, Math.min(idleDelay, 60_000));
+					}, Math.min(backedOff, 60_000));
 					return;
 				}
 			}
@@ -1604,6 +1650,7 @@ export class X86HleKernel {
 
 		const wakeNow = () => {
 			if (!running) return;
+			consecutiveIdleFrames = 0;
 			if (tickInFlight) {
 				wakeQueued = true;
 				return;
@@ -1690,6 +1737,11 @@ export class X86HleKernel {
 			try {
 				const frame = await this.runFrame(maxPerFrame, maxWallMs);
 				totalSteps += frame.steps;
+				if (this.win32.waitingForMessage && frame.dirtyWindows.length === 0) {
+					consecutiveIdleFrames = Math.min(consecutiveIdleFrames + 1, 100);
+				} else {
+					consecutiveIdleFrames = 0;
+				}
 				if (!running) return;
 				if (options.onFrame) options.onFrame(frame);
 				if (frame.exited || frame.halted) {

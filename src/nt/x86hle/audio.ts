@@ -66,6 +66,16 @@ const AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_IEEE_FLOAT = 3;
 const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
+const WAVE_FORMAT_QUERY = 0x0001;
+const WAVE_MAPPER = 0xffff_ffff;
+const ALL_WAVE_FORMATS = 0x000f_ffff;
+const WAVECAPS_VOLUME = 0x0004;
+const WAVECAPS_LRVOLUME = 0x0008;
+const MMSYSERR_NOERROR = 0;
+const MMSYSERR_BADDEVICEID = 2;
+const MMSYSERR_INVALHANDLE = 5;
+const MMSYSERR_INVALPARAM = 11;
+const WAVERR_BADFORMAT = 32;
 
 interface WaveOutDevice {
 	handle: number;
@@ -75,6 +85,21 @@ interface WaveOutDevice {
 	volume: number;
 	paused: boolean;
 	bytesWritten: number;
+	dwCallback: number;
+	dwInstance: number;
+	fdwOpen: number;
+}
+
+interface WaveInDevice {
+	handle: number;
+	channels: number;
+	sampleRate: number;
+	bitsPerSample: number;
+	recording: boolean;
+	bytesRecorded: number;
+	dwCallback: number;
+	dwInstance: number;
+	fdwOpen: number;
 }
 
 interface AvrtTaskHandle {
@@ -238,11 +263,15 @@ export class Win32AudioEngine {
 
 	private nextWaveOutHandle = 0x0007_0010;
 	private readonly waveOutDevs = new Map<number, WaveOutDevice>();
+	private nextWaveInHandle = 0x0007_8010;
+	private readonly waveInDevs = new Map<number, WaveInDevice>();
 
 	private dsVtableAddr = 0;
 	private dsbVtableAddr = 0;
+	private dscVtableAddr = 0;
 	private readonly dsObjects = new Map<number, DirectSoundObject>();
 	private readonly dsbObjects = new Map<number, DirectSoundBufferObject>();
+	private readonly dscObjects = new Map<number, DirectSoundObject>();
 
 	private nextAvrtHandle = 0x0008_0010;
 	private readonly avrtTasks = new Map<number, AvrtTaskHandle>();
@@ -271,6 +300,9 @@ export class Win32AudioEngine {
 	stopAll(): void {
 		for (const dev of this.waveOutDevs.values()) {
 			dev.paused = true;
+		}
+		for (const dev of this.waveInDevs.values()) {
+			dev.recording = false;
 		}
 		for (const dsb of this.dsbObjects.values()) {
 			dsb.playing = false;
@@ -332,6 +364,8 @@ export class Win32AudioEngine {
 			}
 		}
 		this.waveOutDevs.clear();
+		this.waveInDevs.clear();
+		this.dscObjects.clear();
 		this.dsObjects.clear();
 		this.dsbObjects.clear();
 		this.avrtTasks.clear();
@@ -438,16 +472,37 @@ export class Win32AudioEngine {
 
 			case 'waveOutOpen': {
 				const phwo = this.readArg(cpu, 0);
-				// arg 1 = uDeviceID
+				const uDeviceID = this.readArg(cpu, 1) >>> 0;
 				const pwfx = this.readArg(cpu, 2);
-				// arg 3 = dwCallback, arg 4 = dwInstance, arg 5 = fdwOpen
-				let channels = 1;
-				let sampleRate = 22050;
+				const dwCallback = this.readArg(cpu, 3) >>> 0;
+				const dwInstance = this.readArg(cpu, 4) >>> 0;
+				const fdwOpen = this.readArg(cpu, 5) >>> 0;
+				if (uDeviceID !== 0 && uDeviceID !== WAVE_MAPPER) {
+					if (phwo !== 0) this.mem.writeU32(phwo, 0);
+					this.returnStdcall(cpu, MMSYSERR_BADDEVICEID, 6);
+					return true;
+				}
+				let formatTag = WAVE_FORMAT_PCM;
+				let channels = 2;
+				let sampleRate = 44100;
 				let bitsPerSample = 16;
 				if (pwfx !== 0) {
-					channels = this.mem.readU16(pwfx + 2) || 1;
-					sampleRate = this.mem.readU32(pwfx + 4) || 22050;
+					formatTag = this.mem.readU16(pwfx + 0) || WAVE_FORMAT_PCM;
+					channels = this.mem.readU16(pwfx + 2) || 2;
+					sampleRate = this.mem.readU32(pwfx + 4) || 44100;
 					bitsPerSample = this.mem.readU16(pwfx + 14) || 16;
+				}
+				if (
+					formatTag !== WAVE_FORMAT_PCM &&
+					formatTag !== WAVE_FORMAT_IEEE_FLOAT &&
+					formatTag !== WAVE_FORMAT_EXTENSIBLE
+				) {
+					this.returnStdcall(cpu, WAVERR_BADFORMAT, 6);
+					return true;
+				}
+				if ((fdwOpen & WAVE_FORMAT_QUERY) !== 0) {
+					this.returnStdcall(cpu, MMSYSERR_NOERROR, 6);
+					return true;
 				}
 				const handle = this.nextWaveOutHandle;
 				this.nextWaveOutHandle += 4;
@@ -459,11 +514,14 @@ export class Win32AudioEngine {
 					volume: 0xffff_ffff,
 					paused: false,
 					bytesWritten: 0,
+					dwCallback,
+					dwInstance,
+					fdwOpen,
 				});
 				if (phwo !== 0) {
 					this.mem.writeU32(phwo, handle);
 				}
-				this.returnStdcall(cpu, 0, 6); // MMSYSERR_NOERROR
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 6);
 				return true;
 			}
 
@@ -577,9 +635,14 @@ export class Win32AudioEngine {
 			case 'waveOutGetDevCapsA':
 			case 'waveOutGetDevCapsW': {
 				// (uDeviceID, pwoc, cbwoc)
+				const uDeviceID = this.readArg(cpu, 0) >>> 0;
 				const pwoc = this.readArg(cpu, 1);
 				const cbwoc = this.readArg(cpu, 2) >>> 0;
 				const isWide = fn === 'waveOutGetDevCapsW';
+				if (uDeviceID !== 0 && uDeviceID !== WAVE_MAPPER && !this.waveOutDevs.has(uDeviceID)) {
+					this.returnStdcall(cpu, MMSYSERR_BADDEVICEID, 3);
+					return true;
+				}
 				if (pwoc !== 0 && cbwoc >= 8) {
 					this.mem.zero(pwoc, cbwoc);
 					this.mem.writeU16(pwoc + 0, 1); // wMid
@@ -587,19 +650,240 @@ export class Win32AudioEngine {
 					this.mem.writeU32(pwoc + 4, 0x0100); // vDriverVersion
 					if (cbwoc >= (isWide ? 72 : 40)) {
 						if (isWide) {
-							this.mem.writeWString(pwoc + 8, 'vibeOS WaveOut', 32);
+							this.mem.writeWString(pwoc + 8, 'Speakers (vibeOS Audio)', 32);
 						} else {
-							this.mem.writeCString(pwoc + 8, 'vibeOS WaveOut', 32);
+							this.mem.writeCString(pwoc + 8, 'Speakers (vibeOS Audio)', 32);
 						}
 					}
 					const fmtOff = isWide ? 72 : 40;
 					if (cbwoc >= fmtOff + 12) {
-						this.mem.writeU32(pwoc + fmtOff, 0x0000_0fff); // dwFormats (all PCM)
+						this.mem.writeU32(pwoc + fmtOff, ALL_WAVE_FORMATS); // 11kHz-96kHz 8/16-bit mono/stereo
 						this.mem.writeU16(pwoc + fmtOff + 4, 2); // wChannels = stereo
-						this.mem.writeU32(pwoc + fmtOff + 8, 0x0004); // dwSupport = WAVECAPS_VOLUME
+						this.mem.writeU32(pwoc + fmtOff + 8, WAVECAPS_VOLUME | WAVECAPS_LRVOLUME);
 					}
 				}
-				this.returnStdcall(cpu, 0, 3); // MMSYSERR_NOERROR
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 3);
+				return true;
+			}
+
+			case 'waveInGetNumDevs': {
+				this.returnStdcall(cpu, 1, 0);
+				return true;
+			}
+
+			case 'waveInGetDevCapsA':
+			case 'waveInGetDevCapsW': {
+				const uDeviceID = this.readArg(cpu, 0) >>> 0;
+				const pwic = this.readArg(cpu, 1);
+				const cbwic = this.readArg(cpu, 2) >>> 0;
+				const isWide = fn === 'waveInGetDevCapsW';
+				if (uDeviceID !== 0 && uDeviceID !== WAVE_MAPPER && !this.waveInDevs.has(uDeviceID)) {
+					this.returnStdcall(cpu, MMSYSERR_BADDEVICEID, 3);
+					return true;
+				}
+				if (pwic !== 0 && cbwic >= 8) {
+					this.mem.zero(pwic, cbwic);
+					this.mem.writeU16(pwic + 0, 1); // wMid
+					this.mem.writeU16(pwic + 2, 2); // wPid
+					this.mem.writeU32(pwic + 4, 0x0100); // vDriverVersion
+					if (cbwic >= (isWide ? 72 : 40)) {
+						if (isWide) {
+							this.mem.writeWString(pwic + 8, 'Microphone (vibeOS Audio)', 32);
+						} else {
+							this.mem.writeCString(pwic + 8, 'Microphone (vibeOS Audio)', 32);
+						}
+					}
+					const fmtOff = isWide ? 72 : 40;
+					if (cbwic >= fmtOff + 6) {
+						this.mem.writeU32(pwic + fmtOff, ALL_WAVE_FORMATS);
+						this.mem.writeU16(pwic + fmtOff + 4, 2); // wChannels = stereo
+					}
+				}
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 3);
+				return true;
+			}
+
+			case 'waveInOpen': {
+				const phwi = this.readArg(cpu, 0);
+				const uDeviceID = this.readArg(cpu, 1) >>> 0;
+				const pwfx = this.readArg(cpu, 2);
+				const dwCallback = this.readArg(cpu, 3) >>> 0;
+				const dwInstance = this.readArg(cpu, 4) >>> 0;
+				const fdwOpen = this.readArg(cpu, 5) >>> 0;
+				if (uDeviceID !== 0 && uDeviceID !== WAVE_MAPPER) {
+					if (phwi !== 0) this.mem.writeU32(phwi, 0);
+					this.returnStdcall(cpu, MMSYSERR_BADDEVICEID, 6);
+					return true;
+				}
+				let formatTag = WAVE_FORMAT_PCM;
+				let channels = 2;
+				let sampleRate = 44100;
+				let bitsPerSample = 16;
+				if (pwfx !== 0) {
+					formatTag = this.mem.readU16(pwfx + 0) || WAVE_FORMAT_PCM;
+					channels = this.mem.readU16(pwfx + 2) || 2;
+					sampleRate = this.mem.readU32(pwfx + 4) || 44100;
+					bitsPerSample = this.mem.readU16(pwfx + 14) || 16;
+				}
+				if (
+					formatTag !== WAVE_FORMAT_PCM &&
+					formatTag !== WAVE_FORMAT_IEEE_FLOAT &&
+					formatTag !== WAVE_FORMAT_EXTENSIBLE
+				) {
+					this.returnStdcall(cpu, WAVERR_BADFORMAT, 6);
+					return true;
+				}
+				if ((fdwOpen & WAVE_FORMAT_QUERY) !== 0) {
+					this.returnStdcall(cpu, MMSYSERR_NOERROR, 6);
+					return true;
+				}
+				const handle = this.nextWaveInHandle;
+				this.nextWaveInHandle += 4;
+				this.waveInDevs.set(handle, {
+					handle,
+					channels,
+					sampleRate,
+					bitsPerSample,
+					recording: false,
+					bytesRecorded: 0,
+					dwCallback,
+					dwInstance,
+					fdwOpen,
+				});
+				if (phwi !== 0) this.mem.writeU32(phwi, handle);
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 6);
+				return true;
+			}
+
+			case 'waveInPrepareHeader': {
+				const hwi = this.readArg(cpu, 0);
+				const pwh = this.readArg(cpu, 1);
+				if (!this.waveInDevs.has(hwi) || pwh === 0) {
+					this.returnStdcall(cpu, MMSYSERR_INVALHANDLE, 3);
+					return true;
+				}
+				const flags = this.mem.readU32(pwh + 16);
+				this.mem.writeU32(pwh + 16, (flags | WHDR_PREPARED) >>> 0);
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 3);
+				return true;
+			}
+
+			case 'waveInUnprepareHeader': {
+				const hwi = this.readArg(cpu, 0);
+				const pwh = this.readArg(cpu, 1);
+				if (!this.waveInDevs.has(hwi) || pwh === 0) {
+					this.returnStdcall(cpu, MMSYSERR_INVALHANDLE, 3);
+					return true;
+				}
+				const flags = this.mem.readU32(pwh + 16);
+				this.mem.writeU32(pwh + 16, (flags & ~WHDR_PREPARED) >>> 0);
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 3);
+				return true;
+			}
+
+			case 'waveInAddBuffer': {
+				const hwi = this.readArg(cpu, 0);
+				const pwh = this.readArg(cpu, 1);
+				const dev = this.waveInDevs.get(hwi);
+				if (!dev || pwh === 0) {
+					this.returnStdcall(cpu, MMSYSERR_INVALHANDLE, 3);
+					return true;
+				}
+				const lpData = this.mem.readU32(pwh + 0);
+				const dwBufferLength = this.mem.readU32(pwh + 4);
+				if (lpData !== 0 && dwBufferLength > 0) {
+					this.mem.zero(lpData, dwBufferLength);
+				}
+				this.mem.writeU32(pwh + 8, dwBufferLength); // dwBytesRecorded
+				const flags = this.mem.readU32(pwh + 16);
+				this.mem.writeU32(pwh + 16, (flags | WHDR_DONE) >>> 0);
+				dev.bytesRecorded = (dev.bytesRecorded + dwBufferLength) >>> 0;
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 3);
+				return true;
+			}
+
+			case 'waveInStart': {
+				const hwi = this.readArg(cpu, 0);
+				const dev = this.waveInDevs.get(hwi);
+				if (dev) dev.recording = true;
+				this.returnStdcall(cpu, dev ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE, 1);
+				return true;
+			}
+
+			case 'waveInStop': {
+				const hwi = this.readArg(cpu, 0);
+				const dev = this.waveInDevs.get(hwi);
+				if (dev) dev.recording = false;
+				this.returnStdcall(cpu, dev ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE, 1);
+				return true;
+			}
+
+			case 'waveInReset': {
+				const hwi = this.readArg(cpu, 0);
+				const dev = this.waveInDevs.get(hwi);
+				if (dev) {
+					dev.recording = false;
+					dev.bytesRecorded = 0;
+				}
+				this.returnStdcall(cpu, dev ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE, 1);
+				return true;
+			}
+
+			case 'waveInClose': {
+				const hwi = this.readArg(cpu, 0);
+				const existed = this.waveInDevs.delete(hwi);
+				this.returnStdcall(cpu, existed ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE, 1);
+				return true;
+			}
+
+			case 'waveInGetPosition': {
+				const hwi = this.readArg(cpu, 0);
+				const pmmt = this.readArg(cpu, 1);
+				const cbmmt = this.readArg(cpu, 2) >>> 0;
+				const dev = this.waveInDevs.get(hwi);
+				if (!dev) {
+					this.returnStdcall(cpu, MMSYSERR_INVALHANDLE, 3);
+					return true;
+				}
+				if (pmmt !== 0 && cbmmt >= 8) {
+					const reqType = this.mem.readU32(pmmt);
+					this.mem.zero(pmmt, cbmmt);
+					const bytesPerSample = Math.max(1, (dev.bitsPerSample >>> 3) * dev.channels);
+					if (reqType === TIME_SAMPLES) {
+						this.mem.writeU32(pmmt + 0, TIME_SAMPLES);
+						this.mem.writeU32(pmmt + 4, Math.floor(dev.bytesRecorded / bytesPerSample) >>> 0);
+					} else if (reqType === TIME_MS) {
+						const samples = dev.bytesRecorded / bytesPerSample;
+						const ms = Math.floor((samples * 1000) / Math.max(1, dev.sampleRate));
+						this.mem.writeU32(pmmt + 0, TIME_MS);
+						this.mem.writeU32(pmmt + 4, ms >>> 0);
+					} else {
+						this.mem.writeU32(pmmt + 0, TIME_BYTES);
+						this.mem.writeU32(pmmt + 4, dev.bytesRecorded >>> 0);
+					}
+				}
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 3);
+				return true;
+			}
+
+			case 'waveInGetID': {
+				const hwi = this.readArg(cpu, 0);
+				const puDeviceID = this.readArg(cpu, 1);
+				if (puDeviceID === 0) {
+					this.returnStdcall(cpu, MMSYSERR_INVALPARAM, 2);
+					return true;
+				}
+				if (!this.waveInDevs.has(hwi)) {
+					this.returnStdcall(cpu, MMSYSERR_INVALHANDLE, 2);
+					return true;
+				}
+				this.mem.writeU32(puDeviceID, 0);
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 2);
+				return true;
+			}
+
+			case 'waveInMessage': {
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 4);
 				return true;
 			}
 
@@ -644,13 +928,39 @@ export class Win32AudioEngine {
 			}
 
 			case 'mixerGetLineInfoA':
-			case 'mixerGetLineInfoW':
+			case 'mixerGetLineInfoW': {
+				const pmxl = this.readArg(cpu, 1);
+				if (pmxl !== 0) {
+					const cbStruct = this.mem.readU32(pmxl);
+					if (cbStruct >= 40) {
+						const isWide = fn === 'mixerGetLineInfoW';
+						this.mem.writeU32(pmxl + 4, 0); // dwDestination
+						this.mem.writeU32(pmxl + 8, 0); // dwSource
+						this.mem.writeU32(pmxl + 12, 0xffff_0000); // dwLineID
+						this.mem.writeU32(pmxl + 16, 0x0000_0001); // fdwLine = MIXERLINE_LINEF_ACTIVE
+						this.mem.writeU32(pmxl + 24, 4); // dwComponentType = MIXERLINE_COMPONENTTYPE_DST_SPEAKERS
+						this.mem.writeU32(pmxl + 28, 2); // cChannels
+						this.mem.writeU32(pmxl + 32, 1); // cConnections
+						this.mem.writeU32(pmxl + 36, 1); // cControls
+						if (isWide && cbStruct >= 40 + 32 + 128) {
+							this.mem.writeWString(pmxl + 40, 'Speakers', 16);
+							this.mem.writeWString(pmxl + 72, 'Speakers (vibeOS Audio)', 64);
+						} else if (!isWide && cbStruct >= 40 + 16 + 64) {
+							this.mem.writeCString(pmxl + 40, 'Speakers', 16);
+							this.mem.writeCString(pmxl + 56, 'Speakers (vibeOS Audio)', 64);
+						}
+					}
+				}
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 3);
+				return true;
+			}
+
 			case 'mixerGetLineControlsA':
 			case 'mixerGetLineControlsW':
 			case 'mixerGetControlDetailsA':
 			case 'mixerGetControlDetailsW':
 			case 'mixerSetControlDetails': {
-				this.returnStdcall(cpu, 0, 3);
+				this.returnStdcall(cpu, MMSYSERR_NOERROR, 3);
 				return true;
 			}
 
@@ -875,6 +1185,21 @@ export class Win32AudioEngine {
 				this.mem.writeU32(this.dsbVtableAddr + i * 4, entry.thunkAddr);
 			}
 		}
+		if (this.dscVtableAddr === 0) {
+			const dscMethods = [
+				'IDirectSoundCapture::QueryInterface',
+				'IDirectSoundCapture::AddRef',
+				'IDirectSoundCapture::Release',
+				'IDirectSoundCapture::CreateCaptureBuffer',
+				'IDirectSoundCapture::GetCaps',
+				'IDirectSoundCapture::Initialize',
+			];
+			this.dscVtableAddr = this.mem.heapAlloc(dscMethods.length * 4, true);
+			for (let i = 0; i < dscMethods.length; i++) {
+				const entry = this.imports.register('dsound.dll', dscMethods[i]);
+				this.mem.writeU32(this.dscVtableAddr + i * 4, entry.thunkAddr);
+			}
+		}
 	}
 
 	dispatchDsound(cpu: X86Cpu, fn: string, onHleThunk?: (thunkAddr: number) => void): boolean {
@@ -903,6 +1228,22 @@ export class Win32AudioEngine {
 				return true;
 			}
 
+			case 'DirectSoundCaptureCreate':
+			case 'DirectSoundCaptureCreate8': {
+				const ppDSC = this.readArg(cpu, 1);
+				if (ppDSC === 0) {
+					this.returnStdcall(cpu, DSERR_INVALIDPARAM, 3);
+					return true;
+				}
+				this.ensureDirectSoundVtables();
+				const objAddr = this.mem.heapAlloc(8, true);
+				this.mem.writeU32(objAddr, this.dscVtableAddr);
+				this.dscObjects.set(objAddr, { objAddr, refCount: 1, hwnd: 0, coopLevel: 0 });
+				this.mem.writeU32(ppDSC, objAddr);
+				this.returnStdcall(cpu, DS_OK, 3);
+				return true;
+			}
+
 			case 'DirectSoundEnumerateA':
 			case 'DirectSoundEnumerateW': {
 				const cbAddr = this.readArg(cpu, 0);
@@ -918,6 +1259,103 @@ export class Win32AudioEngine {
 					cpu.callGuestStdcall(cbAddr, [0, descPtr, modPtr, ctx], onHleThunk);
 				}
 				this.returnStdcall(cpu, DS_OK, 2);
+				return true;
+			}
+
+			case 'DirectSoundCaptureEnumerateA':
+			case 'DirectSoundCaptureEnumerateW': {
+				const cbAddr = this.readArg(cpu, 0);
+				const ctx = this.readArg(cpu, 1);
+				if (cbAddr !== 0) {
+					const isWide = fn === 'DirectSoundCaptureEnumerateW';
+					const descPtr = isWide
+						? this.mem.allocStaticStringW('Primary Sound Capture Driver')
+						: this.mem.allocStaticStringA('Primary Sound Capture Driver');
+					const modPtr = isWide
+						? this.mem.allocStaticStringW('')
+						: this.mem.allocStaticStringA('');
+					cpu.callGuestStdcall(cbAddr, [0, descPtr, modPtr, ctx], onHleThunk);
+				}
+				this.returnStdcall(cpu, DS_OK, 2);
+				return true;
+			}
+
+			case 'IDirectSoundCapture::QueryInterface': {
+				const self = this.readArg(cpu, 0);
+				const ppv = this.readArg(cpu, 2);
+				const dsc = this.dscObjects.get(self);
+				if (dsc && ppv !== 0) {
+					dsc.refCount++;
+					this.mem.writeU32(ppv, self);
+					this.returnStdcall(cpu, DS_OK, 3);
+				} else {
+					this.returnStdcall(cpu, DSERR_INVALIDPARAM, 3);
+				}
+				return true;
+			}
+
+			case 'IDirectSoundCapture::AddRef': {
+				const self = this.readArg(cpu, 0);
+				const dsc = this.dscObjects.get(self);
+				this.returnStdcall(cpu, dsc ? ++dsc.refCount : 1, 1);
+				return true;
+			}
+
+			case 'IDirectSoundCapture::Release': {
+				const self = this.readArg(cpu, 0);
+				const dsc = this.dscObjects.get(self);
+				if (dsc) {
+					dsc.refCount = Math.max(0, dsc.refCount - 1);
+					if (dsc.refCount === 0) this.dscObjects.delete(self);
+					this.returnStdcall(cpu, dsc.refCount, 1);
+				} else {
+					this.returnStdcall(cpu, 0, 1);
+				}
+				return true;
+			}
+
+			case 'IDirectSoundCapture::GetCaps': {
+				const pCaps = this.readArg(cpu, 1);
+				if (pCaps !== 0) {
+					const sz = this.mem.readU32(pCaps);
+					if (sz >= 16) {
+						this.mem.writeU32(pCaps + 4, 0); // dwFlags
+						this.mem.writeU32(pCaps + 8, ALL_WAVE_FORMATS); // dwFormats
+						this.mem.writeU32(pCaps + 12, 2); // dwChannels
+					}
+				}
+				this.returnStdcall(cpu, DS_OK, 2);
+				return true;
+			}
+
+			case 'IDirectSoundCapture::Initialize': {
+				this.returnStdcall(cpu, DS_OK, 2);
+				return true;
+			}
+
+			case 'IDirectSoundCapture::CreateCaptureBuffer': {
+				const ppBuf = this.readArg(cpu, 2);
+				if (ppBuf !== 0) {
+					this.ensureDirectSoundVtables();
+					const bufAddr = this.mem.heapAlloc(8, true);
+					this.mem.writeU32(bufAddr, this.dsbVtableAddr);
+					const pcmAddr = this.mem.heapAlloc(65536, true);
+					this.dsbObjects.set(bufAddr, {
+						objAddr: bufAddr,
+						refCount: 1,
+						pcmAddr,
+						bufferBytes: 65536,
+						channels: 2,
+						sampleRate: 44100,
+						bitsPerSample: 16,
+						playing: false,
+						volume: 0,
+						pan: 0,
+						playCursor: 0,
+					});
+					this.mem.writeU32(ppBuf, bufAddr);
+				}
+				this.returnStdcall(cpu, DS_OK, 4);
 				return true;
 			}
 

@@ -530,6 +530,7 @@ pub struct NotepadState {
     pub status_height: i32,
     pub closed: bool,
     pub pending_dialog: Option<DialogRequest>,
+    pub deferred_after_save: Option<PendingAction>,
     pub last_alert: Option<(String, String)>,
 }
 
@@ -583,6 +584,7 @@ impl NotepadState {
             status_height: 20,
             closed: false,
             pending_dialog: None,
+            deferred_after_save: None,
             last_alert: None,
         };
         state.set_title(&untitled);
@@ -1263,9 +1265,13 @@ impl NotepadState {
         };
 
         match response {
-            PromptResponse::Cancel => false,
+            PromptResponse::Cancel => {
+                self.deferred_after_save = None;
+                false
+            }
             PromptResponse::Yes => {
                 if self.untitled {
+                    self.deferred_after_save = Some(action);
                     self.pending_dialog = Some(DialogRequest::SaveAs {
                         default_name: "*.txt".to_string(),
                         encoding: self.opened_as,
@@ -1278,9 +1284,60 @@ impl NotepadState {
                 true
             }
             PromptResponse::No => {
+                self.deferred_after_save = None;
                 self.complete_pending_action(action);
                 true
             }
+        }
+    }
+
+    /// Completes a pending `SaveAs` dialog (auto-appending `.txt` if no extension is provided),
+    /// writes the encoded bytes, and executes any deferred `New` / `Open` / `Close` action.
+    pub fn complete_save_as(&mut self, filename: &str, file_type: NpFileType) -> Vec<u8> {
+        let with_ext = add_ext(filename.trim());
+        self.pending_dialog = None;
+        let bytes = self.save_bytes(&with_ext, file_type);
+        if let Some(action) = self.deferred_after_save.take() {
+            self.complete_pending_action(action);
+        }
+        bytes
+    }
+
+    /// Completes a pending `Go To` dialog, moving the caret and clearing `pending_dialog`.
+    pub fn submit_goto_dialog(&mut self, input: &str) -> Result<(), String> {
+        let res = self.goto_line_from_str(input);
+        if res.is_ok() {
+            self.pending_dialog = None;
+        }
+        res
+    }
+
+    /// Executes a Find Next submission from the Find dialog.
+    pub fn submit_find_next(&mut self, query: &str, case_sensitive: bool, reverse: bool) -> bool {
+        self.find_replace.search = query.to_string();
+        self.find_replace.case_sensitive = case_sensitive;
+        self.find_replace.reverse = reverse;
+        self.search(false)
+    }
+
+    /// Executes a Replace or Replace All submission from the Replace dialog.
+    pub fn submit_replace(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+        replace_all: bool,
+    ) -> usize {
+        self.find_replace.search = query.to_string();
+        self.find_replace.replace = replacement.to_string();
+        self.find_replace.case_sensitive = case_sensitive;
+        self.find_replace.reverse = false;
+        if replace_all {
+            self.replace_all()
+        } else if self.replace_next() {
+            1
+        } else {
+            0
         }
     }
 
@@ -1322,6 +1379,7 @@ impl NotepadState {
         self.find_replace.search.clear();
         let untitled = self.file_name.clone();
         self.set_title(&untitled);
+        self.update_status_bar(true);
         true
     }
 

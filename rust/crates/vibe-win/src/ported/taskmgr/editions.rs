@@ -1313,9 +1313,9 @@ fn column_defs_for(era: TaskMgrEra, tab: EraTab) -> &'static [ColDef] {
         ],
         EraTab::Networking => &[
             ColDef { column: EraSortColumn::Name, label: "Adapter Name", width: 0, right_align: false },
-            ColDef { column: EraSortColumn::Network, label: "Utilization", width: 84, right_align: true },
-            ColDef { column: EraSortColumn::Disk, label: "Link Speed", width: 84, right_align: true },
-            ColDef { column: EraSortColumn::Status, label: "State", width: 92, right_align: false },
+            ColDef { column: EraSortColumn::Network, label: "Network Utilization", width: 116, right_align: true },
+            ColDef { column: EraSortColumn::Disk, label: "Link Speed", width: 78, right_align: true },
+            ColDef { column: EraSortColumn::Status, label: "State", width: 86, right_align: false },
         ],
         EraTab::Details => &[
             ColDef { column: EraSortColumn::Name, label: "Name", width: 0, right_align: false },
@@ -2857,6 +2857,15 @@ fn draw_classic_perf_graph(
         gy += 12;
     }
     draw_modern_graph_bars(buf, w, h, r, samples, line_color);
+    // Crisp 100% / 0% scale labels strictly inside the black graph frame (zero border clipping).
+    if r.w >= 48 && r.h >= 28 {
+        let lbl_style = TextStyle::regular(9.0);
+        let lbl_col = [0xFF, 0xFF, 0x00, 0xFF];
+        let top_rect = EraRect::new(r.x + 3, r.y + 2, (r.w - 6).max(1), 11);
+        let bot_rect = EraRect::new(r.x + 3, (r.bottom() - 13).max(r.y + 2), (r.w - 6).max(1), 11);
+        draw_cell_text(buf, w, top_rect, "100%", lbl_col, lbl_style, true, 2);
+        draw_cell_text(buf, w, bot_rect, "0%", lbl_col, lbl_style, true, 2);
+    }
 }
 
 fn draw_modern_graph_bars(
@@ -2991,12 +3000,23 @@ fn render_status_bar(
     let total_mem_k: u32 = state.processes.iter().map(|p| p.mem_mb * 1024).sum();
     let p1 = format!("Processes: {}", state.processes.len());
     let p2 = format!("CPU Usage: {}%", total_cpu);
-    let p3 = format!("Mem Usage: {}K / 2097152K", total_mem_k);
-    let third = sb.w / 3;
+    let p3 = if state.era == TaskMgrEra::WinVista7Aero {
+        let mem_pct = ((total_mem_k as u64 * 100) / 2_097_152).min(100);
+        format!("Physical Memory: {}%", mem_pct)
+    } else {
+        format!("Commit Charge: {}K / 2097152K", total_mem_k)
+    };
+    // Weighted panes reserve 16px on the right for the bottom-right resize grip and give
+    // Commit Charge / Physical Memory room so text never clips or collides with the grip.
+    let grip_w = 16;
+    let usable_w = (sb.w - grip_w).max(90);
+    let w1 = (usable_w * 25 / 100).max(60);
+    let w2 = (usable_w * 25 / 100).max(60);
+    let w3 = (usable_w - w1 - w2).max(60);
     let sb_style = TextStyle::regular(11.0);
-    let pane1 = EraRect::new(sb.x, sb.y, third, sb.h);
-    let pane2 = EraRect::new(sb.x + third, sb.y, third, sb.h);
-    let pane3 = EraRect::new(sb.x + third * 2, sb.y, sb.w - third * 2, sb.h);
+    let pane1 = EraRect::new(sb.x, sb.y, w1, sb.h);
+    let pane2 = EraRect::new(sb.x + w1, sb.y, w2, sb.h);
+    let pane3 = EraRect::new(sb.x + w1 + w2, sb.y, w3, sb.h);
     draw_cell_text(buf, w, pane1, &p1, [0, 0, 0, 255], sb_style, false, 6);
     fill_rect(buf, w, h, EraRect::new(pane2.x, sb.y + 3, 1, (sb.h - 6).max(1)), [0xA0, 0xA0, 0xA0, 0xFF]);
     draw_cell_text(buf, w, pane2, &p2, [0, 0, 0, 255], sb_style, false, 6);

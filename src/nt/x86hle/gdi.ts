@@ -188,6 +188,8 @@ export const DFCS_CHECKED = 0x0400;
 export const DFCS_FLAT = 0x4000;
 
 // Text alignment flags
+export const TA_NOUPDATECP = 0;
+export const TA_UPDATECP = 1;
 export const TA_LEFT = 0;
 export const TA_RIGHT = 2;
 export const TA_CENTER = 6;
@@ -5871,7 +5873,7 @@ export class GdiEngine {
 		const tmAscent = Math.max(1, Math.ceil(rawAscent));
 		const tmDescent = Math.max(1, Math.ceil(rawDescent));
 		const tmHeight = Math.max(px, tmAscent + tmDescent);
-		const tmAveCharWidth = Math.max(4, Math.round(sample.width / 52));
+		const tmAveCharWidth = Math.max(4, Math.ceil(sample.width / 52));
 		const tmMaxCharWidth = Math.max(tmAveCharWidth, Math.ceil(wideSample.width));
 
 		const metrics: CachedFontMetrics = {
@@ -5911,9 +5913,13 @@ export class GdiEngine {
 		ctx.font = css;
 		ctx.textBaseline = 'alphabetic';
 		const measured = ctx.measureText(text);
+		const visualW = Math.max(
+			measured.width,
+			typeof measured.actualBoundingBoxRight === 'number' ? measured.actualBoundingBoxRight : 0,
+		);
 		const padRight = font.italic ? 3 : 1;
-		const w = Math.min(2048, Math.max(1, Math.ceil(measured.width) + padRight));
-		const h = Math.min(512, Math.max(1, fm.tmHeight + 1));
+		const w = Math.min(2048, Math.max(1, Math.ceil(visualW) + padRight));
+		const h = Math.min(512, Math.max(1, fm.tmHeight));
 		const drawCtx = this.ensureTextCanvas(w, h);
 		if (!drawCtx) return null;
 
@@ -6061,7 +6067,12 @@ export class GdiEngine {
 				if (fm && ctx) {
 					if (text.length === 0) return { cx: 0, cy: fm.tmHeight };
 					ctx.font = buildCssFont(font).css;
-					return { cx: Math.ceil(ctx.measureText(text).width), cy: fm.tmHeight };
+					const measured = ctx.measureText(text);
+					const visualW = Math.max(
+						measured.width,
+						typeof measured.actualBoundingBoxRight === 'number' ? measured.actualBoundingBoxRight : 0,
+					);
+					return { cx: Math.ceil(visualW) + (font.italic ? 2 : 0), cy: fm.tmHeight };
 				}
 			}
 		}
@@ -6325,17 +6336,25 @@ export class GdiEngine {
 		const ext = this.getTextExtent(hdc, text);
 		const tm = this.getTextMetrics(hdc);
 
-		let px = this.tx(dc, x);
-		let py = this.ty(dc, y);
+		const updateCp = (dc.textAlign & TA_UPDATECP) !== 0;
+		const anchorX = updateCp ? dc.curX : x;
+		const anchorY = updateCp ? dc.curY : y;
+		let px = this.tx(dc, anchorX);
+		let py = this.ty(dc, anchorY);
 		const horiz = dc.textAlign & (TA_CENTER | TA_RIGHT);
 		if (horiz === TA_RIGHT) px -= ext.cx;
 		else if (horiz === TA_CENTER) px -= Math.floor(ext.cx / 2);
 
 		const vert = dc.textAlign & (TA_BOTTOM | TA_BASELINE);
-		if (vert === TA_BOTTOM) py -= ext.cy;
+		if (vert === TA_BOTTOM) py -= tm.tmHeight;
 		else if (vert === TA_BASELINE) py -= tm.tmAscent;
 
 		this.renderTextRun(surface, clip, dc, px, py, text);
+		if (updateCp) {
+			if (horiz === TA_RIGHT) dc.curX -= ext.cx;
+			else if (horiz === TA_CENTER) dc.curX += Math.floor(ext.cx / 2);
+			else dc.curX += ext.cx;
+		}
 		return true;
 	}
 
@@ -6383,8 +6402,11 @@ export class GdiEngine {
 			else if (rf && glyphIndices) cx = [...text].reduce((a, ch) => a + rf.glyphAdvance(ch.charCodeAt(0)), 0);
 			else cx = this.getTextExtent(hdc, text).cx;
 			const tm = this.getTextMetrics(hdc);
-			let px = this.tx(dc, x);
-			let py = this.ty(dc, y);
+			const updateCp = (dc.textAlign & TA_UPDATECP) !== 0;
+			const anchorX = updateCp ? dc.curX : x;
+			const anchorY = updateCp ? dc.curY : y;
+			let px = this.tx(dc, anchorX);
+			let py = this.ty(dc, anchorY);
 			const horiz = dc.textAlign & (TA_CENTER | TA_RIGHT);
 			if (horiz === TA_RIGHT) px -= cx;
 			else if (horiz === TA_CENTER) px -= Math.floor(cx / 2);
@@ -6398,6 +6420,11 @@ export class GdiEngine {
 			if (rect && options & ETO_OPAQUE) dc.bkMode = TRANSPARENT;
 			this.renderTextRun(surface, clip, dc, px, py, text, -1, dx, glyphIndices);
 			dc.bkMode = savedMode;
+			if (updateCp) {
+				if (horiz === TA_RIGHT) dc.curX -= cx;
+				else if (horiz === TA_CENTER) dc.curX += Math.floor(cx / 2);
+				else dc.curX += cx;
+			}
 		}
 		return true;
 	}
@@ -6541,8 +6568,8 @@ export class GdiEngine {
 		let startY = this.ty(dc, rect.top);
 		if (singleLine && (format & DT_VCENTER) !== 0) {
 			startY = this.ty(dc, rect.top) + Math.floor((rect.bottom - rect.top - lineH) / 2);
-		} else if (singleLine && (format & DT_BOTTOM) !== 0) {
-			startY = this.ty(dc, rect.bottom) - lineH;
+		} else if ((format & DT_BOTTOM) !== 0) {
+			startY = this.ty(dc, rect.bottom) - (singleLine ? lineH : totalH);
 		}
 
 		for (let i = 0; i < lines.length; i++) {

@@ -482,13 +482,20 @@ impl VirtualFs {
         };
         for dir in [
             r"C:\",
+            r"C:\Program Files",
+            r"C:\Program Files (x86)",
             r"C:\Windows",
             r"C:\Windows\System32",
             r"C:\Windows\System32\WindowsPowerShell",
             r"C:\Windows\System32\WindowsPowerShell\v1.0",
             r"C:\Users",
             r"C:\Users\User",
+            r"C:\Users\User\Desktop",
             r"C:\Users\User\Documents",
+            r"C:\Users\User\Downloads",
+            r"C:\Users\User\Music",
+            r"C:\Users\User\Pictures",
+            r"C:\Users\User\Videos",
             r"C:\Temp",
         ] {
             fs.mkdir_p(dir);
@@ -545,6 +552,14 @@ impl VirtualFs {
 
     fn key(path: &str) -> String {
         path.to_ascii_lowercase()
+    }
+
+    pub fn canonical_dir(&self, path: &str) -> Option<String> {
+        let (canon, entry) = self.entries.get(&Self::key(path))?;
+        match entry {
+            FsEntry::Dir => Some(canon.clone()),
+            FsEntry::File(_) => None,
+        }
     }
 
     pub fn mkdir_p(&mut self, path: &str) {
@@ -676,6 +691,7 @@ impl VirtualFs {
 #[derive(Clone, Debug)]
 pub struct PowerShellWin11 {
     pub cwd: String,
+    pub prev_cwd: Option<String>,
     pub env: BTreeMap<String, String>,
     pub vars: BTreeMap<String, String>,
     pub fs: VirtualFs,
@@ -721,6 +737,7 @@ impl PowerShellWin11 {
 
         Self {
             cwd: r"C:\Users\User".to_string(),
+            prev_cwd: None,
             env,
             vars: BTreeMap::new(),
             fs: VirtualFs::new_win11(),
@@ -1280,38 +1297,47 @@ impl PowerShellWin11 {
 
         let head = &tokens[0];
         let args = &tokens[1..];
-        let canonical = lookup_command(head)
-            .map(|e| e.target)
-            .unwrap_or(head.as_str());
+        let head_low = head.to_ascii_lowercase();
+        let (canonical, synthetic_args): (&str, Option<Vec<String>>) = if head_low == "cd.." {
+            ("set-location", Some(vec!["..".to_string()]))
+        } else if head_low == "cd\\" || head_low == "cd/" {
+            ("set-location", Some(vec!["\\".to_string()]))
+        } else {
+            let c = lookup_command(head)
+                .map(|e| e.target)
+                .unwrap_or(head.as_str());
+            (c, None)
+        };
+        let eff_args: &[String] = synthetic_args.as_deref().unwrap_or(args);
 
         let res = match canonical.to_ascii_lowercase().as_str() {
-            "write-output" => self.cmd_write_output(args),
-            "write-host" => self.cmd_write_host(args),
-            "write-error" => self.cmd_write_error(args),
-            "get-childitem" => self.cmd_get_child_item(args),
-            "set-location" => self.cmd_set_location(args),
+            "write-output" => self.cmd_write_output(eff_args),
+            "write-host" => self.cmd_write_host(eff_args),
+            "write-error" => self.cmd_write_error(eff_args),
+            "get-childitem" => self.cmd_get_child_item(eff_args),
+            "set-location" => self.cmd_set_location(eff_args),
             "get-location" => self.cmd_get_location(),
-            "get-content" => self.cmd_get_content(args),
-            "set-content" => self.cmd_set_content(args, pipe_in, false),
-            "add-content" => self.cmd_set_content(args, pipe_in, true),
-            "set-variable" => self.cmd_set_variable(args),
-            "get-variable" => self.cmd_get_variable(args),
-            "remove-variable" => self.cmd_remove_variable(args),
-            "clear-variable" => self.cmd_clear_variable(args),
-            "new-item" => self.cmd_new_item(head, args),
-            "remove-item" => self.cmd_remove_item(args),
-            "copy-item" => self.cmd_copy_item(args),
-            "move-item" => self.cmd_move_item(args),
-            "rename-item" => self.cmd_rename_item(args),
-            "test-path" => self.cmd_test_path(args),
-            "select-string" => self.cmd_select_string(args, pipe_in),
-            "sort-object" => self.cmd_sort_object(args, pipe_in),
-            "measure-object" => self.cmd_measure_object(args, pipe_in),
-            "where-object" => self.cmd_where_object(args, pipe_in),
-            "foreach-object" => self.cmd_foreach_object(args, pipe_in),
-            "select-object" => self.cmd_select_object(args, pipe_in),
-            "get-alias" => self.cmd_get_alias(args),
-            "get-command" => self.cmd_get_command(args),
+            "get-content" => self.cmd_get_content(eff_args),
+            "set-content" => self.cmd_set_content(eff_args, pipe_in, false),
+            "add-content" => self.cmd_set_content(eff_args, pipe_in, true),
+            "set-variable" => self.cmd_set_variable(eff_args),
+            "get-variable" => self.cmd_get_variable(eff_args),
+            "remove-variable" => self.cmd_remove_variable(eff_args),
+            "clear-variable" => self.cmd_clear_variable(eff_args),
+            "new-item" => self.cmd_new_item(head, eff_args),
+            "remove-item" => self.cmd_remove_item(eff_args),
+            "copy-item" => self.cmd_copy_item(eff_args),
+            "move-item" => self.cmd_move_item(eff_args),
+            "rename-item" => self.cmd_rename_item(eff_args),
+            "test-path" => self.cmd_test_path(eff_args),
+            "select-string" => self.cmd_select_string(eff_args, pipe_in),
+            "sort-object" => self.cmd_sort_object(eff_args, pipe_in),
+            "measure-object" => self.cmd_measure_object(eff_args, pipe_in),
+            "where-object" => self.cmd_where_object(eff_args, pipe_in),
+            "foreach-object" => self.cmd_foreach_object(eff_args, pipe_in),
+            "select-object" => self.cmd_select_object(eff_args, pipe_in),
+            "get-alias" => self.cmd_get_alias(eff_args),
+            "get-command" => self.cmd_get_command(eff_args),
             "get-host" => ExecResult {
                 stdout: format_host_info(),
                 stderr: String::new(),
@@ -1319,6 +1345,30 @@ impl PowerShellWin11 {
             },
             "get-volume" => self.cmd_get_volume(),
             "clear-host" => ExecResult::default(),
+            "ipconfig" => ExecResult {
+                stdout: concat!(
+                    "\r\nWindows IP Configuration\r\n\r\n",
+                    "Ethernet adapter Ethernet:\r\n\r\n",
+                    "   Connection-specific DNS Suffix  . : local\r\n",
+                    "   IPv4 Address. . . . . . . . . . . : 192.168.1.100\r\n",
+                    "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\r\n",
+                    "   Default Gateway . . . . . . . . . : 192.168.1.1\r\n",
+                )
+                .to_string(),
+                stderr: String::new(),
+                exit_code: 0,
+            },
+            "env" => {
+                let mut out = String::new();
+                for (k, v) in &self.env {
+                    out.push_str(&format!("{k}={v}\r\n"));
+                }
+                ExecResult {
+                    stdout: out,
+                    stderr: String::new(),
+                    exit_code: 0,
+                }
+            }
             "ver" => ExecResult {
                 stdout: format!("Microsoft Windows [Version {PS_BUILD_VERSION}]\r\n"),
                 stderr: String::new(),
@@ -1456,7 +1506,7 @@ impl PowerShellWin11 {
 
     fn cmd_get_child_item(&self, args: &[String]) -> ExecResult {
         let mut name_only = false;
-        let mut target_path = self.cwd.clone();
+        let mut raw_target: Option<String> = None;
         let mut i = 0;
         while i < args.len() {
             let a = &args[i];
@@ -1464,15 +1514,35 @@ impl PowerShellWin11 {
                 name_only = true;
                 i += 1;
             } else if a.eq_ignore_ascii_case("-Path") && i + 1 < args.len() {
-                target_path = VirtualFs::normalize_path(&self.cwd, &self.eval_arg_token(&args[i + 1]));
+                raw_target = Some(self.eval_arg_token(&args[i + 1]));
                 i += 2;
             } else if !a.starts_with('-') {
-                target_path = VirtualFs::normalize_path(&self.cwd, &self.eval_arg_token(a));
+                raw_target = Some(self.eval_arg_token(a));
                 i += 1;
             } else {
                 i += 1;
             }
         }
+
+        if raw_target
+            .as_deref()
+            .map(|p| p.eq_ignore_ascii_case("env:"))
+            .unwrap_or(false)
+        {
+            let mut out = String::from("\r\nName                           Value\r\n----                           -----\r\n");
+            for (k, v) in &self.env {
+                out.push_str(&format!("{k:<30} {v}\r\n"));
+            }
+            return ExecResult {
+                stdout: out,
+                stderr: String::new(),
+                exit_code: 0,
+            };
+        }
+
+        let target_path = raw_target
+            .map(|p| VirtualFs::normalize_path(&self.cwd, &p))
+            .unwrap_or_else(|| self.cwd.clone());
 
         let Some(entries) = self.fs.list_dir(&target_path) else {
             return ExecResult {
@@ -1514,14 +1584,47 @@ impl PowerShellWin11 {
     }
 
     fn cmd_set_location(&mut self, args: &[String]) -> ExecResult {
-        let raw = args
-            .iter()
-            .find(|a| !a.starts_with('-'))
-            .map(|a| self.eval_arg_token(a))
-            .unwrap_or_else(|| self.get_env("USERPROFILE").unwrap_or_else(|| r"C:\Users\User".to_string()));
-        let target = VirtualFs::normalize_path(&self.cwd, &raw);
-        if self.fs.is_dir(&target) {
-            self.cwd = target;
+        let mut raw_opt: Option<String> = None;
+        let mut i = 0;
+        while i < args.len() {
+            let a = &args[i];
+            if a.eq_ignore_ascii_case("-Path") && i + 1 < args.len() {
+                raw_opt = Some(self.eval_arg_token(&args[i + 1]));
+                break;
+            } else if a.eq_ignore_ascii_case("/d") {
+                i += 1;
+                continue;
+            } else if a == "-" {
+                raw_opt = Some("-".to_string());
+                break;
+            } else if a.starts_with('-') {
+                i += 1;
+                continue;
+            } else {
+                raw_opt = Some(self.eval_arg_token(a));
+                break;
+            }
+        }
+
+        let home = self
+            .get_env("USERPROFILE")
+            .unwrap_or_else(|| r"C:\Users\User".to_string());
+        let raw = raw_opt.unwrap_or_else(|| home.clone());
+        let target = if raw == "-" {
+            self.prev_cwd.clone().unwrap_or_else(|| self.cwd.clone())
+        } else if raw == "~" {
+            home
+        } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+            VirtualFs::normalize_path(&home, rest)
+        } else {
+            VirtualFs::normalize_path(&self.cwd, &raw)
+        };
+
+        if let Some(canon) = self.fs.canonical_dir(&target) {
+            if !canon.eq_ignore_ascii_case(&self.cwd) {
+                self.prev_cwd = Some(self.cwd.clone());
+            }
+            self.cwd = canon;
             ExecResult::default()
         } else {
             ExecResult {
@@ -3423,5 +3526,56 @@ mod tests {
         assert_eq!(ps.tab_complete("who"), Some("whoami".to_string()));
         assert_eq!(ps.tab_complete("taskl"), Some("tasklist".to_string()));
         assert_eq!(ps.tab_complete("type read"), Some("type readme.txt".to_string()));
+    }
+
+    #[test]
+    fn cd_set_location_and_vfs_full_parity() {
+        let mut ps = PowerShellWin11::new();
+        assert_eq!(ps.prompt(), r"PS C:\Users\User> ");
+
+        // Relative cd + case-insensitive canonical casing + prompt update
+        assert_eq!(ps.execute_line("cd desktop").exit_code, 0);
+        assert_eq!(ps.cwd, r"C:\Users\User\Desktop");
+        assert_eq!(ps.prompt(), r"PS C:\Users\User\Desktop> ");
+
+        // cd .. and cd - (previous directory)
+        assert_eq!(ps.execute_line("cd ..").exit_code, 0);
+        assert_eq!(ps.cwd, r"C:\Users\User");
+        assert_eq!(ps.execute_line("cd -").exit_code, 0);
+        assert_eq!(ps.cwd, r"C:\Users\User\Desktop");
+
+        // cd \ + quoted "Program Files" + cd ~
+        assert_eq!(ps.execute_line(r"cd \").exit_code, 0);
+        assert_eq!(ps.cwd, r"C:\");
+        assert_eq!(ps.execute_line(r#"Set-Location "Program Files""#).exit_code, 0);
+        assert_eq!(ps.cwd, r"C:\Program Files");
+        assert_eq!(ps.execute_line("sl ~").exit_code, 0);
+        assert_eq!(ps.cwd, r"C:\Users\User");
+
+        // Attached cd.. and cd\
+        assert_eq!(ps.execute_line("cd..").exit_code, 0);
+        assert_eq!(ps.cwd, r"C:\Users");
+        assert_eq!(ps.execute_line(r"cd\").exit_code, 0);
+        assert_eq!(ps.cwd, r"C:\");
+
+        // Invalid path returns clean PowerShell error and leaves cwd unchanged
+        let bad = ps.execute_line("cd DoesNotExist999");
+        assert_ne!(bad.exit_code, 0);
+        assert!(bad.stderr.contains("Cannot find path"));
+        assert_eq!(ps.cwd, r"C:\");
+
+        // mkdir + cd + echo > file + dir/ls + type/cat + del/rm
+        assert_eq!(ps.execute_line("cd ~").exit_code, 0);
+        assert_eq!(ps.execute_line("mkdir demo_ps").exit_code, 0);
+        assert_eq!(ps.execute_line("cd demo_ps").exit_code, 0);
+        assert_eq!(ps.execute_line("echo ps_data > sample.txt").exit_code, 0);
+        assert!(ps.execute_line("ls").stdout.contains("sample.txt"));
+        assert!(ps.execute_line("cat sample.txt").stdout.contains("ps_data"));
+        assert_eq!(ps.execute_line("rm sample.txt").exit_code, 0);
+        assert_ne!(ps.execute_line("type sample.txt").exit_code, 0);
+
+        // ipconfig and Get-ChildItem Env:
+        assert!(ps.execute_line("ipconfig").stdout.contains("192.168.1.100"));
+        assert!(ps.execute_line("Get-ChildItem Env:").stdout.contains("COMPUTERNAME"));
     }
 }

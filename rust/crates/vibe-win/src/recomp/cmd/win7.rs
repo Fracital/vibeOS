@@ -583,8 +583,12 @@ impl Win7CmdRecomp {
         // Seed standard Windows 7 directory tree.
         for dir in [
             "C:\\",
+            "C:\\Program Files",
             "C:\\Users",
             "C:\\Users\\user",
+            "C:\\Users\\user\\Desktop",
+            "C:\\Users\\user\\Documents",
+            "C:\\Users\\user\\Downloads",
             "C:\\Users\\user\\AppData",
             "C:\\Users\\user\\AppData\\Local",
             "C:\\Users\\user\\AppData\\Local\\Temp",
@@ -1866,7 +1870,17 @@ impl Win7CmdRecomp {
             let _ = write!(stdout, "{}\r\n", self.cwd);
             return 0;
         }
-        let target = self.resolve_path(rest);
+        let home = self
+            .get_env("USERPROFILE")
+            .unwrap_or_else(|| "C:\\Users\\user".to_string());
+        let expanded = if rest == "~" {
+            home
+        } else if let Some(sub) = rest.strip_prefix("~/").or_else(|| rest.strip_prefix("~\\")) {
+            format!("{home}\\{sub}")
+        } else {
+            rest.to_string()
+        };
+        let target = self.resolve_path(&expanded);
         let key = normalize_dir_key(&target);
         if let Some(display) = self.dir_display.get(&key) {
             self.cwd = display.clone();

@@ -42,7 +42,7 @@ const EDITIONS = [
 	{ slug: 'win11', label: 'Win11', editionId: 12, titlebarH: 32 },
 ];
 
-const RUST_PORT_PRIMARY_SHELL_EXES = new Set(['explorer.exe', 'dwm.exe']);
+const RUST_PORT_PRIMARY_SHELL_EXES = new Set(['dwm.exe']);
 
 function isRustPortPrimaryExe(exe) {
 	const base = String(exe || '')
@@ -91,6 +91,12 @@ const LOCKSTEP_FALLBACKS = {
 	'winver.exe': ['vapp-winver@winxp', 'winxp-winver@winxp'],
 	'msinfo32.exe': ['vapp-msinfo32@winxp', 'winxp-msinfo32@winxp'],
 	'dxdiag.exe': ['vapp-dxdiag@winxp', 'winxp-dxdiag@winxp'],
+	'powershell.exe': ['win11-powershell@win11'],
+	'snippingtool.exe': ['win7-snippingtool@win7'],
+	'osk.exe': ['winxp-osk@winxp'],
+	'mplay32.exe': ['winxp-mplay32@winxp'],
+	'spider.exe': ['vapp-spider@winxp', 'winxp-spider@winxp'],
+	'freecell.exe': ['vapp-freecell@winxp', 'win2k-freecell@winxp'],
 };
 
 const SC_KEY_A = 0x1e;

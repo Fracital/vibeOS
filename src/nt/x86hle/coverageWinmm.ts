@@ -190,26 +190,9 @@ function writeCapsHead(
 }
 
 // ---------------------------------------------------------------------------
-// waveIn, midiIn, aux: no devices of these kinds exist
+// midiIn, aux: no devices of these kinds exist (waveIn is owned by audio.ts)
 
-def(WINMM, ['waveInGetNumDevs', 'midiInGetNumDevs', 'auxGetNumDevs'], 0, (c) => c.ret(0));
-
-// waveInOpen(phwi, uDeviceID, pwfx, dwCallback, dwInstance, fdwOpen)
-def(WINMM, 'waveInOpen', 6, (c) => {
-	if (c.arg(0) !== 0) c.mem.writeU32(c.arg(0), 0);
-	// the wave mapper exists but has no capture driver to map to
-	c.ret(c.arg(1) === DEVICE_MAPPER ? MMSYSERR_NODRIVER : MMSYSERR_BADDEVICEID);
-});
-def(WINMM, aw('waveInGetDevCaps'), 3, (c) => {
-	if (c.arg(1) === 0) return c.ret(MMSYSERR_INVALPARAM);
-	c.ret(c.arg(0) === DEVICE_MAPPER ? MMSYSERR_NODRIVER : MMSYSERR_BADDEVICEID);
-});
-def(WINMM, ['waveInClose', 'waveInStart', 'waveInStop', 'waveInReset'], 1, (c) => c.ret(MMSYSERR_INVALHANDLE));
-def(WINMM, ['waveInPrepareHeader', 'waveInUnprepareHeader', 'waveInAddBuffer', 'waveInGetPosition'], 3, (c) =>
-	c.ret(MMSYSERR_INVALHANDLE)
-);
-def(WINMM, 'waveInGetID', 2, (c) => c.ret(c.arg(1) === 0 ? MMSYSERR_INVALPARAM : MMSYSERR_INVALHANDLE));
-def(WINMM, 'waveInMessage', 4, (c) => c.ret(MMSYSERR_INVALHANDLE));
+def(WINMM, ['midiInGetNumDevs', 'auxGetNumDevs'], 0, (c) => c.ret(0));
 
 // midiInOpen(phmi, uDeviceID, dwCallback, dwInstance, fdwOpen)
 def(WINMM, 'midiInOpen', 5, (c) => {

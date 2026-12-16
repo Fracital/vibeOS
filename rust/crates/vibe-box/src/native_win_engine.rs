@@ -1115,7 +1115,7 @@ fn is_rust_port_primary_exe(exe: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(base.as_str(), "explorer.exe" | "explorer" | "dwm.exe" | "dwm")
+    matches!(base.as_str(), "dwm.exe" | "dwm")
 }
 
 #[derive(Clone, Debug)]
@@ -10758,8 +10758,7 @@ impl NativeWinEngine {
             exe_surface_rev: 0,
             exe_frames_rendered: 0,
             native_port_ticks: 0,
-            exe_replacement_primary: app != NativeAppKind::Explorer
-                && !is_rust_port_primary_exe(app.exe_name()),
+            exe_replacement_primary: !is_rust_port_primary_exe(app.exe_name()),
             vab_bundle_id: vibe_win::full_app_catalog::lookup_entry(
                 app.exe_name(),
                 edition_to_recomp_id(self.edition),
@@ -13217,6 +13216,9 @@ impl NativeWinEngine {
 
     fn handle_right_down(&mut self, x: i32, y: i32) {
         self.set_start_menu_open(false);
+        if self.edition == WindowsEdition::Win31 {
+            return;
+        }
         let dark = false;
         let rounded = matches!(self.edition, WindowsEdition::Win11 | WindowsEdition::Win7 | WindowsEdition::WinVista);
 
@@ -13715,6 +13717,9 @@ impl NativeWinEngine {
                 source_win: None,
                 source_menu_idx: None,
             });
+            return;
+        }
+        if self.edition == WindowsEdition::Win31 {
             return;
         }
         let raw_items = desktop_context_menu_for_edition(
@@ -31582,29 +31587,31 @@ impl Engine for NativeWinEngine {
                     if let Some(w) = self.windows.iter_mut().find(|w| w.id == win_id) {
                         let min_w = 240;
                         let min_h = 156;
-                        let mut nx = orig.x;
-                        let mut ny = orig.y;
-                        let mut nw = orig.w;
-                        let mut nh = orig.h;
+                        let eff_min_w = min_w.min(orig.w).max(1);
+                        let eff_min_h = min_h.min(orig.h).max(1);
+                        let anchor_right = orig.x + orig.w;
+                        let anchor_bottom = orig.y + orig.h;
+                        let mut left = orig.x;
+                        let mut top = orig.y;
+                        let mut right = anchor_right;
+                        let mut bottom = anchor_bottom;
                         if (edge & 1) != 0 {
-                            let max_dx = (orig.w - min_w).max(0);
-                            let min_dx = (-orig.x).min(max_dx);
-                            let clamped_dx = dx.clamp(min_dx, max_dx);
-                            nx = (orig.x + clamped_dx).clamp(0, (self.width as i32 - 64).max(0));
-                            nw = (orig.x + orig.w - nx).max(min_w);
+                            let min_left = 0.min(orig.x);
+                            let max_left = anchor_right - eff_min_w;
+                            left = (orig.x + dx).clamp(min_left, max_left);
                         } else if (edge & 2) != 0 {
-                            nw = (orig.w + dx).clamp(min_w, (self.width as i32 - orig.x).max(min_w));
+                            let max_right = (self.width as i32).max(anchor_right);
+                            right = (anchor_right + dx).clamp(left + eff_min_w, max_right);
                         }
                         if (edge & 4) != 0 {
-                            let max_dy = (orig.h - min_h).max(0);
-                            let min_dy = (-orig.y).min(max_dy);
-                            let clamped_dy = dy.clamp(min_dy, max_dy);
-                            ny = (orig.y + clamped_dy).clamp(0, (work_h - 32).max(0));
-                            nh = (orig.y + orig.h - ny).max(min_h);
+                            let min_top = 0.min(orig.y);
+                            let max_top = anchor_bottom - eff_min_h;
+                            top = (orig.y + dy).clamp(min_top, max_top);
                         } else if (edge & 8) != 0 {
-                            nh = (orig.h + dy).clamp(min_h, (work_h - orig.y).max(min_h));
+                            let max_bottom = work_h.max(anchor_bottom);
+                            bottom = (anchor_bottom + dy).clamp(top + eff_min_h, max_bottom);
                         }
-                        w.bounds = DwmRect::new(nx, ny, nw, nh);
+                        w.bounds = DwmRect::new(left, top, right - left, bottom - top);
                     }
                 } else if let Some((win_id, mut ox, mut oy)) = self.drag_win {
                     let work_h = (self.height as i32 - self.taskbar_height()).max(120);
@@ -32335,17 +32342,24 @@ impl Engine for NativeWinEngine {
         self.desktop_icon_mgr.work_area_w = w as i32;
         self.desktop_icon_mgr.work_area_h = work_h;
         self.wrap_desktop_icons_to_work_area();
+        let max_x = (w as i32 - 96).max(0);
+        let max_y = (work_h - 48).max(0);
         for win in &mut self.windows {
             let margin = if win.app == NativeAppKind::MsDosExecutive { 8 } else { 16 };
-            let min_w = if matches!(win.app, NativeAppKind::Recomp(RecompAppId::Minesweeper)) {
-                168
-            } else {
-                240
-            };
-            win.bounds.w = win.bounds.w.min(w as i32 - margin).max(min_w);
-            win.bounds.h = win.bounds.h.min(work_h - margin).max(140);
-            win.bounds.x = win.bounds.x.clamp(0, (w as i32 - win.bounds.w).max(0));
-            win.bounds.y = win.bounds.y.clamp(0, (work_h - win.bounds.h).max(0));
+            let max_w = (w as i32 - margin).max(168);
+            let max_h = (work_h - margin).max(140);
+            if win.bounds.w > max_w {
+                win.bounds.w = max_w;
+            }
+            if win.bounds.h > max_h {
+                win.bounds.h = max_h;
+            }
+            if win.bounds.x < 0 || win.bounds.x > max_x {
+                win.bounds.x = win.bounds.x.clamp(0, max_x);
+            }
+            if win.bounds.y < 0 || win.bounds.y > max_y {
+                win.bounds.y = win.bounds.y.clamp(0, max_y);
+            }
         }
         self.mouse_x = self.mouse_x.clamp(0, w as i32 - 1);
         self.mouse_y = self.mouse_y.clamp(0, h as i32 - 1);
@@ -39183,13 +39197,15 @@ mod tests {
         let mut eng = NativeWinEngine::new(WindowsEdition::WinXp);
         eng.captured_atlas = None;
 
-        // 1. Newly opened user app windows default to exe_replacement_primary == true,
-        //    while Explorer uses our 1:1 Rust port as primary (exe_replacement_primary == false).
+        // 1. Newly opened user app windows (including real Explorer) default to exe_replacement_primary == true,
+        //    while dwm.exe stays on our Rust compositor.
+        assert!(is_rust_port_primary_exe("dwm.exe"));
+        assert!(!is_rust_port_primary_exe("explorer.exe"));
         let exp_id = eng.open_app(NativeAppKind::Explorer);
         let exp_win = eng.windows.iter().find(|w| w.id == exp_id).unwrap();
         assert!(
-            !exp_win.exe_replacement_primary,
-            "Explorer window must use 1:1 Rust port primary (exe_replacement_primary == false)"
+            exp_win.exe_replacement_primary,
+            "Explorer window must use real native explorer.exe primary (exe_replacement_primary == true)"
         );
         let np_id = eng.open_app(NativeAppKind::Notepad);
         let calc_id = eng.open_app(NativeAppKind::Calculator);

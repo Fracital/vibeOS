@@ -14,6 +14,41 @@ import type {
 	HleSessionToWorker,
 } from '../nt/x86hle/hleSessionProtocol';
 import type { LiveWin32ProcessInfo } from '../nt/x86hle/liberntDlls';
+import { computeFramebufferHash } from '../nt/x86hle/runner';
+
+/**
+ * Coalesces rapid back-to-back `mouse-event` (`kind: 'move'`) and `resize-window`
+ * messages targeting the same HWND so a Win32 worker only processes the latest
+ * pointer coordinates or window dimensions per batch instead of churning stale floods.
+ */
+export function coalesceHostInputs(
+	queue: HleSessionHostInput[],
+	incoming: HleSessionHostInput,
+): HleSessionHostInput[] {
+	if (queue.length > 0) {
+		const prev = queue[queue.length - 1];
+		if (
+			incoming.type === 'mouse-event' &&
+			incoming.kind === 'move' &&
+			prev.type === 'mouse-event' &&
+			prev.kind === 'move' &&
+			prev.hwnd === incoming.hwnd
+		) {
+			queue[queue.length - 1] = incoming;
+			return queue;
+		}
+		if (
+			incoming.type === 'resize-window' &&
+			prev.type === 'resize-window' &&
+			prev.hwnd === incoming.hwnd
+		) {
+			queue[queue.length - 1] = incoming;
+			return queue;
+		}
+	}
+	queue.push(incoming);
+	return queue;
+}
 
 export interface Win32SessionWorkerServices {
 	fs: Record<HleSessionFsTarget, NtFsLike>;
@@ -53,6 +88,9 @@ export class Win32SessionWorker {
 	private processTimer: ReturnType<typeof setInterval> | null = null;
 	private startedAt = 0;
 	private exeName = '';
+	private pendingInputs: HleSessionHostInput[] = [];
+	private inputFlushScheduled = false;
+	private lastFrameHashes = new Map<number, number>();
 
 	constructor(
 		init: Omit<HleSessionInit, 'type' | 'processes'>,
@@ -82,7 +120,39 @@ export class Win32SessionWorker {
 	}
 
 	post(msg: HleSessionHostInput): void {
+		if (this.stopped) return;
+		if (msg.type === 'mouse-event' && msg.kind === 'move') {
+			coalesceHostInputs(this.pendingInputs, msg);
+			this.scheduleInputFlush();
+			return;
+		}
+		if (msg.type === 'resize-window') {
+			this.lastFrameHashes.delete(msg.hwnd);
+			coalesceHostInputs(this.pendingInputs, msg);
+			this.scheduleInputFlush();
+			return;
+		}
+		// Non-coalesceable event (click, key, command, close): flush any coalesced
+		// moves first to preserve strict causal ordering, then send immediately.
+		this.flushPendingInputs();
 		this.send({ type: 'host', msg });
+	}
+
+	private scheduleInputFlush(): void {
+		if (this.inputFlushScheduled || this.stopped) return;
+		this.inputFlushScheduled = true;
+		queueMicrotask(() => {
+			this.inputFlushScheduled = false;
+			this.flushPendingInputs();
+		});
+	}
+
+	private flushPendingInputs(): void {
+		if (this.stopped || this.pendingInputs.length === 0) return;
+		const batch = this.pendingInputs.splice(0);
+		for (const msg of batch) {
+			this.send({ type: 'host', msg });
+		}
 	}
 
 	resizePrimaryWindow(width: number, height: number): Promise<void> {
@@ -98,6 +168,8 @@ export class Win32SessionWorker {
 	stop(): void {
 		if (this.stopped) return;
 		this.stopped = true;
+		this.pendingInputs.length = 0;
+		this.lastFrameHashes.clear();
 		if (this.processTimer !== null) clearInterval(this.processTimer);
 		this.processTimer = null;
 		for (const done of this.resizeWaiters.values()) done();
@@ -137,6 +209,9 @@ export class Win32SessionWorker {
 		if (msg.type === 'framebuffer' && msg.width > 0 && msg.height > 0) {
 			const normalized = normalizeWin32FramebufferRgba(new Uint8Array(msg.rgba), msg.width, msg.height);
 			if (!normalized) return;
+			const hash = computeFramebufferHash(normalized, msg.width, msg.height);
+			if (this.lastFrameHashes.get(msg.hwnd) === hash) return;
+			this.lastFrameHashes.set(msg.hwnd, hash);
 			this.onEvent({
 				...msg,
 				rgba: normalized.buffer as ArrayBuffer,

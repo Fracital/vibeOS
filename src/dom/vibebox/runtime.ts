@@ -1985,6 +1985,7 @@ export function launchVmRuntime(
 				);
 			};
 
+			let syncingNativeWinViewport = false;
 			const syncNativeWinViewportSize = (vpW: number, vpH: number, force = false): boolean => {
 				if (
 					!(session instanceof VibeNativeWinSession) ||
@@ -2003,7 +2004,12 @@ export function launchVmRuntime(
 					lastGuestResizeW = targetW;
 					lastGuestResizeH = targetH;
 					lastGuestResizeAt = performance.now();
-					session.requestGuestResize(targetW, targetH);
+					syncingNativeWinViewport = true;
+					try {
+						session.requestGuestResize(targetW, targetH);
+					} finally {
+						syncingNativeWinViewport = false;
+					}
 				}
 				return true;
 			};
@@ -2018,15 +2024,17 @@ export function launchVmRuntime(
 				if (closed) return;
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
+				const activelyResizing = isWindowInteractivelyMovingOrResizing(windowHandle.element);
 				if (
-					!adjustingWindowSize &&
-					emulatorReady &&
 					!windowHandle.isMaximized() &&
 					!fullscreenMode &&
 					!seamlessMode &&
-					lastObservedVpW > 0 &&
-					lastObservedVpH > 0 &&
-					(Math.abs(vpW - lastObservedVpW) > 1 || Math.abs(vpH - lastObservedVpH) > 1)
+					(activelyResizing ||
+						(!adjustingWindowSize &&
+							emulatorReady &&
+							lastObservedVpW > 0 &&
+							lastObservedVpH > 0 &&
+							(Math.abs(vpW - lastObservedVpW) > 1 || Math.abs(vpH - lastObservedVpH) > 1)))
 				) {
 					userResizedWindow = true;
 				}
@@ -2066,7 +2074,7 @@ export function launchVmRuntime(
 			const adjustWindowSize = (isAuto = false, size?: { width: number; height: number }): void => {
 				if (fullscreenMode || seamlessMode) return;
 				const winEl = windowHandle.element;
-				if (isWindowInteractivelyMovingOrResizing(winEl)) {
+				if (syncingNativeWinViewport || isWindowInteractivelyMovingOrResizing(winEl)) {
 					applyDisplayScale();
 					return;
 				}
@@ -2097,7 +2105,8 @@ export function launchVmRuntime(
 						: 30 + menuH + statusH + keybarH + 2;
 
 				const work = getDesktopWorkarea();
-				const targetWork = isAuto ? getWindowedBootWorkarea(work) : work;
+				// Always clamp against the full desktop workarea so an already-positioned
+				// window is never shoved back into the centered initial boot sub-box.
 				const parsedLeft = Number.parseFloat(winEl.style.left);
 				const parsedTop = Number.parseFloat(winEl.style.top);
 				const currentLeft = Number.isFinite(parsedLeft) ? parsedLeft : winEl.offsetLeft;
@@ -2108,7 +2117,7 @@ export function launchVmRuntime(
 					guestHeight: native.height,
 					chromeWidth: chromeW,
 					chromeHeight: chromeH,
-					workarea: targetWork,
+					workarea: work,
 					margin: isAuto ? 0 : undefined,
 					scaleFactor: factor,
 					minWidth: 420,

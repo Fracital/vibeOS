@@ -499,18 +499,112 @@ fn parse_prop_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn resolve_ps_path(env: &AdminEnv, raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+    let home = format!("C:\\Users\\{}", env.current_user);
+    let expanded = if trimmed == "~" {
+        home
+    } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        format!("{home}\\{rest}")
+    } else {
+        trimmed.to_string()
+    };
+    let replaced = expanded.replace('/', "\\");
+    let combined = if replaced.len() >= 2 && replaced.as_bytes()[1] == b':' {
+        replaced
+    } else if replaced.starts_with('\\') {
+        let drive = env.cwd.get(0..2).unwrap_or("C:");
+        format!("{drive}{replaced}")
+    } else if env.cwd.ends_with('\\') {
+        format!("{}{replaced}", env.cwd)
+    } else {
+        format!("{}\\{replaced}", env.cwd)
+    };
+
+    let (drive, rest) = if combined.len() >= 2 && combined.as_bytes()[1] == b':' {
+        (combined[0..2].to_ascii_uppercase(), &combined[2..])
+    } else {
+        ("C:".to_string(), combined.as_str())
+    };
+    let mut stack: Vec<&str> = Vec::new();
+    for part in rest.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            p => stack.push(p),
+        }
+    }
+    if stack.is_empty() {
+        format!("{drive}\\")
+    } else {
+        format!("{drive}\\{}", stack.join("\\"))
+    }
+}
+
+fn split_top_level_redirection(stmt: &str) -> (&str, Option<(String, bool)>) {
+    let bytes = stmt.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+        } else if b == b'"' && !in_single {
+            in_double = !in_double;
+        } else if !in_single && !in_double && b == b'>' {
+            let append = i + 1 < bytes.len() && bytes[i + 1] == b'>';
+            let target_start = if append { i + 2 } else { i + 1 };
+            let target = stmt[target_start..].trim().trim_matches('"').trim_matches('\'');
+            if !target.is_empty() {
+                return (stmt[..i].trim(), Some((target.to_string(), append)));
+            }
+        }
+        i += 1;
+    }
+    (stmt.trim(), None)
+}
+
 fn is_known_cmdlet(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    if low == "cd.." || low == "cd\\" || low == "cd/" {
+        return true;
+    }
     matches!(
-        name.to_ascii_lowercase().as_str(),
+        low.as_str(),
         "get-process"
             | "ps"
             | "gps"
+            | "tasklist"
             | "get-service"
             | "gsv"
             | "get-childitem"
             | "ls"
             | "dir"
             | "gci"
+            | "set-location"
+            | "cd"
+            | "sl"
+            | "chdir"
+            | "get-location"
+            | "pwd"
+            | "gl"
+            | "new-item"
+            | "ni"
+            | "mkdir"
+            | "md"
+            | "remove-item"
+            | "ri"
+            | "rm"
+            | "del"
+            | "erase"
+            | "rmdir"
+            | "rd"
+            | "clear-host"
+            | "cls"
+            | "clear"
             | "get-content"
             | "cat"
             | "gc"
@@ -521,6 +615,11 @@ fn is_known_cmdlet(name: &str) -> bool {
             | "gp"
             | "get-computerinfo"
             | "get-netipaddress"
+            | "ipconfig"
+            | "whoami"
+            | "hostname"
+            | "ver"
+            | "env"
             | "write-output"
             | "echo"
             | "write"
@@ -564,7 +663,153 @@ fn eval_stage(
     let args = &tokens[1..];
 
     match cmd.as_str() {
-        "get-process" | "ps" | "gps" => {
+        "set-location" | "cd" | "sl" | "chdir" | "cd.." | "cd\\" | "cd/" => {
+            let mut raw_target: Option<String> = if cmd == "cd.." {
+                Some("..".to_string())
+            } else if cmd == "cd\\" || cmd == "cd/" {
+                Some("\\".to_string())
+            } else {
+                None
+            };
+            if raw_target.is_none() {
+                for tok in args {
+                    if let PsToken::Word(w) = tok {
+                        if w.eq_ignore_ascii_case("/d") || w.eq_ignore_ascii_case("-path") {
+                            continue;
+                        }
+                        if w == "-" {
+                            raw_target = Some("-".to_string());
+                            break;
+                        }
+                        if w.starts_with('-') {
+                            continue;
+                        }
+                    }
+                    raw_target = Some(eval_atom(tok, vars, None).as_string());
+                    break;
+                }
+            }
+            let Some(raw) = raw_target else {
+                // `cd` with no args prints current directory (CMD parity).
+                return Ok((vec![], Some(format!("{}\n", env.cwd))));
+            };
+            let target = if raw == "-" {
+                vars.get("OLDPWD")
+                    .map(|v| v.as_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| env.cwd.clone())
+            } else {
+                resolve_ps_path(env, &raw)
+            };
+            if env.vfs.is_dir(&target) {
+                env.cwd = target;
+                Ok((vec![], Some(String::new())))
+            } else {
+                Err(format!(
+                    "Set-Location : Cannot find path '{}' because it does not exist.",
+                    target
+                ))
+            }
+        }
+        "get-location" | "pwd" | "gl" => {
+            Ok((vec![], Some(format!("\nPath\n----\n{}\n\n", env.cwd))))
+        }
+        "new-item" | "ni" | "mkdir" | "md" => {
+            let mut is_file = false;
+            let mut path_arg: Option<String> = None;
+            let mut i = 0;
+            while i < args.len() {
+                if let PsToken::Word(w) = &args[i] {
+                    if w.eq_ignore_ascii_case("-itemtype") && i + 1 < args.len() {
+                        let kind = eval_atom(&args[i + 1], vars, None).as_string();
+                        is_file = kind.eq_ignore_ascii_case("file");
+                        i += 2;
+                        continue;
+                    } else if w.eq_ignore_ascii_case("-path") && i + 1 < args.len() {
+                        path_arg = Some(eval_atom(&args[i + 1], vars, None).as_string());
+                        i += 2;
+                        continue;
+                    } else if w.starts_with('-') {
+                        i += 1;
+                        continue;
+                    }
+                }
+                if path_arg.is_none() {
+                    path_arg = Some(eval_atom(&args[i], vars, None).as_string());
+                }
+                i += 1;
+            }
+            let Some(raw) = path_arg else {
+                return Err("New-Item : Missing path argument.".to_string());
+            };
+            let target = resolve_ps_path(env, &raw);
+            if is_file {
+                env.vfs.write_file(&target, b"");
+            } else {
+                env.vfs.ensure_dir(&target);
+            }
+            Ok((vec![], Some(String::new())))
+        }
+        "remove-item" | "ri" | "rm" | "del" | "erase" | "rmdir" | "rd" => {
+            let path_raw = args
+                .iter()
+                .find(|t| !matches!(t, PsToken::Word(w) if w.starts_with('-') || w.starts_with('/')))
+                .map(|t| eval_atom(t, vars, None).as_string())
+                .ok_or_else(|| "Remove-Item : Missing path argument.".to_string())?;
+            let target = resolve_ps_path(env, &path_raw);
+            if env.vfs.remove_path(&target) {
+                Ok((vec![], Some(String::new())))
+            } else {
+                Err(format!(
+                    "Remove-Item : Cannot find path '{}' because it does not exist.",
+                    target
+                ))
+            }
+        }
+        "clear-host" | "cls" | "clear" => Ok((vec![], Some(String::new()))),
+        "whoami" => Ok((
+            vec![],
+            Some(format!(
+                "{}\\{}\n",
+                env.computer_name.to_ascii_lowercase(),
+                env.current_user.to_ascii_lowercase()
+            )),
+        )),
+        "hostname" => Ok((vec![], Some(format!("{}\n", env.computer_name)))),
+        "ver" => Ok((
+            vec![],
+            Some(format!(
+                "\n{} [Version {}]\n",
+                env.sys_info.os_name, env.sys_info.os_version
+            )),
+        )),
+        "ipconfig" => {
+            let mut out = String::from("\nWindows IP Configuration\n\n");
+            for nic in &env.net.interfaces {
+                out.push_str(&format!("Ethernet adapter {}:\n\n", nic.name));
+                out.push_str(&format!(
+                    "   IPv4 Address. . . . . . . . . . . : {}\n",
+                    nic.ip_address
+                ));
+                out.push_str(&format!(
+                    "   Subnet Mask . . . . . . . . . . . : {}\n",
+                    nic.subnet_mask
+                ));
+                out.push_str(&format!(
+                    "   Default Gateway . . . . . . . . . : {}\n\n",
+                    nic.gateway
+                ));
+            }
+            Ok((vec![], Some(out)))
+        }
+        "env" => {
+            let out = format!(
+                "COMPUTERNAME={}\nOS=Windows_NT\nSYSTEMROOT=C:\\Windows\nUSERNAME={}\nUSERPROFILE=C:\\Users\\{}\nWINDIR=C:\\Windows\n",
+                env.computer_name, env.current_user, env.current_user
+            );
+            Ok((vec![], Some(out)))
+        }
+        "get-process" | "ps" | "gps" | "tasklist" => {
             let name_filter = args
                 .iter()
                 .find(|t| !matches!(t, PsToken::Word(w) if w.starts_with('-')))
@@ -614,7 +859,30 @@ fn eval_stage(
                 .find(|t| !matches!(t, PsToken::Word(w) if w.starts_with('-')))
                 .map(|t| eval_atom(t, vars, None).as_string())
                 .unwrap_or_else(|| env.cwd.clone());
-            let dir = env.resolve_path(&path_raw);
+            if path_raw.eq_ignore_ascii_case("env:") {
+                let mut objs = Vec::new();
+                for (k, v) in [
+                    ("COMPUTERNAME", env.computer_name.clone()),
+                    ("OS", "Windows_NT".to_string()),
+                    ("SYSTEMROOT", "C:\\Windows".to_string()),
+                    ("USERNAME", env.current_user.clone()),
+                    ("USERPROFILE", format!("C:\\Users\\{}", env.current_user)),
+                    ("WINDIR", "C:\\Windows".to_string()),
+                ] {
+                    let mut m = BTreeMap::new();
+                    m.insert("Name".to_string(), PsValue::Str(k.to_string()));
+                    m.insert("Value".to_string(), PsValue::Str(v));
+                    objs.push(PsValue::Object(m));
+                }
+                return Ok((objs, None));
+            }
+            let dir = resolve_ps_path(env, &path_raw);
+            if !env.vfs.is_dir(&dir) {
+                return Err(format!(
+                    "Get-ChildItem : Cannot find path '{}' because it does not exist.",
+                    dir
+                ));
+            }
             let mut objs = Vec::new();
             for (child_path, is_dir, size) in env.vfs.list_children(&dir) {
                 let name = child_path
@@ -640,7 +908,7 @@ fn eval_stage(
                 .find(|t| !matches!(t, PsToken::Word(w) if w.starts_with('-')))
                 .map(|t| eval_atom(t, vars, None).as_string())
                 .ok_or_else(|| "Get-Content: Path parameter is required".to_string())?;
-            let path = env.resolve_path(&path_raw);
+            let path = resolve_ps_path(env, &path_raw);
             let Some(bytes) = env.vfs.read_file(&path) else {
                 return Err(format!("Get-Content: Cannot find path '{}' because it does not exist.", path));
             };
@@ -1107,6 +1375,7 @@ pub fn run_powershell(env: &mut AdminEnv, args: &[&str]) -> CliOutput {
         .collect();
 
     for stmt in statements {
+        let prev_cwd = env.cwd.clone();
         if let Some((var_name, rhs)) = split_assignment(&stmt) {
             match eval_pipeline(env, &rhs, &vars) {
                 Ok((objs, _)) => {
@@ -1127,18 +1396,100 @@ pub fn run_powershell(env: &mut AdminEnv, args: &[&str]) -> CliOutput {
                 Err(e) => return CliOutput::err(1, format!("{}\n", e)),
             }
         } else {
-            match eval_pipeline(env, &stmt, &vars) {
+            let (cmd_part, redir) = split_top_level_redirection(&stmt);
+            match eval_pipeline(env, cmd_part, &vars) {
                 Ok((objs, rendered)) => {
+                    let mut chunk = String::new();
                     if let Some(txt) = rendered {
-                        stdout.push_str(&txt);
+                        chunk.push_str(&txt);
                     } else if !objs.is_empty() {
-                        stdout.push_str(&format_ps_table(&objs, None));
+                        chunk.push_str(&format_ps_table(&objs, None));
+                    }
+                    if let Some((redir_target, append)) = redir {
+                        let abs = resolve_ps_path(env, &redir_target);
+                        let mut data = if append {
+                            env.vfs.read_file(&abs).map(|b| b.to_vec()).unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        data.extend_from_slice(chunk.as_bytes());
+                        env.vfs.write_file(&abs, &data);
+                    } else {
+                        stdout.push_str(&chunk);
                     }
                 }
                 Err(e) => return CliOutput::err(1, format!("{}\n", e)),
             }
         }
+        if env.cwd != prev_cwd {
+            vars.insert("OLDPWD".to_string(), PsValue::Str(prev_cwd));
+            vars.insert("PWD".to_string(), PsValue::Str(env.cwd.clone()));
+        }
     }
 
     CliOutput::ok(stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn powershell_cd_set_location_and_vfs_parity() {
+        let mut env = AdminEnv::new();
+        env.vfs.ensure_dir("C:\\Users\\Administrator\\Desktop");
+        env.vfs.ensure_dir("C:\\Program Files");
+
+        // Relative cd + pwd
+        let r1 = run_powershell(&mut env, &["-Command", "cd Desktop"]);
+        assert_eq!(r1.exit_code, 0);
+        assert_eq!(env.cwd, "C:\\Users\\Administrator\\Desktop");
+        let pwd = run_powershell(&mut env, &["-Command", "pwd"]);
+        assert!(pwd.stdout.contains("C:\\Users\\Administrator\\Desktop"));
+
+        // cd .. and cd - (previous dir)
+        let r2 = run_powershell(&mut env, &["-Command", "cd ..; cd -"]);
+        assert_eq!(r2.exit_code, 0);
+        assert_eq!(env.cwd, "C:\\Users\\Administrator\\Desktop");
+
+        // cd \ and quoted "Program Files"
+        assert_eq!(run_powershell(&mut env, &["-Command", "cd \\"]).exit_code, 0);
+        assert_eq!(env.cwd, "C:\\");
+        assert_eq!(
+            run_powershell(&mut env, &["-Command", "Set-Location \"Program Files\""]).exit_code,
+            0
+        );
+        assert_eq!(env.cwd, "C:\\Program Files");
+
+        // cd ~ returns to home directory
+        assert_eq!(run_powershell(&mut env, &["-Command", "sl ~"]).exit_code, 0);
+        assert_eq!(env.cwd, "C:\\Users\\Administrator");
+
+        // Invalid path returns error and does NOT mutate cwd
+        let bad = run_powershell(&mut env, &["-Command", "cd NoSuchFolder123"]);
+        assert_ne!(bad.exit_code, 0);
+        assert!(bad.stderr.contains("Cannot find path"));
+        assert_eq!(env.cwd, "C:\\Users\\Administrator");
+
+        // mkdir + cd + echo > file + dir + cat + del
+        assert_eq!(run_powershell(&mut env, &["-Command", "mkdir work"]).exit_code, 0);
+        assert_eq!(run_powershell(&mut env, &["-Command", "cd work"]).exit_code, 0);
+        assert_eq!(
+            run_powershell(&mut env, &["-Command", "echo hello_ps > note.txt"]).exit_code,
+            0
+        );
+        let listing = run_powershell(&mut env, &["-Command", "ls"]);
+        assert!(listing.stdout.contains("note.txt"));
+        let cat = run_powershell(&mut env, &["-Command", "cat note.txt"]);
+        assert!(cat.stdout.contains("hello_ps"));
+        assert_eq!(run_powershell(&mut env, &["-Command", "rm note.txt"]).exit_code, 0);
+        assert_ne!(run_powershell(&mut env, &["-Command", "type note.txt"]).exit_code, 0);
+
+        // System utilities & Env:
+        assert!(!run_powershell(&mut env, &["-Command", "whoami"]).stdout.trim().is_empty());
+        assert!(!run_powershell(&mut env, &["-Command", "hostname"]).stdout.trim().is_empty());
+        assert!(run_powershell(&mut env, &["-Command", "ver"]).stdout.contains("Version"));
+        assert!(run_powershell(&mut env, &["-Command", "ipconfig"]).stdout.contains("Windows IP Configuration"));
+        assert!(run_powershell(&mut env, &["-Command", "Get-ChildItem Env:"]).stdout.contains("COMPUTERNAME"));
+    }
 }

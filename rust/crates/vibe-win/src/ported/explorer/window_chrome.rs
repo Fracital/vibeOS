@@ -198,6 +198,11 @@ pub enum ExplorerKeyAction {
     InlineRenameUpdated(String),
     InlineRenameCommitted(String),
     InlineRenameCancelled,
+    AddressEditStarted(String),
+    AddressEditUpdated(String),
+    AddressNavigated(String),
+    AddressEditCancelled,
+    OpenedFolder(String),
     SelectionChanged(String),
     NavigatedUp(String),
 }
@@ -248,6 +253,8 @@ pub struct ExplorerNavState {
     pub recycle_bin: Vec<RecycledExplorerItem>,
     /// Active F2 inline rename editor session for the selected item.
     pub inline_rename: Option<ExplorerInlineRename>,
+    /// Active address bar edit text when the user clicks the address bar or presses Alt+D / Ctrl+L.
+    pub address_edit: Option<String>,
 }
 
 impl Default for ExplorerNavState {
@@ -295,6 +302,7 @@ impl ExplorerNavState {
             properties_target: None,
             recycle_bin: Vec::new(),
             inline_rename: None,
+            address_edit: None,
         }
     }
 
@@ -447,6 +455,7 @@ impl ExplorerNavState {
         self.selected_item = None;
         self.properties_target = None;
         self.inline_rename = None;
+        self.address_edit = None;
         true
     }
 
@@ -461,6 +470,7 @@ impl ExplorerNavState {
         self.selected_item = None;
         self.properties_target = None;
         self.inline_rename = None;
+        self.address_edit = None;
         true
     }
 
@@ -475,6 +485,7 @@ impl ExplorerNavState {
         self.selected_item = None;
         self.properties_target = None;
         self.inline_rename = None;
+        self.address_edit = None;
         true
     }
 
@@ -1072,8 +1083,233 @@ impl ExplorerNavState {
         self.inline_rename.take().is_some()
     }
 
-    /// Dispatches a typed character (`WM_CHAR`) to the active inline rename editor.
+    /// Returns whether the address bar edit box is currently active.
+    pub fn is_editing_address(&self) -> bool {
+        self.address_edit.is_some()
+    }
+
+    /// Activates address bar editing, pre-filled with `self.current_path`.
+    pub fn begin_address_edit(&mut self) -> bool {
+        self.inline_rename = None;
+        self.open_breadcrumb_dropdown = None;
+        self.address_edit = Some(self.current_path.clone());
+        true
+    }
+
+    /// Cancels address bar editing without navigating.
+    pub fn cancel_address_edit(&mut self) -> bool {
+        self.address_edit.take().is_some()
+    }
+
+    /// Replaces the active address bar edit buffer with `text`.
+    pub fn address_edit_set_text(&mut self, text: &str) -> bool {
+        if self.address_edit.is_none() {
+            self.address_edit = Some(text.to_string());
+        } else if let Some(ref mut buf) = self.address_edit {
+            *buf = text.to_string();
+        }
+        true
+    }
+
+    /// Appends a character to the active address bar edit buffer.
+    pub fn address_edit_input_char(&mut self, ch: char) -> bool {
+        if ch.is_control() {
+            return false;
+        }
+        let Some(ref mut buf) = self.address_edit else {
+            return false;
+        };
+        buf.push(ch);
+        true
+    }
+
+    /// Deletes the last character from the active address bar edit buffer.
+    pub fn address_edit_backspace(&mut self) -> bool {
+        let Some(ref mut buf) = self.address_edit else {
+            return false;
+        };
+        buf.pop().is_some()
+    }
+
+    /// Resolves an address bar input string (supporting `C:\`, `C:\Users\user`, `C:\Windows`,
+    /// `C:\Program Files`, relative paths, `.` and `..` segments, and case-insensitive matching)
+    /// into a canonical Windows Explorer path.
+    pub fn resolve_address_path(&self, raw: &str) -> String {
+        let trimmed = raw.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let replaced = trimmed.replace('/', "\\");
+        let lower = replaced.to_ascii_lowercase();
+
+        // Well-known top-level shell locations (case-insensitive)
+        match lower.as_str() {
+            "this pc" => return "This PC".to_string(),
+            "my computer" => return "My Computer".to_string(),
+            "computer" => return "Computer".to_string(),
+            "recycle bin" | "$recycle.bin" | "c:\\$recycle.bin" => {
+                return "Recycle Bin".to_string();
+            }
+            "quick access" => return "Quick access".to_string(),
+            "home" => return "Home".to_string(),
+            "network" => return "Network".to_string(),
+            "local disk (c:)" | "c:" | "c:\\" => return "C:\\".to_string(),
+            "\\" => return "C:\\".to_string(),
+            _ => {}
+        }
+
+        // Handle relative navigation (`..`, `..\..`, `.\sub`, or bare subfolder name)
+        let is_drive_abs =
+            replaced.len() >= 2 && replaced.as_bytes()[0].is_ascii_alphabetic() && replaced.as_bytes()[1] == b':';
+
+        let combined = if is_drive_abs {
+            replaced
+        } else if replaced == "." {
+            self.current_path.clone()
+        } else if replaced == ".." {
+            return parent_explorer_path(&self.current_path)
+                .unwrap_or_else(|| self.current_path.clone());
+        } else {
+            // Walk segments relative to `self.current_path`
+            let mut cur = if self.current_path.eq_ignore_ascii_case("Documents")
+                || self.current_path.eq_ignore_ascii_case("My Documents")
+            {
+                "C:\\Users\\user\\Documents".to_string()
+            } else if self.current_path.eq_ignore_ascii_case("Desktop") {
+                "C:\\Users\\user\\Desktop".to_string()
+            } else if self.current_path.eq_ignore_ascii_case("Downloads") {
+                "C:\\Users\\user\\Downloads".to_string()
+            } else if self.current_path.eq_ignore_ascii_case("Pictures") {
+                "C:\\Users\\user\\Pictures".to_string()
+            } else {
+                normalize_explorer_path(&self.current_path)
+            };
+            for seg in replaced.split('\\') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    if let Some(p) = parent_explorer_path(&cur) {
+                        cur = p;
+                    }
+                } else {
+                    cur = join_explorer_path(&cur, seg);
+                }
+            }
+            cur
+        };
+
+        // Collapse any embedded `.` / `..` segments in drive-absolute paths too
+        let norm = normalize_explorer_path(&combined);
+        let bytes = norm.as_bytes();
+        let resolved = if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            let drive = format!("{}:", (bytes[0] as char).to_ascii_uppercase());
+            let mut parts: Vec<&str> = Vec::new();
+            for seg in norm[2..].split('\\') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    parts.pop();
+                } else {
+                    parts.push(seg);
+                }
+            }
+            if parts.is_empty() {
+                format!("{drive}\\")
+            } else {
+                format!("{drive}\\{}", parts.join("\\"))
+            }
+        } else {
+            norm
+        };
+
+        // Case-insensitive canonicalization for standard Windows directories
+        let rlow = resolved.to_ascii_lowercase();
+        match rlow.as_str() {
+            "c:\\windows" => "C:\\Windows".to_string(),
+            "c:\\windows\\system32" => "C:\\Windows\\System32".to_string(),
+            "c:\\program files" => "C:\\Program Files".to_string(),
+            "c:\\program files (x86)" => "C:\\Program Files (x86)".to_string(),
+            "c:\\users" => "C:\\Users".to_string(),
+            "c:\\users\\user" => "C:\\Users\\user".to_string(),
+            "c:\\users\\user\\desktop" => "C:\\Users\\user\\Desktop".to_string(),
+            "c:\\users\\user\\documents" => "C:\\Users\\user\\Documents".to_string(),
+            "c:\\users\\user\\downloads" => "C:\\Users\\user\\Downloads".to_string(),
+            "c:\\users\\user\\pictures" => "C:\\Users\\user\\Pictures".to_string(),
+            _ => resolved,
+        }
+    }
+
+    /// Commits the active address bar edit buffer and navigates to the resolved path.
+    pub fn submit_address_edit(&mut self) -> Option<String> {
+        let raw = self.address_edit.take()?;
+        self.submit_address_bar(&raw)
+    }
+
+    /// Resolves `raw` and navigates to the resulting path.
+    pub fn submit_address_bar(&mut self, raw: &str) -> Option<String> {
+        let target = self.resolve_address_path(raw);
+        if target.is_empty() {
+            return None;
+        }
+        self.address_edit = None;
+        if target.eq_ignore_ascii_case(&self.current_path) {
+            return Some(self.current_path.clone());
+        }
+        if self.navigate_to(&target) {
+            Some(self.current_path.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Navigates into a folder item by name when double-clicked or activated with Enter.
+    pub fn activate_item(&mut self, name: &str, is_dir: bool) -> bool {
+        if !is_dir {
+            self.select_item(name);
+            return false;
+        }
+        let target = if name.eq_ignore_ascii_case("Local Disk (C:)") {
+            "C:\\".to_string()
+        } else if is_this_pc_path(&self.current_path) {
+            name.to_string()
+        } else {
+            join_explorer_path(&self.current_path, name)
+        };
+        self.navigate_to(&target)
+    }
+
+    /// Double-clicks an item by name inside `self.current_path` for `edition_id`.
+    /// Navigates into folders (including user-created and renamed folders); selects files.
+    pub fn double_click_item(&mut self, name: &str, edition_id: u32) -> bool {
+        let base = explorer_entries_for_path(&self.current_path, edition_id);
+        let items = self.resolved_items(&base);
+        let Some(item) = items.iter().find(|it| it.name.eq_ignore_ascii_case(name)) else {
+            return false;
+        };
+        self.activate_item(&item.name, item.is_dir)
+    }
+
+    /// Opens the currently selected folder (e.g. on Enter key).
+    pub fn open_selected_folder(&mut self, edition_id: u32) -> Option<String> {
+        let sel = self.selected_item.clone()?;
+        if self.double_click_item(&sel, edition_id) {
+            Some(self.current_path.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Dispatches a typed character (`WM_CHAR`) to the active address bar or inline rename editor.
     pub fn handle_char(&mut self, ch: char) -> ExplorerKeyAction {
+        if self.address_edit.is_some() {
+            if self.address_edit_input_char(ch) {
+                let buf = self.address_edit.clone().unwrap_or_default();
+                return ExplorerKeyAction::AddressEditUpdated(buf);
+            }
+            return ExplorerKeyAction::None;
+        }
         if self.inline_rename_input_char(ch) {
             let buf = self
                 .inline_rename
@@ -1110,10 +1346,41 @@ impl ExplorerNavState {
         const VK_DELETE: u32 = 0x2E;
         const VK_A: u32 = 0x41;
         const VK_C: u32 = 0x43;
+        const VK_D: u32 = 0x44;
+        const VK_L: u32 = 0x4C;
         const VK_N: u32 = 0x4E;
         const VK_V: u32 = 0x56;
         const VK_X: u32 = 0x58;
         const VK_F2: u32 = 0x71;
+
+        if self.address_edit.is_some() {
+            match vk {
+                VK_RETURN => {
+                    return match self.submit_address_edit() {
+                        Some(path) => ExplorerKeyAction::AddressNavigated(path),
+                        None => ExplorerKeyAction::AddressEditCancelled,
+                    };
+                }
+                VK_ESCAPE => {
+                    self.cancel_address_edit();
+                    return ExplorerKeyAction::AddressEditCancelled;
+                }
+                VK_BACK => {
+                    if self.address_edit_backspace() {
+                        let buf = self.address_edit.clone().unwrap_or_default();
+                        return ExplorerKeyAction::AddressEditUpdated(buf);
+                    }
+                    return ExplorerKeyAction::None;
+                }
+                _ => return ExplorerKeyAction::None,
+            }
+        }
+
+        if (alt && !ctrl && !shift && vk == VK_D) || (ctrl && !shift && !alt && vk == VK_L) {
+            self.begin_address_edit();
+            let buf = self.address_edit.clone().unwrap_or_default();
+            return ExplorerKeyAction::AddressEditStarted(buf);
+        }
 
         if self.inline_rename.is_some() {
             match vk {
@@ -1236,6 +1503,11 @@ impl ExplorerNavState {
                         } else {
                             ExplorerKeyAction::DeletedToRecycleBin(name)
                         };
+                    }
+                }
+                VK_RETURN => {
+                    if let Some(path) = self.open_selected_folder(11) {
+                        return ExplorerKeyAction::OpenedFolder(path);
                     }
                 }
                 VK_F2 => {
@@ -2038,6 +2310,16 @@ pub fn apply_explorer_hit(nav: &mut ExplorerNavState, hit: &ExplorerHitZone) -> 
         ExplorerHitZone::ToggleDetailsPane => {
             nav.toggle_details_pane();
             true
+        }
+        ExplorerHitZone::AddressBar => nav.begin_address_edit(),
+        ExplorerHitZone::FileRow { index } => {
+            let names = nav.entry_names_in_dir(&nav.current_dir_key());
+            if let Some(name) = names.get(*index).cloned() {
+                nav.select_item(&name);
+                true
+            } else {
+                false
+            }
         }
         ExplorerHitZone::TogglePreviewPane => {
             nav.toggle_preview_pane();
@@ -10283,5 +10565,89 @@ mod tests {
         assert_eq!(widened.iter().sum::<i32>(), list_w);
         assert!(widened.iter().all(|&cw| cw >= EXPLORER_MIN_COL_WIDTH));
         nav.end_col_resize();
+    }
+
+    #[test]
+    fn address_bar_navigation_new_folder_rename_delete_and_folder_double_click() {
+        const VK_RETURN: u32 = 0x0D;
+        const VK_D: u32 = 0x44;
+        const VK_F2: u32 = 0x71;
+        const VK_DELETE: u32 = 0x2E;
+
+        let mut nav = ExplorerNavState::new("C:\\");
+
+        // 1. Address bar click / Alt+D -> type case-insensitive paths, relative paths, and `..`
+        assert!(apply_explorer_hit(&mut nav, &ExplorerHitZone::AddressBar));
+        assert!(nav.is_editing_address());
+        nav.address_edit_set_text("c:\\windows");
+        assert_eq!(
+            nav.handle_key_down(VK_RETURN, false, false, false),
+            ExplorerKeyAction::AddressNavigated("C:\\Windows".to_string())
+        );
+        assert_eq!(nav.current_path, "C:\\Windows");
+
+        // Alt+D + relative path "system32"
+        assert_eq!(
+            nav.handle_key_down(VK_D, false, false, true),
+            ExplorerKeyAction::AddressEditStarted("C:\\Windows".to_string())
+        );
+        nav.address_edit_set_text("");
+        for ch in "system32".chars() {
+            nav.handle_char(ch);
+        }
+        assert_eq!(
+            nav.handle_key_down(VK_RETURN, false, false, false),
+            ExplorerKeyAction::AddressNavigated("C:\\Windows\\System32".to_string())
+        );
+
+        // Relative ".." goes up to C:\Windows
+        assert_eq!(nav.submit_address_bar(".."), Some("C:\\Windows".to_string()));
+        assert_eq!(nav.current_path, "C:\\Windows");
+
+        // Case-insensitive C:\Program Files and C:\Users\user -> relative Desktop
+        assert_eq!(
+            nav.submit_address_bar("c:\\program files"),
+            Some("C:\\Program Files".to_string())
+        );
+        assert_eq!(
+            nav.submit_address_bar("c:\\users\\user"),
+            Some("C:\\Users\\user".to_string())
+        );
+        assert_eq!(
+            nav.submit_address_bar("Desktop"),
+            Some("C:\\Users\\user\\Desktop".to_string())
+        );
+
+        // 2. New Folder -> appears immediately -> F2 Rename -> double-click opens it -> Go Up -> Delete
+        let created = nav.create_new_folder();
+        assert_eq!(created, "New folder");
+        let items = nav.resolved_items(&explorer_entries_for_path(&nav.current_path, 11));
+        assert!(items.iter().any(|it| it.name == "New folder" && it.is_dir));
+
+        assert_eq!(
+            nav.handle_key_down(VK_F2, false, false, false),
+            ExplorerKeyAction::InlineRenameStarted("New folder".to_string())
+        );
+        nav.inline_rename_set_text("MyReports");
+        assert_eq!(
+            nav.handle_key_down(VK_RETURN, false, false, false),
+            ExplorerKeyAction::InlineRenameCommitted("MyReports".to_string())
+        );
+        let after_rename = nav.resolved_items(&explorer_entries_for_path(&nav.current_path, 11));
+        assert!(after_rename.iter().any(|it| it.name == "MyReports" && it.is_dir));
+
+        // Double-click "MyReports" navigates into C:\Users\user\Desktop\MyReports
+        assert!(nav.double_click_item("MyReports", 11));
+        assert_eq!(nav.current_path, "C:\\Users\\user\\Desktop\\MyReports");
+
+        // Go back up, select "MyReports", and Delete removes it cleanly to Recycle Bin
+        assert!(nav.go_up());
+        nav.select_item("MyReports");
+        assert_eq!(
+            nav.handle_key_down(VK_DELETE, false, false, false),
+            ExplorerKeyAction::DeletedToRecycleBin("MyReports".to_string())
+        );
+        let after_del = nav.resolved_items(&explorer_entries_for_path(&nav.current_path, 11));
+        assert!(!after_del.iter().any(|it| it.name == "MyReports"));
     }
 }

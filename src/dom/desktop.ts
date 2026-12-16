@@ -8,6 +8,7 @@ import { browserErrorPage, launchBrowser, mountProxiedWebview, setBrowserHost } 
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { setPythonGuiHost } from './pythonGuiHost';
 import { setQemuCliDesktopApi } from './vibebox/qemuCli';
+import { computeDesktopResizeBounds } from './vibebox/windowSizing';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
 import { initCursorTheme } from './cursorTheme';
 import { installPointerLockCursor } from './pointerLockCursor';
@@ -573,9 +574,19 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		stickButton.title = 'Always on visible workspace';
 		stickButton.setAttribute('aria-label', 'Always on visible workspace');
 		stickButton.setAttribute('aria-pressed', 'false');
+		const hideWindowButton = (button: HTMLButtonElement): void => {
+			button.hidden = true;
+			button.dataset.xfwmHidden = 'true';
+			button.style.display = 'none';
+		};
+		const applyToolWindowButtons = (): void => {
+			hideWindowButton(minButton);
+			hideWindowButton(maxButton);
+			hideWindowButton(shadeButton);
+			hideWindowButton(stickButton);
+		};
 		if(spec.resizable === false){
-			maxButton.hidden = true;
-			maxButton.dataset.xfwmHidden = 'true';
+			hideWindowButton(maxButton);
 		}
 		// The browser's integrated tab strip and frameless windows keep minimize, maximize and close controls.
 		if(isFrameless)controls.append(minButton, maxButton, closeButton);
@@ -600,6 +611,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}
 		};
 		const windowGeometryObserver = new MutationObserver(() => {
+			if(element.classList.contains('vo-win32-toolwindow') || element.classList.contains('vo-transient-dialog')){
+				applyToolWindowButtons();
+			}
 			schedulePanelOcclusion();
 			nativeShellChanged();
 			emitStateChange();
@@ -1147,21 +1161,32 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const fromTop = edge.includes('top');
 			const applyResize = (x: number, y: number): void => {
 				if(maximized || !Number.isFinite(x) || !Number.isFinite(y))return;
-				const dx = x - startX;
-				const dy = y - startY;
-				const desiredWidth = fromLeft ? width - dx : fromRight ? width + dx : width;
-				const desiredHeight = fromTop ? height - dy : fromBottom ? height + dy : height;
-				// a captured pointer can leave the viewport; the dragged edge stops at the workarea
-				// border so the opposite edge stays put and the window keeps fitting the desktop.
-				const maxWidth = fromLeft ? left + width - workarea.left : fromRight ? window.innerWidth - workarea.right - left : window.innerWidth;
-				const maxHeight = fromTop ? top + height - workarea.top : window.innerHeight - workarea.bottom - top;
-				const newWidth = geometryHints
-					? (fromLeft || fromRight ? constrainWidth(desiredWidth, Math.max(width, maxWidth), resizeExtents.width) : width)
-					: Math.min(Math.max(minResizeWidth, desiredWidth), Math.max(width, maxWidth));
-				const newHeight = geometryHints
-					? (fromTop || fromBottom ? constrainHeight(desiredHeight, Math.max(height, maxHeight), resizeExtents.height) : height)
-					: Math.min(Math.max(minResizeHeight, desiredHeight), Math.max(height, maxHeight));
-				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, fromTop ? top + height - newHeight : top);
+				const next = computeDesktopResizeBounds({
+					edge,
+					left,
+					top,
+					width,
+					height,
+					dx: x - startX,
+					dy: y - startY,
+					minWidth: minResizeWidth,
+					minHeight: minResizeHeight,
+					workarea,
+					viewportWidth: window.innerWidth,
+					viewportHeight: window.innerHeight,
+					constrainWidth: geometryHints
+						? (desired, maxAllowed) => constrainWidth(desired, maxAllowed, resizeExtents.width)
+						: undefined,
+					constrainHeight: geometryHints
+						? (desired, maxAllowed) => constrainHeight(desired, maxAllowed, resizeExtents.height)
+						: undefined,
+				});
+				// Apply pinned resize bounds directly so positionInsideDesktop cannot
+				// independently re-clamp left/top and shift the opposite anchor corner.
+				sizing.style.width = `${next.width}px`;
+				sizing.style.height = `${next.height}px`;
+				sizing.style.left = `${next.left}px`;
+				sizing.style.top = `${next.top}px`;
 			};
 			const flushResize = (): void => {
 				if(rafId){
@@ -1367,16 +1392,17 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			setTransientFor(parent) {
 				if(parent == null || parent.element === element){
 					transientParents.delete(element);
+					element.classList.remove('vo-transient-dialog');
 					return;
 				}
 				transientParents.set(element, parent.element);
-				// Match xfwm4: transient non-resizable dialogs (About, MessageDialog)
-				// do not show Minimize or Maximize buttons on their titlebar.
-				if(spec.resizable === false){
-					minButton.hidden = true;
-					minButton.dataset.xfwmHidden = 'true';
-					maxButton.hidden = true;
-					maxButton.dataset.xfwmHidden = 'true';
+				// Match xfwm4 and Win32 WS_EX_TOOLWINDOW: transient non-resizable dialogs
+				// and tool palettes (About, MessageDialog, Paint Fonts) show Close only,
+				// hiding Minimize, Maximize, Shade, and Stick with display:none so custom
+				// xfwm4 button layouts never leave a floating gap.
+				if(spec.resizable === false || element.classList.contains('vo-win32-toolwindow')){
+					element.classList.add('vo-transient-dialog');
+					applyToolWindowButtons();
 				}
 				if(Number(element.style.zIndex) <= Number(parent.element.style.zIndex)){
 					topWindow++;
