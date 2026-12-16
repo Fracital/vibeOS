@@ -28,7 +28,7 @@ use vibe_cpu::system::Access;
 use vibe_cpu::{Bus, Cpu, Mode};
 use vibe_dev::machine::{BlockExecutor, Board};
 
-use crate::{Jit, JitState, JmpEntry, MemoryModel, Options, TlbEntry, JMP_CACHE_SIZE, SS, TLB_MASK, TLB_SIZE};
+use crate::{Jit, JitState, JmpEntry, MemoryModel, Options, TlbEntry, JMP_CACHE_BITS, JMP_CACHE_MASK, JMP_CACHE_SIZE, SS, TLB_MASK, TLB_SIZE};
 
 /// Entries of a block address before it is compiled.
 pub const DEFAULT_HOT: u32 = 16;
@@ -165,6 +165,29 @@ struct VcpuPending {
 	last_slot: Option<usize>,
 }
 
+/// Direct-mapped cache entry for fast-pathing both stable misses (unsupported/queued) and
+/// cold blocks before touching TLB slots or copying `JitState`.
+#[derive(Clone, Copy)]
+struct MissFast {
+	tag: u64,
+	jit_gen: u64,
+	left: u16,
+	skipped: u16,
+	action: PendingTlbAction,
+	cold: bool,
+}
+
+impl MissFast {
+	const EMPTY: Self = Self {
+		tag: u64::MAX,
+		jit_gen: 0,
+		left: 0,
+		skipped: 0,
+		action: PendingTlbAction::None,
+		cold: false,
+	};
+}
+
 struct TlbSlot {
 	tlb_r: Box<[TlbEntry; TLB_SIZE]>,
 	tlb_w: Box<[TlbEntry; TLB_SIZE]>,
@@ -244,8 +267,8 @@ pub struct JitExecutor {
 	/// VIBE_JIT_PROFILE: count the instructions left to the interpreter, by encoding
 	profile: bool,
 	misses: HashMap<String, u64>,
-	/// direct-mapped cache of stable misses: (address tag, JIT generation, rechecks left, TLB action)
-	misses_fast: Box<[(u64, u64, u16, PendingTlbAction)]>,
+	/// direct-mapped cache of stable and cold misses before copying `JitState`
+	misses_fast: Box<[MissFast]>,
 	/// Per-context software TLB tables and indirect dispatch caches (LRU across vCPUs / CR3 / CPL).
 	slots: Vec<TlbSlot>,
 	active_slot: usize,
@@ -342,7 +365,7 @@ impl JitExecutor {
 			aot_dir: cfg.aot,
 			aot_db: None,
 			misses: HashMap::new(),
-			misses_fast: vec![(u64::MAX, 0, 0, PendingTlbAction::None); MISS_SLOTS].into_boxed_slice(),
+			misses_fast: vec![MissFast::EMPTY; MISS_SLOTS].into_boxed_slice(),
 			slots,
 			active_slot: 0,
 			lru_tick: 0,
@@ -499,40 +522,145 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		}
 	}
 
-	fn classify_interp_tlb_action(cpu: &mut Cpu, board: &mut Board) -> PendingTlbAction {
+	fn flush_matching_slot_by_key(&mut self, key: TlbKey) {
+		if let Some(s) = self.slots.iter_mut().find(|s| s.valid && s.tlb_key == key) {
+			s.dirty = true;
+		}
+	}
+
+	fn record_interp_miss(&mut self, cpu: &Cpu, board: &Board, apic_id: usize, action: PendingTlbAction) {
+		if apic_id < VCPU_TRACK {
+			let last_slot = if action == PendingTlbAction::MovCr3 {
+				let key = Self::tlb_key_of(cpu, board);
+				self.slots.iter().position(|s| s.valid && s.tlb_key == key)
+			} else {
+				None
+			};
+			self.vcpu_pending[apic_id] = VcpuPending {
+				pending: true,
+				action,
+				last_icount: cpu.sys.icount,
+				last_slot,
+			};
+		} else {
+			self.overflow_pending = true;
+		}
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	fn finish_fast_miss(
+		&mut self,
+		cpu: &mut Cpu,
+		board: &mut Board,
+		apic_id: usize,
+		cur_tlb_key: TlbKey,
+		flush_target_slot: bool,
+		miss_slot: usize,
+		tag: u64,
+		jit_gen: u64,
+		lin: u64,
+		code_page: u64,
+		left: u16,
+		cold: bool,
+	) {
+		let action = Self::classify_interp_tlb_action_at(cpu, board, lin, code_page);
+		self.misses_fast[miss_slot] = MissFast { tag, jit_gen, left, skipped: 0, action, cold };
+		if flush_target_slot {
+			self.flush_matching_slot_by_key(cur_tlb_key);
+		}
+		self.record_interp_miss(cpu, board, apic_id, action);
+		STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+	}
+
+	#[inline(always)]
+	fn miss_tag(cpu: &Cpu, lin: u64) -> u64 {
+		lin ^ ((cpu.mode as u64) << 62)
+			^ cpu.sys.cr3.rotate_left(17)
+			^ cpu.seg[vibe_cpu::CS].base.rotate_left(31)
+			^ ((cpu.seg[vibe_cpu::CS].limit as u64) << 7)
+			^ ((cpu.sys.cr0 & CR0_PG) << 20)
+			^ ((cpu.seg[SS].big as u64) << 61)
+			^ ((cpu.sys.cpl as u64) << 59)
+	}
+
+	fn decode_tlb_action_fast(mode: Mode, bytes: &[u8]) -> PendingTlbAction {
+		if bytes.len() == 15 {
+			let is_64 = mode == Mode::Bits64;
+			let mut idx = 0;
+			while idx < 15 {
+				let b = bytes[idx];
+				let is_prefix = matches!(b, 0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x66 | 0x67 | 0xF0 | 0xF2 | 0xF3)
+					|| (is_64 && (0x40..=0x4F).contains(&b));
+				if !is_prefix {
+					break;
+				}
+				idx += 1;
+			}
+			// Only 0F-prefixed opcodes (0F 01, 0F 22, 0F 30, 0F 38) can trigger a TLB flush.
+			if idx >= 15 || bytes[idx] != 0x0F {
+				return PendingTlbAction::None;
+			}
+			if idx + 1 < 15 && !matches!(bytes[idx + 1], 0x01 | 0x22 | 0x30 | 0x38) {
+				return PendingTlbAction::None;
+			}
+		}
+		Self::decode_tlb_action(mode, bytes)
+	}
+
+	fn classify_interp_tlb_action_at(cpu: &mut Cpu, board: &mut Board, lin: u64, code_page: u64) -> PendingTlbAction {
+		let off = (lin & 0xFFF) as usize;
+		let first = (0x1000 - off).min(15);
+		let p0 = code_page | (off as u64);
+		if first == 15 && plain(board, p0, 15) && (p0 as usize + 15) <= board.hw.ram.len() {
+			let bytes = &board.hw.ram[p0 as usize..p0 as usize + 15];
+			return Self::decode_tlb_action_fast(cpu.mode, bytes);
+		}
 		let mut bytes = [0u8; 15];
+		board.read(p0, &mut bytes[..first]);
+		let mut len = first;
+		if first < 15 {
+			let lin1 = lin.wrapping_add(first as u64);
+			let lin1 = if cpu.mode == Mode::Bits64 { lin1 } else { lin1 & 0xFFFF_FFFF };
+			if !cpu.sys.paging() {
+				let p1 = if board.hw.chip.a20 { lin1 } else { lin1 & !0x10_0000 };
+				board.read(p1, &mut bytes[first..]);
+				len = 15;
+			} else {
+				let cpl = cpu.sys.cpl;
+				let cr2 = cpu.sys.cr2;
+				match cpu.sys.translate(board, lin1, Access::Fetch, cpl) {
+					Ok(p1) => {
+						board.read(p1, &mut bytes[first..]);
+						len = 15;
+					}
+					Err(_) => {
+						cpu.sys.cr2 = cr2;
+					}
+				}
+			}
+		}
+		Self::decode_tlb_action_fast(cpu.mode, &bytes[..len])
+	}
+
+	fn classify_interp_tlb_action(cpu: &mut Cpu, board: &mut Board) -> PendingTlbAction {
 		let mut lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
 		if cpu.mode != Mode::Bits64 {
 			lin &= 0xFFFF_FFFF;
 		}
-		let len = if !cpu.sys.paging() {
-			let a = if board.hw.chip.a20 { lin } else { lin & !0x10_0000 };
-			board.read(a, &mut bytes);
-			15
+		let code_page = if !cpu.sys.paging() {
+			(if board.hw.chip.a20 { lin } else { lin & !0x10_0000 }) & !0xFFF
 		} else {
 			let cpl = cpu.sys.cpl;
 			let cr2 = cpu.sys.cr2;
-			let off = (lin & 0xFFF) as usize;
-			let first = (0x1000 - off).min(15);
-			let Ok(p0) = cpu.sys.translate(board, lin, Access::Fetch, cpl) else {
-				cpu.sys.cr2 = cr2;
-				return PendingTlbAction::None;
-			};
-			board.read(p0, &mut bytes[..first]);
-			if first < 15 {
-				match cpu.sys.translate(board, lin.wrapping_add(first as u64), Access::Fetch, cpl) {
-					Ok(p1) => {
-						board.read(p1, &mut bytes[first..]);
-					}
-					Err(_) => {
-						cpu.sys.cr2 = cr2;
-						return Self::decode_tlb_action(cpu.mode, &bytes[..first]);
-					}
+			match cpu.sys.translate(board, lin, Access::Fetch, cpl) {
+				Ok(p0) => p0 & !0xFFF,
+				Err(_) => {
+					cpu.sys.cr2 = cr2;
+					return PendingTlbAction::None;
 				}
 			}
-			15
 		};
-		Self::decode_tlb_action(cpu.mode, &bytes[..len])
+		Self::classify_interp_tlb_action_at(cpu, board, lin, code_page)
 	}
 }
 
@@ -748,6 +876,7 @@ impl BlockExecutor for JitExecutor {
 			self.code_watch.fill(0);
 			board.hw.code_pages.clear();
 			self.mark_all_slots_dirty();
+			self.misses_fast.fill(MissFast::EMPTY);
 			STATS.flushes.fetch_add(1, Ordering::Relaxed);
 		}
 		let apic_id = cpu.sys.apic_id as usize;
@@ -787,41 +916,39 @@ impl BlockExecutor for JitExecutor {
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 			return None;
 		}
-		// misses that hold until the JIT's generation changes skip the state copy and lookups
+		// misses that hold until the JIT's generation changes (or cold blocks below `hot`)
+		// skip TLB slot setup, segment bounds, and the full `JitState` copy
 		let mut lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
 		if cpu.mode != Mode::Bits64 {
 			lin &= 0xFFFF_FFFF;
 		}
-		let tag = lin ^ ((cpu.mode as u64) << 62) ^ cpu.sys.cr3.rotate_left(17);
-		let slot = (lin ^ (lin >> 12)) as usize & (MISS_SLOTS - 1);
-		if let Some(j) = &self.jit {
-			let m = &mut self.misses_fast[slot];
-			if m.0 == tag && m.1 == j.generation() && m.2 > 0 {
-				// recheck now and then: a cached miss is only ever a missed chance to run
-				// compiled code, never a wrong result
-				m.2 -= 1;
-				let action = m.3;
-				if apic_id < VCPU_TRACK {
-					let last_slot = if action == PendingTlbAction::MovCr3 {
+		let tag = Self::miss_tag(cpu, lin);
+		let miss_slot = (lin ^ (lin >> 12)) as usize & (MISS_SLOTS - 1);
+		let amd = cpu.amd;
+		if !self.profile && max > 0 {
+			if let Some(j) = &self.jit
+				&& j.options().amd == amd
+			{
+				let jit_gen = j.generation();
+				let m = &mut self.misses_fast[miss_slot];
+				if m.tag == tag && m.jit_gen == jit_gen && m.left > 0 {
+					// recheck now and then: a cached miss is only ever a missed chance to run
+					// compiled code, never a wrong result
+					m.left -= 1;
+					if m.cold {
+						m.skipped = m.skipped.saturating_add(1);
+					}
+					let action = m.action;
+					if flush_target_slot {
 						let key = Self::tlb_key_of(cpu, board);
-						self.slots.iter().position(|s| s.valid && s.tlb_key == key)
-					} else {
-						None
-					};
-					self.vcpu_pending[apic_id] = VcpuPending {
-						pending: true,
-						action,
-						last_icount: cpu.sys.icount,
-						last_slot,
-					};
-				} else {
-					self.overflow_pending = true;
+						self.flush_matching_slot_by_key(key);
+					}
+					self.record_interp_miss(cpu, board, apic_id, action);
+					STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+					return None;
 				}
-				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
-				return None;
 			}
 		}
-		let amd = cpu.amd;
 		if self.jit.as_ref().is_none_or(|j| j.options().amd != amd) {
 			self.write_aot();
 			let mut j = Jit::new(Options { memory: MemoryModel::Callback, max_insns: 64, amd, link: true, loops: true, machine: true, hot: self.hot, background: self.workers });
@@ -836,6 +963,7 @@ impl BlockExecutor for JitExecutor {
 			self.blocks_seen = 0;
 			self.compile_ns_seen = 0;
 			self.mark_all_slots_dirty();
+			self.misses_fast.fill(MissFast::EMPTY);
 		}
 		let cur_tlb_key = Self::tlb_key_of(cpu, board);
 		let mode_bits = match cpu.mode {
@@ -847,11 +975,11 @@ impl BlockExecutor for JitExecutor {
 		let unpaged_flat = !cpu.sys.paging() && board.hw.chip.a20 && !board.hw.ram.is_empty();
 		let mut seg_min_arr = [0u64; 6];
 		let mut seg_lim_arr = [u32::MAX; 6];
+		let pmode = mode_bits != 64 && cpu.sys.protected() && cpu.rflags & vibe_cpu::system::FLAG_VM == 0;
 		let flat_segs = if mode_bits == 64 {
 			false
 		} else {
-			let pmode = cpu.sys.protected() && cpu.rflags & vibe_cpu::system::FLAG_VM == 0;
-			for i in 0..6 {
+			for i in 0..4 {
 				let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i], pmode);
 				seg_min_arr[i] = min;
 				seg_lim_arr[i] = limit;
@@ -867,8 +995,75 @@ impl BlockExecutor for JitExecutor {
 				&& seg_lim_arr[SS] == u32::MAX
 				&& seg_lim_arr[crate::DS] == u32::MAX
 		};
+		let cs_limit = if mode_bits == 64 { cpu.seg[vibe_cpu::CS].limit } else { seg_lim_arr[vibe_cpu::CS] };
 		let cfg_bits = (cpu.seg[SS].big as u32) | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
 		let cur_jmp_key = (cpu.seg[vibe_cpu::CS].base, cpu.seg[vibe_cpu::CS].limit, cfg_bits, mode_bits, inval_gen);
+		let hot_jmp_hit = !flush_target_slot && {
+			let s = &self.slots[self.active_slot];
+			if s.valid && !s.dirty && s.tlb_key == cur_tlb_key && s.jmp_key == cur_jmp_key && s.jmp_gen != 0 {
+				let idx = ((cpu.rip ^ (cpu.rip >> JMP_CACHE_BITS)) & JMP_CACHE_MASK) as usize;
+				let ent = s.jmp_cache[idx];
+				ent.rip == cpu.rip && ent.epoch == s.jmp_gen
+			} else {
+				false
+			}
+		};
+		if !hot_jmp_hit && !self.profile && max > 0 {
+			let code_page = if !cpu.sys.paging() {
+				Some((if board.hw.chip.a20 { lin } else { lin & !0x10_0000 }) & !0xFFF)
+			} else {
+				let cpl = cpu.sys.cpl;
+				let cr2 = cpu.sys.cr2;
+				match cpu.sys.translate(board, lin, Access::Fetch, cpl) {
+					Ok(p) => Some(p & !0xFFF),
+					Err(_) => {
+						cpu.sys.cr2 = cr2;
+						None
+					}
+				}
+			};
+			let Some(code_page) = code_page else {
+				if flush_target_slot {
+					self.flush_matching_slot_by_key(cur_tlb_key);
+				}
+				self.record_interp_miss(cpu, board, apic_id, PendingTlbAction::None);
+				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+				return None;
+			};
+			let key = crate::Key::from_parts(cpu.rip, mode_bits, cpu.seg[vibe_cpu::CS].base, code_page, cs_limit, cfg_bits);
+			let bonus_heat = {
+				let m = &mut self.misses_fast[miss_slot];
+				if m.tag == tag && m.cold && m.skipped > 0 {
+					let s = m.skipped as u32;
+					m.skipped = 0;
+					s
+				} else {
+					0
+				}
+			};
+			let (precheck, jit_gen) = {
+				let j = self.jit.as_mut().unwrap();
+				(j.precheck_machine(key, bonus_heat), j.generation())
+			};
+			match precheck {
+				crate::Precheck::RunJit => {}
+				crate::Precheck::Cold { remaining } => {
+					self.finish_fast_miss(cpu, board, apic_id, cur_tlb_key, flush_target_slot, miss_slot, tag, jit_gen, lin, code_page, remaining, true);
+					return None;
+				}
+				crate::Precheck::StableMiss => {
+					self.finish_fast_miss(cpu, board, apic_id, cur_tlb_key, flush_target_slot, miss_slot, tag, jit_gen, lin, code_page, 256, false);
+					return None;
+				}
+			}
+		}
+		if mode_bits != 64 {
+			for i in 4..6 {
+				let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i], pmode);
+				seg_min_arr[i] = min;
+				seg_lim_arr[i] = limit;
+			}
+		}
 		self.lru_tick = self.lru_tick.wrapping_add(1);
 		let tick = self.lru_tick;
 		let slot_idx = if self.slots[self.active_slot].valid && self.slots[self.active_slot].tlb_key == cur_tlb_key {
@@ -1041,10 +1236,26 @@ impl BlockExecutor for JitExecutor {
 				self.overflow_pending = true;
 			}
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
-			if let Some(j) = &self.jit
-				&& j.miss_is_stable()
-			{
-				self.misses_fast[slot] = (tag, j.generation(), 256, action);
+			if let Some(j) = &self.jit {
+				if j.miss_is_stable() {
+					self.misses_fast[miss_slot] = MissFast {
+						tag,
+						jit_gen: j.generation(),
+						left: 256,
+						skipped: 0,
+						action,
+						cold: false,
+					};
+				} else if !self.profile && max > 0 {
+					self.misses_fast[miss_slot] = MissFast {
+						tag,
+						jit_gen: j.generation(),
+						left: j.cold_remaining(),
+						skipped: 0,
+						action,
+						cold: true,
+					};
+				}
 			}
 			if self.profile {
 				let mut b = [0u8; 15];

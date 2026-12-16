@@ -169,3 +169,150 @@ fn install_selectively_invalidates_tlb_w_by_ram_page() {
 	assert_eq!(tlb_w[idx_alias].tag, u64::MAX);
 	assert_eq!(tlb_w[idx_data].tag, 0x2000);
 }
+
+#[cfg(feature = "machine")]
+mod executor_cold_fast_path {
+	use std::sync::atomic::Ordering;
+	use vibe_cpu::{Cpu, Mode};
+	use vibe_dev::machine::{BlockExecutor, ColdBootConfig, Machine};
+	use vibe_jit::machine::{Config, JitExecutor, DEFAULT_HOT, STATS};
+
+	fn setup_paged() -> Machine {
+		let cfg = ColdBootConfig::default()
+			.with_ram_size(4 << 20)
+			.with_vram_size(1 << 20)
+			.with_cpu_count(1)
+			.with_bios_rom(vec![0; 65536]);
+		let mut m = Machine::boot_cold(cfg).unwrap();
+		let ram = &mut m.board.hw.ram;
+		let write_u64 = |ram: &mut [u8], addr: usize, val: u64| {
+			ram[addr..addr + 8].copy_from_slice(&val.to_le_bytes());
+		};
+		write_u64(ram, 0x10_0000, 0x10_1007);
+		write_u64(ram, 0x10_1000, 0x10_2007);
+		write_u64(ram, 0x10_2000, 0x10_3007);
+		for i in 0..512usize {
+			write_u64(ram, 0x10_3000 + i * 8, ((i as u64) << 12) | 0x7);
+		}
+		m
+	}
+
+	fn init_64(cpu: &mut Cpu, rip: u64) {
+		cpu.mode = Mode::Bits64;
+		cpu.rip = rip;
+		cpu.rflags = 0x202;
+		cpu.gpr[4] = 0x18_0000;
+		cpu.sys.cr0 = (1 << 31) | (1 << 4) | (1 << 0);
+		cpu.sys.cr3 = 0x10_0000;
+		cpu.sys.cr4 = (1 << 5) | (1 << 7) | (1 << 9) | (1 << 10);
+		cpu.sys.efer = (1 << 8) | (1 << 10);
+		cpu.sys.cpl = 0;
+		for i in 0..6 {
+			cpu.seg[i].base = 0;
+			cpu.seg[i].limit = u32::MAX;
+			cpu.seg[i].big = i != vibe_cpu::CS;
+			cpu.sys.seg_attr[i] = if i == vibe_cpu::CS { 0xA9B } else { 0xC93 };
+		}
+	}
+
+	#[test]
+	fn cold_block_fast_path_compiles_at_exact_hot_and_preserves_heat_across_gen_bump() {
+		let mut m = setup_paged();
+		// Block A at 0x11_0000: add eax, 1; add ecx, 2; add edx, 3; ud2
+		let block_a = [0x83, 0xC0, 0x01, 0x83, 0xC1, 0x02, 0x83, 0xC2, 0x03, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_0000..0x11_0000 + block_a.len()].copy_from_slice(&block_a);
+		// Block B at 0x11_2000: add ebx, 5; ud2
+		let block_b = [0x83, 0xC3, 0x05, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_2000..0x11_2000 + block_b.len()].copy_from_slice(&block_b);
+
+		let mut ex = JitExecutor::with_config(Config { hot: DEFAULT_HOT, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits64);
+		init_64(&mut cpu, 0x11_0000);
+
+		let blocks_start = STATS.blocks.load(Ordering::Relaxed);
+		// Run 5 cold iterations of Block A (hits 1..=5): hit 1 populates misses_fast,
+		// hits 2..=5 skip via misses_fast.
+		for iter in 0..5u64 {
+			cpu.rip = 0x11_0000;
+			for _ in 0..3 {
+				assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+				let _ = cpu.run_step(&mut m.board);
+			}
+			assert_eq!(cpu.gpr[0] as u32, (iter + 1) as u32);
+			assert_eq!(cpu.gpr[1] as u32, ((iter + 1) * 2) as u32);
+			assert_eq!(cpu.gpr[2] as u32, ((iter + 1) * 3) as u32);
+		}
+		assert_eq!(STATS.blocks.load(Ordering::Relaxed), blocks_start);
+
+		// Compile Block B (16 calls) to bump Jit::generation() while Block A has skipped heat in misses_fast.
+		for _ in 0..(DEFAULT_HOT - 1) {
+			cpu.rip = 0x11_2000;
+			assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+			let _ = cpu.run_step(&mut m.board);
+		}
+		cpu.rip = 0x11_2000;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(cpu.gpr[3] as u32, DEFAULT_HOT * 5);
+
+		// Run remaining cold iterations (hits 6..=15) of Block A: must stay interpreted.
+		for iter in 5..(DEFAULT_HOT - 1) as u64 {
+			cpu.rip = 0x11_0000;
+			for _ in 0..3 {
+				assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+				let _ = cpu.run_step(&mut m.board);
+			}
+			assert_eq!(cpu.gpr[0] as u32, (iter + 1) as u32);
+		}
+
+		// Hit 16 must compile and retire all 3 instructions of Block A at once.
+		cpu.rip = 0x11_0000;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(3));
+		assert_eq!(cpu.gpr[0] as u32, DEFAULT_HOT);
+		assert_eq!(cpu.gpr[1] as u32, DEFAULT_HOT * 2);
+		assert_eq!(cpu.gpr[2] as u32, DEFAULT_HOT * 3);
+	}
+
+	#[test]
+	fn cold_misses_fast_preserves_mov_cr3_tlb_invalidation() {
+		let mut m = setup_paged();
+		// 0x11_0000: mov eax, [0x12_0000]; ud2
+		let load_code = [0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_0000..0x11_0000 + load_code.len()].copy_from_slice(&load_code);
+		// 0x11_2000: mov cr3, rax; ud2
+		let cr3_code = [0x0F, 0x22, 0xD8, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_2000..0x11_2000 + cr3_code.len()].copy_from_slice(&cr3_code);
+		m.board.hw.ram[0x12_0000..0x12_0004].copy_from_slice(&0x1111_2222u32.to_le_bytes());
+
+		let mut ex = JitExecutor::with_config(Config { hot: DEFAULT_HOT, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits64);
+		init_64(&mut cpu, 0x11_0000);
+
+		// Heat and compile load_code so TLB slot holds 0x12_0000.
+		for _ in 0..(DEFAULT_HOT - 1) {
+			cpu.rip = 0x11_0000;
+			assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+			let _ = cpu.run_step(&mut m.board);
+		}
+		cpu.rip = 0x11_0000;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(cpu.gpr[0] as u32, 0x1111_2222);
+
+		// Remap 0x12_0000 -> physical 0x13_0000 in page table.
+		m.board.hw.ram[0x13_0000..0x13_0004].copy_from_slice(&0x3333_4444u32.to_le_bytes());
+		let pte_addr = 0x10_3000 + (0x120 * 8);
+		m.board.hw.ram[pte_addr..pte_addr + 8].copy_from_slice(&(0x13_0000u64 | 0x7).to_le_bytes());
+
+		// Execute cold MOV CR3 twice: call 1 populates misses_fast, call 2 hits misses_fast.
+		for _ in 0..2 {
+			cpu.rip = 0x11_2000;
+			cpu.gpr[0] = 0x10_0000;
+			assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+			let _ = cpu.run_step(&mut m.board);
+		}
+
+		// load_code must see the remapped physical page after the misses_fast MOV CR3 hit.
+		cpu.rip = 0x11_0000;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(cpu.gpr[0] as u32, 0x3333_4444);
+	}
+}

@@ -1527,6 +1527,16 @@ pub enum Exit {
 	Cold,
 }
 
+#[cfg(feature = "machine")]
+pub(crate) enum Precheck {
+	/// Block is compiled, queued with work in flight, AOT-indexed, or ready to compile.
+	RunJit,
+	/// Block is cold (`heat < opts.hot`), with `remaining` fast-skips before reaching `hot`.
+	Cold { remaining: u16 },
+	/// Miss holds until `Jit::generation()` changes (unsupported or interior of a queued block).
+	StableMiss,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Key {
 	rip: u64,
@@ -1540,6 +1550,11 @@ pub(crate) struct Key {
 }
 
 impl Key {
+	#[cfg(feature = "machine")]
+	pub(crate) fn from_parts(rip: u64, mode: u32, cs_base: u64, page: u64, cs_limit: u32, ss_big: u32) -> Key {
+		Key { rip, mode, cs_base, page, cs_limit, ss_big }
+	}
+
 	fn of(st: &JitState) -> Key {
 		let flat_segs = st.mode == 32
 			&& st.seg_base[ES] == 0
@@ -1919,6 +1934,7 @@ pub struct Jit {
 	/// entries seen per block address before it is compiled
 	heat: FastMap<Key, u32>,
 	cold: bool,
+	cold_remaining: u16,
 	/// background compilation ([`Options::background`]): blocks on a worker and the flush
 	/// generation their results must match
 	pool: Option<Pool>,
@@ -1968,6 +1984,7 @@ impl Jit {
 			new_blocks: Vec::new(),
 			heat: FastMap::default(),
 			cold: false,
+			cold_remaining: 0,
 			pool: None,
 			queued: FastSet::default(),
 			in_flight: 0,
@@ -2065,6 +2082,7 @@ impl Jit {
 	/// Compiles the block at the state's RIP (or finds it in the cache).
 	fn block(&mut self, st: &JitState) -> Option<(BlockFn, u64)> {
 		self.cold = false;
+		self.cold_remaining = 0;
 		self.was_queued = false;
 		if self.in_flight > 0 {
 			self.install_finished(st);
@@ -2084,6 +2102,7 @@ impl Jit {
 			*h += 1;
 			if *h < self.opts.hot {
 				self.cold = true;
+				self.cold_remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
 				return None;
 			}
 			self.heat.remove(&key);
@@ -2339,6 +2358,51 @@ impl Jit {
 	/// (false for a block that is only not hot yet).
 	pub fn miss_is_stable(&self) -> bool {
 		!self.cold || self.was_queued
+	}
+
+	/// Remaining cold hits before compilation after the last `run()` returned Cold.
+	#[cfg(feature = "machine")]
+	pub(crate) fn cold_remaining(&self) -> u16 {
+		self.cold_remaining
+	}
+
+	/// Fast pre-prologue check in machine mode before copying `JitState` or setting up TLB slots.
+	#[cfg(feature = "machine")]
+	pub(crate) fn precheck_machine(&mut self, key: Key, bonus_heat: u32) -> Precheck {
+		if self.cache.contains_key(&key) {
+			return Precheck::RunJit;
+		}
+		if !self.unsupported.is_empty() && self.unsupported.contains(&key) {
+			return Precheck::StableMiss;
+		}
+		if let Some(db) = &self.aot {
+			let mut may_match = false;
+			let _ = db.find(&key, |_, _| {
+				may_match = true;
+				false
+			});
+			if may_match {
+				return Precheck::RunJit;
+			}
+		}
+		if !self.queued.is_empty() && self.queued.contains(&key) {
+			// When workers are active, let `Jit::block` drain `install_finished`.
+			return if self.in_flight > 0 { Precheck::RunJit } else { Precheck::StableMiss };
+		}
+		if !self.interior.is_empty() && self.interior.contains_key(&key) {
+			return Precheck::StableMiss;
+		}
+		if self.opts.hot > 1 {
+			let h = self.heat.entry(key).or_insert(0);
+			*h = h.saturating_add(bonus_heat).saturating_add(1);
+			if *h < self.opts.hot {
+				let remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
+				return Precheck::Cold { remaining };
+			}
+			// Leave at hot - 1 so `Jit::block()` increments to `hot` and compiles.
+			*h = self.opts.hot - 1;
+		}
+		Precheck::RunJit
 	}
 
 	/// Blocks compiled and not yet taken by [`Jit::take_aot_records`].
