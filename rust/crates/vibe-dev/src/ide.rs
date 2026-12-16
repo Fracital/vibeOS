@@ -5,11 +5,12 @@
 //! Note for the machine: memory.ts in8/out8 decode 0x3F7 as the floppy controller before the
 //! registered handlers, so only 16 and 32-bit accesses at 0x3F6 reach this device's 0x3F7.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
 use crate::device::{DevCtx, Device, jbytes};
+use crate::disk::FastU64BuildHasher;
 use crate::snapshot::{b64, flag, num};
 
 pub const SECTOR: usize = 512;
@@ -218,7 +219,9 @@ struct Drive {
 	serial: String,
 	firmware: String,
 	use_cow: bool,
-	cow: BTreeMap<u64, Vec<u8>>,
+	cow: HashMap<u64, [u8; SECTOR], FastU64BuildHasher>,
+	cow_min_lba: u64,
+	cow_max_lba: u64,
 	multiple: u32,
 	max_multiple: u32,
 	mwdma_mode: i8,
@@ -248,10 +251,11 @@ fn chs_geometry(total: u64) -> (u32, u32, u32) {
 
 /// writeAtaString: two characters per word, first one in the high byte.
 fn ata_string(words: &mut [u16], off: usize, count: usize, text: &str) {
-	let b: Vec<u16> = text.encode_utf16().collect();
-	let ch = |i: usize| -> u16 { b.get(i).copied().unwrap_or(0x20) & 0xFF };
+	let mut it = text.encode_utf16();
 	for i in 0..count {
-		words[off + i] = (ch(i * 2) << 8) | ch(i * 2 + 1);
+		let hi = it.next().unwrap_or(0x20) & 0xFF;
+		let lo = it.next().unwrap_or(0x20) & 0xFF;
+		words[off + i] = (hi << 8) | lo;
 	}
 }
 
@@ -387,7 +391,9 @@ impl IdeController {
 			serial: opts.serial.unwrap_or_else(|| format!("VDOS000000000000000{}", slot)),
 			firmware: opts.firmware.unwrap_or_else(|| "1.00".into()),
 			use_cow,
-			cow: BTreeMap::new(),
+			cow: HashMap::with_hasher(FastU64BuildHasher::default()),
+			cow_min_lba: u64::MAX,
+			cow_max_lba: 0,
 			multiple: 1,
 			max_multiple: 16,
 			mwdma_mode: -1,
@@ -962,6 +968,54 @@ impl IdeController {
 		}
 	}
 
+	#[inline]
+	pub fn read_data_fast(&mut self, size: u8) -> Option<u32> {
+		if self.dir != Dir::Read {
+			return None;
+		}
+		let bytes = match size {
+			1 => 1,
+			2 => 2,
+			_ => 4,
+		};
+		// Only take the fast path while bytes remain after this access so chunk completion
+		// and IRQ delivery stay on the full path.
+		if self.offset + bytes < self.length {
+			let o = self.offset;
+			let v = match bytes {
+				1 => self.buf[o] as u32,
+				2 => u16::from_le_bytes([self.buf[o], self.buf[o + 1]]) as u32,
+				_ => u32::from_le_bytes([self.buf[o], self.buf[o + 1], self.buf[o + 2], self.buf[o + 3]]),
+			};
+			self.offset = o + bytes;
+			return Some(v);
+		}
+		None
+	}
+
+	#[inline]
+	pub fn write_data_fast(&mut self, size: u8, v: u32) -> bool {
+		if self.dir != Dir::Write {
+			return false;
+		}
+		let bytes = match size {
+			1 => 1,
+			2 => 2,
+			_ => 4,
+		};
+		if self.offset + bytes < self.length {
+			let o = self.offset;
+			match bytes {
+				1 => self.buf[o] = v as u8,
+				2 => self.buf[o..o + 2].copy_from_slice(&(v as u16).to_le_bytes()),
+				_ => self.buf[o..o + 4].copy_from_slice(&v.to_le_bytes()),
+			}
+			self.offset = o + bytes;
+			return true;
+		}
+		false
+	}
+
 	fn read_data(&mut self, ctx: &mut DevCtx) -> u8 {
 		if self.dir != Dir::Read || self.offset >= self.length {
 			return 0xFF;
@@ -1208,16 +1262,20 @@ impl IdeController {
 			.iter()
 			.map(|d| match d {
 				None => Value::Null,
-				Some(d) => json!({
-					"currentCylinders": d.cur_cylinders,
-					"currentHeads": d.cur_heads,
-					"currentSpt": d.cur_spt,
-					"multipleSectors": d.multiple,
-					"cowSectors": sectors(d.cow.iter().map(|(l, s)| (*l, s.clone())).collect()),
-					"deviceDirtySectors": sectors(d.device.export_dirty().unwrap_or_default()),
-					"mwdmaMode": d.mwdma_mode,
-					"udmaMode": d.udma_mode,
-				}),
+				Some(d) => {
+					let mut cow: Vec<DirtySector> = d.cow.iter().map(|(l, s)| (*l, s.to_vec())).collect();
+					cow.sort_by_key(|e| e.0);
+					json!({
+						"currentCylinders": d.cur_cylinders,
+						"currentHeads": d.cur_heads,
+						"currentSpt": d.cur_spt,
+						"multipleSectors": d.multiple,
+						"cowSectors": sectors(cow),
+						"deviceDirtySectors": sectors(d.device.export_dirty().unwrap_or_default()),
+						"mwdmaMode": d.mwdma_mode,
+						"udmaMode": d.udma_mode,
+					})
+				}
 			})
 			.collect();
 		json!({
@@ -1355,13 +1413,15 @@ impl IdeController {
 				d.udma_mode = u as i8;
 			}
 			d.cow.clear();
+			d.cow_min_lba = u64::MAX;
+			d.cow_max_lba = 0;
 			if let Some(pd) = preloaded.and_then(|p| p.get(slot)) {
 				for s in &pd.cow {
-					d.cow.insert(s.lba, s.data.as_slice().to_vec());
+					insert_cow(&mut d.cow, &mut d.cow_min_lba, &mut d.cow_max_lba, s.lba, s.data.as_slice());
 				}
 			} else {
 				for (lba, data) in sector_list(&src["cowSectors"]) {
-					d.cow.insert(lba, data);
+					insert_cow(&mut d.cow, &mut d.cow_min_lba, &mut d.cow_max_lba, lba, &data);
 				}
 			}
 			d.device.clear_dirty();
@@ -1380,7 +1440,7 @@ impl IdeController {
 					}
 				} else {
 					for (lba, data) in dev_dirty {
-						d.cow.insert(lba, data);
+						insert_cow(&mut d.cow, &mut d.cow_min_lba, &mut d.cow_max_lba, lba, &data);
 					}
 				}
 			}
@@ -1423,12 +1483,39 @@ pub fn sector_list(v: &Value) -> Vec<DirtySector> {
 		.unwrap_or_default()
 }
 
+fn insert_cow(
+	cow: &mut HashMap<u64, [u8; SECTOR], FastU64BuildHasher>,
+	min_lba: &mut u64,
+	max_lba: &mut u64,
+	lba: u64,
+	src: &[u8],
+) {
+	let s: [u8; SECTOR] = if let Ok(exact) = src.try_into() {
+		exact
+	} else {
+		let mut buf = [0u8; SECTOR];
+		let n = src.len().min(SECTOR);
+		buf[..n].copy_from_slice(&src[..n]);
+		buf
+	};
+	cow.insert(lba, s);
+	*min_lba = (*min_lba).min(lba);
+	*max_lba = (*max_lba).max(lba);
+}
+
 fn read_drive(d: &mut Drive, lba: u64, count: usize, dest: &mut [u8]) {
+	let has_cow = !d.cow.is_empty() && lba.saturating_add(count as u64) > d.cow_min_lba && lba <= d.cow_max_lba;
+	if count == 1 && has_cow {
+		if let Some(s) = d.cow.get(&lba) {
+			dest[..SECTOR].copy_from_slice(s);
+			return;
+		}
+	}
 	d.device.read_sectors_into(lba, count, &mut dest[..count * SECTOR]);
-	if !d.cow.is_empty() {
+	if has_cow {
 		for i in 0..count {
 			if let Some(s) = d.cow.get(&(lba + i as u64)) {
-				dest[i * SECTOR..(i + 1) * SECTOR].copy_from_slice(&s[..SECTOR]);
+				dest[i * SECTOR..(i + 1) * SECTOR].copy_from_slice(s);
 			}
 		}
 	}
@@ -1437,7 +1524,11 @@ fn read_drive(d: &mut Drive, lba: u64, count: usize, dest: &mut [u8]) {
 fn write_drive(d: &mut Drive, lba: u64, data: &[u8]) {
 	if d.use_cow || !d.device.can_write() {
 		for (i, s) in data.chunks_exact(SECTOR).enumerate() {
-			d.cow.insert(lba + i as u64, s.to_vec());
+			let cur = lba + i as u64;
+			let arr: [u8; SECTOR] = s.try_into().unwrap();
+			d.cow.insert(cur, arr);
+			d.cow_min_lba = d.cow_min_lba.min(cur);
+			d.cow_max_lba = d.cow_max_lba.max(cur);
 		}
 		return;
 	}
@@ -1484,5 +1575,61 @@ impl Device for IdeController {
 
 	fn import_state(&mut self, v: &Value) {
 		self.import(v);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::device::{IrqSink, PhysMem};
+
+	#[test]
+	fn pio_fast_path_and_cow_sector_roundtrip() {
+		let mut img = vec![0u8; 8 * SECTOR];
+		for i in 0..SECTOR {
+			img[2 * SECTOR + i] = (i ^ 0x5A) as u8;
+		}
+		let mut ide = IdeController::default();
+		ide.attach_drive(0, Box::new(MemoryBlockDevice::new(img, true)), DriveOptions::default());
+
+		let mut ram = vec![0u8; 0x1000];
+		let mut irq = IrqSink::default();
+		let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+
+		// PIO write sector 3 using fast path for the first 255 words and full path on word 255.
+		ide.out8(&mut ctx, 0x1F6, 0xE0);
+		ide.out8(&mut ctx, 0x1F2, 1);
+		ide.out8(&mut ctx, 0x1F3, 3);
+		ide.out8(&mut ctx, 0x1F4, 0);
+		ide.out8(&mut ctx, 0x1F5, 0);
+		ide.out8(&mut ctx, 0x1F7, 0x30);
+		for w in 0..255u16 {
+			assert!(ide.write_data_fast(2, (0xA000 | w) as u32));
+		}
+		assert!(!ide.write_data_fast(2, 0xA0FF));
+		ide.out16(&mut ctx, 0x1F0, 0xA0FF);
+		assert_eq!(ide.cow_sector_count(0), 1);
+
+		// PIO read sector 3 back via fast path for the first 255 words and full path on word 255.
+		ide.out8(&mut ctx, 0x1F2, 1);
+		ide.out8(&mut ctx, 0x1F3, 3);
+		ide.out8(&mut ctx, 0x1F4, 0);
+		ide.out8(&mut ctx, 0x1F5, 0);
+		ide.out8(&mut ctx, 0x1F7, 0x20);
+		for w in 0..255u16 {
+			assert_eq!(ide.read_data_fast(2), Some((0xA000 | w) as u32));
+		}
+		assert_eq!(ide.read_data_fast(2), None);
+		assert_eq!(ide.in16(&mut ctx, 0x1F0), 0xA0FF);
+
+		// Export + import preserves COW sector in sorted order.
+		let state = ide.export();
+		let mut ide2 = IdeController::default();
+		ide2.attach_drive(0, Box::new(MemoryBlockDevice::new(vec![0u8; 8 * SECTOR], true)), DriveOptions::default());
+		ide2.import(&state);
+		assert_eq!(ide2.cow_sector_count(0), 1);
+		let back = ide2.read_back(0, 3, 1);
+		assert_eq!(&back[0..2], &0xA000u16.to_le_bytes());
+		assert_eq!(&back[510..512], &0xA0FFu16.to_le_bytes());
 	}
 }

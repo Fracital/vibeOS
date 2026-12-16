@@ -452,6 +452,11 @@ impl Hw {
 	/// A port access on one of the Device-trait devices; None when no device decodes the
 	/// port at this width (the caller splits it, as memory.ts in16/in32 do).
 	fn dev_in(&mut self, port: u16, size: u8) -> Option<u32> {
+		if port == self.ide.base_port {
+			if let Some(v) = self.ide.read_data_fast(size) {
+				return Some(v);
+			}
+		}
 		let v = if self.ide_port(port) {
 			let (mut ctx, _guard, ide_dev, _) = self.ctx();
 			ide_dev.port_in(&mut ctx, port, size)
@@ -496,6 +501,9 @@ impl Hw {
 	}
 
 	fn dev_out(&mut self, port: u16, size: u8, v: u32) -> bool {
+		if port == self.ide.base_port && self.ide.write_data_fast(size, v) {
+			return true;
+		}
 		let taken = if self.ide_port(port) {
 			let (mut ctx, _guard, ide_dev, _) = self.ctx();
 			ide_dev.port_out(&mut ctx, port, size, v)
@@ -754,50 +762,71 @@ impl Hw {
 		self.service_slow();
 	}
 
-	#[cold]
+	#[inline(never)]
 	fn service_slow(&mut self) {
 		loop {
 			let mut busy = false;
-			for e in std::mem::take(&mut self.irq.events) {
-				busy = true;
-				match e {
-					IrqEvent::Raise(n) => self.chip.raise_irq(n),
-					IrqEvent::Lower(n) => {
-						self.chip.lower_irq(n);
-						if self.ioapic.is_level_triggered(n as i32) {
-							if n < 16 {
-								self.chip.irq_out.raise &= !(1 << n);
+			if !self.irq.events.is_empty() {
+				let mut events = std::mem::take(&mut self.irq.events);
+				for e in events.drain(..) {
+					busy = true;
+					match e {
+						IrqEvent::Raise(n) => self.chip.raise_irq(n),
+						IrqEvent::Lower(n) => {
+							self.chip.lower_irq(n);
+							if self.ioapic.is_level_triggered(n as i32) {
+								if n < 16 {
+									self.chip.irq_out.raise &= !(1 << n);
+								}
+								self.ioapic.lower_irq(n as i32);
 							}
-							self.ioapic.lower_irq(n as i32);
+						}
+						IrqEvent::Gsi(g) => {
+							// HpetDevice onIrq in vibeDos.ts
+							if self.hpet.is_legacy_route() && g == 2 {
+								self.chip.raise_irq(0);
+							} else if g < 16 {
+								self.chip.raise_irq(g);
+							}
+							self.drain_isa();
+							self.ioapic_pulse(g);
+							self.wake = true;
 						}
 					}
-					IrqEvent::Gsi(g) => {
-						// HpetDevice onIrq in vibeDos.ts
-						if self.hpet.is_legacy_route() && g == 2 {
-							self.chip.raise_irq(0);
-						} else if g < 16 {
-							self.chip.raise_irq(g);
-						}
-						self.drain_isa();
-						self.ioapic_pulse(g);
-						self.wake = true;
-					}
+				}
+				if self.irq.events.is_empty() {
+					self.irq.events = events;
 				}
 			}
 			busy |= self.drain_isa();
-			for d in std::mem::take(&mut self.ioapic.delivered) {
-				busy = true;
-				self.route_ioapic_delivery(d);
+			if !self.ioapic.delivered.is_empty() {
+				let mut delivered = std::mem::take(&mut self.ioapic.delivered);
+				for d in delivered.drain(..) {
+					busy = true;
+					self.route_ioapic_delivery(d);
+				}
+				if self.ioapic.delivered.is_empty() {
+					self.ioapic.delivered = delivered;
+				}
 			}
-			for v in std::mem::take(&mut self.lapic.eois) {
-				busy = true;
-				self.ioapic.handle_eoi(v as u32);
+			if !self.lapic.eois.is_empty() {
+				let mut eois = std::mem::take(&mut self.lapic.eois);
+				for v in eois.drain(..) {
+					busy = true;
+					self.ioapic.handle_eoi(v as u32);
+				}
+				if self.lapic.eois.is_empty() {
+					self.lapic.eois = eois;
+				}
 			}
 			if !self.lapic.ipis.is_empty() {
-				let ipis = std::mem::take(&mut self.lapic.ipis);
-				for ipi in ipis {
+				let mut ipis = std::mem::take(&mut self.lapic.ipis);
+				for ipi in ipis.drain(..) {
 					busy = true;
 					self.route_ipi(0, ipi);
+				}
+				if self.lapic.ipis.is_empty() {
+					self.lapic.ipis = ipis;
 				}
 			}
 			if self.ap_lapic_dirty {
@@ -805,26 +834,38 @@ impl Hw {
 				let ap_count = self.ap_lapics.len();
 				for i in 0..ap_count {
 					if !self.ap_lapics[i].eois.is_empty() {
-						let eois = std::mem::take(&mut self.ap_lapics[i].eois);
-						for v in eois {
+						let mut eois = std::mem::take(&mut self.ap_lapics[i].eois);
+						for v in eois.drain(..) {
 							busy = true;
 							self.ioapic.handle_eoi(v as u32);
 						}
+						if self.ap_lapics[i].eois.is_empty() {
+							self.ap_lapics[i].eois = eois;
+						}
 					}
 					if !self.ap_lapics[i].ipis.is_empty() {
-						let ipis = std::mem::take(&mut self.ap_lapics[i].ipis);
-						for ipi in ipis {
+						let mut ipis = std::mem::take(&mut self.ap_lapics[i].ipis);
+						for ipi in ipis.drain(..) {
 							busy = true;
 							self.route_ipi(i + 1, ipi);
+						}
+						if self.ap_lapics[i].ipis.is_empty() {
+							self.ap_lapics[i].ipis = ipis;
 						}
 					}
 				}
 			}
-			for e in std::mem::take(&mut self.acpi_pm.events) {
-				match e {
-					AcpiPmEvent::PowerOff => self.powered_off = true,
-					AcpiPmEvent::Reset => self.reset_requested = true,
-					AcpiPmEvent::Sleep(_) => {}
+			if !self.acpi_pm.events.is_empty() {
+				let mut events = std::mem::take(&mut self.acpi_pm.events);
+				for e in events.drain(..) {
+					match e {
+						AcpiPmEvent::PowerOff => self.powered_off = true,
+						AcpiPmEvent::Reset => self.reset_requested = true,
+						AcpiPmEvent::Sleep(_) => {}
+					}
+				}
+				if self.acpi_pm.events.is_empty() {
+					self.acpi_pm.events = events;
 				}
 			}
 			if !busy {
@@ -1388,8 +1429,8 @@ impl Bus for Board {
 		}
 		if (0x4000_0000..=0x4000_00FF).contains(&idx) && self.hw.hyperv.write_msr(idx, lo, hi) {
 			if !self.hw.hyperv.apic_ops.is_empty() {
-				let ops = std::mem::take(&mut self.hw.hyperv.apic_ops);
-				for op in ops {
+				let mut ops = std::mem::take(&mut self.hw.hyperv.apic_ops);
+				for op in ops.drain(..) {
 					match op {
 						HvApicOp::Eoi => self.hw.active_lapic_write32(0x0B0, 0),
 						HvApicOp::IcrWrite(icr_lo, icr_hi) => {
@@ -1398,6 +1439,9 @@ impl Bus for Board {
 						}
 						HvApicOp::TprWrite(tpr) => self.hw.active_lapic_write32(0x080, tpr),
 					}
+				}
+				if self.hw.hyperv.apic_ops.is_empty() {
+					self.hw.hyperv.apic_ops = ops;
 				}
 				self.hw.service();
 			}
@@ -3382,6 +3426,41 @@ impl Machine {
 		}
 	}
 
+	fn smp_has_pending_irq_or_ipi(&mut self) -> bool {
+		let hw = &self.board.hw;
+		if hw.bsp_nmi
+			|| hw.has_ap_pending
+			|| hw.ap_lapic_dirty
+			|| !hw.irq.events.is_empty()
+			|| !hw.lapic.ipis.is_empty()
+		{
+			return true;
+		}
+		if self.irq_pending() {
+			return true;
+		}
+		for i in 0..self.ap_cpus.len() {
+			if self.ap_wait_for_sipi[i] {
+				continue;
+			}
+			if self.board.hw.ap_pending[i].nmi || !self.board.hw.ap_lapics[i].ipis.is_empty() {
+				return true;
+			}
+			if self.ap_has_irq_candidate(i) {
+				self.board.hw.ap_lapics[i].cr8 = if self.ap_cpus[i].mode == Mode::Bits64 {
+					(self.ap_cpus[i].sys.cr8 & 0xF) as u8
+				} else {
+					0
+				};
+				let hw = &mut self.board.hw;
+				if hw.ap_lapics[i].has_pending_interrupt(&mut hw.ram) {
+					return true;
+				}
+			}
+		}
+		false
+	}
+
 	fn run_slice_smp_mode(&mut self, n: u64, advance_virtual_devices: bool) -> u64 {
 		let mut ex = self.executor.take();
 		let mut total_done = 0u64;
@@ -3421,25 +3500,28 @@ impl Machine {
 				}
 				continue;
 			}
-			let bsp_tight = !self.cpu.sys.halted && !self.cpu.interruptible();
-			let ap_tight = !bsp_tight
-				&& self.ap_cpus.iter().enumerate().any(|(i, ap)| {
+			// Avoid collapsing to tiny slices whenever IF=0 (spinlocks/syscalls/interrupt
+			// handlers); only tighten to 128 when an IRQ, NMI, or IPI is actually pending.
+			let any_non_interruptible = (!self.cpu.sys.halted && !self.cpu.interruptible())
+				|| self.ap_cpus.iter().enumerate().any(|(i, ap)| {
 					!self.ap_wait_for_sipi[i] && !ap.sys.halted && !ap.interruptible()
 				});
-			let quantum = if bsp_tight {
-				64
-			} else if ap_tight {
-				256
+			let quantum = if any_non_interruptible {
+				if self.smp_has_pending_irq_or_ipi() { 128 } else { 2048 }
 			} else {
-				4096
+				8192
 			};
 			let slice = rem.min(quantum);
 			let base_eff_tsc = effective_tsc(&self.cpu);
 
 			self.board.hw.active_cpu = 0;
-			let bsp_done = match ex.as_mut() {
-				Some(executor) => self.run_slice_with(slice, |cpu, board, max| executor.execute(cpu, board, max)),
-				None => self.run_slice_with(slice, |_, _, _| None),
+			let bsp_done = if bsp_active {
+				match ex.as_mut() {
+					Some(executor) => self.run_slice_with(slice, |cpu, board, max| executor.execute(cpu, board, max)),
+					None => self.run_slice_with(slice, |_, _, _| None),
+				}
+			} else {
+				0
 			};
 			let mut round_max_tsc = effective_tsc(&self.cpu);
 			let mut round_instrs = bsp_done;
@@ -5312,5 +5394,55 @@ mod tests {
 		let next_now = m.pit_time + Duration::from_millis(20);
 		m.advance_time(next_now);
 		assert_eq!(m.board.hw.chip.cmos[0x0C] & 0xC0, 0xC0);
+	}
+
+	#[test]
+	fn smp_if0_quantum_scales_without_pending_ipi_and_tightens_with_ipi() {
+		let mut mbr = vec![0u8; 512 * 16];
+		// BSP at 0000:7C00: CLI; MOV CX, 500; loop: NOP; DEC CX; JNZ loop; HLT
+		mbr[0] = 0xFA; // CLI
+		mbr[1] = 0xB9; // MOV CX, imm16
+		mbr[2..4].copy_from_slice(&500u16.to_le_bytes());
+		mbr[4] = 0x90; // NOP
+		mbr[5] = 0x49; // DEC CX
+		mbr[6] = 0x75; // JNZ -4 (offset 4)
+		mbr[7] = 0xFC;
+		mbr[8] = 0xF4; // HLT
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+
+		let hd0 = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(2)
+				.with_disk(0x80, hd0),
+		)
+		.expect("cold boot 2-vCPU");
+		m.board.hw.chip.pic[0].imr = 0xFF;
+		m.board.hw.chip.pic[1].imr = 0xFF;
+
+		// AP 1 at 0x0000_8000: CLI; JMP $ (active with IF=0)
+		m.board.hw.ram[0x8000..0x8003].copy_from_slice(&[0xFA, 0xEB, 0xFE]);
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x310, 1 << 24);
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x300, (APIC_DELIVERY_INIT as u32) << 8);
+		m.board.hw.service();
+		m.apply_ap_pending();
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x310, 1 << 24);
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x300, ((APIC_DELIVERY_SIPI as u32) << 8) | 0x08);
+		m.board.hw.service();
+		m.apply_ap_pending();
+
+		assert!(!m.smp_has_pending_irq_or_ipi());
+		// One SMP round with quantum 2048 runs the full 1503-insn CLI loop to HLT on BSP.
+		m.run_slice_smp_mode(4096, false);
+		assert!(m.cpu.sys.halted, "BSP should finish IF=0 loop within 2048-insn quantum");
+
+		// Send an IPI to AP 1 while AP 1 has IF=0: smp_has_pending_irq_or_ipi() must detect it.
+		m.board.hw.ap_lapics[0].svr = 0x1FF;
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x310, 1 << 24);
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x300, ((APIC_DELIVERY_FIXED as u32) << 8) | 0x55);
+		m.board.hw.service();
+		assert!(m.smp_has_pending_irq_or_ipi());
 	}
 }

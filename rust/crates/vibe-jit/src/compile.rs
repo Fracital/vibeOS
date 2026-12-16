@@ -29,6 +29,15 @@ pub const HELPER_REP_STOS: u32 = 5;
 pub const HELPER_REP_MOVS: u32 = 6;
 pub const HELPER_REP_SCAS: u32 = 7;
 pub const HELPER_REP_CMPS: u32 = 8;
+pub const HELPER_CRYPTO: u32 = 9;
+
+pub const CRYPTO_AESENC: u32 = 0;
+pub const CRYPTO_AESENCLAST: u32 = 1;
+pub const CRYPTO_AESDEC: u32 = 2;
+pub const CRYPTO_AESDECLAST: u32 = 3;
+pub const CRYPTO_AESIMC: u32 = 4;
+pub const CRYPTO_AESKEYGENASSIST: u32 = 5;
+pub const CRYPTO_PCLMULQDQ: u32 = 6;
 
 const F_CF: u8 = 1 << 0;
 const F_PF: u8 = 1 << 1;
@@ -68,6 +77,7 @@ const FLAG_TF: u64 = 0x0100;
 const FLAG_IF: u64 = 0x0200;
 const FLAG_RF: u64 = 0x1_0000;
 const FLAG_VM: u64 = 0x2_0000;
+const FLAG_AC: u64 = 0x4_0000;
 const FLAG_VIF: u64 = 1 << 19;
 const FLAG_VIP: u64 = 1 << 20;
 
@@ -313,8 +323,37 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Bt | Bts | Btr | Btc | Bsf | Bsr | Tzcnt | Lzcnt | Popcnt | Xadd | Cmpxchg | Movbe => gpr_ops(ins),
 		Cmpxchg8b | Cmpxchg16b => true,
 		Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => gpr_ops(ins),
-		Swapgs | Rdtsc | Rdtscp | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr | Comiss | Comisd | Ucomiss | Ucomisd => true,
+		Swapgs | Clts | Xgetbv | Stac | Clac | Rdtsc | Rdtscp | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr
+		| Comiss | Comisd | Ucomiss | Ucomisd => true,
 		Vcomiss | Vcomisd | Vucomiss | Vucomisd => vex_128_ok(ins) && vex_2op_vec_ok(ins),
+		Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc => sse_xmm_rm_ok(ins),
+		Aeskeygenassist | Pclmulqdq => {
+			ins.op_count() == 3
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+				&& ins.op2_kind() == OpKind::Immediate8
+		}
+		Vaesenc | Vaesenclast | Vaesdec | Vaesdeclast => vex_128_ok(ins) && vex_3op_vec_ok(ins),
+		Vaesimc => vex_128_ok(ins) && vex_2op_vec_ok(ins),
+		Vaeskeygenassist => {
+			vex_128_ok(ins)
+				&& ins.op_count() == 3
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+				&& ins.op2_kind() == OpKind::Immediate8
+		}
+		Vpclmulqdq => {
+			vex_128_ok(ins)
+				&& ins.op_count() == 4
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_xmm()
+				&& (ins.op2_kind() == OpKind::Memory || ins.op2_register().is_xmm())
+				&& ins.op3_kind() == OpKind::Immediate8
+		}
 		Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Movntps | Movntpd | Movntdq | Movntdqa | Lddqu
 		| Xorps | Xorpd | Orps | Orpd | Andps | Andpd | Andnps | Andnpd => {
 			ins.op_count() == 2
@@ -1011,7 +1050,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		| Cwd | Cdq | Cqo | Cld | Std | Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1
 		| Prefetcht2 | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Clflush | Clflushopt | Reservednop | Pause
 		| Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Crc32 | Movbe | Push | Pop | Pusha | Pushad | Popa | Popad | Leave | Cli | Sti
-		| Movnti => (0, 0),
+		| Movnti | Clts | Xgetbv | Stac | Clac => (0, 0),
 		Ptest | Vptest | Vtestps | Vtestpd => (0, F_ALL),
 		_ => (F_ALL, 0),
 	}
@@ -1057,6 +1096,7 @@ struct Tr<'a, 'b> {
 	pdep_sig: SigRef,
 	comi_sig: SigRef,
 	rep_sig: SigRef,
+	crypto_sig: SigRef,
 	mem_base: Option<Value>,
 	mem_size: Option<Value>,
 	tlb_r: Option<Value>,
@@ -1077,6 +1117,8 @@ struct Tr<'a, 'b> {
 	next: u64,
 	asz: u32,
 	ea: Option<Value>,
+	lin: Option<(usize, Value, u64, Value)>,
+	simd_checked: u8,
 	slots: &'a mut Vec<Option<u64>>,
 	cl_blocks: Vec<cranelift_codegen::ir::Block>,
 	bb_entry_flags: Vec<Option<Flags>>,
@@ -1239,6 +1281,13 @@ pub(crate) fn translate(
 	probe.params.push(AbiParam::new(types::I64));
 	probe.params.push(AbiParam::new(types::I64));
 	let probe_sig = b.import_signature(probe);
+	let mut crypto = Signature::new(CallConv::SystemV);
+	crypto.params.push(AbiParam::new(types::I64));
+	crypto.params.push(AbiParam::new(types::I32));
+	crypto.params.push(AbiParam::new(types::I32));
+	crypto.params.push(AbiParam::new(types::I32));
+	crypto.params.push(AbiParam::new(types::I32));
+	let crypto_sig = b.import_signature(crypto);
 
 	let entry = b.create_block();
 	b.append_block_params_for_function_params(entry);
@@ -1314,6 +1363,7 @@ pub(crate) fn translate(
 		pdep_sig,
 		comi_sig,
 		rep_sig,
+		crypto_sig,
 		mem_base,
 		mem_size,
 		tlb_r,
@@ -1333,6 +1383,8 @@ pub(crate) fn translate(
 		next: 0,
 		asz: 32,
 		ea: None,
+		lin: None,
+		simd_checked: 0,
 		slots,
 		cl_blocks,
 		bb_entry_flags,
@@ -1341,6 +1393,7 @@ pub(crate) fn translate(
 	for bi in 0..plan.blocks.len() {
 		t.cur_bb = bi;
 		t.exits.clear();
+		t.simd_checked = 0;
 		t.flags = t.bb_entry_flags[bi].unwrap_or(Flags::Dynamic);
 		let blk = t.cl_blocks[bi];
 		t.b.switch_to_block(blk);
@@ -1357,6 +1410,7 @@ pub(crate) fn translate(
 			t.next = insn.next;
 			t.asz = insn.asz;
 			t.ea = None;
+			t.lin = None;
 			if let Some(v) = insn.fault {
 				t.fault_now(v);
 				ended = true;
@@ -1880,12 +1934,26 @@ impl Tr<'_, '_> {
 
 	/// Linear address of `size` bytes at `off` in `seg`, with limit or canonical checks.
 	fn linear(&mut self, seg: usize, off: Value, size: u64) -> Value {
+		if let Some((cs, co, csz, cv)) = self.lin
+			&& cs == seg
+			&& co == off
+			&& csz == size
+		{
+			return cv;
+		}
 		let vector = if seg == SS { SSF } else { GP };
 		if self.is64() {
 			let a = if seg == FS || seg == GS {
 				let base = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(seg));
 				self.b.ins().iadd(base, off)
 			} else {
+				if self.ea == Some(off) && matches!(self.ins.memory_base(), Register::RIP | Register::EIP) {
+					let disp = if self.asz < 64 { self.ins.memory_displacement64() & mask(self.asz) } else { self.ins.memory_displacement64() };
+					if canonical(disp) && canonical(disp.wrapping_add(size.saturating_sub(1))) {
+						self.lin = Some((seg, off, size, off));
+						return off;
+					}
+				}
 				off
 			};
 			let ok = if size <= 1 {
@@ -1897,6 +1965,7 @@ impl Tr<'_, '_> {
 				self.b.ins().band(ok1, ok2)
 			};
 			self.check(ok, vector);
+			self.lin = Some((seg, off, size, a));
 			return a;
 		}
 		if self.flat_segs && matches!(seg, ES | SS | DS) {
@@ -1904,6 +1973,7 @@ impl Tr<'_, '_> {
 				let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, off, (0xFFFF_FFFFu64 - (size - 1)) as i64);
 				self.check(ok, vector);
 			}
+			self.lin = Some((seg, off, size, off));
 			return off;
 		}
 		let min = self.b.ins().load(types::I64, mf(), self.st, off_seg_min(seg));
@@ -1915,7 +1985,9 @@ impl Tr<'_, '_> {
 		self.check(ok, vector);
 		let base = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(seg));
 		let a = self.b.ins().iadd(base, off);
-		self.b.ins().band_imm_s(a, 0xFFFF_FFFF)
+		let a = self.b.ins().band_imm_s(a, 0xFFFF_FFFF);
+		self.lin = Some((seg, off, size, a));
+		a
 	}
 
 	/// Checks whether `[lin, lin + size)` lies in plain unpaged RAM (`< 0xA0000` or `0x10_0000..mem_size`).
@@ -3289,6 +3361,9 @@ impl Tr<'_, '_> {
 				}
 				self.swapgs();
 			}
+			Clts => self.clts(),
+			Xgetbv => self.xgetbv(),
+			Stac | Clac => self.stac_clac(m == Stac),
 			Rdtsc | Rdtscp => self.rdtsc(m == Rdtscp),
 			Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase => {
 				if !self.is64() {
@@ -3300,6 +3375,8 @@ impl Tr<'_, '_> {
 			Ldmxcsr | Stmxcsr => self.mxcsr_op(m == Ldmxcsr),
 			Comiss | Comisd | Ucomiss | Ucomisd => self.comi(m, false),
 			Vcomiss | Vcomisd | Vucomiss | Vucomisd => self.comi(m, true),
+			Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc | Aeskeygenassist | Pclmulqdq => self.simd_crypto(m, false),
+			Vaesenc | Vaesenclast | Vaesdec | Vaesdeclast | Vaesimc | Vaeskeygenassist | Vpclmulqdq => self.simd_crypto(m, true),
 			Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Movntps | Movntpd | Movntdq | Movntdqa | Lddqu => {
 				self.simd_mov(matches!(m, Movaps | Movapd | Movdqa | Movntps | Movntpd | Movntdq | Movntdqa), false);
 			}
@@ -4367,6 +4444,58 @@ impl Tr<'_, '_> {
 		self.b.ins().store(mf(), gs, self.st, OFF_KERNEL_GS_BASE);
 	}
 
+	fn clts(&mut self) {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let not_prot = self.b.ins().icmp_imm_s(IntCC::Equal, pe, 0);
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let rf = self.b.use_var(self.rflags);
+		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+		let not_v86 = self.b.ins().icmp_imm_s(IntCC::Equal, vm, 0);
+		let ring0 = self.b.ins().band(cpl0, not_v86);
+		let ok = self.b.ins().bor(not_prot, ring0);
+		self.check(ok, GP);
+		let new_cr0 = self.b.ins().band_imm_s(cr0, !(CR0_TS as i64));
+		self.b.ins().store(mf(), new_cr0, self.st, OFF_CR0);
+		self.simd_checked = 0;
+	}
+
+	fn xgetbv(&mut self) {
+		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+		let osxsave = self.b.ins().band_imm_s(cr4, CR4_OSXSAVE as i64);
+		let has_osxsave = self.b.ins().icmp_imm_s(IntCC::NotEqual, osxsave, 0);
+		self.check(has_osxsave, UD);
+		let ecx = self.gget(RCX, 32);
+		let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, ecx, 1);
+		self.check(ok, GP);
+		let xcr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_XCR0);
+		let lo = self.b.ins().band_imm_s(xcr0, 0xFFFF_FFFF);
+		let hi = self.b.ins().ushr_imm_s(xcr0, 32);
+		self.gset(RAX, 32, lo);
+		self.gset(RDX, 32, hi);
+	}
+
+	fn stac_clac(&mut self, is_stac: bool) {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let not_prot = self.b.ins().icmp_imm_s(IntCC::Equal, pe, 0);
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let rf = self.b.use_var(self.rflags);
+		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+		let not_v86 = self.b.ins().icmp_imm_s(IntCC::Equal, vm, 0);
+		let ring0 = self.b.ins().band(cpl0, not_v86);
+		let ok = self.b.ins().bor(not_prot, ring0);
+		self.check(ok, UD);
+		let new_rf = if is_stac {
+			self.b.ins().bor_imm_s(rf, FLAG_AC as i64)
+		} else {
+			self.b.ins().band_imm_s(rf, !(FLAG_AC as i64))
+		};
+		self.set_rflags(new_rf);
+	}
+
 	fn rdtsc(&mut self, rdtscp: bool) {
 		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
 		let tsd = self.b.ins().band_imm_s(cr4, CR4_TSD as i64);
@@ -4417,6 +4546,9 @@ impl Tr<'_, '_> {
 	}
 
 	fn check_sse_enabled(&mut self) {
+		if self.simd_checked & 1 != 0 {
+			return;
+		}
 		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
 		let em = self.b.ins().band_imm_s(cr0, CR0_EM as i64);
 		let no_em = self.b.ins().icmp_imm_s(IntCC::Equal, em, 0);
@@ -4428,9 +4560,13 @@ impl Tr<'_, '_> {
 		let ts = self.b.ins().band_imm_s(cr0, CR0_TS as i64);
 		let no_ts = self.b.ins().icmp_imm_s(IntCC::Equal, ts, 0);
 		self.check(no_ts, NM);
+		self.simd_checked |= 1;
 	}
 
 	fn check_avx_enabled(&mut self) {
+		if self.simd_checked & 2 != 0 {
+			return;
+		}
 		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
 		let em = self.b.ins().band_imm_s(cr0, CR0_EM as i64);
 		let no_em = self.b.ins().icmp_imm_s(IntCC::Equal, em, 0);
@@ -4446,6 +4582,7 @@ impl Tr<'_, '_> {
 		let ts = self.b.ins().band_imm_s(cr0, CR0_TS as i64);
 		let no_ts = self.b.ins().icmp_imm_s(IntCC::Equal, ts, 0);
 		self.check(no_ts, NM);
+		self.simd_checked |= 2;
 	}
 
 	fn check_simd_enabled(&mut self, vex: bool) {
@@ -4519,6 +4656,59 @@ impl Tr<'_, '_> {
 		self.check(ok_or_xm, UD);
 		self.check(ok, XM);
 		self.set_arith(res);
+	}
+
+	fn simd_crypto(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let dst = xmm_idx(self.ins.op_register(0));
+		let (op, src1, src2_op, imm) = match m {
+			Aesenc | Aesenclast | Aesdec | Aesdeclast => {
+				let op = match m {
+					Aesenc => CRYPTO_AESENC,
+					Aesenclast => CRYPTO_AESENCLAST,
+					Aesdec => CRYPTO_AESDEC,
+					_ => CRYPTO_AESDECLAST,
+				};
+				(op, dst, 1u32, 0u8)
+			}
+			Aesimc => (CRYPTO_AESIMC, 0, 1u32, 0u8),
+			Aeskeygenassist => (CRYPTO_AESKEYGENASSIST, 0, 1u32, self.ins.immediate8()),
+			Pclmulqdq => (CRYPTO_PCLMULQDQ, dst, 1u32, self.ins.immediate8()),
+			Vaesenc | Vaesenclast | Vaesdec | Vaesdeclast => {
+				let op = match m {
+					Vaesenc => CRYPTO_AESENC,
+					Vaesenclast => CRYPTO_AESENCLAST,
+					Vaesdec => CRYPTO_AESDEC,
+					_ => CRYPTO_AESDECLAST,
+				};
+				(op, xmm_idx(self.ins.op_register(1)), 2u32, 0u8)
+			}
+			Vaesimc => (CRYPTO_AESIMC, 0, 1u32, 0u8),
+			Vaeskeygenassist => (CRYPTO_AESKEYGENASSIST, 0, 1u32, self.ins.immediate8()),
+			_ => (CRYPTO_PCLMULQDQ, xmm_idx(self.ins.op_register(1)), 2u32, self.ins.immediate8()),
+		};
+		let src2 = if self.ins.op_kind(src2_op) == OpKind::Memory {
+			let a = self.mem_lin(16, None);
+			if !vex {
+				self.check_sse_align(a);
+			}
+			let (lo, hi) = self.mem_read_16(a);
+			self.b.ins().store(mf(), lo, self.st, OFF_SCRATCH);
+			self.b.ins().store(mf(), hi, self.st, OFF_SCRATCH + 8);
+			-1i64
+		} else {
+			xmm_idx(self.ins.op_register(src2_op)) as i64
+		};
+		let op_imm = self.b.ins().iconst(types::I32, (op | ((imm as u32) << 8)) as i64);
+		let dst_v = self.b.ins().iconst(types::I32, dst as i64);
+		let src1_v = self.b.ins().iconst(types::I32, src1 as i64);
+		let src2_v = self.b.ins().iconst(types::I32, src2);
+		let f = self.sym(RELOC_HELPER, HELPER_CRYPTO);
+		self.b.ins().call_indirect(self.crypto_sig, f, &[self.st, op_imm, dst_v, src1_v, src2_v]);
+		if vex {
+			self.mark_ymm_zero(1u16 << dst);
+		}
 	}
 
 	fn cli_sti(&mut self, is_sti: bool) -> bool {

@@ -1034,10 +1034,10 @@ export class VibeDosMachine {
 			// interrupt or IPI is pending so delivery stays prompt without thrashing.
 			while (executed < cycles && !this.cpu.terminated) {
 				const bspIf = this.cpu.isLongMode64()
-					? (this.cpu.x64.rflags & 0x200n) !== 0n
+					? (this.cpu.x64.rflagsU32[0] & 0x200) !== 0
 					: (this.cpu.eflags & FLAG_IF) !== 0;
 				const tightBarrier = !this.cpu.halted && !bspIf;
-				let quantum = 2000;
+				let quantum = 8192;
 				if (tightBarrier) {
 					let pendingIrqOrIpi = this.apic.hasPendingInterrupt() || this.memory.hasPendingIrq();
 					if (!pendingIrqOrIpi) {
@@ -1048,7 +1048,7 @@ export class VibeDosMachine {
 							}
 						}
 					}
-					quantum = pendingIrqOrIpi ? 128 : 1024;
+					quantum = pendingIrqOrIpi ? 128 : 4096;
 				}
 				const slice = Math.min(quantum, cycles - executed);
 				const baseTsc = this.cpu.cycles;
@@ -1159,7 +1159,7 @@ export class VibeDosMachine {
 				const hpetNs = rawHpetNs !== null ? Math.max(1_000, rawHpetNs) : null;
 				const pendingIrq = this.memory.hasPendingIrq() || this.apic.hasPendingInterrupt();
 				const ifEnabled = this.cpu.isLongMode64()
-					? (this.cpu.x64.rflags & 0x200n) !== 0n
+					? (this.cpu.x64.rflagsU32[0] & 0x200) !== 0
 					: (this.cpu.eflags & FLAG_IF) !== 0;
 				const decision = this.hltWarper.computeWarp(
 					ifEnabled,

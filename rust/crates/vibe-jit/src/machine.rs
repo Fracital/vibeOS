@@ -845,24 +845,28 @@ impl BlockExecutor for JitExecutor {
 		};
 		let inval_gen = self.jit.as_ref().unwrap().inval_generation();
 		let unpaged_flat = !cpu.sys.paging() && board.hw.chip.a20 && !board.hw.ram.is_empty();
-		let pmode = cpu.sys.protected() && cpu.rflags & vibe_cpu::system::FLAG_VM == 0;
 		let mut seg_min_arr = [0u64; 6];
-		let mut seg_lim_arr = [0u32; 6];
-		for i in 0..6 {
-			let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i], pmode);
-			seg_min_arr[i] = min;
-			seg_lim_arr[i] = limit;
-		}
-		let flat_segs = mode_bits == 32
-			&& cpu.seg[crate::ES].base == 0
-			&& cpu.seg[SS].base == 0
-			&& cpu.seg[crate::DS].base == 0
-			&& seg_min_arr[crate::ES] == 0
-			&& seg_min_arr[SS] == 0
-			&& seg_min_arr[crate::DS] == 0
-			&& seg_lim_arr[crate::ES] == u32::MAX
-			&& seg_lim_arr[SS] == u32::MAX
-			&& seg_lim_arr[crate::DS] == u32::MAX;
+		let mut seg_lim_arr = [u32::MAX; 6];
+		let flat_segs = if mode_bits == 64 {
+			false
+		} else {
+			let pmode = cpu.sys.protected() && cpu.rflags & vibe_cpu::system::FLAG_VM == 0;
+			for i in 0..6 {
+				let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i], pmode);
+				seg_min_arr[i] = min;
+				seg_lim_arr[i] = limit;
+			}
+			mode_bits == 32
+				&& cpu.seg[crate::ES].base == 0
+				&& cpu.seg[SS].base == 0
+				&& cpu.seg[crate::DS].base == 0
+				&& seg_min_arr[crate::ES] == 0
+				&& seg_min_arr[SS] == 0
+				&& seg_min_arr[crate::DS] == 0
+				&& seg_lim_arr[crate::ES] == u32::MAX
+				&& seg_lim_arr[SS] == u32::MAX
+				&& seg_lim_arr[crate::DS] == u32::MAX
+		};
 		let cfg_bits = (cpu.seg[SS].big as u32) | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
 		let cur_jmp_key = (cpu.seg[vibe_cpu::CS].base, cpu.seg[vibe_cpu::CS].limit, cfg_bits, mode_bits, inval_gen);
 		self.lru_tick = self.lru_tick.wrapping_add(1);
@@ -913,11 +917,21 @@ impl BlockExecutor for JitExecutor {
 		st.rflags = cpu.rflags;
 		st.lazy.op = crate::lazy_op::NONE;
 		st.mode = mode_bits;
-		for i in 0..6 {
-			st.seg_base[i] = cpu.seg[i].base;
-			st.seg_min[i] = seg_min_arr[i];
-			st.seg_limit[i] = seg_lim_arr[i];
-			st.seg_sel[i] = cpu.seg[i].selector;
+		if mode_bits == 64 {
+			st.seg_base[vibe_cpu::CS] = cpu.seg[vibe_cpu::CS].base;
+			st.seg_base[vibe_cpu::FS] = cpu.seg[vibe_cpu::FS].base;
+			st.seg_base[vibe_cpu::GS] = cpu.seg[vibe_cpu::GS].base;
+			st.seg_limit[vibe_cpu::CS] = cpu.seg[vibe_cpu::CS].limit;
+			for i in 0..6 {
+				st.seg_sel[i] = cpu.seg[i].selector;
+			}
+		} else {
+			for i in 0..6 {
+				st.seg_base[i] = cpu.seg[i].base;
+				st.seg_min[i] = seg_min_arr[i];
+				st.seg_limit[i] = seg_lim_arr[i];
+				st.seg_sel[i] = cpu.seg[i].selector;
+			}
 		}
 		if unpaged_flat {
 			st.mem_base = board.hw.ram.as_mut_ptr();
@@ -1043,6 +1057,7 @@ impl BlockExecutor for JitExecutor {
 		cpu.seg[vibe_cpu::FS].base = st.seg_base[vibe_cpu::FS];
 		cpu.seg[vibe_cpu::GS].base = st.seg_base[vibe_cpu::GS];
 		cpu.sys.kernel_gs_base = st.kernel_gs_base;
+		cpu.sys.cr0 = st.cr0;
 		cpu.sys.cr8 = st.cr8;
 		cpu.fpu.mxcsr = st.mxcsr;
 		if st.ymm_zero_mask != 0 {
@@ -1322,5 +1337,23 @@ mod tests {
 		let s0 = ex.slots.iter().find(|s| s.valid && s.tlb_key == k0).unwrap();
 		assert_eq!(s0.tlb_w[w_code].tag, u64::MAX);
 		assert_eq!(s0.tlb_w[w_data].tag, 0x14_0000);
+	}
+
+	#[test]
+	fn jit_clts_syncs_cr0_and_clears_nm() {
+		let mut m = setup_paged_machine(1);
+		// clts; movaps xmm0, xmm1; ud2
+		let code = [0x0F, 0x06, 0x0F, 0x28, 0xC1, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_0000..0x11_0000 + code.len()].copy_from_slice(&code);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits64);
+		init_64_cpu(&mut cpu, 0, 0x10_0000, 0, 0x11_0000);
+		cpu.sys.cr0 |= 1 << 3; // CR0.TS = 1
+		cpu.fpu.xmm[1] = 0xDEAD_BEEF_CAFE_BABE_0123_4567_89AB_CDEF;
+
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(2));
+		assert_eq!(cpu.sys.cr0 & (1 << 3), 0);
+		assert_eq!(cpu.fpu.xmm[0], cpu.fpu.xmm[1]);
 	}
 }

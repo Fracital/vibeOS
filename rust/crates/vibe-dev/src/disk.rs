@@ -4,7 +4,35 @@
 //! sectors.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex};
+
+/// Fast non-cryptographic 64-bit integer hasher for sector LBA maps (`overlay` / `cow`).
+#[derive(Default)]
+pub struct FastU64Hasher(u64);
+
+impl Hasher for FastU64Hasher {
+	#[inline]
+	fn finish(&self) -> u64 {
+		self.0
+	}
+	#[inline]
+	fn write(&mut self, bytes: &[u8]) {
+		let mut h = self.0;
+		for &b in bytes {
+			h = h.wrapping_mul(0x517cc1b727220a95) ^ b as u64;
+		}
+		self.0 = h;
+	}
+	#[inline]
+	fn write_u64(&mut self, i: u64) {
+		let mut z = i.wrapping_mul(0x9e3779b97f4a7c15);
+		z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+		self.0 = z ^ (z >> 27);
+	}
+}
+
+pub type FastU64BuildHasher = BuildHasherDefault<FastU64Hasher>;
 
 /// Where sectors come from before any guest write.
 pub trait SectorSource: Send {
@@ -72,7 +100,9 @@ pub fn detect_geometry(bytes: u64, drive: u8) -> Geometry {
 /// read-ahead buffer that absorbs contiguous boot-loader / kernel reads in one source fetch.
 pub struct DiskData {
 	pub source: Box<dyn SectorSource>,
-	pub overlay: HashMap<u64, [u8; 512]>,
+	pub overlay: HashMap<u64, [u8; 512], FastU64BuildHasher>,
+	overlay_min_lba: u64,
+	overlay_max_lba: u64,
 	ra_start_lba: u64,
 	ra_sectors: u32,
 	ra_buf: Vec<u8>,
@@ -101,7 +131,9 @@ impl Disk {
 		Disk {
 			data: Arc::new(Mutex::new(DiskData {
 				source,
-				overlay: HashMap::new(),
+				overlay: HashMap::with_hasher(FastU64BuildHasher::default()),
+				overlay_min_lba: u64::MAX,
+				overlay_max_lba: 0,
 				ra_start_lba: 0,
 				ra_sectors: 0,
 				ra_buf: Vec::new(),
@@ -134,6 +166,14 @@ impl Disk {
 		let mut guard = self.lock();
 		let d = &mut *guard;
 		let end_lba = lba.saturating_add(count as u64);
+		let has_overlay = !d.overlay.is_empty() && end_lba > d.overlay_min_lba && lba <= d.overlay_max_lba;
+		if count == 1 && has_overlay {
+			if let Some(s) = d.overlay.get(&lba) {
+				buf[..512].copy_from_slice(s);
+				d.last_read_end_lba = end_lba;
+				return;
+			}
+		}
 		let total_sectors = self.size.div_ceil(512);
 		let ra_end = d.ra_start_lba.saturating_add(d.ra_sectors as u64);
 
@@ -174,7 +214,7 @@ impl Disk {
 			}
 		}
 
-		if !d.overlay.is_empty() {
+		if has_overlay {
 			for i in 0..count as u64 {
 				if let Some(s) = d.overlay.get(&(lba + i)) {
 					let o = i as usize * 512;
@@ -185,20 +225,32 @@ impl Disk {
 	}
 
 	pub fn write_sectors(&mut self, lba: u64, data: &[u8]) {
+		if data.is_empty() {
+			return;
+		}
 		let mut guard = self.lock();
 		let d = &mut *guard;
 		let ra_start = d.ra_start_lba;
 		let ra_end = ra_start.saturating_add(d.ra_sectors as u64);
+		let mut max_written = lba;
 		for (i, chunk) in data.chunks(512).enumerate() {
 			let cur_lba = lba + i as u64;
-			let mut s = [0u8; 512];
-			s[..chunk.len()].copy_from_slice(chunk);
+			max_written = cur_lba;
+			let s: [u8; 512] = if let Ok(exact) = chunk.try_into() {
+				exact
+			} else {
+				let mut padded = [0u8; 512];
+				padded[..chunk.len()].copy_from_slice(chunk);
+				padded
+			};
 			if d.ra_sectors > 0 && cur_lba >= ra_start && cur_lba < ra_end {
 				let off = (cur_lba - ra_start) as usize * 512;
 				d.ra_buf[off..off + 512].copy_from_slice(&s);
 			}
 			d.overlay.insert(cur_lba, s);
 		}
+		d.overlay_min_lba = d.overlay_min_lba.min(lba);
+		d.overlay_max_lba = d.overlay_max_lba.max(max_written);
 	}
 
 	/// Sequential read-ahead counters: (hits served from cache, source prefetch fills).
@@ -247,17 +299,26 @@ impl Disk {
 						d.ra_buf[off..off + 512].copy_from_slice(s);
 					}
 					d.overlay.insert(entry.lba, *s);
+					d.overlay_min_lba = d.overlay_min_lba.min(entry.lba);
+					d.overlay_max_lba = d.overlay_max_lba.max(entry.lba);
 				}
 				crate::snapshot::SectorPayload::Bytes(data) => {
 					for (i, chunk) in data.chunks(512).enumerate() {
 						let cur_lba = entry.lba + i as u64;
-						let mut s = [0u8; 512];
-						s[..chunk.len()].copy_from_slice(chunk);
+						let s: [u8; 512] = if let Ok(exact) = chunk.try_into() {
+							exact
+						} else {
+							let mut padded = [0u8; 512];
+							padded[..chunk.len()].copy_from_slice(chunk);
+							padded
+						};
 						if d.ra_sectors > 0 && cur_lba >= ra_start && cur_lba < ra_end {
 							let off = (cur_lba - ra_start) as usize * 512;
 							d.ra_buf[off..off + 512].copy_from_slice(&s);
 						}
 						d.overlay.insert(cur_lba, s);
+						d.overlay_min_lba = d.overlay_min_lba.min(cur_lba);
+						d.overlay_max_lba = d.overlay_max_lba.max(cur_lba);
 					}
 				}
 			}

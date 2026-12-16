@@ -1202,6 +1202,129 @@ unsafe extern "C" fn helper_comi(st: *mut JitState, a: u64, b: u64, kind: u32) -
 	res
 }
 
+const fn aes_gmul(mut a: u8, mut b: u8) -> u8 {
+	let mut p = 0u8;
+	while b != 0 {
+		if b & 1 != 0 {
+			p ^= a;
+		}
+		let hi = a & 0x80;
+		a <<= 1;
+		if hi != 0 {
+			a ^= 0x1B;
+		}
+		b >>= 1;
+	}
+	p
+}
+
+const fn aes_sboxes() -> ([u8; 256], [u8; 256]) {
+	let mut s = [0u8; 256];
+	let mut inv = [0u8; 256];
+	let mut i = 0usize;
+	while i < 256 {
+		let x = i as u8;
+		let mut r = 1u8;
+		let mut k = 0;
+		while k < 254 {
+			r = aes_gmul(r, x);
+			k += 1;
+		}
+		if x == 0 {
+			r = 0;
+		}
+		let v = r ^ r.rotate_left(1) ^ r.rotate_left(2) ^ r.rotate_left(3) ^ r.rotate_left(4) ^ 0x63;
+		s[i] = v;
+		inv[v as usize] = x;
+		i += 1;
+	}
+	(s, inv)
+}
+
+const AES_BOXES: ([u8; 256], [u8; 256]) = aes_sboxes();
+const AES_SBOX: [u8; 256] = AES_BOXES.0;
+const AES_INV_SBOX: [u8; 256] = AES_BOXES.1;
+
+fn aes_shift_rows(s: [u8; 16], inv: bool) -> [u8; 16] {
+	let mut o = [0u8; 16];
+	for c in 0..4 {
+		for r in 0..4 {
+			let src = if inv { (c + 4 - r) % 4 } else { (c + r) % 4 };
+			o[r + 4 * c] = s[r + 4 * src];
+		}
+	}
+	o
+}
+
+fn aes_mix(s: [u8; 16], inv: bool) -> [u8; 16] {
+	let m: [u8; 4] = if inv { [14, 11, 13, 9] } else { [2, 3, 1, 1] };
+	let mut o = [0u8; 16];
+	for c in 0..4 {
+		for r in 0..4 {
+			let mut v = 0u8;
+			for k in 0..4 {
+				v ^= aes_gmul(s[((r + k) % 4) + 4 * c], m[k]);
+			}
+			o[r + 4 * c] = v;
+		}
+	}
+	o
+}
+
+fn aes_sub_word(x: u32) -> u32 {
+	u32::from_le_bytes(x.to_le_bytes().map(|b| AES_SBOX[b as usize]))
+}
+
+/// AES-NI and PCLMULQDQ helper: `op_imm = op | (imm << 8)`.
+/// `src2_idx < 0` reads `b` from `st.scratch[0..2]`; otherwise from `xmm[src2_idx]`.
+unsafe extern "C" fn helper_crypto(st: *mut JitState, op_imm: u32, dst_idx: u32, src1_idx: u32, src2_idx: i32) {
+	let st = unsafe { &mut *st };
+	let xmm = unsafe { std::slice::from_raw_parts_mut(st.xmm_ptr, 16) };
+	let a = xmm[src1_idx as usize];
+	let b = if src2_idx < 0 {
+		(st.scratch[0] as u128) | ((st.scratch[1] as u128) << 64)
+	} else {
+		xmm[src2_idx as usize]
+	};
+	let op = op_imm & 0xFF;
+	let imm = (op_imm >> 8) as u8;
+	let out = match op {
+		compile::CRYPTO_AESENC | compile::CRYPTO_AESENCLAST => {
+			let mut s = aes_shift_rows(a.to_le_bytes(), false).map(|v| AES_SBOX[v as usize]);
+			if op == compile::CRYPTO_AESENC {
+				s = aes_mix(s, false);
+			}
+			u128::from_le_bytes(s) ^ b
+		}
+		compile::CRYPTO_AESDEC | compile::CRYPTO_AESDECLAST => {
+			let mut s = aes_shift_rows(a.to_le_bytes(), true).map(|v| AES_INV_SBOX[v as usize]);
+			if op == compile::CRYPTO_AESDEC {
+				s = aes_mix(s, true);
+			}
+			u128::from_le_bytes(s) ^ b
+		}
+		compile::CRYPTO_AESIMC => u128::from_le_bytes(aes_mix(b.to_le_bytes(), true)),
+		compile::CRYPTO_AESKEYGENASSIST => {
+			let x1 = aes_sub_word((b >> 32) as u32);
+			let x3 = aes_sub_word((b >> 96) as u32);
+			let rcon = imm as u32;
+			(x1 as u128) | ((x1.rotate_right(8) ^ rcon) as u128) << 32 | (x3 as u128) << 64 | ((x3.rotate_right(8) ^ rcon) as u128) << 96
+		}
+		_ => {
+			let x = if imm & 1 != 0 { (a >> 64) as u64 } else { a as u64 };
+			let y = if imm & 0x10 != 0 { (b >> 64) as u64 } else { b as u64 };
+			let mut r = 0u128;
+			for i in 0..64 {
+				if y >> i & 1 != 0 {
+					r ^= (x as u128) << i;
+				}
+			}
+			r
+		}
+	};
+	xmm[dst_idx as usize] = out;
+}
+
 /// How compiled code reaches guest memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryModel {
@@ -1886,6 +2009,7 @@ impl Jit {
 					(compile::RELOC_HELPER, compile::HELPER_REP_MOVS) => helper_rep_movs as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_REP_SCAS) => helper_rep_scas as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_REP_CMPS) => helper_rep_cmps as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_CRYPTO) => helper_crypto as *const () as u64,
 					_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 				};
 				buf[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
@@ -2155,9 +2279,12 @@ impl Jit {
 				st.ic_slot = 0;
 				break Exit::Budget;
 			}
+			if self.in_flight > 0 {
+				self.install_finished(st);
+			}
 			// Direct-mapped block dispatch fast path: avoids code_xlate, Key::of, and HashMap lookup
 			// when the target block is already cached for the active architectural epoch.
-			if has_jmp_cache && self.in_flight == 0 && st.jmp_gen != 0 {
+			if has_jmp_cache && st.jmp_gen != 0 {
 				let idx = ((st.rip ^ (st.rip >> JMP_CACHE_BITS)) & JMP_CACHE_MASK) as usize;
 				let ent = unsafe { *st.jmp_cache.add(idx) };
 				if ent.rip == st.rip && ent.epoch == st.jmp_gen {
@@ -2296,7 +2423,9 @@ mod cpu_conv {
 			self.xcr0 = c.sys.xcr0;
 			self.mxcsr = c.fpu.mxcsr;
 			self.xmm = c.fpu.xmm;
-			self.ymmh = c.fpu.ymmh;
+			if (c.sys.cr4 & (1 << 18)) != 0 && (c.sys.xcr0 & 6) == 6 {
+				self.ymmh = c.fpu.ymmh;
+			}
 			self.ymm_zero_mask = 0;
 		}
 
@@ -2305,16 +2434,20 @@ mod cpu_conv {
 			c.gpr = self.gpr;
 			c.rip = self.rip;
 			c.rflags = self.flags();
+			c.sys.cr0 = self.cr0;
 			c.sys.inhibit = self.inhibit != 0;
 			c.fpu.mxcsr = self.mxcsr;
 			c.fpu.xmm = self.xmm;
-			c.fpu.ymmh = self.ymmh;
-			let mut mask = self.ymm_zero_mask;
-			while mask != 0 {
-				let r = mask.trailing_zeros() as usize;
-				c.fpu.ymmh[r] = 0;
-				mask &= mask - 1;
+			if (self.cr4 & (1 << 18)) != 0 && (self.xcr0 & 6) == 6 {
+				c.fpu.ymmh = self.ymmh;
+				let mut mask = self.ymm_zero_mask;
+				while mask != 0 {
+					let r = mask.trailing_zeros() as usize;
+					c.fpu.ymmh[r] = 0;
+					mask &= mask - 1;
+				}
 			}
 		}
 	}
 }
+

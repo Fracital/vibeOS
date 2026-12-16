@@ -421,3 +421,43 @@ fn machine_mode_sti_and_popf_yield_rules() {
 	assert_eq!(exit, Exit::Fault(6));
 	assert_eq!(st.flags() & IF_BIT, 0);
 }
+
+#[test]
+fn clts_xgetbv_stac_clac_and_crypto() {
+	// clts; movaps xmm0, xmm1; xgetbv; stac; ud2
+	let code = [
+		0x0F, 0x06, // clts
+		0x0F, 0x28, 0xC1, // movaps xmm0, xmm1
+		0x0F, 0x01, 0xD0, // xgetbv
+		0x0F, 0x01, 0xCB, // stac
+		0x66, 0x0F, 0x38, 0xDC, 0xD3, // aesenc xmm2, xmm3
+		0x0F, 0x0B, // ud2
+	];
+	let (st, _, exit) = run_flat(&code, 64, |st, _| {
+		st.cpl = 0;
+		st.cr0 |= 1 << 3; // CR0.TS = 1
+		st.xcr0 = 0x0000_0005_0000_0007;
+		st.gpr[1] = 0; // ECX = 0
+		st.xmm[1] = 0xAAAA_BBBB_CCCC_DDDD_1111_2222_3333_4444;
+		st.xmm[2] = u128::from_le_bytes([0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0]);
+		st.xmm[3] = u128::from_le_bytes([0xd6, 0xaa, 0x74, 0xfd, 0xd2, 0xaf, 0x72, 0xfa, 0xda, 0xa6, 0x78, 0xf1, 0xd6, 0xab, 0x76, 0xfe]);
+	});
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.cr0 & (1 << 3), 0);
+	assert_eq!(st.xmm[0], 0xAAAA_BBBB_CCCC_DDDD_1111_2222_3333_4444);
+	assert_eq!(st.gpr[0], 7);
+	assert_eq!(st.gpr[2], 5);
+	assert_ne!(st.flags() & (1 << 18), 0);
+	assert_eq!(
+		st.xmm[2].to_le_bytes(),
+		[0x89, 0xd8, 0x10, 0xe8, 0x85, 0x5a, 0xce, 0x68, 0x2d, 0x18, 0x43, 0xd8, 0xcb, 0x12, 0x8f, 0xe4]
+	);
+
+	// CLTS at CPL 3 raises #GP(13)
+	let (st, _, exit) = run_flat(&[0x0F, 0x06, 0x0F, 0x0B], 64, |st, _| {
+		st.cpl = 3;
+		st.cr0 |= 1 << 3;
+	});
+	assert_eq!(exit, Exit::Fault(13));
+	assert_ne!(st.cr0 & (1 << 3), 0);
+}

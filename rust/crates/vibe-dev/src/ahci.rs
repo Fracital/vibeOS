@@ -2,12 +2,13 @@
 //! 4 KiB): one port with a disk, 32 command slots processed synchronously when PxCI is
 //! written with PxCMD.ST set, PRDT scatter/gather through guest RAM, IRQ 11 by default.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::device::{DevCtx, Device};
+use crate::disk::FastU64BuildHasher;
 use crate::ide::{IdeBlockDevice, SECTOR};
 
 pub const VENDOR_ID: u16 = 0x8086;
@@ -65,7 +66,9 @@ pub struct AhciController {
 	px_sact: u32,
 	px_ci: u32,
 	use_cow: bool,
-	cow_overlay: BTreeMap<u64, Vec<u8>>,
+	cow_overlay: HashMap<u64, [u8; SECTOR], FastU64BuildHasher>,
+	cow_min_lba: u64,
+	cow_max_lba: u64,
 	ncq_error: Option<NcqError>,
 	halted: bool,
 	remapped: bool,
@@ -81,14 +84,13 @@ impl Default for AhciController {
 
 /// writeIdentifyString: ASCII pairs byte-swapped into words, space padded, 7-bit.
 fn identify_string(buf: &mut [u8], word: usize, words: usize, text: &str) {
-	let t: Vec<u16> = text.encode_utf16().collect();
-	let c = |i: usize| -> u8 { t.get(i).map(|x| (*x & 0x7F) as u8).unwrap_or(0x20) };
-	let mut i = 0;
-	while i < words * 2 {
-		let off = word * 2 + i;
-		buf[off] = c(i + 1);
-		buf[off + 1] = c(i);
-		i += 2;
+	let mut it = text.encode_utf16();
+	for i in 0..words {
+		let off = word * 2 + i * 2;
+		let c0 = it.next().map(|x| (x & 0x7F) as u8).unwrap_or(0x20);
+		let c1 = it.next().map(|x| (x & 0x7F) as u8).unwrap_or(0x20);
+		buf[off] = c1;
+		buf[off + 1] = c0;
 	}
 }
 
@@ -120,7 +122,9 @@ impl AhciController {
 			px_sact: 0,
 			px_ci: 0,
 			use_cow: false,
-			cow_overlay: BTreeMap::new(),
+			cow_overlay: HashMap::with_hasher(FastU64BuildHasher::default()),
+			cow_min_lba: u64::MAX,
+			cow_max_lba: 0,
 			ncq_error: None,
 			halted: false,
 			remapped: false,
@@ -144,6 +148,8 @@ impl AhciController {
 
 	pub fn attach_drive_with_options(&mut self, device: Option<Box<dyn IdeBlockDevice>>, read_only: bool) {
 		self.cow_overlay.clear();
+		self.cow_min_lba = u64::MAX;
+		self.cow_max_lba = 0;
 		self.use_cow = match &device {
 			Some(d) => read_only || d.read_only() || !d.can_write(),
 			None => false,
@@ -396,13 +402,21 @@ impl AhciController {
 
 	fn read_disk_into(&mut self, lba: u64, count: usize, dest: &mut [u8]) {
 		let bytes = count * SECTOR;
+		let has_cow = !self.cow_overlay.is_empty()
+			&& lba.saturating_add(count as u64) > self.cow_min_lba
+			&& lba <= self.cow_max_lba;
+		if count == 1 && has_cow {
+			if let Some(s) = self.cow_overlay.get(&lba) {
+				dest[..SECTOR].copy_from_slice(s);
+				return;
+			}
+		}
 		self.device.as_mut().unwrap().read_sectors_into(lba, count, &mut dest[..bytes]);
-		if !self.cow_overlay.is_empty() {
+		if has_cow {
 			for i in 0..count {
 				if let Some(s) = self.cow_overlay.get(&(lba + i as u64)) {
 					let off = i * SECTOR;
-					let n = s.len().min(SECTOR).min(bytes.saturating_sub(off));
-					dest[off..off + n].copy_from_slice(&s[..n]);
+					dest[off..off + SECTOR].copy_from_slice(s);
 				}
 			}
 		}
@@ -528,7 +542,11 @@ impl AhciController {
 		let count = data.len() / SECTOR;
 		for i in 0..count {
 			let off = i * SECTOR;
-			self.cow_overlay.insert(lba + i as u64, data[off..off + SECTOR].to_vec());
+			let cur = lba + i as u64;
+			let arr: [u8; SECTOR] = data[off..off + SECTOR].try_into().unwrap();
+			self.cow_overlay.insert(cur, arr);
+			self.cow_min_lba = self.cow_min_lba.min(cur);
+			self.cow_max_lba = self.cow_max_lba.max(cur);
 		}
 	}
 
@@ -721,10 +739,12 @@ impl AhciController {
 	}
 
 	pub fn export(&self) -> Value {
-		let cow: Vec<Value> = self
-			.cow_overlay
-			.iter()
-			.map(|(&lba, data)| {
+		let mut entries: Vec<(u64, &[u8; SECTOR])> =
+			self.cow_overlay.iter().map(|(&lba, data)| (lba, data)).collect();
+		entries.sort_by_key(|e| e.0);
+		let cow: Vec<Value> = entries
+			.into_iter()
+			.map(|(lba, data)| {
 				json!({
 					"lba": lba,
 					"data": base64::engine::general_purpose::STANDARD.encode(data),
@@ -789,11 +809,23 @@ impl AhciController {
 		self.px_sact = g("pxSact", 0);
 		self.px_ci = g("pxCi", 0);
 		self.cow_overlay.clear();
+		self.cow_min_lba = u64::MAX;
+		self.cow_max_lba = 0;
 		if let Some(arr) = v["cowSectors"].as_array() {
 			for e in arr {
 				let lba = e["lba"].as_u64().unwrap_or(0);
 				let bytes = crate::snapshot::b64(&e["data"]);
-				self.cow_overlay.insert(lba, bytes);
+				let arr: [u8; SECTOR] = if let Ok(exact) = bytes.as_slice().try_into() {
+					exact
+				} else {
+					let mut buf = [0u8; SECTOR];
+					let n = bytes.len().min(SECTOR);
+					buf[..n].copy_from_slice(&bytes[..n]);
+					buf
+				};
+				self.cow_overlay.insert(lba, arr);
+				self.cow_min_lba = self.cow_min_lba.min(lba);
+				self.cow_max_lba = self.cow_max_lba.max(lba);
 			}
 		}
 		self.ncq_error = if v["ncqError"].is_object() {

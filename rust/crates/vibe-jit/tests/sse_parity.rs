@@ -1578,3 +1578,157 @@ fn packed_fp_min_max_addsub_hadd_hsub_and_vex_scalar_parity() {
 		assert_eq!(st_vs.ymmh[r], 0, "ymmh[{r}] must be zeroed");
 	}
 }
+
+#[test]
+fn clts_xgetbv_stac_clac_parity() {
+	// 1) CLTS at CPL=0 clears CR0.TS and lets movaps run in the very same block;
+	//    XGETBV with ECX=0, ECX=1, and ECX with upper 32 bits set;
+	//    STAC / CLAC preserve pending arithmetic flags and toggle FLAG_AC (1<<18).
+	let mut init = InitState::default();
+	init.cr0_set = 1 << 3; // CR0.TS = 1
+	init.xcr0 = 0x0000_0001_0000_0007;
+	init.xmm[1] = 0x1122_3344_5566_7788_99AA_BBCC_DDEE_FF00;
+	init.gpr[4] = 0x3000; // RSP for pushfq/pop
+	init.gpr[1] = 0; // ECX = 0
+	init.gpr[8] = 1; // R8 = 1
+	init.gpr[9] = 0xDEAD_BEEF_0000_0001; // R9 = 1 in low 32, garbage in high 32
+	init.gpr[10] = 0x1234_5678;
+
+	let code = [
+		0x0F, 0x06, // clts
+		0x0F, 0x28, 0xC1, // movaps xmm0, xmm1 (must succeed now that CR0.TS=0)
+		0x0F, 0x01, 0xD0, // xgetbv (ECX=0)
+		0x49, 0x89, 0xC3, // mov r11, rax
+		0x49, 0x89, 0xD4, // mov r12, rdx
+		0x44, 0x89, 0xC1, // mov ecx, r8d (ECX=1)
+		0x0F, 0x01, 0xD0, // xgetbv
+		0x49, 0x89, 0xC5, // mov r13, rax
+		0x4C, 0x89, 0xC9, // mov rcx, r9 (ECX=1, upper 32 non-zero)
+		0x0F, 0x01, 0xD0, // xgetbv
+		0x41, 0x83, 0xFA, 0x00, // cmp r10d, 0 (sets pending lazy flags)
+		0x0F, 0x01, 0xCB, // stac
+		0x9C, // pushfq
+		0x41, 0x5E, // pop r14 (observes FLAG_AC=1 and cmp flags)
+		0x0F, 0x01, 0xCA, // clac
+		0x0F, 0x0B, // ud2
+	];
+	let (st, _, ex) = assert_parity("clts_xgetbv_stac_clac", &code, 64, &init);
+	assert_eq!(ex, Exit::Fault(6));
+	assert_eq!(st.cr0 & (1 << 3), 0);
+	assert_eq!(st.xmm[0], init.xmm[1]);
+	assert_eq!(st.gpr[11], 7);
+	assert_eq!(st.gpr[12], 1);
+	assert_eq!(st.gpr[13], 7);
+	assert_eq!(st.gpr[0], 7);
+	assert_eq!(st.gpr[2], 1);
+	assert_ne!(st.gpr[14] & (1 << 18), 0);
+	assert_eq!(st.flags() & (1 << 18), 0);
+
+	// 2) CLTS at CPL=3 raises #GP(13) and leaves CR0.TS=1
+	let mut init_cpl3 = InitState::default();
+	init_cpl3.cpl = 3;
+	init_cpl3.cr0_set = 1 << 3;
+	let (st_g, _, ex_g) = assert_parity("clts_cpl3_gp", &[0x0F, 0x06, 0x0F, 0x0B], 64, &init_cpl3);
+	assert_eq!(ex_g, Exit::Fault(13));
+	assert_ne!(st_g.cr0 & (1 << 3), 0);
+
+	// 3) XGETBV with ECX=2 raises #GP(13); without CR4.OSXSAVE raises #UD(6)
+	let mut init_x2 = InitState::default();
+	init_x2.gpr[1] = 2;
+	let (_, _, ex_x2) = assert_parity("xgetbv_ecx2_gp", &[0x0F, 0x01, 0xD0, 0x0F, 0x0B], 64, &init_x2);
+	assert_eq!(ex_x2, Exit::Fault(13));
+
+	let mut init_nox = InitState::default();
+	init_nox.cr4_clear = 1 << 18;
+	let (_, _, ex_nox) = assert_parity("xgetbv_no_osxsave_ud", &[0x0F, 0x01, 0xD0, 0x0F, 0x0B], 64, &init_nox);
+	assert_eq!(ex_nox, Exit::Fault(6));
+
+	// 4) STAC/CLAC at CPL=3 raises #UD(6)
+	let (_, _, ex_stac) = assert_parity("stac_cpl3_ud", &[0x0F, 0x01, 0xCB, 0x0F, 0x0B], 64, &init_cpl3);
+	assert_eq!(ex_stac, Exit::Fault(6));
+	let (_, _, ex_clac) = assert_parity("clac_cpl3_ud", &[0x0F, 0x01, 0xCA, 0x0F, 0x0B], 64, &init_cpl3);
+	assert_eq!(ex_clac, Exit::Fault(6));
+}
+
+#[test]
+fn aes_and_pclmulqdq_legacy_and_vex_parity() {
+	let vex3 = |r: bool, b: bool, map: u8, w: bool, vvvv: u8, l: bool, pp: u8, op: u8, modrm: u8| -> [u8; 5] {
+		let b1 = ((r as u8 ^ 1) << 7) | 0x40 | ((b as u8 ^ 1) << 5) | (map & 0x1F);
+		let b2 = ((w as u8) << 7) | (((!vvvv) & 0xF) << 3) | ((l as u8) << 2) | (pp & 3);
+		[0xC4, b1, b2, op, modrm]
+	};
+
+	let mut init = InitState::default();
+	init.gpr[6] = 0x2000; // RSI (16-byte aligned)
+	init.gpr[7] = 0x2013; // RDI (unaligned)
+	// FIPS-197 Appendix C.1 state & key
+	init.xmm[0] = u128::from_le_bytes([0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0]);
+	init.xmm[1] = u128::from_le_bytes([0xd6, 0xaa, 0x74, 0xfd, 0xd2, 0xaf, 0x72, 0xfa, 0xda, 0xa6, 0x78, 0xf1, 0xd6, 0xab, 0x76, 0xfe]);
+	init.xmm[2] = 0x1122_3344_5566_7788_99AA_BBCC_DDEE_FF00;
+	init.xmm[3] = 0x0F1E_2D3C_4B5A_6978_8796_A5B4_C3D2_E1F0;
+	init.xmm[4] = 0xABCD_EF01_2345_6789_0123_4567_89AB_CDEF;
+	init.xmm[5] = 0xCAFE_BABE_DEAD_BEEF_FEED_FACE_1234_5678;
+	init.write_u128(0x2000, 0x7766_5544_3322_1100_FFEEDDCC_BBAA_9988);
+	init.write_u128(0x2013, 0x1357_9BDF_2468_ACE0_FDB9_7531_ECA8_6420);
+	for r in 0..16 {
+		init.ymmh[r] = 0xDEAD_BEEF_CAFE_BABE_1111_2222_3333_4444;
+	}
+
+	// 1) Legacy AES-NI + PCLMULQDQ (reg-reg and aligned memory)
+	let code_leg = [
+		0x66, 0x0F, 0x38, 0xDC, 0xC1, // aesenc xmm0, xmm1 (FIPS-197 vector)
+		0x66, 0x0F, 0x38, 0xDD, 0xD3, // aesenclast xmm2, xmm3
+		0x66, 0x0F, 0x38, 0xDE, 0x26, // aesdec xmm4, [rsi]
+		0x66, 0x0F, 0x38, 0xDF, 0xEA, // aesdeclast xmm5, xmm2
+		0x66, 0x44, 0x0F, 0x38, 0xDB, 0xC4, // aesimc xmm8, xmm4
+		0x66, 0x44, 0x0F, 0x3A, 0xDF, 0xCA, 0x1B, // aeskeygenassist xmm9, xmm2, 0x1B
+		0x66, 0x44, 0x0F, 0x3A, 0x44, 0x16, 0x11, // pclmulqdq xmm10, [rsi], 0x11
+		0x0F, 0x0B, // ud2
+	];
+	let (st_l, _, ex_l) = assert_parity("legacy_aes_pclmulqdq", &code_leg, 64, &init);
+	assert_eq!(ex_l, Exit::Fault(6));
+	assert_eq!(
+		st_l.xmm[0].to_le_bytes(),
+		[0x89, 0xd8, 0x10, 0xe8, 0x85, 0x5a, 0xce, 0x68, 0x2d, 0x18, 0x43, 0xd8, 0xcb, 0x12, 0x8f, 0xe4]
+	);
+	assert_eq!(st_l.ymmh[0], init.ymmh[0]);
+	assert_eq!(st_l.ymmh[8], init.ymmh[8]);
+
+	// Legacy unaligned memory operand raises #GP(13)
+	let (_, _, ex_ua) = assert_parity("legacy_aesenc_unaligned_gp", &[0x66, 0x0F, 0x38, 0xDC, 0x07, 0x0F, 0x0B], 64, &init);
+	assert_eq!(ex_ua, Exit::Fault(13));
+
+	// Legacy CR0.TS=1 raises #NM(7)
+	let mut init_ts = init.clone();
+	init_ts.cr0_set = 1 << 3;
+	let (_, _, ex_ts) = assert_parity("legacy_aesenc_ts_nm", &[0x66, 0x0F, 0x38, 0xDC, 0xC1, 0x0F, 0x0B], 64, &init_ts);
+	assert_eq!(ex_ts, Exit::Fault(7));
+
+	// 2) VEX 128-bit VAES* and VPCLMULQDQ (including unaligned memory operand and ymmh zeroing)
+	let mut code_vex = Vec::new();
+	code_vex.extend_from_slice(&vex3(true, false, 2, false, 0, false, 1, 0xDC, 0xC1)); // vaesenc xmm8, xmm0, xmm1
+	code_vex.extend_from_slice(&vex3(true, false, 2, false, 2, false, 1, 0xDD, 0xCB)); // vaesenclast xmm9, xmm2, xmm3
+	code_vex.extend_from_slice(&vex3(true, false, 2, false, 4, false, 1, 0xDE, 0x17)); // vaesdec xmm10, xmm4, [rdi] (unaligned ok in VEX!)
+	code_vex.extend_from_slice(&vex3(true, false, 2, false, 5, false, 1, 0xDF, 0xDA)); // vaesdeclast xmm11, xmm5, xmm2
+	code_vex.extend_from_slice(&vex3(true, false, 2, false, 0, false, 1, 0xDB, 0xE7)); // vaesimc xmm12, [rdi]
+	code_vex.extend_from_slice(&vex3(true, false, 3, false, 0, false, 1, 0xDF, 0xEA)); // vaeskeygenassist xmm13, xmm2, 0x20
+	code_vex.push(0x20);
+	code_vex.extend_from_slice(&vex3(true, false, 3, false, 3, false, 1, 0x44, 0x37)); // vpclmulqdq xmm14, xmm3, [rdi], 0x10
+	code_vex.push(0x10);
+	code_vex.extend_from_slice(&[0x0F, 0x0B]);
+	let (st_v, _, ex_v) = assert_parity("vex_aes_pclmulqdq", &code_vex, 64, &init);
+	assert_eq!(ex_v, Exit::Fault(6));
+	assert_eq!(st_v.xmm[8], st_l.xmm[0]);
+	for r in 8..=14 {
+		assert_eq!(st_v.ymmh[r], 0, "ymmh[{r}] must be zeroed by VEX.128");
+	}
+	assert_eq!(st_v.ymmh[0], init.ymmh[0]);
+
+	// VEX without CR4.OSXSAVE raises #UD(6)
+	let mut init_nox = init.clone();
+	init_nox.cr4_clear = 1 << 18;
+	let mut vaes_one = vex3(false, false, 2, false, 0, false, 1, 0xDC, 0xC1).to_vec();
+	vaes_one.extend_from_slice(&[0x0F, 0x0B]);
+	let (_, _, ex_nox) = assert_parity("vex_aesenc_no_osxsave_ud", &vaes_one, 64, &init_nox);
+	assert_eq!(ex_nox, Exit::Fault(6));
+}
