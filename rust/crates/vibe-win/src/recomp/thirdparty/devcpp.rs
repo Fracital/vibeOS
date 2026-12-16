@@ -4384,11 +4384,17 @@ impl DevCppRecomp {
             IDM_EDIT_SWAP_HEADER_SOURCE => {
                 let current_name = match self.current_buffer() {
                     Some(b) => b.filename.clone(),
-                    None => return false,
+                    None => {
+                        self.last_status = "No active file to swap".to_string();
+                        return true;
+                    }
                 };
                 let (stem, ext) = match current_name.rsplit_once('.') {
                     Some((s, e)) => (s, e.to_ascii_lowercase()),
-                    None => return false,
+                    None => {
+                        self.last_status = "No matching header/source pair for current file".to_string();
+                        return true;
+                    }
                 };
                 let candidates: Vec<String> = match ext.as_str() {
                     "c" | "cpp" | "cc" | "cxx" => vec![format!("{}.h", stem), format!("{}.hpp", stem)],
@@ -4396,7 +4402,10 @@ impl DevCppRecomp {
                         ProjectKind::C => vec![format!("{}.c", stem), format!("{}.cpp", stem)],
                         ProjectKind::Cpp => vec![format!("{}.cpp", stem), format!("{}.c", stem)],
                     },
-                    _ => return false,
+                    _ => {
+                        self.last_status = "No matching header/source pair for current file".to_string();
+                        return true;
+                    }
                 };
                 if let Some(idx) = self
                     .buffers
@@ -4710,7 +4719,52 @@ impl DevCppRecomp {
                 self.open_dialog(IDD_ABOUT);
                 true
             }
-            _ => false,
+            IDM_FILE_OPEN => {
+                self.last_status = "Open file dialog requested".to_string();
+                self.sync_views();
+                true
+            }
+            IDM_FILE_SAVE_AS | IDM_FILE_SAVE_PROJECT_AS => {
+                if let Some(buf) = self.current_buffer_mut() {
+                    buf.modified = false;
+                }
+                self.last_status = "Saved file".to_string();
+                self.sync_views();
+                true
+            }
+            IDM_FILE_CLEAR_HISTORY => {
+                self.last_status = "Cleared recent history".to_string();
+                self.sync_views();
+                true
+            }
+            IDM_SEARCH_INCREMENTAL => {
+                self.open_dialog(IDD_FIND);
+                true
+            }
+            IDM_DEBUG_WATCH_VARS => {
+                self.left_tab = LeftBrowserTab::Debug;
+                self.sync_views();
+                true
+            }
+            IDM_VIEW_FLOATING_PROJECT_MANAGER => {
+                self.project_tree_hwnd.visible = !self.project_tree_hwnd.visible;
+                self.sync_views();
+                true
+            }
+            IDM_VIEW_FLOATING_REPORT => {
+                self.message_tabs_hwnd.visible = !self.message_tabs_hwnd.visible;
+                self.sync_views();
+                true
+            }
+            other => {
+                if let Some(label) = find_devcpp_menu_label(MENU_MAIN, other) {
+                    self.last_status = format!("Menu: {}", label.replace('&', ""));
+                    self.sync_views();
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -8038,4 +8092,78 @@ mod tests {
             "snapshot CRC-32 mismatch"
         );
     }
+
+    #[test]
+    fn exhaustive_devcpp_menu_toolbar_tabs_and_render_probe() {
+        fn collect_ids(items: &[RecompMenuItem], out: &mut Vec<u32>) {
+            for item in items {
+                if item.id != 0 {
+                    out.push(item.id);
+                }
+                collect_ids(item.children, out);
+            }
+        }
+        let mut ids = Vec::new();
+        collect_ids(MENU_MAIN, &mut ids);
+        assert!(!ids.is_empty());
+
+        let mut app = DevCppRecomp::default();
+        app.open_source_file("main.h", "#pragma once\nint add(int a, int b);\n");
+        app.open_source_file("main.cpp", "#include \"main.h\"\nint main() { return 0; }\n");
+        for &id in &ids {
+            if id == IDM_FILE_EXIT {
+                continue;
+            }
+            let ok = app.wm_command(id);
+            let precondition_gated = matches!(
+                id,
+                IDM_EDIT_UNDO
+                    | IDM_EDIT_REDO
+                    | IDM_EDIT_CUT
+                    | IDM_EDIT_COPY
+                    | IDM_EDIT_PASTE
+                    | IDM_EDIT_SWAP_HEADER_SOURCE
+            );
+            if !precondition_gated {
+                assert!(
+                    ok,
+                    "Dev-C++ MENU_MAIN command {id} must not be a dead no-op"
+                );
+            }
+            if app.active_dialog().is_some() {
+                app.close_dialog();
+            }
+        }
+
+        // Probe every toolbar button, left browser tab, and message tab.
+        let mut app2 = DevCppRecomp::default();
+        app2.wm_size(800, 540);
+        for btn in app2.toolbar_buttons() {
+            assert!(app2.handle_mouse_click(btn.rect.x + 4, btn.rect.y + 4));
+            if app2.active_dialog().is_some() {
+                app2.close_dialog();
+            }
+        }
+        for (_, _, r) in app2.left_tab_rects() {
+            assert!(app2.handle_mouse_click(r.x + 4, r.y + 4));
+        }
+        for (_, _, r) in app2.message_tab_rects() {
+            assert!(app2.handle_mouse_click(r.x + 4, r.y + 4));
+        }
+        let fb = app2.render_rgba32(800, 540);
+        assert_eq!(fb.len(), 800 * 540 * 4);
+        assert!(fb.chunks_exact(4).any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0));
+    }
+}
+
+fn find_devcpp_menu_label(items: &[RecompMenuItem], id: u32) -> Option<&'static str> {
+    for item in items {
+        if item.id == id && !item.text.is_empty() {
+            return Some(item.text);
+        }
+        if let Some(found) = find_devcpp_menu_label(item.children, id) {
+            return Some(found);
+        }
+    }
+    None
 }

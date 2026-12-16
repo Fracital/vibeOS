@@ -200,6 +200,7 @@ function createJavaWindow(
 			}
 
 			let mouseGrabbed = false;
+			let disposed = false;
 
 			const sharedBuf = typeof SharedArrayBuffer !== 'undefined' ? new SharedArrayBuffer(SAB_BYTE_LENGTH) : null;
 			const sab = sharedBuf ? new Int32Array(sharedBuf) : null;
@@ -229,7 +230,10 @@ function createJavaWindow(
 			(globalThis as { __vibeosJavaStats?: JavaRunStats }).__vibeosJavaStats = stats;
 			const onWorkerMessage = (ev: MessageEvent<WorkerOutMsg | JavaNetMessage>): void => {
 				const msg = ev.data;
-				if (!msg) return;
+				if (!msg || disposed) {
+					if (msg && msg.type === 'frame' && msg.bitmap) msg.bitmap.close();
+					return;
+				}
 				if (msg.type === 'net') {
 					netHost?.handle(msg);
 					return;
@@ -257,7 +261,12 @@ function createJavaWindow(
 				} else if (msg.type === 'grab') {
 					mouseGrabbed = Boolean(msg.grabbed);
 					if (mouseGrabbed && document.pointerLockElement !== canvas) {
-						canvas.requestPointerLock?.();
+						try {
+							const p = canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
+							p?.catch?.(() => undefined);
+						} catch {
+							// Pointer lock may require an active user gesture
+						}
 					} else if (!mouseGrabbed && document.pointerLockElement === canvas) {
 						document.exitPointerLock?.();
 					}
@@ -291,6 +300,7 @@ function createJavaWindow(
 				}
 			};
 			const onWorkerError = (err: ErrorEvent): void => {
+				if (disposed) return;
 				if (engine === 'rust' && !hasRenderedFrame) {
 					fallBackToTs(err.message || 'worker error');
 					return;
@@ -426,7 +436,7 @@ function createJavaWindow(
 				: Promise.resolve(null);
 			const sendAssets = async (target: Worker): Promise<void> => {
 				const set = await assets;
-				if (!set || target !== worker) return;
+				if (!set || disposed || target !== worker) return;
 				// copies: the same bytes go to the TS JVM again if the Rust JVM falls back
 				const eager = [...set.eager].map(([hash, bytes]) => ({ hash, bytes: bytes.slice() }));
 				target.postMessage(
@@ -461,6 +471,7 @@ function createJavaWindow(
 				void sendAssets(worker);
 			};
 			const fallBackToTs = (why: string): void => {
+				if (disposed) return;
 				console.warn(`[vibeDOS JVM] Rust JVM failed (${why}); starting the TS JVM`);
 				worker.terminate();
 				engine = 'ts';
@@ -472,7 +483,11 @@ function createJavaWindow(
 			spawn();
 
 			return () => {
+				disposed = true;
 				if (sab) Atomics.store(sab, 0, 1);
+				if (document.pointerLockElement === canvas) {
+					document.exitPointerLock?.();
+				}
 				worker.terminate();
 				audioOut?.close();
 				win.content.removeEventListener('pointerdown', resumeAudio, true);

@@ -850,45 +850,52 @@ export function bootAsarArchive(
 		...args: string[]
 	) => (...args: unknown[]) => Promise<unknown>;
 
-	const wrapTimerHandle = (rawId: number) => {
+	const wrapTimerHandle = (rawId: unknown) => {
+		const rawObj = rawId && typeof rawId === 'object' ? (rawId as { ref?: () => void; unref?: () => void; refresh?: () => void; hasRef?: () => boolean }) : null;
+		let reffed = true;
 		const handle = {
 			_id: rawId,
 			ref() {
+				reffed = true;
+				rawObj?.ref?.();
 				return handle;
 			},
 			unref() {
+				reffed = false;
+				rawObj?.unref?.();
 				return handle;
 			},
 			refresh() {
+				rawObj?.refresh?.();
 				return handle;
 			},
 			hasRef() {
-				return true;
+				return rawObj?.hasRef ? rawObj.hasRef() : reffed;
 			},
 			[Symbol.toPrimitive]() {
-				return rawId;
+				return Number(rawId);
 			},
 		};
 		return handle;
 	};
-	const unwrapTimerId = (handle: unknown): number => {
+	const unwrapTimerId = (handle: unknown): ReturnType<typeof globalThis.setTimeout> => {
 		if (handle && typeof handle === 'object' && '_id' in (handle as Record<string, unknown>)) {
-			return Number((handle as { _id: number })._id);
+			return (handle as { _id: ReturnType<typeof globalThis.setTimeout> })._id;
 		}
-		return Number(handle);
+		return handle as ReturnType<typeof globalThis.setTimeout>;
 	};
 	const nodeSetTimeout = (cb: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
-		wrapTimerHandle(globalThis.setTimeout(() => cb(...args), delay) as unknown as number);
+		wrapTimerHandle(globalThis.setTimeout(() => cb(...args), delay));
 	const nodeClearTimeout = (handle: unknown): void => {
 		globalThis.clearTimeout(unwrapTimerId(handle));
 	};
 	const nodeSetInterval = (cb: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
-		wrapTimerHandle(globalThis.setInterval(() => cb(...args), delay) as unknown as number);
+		wrapTimerHandle(globalThis.setInterval(() => cb(...args), delay));
 	const nodeClearInterval = (handle: unknown): void => {
 		globalThis.clearInterval(unwrapTimerId(handle));
 	};
 	const setImmediateShim = (cb: (...args: unknown[]) => void, ...args: unknown[]) =>
-		wrapTimerHandle(globalThis.setTimeout(() => cb(...args), 0) as unknown as number);
+		wrapTimerHandle(globalThis.setTimeout(() => cb(...args), 0));
 	const clearImmediateShim = (handle: unknown): void => {
 		globalThis.clearTimeout(unwrapTimerId(handle));
 	};
@@ -1361,7 +1368,20 @@ export function bootAsarArchive(
 			`[electron/loader] Booting ${resolvedName} v${resolvedVersion} (${mainEntry}${isPackageEsm ? ', ESM' : ', CJS'}) from ${appPath}`
 		);
 		mainExports = loadModule(mainEntry);
-		runtime._triggerReady();
+		const normMain = normalizePosix(mainEntry).replace(/^\/+/, '');
+		const pendingMain = moduleCache[normMain]?.readyPromise;
+		if (pendingMain) {
+			void pendingMain.then(
+				() => runtime._triggerReady(),
+				(err) => {
+					bootError = err;
+					console.warn(`[electron/loader] Async main.js failed for ${resolvedName}:`, err);
+					runtime._triggerReady();
+				}
+			);
+		} else {
+			runtime._triggerReady();
+		}
 	} catch (err) {
 		bootError = err;
 		console.warn(`[electron/loader] Upstream main.js exited early for ${resolvedName}:`, err);
@@ -1499,7 +1519,7 @@ export async function launchAsarApp(
 	api: DesktopAPI,
 	asarUrl: string,
 	options: LaunchAsarAppOptions
-): Promise<void> {
+): Promise<BootedAsarSession | null> {
 	const resolvedUrl = asarUrl.startsWith('/') ? assetUrl(asarUrl) : asarUrl;
 	let booted: BootedAsarSession | null = null;
 
@@ -1510,15 +1530,27 @@ export async function launchAsarApp(
 		console.warn(`[electron/loader] Failed to load ASAR '${resolvedUrl}':`, err);
 	}
 
-	// Give async app.whenReady() callbacks a brief window to create a main BrowserWindow.
+	// Give async app.whenReady() callbacks a brief window to create a main BrowserWindow,
+	// resolving immediately once a window appears instead of stalling the full timeout.
 	if (booted && booted.runtime._ownedWindows.size === 0) {
-		await new Promise<void>((resolve) => {
-			globalThis.setTimeout(resolve, 450);
-		});
+		const deadline = Date.now() + 450;
+		while (booted.runtime._ownedWindows.size === 0 && Date.now() < deadline) {
+			await new Promise<void>((resolve) => {
+				globalThis.setTimeout(resolve, 25);
+			});
+		}
 	}
 
 	const hasOpenWindow = Boolean(booted && booted.runtime._ownedWindows.size > 0);
-	if (!hasOpenWindow && options.fallbackUrl) {
+	if (hasOpenWindow && booted) {
+		// Ensure the primary opened window is focused cleanly.
+		for (const win of booted.runtime._ownedWindows) {
+			if (!win.isDestroyed()) {
+				win.focus();
+				break;
+			}
+		}
+	} else if (!hasOpenWindow && options.fallbackUrl) {
 		console.info(
 			`[electron/loader] Opening fallback BrowserWindow for ${options.name} -> ${options.fallbackUrl}`
 		);
@@ -1529,6 +1561,40 @@ export async function launchAsarApp(
 				name: options.name,
 				icon: options.icon,
 			});
+		if (!runtime.Menu.getApplicationMenu()) {
+			const menu = runtime.Menu.buildFromTemplate([
+				{
+					label: 'File',
+					submenu: [
+						{ role: 'reload' },
+						{ type: 'separator' },
+						{ role: 'close' },
+					],
+				},
+				{
+					label: 'Edit',
+					submenu: [
+						{ role: 'undo' },
+						{ role: 'redo' },
+						{ type: 'separator' },
+						{ role: 'cut' },
+						{ role: 'copy' },
+						{ role: 'paste' },
+						{ role: 'selectAll' },
+					],
+				},
+				{
+					label: 'View',
+					submenu: [
+						{ role: 'reload' },
+						{ role: 'resetZoom' },
+						{ role: 'zoomIn' },
+						{ role: 'zoomOut' },
+					],
+				},
+			]);
+			runtime.Menu.setApplicationMenu(menu);
+		}
 		const win = new runtime.BrowserWindow({
 			title: options.name,
 			appId: options.appId,
@@ -1538,5 +1604,14 @@ export async function launchAsarApp(
 			backgroundColor: '#313338',
 		});
 		await win.loadURL(options.fallbackUrl);
+		if (!win.isDestroyed()) {
+			if (!win.getTitle()) {
+				win.setTitle(options.name);
+			}
+			win.show();
+			win.focus();
+		}
 	}
+
+	return booted;
 }

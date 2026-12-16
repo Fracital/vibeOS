@@ -385,6 +385,13 @@ pub struct EraTaskMgrState {
     pub selected_perf: PerfResource,
     pub sort_column: Option<EraSortColumn>,
     pub sort_descending: bool,
+    pub column_widths: Vec<(EraSortColumn, i32)>,
+    pub resizing_column: Option<(EraSortColumn, i32, i32)>,
+    pub hovered_tab: Option<EraTab>,
+    pub hovered_button: Option<EraButtonId>,
+    pub hovered_column: Option<EraSortColumn>,
+    pub hovered_row: Option<usize>,
+    pub hovered_perf: Option<PerfResource>,
     pub processes: Vec<EraProcessEntry>,
     pub services: Vec<EraServiceEntry>,
     pub startup_apps: Vec<EraStartupEntry>,
@@ -411,6 +418,13 @@ impl EraTaskMgrState {
             selected_perf: PerfResource::Cpu,
             sort_column: None,
             sort_descending: false,
+            column_widths: Vec::new(),
+            resizing_column: None,
+            hovered_tab: None,
+            hovered_button: None,
+            hovered_column: None,
+            hovered_row: None,
+            hovered_perf: None,
             processes: Vec::new(),
             services: Vec::new(),
             startup_apps: Vec::new(),
@@ -916,6 +930,76 @@ impl EraTaskMgrState {
         adapters
     }
 
+    /// Sets an explicit width override for `column` (clamped to `[36, 480]`).
+    pub fn resize_column(&mut self, column: EraSortColumn, width: i32) -> i32 {
+        let clamped = width.clamp(36, 480);
+        if let Some(entry) = self.column_widths.iter_mut().find(|(c, _)| *c == column) {
+            entry.1 = clamped;
+        } else {
+            self.column_widths.push((column, clamped));
+        }
+        clamped
+    }
+
+    /// Returns the explicit width override for `column`, if any.
+    pub fn column_width_override(&self, column: EraSortColumn) -> Option<i32> {
+        self.column_widths
+            .iter()
+            .find(|(c, _)| *c == column)
+            .map(|(_, w)| *w)
+    }
+
+    /// Updates hover states and active column-divider drag resizing on mouse move.
+    pub fn handle_mouse_move(&mut self, x: i32, y: i32, width: i32, height: i32) -> bool {
+        if let Some((col, start_x, orig_w)) = self.resizing_column {
+            let next_w = (orig_w + (x - start_x)).clamp(36, 480);
+            self.resize_column(col, next_w);
+            return true;
+        }
+        let layout = compute_era_taskmgr_layout(self, width, height);
+        let next_tab = layout
+            .tabs
+            .iter()
+            .find(|t| t.rect.contains(x, y))
+            .map(|t| t.tab);
+        let next_btn = layout
+            .buttons
+            .iter()
+            .find(|b| b.rect.contains(x, y))
+            .map(|b| b.id);
+        let next_col = layout
+            .header_columns
+            .iter()
+            .find(|c| c.rect.contains(x, y))
+            .map(|c| c.column);
+        let next_row = layout
+            .row_rects
+            .iter()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|&(idx, _)| idx);
+        let next_perf = layout
+            .perf_sidebar_items
+            .iter()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|&(res, _)| res);
+        let changed = self.hovered_tab != next_tab
+            || self.hovered_button != next_btn
+            || self.hovered_column != next_col
+            || self.hovered_row != next_row
+            || self.hovered_perf != next_perf;
+        self.hovered_tab = next_tab;
+        self.hovered_button = next_btn;
+        self.hovered_column = next_col;
+        self.hovered_row = next_row;
+        self.hovered_perf = next_perf;
+        changed
+    }
+
+    /// Finishes any active column-divider drag operation.
+    pub fn handle_mouse_up(&mut self) {
+        self.resizing_column = None;
+    }
+
     /// Toggles or activates sorting on `column`, preserving the selected process row when possible.
     pub fn sort_by_column(&mut self, column: EraSortColumn) -> EraTaskMgrAction {
         let prev_pid = self.selected_pid();
@@ -1018,8 +1102,16 @@ impl EraTaskMgrState {
             }
         }
 
-        for col_hit in &layout.header_columns {
+        for (idx, col_hit) in layout.header_columns.iter().enumerate() {
             if col_hit.rect.contains(x, y) {
+                // Dragging within 3px of a column divider starts live column resizing.
+                if idx + 1 < layout.header_columns.len()
+                    && (col_hit.rect.right() - x).abs() <= 3
+                {
+                    self.resizing_column = Some((col_hit.column, x, col_hit.rect.w));
+                    self.last_action = EraTaskMgrAction::None;
+                    return EraTaskMgrAction::None;
+                }
                 return self.sort_by_column(col_hit.column);
             }
         }
@@ -1243,10 +1335,11 @@ fn column_defs_for(era: TaskMgrEra, tab: EraTab) -> &'static [ColDef] {
             if matches!(era, TaskMgrEra::Win81_10Fluent | TaskMgrEra::Win11WinUi3) {
                 &[
                     ColDef { column: EraSortColumn::Name, label: "Name", width: 0, right_align: false },
-                    ColDef { column: EraSortColumn::Cpu, label: "CPU", width: 58, right_align: true },
-                    ColDef { column: EraSortColumn::Memory, label: "Memory", width: 76, right_align: true },
-                    ColDef { column: EraSortColumn::Disk, label: "Disk", width: 68, right_align: true },
-                    ColDef { column: EraSortColumn::Network, label: "Network", width: 72, right_align: true },
+                    ColDef { column: EraSortColumn::Status, label: "Status", width: 62, right_align: false },
+                    ColDef { column: EraSortColumn::Cpu, label: "CPU", width: 54, right_align: true },
+                    ColDef { column: EraSortColumn::Memory, label: "Memory", width: 70, right_align: true },
+                    ColDef { column: EraSortColumn::Disk, label: "Disk", width: 64, right_align: true },
+                    ColDef { column: EraSortColumn::Network, label: "Network", width: 68, right_align: true },
                 ]
             } else {
                 &[
@@ -1260,14 +1353,23 @@ fn column_defs_for(era: TaskMgrEra, tab: EraTab) -> &'static [ColDef] {
     }
 }
 
-fn compute_table_columns(era: TaskMgrEra, tab: EraTab, hdr: EraRect) -> Vec<EraColumnHit> {
+fn compute_table_columns(
+    state: &EraTaskMgrState,
+    era: TaskMgrEra,
+    tab: EraTab,
+    hdr: EraRect,
+) -> Vec<EraColumnHit> {
     let defs = column_defs_for(era, tab);
     if defs.is_empty() || hdr.w <= 0 {
         return Vec::new();
     }
     let total_w = hdr.w;
-    let fixed_sum: i32 = defs.iter().map(|d| d.width).sum();
-    let flex_count = defs.iter().filter(|d| d.width == 0).count() as i32;
+    let effective_defs: Vec<i32> = defs
+        .iter()
+        .map(|d| state.column_width_override(d.column).unwrap_or(d.width))
+        .collect();
+    let fixed_sum: i32 = effective_defs.iter().copied().sum();
+    let flex_count = effective_defs.iter().filter(|&&w| w == 0).count() as i32;
     let min_flex = (total_w / 3).clamp(64, 120);
 
     let scale = if fixed_sum > 0 && fixed_sum + flex_count * min_flex > total_w {
@@ -1277,13 +1379,13 @@ fn compute_table_columns(era: TaskMgrEra, tab: EraTab, hdr: EraRect) -> Vec<EraC
         1.0
     };
 
-    let mut widths: Vec<i32> = defs
+    let mut widths: Vec<i32> = effective_defs
         .iter()
-        .map(|d| {
-            if d.width == 0 {
+        .map(|&dw| {
+            if dw == 0 {
                 0
             } else {
-                ((d.width as f32 * scale).round() as i32).max(28)
+                ((dw as f32 * scale).round() as i32).max(28)
             }
         })
         .collect();
@@ -1628,7 +1730,7 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
         let hdr_y = content_rect.y + 2 + graph_zone + 6;
         if hdr_y + hdr_h < content_rect.bottom() {
             let hdr = EraRect::new(content_rect.x + 2, hdr_y, content_rect.w - 4, hdr_h);
-            header_columns = compute_table_columns(state.era, state.active_tab, hdr);
+            header_columns = compute_table_columns(state, state.era, state.active_tab, hdr);
             list_header_rect = Some(hdr);
             let row_h = 19;
             let count = state.visible_row_count();
@@ -1647,7 +1749,7 @@ fn compute_tabbed_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrL
             content_rect.w - 4,
             hdr_h,
         );
-        header_columns = compute_table_columns(state.era, state.active_tab, hdr);
+        header_columns = compute_table_columns(state, state.era, state.active_tab, hdr);
         list_header_rect = Some(hdr);
         let row_h = if state.era == TaskMgrEra::Win81_10Fluent {
             22
@@ -1909,7 +2011,7 @@ fn compute_win11_layout(state: &EraTaskMgrState, w: i32, h: i32) -> EraTaskMgrLa
             content_rect.w - 2,
             hdr_h,
         );
-        header_columns = compute_table_columns(state.era, state.active_tab, hdr);
+        header_columns = compute_table_columns(state, state.era, state.active_tab, hdr);
         list_header_rect = Some(hdr);
         let row_h = 26;
         let count = state.visible_row_count();
@@ -2070,7 +2172,14 @@ pub fn render_era_taskmgr_rgba32(state: &EraTaskMgrState, width: u32, height: u3
     render_content_body(&mut buf, w, h, state, &layout);
 
     for btn in &layout.buttons {
-        render_button(&mut buf, w, h, state.era, btn);
+        render_button(
+            &mut buf,
+            w,
+            h,
+            state.era,
+            btn,
+            state.hovered_button == Some(btn.id),
+        );
     }
 
     if let Some(sb) = layout.status_bar_rect {
@@ -2089,16 +2198,21 @@ fn render_tabs(
 ) {
     for tab_hit in &layout.tabs {
         let active = tab_hit.tab == state.active_tab;
+        let hovered = !active && state.hovered_tab == Some(tab_hit.tab);
         let r = tab_hit.rect;
-        let fill = match (state.era, active) {
-            (TaskMgrEra::WinNt4_2k, true) => [0xD4, 0xD0, 0xC8, 0xFF],
-            (TaskMgrEra::WinNt4_2k, false) => [0xC4, 0xC0, 0xB8, 0xFF],
-            (TaskMgrEra::WinXpLuna, true) => [0xFF, 0xFF, 0xFF, 0xFF],
-            (TaskMgrEra::WinXpLuna, false) => [0xEE, 0xEC, 0xE2, 0xFF],
-            (TaskMgrEra::WinVista7Aero, true) => [0xFF, 0xFF, 0xFF, 0xFF],
-            (TaskMgrEra::WinVista7Aero, false) => [0xDC, 0xE7, 0xF5, 0xFF],
-            (TaskMgrEra::Win81_10Fluent, true) => [0xFF, 0xFF, 0xFF, 0xFF],
-            (TaskMgrEra::Win81_10Fluent, false) => [0xF0, 0xF0, 0xF0, 0xFF],
+        let fill = match (state.era, active, hovered) {
+            (TaskMgrEra::WinNt4_2k, true, _) => [0xD4, 0xD0, 0xC8, 0xFF],
+            (TaskMgrEra::WinNt4_2k, false, true) => [0xDC, 0xD8, 0xD0, 0xFF],
+            (TaskMgrEra::WinNt4_2k, false, false) => [0xC4, 0xC0, 0xB8, 0xFF],
+            (TaskMgrEra::WinXpLuna, true, _) => [0xFF, 0xFF, 0xFF, 0xFF],
+            (TaskMgrEra::WinXpLuna, false, true) => [0xF8, 0xF6, 0xEE, 0xFF],
+            (TaskMgrEra::WinXpLuna, false, false) => [0xEE, 0xEC, 0xE2, 0xFF],
+            (TaskMgrEra::WinVista7Aero, true, _) => [0xFF, 0xFF, 0xFF, 0xFF],
+            (TaskMgrEra::WinVista7Aero, false, true) => [0xE9, 0xF2, 0xFC, 0xFF],
+            (TaskMgrEra::WinVista7Aero, false, false) => [0xDC, 0xE7, 0xF5, 0xFF],
+            (TaskMgrEra::Win81_10Fluent, true, _) => [0xFF, 0xFF, 0xFF, 0xFF],
+            (TaskMgrEra::Win81_10Fluent, false, true) => [0xE5, 0xF1, 0xFB, 0xFF],
+            (TaskMgrEra::Win81_10Fluent, false, false) => [0xF0, 0xF0, 0xF0, 0xFF],
             _ => [0xE0, 0xE0, 0xE0, 0xFF],
         };
         fill_rect(buf, w, h, r, fill);
@@ -2203,6 +2317,7 @@ fn render_win11_chrome(
         let show_labels = state.nav_expanded && rail.w >= 100;
         for tab_hit in &layout.tabs {
             let active = tab_hit.tab == state.active_tab;
+            let hovered = !active && state.hovered_tab == Some(tab_hit.tab);
             if active {
                 fill_rect(buf, w, h, tab_hit.rect, [0xE8, 0xE8, 0xE8, 0xFF]);
                 // WinUI 3 vertical accent pill.
@@ -2215,6 +2330,8 @@ fn render_win11_chrome(
                     EraRect::new(tab_hit.rect.x, pill_y, 3, pill_h),
                     [0x00, 0x67, 0xC0, 0xFF],
                 );
+            } else if hovered {
+                fill_rect(buf, w, h, tab_hit.rect, [0xED, 0xED, 0xED, 0xFF]);
             }
             let icon_rgba = if active {
                 [0x00, 0x67, 0xC0, 0xFF]
@@ -2307,8 +2424,11 @@ fn render_content_body(
         let hdr_style = TextStyle::bold(11.0);
         for (idx, col) in layout.header_columns.iter().enumerate() {
             let is_sorted = state.sort_column == Some(col.column);
+            let is_hovered = state.hovered_column == Some(col.column);
             if is_sorted {
                 fill_rect(buf, w, h, col.rect, hdr_active_bg);
+            } else if is_hovered {
+                fill_rect(buf, w, h, col.rect, [0xE6, 0xEF, 0xF8, 0xFF]);
             }
             if idx > 0 {
                 fill_rect(
@@ -2520,13 +2640,16 @@ fn render_content_body(
                     };
                     draw_cell_text(buf, w, name_cell, display_name, fg, row_style, false, 6);
 
-                    if is_heatmap && cols.len() >= 5 {
+                    if is_heatmap && cols.len() >= 6 {
                         let cell_fg = if sel { fg } else { [0x18, 0x18, 0x18, 0xFF] };
+                        let status_col = cols[1].rect;
+                        let status_cell = EraRect::new(status_col.x, r.y, status_col.w, r.h);
+                        draw_cell_text(buf, w, status_cell, &p.status, cell_fg, row_style, false, 6);
                         let metrics: [(usize, u8, String); 4] = [
-                            (1, p.cpu_pct, format!("{}%", p.cpu_pct)),
-                            (2, (p.mem_mb / 8).min(100) as u8, format!("{} MB", p.mem_mb)),
-                            (3, (p.disk_mb_s * 10.0) as u8, format!("{:.1} MB/s", p.disk_mb_s)),
-                            (4, (p.net_mbps * 4.0) as u8, format!("{:.1} Mbps", p.net_mbps)),
+                            (2, p.cpu_pct, format!("{}%", p.cpu_pct)),
+                            (3, (p.mem_mb / 8).min(100) as u8, format!("{} MB", p.mem_mb)),
+                            (4, (p.disk_mb_s * 10.0) as u8, format!("{:.1} MB/s", p.disk_mb_s)),
+                            (5, (p.net_mbps * 4.0) as u8, format!("{:.1} Mbps", p.net_mbps)),
                         ];
                         for (ci, heat, text) in metrics {
                             let c_rect = cols[ci].rect;
@@ -2615,6 +2738,7 @@ fn render_performance_tab(
         for &(res, rect) in &layout.perf_sidebar_items {
             graph_x = graph_x.max(rect.right() + 10);
             let active = res == state.selected_perf;
+            let hovered = !active && state.hovered_perf == Some(res);
             fill_rect(
                 buf,
                 w,
@@ -2622,6 +2746,8 @@ fn render_performance_tab(
                 rect,
                 if active {
                     [0xE5, 0xF3, 0xFF, 0xFF]
+                } else if hovered {
+                    [0xF0, 0xF6, 0xFC, 0xFF]
                 } else {
                     [0xFA, 0xFA, 0xFA, 0xFF]
                 },
@@ -2786,6 +2912,7 @@ fn render_button(
     h: usize,
     era: TaskMgrEra,
     btn: &EraButtonHit,
+    hovered: bool,
 ) {
     let r = btn.rect;
     let (bg, border) = match era {
@@ -2793,10 +2920,22 @@ fn render_button(
         TaskMgrEra::Win9xMe | TaskMgrEra::WinNt4_2k => {
             ([0xD4, 0xD0, 0xC8, 0xFF], [0x40, 0x40, 0x40, 0xFF])
         }
-        TaskMgrEra::WinXpLuna => ([0xF3, 0xF2, 0xEE, 0xFF], [0x00, 0x3C, 0x74, 0xFF]),
-        TaskMgrEra::WinVista7Aero => ([0xEB, 0xF1, 0xF8, 0xFF], [0x70, 0x70, 0x70, 0xFF]),
-        TaskMgrEra::Win81_10Fluent => ([0xE1, 0xE1, 0xE1, 0xFF], [0xAD, 0xAD, 0xAD, 0xFF]),
-        TaskMgrEra::Win11WinUi3 => ([0xFF, 0xFF, 0xFF, 0xFF], [0xD1, 0xD1, 0xD1, 0xFF]),
+        TaskMgrEra::WinXpLuna => (
+            if hovered { [0xFD, 0xFB, 0xF4, 0xFF] } else { [0xF3, 0xF2, 0xEE, 0xFF] },
+            if hovered { [0xE6, 0x8B, 0x2C, 0xFF] } else { [0x00, 0x3C, 0x74, 0xFF] },
+        ),
+        TaskMgrEra::WinVista7Aero => (
+            if hovered { [0xE3, 0xF1, 0xFC, 0xFF] } else { [0xEB, 0xF1, 0xF8, 0xFF] },
+            if hovered { [0x3C, 0x7F, 0xB1, 0xFF] } else { [0x70, 0x70, 0x70, 0xFF] },
+        ),
+        TaskMgrEra::Win81_10Fluent => (
+            if hovered { [0xE5, 0xF1, 0xFB, 0xFF] } else { [0xE1, 0xE1, 0xE1, 0xFF] },
+            if hovered { [0x00, 0x78, 0xD7, 0xFF] } else { [0xAD, 0xAD, 0xAD, 0xFF] },
+        ),
+        TaskMgrEra::Win11WinUi3 => (
+            if hovered { [0xF6, 0xF6, 0xF6, 0xFF] } else { [0xFF, 0xFF, 0xFF, 0xFF] },
+            if hovered { [0x00, 0x67, 0xC0, 0xFF] } else { [0xD1, 0xD1, 0xD1, 0xFF] },
+        ),
     };
     fill_rect(buf, w, h, r, bg);
     stroke_rect(buf, w, h, r, border);
@@ -3571,5 +3710,61 @@ mod tests {
                 matched
             );
         }
+    }
+
+    #[test]
+    fn status_column_sorting_column_resizing_and_hover_states() {
+        let mut s = EraTaskMgrState::with_sample_data(TaskMgrEra::Win11WinUi3);
+        s.processes[0].status = "Suspended".to_string();
+        let layout = compute_era_taskmgr_layout(&s, 760, 480);
+        let status_col = layout
+            .header_columns
+            .iter()
+            .find(|c| c.column == EraSortColumn::Status)
+            .expect("Status column present on Win11 Processes tab");
+        let act = s.handle_click(
+            status_col.rect.x + status_col.rect.w / 2,
+            status_col.rect.y + status_col.rect.h / 2,
+            760,
+            480,
+        );
+        assert_eq!(act, EraTaskMgrAction::SortColumn(EraSortColumn::Status, false));
+        let idx = s.filtered_process_indices();
+        assert_eq!(s.processes[idx[0]].status, "Running");
+        assert_eq!(s.processes[*idx.last().unwrap()].status, "Suspended");
+
+        // Column divider drag resizing updates column width and keeps total width exact.
+        let orig_w = status_col.rect.w;
+        let div_x = status_col.rect.right();
+        s.handle_click(div_x - 1, status_col.rect.y + 8, 760, 480);
+        assert!(s.resizing_column.is_some());
+        assert!(s.handle_mouse_move(div_x + 28, status_col.rect.y + 8, 760, 480));
+        s.handle_mouse_up();
+        assert!(s.resizing_column.is_none());
+        let resized = compute_era_taskmgr_layout(&s, 760, 480);
+        let resized_status = resized
+            .header_columns
+            .iter()
+            .find(|c| c.column == EraSortColumn::Status)
+            .unwrap();
+        assert!(resized_status.rect.w > orig_w);
+        assert_eq!(
+            resized.header_columns.last().unwrap().rect.right(),
+            resized.list_header_rect.unwrap().right()
+        );
+
+        // Hover tracking updates hovered tab/column/button cleanly.
+        let perf_tab = resized
+            .tabs
+            .iter()
+            .find(|t| t.tab == EraTab::Performance)
+            .unwrap();
+        assert!(s.handle_mouse_move(
+            perf_tab.rect.x + 10,
+            perf_tab.rect.y + 10,
+            760,
+            480
+        ));
+        assert_eq!(s.hovered_tab, Some(EraTab::Performance));
     }
 }

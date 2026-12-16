@@ -1494,12 +1494,22 @@ pub enum PaintTool {
     Triangle,
     RightTriangle,
     Diamond,
+    Pentagon,
+    Hexagon,
     Arrow,
+    LeftArrow,
+    UpArrow,
+    DownArrow,
+    FourPointStar,
     Star,
+    SixPointStar,
+    RoundedRectCallout,
+    OvalCallout,
+    CloudCallout,
 }
 
 impl PaintTool {
-    pub const ALL: [PaintTool; 19] = [
+    pub const ALL: [PaintTool; 29] = [
         Self::SelectRect,
         Self::Pencil,
         Self::Fill,
@@ -1517,8 +1527,18 @@ impl PaintTool {
         Self::Triangle,
         Self::RightTriangle,
         Self::Diamond,
+        Self::Pentagon,
+        Self::Hexagon,
         Self::Arrow,
+        Self::LeftArrow,
+        Self::UpArrow,
+        Self::DownArrow,
+        Self::FourPointStar,
         Self::Star,
+        Self::SixPointStar,
+        Self::RoundedRectCallout,
+        Self::OvalCallout,
+        Self::CloudCallout,
     ];
 
     pub const fn is_shape(self) -> bool {
@@ -1533,8 +1553,18 @@ impl PaintTool {
                 | Self::Triangle
                 | Self::RightTriangle
                 | Self::Diamond
+                | Self::Pentagon
+                | Self::Hexagon
                 | Self::Arrow
+                | Self::LeftArrow
+                | Self::UpArrow
+                | Self::DownArrow
+                | Self::FourPointStar
                 | Self::Star
+                | Self::SixPointStar
+                | Self::RoundedRectCallout
+                | Self::OvalCallout
+                | Self::CloudCallout
         )
     }
 
@@ -1557,8 +1587,18 @@ impl PaintTool {
             Self::Triangle => "Tri",
             Self::RightTriangle => "RTri",
             Self::Diamond => "Diam",
+            Self::Pentagon => "Pent",
+            Self::Hexagon => "Hex",
             Self::Arrow => "Arrow",
-            Self::Star => "Star",
+            Self::LeftArrow => "LArr",
+            Self::UpArrow => "UArr",
+            Self::DownArrow => "DArr",
+            Self::FourPointStar => "Star4",
+            Self::Star => "Star5",
+            Self::SixPointStar => "Star6",
+            Self::RoundedRectCallout => "CallR",
+            Self::OvalCallout => "CallO",
+            Self::CloudCallout => "CallC",
         }
     }
 }
@@ -1728,6 +1768,14 @@ impl PaintLayer {
     }
 }
 
+/// In-progress interactive text box placed by `PaintTool::Text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveTextBox {
+    pub rect: PxRect,
+    pub text: String,
+    pub use_secondary: bool,
+}
+
 #[derive(Clone, Debug)]
 struct CanvasSnapshot {
     canvas_width: u32,
@@ -1811,6 +1859,7 @@ pub enum HitRegion {
     ColorSlotSelect(u8),
     BrushCycleButton,
     StrokeSizeDecrease,
+    StrokeSizeCycle,
     StrokeSizeIncrease,
     UndoButton,
     RedoButton,
@@ -1877,6 +1926,10 @@ pub struct Win11MsPaintRecomp {
     clipboard: Option<ClipboardBuffer>,
     drag_anchor: Option<(i32, i32)>,
     drag_last: Option<(i32, i32)>,
+    drag_base: Option<Vec<u8>>,
+    drag_use_secondary: bool,
+    active_text: Option<ActiveTextBox>,
+    previous_tool: PaintTool,
     dragging_opacity_layer: Option<usize>,
     dragging_zoom: bool,
 }
@@ -1928,6 +1981,10 @@ impl Win11MsPaintRecomp {
             clipboard: None,
             drag_anchor: None,
             drag_last: None,
+            drag_base: None,
+            drag_use_secondary: false,
+            active_text: None,
+            previous_tool: PaintTool::Brush,
             dragging_opacity_layer: None,
             dragging_zoom: false,
         }
@@ -2651,6 +2708,78 @@ impl Win11MsPaintRecomp {
         draw_aa_polygon_layer(&mut layer.pixels, w, h, &pts, half_w, Some(color), fill_opt);
         self.modified = true;
         true
+    }
+
+    /// Cycles stroke size through the standard 1px, 3px, 5px, 8px presets.
+    pub fn cycle_stroke_size(&mut self) -> u8 {
+        let next = match self.stroke_size {
+            1 => 3,
+            3 => 5,
+            5 => 8,
+            _ => 1,
+        };
+        self.set_stroke_size(next);
+        self.stroke_size
+    }
+
+    /// Returns the uncommitted interactive text box if one is open.
+    pub fn active_text(&self) -> Option<&ActiveTextBox> {
+        self.active_text.as_ref()
+    }
+
+    /// Handles a typed character into an active text box (`\x08` backspace, `\r`/`\n` newline).
+    pub fn key_char(&mut self, ch: char) -> bool {
+        let Some(tb) = self.active_text.as_mut() else {
+            return false;
+        };
+        match ch {
+            '\x08' => {
+                tb.text.pop();
+                true
+            }
+            '\r' | '\n' => {
+                tb.text.push('\n');
+                true
+            }
+            c if !c.is_control() => {
+                tb.text.push(c);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Commits the active text box onto the active layer and pushes an undo snapshot.
+    pub fn commit_text(&mut self) -> bool {
+        let Some(tb) = self.active_text.take() else {
+            return false;
+        };
+        if tb.text.is_empty() {
+            return false;
+        }
+        self.draw_text_at(tb.rect.x, tb.rect.y, &tb.text, tb.use_secondary)
+    }
+
+    /// Cancels an active shape drag preview (restoring pre-drag layer pixels) or uncommitted text box.
+    pub fn cancel_interaction(&mut self) -> bool {
+        let mut cancelled = false;
+        if let Some(base) = self.drag_base.take() {
+            if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                if layer.pixels.len() == base.len() {
+                    layer.pixels.copy_from_slice(&base);
+                }
+            }
+            cancelled = true;
+        }
+        if self.drag_anchor.take().is_some() {
+            cancelled = true;
+        }
+        self.drag_last = None;
+        self.drag_use_secondary = false;
+        if self.active_text.take().is_some() {
+            cancelled = true;
+        }
+        cancelled
     }
 
     /// Stamps anti-aliased text onto the active layer at `(cx, cy)`.
@@ -3772,7 +3901,7 @@ impl Win11MsPaintRecomp {
             h: 24,
         };
 
-        // Tool buttons (8 core tools: 4 cols x 2 rows) and Shape buttons (11 shapes: 6 cols x 2 rows)
+        // Tool buttons (8 core tools: 4 cols x 2 rows) and Shape buttons (21 shapes: 7 cols x 3 rows)
         let mut tool_rects = Vec::with_capacity(PaintTool::ALL.len());
         let mut core_idx = 0i32;
         let mut shape_idx = 0i32;
@@ -3791,15 +3920,15 @@ impl Win11MsPaintRecomp {
                 ));
                 core_idx += 1;
             } else {
-                let col = shape_idx % 6;
-                let row = shape_idx / 6;
+                let col = shape_idx % 7;
+                let row = shape_idx / 7;
                 tool_rects.push((
                     tool,
                     PxRect {
-                        x: 130 + col * 24,
-                        y: mica_toolbar.y + 6 + row * 26,
-                        w: 22,
-                        h: 24,
+                        x: 130 + col * 20,
+                        y: mica_toolbar.y + 6 + row * 21,
+                        w: 18,
+                        h: 19,
                     },
                 ));
                 shape_idx += 1;
@@ -4074,6 +4203,9 @@ impl Win11MsPaintRecomp {
         if extras.size_dec_rect.is_some_and(|r| r.contains(x, y)) {
             return HitRegion::StrokeSizeDecrease;
         }
+        if extras.size_label_rect.is_some_and(|r| r.contains(x, y)) {
+            return HitRegion::StrokeSizeCycle;
+        }
         if extras.size_inc_rect.is_some_and(|r| r.contains(x, y)) {
             return HitRegion::StrokeSizeIncrease;
         }
@@ -4181,6 +4313,12 @@ impl Win11MsPaintRecomp {
             }
             HitRegion::ToolButton(tool) => {
                 self.open_menu_index = None;
+                if self.active_tool == PaintTool::Text && tool != PaintTool::Text {
+                    let _ = self.commit_text();
+                }
+                if self.active_tool != PaintTool::ColorPicker && self.active_tool != tool {
+                    self.previous_tool = self.active_tool;
+                }
                 self.active_tool = tool;
                 self.status_message = format!("Tool: {}", tool.label());
             }
@@ -4209,6 +4347,10 @@ impl Win11MsPaintRecomp {
             HitRegion::StrokeSizeDecrease => {
                 self.open_menu_index = None;
                 self.set_stroke_size(self.stroke_size.saturating_sub(1).max(1));
+            }
+            HitRegion::StrokeSizeCycle => {
+                self.open_menu_index = None;
+                self.cycle_stroke_size();
             }
             HitRegion::StrokeSizeIncrease => {
                 self.open_menu_index = None;
@@ -4320,6 +4462,8 @@ impl Win11MsPaintRecomp {
         let hit = self.hit_test(width, height, x, y);
         self.drag_anchor = None;
         self.drag_last = None;
+        self.drag_base = None;
+        self.drag_use_secondary = false;
         self.dragging_opacity_layer = None;
         self.dragging_zoom = false;
 
@@ -4327,9 +4471,39 @@ impl Win11MsPaintRecomp {
             HitRegion::Canvas { cx, cy } => {
                 self.open_menu_index = None;
                 self.cursor_canvas_pos = Some((cx, cy));
-                if self.active_tool.is_shape()
-                    || matches!(self.active_tool, PaintTool::SelectRect | PaintTool::Text)
-                {
+                if let Some(ref tb) = self.active_text {
+                    if !tb.rect.contains(cx, cy) {
+                        let _ = self.commit_text();
+                    } else if self.active_tool == PaintTool::Text {
+                        return hit;
+                    }
+                }
+                if self.active_tool.is_shape() {
+                    if !self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
+                        let base = self.layers[self.active_layer].pixels.clone();
+                        self.drag_base = Some(base);
+                        let color = self.active_stroke_color(false);
+                        let w = self.canvas_width as usize;
+                        let h = self.canvas_height as usize;
+                        let half_w = (self.stroke_size.max(1) as f32 * 0.5).max(0.55);
+                        let shape = self.active_tool;
+                        render_win11_shape_aa(
+                            &mut self.layers[self.active_layer].pixels,
+                            w,
+                            h,
+                            shape,
+                            cx as f32 + 0.5,
+                            cy as f32 + 0.5,
+                            cx as f32 + 0.5,
+                            cy as f32 + 0.5,
+                            half_w,
+                            Some(color),
+                            None,
+                        );
+                    }
+                    self.drag_anchor = Some((cx, cy));
+                    self.drag_last = Some((cx, cy));
+                } else if matches!(self.active_tool, PaintTool::SelectRect | PaintTool::Text) {
                     self.drag_anchor = Some((cx, cy));
                     self.drag_last = Some((cx, cy));
                 } else {
@@ -4382,7 +4556,7 @@ impl Win11MsPaintRecomp {
                 match self.active_tool {
                     PaintTool::Brush | PaintTool::Pencil | PaintTool::Eraser => {
                         if !self.layers.get(self.active_layer).is_none_or(|l| l.locked) {
-                            let color = self.active_stroke_color(false);
+                            let color = self.active_stroke_color(self.drag_use_secondary);
                             let steps = (cx - lx).abs().max((cy - ly).abs()).max(1);
                             for s in 1..=steps {
                                 let ix = lx + ((cx - lx) * s) / steps;
@@ -4395,6 +4569,34 @@ impl Win11MsPaintRecomp {
                     PaintTool::SelectRect => {
                         if let Some((ax, ay)) = self.drag_anchor {
                             self.select_rect(ax, ay, cx, cy);
+                        }
+                    }
+                    tool if tool.is_shape() => {
+                        if let (Some((ax, ay)), Some(ref base)) =
+                            (self.drag_anchor, self.drag_base.as_ref())
+                        {
+                            if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                                if !layer.locked && layer.pixels.len() == base.len() {
+                                    layer.pixels.copy_from_slice(base);
+                                    let color = self.active_stroke_color(self.drag_use_secondary);
+                                    let w = self.canvas_width as usize;
+                                    let h = self.canvas_height as usize;
+                                    let half_w = (self.stroke_size.max(1) as f32 * 0.5).max(0.55);
+                                    render_win11_shape_aa(
+                                        &mut self.layers[self.active_layer].pixels,
+                                        w,
+                                        h,
+                                        tool,
+                                        ax as f32 + 0.5,
+                                        ay as f32 + 0.5,
+                                        cx as f32 + 0.5,
+                                        cy as f32 + 0.5,
+                                        half_w,
+                                        Some(color),
+                                        None,
+                                    );
+                                }
+                            }
                         }
                     }
                     _ => {}
@@ -4410,6 +4612,7 @@ impl Win11MsPaintRecomp {
         self.dragging_zoom = false;
         let Some((ax, ay)) = self.drag_anchor.take() else {
             self.drag_last = None;
+            self.drag_base = None;
             return;
         };
         let end = match self.hit_test(width, height, x, y) {
@@ -4417,13 +4620,39 @@ impl Win11MsPaintRecomp {
             _ => self.drag_last.unwrap_or((ax, ay)),
         };
         self.drag_last = None;
+        let use_sec = self.drag_use_secondary;
+        self.drag_use_secondary = false;
         if self.active_tool.is_shape() {
-            self.draw_shape(self.active_tool, ax, ay, end.0, end.1, false, false);
+            if let Some(base) = self.drag_base.take() {
+                if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                    if layer.pixels.len() == base.len() {
+                        layer.pixels.copy_from_slice(&base);
+                    }
+                }
+            }
+            self.draw_shape(self.active_tool, ax, ay, end.0, end.1, false, use_sec);
         } else if self.active_tool == PaintTool::SelectRect {
             self.select_rect(ax, ay, end.0, end.1);
+        } else if self.active_tool == PaintTool::ColorPicker {
+            self.active_tool = self.previous_tool;
         } else if self.active_tool == PaintTool::Text {
-            self.draw_text_at(ax.min(end.0), ay.min(end.1), "Text", false);
+            let x0 = ax.min(end.0).clamp(0, self.canvas_width.saturating_sub(1) as i32);
+            let y0 = ay.min(end.1).clamp(0, self.canvas_height.saturating_sub(1) as i32);
+            let rw = (ax - end.0).abs().max(80).min(self.canvas_width as i32 - x0).max(16);
+            let rh = (ay - end.1).abs().max(24).min(self.canvas_height as i32 - y0).max(16);
+            self.active_text = Some(ActiveTextBox {
+                rect: PxRect {
+                    x: x0,
+                    y: y0,
+                    w: rw,
+                    h: rh,
+                },
+                text: String::new(),
+                use_secondary: use_sec,
+            });
+            self.status_message = format!("Text box placed at ({}, {})", x0, y0);
         }
+        self.drag_base = None;
     }
 
     // -----------------------------------------------------------------------
@@ -4783,6 +5012,51 @@ impl Win11MsPaintRecomp {
             let sh = (((sel.h as i64 * layout.canvas_rect.h as i64)
                 / self.canvas_height.max(1) as i64) as i32)
                 .max(2);
+            draw_dashed_rect_outline(
+                &mut buf,
+                w,
+                h,
+                PxRect { x: sx, y: sy, w: sw, h: sh },
+                pal.accent,
+                [0xFF, 0xFF, 0xFF, 0xFF],
+            );
+        }
+
+        // Uncommitted interactive text box preview
+        if let Some(ref tb) = self.active_text {
+            let sx = layout.canvas_rect.x
+                + ((tb.rect.x as i64 * layout.canvas_rect.w as i64)
+                    / self.canvas_width.max(1) as i64) as i32;
+            let sy = layout.canvas_rect.y
+                + ((tb.rect.y as i64 * layout.canvas_rect.h as i64)
+                    / self.canvas_height.max(1) as i64) as i32;
+            let sw = (((tb.rect.w as i64 * layout.canvas_rect.w as i64)
+                / self.canvas_width.max(1) as i64) as i32)
+                .max(16);
+            let sh = (((tb.rect.h as i64 * layout.canvas_rect.h as i64)
+                / self.canvas_height.max(1) as i64) as i32)
+                .max(16);
+            let color = self.active_stroke_color(tb.use_secondary);
+            let scale = layout.canvas_rect.w as f32 / self.canvas_width.max(1) as f32;
+            let font_px = ((self.stroke_size.max(1) as f32 * 3.0).clamp(11.0, 48.0) * scale)
+                .clamp(9.0, 72.0);
+            let line_h = (font_px.round() as i32).max(10) + 2;
+            for (i, line) in tb.text.split('\n').enumerate() {
+                let ly = sy + 2 + (i as i32) * line_h;
+                if ly >= sy + sh {
+                    break;
+                }
+                draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    sx + 2,
+                    ly,
+                    line,
+                    color,
+                    TextStyle::regular(font_px),
+                    (sx + sw - 2).max(sx + 2),
+                );
+            }
             draw_dashed_rect_outline(
                 &mut buf,
                 w,
@@ -5608,12 +5882,22 @@ fn render_win11_shape_aa(
             let radius = (bw.min(bh) * 0.24).clamp(1.8, 22.0);
             draw_aa_rounded_rect_buf(buf, w, h, min_x, min_y, max_x, max_y, radius, half_w, outline, fill);
         }
-        PaintTool::Polygon => {
+        PaintTool::Polygon | PaintTool::Pentagon => {
             let rx = bw * 0.5;
             let ry = bh * 0.5;
             let mut pts = Vec::with_capacity(5);
             for i in 0..5 {
                 let a = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::TAU / 5.0;
+                pts.push((cx + rx * a.cos(), cy + ry * a.sin()));
+            }
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::Hexagon => {
+            let rx = bw * 0.5;
+            let ry = bh * 0.5;
+            let mut pts = Vec::with_capacity(6);
+            for i in 0..6 {
+                let a = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::TAU / 6.0;
                 pts.push((cx + rx * a.cos(), cy + ry * a.sin()));
             }
             draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
@@ -5645,16 +5929,141 @@ fn render_win11_shape_aa(
             ];
             draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
         }
-        PaintTool::Star => {
+        PaintTool::LeftArrow => {
+            let sx = min_x + bw * 0.46;
+            let t1 = min_y + bh * 0.28;
+            let t2 = min_y + bh * 0.72;
+            let pts = [
+                (max_x, t1),
+                (sx, t1),
+                (sx, min_y),
+                (min_x, cy),
+                (sx, max_y),
+                (sx, t2),
+                (max_x, t2),
+            ];
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::UpArrow => {
+            let sy = min_y + bh * 0.46;
+            let l1 = min_x + bw * 0.28;
+            let l2 = min_x + bw * 0.72;
+            let pts = [
+                (cx, min_y),
+                (max_x, sy),
+                (l2, sy),
+                (l2, max_y),
+                (l1, max_y),
+                (l1, sy),
+                (min_x, sy),
+            ];
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::DownArrow => {
+            let sy = min_y + bh * 0.54;
+            let l1 = min_x + bw * 0.28;
+            let l2 = min_x + bw * 0.72;
+            let pts = [
+                (l1, min_y),
+                (l2, min_y),
+                (l2, sy),
+                (max_x, sy),
+                (cx, max_y),
+                (min_x, sy),
+                (l1, sy),
+            ];
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::FourPointStar | PaintTool::Star | PaintTool::SixPointStar => {
+            let tips = match shape {
+                PaintTool::FourPointStar => 4,
+                PaintTool::Star => 5,
+                _ => 6,
+            };
             let rx = bw * 0.5;
             let ry = bh * 0.5;
-            let mut pts = Vec::with_capacity(10);
-            for i in 0..10 {
-                let a = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
-                let scale = if i % 2 == 0 { 1.0 } else { 0.42 };
+            let inner = if tips == 4 { 0.34 } else { 0.42 };
+            let mut pts = Vec::with_capacity(tips * 2);
+            for i in 0..(tips * 2) {
+                let a = -std::f32::consts::FRAC_PI_2
+                    + (i as f32) * std::f32::consts::PI / (tips as f32);
+                let scale = if i % 2 == 0 { 1.0 } else { inner };
                 pts.push((cx + rx * scale * a.cos(), cy + ry * scale * a.sin()));
             }
             draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::RoundedRectCallout => {
+            let body_h = bh * 0.72;
+            let body_bot = min_y + body_h;
+            let r = (bw.min(body_h) * 0.18).clamp(1.0, 12.0);
+            let pts = [
+                (min_x + r, min_y),
+                (max_x - r, min_y),
+                (max_x, min_y + r),
+                (max_x, body_bot - r),
+                (max_x - r, body_bot),
+                (min_x + bw * 0.46, body_bot),
+                (min_x + bw * 0.24, max_y),
+                (min_x + bw * 0.28, body_bot),
+                (min_x + r, body_bot),
+                (min_x, body_bot - r),
+                (min_x, min_y + r),
+            ];
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::OvalCallout => {
+            let body_h = bh * 0.72;
+            let rx = bw * 0.5;
+            let ry = body_h * 0.5;
+            let ocy = min_y + ry;
+            let mut pts = Vec::with_capacity(24);
+            for i in 0..20 {
+                let a = (i as f32 / 20.0) * std::f32::consts::TAU;
+                if i == 7 {
+                    pts.push((min_x + bw * 0.20, max_y));
+                }
+                pts.push((cx + rx * a.cos(), ocy + ry * a.sin()));
+            }
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+        }
+        PaintTool::CloudCallout => {
+            let body_h = bh * 0.70;
+            let rx = bw * 0.46;
+            let ry = body_h * 0.46;
+            let ccy = min_y + body_h * 0.50;
+            let mut pts = Vec::with_capacity(32);
+            for i in 0..32 {
+                let a = (i as f32 / 32.0) * std::f32::consts::TAU;
+                let lobe = 1.0 + 0.14 * (a * 7.0).cos().abs();
+                pts.push((cx + rx * lobe * a.cos(), ccy + ry * lobe * a.sin()));
+            }
+            draw_aa_polygon_layer(buf, w, h, &pts, half_w, outline, fill);
+            let b1r = (bw.min(bh) * 0.065).clamp(1.2, 7.0);
+            let b2r = (bw.min(bh) * 0.04).clamp(1.0, 4.5);
+            draw_aa_ellipse_buf(
+                buf,
+                w,
+                h,
+                min_x + bw * 0.28 - b1r,
+                min_y + bh * 0.78 - b1r,
+                min_x + bw * 0.28 + b1r,
+                min_y + bh * 0.78 + b1r,
+                half_w * 0.8,
+                outline,
+                fill,
+            );
+            draw_aa_ellipse_buf(
+                buf,
+                w,
+                h,
+                min_x + bw * 0.16 - b2r,
+                max_y - b2r * 2.0,
+                min_x + bw * 0.16 + b2r,
+                max_y,
+                half_w * 0.8,
+                outline,
+                fill,
+            );
         }
         _ => {}
     }
@@ -6671,19 +7080,12 @@ mod tests {
                 .count()
         };
 
-        let shapes = [
-            PaintTool::Rectangle,
-            PaintTool::Ellipse,
-            PaintTool::Triangle,
-            PaintTool::RightTriangle,
-            PaintTool::Diamond,
-            PaintTool::Line,
-            PaintTool::Curve,
-            PaintTool::RoundedRectangle,
-            PaintTool::Polygon,
-            PaintTool::Arrow,
-            PaintTool::Star,
-        ];
+        let shapes: Vec<PaintTool> = PaintTool::ALL
+            .iter()
+            .copied()
+            .filter(|t| t.is_shape())
+            .collect();
+        assert_eq!(shapes.len(), 21);
 
         app.color1 = [0x00, 0x67, 0xC0, 0xFF];
         app.set_stroke_size(2);
@@ -6702,6 +7104,18 @@ mod tests {
             let before = app.composite_canvas();
             app.handle_pointer_down(win_w, win_h, cr.x + 16, cr.y + 16);
             app.handle_pointer_move(win_w, win_h, cr.x + 88, cr.y + 72);
+            // Live preview must mutate canvas BEFORE handle_pointer_up!
+            assert_ne!(
+                app.composite_canvas(),
+                before,
+                "live preview while dragging {:?} must mutate canvas before mouse-up",
+                shape
+            );
+            assert!(app.cancel_interaction());
+            assert_eq!(app.composite_canvas(), before, "cancel_interaction must restore pre-drag pixels");
+
+            app.handle_pointer_down(win_w, win_h, cr.x + 16, cr.y + 16);
+            app.handle_pointer_move(win_w, win_h, cr.x + 88, cr.y + 72);
             app.handle_pointer_up(win_w, win_h, cr.x + 88, cr.y + 72);
             assert_ne!(
                 app.composite_canvas(),
@@ -6716,12 +7130,40 @@ mod tests {
             assert!(app.undo());
         }
 
-        // Fill bucket + Eraser + Undo/Redo.
-        app.color1 = [0xD1, 0x34, 0x38, 0xFF];
+        // Stroke size presets (1px -> 3px -> 5px -> 8px) and thicker stroke pixel count.
+        app.set_stroke_size(1);
+        app.active_tool = PaintTool::Line;
+        app.handle_pointer_down(win_w, win_h, cr.x + 10, cr.y + 20);
+        app.handle_pointer_move(win_w, win_h, cr.x + 100, cr.y + 20);
+        app.handle_pointer_up(win_w, win_h, cr.x + 100, cr.y + 20);
+        let thin_px = count_non_white(&app);
+        assert!(app.undo());
+
+        assert_eq!(app.cycle_stroke_size(), 3);
+        assert_eq!(app.cycle_stroke_size(), 5);
+        assert_eq!(app.cycle_stroke_size(), 8);
+        app.handle_pointer_down(win_w, win_h, cr.x + 10, cr.y + 20);
+        app.handle_pointer_move(win_w, win_h, cr.x + 100, cr.y + 20);
+        app.handle_pointer_up(win_w, win_h, cr.x + 100, cr.y + 20);
+        let thick_px = count_non_white(&app);
+        assert!(thick_px > thin_px * 2, "8px stroke must produce more pixels than 1px");
+        assert!(app.undo());
+
+        // Fill bucket + Eyedropper + Eraser + Undo/Redo.
+        let red = [0xD1, 0x34, 0x38, 0xFF];
+        app.color1 = red;
         app.active_tool = PaintTool::Fill;
         app.handle_pointer_down(win_w, win_h, cr.x + 20, cr.y + 20);
         app.handle_pointer_up(win_w, win_h, cr.x + 20, cr.y + 20);
         assert!(count_non_white(&app) > 10_000, "fill bucket must fill canvas");
+
+        app.color1 = [0x00, 0x00, 0x00, 0xFF];
+        app.active_tool = PaintTool::ColorPicker;
+        app.handle_click(win_w, win_h, cr.x + 20, cr.y + 20);
+        assert_eq!(app.color1, red, "eyedropper left-click must sample into Color 1");
+        app.handle_secondary_click(win_w, win_h, cr.x + 20, cr.y + 20);
+        assert_eq!(app.color2, red, "eyedropper right-click must sample into Color 2");
+        app.color2 = white;
 
         let filled = app.composite_canvas();
         app.active_tool = PaintTool::Eraser;
@@ -6735,16 +7177,23 @@ mod tests {
         assert!(app.undo());
         assert_eq!(count_non_white(&app), 0);
 
-        // Text tool interactive click + explicit TrueType text stamping + undo/redo.
+        // Text tool interactive click + live typing + commit + explicit TrueType text stamping + undo/redo.
         app.color1 = [0x12, 0x12, 0x12, 0xFF];
         app.set_stroke_size(5);
         app.active_tool = PaintTool::Text;
         app.handle_pointer_down(win_w, win_h, cr.x + 12, cr.y + 20);
         app.handle_pointer_up(win_w, win_h, cr.x + 12, cr.y + 20);
+        assert!(app.active_text().is_some(), "Text tool click must open interactive text box");
+        for ch in "Paintt\x08".chars() {
+            assert!(app.key_char(ch));
+        }
+        assert_eq!(app.active_text().map(|t| t.text.as_str()), Some("Paint"));
+        assert!(app.commit_text());
+        assert!(app.active_text().is_none());
         let after_click_text = count_non_white(&app);
         assert!(
             after_click_text >= 12,
-            "Text tool click must render crisp TrueType glyphs (got {} pixels)",
+            "Committed interactive text must render crisp TrueType glyphs (got {} pixels)",
             after_click_text
         );
         assert!(app.draw_text_at(12, 54, "Win11", false));

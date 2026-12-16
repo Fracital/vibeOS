@@ -1058,5 +1058,34 @@ mod tests {
         assert_eq!(hist_win.history.entries().len(), 1);
         assert_eq!(hist_win.history.entries()[0].expression, "3 + 3 =");
         assert_eq!(hist_win.history.entries()[0].result_text, "6");
+
+        // 5. Repeated '=' records accurate repeat expressions in History ("6 + 3 =" -> "9", "9 + 3 =" -> "12").
+        hist_win.click(IDC_EQU);
+        assert_eq!(hist_win.engine.display_trimmed(), "9.");
+        assert_eq!(hist_win.history.entries()[0].expression, "6 + 3 =");
+        assert_eq!(hist_win.history.entries()[0].result_text, "9");
+        hist_win.click(IDC_EQU);
+        assert_eq!(hist_win.engine.display_trimmed(), "12.");
+        assert_eq!(hist_win.history.entries()[0].expression, "9 + 3 =");
+        assert_eq!(hist_win.history.entries()[0].result_text, "12");
+
+        // 6. View menu switching (Standard -> Scientific -> Programmer -> Standard) and divide-by-zero recovery.
+        hist_win.click(IDM_SC);
+        assert_eq!(hist_win.engine.n_calc, CalcView::Scientific);
+        assert_eq!(hist_win.active_dialog_id, IDD_SCIENTIFIC);
+        hist_win.click(IDM_PROGRAMMER);
+        assert_eq!(hist_win.engine.n_calc, CalcView::Programmer);
+        assert_eq!(hist_win.active_dialog_id, IDD_PROGRAMMER);
+        hist_win.click(IDM_SSC);
+        assert_eq!(hist_win.engine.n_calc, CalcView::Standard);
+        assert_eq!(hist_win.active_dialog_id, IDD_STANDARD);
+        for ch in "5/0=".chars() {
+            hist_win.key_char(ch);
+        }
+        assert!(hist_win.engine.b_error);
+        assert_eq!(hist_win.engine.display_trimmed(), "Cannot divide by zero.");
+        hist_win.click(IDC_CLEAR);
+        assert!(!hist_win.engine.b_error);
+        assert_eq!(hist_win.engine.display_trimmed(), "0.");
     }
 }

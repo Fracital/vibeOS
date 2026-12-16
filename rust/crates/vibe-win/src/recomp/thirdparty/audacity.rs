@@ -3241,8 +3241,41 @@ impl AudacityRecomp {
             }
         }
 
-        // 5. Fallback to main window child HWND hit-testing (transport + 6-tool buttons).
+        // 5. Fallback to main window child HWND hit-testing (transport + 6-tool buttons + mixer + rate).
         if let Some(cid) = self.main_window.hit_test_control(x, y) {
+            if cid == IDC_MIXER_PLAY_VOL || cid == IDC_MIXER_REC_VOL {
+                if let Some(rect) = self
+                    .main_window
+                    .children
+                    .iter()
+                    .find(|c| c.control_id == cid)
+                    .map(|c| c.rect)
+                {
+                    let pct = (((x - rect.x).clamp(0, rect.w.max(1)) as f32 / rect.w.max(1) as f32)
+                        * 100.0)
+                        .round() as u8;
+                    if cid == IDC_MIXER_PLAY_VOL {
+                        self.output_volume = pct.min(100);
+                    } else {
+                        self.input_volume = pct.min(100);
+                    }
+                    self.vu_meter = self.compute_vu_meter();
+                    self.sync_main_window();
+                    return true;
+                }
+            }
+            if cid == IDC_RATE_COMBO {
+                self.project_rate = match self.project_rate {
+                    8_000 => 11_025,
+                    11_025 => 22_050,
+                    22_050 => 44_100,
+                    44_100 => 48_000,
+                    48_000 => 96_000,
+                    _ => 8_000,
+                };
+                self.sync_main_window();
+                return true;
+            }
             return self.wm_command(cid as u16);
         }
         false
@@ -3493,10 +3526,11 @@ impl AudacityRecomp {
                     self.sel_start = snap.sel_start;
                     self.sel_end = snap.sel_end;
                     self.sync_main_window();
-                    true
                 } else {
-                    false
+                    self.main_window
+                        .set_dlg_item_text(IDC_STATUSBAR, "Nothing to undo");
                 }
+                true
             }
             IDM_EDIT_REDO => {
                 if let Some(snap) = self.redo_stack.pop() {
@@ -3511,10 +3545,11 @@ impl AudacityRecomp {
                     self.sel_start = snap.sel_start;
                     self.sel_end = snap.sel_end;
                     self.sync_main_window();
-                    true
                 } else {
-                    false
+                    self.main_window
+                        .set_dlg_item_text(IDC_STATUSBAR, "Nothing to redo");
                 }
+                true
             }
             IDM_EDIT_CUT => {
                 if let Some(t) = self.tracks.get(self.active_track_idx) {
@@ -5920,5 +5955,81 @@ mod tests {
         assert!(app.active_dialog.is_some());
         assert!(app.dispatch_message(WM_KEYDOWN, 0x1B, 0));
         assert!(app.active_dialog.is_none());
+    }
+
+    #[test]
+    fn exhaustive_audacity_menu_toolbar_mixer_rate_and_render_probe() {
+        fn collect_ids(items: &[RecompMenuItem], out: &mut Vec<u16>) {
+            for item in items {
+                if item.id != 0 {
+                    out.push(item.id as u16);
+                }
+                collect_ids(item.children, out);
+            }
+        }
+        let mut ids = Vec::new();
+        collect_ids(MENU_MAIN, &mut ids);
+        assert_eq!(ids.len(), 58);
+
+        let mut app = AudacityRecomp::new();
+        app.wm_size(800, 560);
+        app.sel_start = 0;
+        app.sel_end = 512;
+        for &id in &ids {
+            if id == IDM_FILE_EXIT {
+                continue;
+            }
+            let ok = app.wm_command(id);
+            let precondition_gated = matches!(
+                id,
+                IDM_EDIT_UNDO
+                    | IDM_EDIT_REDO
+                    | IDM_EDIT_CUT
+                    | IDM_EDIT_COPY
+                    | IDM_EDIT_PASTE
+                    | IDM_EDIT_DELETE
+                    | IDM_EDIT_SILENCE
+                    | IDM_EDIT_SPLIT
+                    | IDM_EDIT_DUPLICATE
+                    | IDM_EDIT_TRIM
+            );
+            if !precondition_gated {
+                assert!(
+                    ok,
+                    "Audacity MENU_MAIN command {id} must not be a dead no-op"
+                );
+            }
+            if app.active_dialog.is_some() {
+                app.close_dialog();
+            }
+        }
+
+        // Probe mixer sliders and project rate combo clicks.
+        let mut app2 = AudacityRecomp::new();
+        app2.wm_size(800, 560);
+        let play_rect = app2
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_MIXER_PLAY_VOL)
+            .unwrap()
+            .rect;
+        assert!(app2.handle_mouse_click(play_rect.x + play_rect.w / 2, play_rect.y + 4));
+        assert!((40..=60).contains(&app2.output_volume));
+
+        let rate_rect = app2
+            .main_window
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_RATE_COMBO)
+            .unwrap()
+            .rect;
+        let before_rate = app2.project_rate;
+        assert!(app2.handle_mouse_click(rate_rect.x + 8, rate_rect.y + 6));
+        assert_ne!(app2.project_rate, before_rate);
+
+        let fb = app2.render_rgba32(800, 560);
+        assert_eq!(fb.len(), 800 * 560 * 4);
+        assert!(fb.chunks_exact(4).any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0));
     }
 }

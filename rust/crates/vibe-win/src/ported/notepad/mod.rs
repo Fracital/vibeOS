@@ -714,4 +714,42 @@ mod tests {
         assert!(wrapped_layout.hscroll_rect.is_none());
         assert!(wrapped_layout.scroll_corner_rect.is_none());
     }
+
+    #[test]
+    fn alt_mnemonic_keyboard_menu_navigation_and_hover_highlights() {
+        let mut st = NotepadState::new();
+        st.client_width = 480;
+        st.client_height = 320;
+        let alt = KeyModifiers { ctrl: false, alt: true, shift: false };
+        let none = KeyModifiers::default();
+
+        let idle_fb = render_notepad_rgba32(&st, 480, 320);
+        let layout = compute_chrome_layout(&st, 480, 320);
+        // Hover over Format menu bar button highlights it in RGBA32.
+        let fmt_btn = &layout.menu_items[2];
+        handle_mouse_move(&mut st, fmt_btn.rect.x + 4, fmt_btn.rect.y + 4, false);
+        assert_eq!(st.hovered_menu, Some(2));
+        let hover_fb = render_notepad_rgba32(&st, 480, 320);
+        assert_ne!(idle_fb, hover_fb, "menu bar hover must update RGBA32 frame");
+
+        // Alt+O opens Format menu, Enter triggers Word Wrap (first item).
+        np_wnd_proc(&mut st, WM_KEYDOWN, b'O' as usize, 0, alt, SAMPLE_TIME);
+        assert_eq!(st.active_menu, Some(2));
+        assert!(st.hovered_dropdown_item.is_some());
+        let open_fb = render_notepad_rgba32(&st, 480, 320);
+        assert_ne!(hover_fb, open_fb, "open dropdown must update RGBA32 frame");
+
+        np_wnd_proc(&mut st, WM_KEYDOWN, VK_RETURN as usize, 0, none, SAMPLE_TIME);
+        assert_eq!(st.active_menu, None);
+        assert!(st.word_wrap);
+
+        // Alt+F opens File, Right moves to Edit, Escape closes menu.
+        np_wnd_proc(&mut st, WM_KEYDOWN, b'F' as usize, 0, alt, SAMPLE_TIME);
+        assert_eq!(st.active_menu, Some(0));
+        np_wnd_proc(&mut st, WM_KEYDOWN, VK_RIGHT as usize, 0, none, SAMPLE_TIME);
+        assert_eq!(st.active_menu, Some(1));
+        np_wnd_proc(&mut st, WM_KEYDOWN, VK_ESCAPE as usize, 0, none, SAMPLE_TIME);
+        assert_eq!(st.active_menu, None);
+        assert_eq!(st.hovered_dropdown_item, None);
+    }
 }

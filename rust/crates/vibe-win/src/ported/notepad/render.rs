@@ -760,6 +760,7 @@ pub fn handle_mouse_down(
     // 3. Clicking outside any menu closes the dropdown.
     if state.active_menu.is_some() {
         state.active_menu = None;
+        state.hovered_dropdown_item = None;
     }
 
     // 4. Click inside scrollbars scrolls vertically or horizontally.
@@ -897,6 +898,7 @@ pub fn handle_mouse_up(state: &mut NotepadState) {
 pub fn handle_mouse_double_click(state: &mut NotepadState, x: i32, y: i32) -> MouseHitResult {
     let layout = compute_chrome_layout(state, state.client_width, state.client_height);
     state.active_menu = None;
+    state.hovered_dropdown_item = None;
     state.is_dragging = false;
     if layout.editor_rect.contains(x, y) {
         let metrics = compute_text_metrics(state);

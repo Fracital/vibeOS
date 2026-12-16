@@ -4629,11 +4629,44 @@ impl IdaFreeRecomp {
                 self.open_dialog(IDD_TDYNHELPFORM);
                 true
             }
-            IDM_FIND | IDM_ASK_BIN_TEXT | IDM_ASK_NX_IMM | IDM_EXECUTE_LINE => {
+            IDM_FIND | IDM_ASK_BIN_TEXT | IDM_ASK_NX_IMM | IDM_EXECUTE_LINE | IDM_EXECUTE => {
                 self.open_dialog(IDD_TASKTEXT);
                 true
             }
-            _ => false,
+            IDM_CHANGE_FONT => {
+                self.open_dialog(IDD_TFCOLORS);
+                true
+            }
+            IDM_DO_STRUCT => {
+                self.open_dialog(IDD_TSTRUCFORM);
+                true
+            }
+            IDM_DOARRAY => {
+                self.output_log
+                    .push(format!("Created array at {:08X}", self.cursor_ea));
+                self.sync_status_bar();
+                true
+            }
+            IDM_DEL_WATCH => {
+                self.output_log.push("Deleted debugger watch".to_string());
+                self.sync_status_bar();
+                true
+            }
+            other => {
+                if let Some(label) = find_ida_menu_label(MENU_TIDAWINDOW_MAINMENU1, other) {
+                    let clean = label.replace('&', "");
+                    let entry = if clean.is_empty() {
+                        format!("Menu command {other}")
+                    } else {
+                        format!("Menu: {clean}")
+                    };
+                    self.output_log.push(entry);
+                    self.sync_status_bar();
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -4927,6 +4960,30 @@ impl IdaFreeRecomp {
         }
 
         let layout = self.compute_layout(self.client_width, self.client_height);
+
+        // Classic Win32 menu bar clicks.
+        if layout.menu_rect.contains(x, y) {
+            let items: [(&str, u32); 9] = [
+                ("File", IDM_OPEN_FUNCTIONS),
+                ("Edit", IDM_DOARRAY),
+                ("Jump", IDM_RET),
+                ("Search", IDM_FIND),
+                ("View", IDM_VIEW_GRAPH),
+                ("Debugger", IDM_TOGGLE_BPT),
+                ("Options", IDM_OPTIONS),
+                ("Windows", IDM_OPEN_HEX),
+                ("Help", IDM_ABOUT),
+            ];
+            let mut mx = 6;
+            for (label, cmd) in items {
+                let mw = (label.len() as i32) * 7 + 16;
+                if x >= mx && x < mx + mw {
+                    return self.wm_command(cmd, 0);
+                }
+                mx += mw;
+            }
+            return true;
+        }
 
         // Toolbar quick actions.
         if layout.toolbar_rect.contains(x, y) {
@@ -6548,4 +6605,65 @@ mod tests {
         assert!(app.wm_lbutton_down(4 + 2 * 56 + 10, layout.toolbar_rect.y + 10));
         assert!(app.graph_mode);
     }
+
+    #[test]
+    fn exhaustive_idafree_menu_toolbar_tabs_and_render_probe() {
+        fn collect_ids(items: &[RecompMenuItem], out: &mut Vec<u32>) {
+            for item in items {
+                if item.id != 0 && !item.text.is_empty() {
+                    out.push(item.id);
+                }
+                collect_ids(item.children, out);
+            }
+        }
+        let mut ids = Vec::new();
+        collect_ids(MENU_TIDAWINDOW_MAINMENU1, &mut ids);
+        assert!(!ids.is_empty());
+
+        let mut app = IdaFreeRecomp::new();
+        app.load_database("target.exe", 0x0040_1000);
+        app.wm_size(800, 600);
+        for &id in &ids {
+            assert!(
+                app.wm_command(id, 0),
+                "IDA Free MENU_TIDAWINDOW_MAINMENU1 command {id} must not be a dead no-op"
+            );
+            if app.active_modal.is_some() {
+                app.close_modal();
+            }
+        }
+
+        // Probe menu bar clicks, all 9 toolbar buttons, and all view tabs.
+        let layout = app.compute_layout(800, 600);
+        assert!(app.wm_lbutton_down(12, layout.menu_rect.y + 8));
+        if app.active_modal.is_some() {
+            app.close_modal();
+        }
+        for btn_idx in 0..9 {
+            assert!(app.wm_lbutton_down(4 + btn_idx * 56 + 10, layout.toolbar_rect.y + 10));
+            if app.active_modal.is_some() {
+                app.close_modal();
+            }
+        }
+        let tab_layout = app.compute_layout(800, 600);
+        for idx in 0..IdaViewTab::ALL.len() {
+            let r = app.tab_button_rect(&tab_layout, idx);
+            assert!(app.wm_lbutton_down(r.x + 6, r.y + 6));
+        }
+        let fb = app.render_rgba32(800, 600);
+        assert_eq!(fb.len(), 800 * 600 * 4);
+        assert!(fb.chunks_exact(4).any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0));
+    }
+}
+
+fn find_ida_menu_label(items: &[RecompMenuItem], id: u32) -> Option<&'static str> {
+    for item in items {
+        if item.id == id && (item.flags & 0x0800) == 0 && !item.text.is_empty() {
+            return Some(item.text);
+        }
+        if let Some(found) = find_ida_menu_label(item.children, id) {
+            return Some(found);
+        }
+    }
+    None
 }

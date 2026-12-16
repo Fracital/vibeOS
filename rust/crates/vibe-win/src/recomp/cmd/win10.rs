@@ -773,6 +773,86 @@ struct LocalScope {
     delayed_expansion: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Win10Process {
+    image_name: String,
+    pid: u32,
+    session_name: String,
+    session_num: u32,
+    mem_kb: u64,
+}
+
+#[derive(Clone, Debug)]
+struct Win10AdapterState {
+    name: String,
+    description: String,
+    mac_address: String,
+    dhcp_enabled: bool,
+    ipv6_link_local: String,
+    ipv4_address: String,
+    subnet_mask: String,
+    default_gateway: String,
+    dhcp_server: String,
+    dns_server: String,
+    ipv4_released: bool,
+}
+
+impl Default for Win10AdapterState {
+    fn default() -> Self {
+        Self {
+            name: "Ethernet".to_string(),
+            description: "Intel(R) PRO/1000 MT Desktop Adapter".to_string(),
+            mac_address: "00-15-5D-10-00-01".to_string(),
+            dhcp_enabled: true,
+            ipv6_link_local: "fe80::1776:3592:abcd:ef01%12".to_string(),
+            ipv4_address: "192.168.1.110".to_string(),
+            subnet_mask: "255.255.255.0".to_string(),
+            default_gateway: "192.168.1.1".to_string(),
+            dhcp_server: "192.168.1.1".to_string(),
+            dns_server: "192.168.1.1".to_string(),
+            ipv4_released: false,
+        }
+    }
+}
+
+fn default_win10_processes() -> Vec<Win10Process> {
+    [
+        ("System Idle Process", 0, "Services", 0, 8),
+        ("System", 4, "Services", 0, 148),
+        ("smss.exe", 344, "Services", 0, 1_120),
+        ("csrss.exe", 460, "Services", 0, 4_880),
+        ("wininit.exe", 540, "Services", 0, 5_120),
+        ("services.exe", 624, "Services", 0, 8_420),
+        ("lsass.exe", 648, "Services", 0, 13_640),
+        ("svchost.exe", 812, "Services", 0, 19_200),
+        ("dwm.exe", 1320, "Console", 1, 42_100),
+        ("explorer.exe", 2104, "Console", 1, 64_200),
+        ("cmd.exe", 3180, "Console", 1, 4_512),
+        ("notepad.exe", 3640, "Console", 1, 7_840),
+    ]
+    .into_iter()
+    .map(|(name, pid, sess, snum, mem_kb)| Win10Process {
+        image_name: name.to_string(),
+        pid,
+        session_name: sess.to_string(),
+        session_num: snum,
+        mem_kb,
+    })
+    .collect()
+}
+
+fn format_thousands_u64(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (idx, ch) in s.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
 /// Live Windows 10 `cmd.exe` (`10.0.17763.592`) command processor state machine.
 #[derive(Clone, Debug)]
 pub struct CmdWin10 {
@@ -798,6 +878,8 @@ pub struct CmdWin10 {
     date_str: String,
     time_str: String,
     cmd_cmdline: String,
+    processes: Vec<Win10Process>,
+    adapter: Win10AdapterState,
 }
 
 impl Default for CmdWin10 {
@@ -830,10 +912,13 @@ impl CmdWin10 {
             date_str: "Mon 12/14/2026".to_string(),
             time_str: "12:00:00.00".to_string(),
             cmd_cmdline: "\"C:\\Windows\\System32\\cmd.exe\"".to_string(),
+            processes: default_win10_processes(),
+            adapter: Win10AdapterState::default(),
         };
         for (k, v) in [
             ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
             ("COMPUTERNAME", "DESKTOP-WIN10"),
+            ("USERDOMAIN", "DESKTOP-WIN10"),
             ("HOMEDRIVE", "C:"),
             ("HOMEPATH", "\\Users\\user"),
             ("OS", "Windows_NT"),
@@ -1384,54 +1469,32 @@ impl CmdWin10 {
                 self.last_ret_code = 0;
                 return;
             }
-            "WHOAMI" => {
-                let host = self
-                    .get_env("COMPUTERNAME")
-                    .unwrap_or_else(|| "VIBEOS-WIN10".to_string())
-                    .to_ascii_lowercase();
-                let user = self
-                    .get_env("USERNAME")
-                    .unwrap_or_else(|| "Darcy Reed".to_string())
-                    .to_ascii_lowercase();
-                out.stdout.push_str(&format!("{host}\\{user}\r\n"));
-                self.last_ret_code = 0;
+            "WHOAMI" | "WHOAMI.EXE" => {
+                self.cmd_whoami(rest, out);
                 return;
             }
-            "HOSTNAME" => {
+            "HOSTNAME" | "HOSTNAME.EXE" => {
                 let host = self
                     .get_env("COMPUTERNAME")
-                    .unwrap_or_else(|| "VIBEOS-WIN10".to_string());
+                    .unwrap_or_else(|| "DESKTOP-WIN10".to_string());
                 out.stdout.push_str(&format!("{host}\r\n"));
                 self.last_ret_code = 0;
                 return;
             }
-            "TASKLIST" => {
-                out.stdout.push_str(concat!(
-                    "Image Name                     PID Session Name        Session#    Mem Usage\r\n",
-                    "========================= ======== ================ =========== ============\r\n",
-                    "System Idle Process              0 Services                   0          8 K\r\n",
-                    "System                           4 Services                   0        148 K\r\n",
-                    "explorer.exe                  2104 Console                    1     64,200 K\r\n",
-                    "cmd.exe                       3180 Console                    1      4,512 K\r\n",
-                ));
-                self.last_ret_code = 0;
+            "IPCONFIG" | "IPCONFIG.EXE" => {
+                self.cmd_ipconfig(rest, out);
                 return;
             }
-            "HELP" => {
-                out.stdout.push_str(concat!(
-                    "For more information on a specific command, type HELP command-name\r\n",
-                    "CD             Displays the name of or changes the current directory.\r\n",
-                    "CLS            Clears the screen.\r\n",
-                    "DIR            Displays a list of files and subdirectories in a directory.\r\n",
-                    "ECHO           Displays messages, or turns command echoing on or off.\r\n",
-                    "EXIT           Quits the CMD.EXE program (command interpreter).\r\n",
-                    "HELP           Provides Help information for Windows commands.\r\n",
-                    "HOSTNAME       Prints the name of the current host.\r\n",
-                    "TASKLIST       Displays all currently running tasks including services.\r\n",
-                    "VER            Displays the Windows version.\r\n",
-                    "WHOAMI         Displays user, group and privileges information.\r\n",
-                ));
-                self.last_ret_code = 0;
+            "TASKLIST" | "TASKLIST.EXE" => {
+                self.cmd_tasklist(rest, out);
+                return;
+            }
+            "TASKKILL" | "TASKKILL.EXE" => {
+                self.cmd_taskkill(rest, out);
+                return;
+            }
+            "HELP" | "HELP.EXE" => {
+                self.cmd_help(rest, out);
                 return;
             }
             _ => {}
@@ -1442,6 +1505,350 @@ impl CmdWin10 {
             verb
         ));
         self.last_ret_code = 9009;
+    }
+
+    fn cmd_whoami(&mut self, rest: &str, out: &mut CmdOutput) {
+        let domain = self
+            .get_env("USERDOMAIN")
+            .or_else(|| self.get_env("COMPUTERNAME"))
+            .unwrap_or_else(|| "DESKTOP-WIN10".to_string())
+            .to_ascii_lowercase();
+        let user = self
+            .get_env("USERNAME")
+            .unwrap_or_else(|| "user".to_string())
+            .to_ascii_lowercase();
+        let qualified = format!("{domain}\\{user}");
+        let args = tokenize_args(rest);
+        if args
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case("/USER") || a.eq_ignore_ascii_case("/ALL"))
+        {
+            out.stdout.push_str(
+                "\r\nUSER INFORMATION\r\n----------------\r\n\r\n\
+                 User Name                    SID\r\n\
+                 ============================ ============================================\r\n",
+            );
+            out.stdout.push_str(&format!(
+                "{qualified:<28} S-1-5-21-1234567890-1234567890-1234567890-1001\r\n"
+            ));
+            self.last_ret_code = 0;
+            return;
+        }
+        out.stdout.push_str(&format!("{qualified}\r\n"));
+        self.last_ret_code = 0;
+    }
+
+    fn cmd_ipconfig(&mut self, rest: &str, out: &mut CmdOutput) {
+        let args = tokenize_args(rest);
+        let mut show_all = false;
+        let mut do_release = false;
+        let mut do_renew = false;
+        let mut do_flushdns = false;
+        for arg in &args {
+            match arg.to_ascii_uppercase().as_str() {
+                "/ALL" => show_all = true,
+                "/RELEASE" => do_release = true,
+                "/RENEW" => do_renew = true,
+                "/FLUSHDNS" => do_flushdns = true,
+                _ => {}
+            }
+        }
+        if do_flushdns {
+            out.stdout.push_str(
+                "\r\nWindows IP Configuration\r\n\r\n\
+                 Successfully flushed the DNS Resolver Cache.\r\n",
+            );
+            self.last_ret_code = 0;
+            return;
+        }
+        if do_release {
+            self.adapter.ipv4_released = true;
+        } else if do_renew {
+            self.adapter.ipv4_released = false;
+        }
+        let host = self
+            .get_env("COMPUTERNAME")
+            .unwrap_or_else(|| "DESKTOP-WIN10".to_string());
+        out.stdout.push_str("\r\nWindows IP Configuration\r\n\r\n");
+        if show_all {
+            out.stdout.push_str(&format!(
+                "   Host Name . . . . . . . . . . . . : {host}\r\n\
+                 \x20  Primary Dns Suffix  . . . . . . . : \r\n\
+                 \x20  Node Type . . . . . . . . . . . . : Hybrid\r\n\
+                 \x20  IP Routing Enabled. . . . . . . . : No\r\n\
+                 \x20  WINS Proxy Enabled. . . . . . . . : No\r\n\r\n"
+            ));
+        }
+        out.stdout
+            .push_str(&format!("Ethernet adapter {}:\r\n\r\n", self.adapter.name));
+        out.stdout
+            .push_str("   Connection-specific DNS Suffix  . : \r\n");
+        if show_all {
+            out.stdout.push_str(&format!(
+                "   Description . . . . . . . . . . . : {}\r\n\
+                 \x20  Physical Address. . . . . . . . . : {}\r\n\
+                 \x20  DHCP Enabled. . . . . . . . . . . : {}\r\n",
+                self.adapter.description,
+                self.adapter.mac_address,
+                if self.adapter.dhcp_enabled { "Yes" } else { "No" }
+            ));
+        }
+        out.stdout.push_str(&format!(
+            "   Link-local IPv6 Address . . . . . : {}\r\n",
+            self.adapter.ipv6_link_local
+        ));
+        if !self.adapter.ipv4_released {
+            out.stdout.push_str(&format!(
+                "   IPv4 Address. . . . . . . . . . . : {}\r\n\
+                 \x20  Subnet Mask . . . . . . . . . . . : {}\r\n\
+                 \x20  Default Gateway . . . . . . . . . : {}\r\n",
+                self.adapter.ipv4_address,
+                self.adapter.subnet_mask,
+                self.adapter.default_gateway
+            ));
+            if show_all {
+                out.stdout.push_str(&format!(
+                    "   DHCP Server . . . . . . . . . . . : {}\r\n\
+                     \x20  DNS Servers . . . . . . . . . . . : {}\r\n",
+                    self.adapter.dhcp_server, self.adapter.dns_server
+                ));
+            }
+        } else {
+            out.stdout
+                .push_str("   Default Gateway . . . . . . . . . : \r\n");
+        }
+        self.last_ret_code = 0;
+    }
+
+    fn cmd_tasklist(&mut self, rest: &str, out: &mut CmdOutput) {
+        let args = tokenize_args(rest);
+        let mut fmt = "TABLE";
+        let mut no_header = false;
+        let mut filter_image: Option<String> = None;
+        let mut filter_pid: Option<u32> = None;
+        let mut i = 0usize;
+        while i < args.len() {
+            let up = args[i].to_ascii_uppercase();
+            if up == "/NH" {
+                no_header = true;
+                i += 1;
+            } else if up == "/FO" && i + 1 < args.len() {
+                match args[i + 1].to_ascii_uppercase().as_str() {
+                    "TABLE" => fmt = "TABLE",
+                    "CSV" => fmt = "CSV",
+                    "LIST" => fmt = "LIST",
+                    other => {
+                        out.stderr.push_str(&format!(
+                            "ERROR: Invalid argument/option - '{other}'.\r\n"
+                        ));
+                        self.last_ret_code = 1;
+                        return;
+                    }
+                }
+                i += 2;
+            } else if up == "/FI" && i + 1 < args.len() {
+                let parts: Vec<&str> = args[i + 1].split_whitespace().collect();
+                if parts.len() >= 3 && parts[1].eq_ignore_ascii_case("EQ") {
+                    let key = parts[0].to_ascii_uppercase();
+                    let val = parts[2..].join(" ");
+                    if key == "IMAGENAME" {
+                        filter_image = Some(val);
+                    } else if key == "PID" {
+                        filter_pid = val.parse::<u32>().ok();
+                    }
+                }
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        let matched: Vec<&Win10Process> = self
+            .processes
+            .iter()
+            .filter(|p| {
+                if let Some(ref img) = filter_image {
+                    if !wildcard_match(img, &p.image_name) {
+                        return false;
+                    }
+                }
+                if let Some(pid) = filter_pid {
+                    if p.pid != pid {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+        if matched.is_empty() {
+            out.stdout.push_str(
+                "INFO: No tasks are running which match the specified criteria.\r\n",
+            );
+            self.last_ret_code = 0;
+            return;
+        }
+        match fmt {
+            "CSV" => {
+                if !no_header {
+                    out.stdout.push_str(
+                        "\"Image Name\",\"PID\",\"Session Name\",\"Session#\",\"Mem Usage\"\r\n",
+                    );
+                }
+                for p in matched {
+                    let mem = format!("{} K", format_thousands_u64(p.mem_kb));
+                    out.stdout.push_str(&format!(
+                        "\"{}\",\"{}\",\"{}\",\"{}\",\"{}\"\r\n",
+                        p.image_name, p.pid, p.session_name, p.session_num, mem
+                    ));
+                }
+            }
+            "LIST" => {
+                for p in matched {
+                    let mem = format!("{} K", format_thousands_u64(p.mem_kb));
+                    out.stdout.push_str(&format!(
+                        "\r\nImage Name:   {}\r\nPID:          {}\r\nSession Name: {}\r\nSession#:     {}\r\nMem Usage:    {}\r\n",
+                        p.image_name, p.pid, p.session_name, p.session_num, mem
+                    ));
+                }
+            }
+            _ => {
+                if !no_header {
+                    out.stdout.push_str(
+                        "\r\nImage Name                     PID Session Name        Session#    Mem Usage\r\n\
+                         ========================= ======== ================ =========== ============\r\n",
+                    );
+                }
+                for p in matched {
+                    let mem = format!("{} K", format_thousands_u64(p.mem_kb));
+                    out.stdout.push_str(&format!(
+                        "{:<25} {:>8} {:<16} {:>11} {:>12}\r\n",
+                        p.image_name, p.pid, p.session_name, p.session_num, mem
+                    ));
+                }
+            }
+        }
+        self.last_ret_code = 0;
+    }
+
+    fn cmd_taskkill(&mut self, rest: &str, out: &mut CmdOutput) {
+        let args = tokenize_args(rest);
+        let mut target_pid: Option<u32> = None;
+        let mut target_im: Option<String> = None;
+        let mut i = 0usize;
+        while i < args.len() {
+            let up = args[i].to_ascii_uppercase();
+            if up == "/PID" && i + 1 < args.len() {
+                target_pid = args[i + 1].parse::<u32>().ok();
+                i += 2;
+            } else if up == "/IM" && i + 1 < args.len() {
+                target_im = Some(args[i + 1].clone());
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        if target_pid.is_none() && target_im.is_none() {
+            out.stderr
+                .push_str("ERROR: Invalid syntax. Specify /PID or /IM.\r\n");
+            self.last_ret_code = 1;
+            return;
+        }
+        let mut killed = Vec::new();
+        let mut denied = false;
+        self.processes.retain(|p| {
+            let hit = target_pid.map(|pid| p.pid == pid).unwrap_or(false)
+                || target_im
+                    .as_ref()
+                    .map(|im| wildcard_match(im, &p.image_name))
+                    .unwrap_or(false);
+            if hit {
+                if p.pid <= 4 {
+                    denied = true;
+                    true
+                } else {
+                    killed.push((p.image_name.clone(), p.pid));
+                    false
+                }
+            } else {
+                true
+            }
+        });
+        if denied {
+            out.stderr.push_str("ERROR: Access is denied.\r\n");
+            self.last_ret_code = 1;
+            return;
+        }
+        if killed.is_empty() {
+            out.stderr.push_str("ERROR: The process was not found.\r\n");
+            self.last_ret_code = 128;
+            return;
+        }
+        for (name, pid) in killed {
+            out.stdout.push_str(&format!(
+                "SUCCESS: Terminated process \"{name}\" with PID {pid}.\r\n"
+            ));
+        }
+        self.last_ret_code = 0;
+    }
+
+    fn cmd_help(&mut self, rest: &str, out: &mut CmdOutput) {
+        const HELP_TABLE: &[(&str, &str)] = &[
+            ("ASSOC", "Displays or modifies file extension associations."),
+            ("CD", "Displays the name of or changes the current directory."),
+            ("CLS", "Clears the screen."),
+            ("COLOR", "Sets the default console foreground and background colors."),
+            ("COPY", "Copies one or more files to another location."),
+            ("DATE", "Displays or sets the date."),
+            ("DEL", "Deletes one or more files."),
+            ("DIR", "Displays a list of files and subdirectories in a directory."),
+            ("ECHO", "Displays messages, or turns command echoing on or off."),
+            ("EXIT", "Quits the CMD.EXE program (command interpreter)."),
+            ("FIND", "Searches for a text string in a file or files."),
+            ("FTYPE", "Displays or modifies file types used in file extension associations."),
+            ("HELP", "Provides Help information for Windows commands."),
+            ("HOSTNAME", "Prints the name of the current host."),
+            ("IPCONFIG", "Displays Windows IP network configuration."),
+            ("MKDIR", "Creates a directory."),
+            ("MKLINK", "Creates Symbolic Links and Hard Links."),
+            ("MOVE", "Moves one or more files from one directory to another directory."),
+            ("PATH", "Displays or sets a search path for executable files."),
+            ("POPD", "Restores the previous value of the current directory saved by PUSHD."),
+            ("PROMPT", "Changes the Windows command prompt."),
+            ("PUSHD", "Saves the current directory then changes it."),
+            ("REN", "Renames a file or files."),
+            ("RMDIR", "Removes a directory."),
+            ("SET", "Displays, sets, or removes Windows environment variables."),
+            ("SORT", "Sorts input."),
+            ("TASKKILL", "Terminates tasks by process id (PID) or image name."),
+            ("TASKLIST", "Displays all currently running tasks including services."),
+            ("TIME", "Displays or sets the system time."),
+            ("TITLE", "Sets the window title for a CMD.EXE session."),
+            ("TYPE", "Displays the contents of a text file."),
+            ("VER", "Displays the Windows version."),
+            ("VOL", "Displays a disk volume label and serial number."),
+            ("WHOAMI", "Displays user, group and privileges information."),
+        ];
+        let topic = rest.trim();
+        if topic.is_empty() {
+            out.stdout.push_str(
+                "For more information on a specific command, type HELP command-name\r\n",
+            );
+            for (name, desc) in HELP_TABLE {
+                out.stdout.push_str(&format!("{name:<15}{desc}\r\n"));
+            }
+            self.last_ret_code = 0;
+            return;
+        }
+        for (name, desc) in HELP_TABLE {
+            if name.eq_ignore_ascii_case(topic) {
+                out.stdout.push_str(&format!("{desc}\r\n"));
+                self.last_ret_code = 0;
+                return;
+            }
+        }
+        out.stderr.push_str(&format!(
+            "This command is not supported by the help utility.  Try \"{topic} /?\".\r\n"
+        ));
+        self.last_ret_code = 1;
     }
 
     fn cmd_echo(&mut self, full: &str, rest: &str, out: &mut CmdOutput) {
@@ -3916,5 +4323,40 @@ exit /b 7
         assert_eq!(res.exit_code, 7);
         assert_eq!(res.stdout, "hi vida\r\nnext win10\r\n");
         assert!(!cmd.exited);
+    }
+
+    #[test]
+    fn win10_real_exe_parity_prompt_ver_whoami_ipconfig_taskkill_color_title() {
+        let mut cmd = CmdWin10::new();
+        assert_eq!(cmd.cwd, "C:\\Users\\user");
+        assert_eq!(cmd.render_prompt(), "C:\\Users\\user>");
+        assert!(cmd.execute_line("ver").stdout.contains("10.0.17763.592"));
+
+        let who = cmd.execute_line("whoami");
+        assert_eq!(who.exit_code, 0);
+        assert_eq!(who.stdout, "desktop-win10\\user\r\n");
+        assert!(!who.stdout.to_ascii_lowercase().contains("darcy"));
+        assert!(cmd.execute_line("whoami /user").stdout.contains("S-1-5-21-"));
+        assert_eq!(cmd.execute_line("hostname").stdout, "DESKTOP-WIN10\r\n");
+
+        assert!(cmd.execute_line("ipconfig").stdout.contains("192.168.1.110"));
+        assert!(cmd.execute_line("ipconfig /all").stdout.contains("00-15-5D-10-00-01"));
+        assert!(!cmd.execute_line("ipconfig /release").stdout.contains("192.168.1.110"));
+        assert!(cmd.execute_line("ipconfig /renew").stdout.contains("192.168.1.110"));
+        assert!(cmd.execute_line("ipconfig /flushdns").stdout.contains("Successfully flushed"));
+
+        assert!(cmd.execute_line("tasklist /FO CSV /NH").stdout.contains("\"notepad.exe\""));
+        let tk = cmd.execute_line("taskkill /IM notepad.exe /F");
+        assert_eq!(tk.exit_code, 0);
+        assert!(tk.stdout.contains("SUCCESS: Terminated process \"notepad.exe\""));
+        assert!(cmd.execute_line("tasklist /FI \"IMAGENAME eq notepad.exe\"").stdout.contains("No tasks are running"));
+        assert_eq!(cmd.execute_line("taskkill /PID 4").exit_code, 1);
+
+        assert_eq!(cmd.execute_line("color 0E").exit_code, 0);
+        assert_eq!(cmd.color, 0x0E);
+        assert_eq!(cmd.execute_line("title Win10 Console").exit_code, 0);
+        assert_eq!(cmd.title, "Win10 Console");
+        assert!(cmd.execute_line("help dir").stdout.contains("Displays a list"));
+        assert!(cmd.execute_line("help").stdout.contains("IPCONFIG"));
     }
 }

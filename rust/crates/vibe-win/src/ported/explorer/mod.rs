@@ -486,4 +486,30 @@ mod tests {
         rogue_program_file_dlg_proc(&mut rogue, WM_COMMAND, IDC_RENAME as usize, 0);
         assert!(rogue.renamed && rogue.dismissed);
     }
+
+    #[test]
+    fn shell_browser_sorts_size_numerically_and_dates_chronologically() {
+        let mut browser = CShellBrowser::new(0x300, "C:\\Windows");
+        browser.set_rows(vec![
+            ShellFolderRow::file("big.bin", "2.5 MB", "BIN File", "01/05/2025 09:00 AM", "bin"),
+            ShellFolderRow::file("small.txt", "900 B", "Text Document", "12/14/2026 04:15 AM", "txt"),
+            ShellFolderRow::file("mid.exe", "12 KB", "Application", "06/10/2025 02:30 PM", "exe"),
+            ShellFolderRow::folder("System32", "12/14/2026 03:00 AM", "folder"),
+        ]);
+
+        // Column 1 is Size in FileSystem view: folders stay first, files sort 900 B < 12 KB < 2.5 MB.
+        browser.sort_by_column(1);
+        let names_asc: Vec<&str> = browser.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names_asc, vec!["System32", "small.txt", "mid.exe", "big.bin"]);
+
+        // Clicking column 1 again reverses to descending: 2.5 MB > 12 KB > 900 B.
+        browser.sort_by_column(1);
+        let names_desc: Vec<&str> = browser.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names_desc, vec!["System32", "big.bin", "mid.exe", "small.txt"]);
+
+        // Column 3 is Date Modified: chronological order 01/05/2025 < 06/10/2025 < 12/14/2026.
+        browser.sort_by_column(3);
+        let by_date: Vec<&str> = browser.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(by_date, vec!["System32", "big.bin", "mid.exe", "small.txt"]);
+    }
 }

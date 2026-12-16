@@ -899,6 +899,8 @@ pub struct Win10NotepadRecomp {
     pub last_help_url: Option<&'static str>,
     pub exit_requested: bool,
     pub last_command: Option<u32>,
+    sel_anchor: usize,
+    menu_state: super::ClassicMenuState,
     undo_snapshot: Option<UndoSnapshot>,
     active_dialog: Option<RecompDialogTree>,
     next_dialog_hwnd: u32,
@@ -995,6 +997,8 @@ impl Win10NotepadRecomp {
             last_help_url: None,
             exit_requested: false,
             last_command: None,
+            sel_anchor: 0,
+            menu_state: super::ClassicMenuState::default(),
             undo_snapshot: None,
             active_dialog: None,
             next_dialog_hwnd: root_hwnd + 0x100,
@@ -1048,6 +1052,15 @@ impl Win10NotepadRecomp {
         fmt.replace("%1", name)
     }
 
+    fn update_title(&mut self) {
+        let base = Self::format_title(&self.filename);
+        self.title = if self.modified {
+            format!("*{base}")
+        } else {
+            base
+        };
+    }
+
     pub fn text(&self) -> &str {
         &self.edit_hwnd.text
     }
@@ -1059,7 +1072,9 @@ impl Win10NotepadRecomp {
         let len = self.edit_hwnd.text.len();
         self.sel_start = len;
         self.sel_end = len;
+        self.sel_anchor = len;
         self.modified = true;
+        self.update_title();
         self.update_status_bar();
     }
 
@@ -1069,10 +1084,11 @@ impl Win10NotepadRecomp {
         self.line_ending = LineEndingMode::detect(&self.edit_hwnd.text);
         self.sel_start = 0;
         self.sel_end = 0;
+        self.sel_anchor = 0;
         self.modified = false;
         self.undo_snapshot = None;
         self.status_parts[0].clear();
-        self.title = Self::format_title(&self.filename);
+        self.update_title();
         self.update_status_bar();
     }
 
@@ -1080,9 +1096,72 @@ impl Win10NotepadRecomp {
         let len = self.edit_hwnd.text.len();
         let s = start.min(len);
         let e = end.min(len);
+        self.sel_anchor = s;
         self.sel_start = s.min(e);
         self.sel_end = s.max(e);
         self.update_status_bar();
+    }
+
+    pub fn active_menu(&self) -> Option<usize> {
+        self.menu_state.active_menu
+    }
+
+    pub fn hovered_menu(&self) -> Option<usize> {
+        self.menu_state.hovered_menu
+    }
+
+    pub fn hovered_dropdown_item(&self) -> Option<usize> {
+        self.menu_state.hovered_dropdown_item
+    }
+
+    fn disabled_menu_ids(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        let has_sel = self.sel_start < self.sel_end;
+        if self.undo_snapshot.is_none() {
+            out.push(IDM_UNDO);
+        }
+        if !has_sel {
+            out.push(IDM_CUT);
+            out.push(IDM_COPY);
+            out.push(IDM_DELETE);
+            out.push(IDM_SEARCH_BING);
+        }
+        if self.clipboard.is_empty() {
+            out.push(IDM_PASTE);
+        }
+        if self.edit_hwnd.text.is_empty() {
+            out.push(IDM_FIND);
+            out.push(IDM_FINDNEXT);
+        }
+        if self.word_wrap {
+            out.push(IDM_GOTO);
+        }
+        out
+    }
+
+    fn checked_menu_ids(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        if self.word_wrap {
+            out.push(IDM_WORDWRAP);
+        }
+        if self.status_bar_visible {
+            out.push(IDM_STATUSBAR);
+        }
+        out
+    }
+
+    pub fn handle_mouse_move(&mut self, x: i32, y: i32, width: u32) -> bool {
+        let disabled = self.disabled_menu_ids();
+        super::classic_menu_mouse_move(&mut self.menu_state, MENU_MAIN, &disabled, width, x, y)
+    }
+
+    pub fn handle_mouse_down(&mut self, x: i32, y: i32, width: u32) -> bool {
+        let disabled = self.disabled_menu_ids();
+        match super::classic_menu_mouse_down(&mut self.menu_state, MENU_MAIN, &disabled, width, x, y) {
+            super::ClassicMenuAction::Command(cmd) => self.wm_command(cmd),
+            super::ClassicMenuAction::MenuOpened(_) | super::ClassicMenuAction::MenuClosed => true,
+            super::ClassicMenuAction::None => false,
+        }
     }
 
     pub fn caret_line_col(&self) -> (usize, usize) {
@@ -1281,12 +1360,13 @@ impl Win10NotepadRecomp {
                 self.edit_hwnd.text.clear();
                 self.sel_start = 0;
                 self.sel_end = 0;
+                self.sel_anchor = 0;
                 self.modified = false;
                 self.line_ending = LineEndingMode::Crlf;
                 self.status_parts[0].clear();
                 let untitled = load_string(4).unwrap_or("Untitled");
                 self.filename = untitled.to_string();
-                self.title = Self::format_title(untitled);
+                self.update_title();
                 self.update_status_bar();
                 true
             }
@@ -1297,6 +1377,7 @@ impl Win10NotepadRecomp {
             IDM_SAVE | IDM_SAVEAS => {
                 self.last_saved_text = Some(self.edit_hwnd.text.clone());
                 self.modified = false;
+                self.update_title();
                 true
             }
             IDM_PAGESETUP => {
@@ -1321,8 +1402,10 @@ impl Win10NotepadRecomp {
                     self.edit_hwnd.text = prev.text;
                     self.sel_start = prev.sel_start;
                     self.sel_end = prev.sel_end;
+                    self.sel_anchor = prev.sel_start;
                     self.undo_snapshot = Some(cur);
                     self.modified = true;
+                    self.update_title();
                     self.update_status_bar();
                 }
                 true
@@ -1333,7 +1416,9 @@ impl Win10NotepadRecomp {
                     self.clipboard = self.edit_hwnd.text[self.sel_start..self.sel_end].to_string();
                     self.edit_hwnd.text.replace_range(self.sel_start..self.sel_end, "");
                     self.sel_end = self.sel_start;
+                    self.sel_anchor = self.sel_start;
                     self.modified = true;
+                    self.update_title();
                     self.update_status_bar();
                 }
                 true
@@ -1354,7 +1439,9 @@ impl Win10NotepadRecomp {
                     let pos = self.sel_start + clip.len();
                     self.sel_start = pos;
                     self.sel_end = pos;
+                    self.sel_anchor = pos;
                     self.modified = true;
+                    self.update_title();
                     self.update_status_bar();
                 }
                 true
@@ -1364,7 +1451,9 @@ impl Win10NotepadRecomp {
                     self.push_undo();
                     self.edit_hwnd.text.replace_range(self.sel_start..self.sel_end, "");
                     self.sel_end = self.sel_start;
+                    self.sel_anchor = self.sel_start;
                     self.modified = true;
+                    self.update_title();
                     self.update_status_bar();
                 }
                 true
@@ -1397,7 +1486,9 @@ impl Win10NotepadRecomp {
                         let pos = self.sel_start + repl.len();
                         self.sel_start = pos;
                         self.sel_end = pos;
+                        self.sel_anchor = pos;
                         self.modified = true;
+                        self.update_title();
                         self.update_status_bar();
                     }
                     self.find_next();
@@ -1413,6 +1504,7 @@ impl Win10NotepadRecomp {
             IDM_SELECTALL => {
                 self.sel_start = 0;
                 self.sel_end = self.edit_hwnd.text.len();
+                self.sel_anchor = 0;
                 self.update_status_bar();
                 true
             }
@@ -1425,7 +1517,9 @@ impl Win10NotepadRecomp {
                 let pos = self.sel_start + stamp.len();
                 self.sel_start = pos;
                 self.sel_end = pos;
+                self.sel_anchor = pos;
                 self.modified = true;
+                self.update_title();
                 self.update_status_bar();
                 true
             }
@@ -1532,6 +1626,46 @@ impl Win10NotepadRecomp {
         false
     }
 
+    /// Searches backward for `search_query` (wrapping if `wrap_around` is set).
+    pub fn find_prev(&mut self) -> bool {
+        let prev_dir = self.search_reverse;
+        self.search_reverse = true;
+        let found = self.find_next();
+        self.search_reverse = prev_dir;
+        found
+    }
+
+    /// Replaces every occurrence of `search_query` with `replace_text` in a single undo step.
+    pub fn replace_all(&mut self) -> usize {
+        if self.search_query.is_empty() {
+            return 0;
+        }
+        let src = &self.edit_hwnd.text;
+        let query = &self.search_query;
+        let repl = &self.replace_text;
+        let mut out = String::with_capacity(src.len());
+        let mut count = 0usize;
+        let mut pos = 0usize;
+        while let Some(rel) = find_first(&src[pos..], query, self.match_case) {
+            out.push_str(&src[pos..pos + rel]);
+            out.push_str(repl);
+            pos += rel + query.len();
+            count += 1;
+        }
+        out.push_str(&src[pos..]);
+        if count > 0 {
+            self.push_undo();
+            self.edit_hwnd.text = out;
+            self.sel_start = 0;
+            self.sel_end = 0;
+            self.sel_anchor = 0;
+            self.modified = true;
+            self.update_title();
+            self.update_status_bar();
+        }
+        count
+    }
+
     /// Translates a Win32 accelerator key using `ACCEL_GLOBALACC` first, then `ACCEL_MAINACC`
     /// (matching `_WinMain@16` message loop priority).
     pub fn translate_accelerator(&self, virt: u16, key: u16) -> Option<u16> {
@@ -1557,18 +1691,24 @@ impl Win10NotepadRecomp {
         let pos = start + ins.len();
         self.sel_start = pos;
         self.sel_end = pos;
+        self.sel_anchor = pos;
         self.modified = true;
+        self.update_title();
         self.update_status_bar();
         true
     }
 
     /// Handles Win32 virtual key presses (`VK_*`) with Ctrl/Shift modifiers.
-    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, _shift: bool) -> bool {
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
         const VK_BACK: u16 = 0x08;
         const VK_RETURN: u16 = 0x0D;
         const VK_ESCAPE: u16 = 0x1B;
+        const VK_END: u16 = 0x23;
+        const VK_HOME: u16 = 0x24;
         const VK_LEFT: u16 = 0x25;
+        const VK_UP: u16 = 0x26;
         const VK_RIGHT: u16 = 0x27;
+        const VK_DOWN: u16 = 0x28;
         const VK_DELETE: u16 = 0x2E;
         const VK_F3: u16 = 0x72;
         const VK_F5: u16 = 0x74;
@@ -1578,12 +1718,30 @@ impl Win10NotepadRecomp {
                 self.close_dialog();
                 return true;
             }
+            if self.menu_state.active_menu.is_some() {
+                self.menu_state.active_menu = None;
+                self.menu_state.hovered_dropdown_item = None;
+                return true;
+            }
             return false;
         }
+        let move_caret = |np: &mut Self, target: usize, extend: bool| {
+            let t = target.min(np.edit_hwnd.text.len());
+            if extend {
+                let anchor = np.sel_anchor.min(np.edit_hwnd.text.len());
+                np.sel_start = anchor.min(t);
+                np.sel_end = anchor.max(t);
+                np.update_status_bar();
+            } else {
+                np.set_selection(t, t);
+            }
+        };
         if ctrl {
-            return match vk {
+            let norm = if (0x61..=0x7A).contains(&vk) { vk - 32 } else { vk };
+            return match norm {
                 0x41 => self.wm_command(IDM_SELECTALL),
                 0x43 => self.wm_command(IDM_COPY),
+                0x45 => self.wm_command(IDM_SEARCH_BING),
                 0x56 => self.wm_command(IDM_PASTE),
                 0x58 => self.wm_command(IDM_CUT),
                 0x5A => self.wm_command(IDM_UNDO),
@@ -1592,17 +1750,38 @@ impl Win10NotepadRecomp {
                 0x47 => self.wm_command(IDM_GOTO),
                 0x4E => self.wm_command(IDM_NEW),
                 0x4F => self.wm_command(IDM_OPEN),
+                0x53 if shift => self.wm_command(IDM_SAVEAS),
                 0x53 => self.wm_command(IDM_SAVE),
                 0x50 => self.wm_command(IDM_PRINT),
                 0xBB | 0x6B => self.wm_command(IDM_ZOOMIN),
                 0xBD | 0x6D => self.wm_command(IDM_ZOOMOUT),
                 0x30 | 0x60 => self.wm_command(IDM_ZOOMDEFAULT),
+                VK_HOME => {
+                    move_caret(self, 0, shift);
+                    true
+                }
+                VK_END => {
+                    let end = self.edit_hwnd.text.len();
+                    move_caret(self, end, shift);
+                    true
+                }
                 _ => false,
             };
         }
+        let caret = if self.sel_anchor == self.sel_start {
+            self.sel_end
+        } else {
+            self.sel_start
+        };
         match vk {
             VK_F5 => self.wm_command(IDM_TIMEDATE),
-            VK_F3 => self.wm_command(IDM_FINDNEXT),
+            VK_F3 => {
+                if shift {
+                    self.find_prev()
+                } else {
+                    self.wm_command(IDM_FINDNEXT)
+                }
+            }
             VK_RETURN => {
                 self.push_undo();
                 let eol = match self.line_ending {
@@ -1616,7 +1795,9 @@ impl Win10NotepadRecomp {
                 let pos = start + eol.len();
                 self.sel_start = pos;
                 self.sel_end = pos;
+                self.sel_anchor = pos;
                 self.modified = true;
+                self.update_title();
                 self.update_status_bar();
                 true
             }
@@ -1626,15 +1807,13 @@ impl Win10NotepadRecomp {
                 } else if self.sel_start > 0 {
                     self.push_undo();
                     let cur = self.sel_start.min(self.edit_hwnd.text.len());
-                    let prev = self.edit_hwnd.text[..cur]
-                        .char_indices()
-                        .next_back()
-                        .map(|(i, _)| i)
-                        .unwrap_or(0);
+                    let prev = super::prev_char_crlf(&self.edit_hwnd.text, cur);
                     self.edit_hwnd.text.replace_range(prev..cur, "");
                     self.sel_start = prev;
                     self.sel_end = prev;
+                    self.sel_anchor = prev;
                     self.modified = true;
+                    self.update_title();
                     self.update_status_bar();
                     true
                 } else {
@@ -1647,13 +1826,10 @@ impl Win10NotepadRecomp {
                 } else if self.sel_end < self.edit_hwnd.text.len() {
                     self.push_undo();
                     let cur = self.sel_end;
-                    let next = self.edit_hwnd.text[cur..]
-                        .chars()
-                        .next()
-                        .map(|c| cur + c.len_utf8())
-                        .unwrap_or(cur);
+                    let next = super::next_char_crlf(&self.edit_hwnd.text, cur);
                     self.edit_hwnd.text.replace_range(cur..next, "");
                     self.modified = true;
+                    self.update_title();
                     self.update_status_bar();
                     true
                 } else {
@@ -1661,22 +1837,41 @@ impl Win10NotepadRecomp {
                 }
             }
             VK_LEFT => {
-                let prev = self.edit_hwnd.text[..self.sel_start.min(self.edit_hwnd.text.len())]
-                    .char_indices()
-                    .next_back()
-                    .map(|(i, _)| i)
-                    .unwrap_or(0);
-                self.set_selection(prev, prev);
+                let target = if !shift && self.sel_start < self.sel_end {
+                    self.sel_start
+                } else {
+                    super::prev_char_crlf(&self.edit_hwnd.text, caret)
+                };
+                move_caret(self, target, shift);
                 true
             }
             VK_RIGHT => {
-                let cur = self.sel_end.min(self.edit_hwnd.text.len());
-                let next = self.edit_hwnd.text[cur..]
-                    .chars()
-                    .next()
-                    .map(|c| cur + c.len_utf8())
-                    .unwrap_or(cur);
-                self.set_selection(next, next);
+                let target = if !shift && self.sel_start < self.sel_end {
+                    self.sel_end
+                } else {
+                    super::next_char_crlf(&self.edit_hwnd.text, caret)
+                };
+                move_caret(self, target, shift);
+                true
+            }
+            VK_UP => {
+                let target = super::move_vertical_line(&self.edit_hwnd.text, caret, -1);
+                move_caret(self, target, shift);
+                true
+            }
+            VK_DOWN => {
+                let target = super::move_vertical_line(&self.edit_hwnd.text, caret, 1);
+                move_caret(self, target, shift);
+                true
+            }
+            VK_HOME => {
+                let target = super::line_start_byte(&self.edit_hwnd.text, caret);
+                move_caret(self, target, shift);
+                true
+            }
+            VK_END => {
+                let target = super::line_end_byte(&self.edit_hwnd.text, caret);
+                move_caret(self, target, shift);
                 true
             }
             _ => false,
@@ -1694,6 +1889,8 @@ impl Win10NotepadRecomp {
             self.status_parts[1].as_str(),
             enc_label,
         ];
+        let disabled = self.disabled_menu_ids();
+        let checked = self.checked_menu_ids();
         super::render_classic_notepad_rgba32(
             width,
             height,
@@ -1712,6 +1909,10 @@ impl Win10NotepadRecomp {
                 status_visible: self.statusbar_hwnd.visible,
                 status_left: &self.status_parts[2],
                 status_right_parts: &right_parts,
+                menu_items: MENU_MAIN,
+                menu_state: self.menu_state,
+                menu_disabled_ids: &disabled,
+                menu_checked_ids: &checked,
             },
         )
     }
@@ -1987,5 +2188,57 @@ mod tests {
         assert!(np.word_wrap);
         let wrapped = np.render_rgba32(560, 280);
         assert_ne!(unwrapped, wrapped, "Word Wrap toggle must change Win10 RGBA32 frame");
+    }
+
+    #[test]
+    fn win10_parity_dirty_star_title_menu_hover_dropdown_replace_all_and_shift_select() {
+        let mut np = Win10NotepadRecomp::default();
+        assert_eq!(np.title, "Untitled - Notepad");
+
+        // Typing sets modified and prefixes '*' to Win10 title; Save clears '*'.
+        assert!(np.handle_char('A'));
+        assert!(np.modified);
+        assert_eq!(np.title, "*Untitled - Notepad");
+        assert!(np.wm_command(IDM_SAVE));
+        assert!(!np.modified);
+        assert_eq!(np.title, "Untitled - Notepad");
+
+        // Open file, ReplaceAll marks dirty with '*', Undo reverts text.
+        np.open_document("report.txt", "foo one\r\nFOO two");
+        assert_eq!(np.title, "report.txt - Notepad");
+        np.search_query = "foo".to_string();
+        np.replace_text = "bar".to_string();
+        np.match_case = false;
+        assert_eq!(np.replace_all(), 2);
+        assert_eq!(np.text(), "bar one\r\nbar two");
+        assert_eq!(np.title, "*report.txt - Notepad");
+        assert!(np.wm_command(IDM_UNDO));
+        assert_eq!(np.text(), "foo one\r\nFOO two");
+
+        // Shift+F3 reverse search with wrap-around.
+        np.set_selection(0, 0);
+        assert!(np.handle_key_down(0x72, false, true));
+        assert_eq!((np.sel_start, np.sel_end), (9, 12));
+
+        // Menu bar hover and dropdown click rendering.
+        let base_fb = np.render_rgba32(560, 280);
+        assert!(np.handle_mouse_move(14, 10, 560));
+        assert_eq!(np.hovered_menu(), Some(0));
+        let hover_fb = np.render_rgba32(560, 280);
+        assert_ne!(base_fb, hover_fb, "menu hover must update Win10 frame");
+        assert!(np.handle_mouse_down(14, 10, 560));
+        assert_eq!(np.active_menu(), Some(0));
+        let drop_fb = np.render_rgba32(560, 280);
+        assert_ne!(hover_fb, drop_fb, "open dropdown must update Win10 frame");
+        assert!(np.handle_key_down(0x1B, false, false));
+        assert_eq!(np.active_menu(), None);
+
+        // Shift+End selection and CRLF-aware Backspace.
+        np.set_selection(0, 0);
+        assert!(np.handle_key_down(0x23, false, true));
+        assert_eq!(&np.text()[np.sel_start..np.sel_end], "foo one");
+        np.set_selection(9, 9);
+        assert!(np.handle_key_down(0x08, false, false));
+        assert_eq!(np.text(), "foo oneFOO two");
     }
 }

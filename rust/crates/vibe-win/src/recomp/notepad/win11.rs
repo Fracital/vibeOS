@@ -1204,6 +1204,7 @@ pub enum NotepadHitTarget {
     MenuFile,
     MenuEdit,
     MenuView,
+    MenuDropdownItem(u32),
     FindToggleReplace,
     FindInput,
     FindPrev,
@@ -1264,6 +1265,10 @@ pub struct Win11NotepadRecomp {
     pub font_size_pt: u16,
     pub font_settings_open: bool,
     pub about_dialog_open: bool,
+    pub active_menu: Option<usize>,
+    pub hovered_menu: Option<usize>,
+    pub hovered_dropdown_item: Option<usize>,
+    sel_anchor: usize,
     next_tab_id: u32,
     status_message: String,
     undo_snapshot: Option<UndoSnapshot>,
@@ -1381,6 +1386,10 @@ impl Win11NotepadRecomp {
             font_size_pt: 11,
             font_settings_open: false,
             about_dialog_open: false,
+            active_menu: None,
+            hovered_menu: None,
+            hovered_dropdown_item: None,
+            sel_anchor: 0,
             next_tab_id: 2,
             status_message: String::new(),
             undo_snapshot: None,
@@ -2703,6 +2712,11 @@ impl Win11NotepadRecomp {
                 self.active_dialog = None;
                 return true;
             }
+            if self.active_menu.is_some() {
+                self.active_menu = None;
+                self.hovered_dropdown_item = None;
+                return true;
+            }
             if self.find_bar.open {
                 self.close_find_bar();
                 return true;
@@ -2716,7 +2730,8 @@ impl Win11NotepadRecomp {
         }
 
         if ctrl {
-            return match vk {
+            let norm = if (0x61..=0x7A).contains(&vk) { vk - 32 } else { vk };
+            return match norm {
                 0x4E if shift => self.wm_command(IDM_NEW_WINDOW),
                 0x4E | 0x54 => self.wm_command(IDM_NEW_TAB),
                 0x57 => self.wm_command(IDM_CLOSE_TAB),
@@ -2833,34 +2848,116 @@ impl Win11NotepadRecomp {
                 }
             }
             VK_LEFT => {
-                let pos = prev_char_boundary(&self.edit_hwnd.text, self.sel_start);
-                self.set_selection(pos, pos);
+                let caret = if self.sel_anchor == self.sel_start {
+                    self.sel_end
+                } else {
+                    self.sel_start
+                };
+                if shift {
+                    let anchor = self.sel_anchor.min(self.edit_hwnd.text.len());
+                    let pos = prev_char_boundary(&self.edit_hwnd.text, caret);
+                    self.sel_start = anchor.min(pos);
+                    self.sel_end = anchor.max(pos);
+                    self.sync_active_tab_from_fields();
+                    self.update_status_bar();
+                } else {
+                    let pos = if self.sel_start < self.sel_end {
+                        self.sel_start
+                    } else {
+                        prev_char_boundary(&self.edit_hwnd.text, self.sel_start)
+                    };
+                    self.sel_anchor = pos;
+                    self.set_selection(pos, pos);
+                }
                 true
             }
             VK_RIGHT => {
-                let pos = next_char_boundary(&self.edit_hwnd.text, self.sel_end);
-                self.set_selection(pos, pos);
+                let caret = if self.sel_anchor == self.sel_start {
+                    self.sel_end
+                } else {
+                    self.sel_start
+                };
+                if shift {
+                    let anchor = self.sel_anchor.min(self.edit_hwnd.text.len());
+                    let pos = next_char_boundary(&self.edit_hwnd.text, caret);
+                    self.sel_start = anchor.min(pos);
+                    self.sel_end = anchor.max(pos);
+                    self.sync_active_tab_from_fields();
+                    self.update_status_bar();
+                } else {
+                    let pos = if self.sel_start < self.sel_end {
+                        self.sel_end
+                    } else {
+                        next_char_boundary(&self.edit_hwnd.text, self.sel_end)
+                    };
+                    self.sel_anchor = pos;
+                    self.set_selection(pos, pos);
+                }
                 true
             }
             VK_UP => {
+                let anchor = if shift { self.sel_anchor.min(self.edit_hwnd.text.len()) } else { 0 };
                 let (ln, col) = self.caret_line_col();
                 self.move_caret_to_line_col(ln.saturating_sub(1).max(1), col);
+                if shift {
+                    let pos = self.sel_end;
+                    self.sel_anchor = anchor;
+                    self.sel_start = anchor.min(pos);
+                    self.sel_end = anchor.max(pos);
+                    self.sync_active_tab_from_fields();
+                    self.update_status_bar();
+                } else {
+                    self.sel_anchor = self.sel_start;
+                }
                 true
             }
             VK_DOWN => {
+                let anchor = if shift { self.sel_anchor.min(self.edit_hwnd.text.len()) } else { 0 };
                 let (ln, col) = self.caret_line_col();
                 let max_ln = self.total_lines();
                 self.move_caret_to_line_col((ln + 1).min(max_ln), col);
+                if shift {
+                    let pos = self.sel_end;
+                    self.sel_anchor = anchor;
+                    self.sel_start = anchor.min(pos);
+                    self.sel_end = anchor.max(pos);
+                    self.sync_active_tab_from_fields();
+                    self.update_status_bar();
+                } else {
+                    self.sel_anchor = self.sel_start;
+                }
                 true
             }
             VK_HOME => {
+                let anchor = if shift { self.sel_anchor.min(self.edit_hwnd.text.len()) } else { 0 };
                 let (ln, _) = self.caret_line_col();
                 self.move_caret_to_line_col(ln, 1);
+                if shift {
+                    let pos = self.sel_end;
+                    self.sel_anchor = anchor;
+                    self.sel_start = anchor.min(pos);
+                    self.sel_end = anchor.max(pos);
+                    self.sync_active_tab_from_fields();
+                    self.update_status_bar();
+                } else {
+                    self.sel_anchor = self.sel_start;
+                }
                 true
             }
             VK_END => {
+                let anchor = if shift { self.sel_anchor.min(self.edit_hwnd.text.len()) } else { 0 };
                 let (ln, _) = self.caret_line_col();
                 self.move_caret_to_line_col(ln, usize::MAX / 2);
+                if shift {
+                    let pos = self.sel_end;
+                    self.sel_anchor = anchor;
+                    self.sel_start = anchor.min(pos);
+                    self.sel_end = anchor.max(pos);
+                    self.sync_active_tab_from_fields();
+                    self.update_status_bar();
+                } else {
+                    self.sel_anchor = self.sel_start;
+                }
                 true
             }
             _ => false,
@@ -2874,6 +2971,20 @@ impl Win11NotepadRecomp {
         let h = height as i32;
         if x < 0 || y < 0 || x >= w || y >= h {
             return None;
+        }
+
+        // 0. Open Win 11 menu dropdown overlay sits above everything else
+        if let Some(active_idx) = self.active_menu {
+            if let Some((drop_rect, rows)) = self.compute_win11_dropdown(active_idx, w) {
+                if drop_rect.contains(x, y) {
+                    for row in &rows {
+                        if !row.is_separator && row.enabled && row.rect.contains(x, y) {
+                            return Some(NotepadHitTarget::MenuDropdownItem(row.id));
+                        }
+                    }
+                    return None;
+                }
+            }
         }
 
         // 1. Tab bar
@@ -2971,53 +3082,241 @@ impl Win11NotepadRecomp {
 
     /// Handles a left mouse click at `(x, y)` in a `(width, height)` client viewport.
     pub fn click_at(&mut self, x: i32, y: i32, width: u32, height: u32) -> Option<NotepadHitTarget> {
-        let target = self.hit_test(x, y, width, height)?;
+        let target = self.hit_test(x, y, width, height);
+        let Some(target) = target else {
+            if self.active_menu.is_some() {
+                self.active_menu = None;
+                self.hovered_dropdown_item = None;
+            }
+            return None;
+        };
         match target {
-            NotepadHitTarget::Tab(idx) => {
-                self.switch_tab(idx);
+            NotepadHitTarget::MenuDropdownItem(cmd_id) => {
+                self.active_menu = None;
+                self.hovered_dropdown_item = None;
+                self.wm_command(cmd_id);
             }
-            NotepadHitTarget::TabClose(idx) => {
-                self.close_tab(idx);
+            NotepadHitTarget::MenuFile => {
+                self.active_menu = if self.active_menu == Some(0) { None } else { Some(0) };
+                self.hovered_menu = Some(0);
+                self.hovered_dropdown_item = None;
             }
-            NotepadHitTarget::NewTabButton => {
-                self.new_tab();
+            NotepadHitTarget::MenuEdit => {
+                self.active_menu = if self.active_menu == Some(1) { None } else { Some(1) };
+                self.hovered_menu = Some(1);
+                self.hovered_dropdown_item = None;
             }
-            NotepadHitTarget::FindToggleReplace => {
-                self.find_bar.replace_expanded = !self.find_bar.replace_expanded;
+            NotepadHitTarget::MenuView => {
+                self.active_menu = if self.active_menu == Some(2) { None } else { Some(2) };
+                self.hovered_menu = Some(2);
+                self.hovered_dropdown_item = None;
             }
-            NotepadHitTarget::FindInput => {
-                self.find_bar.active_field = FindReplaceField::Find;
+            _ => {
+                if self.active_menu.is_some() {
+                    self.active_menu = None;
+                    self.hovered_dropdown_item = None;
+                }
+                match target {
+                    NotepadHitTarget::Tab(idx) => {
+                        self.switch_tab(idx);
+                    }
+                    NotepadHitTarget::TabClose(idx) => {
+                        self.close_tab(idx);
+                    }
+                    NotepadHitTarget::NewTabButton => {
+                        self.new_tab();
+                    }
+                    NotepadHitTarget::FindToggleReplace => {
+                        self.find_bar.replace_expanded = !self.find_bar.replace_expanded;
+                    }
+                    NotepadHitTarget::FindInput => {
+                        self.find_bar.active_field = FindReplaceField::Find;
+                    }
+                    NotepadHitTarget::FindPrev => {
+                        self.find_prev();
+                    }
+                    NotepadHitTarget::FindNext => {
+                        self.find_next();
+                    }
+                    NotepadHitTarget::FindMatchCase => {
+                        self.toggle_match_case();
+                    }
+                    NotepadHitTarget::FindClose => {
+                        self.close_find_bar();
+                    }
+                    NotepadHitTarget::ReplaceInput => {
+                        self.find_bar.active_field = FindReplaceField::Replace;
+                    }
+                    NotepadHitTarget::ReplaceOne => {
+                        self.replace_current();
+                    }
+                    NotepadHitTarget::ReplaceAll => {
+                        self.replace_all();
+                    }
+                    NotepadHitTarget::Editor { line, col } => {
+                        self.move_caret_to_line_col(line, col);
+                        self.sel_anchor = self.sel_start;
+                    }
+                    NotepadHitTarget::StatusBar
+                    | NotepadHitTarget::MenuFile
+                    | NotepadHitTarget::MenuEdit
+                    | NotepadHitTarget::MenuView
+                    | NotepadHitTarget::MenuDropdownItem(_) => {}
+                }
             }
-            NotepadHitTarget::FindPrev => {
-                self.find_prev();
-            }
-            NotepadHitTarget::FindNext => {
-                self.find_next();
-            }
-            NotepadHitTarget::FindMatchCase => {
-                self.toggle_match_case();
-            }
-            NotepadHitTarget::FindClose => {
-                self.close_find_bar();
-            }
-            NotepadHitTarget::ReplaceInput => {
-                self.find_bar.active_field = FindReplaceField::Replace;
-            }
-            NotepadHitTarget::ReplaceOne => {
-                self.replace_current();
-            }
-            NotepadHitTarget::ReplaceAll => {
-                self.replace_all();
-            }
-            NotepadHitTarget::Editor { line, col } => {
-                self.move_caret_to_line_col(line, col);
-            }
-            NotepadHitTarget::MenuFile
-            | NotepadHitTarget::MenuEdit
-            | NotepadHitTarget::MenuView
-            | NotepadHitTarget::StatusBar => {}
         }
         Some(target)
+    }
+
+    /// Updates Win11 menu bar and dropdown hover highlights for pointer motion at `(x, y)`.
+    pub fn hover_at(&mut self, x: i32, y: i32, width: u32, _height: u32) -> bool {
+        let prev = (self.active_menu, self.hovered_menu, self.hovered_dropdown_item);
+        let menu_y = TAB_BAR_HEIGHT;
+        let top_hover = if y >= menu_y && y < menu_y + MENU_BAR_HEIGHT {
+            if (6..54).contains(&x) {
+                Some(0)
+            } else if (54..104).contains(&x) {
+                Some(1)
+            } else if (104..156).contains(&x) {
+                Some(2)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.hovered_menu = top_hover;
+
+        if self.active_menu.is_some() {
+            if let Some(idx) = top_hover {
+                if self.active_menu != Some(idx) {
+                    self.active_menu = Some(idx);
+                    self.hovered_dropdown_item = None;
+                }
+            }
+        }
+
+        self.hovered_dropdown_item = if let Some(active_idx) = self.active_menu {
+            self.compute_win11_dropdown(active_idx, width as i32)
+                .and_then(|(rect, rows)| {
+                    if rect.contains(x, y) {
+                        rows.iter()
+                            .enumerate()
+                            .find(|(_, r)| !r.is_separator && r.enabled && r.rect.contains(x, y))
+                            .map(|(i, _)| i)
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
+
+        (self.active_menu, self.hovered_menu, self.hovered_dropdown_item) != prev
+    }
+
+    fn compute_win11_dropdown(
+        &self,
+        menu_idx: usize,
+        width: i32,
+    ) -> Option<(PxRect, Vec<Win11DropdownRow>)> {
+        let has_sel = self.sel_start < self.sel_end;
+        let can_undo = self.undo_snapshot.is_some()
+            || self.tabs.get(self.active_tab).is_some_and(|t| !t.undo_stack.is_empty());
+        let can_redo = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| !t.redo_stack.is_empty());
+        let has_clip = !self.clipboard.is_empty();
+        let has_text = !self.edit_hwnd.text.is_empty();
+
+        let (anchor_x, entries): (i32, Vec<(u32, &'static str, &'static str, bool, bool)>) =
+            match menu_idx {
+                0 => (
+                    8,
+                    vec![
+                        (IDM_NEW_TAB, "New tab", "Ctrl+N", true, false),
+                        (IDM_NEW_WINDOW, "New window", "Ctrl+Shift+N", true, false),
+                        (IDM_OPEN, "Open", "Ctrl+O", true, false),
+                        (IDM_SAVE, "Save", "Ctrl+S", true, false),
+                        (IDM_SAVEAS, "Save as", "Ctrl+Shift+S", true, false),
+                        (0, "", "", false, false),
+                        (IDM_PAGESETUP, "Page setup", "", true, false),
+                        (IDM_PRINT, "Print", "Ctrl+P", true, false),
+                        (0, "", "", false, false),
+                        (IDM_CLOSE_TAB, "Close tab", "Ctrl+W", true, false),
+                        (IDM_EXIT, "Exit", "", true, false),
+                    ],
+                ),
+                1 => (
+                    54,
+                    vec![
+                        (IDM_UNDO, "Undo", "Ctrl+Z", can_undo, false),
+                        (IDM_REDO, "Redo", "Ctrl+Y", can_redo, false),
+                        (0, "", "", false, false),
+                        (IDM_CUT, "Cut", "Ctrl+X", has_sel, false),
+                        (IDM_COPY, "Copy", "Ctrl+C", has_sel, false),
+                        (IDM_PASTE, "Paste", "Ctrl+V", has_clip, false),
+                        (IDM_DELETE, "Delete", "Del", has_sel, false),
+                        (0, "", "", false, false),
+                        (IDM_FIND, "Find", "Ctrl+F", has_text, false),
+                        (IDM_FINDNEXT, "Find next", "F3", has_text, false),
+                        (IDM_FINDPREV, "Find previous", "Shift+F3", has_text, false),
+                        (IDM_REPLACE, "Replace", "Ctrl+H", true, false),
+                        (IDM_GOTO, "Go to", "Ctrl+G", true, false),
+                        (0, "", "", false, false),
+                        (IDM_SELECTALL, "Select all", "Ctrl+A", true, false),
+                        (IDM_TIMEDATE, "Time/Date", "F5", true, false),
+                        (0, "", "", false, false),
+                        (IDM_FONT, "Font", "", true, false),
+                    ],
+                ),
+                2 => (
+                    104,
+                    vec![
+                        (IDM_ZOOM_IN, "Zoom in", "Ctrl+Plus", true, false),
+                        (IDM_ZOOM_OUT, "Zoom out", "Ctrl+Minus", true, false),
+                        (IDM_ZOOM_RESTORE, "Restore default zoom", "Ctrl+0", true, false),
+                        (0, "", "", false, false),
+                        (IDM_STATUSBAR, "Status bar", "", true, self.status_bar_visible),
+                        (IDM_WORDWRAP, "Word wrap", "", true, self.word_wrap),
+                    ],
+                ),
+                _ => return None,
+            };
+
+        let drop_w = 216.min(width.max(120));
+        let drop_x = anchor_x.min((width - drop_w - 4).max(0));
+        let drop_y = TAB_BAR_HEIGHT + MENU_BAR_HEIGHT;
+        let mut cur_y = drop_y + 4;
+        let mut rows = Vec::with_capacity(entries.len());
+        for (id, label, shortcut, enabled, checked) in entries {
+            if id == 0 && label.is_empty() {
+                rows.push(Win11DropdownRow {
+                    id: 0,
+                    label,
+                    shortcut,
+                    rect: PxRect { x: drop_x + 4, y: cur_y, w: drop_w - 8, h: 9 },
+                    enabled: false,
+                    checked: false,
+                    is_separator: true,
+                });
+                cur_y += 9;
+            } else {
+                rows.push(Win11DropdownRow {
+                    id,
+                    label,
+                    shortcut,
+                    rect: PxRect { x: drop_x + 4, y: cur_y, w: drop_w - 8, h: 24 },
+                    enabled,
+                    checked,
+                    is_separator: false,
+                });
+                cur_y += 24;
+            }
+        }
+        let drop_h = cur_y - drop_y + 4;
+        Some((PxRect { x: drop_x, y: drop_y, w: drop_w, h: drop_h }, rows))
     }
 
     /// Handles a middle mouse click at `(x, y)` in a `(width, height)` client viewport.
@@ -3212,8 +3511,20 @@ impl Win11NotepadRecomp {
             PxRect { x: 0, y: menu_y + MENU_BAR_HEIGHT - 1, w: wi, h: 1 },
             BORDER_LIGHT,
         );
-        let menu_items = [("File", 14), ("Edit", 60), ("View", 108)];
-        for (label, mx) in menu_items {
+        let menu_items = [
+            (0usize, "File", 14, PxRect { x: 6, y: menu_y + 3, w: 46, h: MENU_BAR_HEIGHT - 6 }),
+            (1usize, "Edit", 60, PxRect { x: 54, y: menu_y + 3, w: 48, h: MENU_BAR_HEIGHT - 6 }),
+            (2usize, "View", 108, PxRect { x: 104, y: menu_y + 3, w: 50, h: MENU_BAR_HEIGHT - 6 }),
+        ];
+        for (idx, label, mx, btn_rect) in menu_items {
+            let is_active = self.active_menu == Some(idx);
+            let is_hovered = !is_active && self.hovered_menu == Some(idx);
+            if is_active {
+                fill_rect(&mut buf, w, h, btn_rect, SEL_FILL);
+                draw_rect_border(&mut buf, w, h, btn_rect, BORDER_CARD);
+            } else if is_hovered {
+                fill_rect(&mut buf, w, h, btn_rect, [0xEA, 0xEA, 0xEA, 0xFF]);
+            }
             draw_text_rgba32(
                 &mut buf,
                 w,
@@ -3634,6 +3945,74 @@ impl Win11NotepadRecomp {
             }
         }
 
+        // 6. Open Win 11 menu dropdown flyout (drawn last on top of editor, find bar, and status bar)
+        if let Some(active_idx) = self.active_menu {
+            if let Some((drop_rect, rows)) = self.compute_win11_dropdown(active_idx, wi) {
+                const TEXT_DISABLED: [u8; 4] = [0x9A, 0x9A, 0x9A, 0xFF];
+                fill_rect(&mut buf, w, h, drop_rect, BG_MENU);
+                draw_rect_border(&mut buf, w, h, drop_rect, BORDER_CARD);
+                let item_style = TextStyle::new(11.0, false, false, false);
+                for (idx, row) in rows.iter().enumerate() {
+                    if row.is_separator {
+                        fill_rect(
+                            &mut buf,
+                            w,
+                            h,
+                            PxRect {
+                                x: row.rect.x + 6,
+                                y: row.rect.y + row.rect.h / 2,
+                                w: (row.rect.w - 12).max(1),
+                                h: 1,
+                            },
+                            BORDER_LIGHT,
+                        );
+                        continue;
+                    }
+                    let is_hovered = row.enabled && self.hovered_dropdown_item == Some(idx);
+                    if is_hovered {
+                        fill_rect(&mut buf, w, h, row.rect, SEL_FILL);
+                    }
+                    let fg = if !row.enabled { TEXT_DISABLED } else { TEXT_PRIMARY };
+                    if row.checked {
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            row.rect.x + 6,
+                            row.rect.y + 6,
+                            "*",
+                            ACCENT_BLUE,
+                            item_style,
+                            row.rect.x + 18,
+                        );
+                    }
+                    draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        row.rect.x + 22,
+                        row.rect.y + 6,
+                        row.label,
+                        fg,
+                        item_style,
+                        row.rect.x + row.rect.w - 8,
+                    );
+                    if !row.shortcut.is_empty() {
+                        let sc_w = measure_text_px(row.shortcut, item_style);
+                        let sc_x = (row.rect.x + row.rect.w - sc_w - 8).max(row.rect.x + 30);
+                        draw_text_rgba32(
+                            &mut buf,
+                            w,
+                            sc_x,
+                            row.rect.y + 6,
+                            row.shortcut,
+                            if row.enabled { TEXT_SECONDARY } else { TEXT_DISABLED },
+                            item_style,
+                            row.rect.x + row.rect.w - 4,
+                        );
+                    }
+                }
+            }
+        }
+
         buf
     }
 }
@@ -3641,6 +4020,16 @@ impl Win11NotepadRecomp {
 // ----------------------------------------------------------------------------
 // Layout and rendering helpers
 // ----------------------------------------------------------------------------
+
+struct Win11DropdownRow {
+    id: u32,
+    label: &'static str,
+    shortcut: &'static str,
+    rect: PxRect,
+    enabled: bool,
+    checked: bool,
+    is_separator: bool,
+}
 
 struct TabItemLayout {
     tab_rect: PxRect,
@@ -4493,5 +4882,51 @@ mod tests {
         );
         assert_eq!(close_click, Some(NotepadHitTarget::TabClose(1)));
         assert_eq!(np.tab_count(), 1);
+    }
+
+    #[test]
+    fn win11_parity_menu_hover_dropdown_click_and_shift_selection() {
+        let mut np = Win11NotepadRecomp::default();
+        np.open_document("notes.txt", "hello world\r\nsecond line");
+        let base_fb = np.render_rgba32(640, 360);
+
+        // Hover over View menu button highlights it in RGBA32.
+        let menu_y = TAB_BAR_HEIGHT + MENU_BAR_HEIGHT / 2;
+        assert!(np.hover_at(120, menu_y, 640, 360));
+        assert_eq!(np.hovered_menu, Some(2));
+        let hover_fb = np.render_rgba32(640, 360);
+        assert_ne!(base_fb, hover_fb, "Win11 menu bar hover must update RGBA32 frame");
+
+        // Click View menu opens dropdown flyout and draws overlay.
+        assert_eq!(np.click_at(120, menu_y, 640, 360), Some(NotepadHitTarget::MenuView));
+        assert_eq!(np.active_menu, Some(2));
+        let drop_fb = np.render_rgba32(640, 360);
+        assert_ne!(hover_fb, drop_fb, "Win11 open dropdown must update RGBA32 frame");
+
+        // Hover and click "Word wrap" in the View dropdown.
+        let (_, rows) = np.compute_win11_dropdown(2, 640).expect("View dropdown");
+        let ww_row = rows.iter().find(|r| r.id == IDM_WORDWRAP).expect("Word wrap row");
+        assert!(np.hover_at(ww_row.rect.x + 12, ww_row.rect.y + 8, 640, 360));
+        assert!(np.hovered_dropdown_item.is_some());
+        let drop_hover_fb = np.render_rgba32(640, 360);
+        assert_ne!(drop_fb, drop_hover_fb, "Win11 dropdown item hover must update RGBA32 frame");
+
+        assert_eq!(
+            np.click_at(ww_row.rect.x + 12, ww_row.rect.y + 8, 640, 360),
+            Some(NotepadHitTarget::MenuDropdownItem(IDM_WORDWRAP))
+        );
+        assert!(np.word_wrap);
+        assert_eq!(np.active_menu, None);
+
+        // Shift+End selects "hello world", Ctrl+C/Ctrl+X/Ctrl+Z roundtrips cleanly.
+        np.set_selection(0, 0);
+        assert!(np.handle_key_down(0x23, false, true)); // Shift+End
+        assert_eq!(&np.text()[np.sel_start..np.sel_end], "hello world");
+        assert!(np.handle_key_down(0x43, true, false)); // Ctrl+C
+        assert_eq!(np.clipboard, "hello world");
+        assert!(np.handle_key_down(0x58, true, false)); // Ctrl+X
+        assert_eq!(np.text(), "\r\nsecond line");
+        assert!(np.handle_key_down(0x5A, true, false)); // Ctrl+Z
+        assert_eq!(np.text(), "hello world\r\nsecond line");
     }
 }

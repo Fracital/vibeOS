@@ -7,7 +7,7 @@
 //! PORT-REF: shdocvw.dll:shdoclc.rc:IDS_DONE
 //! PORT-REF: shdocvw.dll:basesb.cpp:CBaseBrowser2::_UpdateStatusBar
 
-use super::engine::{BlockKind, BrowserSession, SecurityZone};
+use super::engine::{BlockKind, BrowserSession, OmniboxSuggestionKind, SecurityZone};
 use super::{BrowserChromeFamily, BrowserEdition, Rect, Rgba};
 use crate::ported::rounded_corners_sdf::{
     fill_rounded_rect_sdf_rgba32, stroke_rounded_rect_sdf_rgba32, CornerRadii,
@@ -172,17 +172,21 @@ pub enum HitTarget {
     MenuItem(usize),
     ToolbarButton(ToolbarButtonKind),
     AddressBar,
+    OmniboxSuggestion(usize),
     GoButton,
     FavoriteStar,
     Tab(usize),
     CloseTab(usize),
     NewTab,
+    ProfileFlyout,
+    ProfileSyncToggle,
+    ProfileManageSettings,
     Link(String),
     Throbber,
     StatusZone,
 }
 
-/// Action returned by [`handle_click`].
+/// Action returned by [`handle_click`] and [`handle_middle_click`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserAction {
     Navigated(String),
@@ -197,6 +201,9 @@ pub enum BrowserAction {
     ToggledMenu(Option<usize>),
     ToggledFavoritesPanel(bool),
     ToggledHistoryPanel(bool),
+    ToggledProfileMenu(bool),
+    ToggledProfileSync(bool),
+    OpenedProfileSettings,
     FocusedAddressBar,
     NoOp,
 }
@@ -256,6 +263,11 @@ pub struct BrowserChromeLayout {
     pub tabs: Vec<TabLayout>,
     pub new_tab_rect: Option<Rect>,
     pub profile_rect: Option<Rect>,
+    pub profile_flyout_rect: Option<Rect>,
+    pub profile_sync_toggle_rect: Option<Rect>,
+    pub profile_manage_rect: Option<Rect>,
+    pub omnibox_dropdown_rect: Option<Rect>,
+    pub omnibox_suggestion_rects: Vec<Rect>,
     pub status_bar_rect: Option<Rect>,
     pub status_zone_rect: Option<Rect>,
     pub viewport_rect: Rect,
@@ -361,6 +373,11 @@ pub fn compute_chrome_layout(
                 tabs: Vec::new(),
                 new_tab_rect: None,
                 profile_rect: None,
+                profile_flyout_rect: None,
+                profile_sync_toggle_rect: None,
+                profile_manage_rect: None,
+                omnibox_dropdown_rect: None,
+                omnibox_suggestion_rects: Vec::new(),
                 status_bar_rect,
                 status_zone_rect,
                 viewport_rect,
@@ -469,6 +486,11 @@ pub fn compute_chrome_layout(
                 tabs,
                 new_tab_rect,
                 profile_rect: None,
+                profile_flyout_rect: None,
+                profile_sync_toggle_rect: None,
+                profile_manage_rect: None,
+                omnibox_dropdown_rect: None,
+                omnibox_suggestion_rects: Vec::new(),
                 status_bar_rect: None,
                 status_zone_rect: None,
                 viewport_rect: Rect::new(0, header_h, w, (h - header_h).max(20)),
@@ -489,12 +511,12 @@ pub fn compute_chrome_layout(
             let tab_count = session.tabs.len().max(1);
             let new_tab_w = 28;
             let tab_start_x = 42;
-            let max_tabs_w = (w - tab_start_x - new_tab_w - 16).max(80);
-            let each_tab_w = (max_tabs_w / tab_count as i32).clamp(90, 220);
+            let max_tabs_w = (w - tab_start_x - new_tab_w - 16).max(60);
+            let each_tab_w = (max_tabs_w / tab_count as i32).clamp(48, 220);
             let mut tabs = Vec::with_capacity(session.tabs.len());
             let mut tx = tab_start_x;
             for (idx, t) in session.tabs.iter().enumerate() {
-                let rect = Rect::new(tx, 6, each_tab_w - 2, tab_h - 6);
+                let rect = Rect::new(tx, 6, (each_tab_w - 2).max(44), tab_h - 6);
                 let close_rect = Rect::new(rect.right() - 22, rect.y + 9, 14, 14);
                 tabs.push(TabLayout {
                     index: idx,
@@ -505,7 +527,8 @@ pub fn compute_chrome_layout(
                 });
                 tx += each_tab_w;
             }
-            let new_tab_rect = Some(Rect::new(tx + 4, 8, new_tab_w, 24));
+            let nt_x = (tx + 4).min((w - new_tab_w - 6).max(tab_start_x));
+            let new_tab_rect = Some(Rect::new(nt_x, 8, new_tab_w, 24));
 
             let toolbar_rect = Rect::new(0, tab_h, w, nav_h);
             let back_rect = Rect::new(8, tab_h + 7, 28, 28);
@@ -567,6 +590,37 @@ pub fn compute_chrome_layout(
                 },
             ];
 
+            let (profile_flyout_rect, profile_sync_toggle_rect, profile_manage_rect) =
+                if session.profile_menu_open {
+                    let fw = 252.min((w - 16).max(180));
+                    let fh = 184;
+                    let fx = (profile_rect.right() - fw).clamp(8, (w - fw - 8).max(8));
+                    let fy = profile_rect.bottom() + 6;
+                    let flyout = Rect::new(fx, fy, fw, fh);
+                    let sync_row = Rect::new(fx + 10, fy + 106, fw - 20, 30);
+                    let manage_row = Rect::new(fx + 10, fy + 142, fw - 20, 30);
+                    (Some(flyout), Some(sync_row), Some(manage_row))
+                } else {
+                    (None, None, None)
+                };
+
+            let (omnibox_dropdown_rect, omnibox_suggestion_rects) =
+                if session.address_focused && !session.omnibox_suggestions.is_empty() {
+                    let row_h = 30;
+                    let count = session.omnibox_suggestions.len().min(6) as i32;
+                    let dd_x = address_input_rect.x;
+                    let dd_y = address_input_rect.bottom() + 4;
+                    let dd_w = address_input_rect.w;
+                    let dd_h = count * row_h + 12;
+                    let mut rows = Vec::with_capacity(count as usize);
+                    for i in 0..count {
+                        rows.push(Rect::new(dd_x + 6, dd_y + 6 + i * row_h, dd_w - 12, row_h));
+                    }
+                    (Some(Rect::new(dd_x, dd_y, dd_w, dd_h)), rows)
+                } else {
+                    (None, Vec::new())
+                };
+
             let vp_y = tab_h + nav_h + fav_h;
             BrowserChromeLayout {
                 edition: session.edition,
@@ -587,6 +641,11 @@ pub fn compute_chrome_layout(
                 tabs,
                 new_tab_rect,
                 profile_rect: Some(profile_rect),
+                profile_flyout_rect,
+                profile_sync_toggle_rect,
+                profile_manage_rect,
+                omnibox_dropdown_rect,
+                omnibox_suggestion_rects,
                 status_bar_rect: None,
                 status_zone_rect: None,
                 viewport_rect: Rect::new(0, vp_y, w, (h - vp_y).max(20)),
@@ -650,6 +709,26 @@ fn compute_document_link_hits(session: &BrowserSession, vp: Rect) -> Vec<LinkHit
 
 /// Hit-test a point `(x, y)` against the computed browser chrome and links.
 pub fn hit_test(layout: &BrowserChromeLayout, x: i32, y: i32) -> Option<HitTarget> {
+    if let Some(sync_rect) = layout.profile_sync_toggle_rect {
+        if sync_rect.contains_point(x, y) {
+            return Some(HitTarget::ProfileSyncToggle);
+        }
+    }
+    if let Some(manage_rect) = layout.profile_manage_rect {
+        if manage_rect.contains_point(x, y) {
+            return Some(HitTarget::ProfileManageSettings);
+        }
+    }
+    if let Some(flyout) = layout.profile_flyout_rect {
+        if flyout.contains_point(x, y) {
+            return Some(HitTarget::ProfileFlyout);
+        }
+    }
+    for (idx, r) in layout.omnibox_suggestion_rects.iter().enumerate() {
+        if r.contains_point(x, y) {
+            return Some(HitTarget::OmniboxSuggestion(idx));
+        }
+    }
     if let Some(star) = layout.favorite_star_rect {
         if star.contains_point(x, y) {
             return Some(HitTarget::FavoriteStar);
@@ -704,6 +783,65 @@ pub fn hit_test(layout: &BrowserChromeLayout, x: i32, y: i32) -> Option<HitTarge
     None
 }
 
+/// Update hover state for tabs, close buttons, new-tab `+` button, and profile button.
+/// Returns `true` when hover state changed and a repaint is needed.
+pub fn handle_hover(
+    session: &mut BrowserSession,
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+) -> bool {
+    let layout = compute_chrome_layout(session, width, height);
+    let mut next_tab = None;
+    let mut next_close = None;
+    let mut next_new_tab = false;
+    let mut next_profile = false;
+
+    match hit_test(&layout, x, y) {
+        Some(HitTarget::Tab(idx)) => next_tab = Some(idx),
+        Some(HitTarget::CloseTab(idx)) => {
+            next_tab = Some(idx);
+            next_close = Some(idx);
+        }
+        Some(HitTarget::NewTab) => next_new_tab = true,
+        Some(HitTarget::ToolbarButton(ToolbarButtonKind::Profile)) => next_profile = true,
+        _ => {}
+    }
+
+    let changed = session.hovered_tab != next_tab
+        || session.hovered_close_tab != next_close
+        || session.hovered_new_tab != next_new_tab
+        || session.hovered_profile != next_profile;
+
+    session.hovered_tab = next_tab;
+    session.hovered_close_tab = next_close;
+    session.hovered_new_tab = next_new_tab;
+    session.hovered_profile = next_profile;
+    changed
+}
+
+/// Dispatch a middle mouse click at `(x, y)` (closes the tab under the cursor).
+pub fn handle_middle_click(
+    session: &mut BrowserSession,
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+) -> BrowserAction {
+    let layout = compute_chrome_layout(session, width, height);
+    match hit_test(&layout, x, y) {
+        Some(HitTarget::Tab(idx)) | Some(HitTarget::CloseTab(idx)) => {
+            if session.close_tab(idx) {
+                BrowserAction::ClosedTab(idx)
+            } else {
+                BrowserAction::NoOp
+            }
+        }
+        _ => BrowserAction::NoOp,
+    }
+}
+
 /// Dispatch a mouse click at `(x, y)` against `session` and return the resulting action.
 pub fn handle_click(
     session: &mut BrowserSession,
@@ -714,6 +852,10 @@ pub fn handle_click(
 ) -> BrowserAction {
     let layout = compute_chrome_layout(session, width, height);
     let Some(target) = hit_test(&layout, x, y) else {
+        if session.profile_menu_open {
+            session.profile_menu_open = false;
+            return BrowserAction::ToggledProfileMenu(false);
+        }
         if layout.family == BrowserChromeFamily::FluentEdge {
             for item in edge_favorites_bar_items(layout.width) {
                 if item.rect.contains_point(x, y) {
@@ -724,7 +866,7 @@ pub fn handle_click(
             if session.active_tab().url.eq_ignore_ascii_case("edge://newtab") {
                 let ntp = compute_edge_ntp_layout(layout.viewport_rect);
                 if ntp.search_pill.contains_point(x, y) {
-                    session.address_focused = true;
+                    session.focus_address_bar();
                     return BrowserAction::FocusedAddressBar;
                 }
                 for card in ntp.cards {
@@ -736,9 +878,23 @@ pub fn handle_click(
             }
         }
         session.open_menu_index = None;
-        session.address_focused = false;
+        session.blur_address_bar();
         return BrowserAction::NoOp;
     };
+
+    let dismiss_profile_on_other = !matches!(
+        target,
+        HitTarget::ToolbarButton(ToolbarButtonKind::Profile)
+            | HitTarget::ProfileFlyout
+            | HitTarget::ProfileSyncToggle
+            | HitTarget::ProfileManageSettings
+    );
+    if dismiss_profile_on_other {
+        session.profile_menu_open = false;
+    }
+    if !matches!(target, HitTarget::AddressBar | HitTarget::OmniboxSuggestion(_)) {
+        session.blur_address_bar();
+    }
 
     match target {
         HitTarget::MenuItem(idx) => {
@@ -788,14 +944,35 @@ pub fn handle_click(
                 session.history_panel_open = !session.history_panel_open;
                 BrowserAction::ToggledHistoryPanel(session.history_panel_open)
             }
+            ToolbarButtonKind::Profile => {
+                session.profile_menu_open = !session.profile_menu_open;
+                BrowserAction::ToggledProfileMenu(session.profile_menu_open)
+            }
             ToolbarButtonKind::Tools
             | ToolbarButtonKind::Extensions
-            | ToolbarButtonKind::Profile
             | ToolbarButtonKind::MoreMenu => BrowserAction::NoOp,
         },
         HitTarget::AddressBar => {
-            session.address_focused = true;
+            session.focus_address_bar();
             BrowserAction::FocusedAddressBar
+        }
+        HitTarget::OmniboxSuggestion(idx) => {
+            if let Some(url) = session.omnibox_suggestions.get(idx).map(|s| s.url.clone()) {
+                session.navigate(&url);
+                BrowserAction::Navigated(session.active_tab().url.clone())
+            } else {
+                BrowserAction::NoOp
+            }
+        }
+        HitTarget::ProfileFlyout => BrowserAction::NoOp,
+        HitTarget::ProfileSyncToggle => {
+            session.profile_sync_enabled = !session.profile_sync_enabled;
+            BrowserAction::ToggledProfileSync(session.profile_sync_enabled)
+        }
+        HitTarget::ProfileManageSettings => {
+            session.profile_menu_open = false;
+            session.navigate("edge://settings/profiles");
+            BrowserAction::OpenedProfileSettings
         }
         HitTarget::GoButton => {
             let input = session.active_tab().address_input.clone();
@@ -841,6 +1018,9 @@ pub fn render_browser_rgba32(session: &BrowserSession, width: u32, height: u32) 
     }
 
     render_document_viewport(&mut fb, session, &layout);
+    if layout.family == BrowserChromeFamily::FluentEdge {
+        render_edge_overlays(&mut fb, session, &layout);
+    }
     fb.pixels
 }
 
@@ -1262,12 +1442,20 @@ fn render_fluent_edge(
                 toolbar_bg,
             );
         } else {
+            if session.hovered_tab == Some(tab.index) {
+                let hover_rect = Rect::new(tab.rect.x + 1, tab.rect.y + 1, tab.rect.w - 2, tab.rect.h - 2);
+                fb.fill_rounded_rect_sdf(
+                    hover_rect,
+                    CornerRadii::top_only(7.0),
+                    Rgba::new(0, 0, 0, 14),
+                );
+            }
             let next_active = layout
                 .tabs
                 .get(idx + 1)
                 .map(|t| t.active)
                 .unwrap_or(false);
-            if !next_active {
+            if !next_active && session.hovered_tab != Some(tab.index) {
                 fb.vline(tab.rect.right() + 1, 13, 25, divider_color);
             }
         }
@@ -1305,17 +1493,25 @@ fn render_fluent_edge(
             title_clip,
         );
 
-        // Crisp vector 'x' close icon
+        // Crisp vector 'x' close icon with circular hover pill
         let ccx = tab.close_rect.x as f32 + tab.close_rect.w as f32 * 0.5;
         let ccy = tab.close_rect.y as f32 + tab.close_rect.h as f32 * 0.5;
-        let x_col = Rgba::from_hex(0x5F6368);
+        if session.hovered_close_tab == Some(tab.index) {
+            fb.fill_aa_circle(ccx, ccy, 7.5, Rgba::new(0, 0, 0, 24));
+        }
+        let x_col = if session.hovered_close_tab == Some(tab.index) {
+            Rgba::from_hex(0x1F1F1F)
+        } else {
+            Rgba::from_hex(0x5F6368)
+        };
         fb.draw_aa_line(ccx - 3.0, ccy - 3.0, ccx + 3.0, ccy + 3.0, 1.3, x_col);
         fb.draw_aa_line(ccx + 3.0, ccy - 3.0, ccx - 3.0, ccy + 3.0, 1.3, x_col);
     }
 
-    // Crisp '+' New Tab button
+    // Crisp '+' New Tab button with hover state
     if let Some(nt) = layout.new_tab_rect {
-        fb.fill_rounded_rect_sdf(nt, CornerRadii::uniform(12.0), Rgba::new(0, 0, 0, 12));
+        let nt_alpha = if session.hovered_new_tab { 26 } else { 12 };
+        fb.fill_rounded_rect_sdf(nt, CornerRadii::uniform(12.0), Rgba::new(0, 0, 0, nt_alpha));
         let ncx = nt.x as f32 + nt.w as f32 * 0.5;
         let ncy = nt.y as f32 + nt.h as f32 * 0.5;
         let plus_col = Rgba::from_hex(0x3C4043);
@@ -1375,6 +1571,14 @@ fn render_fluent_edge(
         (url_clip - url_x).max(20),
         url_style,
     );
+    if session.address_focused && session.address_selected_all && !url_txt.is_empty() {
+        let sel_w = (measure_text_px(&url_txt, url_style) + 4).min((url_clip - url_x).max(0));
+        fb.fill_rounded_rect_sdf(
+            Rect::new(url_x - 2, pill.y + 5, sel_w, 18),
+            CornerRadii::uniform(3.0),
+            Rgba::from_hex(0xCCE4F7),
+        );
+    }
     fb.draw_text_styled(
         url_x,
         pill.y + 8,
@@ -1436,10 +1640,15 @@ fn render_fluent_edge(
                 draw_edge_puzzle_icon(fb, cx, cy, Rgba::from_hex(0x3C4043));
             }
             ToolbarButtonKind::Profile => {
+                let bg_alpha = if session.profile_menu_open || session.hovered_profile {
+                    20
+                } else {
+                    8
+                };
                 fb.fill_rounded_rect_sdf(
                     btn.rect,
                     CornerRadii::uniform(14.0),
-                    Rgba::new(0, 0, 0, 8),
+                    Rgba::new(0, 0, 0, bg_alpha),
                 );
                 fb.fill_aa_circle_avatar(cx, cy, 11.5);
                 fb.draw_aa_arc(
@@ -1451,6 +1660,17 @@ fn render_fluent_edge(
                     std::f32::consts::TAU,
                     Rgba::new(0, 0, 0, 28),
                 );
+                if session.profile_menu_open || session.hovered_profile {
+                    fb.draw_aa_arc(
+                        cx,
+                        cy,
+                        13.2,
+                        1.4,
+                        0.0,
+                        std::f32::consts::TAU,
+                        Rgba::from_hex(0x0067C0),
+                    );
+                }
             }
             ToolbarButtonKind::MoreMenu => {
                 fb.fill_rounded_rect_sdf(
@@ -1502,14 +1722,215 @@ fn render_fluent_edge(
             0.44,
             item.icon,
         );
-        fb.draw_text_styled(
-            badge.right() + 6,
-            item.rect.y + 6,
-            item.label,
-            Rgba::from_hex(0x2B2E33),
-            fav_style,
-            item.rect.right() - 4,
+    fb.draw_text_styled(
+        badge.right() + 6,
+        item.rect.y + 6,
+        item.label,
+        Rgba::from_hex(0x2B2E33),
+        fav_style,
+        item.rect.right() - 4,
+    );
+    }
+}
+
+fn render_edge_overlays(
+    fb: &mut Framebuffer,
+    session: &BrowserSession,
+    layout: &BrowserChromeLayout,
+) {
+    // 1. Live Omnibox Autocomplete Dropdown
+    if let Some(dd) = layout.omnibox_dropdown_rect {
+        let radii = CornerRadii::uniform(10.0);
+        fb.fill_rounded_rect_sdf(
+            Rect::new(dd.x, dd.y + 2, dd.w, dd.h),
+            radii,
+            Rgba::new(0, 0, 0, 22),
         );
+        fb.fill_rounded_rect_sdf(dd, radii, Rgba::from_hex(0xFFFFFF));
+        fb.stroke_rounded_rect_sdf(dd, radii, 1.0, Rgba::from_hex(0xD6DCE5));
+
+        let title_style = TextStyle::regular(12.0);
+        let url_style = TextStyle::regular(11.0);
+        for (idx, row) in layout.omnibox_suggestion_rects.iter().enumerate() {
+            let Some(sug) = session.omnibox_suggestions.get(idx) else {
+                break;
+            };
+            let selected = session.omnibox_selected_index == Some(idx);
+            if selected {
+                fb.fill_rounded_rect_sdf(
+                    *row,
+                    CornerRadii::uniform(6.0),
+                    Rgba::from_hex(0xE8F1FA),
+                );
+            }
+            let icx = row.x as f32 + 14.0;
+            let icy = row.y as f32 + row.h as f32 * 0.5;
+            match sug.kind {
+                OmniboxSuggestionKind::Bookmark => {
+                    draw_edge_star_icon(fb, icx, icy, 5.2, Rgba::from_hex(0x0067C0), true);
+                }
+                OmniboxSuggestionKind::History => {
+                    fb.draw_aa_arc(
+                        icx,
+                        icy,
+                        4.8,
+                        1.2,
+                        0.0,
+                        std::f32::consts::TAU,
+                        Rgba::from_hex(0x5F6368),
+                    );
+                    fb.draw_aa_line(icx, icy - 2.6, icx, icy, 1.2, Rgba::from_hex(0x5F6368));
+                    fb.draw_aa_line(icx, icy, icx + 2.4, icy + 1.0, 1.2, Rgba::from_hex(0x5F6368));
+                }
+                OmniboxSuggestionKind::Search => {
+                    fb.draw_aa_arc(
+                        icx - 1.0,
+                        icy - 1.0,
+                        3.8,
+                        1.3,
+                        0.0,
+                        std::f32::consts::TAU,
+                        Rgba::from_hex(0x5F6368),
+                    );
+                    fb.draw_aa_line(
+                        icx + 1.8,
+                        icy + 1.8,
+                        icx + 4.8,
+                        icy + 4.8,
+                        1.4,
+                        Rgba::from_hex(0x5F6368),
+                    );
+                }
+            }
+            let text_x = row.x + 28;
+            let clip_r = row.right() - 8;
+            let title = truncate_to_width_styled(&sug.title, (clip_r - text_x).max(20), title_style);
+            fb.draw_text_styled(
+                text_x,
+                row.y + 8,
+                &title,
+                Rgba::from_hex(0x1F2937),
+                title_style,
+                clip_r,
+            );
+            if sug.kind != OmniboxSuggestionKind::Search {
+                let tw = measure_text_px(&title, title_style);
+                let url_x = text_x + tw + 10;
+                if url_x + 40 < clip_r {
+                    let url_str =
+                        truncate_to_width_styled(&sug.url, clip_r - url_x, url_style);
+                    fb.draw_text_styled(
+                        url_x,
+                        row.y + 9,
+                        &url_str,
+                        Rgba::from_hex(0x5F6368),
+                        url_style,
+                        clip_r,
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Crisp Fluent Profile Flyout Card
+    if let Some(frect) = layout.profile_flyout_rect {
+        let radii = CornerRadii::uniform(10.0);
+        fb.fill_rounded_rect_sdf(
+            Rect::new(frect.x, frect.y + 3, frect.w, frect.h),
+            radii,
+            Rgba::new(0, 0, 0, 26),
+        );
+        fb.fill_rounded_rect_sdf(frect, radii, Rgba::from_hex(0xFFFFFF));
+        fb.stroke_rounded_rect_sdf(frect, radii, 1.0, Rgba::from_hex(0xD6DCE5));
+
+        // Real circular cat avatar (40x40)
+        let av_cx = frect.x as f32 + 34.0;
+        let av_cy = frect.y as f32 + 38.0;
+        fb.fill_aa_circle_avatar(av_cx, av_cy, 20.0);
+        fb.draw_aa_arc(
+            av_cx,
+            av_cy,
+            19.8,
+            1.0,
+            0.0,
+            std::f32::consts::TAU,
+            Rgba::new(0, 0, 0, 28),
+        );
+
+        let info_x = frect.x + 64;
+        let info_clip = frect.right() - 12;
+        fb.draw_text_styled(
+            info_x,
+            frect.y + 16,
+            &session.profile_name,
+            Rgba::from_hex(0x1F1F1F),
+            TextStyle::bold(13.0),
+            info_clip,
+        );
+        fb.draw_text_styled(
+            info_x,
+            frect.y + 36,
+            &session.profile_email,
+            Rgba::from_hex(0x5F6368),
+            TextStyle::regular(10.5),
+            info_clip,
+        );
+
+        // Sync status pill
+        let (sync_label, pill_bg, pill_fg) = if session.profile_sync_enabled {
+            ("Sync is on", Rgba::from_hex(0xE6F4EA), Rgba::from_hex(0x137333))
+        } else {
+            ("Sync is paused", Rgba::from_hex(0xF1F3F4), Rgba::from_hex(0x5F6368))
+        };
+        let sync_pill = Rect::new(info_x, frect.y + 56, 94, 22);
+        fb.fill_rounded_rect_sdf(sync_pill, CornerRadii::uniform(11.0), pill_bg);
+        fb.draw_text_styled(
+            sync_pill.x + 10,
+            sync_pill.y + 5,
+            sync_label,
+            pill_fg,
+            TextStyle::regular(10.5),
+            sync_pill.right() - 6,
+        );
+
+        fb.hline(frect.x + 12, frect.right() - 12, frect.y + 94, Rgba::from_hex(0xE5E9F0));
+
+        if let Some(sync_row) = layout.profile_sync_toggle_rect {
+            fb.fill_rounded_rect_sdf(
+                sync_row,
+                CornerRadii::uniform(6.0),
+                Rgba::from_hex(0xF6F8FB),
+            );
+            let row_label = if session.profile_sync_enabled {
+                "Pause sync"
+            } else {
+                "Turn on sync"
+            };
+            fb.draw_text_styled(
+                sync_row.x + 10,
+                sync_row.y + 8,
+                row_label,
+                Rgba::from_hex(0x1F2937),
+                TextStyle::regular(11.5),
+                sync_row.right() - 8,
+            );
+        }
+
+        if let Some(manage_row) = layout.profile_manage_rect {
+            fb.fill_rounded_rect_sdf(
+                manage_row,
+                CornerRadii::uniform(6.0),
+                Rgba::from_hex(0xF6F8FB),
+            );
+            fb.draw_text_styled(
+                manage_row.x + 10,
+                manage_row.y + 8,
+                "Manage profile settings",
+                Rgba::from_hex(0x1F2937),
+                TextStyle::regular(11.5),
+                manage_row.right() - 8,
+            );
+        }
     }
 }
 

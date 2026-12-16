@@ -2416,7 +2416,7 @@ function seedCursorSqliteStorage(defaults: Record<string, string>): void {
 	}
 }
 
-function ensureDefaultCursorSettings(): void {
+export function ensureDefaultCursorSettings(): void {
 	if (typeof localStorage === 'undefined') return;
 	const storageKey = 'vibeos:electron-fs:cursor';
 	const settingsPath = '/home/user/.config/Cursor/User/settings.json';

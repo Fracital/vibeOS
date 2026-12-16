@@ -764,6 +764,22 @@ impl BrowserTab {
     }
 }
 
+/// Kind of live omnibox autocomplete suggestion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OmniboxSuggestionKind {
+    Bookmark,
+    History,
+    Search,
+}
+
+/// A live omnibox autocomplete suggestion item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OmniboxSuggestion {
+    pub title: String,
+    pub url: String,
+    pub kind: OmniboxSuggestionKind,
+}
+
 /// Multi-tab browser session shared across IE 5/6, IE 9/11, and Microsoft Edge.
 #[derive(Debug, Clone)]
 pub struct BrowserSession {
@@ -775,9 +791,19 @@ pub struct BrowserSession {
     local_files: Vec<(String, String)>,
     pub throbber_frame: u8,
     pub address_focused: bool,
+    pub address_selected_all: bool,
+    pub omnibox_suggestions: Vec<OmniboxSuggestion>,
+    pub omnibox_selected_index: Option<usize>,
     pub favorites_panel_open: bool,
     pub history_panel_open: bool,
     pub profile_name: String,
+    pub profile_email: String,
+    pub profile_sync_enabled: bool,
+    pub profile_menu_open: bool,
+    pub hovered_tab: Option<usize>,
+    pub hovered_close_tab: Option<usize>,
+    pub hovered_new_tab: bool,
+    pub hovered_profile: bool,
     pub open_menu_index: Option<usize>,
 }
 
@@ -793,9 +819,19 @@ impl BrowserSession {
             local_files: Vec::new(),
             throbber_frame: 0,
             address_focused: false,
+            address_selected_all: false,
+            omnibox_suggestions: Vec::new(),
+            omnibox_selected_index: None,
             favorites_panel_open: false,
             history_panel_open: false,
             profile_name: "Darcy Reed".to_string(),
+            profile_email: "darcy.reed@vibeos.local".to_string(),
+            profile_sync_enabled: true,
+            profile_menu_open: false,
+            hovered_tab: None,
+            hovered_close_tab: None,
+            hovered_new_tab: false,
+            hovered_profile: false,
             open_menu_index: None,
         };
         let home = edition.default_home_url();
@@ -803,6 +839,196 @@ impl BrowserSession {
         let tab = BrowserTab::new(session.alloc_tab_id(), entry);
         session.tabs.push(tab);
         session
+    }
+
+    /// Process executable identity (`msedge.exe` on Win10/11, `iexplore.exe` on earlier editions).
+    pub const fn exe_name(&self) -> &'static str {
+        self.edition.exe_name()
+    }
+
+    /// Top-level Win32 window class name (`Chrome_WidgetWin_1` on Win10/11, `IEFrame` on IE).
+    pub const fn window_class_name(&self) -> &'static str {
+        self.edition.window_class_name()
+    }
+
+    /// Focus the address bar / omnibox, select the full URL, and populate suggestions.
+    pub fn focus_address_bar(&mut self) {
+        self.address_focused = true;
+        self.address_selected_all = true;
+        self.profile_menu_open = false;
+        self.open_menu_index = None;
+        self.refresh_omnibox_suggestions();
+    }
+
+    /// Blur the address bar / omnibox and dismiss autocomplete suggestions.
+    pub fn blur_address_bar(&mut self) {
+        self.address_focused = false;
+        self.address_selected_all = false;
+        self.omnibox_suggestions.clear();
+        self.omnibox_selected_index = None;
+    }
+
+    /// Replace the active tab's omnibox text and refresh live autocomplete suggestions.
+    pub fn set_address_input(&mut self, text: &str) {
+        self.active_tab_mut().address_input = text.to_string();
+        self.address_focused = true;
+        self.address_selected_all = false;
+        self.refresh_omnibox_suggestions();
+    }
+
+    /// Handle a typed character while the omnibox is focused.
+    pub fn handle_omnibox_char(&mut self, ch: char) -> bool {
+        if !self.address_focused {
+            return false;
+        }
+        if ch == '\x08' {
+            if self.address_selected_all {
+                self.active_tab_mut().address_input.clear();
+                self.address_selected_all = false;
+            } else {
+                self.active_tab_mut().address_input.pop();
+            }
+            self.refresh_omnibox_suggestions();
+            return true;
+        }
+        if ch.is_control() {
+            return false;
+        }
+        if self.address_selected_all {
+            self.active_tab_mut().address_input.clear();
+            self.address_selected_all = false;
+        }
+        self.active_tab_mut().address_input.push(ch);
+        self.refresh_omnibox_suggestions();
+        true
+    }
+
+    /// Handle a Win32 virtual key press (`VK_RETURN`, `VK_ESCAPE`, `VK_BACK`, `VK_UP`, `VK_DOWN`)
+    /// while the omnibox is focused. Returns `Some(url)` if navigation occurred.
+    pub fn handle_omnibox_keydown(&mut self, vk: u32) -> Option<String> {
+        if !self.address_focused {
+            return None;
+        }
+        match vk {
+            0x0D => {
+                // VK_RETURN
+                let target = self
+                    .omnibox_selected_index
+                    .and_then(|idx| self.omnibox_suggestions.get(idx))
+                    .map(|s| s.url.clone())
+                    .unwrap_or_else(|| self.active_tab().address_input.clone());
+                self.blur_address_bar();
+                self.navigate(&target);
+                Some(self.active_tab().url.clone())
+            }
+            0x1B => {
+                // VK_ESCAPE
+                let current_url = self.active_tab().url.clone();
+                self.active_tab_mut().address_input = current_url;
+                self.blur_address_bar();
+                None
+            }
+            0x08 => {
+                // VK_BACK
+                self.handle_omnibox_char('\x08');
+                None
+            }
+            0x28 => {
+                // VK_DOWN
+                if !self.omnibox_suggestions.is_empty() {
+                    let next = match self.omnibox_selected_index {
+                        Some(idx) => (idx + 1) % self.omnibox_suggestions.len(),
+                        None => 0,
+                    };
+                    self.omnibox_selected_index = Some(next);
+                }
+                None
+            }
+            0x26 => {
+                // VK_UP
+                if !self.omnibox_suggestions.is_empty() {
+                    let prev = match self.omnibox_selected_index {
+                        Some(0) | None => self.omnibox_suggestions.len() - 1,
+                        Some(idx) => idx - 1,
+                    };
+                    self.omnibox_selected_index = Some(prev);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Recompute live autocomplete suggestions from bookmarks, history, and search.
+    pub fn refresh_omnibox_suggestions(&mut self) {
+        let query = self.active_tab().address_input.trim().to_string();
+        let needle = query.to_ascii_lowercase();
+        let mut out: Vec<OmniboxSuggestion> = Vec::new();
+        let mut seen_urls: Vec<String> = Vec::new();
+
+        // 1. Matching bookmarks (favorites)
+        for fav in &self.favorites {
+            let matches = needle.is_empty()
+                || fav.title.to_ascii_lowercase().contains(&needle)
+                || fav.url.to_ascii_lowercase().contains(&needle);
+            if matches && !seen_urls.iter().any(|u| u.eq_ignore_ascii_case(&fav.url)) {
+                seen_urls.push(fav.url.clone());
+                out.push(OmniboxSuggestion {
+                    title: fav.title.clone(),
+                    url: fav.url.clone(),
+                    kind: OmniboxSuggestionKind::Bookmark,
+                });
+            }
+            if out.len() >= 5 {
+                break;
+            }
+        }
+
+        // 2. Matching history entries across tabs
+        if out.len() < 5 {
+            for tab in &self.tabs {
+                for entry in tab.history.iter().rev() {
+                    if entry.url.eq_ignore_ascii_case("edge://newtab")
+                        || entry.url.eq_ignore_ascii_case("about:blank")
+                    {
+                        continue;
+                    }
+                    let matches = needle.is_empty()
+                        || entry.title.to_ascii_lowercase().contains(&needle)
+                        || entry.url.to_ascii_lowercase().contains(&needle);
+                    if matches && !seen_urls.iter().any(|u| u.eq_ignore_ascii_case(&entry.url)) {
+                        seen_urls.push(entry.url.clone());
+                        out.push(OmniboxSuggestion {
+                            title: entry.title.clone(),
+                            url: entry.url.clone(),
+                            kind: OmniboxSuggestionKind::History,
+                        });
+                    }
+                    if out.len() >= 5 {
+                        break;
+                    }
+                }
+                if out.len() >= 5 {
+                    break;
+                }
+            }
+        }
+
+        // 3. Live search suggestion when query is non-empty
+        if !query.is_empty() {
+            out.push(OmniboxSuggestion {
+                title: format!("Search the web for \"{query}\""),
+                url: query,
+                kind: OmniboxSuggestionKind::Search,
+            });
+        }
+
+        self.omnibox_suggestions = out;
+        if let Some(sel) = self.omnibox_selected_index {
+            if sel >= self.omnibox_suggestions.len() {
+                self.omnibox_selected_index = None;
+            }
+        }
     }
 
     fn alloc_tab_id(&mut self) -> u32 {
@@ -842,6 +1068,8 @@ impl BrowserSession {
         let entry = self.build_entry(input);
         self.active_tab_mut().push_entry(entry);
         self.open_menu_index = None;
+        self.profile_menu_open = false;
+        self.blur_address_bar();
     }
 
     /// Load explicit HTML content into the active tab at `url`.

@@ -538,12 +538,14 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 				launch.server = { host: address.host, port: address.port ?? 25565 };
 			}
 			launch.files = [{ name: 'servers.dat', data: mc.writeServersDat(JSON.stringify(servers)) }];
+			if (disposed) return;
 			setProgress(
 				server
 					? `Started Minecraft ${RUNNER_VERSION}, joining ${server.name}`
 					: `Started Minecraft ${RUNNER_VERSION}`
 			);
-			openMinecraft1122(api, [], launch, { relayUrl: prefs.relayUrl || undefined });
+			const jvmArgs = settings.ramMb > 0 ? [`-Xmx${settings.ramMb}M`] : [];
+			openMinecraft1122(api, jvmArgs, launch, { relayUrl: prefs.relayUrl || undefined });
 		} catch (err) {
 			setProgress(`Could not start: ${errorText(err)}`);
 		} finally {
@@ -594,11 +596,17 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 						input.focus();
 					}
 				};
+				const saveBtn = el('button', 'mclauncher-button mclauncher-button-green', 'Save');
+				saveBtn.type = 'button';
+				saveBtn.addEventListener('click', commit);
+				const cancelBtn = el('button', 'mclauncher-button', 'Cancel');
+				cancelBtn.type = 'button';
+				cancelBtn.addEventListener('click', () => render());
 				input.addEventListener('keydown', (e) => {
 					if (e.key === 'Enter') commit();
 					if (e.key === 'Escape') render();
 				});
-				nameRow.replaceChildren(input, hint);
+				nameRow.replaceChildren(input, saveBtn, cancelBtn, hint);
 				input.focus();
 				input.select();
 			});
@@ -740,6 +748,7 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 			info.append(el('div', 'mclauncher-row-title', s.name), el('div', 'mclauncher-row-sub', s.ip));
 			const join = el('button', 'mclauncher-button mclauncher-button-green', 'Join');
 			join.type = 'button';
+			join.disabled = busy;
 			join.addEventListener('click', () => void play(s));
 			const remove = el('button', 'mclauncher-button', 'Remove');
 			remove.type = 'button';
@@ -805,6 +814,7 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 		slimBox.addEventListener('change', () => {
 			prefs.slim = slimBox.checked;
 			writePrefs(prefs);
+			render();
 		});
 		modelRow.append(slimBox, document.createTextNode(' Slim arms'));
 		const upload = el('input');
@@ -832,6 +842,8 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 				render();
 			} catch (err) {
 				hint.textContent = `That file is not a Minecraft skin: ${errorText(err)}`;
+			} finally {
+				upload.value = '';
 			}
 		});
 		const tools = el('div', 'mclauncher-form');
@@ -941,6 +953,7 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 				saveSettings();
 				await loadSkin();
 				refreshProfile();
+				render();
 			}),
 			radio(
 				'Microsoft account (online-mode servers)',
@@ -952,6 +965,7 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 					saveSettings();
 					await loadSkin();
 					refreshProfile();
+					render();
 				}
 			)
 		);
@@ -959,6 +973,18 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 			const row = el('div', 'mclauncher-row');
 			const info = el('div', 'mclauncher-row-info');
 			info.append(el('div', 'mclauncher-row-title', account.name), el('div', 'mclauncher-row-sub', account.uuid));
+			const isActive = settings.mode === 'microsoft' && settings.account === account.uuid;
+			const useAccount = el('button', 'mclauncher-button', isActive ? 'Active' : 'Use');
+			useAccount.type = 'button';
+			useAccount.disabled = isActive;
+			useAccount.addEventListener('click', async () => {
+				settings.mode = 'microsoft';
+				settings.account = account.uuid;
+				saveSettings();
+				await loadSkin();
+				refreshProfile();
+				render();
+			});
 			const signOut = el('button', 'mclauncher-button', 'Sign Out');
 			signOut.type = 'button';
 			signOut.addEventListener('click', async () => {
@@ -973,7 +999,7 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 				refreshProfile();
 				render();
 			});
-			row.append(info, signOut);
+			row.append(info, useAccount, signOut);
 			accountBox.append(row);
 		}
 		const signIn = el('button', 'mclauncher-button', 'Sign In with Microsoft');
@@ -1070,6 +1096,7 @@ function mountLauncher(api: DesktopAPI, win: DesktopWindow): () => void {
 
 	return () => {
 		disposed = true;
+		cancelled = true;
 		if (headUrl) URL.revokeObjectURL(headUrl);
 	};
 }

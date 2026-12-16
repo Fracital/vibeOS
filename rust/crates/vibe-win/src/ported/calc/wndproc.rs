@@ -129,6 +129,8 @@ pub struct CalcWindow {
     pub history_open: bool,
     pending_expr_lhs: Option<String>,
     pending_expr_op: Option<&'static str>,
+    last_repeat_op: Option<&'static str>,
+    last_repeat_rhs: Option<String>,
 }
 
 impl CalcWindow {
@@ -161,6 +163,8 @@ impl CalcWindow {
             history_open: false,
             pending_expr_lhs: None,
             pending_expr_op: None,
+            last_repeat_op: None,
+            last_repeat_rhs: None,
         };
         win.sync_view_resources();
         win
@@ -396,16 +400,29 @@ impl CalcWindow {
                             self.pending_expr_lhs = Some(lhs);
                             self.pending_expr_op = Some(sym);
                         }
-                    } else if id == IDC_CLEAR {
+                    } else if id == IDC_CLEAR
+                        || id == IDM_SC
+                        || id == IDM_SSC
+                        || id == IDM_PROGRAMMER
+                    {
                         self.pending_expr_lhs = None;
                         self.pending_expr_op = None;
+                        self.last_repeat_op = None;
+                        self.last_repeat_rhs = None;
                     }
                     if id == IDC_EQU && !self.engine.b_error {
                         let res = self.engine.display_trimmed().trim_end_matches('.').to_string();
                         let rhs = pre_rhs.unwrap_or_else(|| res.clone());
                         let expr = match (self.pending_expr_lhs.take(), self.pending_expr_op.take()) {
-                            (Some(lhs), Some(op)) => format!("{lhs} {op} {rhs} ="),
-                            _ => format!("{rhs} ="),
+                            (Some(lhs), Some(op)) => {
+                                self.last_repeat_op = Some(op);
+                                self.last_repeat_rhs = Some(rhs.clone());
+                                format!("{lhs} {op} {rhs} =")
+                            }
+                            _ => match (self.last_repeat_op, self.last_repeat_rhs.as_deref()) {
+                                (Some(op), Some(rep_rhs)) => format!("{rhs} {op} {rep_rhs} ="),
+                                _ => format!("{rhs} ="),
+                            },
                         };
                         self.history.push(expr, res, self.engine.ghno_num.clone());
                     }
@@ -733,6 +750,8 @@ impl CalcWindow {
         self.engine.process_command(IDC_CLEAR);
         self.pending_expr_lhs = None;
         self.pending_expr_op = None;
+        self.last_repeat_op = None;
+        self.last_repeat_rhs = None;
         let mut neg = false;
         for ch in entry.result_text.chars() {
             match ch {

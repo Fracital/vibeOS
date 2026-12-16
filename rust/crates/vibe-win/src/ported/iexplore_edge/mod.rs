@@ -16,14 +16,15 @@ pub mod chrome;
 pub mod engine;
 
 pub use chrome::{
-    compute_chrome_layout, handle_click, hit_test, render_browser_rgba32, BrowserAction,
-    BrowserChromeLayout, HitTarget, LinkHitRect, MenuItemLayout, TabLayout, ToolbarButtonKind,
-    ToolbarButtonLayout, IE6_MENU_LABELS, IE6_TOOLBAR_BUTTONS,
+    compute_chrome_layout, handle_click, handle_hover, handle_middle_click, hit_test,
+    render_browser_rgba32, BrowserAction, BrowserChromeLayout, HitTarget, LinkHitRect,
+    MenuItemLayout, TabLayout, ToolbarButtonKind, ToolbarButtonLayout, IE6_MENU_LABELS,
+    IE6_TOOLBAR_BUTTONS,
 };
 pub use engine::{
     parse_html, resolve_relative_url, resolve_url, BlockKind, BrowserSession, BrowserTab,
-    FavoriteItem, HistoryEntry, InlineSpan, InlineStyle, ParsedDocument, ResolvedUrl, SecurityZone,
-    StyledBlock, UrlKind,
+    FavoriteItem, HistoryEntry, InlineSpan, InlineStyle, OmniboxSuggestion, OmniboxSuggestionKind,
+    ParsedDocument, ResolvedUrl, SecurityZone, StyledBlock, UrlKind,
 };
 
 // NT 5.1 resource and command IDs (`shell/iexplore/rcids.h` and `shell/shdocvw/resource.h`).
@@ -188,6 +189,20 @@ impl BrowserEdition {
             }
             Self::Win7 | Self::Win81 => "Windows Internet Explorer",
             Self::Win10 | Self::Win11 => "Microsoft Edge",
+        }
+    }
+
+    pub const fn exe_name(self) -> &'static str {
+        match self {
+            Self::Win10 | Self::Win11 => "msedge.exe",
+            _ => "iexplore.exe",
+        }
+    }
+
+    pub const fn window_class_name(self) -> &'static str {
+        match self {
+            Self::Win10 | Self::Win11 => "Chrome_WidgetWin_1",
+            _ => "IEFrame",
         }
     }
 
@@ -563,5 +578,104 @@ line 2</pre>
             "Edge NTP quick-link icons should render rich multi-color anti-aliased vectors, found {} colors",
             distinct_colors.len()
         );
+    }
+
+    #[test]
+    fn edge_identity_tabs_omnibox_autocomplete_and_profile_flyout() {
+        let mut edge = BrowserSession::new(BrowserEdition::Win11);
+        assert_eq!(edge.exe_name(), "msedge.exe");
+        assert_eq!(edge.window_class_name(), "Chrome_WidgetWin_1");
+        let ie = BrowserSession::new(BrowserEdition::WinXp);
+        assert_eq!(ie.exe_name(), "iexplore.exe");
+        assert_eq!(ie.window_class_name(), "IEFrame");
+
+        let w = 960;
+        let h = 640;
+
+        // 1. Multi-tab hover, switching, and middle-click close with zero clipping.
+        edge.new_tab(Some("https://github.com/"));
+        edge.new_tab(Some("https://vibeos.dev/docs"));
+        assert_eq!(edge.tabs.len(), 3);
+        let lay_tabs = compute_chrome_layout(&edge, w, h);
+        let nt = lay_tabs.new_tab_rect.expect("new tab rect");
+        assert!(nt.right() <= w, "new tab button must not clip past right edge");
+        assert!(handle_hover(&mut edge, w, h, lay_tabs.tabs[0].rect.x + 12, lay_tabs.tabs[0].rect.y + 12));
+        assert_eq!(edge.hovered_tab, Some(0));
+        let fb_hover = render_browser_rgba32(&edge, w as u32, h as u32);
+        assert!(handle_hover(&mut edge, w, h, lay_tabs.tabs[0].close_rect.x + 4, lay_tabs.tabs[0].close_rect.y + 4));
+        assert_eq!(edge.hovered_close_tab, Some(0));
+        assert!(handle_hover(&mut edge, w, h, nt.x + 6, nt.y + 6));
+        assert!(edge.hovered_new_tab);
+
+        // Middle-click closes tab 1.
+        let mid_act = handle_middle_click(&mut edge, w, h, lay_tabs.tabs[1].rect.x + 12, lay_tabs.tabs[1].rect.y + 12);
+        assert_eq!(mid_act, BrowserAction::ClosedTab(1));
+        assert_eq!(edge.tabs.len(), 2);
+
+        // 2. Omnibox click focuses/selects URL, typing filters live autocomplete, Enter navigates.
+        let lay_omni = compute_chrome_layout(&edge, w, h);
+        let omni = lay_omni.address_input_rect;
+        let focus_act = handle_click(&mut edge, w, h, omni.x + 40, omni.y + 12);
+        assert_eq!(focus_act, BrowserAction::FocusedAddressBar);
+        assert!(edge.address_focused);
+        assert!(edge.address_selected_all);
+        for ch in "git".chars() {
+            assert!(edge.handle_omnibox_char(ch));
+        }
+        assert!(!edge.address_selected_all);
+        assert_eq!(edge.active_tab().address_input, "git");
+        assert!(
+            edge.omnibox_suggestions
+                .iter()
+                .any(|s| s.kind == OmniboxSuggestionKind::Bookmark && s.url.contains("github.com")),
+            "omnibox must suggest matching bookmark"
+        );
+        assert!(
+            edge.omnibox_suggestions
+                .iter()
+                .any(|s| s.kind == OmniboxSuggestionKind::Search),
+            "omnibox must include live search suggestion"
+        );
+        // Down arrow selects first suggestion (GitHub bookmark) and Enter navigates cleanly.
+        assert!(edge.handle_omnibox_keydown(0x28).is_none());
+        let nav = edge.handle_omnibox_keydown(0x0D).expect("Enter should navigate");
+        assert!(nav.contains("github.com"));
+        assert!(!edge.address_focused);
+
+        // 3. Clicking circular cat avatar opens Profile flyout; clicking outside dismisses it.
+        let lay_prof = compute_chrome_layout(&edge, w, h);
+        let pr = lay_prof.profile_rect.expect("profile rect");
+        let open_act = handle_click(&mut edge, w, h, pr.x + 14, pr.y + 14);
+        assert_eq!(open_act, BrowserAction::ToggledProfileMenu(true));
+        assert!(edge.profile_menu_open);
+        let fb_flyout = render_browser_rgba32(&edge, w as u32, h as u32);
+        assert_ne!(fb_hover, fb_flyout);
+
+        // Toggle sync inside flyout.
+        let lay_open = compute_chrome_layout(&edge, w, h);
+        let sync_r = lay_open.profile_sync_toggle_rect.expect("sync toggle rect");
+        assert_eq!(
+            handle_click(&mut edge, w, h, sync_r.x + 10, sync_r.y + 10),
+            BrowserAction::ToggledProfileSync(false)
+        );
+        assert!(!edge.profile_sync_enabled);
+
+        // Click outside flyout dismisses it.
+        let dismiss_act = handle_click(&mut edge, w, h, 40, 260);
+        assert_eq!(dismiss_act, BrowserAction::ToggledProfileMenu(false));
+        assert!(!edge.profile_menu_open);
+
+        // Re-open and click Manage profile settings.
+        assert_eq!(
+            handle_click(&mut edge, w, h, pr.x + 14, pr.y + 14),
+            BrowserAction::ToggledProfileMenu(true)
+        );
+        let lay_open2 = compute_chrome_layout(&edge, w, h);
+        let manage_r = lay_open2.profile_manage_rect.expect("manage settings rect");
+        assert_eq!(
+            handle_click(&mut edge, w, h, manage_r.x + 10, manage_r.y + 10),
+            BrowserAction::OpenedProfileSettings
+        );
+        assert!(!edge.profile_menu_open);
     }
 }

@@ -390,6 +390,41 @@ pub struct ExecResult {
 /// External command callback type for integrating non-builtin executables.
 pub type ExternalHandler<F> = fn(&mut CmdShell<F>, &str, &str) -> Option<i32>;
 
+/// Single running process entry for `tasklist` and `taskkill`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessEntry {
+    pub image_name: String,
+    pub pid: u32,
+    pub session_name: String,
+    pub session_num: u32,
+    pub mem_kb: u64,
+}
+
+fn default_xp_processes() -> Vec<ProcessEntry> {
+    [
+        ("System Idle Process", 0, "Console", 0, 16),
+        ("System", 4, "Console", 0, 236),
+        ("smss.exe", 368, "Console", 0, 384),
+        ("csrss.exe", 424, "Console", 0, 3_412),
+        ("winlogon.exe", 448, "Console", 0, 4_280),
+        ("services.exe", 492, "Console", 0, 3_120),
+        ("lsass.exe", 504, "Console", 0, 5_640),
+        ("svchost.exe", 668, "Console", 0, 4_892),
+        ("explorer.exe", 1024, "Console", 0, 18_432),
+        ("cmd.exe", 1420, "Console", 0, 2_148),
+        ("notepad.exe", 1844, "Console", 0, 3_216),
+    ]
+    .into_iter()
+    .map(|(name, pid, sess, snum, mem_kb)| ProcessEntry {
+        image_name: name.to_string(),
+        pid,
+        session_name: sess.to_string(),
+        session_num: snum,
+        mem_kb,
+    })
+    .collect()
+}
+
 /// Complete NT 5.1 `cmd.exe` interpreter state.
 // PORT-REF: cmd.exe:cmd.c:main
 pub struct CmdShell<F: CmdFs = MemoryFs> {
@@ -422,6 +457,7 @@ pub struct CmdShell<F: CmdFs = MemoryFs> {
     pub batch_args: Vec<String>,
     pub batch_lines: Vec<String>,
     pub goto_target: Option<String>,
+    pub processes: Vec<ProcessEntry>,
     pub external_handler: Option<ExternalHandler<F>>,
 }
 
@@ -462,6 +498,7 @@ impl<F: CmdFs> CmdShell<F> {
             batch_args: Vec::new(),
             batch_lines: Vec::new(),
             goto_target: None,
+            processes: default_xp_processes(),
             external_handler: None,
         };
 
@@ -474,6 +511,9 @@ impl<F: CmdFs> CmdShell<F> {
         shell.set_env("SYSTEMDRIVE", "C:");
         shell.set_env("SYSTEMROOT", "C:\\WINDOWS");
         shell.set_env("WINDIR", "C:\\WINDOWS");
+        shell.set_env("HOMEDRIVE", "C:");
+        shell.set_env("HOMEPATH", "\\Documents and Settings\\user");
+        shell.set_env("USERPROFILE", "C:\\Documents and Settings\\user");
         shell.set_env("USERNAME", "Administrator");
         shell.set_env("COMPUTERNAME", "VIBEOS-PC");
         shell.set_env("USERDOMAIN", "VIBEOS-PC");
@@ -1223,5 +1263,23 @@ echo after=%X%
         let hn = sh.execute_line("hostname");
         assert_eq!(hn.exit_code, 0);
         assert_eq!(hn.stdout, "VIBEOS-PC\r\n");
+
+        // Authentic WinXP prompt path and USERPROFILE
+        assert_eq!(sh.prompt_string(), "C:\\Documents and Settings\\user\\demo>");
+        assert_eq!(
+            sh.get_env_raw("USERPROFILE").as_deref(),
+            Some("C:\\Documents and Settings\\user")
+        );
+
+        // taskkill terminates notepad.exe and removes it from subsequent tasklist
+        let tk = sh.execute_line("taskkill /IM notepad.exe /F");
+        assert_eq!(tk.exit_code, 0);
+        assert!(tk.stdout.contains("SUCCESS: Terminated process \"notepad.exe\""));
+        let tl_after = sh.execute_line("tasklist /FI \"IMAGENAME eq notepad.exe\"");
+        assert!(tl_after.stdout.contains("No tasks are running"));
+        // System PID 4 cannot be killed
+        let tk_sys = sh.execute_line("taskkill /PID 4");
+        assert_eq!(tk_sys.exit_code, 1);
+        assert!(tk_sys.stderr.contains("Access is denied"));
     }
 }

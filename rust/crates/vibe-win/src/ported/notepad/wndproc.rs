@@ -1,14 +1,14 @@
 //! 1:1 port of Windows NT 5.1 `notepad.exe` window procedure (`NPWndProc`, `NPCommand`, `NPSize`).
 
 use super::rc::{
-    translate_accelerator, M_ABOUT, M_CLEAR, M_COPY, M_CUT, M_DATETIME, M_EXIT, M_FIND,
-    M_FINDNEXT, M_GOTO, M_HELP, M_NEW, M_OPEN, M_PAGESETUP, M_PASTE, M_PRINT, M_REPLACE, M_SAVE,
-    M_SAVEAS, M_SELECTALL, M_SETFONT, M_STATUSBAR, M_UNDO, M_WW, VK_BACK, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+    translate_accelerator, ID_MENUBAR_POPUPS, M_ABOUT, M_CLEAR, M_COPY, M_CUT, M_DATETIME, M_EXIT,
+    M_FIND, M_FINDNEXT, M_GOTO, M_HELP, M_NEW, M_OPEN, M_PAGESETUP, M_PASTE, M_PRINT, M_REPLACE,
+    M_SAVE, M_SAVEAS, M_SELECTALL, M_SETFONT, M_STATUSBAR, M_UNDO, M_WW, VK_BACK, VK_DELETE,
+    VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
 };
 use super::render::{
-    ensure_caret_visible, handle_mouse_double_click, handle_mouse_down, handle_mouse_move,
-    handle_mouse_up, handle_mouse_wheel,
+    compute_chrome_layout, ensure_caret_visible, handle_mouse_double_click, handle_mouse_down,
+    handle_mouse_move, handle_mouse_up, handle_mouse_wheel,
 };
 use super::state::{DialogRequest, NotepadState, PendingAction};
 
@@ -234,6 +234,8 @@ pub fn np_wnd_proc(
         WM_KEYDOWN => {
             let vk = (wparam & 0xFFFF) as u16;
             if let Some(cmd_id) = translate_accelerator(vk, mods.ctrl, mods.alt, mods.shift) {
+                state.active_menu = None;
+                state.hovered_dropdown_item = None;
                 if cmd_id == M_CLEAR && state.sel_start == state.sel_end {
                     state.delete_key();
                 } else {
@@ -241,6 +243,112 @@ pub fn np_wnd_proc(
                 }
                 ensure_caret_visible(state);
                 return 0;
+            }
+
+            // Alt+mnemonic opens the corresponding top-level menu bar popup (File, Edit, Format, View, Help).
+            if mods.alt && !mods.ctrl {
+                let upper = if (b'a' as u16..=b'z' as u16).contains(&vk) {
+                    vk - 32
+                } else {
+                    vk
+                };
+                let menu_idx = match upper {
+                    x if x == b'F' as u16 => Some(0),
+                    x if x == b'E' as u16 => Some(1),
+                    x if x == b'O' as u16 => Some(2),
+                    x if x == b'V' as u16 => Some(3),
+                    x if x == b'H' as u16 => Some(4),
+                    _ => None,
+                };
+                if let Some(idx) = menu_idx {
+                    state.active_menu = Some(idx);
+                    state.hovered_menu = Some(idx);
+                    let layout = compute_chrome_layout(state, state.client_width, state.client_height);
+                    state.hovered_dropdown_item = layout
+                        .active_dropdown_items
+                        .iter()
+                        .position(|i| !i.is_separator && i.enabled);
+                    return 0;
+                }
+            }
+
+            // Keyboard navigation while a menu dropdown is open.
+            if let Some(active_idx) = state.active_menu {
+                let popup_count = ID_MENUBAR_POPUPS.len();
+                match vk {
+                    VK_ESCAPE => {
+                        state.active_menu = None;
+                        state.hovered_dropdown_item = None;
+                        return 0;
+                    }
+                    VK_LEFT => {
+                        let next = (active_idx + popup_count - 1) % popup_count;
+                        state.active_menu = Some(next);
+                        state.hovered_menu = Some(next);
+                        let layout =
+                            compute_chrome_layout(state, state.client_width, state.client_height);
+                        state.hovered_dropdown_item = layout
+                            .active_dropdown_items
+                            .iter()
+                            .position(|i| !i.is_separator && i.enabled);
+                        return 0;
+                    }
+                    VK_RIGHT => {
+                        let next = (active_idx + 1) % popup_count;
+                        state.active_menu = Some(next);
+                        state.hovered_menu = Some(next);
+                        let layout =
+                            compute_chrome_layout(state, state.client_width, state.client_height);
+                        state.hovered_dropdown_item = layout
+                            .active_dropdown_items
+                            .iter()
+                            .position(|i| !i.is_separator && i.enabled);
+                        return 0;
+                    }
+                    VK_DOWN | VK_UP => {
+                        let layout =
+                            compute_chrome_layout(state, state.client_width, state.client_height);
+                        let enabled_indices: Vec<usize> = layout
+                            .active_dropdown_items
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, i)| !i.is_separator && i.enabled)
+                            .map(|(idx, _)| idx)
+                            .collect();
+                        if !enabled_indices.is_empty() {
+                            let cur_pos = state
+                                .hovered_dropdown_item
+                                .and_then(|cur| enabled_indices.iter().position(|&idx| idx == cur));
+                            let next_pos = match (vk == VK_DOWN, cur_pos) {
+                                (true, Some(p)) => (p + 1) % enabled_indices.len(),
+                                (true, None) => 0,
+                                (false, Some(p)) => {
+                                    (p + enabled_indices.len() - 1) % enabled_indices.len()
+                                }
+                                (false, None) => enabled_indices.len() - 1,
+                            };
+                            state.hovered_dropdown_item = Some(enabled_indices[next_pos]);
+                        }
+                        return 0;
+                    }
+                    VK_RETURN => {
+                        let layout =
+                            compute_chrome_layout(state, state.client_width, state.client_height);
+                        let cmd = state
+                            .hovered_dropdown_item
+                            .and_then(|idx| layout.active_dropdown_items.get(idx))
+                            .filter(|i| !i.is_separator && i.enabled)
+                            .and_then(|i| i.id);
+                        state.active_menu = None;
+                        state.hovered_dropdown_item = None;
+                        if let Some(cmd_id) = cmd {
+                            np_command(state, cmd_id, formatted_time_date);
+                            ensure_caret_visible(state);
+                        }
+                        return 0;
+                    }
+                    _ => {}
+                }
             }
 
             let move_caret = |st: &mut NotepadState, target: usize, extend: bool| {
@@ -254,6 +362,7 @@ pub fn np_wnd_proc(
             match vk {
                 VK_ESCAPE => {
                     state.active_menu = None;
+                    state.hovered_dropdown_item = None;
                     state.find_replace.dialog_open = false;
                 }
                 VK_BACK => {

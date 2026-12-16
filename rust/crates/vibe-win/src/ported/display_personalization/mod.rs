@@ -516,4 +516,101 @@ mod tests {
         assert!(acct_drawn.iter().any(|s| s.contains("Darcy Reed")));
         assert!(acct_drawn.iter().any(|s| s.contains("C:\\Users\\user")));
     }
+
+    #[test]
+    fn win10_and_win11_circular_avatar_all_11_categories_and_aero_subpages() {
+        // 1. Both Win10 and Win11 emit real circular UserAvatarCircle and NEVER draw "DR" initials.
+        for edition in [DisplayEdition::Win10, DisplayEdition::Win11] {
+            let st = DisplayPersonalizationState::new(edition);
+            let calls = emit_draw_calls(&st, 760, 520);
+            let avatar_rect = calls
+                .iter()
+                .find_map(|c| match *c {
+                    DrawCall::UserAvatarCircle { rect, .. } => Some(rect),
+                    _ => None,
+                })
+                .expect("expected UserAvatarCircle draw call in Win10/11 sidebar");
+            assert!(
+                !calls.iter().any(|c| matches!(c, DrawCall::Text { text, .. } if text == "DR")),
+                "sidebar user card must never fall back to DR initials"
+            );
+
+            // Rasterize and confirm non-uniform sampled avatar pixels inside the circle.
+            let px = render_display_personalization_rgba32(&st, 760, 520);
+            let mut distinct_colors = std::collections::HashSet::new();
+            for y in (avatar_rect.y + 4)..(avatar_rect.bottom() - 4) {
+                for x in (avatar_rect.x + 4)..(avatar_rect.right() - 4) {
+                    let idx = ((y as usize) * 760 + (x as usize)) * 4;
+                    distinct_colors.insert([px[idx], px[idx + 1], px[idx + 2]]);
+                }
+            }
+            assert!(
+                distinct_colors.len() > 8,
+                "circular avatar should contain sampled photo pixels, got {} unique colors",
+                distinct_colors.len()
+            );
+        }
+
+        // 2. Win11: all 11 sidebar categories + all 7 Personalization sub-sections + accent/mode.
+        let mut w11 = DisplayPersonalizationState::new(DisplayEdition::Win11);
+        for cat in ModernSettingsCategory::ALL_WIN11 {
+            w11.set_settings_category(ModernSettingsCategory::Personalization);
+            click_target(
+                &mut w11,
+                760,
+                520,
+                HitTarget::FluentSettingsCategory(cat),
+            );
+            assert_eq!(w11.settings_category, cat);
+        }
+        w11.set_settings_category(ModernSettingsCategory::Personalization);
+        for section in FluentNavSection::ALL {
+            click_target(&mut w11, 760, 520, HitTarget::FluentNav(section));
+            assert_eq!(w11.fluent_section, section);
+        }
+        let acc_act = click_target(&mut w11, 760, 520, HitTarget::FluentAccent(3));
+        assert!(matches!(acc_act, DisplayChangeAction::Apply(_)));
+        assert_eq!(w11.draft.fluent_accent_index, 3);
+        let dark_act = click_target(
+            &mut w11,
+            760,
+            520,
+            HitTarget::FluentModeToggle(FluentAppMode::Dark),
+        );
+        assert!(matches!(dark_act, DisplayChangeAction::Apply(_)));
+        assert_eq!(w11.draft.fluent_mode, FluentAppMode::Dark);
+
+        // 3. Win7 & Win8.1 Aero Personalization subpages (Desktop Background, Screen Saver, Back).
+        for edition in [DisplayEdition::Win7, DisplayEdition::Win81] {
+            let mut aero = DisplayPersonalizationState::new(edition);
+            click_target(
+                &mut aero,
+                720,
+                480,
+                HitTarget::AeroBottom(AeroBottomLink::DesktopBackground),
+            );
+            assert_eq!(aero.aero_subpage, AeroSubPage::DesktopBackground);
+            click_target(&mut aero, 720, 480, HitTarget::WallpaperItem(2));
+            assert_eq!(aero.draft.wallpaper_index, 2);
+            click_target(&mut aero, 720, 480, HitTarget::AeroBackToGallery);
+            assert_eq!(aero.aero_subpage, AeroSubPage::ThemesGallery);
+
+            click_target(
+                &mut aero,
+                720,
+                480,
+                HitTarget::AeroBottom(AeroBottomLink::ScreenSaver),
+            );
+            assert_eq!(aero.aero_subpage, AeroSubPage::ScreenSaver);
+            click_target(&mut aero, 720, 480, HitTarget::ScreenSaverItem(1));
+            assert_eq!(aero.draft.screen_saver, ScreenSaverKind::ALL[1]);
+            let prev = click_target(&mut aero, 720, 480, HitTarget::ScreenSaverPreview);
+            assert_eq!(
+                prev,
+                DisplayChangeAction::PreviewScreenSaver(ScreenSaverKind::ALL[1])
+            );
+            click_target(&mut aero, 720, 480, HitTarget::AeroBackToGallery);
+            assert_eq!(aero.aero_subpage, AeroSubPage::ThemesGallery);
+        }
+    }
 }

@@ -1538,7 +1538,7 @@ function parseJsonObjectFromBase64(rawB64: string | undefined): Record<string, u
 	}
 }
 
-function ensureDefaultVscodeSettings(): void {
+export function ensureDefaultVscodeSettings(): void {
 	if (typeof localStorage === 'undefined') return;
 	const storageKey = 'vibeos:electron-fs:vscode';
 	const settingsPath = '/home/user/.config/Code/User/settings.json';

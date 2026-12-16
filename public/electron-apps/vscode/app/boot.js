@@ -135,8 +135,8 @@ async function boot() {
 		},
 		commands: [
 			{
-				id: 'vibeos.openXfceTerminal',
-				label: 'Terminal: Open XFCE Terminal',
+				id: 'workbench.action.terminal.openNativeConsole',
+				label: 'Terminal: Open New Terminal',
 				handler: () => launchTerminal(folderPath),
 			},
 		],

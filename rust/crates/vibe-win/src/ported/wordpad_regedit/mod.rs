@@ -33,7 +33,8 @@ pub use wordpad::{
     WordPadRibbonTab, WordPadRibbonTabLayout, WordPadRibbonTabSpec, WordPadRunLayout,
     WordPadState, WordPadToolbarButtonLayout, DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT,
     DEFAULT_RULER_INCHES, DEFAULT_TEXT_COLOR, FORMAT_TOOLBAR_CONTROLS, ID_APP_ABOUT, ID_APP_EXIT,
-    ID_CHAR_BOLD, ID_CHAR_COLOR, ID_CHAR_ITALIC, ID_CHAR_UNDERLINE, ID_EDIT_CLEAR, ID_EDIT_COPY,
+    ID_CHAR_BOLD, ID_CHAR_COLOR, ID_CHAR_ITALIC, ID_CHAR_STRIKETHROUGH, ID_CHAR_UNDERLINE,
+    ID_EDIT_CLEAR, ID_EDIT_COPY,
     ID_EDIT_CUT, ID_EDIT_FIND, ID_EDIT_PASTE, ID_EDIT_PASTE_SPECIAL, ID_EDIT_REPEAT,
     ID_EDIT_REPLACE, ID_EDIT_SELECT_ALL, ID_EDIT_UNDO, ID_FILE_NEW, ID_FILE_OPEN,
     ID_FILE_PAGE_SETUP, ID_FILE_PRINT, ID_FILE_PRINT_PREVIEW, ID_FILE_SAVE, ID_FILE_SAVE_AS,
@@ -73,7 +74,7 @@ mod tests {
             toolbar_labels,
             vec!["New", "Open", "Save", "Print", "Find", "Cut", "Copy", "Paste", "Undo"]
         );
-        assert_eq!(FORMAT_TOOLBAR_CONTROLS.len(), 10);
+        assert_eq!(FORMAT_TOOLBAR_CONTROLS.len(), 11);
         assert!(WORDPAD_FONT_FAMILIES.contains(&"Times New Roman"));
         assert!(WORDPAD_FONT_SIZES.contains(&12));
         assert_eq!(WORDPAD_COLOR_PALETTE.len(), 16);
@@ -370,7 +371,7 @@ mod tests {
         wp.select(6, 13); // "WordPad"
 
         let controls = wp.format_toolbar_layouts(800, 600);
-        assert_eq!(controls.len(), 10);
+        assert_eq!(controls.len(), 11);
 
         // Verify every toolbar control's text is vertically centered and inside its rect.
         for ctrl in &controls {
@@ -424,7 +425,7 @@ mod tests {
 
         // Ribbon mode also exposes interactive format controls on the Home tab and switches tabs on click.
         let mut ribbon = WordPadState::new(WordPadChromeMode::Ribbon);
-        assert_eq!(ribbon.format_toolbar_layouts(800, 600).len(), 10);
+        assert_eq!(ribbon.format_toolbar_layouts(800, 600).len(), 11);
         let view_tab = ribbon
             .ribbon_tab_layouts(800, 600)
             .into_iter()
@@ -605,5 +606,133 @@ mod tests {
         assert!(reg.select_value("ProductName"));
         assert!(reg.open_value_editor(false));
         reg.render_rgba32(&mut fb, 800, 500);
+    }
+
+    #[test]
+    fn regedit_all_five_hives_expand_collapse_listview_status_new_key_modify_and_find() {
+        let mut reg = RegEditState::new();
+        let expected_hives = [
+            "HKEY_CLASSES_ROOT",
+            "HKEY_CURRENT_USER",
+            "HKEY_LOCAL_MACHINE",
+            "HKEY_USERS",
+            "HKEY_CURRENT_CONFIG",
+        ];
+
+        // 1. Verify all 5 root hives expand and collapse cleanly and expose subkeys.
+        for hive in expected_hives {
+            let full = format!("{COMPUTER_ROOT}\\{hive}");
+            assert!(reg.expand_path(&full), "hive {hive} must expand");
+            let rows = reg.visible_tree_rows();
+            assert!(
+                rows.iter().any(|r| r.path.starts_with(&format!("{full}\\"))),
+                "expanded hive {hive} must expose child subkeys"
+            );
+            reg.collapse_path(&full);
+            let collapsed_rows = reg.visible_tree_rows();
+            assert!(
+                !collapsed_rows
+                    .iter()
+                    .any(|r| r.path.starts_with(&format!("{full}\\"))),
+                "collapsed hive {hive} must hide child subkeys"
+            );
+        }
+
+        // 2. Click a real subkey and verify right-hand Name | Type | Data listview + status bar.
+        let cv_path = format!("{COMPUTER_ROOT}\\HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+        assert!(reg.select_key(&cv_path));
+        assert_eq!(reg.status_bar_text(), cv_path);
+        let list = reg.visible_list_rows();
+        assert!(
+            list.iter().any(|r| r.name_col == "ProductName" && r.type_col == "REG_SZ"),
+            "CurrentVersion must populate ProductName REG_SZ in listview"
+        );
+
+        // 3. New Key + Modify Value + Find (ID_FIND + find_first/find_next).
+        assert!(reg.execute_command(ID_NEWKEY));
+        assert!(reg.status_bar_text().contains("New Key #1"));
+
+        assert!(reg.select_key(&cv_path));
+        assert!(reg.select_value("ProductName"));
+        assert!(reg.execute_command(ID_MODIFY));
+        if let Some(ValueEditorModal::EditString { text, .. }) = reg.active_modal.as_mut() {
+            *text = "Windows Parity".to_string();
+        } else {
+            panic!("expected EditString modal");
+        }
+        reg.commit_value_editor().expect("commit modify");
+        assert!(reg
+            .visible_list_rows()
+            .iter()
+            .any(|r| r.name_col == "ProductName" && r.data_col == "Windows Parity"));
+
+        assert!(reg.execute_command(ID_FIND));
+        assert!(reg.find_dialog_open);
+        let found = reg
+            .find_first(RegFindQuery {
+                text: "Windows Parity".to_string(),
+                look_at_keys: true,
+                look_at_values: true,
+                look_at_data: true,
+                match_whole_string_only: false,
+            })
+            .expect("find_first must locate modified value");
+        assert_eq!(found.value_name.as_deref(), Some("ProductName"));
+    }
+
+    #[test]
+    fn wordpad_bold_italic_underline_strikethrough_align_font_bullets_and_ruler_parity() {
+        let mut wp = WordPadState::new(WordPadChromeMode::Ribbon);
+        wp.insert_text("Parity Check");
+        wp.select_all();
+
+        let click_ctrl = |wp: &mut WordPadState, kind: FormatToolbarControl| {
+            let ctrls = wp.format_toolbar_layouts(800, 600);
+            let ctrl = ctrls
+                .iter()
+                .find(|c| c.control == kind)
+                .unwrap_or_else(|| panic!("missing toolbar control {:?}", kind));
+            let hit = wp.handle_mouse_down(
+                800,
+                600,
+                ctrl.rect.x + ctrl.rect.w / 2,
+                ctrl.rect.y + ctrl.rect.h / 2,
+                false,
+            );
+            assert_eq!(hit, WordPadHitTarget::FormatControl(kind));
+        };
+
+        // Render baseline before Strikethrough.
+        let mut fb_before = vec![0u8; 800 * 600 * 4];
+        wp.render_rgba32(&mut fb_before, 800, 600);
+
+        click_ctrl(&mut wp, FormatToolbarControl::Bold);
+        click_ctrl(&mut wp, FormatToolbarControl::Italic);
+        click_ctrl(&mut wp, FormatToolbarControl::Underline);
+        click_ctrl(&mut wp, FormatToolbarControl::Strikethrough);
+        click_ctrl(&mut wp, FormatToolbarControl::FontFamilyCombo);
+        click_ctrl(&mut wp, FormatToolbarControl::FontSizeCombo);
+        click_ctrl(&mut wp, FormatToolbarControl::AlignRight);
+        click_ctrl(&mut wp, FormatToolbarControl::Bullets);
+
+        assert!(wp.is_bold_active());
+        assert!(wp.is_italic_active());
+        assert!(wp.is_underline_active());
+        assert!(wp.is_strikethrough_active());
+        assert_eq!(wp.current_alignment(), ParagraphAlignment::Right);
+        assert!(wp.current_bulleted());
+
+        let lines = wp.layout_document_lines(800, 600);
+        assert!(lines[0].bullet_pos.is_some());
+        assert!(lines[0].runs[0].strikethrough);
+        assert!(lines[0].runs[0].underline);
+
+        // Ruler margin ticks exist across full inch / half / quarter / eighth subdivisions.
+        let ticks = wp.ruler.ticks();
+        assert!(ticks.len() >= 48);
+
+        let mut fb_after = vec![0u8; 800 * 600 * 4];
+        wp.render_rgba32(&mut fb_after, 800, 600);
+        assert_ne!(fb_before, fb_after);
     }
 }

@@ -53,6 +53,7 @@ pub const ID_CHAR_COLOR: u16 = 0x8027;
 pub const ID_PARA_LEFT: u16 = 0x8028;
 pub const ID_PARA_CENTER: u16 = 0x8029;
 pub const ID_PARA_RIGHT: u16 = 0x802A;
+pub const ID_CHAR_STRIKETHROUGH: u16 = 0x802B;
 
 // PORT-REF: wordpad.exe:shell/osshell/accesory/wordpad/resource.h:ID_HELP_FINDER
 pub const ID_HELP_FINDER: u16 = 0xE146;
@@ -358,6 +359,7 @@ pub enum FormatToolbarControl {
     Bold,
     Italic,
     Underline,
+    Strikethrough,
     TextColor,
     AlignLeft,
     AlignCenter,
@@ -371,6 +373,7 @@ pub const FORMAT_TOOLBAR_CONTROLS: &[FormatToolbarControl] = &[
     FormatToolbarControl::Bold,
     FormatToolbarControl::Italic,
     FormatToolbarControl::Underline,
+    FormatToolbarControl::Strikethrough,
     FormatToolbarControl::TextColor,
     FormatToolbarControl::AlignLeft,
     FormatToolbarControl::AlignCenter,
@@ -550,6 +553,7 @@ pub struct CharFormat {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strikethrough: bool,
     pub font_family: String,
     pub font_pt: u16,
     pub color: u32,
@@ -561,6 +565,7 @@ impl Default for CharFormat {
             bold: false,
             italic: false,
             underline: false,
+            strikethrough: false,
             font_family: DEFAULT_FONT_FAMILY.to_string(),
             font_pt: DEFAULT_FONT_PT,
             color: DEFAULT_TEXT_COLOR,
@@ -575,6 +580,7 @@ pub struct StyledRun {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strikethrough: bool,
     pub font_family: String,
     pub font_pt: u16,
     pub color: u32,
@@ -587,6 +593,7 @@ impl StyledRun {
             bold: fmt.bold,
             italic: fmt.italic,
             underline: fmt.underline,
+            strikethrough: fmt.strikethrough,
             font_family: fmt.font_family.clone(),
             font_pt: fmt.font_pt,
             color: fmt.color,
@@ -598,6 +605,7 @@ impl StyledRun {
             bold: self.bold,
             italic: self.italic,
             underline: self.underline,
+            strikethrough: self.strikethrough,
             font_family: self.font_family.clone(),
             font_pt: self.font_pt,
             color: self.color,
@@ -608,6 +616,7 @@ impl StyledRun {
         self.bold == other.bold
             && self.italic == other.italic
             && self.underline == other.underline
+            && self.strikethrough == other.strikethrough
             && self.font_pt == other.font_pt
             && self.color == other.color
             && self.font_family == other.font_family
@@ -1226,6 +1235,7 @@ impl WordPadState {
                 run.bold = f.bold;
                 run.italic = f.italic;
                 run.underline = f.underline;
+                run.strikethrough = f.strikethrough;
                 run.font_family = f.font_family;
                 run.font_pt = f.font_pt;
                 run.color = f.color;
@@ -1297,6 +1307,15 @@ impl WordPadState {
             !self.selection_all_match(|r| r.underline)
         };
         self.apply_char_format(|f| f.underline = target);
+    }
+
+    pub fn toggle_strikethrough(&mut self) {
+        let target = if self.selection.is_empty() {
+            !self.active_format.strikethrough
+        } else {
+            !self.selection_all_match(|r| r.strikethrough)
+        };
+        self.apply_char_format(|f| f.strikethrough = target);
     }
 
     pub fn set_font_family(&mut self, family: &str) {
@@ -1502,6 +1521,10 @@ impl WordPadState {
                 self.toggle_underline();
                 true
             }
+            ID_CHAR_STRIKETHROUGH => {
+                self.toggle_strikethrough();
+                true
+            }
             ID_CHAR_COLOR => {
                 self.cycle_text_color();
                 true
@@ -1654,6 +1677,15 @@ impl WordPadState {
             self.active_format.underline
         } else {
             self.selection_all_match(|r| r.underline)
+        }
+    }
+
+    /// Whether the Strikethrough toolbar button should appear pressed for the current caret/selection.
+    pub fn is_strikethrough_active(&self) -> bool {
+        if self.selection.is_empty() {
+            self.active_format.strikethrough
+        } else {
+            self.selection_all_match(|r| r.strikethrough)
         }
     }
 
@@ -1835,6 +1867,7 @@ impl WordPadState {
         let bold_on = self.is_bold_active();
         let italic_on = self.is_italic_active();
         let underline_on = self.is_underline_active();
+        let strike_on = self.is_strikethrough_active();
 
         let mut x = strip.x + 6;
         let mut out = Vec::with_capacity(FORMAT_TOOLBAR_CONTROLS.len());
@@ -1879,6 +1912,14 @@ impl WordPadState {
                     TextStyle::regular(11.0),
                     ParagraphAlignment::Center,
                     underline_on,
+                    2,
+                ),
+                FormatToolbarControl::Strikethrough => (
+                    24,
+                    "S".to_string(),
+                    TextStyle::regular(11.0),
+                    ParagraphAlignment::Center,
+                    strike_on,
                     2,
                 ),
                 FormatToolbarControl::TextColor => (
@@ -1958,6 +1999,7 @@ impl WordPadState {
             FormatToolbarControl::Bold => self.execute_command(ID_CHAR_BOLD),
             FormatToolbarControl::Italic => self.execute_command(ID_CHAR_ITALIC),
             FormatToolbarControl::Underline => self.execute_command(ID_CHAR_UNDERLINE),
+            FormatToolbarControl::Strikethrough => self.execute_command(ID_CHAR_STRIKETHROUGH),
             FormatToolbarControl::TextColor => self.execute_command(ID_CHAR_COLOR),
             FormatToolbarControl::AlignLeft => self.execute_command(ID_PARA_LEFT),
             FormatToolbarControl::AlignCenter => self.execute_command(ID_PARA_CENTER),
@@ -1991,7 +2033,7 @@ impl WordPadState {
             let mut max_descent = (effective_glyph_height(default_style) - max_ascent).max(2);
             let mut total_w = 0i32;
 
-            let mut measured_runs: Vec<(usize, usize, i32, i32, i32, TextStyle, bool, u32, String)> =
+            let mut measured_runs: Vec<(usize, usize, i32, i32, i32, TextStyle, bool, bool, u32, String)> =
                 Vec::with_capacity(para.runs.len());
             let mut run_flat = flat_cursor;
             for run in &para.runs {
@@ -2016,6 +2058,7 @@ impl WordPadState {
                     asc,
                     style,
                     run.underline,
+                    run.strikethrough,
                     run.color,
                     run.text.clone(),
                 ));
@@ -2034,9 +2077,10 @@ impl WordPadState {
 
             let mut rx = text_x;
             let mut run_layouts = Vec::with_capacity(measured_runs.len());
-            for (c_start, c_end, rw, gh, asc, style, underline, color, text) in measured_runs {
+            for (c_start, c_end, rw, gh, asc, style, underline, strikethrough, color, text) in measured_runs {
                 let ry = (baseline_y - asc).max(cur_y);
                 let ul_y = (baseline_y + 1).min(cur_y + line_h - 1);
+                let strike_y = ry + (gh / 2).max(1);
                 run_layouts.push(WordPadRunLayout {
                     para_index: p_idx,
                     char_start: c_start,
@@ -2047,8 +2091,10 @@ impl WordPadState {
                     h: gh,
                     baseline_y,
                     underline_y: ul_y,
+                    strike_y,
                     style,
                     underline,
+                    strikethrough,
                     color,
                     text,
                 });
@@ -2600,6 +2646,14 @@ impl WordPadState {
                         fg,
                     );
                 }
+                if run.strikethrough && run.w > 0 {
+                    fill_rect_rgba32(
+                        buf,
+                        width,
+                        UiRect::new(run.x, run.strike_y, run.w.min((editor.right() - 4 - run.x).max(0)), 1),
+                        fg,
+                    );
+                }
             }
         }
 
@@ -2682,8 +2736,10 @@ pub struct WordPadRunLayout {
     pub h: i32,
     pub baseline_y: i32,
     pub underline_y: i32,
+    pub strike_y: i32,
     pub style: TextStyle,
     pub underline: bool,
+    pub strikethrough: bool,
     pub color: u32,
     pub text: String,
 }

@@ -147,6 +147,7 @@ use vibe_win::recomp::uxtheme::{NineSliceBitmap, SizingMargins, ThemeRect, draw_
 use vibe_win::win_admin_cli_suite::AdminEnv;
 use vibe_win::win_admin_cli_suite::powershell::run_powershell;
 use vibe_win::win_inbox_apps_extra::msinfo32::MsInfo32App;
+use vibe_win::win_inbox_apps_extra::perfmon::PerfMonApp;
 use vibe_win::win_inbox_apps_extra::regedit::{
 	RegFindOptions, RegMatchKind, RegValue, RegeditApp, RegistryHive,
 };
@@ -284,6 +285,7 @@ fn recomp_app_id_for(app: WasmAppKind) -> Option<RecompAppId> {
 		WasmAppKind::WinVer => Some(RecompAppId::WinVer),
 		WasmAppKind::InternetExplorer => Some(RecompAppId::Edge),
 		WasmAppKind::SystemInfo => None,
+		WasmAppKind::PerfMon => None,
 		WasmAppKind::ProgramManager => Some(RecompAppId::ProgMan),
 		WasmAppKind::MsDosExecutive => Some(RecompAppId::WinFile),
 		WasmAppKind::RunDialog => Some(RecompAppId::CmdPrompt),
@@ -1135,6 +1137,7 @@ pub enum WasmAppKind {
 	RegEdit,
 	WinVer,
 	SystemInfo,
+	PerfMon,
 	RunDialog,
 	ProgramManager,
 	MsDosExecutive,
@@ -1178,6 +1181,7 @@ impl WasmAppKind {
 			Self::RegEdit => "Registry Editor",
 			Self::WinVer => "About Windows",
 			Self::SystemInfo => "System Information",
+			Self::PerfMon => "Performance Monitor",
 			Self::RunDialog => "Run",
 			Self::ProgramManager => "Program Manager",
 			Self::MsDosExecutive => "MS-DOS Executive",
@@ -1216,6 +1220,7 @@ impl WasmAppKind {
 			Self::RegEdit => "regedit.exe",
 			Self::WinVer => "winver.exe",
 			Self::SystemInfo => "msinfo32.exe",
+			Self::PerfMon => "perfmon.exe",
 			Self::RunDialog => "run.exe",
 			Self::ProgramManager => "progman.exe",
 			Self::MsDosExecutive => "progman.exe",
@@ -1243,6 +1248,7 @@ impl WasmAppKind {
 			Self::RegEdit => "regedit",
 			Self::WinVer => "winver",
 			Self::SystemInfo => "msinfo32",
+			Self::PerfMon => "perfmon",
 			Self::RunDialog => "run",
 			Self::ProgramManager => "progman",
 			Self::MsDosExecutive => "msdos_exec",
@@ -1278,6 +1284,7 @@ impl WasmAppKind {
 			"regedit" | "regedt32" => Some(Self::RegEdit),
 			"winver" => Some(Self::WinVer),
 			"msinfo32" | "systeminfo" => Some(Self::SystemInfo),
+			"perfmon" | "perfmon.msc" => Some(Self::PerfMon),
 			"run" => Some(Self::RunDialog),
 			"progman" => Some(Self::ProgramManager),
 			"desk" | "desk.cpl" | "display" | "personalize" => Some(Self::DisplayProperties),
@@ -3587,6 +3594,7 @@ struct NativeWasmWindow {
 	run_dlg: Option<RunDialogState>,
 	winver_dlg: Option<WinverDialogState>,
 	msinfo32: Option<MsInfo32App>,
+	perfmon: Option<PerfMonApp>,
 	notepad_word_wrap: bool,
 	notepad_show_status_bar: bool,
 	notepad_file_path: Option<String>,
@@ -5061,6 +5069,15 @@ impl NativeWinWasm {
 		} else {
 			None
 		};
+		let perfmon = if app == WasmAppKind::PerfMon {
+			let mut pm = PerfMonApp::new(120);
+			pm.sample_now();
+			pm.sample_now();
+			pm.sample_now();
+			Some(pm)
+		} else {
+			None
+		};
 		let era_taskmgr = if app == WasmAppKind::TaskManager {
 			Some(EraTaskMgrState::with_sample_data(taskmgr_era_for(self.edition)))
 		} else {
@@ -5151,6 +5168,7 @@ impl NativeWinWasm {
 			run_dlg,
 			winver_dlg,
 			msinfo32,
+			perfmon,
 			notepad_word_wrap: false,
 			notepad_show_status_bar: true,
 			notepad_file_path: None,
@@ -14537,6 +14555,14 @@ impl NativeWinWasm {
 					}
 				}
 			}
+			WasmAppKind::PerfMon => {
+				if let Some(pm) = self.windows[pos].perfmon.as_mut() {
+					if pm.handle_mouse_click(rx, ry, cr.w.max(1) as u32, cr.h.max(1) as u32) {
+						self.windows[pos].invalidate_frame_cache();
+						self.dirty = true;
+					}
+				}
+			}
 			WasmAppKind::MsDosExecutive => {
 				let launchables = [
 					WasmAppKind::CmdPrompt,
@@ -17002,6 +17028,30 @@ impl NativeWinWasm {
 						if let Some(ch) = scancode_to_ascii(code as u8, self.shift_held) {
 							changed = msinfo.handle_char(ch);
 						}
+					}
+				}
+				if changed {
+					self.windows[pos].invalidate_frame_cache();
+					self.dirty = true;
+				}
+				changed
+			}
+			WasmAppKind::PerfMon => {
+				let vk_opt = match code {
+					0x0F => Some(0x09u32), // VK_TAB
+					0x1C => Some(0x0Du32), // VK_RETURN
+					0x39 => Some(0x20u32), // VK_SPACE
+					0x4B => Some(0x25u32), // VK_LEFT
+					0x48 => Some(0x26u32), // VK_UP
+					0x4D => Some(0x27u32), // VK_RIGHT
+					0x50 => Some(0x28u32), // VK_DOWN
+					0x3F => Some(0x74u32), // VK_F5
+					_ => None,
+				};
+				let mut changed = false;
+				if let Some(pm) = self.windows[pos].perfmon.as_mut() {
+					if let Some(vk) = vk_opt {
+						changed = pm.handle_keydown(vk);
 					}
 				}
 				if changed {
@@ -22685,6 +22735,7 @@ fn encode_wasm_app_kind(app: WasmAppKind) -> String {
 		WasmAppKind::RegEdit => "RegEdit".to_string(),
 		WasmAppKind::WinVer => "WinVer".to_string(),
 		WasmAppKind::SystemInfo => "SystemInfo".to_string(),
+		WasmAppKind::PerfMon => "PerfMon".to_string(),
 		WasmAppKind::RunDialog => "RunDialog".to_string(),
 		WasmAppKind::ProgramManager => "ProgramManager".to_string(),
 		WasmAppKind::MsDosExecutive => "MsDosExecutive".to_string(),
@@ -22712,6 +22763,7 @@ fn decode_wasm_app_kind(token: &str) -> Option<WasmAppKind> {
 		"RegEdit" => Some(WasmAppKind::RegEdit),
 		"WinVer" => Some(WasmAppKind::WinVer),
 		"SystemInfo" => Some(WasmAppKind::SystemInfo),
+		"PerfMon" => Some(WasmAppKind::PerfMon),
 		"RunDialog" => Some(WasmAppKind::RunDialog),
 		"ProgramManager" => Some(WasmAppKind::ProgramManager),
 		"MsDosExecutive" => Some(WasmAppKind::MsDosExecutive),
@@ -23241,7 +23293,7 @@ fn app_icon_id(app: WasmAppKind) -> u32 {
 		| WasmAppKind::FileProperties => {
 			ICON_ID_CONTROL_PANEL
 		}
-		WasmAppKind::TaskManager => ICON_ID_TASKMGR,
+		WasmAppKind::TaskManager | WasmAppKind::PerfMon => ICON_ID_TASKMGR,
 		WasmAppKind::RunDialog => ICON_ID_RUN,
 		WasmAppKind::WinVer | WasmAppKind::HelpAndSupport => ICON_ID_HELP,
 		WasmAppKind::InternetExplorer => ICON_ID_BROWSER,
@@ -29321,6 +29373,33 @@ fn render_window_client(
 					blit_rgba32_rect(surf, cr, &win.cached_frame_rgba, cw, ch);
 				} else {
 					let rgba = msinfo.render_rgba32(cw, ch);
+					blit_rgba32_rect(surf, cr, &rgba, cw, ch);
+					win.cached_frame_rgba = rgba;
+					win.cached_frame_key = key;
+					win.cached_frame_w = cw;
+					win.cached_frame_h = ch;
+				}
+			}
+		}
+		WasmAppKind::PerfMon => {
+			if let Some(pm) = win.perfmon.as_ref() {
+				let cw = cr.w.max(1) as u32;
+				let ch = cr.h.max(1) as u32;
+				let mut key = 0xcbf2_9ce4_8422_2325u64;
+				key = fnv1a_mix_u64(key, edition as u64);
+				key = fnv1a_mix_u64(key, 0x5045_5246);
+				key = fnv1a_mix_u64(key, cw as u64);
+				key = fnv1a_mix_u64(key, ch as u64);
+				key = fnv1a_mix_u64(key, win.cached_frame_rev);
+				let expected_len = (cw as usize) * (ch as usize) * 4;
+				if win.cached_frame_key == key
+					&& win.cached_frame_w == cw
+					&& win.cached_frame_h == ch
+					&& win.cached_frame_rgba.len() == expected_len
+				{
+					blit_rgba32_rect(surf, cr, &win.cached_frame_rgba, cw, ch);
+				} else {
+					let rgba = pm.render_rgba32(cw, ch);
 					blit_rgba32_rect(surf, cr, &rgba, cw, ch);
 					win.cached_frame_rgba = rgba;
 					win.cached_frame_key = key;

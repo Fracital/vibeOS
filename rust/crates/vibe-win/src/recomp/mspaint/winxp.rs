@@ -3341,6 +3341,195 @@ impl WinXpMsPaintRecomp {
         Some(color)
     }
 
+    /// Sets the stroke line width in pixels (clamped to 1..=16).
+    pub fn set_line_width(&mut self, width: u32) -> u32 {
+        self.line_width = width.clamp(1, 16);
+        self.line_width
+    }
+
+    /// Cycles stroke width across the standard 1px, 3px, 5px, 8px presets.
+    pub fn cycle_stroke_size(&mut self) -> u32 {
+        self.line_width = match self.line_width {
+            1 => 3,
+            3 => 5,
+            5 => 8,
+            _ => 1,
+        };
+        self.line_width
+    }
+
+    /// Computes `(tool_w, color_h, status_h, canvas_h)` for window chrome hit-testing.
+    fn chrome_metrics(&self, w: u32, h: u32) -> (i32, i32, i32, i32) {
+        let iw = w.max(1) as i32;
+        let ih = h.max(1) as i32;
+        let status_h = if self.show_statusbar && ih > 40 { 20 } else { 0 };
+        let color_h = if self.show_colorbox && ih > status_h + 60 {
+            36
+        } else {
+            0
+        };
+        let tool_w = if self.show_toolbox && iw > 80 { 56 } else { 0 };
+        let canvas_h = (ih - status_h - color_h).max(1);
+        (tool_w, color_h, status_h, canvas_h)
+    }
+
+    /// Dispatches a window-coordinate pointer press across the toolbox, tool options box,
+    /// bottom 28-color palette (left = Color 1, right = Color 2), and zoomed canvas viewport.
+    pub fn handle_window_pointer_down(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        button: PaintButton,
+    ) -> bool {
+        const TOOLS: [PaintTool; 16] = [
+            PaintTool::FreeFormSelect,
+            PaintTool::Select,
+            PaintTool::Eraser,
+            PaintTool::FillWithColor,
+            PaintTool::PickColor,
+            PaintTool::Magnifier,
+            PaintTool::Pencil,
+            PaintTool::Brush,
+            PaintTool::Airbrush,
+            PaintTool::Text,
+            PaintTool::Line,
+            PaintTool::Curve,
+            PaintTool::Rectangle,
+            PaintTool::Polygon,
+            PaintTool::Ellipse,
+            PaintTool::RoundedRectangle,
+        ];
+        let ih = h.max(1) as i32;
+        let (tool_w, color_h, status_h, canvas_h) = self.chrome_metrics(w, h);
+
+        // 1. Left toolbox (16 tools, 2x8 grid at y=4..196).
+        if tool_w > 0 && x >= 4 && x < 52 && y >= 4 && y < 196.min(canvas_h) {
+            let col = (x - 4) / 24;
+            let row = (y - 4) / 24;
+            if (0..2).contains(&col) && (0..8).contains(&row) {
+                let idx = (row * 2 + col) as usize;
+                if let Some(&tool) = TOOLS.get(idx) {
+                    self.set_tool(tool);
+                    return true;
+                }
+            }
+        }
+
+        // 2. Left toolbox options well (y=200..266): stroke widths, fill mode, eraser/brush/zoom.
+        if tool_w > 0 && x >= 4 && x < 50 && y >= 200 && y < 266.min(canvas_h) {
+            let rel_y = y - 202;
+            match self.active_tool {
+                PaintTool::Line | PaintTool::Curve => {
+                    const WIDTHS: [u32; 4] = [1, 3, 5, 8];
+                    let slot = (rel_y / 15).clamp(0, 3) as usize;
+                    self.set_line_width(WIDTHS[slot]);
+                    return true;
+                }
+                PaintTool::Rectangle
+                | PaintTool::RoundedRectangle
+                | PaintTool::Ellipse
+                | PaintTool::Polygon => {
+                    let slot = (rel_y / 20).clamp(0, 2);
+                    self.shape_fill_mode = match slot {
+                        0 => ShapeFillMode::Outline,
+                        1 => ShapeFillMode::FillAndOutline,
+                        _ => ShapeFillMode::FillOnly,
+                    };
+                    return true;
+                }
+                PaintTool::Eraser => {
+                    const SIZES: [u32; 4] = [4, 6, 8, 10];
+                    let slot = (rel_y / 15).clamp(0, 3) as usize;
+                    self.eraser_size = SIZES[slot];
+                    return true;
+                }
+                PaintTool::Brush => {
+                    let slot = (rel_y / 15).clamp(0, 3);
+                    self.brush_shape = match slot {
+                        0 => BrushShape::Circle,
+                        1 => BrushShape::Square,
+                        2 => BrushShape::SlashForward,
+                        _ => BrushShape::SlashBackward,
+                    };
+                    return true;
+                }
+                PaintTool::Magnifier => {
+                    const ZOOMS: [u32; 4] = [100, 200, 600, 800];
+                    let slot = (rel_y / 15).clamp(0, 3) as usize;
+                    self.set_zoom(ZOOMS[slot]);
+                    return true;
+                }
+                PaintTool::Select | PaintTool::FreeFormSelect | PaintTool::Text => {
+                    self.draw_opaque = rel_y < 30;
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        // 3. Bottom 28-color palette (left = Color 1, right = Color 2).
+        if color_h > 0 {
+            let cy = ih - status_h - color_h;
+            if y >= cy + 4 && y < cy + 34 && x >= 40 {
+                let col = (x - 40) / 16;
+                let row = (y - (cy + 4)) / 15;
+                if (0..14).contains(&col) && (0..2).contains(&row) {
+                    let idx = (row * 14 + col) as usize;
+                    return self.select_palette_color(idx, button).is_some();
+                }
+            }
+        }
+
+        // 4. Canvas viewport.
+        if x >= tool_w && y >= 0 && y < canvas_h {
+            let (cx, cy) = self.screen_to_canvas(x - tool_w, y);
+            return self.pointer_down(cx, cy, button);
+        }
+
+        false
+    }
+
+    /// Dispatches a window-coordinate pointer move (hover or active drag).
+    pub fn handle_window_pointer_move(&mut self, x: i32, y: i32, w: u32, h: u32) -> bool {
+        let (tool_w, _, _, canvas_h) = self.chrome_metrics(w, h);
+        if x >= tool_w && y >= 0 && y < canvas_h {
+            let (cx, cy) = self.screen_to_canvas(x - tool_w, y);
+            if self.active_drag.is_some() {
+                return self.pointer_move(cx, cy);
+            }
+            self.cursor_pos = Some((cx, cy));
+            return true;
+        }
+        false
+    }
+
+    /// Dispatches a window-coordinate pointer release.
+    pub fn handle_window_pointer_up(&mut self, x: i32, y: i32, w: u32, h: u32) -> bool {
+        let (tool_w, _, _, _) = self.chrome_metrics(w, h);
+        let (cx, cy) = self.screen_to_canvas((x - tool_w).max(0), y.max(0));
+        self.pointer_up(cx, cy)
+    }
+
+    /// Dispatches a complete window-coordinate click (press + release).
+    pub fn handle_window_click(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        button: PaintButton,
+    ) -> bool {
+        let down = self.handle_window_pointer_down(x, y, w, h, button);
+        let up = if self.active_drag.is_some() {
+            self.handle_window_pointer_up(x, y, w, h)
+        } else {
+            false
+        };
+        down || up
+    }
+
     pub fn set_zoom(&mut self, percent: u32) -> u32 {
         let snapped = match percent {
             0..=149 => 100,
@@ -5403,6 +5592,149 @@ impl WinXpMsPaintRecomp {
                     clip,
                 );
             }
+
+            // Sunken tool options well below the 16 tool icons (stroke width, fill mode, etc.).
+            if canvas_h >= 268 {
+                let ox = 4usize;
+                let oy = 200usize;
+                let ow = 46usize;
+                let oh = 66usize;
+                let sel_blue = [0x0A, 0x24, 0x6A, 0xFF];
+                let black = [0x00, 0x00, 0x00, 0xFF];
+                fill_rect(&mut out, ox, oy, ow, oh, chrome_bg);
+                fill_rect(&mut out, ox, oy, ow, 1, shadow);
+                fill_rect(&mut out, ox, oy, 1, oh, shadow);
+                fill_rect(&mut out, ox, oy + oh - 1, ow, 1, hilite);
+                fill_rect(&mut out, ox + ow - 1, oy, 1, oh, hilite);
+
+                match self.active_tool {
+                    PaintTool::Line | PaintTool::Curve => {
+                        const WIDTHS: [u32; 4] = [1, 3, 5, 8];
+                        for (i, &lw) in WIDTHS.iter().enumerate() {
+                            let ry = oy + 3 + i * 15;
+                            let active = self.line_width == lw;
+                            if active {
+                                fill_rect(&mut out, ox + 3, ry, ow - 6, 13, sel_blue);
+                            }
+                            let bar_h = (lw as usize).min(9);
+                            let bar_y = ry + (13 - bar_h) / 2;
+                            fill_rect(
+                                &mut out,
+                                ox + 7,
+                                bar_y,
+                                ow - 14,
+                                bar_h,
+                                if active { hilite } else { black },
+                            );
+                        }
+                    }
+                    PaintTool::Rectangle
+                    | PaintTool::RoundedRectangle
+                    | PaintTool::Ellipse
+                    | PaintTool::Polygon => {
+                        let modes = [
+                            ShapeFillMode::Outline,
+                            ShapeFillMode::FillAndOutline,
+                            ShapeFillMode::FillOnly,
+                        ];
+                        for (i, &m) in modes.iter().enumerate() {
+                            let ry = oy + 4 + i * 20;
+                            let active = self.shape_fill_mode == m;
+                            if active {
+                                fill_rect(&mut out, ox + 3, ry, ow - 6, 17, sel_blue);
+                            }
+                            let fg = if active { hilite } else { black };
+                            let inner = if active { [0xC0, 0xC0, 0xC0, 0xFF] } else { shadow };
+                            if m != ShapeFillMode::Outline {
+                                fill_rect(&mut out, ox + 9, ry + 3, ow - 18, 11, inner);
+                            }
+                            if m != ShapeFillMode::FillOnly {
+                                fill_rect(&mut out, ox + 9, ry + 3, ow - 18, 1, fg);
+                                fill_rect(&mut out, ox + 9, ry + 13, ow - 18, 1, fg);
+                                fill_rect(&mut out, ox + 9, ry + 3, 1, 11, fg);
+                                fill_rect(&mut out, ox + ow - 10, ry + 3, 1, 11, fg);
+                            }
+                        }
+                    }
+                    PaintTool::Eraser => {
+                        const SIZES: [u32; 4] = [4, 6, 8, 10];
+                        for (i, &sz) in SIZES.iter().enumerate() {
+                            let ry = oy + 3 + i * 15;
+                            let active = self.eraser_size == sz;
+                            if active {
+                                fill_rect(&mut out, ox + 3, ry, ow - 6, 13, sel_blue);
+                            }
+                            let sq = (sz as usize).min(10);
+                            let sx = ox + (ow - sq) / 2;
+                            let sy = ry + (13 - sq) / 2;
+                            fill_rect(&mut out, sx, sy, sq, sq, if active { hilite } else { black });
+                        }
+                    }
+                    PaintTool::Brush => {
+                        let shapes = [
+                            BrushShape::Circle,
+                            BrushShape::Square,
+                            BrushShape::SlashForward,
+                            BrushShape::SlashBackward,
+                        ];
+                        for (i, &sh) in shapes.iter().enumerate() {
+                            let ry = oy + 3 + i * 15;
+                            let active = self.brush_shape == sh;
+                            if active {
+                                fill_rect(&mut out, ox + 3, ry, ow - 6, 13, sel_blue);
+                            }
+                            fill_rect(
+                                &mut out,
+                                ox + 19,
+                                ry + 4,
+                                8,
+                                5,
+                                if active { hilite } else { black },
+                            );
+                        }
+                    }
+                    PaintTool::Magnifier => {
+                        const ZOOMS: [(u32, &str); 4] =
+                            [(100, "1x"), (200, "2x"), (600, "6x"), (800, "8x")];
+                        let zstyle = TextStyle::regular(10.0);
+                        for (i, &(zp, lbl)) in ZOOMS.iter().enumerate() {
+                            let ry = oy + 3 + i * 15;
+                            let active = self.zoom_percent == zp;
+                            if active {
+                                fill_rect(&mut out, ox + 3, ry, ow - 6, 13, sel_blue);
+                            }
+                            draw_text_rgba32(
+                                &mut out,
+                                w,
+                                (ox + 14) as i32,
+                                (ry + 2) as i32,
+                                lbl,
+                                if active { hilite } else { black },
+                                zstyle,
+                                (ox + ow - 3) as i32,
+                            );
+                        }
+                    }
+                    PaintTool::Select | PaintTool::FreeFormSelect | PaintTool::Text => {
+                        for (i, &opaque) in [true, false].iter().enumerate() {
+                            let ry = oy + 4 + i * 30;
+                            let active = self.draw_opaque == opaque;
+                            if active {
+                                fill_rect(&mut out, ox + 3, ry, ow - 6, 26, sel_blue);
+                            }
+                            fill_rect(
+                                &mut out,
+                                ox + 10,
+                                ry + 5,
+                                26,
+                                16,
+                                if opaque { hilite } else { [0xB0, 0xC4, 0xDE, 0xFF] },
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
 
         // Bottom color box: active fg/bg swatch + 28 XP palette wells.
@@ -5424,7 +5756,7 @@ impl WinXpMsPaintRecomp {
             }
         }
 
-        // Bottom status bar.
+        // Bottom status bar (help text | cursor coordinates | canvas/drag size).
         if status_h > 0 {
             let sy = h - status_h;
             fill_rect(&mut out, 0, sy, w, 1, shadow);
@@ -5434,6 +5766,9 @@ impl WinXpMsPaintRecomp {
                 italic: false,
                 mono: false,
             };
+            let right_pane_w = 156usize.min(w / 2);
+            let mid_x = w.saturating_sub(right_pane_w);
+            let size_x = w.saturating_sub(right_pane_w / 2);
             draw_text_rgba32(
                 &mut out,
                 w,
@@ -5442,16 +5777,40 @@ impl WinXpMsPaintRecomp {
                 &self.status_text,
                 [0x00, 0x00, 0x00, 0xFF],
                 style,
-                w.saturating_sub(80) as i32,
+                mid_x.saturating_sub(6) as i32,
             );
+            if mid_x > 20 {
+                fill_rect(&mut out, mid_x, sy + 2, 1, status_h - 4, shadow);
+            }
             if let Some((cx, cy)) = self.cursor_pos {
-                let coord = format!("{},{}", cx, cy);
+                let coord = format!("{}, {}px", cx, cy);
                 draw_text_rgba32(
                     &mut out,
                     w,
-                    w.saturating_sub(72) as i32,
+                    (mid_x + 4) as i32,
                     (sy + 4) as i32,
                     &coord,
+                    [0x00, 0x00, 0x00, 0xFF],
+                    style,
+                    size_x.saturating_sub(4) as i32,
+                );
+            }
+            if size_x > mid_x + 12 {
+                fill_rect(&mut out, size_x, sy + 2, 1, status_h - 4, shadow);
+                let dim = if let Some(ref drag) = self.active_drag {
+                    let r = normalized_rect(drag.start.0, drag.start.1, drag.current.0, drag.current.1);
+                    format!("{} x {}px", r.w, r.h)
+                } else if let Some(sel) = self.selection {
+                    format!("{} x {}px", sel.w, sel.h)
+                } else {
+                    format!("{} x {}px", self.width, self.height)
+                };
+                draw_text_rgba32(
+                    &mut out,
+                    w,
+                    (size_x + 4) as i32,
+                    (sy + 4) as i32,
+                    &dim,
                     [0x00, 0x00, 0x00, 0xFF],
                     style,
                     w as i32,
@@ -5925,5 +6284,53 @@ mod tests {
         assert!(tpaint.pixels.chunks_exact(4).all(|p| p == white));
         assert!(tpaint.redo());
         assert!(tpaint.pixels.chunks_exact(4).any(|p| p == [0x00, 0x00, 0x00, 0xFF]));
+    }
+
+    #[test]
+    fn window_toolbox_options_stroke_sizes_palette_color2_and_status_bar() {
+        let mut paint = WinXpMsPaintRecomp::new(0x0002_0002, 160, 120);
+        let (win_w, win_h) = (400u32, 340u32);
+
+        // Select Line tool and click the tool options well for 1px, 3px, 5px, 8px.
+        paint.set_tool(PaintTool::Line);
+        assert!(paint.handle_window_click(20, 205, win_w, win_h, PaintButton::Left));
+        assert_eq!(paint.line_width, 1);
+        assert!(paint.handle_window_click(20, 220, win_w, win_h, PaintButton::Left));
+        assert_eq!(paint.line_width, 3);
+        assert!(paint.handle_window_click(20, 235, win_w, win_h, PaintButton::Left));
+        assert_eq!(paint.line_width, 5);
+        assert!(paint.handle_window_click(20, 250, win_w, win_h, PaintButton::Left));
+        assert_eq!(paint.line_width, 8);
+
+        // Verify stroke size affects drawn pixel count.
+        let white = [0xFF, 0xFF, 0xFF, 0xFF];
+        paint.fg_color = [0x00, 0x00, 0x00, 0xFF];
+        paint.set_line_width(1);
+        paint.pointer_down(10, 20, PaintButton::Left);
+        paint.pointer_move(80, 20);
+        paint.pointer_up(80, 20);
+        let thin_px = paint.pixels.chunks_exact(4).filter(|p| *p != white).count();
+        assert!(paint.undo());
+
+        paint.set_line_width(8);
+        paint.pointer_down(10, 20, PaintButton::Left);
+        paint.pointer_move(80, 20);
+        paint.pointer_up(80, 20);
+        let thick_px = paint.pixels.chunks_exact(4).filter(|p| *p != white).count();
+        assert!(thick_px > thin_px * 3, "8px line must draw significantly more pixels than 1px");
+
+        // Left-click bottom palette swatch 16 (red) -> Color 1; right-click swatch 20 (blue) -> Color 2.
+        let color_y = (win_h as i32) - 20 - 36;
+        assert!(paint.handle_window_click(40 + 2 * 16 + 4, color_y + 4 + 15 + 4, win_w, win_h, PaintButton::Left));
+        assert_eq!(paint.fg_color, XP_PAINT_PALETTE[16]);
+        assert!(paint.handle_window_click(40 + 6 * 16 + 4, color_y + 4 + 15 + 4, win_w, win_h, PaintButton::Right));
+        assert_eq!(paint.bg_color, XP_PAINT_PALETTE[20]);
+
+        // Hover updates live cursor_pos and renders distinct status bar frames.
+        let frame_before = paint.render_window_rgba32(win_w, win_h);
+        assert!(paint.handle_window_pointer_move(56 + 42, 33, win_w, win_h));
+        assert_eq!(paint.cursor_pos, Some((42, 33)));
+        let frame_after = paint.render_window_rgba32(win_w, win_h);
+        assert_ne!(frame_before, frame_after);
     }
 }

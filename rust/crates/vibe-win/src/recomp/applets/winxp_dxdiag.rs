@@ -206,7 +206,7 @@ pub const DLG_6001_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 1,
         class_name: "BUTTON",
-        text: "Aceptar",
+        text: "OK",
         style: 0x50010001,
         ex_style: 0x00000000,
         x: 35,
@@ -217,7 +217,7 @@ pub const DLG_6001_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 2,
         class_name: "BUTTON",
-        text: "Cancelar",
+        text: "Cancel",
         style: 0x50010000,
         ex_style: 0x00000000,
         x: 101,
@@ -228,7 +228,7 @@ pub const DLG_6001_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "BUTTON",
-        text: "Frecuencia de actualización",
+        text: "Refresh Rate",
         style: 0x50000007,
         ex_style: 0x00000000,
         x: 7,
@@ -239,7 +239,7 @@ pub const DLG_6001_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 5080,
         class_name: "BUTTON",
-        text: "Valor &predeterminado",
+        text: "&Default",
         style: 0x50010009,
         ex_style: 0x00000000,
         x: 17,
@@ -250,7 +250,7 @@ pub const DLG_6001_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 5081,
         class_name: "BUTTON",
-        text: "&Reemplazar valor:",
+        text: "&Override Value:",
         style: 0x50000009,
         ex_style: 0x00000000,
         x: 17,
@@ -272,7 +272,7 @@ pub const DLG_6001_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "STATIC",
-        text: "Advertencia: sólo los usuarios expertos deben cambiar esta configuración.",
+        text: "Warning: Only advanced users should change this setting.",
         style: 0x50020000,
         ex_style: 0x00000000,
         x: 7,
@@ -283,7 +283,7 @@ pub const DLG_6001_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "STATIC",
-        text: "Haga clic en Valor predeterminado para usar el comportamiento predeterminado de DirectDraw, o bien haga clic en Reemplazar valor y escriba la frecuencia de actualización deseada en el cuadro de diálogo.",
+        text: "Click Default to use default DirectDraw refresh behavior, or click Override Value and enter the desired refresh rate.",
         style: 0x50020000,
         ex_style: 0x00000000,
         x: 7,
@@ -295,7 +295,7 @@ pub const DLG_6001_CONTROLS: &[RecompControlSpec] = &[
 
 pub const DLG_6001: RecompDialogSpec = RecompDialogSpec {
     res_id: 6001,
-    title: "Suplantar comportamiento de actualización de DirectDraw",
+    title: "Override DirectDraw Refresh Behavior",
     font_name: "MS Shell Dlg",
     font_size: 8,
     style: 0x80C808C0,
@@ -311,7 +311,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "STATIC",
-        text: "Se cree que los dispositivos de vídeo mostrados a continuación están inactivos. En algunos casos su presencia en el Registro del sistema puede causar problemas.",
+        text: "The display devices listed below are believed to be inactive. In some cases their presence in the Registry may cause problems.",
         style: 0x50020000,
         ex_style: 0x00000000,
         x: 7,
@@ -322,7 +322,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "STATIC",
-        text: "Puede seleccionar dispositivos de la lista \"Dispositivos inactivos\" y hacer clic en \"Copiar\" si desea mover la información de Registro de los mismos a una ubicación de copia de seguridad.",
+        text: "Select devices from Inactive Devices and click Copy to move their Registry entries to a backup location.",
         style: 0x50020000,
         ex_style: 0x00000000,
         x: 7,
@@ -333,7 +333,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "STATIC",
-        text: "Puede seleccionar dispositivos de la lista \"Dispositivos con copia de seguridad\" y hacer clic en \"Restaurar\" si desea que la información de Registro de los mismos se muestre en la ubicación original.",
+        text: "Select devices from Backed-Up Devices and click Restore to return their Registry entries to the original location.",
         style: 0x50020000,
         ex_style: 0x00000000,
         x: 7,
@@ -344,7 +344,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "STATIC",
-        text: "Advertencia: el uso de esta herramienta sin instrucciones de un experto en soporte técnico puede producir graves problemas en el sistema.",
+        text: "Warning: Using this tool without guidance from technical support may cause system issues.",
         style: 0x50020000,
         ex_style: 0x00000000,
         x: 7,
@@ -355,7 +355,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "BUTTON",
-        text: "Dispositivos inactivos",
+        text: "Inactive Devices",
         style: 0x50000007,
         ex_style: 0x00000000,
         x: 7,
@@ -377,7 +377,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "BUTTON",
-        text: "Dispositivos inactivos con copia",
+        text: "Backed-Up Inactive Devices",
         style: 0x50000007,
         ex_style: 0x00000000,
         x: 208,
@@ -399,7 +399,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 5127,
         class_name: "BUTTON",
-        text: "C&opiar >>",
+        text: "&Copy >>",
         style: 0x50010000,
         ex_style: 0x00000000,
         x: 154,
@@ -410,7 +410,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 5128,
         class_name: "BUTTON",
-        text: "<< &Restaurar",
+        text: "<< &Restore",
         style: 0x50010000,
         ex_style: 0x00000000,
         x: 154,
@@ -421,7 +421,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 1,
         class_name: "BUTTON",
-        text: "&Cerrar",
+        text: "&Close",
         style: 0x50010001,
         ex_style: 0x00000000,
         x: 154,
@@ -433,7 +433,7 @@ pub const DLG_6003_CONTROLS: &[RecompControlSpec] = &[
 
 pub const DLG_6003: RecompDialogSpec = RecompDialogSpec {
     res_id: 6003,
-    title: "Ajustar dispositivos de pantalla inactivos",
+    title: "Adjust Inactive Display Devices",
     font_name: "MS Shell Dlg",
     font_size: 8,
     style: 0x80C808C0,
@@ -2225,7 +2225,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "BUTTON",
-        text: "Asistente de voz de DirectPlay",
+        text: "DirectPlay Voice Wizard",
         style: 0x50000007,
         ex_style: 0x00000000,
         x: 7,
@@ -2236,7 +2236,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "STATIC",
-        text: "Prueba de sonido de dúplex completo:",
+        text: "Full-Duplex Sound Test:",
         style: 0x50020002,
         ex_style: 0x00000000,
         x: 25,
@@ -2247,7 +2247,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 5147,
         class_name: "STATIC",
-        text: "No realizada",
+        text: "Not Run",
         style: 0x50020000,
         ex_style: 0x00000000,
         x: 150,
@@ -2258,7 +2258,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "STATIC",
-        text: "Prueba de sonido de dúplex medio:",
+        text: "Half-Duplex Sound Test:",
         style: 0x50020002,
         ex_style: 0x00000000,
         x: 34,
@@ -2269,7 +2269,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 5148,
         class_name: "STATIC",
-        text: "No realizada",
+        text: "Not Run",
         style: 0x50020000,
         ex_style: 0x00000000,
         x: 150,
@@ -2280,7 +2280,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 65535,
         class_name: "STATIC",
-        text: "Prueba de micrófono:",
+        text: "Microphone Test:",
         style: 0x50020002,
         ex_style: 0x00000000,
         x: 39,
@@ -2291,7 +2291,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 5149,
         class_name: "STATIC",
-        text: "No realizada",
+        text: "Not Run",
         style: 0x50020000,
         ex_style: 0x00000000,
         x: 150,
@@ -2302,7 +2302,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 5145,
         class_name: "BUTTON",
-        text: "Ejecutar asis&tente...",
+        text: "Run &Wizard...",
         style: 0x50010000,
         ex_style: 0x00000000,
         x: 20,
@@ -2313,7 +2313,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 5146,
         class_name: "BUTTON",
-        text: "S&olucionar problemas...",
+        text: "&Troubleshoot...",
         style: 0x50010000,
         ex_style: 0x00000000,
         x: 120,
@@ -2324,7 +2324,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
     RecompControlSpec {
         id: 1,
         class_name: "BUTTON",
-        text: "Aceptar",
+        text: "OK",
         style: 0x50010001,
         ex_style: 0x00000000,
         x: 170,
@@ -2336,7 +2336,7 @@ pub const DLG_6109_CONTROLS: &[RecompControlSpec] = &[
 
 pub const DLG_6109: RecompDialogSpec = RecompDialogSpec {
     res_id: 6109,
-    title: "Voz de DirectPlay",
+    title: "DirectPlay Voice",
     font_name: "MS Shell Dlg",
     font_size: 8,
     style: 0x80C808C0,
@@ -4218,7 +4218,7 @@ pub fn dialog_by_id(res_id: u32) -> Option<&'static RecompDialogSpec> {
 // ---------------------------------------------------------------------------
 
 pub const STRINGS: &[(u32, &str)] = &[
-    (100, "Herramienta de diagnóstico de DirectX"),
+    (100, "DirectX Diagnostic Tool"),
     (101, "Este programa requiere Windows 98, Windows 2000, Windows XP o una versión más reciente de Windows."),
     (102, "Uso: dxdiag [/x archivo] [/t archivo] [/whql:on | /whql:off]\r\n/x archivo\t- guarda la información XML en el <archivo> en modo silencioso\r\n              y se cierra\r\n/t archivo\t- guarda la información de texto en el <archivo> en modo silencioso\r\n              y se cierra\r\n/whql:on\t- permite a dxdiag comprobar las firmas digitales WHQL\r\n/whql:off\t- no permite a dxdiag comprobar firmas digitales WHQL\r\nNota: la comprobación de firmas digitales WHQL puede efectuar una conexión a Internet para actualizar los certificados WHQL."),
     (103, "Problema al buscar los archivos del componente"),
@@ -4273,37 +4273,37 @@ pub const STRINGS: &[(u32, &str)] = &[
     (706, "la información del sistema"),
     (707, "DirectShow"),
     (708, "dispositivo del sistema"),
-    (800, "Sistema"),
-    (801, "Archivos de DirectX"),
-    (802, "Pantalla"),
-    (803, "Pantalla %d"),
-    (804, "Sonido"),
-    (805, "Sonido %d"),
-    (806, "Entrada"),
-    (807, "Más ayuda"),
-    (808, "Música"),
-    (809, "Red"),
+    (800, "System"),
+    (801, "DirectX Files"),
+    (802, "Display"),
+    (803, "Display %d"),
+    (804, "Sound"),
+    (805, "Sound %d"),
+    (806, "Input"),
+    (807, "More Help"),
+    (808, "Music"),
+    (809, "Network"),
     (900, "DxDiag %s %s  Copyright © 1998-2003 Microsoft Corporation. Reservados todos los derechos."),
     (901, "Unicode"),
     (1000, "Esto deshabilitará la aceleración del hardware de DirectDraw para TODOS los dispositivos de pantalla de su sistema. También hará que la aceleración de Direct3D no esté disponible."),
     (1001, "Esto volverá a habilitar la aceleración del hardware de DirectDraw para TODOS los dispositivos de pantalla de su sistema. También hará que la aceleración de Direct3D vuelva a estar disponible."),
     (1002, "Esto deshabilitará la aceleración de Direct3D para TODOS los dispositivos de pantalla de su sistema."),
     (1003, "Esto habilitará la aceleración de Direct3D para TODOS los dispositivos de pantalla de su sistema."),
-    (1004, "Ha&bilitar"),
-    (1005, "&Deshabilitar"),
-    (1006, "Ha&bilitar"),
-    (1007, "D&eshabilitar"),
-    (1008, "Habili&tar"),
-    (1009, "Des&habilitar"),
+    (1004, "&Enable"),
+    (1005, "&Disable"),
+    (1006, "&Enable"),
+    (1007, "&Disable"),
+    (1008, "&Enable"),
+    (1009, "&Disable"),
     (1010, "Se volverá a habilitar el uso de AGP (Puerto de gráficos acelerado) para TODOS los dispositivos de presentación del sistema que lo admitan."),
     (1011, "Se deshabilitará el uso de AGP (Puerto de gráficos acelerado) para TODOS los dispositivos de presentación del sistema que lo admitan."),
-    (1100, "No hay aceleración"),
-    (1101, "Aceleración básica"),
-    (1102, "Aceleración estándar"),
-    (1103, "Aceleración total"),
-    (1204, "Habilitado"),
-    (1205, "Deshabilitado"),
-    (1206, "No disponible"),
+    (1100, "No acceleration"),
+    (1101, "Basic acceleration"),
+    (1102, "Standard acceleration"),
+    (1103, "Full acceleration"),
+    (1204, "Enabled"),
+    (1205, "Disabled"),
+    (1206, "Not Available"),
     (1300, "Descripción"),
     (1301, "Tipo"),
     (1302, "Modo de núcleo"),
@@ -4316,8 +4316,8 @@ pub const STRINGS: &[(u32, &str)] = &[
     (1403, "Software"),
     (1404, "Hardware"),
     (1405, "%s (versión %s)"),
-    (1500, "Habili&tar"),
-    (1501, "Desh&abilitar"),
+    (1500, "&Enable"),
+    (1501, "&Disable"),
     (1502, "Esto evitará que DirectMusic use un puerto de música acelerado por hardware como puerto predeterminado."),
     (1503, "Esto permitirá que DirectMusic use un puerto de música acelerado por hardware, si existe, como puerto predeterminado."),
     (1600, "Nombre del dispositivo"),
@@ -4688,15 +4688,16 @@ impl WinXpDxDiagRecomp {
     }
 
     fn populate_active_page(&mut self) {
-        let enabled_str = load_string(IDS_STATUS_ENABLED).unwrap_or("Habilitado");
-        let disabled_str = load_string(IDS_STATUS_DISABLED).unwrap_or("Deshabilitado");
+        let enabled_str = load_string(IDS_STATUS_ENABLED).unwrap_or("Enabled");
+        let disabled_str = load_string(IDS_STATUS_DISABLED).unwrap_or("Disabled");
 
         match self.active_tab {
             DxDiagTab::System => {
-                self.active_page.set_dlg_item_text(IDC_SYS_MACHINE, "VIBEOS-XP");
+                self.active_page.set_dlg_item_text(IDC_SYS_MACHINE, "VIBEOS-PC");
                 self.active_page
                     .set_dlg_item_text(IDC_SYS_OS, "Microsoft Windows XP Professional (5.1, Build 2600)");
-                self.active_page.set_dlg_item_text(IDC_SYS_LANGUAGE, "Spanish");
+                self.active_page
+                    .set_dlg_item_text(IDC_SYS_LANGUAGE, "English (Regional Setting: English)");
                 self.active_page.set_dlg_item_text(IDC_SYS_MANUFACTURER, "vibeOS");
                 self.active_page.set_dlg_item_text(IDC_SYS_MODEL, "vibeBox x86");
                 self.active_page.set_dlg_item_text(IDC_SYS_BIOS, "vibeBIOS 1.0");
@@ -4729,9 +4730,9 @@ impl WinXpDxDiagRecomp {
                 self.active_page.set_dlg_item_text(
                     IDC_TOGGLE_DDRAW,
                     if self.ddraw_accel_enabled {
-                        load_string(IDS_BTN_DISABLE_DD).unwrap_or("&Deshabilitar")
+                        load_string(IDS_BTN_DISABLE_DD).unwrap_or("&Disable")
                     } else {
-                        load_string(IDS_BTN_ENABLE_DD).unwrap_or("Ha&bilitar")
+                        load_string(IDS_BTN_ENABLE_DD).unwrap_or("&Enable")
                     },
                 );
                 self.active_page.set_dlg_item_text(
@@ -4741,9 +4742,9 @@ impl WinXpDxDiagRecomp {
                 self.active_page.set_dlg_item_text(
                     IDC_TOGGLE_D3D,
                     if self.d3d_accel_enabled {
-                        load_string(IDS_BTN_DISABLE_D3D).unwrap_or("D&eshabilitar")
+                        load_string(IDS_BTN_DISABLE_D3D).unwrap_or("&Disable")
                     } else {
-                        load_string(IDS_BTN_ENABLE_D3D).unwrap_or("Ha&bilitar")
+                        load_string(IDS_BTN_ENABLE_D3D).unwrap_or("&Enable")
                     },
                 );
                 self.active_page.set_dlg_item_text(
@@ -4753,9 +4754,9 @@ impl WinXpDxDiagRecomp {
                 self.active_page.set_dlg_item_text(
                     IDC_TOGGLE_AGP,
                     if self.agp_accel_enabled {
-                        load_string(IDS_BTN_DISABLE_AGP).unwrap_or("Des&habilitar")
+                        load_string(IDS_BTN_DISABLE_AGP).unwrap_or("&Disable")
                     } else {
-                        load_string(IDS_BTN_ENABLE_AGP).unwrap_or("Habili&tar")
+                        load_string(IDS_BTN_ENABLE_AGP).unwrap_or("&Enable")
                     },
                 );
             }
@@ -4772,9 +4773,9 @@ impl WinXpDxDiagRecomp {
                 self.active_page.set_dlg_item_text(
                     IDC_TOGGLE_DMUSIC,
                     if self.music_accel_enabled {
-                        load_string(IDS_BTN_DISABLE_MUSIC).unwrap_or("Desh&abilitar")
+                        load_string(IDS_BTN_DISABLE_MUSIC).unwrap_or("&Disable")
                     } else {
-                        load_string(IDS_BTN_ENABLE_MUSIC).unwrap_or("Habili&tar")
+                        load_string(IDS_BTN_ENABLE_MUSIC).unwrap_or("&Enable")
                     },
                 );
             }
@@ -4789,7 +4790,7 @@ impl WinXpDxDiagRecomp {
             2 => IDS_SND_ACCEL_STANDARD,
             _ => IDS_SND_ACCEL_FULL,
         };
-        load_string(sid).unwrap_or("Aceleración total")
+        load_string(sid).unwrap_or("Full acceleration")
     }
 
     /// Reassembled `sub_1014CCA` (`0x01014CCA`): tab-page DlgProc forwards `WM_NOTIFY`,
@@ -5186,9 +5187,45 @@ impl WinXpDxDiagRecomp {
         (24 + (col as i32) * 144, 128 + (row as i32) * 28, 136, 22)
     }
 
-    /// Handles a left mouse click on tabs, active-page controls, or footer buttons.
+    /// Returns `(x, y, w, h)` of the WHQL digital signature checkbox on the System tab.
+    pub fn whql_checkbox_rect() -> (i32, i32, i32, i32) {
+        (24, 174, 240, 18)
+    }
+
+    /// Handles a left mouse click on modals, tabs, active-page controls, or footer buttons.
     pub fn wm_lbuttondown(&mut self, x: i32, y: i32, width: u32, height: u32) -> bool {
-        if self.closed || self.active_modal.is_some() {
+        if self.closed {
+            return false;
+        }
+        if let Some(modal) = &self.active_modal {
+            let dlg_id = modal.dialog_res_id;
+            let clicked_cmd = modal
+                .children
+                .iter()
+                .rev()
+                .find(|c| {
+                    c.control_id != 65535
+                        && x >= c.rect.x
+                        && x < c.rect.x + c.rect.w
+                        && y >= c.rect.y
+                        && y < c.rect.y + c.rect.h
+                })
+                .map(|c| c.control_id);
+            if let Some(cmd) = clicked_cmd {
+                return match dlg_id {
+                    IDD_OVERRIDE_REFRESH => self.override_dlg_proc(WM_COMMAND, cmd),
+                    IDD_DPLAY_VOICE => self.voice_dlg_proc(WM_COMMAND, cmd),
+                    IDD_GHOST_DEVICES => self.ghost_devices_dlg_proc(WM_COMMAND, cmd),
+                    _ => {
+                        if cmd == IDOK || cmd == IDCANCEL {
+                            self.active_modal = None;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+            }
             return false;
         }
         for i in 0..8 {
@@ -5205,6 +5242,12 @@ impl WinXpDxDiagRecomp {
             }
         }
         match self.active_tab {
+            DxDiagTab::System => {
+                let (cx, cy, cw, ch) = Self::whql_checkbox_rect();
+                if x >= cx && x < cx + cw && y >= cy && y < cy + ch {
+                    return self.tab_page_dlg_proc(WM_COMMAND, IDC_SYS_WHQL_CHECK, 0);
+                }
+            }
             DxDiagTab::Display => {
                 let btns = [
                     (0, 0, IDC_TOGGLE_DDRAW),
@@ -5249,9 +5292,16 @@ impl WinXpDxDiagRecomp {
                 }
             }
             DxDiagTab::MoreHelp => {
-                let (bx, by, bw, bh) = Self::page_action_button_rect(1, 0);
-                if x >= bx && x < bx + bw && y >= by && y < by + bh {
-                    return self.tab_page_dlg_proc(WM_COMMAND, IDC_OVERRIDE_BTN, 0);
+                let btns = [
+                    (1, 0, IDC_OVERRIDE_BTN),
+                    (1, 1, IDC_TROUBLESHOOT_DX),
+                    (2, 0, IDC_MSINFO),
+                ];
+                for (r, c, cmd) in btns {
+                    let (bx, by, bw, bh) = Self::page_action_button_rect(r, c);
+                    if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                        return self.tab_page_dlg_proc(WM_COMMAND, cmd, 0);
+                    }
                 }
             }
             _ => {}
@@ -5393,6 +5443,23 @@ impl WinXpDxDiagRecomp {
                         max_x,
                     );
                 }
+                // Interactive WHQL digital signatures checkbox
+                let (cx, cy, _, _) = Self::whql_checkbox_rect();
+                dxdiag_fill_rect(&mut buf, w, h, cx, cy + 2, 13, 13, c_white);
+                dxdiag_draw_sunken(&mut buf, w, h, cx, cy + 2, 13, 13, c_dark, c_white);
+                if self.allow_whql_checks {
+                    dxdiag_fill_rect(&mut buf, w, h, cx + 3, cy + 5, 7, 7, c_accent);
+                }
+                crate::ported::text_render::draw_text_rgba32(
+                    &mut buf,
+                    w,
+                    cx + 18,
+                    cy + 3,
+                    "Check for WHQL digital signatures",
+                    c_black,
+                    crate::ported::text_render::TextStyle::regular(10.0),
+                    max_x,
+                );
             }
             DxDiagTab::DirectXFiles => {
                 let files = [
@@ -5573,18 +5640,24 @@ impl WinXpDxDiagRecomp {
                     crate::ported::text_render::TextStyle::regular(10.5),
                     max_x,
                 );
-                let (bx, by, bw, bh) = Self::page_action_button_rect(1, 0);
-                dxdiag_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
-                crate::ported::text_render::draw_text_rgba32(
-                    &mut buf,
-                    w,
-                    bx + 8,
-                    by + 5,
-                    "Override...",
-                    c_black,
-                    crate::ported::text_render::TextStyle::regular(10.0),
-                    (bx + bw - 4).max(bx + 8),
-                );
+                for (r, c, lbl) in [
+                    (1, 0, "Override..."),
+                    (1, 1, "Troubleshoot..."),
+                    (2, 0, "MSInfo..."),
+                ] {
+                    let (bx, by, bw, bh) = Self::page_action_button_rect(r, c);
+                    dxdiag_draw_raised(&mut buf, w, h, bx, by, bw, bh, bg, c_white, c_dark);
+                    crate::ported::text_render::draw_text_rgba32(
+                        &mut buf,
+                        w,
+                        bx + 8,
+                        by + 5,
+                        lbl,
+                        c_black,
+                        crate::ported::text_render::TextStyle::regular(10.0),
+                        (bx + bw - 4).max(bx + 8),
+                    );
+                }
             }
         }
 
@@ -5714,10 +5787,10 @@ mod tests {
         assert_eq!(STRINGS.len(), 188);
         assert_eq!(
             load_string(IDS_APPTITLE),
-            Some("Herramienta de diagnóstico de DirectX")
+            Some("DirectX Diagnostic Tool")
         );
-        assert_eq!(load_string(IDS_TAB_SYSTEM), Some("Sistema"));
-        assert_eq!(load_string(IDS_SND_ACCEL_FULL), Some("Aceleración total"));
+        assert_eq!(load_string(IDS_TAB_SYSTEM), Some("System"));
+        assert_eq!(load_string(IDS_SND_ACCEL_FULL), Some("Full acceleration"));
     }
 
     #[test]
@@ -5786,7 +5859,7 @@ mod tests {
         assert!(!app.ddraw_accel_enabled);
         assert_eq!(
             app.active_page.get_dlg_item_text(IDC_DDRAW_STATUS),
-            Some("Deshabilitado")
+            Some("Disabled")
         );
         assert!(app.tab_page_dlg_proc(WM_COMMAND, IDC_TEST_DDRAW, 0));
         assert!(app.tab_page_dlg_proc(WM_COMMAND, IDC_TOGGLE_D3D, 0));
@@ -5802,7 +5875,7 @@ mod tests {
         assert_eq!(app.sound_accel_level, 1);
         assert_eq!(
             app.active_page.get_dlg_item_text(IDC_SOUND_ACCEL_LABEL),
-            Some("Aceleración básica")
+            Some("Basic acceleration")
         );
         assert!(app.tab_page_dlg_proc(WM_COMMAND, IDC_TEST_DSOUND, 0));
 
@@ -5858,6 +5931,11 @@ mod tests {
         let (w, h) = (560, 360);
         let sys_frame = app.render_rgba32(w, h);
         assert_eq!(sys_frame.len(), (w * h * 4) as usize);
+
+        // Toggle WHQL checkbox on System tab via mouse click.
+        let (wx, wy, _, _) = WinXpDxDiagRecomp::whql_checkbox_rect();
+        assert!(app.wm_lbuttondown(wx + 6, wy + 6, w, h));
+        assert!(!app.allow_whql_checks);
 
         // Click Display tab (index 2).
         let (tx, ty, _, _) = WinXpDxDiagRecomp::tab_rect(2, w);

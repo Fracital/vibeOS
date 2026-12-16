@@ -28,7 +28,9 @@ pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const TCN_SELCHANGE: u32 = 0xFFFF_FDD9; // (TCN_FIRST - 1) = (-550 - 1) as u32
 
 // RT_DIALOG resource IDs
@@ -1528,6 +1530,14 @@ pub enum TaskMgrEvent {
     ShowHelp,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XpProcessSortColumn {
+    Name,
+    User,
+    Cpu,
+    Memory,
+}
+
 /// Live reassembled Windows 2000/XP Task Manager dialog and page controller.
 #[derive(Clone, Debug)]
 pub struct Win2kXpTaskMgrRecomp {
@@ -1551,6 +1561,16 @@ pub struct Win2kXpTaskMgrRecomp {
     pub selected_task_index: Option<usize>,
     pub processes: Vec<ProcessEntry>,
     pub selected_process_index: Option<usize>,
+    pub sort_column: XpProcessSortColumn,
+    pub sort_ascending: bool,
+    pub column_widths: [i32; 4],
+    pub resizing_col: Option<(usize, i32, i32)>,
+    pub hovered_tab: Option<TaskMgrTab>,
+    pub hovered_row: Option<usize>,
+    pub hovered_col: Option<usize>,
+    pub cpu_history: Vec<u8>,
+    pub mem_history: Vec<u8>,
+    pub net_history: Vec<u8>,
     pub perf: PerfSnapshot,
     pub events: Vec<TaskMgrEvent>,
 }
@@ -1645,6 +1665,16 @@ impl Win2kXpTaskMgrRecomp {
                 },
             ],
             selected_process_index: Some(3),
+            sort_column: XpProcessSortColumn::Name,
+            sort_ascending: true,
+            column_widths: [140, 96, 48, 84],
+            resizing_col: None,
+            hovered_tab: None,
+            hovered_row: None,
+            hovered_col: None,
+            cpu_history: vec![4, 6, 8, 5, 11, 9, 7, 14, 10, 6, 8, 5],
+            mem_history: vec![18, 18, 19, 19, 20, 20, 19, 21, 21, 20, 20, 19],
+            net_history: vec![1, 2, 4, 3, 2, 5, 3, 1, 2, 3, 2, 1],
             perf: PerfSnapshot::default(),
             events: Vec::new(),
         };
@@ -1710,8 +1740,9 @@ impl Win2kXpTaskMgrRecomp {
         match self.active_tab {
             TaskMgrTab::Applications => {
                 let btn_h = 23;
-                let btn_w = 80;
                 let pad = 8;
+                let avail_w = (page_rect.w - pad * 2).max(60);
+                let btn_w = 80.min(((avail_w - pad * 2) / 3).max(36));
                 let btn_y = (page_rect.h - btn_h - pad).max(pad);
                 if let Some(lv) = self
                     .active_page
@@ -1722,7 +1753,7 @@ impl Win2kXpTaskMgrRecomp {
                     lv.rect = PxRect {
                         x: pad,
                         y: pad,
-                        w: (page_rect.w - pad * 2).max(16),
+                        w: avail_w,
                         h: (btn_y - pad * 2).max(16),
                     };
                 }
@@ -1751,8 +1782,9 @@ impl Win2kXpTaskMgrRecomp {
             }
             TaskMgrTab::Processes => {
                 let btn_h = 23;
-                let btn_w = 96;
                 let pad = 8;
+                let avail_w = (page_rect.w - pad * 2).max(60);
+                let btn_w = 96.min((avail_w / 3).max(44));
                 let btn_y = (page_rect.h - btn_h - pad).max(pad);
                 if let Some(lv) = self
                     .active_page
@@ -1763,7 +1795,7 @@ impl Win2kXpTaskMgrRecomp {
                     lv.rect = PxRect {
                         x: pad,
                         y: pad,
-                        w: (page_rect.w - pad * 2).max(16),
+                        w: avail_w,
                         h: (btn_y - pad * 2).max(16),
                     };
                 }
@@ -1776,7 +1808,7 @@ impl Win2kXpTaskMgrRecomp {
                     chk.rect = PxRect {
                         x: pad,
                         y: btn_y + 4,
-                        w: 180,
+                        w: 180.min((avail_w - btn_w - pad).max(40)),
                         h: 16,
                     };
                 }
@@ -1797,6 +1829,7 @@ impl Win2kXpTaskMgrRecomp {
             TaskMgrTab::Users => {
                 let btn_h = 23;
                 let pad = 8;
+                let avail_w = (page_rect.w - pad * 2).max(60);
                 let btn_y = (page_rect.h - btn_h - pad).max(pad);
                 if let Some(lv) = self
                     .active_page
@@ -1807,13 +1840,14 @@ impl Win2kXpTaskMgrRecomp {
                     lv.rect = PxRect {
                         x: pad,
                         y: pad,
-                        w: (page_rect.w - pad * 2).max(16),
+                        w: avail_w,
                         h: (btn_y - pad * 2).max(16),
                     };
                 }
-                let send_w = 98;
-                let logoff_w = 78;
-                let disc_w = 82;
+                let unit = ((avail_w - pad * 2) / 3).max(36);
+                let send_w = 98.min(unit);
+                let logoff_w = 78.min(unit);
+                let disc_w = 82.min(unit);
                 let send_x = (page_rect.w - pad - send_w).max(pad);
                 let logoff_x = (send_x - pad - logoff_w).max(pad);
                 let disc_x = (logoff_x - pad - disc_w).max(pad);
@@ -1979,6 +2013,21 @@ impl Win2kXpTaskMgrRecomp {
             IDM_REFRESH => {
                 self.refresh_count += 1;
                 self.perf.processes = self.processes.len() as u32;
+                let next_cpu = self.perf.cpu_percent.clamp(1, 99);
+                let next_mem = ((self.perf.commit_total_kb * 100)
+                    / self.perf.commit_limit_kb.max(1))
+                .clamp(1, 99) as u8;
+                let next_net = (((self.refresh_count as u8) * 3 + 2) % 35 + 1).min(99);
+                for (hist, val) in [
+                    (&mut self.cpu_history, next_cpu),
+                    (&mut self.mem_history, next_mem),
+                    (&mut self.net_history, next_net),
+                ] {
+                    if hist.len() >= 60 {
+                        hist.remove(0);
+                    }
+                    hist.push(val);
+                }
                 self.sync_active_page_state();
                 self.events.push(TaskMgrEvent::RefreshRequested);
                 true
@@ -2082,6 +2131,150 @@ impl Win2kXpTaskMgrRecomp {
         false
     }
 
+    /// Sorts `self.processes` by `col`, toggling direction on repeated clicks and preserving
+    /// the selected PID.
+    pub fn sort_processes_by(&mut self, col: XpProcessSortColumn) {
+        let selected_pid = self
+            .selected_process_index
+            .and_then(|i| self.processes.get(i))
+            .map(|p| p.pid);
+        if self.sort_column == col {
+            self.sort_ascending = !self.sort_ascending;
+        } else {
+            self.sort_column = col;
+            self.sort_ascending = matches!(col, XpProcessSortColumn::Name | XpProcessSortColumn::User);
+        }
+        let asc = self.sort_ascending;
+        self.processes.sort_by(|a, b| {
+            let ord = match col {
+                XpProcessSortColumn::Name => a
+                    .image_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.image_name.to_ascii_lowercase()),
+                XpProcessSortColumn::User => a
+                    .user_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.user_name.to_ascii_lowercase()),
+                XpProcessSortColumn::Cpu => a.cpu_percent.cmp(&b.cpu_percent),
+                XpProcessSortColumn::Memory => a.mem_kb.cmp(&b.mem_kb),
+            };
+            let primary = if asc { ord } else { ord.reverse() };
+            primary.then_with(|| a.pid.cmp(&b.pid))
+        });
+        if let Some(pid) = selected_pid {
+            self.selected_process_index = self.processes.iter().position(|p| p.pid == pid);
+        }
+        self.sync_active_page_state();
+    }
+
+    /// Resizes column `col_idx` (0..4) in the Processes list view.
+    pub fn resize_column(&mut self, col_idx: usize, width: i32) -> i32 {
+        if col_idx >= self.column_widths.len() {
+            return 0;
+        }
+        let clamped = width.clamp(36, 360);
+        self.column_widths[col_idx] = clamped;
+        clamped
+    }
+
+    fn process_column_rects(&self, list_rect: PxRect) -> [(XpProcessSortColumn, &'static str, PxRect); 4] {
+        let cols = [
+            (XpProcessSortColumn::Name, "Image Name"),
+            (XpProcessSortColumn::User, "User Name"),
+            (XpProcessSortColumn::Cpu, "CPU"),
+            (XpProcessSortColumn::Memory, "Mem Usage"),
+        ];
+        let total_w = list_rect.w.max(40);
+        let raw_sum: i32 = self.column_widths.iter().sum::<i32>().max(1);
+        let scale = if raw_sum > total_w {
+            total_w as f32 / raw_sum as f32
+        } else {
+            1.0
+        };
+        let mut cx = list_rect.x;
+        let mut out = [(XpProcessSortColumn::Name, "", PxRect { x: 0, y: 0, w: 0, h: 0 }); 4];
+        for (i, &(kind, label)) in cols.iter().enumerate() {
+            let cw = if i == 3 {
+                (list_rect.x + list_rect.w - cx).max(20)
+            } else {
+                let scaled = (self.column_widths[i] as f32 * scale).round() as i32;
+                let max_rem = (list_rect.x + list_rect.w - cx - (3 - i as i32) * 24).max(20);
+                scaled.clamp(24, max_rem)
+            };
+            out[i] = (
+                kind,
+                label,
+                PxRect {
+                    x: cx,
+                    y: list_rect.y,
+                    w: cw,
+                    h: 20,
+                },
+            );
+            cx += cw;
+        }
+        out
+    }
+
+    fn page_control_screen_rect(&self, control_id: u32) -> Option<PxRect> {
+        let ctrl = self
+            .active_page
+            .children
+            .iter()
+            .find(|c| c.control_id == control_id)?;
+        Some(PxRect {
+            x: self.tab_display_rect.x + ctrl.rect.x,
+            y: self.tab_display_rect.y + ctrl.rect.y,
+            w: ctrl.rect.w,
+            h: ctrl.rect.h,
+        })
+    }
+
+    fn tab_rects(&self) -> Vec<(TaskMgrTab, PxRect)> {
+        let Some(tab_ctrl) = self
+            .main_dialog
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_TABS)
+        else {
+            return Vec::new();
+        };
+        let avail_w = (tab_ctrl.rect.w - 4).max(120);
+        let raw: Vec<i32> = TaskMgrTab::ALL
+            .iter()
+            .map(|t| (t.title().len() as i32 * 6 + 14).max(48))
+            .collect();
+        let gaps = 2 * (TaskMgrTab::ALL.len().saturating_sub(1) as i32);
+        let raw_sum: i32 = raw.iter().sum::<i32>() + gaps;
+        let scale = if raw_sum > avail_w {
+            (avail_w - gaps).max(80) as f32 / raw.iter().sum::<i32>().max(1) as f32
+        } else {
+            1.0
+        };
+        let mut tx = tab_ctrl.rect.x + 2;
+        let ty = tab_ctrl.rect.y + 2;
+        let mut out = Vec::with_capacity(TaskMgrTab::ALL.len());
+        for (i, &tab) in TaskMgrTab::ALL.iter().enumerate() {
+            let tw = ((raw[i] as f32 * scale).floor() as i32).max(28);
+            let clamped = if i + 1 == TaskMgrTab::ALL.len() {
+                tw.min((tab_ctrl.rect.x + tab_ctrl.rect.w - 2 - tx).max(24))
+            } else {
+                tw
+            };
+            out.push((
+                tab,
+                PxRect {
+                    x: tx,
+                    y: ty,
+                    w: clamped,
+                    h: 19,
+                },
+            ));
+            tx += clamped + 2;
+        }
+        out
+    }
+
     /// Unified Win32 dialog procedure dispatcher (`WM_INITDIALOG`, `WM_SIZE`, `WM_COMMAND`,
     /// `WM_NOTIFY`, `WM_CLOSE`).
     pub fn dispatch_message(&mut self, msg: u32, wparam: u32, lparam: u32) -> bool {
@@ -2114,30 +2307,178 @@ impl Win2kXpTaskMgrRecomp {
                     false
                 }
             }
+            WM_MOUSEMOVE => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                if let Some((col_idx, start_x, orig_w)) = self.resizing_col {
+                    self.resize_column(col_idx, orig_w + (x - start_x));
+                    return true;
+                }
+                let next_tab = self
+                    .tab_rects()
+                    .into_iter()
+                    .find(|(_, r)| pt_in_rect(x, y, *r))
+                    .map(|(t, _)| t);
+                let mut next_col = None;
+                let mut next_row = None;
+                if self.active_tab == TaskMgrTab::Processes {
+                    if let Some(lr) = self.page_control_screen_rect(IDC_PROCLIST) {
+                        if pt_in_rect(x, y, lr) {
+                            if y < lr.y + 20 {
+                                for (i, (_, _, cr)) in self.process_column_rects(lr).iter().enumerate() {
+                                    if pt_in_rect(x, y, *cr) {
+                                        next_col = Some(i);
+                                        break;
+                                    }
+                                }
+                            } else {
+                                let row = ((y - (lr.y + 20)) / 18) as usize;
+                                if row < self.processes.len() {
+                                    next_row = Some(row);
+                                }
+                            }
+                        }
+                    }
+                }
+                let changed = self.hovered_tab != next_tab
+                    || self.hovered_col != next_col
+                    || self.hovered_row != next_row;
+                self.hovered_tab = next_tab;
+                self.hovered_col = next_col;
+                self.hovered_row = next_row;
+                changed
+            }
+            WM_LBUTTONUP => {
+                let was = self.resizing_col.is_some();
+                self.resizing_col = None;
+                was
+            }
             WM_LBUTTONDOWN => {
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                if let Some(tab_ctrl) = self
-                    .main_dialog
-                    .children
-                    .iter()
-                    .find(|c| c.control_id == IDC_TABS)
-                {
-                    let mut tx = tab_ctrl.rect.x + 2;
-                    let ty = tab_ctrl.rect.y + 2;
-                    if y >= ty && y < ty + 20 {
-                        for tab in TaskMgrTab::ALL {
-                            let tab_w = (tab.title().len() as i32 * 6 + 14).max(48);
-                            if x >= tx && x < tx + tab_w {
-                                return self.on_tcn_selchange(tab.index());
+                // 1. Tab strip clicks
+                for (tab, rect) in self.tab_rects() {
+                    if pt_in_rect(x, y, rect) {
+                        return self.on_tcn_selchange(tab.index());
+                    }
+                }
+                // 2. Active page ListView column headers & rows
+                match self.active_tab {
+                    TaskMgrTab::Applications => {
+                        if let Some(lr) = self.page_control_screen_rect(IDC_TASKLIST) {
+                            if pt_in_rect(x, y, lr) && y >= lr.y + 20 {
+                                let row = ((y - (lr.y + 20)) / 18) as usize;
+                                if row < self.tasks.len() {
+                                    self.selected_task_index = Some(row);
+                                    self.sync_active_page_state();
+                                    return true;
+                                }
                             }
-                            tx += tab_w + 2;
                         }
                     }
+                    TaskMgrTab::Processes => {
+                        if let Some(lr) = self.page_control_screen_rect(IDC_PROCLIST) {
+                            if pt_in_rect(x, y, lr) {
+                                if y < lr.y + 20 {
+                                    let cols = self.process_column_rects(lr);
+                                    for (i, &(kind, _, cr)) in cols.iter().enumerate() {
+                                        if i < 3 && (cr.x + cr.w - x).abs() <= 3 {
+                                            self.resizing_col = Some((i, x, self.column_widths[i]));
+                                            return true;
+                                        }
+                                        if pt_in_rect(x, y, cr) {
+                                            self.sort_processes_by(kind);
+                                            return true;
+                                        }
+                                    }
+                                } else {
+                                    let row = ((y - (lr.y + 20)) / 18) as usize;
+                                    if row < self.processes.len() {
+                                        self.selected_process_index = Some(row);
+                                        self.sync_active_page_state();
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                // 3. Active page buttons (End Task, Switch To, New Task, End Process, Show all, etc.)
+                let pr = self.tab_display_rect;
+                let clicked_btn = self.active_page.children.iter().find_map(|c| {
+                    if c.class_name == "BUTTON" && c.visible && c.enabled {
+                        let r = PxRect {
+                            x: pr.x + c.rect.x,
+                            y: pr.y + c.rect.y,
+                            w: c.rect.w,
+                            h: c.rect.h,
+                        };
+                        if pt_in_rect(x, y, r) {
+                            return Some(c.control_id as u16);
+                        }
+                    }
+                    None
+                });
+                if let Some(cid) = clicked_btn {
+                    return self.wm_command(cid);
                 }
                 false
             }
             WM_KEYDOWN => match wparam {
+                0x26 => {
+                    // VK_UP
+                    match self.active_tab {
+                        TaskMgrTab::Applications => {
+                            if let Some(i) = self.selected_task_index {
+                                if i > 0 {
+                                    self.selected_task_index = Some(i - 1);
+                                    return true;
+                                }
+                            }
+                            false
+                        }
+                        TaskMgrTab::Processes => {
+                            if let Some(i) = self.selected_process_index {
+                                if i > 0 {
+                                    self.selected_process_index = Some(i - 1);
+                                    return true;
+                                }
+                            }
+                            false
+                        }
+                        _ => false,
+                    }
+                }
+                0x28 => {
+                    // VK_DOWN
+                    match self.active_tab {
+                        TaskMgrTab::Applications => {
+                            if let Some(i) = self.selected_task_index {
+                                if i + 1 < self.tasks.len() {
+                                    self.selected_task_index = Some(i + 1);
+                                    return true;
+                                }
+                            }
+                            false
+                        }
+                        TaskMgrTab::Processes => {
+                            if let Some(i) = self.selected_process_index {
+                                if i + 1 < self.processes.len() {
+                                    self.selected_process_index = Some(i + 1);
+                                    return true;
+                                }
+                            }
+                            false
+                        }
+                        _ => false,
+                    }
+                }
+                0x2E => match self.active_tab {
+                    TaskMgrTab::Applications => self.wm_command(IDM_TASK_ENDTASK),
+                    TaskMgrTab::Processes => self.wm_command(IDM_PROC_TERMINATE),
+                    _ => false,
+                },
                 0x74 => self.wm_command(IDM_REFRESH),
                 _ => false,
             },
@@ -2175,47 +2516,42 @@ impl Win2kXpTaskMgrRecomp {
         let h = height as usize;
 
         // Draw tab strip headers along the top of IDC_TABS.
-        if let Some(tab_ctrl) = self
-            .main_dialog
-            .children
-            .iter()
-            .find(|c| c.control_id == IDC_TABS)
-        {
-            let mut tx = tab_ctrl.rect.x + 2;
-            let ty = tab_ctrl.rect.y + 2;
-            for tab in TaskMgrTab::ALL {
-                let label = tab.title();
-                let tab_w = (label.len() as i32 * 6 + 14).max(48);
-                let is_active = tab == self.active_tab;
-                let fill = if is_active {
-                    [0xE6, 0xE2, 0xDA, 0xFF]
-                } else {
-                    [0xC8, 0xC4, 0xBC, 0xFF]
-                };
+        for (tab, rect) in self.tab_rects() {
+            let label = tab.title();
+            let is_active = tab == self.active_tab;
+            let is_hovered = !is_active && self.hovered_tab == Some(tab);
+            let fill = if is_active {
+                [0xEC, 0xE9, 0xD8, 0xFF]
+            } else if is_hovered {
+                [0xDF, 0xDB, 0xCF, 0xFF]
+            } else {
+                [0xC8, 0xC4, 0xBC, 0xFF]
+            };
+            blit_fill(&mut frame, w, h, rect, fill);
+            if is_active {
                 blit_fill(
                     &mut frame,
                     w,
                     h,
                     PxRect {
-                        x: tx,
-                        y: ty,
-                        w: tab_w,
-                        h: 19,
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: 2,
                     },
-                    fill,
+                    [0xE6, 0x8B, 0x2C, 0xFF],
                 );
-                draw_text_rgba32(
-                    &mut frame,
-                    w,
-                    tx + 6,
-                    ty + 4,
-                    label,
-                    [0x00, 0x00, 0x00, 0xFF],
-                    TextStyle::regular(11.0),
-                    (tx + tab_w - 2).min(width as i32),
-                );
-                tx += tab_w + 2;
             }
+            draw_text_rgba32(
+                &mut frame,
+                w,
+                rect.x + 6,
+                rect.y + 4,
+                label,
+                [0x00, 0x00, 0x00, 0xFF],
+                TextStyle::regular(11.0),
+                (rect.x + rect.w - 2).min(width as i32),
+            );
         }
 
         // Render active child page and composite at tab_display_rect.
@@ -2240,6 +2576,158 @@ impl Win2kXpTaskMgrRecomp {
                     let dst = (dy as usize * w + dx as usize) * 4;
                     frame[dst..dst + 4].copy_from_slice(&page_buf[src..src + 4]);
                 }
+            }
+
+            // Crisp ListView tables & scrolling history graphs over the page controls.
+            match self.active_tab {
+                TaskMgrTab::Applications => {
+                    if let Some(lr) = self.page_control_screen_rect(IDC_TASKLIST) {
+                        blit_fill(&mut frame, w, h, lr, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        blit_fill(
+                            &mut frame,
+                            w,
+                            h,
+                            PxRect { x: lr.x, y: lr.y, w: lr.w, h: 20 },
+                            [0xEC, 0xE9, 0xD8, 0xFF],
+                        );
+                        let status_x = (lr.x + lr.w - 86).max(lr.x + 60);
+                        draw_text_rgba32(
+                            &mut frame,
+                            w,
+                            lr.x + 6,
+                            lr.y + 4,
+                            "Task",
+                            [0, 0, 0, 255],
+                            TextStyle::bold(11.0),
+                            status_x - 4,
+                        );
+                        draw_text_rgba32(
+                            &mut frame,
+                            w,
+                            status_x + 4,
+                            lr.y + 4,
+                            "Status",
+                            [0, 0, 0, 255],
+                            TextStyle::bold(11.0),
+                            lr.x + lr.w - 4,
+                        );
+                        for (i, t) in self.tasks.iter().enumerate() {
+                            let ry = lr.y + 20 + i as i32 * 18;
+                            if ry + 18 > lr.y + lr.h {
+                                break;
+                            }
+                            let sel = self.selected_task_index == Some(i);
+                            let (rbg, rfg) = if sel {
+                                ([0x0A, 0x24, 0x6A, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF])
+                            } else {
+                                ([0xFF, 0xFF, 0xFF, 0xFF], [0x00, 0x00, 0x00, 0xFF])
+                            };
+                            blit_fill(&mut frame, w, h, PxRect { x: lr.x + 1, y: ry, w: (lr.w - 2).max(0), h: 18 }, rbg);
+                            draw_text_rgba32(&mut frame, w, lr.x + 6, ry + 3, &t.title, rfg, TextStyle::regular(11.0), status_x - 4);
+                            draw_text_rgba32(&mut frame, w, status_x + 4, ry + 3, &t.status, rfg, TextStyle::regular(11.0), lr.x + lr.w - 4);
+                        }
+                    }
+                }
+                TaskMgrTab::Processes => {
+                    if let Some(lr) = self.page_control_screen_rect(IDC_PROCLIST) {
+                        blit_fill(&mut frame, w, h, lr, [0xFF, 0xFF, 0xFF, 0xFF]);
+                        let cols = self.process_column_rects(lr);
+                        for (i, &(kind, label, cr)) in cols.iter().enumerate() {
+                            let is_sorted = self.sort_column == kind;
+                            let is_hovered = self.hovered_col == Some(i);
+                            let hbg = if is_sorted {
+                                [0xE2, 0xDF, 0xCE, 0xFF]
+                            } else if is_hovered {
+                                [0xF4, 0xF1, 0xE4, 0xFF]
+                            } else {
+                                [0xEC, 0xE9, 0xD8, 0xFF]
+                            };
+                            blit_fill(&mut frame, w, h, cr, hbg);
+                            if i > 0 {
+                                blit_fill(&mut frame, w, h, PxRect { x: cr.x, y: cr.y + 2, w: 1, h: cr.h - 4 }, [0xB0, 0xAD, 0x9F, 0xFF]);
+                            }
+                            draw_text_rgba32(
+                                &mut frame,
+                                w,
+                                cr.x + 4,
+                                cr.y + 4,
+                                label,
+                                [0, 0, 0, 255],
+                                TextStyle::bold(10.0),
+                                (cr.x + cr.w - if is_sorted { 14 } else { 4 }).max(cr.x + 4),
+                            );
+                            if is_sorted && cr.w >= 20 {
+                                draw_sort_chevron(
+                                    &mut frame,
+                                    w,
+                                    h,
+                                    cr.x + cr.w - 8,
+                                    cr.y + cr.h / 2,
+                                    !self.sort_ascending,
+                                    [0x22, 0x22, 0x22, 0xFF],
+                                );
+                            }
+                        }
+                        for (i, p) in self.processes.iter().enumerate() {
+                            let ry = lr.y + 20 + i as i32 * 18;
+                            if ry + 18 > lr.y + lr.h {
+                                break;
+                            }
+                            let sel = self.selected_process_index == Some(i);
+                            let hov = !sel && self.hovered_row == Some(i);
+                            let (rbg, rfg) = if sel {
+                                ([0x0A, 0x24, 0x6A, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF])
+                            } else if hov {
+                                ([0xF0, 0xF4, 0xFA, 0xFF], [0x00, 0x00, 0x00, 0xFF])
+                            } else {
+                                ([0xFF, 0xFF, 0xFF, 0xFF], [0x00, 0x00, 0x00, 0xFF])
+                            };
+                            blit_fill(&mut frame, w, h, PxRect { x: lr.x + 1, y: ry, w: (lr.w - 2).max(0), h: 18 }, rbg);
+                            let cpu_s = format!("{:02}", p.cpu_percent);
+                            let mem_s = format!("{} K", p.mem_kb);
+                            let vals = [p.image_name.as_str(), p.user_name.as_str(), &cpu_s, &mem_s];
+                            for (ci, val) in vals.iter().enumerate() {
+                                let cr = cols[ci].2;
+                                draw_text_rgba32(&mut frame, w, cr.x + 4, ry + 3, val, rfg, TextStyle::regular(11.0), cr.x + cr.w - 4);
+                            }
+                        }
+                    }
+                }
+                TaskMgrTab::Performance => {
+                    let gx = pr.x + 8;
+                    let gw = (pr.w - 16).max(40);
+                    let gh = ((pr.h - 24) / 2).clamp(24, 96);
+                    draw_scrolling_graph(
+                        &mut frame,
+                        w,
+                        h,
+                        PxRect { x: gx, y: pr.y + 8, w: gw, h: gh },
+                        &self.cpu_history,
+                        [0x00, 0xFF, 0x00, 0xFF],
+                    );
+                    draw_scrolling_graph(
+                        &mut frame,
+                        w,
+                        h,
+                        PxRect { x: gx, y: pr.y + 14 + gh, w: gw, h: gh },
+                        &self.mem_history,
+                        [0xFF, 0xFF, 0x00, 0xFF],
+                    );
+                }
+                TaskMgrTab::Networking => {
+                    let gx = pr.x + 8;
+                    let gw = (pr.w - 16).max(40);
+                    let gh = (pr.h / 2).clamp(32, 120);
+                    draw_scrolling_graph(
+                        &mut frame,
+                        w,
+                        h,
+                        PxRect { x: gx, y: pr.y + 8, w: gw, h: gh },
+                        &self.net_history,
+                        [0x00, 0xFF, 0x00, 0xFF],
+                    );
+                }
+                TaskMgrTab::Users => {}
             }
         }
 
@@ -2274,6 +2762,63 @@ impl Win2kXpTaskMgrRecomp {
         }
 
         frame
+    }
+}
+
+fn pt_in_rect(x: i32, y: i32, r: PxRect) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+fn draw_sort_chevron(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, desc: bool, col: [u8; 4]) {
+    for row in 0..4 {
+        let span = if desc { 3 - row } else { row };
+        blit_fill(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx - span,
+                y: cy - 2 + row,
+                w: span * 2 + 1,
+                h: 1,
+            },
+            col,
+        );
+    }
+}
+
+fn draw_scrolling_graph(buf: &mut [u8], w: usize, h: usize, r: PxRect, samples: &[u8], line_col: [u8; 4]) {
+    blit_fill(buf, w, h, r, [0x00, 0x00, 0x00, 0xFF]);
+    let grid = [0x00, 0x58, 0x00, 0xFF];
+    let mut gx = r.x + 12;
+    while gx < r.x + r.w {
+        blit_fill(buf, w, h, PxRect { x: gx, y: r.y, w: 1, h: r.h }, grid);
+        gx += 12;
+    }
+    let mut gy = r.y + 12;
+    while gy < r.y + r.h {
+        blit_fill(buf, w, h, PxRect { x: r.x, y: gy, w: r.w, h: 1 }, grid);
+        gy += 12;
+    }
+    if samples.is_empty() || r.w <= 4 || r.h <= 4 {
+        return;
+    }
+    let inner_w = (r.w - 4) as usize;
+    let inner_h = (r.h - 4).max(1);
+    let n = samples.len();
+    for px in 0..inner_w {
+        let t = if inner_w <= 1 {
+            0.0
+        } else {
+            (px as f32) / ((inner_w - 1) as f32) * ((n.saturating_sub(1)) as f32)
+        };
+        let i0 = (t.floor() as usize).min(n - 1);
+        let i1 = (i0 + 1).min(n - 1);
+        let frac = t - i0 as f32;
+        let val = (samples[i0] as f32) * (1.0 - frac) + (samples[i1] as f32) * frac;
+        let bh = ((inner_h as f32) * val.clamp(0.0, 100.0) / 100.0).round() as i32;
+        let ty = r.y + r.h - 2 - bh.clamp(1, inner_h);
+        blit_fill(buf, w, h, PxRect { x: r.x + 2 + px as i32, y: ty, w: 1, h: 2 }, line_col);
     }
 }
 
@@ -2489,5 +3034,50 @@ mod tests {
         assert!(mgr.closed);
         assert!(mgr.events.contains(&TaskMgrEvent::RunNewTask));
         assert!(mgr.events.contains(&TaskMgrEvent::ExitRequested));
+    }
+
+    #[test]
+    fn xp_column_sorting_resize_buttons_and_scrolling_perf_graph() {
+        let mut mgr = Win2kXpTaskMgrRecomp::new();
+        mgr.size_child_page(520, 420);
+        assert!(mgr.on_tcn_selchange(TaskMgrTab::Processes.index()));
+
+        // Click CPU header -> descending sort (System Idle Process 98% first).
+        let lr = mgr.page_control_screen_rect(IDC_PROCLIST).unwrap();
+        let cols = mgr.process_column_rects(lr);
+        let cpu_r = cols[2].2;
+        let lp_cpu = (((cpu_r.y + 8) as u32) << 16) | ((cpu_r.x + cpu_r.w / 2) as u32 & 0xFFFF);
+        assert!(mgr.dispatch_message(WM_LBUTTONDOWN, 1, lp_cpu));
+        assert_eq!(mgr.sort_column, XpProcessSortColumn::Cpu);
+        assert!(!mgr.sort_ascending);
+        assert_eq!(mgr.processes[0].pid, 0);
+
+        // Column resize and narrow viewport reflow keep all columns and buttons in bounds.
+        assert_eq!(mgr.resize_column(0, 180), 180);
+        mgr.size_child_page(280, 220);
+        let narrow_lr = mgr.page_control_screen_rect(IDC_PROCLIST).unwrap();
+        let narrow_cols = mgr.process_column_rects(narrow_lr);
+        assert_eq!(
+            narrow_cols[3].2.x + narrow_cols[3].2.w,
+            narrow_lr.x + narrow_lr.w
+        );
+
+        // Clicking End Process button terminates selected process.
+        let count_before = mgr.processes.len();
+        let end_r = mgr.page_control_screen_rect(IDC_ENDPROCESS).unwrap();
+        let lp_end = (((end_r.y + 8) as u32) << 16) | ((end_r.x + 8) as u32 & 0xFFFF);
+        assert!(mgr.dispatch_message(WM_LBUTTONDOWN, 1, lp_end));
+        assert_eq!(mgr.processes.len(), count_before - 1);
+
+        // Performance tab WM_TIMER ticks advance scrolling history and update rendered frame.
+        assert!(mgr.on_tcn_selchange(TaskMgrTab::Performance.index()));
+        mgr.size_child_page(520, 420);
+        let before = mgr.render_rgba32(520, 420);
+        let len_before = mgr.cpu_history.len();
+        for _ in 0..4 {
+            assert!(mgr.dispatch_message(WM_TIMER, 1, 0));
+        }
+        assert_eq!(mgr.cpu_history.len(), (len_before + 4).min(60));
+        assert_ne!(before, mgr.render_rgba32(520, 420));
     }
 }

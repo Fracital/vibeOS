@@ -1386,10 +1386,7 @@ impl ExplorerNavState {
     /// Flattens the Navigation Pane tree into visible rows based on `expanded_tree_nodes`.
     pub fn visible_nav_tree_nodes(&self, era: ExplorerEra, edition_id: u32) -> Vec<NavTreeNode> {
         let roots: Vec<(&str, &str)> = match era {
-            ExplorerEra::Win31FileManager => vec![
-                ("C:\\", "C:\\"),
-                ("D:\\", "D:\\"),
-            ],
+            ExplorerEra::Win31FileManager => vec![("C:\\", "C:\\")],
             ExplorerEra::Classic9x2k | ExplorerEra::WinXpLuna => vec![
                 ("Desktop", "Desktop"),
                 ("My Documents", "C:\\Users\\user\\Documents"),
@@ -1746,9 +1743,7 @@ pub fn explorer_icon_kind_for_nav(label: &str, path: &str) -> ExplorerIconKind {
         && (pb[2] == b'\\' || pb[2] == b'/'))
         || (pb.len() == 2 && pb[0].is_ascii_alphabetic() && pb[1] == b':')
         || p.eq_ignore_ascii_case("local disk (c:)")
-        || p.eq_ignore_ascii_case("data (d:)")
         || starts_with_ignore_ascii_case(l, "local disk")
-        || starts_with_ignore_ascii_case(l, "data (")
     {
         return ExplorerIconKind::HardDrive;
     }
@@ -2029,10 +2024,7 @@ pub fn apply_explorer_hit(nav: &mut ExplorerNavState, hit: &ExplorerHitZone) -> 
             } else if lbl.eq_ignore_ascii_case("folders") {
                 nav.toggle_nav_pane();
                 true
-            } else if lbl.eq_ignore_ascii_case("a:")
-                || lbl.eq_ignore_ascii_case("c:")
-                || lbl.eq_ignore_ascii_case("d:")
-            {
+            } else if lbl.eq_ignore_ascii_case("a:") || lbl.eq_ignore_ascii_case("c:") {
                 let drive = format!("{}\\", lbl.to_ascii_uppercase());
                 nav.navigate_to(&drive)
             } else {
@@ -2160,7 +2152,7 @@ pub fn parent_explorer_path(path: &str) -> Option<String> {
         "documents" | "my documents" | "downloads" | "pictures" | "music" | "videos" => {
             return Some("This PC".to_string());
         }
-        "local disk (c:)" | "data (d:)" => return Some("This PC".to_string()),
+        "local disk (c:)" => return Some("This PC".to_string()),
         "vibeos-pc" | "workgroup" | "devbox" => return Some("Network".to_string()),
         _ => {}
     }
@@ -2434,11 +2426,6 @@ pub fn explorer_entries_for_path(path: &str, edition_id: u32) -> Vec<ExplorerIte
             dir_item("Windows", d),
             file_item("pagefile.sys", d, "System file", "2.0 GB"),
         ],
-        "d:\\" | "data (d:)" => vec![
-            dir_item("Backups", d),
-            dir_item("Projects", d),
-            file_item("archive_index.txt", d, "Text Document", "12 KB"),
-        ],
         "c:\\program files" | "program files" => {
             let browser_folder = if modern {
                 "Microsoft Edge"
@@ -2535,7 +2522,7 @@ pub fn explorer_entries_for_path(path: &str, edition_id: u32) -> Vec<ExplorerIte
             file_item("Windows Notify.wav", d, "Wave Sound", "112 KB"),
         ],
         "c:\\users" => vec![dir_item("user", d), dir_item("Public", d)],
-        "c:\\users\\darcy reed" | "c:\\users\\vida" => vec![
+        "c:\\users\\user" | "c:\\users\\darcy reed" | "c:\\users\\vida" => vec![
             dir_item("AppData", d),
             dir_item("Desktop", d),
             dir_item("Documents", d),
@@ -2544,8 +2531,16 @@ pub fn explorer_entries_for_path(path: &str, edition_id: u32) -> Vec<ExplorerIte
             dir_item("Pictures", d),
             dir_item("Videos", d),
         ],
+        "c:\\users\\public" => vec![
+            dir_item("Documents", d),
+            dir_item("Downloads", d),
+            dir_item("Music", d),
+            dir_item("Pictures", d),
+            dir_item("Videos", d),
+        ],
         "documents"
         | "my documents"
+        | "c:\\users\\user\\documents"
         | "c:\\users\\darcy reed\\documents"
         | "c:\\users\\vida\\documents" => vec![
             dir_item("Notes", d),
@@ -2555,25 +2550,37 @@ pub fn explorer_entries_for_path(path: &str, edition_id: u32) -> Vec<ExplorerIte
             file_item("todo.txt", d, "Text Document", "3 KB"),
             file_item("vibeOS_architecture.md", d, "MD File", "22 KB"),
         ],
-        "downloads" | "c:\\users\\darcy reed\\downloads" | "c:\\users\\vida\\downloads" => vec![
+        "downloads"
+        | "c:\\users\\user\\downloads"
+        | "c:\\users\\darcy reed\\downloads"
+        | "c:\\users\\vida\\downloads" => vec![
             file_item("blender-4.2.0-windows-x64.msi", d, "Windows Installer Package", "332 MB"),
             file_item("ida_free_9.0.exe", d, "Application", "114 MB"),
             file_item("npp.8.7.Installer.x64.exe", d, "Application", "4.6 MB"),
             file_item("vibeos-release.zip", d, "Compressed (zipped) Folder", "42 MB"),
             file_item("VSCodeUserSetup-x64.exe", d, "Application", "96 MB"),
         ],
-        "pictures" | "c:\\users\\darcy reed\\pictures" | "c:\\users\\vida\\pictures" => vec![
+        "pictures"
+        | "c:\\users\\user\\pictures"
+        | "c:\\users\\darcy reed\\pictures"
+        | "c:\\users\\vida\\pictures" => vec![
             dir_item("Screenshots", d),
             dir_item("Wallpapers", d),
             file_item("bliss.bmp", d, "Bitmap Image", "2.4 MB"),
             file_item("desktop_preview.png", d, "PNG File", "612 KB"),
         ],
-        "music" | "c:\\users\\darcy reed\\music" | "c:\\users\\vida\\music" => vec![
+        "music"
+        | "c:\\users\\user\\music"
+        | "c:\\users\\darcy reed\\music"
+        | "c:\\users\\vida\\music" => vec![
             dir_item("Playlists", d),
             file_item("sample_track.mp3", d, "MP3 Format Sound", "4.8 MB"),
             file_item("synth_loop.wav", d, "Wave Sound", "1.9 MB"),
         ],
-        "videos" | "c:\\users\\darcy reed\\videos" | "c:\\users\\vida\\videos" => vec![
+        "videos"
+        | "c:\\users\\user\\videos"
+        | "c:\\users\\darcy reed\\videos"
+        | "c:\\users\\vida\\videos" => vec![
             dir_item("Captures", d),
             file_item("demo_recording.mp4", d, "MP4 File", "28.4 MB"),
         ],
@@ -2803,7 +2810,7 @@ pub fn sort_explorer_items(items: &mut [ExplorerItem], col: usize, ascending: bo
 }
 
 /// Case-insensitive natural string comparison (Windows `StrCmpLogicalW` style).
-fn natural_cmp_ignore_case(a: &str, b: &str) -> Ordering {
+pub(crate) fn natural_cmp_ignore_case(a: &str, b: &str) -> Ordering {
     let ab = a.as_bytes();
     let bb = b.as_bytes();
     let mut i = 0;
@@ -2889,7 +2896,7 @@ fn parse_date_key(s: &str) -> Option<(u32, u8, u8, u8, u8)> {
     Some((year, month, day, hour, minute))
 }
 
-fn compare_date_modified(a: &str, b: &str) -> Ordering {
+pub(crate) fn compare_date_modified(a: &str, b: &str) -> Ordering {
     match (parse_date_key(a), parse_date_key(b)) {
         (Some(ka), Some(kb)) => ka.cmp(&kb),
         (Some(_), None) => Ordering::Greater,
@@ -2899,7 +2906,7 @@ fn compare_date_modified(a: &str, b: &str) -> Ordering {
 }
 
 /// Parses human-readable file size labels (`512 B`, `2 KB`, `1.5 MB`, `4 GB`) into bytes.
-fn parse_size_bytes(label: &str) -> u64 {
+pub(crate) fn parse_size_bytes(label: &str) -> u64 {
     let trimmed = label.trim();
     if trimmed.is_empty() {
         return 0;
@@ -4888,6 +4895,23 @@ fn draw_details_list_view(
         let hdr_col_rect = Rect::new(col_x[i], header_r.y, (col_r[i] - col_x[i]).max(1), header_h);
         zones.column_header_rects.push((logical_col, hdr_col_rect));
 
+        let on_divider = (i > 0
+            && is_hovered(vm.hover_pos, Rect::new(col_x[i] - 3, header_r.y, 6, header_h)))
+            || (i < 3
+                && is_hovered(
+                    vm.hover_pos,
+                    Rect::new(col_r[i] - 3, header_r.y, 6, header_h),
+                ));
+        if is_hovered(vm.hover_pos, hdr_col_rect) && !on_divider {
+            let fill_r = Rect::new(
+                hdr_col_rect.x,
+                hdr_col_rect.y,
+                hdr_col_rect.w,
+                (hdr_col_rect.h - 1).max(1),
+            );
+            s.fill_rect(fill_r, hover_bg);
+        }
+
         let is_active_sort = logical_col == sort_col;
         let text_max_x = if is_active_sort && hdr_col_rect.w >= 24 {
             col_r[i] - 18
@@ -5079,9 +5103,6 @@ fn this_pc_target_path_for_item(item: &ExplorerItem) -> String {
     if lower.starts_with("local disk (c:)") || lower == "c:\\" {
         return "C:\\".to_string();
     }
-    if lower.starts_with("data (d:)") || lower == "d:\\" {
-        return "D:\\".to_string();
-    }
     if let Some(pos) = item.name.find("(:") {
         let _ = pos;
     }
@@ -5126,12 +5147,8 @@ fn parse_drive_free_of_percent(size_label: &str) -> Option<u8> {
 fn drive_tile_metrics(item: &ExplorerItem) -> (u8, String, String, bool) {
     let is_c = contains_ignore_ascii_case(&item.name, "(c:)")
         || item.name.eq_ignore_ascii_case("c:\\");
-    let is_d = contains_ignore_ascii_case(&item.name, "(d:)")
-        || item.name.eq_ignore_ascii_case("d:\\");
     let target = if is_c {
         "C:\\".to_string()
-    } else if is_d {
-        "D:\\".to_string()
     } else {
         this_pc_target_path_for_item(item)
     };
@@ -5140,9 +5157,6 @@ fn drive_tile_metrics(item: &ExplorerItem) -> (u8, String, String, bool) {
     }
     if is_c {
         return (67, "42.8 GB free of 128 GB".to_string(), target, true);
-    }
-    if is_d {
-        return (28, "184 GB free of 256 GB".to_string(), target, false);
     }
     let total = if item.size_label.is_empty() {
         "128 GB"
@@ -5403,7 +5417,7 @@ fn draw_this_pc_grouped_tiles_view(
                     );
                 }
 
-                // Right top: Drive label (`Local Disk (C:)` / `Data (D:)`).
+                // Right top: Drive label (`Local Disk (C:)`).
                 let rx = tr.x + 52;
                 s.draw_text(
                     rx,
@@ -6252,12 +6266,12 @@ fn render_win31(
         mx += tw + 12;
     }
 
-    // Drive bar: [A:] [C:] [D:] + current path box.
+    // Drive bar: [A:] [C:] + current path box.
     let drive_r = Rect::new(0, menu_r.bottom(), w, drive_h);
     s.fill_rect(drive_r, Rgba::from_hex(0xC0C0C0));
     s.draw_hline(0, w - 1, drive_r.bottom() - 1, Rgba::from_hex(0x000000));
     let mut dx = 6;
-    for drive in ["A:", "C:", "D:"] {
+    for drive in ["A:", "C:"] {
         let br = Rect::new(dx, drive_r.y + 3, 34, drive_h - 6);
         let active = vm.current_path.to_ascii_uppercase().starts_with(drive)
             || (drive == "C:" && !vm.current_path.contains(':'));
@@ -6545,7 +6559,14 @@ fn render_classic_9x2k(
     zones.address_bar = addr_box;
 
     let go_r = Rect::new(addr_box.right() + 4, addr_band.y + 3, go_w, addr_h - 6);
-    s.fill_rect(go_r, face);
+    s.fill_rect(
+        go_r,
+        if is_hovered(vm.hover_pos, go_r) {
+            Rgba::from_hex(0xE2DFD8)
+        } else {
+            face
+        },
+    );
     s.draw_bevel_raised(go_r);
     s.draw_text(go_r.x + 9, go_r.y + 4, "Go", Rgba::from_hex(0x000000), style, go_r.right() - 2);
     zones.command_btns.push(("Go".to_string(), go_r));
@@ -6581,6 +6602,8 @@ fn render_classic_9x2k(
                 || vm.current_path.ends_with(&node.label);
             if active {
                 s.fill_rect(row_r, Rgba::from_hex(0x0A246A));
+            } else if is_hovered(vm.hover_pos, row_r) {
+                s.fill_rect(row_r, Rgba::from_hex(0xEAEAF0));
             }
             let caret_c = if active {
                 Rgba::from_hex(0xFFFFFF)
@@ -6733,6 +6756,9 @@ fn render_winxp_luna(
     zones.back_btn = Some(back_r);
 
     let fwd_r = Rect::new(back_r.right() + 4, tb_r.y + 3, 28, tb_h - 6);
+    if cfg.can_forward && is_hovered(vm.hover_pos, fwd_r) {
+        s.fill_rounded_rect(fwd_r, 3, Rgba::from_hex(0xE1DDD0));
+    }
     let (f_top, f_bot, f_bdr) = if cfg.can_forward {
         (Rgba::from_hex(0x69D45C), Rgba::from_hex(0x238E20), Rgba::from_hex(0x186316))
     } else {
@@ -6813,7 +6839,12 @@ fn render_winxp_luna(
     zones.address_bar = addr_box;
 
     let go_r = Rect::new(addr_box.right() + 4, addr_band.y + 2, go_w, addr_h - 5);
-    s.fill_rounded_vgrad(go_r, 3, Rgba::from_hex(0x63C857), Rgba::from_hex(0x289024));
+    let (go_top, go_bot) = if is_hovered(vm.hover_pos, go_r) {
+        (Rgba::from_hex(0x78DA6C), Rgba::from_hex(0x32A82E))
+    } else {
+        (Rgba::from_hex(0x63C857), Rgba::from_hex(0x289024))
+    };
+    s.fill_rounded_vgrad(go_r, 3, go_top, go_bot);
     s.stroke_rounded_rect(go_r, 3, Rgba::from_hex(0x1E721A));
     s.draw_text(go_r.x + 12, go_r.y + 4, "Go", Rgba::from_hex(0xFFFFFF), bold_style, go_r.right() - 2);
     zones.command_btns.push(("Go".to_string(), go_r));
@@ -6847,7 +6878,16 @@ fn render_winxp_luna(
                     break;
                 }
                 let tr = Rect::new(body_card.x + 4, ty - 2, body_card.w - 8, 16);
-                s.draw_text(body_card.x + 10, ty, t, Rgba::from_hex(0x215DC6), style, body_card.right() - 6);
+                let task_hovered = is_hovered(vm.hover_pos, tr);
+                if task_hovered {
+                    s.fill_rounded_rect(tr, 2, Rgba::from_hex(0xC6D6F5));
+                }
+                let task_fg = if task_hovered {
+                    Rgba::from_hex(0x0E3A8A)
+                } else {
+                    Rgba::from_hex(0x215DC6)
+                };
+                s.draw_text(body_card.x + 10, ty, t, task_fg, style, body_card.right() - 6);
                 zones.command_btns.push(((*t).to_string(), tr));
             }
             cy += c1_h + 10;
@@ -6874,6 +6914,9 @@ fn render_winxp_luna(
                     break;
                 }
                 let nr = Rect::new(body_card.x + 4, ry, body_card.w - 8, 17);
+                if is_hovered(vm.hover_pos, nr) {
+                    s.fill_rounded_rect(nr, 2, Rgba::from_hex(0xC6D6F5));
+                }
                 draw_nav_tree_row(
                     s,
                     idx,
@@ -7002,7 +7045,10 @@ fn render_win7_aero(
 
     // Round glossy blue Back / Forward buttons + Up arrow button.
     let back_r = Rect::new(8, 5, 24, 24);
-    let (b_top, b_bot, b_bdr) = if cfg.can_back {
+    let back_hov = cfg.can_back && is_hovered(vm.hover_pos, back_r);
+    let (b_top, b_bot, b_bdr) = if back_hov {
+        (Rgba::from_hex(0x69B9FA), Rgba::from_hex(0x1F6EC4), Rgba::from_hex(0x0F427D))
+    } else if cfg.can_back {
         (Rgba::from_hex(0x4AA3F0), Rgba::from_hex(0x1659A8), Rgba::from_hex(0x0F427D))
     } else {
         (Rgba::from_hex(0xC6D8EC), Rgba::from_hex(0xA4BCD8), Rgba::from_hex(0x86A0BF))
@@ -7012,7 +7058,10 @@ fn render_win7_aero(
     zones.back_btn = Some(back_r);
 
     let fwd_r = Rect::new(36, 5, 24, 24);
-    let (f_top, f_bot, f_bdr) = if cfg.can_forward {
+    let fwd_hov = cfg.can_forward && is_hovered(vm.hover_pos, fwd_r);
+    let (f_top, f_bot, f_bdr) = if fwd_hov {
+        (Rgba::from_hex(0x69B9FA), Rgba::from_hex(0x1F6EC4), Rgba::from_hex(0x0F427D))
+    } else if cfg.can_forward {
         (Rgba::from_hex(0x4AA3F0), Rgba::from_hex(0x1659A8), Rgba::from_hex(0x0F427D))
     } else {
         (Rgba::from_hex(0xC6D8EC), Rgba::from_hex(0xA4BCD8), Rgba::from_hex(0x86A0BF))
@@ -7271,7 +7320,12 @@ fn render_win81_10_ribbon(
         let tw = (measure_text_px(lbl, style) + 24).max(52);
         let tr = Rect::new(tx, 0, tw, tab_h);
         if idx == 0 {
-            s.fill_rect(tr, Rgba::from_hex(0x0066B8));
+            let file_bg = if is_hovered(vm.hover_pos, tr) {
+                Rgba::from_hex(0x1979CA)
+            } else {
+                Rgba::from_hex(0x0066B8)
+            };
+            s.fill_rect(tr, file_bg);
             s.draw_text(tr.x + 12, 6, lbl, Rgba::from_hex(0xFFFFFF), style, tr.right() - 4);
         } else if idx == 1 {
             s.fill_rect(tr, Rgba::from_hex(0xF5F6F7));
@@ -9964,5 +10018,270 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn zero_fake_d_drive_across_all_eras_nav_tree_and_vfs() {
+        assert!(
+            explorer_entries_for_path("D:\\", 10).is_empty(),
+            "D:\\ must not return synthetic fake drive entries"
+        );
+        assert!(
+            explorer_entries_for_path("Data (D:)", 10).is_empty(),
+            "Data (D:) must not return synthetic fake drive entries"
+        );
+
+        let nav = ExplorerNavState::new("This PC");
+        for (era, edition_id) in [
+            (ExplorerEra::Win31FileManager, 3),
+            (ExplorerEra::Classic9x2k, 2000),
+            (ExplorerEra::WinXpLuna, 5),
+            (ExplorerEra::Win7Aero, 7),
+            (ExplorerEra::Win81_10Ribbon, 10),
+            (ExplorerEra::Win11WinUi3, 11),
+        ] {
+            let nodes = nav.visible_nav_tree_nodes(era, edition_id);
+            for node in &nodes {
+                assert!(
+                    !node.label.contains("D:") && !node.path.to_ascii_uppercase().starts_with("D:"),
+                    "{era:?}: nav tree must not include a fake D: drive (found {:?} / {:?})",
+                    node.label,
+                    node.path
+                );
+            }
+            let items = explorer_entries_for_path("This PC", edition_id);
+            assert!(
+                !items.iter().any(|i| i.name.contains("D:")),
+                "{era:?}: This PC entries must not include a fake D: drive"
+            );
+            let vm = ExplorerViewModel {
+                era,
+                current_path: "C:\\",
+                address_text: "C:\\",
+                search_text: "",
+                nav_items: &[],
+                items: &items,
+                status_text: "7 items",
+                can_back: false,
+                can_forward: false,
+                active_tab_title: "Local Disk (C:)",
+                hover_pos: None,
+                scroll_y: 0,
+            };
+            let (_, zones) =
+                render_explorer_window_interactive_rgba32(&vm, &nav, edition_id, 900, 560, 0, true);
+            assert!(
+                !zones.command_btns.iter().any(|(l, _)| l.eq_ignore_ascii_case("D:")),
+                "{era:?}: toolbar/drive bar must not include a fake D: button"
+            );
+        }
+    }
+
+    #[test]
+    fn nav_tree_expand_collapse_covers_this_pc_quick_access_c_program_files_and_users() {
+        let mut nav = ExplorerNavState::new("C:\\Users");
+        let w = 960u32;
+        let h = 640u32;
+
+        // Expand C:\Users and C:\Users\user and verify real subfolders populate.
+        assert!(nav.toggle_tree_node("C:\\Users"));
+        let users_nodes = nav.visible_nav_tree_nodes(ExplorerEra::Win81_10Ribbon, 10);
+        assert!(users_nodes.iter().any(|n| n.label == "Quick access" && n.expanded));
+        assert!(users_nodes.iter().any(|n| n.label == "This PC" && n.expanded));
+        assert!(users_nodes.iter().any(|n| n.label == "Local Disk (C:)" && n.expanded));
+        assert!(users_nodes.iter().any(|n| n.label == "Program Files" && n.expanded));
+        assert!(users_nodes.iter().any(|n| n.label == "Users" && n.expanded));
+        assert!(
+            users_nodes
+                .iter()
+                .any(|n| n.path.eq_ignore_ascii_case("C:\\Users\\user")),
+            "expanding Users must reveal C:\\Users\\user"
+        );
+
+        let user_docs = explorer_entries_for_path("C:\\Users\\user\\Documents", 10);
+        assert!(
+            !user_docs.is_empty(),
+            "C:\\Users\\user\\Documents must return real folder entries"
+        );
+
+        // Toggle chevron hit-tests for This PC, Quick access, Local Disk (C:), Program Files, Users.
+        for target_path in [
+            "Quick access",
+            "C:\\Program Files",
+            "C:\\Users",
+            "C:\\",
+            "This PC",
+        ] {
+            let was_expanded = nav.is_tree_node_expanded(target_path);
+            let items = nav.resolved_items(&explorer_entries_for_path(&nav.current_path, 10));
+            let vm = ExplorerViewModel {
+                era: ExplorerEra::Win81_10Ribbon,
+                current_path: &nav.current_path,
+                address_text: &nav.current_path,
+                search_text: "",
+                nav_items: &[],
+                items: &items,
+                status_text: "items",
+                can_back: nav.can_go_back(),
+                can_forward: nav.can_go_forward(),
+                active_tab_title: "Explorer",
+                hover_pos: None,
+                scroll_y: 0,
+            };
+            let (_, zones) =
+                render_explorer_window_interactive_rgba32(&vm, &nav, 10, w, h, 0, true);
+            if let Some((_, _, caret_r)) = zones
+                .nav_caret_rects
+                .iter()
+                .find(|(_, p, _)| p.eq_ignore_ascii_case(target_path))
+                .cloned()
+            {
+                let hit = hit_test_explorer(
+                    &zones,
+                    caret_r.x + caret_r.w / 2,
+                    caret_r.y + caret_r.h / 2,
+                );
+                assert!(matches!(hit, Some(ExplorerHitZone::NavCaret { .. })));
+                assert!(apply_explorer_hit(&mut nav, &hit.unwrap()));
+                assert_ne!(
+                    nav.is_tree_node_expanded(target_path),
+                    was_expanded,
+                    "clicking caret for {target_path} must toggle expanded state"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn details_view_column_sort_resize_breadcrumbs_and_hover_highlights_parity() {
+        let mut nav = ExplorerNavState::new("C:\\");
+        nav.view_mode = ExplorerViewMode::Details;
+        nav.navigate_to("C:\\Program Files");
+        nav.navigate_to("C:\\Program Files\\Internet Explorer");
+        let w = 960u32;
+        let h = 540u32;
+
+        // 1. Render initial frame for Internet Explorer and check hover highlights first.
+        let initial_path = nav.current_path.clone();
+        let items = nav.resolved_items(&explorer_entries_for_path(&initial_path, 10));
+        let vm = ExplorerViewModel {
+            era: ExplorerEra::Win81_10Ribbon,
+            current_path: &initial_path,
+            address_text: &initial_path,
+            search_text: "",
+            nav_items: &[],
+            items: &items,
+            status_text: "4 items",
+            can_back: nav.can_go_back(),
+            can_forward: nav.can_go_forward(),
+            active_tab_title: "Internet Explorer",
+            hover_pos: None,
+            scroll_y: 0,
+        };
+        let (base_rgba, zones) =
+            render_explorer_window_interactive_rgba32(&vm, &nav, 10, w, h, nav.sort_col, nav.sort_asc);
+
+        // 2. Column header hover highlight, ribbon button hover highlight, and listview row hover highlight.
+        let (_, name_hdr_r) = zones
+            .column_header_rects
+            .iter()
+            .find(|(c, _)| *c == 0)
+            .cloned()
+            .expect("Name column header");
+        let (_, rib_btn_r) = zones
+            .command_btns
+            .iter()
+            .find(|(l, _)| l == "New folder")
+            .cloned()
+            .expect("New folder ribbon button");
+        let (_, row0_r) = zones.item_rects.first().cloned().expect("first listview row");
+
+        for (label, hx, hy) in [
+            ("column header", name_hdr_r.x + 12, name_hdr_r.y + name_hdr_r.h / 2),
+            ("ribbon button", rib_btn_r.x + 12, rib_btn_r.y + rib_btn_r.h / 2),
+            ("listview row", row0_r.x + 40, row0_r.y + row0_r.h / 2),
+        ] {
+            let vm_hov = ExplorerViewModel {
+                hover_pos: Some((hx, hy)),
+                ..vm
+            };
+            let (hov_rgba, _) = render_explorer_window_interactive_rgba32(
+                &vm_hov,
+                &nav,
+                10,
+                w,
+                h,
+                nav.sort_col,
+                nav.sort_asc,
+            );
+            assert!(
+                count_rgba32_diff_pixels(&base_rgba, &hov_rgba) > 20,
+                "hovering {label} must render a visible highlight diff"
+            );
+        }
+
+        // 3. Breadcrumb segment click navigates to parent segment, then Back/Forward/Up work.
+        let pf_seg = zones
+            .breadcrumb_segment_rects
+            .iter()
+            .find(|(_, p, _)| p.eq_ignore_ascii_case("C:\\Program Files"))
+            .cloned()
+            .expect("C:\\Program Files breadcrumb segment");
+        let seg_hit = hit_test_explorer(
+            &zones,
+            pf_seg.2.x + pf_seg.2.w / 2,
+            pf_seg.2.y + pf_seg.2.h / 2,
+        );
+        assert!(matches!(seg_hit, Some(ExplorerHitZone::BreadcrumbSegment { .. })));
+        assert!(apply_explorer_hit(&mut nav, &seg_hit.unwrap()));
+        assert_eq!(nav.current_path, "C:\\Program Files");
+
+        // Back -> Internet Explorer, Forward -> Program Files, Up -> C:\.
+        let back_r = zones.back_btn.expect("back_btn");
+        let fwd_r = zones.forward_btn.expect("forward_btn");
+        let up_r = zones.up_btn.expect("up_btn");
+        assert!(apply_explorer_hit(
+            &mut nav,
+            &hit_test_explorer(&zones, back_r.x + 10, back_r.y + 10).unwrap()
+        ));
+        assert_eq!(nav.current_path, "C:\\Program Files\\Internet Explorer");
+        assert!(apply_explorer_hit(
+            &mut nav,
+            &hit_test_explorer(&zones, fwd_r.x + 10, fwd_r.y + 10).unwrap()
+        ));
+        assert_eq!(nav.current_path, "C:\\Program Files");
+        assert!(apply_explorer_hit(
+            &mut nav,
+            &hit_test_explorer(&zones, up_r.x + 10, up_r.y + 10).unwrap()
+        ));
+        assert_eq!(nav.current_path, "C:\\");
+
+        // 4. Column sorting across all 4 columns (Name, Date modified, Type, Size) asc & desc.
+        for col in 0..4usize {
+            let (_, hdr_r) = zones
+                .column_header_rects
+                .iter()
+                .find(|(c, _)| *c == col)
+                .cloned()
+                .expect("column header");
+            let hit = hit_test_explorer(&zones, hdr_r.x + 12, hdr_r.y + hdr_r.h / 2).unwrap();
+            assert_eq!(hit, ExplorerHitZone::ColumnHeader { col });
+            assert!(apply_explorer_hit(&mut nav, &hit));
+            assert_eq!(nav.sort_col, col);
+            let first_dir = nav.sort_asc;
+            assert!(apply_explorer_hit(&mut nav, &hit));
+            assert_eq!(nav.sort_asc, !first_dir);
+        }
+
+        // 4. Column width resize via divider hit-test clamps cleanly to EXPLORER_MIN_COL_WIDTH.
+        let div0 = zones.col_divider_rects[0];
+        assert_eq!(hit_col_divider(&zones, div0.x + 3, div0.y + 6), Some(0));
+        let list_w = 700;
+        nav.begin_col_resize(0, div0.x + 3, list_w);
+        nav.drag_col_resize(div0.x + 63);
+        let widened = nav.resolved_col_widths(list_w);
+        assert_eq!(widened.iter().sum::<i32>(), list_w);
+        assert!(widened.iter().all(|&cw| cw >= EXPLORER_MIN_COL_WIDTH));
+        nav.end_col_resize();
     }
 }

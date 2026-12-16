@@ -466,6 +466,7 @@ pub struct RegEditState {
     pub inline_rename: Option<InlineRenameTarget>,
     pub favorites: Vec<RegFavorite>,
     pub find_query: RegFindQuery,
+    pub find_dialog_open: bool,
     pub last_copied_key_name: Option<String>,
     last_find_index: Option<usize>,
     column_widths: [i32; 3],
@@ -642,6 +643,7 @@ impl RegEditState {
             inline_rename: None,
             favorites: Vec::new(),
             find_query: RegFindQuery::default(),
+            find_dialog_open: false,
             last_copied_key_name: None,
             last_find_index: None,
             column_widths: [
@@ -1386,6 +1388,13 @@ impl RegEditState {
                     self.last_copied_key_name = Some(Self::key_path_without_computer(&self.selected_key_path));
                     true
                 }
+            }
+            ID_FIND => {
+                self.find_dialog_open = true;
+                if !self.find_query.text.trim().is_empty() {
+                    self.find_next();
+                }
+                true
             }
             ID_FINDNEXT => self.find_next().is_some(),
             ID_STATUSBAR => {

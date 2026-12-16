@@ -2284,22 +2284,11 @@ pub fn e_ipconfig<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
 
 // PORT-REF: tasklist.exe:tasklist.cpp:DisplayTasks
 pub fn e_tasklist<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
-    const PROCS: [(&str, u32, &str, u32, u64); 10] = [
-        ("System Idle Process", 0, "Console", 0, 16),
-        ("System", 4, "Console", 0, 236),
-        ("smss.exe", 368, "Console", 0, 384),
-        ("csrss.exe", 424, "Console", 0, 3_412),
-        ("winlogon.exe", 448, "Console", 0, 4_280),
-        ("services.exe", 492, "Console", 0, 3_120),
-        ("lsass.exe", 504, "Console", 0, 5_640),
-        ("svchost.exe", 668, "Console", 0, 4_892),
-        ("explorer.exe", 1024, "Console", 0, 18_432),
-        ("cmd.exe", 1420, "Console", 0, 2_148),
-    ];
-
     let tokens = split_cmd_tokens(args);
     let mut no_header = false;
     let mut format_mode = "TABLE";
+    let mut filter_image: Option<String> = None;
+    let mut filter_pid: Option<u32> = None;
     let mut i = 0usize;
     while i < tokens.len() {
         let tok = &tokens[i];
@@ -2307,7 +2296,7 @@ pub fn e_tasklist<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
             no_header = true;
         } else if tok.eq_ignore_ascii_case("/FO") && i + 1 < tokens.len() {
             i += 1;
-            let fmt = tokens[i].to_ascii_uppercase();
+            let fmt = strip_quotes(&tokens[i]).to_ascii_uppercase();
             format_mode = match fmt.as_str() {
                 "CSV" => "CSV",
                 "LIST" => "LIST",
@@ -2320,8 +2309,45 @@ pub fn e_tasklist<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
                     return 1;
                 }
             };
+        } else if tok.eq_ignore_ascii_case("/FI") && i + 1 < tokens.len() {
+            i += 1;
+            let expr = strip_quotes(&tokens[i]);
+            let parts: Vec<&str> = expr.split_whitespace().collect();
+            if parts.len() >= 3 && parts[1].eq_ignore_ascii_case("EQ") {
+                let key = parts[0].to_ascii_uppercase();
+                let val = parts[2..].join(" ");
+                if key == "IMAGENAME" {
+                    filter_image = Some(val);
+                } else if key == "PID" {
+                    filter_pid = val.parse::<u32>().ok();
+                }
+            }
         }
         i += 1;
+    }
+
+    let procs: Vec<_> = shell
+        .processes
+        .iter()
+        .filter(|p| {
+            if let Some(ref img) = filter_image {
+                if !wildcard_match(img, &p.image_name) {
+                    return false;
+                }
+            }
+            if let Some(pid) = filter_pid {
+                if p.pid != pid {
+                    return false;
+                }
+            }
+            true
+        })
+        .cloned()
+        .collect();
+
+    if procs.is_empty() {
+        shell.write_stdout("INFO: No tasks are running which match the specified criteria.\r\n");
+        return 0;
     }
 
     match format_mode {
@@ -2331,22 +2357,24 @@ pub fn e_tasklist<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
                     "\"Image Name\",\"PID\",\"Session Name\",\"Session#\",\"Mem Usage\"\r\n",
                 );
             }
-            for (name, pid, sess, snum, mem_k) in PROCS {
-                let mem = format!("{} K", format_thousands(mem_k));
+            for p in &procs {
+                let mem = format!("{} K", format_thousands(p.mem_kb));
                 shell.write_stdout(&format!(
-                    "\"{name}\",\"{pid}\",\"{sess}\",\"{snum}\",\"{mem}\"\r\n"
+                    "\"{}\",\"{}\",\"{}\",\"{}\",\"{}\"\r\n",
+                    p.image_name, p.pid, p.session_name, p.session_num, mem
                 ));
             }
         }
         "LIST" => {
-            for (name, pid, sess, snum, mem_k) in PROCS {
-                let mem = format!("{} K", format_thousands(mem_k));
+            for p in &procs {
+                let mem = format!("{} K", format_thousands(p.mem_kb));
                 shell.write_stdout(&format!(
-                    "\r\nImage Name:   {name}\r\n\
-                     PID:          {pid}\r\n\
-                     Session Name: {sess}\r\n\
-                     Session#:     {snum}\r\n\
-                     Mem Usage:    {mem}\r\n"
+                    "\r\nImage Name:   {}\r\n\
+                     PID:          {}\r\n\
+                     Session Name: {}\r\n\
+                     Session#:     {}\r\n\
+                     Mem Usage:    {}\r\n",
+                    p.image_name, p.pid, p.session_name, p.session_num, mem
                 ));
             }
         }
@@ -2357,13 +2385,74 @@ pub fn e_tasklist<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
                      ========================= ====== ================ ======== ============\r\n",
                 );
             }
-            for (name, pid, sess, snum, mem_k) in PROCS {
-                let mem = format!("{} K", format_thousands(mem_k));
+            for p in &procs {
+                let mem = format!("{} K", format_thousands(p.mem_kb));
                 shell.write_stdout(&format!(
-                    "{name:<25} {pid:>6} {sess:<16} {snum:>8} {mem:>12}\r\n"
+                    "{:<25} {:>6} {:<16} {:>8} {:>12}\r\n",
+                    p.image_name, p.pid, p.session_name, p.session_num, mem
                 ));
             }
         }
+    }
+    0
+}
+
+// PORT-REF: taskkill.exe:taskkill.cpp:TerminateTasks
+pub fn e_taskkill<F: CmdFs>(shell: &mut CmdShell<F>, args: &str) -> i32 {
+    let tokens = split_cmd_tokens(args);
+    let mut target_pid: Option<u32> = None;
+    let mut target_im: Option<String> = None;
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if tok.eq_ignore_ascii_case("/PID") && i + 1 < tokens.len() {
+            target_pid = strip_quotes(&tokens[i + 1]).parse::<u32>().ok();
+            i += 2;
+        } else if tok.eq_ignore_ascii_case("/IM") && i + 1 < tokens.len() {
+            target_im = Some(strip_quotes(&tokens[i + 1]).to_string());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if target_pid.is_none() && target_im.is_none() {
+        shell.write_stderr("ERROR: Invalid syntax. Specify /PID or /IM.\r\n");
+        return 1;
+    }
+
+    let mut killed = Vec::new();
+    let mut denied = false;
+    shell.processes.retain(|p| {
+        let hit = target_pid.map(|pid| p.pid == pid).unwrap_or(false)
+            || target_im
+                .as_ref()
+                .map(|im| wildcard_match(im, &p.image_name))
+                .unwrap_or(false);
+        if hit {
+            if p.pid <= 4 {
+                denied = true;
+                true
+            } else {
+                killed.push((p.image_name.clone(), p.pid));
+                false
+            }
+        } else {
+            true
+        }
+    });
+
+    if denied {
+        shell.write_stderr("ERROR: Access is denied.\r\n");
+        return 1;
+    }
+    if killed.is_empty() {
+        shell.write_stderr("ERROR: The process was not found.\r\n");
+        return 128;
+    }
+    for (name, pid) in killed {
+        shell.write_stdout(&format!(
+            "SUCCESS: Terminated process \"{name}\" with PID {pid}.\r\n"
+        ));
     }
     0
 }

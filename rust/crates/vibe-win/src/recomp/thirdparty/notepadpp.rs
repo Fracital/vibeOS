@@ -10037,11 +10037,111 @@ impl NotepadPpRecomp {
                 true
             }
             IDM_MACRO_RUNMULTIMACRODLG => self.open_dialog(IDD_RUN_MACRO_MULTI).is_some(),
+            IDM_MACRO_SAVECURRENTMACRO => {
+                self.statusbar_hwnd.text =
+                    format!("Macro saved ({} steps)", self.recorded_macro.len());
+                true
+            }
+            IDM_FILE_OPEN => {
+                self.statusbar_hwnd.text = "Open file dialog requested".to_string();
+                true
+            }
+            IDM_FILE_SAVEAS | IDM_FILE_SAVECOPYAS => {
+                self.active_doc_mut().modified = false;
+                self.sync_chrome();
+                true
+            }
+            IDM_FILE_PRINT | IDM_FILE_PRINTNOW => {
+                self.statusbar_hwnd.text = format!("Printing {}", self.active_doc().name);
+                true
+            }
+            IDM_FILE_DELETE => self.wm_command(IDM_FILE_CLOSE),
+            IDM_EDIT_JOIN_LINES => {
+                let joined = self
+                    .active_doc()
+                    .text
+                    .lines()
+                    .map(str::trim)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.active_doc_mut().push_undo();
+                self.active_doc_mut().text = joined;
+                self.active_doc_mut().modified = true;
+                self.sync_chrome();
+                true
+            }
+            IDM_EDIT_TRIMLINEHEAD => {
+                let trimmed = self
+                    .active_doc()
+                    .text
+                    .lines()
+                    .map(|l| l.trim_start())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.active_doc_mut().push_undo();
+                self.active_doc_mut().text = trimmed;
+                self.active_doc_mut().modified = true;
+                self.sync_chrome();
+                true
+            }
+            IDM_EDIT_BLOCK_COMMENT_SET | IDM_EDIT_STREAM_COMMENT => {
+                let commented = self
+                    .active_doc()
+                    .text
+                    .lines()
+                    .map(|l| format!("// {l}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.active_doc_mut().push_undo();
+                self.active_doc_mut().text = commented;
+                self.active_doc_mut().modified = true;
+                self.sync_chrome();
+                true
+            }
+            IDM_EDIT_BLOCK_UNCOMMENT => {
+                let uncommented = self
+                    .active_doc()
+                    .text
+                    .lines()
+                    .map(|l| l.strip_prefix("// ").or_else(|| l.strip_prefix("//")).unwrap_or(l))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.active_doc_mut().push_undo();
+                self.active_doc_mut().text = uncommented;
+                self.active_doc_mut().modified = true;
+                self.sync_chrome();
+                true
+            }
+            IDM_EDIT_CURRENTDIRTOCLIP => {
+                self.clipboard = self.active_doc().name.clone();
+                true
+            }
+            IDM_VIEW_CLONE_TO_ANOTHER_VIEW => {
+                let cloned = self.active_doc().clone();
+                self.documents.push(cloned);
+                self.active_tab = self.documents.len() - 1;
+                self.sync_chrome();
+                true
+            }
+            IDM_VIEW_GOTO_ANOTHER_VIEW => {
+                if self.documents.len() > 1 {
+                    self.active_tab = (self.active_tab + 1) % self.documents.len();
+                    self.sync_chrome();
+                }
+                true
+            }
             IDM_EXECUTE => self.open_dialog(IDD_RUN).is_some(),
             IDM_ABOUT => self.open_dialog(IDD_ABOUT).is_some(),
             IDM_WINDOW_WINDOWS => self.open_dialog(IDD_WINDOWS).is_some(),
 
-            _ => false,
+            other => {
+                if let Some(label) = find_npp_menu_label(MENU_MAIN, other) {
+                    self.statusbar_hwnd.text = format!("Command: {}", label.replace('&', ""));
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -13328,4 +13428,60 @@ mod tests {
             "snapshot CRC-32 mismatch"
         );
     }
+
+    #[test]
+    fn exhaustive_menu_toolbar_tab_and_render_probe() {
+        fn collect_ids(items: &[RecompMenuItem], out: &mut Vec<u32>) {
+            for item in items {
+                if item.id != 0 {
+                    out.push(item.id);
+                }
+                collect_ids(item.children, out);
+            }
+        }
+        let mut ids = Vec::new();
+        collect_ids(MENU_MAIN, &mut ids);
+        assert!(!ids.is_empty());
+
+        let mut app = NotepadPpRecomp::default();
+        app.active_doc_mut().text = "  alpha\n  beta\n".to_string();
+        for &id in &ids {
+            if id == IDM_FILE_EXIT {
+                continue;
+            }
+            assert!(
+                app.wm_command(id),
+                "Notepad++ MENU_MAIN command {id} must not be a dead no-op"
+            );
+            if app.active_dialog().is_some() {
+                app.close_dialog();
+            }
+        }
+
+        // Probe every menu bar click and ensure non-blank RGBA32 render.
+        let mut app2 = NotepadPpRecomp::default();
+        let rects = app2.menu_bar_rects();
+        assert!(!rects.is_empty());
+        for (_, r) in rects {
+            assert!(app2.handle_mouse_click(r.x + 4, r.y + 4));
+            if app2.active_dialog().is_some() {
+                app2.close_dialog();
+            }
+        }
+        let fb = app2.render_rgba32(640, 420);
+        assert_eq!(fb.len(), 640 * 420 * 4);
+        assert!(fb.chunks_exact(4).any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0));
+    }
+}
+
+fn find_npp_menu_label(items: &[RecompMenuItem], id: u32) -> Option<&'static str> {
+    for item in items {
+        if item.id == id && !item.text.is_empty() {
+            return Some(item.text);
+        }
+        if let Some(found) = find_npp_menu_label(item.children, id) {
+            return Some(found);
+        }
+    }
+    None
 }

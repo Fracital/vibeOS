@@ -1002,7 +1002,8 @@ impl CmdWin11 {
         };
         for (k, v) in [
             ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
-            ("COMPUTERNAME", "DESKTOP-WIN10"),
+            ("COMPUTERNAME", "DESKTOP-WIN11"),
+            ("USERDOMAIN", "DESKTOP-WIN11"),
             ("HOMEDRIVE", "C:"),
             ("HOMEPATH", "\\Users\\user"),
             ("OS", "Windows_NT"),
@@ -1569,15 +1570,33 @@ impl CmdWin11 {
                 return;
             }
             "WHOAMI" | "WHOAMI.EXE" => {
-                let host = self
-                    .get_env("COMPUTERNAME")
+                let domain = self
+                    .get_env("USERDOMAIN")
+                    .or_else(|| self.get_env("COMPUTERNAME"))
                     .unwrap_or_else(|| "DESKTOP-WIN11".to_string())
                     .to_ascii_lowercase();
                 let user = self
                     .get_env("USERNAME")
                     .unwrap_or_else(|| "user".to_string())
                     .to_ascii_lowercase();
-                out.stdout.push_str(&format!("{}\\{}\r\n", host, user));
+                let qualified = format!("{}\\{}", domain, user);
+                let args = tokenize_args(rest);
+                if args
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case("/USER") || a.eq_ignore_ascii_case("/ALL"))
+                {
+                    out.stdout.push_str(
+                        "\r\nUSER INFORMATION\r\n----------------\r\n\r\n\
+                         User Name                    SID\r\n\
+                         ============================ ============================================\r\n",
+                    );
+                    out.stdout.push_str(&format!(
+                        "{:<28} S-1-5-21-1234567890-1234567890-1234567890-1001\r\n",
+                        qualified
+                    ));
+                } else {
+                    out.stdout.push_str(&format!("{}\r\n", qualified));
+                }
                 self.last_ret_code = 0;
                 return;
             }
@@ -1590,7 +1609,7 @@ impl CmdWin11 {
                 return;
             }
             "HELP" | "HELP.EXE" => {
-                self.cmd_help(out);
+                self.cmd_help(rest, out);
                 return;
             }
             _ => {}
@@ -3317,41 +3336,64 @@ impl CmdWin11 {
         }
     }
 
-    fn cmd_help(&mut self, out: &mut CmdOutput) {
-        out.stdout.push_str(
-            "For more information on a specific command, type HELP command-name\r\n\
-             ASSOC          Displays or modifies file extension associations.\r\n\
-             BREAK          Sets or clears extended CTRL+C checking.\r\n\
-             CD             Displays the name of or changes the current directory.\r\n\
-             CLS            Clears the screen.\r\n\
-             COLOR          Sets the default console foreground and background colors.\r\n\
-             COPY           Copies one or more files to another location.\r\n\
-             DATE           Displays or sets the date.\r\n\
-             DEL            Deletes one or more files.\r\n\
-             DIR            Displays a list of files and subdirectories in a directory.\r\n\
-             ECHO           Displays messages, or turns command echoing on or off.\r\n\
-             EXIT           Quits the CMD.EXE program (command interpreter).\r\n\
-             FIND           Searches for a text string in a file or files.\r\n\
-             IPCONFIG       Displays Windows IP network configuration.\r\n\
-             MKDIR          Creates a directory.\r\n\
-             MOVE           Moves one or more files from one directory to another.\r\n\
-             POPD           Restores the previous value of the current directory.\r\n\
-             PROMPT         Changes the Windows command prompt.\r\n\
-             PUSHD          Saves the current directory then changes it.\r\n\
-             REN            Renames a file or files.\r\n\
-             RMDIR          Removes a directory.\r\n\
-             SET            Displays, sets, or removes Windows environment variables.\r\n\
-             SORT           Sorts input.\r\n\
-             START          Starts a separate window to run a specified program or command.\r\n\
-             TASKKILL       Terminates tasks by process id (PID) or image name.\r\n\
-             TASKLIST       Displays all currently running tasks.\r\n\
-             TIME           Displays or sets the system time.\r\n\
-             TITLE          Sets the window title for a CMD.EXE session.\r\n\
-             TYPE           Displays the contents of a text file.\r\n\
-             VER            Displays the Windows version.\r\n\
-             VOL            Displays a disk volume label and serial number.\r\n",
-        );
-        self.last_ret_code = 0;
+    fn cmd_help(&mut self, rest: &str, out: &mut CmdOutput) {
+        const HELP_TABLE: &[(&str, &str)] = &[
+            ("ASSOC", "Displays or modifies file extension associations."),
+            ("BREAK", "Sets or clears extended CTRL+C checking."),
+            ("CD", "Displays the name of or changes the current directory."),
+            ("CLS", "Clears the screen."),
+            ("COLOR", "Sets the default console foreground and background colors."),
+            ("COPY", "Copies one or more files to another location."),
+            ("DATE", "Displays or sets the date."),
+            ("DEL", "Deletes one or more files."),
+            ("DIR", "Displays a list of files and subdirectories in a directory."),
+            ("ECHO", "Displays messages, or turns command echoing on or off."),
+            ("EXIT", "Quits the CMD.EXE program (command interpreter)."),
+            ("FIND", "Searches for a text string in a file or files."),
+            ("HELP", "Provides Help information for Windows commands."),
+            ("HOSTNAME", "Prints the name of the current host."),
+            ("IPCONFIG", "Displays Windows IP network configuration."),
+            ("MKDIR", "Creates a directory."),
+            ("MOVE", "Moves one or more files from one directory to another."),
+            ("POPD", "Restores the previous value of the current directory."),
+            ("PROMPT", "Changes the Windows command prompt."),
+            ("PUSHD", "Saves the current directory then changes it."),
+            ("REN", "Renames a file or files."),
+            ("RMDIR", "Removes a directory."),
+            ("SET", "Displays, sets, or removes Windows environment variables."),
+            ("SORT", "Sorts input."),
+            ("START", "Starts a separate window to run a specified program or command."),
+            ("TASKKILL", "Terminates tasks by process id (PID) or image name."),
+            ("TASKLIST", "Displays all currently running tasks."),
+            ("TIME", "Displays or sets the system time."),
+            ("TITLE", "Sets the window title for a CMD.EXE session."),
+            ("TYPE", "Displays the contents of a text file."),
+            ("VER", "Displays the Windows version."),
+            ("VOL", "Displays a disk volume label and serial number."),
+            ("WHOAMI", "Displays user, group and privileges information."),
+        ];
+        let topic = rest.trim();
+        if topic.is_empty() {
+            out.stdout.push_str(
+                "For more information on a specific command, type HELP command-name\r\n",
+            );
+            for (name, desc) in HELP_TABLE {
+                out.stdout.push_str(&format!("{name:<15}{desc}\r\n"));
+            }
+            self.last_ret_code = 0;
+            return;
+        }
+        for (name, desc) in HELP_TABLE {
+            if name.eq_ignore_ascii_case(topic) {
+                out.stdout.push_str(&format!("{desc}\r\n"));
+                self.last_ret_code = 0;
+                return;
+            }
+        }
+        out.stderr.push_str(&format!(
+            "This command is not supported by the help utility.  Try \"{topic} /?\".\r\n"
+        ));
+        self.last_ret_code = 1;
     }
 
     // -----------------------------------------------------------------------
@@ -6030,15 +6072,32 @@ exit /b 7
 
         let who = cmd.execute_line("whoami");
         assert_eq!(who.exit_code, 0);
-        assert!(who.stdout.contains("\\user"));
+        assert_eq!(who.stdout, "desktop-win11\\user\r\n");
+        assert!(cmd.execute_line("whoami /user").stdout.contains("S-1-5-21-"));
 
         let host = cmd.execute_line("hostname");
         assert_eq!(host.exit_code, 0);
-        assert!(!host.stdout.trim().is_empty());
+        assert_eq!(host.stdout, "DESKTOP-WIN11\r\n");
+
+        assert_eq!(cmd.cwd, "C:\\Users\\user");
+        assert_eq!(cmd.render_prompt(), "C:\\Users\\user>");
 
         let help = cmd.execute_line("help");
         assert_eq!(help.exit_code, 0);
         assert!(help.stdout.contains("IPCONFIG"));
         assert!(help.stdout.contains("TASKLIST"));
+        assert!(help.stdout.contains("WHOAMI"));
+        assert!(cmd.execute_line("help dir").stdout.contains("Displays a list"));
+
+        // Scrollback wheel scrolling
+        for i in 0..40 {
+            cmd.paste(&format!("echo scroll-line-{i}"));
+            cmd.submit_input();
+        }
+        assert_eq!(cmd.scroll_offset(), 0);
+        assert!(cmd.scroll_lines(5));
+        assert_eq!(cmd.scroll_offset(), 5);
+        assert!(cmd.scroll_lines(-5));
+        assert_eq!(cmd.scroll_offset(), 0);
     }
 }

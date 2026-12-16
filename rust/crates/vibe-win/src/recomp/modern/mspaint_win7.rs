@@ -1788,6 +1788,13 @@ impl Default for TextToolState {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveTextBox {
+    pub rect: PxRect,
+    pub text: String,
+    pub right_button: bool,
+}
+
 #[derive(Clone, Debug)]
 struct CanvasSnapshot {
     width: u32,
@@ -1943,6 +1950,10 @@ pub struct Win7PaintRecomp {
     redo_stack: Vec<CanvasSnapshot>,
     drag_start: Option<(i32, i32)>,
     drag_last: Option<(i32, i32)>,
+    drag_base: Option<CanvasSnapshot>,
+    drag_right_button: bool,
+    active_text: Option<ActiveTextBox>,
+    previous_tool: PaintTool,
     active_dialog: Option<RecompDialogTree>,
     next_hwnd: u32,
     pub help_invoked_count: u32,
@@ -2006,6 +2017,10 @@ impl Win7PaintRecomp {
             redo_stack: Vec::new(),
             drag_start: None,
             drag_last: None,
+            drag_base: None,
+            drag_right_button: false,
+            active_text: None,
+            previous_tool: PaintTool::Brush,
             active_dialog: None,
             next_hwnd: 0x0007_0000,
             help_invoked_count: 0,
@@ -2046,6 +2061,14 @@ impl Win7PaintRecomp {
             .iter()
             .find(|a| a.virt == virt && a.key == key)
             .map(|a| a.cmd)
+    }
+
+    /// Translates and dispatches a keyboard accelerator (such as Ctrl+Z / Ctrl+Y / Ctrl+C / Ctrl+V).
+    pub fn handle_accelerator(&mut self, virt: u16, key: u16) -> bool {
+        if let Some(cmd) = self.translate_accelerator(virt, key) {
+            return self.wm_command(cmd as u32);
+        }
+        false
     }
 
     pub fn open_dialog(&mut self, res_id: u32) -> Option<&RecompDialogTree> {
@@ -2342,6 +2365,12 @@ impl Win7PaintRecomp {
     }
 
     pub fn select_tool(&mut self, tool: PaintTool) {
+        if self.active_tool == PaintTool::Text && tool != PaintTool::Text {
+            let _ = self.commit_text();
+        }
+        if self.active_tool != PaintTool::ColorPicker && self.active_tool != tool {
+            self.previous_tool = self.active_tool;
+        }
         self.active_tool = tool;
         self.brush_gallery_open = false;
         if tool == PaintTool::Text {
@@ -2352,8 +2381,12 @@ impl Win7PaintRecomp {
     }
 
     pub fn select_brush(&mut self, brush: BrushKind) {
+        if self.active_tool == PaintTool::Text {
+            let _ = self.commit_text();
+        }
         self.active_brush = brush;
         self.active_tool = PaintTool::Brush;
+        self.previous_tool = PaintTool::Brush;
         self.brush_gallery_open = false;
         if self.active_tab == RibbonTab::Text {
             self.active_tab = RibbonTab::Home;
@@ -2361,12 +2394,79 @@ impl Win7PaintRecomp {
     }
 
     pub fn select_shape(&mut self, shape: ShapeKind) {
+        if self.active_tool == PaintTool::Text {
+            let _ = self.commit_text();
+        }
         self.active_shape = shape;
         self.active_tool = PaintTool::Shape;
+        self.previous_tool = PaintTool::Shape;
         self.brush_gallery_open = false;
         if self.active_tab == RibbonTab::Text {
             self.active_tab = RibbonTab::Home;
         }
+    }
+
+    /// Sets the stroke width in pixels (clamped to 1..=32).
+    pub fn set_stroke_width(&mut self, px: u32) -> u32 {
+        self.stroke_width_px = px.clamp(1, 32);
+        self.stroke_width_px
+    }
+
+    /// Returns the uncommitted interactive text box if one is open.
+    pub fn active_text(&self) -> Option<&ActiveTextBox> {
+        self.active_text.as_ref()
+    }
+
+    /// Handles a typed character into an active text box (`\x08` backspace, `\r`/`\n` newline).
+    pub fn key_char(&mut self, ch: char) -> bool {
+        let Some(tb) = self.active_text.as_mut() else {
+            return false;
+        };
+        match ch {
+            '\x08' => {
+                tb.text.pop();
+                true
+            }
+            '\r' | '\n' => {
+                tb.text.push('\n');
+                true
+            }
+            c if !c.is_control() => {
+                tb.text.push(c);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Commits the active text box onto the canvas and pushes an undo snapshot.
+    pub fn commit_text(&mut self) -> bool {
+        let Some(tb) = self.active_text.take() else {
+            return false;
+        };
+        if tb.text.is_empty() {
+            return false;
+        }
+        self.draw_text_at(tb.rect.x, tb.rect.y, &tb.text, tb.right_button)
+    }
+
+    /// Cancels an active drag preview (restoring pre-drag pixels) or uncommitted text box.
+    pub fn cancel_interaction(&mut self) -> bool {
+        let mut cancelled = false;
+        if let Some(base) = self.drag_base.take() {
+            self.canvas_width = base.width;
+            self.canvas_height = base.height;
+            self.canvas_rgba = base.rgba;
+            cancelled = true;
+        }
+        if self.drag_start.take().is_some() {
+            cancelled = true;
+        }
+        self.drag_last = None;
+        if self.active_text.take().is_some() {
+            cancelled = true;
+        }
+        cancelled
     }
 
     /// Maps the current zoom level to a normalized `[0.0, 1.0]` slider position with
@@ -2817,6 +2917,7 @@ impl Win7PaintRecomp {
     }
 
     pub fn undo(&mut self) -> bool {
+        let _ = self.cancel_interaction();
         let Some(prev) = self.undo_stack.pop() else {
             return false;
         };
@@ -2833,6 +2934,7 @@ impl Win7PaintRecomp {
     }
 
     pub fn redo(&mut self) -> bool {
+        let _ = self.cancel_interaction();
         let Some(next) = self.redo_stack.pop() else {
             return false;
         };
@@ -2850,6 +2952,17 @@ impl Win7PaintRecomp {
 
     pub fn canvas_pointer_down(&mut self, cx: i32, cy: i32, right_button: bool) {
         self.cursor_canvas_pos = Some((cx, cy));
+        self.drag_right_button = right_button;
+
+        // Clicking outside an active text box commits it first.
+        if let Some(ref tb) = self.active_text {
+            if !tb.rect.contains(cx, cy) {
+                let _ = self.commit_text();
+            } else if self.active_tool == PaintTool::Text {
+                return;
+            }
+        }
+
         let draw_color = if right_button { self.color2 } else { self.color1 };
         match self.active_tool {
             PaintTool::ColorPicker => {
@@ -2862,6 +2975,8 @@ impl Win7PaintRecomp {
                         }
                     }
                 }
+                self.drag_start = Some((cx, cy));
+                self.drag_last = Some((cx, cy));
             }
             PaintTool::Magnifier => {
                 if right_button {
@@ -2909,7 +3024,20 @@ impl Win7PaintRecomp {
                     h: 1,
                 });
             }
-            PaintTool::Shape | PaintTool::Text => {
+            PaintTool::Shape => {
+                let base = CanvasSnapshot {
+                    width: self.canvas_width,
+                    height: self.canvas_height,
+                    rgba: self.canvas_rgba.clone(),
+                };
+                self.drag_base = Some(base);
+                self.drag_start = Some((cx, cy));
+                self.drag_last = Some((cx, cy));
+                let outline = if right_button { self.color2 } else { self.color1 };
+                let fill = if right_button { self.color1 } else { self.color2 };
+                self.commit_shape(cx, cy, cx, cy, outline, fill);
+            }
+            PaintTool::Text => {
                 self.drag_start = Some((cx, cy));
                 self.drag_last = Some((cx, cy));
             }
@@ -2921,7 +3049,8 @@ impl Win7PaintRecomp {
         let Some((lx, ly)) = self.drag_last else {
             return;
         };
-        let draw_color = if right_button { self.color2 } else { self.color1 };
+        let eff_right = right_button || self.drag_right_button;
+        let draw_color = if eff_right { self.color2 } else { self.color1 };
         match self.active_tool {
             PaintTool::Pencil => {
                 let rad = (self.stroke_width_px / 2) as i32;
@@ -2939,6 +3068,18 @@ impl Win7PaintRecomp {
                 self.draw_line_stamped(lx, ly, cx, cy, rad, self.color2, true);
                 self.drag_last = Some((cx, cy));
             }
+            PaintTool::ColorPicker => {
+                if cx >= 0 && cy >= 0 {
+                    if let Some(sampled) = self.get_pixel(cx as u32, cy as u32) {
+                        if eff_right {
+                            self.color2 = sampled;
+                        } else {
+                            self.color1 = sampled;
+                        }
+                    }
+                }
+                self.drag_last = Some((cx, cy));
+            }
             PaintTool::SelectRect | PaintTool::SelectFreeform => {
                 if let Some((sx, sy)) = self.drag_start {
                     let x0 = sx.min(cx).clamp(0, self.canvas_width as i32);
@@ -2954,7 +3095,17 @@ impl Win7PaintRecomp {
                 }
                 self.drag_last = Some((cx, cy));
             }
-            PaintTool::Shape | PaintTool::Text => {
+            PaintTool::Shape => {
+                if let (Some((sx, sy)), Some(ref base)) = (self.drag_start, self.drag_base.as_ref())
+                {
+                    self.canvas_rgba.copy_from_slice(&base.rgba);
+                    let outline = if eff_right { self.color2 } else { self.color1 };
+                    let fill = if eff_right { self.color1 } else { self.color2 };
+                    self.commit_shape(sx, sy, cx, cy, outline, fill);
+                }
+                self.drag_last = Some((cx, cy));
+            }
+            PaintTool::Text => {
                 self.drag_last = Some((cx, cy));
             }
             _ => {}
@@ -2963,21 +3114,56 @@ impl Win7PaintRecomp {
 
     pub fn canvas_pointer_up(&mut self, cx: i32, cy: i32, right_button: bool) {
         self.cursor_canvas_pos = Some((cx, cy));
+        let eff_right = right_button || self.drag_right_button;
         if let Some((sx, sy)) = self.drag_start {
             if self.active_tool == PaintTool::Shape {
-                self.push_undo();
-                let outline = if right_button { self.color2 } else { self.color1 };
-                let fill = if right_button { self.color1 } else { self.color2 };
+                if let Some(base) = self.drag_base.take() {
+                    self.canvas_rgba.copy_from_slice(&base.rgba);
+                    if self.undo_stack.len() >= 32 {
+                        self.undo_stack.remove(0);
+                    }
+                    self.undo_stack.push(base);
+                    self.redo_stack.clear();
+                } else {
+                    self.push_undo();
+                }
+                let outline = if eff_right { self.color2 } else { self.color1 };
+                let fill = if eff_right { self.color1 } else { self.color2 };
                 self.commit_shape(sx, sy, cx, cy, outline, fill);
                 self.dirty = true;
+            } else if self.active_tool == PaintTool::ColorPicker {
+                if cx >= 0 && cy >= 0 {
+                    if let Some(sampled) = self.get_pixel(cx as u32, cy as u32) {
+                        if eff_right {
+                            self.color2 = sampled;
+                        } else {
+                            self.color1 = sampled;
+                        }
+                    }
+                }
+                self.active_tool = self.previous_tool;
             } else if self.active_tool == PaintTool::Text {
-                let tx = sx.min(cx);
-                let ty = sy.min(cy);
-                self.draw_text_at(tx, ty, "Text", right_button);
+                let x0 = sx.min(cx).clamp(0, self.canvas_width.saturating_sub(1) as i32);
+                let y0 = sy.min(cy).clamp(0, self.canvas_height.saturating_sub(1) as i32);
+                let rw = (sx - cx).abs().max(80).min(self.canvas_width as i32 - x0).max(16);
+                let rh = (sy - cy).abs().max(24).min(self.canvas_height as i32 - y0).max(16);
+                self.active_text = Some(ActiveTextBox {
+                    rect: PxRect {
+                        x: x0,
+                        y: y0,
+                        w: rw,
+                        h: rh,
+                    },
+                    text: String::new(),
+                    right_button: eff_right,
+                });
+                self.active_tab = RibbonTab::Text;
             }
         }
         self.drag_start = None;
         self.drag_last = None;
+        self.drag_base = None;
+        self.drag_right_button = false;
     }
 
     /// Stamps anti-aliased host TrueType text onto the canvas at `(cx, cy)` using
@@ -4010,6 +4196,83 @@ impl Win7PaintRecomp {
         Some(hit)
     }
 
+    /// Processes a secondary (right-button) click at window coordinates `(x, y)`
+    /// for Color 2 palette selection, secondary canvas painting, and magnifier zoom-out.
+    pub fn handle_secondary_click(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Option<HitRegion> {
+        let hit = self.hit_test(x, y, width, height)?;
+        self.paint_menu_open = false;
+        self.brush_gallery_open = false;
+        match hit {
+            HitRegion::PaletteSwatch(idx) => {
+                if let Some(&col) = self.palette.get(idx) {
+                    self.color2 = col;
+                }
+            }
+            HitRegion::Canvas { cx, cy } => {
+                self.canvas_pointer_down(cx, cy, true);
+                self.canvas_pointer_up(cx, cy, true);
+            }
+            _ => {}
+        }
+        Some(hit)
+    }
+
+    /// Begins a pointer press / drag gesture at window coordinates `(x, y)`.
+    pub fn handle_pointer_down(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        right_button: bool,
+    ) -> Option<HitRegion> {
+        let hit = self.hit_test(x, y, width, height)?;
+        match hit {
+            HitRegion::Canvas { cx, cy } => {
+                self.paint_menu_open = false;
+                self.brush_gallery_open = false;
+                self.canvas_pointer_down(cx, cy, right_button);
+                Some(hit)
+            }
+            HitRegion::PaletteSwatch(idx) if right_button => {
+                if let Some(&col) = self.palette.get(idx) {
+                    self.color2 = col;
+                }
+                Some(hit)
+            }
+            _ => self.handle_click(x, y, width, height),
+        }
+    }
+
+    /// Continues a pointer move / drag gesture at window coordinates `(x, y)`.
+    pub fn handle_pointer_move(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        if let Some(HitRegion::Canvas { cx, cy }) = self.hit_test(x, y, width, height) {
+            if self.drag_last.is_some() {
+                self.canvas_pointer_move(cx, cy, self.drag_right_button);
+            } else {
+                self.cursor_canvas_pos = Some((cx, cy));
+            }
+        }
+    }
+
+    /// Completes an active pointer drag gesture at window coordinates `(x, y)`.
+    pub fn handle_pointer_up(&mut self, x: i32, y: i32, width: u32, height: u32) {
+        if self.drag_start.is_none() {
+            return;
+        }
+        let (cx, cy) = match self.hit_test(x, y, width, height) {
+            Some(HitRegion::Canvas { cx, cy }) => (cx, cy),
+            _ => self.drag_last.unwrap_or((0, 0)),
+        };
+        self.canvas_pointer_up(cx, cy, self.drag_right_button);
+    }
+
     // ---- Windows 7 Aero Scenic Ribbon RGBA32 Rendering ----
 
     pub fn render_rgba32(&self, width: u32, height: u32) -> Vec<u8> {
@@ -4764,6 +5027,80 @@ impl Win7PaintRecomp {
         }
 
         stroke_rect(buf, w, h, cv, [0x89, 0x9D, 0xB6, 0xFF]);
+
+        let draw_dashed_canvas_rect = |buf: &mut [u8], rect: PxRect| {
+            let sx0 = cv.x + ((rect.x as i64 * self.zoom_tenths as i64) / 1000) as i32;
+            let sy0 = cv.y + ((rect.y as i64 * self.zoom_tenths as i64) / 1000) as i32;
+            let sx1 = cv.x + (((rect.x + rect.w) as i64 * self.zoom_tenths as i64) / 1000) as i32 - 1;
+            let sy1 = cv.y + (((rect.y + rect.h) as i64 * self.zoom_tenths as i64) / 1000) as i32 - 1;
+            let mut put_dash = |px: i32, py: i32| {
+                if px >= cv.x && py >= cv.y && px < cv.x + cv.w && py < cv.y + cv.h
+                    && px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h
+                {
+                    let c = if ((px + py) / 3) % 2 == 0 {
+                        [0x1E, 0x4E, 0x8C, 0xFF]
+                    } else {
+                        [0xFF, 0xFF, 0xFF, 0xFF]
+                    };
+                    let idx = ((py as usize) * w + (px as usize)) * 4;
+                    buf[idx..idx + 4].copy_from_slice(&c);
+                }
+            };
+            for px in sx0..=sx1 {
+                put_dash(px, sy0);
+                put_dash(px, sy1);
+            }
+            for py in sy0..=sy1 {
+                put_dash(sx0, py);
+                put_dash(sx1, py);
+            }
+        };
+
+        if let Some(sel) = self.selection_rect {
+            draw_dashed_canvas_rect(buf, sel);
+        }
+
+        if let Some(ref tb) = self.active_text {
+            let sx0 = (cv.x + ((tb.rect.x as i64 * self.zoom_tenths as i64) / 1000) as i32)
+                .clamp(cv.x, cv.x + cv.w);
+            let sy0 = (cv.y + ((tb.rect.y as i64 * self.zoom_tenths as i64) / 1000) as i32)
+                .clamp(cv.y, cv.y + cv.h);
+            let sx1 = (cv.x + (((tb.rect.x + tb.rect.w) as i64 * self.zoom_tenths as i64) / 1000) as i32)
+                .clamp(sx0, cv.x + cv.w);
+            let sy1 = (cv.y + (((tb.rect.y + tb.rect.h) as i64 * self.zoom_tenths as i64) / 1000) as i32)
+                .clamp(sy0, cv.y + cv.h);
+            if self.text_state.opaque_background {
+                fill_rect(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: sx0,
+                        y: sy0,
+                        w: sx1 - sx0,
+                        h: sy1 - sy0,
+                    },
+                    self.color2,
+                );
+            }
+            let scale = (self.zoom_tenths as f32 / 1000.0).max(0.25);
+            let style = TextStyle {
+                size_px: (self.text_state.font_size as f32 * scale).clamp(8.0, 96.0),
+                bold: self.text_state.bold,
+                italic: self.text_state.italic,
+                mono: false,
+            };
+            let color = if tb.right_button { self.color2 } else { self.color1 };
+            let line_h = (style.size_px.round() as i32).max(10) + 2;
+            for (i, line) in tb.text.split('\n').enumerate() {
+                let ly = sy0 + 2 + (i as i32) * line_h;
+                if ly >= sy1 {
+                    break;
+                }
+                draw_text_rgba32(buf, w, sx0 + 2, ly, line, color, style, (sx1 - 2).max(sx0 + 2));
+            }
+            draw_dashed_canvas_rect(buf, tb.rect);
+        }
     }
 
     fn render_status_bar(&self, buf: &mut [u8], w: usize, h: usize, layout: &Win7PaintLayout) {
@@ -5555,18 +5892,80 @@ fn render_win7_shape_aa(
             }
             draw_aa_polygon(buf, w, h, &pts, half_w, outline, fill);
         }
-        ShapeKind::RoundedRectCallout | ShapeKind::OvalCallout | ShapeKind::CloudCallout => {
+        ShapeKind::RoundedRectCallout => {
             let body_h = bh * 0.72;
+            let body_bot = min_y + body_h;
+            let r = (bw.min(body_h) * 0.18).clamp(1.0, 12.0);
             let pts = [
-                (min_x, min_y),
-                (max_x, min_y),
-                (max_x, min_y + body_h),
-                (min_x + bw * 0.46, min_y + body_h),
+                (min_x + r, min_y),
+                (max_x - r, min_y),
+                (max_x, min_y + r),
+                (max_x, body_bot - r),
+                (max_x - r, body_bot),
+                (min_x + bw * 0.46, body_bot),
                 (min_x + bw * 0.24, max_y),
-                (min_x + bw * 0.28, min_y + body_h),
-                (min_x, min_y + body_h),
+                (min_x + bw * 0.28, body_bot),
+                (min_x + r, body_bot),
+                (min_x, body_bot - r),
+                (min_x, min_y + r),
             ];
             draw_aa_polygon(buf, w, h, &pts, half_w, outline, fill);
+        }
+        ShapeKind::OvalCallout => {
+            let body_h = bh * 0.72;
+            let rx = bw * 0.5;
+            let ry = body_h * 0.5;
+            let ocy = min_y + ry;
+            let mut pts = Vec::with_capacity(24);
+            for i in 0..20 {
+                let a = (i as f32 / 20.0) * std::f32::consts::TAU;
+                // Insert speech tail around bottom-left (angle ~ 2.1..2.4 rad).
+                if i == 7 {
+                    pts.push((min_x + bw * 0.20, max_y));
+                }
+                pts.push((cx + rx * a.cos(), ocy + ry * a.sin()));
+            }
+            draw_aa_polygon(buf, w, h, &pts, half_w, outline, fill);
+        }
+        ShapeKind::CloudCallout => {
+            let body_h = bh * 0.70;
+            let rx = bw * 0.46;
+            let ry = body_h * 0.46;
+            let ccy = min_y + body_h * 0.50;
+            let mut pts = Vec::with_capacity(32);
+            for i in 0..32 {
+                let a = (i as f32 / 32.0) * std::f32::consts::TAU;
+                let lobe = 1.0 + 0.14 * (a * 7.0).cos().abs();
+                pts.push((cx + rx * lobe * a.cos(), ccy + ry * lobe * a.sin()));
+            }
+            draw_aa_polygon(buf, w, h, &pts, half_w, outline, fill);
+            // Two small thought bubbles leading toward bottom-left.
+            let b1r = (bw.min(bh) * 0.065).clamp(1.2, 7.0);
+            let b2r = (bw.min(bh) * 0.04).clamp(1.0, 4.5);
+            draw_aa_ellipse(
+                buf,
+                w,
+                h,
+                min_x + bw * 0.28 - b1r,
+                min_y + bh * 0.78 - b1r,
+                min_x + bw * 0.28 + b1r,
+                min_y + bh * 0.78 + b1r,
+                half_w * 0.8,
+                outline,
+                fill,
+            );
+            draw_aa_ellipse(
+                buf,
+                w,
+                h,
+                min_x + bw * 0.16 - b2r,
+                max_y - b2r * 2.0,
+                min_x + bw * 0.16 + b2r,
+                max_y,
+                half_w * 0.8,
+                outline,
+                fill,
+            );
         }
         ShapeKind::Heart => {
             let mut pts = Vec::with_capacity(24);
@@ -6263,25 +6662,24 @@ mod tests {
                 .count()
         };
 
-        let shapes = [
-            ShapeKind::Rectangle,
-            ShapeKind::Oval,
-            ShapeKind::Triangle,
-            ShapeKind::RightTriangle,
-            ShapeKind::Diamond,
-            ShapeKind::Line,
-            ShapeKind::Curve,
-            ShapeKind::RoundedRectangle,
-            ShapeKind::Polygon,
-            ShapeKind::RightArrow,
-            ShapeKind::FivePointStar,
-        ];
-
         app.color1 = [0x14, 0x48, 0xB8, 0xFF];
         app.stroke_width_px = 2;
-        for &shape in &shapes {
+        for &shape in &ShapeKind::ALL {
             let before = app.canvas_rgba.clone();
             app.select_shape(shape);
+            app.canvas_pointer_down(16, 16, false);
+            app.canvas_pointer_move(80, 64, false);
+            // Live preview must mutate canvas BEFORE pointer_up!
+            assert_ne!(
+                app.canvas_rgba, before,
+                "live preview while dragging {:?} must mutate canvas before mouse-up",
+                shape
+            );
+            // Cancelling mid-drag restores exact pre-drag pixels.
+            assert!(app.cancel_interaction());
+            assert_eq!(app.canvas_rgba, before, "cancel_interaction must restore pre-drag pixels");
+
+            // Now complete the drag and commit.
             app.canvas_pointer_down(16, 16, false);
             app.canvas_pointer_move(80, 64, false);
             app.canvas_pointer_up(80, 64, false);
@@ -6297,11 +6695,76 @@ mod tests {
             assert!(app.undo());
         }
 
-        // Fill bucket mutates canvas, Eraser restores to Color 2 (white).
-        app.color1 = [0xD0, 0x20, 0x20, 0xFF];
+        // Verify all 3 callout shapes produce distinct geometry.
+        let mut callout_frames = Vec::new();
+        for shape in [
+            ShapeKind::RoundedRectCallout,
+            ShapeKind::OvalCallout,
+            ShapeKind::CloudCallout,
+        ] {
+            app.select_shape(shape);
+            app.canvas_pointer_down(12, 12, false);
+            app.canvas_pointer_move(110, 96, false);
+            app.canvas_pointer_up(110, 96, false);
+            callout_frames.push(app.canvas_rgba.clone());
+            assert!(app.undo());
+        }
+        assert_ne!(callout_frames[0], callout_frames[1]);
+        assert_ne!(callout_frames[1], callout_frames[2]);
+        assert_ne!(callout_frames[0], callout_frames[2]);
+
+        // Stroke size selector (1px/3px/5px/8px) and thicker stroke pixel count.
+        let layout = app.compute_layout(960, 600);
+        app.set_stroke_width(1);
+        app.select_shape(ShapeKind::Line);
+        app.canvas_pointer_down(10, 20, false);
+        app.canvas_pointer_move(100, 20, false);
+        app.canvas_pointer_up(100, 20, false);
+        let thin_px = count_non_white(&app);
+        assert!(app.undo());
+
+        let sb = layout.size_button;
+        assert_eq!(app.handle_click(sb.x + sb.w / 2, sb.y + sb.h / 2, 960, 600), Some(HitRegion::SizeButton));
+        assert_eq!(app.stroke_width_px, 3);
+        assert_eq!(app.handle_click(sb.x + sb.w / 2, sb.y + sb.h / 2, 960, 600), Some(HitRegion::SizeButton));
+        assert_eq!(app.stroke_width_px, 5);
+        assert_eq!(app.handle_click(sb.x + sb.w / 2, sb.y + sb.h / 2, 960, 600), Some(HitRegion::SizeButton));
+        assert_eq!(app.stroke_width_px, 8);
+        app.canvas_pointer_down(10, 20, false);
+        app.canvas_pointer_move(100, 20, false);
+        app.canvas_pointer_up(100, 20, false);
+        let thick_px = count_non_white(&app);
+        assert!(thick_px > thin_px * 2, "8px stroke must produce more pixels than 1px");
+        assert!(app.undo());
+
+        // Right-click palette swatch sets Color 2 directly.
+        let (sw_idx, sw_rect) = layout.palette_swatches[5];
+        assert_eq!(
+            app.handle_secondary_click(sw_rect.x + 2, sw_rect.y + 2, 960, 600),
+            Some(HitRegion::PaletteSwatch(sw_idx))
+        );
+        assert_eq!(app.color2, app.palette[sw_idx]);
+        app.color2 = white;
+
+        // Fill bucket mutates canvas, Eyedropper picks Color 1 & Color 2, Eraser restores to Color 2 (white).
+        let red = [0xD0, 0x20, 0x20, 0xFF];
+        app.color1 = red;
         app.select_tool(PaintTool::FillWithColor);
         app.canvas_pointer_down(10, 10, false);
         assert!(count_non_white(&app) > 10_000, "fill bucket must fill canvas");
+
+        app.color1 = [0x00, 0x00, 0x00, 0xFF];
+        app.select_tool(PaintTool::ColorPicker);
+        app.canvas_pointer_down(10, 10, false);
+        app.canvas_pointer_up(10, 10, false);
+        assert_eq!(app.color1, red, "eyedropper left-click must sample into Color 1");
+        assert_eq!(app.active_tool, PaintTool::FillWithColor, "eyedropper must revert to previous tool");
+
+        app.select_tool(PaintTool::ColorPicker);
+        app.canvas_pointer_down(10, 10, true);
+        app.canvas_pointer_up(10, 10, true);
+        assert_eq!(app.color2, red, "eyedropper right-click must sample into Color 2");
+        app.color2 = white;
 
         let filled = app.canvas_rgba.clone();
         app.select_tool(PaintTool::Eraser);
@@ -6311,7 +6774,7 @@ mod tests {
         assert_ne!(app.canvas_rgba, filled, "eraser drag must mutate canvas");
         assert_eq!(app.get_pixel(30, 20), Some(white));
 
-        // Undo back to clean white canvas and test Text tool via host TrueType rendering.
+        // Undo back to clean white canvas and test interactive Text tool (place + live typing + commit + undo).
         assert!(app.undo());
         assert!(app.undo());
         assert_eq!(count_non_white(&app), 0);
@@ -6321,10 +6784,17 @@ mod tests {
         app.select_tool(PaintTool::Text);
         app.canvas_pointer_down(12, 24, false);
         app.canvas_pointer_up(12, 24, false);
+        assert!(app.active_text().is_some(), "Text tool click must open interactive text box");
+        for ch in "Helo\x08lo".chars() {
+            assert!(app.key_char(ch));
+        }
+        assert_eq!(app.active_text().map(|t| t.text.as_str()), Some("Hello"));
+        assert!(app.commit_text());
+        assert!(app.active_text().is_none());
         let text_pixels = count_non_white(&app);
         assert!(
             text_pixels >= 12,
-            "Text tool click must render crisp TrueType glyphs (got {} pixels)",
+            "Committed interactive text must render crisp TrueType glyphs (got {} pixels)",
             text_pixels
         );
         assert!(app.draw_text_at(12, 56, "Paint7", false));

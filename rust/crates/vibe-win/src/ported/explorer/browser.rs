@@ -427,10 +427,9 @@ impl CShellBrowser {
             if dir_ord != std::cmp::Ordering::Equal {
                 return dir_ord;
             }
-            let key_a = column_sort_key(a, col_index, kind);
-            let key_b = column_sort_key(b, col_index, kind);
-            let ord = key_a.to_ascii_lowercase().cmp(&key_b.to_ascii_lowercase());
-            if asc { ord } else { ord.reverse() }
+            let ord = compare_shell_rows(a, b, col_index, kind);
+            let directed = if asc { ord } else { ord.reverse() };
+            directed.then_with(|| super::window_chrome::natural_cmp_ignore_case(&a.name, &b.name))
         });
     }
 
@@ -566,21 +565,28 @@ impl CShellBrowser {
     }
 }
 
-fn column_sort_key(row: &ShellFolderRow, col_index: usize, kind: ShellFolderKind) -> &str {
+fn compare_shell_rows(
+    a: &ShellFolderRow,
+    b: &ShellFolderRow,
+    col_index: usize,
+    kind: ShellFolderKind,
+) -> std::cmp::Ordering {
+    use super::window_chrome::{compare_date_modified, natural_cmp_ignore_case, parse_size_bytes};
+
     match kind {
         ShellFolderKind::FileSystem => match col_index {
-            0 => &row.name,
-            1 => &row.size_str,
-            2 => &row.type_str,
-            3 => &row.modified_str,
-            _ => &row.name,
+            0 => natural_cmp_ignore_case(&a.name, &b.name),
+            1 => parse_size_bytes(&a.size_str).cmp(&parse_size_bytes(&b.size_str)),
+            2 => natural_cmp_ignore_case(&a.type_str, &b.type_str),
+            3 => compare_date_modified(&a.modified_str, &b.modified_str),
+            _ => natural_cmp_ignore_case(&a.name, &b.name),
         },
         ShellFolderKind::MyComputer => match col_index {
-            0 => &row.name,
-            1 => &row.type_str,
-            2 => &row.size_str,
-            3 => &row.modified_str,
-            _ => &row.name,
+            0 => natural_cmp_ignore_case(&a.name, &b.name),
+            1 => natural_cmp_ignore_case(&a.type_str, &b.type_str),
+            2 => parse_size_bytes(&a.size_str).cmp(&parse_size_bytes(&b.size_str)),
+            3 => parse_size_bytes(&a.modified_str).cmp(&parse_size_bytes(&b.modified_str)),
+            _ => natural_cmp_ignore_case(&a.name, &b.name),
         },
     }
 }

@@ -1508,8 +1508,11 @@ pub fn render_calc_variant_rgba32(
 
         // 4. Button shapes & borders.
         for btn in &layout.buttons {
-            let is_pressed = pressed_id == Some(btn.id);
-            let is_hovered = hovered_id == Some(btn.id);
+            let mem_disabled = btn.role == CalcButtonRole::MemoryBar
+                && !memory_set
+                && matches!(btn.id, IDC_MCLEAR | IDC_RECALL | IDC_MEMLIST);
+            let is_pressed = !mem_disabled && pressed_id == Some(btn.id);
+            let is_hovered = !mem_disabled && hovered_id == Some(btn.id);
 
             let (top_c, bot_c) = if is_pressed {
                 (
@@ -1585,6 +1588,17 @@ pub fn render_calc_variant_rgba32(
                         canvas.stroke_rounded_rect(btn.rect, btn.corner_radius, border_c);
                     }
                 }
+            }
+            if btn.id == IDC_MEMLIST && memory_set {
+                let accent = if layout.edition == CalcEdition::Win11Fluent {
+                    Rgba::from_hex(0x0067C0)
+                } else {
+                    Rgba::from_hex(0x0078D7)
+                };
+                let ind_w = (btn.rect.w / 2).max(6);
+                let ind_x = btn.rect.x + (btn.rect.w - ind_w) / 2;
+                let ind_y = btn.rect.bottom() - 2;
+                canvas.fill_rect(Rect::new(ind_x, ind_y, ind_w, 2), accent);
             }
         }
     }
@@ -1685,13 +1699,33 @@ pub fn render_calc_variant_rgba32(
             let my = mem_r.y + (mem_r.h - mh).max(0) / 2;
             draw_text_rgba32(pixels, stride_px, mx, my, "M", [0, 0, 0, 255], m_style, mem_r.right());
         }
+    } else if memory_set && matches!(layout.edition, CalcEdition::Win7Aero | CalcEdition::Win81Metro) {
+        let m_style = TextStyle::bold(11.0);
+        let mh = text_line_h(m_style);
+        let mx = disp.rect.x + 6;
+        let my = (disp.rect.bottom() - mh - 4).max(disp.rect.y + 2);
+        draw_text_rgba32(
+            pixels,
+            stride_px,
+            mx,
+            my,
+            "M",
+            rgba_arr(disp.text_color),
+            m_style,
+            disp.rect.right() - 4,
+        );
     }
 
     // Button labels (crisp TrueType).
     for btn in &layout.buttons {
-        let is_pressed = pressed_id == Some(btn.id);
-        let is_hovered = hovered_id == Some(btn.id);
-        let fg = if layout.edition == CalcEdition::Win10Uwp
+        let mem_disabled = btn.role == CalcButtonRole::MemoryBar
+            && !memory_set
+            && matches!(btn.id, IDC_MCLEAR | IDC_RECALL | IDC_MEMLIST);
+        let is_pressed = !mem_disabled && pressed_id == Some(btn.id);
+        let is_hovered = !mem_disabled && hovered_id == Some(btn.id);
+        let fg = if mem_disabled {
+            [0x9A, 0x9A, 0x9A, 0xFF]
+        } else if layout.edition == CalcEdition::Win10Uwp
             && btn.role == CalcButtonRole::Equals
             && is_hovered
         {
@@ -1830,12 +1864,17 @@ pub fn render_calc_variant_with_history_rgba32(
     width: u32,
     height: u32,
 ) {
+    let effective_pressed = if history_open {
+        Some(IDC_HISTORY_TOGGLE)
+    } else {
+        pressed_id
+    };
     render_calc_variant_rgba32(
         layout,
         display_text,
         history_text,
         hovered_id,
-        pressed_id,
+        effective_pressed,
         memory_set,
         pixels,
         width,
@@ -2033,6 +2072,112 @@ mod tests {
                 label,
                 ink_pixels
             );
+        }
+    }
+
+    #[test]
+    fn calc_variants_memory_indicator_and_history_toggle_visual_states() {
+        // Win7 Aero and Win8.1 Metro draw 'M' inside the LCD display when memory_set == true.
+        for ed in [CalcEdition::Win7Aero, CalcEdition::Win81Metro] {
+            let (w, h) = ed.default_client_size();
+            let layout = compute_calc_layout(ed, Rect::new(0, 0, w, h));
+            let mut no_mem = vec![0u8; (w as usize) * (h as usize) * 4];
+            let mut with_mem = vec![0u8; (w as usize) * (h as usize) * 4];
+            render_calc_variant_rgba32(
+                &layout,
+                "42",
+                "",
+                None,
+                None,
+                false,
+                &mut no_mem,
+                w as u32,
+                h as u32,
+            );
+            render_calc_variant_rgba32(
+                &layout,
+                "42",
+                "",
+                None,
+                None,
+                true,
+                &mut with_mem,
+                w as u32,
+                h as u32,
+            );
+            assert_ne!(
+                no_mem, with_mem,
+                "{:?} must visually render M indicator when memory_set is true",
+                ed
+            );
+        }
+
+        // Win10 UWP and Win11 Fluent show distinct memory bar active state and History toggle open state.
+        for ed in [CalcEdition::Win10Uwp, CalcEdition::Win11Fluent] {
+            let (w, h) = ed.default_client_size();
+            let layout = compute_calc_layout(ed, Rect::new(0, 0, w, h));
+            let mut no_mem = vec![0u8; (w as usize) * (h as usize) * 4];
+            let mut with_mem = vec![0u8; (w as usize) * (h as usize) * 4];
+            render_calc_variant_rgba32(
+                &layout,
+                "12",
+                "7 + 5 =",
+                None,
+                None,
+                false,
+                &mut no_mem,
+                w as u32,
+                h as u32,
+            );
+            render_calc_variant_rgba32(
+                &layout,
+                "12",
+                "7 + 5 =",
+                None,
+                None,
+                true,
+                &mut with_mem,
+                w as u32,
+                h as u32,
+            );
+            assert_ne!(
+                no_mem, with_mem,
+                "{:?} must distinguish active vs disabled memory bar state",
+                ed
+            );
+
+            let entries = vec![("7 + 5 =".to_string(), "12".to_string())];
+            let mut closed = vec![0u8; (w as usize) * (h as usize) * 4];
+            let mut open = vec![0u8; (w as usize) * (h as usize) * 4];
+            render_calc_variant_with_history_rgba32(
+                &layout,
+                "12",
+                "7 + 5 =",
+                false,
+                &entries,
+                None,
+                None,
+                None,
+                true,
+                &mut closed,
+                w as u32,
+                h as u32,
+            );
+            render_calc_variant_with_history_rgba32(
+                &layout,
+                "12",
+                "7 + 5 =",
+                true,
+                &entries,
+                None,
+                None,
+                Some(0),
+                true,
+                &mut open,
+                w as u32,
+                h as u32,
+            );
+            assert_ne!(closed, open, "{:?} history flyout must visibly render when open", ed);
         }
     }
 }

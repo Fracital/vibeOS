@@ -402,27 +402,13 @@ function buildProviderCatalog(models: ReadonlyArray<PuterModelInfo> = getCachedP
 	};
 }
 
-function createOpenCodeServerShim(
+export function createOpenCodeServerShim(
 	api: DesktopAPI,
 	rootDir: string,
 	windowId: string,
 	onRelaunch?: () => void
 ): OpenCodeHostBridge {
-	const workspaceDir = normalizePath(rootDir || '/home/user');
-	const projectId = 'proj_vibeos_home';
-	const now = Date.now();
-	const project = {
-		id: projectId,
-		canonical: workspaceDir,
-		worktree: workspaceDir,
-		directory: workspaceDir,
-		name: workspaceDir === '/home/user' ? 'vibeOS Workspace' : workspaceDir.split('/').pop() || 'workspace',
-		vcs: 'git',
-		worktrees: [{ directory: workspaceDir }],
-		time: { created: now, updated: now, active: now },
-	};
-
-	// Persistent desktop storage buckets for OpenCode RPC StorageItems/StorageUpdate
+	let workspaceDir = normalizePath(rootDir || '/home/user');
 	const storagePrefix = 'vibeos:opencode:store:';
 	const readStore = (name: string): Record<string, string> => {
 		try {
@@ -441,6 +427,83 @@ function createOpenCodeServerShim(
 			// Ignore quota errors.
 		}
 	};
+	const readJsonBucket = <T>(key: string): T | null => {
+		try {
+			if (typeof localStorage === 'undefined') return null;
+			const raw = localStorage.getItem(storagePrefix + key);
+			if (!raw) return null;
+			return JSON.parse(raw) as T;
+		} catch {
+			return null;
+		}
+	};
+	const writeJsonBucket = (key: string, value: unknown): void => {
+		try {
+			if (typeof localStorage === 'undefined') return;
+			localStorage.setItem(storagePrefix + key, JSON.stringify(value));
+		} catch {
+			// Ignore quota errors.
+		}
+	};
+
+	const now = Date.now();
+	interface OpenCodeProjectRecord {
+		id: string;
+		canonical: string;
+		worktree: string;
+		directory: string;
+		name: string;
+		vcs: string;
+		worktrees: Array<{ directory: string }>;
+		time: { created: number; updated: number; active: number };
+	}
+
+	const defaultProjectName = (dir: string): string => {
+		const base = dir.split('/').filter(Boolean).pop();
+		return base || 'home';
+	};
+
+	const projectId = 'proj_home';
+	const projects = new Map<string, OpenCodeProjectRecord>();
+	const savedProjects = readJsonBucket<OpenCodeProjectRecord[]>('projects_v1');
+	if (Array.isArray(savedProjects)) {
+		for (const p of savedProjects) {
+			if (p && typeof p.id === 'string' && p.name !== 'vibeOS Workspace') {
+				projects.set(p.id, p);
+			}
+		}
+	}
+	if (!projects.has(projectId)) {
+		projects.set(projectId, {
+			id: projectId,
+			canonical: workspaceDir,
+			worktree: workspaceDir,
+			directory: workspaceDir,
+			name: defaultProjectName(workspaceDir),
+			vcs: 'git',
+			worktrees: [{ directory: workspaceDir }],
+			time: { created: now, updated: now, active: now },
+		});
+	}
+	let activeProjectId = projectId;
+	const getActiveProject = (): OpenCodeProjectRecord =>
+		projects.get(activeProjectId) ?? projects.values().next().value!;
+	const persistProjects = (): void => {
+		writeJsonBucket('projects_v1', Array.from(projects.values()));
+	};
+
+	// Persisted OpenCode config (opencode.json)
+	const configInfo: Record<string, unknown> = {
+		model: `${OPENCODE_DEFAULT_PROVIDER}/${OPENCODE_DEFAULT_MODEL}`,
+		theme: 'oc-2',
+		username: VIBEOS_DEMO_USER.name,
+		share: 'manual',
+		autoupdate: false,
+		...(readJsonBucket<Record<string, unknown>>('config_v1') ?? {}),
+	};
+	const persistConfig = (): void => {
+		writeJsonBucket('config_v1', configInfo);
+	};
 
 	// Sessions and messages state
 	const sessions = new Map<string, OpenCodeSession>();
@@ -450,21 +513,36 @@ function createOpenCodeServerShim(
 	// Warm the live Puter model catalog in the background so /api/provider and /api/model include all live models.
 	void listPuterModels().catch(() => {});
 
-	// Seed an initial welcome session so the workspace opens ready to chat
-	const welcomeId = 'ses_vibeos_welcome';
-	sessions.set(welcomeId, {
-		id: welcomeId,
-		projectID: projectId,
-		directory: workspaceDir,
-		location: { directory: workspaceDir },
-		title: 'vibeOS Workspace',
-		version: OPENCODE_VERSION,
-		time: { created: now, updated: now },
-		model: normalizeSessionModel({ providerID: OPENCODE_DEFAULT_PROVIDER, id: OPENCODE_DEFAULT_MODEL }),
-		agent: 'build',
-	});
-	messagesBySession.set(welcomeId, []);
-	sessionStatus.set(welcomeId, { type: 'idle' });
+	const savedSessions = readJsonBucket<OpenCodeSession[]>('sessions_v1');
+	if (Array.isArray(savedSessions) && savedSessions.length > 0) {
+		for (const s of savedSessions) {
+			if (s && typeof s.id === 'string') {
+				const cleaned = s.title === 'vibeOS Workspace' ? { ...s, title: 'New session' } : s;
+				sessions.set(cleaned.id, cleaned);
+				messagesBySession.set(cleaned.id, []);
+				sessionStatus.set(cleaned.id, { type: 'idle' });
+			}
+		}
+	}
+	if (sessions.size === 0) {
+		const welcomeId = 'ses_welcome';
+		sessions.set(welcomeId, {
+			id: welcomeId,
+			projectID: activeProjectId,
+			directory: workspaceDir,
+			location: { directory: workspaceDir },
+			title: 'New session',
+			version: OPENCODE_VERSION,
+			time: { created: now, updated: now },
+			model: normalizeSessionModel({ providerID: OPENCODE_DEFAULT_PROVIDER, id: OPENCODE_DEFAULT_MODEL }),
+			agent: 'build',
+		});
+		messagesBySession.set(welcomeId, []);
+		sessionStatus.set(welcomeId, { type: 'idle' });
+	}
+	const persistSessions = (): void => {
+		writeJsonBucket('sessions_v1', Array.from(sessions.values()));
+	};
 
 	// Active SSE subscribers
 	const sseControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
@@ -590,10 +668,11 @@ function createOpenCodeServerShim(
 		list.push(userEntry);
 		messagesBySession.set(sessionID, list);
 
-		if (session.title === 'vibeOS Workspace' || session.title === 'New session') {
+		if (session.title === 'New session' || session.title === 'Untitled session') {
 			session.title = promptText.slice(0, 56) || 'Untitled session';
 		}
 		session.time.updated = ts;
+		persistSessions();
 
 		const asstMsgId = makeId('msg');
 		const asstPartId = makeId('prt');
@@ -748,7 +827,7 @@ function createOpenCodeServerShim(
 		if (path === '/api/info') {
 			return jsonResponse({
 				version: OPENCODE_VERSION,
-				hostname: 'vibeos',
+				hostname: 'localhost',
 				directory: workspaceDir,
 				location: loc,
 				capabilities: { persistentPty: false },
@@ -764,20 +843,93 @@ function createOpenCodeServerShim(
 				state: '/home/user/.local/state/opencode',
 				config: '/home/user/.config/opencode',
 				location: loc,
-				project,
+				project: getActiveProject(),
 			});
 		}
 
 		if (path === '/api/project' || path === '/api/project/current') {
-			if (path === '/api/project/current') return jsonResponse(project);
-			return jsonResponse([project]);
+			if (path === '/api/project/current') {
+				if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+					const body = await readJsonBody(init, rawInput);
+					if (typeof body.id === 'string' && projects.has(body.id)) {
+						activeProjectId = body.id;
+						workspaceDir = getActiveProject().directory;
+					} else if (typeof body.directory === 'string' && body.directory.trim()) {
+						const dir = normalizePath(body.directory.trim());
+						const found = Array.from(projects.values()).find((p) => p.directory === dir);
+						if (found) {
+							activeProjectId = found.id;
+							workspaceDir = found.directory;
+						}
+					}
+					getActiveProject().time.active = Date.now();
+					persistProjects();
+				}
+				return jsonResponse(getActiveProject());
+			}
+			if (method === 'POST') {
+				const body = await readJsonBody(init, rawInput);
+				const dir = normalizePath(
+					typeof body.directory === 'string' && body.directory.trim()
+						? body.directory.trim()
+						: typeof body.worktree === 'string' && body.worktree.trim()
+							? body.worktree.trim()
+							: workspaceDir
+				);
+				const ts = Date.now();
+				const newProj: OpenCodeProjectRecord = {
+					id: typeof body.id === 'string' && body.id.trim() ? body.id.trim() : makeId('proj'),
+					canonical: dir,
+					worktree: dir,
+					directory: dir,
+					name:
+						typeof body.name === 'string' && body.name.trim()
+							? body.name.trim()
+							: defaultProjectName(dir),
+					vcs: 'git',
+					worktrees: [{ directory: dir }],
+					time: { created: ts, updated: ts, active: ts },
+				};
+				projects.set(newProj.id, newProj);
+				activeProjectId = newProj.id;
+				workspaceDir = newProj.directory;
+				persistProjects();
+				broadcastEvent('project.updated', { project: newProj });
+				return jsonResponse(newProj, 201);
+			}
+			return jsonResponse(Array.from(projects.values()));
 		}
 
-		if (path.startsWith('/api/project/') && method === 'PATCH') {
-			const body = await readJsonBody(init, rawInput);
-			if (typeof body.name === 'string') project.name = body.name;
-			project.time.updated = Date.now();
-			return jsonResponse(project);
+		if (path.startsWith('/api/project/')) {
+			const targetId = decodeURIComponent(path.slice('/api/project/'.length));
+			if (method === 'DELETE') {
+				if (projects.size > 1) {
+					projects.delete(targetId);
+					if (activeProjectId === targetId) {
+						activeProjectId = projects.keys().next().value!;
+						workspaceDir = getActiveProject().directory;
+					}
+					persistProjects();
+				}
+				return new Response(null, { status: 204 });
+			}
+			const proj = projects.get(targetId) ?? getActiveProject();
+			if (method === 'PATCH' || method === 'PUT') {
+				const body = await readJsonBody(init, rawInput);
+				if (typeof body.name === 'string' && body.name.trim()) proj.name = body.name.trim();
+				if (typeof body.directory === 'string' && body.directory.trim()) {
+					const dir = normalizePath(body.directory.trim());
+					proj.directory = dir;
+					proj.canonical = dir;
+					proj.worktree = dir;
+					proj.worktrees = [{ directory: dir }];
+					if (proj.id === activeProjectId) workspaceDir = dir;
+				}
+				proj.time.updated = Date.now();
+				persistProjects();
+				broadcastEvent('project.updated', { project: proj });
+			}
+			return jsonResponse(proj);
 		}
 
 		if (path === '/api/provider' || path.startsWith('/api/provider/')) {
@@ -823,18 +975,22 @@ function createOpenCodeServerShim(
 			return jsonResponse({ location: loc, data: [] });
 		}
 
-		if (path === '/api/config') {
+		if (path === '/api/config' || path === '/api/experimental/config') {
+			if (method === 'PATCH' || method === 'PUT' || method === 'POST') {
+				const body = await readJsonBody(init, rawInput);
+				const patch =
+					body.info && typeof body.info === 'object'
+						? (body.info as Record<string, unknown>)
+						: body;
+				Object.assign(configInfo, patch);
+				persistConfig();
+				broadcastEvent('config.updated', { info: { ...configInfo } });
+			}
 			return jsonResponse([
 				{
 					type: 'document',
 					path: '/home/user/.config/opencode/opencode.json',
-					info: {
-						model: `${OPENCODE_DEFAULT_PROVIDER}/${OPENCODE_DEFAULT_MODEL}`,
-						theme: 'oc-2',
-						username: VIBEOS_DEMO_USER.name,
-						share: 'manual',
-						autoupdate: false,
-					},
+					info: { ...configInfo },
 				},
 			]);
 		}
@@ -901,6 +1057,7 @@ function createOpenCodeServerShim(
 			sessions.set(id, next);
 			messagesBySession.set(id, []);
 			sessionStatus.set(id, { type: 'idle' });
+			persistSessions();
 			broadcastEvent('session.updated', { sessionID: id, info: next });
 			return jsonResponse({ data: next });
 		}
@@ -1046,6 +1203,7 @@ function createOpenCodeServerShim(
 					const body = await readJsonBody(init, rawInput);
 					if (typeof body.title === 'string') s.title = body.title;
 					s.time.updated = Date.now();
+					persistSessions();
 					broadcastEvent('session.updated', { sessionID, info: s });
 					return new Response(null, { status: 204 });
 				}
@@ -1055,6 +1213,7 @@ function createOpenCodeServerShim(
 				sessions.delete(sessionID);
 				messagesBySession.delete(sessionID);
 				sessionStatus.delete(sessionID);
+				persistSessions();
 				return new Response(null, { status: 204 });
 			}
 		}
@@ -1104,6 +1263,18 @@ function createOpenCodeServerShim(
 
 		if (path === '/api/file/content') {
 			const rel = url.searchParams.get('path') || '';
+			if (method === 'PUT' || method === 'POST') {
+				const body = await readJsonBody(init, rawInput);
+				const bodyPath = typeof body.path === 'string' && body.path.trim() ? body.path.trim() : rel;
+				const target = normalizePath(bodyPath.startsWith('/') ? bodyPath : `${workspaceDir}/${bodyPath}`);
+				const content = typeof body.content === 'string' ? body.content : '';
+				try {
+					await fsPromises.writeFile(target, content, 'utf8');
+					return jsonResponse({ ok: true, path: target });
+				} catch {
+					return jsonResponse({ ok: false, path: target }, 500);
+				}
+			}
 			const target = normalizePath(rel.startsWith('/') ? rel : `${workspaceDir}/${rel}`);
 			try {
 				const content = await fsPromises.readFile(target, 'utf8');
@@ -1142,9 +1313,9 @@ function createOpenCodeServerShim(
 				location: loc,
 				data: {
 					workspace: {
-						id: 'ws_vibeos_puter',
-						name: 'Puter Ultra',
-						usageURL: 'https://puter.com',
+						id: 'ws_local',
+						name: 'Ultra',
+						usageURL: 'https://opencode.ai',
 					},
 					go: {
 						rolling: { percent: 0, limited: false, resetsAt },

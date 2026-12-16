@@ -73,6 +73,10 @@ pub enum DrawCall {
         accent: Rgba,
         dark_mode: bool,
     },
+    UserAvatarCircle {
+        rect: Rect,
+        border: Rgba,
+    },
 }
 
 pub const COLOR_WHITE: Rgba = Rgba::from_hex(0xFFFFFF);
@@ -212,6 +216,9 @@ pub fn render_display_personalization_rgba32(
                 rasterize_wallpaper_tile(
                     &mut buf, w, h, rect, pattern, primary, secondary, accent, dark_mode,
                 );
+            }
+            DrawCall::UserAvatarCircle { rect, border } => {
+                rasterize_user_avatar_circle(&mut buf, w, h, rect, border);
             }
         }
     }
@@ -1826,54 +1833,188 @@ fn build_aero_personalization(
     let rows_used = ((AERO_THEMES.len() as i32) + cols - 1) / cols;
     let swatch_y = gallery_top + rows_used * (card_h + gap_y) + 8;
 
-    // Aero Glass color swatch picker
-    let subpage_tag = match state.aero_subpage {
-        AeroSubPage::ThemesGallery => "Window Color (Aero Glass):",
-        AeroSubPage::DesktopBackground => "Desktop Background - Window Color:",
-        AeroSubPage::WindowColor => "Change the color of your window borders (Aero Glass):",
-        AeroSubPage::ScreenSaver => "Screen Saver & Window Color:",
-    };
-    calls.push(DrawCall::Text {
-        rect: Rect::new(mx, swatch_y, mw, 14),
-        text: subpage_tag.to_string(),
-        color: COLOR_AERO_HEADING,
-        font_size: 11,
-        bold: true,
-        underline: false,
-        align: TextAlign::Left,
-    });
-
-    let sw_size = 24;
-    let sw_gap = 6;
-    for (idx, sw) in AERO_GLASS_COLORS.iter().enumerate() {
-        let sx = mx + (idx as i32) * (sw_size + sw_gap);
-        if sx + sw_size > mx + mw {
-            break;
-        }
-        let srect = Rect::new(sx, swatch_y + 18, sw_size, sw_size);
-        calls.push(DrawCall::VerticalGradient {
-            rect: srect,
-            top: sw.color.lerp(COLOR_WHITE, 70),
-            bottom: sw.color,
-        });
-        let selected = state.draft.aero_glass_color_index == idx;
-        calls.push(DrawCall::StrokeRect {
-            rect: srect,
-            color: if selected {
-                COLOR_BLACK
-            } else {
-                COLOR_AERO_BORDER
-            },
-            thickness: if selected { 2 } else { 1 },
+    // When on a sub-page (Desktop Background, Window Color, Screen Saver), show a live Back link.
+    if state.aero_subpage != AeroSubPage::ThemesGallery {
+        let back_rect = Rect::new(mx + mw - 148, 14, 148, 18);
+        calls.push(DrawCall::Text {
+            rect: back_rect,
+            text: "< Back to Personalization".to_string(),
+            color: COLOR_AERO_LINK,
+            font_size: 10,
+            bold: true,
+            underline: state.hovered_hit == Some(HitTarget::AeroBackToGallery),
+            align: TextAlign::Right,
         });
         hits.push(HitRegion {
-            rect: srect,
-            target: HitTarget::AeroGlassSwatch(idx),
+            rect: back_rect,
+            target: HitTarget::AeroBackToGallery,
         });
     }
 
+    // Sub-page interactive controls (Desktop Background wallpapers, Screen Saver picker, or Aero Glass colors)
+    let tr_y = match state.aero_subpage {
+        AeroSubPage::DesktopBackground => {
+            calls.push(DrawCall::Text {
+                rect: Rect::new(mx, swatch_y, mw, 14),
+                text: format!("Desktop Background ({}):", state.current_wallpaper().name),
+                color: COLOR_AERO_HEADING,
+                font_size: 11,
+                bold: true,
+                underline: false,
+                align: TextAlign::Left,
+            });
+            let wp_w = 56;
+            let wp_h = 34;
+            let wp_gap = 6;
+            for (idx, wp) in WALLPAPERS.iter().enumerate() {
+                let wx = mx + (idx as i32) * (wp_w + wp_gap);
+                if wx + wp_w > mx + mw {
+                    break;
+                }
+                let wrect = Rect::new(wx, swatch_y + 18, wp_w, wp_h);
+                emit_wallpaper_tile_mode(calls, wrect, wp, false);
+                let selected = state.draft.wallpaper_index == idx;
+                calls.push(DrawCall::StrokeRect {
+                    rect: wrect,
+                    color: if selected {
+                        COLOR_AERO_HEADING
+                    } else {
+                        COLOR_AERO_BORDER
+                    },
+                    thickness: if selected { 2 } else { 1 },
+                });
+                hits.push(HitRegion {
+                    rect: wrect,
+                    target: HitTarget::WallpaperItem(idx),
+                });
+            }
+            swatch_y + 56
+        }
+        AeroSubPage::ScreenSaver => {
+            calls.push(DrawCall::Text {
+                rect: Rect::new(mx, swatch_y, mw, 14),
+                text: format!("Screen Saver ({}):", state.draft.screen_saver.label()),
+                color: COLOR_AERO_HEADING,
+                font_size: 11,
+                bold: true,
+                underline: false,
+                align: TextAlign::Left,
+            });
+            let mut sx = mx;
+            for (idx, kind) in ScreenSaverKind::ALL.iter().enumerate() {
+                let label = kind.label();
+                let bw = ((label.len() as i32) * 6 + 14).max(54);
+                if sx + bw > mx + mw - 72 {
+                    break;
+                }
+                let brect = Rect::new(sx, swatch_y + 18, bw, 22);
+                let selected = state.draft.screen_saver == *kind;
+                calls.push(DrawCall::FillRect {
+                    rect: brect,
+                    color: if selected {
+                        COLOR_AERO_SELECTED_BG
+                    } else {
+                        COLOR_WHITE
+                    },
+                });
+                calls.push(DrawCall::StrokeRect {
+                    rect: brect,
+                    color: if selected {
+                        COLOR_AERO_SELECTED_BORDER
+                    } else {
+                        COLOR_AERO_BORDER
+                    },
+                    thickness: 1,
+                });
+                calls.push(DrawCall::Text {
+                    rect: brect,
+                    text: label.to_string(),
+                    color: COLOR_BLACK,
+                    font_size: 10,
+                    bold: selected,
+                    underline: false,
+                    align: TextAlign::Center,
+                });
+                hits.push(HitRegion {
+                    rect: brect,
+                    target: HitTarget::ScreenSaverItem(idx),
+                });
+                sx += bw + 6;
+            }
+            let prev_rect = Rect::new(mx + mw - 66, swatch_y + 18, 66, 22);
+            calls.push(DrawCall::FillRect {
+                rect: prev_rect,
+                color: Rgba::from_hex(0xEEF3FA),
+            });
+            calls.push(DrawCall::StrokeRect {
+                rect: prev_rect,
+                color: COLOR_AERO_BORDER,
+                thickness: 1,
+            });
+            calls.push(DrawCall::Text {
+                rect: prev_rect,
+                text: "Preview".to_string(),
+                color: COLOR_BLACK,
+                font_size: 10,
+                bold: false,
+                underline: false,
+                align: TextAlign::Center,
+            });
+            hits.push(HitRegion {
+                rect: prev_rect,
+                target: HitTarget::ScreenSaverPreview,
+            });
+            swatch_y + 48
+        }
+        AeroSubPage::ThemesGallery | AeroSubPage::WindowColor => {
+            let subpage_tag = if state.aero_subpage == AeroSubPage::WindowColor {
+                "Change the color of your window borders (Aero Glass):"
+            } else {
+                "Window Color (Aero Glass):"
+            };
+            calls.push(DrawCall::Text {
+                rect: Rect::new(mx, swatch_y, mw, 14),
+                text: subpage_tag.to_string(),
+                color: COLOR_AERO_HEADING,
+                font_size: 11,
+                bold: true,
+                underline: false,
+                align: TextAlign::Left,
+            });
+
+            let sw_size = 24;
+            let sw_gap = 6;
+            for (idx, sw) in AERO_GLASS_COLORS.iter().enumerate() {
+                let sx = mx + (idx as i32) * (sw_size + sw_gap);
+                if sx + sw_size > mx + mw {
+                    break;
+                }
+                let srect = Rect::new(sx, swatch_y + 18, sw_size, sw_size);
+                calls.push(DrawCall::VerticalGradient {
+                    rect: srect,
+                    top: sw.color.lerp(COLOR_WHITE, 70),
+                    bottom: sw.color,
+                });
+                let selected = state.draft.aero_glass_color_index == idx;
+                calls.push(DrawCall::StrokeRect {
+                    rect: srect,
+                    color: if selected {
+                        COLOR_BLACK
+                    } else {
+                        COLOR_AERO_BORDER
+                    },
+                    thickness: if selected { 2 } else { 1 },
+                });
+                hits.push(HitRegion {
+                    rect: srect,
+                    target: HitTarget::AeroGlassSwatch(idx),
+                });
+            }
+            swatch_y + 48
+        }
+    };
+
     // Transparency toggle
-    let tr_y = swatch_y + 48;
     let tr_box = Rect::new(mx, tr_y, 14, 14);
     calls.push(DrawCall::StrokeRect {
         rect: tr_box,
@@ -2014,57 +2155,35 @@ fn build_fluent_settings(
         color: border,
     });
 
-    let nav_list_y = if is_win11 {
-        // Win 11 Darcy Reed profile header in Mica rail
-        let avatar = Rect::new(12, 10, 26, 26);
-        calls.push(DrawCall::FillRect {
-            rect: avatar,
-            color: accent,
-        });
-        calls.push(DrawCall::Text {
-            rect: avatar,
-            text: "DR".to_string(),
-            color: COLOR_WHITE,
-            font_size: 10,
-            bold: true,
-            underline: false,
-            align: TextAlign::Center,
-        });
-        calls.push(DrawCall::Text {
-            rect: Rect::new(44, 10, nav_w - 50, 14),
-            text: "Darcy Reed".to_string(),
-            color: fg,
-            font_size: 11,
-            bold: true,
-            underline: false,
-            align: TextAlign::Left,
-        });
-        calls.push(DrawCall::Text {
-            rect: Rect::new(44, 24, nav_w - 50, 12),
-            text: "C:\\Users\\user".to_string(),
-            color: muted,
-            font_size: 9,
-            bold: false,
-            underline: false,
-            align: TextAlign::Left,
-        });
-        hits.push(HitRegion {
-            rect: Rect::new(8, 6, nav_w - 16, 34),
-            target: HitTarget::FluentSettingsCategory(ModernSettingsCategory::Accounts),
-        });
-        46
-    } else {
-        calls.push(DrawCall::Text {
-            rect: Rect::new(14, 14, nav_w - 20, 18),
-            text: "Settings".to_string(),
-            color: fg,
-            font_size: 13,
-            bold: true,
-            underline: false,
-            align: TextAlign::Left,
-        });
-        42
-    };
+    // Win 10/11 Settings sidebar user card with real circular avatar (never "DR" initials)
+    let avatar = Rect::new(12, 10, 28, 28);
+    calls.push(DrawCall::UserAvatarCircle {
+        rect: avatar,
+        border: accent,
+    });
+    calls.push(DrawCall::Text {
+        rect: Rect::new(46, 10, nav_w - 52, 14),
+        text: "Darcy Reed".to_string(),
+        color: fg,
+        font_size: 11,
+        bold: true,
+        underline: false,
+        align: TextAlign::Left,
+    });
+    calls.push(DrawCall::Text {
+        rect: Rect::new(46, 24, nav_w - 52, 12),
+        text: "C:\\Users\\user".to_string(),
+        color: muted,
+        font_size: 9,
+        bold: false,
+        underline: false,
+        align: TextAlign::Left,
+    });
+    hits.push(HitRegion {
+        rect: Rect::new(8, 6, nav_w - 16, 36),
+        target: HitTarget::FluentSettingsCategory(ModernSettingsCategory::Accounts),
+    });
+    let nav_list_y = 48;
 
     let categories: &[ModernSettingsCategory] = if is_win11 {
         &ModernSettingsCategory::ALL_WIN11
@@ -2122,7 +2241,7 @@ fn build_fluent_settings(
     let mut sx = cx;
     for section in FluentNavSection::ALL {
         let label = section.label();
-        let sw = ((label.len() as i32) * 6 + 14).max(46);
+        let sw = ((label.len() as i32) * 5 + 14).max(42);
         let srect = Rect::new(sx, sub_y, sw, 22);
         let active = state.fluent_section == section;
         calls.push(DrawCall::FillRect {
@@ -2453,6 +2572,45 @@ fn build_fluent_settings(
                 rect: row,
                 target: HitTarget::FluentFitOption(*fit),
             });
+        }
+    }
+}
+
+fn rasterize_user_avatar_circle(buf: &mut [u8], w: usize, h: usize, rect: Rect, border: Rgba) {
+    if rect.is_empty() {
+        return;
+    }
+    let cx = rect.x as f32 + (rect.w as f32) * 0.5;
+    let cy = rect.y as f32 + (rect.h as f32) * 0.5;
+    let radius = (rect.w.min(rect.h) as f32) * 0.5;
+    let inner_r = (radius - 1.2).max(1.0);
+    let x0 = rect.x.max(0).min(w as i32);
+    let y0 = rect.y.max(0).min(h as i32);
+    let x1 = rect.right().max(0).min(w as i32);
+    let y1 = rect.bottom().max(0).min(h as i32);
+
+    for py in y0..y1 {
+        let dy = (py as f32 + 0.5) - cy;
+        let v = ((py - rect.y) as f32 + 0.5) / (rect.h.max(1) as f32);
+        for px in x0..x1 {
+            let dx = (px as f32 + 0.5) - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > radius + 0.5 {
+                continue;
+            }
+            let u = ((px - rect.x) as f32 + 0.5) / (rect.w.max(1) as f32);
+            let (sr, sg, sb) = if dist >= inner_r {
+                (border.r, border.g, border.b)
+            } else {
+                crate::ported::user_avatar::sample_user_avatar_rgb(u, v)
+            };
+            let cov = (radius + 0.5 - dist).clamp(0.0, 1.0);
+            let idx = ((py as usize) * w + (px as usize)) * 4;
+            let inv = 1.0 - cov;
+            buf[idx] = (sr as f32 * cov + buf[idx] as f32 * inv).round() as u8;
+            buf[idx + 1] = (sg as f32 * cov + buf[idx + 1] as f32 * inv).round() as u8;
+            buf[idx + 2] = (sb as f32 * cov + buf[idx + 2] as f32 * inv).round() as u8;
+            buf[idx + 3] = 255;
         }
     }
 }

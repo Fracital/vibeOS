@@ -1117,6 +1117,8 @@ pub struct Win7NotepadRecomp {
     pub last_help_uri: Option<&'static str>,
     pub exit_requested: bool,
     pub last_command: Option<u32>,
+    sel_anchor: usize,
+    menu_state: super::ClassicMenuState,
     pending_save_action: Option<PendingSaveAction>,
     undo_snapshot: Option<UndoSnapshot>,
     active_dialog: Option<RecompDialogTree>,
@@ -1202,6 +1204,8 @@ impl Win7NotepadRecomp {
             last_help_uri: None,
             exit_requested: false,
             last_command: None,
+            sel_anchor: 0,
+            menu_state: super::ClassicMenuState::default(),
             pending_save_action: None,
             undo_snapshot: None,
             active_dialog: None,
@@ -1263,9 +1267,81 @@ impl Win7NotepadRecomp {
         let len = self.edit_hwnd.text.len();
         let s = start.min(len);
         let e = end.min(len);
+        self.sel_anchor = s;
         self.sel_start = s.min(e);
         self.sel_end = s.max(e);
         self.update_status_bar();
+    }
+
+    pub fn active_menu(&self) -> Option<usize> {
+        self.menu_state.active_menu
+    }
+
+    pub fn hovered_menu(&self) -> Option<usize> {
+        self.menu_state.hovered_menu
+    }
+
+    pub fn hovered_dropdown_item(&self) -> Option<usize> {
+        self.menu_state.hovered_dropdown_item
+    }
+
+    fn disabled_menu_ids(&self) -> Vec<u32> {
+        let st = self.reset_menu_states();
+        let mut out = Vec::new();
+        if !st.undo_enabled {
+            out.push(IDM_UNDO);
+        }
+        if !st.cut_enabled {
+            out.push(IDM_CUT);
+        }
+        if !st.copy_enabled {
+            out.push(IDM_COPY);
+        }
+        if !st.paste_enabled {
+            out.push(IDM_PASTE);
+        }
+        if !st.delete_enabled {
+            out.push(IDM_DELETE);
+        }
+        if !st.find_enabled {
+            out.push(IDM_FIND);
+        }
+        if !st.find_next_enabled {
+            out.push(IDM_FINDNEXT);
+        }
+        if !st.goto_enabled {
+            out.push(IDM_GOTO);
+        }
+        if !st.status_bar_enabled {
+            out.push(IDM_STATUSBAR);
+        }
+        out
+    }
+
+    fn checked_menu_ids(&self) -> Vec<u32> {
+        let st = self.reset_menu_states();
+        let mut out = Vec::new();
+        if st.word_wrap_checked {
+            out.push(IDM_WORDWRAP);
+        }
+        if st.status_bar_checked {
+            out.push(IDM_STATUSBAR);
+        }
+        out
+    }
+
+    pub fn handle_mouse_move(&mut self, x: i32, y: i32, width: u32) -> bool {
+        let disabled = self.disabled_menu_ids();
+        super::classic_menu_mouse_move(&mut self.menu_state, MENU_MAIN, &disabled, width, x, y)
+    }
+
+    pub fn handle_mouse_down(&mut self, x: i32, y: i32, width: u32) -> bool {
+        let disabled = self.disabled_menu_ids();
+        match super::classic_menu_mouse_down(&mut self.menu_state, MENU_MAIN, &disabled, width, x, y) {
+            super::ClassicMenuAction::Command(cmd) => self.wm_command(cmd),
+            super::ClassicMenuAction::MenuOpened(_) | super::ClassicMenuAction::MenuClosed => true,
+            super::ClassicMenuAction::None => false,
+        }
     }
 
     pub fn caret_line_col(&self) -> (usize, usize) {
@@ -1741,6 +1817,30 @@ impl Win7NotepadRecomp {
             let end = start + self.search_query.len();
             self.sel_start = start;
             self.sel_end = end;
+            self.sel_anchor = start;
+            self.update_status_bar();
+            return true;
+        }
+        false
+    }
+
+    /// Searches backward from `sel_start` for `search_query` and selects the match if found.
+    pub fn find_prev(&mut self) -> bool {
+        if self.search_query.is_empty() {
+            return false;
+        }
+        let head = &self.edit_hwnd.text[..self.sel_start.min(self.edit_hwnd.text.len())];
+        let found = if self.match_case {
+            head.rfind(&self.search_query)
+        } else {
+            head.to_ascii_lowercase()
+                .rfind(&self.search_query.to_ascii_lowercase())
+        };
+        if let Some(start) = found {
+            let end = start + self.search_query.len();
+            self.sel_start = start;
+            self.sel_end = end;
+            self.sel_anchor = start;
             self.update_status_bar();
             return true;
         }
@@ -1823,12 +1923,16 @@ impl Win7NotepadRecomp {
     }
 
     /// Handles Win32 virtual key presses (`VK_*`) with Ctrl/Shift modifiers.
-    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, _shift: bool) -> bool {
+    pub fn handle_key_down(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
         const VK_BACK: u16 = 0x08;
         const VK_RETURN: u16 = 0x0D;
         const VK_ESCAPE: u16 = 0x1B;
+        const VK_END: u16 = 0x23;
+        const VK_HOME: u16 = 0x24;
         const VK_LEFT: u16 = 0x25;
+        const VK_UP: u16 = 0x26;
         const VK_RIGHT: u16 = 0x27;
+        const VK_DOWN: u16 = 0x28;
         const VK_DELETE: u16 = 0x2E;
         const VK_F3: u16 = 0x72;
         const VK_F5: u16 = 0x74;
@@ -1838,10 +1942,27 @@ impl Win7NotepadRecomp {
                 self.close_dialog();
                 return true;
             }
+            if self.menu_state.active_menu.is_some() {
+                self.menu_state.active_menu = None;
+                self.menu_state.hovered_dropdown_item = None;
+                return true;
+            }
             return false;
         }
+        let move_caret = |np: &mut Self, target: usize, extend: bool| {
+            let t = target.min(np.edit_hwnd.text.len());
+            if extend {
+                let anchor = np.sel_anchor.min(np.edit_hwnd.text.len());
+                np.sel_start = anchor.min(t);
+                np.sel_end = anchor.max(t);
+                np.update_status_bar();
+            } else {
+                np.set_selection(t, t);
+            }
+        };
         if ctrl {
-            return match vk {
+            let norm = if (0x61..=0x7A).contains(&vk) { vk - 32 } else { vk };
+            return match norm {
                 0x41 => self.wm_command(IDM_SELECTALL),
                 0x43 => self.wm_command(IDM_COPY),
                 0x56 => self.wm_command(IDM_PASTE),
@@ -1854,12 +1975,32 @@ impl Win7NotepadRecomp {
                 0x4F => self.wm_command(IDM_OPEN),
                 0x53 => self.wm_command(IDM_SAVE),
                 0x50 => self.wm_command(IDM_PRINT),
+                VK_HOME => {
+                    move_caret(self, 0, shift);
+                    true
+                }
+                VK_END => {
+                    let end = self.edit_hwnd.text.len();
+                    move_caret(self, end, shift);
+                    true
+                }
                 _ => false,
             };
         }
+        let caret = if self.sel_anchor == self.sel_start {
+            self.sel_end
+        } else {
+            self.sel_start
+        };
         match vk {
             VK_F5 => self.wm_command(IDM_TIMEDATE),
-            VK_F3 => self.wm_command(IDM_FINDNEXT),
+            VK_F3 => {
+                if shift {
+                    self.find_prev()
+                } else {
+                    self.wm_command(IDM_FINDNEXT)
+                }
+            }
             VK_RETURN => {
                 self.push_undo();
                 let start = self.sel_start.min(self.edit_hwnd.text.len());
@@ -1868,6 +2009,7 @@ impl Win7NotepadRecomp {
                 let pos = start + 2;
                 self.sel_start = pos;
                 self.sel_end = pos;
+                self.sel_anchor = pos;
                 self.modified = true;
                 self.update_status_bar();
                 true
@@ -1878,14 +2020,11 @@ impl Win7NotepadRecomp {
                 } else if self.sel_start > 0 {
                     self.push_undo();
                     let cur = self.sel_start.min(self.edit_hwnd.text.len());
-                    let prev = self.edit_hwnd.text[..cur]
-                        .char_indices()
-                        .next_back()
-                        .map(|(i, _)| i)
-                        .unwrap_or(0);
+                    let prev = super::prev_char_crlf(&self.edit_hwnd.text, cur);
                     self.edit_hwnd.text.replace_range(prev..cur, "");
                     self.sel_start = prev;
                     self.sel_end = prev;
+                    self.sel_anchor = prev;
                     self.modified = true;
                     self.update_status_bar();
                     true
@@ -1899,11 +2038,7 @@ impl Win7NotepadRecomp {
                 } else if self.sel_end < self.edit_hwnd.text.len() {
                     self.push_undo();
                     let cur = self.sel_end;
-                    let next = self.edit_hwnd.text[cur..]
-                        .chars()
-                        .next()
-                        .map(|c| cur + c.len_utf8())
-                        .unwrap_or(cur);
+                    let next = super::next_char_crlf(&self.edit_hwnd.text, cur);
                     self.edit_hwnd.text.replace_range(cur..next, "");
                     self.modified = true;
                     self.update_status_bar();
@@ -1913,22 +2048,41 @@ impl Win7NotepadRecomp {
                 }
             }
             VK_LEFT => {
-                let prev = self.edit_hwnd.text[..self.sel_start.min(self.edit_hwnd.text.len())]
-                    .char_indices()
-                    .next_back()
-                    .map(|(i, _)| i)
-                    .unwrap_or(0);
-                self.set_selection(prev, prev);
+                let target = if !shift && self.sel_start < self.sel_end {
+                    self.sel_start
+                } else {
+                    super::prev_char_crlf(&self.edit_hwnd.text, caret)
+                };
+                move_caret(self, target, shift);
                 true
             }
             VK_RIGHT => {
-                let cur = self.sel_end.min(self.edit_hwnd.text.len());
-                let next = self.edit_hwnd.text[cur..]
-                    .chars()
-                    .next()
-                    .map(|c| cur + c.len_utf8())
-                    .unwrap_or(cur);
-                self.set_selection(next, next);
+                let target = if !shift && self.sel_start < self.sel_end {
+                    self.sel_end
+                } else {
+                    super::next_char_crlf(&self.edit_hwnd.text, caret)
+                };
+                move_caret(self, target, shift);
+                true
+            }
+            VK_UP => {
+                let target = super::move_vertical_line(&self.edit_hwnd.text, caret, -1);
+                move_caret(self, target, shift);
+                true
+            }
+            VK_DOWN => {
+                let target = super::move_vertical_line(&self.edit_hwnd.text, caret, 1);
+                move_caret(self, target, shift);
+                true
+            }
+            VK_HOME => {
+                let target = super::line_start_byte(&self.edit_hwnd.text, caret);
+                move_caret(self, target, shift);
+                true
+            }
+            VK_END => {
+                let target = super::line_end_byte(&self.edit_hwnd.text, caret);
+                move_caret(self, target, shift);
                 true
             }
             _ => false,
@@ -1940,6 +2094,8 @@ impl Win7NotepadRecomp {
         if let Some(dlg) = &self.active_dialog {
             return dlg.render_rgba32(width, height, [0xF0, 0xF0, 0xF0, 0xFF]);
         }
+        let disabled = self.disabled_menu_ids();
+        let checked = self.checked_menu_ids();
         super::render_classic_notepad_rgba32(
             width,
             height,
@@ -1958,6 +2114,10 @@ impl Win7NotepadRecomp {
                 status_visible: self.statusbar_hwnd.visible,
                 status_left: &self.statusbar_hwnd.text,
                 status_right_parts: &[],
+                menu_items: MENU_MAIN,
+                menu_state: self.menu_state,
+                menu_disabled_ids: &disabled,
+                menu_checked_ids: &checked,
             },
         )
     }
@@ -2177,5 +2337,43 @@ mod tests {
         assert!(np.word_wrap);
         let wrapped = np.render_rgba32(480, 260);
         assert_ne!(unwrapped, wrapped, "Word Wrap toggle must change Win7 RGBA32 frame");
+    }
+
+    #[test]
+    fn win7_parity_menu_hover_dropdown_find_prev_shift_select_and_crlf() {
+        let mut np = Win7NotepadRecomp::default();
+        np.open_document("win7.txt", "first line\r\nsecond first");
+        let base_fb = np.render_rgba32(480, 260);
+
+        // Menu bar hover + dropdown open + Escape close.
+        assert!(np.handle_mouse_move(14, 10, 480));
+        assert_eq!(np.hovered_menu(), Some(0));
+        let hover_fb = np.render_rgba32(480, 260);
+        assert_ne!(base_fb, hover_fb, "menu hover must update Win7 frame");
+        assert!(np.handle_mouse_down(14, 10, 480));
+        assert_eq!(np.active_menu(), Some(0));
+        let drop_fb = np.render_rgba32(480, 260);
+        assert_ne!(hover_fb, drop_fb, "open dropdown must update Win7 frame");
+        assert!(np.handle_key_down(0x1B, false, false));
+        assert_eq!(np.active_menu(), None);
+
+        // FindNext + Shift+F3 FindPrev.
+        np.search_query = "first".to_string();
+        assert!(np.handle_key_down(0x72, false, false));
+        assert_eq!((np.sel_start, np.sel_end), (0, 5));
+        assert!(np.handle_key_down(0x72, false, false));
+        assert_eq!((np.sel_start, np.sel_end), (19, 24));
+        assert!(np.handle_key_down(0x72, false, true));
+        assert_eq!((np.sel_start, np.sel_end), (0, 5));
+
+        // Shift+End selection and Down arrow line movement.
+        np.set_selection(0, 0);
+        assert!(np.handle_key_down(0x23, false, true));
+        assert_eq!(&np.text()[np.sel_start..np.sel_end], "first line");
+        np.set_selection(0, 0);
+        assert!(np.handle_key_down(0x28, false, false)); // Down
+        assert_eq!(np.caret_line_col(), (2, 1));
+        assert!(np.handle_key_down(0x08, false, false)); // Backspace removes full CRLF
+        assert_eq!(np.text(), "first linesecond first");
     }
 }

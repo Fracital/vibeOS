@@ -31,7 +31,9 @@ pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_INITDIALOG: u32 = 0x0110;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONUP: u32 = 0x0202;
 
 // Common control notification codes
 pub const TCN_SELCHANGE: u32 = 0xFFFF_FDD9; // (TCN_FIRST - 1) = (-550 - 1) as u32
@@ -2327,6 +2329,7 @@ pub const fn heatmap_color(pct: u8) -> [u8; 4] {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Win10ProcessSortColumn {
     Name,
+    Status,
     Cpu,
     Memory,
     Disk,
@@ -2365,6 +2368,12 @@ pub struct Win10TaskMgrRecomp {
     pub selected_process_index: Option<usize>,
     pub sort_column: Win10ProcessSortColumn,
     pub sort_ascending: bool,
+    pub column_widths: [i32; 6], // [Status, CPU, Memory, Disk, Network, GPU]
+    pub resizing_col: Option<(usize, i32, i32)>,
+    pub hovered_tab: Option<Win10TaskMgrTab>,
+    pub hovered_row: Option<usize>,
+    pub hovered_col: Option<usize>,
+    pub hovered_perf_device: Option<usize>,
     pub perf_devices: Vec<PerfSidebarDevice>,
     pub selected_perf_device: usize,
     pub app_history: Vec<AppHistoryEntry>,
@@ -2667,6 +2676,12 @@ impl Win10TaskMgrRecomp {
             selected_process_index: Some(0),
             sort_column: Win10ProcessSortColumn::Name,
             sort_ascending: true,
+            column_widths: [64, 58, 58, 58, 58, 58],
+            resizing_col: None,
+            hovered_tab: None,
+            hovered_row: None,
+            hovered_col: None,
+            hovered_perf_device: None,
             perf_devices,
             selected_perf_device: 0,
             app_history,
@@ -2704,13 +2719,16 @@ impl Win10TaskMgrRecomp {
         if self.fewer_details {
             let footer_h = 36;
             let pad = 10;
+            let avail_w = (width - pad * 2).max(80);
+            let more_w = 112.min((avail_w * 56 / 100).max(40));
+            let end_w = 86.min((avail_w - more_w - 6).max(36));
             for child in &mut self.main_dialog.children {
                 match child.control_id {
                     IDC_SIMPLE_LIST => {
                         child.rect = PxRect {
                             x: pad,
                             y: pad,
-                            w: (width - pad * 2).max(80),
+                            w: avail_w,
                             h: (height - pad * 2 - footer_h).max(60),
                         };
                     }
@@ -2718,15 +2736,15 @@ impl Win10TaskMgrRecomp {
                         child.rect = PxRect {
                             x: pad,
                             y: (height - footer_h + 6).max(pad),
-                            w: 112,
+                            w: more_w,
                             h: 24,
                         };
                     }
                     IDC_ENDTASK => {
                         child.rect = PxRect {
-                            x: (width - pad - 86).max(pad + 120),
+                            x: (width - pad - end_w).max(pad + more_w + 6),
                             y: (height - footer_h + 6).max(pad),
-                            w: 86,
+                            w: end_w,
                             h: 24,
                         };
                     }
@@ -2760,7 +2778,7 @@ impl Win10TaskMgrRecomp {
                     child.rect = PxRect {
                         x: 10,
                         y: (height - footer_h + 6).max(menubar_h + 24),
-                        w: 112,
+                        w: 112.min((width - 20).max(48)),
                         h: 24,
                     };
                 }
@@ -2775,12 +2793,52 @@ impl Win10TaskMgrRecomp {
             w: width.max(120),
             h: (tab_h - tab_strip_h).max(40),
         };
+        let pw = self.tab_display_rect.w;
+        let ph = self.tab_display_rect.h;
         self.active_page.client_size = PxRect {
             x: 0,
             y: 0,
-            w: self.tab_display_rect.w,
-            h: self.tab_display_rect.h,
+            w: pw,
+            h: ph,
         };
+        // Responsively reflow active page child controls to fill the resized page rect.
+        let list_h = (ph - 34).max(32);
+        for child in &mut self.active_page.children {
+            match child.control_id {
+                IDC_PROCLIST
+                | IDC_APPHISTORY_LIST
+                | IDC_STARTUP_LIST
+                | IDC_USERS_LIST
+                | IDC_DETAILS_LIST
+                | IDC_SERVICES_LIST => {
+                    child.rect = PxRect {
+                        x: 6,
+                        y: 6,
+                        w: (pw - 12).max(40),
+                        h: list_h,
+                    };
+                }
+                IDC_ENDTASK | IDC_DETAILS_ENDTASK | IDC_STARTUP_TOGGLE | IDC_DISCONNECT => {
+                    let bw = 84.min((pw - 16).max(40));
+                    child.rect = PxRect {
+                        x: (pw - bw - 10).max(8),
+                        y: (ph - 24).max(4),
+                        w: bw,
+                        h: 20,
+                    };
+                }
+                IDC_OPEN_RESMON | IDC_OPEN_SERVICES | IDC_DELETE_HISTORY => {
+                    let bw = 136.min((pw - 16).max(48));
+                    child.rect = PxRect {
+                        x: (pw - bw - 10).max(8),
+                        y: (ph - 24).max(4),
+                        w: bw,
+                        h: 20,
+                    };
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Switches between Fewer details (`IDD_SIMPLE_VIEW`) and More details (`IDD_MAINWND` + 7 tabs).
@@ -3305,13 +3363,21 @@ impl Win10TaskMgrRecomp {
             self.sort_ascending = !self.sort_ascending;
         } else {
             self.sort_column = col;
-            self.sort_ascending = matches!(col, Win10ProcessSortColumn::Name);
+            self.sort_ascending = matches!(
+                col,
+                Win10ProcessSortColumn::Name | Win10ProcessSortColumn::Status
+            );
         }
         let asc = self.sort_ascending;
         self.processes.sort_by(|a, b| {
             let ord = match col {
                 Win10ProcessSortColumn::Name => {
                     a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())
+                }
+                Win10ProcessSortColumn::Status => {
+                    let sa = if a.status.is_empty() { "running" } else { &a.status };
+                    let sb = if b.status.is_empty() { "running" } else { &b.status };
+                    sa.to_ascii_lowercase().cmp(&sb.to_ascii_lowercase())
                 }
                 Win10ProcessSortColumn::Cpu => a.cpu_pct.cmp(&b.cpu_pct),
                 Win10ProcessSortColumn::Memory => a.mem_mb.cmp(&b.mem_mb),
@@ -3334,26 +3400,214 @@ impl Win10TaskMgrRecomp {
         self.sync_active_page_state();
     }
 
+    /// Resizes a right-side column (`0=Status, 1=CPU, 2=Memory, 3=Disk, 4=Network, 5=GPU`).
+    pub fn resize_column(&mut self, col_idx: usize, width: i32) -> i32 {
+        if col_idx >= self.column_widths.len() {
+            return 0;
+        }
+        let clamped = width.clamp(32, 220);
+        self.column_widths[col_idx] = clamped;
+        clamped
+    }
+
+    /// Computes contiguous non-overlapping column rectangles for the Win10 Processes table:
+    /// `[Name, Status, CPU, Memory, Disk, Network, GPU]`.
+    fn process_column_rects(&self, pr: PxRect) -> [(Win10ProcessSortColumn, PxRect); 7] {
+        let hdr_y = pr.y + 6;
+        let left_x = pr.x + 6;
+        let right_x = (pr.x + pr.w - 10).max(left_x + 70);
+        let total_w = (right_x - left_x).max(70);
+        let min_name_w = (total_w / 4).clamp(40, 120);
+        let fixed_sum: i32 = self.column_widths.iter().sum();
+        let scale = if fixed_sum + min_name_w > total_w {
+            (total_w - min_name_w).max(60) as f32 / fixed_sum.max(1) as f32
+        } else {
+            1.0
+        };
+        let mut cw = [0i32; 6];
+        for i in 0..6 {
+            cw[i] = ((self.column_widths[i] as f32 * scale).round() as i32).max(16);
+        }
+        let used_right: i32 = cw.iter().sum();
+        let name_w = (total_w - used_right).max(16);
+        let kinds = [
+            Win10ProcessSortColumn::Name,
+            Win10ProcessSortColumn::Status,
+            Win10ProcessSortColumn::Cpu,
+            Win10ProcessSortColumn::Memory,
+            Win10ProcessSortColumn::Disk,
+            Win10ProcessSortColumn::Network,
+            Win10ProcessSortColumn::Gpu,
+        ];
+        let mut out = [(Win10ProcessSortColumn::Name, PxRect { x: 0, y: 0, w: 0, h: 0 }); 7];
+        let mut cx = left_x;
+        for (idx, &kind) in kinds.iter().enumerate() {
+            let w = if idx == 0 {
+                name_w
+            } else if idx == 6 {
+                (right_x - cx).max(12)
+            } else {
+                cw[idx - 1].min((right_x - cx - (6 - idx as i32) * 12).max(12))
+            };
+            out[idx] = (
+                kind,
+                PxRect {
+                    x: cx,
+                    y: hdr_y,
+                    w,
+                    h: 24,
+                },
+            );
+            cx += w;
+        }
+        out
+    }
+
+    fn tab_rects(&self) -> Vec<(Win10TaskMgrTab, PxRect)> {
+        let total_w = (self.main_dialog.client_size.w - 8).max(120);
+        let raw: Vec<i32> = Win10TaskMgrTab::ALL
+            .iter()
+            .map(|t| (t.title().len() as i32 * 6 + 16).max(56))
+            .collect();
+        let gaps = 2 * (Win10TaskMgrTab::ALL.len().saturating_sub(1) as i32);
+        let raw_sum: i32 = raw.iter().sum::<i32>() + gaps;
+        let scale = if raw_sum > total_w {
+            (total_w - gaps).max(112) as f32 / raw.iter().sum::<i32>().max(1) as f32
+        } else {
+            1.0
+        };
+        let mut tx = 4;
+        let mut out = Vec::with_capacity(Win10TaskMgrTab::ALL.len());
+        for (i, &tab) in Win10TaskMgrTab::ALL.iter().enumerate() {
+            let tw = ((raw[i] as f32 * scale).floor() as i32).max(24);
+            let clamped = if i + 1 == Win10TaskMgrTab::ALL.len() {
+                tw.min((self.main_dialog.client_size.w - 4 - tx).max(20))
+            } else {
+                tw
+            };
+            out.push((
+                tab,
+                PxRect {
+                    x: tx,
+                    y: 24,
+                    w: clamped,
+                    h: 22,
+                },
+            ));
+            tx += clamped + 2;
+        }
+        out
+    }
+
     fn end_task_button_rect(&self, pr: PxRect) -> PxRect {
+        let bw = 84.min((pr.w - 16).max(40));
         PxRect {
-            x: (pr.x + pr.w - 94).max(pr.x + 8),
+            x: (pr.x + pr.w - bw - 10).max(pr.x + 8),
             y: (pr.y + pr.h - 24).max(pr.y + 4),
-            w: 84,
+            w: bw,
             h: 20,
         }
     }
 
+    fn handle_mouse_move(&mut self, x: i32, y: i32) -> bool {
+        if let Some((col_idx, start_x, orig_w)) = self.resizing_col {
+            self.resize_column(col_idx, orig_w + (x - start_x));
+            return true;
+        }
+        let next_tab = if !self.fewer_details {
+            self.tab_rects()
+                .into_iter()
+                .find(|(_, r)| pt_in_rect(x, y, *r))
+                .map(|(t, _)| t)
+        } else {
+            None
+        };
+        let pr = self.tab_display_rect;
+        let mut next_col = None;
+        let mut next_row = None;
+        let mut next_perf = None;
+        if !self.fewer_details && pr.w > 0 && pr.h > 0 {
+            match self.active_tab {
+                Win10TaskMgrTab::Processes => {
+                    let cols = self.process_column_rects(pr);
+                    for (i, (_, cr)) in cols.iter().enumerate() {
+                        if pt_in_rect(x, y, *cr) {
+                            next_col = Some(i);
+                            break;
+                        }
+                    }
+                    let rows_top = pr.y + 32;
+                    if y >= rows_top && y < pr.y + pr.h - 26 && x >= pr.x + 6 && x < pr.x + pr.w - 6 {
+                        let row_idx = ((y - rows_top) / 21) as usize;
+                        if row_idx < self.processes.len() {
+                            next_row = Some(row_idx);
+                        }
+                    }
+                }
+                Win10TaskMgrTab::Performance => {
+                    let side_w = 180.min(pr.w / 3).max(110);
+                    if x >= pr.x + 8 && x < pr.x + side_w - 4 && y >= pr.y + 8 {
+                        let idx = ((y - (pr.y + 8)) / 44) as usize;
+                        if idx < self.perf_devices.len() {
+                            next_perf = Some(idx);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let changed = self.hovered_tab != next_tab
+            || self.hovered_col != next_col
+            || self.hovered_row != next_row
+            || self.hovered_perf_device != next_perf;
+        self.hovered_tab = next_tab;
+        self.hovered_col = next_col;
+        self.hovered_row = next_row;
+        self.hovered_perf_device = next_perf;
+        changed
+    }
+
     fn handle_left_click(&mut self, x: i32, y: i32) -> bool {
-        // 7-tab strip at y = 22..46
-        if !self.fewer_details && (22..46).contains(&y) {
-            let mut tx = 4;
-            for tab in Win10TaskMgrTab::ALL {
-                let label = tab.title();
-                let tab_w = (label.len() as i32 * 6 + 16).max(56);
-                if x >= tx && x < tx + tab_w {
+        // 1. Main dialog footer buttons (Fewer/More details, and End task in simple view)
+        let main_btn = self.main_dialog.children.iter().find_map(|c| {
+            if matches!(c.control_id, IDC_DETAILS_TOGGLE | IDC_ENDTASK) && pt_in_rect(x, y, c.rect) {
+                return Some(c.control_id as u16);
+            }
+            None
+        });
+        if let Some(cid) = main_btn {
+            return self.wm_command(cid);
+        }
+
+        // 2. Simple (Fewer details) view app row selection
+        if self.fewer_details {
+            let app_count = self
+                .processes
+                .iter()
+                .filter(|p| p.group == ProcessGroup::App)
+                .count();
+            if y >= 18 && x >= 14 {
+                let row = ((y - 18) / 24) as usize;
+                if row < app_count {
+                    self.selected_process_index = Some(row);
+                    self.sync_active_page_state();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // 3. Top menu bar ("File" triggers Run new task)
+        if (0..22).contains(&y) && (4..42).contains(&x) {
+            return self.wm_command(IDM_RUN);
+        }
+
+        // 4. 7-tab strip at y = 22..46
+        if (22..46).contains(&y) {
+            for (tab, rect) in self.tab_rects() {
+                if x >= rect.x && x < rect.x + rect.w {
                     return self.on_tcn_selchange(tab.index());
                 }
-                tx += tab_w + 2;
             }
         }
 
@@ -3365,33 +3619,23 @@ impl Win10TaskMgrRecomp {
         match self.active_tab {
             Win10TaskMgrTab::Processes => {
                 let end_btn = self.end_task_button_rect(pr);
-                if x >= end_btn.x
-                    && x < end_btn.x + end_btn.w
-                    && y >= end_btn.y
-                    && y < end_btn.y + end_btn.h
-                {
+                if pt_in_rect(x, y, end_btn) {
                     return self.end_selected_process(false);
                 }
+                let cols = self.process_column_rects(pr);
                 let hdr_y = pr.y + 6;
-                let col_w = 58;
-                let right_x = (pr.x + pr.w - 10).max(pr.x + 160);
-                // Column header click -> sort
-                if y >= hdr_y && y < hdr_y + 24 && x >= pr.x + 6 && x < pr.x + pr.w - 6 {
-                    let col = if x < right_x - col_w * 5 {
-                        Win10ProcessSortColumn::Name
-                    } else if x < right_x - col_w * 4 {
-                        Win10ProcessSortColumn::Cpu
-                    } else if x < right_x - col_w * 3 {
-                        Win10ProcessSortColumn::Memory
-                    } else if x < right_x - col_w * 2 {
-                        Win10ProcessSortColumn::Disk
-                    } else if x < right_x - col_w {
-                        Win10ProcessSortColumn::Network
-                    } else {
-                        Win10ProcessSortColumn::Gpu
-                    };
-                    self.sort_processes_by(col);
-                    return true;
+                // Column header click -> sort or divider drag
+                if y >= hdr_y && y < hdr_y + 24 {
+                    for (idx, &(kind, cr)) in cols.iter().enumerate() {
+                        if idx > 0 && idx < 6 && (cr.x + cr.w - x).abs() <= 3 {
+                            self.resizing_col = Some((idx - 1, x, self.column_widths[idx - 1]));
+                            return true;
+                        }
+                        if pt_in_rect(x, y, cr) {
+                            self.sort_processes_by(kind);
+                            return true;
+                        }
+                    }
                 }
                 // Process row click -> select
                 let rows_top = hdr_y + 26;
@@ -3413,9 +3657,79 @@ impl Win10TaskMgrRecomp {
                         return self.select_perf_device(idx);
                     }
                 }
-                false
+                self.click_active_page_button(x, y, pr)
             }
-            _ => false,
+            Win10TaskMgrTab::Startup => {
+                let rows_top = pr.y + 30;
+                if y >= rows_top && y < pr.y + pr.h - 28 {
+                    let row = ((y - rows_top) / 20) as usize;
+                    if row < self.startup_apps.len() {
+                        self.selected_startup_index = Some(row);
+                        self.sync_active_page_state();
+                        return true;
+                    }
+                }
+                self.click_active_page_button(x, y, pr)
+            }
+            Win10TaskMgrTab::Users => {
+                let rows_top = pr.y + 30;
+                if y >= rows_top && y < pr.y + pr.h - 28 {
+                    let row = ((y - rows_top) / 20) as usize;
+                    if row < self.users.len() {
+                        self.selected_user_index = Some(row);
+                        self.sync_active_page_state();
+                        return true;
+                    }
+                }
+                self.click_active_page_button(x, y, pr)
+            }
+            Win10TaskMgrTab::Details => {
+                let rows_top = pr.y + 30;
+                if y >= rows_top && y < pr.y + pr.h - 28 {
+                    let row = ((y - rows_top) / 20) as usize;
+                    if row < self.processes.len() {
+                        self.selected_process_index = Some(row);
+                        self.sync_active_page_state();
+                        return true;
+                    }
+                }
+                self.click_active_page_button(x, y, pr)
+            }
+            Win10TaskMgrTab::Services => {
+                let rows_top = pr.y + 30;
+                if y >= rows_top && y < pr.y + pr.h - 28 {
+                    let row = ((y - rows_top) / 20) as usize;
+                    if row < self.services.len() {
+                        self.selected_service_index = Some(row);
+                        self.sync_active_page_state();
+                        return true;
+                    }
+                }
+                self.click_active_page_button(x, y, pr)
+            }
+            Win10TaskMgrTab::AppHistory => self.click_active_page_button(x, y, pr),
+        }
+    }
+
+    fn click_active_page_button(&mut self, x: i32, y: i32, pr: PxRect) -> bool {
+        let clicked = self.active_page.children.iter().find_map(|c| {
+            if c.class_name == "BUTTON" && c.visible && c.enabled {
+                let r = PxRect {
+                    x: pr.x + c.rect.x,
+                    y: pr.y + c.rect.y,
+                    w: c.rect.w,
+                    h: c.rect.h,
+                };
+                if pt_in_rect(x, y, r) {
+                    return Some(c.control_id as u16);
+                }
+            }
+            None
+        });
+        if let Some(cid) = clicked {
+            self.wm_command(cid)
+        } else {
+            false
         }
     }
 
@@ -3485,10 +3799,20 @@ impl Win10TaskMgrRecomp {
                     false
                 }
             }
+            WM_MOUSEMOVE => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                self.handle_mouse_move(x, y)
+            }
             WM_LBUTTONDOWN => {
                 let x = (lparam & 0xFFFF) as i16 as i32;
                 let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 self.handle_left_click(x, y)
+            }
+            WM_LBUTTONUP => {
+                let was = self.resizing_col.is_some();
+                self.resizing_col = None;
+                was
             }
             WM_KEYDOWN => self.handle_key_down(wparam),
             WM_CLOSE => self.wm_command(IDM_EXIT),
@@ -3559,28 +3883,18 @@ impl Win10TaskMgrRecomp {
             },
             [0xF0, 0xF0, 0xF0, 0xFF],
         );
-        let mut tx = 4;
-        for tab in Win10TaskMgrTab::ALL {
+        for (tab, tab_rect) in self.tab_rects() {
             let label = tab.title();
-            let tab_w = (label.len() as i32 * 6 + 16).max(56);
             let active = tab == self.active_tab;
+            let hovered = !active && self.hovered_tab == Some(tab);
             let fill = if active {
                 [0xFF, 0xFF, 0xFF, 0xFF]
+            } else if hovered {
+                [0xE5, 0xF1, 0xFB, 0xFF]
             } else {
                 [0xF0, 0xF0, 0xF0, 0xFF]
             };
-            blit_fill(
-                &mut frame,
-                w,
-                h,
-                PxRect {
-                    x: tx,
-                    y: 24,
-                    w: tab_w,
-                    h: 22,
-                },
-                fill,
-            );
+            blit_fill(&mut frame, w, h, tab_rect, fill);
             if active {
                 // Win10 blue top accent line on active tab
                 blit_fill(
@@ -3588,9 +3902,9 @@ impl Win10TaskMgrRecomp {
                     w,
                     h,
                     PxRect {
-                        x: tx,
-                        y: 24,
-                        w: tab_w,
+                        x: tab_rect.x,
+                        y: tab_rect.y,
+                        w: tab_rect.w,
                         h: 2,
                     },
                     [0x00, 0x78, 0xD7, 0xFF],
@@ -3599,14 +3913,13 @@ impl Win10TaskMgrRecomp {
             draw_text_rgba32(
                 &mut frame,
                 w,
-                tx + 8,
-                30,
+                tab_rect.x + 8,
+                tab_rect.y + 6,
                 label,
                 [0x00, 0x00, 0x00, 0xFF],
                 TextStyle::regular(11.0),
-                (tx + tab_w - 4).min(width as i32),
+                (tab_rect.x + tab_rect.w - 4).min(width as i32),
             );
-            tx += tab_w + 2;
         }
 
         // Composite active child dialog page
@@ -3690,41 +4003,16 @@ impl Win10TaskMgrRecomp {
 
     fn render_processes_heatmap(&self, buf: &mut [u8], w: usize, h: usize, pr: PxRect) {
         let (tot_cpu, tot_mem, tot_disk, tot_net, tot_gpu) = self.aggregate_totals();
+        let cols = self.process_column_rects(pr);
         let hdr_y = pr.y + 6;
-        let col_w = 58;
-        let right_x = (pr.x + pr.w - 10).max(pr.x + 160);
-        let arrow = if self.sort_ascending { " ^" } else { " v" };
-        let name_label = if self.sort_column == Win10ProcessSortColumn::Name {
-            format!("Name{arrow}")
-        } else {
-            "Name".to_string()
-        };
-        let cols = [
-            (
-                right_x - col_w * 5,
-                Win10ProcessSortColumn::Cpu,
-                format!("{tot_cpu}% CPU"),
-            ),
-            (
-                right_x - col_w * 4,
-                Win10ProcessSortColumn::Memory,
-                format!("{tot_mem}% Mem"),
-            ),
-            (
-                right_x - col_w * 3,
-                Win10ProcessSortColumn::Disk,
-                format!("{tot_disk}% Disk"),
-            ),
-            (
-                right_x - col_w * 2,
-                Win10ProcessSortColumn::Network,
-                format!("{tot_net}% Net"),
-            ),
-            (
-                right_x - col_w,
-                Win10ProcessSortColumn::Gpu,
-                format!("{tot_gpu}% GPU"),
-            ),
+        let labels = [
+            "Name".to_string(),
+            "Status".to_string(),
+            format!("{tot_cpu}% CPU"),
+            format!("{tot_mem}% Mem"),
+            format!("{tot_disk}% Disk"),
+            format!("{tot_net}% Net"),
+            format!("{tot_gpu}% GPU"),
         ];
         blit_fill(
             buf,
@@ -3738,32 +4026,50 @@ impl Win10TaskMgrRecomp {
             },
             [0xF7, 0xF7, 0xF7, 0xFF],
         );
-        draw_text_rgba32(
-            buf,
-            w,
-            pr.x + 12,
-            hdr_y + 6,
-            &name_label,
-            [0x22, 0x22, 0x22, 0xFF],
-            TextStyle::regular(11.0),
-            right_x - col_w * 5,
-        );
-        for (cx, col_kind, label) in &cols {
-            let hdr_text = if self.sort_column == *col_kind {
-                format!("{label}{arrow}")
-            } else {
-                label.clone()
-            };
+        for (idx, &(kind, cr)) in cols.iter().enumerate() {
+            let is_sorted = self.sort_column == kind;
+            let is_hovered = self.hovered_col == Some(idx);
+            if is_sorted {
+                blit_fill(buf, w, h, cr, [0xEE, 0xF4, 0xFB, 0xFF]);
+            } else if is_hovered {
+                blit_fill(buf, w, h, cr, [0xE8, 0xF0, 0xFA, 0xFF]);
+            }
+            if idx > 0 {
+                blit_fill(
+                    buf,
+                    w,
+                    h,
+                    PxRect {
+                        x: cr.x,
+                        y: cr.y + 3,
+                        w: 1,
+                        h: (cr.h - 6).max(1),
+                    },
+                    [0xD5, 0xD5, 0xD5, 0xFF],
+                );
+            }
+            let text_max = (cr.x + cr.w - if is_sorted { 14 } else { 3 }).max(cr.x + 4);
             draw_text_rgba32(
                 buf,
                 w,
-                *cx + 4,
+                cr.x + 4,
                 hdr_y + 6,
-                &hdr_text,
+                &labels[idx],
                 [0x22, 0x22, 0x22, 0xFF],
-                TextStyle::regular(10.0),
-                *cx + col_w - 2,
+                TextStyle::regular(if idx == 0 { 11.0 } else { 10.0 }),
+                text_max,
             );
+            if is_sorted && cr.w >= 18 {
+                draw_sort_chevron(
+                    buf,
+                    w,
+                    h,
+                    cr.x + cr.w - 8,
+                    cr.y + cr.h / 2,
+                    !self.sort_ascending,
+                    [0x22, 0x22, 0x22, 0xFF],
+                );
+            }
         }
 
         let mut ry = hdr_y + 26;
@@ -3771,8 +4077,12 @@ impl Win10TaskMgrRecomp {
             if ry + 20 > pr.y + pr.h - 26 {
                 break;
             }
-            let row_bg = if Some(idx) == self.selected_process_index {
+            let sel = Some(idx) == self.selected_process_index;
+            let hov = !sel && self.hovered_row == Some(idx);
+            let row_bg = if sel {
                 [0xCC, 0xE8, 0xFF, 0xFF]
+            } else if hov {
+                [0xF0, 0xF6, 0xFC, 0xFF]
             } else {
                 [0xFF, 0xFF, 0xFF, 0xFF]
             };
@@ -3788,58 +4098,73 @@ impl Win10TaskMgrRecomp {
                 },
                 row_bg,
             );
+            let name_r = cols[0].1;
             draw_text_rgba32(
                 buf,
                 w,
-                pr.x + 14,
+                name_r.x + 8,
                 ry + 4,
                 &p.name,
                 [0x00, 0x00, 0x00, 0xFF],
                 TextStyle::regular(11.0),
-                (right_x - col_w * 5 - 4).max(pr.x + 40),
+                (name_r.x + name_r.w - 4).max(name_r.x + 12),
+            );
+            let status_r = cols[1].1;
+            let status_txt = if p.status.is_empty() { "Running" } else { &p.status };
+            draw_text_rgba32(
+                buf,
+                w,
+                status_r.x + 4,
+                ry + 4,
+                status_txt,
+                [0x44, 0x44, 0x44, 0xFF],
+                TextStyle::regular(10.0),
+                (status_r.x + status_r.w - 2).max(status_r.x + 6),
             );
 
             let heat_cells = [
-                (right_x - col_w * 5, p.cpu_pct, format!("{}%", p.cpu_pct)),
+                (cols[2].1, p.cpu_pct, format!("{}%", p.cpu_pct)),
                 (
-                    right_x - col_w * 4,
+                    cols[3].1,
                     ((p.mem_mb / 8).min(100)) as u8,
                     format!("{} MB", p.mem_mb),
                 ),
                 (
-                    right_x - col_w * 3,
+                    cols[4].1,
                     (p.disk_mb_s * 10.0).min(100.0) as u8,
                     format!("{:.1} MB/s", p.disk_mb_s),
                 ),
                 (
-                    right_x - col_w * 2,
+                    cols[5].1,
                     (p.net_mbps * 4.0).min(100.0) as u8,
                     format!("{:.1} Mbps", p.net_mbps),
                 ),
-                (right_x - col_w, p.gpu_pct, format!("{}%", p.gpu_pct)),
+                (cols[6].1, p.gpu_pct, format!("{}%", p.gpu_pct)),
             ];
-            for (cx, pct, text) in heat_cells {
-                blit_fill(
-                    buf,
-                    w,
-                    h,
-                    PxRect {
-                        x: cx,
-                        y: ry,
-                        w: col_w - 1,
-                        h: 19,
-                    },
-                    heatmap_color(pct),
-                );
+            for (cr, pct, text) in heat_cells {
+                if !sel {
+                    blit_fill(
+                        buf,
+                        w,
+                        h,
+                        PxRect {
+                            x: cr.x,
+                            y: ry,
+                            w: (cr.w - 1).max(1),
+                            h: 19,
+                        },
+                        heatmap_color(pct),
+                    );
+                }
                 draw_text_rgba32(
                     buf,
                     w,
-                    cx + 4,
+                    cr.x + 4,
                     ry + 4,
                     &text,
                     [0x00, 0x00, 0x00, 0xFF],
                     TextStyle::regular(10.0),
-                    cx + col_w - 2,
+                    (cr.x + cr.w - 2).max(cr.x + 6),
                 );
             }
             ry += 21;
@@ -3938,6 +4263,28 @@ impl Win10TaskMgrRecomp {
             );
             sy += 46;
         }
+    }
+}
+
+fn pt_in_rect(x: i32, y: i32, r: PxRect) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+fn draw_sort_chevron(buf: &mut [u8], w: usize, h: usize, cx: i32, cy: i32, desc: bool, col: [u8; 4]) {
+    for row in 0..4 {
+        let span = if desc { 3 - row } else { row };
+        blit_fill(
+            buf,
+            w,
+            h,
+            PxRect {
+                x: cx - span,
+                y: cy - 2 + row,
+                w: span * 2 + 1,
+                h: 1,
+            },
+            col,
+        );
     }
 }
 
@@ -4223,5 +4570,52 @@ mod tests {
         assert_eq!(mgr.perf_devices[0].history.len(), (cpu_len_before + 4).min(60));
         let perf_after = mgr.render_rgba32(720, 540);
         assert_ne!(perf_before, perf_after, "WM_TIMER must update Win10 performance graph frame");
+    }
+
+    #[test]
+    fn win10_fewer_details_click_status_sort_column_resize_and_narrow_reflow() {
+        let mut mgr = Win10TaskMgrRecomp::new();
+        mgr.size_child_page(720, 540);
+
+        // Click Status column header to sort by Status.
+        let pr = mgr.tab_display_rect;
+        let cols = mgr.process_column_rects(pr);
+        let status_r = cols[1].1;
+        let lp_status =
+            (((status_r.y + 8) as u32) << 16) | ((status_r.x + status_r.w / 2) as u32 & 0xFFFF);
+        assert!(mgr.dispatch_message(WM_LBUTTONDOWN, 1, lp_status));
+        assert_eq!(mgr.sort_column, Win10ProcessSortColumn::Status);
+
+        // Resize Status column and verify narrow viewport reflow stays non-overlapping.
+        assert_eq!(mgr.resize_column(0, 90), 90);
+        mgr.size_child_page(340, 280);
+        let narrow_cols = mgr.process_column_rects(mgr.tab_display_rect);
+        for pair in narrow_cols.windows(2) {
+            assert_eq!(pair[0].1.x + pair[0].1.w, pair[1].1.x);
+        }
+
+        // Click Fewer details button -> enters simple view, then click More details -> returns.
+        mgr.size_child_page(720, 540);
+        let toggle = mgr
+            .main_dialog
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_DETAILS_TOGGLE)
+            .unwrap()
+            .rect;
+        let lp_toggle = (((toggle.y + 8) as u32) << 16) | ((toggle.x + 12) as u32 & 0xFFFF);
+        assert!(mgr.dispatch_message(WM_LBUTTONDOWN, 1, lp_toggle));
+        assert!(mgr.fewer_details);
+
+        let more = mgr
+            .main_dialog
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_DETAILS_TOGGLE)
+            .unwrap()
+            .rect;
+        let lp_more = (((more.y + 8) as u32) << 16) | ((more.x + 12) as u32 & 0xFFFF);
+        assert!(mgr.dispatch_message(WM_LBUTTONDOWN, 1, lp_more));
+        assert!(!mgr.fewer_details);
     }
 }

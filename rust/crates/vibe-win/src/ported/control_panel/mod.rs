@@ -407,6 +407,58 @@ pub fn recomp_app_id_for_applet(cpl_file: &str, applet_id: &str) -> RecompAppId 
     }
 }
 
+/// Structured `Shell32::Control_RunDLLW` / `CPlApplet` invocation payload.
+///
+/// PORT-REF: control.exe:shell32/control1.c:Control_RunDLLW
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlRunDllInvocation {
+    pub cpl_file: &'static str,
+    pub applet_id: &'static str,
+    pub title: &'static str,
+    pub command_line: String,
+    pub cpl_message: &'static str,
+}
+
+/// Normalize a Control Panel target token into a canonical Windows `.cpl` filename.
+pub fn canonical_cpl_file(cpl_file: &str, applet_id: &str) -> &'static str {
+    let cpl = cpl_file.trim().to_ascii_lowercase();
+    let id = applet_id.trim().to_ascii_lowercase();
+    match cpl.as_str() {
+        "sysdm.cpl" | "hdwwiz.cpl" | "ports.cpl" | "joy.cpl" => "sysdm.cpl",
+        "ncpa.cpl" | "netcpl.cpl" | "telephon.cpl" => "ncpa.cpl",
+        "mmsys.cpl" => "mmsys.cpl",
+        "appwiz.cpl" => "appwiz.cpl",
+        "nusrmgr.cpl" => "nusrmgr.cpl",
+        "desk.cpl" | "themes.cpl" | "colorcpl.exe" | "taskbar" => "desk.cpl",
+        "timedate.cpl" => "timedate.cpl",
+        "access.cpl" => "access.cpl",
+        "powercfg.cpl" => "powercfg.cpl",
+        "firewall.cpl" | "wscui.cpl" => "firewall.cpl",
+        "intl.cpl" => "intl.cpl",
+        "main.cpl" => "main.cpl",
+        "inetcpl.cpl" => "inetcpl.cpl",
+        "wuaucpl.cpl" => "wuaucpl.cpl",
+        "admin" | "srvmgr.cpl" | "services.msc" => "sysdm.cpl",
+        _ => match id.as_str() {
+            "sysdm" | "devmgr" | "admin" => "sysdm.cpl",
+            "ncpa" | "network" => "ncpa.cpl",
+            "mmsys" | "sounds" => "mmsys.cpl",
+            "appwiz" => "appwiz.cpl",
+            "nusrmgr" | "users" | "passwords" => "nusrmgr.cpl",
+            "desk" | "themes" | "taskbar" => "desk.cpl",
+            "timedate" => "timedate.cpl",
+            "access" => "access.cpl",
+            "powercfg" => "powercfg.cpl",
+            "firewall" | "wscui" => "firewall.cpl",
+            "intl" => "intl.cpl",
+            "main" | "mouse" | "keyboard" | "printers" | "fonts" => "main.cpl",
+            "inetcpl" => "inetcpl.cpl",
+            "wuaucpl" => "wuaucpl.cpl",
+            _ => "sysdm.cpl",
+        },
+    }
+}
+
 /// Action returned by `ControlPanelState::handle_click` and `handle_double_click`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlPanelAction {
@@ -467,6 +519,53 @@ impl ControlPanelAction {
                 ..
             } => Some(recomp_app_id_for_applet(cpl_file, applet_id)),
             Self::OpenExternal(_) => self.launch_target().map(ControlPanelLaunchTarget::fallback_recomp_app_id),
+            Self::None | Self::SwitchView(_) | Self::EnterCategory(_) | Self::BackToHome => None,
+        }
+    }
+
+    /// Returns the `Shell32::Control_RunDLLW` / `CPlApplet` invocation for this action, if any.
+    pub fn control_run_dll_invocation(&self) -> Option<ControlRunDllInvocation> {
+        match self {
+            Self::OpenCpl {
+                cpl_file,
+                applet_id,
+                title,
+                task_args,
+            } => {
+                let canonical = canonical_cpl_file(cpl_file, applet_id);
+                let arg_str = task_args.unwrap_or(canonical);
+                Some(ControlRunDllInvocation {
+                    cpl_file: canonical,
+                    applet_id,
+                    title,
+                    command_line: format!("rundll32.exe shell32.dll,Control_RunDLL {arg_str}"),
+                    cpl_message: "CPL_DBLCLK",
+                })
+            }
+            Self::OpenExternal(label) => {
+                let lower = label.to_ascii_lowercase();
+                let (cpl_file, applet_id) = if lower.contains("update") {
+                    ("wuaucpl.cpl", "wuaucpl")
+                } else if lower.contains("display")
+                    || lower.contains("theme")
+                    || lower.contains("personaliz")
+                {
+                    ("desk.cpl", "desk")
+                } else if lower.contains("printer") {
+                    ("main.cpl", "printers")
+                } else if lower.contains("network") {
+                    ("ncpa.cpl", "ncpa")
+                } else {
+                    ("sysdm.cpl", "sysdm")
+                };
+                Some(ControlRunDllInvocation {
+                    cpl_file,
+                    applet_id,
+                    title: label,
+                    command_line: format!("rundll32.exe shell32.dll,Control_RunDLL {cpl_file}"),
+                    cpl_message: "CPL_DBLCLK",
+                })
+            }
             Self::None | Self::SwitchView(_) | Self::EnterCategory(_) | Self::BackToHome => None,
         }
     }
@@ -725,6 +824,105 @@ impl ControlPanelState {
         };
         let app_id = recomp_app_id_for_applet(spec.cpl_file, spec.id);
         Some((action, app_id))
+    }
+
+    /// Resolve the primary `Control_RunDLLW` `.cpl` invocation for a category header index.
+    pub fn category_primary_cpl(&self, category_index: usize) -> Option<ControlRunDllInvocation> {
+        if self.edition.is_xp() {
+            let cat = XP_CATEGORIES.get(category_index)?;
+            let task = cat.tasks.first()?;
+            let cpl_file = canonical_cpl_file(task.cpl_file, task.applet_id);
+            Some(ControlRunDllInvocation {
+                cpl_file,
+                applet_id: task.applet_id,
+                title: cat.title,
+                command_line: format!(
+                    "rundll32.exe shell32.dll,Control_RunDLL {}",
+                    task.task_args.unwrap_or(cpl_file)
+                ),
+                cpl_message: "CPL_DBLCLK",
+            })
+        } else {
+            let cat = MODERN_CATEGORIES.get(category_index)?;
+            let task = cat.tasks.first()?;
+            let cpl_file = canonical_cpl_file(task.cpl_file, task.applet_id);
+            Some(ControlRunDllInvocation {
+                cpl_file,
+                applet_id: task.applet_id,
+                title: cat.title,
+                command_line: format!(
+                    "rundll32.exe shell32.dll,Control_RunDLL {}",
+                    task.task_args.unwrap_or(cpl_file)
+                ),
+                cpl_message: "CPL_DBLCLK",
+            })
+        }
+    }
+
+    /// Dispatch a `Shell32::Control_RunDLLW` command line (e.g. `sysdm.cpl`, `desk.cpl,@0,0`).
+    ///
+    /// PORT-REF: control.exe:shell32/control1.c:Control_RunDLLW
+    pub fn dispatch_control_run_dll(&mut self, command_line: &str) -> Option<ControlPanelAction> {
+        let trimmed = command_line.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        // Extract the `.cpl` token from forms like `sysdm.cpl`, `desk.cpl,@0,0`,
+        // `control.exe ncpa.cpl`, or `rundll32.exe shell32.dll,Control_RunDLL appwiz.cpl`.
+        let token = trimmed
+            .split_whitespace()
+            .rev()
+            .find(|part| part.to_ascii_lowercase().contains(".cpl"))
+            .unwrap_or(trimmed);
+        let cpl_name = token.split(',').next().unwrap_or(token).trim();
+        let needle = cpl_name.to_ascii_lowercase();
+        if let Some(spec) = applets_for_edition(self.edition)
+            .iter()
+            .find(|a| a.cpl_file.eq_ignore_ascii_case(&needle))
+        {
+            self.view_menu_open = false;
+            self.selected_applet = Some(spec.id.to_string());
+            return Some(ControlPanelAction::OpenCpl {
+                cpl_file: spec.cpl_file,
+                applet_id: spec.id,
+                title: spec.name,
+                task_args: None,
+            });
+        }
+        // Fallback across all canonical modern/XP category tasks if the edition catalog uses an alias.
+        for cat in MODERN_CATEGORIES {
+            if let Some(task) = cat
+                .tasks
+                .iter()
+                .find(|t| t.cpl_file.eq_ignore_ascii_case(&needle))
+            {
+                self.view_menu_open = false;
+                self.selected_applet = Some(task.applet_id.to_string());
+                return Some(ControlPanelAction::OpenCpl {
+                    cpl_file: task.cpl_file,
+                    applet_id: task.applet_id,
+                    title: task.title,
+                    task_args: task.task_args,
+                });
+            }
+        }
+        for cat in XP_CATEGORIES {
+            if let Some(task) = cat
+                .tasks
+                .iter()
+                .find(|t| t.cpl_file.eq_ignore_ascii_case(&needle))
+            {
+                self.view_menu_open = false;
+                self.selected_applet = Some(task.applet_id.to_string());
+                return Some(ControlPanelAction::OpenCpl {
+                    cpl_file: task.cpl_file,
+                    applet_id: task.applet_id,
+                    title: task.title,
+                    task_args: task.task_args,
+                });
+            }
+        }
+        None
     }
 
     /// Process a Win32 virtual-key press (`WM_KEYDOWN`) for keyboard navigation and activation.
@@ -1876,5 +2074,276 @@ mod tests {
                 panic!("expected ModernCategoryHome for Win10");
             }
         }
+    }
+
+    #[test]
+    fn all_modern_and_xp_categories_and_sublinks_dispatch_real_cpl_targets() {
+        let vp = Rect::new(0, 0, 900, 720);
+
+        // 1. All 8 modern categories + every sublink on Win10
+        let mut modern = ControlPanelState::new(ControlPanelEdition::Win10);
+        let layout = modern.layout(vp);
+        let categories = match layout.body {
+            ControlPanelBodyLayout::ModernCategoryHome { categories, .. } => categories,
+            _ => panic!("expected ModernCategoryHome"),
+        };
+        assert_eq!(categories.len(), 8);
+
+        let mut seen_cpls = std::collections::BTreeSet::new();
+        for cat in &categories {
+            // Category header has a primary Control_RunDLLW .cpl invocation and enters detail view on click.
+            let primary = modern
+                .category_primary_cpl(cat.category_index)
+                .expect("every modern category must resolve a primary .cpl");
+            assert!(
+                primary.cpl_file.ends_with(".cpl"),
+                "category '{}' primary target '{}' must end with .cpl",
+                cat.title,
+                primary.cpl_file
+            );
+            seen_cpls.insert(primary.cpl_file);
+
+            // Click every sublink in this category and verify real OpenCpl + Control_RunDLLW dispatch.
+            for task in &cat.tasks {
+                let mut probe = ControlPanelState::new(ControlPanelEdition::Win10);
+                let action = probe.handle_click(
+                    vp,
+                    task.rect.x + 6,
+                    task.rect.y + task.rect.h / 2,
+                );
+                assert!(
+                    matches!(action, ControlPanelAction::OpenCpl { .. }),
+                    "modern sublink '{}' must dispatch OpenCpl, got {:?}",
+                    task.title,
+                    action
+                );
+                let inv = action
+                    .control_run_dll_invocation()
+                    .expect("OpenCpl must produce Control_RunDLLW invocation");
+                assert!(inv.cpl_file.ends_with(".cpl"));
+                assert_eq!(inv.cpl_message, "CPL_DBLCLK");
+                assert!(inv.command_line.contains("Control_RunDLL"));
+                seen_cpls.insert(inv.cpl_file);
+            }
+
+            // Clicking the category header enters category detail view.
+            let mut cat_state = ControlPanelState::new(ControlPanelEdition::Win10);
+            let act = cat_state.handle_click(
+                vp,
+                cat.title_rect.x + 8,
+                cat.title_rect.y + cat.title_rect.h / 2,
+            );
+            assert_eq!(act, ControlPanelAction::EnterCategory(cat.category_index));
+        }
+
+        // Verify all 12 core .cpl targets are covered across modern categories and Control_RunDLLW dispatch.
+        let required_cpls = [
+            "sysdm.cpl",
+            "ncpa.cpl",
+            "mmsys.cpl",
+            "appwiz.cpl",
+            "nusrmgr.cpl",
+            "desk.cpl",
+            "timedate.cpl",
+            "access.cpl",
+            "powercfg.cpl",
+            "firewall.cpl",
+            "intl.cpl",
+            "main.cpl",
+        ];
+        for cpl in required_cpls {
+            assert!(
+                seen_cpls.contains(cpl),
+                "expected modern category sublinks to dispatch '{}', got {:?}",
+                cpl,
+                seen_cpls
+            );
+            let dispatched = modern
+                .dispatch_control_run_dll(&format!("rundll32.exe shell32.dll,Control_RunDLL {cpl}"))
+                .unwrap_or_else(|| panic!("dispatch_control_run_dll failed for {cpl}"));
+            let inv = dispatched
+                .control_run_dll_invocation()
+                .expect("Control_RunDLLW invocation");
+            assert_eq!(inv.cpl_file, cpl);
+        }
+
+        // 2. All 10 WinXP categories + every sublink inside each category detail view
+        let xp = ControlPanelState::new(ControlPanelEdition::WinXp);
+        let xp_layout = xp.layout(vp);
+        let xp_cats = match xp_layout.body {
+            ControlPanelBodyLayout::XpCategoryHome { categories, .. } => categories,
+            _ => panic!("expected XpCategoryHome"),
+        };
+        assert_eq!(xp_cats.len(), 10);
+        for cat in &xp_cats {
+            let primary = xp
+                .category_primary_cpl(cat.category_index)
+                .expect("every XP category must resolve a primary .cpl");
+            assert!(primary.cpl_file.ends_with(".cpl"));
+
+            let mut detail_state = ControlPanelState::new(ControlPanelEdition::WinXp);
+            let enter = detail_state.handle_click(
+                vp,
+                cat.cell_rect.x + 12,
+                cat.cell_rect.y + 12,
+            );
+            assert_eq!(enter, ControlPanelAction::EnterCategory(cat.category_index));
+
+            let detail_layout = detail_state.layout(vp);
+            let tasks = match detail_layout.body {
+                ControlPanelBodyLayout::XpCategoryDetail { detail, .. } => detail.tasks,
+                _ => panic!("expected XpCategoryDetail"),
+            };
+            assert!(!tasks.is_empty(), "XP category '{}' must have clickable tasks", cat.title);
+            for task in &tasks {
+                let act = detail_state.handle_click(
+                    vp,
+                    task.rect.x + 6,
+                    task.rect.y + task.rect.h / 2,
+                );
+                assert!(
+                    matches!(act, ControlPanelAction::OpenCpl { .. }),
+                    "XP task '{}' must dispatch OpenCpl, got {:?}",
+                    task.title,
+                    act
+                );
+                let inv = act.control_run_dll_invocation().expect("Control_RunDLLW");
+                assert!(inv.cpl_file.ends_with(".cpl"));
+            }
+        }
+    }
+
+    #[test]
+    fn view_by_dropdown_switches_modes_and_hover_underlines_render() {
+        let vp = Rect::new(0, 0, 820, 620);
+        let mut state = ControlPanelState::new(ControlPanelEdition::Win11);
+        assert_eq!(state.view_mode, ControlPanelViewMode::ModernCategory);
+
+        // Hover a category header and verify underline: true draw call + distinct RGBA32 pixels.
+        let home_layout = state.layout(vp);
+        let (first_cat_title, first_task_rect, view_btn) = match home_layout.body {
+            ControlPanelBodyLayout::ModernCategoryHome {
+                header, categories, ..
+            } => (
+                categories[0].title_rect,
+                categories[0].tasks[0].rect,
+                header.view_by_button_rect,
+            ),
+            _ => panic!("expected ModernCategoryHome"),
+        };
+
+        let unhovered_buf = render_control_panel_rgba32(&state, vp.w as u32, vp.h as u32);
+
+        state.handle_mouse_move(vp, first_cat_title.x + 10, first_cat_title.y + 8);
+        let cat_calls = emit_draw_calls(&state, vp);
+        assert!(
+            cat_calls.iter().any(|c| matches!(
+                c,
+                DrawCall::Text { text, underline: true, .. } if text == "System and Security"
+            )),
+            "hovered modern category header must emit underline: true"
+        );
+        let hovered_cat_buf = render_control_panel_rgba32(&state, vp.w as u32, vp.h as u32);
+        assert_ne!(
+            unhovered_buf, hovered_cat_buf,
+            "hover underline on category header must change rendered RGBA32 pixels"
+        );
+
+        // Hover a sublink and verify underline: true draw call.
+        state.handle_mouse_move(vp, first_task_rect.x + 10, first_task_rect.y + 6);
+        let task_calls = emit_draw_calls(&state, vp);
+        assert!(
+            task_calls
+                .iter()
+                .any(|c| matches!(c, DrawCall::Text { underline: true, .. })),
+            "hovered modern sublink must emit underline: true"
+        );
+
+        // Click View by dropdown -> select Large icons -> select Small icons -> back to Category.
+        let toggle = state.handle_click(vp, view_btn.x + 8, view_btn.y + 8);
+        assert_eq!(toggle, ControlPanelAction::None);
+        assert!(state.view_menu_open);
+
+        let open_layout = state.layout(vp);
+        let large_rect = match open_layout.body {
+            ControlPanelBodyLayout::ModernCategoryHome { header, .. } => header
+                .view_menu_options
+                .iter()
+                .find(|o| o.mode == ControlPanelViewMode::ModernLargeIcons)
+                .expect("Large icons option")
+                .rect,
+            _ => panic!("expected ModernCategoryHome with open menu"),
+        };
+        let sw_large = state.handle_click(vp, large_rect.x + 8, large_rect.y + 8);
+        assert_eq!(
+            sw_large,
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ModernLargeIcons)
+        );
+        assert_eq!(state.view_mode, ControlPanelViewMode::ModernLargeIcons);
+        assert!(!state.view_menu_open);
+
+        // Open View by again in Large icons view and switch to Small icons.
+        let large_layout = state.layout(vp);
+        let large_btn = match large_layout.body {
+            ControlPanelBodyLayout::ModernIconGrid { header, cells, .. } => {
+                assert!(!cells.is_empty());
+                header.view_by_button_rect
+            }
+            _ => panic!("expected ModernIconGrid for Large icons"),
+        };
+        state.handle_click(vp, large_btn.x + 8, large_btn.y + 8);
+        assert!(state.view_menu_open);
+        let small_rect = match state.layout(vp).body {
+            ControlPanelBodyLayout::ModernIconGrid { header, .. } => header
+                .view_menu_options
+                .iter()
+                .find(|o| o.mode == ControlPanelViewMode::ModernSmallIcons)
+                .expect("Small icons option")
+                .rect,
+            _ => panic!("expected ModernIconGrid with open menu"),
+        };
+        let sw_small = state.handle_click(vp, small_rect.x + 8, small_rect.y + 8);
+        assert_eq!(
+            sw_small,
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ModernSmallIcons)
+        );
+        assert_eq!(state.view_mode, ControlPanelViewMode::ModernSmallIcons);
+
+        // Switch back to Category view.
+        let small_btn = match state.layout(vp).body {
+            ControlPanelBodyLayout::ModernIconGrid { header, .. } => header.view_by_button_rect,
+            _ => panic!("expected ModernIconGrid for Small icons"),
+        };
+        state.handle_click(vp, small_btn.x + 8, small_btn.y + 8);
+        let cat_rect = match state.layout(vp).body {
+            ControlPanelBodyLayout::ModernIconGrid { header, .. } => header
+                .view_menu_options
+                .iter()
+                .find(|o| o.mode == ControlPanelViewMode::ModernCategory)
+                .expect("Category option")
+                .rect,
+            _ => panic!("expected ModernIconGrid with open menu"),
+        };
+        let sw_cat = state.handle_click(vp, cat_rect.x + 8, cat_rect.y + 8);
+        assert_eq!(
+            sw_cat,
+            ControlPanelAction::SwitchView(ControlPanelViewMode::ModernCategory)
+        );
+        assert_eq!(state.view_mode, ControlPanelViewMode::ModernCategory);
+
+        // Verify XP category hover underline as well.
+        let mut xp = ControlPanelState::new(ControlPanelEdition::WinXp);
+        let xp_cat_rect = match xp.layout(vp).body {
+            ControlPanelBodyLayout::XpCategoryHome { categories, .. } => categories[0].cell_rect,
+            _ => panic!("expected XpCategoryHome"),
+        };
+        xp.handle_mouse_move(vp, xp_cat_rect.x + 12, xp_cat_rect.y + 12);
+        let xp_calls = emit_draw_calls(&xp, vp);
+        assert!(
+            xp_calls
+                .iter()
+                .any(|c| matches!(c, DrawCall::Text { underline: true, .. })),
+            "hovered XP category must emit underline: true"
+        );
     }
 }

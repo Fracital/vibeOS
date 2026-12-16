@@ -7,9 +7,9 @@
 use super::applets::icon_asset_path;
 use super::icons::draw_control_panel_icon;
 use super::layout::{
-    compute_layout, ControlPanelBodyLayout, ModernHeaderLayout, XpCommonTasksPane,
+    compute_layout, ControlPanelBodyLayout, HitTarget, ModernHeaderLayout, XpCommonTasksPane,
 };
-use super::{ControlPanelEdition, ControlPanelState, Rect, Rgba};
+use super::{ControlPanelEdition, ControlPanelState, ControlPanelViewMode, Rect, Rgba};
 
 /// Semantic vector icon stem for each of the 10 Windows XP Control Panel categories.
 fn xp_category_vector_stem(category_index: usize, fallback: &'static str) -> &'static str {
@@ -126,7 +126,30 @@ pub const COLOR_MODERN_BORDER: Rgba = Rgba::from_hex(0xABADB3);
 pub const COLOR_MODERN_SELECTION: Rgba = Rgba::from_hex(0xCCE8FF);
 pub const COLOR_MODERN_SELECTION_BORDER: Rgba = Rgba::from_hex(0x99D1FF);
 
-fn emit_xp_tasks_pane(calls: &mut Vec<DrawCall>, pane: &XpCommonTasksPane) {
+fn is_task_hovered(hovered: Option<&HitTarget>, cpl_file: &str, applet_id: &str, title: &str) -> bool {
+    matches!(
+        hovered,
+        Some(HitTarget::CategoryTask {
+            cpl_file: h_cpl,
+            applet_id: h_id,
+            title: h_title,
+            ..
+        }) if *h_cpl == cpl_file && *h_id == applet_id && *h_title == title
+    )
+}
+
+fn is_applet_hovered(hovered: Option<&HitTarget>, applet_id: &str) -> bool {
+    matches!(
+        hovered,
+        Some(HitTarget::Applet { applet_id: h_id, .. }) if *h_id == applet_id
+    )
+}
+
+fn emit_xp_tasks_pane(
+    calls: &mut Vec<DrawCall>,
+    pane: &XpCommonTasksPane,
+    hovered: Option<&HitTarget>,
+) {
     calls.push(DrawCall::VerticalGradient {
         rect: pane.pane_rect,
         top: COLOR_XP_PANE_TOP,
@@ -170,13 +193,14 @@ fn emit_xp_tasks_pane(calls: &mut Vec<DrawCall>, pane: &XpCommonTasksPane) {
             thickness: 1,
         });
         for link in &card.links {
+            let link_hovered = hovered == Some(&link.target);
             calls.push(DrawCall::Text {
                 rect: link.rect,
                 text: link.label.to_string(),
                 color: COLOR_XP_LINK,
                 font_size: 11,
                 bold: false,
-                underline: false,
+                underline: link_hovered,
                 align: TextAlign::Left,
             });
         }
@@ -186,7 +210,9 @@ fn emit_xp_tasks_pane(calls: &mut Vec<DrawCall>, pane: &XpCommonTasksPane) {
 fn emit_modern_header(
     calls: &mut Vec<DrawCall>,
     edition: ControlPanelEdition,
+    current_view_mode: ControlPanelViewMode,
     header: &ModernHeaderLayout,
+    hovered: Option<&HitTarget>,
 ) {
     calls.push(DrawCall::FillRect {
         rect: header.header_rect,
@@ -200,13 +226,14 @@ fn emit_modern_header(
     };
 
     if let Some(back_rect) = header.back_link_rect {
+        let back_hovered = matches!(hovered, Some(HitTarget::BackToHome));
         calls.push(DrawCall::Text {
             rect: back_rect,
             text: "Control Panel Home".to_string(),
             color: COLOR_MODERN_TASK_BLUE,
             font_size: 11,
             bold: false,
-            underline: false,
+            underline: back_hovered,
             align: TextAlign::Left,
         });
     }
@@ -231,13 +258,22 @@ fn emit_modern_header(
         align: TextAlign::Right,
     });
 
+    let btn_hovered = matches!(hovered, Some(HitTarget::ToggleViewDropdown));
     calls.push(DrawCall::FillRect {
         rect: header.view_by_button_rect,
-        color: Rgba::from_hex(0xF5F5F5),
+        color: if btn_hovered || header.view_menu_rect.is_some() {
+            COLOR_MODERN_SELECTION
+        } else {
+            Rgba::from_hex(0xF5F5F5)
+        },
     });
     calls.push(DrawCall::StrokeRect {
         rect: header.view_by_button_rect,
-        color: COLOR_MODERN_BORDER,
+        color: if btn_hovered || header.view_menu_rect.is_some() {
+            COLOR_MODERN_SELECTION_BORDER
+        } else {
+            COLOR_MODERN_BORDER
+        },
         thickness: 1,
     });
     calls.push(DrawCall::Text {
@@ -266,12 +302,20 @@ fn emit_modern_header(
             thickness: 1,
         });
         for opt in &header.view_menu_options {
+            let opt_hovered = matches!(hovered, Some(HitTarget::SwitchView(m)) if *m == opt.mode);
+            let opt_active = opt.mode == current_view_mode;
+            if opt_hovered {
+                calls.push(DrawCall::FillRect {
+                    rect: Rect::new(opt.rect.x + 1, opt.rect.y, opt.rect.w - 2, opt.rect.h),
+                    color: COLOR_MODERN_SELECTION,
+                });
+            }
             calls.push(DrawCall::Text {
                 rect: Rect::new(opt.rect.x + 8, opt.rect.y + 4, opt.rect.w - 12, 16),
                 text: opt.label.to_string(),
                 color: COLOR_BLACK,
                 font_size: 11,
-                bold: false,
+                bold: opt_active,
                 underline: false,
                 align: TextAlign::Left,
             });
@@ -286,6 +330,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
     let layout = compute_layout(state, viewport);
     let mut calls = Vec::new();
     let edition = state.edition;
+    let hovered = state.hovered_hit.as_ref();
 
     calls.push(DrawCall::FillRect {
         rect: viewport,
@@ -299,7 +344,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
             cells,
         } => {
             if let Some(pane) = tasks_pane {
-                emit_xp_tasks_pane(&mut calls, pane);
+                emit_xp_tasks_pane(&mut calls, pane, hovered);
             }
             calls.push(DrawCall::FillRect {
                 rect: *list_rect,
@@ -338,7 +383,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
             rows,
         } => {
             if let Some(pane) = tasks_pane {
-                emit_xp_tasks_pane(&mut calls, pane);
+                emit_xp_tasks_pane(&mut calls, pane, hovered);
             }
             calls.push(DrawCall::FillRect {
                 rect: *list_rect,
@@ -423,7 +468,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
             directive_text,
             categories,
         } => {
-            emit_xp_tasks_pane(&mut calls, tasks_pane);
+            emit_xp_tasks_pane(&mut calls, tasks_pane, hovered);
             calls.push(DrawCall::FillRect {
                 rect: *content_rect,
                 color: COLOR_WHITE,
@@ -438,6 +483,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                 align: TextAlign::Left,
             });
             for cat in categories {
+                let cat_hovered = matches!(hovered, Some(HitTarget::Category(idx)) if *idx == cat.category_index);
                 calls.push(DrawCall::Icon {
                     rect: cat.icon_rect,
                     path: icon_asset_path(edition, cat.icon_stem, 32),
@@ -450,7 +496,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                     color: COLOR_XP_LINK,
                     font_size: 12,
                     bold: true,
-                    underline: false,
+                    underline: cat_hovered,
                     align: TextAlign::Left,
                 });
             }
@@ -461,7 +507,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
             content_rect,
             detail,
         } => {
-            emit_xp_tasks_pane(&mut calls, tasks_pane);
+            emit_xp_tasks_pane(&mut calls, tasks_pane, hovered);
             calls.push(DrawCall::FillRect {
                 rect: *content_rect,
                 color: COLOR_WHITE,
@@ -502,13 +548,14 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                 align: TextAlign::Left,
             });
             for task in &detail.tasks {
+                let task_hovered = is_task_hovered(hovered, task.cpl_file, task.applet_id, task.title);
                 calls.push(DrawCall::Text {
                     rect: task.rect,
                     text: task.title.to_string(),
                     color: COLOR_XP_LINK,
                     font_size: 11,
                     bold: false,
-                    underline: false,
+                    underline: task_hovered,
                     align: TextAlign::Left,
                 });
             }
@@ -524,6 +571,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
             });
             for app in &detail.applets {
                 let selected = state.selected_applet.as_deref() == Some(app.applet_id);
+                let app_hovered = is_applet_hovered(hovered, app.applet_id);
                 if selected {
                     calls.push(DrawCall::FillRect {
                         rect: app.cell_rect,
@@ -542,7 +590,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                     color: COLOR_XP_LINK,
                     font_size: 11,
                     bold: false,
-                    underline: false,
+                    underline: app_hovered,
                     align: TextAlign::Left,
                 });
             }
@@ -558,6 +606,7 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                 color: COLOR_WHITE,
             });
             for cat in categories {
+                let cat_hovered = matches!(hovered, Some(HitTarget::Category(idx)) if *idx == cat.category_index);
                 calls.push(DrawCall::Icon {
                     rect: cat.icon_rect,
                     path: icon_asset_path(edition, cat.icon_stem, 32),
@@ -570,22 +619,23 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                     color: COLOR_MODERN_CATEGORY_GREEN,
                     font_size: 14,
                     bold: false,
-                    underline: false,
+                    underline: cat_hovered,
                     align: TextAlign::Left,
                 });
                 for task in &cat.tasks {
+                    let task_hovered = is_task_hovered(hovered, task.cpl_file, task.applet_id, task.title);
                     calls.push(DrawCall::Text {
                         rect: task.rect,
                         text: task.title.to_string(),
                         color: COLOR_MODERN_TASK_BLUE,
                         font_size: 11,
                         bold: false,
-                        underline: false,
+                        underline: task_hovered,
                         align: TextAlign::Left,
                     });
                 }
             }
-            emit_modern_header(&mut calls, edition, header);
+            emit_modern_header(&mut calls, edition, state.view_mode, header, hovered);
         }
 
         ControlPanelBodyLayout::ModernCategoryDetail {
@@ -613,19 +663,21 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                 align: TextAlign::Left,
             });
             for task in &detail.tasks {
+                let task_hovered = is_task_hovered(hovered, task.cpl_file, task.applet_id, task.title);
                 calls.push(DrawCall::Text {
                     rect: task.rect,
                     text: task.title.to_string(),
                     color: COLOR_MODERN_TASK_BLUE,
                     font_size: 11,
                     bold: false,
-                    underline: false,
+                    underline: task_hovered,
                     align: TextAlign::Left,
                 });
             }
             for app in &detail.applets {
                 let selected = state.selected_applet.as_deref() == Some(app.applet_id);
-                if selected {
+                let app_hovered = is_applet_hovered(hovered, app.applet_id);
+                if selected || app_hovered {
                     calls.push(DrawCall::FillRect {
                         rect: app.cell_rect,
                         color: COLOR_MODERN_SELECTION,
@@ -648,11 +700,11 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                     color: COLOR_MODERN_CATEGORY_GREEN,
                     font_size: 12,
                     bold: false,
-                    underline: false,
+                    underline: app_hovered,
                     align: TextAlign::Left,
                 });
             }
-            emit_modern_header(&mut calls, edition, header);
+            emit_modern_header(&mut calls, edition, state.view_mode, header, hovered);
         }
 
         ControlPanelBodyLayout::ModernIconGrid {
@@ -667,7 +719,8 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
             });
             for cell in cells {
                 let selected = state.selected_applet.as_deref() == Some(cell.applet_id);
-                if selected {
+                let cell_hovered = is_applet_hovered(hovered, cell.applet_id);
+                if selected || cell_hovered {
                     calls.push(DrawCall::FillRect {
                         rect: cell.cell_rect,
                         color: COLOR_MODERN_SELECTION,
@@ -690,11 +743,11 @@ pub fn emit_draw_calls(state: &ControlPanelState, viewport: Rect) -> Vec<DrawCal
                     color: COLOR_BLACK,
                     font_size: 11,
                     bold: false,
-                    underline: false,
+                    underline: cell_hovered,
                     align: TextAlign::Left,
                 });
             }
-            emit_modern_header(&mut calls, edition, header);
+            emit_modern_header(&mut calls, edition, state.view_mode, header, hovered);
         }
     }
 
@@ -769,8 +822,8 @@ pub fn render_control_panel_rgba32(
                 color,
                 font_size,
                 bold,
+                underline,
                 align,
-                ..
             } => {
                 draw_text_in_rect(
                     &mut buf,
@@ -781,6 +834,7 @@ pub fn render_control_panel_rgba32(
                     *color,
                     *font_size,
                     *bold,
+                    *underline,
                     *align,
                 );
             }
@@ -926,12 +980,13 @@ fn wrap_text_lines(
 fn draw_text_in_rect(
     buf: &mut [u8],
     w: usize,
-    _h: usize,
+    h: usize,
     rect: Rect,
     text: &str,
     color: Rgba,
     font_size: u16,
     bold: bool,
+    underline: bool,
     align: TextAlign,
 ) {
     if rect.is_empty() || text.is_empty() {
@@ -965,6 +1020,13 @@ fn draw_text_in_rect(
             style,
             rect.right(),
         );
+        if underline {
+            let ux1 = (cx + total_w).min(rect.right()) - 1;
+            let uy = (cy + font_size as i32).min(rect.bottom() - 1);
+            if ux1 >= cx {
+                draw_line(buf, w, h, cx, uy, ux1, uy, color);
+            }
+        }
         return;
     }
 
@@ -991,5 +1053,12 @@ fn draw_text_in_rect(
             style,
             rect.right(),
         );
+        if underline {
+            let ux1 = (cx + lw).min(rect.right()) - 1;
+            let uy = (cy + font_size as i32).min(rect.bottom() - 1);
+            if ux1 >= cx {
+                draw_line(buf, w, h, cx, uy, ux1, uy, color);
+            }
+        }
     }
 }

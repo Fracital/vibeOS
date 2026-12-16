@@ -10,6 +10,10 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ported::edition_app_variants::{
+    calc_variants::{draw_hamburger_icon_aa, draw_history_icon_aa},
+    Rect as VariantRect,
+};
 use crate::ported::text_render::{
     draw_text_rgba32, has_host_text_renderer, measure_text_px, TextStyle,
 };
@@ -696,6 +700,7 @@ pub const UWP_CALC_ACCELERATORS: &[RecompAccel] = &[
     RecompAccel { virt: FVIRTKEY | FCONTROL, key: b'Q' as u16, cmd: IDC_MMINUS as u16 },
     RecompAccel { virt: FVIRTKEY | FCONTROL, key: b'R' as u16, cmd: IDC_MR as u16 },
     RecompAccel { virt: FVIRTKEY | FCONTROL, key: b'L' as u16, cmd: IDC_MC as u16 },
+    RecompAccel { virt: FVIRTKEY | FALT, key: 0x26, cmd: IDM_TOGGLE_KEEP_ON_TOP as u16 }, // Alt+Up
     RecompAccel { virt: FVIRTKEY, key: 0x1B, cmd: IDC_CLEAR as u16 }, // VK_ESCAPE
     RecompAccel { virt: FVIRTKEY, key: 0x2E, cmd: IDC_CE as u16 }, // VK_DELETE
     RecompAccel { virt: FVIRTKEY, key: 0x08, cmd: IDC_BACKSPACE as u16 }, // VK_BACK
@@ -1452,6 +1457,9 @@ pub struct Win10UwpCalcRecomp {
     pub clipboard: String,
     pub second_fn: bool,
     pub focused_control: Option<u32>,
+    pub hovered_control: Option<u32>,
+    pub pressed_control: Option<u32>,
+    pub hovered_side_row: Option<usize>,
     pub prog_bit_keypad: bool,
     pub nav_selected_index: usize,
     pub conv_edit_bottom: bool,
@@ -1503,6 +1511,9 @@ impl Win10UwpCalcRecomp {
             clipboard: String::new(),
             second_fn: false,
             focused_control: None,
+            hovered_control: None,
+            pressed_control: None,
+            hovered_side_row: None,
             prog_bit_keypad: false,
             nav_selected_index: UwpCalcMode::ALL
                 .iter()
@@ -1943,6 +1954,22 @@ impl Win10UwpCalcRecomp {
         if !ctrl && !alt && vk == 0x0D {
             return self.command(IDC_EQU);
         }
+        // Numpad digits and standard operator keys when no modal overlay is open.
+        if !ctrl && !alt && !self.about_open && !self.nav_pane_open {
+            let cmd = match vk {
+                0x60..=0x69 => Some(IDC_0 + (vk - 0x60) as u32), // VK_NUMPAD0..=VK_NUMPAD9
+                0x6A => Some(IDC_MUL),                            // VK_MULTIPLY
+                0x6B => Some(IDC_ADD),                            // VK_ADD
+                0x6D | 0xBD => Some(IDC_SUB),                     // VK_SUBTRACT / VK_OEM_MINUS
+                0x6E | 0xBE => Some(IDC_DECIMAL),                 // VK_DECIMAL / VK_OEM_PERIOD
+                0x6F | 0xBF => Some(IDC_DIV),                     // VK_DIVIDE / VK_OEM_2
+                0xBB => Some(IDC_EQU),                            // VK_OEM_PLUS
+                _ => None,
+            };
+            if let Some(id) = cmd {
+                return self.command(id);
+            }
+        }
         false
     }
 
@@ -2013,6 +2040,58 @@ impl Win10UwpCalcRecomp {
             }
         }
         self.tree.hit_test_control(x, y)
+    }
+
+    /// Updates hovered control and side-panel row state on pointer motion.
+    pub fn mouse_move(&mut self, x: i32, y: i32) -> Option<u32> {
+        let hit = self.hit_test(x, y);
+        self.hovered_control = hit;
+        self.hovered_side_row = None;
+        if self.side_panel_open && hit == Some(IDC_SIDE_LIST) {
+            let (_ox, oy) = self.side_origin_px();
+            if let Some(list_rect) = self
+                .side_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_SIDE_LIST)
+                .map(|c| c.rect)
+            {
+                let rel_y = y - oy - list_rect.y - 4;
+                if rel_y >= 0 {
+                    let row = (rel_y / 16) as usize;
+                    let count = match self.side_panel_tab {
+                        SidePanelTab::History => self.history_entries.len(),
+                        SidePanelTab::Memory => self.memory_slots.len(),
+                    };
+                    if row < count {
+                        self.hovered_side_row = Some(row);
+                    }
+                }
+            }
+        }
+        hit
+    }
+
+    /// Handles left mouse button press at client pixel `(x, y)` for pressed visual feedback.
+    pub fn mouse_down(&mut self, x: i32, y: i32) -> Option<u32> {
+        let hit = self.mouse_move(x, y);
+        self.pressed_control = hit;
+        hit
+    }
+
+    /// Handles left mouse button release at client pixel `(x, y)`.
+    /// Fires the control command only when released over the pressed control,
+    /// or light-dismisses an open overlay when clicking outside it.
+    pub fn mouse_up(&mut self, x: i32, y: i32) -> Option<u32> {
+        let prev = self.pressed_control.take();
+        let hit = self.mouse_move(x, y);
+        if prev.is_none() && hit.is_none() {
+            return self.click_at(x, y);
+        }
+        if prev == hit && hit.is_some() {
+            return self.click_at(x, y);
+        }
+        None
     }
 
     /// Clicks at client pixel `(x, y)` and dispatches the hit control command.
@@ -2395,6 +2474,25 @@ impl Win10UwpCalcRecomp {
     }
 
     fn handle_calc_command(&mut self, id: u32) -> bool {
+        if self.engine.error.is_some() {
+            match id {
+                IDC_0..=IDC_9 | IDC_A..=IDC_F | IDC_DECIMAL => {
+                    self.engine.clear_all();
+                    self.second_fn = false;
+                    self.pending_yroot = false;
+                }
+                IDC_BACKSPACE | IDC_CE | IDC_CLEAR => {
+                    self.engine.clear_all();
+                    self.second_fn = false;
+                    self.pending_yroot = false;
+                    return true;
+                }
+                IDC_MS | IDC_MPLUS | IDC_MMINUS => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
         match id {
             IDC_0..=IDC_9 => {
                 let d = (id - IDC_0) as u8;
@@ -2544,19 +2642,40 @@ impl Win10UwpCalcRecomp {
                     return true;
                 }
                 let prev_tape_len = self.engine.history_tape.len();
+                let repeat_info = if self.engine.pending_op.is_none() {
+                    self.engine.last_op.zip(self.engine.last_operand).map(|(op, rhs)| {
+                        (self.engine.display_text(), op.symbol(), rhs)
+                    })
+                } else {
+                    None
+                };
                 self.engine.equals();
                 if self.engine.error.is_none() {
+                    let result_text = self.engine.display_text();
+                    let value = self.engine.current_value();
                     let expr = if self.engine.history_tape.len() > prev_tape_len {
-                        self.engine
+                        let raw = self
+                            .engine
                             .history_tape
                             .last()
                             .cloned()
-                            .unwrap_or_else(|| format!("{} =", self.engine.display_text()))
+                            .unwrap_or_else(|| format!("{result_text} ="));
+                        let suffix = format!(" = {result_text}");
+                        if let Some(prefix) = raw.strip_suffix(&suffix) {
+                            format!("{prefix} =")
+                        } else if let Some((lhs, _)) = raw.rsplit_once(" = ") {
+                            format!("{lhs} =")
+                        } else {
+                            raw
+                        }
+                    } else if let Some((lhs_str, op_sym, rhs_val)) = repeat_info {
+                        let rhs_str = format_converter_number(rhs_val);
+                        let rep_expr = format!("{lhs_str} {op_sym} {rhs_str} =");
+                        self.engine.history_expr = rep_expr.clone();
+                        rep_expr
                     } else {
-                        format!("{} =", self.engine.display_text())
+                        format!("{result_text} =")
                     };
-                    let result_text = self.engine.display_text();
-                    let value = self.engine.current_value();
                     self.history_entries.insert(
                         0,
                         HistoryEntry {
@@ -2842,9 +2961,15 @@ impl Win10UwpCalcRecomp {
                     self.tree.set_dlg_item_text(IDC_OPENP, open_p);
                 }
                 let has_mem = !self.memory_slots.is_empty();
+                let in_error = self.engine.error.is_some();
                 for c in &mut self.tree.children {
                     match c.control_id {
                         IDC_MC | IDC_MR | IDC_MEM_FLYOUT => c.enabled = has_mem,
+                        IDC_MS | IDC_MPLUS | IDC_MMINUS => c.enabled = !in_error,
+                        IDC_HISTORY_TOGGLE => {
+                            c.checked =
+                                self.side_panel_open && self.side_panel_tab == SidePanelTab::History
+                        }
                         IDC_KEEP_ON_TOP => c.checked = self.keep_on_top,
                         IDC_SECOND_FN => c.checked = self.second_fn,
                         IDC_HYP => c.checked = self.engine.hyp,
@@ -3254,7 +3379,13 @@ impl Win10UwpCalcRecomp {
                 h: c.rect.h,
             };
             let tr = ThemeRect::new(r.x, r.y, r.w, r.h);
-            let state = control_state_for(c, self.focused_control);
+            let state = control_state_for(
+                c,
+                self.hovered_control,
+                self.pressed_control,
+                self.focused_control,
+            );
+            let press_shift = if state == ControlState::Pressed { 1 } else { 0 };
 
             match c.class_name {
                 "BUTTON" => {
@@ -3285,19 +3416,42 @@ impl Win10UwpCalcRecomp {
                             0,
                         );
                     } else if matches!(c.control_id, IDC_NAV_TOGGLE | IDC_NAV_CLOSE) {
-                        // Crisp 3-bar UWP Hamburger navigation icon.
-                        draw_theme_background_rgba32(
+                        // Crisp antialiased 3-bar UWP Hamburger navigation icon.
+                        let pill_bg = match state {
+                            ControlState::Pressed => Some([0xDA, 0xDA, 0xDA, 0xFF]),
+                            ControlState::Hot => Some([0xE6, 0xE6, 0xE6, 0xFF]),
+                            _ => None,
+                        };
+                        if let Some(bg) = pill_bg {
+                            fill_rect(buf, w, h, r, bg);
+                            draw_border(buf, w, h, r, pal.border);
+                        }
+                        draw_hamburger_icon_aa(
                             buf,
-                            w,
-                            h,
-                            self.theme_era,
-                            ThemePart::Button,
-                            state,
-                            tr,
-                            None,
-                            0,
+                            w as i32,
+                            h as i32,
+                            VariantRect::new(r.x + press_shift, r.y + press_shift, r.w, r.h),
+                            pal.control_text,
                         );
-                        draw_hamburger_icon(buf, w, h, r, pal.control_text);
+                    } else if c.control_id == IDC_HISTORY_TOGGLE {
+                        // Crisp antialiased History clock icon with active/hover/pressed feedback.
+                        let pill_bg = match state {
+                            ControlState::Pressed => Some([0xD4, 0xE0, 0xF0, 0xFF]),
+                            ControlState::Checked => Some([0xDE, 0xE8, 0xF5, 0xFF]),
+                            ControlState::Hot => Some([0xE6, 0xE6, 0xE6, 0xFF]),
+                            _ => None,
+                        };
+                        if let Some(bg) = pill_bg {
+                            fill_rect(buf, w, h, r, bg);
+                            draw_border(buf, w, h, r, pal.border);
+                        }
+                        draw_history_icon_aa(
+                            buf,
+                            w as i32,
+                            h as i32,
+                            VariantRect::new(r.x + press_shift, r.y + press_shift, r.w, r.h),
+                            pal.control_text,
+                        );
                     } else if c.control_id == IDC_EQU {
                         // Authentic Fluent / WinUI 3 #0067C0 accent '=' button.
                         let (fill, border) = match state {
@@ -3308,10 +3462,11 @@ impl Win10UwpCalcRecomp {
                         fill_rect(buf, w, h, r, fill);
                         draw_border(buf, w, h, r, border);
                         let eq_sz = if r.h >= 28 { 15.0 } else { 13.0 };
+                        let shifted = PxRect { x: r.x + press_shift, y: r.y + press_shift, w: r.w, h: r.h };
                         draw_centered_button_text(
                             buf,
                             w,
-                            r,
+                            shifted,
                             &c.text,
                             [0xFF, 0xFF, 0xFF, 0xFF],
                             TextStyle::bold(eq_sz),
@@ -3337,7 +3492,18 @@ impl Win10UwpCalcRecomp {
                         } else {
                             pal.disabled_text
                         };
-                        draw_centered_button_text(buf, w, r, &c.text, fg, TextStyle::regular(11.0));
+                        let shifted = PxRect { x: r.x + press_shift, y: r.y + press_shift, w: r.w, h: r.h };
+                        draw_centered_button_text(buf, w, shifted, &c.text, fg, TextStyle::regular(11.0));
+                        // Active memory indicator bar under M^ when memory has stored slots.
+                        if c.control_id == IDC_MEM_FLYOUT && !self.memory_slots.is_empty() {
+                            let ind = PxRect {
+                                x: r.x + (r.w / 4).max(2),
+                                y: r.y + r.h - 2,
+                                w: (r.w / 2).max(4),
+                                h: 2,
+                            };
+                            fill_rect(buf, w, h, ind, pal.accent);
+                        }
                     } else if is_overlay
                         && matches!(c.control_id, IDC_SIDE_TAB_HISTORY | IDC_SIDE_TAB_MEMORY)
                     {
@@ -3403,7 +3569,8 @@ impl Win10UwpCalcRecomp {
                         } else {
                             TextStyle::regular(if r.h >= 30 { 12.5 } else { 11.0 })
                         };
-                        draw_centered_button_text(buf, w, r, &c.text, fg, btn_style);
+                        let shifted = PxRect { x: r.x + press_shift, y: r.y + press_shift, w: r.w, h: r.h };
+                        draw_centered_button_text(buf, w, shifted, &c.text, fg, btn_style);
                         if c.checked {
                             let pill = PxRect { x: r.x + 2, y: r.y + 4, w: 3, h: (r.h - 8).max(2) };
                             fill_rect(buf, w, h, pill, pal.accent);
@@ -3498,9 +3665,18 @@ impl Win10UwpCalcRecomp {
                         0,
                     );
                     let mut line_y = r.y + 4;
-                    for line in c.text.lines() {
+                    for (row_idx, line) in c.text.lines().enumerate() {
                         if line_y + 14 > r.y + r.h {
                             break;
+                        }
+                        if c.control_id == IDC_SIDE_LIST && self.hovered_side_row == Some(row_idx) {
+                            fill_rect(
+                                buf,
+                                w,
+                                h,
+                                PxRect { x: r.x + 2, y: line_y - 1, w: (r.w - 4).max(1), h: 16 },
+                                [0xE4, 0xEC, 0xF7, 0xFF],
+                            );
                         }
                         draw_theme_text_rgba32(
                             buf,
@@ -3554,12 +3730,19 @@ impl Win10UwpCalcRecomp {
     }
 }
 
-fn control_state_for(c: &RecompHwnd, focused: Option<u32>) -> ControlState {
+fn control_state_for(
+    c: &RecompHwnd,
+    hovered: Option<u32>,
+    pressed: Option<u32>,
+    focused: Option<u32>,
+) -> ControlState {
     if !c.enabled {
         ControlState::Disabled
+    } else if pressed == Some(c.control_id) {
+        ControlState::Pressed
     } else if c.checked {
         ControlState::Checked
-    } else if focused == Some(c.control_id) {
+    } else if hovered == Some(c.control_id) || focused == Some(c.control_id) {
         ControlState::Hot
     } else {
         ControlState::Normal
@@ -3620,21 +3803,6 @@ fn group_decimal_str(s: &str) -> String {
         format!("-{grouped}")
     } else {
         grouped
-    }
-}
-
-fn draw_hamburger_icon(buf: &mut [u8], w: usize, h: usize, r: PxRect, col: [u8; 4]) {
-    let bar_w = (r.w - 10).clamp(8, 16);
-    let bx = r.x + (r.w - bar_w) / 2;
-    let cy = r.y + r.h / 2;
-    for dy in [-4, 0, 4] {
-        fill_rect(
-            buf,
-            w,
-            h,
-            PxRect { x: bx, y: cy + dy, w: bar_w, h: 1 },
-            col,
-        );
     }
 }
 
@@ -4613,5 +4781,131 @@ mod tests {
             changed_in_display > 40,
             "typing 12+34= must produce measurable RGBA32 pixel diffs in readout, got {changed_in_display}"
         );
+    }
+
+    #[test]
+    fn uwp_calc_history_toggle_repeated_equals_memory_numpad_divzero_and_hover_press() {
+        let mut calc = Win10UwpCalcRecomp::with_mode_and_theme(
+            UwpCalcMode::Standard,
+            ThemeEra::Win11WinUi3,
+        );
+
+        // 1. Numpad + operator input and repeated '=' evaluation with clean deduplicated history.
+        assert!(calc.handle_key_down(0x65, false, false)); // VK_NUMPAD5
+        assert!(calc.handle_key_down(0x6B, false, false)); // VK_ADD
+        assert!(calc.handle_key_down(0x63, false, false)); // VK_NUMPAD3
+        assert!(calc.handle_key_down(0x0D, false, false)); // VK_RETURN -> 8
+        assert_eq!(calc.display_text(), "8");
+        assert_eq!(calc.history().len(), 1);
+        assert_eq!(calc.history()[0].expression, "5 + 3 =");
+        assert_eq!(calc.history()[0].result_text, "8");
+
+        // Repeated '=' -> 11, then 14, with accurate repeat expression.
+        assert!(calc.handle_key_down(0x0D, false, false));
+        assert_eq!(calc.display_text(), "11");
+        assert_eq!(calc.history()[0].expression, "8 + 3 =");
+        assert_eq!(calc.history()[0].result_text, "11");
+
+        assert!(calc.handle_key_down(0x0D, false, false));
+        assert_eq!(calc.display_text(), "14");
+        assert_eq!(calc.history()[0].expression, "11 + 3 =");
+        assert_eq!(calc.history()[0].result_text, "14");
+
+        // History toggle button opens/closes flyout and clicking entry recalls value.
+        assert!(!calc.side_panel_open);
+        assert!(calc.command(IDC_HISTORY_TOGGLE));
+        assert!(calc.side_panel_open);
+        assert_eq!(calc.side_panel_tab, SidePanelTab::History);
+        let side_list = calc
+            .side_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_SIDE_LIST)
+            .unwrap();
+        assert!(side_list.text.contains("11 + 3 = 14"));
+        assert!(!side_list.text.contains("14 14"));
+
+        // Click row 2 ("5 + 3 = 8") to recall 8 and close flyout.
+        let (ox, oy) = calc.side_origin_px();
+        let row2_x = ox + side_list.rect.x + 12;
+        let row2_y = oy + side_list.rect.y + 4 + 2 * 16 + 4;
+        assert_eq!(calc.mouse_move(row2_x, row2_y), Some(IDC_SIDE_LIST));
+        assert_eq!(calc.hovered_side_row, Some(2));
+        assert_eq!(calc.click_at(row2_x, row2_y), Some(IDC_SIDE_LIST));
+        assert!(!calc.side_panel_open);
+        assert_eq!(calc.display_text(), "8");
+
+        // Toggle open then toggle closed via IDC_HISTORY_TOGGLE.
+        assert!(calc.command(IDC_HISTORY_TOGGLE));
+        assert!(calc.side_panel_open);
+        assert!(calc.command(IDC_HISTORY_TOGGLE));
+        assert!(!calc.side_panel_open);
+
+        // 2. Memory ops (MS, M+, M-, MR, MC) + Memory flyout + enabled state.
+        let mc_enabled = |c: &Win10UwpCalcRecomp| {
+            c.tree.children.iter().find(|h| h.control_id == IDC_MC).unwrap().enabled
+        };
+        assert!(!mc_enabled(&calc));
+        assert!(calc.command(IDC_MS)); // [8]
+        assert!(mc_enabled(&calc));
+        assert!(calc.command(IDC_CLEAR));
+        assert!(calc.handle_key_down(0x62, false, false)); // 2
+        assert!(calc.command(IDC_MPLUS)); // [10]
+        assert!(calc.command(IDC_CLEAR));
+        assert!(calc.handle_key_down(0x64, false, false)); // 4
+        assert!(calc.command(IDC_MMINUS)); // [6]
+        assert!(calc.command(IDC_MEM_FLYOUT));
+        assert!(calc.side_panel_open);
+        assert_eq!(calc.side_panel_tab, SidePanelTab::Memory);
+        assert!(calc.command(IDC_MEM_FLYOUT));
+        assert!(!calc.side_panel_open);
+        assert!(calc.command(IDC_CLEAR));
+        assert!(calc.command(IDC_MR));
+        assert_eq!(calc.display_text(), "6");
+        assert!(calc.command(IDC_MC));
+        assert!(!mc_enabled(&calc));
+
+        // 3. Divide by zero error handling and recovery, plus memory guard during error.
+        assert!(calc.command(IDC_CLEAR));
+        assert!(calc.handle_key_down(0x69, false, false)); // 9
+        assert!(calc.handle_key_down(0x6F, false, false)); // VK_DIVIDE
+        assert!(calc.handle_key_down(0x60, false, false)); // 0
+        assert!(calc.handle_key_down(0x0D, false, false)); // =
+        assert_eq!(calc.display_text(), "Cannot divide by zero.");
+        assert!(calc.command(IDC_MS)); // ignored in error state
+        assert!(calc.memory_slots().is_empty());
+        // Typing a digit clears error cleanly and starts a fresh number.
+        assert!(calc.handle_key_down(0x67, false, false)); // 7
+        assert_eq!(calc.display_text(), "7");
+
+        // 4. Button hover and pressed visual feedback produce distinct RGBA32 pixels.
+        let eq_rect = calc
+            .tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_EQU)
+            .unwrap()
+            .rect;
+        let eq_cx = eq_rect.x + eq_rect.w / 2;
+        let eq_cy = eq_rect.y + eq_rect.h / 2;
+        let (_, _, normal_px) = calc.render_rgba32();
+        assert_eq!(calc.mouse_move(eq_cx, eq_cy), Some(IDC_EQU));
+        let (_, _, hover_px) = calc.render_rgba32();
+        assert_eq!(calc.mouse_down(eq_cx, eq_cy), Some(IDC_EQU));
+        let (_, _, press_px) = calc.render_rgba32();
+        assert_ne!(normal_px, hover_px, "hover must change button pixels");
+        assert_ne!(hover_px, press_px, "pressed must change button pixels");
+        assert_eq!(calc.mouse_up(eq_cx, eq_cy), Some(IDC_EQU));
+
+        // 5. Hamburger navigation switches to Scientific and Programmer cleanly.
+        assert!(calc.command(IDC_NAV_TOGGLE));
+        assert!(calc.nav_pane_open);
+        assert!(calc.command(IDC_NAV_SCIENTIFIC));
+        assert_eq!(calc.mode(), UwpCalcMode::Scientific);
+        assert!(!calc.nav_pane_open);
+        assert!(calc.command(IDC_NAV_TOGGLE));
+        assert!(calc.command(IDC_NAV_PROGRAMMER));
+        assert_eq!(calc.mode(), UwpCalcMode::Programmer);
+        assert!(!calc.nav_pane_open);
     }
 }
