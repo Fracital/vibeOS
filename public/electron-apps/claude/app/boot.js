@@ -322,6 +322,98 @@
     return '';
   }
 
+  // Persistent localStorage-backed settings stores for Claude Desktop preload namespaces.
+  function readLocalJson(key, fallback) {
+    try {
+      var raw = window.localStorage && window.localStorage.getItem(key);
+      if (!raw) return fallback;
+      var parsed = JSON.parse(raw);
+      return parsed !== null && parsed !== undefined ? parsed : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeLocalJson(key, value) {
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(key, JSON.stringify(value));
+      }
+    } catch (_) {}
+  }
+
+  function applyClaudeAppearance(prefs) {
+    if (!prefs || typeof prefs !== 'object') return;
+    try {
+      var theme = prefs.theme || prefs.colorMode || prefs.appearance;
+      if (typeof theme === 'string') {
+        var resolved = theme;
+        if (theme === 'system') {
+          resolved =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+              ? 'light'
+              : 'dark';
+        }
+        if (resolved === 'light' || resolved === 'dark') {
+          document.cookie = 'CH-prefers-color-scheme=' + resolved + '; path=/';
+          if (document.documentElement) {
+            document.documentElement.setAttribute('data-theme', resolved);
+            document.documentElement.setAttribute('data-mode', resolved);
+            document.documentElement.classList.toggle('dark', resolved === 'dark');
+            document.documentElement.classList.toggle('light', resolved === 'light');
+          }
+        }
+      }
+      var font = prefs.font || prefs.fontFamily || prefs.userFont;
+      if (typeof font === 'string' && document.documentElement) {
+        document.documentElement.setAttribute('data-claude-font', font);
+      }
+    } catch (_) {}
+  }
+
+  var appConfigStore = readLocalJson('vibeos.claude.appConfig.v1', {
+    isMenuBarEnabled: true,
+    isQuickEntryEnabled: true,
+    launchAtLogin: false,
+    quickEntryShortcut: '',
+    developerMode: false,
+    notificationsEnabled: true,
+    soundEffectsEnabled: true,
+    artifactsEnabled: true,
+    codeExecutionEnabled: true,
+  });
+  var appConfigListeners = new Set();
+
+  var appPrefsStore = readLocalJson('vibeos.claude.appPreferences.v1', {
+    theme: 'dark',
+    colorMode: 'dark',
+    font: 'default',
+    notificationsEnabled: true,
+    artifactsEnabled: true,
+    codeExecutionEnabled: true,
+    privacyMode: 'default',
+  });
+  var appPrefsListeners = new Set();
+  applyClaudeAppearance(appPrefsStore);
+
+  var mcpServersStore = readLocalJson('vibeos.claude.mcpServers.v1', [
+    { id: 'local-shell', name: 'Local Shell', enabled: true, status: 'connected' },
+    { id: 'filesystem', name: 'Filesystem', enabled: true, status: 'connected' },
+    { id: 'web-browser', name: 'Web Search & Fetch', enabled: true, status: 'connected' },
+  ]);
+  var mcpListeners = new Set();
+
+  var extensionsStore = readLocalJson('vibeos.claude.extensions.v1', []);
+  var extensionsListeners = new Set();
+
+  function notifySet(listeners, payload) {
+    listeners.forEach(function (cb) {
+      try {
+        cb(payload);
+      } catch (_) {}
+    });
+  }
+
   // Expose `claude.settings` preload namespaces consumed by ion-dist.
   var existingClaudeSettings = window['claude.settings'] || {};
   window['claude.settings'] = Object.assign(
@@ -355,34 +447,120 @@
         },
       },
       AppConfig: {
-        get: function () { return Promise.resolve({}); },
-        set: function () { return Promise.resolve(); },
-        getConfig: function () { return Promise.resolve({}); },
-        onChange: function () { return function () {}; },
+        get: function (key) {
+          if (typeof key === 'string') return Promise.resolve(appConfigStore[key]);
+          return Promise.resolve(Object.assign({}, appConfigStore));
+        },
+        set: function (keyOrObj, val) {
+          if (typeof keyOrObj === 'string') {
+            appConfigStore[keyOrObj] = val;
+          } else if (keyOrObj && typeof keyOrObj === 'object') {
+            Object.assign(appConfigStore, keyOrObj);
+          }
+          writeLocalJson('vibeos.claude.appConfig.v1', appConfigStore);
+          applyClaudeAppearance(appConfigStore);
+          notifySet(appConfigListeners, Object.assign({}, appConfigStore));
+          return Promise.resolve(Object.assign({}, appConfigStore));
+        },
+        getConfig: function () {
+          return Promise.resolve(Object.assign({}, appConfigStore));
+        },
+        onChange: function (cb) {
+          if (typeof cb === 'function') {
+            appConfigListeners.add(cb);
+            return function () { appConfigListeners.delete(cb); };
+          }
+          return function () {};
+        },
       },
       AppPreferences: {
-        get: function () { return Promise.resolve({}); },
-        set: function () { return Promise.resolve(); },
-        onChange: function () { return function () {}; },
+        get: function (key) {
+          if (typeof key === 'string') return Promise.resolve(appPrefsStore[key]);
+          return Promise.resolve(Object.assign({}, appPrefsStore));
+        },
+        set: function (keyOrObj, val) {
+          if (typeof keyOrObj === 'string') {
+            appPrefsStore[keyOrObj] = val;
+          } else if (keyOrObj && typeof keyOrObj === 'object') {
+            Object.assign(appPrefsStore, keyOrObj);
+          }
+          writeLocalJson('vibeos.claude.appPreferences.v1', appPrefsStore);
+          applyClaudeAppearance(appPrefsStore);
+          notifySet(appPrefsListeners, Object.assign({}, appPrefsStore));
+          return Promise.resolve(Object.assign({}, appPrefsStore));
+        },
+        onChange: function (cb) {
+          if (typeof cb === 'function') {
+            appPrefsListeners.add(cb);
+            return function () { appPrefsListeners.delete(cb); };
+          }
+          return function () {};
+        },
       },
       FilePickers: {
         getPathForFile: getPathForFile,
       },
       MCP: {
-        getServers: function () { return Promise.resolve([]); },
-        onServersChanged: function () { return function () {}; },
+        getServers: function () {
+          return Promise.resolve(mcpServersStore.slice());
+        },
+        setServers: function (next) {
+          if (Array.isArray(next)) {
+            mcpServersStore = next.slice();
+            writeLocalJson('vibeos.claude.mcpServers.v1', mcpServersStore);
+            notifySet(mcpListeners, mcpServersStore.slice());
+          }
+          return Promise.resolve(mcpServersStore.slice());
+        },
+        onServersChanged: function (cb) {
+          if (typeof cb === 'function') {
+            mcpListeners.add(cb);
+            return function () { mcpListeners.delete(cb); };
+          }
+          return function () {};
+        },
       },
       Extensions: {
-        getExtensions: function () { return Promise.resolve([]); },
-        onExtensionsChanged: function () { return function () {}; },
+        getExtensions: function () {
+          return Promise.resolve(extensionsStore.slice());
+        },
+        setExtensionEnabled: function (id, enabled) {
+          extensionsStore = extensionsStore.map(function (ext) {
+            return ext && ext.id === id ? Object.assign({}, ext, { enabled: Boolean(enabled) }) : ext;
+          });
+          writeLocalJson('vibeos.claude.extensions.v1', extensionsStore);
+          notifySet(extensionsListeners, extensionsStore.slice());
+          return Promise.resolve(extensionsStore.slice());
+        },
+        onExtensionsChanged: function (cb) {
+          if (typeof cb === 'function') {
+            extensionsListeners.add(cb);
+            return function () { extensionsListeners.delete(cb); };
+          }
+          return function () {};
+        },
       },
       Startup: {
-        getLaunchAtLogin: function () { return Promise.resolve(false); },
-        setLaunchAtLogin: function () { return Promise.resolve(); },
+        getLaunchAtLogin: function () {
+          return Promise.resolve(Boolean(appConfigStore.launchAtLogin));
+        },
+        setLaunchAtLogin: function (enabled) {
+          appConfigStore.launchAtLogin = Boolean(enabled);
+          writeLocalJson('vibeos.claude.appConfig.v1', appConfigStore);
+          notifySet(appConfigListeners, Object.assign({}, appConfigStore));
+          return Promise.resolve(appConfigStore.launchAtLogin);
+        },
       },
       GlobalShortcut: {
-        get: function () { return Promise.resolve(''); },
-        set: function () { return Promise.resolve(); },
+        get: function () {
+          return Promise.resolve(String(appConfigStore.quickEntryShortcut || ''));
+        },
+        set: function (shortcut) {
+          appConfigStore.quickEntryShortcut = String(shortcut || '');
+          writeLocalJson('vibeos.claude.appConfig.v1', appConfigStore);
+          notifySet(appConfigListeners, Object.assign({}, appConfigStore));
+          return Promise.resolve(appConfigStore.quickEntryShortcut);
+        },
       },
     },
     existingClaudeSettings

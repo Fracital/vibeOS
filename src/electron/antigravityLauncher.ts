@@ -23,7 +23,7 @@ const ANTIGRAVITY_INDEX_PATH = '/electron-apps/antigravity/app/index.html';
 const ANTIGRAVITY_ICON_PATH = '/electron-apps/antigravity/icon.png';
 const WORKSPACE_DIR = '/home/user';
 const WORKSPACE_URI = 'file:///home/user';
-const DEFAULT_PROJECT_ID = 'vibeos-workspace';
+const LEGACY_INVENTED_PROJECT_ID = 'vibeos-workspace';
 
 interface AntigravityWindowActions {
 	minimize: () => void;
@@ -50,7 +50,6 @@ interface AntigravityHostBridge {
 declare global {
 	interface Window {
 		__vibeosAntigravityHosts?: Map<string, AntigravityHostBridge>;
-		__vibeosAntigravityRpcLog?: Array<{ method: string; req: unknown; handled: boolean }>;
 	}
 }
 
@@ -82,8 +81,133 @@ interface CascadeSession {
 	lastModifiedTime: string;
 	status: string;
 	workspaceUri: string;
+	projectId: string;
+	annotations?: Record<string, unknown>;
 	steps: CascadeStep[];
 	messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+}
+
+const AGY_STORAGE_KEYS = {
+	projects: 'vibeos.antigravity.projects.v1',
+	appState: 'vibeos.antigravity.appState.v1',
+	userConfig: 'vibeos.antigravity.userConfig.v1',
+	cloudUserSettings: 'vibeos.antigravity.cloudUserSettings.v1',
+	permissionSettings: 'vibeos.antigravity.permissionSettings.v1',
+	plugins: 'vibeos.antigravity.plugins.v1',
+	mendelOverrides: 'vibeos.antigravity.mendelOverrides.v1',
+} as const;
+
+function readPersistedJson<T>(key: string, fallback: T): T {
+	try {
+		if (typeof globalThis.localStorage === 'undefined') return fallback;
+		const raw = globalThis.localStorage.getItem(key);
+		if (!raw) return fallback;
+		const parsed = JSON.parse(raw);
+		return parsed && typeof parsed === 'object' ? (parsed as T) : fallback;
+	} catch {
+		return fallback;
+	}
+}
+
+function writePersistedJson(key: string, value: unknown): void {
+	try {
+		if (typeof globalThis.localStorage === 'undefined') return;
+		globalThis.localStorage.setItem(key, JSON.stringify(value));
+	} catch {
+		// Ignore quota or private mode storage errors.
+	}
+}
+
+function deepMergeRecords(
+	base: Record<string, unknown>,
+	patch: Record<string, unknown>
+): Record<string, unknown> {
+	const out: Record<string, unknown> = { ...base };
+	for (const [k, v] of Object.entries(patch)) {
+		if (v === undefined) continue;
+		if (
+			v !== null &&
+			typeof v === 'object' &&
+			!Array.isArray(v) &&
+			out[k] !== null &&
+			typeof out[k] === 'object' &&
+			!Array.isArray(out[k])
+		) {
+			out[k] = deepMergeRecords(
+				out[k] as Record<string, unknown>,
+				v as Record<string, unknown>
+			);
+		} else {
+			out[k] = v;
+		}
+	}
+	return out;
+}
+
+function extractFolderUrisFromProject(project: Record<string, unknown>): string[] {
+	const out: string[] = [];
+	const collect = (resources: unknown): void => {
+		if (!Array.isArray(resources)) return;
+		for (const res of resources) {
+			if (!res || typeof res !== 'object') continue;
+			const rec = res as Record<string, unknown>;
+			if (typeof rec.folderUri === 'string' && rec.folderUri) {
+				out.push(rec.folderUri);
+			}
+			const gitFolder = rec.gitFolder as Record<string, unknown> | undefined;
+			if (gitFolder && typeof gitFolder.folderUri === 'string' && gitFolder.folderUri) {
+				out.push(gitFolder.folderUri);
+			}
+			const typ = rec.type as Record<string, unknown> | undefined;
+			if (typ && typ.case === 'folderUri' && typeof typ.value === 'string' && typ.value) {
+				out.push(typ.value);
+			} else if (
+				typ &&
+				typ.case === 'gitFolder' &&
+				typ.value &&
+				typeof (typ.value as Record<string, unknown>).folderUri === 'string'
+			) {
+				out.push(String((typ.value as Record<string, unknown>).folderUri));
+			}
+		}
+	};
+	const pr = project.projectResources as Record<string, unknown> | undefined;
+	collect(pr?.resources);
+	const envs = (project.environments as Record<string, unknown> | undefined)?.environments;
+	if (Array.isArray(envs)) {
+		for (const env of envs) {
+			if (env && typeof env === 'object') {
+				const er = (env as Record<string, unknown>).resources as Record<string, unknown> | undefined;
+				collect(er?.resources);
+			}
+		}
+	}
+	return out;
+}
+
+async function ensureProjectDirsAndFiles(
+	project: Record<string, unknown>,
+	files: unknown
+): Promise<void> {
+	const uris = extractFolderUrisFromProject(project);
+	const primaryDir = uris.length > 0 ? uriToFsPath(uris[0]) : WORKSPACE_DIR;
+	for (const uri of uris) {
+		const dir = uriToFsPath(uri);
+		await fsPromises.mkdir(dir, { recursive: true }).catch(() => {});
+	}
+	if (Array.isArray(files)) {
+		for (const f of files) {
+			if (!f || typeof f !== 'object') continue;
+			const rec = f as Record<string, unknown>;
+			const relPath = String(rec.path || rec.name || '').trim();
+			if (!relPath) continue;
+			const target = relPath.startsWith('/') ? relPath : `${primaryDir}/${relPath}`;
+			const parentDir = target.slice(0, target.lastIndexOf('/')) || WORKSPACE_DIR;
+			await fsPromises.mkdir(parentDir, { recursive: true }).catch(() => {});
+			const content = typeof rec.content === 'string' ? rec.content : '';
+			await fsPromises.writeFile(target, content, 'utf8').catch(() => {});
+		}
+	}
 }
 
 type StreamSink = (payload: Record<string, unknown>) => void;
@@ -642,15 +766,15 @@ function makePluginBadgeSvg(bg: string, label: string): string {
 
 const ANTIGRAVITY_CATALOG_PLUGINS: readonly AntigravityCatalogPlugin[] = [
 	{
-		id: 'vibeos-shell-fs',
+		id: 'local-shell-fs',
 		marketplace: 'antigravity',
-		displayName: 'vibeOS Shell & Filesystem',
-		description: 'Execute Linux shell commands and read, list, or edit files in /home/user directly from Agent chats.',
+		displayName: 'Shell & Filesystem',
+		description: 'Execute shell commands and read, list, or edit local files directly from Agent chats.',
 		logo: makePluginBadgeSvg('#2563EB', 'SH'),
-		author: { name: 'vibeOS' },
+		author: { name: 'Antigravity' },
 		version: '1.0.0',
-		repository: 'https://github.com/vibeos/vibeos-shell-fs',
-		tags: ['shell', 'filesystem', 'terminal', 'vibeos'],
+		repository: 'https://github.com/antigravity/shell-fs',
+		tags: ['shell', 'filesystem', 'terminal'],
 		category: 'developer-tools',
 		defaultInstalled: true,
 		isBuiltin: true,
@@ -772,7 +896,7 @@ const ANTIGRAVITY_MARKETPLACE_GROUPS = [
 		id: 'developer-tools',
 		displayName: 'Developer Tools',
 		description: 'Shell, GitHub, and browser debugging tools',
-		memberIds: ['vibeos-shell-fs', 'github', 'chrome-devtools'],
+		memberIds: ['local-shell-fs', 'github', 'chrome-devtools'],
 		nextPageToken: '',
 	},
 	{
@@ -800,13 +924,13 @@ const ANTIGRAVITY_MARKETPLACE_GROUPS = [
 
 const ANTIGRAVITY_MARKETPLACE_BUNDLES = [
 	{
-		id: 'vibeos-core-suite',
+		id: 'developer-core-suite',
 		marketplace: 'antigravity',
-		displayName: 'vibeOS Core Suite',
-		description: 'Essential local shell, GitHub, and Chrome DevTools plugins for vibeOS.',
-		logo: makePluginBadgeSvg('#4F46E5', 'VC'),
-		repository: 'https://github.com/vibeos/plugins',
-		memberIds: ['vibeos-shell-fs', 'github', 'chrome-devtools'],
+		displayName: 'Developer Core Suite',
+		description: 'Essential local shell, GitHub, and Chrome DevTools plugins.',
+		logo: makePluginBadgeSvg('#4F46E5', 'DC'),
+		repository: 'https://github.com/antigravity/plugins',
+		memberIds: ['local-shell-fs', 'github', 'chrome-devtools'],
 		memberCount: 3,
 	},
 	{
@@ -815,7 +939,7 @@ const ANTIGRAVITY_MARKETPLACE_BUNDLES = [
 		displayName: 'Full-Stack Cloud Kit',
 		description: 'Cloudflare Workers, PostgreSQL, Figma, and GitHub for full-stack apps.',
 		logo: makePluginBadgeSvg('#EA580C', 'FS'),
-		repository: 'https://github.com/vibeos/plugins',
+		repository: 'https://github.com/antigravity/plugins',
 		memberIds: ['cloudflare', 'postgres-sql', 'figma', 'github'],
 		memberCount: 4,
 	},
@@ -886,10 +1010,24 @@ function createLanguageServerBackend(
 	const oauthSinks = new Set<StreamSink>();
 	const mcpSinks = new Set<StreamSink>();
 	const pluginSinks = new Set<StreamSink>();
+	const persistedPlugins = readPersistedJson<{
+		installed?: string[];
+		disabled?: string[];
+	}>(AGY_STORAGE_KEYS.plugins, {});
 	const installedPluginIds = new Set<string>(
-		ANTIGRAVITY_CATALOG_PLUGINS.filter((p) => p.defaultInstalled).map((p) => p.id)
+		Array.isArray(persistedPlugins.installed)
+			? persistedPlugins.installed
+			: ANTIGRAVITY_CATALOG_PLUGINS.filter((p) => p.defaultInstalled).map((p) => p.id)
 	);
-	const disabledPluginIds = new Set<string>();
+	const disabledPluginIds = new Set<string>(
+		Array.isArray(persistedPlugins.disabled) ? persistedPlugins.disabled : []
+	);
+	const persistPluginsState = (): void => {
+		writePersistedJson(AGY_STORAGE_KEYS.plugins, {
+			installed: [...installedPluginIds],
+			disabled: [...disabledPluginIds],
+		});
+	};
 
 	function buildInstalledPluginsList() {
 		const out: Array<Record<string, unknown>> = [];
@@ -925,7 +1063,7 @@ function createLanguageServerBackend(
 		}
 	}
 
-	let jetboxAppState: Record<string, unknown> = {
+	const defaultAppState: Record<string, unknown> = {
 		postOnboarding: {
 			completedSteps: [
 				'POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME',
@@ -939,14 +1077,114 @@ function createLanguageServerBackend(
 		userConfigMigrated: true,
 		lastSelectedAgentModel: DEFAULT_MODEL_ENUM,
 	};
+	let jetboxAppState: Record<string, unknown> = deepMergeRecords(
+		defaultAppState,
+		readPersistedJson<Record<string, unknown>>(AGY_STORAGE_KEYS.appState, {})
+	);
 
-	let cloudUserSettings: Record<string, unknown> = {
-		telemetryEnabled: false,
-		userDataCollectionForceDisabled: true,
-		marketingEmailsEnabled: false,
-		consumerTermsAccepted: true,
-		gcpTermsAccepted: true,
-	};
+	let jetboxUserConfig: Record<string, unknown> = readPersistedJson<Record<string, unknown>>(
+		AGY_STORAGE_KEYS.userConfig,
+		{
+			userSettings: {},
+			plugins: {},
+		}
+	);
+
+	let cloudUserSettings: Record<string, unknown> = deepMergeRecords(
+		{
+			telemetryEnabled: false,
+			userDataCollectionForceDisabled: true,
+			marketingEmailsEnabled: false,
+			consumerTermsAccepted: true,
+			gcpTermsAccepted: true,
+		},
+		readPersistedJson<Record<string, unknown>>(AGY_STORAGE_KEYS.cloudUserSettings, {})
+	);
+
+	let permissionSettings: Record<string, unknown> = deepMergeRecords(
+		{
+			globalPreset: 'PERMISSION_PRESET_AUTO',
+			globalGrants: {},
+		},
+		readPersistedJson<Record<string, unknown>>(AGY_STORAGE_KEYS.permissionSettings, {})
+	);
+
+	let mendelOverrides: Record<string, boolean> = readPersistedJson<Record<string, boolean>>(
+		AGY_STORAGE_KEYS.mendelOverrides,
+		{}
+	);
+
+	function makeDefaultProjectRecord(projectId: string): Record<string, unknown> {
+		const envId = 'local';
+		return {
+			id: projectId,
+			name: projectId,
+			backendType: 'BACKEND_TYPE_LOCAL',
+			archived: false,
+			projectResources: {
+				resources: [{ folderUri: WORKSPACE_URI }],
+			},
+			environments: {
+				environments: [
+					{
+						id: envId,
+						name: 'Local',
+						resources: {
+							resources: [{ folderUri: WORKSPACE_URI }],
+						},
+					},
+				],
+			},
+			projectConversations: {
+				conversations: [],
+			},
+			updatedAt: new Date().toISOString(),
+		};
+	}
+
+	const projects = new Map<string, Record<string, unknown>>();
+	const persistedProjects = readPersistedJson<Record<string, Record<string, unknown>>>(
+		AGY_STORAGE_KEYS.projects,
+		{}
+	);
+	let prunedLegacy = false;
+	for (const [id, proj] of Object.entries(persistedProjects)) {
+		if (id === LEGACY_INVENTED_PROJECT_ID) {
+			prunedLegacy = true;
+			continue;
+		}
+		if (proj && typeof proj === 'object') {
+			projects.set(id, { ...proj, id });
+		}
+	}
+	if (prunedLegacy) {
+		const cleaned: Record<string, Record<string, unknown>> = {};
+		for (const [id, proj] of projects.entries()) {
+			cleaned[id] = proj;
+		}
+		writePersistedJson(AGY_STORAGE_KEYS.projects, cleaned);
+	}
+
+	function persistProjects(): void {
+		const obj: Record<string, Record<string, unknown>> = {};
+		for (const [id, proj] of projects.entries()) {
+			obj[id] = proj;
+		}
+		writePersistedJson(AGY_STORAGE_KEYS.projects, obj);
+	}
+
+	function notifyProjectsList(): void {
+		const projectIds = [...projects.keys()];
+		for (const sink of projectSinks) {
+			sink({ projectList: { projectIds } });
+		}
+	}
+
+	function notifyProjectUpdated(projectId: string): void {
+		for (const sink of projectSinks) {
+			sink({ projectUpdatedId: projectId });
+		}
+	}
 
 	let signedIn = true;
 	let activeLoginSession: {
@@ -976,34 +1214,22 @@ function createLanguageServerBackend(
 		for (const sink of oauthSinks) sink(payload);
 	}
 
-	function buildProjectRecord(projectId = DEFAULT_PROJECT_ID) {
+	function buildProjectRecord(projectId: string) {
+		const stored = projects.get(projectId) ?? makeDefaultProjectRecord(projectId);
 		const envId = 'local';
-		const conversations = [...cascades.values()].map((c) => ({
-			conversationId: c.cascadeId,
-			environmentId: envId,
-		}));
+		const conversations = [...cascades.values()]
+			.filter((c) => c.projectId === projectId)
+			.map((c) => ({
+				conversationId: c.cascadeId,
+				environmentId: envId,
+			}));
 		return {
+			...stored,
 			id: projectId,
-			name: 'vibeOS Workspace',
-			backendType: 'BACKEND_TYPE_LOCAL',
-			projectResources: {
-				resources: [{ folderUri: WORKSPACE_URI }],
-			},
-			environments: {
-				environments: [
-					{
-						id: envId,
-						name: 'Local',
-						resources: {
-							resources: [{ folderUri: WORKSPACE_URI }],
-						},
-					},
-				],
-			},
 			projectConversations: {
 				conversations,
 			},
-			updatedAt: new Date().toISOString(),
+			updatedAt: String(stored.updatedAt || new Date().toISOString()),
 		};
 	}
 
@@ -1015,6 +1241,10 @@ function createLanguageServerBackend(
 			trajectoryId: session.cascadeId,
 			status: session.status,
 			createdTime: session.createdTime,
+			trajectoryMetadata: {
+				projectId: session.projectId,
+				...(session.annotations || {}),
+			},
 			workspaces: [
 				{
 					workspaceFolderAbsoluteUri: session.workspaceUri,
@@ -1255,13 +1485,6 @@ function createLanguageServerBackend(
 		const req = decodeRequestPayload(bodyBytes, reqContentType);
 		const method = pathOnly.split('/').filter(Boolean).pop() || pathOnly;
 
-		if (typeof window !== 'undefined') {
-			window.__vibeosAntigravityRpcLog = window.__vibeosAntigravityRpcLog || [];
-			if (window.__vibeosAntigravityRpcLog.length < 200) {
-				window.__vibeosAntigravityRpcLog.push({ method, req, handled: true });
-			}
-		}
-
 		// Simple HTTP endpoints
 		if (pathOnly === '/csrf-token') {
 			return new Response(JSON.stringify({ csrfToken: 'vibeos-antigravity-csrf' }), {
@@ -1279,6 +1502,7 @@ function createLanguageServerBackend(
 				jetboxSinks.add(emit);
 				emit({
 					appState: jetboxAppState,
+					userConfig: jetboxUserConfig,
 				});
 				return () => {
 					jetboxSinks.delete(emit);
@@ -1290,7 +1514,7 @@ function createLanguageServerBackend(
 			return createServerStreamResponse(reqContentType, init?.signal, (emit) => {
 				projectSinks.add(emit);
 				emit({
-					projectList: { projectIds: [DEFAULT_PROJECT_ID] },
+					projectList: { projectIds: [...projects.keys()] },
 				});
 				return () => {
 					projectSinks.delete(emit);
@@ -1510,7 +1734,8 @@ function createLanguageServerBackend(
 					{
 						userStatus: {
 							name: VIBEOS_DEMO_USER.name,
-							email: VIBEOS_DEMO_USER.email,
+							email: '',
+							profilePictureUrl: '/electron-apps/claude/avatar.png',
 							disableTelemetry: true,
 							userDataCollectionForceDisabled: true,
 							userTier: {
@@ -1629,12 +1854,23 @@ function createLanguageServerBackend(
 						experimentConfig: {
 							experiments: ENABLED_MENDEL_FLAGS.map((keyString) => ({
 								keyString,
-								disabled: false,
+								disabled: mendelOverrides[keyString] === false,
 							})),
 						},
 					},
 					reqContentType
 				);
+
+			case 'SetMendelFlagOverrides': {
+				const overrides = req.overrides as Record<string, unknown> | undefined;
+				if (overrides && typeof overrides === 'object') {
+					for (const [k, v] of Object.entries(overrides)) {
+						mendelOverrides[k] = Boolean(v);
+					}
+					writePersistedJson(AGY_STORAGE_KEYS.mendelOverrides, mendelOverrides);
+				}
+				return encodeUnaryResponse({}, reqContentType);
+			}
 
 			case 'GetUpdateStatus':
 				return encodeUnaryResponse({ updateAvailable: false, currentVersion: '2.38.0' }, reqContentType);
@@ -1646,17 +1882,221 @@ function createLanguageServerBackend(
 				return encodeUnaryResponse({}, reqContentType);
 
 			case 'ListProjects':
-				return encodeUnaryResponse({ projectIds: [DEFAULT_PROJECT_ID] }, reqContentType);
+				return encodeUnaryResponse({ projectIds: [...projects.keys()] }, reqContentType);
 
-			case 'ReadProjects':
+			case 'ReadProjects': {
+				const requestedIds = Array.isArray(req.projectIds)
+					? req.projectIds.map(String).filter(Boolean)
+					: Array.isArray(req.ids)
+						? req.ids.map(String).filter(Boolean)
+						: [...projects.keys()];
+				const found: Array<Record<string, unknown>> = [];
+				const notFoundIds: string[] = [];
+				for (const id of requestedIds) {
+					if (projects.has(id)) {
+						found.push(buildProjectRecord(id));
+					} else {
+						notFoundIds.push(id);
+					}
+				}
 				return encodeUnaryResponse(
 					{
-						projects: [buildProjectRecord()],
-						notFoundIds: [],
+						projects: found,
+						notFoundIds,
 						failedIds: [],
 					},
 					reqContentType
 				);
+			}
+
+			case 'CreateScratchProjectFolder': {
+				const rawName = String(req.name || 'scratch-project').trim();
+				const slug =
+					rawName
+						.toLowerCase()
+						.replace(/[^a-z0-9._-]+/g, '-')
+						.replace(/^-+|-+$/g, '') || `project-${Date.now().toString(36)}`;
+				const dir = `${WORKSPACE_DIR}/projects/${slug}`;
+				await fsPromises.mkdir(dir, { recursive: true }).catch(() => {});
+				const readmePath = `${dir}/README.md`;
+				try {
+					await fsPromises.stat(readmePath);
+				} catch {
+					await fsPromises
+						.writeFile(readmePath, `# ${rawName || slug}\n\nCreated in Antigravity.\n`, 'utf8')
+						.catch(() => {});
+				}
+				return encodeUnaryResponse(
+					{
+						folderUri: fsPathToUri(dir),
+						isGitRepo: false,
+						errorMessage: '',
+					},
+					reqContentType
+				);
+			}
+
+			case 'CreateProject': {
+				const incoming =
+					req.project && typeof req.project === 'object'
+						? { ...(req.project as Record<string, unknown>) }
+						: {};
+				const id = String(incoming.id || `project-${Date.now().toString(36)}`);
+				const name = String(incoming.name || 'New Project').trim() || 'New Project';
+				const slug =
+					name
+						.toLowerCase()
+						.replace(/[^a-z0-9._-]+/g, '-')
+						.replace(/^-+|-+$/g, '') || id;
+				const defaultUri = fsPathToUri(`${WORKSPACE_DIR}/projects/${slug}`);
+				const existingResources = (incoming.projectResources as Record<string, unknown> | undefined)
+					?.resources;
+				const projectRecord: Record<string, unknown> = {
+					...makeDefaultProjectRecord(id),
+					...incoming,
+					id,
+					name,
+					archived: Boolean(incoming.archived),
+					projectResources:
+						Array.isArray(existingResources) && existingResources.length > 0
+							? incoming.projectResources
+							: { resources: [{ folderUri: defaultUri }] },
+					environments:
+						incoming.environments && typeof incoming.environments === 'object'
+							? incoming.environments
+							: {
+									environments: [
+										{
+											id: 'local',
+											name: 'Local',
+											resources: { resources: [{ folderUri: defaultUri }] },
+										},
+									],
+								},
+					updatedAt: new Date().toISOString(),
+				};
+				await ensureProjectDirsAndFiles(projectRecord, req.files);
+				projects.set(id, projectRecord);
+				persistProjects();
+				notifyProjectsList();
+				notifyProjectUpdated(id);
+				return encodeUnaryResponse({ project: buildProjectRecord(id) }, reqContentType);
+			}
+
+			case 'UpdateProject': {
+				const incoming =
+					req.project && typeof req.project === 'object'
+						? { ...(req.project as Record<string, unknown>) }
+						: {};
+				const id = String(incoming.id || req.projectId || '').trim();
+				if (!id) {
+					return encodeUnaryResponse({}, reqContentType);
+				}
+				const prev = projects.get(id) ?? makeDefaultProjectRecord(id);
+				const updated: Record<string, unknown> = {
+					...prev,
+					...incoming,
+					id,
+					updatedAt: new Date().toISOString(),
+				};
+				await ensureProjectDirsAndFiles(updated, req.files);
+				projects.set(id, updated);
+				persistProjects();
+				notifyProjectUpdated(id);
+				notifyProjectsList();
+				return encodeUnaryResponse({ project: buildProjectRecord(id) }, reqContentType);
+			}
+
+			case 'DeleteProject': {
+				const id = String(req.id || req.projectId || '').trim();
+				if (id) {
+					projects.delete(id);
+					persistProjects();
+					notifyProjectsList();
+				}
+				return encodeUnaryResponse({}, reqContentType);
+			}
+
+			case 'AddEnvironmentToProject': {
+				const projectId = String(req.projectId || '').trim();
+				if (!projectId) {
+					return encodeUnaryResponse({}, reqContentType);
+				}
+				const env =
+					req.environment && typeof req.environment === 'object'
+						? (req.environment as Record<string, unknown>)
+						: null;
+				const existing = projects.get(projectId) ?? makeDefaultProjectRecord(projectId);
+				if (env) {
+					const envsObj = (existing.environments as Record<string, unknown> | undefined) || {};
+					const list = Array.isArray(envsObj.environments) ? [...envsObj.environments] : [];
+					const envId = String(env.id || `env-${Date.now().toString(36)}`);
+					const idx = list.findIndex(
+						(item) => item && typeof item === 'object' && (item as Record<string, unknown>).id === envId
+					);
+					if (idx >= 0) {
+						list[idx] = { ...env, id: envId };
+					} else {
+						list.push({ ...env, id: envId });
+					}
+					existing.environments = { environments: list };
+					existing.updatedAt = new Date().toISOString();
+					await ensureProjectDirsAndFiles(existing, undefined);
+					projects.set(projectId, existing);
+					persistProjects();
+					notifyProjectUpdated(projectId);
+				}
+				return encodeUnaryResponse({ project: buildProjectRecord(projectId) }, reqContentType);
+			}
+
+			case 'MoveConversationToProject': {
+				const cascadeId = String(req.conversationId || req.cascadeId || '');
+				const targetProjectId = String(req.projectId || req.targetProjectId || '').trim();
+				const session = cascades.get(cascadeId);
+				if (session) {
+					const prevProjectId = session.projectId;
+					session.projectId = targetProjectId;
+					const targetProj = projects.get(targetProjectId);
+					if (targetProj) {
+						const uris = extractFolderUrisFromProject(targetProj);
+						if (uris.length > 0) session.workspaceUri = uris[0];
+					}
+					notifyCascadeUpdate(session);
+					if (prevProjectId && prevProjectId !== targetProjectId) {
+						notifyProjectUpdated(prevProjectId);
+					}
+					notifyProjectUpdated(targetProjectId);
+				}
+				return encodeUnaryResponse({}, reqContentType);
+			}
+
+			case 'ValidateProject':
+				return encodeUnaryResponse(
+					{ authResult: buildAuthResult(signedIn) },
+					reqContentType
+				);
+
+			case 'CreateWorktree': {
+				const wtName = String(req.worktreeName || `worktree-${Date.now().toString(36)}`).trim();
+				const slug = wtName.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'worktree';
+				const dir = `${WORKSPACE_DIR}/projects/${slug}`;
+				await fsPromises.mkdir(dir, { recursive: true }).catch(() => {});
+				return encodeUnaryResponse({ worktreeDirUri: fsPathToUri(dir) }, reqContentType);
+			}
+
+			case 'CloneGitHubRepo': {
+				const repoSlug = String(req.repoSlug || 'repo').trim();
+				const repoName = repoSlug.split('/').filter(Boolean).pop() || 'repo';
+				const parentDir = req.parentDirUri
+					? uriToFsPath(req.parentDirUri)
+					: `${WORKSPACE_DIR}/projects`;
+				const dir = `${parentDir}/${repoName}`;
+				await fsPromises.mkdir(dir, { recursive: true }).catch(() => {});
+				await fsPromises
+					.writeFile(`${dir}/README.md`, `# ${repoSlug}\n`, 'utf8')
+					.catch(() => {});
+				return encodeUnaryResponse({ folderUri: fsPathToUri(dir) }, reqContentType);
+			}
 
 			case 'FetchUserInfo':
 				return encodeUnaryResponse(
@@ -1668,12 +2108,50 @@ function createLanguageServerBackend(
 
 			case 'SetUserInfo': {
 				if (req.userSettings && typeof req.userSettings === 'object') {
-					cloudUserSettings = {
-						...cloudUserSettings,
-						...(req.userSettings as Record<string, unknown>),
-					};
+					cloudUserSettings = deepMergeRecords(
+						cloudUserSettings,
+						req.userSettings as Record<string, unknown>
+					);
+					writePersistedJson(AGY_STORAGE_KEYS.cloudUserSettings, cloudUserSettings);
 				}
 				return encodeUnaryResponse({ userSettings: cloudUserSettings }, reqContentType);
+			}
+
+			case 'GetPermissionSettings':
+				return encodeUnaryResponse(permissionSettings, reqContentType);
+
+			case 'UpdatePermissionSettings': {
+				const nextPreset = req.preset ?? req.globalPreset;
+				const nextGrants = req.grants ?? req.globalGrants;
+				if (nextPreset !== undefined) {
+					permissionSettings = { ...permissionSettings, globalPreset: nextPreset };
+				}
+				if (nextGrants && typeof nextGrants === 'object') {
+					permissionSettings = {
+						...permissionSettings,
+						globalGrants: deepMergeRecords(
+							(permissionSettings.globalGrants as Record<string, unknown>) || {},
+							nextGrants as Record<string, unknown>
+						),
+					};
+				}
+				writePersistedJson(AGY_STORAGE_KEYS.permissionSettings, permissionSettings);
+				return encodeUnaryResponse(permissionSettings, reqContentType);
+			}
+
+			case 'DeleteAllUserData': {
+				cascades.clear();
+				projects.clear();
+				jetboxAppState = { ...defaultAppState };
+				jetboxUserConfig = { userSettings: {}, plugins: {} };
+				persistProjects();
+				writePersistedJson(AGY_STORAGE_KEYS.appState, jetboxAppState);
+				writePersistedJson(AGY_STORAGE_KEYS.userConfig, jetboxUserConfig);
+				for (const sink of jetboxSinks) {
+					sink({ appState: jetboxAppState, userConfig: jetboxUserConfig });
+				}
+				notifyProjectsList();
+				return encodeUnaryResponse({}, reqContentType);
 			}
 
 			case 'GetMcpServerStates': {
@@ -1690,6 +2168,26 @@ function createLanguageServerBackend(
 			}
 
 			case 'ToggleMcpServer': {
+				const serverName = String(req.serverName || req.name || '').trim();
+				if (serverName) {
+					try {
+						const raw = await fsPromises.readFile(MCP_CONFIG_PATH, 'utf8');
+						const parsed = JSON.parse(raw) as Record<string, unknown>;
+						const servers = parsed?.mcpServers as Record<string, Record<string, unknown>> | undefined;
+						if (servers && servers[serverName]) {
+							const nextDisabled =
+								typeof req.disabled === 'boolean'
+									? req.disabled
+									: typeof req.enabled === 'boolean'
+										? !req.enabled
+										: !Boolean(servers[serverName].disabled);
+							servers[serverName].disabled = nextDisabled;
+							await fsPromises.writeFile(MCP_CONFIG_PATH, JSON.stringify(parsed, null, 2), 'utf8');
+						}
+					} catch {
+						// Ignore missing config file.
+					}
+				}
 				const states = await readMcpServerStates();
 				for (const sink of mcpSinks) {
 					sink({ states, isLoading: false });
@@ -1729,9 +2227,9 @@ function createLanguageServerBackend(
 					{
 						featured: [
 							{
-								id: 'featured-vibeos',
-								eyebrow: 'Featured in vibeOS',
-								memberIds: ['vibeos-shell-fs', 'github', 'cloudflare', 'google-workspace', 'figma', 'chrome-devtools'],
+								id: 'featured-antigravity',
+								eyebrow: 'Featured',
+								memberIds: ['local-shell-fs', 'github', 'cloudflare', 'google-workspace', 'figma', 'chrome-devtools'],
 							},
 						],
 						customizations,
@@ -1825,6 +2323,7 @@ function createLanguageServerBackend(
 					installedPluginIds.add(id);
 					disabledPluginIds.delete(id);
 				}
+				persistPluginsState();
 				notifyPluginsChanged();
 				return encodeUnaryResponse(
 					{
@@ -1841,6 +2340,7 @@ function createLanguageServerBackend(
 				if (memberId) {
 					installedPluginIds.add(memberId);
 					disabledPluginIds.delete(memberId);
+					persistPluginsState();
 					notifyPluginsChanged();
 				}
 				return encodeUnaryResponse(
@@ -1857,6 +2357,7 @@ function createLanguageServerBackend(
 				const slug = rawId.split('/').filter(Boolean).pop() || rawId;
 				installedPluginIds.delete(slug);
 				disabledPluginIds.delete(slug);
+				persistPluginsState();
 				notifyPluginsChanged();
 				return encodeUnaryResponse({ success: true }, reqContentType);
 			}
@@ -1872,11 +2373,13 @@ function createLanguageServerBackend(
 			case 'GetAgentScripts':
 				return encodeUnaryResponse({}, reqContentType);
 
-			case 'ReadProject':
+			case 'ReadProject': {
+				const pid = String(req.projectId || req.id || '').trim();
 				return encodeUnaryResponse(
-					{ project: buildProjectRecord(String(req.projectId || DEFAULT_PROJECT_ID)) },
+					{ project: pid && projects.has(pid) ? buildProjectRecord(pid) : null },
 					reqContentType
 				);
+			}
 
 			case 'GetWorkspaceInfos':
 				return encodeUnaryResponse(
@@ -1899,46 +2402,69 @@ function createLanguageServerBackend(
 				return encodeUnaryResponse({ trusted: true }, reqContentType);
 
 			case 'ResolveFolder': {
-				const fsPath = uriToFsPath(req.uri || req.path || WORKSPACE_URI);
+				const fsPath = uriToFsPath(req.folderUri || req.uri || req.path || WORKSPACE_URI);
+				await fsPromises.mkdir(fsPath, { recursive: true }).catch(() => {});
 				return encodeUnaryResponse(
 					{
 						uri: fsPathToUri(fsPath),
 						exists: true,
 						isDirectory: true,
+						resourceType: 1,
 					},
 					reqContentType
 				);
 			}
 
 			case 'GetRepoInfos':
-				return encodeUnaryResponse({ repoInfos: [] }, reqContentType);
+				return encodeUnaryResponse({ repos: [], repoInfos: [] }, reqContentType);
+
+			case 'JetboxReadAppState':
+				return encodeUnaryResponse({ appState: jetboxAppState }, reqContentType);
+
+			case 'JetboxReadUserConfig':
+				return encodeUnaryResponse({ userConfig: jetboxUserConfig }, reqContentType);
 
 			case 'JetboxWriteState': {
+				let pluginChanged = false;
+				const applyPluginMap = (pluginMap: Record<string, { enabled?: boolean }> | undefined): void => {
+					if (!pluginMap || typeof pluginMap !== 'object') return;
+					for (const [key, cfg] of Object.entries(pluginMap)) {
+						const slug = key.split('/').filter(Boolean).pop() || key;
+						if (cfg && typeof cfg.enabled === 'boolean') {
+							if (cfg.enabled) {
+								disabledPluginIds.delete(slug);
+							} else {
+								disabledPluginIds.add(slug);
+							}
+							pluginChanged = true;
+						}
+					}
+				};
+
 				if (req.appState && typeof req.appState === 'object') {
 					const incoming = req.appState as Record<string, unknown>;
-					jetboxAppState = { ...jetboxAppState, ...incoming };
-					const userConfig = incoming.userConfig as Record<string, unknown> | undefined;
-					const pluginMap = userConfig?.plugins as Record<string, { enabled?: boolean }> | undefined;
-					if (pluginMap && typeof pluginMap === 'object') {
-						let changed = false;
-						for (const [key, cfg] of Object.entries(pluginMap)) {
-							const slug = key.split('/').filter(Boolean).pop() || key;
-							if (cfg && typeof cfg.enabled === 'boolean') {
-								if (cfg.enabled) {
-									disabledPluginIds.delete(slug);
-								} else {
-									disabledPluginIds.add(slug);
-								}
-								changed = true;
-							}
-						}
-						if (changed) notifyPluginsChanged();
-					}
+					jetboxAppState = deepMergeRecords(jetboxAppState, incoming);
+					writePersistedJson(AGY_STORAGE_KEYS.appState, jetboxAppState);
+					const nestedCfg = incoming.userConfig as Record<string, unknown> | undefined;
+					applyPluginMap(nestedCfg?.plugins as Record<string, { enabled?: boolean }> | undefined);
+				}
+				if (req.userConfig && typeof req.userConfig === 'object') {
+					const incomingCfg = req.userConfig as Record<string, unknown>;
+					jetboxUserConfig = deepMergeRecords(jetboxUserConfig, incomingCfg);
+					writePersistedJson(AGY_STORAGE_KEYS.userConfig, jetboxUserConfig);
+					applyPluginMap(incomingCfg.plugins as Record<string, { enabled?: boolean }> | undefined);
+				}
+				if (pluginChanged) {
+					persistPluginsState();
+					notifyPluginsChanged();
 				}
 				for (const sink of jetboxSinks) {
-					sink({ appState: jetboxAppState });
+					sink({ appState: jetboxAppState, userConfig: jetboxUserConfig });
 				}
-				return encodeUnaryResponse({}, reqContentType);
+				return encodeUnaryResponse(
+					{ appState: jetboxAppState, userConfig: jetboxUserConfig },
+					reqContentType
+				);
 			}
 
 			case 'ReadDir': {
@@ -1970,6 +2496,7 @@ function createLanguageServerBackend(
 							exists: true,
 							isDirectory: st.isDirectory(),
 							isFile: st.isFile(),
+							fileType: st.isDirectory() ? 2 : 1,
 							size: st.size ?? 0,
 						},
 						reqContentType
@@ -1979,10 +2506,89 @@ function createLanguageServerBackend(
 				}
 			}
 
+			case 'ReadFile': {
+				const target = uriToFsPath(req.uri || req.path);
+				try {
+					const content = await fsPromises.readFile(target, 'utf8');
+					return encodeUnaryResponse({ content, exists: true }, reqContentType);
+				} catch {
+					return encodeUnaryResponse({ content: '', exists: false }, reqContentType);
+				}
+			}
+
 			case 'WriteFile': {
 				const target = uriToFsPath(req.uri || req.path);
 				const content = typeof req.content === 'string' ? req.content : '';
+				const parentDir = target.slice(0, target.lastIndexOf('/')) || WORKSPACE_DIR;
+				await fsPromises.mkdir(parentDir, { recursive: true }).catch(() => {});
 				await fsPromises.writeFile(target, content, 'utf8').catch(() => {});
+				return encodeUnaryResponse({}, reqContentType);
+			}
+
+			case 'DeleteFile': {
+				const target = uriToFsPath(req.uri || req.path);
+				await fsPromises.rm(target, { recursive: true, force: true }).catch(() => {});
+				return encodeUnaryResponse({}, reqContentType);
+			}
+
+			case 'RenameFile': {
+				const from = uriToFsPath(req.sourceUri || req.oldUri || req.from);
+				const to = uriToFsPath(req.destinationUri || req.newUri || req.to);
+				await fsPromises.rename(from, to).catch(() => {});
+				return encodeUnaryResponse({}, reqContentType);
+			}
+
+			case 'SearchFiles': {
+				const root = uriToFsPath(req.workspaceUri || req.uri || WORKSPACE_DIR);
+				const query = String(req.query || '').trim().toLowerCase();
+				const results: Array<{ uri: string; path: string; name: string }> = [];
+				const walk = async (dir: string, depth: number): Promise<void> => {
+					if (depth > 4 || results.length >= 60) return;
+					try {
+						const entries = await fsPromises.readdir(dir, { withFileTypes: true });
+						for (const e of entries) {
+							if (results.length >= 60) break;
+							const full = dir === '/' ? `/${e.name}` : `${dir}/${e.name}`;
+							if (e.isDirectory()) {
+								if (!e.name.startsWith('.')) await walk(full, depth + 1);
+							} else if (!query || e.name.toLowerCase().includes(query) || full.toLowerCase().includes(query)) {
+								results.push({ uri: fsPathToUri(full), path: full, name: e.name });
+							}
+						}
+					} catch {
+						// Ignore unreadable directories.
+					}
+				};
+				await walk(root, 0);
+				return encodeUnaryResponse({ files: results, results }, reqContentType);
+			}
+
+			case 'UpdateConversationAnnotations': {
+				const ids = Array.isArray(req.cascadeIds)
+					? req.cascadeIds.map(String)
+					: req.cascadeId
+						? [String(req.cascadeId)]
+						: [];
+				const annotations =
+					req.annotations && typeof req.annotations === 'object'
+						? (req.annotations as Record<string, unknown>)
+						: {};
+				const merge = req.mergeAnnotations !== false;
+				for (const id of ids) {
+					const session = cascades.get(id);
+					if (!session) continue;
+					session.annotations = merge
+						? { ...(session.annotations || {}), ...annotations }
+						: { ...annotations };
+					if (typeof annotations.title === 'string' && annotations.title.trim()) {
+						session.summary = annotations.title.trim();
+					}
+					if (typeof annotations.projectId === 'string' && annotations.projectId) {
+						session.projectId = annotations.projectId;
+					}
+					session.lastModifiedTime = new Date().toISOString();
+					notifyCascadeUpdate(session);
+				}
 				return encodeUnaryResponse({}, reqContentType);
 			}
 
@@ -2034,6 +2640,18 @@ function createLanguageServerBackend(
 				const workspaceUri = String(
 					(Array.isArray(req.workspaceUris) && req.workspaceUris[0]) || WORKSPACE_URI
 				);
+				let projectId = String(req.projectId || '').trim();
+				if (!projectId) {
+					for (const [pid, proj] of projects.entries()) {
+						if (extractFolderUrisFromProject(proj).includes(workspaceUri)) {
+							projectId = pid;
+							break;
+						}
+					}
+				}
+				if (!projectId) {
+					projectId = projects.keys().next().value || '';
+				}
 				const session: CascadeSession = {
 					cascadeId,
 					summary: 'New conversation',
@@ -2041,14 +2659,13 @@ function createLanguageServerBackend(
 					lastModifiedTime: now,
 					status: 'CASCADE_RUN_STATUS_IDLE',
 					workspaceUri,
+					projectId,
 					steps: [],
 					messages: [],
 				};
 				cascades.set(cascadeId, session);
 				notifyCascadeUpdate(session);
-				for (const sink of projectSinks) {
-					sink({ projectUpdatedId: DEFAULT_PROJECT_ID });
-				}
+				if (projectId) notifyProjectUpdated(projectId);
 				return encodeUnaryResponse(
 					{
 						cascadeId,
@@ -2125,6 +2742,7 @@ function createLanguageServerBackend(
 						lastModifiedTime: now,
 						status: 'CASCADE_RUN_STATUS_IDLE',
 						workspaceUri: WORKSPACE_URI,
+						projectId: projects.keys().next().value || '',
 						steps: [],
 						messages: [],
 					};
@@ -2235,9 +2853,6 @@ function createLanguageServerBackend(
 			}
 
 			default: {
-				if (typeof window !== 'undefined' && window.__vibeosAntigravityRpcLog?.length) {
-					window.__vibeosAntigravityRpcLog[window.__vibeosAntigravityRpcLog.length - 1].handled = false;
-				}
 				if (/^(Stream|Subscribe|JetboxSubscribe)|Stream$/.test(method)) {
 					return createServerStreamResponse(reqContentType, init?.signal, () => () => {});
 				}

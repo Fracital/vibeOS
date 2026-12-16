@@ -118,18 +118,80 @@
     sendAuthorities: function () { return Promise.resolve(); },
   };
 
+  // Profile view polish: vertically center "Darcy Reed" next to the avatar with no email line below.
+  function injectProfileStyles() {
+    if (typeof document === 'undefined' || document.getElementById('vibeos-antigravity-profile-polish')) {
+      return;
+    }
+    var style = document.createElement('style');
+    style.id = 'vibeos-antigravity-profile-polish';
+    style.textContent = [
+      '[data-testid="settings-nav-item-Account"] {',
+      '  display: flex !important;',
+      '  align-items: center !important;',
+      '}',
+      '[data-testid="settings-nav-item-Account"] > div.flex.flex-col {',
+      '  justify-content: center !important;',
+      '  min-height: 28px !important;',
+      '}',
+      '[data-testid="settings-nav-item-Account"] > div.flex.flex-col > span:first-child {',
+      '  line-height: 1.25 !important;',
+      '  margin: 0 !important;',
+      '}',
+      '[data-testid="settings-nav-item-Account"] > div.flex.flex-col > span:nth-child(n+2) {',
+      '  display: none !important;',
+      '}',
+      '[data-testid="settings-nav-item-Developer"],',
+      '[data-testid="settings-nav-item-Running"],',
+      '[data-testid="settings-nav-item-Jetski Chat"],',
+      '[data-testid="settings-nav-item-Debug"],',
+      '[data-testid="settings-nav-item-Labs"],',
+      'div:has(> [data-testid="settings-nav-item-Developer"]),',
+      'div:has(> [data-testid="settings-nav-item-Running"]),',
+      'div:has(> [data-testid="settings-nav-item-Jetski Chat"]),',
+      'div:has(> [data-testid="settings-nav-item-Debug"]),',
+      'div:has(> [data-testid="settings-nav-item-Labs"]) {',
+      '  display: none !important;',
+      '}',
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(style);
+  }
+  if (typeof document !== 'undefined') {
+    if (document.head || document.documentElement) {
+      injectProfileStyles();
+    } else {
+      document.addEventListener('DOMContentLoaded', injectProfileStyles, { once: true });
+    }
+  }
+
   window.dialog = {
-    showOpenDialog: function () {
-      return Promise.resolve({ canceled: false, filePaths: ['/home/user'] });
+    showOpenDialog: function (options) {
+      try {
+        var defaultPath =
+          (options && typeof options.defaultPath === 'string' && options.defaultPath.trim()) ||
+          '/home/user/projects/new-project';
+        var entered =
+          typeof window.prompt === 'function'
+            ? window.prompt('Enter folder path to open or create:', defaultPath)
+            : defaultPath;
+        if (entered === null) return Promise.resolve(undefined);
+        var clean = String(entered || '').trim() || defaultPath;
+        if (!clean.startsWith('/')) clean = '/home/user/' + clean;
+        return Promise.resolve(clean);
+      } catch (_) {
+        return Promise.resolve('/home/user/projects/new-project');
+      }
     },
-    showOpenMultipleFolderDialog: function () {
-      return Promise.resolve({ canceled: false, filePaths: ['/home/user'] });
+    showOpenMultipleFolderDialog: function (options) {
+      return window.dialog.showOpenDialog(options).then(function (selected) {
+        return selected ? [selected] : [];
+      });
     },
   };
 
   window.logs = {
     getElectronLogs: function () {
-      return Promise.resolve('vibeOS Antigravity 2.0 native runtime ready\n');
+      return Promise.resolve('Antigravity 2.0 runtime ready\n');
     },
   };
 

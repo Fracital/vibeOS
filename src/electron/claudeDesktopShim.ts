@@ -357,10 +357,21 @@ interface StoredConversation {
 	name: string;
 	summary: string;
 	model: string;
+	project_uuid: string | null;
+	is_starred: boolean;
 	current_leaf_message_uuid: string | null;
 	created_at: string;
 	updated_at: string;
 	chat_messages: StoredChatMessage[];
+}
+
+interface StoredProjectDoc {
+	uuid: string;
+	file_name: string;
+	content: string;
+	size_bytes: number;
+	created_at: string;
+	updated_at: string;
 }
 
 interface StoredProject {
@@ -369,7 +380,11 @@ interface StoredProject {
 	description: string;
 	is_private: boolean;
 	is_starter_project: boolean;
+	is_starred: boolean;
+	archived_at: string | null;
 	prompt_template: string;
+	docs: StoredProjectDoc[];
+	settings: Record<string, unknown>;
 	created_at: string;
 	updated_at: string;
 	creator: {
@@ -380,16 +395,16 @@ interface StoredProject {
 
 const CLAUDE_DEMO_DIRECTORY_SERVERS = [
 	{
-		id: 'vibeos-shell',
-		slug: 'vibeos-shell',
+		id: 'local-shell',
+		slug: 'local-shell',
 		type: 'remote',
-		name: 'vibeOS Shell',
-		display_name: 'vibeOS Shell',
-		one_liner: 'Run shell commands directly in the live vibeOS Linux kernel.',
-		description: 'Execute commands directly in the live vibeOS Linux kernel and /home/user workspace.',
+		name: 'Local Shell',
+		display_name: 'Local Shell',
+		one_liner: 'Run shell commands directly in the local Linux environment.',
+		description: 'Execute commands directly in the local Linux environment and /home/user directory.',
 		category: 'Developer Tools',
 		categories: ['Developer Tools', 'Engineering'],
-		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		author: { name: 'Anthropic', url: 'https://claude.ai' },
 		tool_names: ['bash', 'exec', 'ps', 'env'],
 		prompt_names: ['Run tests', 'Inspect processes'],
 		works_with: ['claude_ai', 'claude_desktop', 'claude_code'],
@@ -397,21 +412,21 @@ const CLAUDE_DEMO_DIRECTORY_SERVERS = [
 		popularity_rank: 1,
 		trending_rank: 1,
 		added_at: '2026-01-15T00:00:00.000Z',
-		remote: { url: 'https://vibeos.local/mcp/shell', auth_type: 'none' },
+		remote: { url: 'https://localhost/mcp/shell', auth_type: 'none' },
 		is_installed: true,
 		enabled: true,
 	},
 	{
-		id: 'vibeos-filesystem',
-		slug: 'vibeos-filesystem',
+		id: 'filesystem',
+		slug: 'filesystem',
 		type: 'local',
-		name: 'vibeOS Filesystem',
-		display_name: 'vibeOS Filesystem',
+		name: 'Filesystem',
+		display_name: 'Filesystem',
 		one_liner: 'Read, write, edit, and search files in /home/user.',
-		description: 'Read, write, edit, and browse files inside /home/user on vibeOS.',
+		description: 'Read, write, edit, and browse local files inside /home/user.',
 		category: 'Productivity',
 		categories: ['Productivity', 'Developer Tools'],
-		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		author: { name: 'Anthropic', url: 'https://claude.ai' },
 		tool_names: ['read_file', 'write_file', 'edit_file', 'ls'],
 		prompt_names: ['Summarize project files', 'Create starter template'],
 		works_with: ['claude_ai', 'claude_desktop', 'claude_code'],
@@ -451,11 +466,11 @@ const CLAUDE_DEMO_DIRECTORY_SERVERS = [
 		type: 'remote',
 		name: 'Web Search & Fetch',
 		display_name: 'Web Search & Fetch',
-		one_liner: 'Browse live pages and fetch documentation over the vibeOS relay.',
-		description: 'Browse live pages and fetch documentation over the vibeOS network relay.',
+		one_liner: 'Browse live pages and fetch documentation.',
+		description: 'Browse live web pages and fetch documentation.',
 		category: 'Research',
 		categories: ['Research', 'Productivity'],
-		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		author: { name: 'Anthropic', url: 'https://claude.ai' },
 		tool_names: ['web_search', 'fetch_url'],
 		prompt_names: ['Research documentation'],
 		works_with: ['claude_ai', 'claude_desktop', 'claude_code'],
@@ -463,21 +478,21 @@ const CLAUDE_DEMO_DIRECTORY_SERVERS = [
 		popularity_rank: 4,
 		trending_rank: 4,
 		added_at: '2026-01-15T00:00:00.000Z',
-		remote: { url: 'https://vibeos.local/mcp/web', auth_type: 'none' },
+		remote: { url: 'https://localhost/mcp/web', auth_type: 'none' },
 		is_installed: true,
 		enabled: true,
 	},
 	{
-		id: 'vibeos-code-search',
-		slug: 'vibeos-code-search',
+		id: 'code-search',
+		slug: 'code-search',
 		type: 'local',
 		name: 'Codebase Search',
 		display_name: 'Codebase Search',
 		one_liner: 'Search symbols, grep files, and navigate local repositories.',
-		description: 'Fast ripgrep-style text and symbol search across /home/user workspaces.',
+		description: 'Fast ripgrep-style text and symbol search across local directories.',
 		category: 'Developer Tools',
 		categories: ['Developer Tools', 'Engineering'],
-		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		author: { name: 'Anthropic', url: 'https://claude.ai' },
 		tool_names: ['grep', 'find_files'],
 		prompt_names: ['Find references', 'Audit TODOs'],
 		works_with: ['claude_desktop', 'claude_code'],
@@ -490,16 +505,16 @@ const CLAUDE_DEMO_DIRECTORY_SERVERS = [
 		enabled: true,
 	},
 	{
-		id: 'vibeos-notes',
-		slug: 'vibeos-notes',
+		id: 'notes',
+		slug: 'notes',
 		type: 'remote',
-		name: 'Workspace Notes & Docs',
-		display_name: 'Workspace Notes & Docs',
+		name: 'Notes & Docs',
+		display_name: 'Notes & Docs',
 		one_liner: 'Organize markdown notes, specs, and project docs in /home/user/Documents.',
-		description: 'Create, search, and update structured markdown documents inside your vibeOS Documents folder.',
+		description: 'Create, search, and update structured markdown documents inside /home/user/Documents.',
 		category: 'Productivity',
 		categories: ['Productivity', 'Writing'],
-		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		author: { name: 'Community', url: 'https://claude.ai' },
 		tool_names: ['list_notes', 'read_note', 'save_note'],
 		prompt_names: ['Draft design doc', 'Summarize meeting notes'],
 		works_with: ['claude_ai', 'claude_desktop', 'claude_code'],
@@ -507,18 +522,18 @@ const CLAUDE_DEMO_DIRECTORY_SERVERS = [
 		popularity_rank: 6,
 		trending_rank: 6,
 		added_at: '2026-02-10T00:00:00.000Z',
-		remote: { url: 'https://vibeos.local/mcp/notes', auth_type: 'none' },
+		remote: { url: 'https://localhost/mcp/notes', auth_type: 'none' },
 		is_installed: true,
 		enabled: true,
 	},
 ];
 
 const VIBEOS_CODE_ENVIRONMENT = {
-	environment_id: 'env_vibeos_local',
-	name: 'vibeOS (/home/user)',
+	environment_id: 'env_local_default',
+	name: 'Local (/home/user)',
 	kind: 'anthropic_cloud',
 	state: 'active',
-	description: 'Live vibeOS Linux environment (/home/user) with shell and filesystem access',
+	description: 'Local Linux environment (/home/user) with shell and filesystem access',
 	created_at: '2026-01-15T00:00:00.000Z',
 	updated_at: '2026-12-09T00:00:00.000Z',
 	config: {
@@ -581,6 +596,222 @@ const demoConversations = new Map<string, StoredConversation>();
 const demoProjects = new Map<string, StoredProject>();
 const modelSelectorState = new Map<string, Record<string, unknown>>();
 
+const CLAUDE_STORAGE_KEYS = {
+	projects: 'vibeos.claude.projects.v1',
+	conversations: 'vibeos.claude.conversations.v1',
+	account: 'vibeos.claude.account.v1',
+	overage: 'vibeos.claude.overage.v1',
+	connectors: 'vibeos.claude.connectors.v1',
+	remoteMcp: 'vibeos.claude.remoteMcp.v1',
+	localCode: 'vibeos.claude.localCode.v1',
+} as const;
+
+interface ClaudeRemoteMcpServer {
+	uuid: string;
+	name: string;
+	url: string;
+	enabled: boolean;
+	auth_type: string;
+	created_at: string;
+	updated_at: string;
+}
+
+interface ClaudeLocalCodeSettings {
+	settings: Record<string, unknown>;
+	sandboxEnabled: boolean;
+	strictSandboxMode: boolean;
+}
+
+let claudeOverageSpendLimit = { enabled: false, monthly_credit_limit: 0 };
+const claudeRemoteMcpServers = new Map<string, ClaudeRemoteMcpServer>();
+const claudeConnectorStates = new Map<string, { is_installed: boolean; enabled: boolean }>();
+let claudeLocalCodeSettings: ClaudeLocalCodeSettings = {
+	settings: {},
+	sandboxEnabled: false,
+	strictSandboxMode: false,
+};
+const localCodeSettingsListeners = new Set<(state: ClaudeLocalCodeSettings) => void>();
+
+function readClaudeStorage<T>(key: string): T | null {
+	try {
+		if (typeof globalThis.localStorage === 'undefined') return null;
+		const raw = globalThis.localStorage.getItem(key);
+		if (!raw) return null;
+		return JSON.parse(raw) as T;
+	} catch {
+		return null;
+	}
+}
+
+function writeClaudeStorage(key: string, value: unknown): void {
+	try {
+		if (typeof globalThis.localStorage === 'undefined') return;
+		globalThis.localStorage.setItem(key, JSON.stringify(value));
+	} catch {
+		// Ignore quota or privacy-mode storage errors.
+	}
+}
+
+function persistClaudeProjects(): void {
+	writeClaudeStorage(CLAUDE_STORAGE_KEYS.projects, Array.from(demoProjects.values()));
+}
+
+function persistClaudeConversations(): void {
+	writeClaudeStorage(CLAUDE_STORAGE_KEYS.conversations, Array.from(demoConversations.values()));
+}
+
+function persistClaudeAccount(): void {
+	writeClaudeStorage(CLAUDE_STORAGE_KEYS.account, {
+		full_name: CLAUDE_DEMO_ACCOUNT.full_name,
+		display_name: CLAUDE_DEMO_ACCOUNT.display_name,
+		settings: CLAUDE_DEMO_ACCOUNT.settings,
+	});
+}
+
+function persistClaudeOverage(): void {
+	writeClaudeStorage(CLAUDE_STORAGE_KEYS.overage, claudeOverageSpendLimit);
+}
+
+function persistClaudeConnectors(): void {
+	writeClaudeStorage(
+		CLAUDE_STORAGE_KEYS.connectors,
+		Array.from(claudeConnectorStates.entries())
+	);
+}
+
+function persistClaudeRemoteMcp(): void {
+	writeClaudeStorage(CLAUDE_STORAGE_KEYS.remoteMcp, Array.from(claudeRemoteMcpServers.values()));
+}
+
+function persistClaudeLocalCodeSettings(): void {
+	writeClaudeStorage(CLAUDE_STORAGE_KEYS.localCode, claudeLocalCodeSettings);
+	for (const listener of localCodeSettingsListeners) {
+		try {
+			listener({ ...claudeLocalCodeSettings, settings: { ...claudeLocalCodeSettings.settings } });
+		} catch {
+			// Ignore listener errors.
+		}
+	}
+}
+
+function hydrateClaudePersistedState(): void {
+	const savedAccount = readClaudeStorage<{
+		full_name?: string;
+		display_name?: string;
+		settings?: Record<string, unknown>;
+	}>(CLAUDE_STORAGE_KEYS.account);
+	if (savedAccount) {
+		if (typeof savedAccount.full_name === 'string' && savedAccount.full_name.trim()) {
+			CLAUDE_DEMO_ACCOUNT.full_name = savedAccount.full_name.trim();
+		}
+		if (typeof savedAccount.display_name === 'string' && savedAccount.display_name.trim()) {
+			CLAUDE_DEMO_ACCOUNT.display_name = savedAccount.display_name.trim();
+		}
+		if (savedAccount.settings && typeof savedAccount.settings === 'object') {
+			Object.assign(CLAUDE_DEMO_ACCOUNT.settings, savedAccount.settings);
+		}
+	}
+
+	const savedProjects = readClaudeStorage<StoredProject[]>(CLAUDE_STORAGE_KEYS.projects);
+	if (Array.isArray(savedProjects)) {
+		for (const p of savedProjects) {
+			if (p && typeof p.uuid === 'string') {
+				demoProjects.set(p.uuid, {
+					...p,
+					is_starred: Boolean(p.is_starred),
+					archived_at: typeof p.archived_at === 'string' ? p.archived_at : null,
+					docs: Array.isArray(p.docs) ? p.docs : [],
+					settings: p.settings && typeof p.settings === 'object' ? p.settings : {},
+				});
+			}
+		}
+	}
+
+	const savedConvs = readClaudeStorage<StoredConversation[]>(CLAUDE_STORAGE_KEYS.conversations);
+	if (Array.isArray(savedConvs)) {
+		for (const c of savedConvs) {
+			if (c && typeof c.uuid === 'string') {
+				demoConversations.set(c.uuid, {
+					...c,
+					project_uuid: typeof c.project_uuid === 'string' ? c.project_uuid : null,
+					is_starred: Boolean(c.is_starred),
+					chat_messages: Array.isArray(c.chat_messages) ? c.chat_messages : [],
+				});
+			}
+		}
+	}
+
+	const savedOverage = readClaudeStorage<{ enabled?: boolean; monthly_credit_limit?: number }>(
+		CLAUDE_STORAGE_KEYS.overage
+	);
+	if (savedOverage) {
+		claudeOverageSpendLimit = {
+			enabled: Boolean(savedOverage.enabled),
+			monthly_credit_limit:
+				typeof savedOverage.monthly_credit_limit === 'number'
+					? savedOverage.monthly_credit_limit
+					: 0,
+		};
+	}
+
+	const savedConnectors = readClaudeStorage<
+		Array<[string, { is_installed: boolean; enabled: boolean }]>
+	>(CLAUDE_STORAGE_KEYS.connectors);
+	if (Array.isArray(savedConnectors)) {
+		for (const [id, st] of savedConnectors) {
+			if (typeof id === 'string' && st) {
+				claudeConnectorStates.set(id, {
+					is_installed: Boolean(st.is_installed),
+					enabled: Boolean(st.enabled),
+				});
+			}
+		}
+	}
+
+	const savedRemoteMcp = readClaudeStorage<ClaudeRemoteMcpServer[]>(CLAUDE_STORAGE_KEYS.remoteMcp);
+	if (Array.isArray(savedRemoteMcp)) {
+		for (const srv of savedRemoteMcp) {
+			if (srv && typeof srv.uuid === 'string') {
+				claudeRemoteMcpServers.set(srv.uuid, srv);
+			}
+		}
+	}
+
+	const savedLocalCode = readClaudeStorage<ClaudeLocalCodeSettings>(CLAUDE_STORAGE_KEYS.localCode);
+	if (savedLocalCode && typeof savedLocalCode === 'object') {
+		claudeLocalCodeSettings = {
+			settings:
+				savedLocalCode.settings && typeof savedLocalCode.settings === 'object'
+					? savedLocalCode.settings
+					: {},
+			sandboxEnabled: Boolean(savedLocalCode.sandboxEnabled),
+			strictSandboxMode: Boolean(savedLocalCode.strictSandboxMode),
+		};
+	}
+}
+
+hydrateClaudePersistedState();
+
+function serializeProject(proj: StoredProject): Record<string, unknown> {
+	return {
+		...proj,
+		docs_count: proj.docs.length,
+		files_count: proj.docs.length,
+	};
+}
+
+function getEffectiveDirectoryServers(): Array<Record<string, unknown>> {
+	return CLAUDE_DEMO_DIRECTORY_SERVERS.map((srv) => {
+		const override = claudeConnectorStates.get(srv.id);
+		if (!override) return { ...srv };
+		return {
+			...srv,
+			is_installed: override.is_installed,
+			enabled: override.enabled,
+		};
+	});
+}
+
 function makeUuid(): string {
 	if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
 		return crypto.randomUUID();
@@ -619,7 +850,11 @@ function parseJsonBody(body: BodyInit | null | undefined): Record<string, unknow
 	return {};
 }
 
-function getOrCreateConversation(convId: string, model?: string): StoredConversation {
+function getOrCreateConversation(
+	convId: string,
+	model?: string,
+	projectUuid?: string | null
+): StoredConversation {
 	let conv = demoConversations.get(convId);
 	if (!conv) {
 		const now = new Date().toISOString();
@@ -628,12 +863,19 @@ function getOrCreateConversation(convId: string, model?: string): StoredConversa
 			name: 'New Chat',
 			summary: '',
 			model: model || CLAUDE_DEFAULT_MODEL,
+			project_uuid: projectUuid ?? null,
+			is_starred: false,
 			current_leaf_message_uuid: null,
 			created_at: now,
 			updated_at: now,
 			chat_messages: [],
 		};
 		demoConversations.set(convId, conv);
+		persistClaudeConversations();
+	} else if (projectUuid !== undefined && conv.project_uuid !== projectUuid) {
+		conv.project_uuid = projectUuid;
+		conv.updated_at = new Date().toISOString();
+		persistClaudeConversations();
 	}
 	return conv;
 }
@@ -932,8 +1174,28 @@ async function handleClaudeConversationCompletion(
 	const isBangCommand = trimmedPrompt.startsWith('!') && trimmedPrompt.length > 1;
 	const bangCmd = isBangCommand ? trimmedPrompt.slice(1).trim() : '';
 
+	let systemPrompt = CLAUDE_VIBEOS_SYSTEM_PROMPT;
+	if (conv.project_uuid) {
+		const proj = demoProjects.get(conv.project_uuid);
+		if (proj) {
+			const extras: string[] = [];
+			if (proj.prompt_template.trim()) {
+				extras.push(`Project Instructions (${proj.name}):\n${proj.prompt_template.trim()}`);
+			}
+			if (proj.docs.length > 0) {
+				const docsSummary = proj.docs
+					.map((d) => `[File: ${d.file_name}]\n${d.content.slice(0, 4000)}`)
+					.join('\n\n');
+				extras.push(`Project Knowledge Files:\n${docsSummary}`);
+			}
+			if (extras.length > 0) {
+				systemPrompt = `${CLAUDE_VIBEOS_SYSTEM_PROMPT}\n\n${extras.join('\n\n')}`;
+			}
+		}
+	}
+
 	const history: PuterMessage[] = [
-		{ role: 'system', content: CLAUDE_VIBEOS_SYSTEM_PROMPT },
+		{ role: 'system', content: systemPrompt },
 		...conv.chat_messages.map((m) => ({
 			role: (m.sender === 'human' ? 'user' : 'assistant') as 'user' | 'assistant',
 			content: m.text,
@@ -2560,18 +2822,39 @@ function createClaudeCodeBridge(): Record<string, unknown> {
 			return { ready: true, installed: true, enabledMcpTools: [] };
 		},
 		async resolveLocalSettings() {
-			return { settings: {}, sandboxEnabled: false, strictSandboxMode: false };
+			return {
+				settings: { ...claudeLocalCodeSettings.settings },
+				sandboxEnabled: claudeLocalCodeSettings.sandboxEnabled,
+				strictSandboxMode: claudeLocalCodeSettings.strictSandboxMode,
+			};
 		},
-		onResolvedSettingsChanged() {
+		onResolvedSettingsChanged(cb?: (state: ClaudeLocalCodeSettings) => void) {
+			if (typeof cb === 'function') {
+				localCodeSettingsListeners.add(cb);
+				return () => {
+					localCodeSettingsListeners.delete(cb);
+				};
+			}
 			return () => {};
 		},
 		async getPeriodUsage() {
 			return { totalTokens: 0, totalCostUsd: 0 };
 		},
-		async setLocalSandboxEnabled() {
+		async setLocalSandboxEnabled(enabled?: boolean) {
+			claudeLocalCodeSettings.sandboxEnabled = Boolean(enabled);
+			persistClaudeLocalCodeSettings();
 			return true;
 		},
-		async setStrictSandboxMode() {
+		async setStrictSandboxMode(enabled?: boolean) {
+			claudeLocalCodeSettings.strictSandboxMode = Boolean(enabled);
+			persistClaudeLocalCodeSettings();
+			return true;
+		},
+		async updateLocalSettings(patch?: Record<string, unknown>) {
+			if (patch && typeof patch === 'object') {
+				Object.assign(claudeLocalCodeSettings.settings, patch);
+				persistClaudeLocalCodeSettings();
+			}
 			return true;
 		},
 	};
@@ -3001,14 +3284,46 @@ async function handleClaudeDesktopApiFetchInner(
 		return null;
 	}
 
-	// Account & auth endpoints.
+	// Account & auth endpoints (GET + live persisted PUT/PATCH for profile and settings).
 	if (
-		method === 'GET' &&
-		(pathname === '/api/auth/current_account' ||
-			pathname === '/api/account' ||
-			pathname === '/api/account_profile')
+		pathname === '/api/auth/current_account' ||
+		pathname === '/api/account' ||
+		pathname === '/api/account_profile' ||
+		pathname === '/api/account/profile'
 	) {
+		if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+			const body = parseJsonBody(init?.body);
+			if (typeof body.full_name === 'string' && body.full_name.trim()) {
+				CLAUDE_DEMO_ACCOUNT.full_name = body.full_name.trim();
+			}
+			if (typeof body.display_name === 'string' && body.display_name.trim()) {
+				CLAUDE_DEMO_ACCOUNT.display_name = body.display_name.trim();
+			}
+			if (body.settings && typeof body.settings === 'object') {
+				Object.assign(CLAUDE_DEMO_ACCOUNT.settings, body.settings as Record<string, unknown>);
+			}
+			// Merge any top-level preference keys (e.g. theme, font, notifications, privacy).
+			for (const [k, v] of Object.entries(body)) {
+				if (k !== 'full_name' && k !== 'display_name' && k !== 'settings') {
+					CLAUDE_DEMO_ACCOUNT.settings[k] = v;
+				}
+			}
+			persistClaudeAccount();
+		}
 		return jsonResponse(CLAUDE_DEMO_ACCOUNT);
+	}
+
+	if (
+		pathname === '/api/account/settings' ||
+		pathname === '/api/account/preferences' ||
+		pathname === '/api/user_preferences'
+	) {
+		if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+			const body = parseJsonBody(init?.body);
+			Object.assign(CLAUDE_DEMO_ACCOUNT.settings, body);
+			persistClaudeAccount();
+		}
+		return jsonResponse(CLAUDE_DEMO_ACCOUNT.settings);
 	}
 
 	if (pathname === '/api/account/standing') {
@@ -3058,12 +3373,31 @@ async function handleClaudeDesktopApiFetchInner(
 
 	// Projects list, creation, count, and v2 pagination.
 	if (/^\/api\/organizations\/[^/]+\/projects\/count$/i.test(pathname)) {
-		return jsonResponse({ count: demoProjects.size });
+		const activeCount = Array.from(demoProjects.values()).filter((p) => !p.archived_at).length;
+		return jsonResponse({ count: activeCount });
 	}
 	if (/^\/api\/organizations\/[^/]+\/projects_v2$/i.test(pathname)) {
-		const list = Array.from(demoProjects.values()).sort((a, b) =>
-			b.updated_at.localeCompare(a.updated_at)
-		);
+		const includeArchived = parsed.searchParams.get('include_archived') === 'true';
+		const starredOnly = parsed.searchParams.get('starred') === 'true';
+		const searchQ = (
+			parsed.searchParams.get('searchQuery') ||
+			parsed.searchParams.get('q') ||
+			''
+		)
+			.trim()
+			.toLowerCase();
+		const list = Array.from(demoProjects.values())
+			.filter((p) => {
+				if (!includeArchived && p.archived_at) return false;
+				if (starredOnly && !p.is_starred) return false;
+				if (searchQ) {
+					const hay = `${p.name} ${p.description} ${p.prompt_template}`.toLowerCase();
+					if (!hay.includes(searchQ)) return false;
+				}
+				return true;
+			})
+			.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+			.map(serializeProject);
 		return jsonResponse({
 			data: list,
 			has_more: false,
@@ -3075,82 +3409,192 @@ async function handleClaudeDesktopApiFetchInner(
 			const body = parseJsonBody(init?.body);
 			const now = new Date().toISOString();
 			const proj: StoredProject = {
-				uuid: makeUuid(),
+				uuid: typeof body.uuid === 'string' && body.uuid.trim() ? body.uuid.trim() : makeUuid(),
 				name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Untitled Project',
 				description: typeof body.description === 'string' ? body.description : '',
 				is_private: Boolean(body.is_private ?? true),
 				is_starter_project: false,
+				is_starred: Boolean(body.is_starred ?? false),
+				archived_at: null,
 				prompt_template: typeof body.prompt_template === 'string' ? body.prompt_template : '',
+				docs: [],
+				settings: body.settings && typeof body.settings === 'object' ? { ...(body.settings as Record<string, unknown>) } : {},
 				created_at: now,
 				updated_at: now,
 				creator: {
 					uuid: CLAUDE_DEMO_ACCOUNT_UUID,
-					full_name: VIBEOS_DEMO_USER.name,
+					full_name: CLAUDE_DEMO_ACCOUNT.full_name,
 				},
 			};
 			demoProjects.set(proj.uuid, proj);
-			return jsonResponse(proj, 201);
+			persistClaudeProjects();
+			return jsonResponse(serializeProject(proj), 201);
 		}
-		const list = Array.from(demoProjects.values()).sort((a, b) =>
-			b.updated_at.localeCompare(a.updated_at)
-		);
+		const includeArchived = parsed.searchParams.get('include_archived') === 'true';
+		const starredOnly = parsed.searchParams.get('starred') === 'true';
+		const list = Array.from(demoProjects.values())
+			.filter((p) => (includeArchived || !p.archived_at) && (!starredOnly || p.is_starred))
+			.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+			.map(serializeProject);
 		return jsonResponse(list);
 	}
+	// Single project sub-doc deletion: /projects/:id/docs/:docId or /files/:docId
+	const projectDocMatch = pathname.match(
+		/^\/api\/organizations\/[^/]+\/projects\/([^/]+)\/(docs|files)\/([^/]+)$/i
+	);
+	if (projectDocMatch) {
+		const projId = decodeURIComponent(projectDocMatch[1]);
+		const docId = decodeURIComponent(projectDocMatch[3]);
+		const proj = demoProjects.get(projId);
+		if (method === 'DELETE') {
+			if (proj) {
+				proj.docs = proj.docs.filter((d) => d.uuid !== docId);
+				proj.updated_at = new Date().toISOString();
+				persistClaudeProjects();
+			}
+			return new Response(null, { status: 204 });
+		}
+		const found = proj?.docs.find((d) => d.uuid === docId) ?? null;
+		return jsonResponse(found, found ? 200 : 404);
+	}
 	const singleProjectMatch = pathname.match(
-		/^\/api\/organizations\/[^/]+\/projects\/([^/]+)(?:\/(docs|files|syncs|activity_v2|settings|roles))?$/i
+		/^\/api\/organizations\/[^/]+\/projects\/([^/]+)(?:\/(docs|files|syncs|activity_v2|settings|roles|star|unstar|archive|unarchive|conversations|conversations_v2|chat_conversations))?$/i
 	);
 	if (singleProjectMatch) {
 		const projId = decodeURIComponent(singleProjectMatch[1]);
 		const sub = singleProjectMatch[2]?.toLowerCase();
-		if (sub === 'docs' || sub === 'files' || sub === 'syncs' || sub === 'roles') {
+		const ensureProject = (): StoredProject => {
+			let p = demoProjects.get(projId);
+			if (!p) {
+				const now = new Date().toISOString();
+				p = {
+					uuid: projId,
+					name: 'Project',
+					description: '',
+					is_private: true,
+					is_starter_project: false,
+					is_starred: false,
+					archived_at: null,
+					prompt_template: '',
+					docs: [],
+					settings: {},
+					created_at: now,
+					updated_at: now,
+					creator: { uuid: CLAUDE_DEMO_ACCOUNT_UUID, full_name: CLAUDE_DEMO_ACCOUNT.full_name },
+				};
+				demoProjects.set(projId, p);
+			}
+			return p;
+		};
+		if (sub === 'docs' || sub === 'files') {
+			const proj = ensureProject();
+			if (method === 'POST') {
+				const body = parseJsonBody(init?.body);
+				const now = new Date().toISOString();
+				const fileName =
+					(typeof body.file_name === 'string' && body.file_name.trim()) ||
+					(typeof body.name === 'string' && body.name.trim()) ||
+					`document-${proj.docs.length + 1}.txt`;
+				const content = typeof body.content === 'string' ? body.content : '';
+				const doc: StoredProjectDoc = {
+					uuid: makeUuid(),
+					file_name: fileName,
+					content,
+					size_bytes: content.length,
+					created_at: now,
+					updated_at: now,
+				};
+				proj.docs.push(doc);
+				proj.updated_at = now;
+				persistClaudeProjects();
+				return jsonResponse(doc, 201);
+			}
+			return jsonResponse(proj.docs);
+		}
+		if (sub === 'syncs' || sub === 'roles') {
 			return jsonResponse([]);
 		}
 		if (sub === 'activity_v2') {
 			return jsonResponse({ data: [], has_more: false });
 		}
 		if (sub === 'settings') {
-			return jsonResponse({});
+			const proj = ensureProject();
+			if (method === 'PATCH' || method === 'PUT' || method === 'POST') {
+				const body = parseJsonBody(init?.body);
+				Object.assign(proj.settings, body);
+				proj.updated_at = new Date().toISOString();
+				persistClaudeProjects();
+			}
+			return jsonResponse(proj.settings);
+		}
+		if (sub === 'star' || sub === 'unstar') {
+			const proj = ensureProject();
+			proj.is_starred = sub === 'star' && method !== 'DELETE';
+			proj.updated_at = new Date().toISOString();
+			persistClaudeProjects();
+			return jsonResponse(serializeProject(proj));
+		}
+		if (sub === 'archive' || sub === 'unarchive') {
+			const proj = ensureProject();
+			proj.archived_at = sub === 'archive' ? new Date().toISOString() : null;
+			proj.updated_at = new Date().toISOString();
+			persistClaudeProjects();
+			return jsonResponse(serializeProject(proj));
+		}
+		if (sub === 'conversations' || sub === 'conversations_v2' || sub === 'chat_conversations') {
+			const list = Array.from(demoConversations.values())
+				.filter((c) => c.project_uuid === projId)
+				.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+			if (sub === 'conversations_v2') {
+				return jsonResponse({
+					data: list,
+					has_more: false,
+					pagination: { has_more: false, next_cursor: null },
+				});
+			}
+			return jsonResponse(list);
 		}
 		if (method === 'DELETE') {
 			demoProjects.delete(projId);
+			for (const conv of demoConversations.values()) {
+				if (conv.project_uuid === projId) {
+					conv.project_uuid = null;
+				}
+			}
+			persistClaudeProjects();
+			persistClaudeConversations();
 			return new Response(null, { status: 204 });
 		}
-		const existing = demoProjects.get(projId);
 		if (method === 'PATCH' || method === 'PUT') {
 			const body = parseJsonBody(init?.body);
+			const existing = ensureProject();
 			const updated: StoredProject = {
-				...(existing ?? {
-					uuid: projId,
-					name: 'Project',
-					description: '',
-					is_private: true,
-					is_starter_project: false,
-					prompt_template: '',
-					created_at: new Date().toISOString(),
-					updated_at: new Date().toISOString(),
-					creator: { uuid: CLAUDE_DEMO_ACCOUNT_UUID, full_name: VIBEOS_DEMO_USER.name },
-				}),
-				name: typeof body.name === 'string' ? body.name : (existing?.name ?? 'Project'),
-				description:
-					typeof body.description === 'string' ? body.description : (existing?.description ?? ''),
+				...existing,
+				name: typeof body.name === 'string' ? body.name : existing.name,
+				description: typeof body.description === 'string' ? body.description : existing.description,
+				prompt_template:
+					typeof body.prompt_template === 'string'
+						? body.prompt_template
+						: existing.prompt_template,
+				is_private:
+					typeof body.is_private === 'boolean' ? body.is_private : existing.is_private,
+				is_starred:
+					typeof body.is_starred === 'boolean' ? body.is_starred : existing.is_starred,
+				archived_at:
+					body.archived_at === null || typeof body.archived_at === 'string'
+						? (body.archived_at as string | null)
+						: existing.archived_at,
+				settings:
+					body.settings && typeof body.settings === 'object'
+						? { ...existing.settings, ...(body.settings as Record<string, unknown>) }
+						: existing.settings,
 				updated_at: new Date().toISOString(),
 			};
 			demoProjects.set(projId, updated);
-			return jsonResponse(updated);
+			persistClaudeProjects();
+			return jsonResponse(serializeProject(updated));
 		}
-		return jsonResponse(
-			existing ?? {
-				uuid: projId,
-				name: 'Project',
-				description: '',
-				is_private: true,
-				is_starter_project: false,
-				prompt_template: '',
-				created_at: new Date().toISOString(),
-				updated_at: new Date().toISOString(),
-				creator: { uuid: CLAUDE_DEMO_ACCOUNT_UUID, full_name: VIBEOS_DEMO_USER.name },
-			}
-		);
+		return jsonResponse(serializeProject(ensureProject()));
 	}
 
 	// Artifacts and published artifacts.
@@ -3168,17 +3612,18 @@ async function handleClaudeDesktopApiFetchInner(
 		const q = (parsed.searchParams.get('q') || '').trim().toLowerCase();
 		const category = (parsed.searchParams.get('category') || '').trim().toLowerCase();
 		const typeFilter = (parsed.searchParams.get('type') || '').trim().toLowerCase();
-		const filtered = CLAUDE_DEMO_DIRECTORY_SERVERS.filter((srv) => {
-			if (typeFilter && srv.type !== typeFilter) return false;
+		const filtered = getEffectiveDirectoryServers().filter((srv) => {
+			if (typeFilter && String(srv.type) !== typeFilter) return false;
+			const cats = Array.isArray(srv.categories) ? (srv.categories as string[]) : [];
 			if (
 				category &&
-				!srv.categories.some((c) => c.toLowerCase() === category) &&
-				srv.category.toLowerCase() !== category
+				!cats.some((c) => c.toLowerCase() === category) &&
+				String(srv.category || '').toLowerCase() !== category
 			) {
 				return false;
 			}
 			if (q) {
-				const hay = `${srv.name} ${srv.one_liner} ${srv.description} ${srv.categories.join(' ')}`.toLowerCase();
+				const hay = `${srv.name} ${srv.one_liner} ${srv.description} ${cats.join(' ')}`.toLowerCase();
 				if (!hay.includes(q)) return false;
 			}
 			return true;
@@ -3188,8 +3633,36 @@ async function handleClaudeDesktopApiFetchInner(
 			next_cursor: null,
 		});
 	}
+	const dirMcpServerMatch = pathname.match(
+		/^\/api\/organizations\/[^/]+\/directory\/mcp-servers\/([^/]+)$/i
+	);
+	if (dirMcpServerMatch) {
+		const srvId = decodeURIComponent(dirMcpServerMatch[1]);
+		const base = CLAUDE_DEMO_DIRECTORY_SERVERS.find((s) => s.id === srvId || s.slug === srvId);
+		if (method === 'PATCH' || method === 'PUT' || method === 'POST') {
+			const body = parseJsonBody(init?.body);
+			const prev = claudeConnectorStates.get(srvId) ?? {
+				is_installed: base?.is_installed ?? true,
+				enabled: base?.enabled ?? true,
+			};
+			const next = {
+				is_installed: typeof body.is_installed === 'boolean' ? body.is_installed : prev.is_installed,
+				enabled: typeof body.enabled === 'boolean' ? body.enabled : prev.enabled,
+			};
+			claudeConnectorStates.set(srvId, next);
+			persistClaudeConnectors();
+			return jsonResponse({ ...(base ?? { id: srvId }), ...next });
+		}
+		if (method === 'DELETE') {
+			claudeConnectorStates.set(srvId, { is_installed: false, enabled: false });
+			persistClaudeConnectors();
+			return new Response(null, { status: 204 });
+		}
+		const eff = getEffectiveDirectoryServers().find((s) => s.id === srvId || s.slug === srvId);
+		return jsonResponse(eff ?? { id: srvId });
+	}
 	if (/^\/api\/organizations\/[^/]+\/directory\/mcp-servers(?:\/|$)/i.test(pathname)) {
-		return jsonResponse(CLAUDE_DEMO_DIRECTORY_SERVERS);
+		return jsonResponse(getEffectiveDirectoryServers());
 	}
 	if (/^\/api\/organizations\/[^/]+\/library\/discover\/browse$/i.test(pathname)) {
 		return jsonResponse({
@@ -3246,16 +3719,70 @@ async function handleClaudeDesktopApiFetchInner(
 		return jsonResponse({ defaultStyles: [], customStyles: [] });
 	}
 	if (/^\/api\/organizations\/[^/]+\/settings$/i.test(pathname)) {
+		if (method === 'PATCH' || method === 'PUT' || method === 'POST') {
+			const body = parseJsonBody(init?.body);
+			Object.assign(CLAUDE_DEMO_ACCOUNT.settings, body);
+			persistClaudeAccount();
+		}
 		return jsonResponse(CLAUDE_DEMO_ACCOUNT.settings);
 	}
+	const singleRemoteMcpMatch = pathname.match(
+		/^\/api\/organizations\/[^/]+\/mcp\/remote_servers\/([^/]+)$/i
+	);
+	if (singleRemoteMcpMatch) {
+		const srvId = decodeURIComponent(singleRemoteMcpMatch[1]);
+		if (method === 'DELETE') {
+			claudeRemoteMcpServers.delete(srvId);
+			persistClaudeRemoteMcp();
+			return new Response(null, { status: 204 });
+		}
+		if (method === 'PATCH' || method === 'PUT') {
+			const body = parseJsonBody(init?.body);
+			const existing = claudeRemoteMcpServers.get(srvId);
+			if (existing) {
+				if (typeof body.name === 'string') existing.name = body.name;
+				if (typeof body.url === 'string') existing.url = body.url;
+				if (typeof body.enabled === 'boolean') existing.enabled = body.enabled;
+				existing.updated_at = new Date().toISOString();
+				persistClaudeRemoteMcp();
+				return jsonResponse(existing);
+			}
+		}
+		return jsonResponse(claudeRemoteMcpServers.get(srvId) ?? null);
+	}
 	if (/^\/api\/organizations\/[^/]+\/mcp\/remote_servers(?:_with_connection)?$/i.test(pathname)) {
-		return jsonResponse([]);
+		if (method === 'POST') {
+			const body = parseJsonBody(init?.body);
+			const now = new Date().toISOString();
+			const srv: ClaudeRemoteMcpServer = {
+				uuid: makeUuid(),
+				name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Custom MCP Server',
+				url: typeof body.url === 'string' ? body.url.trim() : '',
+				enabled: typeof body.enabled === 'boolean' ? body.enabled : true,
+				auth_type: typeof body.auth_type === 'string' ? body.auth_type : 'none',
+				created_at: now,
+				updated_at: now,
+			};
+			claudeRemoteMcpServers.set(srv.uuid, srv);
+			persistClaudeRemoteMcp();
+			return jsonResponse(srv, 201);
+		}
+		return jsonResponse(Array.from(claudeRemoteMcpServers.values()));
 	}
 	if (/^\/api\/organizations\/[^/]+\/mcp\/v2\/bootstrap$/i.test(pathname)) {
-		return jsonResponse({ servers: [], remote_servers: [], connectors: [] });
+		return jsonResponse({
+			servers: getEffectiveDirectoryServers(),
+			remote_servers: Array.from(claudeRemoteMcpServers.values()),
+			connectors: getEffectiveDirectoryServers(),
+		});
 	}
 	if (/^\/api\/organizations\/[^/]+\/mcp\//i.test(pathname)) {
-		return jsonResponse({ servers: [], tools: [], resources: [], prompts: [] });
+		return jsonResponse({
+			servers: getEffectiveDirectoryServers(),
+			tools: [],
+			resources: [],
+			prompts: [],
+		});
 	}
 	if (/^\/api\/organizations\/[^/]+\/(?:model_configs|models)$/i.test(pathname)) {
 		void warmLiveClaudeModels();
@@ -3265,7 +3792,17 @@ async function handleClaudeDesktopApiFetchInner(
 		return jsonResponse({ five_hour: { utilization: 0 }, seven_day: { utilization: 0 } });
 	}
 	if (/^\/api\/organizations\/[^/]+\/overage_spend_limit$/i.test(pathname)) {
-		return jsonResponse({ enabled: false, monthly_credit_limit: 0 });
+		if (method === 'PATCH' || method === 'PUT' || method === 'POST') {
+			const body = parseJsonBody(init?.body);
+			if (typeof body.enabled === 'boolean') {
+				claudeOverageSpendLimit.enabled = body.enabled;
+			}
+			if (typeof body.monthly_credit_limit === 'number' && Number.isFinite(body.monthly_credit_limit)) {
+				claudeOverageSpendLimit.monthly_credit_limit = body.monthly_credit_limit;
+			}
+			persistClaudeOverage();
+		}
+		return jsonResponse(claudeOverageSpendLimit);
 	}
 	if (/^\/api\/organizations\/[^/]+\/dust\/generate_session_title$/i.test(pathname)) {
 		const body = parseJsonBody(init?.body);
@@ -3338,18 +3875,27 @@ async function handleClaudeDesktopApiFetchInner(
 			const body = parseJsonBody(init?.body);
 			const convId =
 				typeof body.uuid === 'string' && body.uuid.trim() ? body.uuid.trim() : makeUuid();
+			const projectUuid =
+				typeof body.project_uuid === 'string' && body.project_uuid.trim()
+					? body.project_uuid.trim()
+					: null;
 			const conv = getOrCreateConversation(
 				convId,
-				typeof body.model === 'string' ? body.model : undefined
+				typeof body.model === 'string' ? body.model : undefined,
+				projectUuid
 			);
 			if (typeof body.name === 'string' && body.name.trim()) {
 				conv.name = body.name.trim();
 			}
+			if (typeof body.is_starred === 'boolean') {
+				conv.is_starred = body.is_starred;
+			}
+			persistClaudeConversations();
 			return jsonResponse(conv, 201);
 		}
 	}
 
-	// Fetch or delete a single conversation.
+	// Fetch, update, or delete a single conversation.
 	const singleConvMatch = pathname.match(
 		/^\/api\/organizations\/[^/]+\/chat_conversations\/([^/]+)$/i
 	);
@@ -3358,8 +3904,23 @@ async function handleClaudeDesktopApiFetchInner(
 		if (method === 'GET') {
 			return jsonResponse(getOrCreateConversation(convId));
 		}
+		if (method === 'PUT' || method === 'PATCH') {
+			const body = parseJsonBody(init?.body);
+			const conv = getOrCreateConversation(convId);
+			if (typeof body.name === 'string') conv.name = body.name;
+			if (typeof body.summary === 'string') conv.summary = body.summary;
+			if (typeof body.model === 'string' && body.model.trim()) conv.model = body.model.trim();
+			if (body.project_uuid === null || typeof body.project_uuid === 'string') {
+				conv.project_uuid = body.project_uuid as string | null;
+			}
+			if (typeof body.is_starred === 'boolean') conv.is_starred = body.is_starred;
+			conv.updated_at = new Date().toISOString();
+			persistClaudeConversations();
+			return jsonResponse(conv);
+		}
 		if (method === 'DELETE') {
 			demoConversations.delete(convId);
+			persistClaudeConversations();
 			return new Response(null, { status: 204 });
 		}
 	}
