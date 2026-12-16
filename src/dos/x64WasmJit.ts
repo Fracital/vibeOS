@@ -534,6 +534,8 @@ interface SharedCompiledX64Module {
 	mod: WebAssembly.Module;
 }
 
+const COHERENCY_BITMAP_PAGES = 1048576; // 4 GiB / 4 KiB pages
+
 // Machine-wide coherency domain shared by all X64WasmJit instances that execute from the same
 // physical RAM so any CPU's write to a compiled code page invalidates every CPU's cached blocks,
 // prevents other CPUs from keeping writable TLB entries for compiled code pages, and shares
@@ -543,8 +545,29 @@ export class X64JitCoherencyDomain {
 	private readonly pageRefCounts = new Map<bigint, number>();
 	private readonly sharedModules = new Map<bigint, SharedCompiledX64Module[]>();
 	private readonly sharedModulesByPage = new Map<bigint, Set<SharedCompiledX64Module>>();
+	private readonly codePageBits = new Uint32Array(COHERENCY_BITMAP_PAGES >>> 5);
+	private highCodePages = 0;
 	private sharedModuleCount = 0;
 	private smcEpoch = 0;
+
+	private markBitmap(page: bigint): void {
+		if (page >= 0n && page < BigInt(COHERENCY_BITMAP_PAGES) << 12n) {
+			const pn = Number(page >> 12n);
+			this.codePageBits[pn >>> 5] |= 1 << (pn & 31);
+		} else {
+			this.highCodePages++;
+		}
+	}
+
+	private maybeUnmarkBitmap(page: bigint): void {
+		if (this.pageRefCounts.has(page) || this.sharedModulesByPage.has(page)) return;
+		if (page >= 0n && page < BigInt(COHERENCY_BITMAP_PAGES) << 12n) {
+			const pn = Number(page >> 12n);
+			this.codePageBits[pn >>> 5] &= ~(1 << (pn & 31));
+		} else if (this.highCodePages > 0) {
+			this.highCodePages--;
+		}
+	}
 
 	get hasCompiledCode(): boolean {
 		return this.pageRefCounts.size > 0;
@@ -574,6 +597,7 @@ export class X64JitCoherencyDomain {
 		const prev = this.pageRefCounts.get(physPage) ?? 0;
 		this.pageRefCounts.set(physPage, prev + 1);
 		if (prev === 0) {
+			this.markBitmap(physPage);
 			for (const member of this.members) {
 				member.clearTlbWriteForPhysPage(physPage);
 			}
@@ -585,6 +609,7 @@ export class X64JitCoherencyDomain {
 		if (prev === undefined) return;
 		if (prev <= 1) {
 			this.pageRefCounts.delete(physPage);
+			this.maybeUnmarkBitmap(physPage);
 		} else {
 			this.pageRefCounts.set(physPage, prev - 1);
 		}
@@ -605,13 +630,19 @@ export class X64JitCoherencyDomain {
 		const s1 = this.sharedModulesByPage.get(entry.physPage);
 		if (s1) {
 			s1.delete(entry);
-			if (s1.size === 0) this.sharedModulesByPage.delete(entry.physPage);
+			if (s1.size === 0) {
+				this.sharedModulesByPage.delete(entry.physPage);
+				this.maybeUnmarkBitmap(entry.physPage);
+			}
 		}
 		if (entry.secondPhysPage >= 0n && entry.secondPhysPage !== entry.physPage) {
 			const s2 = this.sharedModulesByPage.get(entry.secondPhysPage);
 			if (s2) {
 				s2.delete(entry);
-				if (s2.size === 0) this.sharedModulesByPage.delete(entry.secondPhysPage);
+				if (s2.size === 0) {
+					this.sharedModulesByPage.delete(entry.secondPhysPage);
+					this.maybeUnmarkBitmap(entry.secondPhysPage);
+				}
 			}
 		}
 	}
@@ -704,6 +735,7 @@ export class X64JitCoherencyDomain {
 		if (!s1) {
 			s1 = new Set();
 			this.sharedModulesByPage.set(entry.physPage, s1);
+			this.markBitmap(entry.physPage);
 		}
 		s1.add(entry);
 		if (entry.secondPhysPage >= 0n && entry.secondPhysPage !== entry.physPage) {
@@ -711,6 +743,7 @@ export class X64JitCoherencyDomain {
 			if (!s2) {
 				s2 = new Set();
 				this.sharedModulesByPage.set(entry.secondPhysPage, s2);
+				this.markBitmap(entry.secondPhysPage);
 			}
 			s2.add(entry);
 		}
@@ -721,10 +754,45 @@ export class X64JitCoherencyDomain {
 		this.sharedModulesByPage.clear();
 		this.sharedModuleCount = 0;
 		this.smcEpoch++;
+		this.codePageBits.fill(0);
+		this.highCodePages = 0;
+		for (const page of this.pageRefCounts.keys()) {
+			this.markBitmap(page);
+		}
+	}
+
+	isCodePageNum(pageNum: number): boolean {
+		if (pageNum >= 0 && pageNum < COHERENCY_BITMAP_PAGES) {
+			return (this.codePageBits[pageNum >>> 5] & (1 << (pageNum & 31))) !== 0;
+		}
+		if (this.highCodePages === 0) return false;
+		return this.isCodePage(BigInt(pageNum) * 4096n);
+	}
+
+	hasSharedPhysNum(paddrNum: number): boolean {
+		if (this.sharedModuleCount === 0) return false;
+		const pageNum = paddrNum < 0x100000000 ? (paddrNum >>> 12) : Math.floor(paddrNum / 4096);
+		if (!this.isCodePageNum(pageNum)) return false;
+		return this.sharedModules.has(BigInt(paddrNum));
+	}
+
+	invalidateCodePageNum(pageNum: number): void {
+		if (pageNum >= 0 && pageNum < COHERENCY_BITMAP_PAGES) {
+			if ((this.codePageBits[pageNum >>> 5] & (1 << (pageNum & 31))) === 0) return;
+		} else if (this.highCodePages === 0) {
+			return;
+		}
+		this.invalidateCodePage(BigInt(pageNum) * 4096n);
 	}
 
 	invalidateCodePage(physPage: bigint): void {
 		const page = physPage & ~0xFFFn;
+		if (page >= 0n && page < BigInt(COHERENCY_BITMAP_PAGES) << 12n) {
+			const pn = Number(page >> 12n);
+			if ((this.codePageBits[pn >>> 5] & (1 << (pn & 31))) === 0) return;
+		} else if (this.highCodePages === 0) {
+			return;
+		}
 		this.smcEpoch++;
 		const sharedSet = this.sharedModulesByPage.get(page);
 		if (sharedSet) {
@@ -780,6 +848,27 @@ function pushI64Leb(out: number[], val: bigint): void {
 		}
 		out.push(b | 0x80);
 	}
+}
+
+function pushI64LebPair(out: number[], lo: number, hi: number): void {
+	const uLo = lo >>> 0;
+	const sHi = hi | 0;
+	if ((sHi === 0 && (uLo & 0x80000000) === 0) || (sHi === -1 && (uLo & 0x80000000) !== 0)) {
+		pushI32Leb(out, uLo | 0);
+		return;
+	}
+	out.push((uLo & 0x7F) | 0x80);
+	out.push(((uLo >>> 7) & 0x7F) | 0x80);
+	out.push(((uLo >>> 14) & 0x7F) | 0x80);
+	out.push(((uLo >>> 21) & 0x7F) | 0x80);
+	const b4 = ((uLo >>> 28) | ((sHi & 7) << 4)) & 0x7F;
+	const v = sHi >> 3;
+	if ((v === 0 && (b4 & 0x40) === 0) || (v === -1 && (b4 & 0x40) !== 0)) {
+		out.push(b4);
+		return;
+	}
+	out.push(b4 | 0x80);
+	pushI32Leb(out, v);
 }
 
 function pushSection(out: number[], sectionId: number, payload: number[]): void {
@@ -884,6 +973,11 @@ class X64WasmEmitter {
 	i64Const(v: bigint): void {
 		this.code.push(WASM.I64_CONST);
 		pushI64Leb(this.code, v);
+	}
+
+	i64ConstPair(lo: number, hi: number): void {
+		this.code.push(WASM.I64_CONST);
+		pushI64LebPair(this.code, lo, hi);
 	}
 
 	i64ConstN(v: number): void {
@@ -2423,13 +2517,18 @@ export interface X64WasmMemoryHost {
 export interface CompiledX64Block {
 	key: string;
 	startRip: bigint;
+	startLo: number;
+	startHi: number;
 	startVpn: bigint;
 	dispatchSlot: number;
 	execSlot: number;
 	endRip: bigint;
 	physPage: bigint;
+	physPageNum: number;
 	secondPhysPage: bigint;
+	secondPhysPageNum: number;
 	physStart: bigint;
+	physStartNum: number;
 	physEnd: bigint;
 	instrCount: number;
 	isSelfLoop: boolean;
@@ -2441,6 +2540,9 @@ export interface CompiledX64Block {
 	lastUsed: number;
 	targetRip: bigint;
 	fallthroughRip: bigint;
+	hasFallthrough: boolean;
+	fallthroughLo: number;
+	fallthroughHi: number;
 	nextTaken: CompiledX64Block | null;
 	nextFallthrough: CompiledX64Block | null;
 	tableIdx: number;
@@ -2561,10 +2663,11 @@ export interface X64WasmJitStats {
 export class X64WasmJit {
 	enabled = true;
 	asyncCompile = false;
-	hotThreshold = 20;
+	hotThreshold = 40;
 	maxCompileMsPerBurst = 8;
 	private burstCompileMs = 0;
-	private readonly pendingCompiles = new Set<bigint>();
+	private readonly pendingCompilesK = new Set<number>();
+	private readonly pendingCompilesU = new Set<number>();
 
 	private readonly engine: X64Engine;
 	private readonly wasmMem: WebAssembly.Memory;
@@ -2578,6 +2681,7 @@ export class X64WasmJit {
 	private readonly ramSize: number;
 
 	private readonly stateU64: BigUint64Array;
+	private readonly stateRegsU32: Uint32Array;
 	private readonly stateU32: Uint32Array;
 	private readonly xmmStateU64: BigUint64Array;
 	private readonly ymmHiStateU8: Uint8Array;
@@ -2585,55 +2689,82 @@ export class X64WasmJit {
 	private readonly aesScratchU32: Uint32Array;
 	private readonly sregSelU16: Uint16Array;
 	private readonly crStateU64: BigUint64Array;
+	private readonly crStateU32: Uint32Array;
 	private readonly engXmmU64: BigUint64Array;
 	private readonly ramU8: Uint8Array | null;
 	private readonly codeBuf = new Uint8Array(512);
 	private readonly tlbVpn: BigUint64Array;
+	private readonly tlbVpnU32: Uint32Array;
 	private readonly tlbPhysFlags: Uint32Array;
 	private readonly dispatchRip: BigUint64Array;
+	private readonly dispatchRipU32: Uint32Array;
 	private readonly dispatchIdx: Uint32Array;
 	// Fast JS TLB for !inlineMem (and fallback misses) to avoid BigInt joinAddr + mmu.translate on every access.
 	private readonly jsTlbLo = new Int32Array(2048);
 	private readonly jsTlbHi = new Int32Array(2048);
-	private readonly jsTlbPhys: bigint[] = new Array<bigint>(2048).fill(0n);
+	private readonly jsTlbPhysNum = new Float64Array(2048);
 	private readonly jsTlbFlags = new Uint8Array(2048);
 	// Dedicated fast exec TLB with O(1) generation-counter flush for code page translations.
 	private readonly execTlbVpn = new BigUint64Array(EXEC_TLB_SLOTS);
-	// Number mirrors of execTlbVpn / execTlbPhys (low 32 bits) for the BigInt-free cold-miss fast path.
-	private readonly execTlbVpnN = new Float64Array(EXEC_TLB_SLOTS);
+	// Int32 / Float64 mirrors of execTlbVpn / execTlbPhys for BigInt-free lookups and cold misses.
+	private readonly execTlbPageLo = new Int32Array(EXEC_TLB_SLOTS);
+	private readonly execTlbPageHi = new Int32Array(EXEC_TLB_SLOTS);
+	private readonly execTlbPhysNum = new Float64Array(EXEC_TLB_SLOTS);
 	private readonly execTlbPhysLo = new Uint32Array(EXEC_TLB_SLOTS);
 	// 1 when any block was installed or attempted for a hit-table slot (conservative; cleared on cache flush).
 	private readonly slotKnown = new Uint8Array(HIT_TABLE_SLOTS);
 	private readonly execTlbPhys = new BigUint64Array(EXEC_TLB_SLOTS);
 	private readonly execTlbGen = new Uint32Array(EXEC_TLB_SLOTS);
 	private execTlbCurGen = 1;
+	private metaOwnerMap: Map<number, X64WasmJit> | null = null;
 
 	private readonly kernelImports: WebAssembly.Imports;
 	private readonly userImports: WebAssembly.Imports;
 
-	private readonly blocks = new Map<bigint, CompiledX64Block>();
+	private readonly blocks = new Map<number, CompiledX64Block>();
 	private readonly blocksAlias = new Map<string, CompiledX64Block>();
 	private readonly fastBlocks: (CompiledX64Block | null)[] = new Array(FAST_BLOCK_SLOTS).fill(null);
 	private readonly blocksByPage = new Map<bigint, Set<CompiledX64Block>>();
 	private readonly jitCodePages = new Set<bigint>();
 	private coherency: X64JitCoherencyDomain;
-	private readonly uncompilable = new Set<bigint>();
+	private readonly uncompilableK = new Set<number>();
+	private readonly uncompilableU = new Set<number>();
 	private readonly hitTags = new Uint32Array(HIT_TABLE_SLOTS);
 	private readonly hitCounts = new Uint8Array(HIT_TABLE_SLOTS);
 
 	private cacheGen = 1;
-	private lastCr3 = -1n;
-	private lastCr0 = -1n;
-	private lastCr4 = -1n;
-	private lastEfer = -1n;
+	private lastCr3Lo = -1;
+	private lastCr3Hi = -1;
+	private lastCr0Lo = -1;
+	private lastCr0Hi = -1;
+	private lastCr4Lo = -1;
+	private lastCr4Hi = -1;
+	private lastEferLo = -1;
+	private lastEferHi = -1;
 	private lastTlbVersion = -1;
 	private lastAvxAllowed = false;
 	private smcInvalidatedInRun = false;
 	private coldSkipRem = 0;
-	private coldSkipLastRip = 0n;
+	private coldSkipLastLo = 0;
+	private coldSkipLastHi = 0;
 	private coldSkipCpl = -1;
-	private coldSkipCr3 = -1n;
+	private coldSkipCr3Lo = 0;
+	private coldSkipCr3Hi = 0;
 	private lastLookupCold = false;
+	private burstXmmSynced = false;
+	private burstYmmSynced = false;
+	private readonly compilePfx: X64Prefixes = {
+		rex: 0,
+		hasRex: false,
+		rexW: false,
+		rexR: false,
+		rexX: false,
+		rexB: false,
+		op16: false,
+		seg: 0,
+		rep: 0,
+		lock: false,
+	};
 
 	get hasCompiledCode(): boolean {
 		return this.coherency.hasCompiledCode;
@@ -2692,6 +2823,7 @@ export class X64WasmJit {
 		}
 
 		this.stateU64 = new BigUint64Array(this.wasmMem.buffer, this.metaBase, 32);
+		this.stateRegsU32 = new Uint32Array(this.wasmMem.buffer, this.metaBase, 32);
 		this.stateU32 = new Uint32Array(this.wasmMem.buffer, this.metaBase, 64);
 		this.xmmStateU64 = new BigUint64Array(this.wasmMem.buffer, this.metaBase + STATE_OFF.XMM, 32);
 		this.ymmHiStateU8 = new Uint8Array(this.wasmMem.buffer, this.metaBase + STATE_OFF.YMM_HI, 256);
@@ -2699,15 +2831,26 @@ export class X64WasmJit {
 		this.aesScratchU32 = new Uint32Array(this.wasmMem.buffer, this.metaBase + STATE_OFF.AES_SCRATCH, 8);
 		this.sregSelU16 = new Uint16Array(this.wasmMem.buffer, this.metaBase + STATE_OFF.SREG_SEL, 8);
 		this.crStateU64 = new BigUint64Array(this.wasmMem.buffer, this.metaBase + STATE_OFF.CR0, 4);
+		this.crStateU32 = new Uint32Array(this.wasmMem.buffer, this.metaBase + STATE_OFF.CR0, 8);
 		new Uint8Array(this.wasmMem.buffer, this.metaBase + RCP_DELTA_OFF, 1024).set(RCP_DELTA_BYTES);
 		this.engXmmU64 = new BigUint64Array(engine.xmm.buffer, engine.xmm.byteOffset, 32);
 		this.ramU8 = this.inlineMem ? new Uint8Array(this.wasmMem.buffer, 0, this.ramSize) : null;
 		this.tlbVpn = new BigUint64Array(this.wasmMem.buffer, this.metaBase + TLB_VPN_OFF, TLB_SLOTS);
+		this.tlbVpnU32 = new Uint32Array(this.wasmMem.buffer, this.metaBase + TLB_VPN_OFF, TLB_SLOTS * 2);
 		this.tlbPhysFlags = new Uint32Array(this.wasmMem.buffer, this.metaBase + TLB_PHYS_FLAGS_OFF, TLB_SLOTS);
 		this.dispatchRip = new BigUint64Array(this.wasmMem.buffer, this.metaBase + DISPATCH_RIP_OFF, DISPATCH_SLOTS);
+		this.dispatchRipU32 = new Uint32Array(this.wasmMem.buffer, this.metaBase + DISPATCH_RIP_OFF, DISPATCH_SLOTS * 2);
 		this.dispatchIdx = new Uint32Array(this.wasmMem.buffer, this.metaBase + DISPATCH_IDX_OFF, DISPATCH_SLOTS);
 		this.tlbVpn.fill(MASK64);
 		this.dispatchIdx.fill(0);
+		if (this.inlineMem) {
+			let byMeta = activeMetaTlbOwner.get(this.wasmMem);
+			if (!byMeta) {
+				byMeta = new Map();
+				activeMetaTlbOwner.set(this.wasmMem, byMeta);
+			}
+			this.metaOwnerMap = byMeta;
+		}
 
 		this.funcTable = HAS_WASM_TAIL_CALL
 			? new WebAssembly.Table({ initial: FUNC_TABLE_INIT, maximum: FUNC_TABLE_MAX, element: 'anyfunc' })
@@ -2745,13 +2888,16 @@ export class X64WasmJit {
 			this.execTlbGen.fill(0);
 			this.execTlbCurGen = 1;
 		}
-		if (this.inlineMem) {
-			let byMeta = activeMetaTlbOwner.get(this.wasmMem);
-			if (!byMeta) {
-				byMeta = new Map();
-				activeMetaTlbOwner.set(this.wasmMem, byMeta);
-			}
-			byMeta.set(this.metaBase, this);
+		if (this.metaOwnerMap !== null) {
+			this.metaOwnerMap.set(this.metaBase, this);
+		}
+	}
+
+	private flushSharedMetaTlb(): void {
+		this.tlbPhysFlags.fill(0);
+		this.dispatchIdx.fill(0);
+		if (this.metaOwnerMap !== null) {
+			this.metaOwnerMap.set(this.metaBase, this);
 		}
 	}
 
@@ -2863,8 +3009,10 @@ export class X64WasmJit {
 		if (
 			this.blocks.size > 0 ||
 			this.blocksAlias.size > 0 ||
-			this.uncompilable.size > 0 ||
-			this.pendingCompiles.size > 0
+			this.uncompilableK.size > 0 ||
+			this.uncompilableU.size > 0 ||
+			this.pendingCompilesK.size > 0 ||
+			this.pendingCompilesU.size > 0
 		) {
 			for (const b of this.blocks.values()) this.retireBlock(b);
 			for (const b of this.blocksAlias.values()) this.retireBlock(b);
@@ -2876,8 +3024,10 @@ export class X64WasmJit {
 			this.fastBlocks.fill(null);
 			this.blocksByPage.clear();
 			this.jitCodePages.clear();
-			this.uncompilable.clear();
-			this.pendingCompiles.clear();
+			this.uncompilableK.clear();
+			this.uncompilableU.clear();
+			this.pendingCompilesK.clear();
+			this.pendingCompilesU.clear();
 			this.hitTags.fill(0);
 			this.hitCounts.fill(0);
 			this.slotKnown.fill(0);
@@ -2893,14 +3043,18 @@ export class X64WasmJit {
 		this.coherency.invalidateCodePage(physPage);
 	}
 
+	invalidateCodePageNum(pageNum: number): void {
+		this.coherency.invalidateCodePageNum(pageNum);
+	}
+
 	invalidateCodePageLocal(physPage: bigint): void {
 		const page = physPage & ~0xFFFn;
 		const set = this.blocksByPage.get(page);
 		if (!set) return;
 		for (const b of set) {
 			this.retireBlock(b);
-			if (this.blocks.get(b.physStart) === b) {
-				this.blocks.delete(b.physStart);
+			if (this.blocks.get(b.physStartNum) === b) {
+				this.blocks.delete(b.physStartNum);
 			} else if (b.key.length > 0) {
 				this.blocksAlias.delete(b.key);
 			}
@@ -2918,11 +3072,15 @@ export class X64WasmJit {
 				}
 			}
 		}
-		if (this.uncompilable.size > 0) {
-			for (const uKey of this.uncompilable) {
-				if (((uKey >> 1n) & ~0xFFFn) === page) {
-					this.uncompilable.delete(uKey);
-				}
+		const pageNum = Number(page);
+		if (this.uncompilableK.size > 0) {
+			for (const p of this.uncompilableK) {
+				if (p - (p & 0xFFF) === pageNum) this.uncompilableK.delete(p);
+			}
+		}
+		if (this.uncompilableU.size > 0) {
+			for (const p of this.uncompilableU) {
+				if (p - (p & 0xFFF) === pageNum) this.uncompilableU.delete(p);
 			}
 		}
 		this.blocksByPage.delete(page);
@@ -2939,27 +3097,29 @@ export class X64WasmJit {
 		return (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0);
 	}
 
-	private populateTlbSlot(vaddr: bigint, paddr: bigint, cpl: number, writable: boolean): void {
+	private populateTlbSlotNum(uLo: number, uHi: number, physPageNum: number, cpl: number, writable: boolean): void {
 		if (!this.inlineMem) return;
-		const pNum = Number(paddr);
-		if (pNum < 0 || pNum + 0x1000 > this.ramSize) return;
+		if (physPageNum < 0 || physPageNum + 0x1000 > this.ramSize || physPageNum >= 0x100000000) return;
 		// Never bypass VGA/BIOS MMIO hole (0xA0000..0xFFFFF) with direct RAM loads/stores.
-		if (pNum >= 0xA0000 && pNum < 0x100000) return;
-		const vpn = vaddr >> 12n;
-		const slot = Number(vpn & BigInt(TLB_MASK));
-		const physPage = paddr & ~0xFFFn;
+		if (physPageNum >= 0xA0000 && physPageNum < 0x100000) return;
+		const vpnLo = ((uLo >>> 12) | ((uHi & 0xFFF) << 20)) >>> 0;
+		const vpnHi = (uHi >>> 12) >>> 0;
+		const slot = vpnLo & TLB_MASK;
 		let flags = X64_TLB_READ;
-		if (writable && !this.coherency.isCodePage(physPage)) {
+		if (writable && !this.coherency.isCodePageNum(physPageNum >>> 12)) {
 			flags |= X64_TLB_WRITE;
 		}
 		if (cpl === 3) flags |= X64_TLB_USER;
-		this.tlbVpn[slot] = vpn;
-		this.tlbPhysFlags[slot] = ((Number(physPage) >>> 0) | flags) >>> 0;
+		const s2 = slot * 2;
+		this.tlbVpnU32[s2] = vpnLo;
+		this.tlbVpnU32[s2 + 1] = vpnHi;
+		this.tlbPhysFlags[slot] = ((physPageNum >>> 0) | flags) >>> 0;
 	}
 
 	clearTlbWriteForPhysPage(physPage: bigint): void {
+		const physPageNum = Number(physPage);
 		for (let i = 0; i < 2048; i++) {
-			if ((this.jsTlbFlags[i] & X64_TLB_WRITE) !== 0 && this.jsTlbPhys[i] === physPage) {
+			if ((this.jsTlbFlags[i] & X64_TLB_WRITE) !== 0 && this.jsTlbPhysNum[i] === physPageNum) {
 				this.jsTlbFlags[i] &= ~X64_TLB_WRITE;
 			}
 		}
@@ -2979,32 +3139,38 @@ export class X64WasmJit {
 		const reqW = X64_TLB_WRITE | (cpl === 3 ? X64_TLB_USER : 0);
 		const jsLo = this.jsTlbLo;
 		const jsHi = this.jsTlbHi;
-		const jsPhys = this.jsTlbPhys;
+		const jsPhysNum = this.jsTlbPhysNum;
 		const jsFlags = this.jsTlbFlags;
+		const ramU8 = eng.ramU8;
+		const ramView = eng.ramView;
+		const ramSize = eng.ramSize;
+		const memIdx = STATE_OFF.MEM_VAL >>> 2;
 
-		const fillJsTlb = (lo: number, hi: number, physPage: bigint, writable: boolean): void => {
-			const slot = (lo >>> 12) & 0x7FF;
+		const fillJsTlbNum = (uLo: number, uHi: number, physPageNum: number, writable: boolean): void => {
+			const slot = (uLo >>> 12) & 0x7FF;
 			let f = X64_TLB_READ;
-			if (writable && !this.coherency.isCodePage(physPage)) f |= X64_TLB_WRITE;
+			const pageNum = physPageNum < 0x100000000 ? (physPageNum >>> 12) : Math.floor(physPageNum / 4096);
+			if (writable && !this.coherency.isCodePageNum(pageNum)) f |= X64_TLB_WRITE;
 			if (cpl === 3) f |= X64_TLB_USER;
-			jsLo[slot] = lo & ~0xFFF;
-			jsHi[slot] = hi | 0;
-			jsPhys[slot] = physPage;
+			jsLo[slot] = uLo & ~0xFFF;
+			jsHi[slot] = uHi | 0;
+			jsPhysNum[slot] = physPageNum;
 			jsFlags[slot] = f;
 		};
 
-		const translateReadFast = (lo: number, hi: number): bigint => {
-			const off = lo & 0xFFF;
-			const pageLo = lo & ~0xFFF;
-			const slot = (lo >>> 12) & 0x7FF;
+		const translateReadFastNum = (lo: number, hi: number): number => {
+			const uLo = lo >>> 0;
+			const off = uLo & 0xFFF;
+			const pageLo = uLo & ~0xFFF;
+			const slot = (uLo >>> 12) & 0x7FF;
 			if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqR) === reqR) {
-				return jsPhys[slot] | BigInt(off);
+				return jsPhysNum[slot] + off;
 			}
-			const vaddr = this.joinAddr(lo, hi);
-			const p = eng.mmu.translate(vaddr, 'read', cpl);
-			const physPage = p & ~0xFFFn;
-			fillJsTlb(lo, hi, physPage, false);
-			this.populateTlbSlot(vaddr, p, cpl, false);
+			const uHi = hi >>> 0;
+			const p = eng.mmu.translateNum(uLo, uHi, 0, cpl);
+			const physPageNum = p - off;
+			fillJsTlbNum(uLo, uHi, physPageNum, false);
+			this.populateTlbSlotNum(uLo, uHi, physPageNum, cpl, false);
 			return p;
 		};
 
@@ -3037,22 +3203,38 @@ export class X64WasmJit {
 			if (hitSelfSmc) throw SMC_BAILOUT;
 		};
 
-		const writeSlow = (lo: number, hi: number, sz: 1 | 2 | 4 | 8, valNum: number, valBig: bigint): void => {
-			const vaddr = this.joinAddr(lo, hi);
-			const p = eng.mmu.translate(vaddr, 'write', cpl);
-			const physPage = p & ~0xFFFn;
-			const hitAnySmc = this.coherency.isCodePage(physPage);
-			const hitSelfSmc = hitAnySmc && this.jitCodePages.has(physPage);
-			if (sz === 1) eng.phys.writeU8(p, valNum & 0xFF);
-			else if (sz === 2) eng.phys.writeU16(p, valNum & 0xFFFF);
-			else if (sz === 4) eng.phys.writeU32(p, valNum >>> 0);
-			else eng.phys.writeU64(p, valBig & MASK64);
+		const writeSlowNum = (lo: number, hi: number, sz: 1 | 2 | 4 | 8, valNum: number): void => {
+			const uLo = lo >>> 0;
+			const uHi = hi >>> 0;
+			const off = uLo & 0xFFF;
+			const p = eng.mmu.translateNum(uLo, uHi, 1, cpl);
+			const physPageNum = p - off;
+			const pageNum = physPageNum < 0x100000000 ? (physPageNum >>> 12) : Math.floor(physPageNum / 4096);
+			const hitAnySmc = this.coherency.isCodePageNum(pageNum);
+			let hitSelfSmc = false;
+			if (ramU8 !== null && ramView !== null && p >= 0 && p + sz <= ramSize && (p + sz <= 0xA0000 || p >= 0x100000)) {
+				if (sz === 1) ramU8[p] = valNum & 0xFF;
+				else if (sz === 2) ramView.setUint16(p, valNum & 0xFFFF, true);
+				else if (sz === 4) ramView.setUint32(p, valNum >>> 0, true);
+				else {
+					ramView.setUint32(p, this.stateU32[memIdx], true);
+					ramView.setUint32(p + 4, this.stateU32[memIdx + 1], true);
+				}
+			} else {
+				const pBig = BigInt(p);
+				if (sz === 1) eng.phys.writeU8(pBig, valNum & 0xFF);
+				else if (sz === 2) eng.phys.writeU16(pBig, valNum & 0xFFFF);
+				else if (sz === 4) eng.phys.writeU32(pBig, valNum >>> 0);
+				else eng.phys.writeU64(pBig, this.stateU64[STATE_OFF.MEM_VAL >>> 3] & MASK64);
+			}
 			if (hitAnySmc) {
+				const physPage = BigInt(physPageNum);
+				hitSelfSmc = this.jitCodePages.has(physPage);
 				this.coherency.invalidateCodePage(physPage);
 				if (hitSelfSmc) throw SMC_BAILOUT;
 			}
-			fillJsTlb(lo, hi, physPage, true);
-			this.populateTlbSlot(vaddr, p, cpl, true);
+			fillJsTlbNum(uLo, uHi, physPageNum, true);
+			this.populateTlbSlotNum(uLo, uHi, physPageNum, cpl, true);
 		};
 
 		const metaGlobal = new WebAssembly.Global({ value: 'i32', mutable: false }, this.metaBase | 0);
@@ -3061,28 +3243,59 @@ export class X64WasmJit {
 				m: this.wasmMem,
 				b: metaGlobal,
 				...(this.funcTable ? { t: this.funcTable } : {}),
-				r8: (lo: number, hi: number): number => eng.phys.readU8(translateReadFast(lo, hi)),
+				r8: (lo: number, hi: number): number => {
+					const p = translateReadFastNum(lo, hi);
+					if (ramU8 !== null && p >= 0 && p < ramSize && (p < 0xA0000 || p >= 0x100000)) {
+						return ramU8[p];
+					}
+					return eng.phys.readU8(BigInt(p));
+				},
 				r16: (lo: number, hi: number): number => {
-					if ((lo & 0xFFF) <= 0xFFE) return eng.phys.readU16(translateReadFast(lo, hi));
+					if ((lo & 0xFFF) <= 0xFFE) {
+						const p = translateReadFastNum(lo, hi);
+						if (ramView !== null && p >= 0 && p + 2 <= ramSize && (p + 2 <= 0xA0000 || p >= 0x100000)) {
+							return ramView.getUint16(p, true);
+						}
+						return eng.phys.readU16(BigInt(p));
+					}
 					return Number(readCross(lo, hi, 2));
 				},
 				r32: (lo: number, hi: number): number => {
-					if ((lo & 0xFFF) <= 0xFFC) return eng.phys.readU32(translateReadFast(lo, hi)) | 0;
+					if ((lo & 0xFFF) <= 0xFFC) {
+						const p = translateReadFastNum(lo, hi);
+						if (ramView !== null && p >= 0 && p + 4 <= ramSize && (p + 4 <= 0xA0000 || p >= 0x100000)) {
+							return ramView.getInt32(p, true);
+						}
+						return eng.phys.readU32(BigInt(p)) | 0;
+					}
 					return Number(readCross(lo, hi, 4)) | 0;
 				},
 				r64: (lo: number, hi: number): void => {
-					this.stateU64[STATE_OFF.MEM_VAL >>> 3] = (lo & 0xFFF) <= 0xFF8
-						? eng.phys.readU64(translateReadFast(lo, hi))
-						: readCross(lo, hi, 8);
+					if ((lo & 0xFFF) <= 0xFF8) {
+						const p = translateReadFastNum(lo, hi);
+						if (ramView !== null && p >= 0 && p + 8 <= ramSize && (p + 8 <= 0xA0000 || p >= 0x100000)) {
+							this.stateU32[memIdx] = ramView.getUint32(p, true);
+							this.stateU32[memIdx + 1] = ramView.getUint32(p + 4, true);
+							return;
+						}
+						this.stateU64[STATE_OFF.MEM_VAL >>> 3] = eng.phys.readU64(BigInt(p));
+						return;
+					}
+					this.stateU64[STATE_OFF.MEM_VAL >>> 3] = readCross(lo, hi, 8);
 				},
 				w8: (lo: number, hi: number, v: number): void => {
 					const pageLo = lo & ~0xFFF;
 					const slot = (lo >>> 12) & 0x7FF;
 					if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
-						eng.phys.writeU8(jsPhys[slot] | BigInt(lo & 0xFFF), v & 0xFF);
+						const p = jsPhysNum[slot] + (lo & 0xFFF);
+						if (ramU8 !== null && p >= 0 && p < ramSize && (p < 0xA0000 || p >= 0x100000)) {
+							ramU8[p] = v & 0xFF;
+						} else {
+							eng.phys.writeU8(BigInt(p), v & 0xFF);
+						}
 						return;
 					}
-					writeSlow(lo, hi, 1, v, 0n);
+					writeSlowNum(lo, hi, 1, v);
 				},
 				w16: (lo: number, hi: number, v: number): void => {
 					const off = lo & 0xFFF;
@@ -3090,10 +3303,15 @@ export class X64WasmJit {
 						const pageLo = lo & ~0xFFF;
 						const slot = (lo >>> 12) & 0x7FF;
 						if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
-							eng.phys.writeU16(jsPhys[slot] | BigInt(off), v & 0xFFFF);
+							const p = jsPhysNum[slot] + off;
+							if (ramView !== null && p >= 0 && p + 2 <= ramSize && (p + 2 <= 0xA0000 || p >= 0x100000)) {
+								ramView.setUint16(p, v & 0xFFFF, true);
+							} else {
+								eng.phys.writeU16(BigInt(p), v & 0xFFFF);
+							}
 							return;
 						}
-						writeSlow(lo, hi, 2, v, 0n);
+						writeSlowNum(lo, hi, 2, v);
 						return;
 					}
 					writeCross(lo, hi, 2, BigInt(v & 0xFFFF));
@@ -3104,28 +3322,38 @@ export class X64WasmJit {
 						const pageLo = lo & ~0xFFF;
 						const slot = (lo >>> 12) & 0x7FF;
 						if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
-							eng.phys.writeU32(jsPhys[slot] | BigInt(off), v >>> 0);
+							const p = jsPhysNum[slot] + off;
+							if (ramView !== null && p >= 0 && p + 4 <= ramSize && (p + 4 <= 0xA0000 || p >= 0x100000)) {
+								ramView.setUint32(p, v >>> 0, true);
+							} else {
+								eng.phys.writeU32(BigInt(p), v >>> 0);
+							}
 							return;
 						}
-						writeSlow(lo, hi, 4, v, 0n);
+						writeSlowNum(lo, hi, 4, v);
 						return;
 					}
 					writeCross(lo, hi, 4, BigInt(v >>> 0));
 				},
 				w64: (lo: number, hi: number): void => {
-					const val = this.stateU64[STATE_OFF.MEM_VAL >>> 3];
 					const off = lo & 0xFFF;
 					if (off <= 0xFF8) {
 						const pageLo = lo & ~0xFFF;
 						const slot = (lo >>> 12) & 0x7FF;
 						if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
-							eng.phys.writeU64(jsPhys[slot] | BigInt(off), val);
+							const p = jsPhysNum[slot] + off;
+							if (ramView !== null && p >= 0 && p + 8 <= ramSize && (p + 8 <= 0xA0000 || p >= 0x100000)) {
+								ramView.setUint32(p, this.stateU32[memIdx], true);
+								ramView.setUint32(p + 4, this.stateU32[memIdx + 1], true);
+							} else {
+								eng.phys.writeU64(BigInt(p), this.stateU64[STATE_OFF.MEM_VAL >>> 3]);
+							}
 							return;
 						}
-						writeSlow(lo, hi, 8, 0, val);
+						writeSlowNum(lo, hi, 8, 0);
 						return;
 					}
-					writeCross(lo, hi, 8, val);
+					writeCross(lo, hi, 8, this.stateU64[STATE_OFF.MEM_VAL >>> 3]);
 				},
 				hleCall: (nextRip: bigint): number => {
 					const s = this.stateU64;
@@ -3290,38 +3518,47 @@ export class X64WasmJit {
 
 	private checkMmuSync(): void {
 		const eng = this.engine;
-		const ownerMatch = !this.inlineMem || activeMetaTlbOwner.get(this.wasmMem)?.get(this.metaBase) === this;
-		if (
-			this.lastCr3 !== eng.cr3 ||
-			this.lastCr0 !== eng.cr0 ||
-			this.lastCr4 !== eng.cr4 ||
-			this.lastEfer !== eng.msr.efer ||
-			this.lastTlbVersion !== eng.mmu.tlbVersion ||
-			!ownerMatch
-		) {
+		const mmuChanged =
+			this.lastCr3Lo !== eng.cr3U32[0] ||
+			this.lastCr3Hi !== eng.cr3U32[1] ||
+			this.lastCr0Lo !== eng.cr0U32[0] ||
+			this.lastCr0Hi !== eng.cr0U32[1] ||
+			this.lastCr4Lo !== eng.cr4U32[0] ||
+			this.lastCr4Hi !== eng.cr4U32[1] ||
+			this.lastEferLo !== eng.msr.eferU32[0] ||
+			this.lastEferHi !== eng.msr.eferU32[1] ||
+			this.lastTlbVersion !== eng.mmu.tlbVersion;
+		if (mmuChanged) {
 			eng.syncMmu();
-			this.lastCr3 = eng.cr3;
-			this.lastCr0 = eng.cr0;
-			this.lastCr4 = eng.cr4;
-			this.lastEfer = eng.msr.efer;
+			this.lastCr3Lo = eng.cr3U32[0];
+			this.lastCr3Hi = eng.cr3U32[1];
+			this.lastCr0Lo = eng.cr0U32[0];
+			this.lastCr0Hi = eng.cr0U32[1];
+			this.lastCr4Lo = eng.cr4U32[0];
+			this.lastCr4Hi = eng.cr4U32[1];
+			this.lastEferLo = eng.msr.eferU32[0];
+			this.lastEferHi = eng.msr.eferU32[1];
 			this.lastTlbVersion = eng.mmu.tlbVersion;
 			this.flushTlb();
+		} else if (this.metaOwnerMap !== null && this.metaOwnerMap.get(this.metaBase) !== this) {
+			this.flushSharedMetaTlb();
 		}
 	}
 
-	private translateExecFast(vaddr: bigint, isUser: boolean): bigint {
-		const lo32 = Number(BigInt.asUintN(32, vaddr));
-		const slot = (lo32 >>> 12) & EXEC_TLB_MASK;
+	private translateExecFastNum(uLo: number, uHi: number, isUser: boolean): number {
+		const pageLo = uLo & ~0xFFF;
+		const pageHi = uHi | 0;
+		const slot = (uLo >>> 12) & EXEC_TLB_MASK;
 		const expectGen = (this.execTlbCurGen << 1) | (isUser ? 1 : 0);
-		const vpn = vaddr >> 12n;
-		if (this.execTlbGen[slot] === expectGen && this.execTlbVpn[slot] === vpn) {
-			return this.execTlbPhys[slot] | BigInt(lo32 & 0xFFF);
+		if (this.execTlbGen[slot] === expectGen && this.execTlbPageLo[slot] === pageLo && this.execTlbPageHi[slot] === pageHi) {
+			return this.execTlbPhysNum[slot] + (uLo & 0xFFF);
 		}
-		const paddr = this.engine.mmu.translate(vaddr, 'exec', isUser ? 3 : 0);
-		this.execTlbVpn[slot] = vpn;
-		this.execTlbVpnN[slot] = Number(vpn);
-		this.execTlbPhys[slot] = paddr & ~0xFFFn;
-		this.execTlbPhysLo[slot] = Number(BigInt.asUintN(32, paddr & ~0xFFFn));
+		const paddr = this.engine.mmu.translateNum(uLo, uHi, 2, isUser ? 3 : 0);
+		const physPageNum = paddr - (uLo & 0xFFF);
+		this.execTlbPageLo[slot] = pageLo;
+		this.execTlbPageHi[slot] = pageHi;
+		this.execTlbPhysNum[slot] = physPageNum;
+		this.execTlbPhysLo[slot] = physPageNum >>> 0;
 		this.execTlbGen[slot] = expectGen;
 		return paddr;
 	}
@@ -3329,199 +3566,274 @@ export class X64WasmJit {
 	private insertDispatchEntry(b: CompiledX64Block, isUser: boolean, sseAllowed: boolean, avxAllowed: boolean): void {
 		if (b.tableIdx > 0 && (sseAllowed || !b.usesXmm) && (avxAllowed || !b.usesAvx)) {
 			const dSlot = b.dispatchSlot;
-			this.dispatchRip[dSlot] = b.startRip;
+			const d2 = dSlot * 2;
+			this.dispatchRipU32[d2] = b.startLo;
+			this.dispatchRipU32[d2 + 1] = b.startHi;
 			this.dispatchIdx[dSlot] = isUser ? ((b.tableIdx | 0x80000000) >>> 0) : b.tableIdx;
 		}
 	}
 
 	private preseedDispatchSuccessor(
 		sBlk: CompiledX64Block | null,
-		parentVpn: bigint,
+		parentPageLo: number,
+		parentPageHi: number,
 		isUser: boolean,
 		sseAllowed: boolean,
 		avxAllowed: boolean,
 		expectGen: number,
 	): void {
-		if (sBlk === null || sBlk.cacheGen === 0 || sBlk.isUser !== isUser || sBlk.secondPhysPage >= 0n) return;
+		if (sBlk === null || sBlk.cacheGen === 0 || sBlk.isUser !== isUser || sBlk.secondPhysPageNum >= 0) return;
+		const sPageLo = sBlk.startLo & ~0xFFF;
+		const sPageHi = sBlk.startHi | 0;
 		if (
-			sBlk.startVpn === parentVpn ||
+			(sPageLo === parentPageLo && sPageHi === parentPageHi) ||
 			(this.execTlbGen[sBlk.execSlot] === expectGen &&
-				this.execTlbVpn[sBlk.execSlot] === sBlk.startVpn &&
-				this.execTlbPhys[sBlk.execSlot] === sBlk.physPage)
+				this.execTlbPageLo[sBlk.execSlot] === sPageLo &&
+				this.execTlbPageHi[sBlk.execSlot] === sPageHi &&
+				this.execTlbPhysNum[sBlk.execSlot] === sBlk.physPageNum)
 		) {
 			this.insertDispatchEntry(sBlk, isUser, sseAllowed, avxAllowed);
 		}
 	}
 
+	private applyYmmZeroMask(): void {
+		const ymmZeroMask = this.stateU32[STATE_OFF.YMM_ZERO_MASK >>> 2] & 0xFFFF;
+		if (ymmZeroMask === 0) return;
+		const eng = this.engine;
+		const hi = eng.ymmHi;
+		const base = eng.ymmHiBase;
+		const stride = eng.ymmHiStride;
+		if (ymmZeroMask === 0xFFFF && base === 0 && stride === 16) {
+			hi.fill(0, 0, 256);
+		} else {
+			for (let m = ymmZeroMask; m !== 0; ) {
+				const lsb = m & -m;
+				const r = 31 - Math.clz32(lsb);
+				m ^= lsb;
+				const hb = base + r * stride;
+				hi.fill(0, hb, hb + 16);
+			}
+		}
+		this.stateU32[STATE_OFF.YMM_ZERO_MASK >>> 2] = 0;
+	}
+
+	private syncXmmToWasm(sseAllowed: boolean): boolean {
+		if (!sseAllowed) return false;
+		if (!this.burstXmmSynced) {
+			this.xmmStateU64.set(this.engXmmU64);
+			this.stateU32[STATE_OFF.XMM_SYNCED >>> 2] = 1;
+			this.burstXmmSynced = true;
+		}
+		return true;
+	}
+
+	private syncYmmToWasm(sseAllowed: boolean, avxAllowed: boolean): boolean {
+		if (!avxAllowed || !this.syncXmmToWasm(sseAllowed)) return false;
+		if (!this.burstYmmSynced) {
+			this.applyYmmZeroMask();
+			const eng = this.engine;
+			const hi = eng.ymmHi;
+			const base = eng.ymmHiBase;
+			const stride = eng.ymmHiStride;
+			if (base === 0 && stride === 16) {
+				this.ymmHiStateU8.set(hi.subarray(0, 256));
+			} else {
+				for (let r = 0; r < 16; r++) {
+					const hb = base + r * stride;
+					this.ymmHiStateU8.set(hi.subarray(hb, hb + 16), r * 16);
+				}
+			}
+			this.stateU32[STATE_OFF.YMM_SYNCED >>> 2] = 1;
+			this.burstYmmSynced = true;
+		}
+		return true;
+	}
+
+	private flushXmmOut(): void {
+		if (this.burstXmmSynced) {
+			this.engXmmU64.set(this.xmmStateU64);
+		}
+		if (this.burstYmmSynced) {
+			const eng = this.engine;
+			const hi = eng.ymmHi;
+			const base = eng.ymmHiBase;
+			const stride = eng.ymmHiStride;
+			if (base === 0 && stride === 16) {
+				hi.set(this.ymmHiStateU8);
+			} else {
+				for (let r = 0; r < 16; r++) {
+					hi.set(this.ymmHiStateU8.subarray(r * 16, r * 16 + 16), base + r * stride);
+				}
+			}
+		} else {
+			this.applyYmmZeroMask();
+		}
+	}
+
+	private commitBurstExit(
+		done: number,
+		ripSrcIdx: number,
+		origGsLo: number,
+		origGsHi: number,
+		origKernelGsBase: bigint,
+		origCr8: number,
+		origCr2Lo: number,
+		origCr2Hi: number,
+		tscLo: number,
+		tscHi: number,
+	): void {
+		const eng = this.engine;
+		const s = this.stateU64;
+		const s32 = this.stateU32;
+		eng.regsU32.set(this.stateRegsU32);
+		this.flushXmmOut();
+		eng.mxcsr = s32[STATE_OFF.MXCSR >>> 2] >>> 0;
+		if (this.crStateU32[2] !== origCr2Lo || this.crStateU32[3] !== origCr2Hi) {
+			eng.cr2 = this.crStateU64[1];
+		}
+		const gsIdx = STATE_OFF.GS_BASE >>> 2;
+		if (s32[gsIdx] !== origGsLo || s32[gsIdx + 1] !== origGsHi) {
+			const newGsBase = s[STATE_OFF.GS_BASE >>> 3];
+			eng.msr.gsBase = newGsBase;
+			eng.onMsrWrite?.(0xC0000101, newGsBase);
+		}
+		const kgsIdx = STATE_OFF.KERNEL_GS_BASE >>> 3;
+		if (s[kgsIdx] !== origKernelGsBase) {
+			const newKernelGsBase = s[kgsIdx];
+			eng.msr.kernelGsBase = newKernelGsBase;
+			eng.onMsrWrite?.(0xC0000102, newKernelGsBase);
+		}
+		eng.ripU32[0] = s32[ripSrcIdx];
+		eng.ripU32[1] = s32[ripSrcIdx + 1];
+		const rflagsIdx = STATE_OFF.RFLAGS >>> 2;
+		eng.rflagsU32[0] = s32[rflagsIdx];
+		eng.rflagsU32[1] = s32[rflagsIdx + 1];
+		const newCr8 = s32[STATE_OFF.CR8 >>> 2] & 0xF;
+		if (newCr8 !== origCr8) {
+			eng.cr8 = BigInt(newCr8);
+		}
+		const newTscLo = tscLo + done;
+		eng.tscU32[0] = newTscLo >>> 0;
+		eng.tscU32[1] = (tscHi + Math.floor(newTscLo / 0x100000000)) >>> 0;
+		eng.addInsnCount(done);
+		this.stats.jitInstructions += done;
+	}
+
 	tryExecuteBurst(maxInstrs: number): number {
 		if (!this.enabled || maxInstrs <= 0) return 0;
-		this.burstCompileMs = 0;
 		const eng = this.engine;
 		if (eng.halted) return 0;
-		if ((eng.msr.efer & EFER_LMA) === 0n) return 0;
-		if ((eng.rflags & FLAG_TF) !== 0n) return 0;
-		if (eng.cpl !== 0 && eng.cpl !== 3) return 0;
+		if ((eng.msr.eferU32[0] & 0x400) === 0) return 0;
+		if ((eng.rflagsU32[0] & 0x100) !== 0) return 0;
+		const cpl = eng.cpl;
+		if (cpl !== 0 && cpl !== 3) return 0;
 
-		const isUser = eng.cpl === 3;
+		const isUser = cpl === 3;
+		const entryRipLo = eng.ripU32[0];
+		const entryRipHi = eng.ripU32[1];
 		if (this.coldSkipRem > 0 && this.hotThreshold > 1) {
-			const rip = eng.rip;
-			const d = rip - this.coldSkipLastRip;
-			if (d > 0n && d <= 15n && eng.cpl === this.coldSkipCpl && eng.cr3 === this.coldSkipCr3) {
-				const lo32 = Number(BigInt.asUintN(32, rip));
-				const fb = this.fastBlocks[(lo32 ^ (lo32 >>> 16)) & FAST_BLOCK_MASK];
-				if (fb === null || fb.cacheGen === 0 || fb.startRip !== rip || fb.isUser !== isUser) {
+			const d = entryRipHi === this.coldSkipLastHi
+				? (entryRipLo - this.coldSkipLastLo)
+				: (entryRipHi === ((this.coldSkipLastHi + 1) >>> 0) ? (entryRipLo + 0x100000000 - this.coldSkipLastLo) : -1);
+			if (d > 0 && d <= 15 && cpl === this.coldSkipCpl && eng.cr3U32[0] === this.coldSkipCr3Lo && eng.cr3U32[1] === this.coldSkipCr3Hi) {
+				const fb = this.fastBlocks[(entryRipLo ^ (entryRipLo >>> 16)) & FAST_BLOCK_MASK];
+				if (fb === null || fb.cacheGen === 0 || fb.startLo !== entryRipLo || fb.startHi !== entryRipHi || fb.isUser !== isUser) {
 					this.coldSkipRem--;
-					this.coldSkipLastRip = rip;
+					this.coldSkipLastLo = entryRipLo;
+					this.coldSkipLastHi = entryRipHi;
 					return 0;
 				}
 			}
 			this.coldSkipRem = 0;
 		}
 
+		this.burstCompileMs = 0;
 		this.checkMmuSync();
 		this.lastLookupCold = false;
-		let block = this.lookupOrCompile(eng.rip, isUser);
+		let block = this.lookupOrCompileNum(entryRipLo, entryRipHi, isUser);
 		if (!block) {
 			if (this.lastLookupCold && this.hotThreshold > 1) {
 				this.coldSkipRem = 23;
-				this.coldSkipLastRip = eng.rip;
-				this.coldSkipCpl = eng.cpl;
-				this.coldSkipCr3 = eng.cr3;
+				this.coldSkipLastLo = entryRipLo;
+				this.coldSkipLastHi = entryRipHi;
+				this.coldSkipCpl = cpl;
+				this.coldSkipCr3Lo = eng.cr3U32[0];
+				this.coldSkipCr3Hi = eng.cr3U32[1];
 			}
 			return 0;
 		}
 
 		// CR0.EM=0, CR0.TS=0 and CR4.OSFXSR=1; otherwise blocks that touch XMM run in the
 		// interpreter, which raises the #UD or #NM. AVX also requires CR4.OSXSAVE=1 and XCR0[2:1]=3.
-		const sseAllowed = (eng.cr0 & 0x0Cn) === 0n && (eng.cr4 & 0x200n) !== 0n;
-		const avxAllowed = (eng.cr0 & 0x08n) === 0n && (eng.cr4 & 0x40000n) !== 0n && (eng.xcr0 & 6n) === 6n;
+		const cr0Lo = eng.cr0U32[0];
+		const cr4Lo = eng.cr4U32[0];
+		const sseAllowed = (cr0Lo & 0x0C) === 0 && (cr4Lo & 0x200) !== 0;
+		const avxAllowed = (cr0Lo & 0x08) === 0 && (cr4Lo & 0x40000) !== 0 && (eng.xcr0 & 6n) === 6n;
 		if (avxAllowed !== this.lastAvxAllowed) {
 			this.dispatchIdx.fill(0);
 			this.lastAvxAllowed = avxAllowed;
 		}
 		if (block.usesAvx && !avxAllowed) return 0;
 		const useTailCall = this.funcTable !== null;
-		let xmmSynced = false;
-		let ymmSynced = false;
-		const applyYmmZeroMask = (): void => {
-			const ymmZeroMask = this.stateU32[STATE_OFF.YMM_ZERO_MASK >>> 2] & 0xFFFF;
-			if (ymmZeroMask === 0) return;
-			const hi = eng.ymmHi;
-			const base = eng.ymmHiBase;
-			const stride = eng.ymmHiStride;
-			if (ymmZeroMask === 0xFFFF && base === 0 && stride === 16) {
-				hi.fill(0, 0, 256);
-			} else {
-				for (let m = ymmZeroMask; m !== 0; ) {
-					const lsb = m & -m;
-					const r = 31 - Math.clz32(lsb);
-					m ^= lsb;
-					const hb = base + r * stride;
-					hi.fill(0, hb, hb + 16);
-				}
-			}
-			this.stateU32[STATE_OFF.YMM_ZERO_MASK >>> 2] = 0;
-		};
-		const ensureXmmSynced = (): boolean => {
-			if (!sseAllowed) return false;
-			if (!xmmSynced) {
-				this.xmmStateU64.set(this.engXmmU64);
-				this.stateU32[STATE_OFF.XMM_SYNCED >>> 2] = 1;
-				xmmSynced = true;
-			}
-			return true;
-		};
-		const ensureYmmSynced = (): boolean => {
-			if (!avxAllowed || !ensureXmmSynced()) return false;
-			if (!ymmSynced) {
-				applyYmmZeroMask();
-				const hi = eng.ymmHi;
-				const base = eng.ymmHiBase;
-				const stride = eng.ymmHiStride;
-				if (base === 0 && stride === 16) {
-					this.ymmHiStateU8.set(hi.subarray(0, 256));
-				} else {
-					for (let r = 0; r < 16; r++) {
-						const hb = base + r * stride;
-						this.ymmHiStateU8.set(hi.subarray(hb, hb + 16), r * 16);
-					}
-				}
-				this.stateU32[STATE_OFF.YMM_SYNCED >>> 2] = 1;
-				ymmSynced = true;
-			}
-			return true;
-		};
-		const flushXmmOut = (): void => {
-			if (xmmSynced) {
-				this.engXmmU64.set(this.xmmStateU64);
-			}
-			if (ymmSynced) {
-				const hi = eng.ymmHi;
-				const base = eng.ymmHiBase;
-				const stride = eng.ymmHiStride;
-				if (base === 0 && stride === 16) {
-					hi.set(this.ymmHiStateU8);
-				} else {
-					for (let r = 0; r < 16; r++) {
-						hi.set(this.ymmHiStateU8.subarray(r * 16, r * 16 + 16), base + r * stride);
-					}
-				}
-			} else {
-				applyYmmZeroMask();
-			}
-		};
+		this.burstXmmSynced = false;
+		this.burstYmmSynced = false;
 		this.stateU32[STATE_OFF.YMM_ZERO_MASK >>> 2] = 0;
 		if (block.usesXmm) {
-			if (!ensureXmmSynced()) return 0;
+			if (!this.syncXmmToWasm(sseAllowed)) return 0;
 		} else {
 			// Skip the 256-byte XMM copy when the entry block does not touch XMM;
 			// any tail-called XMM block checks XMM_SYNCED and returns to JS to sync lazily.
 			this.stateU32[STATE_OFF.XMM_SYNCED >>> 2] = 0;
 		}
 		if (block.usesYmm) {
-			if (!ensureYmmSynced()) return 0;
+			if (!this.syncYmmToWasm(sseAllowed, avxAllowed)) return 0;
 		} else {
 			this.stateU32[STATE_OFF.YMM_SYNCED >>> 2] = 0;
 		}
 
 		// Load CPU state into shared WASM linear memory once for the whole burst.
 		const s = this.stateU64;
-		for (let r = 0; r < 16; r++) s[r] = eng.regs[r];
-		const origGsBase = eng.msr.gsBase;
+		const s32 = this.stateU32;
+		this.stateRegsU32.set(eng.regsU32);
+		const origGsLo = eng.msr.gsBaseU32[0];
+		const origGsHi = eng.msr.gsBaseU32[1];
 		const origKernelGsBase = eng.msr.kernelGsBase;
-		s[STATE_OFF.RIP >>> 3] = eng.rip;
-		s[STATE_OFF.RFLAGS >>> 3] = eng.rflags;
-		s[STATE_OFF.FS_BASE >>> 3] = eng.msr.fsBase;
-		s[STATE_OFF.GS_BASE >>> 3] = origGsBase;
+		const origCr8 = Number(eng.cr8 & 0xFn);
+		const ripIdx = STATE_OFF.RIP >>> 2;
+		const rflagsIdx = STATE_OFF.RFLAGS >>> 2;
+		const fsIdx = STATE_OFF.FS_BASE >>> 2;
+		const gsIdx = STATE_OFF.GS_BASE >>> 2;
+		const tscIdx = STATE_OFF.TSC >>> 2;
+		const tscLo = eng.tscU32[0];
+		const tscHi = eng.tscU32[1];
+		s32[ripIdx] = entryRipLo;
+		s32[ripIdx + 1] = entryRipHi;
+		s32[rflagsIdx] = eng.rflagsU32[0];
+		s32[rflagsIdx + 1] = eng.rflagsU32[1];
+		s32[fsIdx] = eng.msr.fsBaseU32[0];
+		s32[fsIdx + 1] = eng.msr.fsBaseU32[1];
+		s32[gsIdx] = origGsLo;
+		s32[gsIdx + 1] = origGsHi;
 		s[STATE_OFF.KERNEL_GS_BASE >>> 3] = origKernelGsBase;
-		s[STATE_OFF.CR8 >>> 3] = eng.cr8;
-		s[STATE_OFF.TSC >>> 3] = eng.tsc;
+		s32[STATE_OFF.CR8 >>> 2] = origCr8;
+		s32[(STATE_OFF.CR8 >>> 2) + 1] = 0;
+		s32[tscIdx] = tscLo;
+		s32[tscIdx + 1] = tscHi;
 		s[STATE_OFF.TSC_AUX >>> 3] = eng.msr.tscAux;
 		this.crStateU64[0] = eng.cr0;
 		this.crStateU64[1] = eng.cr2;
 		this.crStateU64[2] = eng.cr3;
 		this.crStateU64[3] = eng.cr4;
+		const origCr2Lo = this.crStateU32[2];
+		const origCr2Hi = this.crStateU32[3];
 		this.sregSelU16[0] = eng.es & 0xFFFF;
 		this.sregSelU16[1] = eng.cs & 0xFFFF;
 		this.sregSelU16[2] = eng.ss & 0xFFFF;
 		this.sregSelU16[3] = eng.ds & 0xFFFF;
 		this.sregSelU16[4] = eng.fs & 0xFFFF;
 		this.sregSelU16[5] = eng.gs & 0xFFFF;
-		this.stateU32[STATE_OFF.MXCSR >>> 2] = eng.mxcsr >>> 0;
-		this.stateU32[STATE_OFF.EXECUTED >>> 2] = 0;
-
-		const flushMsrAndMxcsr = (): void => {
-			eng.mxcsr = this.stateU32[STATE_OFF.MXCSR >>> 2] >>> 0;
-			eng.cr2 = this.crStateU64[1];
-			const newGsBase = s[STATE_OFF.GS_BASE >>> 3];
-			const newKernelGsBase = s[STATE_OFF.KERNEL_GS_BASE >>> 3];
-			if (newGsBase !== origGsBase || newKernelGsBase !== origKernelGsBase) {
-				eng.msr.gsBase = newGsBase;
-				eng.msr.kernelGsBase = newKernelGsBase;
-				eng.onMsrWrite?.(0xC0000101, newGsBase);
-				eng.onMsrWrite?.(0xC0000102, newKernelGsBase);
-			}
-		};
+		s32[STATE_OFF.MXCSR >>> 2] = eng.mxcsr >>> 0;
+		s32[STATE_OFF.EXECUTED >>> 2] = 0;
 
 		const expectGen = (this.execTlbCurGen << 1) | (isUser ? 1 : 0);
 
@@ -3531,16 +3843,20 @@ export class X64WasmJit {
 		while (block !== null && remaining > 0) {
 			if (totalExecuted > 0 && block.instrCount > remaining) break;
 			if (block.usesAvx && !avxAllowed) break;
-			if (block.usesXmm && !ensureXmmSynced()) break;
-			if (block.usesYmm && !ensureYmmSynced()) break;
+			if (block.usesXmm && !this.syncXmmToWasm(sseAllowed)) break;
+			if (block.usesYmm && !this.syncYmmToWasm(sseAllowed, avxAllowed)) break;
 			if (useTailCall) {
+				const parentPageLo = block.startLo & ~0xFFF;
+				const parentPageHi = block.startHi | 0;
 				this.insertDispatchEntry(block, isUser, sseAllowed, avxAllowed);
 				// Pre-seed verified successors so return_call_indirect chains in WASM without returning to JS.
-				this.preseedDispatchSuccessor(block.nextTaken, block.startVpn, isUser, sseAllowed, avxAllowed, expectGen);
-				this.preseedDispatchSuccessor(block.nextFallthrough, block.startVpn, isUser, sseAllowed, avxAllowed, expectGen);
+				this.preseedDispatchSuccessor(block.nextTaken, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
+				this.preseedDispatchSuccessor(block.nextFallthrough, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
 			}
 			if (totalExecuted > 0) {
-				s[STATE_OFF.TSC >>> 3] = (eng.tsc + BigInt(totalExecuted)) & MASK64;
+				const curTscLo = tscLo + totalExecuted;
+				s32[tscIdx] = curTscLo >>> 0;
+				s32[tscIdx + 1] = (tscHi + Math.floor(curTscLo / 0x100000000)) >>> 0;
 			}
 			const budget = block.isSelfLoop ? Math.min(Math.max(remaining, block.instrCount), MAX_LOOP_INSTRS) : Math.max(remaining, block.instrCount);
 			this.smcInvalidatedInRun = false;
@@ -3551,30 +3867,14 @@ export class X64WasmJit {
 			} catch (err) {
 				if (err === SMC_BAILOUT) {
 					// Intra-block SMC: store already committed; resume cleanly at nextRip.
-					for (let r = 0; r < 16; r++) eng.regs[r] = s[r];
-					flushXmmOut();
-					flushMsrAndMxcsr();
-					eng.rflags = s[STATE_OFF.RFLAGS >>> 3];
-					eng.cr8 = s[STATE_OFF.CR8 >>> 3] & 0xFn;
-					eng.rip = s[STATE_OFF.SMC_NEXT_RIP >>> 3];
-					const done = totalExecuted + (this.stateU32[STATE_OFF.EXECUTED >>> 2] >>> 0) + 1;
-					eng.tsc = (eng.tsc + BigInt(done)) & MASK64;
-					eng.instructionCount += BigInt(done);
-					this.stats.jitInstructions += done;
+					const done = totalExecuted + (s32[STATE_OFF.EXECUTED >>> 2] >>> 0) + 1;
+					this.commitBurstExit(done, STATE_OFF.SMC_NEXT_RIP >>> 2, origGsLo, origGsHi, origKernelGsBase, origCr8, origCr2Lo, origCr2Hi, tscLo, tscHi);
 					return done;
 				}
 				if (err instanceof Error && err.name === 'X64Fault') {
 					// Roll back CPU state from the spill emitted before the faulting helper call.
-					for (let r = 0; r < 16; r++) eng.regs[r] = s[r];
-					flushXmmOut();
-					flushMsrAndMxcsr();
-					eng.rflags = s[STATE_OFF.RFLAGS >>> 3];
-					eng.cr8 = s[STATE_OFF.CR8 >>> 3] & 0xFn;
-					eng.rip = s[STATE_OFF.RIP >>> 3];
-					const done = totalExecuted + (this.stateU32[STATE_OFF.EXECUTED >>> 2] >>> 0);
-					eng.tsc = (eng.tsc + BigInt(done)) & MASK64;
-					eng.instructionCount += BigInt(done);
-					this.stats.jitInstructions += done;
+					const done = totalExecuted + (s32[STATE_OFF.EXECUTED >>> 2] >>> 0);
+					this.commitBurstExit(done, ripIdx, origGsLo, origGsHi, origKernelGsBase, origCr8, origCr2Lo, origCr2Hi, tscLo, tscHi);
 					// Let interpreter execute the faulting instruction cleanly to deliver IDT / CR2.
 					return done;
 				}
@@ -3588,9 +3888,10 @@ export class X64WasmJit {
 			block.lastUsed = execTick;
 
 			if (this.smcInvalidatedInRun || remaining <= 0) break;
-			if ((s[STATE_OFF.RFLAGS >>> 3] & FLAG_TF) !== 0n) break;
+			if ((s32[rflagsIdx] & 0x100) !== 0) break;
 
-			const nextRip = s[STATE_OFF.RIP >>> 3];
+			const nextLo = s32[ripIdx];
+			const nextHi = s32[ripIdx + 1];
 			const prev: CompiledX64Block = block;
 			if (prev.nextTaken !== null && prev.nextTaken.cacheGen === 0) prev.nextTaken = null;
 			if (prev.nextFallthrough !== null && prev.nextFallthrough.cacheGen === 0) prev.nextFallthrough = null;
@@ -3598,33 +3899,36 @@ export class X64WasmJit {
 			if (
 				prev.nextTaken !== null &&
 				prev.nextTaken.cacheGen !== 0 &&
-				prev.nextTaken.startRip === nextRip &&
+				prev.nextTaken.startLo === nextLo &&
+				prev.nextTaken.startHi === nextHi &&
 				prev.nextTaken.isUser === isUser
 			) {
 				chained = prev.nextTaken;
 			} else if (
 				prev.nextFallthrough !== null &&
 				prev.nextFallthrough.cacheGen !== 0 &&
-				prev.nextFallthrough.startRip === nextRip &&
+				prev.nextFallthrough.startLo === nextLo &&
+				prev.nextFallthrough.startHi === nextHi &&
 				prev.nextFallthrough.isUser === isUser
 			) {
 				chained = prev.nextFallthrough;
 			}
 
 			// Re-verify code page translation via fast execTlb when crossing 4 KiB pages (and secondPhysPage if block spans 2 pages).
-			if (chained !== null && chained.startVpn !== prev.startVpn) {
+			if (chained !== null && ((chained.startLo & ~0xFFF) !== (prev.startLo & ~0xFFF) || chained.startHi !== prev.startHi)) {
 				try {
-					const p = this.translateExecFast(nextRip, isUser);
-					if ((p & ~0xFFFn) !== chained.physPage) chained = null;
+					const p = this.translateExecFastNum(nextLo, nextHi, isUser);
+					if ((p - (p & 0xFFF)) !== chained.physPageNum) chained = null;
 				} catch {
 					chained = null;
 				}
 			}
-			if (chained !== null && chained.secondPhysPage >= 0n) {
+			if (chained !== null && chained.secondPhysPageNum >= 0) {
 				try {
-					const nextPageVaddr = ((chained.startRip & ~0xFFFn) + 0x1000n) & MASK64;
-					const p2 = this.translateExecFast(nextPageVaddr, isUser);
-					if ((p2 & ~0xFFFn) !== chained.secondPhysPage) chained = null;
+					const n2Lo = ((chained.startLo & ~0xFFF) + 0x1000) >>> 0;
+					const n2Hi = (n2Lo === 0 ? (chained.startHi + 1) : chained.startHi) >>> 0;
+					const p2 = this.translateExecFastNum(n2Lo, n2Hi, isUser);
+					if ((p2 - (p2 & 0xFFF)) !== chained.secondPhysPageNum) chained = null;
 				} catch {
 					chained = null;
 				}
@@ -3633,112 +3937,118 @@ export class X64WasmJit {
 			if (chained !== null) {
 				block = chained;
 			} else {
-				block = this.lookupOrCompile(nextRip, isUser);
+				block = this.lookupOrCompileNum(nextLo, nextHi, isUser);
 				if (block !== null) {
-					if (nextRip === prev.fallthroughRip) prev.nextFallthrough = block;
-					else prev.nextTaken = block;
+					if (prev.hasFallthrough && nextLo === prev.fallthroughLo && nextHi === prev.fallthroughHi) {
+						prev.nextFallthrough = block;
+					} else {
+						prev.nextTaken = block;
+					}
 				}
 			}
 		}
 
 		// Store CPU state back once after the entire burst.
-		for (let r = 0; r < 16; r++) eng.regs[r] = s[r];
-		flushXmmOut();
-		flushMsrAndMxcsr();
-		eng.rip = s[STATE_OFF.RIP >>> 3];
-		eng.rflags = s[STATE_OFF.RFLAGS >>> 3];
-		eng.cr8 = s[STATE_OFF.CR8 >>> 3] & 0xFn;
-		eng.tsc = (eng.tsc + BigInt(totalExecuted)) & MASK64;
-		eng.instructionCount += BigInt(totalExecuted);
-		this.stats.jitInstructions += totalExecuted;
+		this.commitBurstExit(totalExecuted, ripIdx, origGsLo, origGsHi, origKernelGsBase, origCr8, origCr2Lo, origCr2Hi, tscLo, tscHi);
 		return totalExecuted;
 	}
 
-	private lookupOrCompile(startRip: bigint, isUser: boolean): CompiledX64Block | null {
+	private lookupOrCompileNum(uLo: number, uHi: number, isUser: boolean): CompiledX64Block | null {
 		// Fast zero-allocation direct-mapped lookup using execTlb verification for single-page blocks.
-		const lo32 = Number(BigInt.asUintN(32, startRip));
-		const fastSlot = (lo32 ^ (lo32 >>> 16)) & FAST_BLOCK_MASK;
+		const fastSlot = (uLo ^ (uLo >>> 16)) & FAST_BLOCK_MASK;
 		const fb = this.fastBlocks[fastSlot];
-		const eSlot = (lo32 >>> 12) & EXEC_TLB_MASK;
+		const eSlot = (uLo >>> 12) & EXEC_TLB_MASK;
 		const expectGen = (this.execTlbCurGen << 1) | (isUser ? 1 : 0);
-		const vpn = startRip >> 12n;
+		const pageLo = uLo & ~0xFFF;
+		const pageHi = uHi | 0;
+		const execHit =
+			this.execTlbGen[eSlot] === expectGen &&
+			this.execTlbPageLo[eSlot] === pageLo &&
+			this.execTlbPageHi[eSlot] === pageHi;
+
 		if (
+			execHit &&
 			fb !== null &&
 			fb.cacheGen !== 0 &&
-			fb.startRip === startRip &&
+			fb.startLo === uLo &&
+			fb.startHi === uHi &&
 			fb.isUser === isUser &&
-			fb.secondPhysPage < 0n &&
-			this.execTlbGen[eSlot] === expectGen &&
-			this.execTlbVpn[eSlot] === vpn &&
-			this.execTlbPhys[eSlot] === fb.physPage
+			fb.secondPhysPageNum < 0 &&
+			this.execTlbPhysNum[eSlot] === fb.physPageNum
 		) {
 			return fb;
 		}
 
 		// BigInt-free cold-miss fast path: if no block was ever installed or attempted in this hit-table
 		// slot, there is nothing to look up, so only the hotness counter needs updating.
-		if (this.execTlbGen[eSlot] === expectGen && this.execTlbVpnN[eSlot] === Number(vpn)) {
-			const pl = (this.execTlbPhysLo[eSlot] | (lo32 & 0xFFF)) >>> 0;
-			const hs = (pl ^ (pl >>> 12)) & HIT_TABLE_MASK;
-			if (this.slotKnown[hs] === 0 && this.hotThreshold > 1) {
-				if (this.hitTags[hs] !== pl) {
-					this.hitTags[hs] = pl;
-					this.hitCounts[hs] = 1;
-					this.lastLookupCold = true;
-					return null;
-				}
-				const h = this.hitCounts[hs] + 1;
-				if (h < this.hotThreshold) {
-					this.hitCounts[hs] = h;
-					this.lastLookupCold = true;
-					return null;
+		let physPageNum: number;
+		let paddrNum: number;
+		const off = uLo & 0xFFF;
+		if (execHit) {
+			physPageNum = this.execTlbPhysNum[eSlot];
+			paddrNum = physPageNum + off;
+			if (this.hotThreshold > 1) {
+				const pl = (this.execTlbPhysLo[eSlot] | off) >>> 0;
+				const hs = (pl ^ (pl >>> 12)) & HIT_TABLE_MASK;
+				if (this.slotKnown[hs] === 0) {
+					if (this.hitTags[hs] !== pl) {
+						this.hitTags[hs] = pl;
+						this.hitCounts[hs] = 1;
+						this.lastLookupCold = true;
+						return null;
+					}
+					const h = this.hitCounts[hs] + 1;
+					if (h < this.hotThreshold) {
+						this.hitCounts[hs] = h;
+						this.lastLookupCold = true;
+						return null;
+					}
 				}
 			}
-		}
-		let paddr: bigint;
-		let physPage: bigint;
-		if (this.execTlbGen[eSlot] === expectGen && this.execTlbVpn[eSlot] === vpn) {
-			physPage = this.execTlbPhys[eSlot];
-			paddr = physPage | BigInt(lo32 & 0xFFF);
 		} else {
 			try {
-				paddr = this.engine.mmu.translate(startRip, 'exec', isUser ? 3 : 0);
+				paddrNum = this.engine.mmu.translateNum(uLo, uHi, 2, isUser ? 3 : 0);
 			} catch {
 				return null;
 			}
-			physPage = paddr & ~0xFFFn;
-			this.execTlbVpn[eSlot] = vpn;
-			this.execTlbVpnN[eSlot] = Number(vpn);
-			this.execTlbPhys[eSlot] = physPage;
-			this.execTlbPhysLo[eSlot] = Number(BigInt.asUintN(32, physPage));
+			physPageNum = paddrNum - off;
+			this.execTlbPageLo[eSlot] = pageLo;
+			this.execTlbPageHi[eSlot] = pageHi;
+			this.execTlbPhysNum[eSlot] = physPageNum;
+			this.execTlbPhysLo[eSlot] = physPageNum >>> 0;
 			this.execTlbGen[eSlot] = expectGen;
 		}
+
 		if (
 			fb !== null &&
 			fb.cacheGen !== 0 &&
-			fb.startRip === startRip &&
+			fb.startLo === uLo &&
+			fb.startHi === uHi &&
 			fb.isUser === isUser &&
-			fb.physPage === physPage &&
-			fb.secondPhysPage < 0n
+			fb.physPageNum === physPageNum &&
+			fb.secondPhysPageNum < 0
 		) {
 			return fb;
 		}
 
 		let cached: CompiledX64Block | undefined;
-		const primary = this.blocks.get(paddr);
-		if (primary !== undefined && primary.startRip === startRip && primary.isUser === isUser) {
+		const primary = this.blocks.get(paddrNum);
+		if (primary !== undefined && primary.startLo === uLo && primary.startHi === uHi && primary.isUser === isUser) {
 			cached = primary;
 		} else if (this.blocksAlias.size > 0) {
+			const startRip = this.joinAddr(uLo, uHi);
+			const paddr = BigInt(paddrNum);
 			cached = this.blocksAlias.get(`${isUser ? 'u' : 'k'}:${startRip.toString(16)}:${paddr.toString(16)}`);
 		}
 		if (cached !== undefined && cached.cacheGen !== 0) {
-			if (cached.secondPhysPage >= 0n) {
+			if (cached.secondPhysPageNum >= 0) {
 				try {
-					const nextPageVaddr = ((startRip & ~0xFFFn) + 0x1000n) & MASK64;
-					const p2 = this.translateExecFast(nextPageVaddr, isUser);
-					if ((p2 & ~0xFFFn) !== cached.secondPhysPage) {
+					const n2Lo = ((uLo & ~0xFFF) + 0x1000) >>> 0;
+					const n2Hi = (n2Lo === 0 ? (uHi + 1) : uHi) >>> 0;
+					const p2 = this.translateExecFastNum(n2Lo, n2Hi, isUser);
+					if ((p2 - (p2 & 0xFFF)) !== cached.secondPhysPageNum) {
 						this.retireBlock(cached);
-						if (this.blocks.get(paddr) === cached) this.blocks.delete(paddr);
+						if (this.blocks.get(paddrNum) === cached) this.blocks.delete(paddrNum);
 						else if (cached.key.length > 0) this.blocksAlias.delete(cached.key);
 						this.removeBlockFromPages(cached);
 					} else {
@@ -3753,12 +4063,12 @@ export class X64WasmJit {
 			}
 		}
 
-		const uncompKey = (paddr << 1n) | (isUser ? 1n : 0n);
-		if (this.uncompilable.has(uncompKey)) return null;
+		const uncompSet = isUser ? this.uncompilableU : this.uncompilableK;
+		if (uncompSet.has(paddrNum)) return null;
 
-		const pLo32 = Number(BigInt.asUintN(32, paddr));
+		const pLo32 = paddrNum >>> 0;
 		const hitSlot = (pLo32 ^ (pLo32 >>> 12)) & HIT_TABLE_MASK;
-		if (!this.coherency.hasSharedPhys(paddr)) {
+		if (!this.coherency.hasSharedPhysNum(paddrNum)) {
 			if (this.hitTags[hitSlot] !== pLo32) {
 				this.hitTags[hitSlot] = pLo32;
 				this.hitCounts[hitSlot] = 1;
@@ -3772,27 +4082,32 @@ export class X64WasmJit {
 				}
 			}
 		}
+
+		const startRip = this.joinAddr(uLo, uHi);
+		const paddr = BigInt(paddrNum);
+		const physPage = BigInt(physPageNum);
 		if (this.asyncCompile) {
-			if (this.pendingCompiles.has(uncompKey) || this.pendingCompiles.size >= 256) {
+			const pendingSet = isUser ? this.pendingCompilesU : this.pendingCompilesK;
+			if (pendingSet.has(paddrNum) || (this.pendingCompilesK.size + this.pendingCompilesU.size) >= 256) {
 				return null;
 			}
 			this.hitCounts[hitSlot] = 0;
-			const hasPrimary = this.blocks.has(paddr);
+			const hasPrimary = this.blocks.has(paddrNum);
 			const key = hasPrimary ? `${isUser ? 'u' : 'k'}:${startRip.toString(16)}:${paddr.toString(16)}` : '';
 			const scheduled = this.compileBlock(key, startRip, paddr, physPage, isUser, {
-				uncompKey,
-				paddr,
+				paddrNum,
+				isUser,
 				physPage,
 				fastSlot,
 				gen: this.cacheGen,
 				smcVer: this.stats.smcInvalidations,
 			});
 			if (scheduled !== null) {
-				this.installCompiledBlock(scheduled, paddr, physPage, fastSlot);
+				this.installCompiledBlock(scheduled, paddrNum, physPage, fastSlot);
 				return scheduled;
 			}
-			if (!this.pendingCompiles.has(uncompKey)) {
-				this.uncompilable.add(uncompKey);
+			if (!pendingSet.has(paddrNum)) {
+				uncompSet.add(paddrNum);
 				this.slotKnown[hitSlot] = 1;
 			}
 			return null;
@@ -3803,7 +4118,7 @@ export class X64WasmJit {
 		}
 		this.hitCounts[hitSlot] = 0;
 
-		const hasPrimary = this.blocks.has(paddr);
+		const hasPrimary = this.blocks.has(paddrNum);
 		const key = hasPrimary ? `${isUser ? 'u' : 'k'}:${startRip.toString(16)}:${paddr.toString(16)}` : '';
 		const compileT0 = this.maxCompileMsPerBurst > 0 && typeof performance !== 'undefined' ? performance.now() : 0;
 		const compiled = this.compileBlock(key, startRip, paddr, physPage, isUser);
@@ -3811,30 +4126,30 @@ export class X64WasmJit {
 			this.burstCompileMs += performance.now() - compileT0;
 		}
 		if (!compiled) {
-			this.uncompilable.add(uncompKey);
+			uncompSet.add(paddrNum);
 			this.slotKnown[hitSlot] = 1;
 			return null;
 		}
-		this.installCompiledBlock(compiled, paddr, physPage, fastSlot);
+		this.installCompiledBlock(compiled, paddrNum, physPage, fastSlot);
 		return compiled;
 	}
 
 	private installCompiledBlock(
 		compiled: CompiledX64Block,
-		paddr: bigint,
+		paddrNum: number,
 		physPage: bigint,
 		fastSlot: number,
 	): void {
 		if (this.blocks.size + this.blocksAlias.size >= MAX_CACHE_BLOCKS) {
 			this.evictOldestBlocks(MAX_CACHE_BLOCKS >>> 2);
 		}
-		{ const pl = Number(BigInt.asUintN(32, paddr)); this.slotKnown[(pl ^ (pl >>> 12)) & HIT_TABLE_MASK] = 1; }
-		if (!this.blocks.has(paddr)) {
+		{ const pl = paddrNum >>> 0; this.slotKnown[(pl ^ (pl >>> 12)) & HIT_TABLE_MASK] = 1; }
+		if (!this.blocks.has(paddrNum)) {
 			compiled.key = '';
-			this.blocks.set(paddr, compiled);
+			this.blocks.set(paddrNum, compiled);
 		} else {
 			if (compiled.key.length === 0) {
-				compiled.key = `${compiled.isUser ? 'u' : 'k'}:${compiled.startRip.toString(16)}:${paddr.toString(16)}`;
+				compiled.key = `${compiled.isUser ? 'u' : 'k'}:${compiled.startRip.toString(16)}:${compiled.physStart.toString(16)}`;
 			}
 			this.blocksAlias.set(compiled.key, compiled);
 		}
@@ -3873,8 +4188,8 @@ export class X64WasmJit {
 		physPage: bigint,
 		isUser: boolean,
 		asyncInstall?: {
-			uncompKey: bigint;
-			paddr: bigint;
+			paddrNum: number;
+			isUser: boolean;
 			physPage: bigint;
 			fastSlot: number;
 			gen: number;
@@ -3922,6 +4237,9 @@ export class X64WasmJit {
 		const useTailCall = this.funcTable !== null;
 		const imports = isUser ? this.userImports : this.kernelImports;
 		const startLo32 = Number(BigInt.asUintN(32, startRip));
+		const startHi32 = Number(BigInt.asUintN(32, startRip >> 32n));
+		const physPageNum = Number(physPage);
+		const physStartNum = Number(physStart);
 		const buildBlock = (
 			fn: (maxInstrs: number, prevExec: number) => number,
 			meta: {
@@ -3955,16 +4273,22 @@ export class X64WasmJit {
 					this.funcTable.set(tableIdx, fn);
 				}
 			}
+			const hasFallthrough = meta.fallthroughRip >= 0n;
 			return {
 				key,
 				startRip,
+				startLo: startLo32 >>> 0,
+				startHi: startHi32 >>> 0,
 				startVpn: startRip >> 12n,
 				dispatchSlot: (startLo32 ^ (startLo32 >>> 11)) & DISPATCH_MASK,
 				execSlot: (startLo32 >>> 12) & EXEC_TLB_MASK,
 				endRip: meta.endRip,
 				physPage,
+				physPageNum,
 				secondPhysPage: meta.secondPhysPage,
+				secondPhysPageNum: meta.secondPhysPage < 0n ? -1 : Number(meta.secondPhysPage),
 				physStart,
+				physStartNum,
 				physEnd: physStart + BigInt(meta.byteLen),
 				instrCount: meta.instrCount,
 				isSelfLoop: meta.isSelfLoop,
@@ -3976,6 +4300,9 @@ export class X64WasmJit {
 				lastUsed: this.stats.jitExecutions,
 				targetRip: meta.targetRip,
 				fallthroughRip: meta.fallthroughRip,
+				hasFallthrough,
+				fallthroughLo: hasFallthrough ? Number(BigInt.asUintN(32, meta.fallthroughRip)) : 0,
+				fallthroughHi: hasFallthrough ? Number(BigInt.asUintN(32, meta.fallthroughRip >> 32n)) : 0,
 				nextTaken: null,
 				nextFallthrough: null,
 				tableIdx,
@@ -4118,18 +4445,17 @@ export class X64WasmJit {
 			const instrRip = (startRip + BigInt(instrStart)) & MASK64;
 
 			// Decode prefixes
-			const p: X64Prefixes = {
-				rex: 0,
-				hasRex: false,
-				rexW: false,
-				rexR: false,
-				rexX: false,
-				rexB: false,
-				op16: false,
-				seg: 0,
-				rep: 0,
-				lock: false,
-			};
+			const p = this.compilePfx;
+			p.rex = 0;
+			p.hasRex = false;
+			p.rexW = false;
+			p.rexR = false;
+			p.rexX = false;
+			p.rexB = false;
+			p.op16 = false;
+			p.seg = 0;
+			p.rep = 0;
+			p.lock = false;
 			let badPrefix = false;
 			while (cursor < maxBytes) {
 				const b = codeBuf[cursor];
@@ -8721,10 +9047,11 @@ export class X64WasmJit {
 			};
 			const codeSnapshot = codeBuf.slice(0, cursor);
 			if (asyncInstall) {
-				this.pendingCompiles.add(asyncInstall.uncompKey);
+				const pendingSet = asyncInstall.isUser ? this.pendingCompilesU : this.pendingCompilesK;
+				pendingSet.add(asyncInstall.paddrNum);
 				WebAssembly.instantiate(bytes as unknown as BufferSource, imports)
 					.then((res) => {
-						this.pendingCompiles.delete(asyncInstall.uncompKey);
+						pendingSet.delete(asyncInstall.paddrNum);
 						this.coherency.storeSharedModule(
 							{
 								physStart,
@@ -8759,10 +9086,10 @@ export class X64WasmJit {
 						}
 						const fn = res.instance.exports.run as (maxInstrs: number, prevExec: number) => number;
 						const compiled = buildBlock(fn, meta);
-						this.installCompiledBlock(compiled, asyncInstall.paddr, asyncInstall.physPage, asyncInstall.fastSlot);
+						this.installCompiledBlock(compiled, asyncInstall.paddrNum, asyncInstall.physPage, asyncInstall.fastSlot);
 					})
 					.catch(() => {
-						this.pendingCompiles.delete(asyncInstall.uncompKey);
+						pendingSet.delete(asyncInstall.paddrNum);
 					});
 				return null;
 			}

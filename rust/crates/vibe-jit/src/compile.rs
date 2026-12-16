@@ -314,6 +314,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Cmpxchg8b | Cmpxchg16b => true,
 		Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => gpr_ops(ins),
 		Swapgs | Rdtsc | Rdtscp | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr | Comiss | Comisd | Ucomiss | Ucomisd => true,
+		Vcomiss | Vcomisd | Vucomiss | Vucomisd => vex_128_ok(ins) && vex_2op_vec_ok(ins),
 		Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Movntps | Movntpd | Movntdq | Movntdqa | Lddqu
 		| Xorps | Xorpd | Orps | Orpd | Andps | Andpd | Andnps | Andnpd => {
 			ins.op_count() == 2
@@ -328,7 +329,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		}
 		Movss => sse_scalar_mov_ok(ins),
 		Movsd if !ins.code().is_string_instruction() => sse_scalar_mov_ok(ins),
-		Addss | Subss | Mulss | Divss | Sqrtss | Minss | Maxss
+		Addss | Subss | Mulss | Divss | Sqrtss | Minss | Maxss | Rcpss | Rsqrtss
 		| Addsd | Subsd | Mulsd | Divsd | Sqrtsd | Minsd | Maxsd
 		| Cvtss2sd | Cvtsd2ss => sse_xmm_rm_ok(ins),
 		Cvtsi2ss | Cvtsi2sd => {
@@ -362,8 +363,8 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		| Punpckhbw | Punpckhwd | Punpckhdq | Punpckhqdq
 		| Unpcklps | Unpckhps | Unpcklpd | Unpckhpd
 		| Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvtps2dq | Cvtpd2dq | Cvttps2dq | Cvttpd2dq
-		| Sqrtps | Sqrtpd | Addps | Subps | Mulps | Divps
-		| Addpd | Subpd | Mulpd | Divpd
+		| Sqrtps | Sqrtpd | Rcpps | Rsqrtps | Addps | Subps | Mulps | Divps | Minps | Maxps | Addsubps | Haddps | Hsubps
+		| Addpd | Subpd | Mulpd | Divpd | Minpd | Maxpd | Addsubpd | Haddpd | Hsubpd
 		| Pblendvb | Blendvps | Blendvpd | Ptest => sse_xmm_rm_ok(ins),
 		Pshufd | Pshufhw | Pshuflw | Shufps | Shufpd | Palignr | Pblendw | Blendps | Blendpd | Cmpps | Cmpss | Cmppd => {
 			ins.op_count() == 3
@@ -463,13 +464,53 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		| Vpunpcklbw | Vpunpcklwd | Vpunpckldq | Vpunpcklqdq
 		| Vpunpckhbw | Vpunpckhwd | Vpunpckhdq | Vpunpckhqdq
 		| Vunpcklps | Vunpckhps | Vunpcklpd | Vunpckhpd
-		| Vaddps | Vsubps | Vmulps | Vdivps
-		| Vaddpd | Vsubpd | Vmulpd | Vdivpd => vex_3op_vec_ok(ins),
-		Vaddss | Vsubss | Vmulss | Vdivss | Vminss | Vmaxss
-		| Vaddsd | Vsubsd | Vmulsd | Vdivsd | Vminsd | Vmaxsd => {
+		| Vaddps | Vsubps | Vmulps | Vdivps | Vminps | Vmaxps | Vaddsubps | Vhaddps | Vhsubps
+		| Vaddpd | Vsubpd | Vmulpd | Vdivpd | Vminpd | Vmaxpd | Vaddsubpd | Vhaddpd | Vhsubpd => vex_3op_vec_ok(ins),
+		Vaddss | Vsubss | Vmulss | Vdivss | Vsqrtss | Vminss | Vmaxss | Vrcpss | Vrsqrtss
+		| Vaddsd | Vsubsd | Vmulsd | Vdivsd | Vsqrtsd | Vminsd | Vmaxsd
+		| Vcvtss2sd | Vcvtsd2ss => {
 			vex_128_ok(ins) && vex_3op_vec_ok(ins)
 		}
-		Vsqrtps | Vsqrtpd | Vpabsb | Vpabsw | Vpabsd | Vcvtdq2ps | Vcvtps2dq | Vcvttps2dq => vex_2op_vec_ok(ins),
+		Vcvtsi2ss | Vcvtsi2sd => {
+			vex_128_ok(ins)
+				&& ins.op_count() == 3
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_xmm()
+				&& (ins.op2_kind() == OpKind::Memory || (ins.op2_kind() == OpKind::Register && ins.op2_register().is_gpr()))
+		}
+		Vcvttss2si | Vcvttsd2si | Vcvtss2si | Vcvtsd2si => {
+			vex_128_ok(ins)
+				&& ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_gpr()
+				&& (ins.op1_kind() == OpKind::Memory || (ins.op1_kind() == OpKind::Register && ins.op1_register().is_xmm()))
+		}
+		Vmovhlps | Vmovlhps => {
+			vex_128_ok(ins)
+				&& ins.op_count() == 3
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_xmm()
+				&& ins.op2_kind() == OpKind::Register
+				&& ins.op2_register().is_xmm()
+		}
+		Vmovlps | Vmovhps | Vmovlpd | Vmovhpd => {
+			vex_128_ok(ins)
+				&& ((ins.op_count() == 2
+					&& ins.op0_kind() == OpKind::Memory
+					&& ins.op1_kind() == OpKind::Register
+					&& ins.op1_register().is_xmm())
+					|| (ins.op_count() == 3
+						&& ins.op0_kind() == OpKind::Register
+						&& ins.op0_register().is_xmm()
+						&& ins.op1_kind() == OpKind::Register
+						&& ins.op1_register().is_xmm()
+						&& ins.op2_kind() == OpKind::Memory))
+		}
+		Vsqrtps | Vsqrtpd | Vrcpps | Vrsqrtps | Vpabsb | Vpabsw | Vpabsd | Vcvtdq2ps | Vcvtps2dq | Vcvttps2dq => vex_2op_vec_ok(ins),
 		Vcvtps2pd | Vcvtdq2pd | Vcvtpd2ps | Vcvtpd2dq | Vcvttpd2dq => vex_2op_vec_ok(ins),
 		Vpmovzxbw | Vpmovzxbd | Vpmovzxbq | Vpmovzxwd | Vpmovzxwq | Vpmovzxdq
 		| Vpmovsxbw | Vpmovsxbd | Vpmovsxbq | Vpmovsxwd | Vpmovsxwq | Vpmovsxdq => vex_2op_vec_ok(ins),
@@ -3257,7 +3298,8 @@ impl Tr<'_, '_> {
 				self.fsgsbase(m);
 			}
 			Ldmxcsr | Stmxcsr => self.mxcsr_op(m == Ldmxcsr),
-			Comiss | Comisd | Ucomiss | Ucomisd => self.comi(m),
+			Comiss | Comisd | Ucomiss | Ucomisd => self.comi(m, false),
+			Vcomiss | Vcomisd | Vucomiss | Vucomisd => self.comi(m, true),
 			Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Movntps | Movntpd | Movntdq | Movntdqa | Lddqu => {
 				self.simd_mov(matches!(m, Movaps | Movapd | Movdqa | Movntps | Movntpd | Movntdq | Movntdqa), false);
 			}
@@ -3271,21 +3313,30 @@ impl Tr<'_, '_> {
 			Movq | Movd => self.simd_mov_dq(m == Movq, false),
 			Vmovq | Vmovd => self.simd_mov_dq(m == Vmovq, true),
 			Movhlps | Movlhps => self.sse_mov_hl(m == Movhlps),
+			Vmovhlps | Vmovlhps => self.vex_mov_hl(m == Vmovhlps),
 			Movlps | Movhps | Movlpd | Movhpd => self.sse_mov_lh_mem(matches!(m, Movhps | Movhpd)),
+			Vmovlps | Vmovhps | Vmovlpd | Vmovhpd => self.vex_mov_lh_mem(matches!(m, Vmovhps | Vmovhpd)),
 			Pxor | Xorps | Xorpd | Por | Orps | Orpd | Pand | Andps | Andpd | Pandn | Andnps | Andnpd => self.simd_bitop(m, false),
 			Vpxor | Vxorps | Vxorpd | Vpor | Vorps | Vorpd | Vpand | Vandps | Vandpd | Vpandn | Vandnps | Vandnpd => {
 				self.simd_bitop(m, true)
 			}
-			Addss | Subss | Mulss | Divss | Sqrtss | Minss | Maxss
+			Addss | Subss | Mulss | Divss | Sqrtss | Minss | Maxss | Rcpss | Rsqrtss
 			| Addsd | Subsd | Mulsd | Divsd | Sqrtsd | Minsd | Maxsd => self.sse_scalar_fp(m),
-			Vaddss | Vsubss | Vmulss | Vdivss | Vsqrtss | Vminss | Vmaxss
+			Vaddss | Vsubss | Vmulss | Vdivss | Vsqrtss | Vminss | Vmaxss | Vrcpss | Vrsqrtss
 			| Vaddsd | Vsubsd | Vmulsd | Vdivsd | Vsqrtsd | Vminsd | Vmaxsd => self.vex_scalar_fp(m),
 			Cmpps | Cmpss | Cmppd => self.simd_cmp(false),
 			Cmpsd if !ins.code().is_string_instruction() => self.simd_cmp(false),
 			Vcmpps | Vcmpss | Vcmppd | Vcmpsd => self.simd_cmp(true),
-			Cvtss2sd | Cvtsd2ss => self.sse_cvt_fp(m == Cvtss2sd),
-			Cvtsi2ss | Cvtsi2sd => self.sse_cvtsi2fp(m == Cvtsi2ss),
-			Cvttss2si | Cvttsd2si | Cvtss2si | Cvtsd2si => self.sse_cvtfp2si(matches!(m, Cvttss2si | Cvtss2si), matches!(m, Cvttss2si | Cvttsd2si)),
+			Cvtss2sd | Cvtsd2ss => self.sse_cvt_fp(m == Cvtss2sd, false),
+			Vcvtss2sd | Vcvtsd2ss => self.sse_cvt_fp(m == Vcvtss2sd, true),
+			Cvtsi2ss | Cvtsi2sd => self.sse_cvtsi2fp(m == Cvtsi2ss, false),
+			Vcvtsi2ss | Vcvtsi2sd => self.sse_cvtsi2fp(m == Vcvtsi2ss, true),
+			Cvttss2si | Cvttsd2si | Cvtss2si | Cvtsd2si => {
+				self.sse_cvtfp2si(matches!(m, Cvttss2si | Cvtss2si), matches!(m, Cvttss2si | Cvttsd2si), false)
+			}
+			Vcvttss2si | Vcvttsd2si | Vcvtss2si | Vcvtsd2si => {
+				self.sse_cvtfp2si(matches!(m, Vcvttss2si | Vcvtss2si), matches!(m, Vcvttss2si | Vcvttsd2si), true)
+			}
 			Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvtps2dq | Cvtpd2dq | Cvttps2dq | Cvttpd2dq => self.simd_packed_cvt(m, false),
 			Vcvtps2pd | Vcvtpd2ps | Vcvtdq2ps | Vcvtdq2pd | Vcvtps2dq | Vcvtpd2dq | Vcvttps2dq | Vcvttpd2dq => {
 				self.simd_packed_cvt(m, true)
@@ -3348,10 +3399,10 @@ impl Tr<'_, '_> {
 			| Vunpcklps | Vunpckhps | Vunpcklpd | Vunpckhpd => self.simd_punpck(m, true),
 			Psllw | Pslld | Psllq | Psrlw | Psrld | Psrlq | Psraw | Psrad => self.simd_pshift(m, false),
 			Vpsllw | Vpslld | Vpsllq | Vpsrlw | Vpsrld | Vpsrlq | Vpsraw | Vpsrad => self.simd_pshift(m, true),
-			Sqrtps | Sqrtpd | Addps | Subps | Mulps | Divps | Addpd | Subpd | Mulpd | Divpd => self.simd_packed_fp(m, false),
-			Vsqrtps | Vsqrtpd | Vaddps | Vsubps | Vmulps | Vdivps | Vaddpd | Vsubpd | Vmulpd | Vdivpd => {
-				self.simd_packed_fp(m, true)
-			}
+			Sqrtps | Sqrtpd | Rcpps | Rsqrtps | Addps | Subps | Mulps | Divps | Minps | Maxps | Addsubps | Haddps | Hsubps
+			| Addpd | Subpd | Mulpd | Divpd | Minpd | Maxpd | Addsubpd | Haddpd | Hsubpd => self.simd_packed_fp(m, false),
+			Vsqrtps | Vsqrtpd | Vrcpps | Vrsqrtps | Vaddps | Vsubps | Vmulps | Vdivps | Vminps | Vmaxps | Vaddsubps | Vhaddps | Vhsubps
+			| Vaddpd | Vsubpd | Vmulpd | Vdivpd | Vminpd | Vmaxpd | Vaddsubpd | Vhaddpd | Vhsubpd => self.simd_packed_fp(m, true),
 			Pinsrb | Pinsrw | Pinsrd | Pinsrq => self.sse_pinsr(m),
 			Pextrb | Pextrw | Pextrd | Pextrq => self.sse_pextr(m),
 			Vbroadcastss | Vbroadcastsd | Vbroadcastf128 | Vbroadcasti128
@@ -4429,13 +4480,13 @@ impl Tr<'_, '_> {
 		}
 	}
 
-	fn comi(&mut self, m: Mnemonic) {
+	fn comi(&mut self, m: Mnemonic, vex: bool) {
 		use Mnemonic::*;
-		self.check_sse_enabled();
-		let single = matches!(m, Comiss | Ucomiss);
-		let quiet = matches!(m, Ucomiss | Ucomisd);
+		self.check_simd_enabled(vex);
+		let single = matches!(m, Comiss | Ucomiss | Vcomiss | Vucomiss);
+		let quiet = matches!(m, Ucomiss | Ucomisd | Vucomiss | Vucomisd);
 		let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
-		let r0 = self.ins.op_register(0) as usize - Register::XMM0 as usize;
+		let r0 = xmm_idx(self.ins.op_register(0));
 		let a = if single {
 			self.b.ins().uload32(mf(), xp, (r0 * 16) as i32)
 		} else {
@@ -4443,7 +4494,7 @@ impl Tr<'_, '_> {
 		};
 		let b = match self.ins.op_kind(1) {
 			OpKind::Register => {
-				let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+				let r1 = xmm_idx(self.ins.op_register(1));
 				if single {
 					self.b.ins().uload32(mf(), xp, (r1 * 16) as i32)
 				} else {
@@ -4876,6 +4927,21 @@ impl Tr<'_, '_> {
 		}
 	}
 
+	fn vex_mov_hl(&mut self, hl: bool) {
+		self.check_avx_enabled();
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let r1 = xmm_idx(self.ins.op_register(1));
+		let r2 = xmm_idx(self.ins.op_register(2));
+		let (lo1, hi1) = self.load_xmm(r1);
+		let (lo2, hi2) = self.load_xmm(r2);
+		if hl {
+			self.store_xmm(r0, hi2, hi1);
+		} else {
+			self.store_xmm(r0, lo1, lo2);
+		}
+		self.mark_ymm_zero(1u16 << r0);
+	}
+
 	fn sse_mov_lh_mem(&mut self, high: bool) {
 		self.check_sse_enabled();
 		let off_in_xmm = if high { 8 } else { 0 };
@@ -4891,6 +4957,30 @@ impl Tr<'_, '_> {
 			let v = self.mem_read(a, 8);
 			let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
 			self.b.ins().store(mf(), v, xp, (r0 * 16 + off_in_xmm) as i32);
+		}
+	}
+
+	fn vex_mov_lh_mem(&mut self, high: bool) {
+		self.check_avx_enabled();
+		let off_in_xmm = if high { 8 } else { 0 };
+		if self.ins.op0_kind() == OpKind::Memory {
+			let r1 = xmm_idx(self.ins.op_register(1));
+			let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+			let v = self.b.ins().load(types::I64, mf(), xp, (r1 * 16 + off_in_xmm) as i32);
+			let a = self.mem_lin(8, None);
+			self.mem_write(a, 8, v);
+		} else {
+			let r0 = xmm_idx(self.ins.op_register(0));
+			let r1 = xmm_idx(self.ins.op_register(1));
+			let a = self.mem_lin(8, None);
+			let v = self.mem_read(a, 8);
+			let (lo1, hi1) = self.load_xmm(r1);
+			if high {
+				self.store_xmm(r0, lo1, v);
+			} else {
+				self.store_xmm(r0, v, hi1);
+			}
+			self.mark_ymm_zero(1u16 << r0);
 		}
 	}
 
@@ -5079,14 +5169,112 @@ impl Tr<'_, '_> {
 		}
 	}
 
+	/// Matches vibe-cpu `approx()` bit-for-bit on a single f32 value.
+	fn approx_scalar(&mut self, fb: Value, rsq: bool) -> Value {
+		let b_i32 = self.b.ins().bitcast(types::I32, MemFlagsData::new(), fb);
+		let sign = self.b.ins().band_imm_s(b_i32, 0x8000_0000u32 as i32 as i64);
+		let abs_b = self.b.ins().band_imm_s(b_i32, 0x7FFF_FFFFi64);
+		let exp = self.b.ins().band_imm_s(b_i32, 0x7F80_0000i64);
+		let is_nan = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, abs_b, 0x7F80_0000i64);
+		let is_den_zero = self.b.ins().icmp_imm_s(IntCC::Equal, exp, 0);
+
+		let f64_v = self.b.ins().fpromote(types::F64, fb);
+		let one_f64 = self.b.ins().f64const(1.0f64);
+		let denom = if rsq { self.b.ins().sqrt(f64_v) } else { f64_v };
+		let res_f64 = self.b.ins().fdiv(one_f64, denom);
+		let res_f32 = self.b.ins().fdemote(types::F32, res_f64);
+		let math = self.b.ins().bitcast(types::I32, MemFlagsData::new(), res_f32);
+
+		let math = if rsq {
+			let is_neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, b_i32, 0);
+			let qnan_indef = self.b.ins().iconst(types::I32, 0xFFC0_0000u32 as i32 as i64);
+			self.b.ins().select(is_neg, qnan_indef, math)
+		} else {
+			let out_exp = self.b.ins().band_imm_s(math, 0x7F80_0000i64);
+			let out_exp_zero = self.b.ins().icmp_imm_s(IntCC::Equal, out_exp, 0);
+			self.b.ins().select(out_exp_zero, sign, math)
+		};
+
+		let zero_val = self.b.ins().bor_imm_s(sign, 0x7F80_0000i64);
+		let res = self.b.ins().select(is_den_zero, zero_val, math);
+		let nan_val = self.b.ins().bor_imm_s(b_i32, 0x0040_0000i64);
+		let res = self.b.ins().select(is_nan, nan_val, res);
+		self.b.ins().bitcast(types::F32, MemFlagsData::new(), res)
+	}
+
+	/// Matches vibe-cpu `approx()` bit-for-bit across all 4 f32 lanes of an F32X4 vector.
+	fn approx_vec(&mut self, src: Value, rsq: bool) -> Value {
+		let le = MemFlagsData::new().with_endianness(Endianness::Little);
+		let b_i32 = self.b.ins().bitcast(types::I32X4, le, src);
+		let splat32 = |this: &mut Self, v: i64| {
+			let c = this.b.ins().iconst(types::I32, v);
+			this.b.ins().splat(types::I32X4, c)
+		};
+		let sign_mask = splat32(self, 0x8000_0000u32 as i32 as i64);
+		let abs_mask = splat32(self, 0x7FFF_FFFFi64);
+		let exp_mask = splat32(self, 0x7F80_0000i64);
+		let zero_v = self.zero_vec(types::I32X4);
+
+		let sign = self.b.ins().band(b_i32, sign_mask);
+		let abs_b = self.b.ins().band(b_i32, abs_mask);
+		let exp = self.b.ins().band(b_i32, exp_mask);
+		let is_nan = self.b.ins().icmp(IntCC::SignedGreaterThan, abs_b, exp_mask);
+		let is_den_zero = self.b.ins().icmp(IntCC::Equal, exp, zero_v);
+
+		let lo_f64 = self.b.ins().fvpromote_low(src);
+		let b_i8 = self.b.ins().bitcast(types::I8X16, le, src);
+		let hi_shuf_m = [8u8, 9, 10, 11, 12, 13, 14, 15, 8, 9, 10, 11, 12, 13, 14, 15];
+		let hi_id = self.b.func.dfg.immediates.push(ConstantData::from(&hi_shuf_m[..]));
+		let hi_b = self.b.ins().shuffle(b_i8, b_i8, hi_id);
+		let hi_f32 = self.b.ins().bitcast(types::F32X4, le, hi_b);
+		let hi_f64 = self.b.ins().fvpromote_low(hi_f32);
+
+		let one_s = self.b.ins().f64const(1.0f64);
+		let one_v = self.b.ins().splat(types::F64X2, one_s);
+		let (lo_d, hi_d) = if rsq {
+			(self.b.ins().sqrt(lo_f64), self.b.ins().sqrt(hi_f64))
+		} else {
+			(lo_f64, hi_f64)
+		};
+		let lo_inv = self.b.ins().fdiv(one_v, lo_d);
+		let hi_inv = self.b.ins().fdiv(one_v, hi_d);
+		let lo_f32_out = self.b.ins().fvdemote(lo_inv);
+		let hi_f32_out = self.b.ins().fvdemote(hi_inv);
+		let lo_out_b = self.b.ins().bitcast(types::I8X16, le, lo_f32_out);
+		let hi_out_b = self.b.ins().bitcast(types::I8X16, le, hi_f32_out);
+		let join_m = [0u8, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23];
+		let join_id = self.b.func.dfg.immediates.push(ConstantData::from(&join_m[..]));
+		let math_b = self.b.ins().shuffle(lo_out_b, hi_out_b, join_id);
+		let math = self.b.ins().bitcast(types::I32X4, le, math_b);
+
+		let math = if rsq {
+			let is_neg = self.b.ins().icmp(IntCC::SignedLessThan, b_i32, zero_v);
+			let qnan_indef = splat32(self, 0xFFC0_0000u32 as i32 as i64);
+			self.b.ins().bitselect(is_neg, qnan_indef, math)
+		} else {
+			let out_exp = self.b.ins().band(math, exp_mask);
+			let out_exp_zero = self.b.ins().icmp(IntCC::Equal, out_exp, zero_v);
+			self.b.ins().bitselect(out_exp_zero, sign, math)
+		};
+
+		let zero_val = self.b.ins().bor(sign, exp_mask);
+		let res = self.b.ins().bitselect(is_den_zero, zero_val, math);
+		let qnan_bit = splat32(self, 0x0040_0000i64);
+		let nan_val = self.b.ins().bor(b_i32, qnan_bit);
+		let res = self.b.ins().bitselect(is_nan, nan_val, res);
+		self.b.ins().bitcast(types::F32X4, le, res)
+	}
+
 	fn sse_scalar_fp(&mut self, m: Mnemonic) {
 		use Mnemonic::*;
 		self.check_sse_enabled();
-		let single = matches!(m, Addss | Subss | Mulss | Divss | Sqrtss | Minss | Maxss);
+		let single = matches!(m, Addss | Subss | Mulss | Divss | Sqrtss | Minss | Maxss | Rcpss | Rsqrtss);
 		let r0 = xmm_idx(self.ins.op_register(0));
 		let fb = self.read_scalar_fp(1, single);
 		let res = if matches!(m, Sqrtss | Sqrtsd) {
 			self.b.ins().sqrt(fb)
+		} else if matches!(m, Rcpss | Rsqrtss) {
+			self.approx_scalar(fb, m == Rsqrtss)
 		} else {
 			let fa = self.read_scalar_fp(0, single);
 			match m {
@@ -5111,12 +5299,14 @@ impl Tr<'_, '_> {
 	fn vex_scalar_fp(&mut self, m: Mnemonic) {
 		use Mnemonic::*;
 		self.check_avx_enabled();
-		let single = matches!(m, Vaddss | Vsubss | Vmulss | Vdivss | Vsqrtss | Vminss | Vmaxss);
+		let single = matches!(m, Vaddss | Vsubss | Vmulss | Vdivss | Vsqrtss | Vminss | Vmaxss | Vrcpss | Vrsqrtss);
 		let r0 = xmm_idx(self.ins.op_register(0));
 		let r1 = xmm_idx(self.ins.op_register(1));
 		let fb = self.read_scalar_fp(2, single);
 		let res = if matches!(m, Vsqrtss | Vsqrtsd) {
 			self.b.ins().sqrt(fb)
+		} else if matches!(m, Vrcpss | Vrsqrtss) {
+			self.approx_scalar(fb, m == Vrsqrtss)
 		} else {
 			let fa = self.read_scalar_fp(1, single);
 			match m {
@@ -5254,31 +5444,49 @@ impl Tr<'_, '_> {
 		self.b.block_params(b_done)[0]
 	}
 
-	fn sse_cvt_fp(&mut self, ss2sd: bool) {
-		self.check_sse_enabled();
+	fn sse_cvt_fp(&mut self, ss2sd: bool, vex: bool) {
+		self.check_simd_enabled(vex);
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let fb = self.read_scalar_fp(1, ss2sd);
+		let src_op = if vex { 2 } else { 1 };
+		let fb = self.read_scalar_fp(src_op, ss2sd);
 		let res = if ss2sd {
 			self.b.ins().fpromote(types::F64, fb)
 		} else {
 			self.b.ins().fdemote(types::F32, fb)
 		};
+		if vex {
+			let r1 = xmm_idx(self.ins.op_register(1));
+			if r0 != r1 {
+				let (lo1, hi1) = self.load_xmm(r1);
+				self.store_xmm(r0, lo1, hi1);
+			}
+			self.mark_ymm_zero(1u16 << r0);
+		}
 		self.write_scalar_fp(r0, res);
 	}
 
-	fn sse_cvtsi2fp(&mut self, single: bool) {
-		self.check_sse_enabled();
+	fn sse_cvtsi2fp(&mut self, single: bool, vex: bool) {
+		self.check_simd_enabled(vex);
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let bits = self.op_bits(1);
-		let v = self.read_op(1);
+		let src_op = if vex { 2 } else { 1 };
+		let bits = self.op_bits(src_op);
+		let v = self.read_op(src_op);
 		let iv = if bits == 32 { self.b.ins().ireduce(types::I32, v) } else { v };
 		let dst_ty = if single { types::F32 } else { types::F64 };
 		let res = self.b.ins().fcvt_from_sint(dst_ty, iv);
+		if vex {
+			let r1 = xmm_idx(self.ins.op_register(1));
+			if r0 != r1 {
+				let (lo1, hi1) = self.load_xmm(r1);
+				self.store_xmm(r0, lo1, hi1);
+			}
+			self.mark_ymm_zero(1u16 << r0);
+		}
 		self.write_scalar_fp(r0, res);
 	}
 
-	fn sse_cvtfp2si(&mut self, single: bool, trunc: bool) {
-		self.check_sse_enabled();
+	fn sse_cvtfp2si(&mut self, single: bool, trunc: bool, vex: bool) {
+		self.check_simd_enabled(vex);
 		let dst_bits = self.op_bits(0);
 		let raw_fb = self.read_scalar_fp(1, single);
 		let fb = if trunc { raw_fb } else { self.round_fp_val(raw_fb, if single { types::F32 } else { types::F64 }) };
@@ -6105,14 +6313,23 @@ impl Tr<'_, '_> {
 		self.check_simd_enabled(vex);
 		let wide = vex && is_wide_vex(&self.ins);
 		let lanes = if wide { 2 } else { 1 };
-		let single = matches!(m, Sqrtps | Addps | Subps | Mulps | Divps | Vsqrtps | Vaddps | Vsubps | Vmulps | Vdivps);
+		let single = matches!(
+			m,
+			Sqrtps
+				| Rcpps | Rsqrtps | Addps | Subps | Mulps | Divps | Minps | Maxps | Addsubps | Haddps | Hsubps
+				| Vsqrtps | Vrcpps | Vrsqrtps | Vaddps | Vsubps | Vmulps | Vdivps | Vminps | Vmaxps | Vaddsubps | Vhaddps | Vhsubps
+		);
 		let ty = if single { types::F32X4 } else { types::F64X2 };
 		let r0 = xmm_idx(self.ins.op_register(0));
-		if matches!(m, Sqrtps | Sqrtpd | Vsqrtps | Vsqrtpd) {
+		if matches!(m, Sqrtps | Sqrtpd | Vsqrtps | Vsqrtpd | Rcpps | Rsqrtps | Vrcpps | Vrsqrtps) {
 			let b = self.read_src_lanes(1, ty, if vex { 0 } else { 16 }, wide);
 			let mut res = [b[0]; 2];
 			for l in 0..lanes {
-				res[l] = self.b.ins().sqrt(b[l]);
+				res[l] = match m {
+					Sqrtps | Sqrtpd | Vsqrtps | Vsqrtpd => self.b.ins().sqrt(b[l]),
+					Rcpps | Vrcpps => self.approx_vec(b[l], false),
+					_ => self.approx_vec(b[l], true),
+				};
 			}
 			self.store_vec_lanes(r0, res, wide, vex);
 			return;
@@ -6120,6 +6337,7 @@ impl Tr<'_, '_> {
 		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
 		let b = self.read_src_lanes(src2_op, ty, if vex { 0 } else { 16 }, wide);
 		let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), ty, wide);
+		let le = MemFlagsData::new().with_endianness(Endianness::Little);
 		let mut res = [a[0]; 2];
 		for l in 0..lanes {
 			res[l] = match m {
@@ -6127,6 +6345,59 @@ impl Tr<'_, '_> {
 				Subps | Subpd | Vsubps | Vsubpd => self.b.ins().fsub(a[l], b[l]),
 				Mulps | Mulpd | Vmulps | Vmulpd => self.b.ins().fmul(a[l], b[l]),
 				Divps | Divpd | Vdivps | Vdivpd => self.b.ins().fdiv(a[l], b[l]),
+				Minps | Minpd | Vminps | Vminpd | Maxps | Maxpd | Vmaxps | Vmaxpd => {
+					let cc = if matches!(m, Minps | Minpd | Vminps | Vminpd) {
+						FloatCC::LessThan
+					} else {
+						FloatCC::GreaterThan
+					};
+					let c = self.b.ins().fcmp(cc, a[l], b[l]);
+					let ity = if single { types::I32X4 } else { types::I64X2 };
+					let ai = self.b.ins().bitcast(ity, le, a[l]);
+					let bi = self.b.ins().bitcast(ity, le, b[l]);
+					let sel = self.b.ins().bitselect(c, ai, bi);
+					self.b.ins().bitcast(ty, le, sel)
+				}
+				Addsubps | Addsubpd | Vaddsubps | Vaddsubpd => {
+					let sub_v = self.b.ins().fsub(a[l], b[l]);
+					let add_v = self.b.ins().fadd(a[l], b[l]);
+					let sub_b = self.b.ins().bitcast(types::I8X16, le, sub_v);
+					let add_b = self.b.ins().bitcast(types::I8X16, le, add_v);
+					let shuf: [u8; 16] = if single {
+						[0, 1, 2, 3, 20, 21, 22, 23, 8, 9, 10, 11, 28, 29, 30, 31]
+					} else {
+						[0, 1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 27, 28, 29, 30, 31]
+					};
+					let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&shuf[..]));
+					let out_b = self.b.ins().shuffle(sub_b, add_b, imm_id);
+					self.b.ins().bitcast(ty, le, out_b)
+				}
+				Haddps | Haddpd | Hsubps | Hsubpd | Vhaddps | Vhaddpd | Vhsubps | Vhsubpd => {
+					let ab = self.b.ins().bitcast(types::I8X16, le, a[l]);
+					let bb = self.b.ins().bitcast(types::I8X16, le, b[l]);
+					let (even_m, odd_m): ([u8; 16], [u8; 16]) = if single {
+						(
+							[0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27],
+							[4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31],
+						)
+					} else {
+						(
+							[0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23],
+							[8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31],
+						)
+					};
+					let e_id = self.b.func.dfg.immediates.push(ConstantData::from(&even_m[..]));
+					let o_id = self.b.func.dfg.immediates.push(ConstantData::from(&odd_m[..]));
+					let lhs_b = self.b.ins().shuffle(ab, bb, e_id);
+					let rhs_b = self.b.ins().shuffle(ab, bb, o_id);
+					let lhs = self.b.ins().bitcast(ty, le, lhs_b);
+					let rhs = self.b.ins().bitcast(ty, le, rhs_b);
+					if matches!(m, Haddps | Haddpd | Vhaddps | Vhaddpd) {
+						self.b.ins().fadd(lhs, rhs)
+					} else {
+						self.b.ins().fsub(lhs, rhs)
+					}
+				}
 				_ => unreachable!(),
 			};
 		}

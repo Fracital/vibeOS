@@ -28,7 +28,7 @@ use vibe_cpu::system::Access;
 use vibe_cpu::{Bus, Cpu, Mode};
 use vibe_dev::machine::{BlockExecutor, Board};
 
-use crate::{Exit, Jit, JitState, JmpEntry, MemoryModel, Options, TlbEntry, JMP_CACHE_SIZE, SS, TLB_MASK, TLB_SIZE};
+use crate::{Jit, JitState, JmpEntry, MemoryModel, Options, TlbEntry, JMP_CACHE_SIZE, SS, TLB_MASK, TLB_SIZE};
 
 /// Entries of a block address before it is compiled.
 pub const DEFAULT_HOT: u32 = 16;
@@ -127,6 +127,81 @@ impl Default for Config {
 const AOT_WRITE_EVERY: usize = 4096;
 
 const TLB_DIRTY_CAP: usize = 64;
+const TLB_SLOTS: usize = 8;
+const VCPU_TRACK: usize = 64;
+
+const CR0_PE: u64 = 1 << 0;
+const CR0_WP: u64 = 1 << 16;
+const CR0_PG: u64 = 1 << 31;
+const CR0_TLB_MASK: u64 = CR0_PE | CR0_WP | CR0_PG;
+
+const CR4_PSE: u64 = 1 << 4;
+const CR4_PAE: u64 = 1 << 5;
+const CR4_PGE: u64 = 1 << 7;
+const CR4_PCIDE: u64 = 1 << 17;
+const CR4_SMEP: u64 = 1 << 20;
+const CR4_TLB_MASK: u64 = CR4_PSE | CR4_PAE | CR4_PGE | CR4_PCIDE | CR4_SMEP | CR4_SMAP;
+
+const EFER_LMA: u64 = 1 << 10;
+const EFER_NXE: u64 = 1 << 11;
+const EFER_TLB_MASK: u64 = EFER_LMA | EFER_NXE;
+
+type TlbKey = (u64, u8, u64, u64, u64, bool, usize, usize);
+type JmpKey = (u64, u32, u32, u32, u64);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PendingTlbAction {
+	#[default]
+	None,
+	MovCr3,
+	FlushVcpuSlots,
+}
+
+#[derive(Clone, Copy, Default)]
+struct VcpuPending {
+	pending: bool,
+	action: PendingTlbAction,
+	last_icount: u64,
+	last_slot: Option<usize>,
+}
+
+struct TlbSlot {
+	tlb_r: Box<[TlbEntry; TLB_SIZE]>,
+	tlb_w: Box<[TlbEntry; TLB_SIZE]>,
+	jmp_cache: Box<[JmpEntry; JMP_CACHE_SIZE]>,
+	tlb_r_dirty: [u16; TLB_DIRTY_CAP],
+	tlb_r_len: usize,
+	tlb_w_dirty: [u16; TLB_DIRTY_CAP],
+	tlb_w_len: usize,
+	tlb_key: TlbKey,
+	jmp_key: JmpKey,
+	jmp_gen: u64,
+	vcpu_mask: u64,
+	last_used: u64,
+	dirty: bool,
+	valid: bool,
+}
+
+impl TlbSlot {
+	fn new() -> Self {
+		TlbSlot {
+			tlb_r: Box::new([TlbEntry::EMPTY; TLB_SIZE]),
+			tlb_w: Box::new([TlbEntry::EMPTY; TLB_SIZE]),
+			jmp_cache: Box::new([JmpEntry::EMPTY; JMP_CACHE_SIZE]),
+			tlb_r_dirty: [0; TLB_DIRTY_CAP],
+			tlb_r_len: 0,
+			tlb_w_dirty: [0; TLB_DIRTY_CAP],
+			tlb_w_len: 0,
+			tlb_key: (u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0),
+			jmp_key: (u64::MAX, 0, 0, 0, u64::MAX),
+			jmp_gen: 1,
+			vcpu_mask: 0,
+			last_used: 0,
+			dirty: true,
+			valid: false,
+		}
+	}
+}
 
 /// What the memory callbacks reach. The pointers are set for one execute call; the code
 /// maps persist.
@@ -169,18 +244,14 @@ pub struct JitExecutor {
 	/// VIBE_JIT_PROFILE: count the instructions left to the interpreter, by encoding
 	profile: bool,
 	misses: HashMap<String, u64>,
-	/// direct-mapped cache of stable misses: (address tag, JIT generation, rechecks left)
-	misses_fast: Box<[(u64, u64, u16)]>,
-	/// Inline software TLB tables (read and write) and cross-page/indirect dispatch cache.
-	tlb_r: Box<[TlbEntry; TLB_SIZE]>,
-	tlb_w: Box<[TlbEntry; TLB_SIZE]>,
-	jmp_cache: Box<[JmpEntry; JMP_CACHE_SIZE]>,
-	tlb_key: (u64, u8, u64, u64, bool, usize, usize),
-	jmp_key: (u64, u32, u32, u32, u64),
-	tlb_dirty: bool,
-	pending_interp: bool,
-	last_icount: u64,
-	last_cpl: u8,
+	/// direct-mapped cache of stable misses: (address tag, JIT generation, rechecks left, TLB action)
+	misses_fast: Box<[(u64, u64, u16, PendingTlbAction)]>,
+	/// Per-context software TLB tables and indirect dispatch caches (LRU across vCPUs / CR3 / CPL).
+	slots: Vec<TlbSlot>,
+	active_slot: usize,
+	lru_tick: u64,
+	vcpu_pending: [VcpuPending; VCPU_TRACK],
+	overflow_pending: bool,
 	/// 1-bit-per-4KiB-page watched-code bitmap for unpaged flat-RAM writes.
 	code_watch: Vec<u8>,
 }
@@ -232,12 +303,10 @@ impl JitExecutor {
 	}
 
 	pub fn with_config(cfg: Config) -> JitExecutor {
-		let mut tlb_r = Box::new([TlbEntry::EMPTY; TLB_SIZE]);
-		let mut tlb_w = Box::new([TlbEntry::EMPTY; TLB_SIZE]);
-		let mut jmp_cache = Box::new([JmpEntry::EMPTY; JMP_CACHE_SIZE]);
-		let tlb_r_ptr = tlb_r.as_mut_ptr();
-		let tlb_w_ptr = tlb_w.as_mut_ptr();
-		let jmp_cache_ptr = jmp_cache.as_mut_ptr();
+		let mut slots: Vec<TlbSlot> = (0..TLB_SLOTS).map(|_| TlbSlot::new()).collect();
+		let tlb_r_ptr = slots[0].tlb_r.as_mut_ptr();
+		let tlb_w_ptr = slots[0].tlb_w.as_mut_ptr();
+		let jmp_cache_ptr = slots[0].jmp_cache.as_mut_ptr();
 		let mut st = Box::new(JitState::new(32));
 		st.bus_read = Some(bus_read);
 		st.bus_write = Some(bus_write);
@@ -273,16 +342,12 @@ impl JitExecutor {
 			aot_dir: cfg.aot,
 			aot_db: None,
 			misses: HashMap::new(),
-			misses_fast: vec![(u64::MAX, 0, 0); MISS_SLOTS].into_boxed_slice(),
-			tlb_r,
-			tlb_w,
-			jmp_cache,
-			tlb_key: (u64::MAX, u8::MAX, 0, 0, false, 0, 0),
-			jmp_key: (u64::MAX, 0, 0, 0, u64::MAX),
-			tlb_dirty: true,
-			pending_interp: false,
-			last_icount: 0,
-			last_cpl: u8::MAX,
+			misses_fast: vec![(u64::MAX, 0, 0, PendingTlbAction::None); MISS_SLOTS].into_boxed_slice(),
+			slots,
+			active_slot: 0,
+			lru_tick: 0,
+			vcpu_pending: [VcpuPending::default(); VCPU_TRACK],
+			overflow_pending: false,
 			code_watch: Vec::new(),
 		}
 	}
@@ -300,52 +365,174 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 	}
 }
 
-	fn flush_tlb(&mut self) {
+	fn tlb_key_of(cpu: &Cpu, board: &Board) -> TlbKey {
+		(
+			cpu.sys.cr3,
+			cpu.sys.cpl,
+			cpu.sys.cr0 & CR0_TLB_MASK,
+			cpu.sys.cr4 & CR4_TLB_MASK,
+			cpu.sys.efer & EFER_TLB_MASK,
+			board.hw.chip.a20,
+			board.hw.ram.as_ptr() as usize,
+			board.hw.ram.len(),
+		)
+	}
+
+	fn mark_all_slots_dirty(&mut self) {
+		for s in &mut self.slots {
+			s.dirty = true;
+		}
+	}
+
+	fn mark_vcpu_slots_dirty(&mut self, apic_id: usize) {
+		if apic_id >= VCPU_TRACK {
+			self.mark_all_slots_dirty();
+			return;
+		}
+		let bit = 1u64 << apic_id;
+		for s in &mut self.slots {
+			if s.vcpu_mask & bit != 0 {
+				s.dirty = true;
+			}
+		}
+	}
+
+	fn switch_to_slot(&mut self, slot_idx: usize) {
+		if slot_idx == self.active_slot {
+			return;
+		}
+		let old = &mut self.slots[self.active_slot];
+		old.tlb_r_len = self.ctx.tlb_r_len;
+		let r_n = self.ctx.tlb_r_len.min(TLB_DIRTY_CAP);
+		old.tlb_r_dirty[..r_n].copy_from_slice(&self.ctx.tlb_r_dirty[..r_n]);
+		old.tlb_w_len = self.ctx.tlb_w_len;
+		let w_n = self.ctx.tlb_w_len.min(TLB_DIRTY_CAP);
+		old.tlb_w_dirty[..w_n].copy_from_slice(&self.ctx.tlb_w_dirty[..w_n]);
+
+		let new = &mut self.slots[slot_idx];
+		self.ctx.tlb_r_len = new.tlb_r_len;
+		let r_n = new.tlb_r_len.min(TLB_DIRTY_CAP);
+		self.ctx.tlb_r_dirty[..r_n].copy_from_slice(&new.tlb_r_dirty[..r_n]);
+		self.ctx.tlb_w_len = new.tlb_w_len;
+		let w_n = new.tlb_w_len.min(TLB_DIRTY_CAP);
+		self.ctx.tlb_w_dirty[..w_n].copy_from_slice(&new.tlb_w_dirty[..w_n]);
+
+		let tlb_r_ptr = new.tlb_r.as_mut_ptr();
+		let tlb_w_ptr = new.tlb_w.as_mut_ptr();
+		let jmp_cache_ptr = new.jmp_cache.as_mut_ptr();
+		self.ctx.tlb_r = tlb_r_ptr;
+		self.ctx.tlb_w = tlb_w_ptr;
+		self.st.tlb_r = tlb_r_ptr;
+		self.st.tlb_w = tlb_w_ptr;
+		self.st.jmp_cache = jmp_cache_ptr;
+		self.st.jmp_gen = new.jmp_gen;
+		self.active_slot = slot_idx;
+	}
+
+	fn flush_active_slot(&mut self) {
+		let slot = &mut self.slots[self.active_slot];
 		if self.ctx.tlb_r_len > TLB_DIRTY_CAP {
-			for e in self.tlb_r.iter_mut() {
+			for e in slot.tlb_r.iter_mut() {
 				e.tag = u64::MAX;
 			}
 		} else {
 			for &idx in &self.ctx.tlb_r_dirty[..self.ctx.tlb_r_len] {
-				self.tlb_r[idx as usize].tag = u64::MAX;
+				slot.tlb_r[idx as usize].tag = u64::MAX;
 			}
 		}
 		self.ctx.tlb_r_len = 0;
+		slot.tlb_r_len = 0;
 		if self.ctx.tlb_w_len > TLB_DIRTY_CAP {
-			for e in self.tlb_w.iter_mut() {
+			for e in slot.tlb_w.iter_mut() {
 				e.tag = u64::MAX;
 			}
 		} else {
 			for &idx in &self.ctx.tlb_w_dirty[..self.ctx.tlb_w_len] {
-				self.tlb_w[idx as usize].tag = u64::MAX;
+				slot.tlb_w[idx as usize].tag = u64::MAX;
 			}
 		}
 		self.ctx.tlb_w_len = 0;
+		slot.tlb_w_len = 0;
 	}
 
-	fn flush_tlb_w(tlb_w: &mut [TlbEntry; TLB_SIZE], dirty: &[u16; TLB_DIRTY_CAP], len: &mut usize) {
-		if *len > TLB_DIRTY_CAP {
-			for e in tlb_w.iter_mut() {
-				e.tag = u64::MAX;
-			}
-		} else {
-			for &idx in &dirty[..*len] {
-				tlb_w[idx as usize].tag = u64::MAX;
-			}
-		}
-		*len = 0;
-	}
-
-	fn bump_jmp_gen(&mut self) {
-		let next = self.st.jmp_gen.wrapping_add(1);
+	fn bump_active_jmp_gen(&mut self) {
+		let slot = &mut self.slots[self.active_slot];
+		let next = slot.jmp_gen.wrapping_add(1);
 		if next == 0 {
-			for e in self.jmp_cache.iter_mut() {
+			for e in slot.jmp_cache.iter_mut() {
 				e.epoch = 0;
 			}
-			self.st.jmp_gen = 1;
+			slot.jmp_gen = 1;
 		} else {
-			self.st.jmp_gen = next;
+			slot.jmp_gen = next;
 		}
+		self.st.jmp_gen = slot.jmp_gen;
+	}
+
+	fn decode_tlb_action(mode: Mode, bytes: &[u8]) -> PendingTlbAction {
+		use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+		let bits = match mode {
+			Mode::Bits16 => 16,
+			Mode::Bits32 => 32,
+			Mode::Bits64 => 64,
+		};
+		let mut dec = Decoder::new(bits, bytes, DecoderOptions::NONE);
+		let ins = dec.decode();
+		if ins.is_invalid() {
+			return if bytes.len() < 15 {
+				PendingTlbAction::FlushVcpuSlots
+			} else {
+				PendingTlbAction::None
+			};
+		}
+		match ins.mnemonic() {
+			Mnemonic::Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::CR3 => {
+				PendingTlbAction::MovCr3
+			}
+			Mnemonic::Mov
+				if ins.op0_kind() == OpKind::Register && matches!(ins.op0_register(), Register::CR0 | Register::CR4) =>
+			{
+				PendingTlbAction::FlushVcpuSlots
+			}
+			Mnemonic::Invlpg | Mnemonic::Invpcid | Mnemonic::Lmsw | Mnemonic::Wrmsr => PendingTlbAction::FlushVcpuSlots,
+			_ => PendingTlbAction::None,
+		}
+	}
+
+	fn classify_interp_tlb_action(cpu: &mut Cpu, board: &mut Board) -> PendingTlbAction {
+		let mut bytes = [0u8; 15];
+		let mut lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
+		if cpu.mode != Mode::Bits64 {
+			lin &= 0xFFFF_FFFF;
+		}
+		let len = if !cpu.sys.paging() {
+			let a = if board.hw.chip.a20 { lin } else { lin & !0x10_0000 };
+			board.read(a, &mut bytes);
+			15
+		} else {
+			let cpl = cpu.sys.cpl;
+			let cr2 = cpu.sys.cr2;
+			let off = (lin & 0xFFF) as usize;
+			let first = (0x1000 - off).min(15);
+			let Ok(p0) = cpu.sys.translate(board, lin, Access::Fetch, cpl) else {
+				cpu.sys.cr2 = cr2;
+				return PendingTlbAction::None;
+			};
+			board.read(p0, &mut bytes[..first]);
+			if first < 15 {
+				match cpu.sys.translate(board, lin.wrapping_add(first as u64), Access::Fetch, cpl) {
+					Ok(p1) => {
+						board.read(p1, &mut bytes[first..]);
+					}
+					Err(_) => {
+						cpu.sys.cr2 = cr2;
+						return Self::decode_tlb_action(cpu.mode, &bytes[..first]);
+					}
+				}
+			}
+			15
+		};
+		Self::decode_tlb_action(cpu.mode, &bytes[..len])
 	}
 }
 
@@ -524,7 +711,6 @@ impl BlockExecutor for JitExecutor {
 	fn execute(&mut self, cpu: &mut Cpu, board: &mut Board, max: u64) -> Option<u64> {
 		STATS.calls.fetch_add(1, Ordering::Relaxed);
 		if !board.hw.code_writes.is_empty() {
-			self.tlb_dirty = true;
 			let mut pages: Vec<u64> = board.hw.code_writes.drain(..).map(|p| (p as u64) << 12).collect();
 			pages.sort_unstable();
 			pages.dedup();
@@ -561,17 +747,43 @@ impl BlockExecutor for JitExecutor {
 			self.ctx.code_map.clear();
 			self.code_watch.fill(0);
 			board.hw.code_pages.clear();
-			self.tlb_dirty = true;
+			self.mark_all_slots_dirty();
 			STATS.flushes.fetch_add(1, Ordering::Relaxed);
 		}
-		if self.pending_interp {
-			self.pending_interp = false;
-			if cpu.sys.paging() && !(self.last_cpl == 3 && cpu.sys.cpl == 3 && cpu.sys.icount == self.last_icount.wrapping_add(1)) {
-				self.tlb_dirty = true;
+		let apic_id = cpu.sys.apic_id as usize;
+		let mut flush_target_slot = false;
+		if apic_id < VCPU_TRACK {
+			let vp = self.vcpu_pending[apic_id];
+			if vp.pending {
+				self.vcpu_pending[apic_id].pending = false;
+				let single_step = cpu.sys.icount == vp.last_icount.wrapping_add(1);
+				if !single_step {
+					self.mark_vcpu_slots_dirty(apic_id);
+				} else {
+					match vp.action {
+						PendingTlbAction::None => {}
+						PendingTlbAction::MovCr3 => {
+							if cpu.sys.cr4 & CR4_PGE == 0 {
+								self.mark_vcpu_slots_dirty(apic_id);
+							} else {
+								if let Some(s) = vp.last_slot {
+									self.slots[s].dirty = true;
+								}
+								flush_target_slot = true;
+							}
+						}
+						PendingTlbAction::FlushVcpuSlots => {
+							self.mark_vcpu_slots_dirty(apic_id);
+						}
+					}
+				}
 			}
+		} else if self.overflow_pending {
+			self.overflow_pending = false;
+			self.mark_all_slots_dirty();
 		}
 		if cpu.rflags & (TF | VM) != 0 || cpu.sys.dr[7] & 0xFF != 0 || cpu.sys.cr4 & CR4_SMAP != 0 {
-			self.tlb_dirty = true;
+			self.mark_vcpu_slots_dirty(apic_id);
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 			return None;
 		}
@@ -588,9 +800,23 @@ impl BlockExecutor for JitExecutor {
 				// recheck now and then: a cached miss is only ever a missed chance to run
 				// compiled code, never a wrong result
 				m.2 -= 1;
-				self.pending_interp = true;
-				self.last_icount = cpu.sys.icount;
-				self.last_cpl = cpu.sys.cpl;
+				let action = m.3;
+				if apic_id < VCPU_TRACK {
+					let last_slot = if action == PendingTlbAction::MovCr3 {
+						let key = Self::tlb_key_of(cpu, board);
+						self.slots.iter().position(|s| s.valid && s.tlb_key == key)
+					} else {
+						None
+					};
+					self.vcpu_pending[apic_id] = VcpuPending {
+						pending: true,
+						action,
+						last_icount: cpu.sys.icount,
+						last_slot,
+					};
+				} else {
+					self.overflow_pending = true;
+				}
 				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 				return None;
 			}
@@ -609,16 +835,9 @@ impl BlockExecutor for JitExecutor {
 			self.jit = Some(j);
 			self.blocks_seen = 0;
 			self.compile_ns_seen = 0;
+			self.mark_all_slots_dirty();
 		}
-		let cur_tlb_key = (
-			cpu.sys.cr3,
-			cpu.sys.cpl,
-			cpu.sys.cr0,
-			cpu.sys.cr4,
-			board.hw.chip.a20,
-			board.hw.ram.as_ptr() as usize,
-			board.hw.ram.len(),
-		);
+		let cur_tlb_key = Self::tlb_key_of(cpu, board);
 		let mode_bits = match cpu.mode {
 			Mode::Bits16 => 16u32,
 			Mode::Bits32 => 32u32,
@@ -646,15 +865,40 @@ impl BlockExecutor for JitExecutor {
 			&& seg_lim_arr[crate::DS] == u32::MAX;
 		let cfg_bits = (cpu.seg[SS].big as u32) | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
 		let cur_jmp_key = (cpu.seg[vibe_cpu::CS].base, cpu.seg[vibe_cpu::CS].limit, cfg_bits, mode_bits, inval_gen);
-		if self.tlb_dirty || cur_tlb_key != self.tlb_key {
-			self.flush_tlb();
-			self.bump_jmp_gen();
-			self.tlb_key = cur_tlb_key;
-			self.jmp_key = cur_jmp_key;
-			self.tlb_dirty = false;
-		} else if cur_jmp_key != self.jmp_key {
-			self.bump_jmp_gen();
-			self.jmp_key = cur_jmp_key;
+		self.lru_tick = self.lru_tick.wrapping_add(1);
+		let tick = self.lru_tick;
+		let slot_idx = if self.slots[self.active_slot].valid && self.slots[self.active_slot].tlb_key == cur_tlb_key {
+			self.active_slot
+		} else if let Some(idx) = self.slots.iter().position(|s| s.valid && s.tlb_key == cur_tlb_key) {
+			idx
+		} else if let Some(idx) = self.slots.iter().position(|s| !s.valid) {
+			idx
+		} else {
+			self.slots.iter().enumerate().min_by_key(|(_, s)| s.last_used).map(|(i, _)| i).unwrap_or(0)
+		};
+		if flush_target_slot && self.slots[slot_idx].valid && self.slots[slot_idx].tlb_key == cur_tlb_key {
+			self.slots[slot_idx].dirty = true;
+		}
+		self.switch_to_slot(slot_idx);
+		self.slots[slot_idx].last_used = tick;
+		if self.slots[slot_idx].dirty || !self.slots[slot_idx].valid || self.slots[slot_idx].tlb_key != cur_tlb_key {
+			self.flush_active_slot();
+			self.bump_active_jmp_gen();
+			let s = &mut self.slots[slot_idx];
+			s.tlb_key = cur_tlb_key;
+			s.jmp_key = cur_jmp_key;
+			s.dirty = false;
+			s.valid = true;
+			s.vcpu_mask = if apic_id < VCPU_TRACK { 1u64 << apic_id } else { 0 };
+		} else {
+			let s = &mut self.slots[slot_idx];
+			if apic_id < VCPU_TRACK {
+				s.vcpu_mask |= 1u64 << apic_id;
+			}
+			if s.jmp_key != cur_jmp_key {
+				self.bump_active_jmp_gen();
+				self.slots[slot_idx].jmp_key = cur_jmp_key;
+			}
 		}
 		if unpaged_flat {
 			let pages = board.hw.ram.len().div_ceil(0x1000);
@@ -686,6 +930,7 @@ impl BlockExecutor for JitExecutor {
 			st.code_watch = std::ptr::null_mut();
 			st.code_watch_pages = 0;
 		}
+		st.ram_base = if board.hw.ram.is_empty() { std::ptr::null() } else { board.hw.ram.as_ptr() };
 		st.ss_big = cpu.seg[SS].big as u32;
 		st.kernel_gs_base = cpu.sys.kernel_gs_base;
 		st.tsc_base = cpu.sys.tsc.wrapping_add(cpu.sys.icount).wrapping_add(max);
@@ -709,13 +954,10 @@ impl BlockExecutor for JitExecutor {
 		self.ctx.st = st;
 		st.bus_ctx = &mut *self.ctx as *mut Ctx as *mut c_void;
 		let jit = self.jit.as_mut().unwrap();
-		let exit = jit.run(st);
+		let _exit = jit.run(st);
 		st.xmm_ptr = std::ptr::null_mut();
 		st.ymmh_ptr = std::ptr::null_mut();
-		if matches!(exit, Exit::Fault(_)) {
-			self.tlb_dirty = true;
-		}
-		let mut added_code_page = false;
+		let mut new_code_pages: Vec<u64> = Vec::new();
 		let new_blocks = jit.take_new_blocks();
 		for (page, off, n) in new_blocks {
 			let is_new = !self.ctx.code_map.contains_key(&page);
@@ -723,12 +965,37 @@ impl BlockExecutor for JitExecutor {
 			mark(m, off as usize, n as usize);
 			board.hw.watch_code_page(page);
 			if is_new {
-				added_code_page = true;
 				Self::set_code_watch(&mut self.code_watch, page, true);
+				new_code_pages.push(page);
 			}
 		}
-		if added_code_page {
-			Self::flush_tlb_w(&mut self.tlb_w, &self.ctx.tlb_w_dirty, &mut self.ctx.tlb_w_len);
+		if !new_code_pages.is_empty() && !board.hw.ram.is_empty() {
+			let ram_base = board.hw.ram.as_ptr() as u64;
+			for (si, s) in self.slots.iter_mut().enumerate() {
+				if si == self.active_slot || !s.valid || s.dirty {
+					continue;
+				}
+				if s.tlb_w_len > TLB_DIRTY_CAP {
+					for e in s.tlb_w.iter_mut() {
+						if e.tag != u64::MAX {
+							let hp = e.tag.wrapping_add(e.addend);
+							if new_code_pages.iter().any(|&pg| ram_base.wrapping_add(pg) == hp) {
+								e.tag = u64::MAX;
+							}
+						}
+					}
+				} else {
+					for &idx in &s.tlb_w_dirty[..s.tlb_w_len] {
+						let e = &mut s.tlb_w[idx as usize];
+						if e.tag != u64::MAX {
+							let hp = e.tag.wrapping_add(e.addend);
+							if new_code_pages.iter().any(|&pg| ram_base.wrapping_add(pg) == hp) {
+								e.tag = u64::MAX;
+							}
+						}
+					}
+				}
+			}
 		}
 		STATS.aot_hits.store(jit.stats.aot_hits, Ordering::Relaxed);
 		STATS.install_ns.store(jit.stats.finalize_ns, Ordering::Relaxed);
@@ -740,14 +1007,22 @@ impl BlockExecutor for JitExecutor {
 		self.compile_ns_seen = ns;
 		let retired = (max as i64 - st.budget) as u64;
 		if retired == 0 {
-			self.pending_interp = true;
-			self.last_icount = cpu.sys.icount;
-			self.last_cpl = cpu.sys.cpl;
+			let action = Self::classify_interp_tlb_action(cpu, board);
+			if apic_id < VCPU_TRACK {
+				self.vcpu_pending[apic_id] = VcpuPending {
+					pending: true,
+					action,
+					last_icount: cpu.sys.icount,
+					last_slot: Some(slot_idx),
+				};
+			} else {
+				self.overflow_pending = true;
+			}
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 			if let Some(j) = &self.jit
 				&& j.miss_is_stable()
 			{
-				self.misses_fast[slot] = (tag, j.generation(), 256);
+				self.misses_fast[slot] = (tag, j.generation(), 256, action);
 			}
 			if self.profile {
 				let mut b = [0u8; 15];
@@ -801,5 +1076,251 @@ fn seg_bounds(seg: &vibe_cpu::Segment, attr: u16, pmode: bool) -> (u64, u32) {
 		(seg.limit as u64 + 1, upper)
 	} else {
 		(0, seg.limit)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use vibe_cpu::{Cpu, Mode};
+	use vibe_dev::machine::{ColdBootConfig, Machine};
+
+	fn setup_paged_machine(cpu_count: u32) -> Machine {
+		let cfg = ColdBootConfig::default()
+			.with_ram_size(4 << 20)
+			.with_vram_size(1 << 20)
+			.with_cpu_count(cpu_count)
+			.with_bios_rom(vec![0; 65536]);
+		let mut m = Machine::boot_cold(cfg).unwrap();
+		let ram = &mut m.board.hw.ram;
+		// Page tables at 0x10_0000:
+		// 0x10_0000: PML4 A -> PDPT at 0x10_1000
+		// 0x10_1000: PDPT -> PD at 0x10_2000
+		// 0x10_2000: PD[0] -> PT at 0x10_3000 (covers 0x00_0000..0x20_0000)
+		// 0x10_3000: PT identity-mapping 0x00_0000..0x20_0000 with P|RW|US
+		// 0x10_4000..0x10_7000: extra PML4s (B, C, D) pointing to PDPT 0x10_1000
+		let write_u64 = |ram: &mut [u8], addr: usize, val: u64| {
+			ram[addr..addr + 8].copy_from_slice(&val.to_le_bytes());
+		};
+		write_u64(ram, 0x10_0000, 0x10_1007);
+		write_u64(ram, 0x10_4000, 0x10_1007);
+		write_u64(ram, 0x10_5000, 0x10_1007);
+		write_u64(ram, 0x10_6000, 0x10_1007);
+		write_u64(ram, 0x10_1000, 0x10_2007);
+		write_u64(ram, 0x10_2000, 0x10_3007);
+		for i in 0..512usize {
+			write_u64(ram, 0x10_3000 + i * 8, ((i as u64) << 12) | 0x7);
+		}
+		m
+	}
+
+	fn init_64_cpu(cpu: &mut Cpu, apic_id: u32, cr3: u64, cpl: u8, rip: u64) {
+		cpu.mode = Mode::Bits64;
+		cpu.rip = rip;
+		cpu.rflags = 0x202;
+		cpu.gpr[4] = 0x18_0000; // RSP
+		cpu.sys.apic_id = apic_id;
+		cpu.sys.cr0 = (1 << 31) | (1 << 4) | (1 << 0); // PG | ET | PE
+		cpu.sys.cr3 = cr3;
+		cpu.sys.cr4 = (1 << 5) | (1 << 7) | (1 << 9) | (1 << 10); // PAE | PGE | OSFXSR | OSXMMEXCPT
+		cpu.sys.efer = (1 << 8) | (1 << 10); // LME | LMA
+		cpu.sys.cpl = cpl;
+		for i in 0..6 {
+			cpu.seg[i].base = 0;
+			cpu.seg[i].limit = u32::MAX;
+			cpu.seg[i].big = i != vibe_cpu::CS;
+			cpu.sys.seg_attr[i] = if i == vibe_cpu::CS {
+				if cpl == 3 { 0xAFB } else { 0xA9B }
+			} else if cpl == 3 {
+				0xCF3
+			} else {
+				0xC93
+			};
+		}
+	}
+
+	#[test]
+	fn smp_multi_vcpu_preserves_tlb_and_jmp_cache() {
+		let mut m = setup_paged_machine(4);
+		// Code at 0x11_0000:
+		//   mov eax, [0x12_0000]  ; 8B 04 25 00 00 12 00
+		//   add eax, 1            ; 83 C0 01
+		//   mov [0x12_1000], eax  ; 89 04 25 00 10 12 00
+		//   jmp +0 (self-loop? no, ud2 to exit cleanly)
+		//   ud2                   ; 0F 0B
+		let code = [
+			0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00,
+			0x83, 0xC0, 0x01,
+			0x89, 0x04, 0x25, 0x00, 0x10, 0x12, 0x00,
+			0x0F, 0x0B,
+		];
+		m.board.hw.ram[0x11_0000..0x11_0000 + code.len()].copy_from_slice(&code);
+		m.board.hw.ram[0x12_0000..0x12_0004].copy_from_slice(&41u32.to_le_bytes());
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let cr3s = [0x10_0000u64, 0x10_4000, 0x10_5000, 0x10_6000];
+		let cpls = [0u8, 3, 0, 3];
+		let mut cpus = Vec::new();
+		for i in 0..4usize {
+			let mut c = Cpu::new(Mode::Bits64);
+			init_64_cpu(&mut c, i as u32, cr3s[i], cpls[i], 0x11_0000);
+			cpus.push(c);
+		}
+
+		// Warm all 4 vCPUs with distinct (CR3, CPL) keys.
+		for c in &mut cpus {
+			let ret = ex.execute(c, &mut m.board, 100);
+			assert_eq!(ret, Some(3));
+			assert_eq!(c.gpr[0] as u32, 42);
+			c.rip = 0x11_0000;
+		}
+
+		// Record jmp_gen and TLB tags for each of the 4 slots.
+		let slot_gens: Vec<u64> = (0..4).map(|i| {
+			let k = JitExecutor::tlb_key_of(&cpus[i], &m.board);
+			let s = ex.slots.iter().find(|s| s.valid && s.tlb_key == k).unwrap();
+			assert!(s.tlb_r[((0x12_0000u64 >> 12) & TLB_MASK) as usize].tag == 0x12_0000);
+			assert!(s.tlb_w[((0x12_1000u64 >> 12) & TLB_MASK) as usize].tag == 0x12_1000);
+			s.jmp_gen
+		}).collect();
+
+		// Switch across all 4 vCPUs repeatedly: neither TLB nor jmp_gen may be flushed.
+		for _ in 0..3 {
+			for i in 0..4usize {
+				let ret = ex.execute(&mut cpus[i], &mut m.board, 100);
+				assert_eq!(ret, Some(3));
+				cpus[i].rip = 0x11_0000;
+			}
+		}
+		for i in 0..4usize {
+			let k = JitExecutor::tlb_key_of(&cpus[i], &m.board);
+			let s = ex.slots.iter().find(|s| s.valid && s.tlb_key == k).unwrap();
+			assert_eq!(s.tlb_r[((0x12_0000u64 >> 12) & TLB_MASK) as usize].tag, 0x12_0000);
+			assert_eq!(s.tlb_w[((0x12_1000u64 >> 12) & TLB_MASK) as usize].tag, 0x12_1000);
+			assert_eq!(s.jmp_gen, slot_gens[i], "vCPU {i} jmp_gen bumped across SMP switch");
+		}
+	}
+
+	#[test]
+	fn nm_fault_and_clts_and_non_tlb_interp_preserve_tlb() {
+		let mut m = setup_paged_machine(1);
+		// Block 1 at 0x11_0000:
+		//   mov eax, [0x12_0000]  ; 8B 04 25 00 00 12 00
+		//   mov [0x12_1000], eax  ; 89 04 25 00 10 12 00
+		//   movaps xmm0, xmm1     ; 0F 28 C1 (raises #NM when CR0.TS=1)
+		let code1 = [
+			0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00,
+			0x89, 0x04, 0x25, 0x00, 0x10, 0x12, 0x00,
+			0x0F, 0x28, 0xC1,
+		];
+		m.board.hw.ram[0x11_0000..0x11_0000 + code1.len()].copy_from_slice(&code1);
+		// At 0x11_2000: clts (0F 06); cpuid (0F A2); mov eax, [0x12_0000]; ud2
+		let code2 = [0x0F, 0x06, 0x0F, 0xA2, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_2000..0x11_2000 + code2.len()].copy_from_slice(&code2);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits64);
+		init_64_cpu(&mut cpu, 0, 0x10_0000, 0, 0x11_0000);
+		cpu.sys.cr0 |= 1 << 3; // CR0.TS = 1
+
+		// Retire first 2 insns, then hit Exit::Fault(7) on movaps.
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(2));
+		let gen_before = ex.slots[ex.active_slot].jmp_gen;
+		let r_idx = ((0x12_0000u64 >> 12) & TLB_MASK) as usize;
+		let w_idx = ((0x12_1000u64 >> 12) & TLB_MASK) as usize;
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[r_idx].tag, 0x12_0000);
+		assert_eq!(ex.slots[ex.active_slot].tlb_w[w_idx].tag, 0x12_1000);
+
+		// At movaps with CR0.TS=1: execute returns None (#NM).
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+		// Emulate #NM handler running CLTS and CPUID via interpreter:
+		cpu.rip = 0x11_2000;
+		let _ = cpu.run_step(&mut m.board); // clts (clears CR0.TS)
+		assert_eq!(cpu.sys.cr0 & (1 << 3), 0);
+		// Next execute at cpuid -> returns None (non-TLB-flushing).
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+		let _ = cpu.run_step(&mut m.board); // cpuid
+		// Next execute runs mov eax, [0x12_0000] then ud2.
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[r_idx].tag, 0x12_0000);
+		assert_eq!(ex.slots[ex.active_slot].tlb_w[w_idx].tag, 0x12_1000);
+		assert_eq!(ex.slots[ex.active_slot].jmp_gen, gen_before);
+	}
+
+	#[test]
+	fn invlpg_and_mov_cr3_invalidate_tlb() {
+		let mut m = setup_paged_machine(1);
+		// 0x11_0000: mov eax, [0x12_0000]; invlpg [0x12_0000]; mov eax, [0x12_0000]; ud2
+		let code = [
+			0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00,
+			0x0F, 0x01, 0x3C, 0x25, 0x00, 0x00, 0x12, 0x00,
+			0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00,
+			0x0F, 0x0B,
+		];
+		m.board.hw.ram[0x11_0000..0x11_0000 + code.len()].copy_from_slice(&code);
+		// 0x11_2000: mov cr3, rax (0F 22 D8); nop (90); ud2
+		let code_cr3 = [0x0F, 0x22, 0xD8, 0x90, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_2000..0x11_2000 + code_cr3.len()].copy_from_slice(&code_cr3);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits64);
+		init_64_cpu(&mut cpu, 0, 0x10_0000, 0, 0x11_0000);
+
+		let r_idx = ((0x12_0000u64 >> 12) & TLB_MASK) as usize;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[r_idx].tag, 0x12_0000);
+		let gen_before_invlpg = ex.slots[ex.active_slot].jmp_gen;
+
+		// invlpg -> None -> step -> next execute must have flushed TLB & bumped jmp_gen.
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+		let _ = cpu.run_step(&mut m.board);
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before_invlpg);
+
+		// Now test MOV CR3 with the SAME CR3 value.
+		let gen_before_cr3 = ex.slots[ex.active_slot].jmp_gen;
+		cpu.rip = 0x11_2000;
+		cpu.gpr[0] = 0x10_0000;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+		let _ = cpu.run_step(&mut m.board); // mov cr3, rax
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1)); // nop
+		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before_cr3);
+	}
+
+	#[test]
+	fn new_code_page_selectively_invalidates_other_slot_tlb_w() {
+		let mut m = setup_paged_machine(2);
+		// vCPU 0 writes to 0x13_0000 (will become code) and 0x14_0000 (stays data)
+		let code0 = [
+			0xC7, 0x04, 0x25, 0x00, 0x00, 0x13, 0x00, 0x90, 0x90, 0x0F, 0x0B, // mov dword [0x13_0000], 0x0B0F9090
+			0xC7, 0x04, 0x25, 0x00, 0x00, 0x14, 0x00, 0x11, 0x22, 0x33, 0x44, // mov dword [0x14_0000], 0x44332211
+			0x0F, 0x0B,
+		];
+		m.board.hw.ram[0x11_0000..0x11_0000 + code0.len()].copy_from_slice(&code0);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu0 = Cpu::new(Mode::Bits64);
+		init_64_cpu(&mut cpu0, 0, 0x10_0000, 0, 0x11_0000);
+		let mut cpu1 = Cpu::new(Mode::Bits64);
+		init_64_cpu(&mut cpu1, 1, 0x10_4000, 0, 0x13_0000);
+
+		assert_eq!(ex.execute(&mut cpu0, &mut m.board, 100), Some(2));
+		let k0 = JitExecutor::tlb_key_of(&cpu0, &m.board);
+		let w_code = ((0x13_0000u64 >> 12) & TLB_MASK) as usize;
+		let w_data = ((0x14_0000u64 >> 12) & TLB_MASK) as usize;
+		{
+			let s0 = ex.slots.iter().find(|s| s.valid && s.tlb_key == k0).unwrap();
+			assert_eq!(s0.tlb_w[w_code].tag, 0x13_0000);
+			assert_eq!(s0.tlb_w[w_data].tag, 0x14_0000);
+		}
+
+		// vCPU 1 compiles and executes on 0x13_0000 (which cpu0 wrote nop; nop; ud2 to!).
+		assert_eq!(ex.execute(&mut cpu1, &mut m.board, 100), Some(2));
+
+		// cpu0's slot must have 0x13_0000 invalidated in tlb_w, while 0x14_0000 remains cached!
+		let s0 = ex.slots.iter().find(|s| s.valid && s.tlb_key == k0).unwrap();
+		assert_eq!(s0.tlb_w[w_code].tag, u64::MAX);
+		assert_eq!(s0.tlb_w[w_data].tag, 0x14_0000);
 	}
 }

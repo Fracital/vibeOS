@@ -240,6 +240,8 @@ pub struct JitState {
 	pub code_watch: *mut u8,
 	/// Number of 4 KiB pages covered by `code_watch`.
 	pub code_watch_pages: u64,
+	/// Host RAM base pointer for selective `tlb_w` invalidation by physical page in `Jit::install`.
+	pub ram_base: *const u8,
 }
 
 impl JitState {
@@ -298,6 +300,7 @@ impl JitState {
 			jmp_gen: 1,
 			code_watch: std::ptr::null_mut(),
 			code_watch_pages: 0,
+			ram_base: std::ptr::null(),
 		}
 	}
 
@@ -1929,8 +1932,17 @@ impl Jit {
 					// Prevent same-slice direct RAM writes from bypassing SMC detection on a newly watched page.
 					unsafe {
 						let tlb = std::slice::from_raw_parts_mut(st.tlb_w, TLB_SIZE);
-						for e in tlb {
-							e.tag = u64::MAX;
+						if !st.ram_base.is_null() {
+							let target_host = (st.ram_base as u64).wrapping_add(p.page);
+							for e in tlb {
+								if e.tag != u64::MAX && e.tag.wrapping_add(e.addend) == target_host {
+									e.tag = u64::MAX;
+								}
+							}
+						} else {
+							for e in tlb {
+								e.tag = u64::MAX;
+							}
 						}
 					}
 				}

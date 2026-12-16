@@ -1333,3 +1333,248 @@ fn system_cli_sti_popf_cr_parity() {
 	init3_iopl3.rflags = 0x3202; // IOPL=3, IF=1
 	assert_parity("cli_sti_cpl3_iopl3", &[0xFA, 0xFB, 0x0F, 0x0B], 64, &init3_iopl3);
 }
+
+#[test]
+fn rcp_rsqrt_legacy_and_vex_128_256_parity() {
+	let vex2 = |r: bool, vvvv: u8, l: bool, pp: u8, op: u8, modrm: u8| -> [u8; 4] {
+		let b1 = ((r as u8 ^ 1) << 7) | (((!vvvv) & 0xF) << 3) | ((l as u8) << 2) | (pp & 3);
+		[0xC5, b1, op, modrm]
+	};
+	let pack_u32x4 = |a: [u32; 4]| -> u128 {
+		let mut b = [0u8; 16];
+		for (i, v) in a.iter().enumerate() {
+			b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+		}
+		u128::from_le_bytes(b)
+	};
+
+	// Verify supports() for all 8 mnemonics
+	assert!(supports(&[0x0F, 0x53, 0xC1], 64, false)); // rcpps xmm0, xmm1
+	assert!(supports(&[0xF3, 0x0F, 0x53, 0xC1], 64, false)); // rcpss xmm0, xmm1
+	assert!(supports(&[0x0F, 0x52, 0xC1], 64, false)); // rsqrtps xmm0, xmm1
+	assert!(supports(&[0xF3, 0x0F, 0x52, 0xC1], 64, false)); // rsqrtss xmm0, xmm1
+	assert!(supports(&vex2(true, 0, true, 0, 0x53, 0xC1), 64, false)); // vrcpps ymm0, ymm1
+	assert!(supports(&vex2(true, 1, false, 2, 0x53, 0xC2), 64, false)); // vrcpss xmm0, xmm1, xmm2
+	assert!(supports(&vex2(true, 0, true, 0, 0x52, 0xC1), 64, false)); // vrsqrtps ymm0, ymm1
+	assert!(supports(&vex2(true, 1, false, 2, 0x52, 0xC2), 64, false)); // vrsqrtss xmm0, xmm1, xmm2
+
+	// 1) Legacy RCPPS / RSQRTPS / RCPSS / RSQRTSS across normal, negative, denorm, +-0, +-inf, underflow-to-FTZ, SNaN/QNaN
+	let mut init = InitState::default();
+	init.gpr[6] = 0x2000; // rsi (16-byte aligned)
+	init.gpr[7] = 0x2013; // rdi (unaligned, for scalar mem)
+	init.write_u128(0x2000, pack_u32x4([
+		0x7F00_0000, // 2^127 (rcp underflows to +0.0)
+		0xFF00_0000, // -2^127 (rcp underflows to -0.0)
+		0x0000_0001, // +denorm -> +inf
+		0x807F_FFFF, // -denorm -> -inf
+	]));
+	init.write_u32(0x2013, 3.0f32.to_bits());
+	init.xmm[0] = 0xAAAA_BBBB_CCCC_DDDD_1111_2222_3333_4444;
+	init.ymmh[0] = 0x9999_8888_7777_6666_5555_4444_3333_2222;
+	init.xmm[1] = pack_u32x4([
+		1.0f32.to_bits(),
+		(-2.5f32).to_bits(),
+		0.0f32.to_bits(),
+		(-0.0f32).to_bits(),
+	]);
+	init.xmm[2] = pack_u32x4([
+		0x7F80_0000, // +inf
+		0xFF80_0000, // -inf
+		0x7F81_2345, // SNaN -> quietened
+		0xFFC0_1234, // -QNaN
+	]);
+	init.xmm[3] = pack_u32x4([
+		3.0f32.to_bits(),
+		9.0f32.to_bits(),
+		(-4.0f32).to_bits(),
+		0x0080_0000, // smallest normal
+	]);
+	init.xmm[4] = 0xDEAD_BEEF_CAFE_BABE_0000_0000_0000_0000 | (4.0f32.to_bits() as u128);
+	init.ymmh[4] = 0x1234_5678_9ABC_DEF0_FEDC_BA98_7654_3210;
+	init.xmm[5] = 0x0000_0001u128; // +denorm for scalar
+	init.xmm[6] = 0x8000_0000u128; // -0.0 for scalar
+	init.xmm[7] = (-1.0f32).to_bits() as u128;
+
+	let code_sse = [
+		0x0F, 0x53, 0xC1, // rcpps xmm0, xmm1
+		0x0F, 0x53, 0xC2, // rcpps xmm0, xmm2 -> wait keep separate regs!
+		0x0F, 0x52, 0xCA, // rsqrtps xmm1, xmm2
+		0x0F, 0x53, 0x16, // rcpps xmm2, [rsi]
+		0x0F, 0x52, 0x1E, // rsqrtps xmm3, [rsi]
+		0xF3, 0x0F, 0x53, 0x27, // rcpss xmm4, [rdi]
+		0xF3, 0x0F, 0x52, 0x2F, // rsqrtss xmm5, [rdi]
+		0xF3, 0x0F, 0x53, 0xF5, // rcpss xmm6, xmm5
+		0xF3, 0x0F, 0x52, 0xFF, // rsqrtss xmm7, xmm7
+		0x0F, 0x0B,
+	];
+	// Keep xmm0 from xmm1 without overwriting in line 2:
+	let mut code_sse_clean = code_sse.to_vec();
+	code_sse_clean[3..6].copy_from_slice(&[0x0F, 0x53, 0xCE]); // rcpps xmm1, xmm6? Wait: keep xmm0, test xmm2 in xmm8
+	code_sse_clean = vec![
+		0x0F, 0x53, 0xC1, // rcpps xmm0, xmm1
+		0x44, 0x0F, 0x53, 0xC2, // rcpps xmm8, xmm2
+		0x44, 0x0F, 0x52, 0xCA, // rsqrtps xmm9, xmm2
+		0x44, 0x0F, 0x52, 0xD3, // rsqrtps xmm10, xmm3
+		0x0F, 0x53, 0x16, // rcpps xmm2, [rsi]
+		0x0F, 0x52, 0x1E, // rsqrtps xmm3, [rsi]
+		0xF3, 0x0F, 0x53, 0x27, // rcpss xmm4, [rdi]
+		0xF3, 0x0F, 0x52, 0x2F, // rsqrtss xmm5, [rdi]
+		0xF3, 0x0F, 0x53, 0xF5, // rcpss xmm6, xmm5
+		0xF3, 0x0F, 0x52, 0xFF, // rsqrtss xmm7, xmm7
+		0x0F, 0x0B,
+	];
+	let (st_sse, _, ex_sse) = assert_parity("rcp_rsqrt_sse", &code_sse_clean, 64, &init);
+	assert_eq!(ex_sse, Exit::Fault(6));
+	assert_eq!(st_sse.ymmh[0], init.ymmh[0]);
+	assert_eq!(st_sse.ymmh[4], init.ymmh[4]);
+
+	// Legacy RCPPS alignment fault on unaligned [rdi]
+	let (_, _, ex_align) = assert_parity("rcpps_align_gp", &[0x0F, 0x53, 0x07, 0x0F, 0x0B], 64, &init);
+	assert_eq!(ex_align, Exit::Fault(13));
+
+	// 2) VEX 128-bit and 256-bit VRCPPS / VRSQRTPS / VRCPSS / VRSQRTSS
+	let mut init_v = init.clone();
+	init_v.write_u128(0x2020, pack_u32x4([4.0f32.to_bits(), 16.0f32.to_bits(), 0x7F81_1111, 0x8000_0000]));
+	init_v.write_u128(0x2030, pack_u32x4([0x7F00_0000, (-9.0f32).to_bits(), 0x0000_0002, 0x7F80_0000]));
+	init_v.ymmh[1] = pack_u32x4([3.0f32.to_bits(), 0x8000_0001, 0x7F80_0000, 0xFF80_0000]);
+	init_v.ymmh[2] = pack_u32x4([25.0f32.to_bits(), (-1.0f32).to_bits(), 0x0040_0000, 0xFFC0_0001]);
+	init_v.ymmh[3] = 0x1111_2222_3333_4444_5555_6666_7777_8888;
+	init_v.ymmh[8] = 0xDEAD_BEEF_CAFE_BABE_1111_2222_3333_4444;
+	init_v.ymmh[9] = 0xDEAD_BEEF_CAFE_BABE_1111_2222_3333_4444;
+	init_v.ymmh[10] = 0xDEAD_BEEF_CAFE_BABE_1111_2222_3333_4444;
+	init_v.gpr[3] = 0x2020; // rbx (aligned)
+	init_v.gpr[5] = 0x2013; // rbp (unaligned)
+
+	let mut code_vex = Vec::new();
+	code_vex.extend_from_slice(&vex2(false, 0, false, 0, 0x53, 0xC1)); // vrcpps xmm0, xmm1 (zeroes ymmh0)
+	code_vex.extend_from_slice(&vex2(false, 0, true, 0, 0x53, 0xE9)); // vrcpps ymm5, ymm1
+	code_vex.extend_from_slice(&vex2(false, 0, true, 0, 0x52, 0xF2)); // vrsqrtps ymm6, ymm2
+	code_vex.extend_from_slice(&vex2(false, 0, true, 0, 0x53, 0x3B)); // vrcpps ymm7, [rbx]
+	code_vex.extend_from_slice(&vex2(true, 0, true, 0, 0x52, 0x03)); // vrsqrtps ymm8, [rbx]
+	code_vex.extend_from_slice(&vex2(true, 4, false, 2, 0x53, 0xCA)); // vrcpss xmm9, xmm4, xmm2
+	code_vex.extend_from_slice(&vex2(true, 4, false, 2, 0x52, 0x55)); // vrsqrtss xmm10, xmm4, [rbp+0]
+	code_vex.push(0x00);
+	code_vex.extend_from_slice(&[0x0F, 0x0B]);
+	let (st_v, _, ex_v) = assert_parity("rcp_rsqrt_vex", &code_vex, 64, &init_v);
+	assert_eq!(ex_v, Exit::Fault(6));
+	assert_eq!(st_v.ymmh[0], 0);
+	assert_eq!(st_v.ymmh[9], 0);
+	assert_eq!(st_v.ymmh[10], 0);
+}
+
+#[test]
+fn packed_fp_min_max_addsub_hadd_hsub_and_vex_scalar_parity() {
+	let vex2 = |r: bool, vvvv: u8, l: bool, pp: u8, op: u8, modrm: u8| -> [u8; 4] {
+		let b1 = ((r as u8 ^ 1) << 7) | (((!vvvv) & 0xF) << 3) | ((l as u8) << 2) | (pp & 3);
+		[0xC5, b1, op, modrm]
+	};
+	let vex3 = |r: bool, b: bool, map: u8, w: bool, vvvv: u8, l: bool, pp: u8, op: u8, modrm: u8| -> [u8; 5] {
+		let b1 = ((r as u8 ^ 1) << 7) | 0x40 | ((b as u8 ^ 1) << 5) | (map & 0x1F);
+		let b2 = ((w as u8) << 7) | (((!vvvv) & 0xF) << 3) | ((l as u8) << 2) | (pp & 3);
+		[0xC4, b1, b2, op, modrm]
+	};
+	let pack_f32x4 = |a: [f32; 4]| -> u128 {
+		let mut b = [0u8; 16];
+		for (i, v) in a.iter().enumerate() {
+			b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+		}
+		u128::from_le_bytes(b)
+	};
+	let pack_f64x2 = |a: [f64; 2]| -> u128 {
+		let mut b = [0u8; 16];
+		for (i, v) in a.iter().enumerate() {
+			b[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+		}
+		u128::from_le_bytes(b)
+	};
+
+	let mut init = InitState::default();
+	init.gpr[0] = 0xFFFF_FFFF_8000_0042u64; // rax
+	init.gpr[3] = 0x0000_0001_0000_0007u64; // rbx
+	init.gpr[6] = 0x2000; // rsi (aligned)
+	init.gpr[7] = 0x2040; // rdi (aligned)
+	init.write_u64(0x2000, 12.5f64.to_bits());
+	init.write_u64(0x2008, (-7.25f64).to_bits());
+	init.xmm[0] = pack_f32x4([1.5, -0.0, 0.0, f32::from_bits(0x7FC0_1234)]);
+	init.ymmh[0] = pack_f32x4([-3.0, 0.0, -0.0, 10.0]);
+	init.xmm[1] = pack_f32x4([-2.5, 0.0, -0.0, 5.0]);
+	init.ymmh[1] = pack_f32x4([4.0, -0.0, 0.0, f32::from_bits(0x7F81_1111)]);
+	init.xmm[2] = pack_f64x2([3.5, -0.0]);
+	init.ymmh[2] = pack_f64x2([0.0, f64::from_bits(0x7FF8_0000_0000_0001)]);
+	init.xmm[3] = pack_f64x2([-1.5, 0.0]);
+	init.ymmh[3] = pack_f64x2([-0.0, 9.0]);
+	init.xmm[4] = pack_f32x4([9.0, 2.0, -3.5, 4.0]);
+	init.ymmh[4] = 0xAAAA_BBBB_CCCC_DDDD_1111_2222_3333_4444;
+	init.xmm[5] = pack_f64x2([25.0, -4.5]);
+	init.ymmh[5] = 0x5555_6666_7777_8888_9999_AAAA_BBBB_CCCC;
+
+	init.ymmh[8] = 0xDEAD_BEEF_CAFE_BABE_0000_1111_2222_3333;
+	init.ymmh[9] = 0xDEAD_BEEF_CAFE_BABE_0000_1111_2222_3333;
+	init.ymmh[10] = 0xDEAD_BEEF_CAFE_BABE_0000_1111_2222_3333;
+	init.ymmh[11] = 0xDEAD_BEEF_CAFE_BABE_0000_1111_2222_3333;
+	init.ymmh[12] = 0xDEAD_BEEF_CAFE_BABE_0000_1111_2222_3333;
+	init.ymmh[13] = 0xDEAD_BEEF_CAFE_BABE_0000_1111_2222_3333;
+	init.ymmh[14] = 0xDEAD_BEEF_CAFE_BABE_0000_1111_2222_3333;
+	init.ymmh[15] = 0xDEAD_BEEF_CAFE_BABE_0000_1111_2222_3333;
+
+	// 1) Legacy Minps/Maxps/Minpd/Maxpd/Addsubps/Addsubpd/Haddps/Haddpd/Hsubps/Hsubpd
+	let code_sse = [
+		0x0F, 0x5D, 0xC1, // minps xmm0, xmm1
+		0x0F, 0x5F, 0xC9, // maxps xmm1, xmm1
+		0x66, 0x0F, 0x5D, 0xD3, // minpd xmm2, xmm3
+		0x66, 0x0F, 0x5F, 0xDA, // maxpd xmm3, xmm2
+		0xF2, 0x0F, 0xD0, 0xC4, // addsubps xmm0, xmm4
+		0x66, 0x0F, 0xD0, 0xD5, // addsubpd xmm2, xmm5
+		0xF2, 0x0F, 0x7C, 0xE0, // haddps xmm4, xmm0
+		0x66, 0x0F, 0x7C, 0xEA, // haddpd xmm5, xmm2
+		0xF2, 0x44, 0x0F, 0x7D, 0xC4, // hsubps xmm8, xmm4
+		0x66, 0x44, 0x0F, 0x7D, 0xCD, // hsubpd xmm9, xmm5
+		0x0F, 0x0B,
+	];
+	let (st_s, _, _) = assert_parity("sse_min_max_addsub_hadd_hsub", &code_sse, 64, &init);
+	assert_eq!(st_s.ymmh[0], init.ymmh[0]);
+	assert_eq!(st_s.ymmh[8], init.ymmh[8]);
+
+	// 2) VEX 256-bit Vminps/Vmaxps/Vminpd/Vmaxpd/Vaddsubps/Vaddsubpd/Vhaddps/Vhaddpd/Vhsubps/Vhsubpd
+	let mut code_v256 = Vec::new();
+	code_v256.extend_from_slice(&vex2(false, 0, true, 0, 0x5D, 0xF1)); // vminps ymm6, ymm0, ymm1
+	code_v256.extend_from_slice(&vex2(false, 0, true, 0, 0x5F, 0xF9)); // vmaxps ymm7, ymm0, ymm1
+	code_v256.extend_from_slice(&vex2(true, 2, true, 1, 0x5D, 0xC3)); // vminpd ymm8, ymm2, ymm3
+	code_v256.extend_from_slice(&vex2(true, 2, true, 1, 0x5F, 0xCB)); // vmaxpd ymm9, ymm2, ymm3
+	code_v256.extend_from_slice(&vex2(true, 0, true, 3, 0xD0, 0xD1)); // vaddsubps ymm10, ymm0, ymm1
+	code_v256.extend_from_slice(&vex2(true, 2, true, 1, 0xD0, 0xDB)); // vaddsubpd ymm11, ymm2, ymm3
+	code_v256.extend_from_slice(&vex2(true, 0, true, 3, 0x7C, 0xE1)); // vhaddps ymm12, ymm0, ymm1
+	code_v256.extend_from_slice(&vex2(true, 2, true, 1, 0x7C, 0xEB)); // vhaddpd ymm13, ymm2, ymm3
+	code_v256.extend_from_slice(&vex2(true, 0, true, 3, 0x7D, 0xF1)); // vhsubps ymm14, ymm0, ymm1
+	code_v256.extend_from_slice(&vex2(true, 2, true, 1, 0x7D, 0xFB)); // vhsubpd ymm15, ymm2, ymm3
+	code_v256.extend_from_slice(&[0x0F, 0x0B]);
+	assert_parity("vex256_min_max_addsub_hadd_hsub", &code_v256, 64, &init);
+
+	// 3) Vsqrtss, Vsqrtsd, Vcomiss/Vcomisd/Vucomiss/Vucomisd, Vcvt*, Vmovhlps/Vmovlhps/Vmovlps/Vmovhps/Vmovlpd/Vmovhpd
+	let mut code_vs = Vec::new();
+	code_vs.extend_from_slice(&vex2(true, 4, false, 2, 0x51, 0xC4)); // vsqrtss xmm8, xmm4, xmm4
+	code_vs.extend_from_slice(&vex2(true, 5, false, 3, 0x51, 0xCD)); // vsqrtsd xmm9, xmm5, xmm5
+	code_vs.extend_from_slice(&vex2(false, 0, false, 0, 0x2F, 0xE0)); // vcomiss xmm4, xmm0
+	code_vs.extend_from_slice(&[0x0F, 0x97, 0xC1]); // seta cl
+	code_vs.extend_from_slice(&vex2(false, 0, false, 1, 0x2E, 0xEA)); // vucomisd xmm5, xmm2
+	code_vs.extend_from_slice(&[0x0F, 0x9A, 0xC2]); // setp dl
+	code_vs.extend_from_slice(&vex2(true, 5, false, 2, 0x5A, 0xD4)); // vcvtss2sd xmm10, xmm5, xmm4
+	code_vs.extend_from_slice(&vex2(true, 4, false, 3, 0x5A, 0xDD)); // vcvtsd2ss xmm11, xmm4, xmm5
+	code_vs.extend_from_slice(&vex3(true, false, 1, true, 4, false, 2, 0x2A, 0xE3)); // vcvtsi2ss xmm12, xmm4, rbx
+	code_vs.extend_from_slice(&vex3(true, false, 1, false, 5, false, 3, 0x2A, 0xE8)); // vcvtsi2sd xmm13, xmm5, eax
+	code_vs.extend_from_slice(&vex3(true, false, 1, true, 0, false, 2, 0x2C, 0xC4)); // vcvttss2si r8, xmm4
+	code_vs.extend_from_slice(&vex2(true, 0, false, 3, 0x2D, 0xCD)); // vcvtsd2si r9d, xmm5
+	code_vs.extend_from_slice(&vex2(true, 4, false, 0, 0x12, 0xF0)); // vmovhlps xmm14, xmm4, xmm0
+	code_vs.extend_from_slice(&vex2(true, 4, false, 0, 0x16, 0xF8)); // vmovlhps xmm15, xmm4, xmm0
+	code_vs.extend_from_slice(&vex2(false, 4, false, 0, 0x12, 0x06)); // vmovlps xmm0, xmm4, [rsi]
+	code_vs.extend_from_slice(&vex2(false, 5, false, 1, 0x16, 0x0E)); // vmovhpd xmm1, xmm5, [rsi]
+	code_vs.extend_from_slice(&vex2(false, 0, false, 0, 0x13, 0x07)); // vmovlps [rdi], xmm0
+	code_vs.extend_from_slice(&vex2(false, 0, false, 1, 0x17, 0x4F)); // vmovhpd [rdi+8], xmm1
+	code_vs.push(8);
+	code_vs.extend_from_slice(&[0x0F, 0x0B]);
+	let (st_vs, _, ex_vs) = assert_parity("vex_scalar_fp_comi_cvt_movlh", &code_vs, 64, &init);
+	assert_eq!(ex_vs, Exit::Fault(6));
+	for r in [0usize, 1, 8, 9, 10, 11, 12, 13, 14, 15] {
+		assert_eq!(st_vs.ymmh[r], 0, "ymmh[{r}] must be zeroed");
+	}
+}

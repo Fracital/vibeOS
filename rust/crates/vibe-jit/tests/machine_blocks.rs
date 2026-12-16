@@ -128,3 +128,44 @@ fn budget_never_overruns() {
 	assert_eq!(e, Exit::Budget);
 	assert!(st.budget >= 0);
 }
+
+#[test]
+fn install_selectively_invalidates_tlb_w_by_ram_page() {
+	use vibe_jit::{TlbEntry, TLB_MASK, TLB_SIZE};
+
+	let mut mem = Box::new(Mem(vec![0u8; 0x10000], 0));
+	// Block at 0x1000: mov eax, 1; ud2
+	mem.0[0x1000..0x1007].copy_from_slice(&[0xB8, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x0B]);
+
+	let mut tlb_w = Box::new([TlbEntry::EMPTY; TLB_SIZE]);
+	let ram_ptr = mem.0.as_ptr() as u64;
+	// Direct mapping of code page 0x1000 -> phys 0x1000
+	let idx_code = ((0x1000u64 >> 12) & TLB_MASK) as usize;
+	tlb_w[idx_code] = TlbEntry { tag: 0x1000, addend: ram_ptr.wrapping_add(0x1000).wrapping_sub(0x1000) };
+	// Aliased virtual page 0x5000 -> phys 0x1000 (must also be invalidated)
+	let idx_alias = ((0x5000u64 >> 12) & TLB_MASK) as usize;
+	tlb_w[idx_alias] = TlbEntry { tag: 0x5000, addend: ram_ptr.wrapping_add(0x1000).wrapping_sub(0x5000) };
+	// Unrelated data page 0x2000 -> phys 0x2000 (must remain valid)
+	let idx_data = ((0x2000u64 >> 12) & TLB_MASK) as usize;
+	tlb_w[idx_data] = TlbEntry { tag: 0x2000, addend: ram_ptr.wrapping_add(0x2000).wrapping_sub(0x2000) };
+
+	let mut st = JitState::new(32);
+	st.rip = 0x1000;
+	st.bus_ctx = &mut *mem as *mut Mem as *mut c_void;
+	st.bus_read = Some(rd);
+	st.bus_write = Some(wr);
+	st.code_xlate = Some(xl);
+	st.phys_read = Some(pr);
+	st.probe = Some(probe);
+	st.tlb_w = tlb_w.as_mut_ptr();
+	st.ram_base = mem.0.as_ptr();
+	st.budget = 100;
+
+	let mut jit = Jit::new(Options { memory: MemoryModel::Callback, machine: true, hot: 1, ..Options::default() });
+	let e = jit.run(&mut st);
+	assert_eq!(e, Exit::Fault(6));
+	assert_eq!(st.gpr[0] as u32, 1);
+	assert_eq!(tlb_w[idx_code].tag, u64::MAX);
+	assert_eq!(tlb_w[idx_alias].tag, u64::MAX);
+	assert_eq!(tlb_w[idx_data].tag, 0x2000);
+}
