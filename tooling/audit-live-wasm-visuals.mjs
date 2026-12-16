@@ -11,7 +11,8 @@
 //           real JPG wallpapers, open apps (File Explorer, Taskbar Settings, Calculator,
 //           Notepad, MSPaint, Task Manager, Command Prompt, Browser / Edge, Control Panel,
 //           Settings / Display, WordPad, Registry Editor, Minesweeper, Solitaire,
-//           Character Map, Volume Mixer), and Win11 taskbar grouping check.
+//           Character Map, Volume Mixer, System Information, WinVer, Services,
+//           Disk Management), and Win11 taskbar grouping check.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -1990,6 +1991,14 @@ function buildApps4Collage(rows) {
 	);
 }
 
+function buildApps5Collage(rows) {
+	return buildCollageGrid(
+		rows,
+		['SYSTEM INFO', 'WINVER', 'SERVICES', 'DISK MGMT'],
+		(row) => [row.msinfo32Img, row.winverImg, row.servicesImg, row.diskmgmtImg]
+	);
+}
+
 function buildClassicCollage(rows) {
 	return buildCollageGrid(
 		rows,
@@ -2047,6 +2056,7 @@ function runGate3LiveWasm(tsConsts) {
 	const apps2CollageRows = [];
 	const apps3CollageRows = [];
 	const apps4CollageRows = [];
+	const apps5CollageRows = [];
 	const generatedFiles = [];
 
 	for (const ed of EDITIONS) {
@@ -2474,6 +2484,36 @@ function runGate3LiveWasm(tsConsts) {
 					t.includes('mixer')
 			);
 
+			// Assertion 3j: Additional flagship system utilities (System Information, WinVer, Services, Disk Management)
+			// on clean populated sessions for apps5-collage.png with client-area health verification.
+			const msinfo32Res = auditCleanApp(
+				'msinfo32.exe',
+				'msinfo32',
+				(t, a) =>
+					a.includes('msinfo') ||
+					a.includes('systeminfo') ||
+					t.includes('system information') ||
+					t.includes('msinfo')
+			);
+			const winverRes = auditCleanApp(
+				'winver.exe',
+				'winver',
+				(t, a) => a.includes('winver') || t.includes('about windows') || t.includes('winver')
+			);
+			const servicesRes = auditCleanApp(
+				'services.msc',
+				'services',
+				(t, a) => a.includes('services') || t.includes('services')
+			);
+			const diskmgmtRes = auditCleanApp(
+				'diskmgmt.msc',
+				'diskmgmt',
+				(t, a) =>
+					a.includes('diskmgmt') ||
+					t.includes('disk management') ||
+					t.includes('diskmgmt')
+			);
+
 			// Assertion 3f (Win11): Launching 2 Notepad windows groups cleanly without duplicating taskbar slots
 			let taskbarGroupingCheck = null;
 			if (ed.slug === 'win11') {
@@ -2543,6 +2583,10 @@ function runGate3LiveWasm(tsConsts) {
 				solRes.check.pass &&
 				charmapRes.check.pass &&
 				sndvolRes.check.pass &&
+				msinfo32Res.check.pass &&
+				winverRes.check.pass &&
+				servicesRes.check.pass &&
+				diskmgmtRes.check.pass &&
 				(taskbarGroupingCheck ? taskbarGroupingCheck.pass : true);
 			editionResults.push({
 				slug: ed.slug,
@@ -2568,6 +2612,10 @@ function runGate3LiveWasm(tsConsts) {
 				solCheck: solRes.check,
 				charmapCheck: charmapRes.check,
 				sndvolCheck: sndvolRes.check,
+				msinfo32Check: msinfo32Res.check,
+				winverCheck: winverRes.check,
+				servicesCheck: servicesRes.check,
+				diskmgmtCheck: diskmgmtRes.check,
 				taskbarGroupingCheck,
 				pass: editionPass,
 			});
@@ -2609,6 +2657,14 @@ function runGate3LiveWasm(tsConsts) {
 				solImg: solRes.img,
 				charmapImg: charmapRes.img,
 				sndvolImg: sndvolRes.img,
+			});
+
+			apps5CollageRows.push({
+				label: ed.label,
+				msinfo32Img: msinfo32Res.img,
+				winverImg: winverRes.img,
+				servicesImg: servicesRes.img,
+				diskmgmtImg: diskmgmtRes.img,
 			});
 		} finally {
 			session.destroy();
@@ -2778,6 +2834,11 @@ function runGate3LiveWasm(tsConsts) {
 	writePng(apps4CollagePath, apps4CollageImg);
 	generatedFiles.push(apps4CollagePath);
 
+	const apps5CollageImg = buildApps5Collage(apps5CollageRows);
+	const apps5CollagePath = path.join(OUT_DIR, 'apps5-collage.png');
+	writePng(apps5CollagePath, apps5CollageImg);
+	generatedFiles.push(apps5CollagePath);
+
 	const classicCollageImg = buildClassicCollage(classicCollageRows);
 	const classicCollagePath = path.join(OUT_DIR, 'classic-collage.png');
 	writePng(classicCollagePath, classicCollageImg);
@@ -2793,6 +2854,7 @@ function runGate3LiveWasm(tsConsts) {
 		apps2CollagePath,
 		apps3CollagePath,
 		apps4CollagePath,
+		apps5CollagePath,
 		classicCollagePath,
 	};
 }
@@ -2867,6 +2929,10 @@ function main() {
 		console.log(`           sol:             ${r.solCheck.pass ? 'PASS' : 'FAIL'} (${r.solCheck.detail})`);
 		console.log(`           charmap:         ${r.charmapCheck.pass ? 'PASS' : 'FAIL'} (${r.charmapCheck.detail})`);
 		console.log(`           sndvol:          ${r.sndvolCheck.pass ? 'PASS' : 'FAIL'} (${r.sndvolCheck.detail})`);
+		console.log(`           msinfo32:        ${r.msinfo32Check.pass ? 'PASS' : 'FAIL'} (${r.msinfo32Check.detail})`);
+		console.log(`           winver:          ${r.winverCheck.pass ? 'PASS' : 'FAIL'} (${r.winverCheck.detail})`);
+		console.log(`           services:        ${r.servicesCheck.pass ? 'PASS' : 'FAIL'} (${r.servicesCheck.detail})`);
+		console.log(`           diskmgmt:        ${r.diskmgmtCheck.pass ? 'PASS' : 'FAIL'} (${r.diskmgmtCheck.detail})`);
 		if (r.taskbarGroupingCheck) {
 			console.log(`           taskbarGrouping: ${r.taskbarGroupingCheck.pass ? 'PASS' : 'FAIL'} (${r.taskbarGroupingCheck.detail})`);
 		}
@@ -2893,6 +2959,7 @@ function main() {
 	console.log(`Apps2 Collage:   ${gate3.apps2CollagePath}`);
 	console.log(`Apps3 Collage:   ${gate3.apps3CollagePath}`);
 	console.log(`Apps4 Collage:   ${gate3.apps4CollagePath}`);
+	console.log(`Apps5 Collage:   ${gate3.apps5CollagePath}`);
 	console.log(`Classic Collage: ${gate3.classicCollagePath}`);
 	console.log('');
 

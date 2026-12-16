@@ -1376,6 +1376,13 @@ impl WinXpCharmap {
                     w: child.rect.w,
                     h: 21,
                 }
+            } else if child.control_id == IDC_ADVANCED {
+                crate::recomp::PxRect {
+                    x: child.rect.x,
+                    y: 329,
+                    w: child.rect.w.max(112),
+                    h: 16,
+                }
             } else {
                 child.rect
             };
@@ -2058,8 +2065,31 @@ impl WinXpCharmap {
         let c_sel_bg = [0x0A, 0x24, 0x6A, 0xFF];
         let c_track = [0xEC, 0xE9, 0xD8, 0xFF];
 
-        // 1. Sunken 20x10 character grid (CharGridWClass).
+        // 0. Top Font: label and active Font combobox with right-side dropdown chevron.
         let (gx, gy, gw, gh) = self.grid_rect();
+        if let Some(font_lbl) = self
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_FONT_LABEL && c.visible)
+        {
+            let clear_w = (46 - font_lbl.rect.x).max(font_lbl.rect.w);
+            canvas.fill_rect(font_lbl.rect.x, font_lbl.rect.y - 2, clear_w, 20, c_face);
+            canvas.draw_text_clipped(font_lbl.rect.x, font_lbl.rect.y + 1, "Font:", clear_w, c_black);
+        }
+        if let Some(font_cb) = self
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_FONT && c.visible)
+        {
+            let r = font_cb.rect;
+            // Clear the oversized DLGTEMPLATE dropdown bevel above the character grid.
+            canvas.fill_rect(r.x, r.y, r.w, (gy - 2 - r.y).max(21), c_face);
+            canvas.draw_combobox(r.x, r.y, r.w, 21, &self.font_name, font_cb.enabled);
+        }
+
+        // 1. Sunken 20x10 character grid (CharGridWClass).
         canvas.draw_sunken_frame(gx - 2, gy - 2, gw + 4, gh + 4);
         canvas.fill_rect(gx, gy, gw, gh, c_white);
 
@@ -2114,6 +2144,115 @@ impl WinXpCharmap {
         let (thumb_y, thumb_h) = self.scrollbar_thumb_span();
         canvas.draw_raised_button(sx, thumb_y, sw, thumb_h, c_face);
 
+        // 2b. Bottom control rows: "Characters to copy:" + edit + Select/Copy, and "Advanced view" checkbox.
+        let (bx, by, bw, bh) = self.status_bar_rect(width, height);
+        let grid_bottom = gy + gh + 2;
+        if by > grid_bottom + 24 {
+            let clear_bottom = 358.min(by);
+            if clear_bottom > grid_bottom + 1 {
+                canvas.fill_rect(
+                    0,
+                    grid_bottom + 1,
+                    width as i32,
+                    clear_bottom - (grid_bottom + 1),
+                    c_face,
+                );
+            }
+
+            let avail = by - grid_bottom;
+            let (row1_y, row1_h, row2_y) = if avail >= 43 {
+                (grid_bottom + 3, 21, grid_bottom + 3 + 21 + 3)
+            } else {
+                let r1_y = grid_bottom + 2;
+                let r1_h = 19;
+                let r2_y = (by - 15).max(r1_y + r1_h + 2);
+                (r1_y, r1_h, r2_y)
+            };
+
+            let select_rect = self
+                .dialog_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_SELECT)
+                .map(|c| c.rect);
+            let copy_rect = self
+                .dialog_tree
+                .children
+                .iter()
+                .find(|c| c.control_id == IDC_COPY)
+                .map(|c| c.rect);
+            let (select_x, select_w) = select_rect.map(|r| (r.x, r.w)).unwrap_or((275, 75));
+            let (copy_x, copy_w) = copy_rect.map(|r| (r.x, r.w)).unwrap_or((356, 75));
+
+            let label_x = GRID_X;
+            let label_text = "Characters to copy:";
+            let label_w = canvas.measure_text(label_text);
+            let edit_x = (label_x + label_w + 6).clamp(114, 150);
+            let edit_w = (select_x - 6 - edit_x).max(60);
+            let text_y = row1_y + (row1_h - 11) / 2;
+
+            canvas.draw_text_clipped(label_x, text_y, label_text, (edit_x - label_x - 4).max(0), c_black);
+
+            canvas.draw_sunken_frame(edit_x, row1_y, edit_w, row1_h);
+            canvas.fill_rect(edit_x + 2, row1_y + 2, edit_w - 4, row1_h - 4, c_white);
+            let copy_str = self.characters_to_copy();
+            if !copy_str.is_empty() {
+                canvas.draw_unicode_text_clipped(
+                    edit_x + 5,
+                    text_y,
+                    copy_str,
+                    (edit_w - 10).max(0),
+                    c_black,
+                    self.is_symbol_font,
+                );
+            }
+
+            // Select button
+            canvas.draw_raised_button(select_x, row1_y, select_w, row1_h, c_face);
+            let sel_tw = canvas.measure_text("Select");
+            let sel_tx = select_x + ((select_w - sel_tw) / 2).max(2);
+            canvas.draw_text_clipped(sel_tx, text_y, "Select", (select_w - 4).max(0), c_black);
+
+            // Copy button
+            canvas.draw_raised_button(copy_x, row1_y, copy_w, row1_h, c_face);
+            let copy_tw = canvas.measure_text("Copy");
+            let copy_tx = copy_x + ((copy_w - copy_tw) / 2).max(2);
+            let copy_fg = if self.is_control_enabled(IDC_COPY) {
+                c_black
+            } else {
+                c_grid
+            };
+            canvas.draw_text_clipped(copy_tx, text_y, "Copy", (copy_w - 4).max(0), copy_fg);
+
+            // Advanced view checkbox
+            if row2_y + 13 <= by {
+                canvas.draw_checkbox(GRID_X, row2_y, "Advanced view", self.advanced_view, true);
+            }
+
+            // Advanced view comboboxes (Character set, Group by) when expanded.
+            if self.advanced_view {
+                for &cb_id in &[IDC_CHARSET, IDC_GROUPBY] {
+                    if let Some(cb) = self
+                        .dialog_tree
+                        .children
+                        .iter()
+                        .find(|c| c.control_id == cb_id && c.visible)
+                    {
+                        if cb.rect.y + 21 <= by {
+                            canvas.draw_combobox(
+                                cb.rect.x,
+                                cb.rect.y,
+                                cb.rect.w,
+                                21,
+                                &cb.text,
+                                cb.enabled,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. Magnified click-zoom popup centered over the active cell.
         if let Some((zx, zy, zw, zh)) = self.zoom_popup_rect() {
             if let Some(ch) = self.selected_char() {
@@ -2163,7 +2302,6 @@ impl WinXpCharmap {
         }
 
         // 5. Bottom Win32 status bar (left: U+XXXX name, right: Keystroke: Alt+0NNN).
-        let (bx, by, bw, bh) = self.status_bar_rect(width, height);
         if by > 0 {
             canvas.fill_rect(bx, by, bw, bh, c_face);
             canvas.hline(bx, by, bw, c_white);
@@ -2825,6 +2963,97 @@ impl<'a> CharmapCanvas<'a> {
             self.draw_glyph_scaled(ch, cx, y, 1, rgba, false);
             cx += 6;
         }
+    }
+
+    fn measure_text(&self, text: &str) -> i32 {
+        if crate::ported::text_render::has_host_text_renderer() {
+            crate::ported::text_render::measure_text_px(
+                text,
+                crate::ported::text_render::TextStyle::regular(11.0),
+            )
+        } else {
+            (text.chars().count() as i32) * 6
+        }
+    }
+
+    fn draw_unicode_text_clipped(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        max_w: i32,
+        rgba: [u8; 4],
+        is_symbol: bool,
+    ) {
+        if !is_symbol && text.is_ascii() {
+            self.draw_text_clipped(x, y, text, max_w, rgba);
+            return;
+        }
+        let mut cx = x;
+        for ch in text.chars() {
+            if cx + 6 > x + max_w {
+                break;
+            }
+            self.draw_glyph_scaled(ch, cx, y + 2, 1, rgba, is_symbol);
+            cx += 7;
+        }
+    }
+
+    fn draw_combobox(&mut self, x: i32, y: i32, w: i32, h: i32, text: &str, enabled: bool) {
+        let c_face = [0xD4, 0xD0, 0xC8, 0xFF];
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_disabled = [0x80, 0x80, 0x80, 0xFF];
+
+        self.draw_sunken_frame(x, y, w, h);
+        let bg = if enabled { c_white } else { c_face };
+        self.fill_rect(x + 2, y + 2, (w - 4).max(0), (h - 4).max(0), bg);
+
+        let btn_w = 17.min((w - 4).max(0));
+        let btn_h = (h - 4).max(0);
+        let btn_x = x + w - 2 - btn_w;
+        let btn_y = y + 2;
+        if btn_w >= 8 && btn_h >= 8 {
+            self.draw_raised_button(btn_x, btn_y, btn_w, btn_h, c_face);
+            let arrow_col = if enabled { c_black } else { c_disabled };
+            self.draw_triangle_down(btn_x + btn_w / 2, btn_y + (btn_h - 4) / 2, arrow_col);
+        }
+
+        let fg = if enabled { c_black } else { c_disabled };
+        let text_w = (btn_x - (x + 6) - 2).max(0);
+        self.draw_text_clipped(x + 6, y + (h - 11) / 2, text, text_w, fg);
+    }
+
+    fn draw_checkbox(&mut self, x: i32, y: i32, label: &str, checked: bool, enabled: bool) {
+        let c_face = [0xD4, 0xD0, 0xC8, 0xFF];
+        let c_white = [0xFF, 0xFF, 0xFF, 0xFF];
+        let c_black = [0x00, 0x00, 0x00, 0xFF];
+        let c_disabled = [0x80, 0x80, 0x80, 0xFF];
+
+        let box_size = 13;
+        self.draw_sunken_frame(x, y, box_size, box_size);
+        let bg = if enabled { c_white } else { c_face };
+        self.fill_rect(x + 2, y + 2, box_size - 4, box_size - 4, bg);
+
+        let fg = if enabled { c_black } else { c_disabled };
+        if checked {
+            // Crisp 7x7 Win32 checkmark inside the 9x9 checkbox interior.
+            let pts = [
+                (0, 3),
+                (1, 4),
+                (2, 5),
+                (3, 4),
+                (4, 3),
+                (5, 2),
+                (6, 1),
+            ];
+            for (dx, dy) in pts {
+                self.put_px(x + 3 + dx, y + 3 + dy, fg);
+                self.put_px(x + 3 + dx, y + 4 + dy, fg);
+            }
+        }
+
+        self.draw_text(x + box_size + 5, y + 1, label, fg);
     }
 
     fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, thickness: i32, rgba: [u8; 4]) {
@@ -4258,5 +4487,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn polish_font_combobox_and_bottom_controls_unclipped() {
+        let app = WinXpCharmap::new();
+        let (w, h) = (518u32, 366u32);
+        let frame = app.render_rgba32(w, h);
+        let px_at = |x: i32, y: i32| -> [u8; 4] {
+            let off = ((y as usize) * (w as usize) + (x as usize)) * 4;
+            [frame[off], frame[off + 1], frame[off + 2], frame[off + 3]]
+        };
+
+        // 1. Font combobox has white interior, black font name ink, and right-side dropdown chevron.
+        let font_rect = app
+            .dialog_tree
+            .children
+            .iter()
+            .find(|c| c.control_id == IDC_FONT)
+            .expect("IDC_FONT present")
+            .rect;
+        assert_eq!(px_at(font_rect.x + 3, font_rect.y + 3), [0xFF, 0xFF, 0xFF, 0xFF]);
+        let mut text_ink = 0usize;
+        for py in (font_rect.y + 3)..(font_rect.y + 18) {
+            for px in (font_rect.x + 5)..(font_rect.x + 60) {
+                if px_at(px, py) == [0x00, 0x00, 0x00, 0xFF] {
+                    text_ink += 1;
+                }
+            }
+        }
+        assert!(text_ink > 10, "Font combobox must draw active font name text");
+
+        let btn_x = font_rect.x + font_rect.w - 2 - 17;
+        let btn_y = font_rect.y + 2;
+        // Raised button face on dropdown button + black chevron pixel at center.
+        assert_eq!(px_at(btn_x + 2, btn_y + 2), [0xD4, 0xD0, 0xC8, 0xFF]);
+        assert_eq!(
+            px_at(btn_x + 17 / 2, btn_y + (17 - 4) / 2),
+            [0x00, 0x00, 0x00, 0xFF]
+        );
+
+        // 2. "Characters to copy:" renders unclipped to the left of the white copy edit box.
+        let (_, by, _, _) = app.status_bar_rect(w, h);
+        assert_eq!(by, 346);
+        // Edit box starts at x = 11 + 19*6 + 6 = 131 in headless mode; interior is white.
+        assert_eq!(px_at(134, 309), [0xFF, 0xFF, 0xFF, 0xFF]);
+        // Colon at the end of "Characters to copy:" (char 18 -> x = 11 + 18*6 = 119..124) has black ink.
+        let mut colon_ink = 0usize;
+        for py in 308..324 {
+            for px in 118..126 {
+                if px_at(px, py) == [0x00, 0x00, 0x00, 0xFF] {
+                    colon_ink += 1;
+                }
+            }
+        }
+        assert!(colon_ink > 0, "Characters to copy: colon must be unclipped");
+
+        // 3. "Advanced view" checkbox (y=330..343) sits completely above status bar (by=346).
+        assert_eq!(px_at(GRID_X + 3, 333), [0xFF, 0xFF, 0xFF, 0xFF]);
+        let mut adv_ink = 0usize;
+        for py in 330..343 {
+            for px in (GRID_X + 18)..(GRID_X + 100) {
+                if px_at(px, py) == [0x00, 0x00, 0x00, 0xFF] {
+                    adv_ink += 1;
+                }
+            }
+        }
+        assert!(adv_ink > 20, "Advanced view checkbox label must render unclipped above status bar");
+        // Clean face-color margin row at y=344 between checkbox and status bar.
+        assert_eq!(px_at(GRID_X + 3, 344), [0xD4, 0xD0, 0xC8, 0xFF]);
     }
 }

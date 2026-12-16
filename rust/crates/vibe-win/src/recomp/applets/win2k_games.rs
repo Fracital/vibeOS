@@ -2648,7 +2648,41 @@ impl SolCanvas {
             self.fill_rect(r, fill);
             return;
         }
-        // Rounded-corner card body (1px corner cutout like cards.dll).
+        if r.w >= 24 && r.h >= 30 {
+            // Subtle 2px rounded-corner card body with 1px crisp border (cards.dll style).
+            self.fill_rect(
+                PxRect {
+                    x: r.x + 2,
+                    y: r.y + 1,
+                    w: r.w - 4,
+                    h: r.h - 2,
+                },
+                fill,
+            );
+            self.fill_rect(
+                PxRect {
+                    x: r.x + 1,
+                    y: r.y + 2,
+                    w: r.w - 2,
+                    h: r.h - 4,
+                },
+                fill,
+            );
+            for x in (r.x + 2)..(r.x + r.w - 2) {
+                self.set_px(x, r.y, border);
+                self.set_px(x, r.y + r.h - 1, border);
+            }
+            for y in (r.y + 2)..(r.y + r.h - 2) {
+                self.set_px(r.x, y, border);
+                self.set_px(r.x + r.w - 1, y, border);
+            }
+            self.set_px(r.x + 1, r.y + 1, border);
+            self.set_px(r.x + r.w - 2, r.y + 1, border);
+            self.set_px(r.x + 1, r.y + r.h - 2, border);
+            self.set_px(r.x + r.w - 2, r.y + r.h - 2, border);
+            return;
+        }
+        // Compact 1px rounded-corner card body for small viewports.
         self.fill_rect(
             PxRect {
                 x: r.x + 1,
@@ -2713,35 +2747,125 @@ impl SolCanvas {
 
     fn draw_card_back(&mut self, r: PxRect, back_id: u32) {
         self.draw_card_frame(r, [0xFF, 0xFF, 0xFF, 0xFF], [0x00, 0x00, 0x00, 0xFF]);
-        let (primary, accent) = match back_id {
-            54 => ([0x10, 0x38, 0x9C, 0xFF], [0x50, 0x84, 0xE8, 0xFF]),
-            55 => ([0x8C, 0x18, 0x20, 0xFF], [0xE0, 0x68, 0x70, 0xFF]),
-            56 => ([0x18, 0x60, 0x30, 0xFF], [0x68, 0xB8, 0x78, 0xFF]),
-            57 => ([0x58, 0x20, 0x80, 0xFF], [0xA8, 0x78, 0xD8, 0xFF]),
-            58 => ([0x00, 0x68, 0x88, 0xFF], [0x70, 0xD0, 0xE8, 0xFF]),
-            59 => ([0x98, 0x48, 0x10, 0xFF], [0xE8, 0xA0, 0x48, 0xFF]),
-            60 => ([0x20, 0x48, 0x78, 0xFF], [0xC8, 0xD8, 0xF0, 0xFF]),
-            61 => ([0x78, 0x18, 0x58, 0xFF], [0xE0, 0x88, 0xC0, 0xFF]),
-            62 => ([0x30, 0x30, 0x68, 0xFF], [0xF0, 0xD0, 0x40, 0xFF]),
-            63 => ([0x18, 0x50, 0x50, 0xFF], [0x88, 0xD8, 0xC8, 0xFF]),
-            64 => ([0x60, 0x28, 0x18, 0xFF], [0xD8, 0x98, 0x68, 0xFF]),
-            _ => ([0x20, 0x28, 0x38, 0xFF], [0x90, 0xB0, 0xD8, 0xFF]),
+        let (primary, border_dark, lattice, node) = match back_id {
+            54 => (
+                [0x0E, 0x3A, 0x9C, 0xFF],
+                [0x06, 0x20, 0x68, 0xFF],
+                [0xC0, 0xDC, 0xFF, 0xFF],
+                [0xFF, 0xFF, 0xFF, 0xFF],
+            ),
+            55 => (
+                [0x8C, 0x18, 0x20, 0xFF],
+                [0x54, 0x0A, 0x10, 0xFF],
+                [0xF4, 0xB8, 0xBE, 0xFF],
+                [0xFF, 0xF0, 0xF0, 0xFF],
+            ),
+            56 => (
+                [0x14, 0x60, 0x30, 0xFF],
+                [0x0A, 0x3A, 0x1A, 0xFF],
+                [0xA8, 0xE4, 0xB8, 0xFF],
+                [0xF0, 0xFF, 0xF2, 0xFF],
+            ),
+            57 => (
+                [0x58, 0x20, 0x80, 0xFF],
+                [0x34, 0x10, 0x52, 0xFF],
+                [0xD0, 0xB0, 0xF0, 0xFF],
+                [0xFA, 0xF0, 0xFF, 0xFF],
+            ),
+            58 => (
+                [0x00, 0x64, 0x84, 0xFF],
+                [0x00, 0x3C, 0x54, 0xFF],
+                [0xA8, 0xE6, 0xF8, 0xFF],
+                [0xF0, 0xFC, 0xFF, 0xFF],
+            ),
+            59 => (
+                [0x98, 0x48, 0x10, 0xFF],
+                [0x5E, 0x28, 0x06, 0xFF],
+                [0xF4, 0xC4, 0x88, 0xFF],
+                [0xFF, 0xF4, 0xE0, 0xFF],
+            ),
+            60 => (
+                [0x20, 0x48, 0x78, 0xFF],
+                [0x10, 0x28, 0x48, 0xFF],
+                [0xC8, 0xDC, 0xF4, 0xFF],
+                [0xFF, 0xFF, 0xFF, 0xFF],
+            ),
+            61 => (
+                [0x78, 0x18, 0x58, 0xFF],
+                [0x48, 0x0A, 0x34, 0xFF],
+                [0xEC, 0xA8, 0xD4, 0xFF],
+                [0xFF, 0xF0, 0xFA, 0xFF],
+            ),
+            62 => (
+                [0x30, 0x30, 0x68, 0xFF],
+                [0x1A, 0x1A, 0x40, 0xFF],
+                [0xF0, 0xD4, 0x68, 0xFF],
+                [0xFF, 0xF6, 0xC8, 0xFF],
+            ),
+            63 => (
+                [0x18, 0x50, 0x50, 0xFF],
+                [0x0C, 0x30, 0x30, 0xFF],
+                [0xA8, 0xE4, 0xDC, 0xFF],
+                [0xF0, 0xFF, 0xFC, 0xFF],
+            ),
+            64 => (
+                [0x60, 0x28, 0x18, 0xFF],
+                [0x3C, 0x16, 0x0C, 0xFF],
+                [0xE4, 0xB8, 0x94, 0xFF],
+                [0xFF, 0xF0, 0xE2, 0xFF],
+            ),
+            _ => (
+                [0x20, 0x28, 0x38, 0xFF],
+                [0x10, 0x14, 0x20, 0xFF],
+                [0xB0, 0xC8, 0xE8, 0xFF],
+                [0xF0, 0xF6, 0xFF, 0xFF],
+            ),
         };
+        let pad = if r.w >= 28 && r.h >= 36 { 3 } else { 2 };
         let inner = PxRect {
-            x: r.x + 3,
-            y: r.y + 3,
-            w: (r.w - 6).max(0),
-            h: (r.h - 6).max(0),
+            x: r.x + pad,
+            y: r.y + pad,
+            w: (r.w - pad * 2).max(0),
+            h: (r.h - pad * 2).max(0),
         };
+        if inner.w <= 0 || inner.h <= 0 {
+            return;
+        }
         self.fill_rect(inner, primary);
-        for y in inner.y..(inner.y + inner.h) {
-            for x in inner.x..(inner.x + inner.w) {
-                if ((x + y) % 6 == 0) || ((x - y).abs() % 6 == 0) {
-                    self.set_px(x, y, accent);
+        let step = if inner.w >= 24 { 6 } else { 4 };
+        let pat_x0 = inner.x + 1;
+        let pat_y0 = inner.y + 1;
+        let pat_x1 = inner.x + inner.w - 1;
+        let pat_y1 = inner.y + inner.h - 1;
+        for y in pat_y0..pat_y1 {
+            let ly = y - inner.y;
+            for x in pat_x0..pat_x1 {
+                let lx = x - inner.x;
+                let d1 = (lx + ly).rem_euclid(step);
+                let d2 = (lx - ly).rem_euclid(step);
+                if d1 == 0 && d2 == 0 {
+                    self.set_px(x, y, node);
+                } else if (d1 == 0 && (d2 == 1 || d2 == step - 1))
+                    || (d2 == 0 && (d1 == 1 || d1 == step - 1))
+                {
+                    self.set_px(x, y, node);
+                } else if d1 == 0 || d2 == 0 {
+                    self.set_px(x, y, lattice);
                 }
             }
         }
-        self.stroke_rect(inner, [0xFF, 0xFF, 0xFF, 0xFF]);
+        self.stroke_rect(inner, border_dark);
+        if inner.w >= 10 && inner.h >= 10 {
+            self.stroke_rect(
+                PxRect {
+                    x: inner.x + 2,
+                    y: inner.y + 2,
+                    w: inner.w - 4,
+                    h: inner.h - 4,
+                },
+                lattice,
+            );
+        }
     }
 
     fn draw_card_face(&mut self, r: PxRect, card: SolCard, selected: bool) {
@@ -2757,76 +2881,279 @@ impl SolCanvas {
         };
         self.draw_card_frame(r, fill, border);
         let ink = if card.is_red() {
-            [0xCC, 0x00, 0x00, 0xFF]
+            [0xCC, 0x11, 0x11, 0xFF]
         } else {
-            [0x10, 0x10, 0x10, 0xFF]
+            [0x14, 0x14, 0x14, 0xFF]
         };
 
-        // Top-left rank and suit indicator.
         let label = card.rank_label();
-        self.draw_text(r.x + 4, r.y + 4, label, ink);
-        let suit_x = r.x + 4 + (label.len() as i32) * 6;
-        if suit_x + 5 < r.x + r.w - 2 {
-            self.draw_suit_pip(suit_x, r.y + 4, card.suit, ink);
+        let font_px = if r.w >= 54 {
+            12.0
+        } else if r.w >= 36 {
+            10.0
+        } else {
+            9.0
+        };
+        let rank_style = crate::ported::text_render::TextStyle::bold(font_px);
+        let label_w = crate::ported::text_render::measure_text_px(label, rank_style)
+            .max((label.len() as i32) * 6);
+
+        // Top-left corner rank and crisp suit symbol.
+        self.draw_text_styled(r.x + 4, r.y + 3, label, ink, rank_style, r.x + r.w - 3);
+        let tl_suit_x = r.x + 4 + label_w + 2;
+        if tl_suit_x + 7 <= r.x + r.w - 3 {
+            self.draw_suit_pip_7x7(tl_suit_x, r.y + 4, card.suit, ink, false);
         }
 
-        // Center suit emblem when card is tall enough.
-        if r.w >= 32 && r.h >= 40 {
-            let cx = r.x + r.w / 2 - 3;
-            let cy = r.y + r.h / 2 - 3;
-            self.draw_suit_pip(cx, cy, card.suit, ink);
+        // Bottom-right corner rank and inverted crisp suit symbol.
+        if r.w >= 38 && r.h >= 48 {
+            let br_rank_x = (r.x + r.w - 4 - label_w).max(r.x + 4);
+            let br_rank_y = r.y + r.h - (font_px as i32) - 3;
+            self.draw_text_styled(br_rank_x, br_rank_y, label, ink, rank_style, r.x + r.w - 2);
+            let br_suit_x = br_rank_x - 9;
+            if br_suit_x >= r.x + 4 {
+                self.draw_suit_pip_7x7(br_suit_x, br_rank_y + 1, card.suit, ink, true);
+            }
+        }
+
+        // Center artwork: royal face-card inner frame for J/Q/K or crisp vector suit emblem.
+        if card.rank >= 11 && r.w >= 44 && r.h >= 62 {
+            self.draw_face_card_frame(r, card, ink);
+        } else if r.w >= 28 && r.h >= 38 {
+            let cx = r.x + r.w / 2;
+            let cy = r.y + r.h / 2;
+            let (half_w, half_h) = if card.rank == 1 {
+                ((r.w * 24 / 100).clamp(6, 17), (r.h * 20 / 100).clamp(7, 19))
+            } else {
+                ((r.w * 19 / 100).clamp(5, 14), (r.h * 16 / 100).clamp(6, 15))
+            };
+            self.draw_suit_vector(cx, cy, half_w, half_h, card.suit, ink, false);
         }
     }
 
-    fn draw_suit_pip(&mut self, x: i32, y: i32, suit: SolSuit, color: [u8; 4]) {
+    fn draw_face_card_frame(&mut self, r: PxRect, card: SolCard, ink: [u8; 4]) {
+        let inset_x = (r.w / 6).clamp(8, 11);
+        let inset_y = (r.h / 5).clamp(16, 19);
+        let box_rect = PxRect {
+            x: r.x + inset_x,
+            y: r.y + inset_y,
+            w: (r.w - inset_x * 2).max(12),
+            h: (r.h - inset_y * 2).max(16),
+        };
+        let frame_color = if card.is_red() {
+            [0xB8, 0x1D, 0x24, 0xFF]
+        } else {
+            [0x1B, 0x4B, 0x9C, 0xFF]
+        };
+        let gold = [0xD4, 0xA0, 0x17, 0xFF];
+        let gold_dark = [0x8A, 0x62, 0x08, 0xFF];
+        let cream = [0xFF, 0xFD, 0xEE, 0xFF];
+
+        self.fill_rect(box_rect, cream);
+        self.stroke_rect(box_rect, frame_color);
+        if box_rect.w >= 10 && box_rect.h >= 12 {
+            self.stroke_rect(
+                PxRect {
+                    x: box_rect.x + 2,
+                    y: box_rect.y + 2,
+                    w: box_rect.w - 4,
+                    h: box_rect.h - 4,
+                },
+                gold,
+            );
+        }
+
+        // Royal crown accent near top of inner frame.
+        let cx = box_rect.x + box_rect.w / 2;
+        if box_rect.w >= 26 && box_rect.h >= 34 {
+            let crown_y = box_rect.y + 6;
+            let crown_w = 13;
+            let x0 = cx - crown_w / 2;
+            // Base band of the crown.
+            self.fill_rect(
+                PxRect {
+                    x: x0,
+                    y: crown_y + 4,
+                    w: crown_w,
+                    h: 3,
+                },
+                gold,
+            );
+            self.fill_rect(
+                PxRect {
+                    x: x0,
+                    y: crown_y + 6,
+                    w: crown_w,
+                    h: 1,
+                },
+                gold_dark,
+            );
+            // Crown peaks (3-point for King, 2-arch for Queen, chevron for Jack).
+            match card.rank {
+                13 => {
+                    for dx in [0, 6, 12] {
+                        self.fill_rect(PxRect { x: x0 + dx, y: crown_y, w: 1, h: 4 }, gold_dark);
+                    }
+                    self.fill_rect(PxRect { x: x0 + 1, y: crown_y + 2, w: 4, h: 2 }, gold);
+                    self.fill_rect(PxRect { x: x0 + 8, y: crown_y + 2, w: 4, h: 2 }, gold);
+                    self.fill_rect(PxRect { x: x0 + 5, y: crown_y + 1, w: 3, h: 3 }, gold);
+                }
+                12 => {
+                    self.fill_rect(PxRect { x: x0 + 1, y: crown_y + 1, w: 3, h: 3 }, gold);
+                    self.fill_rect(PxRect { x: x0 + 5, y: crown_y, w: 3, h: 4 }, gold);
+                    self.fill_rect(PxRect { x: x0 + 9, y: crown_y + 1, w: 3, h: 3 }, gold);
+                }
+                _ => {
+                    self.fill_rect(PxRect { x: x0 + 2, y: crown_y + 2, w: 9, h: 2 }, gold);
+                    self.fill_rect(PxRect { x: x0 + 4, y: crown_y + 1, w: 5, h: 1 }, gold_dark);
+                }
+            }
+        }
+
+        // Centered vector suit emblem inside the court frame.
+        let emblem_cy = box_rect.y + box_rect.h / 2 + 4;
+        let half_w = (box_rect.w * 26 / 100).clamp(5, 11);
+        let half_h = (box_rect.h * 22 / 100).clamp(5, 12);
+        self.draw_suit_vector(cx, emblem_cy, half_w, half_h, card.suit, ink, false);
+
+        // Diagonal inner corner pips for classic court-card symmetry.
+        if box_rect.w >= 34 && box_rect.h >= 42 {
+            self.draw_suit_pip_7x7(
+                box_rect.x + box_rect.w - 11,
+                box_rect.y + 4,
+                card.suit,
+                ink,
+                false,
+            );
+            self.draw_suit_pip_7x7(
+                box_rect.x + 4,
+                box_rect.y + box_rect.h - 11,
+                card.suit,
+                ink,
+                true,
+            );
+        }
+    }
+
+    fn draw_suit_pip_7x7(&mut self, x: i32, y: i32, suit: SolSuit, color: [u8; 4], inverted: bool) {
         let rows: [u8; 7] = match suit {
             SolSuit::Hearts => [
-                0b01010,
-                0b11111,
-                0b11111,
-                0b11111,
-                0b01110,
-                0b00100,
-                0b00000,
+                0b0110110,
+                0b1111111,
+                0b1111111,
+                0b1111111,
+                0b0111110,
+                0b0011100,
+                0b0001000,
             ],
             SolSuit::Diamonds => [
-                0b00100,
-                0b01110,
-                0b11111,
-                0b11111,
-                0b01110,
-                0b00100,
-                0b00000,
+                0b0001000,
+                0b0011100,
+                0b0111110,
+                0b1111111,
+                0b0111110,
+                0b0011100,
+                0b0001000,
             ],
             SolSuit::Spades => [
-                0b00100,
-                0b01110,
-                0b11111,
-                0b11111,
-                0b00100,
-                0b01110,
-                0b00000,
+                0b0001000,
+                0b0011100,
+                0b0111110,
+                0b1111111,
+                0b1111111,
+                0b0001000,
+                0b0011100,
             ],
             SolSuit::Clubs => [
-                0b01110,
-                0b01110,
-                0b11111,
-                0b11111,
-                0b00100,
-                0b01110,
-                0b00000,
+                0b0011100,
+                0b0011100,
+                0b1101011,
+                0b1111111,
+                0b1101011,
+                0b0001000,
+                0b0011100,
             ],
         };
-        for (ry, bits) in rows.iter().enumerate() {
-            for rx in 0..5 {
-                if (bits >> (4 - rx)) & 1 != 0 {
-                    self.set_px(x + rx, y + ry as i32, color);
+        for ry in 0..7 {
+            let bits = if inverted { rows[6 - ry] } else { rows[ry] };
+            for rx in 0..7 {
+                if (bits >> (6 - rx)) & 1 != 0 {
+                    self.set_px(x + rx as i32, y + ry as i32, color);
+                }
+            }
+        }
+    }
+
+    fn draw_suit_vector(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        half_w: i32,
+        half_h: i32,
+        suit: SolSuit,
+        color: [u8; 4],
+        inverted: bool,
+    ) {
+        let hw = half_w.max(3) as f32;
+        let hh = half_h.max(3) as f32;
+        for dy in -half_h..=half_h {
+            for dx in -half_w..=half_w {
+                let u = (dx as f32) / hw;
+                let mut v = (dy as f32) / hh;
+                if inverted {
+                    v = -v;
+                }
+                let inside = match suit {
+                    SolSuit::Diamonds => (u.abs() / 0.86) + v.abs() <= 1.0,
+                    SolSuit::Hearts => {
+                        let left_lobe = (u + 0.44) * (u + 0.44) + (v + 0.34) * (v + 0.34) <= 0.48 * 0.48;
+                        let right_lobe = (u - 0.44) * (u - 0.44) + (v + 0.34) * (v + 0.34) <= 0.48 * 0.48;
+                        let lower_body = v > -0.25 && v <= 0.96 && u.abs() <= (0.96 - v) * 0.78;
+                        left_lobe || right_lobe || lower_body
+                    }
+                    SolSuit::Spades => {
+                        let upper_tip = v >= -0.96 && v <= 0.14 && u.abs() <= (v + 0.96) * 0.80;
+                        let left_lobe = (u + 0.42) * (u + 0.42) + (v - 0.20) * (v - 0.20) <= 0.44 * 0.44;
+                        let right_lobe = (u - 0.42) * (u - 0.42) + (v - 0.20) * (v - 0.20) <= 0.44 * 0.44;
+                        let stem = v >= 0.24 && v <= 0.96 && u.abs() <= 0.12 + (v - 0.24) * 0.48;
+                        upper_tip || left_lobe || right_lobe || stem
+                    }
+                    SolSuit::Clubs => {
+                        let top_lobe = u * u + (v + 0.44) * (v + 0.44) <= 0.40 * 0.40;
+                        let left_lobe = (u + 0.46) * (u + 0.46) + (v - 0.08) * (v - 0.08) <= 0.40 * 0.40;
+                        let right_lobe = (u - 0.46) * (u - 0.46) + (v - 0.08) * (v - 0.08) <= 0.40 * 0.40;
+                        let center = u.abs() <= 0.26 && v >= -0.20 && v <= 0.22;
+                        let stem = v >= 0.20 && v <= 0.96 && u.abs() <= 0.12 + (v - 0.20) * 0.45;
+                        top_lobe || left_lobe || right_lobe || center || stem
+                    }
+                };
+                if inside {
+                    self.set_px(cx + dx, cy + dy, color);
                 }
             }
         }
     }
 
     fn draw_text(&mut self, x: i32, y: i32, text: &str, color: [u8; 4]) {
+        self.draw_text_styled(
+            x,
+            y,
+            text,
+            color,
+            crate::ported::text_render::TextStyle::regular(11.0),
+            self.w as i32,
+        );
+    }
+
+    fn draw_text_styled(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        color: [u8; 4],
+        style: crate::ported::text_render::TextStyle,
+        max_x: i32,
+    ) {
         crate::ported::text_render::draw_text_rgba32(
             &mut self.pixels,
             self.w,
@@ -2834,8 +3161,8 @@ impl SolCanvas {
             y,
             text,
             color,
-            crate::ported::text_render::TextStyle::regular(11.0),
-            self.w as i32,
+            style,
+            max_x.min(self.w as i32),
         );
     }
 }
@@ -3261,7 +3588,7 @@ mod tests {
         let has_white = frame.chunks_exact(4).any(|p| p == [0xFF, 0xFF, 0xFF, 0xFF]);
         let has_red_or_black_ink = frame
             .chunks_exact(4)
-            .any(|p| p == [0xCC, 0x00, 0x00, 0xFF] || p == [0x10, 0x10, 0x10, 0xFF]);
+            .any(|p| p == [0xCC, 0x11, 0x11, 0xFF] || p == [0x14, 0x14, 0x14, 0xFF]);
         assert!(has_felt && has_white && has_red_or_black_ink);
 
         // Pressing Esc stops the victory cascade and prompts "Deal Again?".
@@ -3340,5 +3667,61 @@ mod tests {
         assert!(sol.on_key_down(VK_F2));
         let after_f2 = sol.render_rgba32(640, 480);
         assert_ne!(before, after_f2);
+    }
+
+    #[test]
+    fn card_faces_and_crosshatch_back_render_crisp_details() {
+        let mut sol = Win2kSolRecomp::new(0x1000);
+        // Place deterministic Ace of Hearts, 10 of Spades, and King of Diamonds on tableau.
+        for col in 0..7 {
+            sol.tableau[col].clear();
+        }
+        sol.tableau[0].push(SolCard::new(SolSuit::Hearts, 1, true));
+        sol.tableau[1].push(SolCard::new(SolSuit::Spades, 10, true));
+        sol.tableau[2].push(SolCard::new(SolSuit::Diamonds, 13, true));
+        sol.tableau[3].push(SolCard::new(SolSuit::Clubs, 7, true));
+
+        let (w, h) = (640u32, 480u32);
+        let layout = Win2kSolRecomp::compute_layout(w, h, sol.status_bar_visible);
+        let frame = sol.render_rgba32(w, h);
+
+        let count_in_rect = |r: PxRect, target: [u8; 4]| -> usize {
+            let mut n = 0usize;
+            for y in r.y.max(0)..(r.y + r.h).min(h as i32) {
+                for x in r.x.max(0)..(r.x + r.w).min(w as i32) {
+                    let off = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                    if frame[off..off + 4] == target {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+
+        // Stock card back has royal blue fill, bright lattice lines, and white border.
+        assert!(count_in_rect(layout.stock_rect, [0x0E, 0x3A, 0x9C, 0xFF]) > 200);
+        assert!(count_in_rect(layout.stock_rect, [0xC0, 0xDC, 0xFF, 0xFF]) > 100);
+        assert!(count_in_rect(layout.stock_rect, [0xFF, 0xFF, 0xFF, 0xFF]) > 100);
+
+        // Ace of Hearts has prominent red center emblem + top-left and bottom-right ink.
+        let r0 = layout.tableau_rects[0];
+        let red_ink = [0xCC, 0x11, 0x11, 0xFF];
+        assert!(count_in_rect(r0, red_ink) > 150);
+        let br_quad = PxRect {
+            x: r0.x + r0.w / 2,
+            y: r0.y + (r0.h * 3) / 4,
+            w: r0.w / 2,
+            h: r0.h / 4,
+        };
+        assert!(count_in_rect(br_quad, red_ink) > 10);
+
+        // 10 of Spades has black ink in top-left, center, and bottom-right.
+        let r1 = layout.tableau_rects[1];
+        let black_ink = [0x14, 0x14, 0x14, 0xFF];
+        assert!(count_in_rect(r1, black_ink) > 120);
+
+        // King of Diamonds renders the face-card gold inner frame.
+        let r2 = layout.tableau_rects[2];
+        assert!(count_in_rect(r2, [0xD4, 0xA0, 0x17, 0xFF]) > 40);
     }
 }

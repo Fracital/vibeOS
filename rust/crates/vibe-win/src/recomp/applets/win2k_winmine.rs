@@ -1867,15 +1867,37 @@ impl<'a> WinmineCanvas<'a> {
             0
         };
 
-        // 17x17 yellow circle centered in the button.
-        let cx = x + 12 + shift;
-        let cy = y + 12 + shift;
-        for dy in -8i32..=8 {
-            for dx in -8i32..=8 {
-                let d2 = dx * dx + dy * dy;
-                if d2 <= 68 {
-                    let color = if d2 >= 50 { c_black } else { c_face };
-                    self.put_px(cx + dx, cy + dy, color);
+        // Crisp 17x17 yellow circle with exact 1px black outline, centered in the 18x18 button interior.
+        // At shift=0 occupies x+3..=x+19; at shift=1 (Pressed) occupies x+4..=x+20 with zero bevel clipping.
+        const FACE_MASK: [&str; 17] = [
+            ".....#######.....",
+            "...##YYYYYYY##...",
+            "..#YYYYYYYYYYY#..",
+            ".#YYYYYYYYYYYYY#.",
+            ".#YYYYYYYYYYYYY#.",
+            "#YYYYYYYYYYYYYYY#",
+            "#YYYYYYYYYYYYYYY#",
+            "#YYYYYYYYYYYYYYY#",
+            "#YYYYYYYYYYYYYYY#",
+            "#YYYYYYYYYYYYYYY#",
+            "#YYYYYYYYYYYYYYY#",
+            "#YYYYYYYYYYYYYYY#",
+            ".#YYYYYYYYYYYYY#.",
+            ".#YYYYYYYYYYYYY#.",
+            "..#YYYYYYYYYYY#..",
+            "...##YYYYYYY##...",
+            ".....#######.....",
+        ];
+        let cx = x + 11 + shift;
+        let cy = y + 11 + shift;
+        for (ry, row) in FACE_MASK.iter().enumerate() {
+            let py = cy - 8 + ry as i32;
+            for (rx, ch) in row.bytes().enumerate() {
+                let px = cx - 8 + rx as i32;
+                match ch {
+                    b'#' => self.put_px(px, py, c_black),
+                    b'Y' => self.put_px(px, py, c_face),
+                    _ => {}
                 }
             }
         }
@@ -2774,5 +2796,45 @@ mod tests {
             DRAW_CALLS.load(Ordering::SeqCst) > 0,
             "Minesweeper dialogs must route text through host TrueType renderer"
         );
+    }
+
+    #[test]
+    fn smiley_button_leds_and_grid_bevels_align_without_clipping() {
+        let mut game = make_deterministic_board(9, 9, &[(1, 1)]);
+        let sz = game.client_size();
+        let (w, h) = (sz.w as u32, sz.h as u32);
+        let sr = game.smiley_rect();
+
+        let px_at = |buf: &[u8], x: i32, y: i32| -> [u8; 4] {
+            let off = ((y as usize) * (w as usize) + (x as usize)) * 4;
+            [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]
+        };
+
+        // Normal state: outer dark border and 2px raised bevel remain intact around smiley circle.
+        let normal = game.render_rgba32(w, h);
+        assert_eq!(px_at(&normal, sr.x, sr.y), [0x80, 0x80, 0x80, 0xFF]);
+        assert_eq!(px_at(&normal, sr.x + 1, sr.y + 1), [0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(px_at(&normal, sr.x + 22, sr.y + 22), [0x80, 0x80, 0x80, 0xFF]);
+        // Center of smiley face is bright yellow.
+        assert_eq!(px_at(&normal, sr.x + 11, sr.y + 11), [0xFF, 0xFF, 0x00, 0xFF]);
+
+        // Pressed state: shifted smiley stays strictly inside the 24x24 button frame.
+        game.smiley = SmileyState::Pressed;
+        let pressed = game.render_rgba32(w, h);
+        assert_eq!(px_at(&pressed, sr.x + 23, sr.y + 12), [0x80, 0x80, 0x80, 0xFF]);
+        assert_eq!(px_at(&pressed, sr.x + 12, sr.y + 23), [0x80, 0x80, 0x80, 0xFF]);
+        assert_eq!(px_at(&pressed, sr.x + 12, sr.y + 12), [0xFF, 0xFF, 0x00, 0xFF]);
+
+        // Left and right LED counters have crisp sunken bevels and black backing.
+        assert_eq!(px_at(&normal, 16, 15), [0x80, 0x80, 0x80, 0xFF]);
+        assert_eq!(px_at(&normal, 17, 16), [0x00, 0x00, 0x00, 0xFF]);
+        assert_eq!(px_at(&normal, sz.w - 57, 15), [0x80, 0x80, 0x80, 0xFF]);
+        assert_eq!(px_at(&normal, sz.w - 56, 16), [0x00, 0x00, 0x00, 0xFF]);
+
+        // First grid cell at (12, 55) has crisp 2px raised 3D bevel.
+        assert_eq!(px_at(&normal, 12, 55), [0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(px_at(&normal, 13, 56), [0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(px_at(&normal, 27, 70), [0x80, 0x80, 0x80, 0xFF]);
+        assert_eq!(px_at(&normal, 26, 69), [0x80, 0x80, 0x80, 0xFF]);
     }
 }
