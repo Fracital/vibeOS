@@ -23,6 +23,7 @@ use crate::svga::Svga;
 use crate::usb_tablet::UsbTablet;
 use crate::vbox_vmmdev::{EVENT_MOUSE_POSITION_CHANGED, VBoxVmmDev};
 use crate::win32k_hle::Win32kHle;
+use vibe_io::hid::VmMouse;
 
 #[path = "modern_mouse_sync.rs"]
 pub mod modern_mouse_sync;
@@ -174,13 +175,27 @@ impl MouseRouter {
 
 	/// Selects the single highest-priority active mouse transport.
 	pub fn select_transport(&self, chip: &Chipset, serial_mouse: &SerialMouse, inport_mouse: &InPortMouse, usb_tablet: &UsbTablet, vmm_dev: &VBoxVmmDev, win32k: &Win32kHle) -> MouseTransport {
+		self.select_transport_with_vmmouse(chip, serial_mouse, inport_mouse, usb_tablet, vmm_dev, win32k, None)
+	}
+
+	/// Selects the single highest-priority active mouse transport, checking `vmmouse` when supplied.
+	pub fn select_transport_with_vmmouse(
+		&self,
+		chip: &Chipset,
+		serial_mouse: &SerialMouse,
+		inport_mouse: &InPortMouse,
+		usb_tablet: &UsbTablet,
+		vmm_dev: &VBoxVmmDev,
+		win32k: &Win32kHle,
+		vmmouse: Option<&VmMouse>,
+	) -> MouseTransport {
 		if win32k.enabled && win32k.is_input_trapped() && chip.aux_reporting() {
 			return MouseTransport::Win32kHle;
 		}
 		if vmmdev_mouse_active(vmm_dev) {
 			return MouseTransport::VBoxVmmDev;
 		}
-		if self.vmmouse_absolute {
+		if vmmouse.map(|vm| vm.is_absolute_active()).unwrap_or(self.vmmouse_absolute) {
 			return MouseTransport::VmMouse;
 		}
 		if usb_tablet.is_active() {
@@ -230,13 +245,18 @@ impl MouseRouter {
 
 	/// Routes an absolute host pointer position `(x, y)` in guest pixels to the single winning transport.
 	pub fn move_abs(&mut self, t: &mut MouseTargets<'_>, x: f64, y: f64, buttons: u8) -> MouseTransport {
+		self.move_abs_with_vmmouse(t, None, x, y, buttons)
+	}
+
+	/// Routes an absolute host pointer position `(x, y)` in guest pixels, including `VmMouse` when present.
+	pub fn move_abs_with_vmmouse(&mut self, t: &mut MouseTargets<'_>, vmmouse: Option<&mut VmMouse>, x: f64, y: f64, buttons: u8) -> MouseTransport {
 		let w = t.screen_w.max(1);
 		let h = t.screen_h.max(1);
 		let tx = x.clamp(0.0, (w - 1) as f64);
 		let ty = y.clamp(0.0, (h - 1) as f64);
 		let btn = buttons & 7;
 
-		let transport = self.select_transport(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k);
+		let transport = self.select_transport_with_vmmouse(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k, vmmouse.as_deref());
 		if transport != self.active_transport || (self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h)) {
 			self.subpixel.reset();
 			if self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h) {
@@ -266,7 +286,11 @@ impl MouseRouter {
 				}
 			}
 			MouseTransport::VmMouse => {
-				if t.chip.aux_reporting() {
+				if let Some(vm) = vmmouse {
+					if vm.set_absolute_position(tx, ty, w, h, btn, 0) && t.chip.aux_reporting() {
+						t.chip.push_mouse(0, 0, btn);
+					}
+				} else if t.chip.aux_reporting() {
 					let (dx, dy) = match (self.last_x, self.last_y) {
 						(Some(lx), Some(ly)) => (tx - lx, ty - ly),
 						_ => {
@@ -328,10 +352,15 @@ impl MouseRouter {
 
 	/// Routes relative mouse motion `(dx, dy)` (right/down positive) to the single winning transport.
 	pub fn move_rel(&mut self, t: &mut MouseTargets<'_>, dx: f64, dy: f64, buttons: u8) -> MouseTransport {
+		self.move_rel_with_vmmouse(t, None, dx, dy, buttons)
+	}
+
+	/// Routes relative mouse motion `(dx, dy)` (right/down positive), including `VmMouse` when present.
+	pub fn move_rel_with_vmmouse(&mut self, t: &mut MouseTargets<'_>, vmmouse: Option<&mut VmMouse>, dx: f64, dy: f64, buttons: u8) -> MouseTransport {
 		let w = t.screen_w.max(1);
 		let h = t.screen_h.max(1);
 		let btn = buttons & 7;
-		let transport = self.select_transport(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k);
+		let transport = self.select_transport_with_vmmouse(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k, vmmouse.as_deref());
 		if transport != self.active_transport || (self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h)) {
 			self.subpixel.reset();
 			if self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h) {
@@ -365,7 +394,15 @@ impl MouseRouter {
 				}
 			}
 			MouseTransport::VmMouse => {
-				if t.chip.aux_reporting() {
+				if let Some(vm) = vmmouse {
+					if dx == 0.0 && dy == 0.0 {
+						if btn != self.last_buttons && vm.push_relative_packet(0, 0, btn, 0) && t.chip.aux_reporting() {
+							t.chip.push_mouse(0, 0, btn);
+						}
+					} else if vm.set_absolute_position(nx, ny, w, h, btn, 0) && t.chip.aux_reporting() {
+						t.chip.push_mouse(0, 0, btn);
+					}
+				} else if t.chip.aux_reporting() {
 					let (ix, iy) = self.subpixel.add(dx, dy);
 					if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
 						t.chip.push_mouse(ix as i32, -(iy as i32), btn);
@@ -412,15 +449,25 @@ impl MouseRouter {
 		self.move_rel(t, 0.0, 0.0, buttons)
 	}
 
+	/// Sends a button state update without movement, including `VmMouse` when present.
+	pub fn set_buttons_with_vmmouse(&mut self, t: &mut MouseTargets<'_>, vmmouse: Option<&mut VmMouse>, buttons: u8) -> MouseTransport {
+		self.move_rel_with_vmmouse(t, vmmouse, 0.0, 0.0, buttons)
+	}
+
 	/// Routes mouse wheel notches (positive down toward user) to the single winning transport.
 	pub fn wheel(&mut self, t: &mut MouseTargets<'_>, notches: i32) -> bool {
+		self.wheel_with_vmmouse(t, None, notches)
+	}
+
+	/// Routes mouse wheel notches (positive down toward user), including `VmMouse` when present.
+	pub fn wheel_with_vmmouse(&mut self, t: &mut MouseTargets<'_>, vmmouse: Option<&mut VmMouse>, notches: i32) -> bool {
 		let n = notches.clamp(-127, 127);
 		if n == 0 {
 			return false;
 		}
 		let w = t.screen_w.max(1);
 		let h = t.screen_h.max(1);
-		let transport = self.select_transport(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k);
+		let transport = self.select_transport_with_vmmouse(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k, vmmouse.as_deref());
 		self.active_transport = transport;
 		match transport {
 			MouseTransport::Win32kHle => {
@@ -431,6 +478,18 @@ impl MouseRouter {
 					t.chip.push_mouse(0, 0, self.last_buttons);
 				}
 				true
+			}
+			MouseTransport::VmMouse => {
+				if let Some(vm) = vmmouse {
+					if vm.push_relative_packet(0, 0, self.last_buttons, n) && t.chip.aux_reporting() {
+						t.chip.push_mouse(0, 0, self.last_buttons);
+					}
+					true
+				} else if t.chip.aux_reporting() {
+					t.chip.push_mouse_wheel(n, self.last_buttons)
+				} else {
+					false
+				}
 			}
 			MouseTransport::UsbTablet => {
 				let x = self.last_x.unwrap_or((w / 2) as f64);
@@ -2311,5 +2370,79 @@ mod tests {
 			assert_eq!(snap["buttons"].as_u64(), Some(1));
 			assert_ne!(snap["accumDx"].as_f64().unwrap_or(0.0), 0.0);
 		}
+	}
+
+	#[test]
+	fn vmmouse_routes_abs_coords_buttons_wheel_and_irq12_doorbell() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		chip.set_aux_state(true, true, Some(true));
+
+		let mut vmmouse = VmMouse::new();
+		let mut regs = vibe_io::hid::VmportRegs {
+			eax: vibe_io::hid::vmmouse::VMMOUSE_MAGIC,
+			ebx: vibe_io::hid::vmmouse::VMMOUSE_SUBCMD_REQUEST_ABSOLUTE,
+			ecx: vibe_io::hid::vmmouse::VMMOUSE_CMD_ABSPOINTER_COMMAND as u32,
+			..Default::default()
+		};
+		assert!(vmmouse.handle_port_io(vibe_io::hid::vmmouse::VMPORT_PORT, &mut regs));
+		assert!(vmmouse.is_absolute_active());
+
+		let mut engine = MouseEngine::default();
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			let tr = engine.router.move_abs_with_vmmouse(&mut targets, Some(&mut vmmouse), 400.0, 300.0, 1);
+			assert_eq!(tr, MouseTransport::VmMouse);
+			assert!(engine.router.wheel_with_vmmouse(&mut targets, Some(&mut vmmouse), -2));
+			let tr2 = engine.router.set_buttons_with_vmmouse(&mut targets, Some(&mut vmmouse), 0);
+			assert_eq!(tr2, MouseTransport::VmMouse);
+		}
+
+		// 3 events * 4 words = 12 words in VMMouse queue.
+		assert_eq!(vmmouse.queue_len(), 12);
+		// Read first absolute packet: left button + scaled (400/799, 300/599).
+		let mut data = vibe_io::hid::VmportRegs {
+			eax: vibe_io::hid::vmmouse::VMMOUSE_MAGIC,
+			ebx: 4,
+			ecx: vibe_io::hid::vmmouse::VMMOUSE_CMD_ABSPOINTER_DATA as u32,
+			..Default::default()
+		};
+		assert!(vmmouse.handle_backdoor(&mut data));
+		assert_eq!(data.eax, vibe_io::hid::vmmouse::VMMOUSE_LEFT_BUTTON);
+		assert_eq!(data.ebx, vibe_io::hid::scale_to_vmmouse_coord(400.0, 800) as u32);
+		assert_eq!(data.ecx, vibe_io::hid::scale_to_vmmouse_coord(300.0, 600) as u32);
+		assert_eq!(data.edx, 0);
+
+		// Read wheel packet (relative packet with z = -2).
+		data.eax = vibe_io::hid::vmmouse::VMMOUSE_MAGIC;
+		data.ebx = 4;
+		data.ecx = vibe_io::hid::vmmouse::VMMOUSE_CMD_ABSPOINTER_DATA as u32;
+		assert!(vmmouse.handle_backdoor(&mut data));
+		assert_eq!(data.eax, vibe_io::hid::vmmouse::VMMOUSE_RELATIVE_PACKET | vibe_io::hid::vmmouse::VMMOUSE_LEFT_BUTTON);
+		assert_eq!(data.edx as i32, -2);
+
+		// Read button release packet.
+		data.eax = vibe_io::hid::vmmouse::VMMOUSE_MAGIC;
+		data.ebx = 4;
+		data.ecx = vibe_io::hid::vmmouse::VMMOUSE_CMD_ABSPOINTER_DATA as u32;
+		assert!(vmmouse.handle_backdoor(&mut data));
+		assert_eq!(data.eax, vibe_io::hid::vmmouse::VMMOUSE_RELATIVE_PACKET);
+
+		// PS/2 AUX doorbell packets were queued for IRQ12 (3 packets * 3 bytes = 9 bytes).
+		assert_eq!(chip.kbd_queue_len().1, 9);
+		assert_ne!(chip.pic[1].irr & 0x10, 0, "IRQ12 must be raised for VMMouse doorbell");
 	}
 }

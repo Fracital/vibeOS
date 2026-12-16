@@ -926,15 +926,27 @@ export class VibeDosMachine {
 				this.activeApic = this.apic;
 			}
 		} else {
-			// Interleave BSP and active inline APs in small synchronized quanta so tight
-			// SMP barriers (e.g. Windows 7/10 HalpTscSynchronization with IF=0) see <64 cycle
-			// round-trip latency and a strictly monotonic package-wide TSC.
+			// Interleave BSP and active inline APs in synchronized quanta. Avoid collapsing
+			// to tiny slices whenever IF=0 (spinlocks/syscalls); only tighten when an
+			// interrupt or IPI is pending so delivery stays prompt without thrashing.
 			while (executed < cycles && !this.cpu.terminated) {
 				const bspIf = this.cpu.isLongMode64()
 					? (this.cpu.x64.rflags & 0x200n) !== 0n
 					: (this.cpu.eflags & FLAG_IF) !== 0;
 				const tightBarrier = !this.cpu.halted && !bspIf;
-				const quantum = tightBarrier ? 32 : 2000;
+				let quantum = 2000;
+				if (tightBarrier) {
+					let pendingIrqOrIpi = this.apic.hasPendingInterrupt() || this.memory.hasPendingIrq();
+					if (!pendingIrqOrIpi) {
+						for (let i = externalCount; i < this.apCpus.length; i++) {
+							if (this.apApics[i].hasPendingInterrupt()) {
+								pendingIrqOrIpi = true;
+								break;
+							}
+						}
+					}
+					quantum = pendingIrqOrIpi ? 128 : 1024;
+				}
 				const slice = Math.min(quantum, cycles - executed);
 				const baseTsc = this.cpu.cycles;
 

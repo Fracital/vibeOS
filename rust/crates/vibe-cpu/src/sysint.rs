@@ -320,6 +320,19 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				return Err(self.gp(0));
 			}
 		}
+		if v == 0x28 && !self.protected() && (self.cpu.rflags & IF) != 0 {
+			// DOS / Win2.03 / Win3.0 idle loops spin on INT 28h; when unhooked (IVT[0x28] -> IRET
+			// 0xCF) and IF=1, halt until the next IRQ instead of burning 100% CPU.
+			let idt = self.cpu.sys.idtr;
+			let ivt_addr = idt.base.wrapping_add(0x28 * 4) & 0xFFFF_FFFF;
+			if let Ok(ent) = self.read_mem(ivt_addr, 4) {
+				let target = (((ent >> 16) & 0xFFFF) << 4) + (ent & 0xFFFF);
+				if self.read_mem(target, 1).ok() == Some(0xCF) {
+					self.cpu.sys.halted = true;
+					return Ok(());
+				}
+			}
+		}
 		self.interrupt(v, Event::Software)
 	}
 

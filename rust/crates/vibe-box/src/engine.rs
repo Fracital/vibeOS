@@ -243,7 +243,7 @@ impl Engine for RustEngine {
 		self.last_buttons = btn;
 
 		let transport = self.m.mouse_transport();
-		if matches!(transport, MouseTransport::Win32kHle | MouseTransport::VBoxVmmDev | MouseTransport::UsbTablet) {
+		if matches!(transport, MouseTransport::Win32kHle | MouseTransport::VBoxVmmDev | MouseTransport::VmMouse | MouseTransport::UsbTablet) {
 			self.m.mouse_move_abs(cx as f64, cy as f64, btn);
 			return;
 		}

@@ -98,6 +98,12 @@ pub trait Bus {
 
 	fn io_write(&mut self, _port: u16, _size: u8, _value: u32) {}
 
+	/// VMware backdoor I/O on ports 0x5658 / 0x5659 when EAX == 0x564D5868 ('VMXh').
+	/// `regs` holds `[eax, ebx, ecx, edx, esi, edi]`. Returns true when handled.
+	fn vmware_backdoor(&mut self, _regs: &mut [u32; 6]) -> bool {
+		false
+	}
+
 	/// RDMSR of a device MSR (x2APIC 0x800-0x83F, Hyper-V 0x40000000-0x400000FF,
 	/// IA32_TSC_DEADLINE); None keeps the CPU's own stored value.
 	fn msr_read(&mut self, _idx: u32) -> Option<u64> {
@@ -542,5 +548,93 @@ impl Cpu {
 
 	fn undo<B: Bus>(&mut self, bus: &mut B) {
 		self.journal.undo(bus);
+	}
+}
+
+#[cfg(test)]
+mod vmware_backdoor_tests {
+	use super::*;
+
+	struct VmPortBus {
+		mem: [u8; 64],
+		last_port: u16,
+		calls: u32,
+	}
+
+	impl Bus for VmPortBus {
+		fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+			let a = addr as usize;
+			if a + buf.len() > self.mem.len() {
+				return false;
+			}
+			buf.copy_from_slice(&self.mem[a..a + buf.len()]);
+			true
+		}
+		fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+			let a = addr as usize;
+			if a + data.len() > self.mem.len() {
+				return false;
+			}
+			self.mem[a..a + data.len()].copy_from_slice(data);
+			true
+		}
+		fn vmware_backdoor(&mut self, regs: &mut [u32; 6]) -> bool {
+			let port = (regs[3] & 0xFFFF) as u16;
+			if regs[0] != 0x564D_5868 || !matches!(port, 0x5658 | 0x5659) {
+				return false;
+			}
+			self.last_port = port;
+			self.calls += 1;
+			if (regs[2] & 0xFFFF) == 10 {
+				regs[0] = 6;
+				regs[1] = 0x564D_5868;
+				regs[2] = 0x0001_0000;
+				return true;
+			}
+			false
+		}
+	}
+
+	#[test]
+	fn vmware_backdoor_in_and_out_ring3_dispatch() {
+		let mut bus = VmPortBus { mem: [0; 64], last_port: 0, calls: 0 };
+		// 0: IN EAX, DX (0xED)
+		// 1: OUT DX, EAX (0xEF)
+		bus.mem[0] = 0xED;
+		bus.mem[1] = 0xEF;
+
+		let mut cpu = Cpu::new(Mode::Bits32);
+		for s in &mut cpu.seg {
+			s.limit = 0xFFFF_FFFF;
+		}
+		// CPL 3 with IOPL=0 (no IOPB) must still dispatch VMware backdoor.
+		cpu.gpr[0] = 0x564D_5868; // EAX = 'VMXh'
+		cpu.gpr[1] = 10; // ECX = CMD_GETVERSION
+		cpu.gpr[2] = 0x5658; // EDX = VMPORT_PORT
+		cpu.rip = 0;
+		assert!(cpu.step(&mut bus).is_ok());
+		assert_eq!(bus.calls, 1);
+		assert_eq!(bus.last_port, 0x5658);
+		assert_eq!(cpu.gpr[0] as u32, 6);
+		assert_eq!(cpu.gpr[3] as u32, 0x564D_5868);
+		assert_eq!(cpu.gpr[1] as u32, 0x0001_0000);
+
+		// OUT DX, EAX on 0x5659 with 'VMXh' also dispatches.
+		cpu.gpr[0] = 0x564D_5868;
+		cpu.gpr[1] = 10;
+		cpu.gpr[2] = 0x5659;
+		cpu.rip = 1;
+		assert!(cpu.step(&mut bus).is_ok());
+		assert_eq!(bus.calls, 2);
+		assert_eq!(bus.last_port, 0x5659);
+		assert_eq!(cpu.gpr[0] as u32, 6);
+		assert_eq!(cpu.gpr[3] as u32, 0x564D_5868);
+
+		// Non-magic IN EAX, DX at CPL 3 still faults with #GP(0).
+		cpu.gpr[0] = 0x1234_5678;
+		cpu.gpr[2] = 0x5658;
+		cpu.rip = 0;
+		let err = cpu.step(&mut bus).unwrap_err();
+		assert_eq!(err.vector, vector::GP);
 	}
 }

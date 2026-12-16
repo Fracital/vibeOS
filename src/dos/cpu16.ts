@@ -2776,6 +2776,15 @@ export class Cpu16 {
 	softwareInterrupt(vec: number, isSoftwareInt = false): void {
 		this.halted = false;
 		if (!this.pmode) {
+			if (isSoftwareInt && vec === 0x28 && (this.eflags & FLAG_IF) !== 0) {
+				// DOS / Win2.03 / Win3.0 idle loops spin on INT 28h; when unhooked (IVT[0x28] -> IRET
+				// 0xCF) and IF=1, halt until the next IRQ instead of burning 100% CPU.
+				const ivt = this.memory.getInterruptVector(0x28);
+				if (this.memory.readSeg8(ivt.seg, ivt.off) === 0xCF) {
+					this.halted = true;
+					return;
+				}
+			}
 			this.push16(this.flags);
 			this.push16(this.sregs[SREG_CS]);
 			this.push16(this.ip);

@@ -45,10 +45,11 @@ use crate::mouse::{ModernCursorShape, MouseEngine, MouseTargets, MouseTransport}
 use crate::pci::PciBus;
 use crate::ram::{Ram, RamBacking};
 use crate::serial_mouse::{InPortMouse, SerialMouse};
-use crate::snapshot::{self, flag, num};
+use crate::snapshot::{self, flag, num, u32s};
 use crate::svga::Svga;
 use crate::usb_tablet::UsbTablet;
 use crate::vbox_vmmdev::VBoxVmmDev;
+use vibe_io::hid::{VmMouse, VmportRegs};
 use crate::vga::Vga;
 use crate::hle64::{GuestPhysMem64, Hle64Bridge, Hle64Telemetry};
 use crate::display_resize::{CB_DISPLAY_RESIZE, CB_DISPLAY_RESIZE_RET, DisplayResizer};
@@ -112,6 +113,8 @@ pub struct Hw {
 	pub serial_mouse: SerialMouse,
 	/// Microsoft Bus/InPort Mouse (0x23C-0x23F, IRQ 5).
 	pub inport_mouse: InPortMouse,
+	/// VMware VMMouse backdoor device (ports 0x5658 / 0x5659, magic 'VMXh').
+	pub vmmouse: VmMouse,
 	/// USB 1.1 UHCI controller with HID absolute tablet (BAR4 0xC200, IRQ 10).
 	pub usb_tablet: UsbTablet,
 	/// VirtualBox VMMDev PCI device (BAR0 0xC300, BAR1 0xFEBE0000, IRQ 9).
@@ -410,6 +413,29 @@ impl Hw {
 	fn vmm_dev_port(&self, port: u16) -> bool {
 		let base = self.vmm_dev.io_base;
 		(base..base.saturating_add(crate::vbox_vmmdev::IO_SIZE)).contains(&port)
+	}
+
+	fn vmware_backdoor_impl(&mut self, regs: &mut [u32; 6]) -> bool {
+		let mut vr = VmportRegs {
+			eax: regs[0],
+			ebx: regs[1],
+			ecx: regs[2],
+			edx: regs[3],
+			esi: regs[4],
+			edi: regs[5],
+			ebp: 0,
+		};
+		let port = (vr.edx & 0xFFFF) as u16;
+		if !self.vmmouse.handle_port_io(port, &mut vr) {
+			return false;
+		}
+		regs[0] = vr.eax;
+		regs[1] = vr.ebx;
+		regs[2] = vr.ecx;
+		regs[3] = vr.edx;
+		regs[4] = vr.esi;
+		regs[5] = vr.edi;
+		true
 	}
 
 	fn audio_port(&self, port: u16) -> bool {
@@ -1182,6 +1208,10 @@ impl Bus for Hw {
 			self.io_write8(port.wrapping_add(i as u16), (value >> (i * 8)) as u8);
 		}
 	}
+
+	fn vmware_backdoor(&mut self, regs: &mut [u32; 6]) -> bool {
+		self.vmware_backdoor_impl(regs)
+	}
 }
 
 impl GuestPhysMem64 for Hw {
@@ -1235,6 +1265,9 @@ impl Bus for Board {
 	}
 	fn io_write(&mut self, port: u16, size: u8, value: u32) {
 		self.hw.io_write(port, size, value)
+	}
+	fn vmware_backdoor(&mut self, regs: &mut [u32; 6]) -> bool {
+		self.hw.vmware_backdoor(regs)
 	}
 	fn cpuid(&mut self, leaf: u32, _sub: u32) -> Option<[u32; 4]> {
 		self.hw.hyperv.cpuid(leaf)
@@ -1585,6 +1618,60 @@ fn export_sys_seg(s: &SysSeg) -> Value {
 		"default32": if is32 { 1 } else { 0 },
 		"granularity": if s.attr & ATTR_G != 0 { 1 } else { 0 },
 	})
+}
+
+fn export_vmmouse_json(vm: &VmMouse) -> Value {
+	let snap = vm.to_snapshot();
+	let absolute = snap.get(9).copied().unwrap_or(0) != 0;
+	let qlen = snap.get(17..21).map(|s| u32::from_le_bytes(s.try_into().unwrap()) as usize).unwrap_or(0);
+	let mut queue = Vec::with_capacity(qlen);
+	if let Some(words) = snap.get(21..21 + qlen * 4) {
+		for chunk in words.chunks_exact(4) {
+			queue.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+		}
+	}
+	serde_json::json!({
+		"enabled": vm.is_enabled(),
+		"absolute": absolute,
+		"status": vm.status(),
+		"queue": queue,
+		"lastX": vm.last_x(),
+		"lastY": vm.last_y(),
+		"lastButtons": vm.last_buttons(),
+	})
+}
+
+fn import_vmmouse_json(vm: &mut VmMouse, v: &Value) {
+	let enabled = flag(v, "enabled");
+	let absolute = flag(v, "absolute");
+	let status = if v["status"].is_number() {
+		(num(v, "status") & 0xFFFF) as u16
+	} else if enabled {
+		0
+	} else {
+		0xFFFF
+	};
+	let last_x = (num(v, "lastX") & 0xFFFF) as u16;
+	let last_y = (num(v, "lastY") & 0xFFFF) as u16;
+	let last_buttons = (num(v, "lastButtons") & 0x07) as u8;
+	let queue = u32s(v, "queue");
+	let limit = queue.len().min(vibe_io::hid::vmmouse::VMMOUSE_QUEUE_MAX_WORDS);
+	let mut snap = Vec::with_capacity(21 + limit * 4);
+	snap.extend_from_slice(b"VMMO");
+	snap.extend_from_slice(&1u32.to_le_bytes());
+	snap.push(u8::from(enabled));
+	snap.push(u8::from(absolute));
+	snap.extend_from_slice(&status.to_le_bytes());
+	snap.extend_from_slice(&last_x.to_le_bytes());
+	snap.extend_from_slice(&last_y.to_le_bytes());
+	snap.push(last_buttons);
+	snap.extend_from_slice(&(limit as u32).to_le_bytes());
+	for &w in &queue[..limit] {
+		snap.extend_from_slice(&w.to_le_bytes());
+	}
+	if vm.from_snapshot(&snap).is_err() {
+		vm.reset();
+	}
 }
 
 fn export_cpu(cpu: &Cpu) -> Value {
@@ -2242,6 +2329,7 @@ impl Machine {
 		let hv_ref_tsc = HvRefTscPage::new(DEFAULT_HV_TSC_FREQ_HZ as f64, 0);
 		let serial_mouse = SerialMouse::default();
 		let inport_mouse = InPortMouse::default();
+		let vmmouse = VmMouse::new();
 		let usb_tablet = UsbTablet::default();
 		let vmm_dev = VBoxVmmDev::default();
 		let dma = DualDma::new();
@@ -2273,6 +2361,7 @@ impl Machine {
 			hv_ref_tsc,
 			serial_mouse,
 			inport_mouse,
+			vmmouse,
 			usb_tablet,
 			vmm_dev,
 			dma,
@@ -2352,6 +2441,7 @@ impl Machine {
 			"acpiPm": hw.acpi_pm.export(),
 			"serialMouse": hw.serial_mouse.export(),
 			"inPortMouse": hw.inport_mouse.export(),
+			"vmmouse": export_vmmouse_json(&hw.vmmouse),
 			"usbTablet": hw.usb_tablet.export(),
 			"vmmDev": hw.vmm_dev.export(),
 			"dma": hw.dma.export(),
@@ -2562,6 +2652,10 @@ impl Machine {
 		if meta["inPortMouse"].is_object() {
 			inport_mouse.import(&meta["inPortMouse"]);
 		}
+		let mut vmmouse = VmMouse::new();
+		if meta["vmmouse"].is_object() {
+			import_vmmouse_json(&mut vmmouse, &meta["vmmouse"]);
+		}
 		let mut usb_tablet = UsbTablet::default();
 		if meta["usbTablet"].is_object() {
 			usb_tablet.import(&meta["usbTablet"]);
@@ -2642,6 +2736,7 @@ impl Machine {
 			hv_ref_tsc,
 			serial_mouse,
 			inport_mouse,
+			vmmouse,
 			usb_tablet,
 			vmm_dev,
 			dma,
@@ -2704,6 +2799,7 @@ impl Machine {
 			&& !hw.chip.aux_reporting()
 			&& !hw.serial_mouse.is_listening()
 			&& !hw.inport_mouse.is_listening()
+			&& !hw.vmmouse.is_absolute_active()
 			&& (hw.vmm_dev.mouse_features & 1) == 0
 			&& !hw.usb_tablet.is_active()
 		{
@@ -3721,7 +3817,7 @@ impl Machine {
 	/// Returns the single active mouse transport selected by priority.
 	pub fn mouse_transport(&self) -> MouseTransport {
 		let hw = &self.board.hw;
-		self.mouse_engine.router.select_transport(&hw.chip, &hw.serial_mouse, &hw.inport_mouse, &hw.usb_tablet, &hw.vmm_dev, &self.board.win32k)
+		self.mouse_engine.router.select_transport_with_vmmouse(&hw.chip, &hw.serial_mouse, &hw.inport_mouse, &hw.usb_tablet, &hw.vmm_dev, &self.board.win32k, Some(&hw.vmmouse))
 	}
 
 	/// Unified absolute mouse movement in guest pixels (x, y) with PS/2 button mask (bits 0..2).
@@ -3744,7 +3840,7 @@ impl Machine {
 				screen_w,
 				screen_h,
 			};
-			self.mouse_engine.router.move_abs(&mut targets, x, y, buttons)
+			self.mouse_engine.router.move_abs_with_vmmouse(&mut targets, Some(&mut hw.vmmouse), x, y, buttons)
 		};
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
@@ -3771,7 +3867,7 @@ impl Machine {
 				screen_w,
 				screen_h,
 			};
-			self.mouse_engine.router.move_rel(&mut targets, dx, dy, buttons)
+			self.mouse_engine.router.move_rel_with_vmmouse(&mut targets, Some(&mut hw.vmmouse), dx, dy, buttons)
 		};
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
@@ -3798,7 +3894,7 @@ impl Machine {
 				screen_w,
 				screen_h,
 			};
-			self.mouse_engine.router.set_buttons(&mut targets, buttons)
+			self.mouse_engine.router.set_buttons_with_vmmouse(&mut targets, Some(&mut hw.vmmouse), buttons)
 		};
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
@@ -3825,7 +3921,7 @@ impl Machine {
 				screen_w,
 				screen_h,
 			};
-			self.mouse_engine.router.wheel(&mut targets, notches)
+			self.mouse_engine.router.wheel_with_vmmouse(&mut targets, Some(&mut hw.vmmouse), notches)
 		};
 		if ok {
 			self.board.hw.service();
@@ -4680,5 +4776,167 @@ mod tests {
 		hw.now_ns += 15_625_000;
 		assert!(hw.tick_rtc(), "PIE must fire on timer ticks");
 		assert_eq!(hw.chip.cmos[0x0C], 0xC0);
+	}
+
+	#[test]
+	fn vmmouse_backdoor_cpu_exec_irq12_and_vds1_snapshot_roundtrip() {
+		// Protected-mode 32-bit guest code executing VMMouse handshake over IN EAX, DX (0x5658):
+		// 1. GETVERSION (ECX=10)
+		// 2. ENABLE (ECX=41, EBX=0x45414552)
+		// 3. DATA (ECX=39, EBX=1) -> reads 'JUB4'
+		// 4. REQUEST_ABSOLUTE (ECX=41, EBX=0x53424152)
+		// 5. HLT
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let hd0 = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_disk(0x80, hd0),
+		)
+		.expect("cold boot");
+
+		// Switch CPU to flat 32-bit protected mode at 0x10000 and enable PS/2 AUX reporting.
+		m.cpu.sys.cr0 |= vibe_cpu::system::CR0_PE;
+		m.cpu.mode = Mode::Bits32;
+		m.cpu.sys.seg_attr = [0x93 | vibe_cpu::system::ATTR_DB; 6];
+		m.cpu.sys.seg_attr[CS] = 0x9B | vibe_cpu::system::ATTR_DB;
+		for i in 0..6 {
+			m.cpu.seg[i].selector = 0x08;
+			m.cpu.seg[i].base = 0;
+			m.cpu.seg[i].limit = 0xFFFF_FFFF;
+		}
+		m.cpu.refresh_flat_segs();
+		m.board.hw.chip.set_aux_state(true, true, Some(true));
+
+		// Write 32-bit machine code at 0x10000:
+		// mov edx, 0x5658
+		// mov eax, 0x564D5868; mov ecx, 10; in eax, dx
+		// mov eax, 0x564D5868; mov ebx, 0x45414552; mov ecx, 41; in eax, dx
+		// mov eax, 0x564D5868; mov ebx, 1; mov ecx, 39; in eax, dx; mov edi, eax
+		// mov eax, 0x564D5868; mov ebx, 0x53424152; mov ecx, 41; in eax, dx
+		// hlt
+		let mut code = Vec::new();
+		// mov edx, 0x5658
+		code.extend_from_slice(&[0xBA]);
+		code.extend_from_slice(&0x5658u32.to_le_bytes());
+		// GETVERSION
+		code.extend_from_slice(&[0xB8]);
+		code.extend_from_slice(&0x564D_5868u32.to_le_bytes());
+		code.extend_from_slice(&[0xB9]);
+		code.extend_from_slice(&10u32.to_le_bytes());
+		code.push(0xED);
+		// ENABLE
+		code.extend_from_slice(&[0xB8]);
+		code.extend_from_slice(&0x564D_5868u32.to_le_bytes());
+		code.extend_from_slice(&[0xBB]);
+		code.extend_from_slice(&0x4541_4552u32.to_le_bytes());
+		code.extend_from_slice(&[0xB9]);
+		code.extend_from_slice(&41u32.to_le_bytes());
+		code.push(0xED);
+		// DATA(1) -> EDI
+		code.extend_from_slice(&[0xB8]);
+		code.extend_from_slice(&0x564D_5868u32.to_le_bytes());
+		code.extend_from_slice(&[0xBB]);
+		code.extend_from_slice(&1u32.to_le_bytes());
+		code.extend_from_slice(&[0xB9]);
+		code.extend_from_slice(&39u32.to_le_bytes());
+		code.push(0xED);
+		code.extend_from_slice(&[0x89, 0xC7]); // mov edi, eax
+		// REQUEST_ABSOLUTE
+		code.extend_from_slice(&[0xB8]);
+		code.extend_from_slice(&0x564D_5868u32.to_le_bytes());
+		code.extend_from_slice(&[0xBB]);
+		code.extend_from_slice(&0x5342_4152u32.to_le_bytes());
+		code.extend_from_slice(&[0xB9]);
+		code.extend_from_slice(&41u32.to_le_bytes());
+		code.push(0xED);
+		// hlt
+		code.push(0xF4);
+
+		m.board.write(0x10000, &code);
+		m.cpu.rip = 0x10000;
+		for _ in 0..32 {
+			if m.cpu.sys.halted {
+				break;
+			}
+			assert!(m.cpu.run_step(&mut m.board));
+		}
+		assert!(m.cpu.sys.halted);
+		assert_eq!(m.cpu.gpr[7] as u32, vibe_io::hid::vmmouse::VMMOUSE_VERSION_ID);
+		assert!(m.board.hw.vmmouse.is_absolute_active());
+		assert_eq!(m.mouse_transport(), MouseTransport::VmMouse);
+
+		// Move mouse and press left button: queues 4 words + PS/2 doorbell (IRQ12).
+		assert_eq!(m.mouse_move_abs(250.0, 150.0, 1), MouseTransport::VmMouse);
+		assert_eq!(m.board.hw.vmmouse.queue_len(), 4);
+		assert_eq!(m.board.hw.chip.kbd_queue_len().1, 3);
+		assert_ne!(m.board.hw.chip.pic[1].irr & 0x10, 0);
+
+		// Save VDS1 snapshot and restore it, verifying VMMouse state and queue survive verbatim.
+		let vds = m.save().expect("save vds1 with vmmouse");
+		let mut restored = Machine::restore(&vds, MachineConfig::default()).expect("restore vds1 with vmmouse");
+		assert_eq!(restored.mouse_transport(), MouseTransport::VmMouse);
+		assert_eq!(restored.board.hw.vmmouse.queue_len(), 4);
+
+		// Execute ABSPOINTER_STATUS and ABSPOINTER_DATA via CPU IN EAX, DX on the restored machine.
+		let read_code = [
+			0xBA, 0x58, 0x56, 0x00, 0x00, // mov edx, 0x5658
+			0xB8, 0x68, 0x58, 0x4D, 0x56, // mov eax, 'VMXh'
+			0xBB, 0x04, 0x00, 0x00, 0x00, // mov ebx, 4
+			0xB9, 0x27, 0x00, 0x00, 0x00, // mov ecx, 39 (DATA)
+			0xED, // in eax, dx
+			0xF4, // hlt
+		];
+		restored.cpu.sys.halted = false;
+		restored.board.write(0x10200, &read_code);
+		restored.cpu.rip = 0x10200;
+		for _ in 0..16 {
+			if restored.cpu.sys.halted {
+				break;
+			}
+			assert!(restored.cpu.run_step(&mut restored.board));
+		}
+		assert!(restored.cpu.sys.halted);
+		assert_eq!(restored.cpu.gpr[0] as u32, vibe_io::hid::vmmouse::VMMOUSE_LEFT_BUTTON);
+		assert_eq!(restored.cpu.gpr[3] as u32, vibe_io::hid::scale_to_vmmouse_coord(250.0, 640) as u32);
+		assert_eq!(restored.cpu.gpr[1] as u32, vibe_io::hid::scale_to_vmmouse_coord(150.0, 400) as u32);
+		assert_eq!(restored.cpu.gpr[2] as u32, 0);
+	}
+
+	#[test]
+	fn win95_snapshot_restores_vmmouse_and_processes_abs_moves() {
+		let snap = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+			.parent()
+			.unwrap()
+			.parent()
+			.unwrap()
+			.join("public/vibedos-states/win95.vds.br");
+		if !snap.exists() {
+			return;
+		}
+		let raw = std::fs::read(&snap).unwrap();
+		let mut vds = Vec::new();
+		use std::io::Read;
+		brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut vds).unwrap();
+		let mut m = Machine::restore(&vds, MachineConfig::default()).unwrap();
+
+		assert_eq!(m.mouse_transport(), MouseTransport::VmMouse);
+		assert!(m.board.hw.vmmouse.is_absolute_active());
+		assert_eq!(m.mouse_move_abs(320.0, 240.0, 0), MouseTransport::VmMouse);
+		assert_eq!(m.board.hw.vmmouse.queue_len(), 4);
+		assert_eq!(m.board.hw.chip.kbd_queue_len().1, 3);
+
+		// Let Win95 take IRQ12 and drain the VMMouse queue over port 0x5658.
+		for _ in 0..10 {
+			m.run_instructions(200_000);
+			if m.board.hw.vmmouse.queue_len() == 0 && m.board.hw.chip.kbd_queue_len().1 == 0 {
+				break;
+			}
+		}
+		assert_eq!(m.board.hw.vmmouse.queue_len(), 0, "Win95 VMMouse driver should drain queue via port 0x5658");
+		assert_eq!(m.board.hw.chip.kbd_queue_len().1, 0, "Win95 PS/2 AUX doorbell should be drained");
 	}
 }

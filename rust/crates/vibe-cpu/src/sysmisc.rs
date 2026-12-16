@@ -45,6 +45,25 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			In => {
 				let size = self.op_bits(0) / 8;
 				let port = if self.ins.op_kind(1) == OpKind::Register { self.gget(RDX, 16) as u16 } else { self.ins.immediate8() as u16 };
+				if matches!(port, 0x5658 | 0x5659) && self.gget(RAX, 32) as u32 == 0x564D_5868 {
+					let mut regs = [
+						self.gget(RAX, 32) as u32,
+						self.gget(RBX, 32) as u32,
+						self.gget(RCX, 32) as u32,
+						self.gget(RDX, 32) as u32,
+						self.gget(RSI, 32) as u32,
+						self.gget(RDI, 32) as u32,
+					];
+					if self.bus.vmware_backdoor(&mut regs) {
+						self.gset(RAX, 32, regs[0] as u64);
+						self.gset(RBX, 32, regs[1] as u64);
+						self.gset(RCX, 32, regs[2] as u64);
+						self.gset(RDX, 32, regs[3] as u64);
+						self.gset(RSI, 32, regs[4] as u64);
+						self.gset(RDI, 32, regs[5] as u64);
+						return Ok(());
+					}
+				}
 				self.check_io(port, size as u8)?;
 				let v = self.bus.io_read(port, size as u8) as u64;
 				self.write_op(0, v)
@@ -52,6 +71,25 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			Out => {
 				let size = self.op_bits(1) / 8;
 				let port = if self.ins.op_kind(0) == OpKind::Register { self.gget(RDX, 16) as u16 } else { self.ins.immediate8() as u16 };
+				if matches!(port, 0x5658 | 0x5659) && size == 4 && self.gget(RAX, 32) as u32 == 0x564D_5868 {
+					let mut regs = [
+						self.gget(RAX, 32) as u32,
+						self.gget(RBX, 32) as u32,
+						self.gget(RCX, 32) as u32,
+						self.gget(RDX, 32) as u32,
+						self.gget(RSI, 32) as u32,
+						self.gget(RDI, 32) as u32,
+					];
+					if self.bus.vmware_backdoor(&mut regs) {
+						self.gset(RAX, 32, regs[0] as u64);
+						self.gset(RBX, 32, regs[1] as u64);
+						self.gset(RCX, 32, regs[2] as u64);
+						self.gset(RDX, 32, regs[3] as u64);
+						self.gset(RSI, 32, regs[4] as u64);
+						self.gset(RDI, 32, regs[5] as u64);
+						return Ok(());
+					}
+				}
 				self.check_io(port, size as u8)?;
 				let v = self.read_op(1)?;
 				self.bus.io_write(port, size as u8, v as u32);

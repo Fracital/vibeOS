@@ -2539,6 +2539,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "vibe-cpu",
+ "vibe-io",
 ]
 
 [[package]]

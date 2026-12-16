@@ -49,6 +49,12 @@ const KNOWN_WINXP_WIN32K_OFFSETS: &[usize] = &[
 	0x0387_ba38, // Windows XP SP3 (gptCursorAsync)
 ];
 
+const KNOWN_WINXP_BALLISTICS_OFFSETS: &[usize] = &[
+	0x0416_fba8, // Windows XP SP3 (snapshot regenerated 2026-12-12)
+	0x0417_aba8,
+	0x0428_9ba8,
+];
+
 // 10-byte constant header immediately preceding USER.EXE ptCursor across Win 1.01..Win ME.
 const WIN16_USER_PREFIX: [u8; 10] = [0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
 
@@ -671,6 +677,14 @@ pub fn is_xp_ballistics_block(ram: &[u8], off: usize) -> bool {
 /// pristine image page and the live session page).
 pub fn find_xp_ballistics_blocks(ram: &[u8]) -> Vec<usize> {
 	let mut out = Vec::new();
+	for &off in KNOWN_WINXP_BALLISTICS_OFFSETS {
+		if is_xp_ballistics_block(ram, off) {
+			out.push(off);
+		}
+	}
+	if !out.is_empty() {
+		return out;
+	}
 	let num_words = ram.len() >> 2;
 	if num_words < 5 {
 		return out;
@@ -1331,6 +1345,27 @@ mod tests {
 		assert!(!sync.is_xp_ballistics_linear());
 		// Without linearized ballistics, exact-write writes target directly instead of target - 1.
 		assert_eq!(sync.read_cursor(&ram), Some((420, 310)));
+	}
+
+	#[test]
+	fn winxp_known_ballistics_offsets_fast_path_and_linearize() {
+		let mut ram = vec![0u8; 0x0429_0000];
+		for &off in KNOWN_WINXP_BALLISTICS_OFFSETS {
+			write_xp_ballistics_fixture(&mut ram, off, 1, 6, 10, 10);
+		}
+		// Unlisted block must not be scanned when the known offsets already match.
+		let extra_addr = 0x0000_5000;
+		write_xp_ballistics_fixture(&mut ram, extra_addr, 1, 6, 10, 10);
+
+		let found = find_xp_ballistics_blocks(&ram);
+		assert_eq!(found, KNOWN_WINXP_BALLISTICS_OFFSETS);
+		assert!(linearize_xp_ballistics_blocks(&mut ram, &found));
+		for &off in KNOWN_WINXP_BALLISTICS_OFFSETS {
+			assert_eq!(read_i32(&ram, off), 0);
+			assert_eq!(read_i32(&ram, off + 12), 256);
+			assert_eq!(read_i32(&ram, off + 16), 10);
+		}
+		assert_eq!(read_i32(&ram, extra_addr), 1);
 	}
 
 	#[test]

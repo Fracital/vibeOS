@@ -8,6 +8,7 @@ import {
 	CR4_PAE,
 	CR4_OSFXSR,
 	CR4_OSXMMEXCPT,
+	CR4_OSXSAVE,
 	EFER_LME,
 	EFER_LMA,
 	EFER_NXE,
@@ -32,6 +33,8 @@ import {
 	REG_R14,
 	REG_R15,
 	VEC_PF,
+	VEC_UD,
+	VEC_GP,
 } from './x64.ts';
 import { X64JitCoherencyDomain } from './x64WasmJit.ts';
 
@@ -914,4 +917,299 @@ test('12. X64WasmJit asyncCompile installs hot blocks via WebAssembly.instantiat
 	cpu.jit.clearCache();
 	await new Promise((r) => setTimeout(r, 25));
 	assert.equal(cpu.jit.stats.compiledBlocks, beforeCount, 'stale x64 async compile must be discarded after clearCache');
+});
+
+test('13. X64WasmJit VEX 128-bit AVX lowering matches interpreter bit-for-bit including ymmHi zeroing', () => {
+	const code = [
+		// 1. VMOVDQU xmm1, [rdi] (unaligned load; rdi=0x20003) -> zeroes ymmHi[1]
+		0xC5, 0xFA, 0x6F, 0x0F,
+		// 2. VMOVUPS xmm2, [rdi+0x10] -> zeroes ymmHi[2]
+		0xC5, 0xF8, 0x10, 0x57, 0x10,
+		// 3. VMOVDQA xmm3, [rsi] (aligned load; rsi=0x20100) -> zeroes ymmHi[3]
+		0xC5, 0xF9, 0x6F, 0x1E,
+		// 4. VMOVAPS xmm4, [rsi+0x10] -> zeroes ymmHi[4]
+		0xC5, 0xF8, 0x28, 0x66, 0x10,
+		// 5. VPXOR xmm5, xmm1, xmm2 -> zeroes ymmHi[5]
+		0xC5, 0xF1, 0xEF, 0xEA,
+		// 6. VPOR xmm6, xmm5, [rdi+0x20] -> zeroes ymmHi[6]
+		0xC5, 0xD1, 0xEB, 0x77, 0x20,
+		// 7. VPAND xmm7, xmm3, xmm4 -> zeroes ymmHi[7]
+		0xC5, 0xE1, 0xDB, 0xFC,
+		// 8. VPANDN xmm8, xmm1, xmm3 (C4 61 71 DF C3: R'=0 -> R=1 -> xmm8, vvvv=xmm1, rm=xmm3) -> zeroes ymmHi[8]
+		0xC4, 0x61, 0x71, 0xDF, 0xC3,
+		// 9. VPCMPEQB xmm9, xmm1, xmm3 (C4 61 71 74 CB) -> zeroes ymmHi[9]
+		0xC4, 0x61, 0x71, 0x74, 0xCB,
+		// 10. VPMOVMSKB r10d, xmm9 (C4 61 79 D7 D1: R'=0 -> r10, B'=1 -> xmm1, wait: xmm9 needs B'=0 -> 0x41!)
+		0xC4, 0x41, 0x79, 0xD7, 0xD1,
+		// 11. VPXOR xmm10, xmm10, xmm10 (zeroing idiom; C4 41 29 EF D2) -> zeroes ymmHi[10]
+		0xC4, 0x41, 0x29, 0xEF, 0xD2,
+		// 12. VXORPS xmm11, xmm6, xmm7 (C4 61 48 57 DF) -> zeroes ymmHi[11]
+		0xC4, 0x61, 0x48, 0x57, 0xDF,
+		// 13. VMOVQ xmm12, rax (C4 61 F9 6E E0) & VMOVQ r11, xmm12 (C4 41 F9 7E E3) -> zeroes ymmHi[12]
+		0xC4, 0x61, 0xF9, 0x6E, 0xE0,
+		0xC4, 0x41, 0xF9, 0x7E, 0xE3,
+		// 14. VMOVDQU [rsi+0x20], xmm5 & VMOVAPS [rsi+0x30], xmm8 & VMOVUPS [rdi+0x30], xmm9
+		0xC5, 0xFA, 0x7F, 0x6E, 0x20,
+		0xC5, 0xF8, 0x29, 0x46, 0x30,
+		0xC4, 0x61, 0x78, 0x11, 0x4F, 0x30,
+		// 15. VMOVUPD xmm13, xmm2 (C4 61 79 10 EA) -> zeroes ymmHi[13]
+		0xC4, 0x61, 0x79, 0x10, 0xEA,
+		0xF4, // hlt
+	];
+
+	const runCase = (enableJit, withVzeroupper) => {
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.cr4 |= CR4_OSXSAVE;
+		cpu.xcr0 = 7n;
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+
+		const fullCode = withVzeroupper
+			? [...code.slice(0, -1), 0xC5, 0xF8, 0x77, 0xF4] // insert VZEROUPPER before HLT
+			: code;
+		phys.loadBytes(0x10000n, fullCode);
+
+		// Populate unaligned source at 0x20003 and aligned source at 0x20100
+		for (let i = 0; i < 64; i++) {
+			phys.writeU8(0x20003n + BigInt(i), (i * 17 + 5) & 0xFF);
+			phys.writeU8(0x20100n + BigInt(i), (i * 31 + 11) & 0xFF);
+		}
+		// Match first 5 bytes of xmm1 and xmm3 so VPCMPEQB + VPMOVMSKB produces non-trivial bitmask
+		for (let i = 0; i < 5; i++) {
+			phys.writeU8(0x20100n + BigInt(i), phys.readU8(0x20003n + BigInt(i)));
+		}
+		// Pre-fill ymmHi with non-zero canary bytes across all 16 registers (including untouched xmm0, xmm14, xmm15)
+		for (let i = 0; i < 256; i++) {
+			cpu.ymmHi[i] = (0xA0 + i) & 0xFF;
+		}
+		cpu.rip = 0x10000n;
+		cpu.regs[REG_RSP] = 0x30000n;
+		cpu.regs[REG_RDI] = 0x20003n;
+		cpu.regs[REG_RSI] = 0x20100n;
+		cpu.regs[REG_RAX] = 0x0123456789ABCDEFn;
+		cpu.run(200);
+		return { phys, cpu };
+	};
+
+	for (const withVzeroupper of [false, true]) {
+		const interp = runCase(false, withVzeroupper);
+		const jit = runCase(true, withVzeroupper);
+		assertX64Equal(interp.cpu, jit.cpu, `VEX AVX parity (vzeroupper=${withVzeroupper})`);
+		for (let r = 0; r < 16; r++) {
+			assert.equal(jit.cpu.getXmmU64(r, 0), interp.cpu.getXmmU64(r, 0), `XMM${r}.lo mismatch`);
+			assert.equal(jit.cpu.getXmmU64(r, 1), interp.cpu.getXmmU64(r, 1), `XMM${r}.hi mismatch`);
+			for (let b = 0; b < 16; b++) {
+				assert.equal(
+					jit.cpu.ymmHi[r * 16 + b],
+					interp.cpu.ymmHi[r * 16 + b],
+					`YMM${r}.ymmHi[${b}] mismatch (vzeroupper=${withVzeroupper})`,
+				);
+			}
+		}
+		// Before VZEROUPPER, untouched YMM0/YMM14/YMM15 must retain non-zero ymmHi canary bytes
+		if (!withVzeroupper) {
+			assert.notEqual(jit.cpu.ymmHi[0], 0, 'Untouched YMM0.ymmHi must be preserved');
+			assert.notEqual(jit.cpu.ymmHi[14 * 16], 0, 'Untouched YMM14.ymmHi must be preserved');
+			assert.equal(jit.cpu.ymmHi[1 * 16], 0, 'Written YMM1.ymmHi must be zeroed');
+		} else {
+			assert.equal(jit.cpu.ymmHi[0], 0, 'VZEROUPPER must zero YMM0.ymmHi');
+			assert.equal(jit.cpu.ymmHi[14 * 16], 0, 'VZEROUPPER must zero YMM14.ymmHi');
+		}
+		for (let off = 0n; off < 0x50n; off += 8n) {
+			assert.equal(jit.phys.readU64(0x20003n + off), interp.phys.readU64(0x20003n + off));
+			assert.equal(jit.phys.readU64(0x20100n + off), interp.phys.readU64(0x20100n + off));
+		}
+		assert.ok(
+			jit.cpu.jit.getStats().jitInstructions >= (withVzeroupper ? 19 : 18),
+			`Expected all VEX instructions to run in WASM JIT, got ${jit.cpu.jit.getStats().jitInstructions}`,
+		);
+	}
+});
+
+test('14. X64WasmJit VEX fallback for #UD (no OSXSAVE/XCR0), #GP(0) misalignment, and L=1 256-bit YMM', () => {
+	// 1. #UD when CR4.OSXSAVE is clear
+	{
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.jit.enabled = true;
+		cpu.jit.hotThreshold = 1;
+		phys.loadBytes(0x10000n, [0xC5, 0xF1, 0xEF, 0xC0, 0xF4]); // vpxor xmm0, xmm1, xmm0; hlt
+		cpu.rip = 0x10000n;
+		assert.throws(
+			() => cpu.run(10),
+			(err) => err && err.name === 'X64Fault' && err.vector === VEC_UD,
+			'Expected #UD when CR4.OSXSAVE is clear',
+		);
+	}
+
+	// 2. #GP(0) when VMOVAPS reads unaligned memory
+	{
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.cr4 |= CR4_OSXSAVE;
+		cpu.xcr0 = 7n;
+		cpu.jit.enabled = true;
+		cpu.jit.hotThreshold = 1;
+		phys.loadBytes(0x10000n, [
+			0xC5, 0xF1, 0xEF, 0xC0, // vpxor xmm0, xmm1, xmm0
+			0xC5, 0xF8, 0x28, 0x07, // vmovaps xmm0, [rdi] (rdi unaligned -> #GP(0))
+			0xF4,
+		]);
+		cpu.rip = 0x10000n;
+		cpu.regs[REG_RDI] = 0x20004n;
+		assert.throws(
+			() => cpu.run(10),
+			(err) => err && err.name === 'X64Fault' && err.vector === VEC_GP && err.errorCode === 0,
+			'Expected #GP(0) on unaligned VMOVAPS',
+		);
+		assert.equal(cpu.rip, 0x10004n, 'Faulting RIP must point to VMOVAPS after VPXOR committed');
+	}
+
+	// 3. L=1 (256-bit YMM) fallback to interpreter matches bit-for-bit
+	{
+		const run256 = (enableJit) => {
+			const phys = new SimplePhysMemory(16 * 1024 * 1024);
+			const cpu = new X64Engine(phys);
+			setupIdentity4LevelPaging(phys, cpu);
+			cpu.cr4 |= CR4_OSXSAVE;
+			cpu.xcr0 = 7n;
+			cpu.jit.enabled = enableJit;
+			cpu.jit.hotThreshold = 1;
+			for (let i = 0; i < 32; i++) phys.writeU8(0x20000n + BigInt(i), (i + 1) * 3);
+			phys.loadBytes(0x10000n, [
+				0xC5, 0xFE, 0x6F, 0x07,       // vmovdqu ymm0, [rdi] (L=1 -> interpreter)
+				0xC5, 0xFD, 0xEF, 0xC8,       // vpxor ymm1, ymm0, ymm0 (L=1 -> interpreter)
+				0xC5, 0xFA, 0x6F, 0x16,       // vmovdqu xmm2, [rsi] (L=0 -> JIT)
+				0xF4,
+			]);
+			cpu.rip = 0x10000n;
+			cpu.regs[REG_RDI] = 0x20000n;
+			cpu.regs[REG_RSI] = 0x20000n;
+			cpu.run(20);
+			return cpu;
+		};
+		const interp = run256(false);
+		const jit = run256(true);
+		assertX64Equal(interp, jit, 'L=1 256-bit fallback');
+		for (let r = 0; r < 3; r++) {
+			assert.equal(jit.getXmmU64(r, 0), interp.getXmmU64(r, 0));
+			assert.equal(jit.getXmmU64(r, 1), interp.getXmmU64(r, 1));
+			for (let b = 0; b < 16; b++) {
+				assert.equal(jit.ymmHi[r * 16 + b], interp.ymmHi[r * 16 + b]);
+			}
+		}
+	}
+});
+
+test('15. X64WasmJit shares compiled WebAssembly.Module across SMP CPUs with isolated metaBase and SMC coherency', () => {
+	const ramSize = 16 * 1024 * 1024;
+	const ramPages = ramSize >>> 16;
+	const wasmMem = new WebAssembly.Memory({ initial: ramPages + 4, maximum: ramPages + 4 });
+	const ram = new Uint8Array(wasmMem.buffer, 0, ramSize);
+	const ramView = new DataView(wasmMem.buffer, 0, ramSize);
+	const domain = new X64JitCoherencyDomain();
+	const makePhysHost = (metaBase) => {
+		const phys = new SimplePhysMemory(ramSize);
+		// Back SimplePhysMemory reads/writes directly onto wasmMem so both CPUs share one RAM buffer.
+		phys.ram = ram;
+		phys.view = ramView;
+		phys.wasmMemory = wasmMem;
+		phys.ramSize = ramSize;
+		phys.metaBase = metaBase;
+		phys.coherencyDomain = domain;
+		return phys;
+	};
+	const phys0 = makePhysHost(ramSize);
+	const phys1 = makePhysHost(ramSize + 65536);
+	assert.notEqual(phys0.metaBase, phys1.metaBase, 'SMP CPUs must have distinct metaBase pages');
+
+	const cpu0 = new X64Engine(phys0);
+	const cpu1 = new X64Engine(phys1);
+	cpu0.jit.hotThreshold = 1;
+	cpu1.jit.hotThreshold = 1;
+
+	setupIdentity4LevelPaging(phys0, cpu0);
+	setupIdentity4LevelPaging(phys1, cpu1);
+	cpu0.cr4 |= CR4_OSXSAVE;
+	cpu1.cr4 |= CR4_OSXSAVE;
+	cpu0.xcr0 = 7n;
+	cpu1.xcr0 = 7n;
+
+	// Function at 0x20000:
+	//   vmovdqu xmm0, [rdi]
+	//   vpxor xmm0, xmm0, [rsi]
+	//   vmovdqu [rdx], xmm0
+	//   mov rax, 0x11112222
+	//   ret
+	phys0.loadBytes(0x20000n, [
+		0xC5, 0xFA, 0x6F, 0x07,             // vmovdqu xmm0, [rdi]
+		0xC5, 0xF9, 0xEF, 0x06,             // vpxor xmm0, xmm0, [rsi]
+		0xC5, 0xFA, 0x7F, 0x02,             // vmovdqu [rdx], xmm0
+		0x48, 0xC7, 0xC0, 0x22, 0x22, 0x11, 0x11, // mov rax, 0x11112222
+		0xC3,                               // ret
+	]);
+	// Caller at 0x10000: call 0x20000; hlt
+	phys0.loadBytes(0x10000n, [0xE8, 0xFB, 0xFF, 0x00, 0x00, 0xF4]);
+	// Writer on cpu1 at 0x11000: mov dword ptr [0x2000F], 0x33334444; hlt
+	phys0.loadBytes(0x11000n, [0xC7, 0x04, 0x25, 0x0F, 0x00, 0x02, 0x00, 0x44, 0x44, 0x33, 0x33, 0xF4]);
+
+	phys0.writeU64(0x30000n, 0xAAAAAAAAAAAAAAAAAn & 0xFFFFFFFFFFFFFFFFn);
+	phys0.writeU64(0x30008n, 0x5555555555555555n);
+	phys0.writeU64(0x30100n, 0x0F0F0F0F0F0F0F0Fn);
+	phys0.writeU64(0x30108n, 0xF0F0F0F0F0F0F0F0n);
+	phys0.writeU64(0x31000n, 0x1111111111111111n);
+	phys0.writeU64(0x31008n, 0x2222222222222222n);
+	phys0.writeU64(0x31100n, 0x0101010101010101n);
+	phys0.writeU64(0x31108n, 0x0202020202020202n);
+
+	let moduleCompileCount = 0;
+	const OrigMod = WebAssembly.Module;
+	WebAssembly.Module = function (...args) {
+		moduleCompileCount++;
+		return new OrigMod(...args);
+	};
+	try {
+		// Run on cpu0 -> compiles 0x10000 and 0x20000 (2 WebAssembly.Module calls)
+		cpu0.rip = 0x10000n;
+		cpu0.regs[REG_RSP] = 0x40000n;
+		cpu0.regs[REG_RDI] = 0x30000n;
+		cpu0.regs[REG_RSI] = 0x30100n;
+		cpu0.regs[REG_RDX] = 0x32000n;
+		cpu0.run(30);
+		assert.equal(moduleCompileCount, 2, 'Expected cpu0 to compile 2 WASM modules');
+
+		// Run same code on cpu1 -> 0 new WebAssembly.Module calls!
+		cpu1.rip = 0x10000n;
+		cpu1.regs[REG_RSP] = 0x48000n;
+		cpu1.regs[REG_RDI] = 0x31000n;
+		cpu1.regs[REG_RSI] = 0x31100n;
+		cpu1.regs[REG_RDX] = 0x33000n;
+		cpu1.run(30);
+		assert.equal(moduleCompileCount, 2, 'Expected cpu1 to reuse cpu0 compiled WebAssembly.Module objects');
+
+		// Verify both CPUs used their own metaBase and wrote distinct results
+		assert.equal(phys0.readU64(0x32000n), 0xAAAAAAAAAAAAAAAAn ^ 0x0F0F0F0F0F0F0F0Fn);
+		assert.equal(phys0.readU64(0x32008n), 0x5555555555555555n ^ 0xF0F0F0F0F0F0F0F0n);
+		assert.equal(phys0.readU64(0x33000n), 0x1111111111111111n ^ 0x0101010101010101n);
+		assert.equal(phys0.readU64(0x33008n), 0x2222222222222222n ^ 0x0202020202020202n);
+		assert.equal(cpu0.regs[REG_RAX], 0x11112222n);
+		assert.equal(cpu1.regs[REG_RAX], 0x11112222n);
+
+		// SMC on cpu1 patches 0x20000 -> must invalidate shared module so cpu0 sees 0x33334444
+		cpu1.halted = false;
+		cpu1.rip = 0x11000n;
+		cpu1.run(20);
+		cpu0.halted = false;
+		cpu0.rip = 0x10000n;
+		cpu0.regs[REG_RSP] = 0x40000n;
+		cpu0.run(30);
+		assert.equal(cpu0.regs[REG_RAX], 0x33334444n);
+		assert.ok(moduleCompileCount >= 4, 'Expected recompile after SMC invalidation');
+	} finally {
+		WebAssembly.Module = OrigMod;
+	}
 });

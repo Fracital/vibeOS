@@ -41,6 +41,12 @@ const KNOWN_WINXP_WIN32K_OFFSETS: readonly number[] = [
 	0x0387ba38, // Windows XP SP3 (gptCursorAsync)
 ];
 
+const KNOWN_WINXP_BALLISTICS_OFFSETS: readonly number[] = [
+	0x0416fba8, // Windows XP SP3 (snapshot regenerated 2026-12-12)
+	0x0417aba8,
+	0x04289ba8,
+];
+
 // 10-byte constant header immediately preceding USER.EXE ptCursor across Win 1.01..Win ME.
 const WIN16_USER_PREFIX = [0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] as const;
 
@@ -532,6 +538,13 @@ export function isXpBallisticsBlock(ram: Uint8Array, off: number): boolean {
 // found by its two rarest words: a sensitivity factor and the 1..20 sensitivity after it.
 export function findXpBallisticsBlocks(ram: Uint8Array): number[] {
 	const out: number[] = [];
+	for (let i = 0; i < KNOWN_WINXP_BALLISTICS_OFFSETS.length; i++) {
+		const off = KNOWN_WINXP_BALLISTICS_OFFSETS[i];
+		if (isXpBallisticsBlock(ram, off)) {
+			out.push(off);
+		}
+	}
+	if (out.length > 0) return out;
 	if ((ram.byteOffset & 3) !== 0) return out;
 	const i32 = new Int32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2);
 	for (let idx = 3; idx + 1 < i32.length; idx++) {
