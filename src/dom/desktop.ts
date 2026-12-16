@@ -2288,7 +2288,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		// the JS terminal is a demo. The full build's panel does not launch it.
 		...(nativeEnabled ? [] : [{id: 'terminal', title: 'JS Terminal', icon: iconUrl('apps/16/bash.png'), launch: () => launchApp('js-terminal')}]),
 		{id: 'settings', title: 'vibeOS Settings', icon: iconUrl('categories/16/package_settings.png'), launch: () => launchApp('settings')},
-		{id: 'emulator', title: 'Emulator', icon: iconUrl('apps/16/bash.png'), launch: () => api.openEmulator()},
+		{id: 'emulator', title: 'vibeBox', icon: iconUrl('devices/16/computer.png'), launch: () => api.openEmulator()},
 		{id: 'wallpaper', title: 'Wallpaper Picker', icon: iconUrl('apps/24/preferences-desktop-wallpaper.png'), launch: () => launchApp('wallpaper-picker')},
 	]);
 	for(const item of readWebLaunchers()){

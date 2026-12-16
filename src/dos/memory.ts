@@ -584,11 +584,50 @@ export class DosMemory {
 			}
 			let allocatedMb = clampedMb;
 			let wasmMem: WebAssembly.Memory | null = null;
+			let exactBuffer: ArrayBuffer | SharedArrayBuffer | null = null;
 			let wasmErr: unknown = null;
+			const sharedModes = wantShared ? [true, false] : [false];
+			// First try exact requested size in WebAssembly.Memory (shared, then non-shared)
+			// so 2048 MB snapshots (e.g. Windows 8.1/10/11) never silently lose their top 1 MB
+			// of ACPI/HAL/PFN RAM when shared WebAssembly.Memory caps at 2 GiB.
 			if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.Memory === 'function') {
-				const sharedModes = wantShared ? [true, false] : [false];
-				outer: for (const sharedMode of sharedModes) {
-					for (const mb of candidateMbs) {
+				const exactRamBytes = Math.max(TOTAL_RAM_SIZE, clampedMb * 1024 * 1024);
+				const exactPages = (exactRamBytes >>> 16) + WASM_META_PAGES;
+				for (const sharedMode of sharedModes) {
+					try {
+						const desc: WebAssembly.MemoryDescriptor = sharedMode
+							? { initial: exactPages, maximum: exactPages, shared: true }
+							: { initial: exactPages, maximum: exactPages };
+						wasmMem = new WebAssembly.Memory(desc);
+						allocatedMb = clampedMb;
+						break;
+					} catch (err) {
+						if (wasmErr === null) wasmErr = err;
+						wasmMem = null;
+					}
+				}
+			}
+			// If WebAssembly.Memory cannot fit the exact requested RAM + WASM_META_PAGES
+			// (for example 2048 MB + metadata > 2 GiB in Chromium), preserve the exact RAM
+			// size via SharedArrayBuffer/ArrayBuffer before ever stepping down memoryMb.
+			if (wasmMem === null && clampedMb >= 2048) {
+				const exactRamBytes = Math.max(TOTAL_RAM_SIZE, clampedMb * 1024 * 1024);
+				for (const sharedMode of sharedModes) {
+					try {
+						exactBuffer = sharedMode
+							? new SharedArrayBuffer(exactRamBytes)
+							: new ArrayBuffer(exactRamBytes);
+						allocatedMb = clampedMb;
+						break;
+					} catch {
+						exactBuffer = null;
+					}
+				}
+			}
+			if (wasmMem === null && exactBuffer === null && typeof WebAssembly !== 'undefined' && typeof WebAssembly.Memory === 'function') {
+				outer: for (const mb of candidateMbs) {
+					if (mb === clampedMb) continue;
+					for (const sharedMode of sharedModes) {
 						const ramBytes = Math.max(TOTAL_RAM_SIZE, mb * 1024 * 1024);
 						const pages = (ramBytes >>> 16) + WASM_META_PAGES;
 						try {
@@ -611,6 +650,13 @@ export class DosMemory {
 				this.wasmMemory = wasmMem;
 				this.metaBase = this.ramSize;
 				this.backingBuffer = wasmMem.buffer;
+				this.isShared =
+					typeof SharedArrayBuffer !== 'undefined' &&
+					this.backingBuffer instanceof SharedArrayBuffer;
+			} else if (exactBuffer !== null) {
+				this.wasmMemory = null;
+				this.metaBase = 0;
+				this.backingBuffer = exactBuffer;
 				this.isShared =
 					typeof SharedArrayBuffer !== 'undefined' &&
 					this.backingBuffer instanceof SharedArrayBuffer;
