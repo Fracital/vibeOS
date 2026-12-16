@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { computeDesktopResizeBounds } from './windowSizing.ts';
+import { computeDesktopResizeBounds, computeGuestAutoResizeTarget, computeGuestCanvasFit } from './windowSizing.ts';
 import { computeElectronResizeBounds } from './electronWindowsBridge.ts';
 
 test('computeDesktopResizeBounds pins opposite anchor edge on all 8 edges including min-size and workarea clamps', () => {
@@ -92,4 +92,44 @@ test('runtime.ts adjustWindowSize never clamps already-positioned windows into c
 		!src.includes('const targetWork = isAuto ? getWindowedBootWorkarea(work) : work;'),
 		'adjustWindowSize must not clamp existing window position into centered boot sub-box'
 	);
+	assert.ok(
+		src.includes('const windowResizeClassObserver = new MutationObserver'),
+		'runtime.ts flushes debounced guest resize cleanly on interactive drag-end'
+	);
+	assert.ok(
+		src.includes('if (isVibeNativeHost() || closed || fullscreenMode || seamlessMode || windowHandle.isMaximized()) return;'),
+		'onHostWindowResize skips virtual slot clamping in native GTK4 host'
+	);
+});
+
+test('desktop.ts box_resize and moveResize preserve pinned resize bounds and active resize guard', () => {
+	const src = fs.readFileSync(new URL('../desktop.ts', import.meta.url), 'utf8');
+	assert.ok(
+		src.includes('element.style.width = box.style.width;') &&
+			src.includes('element.style.left = box.style.left;'),
+		'box_resize applies pinned outline bounds directly without positionInsideDesktop drift'
+	);
+	assert.ok(
+		src.includes("const activeClass = mode === 'move' ? 'vo-xfwm-moving' : 'vo-xfwm-resizing';"),
+		'moveResize sets interactive move/resize class while active'
+	);
+});
+
+test('nativeSession.ts avoids competing un-debounced ResizeObserver inside runtime.ts viewport', () => {
+	const src = fs.readFileSync(
+		new URL('../../../rust/crates/vibe-box/ui-js/shims/nativeSession.ts', import.meta.url),
+		'utf8'
+	);
+	assert.ok(
+		src.includes("Boolean(container.closest('.vibebox-viewport'))"),
+		'nativeSession defers to runtime.ts viewportResizeObserver when hosted inside .vibebox-viewport'
+	);
+});
+
+test('guest resolution rounding fits cleanly inside user-dragged viewport without window movement', () => {
+	const target = computeGuestAutoResizeTarget(1025, 761);
+	assert.deepEqual(target, { width: 1024, height: 760 });
+	const fit = computeGuestCanvasFit(1025, 761, target.width, target.height, 'fit');
+	assert.ok(fit.cssWidth <= 1025 && fit.cssHeight <= 761);
+	assert.equal(fit.allowScroll, false);
 });

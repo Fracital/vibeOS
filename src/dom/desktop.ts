@@ -1255,13 +1255,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				element.classList.remove('vo-xfwm-resizing');
 				document.body.classList.remove('vo-resizing');
 				if(box){
-					positionInsideDesktop(
-						element,
-						readLayoutPx(box, 'width', box.offsetWidth),
-						readLayoutPx(box, 'height', box.offsetHeight),
-						readLayoutPx(box, 'left', box.offsetLeft),
-						readLayoutPx(box, 'top', box.offsetTop),
-					);
+					// Apply the pinned outline bounds directly without re-clamping via positionInsideDesktop,
+					// so dragging left/top edges preserves the opposite anchor corner.
+					element.style.width = box.style.width;
+					element.style.height = box.style.height;
+					element.style.left = box.style.left;
+					element.style.top = box.style.top;
 					box.remove();
 				}
 			};
@@ -1445,18 +1444,35 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(mode === 'move' && maximized)toggleMaximize();
 			if(element.classList.contains('vo-shaded') && mode === 'resize')return;
 			focus();
+			const activeClass = mode === 'move' ? 'vo-xfwm-moving' : 'vo-xfwm-resizing';
+			element.classList.add(activeClass);
 			startMoveResize({
 				element,
-				bounds: () => ({left: element.offsetLeft, top: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight}),
-				apply: ({left, top, width, height}) => positionInsideDesktop(element, width, height, left, top),
+				bounds: () => ({left: readLayoutPx(element, 'left', element.offsetLeft), top: readLayoutPx(element, 'top', element.offsetTop), width: readLayoutPx(element, 'width', element.offsetWidth), height: readLayoutPx(element, 'height', element.offsetHeight)}),
+				apply: ({left, top, width, height}) => {
+					if (mode === 'resize') {
+						element.style.width = `${Math.round(width)}px`;
+						element.style.height = `${Math.round(height)}px`;
+						element.style.left = `${Math.round(left)}px`;
+						element.style.top = `${Math.round(top)}px`;
+					} else {
+						positionInsideDesktop(element, width, height, left, top);
+					}
+				},
 				minWidth: spec.minWidth ?? 220,
 				minHeight: (spec.minHeight ?? 100) + 20,
 				constrainWidth: geometryHints ? width => constrainWidth(width) : undefined,
 				constrainHeight: geometryHints ? height => constrainHeight(height) : undefined,
 				widthInc: geometryHints?.widthInc,
 				heightInc: geometryHints?.heightInc,
-				finish: () => focus(),
+				finish: () => {
+					element.classList.remove(activeClass);
+					focus();
+				},
 			}, mode);
+			if (!document.querySelector('.vo-moveresize-shield')) {
+				element.classList.remove(activeClass);
+			}
 		};
 		windowMenu = createWindowContextMenu({
 			window: element,

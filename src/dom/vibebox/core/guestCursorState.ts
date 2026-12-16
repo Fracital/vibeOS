@@ -431,8 +431,18 @@ export class NtLogicalCursorState {
 				return null;
 			}
 		}
-		const log = this.rv(ram, cr4, this.logVa);
-		if (log < 0) return null;
+		let log = this.rv(ram, cr4, this.logVa);
+		if (log < 0) {
+			for (const cr3 of this.cr3s) {
+				if (cr3 === this.cr3) continue;
+				const prev = this.cr3;
+				this.cr3 = cr3;
+				log = this.rv(ram, cr4, this.logVa);
+				if (log >= 0) break;
+				this.cr3 = prev;
+			}
+			if (log < 0) return null;
+		}
 		if (this.reshapePending && this.rv(ram, cr4, this.logVa + 4) > 0) this.reshapePending = false;
 		// NULL: the queue that owns the cursor has a show count below 0; the last shape is kept so
 		// the host knows which cursor the guest hid. While a reshape is pending, an update that ran
@@ -530,14 +540,23 @@ export class NtLogicalCursorState {
 		if (this.logVa === 0 || this.tableVa === 0) return 0;
 		const L = this.layout;
 		const pending: { cur: number; mask: number; color: number }[] = [];
-		for (let i = 0; i < this.tableCount; i++) {
-			const cur = this.rv(ram, cr4, this.tableVa + i * 8 + 4);
-			if (cur <= 0 || this.cursorId(ram, cr4, cur) <= 0) continue;
+		const seenCur = new Set<number>();
+		const enqueueCursor = (cur: number): void => {
+			if (cur <= 0 || seenCur.has(cur) || this.cursorId(ram, cr4, cur) <= 0) return;
+			seenCur.add(cur);
 			const p = this.pa(ram, cr4, cur);
+			if (p < 0 || (p & 0xfff) > 0xfc0) return;
 			const mask = rd32(ram, p + L.curMask);
-			if (this.blanked.get(cur)?.mask === mask) continue;
+			if (this.blanked.get(cur)?.mask === mask) return;
 			pending.push({ cur, mask, color: rd32(ram, p + L.curColor) });
+		};
+		for (let i = 0; i < this.tableCount; i++) {
+			enqueueCursor(this.rv(ram, cr4, this.tableVa + i * 8 + 4));
 		}
+		// Also check the currently active cursor in case it lies outside the contiguous gasyscur prefix.
+		const activeLog = this.rv(ram, cr4, this.logVa);
+		if (activeLog > 0) enqueueCursor(activeLog);
+		if (this.lastLogVa > 0) enqueueCursor(this.lastLogVa);
 		if (pending.length > 0 && this.gdiTablePa < 0 && !this.gdiSearched) {
 			this.gdiSearched = true;
 			this.gdiTablePa = this.findGdiTable(ram, pending.map((c) => c.mask));
@@ -547,20 +566,27 @@ export class NtLogicalCursorState {
 			const mask = this.bitmapOf(ram, cr4, c.mask);
 			if (!mask) continue;
 			const saved: BlankedBitmap[] = [];
+			let complete = false;
 			if (c.color === 0) {
 				// monochrome: the AND mask on top of the XOR mask, both cy / 2 rows
 				const s = this.fill(ram, cr4, mask, mask.height >> 1, 0xff, 0x00);
-				if (s) saved.push(s);
+				if (s) {
+					saved.push(s);
+					complete = true;
+				}
 			} else {
 				const color = this.bitmapOf(ram, cr4, c.color);
 				const s1 = this.fill(ram, cr4, mask, mask.height, 0xff, 0xff);
 				const s2 = color ? this.fill(ram, cr4, color, color.height, 0x00, 0x00) : null;
 				if (s1) saved.push(s1);
 				if (s2) saved.push(s2);
+				complete = Boolean(s1 && s2);
 			}
 			if (saved.length === 0) continue;
-			// the old bitmaps of a reloaded cursor are freed, so they are not put back later
-			this.blanked.set(c.cur, { mask: c.mask, saved });
+			if (complete) {
+				// the old bitmaps of a reloaded cursor are freed, so they are not put back later
+				this.blanked.set(c.cur, { mask: c.mask, saved });
+			}
 			changed = true;
 		}
 		if (changed) this.forceReshape(ram, cr4);
@@ -1018,7 +1044,10 @@ export class Win16GuestCursorState {
 		const hotX = rd16(ram, shapePa);
 		const curX = ptCursorPa >= 0 && ptCursorPa + 2 <= ram.length ? rd16(ram, ptCursorPa) : 0;
 		const shift = (curX - hotX) & 7;
-		const shifts = shift === 0 ? [0] : [shift, 0];
+		const shifts = [shift];
+		for (let s = 0; s < 8; s++) {
+			if (s !== shift) shifts.push(s);
+		}
 		const pa = findRealModeDisplayCursor(ram, original, cy, wb, shifts);
 		if (pa >= 0) {
 			this.realModeDisplayCursor = {

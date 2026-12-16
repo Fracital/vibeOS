@@ -149,6 +149,36 @@ export interface KeyHandleResult {
 	codes: number[];
 }
 
+export const CTRL_ALT_DEL_MAKE_SCANCODES: readonly number[] = [0x1d, 0x38, 0xe0, 0x53];
+export const CTRL_ALT_DEL_BREAK_SCANCODES: readonly number[] = [0xe0, 0xd3, 0xb8, 0x9d];
+export const CTRL_ALT_DEL_HOLD_MS = 40;
+
+export function isCtrlAltDelChord(event: KeyboardEventLike): boolean {
+	return (
+		event.ctrlKey &&
+		event.altKey &&
+		!event.metaKey &&
+		!event.shiftKey &&
+		(event.code === 'Delete' || event.key === 'Delete')
+	);
+}
+
+/**
+ * Delivers Ctrl+Alt+Del with a hold gap between make and break scancodes so PS/2 and
+ * USB HID guests register the SAS chord and always see the modifier releases afterwards.
+ */
+export async function sendSpacedCtrlAltDel(
+	sendScancodes: (codes: number[]) => Promise<void> | void,
+	holdMs = CTRL_ALT_DEL_HOLD_MS
+): Promise<void> {
+	await sendScancodes([...CTRL_ALT_DEL_MAKE_SCANCODES]);
+	try {
+		await new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, holdMs)));
+	} finally {
+		await sendScancodes([...CTRL_ALT_DEL_BREAK_SCANCODES]);
+	}
+}
+
 export interface KeyHandleOptions {
 	/** Host key DOM code (e.g. 'ControlRight') reserved for VirtualBox Host+<key> shortcuts. */
 	hostKey?: string;
@@ -314,7 +344,7 @@ export function isEditableOrMenuTarget(target: EventTarget | null): boolean {
 	if (target.isContentEditable) return true;
 	if (
 		target.closest(
-			'[role="menu"], .vibebox-dialog, .vibebox-menu, .vibebox-menu-popup, .vibebox-popup, .vibebox-keybar, .context-menu, .app-menu, .menu-popup'
+			'[role="menu"], .vo-gtk-menu, .vo-gtk-menubar, .vibebox-dialog, .vibebox-menu, .vibebox-menu-popup, .vibebox-popup, .vibebox-keybar, .context-menu, .app-menu, .menu-popup'
 		)
 	) {
 		return true;

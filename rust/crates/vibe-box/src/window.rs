@@ -292,7 +292,11 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 							None => println!("[window] the {} engine cannot save snapshots yet", e.name()),
 						},
 						Input::CtrlAltDel => {
-							for k in [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D] {
+							for k in [0x1D, 0x38, 0xE0, 0x53] {
+								e.key(k);
+							}
+							let _ = e.run_until(Instant::now() + Duration::from_millis(40));
+							for k in [0xE0, 0xD3, 0xB8, 0x9D] {
 								e.key(k);
 							}
 						}
@@ -535,6 +539,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			}
 		};
 
+		let key_state = Arc::new(Mutex::new(WindowKeyboardState::default()));
 		{
 			let t = tx.clone();
 			action(app, "pause", move || drop(t.send(Input::Pause(true))));
@@ -544,8 +549,13 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			action(app, "screenshot", move || drop(t.send(Input::Screenshot(format!("vibebox-{}.png", std::process::id())))));
 			let t = tx.clone();
 			action(app, "save-state", move || drop(t.send(Input::SaveState(format!("vibebox-{}.vds", std::process::id())))));
-			let t = tx.clone();
-			action(app, "cad", move || drop(t.send(Input::CtrlAltDel)));
+			let (t, ks, pic_cad) = (tx.clone(), key_state.clone(), picture.clone());
+			action(app, "cad", move || {
+				let released = ks.lock().unwrap().release_all();
+				send_scancodes(&t, &released);
+				let _ = t.send(Input::CtrlAltDel);
+				pic_cad.grab_focus();
+			});
 			let t = tx.clone();
 			action(app, "engine-rust", move || drop(t.send(Input::SwitchEngine(EngineKind::Rust))));
 			let t = tx.clone();
@@ -583,7 +593,6 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		}
 
 		// keyboard: every key goes to the guest except plain F12, which cycles the overlay
-		let key_state = Arc::new(Mutex::new(WindowKeyboardState::default()));
 		let keys = gtk::EventControllerKey::new();
 		keys.set_propagation_phase(gtk::PropagationPhase::Capture);
 		{

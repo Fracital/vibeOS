@@ -89,6 +89,13 @@ pub type PhysRead = unsafe extern "C" fn(ctx: *mut c_void, phys: u64, buf: *mut 
 /// the way an interpreter fetching 15 bytes touches the next page (TLB fill, accessed bits,
 /// CR2 on a miss).
 pub type Probe = unsafe extern "C" fn(ctx: *mut c_void, lin: u64);
+/// Segment register load callback (`ctx`, `st`, `sreg` 0..5, `sel` 16-bit).
+/// Returns 0 on success, 1 on fault (without mutating guest segment state),
+/// or 2 on success when 32-bit ES or DS became non-flat.
+pub type SegLoad = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, sreg: u32, sel: u16) -> u32;
+/// Segment verification callback for VERR/VERW (`ctx`, `st`, `is_write`, `sel`).
+/// Returns 1 when accessible (ZF=1), 0 otherwise (ZF=0).
+pub type SegVer = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, is_write: u32, sel: u16) -> u32;
 
 /// The arithmetic flags of the last flag-writing instruction, not yet folded into RFLAGS.
 /// Operands and result are zero-extended from `width` bits.
@@ -199,6 +206,9 @@ pub struct JitState {
 	pub code_xlate: Option<CodeXlate>,
 	pub phys_read: Option<PhysRead>,
 	pub probe: Option<Probe>,
+	/// Segment load and verification callbacks (populated by machine executor).
+	pub seg_load: Option<SegLoad>,
+	pub seg_ver: Option<SegVer>,
 	/// Physical page of the block being compiled (set by the dispatcher in machine mode).
 	pub code_page: u64,
 	/// System and SSE state for SWAPGS, RDTSC/RDTSCP, FSGSBASE, LDMXCSR/STMXCSR, COMI/UCOMI.
@@ -284,6 +294,8 @@ impl JitState {
 			code_xlate: None,
 			phys_read: None,
 			probe: None,
+			seg_load: None,
+			seg_ver: None,
 			code_page: 0,
 			kernel_gs_base: 0,
 			tsc_base: 0,
@@ -2441,6 +2453,22 @@ unsafe extern "C" fn helper_x87(st: *mut JitState, op: u32, arg0: u64, arg1: u64
 	unsafe { x87_rt::helper(st, op, arg0, arg1) }
 }
 
+unsafe extern "C" fn helper_load_seg(st: *mut JitState, sreg: u32, sel: u32) -> u32 {
+	let s = unsafe { &mut *st };
+	match s.seg_load {
+		Some(f) => unsafe { f(s.bus_ctx, st, sreg, sel as u16) },
+		None => 1,
+	}
+}
+
+unsafe extern "C" fn helper_ver_seg(st: *mut JitState, is_write: u32, sel: u32) -> u32 {
+	let s = unsafe { &mut *st };
+	match s.seg_ver {
+		Some(f) => unsafe { f(s.bus_ctx, st, is_write, sel as u16) },
+		None => 0,
+	}
+}
+
 /// How compiled code reaches guest memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryModel {
@@ -3147,6 +3175,8 @@ impl Jit {
 					(compile::RELOC_HELPER, compile::HELPER_CRYPTO) => helper_crypto as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_PCMPSTR) => helper_pcmpstr as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_X87) => helper_x87 as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_LOAD_SEG) => helper_load_seg as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_VER_SEG) => helper_ver_seg as *const () as u64,
 					_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 				};
 				buf[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
@@ -3593,6 +3623,7 @@ mod cpu_conv {
 			for i in 0..6 {
 				self.seg_base[i] = c.seg[i].base;
 				self.seg_limit[i] = c.seg[i].limit;
+				self.seg_sel[i] = c.seg[i].selector;
 			}
 			self.ss_big = c.seg[SS].big as u32;
 			self.cpl = c.sys.cpl as u32;

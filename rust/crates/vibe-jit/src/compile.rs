@@ -32,6 +32,8 @@ pub const HELPER_REP_CMPS: u32 = 8;
 pub const HELPER_CRYPTO: u32 = 9;
 pub const HELPER_PCMPSTR: u32 = 10;
 pub const HELPER_X87: u32 = 11;
+pub const HELPER_LOAD_SEG: u32 = 12;
+pub const HELPER_VER_SEG: u32 = 13;
 
 pub const X87_FLD_MEM: u32 = 0;
 pub const X87_FILD: u32 = 1;
@@ -408,8 +410,11 @@ fn writes_memory(ins: &Instruction) -> bool {
 fn supported(ins: &Instruction, rex: u8) -> bool {
 	use Mnemonic::*;
 	match ins.mnemonic() {
-		// MOV r/m,Sreg reads a selector; MOV Sreg,r/m (a segment load) stays interpreted
+		// MOV r/m,Sreg reads a selector; MOV Sreg,r/m loads ES/DS/FS/GS via seg_load (CS/SS stay interpreted)
 		Mov if ins.op_count() == 2 && ins.op1_kind() == OpKind::Register && ins.op1_register().is_segment_register() => is_gpr_op(ins, 0),
+		Mov if ins.op_count() == 2
+			&& ins.op0_kind() == OpKind::Register
+			&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS) => is_gpr_op(ins, 1),
 		// MOV r, CR0/CR2/CR3/CR4/CR8 and MOV CR8, r (KeGetCurrentIrql / KeRaiseIrql / KeLowerIrql)
 		Mov if ins.op_count() == 2
 			&& ins.op0_kind() == OpKind::Register
@@ -443,7 +448,11 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		}
 		Ret => matches!(ins.code(), Code::Retnw | Code::Retnd | Code::Retnq | Code::Retnw_imm16 | Code::Retnd_imm16 | Code::Retnq_imm16),
 		Push if ins.op0_kind() == OpKind::Register && ins.op0_register().is_segment_register() => true,
+		Pop if ins.op_count() == 1
+			&& ins.op0_kind() == OpKind::Register
+			&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS) => true,
 		Push | Pop => gpr_ops(ins),
+		Verr | Verw => ins.op_count() == 1 && is_gpr_op(ins, 0),
 		Pushf | Pushfd | Pushfq | Popf | Popfd | Popfq | Leave => true,
 		Ud2 => true,
 		Bt | Bts | Btr | Btc | Bsf | Bsr | Tzcnt | Lzcnt | Popcnt | Xadd | Cmpxchg | Movbe => gpr_ops(ins),
@@ -1078,6 +1087,22 @@ fn fetch_phys(st: &JitState, page_lin: u64, lin: u64, first: bool, buf: &mut [u8
 	15
 }
 
+fn requires_seg_load(ins: &Instruction) -> bool {
+	match ins.mnemonic() {
+		Mnemonic::Mov => {
+			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS)
+		}
+		Mnemonic::Pop => {
+			ins.op_count() == 1
+				&& ins.op0_kind() == OpKind::Register
+				&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS)
+		}
+		_ => false,
+	}
+}
+
 fn decode_bb(
 	st: &JitState,
 	opts: &Options,
@@ -1117,7 +1142,10 @@ fn decode_bb(
 		{
 			// the 0F 0D prefetch group needs a memory operand
 			fault = Some(UD);
-		} else if !supported(&ins, rex) {
+		} else if !supported(&ins, rex)
+			|| (requires_seg_load(&ins) && st.seg_load.is_none())
+			|| (matches!(ins.mnemonic(), Mnemonic::Verr | Mnemonic::Verw) && st.seg_ver.is_none())
+		{
 			if insns.is_empty() {
 				return None;
 			}
@@ -1307,6 +1335,7 @@ fn insn_can_fault(insn: &Insn) -> bool {
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op1_kind() == OpKind::Register
 				&& (ins.op0_register() == Register::CR8
+					|| ins.op0_register().is_segment_register()
 					|| matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8))
 		}
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Movzx | Movsx | Movsxd | Xchg | Bswap | Cbw
@@ -1372,6 +1401,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		Cmc => (F_CF, F_CF),
 		Bt | Bts | Btr | Btc => (0, F_CF),
 		Bsf | Bsr => (0, F_ZF),
+		Verr | Verw => (0, F_ZF),
 		Tzcnt | Lzcnt => (0, F_CF | F_ZF),
 		Adcx => (F_CF, F_CF),
 		Adox => (F_OF, F_OF),
@@ -1440,6 +1470,7 @@ struct Tr<'a, 'b> {
 	crypto_sig: SigRef,
 	pcmpstr_sig: SigRef,
 	x87_sig: SigRef,
+	seg_sig: SigRef,
 	mem_base: Option<Value>,
 	mem_size: Option<Value>,
 	tlb_r: Option<Value>,
@@ -1652,6 +1683,12 @@ pub(crate) fn translate(
 	}
 	x87_s.returns.push(AbiParam::new(types::I64));
 	let x87_sig = b.import_signature(x87_s);
+	let mut seg_s = Signature::new(CallConv::SystemV);
+	seg_s.params.push(AbiParam::new(types::I64));
+	seg_s.params.push(AbiParam::new(types::I32));
+	seg_s.params.push(AbiParam::new(types::I32));
+	seg_s.returns.push(AbiParam::new(types::I32));
+	let seg_sig = b.import_signature(seg_s);
 
 	let entry = b.create_block();
 	b.append_block_params_for_function_params(entry);
@@ -1730,6 +1767,7 @@ pub(crate) fn translate(
 		crypto_sig,
 		pcmpstr_sig,
 		x87_sig,
+		seg_sig,
 		mem_base,
 		mem_size,
 		tlb_r,
@@ -3480,6 +3518,13 @@ impl Tr<'_, '_> {
 			{
 				self.mov_cr();
 			}
+			Mov if ins.op0_kind() == OpKind::Register
+				&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS) =>
+			{
+				let sel = self.read_op(1);
+				let sreg = seg_index(ins.op0_register());
+				return self.load_seg_op(sreg, sel, None);
+			}
 			Mov | Movzx => {
 				let v = self.read_op(1);
 				self.write_op(0, v);
@@ -3727,6 +3772,7 @@ impl Tr<'_, '_> {
 				}
 				self.swapgs();
 			}
+			Verr | Verw => self.ver_seg_op(m == Verw),
 			Clts => self.clts(),
 			Xgetbv => self.xgetbv(),
 			Stac | Clac => self.stac_clac(m == Stac),
@@ -4160,6 +4206,14 @@ impl Tr<'_, '_> {
 				let v = self.read_op(0);
 				let sp = self.push_val(v, size);
 				self.commit_sp(sp);
+			}
+			Pop if ins.op0_kind() == OpKind::Register
+				&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS) =>
+			{
+				let size = ins.stack_pointer_increment() as u64;
+				let (v, sp) = self.pop_val(size);
+				let sreg = seg_index(ins.op0_register());
+				return self.load_seg_op(sreg, v, Some(sp));
 			}
 			Pop => {
 				let size = ins.stack_pointer_increment() as u64;
@@ -4926,6 +4980,69 @@ impl Tr<'_, '_> {
 		let kgs = self.b.ins().load(types::I64, mf(), self.st, OFF_KERNEL_GS_BASE);
 		self.b.ins().store(mf(), kgs, self.st, off_seg_base(GS));
 		self.b.ins().store(mf(), gs, self.st, OFF_KERNEL_GS_BASE);
+	}
+
+	fn load_seg_op(&mut self, sreg: usize, sel: Value, pop_sp: Option<Value>) -> bool {
+		let f = self.sym(RELOC_HELPER, HELPER_LOAD_SEG);
+		let sreg_v = self.b.ins().iconst(types::I32, sreg as i64);
+		let sel_u16 = self.b.ins().band_imm_s(sel, 0xFFFF);
+		let sel32 = self.b.ins().ireduce(types::I32, sel_u16);
+		let call = self.b.ins().call_indirect(self.seg_sig, f, &[self.st, sreg_v, sel32]);
+		let res = self.b.inst_results(call)[0];
+		let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, res, 1);
+		self.check(ok, GP);
+		if let Some(sp) = pop_sp {
+			self.commit_sp(sp);
+		}
+		// Exit the block if 32-bit ES or DS lost flat bounds so subsequent blocks recompile with flat_segs=false.
+		if self.flat_segs && matches!(sreg, ES | DS) {
+			let stay = self.b.ins().icmp_imm_s(IntCC::Equal, res, 0);
+			let cont = self.b.create_block();
+			let exit_flat = self.b.create_block();
+			self.b.set_cold_block(exit_flat);
+			self.b.ins().brif(stay, cont, &[], exit_flat, &[]);
+			self.b.switch_to_block(exit_flat);
+			let saved = self.flags;
+			let back = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
+			if back != 0 {
+				let bv = self.b.use_var(self.budget);
+				let bv = self.b.ins().iadd_imm_s(bv, back);
+				self.b.def_var(self.budget, bv);
+			}
+			let next_ip = self.c(self.next);
+			self.store_state(next_ip);
+			let code = self.b.ins().iconst(types::I32, if self.opts.machine { 2 } else { 0 });
+			self.b.ins().return_(&[code]);
+			self.flags = saved;
+			self.b.switch_to_block(cont);
+		}
+		false
+	}
+
+	fn ver_seg_op(&mut self, is_write: bool) {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let prot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pe, 0);
+		let rf = self.b.use_var(self.rflags);
+		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+		let not_v86 = self.b.ins().icmp_imm_s(IntCC::Equal, vm, 0);
+		let ok = self.b.ins().band(prot, not_v86);
+		self.check(ok, UD);
+		let sel = self.read_op(0);
+		let need_zf = self.plan.blocks[self.cur_bb].live_after[self.idx] & F_ZF != 0;
+		if need_zf {
+			self.materialize();
+		}
+		let f = self.sym(RELOC_HELPER, HELPER_VER_SEG);
+		let iw = self.b.ins().iconst(types::I32, is_write as i64);
+		let sel_u16 = self.b.ins().band_imm_s(sel, 0xFFFF);
+		let sel32 = self.b.ins().ireduce(types::I32, sel_u16);
+		let call = self.b.ins().call_indirect(self.seg_sig, f, &[self.st, iw, sel32]);
+		let zf32 = self.b.inst_results(call)[0];
+		if need_zf {
+			let zf = self.b.ins().uextend(types::I64, zf32);
+			self.set_flag_bits(ZF, zf);
+		}
 	}
 
 	fn clts(&mut self) {

@@ -59,11 +59,13 @@ import {
 	defaultEnable3d,
 	defaultGraphicsController,
 	is3dCapableController,
+	isSnapshotCompatibleWithEngine,
 	isVibeDosAutoCpuEngine,
 	resolveEffectiveCpuCount,
 	vibeBoxStore,
 	vibeDosDisplayEngineInfo,
 	vibeDosEngineOf,
+	vmBuiltInStateUrlForEngine,
 	type PortForwardRule,
 	type VirtualNetwork,
 	type VmConfig,
@@ -252,9 +254,12 @@ export function resolveWinlogonFastDesktopTarget(vm: VmConfig): WinlogonFastDesk
 }
 
 function vmHasReadySnapshot(vm: VmConfig): boolean {
-	if (vm.stateImageUrl && vm.stateImageUrl.trim().length > 0) return true;
+	const engine = vibeDosEngineOf(vm);
+	if (vmBuiltInStateUrlForEngine(vm, engine)) return true;
 	const snaps = vibeBoxStore.getSnapshots(vm.id);
-	return snaps.some((s) => Boolean(s.stateBytes || s.stateUrl));
+	return snaps.some(
+		(s) => Boolean(s.stateBytes || s.stateUrl) && isSnapshotCompatibleWithEngine(s, engine)
+	);
 }
 
 export interface VibeBoxManagerOptions {
@@ -802,7 +807,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				}
 				if (!vm || vm.engine !== 'vibedos') return;
 				const resume = Boolean(
-					vm.stateImageUrl && !vm.bootMenu && !vibeBoxStore.isSavedStateDiscarded(vm.id)
+					vmBuiltInStateUrlForEngine(vm) && !vm.bootMenu && !vibeBoxStore.isSavedStateDiscarded(vm.id)
 				);
 				snapshotPrefetchTimer = window.setTimeout(() => {
 					snapshotPrefetchTimer = null;
@@ -2199,7 +2204,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				];
 				if (vibeBoxStore.getSuspendedState(vm.id)) {
 					generalRows.push(['Saved Snapshot:', 'Suspended State (Ready)']);
-				} else if (vm.stateImageUrl) {
+				} else if (vmBuiltInStateUrlForEngine(vm)) {
 					generalRows.push([
 						'Saved Snapshot:',
 						vibeBoxStore.isSavedStateDiscarded(vm.id) ? 'Discarded (Next boot: Cold)' : 'Ready (Built-in)',
@@ -2508,6 +2513,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								name: `Snapshot ${snapNum}`,
 								description: `Captured while ${stateLabel(vibeBoxStore.getState(vm.id))}`,
 								createdAt: Date.now(),
+								engine: vibeDosEngineOf(vm),
 								stateBytes,
 								previewDataUrl,
 							});
@@ -2521,12 +2527,23 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					})();
 				});
 
+				const activeEngine = vibeDosEngineOf(vm);
 				const restoreBtn = new QPushButton('Restore');
 				restoreBtn.element.prepend(vbIconEl('snapshot_restore_32px.png', 16));
-				const canRestore = Boolean(selectedSnap && (selectedSnap.stateBytes || selectedSnap.stateUrl));
+				const selectedCompatible = selectedSnap
+					? isSnapshotCompatibleWithEngine(selectedSnap, activeEngine)
+					: false;
+				const canRestore = Boolean(
+					selectedSnap && selectedCompatible && (selectedSnap.stateBytes || selectedSnap.stateUrl)
+				);
 				restoreBtn.setEnabled(canRestore);
+				if (selectedSnap && !selectedCompatible) {
+					restoreBtn.setToolTip(
+						`Snapshot was captured for "${selectedSnap.engine ?? 'another backend'}" and cannot be restored on "${vibeDosDisplayEngineInfo(vm).label}".`
+					);
+				}
 				restoreBtn.clicked.connect(() => {
-					if (!selectedSnap) return;
+					if (!selectedSnap || !isSnapshotCompatibleWithEngine(selectedSnap, activeEngine)) return;
 					vibeBoxStore.clearDiscardedSavedState(vm.id);
 					if (selectedSnap.stateBytes) {
 						const bytes = selectedSnap.stateBytes;
@@ -2638,9 +2655,13 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						const sizeStr = snap.stateBytes
 							? formatBytes(snap.stateBytes.byteLength)
 							: snap.stateUrl
-								? 'Brotli-11 state image'
+								? (snap.stateUrl.endsWith('.zst') ? 'Zstd v86 state image' : 'Brotli-11 state image')
 								: 'Metadata only';
-						meta.textContent = `${dateStr} | ${sizeStr} | ${snap.description}`;
+						const engTag = snap.engine ? ` | ${snap.engine}` : '';
+						const compatTag = isSnapshotCompatibleWithEngine(snap, activeEngine)
+							? ''
+							: ` | Incompatible with ${activeEngine}`;
+						meta.textContent = `${dateStr} | ${sizeStr}${engTag}${compatTag} | ${snap.description}`;
 						info.append(title, meta);
 						item.appendChild(info);
 

@@ -5,7 +5,8 @@
 //! app thread; pointer, wheel and keys go back as page coordinates.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
 use gtk::prelude::*;
@@ -17,6 +18,104 @@ use crate::native::{AppEvent, AppHandle, Input, Mods};
 enum Shell {
 	Window(gtk::ApplicationWindow),
 	Popup(gtk::Popover),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TickResizeAction {
+	SyncLastSent(i32, i32),
+	WaitPending,
+	EmitResize(i32, i32),
+	Noop,
+}
+
+#[derive(Default)]
+struct ViewResizeTracker {
+	/// deadline while a programmatic move_view resize is settling so the tick callback does not clobber it
+	pending_resize_until: Option<Instant>,
+	/// allocation sizes recently posted by GTK's tick callback to JS so echoed ViewMove calls do not ping-pong
+	host_reported_sizes: VecDeque<(i32, i32)>,
+	/// deadline while the host window manager / user is actively resizing this window
+	user_resizing_until: Option<Instant>,
+}
+
+impl ViewResizeTracker {
+	fn on_begin_resize(&mut self, now: Instant) {
+		self.pending_resize_until = None;
+		self.user_resizing_until = Some(now + Duration::from_millis(400));
+	}
+
+	fn on_tick_allocation(
+		&mut self,
+		v_w: &mut f32,
+		v_h: &mut f32,
+		pw: i32,
+		ph: i32,
+		last_sent: (i32, i32),
+		now: Instant,
+	) -> TickResizeAction {
+		let same = (v_w.round() as i32 - pw).abs() <= 1 && (v_h.round() as i32 - ph).abs() <= 1;
+		if same {
+			self.pending_resize_until = None;
+			return TickResizeAction::SyncLastSent(pw, ph);
+		}
+		let pending = self.pending_resize_until.map(|until| now < until).unwrap_or(false);
+		if pending {
+			return TickResizeAction::WaitPending;
+		}
+		self.pending_resize_until = None;
+		if (pw, ph) != last_sent {
+			// Update stored view size immediately so in-flight ticks and echoed ViewMove do not treat
+			// GTK's own allocation change as a programmatic shrink/grow request.
+			*v_w = pw as f32;
+			*v_h = ph as f32;
+			if self.host_reported_sizes.len() >= 32 {
+				self.host_reported_sizes.pop_front();
+			}
+			self.host_reported_sizes.push_back((pw, ph));
+			self.user_resizing_until = Some(now + Duration::from_millis(300));
+			return TickResizeAction::EmitResize(pw, ph);
+		}
+		TickResizeAction::Noop
+	}
+
+	fn on_move_view(
+		&mut self,
+		v_x: &mut f32,
+		v_y: &mut f32,
+		v_w: &mut f32,
+		v_h: &mut f32,
+		x: f32,
+		y: f32,
+		w: f32,
+		h: f32,
+		cw: i32,
+		ch: i32,
+		now: Instant,
+	) -> Option<(i32, i32)> {
+		let (tw, th) = (w.round() as i32, h.round() as i32);
+		*v_x = x;
+		*v_y = y;
+		if let Some(pos) = self
+			.host_reported_sizes
+			.iter()
+			.position(|&(hw, hh)| (hw - tw).abs() <= 1 && (hh - th).abs() <= 1)
+		{
+			self.host_reported_sizes.drain(..=pos);
+			return None;
+		}
+		if self.user_resizing_until.map(|until| now < until).unwrap_or(false) {
+			return None;
+		}
+		self.user_resizing_until = None;
+		let resized = (v_w.round() as i32 - tw).abs() > 1 || (v_h.round() as i32 - th).abs() > 1;
+		*v_w = w;
+		*v_h = h;
+		if resized && ((cw - tw).abs() > 1 || (ch - th).abs() > 1) {
+			self.pending_resize_until = Some(now + Duration::from_millis(150));
+			return Some((tw, th));
+		}
+		None
+	}
 }
 
 struct ViewWin {
@@ -32,8 +131,7 @@ struct ViewWin {
 	/// the press that started a title bar drag or an edge resize: device, button, surface x, y, time
 	press: Option<(gdk::Device, u32, f64, f64, u32)>,
 	frame_seq: u64,
-	/// deadline while a programmatic move_view resize is settling so the tick callback does not clobber it
-	pending_resize_until: Option<std::time::Instant>,
+	resize_tracker: ViewResizeTracker,
 }
 
 struct Ui {
@@ -274,6 +372,7 @@ pub fn host(name: &str, a: &super::json::Json) {
 				// pointer from here, so the page gets the release it will not see
 				ui.app.send(Input::MouseButton { button: 0, down: false, mods: Mods::default() });
 				if resize {
+					v.resize_tracker.on_begin_resize(Instant::now());
 					top.begin_resize(edge, Some(&dev), button as i32, x, y, time);
 				} else {
 					top.begin_move(&dev, button as i32, x, y, time);
@@ -537,27 +636,22 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 				picture.add_tick_callback(move |pic, _| {
 					let (pw, ph) = (pic.width(), pic.height());
 					if pw > 0 && ph > 0 {
-						let status = with_ui(|ui| {
-							ui.views.get_mut(&id).map(|v| {
-								let same = (v.w.round() as i32 - pw).abs() <= 1 && (v.h.round() as i32 - ph).abs() <= 1;
-								if same {
-									v.pending_resize_until = None;
-									return (true, false);
-								}
-								let pending = v.pending_resize_until.map(|until| std::time::Instant::now() < until).unwrap_or(false);
-								if !pending {
-									v.pending_resize_until = None;
-								}
-								(false, pending)
-							})
+						let prev = last_sent.get();
+						let now = Instant::now();
+						let action = with_ui(|ui| {
+							ui.views
+								.get_mut(&id)
+								.map(|v| v.resize_tracker.on_tick_allocation(&mut v.w, &mut v.h, pw, ph, prev, now))
 						})
 						.flatten()
-						.unwrap_or((true, false));
-						if status.0 {
-							last_sent.set((pw, ph));
-						} else if !status.1 && (pw, ph) != last_sent.get() {
-							last_sent.set((pw, ph));
-							post_win(&app, &id, "resize", &format!(",\"width\":{pw},\"height\":{ph}"));
+						.unwrap_or(TickResizeAction::Noop);
+						match action {
+							TickResizeAction::SyncLastSent(w, h) => last_sent.set((w, h)),
+							TickResizeAction::EmitResize(w, h) => {
+								last_sent.set((w, h));
+								post_win(&app, &id, "resize", &format!(",\"width\":{w},\"height\":{h}"));
+							}
+							TickResizeAction::WaitPending | TickResizeAction::Noop => {}
 						}
 					}
 					glib::ControlFlow::Continue
@@ -568,7 +662,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			(Shell::Window(win), title, Some(title_label), cursor_era)
 		};
 		wire_input(id, &picture, &ui.app);
-		ui.views.insert(id.to_string(), ViewWin { shell, title, title_label, picture, cursor_era, x, y, w, h, press: None, frame_seq: 0, pending_resize_until: None });
+		ui.views.insert(id.to_string(), ViewWin { shell, title, title_label, picture, cursor_era, x, y, w, h, press: None, frame_seq: 0, resize_tracker: ViewResizeTracker::default() });
 	});
 	present(id);
 }
@@ -581,8 +675,6 @@ fn move_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			_ => None,
 		};
 		let Some(v) = ui.views.get_mut(id) else { return };
-		let resized = v.w != w || v.h != h;
-		(v.x, v.y, v.w, v.h) = (x, y, w, h);
 		match &v.shell {
 			Shell::Window(win) => {
 				let (cw, ch) = if v.picture.width() > 0 && v.picture.height() > 0 {
@@ -590,13 +682,24 @@ fn move_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 				} else {
 					(win.default_width(), (win.default_height() - 28).max(1))
 				};
-				let (tw, th) = (w.round() as i32, h.round() as i32);
-				if resized && ((cw - tw).abs() > 1 || (ch - th).abs() > 1) {
-					v.pending_resize_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(150));
+				if let Some((tw, th)) = v.resize_tracker.on_move_view(
+					&mut v.x,
+					&mut v.y,
+					&mut v.w,
+					&mut v.h,
+					x,
+					y,
+					w,
+					h,
+					cw,
+					ch,
+					Instant::now(),
+				) {
 					resize_window(win, &v.picture, tw, th);
 				}
 			}
 			Shell::Popup(pop) => {
+				(v.x, v.y, v.w, v.h) = (x, y, w, h);
 				v.picture.set_size_request(w.ceil() as i32, h.ceil() as i32);
 				if let Some((px, py)) = parent_origin {
 					pop.set_pointing_to(Some(&gdk::Rectangle::new((x - px) as i32, (y - py) as i32 - 1, w.ceil() as i32, 1)));
@@ -606,26 +709,30 @@ fn move_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 	});
 }
 
-/// GTK 4 has no gtk_window_resize: a mapped window keeps its size when the default size changes.
-/// Growing goes through the picture's size request (the window grows to fit, then the request is
-/// dropped so the user can shrink it again); shrinking remaps the window at the new default size.
+/// Resizes a host GTK4 window programmatically without unmapping/remapping it.
 fn resize_window(win: &gtk::ApplicationWindow, picture: &gtk::Picture, w: i32, h: i32) {
+	if win.is_maximized() || win.is_fullscreen() {
+		return;
+	}
 	let header_h = if win.is_mapped() && picture.height() > 0 && win.height() > picture.height() {
 		win.height() - picture.height()
 	} else {
 		28
 	};
+	// Clear any prior grow size request before applying the new default size, and never
+	// unmap/remap a mapped window with set_visible(false/true), which breaks grabs and
+	// lets Wayland/X11 move the window around.
+	picture.set_size_request(-1, -1);
 	win.set_default_size(w, h + header_h);
 	if !win.is_mapped() {
 		return;
 	}
-	if w >= picture.width() && h >= picture.height() {
+	if w > picture.width() || h > picture.height() {
 		picture.set_size_request(w, h);
 		let p = picture.clone();
 		glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || p.set_size_request(-1, -1));
 	} else {
-		win.set_visible(false);
-		win.set_visible(true);
+		win.queue_resize();
 	}
 }
 
@@ -685,5 +792,48 @@ mod tests {
 		// Out-of-bounds clamping on all edges
 		assert_eq!(map_picture_to_page(-15.0, -5.0, 800.0, 600.0, 10.0, 20.0, 800.0, 600.0), (10.0, 20.0));
 		assert_eq!(map_picture_to_page(900.0, 700.0, 800.0, 600.0, 10.0, 20.0, 800.0, 600.0), (809.0, 619.0));
+	}
+
+	#[test]
+	fn resize_tracker_suppresses_echoed_view_moves_during_drag_and_allows_settled_programmatic_resize() {
+		let mut tracker = ViewResizeTracker::default();
+		let t0 = Instant::now();
+		let (mut vx, mut vy, mut vw, mut vh) = (0.0f32, 0.0f32, 640.0f32, 480.0f32);
+
+		tracker.on_begin_resize(t0);
+		assert_eq!(
+			tracker.on_tick_allocation(&mut vw, &mut vh, 800, 600, (640, 480), t0 + Duration::from_millis(16)),
+			TickResizeAction::EmitResize(800, 600)
+		);
+		assert_eq!(
+			tracker.on_tick_allocation(&mut vw, &mut vh, 860, 640, (800, 600), t0 + Duration::from_millis(32)),
+			TickResizeAction::EmitResize(860, 640)
+		);
+		assert_eq!((vw, vh), (860.0, 640.0));
+
+		// Echoed ViewMove for (800, 600) arrives while live picture is already 860x640: must NOT ping-pong
+		assert_eq!(
+			tracker.on_move_view(&mut vx, &mut vy, &mut vw, &mut vh, 0.0, 0.0, 800.0, 600.0, 860, 640, t0 + Duration::from_millis(40)),
+			None
+		);
+		assert_eq!((vw, vh), (860.0, 640.0));
+
+		// Unrelated programmatic ViewMove while user drag is still active must NOT fight pointer
+		assert_eq!(
+			tracker.on_move_view(&mut vx, &mut vy, &mut vw, &mut vh, 0.0, 0.0, 640.0, 480.0, 860, 640, t0 + Duration::from_millis(100)),
+			None
+		);
+
+		// Echoed ViewMove for (860, 640) settles cleanly
+		assert_eq!(
+			tracker.on_move_view(&mut vx, &mut vy, &mut vw, &mut vh, 0.0, 0.0, 860.0, 640.0, 860, 640, t0 + Duration::from_millis(120)),
+			None
+		);
+
+		// After drag settles (>300ms), genuine programmatic resize (e.g. Host+A) applies cleanly
+		assert_eq!(
+			tracker.on_move_view(&mut vx, &mut vy, &mut vw, &mut vh, 0.0, 0.0, 1024.0, 768.0, 860, 640, t0 + Duration::from_millis(500)),
+			Some((1024, 768))
+		);
 	}
 }

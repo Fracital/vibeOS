@@ -16,12 +16,12 @@ import {
 	isVibeNativeHost,
 	vibeBoxStore,
 	vboxIcon,
-	vbOsIconFile,
+	vmBuiltInStateUrlForEngine,
 } from './model';
-import { vbIconUrl } from './wizard';
 import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
 import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
+import { vmDeviceIconUrl } from '../vmOsIcons';
 import { VibeNativeWinSession } from './vibeNativeWinSession';
 import { V86Session, createV64Session } from './v86Session';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
@@ -41,7 +41,7 @@ import {
 	type WindowsBootSplashController,
 } from './osBootSplash';
 
-export type SwitchableNativeEngine = 'native' | 'rust' | 'ts' | 'v86' | 'v64';
+export type SwitchableNativeEngine = 'native' | 'rust' | 'ts' | 'v86' | 'v86_64' | 'v64';
 
 interface EngineSwitchableSession {
 	switchEngine(engine: SwitchableNativeEngine): void;
@@ -56,10 +56,14 @@ function asEngineSwitchable(s: VmSession): EngineSwitchableSession | null {
 }
 
 function activeNativeEngineLabel(s: VmSession): string | null {
-	if (s instanceof V86Session) return s.getActiveEngine() === 'v64' ? 'v64 (x86-64)' : 'v86';
+	if (s instanceof V86Session) {
+		const active = s.getActiveEngine();
+		return active === 'v86_64' ? 'v86_64 (x86-64)' : active === 'v64' ? 'v64 (x86-64)' : 'v86';
+	}
 	if (s instanceof VibeNativeWinSession) return 'vibeDOS Native';
 	const eng = asEngineSwitchable(s)?.getActiveEngine();
 	if (eng === 'v86') return 'v86';
+	if (eng === 'v86_64') return 'v86_64 (x86-64)';
 	if (eng === 'v64') return 'v64 (x86-64)';
 	if (eng === 'native') return 'vibeDOS Native';
 	if (eng === 'rust') return 'vibeDOS RS';
@@ -110,11 +114,11 @@ export function createVmSession(
 	cold = false,
 	requestedEngine?: SwitchableNativeEngine
 ): VmSession {
-	const configuredEngine = requestedEngine ?? (vm.vibeDosEngine === 'v86' || vm.vibeDosEngine === 'v64' ? vm.vibeDosEngine : undefined);
+	const configuredEngine = requestedEngine ?? (vm.vibeDosEngine === 'v86' || vm.vibeDosEngine === 'v86_64' || vm.vibeDosEngine === 'v64' ? vm.vibeDosEngine : undefined);
 	if (configuredEngine === 'v64') {
 		return createV64Session(vm, { createFallback: () => new VibeDosSession(vm) });
 	}
-	if (configuredEngine === 'v86') {
+	if (configuredEngine === 'v86' || configuredEngine === 'v86_64') {
 		return new V86Session(vm);
 	}
 	if (configuredEngine === 'rust') {
@@ -518,7 +522,7 @@ export function launchVmRuntime(
 	const win = api.openWindow({
 		title: cleanVmDisplayName(vm.name),
 		appId: 'vibebox-runtime',
-		icon: vbIconUrl(vbOsIconFile(vm.osFamily, vm.id)),
+		icon: vmDeviceIconUrl(vm),
 		width: defaultWinWidth,
 		height: defaultWinHeight,
 		minWidth: Math.min(420, initWork.width),
@@ -661,7 +665,7 @@ export function launchVmRuntime(
 				const st = vibeBoxStore.getState(vmId);
 				const shortName = cleanVmDisplayName(vm.name);
 				windowHandle.setTitle(st === 'running' ? shortName : `${shortName} [${stateTitleTag(st)}]`);
-				windowHandle.setIcon(vbIconUrl(vbOsIconFile(vm.osFamily, vm.id)));
+				windowHandle.setIcon(vmDeviceIconUrl(vm));
 			};
 
 			const showStatus = (text: string): void => {
@@ -1350,7 +1354,16 @@ export function launchVmRuntime(
 
 			const startBiosSplash = (): void => {
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
-				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);
+				if (guestResizeHintTimer) {
+					window.clearTimeout(guestResizeHintTimer);
+					guestResizeHintTimer = 0;
+				}
+				pendingHintTarget = null;
+				if (nativeWinViewportSyncTimer) {
+					window.clearTimeout(nativeWinViewportSyncTimer);
+					nativeWinViewportSyncTimer = 0;
+				}
+				pendingNativeWinResize = null;
 				clearPendingGuestResize();
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				stopSplashAnim();
@@ -1681,6 +1694,7 @@ export function launchVmRuntime(
 			keySendBtn.addEventListener('click', () => void sendKeybarText());
 			keyCadBtn.addEventListener('click', () => {
 				void session.sendCtrlAltDel();
+				focusVmDisplay();
 				showStatus('Sent Ctrl+Alt+Del');
 			});
 			keyCloseBtn.addEventListener('click', () => {
@@ -1819,9 +1833,12 @@ export function launchVmRuntime(
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas and isolated runner iframe)
 			let syncSeamlessCanvasRect = (): void => {};
 			let guestResizeHintTimer = 0;
+			let pendingHintTarget: { w: number; h: number } | null = null;
 			let lastGuestResizeW = 0;
 			let lastGuestResizeH = 0;
 			let lastAdjustClamped = false;
+			let nativeWinViewportSyncTimer = 0;
+			let pendingNativeWinResize: { w: number; h: number } | null = null;
 			let pendingGuestResize: {
 				targetW: number;
 				targetH: number;
@@ -1842,6 +1859,31 @@ export function launchVmRuntime(
 			const dynamicGuestResize = guestSupportsDynamicResize(vm.osFamily, vm.presetKey);
 
 			let lastGuestResizeAt = 0;
+			const flushGuestResizeHint = (): void => {
+				guestResizeHintTimer = 0;
+				if (closed || !pendingHintTarget) return;
+				if (isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
+				const { w: targetW, h: targetH } = pendingHintTarget;
+				pendingHintTarget = null;
+				const cur = session.getNativeDisplaySize();
+				if (cur.width === targetW && cur.height === targetH) {
+					lastGuestResizeW = targetW;
+					lastGuestResizeH = targetH;
+					return;
+				}
+				lastGuestResizeW = targetW;
+				lastGuestResizeH = targetH;
+				lastGuestResizeAt = performance.now();
+				pendingGuestResize = {
+					targetW,
+					targetH,
+					prevW: cur.width,
+					prevH: cur.height,
+					explicit: false,
+				};
+				session.requestGuestResize?.(targetW, targetH);
+			};
+
 			const scheduleGuestResizeHint = (vpW: number, vpH: number, immediate = false): void => {
 				// Fixed-resolution guests (DOS, Win 1.x/2.x/3.x, Win95/98/ME, NT 3.x/4.0) have no
 				// dynamic VMMDev/VBE mode-set driver; they scale smoothly via 'fit' instead.
@@ -1858,40 +1900,37 @@ export function launchVmRuntime(
 				const targetH = aligned.height;
 				const native = session.getNativeDisplaySize();
 				if (native.width === targetW && native.height === targetH) {
+					if (guestResizeHintTimer) {
+						window.clearTimeout(guestResizeHintTimer);
+						guestResizeHintTimer = 0;
+					}
+					pendingHintTarget = null;
 					lastGuestResizeW = targetW;
 					lastGuestResizeH = targetH;
 					return;
 				}
 				const sinceLast = performance.now() - lastGuestResizeAt;
 				// Allow retrying the same target after 3s if the guest did not actually reach it.
-				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH && sinceLast < 3000) return;
-				const flush = (): void => {
-					guestResizeHintTimer = 0;
-					if (closed) return;
-					const cur = session.getNativeDisplaySize();
-					lastGuestResizeW = targetW;
-					lastGuestResizeH = targetH;
-					lastGuestResizeAt = performance.now();
-					pendingGuestResize = {
-						targetW,
-						targetH,
-						prevW: cur.width,
-						prevH: cur.height,
-						explicit: false,
-					};
-					session.requestGuestResize?.(targetW, targetH);
-				};
+				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH && sinceLast < 3000) {
+					if (guestResizeHintTimer) {
+						window.clearTimeout(guestResizeHintTimer);
+						guestResizeHintTimer = 0;
+					}
+					pendingHintTarget = null;
+					return;
+				}
 				if (guestResizeHintTimer) {
 					window.clearTimeout(guestResizeHintTimer);
 					guestResizeHintTimer = 0;
 				}
-				// the first size of a drag goes out at once; while the drag continues the guest
-				// gets at most one mode change per 50 ms and always the final size
+				pendingHintTarget = { w: targetW, h: targetH };
+				// Never spam guest mode-sets mid-drag; hold until pointerup/drag-end or debounce settle.
+				if (isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
 				const hintDelay = computeGuestResizeHintDelay(sinceLast, immediate);
 				if (hintDelay <= 0) {
-					flush();
+					flushGuestResizeHint();
 				} else {
-					guestResizeHintTimer = window.setTimeout(flush, hintDelay);
+					guestResizeHintTimer = window.setTimeout(flushGuestResizeHint, hintDelay);
 				}
 			};
 
@@ -1920,6 +1959,7 @@ export function launchVmRuntime(
 					window.clearTimeout(guestResizeHintTimer);
 					guestResizeHintTimer = 0;
 				}
+				pendingHintTarget = null;
 				clearPendingGuestResize();
 				const native = session.getNativeDisplaySize();
 				// Always send a fresh resize request even if lastGuestResizeW/H matched a previous attempt.
@@ -2081,17 +2121,43 @@ export function launchVmRuntime(
 				const targetW = Math.max(320, Math.min(2560, Math.round(vpW)));
 				const targetH = Math.max(200, Math.min(2560, Math.round(vpH)));
 				const cur = session.getNativeDisplaySize();
-				if (force || cur.width !== targetW || cur.height !== targetH) {
-					lastGuestResizeW = targetW;
-					lastGuestResizeH = targetH;
-					lastGuestResizeAt = performance.now();
-					syncingNativeWinViewport = true;
-					try {
-						session.requestGuestResize(targetW, targetH);
-					} finally {
-						syncingNativeWinViewport = false;
-					}
+				if (nativeWinViewportSyncTimer) {
+					window.clearTimeout(nativeWinViewportSyncTimer);
+					nativeWinViewportSyncTimer = 0;
 				}
+				if (force) {
+					pendingNativeWinResize = null;
+					if (cur.width !== targetW || cur.height !== targetH) {
+						lastGuestResizeW = targetW;
+						lastGuestResizeH = targetH;
+						lastGuestResizeAt = performance.now();
+						syncingNativeWinViewport = true;
+						try {
+							session.requestGuestResize(targetW, targetH);
+						} finally {
+							syncingNativeWinViewport = false;
+						}
+					}
+					return true;
+				}
+				if (cur.width === targetW && cur.height === targetH) {
+					pendingNativeWinResize = null;
+					return true;
+				}
+				pendingNativeWinResize = { w: targetW, h: targetH };
+				if (isWindowInteractivelyMovingOrResizing(windowHandle.element)) {
+					return true;
+				}
+				const delay = computeGuestResizeHintDelay(0, false);
+				nativeWinViewportSyncTimer = window.setTimeout(() => {
+					nativeWinViewportSyncTimer = 0;
+					if (closed || isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
+					const pending = pendingNativeWinResize;
+					pendingNativeWinResize = null;
+					if (pending) {
+						syncNativeWinViewportSize(pending.w, pending.h, true);
+					}
+				}, delay);
 				return true;
 			};
 
@@ -2100,24 +2166,36 @@ export function launchVmRuntime(
 			let userResizedWindow = false;
 			let lastObservedVpW = 0;
 			let lastObservedVpH = 0;
+			let lastObservedWinW = 0;
+			let lastObservedWinH = 0;
 
 			const viewportResizeObserver = new ResizeObserver(() => {
 				if (closed) return;
+				const winEl = windowHandle.element;
+				const winW = winEl.offsetWidth;
+				const winH = winEl.offsetHeight;
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
-				const activelyResizing = isWindowInteractivelyMovingOrResizing(windowHandle.element);
+				const activelyResizing = isWindowInteractivelyMovingOrResizing(winEl);
+				const winSizeChanged =
+					lastObservedWinW > 0 &&
+					lastObservedWinH > 0 &&
+					(Math.abs(winW - lastObservedWinW) > 1 || Math.abs(winH - lastObservedWinH) > 1);
+				const vpSizeChanged =
+					lastObservedVpW > 0 &&
+					lastObservedVpH > 0 &&
+					(Math.abs(vpW - lastObservedVpW) > 1 || Math.abs(vpH - lastObservedVpH) > 1);
 				if (
 					!windowHandle.isMaximized() &&
 					!fullscreenMode &&
 					!seamlessMode &&
-					(activelyResizing ||
-						(!adjustingWindowSize &&
-							emulatorReady &&
-							lastObservedVpW > 0 &&
-							lastObservedVpH > 0 &&
-							(Math.abs(vpW - lastObservedVpW) > 1 || Math.abs(vpH - lastObservedVpH) > 1)))
+					(activelyResizing || (!adjustingWindowSize && (winSizeChanged || (winW === 0 && vpSizeChanged))))
 				) {
 					userResizedWindow = true;
+				}
+				if (winW > 0 && winH > 0) {
+					lastObservedWinW = winW;
+					lastObservedWinH = winH;
 				}
 				lastObservedVpW = vpW;
 				lastObservedVpH = vpH;
@@ -2134,13 +2212,40 @@ export function launchVmRuntime(
 			viewportResizeObserver.observe(viewport);
 			viewportResizeObserver.observe(windowHandle.content);
 
+			let wasInteractivelyResizing = isWindowInteractivelyMovingOrResizing(windowHandle.element);
+			const windowResizeClassObserver = new MutationObserver(() => {
+				if (closed) return;
+				const active = isWindowInteractivelyMovingOrResizing(windowHandle.element);
+				if (wasInteractivelyResizing && !active) {
+					const vpW = viewport.clientWidth;
+					const vpH = viewport.clientHeight;
+					if (pendingNativeWinResize) {
+						const pending = pendingNativeWinResize;
+						pendingNativeWinResize = null;
+						if (vpW > 0 && vpH > 0) {
+							syncNativeWinViewportSize(vpW, vpH, true);
+						} else {
+							syncNativeWinViewportSize(pending.w, pending.h, true);
+						}
+					} else if (pendingHintTarget && vpW > 0 && vpH > 0) {
+						scheduleGuestResizeHint(vpW, vpH, true);
+					}
+				}
+				wasInteractivelyResizing = active;
+			});
+			windowResizeClassObserver.observe(windowHandle.element, { attributes: true, attributeFilter: ['class'] });
+
 			// a maximize or restore that changes the viewport size reaches applyDisplayScale again
 			// through viewportResizeObserver, so no follow-up animation frame is needed here
+			let lastMaximizedState = windowHandle.isMaximized();
 			const unsubWindowState = windowHandle.onStateChange?.(() => {
 				if (closed) return;
+				const curMaximized = windowHandle.isMaximized();
+				const maximizedChanged = curMaximized !== lastMaximizedState;
+				lastMaximizedState = curMaximized;
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
-				if (syncNativeWinViewportSize(vpW, vpH, true)) {
+				if (syncNativeWinViewportSize(vpW, vpH, maximizedChanged)) {
 					applyDisplayScale(true);
 					return;
 				}
@@ -2148,7 +2253,7 @@ export function launchVmRuntime(
 				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
 					focusVmDisplay();
 				}
-				if (autoResizeGuest && !scaledMode && !seamlessMode) {
+				if (maximizedChanged && autoResizeGuest && !scaledMode && !seamlessMode) {
 					if (vpW > 0 && vpH > 0) {
 						scheduleGuestResizeHint(vpW, vpH, true);
 					}
@@ -2198,12 +2303,21 @@ export function launchVmRuntime(
 						: 30 + menuH + statusH + keybarH + 2;
 
 				const work = getDesktopWorkarea();
+				const nativeHost = isVibeNativeHost();
 				// Always clamp against the full desktop workarea so an already-positioned
 				// window is never shoved back into the centered initial boot sub-box.
 				const parsedLeft = Number.parseFloat(winEl.style.left);
 				const parsedTop = Number.parseFloat(winEl.style.top);
-				const currentLeft = Number.isFinite(parsedLeft) ? parsedLeft : winEl.offsetLeft;
-				const currentTop = Number.isFinite(parsedTop) ? parsedTop : winEl.offsetTop;
+				const currentLeft = nativeHost
+					? work.left
+					: Number.isFinite(parsedLeft)
+						? parsedLeft
+						: winEl.offsetLeft;
+				const currentTop = nativeHost
+					? work.top
+					: Number.isFinite(parsedTop)
+						? parsedTop
+						: winEl.offsetTop;
 
 				const bounds = computeClampedWindowBounds({
 					guestWidth: native.width,
@@ -2223,8 +2337,7 @@ export function launchVmRuntime(
 				if (
 					winEl.offsetWidth === bounds.outerWidth &&
 					winEl.offsetHeight === bounds.outerHeight &&
-					Math.round(currentLeft) === bounds.left &&
-					Math.round(currentTop) === bounds.top
+					(nativeHost || (Math.round(currentLeft) === bounds.left && Math.round(currentTop) === bounds.top))
 				) {
 					applyDisplayScale(!bounds.clamped);
 					if (!isAuto) showStatus(`Adjusted window to ${native.width}x${native.height}`);
@@ -2233,11 +2346,19 @@ export function launchVmRuntime(
 
 				adjustingWindowSize = true;
 				if (!isAuto) userResizedWindow = false;
-				windowHandle.setBounds(bounds.left, bounds.top, bounds.outerWidth, bounds.outerHeight);
+				if (nativeHost) {
+					windowHandle.setSize(bounds.outerWidth, bounds.outerHeight);
+				} else {
+					windowHandle.setBounds(bounds.left, bounds.top, bounds.outerWidth, bounds.outerHeight);
+				}
 
 				applyDisplayScale(!bounds.clamped);
 				lastObservedVpW = viewport.clientWidth;
 				lastObservedVpH = viewport.clientHeight;
+				if (winEl.offsetWidth > 0 && winEl.offsetHeight > 0) {
+					lastObservedWinW = winEl.offsetWidth;
+					lastObservedWinH = winEl.offsetHeight;
+				}
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				adjustWindowRaf = window.requestAnimationFrame(() => {
 					adjustWindowRaf = 0;
@@ -2245,6 +2366,10 @@ export function launchVmRuntime(
 					if (!closed) {
 						lastObservedVpW = viewport.clientWidth;
 						lastObservedVpH = viewport.clientHeight;
+						if (winEl.offsetWidth > 0 && winEl.offsetHeight > 0) {
+							lastObservedWinW = winEl.offsetWidth;
+							lastObservedWinH = winEl.offsetHeight;
+						}
 						applyDisplayScale(!bounds.clamped);
 					}
 				});
@@ -2266,7 +2391,7 @@ export function launchVmRuntime(
 
 			// Keep the VM window strictly inside the desktop workarea if the browser viewport shrinks.
 			const onHostWindowResize = (): void => {
-				if (closed || fullscreenMode || seamlessMode || windowHandle.isMaximized()) return;
+				if (isVibeNativeHost() || closed || fullscreenMode || seamlessMode || windowHandle.isMaximized()) return;
 				const winEl = windowHandle.element;
 				if (isWindowInteractivelyMovingOrResizing(winEl)) return;
 				const work = getDesktopWorkarea();
@@ -4248,7 +4373,7 @@ export function launchVmRuntime(
 								icon: 'adjust_win_size_16px.png',
 								accel: 'Host+A',
 								sensitive: !fullscreenMode && !seamlessMode,
-								activate: adjustWindowSize,
+								activate: () => adjustWindowSize(),
 							},
 							{
 								label: 'Auto-resize _Guest Display',
@@ -4645,8 +4770,7 @@ export function launchVmRuntime(
 
 			const restoreVmFocusAfterMenu = (): void => {
 				if (!closed && !childDialogs.hasOpen()) {
-					if (typeof session.focus === 'function') session.focus();
-					else screenEl.focus({ preventScroll: true });
+					focusVmDisplay();
 				}
 			};
 
@@ -5082,7 +5206,7 @@ export function launchVmRuntime(
 					!isNativeWin &&
 					((!cold &&
 						!vm.bootMenu &&
-						Boolean(vm.stateImageUrl) &&
+						Boolean(vmBuiltInStateUrlForEngine(vm)) &&
 						!vibeBoxStore.isSavedStateDiscarded(vmId)) ||
 						Boolean(pendingRestoreBytes));
 				const savedPreviewSrc = isRestoringSaved ? resolveSavedPreviewUrl() : null;
@@ -5146,10 +5270,13 @@ export function launchVmRuntime(
 											showStatus('Running');
 											syncPauseOverlay();
 											updateWindowTitle();
-											userResizedWindow = false;
-											lastGuestResizeW = 0;
-											lastGuestResizeH = 0;
-											syncWindowToGuest(true);
+											if (!userResizedWindow) {
+												lastGuestResizeW = 0;
+												lastGuestResizeH = 0;
+												syncWindowToGuest(true);
+											} else {
+												applyDisplayScale(true);
+											}
 											focusVmDisplay();
 										}
 									})
@@ -5377,6 +5504,7 @@ export function launchVmRuntime(
 				window.removeEventListener('blur', onWindowBlur);
 				window.removeEventListener('resize', onHostWindowResize);
 				viewportResizeObserver.disconnect();
+				windowResizeClassObserver.disconnect();
 				cursorStyleObserver.disconnect();
 				guestLayerObserver.disconnect();
 				perfOverlay.destroy();
@@ -5384,6 +5512,7 @@ export function launchVmRuntime(
 				window.clearInterval(previewInterval);
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);
+				if (nativeWinViewportSyncTimer) window.clearTimeout(nativeWinViewportSyncTimer);
 				clearPendingGuestResize();
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				stopSplashAnim();

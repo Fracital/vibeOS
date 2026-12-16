@@ -10,6 +10,7 @@ import { VibeRustSession } from './vibeRustEngine';
 import type { VibeDosCpuRegs, VibeDosGpuInfo, VibeDosShaderMode } from './vibeDosProtocol';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import type { VmProcessMeta, VmSession } from './session';
+import { vmDeviceIconUrl } from '../vmOsIcons';
 
 interface OptionalSessionCapabilities {
 	getGpuInfo?: () => VibeDosGpuInfo | null;
@@ -271,7 +272,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 	const win = api.openWindow({
 		title: `${engineLabel} - QEMU (${initialVmName})`,
 		appId,
-		icon: iconUrl('devices/16/computer.png'),
+		icon: activeConfig ? vmDeviceIconUrl(activeConfig) : iconUrl('devices/16/computer.png'),
 		width: 800,
 		height: 580,
 		minWidth: 420,

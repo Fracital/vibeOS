@@ -57,7 +57,12 @@ import {
 	computeSeamlessDisplayGeometry,
 	type SeamlessDisplayGeometry,
 } from './seamlessMode';
-import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
+import {
+	VmKeyboardTracker,
+	isCtrlAltDelChord,
+	isEditableOrMenuTarget,
+	sendSpacedCtrlAltDel,
+} from './keyboardShortcuts';
 
 export type { VibeDosBootProgress, VibeDosGpuInfo, VibeDosShaderMode };
 
@@ -2030,6 +2035,15 @@ export class VibeDosSession implements VmSession {
 		const hostKey = this.config.hostKey || 'ControlRight';
 		const onKeyDown = (event: KeyboardEvent): void => {
 			if (!shouldForwardParentKey(event)) return;
+			if (isCtrlAltDelChord(event)) {
+				this.pendingBareMeta = null;
+				event.preventDefault();
+				event.stopPropagation();
+				if (!event.repeat) {
+					void this.sendCtrlAltDel();
+				}
+				return;
+			}
 			if (event.code === 'MetaLeft' || event.code === 'MetaRight') {
 				if (!event.ctrlKey && !event.altKey && !event.shiftKey) {
 					if (!event.repeat) {
@@ -2068,6 +2082,11 @@ export class VibeDosSession implements VmSession {
 
 		const onKeyUp = (event: KeyboardEvent): void => {
 			const active = shouldForwardParentKey(event);
+			if (active && isCtrlAltDelChord(event)) {
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
 			if (event.code === 'MetaLeft' || event.code === 'MetaRight') {
 				const matchedBare = this.pendingBareMeta === event.code;
 				this.pendingBareMeta = null;
@@ -2522,9 +2541,10 @@ export class VibeDosSession implements VmSession {
 	}
 
 	focus(): void {
+		this.keyboardEnabled = true;
 		if (this.iframe) {
 			this.focused = true;
-			this.postToRunner({ type: 'set-input', focused: true });
+			this.postToRunner({ type: 'set-input', focused: true, keyboard: true });
 			this.iframe.focus({ preventScroll: true });
 			this.postToRunner({ type: 'focus' });
 			return;
@@ -2533,10 +2553,25 @@ export class VibeDosSession implements VmSession {
 	}
 
 	async sendCtrlAltDel(): Promise<void> {
-		if (!this.port) return;
-		// Send real PS/2 Set 1 Ctrl+Alt+Del (with 0xE0 extended Delete) so Windows NT/2000/XP
-		// receives the Secure Attention Sequence (SAS) instead of hard-resetting the VM.
-		await this.sendScancodes([0x1d, 0x38, 0xe0, 0x53, 0xe0, 0xd3, 0xb8, 0x9d]);
+		if (!this.port || this.destroyed) return;
+		this.releaseParentModifiers();
+		// Send real PS/2 Set 1 Ctrl+Alt+Del (with 0xE0 extended Delete) spaced across make/hold/break
+		// so Windows NT/2000/XP/7+ registers the Secure Attention Sequence (SAS) and releases modifiers cleanly.
+		await sendSpacedCtrlAltDel(async (codes) => {
+			if (!this.port || this.destroyed) return;
+			await this.sendScancodes(codes);
+		});
+		if (!this.destroyed && this.port) {
+			const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+			const inModalDialog =
+				typeof HTMLElement !== 'undefined' &&
+				activeEl instanceof HTMLElement &&
+				(Boolean(activeEl.closest('.vibebox-dialog')) ||
+					Boolean(activeEl.closest('[role="dialog"]:not(.vo-window)')));
+			if (!inModalDialog) {
+				this.focus();
+			}
+		}
 	}
 
 	async sendCtrlAltBackspace(): Promise<void> {

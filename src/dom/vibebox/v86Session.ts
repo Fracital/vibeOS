@@ -4,6 +4,7 @@
 
 import { assetUrl } from '../types';
 import { V86WorkerEmulator, canUseV86Worker, type V86WorkerEmulatorInit } from './v86WorkerClient';
+import { isValidV86StateBuffer, type V86Backend } from './v86WorkerProtocol';
 import { getRelayUrl } from '../relayEndpoints';
 import {
 	V86VextBlockBuffer,
@@ -12,7 +13,14 @@ import {
 	type V86AsyncBufferLike,
 } from './v86Vext';
 
-export { V86VextBlockBuffer, createV86VextBuffer, isVextDiskUrl, type V86AsyncBufferLike };
+export {
+	V86VextBlockBuffer,
+	createV86VextBuffer,
+	isVextDiskUrl,
+	isValidV86StateBuffer,
+	type V86AsyncBufferLike,
+	type V86Backend,
+};
 import type { VmConfig, VmStorageSlot } from './model';
 import type { NetworkTelemetry } from './network';
 import {
@@ -27,11 +35,13 @@ export const V86_WASM_URL = '/scripts/v86/v86.wasm';
 export const V86_BIOS_URL = '/scripts/v86/bios/seabios.bin';
 export const V86_VGA_BIOS_URL = '/scripts/v86/bios/vgabios.bin';
 export const V86_MAX_MEMORY_MB = 512;
+export const V86_64_LIB_URL = '/scripts/v86_64/libv86.js';
+export const V86_64_WASM_URL = '/scripts/v86_64/v86.wasm';
+export const V86_64_MAX_MEMORY_MB = 3072;
 export const V64_LIB_URL = '/scripts/v64/libv64.js';
 export const V64_WASM_URL = '/scripts/v64/v64.wasm';
 export const V64_MAX_LOW_MEMORY_MB = 3072;
 export const V64_MAX_MEMORY_MB = 16384;
-export type V86Backend = 'v86' | 'v64';
 const V86_SCRIPT_LOAD_TIMEOUT_MS = 15_000;
 const V86_BOOT_READY_TIMEOUT_MS = 30_000;
 
@@ -204,6 +214,33 @@ function isV86StateUrl(url?: string): boolean {
 	);
 }
 
+export function resolveV86Backend(
+	vm?: Pick<VmConfig, 'vibeDosEngine'>,
+	explicit?: V86Backend,
+): V86Backend {
+	if (explicit) return explicit;
+	if (vm?.vibeDosEngine === 'v86_64') return 'v86_64';
+	if (vm?.vibeDosEngine === 'v64') return 'v64';
+	return 'v86';
+}
+
+export function resolveV86StateUrl(
+	vm: Pick<VmConfig, 'stateImageUrl' | 'v86StateUrl' | 'v86_64StateUrl'>,
+	backend: V86Backend,
+): string | undefined {
+	if (backend === 'v86_64') {
+		const dedicated = vm.v86_64StateUrl?.trim();
+		if (dedicated) return dedicated;
+		return isV86StateUrl(vm.stateImageUrl) ? vm.stateImageUrl!.trim() : undefined;
+	}
+	if (backend === 'v86') {
+		const dedicated = vm.v86StateUrl?.trim();
+		if (dedicated) return dedicated;
+		return isV86StateUrl(vm.stateImageUrl) ? vm.stateImageUrl!.trim() : undefined;
+	}
+	return isV86StateUrl(vm.stateImageUrl) ? vm.stateImageUrl!.trim() : undefined;
+}
+
 export function buildV86Config(
 	vm: VmConfig,
 	opts?: {
@@ -215,7 +252,9 @@ export function buildV86Config(
 		backend?: V86Backend;
 	},
 ): V86Options {
-	if (opts?.backend === 'v64') return applyV64Config(buildV86Config(vm, { ...opts, backend: 'v86' }), vm);
+	const backend = resolveV86Backend(vm, opts?.backend);
+	if (backend === 'v64') return applyV64Config(buildV86Config(vm, { ...opts, backend: 'v86' }), vm);
+	if (backend === 'v86_64') return applyV86_64Config(buildV86Config(vm, { ...opts, backend: 'v86' }), vm, opts);
 	// v86 runs in 32-bit WebAssembly linear memory; clamp RAM to <= 512 MB so WASM allocation
 	// never hangs or OOMs on presets configured for 1024-2048 MB.
 	const memMb = Math.max(16, Math.min(V86_MAX_MEMORY_MB, Math.round(vm.memoryMb || 128)));
@@ -253,10 +292,33 @@ export function buildV86Config(
 		options.initial_state = { buffer: opts.initialState };
 	} else if (opts?.initialState && 'url' in opts.initialState && opts.initialState.url) {
 		options.initial_state = { url: opts.initialState.url };
-	} else if (!opts?.cold && isV86StateUrl(vm.stateImageUrl)) {
-		options.initial_state = { url: vm.stateImageUrl! };
+	} else if (!opts?.cold) {
+		const stateUrl = resolveV86StateUrl(vm, 'v86');
+		if (stateUrl && isV86StateUrl(stateUrl)) {
+			options.initial_state = { url: stateUrl };
+		}
 	}
 
+	return options;
+}
+
+// portlandhodl/v86_64: 64-bit x86-64 WASM JIT + 32-bit JIT chaining, up to 3072 MiB with v86.wasm.
+function applyV86_64Config(
+	options: V86Options,
+	vm: VmConfig,
+	opts?: { initialState?: ArrayBuffer | { url: string }; cold?: boolean },
+): V86Options {
+	const memMb = Math.max(16, Math.min(V86_64_MAX_MEMORY_MB, Math.round(vm.memoryMb || 512)));
+	options.wasm_path = assetUrl(V86_64_WASM_URL);
+	options.memory_size = memMb * 1024 * 1024;
+	if (!opts?.initialState && !opts?.cold) {
+		const stateUrl = resolveV86StateUrl(vm, 'v86_64');
+		if (stateUrl && isV86StateUrl(stateUrl)) {
+			options.initial_state = { url: stateUrl };
+		} else {
+			delete options.initial_state;
+		}
+	}
 	return options;
 }
 
@@ -451,6 +513,7 @@ let v86ScriptPromise: Promise<V86Constructor> | null = null;
 
 async function loadV86Constructor(backend: V86Backend = 'v86'): Promise<V86Constructor> {
 	if (backend === 'v64') return loadV64Constructor();
+	if (backend === 'v86_64') return loadV86_64Constructor();
 	const g = globalThis as unknown as { V86?: V86Constructor; V86Starter?: V86Constructor };
 	const getGlobalCtor = (): V86Constructor | null =>
 		typeof g.V86 === 'function' ? g.V86 : typeof g.V86Starter === 'function' ? g.V86Starter : null;
@@ -544,6 +607,31 @@ function absoluteUrl(url: string): string {
 	}
 }
 
+let v86_64ScriptPromise: Promise<V86Constructor> | null = null;
+
+function loadV86_64Constructor(): Promise<V86Constructor> {
+	if (v86_64ScriptPromise) return v86_64ScriptPromise;
+	if (typeof fetch !== 'function') {
+		return Promise.reject(new Error('v86_64 script loader requires fetch or Worker support'));
+	}
+	v86_64ScriptPromise = (async () => {
+		const url = assetUrl(V86_64_LIB_URL);
+		const res = await fetch(url);
+		if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+		const source = await res.text();
+		// Evaluate in an isolated module object so v86_64 never collides with window.V86 from v86.
+		const mod: { exports: Record<string, unknown> } = { exports: {} };
+		new Function('module', 'exports', source)(mod, mod.exports);
+		const ctor = mod.exports.V86;
+		if (typeof ctor !== 'function') throw new Error(`${V86_64_LIB_URL} loaded without exposing V86`);
+		return ctor as V86Constructor;
+	})().catch((err) => {
+		v86_64ScriptPromise = null;
+		throw err;
+	});
+	return v86_64ScriptPromise;
+}
+
 let v64ScriptPromise: Promise<V86Constructor> | null = null;
 
 function loadV64Constructor(): Promise<V86Constructor> {
@@ -619,6 +707,7 @@ export class V86Session implements VmSession {
 	readonly engine = 'vibedos' as const;
 
 	private readonly deps: V86SessionDeps;
+	private readonly backend: V86Backend;
 	private readonly hleBridge = new V86HleBridge();
 	private emulator: V86InstanceLike | null = null;
 	private callbacks: VmSessionCallbacks = {};
@@ -645,12 +734,13 @@ export class V86Session implements VmSession {
 		this.config = config;
 		this.vmId = config.id;
 		this.deps = deps;
+		this.backend = resolveV86Backend(config, deps.backend);
 		this.audioMuted = !config.audioEnabled;
 		this.cableConnected = Boolean(resolveV86RelayUrl(config));
 	}
 
-	getActiveEngine(): 'v86' | 'v64' {
-		return this.deps.backend === 'v64' ? 'v64' : 'v86';
+	getActiveEngine(): V86Backend {
+		return this.backend;
 	}
 
 	/** True when the emulator runs in a Web Worker and the page thread only paints frames. */
@@ -675,8 +765,13 @@ export class V86Session implements VmSession {
 		this.readyFired = false;
 
 		// v86 is strictly 32-bit IA-32; fail fast on 64-bit presets instead of hanging silently.
-		if (this.deps.backend !== 'v64' && is64BitOnlyV86Preset(this.config)) {
-			const msg = `${this.config.name} requires a 64-bit x86-64 CPU. v86 only supports 32-bit x86 guests; switch Execution Engine to vibeDOS WASM JIT or vibeDOS Rust in Settings -> Processor.`;
+		if (this.backend === 'v86' && is64BitOnlyV86Preset(this.config)) {
+			const msg = `${this.config.name} requires a 64-bit x86-64 CPU. v86 only supports 32-bit x86 guests; switch Execution Engine to v86_64 (x86-64 WASM JIT), vibeDOS WASM JIT, or vibeDOS Rust in Settings -> Processor.`;
+			callbacks.onError?.(msg);
+			throw new Error(msg);
+		}
+		if (options?.initialState instanceof ArrayBuffer && !isValidV86StateBuffer(options.initialState)) {
+			const msg = 'Invalid v86/v86_64 snapshot format: expected v86 state header or zstd .bin.zst image.';
 			callbacks.onError?.(msg);
 			throw new Error(msg);
 		}
@@ -715,7 +810,14 @@ export class V86Session implements VmSession {
 			this.canvasEl = canvas;
 		}
 
-		callbacks.onProgress?.(this.deps.backend === 'v64' ? 'Loading v64 x86-64 WASM engine...' : 'Loading v86 WASM engine...', 0.2);
+		callbacks.onProgress?.(
+			this.backend === 'v86_64'
+				? 'Loading v86_64 x86-64 WASM JIT engine...'
+				: this.backend === 'v64'
+					? 'Loading v64 x86-64 WASM engine...'
+					: 'Loading v86 WASM engine...',
+			0.2,
+		);
 
 		const reportError = (msg: string): void => {
 			if (this.readyWatchdog !== null) {
@@ -731,7 +833,7 @@ export class V86Session implements VmSession {
 			initialState: options?.initialState,
 			relayUrl: this.cableConnected ? resolveV86RelayUrl(this.config) : null,
 			onDiskError: reportError,
-			backend: this.deps.backend,
+			backend: this.backend,
 		});
 
 		let emu: V86InstanceLike;
@@ -743,12 +845,14 @@ export class V86Session implements VmSession {
 			this.canvasEl !== null;
 		if (wantWorker) {
 			try {
-				const backend = this.deps.backend ?? 'v86';
+				const backend = this.backend;
+				const libUrl =
+					backend === 'v86_64' ? V86_64_LIB_URL : backend === 'v64' ? V64_LIB_URL : V86_LIB_URL;
 				const { screen_container: _unused, ...headless } = v86Options;
 				const init: V86WorkerEmulatorInit = {
 					options: headless as V86Options,
 					canvas: this.canvasEl!,
-					libUrl: absoluteUrl(assetUrl(backend === 'v64' ? V64_LIB_URL : V86_LIB_URL)),
+					libUrl: absoluteUrl(assetUrl(libUrl)),
 					backend,
 				};
 				const we = this.deps.createWorkerEmulator ? this.deps.createWorkerEmulator(init) : new V86WorkerEmulator(init);
@@ -756,7 +860,7 @@ export class V86Session implements VmSession {
 				workerEmu = we;
 				this.usingWorker = true;
 			} catch (err) {
-				console.warn(`${this.deps.backend ?? 'v86'} worker unavailable, running on the main thread:`, err);
+				console.warn(`${this.backend} worker unavailable, running on the main thread:`, err);
 			}
 		}
 		try {
@@ -765,7 +869,7 @@ export class V86Session implements VmSession {
 			} else if (this.deps.createV86) {
 				emu = this.deps.createV86(v86Options);
 			} else {
-				const V86Ctor = await loadV86Constructor(this.deps.backend);
+				const V86Ctor = await loadV86Constructor(this.backend);
 				emu = new V86Ctor(v86Options);
 			}
 		} catch (err) {
@@ -1060,7 +1164,10 @@ export class V86Session implements VmSession {
 		if (!this.emulator) {
 			throw new Error('v86 session is not started');
 		}
-		await this.emulator.restore_state(buf);
+		if (!isValidV86StateBuffer(buf)) {
+			throw new Error('Invalid v86/v86_64 snapshot format: expected v86 state header or zstd .bin.zst image.');
+		}
+		await this.emulator.restore_state(buf.slice(0));
 		this.hleBridge.refreshMemoryViews();
 	}
 

@@ -70,6 +70,7 @@ const { computeVibeDosCanvasCursorPolicy, hasVisibleCursorPixels: hasVisibleHost
 const { Win16GuestCursorState, WIN16_CURSOR_OFFSETS } = await import('./core/guestCursorState.ts');
 const { Win16GuestCursorState: DosWin16GuestCursorState } = await import('../../dos/guestCursorState.ts');
 const { GuestCursorSpriteTracker } = await import('../../dos/guestCursorSprite.ts');
+const { ModernGuestCursorState } = await import('../../dos/guestCursorModern.ts');
 
 function writeI16(ram, off, val) {
 	const v = val & 0xffff;
@@ -688,4 +689,157 @@ test('Windows 1.01 real-mode cursor ownership blanks USER CURSORSHAPE and DISPLA
 	assert.deepEqual(ram.slice(andAt, xorAt), origAnd);
 	assert.deepEqual(ram.slice(xorAt, xorAt + 128), origXor);
 	assert.deepEqual(ram.slice(dispPa, dispPa + 320), origDisp);
+});
+
+test('ModernGuestCursorState blanks demand-paged IDC_IBEAM and dynamic custom monochrome AND/XOR masks on Arrow -> IBeam transitions', () => {
+	const ram = new Uint8Array(24 * 4096);
+	const pdPa = 0x1000;
+	const ptPa = 0x2000;
+	const arrowPa = 0x3000;
+	const arrowVa = 0xa0003000;
+	const arrowMaskPa = 0x4000;
+	const arrowMaskVa = 0xa0004000;
+	const ibeamPa = 0x5000;
+	const ibeamVa = 0xa0005000;
+	const ibeamMaskPa = 0x6000;
+	const ibeamMaskVa = 0xa0006000;
+	const customPa = 0x8000;
+	const customVa = 0xa0008000;
+	const customMaskPa = 0x9000;
+	const customMaskVa = 0xa0009000;
+	const surfPa = 0xa000;
+	const pairPa = 0xb000;
+
+	writeI32(ram, pdPa + ((arrowVa >>> 22) & 0x3ff) * 4, ptPa | 1);
+	writeI32(ram, ptPa + ((arrowVa >>> 12) & 0x3ff) * 4, arrowPa | 1);
+	writeI32(ram, ptPa + ((arrowMaskVa >>> 12) & 0x3ff) * 4, arrowMaskPa | 1);
+	writeI32(ram, ptPa + ((ibeamVa >>> 12) & 0x3ff) * 4, ibeamPa | 1);
+
+	const hArrowMask = (5 << 16) | 0x0001;
+	const hIbeamMask = (5 << 16) | 0x0002;
+	const hCustomMask = (5 << 16) | 0x0003;
+
+	writeI32(ram, arrowPa + 0x18, arrowVa);
+	writeI32(ram, arrowPa + 0x20, 32512);
+	writeI32(ram, arrowPa + 0x24, 0x0001c001);
+	writeI32(ram, arrowPa + 0x34, hArrowMask);
+
+	writeI32(ram, ibeamPa + 0x18, ibeamVa);
+	writeI32(ram, ibeamPa + 0x20, 32513);
+	writeI32(ram, ibeamPa + 0x24, 0x0001c001);
+	writeI32(ram, ibeamPa + 0x34, hIbeamMask);
+
+	ram.fill(0x33, arrowMaskPa, arrowMaskPa + 64);
+	// Monochrome XOR-inverting I-beam (non-square 16x64 mask): AND=0xFF, XOR=0x18
+	ram.fill(0xff, ibeamMaskPa, ibeamMaskPa + 64);
+	ram.fill(0x18, ibeamMaskPa + 64, ibeamMaskPa + 128);
+
+	writeI32(ram, surfPa, hArrowMask);
+	writeI32(ram, surfPa + 20, hArrowMask);
+	writeI32(ram, surfPa + 32, 16);
+	writeI32(ram, surfPa + 36, 32);
+	writeI32(ram, surfPa + 40, 64);
+	writeI32(ram, surfPa + 44, arrowMaskVa);
+
+	writeI32(ram, surfPa + 0x100, hIbeamMask);
+	writeI32(ram, surfPa + 0x100 + 20, hIbeamMask);
+	writeI32(ram, surfPa + 0x100 + 32, 16);
+	writeI32(ram, surfPa + 0x100 + 36, 64);
+	writeI32(ram, surfPa + 0x100 + 40, 128);
+	writeI32(ram, surfPa + 0x100 + 44, ibeamMaskVa);
+
+	writeI32(ram, pairPa, arrowVa);
+	writeI32(ram, pairPa + 4, arrowVa);
+	writeI32(ram, pairPa + 24, 200);
+	writeI32(ram, pairPa + 28, 150);
+
+	const st = new ModernGuestCursorState();
+	st.setHostDomCursorActive(true);
+	for (let i = 0; i < 6; i++) st.read(ram, { x: 200, y: 150 });
+	assert.equal(st.isSuppressed(), true);
+	assert.ok(ram.subarray(ibeamMaskPa + 64, ibeamMaskPa + 128).every((b) => b === 0x18));
+
+	// Hover text box: guest maps ibeam_mask_va and switches gpcurLogCurrent -> ibeamVa.
+	writeI32(ram, ptPa + ((ibeamMaskVa >>> 12) & 0x3ff) * 4, ibeamMaskPa | 1);
+	writeI32(ram, pairPa, ibeamVa);
+	writeI32(ram, pairPa + 4, ibeamVa);
+	const shape = st.read(ram, { x: 200, y: 150 });
+	assert.equal(shape?.name, 'ibeam');
+	assert.ok(ram.subarray(ibeamMaskPa, ibeamMaskPa + 64).every((b) => b === 0xff));
+	assert.ok(ram.subarray(ibeamMaskPa + 64, ibeamMaskPa + 128).every((b) => b === 0x00));
+	assert.equal(new DataView(ram.buffer).getUint32(pairPa, true), 0);
+
+	// Dynamic app custom monochrome I-beam created after boot:
+	writeI32(ram, ptPa + ((customVa >>> 12) & 0x3ff) * 4, customPa | 1);
+	writeI32(ram, ptPa + ((customMaskVa >>> 12) & 0x3ff) * 4, customMaskPa | 1);
+	writeI32(ram, customPa + 0x18, customVa);
+	writeI32(ram, customPa + 0x34, hCustomMask);
+	ram.fill(0xff, customMaskPa, customMaskPa + 32);
+	ram.fill(0x24, customMaskPa + 32, customMaskPa + 64);
+	writeI32(ram, surfPa + 0x200, hCustomMask);
+	writeI32(ram, surfPa + 0x200 + 20, hCustomMask);
+	writeI32(ram, surfPa + 0x200 + 32, 16);
+	writeI32(ram, surfPa + 0x200 + 36, 32);
+	writeI32(ram, surfPa + 0x200 + 40, 64);
+	writeI32(ram, surfPa + 0x200 + 44, customMaskVa);
+
+	writeI32(ram, pairPa, customVa);
+	writeI32(ram, pairPa + 4, customVa);
+	for (let i = 0; i < 3; i++) st.read(ram, { x: 200, y: 150 });
+	assert.ok(ram.subarray(customMaskPa, customMaskPa + 32).every((b) => b === 0xff));
+	assert.ok(ram.subarray(customMaskPa + 32, customMaskPa + 64).every((b) => b === 0x00));
+	assert.equal(new DataView(ram.buffer).getUint32(pairPa, true), 0);
+
+	// Pointer Lock restore restores original AND+XOR masks.
+	st.setHostDomCursorActive(false);
+	st.read(ram, { x: 200, y: 150 });
+	assert.ok(ram.subarray(ibeamMaskPa, ibeamMaskPa + 64).every((b) => b === 0xff));
+	assert.ok(ram.subarray(ibeamMaskPa + 64, ibeamMaskPa + 128).every((b) => b === 0x18));
+	assert.ok(ram.subarray(customMaskPa, customMaskPa + 32).every((b) => b === 0xff));
+	assert.ok(ram.subarray(customMaskPa + 32, customMaskPa + 64).every((b) => b === 0x24));
+});
+
+test('Win16GuestCursorState blanks both Arrow and monochrome XOR-inverting IBeam on cursor transition', () => {
+	const win31Addr = 0x00020000;
+	const ldtBase = 0x00010000;
+	const arrowShapePa = 0x00050000;
+	const ibeamShapePa = 0x00051000;
+	const hArrow = 0x0014;
+	const hIbeam = 0x001c;
+	const ram = buildWin16UserRam(0x100000, win31Addr, 640, 480, 320, 240);
+	writeLdtDescriptor(ram, ldtBase, hArrow, arrowShapePa);
+	writeLdtDescriptor(ram, ldtBase, hIbeam, ibeamShapePa);
+	writeWin16CrosshairShape(ram, arrowShapePa);
+
+	// Build monochrome XOR-inverting I-beam (AND=0xFF, XOR=0x01 stem down center)
+	writeI16(ram, ibeamShapePa + 0, 8);
+	writeI16(ram, ibeamShapePa + 2, 8);
+	writeI16(ram, ibeamShapePa + 4, 16);
+	writeI16(ram, ibeamShapePa + 6, 16);
+	writeI16(ram, ibeamShapePa + 8, 2);
+	ram[ibeamShapePa + 10] = 1;
+	ram[ibeamShapePa + 11] = 1;
+	ram.fill(0xff, ibeamShapePa + 12, ibeamShapePa + 12 + 32);
+	ram.fill(0x00, ibeamShapePa + 12 + 32, ibeamShapePa + 12 + 64);
+	for (let y = 2; y <= 13; y++) ram[ibeamShapePa + 12 + 32 + y * 2] = 0x01;
+	const origIbeamXor = ram.slice(ibeamShapePa + 12 + 32, ibeamShapePa + 12 + 64);
+
+	const cpu = { ldtr: { base: ldtBase }, mmu: { cr0: 1, cr3: 0, cr4: 0 } };
+	const state = new Win16GuestCursorState();
+
+	writeI16(ram, win31Addr + WIN16_CURSOR_OFFSETS[0], hArrow);
+	const r1 = state.read(ram, cpu, win31Addr, true);
+	assert.equal(r1?.handle, hArrow);
+
+	writeI16(ram, win31Addr + WIN16_CURSOR_OFFSETS[0], hIbeam);
+	const r2 = state.read(ram, cpu, win31Addr, true);
+	assert.equal(r2?.handle, hIbeam);
+	assert.equal(r2?.image.inverts[8 * 16 + 7], 1);
+	for (let i = 0; i < 32; i++) {
+		assert.equal(ram[ibeamShapePa + 12 + i], 0xff);
+		assert.equal(ram[ibeamShapePa + 12 + 32 + i], 0x00);
+	}
+
+	assert.equal(state.restoreWin16Cursors(ram), 2);
+	assert.deepEqual(ram.slice(ibeamShapePa + 12 + 32, ibeamShapePa + 12 + 64), origIbeamXor);
 });

@@ -591,7 +591,6 @@ fn size_frame(out: &mut Vec<u32>, n: usize) {
 /// Mode 13h parameters latched by Vga::prepare.
 #[derive(Clone)]
 pub struct Mode13 {
-	dac32: Box<[u32; 256]>,
 	mask: u8,
 	start: usize,
 	split_row: usize,
@@ -628,7 +627,7 @@ pub enum FrameKind {
 	Black,
 	Chain4(Mode13),
 	ModeX(Mode13),
-	Text(Box<TextFrame>),
+	Text(TextFrame),
 	Cga2 { fg: u32, bg: u32 },
 	Cga4 { colors: [u32; 4] },
 	Planar { pal16: [u32; 16], stride: usize, row_stride: usize, start: usize, split_row: usize, pel_pan: u32, ppm: bool },
@@ -685,6 +684,9 @@ pub struct Vga {
 	cga_background: u8,
 	status_toggle: u8,
 	custom_font_loaded: bool,
+	/// Cached 256-entry RGBA palette for Mode 13h; refreshed only when `dac32_dirty` is set.
+	cached_dac32: [u32; 256],
+	dac32_dirty: bool,
 	/// The frame the last prepare() latched.
 	pub frame: FrameKind,
 
@@ -753,6 +755,8 @@ impl Vga {
 			cga_background: 0,
 			status_toggle: 0,
 			custom_font_loaded: false,
+			cached_dac32: [0; 256],
+			dac32_dirty: true,
 			frame: FrameKind::Black,
 			last_bda_cursor_col: 0,
 			last_bda_cursor_row: 0,
@@ -993,6 +997,7 @@ impl Vga {
 		self.blank_hold_frames = 0;
 		self.dac_pending = [0; 2];
 		self.dac_dirty = true;
+		self.dac32_dirty = true;
 		self.dirty = true;
 		self.full_dirty = true;
 
@@ -1368,6 +1373,7 @@ impl Vga {
 						self.dac_write_comp = 0;
 						self.dac_write_index = self.dac_write_index.wrapping_add(1);
 						self.dac_dirty = true;
+						self.dac32_dirty = true;
 						self.dirty = true;
 						self.full_dirty = true;
 					}
@@ -1519,12 +1525,14 @@ impl Vga {
 		0
 	}
 
-	fn dac32(&self) -> [u32; 256] {
-		let mut out = [0u32; 256];
-		for (i, o) in out.iter_mut().enumerate() {
+	fn refresh_dac32(&mut self) {
+		if !self.dac32_dirty {
+			return;
+		}
+		for (i, o) in self.cached_dac32.iter_mut().enumerate() {
 			*o = rgba(dac6_to_8(self.dac[i * 3]), dac6_to_8(self.dac[i * 3 + 1]), dac6_to_8(self.dac[i * 3 + 2]));
 		}
-		out
+		self.dac32_dirty = false;
 	}
 
 	/// The 16 attribute colors through color plane enable, P5:4 select, color select and the
@@ -1673,8 +1681,8 @@ impl Vga {
 	}
 
 	fn prepare_mode13(&mut self) -> (u32, u32) {
+		self.refresh_dac32();
 		let p = Mode13 {
-			dac32: Box::new(self.dac32()),
 			mask: self.dac_mask,
 			start: self.start_addr() as usize,
 			split_row: self.split_row() as usize,
@@ -1753,7 +1761,7 @@ impl Vga {
 		let seq3 = self.seq_regs[3] as usize;
 		let slot_b = ((seq3 & 0x03) << 1) | ((seq3 & 0x10) >> 4);
 		let slot_a = ((seq3 & 0x0C) >> 1) | ((seq3 & 0x20) >> 5);
-		self.frame = FrameKind::Text(Box::new(TextFrame {
+		self.frame = FrameKind::Text(TextFrame {
 			cols: cols as usize,
 			rows: rows as usize,
 			cw: cw as usize,
@@ -1770,7 +1778,7 @@ impl Vga {
 			use_plane2: self.custom_font_loaded,
 			map_base_a: (slot_a & 3) * 0x4000 + if slot_a & 4 != 0 { 0x2000 } else { 0 },
 			map_base_b: (slot_b & 3) * 0x4000 + if slot_b & 4 != 0 { 0x2000 } else { 0 },
-		}));
+		});
 		(self.width, self.height)
 	}
 
@@ -1784,18 +1792,20 @@ impl Vga {
 				let in_split = y >= p.split_row;
 				let row_base = if in_split { (y - p.split_row) * p.row_stride } else { p.start + y * p.row_stride };
 				let pan = if in_split && p.ppm { 0 } else { p.pel_pan };
+				let dac32 = &self.cached_dac32;
 				for (i, px) in out.iter_mut().enumerate() {
-					*px = p.dac32[(vram[(row_base + x0 + i + pan) & 0xFFFF] & p.mask) as usize];
+					*px = dac32[(vram[(row_base + x0 + i + pan) & 0xFFFF] & p.mask) as usize];
 				}
 			}
 			FrameKind::ModeX(p) => {
 				let in_split = y >= p.split_row;
 				let row_base = if in_split { (y - p.split_row) * p.row_stride } else { p.start + y * p.row_stride };
 				let pan = if in_split && p.ppm { 0 } else { p.pel_pan };
+				let dac32 = &self.cached_dac32;
 				for (i, px) in out.iter_mut().enumerate() {
 					let sx = x0 + i + pan;
 					let off = (row_base + (sx >> 2)) & 0xFFFF;
-					*px = p.dac32[(self.planes[sx & 3][off] & p.mask) as usize];
+					*px = dac32[(self.planes[sx & 3][off] & p.mask) as usize];
 				}
 			}
 			FrameKind::Cga2 { fg, bg } => {
@@ -1842,11 +1852,23 @@ impl Vga {
 						(sh(p0), sh(p1), sh(p2), sh(p3))
 					};
 					let last = 8.min(end - bx * 8);
-					for i in (x & 7)..last {
-						let s = 7 - i;
-						let c = ((b0 >> s) & 1) | (((b1 >> s) & 1) << 1) | (((b2 >> s) & 1) << 2) | (((b3 >> s) & 1) << 3);
-						out[o] = pal16[c as usize];
-						o += 1;
+					if (x & 7) == 0 && last == 8 {
+						out[o] = pal16[(((b0 >> 7) & 1) | (((b1 >> 7) & 1) << 1) | (((b2 >> 7) & 1) << 2) | (((b3 >> 7) & 1) << 3)) as usize];
+						out[o + 1] = pal16[(((b0 >> 6) & 1) | (((b1 >> 6) & 1) << 1) | (((b2 >> 6) & 1) << 2) | (((b3 >> 6) & 1) << 3)) as usize];
+						out[o + 2] = pal16[(((b0 >> 5) & 1) | (((b1 >> 5) & 1) << 1) | (((b2 >> 5) & 1) << 2) | (((b3 >> 5) & 1) << 3)) as usize];
+						out[o + 3] = pal16[(((b0 >> 4) & 1) | (((b1 >> 4) & 1) << 1) | (((b2 >> 4) & 1) << 2) | (((b3 >> 4) & 1) << 3)) as usize];
+						out[o + 4] = pal16[(((b0 >> 3) & 1) | (((b1 >> 3) & 1) << 1) | (((b2 >> 3) & 1) << 2) | (((b3 >> 3) & 1) << 3)) as usize];
+						out[o + 5] = pal16[(((b0 >> 2) & 1) | (((b1 >> 2) & 1) << 1) | (((b2 >> 2) & 1) << 2) | (((b3 >> 2) & 1) << 3)) as usize];
+						out[o + 6] = pal16[(((b0 >> 1) & 1) | (((b1 >> 1) & 1) << 1) | (((b2 >> 1) & 1) << 2) | (((b3 >> 1) & 1) << 3)) as usize];
+						out[o + 7] = pal16[((b0 & 1) | ((b1 & 1) << 1) | ((b2 & 1) << 2) | ((b3 & 1) << 3)) as usize];
+						o += 8;
+					} else {
+						for i in (x & 7)..last {
+							let s = 7 - i;
+							let c = ((b0 >> s) & 1) | (((b1 >> s) & 1) << 1) | (((b2 >> s) & 1) << 2) | (((b3 >> s) & 1) << 3);
+							out[o] = pal16[c as usize];
+							o += 1;
+						}
 					}
 					x = bx * 8 + last;
 				}
@@ -1883,25 +1905,50 @@ impl Vga {
 			let bg = t.pal16[(if t.blink_enabled { (attr >> 4) & 0x07 } else { attr >> 4 }) as usize];
 			let gfg = if blinks && !t.blink_on { bg } else { fg };
 			let cursor = cell == t.cur_cell && gy >= t.cur_start && gy <= t.cur_end;
-			let bits = if t.use_plane2 {
-				let glyph = (if attr & 0x08 != 0 { t.map_base_a } else { t.map_base_b }) + (ch << 5);
-				self.planes[2][(glyph + gy) & 0xFFFF]
-			} else {
-				font[(ch << font_shift) + gy]
-			};
 			let dup9 = t.cw == 9 && t.lge && (0xC0..=0xDF).contains(&ch);
 			let last = t.cw.min(end - col * t.cw);
-			for p in (x - col * t.cw)..last {
-				out[o] = if cursor {
-					fg
-				} else if p < 8 {
-					if bits & (0x80 >> p) != 0 { gfg } else { bg }
-				} else if dup9 && bits & 1 != 0 {
-					gfg
+			if x == col * t.cw && last == t.cw {
+				if cursor {
+					out[o..o + t.cw].fill(fg);
 				} else {
-					bg
+					let bits = if t.use_plane2 {
+						let glyph = (if attr & 0x08 != 0 { t.map_base_a } else { t.map_base_b }) + (ch << 5);
+						self.planes[2][(glyph + gy) & 0xFFFF]
+					} else {
+						font[(ch << font_shift) + gy]
+					};
+					out[o] = if bits & 0x80 != 0 { gfg } else { bg };
+					out[o + 1] = if bits & 0x40 != 0 { gfg } else { bg };
+					out[o + 2] = if bits & 0x20 != 0 { gfg } else { bg };
+					out[o + 3] = if bits & 0x10 != 0 { gfg } else { bg };
+					out[o + 4] = if bits & 0x08 != 0 { gfg } else { bg };
+					out[o + 5] = if bits & 0x04 != 0 { gfg } else { bg };
+					out[o + 6] = if bits & 0x02 != 0 { gfg } else { bg };
+					out[o + 7] = if bits & 0x01 != 0 { gfg } else { bg };
+					if t.cw == 9 {
+						out[o + 8] = if dup9 && bits & 1 != 0 { gfg } else { bg };
+					}
+				}
+				o += t.cw;
+			} else {
+				let bits = if t.use_plane2 {
+					let glyph = (if attr & 0x08 != 0 { t.map_base_a } else { t.map_base_b }) + (ch << 5);
+					self.planes[2][(glyph + gy) & 0xFFFF]
+				} else {
+					font[(ch << font_shift) + gy]
 				};
-				o += 1;
+				for p in (x - col * t.cw)..last {
+					out[o] = if cursor {
+						fg
+					} else if p < 8 {
+						if bits & (0x80 >> p) != 0 { gfg } else { bg }
+					} else if dup9 && bits & 1 != 0 {
+						gfg
+					} else {
+						bg
+					};
+					o += 1;
+				}
 			}
 			x = col * t.cw + last;
 		}
@@ -1947,6 +1994,7 @@ impl Vga {
 		self.status_toggle = num(v, "statusToggle") as u8 & 3;
 		self.blink_tick = num(v, "blinkTick");
 		self.dac_dirty = true;
+		self.dac32_dirty = true;
 		self.dirty = true;
 		self.full_dirty = true;
 		// vga.ts reads the BDA cursor baseline from the restored RAM here

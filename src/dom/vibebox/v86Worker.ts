@@ -1,4 +1,4 @@
-// The v86 Worker: runs libv86.js + v86.wasm (or the v64 build) completely off the page thread.
+// The v86 Worker: runs libv86.js + v86.wasm (v86, v86_64, or v64) completely off the page thread.
 //
 // v86 normally draws into a DOM screen_container. Here it gets none, so it builds its headless
 // text-only screen adapter; this file replaces that adapter's methods in place, which is the object
@@ -10,6 +10,8 @@
 import { V86VextBlockBuffer } from './v86Vext';
 import {
 	V86_FORWARDED_EVENTS,
+	isValidV86StateBuffer,
+	type V86Backend,
 	type V86WorkerMethod,
 	type V86WorkerOptions,
 	type V86WorkerRequest,
@@ -47,9 +49,13 @@ function post(message: V86WorkerResponse, transfer: Transferable[] = []): void {
 	scope.postMessage(message, transfer);
 }
 
-async function loadLibrary(url: string, backend: 'v86' | 'v64'): Promise<new (options: V86WorkerOptions) => WorkerEmulator> {
+let loadedLibUrl: string | null = null;
+let loadedLibCtor: (new (options: V86WorkerOptions) => WorkerEmulator) | null = null;
+
+async function loadLibrary(url: string, backend: V86Backend): Promise<new (options: V86WorkerOptions) => WorkerEmulator> {
+	if (loadedLibCtor && loadedLibUrl === url) return loadedLibCtor;
 	const g = globalThis as unknown as Record<string, unknown>;
-	const existing = (backend === 'v64' ? g.V64 : undefined) ?? g.V86;
+	const existing = backend === 'v64' ? g.V64 : undefined;
 	if (typeof existing === 'function') return existing as never;
 	const res = await fetch(url);
 	if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
@@ -58,9 +64,11 @@ async function loadLibrary(url: string, backend: 'v86' | 'v64'): Promise<new (op
 	// importScripts, so evaluate it with a private module object instead.
 	const mod: { exports: Record<string, unknown> } = { exports: {} };
 	new Function('module', 'exports', source)(mod, mod.exports);
-	const ctor = (backend === 'v64' ? mod.exports.V64 : undefined) ?? mod.exports.V86 ?? mod.exports.V64;
+	const ctor = backend === 'v64' ? (mod.exports.V64 ?? mod.exports.V86) : mod.exports.V86;
 	if (typeof ctor !== 'function') throw new Error(`${url} loaded without exposing a constructor`);
-	return ctor as never;
+	loadedLibUrl = url;
+	loadedLibCtor = ctor as never;
+	return loadedLibCtor;
 }
 
 function hydrateDrive(drive: unknown): unknown {
@@ -128,6 +136,10 @@ function installScreen(e: WorkerEmulator): void {
 		textDirty = true;
 	};
 	s.clear_screen = (): void => {
+		cells.fill(0);
+		textDirty = true;
+	};
+	s.clear_text_state = (): void => {
 		cells.fill(0);
 		textDirty = true;
 	};
@@ -216,6 +228,25 @@ async function call(method: V86WorkerMethod, args: unknown[]): Promise<unknown> 
 		}
 		case 'save_state':
 			return await fn('save_state')();
+		case 'restore_state': {
+			const stateBuf = args[0];
+			if (!isValidV86StateBuffer(stateBuf)) {
+				throw new Error('Invalid v86/v86_64 snapshot buffer.');
+			}
+			const result = await fn('restore_state')(stateBuf);
+			frameInFlight = false;
+			if (graphical) {
+				try {
+					e.v86?.cpu?.devices?.vga?.screen_fill_buffer?.();
+				} catch {
+					// screen pump will paint the restored frame on the next tick
+				}
+			} else {
+				textDirty = true;
+				flushText();
+			}
+			return result;
+		}
 		case 'set_volume': {
 			const sp = e.speaker_adapter as { mixer?: { set_volume?: (v: number) => void } } | undefined;
 			sp?.mixer?.set_volume?.(Number(args[0]));

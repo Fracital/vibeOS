@@ -309,15 +309,21 @@ fn dismiss_balloons(e: &mut dyn Engine, w: u32, h: u32) {
 	step_ms(e, DISMISS_SETTLE_MS);
 }
 
-fn dest_path_for(preset: &Preset, out_dir: Option<&Path>) -> PathBuf {
+fn is_remote_state(state: &str) -> bool {
+	state.starts_with("http://") || state.starts_with("https://")
+}
+
+fn dest_path_for(preset: &Preset, out_dir: Option<&Path>) -> Result<PathBuf, String> {
 	if let Some(dir) = out_dir {
-		return dir.join(format!("{}.vds.br", preset.name));
+		return Ok(dir.join(format!("{}.vds.br", preset.name)));
 	}
-	let root = crate::repo_root();
-	if !preset.state.is_empty() && !preset.state.starts_with("http://") && !preset.state.starts_with("https://") {
-		return root.join(preset.state);
+	if preset.state.is_empty() || is_remote_state(preset.state) {
+		return Err(format!(
+			"preset '{}' uses a remote state URL ({}); pass --out-dir DIR to write an updated .vds.br locally",
+			preset.name, preset.state
+		));
 	}
-	root.join("public/vibedos-states").join(format!("{}.vds.br", preset.name))
+	Ok(crate::repo_root().join(preset.state))
 }
 
 fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -356,6 +362,11 @@ fn resnap_one(preset: &Preset, opts: &ResnapOpts) -> ResnapRow {
 	};
 
 	let res = (|| -> Result<(), String> {
+		let dest = if opts.dry_run {
+			None
+		} else {
+			Some(dest_path_for(preset, opts.out_dir.as_deref())?)
+		};
 		let run_opts = crate::parse_run(&[preset.name.to_string()])?;
 		if let Some(local_src) = crate::snapcache::find_local_snapshot(&run_opts.snapshot) {
 			row.old_bytes = std::fs::metadata(&local_src).ok().map(|m| m.len());
@@ -393,13 +404,12 @@ fn resnap_one(preset: &Preset, opts: &ResnapOpts) -> ResnapRow {
 		let compressed = compress_brotli(&saved, BROTLI_QUALITY)?;
 		row.new_bytes = Some(compressed.len() as u64);
 
-		if opts.dry_run {
+		let Some(dest) = dest else {
 			row.status = VerifyStatus::DryRun;
 			return Ok(());
-		}
+		};
 
 		// 5. Write atomically (<dest>.tmp -> <dest>).
-		let dest = dest_path_for(preset, opts.out_dir.as_deref());
 		write_atomic(&dest, &compressed)?;
 
 		// 6. Verify by reloading the newly written .vds.br into a fresh Rust engine.
@@ -429,11 +439,16 @@ fn resnap_one(preset: &Preset, opts: &ResnapOpts) -> ResnapRow {
 	row
 }
 
-fn select_presets(target: &str) -> Result<Vec<&'static Preset>, String> {
+fn select_presets(target: &str, opts: &ResnapOpts) -> Result<Vec<&'static Preset>, String> {
 	if target == "all" {
+		let allow_remote = opts.dry_run || opts.out_dir.is_some();
 		let list: Vec<&'static Preset> = PRESETS
 			.iter()
-			.filter(|p| !p.state.is_empty() && crate::snapcache::find_local_snapshot(p.state).is_some())
+			.filter(|p| {
+				!p.state.is_empty()
+					&& (allow_remote || !is_remote_state(p.state))
+					&& crate::snapcache::find_local_snapshot(p.state).is_some()
+			})
 			.collect();
 		if list.is_empty() {
 			return Err("no local preset snapshots found for 'all'".into());
@@ -474,7 +489,7 @@ pub fn cmd_resnap(args: &[String]) -> Result<(), String> {
 		println!("{RESNAP_USAGE}");
 		return Ok(());
 	}
-	let presets = select_presets(&opts.target)?;
+	let presets = select_presets(&opts.target, &opts)?;
 	let mut rows = Vec::with_capacity(presets.len());
 	let mut failures = 0usize;
 	for preset in presets {
@@ -580,5 +595,24 @@ mod tests {
 		assert!(compressed.len() < payload.len(), "expected brotli to compress structured data");
 		let roundtrip = decompress_brotli(&compressed).unwrap();
 		assert_eq!(roundtrip, payload);
+	}
+
+	#[test]
+	fn remote_presets_require_out_dir_and_never_pollute_public_dir() {
+		let tiny7 = PRESETS.iter().find(|p| p.name == "tiny7").unwrap();
+		let err = dest_path_for(tiny7, None).unwrap_err();
+		assert!(err.contains("--out-dir"), "unexpected error: {err}");
+
+		let custom = dest_path_for(tiny7, Some(Path::new("/tmp/resnap-out"))).unwrap();
+		assert_eq!(custom, PathBuf::from("/tmp/resnap-out/tiny7.vds.br"));
+
+		let winxp = PRESETS.iter().find(|p| p.name == "winxp").unwrap();
+		let local = dest_path_for(winxp, None).unwrap();
+		assert!(local.ends_with("public/vibedos-states/winxp.vds.br"));
+
+		let mut opts = ResnapOpts::default();
+		opts.target = "all".into();
+		let repo_only = select_presets("all", &opts).unwrap();
+		assert!(repo_only.iter().all(|p| !is_remote_state(p.state)));
 	}
 }

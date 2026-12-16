@@ -3,6 +3,20 @@
 
 import { V86VextBlockBuffer } from './v86Vext';
 
+export type V86Backend = 'v86' | 'v86_64' | 'v64';
+
+const V86_STATE_MAGIC_I32 = -2039052682; // 0x86767376
+const V86_STATE_VERSION = 6;
+const ZSTD_MAGIC_U32 = 0xfd2fb528;
+
+/** Checks whether `buf` has a valid uncompressed v86 state header or zstd frame header. */
+export function isValidV86StateBuffer(buf: unknown): buf is ArrayBuffer {
+	if (!(buf instanceof ArrayBuffer) || buf.byteLength < 4) return false;
+	const view = new DataView(buf);
+	if (view.getUint32(0, true) === ZSTD_MAGIC_U32) return true;
+	return buf.byteLength >= 16 && view.getInt32(0, true) === V86_STATE_MAGIC_I32 && view.getInt32(4, true) === V86_STATE_VERSION;
+}
+
 export interface V86WorkerVextDisk {
 	__vext: true;
 	url: string;
@@ -13,7 +27,7 @@ export interface V86WorkerVextDisk {
 export type V86WorkerOptions = Record<string, unknown>;
 
 export type V86WorkerRequest =
-	| { type: 'init'; id: number; libUrl: string; backend: 'v86' | 'v64'; options: V86WorkerOptions }
+	| { type: 'init'; id: number; libUrl: string; backend: V86Backend; options: V86WorkerOptions }
 	| { type: 'call'; id: number; method: V86WorkerMethod; args: unknown[] }
 	| { type: 'scancodes'; codes: number[] }
 	| { type: 'bus'; event: string; data: unknown }

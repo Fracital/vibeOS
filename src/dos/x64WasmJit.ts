@@ -532,6 +532,7 @@ interface SharedCompiledX64Module {
 	useTailCall: boolean;
 	targetRip: bigint;
 	fallthroughRip: bigint;
+	exportName: string;
 	mod: WebAssembly.Module;
 }
 
@@ -692,6 +693,14 @@ export class X64JitCoherencyDomain {
 		return undefined;
 	}
 
+	getCodePageBits(): Uint32Array {
+		return this.codePageBits;
+	}
+
+	getMemberCount(): number {
+		return this.members.size;
+	}
+
 	storeSharedModule(entry: SharedCompiledX64Module, expectedEpoch: number): void {
 		if (this.smcEpoch !== expectedEpoch) return;
 		if (this.sharedModuleCount >= MAX_CACHE_BLOCKS) {
@@ -841,6 +850,16 @@ class WasmByteBuf {
 		this.buf.set(src.subarray(0, srcLen), this.length);
 		this.length += srcLen;
 	}
+}
+
+function u32LebLength(val: number): number {
+	let v = val >>> 0;
+	let n = 0;
+	do {
+		v >>>= 7;
+		n++;
+	} while (v !== 0);
+	return n;
 }
 
 function pushU32Leb(out: number[] | WasmByteBuf, val: number): void {
@@ -2470,11 +2489,12 @@ class X64WasmEmitter {
 	}
 }
 
+const wasmPrefixCache = new Map<string, Uint8Array>();
 const wasmHeaderCache = new Map<string, Uint8Array>();
 
-function getWasmModuleHeader(memPages: number, sharedMem: boolean, useTailCall: boolean): Uint8Array {
+function getWasmModulePrefix(memPages: number, sharedMem: boolean, useTailCall: boolean): Uint8Array {
 	const cacheKey = `${memPages}:${sharedMem ? 1 : 0}:${useTailCall ? 1 : 0}`;
-	const cached = wasmHeaderCache.get(cacheKey);
+	const cached = wasmPrefixCache.get(cacheKey);
 	if (cached) return cached;
 
 	const out: number[] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
@@ -2537,6 +2557,19 @@ function getWasmModuleHeader(memPages: number, sharedMem: boolean, useTailCall: 
 		impSec.push(0x00, typeIdx);
 	}
 	pushSection(out, 2, impSec);
+
+	const prefix = new Uint8Array(out);
+	wasmPrefixCache.set(cacheKey, prefix);
+	return prefix;
+}
+
+function getWasmModuleHeader(memPages: number, sharedMem: boolean, useTailCall: boolean): Uint8Array {
+	const cacheKey = `${memPages}:${sharedMem ? 1 : 0}:${useTailCall ? 1 : 0}`;
+	const cached = wasmHeaderCache.get(cacheKey);
+	if (cached) return cached;
+
+	const prefix = getWasmModulePrefix(memPages, sharedMem, useTailCall);
+	const out: number[] = Array.from(prefix);
 
 	// Function section (id=3): 1 function of type 0
 	pushSection(out, 3, [1, 0]);
@@ -2623,6 +2656,77 @@ function buildX64WasmModuleBytes(bodyCode: WasmByteBuf, memPages: number, shared
 	out.set(bodyCode.buf.subarray(0, bodyLen), p);
 	out[p + bodyLen] = WASM.END;
 	return out;
+}
+
+// Build a batched WASM module exporting `f0`..`f(N-1)` of type `(maxInstrs: i32, prevExec: i32) -> i32`.
+function buildBatchedX64WasmModuleBytes(
+	bodies: readonly { wasmCode: Uint8Array }[],
+	memPages: number,
+	sharedMem = false,
+	useTailCall = false,
+): Uint8Array {
+	const count = blocksLen(bodies);
+	const prefix = getWasmModulePrefix(memPages, sharedMem, useTailCall);
+	const localsHdr = HAS_WASM_SIMD ? LOCALS_HEADER_SIMD : LOCALS_HEADER_BASE;
+	const localsLen = localsHdr.length;
+
+	// Function section (id=3): `count` functions, all of type 0.
+	const funcSecPayload: number[] = [];
+	pushU32Leb(funcSecPayload, count);
+	for (let i = 0; i < count; i++) funcSecPayload.push(0);
+	const funcSec: number[] = [];
+	pushSection(funcSec, 3, funcSecPayload);
+
+	// Export section (id=7): export "f0" -> 10, "f1" -> 11, ...
+	const expSecPayload: number[] = [];
+	pushU32Leb(expSecPayload, count);
+	for (let i = 0; i < count; i++) {
+		pushAscii(expSecPayload, `f${i}`);
+		expSecPayload.push(0x00);
+		pushU32Leb(expSecPayload, 10 + i);
+	}
+	const expSec: number[] = [];
+	pushSection(expSec, 7, expSecPayload);
+
+	// Code section (id=10) exact length.
+	let codePayloadLen = u32LebLength(count);
+	for (let i = 0; i < count; i++) {
+		const bodyLen = localsLen + bodies[i].wasmCode.length + 1;
+		codePayloadLen += u32LebLength(bodyLen) + bodyLen;
+	}
+	const codeSecLen = 1 + u32LebLength(codePayloadLen) + codePayloadLen;
+
+	const totalLen = prefix.length + funcSec.length + expSec.length + codeSecLen;
+	const out = new Uint8Array(totalLen);
+	let p = 0;
+	out.set(prefix, p); p += prefix.length;
+	for (let i = 0; i < funcSec.length; i++) out[p++] = funcSec[i];
+	for (let i = 0; i < expSec.length; i++) out[p++] = expSec[i];
+
+	out[p++] = 10; // Code section id
+	const secLenBytes: number[] = [];
+	pushU32Leb(secLenBytes, codePayloadLen);
+	for (let i = 0; i < secLenBytes.length; i++) out[p++] = secLenBytes[i];
+	const countBytes: number[] = [];
+	pushU32Leb(countBytes, count);
+	for (let i = 0; i < countBytes.length; i++) out[p++] = countBytes[i];
+
+	const fnLenBytes: number[] = [];
+	for (let i = 0; i < count; i++) {
+		const wc = bodies[i].wasmCode;
+		const fnBodyLen = localsLen + wc.length + 1;
+		fnLenBytes.length = 0;
+		pushU32Leb(fnLenBytes, fnBodyLen);
+		for (let j = 0; j < fnLenBytes.length; j++) out[p++] = fnLenBytes[j];
+		out.set(localsHdr, p); p += localsLen;
+		out.set(wc, p); p += wc.length;
+		out[p++] = WASM.END;
+	}
+	return out;
+}
+
+function blocksLen<T>(arr: readonly T[]): number {
+	return arr.length;
 }
 
 export interface X64WasmMemoryHost {
@@ -2778,16 +2882,55 @@ export interface X64WasmJitStats {
 	smcInvalidations: number;
 }
 
+interface X64BlockMeta {
+	endRip: bigint;
+	secondPhysPage: bigint;
+	byteLen: number;
+	instrCount: number;
+	isSelfLoop: boolean;
+	usesXmm: boolean;
+	usesYmm: boolean;
+	usesAvx: boolean;
+	targetRip: bigint;
+	fallthroughRip: bigint;
+}
+
+interface EmittedX64Block extends X64BlockMeta {
+	startRip: bigint;
+	physStart: bigint;
+	physStartNum: number;
+	physPage: bigint;
+	paddrNum: number;
+	fastSlot: number;
+	isUser: boolean;
+	codeSnapshot: Uint8Array;
+	wasmCode: Uint8Array;
+}
+
+interface WarmCompileCandidate {
+	startRip: bigint;
+	paddrNum: number;
+	physPageNum: number;
+	fastSlot: number;
+}
+
 export class X64WasmJit {
 	enabled = true;
 	asyncCompile = false;
 	hotThreshold = 160;
+	warmThreshold = 128;
 	maxCompileMsPerBurst = 8;
 	private burstCompileMs = 0;
 	private readonly pendingCompilesK = new Set<number>();
 	private readonly pendingCompilesU = new Set<number>();
+	private readonly warmQueueK: WarmCompileCandidate[] = [];
+	private readonly warmQueueU: WarmCompileCandidate[] = [];
+	private readonly warmQueuedK = new Set<number>();
+	private readonly warmQueuedU = new Set<number>();
 	private readonly bodyEmitter = new X64WasmEmitter();
 	private readonly fullEmitter = new X64WasmEmitter();
+	private readonly sharedKernelInsts = new WeakMap<WebAssembly.Module, WebAssembly.Instance>();
+	private readonly sharedUserInsts = new WeakMap<WebAssembly.Module, WebAssembly.Instance>();
 
 	private readonly engine: X64Engine;
 	private readonly wasmMem: WebAssembly.Memory;
@@ -2889,6 +3032,23 @@ export class X64WasmJit {
 		rep: 0,
 		lock: false,
 	};
+	private readonly jitModRm: X64ModRm = {
+		mod: 0,
+		reg: 0,
+		rm: 0,
+		isMem: false,
+		ripRel: false,
+		hasSib: false,
+		sibScale: 0,
+		sibIndex: -1,
+		sibBase: -1,
+		disp: 0,
+	};
+	private readonly tmpWin = { firstPageBytes: 0, maxBytes: 0, secondPhysPage: -1n };
+
+	getCodePageBits(): Uint32Array {
+		return this.coherency.getCodePageBits();
+	}
 
 	get hasCompiledCode(): boolean {
 		return this.coherency.hasCompiledCode;
@@ -2906,6 +3066,7 @@ export class X64WasmJit {
 		this.coherency.unregister(this);
 		this.coherency = domain;
 		this.coherency.register(this);
+		this.engine.jitCodeBits = domain.getCodePageBits();
 		for (const page of this.jitCodePages) {
 			this.coherency.markCodePage(page);
 		}
@@ -3152,6 +3313,10 @@ export class X64WasmJit {
 			this.uncompilableU.clear();
 			this.pendingCompilesK.clear();
 			this.pendingCompilesU.clear();
+			this.warmQueueK.length = 0;
+			this.warmQueueU.length = 0;
+			this.warmQueuedK.clear();
+			this.warmQueuedU.clear();
 			this.hitTags.fill(0);
 			this.hitCounts.fill(0);
 			this.slotKnown.fill(0);
@@ -3212,6 +3377,10 @@ export class X64WasmJit {
 			this.coherency.unmarkCodePage(page);
 		}
 		this.dispatchIdx.fill(0);
+		this.warmQueueK.length = 0;
+		this.warmQueueU.length = 0;
+		this.warmQueuedK.clear();
+		this.warmQueuedU.clear();
 		this.coldSkipRem = 0;
 		this.smcInvalidatedInRun = true;
 		this.stats.smcInvalidations++;
@@ -3284,17 +3453,23 @@ export class X64WasmJit {
 
 		const translateReadFastNum = (lo: number, hi: number): number => {
 			const uLo = lo >>> 0;
+			const uHi = hi >>> 0;
 			const off = uLo & 0xFFF;
 			const pageLo = uLo & ~0xFFF;
 			const slot = (uLo >>> 12) & 0x7FF;
-			if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqR) === reqR) {
-				return jsPhysNum[slot] + off;
+			const f = jsFlags[slot];
+			if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (f & reqR) === reqR) {
+				const physPageNum = jsPhysNum[slot];
+				if (this.inlineMem) {
+					this.populateTlbSlotNum(uLo, uHi, physPageNum, cpl, (f & X64_TLB_WRITE) !== 0);
+				}
+				return physPageNum + off;
 			}
-			const uHi = hi >>> 0;
 			const p = eng.mmu.translateNum(uLo, uHi, 0, cpl);
 			const physPageNum = p - off;
-			fillJsTlbNum(uLo, uHi, physPageNum, false);
-			this.populateTlbSlotNum(uLo, uHi, physPageNum, cpl, false);
+			const writable = eng.mmu.lastTranslateWritable;
+			fillJsTlbNum(uLo, uHi, physPageNum, writable);
+			this.populateTlbSlotNum(uLo, uHi, physPageNum, cpl, writable);
 			return p;
 		};
 
@@ -3411,7 +3586,11 @@ export class X64WasmJit {
 					const pageLo = lo & ~0xFFF;
 					const slot = (lo >>> 12) & 0x7FF;
 					if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
-						const p = jsPhysNum[slot] + (lo & 0xFFF);
+						const physPageNum = jsPhysNum[slot];
+						if (this.inlineMem) {
+							this.populateTlbSlotNum(lo >>> 0, hi >>> 0, physPageNum, cpl, true);
+						}
+						const p = physPageNum + (lo & 0xFFF);
 						if (ramU8 !== null && p >= 0 && p < ramSize && (p < 0xA0000 || p >= 0x100000)) {
 							ramU8[p] = v & 0xFF;
 						} else {
@@ -3427,7 +3606,11 @@ export class X64WasmJit {
 						const pageLo = lo & ~0xFFF;
 						const slot = (lo >>> 12) & 0x7FF;
 						if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
-							const p = jsPhysNum[slot] + off;
+							const physPageNum = jsPhysNum[slot];
+							if (this.inlineMem) {
+								this.populateTlbSlotNum(lo >>> 0, hi >>> 0, physPageNum, cpl, true);
+							}
+							const p = physPageNum + off;
 							if (ramView !== null && p >= 0 && p + 2 <= ramSize && (p + 2 <= 0xA0000 || p >= 0x100000)) {
 								ramView.setUint16(p, v & 0xFFFF, true);
 							} else {
@@ -3446,7 +3629,11 @@ export class X64WasmJit {
 						const pageLo = lo & ~0xFFF;
 						const slot = (lo >>> 12) & 0x7FF;
 						if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
-							const p = jsPhysNum[slot] + off;
+							const physPageNum = jsPhysNum[slot];
+							if (this.inlineMem) {
+								this.populateTlbSlotNum(lo >>> 0, hi >>> 0, physPageNum, cpl, true);
+							}
+							const p = physPageNum + off;
 							if (ramView !== null && p >= 0 && p + 4 <= ramSize && (p + 4 <= 0xA0000 || p >= 0x100000)) {
 								ramView.setUint32(p, v >>> 0, true);
 							} else {
@@ -3465,7 +3652,11 @@ export class X64WasmJit {
 						const pageLo = lo & ~0xFFF;
 						const slot = (lo >>> 12) & 0x7FF;
 						if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
-							const p = jsPhysNum[slot] + off;
+							const physPageNum = jsPhysNum[slot];
+							if (this.inlineMem) {
+								this.populateTlbSlotNum(lo >>> 0, hi >>> 0, physPageNum, cpl, true);
+							}
+							const p = physPageNum + off;
 							if (ramView !== null && p >= 0 && p + 8 <= ramSize && (p + 8 <= 0xA0000 || p >= 0x100000)) {
 								ramView.setUint32(p, this.stateU32[memIdx], true);
 								ramView.setUint32(p + 4, this.stateU32[memIdx + 1], true);
@@ -3891,7 +4082,7 @@ export class X64WasmJit {
 		}
 		if (!block) {
 			if (this.hotThreshold <= 1) return 0;
-			const coldLimit = maxInstrs < 256 ? maxInstrs : 256;
+			const coldLimit = maxInstrs < 1024 ? maxInstrs : 1024;
 			coldExecuted = eng.stepColdBurst(coldLimit, isUser);
 			block = eng.coldBurstNextBlock;
 			if (!block || coldExecuted >= maxInstrs) {
@@ -3906,40 +4097,7 @@ export class X64WasmJit {
 
 		// CR0.EM=0, CR0.TS=0 and CR4.OSFXSR=1; otherwise blocks that touch XMM run in the
 		// interpreter, which raises the #UD or #NM. AVX also requires CR4.OSXSAVE=1 and XCR0[2:1]=3.
-		const cr0Lo = eng.cr0U32[0];
-		const cr4Lo = eng.cr4U32[0];
-		const sseAllowed = (cr0Lo & 0x0C) === 0 && (cr4Lo & 0x200) !== 0;
-		const avxAllowed = (cr0Lo & 0x08) === 0 && (cr4Lo & 0x40000) !== 0 && (eng.xcr0U32[0] & 6) === 6;
-		if (avxAllowed !== this.lastAvxAllowed) {
-			this.dispatchIdx.fill(0);
-			this.lastAvxAllowed = avxAllowed;
-		}
-		if (block.usesAvx && !avxAllowed) return coldExecuted;
-		const useTailCall = this.funcTable !== null;
-		this.burstXmmSynced = false;
-		this.burstYmmSynced = false;
-		this.stateU32[STATE_OFF.YMM_ZERO_MASK >>> 2] = 0;
-		if (block.usesXmm) {
-			if (!this.syncXmmToWasm(sseAllowed)) return coldExecuted;
-		} else {
-			// Skip the 256-byte XMM copy when the entry block does not touch XMM;
-			// any tail-called XMM block checks XMM_SYNCED and returns to JS to sync lazily.
-			this.stateU32[STATE_OFF.XMM_SYNCED >>> 2] = 0;
-		}
-		if (block.usesYmm) {
-			if (!this.syncYmmToWasm(sseAllowed, avxAllowed)) return coldExecuted;
-		} else {
-			this.stateU32[STATE_OFF.YMM_SYNCED >>> 2] = 0;
-		}
-
-		// Load CPU state into shared WASM linear memory once for the whole burst.
 		const s32 = this.stateU32;
-		this.stateRegsU32.set(eng.regsU32);
-		const origGsLo = eng.msr.gsBaseU32[0];
-		const origGsHi = eng.msr.gsBaseU32[1];
-		const origKgsLo = eng.msr.kernelGsBaseU32[0];
-		const origKgsHi = eng.msr.kernelGsBaseU32[1];
-		const origCr8 = eng.cr8U32[0] & 0xF;
 		const ripIdx = STATE_OFF.RIP >>> 2;
 		const rflagsIdx = STATE_OFF.RFLAGS >>> 2;
 		const fsIdx = STATE_OFF.FS_BASE >>> 2;
@@ -3947,165 +4105,220 @@ export class X64WasmJit {
 		const kgsIdx = STATE_OFF.KERNEL_GS_BASE >>> 2;
 		const tscIdx = STATE_OFF.TSC >>> 2;
 		const tscAuxIdx = STATE_OFF.TSC_AUX >>> 2;
-		const tscLo = eng.tscU32[0];
-		const tscHi = eng.tscU32[1];
-		s32[ripIdx] = entryRipLo;
-		s32[ripIdx + 1] = entryRipHi;
-		s32[rflagsIdx] = eng.rflagsU32[0];
-		s32[rflagsIdx + 1] = eng.rflagsU32[1];
-		s32[fsIdx] = eng.msr.fsBaseU32[0];
-		s32[fsIdx + 1] = eng.msr.fsBaseU32[1];
-		s32[gsIdx] = origGsLo;
-		s32[gsIdx + 1] = origGsHi;
-		s32[kgsIdx] = origKgsLo;
-		s32[kgsIdx + 1] = origKgsHi;
-		s32[STATE_OFF.CR8 >>> 2] = origCr8;
-		s32[(STATE_OFF.CR8 >>> 2) + 1] = 0;
-		s32[tscIdx] = tscLo;
-		s32[tscIdx + 1] = tscHi;
-		s32[tscAuxIdx] = eng.msr.tscAuxU32[0];
-		s32[tscAuxIdx + 1] = eng.msr.tscAuxU32[1];
 		const cr32 = this.crStateU32;
-		cr32[0] = cr0Lo;
-		cr32[1] = eng.cr0U32[1];
-		const origCr2Lo = eng.cr2U32[0];
-		const origCr2Hi = eng.cr2U32[1];
-		cr32[2] = origCr2Lo;
-		cr32[3] = origCr2Hi;
-		cr32[4] = eng.cr3U32[0];
-		cr32[5] = eng.cr3U32[1];
-		cr32[6] = cr4Lo;
-		cr32[7] = eng.cr4U32[1];
-		this.sregSelU16[0] = eng.es & 0xFFFF;
-		this.sregSelU16[1] = eng.cs & 0xFFFF;
-		this.sregSelU16[2] = eng.ss & 0xFFFF;
-		this.sregSelU16[3] = eng.ds & 0xFFFF;
-		this.sregSelU16[4] = eng.fs & 0xFFFF;
-		this.sregSelU16[5] = eng.gs & 0xFFFF;
-		s32[STATE_OFF.MXCSR >>> 2] = eng.mxcsr >>> 0;
-		s32[STATE_OFF.EXECUTED >>> 2] = 0;
-
+		const useTailCall = this.funcTable !== null;
 		const expectGen = (this.execTlbCurGen << 1) | (isUser ? 1 : 0);
 
-		let totalExecuted = 0;
 		let remaining = maxInstrs - coldExecuted;
-
 		while (block !== null && remaining > 0) {
-			if (totalExecuted > 0 && block.instrCount > remaining) break;
-			if (block.usesAvx && !avxAllowed) break;
-			if (block.usesXmm && !this.syncXmmToWasm(sseAllowed)) break;
-			if (block.usesYmm && !this.syncYmmToWasm(sseAllowed, avxAllowed)) break;
-			if (useTailCall) {
-				const parentPageLo = block.startLo & ~0xFFF;
-				const parentPageHi = block.startHi | 0;
-				this.insertDispatchEntry(block, isUser, sseAllowed, avxAllowed);
-				// Pre-seed verified successors so return_call_indirect chains in WASM without returning to JS.
-				this.preseedDispatchSuccessor(block.nextTaken, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
-				this.preseedDispatchSuccessor(block.nextFallthrough, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
+			const cr0Lo = eng.cr0U32[0];
+			const cr4Lo = eng.cr4U32[0];
+			const sseAllowed = (cr0Lo & 0x0C) === 0 && (cr4Lo & 0x200) !== 0;
+			const avxAllowed = (cr0Lo & 0x08) === 0 && (cr4Lo & 0x40000) !== 0 && (eng.xcr0U32[0] & 6) === 6;
+			if (avxAllowed !== this.lastAvxAllowed) {
+				this.dispatchIdx.fill(0);
+				this.lastAvxAllowed = avxAllowed;
 			}
-			if (totalExecuted > 0) {
-				const curTscLo = tscLo + totalExecuted;
-				s32[tscIdx] = curTscLo >>> 0;
-				s32[tscIdx + 1] = (tscHi + Math.floor(curTscLo / 0x100000000)) >>> 0;
-			}
-			const budget = block.isSelfLoop ? Math.min(Math.max(remaining, block.instrCount), MAX_LOOP_INSTRS) : Math.max(remaining, block.instrCount);
-			this.smcInvalidatedInRun = false;
-
-			let ran: number;
-			try {
-				ran = block.fn(budget, 0) >>> 0;
-			} catch (err) {
-				if (err === SMC_BAILOUT) {
-					// Intra-block SMC: store already committed; resume cleanly at nextRip.
-					const done = totalExecuted + (s32[STATE_OFF.EXECUTED >>> 2] >>> 0) + 1;
-					this.commitBurstExit(done, STATE_OFF.SMC_NEXT_RIP >>> 2, origGsLo, origGsHi, origKgsLo, origKgsHi, origCr8, origCr2Lo, origCr2Hi, tscLo, tscHi);
-					return coldExecuted + done;
-				}
-				if (err instanceof Error && err.name === 'X64Fault') {
-					// Roll back CPU state from the spill emitted before the faulting helper call.
-					const done = totalExecuted + (s32[STATE_OFF.EXECUTED >>> 2] >>> 0);
-					this.commitBurstExit(done, ripIdx, origGsLo, origGsHi, origKgsLo, origKgsHi, origCr8, origCr2Lo, origCr2Hi, tscLo, tscHi);
-					// Let interpreter execute the faulting instruction cleanly to deliver IDT / CR2.
-					return coldExecuted + done;
-				}
-				throw err;
-			}
-
-			if (ran === 0) break;
-			totalExecuted += ran;
-			remaining -= ran;
-			const execTick = ++this.stats.jitExecutions;
-			block.lastUsed = execTick;
-
-			if (this.smcInvalidatedInRun || remaining <= 0) break;
-			if ((s32[rflagsIdx] & 0x100) !== 0) break;
-
-			const nextLo = s32[ripIdx];
-			const nextHi = s32[ripIdx + 1];
-			const prev: CompiledX64Block = block;
-			if (prev.nextTaken !== null && prev.nextTaken.cacheGen === 0) prev.nextTaken = null;
-			if (prev.nextFallthrough !== null && prev.nextFallthrough.cacheGen === 0) prev.nextFallthrough = null;
-			let chained: CompiledX64Block | null = null;
-			if (
-				prev.nextTaken !== null &&
-				prev.nextTaken.cacheGen !== 0 &&
-				prev.nextTaken.startLo === nextLo &&
-				prev.nextTaken.startHi === nextHi &&
-				prev.nextTaken.isUser === isUser
-			) {
-				chained = prev.nextTaken;
-			} else if (
-				prev.nextFallthrough !== null &&
-				prev.nextFallthrough.cacheGen !== 0 &&
-				prev.nextFallthrough.startLo === nextLo &&
-				prev.nextFallthrough.startHi === nextHi &&
-				prev.nextFallthrough.isUser === isUser
-			) {
-				chained = prev.nextFallthrough;
-			}
-
-			// Re-verify code page translation via fast execTlb when crossing 4 KiB pages (and secondPhysPage if block spans 2 pages).
-			if (chained !== null && ((chained.startLo & ~0xFFF) !== (prev.startLo & ~0xFFF) || chained.startHi !== prev.startHi)) {
-				try {
-					const p = this.translateExecFastNum(nextLo, nextHi, isUser);
-					if ((p - (p & 0xFFF)) !== chained.physPageNum) chained = null;
-				} catch {
-					chained = null;
-				}
-			}
-			if (chained !== null && chained.secondPhysPageNum >= 0) {
-				try {
-					const n2Lo = ((chained.startLo & ~0xFFF) + 0x1000) >>> 0;
-					const n2Hi = (n2Lo === 0 ? (chained.startHi + 1) : chained.startHi) >>> 0;
-					const p2 = this.translateExecFastNum(n2Lo, n2Hi, isUser);
-					if ((p2 - (p2 & 0xFFF)) !== chained.secondPhysPageNum) chained = null;
-				} catch {
-					chained = null;
-				}
-			}
-
-			if (chained !== null) {
-				block = chained;
+			if (block.usesAvx && !avxAllowed) return coldExecuted;
+			this.burstXmmSynced = false;
+			this.burstYmmSynced = false;
+			s32[STATE_OFF.YMM_ZERO_MASK >>> 2] = 0;
+			if (block.usesXmm) {
+				if (!this.syncXmmToWasm(sseAllowed)) return coldExecuted;
 			} else {
-				block = this.lookupOrCompileNum(nextLo, nextHi, isUser);
-				if (block !== null) {
-					if (prev.hasFallthrough && nextLo === prev.fallthroughLo && nextHi === prev.fallthroughHi) {
-						prev.nextFallthrough = block;
-					} else {
-						prev.nextTaken = block;
+				// Skip the 256-byte XMM copy when the entry block does not touch XMM;
+				// any tail-called XMM block checks XMM_SYNCED and returns to JS to sync lazily.
+				s32[STATE_OFF.XMM_SYNCED >>> 2] = 0;
+			}
+			if (block.usesYmm) {
+				if (!this.syncYmmToWasm(sseAllowed, avxAllowed)) return coldExecuted;
+			} else {
+				s32[STATE_OFF.YMM_SYNCED >>> 2] = 0;
+			}
+
+			// Load CPU state into shared WASM linear memory once for the whole burst.
+			this.stateRegsU32.set(eng.regsU32);
+			const origGsLo = eng.msr.gsBaseU32[0];
+			const origGsHi = eng.msr.gsBaseU32[1];
+			const origKgsLo = eng.msr.kernelGsBaseU32[0];
+			const origKgsHi = eng.msr.kernelGsBaseU32[1];
+			const origCr8 = eng.cr8U32[0] & 0xF;
+			const tscLo = eng.tscU32[0];
+			const tscHi = eng.tscU32[1];
+			s32[ripIdx] = entryRipLo;
+			s32[ripIdx + 1] = entryRipHi;
+			s32[rflagsIdx] = eng.rflagsU32[0];
+			s32[rflagsIdx + 1] = eng.rflagsU32[1];
+			s32[fsIdx] = eng.msr.fsBaseU32[0];
+			s32[fsIdx + 1] = eng.msr.fsBaseU32[1];
+			s32[gsIdx] = origGsLo;
+			s32[gsIdx + 1] = origGsHi;
+			s32[kgsIdx] = origKgsLo;
+			s32[kgsIdx + 1] = origKgsHi;
+			s32[STATE_OFF.CR8 >>> 2] = origCr8;
+			s32[(STATE_OFF.CR8 >>> 2) + 1] = 0;
+			s32[tscIdx] = tscLo;
+			s32[tscIdx + 1] = tscHi;
+			s32[tscAuxIdx] = eng.msr.tscAuxU32[0];
+			s32[tscAuxIdx + 1] = eng.msr.tscAuxU32[1];
+			cr32[0] = cr0Lo;
+			cr32[1] = eng.cr0U32[1];
+			const origCr2Lo = eng.cr2U32[0];
+			const origCr2Hi = eng.cr2U32[1];
+			cr32[2] = origCr2Lo;
+			cr32[3] = origCr2Hi;
+			cr32[4] = eng.cr3U32[0];
+			cr32[5] = eng.cr3U32[1];
+			cr32[6] = cr4Lo;
+			cr32[7] = eng.cr4U32[1];
+			this.sregSelU16[0] = eng.es & 0xFFFF;
+			this.sregSelU16[1] = eng.cs & 0xFFFF;
+			this.sregSelU16[2] = eng.ss & 0xFFFF;
+			this.sregSelU16[3] = eng.ds & 0xFFFF;
+			this.sregSelU16[4] = eng.fs & 0xFFFF;
+			this.sregSelU16[5] = eng.gs & 0xFFFF;
+			s32[STATE_OFF.MXCSR >>> 2] = eng.mxcsr >>> 0;
+			s32[STATE_OFF.EXECUTED >>> 2] = 0;
+
+			let totalExecuted = 0;
+			while (block !== null && remaining > 0) {
+				if (totalExecuted > 0 && block.instrCount > remaining) break;
+				if (block.usesAvx && !avxAllowed) break;
+				if (block.usesXmm && !this.syncXmmToWasm(sseAllowed)) break;
+				if (block.usesYmm && !this.syncYmmToWasm(sseAllowed, avxAllowed)) break;
+				if (useTailCall) {
+					const parentPageLo = block.startLo & ~0xFFF;
+					const parentPageHi = block.startHi | 0;
+					this.insertDispatchEntry(block, isUser, sseAllowed, avxAllowed);
+					// Pre-seed verified successors so return_call_indirect chains in WASM without returning to JS.
+					this.preseedDispatchSuccessor(block.nextTaken, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
+					this.preseedDispatchSuccessor(block.nextFallthrough, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
+				}
+				if (totalExecuted > 0) {
+					const curTscLo = tscLo + totalExecuted;
+					s32[tscIdx] = curTscLo >>> 0;
+					s32[tscIdx + 1] = (tscHi + Math.floor(curTscLo / 0x100000000)) >>> 0;
+				}
+				const budget = block.isSelfLoop ? Math.min(Math.max(remaining, block.instrCount), MAX_LOOP_INSTRS) : Math.max(remaining, block.instrCount);
+				this.smcInvalidatedInRun = false;
+
+				let ran: number;
+				try {
+					ran = block.fn(budget, 0) >>> 0;
+				} catch (err) {
+					if (err === SMC_BAILOUT) {
+						// Intra-block SMC: store already committed; resume cleanly at nextRip.
+						const done = totalExecuted + (s32[STATE_OFF.EXECUTED >>> 2] >>> 0) + 1;
+						this.commitBurstExit(done, STATE_OFF.SMC_NEXT_RIP >>> 2, origGsLo, origGsHi, origKgsLo, origKgsHi, origCr8, origCr2Lo, origCr2Hi, tscLo, tscHi);
+						return coldExecuted + done;
 					}
+					if (err instanceof Error && err.name === 'X64Fault') {
+						// Roll back CPU state from the spill emitted before the faulting helper call.
+						const done = totalExecuted + (s32[STATE_OFF.EXECUTED >>> 2] >>> 0);
+						this.commitBurstExit(done, ripIdx, origGsLo, origGsHi, origKgsLo, origKgsHi, origCr8, origCr2Lo, origCr2Hi, tscLo, tscHi);
+						// Let interpreter execute the faulting instruction cleanly to deliver IDT / CR2.
+						return coldExecuted + done;
+					}
+					throw err;
+				}
+
+				if (ran === 0) break;
+				totalExecuted += ran;
+				remaining -= ran;
+				const execTick = ++this.stats.jitExecutions;
+				block.lastUsed = execTick;
+
+				if (this.smcInvalidatedInRun || remaining <= 0) break;
+				if ((s32[rflagsIdx] & 0x100) !== 0) break;
+
+				const nextLo = s32[ripIdx];
+				const nextHi = s32[ripIdx + 1];
+				const prev: CompiledX64Block = block;
+				if (prev.nextTaken !== null && prev.nextTaken.cacheGen === 0) prev.nextTaken = null;
+				if (prev.nextFallthrough !== null && prev.nextFallthrough.cacheGen === 0) prev.nextFallthrough = null;
+				let chained: CompiledX64Block | null = null;
+				if (
+					prev.nextTaken !== null &&
+					prev.nextTaken.cacheGen !== 0 &&
+					prev.nextTaken.startLo === nextLo &&
+					prev.nextTaken.startHi === nextHi &&
+					prev.nextTaken.isUser === isUser
+				) {
+					chained = prev.nextTaken;
+				} else if (
+					prev.nextFallthrough !== null &&
+					prev.nextFallthrough.cacheGen !== 0 &&
+					prev.nextFallthrough.startLo === nextLo &&
+					prev.nextFallthrough.startHi === nextHi &&
+					prev.nextFallthrough.isUser === isUser
+				) {
+					chained = prev.nextFallthrough;
+				}
+
+				// Re-verify code page translation via fast execTlb when crossing 4 KiB pages (and secondPhysPage if block spans 2 pages).
+				if (chained !== null && ((chained.startLo & ~0xFFF) !== (prev.startLo & ~0xFFF) || chained.startHi !== prev.startHi)) {
+					try {
+						const p = this.translateExecFastNum(nextLo, nextHi, isUser);
+						if ((p - (p & 0xFFF)) !== chained.physPageNum) chained = null;
+					} catch {
+						chained = null;
+					}
+				}
+				if (chained !== null && chained.secondPhysPageNum >= 0) {
+					try {
+						const n2Lo = ((chained.startLo & ~0xFFF) + 0x1000) >>> 0;
+						const n2Hi = (n2Lo === 0 ? (chained.startHi + 1) : chained.startHi) >>> 0;
+						const p2 = this.translateExecFastNum(n2Lo, n2Hi, isUser);
+						if ((p2 - (p2 & 0xFFF)) !== chained.secondPhysPageNum) chained = null;
+					} catch {
+						chained = null;
+					}
+				}
+
+				if (chained !== null) {
+					block = chained;
 				} else {
-					this.lastColdMissLo = nextLo;
-					this.lastColdMissHi = nextHi;
-					this.lastColdMissCpl = cpl;
-					this.lastColdMissGen = this.cacheGen;
+					block = this.lookupOrCompileNum(nextLo, nextHi, isUser);
+					if (block !== null) {
+						if (prev.hasFallthrough && nextLo === prev.fallthroughLo && nextHi === prev.fallthroughHi) {
+							prev.nextFallthrough = block;
+						} else {
+							prev.nextTaken = block;
+						}
+					} else {
+						this.lastColdMissLo = nextLo;
+						this.lastColdMissHi = nextHi;
+						this.lastColdMissCpl = cpl;
+						this.lastColdMissGen = this.cacheGen;
+					}
 				}
 			}
-		}
 
-		// Store CPU state back once after the entire burst.
-		this.commitBurstExit(totalExecuted, ripIdx, origGsLo, origGsHi, origKgsLo, origKgsHi, origCr8, origCr2Lo, origCr2Hi, tscLo, tscHi);
-		return coldExecuted + totalExecuted;
+			// Store CPU state back once after the WASM burst.
+			this.commitBurstExit(totalExecuted, ripIdx, origGsLo, origGsHi, origKgsLo, origKgsHi, origCr8, origCr2Lo, origCr2Hi, tscLo, tscHi);
+			coldExecuted += totalExecuted;
+			// If interrupts and TF are disabled, step cold directly and resume WASM without bouncing to Cpu16.
+			if (
+				block === null &&
+				remaining > 0 &&
+				totalExecuted > 0 &&
+				!this.smcInvalidatedInRun &&
+				this.hotThreshold > 1 &&
+				(eng.rflagsU32[0] & 0x300) === 0
+			) {
+				const c2 = eng.stepColdBurst(remaining < 1024 ? remaining : 1024, isUser);
+				coldExecuted += c2;
+				remaining -= c2;
+				block = eng.coldBurstNextBlock;
+				if (block !== null && remaining > 0 && !eng.halted && (eng.msr.eferU32[0] & 0x400) !== 0 && eng.cpl === cpl && (eng.rflagsU32[0] & 0x100) === 0) {
+					entryRipLo = eng.ripU32[0];
+					entryRipHi = eng.ripU32[1];
+					continue;
+				}
+			}
+			return coldExecuted;
+		}
+		return coldExecuted;
 	}
 
 	lookupOrCompileCold(uLo: number, uHi: number, isUser: boolean): CompiledX64Block | null {
@@ -4187,7 +4400,7 @@ export class X64WasmJit {
 			if (this.hotThreshold > 1) {
 				const pl = paddrNum >>> 0;
 				const hs = (pl ^ (pl >>> 12)) & HIT_TABLE_MASK;
-				if (this.slotKnown[hs] === 0 && !this.coherency.hasSharedPhysNum(paddrNum)) {
+				if (this.slotKnown[hs] === 0) {
 					if (this.hitTags[hs] !== pl) {
 						this.hitTags[hs] = pl;
 						this.hitCounts[hs] = 1;
@@ -4298,7 +4511,7 @@ export class X64WasmJit {
 			return null;
 		}
 
-		if (this.maxCompileMsPerBurst > 0 && this.burstCompileMs >= this.maxCompileMsPerBurst) {
+		if (this.hotThreshold > 1 && this.maxCompileMsPerBurst > 0 && this.burstCompileMs >= this.maxCompileMsPerBurst) {
 			return null;
 		}
 		this.hitCounts[hitSlot] = 0;
@@ -4306,7 +4519,7 @@ export class X64WasmJit {
 		const hasPrimary = this.blocks.has(paddrNum);
 		const key = hasPrimary ? `${isUser ? 'u' : 'k'}:${startRip.toString(16)}:${paddr.toString(16)}` : '';
 		const compileT0 = this.maxCompileMsPerBurst > 0 && typeof performance !== 'undefined' ? performance.now() : 0;
-		const compiled = this.compileBlock(key, startRip, paddr, physPage, isUser);
+		const compiled = this.compileHotWithWarmBatch(key, startRip, paddr, physPage, paddrNum, fastSlot, isUser);
 		if (compileT0 > 0) {
 			this.burstCompileMs += performance.now() - compileT0;
 		}
@@ -4315,8 +4528,344 @@ export class X64WasmJit {
 			this.slotKnown[hitSlot] = 1;
 			return null;
 		}
-		this.installCompiledBlock(compiled, paddrNum, physPage, fastSlot);
 		return compiled;
+	}
+
+	private enqueueWarmBlock(
+		uLo: number,
+		uHi: number,
+		paddrNum: number,
+		physPageNum: number,
+		fastSlot: number,
+		isUser: boolean,
+		hitSlot: number,
+	): CompiledX64Block | null {
+		const wq = isUser ? this.warmQueueU : this.warmQueueK;
+		const wSet = isUser ? this.warmQueuedU : this.warmQueuedK;
+		if (!wSet.has(paddrNum) && wq.length < 16) {
+			wSet.add(paddrNum);
+			wq.push({
+				startRip: this.joinAddr(uLo, uHi),
+				paddrNum,
+				physPageNum,
+				fastSlot,
+			});
+		}
+		if (wq.length < 8) return null;
+		if (this.hotThreshold > 1 && this.maxCompileMsPerBurst > 0 && this.burstCompileMs >= this.maxCompileMsPerBurst) {
+			return null;
+		}
+		const compileT0 = this.maxCompileMsPerBurst > 0 && typeof performance !== 'undefined' ? performance.now() : 0;
+		const compiled = this.flushWarmQueue(isUser, paddrNum);
+		if (compileT0 > 0) {
+			this.burstCompileMs += performance.now() - compileT0;
+		}
+		if (compiled === null && (isUser ? this.uncompilableU : this.uncompilableK).has(paddrNum)) {
+			this.slotKnown[hitSlot] = 1;
+		}
+		return compiled;
+	}
+
+	private flushWarmQueue(isUser: boolean, targetPaddrNum: number): CompiledX64Block | null {
+		const wq = isUser ? this.warmQueueU : this.warmQueueK;
+		const wSet = isUser ? this.warmQueuedU : this.warmQueuedK;
+		if (wq.length === 0) return null;
+		const items = wq.splice(0, wq.length);
+		wSet.clear();
+		return this.compileCandidateBatch(items, isUser, targetPaddrNum, '');
+	}
+
+	private compileHotWithWarmBatch(
+		rootKey: string,
+		rootRip: bigint,
+		rootPhysStart: bigint,
+		rootPhysPage: bigint,
+		rootPaddrNum: number,
+		rootFastSlot: number,
+		isUser: boolean,
+	): CompiledX64Block | null {
+		return this.compileSingleBlock(rootKey, rootRip, rootPhysStart, rootPhysPage, rootPaddrNum, rootFastSlot, isUser);
+	}
+
+	private compileCandidateBatch(
+		items: readonly WarmCompileCandidate[],
+		isUser: boolean,
+		targetPaddrNum: number,
+		rootKey: string,
+	): CompiledX64Block | null {
+		const useTailCall = this.funcTable !== null;
+		const imports = isUser ? this.userImports : this.kernelImports;
+		const smcEpochAtStart = this.coherency.getSmcEpoch();
+		const uncompSet = isUser ? this.uncompilableU : this.uncompilableK;
+		const batch: EmittedX64Block[] = [];
+		let targetBlock: CompiledX64Block | null = null;
+
+		for (let i = 0; i < items.length; i++) {
+			const it = items[i];
+			if (this.blocks.has(it.paddrNum)) {
+				if (it.paddrNum === targetPaddrNum) {
+					const b = this.blocks.get(it.paddrNum)!;
+					if (b.startRip === it.startRip && b.isUser === isUser) targetBlock = b;
+				}
+				continue;
+			}
+			if (uncompSet.has(it.paddrNum)) continue;
+			const physStart = BigInt(it.paddrNum);
+			const physPage = BigInt(it.physPageNum);
+			const win = this.readCodeWindow(it.startRip, physStart, isUser);
+			if (win === null) continue;
+
+			const sharedHit = this.coherency.lookupSharedModule(
+				it.paddrNum,
+				it.startRip,
+				isUser,
+				win.secondPhysPage,
+				this.memPages,
+				this.isShared,
+				this.inlineMem,
+				useTailCall,
+				this.codeBuf,
+			);
+			if (sharedHit !== undefined) {
+				try {
+					const fn = this.instantiateSharedExport(sharedHit, imports, isUser);
+					const key = it.paddrNum === targetPaddrNum ? rootKey : '';
+					const compiled = this.buildCompiledBlock(key, it.startRip, physStart, physPage, isUser, fn, sharedHit);
+					this.installCompiledBlock(compiled, it.paddrNum, physPage, it.fastSlot);
+					if (it.paddrNum === targetPaddrNum) targetBlock = compiled;
+					continue;
+				} catch {
+					// Fall through to emit.
+				}
+			}
+
+			const em = this.emitBlockBodyOnly(it.startRip, physStart, win.secondPhysPage, win.firstPageBytes, win.maxBytes, isUser, useTailCall);
+			if (em === null) {
+				uncompSet.add(it.paddrNum);
+				continue;
+			}
+			batch.push({
+				...em.meta,
+				startRip: it.startRip,
+				physStart,
+				physStartNum: it.paddrNum,
+				physPage,
+				paddrNum: it.paddrNum,
+				fastSlot: it.fastSlot,
+				isUser,
+				codeSnapshot: em.codeSnapshot,
+				wasmCode: this.fullEmitter.code.buf.slice(0, this.fullEmitter.code.length),
+			});
+		}
+
+		if (batch.length === 0) return targetBlock;
+		if (batch.length === 1) {
+			const b = batch[0];
+			const compiled = this.instantiateSingleEmitted(b, smcEpochAtStart, imports, useTailCall, b.paddrNum === targetPaddrNum ? rootKey : '');
+			return compiled !== null && b.paddrNum === targetPaddrNum ? compiled : targetBlock;
+		}
+		const installed = this.instantiateCompiledBatch(batch, isUser, smcEpochAtStart, imports, useTailCall, rootKey);
+		for (let i = 0; i < installed.length; i++) {
+			if (installed[i].physStartNum === targetPaddrNum) {
+				targetBlock = installed[i];
+				break;
+			}
+		}
+		return targetBlock;
+	}
+
+	private compileSingleBlock(
+		rootKey: string,
+		rootRip: bigint,
+		rootPhysStart: bigint,
+		rootPhysPage: bigint,
+		rootPaddrNum: number,
+		rootFastSlot: number,
+		isUser: boolean,
+	): CompiledX64Block | null {
+		const rootWin = this.readCodeWindow(rootRip, rootPhysStart, isUser);
+		if (rootWin === null) return null;
+		const useTailCall = this.funcTable !== null;
+		const imports = isUser ? this.userImports : this.kernelImports;
+		if (this.coherency.getMemberCount() > 1) {
+			const sharedHit = this.coherency.lookupSharedModule(
+				rootPaddrNum,
+				rootRip,
+				isUser,
+				rootWin.secondPhysPage,
+				this.memPages,
+				this.isShared,
+				this.inlineMem,
+				useTailCall,
+				this.codeBuf,
+			);
+			if (sharedHit !== undefined) {
+				try {
+					const fn = this.instantiateSharedExport(sharedHit, imports, isUser);
+					const compiled = this.buildCompiledBlock(rootKey, rootRip, rootPhysStart, rootPhysPage, isUser, fn, sharedHit);
+					this.installCompiledBlock(compiled, rootPaddrNum, rootPhysPage, rootFastSlot);
+					return compiled;
+				} catch {
+					// Fall through to emit.
+				}
+			}
+		}
+		const smcEpochAtStart = this.coherency.getSmcEpoch();
+		const em = this.emitBlockBodyOnly(rootRip, rootPhysStart, rootWin.secondPhysPage, rootWin.firstPageBytes, rootWin.maxBytes, isUser, useTailCall);
+		if (em === null) return null;
+		try {
+			const bytes = buildX64WasmModuleBytes(this.fullEmitter.code, this.memPages, this.isShared, useTailCall);
+			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
+			if (this.coherency.getMemberCount() > 1) {
+				this.coherency.storeSharedModule(
+					{
+						physStart: rootPhysStart,
+						physStartNum: rootPaddrNum,
+						physPage: rootPhysPage,
+						secondPhysPage: em.meta.secondPhysPage,
+						byteLen: em.meta.byteLen,
+						codeBytes: em.codeSnapshot,
+						startRip: rootRip,
+						endRip: em.meta.endRip,
+						instrCount: em.meta.instrCount,
+						isSelfLoop: em.meta.isSelfLoop,
+						isUser,
+						usesXmm: em.meta.usesXmm,
+						usesYmm: em.meta.usesYmm,
+						usesAvx: em.meta.usesAvx,
+						memPages: this.memPages,
+						isShared: this.isShared,
+						inlineMem: this.inlineMem,
+						useTailCall,
+						targetRip: em.meta.targetRip,
+						fallthroughRip: em.meta.fallthroughRip,
+						exportName: 'run',
+						mod,
+					},
+					smcEpochAtStart,
+				);
+			}
+			const inst = new WebAssembly.Instance(mod, imports);
+			const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
+			const compiled = this.buildCompiledBlock(rootKey, rootRip, rootPhysStart, rootPhysPage, isUser, fn, em.meta);
+			this.installCompiledBlock(compiled, rootPaddrNum, rootPhysPage, rootFastSlot);
+			return compiled;
+		} catch {
+			return null;
+		}
+	}
+
+	private instantiateSingleEmitted(
+		b: EmittedX64Block,
+		smcEpochAtStart: number,
+		imports: WebAssembly.Imports,
+		useTailCall: boolean,
+		key: string,
+	): CompiledX64Block | null {
+		try {
+			const singleBytes = buildX64WasmModuleBytes(
+				{ buf: b.wasmCode, length: b.wasmCode.length } as unknown as WasmByteBuf,
+				this.memPages,
+				this.isShared,
+				useTailCall,
+			);
+			const mod = new WebAssembly.Module(singleBytes as unknown as BufferSource);
+			this.coherency.storeSharedModule(
+				{
+					physStart: b.physStart,
+					physStartNum: b.physStartNum,
+					physPage: b.physPage,
+					secondPhysPage: b.secondPhysPage,
+					byteLen: b.byteLen,
+					codeBytes: b.codeSnapshot,
+					startRip: b.startRip,
+					endRip: b.endRip,
+					instrCount: b.instrCount,
+					isSelfLoop: b.isSelfLoop,
+					isUser: b.isUser,
+					usesXmm: b.usesXmm,
+					usesYmm: b.usesYmm,
+					usesAvx: b.usesAvx,
+					memPages: this.memPages,
+					isShared: this.isShared,
+					inlineMem: this.inlineMem,
+					useTailCall,
+					targetRip: b.targetRip,
+					fallthroughRip: b.fallthroughRip,
+					exportName: 'run',
+					mod,
+				},
+				smcEpochAtStart,
+			);
+			const inst = new WebAssembly.Instance(mod, imports);
+			const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
+			const compiled = this.buildCompiledBlock(key, b.startRip, b.physStart, b.physPage, b.isUser, fn, b);
+			this.installCompiledBlock(compiled, b.paddrNum, b.physPage, b.fastSlot);
+			return compiled;
+		} catch {
+			return null;
+		}
+	}
+
+	/** Precompile reachable hot-path blocks starting at current RIP in batched WASM modules. */
+	aotCompileReachable(opts?: { maxBlocks?: number; maxTimeMs?: number }): number {
+		if (!this.enabled || this.asyncCompile) return 0;
+		const eng = this.engine;
+		if (eng.halted || (eng.msr.eferU32[0] & 0x400) === 0) return 0;
+		const cpl = eng.cpl;
+		if (cpl !== 0 && cpl !== 3) return 0;
+		this.checkMmuSync(false);
+		const isUser = cpl === 3;
+		const maxBlocks = opts?.maxBlocks ?? 64;
+		const maxTimeMs = opts?.maxTimeMs ?? 10;
+		const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+		const rootLo = eng.ripU32[0];
+		const rootHi = eng.ripU32[1];
+		const visited = new Set<number>();
+		const queue: bigint[] = [this.joinAddr(rootLo, rootHi)];
+		let compiledTotal = 0;
+
+		while (queue.length > 0 && compiledTotal < maxBlocks) {
+			if (maxTimeMs > 0 && compiledTotal > 0 && typeof performance !== 'undefined' && (performance.now() - t0) >= maxTimeMs) {
+				break;
+			}
+			const rip = queue.shift()!;
+			const lo = Number(BigInt.asUintN(32, rip));
+			const hi = Number(BigInt.asUintN(32, rip >> 32n));
+			let paddrNum: number;
+			try {
+				paddrNum = this.translateExecFastNum(lo, hi, isUser);
+			} catch {
+				continue;
+			}
+			if (visited.has(paddrNum)) continue;
+			visited.add(paddrNum);
+			if (this.blocks.has(paddrNum)) {
+				const existing = this.blocks.get(paddrNum)!;
+				if (existing.targetRip >= 0n) queue.push(existing.targetRip);
+				if (existing.fallthroughRip >= 0n) queue.push(existing.fallthroughRip);
+				continue;
+			}
+			const uncompSet = isUser ? this.uncompilableU : this.uncompilableK;
+			if (uncompSet.has(paddrNum)) continue;
+			const physPageNum = paddrNum - (lo & 0xFFF);
+			const fastSlot = (lo ^ (lo >>> 16)) & FAST_BLOCK_MASK;
+			const batchCap = Math.min(16, maxBlocks - compiledTotal);
+			const installed = this.compileBatchInto(
+				'',
+				rip,
+				BigInt(paddrNum),
+				BigInt(physPageNum),
+				paddrNum,
+				fastSlot,
+				isUser,
+				batchCap,
+				visited,
+				queue,
+			);
+			compiledTotal += installed;
+		}
+		return compiledTotal;
 	}
 
 	private installCompiledBlock(
@@ -4427,73 +4976,8 @@ export class X64WasmJit {
 		const physStartNum = Number(physStart);
 		const buildBlock = (
 			fn: (maxInstrs: number, prevExec: number) => number,
-			meta: {
-				endRip: bigint;
-				secondPhysPage: bigint;
-				byteLen: number;
-				instrCount: number;
-				isSelfLoop: boolean;
-				usesXmm: boolean;
-				usesYmm: boolean;
-				usesAvx: boolean;
-				targetRip: bigint;
-				fallthroughRip: bigint;
-			},
-		): CompiledX64Block => {
-			let tableIdx = 0;
-			if (this.funcTable !== null) {
-				const recycled = this.freeTableSlots.pop();
-				if (recycled !== undefined) {
-					tableIdx = recycled;
-				} else if (this.nextTableIdx < FUNC_TABLE_MAX) {
-					if (this.nextTableIdx >= this.funcTable.length) {
-						const growBy = Math.min(4096, FUNC_TABLE_MAX - this.funcTable.length);
-						if (growBy > 0) this.funcTable.grow(growBy);
-					}
-					if (this.nextTableIdx < this.funcTable.length) {
-						tableIdx = this.nextTableIdx++;
-					}
-				}
-				if (tableIdx > 0) {
-					this.funcTable.set(tableIdx, fn);
-				}
-			}
-			const hasFallthrough = meta.fallthroughRip >= 0n;
-			return {
-				key,
-				startRip,
-				startLo: startLo32 >>> 0,
-				startHi: startHi32 >>> 0,
-				startVpn: startRip >> 12n,
-				dispatchSlot: (startLo32 ^ (startLo32 >>> 11)) & DISPATCH_MASK,
-				execSlot: (startLo32 >>> 12) & EXEC_TLB_MASK,
-				endRip: meta.endRip,
-				physPage,
-				physPageNum,
-				secondPhysPage: meta.secondPhysPage,
-				secondPhysPageNum: meta.secondPhysPage < 0n ? -1 : Number(meta.secondPhysPage),
-				physStart,
-				physStartNum,
-				physEnd: physStart + BigInt(meta.byteLen),
-				instrCount: meta.instrCount,
-				isSelfLoop: meta.isSelfLoop,
-				isUser,
-				usesXmm: meta.usesXmm,
-				usesYmm: meta.usesYmm,
-				usesAvx: meta.usesAvx,
-				cacheGen: this.cacheGen,
-				lastUsed: this.stats.jitExecutions,
-				targetRip: meta.targetRip,
-				fallthroughRip: meta.fallthroughRip,
-				hasFallthrough,
-				fallthroughLo: hasFallthrough ? Number(BigInt.asUintN(32, meta.fallthroughRip)) : 0,
-				fallthroughHi: hasFallthrough ? Number(BigInt.asUintN(32, meta.fallthroughRip >> 32n)) : 0,
-				nextTaken: null,
-				nextFallthrough: null,
-				tableIdx,
-				fn,
-			};
-		};
+			meta: X64BlockMeta,
+		): CompiledX64Block => this.buildCompiledBlock(key, startRip, physStart, physPage, isUser, fn, meta);
 
 		const sharedHit = this.coherency.lookupSharedModule(
 			physStartNum,
@@ -4508,8 +4992,7 @@ export class X64WasmJit {
 		);
 		if (sharedHit !== undefined) {
 			try {
-				const inst = new WebAssembly.Instance(sharedHit.mod, imports);
-				const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
+				const fn = this.instantiateSharedExport(sharedHit, imports, isUser);
 				return buildBlock(fn, sharedHit);
 			} catch {
 				// Fall through to full recompile if instantiation failed.
@@ -4517,6 +5000,451 @@ export class X64WasmJit {
 		}
 
 		const smcEpochAtStart = this.coherency.getSmcEpoch();
+		const emitted = this.emitBlockBodyOnly(startRip, physStart, secondPhysPage, firstPageBytes, maxBytes, isUser, useTailCall);
+		if (emitted === null) return null;
+		const { meta, codeSnapshot } = emitted;
+
+		try {
+			const bytes = buildX64WasmModuleBytes(this.fullEmitter.code, this.memPages, this.isShared, useTailCall);
+			if (asyncInstall) {
+				const pendingSet = asyncInstall.isUser ? this.pendingCompilesU : this.pendingCompilesK;
+				pendingSet.add(asyncInstall.paddrNum);
+				WebAssembly.instantiate(bytes as unknown as BufferSource, imports)
+					.then((res) => {
+						pendingSet.delete(asyncInstall.paddrNum);
+						this.coherency.storeSharedModule(
+							{
+								physStart,
+								physStartNum,
+								physPage,
+								secondPhysPage,
+								byteLen: meta.byteLen,
+								codeBytes: codeSnapshot,
+								startRip,
+								endRip: meta.endRip,
+								instrCount: meta.instrCount,
+								isSelfLoop: meta.isSelfLoop,
+								isUser,
+								usesXmm: meta.usesXmm,
+								usesYmm: meta.usesYmm,
+								usesAvx: meta.usesAvx,
+								memPages: this.memPages,
+								isShared: this.isShared,
+								inlineMem: this.inlineMem,
+								useTailCall,
+								targetRip: meta.targetRip,
+								fallthroughRip: meta.fallthroughRip,
+								exportName: 'run',
+								mod: res.module,
+							},
+							smcEpochAtStart,
+						);
+						if (
+							!this.enabled ||
+							this.cacheGen !== asyncInstall.gen ||
+							this.stats.smcInvalidations !== asyncInstall.smcVer
+						) {
+							return;
+						}
+						const fn = res.instance.exports.run as (maxInstrs: number, prevExec: number) => number;
+						const compiled = buildBlock(fn, meta);
+						this.installCompiledBlock(compiled, asyncInstall.paddrNum, asyncInstall.physPage, asyncInstall.fastSlot);
+					})
+					.catch(() => {
+						pendingSet.delete(asyncInstall.paddrNum);
+					});
+				return null;
+			}
+			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
+			this.coherency.storeSharedModule(
+				{
+					physStart,
+					physStartNum,
+					physPage,
+					secondPhysPage,
+					byteLen: meta.byteLen,
+					codeBytes: codeSnapshot,
+					startRip,
+					endRip: meta.endRip,
+					instrCount: meta.instrCount,
+					isSelfLoop: meta.isSelfLoop,
+					isUser,
+					usesXmm: meta.usesXmm,
+					usesYmm: meta.usesYmm,
+					usesAvx: meta.usesAvx,
+					memPages: this.memPages,
+					isShared: this.isShared,
+					inlineMem: this.inlineMem,
+					useTailCall,
+					targetRip: meta.targetRip,
+					fallthroughRip: meta.fallthroughRip,
+					exportName: 'run',
+					mod,
+				},
+				smcEpochAtStart,
+			);
+			const inst = new WebAssembly.Instance(mod, imports);
+			const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
+			return buildBlock(fn, meta);
+		} catch {
+			return null;
+		}
+	}
+
+	private buildCompiledBlock(
+		key: string,
+		startRip: bigint,
+		physStart: bigint,
+		physPage: bigint,
+		isUser: boolean,
+		fn: (maxInstrs: number, prevExec: number) => number,
+		meta: X64BlockMeta,
+	): CompiledX64Block {
+		const startLo32 = Number(BigInt.asUintN(32, startRip));
+		const startHi32 = Number(BigInt.asUintN(32, startRip >> 32n));
+		const physPageNum = Number(physPage);
+		const physStartNum = Number(physStart);
+		let tableIdx = 0;
+		if (this.funcTable !== null) {
+			const recycled = this.freeTableSlots.pop();
+			if (recycled !== undefined) {
+				tableIdx = recycled;
+			} else if (this.nextTableIdx < FUNC_TABLE_MAX) {
+				if (this.nextTableIdx >= this.funcTable.length) {
+					const growBy = Math.min(4096, FUNC_TABLE_MAX - this.funcTable.length);
+					if (growBy > 0) this.funcTable.grow(growBy);
+				}
+				if (this.nextTableIdx < this.funcTable.length) {
+					tableIdx = this.nextTableIdx++;
+				}
+			}
+			if (tableIdx > 0) {
+				this.funcTable.set(tableIdx, fn);
+			}
+		}
+		const hasFallthrough = meta.fallthroughRip >= 0n;
+		return {
+			key,
+			startRip,
+			startLo: startLo32 >>> 0,
+			startHi: startHi32 >>> 0,
+			startVpn: startRip >> 12n,
+			dispatchSlot: (startLo32 ^ (startLo32 >>> 11)) & DISPATCH_MASK,
+			execSlot: (startLo32 >>> 12) & EXEC_TLB_MASK,
+			endRip: meta.endRip,
+			physPage,
+			physPageNum,
+			secondPhysPage: meta.secondPhysPage,
+			secondPhysPageNum: meta.secondPhysPage < 0n ? -1 : Number(meta.secondPhysPage),
+			physStart,
+			physStartNum,
+			physEnd: physStart + BigInt(meta.byteLen),
+			instrCount: meta.instrCount,
+			isSelfLoop: meta.isSelfLoop,
+			isUser,
+			usesXmm: meta.usesXmm,
+			usesYmm: meta.usesYmm,
+			usesAvx: meta.usesAvx,
+			cacheGen: this.cacheGen,
+			lastUsed: this.stats.jitExecutions,
+			targetRip: meta.targetRip,
+			fallthroughRip: meta.fallthroughRip,
+			hasFallthrough,
+			fallthroughLo: hasFallthrough ? Number(BigInt.asUintN(32, meta.fallthroughRip)) : 0,
+			fallthroughHi: hasFallthrough ? Number(BigInt.asUintN(32, meta.fallthroughRip >> 32n)) : 0,
+			nextTaken: null,
+			nextFallthrough: null,
+			tableIdx,
+			fn,
+		};
+	}
+
+	private instantiateSharedExport(
+		sharedHit: SharedCompiledX64Module,
+		imports: WebAssembly.Imports,
+		isUser: boolean,
+	): (maxInstrs: number, prevExec: number) => number {
+		const cache = isUser ? this.sharedUserInsts : this.sharedKernelInsts;
+		let inst = cache.get(sharedHit.mod);
+		if (inst === undefined) {
+			inst = new WebAssembly.Instance(sharedHit.mod, imports);
+			cache.set(sharedHit.mod, inst);
+		}
+		return inst.exports[sharedHit.exportName] as (maxInstrs: number, prevExec: number) => number;
+	}
+
+	private readCodeWindow(startRip: bigint, physStart: bigint, isUser: boolean): { firstPageBytes: number; maxBytes: number; secondPhysPage: bigint } | null {
+		const pageOff = Number(startRip & 0xFFFn);
+		const firstPageBytes = Math.min(0x1000 - pageOff, 512);
+		let maxBytes = firstPageBytes;
+		let secondPhysPage = -1n;
+		if (firstPageBytes < 512) {
+			const nextPageVaddr = ((startRip & ~0xFFFn) + 0x1000n) & MASK64;
+			try {
+				const p2 = this.engine.mmu.translate(nextPageVaddr, 'exec', isUser ? 3 : 0);
+				secondPhysPage = p2 & ~0xFFFn;
+				maxBytes = 512;
+			} catch {
+				// Second page not mapped; stay within first page.
+			}
+		}
+		if (maxBytes <= 0) return null;
+
+		const codeBuf = this.codeBuf;
+		const ramU8 = this.ramU8;
+		const p1Num = Number(physStart);
+		if (ramU8 !== null && p1Num >= 0 && p1Num + firstPageBytes <= this.ramSize && (p1Num + firstPageBytes <= 0xA0000 || p1Num >= 0x100000)) {
+			codeBuf.set(ramU8.subarray(p1Num, p1Num + firstPageBytes), 0);
+		} else {
+			for (let i = 0; i < firstPageBytes; i++) {
+				codeBuf[i] = this.engine.phys.readU8(physStart + BigInt(i));
+			}
+		}
+		if (secondPhysPage >= 0n) {
+			const secondBytes = maxBytes - firstPageBytes;
+			const p2Num = Number(secondPhysPage);
+			if (ramU8 !== null && p2Num >= 0 && p2Num + secondBytes <= this.ramSize && (p2Num + secondBytes <= 0xA0000 || p2Num >= 0x100000)) {
+				codeBuf.set(ramU8.subarray(p2Num, p2Num + secondBytes), firstPageBytes);
+			} else {
+				for (let i = 0; i < secondBytes; i++) {
+					codeBuf[firstPageBytes + i] = this.engine.phys.readU8(secondPhysPage + BigInt(i));
+				}
+			}
+		}
+		const win = this.tmpWin;
+		win.firstPageBytes = firstPageBytes;
+		win.maxBytes = maxBytes;
+		win.secondPhysPage = secondPhysPage;
+		return win;
+	}
+
+	private compileBatchInto(
+		rootKey: string,
+		rootRip: bigint,
+		rootPhysStart: bigint,
+		rootPhysPage: bigint,
+		rootPaddrNum: number,
+		rootFastSlot: number,
+		isUser: boolean,
+		maxBatch: number,
+		visited: Set<number>,
+		outerQueue: bigint[],
+	): number {
+		const useTailCall = this.funcTable !== null;
+		const imports = isUser ? this.userImports : this.kernelImports;
+		const smcEpochAtStart = this.coherency.getSmcEpoch();
+		const uncompSet = isUser ? this.uncompilableU : this.uncompilableK;
+
+		const batch: EmittedX64Block[] = [];
+		const localQueue: { rip: bigint; paddrNum: number; physStart: bigint; physPage: bigint; fastSlot: number }[] = [{
+			rip: rootRip,
+			paddrNum: rootPaddrNum,
+			physStart: rootPhysStart,
+			physPage: rootPhysPage,
+			fastSlot: rootFastSlot,
+		}];
+		let totalWasmBytes = 0;
+
+		while (localQueue.length > 0 && batch.length < maxBatch && totalWasmBytes < 16384) {
+			const item = localQueue.shift()!;
+			const win = this.readCodeWindow(item.rip, item.physStart, isUser);
+			if (win === null) continue;
+			const em = this.emitBlockBodyOnly(item.rip, item.physStart, win.secondPhysPage, win.firstPageBytes, win.maxBytes, isUser, useTailCall);
+			if (em === null) {
+				uncompSet.add(item.paddrNum);
+				continue;
+			}
+			const wLen = this.fullEmitter.code.length;
+			batch.push({
+				...em.meta,
+				startRip: item.rip,
+				physStart: item.physStart,
+				physStartNum: item.paddrNum,
+				physPage: item.physPage,
+				paddrNum: item.paddrNum,
+				fastSlot: item.fastSlot,
+				isUser,
+				codeSnapshot: em.codeSnapshot,
+				wasmCode: this.fullEmitter.code.buf.slice(0, wLen),
+			});
+			totalWasmBytes += wLen;
+
+			for (const succ of [em.meta.targetRip, em.meta.fallthroughRip]) {
+				if (succ < 0n) continue;
+				const sLo = Number(BigInt.asUintN(32, succ));
+				const sHi = Number(BigInt.asUintN(32, succ >> 32n));
+				let sp: number;
+				try {
+					sp = this.translateExecFastNum(sLo, sHi, isUser);
+				} catch {
+					continue;
+				}
+				if (visited.has(sp)) continue;
+				visited.add(sp);
+				if (this.blocks.has(sp) || uncompSet.has(sp)) continue;
+				if (batch.length + localQueue.length < maxBatch) {
+					const pp = sp - (sLo & 0xFFF);
+					localQueue.push({
+						rip: succ,
+						paddrNum: sp,
+						physStart: BigInt(sp),
+						physPage: BigInt(pp),
+						fastSlot: (sLo ^ (sLo >>> 16)) & FAST_BLOCK_MASK,
+					});
+				} else {
+					outerQueue.push(succ);
+				}
+			}
+		}
+
+		if (batch.length === 0) return 0;
+		const installed = this.instantiateCompiledBatch(batch, isUser, smcEpochAtStart, imports, useTailCall, rootKey);
+		for (let i = 0; i < installed.length; i++) {
+			const b = installed[i];
+			if (b.targetRip >= 0n) outerQueue.push(b.targetRip);
+			if (b.fallthroughRip >= 0n) outerQueue.push(b.fallthroughRip);
+		}
+		return installed.length;
+	}
+
+	private instantiateCompiledBatch(
+		batch: readonly EmittedX64Block[],
+		isUser: boolean,
+		smcEpochAtStart: number,
+		imports: WebAssembly.Imports,
+		useTailCall: boolean,
+		rootKey: string,
+	): CompiledX64Block[] {
+		try {
+			const bytes = buildBatchedX64WasmModuleBytes(batch, this.memPages, this.isShared, useTailCall);
+			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
+			const inst = new WebAssembly.Instance(mod, imports);
+			const isSmp = this.coherency.getMemberCount() > 1;
+			if (isSmp) {
+				const cache = isUser ? this.sharedUserInsts : this.sharedKernelInsts;
+				cache.set(mod, inst);
+			}
+			const exportsObj = inst.exports as Record<string, (maxInstrs: number, prevExec: number) => number>;
+			const out: CompiledX64Block[] = new Array(batch.length);
+			for (let i = 0; i < batch.length; i++) {
+				const b = batch[i];
+				const exportName = `f${i}`;
+				const fn = exportsObj[exportName];
+				if (isSmp) {
+					this.coherency.storeSharedModule(
+						{
+							physStart: b.physStart,
+							physStartNum: b.physStartNum,
+							physPage: b.physPage,
+							secondPhysPage: b.secondPhysPage,
+							byteLen: b.byteLen,
+							codeBytes: b.codeSnapshot,
+							startRip: b.startRip,
+							endRip: b.endRip,
+							instrCount: b.instrCount,
+							isSelfLoop: b.isSelfLoop,
+							isUser,
+							usesXmm: b.usesXmm,
+							usesYmm: b.usesYmm,
+							usesAvx: b.usesAvx,
+							memPages: this.memPages,
+							isShared: this.isShared,
+							inlineMem: this.inlineMem,
+							useTailCall,
+							targetRip: b.targetRip,
+							fallthroughRip: b.fallthroughRip,
+							exportName,
+							mod,
+						},
+						smcEpochAtStart,
+					);
+				}
+				const key = i === 0 ? rootKey : '';
+				const compiled = this.buildCompiledBlock(key, b.startRip, b.physStart, b.physPage, isUser, fn, b);
+				this.installCompiledBlock(compiled, b.paddrNum, b.physPage, b.fastSlot);
+				out[i] = compiled;
+			}
+			// Link intra-batch successors so preseedDispatchSuccessor activates tail-calls immediately.
+			const byRip = new Map<bigint, CompiledX64Block>();
+			for (let i = 0; i < out.length; i++) byRip.set(out[i].startRip, out[i]);
+			for (let i = 0; i < out.length; i++) {
+				const blk = out[i];
+				if (blk.targetRip >= 0n) {
+					const t = byRip.get(blk.targetRip);
+					if (t !== undefined) blk.nextTaken = t;
+				}
+				if (blk.hasFallthrough) {
+					const f = byRip.get(blk.fallthroughRip);
+					if (f !== undefined) blk.nextFallthrough = f;
+				}
+			}
+			return out;
+		} catch {
+			// Fallback to per-block compilation if any single block in the batch fails validation.
+			const out: CompiledX64Block[] = [];
+			for (let i = 0; i < batch.length; i++) {
+				const b = batch[i];
+				try {
+					const singleBytes = buildX64WasmModuleBytes(
+						{ buf: b.wasmCode, length: b.wasmCode.length } as unknown as WasmByteBuf,
+						this.memPages,
+						this.isShared,
+						useTailCall,
+					);
+					const mod = new WebAssembly.Module(singleBytes as unknown as BufferSource);
+					if (this.coherency.getMemberCount() > 1) {
+						this.coherency.storeSharedModule(
+							{
+								physStart: b.physStart,
+								physStartNum: b.physStartNum,
+								physPage: b.physPage,
+								secondPhysPage: b.secondPhysPage,
+								byteLen: b.byteLen,
+								codeBytes: b.codeSnapshot,
+								startRip: b.startRip,
+								endRip: b.endRip,
+								instrCount: b.instrCount,
+								isSelfLoop: b.isSelfLoop,
+								isUser,
+								usesXmm: b.usesXmm,
+								usesYmm: b.usesYmm,
+								usesAvx: b.usesAvx,
+								memPages: this.memPages,
+								isShared: this.isShared,
+								inlineMem: this.inlineMem,
+								useTailCall,
+								targetRip: b.targetRip,
+								fallthroughRip: b.fallthroughRip,
+								exportName: 'run',
+								mod,
+							},
+							smcEpochAtStart,
+						);
+					}
+					const inst = new WebAssembly.Instance(mod, imports);
+					const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
+					const key = i === 0 ? rootKey : '';
+					const compiled = this.buildCompiledBlock(key, b.startRip, b.physStart, b.physPage, isUser, fn, b);
+					this.installCompiledBlock(compiled, b.paddrNum, b.physPage, b.fastSlot);
+					out.push(compiled);
+				} catch {
+					// Skip invalid single block.
+				}
+			}
+			return out;
+		}
+	}
+
+	private emitBlockBodyOnly(
+		startRip: bigint,
+		physStart: bigint,
+		secondPhysPage: bigint,
+		firstPageBytes: number,
+		maxBytes: number,
+		isUser: boolean,
+		useTailCall: boolean,
+	): { meta: X64BlockMeta; codeSnapshot: Uint8Array } | null {
+		const codeBuf = this.codeBuf;
 		const body = this.bodyEmitter;
 		body.reset(0, false);
 		let cursor = 0;
@@ -4562,13 +5490,30 @@ export class X64WasmJit {
 			const reg = ((b >> 3) & 7) | (p.rexR ? 8 : 0);
 			const rmLow = b & 7;
 			const rm = rmLow | (p.rexB ? 8 : 0);
+			const m = this.jitModRm;
+			m.mod = mod;
+			m.reg = reg;
+			m.rm = rm;
 			if (mod === 3) {
-				return { mod, reg, rm, isMem: false, ripRel: false, hasSib: false, sibScale: 0, sibIndex: -1, sibBase: -1, disp: 0 };
+				m.isMem = false;
+				m.ripRel = false;
+				m.hasSib = false;
+				m.sibScale = 0;
+				m.sibIndex = -1;
+				m.sibBase = -1;
+				m.disp = 0;
+				return m;
 			}
 			if (mod === 0 && rmLow === 5) {
 				if (cursor + 4 > maxBytes) return null;
-				const disp = readS32();
-				return { mod, reg, rm, isMem: true, ripRel: true, hasSib: false, sibScale: 0, sibIndex: -1, sibBase: -1, disp };
+				m.isMem = true;
+				m.ripRel = true;
+				m.hasSib = false;
+				m.sibScale = 0;
+				m.sibIndex = -1;
+				m.sibBase = -1;
+				m.disp = readS32();
+				return m;
 			}
 			let hasSib = false;
 			let sibScale = 0;
@@ -4599,7 +5544,14 @@ export class X64WasmJit {
 				if (cursor + 4 > maxBytes) return null;
 				disp = readS32();
 			}
-			return { mod, reg, rm, isMem: true, ripRel: false, hasSib, sibScale, sibIndex, sibBase, disp };
+			m.isMem = true;
+			m.ripRel = false;
+			m.hasSib = hasSib;
+			m.sibScale = sibScale;
+			m.sibIndex = sibIndex;
+			m.sibBase = sibBase;
+			m.disp = disp;
+			return m;
 		};
 
 		const opSize = (p: X64Prefixes): 2 | 4 | 8 => (p.rexW ? 8 : (p.op16 ? 2 : 4));
@@ -9236,9 +10188,8 @@ export class X64WasmJit {
 		}
 		full.localGet(LOC.ITERS);
 
-		try {
-			const bytes = buildX64WasmModuleBytes(full.code, this.memPages, this.isShared, useTailCall);
-			const meta = {
+		return {
+			meta: {
 				endRip,
 				secondPhysPage,
 				byteLen: cursor,
@@ -9249,88 +10200,8 @@ export class X64WasmJit {
 				usesAvx,
 				targetRip: blockTargetRip,
 				fallthroughRip: blockFallthroughRip,
-			};
-			const codeSnapshot = codeBuf.slice(0, cursor);
-			if (asyncInstall) {
-				const pendingSet = asyncInstall.isUser ? this.pendingCompilesU : this.pendingCompilesK;
-				pendingSet.add(asyncInstall.paddrNum);
-				WebAssembly.instantiate(bytes as unknown as BufferSource, imports)
-					.then((res) => {
-						pendingSet.delete(asyncInstall.paddrNum);
-						this.coherency.storeSharedModule(
-							{
-								physStart,
-								physStartNum,
-								physPage,
-								secondPhysPage,
-								byteLen: meta.byteLen,
-								codeBytes: codeSnapshot,
-								startRip,
-								endRip,
-								instrCount,
-								isSelfLoop,
-								isUser,
-								usesXmm,
-								usesYmm,
-								usesAvx,
-								memPages: this.memPages,
-								isShared: this.isShared,
-								inlineMem: this.inlineMem,
-								useTailCall,
-								targetRip: blockTargetRip,
-								fallthroughRip: blockFallthroughRip,
-								mod: res.module,
-							},
-							smcEpochAtStart,
-						);
-						if (
-							!this.enabled ||
-							this.cacheGen !== asyncInstall.gen ||
-							this.stats.smcInvalidations !== asyncInstall.smcVer
-						) {
-							return;
-						}
-						const fn = res.instance.exports.run as (maxInstrs: number, prevExec: number) => number;
-						const compiled = buildBlock(fn, meta);
-						this.installCompiledBlock(compiled, asyncInstall.paddrNum, asyncInstall.physPage, asyncInstall.fastSlot);
-					})
-					.catch(() => {
-						pendingSet.delete(asyncInstall.paddrNum);
-					});
-				return null;
-			}
-			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
-			this.coherency.storeSharedModule(
-				{
-					physStart,
-					physStartNum,
-					physPage,
-					secondPhysPage,
-					byteLen: meta.byteLen,
-					codeBytes: codeSnapshot,
-					startRip,
-					endRip,
-					instrCount,
-					isSelfLoop,
-					isUser,
-					usesXmm,
-					usesYmm,
-					usesAvx,
-					memPages: this.memPages,
-					isShared: this.isShared,
-					inlineMem: this.inlineMem,
-					useTailCall,
-					targetRip: blockTargetRip,
-					fallthroughRip: blockFallthroughRip,
-					mod,
-				},
-				smcEpochAtStart,
-			);
-			const inst = new WebAssembly.Instance(mod, imports);
-			const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
-			return buildBlock(fn, meta);
-		} catch {
-			return null;
-		}
+			},
+			codeSnapshot: codeBuf.slice(0, cursor),
+		};
 	}
 }

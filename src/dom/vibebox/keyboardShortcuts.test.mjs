@@ -39,7 +39,16 @@ registerHooks({
 globalThis.window ??= globalThis;
 globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
 
-import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts.ts';
+import {
+	CTRL_ALT_DEL_BREAK_SCANCODES,
+	CTRL_ALT_DEL_MAKE_SCANCODES,
+	VmKeyboardTracker,
+	isCtrlAltDelChord,
+	isEditableOrMenuTarget,
+	sendSpacedCtrlAltDel,
+} from './keyboardShortcuts.ts';
+const { UsbHidTablet } = await import('../../dos/usbTablet.ts');
+const { VibeDosSession } = await import('./vibeDosBridge.ts');
 const {
 	winMetaShortcutScancode,
 	altSpaceShortcutScancode,
@@ -413,4 +422,120 @@ test('altSpaceShortcutScancode forwards Alt+Space PS/2 Set-1 sequence only for e
 	assert.equal(altSpaceShortcutScancode(makeKeyEvent({ code: 'Space', key: ' ', altKey: true, metaKey: true }).ev), null);
 	assert.equal(altSpaceShortcutScancode(makeKeyEvent({ code: 'Space', key: ' ', altKey: true, shiftKey: true }).ev), null);
 	assert.equal(altSpaceShortcutScancode(makeKeyEvent({ code: 'KeyA', key: 'a', altKey: true }).ev), null);
+});
+
+test('isCtrlAltDelChord and sendSpacedCtrlAltDel emit spaced PS/2 Set-1 make/hold/break without stuck modifiers', async () => {
+	assert.equal(isCtrlAltDelChord(makeKeyEvent({ code: 'Delete', key: 'Delete', ctrlKey: true, altKey: true }).ev), true);
+	assert.equal(isCtrlAltDelChord(makeKeyEvent({ code: 'Delete', key: 'Delete', ctrlKey: true, altKey: true, shiftKey: true }).ev), false);
+	assert.equal(isCtrlAltDelChord(makeKeyEvent({ code: 'Delete', key: 'Delete', ctrlKey: true, altKey: true, metaKey: true }).ev), false);
+	assert.equal(isCtrlAltDelChord(makeKeyEvent({ code: 'Delete', key: 'Delete', ctrlKey: true }).ev), false);
+	assert.equal(isCtrlAltDelChord(makeKeyEvent({ code: 'Backspace', key: 'Backspace', ctrlKey: true, altKey: true }).ev), false);
+
+	const batches = [];
+	await sendSpacedCtrlAltDel((codes) => {
+		batches.push({ codes, at: performance.now() });
+	}, 15);
+	assert.equal(batches.length, 2);
+	assert.deepEqual(batches[0].codes, [...CTRL_ALT_DEL_MAKE_SCANCODES]);
+	assert.deepEqual(batches[1].codes, [...CTRL_ALT_DEL_BREAK_SCANCODES]);
+	assert.ok(batches[1].at - batches[0].at >= 10);
+});
+
+test('UsbHidTablet leaves kbModifiers === 0 after Ctrl+Alt+Del make/break so subsequent typing is unmodified', () => {
+	const usb = new UsbHidTablet();
+	for (const sc of CTRL_ALT_DEL_MAKE_SCANCODES) {
+		usb.injectUsbKeyScancode(sc);
+	}
+	assert.deepEqual(Array.from(usb.getKeyboardReportBytes()), [0x05, 0x00, 0x4c, 0x00, 0x00, 0x00, 0x00, 0x00]);
+
+	for (const sc of CTRL_ALT_DEL_BREAK_SCANCODES) {
+		usb.injectUsbKeyScancode(sc);
+	}
+	assert.deepEqual(Array.from(usb.getKeyboardReportBytes()), [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+	assert.equal(usb.exportState().kbModifiers, 0);
+	assert.deepEqual(usb.exportState().kbPressedKeys, []);
+
+	// Typing 'A' after Ctrl+Alt+Del must have zero leftover Ctrl/Alt modifier bits.
+	usb.injectUsbKeyScancode(0x1e);
+	assert.deepEqual(Array.from(usb.getKeyboardReportBytes()), [0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
+	usb.injectUsbKeyScancode(0x9e);
+	assert.deepEqual(Array.from(usb.getKeyboardReportBytes()), [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+});
+
+test('VibeDosSession.focus and sendCtrlAltDel re-enable keyboardEnabled and restore focus away from keybar/menu', async () => {
+	const posted = [];
+	let iframeFocused = false;
+	const fakeSession = Object.create(VibeDosSession.prototype);
+	fakeSession.destroyed = false;
+	fakeSession.port = {
+		postMessage(msg) {
+			posted.push(msg);
+		},
+	};
+	fakeSession.iframe = {
+		focus() {
+			iframeFocused = true;
+		},
+	};
+	fakeSession.focused = false;
+	fakeSession.keyboardEnabled = false;
+	fakeSession.pendingBareMeta = null;
+	fakeSession.parentKeyTracker = new VmKeyboardTracker();
+	// Simulate a held ControlLeft in parent tracker before Ctrl+Alt+Del.
+	fakeSession.parentKeyTracker.handleKeyDown(makeKeyEvent({ code: 'ControlLeft', key: 'Control', ctrlKey: true }).ev);
+
+	await fakeSession.sendCtrlAltDel();
+
+	assert.equal(fakeSession.keyboardEnabled, true);
+	assert.equal(fakeSession.focused, true);
+	assert.equal(iframeFocused, true);
+	assert.equal(fakeSession.parentKeyTracker.hasHeldKeys(), false);
+	assert.deepEqual(
+		posted.filter((m) => m.type === 'scancodes' || m.type === 'send-scancodes'),
+		[
+			{ type: 'scancodes', codes: [0x9d] },
+			{ type: 'send-scancodes', codes: [...CTRL_ALT_DEL_MAKE_SCANCODES] },
+			{ type: 'send-scancodes', codes: [...CTRL_ALT_DEL_BREAK_SCANCODES] },
+		]
+	);
+	assert.ok(
+		posted.some((m) => m.type === 'set-input' && m.focused === true && m.keyboard === true),
+		'focus() must re-enable keyboard input in vibeDosHost'
+	);
+});
+
+test('isEditableOrMenuTarget treats GTK menubar/popup and soft keybar as menu/UI targets', () => {
+	class FakeTarget {
+		constructor(classes = [], role = null, parent = null) {
+			this.tagName = 'DIV';
+			this.isContentEditable = false;
+			this.classList = { contains: (c) => classes.includes(c) };
+			this.role = role;
+			this.parent = parent;
+		}
+		closest(selector) {
+			const parts = selector.split(',').map((s) => s.trim());
+			let cur = this;
+			while (cur) {
+				for (const p of parts) {
+					if (p === '[role="menu"]' && cur.role === 'menu') return cur;
+					if (p.startsWith('.') && cur.classList.contains(p.slice(1))) return cur;
+				}
+				cur = cur.parent;
+			}
+			return null;
+		}
+	}
+	const prevHtmlElem = globalThis.HTMLElement;
+	globalThis.HTMLElement = FakeTarget;
+	try {
+		const gtkMenu = new FakeTarget(['vo-gtk-menu'], 'menu');
+		const gtkMenuItem = new FakeTarget(['vo-gtk-menuitem'], null, gtkMenu);
+		const keybar = new FakeTarget(['vibebox-keybar']);
+		const keyCadBtn = new FakeTarget(['vqt-pushbutton'], null, keybar);
+		assert.equal(isEditableOrMenuTarget(gtkMenuItem), true);
+		assert.equal(isEditableOrMenuTarget(keyCadBtn), true);
+	} finally {
+		globalThis.HTMLElement = prevHtmlElem;
+	}
 });

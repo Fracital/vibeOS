@@ -315,4 +315,112 @@ mod executor_cold_fast_path {
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
 		assert_eq!(cpu.gpr[0] as u32, 0x3333_4444);
 	}
+
+	#[test]
+	fn mov_cr3_with_pge_invalidates_other_cpl_and_cr3_slots_parity() {
+		let mut m = setup_paged();
+		// Extra PML4 B at 0x10_4000 sharing PDPT 0x10_1000.
+		m.board.hw.ram[0x10_4000..0x10_4008].copy_from_slice(&0x10_1007u64.to_le_bytes());
+
+		// 0x11_0000: mov eax, [0x12_0000]; ud2
+		let load_code = [0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_0000..0x11_0000 + load_code.len()].copy_from_slice(&load_code);
+		// 0x11_2000: mov cr3, rax; ud2
+		let cr3_code = [0x0F, 0x22, 0xD8, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_2000..0x11_2000 + cr3_code.len()].copy_from_slice(&cr3_code);
+		m.board.hw.ram[0x12_0000..0x12_0004].copy_from_slice(&0x1111_2222u32.to_le_bytes());
+		m.board.hw.ram[0x13_0000..0x13_0004].copy_from_slice(&0x3333_4444u32.to_le_bytes());
+		m.board.hw.ram[0x14_0000..0x14_0004].copy_from_slice(&0x5555_6666u32.to_le_bytes());
+
+		let mut m_ref = setup_paged();
+		m_ref.board.hw.ram[0x10_4000..0x10_4008].copy_from_slice(&0x10_1007u64.to_le_bytes());
+		m_ref.board.hw.ram[0x11_0000..0x11_0000 + load_code.len()].copy_from_slice(&load_code);
+		m_ref.board.hw.ram[0x11_2000..0x11_2000 + cr3_code.len()].copy_from_slice(&cr3_code);
+		m_ref.board.hw.ram[0x12_0000..0x12_0004].copy_from_slice(&0x1111_2222u32.to_le_bytes());
+		m_ref.board.hw.ram[0x13_0000..0x13_0004].copy_from_slice(&0x3333_4444u32.to_le_bytes());
+		m_ref.board.hw.ram[0x14_0000..0x14_0004].copy_from_slice(&0x5555_6666u32.to_le_bytes());
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu_jit = Cpu::new(Mode::Bits64);
+		init_64(&mut cpu_jit, 0x11_0000);
+		let mut cpu_ref = cpu_jit.clone();
+
+		let set_cpl = |c: &mut Cpu, cpl: u8| {
+			c.sys.cpl = cpl;
+			c.sys.seg_attr[vibe_cpu::CS] = if cpl == 3 { 0xAFB } else { 0xA9B };
+			for s in [vibe_cpu::ES, vibe_cpu::SS, vibe_cpu::DS, vibe_cpu::FS, vibe_cpu::GS] {
+				c.sys.seg_attr[s] = if cpl == 3 { 0xCF3 } else { 0xC93 };
+			}
+		};
+
+		// 1) Warm CPL=3 usermode slot and CPL=0 kernel slot with CR4.PGE=1.
+		set_cpl(&mut cpu_jit, 3);
+		set_cpl(&mut cpu_ref, 3);
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), Some(1));
+		let _ = cpu_ref.run_step(&mut m_ref.board);
+		assert_eq!(cpu_jit.gpr[0] as u32, cpu_ref.gpr[0] as u32);
+		assert_eq!(cpu_jit.gpr[0] as u32, 0x1111_2222);
+
+		set_cpl(&mut cpu_jit, 0);
+		set_cpl(&mut cpu_ref, 0);
+		cpu_jit.rip = 0x11_0000;
+		cpu_ref.rip = 0x11_0000;
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), Some(1));
+		let _ = cpu_ref.run_step(&mut m_ref.board);
+		assert_eq!(cpu_jit.gpr[0] as u32, cpu_ref.gpr[0] as u32);
+
+		// 2) Kernel remaps 0x12_0000 -> 0x13_0000 and flushes TLB via MOV CR3, 0x10_0000.
+		let pte_addr = 0x10_3000 + (0x120 * 8);
+		m.board.hw.ram[pte_addr..pte_addr + 8].copy_from_slice(&(0x13_0000u64 | 0x7).to_le_bytes());
+		m_ref.board.hw.ram[pte_addr..pte_addr + 8].copy_from_slice(&(0x13_0000u64 | 0x7).to_le_bytes());
+
+		cpu_jit.rip = 0x11_2000;
+		cpu_jit.gpr[0] = 0x10_0000;
+		cpu_ref.rip = 0x11_2000;
+		cpu_ref.gpr[0] = 0x10_0000;
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), None);
+		let _ = cpu_jit.run_step(&mut m.board);
+		let _ = cpu_ref.run_step(&mut m_ref.board);
+
+		// Return to CPL=3: usermode slot must have been invalidated by MOV CR3!
+		set_cpl(&mut cpu_jit, 3);
+		set_cpl(&mut cpu_ref, 3);
+		cpu_jit.rip = 0x11_0000;
+		cpu_ref.rip = 0x11_0000;
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), Some(1));
+		let _ = cpu_ref.run_step(&mut m_ref.board);
+		assert_eq!(cpu_jit.gpr[0] as u32, cpu_ref.gpr[0] as u32);
+		assert_eq!(cpu_jit.gpr[0] as u32, 0x3333_4444);
+
+		// 3) Switch CR3 -> 0x10_4000, remap 0x12_0000 -> 0x14_0000, switch CR3 -> 0x10_0000.
+		set_cpl(&mut cpu_jit, 0);
+		set_cpl(&mut cpu_ref, 0);
+		cpu_jit.rip = 0x11_2000;
+		cpu_jit.gpr[0] = 0x10_4000;
+		cpu_ref.rip = 0x11_2000;
+		cpu_ref.gpr[0] = 0x10_4000;
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), None);
+		let _ = cpu_jit.run_step(&mut m.board);
+		let _ = cpu_ref.run_step(&mut m_ref.board);
+
+		m.board.hw.ram[pte_addr..pte_addr + 8].copy_from_slice(&(0x14_0000u64 | 0x7).to_le_bytes());
+		m_ref.board.hw.ram[pte_addr..pte_addr + 8].copy_from_slice(&(0x14_0000u64 | 0x7).to_le_bytes());
+
+		cpu_jit.rip = 0x11_2000;
+		cpu_jit.gpr[0] = 0x10_0000;
+		cpu_ref.rip = 0x11_2000;
+		cpu_ref.gpr[0] = 0x10_0000;
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), None);
+		let _ = cpu_jit.run_step(&mut m.board);
+		let _ = cpu_ref.run_step(&mut m_ref.board);
+
+		set_cpl(&mut cpu_jit, 3);
+		set_cpl(&mut cpu_ref, 3);
+		cpu_jit.rip = 0x11_0000;
+		cpu_ref.rip = 0x11_0000;
+		assert_eq!(ex.execute(&mut cpu_jit, &mut m.board, 100), Some(1));
+		let _ = cpu_ref.run_step(&mut m_ref.board);
+		assert_eq!(cpu_jit.gpr[0] as u32, cpu_ref.gpr[0] as u32);
+		assert_eq!(cpu_jit.gpr[0] as u32, 0x5555_6666);
+	}
 }

@@ -520,7 +520,7 @@ const OCR_FIRST: u32 = 32512;
 const OCR_LAST: u32 = 32672;
 const RT_CURSOR: u32 = 1;
 const CURSORF_ACON: u32 = 0x8;
-const SLICE_WORDS: usize = (4 * 1024 * 1024) >> 2;
+const SLICE_WORDS: usize = (32 * 1024 * 1024) >> 2;
 const MAX_CANDIDATES: usize = 32;
 const POS_WINDOW_WORDS: isize = 0x800 >> 2;
 const POOL_TAG_GHAB: u32 = 0x6261_6847;
@@ -839,11 +839,15 @@ pub struct ModernCursorSuppressor {
 	suppress_phase: SuppressPhase,
 	page_root: Option<PageRoot>,
 	mask_handles: HashSet<u32>,
+	mono_mask_handles: HashSet<u32>,
 	color_handles: HashSet<u32>,
 	blanked_handles: HashSet<u32>,
+	surface_pas: HashMap<u32, usize>,
+	blanked_chunk_pas: HashSet<usize>,
 	surf_scan_at: usize,
 	blanked_chunks: Vec<BlankedChunk>,
 	suppress_retries: u32,
+	win7_layout: bool,
 }
 
 impl Default for ModernCursorSuppressor {
@@ -863,11 +867,15 @@ impl Default for ModernCursorSuppressor {
 			suppress_phase: SuppressPhase::Idle,
 			page_root: None,
 			mask_handles: HashSet::new(),
+			mono_mask_handles: HashSet::new(),
 			color_handles: HashSet::new(),
 			blanked_handles: HashSet::new(),
+			surface_pas: HashMap::new(),
+			blanked_chunk_pas: HashSet::new(),
 			surf_scan_at: 0,
 			blanked_chunks: Vec::new(),
 			suppress_retries: 0,
+			win7_layout: false,
 		}
 	}
 }
@@ -901,11 +909,15 @@ impl ModernCursorSuppressor {
 		self.suppress_phase = SuppressPhase::Idle;
 		self.page_root = None;
 		self.mask_handles.clear();
+		self.mono_mask_handles.clear();
 		self.color_handles.clear();
 		self.blanked_handles.clear();
+		self.surface_pas.clear();
+		self.blanked_chunk_pas.clear();
 		self.surf_scan_at = 0;
 		self.blanked_chunks.clear();
 		self.suppress_retries = 0;
+		self.win7_layout = false;
 	}
 
 	fn add_object(&mut self, va: u32, id: u32, acon: bool) {
@@ -1152,56 +1164,161 @@ impl ModernCursorSuppressor {
 		}
 	}
 
-	fn collect_handles_from_frame(&mut self, ram: &[u8], frame_pa: usize, win7: bool) {
+	fn register_static_handles(&mut self, hbm_mask: u32, hbm_color: u32, hbm_alpha: u32, hbm_user_alpha: u32, out: &mut Vec<u32>) {
+		let has_color = is_bitmap_handle(hbm_color) || is_bitmap_handle(hbm_alpha) || is_bitmap_handle(hbm_user_alpha);
+		if is_bitmap_handle(hbm_mask) {
+			self.mask_handles.insert(hbm_mask);
+			if !has_color {
+				self.mono_mask_handles.insert(hbm_mask);
+			}
+			out.push(hbm_mask);
+		}
+		for h in [hbm_color, hbm_alpha, hbm_user_alpha] {
+			if is_bitmap_handle(h) {
+				self.color_handles.insert(h);
+				out.push(h);
+			}
+		}
+	}
+
+	fn collect_handles_from_frame(&mut self, ram: &[u8], frame_pa: usize, win7: bool, out: &mut Vec<u32>) {
 		let base = frame_pa >> 2;
 		let words = ram.len() >> 2;
 		if base + 22 >= words {
 			return;
 		}
 		if self.ptr_bytes == 8 {
-			if is_bitmap_handle(r32_ram(ram, base + 22)) {
-				self.mask_handles.insert(r32_ram(ram, base + 22));
-			}
-			if is_bitmap_handle(r32_ram(ram, base + 24)) {
-				self.color_handles.insert(r32_ram(ram, base + 24));
-			}
-			if is_bitmap_handle(r32_ram(ram, base + 26)) {
-				self.color_handles.insert(r32_ram(ram, base + 26));
-			}
-			if base + 32 < words && is_bitmap_handle(r32_ram(ram, base + 32)) {
-				self.color_handles.insert(r32_ram(ram, base + 32));
-			}
+			let mask = r32_ram(ram, base + 22);
+			let color = r32_ram(ram, base + 24);
+			let alpha = r32_ram(ram, base + 26);
+			let user_alpha = if base + 32 < words { r32_ram(ram, base + 32) } else { 0 };
+			self.register_static_handles(mask, color, alpha, user_alpha, out);
 		} else if win7 {
-			if is_bitmap_handle(r32_ram(ram, base + 10)) {
-				self.mask_handles.insert(r32_ram(ram, base + 10));
-			}
-			if is_bitmap_handle(r32_ram(ram, base + 11)) {
-				self.color_handles.insert(r32_ram(ram, base + 11));
-			}
-			if is_bitmap_handle(r32_ram(ram, base + 12)) {
-				self.color_handles.insert(r32_ram(ram, base + 12));
-			}
-			if is_bitmap_handle(r32_ram(ram, base + 17)) {
-				self.color_handles.insert(r32_ram(ram, base + 17));
-			}
+			let mask = r32_ram(ram, base + 10);
+			let color = r32_ram(ram, base + 11);
+			let alpha = r32_ram(ram, base + 12);
+			let user_alpha = r32_ram(ram, base + 17);
+			self.register_static_handles(mask, color, alpha, user_alpha, out);
 		} else {
-			if is_bitmap_handle(r32_ram(ram, base + 13)) {
-				self.mask_handles.insert(r32_ram(ram, base + 13));
+			let mask = r32_ram(ram, base + 13);
+			let color = r32_ram(ram, base + 14);
+			let alpha = r32_ram(ram, base + 15);
+			let user_alpha = if base + 20 < words { r32_ram(ram, base + 20) } else { 0 };
+			self.register_static_handles(mask, color, alpha, user_alpha, out);
+		}
+	}
+
+	fn collect_acon_handles(&mut self, ram: &[u8], root: PageRoot, win7: bool, cpcur: u32, aspcur_lo: u32, aspcur_hi: u32, out: &mut Vec<u32>) {
+		if cpcur == 0 || cpcur > MAX_ACON_FRAMES || aspcur_lo == 0 {
+			return;
+		}
+		let is64 = self.ptr_bytes == 8;
+		let step_bytes = if is64 { 8u32 } else { 4u32 };
+		for f in 0..cpcur {
+			let off = f.wrapping_mul(step_bytes);
+			let (ptr_va_lo, carry) = aspcur_lo.overflowing_add(off);
+			let ptr_va_hi = aspcur_hi.wrapping_add(carry as u32);
+			let Some(ptr_pa) = translate_session_va(ram, root, ptr_va_lo, ptr_va_hi) else {
+				continue;
+			};
+			if ptr_pa + step_bytes as usize > ram.len() {
+				continue;
 			}
-			if is_bitmap_handle(r32_ram(ram, base + 14)) {
-				self.color_handles.insert(r32_ram(ram, base + 14));
+			let f_lo = r32_ram(ram, ptr_pa >> 2);
+			let f_hi = if is64 { r32_ram(ram, (ptr_pa >> 2) + 1) } else { 0 };
+			if f_lo == 0 && f_hi == 0 {
+				continue;
 			}
-			if is_bitmap_handle(r32_ram(ram, base + 15)) {
-				self.color_handles.insert(r32_ram(ram, base + 15));
-			}
-			if base + 20 < words && is_bitmap_handle(r32_ram(ram, base + 20)) {
-				self.color_handles.insert(r32_ram(ram, base + 20));
+			if let Some(frame_pa) = translate_session_va(ram, root, f_lo, f_hi) {
+				self.collect_handles_from_frame(ram, frame_pa, win7, out);
 			}
 		}
 	}
 
+	/// Inspects the active logical CURSOR at `(log_lo, log_hi)` via `page_root`, registering any
+	/// newly seen system/custom/DPI-scaled bitmap handles and returning those not yet blanked.
+	fn inspect_active_cursor(&mut self, ram: &[u8], log_lo: u32, log_hi: u32) -> Vec<u32> {
+		let mut collected = Vec::new();
+		if log_lo == 0 && log_hi == 0 {
+			return collected;
+		}
+		let Some(root) = self.page_root else {
+			return collected;
+		};
+		let Some(cur_pa) = translate_session_va(ram, root, log_lo, log_hi) else {
+			return collected;
+		};
+		if (cur_pa & 3) != 0 || (cur_pa & 0xFFF) > 0xF70 || cur_pa + 0x90 > ram.len() {
+			return collected;
+		}
+		let base = cur_pa >> 2;
+		if self.ptr_bytes == 8 {
+			if r32_ram(ram, base + 12) == log_lo && r32_ram(ram, base + 13) == log_hi {
+				let str_lo = r32_ram(ram, base + 16);
+				let str_hi = r32_ram(ram, base + 17);
+				let rt_word = r32_ram(ram, base + 18);
+				let acon = (r32_ram(ram, base + 20) & CURSORF_ACON) != 0;
+				if str_hi == 0 && (OCR_FIRST..=OCR_LAST).contains(&str_lo) && (rt_word >> 16) == RT_CURSOR && (rt_word & 0xFFFF) >= 0xC000 {
+					self.add_object(log_lo, str_lo, acon);
+				}
+				if !acon {
+					self.register_static_handles(
+						r32_ram(ram, base + 22),
+						r32_ram(ram, base + 24),
+						r32_ram(ram, base + 26),
+						r32_ram(ram, base + 32),
+						&mut collected,
+					);
+				} else {
+					self.collect_acon_handles(ram, root, false, r32_ram(ram, base + 22), r32_ram(ram, base + 24), r32_ram(ram, base + 25), &mut collected);
+				}
+			}
+		} else if r32_ram(ram, base + 6) == log_lo {
+			// Win8 / 8.1 / 10 / 11 x86 CURSOR object: self-pointer at +0x18 (base + 6).
+			let str_buf = r32_ram(ram, base + 8);
+			let rt_word = r32_ram(ram, base + 9);
+			let acon = (r32_ram(ram, base + 11) & CURSORF_ACON) != 0;
+			if (OCR_FIRST..=OCR_LAST).contains(&str_buf) && (rt_word >> 16) == RT_CURSOR && (rt_word & 0xFFFF) >= 0xC000 {
+				self.add_object(log_lo, str_buf, acon);
+			}
+			if !acon {
+				self.register_static_handles(
+					r32_ram(ram, base + 13),
+					r32_ram(ram, base + 14),
+					r32_ram(ram, base + 15),
+					r32_ram(ram, base + 20),
+					&mut collected,
+				);
+			} else {
+				self.collect_acon_handles(ram, root, false, r32_ram(ram, base + 12), r32_ram(ram, base + 14), 0, &mut collected);
+			}
+		} else if self.win7_layout || (base >= 1 && r32_ram(ram, base - 1) == POOL_TAG_USCU) || ((r32_ram(ram, base + 7) >> 16) == RT_CURSOR && (r32_ram(ram, base + 7) & 0xFFFF) >= 0xC000) {
+			// Win7 x86 CURSOR object: strName.Buffer at +0x18 (base + 6).
+			let str_buf = r32_ram(ram, base + 6);
+			let rt_word = r32_ram(ram, base + 7);
+			let acon = (r32_ram(ram, base + 8) & CURSORF_ACON) != 0;
+			if (OCR_FIRST..=OCR_LAST).contains(&str_buf) && (rt_word >> 16) == RT_CURSOR && (rt_word & 0xFFFF) >= 0xC000 {
+				self.add_object(log_lo, str_buf, acon);
+			}
+			if !acon {
+				self.register_static_handles(
+					r32_ram(ram, base + 10),
+					r32_ram(ram, base + 11),
+					r32_ram(ram, base + 12),
+					r32_ram(ram, base + 17),
+					&mut collected,
+				);
+			} else {
+				self.collect_acon_handles(ram, root, true, r32_ram(ram, base + 9), r32_ram(ram, base + 11), 0, &mut collected);
+			}
+		}
+		collected.retain(|h| !self.blanked_handles.contains(h));
+		collected
+	}
+
 	fn init_suppression(&mut self, ram: &[u8], log_lo: u32, log_hi: u32) {
 		let is64 = self.ptr_bytes == 8;
+		self.win7_layout = self.cursor_records.iter().any(|r| r.win7);
 		let mut anchor: Option<(u32, u32, usize)> = None;
 		for rec in &self.cursor_records {
 			if rec.va_lo != 0 {
@@ -1246,43 +1363,15 @@ impl ModernCursorSuppressor {
 		self.page_root = Some(root);
 
 		let records = self.cursor_records.clone();
+		let mut dummy = Vec::new();
 		for rec in &records {
 			if !rec.acon {
-				if is_bitmap_handle(rec.hbm_mask) {
-					self.mask_handles.insert(rec.hbm_mask);
-				}
-				if is_bitmap_handle(rec.hbm_color) {
-					self.color_handles.insert(rec.hbm_color);
-				}
-				if is_bitmap_handle(rec.hbm_alpha) {
-					self.color_handles.insert(rec.hbm_alpha);
-				}
-				if is_bitmap_handle(rec.hbm_user_alpha) {
-					self.color_handles.insert(rec.hbm_user_alpha);
-				}
-			} else if rec.cpcur > 0 && rec.cpcur <= MAX_ACON_FRAMES && rec.aspcur_lo != 0 {
-				let step_bytes = if is64 { 8u32 } else { 4u32 };
-				for f in 0..rec.cpcur {
-					let off = f.wrapping_mul(step_bytes);
-					let (ptr_va_lo, carry) = rec.aspcur_lo.overflowing_add(off);
-					let ptr_va_hi = rec.aspcur_hi.wrapping_add(carry as u32);
-					let Some(ptr_pa) = translate_session_va(ram, root, ptr_va_lo, ptr_va_hi) else {
-						continue;
-					};
-					if ptr_pa + step_bytes as usize > ram.len() {
-						continue;
-					}
-					let f_lo = r32_ram(ram, ptr_pa >> 2);
-					let f_hi = if is64 { r32_ram(ram, (ptr_pa >> 2) + 1) } else { 0 };
-					if f_lo == 0 && f_hi == 0 {
-						continue;
-					}
-					if let Some(frame_pa) = translate_session_va(ram, root, f_lo, f_hi) {
-						self.collect_handles_from_frame(ram, frame_pa, rec.win7);
-					}
-				}
+				self.register_static_handles(rec.hbm_mask, rec.hbm_color, rec.hbm_alpha, rec.hbm_user_alpha, &mut dummy);
+			} else {
+				self.collect_acon_handles(ram, root, rec.win7, rec.cpcur, rec.aspcur_lo, rec.aspcur_hi, &mut dummy);
 			}
 		}
+		let _ = self.inspect_active_cursor(ram, log_lo, log_hi);
 
 		if self.mask_handles.is_empty() && self.color_handles.is_empty() {
 			self.suppress_phase = SuppressPhase::Failed;
@@ -1292,52 +1381,66 @@ impl ModernCursorSuppressor {
 		self.suppress_phase = SuppressPhase::Scan;
 	}
 
-	fn scan_surfaces_slice(&mut self, ram: &mut [u8]) {
-		let Some(root) = self.page_root else {
-			self.suppress_phase = SuppressPhase::Failed;
-			return;
-		};
+	fn try_blank_surface_at(&mut self, ram: &mut [u8], root: PageRoot, i: usize) -> bool {
+		let words = (ram.len() >> 2).saturating_sub(32);
+		if i >= words {
+			return false;
+		}
+		let h = r32_ram(ram, i);
+		if h == 0 || ((h >> 16) & 0x7f) != GDI_TYPE_BITMAP {
+			return false;
+		}
+		let is_mask = self.mask_handles.contains(&h);
+		let is_color = !is_mask && self.color_handles.contains(&h);
+		if !is_mask && !is_color {
+			return false;
+		}
 		let is64 = self.ptr_bytes == 8;
 		let h2_off = if is64 { 8 } else { 5 };
 		let sizl_off = if is64 { 14 } else { 8 };
-		let words = (ram.len() >> 2).saturating_sub(32);
-		let to = words.min(self.surf_scan_at + SLICE_WORDS);
-		for i in self.surf_scan_at..to {
-			let h = r32_ram(ram, i);
-			if h == 0 || ((h >> 16) & 0x7f) != GDI_TYPE_BITMAP {
-				continue;
+		if r32_ram(ram, i + h2_off) != h {
+			return false;
+		}
+		let cx = r32_ram(ram, i + sizl_off);
+		let cy = r32_ram(ram, i + sizl_off + 1);
+		let cj = r32_ram(ram, i + sizl_off + 2);
+		if !(8..=256).contains(&cx) || !(8..=512).contains(&cy) || !(32..=262_144).contains(&cj) {
+			return false;
+		}
+		self.surface_pas.insert(h, i * 4);
+		if self.blanked_handles.contains(&h) {
+			return false;
+		}
+		let mut pv_lo = if is64 { r32_ram(ram, i + sizl_off + 4) } else { r32_ram(ram, i + sizl_off + 3) };
+		let mut pv_hi = if is64 { r32_ram(ram, i + sizl_off + 5) } else { 0 };
+		if pv_lo == 0 && pv_hi == 0 {
+			let ldelta = if is64 { r32_ram(ram, i + sizl_off + 8) as i32 } else { r32_ram(ram, i + sizl_off + 5) as i32 };
+			if ldelta > 0 && (ldelta as u32).saturating_mul(cy) == cj {
+				pv_lo = if is64 { r32_ram(ram, i + sizl_off + 6) } else { r32_ram(ram, i + sizl_off + 4) };
+				pv_hi = if is64 { r32_ram(ram, i + sizl_off + 7) } else { 0 };
 			}
-			let is_mask = self.mask_handles.contains(&h);
-			let is_color = !is_mask && self.color_handles.contains(&h);
-			if (!is_mask && !is_color) || self.blanked_handles.contains(&h) {
-				continue;
+		}
+		if pv_lo == 0 && pv_hi == 0 {
+			return false;
+		}
+		let is_mono_mask = is_mask && self.mono_mask_handles.contains(&h);
+		let double_height_mask = is_mask && (is_mono_mask || cy == cx * 2) && cy >= 16 && (cy & 1) == 0;
+		let half = cj >> 1;
+		let mut wrote_any = false;
+		let mut all_mapped = true;
+		let mut off = 0u32;
+		while off < cj {
+			let (va_lo, carry) = pv_lo.overflowing_add(off);
+			let va_hi = pv_hi.wrapping_add(carry as u32);
+			let page_rem = 0x1000 - (va_lo & 0xFFF);
+			let mut chunk = (cj - off).min(page_rem);
+			if double_height_mask && off < half && off + chunk > half {
+				chunk = half - off;
 			}
-			if r32_ram(ram, i + h2_off) != h {
-				continue;
-			}
-			let cx = r32_ram(ram, i + sizl_off);
-			let cy = r32_ram(ram, i + sizl_off + 1);
-			let cj = r32_ram(ram, i + sizl_off + 2);
-			if !(8..=256).contains(&cx) || !(8..=512).contains(&cy) || !(32..=262_144).contains(&cj) {
-				continue;
-			}
-			let pv_lo = if is64 { r32_ram(ram, i + sizl_off + 4) } else { r32_ram(ram, i + sizl_off + 3) };
-			let pv_hi = if is64 { r32_ram(ram, i + sizl_off + 5) } else { 0 };
-			let double_height_mask = is_mask && cy == cx * 2;
-			let half = cj >> 1;
-			let mut wrote_any = false;
-			let mut off = 0u32;
-			while off < cj {
-				let (va_lo, carry) = pv_lo.overflowing_add(off);
-				let va_hi = pv_hi.wrapping_add(carry as u32);
-				let page_rem = 0x1000 - (va_lo & 0xFFF);
-				let mut chunk = (cj - off).min(page_rem);
-				if double_height_mask && off < half && off + chunk > half {
-					chunk = half - off;
-				}
-				if let Some(pa) = translate_session_va(ram, root, va_lo, va_hi) {
-					let clen = chunk as usize;
-					if pa + clen <= ram.len() {
+			if let Some(pa) = translate_session_va(ram, root, va_lo, va_hi) {
+				let clen = chunk as usize;
+				if pa + clen <= ram.len() {
+					if !self.blanked_chunk_pas.contains(&pa) {
 						let fill_byte = if is_mask {
 							if !double_height_mask || off < half { 0xFF } else { 0x00 }
 						} else {
@@ -1346,14 +1449,57 @@ impl ModernCursorSuppressor {
 						let original = ram[pa..pa + clen].to_vec();
 						ram[pa..pa + clen].fill(fill_byte);
 						self.blanked_chunks.push(BlankedChunk { pa, original, fill_byte });
+						self.blanked_chunk_pas.insert(pa);
 						wrote_any = true;
 					}
+				} else {
+					all_mapped = false;
 				}
-				off += chunk;
+			} else {
+				all_mapped = false;
 			}
-			if wrote_any {
-				self.blanked_handles.insert(h);
+			off += chunk;
+		}
+		if all_mapped && (wrote_any || !self.blanked_chunks.is_empty()) {
+			self.blanked_handles.insert(h);
+		}
+		wrote_any
+	}
+
+	fn blank_cached_unblanked_surfaces(&mut self, ram: &mut [u8]) -> bool {
+		let Some(root) = self.page_root else {
+			return false;
+		};
+		let pending: Vec<usize> = self
+			.surface_pas
+			.iter()
+			.filter(|(h, _)| !self.blanked_handles.contains(h))
+			.map(|(_, &pa)| pa)
+			.collect();
+		let mut wrote_any = false;
+		for pa in pending {
+			if self.try_blank_surface_at(ram, root, pa >> 2) {
+				wrote_any = true;
 			}
+		}
+		wrote_any
+	}
+
+	fn scan_surfaces_slice(&mut self, ram: &mut [u8]) {
+		let Some(root) = self.page_root else {
+			self.suppress_phase = SuppressPhase::Failed;
+			return;
+		};
+		let words = (ram.len() >> 2).saturating_sub(32);
+		let to = words.min(self.surf_scan_at + SLICE_WORDS);
+		let mut wrote_in_slice = false;
+		for i in self.surf_scan_at..to {
+			if self.try_blank_surface_at(ram, root, i) {
+				wrote_in_slice = true;
+			}
+		}
+		if wrote_in_slice {
+			self.clear_phys_current(ram);
 		}
 		self.surf_scan_at = to;
 		if to >= words {
@@ -1369,16 +1515,14 @@ impl ModernCursorSuppressor {
 	/// Applies or restores modern Windows cursor blanking based on `host_dom_cursor_active`.
 	pub fn update_suppression(&mut self, ram: &mut [u8], log_lo: u32, log_hi: u32, host_dom_cursor_active: bool) {
 		if host_dom_cursor_active {
-			if self.suppress_phase == SuppressPhase::Failed && self.suppress_retries < 4 && (log_lo != 0 || log_hi != 0) {
+			if self.suppress_phase == SuppressPhase::Failed && self.suppress_retries < 8 && (log_lo != 0 || log_hi != 0) {
 				self.suppress_retries += 1;
 				self.suppress_phase = SuppressPhase::Idle;
 			}
 			if self.suppress_phase == SuppressPhase::Idle {
 				self.init_suppression(ram, log_lo, log_hi);
 			}
-			if self.suppress_phase == SuppressPhase::Scan {
-				self.scan_surfaces_slice(ram);
-			} else if self.suppress_phase == SuppressPhase::Restored {
+			if self.suppress_phase == SuppressPhase::Restored {
 				for c in &self.blanked_chunks {
 					if c.pa + c.original.len() <= ram.len() {
 						ram[c.pa..c.pa + c.original.len()].fill(c.fill_byte);
@@ -1386,6 +1530,23 @@ impl ModernCursorSuppressor {
 				}
 				self.clear_phys_current(ram);
 				self.suppress_phase = SuppressPhase::Blanked;
+			}
+			if self.suppress_phase == SuppressPhase::Blanked {
+				let active_unblanked = self.inspect_active_cursor(ram, log_lo, log_hi);
+				if self.blank_cached_unblanked_surfaces(ram) {
+					self.clear_phys_current(ram);
+				}
+				let need_rescan = active_unblanked
+					.iter()
+					.any(|h| !self.blanked_handles.contains(h) && !self.surface_pas.contains_key(h));
+				if need_rescan {
+					self.surf_scan_at = 0;
+					self.suppress_phase = SuppressPhase::Scan;
+				}
+			}
+			if self.suppress_phase == SuppressPhase::Scan {
+				let _ = self.inspect_active_cursor(ram, log_lo, log_hi);
+				self.scan_surfaces_slice(ram);
 			}
 		} else if self.suppress_phase == SuppressPhase::Blanked || (self.suppress_phase == SuppressPhase::Scan && !self.blanked_chunks.is_empty()) {
 			for c in &self.blanked_chunks {
@@ -1929,6 +2090,134 @@ mod tests {
 		assert!(ram[mask_pa..mask_pa + 32].iter().all(|&b| b == 0xFF));
 		assert!(ram[mask_pa + 32..mask_pa + 64].iter().all(|&b| b == 0x00));
 		assert!(ram[color_pa..color_pa + 64].iter().all(|&b| b == 0x00));
+	}
+
+	#[test]
+	fn modern_cursor_arrow_to_ibeam_and_custom_monochrome_and_xor_blanking() {
+		let mut ram = vec![0u8; 24 * 4096];
+		let pd_pa = 0x1000usize;
+		let pt_pa = 0x2000usize;
+		let arrow_pa = 0x3000usize;
+		let arrow_va = 0xA000_3000u32;
+		let arrow_mask_pa = 0x4000usize;
+		let arrow_mask_va = 0xA000_4000u32;
+		let ibeam_pa = 0x5000usize;
+		let ibeam_va = 0xA000_5000u32;
+		let ibeam_mask_pa = 0x6000usize;
+		let ibeam_mask_va = 0xA000_6000u32;
+		let custom_pa = 0x8000usize;
+		let custom_va = 0xA000_8000u32;
+		let custom_mask_pa = 0x9000usize;
+		let custom_mask_va = 0xA000_9000u32;
+		let surf_pa = 0xA000usize;
+		let pair_pa = 0xB000usize;
+
+		// Map arrow, ibeam CURSORs + arrow mask; leave ibeam_mask_va initially UNMAPPED (demand-paged)!
+		w32_ram(&mut ram, (pd_pa >> 2) + ((arrow_va >> 22) & 0x3FF) as usize, (pt_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((arrow_va >> 12) & 0x3FF) as usize, (arrow_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((arrow_mask_va >> 12) & 0x3FF) as usize, (arrow_mask_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((ibeam_va >> 12) & 0x3FF) as usize, (ibeam_pa as u32) | 1);
+
+		let h_arrow_mask = (GDI_TYPE_BITMAP << 16) | 0x0001;
+		let h_ibeam_mask = (GDI_TYPE_BITMAP << 16) | 0x0002;
+		let h_custom_mask = (GDI_TYPE_BITMAP << 16) | 0x0003;
+
+		// Arrow CURSOR (32512)
+		let aw = (arrow_pa + 0x20) >> 2;
+		w32_ram(&mut ram, aw - 2, arrow_va);
+		w32_ram(&mut ram, aw, OCR_FIRST);
+		w32_ram(&mut ram, aw + 1, (RT_CURSOR << 16) | 0xC001);
+		w32_ram(&mut ram, aw + 5, h_arrow_mask);
+
+		// IDC_IBEAM CURSOR (32513): monochrome (hbm_color == 0) with non-square 16x64 mask (AND + XOR halves)
+		let iw = (ibeam_pa + 0x20) >> 2;
+		w32_ram(&mut ram, iw - 2, ibeam_va);
+		w32_ram(&mut ram, iw, 32513);
+		w32_ram(&mut ram, iw + 1, (RT_CURSOR << 16) | 0xC001);
+		w32_ram(&mut ram, iw + 5, h_ibeam_mask);
+
+		ram[arrow_mask_pa..arrow_mask_pa + 64].fill(0x33);
+		// Classic monochrome XOR-inverting I-beam: AND = 0xFF (transparent bg), XOR = 0x18 (inverted stem)
+		ram[ibeam_mask_pa..ibeam_mask_pa + 64].fill(0xFF);
+		ram[ibeam_mask_pa + 64..ibeam_mask_pa + 128].fill(0x18);
+
+		// SURFACE for arrow_mask (16x32, cj=64)
+		let s1 = surf_pa >> 2;
+		w32_ram(&mut ram, s1, h_arrow_mask);
+		w32_ram(&mut ram, s1 + 5, h_arrow_mask);
+		w32_ram(&mut ram, s1 + 8, 16);
+		w32_ram(&mut ram, s1 + 9, 32);
+		w32_ram(&mut ram, s1 + 10, 64);
+		w32_ram(&mut ram, s1 + 11, arrow_mask_va);
+
+		// SURFACE for ibeam_mask (16x64 non-square double-height mono mask, cj=128)
+		let s2 = (surf_pa + 0x100) >> 2;
+		w32_ram(&mut ram, s2, h_ibeam_mask);
+		w32_ram(&mut ram, s2 + 5, h_ibeam_mask);
+		w32_ram(&mut ram, s2 + 8, 16);
+		w32_ram(&mut ram, s2 + 9, 64);
+		w32_ram(&mut ram, s2 + 10, 128);
+		w32_ram(&mut ram, s2 + 11, ibeam_mask_va);
+
+		// gpcur pair initially on Arrow
+		let pi = pair_pa >> 2;
+		w32_ram(&mut ram, pi, arrow_va);
+		w32_ram(&mut ram, pi + 1, arrow_va);
+		w32_ram(&mut ram, pi + 6, 200);
+		w32_ram(&mut ram, pi + 7, 150);
+
+		let mut sup = ModernCursorSuppressor::default();
+		for _ in 0..6 {
+			sup.read(&mut ram, Some((200, 150)), true);
+		}
+		assert!(sup.is_suppressed());
+		// Arrow is blanked, but ibeam_mask_va was NOT mapped yet so ibeam XOR mask is still 0x18!
+		assert!(ram[ibeam_mask_pa + 64..ibeam_mask_pa + 128].iter().all(|&b| b == 0x18));
+
+		// User hovers over a text box: Windows faults in ibeam_mask_va and switches gpcurLogCurrent -> ibeam_va!
+		w32_ram(&mut ram, (pt_pa >> 2) + ((ibeam_mask_va >> 12) & 0x3FF) as usize, (ibeam_mask_pa as u32) | 1);
+		w32_ram(&mut ram, pi, ibeam_va);
+		w32_ram(&mut ram, pi + 1, ibeam_va);
+
+		let shape = sup.read(&mut ram, Some((200, 150)), true);
+		assert_eq!(shape, Some(ModernCursorShape { resource_id: 32513, name: Some("ibeam"), hidden: false, animated: false }));
+		// Monochrome non-square IDC_IBEAM AND half = 0xFF, XOR half = 0x00, gpcurPhysCurrent cleared!
+		assert!(ram[ibeam_mask_pa..ibeam_mask_pa + 64].iter().all(|&b| b == 0xFF));
+		assert!(ram[ibeam_mask_pa + 64..ibeam_mask_pa + 128].iter().all(|&b| b == 0x00));
+		assert_eq!(r32_ram(&ram, pi), 0);
+
+		// Now an app creates a custom monochrome I-beam CURSOR + SURFACE dynamically (not in boot scan!)
+		w32_ram(&mut ram, (pt_pa >> 2) + ((custom_va >> 12) & 0x3FF) as usize, (custom_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((custom_mask_va >> 12) & 0x3FF) as usize, (custom_mask_pa as u32) | 1);
+		let cw = (custom_pa + 0x20) >> 2;
+		w32_ram(&mut ram, cw - 2, custom_va); // self pointer, no OCR_ id
+		w32_ram(&mut ram, cw + 5, h_custom_mask);
+		ram[custom_mask_pa..custom_mask_pa + 32].fill(0xFF);
+		ram[custom_mask_pa + 32..custom_mask_pa + 64].fill(0x24);
+		let s3 = (surf_pa + 0x200) >> 2;
+		w32_ram(&mut ram, s3, h_custom_mask);
+		w32_ram(&mut ram, s3 + 5, h_custom_mask);
+		w32_ram(&mut ram, s3 + 8, 16);
+		w32_ram(&mut ram, s3 + 9, 32);
+		w32_ram(&mut ram, s3 + 10, 64);
+		w32_ram(&mut ram, s3 + 11, custom_mask_va);
+
+		w32_ram(&mut ram, pi, custom_va);
+		w32_ram(&mut ram, pi + 1, custom_va);
+		for _ in 0..3 {
+			sup.read(&mut ram, Some((200, 150)), true);
+		}
+		assert!(ram[custom_mask_pa..custom_mask_pa + 32].iter().all(|&b| b == 0xFF));
+		assert!(ram[custom_mask_pa + 32..custom_mask_pa + 64].iter().all(|&b| b == 0x00));
+		assert_eq!(r32_ram(&ram, pi), 0);
+
+		// Pointer Lock restore brings back exact original AND+XOR bytes for all three cursors!
+		sup.read(&mut ram, Some((200, 150)), false);
+		assert!(ram[arrow_mask_pa..arrow_mask_pa + 64].iter().all(|&b| b == 0x33));
+		assert!(ram[ibeam_mask_pa..ibeam_mask_pa + 64].iter().all(|&b| b == 0xFF));
+		assert!(ram[ibeam_mask_pa + 64..ibeam_mask_pa + 128].iter().all(|&b| b == 0x18));
+		assert!(ram[custom_mask_pa..custom_mask_pa + 32].iter().all(|&b| b == 0xFF));
+		assert!(ram[custom_mask_pa + 32..custom_mask_pa + 64].iter().all(|&b| b == 0x24));
 	}
 
 	#[test]

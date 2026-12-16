@@ -242,11 +242,11 @@ test('Windows 3.1 and other fixed-resolution guests always scale via fit on wind
 	assert.equal(dosTextUpscale.cssHeight, 800);
 });
 
-test('guest resize hint delay is 0 ms for maximize/restore and tightly spaced during drags', () => {
-	assert.ok(GUEST_RESIZE_HINT_INTERVAL_MS >= 40 && GUEST_RESIZE_HINT_INTERVAL_MS <= 60);
+test('guest resize hint delay is 0 ms for maximize/restore/drag-end and debounced (~200 ms) during active resize', () => {
+	assert.ok(GUEST_RESIZE_HINT_INTERVAL_MS >= 180 && GUEST_RESIZE_HINT_INTERVAL_MS <= 250);
 	assert.equal(computeGuestResizeHintDelay(0, true), 0);
 	assert.equal(computeGuestResizeHintDelay(10, true), 0);
-	assert.equal(computeGuestResizeHintDelay(1000, false), 0);
-	assert.equal(computeGuestResizeHintDelay(GUEST_RESIZE_HINT_INTERVAL_MS, false), 0);
-	assert.equal(computeGuestResizeHintDelay(20, false), GUEST_RESIZE_HINT_INTERVAL_MS - 20);
+	assert.equal(computeGuestResizeHintDelay(1000, false), GUEST_RESIZE_HINT_INTERVAL_MS);
+	assert.equal(computeGuestResizeHintDelay(GUEST_RESIZE_HINT_INTERVAL_MS, false), GUEST_RESIZE_HINT_INTERVAL_MS);
+	assert.equal(computeGuestResizeHintDelay(20, false), GUEST_RESIZE_HINT_INTERVAL_MS);
 });

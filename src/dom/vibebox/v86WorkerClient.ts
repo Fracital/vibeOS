@@ -7,6 +7,7 @@ import {
 	scancodesForKey,
 	scancodesForText,
 	serializeV86Options,
+	type V86Backend,
 	type V86WorkerMethod,
 	type V86WorkerRequest,
 	type V86WorkerResponse,
@@ -25,7 +26,7 @@ export interface V86WorkerEmulatorInit {
 	options: V86Options;
 	canvas: HTMLCanvasElement;
 	libUrl: string;
-	backend: 'v86' | 'v64';
+	backend: V86Backend;
 	/** Test hook: supply a fake worker. */
 	createWorker?: () => V86WorkerLike;
 	initTimeoutMs?: number;
@@ -308,7 +309,8 @@ export class V86WorkerEmulator implements V86InstanceLike {
 	}
 
 	async restore_state(state: ArrayBuffer): Promise<void> {
-		await this.call('restore_state', [state]);
+		// Copy before transferring so caller-held snapshot buffers stay intact for repeat restores.
+		await this.call('restore_state', [state.slice(0)]);
 	}
 
 	keyboard_send_scancodes(codes: number[]): void {

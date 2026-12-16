@@ -6,12 +6,19 @@ export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted'
 
 export type VmEngine = 'vibedos';
 
-export type VibeBoxEngine = 'ts' | 'v86' | 'v64' | 'rust' | 'native';
+export type VibeBoxEngine = 'ts' | 'v86' | 'v86_64' | 'v64' | 'rust' | 'native';
 export type SwitchableNativeEngine = VibeBoxEngine;
 export type VibeDosEngine = VibeBoxEngine;
 
 export function isVibeDosEngine(value: unknown): value is VibeDosEngine {
-	return value === 'ts' || value === 'v86' || value === 'v64' || value === 'rust' || value === 'native';
+	return (
+		value === 'ts' ||
+		value === 'v86' ||
+		value === 'v86_64' ||
+		value === 'v64' ||
+		value === 'rust' ||
+		value === 'native'
+	);
 }
 
 export function isVibeNativeHost(): boolean {
@@ -21,6 +28,7 @@ export function isVibeNativeHost(): boolean {
 export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
 	ts: 'vibeDOS WASM JIT',
 	v86: 'v86',
+	v86_64: 'v86_64 (x86-64 WASM JIT)',
 	v64: 'v64 (x86-64 WASM)',
 	rust: 'vibeDOS Rust',
 	native: 'vibeDOS Native',
@@ -29,6 +37,7 @@ export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
 export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
 	ts: '',
 	v86: '',
+	v86_64: '',
 	v64: '',
 	rust: '',
 	native: '',
@@ -46,18 +55,81 @@ export function vibeDosDisplayEngineInfo(
 	const runtimeDesc =
 		eng === 'v86'
 			? 'v86 WASM JIT + HLE'
-			: eng === 'v64'
-				? 'v64 x86-64 WASM'
-			: eng === 'ts'
-				? 'vibeDOS WASM JIT'
-				: eng === 'rust'
-					? 'vibe-win / vibe-cpu'
-					: 'vibeDOS Native';
+			: eng === 'v86_64'
+				? 'v86_64 x86-64 WASM JIT'
+				: eng === 'v64'
+					? 'v64 x86-64 WASM'
+					: eng === 'ts'
+						? 'vibeDOS WASM JIT'
+						: eng === 'rust'
+							? 'vibe-win / vibe-cpu'
+							: 'vibeDOS Native';
 	return {
 		badge: '',
 		label: VIBEDOS_ENGINE_LABELS[eng],
 		runtimeDesc,
 	};
+}
+
+export function isV86BackendEngine(engine: VibeDosEngine): boolean {
+	return engine === 'v86' || engine === 'v86_64' || engine === 'v64';
+}
+
+export function isV86FormatStateUrl(url?: string): boolean {
+	if (!url) return false;
+	const clean = url.split('?')[0].trim().toLowerCase();
+	return (
+		clean.endsWith('.bin') ||
+		clean.endsWith('.bin.zst') ||
+		clean.endsWith('.v86state') ||
+		clean.endsWith('.state')
+	);
+}
+
+/**
+ * Returns the built-in snapshot URL compatible with `engine`, preventing vibeDOS `.vds.br`
+ * snapshots from leaking into v86 / v86_64 (and vice versa).
+ */
+export function vmBuiltInStateUrlForEngine(
+	vm: Pick<VmConfig, 'stateImageUrl' | 'v86StateUrl' | 'v86_64StateUrl' | 'vibeDosEngine'>,
+	engine: VibeDosEngine = vibeDosEngineOf(vm)
+): string | undefined {
+	if (engine === 'v86') {
+		const dedicated = vm.v86StateUrl?.trim();
+		if (dedicated) return dedicated;
+		return isV86FormatStateUrl(vm.stateImageUrl) ? vm.stateImageUrl!.trim() : undefined;
+	}
+	if (engine === 'v86_64') {
+		const dedicated = vm.v86_64StateUrl?.trim();
+		if (dedicated) return dedicated;
+		return isV86FormatStateUrl(vm.stateImageUrl) ? vm.stateImageUrl!.trim() : undefined;
+	}
+	if (engine === 'v64') {
+		return isV86FormatStateUrl(vm.stateImageUrl) ? vm.stateImageUrl!.trim() : undefined;
+	}
+	return vm.stateImageUrl?.trim() || undefined;
+}
+
+export function isSnapshotCompatibleWithEngine(
+	snap: Pick<VmSnapshot, 'engine' | 'stateUrl'>,
+	targetEngine: VibeDosEngine
+): boolean {
+	if (snap.engine) {
+		if (isV86BackendEngine(snap.engine) || isV86BackendEngine(targetEngine)) {
+			return snap.engine === targetEngine;
+		}
+		if (snap.engine === 'native' || targetEngine === 'native') {
+			return snap.engine === targetEngine;
+		}
+		return true;
+	}
+	if (snap.stateUrl) {
+		if (isV86BackendEngine(targetEngine)) {
+			return isV86FormatStateUrl(snap.stateUrl);
+		}
+		return !isV86FormatStateUrl(snap.stateUrl);
+	}
+	return true;
 }
 
 // presets whose guest kernel HLE (src/dos/guestKernelHle.ts, with the win32k.sys pointer, input and
@@ -197,6 +269,7 @@ export interface VmSnapshot {
 	name: string;
 	description: string;
 	createdAt: number;
+	engine?: VibeDosEngine;
 	stateBytes?: ArrayBuffer;
 	stateUrl?: string;
 	sizeBytes?: number;
@@ -281,6 +354,8 @@ export interface VmConfig {
 	hostKey: 'ControlRight' | 'AltRight';
 	presetKey?: string;
 	stateImageUrl?: string;
+	v86StateUrl?: string;
+	v86_64StateUrl?: string;
 	preserveMacFromState?: boolean;
 	needsClockSync?: boolean;
 	filesystemBaseUrl?: string;
@@ -454,6 +529,8 @@ interface PresetSeed {
 	bootOrder?: ('fda' | 'cdrom' | 'hda')[];
 	storage: VmConfig['storage'];
 	stateImageUrl?: string;
+	v86StateUrl?: string;
+	v86_64StateUrl?: string;
 	preserveMacFromState?: boolean;
 	needsClockSync?: boolean;
 	netDeviceType?: NetworkAdapterType;
@@ -1508,6 +1585,8 @@ export function createDefaultVms(): VmConfig[] {
 		hostKey: 'ControlRight',
 		presetKey: seed.key,
 		...(seed.stateImageUrl ? { stateImageUrl: seed.stateImageUrl } : {}),
+		...(seed.v86StateUrl ? { v86StateUrl: seed.v86StateUrl } : {}),
+		...(seed.v86_64StateUrl ? { v86_64StateUrl: seed.v86_64StateUrl } : {}),
 		...(seed.preserveMacFromState !== undefined ? { preserveMacFromState: seed.preserveMacFromState } : {}),
 		...(seed.needsClockSync !== undefined ? { needsClockSync: seed.needsClockSync } : {}),
 		...(seed.filesystemBaseUrl ? { filesystemBaseUrl: seed.filesystemBaseUrl } : {}),
@@ -1546,6 +1625,43 @@ interface PersistedPayload {
 	networks: VirtualNetwork[];
 }
 
+interface PersistedSuspendedRecord {
+	key: string;
+	vmId: string;
+	engine: VibeDosEngine;
+	stateBytes: ArrayBuffer;
+	previewDataUrl?: string;
+	savedAt: number;
+}
+
+const SNAPSHOT_IDB_NAME = 'vibebox-snapshots-v1';
+const SNAPSHOT_IDB_STORE = 'suspended';
+
+function openSnapshotIdb(): Promise<IDBDatabase | null> {
+	if (typeof indexedDB === 'undefined' || typeof indexedDB.open !== 'function') {
+		return Promise.resolve(null);
+	}
+	return new Promise((resolve) => {
+		try {
+			const req = indexedDB.open(SNAPSHOT_IDB_NAME, 1);
+			req.onupgradeneeded = () => {
+				const db = req.result;
+				if (!db.objectStoreNames.contains(SNAPSHOT_IDB_STORE)) {
+					db.createObjectStore(SNAPSHOT_IDB_STORE, { keyPath: 'key' });
+				}
+			};
+			req.onsuccess = () => resolve(req.result);
+			req.onerror = () => resolve(null);
+		} catch {
+			resolve(null);
+		}
+	});
+}
+
+function backendStateKey(vmId: string, engine: VibeDosEngine): string {
+	return `${vmId}::${engine}`;
+}
+
 export class VibeBoxStore {
 	private vms: VmConfig[] = [];
 	private networks: VirtualNetwork[] = [];
@@ -1561,6 +1677,78 @@ export class VibeBoxStore {
 
 	constructor() {
 		this.load();
+		void this.hydratePersistedSuspendedStates();
+	}
+
+	private engineFor(vmId: string, engine?: VibeDosEngine): VibeDosEngine {
+		if (engine) return engine;
+		return vibeDosEngineOf(this.vms.find((vm) => vm.id === vmId));
+	}
+
+	private async hydratePersistedSuspendedStates(): Promise<void> {
+		const db = await openSnapshotIdb();
+		if (!db) return;
+		try {
+			await new Promise<void>((resolve) => {
+				const tx = db.transaction(SNAPSHOT_IDB_STORE, 'readonly');
+				const store = tx.objectStore(SNAPSHOT_IDB_STORE);
+				const req = store.getAll();
+				req.onsuccess = () => {
+					const records = Array.isArray(req.result) ? (req.result as PersistedSuspendedRecord[]) : [];
+					let changed = false;
+					for (const rec of records) {
+						if (!rec || !rec.key || !(rec.stateBytes instanceof ArrayBuffer) || rec.stateBytes.byteLength === 0) {
+							continue;
+						}
+						if (!this.suspendedStates.has(rec.key)) {
+							this.suspendedStates.set(rec.key, {
+								stateBytes: rec.stateBytes,
+								previewDataUrl: rec.previewDataUrl,
+								savedAt: rec.savedAt,
+							});
+							changed = true;
+						}
+					}
+					if (changed) this.notify();
+					resolve();
+				};
+				req.onerror = () => resolve();
+			});
+		} catch {
+			// ignore IndexedDB read errors
+		} finally {
+			db.close();
+		}
+	}
+
+	private persistSuspendedRecord(rec: PersistedSuspendedRecord): void {
+		void openSnapshotIdb().then((db) => {
+			if (!db) return;
+			try {
+				const tx = db.transaction(SNAPSHOT_IDB_STORE, 'readwrite');
+				tx.objectStore(SNAPSHOT_IDB_STORE).put(rec);
+				tx.oncomplete = () => db.close();
+				tx.onerror = () => db.close();
+				tx.onabort = () => db.close();
+			} catch {
+				db.close();
+			}
+		});
+	}
+
+	private deletePersistedSuspendedRecord(key: string): void {
+		void openSnapshotIdb().then((db) => {
+			if (!db) return;
+			try {
+				const tx = db.transaction(SNAPSHOT_IDB_STORE, 'readwrite');
+				tx.objectStore(SNAPSHOT_IDB_STORE).delete(key);
+				tx.oncomplete = () => db.close();
+				tx.onerror = () => db.close();
+				tx.onabort = () => db.close();
+			} catch {
+				db.close();
+			}
+		});
 	}
 
 	private load(): void {
@@ -1880,8 +2068,16 @@ export class VibeBoxStore {
 		this.states.delete(id);
 		this.snapshots.delete(id);
 		this.previews.delete(id);
-		this.discardedSavedState.delete(id);
-		this.suspendedStates.delete(id);
+		const prefix = `${id}::`;
+		for (const key of [...this.discardedSavedState]) {
+			if (key.startsWith(prefix)) this.discardedSavedState.delete(key);
+		}
+		for (const key of [...this.suspendedStates.keys()]) {
+			if (key.startsWith(prefix)) {
+				this.suspendedStates.delete(key);
+				this.deletePersistedSuspendedRecord(key);
+			}
+		}
 		this.persist();
 		this.notify();
 		emitVmMountsChanged({ vmId: id, state: 'powered-off' });
@@ -1939,10 +2135,12 @@ export class VibeBoxStore {
 		if (current && current !== 'powered-off') {
 			return current;
 		}
-		if (this.suspendedStates.has(vmId)) {
+		const vm = this.getVm(vmId);
+		const engine = vibeDosEngineOf(vm);
+		if (this.suspendedStates.has(backendStateKey(vmId, engine))) {
 			return 'saved';
 		}
-		if (!this.discardedSavedState.has(vmId) && this.getVm(vmId)?.stateImageUrl) {
+		if (!this.isSavedStateDiscarded(vmId, engine) && vm && vmBuiltInStateUrlForEngine(vm, engine)) {
 			return 'saved';
 		}
 		return 'powered-off';
@@ -1955,18 +2153,21 @@ export class VibeBoxStore {
 		emitVmMountsChanged({ vmId, state });
 	}
 
-	isSavedStateDiscarded(vmId: string): boolean {
-		return this.discardedSavedState.has(vmId);
+	isSavedStateDiscarded(vmId: string, engine?: VibeDosEngine): boolean {
+		return this.discardedSavedState.has(backendStateKey(vmId, this.engineFor(vmId, engine)));
 	}
 
-	discardSavedState(vmId: string): void {
-		this.discardedSavedState.add(vmId);
-		this.suspendedStates.delete(vmId);
+	discardSavedState(vmId: string, engine?: VibeDosEngine): void {
+		const resolvedEngine = this.engineFor(vmId, engine);
+		const key = backendStateKey(vmId, resolvedEngine);
+		this.discardedSavedState.add(key);
+		this.suspendedStates.delete(key);
+		this.deletePersistedSuspendedRecord(key);
 		const snaps = this.snapshots.get(vmId);
 		if (snaps) {
 			this.snapshots.set(
 				vmId,
-				snaps.filter((snap) => !snap.savedState)
+				snaps.filter((snap) => !(snap.savedState && (!snap.engine || snap.engine === resolvedEngine)))
 			);
 		}
 		this.states.set(vmId, 'powered-off');
@@ -1974,15 +2175,27 @@ export class VibeBoxStore {
 		emitVmMountsChanged({ vmId, state: 'powered-off' });
 	}
 
-	clearDiscardedSavedState(vmId: string): void {
-		if (this.discardedSavedState.delete(vmId)) {
+	clearDiscardedSavedState(vmId: string, engine?: VibeDosEngine): void {
+		const key = backendStateKey(vmId, this.engineFor(vmId, engine));
+		if (this.discardedSavedState.delete(key)) {
 			this.notify();
 		}
 	}
 
-	setSuspendedState(vmId: string, stateBytes: ArrayBuffer, previewDataUrl?: string): void {
-		this.discardedSavedState.delete(vmId);
-		this.suspendedStates.set(vmId, { stateBytes, previewDataUrl, savedAt: Date.now() });
+	setSuspendedState(vmId: string, stateBytes: ArrayBuffer, previewDataUrl?: string, engine?: VibeDosEngine): void {
+		const resolvedEngine = this.engineFor(vmId, engine);
+		const key = backendStateKey(vmId, resolvedEngine);
+		const savedAt = Date.now();
+		this.discardedSavedState.delete(key);
+		this.suspendedStates.set(key, { stateBytes, previewDataUrl, savedAt });
+		this.persistSuspendedRecord({
+			key,
+			vmId,
+			engine: resolvedEngine,
+			stateBytes: stateBytes.slice(0),
+			previewDataUrl,
+			savedAt,
+		});
 		if (previewDataUrl) {
 			this.previews.set(vmId, previewDataUrl);
 		}
@@ -1991,12 +2204,16 @@ export class VibeBoxStore {
 		emitVmMountsChanged({ vmId, state: 'saved' });
 	}
 
-	getSuspendedState(vmId: string): { stateBytes: ArrayBuffer; previewDataUrl?: string; savedAt: number } | undefined {
-		return this.suspendedStates.get(vmId);
+	getSuspendedState(vmId: string, engine?: VibeDosEngine): { stateBytes: ArrayBuffer; previewDataUrl?: string; savedAt: number } | undefined {
+		const key = backendStateKey(vmId, this.engineFor(vmId, engine));
+		return this.suspendedStates.get(key);
 	}
 
-	clearSuspendedState(vmId: string): void {
-		if (this.suspendedStates.delete(vmId)) {
+	clearSuspendedState(vmId: string, engine?: VibeDosEngine): void {
+		const key = backendStateKey(vmId, this.engineFor(vmId, engine));
+		const had = this.suspendedStates.delete(key);
+		this.deletePersistedSuspendedRecord(key);
+		if (had) {
 			this.notify();
 		}
 	}
@@ -2004,15 +2221,18 @@ export class VibeBoxStore {
 	getSnapshots(vmId: string): VmSnapshot[] {
 		const out: VmSnapshot[] = [];
 		const vm = this.getVm(vmId);
-		if (vm?.stateImageUrl) {
+		const engine = vibeDosEngineOf(vm);
+		const builtInUrl = vm ? vmBuiltInStateUrlForEngine(vm, engine) : undefined;
+		if (vm && builtInUrl) {
 			out.push({
 				id: 'builtin-state',
-				name: vm.engine === 'vibedos' ? 'Desktop Snapshot (Built-in)' : 'Saved State (Built-in)',
-				description: vm.stateImageUrl,
+				name: isV86BackendEngine(engine) ? `${VIBEDOS_ENGINE_LABELS[engine]} Snapshot (Built-in)` : 'Desktop Snapshot (Built-in)',
+				description: builtInUrl,
 				createdAt: Date.UTC(2026, 11, 10, 16, 0, 0),
-				stateUrl: vm.stateImageUrl,
+				engine,
+				stateUrl: builtInUrl,
 				previewDataUrl:
-					vm.engine === 'vibedos' && STATIC_VIBEDOS_PREVIEWS.has(vm.id)
+					!isV86BackendEngine(engine) && STATIC_VIBEDOS_PREVIEWS.has(vm.id)
 						? `/vibedos-previews/${vm.id}.png`
 						: undefined,
 				builtIn: true,
@@ -2056,6 +2276,9 @@ export class VibeBoxStore {
 		this.snapshots.clear();
 		this.previews.clear();
 		this.discardedSavedState.clear();
+		for (const key of this.suspendedStates.keys()) {
+			this.deletePersistedSuspendedRecord(key);
+		}
 		this.suspendedStates.clear();
 		this.sortMode = 'default';
 		this.persist();

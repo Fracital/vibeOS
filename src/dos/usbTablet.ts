@@ -693,6 +693,32 @@ export class UsbHidTablet implements IoPortHandler {
 		return out;
 	}
 
+	/** Clears any held USB HID modifiers/keys and emits a clean zeroed release report. */
+	releaseKeyboardKeys(): void {
+		this.kbPendingE0 = false;
+		if (this.kbModifiers === 0 && this.kbPressedKeys.length === 0) return;
+		this.kbModifiers = 0;
+		this.kbPressedKeys = [];
+		this.enqueueKeyboardReport();
+	}
+
+	private enqueueKeyboardReport(): void {
+		if (this.kbReportQueue.length >= USB_KEYBOARD_MAX_QUEUE) {
+			this.kbReportQueue.shift();
+		}
+		this.kbReportQueue.push(this.getKeyboardReportBytes());
+		if (this.isRunning() && this.frBaseAdd !== 0 && (this.portSc2 & UHCI_PORT_SUSP) === 0) {
+			// Windows usbuhci.sys schedules the keyboard interrupt IN endpoint every 8 frames;
+			// walk up to 8 frames so the report lands in the active TD immediately.
+			for (let f = 0; f < 8; f++) {
+				this.processFrame();
+				if (this.kbReportQueue.length === 0) break;
+			}
+		} else if (this.isKeyboardConfigured()) {
+			this.wakeFromSuspend(2);
+		}
+	}
+
 	injectUsbKeyScancode(scancode: number, extended = false): void {
 		if (!this.keyboardEnabled) return;
 		const code = scancode & 0xFF;
@@ -730,20 +756,7 @@ export class UsbHidTablet implements IoPortHandler {
 		}
 
 		if (changed) {
-			if (this.kbReportQueue.length >= USB_KEYBOARD_MAX_QUEUE) {
-				this.kbReportQueue.shift();
-			}
-			this.kbReportQueue.push(this.getKeyboardReportBytes());
-			if (this.isRunning() && this.frBaseAdd !== 0 && (this.portSc2 & UHCI_PORT_SUSP) === 0) {
-				// Windows usbuhci.sys schedules the keyboard interrupt IN endpoint every 8 frames;
-				// walk up to 8 frames so the report lands in the active TD immediately.
-				for (let f = 0; f < 8; f++) {
-					this.processFrame();
-					if (this.kbReportQueue.length === 0) break;
-				}
-			} else if (this.isKeyboardConfigured()) {
-				this.wakeFromSuspend(2);
-			}
+			this.enqueueKeyboardReport();
 		}
 	}
 

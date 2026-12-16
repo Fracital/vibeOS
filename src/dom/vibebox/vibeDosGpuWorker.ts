@@ -4,7 +4,6 @@
 // with WebGPU (primary), WebGL2 (automatic fallback), or OffscreenCanvas 2D (final fallback).
 
 import { CTRL_FRAME_SEQ, SharedControlBridge } from '../../dos/worker';
-import { DirtyTileTracker, type DirtyRect } from '../../dos/hypervisorWasm';
 import type {
 	VibeDosGpuBackend,
 	VibeDosGpuInfo,
@@ -426,8 +425,9 @@ class VibeDosGpuRenderer {
 	private bridge: SharedControlBridge | null = null;
 	private videoBytes: Uint8Array | null = null;
 	private videoU32: Uint32Array | null = null;
-	private dirtyTracker: DirtyTileTracker | null = null;
-	private dirtyTrackerFailed = false;
+	private shadowU32 = new Uint32Array(0);
+	private shadowBytes = new Uint8Array(0);
+	private shadowValid = false;
 
 	private backend: VibeDosGpuBackend | null = null;
 	private shaderMode: VibeDosShaderMode = 'nearest';
@@ -443,17 +443,14 @@ class VibeDosGpuRenderer {
 	private height = 0;
 	private lastSeq = 0;
 	private hasRenderedFrame = false;
-	private readonly startTimeMs = performance.now();
 	private uploadCount = 0;
 	private uploadWindowStartMs = performance.now();
 
 	private rafId = 0;
 	private timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-	// Single preallocated non-shared staging buffer used only when a browser
-	// rejects SharedArrayBuffer-backed views in writeTexture / texSubImage2D.
+	// Single preallocated non-shared staging buffer for packing narrow dirty rects.
 	private uploadBuf = new Uint8Array(0);
-	private directSharedUploadAllowed = true;
 
 	// WebGPU state
 	private gpuDevice: GpuDeviceLike | null = null;
@@ -465,6 +462,9 @@ class VibeDosGpuRenderer {
 	private readonly gpuParamsData = new Float32Array(4);
 	private gpuTexture: GpuTextureLike | null = null;
 	private gpuBindGroup: GpuBindGroupLike | null = null;
+	private lastGpuUniformW = -1;
+	private lastGpuUniformH = -1;
+	private lastGpuUniformMode = -1;
 
 	// WebGL2 state
 	private gl: WebGL2RenderingContext | null = null;
@@ -472,6 +472,9 @@ class VibeDosGpuRenderer {
 	private glVao: WebGLVertexArrayObject | null = null;
 	private glTexture: WebGLTexture | null = null;
 	private glParamsLoc: WebGLUniformLocation | null = null;
+	private lastGlUniformW = -1;
+	private lastGlUniformH = -1;
+	private lastGlUniformMode = -1;
 
 	// OffscreenCanvas 2D fallback state
 	private ctx2d: OffscreenCanvasRenderingContext2D | null = null;
@@ -529,7 +532,7 @@ class VibeDosGpuRenderer {
 
 			case 'reset': {
 				this.lastSeq = 0;
-				this.dirtyTracker?.invalidate();
+				this.shadowValid = false;
 				return;
 			}
 
@@ -571,7 +574,7 @@ class VibeDosGpuRenderer {
 				this.bridge = null;
 				this.videoBytes = null;
 				this.videoU32 = null;
-				this.dirtyTracker?.invalidate();
+				this.shadowValid = false;
 				this.lastSeq = 0;
 				this.active = false;
 				return;
@@ -591,20 +594,8 @@ class VibeDosGpuRenderer {
 		this.bridge = new SharedControlBridge(controlBuffer, videoBuffer);
 		this.videoBytes = new Uint8Array(videoBuffer);
 		this.videoU32 = new Uint32Array(videoBuffer);
-		this.dirtyTracker?.invalidate();
+		this.shadowValid = false;
 		this.lastSeq = 0;
-	}
-
-	private getDirtyTracker(): DirtyTileTracker | null {
-		if (this.dirtyTracker) return this.dirtyTracker;
-		if (this.dirtyTrackerFailed) return null;
-		try {
-			this.dirtyTracker = new DirtyTileTracker();
-			return this.dirtyTracker;
-		} catch {
-			this.dirtyTrackerFailed = true;
-			return null;
-		}
 	}
 
 	private async initBackend(): Promise<void> {
@@ -984,26 +975,22 @@ class VibeDosGpuRenderer {
 		return this.uploadBuf;
 	}
 
-	private uploadSlice(
-		src: Uint8Array,
-		byteOffset: number,
-		byteLen: number,
-		uploader: (view: Uint8Array) => void
-	): void {
-		const slice = src.subarray(byteOffset, byteOffset + byteLen);
-		if (this.directSharedUploadAllowed) {
-			try {
-				uploader(slice);
-				return;
-			} catch {
-				// Some browsers (including Firefox WebGL2/WebGPU) reject SharedArrayBuffer-backed
-				// views in texture upload APIs; fall back permanently to the non-shared staging buffer.
-				this.directSharedUploadAllowed = false;
-			}
+	private packRectBytes(
+		srcBytes: Uint8Array,
+		rowBytes: number,
+		x: number,
+		y: number,
+		w: number,
+		h: number
+	): Uint8Array {
+		const rectRowBytes = w * 4;
+		const rectByteLen = rectRowBytes * h;
+		const buf = this.ensureUploadBuf(rectByteLen);
+		for (let row = 0; row < h; row++) {
+			const srcOff = (y + row) * rowBytes + x * 4;
+			buf.set(srcBytes.subarray(srcOff, srcOff + rectRowBytes), row * rectRowBytes);
 		}
-		const buf = this.ensureUploadBuf(byteLen);
-		buf.set(slice, 0);
-		uploader(buf.subarray(0, byteLen));
+		return buf.subarray(0, rectByteLen);
 	}
 
 	private stepRenderTick(): void {
@@ -1055,8 +1042,9 @@ class VibeDosGpuRenderer {
 	private presentLatestIfChanged(): boolean {
 		const bridge = this.bridge;
 		const videoBytes = this.videoBytes;
+		const videoU32 = this.videoU32;
 		const canvas = this.canvas;
-		if (!bridge || !videoBytes || !canvas || !this.backend) return false;
+		if (!bridge || !videoBytes || !videoU32 || !canvas || !this.backend) return false;
 
 		const seq = Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ);
 		if (seq === this.lastSeq) return false;
@@ -1072,24 +1060,13 @@ class VibeDosGpuRenderer {
 		const height = meta.height;
 		if (width <= 0 || height <= 0) return false;
 
-		const totalBytes = width * height * 4;
-		if (totalBytes > videoBytes.byteLength) return false;
+		const pixelCount = width * height;
+		if (pixelCount * 4 > videoBytes.byteLength) return false;
 
 		const resized = width !== this.width || height !== this.height;
-		const fullUploadRequired =
-			resized || this.lastSeq === 0 || tornMeta || meta.seq !== this.lastSeq + 1;
-
-		let y0 = 0;
-		let y1 = height;
-		if (!fullUploadRequired) {
-			y0 = Math.max(0, Math.min(height, meta.dirtyY0));
-			y1 = Math.max(y0, Math.min(height, meta.dirtyY1));
-		}
-
+		const consecutive = !tornMeta && this.lastSeq !== 0 && meta.seq === this.lastSeq + 1;
+		const forceFull = resized || !this.shadowValid || this.lastSeq === 0;
 		this.lastSeq = meta.seq;
-
-		const dirtyH = y1 - y0;
-		if (dirtyH <= 0 && !resized) return false;
 
 		if (resized) {
 			this.width = width;
@@ -1098,10 +1075,50 @@ class VibeDosGpuRenderer {
 			this.post({ type: 'resize', width, height });
 		}
 
-		if (dirtyH > 0) {
-			this.uploadDirtyRows(videoBytes, width, height, y0, dirtyH, resized);
+		const shadowU32 = this.shadowU32;
+		const shadowBytes = this.shadowBytes;
+		if (shadowU32.length < pixelCount) return false;
+
+		let dx0 = 0;
+		let dy0 = 0;
+		let dw = width;
+		let dh = height;
+
+		if (forceFull) {
+			shadowU32.set(videoU32.subarray(0, pixelCount));
+			this.shadowValid = true;
+		} else {
+			// Scan only the published dirty band when consecutive; otherwise diff the whole shadow
+			// framebuffer so skipped CPU frames still upload only the tight changed rectangle.
+			const scanY0 = consecutive ? Math.max(0, Math.min(height, meta.dirtyY0)) : 0;
+			const scanY1 = consecutive ? Math.max(scanY0, Math.min(height, meta.dirtyY1)) : height;
+			if (scanY1 <= scanY0) return false;
+
+			let minX = width;
+			let maxX = -1;
+			let minY = height;
+			let maxY = -1;
+			for (let y = scanY0; y < scanY1; y++) {
+				const rowBase = y * width;
+				let x = 0;
+				while (x < width && videoU32[rowBase + x] === shadowU32[rowBase + x]) x++;
+				if (x === width) continue;
+				let rx = width - 1;
+				while (rx > x && videoU32[rowBase + rx] === shadowU32[rowBase + rx]) rx--;
+				shadowU32.set(videoU32.subarray(rowBase + x, rowBase + rx + 1), rowBase + x);
+				if (x < minX) minX = x;
+				if (rx > maxX) maxX = rx;
+				if (y < minY) minY = y;
+				maxY = y;
+			}
+			if (maxY < minY || maxX < minX) return false;
+			dx0 = minX;
+			dy0 = minY;
+			dw = maxX - minX + 1;
+			dh = maxY - minY + 1;
 		}
 
+		this.uploadDirtyRect(shadowBytes, width, height, dx0, dy0, dw, dh, resized);
 		this.drawCurrentTexture();
 		this.hasRenderedFrame = true;
 		return true;
@@ -1110,6 +1127,7 @@ class VibeDosGpuRenderer {
 	private resizeTarget(canvas: OffscreenCanvas, width: number, height: number): void {
 		canvas.width = width;
 		canvas.height = height;
+		this.shadowValid = false;
 
 		if (
 			this.backend === 'webgpu' &&
@@ -1143,6 +1161,8 @@ class VibeDosGpuRenderer {
 					{ binding: 3, resource: { buffer: this.gpuUniformBuffer } },
 				],
 			});
+			this.shadowU32 = new Uint32Array(width * height);
+			this.shadowBytes = new Uint8Array(this.shadowU32.buffer);
 			return;
 		}
 
@@ -1154,134 +1174,52 @@ class VibeDosGpuRenderer {
 				this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, glFilter);
 				this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, glFilter);
 			}
+			this.shadowU32 = new Uint32Array(width * height);
+			this.shadowBytes = new Uint8Array(this.shadowU32.buffer);
 			return;
 		}
 
 		if (this.backend === '2d' && this.ctx2d) {
 			this.ctx2d.imageSmoothingEnabled = this.shaderMode !== 'nearest';
 			this.imageData2d = this.ctx2d.createImageData(width, height);
+			this.shadowU32 = new Uint32Array(this.imageData2d.data.buffer);
+			this.shadowBytes = new Uint8Array(this.imageData2d.data.buffer);
 		}
 	}
 
-	private uploadDirtyRects(
-		videoBytes: Uint8Array,
-		width: number,
-		rects: readonly DirtyRect[],
-	): void {
-		const rowBytes = width * 4;
-		this.uploadCount++;
-
-		for (let i = 0; i < rects.length; i++) {
-			const { x, y, w, h } = rects[i];
-			if (w <= 0 || h <= 0) continue;
-			const rectRowBytes = w * 4;
-			const rectByteLen = rectRowBytes * h;
-
-			if (this.backend === 'webgpu' && this.gpuDevice && this.gpuTexture) {
-				const device = this.gpuDevice;
-				const texture = this.gpuTexture;
-				if (x === 0 && w === width) {
-					this.uploadSlice(videoBytes, y * rowBytes, rectByteLen, (view) => {
-						device.queue.writeTexture(
-							{ texture, origin: { x: 0, y, z: 0 } },
-							view,
-							{ bytesPerRow: rowBytes, rowsPerImage: h },
-							{ width: w, height: h, depthOrArrayLayers: 1 }
-						);
-					});
-				} else {
-					const buf = this.ensureUploadBuf(rectByteLen);
-					for (let row = 0; row < h; row++) {
-						const srcOff = (y + row) * rowBytes + x * 4;
-						buf.set(videoBytes.subarray(srcOff, srcOff + rectRowBytes), row * rectRowBytes);
-					}
-					device.queue.writeTexture(
-						{ texture, origin: { x, y, z: 0 } },
-						buf.subarray(0, rectByteLen),
-						{ bytesPerRow: rectRowBytes, rowsPerImage: h },
-						{ width: w, height: h, depthOrArrayLayers: 1 }
-					);
-				}
-				continue;
-			}
-
-			if (this.backend === 'webgl2' && this.gl && this.glTexture) {
-				const gl = this.gl;
-				gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
-				if (x === 0 && w === width) {
-					this.uploadSlice(videoBytes, y * rowBytes, rectByteLen, (view) => {
-						gl.texSubImage2D(
-							gl.TEXTURE_2D,
-							0,
-							0,
-							y,
-							w,
-							h,
-							gl.RGBA,
-							gl.UNSIGNED_BYTE,
-							view
-						);
-					});
-				} else {
-					const buf = this.ensureUploadBuf(rectByteLen);
-					for (let row = 0; row < h; row++) {
-						const srcOff = (y + row) * rowBytes + x * 4;
-						buf.set(videoBytes.subarray(srcOff, srcOff + rectRowBytes), row * rectRowBytes);
-					}
-					gl.texSubImage2D(
-						gl.TEXTURE_2D,
-						0,
-						x,
-						y,
-						w,
-						h,
-						gl.RGBA,
-						gl.UNSIGNED_BYTE,
-						buf.subarray(0, rectByteLen)
-					);
-				}
-				continue;
-			}
-
-			if (this.backend === '2d' && this.ctx2d && this.imageData2d) {
-				if (x === 0 && w === width) {
-					const byteOffset = y * rowBytes;
-					this.imageData2d.data.set(videoBytes.subarray(byteOffset, byteOffset + rectByteLen), byteOffset);
-				} else {
-					for (let row = 0; row < h; row++) {
-						const off = (y + row) * rowBytes + x * 4;
-						this.imageData2d.data.set(videoBytes.subarray(off, off + rectRowBytes), off);
-					}
-				}
-				this.ctx2d.putImageData(this.imageData2d, 0, 0, x, y, w, h);
-			}
-		}
-	}
-
-	private uploadDirtyRows(
-		videoBytes: Uint8Array,
+	private uploadDirtyRect(
+		shadowBytes: Uint8Array,
 		width: number,
 		height: number,
-		y0: number,
-		dirtyH: number,
+		x: number,
+		y: number,
+		w: number,
+		h: number,
 		resized: boolean
 	): void {
+		if (w <= 0 || h <= 0) return;
 		const rowBytes = width * 4;
-		const byteOffset = y0 * rowBytes;
-		const byteLen = dirtyH * rowBytes;
 		this.uploadCount++;
 
 		if (this.backend === 'webgpu' && this.gpuDevice && this.gpuTexture) {
-			const device = this.gpuDevice;
-			const texture = this.gpuTexture;
-			this.uploadSlice(videoBytes, byteOffset, byteLen, (view) => {
-				device.queue.writeTexture(
-					{ texture, origin: { x: 0, y: y0, z: 0 } },
-					view,
-					{ bytesPerRow: rowBytes, rowsPerImage: dirtyH },
-					{ width, height: dirtyH, depthOrArrayLayers: 1 }
+			if (x === 0 && w === width) {
+				const byteOffset = y * rowBytes;
+				const byteLen = h * rowBytes;
+				this.gpuDevice.queue.writeTexture(
+					{ texture: this.gpuTexture, origin: { x: 0, y, z: 0 } },
+					shadowBytes.subarray(byteOffset, byteOffset + byteLen),
+					{ bytesPerRow: rowBytes, rowsPerImage: h },
+					{ width, height: h, depthOrArrayLayers: 1 }
 				);
-			});
+			} else {
+				const packed = this.packRectBytes(shadowBytes, rowBytes, x, y, w, h);
+				this.gpuDevice.queue.writeTexture(
+					{ texture: this.gpuTexture, origin: { x, y, z: 0 } },
+					packed,
+					{ bytesPerRow: w * 4, rowsPerImage: h },
+					{ width: w, height: h, depthOrArrayLayers: 1 }
+				);
+			}
 			return;
 		}
 
@@ -1289,46 +1227,56 @@ class VibeDosGpuRenderer {
 			const gl = this.gl;
 			gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
 			if (resized) {
-				this.uploadSlice(videoBytes, 0, height * rowBytes, (view) => {
-					gl.texImage2D(
-						gl.TEXTURE_2D,
-						0,
-						gl.RGBA8,
-						width,
-						height,
-						0,
-						gl.RGBA,
-						gl.UNSIGNED_BYTE,
-						view
-					);
-				});
+				gl.texImage2D(
+					gl.TEXTURE_2D,
+					0,
+					gl.RGBA8,
+					width,
+					height,
+					0,
+					gl.RGBA,
+					gl.UNSIGNED_BYTE,
+					shadowBytes.subarray(0, height * rowBytes)
+				);
+			} else if (x === 0 && w === width) {
+				const byteOffset = y * rowBytes;
+				gl.texSubImage2D(
+					gl.TEXTURE_2D,
+					0,
+					0,
+					y,
+					width,
+					h,
+					gl.RGBA,
+					gl.UNSIGNED_BYTE,
+					shadowBytes.subarray(byteOffset, byteOffset + h * rowBytes)
+				);
 			} else {
-				this.uploadSlice(videoBytes, byteOffset, byteLen, (view) => {
-					gl.texSubImage2D(
-						gl.TEXTURE_2D,
-						0,
-						0,
-						y0,
-						width,
-						dirtyH,
-						gl.RGBA,
-						gl.UNSIGNED_BYTE,
-						view
-					);
-				});
+				const packed = this.packRectBytes(shadowBytes, rowBytes, x, y, w, h);
+				gl.texSubImage2D(
+					gl.TEXTURE_2D,
+					0,
+					x,
+					y,
+					w,
+					h,
+					gl.RGBA,
+					gl.UNSIGNED_BYTE,
+					packed
+				);
 			}
 			return;
 		}
 
 		if (this.backend === '2d' && this.ctx2d && this.imageData2d) {
-			this.imageData2d.data.set(videoBytes.subarray(byteOffset, byteOffset + byteLen), byteOffset);
-			this.ctx2d.putImageData(this.imageData2d, 0, 0, 0, y0, width, dirtyH);
+			this.ctx2d.putImageData(this.imageData2d, 0, 0, x, y, w, h);
 		}
 	}
 
 	private drawCurrentTexture(): void {
 		const modeNum = shaderModeIndex(this.shaderMode);
-		const timeSec = (performance.now() - this.startTimeMs) * 0.001;
+		const w = Math.max(1, this.width);
+		const h = Math.max(1, this.height);
 
 		if (
 			this.backend === 'webgpu' &&
@@ -1338,11 +1286,20 @@ class VibeDosGpuRenderer {
 			this.gpuBindGroup &&
 			this.gpuUniformBuffer
 		) {
-			this.gpuParamsData[0] = Math.max(1, this.width);
-			this.gpuParamsData[1] = Math.max(1, this.height);
-			this.gpuParamsData[2] = modeNum;
-			this.gpuParamsData[3] = timeSec;
-			this.gpuDevice.queue.writeBuffer(this.gpuUniformBuffer, 0, this.gpuParamsData);
+			if (
+				w !== this.lastGpuUniformW ||
+				h !== this.lastGpuUniformH ||
+				modeNum !== this.lastGpuUniformMode
+			) {
+				this.gpuParamsData[0] = w;
+				this.gpuParamsData[1] = h;
+				this.gpuParamsData[2] = modeNum;
+				this.gpuParamsData[3] = 0;
+				this.gpuDevice.queue.writeBuffer(this.gpuUniformBuffer, 0, this.gpuParamsData);
+				this.lastGpuUniformW = w;
+				this.lastGpuUniformH = h;
+				this.lastGpuUniformMode = modeNum;
+			}
 
 			const currentTex = this.gpuCtx.getCurrentTexture();
 			const encoder = this.gpuDevice.createCommandEncoder();
@@ -1365,14 +1322,16 @@ class VibeDosGpuRenderer {
 		}
 
 		if (this.backend === 'webgl2' && this.gl && this.glProgram && this.glVao) {
-			if (this.glParamsLoc) {
-				this.gl.uniform4f(
-					this.glParamsLoc,
-					Math.max(1, this.width),
-					Math.max(1, this.height),
-					modeNum,
-					timeSec
-				);
+			if (
+				this.glParamsLoc &&
+				(w !== this.lastGlUniformW ||
+					h !== this.lastGlUniformH ||
+					modeNum !== this.lastGlUniformMode)
+			) {
+				this.gl.uniform4f(this.glParamsLoc, w, h, modeNum, 0);
+				this.lastGlUniformW = w;
+				this.lastGlUniformH = h;
+				this.lastGlUniformMode = modeNum;
 			}
 			this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
 		}
@@ -1505,6 +1464,9 @@ class VibeDosGpuRenderer {
 		this.gpuNearestSampler = null;
 		this.gpuLinearSampler = null;
 		this.gpuBindGroup = null;
+		this.lastGpuUniformW = -1;
+		this.lastGpuUniformH = -1;
+		this.lastGpuUniformMode = -1;
 	}
 
 	private releaseWebGl2(): void {
@@ -1524,6 +1486,9 @@ class VibeDosGpuRenderer {
 		this.glVao = null;
 		this.glProgram = null;
 		this.glParamsLoc = null;
+		this.lastGlUniformW = -1;
+		this.lastGlUniformH = -1;
+		this.lastGlUniformMode = -1;
 	}
 
 	private releaseResources(): void {
@@ -1534,11 +1499,13 @@ class VibeDosGpuRenderer {
 		this.bridge = null;
 		this.videoBytes = null;
 		this.videoU32 = null;
+		this.shadowU32 = new Uint32Array(0);
+		this.shadowBytes = new Uint8Array(0);
+		this.shadowValid = false;
 		this.uploadBuf = new Uint8Array(0);
 		this.width = 0;
 		this.height = 0;
 		this.lastSeq = 0;
-		this.dirtyTracker?.invalidate();
 		this.canvas = null;
 		this.backend = null;
 		this.gpuInfo = null;

@@ -219,7 +219,12 @@ export function createVBoxMenubar(menus: VBoxMenuSpec[], options: VBoxMenubarOpt
 		} else {
 			shield.remove();
 		}
-		if (typeof HTMLElement !== 'undefined' && focus instanceof HTMLElement && focus.isConnected) {
+		if (
+			typeof HTMLElement !== 'undefined' &&
+			focus instanceof HTMLElement &&
+			focus.isConnected &&
+			(typeof document === 'undefined' || focus !== document.body)
+		) {
 			focus.focus({ preventScroll: true });
 		}
 		options.onClose?.();
@@ -446,6 +451,7 @@ export function createVBoxMenubar(menus: VBoxMenuSpec[], options: VBoxMenubarOpt
 					return;
 				}
 				event.preventDefault();
+				event.stopPropagation();
 				activate(item);
 			});
 		}

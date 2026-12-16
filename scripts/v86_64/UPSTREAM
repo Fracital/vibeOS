@@ -1,0 +1,23 @@
+v86_64 (portlandhodl/v86_64) latest (2026-10-15)
+
+Source repository: https://github.com/portlandhodl/v86_64
+Release tag: latest
+Release URL: https://github.com/portlandhodl/v86_64/releases/tag/latest
+Source commit: c394574477b57eadfc859f593b4aecb08fa37cb6
+Release published: 2026-10-15T02:52:51Z
+License: BSD-2-Clause
+
+Both files below were downloaded from the GitHub release assets without modification
+using `gh release download latest --repo portlandhodl/v86_64`.
+
+scripts/v86_64/libv86.js
+  release asset: libv86.js
+  size: 381780 bytes
+  SHA256: 135db10e8b0e045747d8962664f0dfd9260f1f7ee6483b8396cdde29bb2a9be7
+
+scripts/v86_64/v86.wasm
+  release asset: v86.wasm
+  size: 3158226 bytes
+  SHA256: fc9e655c68eaf8aed50ccf987897bfb211ae793832b498a6d9c6a4733618ad2b
+
+The BIOS files (seabios.bin, vgabios.bin) and disk images are shared from scripts/v86/.

@@ -154,7 +154,7 @@ impl DisplayResizer {
 			width,
 			height,
 			bpp,
-			include_bpp: false,
+			include_bpp: bpp >= 16,
 			attempts: 0,
 			polls: 0,
 			is_fallback: false,
@@ -224,11 +224,12 @@ impl DisplayResizer {
 
 		// Try to discover USER32.dll if we haven't yet.
 		if self.target.is_none() {
-			if polls > 50 {
+			if polls > 300 {
 				self.note(format!("giving up USER32.dll discovery after {polls} polls"));
 				self.pending = None;
 				return;
 			}
+			let is_64 = (cpu.sys.efer & 0x400) != 0;
 			let found = if cpu.sys.cpl == 3 {
 				discover_user32(cpu, &hw.ram)
 			} else {
@@ -238,7 +239,10 @@ impl DisplayResizer {
 				// Scan physical RAM for a non-relocated USER32.dll PE header (using either current
 				// CR3 or the desktop's page tables from guest_windows::find_root, which works even
 				// while the CPU is halted at CPL 0 in the System idle process).
-				if polls == 1 || polls % 25 == 0 {
+				// Skip multi-gigabyte physical scans on 64-bit ASLR guests where TEB->PEB->Ldr at
+				// CPL 3 is O(1) and handles relocated USER32.dll without stalling execution.
+				let allow_phys = !(is_64 && hw.ram.len() > 512 * 1024 * 1024);
+				if allow_phys && (polls == 1 || polls % 40 == 0) {
 					let (sw, sh) = if hw.svga.is_enabled() {
 						(hw.svga.xres as i32, hw.svga.yres as i32)
 					} else {
@@ -485,9 +489,9 @@ impl DisplayResizer {
 			if let Some(req) = self.pending.as_mut() {
 				if req.width == saved.width && req.height == saved.height {
 					req.attempts += 1;
-					if !req.is_fallback && !req.include_bpp && req.attempts == 1 {
-						// Retry the exact target once with DM_BITSPERPEL set in case the driver requires explicit bpp.
-						req.include_bpp = true;
+					if !req.is_fallback && req.attempts == 1 {
+						// Retry the exact target once with DM_BITSPERPEL toggled in case the driver rejects or requires explicit bpp.
+						req.include_bpp = !req.include_bpp;
 					} else if rc == DISP_CHANGE_BADMODE || rc == DISP_CHANGE_FAILED {
 						if !req.fallbacks.is_empty() {
 							let (fw, fh) = req.fallbacks.remove(0);
@@ -505,7 +509,7 @@ impl DisplayResizer {
 								req.width = fw;
 								req.height = fh;
 								req.is_fallback = true;
-								req.include_bpp = false;
+								req.include_bpp = req.bpp >= 16;
 							}
 						} else {
 							note_msg = Some(format!(
@@ -979,17 +983,19 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 	}
 
 	// Find 3 bytes of executable slack/padding in `.text`:
-	// 1. Hotpatch / alignment padding (3x 0x90 or 3x 0xCC) right before ChangeDisplaySettings
-	//    or any hooked export (guaranteed on the same paged-in .text page).
-	// 2. Trailing slack at the end of the first executable section (.text).
-	let mut ret_va = find_padding_near(cpu, ram, change_display_va);
-	if ret_va.is_none() {
-		for h in &hooks {
-			if let Some(va) = find_padding_near(cpu, ram, h.va) {
-				ret_va = Some(va);
-				break;
-			}
+	// 1. Hotpatch / alignment padding (3x 0x90 or 3x 0xCC) on a hooked message-pump page
+	//    (guaranteed paged-in when a GUI thread hits the hook, avoiding ret_va page-out stalls).
+	// 2. Padding near ChangeDisplaySettings.
+	// 3. Trailing slack at the end of the first executable section (.text).
+	let mut ret_va = None;
+	for h in &hooks {
+		if let Some(va) = find_padding_near(cpu, ram, h.va) {
+			ret_va = Some(va);
+			break;
 		}
+	}
+	if ret_va.is_none() {
+		ret_va = find_padding_near(cpu, ram, change_display_va);
 	}
 	if ret_va.is_none() {
 		let sec_start = opt + opt_size;
@@ -1146,7 +1152,7 @@ fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> O
 						}
 					}
 				}
-				if !inspected_in_pg && derive_calls < 3 {
+				if !inspected_in_pg && derive_calls < 16 {
 					derive_calls += 1;
 					if let Some(pg) = guest_windows::derive_paging(ram, image_base as u32, pa) {
 						derived_paging = Some(pg);

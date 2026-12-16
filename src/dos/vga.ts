@@ -644,6 +644,7 @@ export class VgaController implements VideoMemoryDevice {
 	private paletteGen = 1;
 	private prevPaletteGen = 0;
 	private readonly prevTextPal16 = new Uint32Array(16);
+	private readonly prevPlanarPal16 = new Uint32Array(16);
 	private prevTargetBuffer: ArrayBufferLike | null = null;
 	private prevTargetOffset = -1;
 	private lastBdaCursorCol = 0;
@@ -1368,6 +1369,32 @@ export class VgaController implements VideoMemoryDevice {
 		return dac32;
 	}
 
+	private resolvePal16(prevPal16: Uint32Array): Uint32Array {
+		const dac = this.dac;
+		const planeEnable = this.attrRegs[0x12] & 0x0F;
+		const p54s = (this.attrRegs[0x10] & 0x80) !== 0;
+		const colorSelectHi = (this.attrRegs[0x14] & 0x0C) << 4;
+		const colorSelectFull = (this.attrRegs[0x14] & 0x0F) << 4;
+		const dacMask = this.dacMask;
+		const pal16 = this.pal16;
+		let palChanged = false;
+		for (let c = 0; c < 16; c++) {
+			const rawAttr = this.attrPalette[c & planeEnable] & 0x3F;
+			const dacIdx = (p54s ? ((rawAttr & 0x0F) | colorSelectFull) : (rawAttr | colorSelectHi)) & dacMask;
+			const di = dacIdx * 3;
+			const col32 = (0xFF000000 | (dac6To8(dac[di + 2]) << 16) | (dac6To8(dac[di + 1]) << 8) | dac6To8(dac[di])) >>> 0;
+			pal16[c] = col32;
+			if (prevPal16[c] !== col32) {
+				prevPal16[c] = col32;
+				palChanged = true;
+			}
+		}
+		if (palChanged) {
+			this.paletteGen++;
+		}
+		return pal16;
+	}
+
 	private resolveRenderTarget(
 		w: number,
 		h: number,
@@ -1489,6 +1516,10 @@ export class VgaController implements VideoMemoryDevice {
 				const wasm = getDriverWasm();
 				if (wasm !== null) {
 					wasm.blitPal8Span(ram, 0xA0000, dac32, out32, 0, 64000, mask);
+				} else if (mask === 0xFF) {
+					for (let i = 0; i < 64000; i++) {
+						out32[i] = dac32[ram[0xA0000 + i]];
+					}
 				} else {
 					for (let i = 0; i < 64000; i++) {
 						out32[i] = dac32[ram[0xA0000 + i] & mask];
@@ -1520,27 +1551,7 @@ export class VgaController implements VideoMemoryDevice {
 			const th = this.height;
 			const { out, out32, copyToUnaligned } = this.resolveRenderTarget(tw, th, target);
 
-			const dac32 = this.refreshDac32();
-			const planeEnable = this.attrRegs[0x12] & 0x0F;
-			const p54s = (this.attrRegs[0x10] & 0x80) !== 0;
-			const colorSelectHi = (this.attrRegs[0x14] & 0x0C) << 4;
-			const colorSelectFull = (this.attrRegs[0x14] & 0x0F) << 4;
-			const dacMask = this.dacMask;
-			const pal16 = this.pal16;
-			let palChanged = false;
-			for (let c = 0; c < 16; c++) {
-				const rawAttr = this.attrPalette[c & planeEnable] & 0x3F;
-				const dacIdx = (p54s ? ((rawAttr & 0x0F) | colorSelectFull) : (rawAttr | colorSelectHi)) & dacMask;
-				const col32 = dac32[dacIdx];
-				pal16[c] = col32;
-				if (this.prevTextPal16[c] !== col32) {
-					this.prevTextPal16[c] = col32;
-					palChanged = true;
-				}
-			}
-			if (palChanged) {
-				this.paletteGen++;
-			}
+			const pal16 = this.resolvePal16(this.prevTextPal16);
 
 			const ram = this.memory.ram;
 			const page = ram[BDA_ACTIVE_PAGE] & 7;
@@ -1790,8 +1801,6 @@ export class VgaController implements VideoMemoryDevice {
 			return { width: w, height: h, mode: this.mode, rgba: out };
 		}
 
-		const dac32 = this.refreshDac32();
-
 		if (this.isPlanarMode()) {
 			// EGA/VGA 16-color planar (0Dh/0Eh/10h/12h)
 			const stride = w >> 3;
@@ -1809,17 +1818,7 @@ export class VgaController implements VideoMemoryDevice {
 			const pelPan = this.attrRegs[0x13] & 0x07;
 			const ppm = (this.attrRegs[0x10] & 0x20) !== 0;
 
-			const planeEnable = this.attrRegs[0x12] & 0x0F;
-			const p54s = (this.attrRegs[0x10] & 0x80) !== 0;
-			const colorSelectHi = (this.attrRegs[0x14] & 0x0C) << 4;
-			const colorSelectFull = (this.attrRegs[0x14] & 0x0F) << 4;
-			const mask = this.dacMask;
-			const pal16 = this.pal16;
-			for (let c = 0; c < 16; c++) {
-				const rawAttr = this.attrPalette[c & planeEnable] & 0x3F;
-				const dacIdx = (p54s ? ((rawAttr & 0x0F) | colorSelectFull) : (rawAttr | colorSelectHi)) & mask;
-				pal16[c] = dac32[dacIdx];
-			}
+			const pal16 = this.resolvePal16(this.prevPlanarPal16);
 
 			const targetBuf = copyToUnaligned !== null ? this.rgbaBuffer.buffer : out.buffer;
 			const targetOff = copyToUnaligned !== null ? 0 : out.byteOffset;

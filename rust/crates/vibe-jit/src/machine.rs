@@ -153,7 +153,6 @@ type JmpKey = (u64, u32, u32, u32, u64);
 enum PendingTlbAction {
 	#[default]
 	None,
-	MovCr3,
 	FlushVcpuSlots,
 }
 
@@ -162,7 +161,6 @@ struct VcpuPending {
 	pending: bool,
 	action: PendingTlbAction,
 	last_icount: u64,
-	last_slot: Option<usize>,
 }
 
 /// Direct-mapped cache entry for fast-pathing both stable misses (unsupported/queued) and
@@ -336,6 +334,8 @@ impl JitExecutor {
 		st.code_xlate = Some(code_xlate);
 		st.phys_read = Some(phys_read);
 		st.probe = Some(probe);
+		st.seg_load = Some(seg_load);
+		st.seg_ver = Some(seg_ver);
 		st.tlb_r = tlb_r_ptr;
 		st.tlb_w = tlb_w_ptr;
 		st.jmp_cache = jmp_cache_ptr;
@@ -509,11 +509,10 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 			};
 		}
 		match ins.mnemonic() {
-			Mnemonic::Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::CR3 => {
-				PendingTlbAction::MovCr3
-			}
+			// TlbSlot mixes global and non-global entries across CPLs and CR3s, so MOV CR3 must
+			// dirty every slot on this vCPU (including CPL=3 user slots) even when CR4.PGE is set.
 			Mnemonic::Mov
-				if ins.op0_kind() == OpKind::Register && matches!(ins.op0_register(), Register::CR0 | Register::CR4) =>
+				if ins.op0_kind() == OpKind::Register && matches!(ins.op0_register(), Register::CR0 | Register::CR3 | Register::CR4) =>
 			{
 				PendingTlbAction::FlushVcpuSlots
 			}
@@ -522,25 +521,12 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		}
 	}
 
-	fn flush_matching_slot_by_key(&mut self, key: TlbKey) {
-		if let Some(s) = self.slots.iter_mut().find(|s| s.valid && s.tlb_key == key) {
-			s.dirty = true;
-		}
-	}
-
-	fn record_interp_miss(&mut self, cpu: &Cpu, board: &Board, apic_id: usize, action: PendingTlbAction) {
+	fn record_interp_miss(&mut self, cpu: &Cpu, apic_id: usize, action: PendingTlbAction) {
 		if apic_id < VCPU_TRACK {
-			let last_slot = if action == PendingTlbAction::MovCr3 {
-				let key = Self::tlb_key_of(cpu, board);
-				self.slots.iter().position(|s| s.valid && s.tlb_key == key)
-			} else {
-				None
-			};
 			self.vcpu_pending[apic_id] = VcpuPending {
 				pending: true,
 				action,
 				last_icount: cpu.sys.icount,
-				last_slot,
 			};
 		} else {
 			self.overflow_pending = true;
@@ -553,8 +539,6 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		cpu: &mut Cpu,
 		board: &mut Board,
 		apic_id: usize,
-		cur_tlb_key: TlbKey,
-		flush_target_slot: bool,
 		miss_slot: usize,
 		tag: u64,
 		jit_gen: u64,
@@ -565,10 +549,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 	) {
 		let action = Self::classify_interp_tlb_action_at(cpu, board, lin, code_page);
 		self.misses_fast[miss_slot] = MissFast { tag, jit_gen, left, skipped: 0, action, cold };
-		if flush_target_slot {
-			self.flush_matching_slot_by_key(cur_tlb_key);
-		}
-		self.record_interp_miss(cpu, board, apic_id, action);
+		self.record_interp_miss(cpu, apic_id, action);
 		STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 	}
 
@@ -835,6 +816,85 @@ unsafe extern "C" fn probe(ctx: *mut c_void, lin: u64) {
 	let _ = cpu.sys.translate(board, lin, Access::Fetch, cpl);
 }
 
+unsafe extern "C" fn seg_load(ctx: *mut c_void, st: *mut JitState, sreg: u32, sel: u16) -> u32 {
+	let c = unsafe { &mut *(ctx as *mut Ctx) };
+	let cpu = unsafe { &mut *c.cpu };
+	let board = unsafe { &mut *c.board };
+	let st = unsafe { &mut *st };
+	let s = sreg as usize;
+	let saved_cr2 = cpu.sys.cr2;
+	if !cpu.load_segment(board, s, sel) {
+		cpu.sys.cr2 = saved_cr2;
+		return 1;
+	}
+	let pmode = st.mode != 64 && cpu.sys.protected() && (cpu.rflags & vibe_cpu::system::FLAG_VM) == 0;
+	let (min, limit) = seg_bounds(&cpu.seg[s], cpu.sys.seg_attr[s], pmode);
+	st.seg_sel[s] = cpu.seg[s].selector;
+	st.seg_base[s] = cpu.seg[s].base;
+	st.seg_min[s] = min;
+	st.seg_limit[s] = limit;
+	if st.mode == 32 && matches!(s, crate::ES | crate::DS) {
+		let still_flat = cpu.seg[s].base == 0 && min == 0 && limit == u32::MAX;
+		if !still_flat {
+			return 2;
+		}
+	}
+	0
+}
+
+unsafe extern "C" fn seg_ver(ctx: *mut c_void, _st: *mut JitState, is_write: u32, sel: u16) -> u32 {
+	let c = unsafe { &mut *(ctx as *mut Ctx) };
+	let cpu = unsafe { &mut *c.cpu };
+	let board = unsafe { &mut *c.board };
+	if sel & !3 == 0 {
+		return 0;
+	}
+	let idx = (sel & !7) as u64;
+	let t = if sel & 4 != 0 { cpu.sys.ldtr } else { cpu.sys.gdtr };
+	if idx + 7 > t.limit as u64 {
+		return 0;
+	}
+	let mut addr = t.base.wrapping_add(idx);
+	if cpu.mode != Mode::Bits64 {
+		addr &= 0xFFFF_FFFF;
+	}
+	let mut raw = [0u8; 8];
+	let ok_read = if !cpu.sys.paging() {
+		board.read(addr, &mut raw)
+	} else {
+		let first = (0x1000 - (addr & 0xFFF) as usize).min(8);
+		if let Ok(p0) = cpu.sys.translate(board, addr, Access::Read, 0) {
+			if first < 8 {
+				let mut addr1 = addr.wrapping_add(first as u64);
+				if cpu.mode != Mode::Bits64 {
+					addr1 &= 0xFFFF_FFFF;
+				}
+				if let Ok(p1) = cpu.sys.translate(board, addr1, Access::Read, 0) {
+					board.read(p0, &mut raw[..first]);
+					board.read(p1, &mut raw[first..]);
+					true
+				} else {
+					false
+				}
+			} else {
+				board.read(p0, &mut raw);
+				true
+			}
+		} else {
+			false
+		}
+	};
+	if !ok_read {
+		return 0;
+	}
+	let d = vibe_cpu::system::Descriptor::parse(u64::from_le_bytes(raw));
+	let cpl = cpu.sys.cpl;
+	let rpl = (sel & 3) as u8;
+	let priv_ok = (d.is_code() && d.conforming()) || rpl.max(cpl) <= d.dpl();
+	let type_ok = if is_write != 0 { d.writable_data() } else { d.is_segment() && d.readable() };
+	if priv_ok && type_ok { 1 } else { 0 }
+}
+
 impl BlockExecutor for JitExecutor {
 	fn execute(&mut self, cpu: &mut Cpu, board: &mut Board, max: u64) -> Option<u64> {
 		STATS.calls.fetch_add(1, Ordering::Relaxed);
@@ -880,31 +940,13 @@ impl BlockExecutor for JitExecutor {
 			STATS.flushes.fetch_add(1, Ordering::Relaxed);
 		}
 		let apic_id = cpu.sys.apic_id as usize;
-		let mut flush_target_slot = false;
 		if apic_id < VCPU_TRACK {
 			let vp = self.vcpu_pending[apic_id];
 			if vp.pending {
 				self.vcpu_pending[apic_id].pending = false;
 				let single_step = cpu.sys.icount == vp.last_icount.wrapping_add(1);
-				if !single_step {
+				if !single_step || vp.action == PendingTlbAction::FlushVcpuSlots {
 					self.mark_vcpu_slots_dirty(apic_id);
-				} else {
-					match vp.action {
-						PendingTlbAction::None => {}
-						PendingTlbAction::MovCr3 => {
-							if cpu.sys.cr4 & CR4_PGE == 0 {
-								self.mark_vcpu_slots_dirty(apic_id);
-							} else {
-								if let Some(s) = vp.last_slot {
-									self.slots[s].dirty = true;
-								}
-								flush_target_slot = true;
-							}
-						}
-						PendingTlbAction::FlushVcpuSlots => {
-							self.mark_vcpu_slots_dirty(apic_id);
-						}
-					}
 				}
 			}
 		} else if self.overflow_pending {
@@ -939,11 +981,7 @@ impl BlockExecutor for JitExecutor {
 						m.skipped = m.skipped.saturating_add(1);
 					}
 					let action = m.action;
-					if flush_target_slot {
-						let key = Self::tlb_key_of(cpu, board);
-						self.flush_matching_slot_by_key(key);
-					}
-					self.record_interp_miss(cpu, board, apic_id, action);
+					self.record_interp_miss(cpu, apic_id, action);
 					STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 					return None;
 				}
@@ -998,7 +1036,7 @@ impl BlockExecutor for JitExecutor {
 		let cs_limit = if mode_bits == 64 { cpu.seg[vibe_cpu::CS].limit } else { seg_lim_arr[vibe_cpu::CS] };
 		let cfg_bits = (cpu.seg[SS].big as u32) | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
 		let cur_jmp_key = (cpu.seg[vibe_cpu::CS].base, cpu.seg[vibe_cpu::CS].limit, cfg_bits, mode_bits, inval_gen);
-		let hot_jmp_hit = !flush_target_slot && {
+		let hot_jmp_hit = {
 			let s = &self.slots[self.active_slot];
 			if s.valid && !s.dirty && s.tlb_key == cur_tlb_key && s.jmp_key == cur_jmp_key && s.jmp_gen != 0 {
 				let idx = ((cpu.rip ^ (cpu.rip >> JMP_CACHE_BITS)) & JMP_CACHE_MASK) as usize;
@@ -1023,10 +1061,7 @@ impl BlockExecutor for JitExecutor {
 				}
 			};
 			let Some(code_page) = code_page else {
-				if flush_target_slot {
-					self.flush_matching_slot_by_key(cur_tlb_key);
-				}
-				self.record_interp_miss(cpu, board, apic_id, PendingTlbAction::None);
+				self.record_interp_miss(cpu, apic_id, PendingTlbAction::None);
 				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 				return None;
 			};
@@ -1048,11 +1083,11 @@ impl BlockExecutor for JitExecutor {
 			match precheck {
 				crate::Precheck::RunJit => {}
 				crate::Precheck::Cold { remaining } => {
-					self.finish_fast_miss(cpu, board, apic_id, cur_tlb_key, flush_target_slot, miss_slot, tag, jit_gen, lin, code_page, remaining, true);
+					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, jit_gen, lin, code_page, remaining, true);
 					return None;
 				}
 				crate::Precheck::StableMiss => {
-					self.finish_fast_miss(cpu, board, apic_id, cur_tlb_key, flush_target_slot, miss_slot, tag, jit_gen, lin, code_page, 256, false);
+					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, jit_gen, lin, code_page, 256, false);
 					return None;
 				}
 			}
@@ -1075,9 +1110,6 @@ impl BlockExecutor for JitExecutor {
 		} else {
 			self.slots.iter().enumerate().min_by_key(|(_, s)| s.last_used).map(|(i, _)| i).unwrap_or(0)
 		};
-		if flush_target_slot && self.slots[slot_idx].valid && self.slots[slot_idx].tlb_key == cur_tlb_key {
-			self.slots[slot_idx].dirty = true;
-		}
 		self.switch_to_slot(slot_idx);
 		self.slots[slot_idx].last_used = tick;
 		if self.slots[slot_idx].dirty || !self.slots[slot_idx].valid || self.slots[slot_idx].tlb_key != cur_tlb_key {
@@ -1233,7 +1265,6 @@ impl BlockExecutor for JitExecutor {
 					pending: true,
 					action,
 					last_icount: cpu.sys.icount,
-					last_slot: Some(slot_idx),
 				};
 			} else {
 				self.overflow_pending = true;

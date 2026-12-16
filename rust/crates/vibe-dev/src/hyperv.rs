@@ -278,9 +278,27 @@ impl HyperV {
 		self.icr_hi = v["icrHi"].as_u64().unwrap_or(0) as u32;
 		self.tpr = (v["tpr"].as_u64().unwrap_or(0) as u32) & 0xFF;
 		self.eoi_count = v["eoiCount"].as_u64().unwrap_or(0) as u32;
-		if let Some(hex) = v["timeRefTicks"].as_str() {
-			if let Ok(parsed) = u64::from_str_radix(hex, 16) {
-				self.last_time_ref_ticks = parsed;
+		if let Some(hz) = v["tscFreqHz"].as_u64().filter(|&hz| hz > 0) {
+			self.tsc_freq_hz = hz;
+		}
+		if let Some(hz) = v["apicFreqHz"].as_u64().filter(|&hz| hz > 0) {
+			self.apic_freq_hz = hz;
+		}
+		if let Some(ticks) = v["lastTimeRefTicks"]
+			.as_u64()
+			.or_else(|| v["lastTimeRefTicks"].as_str().and_then(|s| s.parse::<u64>().ok()))
+			.or_else(|| v["timeRefTicks"].as_str().and_then(|s| u64::from_str_radix(s, 16).ok()))
+		{
+			self.last_time_ref_ticks = ticks;
+		}
+		if let Some(cfg) = v["stimerConfig"].as_array() {
+			for (i, slot) in self.stimer_config.iter_mut().enumerate() {
+				*slot = cfg.get(i).and_then(|x| x.as_u64()).unwrap_or(0);
+			}
+		}
+		if let Some(cnt) = v["stimerCount"].as_array() {
+			for (i, slot) in self.stimer_count.iter_mut().enumerate() {
+				*slot = cnt.get(i).and_then(|x| x.as_u64()).unwrap_or(0);
 			}
 		}
 	}
@@ -290,6 +308,8 @@ impl HyperV {
 			"maxVcpus": self.max_vcpus,
 			"maxLogicalProcessors": self.max_logical_processors,
 			"gpuParavirt": self.gpu_paravirt,
+			"tscFreqHz": self.tsc_freq_hz,
+			"apicFreqHz": self.apic_freq_hz,
 			"guestOsIdLo": self.guest_os_id_lo,
 			"guestOsIdHi": self.guest_os_id_hi,
 			"hypercallLo": self.hypercall_lo,
@@ -298,7 +318,10 @@ impl HyperV {
 			"icrHi": self.icr_hi,
 			"tpr": self.tpr,
 			"eoiCount": self.eoi_count,
+			"timeRefTicks": format!("{:x}", self.last_time_ref_ticks),
 			"lastTimeRefTicks": jbig(self.last_time_ref_ticks as i128),
+			"stimerConfig": self.stimer_config.to_vec(),
+			"stimerCount": self.stimer_count.to_vec(),
 		})
 	}
 }
@@ -420,6 +443,32 @@ impl HvRefTscPage {
 			"msr": [self.msr_lo, self.msr_hi],
 		})
 	}
+
+	pub fn import_state(&mut self, v: &Value) {
+		let msr_lo = v["msr"]
+			.get(0)
+			.and_then(|x| x.as_u64())
+			.or_else(|| v["msrLo"].as_u64())
+			.unwrap_or(0) as u32;
+		let msr_hi = v["msr"]
+			.get(1)
+			.and_then(|x| x.as_u64())
+			.or_else(|| v["msrHi"].as_u64())
+			.unwrap_or(0) as u32;
+		self.msr_lo = msr_lo;
+		self.msr_hi = msr_hi;
+		self.enabled = v["enabled"].as_bool().unwrap_or((msr_lo & 1) != 0);
+		self.gpa = parse_u64_flex(&v["gpa"])
+			.unwrap_or_else(|| (((msr_hi as u64) << 32) | msr_lo as u64) & !0xFFF);
+		if let Some(hz) = v["tscFreqHz"].as_f64().filter(|&hz| hz.is_finite() && hz > 0.0) {
+			self.tsc_freq_hz = hz.floor().max(10_000_001.0);
+		}
+		self.tsc_sequence = v["tscSequence"].as_u64().unwrap_or(1) as u32;
+		self.tsc_scale = parse_u64_flex(&v["tscScale"])
+			.filter(|&s| s > 0)
+			.unwrap_or_else(|| Self::compute_tsc_scale(self.tsc_freq_hz));
+		self.tsc_offset = parse_i64_flex(&v["tscOffset"]).unwrap_or(0);
+	}
 }
 
 /// HV_X64_MSR_APIC_ASSIST_PAGE: the NoEOIRequired fast path that lets the guest skip the
@@ -507,6 +556,49 @@ impl HvApicAssistPage {
 			"msr": [self.msr_lo, self.msr_hi],
 		})
 	}
+
+	pub fn import_state(&mut self, v: &Value) {
+		let msr_lo = v["msr"]
+			.get(0)
+			.and_then(|x| x.as_u64())
+			.or_else(|| v["msrLo"].as_u64())
+			.unwrap_or(0) as u32;
+		let msr_hi = v["msr"]
+			.get(1)
+			.and_then(|x| x.as_u64())
+			.or_else(|| v["msrHi"].as_u64())
+			.unwrap_or(0) as u32;
+		self.msr_lo = msr_lo;
+		self.msr_hi = msr_hi;
+		self.enabled = v["enabled"].as_bool().unwrap_or((msr_lo & 1) != 0);
+		self.gpa = parse_u64_flex(&v["gpa"])
+			.unwrap_or_else(|| (((msr_hi as u64) << 32) | msr_lo as u64) & !0xFFF);
+		self.armed = v["armed"].as_bool().unwrap_or(false);
+		self.armed_count = v["armedCount"].as_u64().unwrap_or(0) as u32;
+		self.fast_eoi_count = v["fastEoiCount"].as_u64().unwrap_or(0) as u32;
+	}
+}
+
+fn parse_u64_flex(v: &Value) -> Option<u64> {
+	if let Some(n) = v.as_u64() {
+		return Some(n);
+	}
+	let s = v.as_str()?.trim();
+	if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+		return u64::from_str_radix(hex, 16).ok();
+	}
+	s.parse::<u64>().ok().or_else(|| u64::from_str_radix(s, 16).ok())
+}
+
+fn parse_i64_flex(v: &Value) -> Option<i64> {
+	if let Some(n) = v.as_i64() {
+		return Some(n);
+	}
+	let s = v.as_str()?.trim();
+	if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+		return i64::from_str_radix(hex, 16).ok();
+	}
+	s.parse::<i64>().ok().or_else(|| i64::from_str_radix(s, 16).ok())
 }
 
 /// Timer deadlines in ns from now; None (or negative, NaN, infinite) means no deadline.
@@ -700,5 +792,49 @@ mod tests {
 		assert!(hv.write_msr(HV_X64_MSR_STIMER0_COUNT, 0x0000_2710, 0x0000_0000));
 		assert_eq!(hv.read_msr(HV_X64_MSR_STIMER0_CONFIG, 0, 0, 0.0, None), Some((0x0001_000B, 0)));
 		assert_eq!(hv.read_msr(HV_X64_MSR_STIMER0_COUNT, 0, 0, 0.0, None), Some((0x0000_2710, 0)));
+	}
+
+	#[test]
+	fn hyperv_ref_tsc_and_apic_assist_roundtrip_export_import() {
+		let mut hv = HyperV::new(Some(4.0), Some(4.0), true, 0.0);
+		hv.tsc_freq_hz = 100_000_000;
+		hv.write_msr(HV_X64_MSR_GUEST_OS_ID, 0x1122_3344, 0x5566_7788);
+		hv.write_msr(HV_X64_MSR_STIMER0_CONFIG, 0x0001_000B, 0);
+		hv.write_msr(HV_X64_MSR_STIMER0_COUNT, 0x0000_2710, 0);
+		let _ = hv.read_time_ref_count_ns(50_000);
+		let exported = hv.export();
+
+		let mut hv2 = HyperV::new(Some(4.0), Some(4.0), true, 0.0);
+		hv2.import_state(&exported);
+		assert_eq!(hv2.guest_os_id_lo, 0x1122_3344);
+		assert_eq!(hv2.guest_os_id_hi, 0x5566_7788);
+		assert_eq!(hv2.tsc_freq_hz, 100_000_000);
+		assert_eq!(hv2.last_time_ref_ticks, 500);
+		assert_eq!(hv2.stimer_config[0], 0x0001_000B);
+		assert_eq!(hv2.stimer_count[0], 0x0000_2710);
+
+		let mut ram = vec![0u8; 0x4000];
+		let mut rt = HvRefTscPage::new(100_000_000.0, -42);
+		rt.write_msr(0x2001, 0, Some(&mut ram));
+		let rt_json = rt.export();
+		let mut rt2 = HvRefTscPage::new(DEFAULT_HV_TSC_FREQ_HZ as f64, 0);
+		rt2.import_state(&rt_json);
+		assert!(rt2.enabled);
+		assert_eq!(rt2.gpa, 0x2000);
+		assert_eq!(rt2.tsc_freq_hz, 100_000_000.0);
+		assert_eq!(rt2.tsc_offset, -42);
+		assert_eq!(rt2.read_msr(), (0x2001, 0));
+
+		let mut assist = HvApicAssistPage::default();
+		assist.write_msr(0x3001, 0, Some(&mut ram));
+		assist.arm_no_eoi(&mut ram, None);
+		let a_json = assist.export();
+		let mut assist2 = HvApicAssistPage::default();
+		assist2.import_state(&a_json);
+		assert!(assist2.enabled);
+		assert_eq!(assist2.gpa, 0x3000);
+		assert!(assist2.armed);
+		assert_eq!(assist2.armed_count, 1);
+		assert_eq!(assist2.read_msr(), (0x3001, 0));
 	}
 }

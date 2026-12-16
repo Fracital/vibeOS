@@ -2524,7 +2524,35 @@ impl Machine {
 	/// `.vsnap.br` files). Captures CPU, guest RAM, SVGA VRAM, VGA planes, chipset, PCI, BIOS,
 	/// IDE, Local APIC, I/O APIC, HPET, and ACPI PM.
 	pub fn save(&self) -> Result<Vec<u8>, String> {
+		use base64::Engine;
 		let hw = &self.board.hw;
+		let mut bios_json = self.board.bios.export_state();
+		let mut extra_drives: Vec<u8> = hw.disks.keys().copied().filter(|&d| d != 0x80 && d != 0x81).collect();
+		extra_drives.sort_unstable();
+		let mut extra_dirty = Vec::new();
+		for d in extra_drives {
+			if let Some(disk) = hw.disks.get(&d) {
+				let sectors = disk.overlay_sectors();
+				if !sectors.is_empty() {
+					let encoded: Vec<Value> = sectors
+						.into_iter()
+						.map(|(lba, data)| {
+							serde_json::json!({
+								"lba": lba,
+								"dataB64": base64::engine::general_purpose::STANDARD.encode(data),
+							})
+						})
+						.collect();
+					extra_dirty.push(serde_json::json!({
+						"drive": d,
+						"sectors": encoded,
+					}));
+				}
+			}
+		}
+		if let Some(obj) = bios_json.as_object_mut() {
+			obj.insert("extraDiskDirtySectors".into(), Value::Array(extra_dirty));
+		}
 		let meta = serde_json::json!({
 			"version": 1,
 			"machine": {
@@ -2538,13 +2566,16 @@ impl Machine {
 			"vga": hw.vga.export_state(),
 			"svga": hw.svga.export_state(),
 			"pci": hw.pci.export_state(),
-			"bios": self.board.bios.export_state(),
+			"bios": bios_json,
 			"ide": hw.ide.export(),
 			"apic": hw.lapic.export(),
 			"apApics": hw.ap_lapics.iter().map(LocalApic::export).collect::<Vec<_>>(),
 			"ioApic": hw.ioapic.export(),
 			"hpet": hw.hpet.export(),
 			"acpiPm": hw.acpi_pm.export(),
+			"hyperv": hw.hyperv.export(),
+			"hvRefTscPage": hw.hv_ref_tsc.export(),
+			"hvApicAssistPage": hw.lapic.assist.as_ref().map_or_else(|| HvApicAssistPage::default().export(), |a| a.export()),
 			"serialMouse": hw.serial_mouse.export(),
 			"inPortMouse": hw.inport_mouse.export(),
 			"vmmouse": export_vmmouse_json(&hw.vmmouse),
@@ -2716,6 +2747,13 @@ impl Machine {
 		let host_worker_threads = cfg.host_worker_threads.unwrap_or_else(host_cpu_count).clamp(1, MAX_VCPUS);
 		cpu.sys.cpu_count = cpu_count;
 		let ap_count = cpu_count.saturating_sub(1) as usize;
+		if meta["hvApicAssistPage"].is_object() {
+			let mut assist = HvApicAssistPage::default();
+			assist.import_state(&meta["hvApicAssistPage"]);
+			if assist.enabled || assist.armed || assist.armed_count > 0 || assist.fast_eoi_count > 0 {
+				lapic.assist = Some(assist);
+			}
+		}
 		let mut ap_lapics = Vec::with_capacity(ap_count);
 		let mut ap_cpus = Vec::with_capacity(ap_count);
 		let mut ap_wait_for_sipi = Vec::with_capacity(ap_count);
@@ -2794,7 +2832,13 @@ impl Machine {
 				DEFAULT_HV_TSC_FREQ_HZ
 			}
 		};
-		let hv_ref_tsc = HvRefTscPage::new(tsc_freq_hz as f64, 0);
+		let mut hv_ref_tsc = HvRefTscPage::new(tsc_freq_hz as f64, 0);
+		if meta["hvRefTscPage"].is_object() {
+			hv_ref_tsc.import_state(&meta["hvRefTscPage"]);
+		}
+		if !meta["hyperv"]["tscFreqHz"].is_number() {
+			hyperv.tsc_freq_hz = tsc_freq_hz;
+		}
 		let mut serial_mouse = SerialMouse::default();
 		let serial_explicit = meta["serialMouse"].is_object() && meta["serialMouse"]["mouseAttached"].is_boolean();
 		if meta["serialMouse"].is_object() {
@@ -5444,5 +5488,51 @@ mod tests {
 		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x300, ((APIC_DELIVERY_FIXED as u32) << 8) | 0x55);
 		m.board.hw.service();
 		assert!(m.smp_has_pending_irq_or_ipi());
+	}
+
+	#[test]
+	fn save_and_restore_preserves_hyperv_assist_tsc_and_extra_disk_dirty() {
+		let mut floppy = vec![0u8; 1440 * 1024];
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy.clone())), 0x00, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(1)
+				.with_disk(0x00, fd0),
+		)
+		.expect("cold boot floppy");
+
+		m.tsc_freq_hz = 100_000_000;
+		m.board.hw.hyperv.tsc_freq_hz = 100_000_000;
+		m.board.hw.hyperv.write_msr(crate::hyperv::HV_X64_MSR_GUEST_OS_ID, 0xDEAD_BEEF, 0xCAFE_BABE);
+		let _ = m.board.hw.hyperv.read_time_ref_count_ns(70_000);
+		m.board.hw.hv_ref_tsc.recalibrate(100_000_000.0, Some(-12), None);
+		m.board.hw.hv_ref_tsc.write_msr(0x4001, 0, Some(&mut m.board.hw.ram));
+		m.board.hw.active_lapic_write_assist_msr(0x5001, 0);
+		m.board.hw.disks.get_mut(&0x00).unwrap().write_sectors(4, &[0x5A; 512]);
+
+		let vds = m.save().expect("save snapshot");
+		let fd0_clean = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
+		let mut cfg2 = MachineConfig::default();
+		cfg2.disks.push((0x00, fd0_clean));
+		let mut m2 = Machine::restore(&vds, cfg2).expect("restore snapshot");
+
+		assert_eq!(m2.tsc_freq_hz, 100_000_000);
+		assert_eq!(m2.board.hw.hyperv.tsc_freq_hz, 100_000_000);
+		assert_eq!(m2.board.hw.hyperv.guest_os_id_lo, 0xDEAD_BEEF);
+		assert_eq!(m2.board.hw.hyperv.guest_os_id_hi, 0xCAFE_BABE);
+		assert_eq!(m2.board.hw.hyperv.last_time_ref_ticks, 700);
+		assert!(m2.board.hw.hv_ref_tsc.enabled);
+		assert_eq!(m2.board.hw.hv_ref_tsc.gpa, 0x4000);
+		assert_eq!(m2.board.hw.hv_ref_tsc.tsc_offset, -12);
+		let assist = m2.board.hw.lapic.assist.as_ref().expect("assist page must roundtrip");
+		assert!(assist.enabled);
+		assert_eq!(assist.gpa, 0x5000);
+
+		let mut sec4 = [0u8; 512];
+		m2.board.hw.disks.get_mut(&0x00).unwrap().read_sectors(4, 1, &mut sec4);
+		assert_eq!(sec4, [0x5A; 512]);
 	}
 }

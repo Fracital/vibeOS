@@ -374,15 +374,16 @@ export function resolveGuestCanvasScaleMode(input: GuestScaleModeInput): GuestCa
 	return 'fixed';
 }
 
-/** Minimum gap between two guest mode-set hints while a window edge is being dragged. */
-export const GUEST_RESIZE_HINT_INTERVAL_MS = 50;
+/** Clean debounce delay (ms) after window resize motion settles before sending a guest mode-set. */
+export const GUEST_RESIZE_HINT_INTERVAL_MS = 200;
 
 /**
- * Delay before sending a guest resize hint. Maximize, restore and the first size of a
- * drag go out at once (0 ms); later sizes of a drag are spaced by the tight interval.
+ * Delay before sending a guest resize hint. Maximize, restore, drag-end, and explicit
+ * Fit Guest Display go out at once (0 ms); active resize ticks wait for the debounce
+ * window so the guest is never spammed on every pixel of drag.
  * The canvas itself is rescaled synchronously on every frame and never waits on this.
  */
-export function computeGuestResizeHintDelay(sinceLastMs: number, immediate: boolean): number {
+export function computeGuestResizeHintDelay(_sinceLastMs: number, immediate: boolean): number {
 	if (immediate) return 0;
-	return Math.max(0, GUEST_RESIZE_HINT_INTERVAL_MS - sinceLastMs);
+	return GUEST_RESIZE_HINT_INTERVAL_MS;
 }

@@ -872,6 +872,7 @@ export class VibeDosDedicatedWorker {
 					}
 					return;
 				}
+				this.drainSharedInputs();
 				if ('hardware' in msg && msg.hardware) {
 					this.machine.injectHardwareScancode(msg.scancode & 0xff);
 				} else {

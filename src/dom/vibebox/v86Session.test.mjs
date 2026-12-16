@@ -130,7 +130,10 @@ function createMockV86() {
 	const scancodes = [];
 	const texts = [];
 	const serialOut = [];
-	let savedBuf = new Uint8Array([0x56, 0x38, 0x36, 0x53, 0x01, 0x02]).buffer;
+	const savedHeader = new Uint8Array(16);
+	new DataView(savedHeader.buffer).setInt32(0, -2039052682, true);
+	new DataView(savedHeader.buffer).setInt32(4, 6, true);
+	let savedBuf = savedHeader.buffer;
 	let restoredBuf = null;
 	let running = true;
 	let destroyed = false;
@@ -318,9 +321,9 @@ test('V86Session wires start, saveState/restoreState, input, resize, and createV
 
 	// Snapshot save & restore
 	const snap = await session.saveState();
-	assert.equal(snap.byteLength, 6);
+	assert.equal(snap.byteLength, 16);
 	await session.restoreState(snap);
-	assert.equal(mock.__state().restoredBuf, snap);
+	assert.deepEqual(new Uint8Array(mock.__state().restoredBuf), new Uint8Array(snap));
 
 	// Input forwarding
 	await session.sendScancodes([0x1E, 0x9E]);
@@ -490,5 +493,249 @@ test('V86Session uses the worker emulator when available and falls back to the m
 		assert.equal(bad.isRunningInWorker(), false);
 	} finally {
 		globalThis.document = prevDoc;
+	}
+});
+
+test('v86_64 backend: selects /scripts/v86_64 assets, supports 64-bit and 32-bit presets, and wires model labels', async () => {
+	const model = await import('./model.ts');
+	const {
+		V86Session: S,
+		V86_64_LIB_URL,
+		V86_64_WASM_URL,
+		V86_64_MAX_MEMORY_MB,
+		buildV86Config: build,
+	} = await import('./v86Session.ts');
+
+	assert.equal(model.isVibeDosEngine('v86_64'), true);
+	assert.equal(model.vibeDosEngineOf({ vibeDosEngine: 'v86_64' }), 'v86_64');
+	assert.equal(model.VIBEDOS_ENGINE_LABELS.v86_64, 'v86_64 (x86-64 WASM JIT)');
+	assert.equal(model.vibeDosDisplayEngineInfo({ vibeDosEngine: 'v86_64' }).runtimeDesc, 'v86_64 x86-64 WASM JIT');
+
+	const win11Vm = makeTestVm({
+		id: 'vibedos-tiny11',
+		name: 'Tiny 11',
+		osFamily: 'win11',
+		presetKey: 'vibedos-tiny11',
+		memoryMb: 4096,
+		vibeDosEngine: 'v86_64',
+		stateImageUrl: '/vibedos-states/tiny11.vds.br',
+	});
+	const cfg64 = build(win11Vm);
+	assert.equal(cfg64.wasm_path, V86_64_WASM_URL);
+	assert.equal(cfg64.memory_size, V86_64_MAX_MEMORY_MB * 1024 * 1024);
+	assert.equal(cfg64.long_mode, undefined);
+	assert.equal(cfg64.initial_state, undefined, 'must not feed vibeDOS .vds.br snapshot to v86_64');
+
+	const winxpVm = makeTestVm({ memoryMb: 1024, vibeDosEngine: 'v86_64' });
+	const cfg32On64 = build(winxpVm);
+	assert.equal(cfg32On64.wasm_path, V86_64_WASM_URL);
+	assert.equal(cfg32On64.memory_size, 1024 * 1024 * 1024);
+
+	const prevDoc = globalThis.document;
+	const mkEl = () => ({ style: {}, appendChild() {}, set innerHTML(_v) {}, focus() {} });
+	globalThis.document = { head: mkEl(), createElement: () => mkEl(), addEventListener() {}, removeEventListener() {}, pointerLockElement: null };
+	try {
+		let capturedInit = null;
+		const mock = createMockV86();
+		const session = new S(win11Vm, {
+			createWorkerEmulator: (init) => {
+				capturedInit = init;
+				return Object.assign(mock, { start: async () => {} });
+			},
+		});
+		assert.equal(session.getActiveEngine(), 'v86_64');
+		await session.start(mkEl(), {});
+		assert.equal(capturedInit?.backend, 'v86_64');
+		assert.ok(capturedInit?.libUrl.endsWith(V86_64_LIB_URL));
+		assert.ok(capturedInit?.options.wasm_path.endsWith(V86_64_WASM_URL));
+		assert.equal(session.isRunningInWorker(), true);
+		await session.destroy();
+	} finally {
+		globalThis.document = prevDoc;
+	}
+});
+
+test('per-backend snapshots: isolates v86, v86_64, and vibeDOS snapshots and preserves worker restore buffers', async () => {
+	const model = await import('./model.ts');
+	const { V86WorkerEmulator } = await import('./v86WorkerClient.ts');
+	const {
+		V86Session: S,
+		buildV86Config: build,
+		isValidV86StateBuffer,
+		resolveV86StateUrl,
+	} = await import('./v86Session.ts');
+
+	// 1. Per-backend built-in state URL resolution.
+	const vm = makeTestVm({
+		id: 'test-snap-iso',
+		stateImageUrl: '/vibedos-states/winxp.vds.br',
+		v86StateUrl: '/scripts/v86/states/winxp-v86.bin.zst',
+		v86_64StateUrl: '/scripts/v86_64/states/winxp-v86_64.bin.zst',
+	});
+	assert.equal(resolveV86StateUrl(vm, 'v86'), '/scripts/v86/states/winxp-v86.bin.zst');
+	assert.equal(resolveV86StateUrl(vm, 'v86_64'), '/scripts/v86_64/states/winxp-v86_64.bin.zst');
+	assert.deepEqual(build(vm, { backend: 'v86' }).initial_state, { url: '/scripts/v86/states/winxp-v86.bin.zst' });
+	assert.deepEqual(build(vm, { backend: 'v86_64' }).initial_state, { url: '/scripts/v86_64/states/winxp-v86_64.bin.zst' });
+	assert.equal(model.vmBuiltInStateUrlForEngine(vm, 'ts'), '/vibedos-states/winxp.vds.br');
+	assert.equal(model.vmBuiltInStateUrlForEngine(vm, 'v86'), '/scripts/v86/states/winxp-v86.bin.zst');
+	assert.equal(model.vmBuiltInStateUrlForEngine(vm, 'v86_64'), '/scripts/v86_64/states/winxp-v86_64.bin.zst');
+
+	// Without v86StateUrl / v86_64StateUrl, .vds.br must never appear for v86 / v86_64.
+	const vdsOnlyVm = makeTestVm({ id: 'test-vds-only', stateImageUrl: '/vibedos-states/winxp.vds.br', vibeDosEngine: 'v86' });
+	assert.equal(model.vmBuiltInStateUrlForEngine(vdsOnlyVm, 'v86'), undefined);
+	assert.equal(model.vmBuiltInStateUrlForEngine(vdsOnlyVm, 'v86_64'), undefined);
+	assert.equal(build(vdsOnlyVm, { backend: 'v86' }).initial_state, undefined);
+
+	// 2. Store isolates suspended states, discarded flags, and snapshots per backend.
+	model.vibeBoxStore.upsertVm(vdsOnlyVm);
+	try {
+		assert.equal(model.vibeBoxStore.getState('test-vds-only'), 'powered-off');
+		assert.equal(model.vibeBoxStore.getSnapshots('test-vds-only').length, 0);
+
+		const tsBytes = new Uint8Array([0x56, 0x44, 0x53, 0x31]).buffer; // VDS1
+		const v86Bytes = new Uint8Array(16);
+		new DataView(v86Bytes.buffer).setInt32(0, -2039052682, true);
+		new DataView(v86Bytes.buffer).setInt32(4, 6, true);
+		const v86_64Bytes = v86Bytes.buffer.slice(0);
+
+		model.vibeBoxStore.setSuspendedState('test-vds-only', tsBytes, undefined, 'ts');
+		model.vibeBoxStore.setSuspendedState('test-vds-only', v86Bytes.buffer, undefined, 'v86');
+		model.vibeBoxStore.setSuspendedState('test-vds-only', v86_64Bytes, undefined, 'v86_64');
+
+		assert.equal(model.vibeBoxStore.getSuspendedState('test-vds-only', 'ts')?.stateBytes, tsBytes);
+		assert.equal(model.vibeBoxStore.getSuspendedState('test-vds-only', 'v86')?.stateBytes, v86Bytes.buffer);
+		assert.equal(model.vibeBoxStore.getSuspendedState('test-vds-only', 'v86_64')?.stateBytes, v86_64Bytes);
+		assert.equal(model.vibeBoxStore.getState('test-vds-only'), 'saved');
+
+		model.vibeBoxStore.discardSavedState('test-vds-only', 'v86');
+		assert.equal(model.vibeBoxStore.isSavedStateDiscarded('test-vds-only', 'v86'), true);
+		assert.equal(model.vibeBoxStore.isSavedStateDiscarded('test-vds-only', 'v86_64'), false);
+		assert.equal(model.vibeBoxStore.getSuspendedState('test-vds-only', 'v86_64')?.stateBytes, v86_64Bytes);
+
+		assert.equal(model.isSnapshotCompatibleWithEngine({ engine: 'ts' }, 'v86'), false);
+		assert.equal(model.isSnapshotCompatibleWithEngine({ engine: 'v86' }, 'v86_64'), false);
+		assert.equal(model.isSnapshotCompatibleWithEngine({ engine: 'v86_64' }, 'v86_64'), true);
+	} finally {
+		model.vibeBoxStore.removeVm('test-vds-only');
+	}
+
+	// 3. V86Session rejects invalid/VDS1 snapshot headers cleanly.
+	assert.equal(isValidV86StateBuffer(new ArrayBuffer(0)), false);
+	assert.equal(isValidV86StateBuffer(new Uint8Array([0x56, 0x44, 0x53, 0x31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).buffer), false);
+	const mock = createMockV86();
+	const session = new S(makeTestVm(), { createV86: () => mock });
+	await session.start({}, {});
+	await assert.rejects(
+		() => session.restoreState(new Uint8Array([0x56, 0x44, 0x53, 0x31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).buffer),
+		/Invalid v86\/v86_64 snapshot format/,
+	);
+	await session.destroy();
+
+	// 4. V86WorkerEmulator.restore_state copies buffer before transferring so caller buffer stays intact.
+	const transferred = [];
+	const fakeWorker = {
+		onmessage: null,
+		onerror: null,
+		terminate() {},
+		postMessage(msg, xfer) {
+			if (msg.type === 'init') {
+				queueMicrotask(() => this.onmessage?.({ data: { type: 'result', id: msg.id, ok: true } }));
+			} else if (msg.type === 'call' && msg.method === 'restore_state') {
+				transferred.push({ len: msg.args[0].byteLength, xferCount: xfer?.length ?? 0, sameRef: msg.args[0] });
+				queueMicrotask(() => this.onmessage?.({ data: { type: 'result', id: msg.id, ok: true } }));
+			}
+		},
+	};
+	const fakeCanvas = {
+		getContext: () => null,
+		addEventListener() {},
+		removeEventListener() {},
+		getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+		style: {},
+		width: 0,
+		height: 0,
+	};
+	const we = new V86WorkerEmulator({
+		options: build(vm, { backend: 'v86_64' }),
+		canvas: fakeCanvas,
+		libUrl: '/scripts/v86_64/libv86.js',
+		backend: 'v86_64',
+		createWorker: () => fakeWorker,
+	});
+	await we.start();
+	const callerSnap = new ArrayBuffer(32);
+	new DataView(callerSnap).setInt32(0, -2039052682, true);
+	new DataView(callerSnap).setInt32(4, 6, true);
+	await we.restore_state(callerSnap);
+	await we.restore_state(callerSnap);
+	assert.equal(callerSnap.byteLength, 32, 'caller snapshot buffer must remain intact');
+	assert.equal(transferred.length, 2);
+	assert.notEqual(transferred[0].sameRef, callerSnap);
+	assert.equal(transferred[0].xferCount, 1);
+	await we.destroy();
+});
+
+test('real v86 and v86_64 binaries complete saveState -> restoreState round-trip through V86Session', async () => {
+	const { readFileSync } = await import('node:fs');
+	const { V86Session: S, buildV86Config: build, isValidV86StateBuffer } = await import('./v86Session.ts');
+	const bios = readFileSync(resolve(process.cwd(), 'scripts/v86/bios/seabios.bin'));
+	const vgaBios = readFileSync(resolve(process.cwd(), 'scripts/v86/bios/vgabios.bin'));
+	const floppy = readFileSync(resolve(process.cwd(), 'scripts/v86/images/freedos722.img'));
+	const toAb = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+
+	for (const backend of ['v86', 'v86_64']) {
+		const dir = backend === 'v86_64' ? 'scripts/v86_64' : 'scripts/v86';
+		const source = readFileSync(resolve(process.cwd(), dir, 'libv86.js'), 'utf8');
+		const mod = { exports: {} };
+		new Function('module', 'exports', source)(mod, mod.exports);
+		const Ctor = mod.exports.V86;
+		const wasmBytes = readFileSync(resolve(process.cwd(), dir, 'v86.wasm'));
+
+		const vm = makeTestVm({
+			id: `real-roundtrip-${backend}`,
+			name: 'FreeDOS',
+			osFamily: 'dos',
+			presetKey: 'vibedos-freedos',
+			memoryMb: 32,
+			vgaMemoryMb: 2,
+			bootOrder: ['fda', 'hda', 'cdrom'],
+			vibeDosEngine: backend,
+			storage: { fda: { kind: 'fda', source: 'preset', label: 'freedos722.img', image: '/scripts/v86/images/freedos722.img', size: floppy.byteLength } },
+			adapters: [],
+		});
+
+		let emu = null;
+		const session = new S(vm, {
+			backend,
+			createV86: () => {
+				const cfg = build(vm, { backend });
+				emu = new Ctor({
+					...cfg,
+					wasm_fn: (imports) => WebAssembly.instantiate(wasmBytes, imports).then((r) => r.instance.exports),
+					bios: { buffer: toAb(bios) },
+					vga_bios: { buffer: toAb(vgaBios) },
+					fda: { buffer: toAb(floppy) },
+					disable_keyboard: true,
+					disable_mouse: true,
+				});
+				return emu;
+			},
+		});
+
+		await new Promise((resolveReady, rejectReady) => {
+			session.start({}, { onReady: resolveReady, onError: (m) => rejectReady(new Error(m)) }).catch(rejectReady);
+		});
+		await new Promise((r) => setTimeout(r, 150));
+
+		const snap = await session.saveState();
+		assert.equal(isValidV86StateBuffer(snap), true, `${backend} saveState must produce valid v86 header`);
+		assert.ok(snap.byteLength > 1024 * 1024, `${backend} snapshot should contain guest RAM`);
+
+		await session.pause();
+		await session.restoreState(snap);
+		session.resume();
+		await new Promise((r) => setTimeout(r, 80));
+		assert.ok(session.getInstructionCounter() > 0, `${backend} should execute after restoreState`);
+		await session.destroy();
 	}
 });

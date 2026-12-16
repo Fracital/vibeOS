@@ -22,23 +22,19 @@ import {
 } from '../../vqt';
 import {
 	DEFAULT_WISP_RELAY,
-	GRAPHICS_CONTROLLERS,
 	VIBEDOS_ENGINE_LABELS,
 	VIBEDOS_MAX_CPUS,
 	VIBEDOS_MAX_MEMORY_MB,
-	VIBEDOS_MAX_VRAM_MB,
 	type VibeDosEngine,
 	vibeDosEngineOf,
 	VM_GROUPS,
 	createDefaultVms,
 	defaultEnable3d,
-	defaultGraphicsController,
 	generateMac,
 	getHostCpuCount,
 	isVibeDosAutoCpuEngine,
-	is3dCapableController,
+	isVibeDosEngine,
 	vibeBoxStore,
-	type GraphicsControllerType,
 	type NetworkAdapterType,
 	type NetworkAttachment,
 	type PortForwardRule,
@@ -696,7 +692,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		value: initialCpus,
 		minLabel: '1 CPU',
 		maxLabel: `${maxCpus} CPUs`,
-		toolTip: 'vibeDOS automatically advertises all available host CPU threads without a core cap. Adjustable when using v86/v64.',
+		toolTip: 'vibeDOS automatically advertises all available host CPU threads without a core cap. Adjustable when using v86 / v86_64.',
 		segments: [
 			{ from: 1, to: cpuOptimalEnd, tone: 'optimal' },
 			{ from: cpuOptimalEnd, to: cpuWarningEnd, tone: 'warning' },
@@ -745,8 +741,8 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 
 	const engineCombo = new QComboBox();
 	const engineOrder: VibeDosEngine[] = is64Bit
-		? ['ts', 'v64', 'rust', 'native']
-		: ['ts', 'v86', 'rust', 'native'];
+		? (rawInitialEngine === 'v64' ? ['ts', 'v86_64', 'v64', 'rust', 'native'] : ['ts', 'v86_64', 'rust', 'native'])
+		: ['ts', 'v86', 'v86_64', 'rust', 'native'];
 	for (const eng of engineOrder) {
 		const label = eng === 'v86' ? 'v86 (32-bit x86)' : VIBEDOS_ENGINE_LABELS[eng];
 		engineCombo.addItem(label, eng);
@@ -755,12 +751,12 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	syncProcessorControlState(initialEngine);
 	engineCombo.setToolTip(
 		is64Bit
-			? 'Selects the execution engine for this 64-bit virtual machine (v86 is 32-bit x86 only). Dynamic WASM JIT is always enabled.'
-			: 'Selects the execution engine for this virtual machine. Dynamic WASM JIT is always enabled.'
+			? 'Selects the execution engine for this 64-bit virtual machine (v86 is 32-bit x86 only; v86_64 supports 64-bit x86-64 and 32-bit guests). Dynamic WASM JIT is always enabled.'
+			: 'Selects the execution engine for this virtual machine (v86_64 supports both 32-bit and 64-bit x86 guests). Dynamic WASM JIT is always enabled.'
 	);
 	engineCombo.currentIndexChanged.connect(() => {
 		const selected = engineCombo.currentData();
-		if (selected === 'ts' || selected === 'v86' || selected === 'v64' || selected === 'rust' || selected === 'native') {
+		if (isVibeDosEngine(selected)) {
 			draft.vibeDosEngine = selected;
 			syncProcessorControlState(selected);
 		}
@@ -775,153 +771,47 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 
 function buildDisplayPage(draft: VmConfig): HTMLElement {
 	const { root, body } = buildPageContainer('Display', 'vrdp_24px.png');
-	const tabs = new QTabWidget();
-
-	// Screen tab
 	const screenPane = new QWidget();
 	const form = new QFormLayout();
 	screenPane.setLayout(form);
-
-	const maxVram = VIBEDOS_MAX_VRAM_MB;
-	const vramOptimalMax = 2048;
-	const vramWarningMax = 4096;
-	const initialVram = Math.max(2, Math.min(maxVram, draft.vramMb ?? draft.vgaMemoryMb ?? 8));
-	draft.vgaMemoryMb = initialVram;
-	draft.vramMb = initialVram;
-	const vramControl = createColorScaleSliderRow({
-		min: 2,
-		max: maxVram,
-		step: 1,
-		value: initialVram,
-		minLabel: '2 MB',
-		maxLabel: `${maxVram} MB (8 GB)`,
-		suffix: 'MB',
-		toolTip: 'Controls the amount of video memory (VRAM) allocated to the virtual graphics adapter (sparse on-demand up to 8 GB).',
-		segments: [
-			{ from: 2, to: vramOptimalMax, tone: 'optimal' },
-			{ from: vramOptimalMax, to: vramWarningMax, tone: 'warning' },
-			{ from: vramWarningMax, to: maxVram, tone: 'error' },
-		],
-		onChange: (val) => {
-			draft.vgaMemoryMb = val;
-			draft.vramMb = val;
-		},
-	});
-	const vramWrap = document.createElement('div');
-	vramWrap.style.display = 'flex';
-	vramWrap.style.flexDirection = 'column';
-	vramWrap.style.gap = '4px';
-	vramWrap.style.width = '100%';
-	const vramNote = document.createElement('div');
-	vramNote.className = 'vibebox-note';
-	vramNote.textContent = `Sparse on-demand VRAM up to ${maxVram} MB (8 GB); memory allocates only when touched.`;
-	vramWrap.append(vramControl.element, vramNote);
-	form.addRow('Video Memory:', vramWrap);
-
-	const monSpin = new QSpinBox(1, 1, 1);
-	monSpin.setEnabled(false);
-	monSpin.setFixedWidth(74);
-	form.addRow('Monitor Count:', monSpin);
 
 	const scaleRow = createRangeSpinRow(100, 200, 10, draft.scalePercent, '%', (val) => {
 		draft.scalePercent = val;
 	});
 	form.addRow('Scale Factor:', scaleRow);
 
-	const initialController: GraphicsControllerType =
-		draft.graphicsController && GRAPHICS_CONTROLLERS.includes(draft.graphicsController)
-			? draft.graphicsController
-			: defaultGraphicsController(draft);
-	draft.graphicsController = initialController;
-
-	const initialEnable3d =
-		is3dCapableController(initialController) &&
-		(typeof draft.enable3d === 'boolean' ? draft.enable3d : defaultEnable3d(draft));
-	draft.enable3d = initialEnable3d;
-
-	const gfxCombo = new QComboBox();
-	for (const ctrl of GRAPHICS_CONTROLLERS) {
-		gfxCombo.addItem(ctrl, ctrl);
-	}
-	gfxCombo.setCurrentData(initialController);
-	gfxCombo.setToolTip(
-		'Selects the virtual graphics controller type exposed to the guest operating system.'
-	);
-	form.addRow('Graphics Controller:', gfxCombo);
+	const initialGpu = typeof draft.enable3d === 'boolean' ? draft.enable3d : defaultEnable3d(draft);
+	draft.enable3d = initialGpu;
 
 	const accelWrap = new QWidget();
 	const accelLayout = new QVBoxLayout();
 	accelLayout.setSpacing(4);
 	accelWrap.setLayout(accelLayout);
 
-	const enable3dCheck = new QCheckBox('Enable 3D Acceleration', initialEnable3d);
-	enable3dCheck.setEnabled(is3dCapableController(initialController));
-	enable3dCheck.setToolTip(
-		'When enabled, vibeDOS uses the hardware-accelerated WebGPU / WebGL2 OffscreenCanvas render worker. When disabled, it falls back to 2D Canvas rendering.'
+	const gpuCheck = new QCheckBox('Hardware-Accelerated Display (WebGPU / WebGL2)', initialGpu);
+	gpuCheck.setToolTip(
+		'Uses the dirty-rect WebGPU / WebGL2 OffscreenCanvas render worker when available, or falls back to 2D Canvas.'
 	);
 
 	const accelNote = document.createElement('div');
 	accelNote.className = 'vibebox-note';
 	const updateAccelNote = (): void => {
-		const ctrl = draft.graphicsController ?? initialController;
-		if (!is3dCapableController(ctrl)) {
-			accelNote.textContent = '3D acceleration requires VBoxSVGA, VMSVGA, or VBoxVGA.';
-		} else if (draft.enable3d) {
-			accelNote.textContent = `Hardware-accelerated WebGPU / WebGL2 GPU render pipeline active (${ctrl}).`;
-		} else {
-			accelNote.textContent = `Running in 2D Canvas fallback mode (${ctrl}).`;
-		}
+		accelNote.textContent = draft.enable3d
+			? 'GPU display worker active (automatic dirty-rect uploads; falls back to 2D Canvas if unavailable).'
+			: 'Using 2D Canvas display rendering.';
 	};
 	updateAccelNote();
 
-	enable3dCheck.toggled.connect((checked) => {
-		draft.enable3d = is3dCapableController(draft.graphicsController ?? initialController) && checked;
+	gpuCheck.toggled.connect((checked) => {
+		draft.enable3d = checked;
 		updateAccelNote();
 	});
 
-	gfxCombo.currentDataChanged.connect((val) => {
-		const nextCtrl = val as GraphicsControllerType;
-		draft.graphicsController = nextCtrl;
-		const can3d = is3dCapableController(nextCtrl);
-		enable3dCheck.setEnabled(can3d);
-		if (!can3d) {
-			enable3dCheck.setChecked(false);
-			draft.enable3d = false;
-		}
-		updateAccelNote();
-	});
-
-	accelLayout.addWidget(enable3dCheck);
+	accelLayout.addWidget(gpuCheck);
 	accelLayout.addElement(accelNote);
-	form.addRow('Acceleration:', accelWrap);
+	form.addRow('Graphics:', accelWrap);
 
-	tabs.addTab(screenPane, 'Screen');
-
-	// Remote Display tab
-	const rdpPane = new QWidget();
-	const rdpLayout = new QVBoxLayout();
-	rdpPane.setLayout(rdpLayout);
-	const rdpCheck = new QCheckBox('Enable Server', false);
-	rdpCheck.setEnabled(false);
-	const rdpNote = new QLabel('Remote Display (VRDE) is not enabled in browser sessions.');
-	rdpNote.element.className = 'vibebox-note';
-	rdpLayout.addWidget(rdpCheck);
-	rdpLayout.addWidget(rdpNote);
-	tabs.addTab(rdpPane, 'Remote Display');
-
-	// Recording tab
-	const recPane = new QWidget();
-	const recLayout = new QVBoxLayout();
-	recPane.setLayout(recLayout);
-	const recCheck = new QCheckBox('Enable Recording', false);
-	recCheck.setEnabled(false);
-	const recNote = new QLabel('Use View -> Take Screenshot in the runtime window to capture VM frames.');
-	recNote.element.className = 'vibebox-note';
-	recLayout.addWidget(recCheck);
-	recLayout.addWidget(recNote);
-	tabs.addTab(recPane, 'Recording');
-
-	body.appendChild(tabs.element);
+	body.appendChild(screenPane.element);
 	return root;
 }
 

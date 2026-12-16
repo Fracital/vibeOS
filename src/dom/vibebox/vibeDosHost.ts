@@ -43,7 +43,7 @@ import {
 	type VibeDosHandshakeMsg,
 	type VibeDosShaderMode,
 } from './vibeDosProtocol';
-import { VmKeyboardTracker } from './keyboardShortcuts';
+import { VmKeyboardTracker, isCtrlAltDelChord, sendSpacedCtrlAltDel } from './keyboardShortcuts';
 import type {
 	VibeDosGpuWorkerInMsg,
 	VibeDosGpuWorkerOutMsg,
@@ -754,6 +754,8 @@ class VibeDosHostApp {
 	private canvas: HTMLCanvasElement;
 	private ctx: CanvasRenderingContext2D | null = null;
 	private imageData: ImageData | null = null;
+	private imageDataU32: Uint32Array | null = null;
+	private imageDataValid = false;
 
 	private port: MessagePort | null = null;
 	private helloRetryTimer: ReturnType<typeof setInterval> | null = null;
@@ -780,6 +782,7 @@ class VibeDosHostApp {
 	private wheelRemainder = 0;
 
 	private sharedBridge: SharedControlBridge | null = null;
+	private sharedVideoU32: Uint32Array | null = null;
 	private diskSyncCtrlBuffer: SharedArrayBuffer | null = null;
 	private diskSyncDataBuffer: SharedArrayBuffer | null = null;
 	private diskSyncCtrl: Int32Array | null = null;
@@ -842,12 +845,24 @@ class VibeDosHostApp {
 	private lastPointerClientX = -1;
 	private lastPointerClientY = -1;
 	private canvasRectCache: DOMRect | null = null;
+	private paintedRectCache: {
+		rect: DOMRect;
+		w: number;
+		h: number;
+		width: number;
+		height: number;
+	} | null = null;
+	private lastViewportFitKey = '';
+	private lastAppliedCursor = '';
+	private lastCursorHiddenClass: boolean | null = null;
+	private lastGuestCursorActiveClass: boolean | null = null;
 	private lastSentPointerInside: boolean | null = null;
 	private lastSentHostCursor: boolean | null = null;
 	private lastMouseSendMs = 0;
 	private mouseFlushTimer: ReturnType<typeof setTimeout> | null = null;
 	private frameWaitToken = 0;
 	private frameRafPending = false;
+	private workerFrameRafPending = false;
 	private hostPresentCount = 0;
 	private hostPresentWindowStart = 0;
 	private hostPresentWindowCount = 0;
@@ -899,6 +914,9 @@ class VibeDosHostApp {
 		// throws InvalidStateError if a rendering context was already acquired.
 		this.container = container;
 		this.canvas = canvas;
+		if (this.canvas.tabIndex < 0) {
+			this.canvas.tabIndex = 0;
+		}
 		this.canvas.width = this.nativeWidth;
 		this.canvas.height = this.nativeHeight;
 		this.canvas.style.imageRendering = this.shaderMode === 'nearest' ? 'pixelated' : 'auto';
@@ -944,6 +962,8 @@ class VibeDosHostApp {
 		}
 		if (!this.imageData) {
 			this.imageData = this.ctx.createImageData(this.nativeWidth, this.nativeHeight);
+			this.imageDataU32 = new Uint32Array(this.imageData.data.buffer);
+			this.imageDataValid = false;
 		}
 		return this.ctx;
 	}
@@ -988,10 +1008,15 @@ class VibeDosHostApp {
 		}
 		this.canvas = fresh;
 		this.canvasRectCache = null;
+		this.paintedRectCache = null;
+		this.lastViewportFitKey = '';
+		this.lastAppliedCursor = '';
 		fresh.style.touchAction = 'none';
 		this.canvasTransferred = false;
 		this.ctx = null;
 		this.imageData = null;
+		this.imageDataU32 = null;
+		this.imageDataValid = false;
 		this.pointerInsideVideo = false;
 		this.bindCanvasListeners(fresh);
 		this.updateCanvasCursor();
@@ -1876,6 +1901,7 @@ class VibeDosHostApp {
 			this.worker = null;
 		}
 		this.sharedBridge = null;
+		this.sharedVideoU32 = null;
 		this.lastFrameSeq = 0;
 		this.lastSeamlessReply = '';
 		this.pendingWorkerFrame = null;
@@ -1942,6 +1968,7 @@ class VibeDosHostApp {
 
 			this.worker = worker;
 			this.sharedBridge = sharedBridge;
+			this.sharedVideoU32 = sharedBridge ? new Uint32Array(sharedBridge.videoBytes.buffer) : null;
 			this.lastFrameSeq = 0;
 			this.pendingWorkerFrame = null;
 			this.instructionCount = 0;
@@ -2141,10 +2168,11 @@ class VibeDosHostApp {
 						imageData: 'imageData' in msg ? msg.imageData : undefined,
 						rgba: msg.rgba,
 					};
-					if (this.running && !this.paused && this.visible) {
-						this.blitPendingWorkerFrame();
+					if (this.running && !this.paused && this.visible && !document.hidden && !this.gpuActive) {
+						this.scheduleWorkerFrameBlit();
+					} else {
+						this.postToWorker({ type: 'frame-ack' });
 					}
-					this.postToWorker({ type: 'frame-ack' });
 				}
 				return;
 			}
@@ -2582,6 +2610,7 @@ class VibeDosHostApp {
 	private stopLoop(): void {
 		this.frameWaitToken++;
 		this.frameRafPending = false;
+		this.workerFrameRafPending = false;
 		this.cancelPendingMouseMoveFlush();
 		if (this.telemetryTimer !== null) {
 			clearInterval(this.telemetryTimer);
@@ -2687,6 +2716,20 @@ class VibeDosHostApp {
 		});
 	}
 
+	private scheduleWorkerFrameBlit(): void {
+		if (this.workerFrameRafPending) return;
+		this.workerFrameRafPending = true;
+		const token = this.frameWaitToken;
+		requestAnimationFrame(() => {
+			this.workerFrameRafPending = false;
+			if (token !== this.frameWaitToken) return;
+			if (this.running && !this.paused && this.visible && !document.hidden) {
+				this.blitPendingWorkerFrame();
+			}
+			this.postToWorker({ type: 'frame-ack' });
+		});
+	}
+
 	private ensureCanvasSize(width: number, height: number): boolean {
 		if (width <= 0 || height <= 0) return false;
 		if (this.canvasTransferred) {
@@ -2709,6 +2752,8 @@ class VibeDosHostApp {
 			this.canvas.height = height;
 			ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
 			this.imageData = ctx.createImageData(width, height);
+			this.imageDataU32 = new Uint32Array(this.imageData.data.buffer);
+			this.imageDataValid = false;
 			if (sizeChanged) {
 				this.resetMouseSync();
 				this.updateCanvasCursor();
@@ -2726,40 +2771,86 @@ class VibeDosHostApp {
 		return true;
 	}
 
+	private blitRectFromU32(
+		srcU32: Uint32Array,
+		width: number,
+		height: number,
+		scanY0: number,
+		scanY1: number,
+		forceFull: boolean
+	): void {
+		const ctx = this.ctx;
+		const imageData = this.imageData;
+		const dstU32 = this.imageDataU32;
+		if (!ctx || !imageData || !dstU32) return;
+		const pixelCount = width * height;
+		if (srcU32.length < pixelCount || dstU32.length < pixelCount) return;
+
+		if (forceFull || !this.imageDataValid) {
+			dstU32.set(srcU32.subarray(0, pixelCount));
+			this.imageDataValid = true;
+			ctx.putImageData(imageData, 0, 0);
+			this.hostPresentCount++;
+			return;
+		}
+
+		const y0 = Math.max(0, Math.min(height, scanY0));
+		const y1 = Math.max(y0, Math.min(height, scanY1));
+		if (y1 <= y0) return;
+
+		let minX = width;
+		let maxX = -1;
+		let minY = height;
+		let maxY = -1;
+		for (let y = y0; y < y1; y++) {
+			const rowBase = y * width;
+			let x = 0;
+			while (x < width && srcU32[rowBase + x] === dstU32[rowBase + x]) x++;
+			if (x === width) continue;
+			let rx = width - 1;
+			while (rx > x && srcU32[rowBase + rx] === dstU32[rowBase + rx]) rx--;
+			dstU32.set(srcU32.subarray(rowBase + x, rowBase + rx + 1), rowBase + x);
+			if (x < minX) minX = x;
+			if (rx > maxX) maxX = rx;
+			if (y < minY) minY = y;
+			maxY = y;
+		}
+		if (maxY < minY || maxX < minX) return;
+		ctx.putImageData(imageData, 0, 0, minX, minY, maxX - minX + 1, maxY - minY + 1);
+		this.hostPresentCount++;
+	}
+
 	private blitSharedFrame(width: number, height: number, dirtyY0 = 0, dirtyY1 = height): void {
-		if (this.gpuActive || !this.sharedBridge) return;
+		if (this.gpuActive || !this.sharedBridge || !this.sharedVideoU32) return;
 		const sameSize = width === this.nativeWidth && height === this.nativeHeight && this.imageData?.width === width;
 		if (!this.ensureCanvasSize(width, height)) return;
-		if (!this.ctx || !this.imageData) return;
-		// copy only the rows the worker re-rendered: a full 1024x768 putImageData costs
-		// several ms of main-thread time per frame
-		const y0 = sameSize ? Math.max(0, Math.min(height, dirtyY0)) : 0;
-		const y1 = sameSize ? Math.max(y0, Math.min(height, dirtyY1)) : height;
-		if (y1 <= y0) return;
-		const start = y0 * width * 4;
-		const end = Math.min(y1 * width * 4, this.imageData.data.length, this.sharedBridge.videoBytes.length);
-		this.imageData.data.set(this.sharedBridge.videoBytes.subarray(start, end), start);
-		this.ctx.putImageData(this.imageData, 0, 0, 0, y0, width, y1 - y0);
-		this.hostPresentCount++;
+		this.blitRectFromU32(this.sharedVideoU32, width, height, dirtyY0, dirtyY1, !sameSize);
 	}
 
 	private blitPendingWorkerFrame(): void {
 		const pending = this.pendingWorkerFrame;
 		if (!pending) return;
 		this.pendingWorkerFrame = null;
-		if (this.gpuActive || !this.ensureCanvasSize(pending.width, pending.height)) return;
+		if (this.gpuActive) return;
+		const sameSize =
+			pending.width === this.nativeWidth &&
+			pending.height === this.nativeHeight &&
+			this.imageData?.width === pending.width;
+		if (!this.ensureCanvasSize(pending.width, pending.height)) return;
 		if (!this.ctx || !this.imageData) return;
-		if (pending.imageData) {
-			this.ctx.putImageData(pending.imageData, 0, 0);
-			this.hostPresentCount++;
+		const srcBytes = pending.imageData?.data ?? pending.rgba;
+		if (!srcBytes) return;
+		const pixelCount = pending.width * pending.height;
+		if ((srcBytes.byteOffset & 3) === 0 && srcBytes.byteLength >= pixelCount * 4) {
+			const srcU32 = new Uint32Array(srcBytes.buffer, srcBytes.byteOffset, pixelCount);
+			this.blitRectFromU32(srcU32, pending.width, pending.height, 0, pending.height, !sameSize);
 			return;
 		}
-		if (pending.rgba) {
-			const byteLen = Math.min(pending.rgba.length, this.imageData.data.length);
-			this.imageData.data.set(pending.rgba.subarray(0, byteLen));
-			this.ctx.putImageData(this.imageData, 0, 0);
-			this.hostPresentCount++;
-		}
+		const byteLen = Math.min(srcBytes.length, this.imageData.data.length);
+		this.imageData.data.set(srcBytes.subarray(0, byteLen));
+		this.imageDataValid = true;
+		this.ctx.putImageData(this.imageData, 0, 0);
+		this.hostPresentCount++;
 	}
 
 	private getEffectiveFitMode(): 'fill' | 'contain' {
@@ -2776,12 +2867,19 @@ class VibeDosHostApp {
 
 	private applyViewportFit(): void {
 		this.canvasRectCache = null;
-		// the CSS cursor image is drawn at the guest's on-screen pixel scale, which just changed
-		queueMicrotask(() => this.updateCanvasCursor());
+		this.paintedRectCache = null;
 		const vpW = this.container.clientWidth || window.innerWidth || 720;
 		const vpH = this.container.clientHeight || window.innerHeight || 400;
 		const rawW = Math.max(1, this.nativeWidth);
 		const rawH = Math.max(1, this.nativeHeight);
+		const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+		const fitKey = `${this.seamlessMode ? 1 : 0}|${this.scaleMode}|${this.fixedScale}|${this.shaderMode}|${vpW}x${vpH}|${rawW}x${rawH}|${dpr}`;
+		if (fitKey === this.lastViewportFitKey) {
+			return;
+		}
+		this.lastViewportFitKey = fitKey;
+		// the CSS cursor image is drawn at the guest's on-screen pixel scale, which just changed
+		queueMicrotask(() => this.updateCanvasCursor());
 		const crt = getCrtDisplaySize(rawW, rawH);
 		const w = crt.width;
 		const h = crt.height;
@@ -2791,7 +2889,6 @@ class VibeDosHostApp {
 				this.canvas.style.imageRendering = 'auto';
 				return;
 			}
-			const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 			const physScale = appliedScale * dpr;
 			const isExactIntegerScale = physScale >= 0.99 && Math.abs(physScale - Math.round(physScale)) <= 0.01;
 			this.canvas.style.imageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
@@ -3126,7 +3223,10 @@ class VibeDosHostApp {
 	}
 
 	private getCanvasRect(): DOMRect {
-		if (!this.canvasRectCache) this.canvasRectCache = this.canvas.getBoundingClientRect();
+		if (!this.canvasRectCache) {
+			this.canvasRectCache = this.canvas.getBoundingClientRect();
+			this.paintedRectCache = null;
+		}
 		return this.canvasRectCache;
 	}
 
@@ -3136,11 +3236,16 @@ class VibeDosHostApp {
 		const rect = this.getCanvasRect();
 		const w = Math.max(1, this.nativeWidth);
 		const h = Math.max(1, this.nativeHeight);
-		const painted = computePaintedVideoRect(rect, w, h, this.getEffectiveFitMode());
+		let cached = this.paintedRectCache;
+		if (!cached || cached.rect !== rect || cached.w !== w || cached.h !== h) {
+			const painted = computePaintedVideoRect(rect, w, h, this.getEffectiveFitMode());
+			cached = { rect, w, h, width: painted.width, height: painted.height };
+			this.paintedRectCache = cached;
+		}
 		// Keep the Windows cursor at native 1:1 minimum scale so it never shrinks when the VM
 		// viewport is smaller than the guest framebuffer.
-		const sx = painted.width > 0 ? Math.max(1, painted.width / w) : 1;
-		const sy = painted.height > 0 ? Math.max(1, painted.height / h) : 1;
+		const sx = cached.width > 0 ? Math.max(1, cached.width / w) : 1;
+		const sy = cached.height > 0 ? Math.max(1, cached.height / h) : 1;
 		const dpr = window.devicePixelRatio || 1;
 		const x = Math.round((clientX - this.activeCursorHotX * sx) * dpr) / dpr;
 		const y = Math.round((clientY - this.activeCursorHotY * sy) * dpr) / dpr;
@@ -3212,15 +3317,22 @@ class VibeDosHostApp {
 				this.updateCanvasCursor();
 			}, FALLBACK_CURSOR_DELAY_MS);
 		}
-		this.container.classList.toggle('cursor-hidden', hideHostCursor);
-		this.container.classList.toggle(
-			'vibebox-guest-cursor-active',
-			hideHostCursor && (locked || showDom || guestDrawsOwn)
-		);
-		this.canvas.style.setProperty('cursor', cursor, 'important');
-		this.container.style.setProperty('cursor', cursor, 'important');
-		if (document.body) document.body.style.setProperty('cursor', cursor, 'important');
-		if (document.documentElement) document.documentElement.style.setProperty('cursor', cursor, 'important');
+		const guestCursorActive = hideHostCursor && (locked || showDom || guestDrawsOwn);
+		if (this.lastCursorHiddenClass !== hideHostCursor) {
+			this.lastCursorHiddenClass = hideHostCursor;
+			this.container.classList.toggle('cursor-hidden', hideHostCursor);
+		}
+		if (this.lastGuestCursorActiveClass !== guestCursorActive) {
+			this.lastGuestCursorActiveClass = guestCursorActive;
+			this.container.classList.toggle('vibebox-guest-cursor-active', guestCursorActive);
+		}
+		if (this.lastAppliedCursor !== cursor) {
+			this.lastAppliedCursor = cursor;
+			this.canvas.style.setProperty('cursor', cursor, 'important');
+			this.container.style.setProperty('cursor', cursor, 'important');
+			if (document.body) document.body.style.setProperty('cursor', cursor, 'important');
+			if (document.documentElement) document.documentElement.style.setProperty('cursor', cursor, 'important');
+		}
 
 		if (showDom && picked && !css) {
 			const { bitmap, kind } = picked;
@@ -3450,6 +3562,17 @@ class VibeDosHostApp {
 				}
 			}
 			if (!isInputActive()) return;
+			if (isCtrlAltDelChord(event)) {
+				event.preventDefault();
+				event.stopPropagation();
+				if (!event.repeat) {
+					this.releaseAllHeldKeys();
+					void sendSpacedCtrlAltDel((codes) => {
+						this.pushScancodeSequence(codes, true);
+					});
+				}
+				return;
+			}
 			const res = this.keyTracker.handleKeyDown(event);
 			if (res.handled) {
 				event.preventDefault();
@@ -3461,7 +3584,13 @@ class VibeDosHostApp {
 		}, true);
 
 		window.addEventListener('keyup', (event: KeyboardEvent) => {
-			const res = this.keyTracker.handleKeyUp(event, isInputActive());
+			const active = isInputActive();
+			if (active && isCtrlAltDelChord(event)) {
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
+			const res = this.keyTracker.handleKeyUp(event, active);
 			if (res.handled) {
 				event.preventDefault();
 				event.stopPropagation();

@@ -8,7 +8,12 @@
 // V8 isolate of its own), and Machine > Engine switches a running guest between them.
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from '../../../../../src/dom/vibebox/session';
 import { resolveEffectiveCpuCount, vibeBoxStore, type VmConfig, type VmStorageSlot } from '../../../../../src/dom/vibebox/model';
-import { VmKeyboardTracker, isEditableOrMenuTarget } from '../../../../../src/dom/vibebox/keyboardShortcuts';
+import {
+	VmKeyboardTracker,
+	isCtrlAltDelChord,
+	isEditableOrMenuTarget,
+	sendSpacedCtrlAltDel,
+} from '../../../../../src/dom/vibebox/keyboardShortcuts';
 import { host, native, on } from './vn';
 
 export type NativeEngine = 'native' | 'rust' | 'ts';
@@ -142,10 +147,14 @@ export class NativeVmSession implements VmSession {
 		this.canvas = canvas;
 		native?.bindSurface(canvas, this.surfaceName());
 		this.applyGuestCursor(this.guestCursor);
-		if (this.nativeEngine === 'native' && typeof ResizeObserver !== 'undefined') {
+		const hasRuntimeViewport =
+			typeof container.closest === 'function' && Boolean(container.closest('.vibebox-viewport'));
+		if (this.nativeEngine === 'native' && !hasRuntimeViewport && typeof ResizeObserver !== 'undefined') {
 			let lastReqW = this.width;
 			let lastReqH = this.height;
-			const syncNativeSize = (): void => {
+			let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+			const flushNativeSize = (): void => {
+				resizeTimer = null;
 				if (!this.running || this.paused) return;
 				const w = Math.max(320, Math.floor(container.clientWidth) & ~1);
 				const h = Math.max(240, Math.floor(container.clientHeight) & ~1);
@@ -155,10 +164,17 @@ export class NativeVmSession implements VmSession {
 					this.requestGuestResize(w, h);
 				}
 			};
-			const ro = new ResizeObserver(syncNativeSize);
+			const scheduleNativeSize = (): void => {
+				if (resizeTimer) clearTimeout(resizeTimer);
+				resizeTimer = setTimeout(flushNativeSize, 200);
+			};
+			const ro = new ResizeObserver(scheduleNativeSize);
 			ro.observe(container);
-			this.cleanup.push(() => ro.disconnect());
-			requestAnimationFrame(syncNativeSize);
+			this.cleanup.push(() => {
+				if (resizeTimer) clearTimeout(resizeTimer);
+				ro.disconnect();
+			});
+			requestAnimationFrame(flushNativeSize);
 		}
 		const text = container.querySelector<HTMLElement>('.vibebox-text-screen');
 		if (text) text.hidden = true;
@@ -175,6 +191,12 @@ export class NativeVmSession implements VmSession {
 		};
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
+			if (isCtrlAltDelChord(ev)) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (!ev.repeat) void this.sendCtrlAltDel();
+				return;
+			}
 			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
 			if (res.handled) {
 				ev.preventDefault();
@@ -183,7 +205,13 @@ export class NativeVmSession implements VmSession {
 			if (res.codes.length > 0) host('vm.keys', { vmId: this.vmId, codes: res.codes });
 		};
 		const keyup = (ev: KeyboardEvent): void => {
-			const res = this.keyTracker.handleKeyUp(ev, isKeyTargetActive(ev), { hostKey });
+			const active = isKeyTargetActive(ev);
+			if (active && isCtrlAltDelChord(ev)) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				return;
+			}
+			const res = this.keyTracker.handleKeyUp(ev, active, { hostKey });
 			if (res.handled) {
 				ev.preventDefault();
 				ev.stopPropagation();
@@ -395,11 +423,21 @@ export class NativeVmSession implements VmSession {
 	}
 
 	focus(): void {
+		this.focused = true;
+		this.keyboardEnabled = true;
 		this.container?.focus({ preventScroll: true });
 	}
 
 	async sendCtrlAltDel(): Promise<void> {
-		host('vm.keys', { vmId: this.vmId, codes: [0x1d, 0x38, 0xe0, 0x53, 0xe0, 0xd3, 0xb8, 0x9d] });
+		const released = this.keyTracker.releaseAll();
+		if (released.length > 0 && this.running && !this.paused) {
+			host('vm.keys', { vmId: this.vmId, codes: released });
+		}
+		await sendSpacedCtrlAltDel((codes) => {
+			if (!this.running || this.paused) return;
+			host('vm.keys', { vmId: this.vmId, codes });
+		});
+		this.focus();
 	}
 
 	async sendCtrlAltBackspace(): Promise<void> {

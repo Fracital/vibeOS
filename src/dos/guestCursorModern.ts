@@ -282,11 +282,15 @@ export class ModernGuestCursorState {
 	private suppressPhase: SuppressPhase = 'idle';
 	private pageRoot: PageRoot | null = null;
 	private readonly maskHandles = new Set<number>();
+	private readonly monoMaskHandles = new Set<number>();
 	private readonly colorHandles = new Set<number>();
 	private readonly blankedHandles = new Set<number>();
+	private readonly surfacePas = new Map<number, number>();
+	private readonly blankedChunkPas = new Set<number>();
 	private surfScanAt = 0;
 	private blankedChunks: BlankedChunk[] = [];
 	private suppressRetries = 0;
+	private win7Layout = false;
 
 	setHostDomCursorActive(active: boolean | null): void {
 		this.hostDomCursorOverride = active === null ? null : Boolean(active);
@@ -304,11 +308,15 @@ export class ModernGuestCursorState {
 		this.suppressPhase = 'idle';
 		this.pageRoot = null;
 		this.maskHandles.clear();
+		this.monoMaskHandles.clear();
 		this.colorHandles.clear();
 		this.blankedHandles.clear();
+		this.surfacePas.clear();
+		this.blankedChunkPas.clear();
 		this.surfScanAt = 0;
 		this.blankedChunks = [];
 		this.suppressRetries = 0;
+		this.win7Layout = false;
 	}
 
 	reset(): void {
@@ -540,29 +548,125 @@ export class ModernGuestCursorState {
 		if (this.ptr === 8) u32[at + 1] = 0;
 	}
 
-	private collectHandlesFromFrame(u32: Uint32Array, framePa: number, win7: boolean): void {
+	private registerStaticHandles(
+		hbmMask: number,
+		hbmColor: number,
+		hbmAlpha: number,
+		hbmUserAlpha: number,
+		out: number[],
+	): void {
+		const hasColor = isBitmapHandle(hbmColor) || isBitmapHandle(hbmAlpha) || isBitmapHandle(hbmUserAlpha);
+		if (isBitmapHandle(hbmMask)) {
+			this.maskHandles.add(hbmMask);
+			if (!hasColor) this.monoMaskHandles.add(hbmMask);
+			out.push(hbmMask);
+		}
+		for (const h of [hbmColor, hbmAlpha, hbmUserAlpha]) {
+			if (isBitmapHandle(h)) {
+				this.colorHandles.add(h);
+				out.push(h);
+			}
+		}
+	}
+
+	private collectHandlesFromFrame(u32: Uint32Array, framePa: number, win7: boolean, out: number[]): void {
 		const base = framePa >>> 2;
 		if (base + 22 >= u32.length) return;
 		if (this.ptr === 8) {
-			if (isBitmapHandle(u32[base + 22])) this.maskHandles.add(u32[base + 22]);
-			if (isBitmapHandle(u32[base + 24])) this.colorHandles.add(u32[base + 24]);
-			if (isBitmapHandle(u32[base + 26])) this.colorHandles.add(u32[base + 26]);
-			if (base + 32 < u32.length && isBitmapHandle(u32[base + 32])) this.colorHandles.add(u32[base + 32]);
+			const userAlpha = base + 32 < u32.length ? u32[base + 32] : 0;
+			this.registerStaticHandles(u32[base + 22], u32[base + 24], u32[base + 26], userAlpha, out);
 		} else if (win7) {
-			if (isBitmapHandle(u32[base + 10])) this.maskHandles.add(u32[base + 10]);
-			if (isBitmapHandle(u32[base + 11])) this.colorHandles.add(u32[base + 11]);
-			if (isBitmapHandle(u32[base + 12])) this.colorHandles.add(u32[base + 12]);
-			if (isBitmapHandle(u32[base + 17])) this.colorHandles.add(u32[base + 17]);
+			this.registerStaticHandles(u32[base + 10], u32[base + 11], u32[base + 12], u32[base + 17], out);
 		} else {
-			if (isBitmapHandle(u32[base + 13])) this.maskHandles.add(u32[base + 13]);
-			if (isBitmapHandle(u32[base + 14])) this.colorHandles.add(u32[base + 14]);
-			if (isBitmapHandle(u32[base + 15])) this.colorHandles.add(u32[base + 15]);
-			if (base + 20 < u32.length && isBitmapHandle(u32[base + 20])) this.colorHandles.add(u32[base + 20]);
+			const userAlpha = base + 20 < u32.length ? u32[base + 20] : 0;
+			this.registerStaticHandles(u32[base + 13], u32[base + 14], u32[base + 15], userAlpha, out);
 		}
+	}
+
+	private collectAconHandles(
+		u32: Uint32Array,
+		ramLen: number,
+		root: PageRoot,
+		win7: boolean,
+		cpcur: number,
+		aspcurLo: number,
+		aspcurHi: number,
+		out: number[],
+	): void {
+		if (cpcur === 0 || cpcur > MAX_ACON_FRAMES || aspcurLo === 0) return;
+		const is64 = this.ptr === 8;
+		const stepBytes = is64 ? 8 : 4;
+		for (let f = 0; f < cpcur; f++) {
+			const off = f * stepBytes;
+			const ptrVaLo = (aspcurLo + off) >>> 0;
+			const ptrVaHi = (aspcurHi + (ptrVaLo < aspcurLo ? 1 : 0)) >>> 0;
+			const ptrPa = translateSessionVa(u32, ramLen, root, ptrVaLo, ptrVaHi);
+			if (ptrPa < 0 || ptrPa + stepBytes > ramLen) continue;
+			const fLo = u32[ptrPa >>> 2];
+			const fHi = is64 ? u32[(ptrPa >>> 2) + 1] : 0;
+			if (fLo === 0 && fHi === 0) continue;
+			const framePa = translateSessionVa(u32, ramLen, root, fLo, fHi);
+			if (framePa >= 0) this.collectHandlesFromFrame(u32, framePa, win7, out);
+		}
+	}
+
+	private inspectActiveCursor(u32: Uint32Array, ramLen: number, logLo: number, logHi: number): number[] {
+		const collected: number[] = [];
+		if ((logLo === 0 && logHi === 0) || !this.pageRoot) return collected;
+		const root = this.pageRoot;
+		const curPa = translateSessionVa(u32, ramLen, root, logLo, logHi);
+		if (curPa < 0 || (curPa & 3) !== 0 || (curPa & 0xfff) > 0xf70 || curPa + 0x90 > ramLen) return collected;
+		const base = curPa >>> 2;
+		if (this.ptr === 8) {
+			if (u32[base + 12] === logLo && u32[base + 13] === logHi) {
+				const strLo = u32[base + 16];
+				const strHi = u32[base + 17];
+				const rtWord = u32[base + 18];
+				const acon = (u32[base + 20] & CURSORF_ACON) !== 0;
+				if (strHi === 0 && strLo >= OCR_FIRST && strLo <= OCR_LAST && rtWord >>> 16 === RT_CURSOR && (rtWord & 0xffff) >= 0xc000) {
+					this.addObject(logLo, strLo, acon);
+				}
+				if (!acon) {
+					this.registerStaticHandles(u32[base + 22], u32[base + 24], u32[base + 26], u32[base + 32], collected);
+				} else {
+					this.collectAconHandles(u32, ramLen, root, false, u32[base + 22], u32[base + 24], u32[base + 25], collected);
+				}
+			}
+		} else if (u32[base + 6] === logLo) {
+			const strBuf = u32[base + 8];
+			const rtWord = u32[base + 9];
+			const acon = (u32[base + 11] & CURSORF_ACON) !== 0;
+			if (strBuf >= OCR_FIRST && strBuf <= OCR_LAST && rtWord >>> 16 === RT_CURSOR && (rtWord & 0xffff) >= 0xc000) {
+				this.addObject(logLo, strBuf, acon);
+			}
+			if (!acon) {
+				this.registerStaticHandles(u32[base + 13], u32[base + 14], u32[base + 15], u32[base + 20], collected);
+			} else {
+				this.collectAconHandles(u32, ramLen, root, false, u32[base + 12], u32[base + 14], 0, collected);
+			}
+		} else if (
+			this.win7Layout ||
+			(base >= 1 && u32[base - 1] === POOL_TAG_USCU) ||
+			(u32[base + 7] >>> 16 === RT_CURSOR && (u32[base + 7] & 0xffff) >= 0xc000)
+		) {
+			const strBuf = u32[base + 6];
+			const rtWord = u32[base + 7];
+			const acon = (u32[base + 8] & CURSORF_ACON) !== 0;
+			if (strBuf >= OCR_FIRST && strBuf <= OCR_LAST && rtWord >>> 16 === RT_CURSOR && (rtWord & 0xffff) >= 0xc000) {
+				this.addObject(logLo, strBuf, acon);
+			}
+			if (!acon) {
+				this.registerStaticHandles(u32[base + 10], u32[base + 11], u32[base + 12], u32[base + 17], collected);
+			} else {
+				this.collectAconHandles(u32, ramLen, root, true, u32[base + 9], u32[base + 11], 0, collected);
+			}
+		}
+		return collected.filter((h) => !this.blankedHandles.has(h));
 	}
 
 	private initSuppression(ram: Uint8Array, u32: Uint32Array, logLo: number, logHi: number): void {
 		const is64 = this.ptr === 8;
+		this.win7Layout = this.cursorRecords.some((r) => r.win7);
 		// Match the active logical cursor VA against cursorRecords to anchor the session page root.
 		let anchorVaLo = 0;
 		let anchorVaHi = 0;
@@ -619,28 +723,15 @@ export class ModernGuestCursorState {
 			return;
 		}
 		// Collect all bitmap handles from static system cursors and ACON animation frames.
+		const dummy: number[] = [];
 		for (const rec of this.cursorRecords) {
 			if (!rec.acon) {
-				if (isBitmapHandle(rec.hbmMask)) this.maskHandles.add(rec.hbmMask);
-				if (isBitmapHandle(rec.hbmColor)) this.colorHandles.add(rec.hbmColor);
-				if (isBitmapHandle(rec.hbmAlpha)) this.colorHandles.add(rec.hbmAlpha);
-				if (isBitmapHandle(rec.hbmUserAlpha)) this.colorHandles.add(rec.hbmUserAlpha);
-			} else if (rec.cpcur > 0 && rec.cpcur <= MAX_ACON_FRAMES && rec.aspcurLo !== 0) {
-				const stepBytes = is64 ? 8 : 4;
-				for (let f = 0; f < rec.cpcur; f++) {
-					const off = f * stepBytes;
-					const ptrVaLo = (rec.aspcurLo + off) >>> 0;
-					const ptrVaHi = (rec.aspcurHi + (ptrVaLo < rec.aspcurLo ? 1 : 0)) >>> 0;
-					const ptrPa = translateSessionVa(u32, ram.length, this.pageRoot, ptrVaLo, ptrVaHi);
-					if (ptrPa < 0 || ptrPa + stepBytes > ram.length) continue;
-					const fLo = u32[ptrPa >>> 2];
-					const fHi = is64 ? u32[(ptrPa >>> 2) + 1] : 0;
-					if (fLo === 0 && fHi === 0) continue;
-					const framePa = translateSessionVa(u32, ram.length, this.pageRoot, fLo, fHi);
-					if (framePa >= 0) this.collectHandlesFromFrame(u32, framePa, rec.win7);
-				}
+				this.registerStaticHandles(rec.hbmMask, rec.hbmColor, rec.hbmAlpha, rec.hbmUserAlpha, dummy);
+			} else {
+				this.collectAconHandles(u32, ram.length, this.pageRoot, rec.win7, rec.cpcur, rec.aspcurLo, rec.aspcurHi, dummy);
 			}
 		}
+		this.inspectActiveCursor(u32, ram.length, logLo, logHi);
 		if (this.maskHandles.size === 0 && this.colorHandles.size === 0) {
 			this.suppressPhase = 'failed';
 			return;
@@ -649,54 +740,91 @@ export class ModernGuestCursorState {
 		this.suppressPhase = 'scan';
 	}
 
+	private tryBlankSurfaceAt(ram: Uint8Array, u32: Uint32Array, root: PageRoot, i: number): boolean {
+		if (i < 0 || i >= u32.length - 32) return false;
+		const h = u32[i];
+		if (h === 0 || ((h >>> 16) & 0x7f) !== GDI_TYPE_BITMAP) return false;
+		const isMask = this.maskHandles.has(h);
+		const isColor = !isMask && this.colorHandles.has(h);
+		if (!isMask && !isColor) return false;
+		const is64 = this.ptr === 8;
+		const h2Off = is64 ? 8 : 5;
+		const sizlOff = is64 ? 14 : 8;
+		if (u32[i + h2Off] !== h) return false;
+		const cx = u32[i + sizlOff];
+		const cy = u32[i + sizlOff + 1];
+		const cj = u32[i + sizlOff + 2];
+		if (cx < 8 || cx > 256 || cy < 8 || cy > 512 || cj < 32 || cj > 262144) return false;
+		this.surfacePas.set(h, i * 4);
+		if (this.blankedHandles.has(h)) return false;
+		let pvLo = is64 ? u32[i + sizlOff + 4] : u32[i + sizlOff + 3];
+		let pvHi = is64 ? u32[i + sizlOff + 5] : 0;
+		if (pvLo === 0 && pvHi === 0) {
+			const lDelta = (is64 ? u32[i + sizlOff + 8] : u32[i + sizlOff + 5]) | 0;
+			if (lDelta > 0 && lDelta * cy === cj) {
+				pvLo = is64 ? u32[i + sizlOff + 6] : u32[i + sizlOff + 4];
+				pvHi = is64 ? u32[i + sizlOff + 7] : 0;
+			}
+		}
+		if (pvLo === 0 && pvHi === 0) return false;
+		const isMonoMask = isMask && this.monoMaskHandles.has(h);
+		const doubleHeightMask = isMask && (isMonoMask || cy === cx * 2) && cy >= 16 && (cy & 1) === 0;
+		const half = cj >> 1;
+		let wroteAny = false;
+		let allMapped = true;
+		for (let off = 0; off < cj; ) {
+			const vaLo = (pvLo + off) >>> 0;
+			const vaHi = (pvHi + (vaLo < pvLo ? 1 : 0)) >>> 0;
+			const pa = translateSessionVa(u32, ram.length, root, vaLo, vaHi);
+			const pageRem = 0x1000 - (vaLo & 0xfff);
+			let chunk = Math.min(cj - off, pageRem);
+			if (doubleHeightMask && off < half && off + chunk > half) {
+				chunk = half - off;
+			}
+			if (pa >= 0 && pa + chunk <= ram.length) {
+				if (!this.blankedChunkPas.has(pa)) {
+					const fillByte = isMask ? (!doubleHeightMask || off < half ? 0xff : 0x00) : 0x00;
+					const original = ram.slice(pa, pa + chunk);
+					ram.fill(fillByte, pa, pa + chunk);
+					this.blankedChunks.push({ pa, original, fillByte });
+					this.blankedChunkPas.add(pa);
+					wroteAny = true;
+				}
+			} else {
+				allMapped = false;
+			}
+			off += chunk;
+		}
+		if (allMapped && (wroteAny || this.blankedChunks.length > 0)) {
+			this.blankedHandles.add(h);
+		}
+		return wroteAny;
+	}
+
+	private blankCachedUnblankedSurfaces(ram: Uint8Array, u32: Uint32Array): boolean {
+		const root = this.pageRoot;
+		if (!root) return false;
+		let wroteAny = false;
+		for (const [h, pa] of this.surfacePas) {
+			if (this.blankedHandles.has(h)) continue;
+			if (this.tryBlankSurfaceAt(ram, u32, root, pa >>> 2)) wroteAny = true;
+		}
+		return wroteAny;
+	}
+
 	private scanSurfacesSlice(ram: Uint8Array, u32: Uint32Array): void {
 		const root = this.pageRoot;
 		if (!root) {
 			this.suppressPhase = 'failed';
 			return;
 		}
-		const is64 = this.ptr === 8;
-		const h2Off = is64 ? 8 : 5;
-		const sizlOff = is64 ? 14 : 8;
 		const words = u32.length - 32;
 		const to = Math.min(words, this.surfScanAt + (SLICE_BYTES >> 2));
+		let wroteInSlice = false;
 		for (let i = this.surfScanAt; i < to; i++) {
-			const h = u32[i];
-			if (h === 0 || ((h >>> 16) & 0x7f) !== GDI_TYPE_BITMAP) continue;
-			const isMask = this.maskHandles.has(h);
-			const isColor = !isMask && this.colorHandles.has(h);
-			if (!isMask && !isColor) continue;
-			if (this.blankedHandles.has(h)) continue;
-			if (u32[i + h2Off] !== h) continue;
-			const cx = u32[i + sizlOff];
-			const cy = u32[i + sizlOff + 1];
-			const cj = u32[i + sizlOff + 2];
-			if (cx < 8 || cx > 256 || cy < 8 || cy > 512 || cj < 32 || cj > 262144) continue;
-			const pvLo = is64 ? u32[i + sizlOff + 4] : u32[i + sizlOff + 3];
-			const pvHi = is64 ? u32[i + sizlOff + 5] : 0;
-			const doubleHeightMask = isMask && cy === cx * 2;
-			const half = cj >> 1;
-			let wroteAny = false;
-			for (let off = 0; off < cj; ) {
-				const vaLo = (pvLo + off) >>> 0;
-				const vaHi = (pvHi + (vaLo < pvLo ? 1 : 0)) >>> 0;
-				const pa = translateSessionVa(u32, ram.length, root, vaLo, vaHi);
-				const pageRem = 0x1000 - (vaLo & 0xfff);
-				let chunk = Math.min(cj - off, pageRem);
-				if (doubleHeightMask && off < half && off + chunk > half) {
-					chunk = half - off;
-				}
-				if (pa >= 0 && pa + chunk <= ram.length) {
-					const fillByte = isMask ? (!doubleHeightMask || off < half ? 0xff : 0x00) : 0x00;
-					const original = ram.slice(pa, pa + chunk);
-					ram.fill(fillByte, pa, pa + chunk);
-					this.blankedChunks.push({ pa, original, fillByte });
-					wroteAny = true;
-				}
-				off += chunk;
-			}
-			if (wroteAny) this.blankedHandles.add(h);
+			if (this.tryBlankSurfaceAt(ram, u32, root, i)) wroteInSlice = true;
 		}
+		if (wroteInSlice) this.clearPhysCurrent(u32);
 		this.surfScanAt = to;
 		if (to >= words) {
 			if (this.blankedChunks.length > 0) {
@@ -711,21 +839,34 @@ export class ModernGuestCursorState {
 	private updateSuppression(ram: Uint8Array, u32: Uint32Array, logLo: number, logHi: number): void {
 		const wantBlank = this.hostDomCursorOverride ?? isHostDomCursorActive();
 		if (wantBlank) {
-			if (this.suppressPhase === 'failed' && this.suppressRetries < 4 && (logLo !== 0 || logHi !== 0)) {
+			if (this.suppressPhase === 'failed' && this.suppressRetries < 8 && (logLo !== 0 || logHi !== 0)) {
 				this.suppressRetries++;
 				this.suppressPhase = 'idle';
 			}
 			if (this.suppressPhase === 'idle') {
 				this.initSuppression(ram, u32, logLo, logHi);
 			}
-			if (this.suppressPhase === 'scan') {
-				this.scanSurfacesSlice(ram, u32);
-			} else if (this.suppressPhase === 'restored') {
+			if (this.suppressPhase === 'restored') {
 				for (const c of this.blankedChunks) {
 					if (c.pa + c.original.length <= ram.length) ram.fill(c.fillByte, c.pa, c.pa + c.original.length);
 				}
 				this.clearPhysCurrent(u32);
 				this.suppressPhase = 'blanked';
+			}
+			if (this.suppressPhase === 'blanked') {
+				const activeUnblanked = this.inspectActiveCursor(u32, ram.length, logLo, logHi);
+				if (this.blankCachedUnblankedSurfaces(ram, u32)) {
+					this.clearPhysCurrent(u32);
+				}
+				const needRescan = activeUnblanked.some((h) => !this.blankedHandles.has(h) && !this.surfacePas.has(h));
+				if (needRescan) {
+					this.surfScanAt = 0;
+					this.suppressPhase = 'scan';
+				}
+			}
+			if (this.suppressPhase === 'scan') {
+				this.inspectActiveCursor(u32, ram.length, logLo, logHi);
+				this.scanSurfacesSlice(ram, u32);
 			}
 		} else {
 			if (this.suppressPhase === 'blanked' || (this.suppressPhase === 'scan' && this.blankedChunks.length > 0)) {

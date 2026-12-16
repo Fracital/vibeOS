@@ -962,9 +962,13 @@ impl GuestKernelMouseSync {
 		match target.kind {
 			GuestKernelMouseKind::SandboXp => {}
 			GuestKernelMouseKind::Win16User => {
-				if target.addr + 4 <= ram.len() {
+				if target.addr + 8 <= ram.len() {
 					write_i16(ram, target.addr, x);
 					write_i16(ram, target.addr + 2, y);
+					let px = x.clamp(0, target.screen_width as i32);
+					let py = y.clamp(0, target.screen_height as i32);
+					write_i16(ram, target.addr + 4, px);
+					write_i16(ram, target.addr + 6, py);
 				}
 			}
 			_ => {

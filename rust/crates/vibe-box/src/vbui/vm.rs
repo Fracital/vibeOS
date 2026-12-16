@@ -345,6 +345,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	loop {
 		let start = Instant::now();
 		let mut pending_mouse: Option<(i32, i32, u8)> = None;
+		let mut pending_resize: Option<(u32, u32)> = None;
 		let flush_mouse = |e: &mut dyn Engine, pending: &mut Option<(i32, i32, u8)>, lw: u32, lh: u32| {
 			if let Some((x, y, b)) = pending.take() {
 				let cx = if lw > 0 { x.clamp(0, lw as i32 - 1) } else { x.max(0) };
@@ -481,7 +482,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							let _ = reply.send(res);
 						}
 						Cmd::Resize(w, h) => {
-							e.request_display_resize(w, h);
+							// Coalesce queued resize requests within one frame so only the final target runs.
+							pending_resize = Some((w, h));
 						}
 						Cmd::Stop => return,
 					}
@@ -489,6 +491,11 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			}
 		}
 		flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+		if let Some((rw, rh)) = pending_resize.take() {
+			if (rw, rh) != (last_w, last_h) {
+				e.request_display_resize(rw, rh);
+			}
+		}
 		if !paused {
 			match tools.run_until(e.as_mut(), start + frame - Duration::from_millis(2)) {
 				Ok(st) => {

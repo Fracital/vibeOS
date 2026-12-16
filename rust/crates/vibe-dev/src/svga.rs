@@ -250,6 +250,21 @@ pub struct HwCursor {
 	pub rgba: Option<Vec<u8>>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct RenderCacheSlot {
+	ptr: usize,
+	cap: usize,
+	w: u32,
+	h: u32,
+	bpp: u32,
+	dirty_y0: u32,
+	dirty_y1: u32,
+	s0: u32,
+	s_mid: u32,
+	s_last: u32,
+	valid: bool,
+}
+
 pub struct Svga {
 	pub vram: Vec<u8>,
 	/// Logical configured VRAM size in bytes (may exceed `vram.len()` up to `MAX_VRAM_BYTES`,
@@ -298,6 +313,9 @@ pub struct Svga {
 	committed_y_offset: u32,
 	has_committed_mode: bool,
 	disable_hold_frames: u8,
+	/// Two-slot dirty-band cache keyed by output buffer pointer/capacity so double-buffered
+	/// callers (such as vibe-box's GTK window) skip re-converting untouched scanlines.
+	render_cache: [RenderCacheSlot; 2],
 }
 
 impl Svga {
@@ -349,6 +367,7 @@ impl Svga {
 			committed_y_offset: 0,
 			has_committed_mode: false,
 			disable_hold_frames: 0,
+			render_cache: [RenderCacheSlot::default(); 2],
 		};
 		s.rebuild_palette32();
 		s.recompute_virt_height();
@@ -383,6 +402,12 @@ impl Svga {
 		self.disable_hold_frames = 0;
 	}
 
+	fn invalidate_render_cache(&mut self) {
+		for slot in &mut self.render_cache {
+			slot.valid = false;
+		}
+	}
+
 	fn commit_geometry(&mut self) {
 		self.committed_xres = self.xres;
 		self.committed_yres = self.yres;
@@ -392,6 +417,7 @@ impl Svga {
 		self.committed_y_offset = self.y_offset;
 		self.has_committed_mode = true;
 		self.disable_hold_frames = 0;
+		self.invalidate_render_cache();
 	}
 
 	#[inline]
@@ -535,34 +561,76 @@ impl Svga {
 		self.virt_height = self.yres.max((self.vram.len() / pitch) as u32);
 	}
 
+	#[inline]
+	fn mark_dirty_rows(&mut self, cy0: u32, cy1: u32) {
+		if cy0 >= cy1 {
+			return;
+		}
+		self.dirty = true;
+		self.dirty_y0 = self.dirty_y0.min(cy0);
+		self.dirty_y1 = self.dirty_y1.max(cy1);
+		for slot in &mut self.render_cache {
+			if slot.valid {
+				slot.dirty_y0 = slot.dirty_y0.min(cy0);
+				slot.dirty_y1 = slot.dirty_y1.max(cy1);
+			}
+		}
+	}
+
 	fn mark_full_dirty(&mut self) {
 		let (_, yres, _, _, _, _) = self.active_geometry();
 		self.dirty = true;
 		self.dirty_y0 = 0;
 		self.dirty_y1 = yres;
+		for slot in &mut self.render_cache {
+			if slot.valid {
+				slot.dirty_y0 = 0;
+				slot.dirty_y1 = yres;
+			}
+		}
 	}
 
+	#[inline]
 	fn mark_dirty_range(&mut self, off: usize, len: usize) {
+		if len == 0 {
+			return;
+		}
 		let (xres, yres, depth, virt_width, x_offset, y_offset) = self.active_geometry();
 		self.dirty = true;
-		let bpp = Self::bytes_per_pixel_for(depth) as i64;
-		let stride = xres.max(virt_width) as i64 * bpp;
-		if stride <= 0 {
-			self.dirty_y0 = 0;
-			self.dirty_y1 = yres;
+		let bpp = Self::bytes_per_pixel_for(depth) as usize;
+		let stride = (xres.max(virt_width) as usize) * bpp;
+		if stride == 0 {
+			self.mark_dirty_rows(0, yres);
 			return;
 		}
-		let x_off = x_offset as i64 * bpp;
-		let yres_i = yres as i64;
-		let y_start = (off as i64 - x_off).div_euclid(stride) - y_offset as i64;
-		let y_end = (off as i64 + len as i64 - 1 - x_off).div_euclid(stride) - y_offset as i64 + 1;
-		if y_end <= 0 || y_start >= yres_i {
-			return;
-		}
-		let cy0 = y_start.max(0) as u32;
-		let cy1 = y_end.min(yres_i) as u32;
-		self.dirty_y0 = self.dirty_y0.min(cy0);
-		self.dirty_y1 = self.dirty_y1.max(cy1);
+		let x_off = (x_offset as usize) * bpp;
+		let y_off = y_offset as usize;
+		let (cy0, cy1) = if off >= x_off {
+			let rel_start = off - x_off;
+			let rel_end = rel_start + len - 1;
+			let ys = rel_start / stride;
+			let ye = rel_end / stride + 1;
+			if ye <= y_off {
+				return;
+			}
+			let y_start = ys.saturating_sub(y_off);
+			let y_end = ye - y_off;
+			if y_start >= yres as usize {
+				return;
+			}
+			(y_start as u32, (y_end as u32).min(yres))
+		} else {
+			let yres_i = yres as i64;
+			let stride_i = stride as i64;
+			let x_off_i = x_off as i64;
+			let y_start = (off as i64 - x_off_i).div_euclid(stride_i) - y_off as i64;
+			let y_end = (off as i64 + len as i64 - 1 - x_off_i).div_euclid(stride_i) - y_off as i64 + 1;
+			if y_end <= 0 || y_start >= yres_i {
+				return;
+			}
+			(y_start.max(0) as u32, y_end.min(yres_i) as u32)
+		};
+		self.mark_dirty_rows(cy0, cy1);
 	}
 
 	pub fn edid(&self) -> &[u8; 128] {
@@ -955,8 +1023,19 @@ impl Svga {
 		self.host_dom_cursor_active
 	}
 
+	fn hw_cursor_band(&self) -> Option<(u32, u32)> {
+		if !self.hw_cursor.visible || self.hw_cursor.rgba.is_none() || self.hw_cursor.height == 0 {
+			return None;
+		}
+		let (_, yres, _, _, _, _) = self.active_geometry();
+		let oy = self.hw_cursor.y - self.hw_cursor.hot_y;
+		let y0 = oy.max(0) as u32;
+		let y1 = (oy + self.hw_cursor.height as i32).min(yres as i32).max(0) as u32;
+		(y0 < y1).then_some((y0, y1))
+	}
+
 	pub fn set_hw_cursor(&mut self, visible: bool, width: u32, height: u32, hot_x: i32, hot_y: i32, rgba: Option<Vec<u8>>) {
-		let had_visible = self.hw_cursor.visible && self.hw_cursor.rgba.is_some();
+		let prev_band = if !self.host_dom_cursor_active { self.hw_cursor_band() } else { None };
 		self.hw_cursor.visible = visible;
 		self.hw_cursor.width = width;
 		self.hw_cursor.height = height;
@@ -964,8 +1043,13 @@ impl Svga {
 		self.hw_cursor.hot_y = hot_y;
 		self.hw_cursor.revision = self.hw_cursor.revision.wrapping_add(1);
 		self.hw_cursor.rgba = rgba;
-		if !self.host_dom_cursor_active && (had_visible || (visible && self.hw_cursor.rgba.is_some())) {
-			self.mark_full_dirty();
+		if !self.host_dom_cursor_active {
+			if let Some((y0, y1)) = prev_band {
+				self.mark_dirty_rows(y0, y1);
+			}
+			if let Some((y0, y1)) = self.hw_cursor_band() {
+				self.mark_dirty_rows(y0, y1);
+			}
 		}
 	}
 
@@ -973,10 +1057,16 @@ impl Svga {
 		if self.hw_cursor.x == x && self.hw_cursor.y == y {
 			return;
 		}
+		let prev_band = if !self.host_dom_cursor_active { self.hw_cursor_band() } else { None };
 		self.hw_cursor.x = x;
 		self.hw_cursor.y = y;
-		if !self.host_dom_cursor_active && self.hw_cursor.visible && self.hw_cursor.rgba.is_some() {
-			self.mark_full_dirty();
+		if !self.host_dom_cursor_active {
+			if let Some((y0, y1)) = prev_band {
+				self.mark_dirty_rows(y0, y1);
+			}
+			if let Some((y0, y1)) = self.hw_cursor_band() {
+				self.mark_dirty_rows(y0, y1);
+			}
 		}
 	}
 
@@ -1037,15 +1127,95 @@ impl Svga {
 	}
 
 	/// Renders the enabled mode into `out` (bytes R, G, B, A per pixel) and returns (w, h).
+	/// Only converts scanlines touched since the last render into `out`.
 	pub fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
-		let (_, h, _, _, _, _) = self.active_geometry();
-		self.render_rows(out, 0, h)
+		let (w, h, depth, _, _, _) = self.active_geometry();
+		let n = (w * h) as usize;
+		if n == 0 {
+			out.clear();
+			self.dirty = false;
+			self.dirty_y0 = 0;
+			self.dirty_y1 = 0;
+			return (w, h);
+		}
+		let ptr = out.as_ptr() as usize;
+		let cap = out.capacity();
+		if out.len() == n {
+			if let Some(idx) = self.render_cache.iter().position(|s| {
+				s.valid
+					&& s.ptr == ptr
+					&& s.cap == cap
+					&& s.w == w
+					&& s.h == h
+					&& s.bpp == depth
+					&& out[0] == s.s0
+					&& out[n / 2] == s.s_mid
+					&& out[n - 1] == s.s_last
+			}) {
+				// Pick up any direct `svga.dirty = true` range set by external callers (e.g. restore).
+				if self.dirty {
+					let ext_y0 = self.dirty_y0.min(h);
+					let ext_y1 = self.dirty_y1.clamp(ext_y0, h);
+					if ext_y1 > ext_y0 {
+						for s in &mut self.render_cache {
+							if s.valid {
+								s.dirty_y0 = s.dirty_y0.min(ext_y0);
+								s.dirty_y1 = s.dirty_y1.max(ext_y1);
+							}
+						}
+					}
+				}
+				let y0 = self.render_cache[idx].dirty_y0.min(h);
+				let y1 = self.render_cache[idx].dirty_y1.clamp(y0, h);
+				if y1 > y0 {
+					self.convert_rows(out, y0, y1);
+					let start = (y0 * w) as usize;
+					let end = (y1 * w) as usize;
+					self.composite_hw_cursor_rect(&mut out[start..end], 0, y0, w, y1 - y0);
+				}
+				self.render_cache[idx].dirty_y0 = h;
+				self.render_cache[idx].dirty_y1 = 0;
+				self.render_cache[idx].s0 = out[0];
+				self.render_cache[idx].s_mid = out[n / 2];
+				self.render_cache[idx].s_last = out[n - 1];
+				if idx == 1 {
+					self.render_cache.swap(0, 1);
+				}
+				self.dirty = false;
+				self.dirty_y0 = h;
+				self.dirty_y1 = 0;
+				return (w, h);
+			}
+		}
+		self.render_rows_inner(out, 0, h);
+		if out.len() == n {
+			self.render_cache[1] = self.render_cache[0];
+			self.render_cache[0] = RenderCacheSlot {
+				ptr: out.as_ptr() as usize,
+				cap: out.capacity(),
+				w,
+				h,
+				bpp: depth,
+				dirty_y0: h,
+				dirty_y1: 0,
+				s0: out[0],
+				s_mid: out[n / 2],
+				s_last: out[n - 1],
+				valid: true,
+			};
+		}
+		(w, h)
 	}
 
 	/// Renders only scanlines [y0, y1) of the frame into `out`, which keeps its other rows.
 	/// Pass dirty_y0/dirty_y1 to redraw what the guest changed since the last render. The
 	/// rows convert in parallel bands (src/raster.rs).
 	pub fn render_rows(&mut self, out: &mut Vec<u32>, y0: u32, y1: u32) -> (u32, u32) {
+		self.invalidate_render_cache();
+		self.render_rows_inner(out, y0, y1)
+	}
+
+	fn render_rows_inner(&mut self, out: &mut Vec<u32>, y0: u32, y1: u32) -> (u32, u32) {
 		let (w, h, _, _, _, _) = self.active_geometry();
 		let n = (w * h) as usize;
 		if out.len() != n {
@@ -1106,10 +1276,20 @@ impl Svga {
 		let x_off = (x_offset + x) as usize * bpp;
 		let len = w as usize * bpp;
 		let mut hash = 0xCBF2_9CE4_8422_2325u64;
-		for r in 0..h as usize {
-			let s = (y as usize + r + y_offset as usize) * stride + x_off;
-			let row = self.vram.get(s..(s + len).min(self.vram.len())).unwrap_or(&[]);
-			hash = hash_bytes(hash ^ row.len() as u64, row);
+		let vram_len = self.vram.len();
+		if h > 0 && (y as usize + (h as usize - 1) + y_offset as usize) * stride + x_off + len <= vram_len {
+			let mut s = (y as usize + y_offset as usize) * stride + x_off;
+			let len_u64 = len as u64;
+			for _ in 0..h as usize {
+				hash = hash_bytes(hash ^ len_u64, &self.vram[s..s + len]);
+				s += stride;
+			}
+		} else {
+			for r in 0..h as usize {
+				let s = (y as usize + r + y_offset as usize) * stride + x_off;
+				let row = self.vram.get(s..(s + len).min(vram_len)).unwrap_or(&[]);
+				hash = hash_bytes(hash ^ row.len() as u64, row);
+			}
 		}
 		if !self.host_dom_cursor_active && self.hw_cursor.visible && self.hw_cursor.rgba.is_some() {
 			let ox = self.hw_cursor.x - self.hw_cursor.hot_x;
@@ -1251,10 +1431,32 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 		32 => {
 			if whole {
 				let src = &vram[row_src..row_src + line.len() * 4];
-				for (p, s) in line.iter_mut().zip(src.chunks_exact(4)) {
-					*p = rgba(s[2], s[1], s[0]);
+				#[cfg(target_endian = "little")]
+				{
+					let mut out_pairs = line.chunks_exact_mut(2);
+					let mut in_pairs = src.chunks_exact(8);
+					for (dst, s) in (&mut out_pairs).zip(&mut in_pairs) {
+						let w = u64::from_le_bytes(s.try_into().unwrap());
+						let conv = ((w & 0x00FF_0000_00FF_0000) >> 16)
+							| ((w & 0x0000_00FF_0000_00FF) << 16)
+							| (w & 0x0000_FF00_0000_FF00)
+							| 0xFF00_0000_FF00_0000;
+						dst[0] = conv as u32;
+						dst[1] = (conv >> 32) as u32;
+					}
+					for (p, s) in out_pairs.into_remainder().iter_mut().zip(in_pairs.remainder().chunks_exact(4)) {
+						let px = u32::from_le_bytes(s.try_into().unwrap());
+						*p = ((px & 0x00FF_00FF).rotate_left(16)) | (px & 0x0000_FF00) | OPAQUE_BLACK;
+					}
+					return;
 				}
-				return;
+				#[cfg(not(target_endian = "little"))]
+				{
+					for (p, s) in line.iter_mut().zip(src.chunks_exact(4)) {
+						*p = rgba(s[2], s[1], s[0]);
+					}
+					return;
+				}
 			}
 			for (x, p) in line.iter_mut().enumerate() {
 				let s = row_src + x * 4;
@@ -1276,23 +1478,35 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 		}
 		16 => {
 			if whole {
-				// a 64K-entry table would be faster per pixel but costs 256 KiB of cache
 				let src = &vram[row_src..row_src + line.len() * 2];
-				for (p, s) in line.iter_mut().zip(src.chunks_exact(2)) {
-					let px = s[0] as u32 | ((s[1] as u32) << 8);
-					*p = {
-						let (r5, g6, b5) = ((px >> 11) & 0x1F, (px >> 5) & 0x3F, px & 0x1F);
-						rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g6 << 2) | (g6 >> 4)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
-					};
+				let mut out_quads = line.chunks_exact_mut(4);
+				let mut in_quads = src.chunks_exact(8);
+				for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
+					for i in 0..4 {
+						let px = u16::from_le_bytes([s[i * 2], s[i * 2 + 1]]) as u32;
+						let r = ((px >> 8) & 0xF8) | (px >> 13);
+						let g = ((px >> 3) & 0xFC) | ((px >> 9) & 0x03);
+						let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
+						dst[i] = OPAQUE_BLACK | (b << 16) | (g << 8) | r;
+					}
+				}
+				for (p, s) in out_quads.into_remainder().iter_mut().zip(in_quads.remainder().chunks_exact(2)) {
+					let px = u16::from_le_bytes([s[0], s[1]]) as u32;
+					let r = ((px >> 8) & 0xF8) | (px >> 13);
+					let g = ((px >> 3) & 0xFC) | ((px >> 9) & 0x03);
+					let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
+					*p = OPAQUE_BLACK | (b << 16) | (g << 8) | r;
 				}
 				return;
 			}
 			for (x, p) in line.iter_mut().enumerate() {
 				let s = row_src + x * 2;
 				*p = if px_ok(s) {
-					let px = vram[s] as u32 | ((vram[s + 1] as u32) << 8);
-					let (r5, g6, b5) = ((px >> 11) & 0x1F, (px >> 5) & 0x3F, px & 0x1F);
-					rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g6 << 2) | (g6 >> 4)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
+					let px = u16::from_le_bytes([vram[s], vram[s + 1]]) as u32;
+					let r = ((px >> 8) & 0xF8) | (px >> 13);
+					let g = ((px >> 3) & 0xFC) | ((px >> 9) & 0x03);
+					let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
+					OPAQUE_BLACK | (b << 16) | (g << 8) | r
 				} else {
 					OPAQUE_BLACK
 				};
@@ -1300,23 +1514,24 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 		}
 		15 => {
 			if whole {
-				// a 64K-entry table would be faster per pixel but costs 256 KiB of cache
 				let src = &vram[row_src..row_src + line.len() * 2];
 				for (p, s) in line.iter_mut().zip(src.chunks_exact(2)) {
-					let px = s[0] as u32 | ((s[1] as u32) << 8);
-					*p = {
-						let (r5, g5, b5) = ((px >> 10) & 0x1F, (px >> 5) & 0x1F, px & 0x1F);
-						rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g5 << 3) | (g5 >> 2)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
-					};
+					let px = u16::from_le_bytes([s[0], s[1]]) as u32;
+					let r = ((px >> 7) & 0xF8) | ((px >> 12) & 0x07);
+					let g = ((px >> 2) & 0xF8) | ((px >> 7) & 0x07);
+					let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
+					*p = OPAQUE_BLACK | (b << 16) | (g << 8) | r;
 				}
 				return;
 			}
 			for (x, p) in line.iter_mut().enumerate() {
 				let s = row_src + x * 2;
 				*p = if px_ok(s) {
-					let px = vram[s] as u32 | ((vram[s + 1] as u32) << 8);
-					let (r5, g5, b5) = ((px >> 10) & 0x1F, (px >> 5) & 0x1F, px & 0x1F);
-					rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g5 << 3) | (g5 >> 2)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
+					let px = u16::from_le_bytes([vram[s], vram[s + 1]]) as u32;
+					let r = ((px >> 7) & 0xF8) | ((px >> 12) & 0x07);
+					let g = ((px >> 2) & 0xF8) | ((px >> 7) & 0x07);
+					let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
+					OPAQUE_BLACK | (b << 16) | (g << 8) | r
 				} else {
 					OPAQUE_BLACK
 				};
@@ -1324,6 +1539,13 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 		}
 		_ => {
 			// 8 bpp (and 4 bpp, which svga.ts also draws one byte per pixel) through the palette
+			if whole {
+				let src = &vram[row_src..row_src + line.len()];
+				for (p, &idx) in line.iter_mut().zip(src.iter()) {
+					*p = pal32[idx as usize];
+				}
+				return;
+			}
 			for (x, p) in line.iter_mut().enumerate() {
 				let s = row_src + x;
 				*p = if s < size { pal32[vram[s] as usize] } else { OPAQUE_BLACK };
@@ -1519,5 +1741,37 @@ mod tests {
 		assert_eq!(out[0], rgba(0xFF, 0x00, 0x00));
 		assert_eq!(out[1], rgba(0x00, 0xFF, 0x00));
 		assert_eq!(out[2], rgba(0x00, 0x00, 0xFF));
+	}
+
+	#[test]
+	fn double_buffered_dirty_band_render_keeps_both_buffers_coherent() {
+		let mut s = Svga::new(16 << 20);
+		for (i, v) in [(4u32, 0u32), (1, 13), (2, 16), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		// Write pixel (12, 0) on row 0 (odd pixel count exercises u64 + scalar tail)
+		s.lfb_write(12 * 4, &[0x10, 0x20, 0x30, 0x00]);
+
+		let mut buf_a = Vec::new();
+		let mut buf_b = Vec::new();
+		s.render(&mut buf_a);
+		s.render(&mut buf_b);
+		assert_eq!(buf_a[12], rgba(0x30, 0x20, 0x10));
+		assert_eq!(buf_b, buf_a);
+
+		// Write on row 5, render ONLY to buf_a, then write on row 10, render to buf_b then buf_a.
+		// Both buffers must receive BOTH row 5 and row 10 updates!
+		s.lfb_write(5 * 13 * 4 + 4, &[0x01, 0x02, 0x03, 0x00]);
+		s.render(&mut buf_a);
+		assert_eq!(buf_a[5 * 13 + 1], rgba(0x03, 0x02, 0x01));
+
+		s.lfb_write(10 * 13 * 4 + 8, &[0x04, 0x05, 0x06, 0x00]);
+		s.render(&mut buf_b);
+		assert_eq!(buf_b[5 * 13 + 1], rgba(0x03, 0x02, 0x01));
+		assert_eq!(buf_b[10 * 13 + 2], rgba(0x06, 0x05, 0x04));
+
+		s.render(&mut buf_a);
+		assert_eq!(buf_a, buf_b);
 	}
 }
