@@ -154,7 +154,7 @@ options:
   --interp                 interpreter only, no vibe-jit (--no-jit), for differential runs
 
 steps (run in order):
-  --run N  --ms N  --frames N  --type TEXT  --mouse DX,DY,B  --resize WxH  --png PATH  --save PATH";
+  --run N  --ms N  --frames N  --type TEXT  --key CHORD  --mouse DX,DY,B  --abs X,Y,B  --resize WxH  --png PATH  --save PATH";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EngineKind {
@@ -226,21 +226,125 @@ pub fn scancode(c: char) -> Option<(u8, bool)> {
 }
 
 pub fn type_text(e: &mut dyn Engine, text: &str) {
+	let pace = |eng: &mut dyn Engine| {
+		eng.run_until(Instant::now() + Duration::from_millis(20));
+	};
 	for c in text.chars() {
 		let Some((sc, shift)) = scancode(c) else { continue };
-		let mut press = |code: u8| {
-			e.key(code);
-			e.run(200_000);
-		};
 		if shift {
-			press(0x2A);
+			e.key(0x2A);
+			pace(e);
 		}
-		press(sc);
-		press(sc | 0x80);
+		e.key(sc);
+		pace(e);
+		e.key(sc | 0x80);
+		pace(e);
 		if shift {
-			press(0xAA);
+			e.key(0xAA);
+			pace(e);
 		}
 	}
+}
+
+fn named_key_scancode(name: &str) -> Option<(u8, bool)> {
+	Some(match name.to_ascii_lowercase().as_str() {
+		"esc" | "escape" => (0x01, false),
+		"enter" | "return" => (0x1C, false),
+		"tab" => (0x0F, false),
+		"space" => (0x39, false),
+		"backspace" | "bksp" => (0x0E, false),
+		"ctrl" | "control" | "lctrl" => (0x1D, false),
+		"shift" | "lshift" => (0x2A, false),
+		"rshift" => (0x36, false),
+		"alt" | "lalt" => (0x38, false),
+		"win" | "lwin" | "super" | "meta" => (0x5B, true),
+		"delete" | "del" => (0x53, true),
+		"insert" | "ins" => (0x52, true),
+		"home" => (0x47, true),
+		"end" => (0x4F, true),
+		"pgup" | "pageup" => (0x49, true),
+		"pgdn" | "pagedown" => (0x51, true),
+		"up" => (0x48, true),
+		"down" => (0x50, true),
+		"left" => (0x4B, true),
+		"right" => (0x4D, true),
+		"f1" => (0x3B, false),
+		"f2" => (0x3C, false),
+		"f3" => (0x3D, false),
+		"f4" => (0x3E, false),
+		"f5" => (0x3F, false),
+		"f6" => (0x40, false),
+		"f7" => (0x41, false),
+		"f8" => (0x42, false),
+		"f9" => (0x43, false),
+		"f10" => (0x44, false),
+		"f11" => (0x57, false),
+		"f12" => (0x58, false),
+		_ => return None,
+	})
+}
+
+pub fn parse_key_chord(spec: &str) -> Result<(Vec<(u8, bool)>, (u8, bool, bool)), String> {
+	let parts: Vec<&str> = spec.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();
+	if parts.is_empty() {
+		return Err(format!("--key {spec}: empty key spec"));
+	}
+	let (mod_parts, key_part) = parts.split_at(parts.len() - 1);
+	let mut mods = Vec::with_capacity(mod_parts.len());
+	for &m in mod_parts {
+		let sc = match m.to_ascii_lowercase().as_str() {
+			"ctrl" | "control" | "lctrl" => (0x1D, false),
+			"shift" | "lshift" => (0x2A, false),
+			"alt" | "lalt" => (0x38, false),
+			"win" | "lwin" | "super" | "meta" => (0x5B, true),
+			_ => return Err(format!("--key {spec}: unknown modifier {m}")),
+		};
+		mods.push(sc);
+	}
+	let raw_key = key_part[0];
+	let main = if let Some((sc, ext)) = named_key_scancode(raw_key) {
+		(sc, ext, false)
+	} else {
+		let mut chars = raw_key.chars();
+		let Some(ch) = chars.next() else {
+			return Err(format!("--key {spec}: missing key"));
+		};
+		if chars.next().is_some() {
+			return Err(format!("--key {spec}: unknown key {raw_key}"));
+		}
+		let normalized = if !mods.is_empty() && ch.is_ascii_alphabetic() { ch.to_ascii_lowercase() } else { ch };
+		let Some((sc, shift)) = scancode(normalized) else {
+			return Err(format!("--key {spec}: unsupported key {raw_key}"));
+		};
+		(sc, false, shift && !mods.iter().any(|&(m, _)| m == 0x2A || m == 0x36))
+	};
+	Ok((mods, main))
+}
+
+pub fn send_key_chord(e: &mut dyn Engine, spec: &str) -> Result<(), String> {
+	let (mods, (sc, ext, implicit_shift)) = parse_key_chord(spec)?;
+	let emit = |eng: &mut dyn Engine, code: u8, extended: bool, ms: u64| {
+		if extended {
+			eng.key(0xE0);
+		}
+		eng.key(code);
+		eng.run_until(Instant::now() + Duration::from_millis(ms));
+	};
+	for &(m_sc, m_ext) in &mods {
+		emit(e, m_sc, m_ext, 20);
+	}
+	if implicit_shift {
+		emit(e, 0x2A, false, 20);
+	}
+	emit(e, sc, ext, 25);
+	emit(e, sc | 0x80, ext, 20);
+	if implicit_shift {
+		emit(e, 0xAA, false, 20);
+	}
+	for &(m_sc, m_ext) in mods.iter().rev() {
+		emit(e, m_sc | 0x80, m_ext, 20);
+	}
+	Ok(())
 }
 
 pub fn write_png(path: &str, w: u32, h: u32, px: &[u32]) -> Result<(), String> {
@@ -295,7 +399,7 @@ fn list() -> ExitCode {
 	ExitCode::SUCCESS
 }
 
-const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--mouse", "--abs", "--settle", "--resize", "--png", "--save"];
+const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--key", "--mouse", "--abs", "--settle", "--resize", "--png", "--save"];
 
 pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	let mut o = RunOpts {
@@ -642,6 +746,7 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 				tools.frames(e, n, &mut px)?;
 			}
 			"--type" => type_text(e, &val.replace("\\r", "\r")),
+			"--key" => send_key_chord(e, val)?,
 			"--resize" => {
 				let (ws, hs) = val.split_once('x').or_else(|| val.split_once('X')).ok_or_else(|| format!("--resize needs WxH, got {val}"))?;
 				let w: u32 = ws.parse().map_err(|_| format!("--resize bad width {ws}"))?;

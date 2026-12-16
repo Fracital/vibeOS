@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 
-use crate::device::{DevCtx, Device, IrqSink};
+use crate::device::{DevCtx, Device, IrqSink, PhysMem};
 use crate::snapshot::{flag, num};
 
 pub const IO_BASE: u16 = 0xC200;
@@ -222,26 +222,22 @@ struct TdResult {
 	link: u32,
 }
 
-fn rd32(ram: &[u8], a: u64) -> u32 {
-	let a = a as usize;
-	if a + 4 > ram.len() {
+fn rd32(mem: &PhysMem<'_>, a: u64) -> u32 {
+	if a > u32::MAX as u64 {
 		return 0xFFFF_FFFF;
 	}
-	u32::from_le_bytes(ram[a..a + 4].try_into().unwrap())
+	mem.r32(a as u32)
 }
 
-fn wr32(ram: &mut [u8], a: u64, v: u32) {
-	let a = a as usize;
-	if a + 4 > ram.len() {
-		return;
+fn wr32(mem: &mut PhysMem<'_>, a: u64, v: u32) {
+	if a <= u32::MAX as u64 {
+		mem.w32(a as u32, v);
 	}
-	ram[a..a + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-fn copy_out(ram: &mut [u8], buf: u32, src: &[u8]) {
-	let b = buf as usize;
-	if !src.is_empty() && b + src.len() <= ram.len() {
-		ram[b..b + src.len()].copy_from_slice(src);
+fn copy_out(mem: &mut PhysMem<'_>, buf: u32, src: &[u8]) {
+	if !src.is_empty() {
+		mem.write(buf, src);
 	}
 }
 
@@ -432,7 +428,14 @@ impl UsbTablet {
 			let r = self.keyboard_report_bytes();
 			self.kb_queue.push_back(r);
 			if self.is_running() && self.fr_base_add != 0 {
-				self.process_frame(ctx);
+				// Windows usbuhci.sys schedules the keyboard interrupt IN endpoint every 8 frames;
+				// walk up to 8 frames so the report lands in the active TD immediately.
+				for _ in 0..8 {
+					self.process_frame(ctx);
+					if self.kb_queue.is_empty() {
+						break;
+					}
+				}
 			}
 		}
 	}
@@ -537,15 +540,13 @@ impl UsbTablet {
 	}
 
 	/// Decodes an 8-byte SETUP packet into the reply staged on the control pipe; false stalls.
-	fn setup(&mut self, ram: &[u8], buf: u32, keyboard: bool) -> bool {
-		let b = buf as usize;
-		if b + 8 > ram.len() {
-			return false;
-		}
-		let req_type = (ram[b] >> 5) & 3;
-		let req = ram[b + 1];
-		let w_value = ram[b + 2] as u16 | (ram[b + 3] as u16) << 8;
-		let w_length = (ram[b + 6] as usize) | (ram[b + 7] as usize) << 8;
+	fn setup(&mut self, mem: &PhysMem<'_>, buf: u32, keyboard: bool) -> bool {
+		let mut pkt = [0u8; 8];
+		mem.read(buf, &mut pkt);
+		let req_type = (pkt[0] >> 5) & 3;
+		let req = pkt[1];
+		let w_value = pkt[2] as u16 | (pkt[3] as u16) << 8;
+		let w_length = (pkt[6] as usize) | (pkt[7] as usize) << 8;
 		if keyboard {
 			self.kb_ctrl = Ctrl::default();
 			self.kb_pending_set_report = false;
@@ -669,14 +670,14 @@ impl UsbTablet {
 		ok
 	}
 
-	fn execute_td(&mut self, ram: &mut [u8], td: u64) -> TdResult {
-		let link = rd32(ram, td);
-		let ctrl = rd32(ram, td + 4);
+	fn execute_td(&mut self, mem: &mut PhysMem<'_>, td: u64) -> TdResult {
+		let link = rd32(mem, td);
+		let ctrl = rd32(mem, td + 4);
 		if ctrl & TD_ACTIVE == 0 {
 			return TdResult { completed: true, link };
 		}
-		let token = rd32(ram, td + 8);
-		let buf = rd32(ram, td + 12);
+		let token = rd32(mem, td + 8);
+		let buf = rd32(mem, td + 12);
 		let pid = token & 0xFF;
 		let dev = ((token >> 8) & 0x7F) as u8;
 		let endpt = (token >> 15) & 0x0F;
@@ -691,7 +692,7 @@ impl UsbTablet {
 			true
 		} else {
 			// nobody answers: CRC/timeout error
-			wr32(ram, td + 4, (ctrl & !(TD_ACTIVE | 0x7FF)) | TD_CRC_TIMEOUT | 0x7FF);
+			wr32(mem, td + 4, (ctrl & !(TD_ACTIVE | 0x7FF)) | TD_CRC_TIMEOUT | 0x7FF);
 			self.usb_sts |= STS_USBERRINT;
 			if ctrl & TD_IOC != 0 {
 				self.usb_sts |= STS_USBINT;
@@ -704,7 +705,7 @@ impl UsbTablet {
 		let mut nak = false;
 		if endpt == 0 {
 			if pid == PID_SETUP {
-				if self.setup(ram, buf, keyboard) {
+				if self.setup(mem, buf, keyboard) {
 					act = 8.min(max_len);
 				} else {
 					stalled = true;
@@ -725,14 +726,14 @@ impl UsbTablet {
 					let avail = c.data.len().saturating_sub(c.offset);
 					let n = avail.min(max_len);
 					if n > 0 {
-						copy_out(ram, buf, &c.data[c.offset..c.offset + n]);
+						copy_out(mem, buf, &c.data[c.offset..c.offset + n]);
 					}
 					c.offset += n;
 					act = n;
 				}
 			} else if pid == PID_OUT {
-				if keyboard && self.kb_pending_set_report && max_len > 0 && (buf as usize) < ram.len() {
-					self.kb_leds = ram[buf as usize] & 0x1F;
+				if keyboard && self.kb_pending_set_report && max_len > 0 {
+					self.kb_leds = mem.r8(buf) & 0x1F;
 					self.kb_pending_set_report = false;
 				}
 				act = max_len;
@@ -746,7 +747,7 @@ impl UsbTablet {
 				} else {
 					let r = self.kb_queue.pop_front().unwrap();
 					let n = r.len().min(max_len);
-					copy_out(ram, buf, &r[..n]);
+					copy_out(mem, buf, &r[..n]);
 					act = n;
 				}
 			} else if self.configuration == 0 || !self.report_pending {
@@ -754,7 +755,7 @@ impl UsbTablet {
 			} else {
 				let r = self.report_bytes();
 				let n = r.len().min(max_len);
-				copy_out(ram, buf, &r[..n]);
+				copy_out(mem, buf, &r[..n]);
 				self.wheel = 0;
 				if let Some((nx, ny, nb, nw)) = self.report_queue.pop_front() {
 					self.abs_x = nx;
@@ -772,7 +773,7 @@ impl UsbTablet {
 		}
 
 		if nak {
-			wr32(ram, td + 4, ctrl | TD_NAK);
+			wr32(mem, td + 4, ctrl | TD_NAK);
 			return TdResult { completed: false, link };
 		}
 		let enc = if act > 0 { ((act - 1) & 0x7FF) as u32 } else { 0x7FF };
@@ -781,7 +782,7 @@ impl UsbTablet {
 			next |= TD_STALLED;
 			self.usb_sts |= STS_USBERRINT;
 		}
-		wr32(ram, td + 4, next);
+		wr32(mem, td + 4, next);
 		let short = pid == PID_IN && act < max_len && ctrl & TD_SPD != 0;
 		if ctrl & TD_IOC != 0 || short {
 			self.usb_sts |= STS_USBINT;
@@ -794,35 +795,35 @@ impl UsbTablet {
 		if !self.is_running() || self.fr_base_add == 0 {
 			return;
 		}
-		let ram = &mut *ctx.mem.ram;
+		let mem = &mut ctx.mem;
 		let idx = (self.fr_num & 0x3FF) as u64;
-		let mut ptr = rd32(ram, self.fr_base_add as u64 + idx * 4);
+		let mut ptr = rd32(mem, self.fr_base_add as u64 + idx * 4);
 		let mut steps = 0;
 		while ptr & 1 == 0 && steps < 256 {
 			steps += 1;
 			let addr = (ptr & 0xFFFF_FFF0) as u64;
 			if ptr & 2 != 0 {
-				let horiz = rd32(ram, addr);
+				let horiz = rd32(mem, addr);
 				let mut qh_addr = addr;
-				let mut elem = rd32(ram, qh_addr + 4);
+				let mut elem = rd32(mem, qh_addr + 4);
 				let mut qh_steps = 0;
 				while elem & 1 == 0 && qh_steps < 64 {
 					qh_steps += 1;
 					if elem & 2 != 0 {
 						qh_addr = (elem & 0xFFFF_FFF0) as u64;
-						elem = rd32(ram, qh_addr + 4);
+						elem = rd32(mem, qh_addr + 4);
 						continue;
 					}
-					let r = self.execute_td(ram, (elem & 0xFFFF_FFF0) as u64);
+					let r = self.execute_td(mem, (elem & 0xFFFF_FFF0) as u64);
 					if !r.completed {
 						break;
 					}
 					elem = r.link;
-					wr32(ram, qh_addr + 4, elem);
+					wr32(mem, qh_addr + 4, elem);
 				}
 				ptr = horiz;
 			} else {
-				ptr = self.execute_td(ram, addr).link;
+				ptr = self.execute_td(mem, addr).link;
 			}
 		}
 		self.fr_num = (self.fr_num + 1) & 0x7FF;
@@ -1192,23 +1193,23 @@ mod tests {
 		let mut ram = vec![0u8; 0x10000];
 		// GET_DESCRIPTOR(HID_REPORT = 0x22)
 		ram[0x400..0x408].copy_from_slice(&[0x81, 0x06, 0x00, 0x22, 0x00, 0x00, 74, 0x00]);
-		assert!(tab.setup(&ram, 0x400, false));
+		assert!(tab.setup(&PhysMem { ram: &mut ram }, 0x400, false));
 		assert_eq!(tab.ctrl.data.as_slice(), &TABLET_HID_REPORT_DESC);
 
 		// SET_IDLE (rate = 5)
 		ram[0x400..0x408].copy_from_slice(&[0x21, 0x0A, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00]);
-		assert!(tab.setup(&ram, 0x400, false));
+		assert!(tab.setup(&PhysMem { ram: &mut ram }, 0x400, false));
 		assert_eq!(tab.idle_rate, 5);
 
 		// SET_CONFIGURATION(1)
 		ram[0x400..0x408].copy_from_slice(&[0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
-		assert!(tab.setup(&ram, 0x400, false));
+		assert!(tab.setup(&PhysMem { ram: &mut ram }, 0x400, false));
 		assert_eq!(tab.configuration, 1);
 		assert!(tab.is_report_pending());
 
 		// GET_REPORT
 		ram[0x400..0x408].copy_from_slice(&[0xA1, 0x01, 0x00, 0x01, 0x00, 0x00, 6, 0x00]);
-		assert!(tab.setup(&ram, 0x400, false));
+		assert!(tab.setup(&PhysMem { ram: &mut ram }, 0x400, false));
 		assert_eq!(tab.ctrl.data.len(), 6);
 	}
 
@@ -1264,5 +1265,50 @@ mod tests {
 		assert_eq!(tab.configuration, 0);
 		assert_ne!(tab.port_sc1 & PORT_CSC, 0);
 		assert_eq!(tab.port_sc1 & PORT_PE, 0);
+	}
+
+	#[test]
+	fn usb_keyboard_delivers_within_8_frame_schedule() {
+		let mut tab = UsbTablet::default();
+		let mut ram = vec![0u8; 0x10000];
+		let mut irq = IrqSink::default();
+
+		// Wire an 8-frame interrupt IN TD at slot 6 for the keyboard device at address 2.
+		let fl = 0x1000usize;
+		let qh = 0x2000usize;
+		let td = 0x3000usize;
+		let buf = 0x4000usize;
+		for i in 0..1024 {
+			ram[fl + i * 4..fl + i * 4 + 4].copy_from_slice(&1u32.to_le_bytes());
+		}
+		ram[fl + 6 * 4..fl + 6 * 4 + 4].copy_from_slice(&((qh as u32) | 2).to_le_bytes());
+		ram[qh..qh + 4].copy_from_slice(&1u32.to_le_bytes());
+		ram[qh + 4..qh + 8].copy_from_slice(&(td as u32).to_le_bytes());
+		ram[td..td + 4].copy_from_slice(&1u32.to_le_bytes());
+		ram[td + 4..td + 8].copy_from_slice(&(TD_ACTIVE | TD_IOC).to_le_bytes());
+		let token = (7u32 << 21) | (1u32 << 15) | (2u32 << 8) | (PID_IN as u32);
+		ram[td + 8..td + 12].copy_from_slice(&token.to_le_bytes());
+		ram[td + 12..td + 16].copy_from_slice(&(buf as u32).to_le_bytes());
+
+		tab.usb_cmd = CMD_RS;
+		tab.usb_sts = 0;
+		tab.usb_intr = INTR_IOC;
+		tab.fr_base_add = fl as u32;
+		tab.fr_num = 0;
+		tab.port_sc2 = PORT_CCS | PORT_PE | PORT_LINE_DPLUS | PORT_ALWAYS_ONE;
+		tab.kb_dev_address = 2;
+		tab.kb_configuration = 1;
+		assert!(tab.is_keyboard_active());
+
+		// Inject 'a' make scancode (0x1E -> HID 0x04) from frame 0; slot 6 is reached immediately.
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.inject_usb_key_scancode(&mut ctx, 0x1E, false);
+		}
+		assert!(tab.kb_queue.is_empty());
+		assert_eq!(read_u32(&ram, td + 4) & TD_ACTIVE, 0);
+		assert_eq!(read_u32(&ram, td + 4) & 0x7FF, 7);
+		assert_eq!(ram[buf..buf + 8], [0, 0, 0x04, 0, 0, 0, 0, 0]);
+		assert_ne!(tab.usb_sts & STS_USBINT, 0);
 	}
 }

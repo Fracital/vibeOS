@@ -1425,3 +1425,161 @@ test('17. DosWasmJit asyncCompile installs hot blocks via WebAssembly.instantiat
 	await new Promise((r) => setTimeout(r, 25));
 	assert.equal(cpu.jit.stats.compiledBlocks, beforeCount, 'stale async compile must be discarded after clearCache');
 });
+
+test('18. PM32 JIT Wave 6C: seg overrides (ES/CS/SS/DS), RDTSC, LDMXCSR/STMXCSR, MOVDQU, 8-bit MUL/IMUL/DIV/IDIV, 0x8C/PUSH Sreg, and jitCodeLines match interpreter', () => {
+	const memInterp = new DosMemory({ memoryMb: 4 });
+	const cpuInterp = new Cpu16(memInterp);
+	cpuInterp.jit.enabled = false;
+
+	const memJit = new DosMemory({ memoryMb: 4 });
+	const cpuJit = new Cpu16(memJit);
+	cpuJit.jit.enabled = true;
+	cpuJit.jit.hotThreshold = 1;
+
+	for (const [mem, cpu] of [[memInterp, cpuInterp], [memJit, cpuJit]]) {
+		setupFlatPmode(mem, cpu, true);
+		const fsDesc = {
+			selector: 0x30, base: 0x51000, limit: 0xFFF,
+			access: 0x93, granularity: 0x40, is32: true, dpl: 0, present: true, type: 0x03,
+		};
+		const gsDesc = {
+			selector: 0x38, base: 0x52000, limit: 0xFFF,
+			access: 0x93, granularity: 0x40, is32: true, dpl: 0, present: true, type: 0x03,
+		};
+		cpu.setSegmentCache(4, fsDesc);
+		cpu.setSegmentCache(5, gsDesc);
+		cpu.idtr = { base: 0x2000, limit: 0x7FF };
+		writeIdtGate32(mem, 0x2000, 13, 0x08, 0x29000); // #GP handler
+
+		// Scratch data at 0x60000 and 0x28400 (same 4 KiB page 0x28000 as code!)
+		mem.write32(0x60000, 0x11223344);
+		mem.write32(0x60004, 0x55667788);
+		mem.write32(0x60008, 0x99AABBCC);
+		mem.write32(0x6000C, 0xDDEEFF00);
+		mem.write32(0x60010, 0x00001F80); // valid MXCSR
+		mem.write32(0x60014, 0x12345678);
+
+		// Program at 0x28000 (paged):
+		// - DS:/SS:/ES:/CS: overrides on loads/stores/branches
+		// - MOVDQU load (F3 0F 6F), LDMXCSR/STMXCSR (0F AE /2, /3), MOVDQU store (F3 0F 7F)
+		// - MOV reg/mem, Sreg (8C), PUSH ES/CS/SS/DS/FS/GS
+		// - 8-bit MUL/IMUL/DIV/IDIV (F6 /4../7)
+		// - RDTSC (0F 31) before and inside a loop + CALL/RET to helper
+		// - Same-page write to 0x28400 (non-code cache line on code page 0x28000)
+		const code = [
+			// DS: MOV EAX, [0x60000]
+			0x3E, 0xA1, 0x00, 0x00, 0x06, 0x00,
+			// SS: ADD EAX, [0x60014]
+			0x36, 0x03, 0x05, 0x14, 0x00, 0x06, 0x00,
+			// ES: MOV [0x60020], EAX
+			0x26, 0xA3, 0x20, 0x00, 0x06, 0x00,
+			// CS: MOV EBX, [0x60004]
+			0x2E, 0x8B, 0x1D, 0x04, 0x00, 0x06, 0x00,
+			// MOVDQU XMM0, [0x60000]
+			0xF3, 0x0F, 0x6F, 0x05, 0x00, 0x00, 0x06, 0x00,
+			// MOVDQU [0x60030], XMM0
+			0xF3, 0x0F, 0x7F, 0x05, 0x30, 0x00, 0x06, 0x00,
+			// LDMXCSR [0x60010] -> set 0x1F80; STMXCSR [0x60040]
+			0x0F, 0xAE, 0x15, 0x10, 0x00, 0x06, 0x00,
+			0x0F, 0xAE, 0x1D, 0x40, 0x00, 0x06, 0x00,
+			// MOV ECX, FS (8C E1); MOV [0x60044], GS (8C 2D ...)
+			0x8C, 0xE1,
+			0x8C, 0x2D, 0x44, 0x00, 0x06, 0x00,
+			// PUSH ES, PUSH CS, PUSH SS, PUSH DS, PUSH FS, PUSH GS
+			0x06, 0x0E, 0x16, 0x1E, 0x0F, 0xA0, 0x0F, 0xA8,
+			// 8-bit MUL/IMUL/DIV/IDIV: AL=0x80, BL=0x03 -> MUL BL (AX=0x0180, CF=OF=1)
+			0xB0, 0x80, 0xB3, 0x03, 0xF6, 0xE3,
+			// IMUL BL: AL=-5 (0xFB), BL=4 -> AX=-20 (0xFFEC), CF=OF=0
+			0xB0, 0xFB, 0xB3, 0x04, 0xF6, 0xEB,
+			// DIV BL: AX=0x0105 (261), BL=10 -> AL=26, AH=1
+			0x66, 0xB8, 0x05, 0x01, 0xB3, 0x0A, 0xF6, 0xF3,
+			// IDIV BL: AX=-100 (0xFF9C), BL=9 -> AL=-11 (0xF5), AH=-1 (0xFF)
+			0x66, 0xB8, 0x9C, 0xFF, 0xB3, 0x09, 0xF6, 0xFB,
+			// Save AX in ESI, then write same-page data at 0x28400 (tests jitCodeLines)
+			0x8B, 0xF0,
+			0xC7, 0x05, 0x00, 0x84, 0x02, 0x00, 0xAA, 0xBB, 0xCC, 0xDD,
+			// RDTSC -> store EAX, EDX into [0x60050], [0x60054]
+			0x0F, 0x31,
+			0x89, 0x05, 0x50, 0x00, 0x06, 0x00,
+			0x89, 0x15, 0x54, 0x00, 0x06, 0x00,
+			// CS-hinted JNZ forward +3 (taken since ECX=0x30 != 0)
+			0x85, 0xC9,
+			0x2E, 0x75, 0x02,
+			0xEB, 0x00,
+			// CALL 0x28200 twice (tests monomorphic RET chaining)
+			0xE8, 0x00, 0x00, 0x00, 0x00, // patched below
+			0xE8, 0x00, 0x00, 0x00, 0x00, // patched below
+			// Loop 3 times with RDTSC inside loop body
+			0xB9, 0x03, 0x00, 0x00, 0x00,
+			// loop_head (offset L):
+			0x0F, 0x31,
+			0x01, 0xC6, // ADD ESI, EAX
+			0x49,       // DEC ECX
+			0x75, 0xFA, // JNZ -6 (back to 0F 31)
+			0xF4,       // HLT
+		];
+		// Patch the two CALL rel32s to 0x28200
+		const call1Pos = code.length - 22;
+		const call2Pos = code.length - 17;
+		const rel1 = (0x28200 - (0x28000 + call1Pos + 4)) | 0;
+		const rel2 = (0x28200 - (0x28000 + call2Pos + 4)) | 0;
+		for (let i = 0; i < 4; i++) {
+			code[call1Pos + i] = (rel1 >>> (i * 8)) & 0xFF;
+			code[call2Pos + i] = (rel2 >>> (i * 8)) & 0xFF;
+		}
+		writeBytes(mem, 0x28000, code);
+
+		// Helper at 0x28200: INC EDI; RET
+		writeBytes(mem, 0x28200, [0x47, 0xC3]);
+
+		cpu.eip = 0x28000;
+		cpu.regs[4] = 0x00040000;
+		cpu.regs[7] = 10; // EDI
+		cpu.eflags = 0x00000002;
+		cpu.cycles = 1000;
+	}
+
+	cpuInterp.run(500);
+	cpuJit.run(500);
+
+	assert.equal(cpuInterp.halted, true);
+	assert.equal(cpuJit.halted, true);
+	assertCpuEqual(cpuInterp, cpuJit, 'PM32 Wave 6C parity');
+	assert.equal(cpuJit.regs[7] >>> 0, 12, 'EDI must increment twice via CALL/RET');
+	assert.equal(cpuJit.cycles, cpuInterp.cycles, 'Cycle count including RDTSC must match');
+	assert.equal(memJit.read32(0x60050), memInterp.read32(0x60050), 'RDTSC EAX must match');
+	assert.equal(memJit.read32(0x60054), memInterp.read32(0x60054), 'RDTSC EDX must match');
+	assert.equal(memJit.read32(0x60040), 0x00001F80, 'STMXCSR must write MXCSR');
+	assert.equal(memJit.read32(0x60030), 0x11223344, 'MOVDQU lane 0 must match');
+	assert.equal(memJit.read32(0x6003C), 0xDDEEFF00, 'MOVDQU lane 3 must match');
+	assert.equal(memJit.read32(0x28400) >>> 0, 0xDDCCBBAA, 'same-page non-code write must succeed');
+	assert.equal(memJit.read16(0x60044), 0x0038, 'MOV m16, GS must store selector 0x38');
+	assert.equal(memJit.read32(0x3FFE8), 0x0038, 'PUSH GS must push 0x38');
+	assert.ok(cpuJit.jit.getStats().jitExecutions >= 4, 'JIT must execute main, helper, and RDTSC loop');
+
+	// Verify SMC write to compiled code line at 0x28200 still invalidates the JIT block!
+	cpuJit.halted = false;
+	cpuJit.eip = 0x28200;
+	cpuJit.regs[4] = 0x00040000;
+	memJit.write32(0x40000, 0x28210);
+	memJit.write8(0x28210, 0xF4);
+	// Write code at 0x281F8 that patches 0x28200 from INC EDI (0x47) to DEC EDI (0x4F) then jumps to 0x28200
+	writeBytes(memJit, 0x281F0, [
+		0xC6, 0x05, 0x00, 0x82, 0x02, 0x00, 0x4F, // MOV BYTE [0x28200], 0x4F (DEC EDI)
+		0xEB, 0x07,                               // JMP 0x28200
+	]);
+	cpuJit.eip = 0x281F0;
+	cpuJit.run(50);
+	assert.equal(cpuJit.halted, true);
+	assert.equal(cpuJit.regs[7] >>> 0, 11, 'SMC write to compiled code line must invalidate 0x28200 and execute DEC EDI');
+
+	// Verify CS: write (2E 89 ...) bails out cleanly to interpreter so #GP(0) fires
+	cpuJit.halted = false;
+	cpuJit.eip = 0x28300;
+	cpuJit.regs[0] = 0x12345678;
+	writeBytes(memJit, 0x28300, [0x2E, 0x89, 0x05, 0x20, 0x00, 0x06, 0x00]); // MOV CS:[0x60020], EAX -> #GP(0)
+	writeBytes(memJit, 0x29000, [0x58, 0xF4]); // #GP handler: POP EAX (err=0); HLT
+	cpuJit.run(20);
+	assert.equal(cpuJit.halted, true);
+	assert.equal(cpuJit.regs[0] >>> 0, 0, 'CS: write must raise #GP(0) via interpreter bailout');
+});

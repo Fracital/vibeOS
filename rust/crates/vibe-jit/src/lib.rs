@@ -209,11 +209,16 @@ pub struct JitState {
 	pub cr0: u64,
 	pub cr4: u64,
 	pub cr8: u64,
+	pub xcr0: u64,
 	pub mxcsr: u32,
 	pub mxcsr_mask: u32,
 	pub xmm: [u128; 16],
 	/// Pointer to active 16-entry XMM storage (null defaults to `&mut self.xmm` during `Jit::run`).
 	pub xmm_ptr: *mut u128,
+	pub ymmh: [u128; 16],
+	/// Bitmask of YMM registers whose upper 128 bits (`ymmh[r]`) were zeroed by 128-bit VEX or VZEROUPPER.
+	pub ymm_zero_mask: u16,
+	pub _pad_ymm: [u16; 3],
 	/// Return address stack (RAS) for CALL/RET direct chaining across call sites and pages.
 	/// Reset at every Jit::run entry so entries never outlive a page-table or SMC change.
 	pub ras: [RasEntry; 16],
@@ -266,12 +271,16 @@ impl JitState {
 			tsc_aux: 0,
 			cpl: 3,
 			cr0: 0x11,
-			cr4: (1 << 9) | (1 << 10),
+			cr4: (1 << 9) | (1 << 10) | (1 << 18),
 			cr8: 0,
+			xcr0: 7,
 			mxcsr: 0x1F80,
 			mxcsr_mask: 0xFFFF,
 			xmm: [0; 16],
 			xmm_ptr: std::ptr::null_mut(),
+			ymmh: [0; 16],
+			ymm_zero_mask: 0,
+			_pad_ymm: [0; 3],
 			ras: [RasEntry { rip: 0, slot: 0 }; 16],
 			ras_top: 0,
 			_pad_ras: 0,
@@ -799,8 +808,14 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 						if !ok {
 							break;
 						}
-					} else if unsafe { bw(st.bus_ctx, d_lin, sp, chunk_bytes as u32) } != 0 {
-						break;
+					} else {
+						// Copy through a stack scratch buffer so overlapping source/dest
+						// physical addresses never alias `self.ram` inside `bw`'s `copy_from_slice`.
+						let mut tmp = [0u8; 4096];
+						unsafe { std::ptr::copy_nonoverlapping(sp, tmp.as_mut_ptr(), chunk_bytes) };
+						if unsafe { bw(st.bus_ctx, d_lin, tmp.as_ptr(), chunk_bytes as u32) } != 0 {
+							break;
+						}
 					}
 				}
 				(None, Some(dp)) => {
@@ -2106,6 +2121,7 @@ impl Jit {
 		let reset_xmm_ptr = st.xmm_ptr.is_null();
 		if reset_xmm_ptr {
 			st.xmm_ptr = st.xmm.as_mut_ptr();
+			st.ymm_zero_mask = 0;
 		}
 		let mut last_lin_page = u64::MAX;
 		let mut last_phys_page = 0u64;
@@ -2198,6 +2214,13 @@ impl Jit {
 		};
 		if reset_xmm_ptr {
 			st.xmm_ptr = std::ptr::null_mut();
+			let mut mask = st.ymm_zero_mask;
+			while mask != 0 {
+				let r = mask.trailing_zeros() as usize;
+				st.ymmh[r] = 0;
+				mask &= mask - 1;
+			}
+			st.ymm_zero_mask = 0;
 		}
 		exit
 	}
@@ -2228,6 +2251,13 @@ mod cpu_conv {
 				self.seg_limit[i] = c.seg[i].limit;
 			}
 			self.ss_big = c.seg[SS].big as u32;
+			self.cr0 = c.sys.cr0;
+			self.cr4 = c.sys.cr4;
+			self.xcr0 = c.sys.xcr0;
+			self.mxcsr = c.fpu.mxcsr;
+			self.xmm = c.fpu.xmm;
+			self.ymmh = c.fpu.ymmh;
+			self.ymm_zero_mask = 0;
 		}
 
 		/// Writes registers, RIP and the materialized flags back into a vibe-cpu interpreter.
@@ -2235,6 +2265,15 @@ mod cpu_conv {
 			c.gpr = self.gpr;
 			c.rip = self.rip;
 			c.rflags = self.flags();
+			c.fpu.mxcsr = self.mxcsr;
+			c.fpu.xmm = self.xmm;
+			c.fpu.ymmh = self.ymmh;
+			let mut mask = self.ymm_zero_mask;
+			while mask != 0 {
+				let r = mask.trailing_zeros() as usize;
+				c.fpu.ymmh[r] = 0;
+				mask &= mask - 1;
+			}
 		}
 	}
 }

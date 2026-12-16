@@ -238,7 +238,8 @@ impl Engine for RustEngine {
 		let cx = x.clamp(0, (sw - 1) as i32);
 		let cy = y.clamp(0, (sh - 1) as i32);
 		let btn = buttons & 7;
-		let btn_changed = btn != self.last_buttons;
+		let prev_buttons = self.last_buttons;
+		let btn_changed = btn != prev_buttons;
 		self.last_mouse = Some((cx, cy));
 		self.last_buttons = btn;
 
@@ -286,7 +287,11 @@ impl Engine for RustEngine {
 					return;
 				}
 				ModernSyncAction::DirectRamWithNudge { dx, dy } => {
-					if dx != 0 || dy != 0 || btn_changed {
+					if (dx != 0 || dy != 0) && btn_changed {
+						// Move the guest cursor to (cx, cy) before asserting or releasing buttons so a direct click never drags.
+						self.m.mouse_move_rel(dx as f64, dy as f64, prev_buttons);
+						self.m.mouse_move_rel(0.0, 0.0, btn);
+					} else if dx != 0 || dy != 0 || btn_changed {
 						self.m.mouse_move_rel(dx as f64, dy as f64, btn);
 					}
 					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
@@ -301,7 +306,11 @@ impl Engine for RustEngine {
 			if !skip_legacy_sync {
 				match self.guest_mouse_sync.apply(&mut self.m.board.hw.ram, cx, cy, sw, sh) {
 					SyncAction::SyncedWithNudge { dx, dy } => {
-						if dx != 0 || dy != 0 || btn_changed {
+						if (dx != 0 || dy != 0) && btn_changed {
+							// Keep button transitions separate from the sync nudge so direct clicks never turn into drags.
+							self.m.mouse_move_rel(dx as f64, dy as f64, prev_buttons);
+							self.m.mouse_move_rel(0.0, 0.0, btn);
+						} else if dx != 0 || dy != 0 || btn_changed {
 							self.m.mouse_move_rel(dx as f64, dy as f64, btn);
 						}
 						self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
@@ -411,5 +420,26 @@ impl Engine for RustEngine {
 			audio_active: false,
 			guest_modules,
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	#[test]
+	fn key_chord_parser_handles_win_and_ctrl_shortcuts() {
+		let (mods, main) = crate::parse_key_chord("Win+R").unwrap();
+		assert_eq!(mods, vec![(0x5B, true)]);
+		assert_eq!(main, (0x13, false, false));
+
+		let (mods, main) = crate::parse_key_chord("Ctrl+Esc").unwrap();
+		assert_eq!(mods, vec![(0x1D, false)]);
+		assert_eq!(main, (0x01, false, false));
+
+		let (mods, main) = crate::parse_key_chord("Alt+F4").unwrap();
+		assert_eq!(mods, vec![(0x38, false)]);
+		assert_eq!(main, (0x3E, false, false));
+
+		assert!(crate::parse_key_chord("").is_err());
+		assert!(crate::parse_key_chord("Bogus+a").is_err());
 	}
 }

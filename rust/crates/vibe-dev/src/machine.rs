@@ -3837,8 +3837,10 @@ impl Machine {
 		let (screen_w, screen_h) = self.screen_dimensions();
 		let tr = {
 			let hw = &mut self.board.hw;
+			let (flat, high) = hw.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
 			let mut targets = MouseTargets {
-				ram: &mut hw.ram,
+				ram: flat,
 				irq: &mut hw.irq,
 				now_ns: hw.now_ns,
 				chip: &mut hw.chip,
@@ -3864,8 +3866,10 @@ impl Machine {
 		let (screen_w, screen_h) = self.screen_dimensions();
 		let tr = {
 			let hw = &mut self.board.hw;
+			let (flat, high) = hw.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
 			let mut targets = MouseTargets {
-				ram: &mut hw.ram,
+				ram: flat,
 				irq: &mut hw.irq,
 				now_ns: hw.now_ns,
 				chip: &mut hw.chip,
@@ -3891,8 +3895,10 @@ impl Machine {
 		let (screen_w, screen_h) = self.screen_dimensions();
 		let tr = {
 			let hw = &mut self.board.hw;
+			let (flat, high) = hw.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
 			let mut targets = MouseTargets {
-				ram: &mut hw.ram,
+				ram: flat,
 				irq: &mut hw.irq,
 				now_ns: hw.now_ns,
 				chip: &mut hw.chip,
@@ -3918,8 +3924,10 @@ impl Machine {
 		let (screen_w, screen_h) = self.screen_dimensions();
 		let ok = {
 			let hw = &mut self.board.hw;
+			let (flat, high) = hw.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
 			let mut targets = MouseTargets {
-				ram: &mut hw.ram,
+				ram: flat,
 				irq: &mut hw.irq,
 				now_ns: hw.now_ns,
 				chip: &mut hw.chip,

@@ -694,9 +694,11 @@ impl BlockExecutor for JitExecutor {
 		st.cr0 = cpu.sys.cr0;
 		st.cr4 = cpu.sys.cr4;
 		st.cr8 = cpu.sys.cr8;
+		st.xcr0 = cpu.sys.xcr0;
 		st.mxcsr = cpu.fpu.mxcsr;
 		st.mxcsr_mask = if cpu.amd { 0x2_FFFF } else { 0xFFFF };
 		st.xmm_ptr = cpu.fpu.xmm.as_mut_ptr();
+		st.ymm_zero_mask = 0;
 		st.budget = max as i64;
 		self.ctx.cpu = cpu;
 		self.ctx.board = board;
@@ -763,6 +765,15 @@ impl BlockExecutor for JitExecutor {
 		cpu.sys.kernel_gs_base = st.kernel_gs_base;
 		cpu.sys.cr8 = st.cr8;
 		cpu.fpu.mxcsr = st.mxcsr;
+		if st.ymm_zero_mask != 0 {
+			let mut mask = st.ymm_zero_mask;
+			while mask != 0 {
+				let r = mask.trailing_zeros() as usize;
+				cpu.fpu.ymmh[r] = 0;
+				mask &= mask - 1;
+			}
+			st.ymm_zero_mask = 0;
+		}
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(retired);
 		cpu.sys.inhibit = false;
 		STATS.jit_insns.fetch_add(retired, Ordering::Relaxed);

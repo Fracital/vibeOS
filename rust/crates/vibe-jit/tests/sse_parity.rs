@@ -10,14 +10,28 @@ use vibe_jit::{supports, Exit, Jit, JitState, MemoryModel, Options, DF};
 struct InitState {
 	gpr: [u64; 16],
 	xmm: [u128; 16],
+	ymmh: [u128; 16],
 	rflags: u64,
 	mxcsr: u32,
+	xcr0: u64,
+	cr0_set: u64,
+	cr4_clear: u64,
 	mem_writes: Vec<(usize, Vec<u8>)>,
 }
 
 impl Default for InitState {
 	fn default() -> Self {
-		Self { gpr: [0; 16], xmm: [0; 16], rflags: 0x202, mxcsr: 0x1F80, mem_writes: Vec::new() }
+		Self {
+			gpr: [0; 16],
+			xmm: [0; 16],
+			ymmh: [0; 16],
+			rflags: 0x202,
+			mxcsr: 0x1F80,
+			xcr0: 7,
+			cr0_set: 0,
+			cr4_clear: 0,
+			mem_writes: Vec::new(),
+		}
 	}
 }
 
@@ -62,8 +76,12 @@ fn run_jit(code: &[u8], mode: u32, init: &InitState, model: MemoryModel) -> (Jit
 	st.rip = 0x1000;
 	st.gpr = init.gpr;
 	st.xmm = init.xmm;
+	st.ymmh = init.ymmh;
 	st.rflags = init.rflags;
 	st.mxcsr = init.mxcsr;
+	st.xcr0 = init.xcr0;
+	st.cr0 |= init.cr0_set;
+	st.cr4 &= !init.cr4_clear;
 	st.budget = 128;
 	match model {
 		MemoryModel::Flat => {
@@ -125,8 +143,12 @@ fn run_interp(code: &[u8], mode: u32, init: &InitState) -> (vibe_cpu::Cpu, Vec<u
 	cpu.rip = 0x1000;
 	cpu.gpr = init.gpr;
 	cpu.fpu.xmm = init.xmm;
+	cpu.fpu.ymmh = init.ymmh;
 	cpu.rflags = init.rflags;
 	cpu.fpu.mxcsr = init.mxcsr;
+	cpu.sys.xcr0 = init.xcr0;
+	cpu.sys.cr0 |= init.cr0_set;
+	cpu.sys.cr4 &= !init.cr4_clear;
 	let mut bus = Flat(&mut mem);
 	let mut fault = None;
 	for _ in 0..128 {
@@ -148,6 +170,7 @@ fn assert_parity(label: &str, code: &[u8], mode: u32, init: &InitState) -> (JitS
 	assert_eq!(st_f.flags(), st_c.flags(), "{label}: flat vs callback rflags");
 	assert_eq!(st_f.gpr, st_c.gpr, "{label}: flat vs callback gpr");
 	assert_eq!(st_f.xmm, st_c.xmm, "{label}: flat vs callback xmm");
+	assert_eq!(st_f.ymmh, st_c.ymmh, "{label}: flat vs callback ymmh");
 	assert_eq!(mem_f, mem_c, "{label}: flat vs callback memory");
 
 	#[cfg(feature = "vibe-cpu")]
@@ -163,6 +186,7 @@ fn assert_parity(label: &str, code: &[u8], mode: u32, init: &InitState) -> (JitS
 		assert_eq!(st_f.gpr, cpu.gpr, "{label}: gpr mismatch");
 		for r in 0..16 {
 			assert_eq!(st_f.xmm[r], cpu.fpu.xmm[r], "{label}: xmm{r} mismatch: jit={:#034x} cpu={:#034x}", st_f.xmm[r], cpu.fpu.xmm[r]);
+			assert_eq!(st_f.ymmh[r], cpu.fpu.ymmh[r], "{label}: ymmh{r} mismatch: jit={:#034x} cpu={:#034x}", st_f.ymmh[r], cpu.fpu.ymmh[r]);
 		}
 		assert_eq!(mem_f, mem_i, "{label}: memory mismatch");
 	}
@@ -556,4 +580,316 @@ fn memory_operands_and_32bit_mode_parity() {
 		| ((3.0f32.to_bits() as u128) << 96);
 	let (_, _, exit32) = assert_parity("mode_32", &code32, 32, &init32);
 	assert_eq!(exit32, Exit::Fault(6));
+}
+
+#[test]
+fn vex_128_avx_ymmh_zeroing_moves_logic_int_fp_and_faults() {
+	// 1) Moves and scalar/GPR transfers with selective ymmh zeroing
+	let code_moves = [
+		0xC5, 0xF8, 0x10, 0x06, // vmovups xmm0, [rsi] (unaligned!)
+		0xC5, 0xF9, 0x10, 0xC8, // vmovupd xmm1, xmm0
+		0xC5, 0xF8, 0x28, 0x17, // vmovaps xmm2, [rdi] (aligned)
+		0xC5, 0xF9, 0x28, 0xDA, // vmovapd xmm3, xmm2
+		0xC5, 0xFA, 0x6F, 0x66, 0x01, // vmovdqu xmm4, [rsi+1] (unaligned!)
+		0xC5, 0xF9, 0x6F, 0x6F, 0x10, // vmovdqa xmm5, [rdi+16] (aligned)
+		0xC5, 0xF8, 0x11, 0x47, 0x20, // vmovups [rdi+32], xmm0
+		0xC5, 0xF2, 0x10, 0xF2, // vmovss xmm6, xmm1, xmm2
+		0xC5, 0xE3, 0x10, 0xFC, // vmovsd xmm7, xmm3, xmm4
+		0xC5, 0x7A, 0x10, 0x06, // vmovss xmm8, [rsi]
+		0xC5, 0x7B, 0x10, 0x0E, // vmovsd xmm9, [rsi]
+		0xC5, 0x79, 0x6E, 0xD0, // vmovd xmm10, eax
+		0xC4, 0x61, 0xF9, 0x6E, 0xDB, // vmovq xmm11, rbx
+		0xC5, 0x79, 0x7E, 0xD1, // vmovd ecx, xmm10
+		0xC4, 0x61, 0xF9, 0x7E, 0xDA, // vmovq rdx, xmm11
+		0xC5, 0xFA, 0x11, 0x77, 0x40, // vmovss [rdi+64], xmm6
+		0xC5, 0xFB, 0x11, 0x7F, 0x48, // vmovsd [rdi+72], xmm7
+		0x0F, 0x0B, // ud2
+	];
+	let mut init = InitState::default();
+	init.gpr[0] = 0x1122_3344_5566_7788; // RAX
+	init.gpr[3] = 0xDEAD_BEEF_CAFE_BABE; // RBX
+	init.gpr[6] = 0x2003; // RSI (unaligned)
+	init.gpr[7] = 0x2100; // RDI (16-byte aligned)
+	init.write_u128(0x2003, 0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10);
+	init.write_u128(0x2010, 0xAABB_CCDD_EEFF_0011_2233_4455_6677_8899);
+	init.write_u128(0x2100, 0x3F80_0000_4000_0000_4040_0000_4080_0000);
+	init.write_u128(0x2110, 0x4009_21FB_5444_2D18_3FF0_0000_0000_0000);
+	for i in 0..16 {
+		init.xmm[i] = 0xAAAA_0000_0000_0000_BBBB_0000_0000_0000u128 | (i as u128);
+		init.ymmh[i] = 0xDEAD_0000_0000_0000_CAFE_0000_0000_0001u128 | ((i as u128) << 32);
+	}
+	let (st, _, exit) = assert_parity("vex_moves_64", &code_moves, 64, &init);
+	assert_eq!(exit, Exit::Fault(6));
+	for r in 0..12 {
+		assert_eq!(st.ymmh[r], 0, "ymmh[{r}] must be zeroed by VEX.128 write");
+	}
+	for r in 12..16 {
+		assert_ne!(st.ymmh[r], 0, "ymmh[{r}] must remain preserved");
+	}
+
+	// 2) 3-op bitwise, integer, shuffle, unpack, and FP VEX.128 ops
+	let code_alu = [
+		0xC5, 0xF1, 0xEF, 0xC2, // vpxor xmm0, xmm1, xmm2
+		0xC4, 0x41, 0x19, 0xEF, 0xE4, // vpxor xmm12, xmm12, xmm12
+		0xC5, 0xE9, 0xEB, 0x4E, 0x01, // vpor xmm1, xmm2, [rsi+1] (unaligned!)
+		0xC5, 0xE1, 0xDB, 0xD4, // vpand xmm2, xmm3, xmm4
+		0xC5, 0xD9, 0xDF, 0xDD, // vpandn xmm3, xmm4, xmm5
+		0xC5, 0xD0, 0x57, 0xE6, // vxorps xmm4, xmm5, xmm6
+		0xC5, 0xC9, 0x57, 0xEF, // vxorpd xmm5, xmm6, xmm7
+		0xC5, 0xC0, 0x56, 0x76, 0x03, // vorps xmm6, xmm7, [rsi+3]
+		0xC5, 0xF1, 0x56, 0xC2, // vorpd xmm0, xmm1, xmm2
+		0xC5, 0xE8, 0x54, 0xCB, // vandps xmm1, xmm2, xmm3
+		0xC5, 0xE1, 0x54, 0xD4, // vandpd xmm2, xmm3, xmm4
+		0xC5, 0xD8, 0x55, 0xDD, // vandnps xmm3, xmm4, xmm5
+		0xC5, 0xD1, 0x55, 0xE6, // vandnpd xmm4, xmm5, xmm6
+		0xC5, 0xF1, 0x74, 0xC2, // vpcmpeqb xmm0, xmm1, xmm2
+		0xC5, 0xE9, 0x75, 0xCB, // vpcmpeqw xmm1, xmm2, xmm3
+		0xC5, 0xE1, 0x76, 0x56, 0x01, // vpcmpeqd xmm2, xmm3, [rsi+1]
+		0xC4, 0xE1, 0xF9, 0xD7, 0xC0, // vpmovmskb rax, xmm0
+		0xC5, 0xF9, 0x70, 0x5E, 0x05, 0xB1, // vpshufd xmm3, [rsi+5], 0xB1
+		0xC5, 0xF1, 0xFC, 0xC2, // vpaddb xmm0, xmm1, xmm2
+		0xC5, 0xE9, 0xFD, 0xCB, // vpaddw xmm1, xmm2, xmm3
+		0xC5, 0xE1, 0xFE, 0xD4, // vpaddd xmm2, xmm3, xmm4
+		0xC5, 0xD9, 0xD4, 0xDD, // vpaddq xmm3, xmm4, xmm5
+		0xC5, 0xD1, 0xF8, 0xE6, // vpsubb xmm4, xmm5, xmm6
+		0xC5, 0xC9, 0xF9, 0xEF, // vpsubw xmm5, xmm6, xmm7
+		0xC5, 0xC1, 0xFA, 0xF0, // vpsubd xmm6, xmm7, xmm0
+		0xC5, 0xF9, 0xFB, 0xF9, // vpsubq xmm7, xmm0, xmm1
+		0xC5, 0xF1, 0x60, 0xC2, // vpunpcklbw xmm0, xmm1, xmm2
+		0xC5, 0xE9, 0x61, 0xCB, // vpunpcklwd xmm1, xmm2, xmm3
+		0xC5, 0xE1, 0x62, 0xD4, // vpunpckldq xmm2, xmm3, xmm4
+		0xC5, 0xD9, 0x6C, 0xDD, // vpunpcklqdq xmm3, xmm4, xmm5
+		0xC5, 0xD1, 0x68, 0xE6, // vpunpckhbw xmm4, xmm5, xmm6
+		0xC5, 0xC9, 0x69, 0xEF, // vpunpckhwd xmm5, xmm6, xmm7
+		0xC5, 0xC1, 0x6A, 0xF0, // vpunpckhdq xmm6, xmm7, xmm0
+		0xC5, 0xF9, 0x6D, 0xF9, // vpunpckhqdq xmm7, xmm0, xmm1
+		0x0F, 0x0B, // ud2
+	];
+	let mut init_alu = InitState::default();
+	init_alu.gpr[6] = 0x2002;
+	init_alu.write_u128(0x2003, 0x00FF_1122_3344_5566_7788_99AA_BBCC_DDEE);
+	init_alu.write_u128(0x2007, 0x1020_3040_5060_7080_90A0_B0C0_D0E0_F001);
+	for i in 0..16 {
+		init_alu.xmm[i] = 0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10u128.wrapping_mul(i as u128 + 1);
+		init_alu.ymmh[i] = 0xBEEF_0000_0000_0000_0000_0000_0000_0001u128 | ((i as u128) << 16);
+	}
+	let (st_alu, _, exit_alu) = assert_parity("vex_alu_64", &code_alu, 64, &init_alu);
+	assert_eq!(exit_alu, Exit::Fault(6));
+	assert_eq!(st_alu.ymmh[12], 0);
+	assert_ne!(st_alu.ymmh[13], 0);
+
+	// 3) VEX scalar/packed FP (including dst != src1 != src2 upper-lane preservation!)
+	let code_fp = [
+		0xC5, 0xF2, 0x58, 0xC2, // vaddss xmm0, xmm1, xmm2
+		0xC5, 0xEA, 0x5C, 0xCB, // vsubss xmm1, xmm2, xmm3
+		0xC5, 0xE2, 0x59, 0xD4, // vmulss xmm2, xmm3, xmm4
+		0xC5, 0xDA, 0x5E, 0xDD, // vdivss xmm3, xmm4, xmm5
+		0xC5, 0xD3, 0x58, 0xE6, // vaddsd xmm4, xmm5, xmm6
+		0xC5, 0xCB, 0x5C, 0xEF, // vsubsd xmm5, xmm6, xmm7
+		0xC5, 0xC3, 0x59, 0xF0, // vmulsd xmm6, xmm7, xmm0
+		0xC5, 0xFB, 0x5E, 0xF9, // vdivsd xmm7, xmm0, xmm1
+		0xC5, 0xF0, 0x58, 0x46, 0x01, // vaddps xmm0, xmm1, [rsi+1] (unaligned!)
+		0xC5, 0xE8, 0x5C, 0xCB, // vsubps xmm1, xmm2, xmm3
+		0xC5, 0xE0, 0x59, 0xD4, // vmulps xmm2, xmm3, xmm4
+		0xC5, 0xD8, 0x5E, 0xDD, // vdivps xmm3, xmm4, xmm5
+		0xC5, 0xD1, 0x58, 0xE6, // vaddpd xmm4, xmm5, xmm6
+		0xC5, 0xC9, 0x5C, 0xEF, // vsubpd xmm5, xmm6, xmm7
+		0xC5, 0xC1, 0x59, 0xF0, // vmulpd xmm6, xmm7, xmm0
+		0xC5, 0xF9, 0x5E, 0xF9, // vdivpd xmm7, xmm0, xmm1
+		0x0F, 0x0B, // ud2
+	];
+	let mut init_fp = InitState::default();
+	init_fp.gpr[6] = 0x2000;
+	let f32x4 = |a: f32, b: f32, c: f32, d: f32| -> u128 {
+		(a.to_bits() as u128) | ((b.to_bits() as u128) << 32) | ((c.to_bits() as u128) << 64) | ((d.to_bits() as u128) << 96)
+	};
+	init_fp.write_u128(0x2001, f32x4(1.0, 2.0, 3.0, 4.0));
+	for i in 0..8 {
+		init_fp.xmm[i] = f32x4(1.5 + i as f32, -2.5 + i as f32, 3.25 + i as f32, 4.5 + i as f32);
+		init_fp.ymmh[i] = 0xAAAA_BBBB_CCCC_DDDDu128;
+	}
+	assert_parity("vex_fp_64", &code_fp, 64, &init_fp);
+
+	// 4) VZEROUPPER in 64-bit mode zeroes all 16, in 32-bit mode zeroes only 0..8!
+	let mut init_zu = InitState::default();
+	for i in 0..16 {
+		init_zu.ymmh[i] = 0x1111_2222_3333_4444_5555_6666_7777_8888u128 + i as u128;
+	}
+	let (st_zu64, _, exit_zu64) = assert_parity("vzeroupper_64", &[0xC5, 0xF8, 0x77, 0x0F, 0x0B], 64, &init_zu);
+	assert_eq!(exit_zu64, Exit::Fault(6));
+	assert_eq!(st_zu64.ymmh, [0u128; 16]);
+
+	let (st_zu32, _, exit_zu32) = assert_parity("vzeroupper_32", &[0xC5, 0xF8, 0x77, 0x0F, 0x0B], 32, &init_zu);
+	assert_eq!(exit_zu32, Exit::Fault(6));
+	for r in 0..8 {
+		assert_eq!(st_zu32.ymmh[r], 0);
+	}
+	for r in 8..16 {
+		assert_eq!(st_zu32.ymmh[r], init_zu.ymmh[r]);
+	}
+
+	// 5) #UD when AVX disabled (XCR0.YMM==0, !CR4.OSXSAVE, CR0.EM==1), #NM on CR0.TS==1
+	let mut init_noxcr0 = InitState::default();
+	init_noxcr0.xcr0 = 3;
+	let (_, _, ex) = assert_parity("avx_disabled_xcr0", &[0xC5, 0xF8, 0x77, 0x90], 64, &init_noxcr0);
+	assert_eq!(ex, Exit::Fault(6));
+
+	let mut init_noosxsave = InitState::default();
+	init_noosxsave.cr4_clear = 1 << 18;
+	let (_, _, ex) = assert_parity("avx_disabled_osxsave", &[0xC5, 0xF1, 0xEF, 0xC2, 0x90], 64, &init_noosxsave);
+	assert_eq!(ex, Exit::Fault(6));
+
+	let mut init_em = InitState::default();
+	init_em.cr0_set = 1 << 2;
+	let (_, _, ex) = assert_parity("avx_disabled_em", &[0xC5, 0xF1, 0xEF, 0xC2, 0x90], 64, &init_em);
+	assert_eq!(ex, Exit::Fault(6));
+
+	let mut init_ts = InitState::default();
+	init_ts.cr0_set = 1 << 3;
+	let (_, _, ex) = assert_parity("avx_disabled_ts", &[0xC5, 0xF8, 0x77, 0x90], 64, &init_ts);
+	assert_eq!(ex, Exit::Fault(7));
+
+	// 6) VEX aligned moves still #GP(13) on unaligned memory even with MXCSR.MM set
+	let mut init_valign = InitState::default();
+	init_valign.gpr[6] = 0x2008;
+	init_valign.mxcsr |= 1 << 17;
+	let (_, _, ex) = assert_parity("vmovdqa_unaligned_gp", &[0xC5, 0xF9, 0x6F, 0x06, 0x0F, 0x0B], 64, &init_valign);
+	assert_eq!(ex, Exit::Fault(13));
+
+	// 7) 256-bit VEX (L=1) must NOT be claimed by supports()
+	assert!(!supports(&[0xC5, 0xFE, 0x6F, 0x06], 64, false)); // vmovdqu ymm0, [rsi]
+	assert!(!supports(&[0xC5, 0xF5, 0xEF, 0xC2], 64, false)); // vpxor ymm0, ymm1, ymm2
+	assert!(!supports(&[0xC5, 0xF4, 0x58, 0xC2], 64, false)); // vaddps ymm0, ymm1, ymm2
+}
+
+#[test]
+fn ssse3_sse41_and_sse2_extra_parity() {
+	// Pshufb, Pack*, Movmskps/pd, Pshufhw/lw, Shufps/pd, Unpck*ps/pd, Pavg*, Pmin*/Pmax*,
+	// Pmulld, Pmovzx*/sx*, Padd*sat/Psub*sat, Pcmpgt*, Movhlps/lhps/lps/hps/lpd/hpd,
+	// Pinsrw/Pextrw/Pinsrd/Pextrd, Cvtps2pd/pd2ps/dq2ps/dq2pd/ttps2dq/ttpd2dq
+	let code = [
+		0x66, 0x0F, 0x38, 0x00, 0xC1, // pshufb xmm0, xmm1
+		0x66, 0x0F, 0x67, 0xCA, // packuswb xmm1, xmm2
+		0x66, 0x0F, 0x63, 0xD3, // packsswb xmm2, xmm3
+		0x66, 0x0F, 0x6B, 0xDC, // packssdw xmm3, xmm4
+		0x66, 0x0F, 0x38, 0x2B, 0xE5, // packusdw xmm4, xmm5
+		0x0F, 0x50, 0xC0, // movmskps eax, xmm0
+		0x66, 0x0F, 0x50, 0xCA, // movmskpd ecx, xmm2
+		0xF3, 0x0F, 0x70, 0xEC, 0xB1, // pshufhw xmm5, xmm4, 0xB1
+		0xF2, 0x0F, 0x70, 0xF5, 0x4E, // pshuflw xmm6, xmm5, 0x4E
+		0x0F, 0xC6, 0xF7, 0xE4, // shufps xmm6, xmm7, 0xE4
+		0x66, 0x0F, 0xC6, 0xF8, 0x02, // shufpd xmm7, xmm0, 0x02
+		0x0F, 0x14, 0xC1, // unpcklps xmm0, xmm1
+		0x0F, 0x15, 0xCA, // unpckhps xmm1, xmm2
+		0x66, 0x0F, 0x14, 0xD3, // unpcklpd xmm2, xmm3
+		0x66, 0x0F, 0x15, 0xDC, // unpckhpd xmm3, xmm4
+		0x66, 0x0F, 0xE0, 0xE5, // pavgb xmm4, xmm5
+		0x66, 0x0F, 0xE3, 0xEE, // pavgw xmm5, xmm6
+		0x66, 0x0F, 0xDA, 0xF7, // pminub xmm6, xmm7
+		0x66, 0x0F, 0xDE, 0xF8, // pmaxub xmm7, xmm0
+		0x66, 0x45, 0x0F, 0xEA, 0xC1, // pminsw xmm8, xmm9
+		0x66, 0x45, 0x0F, 0xEE, 0xCA, // pmaxsw xmm9, xmm10
+		0x66, 0x45, 0x0F, 0x38, 0x39, 0xD3, // pminsd xmm10, xmm11
+		0x66, 0x45, 0x0F, 0x38, 0x3D, 0xDC, // pmaxsd xmm11, xmm12
+		0x66, 0x45, 0x0F, 0x38, 0x40, 0xE5, // pmulld xmm12, xmm13
+		0x66, 0x44, 0x0F, 0x38, 0x30, 0x6E, 0x01, // pmovzxbw xmm13, [rsi+1] (m64 unaligned!)
+		0x66, 0x44, 0x0F, 0x38, 0x31, 0x76, 0x03, // pmovzxbd xmm14, [rsi+3] (m32 unaligned!)
+		0x66, 0x44, 0x0F, 0x38, 0x33, 0x7E, 0x05, // pmovzxwd xmm15, [rsi+5] (m64 unaligned!)
+		0x66, 0x0F, 0x38, 0x20, 0x46, 0x07, // pmovsxbw xmm0, [rsi+7] (m64 unaligned!)
+		0x66, 0x0F, 0x38, 0x23, 0x4E, 0x09, // pmovsxwd xmm1, [rsi+9] (m64 unaligned!)
+		0x66, 0x0F, 0xDC, 0xD3, // paddusb xmm2, xmm3
+		0x66, 0x0F, 0xDD, 0xDC, // paddusw xmm3, xmm4
+		0x66, 0x0F, 0xEC, 0xE5, // paddsb xmm4, xmm5
+		0x66, 0x0F, 0xED, 0xEE, // paddsw xmm5, xmm6
+		0x66, 0x0F, 0xD8, 0xF7, // psubusb xmm6, xmm7
+		0x66, 0x0F, 0xD9, 0xF8, // psubusw xmm7, xmm0
+		0x66, 0x45, 0x0F, 0xE8, 0xC1, // psubsb xmm8, xmm9
+		0x66, 0x45, 0x0F, 0xE9, 0xCA, // psubsw xmm9, xmm10
+		0x66, 0x45, 0x0F, 0x64, 0xD3, // pcmpgtb xmm10, xmm11
+		0x66, 0x45, 0x0F, 0x65, 0xDC, // pcmpgtw xmm11, xmm12
+		0x66, 0x45, 0x0F, 0x66, 0xE5, // pcmpgtd xmm12, xmm13
+		0x0F, 0x12, 0xC1, // movhlps xmm0, xmm1
+		0x0F, 0x16, 0xCA, // movlhps xmm1, xmm2
+		0x0F, 0x12, 0x56, 0x02, // movlps xmm2, [rsi+2]
+		0x0F, 0x13, 0x5F, 0x01, // movlps [rdi+1], xmm3
+		0x0F, 0x16, 0x66, 0x04, // movhps xmm4, [rsi+4]
+		0x0F, 0x17, 0x6F, 0x03, // movhps [rdi+3], xmm5
+		0x66, 0x0F, 0x12, 0x76, 0x06, // movlpd xmm6, [rsi+6]
+		0x66, 0x0F, 0x17, 0x7F, 0x0D, // movhpd [rdi+13], xmm7
+		0x66, 0x0F, 0xC4, 0xC3, 0x05, // pinsrw xmm0, ebx, 5
+		0x66, 0x0F, 0xC5, 0xD0, 0x05, // pextrw edx, xmm0, 5
+		0x66, 0x0F, 0x3A, 0x22, 0xCB, 0x02, // pinsrd xmm1, ebx, 2
+		0x66, 0x0F, 0x3A, 0x16, 0xCE, 0x02, // pextrd esi, xmm1, 2
+		0x0F, 0x0B, // ud2
+	];
+	let mut init = InitState::default();
+	init.gpr[3] = 0x1234_5678; // EBX
+	init.gpr[6] = 0x2000; // RSI
+	init.gpr[7] = 0x2200; // RDI
+	init.write_u128(0x2000, 0x80FF_7F01_FE02_7FFF_8000_FFFF_0001_817E);
+	init.write_u128(0x2010, 0x1122_3344_5566_7788_99AA_BBCC_DDEE_FF00);
+	init.xmm[0] = 0x0011_2233_4455_6677_8899_AABB_CCDDEEFFu128;
+	// Mix of <16, >=16 (mod 16!), and >=0x80 (zeroing!) bytes for PSHUFB:
+	init.xmm[1] = 0x80FF_1200_810F_1F05_0A7F_8001_0213_9000;
+	init.xmm[2] = 0xFF00_0100_007F_FF80_0001_8000_0200_FFFF;
+	init.xmm[3] = 0x0080_FF7F_0100_FE00_8000_7FFF_0001_FFFF;
+	init.xmm[4] = 0xFFFF_0000_0001_0000_8000_0000_0000_8000;
+	init.xmm[5] = 0x0001_0000_FFFF_FFFF_0000_7FFF_7FFF_FFFF;
+	for i in 6..16 {
+		init.xmm[i] = 0x8001_7FFF_0002_FFFE_0123_4567_89AB_CDEFu128.wrapping_mul(i as u128);
+	}
+	let (st, _, exit) = assert_parity("ssse3_sse41_sse2_extra", &code, 64, &init);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.gpr[6], 0x1234_5678); // pextrd esi, xmm1, 2
+
+	// Packed float/int conversions + scalar rounding-mode conversions
+	let code_cvt = [
+		0x0F, 0x5A, 0x46, 0x01, // cvtps2pd xmm0, [rsi+1] (m64 unaligned!)
+		0x66, 0x0F, 0x5A, 0xCB, // cvtpd2ps xmm1, xmm3
+		0x0F, 0x5B, 0xD4, // cvtdq2ps xmm2, xmm4
+		0xF3, 0x0F, 0xE6, 0x5E, 0x03, // cvtdq2pd xmm3, [rsi+3] (m64 unaligned!)
+		0xF3, 0x0F, 0x5B, 0xE5, // cvttps2dq xmm4, xmm5
+		0x66, 0x0F, 0xE6, 0xEE, // cvttpd2dq xmm5, xmm6
+		0xF3, 0x0F, 0x2D, 0xC7, // cvtss2si eax, xmm7
+		0xF2, 0x48, 0x0F, 0x2D, 0xDF, // cvtsd2si rbx, xmm7
+		0x0F, 0x0B, // ud2
+	];
+	let f32x4 = |a: f32, b: f32, c: f32, d: f32| -> u128 {
+		(a.to_bits() as u128) | ((b.to_bits() as u128) << 32) | ((c.to_bits() as u128) << 64) | ((d.to_bits() as u128) << 96)
+	};
+	for rc in 0..4u32 {
+		let mut init_c = InitState::default();
+		init_c.mxcsr = 0x1F80 | (rc << 13);
+		init_c.gpr[6] = 0x2000;
+		init_c.write_u64(0x2001, (1.5f32.to_bits() as u64) | ((2.25f32.to_bits() as u64) << 32));
+		init_c.write_u64(0x2003, ((-7i32 as u32) as u64) | (((42i32 as u32) as u64) << 32));
+		init_c.xmm[3] = (1.25f64.to_bits() as u128) | (((-3.5f64).to_bits() as u128) << 64);
+		init_c.xmm[4] = 0x0000_000A_FFFF_FF9C_0000_0000_0000_0064;
+		init_c.xmm[5] = f32x4(12.9, -42.7, f32::NAN, 2147483648.0);
+		init_c.xmm[6] = ((-2147483648.75f64).to_bits() as u128) | ((f64::INFINITY.to_bits() as u128) << 64);
+		init_c.xmm[7] = (3.5f32.to_bits() as u128) | (((-2.5f64).to_bits() as u128) << 64);
+		let (_, _, exit_c) = assert_parity(&format!("cvt_rc_{rc}"), &code_cvt, 64, &init_c);
+		assert_eq!(exit_c, Exit::Fault(6));
+
+		// Also test cvtsd2si with -2.5 (tie-to-even vs floor vs ceil vs trunc)
+		let mut init_sd = InitState::default();
+		init_sd.mxcsr = 0x1F80 | (rc << 13);
+		init_sd.xmm[0] = (-2.5f64).to_bits() as u128;
+		init_sd.xmm[1] = 2147483647.5f64.to_bits() as u128;
+		let code_sd = [
+			0xF2, 0x0F, 0x2D, 0xC0, // cvtsd2si eax, xmm0
+			0xF2, 0x0F, 0x2D, 0xC9, // cvtsd2si ecx, xmm1
+			0x0F, 0x0B, // ud2
+		];
+		assert_parity(&format!("cvtsd2si_rc_{rc}"), &code_sd, 64, &init_sd);
+	}
+
+	// MMX forms of newly added mnemonics must NOT be claimed by supports()
+	assert!(!supports(&[0x0F, 0x38, 0x00, 0xC1], 32, false)); // pshufb mm0, mm1
+	assert!(!supports(&[0x0F, 0x67, 0xC1], 32, false)); // packuswb mm0, mm1
+	assert!(!supports(&[0x0F, 0xE0, 0xC1], 32, false)); // pavgb mm0, mm1
+	assert!(!supports(&[0x0F, 0xDC, 0xC1], 32, false)); // paddusb mm0, mm1
+	assert!(!supports(&[0x0F, 0x64, 0xC1], 32, false)); // pcmpgtb mm0, mm1
+	assert!(!supports(&[0x0F, 0xC4, 0xC0, 0x01], 32, false)); // pinsrw mm0, eax, 1
+	assert!(!supports(&[0x0F, 0xC5, 0xC0, 0x01], 32, false)); // pextrw eax, mm0, 1
 }

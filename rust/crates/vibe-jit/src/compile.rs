@@ -7,7 +7,7 @@ use cranelift_codegen::ir::{types, AbiParam, BlockArg, ConstantData, Endianness,
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use iced_x86::{
-	Code, ConditionCode, Decoder, DecoderError, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
+	Code, ConditionCode, Decoder, DecoderError, DecoderOptions, EncodingKind, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
 	Register,
 };
 
@@ -62,6 +62,7 @@ const CR4_TSD: u64 = 1 << 2;
 const CR4_OSFXSR: u64 = 1 << 9;
 const CR4_OSXMMEXCPT: u64 = 1 << 10;
 const CR4_FSGSBASE: u64 = 1 << 16;
+const CR4_OSXSAVE: u64 = 1 << 18;
 
 /// EFLAGS bits POPF may change at CPL 3 with IOPL 0.
 const POPF_MASK16: u64 = 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0080 | 0x0100 | 0x0400 | 0x0800 | 0x4000;
@@ -207,6 +208,25 @@ fn sse_xmm_rm_ok(ins: &Instruction) -> bool {
 		&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
 }
 
+fn vex_128_ok(ins: &Instruction) -> bool {
+	ins.encoding() == EncodingKind::VEX
+		&& (0..ins.op_count()).all(|i| match ins.op_kind(i) {
+			OpKind::Register => !ins.op_register(i).is_ymm() && !ins.op_register(i).is_zmm(),
+			OpKind::Memory => ins.memory_size().size() <= 16,
+			_ => true,
+		})
+}
+
+fn vex_3op_xmm_ok(ins: &Instruction) -> bool {
+	vex_128_ok(ins)
+		&& ins.op_count() == 3
+		&& ins.op0_kind() == OpKind::Register
+		&& ins.op0_register().is_xmm()
+		&& ins.op1_kind() == OpKind::Register
+		&& ins.op1_register().is_xmm()
+		&& (ins.op2_kind() == OpKind::Memory || (ins.op2_kind() == OpKind::Register && ins.op2_register().is_xmm()))
+}
+
 fn is_near_rel(ins: &Instruction) -> bool {
 	matches!(ins.op0_kind(), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64)
 }
@@ -277,7 +297,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 				&& ins.op0_register().is_xmm()
 				&& (ins.op1_kind() == OpKind::Memory || (ins.op1_kind() == OpKind::Register && ins.op1_register().is_gpr()))
 		}
-		Cvttss2si | Cvttsd2si => {
+		Cvttss2si | Cvttsd2si | Cvtss2si | Cvtsd2si => {
 			ins.op_count() == 2
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op0_register().is_gpr()
@@ -285,22 +305,112 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		}
 		Pxor | Por | Pand | Pandn
 		| Pcmpeqb | Pcmpeqw | Pcmpeqd
+		| Pcmpgtb | Pcmpgtw | Pcmpgtd
 		| Paddb | Paddw | Paddd | Paddq
 		| Psubb | Psubw | Psubd | Psubq
-		| Pmullw
+		| Paddusb | Paddusw | Paddsb | Paddsw
+		| Psubusb | Psubusw | Psubsb | Psubsw
+		| Pmullw | Pmulld
+		| Pavgb | Pavgw | Pminub | Pmaxub | Pminsw | Pmaxsw | Pminsd | Pmaxsd
+		| Pshufb | Packuswb | Packsswb | Packssdw | Packusdw
+		| Pmovzxbw | Pmovzxbd | Pmovzxwd | Pmovsxbw | Pmovsxwd
 		| Punpcklbw | Punpcklwd | Punpckldq | Punpcklqdq
 		| Punpckhbw | Punpckhwd | Punpckhdq | Punpckhqdq
+		| Unpcklps | Unpckhps | Unpcklpd | Unpckhpd
+		| Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvttps2dq | Cvttpd2dq
 		| Addps | Subps | Mulps | Divps
 		| Addpd | Subpd | Mulpd | Divpd => sse_xmm_rm_ok(ins),
-		Pshufd => {
+		Pshufd | Pshufhw | Pshuflw | Shufps | Shufpd => {
 			ins.op_count() == 3
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op0_register().is_xmm()
 				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
 				&& ins.op2_kind() == OpKind::Immediate8
 		}
-		Pmovmskb => {
+		Pmovmskb | Movmskps | Movmskpd => {
 			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_gpr()
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_xmm()
+		}
+		Movhlps | Movlhps => {
+			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_xmm()
+		}
+		Movlps | Movhps | Movlpd | Movhpd => {
+			ins.op_count() == 2
+				&& ((ins.op0_kind() == OpKind::Register && ins.op0_register().is_xmm() && ins.op1_kind() == OpKind::Memory)
+					|| (ins.op0_kind() == OpKind::Memory && ins.op1_kind() == OpKind::Register && ins.op1_register().is_xmm()))
+		}
+		Pinsrw | Pinsrd => {
+			ins.op_count() == 3
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& (ins.op1_kind() == OpKind::Memory || (ins.op1_kind() == OpKind::Register && ins.op1_register().is_gpr()))
+				&& ins.op2_kind() == OpKind::Immediate8
+		}
+		Pextrw | Pextrd => {
+			ins.op_count() == 3
+				&& (ins.op0_kind() == OpKind::Memory || (ins.op0_kind() == OpKind::Register && ins.op0_register().is_gpr()))
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_xmm()
+				&& ins.op2_kind() == OpKind::Immediate8
+		}
+		Vzeroupper => ins.encoding() == EncodingKind::VEX && ins.op_count() == 0,
+		Vmovups | Vmovupd | Vmovaps | Vmovapd | Vmovdqu | Vmovdqa => {
+			vex_128_ok(ins)
+				&& ins.op_count() == 2
+				&& (ins.op0_kind() == OpKind::Memory || ins.op0_register().is_xmm())
+				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+		}
+		Vmovss | Vmovsd => {
+			vex_128_ok(ins)
+				&& ((ins.op_count() == 3
+					&& ins.op0_kind() == OpKind::Register
+					&& ins.op0_register().is_xmm()
+					&& ins.op1_kind() == OpKind::Register
+					&& ins.op1_register().is_xmm()
+					&& ins.op2_kind() == OpKind::Register
+					&& ins.op2_register().is_xmm())
+					|| (ins.op_count() == 2
+						&& ((ins.op0_kind() == OpKind::Register && ins.op0_register().is_xmm() && ins.op1_kind() == OpKind::Memory)
+							|| (ins.op0_kind() == OpKind::Memory && ins.op1_kind() == OpKind::Register && ins.op1_register().is_xmm()))))
+		}
+		Vmovd | Vmovq => {
+			vex_128_ok(ins)
+				&& ins.op_count() == 2
+				&& ((ins.op0_kind() == OpKind::Register
+					&& ins.op0_register().is_xmm()
+					&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm() || ins.op1_register().is_gpr()))
+					|| (ins.op1_kind() == OpKind::Register
+						&& ins.op1_register().is_xmm()
+						&& (ins.op0_kind() == OpKind::Memory || ins.op0_register().is_gpr())))
+		}
+		Vpxor | Vpor | Vpand | Vpandn | Vxorps | Vxorpd | Vorps | Vorpd | Vandps | Vandpd | Vandnps | Vandnpd
+		| Vpcmpeqb | Vpcmpeqw | Vpcmpeqd
+		| Vpaddb | Vpaddw | Vpaddd | Vpaddq
+		| Vpsubb | Vpsubw | Vpsubd | Vpsubq
+		| Vpunpcklbw | Vpunpcklwd | Vpunpckldq | Vpunpcklqdq
+		| Vpunpckhbw | Vpunpckhwd | Vpunpckhdq | Vpunpckhqdq
+		| Vaddss | Vsubss | Vmulss | Vdivss
+		| Vaddsd | Vsubsd | Vmulsd | Vdivsd
+		| Vaddps | Vsubps | Vmulps | Vdivps
+		| Vaddpd | Vsubpd | Vmulpd | Vdivpd => vex_3op_xmm_ok(ins),
+		Vpshufd => {
+			vex_128_ok(ins)
+				&& ins.op_count() == 3
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+				&& ins.op2_kind() == OpKind::Immediate8
+		}
+		Vpmovmskb => {
+			vex_128_ok(ins)
+				&& ins.op_count() == 2
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op0_register().is_gpr()
 				&& ins.op1_kind() == OpKind::Register
@@ -811,9 +921,11 @@ const OFF_CPL: i32 = offset_of!(JitState, cpl) as i32;
 const OFF_CR0: i32 = offset_of!(JitState, cr0) as i32;
 const OFF_CR4: i32 = offset_of!(JitState, cr4) as i32;
 const OFF_CR8: i32 = offset_of!(JitState, cr8) as i32;
+const OFF_XCR0: i32 = offset_of!(JitState, xcr0) as i32;
 const OFF_MXCSR: i32 = offset_of!(JitState, mxcsr) as i32;
 const OFF_MXCSR_MASK: i32 = offset_of!(JitState, mxcsr_mask) as i32;
 const OFF_XMM_PTR: i32 = offset_of!(JitState, xmm_ptr) as i32;
+const OFF_YMM_ZERO_MASK: i32 = offset_of!(JitState, ymm_zero_mask) as i32;
 const OFF_RAS: i32 = offset_of!(JitState, ras) as i32;
 const OFF_RAS_ENTRY_RIP: i32 = offset_of!(RasEntry, rip) as i32;
 const OFF_RAS_ENTRY_SLOT: i32 = offset_of!(RasEntry, slot) as i32;
@@ -2957,26 +3069,56 @@ impl Tr<'_, '_> {
 			}
 			Ldmxcsr | Stmxcsr => self.mxcsr_op(m == Ldmxcsr),
 			Comiss | Comisd | Ucomiss | Ucomisd => self.comi(m),
-			Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu => self.sse_mov128(matches!(m, Movaps | Movapd | Movdqa)),
+			Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu => self.simd_mov128(matches!(m, Movaps | Movapd | Movdqa), false),
+			Vmovaps | Vmovapd | Vmovdqa | Vmovups | Vmovupd | Vmovdqu => self.simd_mov128(matches!(m, Vmovaps | Vmovapd | Vmovdqa), true),
 			Movss => self.sse_mov_scalar(true),
 			Movsd if !ins.code().is_string_instruction() => self.sse_mov_scalar(false),
-			Movq | Movd => self.sse_mov_dq(m == Movq),
+			Vmovss | Vmovsd => self.vex_mov_scalar(m == Vmovss),
+			Movq | Movd => self.simd_mov_dq(m == Movq, false),
+			Vmovq | Vmovd => self.simd_mov_dq(m == Vmovq, true),
+			Movhlps | Movlhps => self.sse_mov_hl(m == Movhlps),
+			Movlps | Movhps | Movlpd | Movhpd => self.sse_mov_lh_mem(matches!(m, Movhps | Movhpd)),
 			Pxor | Xorps | Xorpd | Por | Orps | Orpd | Pand | Andps | Andpd | Pandn | Andnps | Andnpd => self.sse_bitop(m),
+			Vpxor | Vxorps | Vxorpd | Vpor | Vorps | Vorpd | Vpand | Vandps | Vandpd | Vpandn | Vandnps | Vandnpd => self.vex_bitop(m),
 			Addss | Subss | Mulss | Divss | Sqrtss | Minss | Maxss
 			| Addsd | Subsd | Mulsd | Divsd | Sqrtsd | Minsd | Maxsd => self.sse_scalar_fp(m),
+			Vaddss | Vsubss | Vmulss | Vdivss | Vaddsd | Vsubsd | Vmulsd | Vdivsd => self.vex_scalar_fp(m),
 			Cvtss2sd | Cvtsd2ss => self.sse_cvt_fp(m == Cvtss2sd),
 			Cvtsi2ss | Cvtsi2sd => self.sse_cvtsi2fp(m == Cvtsi2ss),
-			Cvttss2si | Cvttsd2si => self.sse_cvttfp2si(m == Cvttss2si),
+			Cvttss2si | Cvttsd2si | Cvtss2si | Cvtsd2si => self.sse_cvtfp2si(matches!(m, Cvttss2si | Cvtss2si), matches!(m, Cvttss2si | Cvttsd2si)),
+			Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvttps2dq | Cvttpd2dq => self.sse_packed_cvt(m),
 			Pcmpeqb | Pcmpeqw | Pcmpeqd
+			| Pcmpgtb | Pcmpgtw | Pcmpgtd
 			| Paddb | Paddw | Paddd | Paddq
 			| Psubb | Psubw | Psubd | Psubq
-			| Pmullw => self.sse_packed_int(m),
-			Pmovmskb => self.sse_pmovmskb(),
-			Pshufd => self.sse_pshufd(),
+			| Paddusb | Paddusw | Paddsb | Paddsw
+			| Psubusb | Psubusw | Psubsb | Psubsw
+			| Pmullw | Pmulld
+			| Pavgb | Pavgw | Pminub | Pmaxub | Pminsw | Pmaxsw | Pminsd | Pmaxsd
+			| Packuswb | Packsswb | Packssdw | Packusdw
+			| Pshufb => self.simd_packed_int(m, false),
+			Vpcmpeqb | Vpcmpeqw | Vpcmpeqd
+			| Vpaddb | Vpaddw | Vpaddd | Vpaddq
+			| Vpsubb | Vpsubw | Vpsubd | Vpsubq => self.simd_packed_int(m, true),
+			Pmovzxbw | Pmovzxbd | Pmovzxwd | Pmovsxbw | Pmovsxwd => self.sse_pmovx(m),
+			Pmovmskb | Movmskps | Movmskpd => self.simd_movmsk(m, false),
+			Vpmovmskb => self.simd_movmsk(m, true),
+			Pshufd => self.simd_pshufd(false),
+			Vpshufd => self.simd_pshufd(true),
+			Pshuflw | Pshufhw => self.sse_pshufw_hl(m == Pshufhw),
+			Shufps => self.sse_shufps(),
+			Shufpd => self.sse_shufpd(),
 			Punpcklbw | Punpcklwd | Punpckldq | Punpcklqdq
-			| Punpckhbw | Punpckhwd | Punpckhdq | Punpckhqdq => self.sse_punpck(m),
+			| Punpckhbw | Punpckhwd | Punpckhdq | Punpckhqdq
+			| Unpcklps | Unpckhps | Unpcklpd | Unpckhpd => self.simd_punpck(m, false),
+			Vpunpcklbw | Vpunpcklwd | Vpunpckldq | Vpunpcklqdq
+			| Vpunpckhbw | Vpunpckhwd | Vpunpckhdq | Vpunpckhqdq => self.simd_punpck(m, true),
 			Psllw | Pslld | Psllq | Psrlw | Psrld | Psrlq | Psraw | Psrad => self.sse_pshift(m),
-			Addps | Subps | Mulps | Divps | Addpd | Subpd | Mulpd | Divpd => self.sse_packed_fp(m),
+			Addps | Subps | Mulps | Divps | Addpd | Subpd | Mulpd | Divpd => self.simd_packed_fp(m, false),
+			Vaddps | Vsubps | Vmulps | Vdivps | Vaddpd | Vsubpd | Vmulpd | Vdivpd => self.simd_packed_fp(m, true),
+			Pinsrw | Pinsrd => self.sse_pinsr(m == Pinsrw),
+			Pextrw | Pextrd => self.sse_pextr(m == Pextrw),
+			Vzeroupper => self.vex_zeroupper(),
 			Movbe => {
 				let w = self.op_bits(0).max(self.op_bits(1));
 				let v = self.read_op(1);
@@ -4009,6 +4151,39 @@ impl Tr<'_, '_> {
 		self.check(no_ts, NM);
 	}
 
+	fn check_avx_enabled(&mut self) {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let em = self.b.ins().band_imm_s(cr0, CR0_EM as i64);
+		let no_em = self.b.ins().icmp_imm_s(IntCC::Equal, em, 0);
+		self.check(no_em, UD);
+		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+		let osxsave = self.b.ins().band_imm_s(cr4, CR4_OSXSAVE as i64);
+		let has_osxsave = self.b.ins().icmp_imm_s(IntCC::NotEqual, osxsave, 0);
+		self.check(has_osxsave, UD);
+		let xcr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_XCR0);
+		let xy = self.b.ins().band_imm_s(xcr0, 6);
+		let has_xy = self.b.ins().icmp_imm_s(IntCC::Equal, xy, 6);
+		self.check(has_xy, UD);
+		let ts = self.b.ins().band_imm_s(cr0, CR0_TS as i64);
+		let no_ts = self.b.ins().icmp_imm_s(IntCC::Equal, ts, 0);
+		self.check(no_ts, NM);
+	}
+
+	fn check_simd_enabled(&mut self, vex: bool) {
+		if vex {
+			self.check_avx_enabled();
+		} else {
+			self.check_sse_enabled();
+		}
+	}
+
+	fn mark_ymm_zero(&mut self, mask_bits: u16) {
+		let cur = self.b.ins().uload16(types::I32, mf(), self.st, OFF_YMM_ZERO_MASK);
+		let next = self.b.ins().bor_imm_s(cur, mask_bits as i64);
+		let next16 = self.b.ins().ireduce(types::I16, next);
+		self.b.ins().store(mf(), next16, self.st, OFF_YMM_ZERO_MASK);
+	}
+
 	fn mxcsr_op(&mut self, load: bool) {
 		self.check_sse_enabled();
 		if load {
@@ -4112,40 +4287,63 @@ impl Tr<'_, '_> {
 		self.check(ok, GP);
 	}
 
-	fn sse_mov128(&mut self, aligned: bool) {
-		self.check_sse_enabled();
+	fn check_align16(&mut self, lin: Value) {
+		let mis = self.b.ins().band_imm_s(lin, 15);
+		let aligned = self.b.ins().icmp_imm_s(IntCC::Equal, mis, 0);
+		self.check(aligned, GP);
+	}
+
+	fn vex_zeroupper(&mut self) {
+		self.check_avx_enabled();
+		let mask = if self.is64() { 0xFFFF } else { 0x00FF };
+		self.mark_ymm_zero(mask);
+	}
+
+	fn simd_mov128(&mut self, aligned: bool, vex: bool) {
+		self.check_simd_enabled(vex);
 		if self.ins.op0_kind() == OpKind::Memory {
-			let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+			let r1 = xmm_idx(self.ins.op_register(1));
 			let a = self.mem_lin(16, None);
 			if aligned {
-				self.check_sse_align(a);
+				if vex {
+					self.check_align16(a);
+				} else {
+					self.check_sse_align(a);
+				}
 			}
 			let (lo, hi) = self.load_xmm(r1);
 			self.mem_write_block(a, 8, &[lo, hi]);
 		} else {
-			let r0 = self.ins.op_register(0) as usize - Register::XMM0 as usize;
+			let r0 = xmm_idx(self.ins.op_register(0));
 			let (lo, hi) = if self.ins.op1_kind() == OpKind::Memory {
 				let a = self.mem_lin(16, None);
 				if aligned {
-					self.check_sse_align(a);
+					if vex {
+						self.check_align16(a);
+					} else {
+						self.check_sse_align(a);
+					}
 				}
 				self.mem_read_16(a)
 			} else {
-				let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+				let r1 = xmm_idx(self.ins.op_register(1));
 				self.load_xmm(r1)
 			};
 			self.store_xmm(r0, lo, hi);
+			if vex {
+				self.mark_ymm_zero(1u16 << r0);
+			}
 		}
 	}
 
-	fn sse_mov_dq(&mut self, quad: bool) {
-		self.check_sse_enabled();
+	fn simd_mov_dq(&mut self, quad: bool, vex: bool) {
+		self.check_simd_enabled(vex);
 		let n = if quad { 8 } else { 4 };
 		if self.ins.op0_kind() == OpKind::Register && self.ins.op0_register().is_xmm() {
-			let r0 = self.ins.op_register(0) as usize - Register::XMM0 as usize;
+			let r0 = xmm_idx(self.ins.op_register(0));
 			let lo = match self.ins.op1_kind() {
 				OpKind::Register if self.ins.op1_register().is_xmm() => {
-					let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+					let r1 = xmm_idx(self.ins.op_register(1));
 					let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
 					self.b.ins().load(types::I64, mf(), xp, (r1 * 16) as i32)
 				}
@@ -4157,8 +4355,11 @@ impl Tr<'_, '_> {
 			};
 			let z = self.c(0);
 			self.store_xmm(r0, lo, z);
+			if vex {
+				self.mark_ymm_zero(1u16 << r0);
+			}
 		} else {
-			let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+			let r1 = xmm_idx(self.ins.op_register(1));
 			let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
 			let lo = if quad {
 				self.b.ins().load(types::I64, mf(), xp, (r1 * 16) as i32)
@@ -4174,10 +4375,42 @@ impl Tr<'_, '_> {
 		}
 	}
 
+	fn sse_mov_hl(&mut self, hl: bool) {
+		self.check_sse_enabled();
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let r1 = xmm_idx(self.ins.op_register(1));
+		let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+		if hl {
+			let hi = self.b.ins().load(types::I64, mf(), xp, (r1 * 16 + 8) as i32);
+			self.b.ins().store(mf(), hi, xp, (r0 * 16) as i32);
+		} else {
+			let lo = self.b.ins().load(types::I64, mf(), xp, (r1 * 16) as i32);
+			self.b.ins().store(mf(), lo, xp, (r0 * 16 + 8) as i32);
+		}
+	}
+
+	fn sse_mov_lh_mem(&mut self, high: bool) {
+		self.check_sse_enabled();
+		let off_in_xmm = if high { 8 } else { 0 };
+		if self.ins.op0_kind() == OpKind::Memory {
+			let r1 = xmm_idx(self.ins.op_register(1));
+			let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+			let v = self.b.ins().load(types::I64, mf(), xp, (r1 * 16 + off_in_xmm) as i32);
+			let a = self.mem_lin(8, None);
+			self.mem_write(a, 8, v);
+		} else {
+			let r0 = xmm_idx(self.ins.op_register(0));
+			let a = self.mem_lin(8, None);
+			let v = self.mem_read(a, 8);
+			let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+			self.b.ins().store(mf(), v, xp, (r0 * 16 + off_in_xmm) as i32);
+		}
+	}
+
 	fn sse_bitop(&mut self, m: Mnemonic) {
 		use Mnemonic::*;
 		self.check_sse_enabled();
-		let r0 = self.ins.op_register(0) as usize - Register::XMM0 as usize;
+		let r0 = xmm_idx(self.ins.op_register(0));
 		if matches!(m, Pxor | Xorps | Xorpd)
 			&& self.ins.op1_kind() == OpKind::Register
 			&& self.ins.op_register(1) == self.ins.op_register(0)
@@ -4191,7 +4424,7 @@ impl Tr<'_, '_> {
 			self.check_sse_align(a);
 			self.mem_read_16(a)
 		} else {
-			let r1 = self.ins.op_register(1) as usize - Register::XMM0 as usize;
+			let r1 = xmm_idx(self.ins.op_register(1));
 			self.load_xmm(r1)
 		};
 		let (dlo, dhi) = self.load_xmm(r0);
@@ -4206,6 +4439,42 @@ impl Tr<'_, '_> {
 			}
 		};
 		self.store_xmm(r0, lo, hi);
+	}
+
+	fn vex_bitop(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_avx_enabled();
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let r1 = xmm_idx(self.ins.op_register(1));
+		if matches!(m, Vpxor | Vxorps | Vxorpd)
+			&& self.ins.op2_kind() == OpKind::Register
+			&& self.ins.op_register(1) == self.ins.op_register(2)
+		{
+			let z = self.c(0);
+			self.store_xmm(r0, z, z);
+			self.mark_ymm_zero(1u16 << r0);
+			return;
+		}
+		let (slo, shi) = if self.ins.op2_kind() == OpKind::Memory {
+			let a = self.mem_lin(16, None);
+			self.mem_read_16(a)
+		} else {
+			let r2 = xmm_idx(self.ins.op_register(2));
+			self.load_xmm(r2)
+		};
+		let (dlo, dhi) = self.load_xmm(r1);
+		let (lo, hi) = match m {
+			Vpxor | Vxorps | Vxorpd => (self.b.ins().bxor(dlo, slo), self.b.ins().bxor(dhi, shi)),
+			Vpor | Vorps | Vorpd => (self.b.ins().bor(dlo, slo), self.b.ins().bor(dhi, shi)),
+			Vpand | Vandps | Vandpd => (self.b.ins().band(dlo, slo), self.b.ins().band(dhi, shi)),
+			_ => {
+				let ndlo = self.b.ins().bnot(dlo);
+				let ndhi = self.b.ins().bnot(dhi);
+				(self.b.ins().band(ndlo, slo), self.b.ins().band(ndhi, shi))
+			}
+		};
+		self.store_xmm(r0, lo, hi);
+		self.mark_ymm_zero(1u16 << r0);
 	}
 
 	fn load_xmm_vec(&mut self, r: usize, ty: Type) -> Value {
@@ -4228,12 +4497,31 @@ impl Tr<'_, '_> {
 		}
 	}
 
-	fn read_sse_src128(&mut self, op: u32, ty: Type) -> Value {
+	fn read_src128(&mut self, op: u32, ty: Type, align_check: bool) -> Value {
 		if self.ins.op_kind(op) == OpKind::Memory {
 			let a = self.mem_lin(16, None);
-			self.check_sse_align(a);
+			if align_check {
+				self.check_sse_align(a);
+			}
 			let (lo, hi) = self.mem_read_16(a);
 			self.vec_from_lohi(lo, hi, ty)
+		} else {
+			let r = xmm_idx(self.ins.op_register(op));
+			self.load_xmm_vec(r, ty)
+		}
+	}
+
+	fn read_src64_vec(&mut self, op: u32, ty: Type) -> Value {
+		if self.ins.op_kind(op) == OpKind::Memory {
+			let n = self.ins.memory_size().size();
+			let a = self.mem_lin(n as u64, None);
+			let v = self.mem_read(a, n);
+			let vec64 = self.b.ins().scalar_to_vector(types::I64X2, v);
+			if ty == types::I64X2 {
+				vec64
+			} else {
+				self.b.ins().bitcast(ty, MemFlagsData::new().with_endianness(Endianness::Little), vec64)
+			}
 		} else {
 			let r = xmm_idx(self.ins.op_register(op));
 			self.load_xmm_vec(r, ty)
@@ -4298,6 +4586,44 @@ impl Tr<'_, '_> {
 		}
 	}
 
+	fn vex_mov_scalar(&mut self, single: bool) {
+		self.check_avx_enabled();
+		let n = if single { 4u64 } else { 8u64 };
+		if self.ins.op0_kind() == OpKind::Memory {
+			let r1 = xmm_idx(self.ins.op_register(1));
+			let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+			let lo = if single {
+				self.b.ins().uload32(mf(), xp, (r1 * 16) as i32)
+			} else {
+				self.b.ins().load(types::I64, mf(), xp, (r1 * 16) as i32)
+			};
+			let a = self.mem_lin(n, None);
+			self.mem_write(a, n as usize, lo);
+		} else if self.ins.op_count() == 2 {
+			let r0 = xmm_idx(self.ins.op_register(0));
+			let a = self.mem_lin(n, None);
+			let lo = self.mem_read(a, n as usize);
+			let z = self.c(0);
+			self.store_xmm(r0, lo, z);
+			self.mark_ymm_zero(1u16 << r0);
+		} else {
+			let r0 = xmm_idx(self.ins.op_register(0));
+			let r1 = xmm_idx(self.ins.op_register(1));
+			let r2 = xmm_idx(self.ins.op_register(2));
+			let (lo1, hi1) = self.load_xmm(r1);
+			let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+			let lo = if single {
+				let lo2 = self.b.ins().uload32(mf(), xp, (r2 * 16) as i32);
+				let upper = self.b.ins().band_imm_s(lo1, !0xFFFF_FFFFi64);
+				self.b.ins().bor(upper, lo2)
+			} else {
+				self.b.ins().load(types::I64, mf(), xp, (r2 * 16) as i32)
+			};
+			self.store_xmm(r0, lo, hi1);
+			self.mark_ymm_zero(1u16 << r0);
+		}
+	}
+
 	fn sse_scalar_fp(&mut self, m: Mnemonic) {
 		use Mnemonic::*;
 		self.check_sse_enabled();
@@ -4327,6 +4653,29 @@ impl Tr<'_, '_> {
 		self.write_scalar_fp(r0, res);
 	}
 
+	fn vex_scalar_fp(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_avx_enabled();
+		let single = matches!(m, Vaddss | Vsubss | Vmulss | Vdivss);
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let r1 = xmm_idx(self.ins.op_register(1));
+		let fb = self.read_scalar_fp(2, single);
+		let fa = self.read_scalar_fp(1, single);
+		let res = match m {
+			Vaddss | Vaddsd => self.b.ins().fadd(fa, fb),
+			Vsubss | Vsubsd => self.b.ins().fsub(fa, fb),
+			Vmulss | Vmulsd => self.b.ins().fmul(fa, fb),
+			Vdivss | Vdivsd => self.b.ins().fdiv(fa, fb),
+			_ => unreachable!(),
+		};
+		if r0 != r1 {
+			let (lo1, hi1) = self.load_xmm(r1);
+			self.store_xmm(r0, lo1, hi1);
+		}
+		self.write_scalar_fp(r0, res);
+		self.mark_ymm_zero(1u16 << r0);
+	}
+
 	fn sse_cvt_fp(&mut self, ss2sd: bool) {
 		self.check_sse_enabled();
 		let r0 = xmm_idx(self.ins.op_register(0));
@@ -4350,10 +4699,55 @@ impl Tr<'_, '_> {
 		self.write_scalar_fp(r0, res);
 	}
 
-	fn sse_cvttfp2si(&mut self, single: bool) {
+	fn sse_cvtfp2si(&mut self, single: bool, trunc: bool) {
 		self.check_sse_enabled();
 		let dst_bits = self.op_bits(0);
-		let fb = self.read_scalar_fp(1, single);
+		let raw_fb = self.read_scalar_fp(1, single);
+		let fb = if trunc {
+			raw_fb
+		} else {
+			let mxcsr = self.b.ins().uload32(mf(), self.st, OFF_MXCSR);
+			let rc = self.b.ins().ushr_imm_s(mxcsr, 13);
+			let rc = self.b.ins().band_imm_s(rc, 3);
+			let ty = if single { types::F32 } else { types::F64 };
+			let b_rn = self.b.create_block();
+			let b_not_rn = self.b.create_block();
+			let b_rd = self.b.create_block();
+			let b_not_rd = self.b.create_block();
+			let b_ru = self.b.create_block();
+			let b_rz = self.b.create_block();
+			let b_done = self.b.create_block();
+			self.b.append_block_param(b_done, ty);
+
+			let is_rn = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 0);
+			self.b.ins().brif(is_rn, b_rn, &[], b_not_rn, &[]);
+
+			self.b.switch_to_block(b_rn);
+			let r0 = self.b.ins().nearest(raw_fb);
+			self.b.ins().jump(b_done, &[BlockArg::Value(r0)]);
+
+			self.b.switch_to_block(b_not_rn);
+			let is_rd = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
+			self.b.ins().brif(is_rd, b_rd, &[], b_not_rd, &[]);
+
+			self.b.switch_to_block(b_rd);
+			let r1 = self.b.ins().floor(raw_fb);
+			self.b.ins().jump(b_done, &[BlockArg::Value(r1)]);
+
+			self.b.switch_to_block(b_not_rd);
+			let is_ru = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 2);
+			self.b.ins().brif(is_ru, b_ru, &[], b_rz, &[]);
+
+			self.b.switch_to_block(b_ru);
+			let r2 = self.b.ins().ceil(raw_fb);
+			self.b.ins().jump(b_done, &[BlockArg::Value(r2)]);
+
+			self.b.switch_to_block(b_rz);
+			self.b.ins().jump(b_done, &[BlockArg::Value(raw_fb)]);
+
+			self.b.switch_to_block(b_done);
+			self.b.block_params(b_done)[0]
+		};
 		let (in_range, sat, indef) = match (single, dst_bits) {
 			(true, 32) => {
 				let lo = self.b.ins().f32const(-2147483648.0f32);
@@ -4392,42 +4786,141 @@ impl Tr<'_, '_> {
 		self.write_op(0, res);
 	}
 
-	fn sse_packed_int(&mut self, m: Mnemonic) {
+	fn sse_packed_cvt(&mut self, m: Mnemonic) {
 		use Mnemonic::*;
 		self.check_sse_enabled();
-		let ty = match m {
-			Pcmpeqb | Paddb | Psubb => types::I8X16,
-			Pcmpeqw | Paddw | Psubw | Pmullw => types::I16X8,
-			Pcmpeqd | Paddd | Psubd => types::I32X4,
-			Paddq | Psubq => types::I64X2,
-			_ => unreachable!(),
-		};
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let b = self.read_sse_src128(1, ty);
-		let a = self.load_xmm_vec(r0, ty);
 		let res = match m {
-			Pcmpeqb | Pcmpeqw | Pcmpeqd => self.b.ins().icmp(IntCC::Equal, a, b),
-			Paddb | Paddw | Paddd | Paddq => self.b.ins().iadd(a, b),
-			Psubb | Psubw | Psubd | Psubq => self.b.ins().isub(a, b),
-			Pmullw => self.b.ins().imul(a, b),
+			Cvtps2pd => {
+				let src = self.read_src64_vec(1, types::F32X4);
+				self.b.ins().fvpromote_low(src)
+			}
+			Cvtpd2ps => {
+				let src = self.read_src128(1, types::F64X2, true);
+				self.b.ins().fvdemote(src)
+			}
+			Cvtdq2ps => {
+				let src = self.read_src128(1, types::I32X4, true);
+				self.b.ins().fcvt_from_sint(types::F32X4, src)
+			}
+			Cvtdq2pd => {
+				let src = self.read_src64_vec(1, types::I32X4);
+				let wide = self.b.ins().swiden_low(src);
+				self.b.ins().fcvt_from_sint(types::F64X2, wide)
+			}
+			Cvttps2dq => {
+				let src = self.read_src128(1, types::F32X4, true);
+				self.b.ins().x86_cvtt2dq(types::I32X4, src)
+			}
+			Cvttpd2dq => {
+				let src = self.read_src128(1, types::F64X2, true);
+				let x = self.b.ins().x86_cvtt2dq(types::I64X2, src);
+				let zbytes = [0u8; 16];
+				let zconst = self.b.func.dfg.constants.insert(ConstantData::from(&zbytes[..]));
+				let zv = self.b.ins().vconst(types::I64X2, zconst);
+				self.b.ins().snarrow(x, zv)
+			}
 			_ => unreachable!(),
 		};
 		self.store_xmm_vec(r0, res);
 	}
 
-	fn sse_pmovmskb(&mut self) {
+	fn sse_pmovx(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
 		self.check_sse_enabled();
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let res = match m {
+			Pmovzxbw => {
+				let v = self.read_src64_vec(1, types::I8X16);
+				self.b.ins().uwiden_low(v)
+			}
+			Pmovsxbw => {
+				let v = self.read_src64_vec(1, types::I8X16);
+				self.b.ins().swiden_low(v)
+			}
+			Pmovzxwd => {
+				let v = self.read_src64_vec(1, types::I16X8);
+				self.b.ins().uwiden_low(v)
+			}
+			Pmovsxwd => {
+				let v = self.read_src64_vec(1, types::I16X8);
+				self.b.ins().swiden_low(v)
+			}
+			Pmovzxbd => {
+				let v = self.read_src64_vec(1, types::I8X16);
+				let w = self.b.ins().uwiden_low(v);
+				self.b.ins().uwiden_low(w)
+			}
+			_ => unreachable!(),
+		};
+		self.store_xmm_vec(r0, res);
+	}
+
+	fn simd_packed_int(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let ty = match m {
+			Pcmpeqb | Vpcmpeqb | Pcmpgtb | Paddb | Vpaddb | Psubb | Vpsubb | Paddusb | Paddsb | Psubusb | Psubsb | Pavgb | Pminub
+			| Pmaxub | Pshufb => types::I8X16,
+			Pcmpeqw | Vpcmpeqw | Pcmpgtw | Paddw | Vpaddw | Psubw | Vpsubw | Paddusw | Paddsw | Psubusw | Psubsw | Pmullw | Pavgw
+			| Pminsw | Pmaxsw | Packuswb | Packsswb => types::I16X8,
+			Pcmpeqd | Vpcmpeqd | Pcmpgtd | Paddd | Vpaddd | Psubd | Vpsubd | Pmulld | Pminsd | Pmaxsd | Packssdw | Packusdw => {
+				types::I32X4
+			}
+			Paddq | Vpaddq | Psubq | Vpsubq => types::I64X2,
+			_ => unreachable!(),
+		};
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		let b = self.read_src128(src2_op, ty, !vex);
+		let a = self.load_xmm_vec(xmm_idx(self.ins.op_register(src1_op)), ty);
+		let res = match m {
+			Pcmpeqb | Vpcmpeqb | Pcmpeqw | Vpcmpeqw | Pcmpeqd | Vpcmpeqd => self.b.ins().icmp(IntCC::Equal, a, b),
+			Pcmpgtb | Pcmpgtw | Pcmpgtd => self.b.ins().icmp(IntCC::SignedGreaterThan, a, b),
+			Paddb | Vpaddb | Paddw | Vpaddw | Paddd | Vpaddd | Paddq | Vpaddq => self.b.ins().iadd(a, b),
+			Psubb | Vpsubb | Psubw | Vpsubw | Psubd | Vpsubd | Psubq | Vpsubq => self.b.ins().isub(a, b),
+			Paddusb | Paddusw => self.b.ins().uadd_sat(a, b),
+			Paddsb | Paddsw => self.b.ins().sadd_sat(a, b),
+			Psubusb | Psubusw => self.b.ins().usub_sat(a, b),
+			Psubsb | Psubsw => self.b.ins().ssub_sat(a, b),
+			Pmullw | Pmulld => self.b.ins().imul(a, b),
+			Pavgb | Pavgw => self.b.ins().avg_round(a, b),
+			Pminub => self.b.ins().umin(a, b),
+			Pmaxub => self.b.ins().umax(a, b),
+			Pminsw | Pminsd => self.b.ins().smin(a, b),
+			Pmaxsw | Pmaxsd => self.b.ins().smax(a, b),
+			Packsswb => self.b.ins().snarrow(a, b),
+			Packssdw => self.b.ins().snarrow(a, b),
+			Packuswb => self.b.ins().unarrow(a, b),
+			Packusdw => self.b.ins().unarrow(a, b),
+			Pshufb => self.b.ins().x86_pshufb(a, b),
+			_ => unreachable!(),
+		};
+		self.store_xmm_vec(r0, res);
+		if vex {
+			self.mark_ymm_zero(1u16 << r0);
+		}
+	}
+
+	fn simd_movmsk(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let ty = match m {
+			Movmskps => types::I32X4,
+			Movmskpd => types::I64X2,
+			_ => types::I8X16,
+		};
 		let r1 = xmm_idx(self.ins.op_register(1));
-		let v = self.load_xmm_vec(r1, types::I8X16);
+		let v = self.load_xmm_vec(r1, ty);
 		let m32 = self.b.ins().vhigh_bits(types::I32, v);
 		let m64 = self.b.ins().uextend(types::I64, m32);
 		self.write_op(0, m64);
 	}
 
-	fn sse_pshufd(&mut self) {
-		self.check_sse_enabled();
+	fn simd_pshufd(&mut self, vex: bool) {
+		self.check_simd_enabled(vex);
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let b = self.read_sse_src128(1, types::I8X16);
+		let b = self.read_src128(1, types::I8X16, !vex);
 		let imm = self.ins.immediate8();
 		let mut mask = [0u8; 16];
 		for i in 0..4 {
@@ -4439,25 +4932,86 @@ impl Tr<'_, '_> {
 		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
 		let res = self.b.ins().shuffle(b, b, imm_id);
 		self.store_xmm_vec(r0, res);
+		if vex {
+			self.mark_ymm_zero(1u16 << r0);
+		}
 	}
 
-	fn sse_punpck(&mut self, m: Mnemonic) {
-		use Mnemonic::*;
+	fn sse_pshufw_hl(&mut self, high: bool) {
 		self.check_sse_enabled();
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let b = self.read_src128(1, types::I8X16, true);
+		let imm = self.ins.immediate8();
+		let mut mask = [0u8; 16];
+		for (i, slot) in mask.iter_mut().enumerate() {
+			*slot = i as u8;
+		}
+		let base = if high { 8 } else { 0 };
+		for i in 0..4 {
+			let w = ((imm >> (2 * i)) & 3) as usize;
+			mask[base + i * 2] = (base + w * 2) as u8;
+			mask[base + i * 2 + 1] = (base + w * 2 + 1) as u8;
+		}
+		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
+		let res = self.b.ins().shuffle(b, b, imm_id);
+		self.store_xmm_vec(r0, res);
+	}
+
+	fn sse_shufps(&mut self) {
+		self.check_sse_enabled();
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let b = self.read_src128(1, types::I8X16, true);
+		let a = self.load_xmm_vec(r0, types::I8X16);
+		let imm = self.ins.immediate8();
+		let mut mask = [0u8; 16];
+		for i in 0..4 {
+			let lane = ((imm >> (2 * i)) & 3) * 4;
+			let src_off = if i < 2 { 0u8 } else { 16u8 };
+			for k in 0..4 {
+				mask[i * 4 + k] = src_off + lane + k as u8;
+			}
+		}
+		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
+		let res = self.b.ins().shuffle(a, b, imm_id);
+		self.store_xmm_vec(r0, res);
+	}
+
+	fn sse_shufpd(&mut self) {
+		self.check_sse_enabled();
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let b = self.read_src128(1, types::I8X16, true);
+		let a = self.load_xmm_vec(r0, types::I8X16);
+		let imm = self.ins.immediate8();
+		let mut mask = [0u8; 16];
+		let l0 = (imm & 1) * 8;
+		let l1 = 16 + ((imm >> 1) & 1) * 8;
+		for k in 0..8 {
+			mask[k] = l0 + k as u8;
+			mask[8 + k] = l1 + k as u8;
+		}
+		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
+		let res = self.b.ins().shuffle(a, b, imm_id);
+		self.store_xmm_vec(r0, res);
+	}
+
+	fn simd_punpck(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
 		let (w, high) = match m {
-			Punpcklbw => (1usize, false),
-			Punpcklwd => (2, false),
-			Punpckldq => (4, false),
-			Punpcklqdq => (8, false),
-			Punpckhbw => (1, true),
-			Punpckhwd => (2, true),
-			Punpckhdq => (4, true),
-			Punpckhqdq => (8, true),
+			Punpcklbw | Vpunpcklbw => (1usize, false),
+			Punpcklwd | Vpunpcklwd => (2, false),
+			Punpckldq | Vpunpckldq | Unpcklps => (4, false),
+			Punpcklqdq | Vpunpcklqdq | Unpcklpd => (8, false),
+			Punpckhbw | Vpunpckhbw => (1, true),
+			Punpckhwd | Vpunpckhwd => (2, true),
+			Punpckhdq | Vpunpckhdq | Unpckhps => (4, true),
+			Punpckhqdq | Vpunpckhqdq | Unpckhpd => (8, true),
 			_ => unreachable!(),
 		};
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let b = self.read_sse_src128(1, types::I8X16);
-		let a = self.load_xmm_vec(r0, types::I8X16);
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		let b = self.read_src128(src2_op, types::I8X16, !vex);
+		let a = self.load_xmm_vec(xmm_idx(self.ins.op_register(src1_op)), types::I8X16);
 		let half = 16 / w / 2;
 		let base = if high { half } else { 0 };
 		let mut mask = [0u8; 16];
@@ -4471,6 +5025,9 @@ impl Tr<'_, '_> {
 		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
 		let res = self.b.ins().shuffle(a, b, imm_id);
 		self.store_xmm_vec(r0, res);
+		if vex {
+			self.mark_ymm_zero(1u16 << r0);
+		}
 	}
 
 	fn sse_pshift(&mut self, m: Mnemonic) {
@@ -4538,22 +5095,61 @@ impl Tr<'_, '_> {
 		}
 	}
 
-	fn sse_packed_fp(&mut self, m: Mnemonic) {
+	fn simd_packed_fp(&mut self, m: Mnemonic, vex: bool) {
 		use Mnemonic::*;
-		self.check_sse_enabled();
-		let single = matches!(m, Addps | Subps | Mulps | Divps);
+		self.check_simd_enabled(vex);
+		let single = matches!(m, Addps | Subps | Mulps | Divps | Vaddps | Vsubps | Vmulps | Vdivps);
 		let ty = if single { types::F32X4 } else { types::F64X2 };
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let b = self.read_sse_src128(1, ty);
-		let a = self.load_xmm_vec(r0, ty);
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		let b = self.read_src128(src2_op, ty, !vex);
+		let a = self.load_xmm_vec(xmm_idx(self.ins.op_register(src1_op)), ty);
 		let res = match m {
-			Addps | Addpd => self.b.ins().fadd(a, b),
-			Subps | Subpd => self.b.ins().fsub(a, b),
-			Mulps | Mulpd => self.b.ins().fmul(a, b),
-			Divps | Divpd => self.b.ins().fdiv(a, b),
+			Addps | Addpd | Vaddps | Vaddpd => self.b.ins().fadd(a, b),
+			Subps | Subpd | Vsubps | Vsubpd => self.b.ins().fsub(a, b),
+			Mulps | Mulpd | Vmulps | Vmulpd => self.b.ins().fmul(a, b),
+			Divps | Divpd | Vdivps | Vdivpd => self.b.ins().fdiv(a, b),
 			_ => unreachable!(),
 		};
 		self.store_xmm_vec(r0, res);
+		if vex {
+			self.mark_ymm_zero(1u16 << r0);
+		}
+	}
+
+	fn sse_pinsr(&mut self, word: bool) {
+		self.check_sse_enabled();
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let n = if word { 2 } else { 4 };
+		let lane = (self.ins.immediate8() as usize) & if word { 7 } else { 3 };
+		let v = if self.ins.op1_kind() == OpKind::Memory {
+			let a = self.mem_lin(n as u64, None);
+			self.mem_read(a, n)
+		} else {
+			self.read_op(1)
+		};
+		let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+		let val = self.b.ins().ireduce(if word { types::I16 } else { types::I32 }, v);
+		self.b.ins().store(mf(), val, xp, (r0 * 16 + lane * n) as i32);
+	}
+
+	fn sse_pextr(&mut self, word: bool) {
+		self.check_sse_enabled();
+		let r1 = xmm_idx(self.ins.op_register(1));
+		let n = if word { 2 } else { 4 };
+		let lane = (self.ins.immediate8() as usize) & if word { 7 } else { 3 };
+		let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+		let v = if word {
+			self.b.ins().uload16(types::I64, mf(), xp, (r1 * 16 + lane * 2) as i32)
+		} else {
+			self.b.ins().uload32(mf(), xp, (r1 * 16 + lane * 4) as i32)
+		};
+		if self.ins.op0_kind() == OpKind::Memory {
+			let a = self.mem_lin(n as u64, None);
+			self.mem_write(a, n, v);
+		} else {
+			self.write_op(0, v);
+		}
 	}
 }
 
