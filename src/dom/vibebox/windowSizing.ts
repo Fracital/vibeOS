@@ -332,3 +332,44 @@ export function computeGuestCanvasFit(
 		crtHeight: crt.height,
 	};
 }
+
+/**
+ * Returns true when the guest OS has a dynamic display mode-set driver (VMMDev / Bochs VBE
+ * Guest Additions, e.g. Win 2000+, Linux, ReactOS) that can change its own framebuffer resolution
+ * on requestGuestResize. Fixed-resolution guests (DOS, Windows 1.x/2.x/3.0/3.1, Win 95/98/ME,
+ * NT 3.x/4.0) stay at their VGA/SVGA resolution and must scale smoothly via 'fit' when the
+ * user resizes or maximizes the vibeBox window.
+ */
+export function guestSupportsDynamicResize(osFamily: string, presetKey?: string): boolean {
+	if (osFamily === 'dos' || osFamily === 'win31' || osFamily === 'win95' || osFamily === 'win98') {
+		return false;
+	}
+	if (presetKey && /winnt3|winnt4|win101|win203|win30|win31|win95|win98|winme|msdos|freedos/i.test(presetKey)) {
+		return false;
+	}
+	return true;
+}
+
+export interface GuestScaleModeInput {
+	osFamily: string;
+	presetKey?: string;
+	scaledMode: boolean;
+	seamlessMode: boolean;
+	autoResizeGuest: boolean;
+	overflowsViewport: boolean;
+}
+
+/**
+ * Resolves the effective canvas scaling mode for a vibeBox VM viewport.
+ * Fixed-resolution guests (like Windows 3.1) always use 'fit' when Auto-resize Guest Display
+ * is enabled so resizing or maximizing the vibeBox window scales the guest display smoothly
+ * with exact aspect ratio instead of staying stuck at 640x480.
+ */
+export function resolveGuestCanvasScaleMode(input: GuestScaleModeInput): GuestCanvasFitMode {
+	if (input.scaledMode && !input.seamlessMode) return 'fill';
+	const dynamicResize = guestSupportsDynamicResize(input.osFamily, input.presetKey);
+	if (input.seamlessMode || input.overflowsViewport || (!dynamicResize && input.autoResizeGuest)) {
+		return 'fit';
+	}
+	return 'fixed';
+}

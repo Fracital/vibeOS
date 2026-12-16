@@ -2446,7 +2446,7 @@ export interface AotCompileResult {
 	timeMs: number;
 }
 
-const HOT_THRESHOLD = 8;
+const HOT_THRESHOLD = 96;
 const MAX_BLOCK_INSTRS = 96;
 const MAX_CACHE_BLOCKS = 49152;
 const EVICT_BATCH_BLOCKS = 64;
@@ -2493,6 +2493,9 @@ export class DosWasmJit {
 	private cacheGen = 1;
 	private activeRunIs32 = true;
 	private pendingHleException: CpuException | null = null;
+	private hleCalledInRun = false;
+	private activeBurstSyncCycles: (() => void) | null = null;
+	private activeBurstFlushXmm: (() => void) | null = null;
 
 	enabled = true;
 	hotThreshold = HOT_THRESHOLD;
@@ -2577,6 +2580,8 @@ export class DosWasmJit {
 			const s = this.stateU32;
 			const regs = this.cpu.regs;
 			const trapEip = this.activeRunIs32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
+			this.activeBurstFlushXmm?.();
+			this.activeBurstSyncCycles?.();
 			regs[0] = s[0];
 			regs[1] = s[1];
 			regs[2] = s[2];
@@ -2587,6 +2592,7 @@ export class DosWasmJit {
 			regs[7] = s[7];
 			this.cpu.eflags = s[8] >>> 0;
 			this.cpu.eip = this.activeRunIs32 ? (nextEip >>> 0) : (nextEip & 0xFFFF);
+			this.hleCalledInRun = true;
 			try {
 				mem.invokeCallback(CB_GUEST_HLE, this.cpu);
 			} catch (err) {
@@ -2857,6 +2863,19 @@ export class DosWasmJit {
 		this.lastSmcVersion = this.memory.smcVersion;
 	}
 
+	private isSecondPageValid(b: CompiledDosBlock, csBase: number, isPaged: boolean, isUser: boolean): boolean {
+		if (!isPaged || b.secondPhysPage < 0) return true;
+		const nextLin = (((csBase + b.startEip) & 0xFFFFF000) + 0x1000) >>> 0;
+		const vpn2 = nextLin >>> 12;
+		const slot2 = vpn2 & 0xFFF;
+		return (
+			this.mmu.tlbTag[slot2] === vpn2 &&
+			this.mmu.tlbPhys[slot2] === b.secondPhysPage &&
+			(this.mmu.tlbFlags[slot2] & TLB_FLAG_DIRECT_RAM) !== 0 &&
+			(!isUser || (this.mmu.tlbFlags[slot2] & TLB_FLAG_USER) !== 0)
+		);
+	}
+
 	private lookupOrCompile(
 		startEip: number,
 		csBase: number,
@@ -2920,29 +2939,16 @@ export class DosWasmJit {
 			key = (csSel * 0x10000) + startEip;
 		}
 
-		const secondPageValid = (b: CompiledDosBlock): boolean => {
-			if (!isPaged || b.secondPhysPage < 0) return true;
-			const nextLin = (((csBase + b.startEip) & 0xFFFFF000) + 0x1000) >>> 0;
-			const vpn2 = nextLin >>> 12;
-			const slot2 = vpn2 & 0xFFF;
-			return (
-				this.mmu.tlbTag[slot2] === vpn2 &&
-				this.mmu.tlbPhys[slot2] === b.secondPhysPage &&
-				(this.mmu.tlbFlags[slot2] & TLB_FLAG_DIRECT_RAM) !== 0 &&
-				(!isUser || (this.mmu.tlbFlags[slot2] & TLB_FLAG_USER) !== 0)
-			);
-		};
-
 		const slot = ((startEip ^ (startEip >>> 12) ^ (csBase >>> 4)) & FAST_TABLE_MASK);
 		let block = this.fastBlocks[slot];
 		if (block && block.key === key && block.startEip === startEip && (is32 || block.csBase === csBase)) {
-			if (secondPageValid(block)) return block;
+			if (this.isSecondPageValid(block, csBase, isPaged, isUser)) return block;
 			return null;
 		}
 		block = this.blocks.get(key) ?? null;
 		if (block) {
 			if (block.startEip === startEip && (is32 || block.csBase === csBase)) {
-				if (!secondPageValid(block)) return null;
+				if (!this.isSecondPageValid(block, csBase, isPaged, isUser)) return null;
 				this.fastBlocks[slot] = block;
 				return block;
 			}
@@ -2951,7 +2957,7 @@ export class DosWasmJit {
 		}
 
 		const aotBlock = this.vmAot !== null ? this.takeVmAot(key, startEip, csBase) : null;
-		if (aotBlock !== null && !secondPageValid(aotBlock)) return null;
+		if (aotBlock !== null && !this.isSecondPageValid(aotBlock, csBase, isPaged, isUser)) return null;
 		if (aotBlock === null) {
 			const hits = this.hitCounts[slot] + 1;
 			if (hits < this.hotThreshold) {
@@ -3149,11 +3155,17 @@ export class DosWasmJit {
 		const mem = this.memory;
 		let totalExecuted = 0;
 		let remaining = maxInstructions;
-		let nextIrqCheck = 64;
+		let nextIrqCheck = 256;
 		// instructions already folded into cpu.cycles by an inline callback
 		let cyclesSynced = 0;
 		this.activeRunIs32 = is32;
 		this.pendingHleException = null;
+		this.hleCalledInRun = false;
+		this.activeBurstFlushXmm = flushXmmOut;
+		this.activeBurstSyncCycles = () => {
+			cpu.cycles += totalExecuted - cyclesSynced;
+			cyclesSynced = totalExecuted;
+		};
 
 		while (block !== null && remaining > 0) {
 			if (block.instrCount > remaining) break;
@@ -3166,10 +3178,13 @@ export class DosWasmJit {
 
 			let executed: number;
 			this.smcInvalidatedInRun = false;
+			this.hleCalledInRun = false;
 			const ifBefore = s[8] & FLAG_IF;
 			try {
 				executed = block.fn(maxIters) >>> 0;
 			} catch (err) {
+				this.activeBurstFlushXmm = null;
+				this.activeBurstSyncCycles = null;
 				if (err instanceof CpuException) {
 					regs[0] = s[0];
 					regs[1] = s[1];
@@ -3192,6 +3207,8 @@ export class DosWasmJit {
 			}
 
 			if (this.pendingHleException !== null) {
+				this.activeBurstFlushXmm = null;
+				this.activeBurstSyncCycles = null;
 				const hleErr = this.pendingHleException;
 				this.pendingHleException = null;
 				regs[0] = s[0];
@@ -3220,11 +3237,11 @@ export class DosWasmJit {
 				this.clearCache();
 				break;
 			}
-			if (this.smcInvalidatedInRun || remaining <= 0 || (s[8] & FLAG_TF) !== 0) break;
+			if (this.hleCalledInRun || this.smcInvalidatedInRun || remaining <= 0 || (s[8] & FLAG_TF) !== 0) break;
 			// a block that set IF (it ends one instruction after STI) gets the interrupt check now,
 			// not up to 64 instructions later, when the guest may have cleared IF again
 			if (totalExecuted >= nextIrqCheck || ((s[8] & FLAG_IF) !== 0 && ifBefore === 0)) {
-				nextIrqCheck = totalExecuted + 64;
+				nextIrqCheck = totalExecuted + 256;
 				if ((s[8] & FLAG_IF) !== 0 && (mem.hasPendingIrq() || (cpu.localApic !== null && cpu.localApic.hasPendingInterrupt()))) break;
 			}
 
@@ -3341,6 +3358,8 @@ export class DosWasmJit {
 			}
 		}
 
+		this.activeBurstFlushXmm = null;
+		this.activeBurstSyncCycles = null;
 		regs[0] = s[0];
 		regs[1] = s[1];
 		regs[2] = s[2];
@@ -5870,6 +5889,8 @@ export class DosWasmJit {
 				if (op === 0xFE) {
 					if (
 						!hasLock &&
+						!op16 &&
+						!useFs &&
 						cursor + 2 <= maxBytes &&
 						codeBuf[codeBase + cursor] === 0x38 &&
 						codeBuf[codeBase + cursor + 1] === CB_GUEST_HLE
@@ -7415,38 +7436,8 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// 16-bit Group 4 byte (0xFE): /0 INC r/m8, /1 DEC r/m8, or direct WASM HLE trap 0xFE 0x38 0xC0
+				// 16-bit Group 4 byte (0xFE): /0 INC r/m8, /1 DEC r/m8
 				if (op === 0xFE) {
-					if (
-						cursor + 2 <= maxBytes &&
-						codeBuf[codeBase + cursor] === 0x38 &&
-						codeBuf[codeBase + cursor + 1] === CB_GUEST_HLE
-					) {
-						cursor += 2;
-						const trapEip = (startEip + instrStartCursor) & 0xFFFF;
-						const nextEip = (startEip + cursor) & 0xFFFF;
-						body.emitSpillState(LOC.EFLAGS, trapEip);
-						body.i32Const(nextEip | 0);
-						body.call(IMP.HLE_CALL);
-						body.op(WASM.I32_EQZ);
-						body.op(WASM.IF);
-						body.code.push(WASM.BLOCK_VOID);
-						for (let r = 0; r < 8; r++) {
-							body.i32LoadState(r * 4);
-							body.localSet(REG_BASE + r);
-						}
-						body.i32LoadState(STATE_OFF.EFLAGS);
-						body.localSet(LOC.EFLAGS);
-						body.i32LoadState(STATE_OFF.NEXT_EIP);
-						body.localSet(LOC.NEXT_EIP);
-						body.op(WASM.ELSE);
-						body.i32Const(trapEip | 0);
-						body.localSet(LOC.NEXT_EIP);
-						body.op(WASM.END);
-						commit16();
-						terminated = true;
-						break;
-					}
 					const m = decodeModRm16();
 					if (!m || (m.reg !== 0 && m.reg !== 1)) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const isDec = m.reg === 1;

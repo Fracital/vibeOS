@@ -2120,20 +2120,34 @@ export class X64WasmJit {
 				},
 				hleCall: (nextRip: bigint): number => {
 					const s = this.stateU64;
+					const trapRip = (BigInt.asUintN(64, nextRip) - 3n) & MASK64;
 					for (let r = 0; r < 16; r++) eng.regs[r] = s[r];
 					eng.rflags = s[STATE_OFF.RFLAGS >>> 3];
 					eng.cr8 = s[STATE_OFF.CR8 >>> 3] & 0xFn;
 					eng.rip = BigInt.asUintN(64, nextRip);
 					if (eng.hleCallback === null) {
-						s[STATE_OFF.RIP >>> 3] = (eng.rip - 3n) & MASK64;
+						eng.rip = trapRip;
+						s[STATE_OFF.RIP >>> 3] = trapRip;
 						return -1;
 					}
-					const rc = eng.hleCallback(eng.rip) | 0;
+					let rc: number;
+					try {
+						rc = eng.hleCallback(eng.rip) | 0;
+					} catch (err) {
+						eng.rip = trapRip;
+						s[STATE_OFF.RIP >>> 3] = trapRip;
+						throw err;
+					}
+					if (rc !== 0) {
+						eng.rip = trapRip;
+						s[STATE_OFF.RIP >>> 3] = trapRip;
+						return rc;
+					}
 					for (let r = 0; r < 16; r++) s[r] = eng.regs[r];
 					s[STATE_OFF.RFLAGS >>> 3] = eng.rflags;
 					s[STATE_OFF.CR8 >>> 3] = eng.cr8 & 0xFn;
 					s[STATE_OFF.RIP >>> 3] = eng.rip & MASK64;
-					return rc;
+					return 0;
 				},
 			},
 		};
@@ -3900,8 +3914,9 @@ export class X64WasmJit {
 					codeBuf[cursor + 1] === 0xC0
 				) {
 					cursor += 2;
+					const trapRip = (startRip + BigInt(instrStart)) & MASK64;
 					const nextRip = (startRip + BigInt(cursor)) & MASK64;
-					body.emitSpillState(nextRip);
+					body.emitSpillState(trapRip);
 					body.i64Const(nextRip);
 					body.call(IMP.HLE_CALL);
 					body.i32Const(0);

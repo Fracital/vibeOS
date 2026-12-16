@@ -35,7 +35,9 @@ import {
 	isVmMountPath,
 	isWin32ExecutableName,
 	listMountedVmDisks,
+	listVmDeviceEntries,
 	registerAllWindowsVmDisks,
+	registerPresetVmDisk,
 	onMountedVmDisksChanged,
 	openVmDiskFile,
 	parseVmMountPath,
@@ -44,7 +46,7 @@ import {
 } from './vmDiskMount';
 import { inferWindowsEraForVmMount, resolveInitialVmExeIcon } from './win32Runner';
 import { loadExeIcon, peekExeIcon, type ExeIconRequest } from './vmExeIcons';
-import { vbOsIconFile, vibeBoxStore } from './vibebox/model';
+import { vibeBoxStore } from './vibebox/model';
 import './fileManager.css';
 
 type FileAction = {
@@ -256,71 +258,86 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			}
 			const devicesWrap = node('div', 'vo-files-devices');
 			sidebar.append(devicesWrap);
-			// one entry per vibeBox VM, named after it, with its disks and partitions under it;
-			// built from the VM settings alone, so drawing it reads no disk
+			// Always list ALL VMs immediately under Devices (starting with all 17 Windows + ReactOS
+			// editions in newest-to-oldest order) with distinct per-edition icons.
 			const renderDevicesSidebar = (disks: MountedVmDisk[]): void => {
 				devicesWrap.replaceChildren();
-				if (disks.length === 0) return;
-				devicesWrap.append(node('div', 'vo-files-sidebar-section', 'Virtual Machines'));
-				const order = new Map(vibeBoxStore.getVms().map((vm, index) => [vm.id, index]));
-				const byVm = new Map<string, MountedVmDisk[]>();
-				for (const disk of disks) {
-					const list = byVm.get(disk.ownerVmId) ?? [];
-					list.push(disk);
-					byVm.set(disk.ownerVmId, list);
-				}
-				const slotOrder = { fda: 0, hda: 1, cdrom: 2 } as const;
-				const vmIds = [...byVm.keys()].sort((x, y) => (order.get(x) ?? 1e9) - (order.get(y) ?? 1e9));
-				for (const vmId of vmIds) {
-					const volumes = byVm.get(vmId)!.sort(
-						(x, y) =>
-							slotOrder[x.volume.slotKind] - slotOrder[y.volume.slotKind] ||
-							(x.volume.primary ? -1 : y.volume.primary ? 1 : 0) ||
-							(x.volume.partitionIndex ?? -1) - (y.volume.partitionIndex ?? -1)
-					);
-					const primary = volumes.find((v) => v.volume.primary) ?? volumes[0];
-					const vm = vibeBoxStore.getVm(vmId);
-					const header = button('', () => void navigate(primary.mountPath), 'vo-files-place vo-files-vm');
-				header.append(node('span', 'vo-files-place-label', primary.name));
-					header.title = `${vm?.name ?? primary.name} (${VM_MOUNT_ROOT}/${vmId})`;
+				const entries = listVmDeviceEntries(undefined, disks);
+				if (entries.length === 0) return;
+				devicesWrap.append(node('div', 'vo-files-sidebar-section', 'Devices'));
+				for (const entry of entries) {
+					const openDevice = (): void => {
+						if (!entry.mounted && entry.vm) {
+							registerPresetVmDisk(entry.vm);
+						}
+						void navigate(entry.mountPath);
+					};
+					const header = button('', openDevice, 'vo-files-place vo-files-device vo-files-vm');
+					header.append(node('span', 'vo-files-place-label', entry.name));
+					header.title = `${entry.name} (${entry.mountPath})`;
 					const vmImg = node('img');
-					vmImg.src = assetUrl(`/vibebox-icons/${vbOsIconFile(primary.osFamily, vmId)}`);
+					vmImg.src = entry.iconUrl;
 					vmImg.alt = '';
+					vmImg.style.imageRendering = 'pixelated';
 					header.prepend(vmImg);
-					header.dataset.vm = vmId;
+					header.dataset.vm = entry.vmId;
+					header.dataset.path = entry.mountPath;
+					if (location === entry.mountPath || location.startsWith(`${entry.mountPath}/`)) {
+						header.classList.add('vo-selected');
+					}
+					const primary = entry.volumes.find((v) => v.volume.primary) ?? entry.volumes[0];
+					if (primary?.isOpen && entry.volumes.length <= 1) {
+						const eject = node('span', 'vo-files-eject', '⏏');
+						eject.title = 'Eject ' + entry.name;
+						eject.setAttribute('role', 'button');
+						eject.addEventListener('click', (event) => {
+							event.stopPropagation();
+							const inside = location === primary.mountPath || location.startsWith(`${primary.mountPath}/`);
+							primary.eject();
+							if (inside) void navigate(VM_MOUNT_ROOT);
+							report('Ejected ' + entry.name);
+						});
+						header.append(eject);
+					}
 					devicesWrap.append(header);
-					for (const disk of volumes) {
-						const devBtn = button('', () => void navigate(disk.mountPath), 'vo-files-place vo-files-device vo-files-volume');
-						devBtn.append(node('span', 'vo-files-place-label', disk.volume.label));
-						devBtn.title = `${disk.name}: ${disk.volume.label} (${disk.mountPath}), read-only`;
-						const img = node('img');
-						img.src = vmDriveIcon(disk);
-						img.alt = '';
-						img.style.imageRendering = 'pixelated';
-						devBtn.prepend(img);
-						devBtn.dataset.path = disk.mountPath;
-						if (location === disk.mountPath || location.startsWith(`${disk.mountPath}/`)) {
-							devBtn.classList.add('vo-selected');
+					if (entry.volumes.length > 1) {
+						for (const disk of entry.volumes) {
+							const devBtn = button('', () => void navigate(disk.mountPath), 'vo-files-place vo-files-device vo-files-volume');
+							devBtn.append(node('span', 'vo-files-place-label', disk.volume.label));
+							devBtn.title = `${disk.name}: ${disk.volume.label} (${disk.mountPath}), read-only`;
+							const img = node('img');
+							img.src = vmDriveIcon(disk);
+							img.alt = '';
+							img.style.imageRendering = 'pixelated';
+							devBtn.prepend(img);
+							devBtn.dataset.path = disk.mountPath;
+							if (location === disk.mountPath || location.startsWith(`${disk.mountPath}/`)) {
+								devBtn.classList.add('vo-selected');
+							}
+							if (disk.isOpen) {
+								const eject = node('span', 'vo-files-eject', '⏏');
+								eject.title = 'Eject ' + disk.volume.label;
+								eject.setAttribute('role', 'button');
+								eject.addEventListener('click', (event) => {
+									event.stopPropagation();
+									const inside = location === disk.mountPath || location.startsWith(`${disk.mountPath}/`);
+									disk.eject();
+									if (inside) void navigate(VM_MOUNT_ROOT);
+									report('Ejected ' + disk.name + ' ' + disk.volume.label);
+								});
+								devBtn.append(eject);
+							}
+							devicesWrap.append(devBtn);
 						}
-						if (disk.isOpen) {
-							const eject = node('span', 'vo-files-eject', '⏏');
-							eject.title = 'Eject ' + disk.volume.label;
-							eject.setAttribute('role', 'button');
-							eject.addEventListener('click', (event) => {
-								event.stopPropagation();
-								const inside = location === disk.mountPath || location.startsWith(`${disk.mountPath}/`);
-								disk.eject();
-								if (inside) void navigate(VM_MOUNT_ROOT);
-								report('Ejected ' + disk.name + ' ' + disk.volume.label);
-							});
-							devBtn.append(eject);
-						}
-						devicesWrap.append(devBtn);
 					}
 				}
 			};
 			registerAllWindowsVmDisks();
 			renderDevicesSidebar(listMountedVmDisks());
+			const unsubscribeVmStore = vibeBoxStore.subscribe(() => {
+				if (disposed) return;
+				renderDevicesSidebar(listMountedVmDisks());
+			});
 			let shownMount: MountedVmDisk | undefined;
 			const unsubscribeVmDisks = onMountedVmDisksChanged((disks) => {
 				if (disposed) return;
@@ -1496,6 +1513,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 				menuCleanup();
 				unsubscribeFiles();
 				unsubscribeVmDisks();
+				unsubscribeVmStore();
 				window.removeEventListener('vibeos:files-changed', onExternalChange);
 				window.removeEventListener('focus', onExternalChange);
 				document.removeEventListener('visibilitychange', onVisible);

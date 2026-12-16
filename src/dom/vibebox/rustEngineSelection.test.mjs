@@ -89,22 +89,27 @@ const { VibeDosSession } = await import('./vibeDosBridge.ts');
 const { VibeNativeWinSession } = await import('./vibeNativeWinSession.ts');
 const { createVmSession, shouldPreferBrowserWasmJit } = await import('./runtime.ts');
 
-test('vibeDosEngineOf unconditionally selects Rust and store migration strips legacy ts overrides', () => {
-	assert.equal(vibeDosEngineOf({ vibeDosEngine: undefined }), 'rust');
+test('vibeDosEngineOf resolves per-VM engine selection including v86 and persists it in vibeBoxStore', () => {
+	assert.equal(vibeDosEngineOf({ vibeDosEngine: undefined }), 'ts');
+	assert.equal(vibeDosEngineOf({ vibeDosEngine: 'ts' }), 'ts');
+	assert.equal(vibeDosEngineOf({ vibeDosEngine: 'v86' }), 'v86');
 	assert.equal(vibeDosEngineOf({ vibeDosEngine: 'rust' }), 'rust');
-	assert.equal(vibeDosEngineOf({ vibeDosEngine: 'ts' }), 'rust');
+	assert.equal(vibeDosEngineOf({ vibeDosEngine: 'native' }), 'native');
 	assert.equal(VIBEDOS_ENGINE_BADGES.rust, '');
 	assert.equal(VIBEDOS_ENGINE_BADGES.ts, '');
+	assert.equal(VIBEDOS_ENGINE_BADGES.v86, '');
+	assert.equal(VIBEDOS_ENGINE_BADGES.native, '');
 
 	const sample = vibeBoxStore.getVms().find((vm) => vm.presetKey === 'vibedos-winxp');
 	assert.ok(sample, 'expected vibedos-winxp preset');
-	const migratedCopy = { ...sample, id: 'test-ts-migrate-vm', vibeDosEngine: 'ts' };
-	vibeBoxStore.upsertVm(migratedCopy);
-	const saved = vibeBoxStore.getVm('test-ts-migrate-vm');
+	const v86Copy = { ...sample, id: 'test-v86-persist-vm', vibeDosEngine: 'v86' };
+	vibeBoxStore.upsertVm(v86Copy);
+	const saved = vibeBoxStore.getVm('test-v86-persist-vm');
 	assert.ok(saved);
-	assert.equal(saved.vibeDosEngine, undefined);
-	assert.equal(vibeDosEngineOf(saved), 'rust');
-	vibeBoxStore.removeVm('test-ts-migrate-vm');
+	assert.equal(saved.vibeDosEngine, 'v86');
+	assert.equal(vibeDosEngineOf(saved), 'v86');
+	assert.equal(vibeDosDisplayEngineInfo(saved).label, 'v86');
+	vibeBoxStore.removeVm('test-v86-persist-vm');
 });
 
 test('all supported Windows and DOS presets run 100% on Rust in browser wasm32', () => {
@@ -162,9 +167,12 @@ test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypass
 	assert.equal(rustEngineFallbackReason(customAtCap), null);
 	assert.match(rustEngineFallbackReason(customOverCap) ?? '', /2047|isize::MAX/i);
 
-	// Engine badges are removed everywhere; vibeDOS Native is the sole display engine label.
+	// Engine badges are empty; browser defaults to vibeDOS WASM JIT and native host defaults to vibeDOS Native.
 	assert.equal(vibeDosDisplayEngineInfo().badge, '');
-	assert.equal(vibeDosDisplayEngineInfo().label, 'vibeDOS Native');
+	assert.equal(vibeDosDisplayEngineInfo().label, 'vibeDOS WASM JIT');
+	assert.equal(vibeDosDisplayEngineInfo({ vibeDosEngine: 'v86' }).label, 'v86');
+	assert.equal(vibeDosDisplayEngineInfo({ vibeDosEngine: 'rust' }).label, 'vibeDOS Rust');
+	assert.equal(vibeDosDisplayEngineInfo({ vibeDosEngine: 'native' }).label, 'vibeDOS Native');
 
 	// On 64-bit vibeDOS Native host, >2047 MB VMs run on Rust directly without wasm32 cap.
 	globalThis.__vibeNativeLaunchXfceApp = () => ({ ok: true });

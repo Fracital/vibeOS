@@ -2206,7 +2206,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					cdrom: 'Optical',
 					hda: 'Hard Disk',
 				};
-				const engineInfo = vibeDosDisplayEngineInfo();
+				const engineInfo = vibeDosDisplayEngineInfo(vm);
 				const cpuCount = Math.max(1, vm.cpuCount ?? 2);
 				const coreWord = cpuCount === 1 ? 'core' : 'cores';
 				leftCol.appendChild(
@@ -2214,7 +2214,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						['Base Memory:', `${vm.memoryMb} MB`],
 						['Processors:', `${cpuCount} ${coreWord}`],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
-						['Acceleration:', `${engineInfo.label}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
+						['Engine:', engineInfo.label],
 					])
 				);
 
@@ -2687,7 +2687,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						const audioActive = vm.audioEnabled && !liveSession.isAudioMuted();
 						const stateText = s.paused ? 'Paused' : s.running ? 'Running' : 'Stopped';
 
-						const engineInfo = vibeDosDisplayEngineInfo();
+						const engineInfo = vibeDosDisplayEngineInfo(vm);
 						if (liveSession instanceof VibeNativeWinSession) {
 							return {
 								hostFps: s.paused ? 0 : liveSession.getHostFps(),
@@ -2807,7 +2807,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					},
 					{
 						vmName: cleanVmDisplayName(vm.name),
-						engineLabel: vibeDosDisplayEngineInfo().label,
+						engineLabel: vibeDosDisplayEngineInfo(vm).label,
 						embedded: true,
 						defaultExpanded: true,
 						defaultTab: 'graphs',

@@ -6,6 +6,8 @@ import {
 	computeGuestAutoResizeTarget,
 	computeGuestCanvasFit,
 	getCrtDisplaySize,
+	guestSupportsDynamicResize,
+	resolveGuestCanvasScaleMode,
 } from './windowSizing.ts';
 
 test('small guest (640x480) on large screen (1920x1080) fits 1:1 inside workarea', () => {
@@ -147,4 +149,64 @@ test('fixed-resolution guest inside arbitrary window fits with exact aspect rati
 	assert.equal(cgaFit.objectFit, 'fill');
 	assert.equal(cgaFit.cssWidth, 800);
 	assert.equal(cgaFit.cssHeight, 500);
+});
+
+test('Windows 3.1 and other fixed-resolution guests always scale via fit on window resize', () => {
+	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win31'), false);
+	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win30'), false);
+	assert.equal(guestSupportsDynamicResize('dos', 'vibedos-msdos'), false);
+	assert.equal(guestSupportsDynamicResize('win95', 'vibedos-win95'), false);
+	assert.equal(guestSupportsDynamicResize('win98', 'vibedos-win98'), false);
+	assert.equal(guestSupportsDynamicResize('winxp', 'vibedos-winnt4'), false);
+	assert.equal(guestSupportsDynamicResize('win2k', 'vibedos-win2k'), true);
+	assert.equal(guestSupportsDynamicResize('winxp', 'vibedos-winxp'), true);
+	assert.equal(guestSupportsDynamicResize('win10', 'vibedos-tiny10'), true);
+
+	// Resizing Win 3.1 (640x480) to a larger viewport (1280x960) resolves to 'fit', not 'fixed'
+	const win31Larger = resolveGuestCanvasScaleMode({
+		osFamily: 'win31',
+		presetKey: 'vibedos-win31',
+		scaledMode: false,
+		seamlessMode: false,
+		autoResizeGuest: true,
+		overflowsViewport: false,
+	});
+	assert.equal(win31Larger, 'fit');
+	const fit2x = computeGuestCanvasFit(1280, 960, 640, 480, win31Larger);
+	assert.equal(fit2x.cssWidth, 1280);
+	assert.equal(fit2x.cssHeight, 960);
+	assert.equal(fit2x.scale, 2);
+
+	// Disabling Auto-resize Guest Display respects explicit fixed scale percentage
+	const win31Fixed = resolveGuestCanvasScaleMode({
+		osFamily: 'win31',
+		presetKey: 'vibedos-win31',
+		scaledMode: false,
+		seamlessMode: false,
+		autoResizeGuest: false,
+		overflowsViewport: false,
+	});
+	assert.equal(win31Fixed, 'fixed');
+
+	// Scaled Mode (Host+C) stretches to fill
+	const win31Fill = resolveGuestCanvasScaleMode({
+		osFamily: 'win31',
+		presetKey: 'vibedos-win31',
+		scaledMode: true,
+		seamlessMode: false,
+		autoResizeGuest: true,
+		overflowsViewport: false,
+	});
+	assert.equal(win31Fill, 'fill');
+
+	// Dynamic guests (WinXP) stay 'fixed' at 1:1 while waiting for VMMDev mode-set when not overflowing
+	const xpLarger = resolveGuestCanvasScaleMode({
+		osFamily: 'winxp',
+		presetKey: 'vibedos-winxp',
+		scaledMode: false,
+		seamlessMode: false,
+		autoResizeGuest: true,
+		overflowsViewport: false,
+	});
+	assert.equal(xpLarger, 'fixed');
 });

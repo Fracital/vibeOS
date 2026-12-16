@@ -22,9 +22,12 @@ import {
 import {
 	DEFAULT_WISP_RELAY,
 	GRAPHICS_CONTROLLERS,
+	VIBEDOS_ENGINE_LABELS,
 	VIBEDOS_MAX_CPUS,
 	VIBEDOS_MAX_MEMORY_MB,
 	VIBEDOS_MAX_VRAM_MB,
+	type VibeDosEngine,
+	vibeDosEngineOf,
 	VM_GROUPS,
 	createDefaultVms,
 	defaultEnable3d,
@@ -446,7 +449,6 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	mbPane.setLayout(form);
 
 	draft.engine = 'vibedos';
-	delete draft.vibeDosEngine;
 	draft.unrestrictedResources = draft.unrestrictedResources ?? true;
 
 	const maxMem = VIBEDOS_MAX_MEMORY_MB;
@@ -711,85 +713,26 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	cpuRowWrap.append(cpuSlider.element, cpuHostBar);
 	cpuForm.addRow('Processor(s):', cpuRowWrap);
 
-	const initialCap = Math.max(1, Math.min(100, draft.cpuExecutionCap ?? 100));
-	draft.cpuExecutionCap = initialCap;
-	const capSlider = createColorScaleSliderRow({
-		min: 1,
-		max: 100,
-		step: 1,
-		value: initialCap,
-		minLabel: '1%',
-		maxLabel: '100%',
-		suffix: '%',
-		toolTip: 'Limits the amount of time that each virtual CPU is allowed to run for. Each virtual CPU will be allowed to use up to this percentage of the processing time available on one physical CPU. The execution cap can be disabled by setting it to 100%. Setting the cap too low can make the machine feel slow to respond.',
-		segments: [
-			{ from: 1, to: 40, tone: 'error' },
-			{ from: 40, to: 75, tone: 'warning' },
-			{ from: 75, to: 100, tone: 'optimal' },
-		],
-		onChange: (val) => {
-			draft.cpuExecutionCap = val;
-		},
+	const engineCombo = new QComboBox();
+	const engineOrder: VibeDosEngine[] = ['ts', 'v86', 'rust', 'native'];
+	for (const eng of engineOrder) {
+		engineCombo.addItem(VIBEDOS_ENGINE_LABELS[eng], eng);
+	}
+	const initialEngine = vibeDosEngineOf(draft);
+	draft.vibeDosEngine = initialEngine;
+	engineCombo.setCurrentData(initialEngine);
+	engineCombo.setToolTip(
+		'Selects the execution engine for this virtual machine. Dynamic WASM JIT is always enabled.'
+	);
+	engineCombo.currentIndexChanged.connect(() => {
+		const selected = engineCombo.currentData();
+		if (selected === 'ts' || selected === 'v86' || selected === 'rust' || selected === 'native') {
+			draft.vibeDosEngine = selected;
+		}
 	});
-	cpuForm.addRow('Execution Cap:', capSlider.element);
-
-	const cpuExtWrap = new QWidget();
-	const cpuExtLayout = new QVBoxLayout();
-	cpuExtLayout.setSpacing(4);
-	cpuExtWrap.setLayout(cpuExtLayout);
-
-	const initialPaeNx = draft.paeNx ?? true;
-	draft.paeNx = initialPaeNx;
-	draft.nestedVirt = draft.nestedVirt ?? false;
-	const paeNxCheck = new QCheckBox('Enable PAE/NX', initialPaeNx);
-	paeNxCheck.setToolTip('Enables the Physical Address Extension (PAE) feature of the host CPU to be exposed to the virtual machine.');
-	paeNxCheck.toggled.connect((v) => {
-		draft.paeNx = v;
-	});
-
-	const nestedVirtCheck = new QCheckBox('Enable Nested VT-x/AMD-V', draft.nestedVirt ?? false);
-	nestedVirtCheck.setToolTip('Enables nested virtualization, with support for Intel VT-x and AMD-V.');
-	nestedVirtCheck.toggled.connect((v) => {
-		draft.nestedVirt = v;
-	});
-
-	cpuExtLayout.addWidget(paeNxCheck);
-	cpuExtLayout.addWidget(nestedVirtCheck);
-	cpuForm.addRow('Extended Features:', cpuExtWrap);
+	cpuForm.addRow('Execution Engine:', engineCombo);
 
 	tabs.addTab(cpuPane, 'Processor');
-
-	// Acceleration tab
-	const accelPane = new QWidget();
-	const accelForm = new QFormLayout();
-	accelPane.setLayout(accelForm);
-
-	const accelBackendLabel = new QLabel('');
-	accelForm.addRow('Emulation Backend:', accelBackendLabel);
-
-	const paravirtCombo = new QComboBox();
-	paravirtCombo.addItem('Hyper-V (TLFS + APIC Assist + Ref TSC)', 'hyperv');
-	paravirtCombo.setCurrentData('hyperv');
-	paravirtCombo.setEnabled(false);
-	accelForm.addRow('Paravirtualization Interface:', paravirtCombo);
-
-	const jitCheck = new QCheckBox(
-		'Enable Hardware Virtualization / WASM32 JIT (Nested Paging)',
-		true
-	);
-	jitCheck.setEnabled(false);
-	accelForm.addRow('Hardware Virtualization:', jitCheck);
-
-	const accelStatusLabel = new QLabel('');
-	accelStatusLabel.element.className = 'vibebox-note';
-	accelStatusLabel.setWordWrap(true);
-	accelForm.addRow('Acceleration State:', accelStatusLabel);
-
-	accelBackendLabel.setText('vibeDOS Native');
-	accelStatusLabel.setText('Active: vibeDOS Native runtime');
-	jitCheck.setChecked(true);
-
-	tabs.addTab(accelPane, 'Acceleration');
 
 	body.appendChild(tabs.element);
 	return root;

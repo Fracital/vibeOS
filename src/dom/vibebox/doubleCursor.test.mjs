@@ -68,6 +68,8 @@ const { RustGuestPointer } = await import('./vibeRustGuestPointer.ts');
 const { guestDrawsSoftwareCursorByDefault } = await import('./vibeRustEngine.ts');
 const { computeVibeDosCanvasCursorPolicy, hasVisibleCursorPixels: hasVisibleHostCursorPixels } = await import('./vibeDosHost.ts');
 const { Win16GuestCursorState, WIN16_CURSOR_OFFSETS } = await import('./core/guestCursorState.ts');
+const { Win16GuestCursorState: DosWin16GuestCursorState } = await import('../../dos/guestCursorState.ts');
+const { GuestCursorSpriteTracker } = await import('../../dos/guestCursorSprite.ts');
 
 function writeI16(ram, off, val) {
 	const v = val & 0xffff;
@@ -479,4 +481,97 @@ test('RustGuestPointer post-restore pointer sync forwards absolute coordinates i
 	pointer.reset();
 	pointer.pointer(180, 95, 0);
 	assert.deepEqual(absCalls, [{ x: 180, y: 95, buttons: 0 }]);
+});
+
+test('DOS worker Win16GuestCursorState blanks Win 3.1 CURSORSHAPE without corrupting adjacent RAM and keeps real cached image', () => {
+	const win31Addr = 0x00020000;
+	const ldtBase = 0x00010000;
+	const shapePa = 0x00050000;
+	const handle = 0x0014;
+	const ram = buildWin16UserRam(0x100000, win31Addr, 640, 480, 320, 240);
+	writeI16(ram, win31Addr + WIN16_CURSOR_OFFSETS[0], handle);
+	writeLdtDescriptor(ram, ldtBase, handle, shapePa);
+	const { andAt, xorAt, maskLen, originalAnd, originalXor } = writeWin16CrosshairShape(ram, shapePa);
+	// Guard bytes immediately before the header and immediately after the XOR mask
+	ram[shapePa - 1] = 0x5a;
+	ram[xorAt + maskLen] = 0xa5;
+
+	const cpu = { ldtr: { base: ldtBase }, mmu: { cr0: 1, cr3: 0, cr4: 0 } };
+	const state = new DosWin16GuestCursorState();
+
+	const first = state.read(ram, cpu, win31Addr, true);
+	assert.ok(first);
+	assert.equal(hasVisibleHostCursorPixels(first.image.rgba), true);
+	// Guard bytes untouched
+	assert.equal(ram[shapePa - 1], 0x5a);
+	assert.equal(ram[xorAt + maskLen], 0xa5);
+	// AND = 0xFF, XOR = 0x00
+	for (let i = 0; i < maskLen; i++) {
+		assert.equal(ram[andAt + i], 0xff);
+		assert.equal(ram[xorAt + i], 0x00);
+	}
+	// Second read returns the cached real image (not blanked!)
+	const second = state.read(ram, cpu, win31Addr, true);
+	assert.ok(second);
+	assert.equal(hasVisibleHostCursorPixels(second.image.rgba), true);
+	assert.deepEqual(second.image.rgba, first.image.rgba);
+
+	// Restore brings back exact original AND/XOR masks
+	assert.equal(state.restoreWin16Cursors(ram), 1);
+	assert.deepEqual(ram.slice(andAt, xorAt), originalAnd);
+	assert.deepEqual(ram.slice(xorAt, xorAt + maskLen), originalXor);
+});
+
+test('GuestCursorSpriteTracker with blanked Win 3.1 cursor never corrupts text pixels below cursor bitmap', () => {
+	const w = 128;
+	const h = 96;
+	const tracker = new GuestCursorSpriteTracker();
+	// Register a 16x16 Win 3.1 I-beam (inverting) + black pixels as known & blanked in RAM
+	const rgba = new Uint8Array(16 * 16 * 4);
+	const inverts = new Uint8Array(16 * 16);
+	for (let y = 2; y < 14; y++) {
+		const idx = y * 16 + 8;
+		inverts[idx] = 1;
+		rgba[idx * 4 + 3] = 255;
+	}
+	const id = tracker.addKnownSprite(16, 16, 8, 8, rgba, inverts);
+	tracker.setCurrentKnown(id, true);
+
+	// White background with black text glyphs drawn at (40..70, 40..50)
+	const frame = new Uint8ClampedArray(w * h * 4);
+	frame.fill(255);
+	const textPixels = [
+		[48, 44],
+		[48, 45],
+		[48, 46],
+		[49, 45],
+		[50, 44],
+		[50, 45],
+		[50, 46],
+	];
+	for (const [x, y] of textPixels) {
+		const o = (y * w + x) * 4;
+		frame[o] = 0;
+		frame[o + 1] = 0;
+		frame[o + 2] = 0;
+		frame[o + 3] = 255;
+	}
+	const expected = frame.slice();
+
+	// Move cursor across and rest directly over the black text for several frames
+	const positions = [
+		{ x: 20, y: 20 },
+		{ x: 48, y: 45 },
+		{ x: 48, y: 45 },
+		{ x: 48, y: 45 },
+		{ x: 48, y: 45 },
+		{ x: 60, y: 45 },
+	];
+	for (const pos of positions) {
+		const res = tracker.process(frame, w, h, 0, h, pos, true);
+		// Must never emit a learned/partial sprite override
+		assert.equal(res.sprite, null);
+	}
+	// Every single pixel of text below the cursor bitmap must be 100% intact
+	assert.deepEqual(frame, expected);
 });

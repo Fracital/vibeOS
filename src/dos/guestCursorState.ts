@@ -657,7 +657,16 @@ export function win16CursorShapeAt(ram: Uint8Array, cpu: Win16CpuLike, handle: n
 	const wb = rd16(ram, p + 8);
 	if (cx < 8 || cx > 64 || cy < 8 || cy > 64 || hx >= cx || hy >= cy) return -1;
 	if (wb < cx / 8 || wb > cx / 8 + 2 || ram[p + 10] !== 1 || ram[p + 11] !== 1) return -1;
-	if (p + 12 + wb * cy * 2 > ram.length) return -1;
+	const totalLen = 12 + wb * cy * 2;
+	if (p + totalLen > ram.length) return -1;
+	// With paging enabled (Win 3.1 386 Enhanced Mode), ensure a CURSORSHAPE that straddles
+	// a 4 KiB page boundary maps to physically contiguous RAM so blanking never touches an
+	// unrelated physical page.
+	if ((cpu.mmu.cr0 & 0x80000000) !== 0 && (base & 0xfff) + totalLen > 0x1000) {
+		const nextLin = ((base & ~0xfff) + 0x1000) >>> 0;
+		const nextP = linearToPhysical(ram, cpu, nextLin);
+		if (nextP !== ((p & ~0xfff) + 0x1000)) return -1;
+	}
 	return p;
 }
 
@@ -699,13 +708,87 @@ export function decodeWin16CursorShape(ram: Uint8Array, p: number, handle: numbe
 	return { handle, width, height, hotX, hotY, rgba, inverts };
 }
 
+export interface Win16CursorReadResult {
+	handle: number;
+	shapePa: number;
+	image: Win16CursorImage;
+}
+
+// Returns true when the Win16 CURSORSHAPE at shapePa has an all-0xFF AND mask and all-0x00 XOR mask.
+export function isWin16CursorShapeBlanked(ram: Uint8Array, shapePa: number): boolean {
+	if (!validShapeAt(ram, shapePa)) return false;
+	const cy = rd16(ram, shapePa + 6);
+	const wb = rd16(ram, shapePa + 8);
+	const maskLen = wb * cy;
+	const andAt = shapePa + 12;
+	const xorAt = andAt + maskLen;
+	for (let i = 0; i < maskLen; i++) {
+		if (ram[andAt + i] !== 0xff) return false;
+	}
+	for (let i = 0; i < maskLen; i++) {
+		if (ram[xorAt + i] !== 0x00) return false;
+	}
+	return true;
+}
+
+// Overwrites a Win16 CURSORSHAPE's AND mask with 0xFF (100% transparent) and XOR mask with 0x00
+// (no invert) in guest RAM so DISPLAY.DRV draws zero cursor pixels into VGA VRAM. Returns a copy
+// of the original AND+XOR mask bytes so they can be restored if Pointer Lock disables the host cursor.
+export function blankWin16CursorShape(ram: Uint8Array, shapePa: number): Uint8Array | null {
+	if (!validShapeAt(ram, shapePa)) return null;
+	const cy = rd16(ram, shapePa + 6);
+	const wb = rd16(ram, shapePa + 8);
+	const maskLen = wb * cy;
+	const andAt = shapePa + 12;
+	const xorAt = andAt + maskLen;
+	const original = ram.slice(andAt, xorAt + maskLen);
+	ram.fill(0xff, andAt, xorAt);
+	ram.fill(0x00, xorAt, xorAt + maskLen);
+	return original;
+}
+
+interface SavedWin16Shape {
+	header: Uint8Array;
+	original: Uint8Array;
+	image: Win16CursorImage;
+}
+
+function headerMatches(ram: Uint8Array, shapePa: number, header: Uint8Array): boolean {
+	if (shapePa < 0 || shapePa + 12 > ram.length) return false;
+	for (let i = 0; i < 12; i++) {
+		if (ram[shapePa + i] !== header[i]) return false;
+	}
+	return true;
+}
+
 export class Win16GuestCursorState {
 	private offset: number | null = null;
 	private handleTable = -1;
+	// Keyed by shapePa: original AND+XOR bytes and decoded image before blanking in guest RAM.
+	private readonly savedShapes = new Map<number, SavedWin16Shape>();
+	// Keyed by `${handle}:${shapePa}`: decoded real cursor image for host DOM rendering.
+	private readonly cachedImages = new Map<string, Win16CursorImage>();
 
 	reset(): void {
 		this.offset = null;
 		this.handleTable = -1;
+		this.savedShapes.clear();
+		this.cachedImages.clear();
+	}
+
+	// Restores all blanked Win16 CURSORSHAPE AND/XOR masks in guest RAM (used when Pointer Lock
+	// disables the host DOM cursor). Returns how many shapes were restored.
+	restoreWin16Cursors(ram: Uint8Array): number {
+		let restored = 0;
+		for (const [shapePa, saved] of this.savedShapes) {
+			const end = shapePa + 12 + saved.original.length;
+			if (end <= ram.length && headerMatches(ram, shapePa, saved.header)) {
+				ram.set(saved.original, shapePa + 12);
+				restored++;
+			}
+		}
+		this.savedShapes.clear();
+		return restored;
 	}
 
 	// real mode: a segment, or a handle looked up in KERNEL's handle table. The arena header in
@@ -734,8 +817,15 @@ export class Win16GuestCursorState {
 		return -1;
 	}
 
-	// the handle and shape shown now, or null when no known offset holds a cursor handle
-	read(ram: Uint8Array, cpu: Win16CpuLike, ptCursorPa: number): { handle: number; shapePa: number } | null {
+	// Reads the active Win16 CURSORSHAPE, decodes and caches its real AND/XOR image for the host
+	// DOM cursor, and (when blankInRam is true) blanks the guest RAM AND mask to 0xFF and XOR mask
+	// to 0x00 so DISPLAY.DRV draws zero pixels into VGA VRAM.
+	read(
+		ram: Uint8Array,
+		cpu: Win16CpuLike,
+		ptCursorPa: number,
+		blankInRam = true
+	): Win16CursorReadResult | null {
 		const realMode = (cpu.mmu.cr0 & 1) === 0;
 		const tryAt = (off: number): { handle: number; shapePa: number } | null => {
 			const pa = ptCursorPa + off;
@@ -744,17 +834,48 @@ export class Win16GuestCursorState {
 			const shapePa = realMode ? this.realModeShape(ram, handle) : win16CursorShapeAt(ram, cpu, handle);
 			return shapePa >= 0 ? { handle, shapePa } : null;
 		};
+		let found: { handle: number; shapePa: number } | null = null;
 		if (this.offset !== null) {
-			const hit = tryAt(this.offset);
-			if (hit) return hit;
+			found = tryAt(this.offset);
 		}
-		for (const off of realMode ? WIN16_REAL_MODE_CURSOR_OFFSETS : WIN16_CURSOR_OFFSETS) {
-			const hit = tryAt(off);
-			if (hit) {
-				this.offset = off;
-				return hit;
+		if (!found) {
+			for (const off of realMode ? WIN16_REAL_MODE_CURSOR_OFFSETS : WIN16_CURSOR_OFFSETS) {
+				const hit = tryAt(off);
+				if (hit) {
+					this.offset = off;
+					found = hit;
+					break;
+				}
 			}
 		}
-		return null;
+		if (!found) return null;
+
+		const { handle, shapePa } = found;
+		const cacheKey = `${handle}:${shapePa}`;
+		const saved = this.savedShapes.get(shapePa);
+		if (saved && headerMatches(ram, shapePa, saved.header) && isWin16CursorShapeBlanked(ram, shapePa)) {
+			// Already blanked in guest RAM: never re-decode the blanked mask; return the cached real image.
+			let cached = this.cachedImages.get(cacheKey);
+			if (!cached) {
+				cached = saved.image.handle === handle ? saved.image : { ...saved.image, handle };
+				this.cachedImages.set(cacheKey, cached);
+			}
+			return { handle, shapePa, image: cached };
+		}
+
+		// Decode the real AND/XOR bitmap first before blanking guest RAM.
+		const image = decodeWin16CursorShape(ram, shapePa, handle);
+		this.cachedImages.set(cacheKey, image);
+		if (blankInRam) {
+			const original = blankWin16CursorShape(ram, shapePa);
+			if (original) {
+				this.savedShapes.set(shapePa, {
+					header: ram.slice(shapePa, shapePa + 12),
+					original,
+					image,
+				});
+			}
+		}
+		return { handle, shapePa, image };
 	}
 }

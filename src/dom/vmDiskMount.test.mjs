@@ -32,6 +32,8 @@ const {
 	registerRunningVmDisk,
 	unregisterRunningVmDisk,
 	vmMountPathToWinPath,
+	listVmDeviceEntries,
+	vmDeviceIconUrl,
 	winPathToVmMountPath,
 	zDrivePathToPosix,
 } = await import('./vmDiskMount.ts');
@@ -508,9 +510,10 @@ test('getVmOsIconDataUri returns authentic 9x Start-button flag and distinct cri
 		assert.ok(uri.startsWith('data:image/svg+xml,'));
 		assert.ok(uri.includes('crispEdges'));
 	}
-	// Win95 / WinNT4 / Win2000 share the iconic 9x Start-button flying-window flag with black outline
-	assert.equal(win95, winnt4);
-	assert.equal(win95, win2k);
+	// Win95 / WinNT4 / Win2000 each have distinct crisp pixelated flags with dark outlines
+	assert.notEqual(win95, winnt4);
+	assert.notEqual(win95, win2k);
+	assert.notEqual(winnt4, win2k);
 	assert.ok(decodeURIComponent(win95).includes('fill="#000"'));
 	assert.notEqual(win95, winxp);
 	assert.notEqual(winxp, win11);
@@ -630,5 +633,46 @@ test('LiveSessionBlockDevice coalesces 64 KiB read-ahead chunks and invalidates 
 	assert.equal(v2, 'V2', 'notifyVmDiskWrite must invalidate LiveSessionBlockDevice cache');
 	assert.equal(liveRpcCalls.length, 2);
 
+	clearMountedVmDisks();
+});
+
+test('listVmDeviceEntries always lists all 17 Windows + ReactOS VMs in canonical order with 17 distinct per-edition icons', () => {
+	clearMountedVmDisks();
+	const entries = listVmDeviceEntries();
+	const expectedOrder = [
+		['vibedos-tiny11', 'Windows 11'],
+		['vibedos-tiny10', 'Windows 10'],
+		['vibedos-tiny81', 'Windows 8.1'],
+		['vibedos-tiny7', 'Windows 7'],
+		['vibedos-winxp', 'Windows XP'],
+		['vibedos-win2k', 'Windows 2000'],
+		['vibedos-winnt4', 'Windows NT 4.0'],
+		['vibedos-winnt35', 'Windows NT 3.51'],
+		['vibedos-winnt31', 'Windows NT 3.1'],
+		['vibedos-reactos', 'ReactOS'],
+		['vibedos-winme', 'Windows ME'],
+		['vibedos-win98', 'Windows 98'],
+		['vibedos-win95', 'Windows 95'],
+		['vibedos-win31', 'Windows 3.1'],
+		['vibedos-win30', 'Windows 3.0'],
+		['vibedos-win203', 'Windows 2.03'],
+		['vibedos-win101', 'Windows 1.01'],
+	];
+	assert.ok(entries.length >= expectedOrder.length);
+	const top17 = entries.slice(0, expectedOrder.length);
+	assert.deepEqual(
+		top17.map((e) => [e.vmId, e.name]),
+		expectedOrder,
+		'Top 17 Devices entries must match all Windows + ReactOS editions newest-to-oldest',
+	);
+	const icons = top17.map((e) => e.iconUrl);
+	for (const entry of top17) {
+		assert.ok(entry.iconUrl.startsWith('data:image/svg+xml,'), `${entry.name} must have crisp SVG icon`);
+		assert.equal(
+			entry.iconUrl,
+			vmDeviceIconUrl({ id: entry.vmId, name: entry.name, osFamily: entry.osFamily, osLabel: entry.osLabel }),
+		);
+	}
+	assert.equal(new Set(icons).size, expectedOrder.length, 'Every single Windows + ReactOS edition must have a distinct icon');
 	clearMountedVmDisks();
 });

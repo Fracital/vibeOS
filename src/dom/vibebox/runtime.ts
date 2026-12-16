@@ -23,6 +23,7 @@ import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
 import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
 import { VibeNativeWinSession } from './vibeNativeWinSession';
+import { V86Session } from './v86Session';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { activeVmSessions, type VmSession } from './session';
@@ -40,7 +41,7 @@ import {
 	type WindowsBootSplashController,
 } from './osBootSplash';
 
-type SwitchableNativeEngine = 'native' | 'rust' | 'ts';
+export type SwitchableNativeEngine = 'native' | 'rust' | 'ts' | 'v86';
 
 interface EngineSwitchableSession {
 	switchEngine(engine: SwitchableNativeEngine): void;
@@ -55,8 +56,10 @@ function asEngineSwitchable(s: VmSession): EngineSwitchableSession | null {
 }
 
 function activeNativeEngineLabel(s: VmSession): string | null {
+	if (s instanceof V86Session) return 'v86';
 	if (s instanceof VibeNativeWinSession) return 'vibeDOS Native';
 	const eng = asEngineSwitchable(s)?.getActiveEngine();
+	if (eng === 'v86') return 'v86';
 	if (eng === 'native') return 'vibeDOS Native';
 	if (eng === 'rust') return 'vibeDOS RS';
 	if (eng === 'ts') return 'vibeDOS TS';
@@ -106,13 +109,17 @@ export function createVmSession(
 	cold = false,
 	requestedEngine?: SwitchableNativeEngine
 ): VmSession {
-	if (requestedEngine === 'rust') {
+	const configuredEngine = requestedEngine ?? ((vm.vibeDosEngine as string | undefined) === 'v86' ? 'v86' : undefined);
+	if (configuredEngine === 'v86') {
+		return new V86Session(vm);
+	}
+	if (configuredEngine === 'rust') {
 		return new VibeRustSession(vm);
 	}
-	if (requestedEngine === 'ts') {
+	if (configuredEngine === 'ts') {
 		return new VibeDosSession(vm);
 	}
-	if (requestedEngine === 'native') {
+	if (configuredEngine === 'native') {
 		return new VibeNativeWinSession(vm);
 	}
 	if (shouldPreferBrowserWasmJit(vm)) {
@@ -150,6 +157,8 @@ import {
 	computeGuestAutoResizeTarget,
 	computeGuestCanvasFit,
 	getCrtDisplaySize,
+	guestSupportsDynamicResize,
+	resolveGuestCanvasScaleMode,
 } from './windowSizing';
 
 export interface VmRuntimeCallbacks {
@@ -1818,8 +1827,13 @@ export function launchVmRuntime(
 				}
 			};
 
+			const dynamicGuestResize = guestSupportsDynamicResize(vm.osFamily, vm.presetKey);
+
 			let lastGuestResizeAt = 0;
 			const scheduleGuestResizeHint = (vpW: number, vpH: number, immediate = false): void => {
+				// Fixed-resolution guests (DOS, Win 1.x/2.x/3.x, Win95/98/ME, NT 3.x/4.0) have no
+				// dynamic VMMDev/VBE mode-set driver; they scale smoothly via 'fit' instead.
+				if (!dynamicGuestResize) return;
 				// in seamless mode the guest takes the whole vibeOS desktop size, which the
 				// session sends itself (setSeamlessMode and its window resize listener); the
 				// viewport size here could still be the windowed one and fight that request
@@ -1884,6 +1898,11 @@ export function launchVmRuntime(
 				if (scaledMode) scaledMode = false;
 				autoResizeGuest = true;
 				userResizedWindow = true;
+				if (!dynamicGuestResize) {
+					applyDisplayScale(true);
+					showStatus(`Scaled guest display to fit ${vpW}x${vpH}`);
+					return;
+				}
 				if (guestResizeHintTimer) {
 					window.clearTimeout(guestResizeHintTimer);
 					guestResizeHintTimer = 0;
@@ -1923,12 +1942,12 @@ export function launchVmRuntime(
 			};
 
 			const applyDisplayScale = (skipGuestResizeHint = false): void => {
-				// Only stretch to fill when Scaled Mode (Host+C) is explicitly toggled on.
-				// When Auto-resize Guest Display is enabled and Scaled Mode is off, render at 1:1
-				// native guest pixels (downscaling only if the guest overflows the viewport) instead
-				// of CSS-upscaling blurry pixels while waiting for the guest OS to switch modes.
-				const fillWindow = scaledMode && !seamlessMode;
-				const fitToWindow = seamlessMode || fillWindow;
+				// Stretch to fill when Scaled Mode (Host+C) is toggled on.
+				// For fixed-resolution guests (Win 3.1, DOS, Win95/98/ME, NT 3.x/4.0) with Auto-resize
+				// Guest Display enabled, scale smoothly with 'fit' to fill the resized viewport while
+				// preserving exact aspect ratio and 1:1 mouse mapping.
+				// For dynamic-resize guests (Win 2000+, Linux), render at 1:1 native guest pixels
+				// (downscaling only if the guest overflows the viewport) while the guest switches modes.
 				const native = session.getNativeDisplaySize();
 				const crt = getCrtDisplaySize(native.width, native.height);
 				const displayW = crt.width;
@@ -1937,12 +1956,23 @@ export function launchVmRuntime(
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
 				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
+				const resolvedMode = resolveGuestCanvasScaleMode({
+					osFamily: vm.osFamily,
+					presetKey: vm.presetKey,
+					scaledMode,
+					seamlessMode,
+					autoResizeGuest,
+					overflowsViewport,
+				});
+				const fillWindow = resolvedMode === 'fill';
+				const fitToWindow = resolvedMode === 'fit' || fillWindow;
 				viewport.classList.toggle('vibebox-scaled', fitToWindow || overflowsViewport);
 				viewport.classList.toggle('vibebox-stretch', fillWindow);
 				// Send dynamic guest mode-set hints when the user resized/maximized the window,
 				// entered fullscreen, or the guest was clamped to fit inside the screen.
 				if (
 					!skipGuestResizeHint &&
+					dynamicGuestResize &&
 					vpW > 0 &&
 					vpH > 0 &&
 					!scaledMode &&
@@ -1959,7 +1989,7 @@ export function launchVmRuntime(
 					screenEl.style.height = '100%';
 					screenEl.style.transform = '';
 					session.setScale(
-						fillWindow ? 'fill' : fitToWindow || overflowsViewport ? 'fit' : 'fixed',
+						resolvedMode,
 						autoResizeGuest && !scaledMode ? 1 : Math.max(0.5, scalePercent / 100)
 					);
 					if (seamlessMode) syncSeamlessCanvasRect();

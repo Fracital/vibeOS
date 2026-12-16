@@ -53,6 +53,7 @@ export class GuestCursorSpriteTracker {
 	// the shape the guest's own cursor data says it shows (setCurrentKnown), if any
 	private known: GuestCursorSprite | null = null;
 	private knownFrames = 0;
+	private knownBlankedInRam = false;
 	private readonly library: GuestCursorSprite[] = [];
 	private tentative: { sprite: GuestCursorSprite; x: number; y: number } | null = null;
 	private active: GuestCursorSprite | null = null;
@@ -74,6 +75,7 @@ export class GuestCursorSpriteTracker {
 		this.kStill = 0;
 		this.known = null;
 		this.knownFrames = 0;
+		this.knownBlankedInRam = false;
 	}
 
 	// A shape read from the guest's own cursor data (Win16 and 9x CURSORSHAPE): it goes into the
@@ -108,11 +110,15 @@ export class GuestCursorSpriteTracker {
 		return sprite.id;
 	}
 
-	// the guest shows this known sprite now (its id from addKnownSprite), or none (0)
-	setCurrentKnown(id: number): void {
+	// the guest shows this known sprite now (its id from addKnownSprite), or none (0).
+	// When blankedInRam is true, the guest's CURSORSHAPE mask has already been blanked in RAM,
+	// so the tracker never runs blind eraseKnownAt / learnAt / sweepLeftovers that could corrupt
+	// text underneath a cursor that DISPLAY.DRV did not paint.
+	setCurrentKnown(id: number, blankedInRam = false): void {
 		const next = id ? (this.library.find((s) => s.id === id) ?? null) : null;
 		if (next !== this.known) this.knownFrames = 0;
 		this.known = next;
+		this.knownBlankedInRam = next !== null && blankedInRam;
 	}
 
 	// opaque pixels back to the cached background where it is known, inverted pixels inverted
@@ -194,15 +200,15 @@ export class GuestCursorSpriteTracker {
 		const y1 = Math.max(y0, Math.min(height, dirtyY1));
 		this.updateBackground(fb, y0, y1);
 
-		const knownInverts = this.known !== null && this.known.xors.some((x) => x === RGB);
+		const knownInverts = !this.knownBlankedInRam && this.known !== null && this.known.xors.some((x) => x === RGB);
 		const match = knownInverts && this.kStill >= 2 && this.knownFrames >= 2 ? null : this.findMatch(fb, y0, y1);
 		// A cursor that only inverts the screen (the I-beam) cannot be matched or erased from the
 		// cached background where none was cached: a window drawn under a resting cursor never
 		// shows its pixels there. The guest's own cursor data names the shape and the kernel
 		// position is exact, so once both held for two frames the inverted pixels are inverted
-		// back. If the guest had lifted its cursor for that frame, the pixels this inverts are the
-		// ones the host draws its own copy over.
-		if (!match && erase && this.known && this.kStill >= 2 && this.knownFrames >= 2) {
+		// back. Never run this blind erase when the cursor is already blanked in guest RAM,
+		// otherwise it corrupts text underneath the cursor position.
+		if (!match && erase && this.known && !this.knownBlankedInRam && this.kStill >= 2 && this.knownFrames >= 2) {
 			const s = this.known;
 			const ox = kx - s.hotX;
 			const oy = ky - s.hotY;
@@ -218,15 +224,18 @@ export class GuestCursorSpriteTracker {
 			this.misses = 0;
 			// a sprite learned with part of the cursor missing (pixels the same color as the
 			// background under it) matches the whole cursor too and would stay the host's shape
-			// for good, with the rest left in the frame: learn again when the cursor spills out
-			if (this.spillsOut(fb, match.sprite, match.ox, match.oy)) this.learnAt(fb, kx, ky);
+			// for good, with the rest left in the frame: learn again when the cursor spills out,
+			// unless an authoritative guest CURSORSHAPE (this.known) is already active.
+			if (!this.known && this.spillsOut(fb, match.sprite, match.ox, match.oy)) this.learnAt(fb, kx, ky);
 			this.setActive(match.sprite, result);
 			if (erase) {
 				this.eraseAt(fb, match.sprite, match.ox, match.oy);
 				this.erased = match;
 				result.dirtyY0 = Math.min(result.dirtyY0, Math.max(0, match.oy));
 				result.dirtyY1 = Math.max(result.dirtyY1, Math.min(height, match.oy + match.sprite.height));
-				this.sweepLeftovers(fb, match.sprite, match.ox, match.oy, result);
+				if (!this.knownBlankedInRam) {
+					this.sweepLeftovers(fb, match.sprite, match.ox, match.oy, result);
+				}
 			} else {
 				this.erased = null;
 			}
@@ -235,10 +244,15 @@ export class GuestCursorSpriteTracker {
 		this.erased = null;
 		this.misses++;
 		if (this.misses >= 2) this.setActive(null, result);
-		// learn on every unmatched frame: a frame taken mid-redraw yields a sprite that never
-		// matches anywhere else, and the confirmation step drops it
-		this.learnAt(fb, kx, ky);
-		if (erase && this.active) this.sweepLeftovers(fb, this.active, NaN, NaN, result);
+		// learn on every unmatched frame when no authoritative guest CURSORSHAPE is known: a frame
+		// taken mid-redraw yields a sprite that never matches anywhere else, and the confirmation
+		// step drops it
+		if (!this.known) {
+			this.learnAt(fb, kx, ky);
+		}
+		if (erase && this.active && !this.knownBlankedInRam) {
+			this.sweepLeftovers(fb, this.active, NaN, NaN, result);
+		}
 		return result;
 	}
 
@@ -264,6 +278,26 @@ export class GuestCursorSpriteTracker {
 			const ox = p.x - s.hotX;
 			const oy = p.y - s.hotY;
 			if (ox === skipX && oy === skipY) continue;
+			// Require a real cluster of at least 4 matching non-background sprite pixels before
+			// restoring cached background so isolated black/white text pixels are never wiped out.
+			let matchCount = 0;
+			for (let j = 0; j < s.height && matchCount < 4; j++) {
+				const y = oy + j;
+				if (y < 0 || y >= h) continue;
+				for (let i = 0; i < s.width && matchCount < 4; i++) {
+					const si = j * s.width + i;
+					if (!s.mask[si]) continue;
+					const x = ox + i;
+					if (x < 0 || x >= w) continue;
+					const idx = y * w + x;
+					if (!valid[idx]) continue;
+					const v = fb[idx] & RGB;
+					const b = bg[idx] & RGB;
+					if (v === b) continue;
+					if (v === s.colors[si] || v === ((b ^ s.xors[si]) & RGB)) matchCount++;
+				}
+			}
+			if (matchCount < 4) continue;
 			let touched = false;
 			for (let j = 0; j < s.height; j++) {
 				const y = oy + j;

@@ -200,8 +200,8 @@ test('1. AOT BFS walks CALL/JMP/Jcc/IDT/stack seeds, hits JIT on run #1 without 
 	const memJit = new DosMemory({ memoryMb: 4 });
 	const cpuJit = new Cpu16(memJit);
 	cpuJit.jit.enabled = true;
-	// Keep default hotThreshold (8) to prove AOT hits on run #1 without warmup.
-	assert.equal(cpuJit.jit.hotThreshold, 8);
+	// Keep default hotThreshold (96) to prove AOT hits on run #1 without warmup.
+	assert.equal(cpuJit.jit.hotThreshold, 96);
 	setupFlatPmode(memJit, cpuJit, false);
 
 	for (const [mem, cpu] of [[memInterp, cpuInterp], [memJit, cpuJit]]) {

@@ -16,7 +16,6 @@ import {
 	WIN2K_LOGICAL_CURSOR_LAYOUT,
 	Win16GuestCursorState,
 	XP_CURSOR_LAYOUT,
-	decodeWin16CursorShape,
 } from './guestCursorState';
 import { GuestWindowSync, type GuestWindowEra, type GuestWindowInfo } from './guestWindowSync';
 import { GuestCursorSpriteTracker } from './guestCursorSprite';
@@ -80,7 +79,9 @@ const DEFAULT_CYCLES_PER_SLICE = 16_000_000;
 const CHUNK_CYCLES = 100_000;
 const MAX_SLICE_BUDGET_MS = 10;
 const BOOT_TURBO_SLICE_BUDGET_MS = 32;
-const FRAME_PUBLISH_INTERVAL_MS = 16;
+const FRAME_PUBLISH_INTERVAL_MS = 12;
+const FRAME_ACK_WATCHDOG_MS = 250;
+const MOUSE_STATUS_SLICE_INTERVAL_MS = 50;
 const BOOT_TURBO_FRAME_INTERVAL_MS = 160;
 // While the page's Windows boot splash covers the VM nothing is converted or published;
 // a sampled frame every SPLASH_SAMPLE_INTERVAL_MS is classified for a STOP screen or the
@@ -722,7 +723,7 @@ export class VibeDosDedicatedWorker {
 	private lastCursorShapeKey = '';
 	// Windows 3.1 and 98: the cursor handle in USER's data segment and the shape it points at
 	private readonly win16CursorState = new Win16GuestCursorState();
-	private lastWin16CursorHandle = -1;
+	private lastWin16CursorKey = '';
 	private readonly guestWindowSync = new GuestWindowSync();
 	private guestWindowsWatch: { children: boolean; hideCursor: boolean; intervalMs: number } | null = null;
 	private guestWindowsAtMs = 0;
@@ -748,7 +749,9 @@ export class VibeDosDedicatedWorker {
 	private lastPublishedHeight = 0;
 	private lastPublishedMode = -1;
 	private frameInFlight = false;
+	private lastFrameSentAtMs = 0;
 	private pendingFrameFlush = false;
+	private lastMouseStatusPollMs = 0;
 	private lastAotIdleKey = '';
 	private aotIdleWarmups = 0;
 	// Boot turbo is for the cold-boot splash phase only. A restored snapshot is past boot,
@@ -869,8 +872,16 @@ export class VibeDosDedicatedWorker {
 
 			case 'set-host-cursor': {
 				const wasErasing = this.hostDomCursorActive && this.hostPointerInside;
+				const prevHostDomActive = this.hostDomCursorActive;
 				this.hostDomCursorActive = Boolean(msg.active);
 				if (typeof msg.pointerInside === 'boolean') this.hostPointerInside = msg.pointerInside;
+				if (!this.hostDomCursorActive && this.machine) {
+					this.win16CursorState.restoreWin16Cursors(this.machine.memory.ram);
+					this.lastWin16CursorKey = '';
+					this.cursorSprites.setCurrentKnown(0);
+				} else if (this.hostDomCursorActive && !prevHostDomActive) {
+					this.lastWin16CursorKey = '';
+				}
 				// the host stopped drawing the cursor: repaint the whole frame from VRAM so the
 				// guest's own cursor, erased from earlier frames, shows again where it is
 				if (wasErasing && !(this.hostDomCursorActive && this.hostPointerInside) && this.machine && !this.inSlice) {
@@ -1238,7 +1249,7 @@ export class VibeDosDedicatedWorker {
 			this.ntCursorState.reset();
 			this.lastCursorShapeKey = '';
 			this.win16CursorState.reset();
-			this.lastWin16CursorHandle = -1;
+			this.lastWin16CursorKey = '';
 			this.guestWindowSync.reset();
 			this.guestWindowsAtMs = 0;
 			this.guestWindowsKey = '';
@@ -1465,11 +1476,18 @@ export class VibeDosDedicatedWorker {
 				videoBuf = msg.fbBuffer ?? allocated.videoBuffer;
 			}
 
-			// AP workers have no callback table, so guest kernel HLE keeps every CPU in this worker,
+			// 64-bit Windows guests (tiny7/81/10/11) use guestKernelHle64 on X64Engine, NOT 32-bit
+			// guestKernelHle, so keep SMP AP workers enabled for multi-CPU 64-bit VMs.
+			const is64BitGuest = /tiny(?:7|81|10|11)|win(?:7|81|10|11).*(?:x64|64)/i.test(
+				this.lastHdaRemote?.url ?? ''
+			);
+			const guestKernelHle32 = guestKernelHle && !is64BitGuest;
+
+			// AP workers have no callback table, so 32-bit guest kernel HLE keeps every CPU in this worker,
 			// where a trap hit on any CPU dispatches through that CPU's own page tables
 			const canUseSmpWorkers =
 				cpuCount > 1 &&
-				!guestKernelHle &&
+				!guestKernelHle32 &&
 				typeof SharedArrayBuffer !== 'undefined' &&
 				typeof Worker !== 'undefined' &&
 				(globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated !== false;
@@ -1483,7 +1501,7 @@ export class VibeDosDedicatedWorker {
 					cpuCount,
 					nicIrq,
 					cpuidMaxBasicLeaf,
-					guestKernelHle,
+					guestKernelHle: guestKernelHle32,
 					serialMouseEnabled,
 				});
 			} else {
@@ -1497,7 +1515,7 @@ export class VibeDosDedicatedWorker {
 					nicIrq,
 					cpuidMaxBasicLeaf,
 					shared: canUseSmpWorkers,
-					guestKernelHle,
+					guestKernelHle: guestKernelHle32,
 					serialMouseEnabled,
 				});
 			}
@@ -1666,7 +1684,7 @@ export class VibeDosDedicatedWorker {
 			this.ntCursorState.reset();
 			this.lastCursorShapeKey = '';
 			this.win16CursorState.reset();
-			this.lastWin16CursorHandle = -1;
+			this.lastWin16CursorKey = '';
 			this.guestWindowSync.reset();
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
@@ -1922,25 +1940,43 @@ export class VibeDosDedicatedWorker {
 		this.post({ type: 'guest-cursor-shape', name, hidden, set });
 	}
 
-	// a new handle is decoded and posted once; the host keeps the image per handle
+	// a new handle/shape is decoded before blanking and posted once; the host keeps the image
+	// per handle while Win16GuestCursorState blanks the guest RAM AND/XOR masks so DISPLAY.DRV
+	// draws zero cursor pixels into VGA VRAM
 	private reportWin16CursorImage(machine: VibeDosMachine, ptCursorPa: number): void {
 		const ram = machine.memory.ram;
-		const hit = this.win16CursorState.read(ram, machine.cpu, ptCursorPa);
-		const handle = hit ? hit.handle : 0;
-		if (handle === this.lastWin16CursorHandle) return;
-		this.lastWin16CursorHandle = handle;
+		if (!this.hostDomCursorActive) {
+			this.win16CursorState.restoreWin16Cursors(ram);
+			this.lastWin16CursorKey = '';
+			this.cursorSprites.setCurrentKnown(0);
+			return;
+		}
+		const hit = this.win16CursorState.read(ram, machine.cpu, ptCursorPa, true);
+		const key = hit ? `${hit.handle}:${hit.shapePa}` : '';
+		if (key === this.lastWin16CursorKey) return;
+		this.lastWin16CursorKey = key;
 		if (!hit) {
 			this.cursorSprites.setCurrentKnown(0);
 			this.post({ type: 'guest-cursor-image', id: 0, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null });
 			return;
 		}
-		const img = decodeWin16CursorShape(ram, hit.shapePa, hit.handle);
+		const img = hit.image;
 		this.cursorSprites.setCurrentKnown(
-			this.cursorSprites.addKnownSprite(img.width, img.height, img.hotX, img.hotY, img.rgba.slice(), img.inverts)
+			this.cursorSprites.addKnownSprite(img.width, img.height, img.hotX, img.hotY, img.rgba.slice(), img.inverts),
+			true
 		);
+		const rgbaCopy = img.rgba.slice();
 		this.post(
-			{ type: 'guest-cursor-image', id: img.handle, width: img.width, height: img.height, hotX: img.hotX, hotY: img.hotY, rgba: img.rgba },
-			[img.rgba.buffer as ArrayBuffer]
+			{
+				type: 'guest-cursor-image',
+				id: img.handle,
+				width: img.width,
+				height: img.height,
+				hotX: img.hotX,
+				hotY: img.hotY,
+				rgba: rgbaCopy,
+			},
+			[rgbaCopy.buffer as ArrayBuffer]
 		);
 	}
 
@@ -2013,17 +2049,24 @@ export class VibeDosDedicatedWorker {
 		this.post({ type: 'guest-windows', era: root ? root.era : null, windows });
 	}
 
-	private maybeReportMouseStatus(): void {
+	private maybeReportMouseStatus(force = true): void {
 		const machine = this.machine;
 		if (!machine) return;
-		if (!this.sandboXpMouseActive && hasSandboXpMouseBuffer(machine.memory.ram)) {
+		const now = performance.now();
+		if (!force && now - this.lastMouseStatusPollMs < MOUSE_STATUS_SLICE_INTERVAL_MS) {
+			return;
+		}
+		this.lastMouseStatusPollMs = now;
+		const is64 = machine.cpu.isLongMode64();
+		if (!is64 && !this.sandboXpMouseActive && hasSandboXpMouseBuffer(machine.memory.ram)) {
 			this.sandboXpMouseActive = true;
 		}
 		const screen = machine.getScreenSize();
-		const kernelMouseActive =
-			this.guestMouseSync.isActive() ||
-			this.guestMouseSync.detect(machine.memory.ram, screen.width, screen.height) !== null;
-		this.reportXpCursorShape(machine);
+		const kernelMouseActive = is64
+			? false
+			: this.guestMouseSync.isActive() ||
+				this.guestMouseSync.detect(machine.memory.ram, screen.width, screen.height) !== null;
+		if (!is64) this.reportXpCursorShape(machine);
 		this.reportModernCursorShape(machine);
 		const active = this.sandboXpMouseActive || kernelMouseActive || machine.isGuestMouseActive();
 		const absolute = this.sandboXpMouseActive || kernelMouseActive || machine.isAbsoluteMouseActive();
@@ -2555,8 +2598,12 @@ export class VibeDosDedicatedWorker {
 			return;
 		}
 		if (!bridge.isShared && this.frameInFlight && !terminated) {
-			this.pendingFrameFlush = true;
-			return;
+			if (now - this.lastFrameSentAtMs < FRAME_ACK_WATCHDOG_MS) {
+				this.pendingFrameFlush = true;
+				return;
+			}
+			// Recover cleanly if a frame-ack was lost so non-shared mode never deadlocks at 0 FPS.
+			this.frameInFlight = false;
 		}
 
 		const forceFull = force || modeChanged || !bridge.isShared;
@@ -2581,6 +2628,7 @@ export class VibeDosDedicatedWorker {
 
 		if (!bridge.isShared) {
 			this.frameInFlight = true;
+			this.lastFrameSentAtMs = now;
 			this.pendingFrameFlush = false;
 			this.postTransferableFrame(seq, rendered.frame, halted, terminated, exitCode);
 		}
@@ -2632,7 +2680,7 @@ export class VibeDosDedicatedWorker {
 			// nothing can point at the VM under the splash, and the status check scans guest RAM
 			// for the kernel cursor (guestMouseSync.detect: about 160 ms per failed scan on Windows
 			// XP, every 4 s while booting); the first slice after the hold scans at the new size
-			if (this.splashHoldKind === null) this.maybeReportMouseStatus();
+			if (this.splashHoldKind === null) this.maybeReportMouseStatus(false);
 			if (this.guestWindowsWatch) this.maybeReportGuestWindows();
 			const tEnd = performance.now();
 

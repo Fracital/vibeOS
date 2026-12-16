@@ -255,7 +255,14 @@ export function zDrivePathToPosix(winPath: string): string | null {
 }
 
 export function cleanVmLabel(name: string): string {
-	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name.trim() || 'Windows VM';
+	return (
+		name
+			.replace(/\s*\(vibeDOS\)\s*$/i, '')
+			.replace(/\s*\(Tiny\s+[\d.]+\s+x(?:86|64)\)\s*$/i, '')
+			.trim() ||
+		name.trim() ||
+		'Windows VM'
+	);
 }
 
 // Crisp 16x16 pixelated OS logo sprites (rendered with shape-rendering="crispEdges"
@@ -317,8 +324,35 @@ const WIN9X_PIXEL_BODY =
 	'<rect x="10" y="9" width="4" height="4" fill="#ffd800"/>' +
 	'<rect x="10" y="9" width="2" height="1" fill="#fff480"/>';
 
-// Windows 3.x pixelated flag.
-const WIN3X_PIXEL_BODY =
+// Windows 1.01 asymmetric 4-pane classic teal-cyan logo.
+const WIN101_PIXEL_BODY =
+	'<rect x="1" y="2" width="14" height="12" fill="#00606b"/>' +
+	'<rect x="2" y="3" width="4" height="5" fill="#18b8c8"/>' +
+	'<rect x="7" y="3" width="7" height="5" fill="#28ccd8"/>' +
+	'<rect x="2" y="9" width="4" height="4" fill="#109eb0"/>' +
+	'<rect x="7" y="9" width="7" height="4" fill="#18b8c8"/>';
+
+// Windows 2.03 asymmetric 4-pane bright blue window logo.
+const WIN203_PIXEL_BODY =
+	'<rect x="1" y="2" width="14" height="12" fill="#1a5c8a"/>' +
+	'<rect x="2" y="3" width="5" height="4" fill="#48b4e8"/>' +
+	'<rect x="8" y="3" width="6" height="4" fill="#68ccff"/>' +
+	'<rect x="2" y="8" width="5" height="5" fill="#3298d4"/>' +
+	'<rect x="8" y="8" width="6" height="5" fill="#48b4e8"/>';
+
+// Windows 3.0 classic blue-and-white window frame logo.
+const WIN30_PIXEL_BODY =
+	'<rect x="1" y="2" width="14" height="12" fill="#184a8c"/>' +
+	'<rect x="2" y="3" width="12" height="2" fill="#000080"/>' +
+	'<rect x="3" y="3" width="1" height="1" fill="#ffffff"/>' +
+	'<rect x="12" y="3" width="1" height="1" fill="#ffffff"/>' +
+	'<rect x="2" y="6" width="5" height="3" fill="#ffffff"/>' +
+	'<rect x="8" y="6" width="6" height="3" fill="#b8e4ff"/>' +
+	'<rect x="2" y="10" width="5" height="3" fill="#b8e4ff"/>' +
+	'<rect x="8" y="10" width="6" height="3" fill="#ffffff"/>';
+
+// Windows 3.1 pixelated waving 4-color flag with left trail.
+const WIN31_PIXEL_BODY =
 	'<rect x="1" y="4" width="1" height="1" fill="#000"/>' +
 	'<rect x="2" y="6" width="1" height="1" fill="#000"/>' +
 	'<rect x="1" y="9" width="1" height="1" fill="#000"/>' +
@@ -328,6 +362,85 @@ const WIN3X_PIXEL_BODY =
 	'<rect x="9" y="3" width="4" height="4" fill="#20a820"/>' +
 	'<rect x="5" y="8" width="3" height="5" fill="#0080c8"/>' +
 	'<rect x="9" y="8" width="4" height="5" fill="#f0d000"/>';
+
+// Windows 98 pixel-art trailing flag (arched black pixel frame, vivid R/G/B/Y panes,
+// and iconic red/blue/black horizontal pixel bars trailing off the left edge).
+const WIN98_PIXEL_BODY =
+	// Left detached vertical black ticks + red/blue horizontal trailing bars
+	'<rect x="1" y="4" width="1" height="2" fill="#000"/>' +
+	'<rect x="1" y="7" width="1" height="2" fill="#000"/>' +
+	'<rect x="1" y="10" width="1" height="2" fill="#000"/>' +
+	'<rect x="3" y="4" width="3" height="1" fill="#000"/>' +
+	'<rect x="3" y="6" width="3" height="2" fill="#ff1810"/>' +
+	'<rect x="3" y="9" width="3" height="2" fill="#1020ff"/>' +
+	'<rect x="3" y="12" width="3" height="1" fill="#000"/>' +
+	// Arched black pixel frame
+	'<rect x="8" y="2" width="4" height="1" fill="#000"/>' +
+	'<rect x="6" y="3" width="8" height="10" fill="#000"/>' +
+	'<rect x="14" y="4" width="1" height="9" fill="#000"/>' +
+	// 4 vivid stepped panes (red, green, blue, yellow)
+	'<rect x="7" y="4" width="3" height="3" fill="#ff1810"/>' +
+	'<rect x="11" y="4" width="3" height="3" fill="#10e818"/>' +
+	'<rect x="7" y="8" width="3" height="4" fill="#1038ff"/>' +
+	'<rect x="11" y="8" width="3" height="4" fill="#fff010"/>';
+
+// Windows ME Millennium Edition bold waving flag with comet tail.
+const WINME_PIXEL_BODY =
+	'<rect x="1" y="3" width="2" height="1" fill="#ff3020"/>' +
+	'<rect x="2" y="5" width="2" height="1" fill="#18c830"/>' +
+	'<rect x="1" y="8" width="2" height="1" fill="#1888ff"/>' +
+	'<rect x="2" y="10" width="2" height="1" fill="#ffe010"/>' +
+	'<rect x="5" y="1" width="10" height="13" fill="#101820"/>' +
+	'<rect x="6" y="2" width="3" height="5" fill="#ff2818"/>' +
+	'<rect x="10" y="3" width="4" height="4" fill="#18c830"/>' +
+	'<rect x="6" y="8" width="3" height="5" fill="#1888ff"/>' +
+	'<rect x="10" y="8" width="4" height="5" fill="#ffe010"/>';
+
+// Windows NT 3.1 compact vintage 4-color flag with navy frame.
+const WINNT31_PIXEL_BODY =
+	'<rect x="1" y="5" width="2" height="1" fill="#000080"/>' +
+	'<rect x="1" y="9" width="2" height="1" fill="#000080"/>' +
+	'<rect x="4" y="2" width="11" height="11" fill="#000080"/>' +
+	'<rect x="5" y="3" width="4" height="4" fill="#d82020"/>' +
+	'<rect x="10" y="3" width="4" height="4" fill="#209820"/>' +
+	'<rect x="5" y="8" width="4" height="4" fill="#0070c0"/>' +
+	'<rect x="10" y="8" width="4" height="4" fill="#e8c800"/>';
+
+// Windows NT 3.51 workstation 4-color trailing flag with steel-blue outline.
+const WINNT351_PIXEL_BODY =
+	'<rect x="1" y="3" width="1" height="1" fill="#204060"/>' +
+	'<rect x="2" y="5" width="2" height="1" fill="#d83020"/>' +
+	'<rect x="1" y="8" width="1" height="1" fill="#204060"/>' +
+	'<rect x="2" y="10" width="2" height="1" fill="#1078c8"/>' +
+	'<rect x="5" y="2" width="10" height="12" fill="#182838"/>' +
+	'<rect x="6" y="3" width="3" height="4" fill="#e83020"/>' +
+	'<rect x="10" y="4" width="4" height="4" fill="#28a830"/>' +
+	'<rect x="6" y="8" width="3" height="5" fill="#1880d0"/>' +
+	'<rect x="10" y="9" width="4" height="4" fill="#f0c810"/>';
+
+// Windows NT 4.0 Workstation 4-color trailing flag with teal-gray trail.
+const WINNT4_PIXEL_BODY =
+	'<rect x="1" y="3" width="2" height="1" fill="#008080"/>' +
+	'<rect x="2" y="5" width="2" height="1" fill="#000"/>' +
+	'<rect x="1" y="8" width="2" height="1" fill="#008080"/>' +
+	'<rect x="2" y="10" width="2" height="1" fill="#000"/>' +
+	'<rect x="5" y="1" width="10" height="13" fill="#000"/>' +
+	'<rect x="6" y="2" width="3" height="5" fill="#e82418"/>' +
+	'<rect x="10" y="3" width="4" height="4" fill="#18a828"/>' +
+	'<rect x="6" y="8" width="3" height="5" fill="#1078d8"/>' +
+	'<rect x="10" y="8" width="4" height="5" fill="#f8d010"/>';
+
+// Windows 2000 sleek modern 4-color waving flag with silver-blue trail.
+const WIN2K_PIXEL_BODY =
+	'<rect x="1" y="4" width="2" height="1" fill="#8aa0b8"/>' +
+	'<rect x="2" y="6" width="2" height="1" fill="#e03020"/>' +
+	'<rect x="1" y="9" width="2" height="1" fill="#8aa0b8"/>' +
+	'<rect x="2" y="11" width="2" height="1" fill="#2080e0"/>' +
+	'<rect x="5" y="1" width="10" height="13" fill="#1c2430"/>' +
+	'<rect x="6" y="2" width="3" height="5" fill="#f03820"/>' +
+	'<rect x="10" y="3" width="4" height="4" fill="#38b828"/>' +
+	'<rect x="6" y="8" width="3" height="5" fill="#2090f0"/>' +
+	'<rect x="10" y="9" width="4" height="4" fill="#ffd418"/>';
 
 // Windows XP pixelated slanted waving 4-pane Luna flag with crisp dark outline.
 const WINXP_PIXEL_BODY =
@@ -357,53 +470,55 @@ const WINXP_PIXEL_BODY =
 	'<rect x="8" y="9" width="5" height="5" fill="#fcc214"/>' +
 	'<rect x="9" y="9" width="3" height="1" fill="#ffea78"/>';
 
-// Windows 7 pixelated glowing orb with 4-color flag.
+// Windows 7 glossy 4-color Aero waving flag.
 const WIN7_PIXEL_BODY =
-	'<rect x="4" y="1" width="8" height="14" fill="#185a9d"/>' +
-	'<rect x="2" y="3" width="12" height="10" fill="#185a9d"/>' +
-	'<rect x="1" y="4" width="14" height="8" fill="#185a9d"/>' +
-	'<rect x="4" y="2" width="8" height="12" fill="#2a82c9"/>' +
-	'<rect x="2" y="4" width="12" height="8" fill="#2a82c9"/>' +
-	'<rect x="4" y="4" width="3" height="3" fill="#f25022"/>' +
-	'<rect x="8" y="4" width="4" height="3" fill="#7fba00"/>' +
-	'<rect x="4" y="8" width="3" height="4" fill="#00a4ef"/>' +
-	'<rect x="8" y="8" width="4" height="4" fill="#ffb900"/>' +
-	'<rect x="5" y="2" width="6" height="1" fill="#8ad4ff"/>';
+	'<rect x="2" y="2" width="5" height="5" fill="#f25022"/>' +
+	'<rect x="3" y="2" width="3" height="1" fill="#ff9878"/>' +
+	'<rect x="8" y="3" width="6" height="5" fill="#7fba00"/>' +
+	'<rect x="9" y="3" width="4" height="1" fill="#c0f058"/>' +
+	'<rect x="1" y="8" width="5" height="5" fill="#00a4ef"/>' +
+	'<rect x="2" y="8" width="3" height="1" fill="#80dcff"/>' +
+	'<rect x="7" y="9" width="6" height="5" fill="#ffb900"/>' +
+	'<rect x="8" y="9" width="4" height="1" fill="#ffe680"/>';
 
-// Windows 8.1 pixelated Metro cyan angled 4-pane window.
+// Windows 8.1 pixelated Metro cobalt-blue angled 4-pane window.
 const WIN81_PIXEL_BODY =
-	'<rect x="2" y="4" width="5" height="3" fill="#00bcf2"/>' +
-	'<rect x="8" y="2" width="6" height="5" fill="#00bcf2"/>' +
-	'<rect x="2" y="8" width="5" height="4" fill="#00a4ef"/>' +
-	'<rect x="8" y="8" width="6" height="6" fill="#00a4ef"/>' +
-	'<rect x="8" y="2" width="6" height="1" fill="#6ce0ff"/>';
+	'<rect x="2" y="4" width="5" height="3" fill="#0078d7"/>' +
+	'<rect x="8" y="2" width="6" height="5" fill="#0078d7"/>' +
+	'<rect x="2" y="8" width="5" height="4" fill="#0063b1"/>' +
+	'<rect x="8" y="8" width="6" height="6" fill="#0063b1"/>' +
+	'<rect x="8" y="2" width="6" height="1" fill="#42a5f5"/>';
 
-// Windows 10 pixelated cyan 4-pane window.
+// Windows 10 pixelated bright cyan angled 4-pane window.
 const WIN10_PIXEL_BODY =
 	'<rect x="2" y="3" width="5" height="4" fill="#00adef"/>' +
 	'<rect x="8" y="2" width="6" height="5" fill="#00adef"/>' +
 	'<rect x="2" y="8" width="5" height="5" fill="#00adef"/>' +
-	'<rect x="8" y="8" width="6" height="6" fill="#00adef"/>';
+	'<rect x="8" y="8" width="6" height="6" fill="#00adef"/>' +
+	'<rect x="8" y="2" width="6" height="1" fill="#6ce0ff"/>';
 
-// Windows 11 pixelated flat 4-square blue logo.
+// Windows 11 pixelated flat 4-square light sky-blue logo.
 const WIN11_PIXEL_BODY =
-	'<rect x="2" y="2" width="5" height="5" fill="#0078d4"/>' +
-	'<rect x="9" y="2" width="5" height="5" fill="#1a8ee8"/>' +
-	'<rect x="2" y="9" width="5" height="5" fill="#1a8ee8"/>' +
-	'<rect x="9" y="9" width="5" height="5" fill="#3aa6f5"/>';
+	'<rect x="2" y="2" width="5" height="5" fill="#38bdf8"/>' +
+	'<rect x="9" y="2" width="5" height="5" fill="#38bdf8"/>' +
+	'<rect x="2" y="9" width="5" height="5" fill="#0ea5e9"/>' +
+	'<rect x="9" y="9" width="5" height="5" fill="#0ea5e9"/>';
 
-// ReactOS pixelated blue atom nucleus sprite.
+// ReactOS pixelated silver-blue atom nucleus logo.
 const REACTOS_PIXEL_BODY =
-	'<rect x="4" y="1" width="8" height="14" fill="#0e4a80"/>' +
-	'<rect x="2" y="3" width="12" height="10" fill="#0e4a80"/>' +
-	'<rect x="1" y="5" width="14" height="6" fill="#0e4a80"/>' +
-	'<rect x="3" y="7" width="10" height="2" fill="#5cd6ff"/>' +
-	'<rect x="5" y="4" width="2" height="2" fill="#5cd6ff"/>' +
-	'<rect x="9" y="4" width="2" height="2" fill="#5cd6ff"/>' +
-	'<rect x="5" y="10" width="2" height="2" fill="#5cd6ff"/>' +
-	'<rect x="9" y="10" width="2" height="2" fill="#5cd6ff"/>' +
-	'<rect x="7" y="6" width="2" height="4" fill="#ffffff"/>' +
-	'<rect x="6" y="7" width="4" height="2" fill="#ffffff"/>';
+	'<rect x="6" y="1" width="4" height="1" fill="#c8d8e8"/>' +
+	'<rect x="6" y="14" width="4" height="1" fill="#c8d8e8"/>' +
+	'<rect x="1" y="6" width="1" height="4" fill="#c8d8e8"/>' +
+	'<rect x="14" y="6" width="1" height="4" fill="#c8d8e8"/>' +
+	'<rect x="3" y="3" width="2" height="2" fill="#88b8d8"/>' +
+	'<rect x="11" y="3" width="2" height="2" fill="#88b8d8"/>' +
+	'<rect x="3" y="11" width="2" height="2" fill="#88b8d8"/>' +
+	'<rect x="11" y="11" width="2" height="2" fill="#88b8d8"/>' +
+	'<rect x="4" y="5" width="8" height="6" fill="#1860a8"/>' +
+	'<rect x="5" y="4" width="6" height="8" fill="#1860a8"/>' +
+	'<rect x="5" y="7" width="6" height="2" fill="#6ce0ff"/>' +
+	'<rect x="7" y="5" width="2" height="6" fill="#6ce0ff"/>' +
+	'<rect x="7" y="7" width="2" height="2" fill="#ffffff"/>';
 
 // MS-DOS / FreeDOS pixelated retro terminal prompt.
 const DOS_PIXEL_BODY =
@@ -450,28 +565,149 @@ export function getVmOsIconDataUri(
 	let body: string;
 	if (osFamily === 'reactos' || /reactos/.test(hay)) body = REACTOS_PIXEL_BODY;
 	else if (osFamily === 'win11' || /win11|windows\s*11|tiny11/.test(hay)) body = WIN11_PIXEL_BODY;
-	else if (
-		/win101|windows\s*1\.0|win203|win20\b|win2\b|windows\s*2(?!\d)|win31|win30|windows\s*3(?!\d)|winnt31|winnt351?|nt\s*3(?:\.[15])?|windows\s*1(?!\d)/.test(
-			hay,
-		)
-	)
-		body = WIN3X_PIXEL_BODY;
 	else if (osFamily === 'win81' || /win81|tiny81|win8\b|windows\s*8/.test(hay)) body = WIN81_PIXEL_BODY;
 	else if (osFamily === 'win10' || /win10(?!\d)|windows\s*10(?!\d)|tiny10/.test(hay)) body = WIN10_PIXEL_BODY;
 	else if (osFamily === 'win7' || /win7|tiny7|windows\s*7|vista/.test(hay)) body = WIN7_PIXEL_BODY;
 	else if (/winxp|windows\s*xp|sandboxp/.test(hay)) body = WINXP_PIXEL_BODY;
-	else if (
-		osFamily === 'win95' ||
-		osFamily === 'win98' ||
-		osFamily === 'win2k' ||
-		/win95|windows\s*95|win98|windows\s*98|winme|windows\s*me|win2k|windows\s*2000|winnt4|nt\s*4/.test(hay)
-	)
-		body = WIN9X_PIXEL_BODY;
+	else if (/win101|windows\s*1\.0|windows\s*1(?!\d)/.test(hay)) body = WIN101_PIXEL_BODY;
+	else if (/win203|win20\b|win2\b|windows\s*2\.0|windows\s*2(?!\d)/.test(hay)) body = WIN203_PIXEL_BODY;
+	else if (/win30|windows\s*3\.0/.test(hay)) body = WIN30_PIXEL_BODY;
+	else if (/winnt31|nt\s*3\.1/.test(hay)) body = WINNT31_PIXEL_BODY;
+	else if (/winnt35|nt\s*3\.5/.test(hay)) body = WINNT351_PIXEL_BODY;
+	else if (/winnt4|nt\s*4/.test(hay)) body = WINNT4_PIXEL_BODY;
+	else if (/win31|windows\s*3\.1|windows\s*3(?!\d)/.test(hay)) body = WIN31_PIXEL_BODY;
+	else if (/winme|windows\s*me/.test(hay)) body = WINME_PIXEL_BODY;
+	else if (/win98|windows\s*98/.test(hay)) body = WIN98_PIXEL_BODY;
+	else if (osFamily === 'win2k' || /win2k|windows\s*2000/.test(hay)) body = WIN2K_PIXEL_BODY;
+	else if (osFamily === 'win95' || /win95|windows\s*95/.test(hay)) body = WIN9X_PIXEL_BODY;
+	else if (osFamily === 'win98') body = WIN98_PIXEL_BODY;
+	else if (osFamily === 'win31') body = WIN31_PIXEL_BODY;
 	else if (/windows/.test(hay)) body = WIN9X_PIXEL_BODY;
 	else if (/linux|ubuntu|debian|arch|alpine|fedora|dsl|buildroot|kolibri/.test(hay)) body = LINUX_PIXEL_BODY;
 	else if (/dos|freedos|ms-dos/.test(hay)) body = DOS_PIXEL_BODY;
 	else body = GENERIC_VM_PIXEL_BODY;
 	return wrapPixelSvg(body, dimmed);
+}
+
+// Version-dependent crisp icon URL for a VM in Thunar's Devices sidebar and vibeBox.
+export function vmDeviceIconUrl(
+	vm: { id?: string; name?: string; osFamily: VmOsFamily | string; osLabel?: string },
+	dimmed = false,
+): string {
+	return getVmOsIconDataUri(vm.osFamily, vm.osLabel ?? vm.name ?? '', vm.id ?? '', dimmed);
+}
+
+// Canonical Thunar Devices sidebar ordering for the 17 Windows + ReactOS editions (newest to oldest).
+const CANONICAL_VM_DEVICE_ORDER: readonly string[] = [
+	'vibedos-tiny11',
+	'vibedos-tiny10',
+	'vibedos-tiny81',
+	'vibedos-tiny7',
+	'vibedos-winxp',
+	'vibedos-win2k',
+	'vibedos-winnt4',
+	'vibedos-winnt35',
+	'vibedos-winnt31',
+	'vibedos-reactos',
+	'vibedos-winme',
+	'vibedos-win98',
+	'vibedos-win95',
+	'vibedos-win31',
+	'vibedos-win30',
+	'vibedos-win203',
+	'vibedos-win101',
+];
+
+const CANONICAL_VM_ORDER_MAP = new Map<string, number>(
+	CANONICAL_VM_DEVICE_ORDER.map((id, idx) => [id, idx]),
+);
+
+export interface VmDeviceSidebarEntry {
+	vmId: string;
+	name: string;
+	osFamily: VmOsFamily;
+	osLabel: string;
+	iconUrl: string;
+	mountPath: string;
+	mounted: boolean;
+	volumes: MountedVmDisk[];
+	vm?: VmConfig;
+}
+
+// Returns ALL VMs (always including all 17 Windows + ReactOS VMs + any user VMs in vibeBoxStore)
+// for immediate display in Thunar's Devices sidebar, sorted newest-to-oldest with distinct per-edition icons.
+export function listVmDeviceEntries(
+	vms?: readonly VmConfig[],
+	disks?: readonly MountedVmDisk[],
+): VmDeviceSidebarEntry[] {
+	if (!vms && !disks) {
+		registerAllWindowsVmDisks();
+	}
+	const allVms = vms ?? vibeBoxStore.getVms();
+	const allDisks = disks ?? listMountedVmDisks();
+	const byVm = new Map<string, MountedVmDisk[]>();
+	for (const disk of allDisks) {
+		const list = byVm.get(disk.ownerVmId) ?? [];
+		list.push(disk);
+		byVm.set(disk.ownerVmId, list);
+	}
+	const slotOrder = { fda: 0, hda: 1, cdrom: 2 } as const;
+	const entries: VmDeviceSidebarEntry[] = [];
+	const seenIds = new Set<string>();
+
+	const makeEntry = (vm: VmConfig, volumes: MountedVmDisk[]): VmDeviceSidebarEntry => {
+		const sorted = [...volumes].sort(
+			(x, y) =>
+				slotOrder[x.volume.slotKind] - slotOrder[y.volume.slotKind] ||
+				(x.volume.primary ? -1 : y.volume.primary ? 1 : 0) ||
+				(x.volume.partitionIndex ?? -1) - (y.volume.partitionIndex ?? -1),
+		);
+		const primary = sorted.find((v) => v.volume.primary) ?? sorted[0];
+		return {
+			vmId: vm.id,
+			name: cleanVmLabel(vm.name),
+			osFamily: vm.osFamily,
+			osLabel: vm.osLabel,
+			iconUrl: vmDeviceIconUrl(vm, false),
+			mountPath: primary?.mountPath ?? `${VM_MOUNT_ROOT}/${vm.id}`,
+			mounted: Boolean(primary),
+			volumes: sorted,
+			vm,
+		};
+	};
+
+	for (const vm of allVms) {
+		seenIds.add(vm.id);
+		entries.push(makeEntry(vm, byVm.get(vm.id) ?? []));
+	}
+	for (const [vmId, volumes] of byVm) {
+		if (seenIds.has(vmId) || volumes.length === 0) continue;
+		const primary = volumes.find((v) => v.volume.primary) ?? volumes[0]!;
+		entries.push({
+			vmId,
+			name: primary.name,
+			osFamily: primary.osFamily,
+			osLabel: primary.osLabel,
+			iconUrl: vmDeviceIconUrl(
+				{ id: vmId, name: primary.name, osFamily: primary.osFamily, osLabel: primary.osLabel },
+				false,
+			),
+			mountPath: primary.mountPath,
+			mounted: true,
+			volumes,
+		});
+	}
+
+	const storeOrder = new Map(allVms.map((vm, idx) => [vm.id, idx]));
+	entries.sort((a, b) => {
+		const ca = CANONICAL_VM_ORDER_MAP.get(a.vmId);
+		const cb = CANONICAL_VM_ORDER_MAP.get(b.vmId);
+		if (ca !== undefined && cb !== undefined) return ca - cb;
+		if (ca !== undefined) return -1;
+		if (cb !== undefined) return 1;
+		return (storeOrder.get(a.vmId) ?? 1e9) - (storeOrder.get(b.vmId) ?? 1e9);
+	});
+	return entries;
 }
 
 export function inferVmDwmStyle(

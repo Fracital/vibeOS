@@ -1,0 +1,807 @@
+// vibeBox v86 VM Session: integrates the vendored v86 WASM x86 emulator with vibeBox's
+// VmSession interface, Wisp guest networking, snapshot save/restore, and V86HleBridge
+// (direct attachment to v86's WASM linear memory and I/O hooks for host HLE integration).
+
+import { assetUrl } from '../types';
+import { getRelayUrl } from '../relayEndpoints';
+import type { VmConfig, VmStorageSlot } from './model';
+import type { NetworkTelemetry } from './network';
+import {
+	activeVmSessions,
+	type VmSession,
+	type VmSessionCallbacks,
+	type VmSessionStats,
+} from './session';
+
+export const V86_LIB_URL = '/scripts/v86/libv86.js';
+export const V86_WASM_URL = '/scripts/v86/v86.wasm';
+export const V86_BIOS_URL = '/scripts/v86/bios/seabios.bin';
+export const V86_VGA_BIOS_URL = '/scripts/v86/bios/vgabios.bin';
+
+export interface V86DiskSpec {
+	url: string;
+	async?: boolean;
+	size?: number;
+	fixed_chunk_size?: number;
+	use_parts?: boolean;
+}
+
+export interface V86Options {
+	wasm_path: string;
+	memory_size: number;
+	vga_memory_size: number;
+	bios: { url: string };
+	vga_bios: { url: string };
+	boot_order: number;
+	acpi: boolean;
+	fastboot: boolean;
+	disable_speaker: boolean;
+	autostart: boolean;
+	screen_container?: HTMLElement;
+	hda?: V86DiskSpec;
+	cdrom?: V86DiskSpec;
+	fda?: V86DiskSpec;
+	network_relay_url?: string;
+	initial_state?: { buffer: ArrayBuffer } | { url: string };
+}
+
+export interface V86CpuLike {
+	wasm_memory?: WebAssembly.Memory;
+	mem8?: Uint8Array;
+	memory_size?: number;
+	instruction_counter?: number;
+}
+
+export interface V86InternalLike {
+	cpu?: V86CpuLike;
+}
+
+export interface V86InstanceLike {
+	v86?: V86InternalLike;
+	add_listener(event: string, listener: (...args: unknown[]) => void): void;
+	remove_listener?(event: string, listener: (...args: unknown[]) => void): void;
+	run(): void;
+	stop(): Promise<void> | void;
+	restart(): void;
+	destroy(): Promise<void> | void;
+	is_running?(): boolean;
+	save_state(): Promise<ArrayBuffer>;
+	restore_state(state: ArrayBuffer): Promise<void>;
+	keyboard_send_scancodes(codes: number[]): void;
+	keyboard_send_text(text: string): void;
+	keyboard_set_status(enabled: boolean): void;
+	mouse_set_status(enabled: boolean): void;
+	lock_mouse(): void;
+	serial0_send?(data: string): void;
+	speaker_adapter?: { mixer?: { set_volume?: (vol: number) => void } };
+	screen_adapter?: { make_screenshot?: () => HTMLImageElement | null };
+	network_adapter?: { destroy?: () => void };
+	get_instruction_counter?(): number;
+}
+
+export type V86Constructor = new (options: V86Options) => V86InstanceLike;
+
+export interface V86SessionDeps {
+	createV86?: (options: V86Options) => V86InstanceLike;
+}
+
+export interface V86HleCursorState {
+	x: number;
+	y: number;
+	visible: boolean;
+	mouseIntegration: boolean;
+}
+
+export function resolveV86RelayUrl(vm: Pick<VmConfig, 'adapters'>): string | undefined {
+	const adapters = Array.isArray(vm.adapters) ? vm.adapters : [];
+	const active = adapters.find(
+		(a) => a && a.enabled && a.attachment !== 'none' && a.cableConnected !== false,
+	);
+	if (!active) return undefined;
+	const raw = active.relayUrl?.trim();
+	return raw || getRelayUrl();
+}
+
+export function mapStorageSlotToV86(slot?: VmStorageSlot): V86DiskSpec | undefined {
+	if (!slot || slot.source === 'none') return undefined;
+	const rawUrl = slot.url?.trim() || (slot.image?.trim() ? assetUrl(slot.image.trim()) : '');
+	if (!rawUrl) return undefined;
+	const spec: V86DiskSpec = {
+		url: rawUrl,
+		async: slot.async ?? Boolean(slot.useParts || slot.fixedChunkSize),
+	};
+	if (typeof slot.size === 'number' && slot.size > 0) {
+		spec.size = slot.size;
+	}
+	if (typeof slot.fixedChunkSize === 'number' && slot.fixedChunkSize > 0) {
+		spec.fixed_chunk_size = slot.fixedChunkSize;
+	}
+	if (slot.useParts) {
+		spec.use_parts = true;
+	}
+	return spec;
+}
+
+export function computeV86BootOrder(order?: ('fda' | 'cdrom' | 'hda')[]): number {
+	const codeFor = (dev: 'fda' | 'cdrom' | 'hda'): number => {
+		if (dev === 'hda') return 1;
+		if (dev === 'fda') return 2;
+		return 3; // cdrom
+	};
+	const list = Array.isArray(order) && order.length > 0 ? order : (['hda', 'cdrom', 'fda'] as const);
+	let packed = 0;
+	for (let i = 0; i < Math.min(3, list.length); i++) {
+		packed |= (codeFor(list[i]) & 0xF) << ((2 - i) * 4);
+	}
+	return packed || 0x132;
+}
+
+function isV86StateUrl(url?: string): boolean {
+	if (!url) return false;
+	const clean = url.split('?')[0].toLowerCase();
+	return (
+		clean.endsWith('.bin') ||
+		clean.endsWith('.bin.zst') ||
+		clean.endsWith('.v86state') ||
+		clean.endsWith('.state')
+	);
+}
+
+export function buildV86Config(
+	vm: VmConfig,
+	opts?: {
+		screenContainer?: HTMLElement;
+		initialState?: ArrayBuffer | { url: string };
+		relayUrl?: string | null;
+		cold?: boolean;
+	},
+): V86Options {
+	const memMb = Math.max(16, Math.min(2048, Math.round(vm.memoryMb || 128)));
+	const vgaMb = Math.max(2, Math.min(64, Math.round(vm.vgaMemoryMb || 8)));
+	const options: V86Options = {
+		wasm_path: assetUrl(V86_WASM_URL),
+		memory_size: memMb * 1024 * 1024,
+		vga_memory_size: vgaMb * 1024 * 1024,
+		bios: { url: assetUrl(V86_BIOS_URL) },
+		vga_bios: { url: assetUrl(V86_VGA_BIOS_URL) },
+		boot_order: computeV86BootOrder(vm.bootOrder),
+		acpi: vm.acpi !== false,
+		fastboot: Boolean(vm.fastBoot),
+		disable_speaker: !vm.audioEnabled,
+		autostart: true,
+	};
+
+	if (opts?.screenContainer) {
+		options.screen_container = opts.screenContainer;
+	}
+
+	const hda = mapStorageSlotToV86(vm.storage?.hda);
+	const cdrom = mapStorageSlotToV86(vm.storage?.cdrom);
+	const fda = mapStorageSlotToV86(vm.storage?.fda);
+	if (hda) options.hda = hda;
+	if (cdrom) options.cdrom = cdrom;
+	if (fda) options.fda = fda;
+
+	const relay = opts?.relayUrl !== undefined ? (opts.relayUrl || undefined) : resolveV86RelayUrl(vm);
+	if (relay) {
+		options.network_relay_url = relay;
+	}
+
+	if (opts?.initialState instanceof ArrayBuffer) {
+		options.initial_state = { buffer: opts.initialState };
+	} else if (opts?.initialState && 'url' in opts.initialState && opts.initialState.url) {
+		options.initial_state = { url: opts.initialState.url };
+	} else if (!opts?.cold && isV86StateUrl(vm.stateImageUrl)) {
+		options.initial_state = { url: vm.stateImageUrl! };
+	}
+
+	return options;
+}
+
+/**
+ * Direct WASM-memory + host HLE bridge for v86.
+ * Attaches to v86's `cpu.wasm_memory` and `cpu.mem8` linear memory views plus
+ * event hooks so vibeBox HLE features (cursor sync, clipboard bridge, Wisp network
+ * telemetry, and bulk guest RAM operations) run cleanly alongside v86's WASM JIT.
+ */
+export class V86HleBridge {
+	private emulator: V86InstanceLike | null = null;
+	private wasmMemory: WebAssembly.Memory | null = null;
+	private guestMem8: Uint8Array | null = null;
+	private attached = false;
+	private cursor: V86HleCursorState = {
+		x: 0,
+		y: 0,
+		visible: true,
+		mouseIntegration: false,
+	};
+	private clipboardText = '';
+	private readonly net: NetworkTelemetry = {
+		txPackets: 0,
+		rxPackets: 0,
+		txBytes: 0,
+		rxBytes: 0,
+	};
+	private readonly boundListeners: Array<{ event: string; fn: (...args: unknown[]) => void }> = [];
+
+	attach(emulator: V86InstanceLike): boolean {
+		this.detach();
+		this.emulator = emulator;
+		this.refreshMemoryViews();
+		this.attached = true;
+
+		const add = (event: string, fn: (...args: unknown[]) => void): void => {
+			emulator.add_listener(event, fn);
+			this.boundListeners.push({ event, fn });
+		};
+
+		add('emulator-loaded', () => {
+			this.refreshMemoryViews();
+		});
+		add('emulator-ready', () => {
+			this.refreshMemoryViews();
+		});
+		add('mouse-enable', (enabled: unknown) => {
+			this.cursor.mouseIntegration = Boolean(enabled);
+		});
+		add('net0-send', (data: unknown) => {
+			const len = data instanceof Uint8Array ? data.byteLength : 0;
+			this.net.txPackets++;
+			this.net.txBytes += len;
+		});
+		add('eth-receive-end', (args: unknown) => {
+			const len = Array.isArray(args) && typeof args[0] === 'number' ? args[0] : 0;
+			this.net.rxPackets++;
+			this.net.rxBytes += len;
+		});
+
+		return this.guestMem8 !== null;
+	}
+
+	refreshMemoryViews(): void {
+		const cpu = this.emulator?.v86?.cpu;
+		if (!cpu) {
+			this.wasmMemory = null;
+			this.guestMem8 = null;
+			return;
+		}
+		this.wasmMemory = cpu.wasm_memory ?? null;
+		if (cpu.mem8 instanceof Uint8Array) {
+			this.guestMem8 = cpu.mem8;
+		} else if (this.wasmMemory) {
+			const size = typeof cpu.memory_size === 'number' && cpu.memory_size > 0
+				? Math.min(cpu.memory_size, this.wasmMemory.buffer.byteLength)
+				: this.wasmMemory.buffer.byteLength;
+			this.guestMem8 = new Uint8Array(this.wasmMemory.buffer, 0, size);
+		} else {
+			this.guestMem8 = null;
+		}
+	}
+
+	isAttached(): boolean {
+		return this.attached;
+	}
+
+	getWasmMemory(): WebAssembly.Memory | null {
+		if (!this.wasmMemory && this.emulator) this.refreshMemoryViews();
+		return this.wasmMemory;
+	}
+
+	getGuestRamView(): Uint8Array | null {
+		if (this.emulator && (!this.guestMem8 || this.guestMem8.buffer.byteLength === 0)) {
+			this.refreshMemoryViews();
+		}
+		return this.guestMem8;
+	}
+
+	readGuestBytes(physAddr: number, length: number): Uint8Array | null {
+		const ram = this.getGuestRamView();
+		if (!ram || physAddr < 0 || length < 0 || physAddr + length > ram.byteLength) return null;
+		return ram.slice(physAddr, physAddr + length);
+	}
+
+	writeGuestBytes(physAddr: number, data: Uint8Array): boolean {
+		const ram = this.getGuestRamView();
+		if (!ram || physAddr < 0 || physAddr + data.byteLength > ram.byteLength) return false;
+		ram.set(data, physAddr);
+		return true;
+	}
+
+	copyGuestMemory(dstPhys: number, srcPhys: number, length: number): boolean {
+		const ram = this.getGuestRamView();
+		if (
+			!ram ||
+			length < 0 ||
+			dstPhys < 0 ||
+			srcPhys < 0 ||
+			dstPhys + length > ram.byteLength ||
+			srcPhys + length > ram.byteLength
+		) {
+			return false;
+		}
+		ram.copyWithin(dstPhys, srcPhys, srcPhys + length);
+		return true;
+	}
+
+	fillGuestMemory(dstPhys: number, value: number, length: number): boolean {
+		const ram = this.getGuestRamView();
+		if (!ram || length < 0 || dstPhys < 0 || dstPhys + length > ram.byteLength) return false;
+		ram.fill(value & 0xFF, dstPhys, dstPhys + length);
+		return true;
+	}
+
+	updateCursorPosition(x: number, y: number, visible = true): void {
+		this.cursor.x = Math.round(x);
+		this.cursor.y = Math.round(y);
+		this.cursor.visible = visible;
+	}
+
+	getCursorState(): V86HleCursorState {
+		return { ...this.cursor };
+	}
+
+	syncHostClipboard(text: string): void {
+		this.clipboardText = String(text);
+	}
+
+	getLastClipboardText(): string {
+		return this.clipboardText;
+	}
+
+	getNetworkStats(): NetworkTelemetry {
+		return { ...this.net };
+	}
+
+	detach(): void {
+		if (this.emulator && typeof this.emulator.remove_listener === 'function') {
+			for (const { event, fn } of this.boundListeners) {
+				try {
+					this.emulator.remove_listener(event, fn);
+				} catch {
+					// ignore listener cleanup errors
+				}
+			}
+		}
+		this.boundListeners.length = 0;
+		this.emulator = null;
+		this.wasmMemory = null;
+		this.guestMem8 = null;
+		this.attached = false;
+	}
+}
+
+let v86ScriptPromise: Promise<V86Constructor> | null = null;
+
+async function loadV86Constructor(): Promise<V86Constructor> {
+	const g = globalThis as unknown as { V86?: V86Constructor; V86Starter?: V86Constructor };
+	if (typeof g.V86 === 'function') return g.V86;
+	if (typeof g.V86Starter === 'function') return g.V86Starter;
+	if (v86ScriptPromise) return v86ScriptPromise;
+	if (typeof document === 'undefined') {
+		throw new Error('v86 script loader requires a browser DOM or injected createV86');
+	}
+	v86ScriptPromise = new Promise<V86Constructor>((resolve, reject) => {
+		const script = document.createElement('script');
+		script.src = assetUrl(V86_LIB_URL);
+		script.async = true;
+		script.onload = () => {
+			const ctor = g.V86 ?? g.V86Starter;
+			if (typeof ctor === 'function') {
+				resolve(ctor);
+			} else {
+				v86ScriptPromise = null;
+				reject(new Error('libv86.js loaded without exposing window.V86'));
+			}
+		};
+		script.onerror = () => {
+			v86ScriptPromise = null;
+			reject(new Error(`Failed to load ${V86_LIB_URL}`));
+		};
+		document.head.appendChild(script);
+	});
+	return v86ScriptPromise;
+}
+
+export class V86Session implements VmSession {
+	readonly vmId: string;
+	readonly config: VmConfig;
+	readonly engine = 'vibedos' as const;
+
+	private readonly deps: V86SessionDeps;
+	private readonly hleBridge = new V86HleBridge();
+	private emulator: V86InstanceLike | null = null;
+	private callbacks: VmSessionCallbacks = {};
+	private screenRoot: HTMLElement | null = null;
+	private screenEl: HTMLElement | null = null;
+	private canvasEl: HTMLCanvasElement | null = null;
+	private running = false;
+	private paused = false;
+	private startedAt: number | null = null;
+	private audioMuted = false;
+	private cableConnected = true;
+	private pointerLocked = false;
+	private nativeWidth = 720;
+	private nativeHeight = 400;
+	private isGraphical = false;
+	private diskReads = 0;
+	private diskWrites = 0;
+	private onPointerLockListener: (() => void) | null = null;
+
+	constructor(config: VmConfig, deps: V86SessionDeps = {}) {
+		this.config = config;
+		this.vmId = config.id;
+		this.deps = deps;
+		this.audioMuted = !config.audioEnabled;
+		this.cableConnected = Boolean(resolveV86RelayUrl(config));
+	}
+
+	getActiveEngine(): 'v86' {
+		return 'v86';
+	}
+
+	getHleBridge(): V86HleBridge {
+		return this.hleBridge;
+	}
+
+	async start(
+		screenContainer: HTMLElement,
+		callbacks: VmSessionCallbacks = {},
+		options?: { cold?: boolean; initialState?: ArrayBuffer },
+	): Promise<void> {
+		if (this.emulator) {
+			await this.destroy();
+		}
+		this.callbacks = callbacks;
+		this.screenRoot = screenContainer;
+
+		// Build v86's expected child structure (text <div> + graphical <canvas>).
+		let v86Container = screenContainer;
+		if (typeof document !== 'undefined' && typeof screenContainer.appendChild === 'function') {
+			screenContainer.innerHTML = '';
+			const host = document.createElement('div');
+			host.className = 'vb-v86-screen';
+			host.style.width = '100%';
+			host.style.height = '100%';
+			host.style.position = 'relative';
+			host.style.display = 'flex';
+			host.style.alignItems = 'center';
+			host.style.justifyContent = 'center';
+			const textDiv = document.createElement('div');
+			textDiv.style.whiteSpace = 'pre';
+			textDiv.style.font = '14px monospace';
+			textDiv.style.lineHeight = '14px';
+			const canvas = document.createElement('canvas');
+			canvas.style.display = 'none';
+			host.appendChild(textDiv);
+			host.appendChild(canvas);
+			screenContainer.appendChild(host);
+			v86Container = host;
+			this.screenEl = host;
+			this.canvasEl = canvas;
+		}
+
+		callbacks.onProgress?.('Loading v86 WASM engine...', 0.2);
+
+		const v86Options = buildV86Config(this.config, {
+			screenContainer: v86Container,
+			cold: options?.cold,
+			initialState: options?.initialState,
+			relayUrl: this.cableConnected ? resolveV86RelayUrl(this.config) : null,
+		});
+
+		let emu: V86InstanceLike;
+		if (this.deps.createV86) {
+			emu = this.deps.createV86(v86Options);
+		} else {
+			const V86Ctor = await loadV86Constructor();
+			emu = new V86Ctor(v86Options);
+		}
+
+		this.emulator = emu;
+		this.running = true;
+		this.paused = false;
+		this.startedAt = Date.now();
+		activeVmSessions.set(this.vmId, this);
+
+		this.hleBridge.attach(emu);
+
+		emu.add_listener('emulator-ready', () => {
+			this.hleBridge.refreshMemoryViews();
+			callbacks.onProgress?.('v86 ready', 1);
+			callbacks.onReady?.();
+		});
+		emu.add_listener('screen-set-size-graphical', (dims: unknown) => {
+			if (Array.isArray(dims) && typeof dims[0] === 'number' && typeof dims[1] === 'number') {
+				this.nativeWidth = Math.max(1, dims[0]);
+				this.nativeHeight = Math.max(1, dims[1]);
+				this.isGraphical = true;
+				callbacks.onScreenSize?.(this.nativeWidth, this.nativeHeight, true);
+			}
+		});
+		emu.add_listener('screen-set-size-text', (dims: unknown) => {
+			if (Array.isArray(dims) && typeof dims[0] === 'number' && typeof dims[1] === 'number') {
+				this.nativeWidth = Math.max(1, dims[0] * 9);
+				this.nativeHeight = Math.max(1, dims[1] * 16);
+				this.isGraphical = false;
+				callbacks.onScreenSize?.(this.nativeWidth, this.nativeHeight, false);
+			}
+		});
+		emu.add_listener('serial0-output-byte', (byte: unknown) => {
+			if (typeof byte === 'number') {
+				callbacks.onSerialChar?.(0, byte & 0xFF);
+			}
+		});
+		emu.add_listener('mouse-enable', (enabled: unknown) => {
+			callbacks.onMouseIntegration?.(Boolean(enabled));
+		});
+		emu.add_listener('ide-read-start', () => {
+			this.diskReads++;
+			callbacks.onDiskActivity?.('hd', 'read');
+		});
+		emu.add_listener('ide-write-end', () => {
+			this.diskWrites++;
+			callbacks.onDiskActivity?.('hd', 'write');
+		});
+		emu.add_listener('net0-send', () => {
+			callbacks.onNetActivity?.('tx');
+		});
+		emu.add_listener('eth-receive-end', () => {
+			callbacks.onNetActivity?.('rx');
+		});
+
+		if (typeof document !== 'undefined') {
+			this.onPointerLockListener = () => {
+				const locked =
+					document.pointerLockElement !== null &&
+					(document.pointerLockElement === this.canvasEl ||
+						document.pointerLockElement === this.screenEl ||
+						document.pointerLockElement === this.screenRoot);
+				if (locked !== this.pointerLocked) {
+					this.pointerLocked = locked;
+					this.callbacks.onPointerLockChange?.(locked);
+				}
+			};
+			document.addEventListener('pointerlockchange', this.onPointerLockListener);
+		}
+	}
+
+	async stop(): Promise<void> {
+		if (!this.emulator) return;
+		this.running = false;
+		this.paused = false;
+		await this.emulator.stop();
+		this.callbacks.onStopped?.();
+	}
+
+	async pause(): Promise<void> {
+		if (!this.emulator || this.paused) return;
+		this.paused = true;
+		await this.emulator.stop();
+	}
+
+	resume(): void {
+		if (!this.emulator) return;
+		this.paused = false;
+		this.running = true;
+		this.emulator.run();
+	}
+
+	reset(): void {
+		this.emulator?.restart();
+	}
+
+	restart(): void {
+		this.emulator?.restart();
+	}
+
+	acpiShutdown(): void {
+		// Send ACPI power-button scancode sequence or cleanly stop if unavailable.
+		void this.stop();
+	}
+
+	focus(): void {
+		this.canvasEl?.focus?.();
+	}
+
+	async sendCtrlAltDel(): Promise<void> {
+		// Left Ctrl (0x1D) + Left Alt (0x38) + Delete (0xE0 0x53) down, then break codes.
+		await this.sendScancodes([0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D]);
+	}
+
+	async sendCtrlAltBackspace(): Promise<void> {
+		await this.sendScancodes([0x1D, 0x38, 0x0E, 0x8E, 0xB8, 0x9D]);
+	}
+
+	async sendScancodes(codes: number[]): Promise<void> {
+		if (!this.emulator || codes.length === 0) return;
+		this.emulator.keyboard_send_scancodes(codes);
+	}
+
+	async sendText(text: string): Promise<void> {
+		if (!this.emulator || !text) return;
+		this.emulator.keyboard_send_text(text);
+	}
+
+	sendSerial(data: string): void {
+		if (!this.emulator || !data) return;
+		this.emulator.serial0_send?.(data);
+	}
+
+	getInstructionCounter(): number {
+		if (typeof this.emulator?.get_instruction_counter === 'function') {
+			return this.emulator.get_instruction_counter();
+		}
+		return this.emulator?.v86?.cpu?.instruction_counter ?? 0;
+	}
+
+	setKeyboardEnabled(enabled: boolean): void {
+		this.emulator?.keyboard_set_status(enabled);
+	}
+
+	setMouseEnabled(enabled: boolean): void {
+		this.emulator?.mouse_set_status(enabled);
+	}
+
+	setMouseIntegration(enabled: boolean): void {
+		this.emulator?.mouse_set_status(enabled);
+	}
+
+	lockMouse(): void {
+		this.emulator?.lock_mouse();
+	}
+
+	unlockMouse(): void {
+		if (typeof document !== 'undefined' && document.pointerLockElement) {
+			try {
+				document.exitPointerLock?.();
+			} catch {
+				// ignore pointer lock release errors
+			}
+		}
+	}
+
+	isPointerLocked(): boolean {
+		return this.pointerLocked;
+	}
+
+	setAudioMuted(muted: boolean): void {
+		this.audioMuted = muted;
+		this.emulator?.speaker_adapter?.mixer?.set_volume?.(muted ? 0 : 1);
+	}
+
+	setCableConnected(connected: boolean): void {
+		this.cableConnected = connected;
+		if (!connected) {
+			this.emulator?.network_adapter?.destroy?.();
+		}
+	}
+
+	setFocused(focused: boolean): void {
+		this.emulator?.keyboard_set_status(focused);
+	}
+
+	setVisible(_visible: boolean): void {
+		// v86 renders directly to its attached DOM canvas; visibility is controlled by container CSS.
+	}
+
+	setScale(mode: 'fit' | 'fill' | 'fixed', scale = 1): void {
+		if (!this.canvasEl) return;
+		if (mode === 'fill') {
+			this.canvasEl.style.width = '100%';
+			this.canvasEl.style.height = '100%';
+			this.canvasEl.style.objectFit = 'fill';
+		} else if (mode === 'fixed') {
+			this.canvasEl.style.width = `${Math.round(this.nativeWidth * scale)}px`;
+			this.canvasEl.style.height = `${Math.round(this.nativeHeight * scale)}px`;
+			this.canvasEl.style.objectFit = 'contain';
+		} else {
+			this.canvasEl.style.width = '100%';
+			this.canvasEl.style.height = '100%';
+			this.canvasEl.style.objectFit = 'contain';
+		}
+	}
+
+	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {
+		return {
+			width: this.nativeWidth,
+			height: this.nativeHeight,
+			isGraphical: this.isGraphical,
+		};
+	}
+
+	getInstance(): unknown {
+		return this.emulator;
+	}
+
+	isRunning(): boolean {
+		return this.running;
+	}
+
+	isPaused(): boolean {
+		return this.paused;
+	}
+
+	isAudioMuted(): boolean {
+		return this.audioMuted;
+	}
+
+	isCableConnected(): boolean {
+		return this.cableConnected;
+	}
+
+	isRemote(): boolean {
+		return false;
+	}
+
+	capturePreview(): string | null {
+		return this.captureScreenshot();
+	}
+
+	captureScreenshot(): string | null {
+		if (!this.canvasEl || this.canvasEl.width === 0 || this.canvasEl.height === 0) {
+			return null;
+		}
+		try {
+			return this.canvasEl.toDataURL('image/png');
+		} catch {
+			return null;
+		}
+	}
+
+	async saveState(): Promise<ArrayBuffer> {
+		if (!this.emulator) {
+			throw new Error('v86 session is not started');
+		}
+		return await this.emulator.save_state();
+	}
+
+	async restoreState(buf: ArrayBuffer): Promise<void> {
+		if (!this.emulator) {
+			throw new Error('v86 session is not started');
+		}
+		await this.emulator.restore_state(buf);
+		this.hleBridge.refreshMemoryViews();
+	}
+
+	getStats(): VmSessionStats {
+		return {
+			running: this.running,
+			paused: this.paused,
+			startedAt: this.startedAt,
+			uptimeMs: this.startedAt !== null ? Math.max(0, Date.now() - this.startedAt) : 0,
+			memoryMb: this.config.memoryMb,
+			cpuCount: 1,
+			engine: this.engine,
+			net: this.hleBridge.getNetworkStats(),
+			diskReads: this.diskReads,
+			diskWrites: this.diskWrites,
+		};
+	}
+
+	async destroy(): Promise<void> {
+		if (this.onPointerLockListener && typeof document !== 'undefined') {
+			document.removeEventListener('pointerlockchange', this.onPointerLockListener);
+			this.onPointerLockListener = null;
+		}
+		this.hleBridge.detach();
+		const emu = this.emulator;
+		this.emulator = null;
+		this.running = false;
+		this.paused = false;
+		activeVmSessions.delete(this.vmId);
+		if (emu) {
+			try {
+				await emu.destroy();
+			} catch {
+				// ignore teardown errors
+			}
+		}
+		if (this.screenEl && this.screenEl.parentElement) {
+			this.screenEl.parentElement.removeChild(this.screenEl);
+		}
+		this.screenEl = null;
+		this.canvasEl = null;
+		this.screenRoot = null;
+		this.callbacks.onKilled?.();
+	}
+}

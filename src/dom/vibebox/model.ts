@@ -6,34 +6,53 @@ export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted'
 
 export type VmEngine = 'vibedos';
 
-// Rust (vibeDOS RS, vibe-dev on vibe-cpu built to public/vibedos-wasm/, or vibeDOS Native)
-// is unconditionally the primary/default engine. Legacy 'ts' is retained in the type only
-// for migration compatibility while src/dos/ is decommissioned.
-export type VibeDosEngine = 'ts' | 'rust';
+export type VibeBoxEngine = 'ts' | 'v86' | 'rust' | 'native';
+export type SwitchableNativeEngine = VibeBoxEngine;
+export type VibeDosEngine = VibeBoxEngine;
+
+export function isVibeDosEngine(value: unknown): value is VibeDosEngine {
+	return value === 'ts' || value === 'v86' || value === 'rust' || value === 'native';
+}
 
 export function isVibeNativeHost(): boolean {
 	return typeof (globalThis as { __vibeNativeLaunchXfceApp?: unknown }).__vibeNativeLaunchXfceApp === 'function';
 }
 
 export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
-	ts: 'vibeDOS Native',
-	rust: 'vibeDOS Native',
+	ts: 'vibeDOS WASM JIT',
+	v86: 'v86',
+	rust: 'vibeDOS Rust',
+	native: 'vibeDOS Native',
 };
 
 export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
 	ts: '',
+	v86: '',
 	rust: '',
+	native: '',
 };
 
-export function vibeDosEngineOf(_vm?: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEngine {
-	return 'rust';
+export function vibeDosEngineOf(vm?: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEngine {
+	if (isVibeDosEngine(vm?.vibeDosEngine)) return vm.vibeDosEngine;
+	return isVibeNativeHost() ? 'native' : 'ts';
 }
 
-export function vibeDosDisplayEngineInfo(): { badge: string; label: string; runtimeDesc: string } {
+export function vibeDosDisplayEngineInfo(
+	vm?: Pick<VmConfig, 'vibeDosEngine'>
+): { badge: string; label: string; runtimeDesc: string } {
+	const eng = vibeDosEngineOf(vm);
+	const runtimeDesc =
+		eng === 'v86'
+			? 'v86 WASM JIT + HLE'
+			: eng === 'ts'
+				? 'vibeDOS WASM JIT'
+				: eng === 'rust'
+					? 'vibe-win / vibe-cpu'
+					: 'vibeDOS Native';
 	return {
 		badge: '',
-		label: 'vibeDOS Native',
-		runtimeDesc: 'vibe-win / vibe-cpu',
+		label: VIBEDOS_ENGINE_LABELS[eng],
+		runtimeDesc,
 	};
 }
 
@@ -1661,9 +1680,9 @@ export class VibeBoxStore {
 		copy.unrestrictedResources = copy.unrestrictedResources ?? true;
 		copy.cpuCount = Math.max(1, Math.min(VIBEDOS_MAX_CPUS, Math.floor(copy.cpuCount ?? 2)));
 		copy.memoryMb = Math.max(4, Math.min(VIBEDOS_MAX_MEMORY_MB, Math.round(copy.memoryMb || 128)));
-		// Rust (vibeDOS RS / vibeDOS Native) is unconditionally the default engine;
-		// clear any legacy persisted 'ts' override during normalization.
-		delete copy.vibeDosEngine;
+		if (copy.vibeDosEngine !== undefined && !isVibeDosEngine(copy.vibeDosEngine)) {
+			delete copy.vibeDosEngine;
+		}
 		delete (copy as { unkernelDistro?: unknown }).unkernelDistro;
 		while (copy.adapters.length < 4) {
 			const idx = copy.adapters.length;

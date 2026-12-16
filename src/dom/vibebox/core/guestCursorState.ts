@@ -770,7 +770,16 @@ export function win16CursorShapeAt(ram: Uint8Array, cpu: Win16CpuLike, handle: n
 	const wb = rd16(ram, p + 8);
 	if (cx < 8 || cx > 64 || cy < 8 || cy > 64 || hx >= cx || hy >= cy) return -1;
 	if (wb < cx / 8 || wb > cx / 8 + 2 || ram[p + 10] !== 1 || ram[p + 11] !== 1) return -1;
-	if (p + 12 + wb * cy * 2 > ram.length) return -1;
+	const totalLen = 12 + wb * cy * 2;
+	if (p + totalLen > ram.length) return -1;
+	// With paging enabled (Win 3.1 386 Enhanced Mode), ensure a CURSORSHAPE that straddles
+	// a 4 KiB page boundary maps to physically contiguous RAM so blanking never touches an
+	// unrelated physical page.
+	if ((cpu.mmu.cr0 & 0x80000000) !== 0 && (base & 0xfff) + totalLen > 0x1000) {
+		const nextLin = ((base & ~0xfff) + 0x1000) >>> 0;
+		const nextP = linearToPhysical(ram, cpu, nextLin);
+		if (nextP !== ((p & ~0xfff) + 0x1000)) return -1;
+	}
 	return p;
 }
 
