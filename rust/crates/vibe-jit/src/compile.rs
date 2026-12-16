@@ -58,15 +58,18 @@ const XM: u8 = 19;
 const CR0_PE: u64 = 1 << 0;
 const CR0_EM: u64 = 1 << 2;
 const CR0_TS: u64 = 1 << 3;
+const CR4_PVI: u64 = 1 << 1;
 const CR4_TSD: u64 = 1 << 2;
 const CR4_OSFXSR: u64 = 1 << 9;
 const CR4_OSXMMEXCPT: u64 = 1 << 10;
 const CR4_FSGSBASE: u64 = 1 << 16;
 const CR4_OSXSAVE: u64 = 1 << 18;
-
-/// EFLAGS bits POPF may change at CPL 3 with IOPL 0.
-const POPF_MASK16: u64 = 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0080 | 0x0100 | 0x0400 | 0x0800 | 0x4000;
-const POPF_MASK32: u64 = POPF_MASK16 | 0x4_0000 | 0x20_0000;
+const FLAG_TF: u64 = 0x0100;
+const FLAG_IF: u64 = 0x0200;
+const FLAG_RF: u64 = 0x1_0000;
+const FLAG_VM: u64 = 0x2_0000;
+const FLAG_VIF: u64 = 1 << 19;
+const FLAG_VIP: u64 = 1 << 20;
 
 pub(crate) struct Insn {
 	pub ins: Instruction,
@@ -208,6 +211,18 @@ fn sse_xmm_rm_ok(ins: &Instruction) -> bool {
 		&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
 }
 
+fn is_vec_reg(r: Register) -> bool {
+	r.is_xmm() || r.is_ymm()
+}
+
+fn is_wide_vex(ins: &Instruction) -> bool {
+	(0..ins.op_count()).any(|i| match ins.op_kind(i) {
+		OpKind::Register => ins.op_register(i).is_ymm(),
+		OpKind::Memory => ins.memory_size().size() == 32,
+		_ => false,
+	})
+}
+
 fn vex_128_ok(ins: &Instruction) -> bool {
 	ins.encoding() == EncodingKind::VEX
 		&& (0..ins.op_count()).all(|i| match ins.op_kind(i) {
@@ -217,14 +232,31 @@ fn vex_128_ok(ins: &Instruction) -> bool {
 		})
 }
 
-fn vex_3op_xmm_ok(ins: &Instruction) -> bool {
-	vex_128_ok(ins)
+fn vex_ok(ins: &Instruction) -> bool {
+	ins.encoding() == EncodingKind::VEX
+		&& (0..ins.op_count()).all(|i| match ins.op_kind(i) {
+			OpKind::Register => !ins.op_register(i).is_zmm(),
+			OpKind::Memory => ins.memory_size().size() <= 32,
+			_ => true,
+		})
+}
+
+fn vex_3op_vec_ok(ins: &Instruction) -> bool {
+	vex_ok(ins)
 		&& ins.op_count() == 3
 		&& ins.op0_kind() == OpKind::Register
-		&& ins.op0_register().is_xmm()
+		&& is_vec_reg(ins.op0_register())
 		&& ins.op1_kind() == OpKind::Register
-		&& ins.op1_register().is_xmm()
-		&& (ins.op2_kind() == OpKind::Memory || (ins.op2_kind() == OpKind::Register && ins.op2_register().is_xmm()))
+		&& is_vec_reg(ins.op1_register())
+		&& (ins.op2_kind() == OpKind::Memory || (ins.op2_kind() == OpKind::Register && is_vec_reg(ins.op2_register())))
+}
+
+fn vex_2op_vec_ok(ins: &Instruction) -> bool {
+	vex_ok(ins)
+		&& ins.op_count() == 2
+		&& ins.op0_kind() == OpKind::Register
+		&& is_vec_reg(ins.op0_register())
+		&& (ins.op1_kind() == OpKind::Memory || (ins.op1_kind() == OpKind::Register && is_vec_reg(ins.op1_register())))
 }
 
 fn is_near_rel(ins: &Instruction) -> bool {
@@ -242,11 +274,11 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 	match ins.mnemonic() {
 		// MOV r/m,Sreg reads a selector; MOV Sreg,r/m (a segment load) stays interpreted
 		Mov if ins.op_count() == 2 && ins.op1_kind() == OpKind::Register && ins.op1_register().is_segment_register() => is_gpr_op(ins, 0),
-		// MOV r, CR0/CR4/CR8 and MOV CR8, r (KeGetCurrentIrql / KeRaiseIrql / KeLowerIrql)
+		// MOV r, CR0/CR2/CR3/CR4/CR8 and MOV CR8, r (KeGetCurrentIrql / KeRaiseIrql / KeLowerIrql)
 		Mov if ins.op_count() == 2
 			&& ins.op0_kind() == OpKind::Register
 			&& ins.op1_kind() == OpKind::Register
-			&& matches!(ins.op1_register(), Register::CR0 | Register::CR4 | Register::CR8)
+			&& matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8)
 			&& ins.op0_register().is_gpr() => true,
 		Mov if ins.op_count() == 2
 			&& ins.op0_kind() == OpKind::Register
@@ -256,11 +288,12 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Imul | Mul
 		| Div | Idiv => gpr_ops(ins),
 		Bswap => ins.op_register(0).size() >= 4,
-		Cbw | Cwde | Cdqe | Cwd | Cdq | Cqo | Clc | Stc | Cmc | Cld | Std | Lahf | Sahf => true,
+		Cbw | Cwde | Cdqe | Cwd | Cdq | Cqo | Clc | Stc | Cmc | Cld | Std | Lahf | Sahf | Cli | Sti => true,
 		Cmova | Cmovae | Cmovb | Cmovbe | Cmove | Cmovne | Cmovg | Cmovge | Cmovl | Cmovle | Cmovo | Cmovno | Cmovp | Cmovnp | Cmovs
 		| Cmovns => true,
 		Seta | Setae | Setb | Setbe | Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets | Setns => true,
-		Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Reservednop => true,
+		Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Prefetchnta
+		| Prefetcht0 | Prefetcht1 | Prefetcht2 | Clflush | Clflushopt | Reservednop => true,
 		// F3 REX.B 90 runs as XCHG r8, rAX on the CPU
 		Pause => rex & 1 == 0,
 		Rol | Ror | Shl | Sal | Shr | Sar => {
@@ -281,10 +314,17 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Cmpxchg8b | Cmpxchg16b => true,
 		Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => gpr_ops(ins),
 		Swapgs | Rdtsc | Rdtscp | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr | Comiss | Comisd | Ucomiss | Ucomisd => true,
-		Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Xorps | Xorpd | Orps | Orpd | Andps | Andpd | Andnps | Andnpd => {
+		Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Movntps | Movntpd | Movntdq | Movntdqa | Lddqu
+		| Xorps | Xorpd | Orps | Orpd | Andps | Andpd | Andnps | Andnpd => {
 			ins.op_count() == 2
 				&& (ins.op0_kind() == OpKind::Memory || ins.op0_register().is_xmm())
 				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+		}
+		Movnti => {
+			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Memory
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_gpr()
 		}
 		Movss => sse_scalar_mov_ok(ins),
 		Movsd if !ins.code().is_string_instruction() => sse_scalar_mov_ok(ins),
@@ -304,28 +344,46 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
 		}
 		Pxor | Por | Pand | Pandn
-		| Pcmpeqb | Pcmpeqw | Pcmpeqd
-		| Pcmpgtb | Pcmpgtw | Pcmpgtd
+		| Pcmpeqb | Pcmpeqw | Pcmpeqd | Pcmpeqq
+		| Pcmpgtb | Pcmpgtw | Pcmpgtd | Pcmpgtq
 		| Paddb | Paddw | Paddd | Paddq
 		| Psubb | Psubw | Psubd | Psubq
 		| Paddusb | Paddusw | Paddsb | Paddsw
 		| Psubusb | Psubusw | Psubsb | Psubsw
-		| Pmullw | Pmulld
-		| Pavgb | Pavgw | Pminub | Pmaxub | Pminsw | Pmaxsw | Pminsd | Pmaxsd
+		| Pmullw | Pmulld | Pmulhw | Pmulhuw | Pmulhrsw | Pmuludq | Pmuldq | Pmaddwd | Pmaddubsw
+		| Pavgb | Pavgw | Psadbw
+		| Pminub | Pmaxub | Pminuw | Pmaxuw | Pminud | Pmaxud
+		| Pminsb | Pmaxsb | Pminsw | Pmaxsw | Pminsd | Pmaxsd
+		| Pabsb | Pabsw | Pabsd
 		| Pshufb | Packuswb | Packsswb | Packssdw | Packusdw
-		| Pmovzxbw | Pmovzxbd | Pmovzxwd | Pmovsxbw | Pmovsxwd
+		| Pmovzxbw | Pmovzxbd | Pmovzxbq | Pmovzxwd | Pmovzxwq | Pmovzxdq
+		| Pmovsxbw | Pmovsxbd | Pmovsxbq | Pmovsxwd | Pmovsxwq | Pmovsxdq
 		| Punpcklbw | Punpcklwd | Punpckldq | Punpcklqdq
 		| Punpckhbw | Punpckhwd | Punpckhdq | Punpckhqdq
 		| Unpcklps | Unpckhps | Unpcklpd | Unpckhpd
-		| Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvttps2dq | Cvttpd2dq
-		| Addps | Subps | Mulps | Divps
-		| Addpd | Subpd | Mulpd | Divpd => sse_xmm_rm_ok(ins),
-		Pshufd | Pshufhw | Pshuflw | Shufps | Shufpd => {
+		| Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvtps2dq | Cvtpd2dq | Cvttps2dq | Cvttpd2dq
+		| Sqrtps | Sqrtpd | Addps | Subps | Mulps | Divps
+		| Addpd | Subpd | Mulpd | Divpd
+		| Pblendvb | Blendvps | Blendvpd | Ptest => sse_xmm_rm_ok(ins),
+		Pshufd | Pshufhw | Pshuflw | Shufps | Shufpd | Palignr | Pblendw | Blendps | Blendpd | Cmpps | Cmpss | Cmppd => {
 			ins.op_count() == 3
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op0_register().is_xmm()
 				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
 				&& ins.op2_kind() == OpKind::Immediate8
+		}
+		Cmpsd if !ins.code().is_string_instruction() => {
+			ins.op_count() == 3
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+				&& ins.op2_kind() == OpKind::Immediate8
+		}
+		Pslldq | Psrldq => {
+			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& ins.op1_kind() == OpKind::Immediate8
 		}
 		Pmovmskb | Movmskps | Movmskpd => {
 			ins.op_count() == 2
@@ -346,26 +404,26 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 				&& ((ins.op0_kind() == OpKind::Register && ins.op0_register().is_xmm() && ins.op1_kind() == OpKind::Memory)
 					|| (ins.op0_kind() == OpKind::Memory && ins.op1_kind() == OpKind::Register && ins.op1_register().is_xmm()))
 		}
-		Pinsrw | Pinsrd => {
+		Pinsrb | Pinsrw | Pinsrd | Pinsrq => {
 			ins.op_count() == 3
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op0_register().is_xmm()
 				&& (ins.op1_kind() == OpKind::Memory || (ins.op1_kind() == OpKind::Register && ins.op1_register().is_gpr()))
 				&& ins.op2_kind() == OpKind::Immediate8
 		}
-		Pextrw | Pextrd => {
+		Pextrb | Pextrw | Pextrd | Pextrq => {
 			ins.op_count() == 3
 				&& (ins.op0_kind() == OpKind::Memory || (ins.op0_kind() == OpKind::Register && ins.op0_register().is_gpr()))
 				&& ins.op1_kind() == OpKind::Register
 				&& ins.op1_register().is_xmm()
 				&& ins.op2_kind() == OpKind::Immediate8
 		}
-		Vzeroupper => ins.encoding() == EncodingKind::VEX && ins.op_count() == 0,
-		Vmovups | Vmovupd | Vmovaps | Vmovapd | Vmovdqu | Vmovdqa => {
-			vex_128_ok(ins)
+		Vzeroupper | Vzeroall => ins.encoding() == EncodingKind::VEX && ins.op_count() == 0,
+		Vmovups | Vmovupd | Vmovaps | Vmovapd | Vmovdqu | Vmovdqa | Vlddqu | Vmovntps | Vmovntpd | Vmovntdq | Vmovntdqa => {
+			vex_ok(ins)
 				&& ins.op_count() == 2
-				&& (ins.op0_kind() == OpKind::Memory || ins.op0_register().is_xmm())
-				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+				&& (ins.op0_kind() == OpKind::Memory || is_vec_reg(ins.op0_register()))
+				&& (ins.op1_kind() == OpKind::Memory || is_vec_reg(ins.op1_register()))
 		}
 		Vmovss | Vmovsd => {
 			vex_128_ok(ins)
@@ -391,30 +449,131 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 						&& (ins.op0_kind() == OpKind::Memory || ins.op0_register().is_gpr())))
 		}
 		Vpxor | Vpor | Vpand | Vpandn | Vxorps | Vxorpd | Vorps | Vorpd | Vandps | Vandpd | Vandnps | Vandnpd
-		| Vpcmpeqb | Vpcmpeqw | Vpcmpeqd
+		| Vpcmpeqb | Vpcmpeqw | Vpcmpeqd | Vpcmpeqq
+		| Vpcmpgtb | Vpcmpgtw | Vpcmpgtd | Vpcmpgtq
 		| Vpaddb | Vpaddw | Vpaddd | Vpaddq
 		| Vpsubb | Vpsubw | Vpsubd | Vpsubq
+		| Vpaddusb | Vpaddusw | Vpaddsb | Vpaddsw
+		| Vpsubusb | Vpsubusw | Vpsubsb | Vpsubsw
+		| Vpmullw | Vpmulld | Vpmulhw | Vpmulhuw | Vpmulhrsw | Vpmuludq | Vpmuldq | Vpmaddwd | Vpmaddubsw
+		| Vpavgb | Vpavgw | Vpsadbw
+		| Vpminub | Vpmaxub | Vpminuw | Vpmaxuw | Vpminud | Vpmaxud
+		| Vpminsb | Vpmaxsb | Vpminsw | Vpmaxsw | Vpminsd | Vpmaxsd
+		| Vpshufb | Vpackuswb | Vpacksswb | Vpackssdw | Vpackusdw
 		| Vpunpcklbw | Vpunpcklwd | Vpunpckldq | Vpunpcklqdq
 		| Vpunpckhbw | Vpunpckhwd | Vpunpckhdq | Vpunpckhqdq
-		| Vaddss | Vsubss | Vmulss | Vdivss
-		| Vaddsd | Vsubsd | Vmulsd | Vdivsd
+		| Vunpcklps | Vunpckhps | Vunpcklpd | Vunpckhpd
 		| Vaddps | Vsubps | Vmulps | Vdivps
-		| Vaddpd | Vsubpd | Vmulpd | Vdivpd => vex_3op_xmm_ok(ins),
-		Vpshufd => {
-			vex_128_ok(ins)
+		| Vaddpd | Vsubpd | Vmulpd | Vdivpd => vex_3op_vec_ok(ins),
+		Vaddss | Vsubss | Vmulss | Vdivss | Vminss | Vmaxss
+		| Vaddsd | Vsubsd | Vmulsd | Vdivsd | Vminsd | Vmaxsd => {
+			vex_128_ok(ins) && vex_3op_vec_ok(ins)
+		}
+		Vsqrtps | Vsqrtpd | Vpabsb | Vpabsw | Vpabsd | Vcvtdq2ps | Vcvtps2dq | Vcvttps2dq => vex_2op_vec_ok(ins),
+		Vcvtps2pd | Vcvtdq2pd | Vcvtpd2ps | Vcvtpd2dq | Vcvttpd2dq => vex_2op_vec_ok(ins),
+		Vpmovzxbw | Vpmovzxbd | Vpmovzxbq | Vpmovzxwd | Vpmovzxwq | Vpmovzxdq
+		| Vpmovsxbw | Vpmovsxbd | Vpmovsxbq | Vpmovsxwd | Vpmovsxwq | Vpmovsxdq => vex_2op_vec_ok(ins),
+		Vpshufd | Vpshufhw | Vpshuflw => {
+			vex_ok(ins)
 				&& ins.op_count() == 3
 				&& ins.op0_kind() == OpKind::Register
-				&& ins.op0_register().is_xmm()
-				&& (ins.op1_kind() == OpKind::Memory || ins.op1_register().is_xmm())
+				&& is_vec_reg(ins.op0_register())
+				&& (ins.op1_kind() == OpKind::Memory || (ins.op1_kind() == OpKind::Register && is_vec_reg(ins.op1_register())))
 				&& ins.op2_kind() == OpKind::Immediate8
 		}
-		Vpmovmskb => {
+		Vpslldq | Vpsrldq => {
+			vex_ok(ins)
+				&& ins.op_count() == 3
+				&& ins.op0_kind() == OpKind::Register
+				&& is_vec_reg(ins.op0_register())
+				&& ins.op1_kind() == OpKind::Register
+				&& is_vec_reg(ins.op1_register())
+				&& ins.op2_kind() == OpKind::Immediate8
+		}
+		Vpalignr | Vpblendw | Vblendps | Vblendpd | Vpblendd | Vshufps | Vshufpd | Vcmpps | Vcmppd => {
+			vex_ok(ins)
+				&& ins.op_count() == 4
+				&& ins.op0_kind() == OpKind::Register
+				&& is_vec_reg(ins.op0_register())
+				&& ins.op1_kind() == OpKind::Register
+				&& is_vec_reg(ins.op1_register())
+				&& (ins.op2_kind() == OpKind::Memory || (ins.op2_kind() == OpKind::Register && is_vec_reg(ins.op2_register())))
+				&& ins.op3_kind() == OpKind::Immediate8
+		}
+		Vcmpss | Vcmpsd => {
 			vex_128_ok(ins)
+				&& ins.op_count() == 4
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_xmm()
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_xmm()
+				&& (ins.op2_kind() == OpKind::Memory || (ins.op2_kind() == OpKind::Register && ins.op2_register().is_xmm()))
+				&& ins.op3_kind() == OpKind::Immediate8
+		}
+		Vpblendvb | Vblendvps | Vblendvpd => {
+			vex_ok(ins)
+				&& ins.op_count() == 4
+				&& ins.op0_kind() == OpKind::Register
+				&& is_vec_reg(ins.op0_register())
+				&& ins.op1_kind() == OpKind::Register
+				&& is_vec_reg(ins.op1_register())
+				&& (ins.op2_kind() == OpKind::Memory || (ins.op2_kind() == OpKind::Register && is_vec_reg(ins.op2_register())))
+				&& ins.op3_kind() == OpKind::Register
+				&& is_vec_reg(ins.op3_register())
+		}
+		Vptest | Vtestps | Vtestpd => vex_2op_vec_ok(ins),
+		Vbroadcastss | Vbroadcastsd | Vbroadcastf128 | Vbroadcasti128
+		| Vpbroadcastb | Vpbroadcastw | Vpbroadcastd | Vpbroadcastq => {
+			vex_ok(ins)
+				&& ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& is_vec_reg(ins.op0_register())
+				&& (ins.op1_kind() == OpKind::Memory || (ins.op1_kind() == OpKind::Register && ins.op1_register().is_xmm()))
+		}
+		Vinsertf128 | Vinserti128 => {
+			vex_ok(ins)
+				&& ins.op_count() == 4
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_ymm()
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_ymm()
+				&& (ins.op2_kind() == OpKind::Memory || (ins.op2_kind() == OpKind::Register && ins.op2_register().is_xmm()))
+				&& ins.op3_kind() == OpKind::Immediate8
+		}
+		Vextractf128 | Vextracti128 => {
+			vex_ok(ins)
+				&& ins.op_count() == 3
+				&& (ins.op0_kind() == OpKind::Memory || (ins.op0_kind() == OpKind::Register && ins.op0_register().is_xmm()))
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_ymm()
+				&& ins.op2_kind() == OpKind::Immediate8
+		}
+		Vperm2f128 | Vperm2i128 => {
+			vex_ok(ins)
+				&& ins.op_count() == 4
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_ymm()
+				&& ins.op1_kind() == OpKind::Register
+				&& ins.op1_register().is_ymm()
+				&& (ins.op2_kind() == OpKind::Memory || (ins.op2_kind() == OpKind::Register && ins.op2_register().is_ymm()))
+				&& ins.op3_kind() == OpKind::Immediate8
+		}
+		Vpsllw | Vpslld | Vpsllq | Vpsrlw | Vpsrld | Vpsrlq | Vpsraw | Vpsrad => {
+			vex_ok(ins)
+				&& ins.op_count() == 3
+				&& ins.op0_kind() == OpKind::Register
+				&& is_vec_reg(ins.op0_register())
+				&& ins.op1_kind() == OpKind::Register
+				&& is_vec_reg(ins.op1_register())
+				&& (ins.op2_kind() == OpKind::Immediate8 || ins.op2_kind() == OpKind::Memory || ins.op2_register().is_xmm())
+		}
+		Vpmovmskb | Vmovmskps | Vmovmskpd => {
+			vex_ok(ins)
 				&& ins.op_count() == 2
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op0_register().is_gpr()
 				&& ins.op1_kind() == OpKind::Register
-				&& ins.op1_register().is_xmm()
+				&& is_vec_reg(ins.op1_register())
 		}
 		Psllw | Pslld | Psllq | Psrlw | Psrld | Psrlq | Psraw | Psrad => {
 			ins.op_count() == 2
@@ -457,8 +616,8 @@ fn is_terminator(ins: &Instruction) -> bool {
 	matches!(
 		ins.mnemonic(),
 		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz
-			// POPF can set TF; ending the block keeps the next instruction at a boundary
-			| Popf | Popfd | Popfq
+			// POPF can set TF; STI can set inhibit; ending the block keeps the next instruction at a boundary
+			| Popf | Popfd | Popfq | Sti
 	)
 }
 
@@ -539,7 +698,7 @@ fn decode_bb(
 		{
 			// the 0F 0D prefetch group needs a memory operand
 			fault = Some(UD);
-		} else if !supported(&ins, rex) || (opts.machine && matches!(ins.mnemonic(), Mnemonic::Popf | Mnemonic::Popfd | Mnemonic::Popfq)) {
+		} else if !supported(&ins, rex) {
 			if insns.is_empty() {
 				return None;
 			}
@@ -602,7 +761,7 @@ fn bb_static_targets(bb: &BasicBlock) -> [Option<u64>; 2] {
 		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz => {
 			[Some(last.ins.near_branch_target()), Some(last.next)]
 		}
-		Call | Ret | Jmp | Popf | Popfd | Popfq => [None, None],
+		Call | Ret | Jmp | Popf | Popfd | Popfq | Sti => [None, None],
 		_ => [Some(last.next), None],
 	}
 }
@@ -729,13 +888,14 @@ fn insn_can_fault(insn: &Insn) -> bool {
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op1_kind() == OpKind::Register
 				&& (ins.op0_register() == Register::CR8
-					|| matches!(ins.op1_register(), Register::CR0 | Register::CR4 | Register::CR8))
+					|| matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8))
 		}
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Movzx | Movsx | Movsxd | Xchg | Bswap | Cbw
 		| Cwde | Cdqe | Cwd | Cdq | Cqo | Clc | Stc | Cmc | Cld | Std | Lahf | Sahf | Cmova | Cmovae | Cmovb | Cmovbe | Cmove
 		| Cmovne | Cmovg | Cmovge | Cmovl | Cmovle | Cmovo | Cmovno | Cmovp | Cmovnp | Cmovs | Cmovns | Seta | Setae | Setb | Setbe
 		| Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets | Setns | Nop | Endbr32 | Endbr64 | Lfence
-		| Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Reservednop | Pause | Rol | Ror | Shl | Sal | Shr
+		| Mfence | Sfence | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Prefetchnta | Prefetcht0 | Prefetcht1
+		| Prefetcht2 | Clflush | Clflushopt | Reservednop | Pause | Rol | Ror | Shl | Sal | Shr
 		| Sar | Shld | Shrd | Imul | Mul | Bt | Bts | Btr | Btc | Bsf | Bsr | Tzcnt | Lzcnt | Popcnt | Xadd | Cmpxchg | Movbe | Salc
 		| Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => false,
 		_ => true,
@@ -808,8 +968,10 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		Loope | Loopne => (F_ZF, 0),
 		Loop | Jcxz | Jecxz | Jrcxz | Jmp | Call | Ret | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Bswap | Not | Cbw | Cwde | Cdqe
 		| Cwd | Cdq | Cqo | Cld | Std | Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1
-		| Prefetcht2 | Reservednop | Pause | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Crc32 | Movbe | Push | Pop | Pusha
-		| Pushad | Popa | Popad | Leave => (0, 0),
+		| Prefetcht2 | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Clflush | Clflushopt | Reservednop | Pause
+		| Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Crc32 | Movbe | Push | Pop | Pusha | Pushad | Popa | Popad | Leave | Cli | Sti
+		| Movnti => (0, 0),
+		Ptest | Vptest | Vtestps | Vtestpd => (0, F_ALL),
 		_ => (F_ALL, 0),
 	}
 }
@@ -902,6 +1064,7 @@ const fn off_seg_limit(i: usize) -> i32 {
 	(offset_of!(JitState, seg_limit) + i * 4) as i32
 }
 const OFF_FAULT: i32 = offset_of!(JitState, fault) as i32;
+const OFF_INHIBIT: i32 = offset_of!(JitState, inhibit) as i32;
 const OFF_SEG_SEL: i32 = offset_of!(JitState, seg_sel) as i32;
 const OFF_BUDGET: i32 = offset_of!(JitState, budget) as i32;
 const OFF_MEM_BASE: i32 = offset_of!(JitState, mem_base) as i32;
@@ -919,12 +1082,15 @@ const OFF_TSC_BASE: i32 = offset_of!(JitState, tsc_base) as i32;
 const OFF_TSC_AUX: i32 = offset_of!(JitState, tsc_aux) as i32;
 const OFF_CPL: i32 = offset_of!(JitState, cpl) as i32;
 const OFF_CR0: i32 = offset_of!(JitState, cr0) as i32;
+const OFF_CR2: i32 = offset_of!(JitState, cr2) as i32;
+const OFF_CR3: i32 = offset_of!(JitState, cr3) as i32;
 const OFF_CR4: i32 = offset_of!(JitState, cr4) as i32;
 const OFF_CR8: i32 = offset_of!(JitState, cr8) as i32;
 const OFF_XCR0: i32 = offset_of!(JitState, xcr0) as i32;
 const OFF_MXCSR: i32 = offset_of!(JitState, mxcsr) as i32;
 const OFF_MXCSR_MASK: i32 = offset_of!(JitState, mxcsr_mask) as i32;
 const OFF_XMM_PTR: i32 = offset_of!(JitState, xmm_ptr) as i32;
+const OFF_YMMH_PTR: i32 = offset_of!(JitState, ymmh_ptr) as i32;
 const OFF_YMM_ZERO_MASK: i32 = offset_of!(JitState, ymm_zero_mask) as i32;
 const OFF_RAS: i32 = offset_of!(JitState, ras) as i32;
 const OFF_RAS_ENTRY_RIP: i32 = offset_of!(RasEntry, rip) as i32;
@@ -1845,84 +2011,101 @@ impl Tr<'_, '_> {
 		}
 	}
 
-	/// Reads 16 bytes at linear address `lin` as (lo, hi).
-	fn mem_read_16(&mut self, lin: Value) -> (Value, Value) {
+	/// Reads `n_qwords * 8` bytes at linear address `lin`.
+	fn mem_read_qwords(&mut self, lin: Value, n_qwords: usize) -> Vec<Value> {
+		let total = n_qwords * 8;
 		match self.opts.memory {
 			MemoryModel::Flat => {
-				let p = self.flat_ptr(lin, 16);
-				let lo = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), p, 0);
-				let hi = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), p, 8);
-				(lo, hi)
+				let p = self.flat_ptr(lin, total);
+				(0..n_qwords)
+					.map(|k| self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), p, (k * 8) as i32))
+					.collect()
 			}
 			MemoryModel::Callback if self.unpaged_flat => {
-				let ok = self.unpaged_ram_ok(lin, 16);
+				let ok = self.unpaged_ram_ok(lin, total);
 				let fast = self.b.create_block();
 				let slow = self.b.create_block();
 				let done = self.b.create_block();
 				self.b.set_cold_block(slow);
-				self.b.append_block_param(done, types::I64);
-				self.b.append_block_param(done, types::I64);
+				for _ in 0..n_qwords {
+					self.b.append_block_param(done, types::I64);
+				}
 				self.b.ins().brif(ok, fast, &[], slow, &[]);
 
 				self.b.switch_to_block(fast);
 				let base = self.mem_base.unwrap();
 				let hp = self.b.ins().iadd(base, lin);
-				let flo = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, 0);
-				let fhi = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, 8);
-				self.b.ins().jump(done, &[BlockArg::Value(flo), BlockArg::Value(fhi)]);
+				let fvals: Vec<BlockArg> = (0..n_qwords)
+					.map(|k| BlockArg::Value(self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, (k * 8) as i32)))
+					.collect();
+				self.b.ins().jump(done, &fvals);
 
 				self.b.switch_to_block(slow);
 				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_READ);
 				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
 				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
-				let len = self.b.ins().iconst(types::I32, 16);
+				let len = self.b.ins().iconst(types::I32, total as i64);
 				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
 				let r = self.b.inst_results(call)[0];
 				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
 				self.check(ok, PF_VEC);
-				let slo = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
-				let shi = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH + 8);
-				self.b.ins().jump(done, &[BlockArg::Value(slo), BlockArg::Value(shi)]);
+				let svals: Vec<BlockArg> = (0..n_qwords)
+					.map(|k| BlockArg::Value(self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH + (k * 8) as i32)))
+					.collect();
+				self.b.ins().jump(done, &svals);
 
 				self.b.switch_to_block(done);
-				let ps = self.b.block_params(done);
-				(ps[0], ps[1])
+				self.b.block_params(done).to_vec()
 			}
 			MemoryModel::Callback => {
-				let (ent, hit) = self.tlb_probe(lin, 16, false);
+				let (ent, hit) = self.tlb_probe(lin, total, false);
 				let fast = self.b.create_block();
 				let slow = self.b.create_block();
 				let done = self.b.create_block();
 				self.b.set_cold_block(slow);
-				self.b.append_block_param(done, types::I64);
-				self.b.append_block_param(done, types::I64);
+				for _ in 0..n_qwords {
+					self.b.append_block_param(done, types::I64);
+				}
 				self.b.ins().brif(hit, fast, &[], slow, &[]);
 
 				self.b.switch_to_block(fast);
 				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
 				let hp = self.b.ins().iadd(lin, addend);
-				let flo = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, 0);
-				let fhi = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, 8);
-				self.b.ins().jump(done, &[BlockArg::Value(flo), BlockArg::Value(fhi)]);
+				let fvals: Vec<BlockArg> = (0..n_qwords)
+					.map(|k| BlockArg::Value(self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, (k * 8) as i32)))
+					.collect();
+				self.b.ins().jump(done, &fvals);
 
 				self.b.switch_to_block(slow);
 				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_READ);
 				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
 				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
-				let len = self.b.ins().iconst(types::I32, 16);
+				let len = self.b.ins().iconst(types::I32, total as i64);
 				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
 				let r = self.b.inst_results(call)[0];
 				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
 				self.check(ok, PF_VEC);
-				let slo = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
-				let shi = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH + 8);
-				self.b.ins().jump(done, &[BlockArg::Value(slo), BlockArg::Value(shi)]);
+				let svals: Vec<BlockArg> = (0..n_qwords)
+					.map(|k| BlockArg::Value(self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH + (k * 8) as i32)))
+					.collect();
+				self.b.ins().jump(done, &svals);
 
 				self.b.switch_to_block(done);
-				let ps = self.b.block_params(done);
-				(ps[0], ps[1])
+				self.b.block_params(done).to_vec()
 			}
 		}
+	}
+
+	/// Reads 16 bytes at linear address `lin` as (lo, hi).
+	fn mem_read_16(&mut self, lin: Value) -> (Value, Value) {
+		let v = self.mem_read_qwords(lin, 2);
+		(v[0], v[1])
+	}
+
+	/// Reads 32 bytes at linear address `lin` as (lo0, hi0, lo1, hi1).
+	fn mem_read_32(&mut self, lin: Value) -> (Value, Value, Value, Value) {
+		let v = self.mem_read_qwords(lin, 4);
+		(v[0], v[1], v[2], v[3])
 	}
 
 	/// Writes `vals` (each `size` bytes, lowest address first) as one access.
@@ -2814,7 +2997,7 @@ impl Tr<'_, '_> {
 			Mov if ins.op0_kind() == OpKind::Register
 				&& ins.op1_kind() == OpKind::Register
 				&& (ins.op0_register() == Register::CR8
-					|| matches!(ins.op1_register(), Register::CR0 | Register::CR4 | Register::CR8)) =>
+					|| matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8)) =>
 			{
 				self.mov_cr();
 			}
@@ -2932,7 +3115,13 @@ impl Tr<'_, '_> {
 				let v = self.b2i(c);
 				self.write_op(0, v);
 			}
-			Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Reservednop | Pause => {}
+			Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Prefetchnta
+			| Prefetcht0 | Prefetcht1 | Prefetcht2 | Clflush | Clflushopt | Reservednop | Pause => {}
+			Cli | Sti => {
+				if self.cli_sti(m == Sti) {
+					return true;
+				}
+			}
 			Rol | Ror | Shl | Sal | Shr | Sar => self.shift(),
 			Imul | Mul => self.mul(),
 			Bt | Bts | Btr | Btc => self.bit_test(),
@@ -3069,8 +3258,13 @@ impl Tr<'_, '_> {
 			}
 			Ldmxcsr | Stmxcsr => self.mxcsr_op(m == Ldmxcsr),
 			Comiss | Comisd | Ucomiss | Ucomisd => self.comi(m),
-			Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu => self.simd_mov128(matches!(m, Movaps | Movapd | Movdqa), false),
-			Vmovaps | Vmovapd | Vmovdqa | Vmovups | Vmovupd | Vmovdqu => self.simd_mov128(matches!(m, Vmovaps | Vmovapd | Vmovdqa), true),
+			Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Movntps | Movntpd | Movntdq | Movntdqa | Lddqu => {
+				self.simd_mov(matches!(m, Movaps | Movapd | Movdqa | Movntps | Movntpd | Movntdq | Movntdqa), false);
+			}
+			Vmovaps | Vmovapd | Vmovdqa | Vmovups | Vmovupd | Vmovdqu | Vlddqu | Vmovntps | Vmovntpd | Vmovntdq | Vmovntdqa => {
+				self.simd_mov(matches!(m, Vmovaps | Vmovapd | Vmovdqa | Vmovntps | Vmovntpd | Vmovntdq | Vmovntdqa), true);
+			}
+			Movnti => self.movnti(),
 			Movss => self.sse_mov_scalar(true),
 			Movsd if !ins.code().is_string_instruction() => self.sse_mov_scalar(false),
 			Vmovss | Vmovsd => self.vex_mov_scalar(m == Vmovss),
@@ -3078,47 +3272,92 @@ impl Tr<'_, '_> {
 			Vmovq | Vmovd => self.simd_mov_dq(m == Vmovq, true),
 			Movhlps | Movlhps => self.sse_mov_hl(m == Movhlps),
 			Movlps | Movhps | Movlpd | Movhpd => self.sse_mov_lh_mem(matches!(m, Movhps | Movhpd)),
-			Pxor | Xorps | Xorpd | Por | Orps | Orpd | Pand | Andps | Andpd | Pandn | Andnps | Andnpd => self.sse_bitop(m),
-			Vpxor | Vxorps | Vxorpd | Vpor | Vorps | Vorpd | Vpand | Vandps | Vandpd | Vpandn | Vandnps | Vandnpd => self.vex_bitop(m),
+			Pxor | Xorps | Xorpd | Por | Orps | Orpd | Pand | Andps | Andpd | Pandn | Andnps | Andnpd => self.simd_bitop(m, false),
+			Vpxor | Vxorps | Vxorpd | Vpor | Vorps | Vorpd | Vpand | Vandps | Vandpd | Vpandn | Vandnps | Vandnpd => {
+				self.simd_bitop(m, true)
+			}
 			Addss | Subss | Mulss | Divss | Sqrtss | Minss | Maxss
 			| Addsd | Subsd | Mulsd | Divsd | Sqrtsd | Minsd | Maxsd => self.sse_scalar_fp(m),
-			Vaddss | Vsubss | Vmulss | Vdivss | Vaddsd | Vsubsd | Vmulsd | Vdivsd => self.vex_scalar_fp(m),
+			Vaddss | Vsubss | Vmulss | Vdivss | Vsqrtss | Vminss | Vmaxss
+			| Vaddsd | Vsubsd | Vmulsd | Vdivsd | Vsqrtsd | Vminsd | Vmaxsd => self.vex_scalar_fp(m),
+			Cmpps | Cmpss | Cmppd => self.simd_cmp(false),
+			Cmpsd if !ins.code().is_string_instruction() => self.simd_cmp(false),
+			Vcmpps | Vcmpss | Vcmppd | Vcmpsd => self.simd_cmp(true),
 			Cvtss2sd | Cvtsd2ss => self.sse_cvt_fp(m == Cvtss2sd),
 			Cvtsi2ss | Cvtsi2sd => self.sse_cvtsi2fp(m == Cvtsi2ss),
 			Cvttss2si | Cvttsd2si | Cvtss2si | Cvtsd2si => self.sse_cvtfp2si(matches!(m, Cvttss2si | Cvtss2si), matches!(m, Cvttss2si | Cvttsd2si)),
-			Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvttps2dq | Cvttpd2dq => self.sse_packed_cvt(m),
-			Pcmpeqb | Pcmpeqw | Pcmpeqd
-			| Pcmpgtb | Pcmpgtw | Pcmpgtd
+			Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvtps2dq | Cvtpd2dq | Cvttps2dq | Cvttpd2dq => self.simd_packed_cvt(m, false),
+			Vcvtps2pd | Vcvtpd2ps | Vcvtdq2ps | Vcvtdq2pd | Vcvtps2dq | Vcvtpd2dq | Vcvttps2dq | Vcvttpd2dq => {
+				self.simd_packed_cvt(m, true)
+			}
+			Pcmpeqb | Pcmpeqw | Pcmpeqd | Pcmpeqq
+			| Pcmpgtb | Pcmpgtw | Pcmpgtd | Pcmpgtq
 			| Paddb | Paddw | Paddd | Paddq
 			| Psubb | Psubw | Psubd | Psubq
 			| Paddusb | Paddusw | Paddsb | Paddsw
 			| Psubusb | Psubusw | Psubsb | Psubsw
 			| Pmullw | Pmulld
-			| Pavgb | Pavgw | Pminub | Pmaxub | Pminsw | Pmaxsw | Pminsd | Pmaxsd
+			| Pavgb | Pavgw | Pminub | Pmaxub | Pminuw | Pmaxuw | Pminud | Pmaxud
+			| Pminsb | Pmaxsb | Pminsw | Pmaxsw | Pminsd | Pmaxsd
 			| Packuswb | Packsswb | Packssdw | Packusdw
 			| Pshufb => self.simd_packed_int(m, false),
-			Vpcmpeqb | Vpcmpeqw | Vpcmpeqd
+			Vpcmpeqb | Vpcmpeqw | Vpcmpeqd | Vpcmpeqq
+			| Vpcmpgtb | Vpcmpgtw | Vpcmpgtd | Vpcmpgtq
 			| Vpaddb | Vpaddw | Vpaddd | Vpaddq
-			| Vpsubb | Vpsubw | Vpsubd | Vpsubq => self.simd_packed_int(m, true),
-			Pmovzxbw | Pmovzxbd | Pmovzxwd | Pmovsxbw | Pmovsxwd => self.sse_pmovx(m),
+			| Vpsubb | Vpsubw | Vpsubd | Vpsubq
+			| Vpaddusb | Vpaddusw | Vpaddsb | Vpaddsw
+			| Vpsubusb | Vpsubusw | Vpsubsb | Vpsubsw
+			| Vpmullw | Vpmulld
+			| Vpavgb | Vpavgw | Vpminub | Vpmaxub | Vpminuw | Vpmaxuw | Vpminud | Vpmaxud
+			| Vpminsb | Vpmaxsb | Vpminsw | Vpmaxsw | Vpminsd | Vpmaxsd
+			| Vpackuswb | Vpacksswb | Vpackssdw | Vpackusdw
+			| Vpshufb => self.simd_packed_int(m, true),
+			Pabsb | Pabsw | Pabsd => self.simd_pabs(m, false),
+			Vpabsb | Vpabsw | Vpabsd => self.simd_pabs(m, true),
+			Pmulhw | Pmulhuw | Pmulhrsw | Pmuludq | Pmuldq | Pmaddwd | Pmaddubsw | Psadbw => self.simd_pmul_extra(m, false),
+			Vpmulhw | Vpmulhuw | Vpmulhrsw | Vpmuludq | Vpmuldq | Vpmaddwd | Vpmaddubsw | Vpsadbw => self.simd_pmul_extra(m, true),
+			Pmovzxbw | Pmovzxbd | Pmovzxbq | Pmovzxwd | Pmovzxwq | Pmovzxdq
+			| Pmovsxbw | Pmovsxbd | Pmovsxbq | Pmovsxwd | Pmovsxwq | Pmovsxdq => self.simd_pmovx(m, false),
+			Vpmovzxbw | Vpmovzxbd | Vpmovzxbq | Vpmovzxwd | Vpmovzxwq | Vpmovzxdq
+			| Vpmovsxbw | Vpmovsxbd | Vpmovsxbq | Vpmovsxwd | Vpmovsxwq | Vpmovsxdq => self.simd_pmovx(m, true),
 			Pmovmskb | Movmskps | Movmskpd => self.simd_movmsk(m, false),
-			Vpmovmskb => self.simd_movmsk(m, true),
+			Vpmovmskb | Vmovmskps | Vmovmskpd => self.simd_movmsk(m, true),
 			Pshufd => self.simd_pshufd(false),
 			Vpshufd => self.simd_pshufd(true),
-			Pshuflw | Pshufhw => self.sse_pshufw_hl(m == Pshufhw),
-			Shufps => self.sse_shufps(),
-			Shufpd => self.sse_shufpd(),
+			Pshuflw | Pshufhw => self.simd_pshufw_hl(m == Pshufhw, false),
+			Vpshuflw | Vpshufhw => self.simd_pshufw_hl(m == Vpshufhw, true),
+			Shufps => self.simd_shufps(false),
+			Vshufps => self.simd_shufps(true),
+			Shufpd => self.simd_shufpd(false),
+			Vshufpd => self.simd_shufpd(true),
+			Pslldq | Psrldq => self.simd_byte_shift(m == Pslldq, false),
+			Vpslldq | Vpsrldq => self.simd_byte_shift(m == Vpslldq, true),
+			Palignr => self.simd_palignr(false),
+			Vpalignr => self.simd_palignr(true),
+			Pblendw | Blendps | Blendpd => self.simd_pblend_imm(m, false),
+			Vpblendw | Vblendps | Vblendpd | Vpblendd => self.simd_pblend_imm(m, true),
+			Pblendvb | Blendvps | Blendvpd => self.simd_blendv(m, false),
+			Vpblendvb | Vblendvps | Vblendvpd => self.simd_blendv(m, true),
+			Ptest => self.simd_ptest(m, false),
+			Vptest | Vtestps | Vtestpd => self.simd_ptest(m, true),
 			Punpcklbw | Punpcklwd | Punpckldq | Punpcklqdq
 			| Punpckhbw | Punpckhwd | Punpckhdq | Punpckhqdq
 			| Unpcklps | Unpckhps | Unpcklpd | Unpckhpd => self.simd_punpck(m, false),
 			Vpunpcklbw | Vpunpcklwd | Vpunpckldq | Vpunpcklqdq
-			| Vpunpckhbw | Vpunpckhwd | Vpunpckhdq | Vpunpckhqdq => self.simd_punpck(m, true),
-			Psllw | Pslld | Psllq | Psrlw | Psrld | Psrlq | Psraw | Psrad => self.sse_pshift(m),
-			Addps | Subps | Mulps | Divps | Addpd | Subpd | Mulpd | Divpd => self.simd_packed_fp(m, false),
-			Vaddps | Vsubps | Vmulps | Vdivps | Vaddpd | Vsubpd | Vmulpd | Vdivpd => self.simd_packed_fp(m, true),
-			Pinsrw | Pinsrd => self.sse_pinsr(m == Pinsrw),
-			Pextrw | Pextrd => self.sse_pextr(m == Pextrw),
-			Vzeroupper => self.vex_zeroupper(),
+			| Vpunpckhbw | Vpunpckhwd | Vpunpckhdq | Vpunpckhqdq
+			| Vunpcklps | Vunpckhps | Vunpcklpd | Vunpckhpd => self.simd_punpck(m, true),
+			Psllw | Pslld | Psllq | Psrlw | Psrld | Psrlq | Psraw | Psrad => self.simd_pshift(m, false),
+			Vpsllw | Vpslld | Vpsllq | Vpsrlw | Vpsrld | Vpsrlq | Vpsraw | Vpsrad => self.simd_pshift(m, true),
+			Sqrtps | Sqrtpd | Addps | Subps | Mulps | Divps | Addpd | Subpd | Mulpd | Divpd => self.simd_packed_fp(m, false),
+			Vsqrtps | Vsqrtpd | Vaddps | Vsubps | Vmulps | Vdivps | Vaddpd | Vsubpd | Vmulpd | Vdivpd => {
+				self.simd_packed_fp(m, true)
+			}
+			Pinsrb | Pinsrw | Pinsrd | Pinsrq => self.sse_pinsr(m),
+			Pextrb | Pextrw | Pextrd | Pextrq => self.sse_pextr(m),
+			Vbroadcastss | Vbroadcastsd | Vbroadcastf128 | Vbroadcasti128
+			| Vpbroadcastb | Vpbroadcastw | Vpbroadcastd | Vpbroadcastq => self.vex_broadcast(m),
+			Vinsertf128 | Vinserti128 | Vextractf128 | Vextracti128 | Vperm2f128 | Vperm2i128 => self.vex_lane128(m),
+			Vzeroupper | Vzeroall => self.vex_zero(m == Vzeroall),
 			Movbe => {
 				let w = self.op_bits(0).max(self.op_bits(1));
 				let v = self.read_op(1);
@@ -3334,18 +3573,7 @@ impl Tr<'_, '_> {
 				let sp = self.push_val(v, size);
 				self.commit_sp(sp);
 			}
-			Popf | Popfd | Popfq => {
-				let size = ins.stack_pointer_increment() as u64;
-				let (v, sp) = self.pop_val(size);
-				self.materialize();
-				let mk = if size == 2 { POPF_MASK16 } else { POPF_MASK32 };
-				let rf = self.b.use_var(self.rflags);
-				let keep = self.b.ins().band_imm_s(rf, !mk as i64);
-				let nv = self.b.ins().band_imm_s(v, mk as i64);
-				let rf = self.b.ins().bor(keep, nv);
-				self.set_rflags(rf);
-				self.commit_sp(sp);
-			}
+			Popf | Popfd | Popfq => return self.popf_op(),
 			Leave => {
 				let size = match ins.code() {
 					Code::Leavew => 2,
@@ -4242,9 +4470,136 @@ impl Tr<'_, '_> {
 		self.set_arith(res);
 	}
 
-	fn mov_cr(&mut self) {
+	fn cli_sti(&mut self, is_sti: bool) -> bool {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let prot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pe, 0);
+		let rf = self.b.use_var(self.rflags);
+		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+		let vm_set = self.b.ins().icmp_imm_s(IntCC::NotEqual, vm, 0);
+		let v86 = self.b.ins().band(prot, vm_set);
+		let not_v86 = self.b.ins().bnot(v86);
 		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
-		let ok = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let iopl = self.b.ins().ushr_imm_s(rf, 12);
+		let iopl = self.b.ins().band_imm_s(iopl, 3);
+		let not_prot = self.b.ins().icmp_imm_s(IntCC::Equal, pe, 0);
+		let cpl_ok = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, cpl, iopl);
+		let priv_ok = self.b.ins().bor(not_prot, cpl_ok);
+		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+		let pvi = self.b.ins().band_imm_s(cr4, CR4_PVI as i64);
+		let has_pvi = self.b.ins().icmp_imm_s(IntCC::NotEqual, pvi, 0);
+		let is_cpl3 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 3);
+		let pvi_ok = self.b.ins().band(is_cpl3, has_pvi);
+		let pvi_allowed = if is_sti {
+			let vip = self.b.ins().band_imm_s(rf, FLAG_VIP as i64);
+			let no_vip = self.b.ins().icmp_imm_s(IntCC::Equal, vip, 0);
+			self.b.ins().band(pvi_ok, no_vip)
+		} else {
+			pvi_ok
+		};
+		let allowed = self.b.ins().bor(priv_ok, pvi_allowed);
+		let ok = self.b.ins().band(not_v86, allowed);
+		self.check(ok, GP);
+		let f_if = self.c(FLAG_IF);
+		let f_vif = self.c(FLAG_VIF);
+		let bit = self.b.ins().select(priv_ok, f_if, f_vif);
+		let new_rf = if is_sti {
+			self.b.ins().bor(rf, bit)
+		} else {
+			let inv = self.b.ins().bnot(bit);
+			self.b.ins().band(rf, inv)
+		};
+		self.set_rflags(new_rf);
+		if !is_sti {
+			return false;
+		}
+		if self.opts.machine {
+			let old_if = self.b.ins().band_imm_s(rf, FLAG_IF as i64);
+			let if_was_0 = self.b.ins().icmp_imm_s(IntCC::Equal, old_if, 0);
+			let need_inhibit = self.b.ins().band(priv_ok, if_was_0);
+			let tb = self.b.create_block();
+			let fb = self.b.create_block();
+			self.b.set_cold_block(tb);
+			self.b.ins().brif(need_inhibit, tb, &[], fb, &[]);
+			let saved = self.flags;
+			self.b.switch_to_block(tb);
+			let one = self.b.ins().iconst(types::I32, 1);
+			self.b.ins().store(mf(), one, self.st, OFF_INHIBIT);
+			let nv = self.c(self.next);
+			self.store_state(nv);
+			let two = self.b.ins().iconst(types::I32, 2);
+			self.b.ins().return_(&[two]);
+			self.flags = saved;
+			self.b.switch_to_block(fb);
+		}
+		let nv = self.c(self.next);
+		self.exit_to(nv, Some(self.next));
+		true
+	}
+
+	fn popf_op(&mut self) -> bool {
+		let size = self.ins.stack_pointer_increment() as u64;
+		let (v, sp) = self.pop_val(size);
+		self.materialize();
+		let rf = self.b.use_var(self.rflags);
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let not_prot = self.b.ins().icmp_imm_s(IntCC::Equal, pe, 0);
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let iopl = self.b.ins().ushr_imm_s(rf, 12);
+		let iopl = self.b.ins().band_imm_s(iopl, 3);
+		let cpl_le_iopl = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, cpl, iopl);
+		let allow_iopl = self.b.ins().bor(not_prot, cpl0);
+		let allow_if = self.b.ins().bor(not_prot, cpl_le_iopl);
+		let base_msk = if size == 2 { 0x4DD5u64 } else { 0x24_4DD5u64 };
+		let m0 = self.c(base_msk);
+		let m_iopl = self.c(base_msk | 0x3000);
+		let m1 = self.b.ins().select(allow_iopl, m_iopl, m0);
+		let m_if = self.b.ins().bor_imm_s(m1, FLAG_IF as i64);
+		let msk = self.b.ins().select(allow_if, m_if, m1);
+		let not_msk = self.b.ins().bnot(msk);
+		let keep = self.b.ins().band(rf, not_msk);
+		let nv = self.b.ins().band(v, msk);
+		let new_rf = self.b.ins().bor(keep, nv);
+		let new_rf = self.b.ins().bor_imm_s(new_rf, 2);
+		let new_rf = if size >= 4 { self.b.ins().band_imm_s(new_rf, !(FLAG_RF as i64)) } else { new_rf };
+		self.set_rflags(new_rf);
+		self.commit_sp(sp);
+		if self.opts.machine {
+			let tf_bit = self.b.ins().band_imm_s(new_rf, FLAG_TF as i64);
+			let tf_on = self.b.ins().icmp_imm_s(IntCC::NotEqual, tf_bit, 0);
+			let old_if = self.b.ins().band_imm_s(rf, FLAG_IF as i64);
+			let new_if = self.b.ins().band_imm_s(new_rf, FLAG_IF as i64);
+			let old_if0 = self.b.ins().icmp_imm_s(IntCC::Equal, old_if, 0);
+			let new_if1 = self.b.ins().icmp_imm_s(IntCC::NotEqual, new_if, 0);
+			let if_rose = self.b.ins().band(old_if0, new_if1);
+			let need_yield = self.b.ins().bor(tf_on, if_rose);
+			let tb = self.b.create_block();
+			let fb = self.b.create_block();
+			self.b.set_cold_block(tb);
+			self.b.ins().brif(need_yield, tb, &[], fb, &[]);
+			let saved = self.flags;
+			self.b.switch_to_block(tb);
+			let next_v = self.c(self.next);
+			self.store_state(next_v);
+			let two = self.b.ins().iconst(types::I32, 2);
+			self.b.ins().return_(&[two]);
+			self.flags = saved;
+			self.b.switch_to_block(fb);
+		}
+		let next_v = self.c(self.next);
+		self.exit_to(next_v, Some(self.next));
+		true
+	}
+
+	fn mov_cr(&mut self) {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let not_prot = self.b.ins().icmp_imm_s(IntCC::Equal, pe, 0);
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let ok = self.b.ins().bor(not_prot, cpl0);
 		self.check(ok, GP);
 		let w = if self.is64() { 64 } else { 32 };
 		if self.ins.op0_register() == Register::CR8 {
@@ -4255,6 +4610,8 @@ impl Tr<'_, '_> {
 		} else {
 			let off = match self.ins.op_register(1) {
 				Register::CR0 => OFF_CR0,
+				Register::CR2 => OFF_CR2,
+				Register::CR3 => OFF_CR3,
 				Register::CR4 => OFF_CR4,
 				_ => OFF_CR8,
 			};
@@ -4262,6 +4619,18 @@ impl Tr<'_, '_> {
 			let dst = reg_loc(self.ins.op_register(0)).0;
 			self.gset(dst, w, v);
 		}
+	}
+
+	fn movnti(&mut self) {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let em = self.b.ins().band_imm_s(cr0, CR0_EM as i64);
+		let no_em = self.b.ins().icmp_imm_s(IntCC::Equal, em, 0);
+		self.check(no_em, UD);
+		let ts = self.b.ins().band_imm_s(cr0, CR0_TS as i64);
+		let no_ts = self.b.ins().icmp_imm_s(IntCC::Equal, ts, 0);
+		self.check(no_ts, NM);
+		let v = self.read_op(1);
+		self.write_op(0, v);
 	}
 
 	fn load_xmm(&mut self, r: usize) -> (Value, Value) {
@@ -4293,45 +4662,163 @@ impl Tr<'_, '_> {
 		self.check(aligned, GP);
 	}
 
-	fn vex_zeroupper(&mut self) {
+	fn check_align32(&mut self, lin: Value) {
+		let mis = self.b.ins().band_imm_s(lin, 31);
+		let aligned = self.b.ins().icmp_imm_s(IntCC::Equal, mis, 0);
+		self.check(aligned, GP);
+	}
+
+	fn load_ymm_hi(&mut self, r: usize) -> (Value, Value) {
+		let m = self.b.ins().uload16(types::I64, mf(), self.st, OFF_YMM_ZERO_MASK);
+		let bit = self.b.ins().band_imm_s(m, 1i64 << r);
+		let is_z = self.b.ins().icmp_imm_s(IntCC::NotEqual, bit, 0);
+		let yp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_YMMH_PTR);
+		let rlo = self.b.ins().load(types::I64, mf(), yp, (r * 16) as i32);
+		let rhi = self.b.ins().load(types::I64, mf(), yp, (r * 16 + 8) as i32);
+		let z = self.c(0);
+		(self.b.ins().select(is_z, z, rlo), self.b.ins().select(is_z, z, rhi))
+	}
+
+	fn store_ymm_hi(&mut self, r: usize, lo: Value, hi: Value) {
+		let yp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_YMMH_PTR);
+		self.b.ins().store(mf(), lo, yp, (r * 16) as i32);
+		self.b.ins().store(mf(), hi, yp, (r * 16 + 8) as i32);
+		let m = self.b.ins().uload16(types::I32, mf(), self.st, OFF_YMM_ZERO_MASK);
+		let next = self.b.ins().band_imm_s(m, !(1i64 << r));
+		let next16 = self.b.ins().ireduce(types::I16, next);
+		self.b.ins().store(mf(), next16, self.st, OFF_YMM_ZERO_MASK);
+	}
+
+	fn load_ymm_hi_vec(&mut self, r: usize, ty: Type) -> Value {
+		let (lo, hi) = self.load_ymm_hi(r);
+		self.vec_from_lohi(lo, hi, ty)
+	}
+
+	fn store_ymm_hi_vec(&mut self, r: usize, v: Value) {
+		let yp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_YMMH_PTR);
+		self.b.ins().store(mf(), v, yp, (r * 16) as i32);
+		let m = self.b.ins().uload16(types::I32, mf(), self.st, OFF_YMM_ZERO_MASK);
+		let next = self.b.ins().band_imm_s(m, !(1i64 << r));
+		let next16 = self.b.ins().ireduce(types::I16, next);
+		self.b.ins().store(mf(), next16, self.st, OFF_YMM_ZERO_MASK);
+	}
+
+	fn load_vec_lanes(&mut self, r: usize, ty: Type, wide: bool) -> [Value; 2] {
+		let v0 = self.load_xmm_vec(r, ty);
+		let v1 = if wide { self.load_ymm_hi_vec(r, ty) } else { v0 };
+		[v0, v1]
+	}
+
+	fn read_src_lanes(&mut self, op: u32, ty: Type, align_bytes: usize, wide: bool) -> [Value; 2] {
+		if self.ins.op_kind(op) == OpKind::Memory {
+			if wide {
+				let a = self.mem_lin(32, None);
+				if align_bytes == 32 {
+					self.check_align32(a);
+				}
+				let (l0, h0, l1, h1) = self.mem_read_32(a);
+				[self.vec_from_lohi(l0, h0, ty), self.vec_from_lohi(l1, h1, ty)]
+			} else {
+				let v = self.read_src128(op, ty, align_bytes == 16);
+				[v, v]
+			}
+		} else {
+			let r = xmm_idx(self.ins.op_register(op));
+			self.load_vec_lanes(r, ty, wide)
+		}
+	}
+
+	fn store_vec_lanes(&mut self, r: usize, res: [Value; 2], wide: bool, vex: bool) {
+		self.store_xmm_vec(r, res[0]);
+		if wide {
+			self.store_ymm_hi_vec(r, res[1]);
+		} else if vex {
+			self.mark_ymm_zero(1u16 << r);
+		}
+	}
+
+	fn zero_vec(&mut self, ty: Type) -> Value {
+		let zbytes = [0u8; 16];
+		let zconst = self.b.func.dfg.constants.insert(ConstantData::from(&zbytes[..]));
+		self.b.ins().vconst(ty, zconst)
+	}
+
+	fn ones_vec(&mut self, ty: Type) -> Value {
+		let obytes = [0xFFu8; 16];
+		let oconst = self.b.func.dfg.constants.insert(ConstantData::from(&obytes[..]));
+		self.b.ins().vconst(ty, oconst)
+	}
+
+	fn vex_zero(&mut self, zero_all: bool) {
 		self.check_avx_enabled();
+		let count = if self.is64() { 16 } else { 8 };
+		if zero_all {
+			let z = self.c(0);
+			for r in 0..count {
+				self.store_xmm(r, z, z);
+			}
+		}
 		let mask = if self.is64() { 0xFFFF } else { 0x00FF };
 		self.mark_ymm_zero(mask);
 	}
 
-	fn simd_mov128(&mut self, aligned: bool, vex: bool) {
+	fn simd_mov(&mut self, aligned: bool, vex: bool) {
 		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let align_sz = if !aligned { 0 } else if wide { 32 } else { 16 };
 		if self.ins.op0_kind() == OpKind::Memory {
 			let r1 = xmm_idx(self.ins.op_register(1));
-			let a = self.mem_lin(16, None);
-			if aligned {
+			let a = self.mem_lin(if wide { 32 } else { 16 }, None);
+			if align_sz == 32 {
+				self.check_align32(a);
+			} else if align_sz == 16 {
 				if vex {
 					self.check_align16(a);
 				} else {
 					self.check_sse_align(a);
 				}
 			}
-			let (lo, hi) = self.load_xmm(r1);
-			self.mem_write_block(a, 8, &[lo, hi]);
+			let (l0, h0) = self.load_xmm(r1);
+			if wide {
+				let (l1, h1) = self.load_ymm_hi(r1);
+				self.mem_write_block(a, 8, &[l0, h0, l1, h1]);
+			} else {
+				self.mem_write_block(a, 8, &[l0, h0]);
+			}
 		} else {
 			let r0 = xmm_idx(self.ins.op_register(0));
-			let (lo, hi) = if self.ins.op1_kind() == OpKind::Memory {
-				let a = self.mem_lin(16, None);
-				if aligned {
+			if self.ins.op1_kind() == OpKind::Memory {
+				let a = self.mem_lin(if wide { 32 } else { 16 }, None);
+				if align_sz == 32 {
+					self.check_align32(a);
+				} else if align_sz == 16 {
 					if vex {
 						self.check_align16(a);
 					} else {
 						self.check_sse_align(a);
 					}
 				}
-				self.mem_read_16(a)
+				if wide {
+					let (l0, h0, l1, h1) = self.mem_read_32(a);
+					self.store_xmm(r0, l0, h0);
+					self.store_ymm_hi(r0, l1, h1);
+				} else {
+					let (lo, hi) = self.mem_read_16(a);
+					self.store_xmm(r0, lo, hi);
+					if vex {
+						self.mark_ymm_zero(1u16 << r0);
+					}
+				}
 			} else {
 				let r1 = xmm_idx(self.ins.op_register(1));
-				self.load_xmm(r1)
-			};
-			self.store_xmm(r0, lo, hi);
-			if vex {
-				self.mark_ymm_zero(1u16 << r0);
+				let (l0, h0) = self.load_xmm(r1);
+				self.store_xmm(r0, l0, h0);
+				if wide {
+					let (l1, h1) = self.load_ymm_hi(r1);
+					self.store_ymm_hi(r0, l1, h1);
+				} else if vex {
+					self.mark_ymm_zero(1u16 << r0);
+				}
 			}
 		}
 	}
@@ -4407,74 +4894,42 @@ impl Tr<'_, '_> {
 		}
 	}
 
-	fn sse_bitop(&mut self, m: Mnemonic) {
+	fn simd_bitop(&mut self, m: Mnemonic, vex: bool) {
 		use Mnemonic::*;
-		self.check_sse_enabled();
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
 		let r0 = xmm_idx(self.ins.op_register(0));
-		if matches!(m, Pxor | Xorps | Xorpd)
-			&& self.ins.op1_kind() == OpKind::Register
-			&& self.ins.op_register(1) == self.ins.op_register(0)
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		if matches!(m, Pxor | Xorps | Xorpd | Vpxor | Vxorps | Vxorpd)
+			&& self.ins.op_kind(src2_op) == OpKind::Register
+			&& self.ins.op_register(src1_op) == self.ins.op_register(src2_op)
 		{
 			let z = self.c(0);
 			self.store_xmm(r0, z, z);
+			if wide {
+				self.store_ymm_hi(r0, z, z);
+			} else if vex {
+				self.mark_ymm_zero(1u16 << r0);
+			}
 			return;
 		}
-		let (slo, shi) = if self.ins.op1_kind() == OpKind::Memory {
-			let a = self.mem_lin(16, None);
-			self.check_sse_align(a);
-			self.mem_read_16(a)
-		} else {
-			let r1 = xmm_idx(self.ins.op_register(1));
-			self.load_xmm(r1)
-		};
-		let (dlo, dhi) = self.load_xmm(r0);
-		let (lo, hi) = match m {
-			Pxor | Xorps | Xorpd => (self.b.ins().bxor(dlo, slo), self.b.ins().bxor(dhi, shi)),
-			Por | Orps | Orpd => (self.b.ins().bor(dlo, slo), self.b.ins().bor(dhi, shi)),
-			Pand | Andps | Andpd => (self.b.ins().band(dlo, slo), self.b.ins().band(dhi, shi)),
-			_ => {
-				let ndlo = self.b.ins().bnot(dlo);
-				let ndhi = self.b.ins().bnot(dhi);
-				(self.b.ins().band(ndlo, slo), self.b.ins().band(ndhi, shi))
-			}
-		};
-		self.store_xmm(r0, lo, hi);
-	}
-
-	fn vex_bitop(&mut self, m: Mnemonic) {
-		use Mnemonic::*;
-		self.check_avx_enabled();
-		let r0 = xmm_idx(self.ins.op_register(0));
-		let r1 = xmm_idx(self.ins.op_register(1));
-		if matches!(m, Vpxor | Vxorps | Vxorpd)
-			&& self.ins.op2_kind() == OpKind::Register
-			&& self.ins.op_register(1) == self.ins.op_register(2)
-		{
-			let z = self.c(0);
-			self.store_xmm(r0, z, z);
-			self.mark_ymm_zero(1u16 << r0);
-			return;
+		let a_lanes = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), types::I64X2, wide);
+		let b_lanes = self.read_src_lanes(src2_op, types::I64X2, if vex { 0 } else { 16 }, wide);
+		let mut res = [a_lanes[0]; 2];
+		for l in 0..lanes {
+			let (a, b) = (a_lanes[l], b_lanes[l]);
+			res[l] = match m {
+				Pxor | Xorps | Xorpd | Vpxor | Vxorps | Vxorpd => self.b.ins().bxor(a, b),
+				Por | Orps | Orpd | Vpor | Vorps | Vorpd => self.b.ins().bor(a, b),
+				Pand | Andps | Andpd | Vpand | Vandps | Vandpd => self.b.ins().band(a, b),
+				_ => {
+					let na = self.b.ins().bnot(a);
+					self.b.ins().band(na, b)
+				}
+			};
 		}
-		let (slo, shi) = if self.ins.op2_kind() == OpKind::Memory {
-			let a = self.mem_lin(16, None);
-			self.mem_read_16(a)
-		} else {
-			let r2 = xmm_idx(self.ins.op_register(2));
-			self.load_xmm(r2)
-		};
-		let (dlo, dhi) = self.load_xmm(r1);
-		let (lo, hi) = match m {
-			Vpxor | Vxorps | Vxorpd => (self.b.ins().bxor(dlo, slo), self.b.ins().bxor(dhi, shi)),
-			Vpor | Vorps | Vorpd => (self.b.ins().bor(dlo, slo), self.b.ins().bor(dhi, shi)),
-			Vpand | Vandps | Vandpd => (self.b.ins().band(dlo, slo), self.b.ins().band(dhi, shi)),
-			_ => {
-				let ndlo = self.b.ins().bnot(dlo);
-				let ndhi = self.b.ins().bnot(dhi);
-				(self.b.ins().band(ndlo, slo), self.b.ins().band(ndhi, shi))
-			}
-		};
-		self.store_xmm(r0, lo, hi);
-		self.mark_ymm_zero(1u16 << r0);
+		self.store_vec_lanes(r0, res, wide, vex);
 	}
 
 	fn load_xmm_vec(&mut self, r: usize, ty: Type) -> Value {
@@ -4656,17 +5111,29 @@ impl Tr<'_, '_> {
 	fn vex_scalar_fp(&mut self, m: Mnemonic) {
 		use Mnemonic::*;
 		self.check_avx_enabled();
-		let single = matches!(m, Vaddss | Vsubss | Vmulss | Vdivss);
+		let single = matches!(m, Vaddss | Vsubss | Vmulss | Vdivss | Vsqrtss | Vminss | Vmaxss);
 		let r0 = xmm_idx(self.ins.op_register(0));
 		let r1 = xmm_idx(self.ins.op_register(1));
 		let fb = self.read_scalar_fp(2, single);
-		let fa = self.read_scalar_fp(1, single);
-		let res = match m {
-			Vaddss | Vaddsd => self.b.ins().fadd(fa, fb),
-			Vsubss | Vsubsd => self.b.ins().fsub(fa, fb),
-			Vmulss | Vmulsd => self.b.ins().fmul(fa, fb),
-			Vdivss | Vdivsd => self.b.ins().fdiv(fa, fb),
-			_ => unreachable!(),
+		let res = if matches!(m, Vsqrtss | Vsqrtsd) {
+			self.b.ins().sqrt(fb)
+		} else {
+			let fa = self.read_scalar_fp(1, single);
+			match m {
+				Vaddss | Vaddsd => self.b.ins().fadd(fa, fb),
+				Vsubss | Vsubsd => self.b.ins().fsub(fa, fb),
+				Vmulss | Vmulsd => self.b.ins().fmul(fa, fb),
+				Vdivss | Vdivsd => self.b.ins().fdiv(fa, fb),
+				Vminss | Vminsd => {
+					let c = self.b.ins().fcmp(FloatCC::LessThan, fa, fb);
+					self.b.ins().select(c, fa, fb)
+				}
+				Vmaxss | Vmaxsd => {
+					let c = self.b.ins().fcmp(FloatCC::GreaterThan, fa, fb);
+					self.b.ins().select(c, fa, fb)
+				}
+				_ => unreachable!(),
+			}
 		};
 		if r0 != r1 {
 			let (lo1, hi1) = self.load_xmm(r1);
@@ -4674,6 +5141,117 @@ impl Tr<'_, '_> {
 		}
 		self.write_scalar_fp(r0, res);
 		self.mark_ymm_zero(1u16 << r0);
+	}
+
+	fn simd_cmp(&mut self, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let m = self.ins.mnemonic();
+		let scalar = matches!(m, Cmpss | Cmpsd | Vcmpss | Vcmpsd);
+		let single = matches!(m, Cmpps | Cmpss | Vcmpps | Vcmpss);
+		let pred = if vex { self.ins.immediate8() & 31 } else { self.ins.immediate8() & 7 } & 15;
+		let fcc = match pred {
+			0 => Some(FloatCC::Equal),
+			1 => Some(FloatCC::LessThan),
+			2 => Some(FloatCC::LessThanOrEqual),
+			3 => Some(FloatCC::Unordered),
+			4 => Some(FloatCC::NotEqual),
+			5 => Some(FloatCC::UnorderedOrGreaterThanOrEqual),
+			6 => Some(FloatCC::UnorderedOrGreaterThan),
+			7 => Some(FloatCC::Ordered),
+			8 => Some(FloatCC::UnorderedOrEqual),
+			9 => Some(FloatCC::UnorderedOrLessThan),
+			10 => Some(FloatCC::UnorderedOrLessThanOrEqual),
+			12 => Some(FloatCC::OrderedNotEqual),
+			13 => Some(FloatCC::GreaterThanOrEqual),
+			14 => Some(FloatCC::GreaterThan),
+			_ => None, // 11 = false, 15 = true
+		};
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		if scalar {
+			let fa = self.read_scalar_fp(src1_op, single);
+			let fb = self.read_scalar_fp(src2_op, single);
+			let bit = match fcc {
+				Some(cc) => self.b.ins().fcmp(cc, fa, fb),
+				None => self.b.ins().iconst(types::I8, (pred == 15) as i64),
+			};
+			let b_i64 = self.b2i(bit);
+			let m64 = self.b.ins().ineg(b_i64);
+			if vex && r0 != xmm_idx(self.ins.op_register(1)) {
+				let (lo1, hi1) = self.load_xmm(xmm_idx(self.ins.op_register(1)));
+				self.store_xmm(r0, lo1, hi1);
+			}
+			let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+			if single {
+				let m32 = self.b.ins().ireduce(types::I32, m64);
+				self.b.ins().store(mf(), m32, xp, (r0 * 16) as i32);
+			} else {
+				self.b.ins().store(mf(), m64, xp, (r0 * 16) as i32);
+			}
+			if vex {
+				self.mark_ymm_zero(1u16 << r0);
+			}
+			return;
+		}
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let fty = if single { types::F32X4 } else { types::F64X2 };
+		let ity = if single { types::I32X4 } else { types::I64X2 };
+		let a_lanes = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), fty, wide);
+		let b_lanes = self.read_src_lanes(src2_op, fty, if vex { 0 } else { 16 }, wide);
+		let mut res = [a_lanes[0]; 2];
+		for l in 0..lanes {
+			res[l] = match fcc {
+				Some(cc) => self.b.ins().fcmp(cc, a_lanes[l], b_lanes[l]),
+				None if pred == 15 => self.ones_vec(ity),
+				None => self.zero_vec(ity),
+			};
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn round_fp_val(&mut self, raw: Value, ty: Type) -> Value {
+		let mxcsr = self.b.ins().uload32(mf(), self.st, OFF_MXCSR);
+		let rc = self.b.ins().ushr_imm_s(mxcsr, 13);
+		let rc = self.b.ins().band_imm_s(rc, 3);
+		let b_rn = self.b.create_block();
+		let b_not_rn = self.b.create_block();
+		let b_rd = self.b.create_block();
+		let b_not_rd = self.b.create_block();
+		let b_ru = self.b.create_block();
+		let b_rz = self.b.create_block();
+		let b_done = self.b.create_block();
+		self.b.append_block_param(b_done, ty);
+
+		let is_rn = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 0);
+		self.b.ins().brif(is_rn, b_rn, &[], b_not_rn, &[]);
+
+		self.b.switch_to_block(b_rn);
+		let r0 = self.b.ins().nearest(raw);
+		self.b.ins().jump(b_done, &[BlockArg::Value(r0)]);
+
+		self.b.switch_to_block(b_not_rn);
+		let is_rd = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
+		self.b.ins().brif(is_rd, b_rd, &[], b_not_rd, &[]);
+
+		self.b.switch_to_block(b_rd);
+		let r1 = self.b.ins().floor(raw);
+		self.b.ins().jump(b_done, &[BlockArg::Value(r1)]);
+
+		self.b.switch_to_block(b_not_rd);
+		let is_ru = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 2);
+		self.b.ins().brif(is_ru, b_ru, &[], b_rz, &[]);
+
+		self.b.switch_to_block(b_ru);
+		let r2 = self.b.ins().ceil(raw);
+		self.b.ins().jump(b_done, &[BlockArg::Value(r2)]);
+
+		self.b.switch_to_block(b_rz);
+		self.b.ins().jump(b_done, &[BlockArg::Value(raw)]);
+
+		self.b.switch_to_block(b_done);
+		self.b.block_params(b_done)[0]
 	}
 
 	fn sse_cvt_fp(&mut self, ss2sd: bool) {
@@ -4703,51 +5281,7 @@ impl Tr<'_, '_> {
 		self.check_sse_enabled();
 		let dst_bits = self.op_bits(0);
 		let raw_fb = self.read_scalar_fp(1, single);
-		let fb = if trunc {
-			raw_fb
-		} else {
-			let mxcsr = self.b.ins().uload32(mf(), self.st, OFF_MXCSR);
-			let rc = self.b.ins().ushr_imm_s(mxcsr, 13);
-			let rc = self.b.ins().band_imm_s(rc, 3);
-			let ty = if single { types::F32 } else { types::F64 };
-			let b_rn = self.b.create_block();
-			let b_not_rn = self.b.create_block();
-			let b_rd = self.b.create_block();
-			let b_not_rd = self.b.create_block();
-			let b_ru = self.b.create_block();
-			let b_rz = self.b.create_block();
-			let b_done = self.b.create_block();
-			self.b.append_block_param(b_done, ty);
-
-			let is_rn = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 0);
-			self.b.ins().brif(is_rn, b_rn, &[], b_not_rn, &[]);
-
-			self.b.switch_to_block(b_rn);
-			let r0 = self.b.ins().nearest(raw_fb);
-			self.b.ins().jump(b_done, &[BlockArg::Value(r0)]);
-
-			self.b.switch_to_block(b_not_rn);
-			let is_rd = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
-			self.b.ins().brif(is_rd, b_rd, &[], b_not_rd, &[]);
-
-			self.b.switch_to_block(b_rd);
-			let r1 = self.b.ins().floor(raw_fb);
-			self.b.ins().jump(b_done, &[BlockArg::Value(r1)]);
-
-			self.b.switch_to_block(b_not_rd);
-			let is_ru = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 2);
-			self.b.ins().brif(is_ru, b_ru, &[], b_rz, &[]);
-
-			self.b.switch_to_block(b_ru);
-			let r2 = self.b.ins().ceil(raw_fb);
-			self.b.ins().jump(b_done, &[BlockArg::Value(r2)]);
-
-			self.b.switch_to_block(b_rz);
-			self.b.ins().jump(b_done, &[BlockArg::Value(raw_fb)]);
-
-			self.b.switch_to_block(b_done);
-			self.b.block_params(b_done)[0]
-		};
+		let fb = if trunc { raw_fb } else { self.round_fp_val(raw_fb, if single { types::F32 } else { types::F64 }) };
 		let (in_range, sat, indef) = match (single, dst_bits) {
 			(true, 32) => {
 				let lo = self.b.ins().f32const(-2147483648.0f32);
@@ -4786,141 +5320,395 @@ impl Tr<'_, '_> {
 		self.write_op(0, res);
 	}
 
-	fn sse_packed_cvt(&mut self, m: Mnemonic) {
-		use Mnemonic::*;
-		self.check_sse_enabled();
-		let r0 = xmm_idx(self.ins.op_register(0));
-		let res = match m {
-			Cvtps2pd => {
-				let src = self.read_src64_vec(1, types::F32X4);
-				self.b.ins().fvpromote_low(src)
-			}
-			Cvtpd2ps => {
-				let src = self.read_src128(1, types::F64X2, true);
-				self.b.ins().fvdemote(src)
-			}
-			Cvtdq2ps => {
-				let src = self.read_src128(1, types::I32X4, true);
-				self.b.ins().fcvt_from_sint(types::F32X4, src)
-			}
-			Cvtdq2pd => {
-				let src = self.read_src64_vec(1, types::I32X4);
-				let wide = self.b.ins().swiden_low(src);
-				self.b.ins().fcvt_from_sint(types::F64X2, wide)
-			}
-			Cvttps2dq => {
-				let src = self.read_src128(1, types::F32X4, true);
-				self.b.ins().x86_cvtt2dq(types::I32X4, src)
-			}
-			Cvttpd2dq => {
-				let src = self.read_src128(1, types::F64X2, true);
-				let x = self.b.ins().x86_cvtt2dq(types::I64X2, src);
-				let zbytes = [0u8; 16];
-				let zconst = self.b.func.dfg.constants.insert(ConstantData::from(&zbytes[..]));
-				let zv = self.b.ins().vconst(types::I64X2, zconst);
-				self.b.ins().snarrow(x, zv)
-			}
-			_ => unreachable!(),
-		};
-		self.store_xmm_vec(r0, res);
+	fn cvt_pd2dq_lane(&mut self, src: Value, round: bool) -> Value {
+		let v = if round { self.round_fp_val(src, types::F64X2) } else { src };
+		let lo_f = self.b.ins().f64const(if round { -2147483648.0f64 } else { -2147483649.0f64 });
+		let hi_f = self.b.ins().f64const(2147483648.0f64);
+		let indef = self.b.ins().iconst(types::I32, 0x8000_0000u32 as i32 as i64);
+		let mut res = self.zero_vec(types::I32X4);
+		for lane in 0..2u8 {
+			let f = self.b.ins().extractlane(v, lane);
+			let ok_lo = self.b.ins().fcmp(if round { FloatCC::GreaterThanOrEqual } else { FloatCC::GreaterThan }, f, lo_f);
+			let ok_hi = self.b.ins().fcmp(FloatCC::LessThan, f, hi_f);
+			let ok = self.b.ins().band(ok_lo, ok_hi);
+			let sat = self.b.ins().fcvt_to_sint_sat(types::I32, f);
+			let r = self.b.ins().select(ok, sat, indef);
+			res = self.b.ins().insertlane(res, r, lane);
+		}
+		res
 	}
 
-	fn sse_pmovx(&mut self, m: Mnemonic) {
+	fn simd_packed_cvt(&mut self, m: Mnemonic, vex: bool) {
 		use Mnemonic::*;
-		self.check_sse_enabled();
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let res = match m {
-			Pmovzxbw => {
-				let v = self.read_src64_vec(1, types::I8X16);
-				self.b.ins().uwiden_low(v)
+		match m {
+			Cvtps2pd | Vcvtps2pd | Cvtdq2pd | Vcvtdq2pd => {
+				let is_fp = matches!(m, Cvtps2pd | Vcvtps2pd);
+				let ty = if is_fp { types::F32X4 } else { types::I32X4 };
+				let src = if wide {
+					self.read_src128(1, ty, false)
+				} else {
+					self.read_src64_vec(1, ty)
+				};
+				let mut res = [src; 2];
+				for l in 0..lanes {
+					let lane_src = if l == 0 {
+						src
+					} else {
+						let bsrc = self.b.ins().bitcast(types::I8X16, MemFlagsData::new().with_endianness(Endianness::Little), src);
+						let shuf = [8u8, 9, 10, 11, 12, 13, 14, 15, 8, 9, 10, 11, 12, 13, 14, 15];
+						let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&shuf[..]));
+						let hi = self.b.ins().shuffle(bsrc, bsrc, imm_id);
+						self.b.ins().bitcast(ty, MemFlagsData::new().with_endianness(Endianness::Little), hi)
+					};
+					res[l] = if is_fp {
+						self.b.ins().fvpromote_low(lane_src)
+					} else {
+						let w = self.b.ins().swiden_low(lane_src);
+						self.b.ins().fcvt_from_sint(types::F64X2, w)
+					};
+				}
+				self.store_vec_lanes(r0, res, wide, vex);
 			}
-			Pmovsxbw => {
-				let v = self.read_src64_vec(1, types::I8X16);
-				self.b.ins().swiden_low(v)
+			Cvtpd2ps | Vcvtpd2ps | Cvtpd2dq | Vcvtpd2dq | Cvttpd2dq | Vcvttpd2dq => {
+				let src = self.read_src_lanes(1, types::F64X2, if vex { 0 } else { 16 }, wide);
+				let mut out_lo = [src[0]; 2];
+				for l in 0..lanes {
+					let v = match m {
+						Cvtpd2ps | Vcvtpd2ps => self.b.ins().fvdemote(src[l]),
+						Cvtpd2dq | Vcvtpd2dq => self.cvt_pd2dq_lane(src[l], true),
+						_ => self.cvt_pd2dq_lane(src[l], false),
+					};
+					out_lo[l] = self.b.ins().bitcast(types::I64X2, MemFlagsData::new().with_endianness(Endianness::Little), v);
+				}
+				let res = if wide {
+					let lo64 = self.b.ins().extractlane(out_lo[0], 0);
+					let hi64 = self.b.ins().extractlane(out_lo[1], 0);
+					self.vec_from_lohi(lo64, hi64, types::I64X2)
+				} else {
+					out_lo[0]
+				};
+				self.store_xmm_vec(r0, res);
+				if vex {
+					self.mark_ymm_zero(1u16 << r0);
+				}
 			}
-			Pmovzxwd => {
-				let v = self.read_src64_vec(1, types::I16X8);
-				self.b.ins().uwiden_low(v)
+			Cvtdq2ps | Vcvtdq2ps => {
+				let src = self.read_src_lanes(1, types::I32X4, if vex { 0 } else { 16 }, wide);
+				let mut res = [src[0]; 2];
+				for l in 0..lanes {
+					res[l] = self.b.ins().fcvt_from_sint(types::F32X4, src[l]);
+				}
+				self.store_vec_lanes(r0, res, wide, vex);
 			}
-			Pmovsxwd => {
-				let v = self.read_src64_vec(1, types::I16X8);
-				self.b.ins().swiden_low(v)
-			}
-			Pmovzxbd => {
-				let v = self.read_src64_vec(1, types::I8X16);
-				let w = self.b.ins().uwiden_low(v);
-				self.b.ins().uwiden_low(w)
+			Cvtps2dq | Vcvtps2dq | Cvttps2dq | Vcvttps2dq => {
+				let round = matches!(m, Cvtps2dq | Vcvtps2dq);
+				let src = self.read_src_lanes(1, types::F32X4, if vex { 0 } else { 16 }, wide);
+				let mut res = [src[0]; 2];
+				for l in 0..lanes {
+					let v = if round { self.round_fp_val(src[l], types::F32X4) } else { src[l] };
+					res[l] = self.b.ins().x86_cvtt2dq(types::I32X4, v);
+				}
+				self.store_vec_lanes(r0, res, wide, vex);
 			}
 			_ => unreachable!(),
+		}
+	}
+
+	fn simd_pmovx(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let (from_b, to_b, signed) = match m {
+			Pmovzxbw | Vpmovzxbw => (1usize, 2usize, false),
+			Pmovsxbw | Vpmovsxbw => (1, 2, true),
+			Pmovzxbd | Vpmovzxbd => (1, 4, false),
+			Pmovsxbd | Vpmovsxbd => (1, 4, true),
+			Pmovzxbq | Vpmovzxbq => (1, 8, false),
+			Pmovsxbq | Vpmovsxbq => (1, 8, true),
+			Pmovzxwd | Vpmovzxwd => (2, 4, false),
+			Pmovsxwd | Vpmovsxwd => (2, 4, true),
+			Pmovzxwq | Vpmovzxwq => (2, 8, false),
+			Pmovsxwq | Vpmovsxwq => (2, 8, true),
+			Pmovzxdq | Vpmovzxdq => (4, 8, false),
+			Pmovsxdq | Vpmovsxdq => (4, 8, true),
+			_ => unreachable!(),
 		};
-		self.store_xmm_vec(r0, res);
+		let lane_in_bytes = (16 / to_b) * from_b;
+		let total_in_bytes = lane_in_bytes * lanes;
+		let base_ty = match from_b {
+			1 => types::I8X16,
+			2 => types::I16X8,
+			_ => types::I32X4,
+		};
+		let src = if self.ins.op_kind(1) == OpKind::Memory {
+			if total_in_bytes == 16 {
+				self.read_src128(1, types::I8X16, false)
+			} else {
+				let a = self.mem_lin(total_in_bytes as u64, None);
+				let v = self.mem_read(a, total_in_bytes);
+				let vec64 = self.b.ins().scalar_to_vector(types::I64X2, v);
+				self.b.ins().bitcast(types::I8X16, MemFlagsData::new().with_endianness(Endianness::Little), vec64)
+			}
+		} else {
+			let r1 = xmm_idx(self.ins.op_register(1));
+			self.load_xmm_vec(r1, types::I8X16)
+		};
+		let steps = (to_b / from_b).trailing_zeros();
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let mut res = [src; 2];
+		for l in 0..lanes {
+			let lbytes = if l == 0 {
+				src
+			} else {
+				let mut mask = [0u8; 16];
+				for i in 0..lane_in_bytes {
+					mask[i] = (lane_in_bytes + i) as u8;
+				}
+				let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
+				self.b.ins().shuffle(src, src, imm_id)
+			};
+			let mut v = if base_ty == types::I8X16 {
+				lbytes
+			} else {
+				self.b.ins().bitcast(base_ty, MemFlagsData::new().with_endianness(Endianness::Little), lbytes)
+			};
+			for _ in 0..steps {
+				v = if signed { self.b.ins().swiden_low(v) } else { self.b.ins().uwiden_low(v) };
+			}
+			res[l] = v;
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
 	}
 
 	fn simd_packed_int(&mut self, m: Mnemonic, vex: bool) {
 		use Mnemonic::*;
 		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
 		let ty = match m {
-			Pcmpeqb | Vpcmpeqb | Pcmpgtb | Paddb | Vpaddb | Psubb | Vpsubb | Paddusb | Paddsb | Psubusb | Psubsb | Pavgb | Pminub
-			| Pmaxub | Pshufb => types::I8X16,
-			Pcmpeqw | Vpcmpeqw | Pcmpgtw | Paddw | Vpaddw | Psubw | Vpsubw | Paddusw | Paddsw | Psubusw | Psubsw | Pmullw | Pavgw
-			| Pminsw | Pmaxsw | Packuswb | Packsswb => types::I16X8,
-			Pcmpeqd | Vpcmpeqd | Pcmpgtd | Paddd | Vpaddd | Psubd | Vpsubd | Pmulld | Pminsd | Pmaxsd | Packssdw | Packusdw => {
-				types::I32X4
-			}
-			Paddq | Vpaddq | Psubq | Vpsubq => types::I64X2,
+			Pcmpeqb | Vpcmpeqb | Pcmpgtb | Vpcmpgtb | Paddb | Vpaddb | Psubb | Vpsubb | Paddusb | Vpaddusb | Paddsb | Vpaddsb
+			| Psubusb | Vpsubusb | Psubsb | Vpsubsb | Pavgb | Vpavgb | Pminub | Vpminub | Pmaxub | Vpmaxub | Pminsb | Vpminsb
+			| Pmaxsb | Vpmaxsb | Pshufb | Vpshufb => types::I8X16,
+			Pcmpeqw | Vpcmpeqw | Pcmpgtw | Vpcmpgtw | Paddw | Vpaddw | Psubw | Vpsubw | Paddusw | Vpaddusw | Paddsw | Vpaddsw
+			| Psubusw | Vpsubusw | Psubsw | Vpsubsw | Pmullw | Vpmullw | Pavgw | Vpavgw | Pminuw | Vpminuw | Pmaxuw | Vpmaxuw | Pminsw
+			| Vpminsw | Pmaxsw | Vpmaxsw | Packuswb | Vpackuswb | Packsswb | Vpacksswb => types::I16X8,
+			Pcmpeqd | Vpcmpeqd | Pcmpgtd | Vpcmpgtd | Paddd | Vpaddd | Psubd | Vpsubd | Pmulld | Vpmulld | Pminud | Vpminud | Pmaxud
+			| Vpmaxud | Pminsd | Vpminsd | Pmaxsd | Vpmaxsd | Packssdw | Vpackssdw | Packusdw | Vpackusdw => types::I32X4,
+			Pcmpeqq | Vpcmpeqq | Pcmpgtq | Vpcmpgtq | Paddq | Vpaddq | Psubq | Vpsubq => types::I64X2,
 			_ => unreachable!(),
 		};
 		let r0 = xmm_idx(self.ins.op_register(0));
 		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
-		let b = self.read_src128(src2_op, ty, !vex);
-		let a = self.load_xmm_vec(xmm_idx(self.ins.op_register(src1_op)), ty);
-		let res = match m {
-			Pcmpeqb | Vpcmpeqb | Pcmpeqw | Vpcmpeqw | Pcmpeqd | Vpcmpeqd => self.b.ins().icmp(IntCC::Equal, a, b),
-			Pcmpgtb | Pcmpgtw | Pcmpgtd => self.b.ins().icmp(IntCC::SignedGreaterThan, a, b),
-			Paddb | Vpaddb | Paddw | Vpaddw | Paddd | Vpaddd | Paddq | Vpaddq => self.b.ins().iadd(a, b),
-			Psubb | Vpsubb | Psubw | Vpsubw | Psubd | Vpsubd | Psubq | Vpsubq => self.b.ins().isub(a, b),
-			Paddusb | Paddusw => self.b.ins().uadd_sat(a, b),
-			Paddsb | Paddsw => self.b.ins().sadd_sat(a, b),
-			Psubusb | Psubusw => self.b.ins().usub_sat(a, b),
-			Psubsb | Psubsw => self.b.ins().ssub_sat(a, b),
-			Pmullw | Pmulld => self.b.ins().imul(a, b),
-			Pavgb | Pavgw => self.b.ins().avg_round(a, b),
-			Pminub => self.b.ins().umin(a, b),
-			Pmaxub => self.b.ins().umax(a, b),
-			Pminsw | Pminsd => self.b.ins().smin(a, b),
-			Pmaxsw | Pmaxsd => self.b.ins().smax(a, b),
-			Packsswb => self.b.ins().snarrow(a, b),
-			Packssdw => self.b.ins().snarrow(a, b),
-			Packuswb => self.b.ins().unarrow(a, b),
-			Packusdw => self.b.ins().unarrow(a, b),
-			Pshufb => self.b.ins().x86_pshufb(a, b),
-			_ => unreachable!(),
-		};
-		self.store_xmm_vec(r0, res);
-		if vex {
-			self.mark_ymm_zero(1u16 << r0);
+		let a_lanes = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), ty, wide);
+		let b_lanes = self.read_src_lanes(src2_op, ty, if vex { 0 } else { 16 }, wide);
+		let mut res = [a_lanes[0]; 2];
+		for l in 0..lanes {
+			let (a, b) = (a_lanes[l], b_lanes[l]);
+			res[l] = match m {
+				Pcmpeqb | Vpcmpeqb | Pcmpeqw | Vpcmpeqw | Pcmpeqd | Vpcmpeqd | Pcmpeqq | Vpcmpeqq => self.b.ins().icmp(IntCC::Equal, a, b),
+				Pcmpgtb | Vpcmpgtb | Pcmpgtw | Vpcmpgtw | Pcmpgtd | Vpcmpgtd | Pcmpgtq | Vpcmpgtq => {
+					self.b.ins().icmp(IntCC::SignedGreaterThan, a, b)
+				}
+				Paddb | Vpaddb | Paddw | Vpaddw | Paddd | Vpaddd | Paddq | Vpaddq => self.b.ins().iadd(a, b),
+				Psubb | Vpsubb | Psubw | Vpsubw | Psubd | Vpsubd | Psubq | Vpsubq => self.b.ins().isub(a, b),
+				Paddusb | Vpaddusb | Paddusw | Vpaddusw => self.b.ins().uadd_sat(a, b),
+				Paddsb | Vpaddsb | Paddsw | Vpaddsw => self.b.ins().sadd_sat(a, b),
+				Psubusb | Vpsubusb | Psubusw | Vpsubusw => self.b.ins().usub_sat(a, b),
+				Psubsb | Vpsubsb | Psubsw | Vpsubsw => self.b.ins().ssub_sat(a, b),
+				Pmullw | Vpmullw | Pmulld | Vpmulld => self.b.ins().imul(a, b),
+				Pavgb | Vpavgb | Pavgw | Vpavgw => self.b.ins().avg_round(a, b),
+				Pminub | Vpminub | Pminuw | Vpminuw | Pminud | Vpminud => self.b.ins().umin(a, b),
+				Pmaxub | Vpmaxub | Pmaxuw | Vpmaxuw | Pmaxud | Vpmaxud => self.b.ins().umax(a, b),
+				Pminsb | Vpminsb | Pminsw | Vpminsw | Pminsd | Vpminsd => self.b.ins().smin(a, b),
+				Pmaxsb | Vpmaxsb | Pmaxsw | Vpmaxsw | Pmaxsd | Vpmaxsd => self.b.ins().smax(a, b),
+				Packsswb | Vpacksswb | Packssdw | Vpackssdw => self.b.ins().snarrow(a, b),
+				Packuswb | Vpackuswb | Packusdw | Vpackusdw => self.b.ins().unarrow(a, b),
+				Pshufb | Vpshufb => self.b.ins().x86_pshufb(a, b),
+				_ => unreachable!(),
+			};
 		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn simd_pabs(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let ty = match m {
+			Pabsb | Vpabsb => types::I8X16,
+			Pabsw | Vpabsw => types::I16X8,
+			_ => types::I32X4,
+		};
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let src = self.read_src_lanes(1, ty, if vex { 0 } else { 16 }, wide);
+		let mut res = [src[0]; 2];
+		for l in 0..lanes {
+			res[l] = self.b.ins().iabs(src[l]);
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn simd_pmul_extra(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let ty = match m {
+			Pmaddubsw | Vpmaddubsw | Psadbw | Vpsadbw => types::I8X16,
+			Pmuludq | Vpmuludq | Pmuldq | Vpmuldq => types::I64X2,
+			_ => types::I16X8,
+		};
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		let a_lanes = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), ty, wide);
+		let b_lanes = self.read_src_lanes(src2_op, ty, if vex { 0 } else { 16 }, wide);
+		let mut res = [a_lanes[0]; 2];
+		for l in 0..lanes {
+			let (a, b) = (a_lanes[l], b_lanes[l]);
+			res[l] = match m {
+				Pmulhw | Vpmulhw | Pmulhuw | Vpmulhuw => {
+					let signed = matches!(m, Pmulhw | Vpmulhw);
+					let (al, bl, ah, bh) = if signed {
+						(
+							self.b.ins().swiden_low(a),
+							self.b.ins().swiden_low(b),
+							self.b.ins().swiden_high(a),
+							self.b.ins().swiden_high(b),
+						)
+					} else {
+						(
+							self.b.ins().uwiden_low(a),
+							self.b.ins().uwiden_low(b),
+							self.b.ins().uwiden_high(a),
+							self.b.ins().uwiden_high(b),
+						)
+					};
+					let pl = self.b.ins().imul(al, bl);
+					let ph = self.b.ins().imul(ah, bh);
+					let pl_b = self.b.ins().bitcast(types::I8X16, MemFlagsData::new().with_endianness(Endianness::Little), pl);
+					let ph_b = self.b.ins().bitcast(types::I8X16, MemFlagsData::new().with_endianness(Endianness::Little), ph);
+					let hi_m = [2u8, 3, 6, 7, 10, 11, 14, 15, 18, 19, 22, 23, 26, 27, 30, 31];
+					let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&hi_m[..]));
+					let out_b = self.b.ins().shuffle(pl_b, ph_b, imm_id);
+					self.b.ins().bitcast(types::I16X8, MemFlagsData::new().with_endianness(Endianness::Little), out_b)
+				}
+				Pmulhrsw | Vpmulhrsw => self.b.ins().x86_pmulhrsw(a, b),
+				Pmaddubsw | Vpmaddubsw => self.b.ins().x86_pmaddubsw(b, a),
+				Pmuludq | Vpmuludq => {
+					let c32 = self.c(0xFFFF_FFFF);
+					let m32 = self.b.ins().splat(types::I64X2, c32);
+					let al = self.b.ins().band(a, m32);
+					let bl = self.b.ins().band(b, m32);
+					self.b.ins().imul(al, bl)
+				}
+				Pmuldq | Vpmuldq => {
+					let c32 = self.b.ins().iconst(types::I32, 32);
+					let ash = self.b.ins().ishl(a, c32);
+					let bsh = self.b.ins().ishl(b, c32);
+					let ax = self.b.ins().sshr(ash, c32);
+					let bx = self.b.ins().sshr(bsh, c32);
+					self.b.ins().imul(ax, bx)
+				}
+				Pmaddwd | Vpmaddwd => {
+					let al = self.b.ins().swiden_low(a);
+					let bl = self.b.ins().swiden_low(b);
+					let ah = self.b.ins().swiden_high(a);
+					let bh = self.b.ins().swiden_high(b);
+					let pl = self.b.ins().imul(al, bl);
+					let ph = self.b.ins().imul(ah, bh);
+					let pl_b = self.b.ins().bitcast(types::I8X16, MemFlagsData::new().with_endianness(Endianness::Little), pl);
+					let ph_b = self.b.ins().bitcast(types::I8X16, MemFlagsData::new().with_endianness(Endianness::Little), ph);
+					let even_m = [0u8, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27];
+					let odd_m = [4u8, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31];
+					let e_id = self.b.func.dfg.immediates.push(ConstantData::from(&even_m[..]));
+					let o_id = self.b.func.dfg.immediates.push(ConstantData::from(&odd_m[..]));
+					let even = self.b.ins().shuffle(pl_b, ph_b, e_id);
+					let odd = self.b.ins().shuffle(pl_b, ph_b, o_id);
+					let even32 = self.b.ins().bitcast(types::I32X4, MemFlagsData::new().with_endianness(Endianness::Little), even);
+					let odd32 = self.b.ins().bitcast(types::I32X4, MemFlagsData::new().with_endianness(Endianness::Little), odd);
+					self.b.ins().iadd(even32, odd32)
+				}
+				Psadbw | Vpsadbw => {
+					let mx = self.b.ins().umax(a, b);
+					let mn = self.b.ins().umin(a, b);
+					let diff = self.b.ins().isub(mx, mn);
+					let lo = self.b.ins().uwiden_low(diff);
+					let hi = self.b.ins().uwiden_high(diff);
+					let mut out = [lo, hi];
+					for w in &mut out {
+						let wb = self.b.ins().bitcast(types::I8X16, MemFlagsData::new().with_endianness(Endianness::Little), *w);
+						let m1 = [8u8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7];
+						let i1 = self.b.func.dfg.immediates.push(ConstantData::from(&m1[..]));
+						let s1 = self.b.ins().shuffle(wb, wb, i1);
+						let s1_16 = self.b.ins().bitcast(types::I16X8, MemFlagsData::new().with_endianness(Endianness::Little), s1);
+						let sum1 = self.b.ins().iadd(*w, s1_16);
+						let sum1_b = self.b.ins().bitcast(types::I8X16, MemFlagsData::new().with_endianness(Endianness::Little), sum1);
+						let m2 = [4u8, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3];
+						let i2 = self.b.func.dfg.immediates.push(ConstantData::from(&m2[..]));
+						let s2 = self.b.ins().shuffle(sum1_b, sum1_b, i2);
+						let s2_16 = self.b.ins().bitcast(types::I16X8, MemFlagsData::new().with_endianness(Endianness::Little), s2);
+						let sum2 = self.b.ins().iadd(sum1, s2_16);
+						let sum2_b = self.b.ins().bitcast(types::I8X16, MemFlagsData::new().with_endianness(Endianness::Little), sum2);
+						let m3 = [2u8, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1];
+						let i3 = self.b.func.dfg.immediates.push(ConstantData::from(&m3[..]));
+						let s3 = self.b.ins().shuffle(sum2_b, sum2_b, i3);
+						let s3_16 = self.b.ins().bitcast(types::I16X8, MemFlagsData::new().with_endianness(Endianness::Little), s3);
+						let sum3 = self.b.ins().iadd(sum2, s3_16);
+						*w = sum3;
+					}
+					let lo16 = self.b.ins().extractlane(out[0], 0);
+					let hi16 = self.b.ins().extractlane(out[1], 0);
+					let lo64 = self.b.ins().uextend(types::I64, lo16);
+					let hi64 = self.b.ins().uextend(types::I64, hi16);
+					self.vec_from_lohi(lo64, hi64, types::I64X2)
+				}
+				_ => unreachable!(),
+			};
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
 	}
 
 	fn simd_movmsk(&mut self, m: Mnemonic, vex: bool) {
 		use Mnemonic::*;
 		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
 		let ty = match m {
-			Movmskps => types::I32X4,
-			Movmskpd => types::I64X2,
+			Movmskps | Vmovmskps => types::I32X4,
+			Movmskpd | Vmovmskpd => types::I64X2,
 			_ => types::I8X16,
 		};
 		let r1 = xmm_idx(self.ins.op_register(1));
-		let v = self.load_xmm_vec(r1, ty);
-		let m32 = self.b.ins().vhigh_bits(types::I32, v);
-		let m64 = self.b.ins().uextend(types::I64, m32);
+		let v0 = self.load_xmm_vec(r1, ty);
+		let m0 = self.b.ins().vhigh_bits(types::I32, v0);
+		let m64 = if wide {
+			let v1 = self.load_ymm_hi_vec(r1, ty);
+			let m1 = self.b.ins().vhigh_bits(types::I32, v1);
+			let sh = match ty {
+				types::I32X4 => 4,
+				types::I64X2 => 2,
+				_ => 16,
+			};
+			let m1_s = self.b.ins().ishl_imm_s(m1, sh);
+			let m = self.b.ins().bor(m0, m1_s);
+			self.b.ins().uextend(types::I64, m)
+		} else {
+			self.b.ins().uextend(types::I64, m0)
+		};
 		self.write_op(0, m64);
 	}
 
 	fn simd_pshufd(&mut self, vex: bool) {
 		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let b = self.read_src128(1, types::I8X16, !vex);
+		let b = self.read_src_lanes(1, types::I8X16, if vex { 0 } else { 16 }, wide);
 		let imm = self.ins.immediate8();
 		let mut mask = [0u8; 16];
 		for i in 0..4 {
@@ -4930,17 +5718,19 @@ impl Tr<'_, '_> {
 			}
 		}
 		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
-		let res = self.b.ins().shuffle(b, b, imm_id);
-		self.store_xmm_vec(r0, res);
-		if vex {
-			self.mark_ymm_zero(1u16 << r0);
+		let mut res = [b[0]; 2];
+		for l in 0..lanes {
+			res[l] = self.b.ins().shuffle(b[l], b[l], imm_id);
 		}
+		self.store_vec_lanes(r0, res, wide, vex);
 	}
 
-	fn sse_pshufw_hl(&mut self, high: bool) {
-		self.check_sse_enabled();
+	fn simd_pshufw_hl(&mut self, high: bool, vex: bool) {
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let b = self.read_src128(1, types::I8X16, true);
+		let b = self.read_src_lanes(1, types::I8X16, if vex { 0 } else { 16 }, wide);
 		let imm = self.ins.immediate8();
 		let mut mask = [0u8; 16];
 		for (i, slot) in mask.iter_mut().enumerate() {
@@ -4953,15 +5743,21 @@ impl Tr<'_, '_> {
 			mask[base + i * 2 + 1] = (base + w * 2 + 1) as u8;
 		}
 		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
-		let res = self.b.ins().shuffle(b, b, imm_id);
-		self.store_xmm_vec(r0, res);
+		let mut res = [b[0]; 2];
+		for l in 0..lanes {
+			res[l] = self.b.ins().shuffle(b[l], b[l], imm_id);
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
 	}
 
-	fn sse_shufps(&mut self) {
-		self.check_sse_enabled();
+	fn simd_shufps(&mut self, vex: bool) {
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let b = self.read_src128(1, types::I8X16, true);
-		let a = self.load_xmm_vec(r0, types::I8X16);
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		let b = self.read_src_lanes(src2_op, types::I8X16, if vex { 0 } else { 16 }, wide);
+		let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), types::I8X16, wide);
 		let imm = self.ins.immediate8();
 		let mut mask = [0u8; 16];
 		for i in 0..4 {
@@ -4972,46 +5768,243 @@ impl Tr<'_, '_> {
 			}
 		}
 		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
-		let res = self.b.ins().shuffle(a, b, imm_id);
-		self.store_xmm_vec(r0, res);
+		let mut res = [a[0]; 2];
+		for l in 0..lanes {
+			res[l] = self.b.ins().shuffle(a[l], b[l], imm_id);
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
 	}
 
-	fn sse_shufpd(&mut self) {
-		self.check_sse_enabled();
+	fn simd_shufpd(&mut self, vex: bool) {
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let b = self.read_src128(1, types::I8X16, true);
-		let a = self.load_xmm_vec(r0, types::I8X16);
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		let b = self.read_src_lanes(src2_op, types::I8X16, if vex { 0 } else { 16 }, wide);
+		let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), types::I8X16, wide);
 		let imm = self.ins.immediate8();
-		let mut mask = [0u8; 16];
-		let l0 = (imm & 1) * 8;
-		let l1 = 16 + ((imm >> 1) & 1) * 8;
-		for k in 0..8 {
-			mask[k] = l0 + k as u8;
-			mask[8 + k] = l1 + k as u8;
+		let mut res = [a[0]; 2];
+		for l in 0..lanes {
+			let il = if l == 0 { imm } else { imm >> 2 };
+			let mut mask = [0u8; 16];
+			let l0 = (il & 1) * 8;
+			let l1 = 16 + ((il >> 1) & 1) * 8;
+			for k in 0..8 {
+				mask[k] = l0 + k as u8;
+				mask[8 + k] = l1 + k as u8;
+			}
+			let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
+			res[l] = self.b.ins().shuffle(a[l], b[l], imm_id);
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn simd_byte_shift(&mut self, left: bool, vex: bool) {
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let r1 = if vex { xmm_idx(self.ins.op_register(1)) } else { r0 };
+		let imm = self.ins.immediate8() as usize;
+		if imm >= 16 {
+			let zv = self.zero_vec(types::I8X16);
+			self.store_vec_lanes(r0, [zv, zv], wide, vex);
+			return;
+		}
+		let a = self.load_vec_lanes(r1, types::I8X16, wide);
+		if imm == 0 {
+			self.store_vec_lanes(r0, a, wide, vex);
+			return;
+		}
+		let zv = self.zero_vec(types::I8X16);
+		let mut mask = [16u8; 16];
+		for (i, slot) in mask.iter_mut().enumerate() {
+			if left {
+				if i >= imm {
+					*slot = (i - imm) as u8;
+				}
+			} else if i + imm < 16 {
+				*slot = (i + imm) as u8;
+			}
 		}
 		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
-		let res = self.b.ins().shuffle(a, b, imm_id);
-		self.store_xmm_vec(r0, res);
+		let mut res = [a[0]; 2];
+		for l in 0..lanes {
+			res[l] = self.b.ins().shuffle(a[l], zv, imm_id);
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn simd_palignr(&mut self, vex: bool) {
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		let imm = self.ins.immediate8() as usize;
+		if imm >= 32 {
+			let zv = self.zero_vec(types::I8X16);
+			self.store_vec_lanes(r0, [zv, zv], wide, vex);
+			return;
+		}
+		let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), types::I8X16, wide);
+		let b = self.read_src_lanes(src2_op, types::I8X16, if vex { 0 } else { 16 }, wide);
+		let zv = self.zero_vec(types::I8X16);
+		let mut mask = [16u8; 16];
+		if imm < 16 {
+			for (i, slot) in mask.iter_mut().enumerate() {
+				*slot = (i + imm) as u8;
+			}
+		} else {
+			let k = imm - 16;
+			for (i, slot) in mask.iter_mut().enumerate() {
+				if i + k < 16 {
+					*slot = (i + k) as u8;
+				}
+			}
+		}
+		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
+		let mut res = [a[0]; 2];
+		for l in 0..lanes {
+			res[l] = if imm < 16 {
+				self.b.ins().shuffle(b[l], a[l], imm_id)
+			} else {
+				self.b.ins().shuffle(a[l], zv, imm_id)
+			};
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn simd_pblend_imm(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let (w, count) = match m {
+			Pblendw | Vpblendw => (2usize, 8usize),
+			Blendps | Vblendps | Vpblendd => (4, 4),
+			_ => (8, 2),
+		};
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
+		let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), types::I8X16, wide);
+		let b = self.read_src_lanes(src2_op, types::I8X16, if vex { 0 } else { 16 }, wide);
+		let imm = self.ins.immediate8();
+		let mut res = [a[0]; 2];
+		for l in 0..lanes {
+			let il = if l == 0 {
+				imm
+			} else {
+				match m {
+					Vblendps | Vpblendd => imm >> 4,
+					Vblendpd => imm >> 2,
+					_ => imm,
+				}
+			};
+			let mut mask = [0u8; 16];
+			for i in 0..count {
+				let src_off = if (il & (1 << i)) != 0 { 16u8 } else { 0u8 };
+				for k in 0..w {
+					mask[i * w + k] = src_off + (i * w + k) as u8;
+				}
+			}
+			let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
+			res[l] = self.b.ins().shuffle(a[l], b[l], imm_id);
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn simd_blendv(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let ty = match m {
+			Pblendvb | Vpblendvb => types::I8X16,
+			Blendvps | Vblendvps => types::I32X4,
+			_ => types::I64X2,
+		};
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let (src1_op, src2_op, mask_reg) = if vex { (1, 2, xmm_idx(self.ins.op_register(3))) } else { (0, 1, 0) };
+		let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), ty, wide);
+		let b = self.read_src_lanes(src2_op, ty, if vex { 0 } else { 16 }, wide);
+		let mk = self.load_vec_lanes(mask_reg, ty, wide);
+		let mut res = [a[0]; 2];
+		for l in 0..lanes {
+			res[l] = self.b.ins().blendv(mk[l], b[l], a[l]);
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn simd_ptest(&mut self, m: Mnemonic, vex: bool) {
+		use Mnemonic::*;
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let ty = match m {
+			Vtestps => types::I32X4,
+			_ => types::I64X2,
+		};
+		let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(0)), ty, wide);
+		let b = self.read_src_lanes(1, ty, if vex { 0 } else { 16 }, wide);
+		let sign_mask = match m {
+			Vtestps => {
+				let c = self.b.ins().iconst(types::I32, 0x8000_0000u32 as i32 as i64);
+				Some(self.b.ins().splat(types::I32X4, c))
+			}
+			Vtestpd => {
+				let c = self.c(0x8000_0000_0000_0000u64);
+				Some(self.b.ins().splat(types::I64X2, c))
+			}
+			_ => None,
+		};
+		let mut any_and = self.b.ins().iconst(types::I8, 0);
+		let mut any_andn = self.b.ins().iconst(types::I8, 0);
+		for l in 0..lanes {
+			let mut av = a[l];
+			let mut bv = b[l];
+			if let Some(sm) = sign_mask {
+				av = self.b.ins().band(av, sm);
+				bv = self.b.ins().band(bv, sm);
+			}
+			let and_v = self.b.ins().band(av, bv);
+			let not_a = self.b.ins().bnot(av);
+			let andn_v = self.b.ins().band(not_a, bv);
+			let t1 = self.b.ins().vany_true(and_v);
+			let t2 = self.b.ins().vany_true(andn_v);
+			any_and = self.b.ins().bor(any_and, t1);
+			any_andn = self.b.ins().bor(any_andn, t2);
+		}
+		let zf_c = self.b.ins().icmp_imm_s(IntCC::Equal, any_and, 0);
+		let cf_c = self.b.ins().icmp_imm_s(IntCC::Equal, any_andn, 0);
+		let zf = self.b2i(zf_c);
+		let cf = self.b2i(cf_c);
+		let zf_s = self.b.ins().ishl_imm_s(zf, 6);
+		let f = self.b.ins().bor(cf, zf_s);
+		self.set_arith(f);
 	}
 
 	fn simd_punpck(&mut self, m: Mnemonic, vex: bool) {
 		use Mnemonic::*;
 		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
 		let (w, high) = match m {
 			Punpcklbw | Vpunpcklbw => (1usize, false),
 			Punpcklwd | Vpunpcklwd => (2, false),
-			Punpckldq | Vpunpckldq | Unpcklps => (4, false),
-			Punpcklqdq | Vpunpcklqdq | Unpcklpd => (8, false),
+			Punpckldq | Vpunpckldq | Unpcklps | Vunpcklps => (4, false),
+			Punpcklqdq | Vpunpcklqdq | Unpcklpd | Vunpcklpd => (8, false),
 			Punpckhbw | Vpunpckhbw => (1, true),
 			Punpckhwd | Vpunpckhwd => (2, true),
-			Punpckhdq | Vpunpckhdq | Unpckhps => (4, true),
-			Punpckhqdq | Vpunpckhqdq | Unpckhpd => (8, true),
+			Punpckhdq | Vpunpckhdq | Unpckhps | Vunpckhps => (4, true),
+			Punpckhqdq | Vpunpckhqdq | Unpckhpd | Vunpckhpd => (8, true),
 			_ => unreachable!(),
 		};
 		let r0 = xmm_idx(self.ins.op_register(0));
 		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
-		let b = self.read_src128(src2_op, types::I8X16, !vex);
-		let a = self.load_xmm_vec(xmm_idx(self.ins.op_register(src1_op)), types::I8X16);
+		let b = self.read_src_lanes(src2_op, types::I8X16, if vex { 0 } else { 16 }, wide);
+		let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), types::I8X16, wide);
 		let half = 16 / w / 2;
 		let base = if high { half } else { 0 };
 		let mut mask = [0u8; 16];
@@ -5023,105 +6016,232 @@ impl Tr<'_, '_> {
 			}
 		}
 		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
-		let res = self.b.ins().shuffle(a, b, imm_id);
-		self.store_xmm_vec(r0, res);
-		if vex {
-			self.mark_ymm_zero(1u16 << r0);
+		let mut res = [a[0]; 2];
+		for l in 0..lanes {
+			res[l] = self.b.ins().shuffle(a[l], b[l], imm_id);
 		}
+		self.store_vec_lanes(r0, res, wide, vex);
 	}
 
-	fn sse_pshift(&mut self, m: Mnemonic) {
+	fn simd_pshift(&mut self, m: Mnemonic, vex: bool) {
 		use Mnemonic::*;
-		self.check_sse_enabled();
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
 		let (ty, bits, kind) = match m {
-			Psllw => (types::I16X8, 16u64, 0u8),
-			Pslld => (types::I32X4, 32, 0),
-			Psllq => (types::I64X2, 64, 0),
-			Psrlw => (types::I16X8, 16, 1),
-			Psrld => (types::I32X4, 32, 1),
-			Psrlq => (types::I64X2, 64, 1),
-			Psraw => (types::I16X8, 16, 2),
-			Psrad => (types::I32X4, 32, 2),
+			Psllw | Vpsllw => (types::I16X8, 16u64, 0u8),
+			Pslld | Vpslld => (types::I32X4, 32, 0),
+			Psllq | Vpsllq => (types::I64X2, 64, 0),
+			Psrlw | Vpsrlw => (types::I16X8, 16, 1),
+			Psrld | Vpsrld => (types::I32X4, 32, 1),
+			Psrlq | Vpsrlq => (types::I64X2, 64, 1),
+			Psraw | Vpsraw => (types::I16X8, 16, 2),
+			Psrad | Vpsrad => (types::I32X4, 32, 2),
 			_ => unreachable!(),
 		};
 		let r0 = xmm_idx(self.ins.op_register(0));
-		if self.ins.op1_kind() == OpKind::Immediate8 {
+		let src1_op = if vex { 1 } else { 0 };
+		let cnt_op = if vex { 2 } else { 1 };
+		let a_lanes = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), ty, wide);
+		if self.ins.op_kind(cnt_op) == OpKind::Immediate8 {
 			let c = self.ins.immediate8() as u64;
 			if c >= bits && kind != 2 {
-				let z = self.c(0);
-				self.store_xmm(r0, z, z);
+				let zv = self.zero_vec(ty);
+				self.store_vec_lanes(r0, [zv, zv], wide, vex);
 				return;
 			}
 			let amt = if c >= bits { bits - 1 } else { c };
-			let a = self.load_xmm_vec(r0, ty);
 			let amt_v = self.b.ins().iconst(types::I32, amt as i64);
-			let res = match kind {
-				0 => self.b.ins().ishl(a, amt_v),
-				1 => self.b.ins().ushr(a, amt_v),
-				_ => self.b.ins().sshr(a, amt_v),
-			};
-			self.store_xmm_vec(r0, res);
+			let mut res = [a_lanes[0]; 2];
+			for l in 0..lanes {
+				res[l] = match kind {
+					0 => self.b.ins().ishl(a_lanes[l], amt_v),
+					1 => self.b.ins().ushr(a_lanes[l], amt_v),
+					_ => self.b.ins().sshr(a_lanes[l], amt_v),
+				};
+			}
+			self.store_vec_lanes(r0, res, wide, vex);
 		} else {
-			let count = if self.ins.op1_kind() == OpKind::Memory {
+			let count = if self.ins.op_kind(cnt_op) == OpKind::Memory {
 				let a = self.mem_lin(16, None);
-				self.check_sse_align(a);
+				if !vex {
+					self.check_sse_align(a);
+				}
 				let (lo, _) = self.mem_read_16(a);
 				lo
 			} else {
-				let r1 = xmm_idx(self.ins.op_register(1));
+				let r1 = xmm_idx(self.ins.op_register(cnt_op));
 				let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
 				self.b.ins().load(types::I64, mf(), xp, (r1 * 16) as i32)
 			};
-			let a = self.load_xmm_vec(r0, ty);
 			let in_range = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, count, bits as i64);
 			let c32 = self.b.ins().ireduce(types::I32, count);
-			let res = if kind == 2 {
-				let max_c = self.b.ins().iconst(types::I32, (bits - 1) as i64);
-				let clamped = self.b.ins().select(in_range, c32, max_c);
-				self.b.ins().sshr(a, clamped)
-			} else {
-				let shifted = if kind == 0 {
-					self.b.ins().ishl(a, c32)
+			let mut res = [a_lanes[0]; 2];
+			for l in 0..lanes {
+				let a = a_lanes[l];
+				res[l] = if kind == 2 {
+					let max_c = self.b.ins().iconst(types::I32, (bits - 1) as i64);
+					let clamped = self.b.ins().select(in_range, c32, max_c);
+					self.b.ins().sshr(a, clamped)
 				} else {
-					self.b.ins().ushr(a, c32)
+					let shifted = if kind == 0 {
+						self.b.ins().ishl(a, c32)
+					} else {
+						self.b.ins().ushr(a, c32)
+					};
+					let in_range_i64 = self.b2i(in_range);
+					let m64 = self.b.ins().ineg(in_range_i64);
+					let mvec = self.b.ins().splat(types::I64X2, m64);
+					let mvec = self.b.ins().bitcast(ty, MemFlagsData::new().with_endianness(Endianness::Little), mvec);
+					self.b.ins().band(shifted, mvec)
 				};
-				let in_range_i64 = self.b2i(in_range);
-				let m64 = self.b.ins().ineg(in_range_i64);
-				let mvec = self.b.ins().splat(types::I64X2, m64);
-				let mvec = self.b.ins().bitcast(ty, MemFlagsData::new().with_endianness(Endianness::Little), mvec);
-				self.b.ins().band(shifted, mvec)
-			};
-			self.store_xmm_vec(r0, res);
+			}
+			self.store_vec_lanes(r0, res, wide, vex);
 		}
 	}
 
 	fn simd_packed_fp(&mut self, m: Mnemonic, vex: bool) {
 		use Mnemonic::*;
 		self.check_simd_enabled(vex);
-		let single = matches!(m, Addps | Subps | Mulps | Divps | Vaddps | Vsubps | Vmulps | Vdivps);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let single = matches!(m, Sqrtps | Addps | Subps | Mulps | Divps | Vsqrtps | Vaddps | Vsubps | Vmulps | Vdivps);
 		let ty = if single { types::F32X4 } else { types::F64X2 };
 		let r0 = xmm_idx(self.ins.op_register(0));
+		if matches!(m, Sqrtps | Sqrtpd | Vsqrtps | Vsqrtpd) {
+			let b = self.read_src_lanes(1, ty, if vex { 0 } else { 16 }, wide);
+			let mut res = [b[0]; 2];
+			for l in 0..lanes {
+				res[l] = self.b.ins().sqrt(b[l]);
+			}
+			self.store_vec_lanes(r0, res, wide, vex);
+			return;
+		}
 		let (src1_op, src2_op) = if vex { (1, 2) } else { (0, 1) };
-		let b = self.read_src128(src2_op, ty, !vex);
-		let a = self.load_xmm_vec(xmm_idx(self.ins.op_register(src1_op)), ty);
-		let res = match m {
-			Addps | Addpd | Vaddps | Vaddpd => self.b.ins().fadd(a, b),
-			Subps | Subpd | Vsubps | Vsubpd => self.b.ins().fsub(a, b),
-			Mulps | Mulpd | Vmulps | Vmulpd => self.b.ins().fmul(a, b),
-			Divps | Divpd | Vdivps | Vdivpd => self.b.ins().fdiv(a, b),
-			_ => unreachable!(),
+		let b = self.read_src_lanes(src2_op, ty, if vex { 0 } else { 16 }, wide);
+		let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(src1_op)), ty, wide);
+		let mut res = [a[0]; 2];
+		for l in 0..lanes {
+			res[l] = match m {
+				Addps | Addpd | Vaddps | Vaddpd => self.b.ins().fadd(a[l], b[l]),
+				Subps | Subpd | Vsubps | Vsubpd => self.b.ins().fsub(a[l], b[l]),
+				Mulps | Mulpd | Vmulps | Vmulpd => self.b.ins().fmul(a[l], b[l]),
+				Divps | Divpd | Vdivps | Vdivpd => self.b.ins().fdiv(a[l], b[l]),
+				_ => unreachable!(),
+			};
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn vex_broadcast(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_avx_enabled();
+		let wide = is_wide_vex(&self.ins);
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let w = match m {
+			Vpbroadcastb => 1usize,
+			Vpbroadcastw => 2,
+			Vbroadcastss | Vpbroadcastd => 4,
+			Vbroadcastsd | Vpbroadcastq => 8,
+			_ => 16,
 		};
-		self.store_xmm_vec(r0, res);
-		if vex {
+		let (lo, hi) = if w == 16 {
+			self.read_src128(1, types::I64X2, false);
+			let a = self.mem_lin(16, None);
+			self.mem_read_16(a)
+		} else {
+			let v = if self.ins.op_kind(1) == OpKind::Memory {
+				let a = self.mem_lin(w as u64, None);
+				self.mem_read(a, w)
+			} else {
+				let r1 = xmm_idx(self.ins.op_register(1));
+				let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
+				self.b.ins().load(types::I64, mf(), xp, (r1 * 16) as i32)
+			};
+			let ty = match w {
+				1 => types::I8X16,
+				2 => types::I16X8,
+				4 => types::I32X4,
+				_ => types::I64X2,
+			};
+			let sv = if w == 8 { v } else { self.b.ins().ireduce(int_ty(w), v) };
+			let lane = self.b.ins().splat(ty, sv);
+			let lane64 = if ty == types::I64X2 {
+				lane
+			} else {
+				self.b.ins().bitcast(types::I64X2, MemFlagsData::new().with_endianness(Endianness::Little), lane)
+			};
+			(self.b.ins().extractlane(lane64, 0), self.b.ins().extractlane(lane64, 1))
+		};
+		self.store_xmm(r0, lo, hi);
+		if wide {
+			self.store_ymm_hi(r0, lo, hi);
+		} else {
 			self.mark_ymm_zero(1u16 << r0);
 		}
 	}
 
-	fn sse_pinsr(&mut self, word: bool) {
+	fn vex_lane128(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_avx_enabled();
+		let imm = self.ins.immediate8();
+		match m {
+			Vinsertf128 | Vinserti128 => {
+				let r0 = xmm_idx(self.ins.op_register(0));
+				let r1 = xmm_idx(self.ins.op_register(1));
+				let (a_l0, a_h0) = self.load_xmm(r1);
+				let (a_l1, a_h1) = self.load_ymm_hi(r1);
+				let (b_lo, b_hi) = if self.ins.op_kind(2) == OpKind::Memory {
+					let a = self.mem_lin(16, None);
+					self.mem_read_16(a)
+				} else {
+					self.load_xmm(xmm_idx(self.ins.op_register(2)))
+				};
+				if imm & 1 == 0 {
+					self.store_xmm(r0, b_lo, b_hi);
+					self.store_ymm_hi(r0, a_l1, a_h1);
+				} else {
+					self.store_xmm(r0, a_l0, a_h0);
+					self.store_ymm_hi(r0, b_lo, b_hi);
+				}
+			}
+			Vextractf128 | Vextracti128 => {
+				let r1 = xmm_idx(self.ins.op_register(1));
+				let (lo, hi) = if imm & 1 == 0 { self.load_xmm(r1) } else { self.load_ymm_hi(r1) };
+				if self.ins.op0_kind() == OpKind::Memory {
+					let a = self.mem_lin(16, None);
+					self.mem_write_block(a, 8, &[lo, hi]);
+				} else {
+					let r0 = xmm_idx(self.ins.op_register(0));
+					self.store_xmm(r0, lo, hi);
+					self.mark_ymm_zero(1u16 << r0);
+				}
+			}
+			_ => {
+				// Vperm2f128 | Vperm2i128
+				let r0 = xmm_idx(self.ins.op_register(0));
+				let a = self.load_vec_lanes(xmm_idx(self.ins.op_register(1)), types::I64X2, true);
+				let b = self.read_src_lanes(2, types::I64X2, 0, true);
+				let zv = self.zero_vec(types::I64X2);
+				let src = [a[0], a[1], b[0], b[1]];
+				let sel = |c: u8| if c & 8 != 0 { zv } else { src[(c & 3) as usize] };
+				let res = [sel(imm), sel(imm >> 4)];
+				self.store_vec_lanes(r0, res, true, true);
+			}
+		}
+	}
+
+	fn sse_pinsr(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
 		self.check_sse_enabled();
 		let r0 = xmm_idx(self.ins.op_register(0));
-		let n = if word { 2 } else { 4 };
-		let lane = (self.ins.immediate8() as usize) & if word { 7 } else { 3 };
+		let (n, lmask) = match m {
+			Pinsrb => (1usize, 15usize),
+			Pinsrw => (2, 7),
+			Pinsrd => (4, 3),
+			_ => (8, 1),
+		};
+		let lane = (self.ins.immediate8() as usize) & lmask;
 		let v = if self.ins.op1_kind() == OpKind::Memory {
 			let a = self.mem_lin(n as u64, None);
 			self.mem_read(a, n)
@@ -5129,20 +6249,28 @@ impl Tr<'_, '_> {
 			self.read_op(1)
 		};
 		let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
-		let val = self.b.ins().ireduce(if word { types::I16 } else { types::I32 }, v);
+		let val = if n == 8 { v } else { self.b.ins().ireduce(int_ty(n), v) };
 		self.b.ins().store(mf(), val, xp, (r0 * 16 + lane * n) as i32);
 	}
 
-	fn sse_pextr(&mut self, word: bool) {
+	fn sse_pextr(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
 		self.check_sse_enabled();
 		let r1 = xmm_idx(self.ins.op_register(1));
-		let n = if word { 2 } else { 4 };
-		let lane = (self.ins.immediate8() as usize) & if word { 7 } else { 3 };
+		let (n, lmask) = match m {
+			Pextrb => (1usize, 15usize),
+			Pextrw => (2, 7),
+			Pextrd => (4, 3),
+			_ => (8, 1),
+		};
+		let lane = (self.ins.immediate8() as usize) & lmask;
 		let xp = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_XMM_PTR);
-		let v = if word {
-			self.b.ins().uload16(types::I64, mf(), xp, (r1 * 16 + lane * 2) as i32)
-		} else {
-			self.b.ins().uload32(mf(), xp, (r1 * 16 + lane * 4) as i32)
+		let off = (r1 * 16 + lane * n) as i32;
+		let v = match n {
+			1 => self.b.ins().uload8(types::I64, mf(), xp, off),
+			2 => self.b.ins().uload16(types::I64, mf(), xp, off),
+			4 => self.b.ins().uload32(mf(), xp, off),
+			_ => self.b.ins().load(types::I64, mf(), xp, off),
 		};
 		if self.ins.op0_kind() == OpKind::Memory {
 			let a = self.mem_lin(n as u64, None);
@@ -5154,7 +6282,7 @@ impl Tr<'_, '_> {
 }
 
 fn xmm_idx(r: Register) -> usize {
-	r as usize - Register::XMM0 as usize
+	if r.is_ymm() { r as usize - Register::YMM0 as usize } else { r as usize - Register::XMM0 as usize }
 }
 
 fn canonical(a: u64) -> bool {

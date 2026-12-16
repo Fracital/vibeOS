@@ -210,6 +210,8 @@ export class VibeDosMachine {
 	resetRequested = false;
 
 	private pitInsnAccum = 0;
+	private pitTickFrac = 0;
+	private lastStepWallMs: number | null = null;
 	private guestTimeNs = 0;
 	private rtcWarpAccumNs = 0;
 	private usbFrameAccumNs = 0;
@@ -735,8 +737,12 @@ export class VibeDosMachine {
 		this.vmmDev.reset();
 		this.guestKernelHle.onReset();
 		this.guestKernelHle64.onReset();
+		this.pitInsnAccum = 0;
+		this.pitTickFrac = 0;
+		this.lastStepWallMs = null;
 		this.guestTimeNs = 0;
 		this.rtcWarpAccumNs = 0;
+		this.usbFrameAccumNs = 0;
 		for (let i = 0; i < this.apCpus.length; i++) {
 			const ap = this.apCpus[i];
 			const id = i + 1;
@@ -894,7 +900,95 @@ export class VibeDosMachine {
 		}
 	}
 
-	stepFrame(cycles = 50000): StepFrameResult {
+	private wallNowMs(): number {
+		return typeof performance !== 'undefined' ? performance.now() : Date.now();
+	}
+
+	private advanceActiveTimers(
+		timeInsns: number,
+		wallNs: number,
+		externalCount: number,
+		alreadyTickedApCycles = 0,
+	): void {
+		const insnNs = timeInsns > 0 ? Math.max(100, timeInsns * 10) : 0;
+		const elapsedNs = Math.max(insnNs, wallNs);
+		if (elapsedNs <= 0 && timeInsns <= 0) return;
+
+		if (wallNs > insnNs) {
+			const extraTscCycles = Math.floor((elapsedNs - insnNs) / 10);
+			if (extraTscCycles > 0) {
+				this.cpu.cycles += extraTscCycles;
+			}
+		}
+
+		// Default 18.2 Hz DOS timer (reload 0 / 65536) ticks quickly so real-mode boot
+		// delays finish promptly; high-frequency OS timers (e.g. Win2K/XP 10ms reload=11949)
+		// advance at real wall-clock rate (1.193182 MHz) when guest MIPS < 100, and ~84 insns/tick
+		// in fast headless runs so bootvid DPCs never starve PASSIVE_LEVEL.
+		const ch0Reload = this.memory.pit.channels[0].reload;
+		const isRealMode18Hz = ch0Reload === 0 || ch0Reload >= 0x10000;
+		let ticks = 0;
+		if (wallNs > insnNs) {
+			const realPitTicks = (elapsedNs * 1_193_182) / 1_000_000_000;
+			const bootTicks = isRealMode18Hz && timeInsns > 0 ? timeInsns / 4 : 0;
+			const totalTicks = Math.max(realPitTicks, bootTicks) + this.pitTickFrac;
+			ticks = Math.floor(totalTicks);
+			this.pitTickFrac = totalTicks - ticks;
+			this.pitInsnAccum = 0;
+		} else {
+			const insnsPerTick = isRealMode18Hz ? 4 : 84;
+			this.pitInsnAccum += timeInsns;
+			ticks = Math.floor(this.pitInsnAccum / insnsPerTick);
+			if (ticks > 0) {
+				this.pitInsnAccum -= ticks * insnsPerTick;
+			}
+		}
+		const pitFired = ticks > 0 && this.memory.pit.tick(ticks);
+		if (pitFired) {
+			this.memory.raiseIrq(0);
+		}
+		this.rtcWarpAccumNs += elapsedNs;
+		if (pitFired || this.rtcWarpAccumNs >= 15_625_000) {
+			this.rtcWarpAccumNs = this.rtcWarpAccumNs >= 15_625_000 ? this.rtcWarpAccumNs % 15_625_000 : 0;
+			this.memory.tickRtc();
+		}
+
+		this.guestTimeNs += elapsedNs;
+		if (this.usbTablet.isRunning()) {
+			this.usbFrameAccumNs += elapsedNs;
+			let usbFrames = 0;
+			while (this.usbFrameAccumNs >= 1_000_000 && usbFrames < 8) {
+				this.usbFrameAccumNs -= 1_000_000;
+				this.usbTablet.processFrame();
+				usbFrames++;
+			}
+			if (this.usbFrameAccumNs >= 1_000_000) {
+				this.usbFrameAccumNs %= 1_000_000;
+			}
+		} else {
+			this.usbFrameAccumNs = 0;
+		}
+		this.hpet.tick(elapsedNs);
+		this.acpiPm.advanceNs(elapsedNs);
+		const apicCycles = Math.max(timeInsns, Math.round(elapsedNs / 10));
+		this.apic.tick(apicCycles);
+		if (externalCount < this.apApics.length && apicCycles > alreadyTickedApCycles) {
+			const extraApCycles = apicCycles - alreadyTickedApCycles;
+			for (let i = externalCount; i < this.apApics.length; i++) {
+				const apApic = this.apApics[i];
+				apApic.tick(extraApCycles);
+				if (apApic.hasPendingInterrupt()) {
+					this.apCpus[i].halted = false;
+				}
+			}
+		}
+	}
+
+	stepFrame(cycles = 50000, dtMs?: number): StepFrameResult {
+		const startWallMs = this.wallNowMs();
+		if (this.lastStepWallMs === null) {
+			this.lastStepWallMs = startWallMs;
+		}
 		this.activeApic = this.apic;
 		const externalCount = this.externalApWorkers
 			? (this.externalApWorkerCount > 0 ? this.externalApWorkerCount : this.apCpus.length)
@@ -1019,6 +1113,18 @@ export class VibeDosMachine {
 		this.inPortMouse.tick();
 		this.serialMouse.tick();
 		this.memory.tick8042();
+		let wallNs = 0;
+		if (typeof dtMs === 'number' && Number.isFinite(dtMs) && dtMs >= 0) {
+			wallNs = Math.min(100_000_000, Math.round(dtMs * 1_000_000));
+			this.lastStepWallMs = this.wallNowMs();
+		} else {
+			const endRunWallMs = this.wallNowMs();
+			const rawDtMs = endRunWallMs - this.lastStepWallMs;
+			this.lastStepWallMs = endRunWallMs;
+			if (rawDtMs > 0) {
+				wallNs = Math.min(100_000_000, Math.round(rawDtMs * 1_000_000));
+			}
+		}
 		let anyInlineApActive = false;
 		for (let i = externalCount; i < this.apCpus.length; i++) {
 			if (!this.apCpus[i].halted && !this.apCpus[i].terminated) {
@@ -1027,6 +1133,12 @@ export class VibeDosMachine {
 			}
 		}
 		if (this.cpu.halted && !anyInlineApActive) {
+			// Account for any instructions executed before HLT (and any wall time elapsed while idle)
+			// before checking HLT warp deadlines so pre-HLT work and >10ms idle waits never stall.
+			const preHaltInsns = executed + this.guestKernelHle.takeTimeCycles();
+			if (preHaltInsns > 0 || wallNs > 0) {
+				this.advanceActiveTimers(preHaltInsns, wallNs, externalCount, Math.max(executed, 1));
+			}
 			// Warp directly to the nearest PIT / APIC / HPET interrupt deadline and, if an IRQ
 			// wakes the CPU with remaining frame budget, resume execution inside the same frame
 			// so KiIdleLoop / HalProcessorIdle waits do not stall a full host frame per HLT.
@@ -1034,9 +1146,17 @@ export class VibeDosMachine {
 				const ch0 = this.memory.pit.channels[0];
 				const ticksToFire = ch0.count > 0 ? ch0.count : (ch0.reload > 0 ? ch0.reload : 0x10000);
 				const pitNs = Math.max(1_000, Math.ceil((ticksToFire * 1_000_000_000) / 1_193_182));
-				const lapicCycles = this.apic.getNextTimerDeadlineCycles();
+				let minLapicCycles = this.apic.getNextTimerDeadlineCycles();
+				for (let i = 0; i < this.apApics.length; i++) {
+					const apCycles = this.apApics[i].getNextTimerDeadlineCycles();
+					if (apCycles !== null && (minLapicCycles === null || apCycles < minLapicCycles)) {
+						minLapicCycles = apCycles;
+					}
+				}
+				const lapicCycles = minLapicCycles;
 				const lapicNs = lapicCycles !== null ? Math.max(1_000, lapicCycles * 10) : null;
-				const hpetNs = this.hpet.isEnabled() ? 1_000_000 : null;
+				const rawHpetNs = this.hpet.nextDeadlineNs();
+				const hpetNs = rawHpetNs !== null ? Math.max(1_000, rawHpetNs) : null;
 				const pendingIrq = this.memory.hasPendingIrq() || this.apic.hasPendingInterrupt();
 				const ifEnabled = this.cpu.isLongMode64()
 					? (this.cpu.x64.rflags & 0x200n) !== 0n
@@ -1055,6 +1175,7 @@ export class VibeDosMachine {
 				}
 
 				this.pitInsnAccum = 0;
+				this.pitTickFrac = 0;
 				const pitAdvanceTicks =
 					!decision.canWarp || (decision.source === 'pit' && !decision.clamped)
 						? ticksToFire
@@ -1065,7 +1186,7 @@ export class VibeDosMachine {
 				}
 				this.rtcWarpAccumNs += warpNs;
 				if (pitFired || this.rtcWarpAccumNs >= 15_625_000) {
-					this.rtcWarpAccumNs = this.rtcWarpAccumNs >= 15_625_000 ? this.rtcWarpAccumNs - 15_625_000 : 0;
+					this.rtcWarpAccumNs = this.rtcWarpAccumNs >= 15_625_000 ? this.rtcWarpAccumNs % 15_625_000 : 0;
 					this.memory.tickRtc();
 				}
 				this.hpet.tick(warpNs);
@@ -1092,6 +1213,9 @@ export class VibeDosMachine {
 				const rem = cycles - executed;
 				const resumed = this.cpu.run(rem);
 				executed += resumed;
+				if (resumed > 0) {
+					this.advanceActiveTimers(resumed + this.guestKernelHle.takeTimeCycles(), 0, externalCount, 0);
+				}
 				// If BSP woke an inline AP (e.g. via clock IPI), stop warping so the AP runs
 				// promptly instead of starving behind further guest-time warps (CLOCK_WATCHDOG_TIMEOUT).
 				let apWoke = false;
@@ -1104,43 +1228,10 @@ export class VibeDosMachine {
 				if (apWoke || resumed === 0) break;
 			}
 		} else {
-			// Default 18.2 Hz DOS timer (reload 0 / 65536) ticks quickly so real-mode boot
-			// delays finish promptly; high-frequency OS timers (e.g. Win2K/XP 10ms reload=11949)
-			// scale at ~84 insns/tick (~1M insns per 10ms) so bootvid DPCs never starve PASSIVE_LEVEL.
-			const ch0Reload = this.memory.pit.channels[0].reload;
-			const insnsPerTick = (ch0Reload === 0 || ch0Reload >= 0x10000) ? 4 : 84;
 			// stall loops skipped by guest kernel HLE still take their guest time
 			const timeInsns = executed + this.guestKernelHle.takeTimeCycles();
-			this.pitInsnAccum += timeInsns;
-			const ticks = Math.floor(this.pitInsnAccum / insnsPerTick);
-			if (ticks > 0) {
-				this.pitInsnAccum -= ticks * insnsPerTick;
-				if (this.memory.pit.tick(ticks)) {
-					this.memory.raiseIrq(0);
-					this.memory.tickRtc();
-				}
-			}
-			// Match PIT's ~10 ns/insn rate (84 insns per 838 ns PIT tick) so HPET and ACPI PM
-			// timers stay coherent with PIT-calibrated stall loops (e.g. Win11 HalpTimerInitSystem).
-			const elapsedNs = Math.max(100, timeInsns * 10);
-			this.guestTimeNs += elapsedNs;
-			if (this.usbTablet.isRunning()) {
-				this.usbFrameAccumNs += elapsedNs;
-				let usbFrames = 0;
-				while (this.usbFrameAccumNs >= 1_000_000 && usbFrames < 8) {
-					this.usbFrameAccumNs -= 1_000_000;
-					this.usbTablet.processFrame();
-					usbFrames++;
-				}
-				if (this.usbFrameAccumNs >= 1_000_000) {
-					this.usbFrameAccumNs %= 1_000_000;
-				}
-			} else {
-				this.usbFrameAccumNs = 0;
-			}
-			this.hpet.tick(elapsedNs);
-			this.acpiPm.advanceNs(elapsedNs);
-			this.apic.tick(timeInsns);
+			const alreadyTickedAp = externalCount < this.apCpus.length ? Math.max(executed, 1) : 0;
+			this.advanceActiveTimers(timeInsns, wallNs, externalCount, alreadyTickedAp);
 		}
 		this.guestKernelHle.poll(this.cpu, executed, !this.externalApWorkers, !this.externalApWorkers || !this.externalApStarted);
 		return {
@@ -1593,6 +1684,8 @@ export class VibeDosMachine {
 		rtcWarpAccumNs?: number;
 	}): void {
 		this.pitInsnAccum = meta.pitInsnAccum ?? 0;
+		this.pitTickFrac = 0;
+		this.lastStepWallMs = null;
 		this.lastMouseX = meta.lastMouseX ?? null;
 		this.lastMouseY = meta.lastMouseY ?? null;
 		this.lastMouseButtons = meta.lastMouseButtons ?? 0;
@@ -1613,6 +1706,8 @@ export class VibeDosMachine {
 
 	restoreState(buf: Uint8Array): void {
 		this.resetRequested = false;
+		this.pitTickFrac = 0;
+		this.lastStepWallMs = null;
 		restoreVibeDosSnapshot(this, buf);
 		this.guestKernelHle.onRestore();
 		this.guestKernelHle64.onRestore();

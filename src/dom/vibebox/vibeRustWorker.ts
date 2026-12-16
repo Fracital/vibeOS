@@ -115,6 +115,9 @@ const POOL_READY_TIMEOUT_MS = 15_000;
 // window list: walk the cached list this often, and look for one (a RAM scan) this often
 const WINDOWS_POLL_MS = 200;
 const WINDOWS_SCAN_MS = 3000;
+const WINDOWS_SCAN_BACKOFF_MS = 15_000;
+const LEGACY_SCAN_RAM_LIMIT = 1024 * 1024 * 1024;
+const FRAME_ACK_WATCHDOG_MS = 2000;
 const STATS_MS = 500;
 // cursor shape: polled this often, as the TS worker does with its mouse status
 const CURSOR_POLL_MS = 100;
@@ -139,6 +142,7 @@ let header = 0;
 let running = false;
 let looping = false;
 let inflight = false;
+let inflightSinceMs = 0;
 let failed = false;
 const pool: Worker[] = [];
 // streamed disks by BIOS drive number, read by Rust through env.vibe_host_disk_read
@@ -149,8 +153,10 @@ let lastStats = performance.now();
 let lastInsns = 0;
 let lastWindowsPoll = 0;
 let lastWindowsScan = -Infinity;
+let lastWindowsMiss = false;
 let lastWindowsJson = '';
 let lastCursorPoll = 0;
+let lastRawCursorJson = '';
 let lastWheelOk: boolean | null = null;
 let hostDomCursorActive = true;
 let cursorEraSet: string | null = null;
@@ -168,7 +174,14 @@ let lastMicDemand = false;
 let lastGraphical = true;
 let cachedDvBuf: ArrayBuffer | null = null;
 let cachedDv: DataView | null = null;
+let cachedU8Buf: ArrayBuffer | null = null;
+let cachedU8: Uint8Array | null = null;
 let haltedTimer: number | null = null;
+let pendingAbsPointer: { x: number; y: number; buttons: number } | null = null;
+let pendingRelMouse: { dx: number; dy: number; buttons: number } | null = null;
+let lastAppliedButtons = 0;
+let lastPointerX: number | null = null;
+let lastPointerY: number | null = null;
 const MIC_BUF_CAP = 16384;
 
 function pollMicDemand(): void {
@@ -203,7 +216,7 @@ function ram(): Uint8Array {
 const pointer = new RustGuestPointer({
 	ram,
 	screen: () => {
-		const dv = new DataView(mem());
+		const dv = memView();
 		const w = dv.getUint32(header + OFF_WIDTH, true);
 		const ht = dv.getUint32(header + OFF_HEIGHT, true);
 		if (w > 0 && ht > 0) return { width: w, height: ht };
@@ -225,6 +238,23 @@ const pointer = new RustGuestPointer({
 	wheel: (notches, buttons) => (x!.vibe_mouse_wheel ? x!.vibe_mouse_wheel(h, notches) !== 0 : x!.vibe_send_wheel(h, notches, buttons) !== 0),
 });
 
+function isModernCursorEra(): boolean {
+	return cursorEraSet === 'win7' || cursorEraSet === 'win81' || cursorEraSet === 'win10' || cursorEraSet === 'win11';
+}
+
+function shouldSkipLegacyWindowScan(): boolean {
+	if (!lastGraphical || !x || !h) return true;
+	if (x.vibe_ram_len(h) >= LEGACY_SCAN_RAM_LIMIT) return true;
+	// guest_windows::detect only targets 32-bit Win16/Win9x/NT4/2k/XP/Win7; skip DOS and 8.1+.
+	return cursorEraSet === null || cursorEraSet === 'win81' || cursorEraSet === 'win10' || cursorEraSet === 'win11';
+}
+
+function shouldSkipLegacyCursorScan(): boolean {
+	if (!lastGraphical || !x || !h) return true;
+	if (x.vibe_ram_len(h) >= LEGACY_SCAN_RAM_LIMIT) return true;
+	return cursorEraSet === null || isModernCursorEra();
+}
+
 function pollCursor(now: number, force = false): void {
 	if (!force && now - lastCursorPoll < CURSOR_POLL_MS) return;
 	lastCursorPoll = now;
@@ -232,7 +262,10 @@ function pollCursor(now: number, force = false): void {
 	const modLen = x!.vibe_poll_cursor_suppression?.(h) ?? 0;
 	if (modLen > 0 && x!.vibe_cursor_json) {
 		try {
-			const parsed = JSON.parse(str(x!.vibe_cursor_json(h), modLen)) as { name: string | null; hidden: boolean };
+			const rawJson = str(x!.vibe_cursor_json(h), modLen);
+			if (rawJson === lastRawCursorJson) return;
+			const parsed = JSON.parse(rawJson) as { name: string | null; hidden: boolean };
+			lastRawCursorJson = rawJson;
 			const set = cursorEraSet ?? 'win7';
 			const resolvedName = parsed.name || lastValidCursorName || 'arrow';
 			if (parsed.name) {
@@ -249,6 +282,7 @@ function pollCursor(now: number, force = false): void {
 			// Fall through to legacy cursor reader if JSON is malformed.
 		}
 	}
+	if (shouldSkipLegacyCursorScan()) return;
 	const report = pointer.cursor();
 	if (!report) return;
 	if (report.type === 'cursorGuestOwned') {
@@ -286,8 +320,19 @@ function memView(): DataView {
 	return cachedDv;
 }
 
+function memU8(): Uint8Array {
+	const buf = mem();
+	if (cachedU8Buf !== buf || !cachedU8) {
+		cachedU8Buf = buf;
+		cachedU8 = new Uint8Array(buf);
+	}
+	return cachedU8;
+}
+
 function str(ptr: number, len: number): string {
-	return ptr && len ? utf8.decode(new Uint8Array(mem(), ptr >>> 0, len).slice()) : '';
+	if (!ptr || !len) return '';
+	const view = memU8().subarray(ptr >>> 0, (ptr >>> 0) + len);
+	return utf8.decode(shared ? view.slice() : view);
 }
 
 function fail(err: unknown): void {
@@ -456,6 +501,15 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	lastValidCursorSet = cursorEraSet;
 	lastValidCursorName = 'arrow';
 	lastModernShapeKey = '';
+	lastRawCursorJson = '';
+	lastWindowsScan = -Infinity;
+	lastWindowsMiss = false;
+	lastWindowsJson = '';
+	pendingAbsPointer = null;
+	pendingRelMouse = null;
+	lastAppliedButtons = 0;
+	lastPointerX = null;
+	lastPointerY = null;
 	x!.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
 	splashHoldSinceMs = 0;
 	splashLastSampleMs = 0;
@@ -476,6 +530,7 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	// and cursor state on tick 0.
 	x!.vibe_display_invalidate(h);
 	inflight = false;
+	inflightSinceMs = 0;
 	lastCursorPoll = 0;
 	const now = performance.now();
 	if (splashHoldKind === null) pollCursor(now, true);
@@ -604,17 +659,19 @@ function present(now: number): void {
 	for (let first = 0; first < n; first += BATCH) {
 		const done = ex.vibe_display_convert_batch(h, first, BATCH);
 		// a conversion may grow memory, which replaces (or detaches) the buffer
-		const buf = mem();
+		const srcU8 = memU8();
 		for (let i = 0; i < done; i++) {
 			const r = (first + i) * 4;
 			const bytes = rects[r + 2] * rects[r + 3] * 4;
-			pixels.set(new Uint8Array(buf, atlas + i * SLOT_BYTES, bytes), off);
+			const srcOff = atlas + i * SLOT_BYTES;
+			pixels.set(srcU8.subarray(srcOff, srcOff + bytes), off);
 			off += bytes;
 		}
 	}
 	dv = memView();
 	dv.setUint32(header + OFF_CONSUMED, seq, true);
 	inflight = true;
+	inflightSinceMs = performance.now();
 	win.frames++;
 	win.tiles += n;
 	win.convertMs += performance.now() - t0;
@@ -658,11 +715,24 @@ function bench(n: number): void {
 function pollWindows(now: number): void {
 	if (now - lastWindowsPoll < WINDOWS_POLL_MS) return;
 	lastWindowsPoll = now;
-	const scan = now - lastWindowsScan >= WINDOWS_SCAN_MS ? 1 : 0;
+	if (shouldSkipLegacyWindowScan()) {
+		if (lastWindowsJson !== '') {
+			lastWindowsJson = '';
+			post({ type: 'windows', era: null, windows: [] });
+		}
+		return;
+	}
+	const scanInterval = lastWindowsMiss ? WINDOWS_SCAN_BACKOFF_MS : WINDOWS_SCAN_MS;
+	const scan = now - lastWindowsScan >= scanInterval ? 1 : 0;
 	if (scan) lastWindowsScan = now;
 	const len = x!.vibe_guest_windows(h, scan);
-	// a found root is walked every poll without another scan
-	if (len) lastWindowsScan = now;
+	if (len) {
+		// a found root is walked every poll without another scan
+		lastWindowsScan = now;
+		lastWindowsMiss = false;
+	} else if (scan) {
+		lastWindowsMiss = true;
+	}
 	const json = len ? str(x!.vibe_guest_windows_json(h), len) : '';
 	if (json === lastWindowsJson) return;
 	lastWindowsJson = json;
@@ -718,11 +788,78 @@ function schedule(halted: boolean): void {
 
 function wakeOnInput(): void {
 	if (!x || !h || !running || failed) return;
+	x.vibe_wake(h);
 	if (haltedTimer !== null) {
 		clearTimeout(haltedTimer);
 		haltedTimer = null;
-		x.vibe_wake(h);
 		tickChannel.port2.postMessage(0);
+	}
+}
+
+function applyPointer(mx: number, my: number, buttons: number): void {
+	if (!x || !h) return;
+	const btn = buttons & 7;
+	const tx = Math.round(mx);
+	const ty = Math.round(my);
+	const moved = lastPointerX === null || lastPointerY === null || tx !== lastPointerX || ty !== lastPointerY;
+	const btnChanged = btn !== lastAppliedButtons;
+	// Include VmMouse (3) alongside Win32kHle (1), VBoxVmmDev (2), UsbTablet (4), and Int33 (8).
+	// For modern/large/DOS guests where legacy kernel-RAM sync is unsupported, route through
+	// Rust's MouseRouter::move_abs directly instead of scanning all guest RAM in JS.
+	const tr = x.vibe_mouse_transport?.(h) ?? 0;
+	const isAbsoluteTransport = tr === 1 || tr === 2 || tr === 3 || tr === 4 || tr === 8;
+	const skipKernelSync = isAbsoluteTransport || shouldSkipLegacyCursorScan();
+	if (skipKernelSync && x.vibe_mouse_move_abs) {
+		if (!isAbsoluteTransport && moved && btnChanged) {
+			// Keep button transitions separate from motion on relative/fallback paths so clicks never drag.
+			x.vibe_mouse_move_abs(h, tx, ty, lastAppliedButtons);
+			x.vibe_mouse_move_abs(h, tx, ty, btn);
+		} else {
+			x.vibe_mouse_move_abs(h, tx, ty, btn);
+		}
+	} else {
+		if (moved && btnChanged) {
+			pointer.pointer(tx, ty, lastAppliedButtons);
+			pointer.pointer(tx, ty, btn);
+		} else {
+			pointer.pointer(tx, ty, btn);
+		}
+	}
+	lastPointerX = tx;
+	lastPointerY = ty;
+	lastAppliedButtons = btn;
+}
+
+function applyRelativeMouse(dx: number, dy: number, buttons: number): void {
+	if (!x || !h) return;
+	const btn = buttons & 7;
+	const btnChanged = btn !== lastAppliedButtons;
+	if ((dx !== 0 || dy !== 0) && btnChanged) {
+		if (x.vibe_mouse_move_rel) {
+			x.vibe_mouse_move_rel(h, dx, dy, lastAppliedButtons);
+			x.vibe_mouse_move_rel(h, 0, 0, btn);
+		} else {
+			x.vibe_send_mouse(h, dx | 0, dy | 0, lastAppliedButtons);
+			x.vibe_send_mouse(h, 0, 0, btn);
+		}
+	} else if (x.vibe_mouse_move_rel) {
+		x.vibe_mouse_move_rel(h, dx, dy, btn);
+	} else {
+		x.vibe_send_mouse(h, dx | 0, dy | 0, btn);
+	}
+	lastAppliedButtons = btn;
+}
+
+function flushPendingMouse(): void {
+	if (pendingAbsPointer) {
+		const p = pendingAbsPointer;
+		pendingAbsPointer = null;
+		applyPointer(p.x, p.y, p.buttons);
+	}
+	if (pendingRelMouse) {
+		const m = pendingRelMouse;
+		pendingRelMouse = null;
+		applyRelativeMouse(m.dx, m.dy, m.buttons);
 	}
 }
 
@@ -732,11 +869,15 @@ function slice(): void {
 		return;
 	}
 	try {
+		flushPendingMouse();
 		const t0 = performance.now();
 		x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, SLICE_MS);
 		const t1 = performance.now();
 		win.slices++;
 		win.runMs += t1 - t0;
+		if (inflight && t1 - inflightSinceMs >= FRAME_ACK_WATCHDOG_MS) {
+			inflight = false;
+		}
 		if (!inflight) present(t1);
 		if (splashHoldKind === null) {
 			pollWindows(t1);
@@ -791,22 +932,30 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				running = false;
 				break;
 			case 'keys':
-				for (const b of msg.bytes) x?.vibe_send_key(h, b & 0x7f, b & 0x80 ? 0 : 1);
-				wakeOnInput();
+				if (x && h) {
+					flushPendingMouse();
+					const bytes = msg.bytes;
+					for (let i = 0; i < bytes.length; i++) {
+						const b = bytes[i];
+						if (b === 0xe0 && i + 1 < bytes.length) {
+							const next = bytes[++i];
+							x.vibe_send_key(h, 0xe000 | (next & 0x7f), next & 0x80 ? 0 : 1);
+						} else {
+							x.vibe_send_key(h, b & 0x7f, b & 0x80 ? 0 : 1);
+						}
+					}
+					wakeOnInput();
+				}
 				break;
 			case 'pointer':
 				if (x && h) {
-					// Only route true hardware absolute transports (Win32kHle=1, VBoxVmmDev=2, UsbTablet=4,
-					// Int33=8) directly to Rust's MouseRouter::move_abs. Relative transports (Ps2Aux=5,
-					// SerialMouse=6, InPortMouse=7) go through RustGuestPointer so GuestKernelMouseSync
-					// writes exact guest kernel coordinates (Win 1.x/2.x/3.x/NT/2k/XP) and falls back
-					// cleanly to unaccelerated move_abs when no kernel cursor target exists.
-					const tr = x.vibe_mouse_transport?.(h) ?? 0;
-					const isAbsoluteTransport = tr === 1 || tr === 2 || tr === 4 || tr === 8;
-					if (x.vibe_mouse_move_abs && isAbsoluteTransport) {
-						x.vibe_mouse_move_abs(h, msg.x, msg.y, msg.buttons & 7);
+					const btn = msg.buttons & 7;
+					if (btn !== lastAppliedButtons) {
+						flushPendingMouse();
+						applyPointer(msg.x, msg.y, btn);
 					} else {
-						pointer.pointer(msg.x, msg.y, msg.buttons);
+						pendingRelMouse = null;
+						pendingAbsPointer = { x: msg.x, y: msg.y, buttons: btn };
 					}
 					wakeOnInput();
 				}
@@ -822,9 +971,12 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'mouseButton':
 				if (x && h) {
-					pointer.syncButtons(msg.buttons);
-					if (x.vibe_mouse_button) x.vibe_mouse_button(h, msg.buttons & 7);
-					else x.vibe_send_mouse(h, 0, 0, msg.buttons & 7);
+					flushPendingMouse();
+					const btn = msg.buttons & 7;
+					pointer.syncButtons(btn);
+					if (x.vibe_mouse_button) x.vibe_mouse_button(h, btn);
+					else x.vibe_send_mouse(h, 0, 0, btn);
+					lastAppliedButtons = btn;
 					wakeOnInput();
 				}
 				break;
@@ -839,14 +991,24 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'wheel':
 				if (x && h) {
+					flushPendingMouse();
 					lastWheelOk = x.vibe_mouse_wheel ? x.vibe_mouse_wheel(h, msg.notches) !== 0 : pointer.wheel(msg.notches);
 					wakeOnInput();
 				}
 				break;
 			case 'mouse':
 				if (x && h) {
-					if (x.vibe_mouse_move_rel) x.vibe_mouse_move_rel(h, msg.dx, msg.dy, msg.buttons & 7);
-					else x.vibe_send_mouse(h, msg.dx | 0, msg.dy | 0, msg.buttons & 7);
+					const btn = msg.buttons & 7;
+					if (btn !== lastAppliedButtons) {
+						flushPendingMouse();
+						applyRelativeMouse(msg.dx, msg.dy, btn);
+					} else if (pendingRelMouse && pendingRelMouse.buttons === btn) {
+						pendingRelMouse.dx += msg.dx;
+						pendingRelMouse.dy += msg.dy;
+					} else {
+						pendingAbsPointer = null;
+						pendingRelMouse = { dx: msg.dx, dy: msg.dy, buttons: btn };
+					}
 					wakeOnInput();
 				}
 				break;

@@ -133,6 +133,8 @@ pub struct Hw {
 	balloon_reclaim_ns: u64,
 	/// Virtual timestamp (`now_ns`) of the last 1 Hz RTC Update-Ended Interrupt (UIE, reg B bit 4).
 	rtc_uie_last_ns: u64,
+	/// Nanosecond accumulator for RTC Periodic Interrupt (PIE, CMOS reg B bit 6).
+	rtc_pie_ns: u64,
 	/// PIT Channel 2 gate (port 0x61 bit 0), armed flag, and OUT state (port 0x61 bit 5)
 	/// for fast HAL/bootloader timer calibration loops.
 	pit2_gate: bool,
@@ -928,6 +930,55 @@ impl Hw {
 			false
 		};
 		self.chip.tick_rtc_with_uie(allow_uie)
+	}
+
+	/// Gates RTC update-ended interrupts (`0x10` UIE) to 1 Hz virtual time without firing PIE.
+	fn tick_rtc_uie_only(&mut self) -> bool {
+		if (self.chip.cmos[0x0B] & 0x10) == 0 {
+			return false;
+		}
+		const RTC_UIE_PERIOD_NS: u64 = 1_000_000_000;
+		if self.now_ns.saturating_sub(self.rtc_uie_last_ns) >= RTC_UIE_PERIOD_NS {
+			self.rtc_uie_last_ns = self.rtc_uie_last_ns.saturating_add(RTC_UIE_PERIOD_NS);
+			if self.now_ns.saturating_sub(self.rtc_uie_last_ns) >= RTC_UIE_PERIOD_NS {
+				self.rtc_uie_last_ns = self.now_ns;
+			}
+			self.chip.cmos[0x0C] |= 0x80 | 0x10;
+			self.chip.raise_irq(8);
+			return true;
+		}
+		false
+	}
+
+	/// Returns the MC146818 RTC periodic interrupt period in nanoseconds, or None when PIE is off.
+	fn rtc_pie_period_ns(&self) -> Option<u64> {
+		if (self.chip.cmos[0x0B] & 0x40) == 0 {
+			return None;
+		}
+		let rs = self.chip.cmos[0x0A] & 0x0F;
+		if rs == 0 {
+			return None;
+		}
+		let eff_rs = if rs <= 2 { rs + 7 } else { rs };
+		let hz = (32768u64 >> (eff_rs - 1).min(15)).clamp(2, 256);
+		Some(1_000_000_000 / hz)
+	}
+
+	/// Advances RTC periodic interrupts (`0x40` PIE) over `ns` at the CMOS reg A rate.
+	fn tick_rtc_pie_ns(&mut self, ns: u64) {
+		let Some(period_ns) = self.rtc_pie_period_ns() else {
+			self.rtc_pie_ns = 0;
+			return;
+		};
+		if ns == 0 {
+			return;
+		}
+		self.rtc_pie_ns = self.rtc_pie_ns.saturating_add(ns);
+		if self.rtc_pie_ns >= period_ns {
+			self.rtc_pie_ns %= period_ns;
+			self.chip.cmos[0x0C] |= 0x80 | 0x40;
+			self.chip.raise_irq(8);
+		}
 	}
 
 	/// The MMIO devices past the end of RAM: (region, offset).
@@ -2378,6 +2429,7 @@ impl Machine {
 			balloon: BalloonController::default(),
 			balloon_reclaim_ns: 0,
 			rtc_uie_last_ns: 0,
+			rtc_pie_ns: 0,
 			pit2_gate: false,
 			pit2_armed: false,
 			pit2_out: false,
@@ -2652,6 +2704,27 @@ impl Machine {
 		if meta["hpet"].is_object() {
 			hpet.import(&meta["hpet"]);
 		}
+		let hpet_uninitialized = hpet.gen_conf == 0
+			&& hpet.main_counter == 0
+			&& hpet.int_status == 0
+			&& hpet.timers.iter().all(|t| t.comparator == u64::MAX && t.period == 0);
+		if hpet_uninitialized
+			&& cpu.sys.protected()
+			&& (cpu.sys.cr0 & 0x8000_0000) != 0
+			&& lapic.is_enabled()
+			&& (lapic.lvt_timer & 0x10000) != 0
+			&& chip.pic[0].imr == 0xFF
+			&& (ioapic.redir_lo[2] & 0x10000) == 0
+			&& (ioapic.redir_lo[2] & 0xFF) >= 0x30
+			&& (chip.cmos[0x0B] & 0x40) == 0
+			&& chip.pit.ch[0].reload == 0x10000
+		{
+			// Legacy Windows snapshots predating HPET serialization left HPET disabled while
+			// HAL still expects Timer 0 legacy-route interrupts on IOAPIC GSI 2 at 64 Hz.
+			hpet.write32(0x100, (1 << 2) | (1 << 3) | (1 << 6) | (1 << 8));
+			hpet.write64(0x108, 156_250);
+			hpet.write32(0x010, 3);
+		}
 		hpet.read_tick_ns = Some(crate::hpet::HPET_TICK_NS);
 		let guest_time_ns = num(&meta["machine"], "guestTimeNs");
 		let mut acpi_pm = AcpiPm::new(guest_time_ns as f64);
@@ -2782,6 +2855,7 @@ impl Machine {
 			balloon: BalloonController::default(),
 			balloon_reclaim_ns: 0,
 			rtc_uie_last_ns: guest_time_ns,
+			rtc_pie_ns: 0,
 			pit2_gate: false,
 			pit2_armed: false,
 			pit2_out: false,
@@ -2930,7 +3004,7 @@ impl Machine {
 		}
 	}
 
-	/// Advances the PIT (and the RTC and TSC with it) to host time `now`.
+	/// Advances the PIT, RTC, TSC, HPET, ACPI PM and local APIC timers to host time `now`.
 	/// Clamps single-step host time deltas to 100 ms so post-restore pauses or backgrounded
 	/// tabs never inject multi-second TSC or timer spikes. Returns the clamped elapsed ns.
 	fn advance_time(&mut self, now: Instant) -> u64 {
@@ -2945,30 +3019,30 @@ impl Machine {
 		let ticks = ticks_f.floor() as i64;
 		self.pit_frac = ticks_f - ticks as f64;
 		self.advance_all_tsc_ns(dt_ns);
-		if ticks <= 0 {
-			return dt_ns;
-		}
-		// fire channel 0 once per elapsed period, at most a few times per call so a stalled
-		// host does not queue a burst the guest can only see as one IRQ anyway
-		let mut left = ticks;
-		let mut fired = 0;
-		while left > 0 {
-			let hw = &mut self.board.hw;
-			let step = left.min(hw.chip.pit.ticks_to_fire());
-			left -= step;
-			if hw.chip.pit.tick(step) {
-				hw.chip.raise_irq(0);
-				hw.tick_rtc();
-				fired += 1;
-				if fired >= 4 {
-					// drop the rest of the backlog
-					let rest = left % hw.chip.pit.ticks_to_fire().max(1);
-					hw.chip.pit.tick(rest);
-					break;
+		if ticks > 0 {
+			// fire channel 0 once per elapsed period, at most a few times per call so a stalled
+			// host does not queue a burst the guest can only see as one IRQ anyway
+			let mut left = ticks;
+			let mut fired = 0;
+			while left > 0 {
+				let hw = &mut self.board.hw;
+				let step = left.min(hw.chip.pit.ticks_to_fire());
+				left -= step;
+				if hw.chip.pit.tick(step) {
+					hw.chip.raise_irq(0);
+					hw.tick_rtc_uie_only();
+					fired += 1;
+					if fired >= 4 {
+						// drop the rest of the backlog
+						let rest = left % hw.chip.pit.ticks_to_fire().max(1);
+						hw.chip.pit.tick(rest);
+						break;
+					}
 				}
 			}
 		}
-		self.board.hw.service();
+		self.board.hw.tick_rtc_pie_ns(dt_ns);
+		self.board.hw.advance_devices(dt_ns, dt_ns as f64 / 10.0);
 		dt_ns
 	}
 
@@ -3308,7 +3382,7 @@ impl Machine {
 		}
 	}
 
-	fn run_slice_smp(&mut self, n: u64) -> u64 {
+	fn run_slice_smp_mode(&mut self, n: u64, advance_virtual_devices: bool) -> u64 {
 		let mut ex = self.executor.take();
 		let mut total_done = 0u64;
 		while total_done < n {
@@ -3336,8 +3410,10 @@ impl Machine {
 				for ap in &mut self.ap_cpus {
 					set_effective_tsc(ap, bsp_eff);
 				}
-				let step = done.max(1);
-				self.board.hw.advance_devices(done * 10, step as f64);
+				if advance_virtual_devices {
+					let step = done.max(1);
+					self.board.hw.advance_devices(done * 10, step as f64);
+				}
 				self.sync_warp_tsc();
 				self.apply_ap_pending();
 				if done == 0 && !self.any_ap_runnable() {
@@ -3402,8 +3478,10 @@ impl Machine {
 			self.apply_ap_pending();
 
 			total_done += round_instrs;
-			let time_cycles = max_vcpu_done.max(1);
-			self.board.hw.advance_devices(time_cycles * 10, time_cycles as f64);
+			if advance_virtual_devices {
+				let time_cycles = max_vcpu_done.max(1);
+				self.board.hw.advance_devices(time_cycles * 10, time_cycles as f64);
+			}
 			self.sync_warp_tsc();
 			if round_instrs == 0 {
 				break;
@@ -3427,8 +3505,17 @@ impl Machine {
 	/// Runs up to `n` instructions (or until all CPUs halt with nothing to wake them), through
 	/// the installed block executor when there is one.
 	fn run_slice(&mut self, n: u64) -> u64 {
+		self.run_slice_mode(n, true)
+	}
+
+	/// Runs up to `n` instructions without advancing virtual device clocks, for wall-clock loops.
+	fn run_slice_realtime(&mut self, n: u64) -> u64 {
+		self.run_slice_mode(n, false)
+	}
+
+	fn run_slice_mode(&mut self, n: u64, advance_virtual_devices: bool) -> u64 {
 		if !self.ap_cpus.is_empty() {
-			return self.run_slice_smp(n);
+			return self.run_slice_smp_mode(n, advance_virtual_devices);
 		}
 		let done = match self.executor.take() {
 			Some(mut ex) => {
@@ -3438,9 +3525,11 @@ impl Machine {
 			}
 			None => self.run_slice_with(n, |_, _, _| None),
 		};
-		// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
-		// the local APIC timer counts instructions
-		self.board.hw.advance_devices(done * 10, done as f64);
+		if advance_virtual_devices {
+			// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
+			// the local APIC timer counts instructions
+			self.board.hw.advance_devices(done * 10, done as f64);
+		}
 		self.sync_warp_tsc();
 		if self.board.win32k.enabled {
 			self.board.win32k.poll(&self.cpu, &mut self.board.hw, done);
@@ -3455,12 +3544,16 @@ impl Machine {
 		done
 	}
 
-	/// Guest time a halted CPU skips to: the nearest of the PIT, any local APIC timer
+	/// Guest time a halted CPU skips to: the nearest of the PIT, RTC PIE, any local APIC timer
 	/// deadline (BSP or AP), and any interrupt-enabled HPET comparator deadline.
 	fn halt_wait_ns(&self) -> f64 {
 		let hw = &self.board.hw;
 		let pit = (hw.chip.pit.ticks_to_fire() as f64 - self.pit_frac).max(0.0) * 1e9 / PIT_HZ;
 		let mut ns = pit;
+		if let Some(period_ns) = hw.rtc_pie_period_ns() {
+			let rem = period_ns.saturating_sub(hw.rtc_pie_ns).max(1_000);
+			ns = ns.min(rem as f64);
+		}
 		if let Some(c) = hw.lapic.next_timer_deadline_cycles() {
 			ns = ns.min((c * 10.0).max(1000.0));
 		}
@@ -3578,13 +3671,11 @@ impl Machine {
 					if until > now {
 						std::thread::sleep(until - now);
 					}
-					let slept = Instant::now().saturating_duration_since(now);
-					self.idle_devices(slept.as_nanos() as u64);
 					continue;
 				}
 			}
 			let slice = self.adaptive_slice();
-			instr += self.run_slice(slice);
+			instr += self.run_slice_realtime(slice);
 			if self.board.hw.reset_requested {
 				break;
 			}
@@ -3602,13 +3693,7 @@ impl Machine {
 		let mut warp_rounds = 0u8;
 		while instr < max {
 			let now = Instant::now();
-			let dt_ns = self.advance_time(now);
-			if self.cpu.sys.halted && dt_ns > 0 {
-				// Advance HPET, ACPI PM, LAPIC timer, USB UHCI and 8042 watchdog across
-				// real wall-clock time spent halted between browser frames so guests
-				// using LAPIC/HPET deadlines > 10 ms never freeze.
-				self.idle_devices(dt_ns);
-			}
+			self.advance_time(now);
 			if now >= deadline {
 				break;
 			}
@@ -3636,7 +3721,7 @@ impl Machine {
 				break;
 			}
 			let slice = self.adaptive_slice();
-			instr += self.run_slice((max - instr).min(slice));
+			instr += self.run_slice_realtime((max - instr).min(slice));
 			if self.board.hw.reset_requested {
 				break;
 			}
@@ -5100,5 +5185,132 @@ mod tests {
 		m.board.hw.service();
 		assert_eq!(m.board.hw.chip.irq_out.raise & (1 << 10), 0);
 		assert_eq!(m.board.hw.lapic.irr[0xA1 >> 5] & (1 << (0xA1 & 31)), 0);
+	}
+
+	#[test]
+	fn run_until_advances_devices_by_wall_time_when_not_halted() {
+		let ram_size = 0x20_0000usize;
+		let mut ram = vec![0u8; ram_size];
+		// Tight non-halted spin loop at 0000:7C00: CLI; JMP $
+		ram[0x7C00] = 0xFA;
+		ram[0x7C01] = 0xEB;
+		ram[0x7C02] = 0xFE;
+		let vram = vec![0u8; 4 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let meta = serde_json::json!({
+			"version": 1,
+			"cpu": {
+				"regs": [0, 0, 0, 0, 0x7000u32, 0, 0, 0], "eip": 0x7C00u32, "eflags": 0x002u32,
+				"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+				"gdtr": { "base": 0, "limit": 0xFFFF }, "idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0], "segCache": [], "dr": [0, 0, 0, 0, 0, 0, 0, 0], "msrs": [],
+				"halted": false, "irqInhibit": false, "apicId": 0, "cpuCount": 1, "cycles": 0, "cpl": 0,
+			},
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"vga": {}, "svga": {}, "pci": {}, "bios": {},
+			"hpet": { "genConf": 3 },
+		});
+		let vds = snapshot::serialize(&meta, &ram, &vram, &planes).unwrap();
+		let mut m = Machine::restore(&vds, MachineConfig::default()).unwrap();
+
+		// Sync pit_time to start of run_until, then run 40 ms of real time while non-halted.
+		m.pit_time = Instant::now();
+		let t0 = Instant::now();
+		let st = m.run_until(t0 + Duration::from_millis(40));
+		let wall_ns = st.elapsed.as_nanos() as u64;
+		assert!(!st.halted);
+		assert!(st.instructions > 0);
+		assert!(
+			m.board.hw.now_ns >= 30_000_000 && m.board.hw.now_ns <= wall_ns.saturating_add(20_000_000),
+			"wall-time now_ns={} expected near wall_ns={} (instructions={})",
+			m.board.hw.now_ns, wall_ns, st.instructions
+		);
+		let hpet_ns = m.board.hw.hpet.main_counter * 100;
+		assert!(
+			(hpet_ns as i64 - m.board.hw.now_ns as i64).abs() <= 1000,
+			"HPET {} ns diverged from now_ns {} ns", hpet_ns, m.board.hw.now_ns
+		);
+
+		// Deterministic run_instructions still advances virtual time at exact 10 ns/instruction.
+		let ns_before = m.board.hw.now_ns;
+		let st2 = m.run_instructions(10_000);
+		assert_eq!(st2.instructions, 10_000);
+		assert_eq!(m.board.hw.now_ns - ns_before, 100_000);
+	}
+
+	#[test]
+	fn restore_recovers_missing_hpet_for_legacy_ioapic_windows_snapshots() {
+		let ram_size = 0x20_0000usize;
+		let ram = vec![0u8; ram_size];
+		let vram = vec![0u8; 4 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let mut ioapic_redir = vec![0x100FFu32; 24];
+		ioapic_redir[2] = 0x8D1; // GSI 2 unmasked -> IDT 0xD1 (Win7/10 HalpClockInterrupt)
+		let meta = serde_json::json!({
+			"version": 1,
+			"cpu": {
+				"regs": [0, 0, 0, 0, 0x7000u32, 0, 0, 0], "eip": 0x7C00u32, "eflags": 0x202u32,
+				"mmu": { "cr0": 0x8001_003Bu32, "cr2": 0, "cr3": 0, "cr4": 0 },
+				"gdtr": { "base": 0, "limit": 0xFFFF }, "idtr": { "base": 0, "limit": 0x7FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0], "segCache": [], "dr": [0, 0, 0, 0, 0, 0, 0, 0], "msrs": [],
+				"halted": false, "irqInhibit": false, "apicId": 0, "cpuCount": 1, "cycles": 0, "cpl": 0,
+			},
+			"memory": {
+				"ramSize": ram_size, "a20Enabled": true,
+				"picMaster": { "imr": 0xFF, "irr": 0, "isr": 0 },
+				"pit": { "channels": [{ "reload": 0x10000, "count": 0x8000, "mode": 3, "accessMode": 3 }] },
+			},
+			"vga": {}, "svga": {}, "pci": {}, "bios": {},
+			"apic": { "svr": 0x11F, "lvtTimer": 0x300FD },
+			"ioApic": { "redirLo": ioapic_redir, "redirHi": vec![0u32; 24] },
+		});
+		let vds = snapshot::serialize(&meta, &ram, &vram, &planes).unwrap();
+		let m = Machine::restore(&vds, MachineConfig::default()).unwrap();
+		assert_eq!(m.board.hw.hpet.gen_conf, 3);
+		assert_eq!(m.board.hw.hpet.timers[0].period, 156_250);
+		assert_eq!(m.board.hw.hpet.next_deadline_ns(), Some(15_625_000.0));
+
+		// PIC-mode or reprogrammed-PIT snapshots must NOT synthesize HPET.
+		let mut pic_meta = meta.clone();
+		pic_meta["memory"]["picMaster"]["imr"] = serde_json::json!(0x00);
+		let vds_pic = snapshot::serialize(&pic_meta, &ram, &vram, &planes).unwrap();
+		let m_pic = Machine::restore(&vds_pic, MachineConfig::default()).unwrap();
+		assert_eq!(m_pic.board.hw.hpet.gen_conf, 0);
+	}
+
+	#[test]
+	fn advance_time_fires_rtc_pie_at_cmos_rate_independently_of_pit() {
+		let ram_size = 0x20_0000usize;
+		let ram = vec![0u8; ram_size];
+		let vram = vec![0u8; 4 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let meta = serde_json::json!({
+			"version": 1,
+			"cpu": {
+				"regs": [0, 0, 0, 0, 0x7000u32, 0, 0, 0], "eip": 0x7C00u32, "eflags": 0x202u32,
+				"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+				"gdtr": { "base": 0, "limit": 0xFFFF }, "idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0], "segCache": [], "dr": [0, 0, 0, 0, 0, 0, 0, 0], "msrs": [],
+				"halted": false, "irqInhibit": false, "apicId": 0, "cpuCount": 1, "cycles": 0, "cpl": 0,
+			},
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"vga": {}, "svga": {}, "pci": {}, "bios": {},
+		});
+		let vds = snapshot::serialize(&meta, &ram, &vram, &planes).unwrap();
+		let mut m = Machine::restore(&vds, MachineConfig::default()).unwrap();
+		m.board.hw.chip.cmos[0x0A] = 0x2A; // 64 Hz (15.625 ms)
+		m.board.hw.chip.cmos[0x0B] = 0x42; // PIE enabled
+		m.board.hw.chip.cmos[0x0C] = 0x00;
+
+		// Advance 20 ms (< 54.9 ms PIT period): RTC PIE must fire without waiting for PIT.
+		let next_now = m.pit_time + Duration::from_millis(20);
+		m.advance_time(next_now);
+		assert_eq!(m.board.hw.chip.cmos[0x0C] & 0xC0, 0xC0);
 	}
 }

@@ -74,6 +74,71 @@ type LiveDiskInfo = {
 	readOnly: boolean;
 };
 
+const WIN_META_SHORTCUT_SCANCODES: Readonly<Record<string, number>> = {
+	KeyS: 0x1f,
+	KeyR: 0x13,
+	KeyE: 0x12,
+	Tab: 0x0f,
+	KeyD: 0x20,
+	KeyL: 0x26,
+	KeyM: 0x32,
+	KeyX: 0x2d,
+	KeyI: 0x17,
+	KeyZ: 0x2c,
+	KeyV: 0x2f,
+	Period: 0x34,
+	Digit1: 0x02,
+	Digit2: 0x03,
+	Digit3: 0x04,
+	Digit4: 0x05,
+	Digit5: 0x06,
+	Digit6: 0x07,
+	Digit7: 0x08,
+	Digit8: 0x09,
+	Digit9: 0x0a,
+};
+
+const WIN_META_EXT_SHORTCUT_SCANCODES: Readonly<Record<string, number>> = {
+	ArrowLeft: 0x4b,
+	ArrowRight: 0x4d,
+	ArrowUp: 0x48,
+	ArrowDown: 0x50,
+};
+
+function resolveGuestShortcutScancodes(
+	ev: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
+): number[] | null {
+	if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+		if (ev.shiftKey) {
+			return ev.code === 'KeyS' ? [0xe0, 0x5b, 0x2a, 0x1f, 0x9f, 0xaa, 0xe0, 0xdb] : null;
+		}
+		if (ev.code === 'PrintScreen') {
+			return [0xe0, 0x5b, 0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xdb];
+		}
+		const ext = WIN_META_EXT_SHORTCUT_SCANCODES[ev.code];
+		if (ext !== undefined) {
+			return [0xe0, 0x5b, 0xe0, ext, 0xe0, ext | 0x80, 0xe0, 0xdb];
+		}
+		const sc = WIN_META_SHORTCUT_SCANCODES[ev.code];
+		if (sc !== undefined) {
+			return [0xe0, 0x5b, sc, sc | 0x80, 0xe0, 0xdb];
+		}
+		return null;
+	}
+	if (ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === 'Escape') {
+		return [0x1d, 0x2a, 0x01, 0x81, 0xaa, 0x9d];
+	}
+	if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.code === 'Space') {
+		return [0x38, 0x39, 0xb9, 0xb8];
+	}
+	if (ev.code === 'PrintScreen' && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey) {
+		return ev.altKey
+			? [0x38, 0xe0, 0x37, 0xe0, 0xb7, 0xb8]
+			: [0xe0, 0x37, 0xe0, 0xb7];
+	}
+	return null;
+}
+
 function isHelloHandshakeMsg(
 	data: unknown
 ): data is Extract<VibeDosHandshakeMsg, { type: 'hello' }> {
@@ -1089,6 +1154,10 @@ export class VibeDosSession implements VmSession {
 	private loadAbort: AbortController | null = null;
 	private parentKeyCleanup: (() => void) | null = null;
 	private readonly parentKeyTracker = new VmKeyboardTracker();
+	private pendingBareMeta: 'MetaLeft' | 'MetaRight' | null = null;
+	private lastMouseX: number | null = null;
+	private lastMouseY: number | null = null;
+	private lastMouseButtons = 0;
 	private hostPid: number | null = null;
 	private cpuUserMicros = 0;
 	private cpuSystemMicros = 0;
@@ -1828,6 +1897,7 @@ export class VibeDosSession implements VmSession {
 
 			const iframe = document.createElement('iframe');
 			iframe.className = 'vibebox-runner-frame';
+			iframe.tabIndex = 0;
 			// Set allow policy before src for fullscreen support without unsupported cross-origin-isolated feature tokens.
 			iframe.setAttribute('allow', 'fullscreen');
 			iframe.src = target.url;
@@ -1890,6 +1960,9 @@ export class VibeDosSession implements VmSession {
 		this.guestMicDemanded = false;
 		this.micCapture.stop();
 		this.uninstallParentKeyboardBridge();
+		this.lastMouseX = null;
+		this.lastMouseY = null;
+		this.lastMouseButtons = 0;
 		this.uninstallSeamlessResizeListener();
 		this.lastSentGuestResize = null;
 		this.seamlessFrameInFlight = false;
@@ -1927,6 +2000,7 @@ export class VibeDosSession implements VmSession {
 	}
 
 	private releaseParentModifiers(): void {
+		this.pendingBareMeta = null;
 		const codes = this.parentKeyTracker.releaseAll();
 		if (codes.length > 0 && this.port && !this.destroyed) {
 			this.postToRunner({ type: 'scancodes', codes });
@@ -1956,6 +2030,32 @@ export class VibeDosSession implements VmSession {
 		const hostKey = this.config.hostKey || 'ControlRight';
 		const onKeyDown = (event: KeyboardEvent): void => {
 			if (!shouldForwardParentKey(event)) return;
+			if (event.code === 'MetaLeft' || event.code === 'MetaRight') {
+				if (!event.ctrlKey && !event.altKey && !event.shiftKey) {
+					if (!event.repeat) {
+						this.pendingBareMeta = event.code;
+					}
+					event.preventDefault();
+					event.stopPropagation();
+					return;
+				}
+				this.pendingBareMeta = null;
+			}
+			const shortcutCodes = resolveGuestShortcutScancodes(event);
+			if (shortcutCodes !== null) {
+				this.pendingBareMeta = null;
+				event.preventDefault();
+				event.stopPropagation();
+				if (!event.repeat) {
+					const released = this.parentKeyTracker.releaseAll();
+					const codes = released.length > 0 ? [...released, ...shortcutCodes] : shortcutCodes;
+					this.postToRunner({ type: 'scancodes', codes });
+				}
+				return;
+			}
+			if (event.metaKey) {
+				this.pendingBareMeta = null;
+			}
 			const res = this.parentKeyTracker.handleKeyDown(event, { hostKey });
 			if (res.handled) {
 				event.preventDefault();
@@ -1968,6 +2068,22 @@ export class VibeDosSession implements VmSession {
 
 		const onKeyUp = (event: KeyboardEvent): void => {
 			const active = shouldForwardParentKey(event);
+			if (event.code === 'MetaLeft' || event.code === 'MetaRight') {
+				const matchedBare = this.pendingBareMeta === event.code;
+				this.pendingBareMeta = null;
+				if (matchedBare && active) {
+					event.preventDefault();
+					event.stopPropagation();
+					const codes = event.code === 'MetaLeft' ? [0xe0, 0x5b, 0xe0, 0xdb] : [0xe0, 0x5c, 0xe0, 0xdc];
+					this.postToRunner({ type: 'scancodes', codes });
+					return;
+				}
+			}
+			if (active && resolveGuestShortcutScancodes(event) !== null) {
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
 			const res = this.parentKeyTracker.handleKeyUp(event, active, { hostKey });
 			if (res.handled) {
 				event.preventDefault();
@@ -2273,6 +2389,9 @@ export class VibeDosSession implements VmSession {
 			this.focused = true;
 			this.keyboardEnabled = true;
 			this.postToRunner({ type: 'set-input', focused: true, keyboard: true });
+			if (this.iframe && document.activeElement !== this.iframe && !isEditableOrMenuTarget(document.activeElement)) {
+				this.iframe.focus({ preventScroll: true });
+			}
 			this.callbacks.onFocusRequest?.();
 		},
 
@@ -2372,6 +2491,9 @@ export class VibeDosSession implements VmSession {
 		if (this.destroyed || !this.port) return;
 		this.guestMicDemanded = false;
 		this.syncMicCaptureState();
+		this.lastMouseX = null;
+		this.lastMouseY = null;
+		this.lastMouseButtons = 0;
 		this.instructionCount = 0;
 		this.paused = false;
 		this.running = true;
@@ -2401,6 +2523,8 @@ export class VibeDosSession implements VmSession {
 
 	focus(): void {
 		if (this.iframe) {
+			this.focused = true;
+			this.postToRunner({ type: 'set-input', focused: true });
 			this.iframe.focus({ preventScroll: true });
 			this.postToRunner({ type: 'focus' });
 			return;
@@ -2431,16 +2555,40 @@ export class VibeDosSession implements VmSession {
 
 	sendMouse(x: number, y: number, buttons: number): void {
 		if (!this.port) return;
-		this.postToRunner({ type: 'send-mouse', x, y, buttons: buttons & 0x07 });
+		const btn = buttons & 0x07;
+		const moved =
+			this.lastMouseX === null ||
+			this.lastMouseY === null ||
+			x !== this.lastMouseX ||
+			y !== this.lastMouseY;
+		const btnChanged = btn !== this.lastMouseButtons;
+		if (moved && btnChanged) {
+			// Move the guest cursor to (x, y) before asserting or releasing buttons so a direct click never drags.
+			this.postToRunner({ type: 'send-mouse', x, y, buttons: this.lastMouseButtons });
+			this.postToRunner({ type: 'send-mouse', x, y, buttons: btn });
+		} else {
+			this.postToRunner({ type: 'send-mouse', x, y, buttons: btn });
+		}
+		this.lastMouseX = x;
+		this.lastMouseY = y;
+		this.lastMouseButtons = btn;
+	}
+
+	private isIframeFocusedInActiveWindow(): boolean {
+		if (!this.iframe || document.activeElement !== this.iframe) return false;
+		return typeof document.hasFocus !== 'function' || document.hasFocus();
 	}
 
 	setKeyboardEnabled(enabled: boolean): void {
 		// Moving focus from the parent screen container into the vibedos-host iframe fires blur
 		// on the container; keep guest keyboard active when the iframe itself holds focus.
-		if (!enabled && this.iframe && document.activeElement === this.iframe) {
+		if (!enabled && this.isIframeFocusedInActiveWindow()) {
 			return;
 		}
 		this.keyboardEnabled = enabled;
+		if (!enabled) {
+			this.releaseParentModifiers();
+		}
 		this.postToRunner({ type: 'set-input', keyboard: enabled });
 	}
 
@@ -2479,7 +2627,7 @@ export class VibeDosSession implements VmSession {
 	}
 
 	setFocused(focused: boolean): void {
-		if (!focused && this.iframe && document.activeElement === this.iframe) {
+		if (!focused && this.isIframeFocusedInActiveWindow()) {
 			this.focused = true;
 			return;
 		}

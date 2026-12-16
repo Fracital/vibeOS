@@ -339,3 +339,85 @@ fn bulk_rep_stos_and_movs_in_jit() {
 	assert_eq!(st.gpr[1], 0);
 	assert_eq!(&mem[0x2000..0x2011], &[0x5Au8; 17]);
 }
+
+
+#[test]
+fn machine_mode_sti_and_popf_yield_rules() {
+	unsafe extern "C" fn rd(ctx: *mut std::ffi::c_void, addr: u64, buf: *mut u8, len: u32) -> u32 {
+		let m = unsafe { &*(ctx as *const Vec<u8>) };
+		let Some(a) = usize::try_from(addr).ok() else { return 1 };
+		let Some(src) = a.checked_add(len as usize).and_then(|e| m.get(a..e)) else { return 1 };
+		unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), buf, len as usize) };
+		0
+	}
+	unsafe extern "C" fn wr(ctx: *mut std::ffi::c_void, addr: u64, buf: *const u8, len: u32) -> u32 {
+		let m = unsafe { &mut *(ctx as *mut Vec<u8>) };
+		let Some(a) = usize::try_from(addr).ok() else { return 1 };
+		let Some(dst) = a.checked_add(len as usize).and_then(|e| m.get_mut(a..e)) else { return 1 };
+		unsafe { std::ptr::copy_nonoverlapping(buf, dst.as_mut_ptr(), len as usize) };
+		0
+	}
+	unsafe extern "C" fn xl(_ctx: *mut std::ffi::c_void, lin: u64) -> u64 {
+		lin
+	}
+	unsafe extern "C" fn pr(ctx: *mut std::ffi::c_void, phys: u64, buf: *mut u8, len: u32) {
+		unsafe { rd(ctx, phys, buf, len) };
+	}
+
+	let run_machine = |code: &[u8], cpl: u32, rflags: u64, rsp_val: u64| -> (JitState, Exit) {
+		let mut mem = Box::new(vec![0u8; 0x10000]);
+		mem[0x1000..0x1000 + code.len()].copy_from_slice(code);
+		mem[0x3000..0x3008].copy_from_slice(&rsp_val.to_le_bytes());
+		let mut st = JitState::new(64);
+		st.rip = 0x1000;
+		st.cpl = cpl;
+		st.gpr[4] = 0x3000;
+		st.rflags = rflags;
+		st.bus_ctx = &mut *mem as *mut Vec<u8> as *mut std::ffi::c_void;
+		st.bus_read = Some(rd);
+		st.bus_write = Some(wr);
+		st.code_xlate = Some(xl);
+		st.phys_read = Some(pr);
+		st.budget = 64;
+		let mut jit = Jit::new(Options { memory: MemoryModel::Callback, machine: true, ..Options::default() });
+		let exit = jit.run(&mut st);
+		(st, exit)
+	};
+
+	const IF_BIT: u64 = 1 << 9;
+	const TF_BIT: u64 = 1 << 8;
+
+	// STI at CPL=3, IOPL=0 raises #GP(13)
+	let (_, exit) = run_machine(&[0xFB, 0x0F, 0x0B], 3, 0x002, 0);
+	assert_eq!(exit, Exit::Fault(13));
+
+	// STI with IF=0 -> 1 at CPL=0 yields Exit::Budget with st.inhibit == 1
+	let (st, exit) = run_machine(&[0xFB, 0x0F, 0x0B], 0, 0x002, 0);
+	assert_eq!(exit, Exit::Budget);
+	assert_eq!(st.inhibit, 1);
+	assert_ne!(st.flags() & IF_BIT, 0);
+	assert_eq!(st.rip, 0x1001);
+
+	// STI with IF=1 -> 1 stays in block and completes to UD2 with st.inhibit == 0
+	let (st, exit) = run_machine(&[0xFB, 0x0F, 0x0B], 0, 0x002 | IF_BIT, 0);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.inhibit, 0);
+	assert_eq!(st.rip, 0x1001);
+
+	// POPFQ enabling IF (0 -> 1) yields Exit::Budget
+	let (st, exit) = run_machine(&[0x9D, 0x0F, 0x0B], 0, 0x002, 0x002 | IF_BIT);
+	assert_eq!(exit, Exit::Budget);
+	assert_eq!(st.rip, 0x1001);
+	assert_ne!(st.flags() & IF_BIT, 0);
+
+	// POPFQ enabling TF yields Exit::Budget
+	let (st, exit) = run_machine(&[0x9D, 0x0F, 0x0B], 0, 0x002, 0x002 | TF_BIT);
+	assert_eq!(exit, Exit::Budget);
+	assert_eq!(st.rip, 0x1001);
+	assert_ne!(st.flags() & TF_BIT, 0);
+
+	// POPFQ with IF staying 1->1 or dropping 1->0 stays in block and executes UD2
+	let (st, exit) = run_machine(&[0x9D, 0x0F, 0x0B], 0, 0x002 | IF_BIT, 0x002);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.flags() & IF_BIT, 0);
+}

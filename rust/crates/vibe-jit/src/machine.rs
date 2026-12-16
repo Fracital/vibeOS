@@ -692,12 +692,16 @@ impl BlockExecutor for JitExecutor {
 		st.tsc_aux = if cpu.sys.msrs.is_empty() { 0 } else { *cpu.sys.msrs.get(&0xC000_0103).unwrap_or(&0) as u32 };
 		st.cpl = cpu.sys.cpl as u32;
 		st.cr0 = cpu.sys.cr0;
+		st.cr2 = cpu.sys.cr2;
+		st.cr3 = cpu.sys.cr3;
 		st.cr4 = cpu.sys.cr4;
 		st.cr8 = cpu.sys.cr8;
+		st.inhibit = 0;
 		st.xcr0 = cpu.sys.xcr0;
 		st.mxcsr = cpu.fpu.mxcsr;
 		st.mxcsr_mask = if cpu.amd { 0x2_FFFF } else { 0xFFFF };
 		st.xmm_ptr = cpu.fpu.xmm.as_mut_ptr();
+		st.ymmh_ptr = cpu.fpu.ymmh.as_mut_ptr();
 		st.ymm_zero_mask = 0;
 		st.budget = max as i64;
 		self.ctx.cpu = cpu;
@@ -707,6 +711,7 @@ impl BlockExecutor for JitExecutor {
 		let jit = self.jit.as_mut().unwrap();
 		let exit = jit.run(st);
 		st.xmm_ptr = std::ptr::null_mut();
+		st.ymmh_ptr = std::ptr::null_mut();
 		if matches!(exit, Exit::Fault(_)) {
 			self.tlb_dirty = true;
 		}
@@ -775,7 +780,7 @@ impl BlockExecutor for JitExecutor {
 			st.ymm_zero_mask = 0;
 		}
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(retired);
-		cpu.sys.inhibit = false;
+		cpu.sys.inhibit = st.inhibit != 0;
 		STATS.jit_insns.fetch_add(retired, Ordering::Relaxed);
 		if pending_aot >= AOT_WRITE_EVERY {
 			self.write_aot();

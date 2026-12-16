@@ -178,7 +178,8 @@ pub struct JitState {
 	pub ss_big: u32,
 	/// Exception vector when a block exits with a fault.
 	pub fault: u32,
-	pub _pad: u32,
+	/// Nonzero after STI transitions IF 0->1: interrupt shadow for one instruction.
+	pub inhibit: u32,
 	/// Instructions left to run; [`Jit::run`] returns once it reaches zero or below.
 	pub budget: i64,
 	/// Flat guest RAM for [`MemoryModel::Flat`]: linear address = offset into this buffer.
@@ -207,6 +208,8 @@ pub struct JitState {
 	pub tsc_aux: u32,
 	pub cpl: u32,
 	pub cr0: u64,
+	pub cr2: u64,
+	pub cr3: u64,
 	pub cr4: u64,
 	pub cr8: u64,
 	pub xcr0: u64,
@@ -216,6 +219,8 @@ pub struct JitState {
 	/// Pointer to active 16-entry XMM storage (null defaults to `&mut self.xmm` during `Jit::run`).
 	pub xmm_ptr: *mut u128,
 	pub ymmh: [u128; 16],
+	/// Pointer to active 16-entry YMMH storage (null defaults to `&mut self.ymmh` during `Jit::run`).
+	pub ymmh_ptr: *mut u128,
 	/// Bitmask of YMM registers whose upper 128 bits (`ymmh[r]`) were zeroed by 128-bit VEX or VZEROUPPER.
 	pub ymm_zero_mask: u16,
 	pub _pad_ymm: [u16; 3],
@@ -252,7 +257,7 @@ impl JitState {
 			mode,
 			ss_big: 1,
 			fault: 0,
-			_pad: 0,
+			inhibit: 0,
 			budget: 0,
 			mem_base: std::ptr::null_mut(),
 			mem_size: 0,
@@ -271,6 +276,8 @@ impl JitState {
 			tsc_aux: 0,
 			cpl: 3,
 			cr0: 0x11,
+			cr2: 0,
+			cr3: 0,
 			cr4: (1 << 9) | (1 << 10) | (1 << 18),
 			cr8: 0,
 			xcr0: 7,
@@ -279,6 +286,7 @@ impl JitState {
 			xmm: [0; 16],
 			xmm_ptr: std::ptr::null_mut(),
 			ymmh: [0; 16],
+			ymmh_ptr: std::ptr::null_mut(),
 			ymm_zero_mask: 0,
 			_pad_ymm: [0; 3],
 			ras: [RasEntry { rip: 0, slot: 0 }; 16],
@@ -2123,6 +2131,10 @@ impl Jit {
 			st.xmm_ptr = st.xmm.as_mut_ptr();
 			st.ymm_zero_mask = 0;
 		}
+		let reset_ymmh_ptr = st.ymmh_ptr.is_null();
+		if reset_ymmh_ptr {
+			st.ymmh_ptr = st.ymmh.as_mut_ptr();
+		}
 		let mut last_lin_page = u64::MAX;
 		let mut last_phys_page = 0u64;
 		let has_jmp_cache = !st.jmp_cache.is_null() && !std::ptr::eq(st.jmp_cache, EMPTY_JMP_CACHE.as_ptr());
@@ -2158,6 +2170,10 @@ impl Jit {
 					if code == 1 {
 						st.ic_slot = 0;
 						break Exit::Fault(st.fault as u8);
+					}
+					if code == 2 {
+						st.ic_slot = 0;
+						break Exit::Budget;
 					}
 					continue;
 				}
@@ -2211,6 +2227,10 @@ impl Jit {
 				st.ic_slot = 0;
 				break Exit::Fault(st.fault as u8);
 			}
+			if code == 2 {
+				st.ic_slot = 0;
+				break Exit::Budget;
+			}
 		};
 		if reset_xmm_ptr {
 			st.xmm_ptr = std::ptr::null_mut();
@@ -2221,6 +2241,9 @@ impl Jit {
 				mask &= mask - 1;
 			}
 			st.ymm_zero_mask = 0;
+		}
+		if reset_ymmh_ptr {
+			st.ymmh_ptr = std::ptr::null_mut();
 		}
 		exit
 	}
@@ -2251,8 +2274,13 @@ mod cpu_conv {
 				self.seg_limit[i] = c.seg[i].limit;
 			}
 			self.ss_big = c.seg[SS].big as u32;
+			self.cpl = c.sys.cpl as u32;
 			self.cr0 = c.sys.cr0;
+			self.cr2 = c.sys.cr2;
+			self.cr3 = c.sys.cr3;
 			self.cr4 = c.sys.cr4;
+			self.cr8 = c.sys.cr8;
+			self.inhibit = c.sys.inhibit as u32;
 			self.xcr0 = c.sys.xcr0;
 			self.mxcsr = c.fpu.mxcsr;
 			self.xmm = c.fpu.xmm;
@@ -2265,6 +2293,7 @@ mod cpu_conv {
 			c.gpr = self.gpr;
 			c.rip = self.rip;
 			c.rflags = self.flags();
+			c.sys.inhibit = self.inhibit != 0;
 			c.fpu.mxcsr = self.mxcsr;
 			c.fpu.xmm = self.xmm;
 			c.fpu.ymmh = self.ymmh;
