@@ -1729,7 +1729,9 @@ export class VibeRustSession implements VmSession {
 		this.clearHotResumeState();
 		if (globalThis.__vibeboxRustStats) delete globalThis.__vibeboxRustStats[this.vmId];
 		if (globalThis.__vibeboxEngineTelemetry) delete globalThis.__vibeboxEngineTelemetry[this.vmId];
-		if (activeVmSessions.get(this.vmId) === this) activeVmSessions.delete(this.vmId);
-		vibeBoxStore.setState(this.vmId, 'powered-off');
+		if (activeVmSessions.get(this.vmId) === this) {
+			activeVmSessions.delete(this.vmId);
+			vibeBoxStore.setState(this.vmId, 'powered-off');
+		}
 	}
 }

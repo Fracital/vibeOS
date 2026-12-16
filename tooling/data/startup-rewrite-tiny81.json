@@ -1,0 +1,59 @@
+{
+	"os": "tiny81",
+	"edits": [
+		{
+			"op": "reg-dword",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows\\CurrentVersion\\DriverSearching",
+			"value": "SearchOrderConfig",
+			"data": 0,
+			"why": "stops Windows Update driver search for devices without an inbox driver"
+		},
+		{
+			"op": "reg-delete-value",
+			"hive": "NTUSER:\\Users\\User\\NTUSER.DAT",
+			"key": "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+			"value": "NTLDelay09",
+			"why": "prevent auto-spawning cmd.exe popup on logon"
+		},
+		{
+			"op": "reg-delete-value",
+			"hive": "NTUSER:\\Users\\User\\NTUSER.DAT",
+			"key": "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+			"value": "DesktopIconSize",
+			"why": "prevent auto-spawning reg.exe console popup on logon"
+		},
+		{
+			"op": "reg-delete-value",
+			"hive": "NTUSER:\\Users\\User\\NTUSER.DAT",
+			"key": "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+			"value": "DesktopMode",
+			"why": "prevent auto-spawning reg.exe console popup on logon"
+		},
+		{
+			"op": "reg-delete-value",
+			"hive": "NTUSER:\\Users\\User\\NTUSER.DAT",
+			"key": "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+			"value": "DesktopLogicalViewMode",
+			"why": "prevent auto-spawning reg.exe console popup on logon"
+		},
+		{
+			"op": "reg-delete-value",
+			"hive": "NTUSER:\\Users\\User\\NTUSER.DAT",
+			"key": "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+			"value": "BagMRUNodeSlot",
+			"why": "prevent auto-spawning reg.exe console popup on logon"
+		},
+		{ "op": "service-start", "service": "WinDefend", "start": 4, "why": "disable Windows Defender" },
+		{ "op": "service-start", "service": "WdNisSvc", "start": 4, "why": "disable Windows Defender Network Inspection" },
+		{ "op": "service-start", "service": "TrustedInstaller", "start": 4, "why": "disable Windows Modules Installer" },
+		{ "op": "service-start", "service": "wuauserv", "start": 4, "why": "disable Windows Update" },
+		{ "op": "service-start", "service": "WSearch", "start": 4, "why": "disable Windows Search indexing" },
+		{ "op": "service-start", "service": "DiagTrack", "start": 4, "why": "disable telemetry" },
+		{ "op": "service-start", "service": "WerSvc", "start": 4, "why": "disable Windows Error Reporting" },
+		{ "op": "service-start", "service": "SysMain", "start": 4, "why": "disable Superfetch" },
+		{ "op": "service-start", "service": "defragsvc", "start": 4, "why": "disable background defrag" },
+		{ "op": "service-start", "service": "DPS", "start": 4, "why": "disable Diagnostic Policy Service" },
+		{ "op": "service-start", "service": "sppsvc", "start": 4, "why": "disable Software Protection Platform" }
+	]
+}

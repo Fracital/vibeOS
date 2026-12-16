@@ -78,7 +78,7 @@ mod tests {
             pid: 4242,
             parent_pid: 1420,
             name: "notepad.exe".to_string(),
-            user_name: "User".to_string(),
+            user_name: "Darcy Reed".to_string(),
             session_id: 1,
             cpu_percent: 4.5,
             cpu_time_ms: 500,

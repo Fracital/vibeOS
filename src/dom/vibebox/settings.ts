@@ -22,7 +22,6 @@ import {
 } from '../../vqt';
 import {
 	DEFAULT_WISP_RELAY,
-	VIBEDOS_ENGINE_LABELS,
 	VIBEDOS_MAX_CPUS,
 	VIBEDOS_MAX_MEMORY_MB,
 	type VibeDosEngine,
@@ -34,6 +33,7 @@ import {
 	getHostCpuCount,
 	isVibeDosAutoCpuEngine,
 	isVibeDosEngine,
+	isVibeNativeHost,
 	vibeBoxStore,
 	type NetworkAdapterType,
 	type NetworkAttachment,
@@ -740,12 +740,45 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	cpuForm.addRow('Processor(s):', cpuRowWrap);
 
 	const engineCombo = new QComboBox();
-	const engineOrder: VibeDosEngine[] = is64Bit
-		? (rawInitialEngine === 'v64' ? ['ts', 'v86_64', 'v64', 'rust', 'native'] : ['ts', 'v86_64', 'rust', 'native'])
-		: ['ts', 'v86', 'v86_64', 'rust', 'native'];
+	const nativeHost = isVibeNativeHost();
+	const defaultEngine: VibeDosEngine = nativeHost ? 'rust' : 'ts';
+	const engineOrder: VibeDosEngine[] = [];
+	const pushEngine = (eng: VibeDosEngine): void => {
+		if (!engineOrder.includes(eng)) engineOrder.push(eng);
+	};
+	pushEngine(defaultEngine);
+	if (nativeHost) {
+		pushEngine('ts');
+		if (initialEngine === 'native') pushEngine('native');
+	} else {
+		pushEngine('rust');
+		if (initialEngine === 'native') pushEngine('native');
+	}
+	pushEngine('v86_64');
+	if (!is64Bit) pushEngine('v86');
+	if (rawInitialEngine === 'v64') pushEngine('v64');
+
+	const formatEngineOptionLabel = (eng: VibeDosEngine): string => {
+		if (eng === defaultEngine) {
+			return nativeHost ? 'Default (vibeDOS Rust JIT)' : 'Default (vibeDOS WASM JIT)';
+		}
+		switch (eng) {
+			case 'ts':
+				return 'vibeDOS (TypeScript / V8)';
+			case 'rust':
+				return nativeHost ? 'vibeDOS (Rust JIT)' : 'vibeDOS (Rust WASM Core)';
+			case 'native':
+				return 'vibeDOS (Native Recomp)';
+			case 'v86_64':
+				return 'v86_64 (3rd Party: x86-64 WASM)';
+			case 'v86':
+				return 'v86 (3rd Party: 32-bit x86)';
+			case 'v64':
+				return 'v64 (3rd Party: x86-64 WASM)';
+		}
+	};
 	for (const eng of engineOrder) {
-		const label = eng === 'v86' ? 'v86 (32-bit x86)' : VIBEDOS_ENGINE_LABELS[eng];
-		engineCombo.addItem(label, eng);
+		engineCombo.addItem(formatEngineOptionLabel(eng), eng);
 	}
 	engineCombo.setCurrentData(initialEngine);
 	syncProcessorControlState(initialEngine);

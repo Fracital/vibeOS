@@ -3064,9 +3064,10 @@ export class VibeDosSession implements VmSession {
 		this.hdaStream = null;
 		this.gpuInfoListeners.clear();
 		this.unregisterProcess();
-		if (activeVmSessions.get(this.vmId) === this) {
+		const wasActive = activeVmSessions.get(this.vmId) === this;
+		if (wasActive) {
 			activeVmSessions.delete(this.vmId);
+			vibeBoxStore.setState(this.vmId, 'powered-off');
 		}
-		vibeBoxStore.setState(this.vmId, 'powered-off');
 	}
 }

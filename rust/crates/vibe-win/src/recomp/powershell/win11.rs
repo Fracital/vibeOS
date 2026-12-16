@@ -489,13 +489,13 @@ impl VirtualFs {
             r"C:\Windows\System32\WindowsPowerShell",
             r"C:\Windows\System32\WindowsPowerShell\v1.0",
             r"C:\Users",
-            r"C:\Users\User",
-            r"C:\Users\User\Desktop",
-            r"C:\Users\User\Documents",
-            r"C:\Users\User\Downloads",
-            r"C:\Users\User\Music",
-            r"C:\Users\User\Pictures",
-            r"C:\Users\User\Videos",
+            r"C:\Users\Darcy Reed",
+            r"C:\Users\Darcy Reed\Desktop",
+            r"C:\Users\Darcy Reed\Documents",
+            r"C:\Users\Darcy Reed\Downloads",
+            r"C:\Users\Darcy Reed\Music",
+            r"C:\Users\Darcy Reed\Pictures",
+            r"C:\Users\Darcy Reed\Videos",
             r"C:\Temp",
         ] {
             fs.mkdir_p(dir);
@@ -505,7 +505,7 @@ impl VirtualFs {
             "MZ",
         );
         fs.write_file(
-            r"C:\Users\User\Documents\readme.txt",
+            r"C:\Users\Darcy Reed\Documents\readme.txt",
             "Windows 11 PowerShell 5.1\r\n",
         );
         fs
@@ -720,8 +720,8 @@ impl PowerShellWin11 {
     pub fn new() -> Self {
         let mut env = BTreeMap::new();
         env.insert("COMPUTERNAME".to_string(), "WIN11-PC".to_string());
-        env.insert("USERNAME".to_string(), "User".to_string());
-        env.insert("USERPROFILE".to_string(), r"C:\Users\User".to_string());
+        env.insert("USERNAME".to_string(), "Darcy Reed".to_string());
+        env.insert("USERPROFILE".to_string(), r"C:\Users\Darcy Reed".to_string());
         env.insert("OS".to_string(), "Windows_NT".to_string());
         env.insert("SYSTEMROOT".to_string(), r"C:\Windows".to_string());
         env.insert("WINDIR".to_string(), r"C:\Windows".to_string());
@@ -731,12 +731,12 @@ impl PowerShellWin11 {
         );
         env.insert(
             "PSMODULEPATH".to_string(),
-            r"C:\Users\User\Documents\WindowsPowerShell\Modules;C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
+            r"C:\Users\Darcy Reed\Documents\WindowsPowerShell\Modules;C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
                 .to_string(),
         );
 
         Self {
-            cwd: r"C:\Users\User".to_string(),
+            cwd: r"C:\Users\Darcy Reed".to_string(),
             prev_cwd: None,
             env,
             vars: BTreeMap::new(),
@@ -1381,7 +1381,7 @@ impl PowerShellWin11 {
                     .to_ascii_lowercase();
                 let user = self
                     .get_env("USERNAME")
-                    .unwrap_or_else(|| "User".to_string())
+                    .unwrap_or_else(|| "Darcy Reed".to_string())
                     .to_ascii_lowercase();
                 ExecResult {
                     stdout: format!("{host}\\{user}\r\n"),
@@ -1608,7 +1608,7 @@ impl PowerShellWin11 {
 
         let home = self
             .get_env("USERPROFILE")
-            .unwrap_or_else(|| r"C:\Users\User".to_string());
+            .unwrap_or_else(|| r"C:\Users\Darcy Reed".to_string());
         let raw = raw_opt.unwrap_or_else(|| home.clone());
         let target = if raw == "-" {
             self.prev_cwd.clone().unwrap_or_else(|| self.cwd.clone())
@@ -3408,7 +3408,7 @@ mod tests {
         );
         assert_eq!(ps.execute_line("md work").exit_code, 0);
         assert_eq!(ps.execute_line("cd work").exit_code, 0);
-        assert_eq!(ps.cwd, r"C:\Users\User\work");
+        assert_eq!(ps.cwd, r"C:\Users\Darcy Reed\work");
 
         assert_eq!(
             ps.execute_line("Set-Content notes.txt 'line1'").exit_code,
@@ -3439,7 +3439,7 @@ mod tests {
     fn variables_env_if_for_and_foreach() {
         let mut ps = PowerShellWin11::new();
         ps.execute_line("set greeting 'hi'");
-        assert_eq!(ps.execute_line("echo \"$greeting $env:USERNAME\"").stdout, "hi User\r\n");
+        assert_eq!(ps.execute_line("echo \"$greeting $env:USERNAME\"").stdout, "hi Darcy Reed\r\n");
 
         let cond = ps.execute_line("if (9 -lt 10) { echo yes } else { echo no }");
         assert_eq!(cond.stdout, "yes\r\n");
@@ -3503,11 +3503,11 @@ mod tests {
     #[test]
     fn core_commands_history_recall_and_tab_autocomplete() {
         let mut ps = PowerShellWin11::new();
-        ps.fs.write_file(r"C:\Users\User\readme.txt", "hello");
+        ps.fs.write_file(r"C:\Users\Darcy Reed\readme.txt", "hello");
 
         // Core commands: ver, whoami, hostname, dir, cls, tasklist, help.
         assert!(ps.execute_line("ver").stdout.contains("Microsoft Windows"));
-        assert!(ps.execute_line("whoami").stdout.contains("win11-pc\\user"));
+        assert!(ps.execute_line("whoami").stdout.contains("win11-pc\\darcy reed"));
         assert_eq!(ps.execute_line("hostname").stdout.trim(), "WIN11-PC");
         assert!(ps.execute_line("dir").stdout.contains("readme.txt"));
         assert_eq!(ps.execute_line("cls").exit_code, 0);
@@ -3531,18 +3531,18 @@ mod tests {
     #[test]
     fn cd_set_location_and_vfs_full_parity() {
         let mut ps = PowerShellWin11::new();
-        assert_eq!(ps.prompt(), r"PS C:\Users\User> ");
+        assert_eq!(ps.prompt(), r"PS C:\Users\Darcy Reed> ");
 
         // Relative cd + case-insensitive canonical casing + prompt update
         assert_eq!(ps.execute_line("cd desktop").exit_code, 0);
-        assert_eq!(ps.cwd, r"C:\Users\User\Desktop");
-        assert_eq!(ps.prompt(), r"PS C:\Users\User\Desktop> ");
+        assert_eq!(ps.cwd, r"C:\Users\Darcy Reed\Desktop");
+        assert_eq!(ps.prompt(), r"PS C:\Users\Darcy Reed\Desktop> ");
 
         // cd .. and cd - (previous directory)
         assert_eq!(ps.execute_line("cd ..").exit_code, 0);
-        assert_eq!(ps.cwd, r"C:\Users\User");
+        assert_eq!(ps.cwd, r"C:\Users\Darcy Reed");
         assert_eq!(ps.execute_line("cd -").exit_code, 0);
-        assert_eq!(ps.cwd, r"C:\Users\User\Desktop");
+        assert_eq!(ps.cwd, r"C:\Users\Darcy Reed\Desktop");
 
         // cd \ + quoted "Program Files" + cd ~
         assert_eq!(ps.execute_line(r"cd \").exit_code, 0);
@@ -3550,7 +3550,7 @@ mod tests {
         assert_eq!(ps.execute_line(r#"Set-Location "Program Files""#).exit_code, 0);
         assert_eq!(ps.cwd, r"C:\Program Files");
         assert_eq!(ps.execute_line("sl ~").exit_code, 0);
-        assert_eq!(ps.cwd, r"C:\Users\User");
+        assert_eq!(ps.cwd, r"C:\Users\Darcy Reed");
 
         // Attached cd.. and cd\
         assert_eq!(ps.execute_line("cd..").exit_code, 0);

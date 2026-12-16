@@ -60,10 +60,10 @@ impl VirtualFs {
             "C:\\Windows",
             "C:\\Windows\\System32",
             "C:\\Users",
-            "C:\\Users\\user",
-            "C:\\Users\\user\\AppData",
-            "C:\\Users\\user\\AppData\\Local",
-            "C:\\Users\\user\\AppData\\Local\\Temp",
+            "C:\\Users\\Darcy Reed",
+            "C:\\Users\\Darcy Reed\\AppData",
+            "C:\\Users\\Darcy Reed\\AppData\\Local",
+            "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp",
             "C:\\Program Files",
         ] {
             fs.mkdir_all(dir);
@@ -516,17 +516,17 @@ impl EnvStore {
         for (k, v) in [
             ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
             ("OS", "Windows_NT"),
-            ("USERNAME", "User"),
+            ("USERNAME", "Darcy Reed"),
             ("USERDOMAIN", "VIBEOS"),
             ("COMPUTERNAME", "VIBEOS"),
-            ("USERPROFILE", "C:\\Users\\user"),
+            ("USERPROFILE", "C:\\Users\\Darcy Reed"),
             ("HOMEDRIVE", "C:"),
-            ("HOMEPATH", "\\Users\\user"),
+            ("HOMEPATH", "\\Users\\Darcy Reed"),
             ("SYSTEMDRIVE", "C:"),
             ("SYSTEMROOT", "C:\\Windows"),
             ("WINDIR", "C:\\Windows"),
-            ("TEMP", "C:\\Users\\user\\AppData\\Local\\Temp"),
-            ("TMP", "C:\\Users\\user\\AppData\\Local\\Temp"),
+            ("TEMP", "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp"),
+            ("TMP", "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp"),
             ("PATH", "C:\\Windows\\System32;C:\\Windows"),
             ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
             ("PROMPT", "$P$G"),
@@ -608,7 +608,7 @@ impl VirtualRegistry {
         reg.add_value(cv, "SystemRoot", "REG_SZ", "C:\\Windows");
         reg.add_value(cv, "RegisteredOwner", "REG_SZ", "Darcy Reed");
         let winlogon = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
-        reg.add_value(winlogon, "DefaultUserName", "REG_SZ", "user");
+        reg.add_value(winlogon, "DefaultUserName", "REG_SZ", "Darcy Reed");
         reg.add_value(winlogon, "DisplayName", "REG_SZ", "Darcy Reed");
         let acct_pic = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\S-1-5-21-1001";
         reg.add_value(
@@ -1260,10 +1260,10 @@ impl Default for CmdRuntime {
 impl CmdRuntime {
     pub fn new() -> Self {
         let mut drive_cwds = BTreeMap::new();
-        drive_cwds.insert('C', "C:\\Users\\user".to_string());
+        drive_cwds.insert('C', "C:\\Users\\Darcy Reed".to_string());
         Self {
             host: VirtualHost::new(),
-            cwd: "C:\\Users\\user".to_string(),
+            cwd: "C:\\Users\\Darcy Reed".to_string(),
             drive_cwds,
             dir_stack: Vec::new(),
             echo_on: true,
@@ -4160,7 +4160,7 @@ impl CmdRuntime {
             .host
             .env
             .get("USERNAME")
-            .unwrap_or("User")
+            .unwrap_or("Darcy Reed")
             .to_string();
         let upper = args.trim().to_ascii_uppercase();
 
@@ -4638,7 +4638,7 @@ impl CmdRuntime {
 
     fn cmd_systeminfo(&mut self, io: &mut ExecIo) {
         let host = self.host.env.get("COMPUTERNAME").unwrap_or("VIBEOS");
-        let owner = self.host.env.get("USERNAME").unwrap_or("User");
+        let owner = self.host.env.get("USERNAME").unwrap_or("Darcy Reed");
         io.stdout.push_str(&format!(
             "Host Name:                 {}\n\
              OS Name:                   Microsoft Windows 10 Pro\n\
@@ -5720,7 +5720,7 @@ impl CmdRuntime {
         }
         let alias = toks[0].to_ascii_uppercase();
         let host = self.host.env.get("COMPUTERNAME").unwrap_or("VIBEOS").to_string();
-        let user = self.host.env.get("USERNAME").unwrap_or("User").to_string();
+        let user = self.host.env.get("USERNAME").unwrap_or("Darcy Reed").to_string();
 
         match alias.as_str() {
             "OS" => {

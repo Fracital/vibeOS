@@ -62,7 +62,7 @@ impl MemoryVfs {
             r"C:\Windows",
             r"C:\Windows\System32",
             r"C:\Users",
-            r"C:\Users\user",
+            r"C:\Users\Darcy Reed",
             r"C:\Temp",
         ] {
             let _ = vfs.mkdir(dir, true);
@@ -274,7 +274,7 @@ impl Default for CmdConfig {
         Self {
             era: ShellEra::WinXp,
             computer_name: "DESKTOP-VIBEOS".to_string(),
-            user_name: "User".to_string(),
+            user_name: "Darcy Reed".to_string(),
             max_batch_steps: 20_000,
         }
     }
@@ -358,7 +358,7 @@ impl<F: CmdVfs> CmdProcessor<F> {
         Self {
             vfs,
             config,
-            cwd: r"C:\Users\user".to_string(),
+            cwd: r"C:\Users\Darcy Reed".to_string(),
             title: "Command Prompt".to_string(),
             echo_on: true,
             delayed_expansion: false,
@@ -2116,7 +2116,7 @@ mod tests {
         let mut cmd = CmdProcessor::default();
         cmd.exec_line("MD work");
         cmd.exec_line("CD work");
-        assert_eq!(cmd.cwd, r"C:\Users\user\work");
+        assert_eq!(cmd.cwd, r"C:\Users\Darcy Reed\work");
 
         cmd.exec_line("ECHO alpha > notes.txt");
         cmd.exec_line("ECHO beta >> notes.txt");
@@ -2134,7 +2134,7 @@ mod tests {
         assert_eq!(dir.stdout, "notes.txt\nrenamed.txt\n");
 
         cmd.exec_line("DEL renamed.txt");
-        assert!(!cmd.vfs.exists(r"C:\Users\user\work\renamed.txt"));
+        assert!(!cmd.vfs.exists(r"C:\Users\Darcy Reed\work\renamed.txt"));
 
         // Redirect stderr to stdout (`2>&1`).
         let err_redir = cmd.exec_line("TYPE missing.txt 2>&1");

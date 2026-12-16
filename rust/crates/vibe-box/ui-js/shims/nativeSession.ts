@@ -291,6 +291,12 @@ export class NativeVmSession implements VmSession {
 			if (!live()) return;
 			sendMouse(ev);
 		};
+		const onContainerMove = (ev: MouseEvent): void => {
+			if (ev.target === this.canvas) return;
+			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
+			if (live()) sendMouse(ev);
+		};
+		const viewport = typeof container.closest === 'function' ? container.closest<HTMLElement>('.vibebox-viewport') : null;
 		const onWheel = (ev: WheelEvent): void => {
 			if (!live()) return;
 			host('vm.wheel', { vmId: this.vmId, delta: Math.sign(ev.deltaY), buttons: this.buttons });
@@ -302,6 +308,8 @@ export class NativeVmSession implements VmSession {
 		window.addEventListener('blur', onBlur);
 		canvas.addEventListener('mouseenter', onMove);
 		canvas.addEventListener('mousemove', onMove);
+		container.addEventListener('mousemove', onContainerMove);
+		viewport?.addEventListener('mousemove', onContainerMove);
 		window.addEventListener('mousemove', onWindowMove);
 		canvas.addEventListener('mousedown', onDown);
 		window.addEventListener('mouseup', onUp);
@@ -313,6 +321,8 @@ export class NativeVmSession implements VmSession {
 			window.removeEventListener('blur', onBlur);
 			canvas?.removeEventListener('mouseenter', onMove);
 			canvas?.removeEventListener('mousemove', onMove);
+			container.removeEventListener('mousemove', onContainerMove);
+			viewport?.removeEventListener('mousemove', onContainerMove);
 			window.removeEventListener('mousemove', onWindowMove);
 			canvas?.removeEventListener('mousedown', onDown);
 			window.removeEventListener('mouseup', onUp);
@@ -321,16 +331,49 @@ export class NativeVmSession implements VmSession {
 		});
 	}
 
+	private setCursorImportant(el: HTMLElement | null | undefined, value: string): void {
+		if (!el?.style) return;
+		if (typeof el.style.setProperty === 'function') {
+			el.style.setProperty('cursor', value, 'important');
+		} else {
+			el.style.cursor = value;
+		}
+	}
+
+	private clearCursorImportant(el: HTMLElement | null | undefined): void {
+		if (!el?.style) return;
+		if (typeof el.style.removeProperty === 'function') {
+			el.style.removeProperty('cursor');
+		} else {
+			el.style.cursor = '';
+		}
+	}
+
+	private cursorContainers(): HTMLElement[] {
+		const out: HTMLElement[] = [];
+		const add = (el: HTMLElement | null | undefined): void => {
+			if (el && !out.includes(el)) out.push(el);
+		};
+		add(this.canvas);
+		add(this.container);
+		const anchor = this.container ?? this.canvas;
+		if (anchor && typeof anchor.closest === 'function') {
+			add(anchor.closest<HTMLElement>('.vibebox-screen'));
+			add(anchor.closest<HTMLElement>('.vibebox-viewport'));
+			add(anchor.closest<HTMLElement>('.vibebox-runtime-central'));
+		}
+		return out;
+	}
+
 	private applyGuestCursor(name: string | undefined): void {
 		const raw = (name ?? '').trim();
 		const css = !raw || raw === 'auto' || raw === 'none' ? 'default' : raw;
 		this.guestCursor = css;
-		if (this.canvas) {
-			this.canvas.style.cursor = css;
-		}
 		if (this.container) {
 			this.container.classList.remove('vibebox-guest-cursor-active', 'cursor-hidden');
-			this.container.style.cursor = css;
+		}
+		for (const el of this.cursorContainers()) {
+			this.setCursorImportant(el, css);
 		}
 	}
 
@@ -620,6 +663,9 @@ export class NativeVmSession implements VmSession {
 
 	async destroy(): Promise<void> {
 		host('vm.stop', { vmId: this.vmId });
+		for (const el of this.cursorContainers()) {
+			this.clearCursorImportant(el);
+		}
 		for (const fn of this.cleanup.splice(0)) fn();
 		sessions.delete(this.vmId);
 		if (activeVmSessions.get(this.vmId) === this) activeVmSessions.delete(this.vmId);

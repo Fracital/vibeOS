@@ -7,13 +7,24 @@
 			"key": "Microsoft\\Windows\\CurrentVersion\\DriverSearching",
 			"value": "SearchOrderConfig",
 			"data": 0,
-			"why": "stops the driver search through Windows Update for devices without an inbox driver (RTL8029 on 8.1, 10 and 11, the VMMDev on 8.1 and 10); 0 is the never-search setting of Device Installation Settings"
+			"why": "stops Windows Update driver search for devices without an inbox driver"
 		},
-		{
-			"op": "service-start",
-			"service": "wuauserv",
-			"start": 4,
-			"why": "Windows Update has no network path to Microsoft from the guest; every scan ends in a timeout"
-		}
+		{ "op": "service-start", "service": "WinDefend", "start": 4, "why": "disable Windows Defender" },
+		{ "op": "service-start", "service": "WdNisSvc", "start": 4, "why": "disable Windows Defender Network Inspection" },
+		{ "op": "service-start", "service": "Sense", "start": 4, "why": "disable Defender ATP" },
+		{ "op": "service-start", "service": "TrustedInstaller", "start": 4, "why": "disable Windows Modules Installer" },
+		{ "op": "service-start", "service": "wuauserv", "start": 4, "why": "disable Windows Update" },
+		{ "op": "service-start", "service": "UsoSvc", "start": 4, "why": "disable Update Orchestrator" },
+		{ "op": "service-start", "service": "WaaSMedicSvc", "start": 4, "why": "disable Windows Update Medic" },
+		{ "op": "service-start", "service": "WSearch", "start": 4, "why": "disable Windows Search indexing" },
+		{ "op": "service-start", "service": "DiagTrack", "start": 4, "why": "disable telemetry" },
+		{ "op": "service-start", "service": "dmwappushservice", "start": 4, "why": "disable WAP push telemetry" },
+		{ "op": "service-start", "service": "WerSvc", "start": 4, "why": "disable Windows Error Reporting" },
+		{ "op": "service-start", "service": "SysMain", "start": 4, "why": "disable Superfetch" },
+		{ "op": "service-start", "service": "defragsvc", "start": 4, "why": "disable background defrag" },
+		{ "op": "service-start", "service": "DPS", "start": 4, "why": "disable Diagnostic Policy Service" },
+		{ "op": "service-start", "service": "sppsvc", "start": 4, "why": "disable Software Protection Platform" },
+		{ "op": "service-start", "service": "edgeupdate", "start": 4, "why": "disable Edge Update" },
+		{ "op": "service-start", "service": "edgeupdatem", "start": 4, "why": "disable Edge Update manual service" }
 	]
 }

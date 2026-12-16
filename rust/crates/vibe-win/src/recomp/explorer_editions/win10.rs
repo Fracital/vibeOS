@@ -18,6 +18,10 @@
 
 use std::cmp::Ordering;
 
+use crate::full_app_catalog::{self, AppMenuGroup, FullCatalogEntry};
+
+pub const WIN10_CATALOG_EDITION_ID: u32 = 11;
+
 pub const WIN10_EXPLORER_TAB_STRIP_H_PX: i32 = 24;
 pub const WIN10_EXPLORER_RIBBON_EXPANDED_H_PX: i32 = 92;
 pub const WIN10_EXPLORER_RIBBON_COLLAPSED_H_PX: i32 = 0;
@@ -105,6 +109,54 @@ pub struct Win10BreadcrumbSegment {
     pub target_path: String,
 }
 
+/// Desktop shortcut or shell system icon shown on the Windows 10 Desktop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win10DesktopIcon {
+    pub id: String,
+    pub label: String,
+    pub exe_name: String,
+    pub target: String,
+    pub icon_slug: String,
+    pub is_system_icon: bool,
+}
+
+/// Launchable application entry exposed in the Windows 10 Start Menu and All Apps list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win10StartAppItem {
+    pub id: String,
+    pub display_name: String,
+    pub exe_name: String,
+    pub launch_token: String,
+    pub icon_slug: String,
+    pub group: AppMenuGroup,
+    pub group_label: &'static str,
+}
+
+/// Alphabetical section (`#`, `A`..`Z`) in the Windows 10 Start Menu All Apps column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win10AllAppsSection {
+    pub header: char,
+    pub apps: Vec<Win10StartAppItem>,
+}
+
+/// Category group section in the Windows 10 Start Menu catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win10AppGroupSection {
+    pub group: AppMenuGroup,
+    pub folder_id: &'static str,
+    pub label: &'static str,
+    pub apps: Vec<Win10StartAppItem>,
+}
+
+/// Complete Windows 10 Start Menu state (Live Tiles + Alphabetical All Apps + Category Groups).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win10StartMenu {
+    pub pinned_tiles: Vec<Win10StartAppItem>,
+    pub all_apps_alphabetical: Vec<Win10AllAppsSection>,
+    pub all_apps_grouped: Vec<Win10AppGroupSection>,
+    pub all_apps: Vec<Win10StartAppItem>,
+}
+
 /// Windows 10 `explorer.exe` (`CabinetWClass`) interactive state machine.
 #[derive(Debug, Clone)]
 pub struct Win10ExplorerState {
@@ -122,6 +174,8 @@ pub struct Win10ExplorerState {
     pub search_query: String,
     pub expanded_nodes: Vec<String>,
     pub selected_name: Option<String>,
+    pub desktop_icons: Vec<Win10DesktopIcon>,
+    pub start_menu: Win10StartMenu,
 }
 
 impl Win10ExplorerState {
@@ -147,6 +201,8 @@ impl Win10ExplorerState {
                 "C:\\".to_string(),
             ],
             selected_name: None,
+            desktop_icons: win10_default_desktop_icons(),
+            start_menu: win10_default_start_menu(),
         }
     }
 
@@ -399,7 +455,7 @@ impl Win10ExplorerState {
     pub fn visible_nav_nodes(&self) -> Vec<Win10NavNode> {
         let roots = [
             ("Quick access", "Quick access"),
-            ("OneDrive", "C:\\Users\\user\\Documents"),
+            ("OneDrive", "C:\\Users\\Darcy Reed\\Documents"),
             ("This PC", "This PC"),
             ("Network", "Network"),
         ];
@@ -441,6 +497,169 @@ impl Win10ExplorerState {
         }
         sort_win10_items(&mut items, self.sort_col, self.sort_asc);
         items
+    }
+
+    /// Returns all Desktop icons (system shell icons + curated suite shortcuts).
+    pub fn desktop_icons(&self) -> &[Win10DesktopIcon] {
+        &self.desktop_icons
+    }
+
+    /// Returns the Windows 10 Start Menu state (Live Tiles + All Apps).
+    pub fn start_menu(&self) -> &Win10StartMenu {
+        &self.start_menu
+    }
+
+    /// Returns every application in the Windows 10 Start Menu All Apps list.
+    pub fn all_start_apps(&self) -> &[Win10StartAppItem] {
+        &self.start_menu.all_apps
+    }
+
+    /// Searches the Windows 10 Start Menu app catalog.
+    pub fn search_start_apps(&self, query: &str, max_results: usize) -> Vec<Win10StartAppItem> {
+        full_app_catalog::search_catalog(query, WIN10_CATALOG_EDITION_ID, max_results)
+            .into_iter()
+            .map(win10_catalog_to_start_item)
+            .collect()
+    }
+}
+
+fn win10_catalog_to_start_item(entry: FullCatalogEntry) -> Win10StartAppItem {
+    Win10StartAppItem {
+        id: entry.id.to_string(),
+        display_name: entry.display_name.to_string(),
+        exe_name: entry.exe_name.to_string(),
+        launch_token: entry.host_launch_token().to_string(),
+        icon_slug: entry.icon_slug.to_string(),
+        group: entry.group,
+        group_label: entry.group.label(),
+    }
+}
+
+/// Builds the default Windows 10 Desktop icons (This PC, Recycle Bin, Edge/IE,
+/// Claude, Antigravity, VS Code, Cursor, OpenCode, Vesktop, Prism Launcher, DOOM, etc.).
+pub fn win10_default_desktop_icons() -> Vec<Win10DesktopIcon> {
+    let mut icons = vec![
+        Win10DesktopIcon {
+            id: "this_pc".to_string(),
+            label: "This PC".to_string(),
+            exe_name: "explorer.exe".to_string(),
+            target: "This PC".to_string(),
+            icon_slug: "computer".to_string(),
+            is_system_icon: true,
+        },
+        Win10DesktopIcon {
+            id: "recycle_bin".to_string(),
+            label: "Recycle Bin".to_string(),
+            exe_name: "explorer.exe".to_string(),
+            target: "Recycle Bin".to_string(),
+            icon_slug: "recycle_bin".to_string(),
+            is_system_icon: true,
+        },
+    ];
+
+    let mut push_entry = |entry: FullCatalogEntry| {
+        if icons.iter().any(|existing| existing.id == entry.id) {
+            return;
+        }
+        icons.push(Win10DesktopIcon {
+            id: entry.id.to_string(),
+            label: entry.display_name.to_string(),
+            exe_name: entry.exe_name.to_string(),
+            target: entry.host_launch_token().to_string(),
+            icon_slug: entry.icon_slug.to_string(),
+            is_system_icon: false,
+        });
+    };
+
+    for entry in full_app_catalog::desktop_shortcuts_for_edition(WIN10_CATALOG_EDITION_ID) {
+        push_entry(entry);
+    }
+    for required_id in [
+        "msedge",
+        "iexplore",
+        "claude",
+        "antigravity",
+        "vscode",
+        "cursor",
+        "opencode",
+        "vesktop",
+        "prism-launcher",
+        "doom",
+    ] {
+        if let Some(entry) = full_app_catalog::lookup_entry(required_id, WIN10_CATALOG_EDITION_ID) {
+            push_entry(entry);
+        }
+    }
+    icons
+}
+
+/// Builds the default Windows 10 Start Menu exposing the full vibeDOS application suite.
+pub fn win10_default_start_menu() -> Win10StartMenu {
+    let mut pinned_tiles: Vec<Win10StartAppItem> =
+        full_app_catalog::pinned_start_apps_for_edition(WIN10_CATALOG_EDITION_ID)
+            .into_iter()
+            .map(win10_catalog_to_start_item)
+            .collect();
+    for required_id in [
+        "msedge",
+        "iexplore",
+        "claude",
+        "antigravity",
+        "vscode",
+        "cursor",
+        "opencode",
+        "vesktop",
+        "prism-launcher",
+        "doom",
+    ] {
+        if !pinned_tiles.iter().any(|item| item.id == required_id) {
+            if let Some(entry) =
+                full_app_catalog::lookup_entry(required_id, WIN10_CATALOG_EDITION_ID)
+            {
+                pinned_tiles.push(win10_catalog_to_start_item(entry));
+            }
+        }
+    }
+
+    let all_apps_alphabetical: Vec<Win10AllAppsSection> =
+        full_app_catalog::all_apps_alphabetical(WIN10_CATALOG_EDITION_ID)
+            .into_iter()
+            .map(|sec| Win10AllAppsSection {
+                header: sec.header,
+                apps: sec
+                    .entries
+                    .into_iter()
+                    .map(win10_catalog_to_start_item)
+                    .collect(),
+            })
+            .collect();
+
+    let all_apps_grouped: Vec<Win10AppGroupSection> =
+        full_app_catalog::all_apps_grouped(WIN10_CATALOG_EDITION_ID)
+            .into_iter()
+            .map(|sec| Win10AppGroupSection {
+                group: sec.group,
+                folder_id: sec.folder_id,
+                label: sec.label,
+                apps: sec
+                    .entries
+                    .into_iter()
+                    .map(win10_catalog_to_start_item)
+                    .collect(),
+            })
+            .collect();
+
+    let all_apps: Vec<Win10StartAppItem> =
+        full_app_catalog::all_entries_for_edition(WIN10_CATALOG_EDITION_ID)
+            .into_iter()
+            .map(win10_catalog_to_start_item)
+            .collect();
+
+    Win10StartMenu {
+        pinned_tiles,
+        all_apps_alphabetical,
+        all_apps_grouped,
+        all_apps,
     }
 }
 
@@ -528,12 +747,12 @@ pub fn win10_entries_for_path(path: &str) -> Vec<Win10ExplorerItem> {
     let d = "12/15/2026 10:00 AM";
     match norm.to_ascii_lowercase().as_str() {
         "this pc" => vec![
-            dir_entry("Desktop", "C:\\Users\\user\\Desktop", d),
-            dir_entry("Documents", "C:\\Users\\user\\Documents", d),
-            dir_entry("Downloads", "C:\\Users\\user\\Downloads", d),
-            dir_entry("Music", "C:\\Users\\user\\Music", d),
-            dir_entry("Pictures", "C:\\Users\\user\\Pictures", d),
-            dir_entry("Videos", "C:\\Users\\user\\Videos", d),
+            dir_entry("Desktop", "C:\\Users\\Darcy Reed\\Desktop", d),
+            dir_entry("Documents", "C:\\Users\\Darcy Reed\\Documents", d),
+            dir_entry("Downloads", "C:\\Users\\Darcy Reed\\Downloads", d),
+            dir_entry("Music", "C:\\Users\\Darcy Reed\\Music", d),
+            dir_entry("Pictures", "C:\\Users\\Darcy Reed\\Pictures", d),
+            dir_entry("Videos", "C:\\Users\\Darcy Reed\\Videos", d),
             Win10ExplorerItem {
                 name: "Local Disk (C:)".to_string(),
                 path: "C:\\".to_string(),
@@ -546,10 +765,10 @@ pub fn win10_entries_for_path(path: &str) -> Vec<Win10ExplorerItem> {
             },
         ],
         "quick access" => vec![
-            dir_entry("Desktop", "C:\\Users\\user\\Desktop", d),
-            dir_entry("Downloads", "C:\\Users\\user\\Downloads", d),
-            dir_entry("Documents", "C:\\Users\\user\\Documents", d),
-            dir_entry("Pictures", "C:\\Users\\user\\Pictures", d),
+            dir_entry("Desktop", "C:\\Users\\Darcy Reed\\Desktop", d),
+            dir_entry("Downloads", "C:\\Users\\Darcy Reed\\Downloads", d),
+            dir_entry("Documents", "C:\\Users\\Darcy Reed\\Documents", d),
+            dir_entry("Pictures", "C:\\Users\\Darcy Reed\\Pictures", d),
             dir_entry("Program Files", "C:\\Program Files", d),
             dir_entry("Windows", "C:\\Windows", d),
         ],
@@ -579,21 +798,30 @@ pub fn win10_entries_for_path(path: &str) -> Vec<Win10ExplorerItem> {
         ],
         "c:\\users" => vec![
             dir_entry("Public", "C:\\Users\\Public", d),
-            dir_entry("user", "C:\\Users\\user", d),
+            dir_entry("Darcy Reed", "C:\\Users\\Darcy Reed", d),
         ],
-        "c:\\users\\user" => vec![
-            dir_entry("Desktop", "C:\\Users\\user\\Desktop", d),
-            dir_entry("Documents", "C:\\Users\\user\\Documents", d),
-            dir_entry("Downloads", "C:\\Users\\user\\Downloads", d),
-            dir_entry("Music", "C:\\Users\\user\\Music", d),
-            dir_entry("Pictures", "C:\\Users\\user\\Pictures", d),
-            dir_entry("Videos", "C:\\Users\\user\\Videos", d),
+        "c:\\users\\darcy reed" => vec![
+            dir_entry("Desktop", "C:\\Users\\Darcy Reed\\Desktop", d),
+            dir_entry("Documents", "C:\\Users\\Darcy Reed\\Documents", d),
+            dir_entry("Downloads", "C:\\Users\\Darcy Reed\\Downloads", d),
+            dir_entry("Music", "C:\\Users\\Darcy Reed\\Music", d),
+            dir_entry("Pictures", "C:\\Users\\Darcy Reed\\Pictures", d),
+            dir_entry("Videos", "C:\\Users\\Darcy Reed\\Videos", d),
         ],
-        "c:\\users\\user\\documents" => vec![
-            dir_entry("Projects", "C:\\Users\\user\\Documents\\Projects", "12/14/2026 11:00 AM"),
+        "c:\\users\\darcy reed\\desktop" => win10_default_desktop_icons()
+            .into_iter()
+            .filter(|icon| !icon.is_system_icon)
+            .map(|icon| {
+                let lnk_name = format!("{}.lnk", icon.label);
+                let lnk_path = format!("C:\\Users\\Darcy Reed\\Desktop\\{lnk_name}");
+                file_entry(&lnk_name, &lnk_path, d, "Shortcut", 1_024, "1 KB")
+            })
+            .collect(),
+        "c:\\users\\darcy reed\\documents" => vec![
+            dir_entry("Projects", "C:\\Users\\Darcy Reed\\Documents\\Projects", "12/14/2026 11:00 AM"),
             file_entry(
                 "budget_2026.xlsx",
-                "C:\\Users\\user\\Documents\\budget_2026.xlsx",
+                "C:\\Users\\Darcy Reed\\Documents\\budget_2026.xlsx",
                 "12/12/2026 03:20 PM",
                 "Microsoft Excel Worksheet",
                 49_152,
@@ -601,7 +829,7 @@ pub fn win10_entries_for_path(path: &str) -> Vec<Win10ExplorerItem> {
             ),
             file_entry(
                 "notes.txt",
-                "C:\\Users\\user\\Documents\\notes.txt",
+                "C:\\Users\\Darcy Reed\\Documents\\notes.txt",
                 "12/15/2026 09:10 AM",
                 "Text Document",
                 3_072,
@@ -609,7 +837,7 @@ pub fn win10_entries_for_path(path: &str) -> Vec<Win10ExplorerItem> {
             ),
             file_entry(
                 "report.pdf",
-                "C:\\Users\\user\\Documents\\report.pdf",
+                "C:\\Users\\Darcy Reed\\Documents\\report.pdf",
                 "12/13/2026 01:05 PM",
                 "PDF Document",
                 188_416,
@@ -633,18 +861,18 @@ pub fn win10_nav_children(path: &str) -> Vec<(String, String)> {
     let norm = normalize_win10_path(path);
     match norm.to_ascii_lowercase().as_str() {
         "quick access" => vec![
-            ("Desktop".to_string(), "C:\\Users\\user\\Desktop".to_string()),
-            ("Downloads".to_string(), "C:\\Users\\user\\Downloads".to_string()),
-            ("Documents".to_string(), "C:\\Users\\user\\Documents".to_string()),
-            ("Pictures".to_string(), "C:\\Users\\user\\Pictures".to_string()),
+            ("Desktop".to_string(), "C:\\Users\\Darcy Reed\\Desktop".to_string()),
+            ("Downloads".to_string(), "C:\\Users\\Darcy Reed\\Downloads".to_string()),
+            ("Documents".to_string(), "C:\\Users\\Darcy Reed\\Documents".to_string()),
+            ("Pictures".to_string(), "C:\\Users\\Darcy Reed\\Pictures".to_string()),
         ],
         "this pc" => vec![
-            ("Desktop".to_string(), "C:\\Users\\user\\Desktop".to_string()),
-            ("Documents".to_string(), "C:\\Users\\user\\Documents".to_string()),
-            ("Downloads".to_string(), "C:\\Users\\user\\Downloads".to_string()),
-            ("Music".to_string(), "C:\\Users\\user\\Music".to_string()),
-            ("Pictures".to_string(), "C:\\Users\\user\\Pictures".to_string()),
-            ("Videos".to_string(), "C:\\Users\\user\\Videos".to_string()),
+            ("Desktop".to_string(), "C:\\Users\\Darcy Reed\\Desktop".to_string()),
+            ("Documents".to_string(), "C:\\Users\\Darcy Reed\\Documents".to_string()),
+            ("Downloads".to_string(), "C:\\Users\\Darcy Reed\\Downloads".to_string()),
+            ("Music".to_string(), "C:\\Users\\Darcy Reed\\Music".to_string()),
+            ("Pictures".to_string(), "C:\\Users\\Darcy Reed\\Pictures".to_string()),
+            ("Videos".to_string(), "C:\\Users\\Darcy Reed\\Videos".to_string()),
             ("Local Disk (C:)".to_string(), "C:\\".to_string()),
         ],
         _ => win10_entries_for_path(&norm)
@@ -749,11 +977,11 @@ mod tests {
     #[test]
     fn win10_breadcrumbs_back_forward_up_and_search_work_end_to_end() {
         let mut state = Win10ExplorerState::new("This PC");
-        assert!(state.navigate_to("C:\\Users\\user\\Documents"));
+        assert!(state.navigate_to("C:\\Users\\Darcy Reed\\Documents"));
 
         let crumbs = state.breadcrumbs();
         let labels: Vec<&str> = crumbs.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, vec!["This PC", "Local Disk (C:)", "Users", "user", "Documents"]);
+        assert_eq!(labels, vec!["This PC", "Local Disk (C:)", "Users", "Darcy Reed", "Documents"]);
 
         // Search filters Documents live.
         state.set_search_query("pdf");
@@ -768,7 +996,7 @@ mod tests {
 
         // Back -> Documents, Forward -> Users, Up -> C:\, Up -> This PC.
         assert!(state.go_back());
-        assert_eq!(state.current_path, "C:\\Users\\user\\Documents");
+        assert_eq!(state.current_path, "C:\\Users\\Darcy Reed\\Documents");
         assert!(state.go_forward());
         assert_eq!(state.current_path, "C:\\Users");
         assert!(state.go_up());
@@ -780,7 +1008,7 @@ mod tests {
 
     #[test]
     fn win10_column_sort_resize_and_nav_tree_expand_collapse_work() {
-        let mut state = Win10ExplorerState::new("C:\\Users\\user\\Documents");
+        let mut state = Win10ExplorerState::new("C:\\Users\\Darcy Reed\\Documents");
 
         // Sort by Size ascending, then descending; folder "Projects" always stays first.
         state.click_column_header(Win10SortColumn::Size);
@@ -805,5 +1033,99 @@ mod tests {
         assert!(!state.visible_nav_nodes().iter().any(|n| n.label == "Program Files"));
         assert!(state.toggle_nav_node("C:\\"));
         assert!(state.visible_nav_nodes().iter().any(|n| n.label == "Users"));
+    }
+
+    #[test]
+    fn win10_start_menu_and_desktop_expose_full_vibedos_suite() {
+        let mut state = Win10ExplorerState::new("This PC");
+
+        let catalog_total =
+            full_app_catalog::all_entries_for_edition(WIN10_CATALOG_EDITION_ID).len();
+        assert_eq!(state.all_start_apps().len(), catalog_total);
+        assert!(state.all_start_apps().len() >= 130);
+
+        let alpha_total: usize = state
+            .start_menu()
+            .all_apps_alphabetical
+            .iter()
+            .map(|s| s.apps.len())
+            .sum();
+        assert_eq!(alpha_total, catalog_total);
+
+        assert_eq!(state.start_menu().all_apps_grouped.len(), 7);
+        let grouped_total: usize = state
+            .start_menu()
+            .all_apps_grouped
+            .iter()
+            .map(|g| g.apps.len())
+            .sum();
+        assert_eq!(grouped_total, catalog_total);
+
+        for required_id in [
+            "msedge",
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+            "winmine",
+            "sol",
+            "cavestory",
+            "dev-cpp",
+            "notepadpp",
+            "idafree",
+            "audacity",
+            "blender",
+            "inkscape",
+        ] {
+            assert!(
+                state.all_start_apps().iter().any(|a| a.id == required_id),
+                "Win10 Start Menu missing app {required_id}"
+            );
+        }
+
+        let desktop = state.desktop_icons();
+        for required_desktop in [
+            "this_pc",
+            "recycle_bin",
+            "msedge",
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ] {
+            assert!(
+                desktop.iter().any(|d| d.id == required_desktop),
+                "Win10 Desktop missing icon {required_desktop}"
+            );
+        }
+
+        assert!(state.navigate_to("C:\\Users\\Darcy Reed\\Desktop"));
+        let files = state.visible_items();
+        assert!(files.iter().any(|f| f.name == "Microsoft Edge.lnk"));
+        assert!(files.iter().any(|f| f.name == "Claude.lnk"));
+        assert!(files.iter().any(|f| f.name == "Antigravity.lnk"));
+
+        assert!(state
+            .search_start_apps("claude", 5)
+            .iter()
+            .any(|a| a.id == "claude"));
+        assert!(state
+            .search_start_apps("antigravity", 5)
+            .iter()
+            .any(|a| a.id == "antigravity"));
+        assert!(state
+            .search_start_apps("doom", 5)
+            .iter()
+            .any(|a| a.id == "doom"));
     }
 }

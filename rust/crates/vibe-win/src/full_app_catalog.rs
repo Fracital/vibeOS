@@ -369,6 +369,32 @@ const EXTRA_CATALOG_ENTRIES: &[FullCatalogEntry] = &[
         is_inbox: false,
         default_window_size: (900, 620),
     },
+    FullCatalogEntry {
+        id: "my-computer",
+        display_name: "My Computer",
+        exe_name: "explorer.exe",
+        aliases: &["my computer", "this pc", "computer"],
+        group: AppMenuGroup::SystemAndAdmin,
+        icon_slug: "computer",
+        recomp_app_id: None,
+        host_bundle_id: None,
+        shell_builtin_id: Some("explorer"),
+        is_inbox: true,
+        default_window_size: (820, 560),
+    },
+    FullCatalogEntry {
+        id: "recycle-bin",
+        display_name: "Recycle Bin",
+        exe_name: "explorer.exe",
+        aliases: &["recycle bin", "trash"],
+        group: AppMenuGroup::SystemAndAdmin,
+        icon_slug: "recycle-bin",
+        recomp_app_id: None,
+        host_bundle_id: None,
+        shell_builtin_id: Some("explorer"),
+        is_inbox: true,
+        default_window_size: (760, 520),
+    },
 ];
 
 /// Maps a numeric `native_win` edition ID (`0..=12`) to [`WindowsEdition`].
@@ -615,17 +641,28 @@ pub fn all_apps_alphabetical(edition_id: u32) -> Vec<AlphabeticalCatalogSection>
 }
 
 /// Curated high-value desktop shortcuts for an edition, combining essential
-/// Windows shell tools with the most recognizable Win32 apps and games.
+/// Windows shell icons with Internet Explorer, AI/dev tools, classic apps, and games.
 pub fn desktop_shortcuts_for_edition(edition_id: u32) -> Vec<FullCatalogEntry> {
     let ids: &[&str] = if edition_id >= 10 {
         &[
+            "my-computer",
+            "recycle-bin",
             "explorer",
+            "msedge",
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
             "cmd",
             "powershell",
-            "msedge",
             "notepad",
             "mspaint",
             "calc",
+            "wordpad",
             "taskmgr",
             "control",
             "settings",
@@ -639,19 +676,32 @@ pub fn desktop_shortcuts_for_edition(edition_id: u32) -> Vec<FullCatalogEntry> {
             "doom",
             "winmine",
             "sol",
+            "freecell",
+            "pinball",
             "everything",
             "winamp",
-            "vscode",
-            "claude",
+            "milkytracker",
+            "foxit",
+            "winrar",
         ]
     } else if edition_id >= 6 {
         &[
+            "my-computer",
+            "recycle-bin",
             "explorer",
             "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
             "cmd",
             "notepad",
             "mspaint",
             "calc",
+            "wordpad",
             "taskmgr",
             "control",
             "dev-cpp",
@@ -664,31 +714,50 @@ pub fn desktop_shortcuts_for_edition(edition_id: u32) -> Vec<FullCatalogEntry> {
             "doom",
             "winmine",
             "sol",
+            "freecell",
             "pinball",
             "winamp",
             "everything",
             "milkytracker",
+            "foxit",
+            "winrar",
         ]
     } else {
         &[
+            "my-computer",
+            "recycle-bin",
             "explorer",
             "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
             "cmd",
             "notepad",
             "mspaint",
             "calc",
+            "wordpad",
             "control",
             "dev-cpp",
             "notepadpp",
             "idafree",
             "audacity",
             "blender",
+            "inkscape",
             "cavestory",
             "doom",
             "winmine",
             "sol",
             "freecell",
+            "pinball",
             "winamp",
+            "everything",
+            "milkytracker",
+            "foxit",
+            "winrar",
         ]
     };
     collect_by_ids(ids, edition_id)
@@ -700,30 +769,37 @@ pub fn taskbar_pins_for_edition(edition_id: u32) -> Vec<FullCatalogEntry> {
         &[
             "explorer",
             "msedge",
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
             "cmd",
             "powershell",
             "notepad",
             "mspaint",
             "calc",
             "taskmgr",
-            "notepadpp",
-            "dev-cpp",
         ]
     } else if edition_id >= 7 {
         &[
             "explorer",
             "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
             "cmd",
             "notepad",
             "mspaint",
             "calc",
             "wmplayer",
-            "notepadpp",
         ]
     } else {
         &[
             "explorer",
             "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
             "cmd",
             "notepad",
             "mspaint",
@@ -734,33 +810,36 @@ pub fn taskbar_pins_for_edition(edition_id: u32) -> Vec<FullCatalogEntry> {
 }
 
 /// Curated high-value Start Menu pinned shortcuts (18 items for Win11 6x3 grid,
-/// 12-16 items for earlier editions).
+/// 19 items for earlier editions).
 pub fn pinned_start_apps_for_edition(edition_id: u32) -> Vec<FullCatalogEntry> {
     let ids: &[&str] = if edition_id >= 10 {
         &[
             "msedge",
+            "iexplore",
             "explorer",
+            "claude",
+            "antigravity",
+            "vscode",
             "cmd",
             "powershell",
             "notepad",
             "mspaint",
             "calc",
             "taskmgr",
-            "regedit",
             "settings",
             "control",
-            "snippingtool",
             "dev-cpp",
             "notepadpp",
-            "idafree",
             "audacity",
-            "blender",
-            "cavestory",
+            "doom",
         ]
     } else {
         &[
             "iexplore",
             "explorer",
+            "claude",
+            "antigravity",
+            "vscode",
             "cmd",
             "notepad",
             "mspaint",
@@ -772,7 +851,7 @@ pub fn pinned_start_apps_for_edition(edition_id: u32) -> Vec<FullCatalogEntry> {
             "wmplayer",
             "dev-cpp",
             "notepadpp",
-            "idafree",
+            "doom",
             "winmine",
             "sol",
         ]
@@ -1025,6 +1104,15 @@ mod tests {
             "winrar.exe",
             "spider.exe",
             "pinball.exe",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "my-computer",
+            "recycle-bin",
         ];
         for exe in required {
             let plan = resolve_launch(exe, 11);
@@ -1050,16 +1138,44 @@ mod tests {
 
     #[test]
     fn curated_surfaces_are_populated_across_editions() {
-        for edition_id in [1, 5, 6, 8, 11, 12] {
+        for edition_id in 0..=12 {
             let desktop = desktop_shortcuts_for_edition(edition_id);
             let taskbar = taskbar_pins_for_edition(edition_id);
             let start = pinned_start_apps_for_edition(edition_id);
-            assert!(desktop.len() >= 16);
-            assert!(taskbar.len() >= 6);
-            assert!(start.len() >= 16);
-            assert!(desktop.iter().any(|e| e.id == "dev-cpp"));
-            assert!(desktop.iter().any(|e| e.id == "audacity"));
-            assert!(desktop.iter().any(|e| e.id == "doom"));
+            assert!(desktop.len() >= 30, "edition {edition_id} desktop too small: {}", desktop.len());
+            assert!(taskbar.len() >= 9, "edition {edition_id} taskbar too small: {}", taskbar.len());
+            assert!(start.len() >= 18, "edition {edition_id} start too small: {}", start.len());
+            for required_id in [
+                "my-computer",
+                "recycle-bin",
+                "iexplore",
+                "claude",
+                "antigravity",
+                "vscode",
+                "cursor",
+                "opencode",
+                "vesktop",
+                "prism-launcher",
+                "dev-cpp",
+                "audacity",
+                "doom",
+                "winmine",
+                "sol",
+                "notepad",
+                "mspaint",
+                "calc",
+            ] {
+                assert!(
+                    desktop.iter().any(|e| e.id == required_id),
+                    "edition {edition_id} missing desktop shortcut {required_id}"
+                );
+            }
+            for required_pin in ["iexplore", "claude", "antigravity", "vscode", "doom"] {
+                assert!(
+                    start.iter().any(|e| e.id == required_pin),
+                    "edition {edition_id} missing start pin {required_pin}"
+                );
+            }
         }
     }
 

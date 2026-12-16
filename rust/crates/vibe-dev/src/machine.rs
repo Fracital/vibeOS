@@ -4200,6 +4200,15 @@ impl Machine {
 		self.mouse_engine.poll_cursor_suppression(&mut hw.ram, root)
 	}
 
+	/// Polls real-mode Win16 cursor blanking/restoration when `GuestKernelMouseSync` has located `ptCursor`.
+	pub fn poll_win16_real_mode_cursor(&mut self, pt_cursor_pa: usize) {
+		let hw = &mut self.board.hw;
+		if !hw.svga.is_enabled() && hw.vga.is_text_mode() {
+			return;
+		}
+		let _ = self.mouse_engine.poll_win16_real_mode_cursor(&mut hw.ram, pt_cursor_pa);
+	}
+
 	/// Relative mouse motion (dx right, dy down in host terms) and buttons (bit 0 left,
 	/// bit 1 right, bit 2 middle), routed through the unified single-device mouse engine.
 	pub fn mouse(&mut self, dx: i32, dy: i32, buttons: u8) {

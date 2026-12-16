@@ -559,7 +559,7 @@ impl RegEditState {
                 .ensure_subkey("Windows NT")
                 .ensure_subkey("CurrentVersion")
                 .ensure_subkey("Winlogon");
-            winlogon.set_value("DefaultUserName", RegValueData::Sz("user".to_string()));
+            winlogon.set_value("DefaultUserName", RegValueData::Sz("Darcy Reed".to_string()));
             winlogon.set_value("DisplayName", RegValueData::Sz("Darcy Reed".to_string()));
 
             let acct_pic = hklm

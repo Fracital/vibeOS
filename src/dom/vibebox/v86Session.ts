@@ -21,7 +21,7 @@ export {
 	type V86AsyncBufferLike,
 	type V86Backend,
 };
-import type { VmConfig, VmStorageSlot } from './model';
+import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import type { NetworkTelemetry } from './network';
 import {
 	activeVmSessions,
@@ -883,6 +883,7 @@ export class V86Session implements VmSession {
 		this.paused = false;
 		this.startedAt = Date.now();
 		activeVmSessions.set(this.vmId, this);
+		vibeBoxStore.setState(this.vmId, 'running');
 
 		this.hleBridge.attach(emu);
 
@@ -975,6 +976,9 @@ export class V86Session implements VmSession {
 		this.running = false;
 		this.paused = false;
 		await this.emulator.stop();
+		if (activeVmSessions.get(this.vmId) === this) {
+			vibeBoxStore.setState(this.vmId, 'powered-off');
+		}
 		this.callbacks.onStopped?.();
 	}
 
@@ -982,6 +986,9 @@ export class V86Session implements VmSession {
 		if (!this.emulator || this.paused) return;
 		this.paused = true;
 		await this.emulator.stop();
+		if (activeVmSessions.get(this.vmId) === this) {
+			vibeBoxStore.setState(this.vmId, 'paused');
+		}
 	}
 
 	resume(): void {
@@ -989,6 +996,9 @@ export class V86Session implements VmSession {
 		this.paused = false;
 		this.running = true;
 		this.emulator.run();
+		if (activeVmSessions.get(this.vmId) === this) {
+			vibeBoxStore.setState(this.vmId, 'running');
+		}
 	}
 
 	reset(): void {
@@ -1201,13 +1211,19 @@ export class V86Session implements VmSession {
 		this.usingWorker = false;
 		this.running = false;
 		this.paused = false;
-		activeVmSessions.delete(this.vmId);
+		const wasActive = activeVmSessions.get(this.vmId) === this;
+		if (wasActive) {
+			activeVmSessions.delete(this.vmId);
+		}
 		if (emu) {
 			try {
 				await emu.destroy();
 			} catch {
 				// ignore teardown errors
 			}
+		}
+		if (wasActive && !activeVmSessions.has(this.vmId)) {
+			vibeBoxStore.setState(this.vmId, 'powered-off');
 		}
 		if (this.screenEl && this.screenEl.parentElement) {
 			this.screenEl.parentElement.removeChild(this.screenEl);

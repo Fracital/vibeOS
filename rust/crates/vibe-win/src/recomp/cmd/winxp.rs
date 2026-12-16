@@ -509,7 +509,7 @@ impl WinXpCmdRecomp {
         let mut sh = Self {
             env: BTreeMap::new(),
             vfs: BTreeMap::new(),
-            cwd: "C:\\Documents and Settings\\user".to_string(),
+            cwd: "C:\\Documents and Settings\\Darcy Reed".to_string(),
             volume_label: String::new(),
             volume_serial: "A4B2-5126".to_string(),
             free_bytes: 10_737_418_240,
@@ -545,11 +545,11 @@ impl WinXpCmdRecomp {
         sh.set_env("SYSTEMROOT", "C:\\WINDOWS");
         sh.set_env("WINDIR", "C:\\WINDOWS");
         sh.set_env("HOMEDRIVE", "C:");
-        sh.set_env("HOMEPATH", "\\Documents and Settings\\user");
-        sh.set_env("USERPROFILE", "C:\\Documents and Settings\\user");
-        sh.set_env("TEMP", "C:\\Documents and Settings\\user\\Local Settings\\Temp");
-        sh.set_env("TMP", "C:\\Documents and Settings\\user\\Local Settings\\Temp");
-        sh.set_env("USERNAME", "user");
+        sh.set_env("HOMEPATH", "\\Documents and Settings\\Darcy Reed");
+        sh.set_env("USERPROFILE", "C:\\Documents and Settings\\Darcy Reed");
+        sh.set_env("TEMP", "C:\\Documents and Settings\\Darcy Reed\\Local Settings\\Temp");
+        sh.set_env("TMP", "C:\\Documents and Settings\\Darcy Reed\\Local Settings\\Temp");
+        sh.set_env("USERNAME", "Darcy Reed");
         sh.set_env("COMPUTERNAME", "WINXP-PC");
         sh.set_env("USERDOMAIN", "WINXP-PC");
 
@@ -568,10 +568,10 @@ impl WinXpCmdRecomp {
         sh.mkdir_p("C:\\WINDOWS");
         sh.mkdir_p("C:\\WINDOWS\\system32");
         sh.mkdir_p("C:\\Documents and Settings");
-        sh.mkdir_p("C:\\Documents and Settings\\user");
-        sh.mkdir_p("C:\\Documents and Settings\\user\\Desktop");
-        sh.mkdir_p("C:\\Documents and Settings\\user\\My Documents");
-        sh.mkdir_p("C:\\Documents and Settings\\user\\Downloads");
+        sh.mkdir_p("C:\\Documents and Settings\\Darcy Reed");
+        sh.mkdir_p("C:\\Documents and Settings\\Darcy Reed\\Desktop");
+        sh.mkdir_p("C:\\Documents and Settings\\Darcy Reed\\My Documents");
+        sh.mkdir_p("C:\\Documents and Settings\\Darcy Reed\\Downloads");
         sh.write_file(
             "C:\\WINDOWS\\system32\\cmd.exe",
             b"MZ\x90\x00".to_vec(),
@@ -1111,7 +1111,7 @@ impl WinXpCmdRecomp {
             .to_ascii_lowercase();
         let user = self
             .get_env("USERNAME")
-            .unwrap_or_else(|| "user".to_string())
+            .unwrap_or_else(|| "Darcy Reed".to_string())
             .to_ascii_lowercase();
         let qualified = format!("{domain}\\{user}");
         let args = split_args(rest);
@@ -1708,7 +1708,7 @@ impl WinXpCmdRecomp {
         let target_raw = unquote(s);
         let home = self
             .get_env("USERPROFILE")
-            .unwrap_or_else(|| "C:\\Documents and Settings\\user".to_string());
+            .unwrap_or_else(|| "C:\\Documents and Settings\\Darcy Reed".to_string());
         let expanded = if target_raw == "~" {
             home
         } else if let Some(rest) = target_raw
@@ -3688,18 +3688,16 @@ mod tests {
     #[test]
     fn winxp_real_exe_parity_prompt_whoami_ipconfig_taskkill_color_title_help() {
         let mut sh = WinXpCmdRecomp::new();
-        // Authentic WinXP user path (never Darcy Reed)
-        assert_eq!(sh.cwd, "C:\\Documents and Settings\\user");
-        assert_eq!(sh.format_prompt(), "C:\\Documents and Settings\\user>");
+        assert_eq!(sh.cwd, "C:\\Documents and Settings\\Darcy Reed");
+        assert_eq!(sh.format_prompt(), "C:\\Documents and Settings\\Darcy Reed>");
         assert_eq!(
             sh.get_env("USERPROFILE").as_deref(),
-            Some("C:\\Documents and Settings\\user")
+            Some("C:\\Documents and Settings\\Darcy Reed")
         );
 
         let who = sh.exec_line("whoami");
         assert_eq!(who.exit_code, 0);
-        assert_eq!(who.stdout, "winxp-pc\\user\r\n");
-        assert!(!who.stdout.to_ascii_lowercase().contains("darcy"));
+        assert_eq!(who.stdout, "winxp-pc\\darcy reed\r\n");
         let who_u = sh.exec_line("whoami /user");
         assert_eq!(who_u.exit_code, 0);
         assert!(who_u.stdout.contains("S-1-5-21-"));

@@ -36,7 +36,7 @@ pub const CMD_PE_VERSION_STR: &str = "Microsoft Windows XP [Version 5.1.2600]";
 pub const CMD_COPYRIGHT_STR: &str = "(C) Copyright 1985-2001 Microsoft Corp.";
 pub const CMD_DEFAULT_PROMPT: &str = "$P$G";
 pub const CMD_DEFAULT_COMSPEC: &str = "C:\\WINDOWS\\system32\\cmd.exe";
-pub const CMD_DEFAULT_CWD: &str = "C:\\Documents and Settings\\user";
+pub const CMD_DEFAULT_CWD: &str = "C:\\Documents and Settings\\Darcy Reed";
 pub const CMD_DEFAULT_TITLE: &str = "C:\\WINDOWS\\system32\\cmd.exe";
 pub const CMD_DEFAULT_DATE: &str = "Mon 10/25/2001";
 pub const CMD_DEFAULT_TIME: &str = "12:00:00.00";
@@ -840,14 +840,14 @@ pub fn cmd_init(st: &mut CmdState) {
     cmd_env_set(st, "SYSTEMROOT", "C:\\WINDOWS");
     cmd_env_set(st, "WINDIR", "C:\\WINDOWS");
     cmd_env_set(st, "HOMEDRIVE", "C:");
-    cmd_env_set(st, "HOMEPATH", "\\Documents and Settings\\user");
-    cmd_env_set(st, "USERNAME", "User");
+    cmd_env_set(st, "HOMEPATH", "\\Documents and Settings\\Darcy Reed");
+    cmd_env_set(st, "USERNAME", "Darcy Reed");
 
     cmd_vfs_mkdir(st, "C:\\");
     cmd_vfs_mkdir(st, "C:\\WINDOWS");
     cmd_vfs_mkdir(st, "C:\\WINDOWS\\system32");
     cmd_vfs_mkdir(st, "C:\\Documents and Settings");
-    cmd_vfs_mkdir(st, "C:\\Documents and Settings\\user");
+    cmd_vfs_mkdir(st, "C:\\Documents and Settings\\Darcy Reed");
 }
 
 pub fn cmd_parse_switches(st: &mut CmdState, switches: &str) -> String {
@@ -4084,11 +4084,11 @@ exit /b 7
         // MD, CD, PUSHD, POPD, PROMPT
         assert_eq!(cmd_execute_line(&mut st, "md work\\nested"), 0);
         assert_eq!(cmd_execute_line(&mut st, "pushd work\\nested"), 0);
-        assert_eq!(st.cwd, "C:\\Documents and Settings\\user\\work\\nested");
+        assert_eq!(st.cwd, "C:\\Documents and Settings\\Darcy Reed\\work\\nested");
         assert_eq!(cmd_execute_line(&mut st, "prompt $+$P$G"), 0);
         assert_eq!(
             cmd_format_prompt(&st),
-            "+C:\\Documents and Settings\\user\\work\\nested>"
+            "+C:\\Documents and Settings\\Darcy Reed\\work\\nested>"
         );
         assert_eq!(cmd_execute_line(&mut st, "popd"), 0);
         assert_eq!(st.cwd, CMD_DEFAULT_CWD);

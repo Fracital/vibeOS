@@ -954,3 +954,259 @@ mod fastop_wave14a_tests {
 		assert_eq!(err.vector, vector::NM);
 	}
 }
+
+#[cfg(test)]
+mod rep_io_bulk_tests {
+	use super::*;
+
+	struct PioRamBus {
+		ram: Vec<u8>,
+		in_fifo: std::collections::VecDeque<u32>,
+		out_log: Vec<(u16, u8, u32)>,
+		write_calls: usize,
+		read_calls: usize,
+	}
+
+	impl PioRamBus {
+		fn new(size: usize) -> Self {
+			Self {
+				ram: vec![0u8; size],
+				in_fifo: std::collections::VecDeque::new(),
+				out_log: Vec::new(),
+				write_calls: 0,
+				read_calls: 0,
+			}
+		}
+	}
+
+	impl Bus for PioRamBus {
+		fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+			self.read_calls += 1;
+			let a = addr as usize;
+			if a + buf.len() > self.ram.len() {
+				return false;
+			}
+			buf.copy_from_slice(&self.ram[a..a + buf.len()]);
+			true
+		}
+		fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+			self.write_calls += 1;
+			let a = addr as usize;
+			if a + data.len() > self.ram.len() {
+				return false;
+			}
+			self.ram[a..a + data.len()].copy_from_slice(data);
+			true
+		}
+		fn peek(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+			let a = addr as usize;
+			if a + buf.len() > self.ram.len() {
+				return false;
+			}
+			buf.copy_from_slice(&self.ram[a..a + buf.len()]);
+			true
+		}
+		fn io_read(&mut self, _port: u16, _size: u8) -> u32 {
+			self.in_fifo.pop_front().unwrap_or(0)
+		}
+		fn io_write(&mut self, port: u16, size: u8, value: u32) {
+			self.out_log.push((port, size, value));
+		}
+	}
+
+	fn flat_32_cpu() -> Cpu {
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cpl = 0;
+		for seg in 0..6 {
+			cpu.seg[seg] = Segment { base: 0, limit: 0xFFFF_FFFF, big: true, ..Default::default() };
+			cpu.sys.seg_attr[seg] = 0x0093;
+		}
+		cpu.rflags = 0x202;
+		cpu
+	}
+
+	#[test]
+	fn rep_insw_and_outsw_bulk_sector_parity() {
+		let mut bus = PioRamBus::new(0x10000);
+		for i in 0u16..256 {
+			bus.in_fifo.push_back((i.wrapping_mul(0x0103) ^ 0xA55A) as u32);
+		}
+		// 32-bit mode: F3 66 6D = rep insw ; F3 66 6F = rep outsw
+		bus.ram[0x1000..0x1006].copy_from_slice(&[0xF3, 0x66, 0x6D, 0xF3, 0x66, 0x6F]);
+
+		let mut cpu = flat_32_cpu();
+		cpu.rip = 0x1000;
+		cpu.gpr[1] = 256; // ECX
+		cpu.gpr[2] = 0x01F0; // DX
+		cpu.gpr[7] = 0x4000; // EDI
+
+		bus.write_calls = 0;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.gpr[1], 0);
+		assert_eq!(cpu.gpr[7], 0x4200);
+		assert_eq!(bus.write_calls, 1, "REP INSW should coalesce into one bulk bus write");
+		for i in 0u16..256 {
+			let expected = i.wrapping_mul(0x0103) ^ 0xA55A;
+			let got = u16::from_le_bytes([bus.ram[0x4000 + (i as usize) * 2], bus.ram[0x4000 + (i as usize) * 2 + 1]]);
+			assert_eq!(got, expected);
+		}
+
+		// Now REP OUTSW the same 256 words back out to port 0x01F0
+		cpu.gpr[1] = 256; // ECX
+		cpu.gpr[2] = 0x01F0; // DX
+		cpu.gpr[6] = 0x4000; // ESI
+		bus.read_calls = 0;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.gpr[1], 0);
+		assert_eq!(cpu.gpr[6], 0x4200);
+		// 1 fetch read + 1 bulk data read (or 1 if cached)
+		assert!(bus.read_calls <= 2, "REP OUTSW should coalesce into one bulk bus read, got {}", bus.read_calls);
+		assert_eq!(bus.out_log.len(), 256);
+		for i in 0u16..256 {
+			let expected = (i.wrapping_mul(0x0103) ^ 0xA55A) as u32;
+			assert_eq!(bus.out_log[i as usize], (0x01F0, 2, expected));
+		}
+	}
+
+	#[test]
+	fn rep_insd_and_outsd_bulk_parity() {
+		let mut bus = PioRamBus::new(0x10000);
+		for i in 0u32..128 {
+			bus.in_fifo.push_back(0x1020_3040u32.wrapping_add(i.wrapping_mul(0x0102_0304)));
+		}
+		// 32-bit mode: F3 6D = rep insd ; F3 6F = rep outsd
+		bus.ram[0x1000..0x1004].copy_from_slice(&[0xF3, 0x6D, 0xF3, 0x6F]);
+
+		let mut cpu = flat_32_cpu();
+		cpu.rip = 0x1000;
+		cpu.gpr[1] = 128;
+		cpu.gpr[2] = 0x0CF8;
+		cpu.gpr[7] = 0x5000;
+
+		bus.write_calls = 0;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.gpr[1], 0);
+		assert_eq!(cpu.gpr[7], 0x5200);
+		assert_eq!(bus.write_calls, 1);
+
+		cpu.gpr[1] = 128;
+		cpu.gpr[6] = 0x5000;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.gpr[1], 0);
+		assert_eq!(cpu.gpr[6], 0x5200);
+		assert_eq!(bus.out_log.len(), 128);
+		for i in 0u32..128 {
+			let expected = 0x1020_3040u32.wrapping_add(i.wrapping_mul(0x0102_0304));
+			assert_eq!(bus.out_log[i as usize], (0x0CF8, 4, expected));
+		}
+	}
+
+	#[test]
+	fn rep_insw_outsw_page_boundary_aligned_and_unaligned() {
+		// Unaligned crossing at 0x2FFF (straddles page 0x2000 and 0x3000)
+		let mut bus = PioRamBus::new(0x10000);
+		for i in 0u16..32 {
+			bus.in_fifo.push_back((0x2000 + i) as u32);
+		}
+		bus.ram[0x1000..0x1006].copy_from_slice(&[0xF3, 0x66, 0x6D, 0xF3, 0x66, 0x6F]);
+
+		let mut cpu = flat_32_cpu();
+		cpu.rip = 0x1000;
+		cpu.gpr[1] = 32;
+		cpu.gpr[2] = 0x01F0;
+		cpu.gpr[7] = 0x2FF5; // 5 words before page edge, 1 straddling word at 0x2FFF..0x3000, 26 words on page 0x3000
+
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.gpr[1], 0);
+		assert_eq!(cpu.gpr[7], 0x2FF5 + 64);
+		for i in 0usize..32 {
+			let off = 0x2FF5 + i * 2;
+			let got = u16::from_le_bytes([bus.ram[off], bus.ram[off + 1]]);
+			assert_eq!(got, 0x2000 + i as u16);
+		}
+
+		cpu.gpr[1] = 32;
+		cpu.gpr[6] = 0x2FF5;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.gpr[1], 0);
+		assert_eq!(cpu.gpr[6], 0x2FF5 + 64);
+		assert_eq!(bus.out_log.len(), 32);
+		for i in 0usize..32 {
+			assert_eq!(bus.out_log[i], (0x01F0, 2, (0x2000 + i as u16) as u32));
+		}
+	}
+
+	#[test]
+	fn rep_insw_page_fault_preserves_exact_progress() {
+		let mut bus = PioRamBus::new(0x20000);
+		// Set up 32-bit paging: PD at 0x8000, PT0 at 0x9000.
+		// Map identity pages 0x1000 (code) and 0x2000 (dest page 0), leave 0x3000 unmapped.
+		bus.ram[0x8000..0x8004].copy_from_slice(&(0x9000u32 | 0x07).to_le_bytes());
+		bus.ram[0x9000 + 1 * 4..0x9000 + 2 * 4].copy_from_slice(&(0x1000u32 | 0x07).to_le_bytes());
+		bus.ram[0x9000 + 2 * 4..0x9000 + 3 * 4].copy_from_slice(&(0x2000u32 | 0x07).to_le_bytes());
+		// Page 3 (0x3000) intentionally not present.
+
+		for i in 0u16..16 {
+			bus.in_fifo.push_back((0x7000 + i) as u32);
+		}
+		bus.ram[0x1000..0x1003].copy_from_slice(&[0xF3, 0x66, 0x6D]);
+
+		let mut cpu = flat_32_cpu();
+		cpu.sys.cr3 = 0x8000;
+		cpu.sys.cr0 |= system::CR0_PG | system::CR0_PE;
+		cpu.rip = 0x1000;
+		cpu.gpr[1] = 16; // 16 words = 32 bytes
+		cpu.gpr[2] = 0x01F0;
+		cpu.gpr[7] = 0x2FF0; // 8 words fit on mapped page 0x2000, 9th faults at 0x3000
+
+		let err = cpu.step(&mut bus).unwrap_err();
+		assert_eq!(err.vector, vector::PF);
+		assert_eq!(cpu.sys.cr2, 0x3000);
+		// Architectural progress after first 8 words committed:
+		assert_eq!(cpu.gpr[1], 8);
+		assert_eq!(cpu.gpr[7], 0x3000);
+		assert_eq!(cpu.rip, 0x1000);
+		// Exactly 8 words popped from I/O port and written to 0x2FF0..0x3000:
+		assert_eq!(bus.in_fifo.len(), 8);
+		for i in 0usize..8 {
+			let off = 0x2FF0 + i * 2;
+			let got = u16::from_le_bytes([bus.ram[off], bus.ram[off + 1]]);
+			assert_eq!(got, 0x7000 + i as u16);
+		}
+	}
+
+	#[test]
+	fn rep_insw_outsw_df_set_backward() {
+		let mut bus = PioRamBus::new(0x10000);
+		for i in 0u16..8 {
+			bus.in_fifo.push_back((0x5000 + i) as u32);
+		}
+		bus.ram[0x1000..0x1006].copy_from_slice(&[0xF3, 0x66, 0x6D, 0xF3, 0x66, 0x6F]);
+
+		let mut cpu = flat_32_cpu();
+		cpu.rflags |= flags::DF;
+		cpu.rip = 0x1000;
+		cpu.gpr[1] = 8;
+		cpu.gpr[2] = 0x01F0;
+		cpu.gpr[7] = 0x4100;
+
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.gpr[1], 0);
+		assert_eq!(cpu.gpr[7], 0x4100 - 16);
+		for i in 0usize..8 {
+			let off = 0x4100 - i * 2;
+			let got = u16::from_le_bytes([bus.ram[off], bus.ram[off + 1]]);
+			assert_eq!(got, 0x5000 + i as u16);
+		}
+
+		cpu.gpr[1] = 8;
+		cpu.gpr[6] = 0x4100;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.gpr[1], 0);
+		assert_eq!(cpu.gpr[6], 0x4100 - 16);
+		assert_eq!(bus.out_log.len(), 8);
+		for i in 0usize..8 {
+			assert_eq!(bus.out_log[i], (0x01F0, 2, (0x5000 + i as u16) as u32));
+		}
+	}
+}

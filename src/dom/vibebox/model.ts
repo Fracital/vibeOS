@@ -45,7 +45,7 @@ export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
 
 export function vibeDosEngineOf(vm?: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEngine {
 	if (isVibeDosEngine(vm?.vibeDosEngine)) return vm.vibeDosEngine;
-	return isVibeNativeHost() ? 'native' : 'ts';
+	return isVibeNativeHost() ? 'rust' : 'ts';
 }
 
 export function vibeDosDisplayEngineInfo(

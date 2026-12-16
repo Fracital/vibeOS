@@ -998,7 +998,7 @@ impl RegeditEngine {
         let _ = engine.set_value_raw(
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
             "DefaultUserName",
-            RegValue::Sz("user".to_string()),
+            RegValue::Sz("Darcy Reed".to_string()),
         );
         let _ = engine.set_value_raw(
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",

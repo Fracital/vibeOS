@@ -4283,7 +4283,9 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			this.handle = 0;
 		}
 		this.wasm = null;
-		if (activeVmSessions.get(this.vmId) === this) activeVmSessions.delete(this.vmId);
-		vibeBoxStore.setState(this.vmId, 'powered-off');
+		if (activeVmSessions.get(this.vmId) === this) {
+			activeVmSessions.delete(this.vmId);
+			vibeBoxStore.setState(this.vmId, 'powered-off');
+		}
 	}
 }

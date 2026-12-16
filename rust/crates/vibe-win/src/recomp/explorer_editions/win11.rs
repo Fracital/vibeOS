@@ -12,6 +12,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::full_app_catalog::{self, AppMenuGroup, FullCatalogEntry};
+
+pub const WIN11_CATALOG_EDITION_ID: u32 = 12;
+
 pub const EXPLORER_WIN11_TAB_BAR_H: i32 = 40;
 pub const EXPLORER_WIN11_NAV_BAR_H: i32 = 44;
 pub const EXPLORER_WIN11_CMD_BAR_H: i32 = 48;
@@ -125,6 +129,54 @@ pub struct ExplorerWin11Clipboard {
     pub items: Vec<ExplorerWin11Item>,
 }
 
+/// Desktop shortcut or shell system icon shown on the Windows 11 Desktop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplorerWin11DesktopIcon {
+    pub id: String,
+    pub label: String,
+    pub exe_name: String,
+    pub target: String,
+    pub icon_slug: String,
+    pub is_system_icon: bool,
+}
+
+/// Launchable application entry exposed in the Windows 11 Start Menu and All Apps list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplorerWin11StartAppItem {
+    pub id: String,
+    pub display_name: String,
+    pub exe_name: String,
+    pub launch_token: String,
+    pub icon_slug: String,
+    pub group: AppMenuGroup,
+    pub group_label: &'static str,
+}
+
+/// Alphabetical section (`#`, `A`..`Z`) in the Windows 11 Start Menu All Apps list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplorerWin11AllAppsSection {
+    pub header: char,
+    pub apps: Vec<ExplorerWin11StartAppItem>,
+}
+
+/// Category group section in the Windows 11 Start Menu catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplorerWin11AppGroupSection {
+    pub group: AppMenuGroup,
+    pub folder_id: &'static str,
+    pub label: &'static str,
+    pub apps: Vec<ExplorerWin11StartAppItem>,
+}
+
+/// Complete Windows 11 Start Menu state (Pinned Apps + Alphabetical All Apps + Category Groups).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplorerWin11StartMenu {
+    pub pinned_apps: Vec<ExplorerWin11StartAppItem>,
+    pub all_apps_alphabetical: Vec<ExplorerWin11AllAppsSection>,
+    pub all_apps_grouped: Vec<ExplorerWin11AppGroupSection>,
+    pub all_apps: Vec<ExplorerWin11StartAppItem>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ExplorerWin11App {
     pub metrics: ExplorerWin11Metrics,
@@ -137,6 +189,8 @@ pub struct ExplorerWin11App {
     pub columns: Vec<ExplorerWin11Column>,
     pub nav_nodes: Vec<ExplorerWin11NavNode>,
     pub folders: BTreeMap<String, Vec<ExplorerWin11Item>>,
+    pub desktop_icons: Vec<ExplorerWin11DesktopIcon>,
+    pub start_menu: ExplorerWin11StartMenu,
     pub clipboard: Option<ExplorerWin11Clipboard>,
     pub last_status: String,
 }
@@ -209,7 +263,7 @@ impl ExplorerWin11App {
             vec![
                 ExplorerWin11Item {
                     name: "Desktop".to_string(),
-                    path: "C:\\Users\\user\\Desktop".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Desktop".to_string(),
                     item_type: "File folder".to_string(),
                     size_bytes: 0,
                     modified_epoch: 1_734_200_000,
@@ -217,7 +271,7 @@ impl ExplorerWin11App {
                 },
                 ExplorerWin11Item {
                     name: "Downloads".to_string(),
-                    path: "C:\\Users\\user\\Downloads".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Downloads".to_string(),
                     item_type: "File folder".to_string(),
                     size_bytes: 0,
                     modified_epoch: 1_734_200_100,
@@ -225,7 +279,7 @@ impl ExplorerWin11App {
                 },
                 ExplorerWin11Item {
                     name: "Documents".to_string(),
-                    path: "C:\\Users\\user\\Documents".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Documents".to_string(),
                     item_type: "File folder".to_string(),
                     size_bytes: 0,
                     modified_epoch: 1_734_200_200,
@@ -233,7 +287,7 @@ impl ExplorerWin11App {
                 },
                 ExplorerWin11Item {
                     name: "Pictures".to_string(),
-                    path: "C:\\Users\\user\\Pictures".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Pictures".to_string(),
                     item_type: "File folder".to_string(),
                     size_bytes: 0,
                     modified_epoch: 1_734_200_300,
@@ -246,7 +300,7 @@ impl ExplorerWin11App {
             vec![
                 ExplorerWin11Item {
                     name: "wallpaper.png".to_string(),
-                    path: "C:\\Users\\user\\Pictures\\wallpaper.png".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Pictures\\wallpaper.png".to_string(),
                     item_type: "PNG File".to_string(),
                     size_bytes: 482_304,
                     modified_epoch: 1_734_180_000,
@@ -254,7 +308,7 @@ impl ExplorerWin11App {
                 },
                 ExplorerWin11Item {
                     name: "avatar.png".to_string(),
-                    path: "C:\\Users\\user\\Pictures\\avatar.png".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Pictures\\avatar.png".to_string(),
                     item_type: "PNG File".to_string(),
                     size_bytes: 28_672,
                     modified_epoch: 1_734_190_000,
@@ -305,8 +359,8 @@ impl ExplorerWin11App {
         folders.insert(
             "C:\\Users".to_string(),
             vec![ExplorerWin11Item {
-                name: "user".to_string(),
-                path: "C:\\Users\\user".to_string(),
+                name: "Darcy Reed".to_string(),
+                path: "C:\\Users\\Darcy Reed".to_string(),
                 item_type: "File folder".to_string(),
                 size_bytes: 0,
                 modified_epoch: 1_734_150_000,
@@ -314,11 +368,11 @@ impl ExplorerWin11App {
             }],
         );
         folders.insert(
-            "C:\\Users\\user".to_string(),
+            "C:\\Users\\Darcy Reed".to_string(),
             vec![
                 ExplorerWin11Item {
                     name: "Desktop".to_string(),
-                    path: "C:\\Users\\user\\Desktop".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Desktop".to_string(),
                     item_type: "File folder".to_string(),
                     size_bytes: 0,
                     modified_epoch: 1_734_160_000,
@@ -326,7 +380,7 @@ impl ExplorerWin11App {
                 },
                 ExplorerWin11Item {
                     name: "Documents".to_string(),
-                    path: "C:\\Users\\user\\Documents".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Documents".to_string(),
                     item_type: "File folder".to_string(),
                     size_bytes: 0,
                     modified_epoch: 1_734_161_000,
@@ -334,7 +388,7 @@ impl ExplorerWin11App {
                 },
                 ExplorerWin11Item {
                     name: "Downloads".to_string(),
-                    path: "C:\\Users\\user\\Downloads".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Downloads".to_string(),
                     item_type: "File folder".to_string(),
                     size_bytes: 0,
                     modified_epoch: 1_734_162_000,
@@ -342,7 +396,7 @@ impl ExplorerWin11App {
                 },
                 ExplorerWin11Item {
                     name: "notes.txt".to_string(),
-                    path: "C:\\Users\\user\\notes.txt".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\notes.txt".to_string(),
                     item_type: "Text Document".to_string(),
                     size_bytes: 1_024,
                     modified_epoch: 1_734_165_000,
@@ -351,11 +405,11 @@ impl ExplorerWin11App {
             ],
         );
         folders.insert(
-            "C:\\Users\\user\\Documents".to_string(),
+            "C:\\Users\\Darcy Reed\\Documents".to_string(),
             vec![
                 ExplorerWin11Item {
                     name: "readme.txt".to_string(),
-                    path: "C:\\Users\\user\\Documents\\readme.txt".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Documents\\readme.txt".to_string(),
                     item_type: "Text Document".to_string(),
                     size_bytes: 2_048,
                     modified_epoch: 1_734_170_000,
@@ -363,7 +417,7 @@ impl ExplorerWin11App {
                 },
                 ExplorerWin11Item {
                     name: "budget.csv".to_string(),
-                    path: "C:\\Users\\user\\Documents\\budget.csv".to_string(),
+                    path: "C:\\Users\\Darcy Reed\\Documents\\budget.csv".to_string(),
                     item_type: "CSV File".to_string(),
                     size_bytes: 12_288,
                     modified_epoch: 1_734_195_000,
@@ -371,9 +425,27 @@ impl ExplorerWin11App {
                 },
             ],
         );
-        folders.insert("C:\\Users\\user\\Desktop".to_string(), Vec::new());
-        folders.insert("C:\\Users\\user\\Downloads".to_string(), Vec::new());
-        folders.insert("C:\\Users\\user\\Pictures".to_string(), Vec::new());
+        let desktop_icons = Self::build_desktop_icons();
+        let start_menu = Self::build_start_menu();
+        let desktop_entries: Vec<ExplorerWin11Item> = desktop_icons
+            .iter()
+            .filter(|icon| !icon.is_system_icon)
+            .map(|icon| {
+                let lnk_name = format!("{}.lnk", icon.label);
+                let lnk_path = format!("C:\\Users\\Darcy Reed\\Desktop\\{lnk_name}");
+                ExplorerWin11Item {
+                    name: lnk_name,
+                    path: lnk_path,
+                    item_type: "Shortcut".to_string(),
+                    size_bytes: 1_024,
+                    modified_epoch: 1_734_200_000,
+                    is_folder: false,
+                }
+            })
+            .collect();
+        folders.insert("C:\\Users\\Darcy Reed\\Desktop".to_string(), desktop_entries);
+        folders.insert("C:\\Users\\Darcy Reed\\Downloads".to_string(), Vec::new());
+        folders.insert("C:\\Users\\Darcy Reed\\Pictures".to_string(), Vec::new());
         folders.insert("C:\\Program Files".to_string(), Vec::new());
         folders.insert("C:\\Windows".to_string(), Vec::new());
 
@@ -469,6 +541,8 @@ impl ExplorerWin11App {
             ],
             nav_nodes,
             folders,
+            desktop_icons,
+            start_menu,
             clipboard: None,
             last_status: "Ready".to_string(),
         }
@@ -853,6 +927,167 @@ impl ExplorerWin11App {
         self.last_status = format!("Share sheet opened for {count} item(s)");
         true
     }
+
+    fn catalog_to_start_item(entry: FullCatalogEntry) -> ExplorerWin11StartAppItem {
+        ExplorerWin11StartAppItem {
+            id: entry.id.to_string(),
+            display_name: entry.display_name.to_string(),
+            exe_name: entry.exe_name.to_string(),
+            launch_token: entry.host_launch_token().to_string(),
+            icon_slug: entry.icon_slug.to_string(),
+            group: entry.group,
+            group_label: entry.group.label(),
+        }
+    }
+
+    fn build_desktop_icons() -> Vec<ExplorerWin11DesktopIcon> {
+        let mut icons = vec![
+            ExplorerWin11DesktopIcon {
+                id: "this_pc".to_string(),
+                label: "This PC".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                target: "This PC".to_string(),
+                icon_slug: "computer".to_string(),
+                is_system_icon: true,
+            },
+            ExplorerWin11DesktopIcon {
+                id: "recycle_bin".to_string(),
+                label: "Recycle Bin".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                target: "Recycle Bin".to_string(),
+                icon_slug: "recycle_bin".to_string(),
+                is_system_icon: true,
+            },
+        ];
+
+        let mut push_entry = |entry: FullCatalogEntry| {
+            if icons.iter().any(|existing| existing.id == entry.id) {
+                return;
+            }
+            icons.push(ExplorerWin11DesktopIcon {
+                id: entry.id.to_string(),
+                label: entry.display_name.to_string(),
+                exe_name: entry.exe_name.to_string(),
+                target: entry.host_launch_token().to_string(),
+                icon_slug: entry.icon_slug.to_string(),
+                is_system_icon: false,
+            });
+        };
+
+        for entry in full_app_catalog::desktop_shortcuts_for_edition(WIN11_CATALOG_EDITION_ID) {
+            push_entry(entry);
+        }
+        for required_id in [
+            "msedge",
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ] {
+            if let Some(entry) = full_app_catalog::lookup_entry(required_id, WIN11_CATALOG_EDITION_ID)
+            {
+                push_entry(entry);
+            }
+        }
+        icons
+    }
+
+    fn build_start_menu() -> ExplorerWin11StartMenu {
+        let mut pinned_apps: Vec<ExplorerWin11StartAppItem> =
+            full_app_catalog::pinned_start_apps_for_edition(WIN11_CATALOG_EDITION_ID)
+                .into_iter()
+                .map(Self::catalog_to_start_item)
+                .collect();
+        for required_id in [
+            "msedge",
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ] {
+            if !pinned_apps.iter().any(|item| item.id == required_id) {
+                if let Some(entry) =
+                    full_app_catalog::lookup_entry(required_id, WIN11_CATALOG_EDITION_ID)
+                {
+                    pinned_apps.push(Self::catalog_to_start_item(entry));
+                }
+            }
+        }
+
+        let all_apps_alphabetical: Vec<ExplorerWin11AllAppsSection> =
+            full_app_catalog::all_apps_alphabetical(WIN11_CATALOG_EDITION_ID)
+                .into_iter()
+                .map(|sec| ExplorerWin11AllAppsSection {
+                    header: sec.header,
+                    apps: sec
+                        .entries
+                        .into_iter()
+                        .map(Self::catalog_to_start_item)
+                        .collect(),
+                })
+                .collect();
+
+        let all_apps_grouped: Vec<ExplorerWin11AppGroupSection> =
+            full_app_catalog::all_apps_grouped(WIN11_CATALOG_EDITION_ID)
+                .into_iter()
+                .map(|sec| ExplorerWin11AppGroupSection {
+                    group: sec.group,
+                    folder_id: sec.folder_id,
+                    label: sec.label,
+                    apps: sec
+                        .entries
+                        .into_iter()
+                        .map(Self::catalog_to_start_item)
+                        .collect(),
+                })
+                .collect();
+
+        let all_apps: Vec<ExplorerWin11StartAppItem> =
+            full_app_catalog::all_entries_for_edition(WIN11_CATALOG_EDITION_ID)
+                .into_iter()
+                .map(Self::catalog_to_start_item)
+                .collect();
+
+        ExplorerWin11StartMenu {
+            pinned_apps,
+            all_apps_alphabetical,
+            all_apps_grouped,
+            all_apps,
+        }
+    }
+
+    /// Returns all Desktop icons (system shell icons + curated suite shortcuts).
+    pub fn desktop_icons(&self) -> &[ExplorerWin11DesktopIcon] {
+        &self.desktop_icons
+    }
+
+    /// Returns the Windows 11 Start Menu state (Pinned Apps + All Apps).
+    pub fn start_menu(&self) -> &ExplorerWin11StartMenu {
+        &self.start_menu
+    }
+
+    /// Returns every application in the Windows 11 Start Menu All Apps list.
+    pub fn all_start_apps(&self) -> &[ExplorerWin11StartAppItem] {
+        &self.start_menu.all_apps
+    }
+
+    /// Searches the Windows 11 Start Menu app catalog.
+    pub fn search_start_apps(&self, query: &str, max_results: usize) -> Vec<ExplorerWin11StartAppItem> {
+        full_app_catalog::search_catalog(query, WIN11_CATALOG_EDITION_ID, max_results)
+            .into_iter()
+            .map(Self::catalog_to_start_item)
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -883,7 +1118,7 @@ mod tests {
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.current_tab().current_path, "Home");
 
-        assert_eq!(app.new_tab(Some("C:\\Users\\user\\Documents")), Some(1));
+        assert_eq!(app.new_tab(Some("C:\\Users\\Darcy Reed\\Documents")), Some(1));
         assert_eq!(app.active_tab, 1);
         assert_eq!(app.current_tab().title, "Documents");
 
@@ -897,7 +1132,7 @@ mod tests {
         assert!(app.click_breadcrumb(2));
         assert_eq!(app.current_tab().current_path, "C:\\Users");
         assert!(app.go_back());
-        assert_eq!(app.current_tab().current_path, "C:\\Users\\user\\Documents");
+        assert_eq!(app.current_tab().current_path, "C:\\Users\\Darcy Reed\\Documents");
         assert!(app.go_forward());
         assert_eq!(app.current_tab().current_path, "C:\\Users");
         assert!(app.go_up());
@@ -913,7 +1148,7 @@ mod tests {
     #[test]
     fn win11_explorer_mica_command_bar_crud_and_search() {
         let mut app = ExplorerWin11App::new();
-        assert!(app.navigate("C:\\Users\\user\\Documents"));
+        assert!(app.navigate("C:\\Users\\Darcy Reed\\Documents"));
 
         // New folder, rename, share, copy, paste to Desktop, delete.
         assert!(app.cmd_new_folder("Projects"));
@@ -921,19 +1156,22 @@ mod tests {
         assert!(app.cmd_share_selected());
         assert!(app.cmd_copy_or_cut(ExplorerWin11ClipboardOp::Copy));
 
-        assert!(app.navigate("C:\\Users\\user\\Desktop"));
+        assert!(app.navigate("C:\\Users\\Darcy Reed\\Desktop"));
         assert!(app.cmd_paste());
         assert!(app
             .visible_items()
             .iter()
             .any(|i| i.name == "Projects2026"));
 
-        app.select_item("C:\\Users\\user\\Desktop\\Projects2026");
+        app.select_item("C:\\Users\\Darcy Reed\\Desktop\\Projects2026");
         assert!(app.cmd_delete_selected());
-        assert!(app.visible_items().is_empty());
+        assert!(!app
+            .visible_items()
+            .iter()
+            .any(|i| i.name == "Projects2026"));
 
         // Search filtering in Documents.
-        assert!(app.navigate("C:\\Users\\user\\Documents"));
+        assert!(app.navigate("C:\\Users\\Darcy Reed\\Documents"));
         app.set_search_query("budget");
         let filtered = app.visible_items();
         assert_eq!(filtered.len(), 1);
@@ -943,7 +1181,7 @@ mod tests {
     #[test]
     fn win11_explorer_column_sort_resize_views_and_nav_tree() {
         let mut app = ExplorerWin11App::new();
-        assert!(app.navigate("C:\\Users\\user\\Documents"));
+        assert!(app.navigate("C:\\Users\\Darcy Reed\\Documents"));
 
         // Sort by Size ascending then descending.
         app.sort_by(ExplorerWin11SortColumn::Size);
@@ -972,5 +1210,99 @@ mod tests {
         assert!(app.visible_nav_nodes().len() < initial_vis);
         assert!(app.toggle_nav_node("C:\\"));
         assert_eq!(app.visible_nav_nodes().len(), initial_vis);
+    }
+
+    #[test]
+    fn win11_start_menu_and_desktop_expose_full_vibedos_suite() {
+        let mut app = ExplorerWin11App::new();
+
+        let catalog_total =
+            full_app_catalog::all_entries_for_edition(WIN11_CATALOG_EDITION_ID).len();
+        assert_eq!(app.all_start_apps().len(), catalog_total);
+        assert!(app.all_start_apps().len() >= 130);
+
+        let alpha_total: usize = app
+            .start_menu()
+            .all_apps_alphabetical
+            .iter()
+            .map(|s| s.apps.len())
+            .sum();
+        assert_eq!(alpha_total, catalog_total);
+
+        assert_eq!(app.start_menu().all_apps_grouped.len(), 7);
+        let grouped_total: usize = app
+            .start_menu()
+            .all_apps_grouped
+            .iter()
+            .map(|g| g.apps.len())
+            .sum();
+        assert_eq!(grouped_total, catalog_total);
+
+        for required_id in [
+            "msedge",
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+            "winmine",
+            "sol",
+            "cavestory",
+            "dev-cpp",
+            "notepadpp",
+            "idafree",
+            "audacity",
+            "blender",
+            "inkscape",
+        ] {
+            assert!(
+                app.all_start_apps().iter().any(|a| a.id == required_id),
+                "Win11 Start Menu missing app {required_id}"
+            );
+        }
+
+        let desktop = app.desktop_icons();
+        for required_desktop in [
+            "this_pc",
+            "recycle_bin",
+            "msedge",
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ] {
+            assert!(
+                desktop.iter().any(|d| d.id == required_desktop),
+                "Win11 Desktop missing icon {required_desktop}"
+            );
+        }
+
+        assert!(app.navigate("C:\\Users\\Darcy Reed\\Desktop"));
+        let files = app.visible_items();
+        assert!(files.iter().any(|f| f.name == "Microsoft Edge.lnk"));
+        assert!(files.iter().any(|f| f.name == "Claude.lnk"));
+        assert!(files.iter().any(|f| f.name == "Antigravity.lnk"));
+
+        assert!(app
+            .search_start_apps("claude", 5)
+            .iter()
+            .any(|a| a.id == "claude"));
+        assert!(app
+            .search_start_apps("antigravity", 5)
+            .iter()
+            .any(|a| a.id == "antigravity"));
+        assert!(app
+            .search_start_apps("doom", 5)
+            .iter()
+            .any(|a| a.id == "doom"));
     }
 }

@@ -519,7 +519,7 @@ impl Win7CmdRecomp {
     /// Creates a fresh Windows 7 RTM `cmd.exe` instance rooted at `C:\Users\user`.
     pub fn new() -> Self {
         let mut cmd = Self {
-            cwd: "C:\\Users\\user".to_string(),
+            cwd: "C:\\Users\\Darcy Reed".to_string(),
             volume_label: "Windows7".to_string(),
             volume_serial: "7600-1638".to_string(),
             echo_on: true,
@@ -561,13 +561,13 @@ impl Win7CmdRecomp {
         cmd.set_env("SYSTEMROOT", "C:\\Windows");
         cmd.set_env("WINDIR", "C:\\Windows");
         cmd.set_env("HOMEDRIVE", "C:");
-        cmd.set_env("HOMEPATH", "\\Users\\user");
-        cmd.set_env("USERPROFILE", "C:\\Users\\user");
-        cmd.set_env("USERNAME", "User");
+        cmd.set_env("HOMEPATH", "\\Users\\Darcy Reed");
+        cmd.set_env("USERPROFILE", "C:\\Users\\Darcy Reed");
+        cmd.set_env("USERNAME", "Darcy Reed");
         cmd.set_env("COMPUTERNAME", "WIN7-PC");
         cmd.set_env("USERDOMAIN", "WIN7-PC");
-        cmd.set_env("TEMP", "C:\\Users\\user\\AppData\\Local\\Temp");
-        cmd.set_env("TMP", "C:\\Users\\user\\AppData\\Local\\Temp");
+        cmd.set_env("TEMP", "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp");
+        cmd.set_env("TMP", "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp");
 
         // Seed default Windows 7 file associations.
         cmd.assocs.insert(".txt".to_string(), "txtfile".to_string());
@@ -585,13 +585,13 @@ impl Win7CmdRecomp {
             "C:\\",
             "C:\\Program Files",
             "C:\\Users",
-            "C:\\Users\\user",
-            "C:\\Users\\user\\Desktop",
-            "C:\\Users\\user\\Documents",
-            "C:\\Users\\user\\Downloads",
-            "C:\\Users\\user\\AppData",
-            "C:\\Users\\user\\AppData\\Local",
-            "C:\\Users\\user\\AppData\\Local\\Temp",
+            "C:\\Users\\Darcy Reed",
+            "C:\\Users\\Darcy Reed\\Desktop",
+            "C:\\Users\\Darcy Reed\\Documents",
+            "C:\\Users\\Darcy Reed\\Downloads",
+            "C:\\Users\\Darcy Reed\\AppData",
+            "C:\\Users\\Darcy Reed\\AppData\\Local",
+            "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp",
             "C:\\Windows",
             "C:\\Windows\\System32",
         ] {
@@ -1185,7 +1185,7 @@ impl Win7CmdRecomp {
             .to_ascii_lowercase();
         let user = self
             .get_env("USERNAME")
-            .unwrap_or_else(|| "user".to_string())
+            .unwrap_or_else(|| "Darcy Reed".to_string())
             .to_ascii_lowercase();
         let qualified = format!("{domain}\\{user}");
         let tokens = tokenize_args(args);
@@ -1872,7 +1872,7 @@ impl Win7CmdRecomp {
         }
         let home = self
             .get_env("USERPROFILE")
-            .unwrap_or_else(|| "C:\\Users\\user".to_string());
+            .unwrap_or_else(|| "C:\\Users\\Darcy Reed".to_string());
         let expanded = if rest == "~" {
             home
         } else if let Some(sub) = rest.strip_prefix("~/").or_else(|| rest.strip_prefix("~\\")) {
@@ -3961,7 +3961,7 @@ mod tests {
         let mut cmd = Win7CmdRecomp::new();
         assert_eq!(cmd.exec_line("md work\\sub").exit_code, 0);
         assert_eq!(cmd.exec_line("cd work").exit_code, 0);
-        assert_eq!(cmd.exec_line("cd").stdout, "C:\\Users\\user\\work\r\n");
+        assert_eq!(cmd.exec_line("cd").stdout, "C:\\Users\\Darcy Reed\\work\r\n");
 
         assert_eq!(cmd.exec_line("echo alpha>a.txt").exit_code, 0);
         assert_eq!(cmd.exec_line("echo beta>b.txt").exit_code, 0);
@@ -4069,11 +4069,11 @@ mod tests {
         assert!(!cmd.echo_on);
 
         let mut cmd2 = Win7CmdRecomp::new();
-        assert_eq!(cmd2.render_prompt(), "C:\\Users\\user>");
+        assert_eq!(cmd2.render_prompt(), "C:\\Users\\Darcy Reed>");
         cmd2.exec_line("pushd C:\\Windows");
         assert_eq!(cmd2.cwd, "C:\\Windows");
         cmd2.exec_line("popd");
-        assert_eq!(cmd2.cwd, "C:\\Users\\user");
+        assert_eq!(cmd2.cwd, "C:\\Users\\Darcy Reed");
 
         let ex_b = cmd2.exec_line("exit /b 42");
         assert_eq!(ex_b.exit_code, 42);
@@ -4088,14 +4088,13 @@ mod tests {
     fn win7_and_win81_real_exe_parity_prompt_ver_whoami_ipconfig_taskkill_color() {
         // Windows 7 edition checks
         let mut w7 = Win7CmdRecomp::new();
-        assert_eq!(w7.cwd, "C:\\Users\\user");
-        assert_eq!(w7.render_prompt(), "C:\\Users\\user>");
+        assert_eq!(w7.cwd, "C:\\Users\\Darcy Reed");
+        assert_eq!(w7.render_prompt(), "C:\\Users\\Darcy Reed>");
         assert!(w7.exec_line("ver").stdout.contains("6.1.7600"));
 
         let who = w7.exec_line("whoami");
         assert_eq!(who.exit_code, 0);
-        assert_eq!(who.stdout, "win7-pc\\user\r\n");
-        assert!(!who.stdout.to_ascii_lowercase().contains("darcy"));
+        assert_eq!(who.stdout, "win7-pc\\darcy reed\r\n");
         assert!(w7.exec_line("whoami /user").stdout.contains("S-1-5-21-"));
         assert_eq!(w7.exec_line("hostname").stdout, "WIN7-PC\r\n");
 
@@ -4124,11 +4123,11 @@ mod tests {
 
         // Windows 8.1 edition checks
         let mut w81 = Win7CmdRecomp::new_win81();
-        assert_eq!(w81.cwd, "C:\\Users\\user");
-        assert_eq!(w81.render_prompt(), "C:\\Users\\user>");
+        assert_eq!(w81.cwd, "C:\\Users\\Darcy Reed");
+        assert_eq!(w81.render_prompt(), "C:\\Users\\Darcy Reed>");
         assert!(w81.exec_line("ver").stdout.contains("Microsoft Windows [Version 6.3.9600]"));
         assert!(w81.startup_banner().contains("6.3.9600"));
-        assert_eq!(w81.exec_line("whoami").stdout, "win81-pc\\user\r\n");
+        assert_eq!(w81.exec_line("whoami").stdout, "win81-pc\\darcy reed\r\n");
         assert_eq!(w81.exec_line("hostname").stdout, "WIN81-PC\r\n");
     }
 }

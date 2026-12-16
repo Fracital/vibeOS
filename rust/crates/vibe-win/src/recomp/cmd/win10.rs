@@ -443,13 +443,13 @@ impl Default for VirtualFs {
             "C:\\",
             "C:\\Program Files",
             "C:\\Users",
-            "C:\\Users\\user",
-            "C:\\Users\\user\\Desktop",
-            "C:\\Users\\user\\Documents",
-            "C:\\Users\\user\\Downloads",
-            "C:\\Users\\user\\AppData",
-            "C:\\Users\\user\\AppData\\Local",
-            "C:\\Users\\user\\AppData\\Local\\Temp",
+            "C:\\Users\\Darcy Reed",
+            "C:\\Users\\Darcy Reed\\Desktop",
+            "C:\\Users\\Darcy Reed\\Documents",
+            "C:\\Users\\Darcy Reed\\Downloads",
+            "C:\\Users\\Darcy Reed\\AppData",
+            "C:\\Users\\Darcy Reed\\AppData\\Local",
+            "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp",
             "C:\\Windows",
             "C:\\Windows\\System32",
         ] {
@@ -895,7 +895,7 @@ impl Default for CmdWin10 {
 impl CmdWin10 {
     pub fn new() -> Self {
         let mut cmd = Self {
-            cwd: "C:\\Users\\user".to_string(),
+            cwd: "C:\\Users\\Darcy Reed".to_string(),
             echo_on: true,
             enable_extensions: true,
             delayed_expansion: false,
@@ -924,7 +924,7 @@ impl CmdWin10 {
             ("COMPUTERNAME", "DESKTOP-WIN10"),
             ("USERDOMAIN", "DESKTOP-WIN10"),
             ("HOMEDRIVE", "C:"),
-            ("HOMEPATH", "\\Users\\user"),
+            ("HOMEPATH", "\\Users\\Darcy Reed"),
             ("OS", "Windows_NT"),
             ("PATH", "C:\\Windows\\System32;C:\\Windows"),
             (
@@ -934,10 +934,10 @@ impl CmdWin10 {
             ("PROMPT", "$P$G"),
             ("SYSTEMDRIVE", "C:"),
             ("SYSTEMROOT", "C:\\Windows"),
-            ("TEMP", "C:\\Users\\user\\AppData\\Local\\Temp"),
-            ("TMP", "C:\\Users\\user\\AppData\\Local\\Temp"),
-            ("USERNAME", "User"),
-            ("USERPROFILE", "C:\\Users\\user"),
+            ("TEMP", "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp"),
+            ("TMP", "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp"),
+            ("USERNAME", "Darcy Reed"),
+            ("USERPROFILE", "C:\\Users\\Darcy Reed"),
             ("WINDIR", "C:\\Windows"),
         ] {
             cmd.set_env(k, v);
@@ -1519,7 +1519,7 @@ impl CmdWin10 {
             .to_ascii_lowercase();
         let user = self
             .get_env("USERNAME")
-            .unwrap_or_else(|| "user".to_string())
+            .unwrap_or_else(|| "Darcy Reed".to_string())
             .to_ascii_lowercase();
         let qualified = format!("{domain}\\{user}");
         let args = tokenize_args(rest);
@@ -1996,7 +1996,7 @@ impl CmdWin10 {
         }
         let home = self
             .get_env("USERPROFILE")
-            .unwrap_or_else(|| "C:\\Users\\user".to_string());
+            .unwrap_or_else(|| "C:\\Users\\Darcy Reed".to_string());
         let expanded = if target == "~" {
             home
         } else if let Some(sub) = target.strip_prefix("~/").or_else(|| target.strip_prefix("~\\")) {
@@ -4146,7 +4146,7 @@ mod tests {
         assert_eq!(cmd.execute_line("echo").stdout, "ECHO is off.\r\n");
         assert_eq!(cmd.execute_line("echo.").stdout, "\r\n");
         assert_eq!(cmd.execute_line("echo Hello World").stdout, "Hello World\r\n");
-        assert_eq!(cmd.render_prompt(), "C:\\Users\\user>");
+        assert_eq!(cmd.render_prompt(), "C:\\Users\\Darcy Reed>");
     }
 
     #[test]
@@ -4181,12 +4181,12 @@ mod tests {
         let mut cmd = CmdWin10::new();
         assert_eq!(cmd.execute_line("md work").exit_code, 0);
         assert_eq!(cmd.execute_line("cd work").exit_code, 0);
-        assert_eq!(cmd.execute_line("cd").stdout, "C:\\Users\\user\\work\r\n");
+        assert_eq!(cmd.execute_line("cd").stdout, "C:\\Users\\Darcy Reed\\work\r\n");
 
         cmd.fs
-            .insert_file("C:\\Users\\user\\work\\alpha.txt", "line1\r\nline2\r\n");
+            .insert_file("C:\\Users\\Darcy Reed\\work\\alpha.txt", "line1\r\nline2\r\n");
         cmd.fs
-            .insert_file("C:\\Users\\user\\work\\beta.log", "logdata\r\n");
+            .insert_file("C:\\Users\\Darcy Reed\\work\\beta.log", "logdata\r\n");
 
         let dir_b = cmd.execute_line("dir /b *.txt");
         assert_eq!(dir_b.exit_code, 0);
@@ -4194,7 +4194,7 @@ mod tests {
 
         let dir_full = cmd.execute_line("dir");
         assert_eq!(dir_full.exit_code, 0);
-        assert!(dir_full.stdout.contains("Directory of C:\\Users\\user\\work"));
+        assert!(dir_full.stdout.contains("Directory of C:\\Users\\Darcy Reed\\work"));
         assert!(dir_full.stdout.contains("2 File(s)"));
 
         let typed = cmd.execute_line("type alpha.txt");
@@ -4207,11 +4207,11 @@ mod tests {
         assert_eq!(cmd.execute_line("pushd C:\\Windows").exit_code, 0);
         assert_eq!(cmd.cwd, "C:\\Windows");
         assert_eq!(cmd.execute_line("popd").exit_code, 0);
-        assert_eq!(cmd.cwd, "C:\\Users\\user\\work");
+        assert_eq!(cmd.cwd, "C:\\Users\\Darcy Reed\\work");
 
         assert_eq!(cmd.execute_line("cd ..").exit_code, 0);
         assert_eq!(cmd.execute_line("rd /s /q work").exit_code, 0);
-        assert!(!cmd.fs.exists("C:\\Users\\user\\work"));
+        assert!(!cmd.fs.exists("C:\\Users\\Darcy Reed\\work"));
     }
 
     #[test]
@@ -4342,14 +4342,13 @@ exit /b 7
     #[test]
     fn win10_real_exe_parity_prompt_ver_whoami_ipconfig_taskkill_color_title() {
         let mut cmd = CmdWin10::new();
-        assert_eq!(cmd.cwd, "C:\\Users\\user");
-        assert_eq!(cmd.render_prompt(), "C:\\Users\\user>");
+        assert_eq!(cmd.cwd, "C:\\Users\\Darcy Reed");
+        assert_eq!(cmd.render_prompt(), "C:\\Users\\Darcy Reed>");
         assert!(cmd.execute_line("ver").stdout.contains("10.0.17763.592"));
 
         let who = cmd.execute_line("whoami");
         assert_eq!(who.exit_code, 0);
-        assert_eq!(who.stdout, "desktop-win10\\user\r\n");
-        assert!(!who.stdout.to_ascii_lowercase().contains("darcy"));
+        assert_eq!(who.stdout, "desktop-win10\\darcy reed\r\n");
         assert!(cmd.execute_line("whoami /user").stdout.contains("S-1-5-21-"));
         assert_eq!(cmd.execute_line("hostname").stdout, "DESKTOP-WIN10\r\n");
 

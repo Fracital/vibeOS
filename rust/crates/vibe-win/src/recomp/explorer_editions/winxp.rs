@@ -12,6 +12,11 @@
 
 #![forbid(unsafe_code)]
 
+use crate::full_app_catalog::{
+    self, AppMenuGroup, FullCatalogEntry,
+};
+
+pub const WINXP_EDITION_ID: u32 = 6;
 pub const WINXP_EXP_MENUBAR_H: i32 = 20;
 pub const WINXP_EXP_TOOLBAR_H: i32 = 34;
 pub const WINXP_EXP_ADDRESSBAR_H: i32 = 24;
@@ -191,6 +196,73 @@ pub struct WinXpExplorerLayout {
     pub status_bar: WinXpExpRect,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WinXpDesktopIcon {
+    pub id: String,
+    pub label: String,
+    pub exe_name: String,
+    pub icon_slug: String,
+    pub is_shell_special: bool,
+    pub catalog_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WinXpStartMenuEntry {
+    pub id: String,
+    pub display_name: String,
+    pub exe_name: String,
+    pub icon_slug: String,
+    pub group: AppMenuGroup,
+    pub is_pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WinXpStartMenuGroup {
+    pub group: AppMenuGroup,
+    pub label: String,
+    pub folder_id: String,
+    pub entries: Vec<WinXpStartMenuEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WinXpStartMenu {
+    pub pinned_items: Vec<WinXpStartMenuEntry>,
+    pub all_programs: Vec<WinXpStartMenuGroup>,
+    pub total_apps: usize,
+}
+
+impl WinXpStartMenu {
+    pub fn all_program_entries(&self) -> Vec<&WinXpStartMenuEntry> {
+        self.all_programs
+            .iter()
+            .flat_map(|g| g.entries.iter())
+            .collect()
+    }
+
+    pub fn find_app(&self, query: &str) -> Option<&WinXpStartMenuEntry> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        self.all_programs.iter().flat_map(|g| g.entries.iter()).find(|e| {
+            e.id.eq_ignore_ascii_case(&q)
+                || e.display_name.eq_ignore_ascii_case(&q)
+                || e.exe_name.eq_ignore_ascii_case(&q)
+        })
+    }
+}
+
+fn catalog_to_winxp_start_entry(entry: FullCatalogEntry, is_pinned: bool) -> WinXpStartMenuEntry {
+    WinXpStartMenuEntry {
+        id: entry.id.to_string(),
+        display_name: entry.display_name.to_string(),
+        exe_name: entry.exe_name.to_string(),
+        icon_slug: entry.icon_slug.to_string(),
+        group: entry.group,
+        is_pinned,
+    }
+}
+
 /// Complete Windows XP Luna `explorer.exe` state machine.
 #[derive(Debug, Clone)]
 pub struct WinXpExplorer {
@@ -318,7 +390,7 @@ impl WinXpExplorer {
                 },
                 WinXpFsEntry {
                     name: "user's Documents".to_string(),
-                    path: "C:\\Documents and Settings\\user\\My Documents".to_string(),
+                    path: "C:\\Documents and Settings\\Darcy Reed\\My Documents".to_string(),
                     entry_type: "File Folder".to_string(),
                     size_bytes: 0,
                     modified_epoch: 1_000_000_020,
@@ -404,6 +476,46 @@ impl WinXpExplorer {
                     is_drive: false,
                 },
             ]
+        } else if norm == "c:\\documents and settings\\darcy reed\\desktop" || norm == "desktop" {
+            self.desktop_icons()
+                .into_iter()
+                .map(|icon| WinXpFsEntry {
+                    name: if icon.is_shell_special {
+                        icon.label.clone()
+                    } else {
+                        format!("{}.lnk", icon.label)
+                    },
+                    path: format!("C:\\Documents and Settings\\Darcy Reed\\Desktop\\{}", icon.label),
+                    entry_type: if icon.is_shell_special {
+                        "System Folder".to_string()
+                    } else {
+                        "Shortcut".to_string()
+                    },
+                    size_bytes: if icon.is_shell_special { 0 } else { 1_024 },
+                    modified_epoch: 1_000_004_000,
+                    is_folder: icon.is_shell_special,
+                    is_drive: false,
+                })
+                .collect()
+        } else if norm == "c:\\documents and settings\\all users\\start menu\\programs"
+            || norm == "all programs"
+        {
+            AppMenuGroup::ALL
+                .iter()
+                .enumerate()
+                .map(|(idx, grp)| WinXpFsEntry {
+                    name: grp.label().to_string(),
+                    path: format!(
+                        "C:\\Documents and Settings\\All Users\\Start Menu\\Programs\\{}",
+                        grp.label()
+                    ),
+                    entry_type: "File Folder".to_string(),
+                    size_bytes: 0,
+                    modified_epoch: 1_000_004_100 + idx as u64,
+                    is_folder: true,
+                    is_drive: false,
+                })
+                .collect()
         } else {
             vec![
                 WinXpFsEntry {
@@ -641,6 +753,152 @@ impl WinXpExplorer {
             .sum();
         format!("{count} objects | {total_kb} KB | My Computer")
     }
+
+    /// Returns the Windows XP Desktop icons: shell special icons plus key shortcuts
+    /// across the full vibeDOS suite (Internet Explorer, Claude, Antigravity, VS Code,
+    /// Cursor, OpenCode, Vesktop, Prism Launcher, DOOM, Games, and classic Win32 apps).
+    pub fn desktop_icons(&self) -> Vec<WinXpDesktopIcon> {
+        let mut icons = vec![
+            WinXpDesktopIcon {
+                id: "my-computer".to_string(),
+                label: "My Computer".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                icon_slug: "computer".to_string(),
+                is_shell_special: true,
+                catalog_id: None,
+            },
+            WinXpDesktopIcon {
+                id: "my-documents".to_string(),
+                label: "My Documents".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                icon_slug: "documents".to_string(),
+                is_shell_special: true,
+                catalog_id: None,
+            },
+            WinXpDesktopIcon {
+                id: "recycle-bin".to_string(),
+                label: "Recycle Bin".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                icon_slug: "recycle-bin".to_string(),
+                is_shell_special: true,
+                catalog_id: None,
+            },
+            WinXpDesktopIcon {
+                id: "games-folder".to_string(),
+                label: "Games".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                icon_slug: "games".to_string(),
+                is_shell_special: true,
+                catalog_id: None,
+            },
+        ];
+
+        let headline_ids = [
+            "iexplore",
+            "msimn",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ];
+
+        let mut push_catalog_entry = |entry: FullCatalogEntry| {
+            if icons.iter().any(|i| i.id.eq_ignore_ascii_case(entry.id)) {
+                return;
+            }
+            icons.push(WinXpDesktopIcon {
+                id: entry.id.to_string(),
+                label: entry.display_name.to_string(),
+                exe_name: entry.exe_name.to_string(),
+                icon_slug: entry.icon_slug.to_string(),
+                is_shell_special: false,
+                catalog_id: Some(entry.id.to_string()),
+            });
+        };
+
+        for id in headline_ids {
+            if let Some(entry) = full_app_catalog::lookup_entry(id, WINXP_EDITION_ID) {
+                push_catalog_entry(entry);
+            }
+        }
+        for entry in full_app_catalog::desktop_shortcuts_for_edition(WINXP_EDITION_ID) {
+            push_catalog_entry(entry);
+        }
+
+        icons
+    }
+
+    /// Returns the Windows XP Luna Start Menu containing pinned items and the full
+    /// `All Programs` hierarchy covering every app in `full_app_catalog`.
+    pub fn start_menu(&self) -> WinXpStartMenu {
+        let mut pinned_items: Vec<WinXpStartMenuEntry> = Vec::new();
+        let headline_pinned = [
+            "iexplore",
+            "msimn",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ];
+
+        let mut push_pinned = |entry: FullCatalogEntry| {
+            if pinned_items
+                .iter()
+                .any(|p| p.id.eq_ignore_ascii_case(entry.id))
+            {
+                return;
+            }
+            pinned_items.push(catalog_to_winxp_start_entry(entry, true));
+        };
+
+        for id in headline_pinned {
+            if let Some(entry) = full_app_catalog::lookup_entry(id, WINXP_EDITION_ID) {
+                push_pinned(entry);
+            }
+        }
+        for entry in full_app_catalog::pinned_start_apps_for_edition(WINXP_EDITION_ID) {
+            push_pinned(entry);
+        }
+
+        let all_programs: Vec<WinXpStartMenuGroup> =
+            full_app_catalog::all_apps_grouped(WINXP_EDITION_ID)
+                .into_iter()
+                .map(|sec| WinXpStartMenuGroup {
+                    group: sec.group,
+                    label: sec.label.to_string(),
+                    folder_id: sec.folder_id.to_string(),
+                    entries: sec
+                        .entries
+                        .into_iter()
+                        .map(|e| catalog_to_winxp_start_entry(e, false))
+                        .collect(),
+                })
+                .collect();
+
+        let total_apps = all_programs.iter().map(|g| g.entries.len()).sum();
+
+        WinXpStartMenu {
+            pinned_items,
+            all_programs,
+            total_apps,
+        }
+    }
+
+    /// Searches the full vibeDOS application catalog from the Windows XP Start Menu.
+    pub fn search_start_menu(&self, query: &str, max_results: usize) -> Vec<WinXpStartMenuEntry> {
+        full_app_catalog::search_catalog(query, WINXP_EDITION_ID, max_results)
+            .into_iter()
+            .map(|e| catalog_to_winxp_start_entry(e, false))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -722,5 +980,90 @@ mod tests {
         assert_eq!(lay.left_pane.right(), lay.list_view.x);
         assert_eq!(lay.list_view.right(), 640);
         assert_eq!(lay.status_bar.bottom(), 480);
+    }
+
+    #[test]
+    fn winxp_start_menu_and_desktop_expose_full_vibedos_app_suite() {
+        let mut exp = WinXpExplorer::new();
+        let icons = exp.desktop_icons();
+        for required_label in [
+            "My Computer",
+            "My Documents",
+            "Recycle Bin",
+            "Games",
+            "Internet Explorer",
+            "Claude",
+            "Antigravity",
+            "VS Code",
+            "Cursor",
+            "OpenCode",
+            "Vesktop",
+            "Prism Launcher",
+            "DOOM (Win32)",
+        ] {
+            assert!(
+                icons.iter().any(|i| i.label == required_label),
+                "missing WinXP desktop icon: {required_label}"
+            );
+        }
+
+        let menu = exp.start_menu();
+        let catalog_total = full_app_catalog::all_entries_for_edition(WINXP_EDITION_ID).len();
+        assert_eq!(menu.all_programs.len(), AppMenuGroup::ALL.len());
+        assert_eq!(menu.total_apps, catalog_total);
+        assert!(menu.total_apps >= 130);
+
+        for required_id in [
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+            "winmine",
+            "sol",
+            "pinball",
+            "dev-cpp",
+            "notepadpp",
+            "idafree",
+            "audacity",
+            "blender",
+            "cavestory",
+        ] {
+            assert!(
+                menu.find_app(required_id).is_some(),
+                "missing WinXP All Programs entry: {required_id}"
+            );
+        }
+
+        for pinned_id in [
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ] {
+            assert!(
+                menu.pinned_items.iter().any(|p| p.id == pinned_id),
+                "missing WinXP pinned Start Menu item: {pinned_id}"
+            );
+        }
+
+        let hits = exp.search_start_menu("claude", 5);
+        assert!(hits.iter().any(|h| h.id == "claude"));
+
+        exp.navigate_to("C:\\Documents and Settings\\Darcy Reed\\Desktop");
+        assert!(exp.entries.iter().any(|e| e.name.contains("Claude")));
+        assert!(exp.entries.iter().any(|e| e.name.contains("Antigravity")));
+
+        exp.navigate_to("C:\\Documents and Settings\\All Users\\Start Menu\\Programs");
+        assert_eq!(exp.entries.len(), AppMenuGroup::ALL.len());
     }
 }

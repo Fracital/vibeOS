@@ -106,6 +106,17 @@ export function shouldPreferBrowserWasmJit(vm: Pick<VmConfig, 'osFamily' | 'pres
 	return true;
 }
 
+// Ignore VGA text-mode / uninitialized default display dimensions (720x400 or non-graphical)
+// when reporting a completed guest display resize to the runtime status bar.
+export function shouldReportGuestDisplayResize(
+	native: { width: number; height: number; isGraphical: boolean },
+	pending: { prevW: number; prevH: number }
+): boolean {
+	if (!native.isGraphical) return false;
+	if (native.width === 720 && native.height === 400) return false;
+	return native.width !== pending.prevW || native.height !== pending.prevH;
+}
+
 // Real full-system x86 emulation (VibeDosSession / VibeRustSession) is the default engine
 // for all VMs, including every Windows edition. VibeNativeWinSession is only used when
 // explicitly selected via requestedEngine === 'native'.
@@ -263,8 +274,10 @@ export function powerOffVmRuntime(vmId: string): boolean {
 	const session = activeVmSessions.get(vmId);
 	if (!session) return false;
 	void session.destroy().finally(() => {
-		unregisterRunningVmDisk(vmId);
-		vibeBoxStore.setState(vmId, 'powered-off');
+		if (!runtimeWindows.has(vmId) && !activeVmSessions.has(vmId)) {
+			unregisterRunningVmDisk(vmId);
+			vibeBoxStore.setState(vmId, 'powered-off');
+		}
 	});
 	return true;
 }
@@ -728,13 +741,21 @@ export function launchVmRuntime(
 					protectGuestWindowCanvas(canvas);
 				}
 			};
-			const syncGuestCursorToContainers = (): void => {
-				const cur = canvasScreen.style.cursor;
-				if (screenEl.style.cursor !== cur) screenEl.style.cursor = cur;
-				if (viewport.style.cursor !== cur) viewport.style.cursor = cur;
-				if (seamlessCanvas.style.cursor !== (cur || 'inherit')) {
-					seamlessCanvas.style.cursor = cur || 'inherit';
+			const setImportantCursor = (el: HTMLElement, cur: string): void => {
+				if (cur) {
+					if (el.style.getPropertyValue('cursor') !== cur || el.style.getPropertyPriority('cursor') !== 'important') {
+						el.style.setProperty('cursor', cur, 'important');
+					}
+				} else if (el.style.getPropertyValue('cursor')) {
+					el.style.removeProperty('cursor');
 				}
+			};
+			const syncGuestCursorToContainers = (): void => {
+				const cur = canvasScreen.style.getPropertyValue('cursor') || canvasScreen.style.cursor;
+				setImportantCursor(screenEl, cur);
+				setImportantCursor(viewport, cur);
+				setImportantCursor(centralWrap, cur);
+				setImportantCursor(seamlessCanvas, cur || 'inherit');
 				protectGuestWindowLayer();
 			};
 			const cursorStyleObserver = new MutationObserver(syncGuestCursorToContainers);
@@ -1985,9 +2006,9 @@ export function launchVmRuntime(
 					const cur = session.getNativeDisplaySize();
 					const req = pendingGuestResize;
 					pendingGuestResize = null;
-					if (cur.width !== req.prevW || cur.height !== req.prevH) {
+					if (shouldReportGuestDisplayResize(cur, req)) {
 						showStatus(`Guest display resized to ${cur.width}x${cur.height}`);
-					} else {
+					} else if (cur.isGraphical && !(cur.width === 720 && cur.height === 400)) {
 						showStatus(`Guest display stayed at ${cur.width}x${cur.height} (target ${req.targetW}x${req.targetH})`);
 					}
 				}, 6000);
@@ -5382,10 +5403,7 @@ export function launchVmRuntime(
 							// Wait until splash/pre-boot cover is dismissed before updating display scale.
 							if (osBootSplash?.isVisible() || preBootCoverActive || splashPhase !== 'hidden') return;
 							const native = session.getNativeDisplaySize();
-							if (
-								pendingGuestResize &&
-								(native.width !== pendingGuestResize.prevW || native.height !== pendingGuestResize.prevH)
-							) {
+							if (pendingGuestResize && shouldReportGuestDisplayResize(native, pendingGuestResize)) {
 								clearPendingGuestResize();
 								showStatus(`Guest display resized to ${native.width}x${native.height}`);
 							}
@@ -5544,9 +5562,13 @@ export function launchVmRuntime(
 				}
 
 				const finalState: VmState = preserveSavedState ? 'saved' : 'powered-off';
-				unregisterRunningVmDisk(vmId);
+				if (!runtimeWindows.has(vmId)) {
+					unregisterRunningVmDisk(vmId);
+				}
 				void session.destroy().finally(() => {
-					vibeBoxStore.setState(vmId, finalState);
+					if (!runtimeWindows.has(vmId) && !activeVmSessions.has(vmId)) {
+						vibeBoxStore.setState(vmId, finalState);
+					}
 				});
 			};
 		},

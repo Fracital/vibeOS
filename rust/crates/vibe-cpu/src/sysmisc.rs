@@ -106,11 +106,24 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				let rep = self.ins.has_rep_prefix() || self.ins.has_repne_prefix();
 				let port = self.gget(RDX, 16) as u16;
 				self.check_io(port, size as u8)?;
-				let step = if self.flag(DF) { size.wrapping_neg() } else { size };
+				let df = self.flag(DF);
+				let step = if df { size.wrapping_neg() } else { size };
 				let src_seg = seg_index(self.ins.memory_segment());
+				let paging = self.cpu.sys.cr0 & CR0_PG != 0;
+				let can_bulk = rep && !df;
 				loop {
-					if rep && self.gget(RCX, a) == 0 {
+					let count = if rep { self.gget(RCX, a) } else { 1 };
+					if rep && count == 0 {
 						break;
+					}
+					if can_bulk && count >= 2 {
+						if self.io_string_rep_bulk(ins, size, a, port, src_seg, paging)? {
+							break;
+						}
+						let rem = self.gget(RCX, a);
+						if rem == 0 {
+							break;
+						}
 					}
 					if ins {
 						let di = self.gget(RDI, a);
@@ -137,6 +150,122 @@ impl<'a, B: Bus> Ctx<'a, B> {
 					}
 				}
 				Ok(())
+			}
+		}
+	}
+
+	/// Bulk page-slice executor for forward REP INS / REP OUTS (byte, word, dword).
+	/// Translates once per 4 KiB page and transfers up to a full page per bus write/read
+	/// while preserving exact architectural RCX/RDI/RSI state on page faults.
+	#[inline(never)]
+	fn io_string_rep_bulk(
+		&mut self,
+		ins: bool,
+		size: u64,
+		a: u32,
+		port: u16,
+		src_seg: usize,
+		paging: bool,
+	) -> Result<bool, Fault> {
+		let mut bulk_buf = [0u8; 4096];
+		loop {
+			let count = self.gget(RCX, a);
+			if count == 0 {
+				return Ok(true);
+			}
+			if count < 2 {
+				return Ok(false);
+			}
+			if ins {
+				let di = self.gget(RDI, a);
+				let d_lin = self.linear(ES, di, size)?;
+				let d_phys = if paging { self.xlate(d_lin, Access::Write)? } else { d_lin };
+				let chunk_elems = count.min(self.max_chunk_elems(ES, di, d_lin, size, a));
+				if chunk_elems < 2 {
+					return Ok(false);
+				}
+				let chunk_bytes = (chunk_elems * size) as usize;
+				let end_phys = d_phys + chunk_bytes as u64 - 1;
+				if Self::is_mmio_phys(d_phys) || Self::is_mmio_phys(end_phys) {
+					return Ok(false);
+				}
+				let mut probe = [0u8; 1];
+				if !self.bus.peek(d_phys, &mut probe) || !self.bus.peek(end_phys, &mut probe) {
+					return Ok(false);
+				}
+				match size {
+					1 => {
+						for byte in &mut bulk_buf[..chunk_bytes] {
+							*byte = self.bus.io_read(port, 1) as u8;
+						}
+					}
+					2 => {
+						for slot in bulk_buf[..chunk_bytes].chunks_exact_mut(2) {
+							let w = self.bus.io_read(port, 2) as u16;
+							slot.copy_from_slice(&w.to_le_bytes());
+						}
+					}
+					_ => {
+						for slot in bulk_buf[..chunk_bytes].chunks_exact_mut(4) {
+							let d = self.bus.io_read(port, 4);
+							slot.copy_from_slice(&d.to_le_bytes());
+						}
+					}
+				}
+				if !self.bus.write(d_phys, &bulk_buf[..chunk_bytes]) {
+					return Err(fault(vector::PF));
+				}
+				self.gset(RDI, a, di.wrapping_add(chunk_elems * size) & mask(a));
+				let c = count - chunk_elems;
+				self.gset(RCX, a, c);
+				self.cpu.journal.clear();
+				self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+				if c == 0 {
+					return Ok(true);
+				}
+			} else {
+				let si = self.gget(RSI, a);
+				let s_lin = self.linear(src_seg, si, size)?;
+				let s_phys = if paging { self.xlate(s_lin, Access::Read)? } else { s_lin };
+				let chunk_elems = count.min(self.max_chunk_elems(src_seg, si, s_lin, size, a));
+				if chunk_elems < 2 {
+					return Ok(false);
+				}
+				let chunk_bytes = (chunk_elems * size) as usize;
+				let end_phys = s_phys + chunk_bytes as u64 - 1;
+				if Self::is_mmio_phys(s_phys) || Self::is_mmio_phys(end_phys) {
+					return Ok(false);
+				}
+				if !self.bus.read(s_phys, &mut bulk_buf[..chunk_bytes]) {
+					return Ok(false);
+				}
+				match size {
+					1 => {
+						for &byte in &bulk_buf[..chunk_bytes] {
+							self.bus.io_write(port, 1, byte as u32);
+						}
+					}
+					2 => {
+						for slot in bulk_buf[..chunk_bytes].chunks_exact(2) {
+							let w = u16::from_le_bytes([slot[0], slot[1]]);
+							self.bus.io_write(port, 2, w as u32);
+						}
+					}
+					_ => {
+						for slot in bulk_buf[..chunk_bytes].chunks_exact(4) {
+							let d = u32::from_le_bytes([slot[0], slot[1], slot[2], slot[3]]);
+							self.bus.io_write(port, 4, d);
+						}
+					}
+				}
+				self.gset(RSI, a, si.wrapping_add(chunk_elems * size) & mask(a));
+				let c = count - chunk_elems;
+				self.gset(RCX, a, c);
+				self.cpu.journal.clear();
+				self.cpu.checkpoint = Some((self.cpu.gpr, self.ip, self.cpu.rflags));
+				if c == 0 {
+					return Ok(true);
+				}
 			}
 		}
 	}

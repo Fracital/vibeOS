@@ -4208,7 +4208,7 @@ fn build_win81_blueprint(
         footer_items,
         split_power: None,
         win10_rail: Vec::new(),
-        win10_all_apps: build_alphabetical_all_apps(),
+        win10_all_apps: build_alphabetical_all_apps(StartMenuEdition::Win81),
         win10_tile_groups: win81_tile_groups,
         win11_pinned: Vec::new(),
         win11_recommended: recent_documents.to_vec(),
@@ -4216,7 +4216,7 @@ fn build_win81_blueprint(
     }
 }
 
-fn build_alphabetical_all_apps() -> Vec<AlphabeticalAppSection> {
+fn build_alphabetical_all_apps(edition: StartMenuEdition) -> Vec<AlphabeticalAppSection> {
     let mut sections: Vec<AlphabeticalAppSection> = Vec::new();
     let mut push_to_bucket = |header: &str, item: StartMenuItem| {
         if let Some(sec) = sections.iter_mut().find(|s| s.header == header) {
@@ -4264,7 +4264,8 @@ fn build_alphabetical_all_apps() -> Vec<AlphabeticalAppSection> {
     push_to_bucket("T", app_item("app_taskmgr", "Task Manager", "taskmgr", "taskmgr.exe"));
 
     // Populate the full Windows EXE and app-bundle catalog alphabetically.
-    for alpha in crate::full_app_catalog::all_apps_alphabetical(11) {
+    for alpha in crate::full_app_catalog::all_apps_alphabetical(edition_id_for_start_menu(edition))
+    {
         let header = alpha.header.to_string();
         for entry in alpha.entries {
             push_to_bucket(&header, catalog_entry_to_start_menu_item(entry));
@@ -4586,7 +4587,7 @@ fn build_win10_blueprint(
         split_power: None,
         win10_rail,
         win10_all_apps: attach_jump_lists_to_sections(
-            build_alphabetical_all_apps(),
+            build_alphabetical_all_apps(StartMenuEdition::Win10),
             user_name,
             recent_documents,
             jump_list_max_items,
@@ -4688,7 +4689,7 @@ fn build_win11_blueprint(
         split_power: None,
         win10_rail: Vec::new(),
         win10_all_apps: attach_jump_lists_to_sections(
-            build_alphabetical_all_apps(),
+            build_alphabetical_all_apps(StartMenuEdition::Win11),
             user_name,
             recent_documents,
             jump_list_max_items,
@@ -4717,7 +4718,7 @@ fn app_item(id: &str, label: &str, icon_id: &str, command: &str) -> StartMenuIte
 }
 
 fn default_recent_documents_for_user(user_name: &str) -> Vec<RecentDocument> {
-    let profile = if user_name.is_empty() { "User" } else { user_name };
+    let profile = if user_name.is_empty() { "Darcy Reed" } else { user_name };
     vec![
         RecentDocument {
             title: "Notes.txt".to_string(),
@@ -5527,14 +5528,15 @@ mod tests {
 
     #[test]
     fn start_menu_exposes_full_windows_exe_catalog_across_editions() {
-        let w11 = StartMenuState::new(StartMenuEdition::Win11, "User").blueprint();
-        let all_titles: Vec<&str> = w11
-            .win10_all_apps
-            .iter()
-            .flat_map(|sec| sec.items.iter().map(|i| i.display_label.as_str()))
-            .collect();
-        assert!(all_titles.len() >= 100, "expected 100+ all apps, got {}", all_titles.len());
-        for expected in [
+        let required_apps = [
+            "Internet Explorer",
+            "Claude",
+            "Antigravity",
+            "VS Code",
+            "Cursor",
+            "OpenCode",
+            "Vesktop",
+            "Prism Launcher",
             "Dev-C++",
             "Notepad++",
             "Audacity",
@@ -5546,27 +5548,52 @@ mod tests {
             "Minesweeper",
             "FreeCell",
             "Solitaire",
-            "Everything",
+            "Everything Search",
             "MilkyTracker",
-        ] {
+        ];
+
+        for edition in StartMenuEdition::ALL {
+            let bp = StartMenuState::new(edition, "User").blueprint();
+            let mut titles: Vec<&str> = Vec::new();
+            fn collect_titles<'a>(items: &'a [StartMenuItem], out: &mut Vec<&'a str>) {
+                for item in items {
+                    if !item.display_label.is_empty() {
+                        out.push(item.display_label.as_str());
+                    }
+                    collect_titles(&item.children, out);
+                }
+            }
+            collect_titles(&bp.all_programs_tree, &mut titles);
+            for sec in &bp.win10_all_apps {
+                collect_titles(&sec.items, &mut titles);
+            }
             assert!(
-                all_titles.contains(&expected),
-                "missing {} from Win11 All Apps",
-                expected
+                titles.len() >= 130,
+                "expected 130+ Start Menu apps for {:?}, got {}",
+                edition,
+                titles.len()
             );
+            for expected in required_apps {
+                assert!(
+                    titles.contains(&expected),
+                    "missing {} from {:?} Start Menu",
+                    expected,
+                    edition
+                );
+            }
         }
 
-        let w7 = StartMenuState::new(StartMenuEdition::Win7, "User").blueprint();
-        let flat_w7: Vec<&str> = w7
-            .all_programs_tree
-            .iter()
-            .flat_map(|item| item.children.iter().map(|c| c.display_label.as_str()))
-            .collect();
-        assert!(flat_w7.contains(&"Audacity"));
-        assert!(flat_w7.contains(&"DOOM (Win32)"));
-        assert!(flat_w7.contains(&"Dev-C++"));
-
-        for query in ["audacity", "blender", "doom", "idafree", "cavestory", "milkytracker"] {
+        for query in [
+            "audacity",
+            "blender",
+            "doom",
+            "idafree",
+            "cavestory",
+            "milkytracker",
+            "claude",
+            "antigravity",
+            "iexplore",
+        ] {
             let hits = run_live_search(StartMenuEdition::Win10, query, &[]);
             assert!(!hits.is_empty(), "live search missed catalog app: {}", query);
         }

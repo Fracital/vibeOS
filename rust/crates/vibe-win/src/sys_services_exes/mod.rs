@@ -132,7 +132,7 @@ impl SystemProcessKind {
             | Self::TextInputHost
             | Self::LockApp
             | Self::WidgetService
-            | Self::SiHost => "VIBEOS\\user",
+            | Self::SiHost => "VIBEOS\\Darcy Reed",
             _ => "NT AUTHORITY\\SYSTEM",
         }
     }

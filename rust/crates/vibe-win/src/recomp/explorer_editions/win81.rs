@@ -19,6 +19,52 @@
 
 use std::collections::BTreeMap;
 
+use crate::full_app_catalog::{
+    self, AppMenuGroup, FullCatalogEntry,
+};
+
+pub const WIN81_CATALOG_EDITION_ID: u32 = 10;
+
+/// Desktop shortcut or shell system icon shown on the Windows 8.1 Desktop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win81DesktopIcon {
+    pub id: String,
+    pub label: String,
+    pub exe_name: String,
+    pub target: String,
+    pub icon_slug: String,
+    pub is_system_icon: bool,
+}
+
+/// Launchable application entry exposed on the Windows 8.1 Start Screen and Apps view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win81StartAppItem {
+    pub id: String,
+    pub display_name: String,
+    pub exe_name: String,
+    pub launch_token: String,
+    pub icon_slug: String,
+    pub group: AppMenuGroup,
+    pub group_label: &'static str,
+}
+
+/// Category group on the Windows 8.1 Apps view (Accessories, Games, Development Tools, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win81StartTileGroup {
+    pub group: AppMenuGroup,
+    pub folder_id: &'static str,
+    pub label: &'static str,
+    pub apps: Vec<Win81StartAppItem>,
+}
+
+/// Complete Windows 8.1 Start Screen and Apps view catalog state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win81StartScreen {
+    pub pinned_tiles: Vec<Win81StartAppItem>,
+    pub all_apps_grouped: Vec<Win81StartTileGroup>,
+    pub all_apps: Vec<Win81StartAppItem>,
+}
+
 /// Active Windows 8.1 Metro Ribbon tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Win81RibbonTab {
@@ -143,6 +189,8 @@ pub struct Win81Explorer {
     pub nav_pane_width_px: i32,
     pub columns: Vec<Win81ColumnSpec>,
     pub nav_nodes: Vec<Win81NavNode>,
+    pub desktop_icons: Vec<Win81DesktopIcon>,
+    pub start_screen: Win81StartScreen,
     pub search_query: String,
     pub selected_index: Option<usize>,
     history: Vec<String>,
@@ -165,12 +213,12 @@ impl Win81Explorer {
         vfs.insert(
             "This PC".to_string(),
             vec![
-                Self::dir_entry("Desktop", r"C:\Users\user\Desktop", "2026-12-15 10:00"),
-                Self::dir_entry("Documents", r"C:\Users\user\Documents", "2026-12-15 10:00"),
-                Self::dir_entry("Downloads", r"C:\Users\user\Downloads", "2026-12-15 10:00"),
-                Self::dir_entry("Music", r"C:\Users\user\Music", "2026-12-15 10:00"),
-                Self::dir_entry("Pictures", r"C:\Users\user\Pictures", "2026-12-15 10:00"),
-                Self::dir_entry("Videos", r"C:\Users\user\Videos", "2026-12-15 10:00"),
+                Self::dir_entry("Desktop", r"C:\Users\Darcy Reed\Desktop", "2026-12-15 10:00"),
+                Self::dir_entry("Documents", r"C:\Users\Darcy Reed\Documents", "2026-12-15 10:00"),
+                Self::dir_entry("Downloads", r"C:\Users\Darcy Reed\Downloads", "2026-12-15 10:00"),
+                Self::dir_entry("Music", r"C:\Users\Darcy Reed\Music", "2026-12-15 10:00"),
+                Self::dir_entry("Pictures", r"C:\Users\Darcy Reed\Pictures", "2026-12-15 10:00"),
+                Self::dir_entry("Videos", r"C:\Users\Darcy Reed\Videos", "2026-12-15 10:00"),
                 Win81FileEntry {
                     name: "Local Disk (C:)".to_string(),
                     path: r"C:\".to_string(),
@@ -194,45 +242,56 @@ impl Win81Explorer {
 
         vfs.insert(
             r"C:\Users".to_string(),
-            vec![Self::dir_entry("user", r"C:\Users\user", "2026-12-15 09:00")],
+            vec![Self::dir_entry("Darcy Reed", r"C:\Users\Darcy Reed", "2026-12-15 09:00")],
         );
 
         vfs.insert(
-            r"C:\Users\user".to_string(),
+            r"C:\Users\Darcy Reed".to_string(),
             vec![
-                Self::dir_entry("Desktop", r"C:\Users\user\Desktop", "2026-12-15 10:00"),
-                Self::dir_entry("Documents", r"C:\Users\user\Documents", "2026-12-15 10:00"),
-                Self::dir_entry("Downloads", r"C:\Users\user\Downloads", "2026-12-15 10:00"),
-                Self::dir_entry("Music", r"C:\Users\user\Music", "2026-12-15 10:00"),
-                Self::dir_entry("Pictures", r"C:\Users\user\Pictures", "2026-12-15 10:00"),
-                Self::dir_entry("Videos", r"C:\Users\user\Videos", "2026-12-15 10:00"),
+                Self::dir_entry("Desktop", r"C:\Users\Darcy Reed\Desktop", "2026-12-15 10:00"),
+                Self::dir_entry("Documents", r"C:\Users\Darcy Reed\Documents", "2026-12-15 10:00"),
+                Self::dir_entry("Downloads", r"C:\Users\Darcy Reed\Downloads", "2026-12-15 10:00"),
+                Self::dir_entry("Music", r"C:\Users\Darcy Reed\Music", "2026-12-15 10:00"),
+                Self::dir_entry("Pictures", r"C:\Users\Darcy Reed\Pictures", "2026-12-15 10:00"),
+                Self::dir_entry("Videos", r"C:\Users\Darcy Reed\Videos", "2026-12-15 10:00"),
             ],
         );
 
         vfs.insert(
-            r"C:\Users\user\Documents".to_string(),
+            r"C:\Users\Darcy Reed\Documents".to_string(),
             vec![
                 Self::file_entry(
                     "Readme.txt",
-                    r"C:\Users\user\Documents\Readme.txt",
+                    r"C:\Users\Darcy Reed\Documents\Readme.txt",
                     "Text Document",
                     "2026-12-15 11:30",
                     1420,
                 ),
                 Self::file_entry(
                     "Budget.xlsx",
-                    r"C:\Users\user\Documents\Budget.xlsx",
+                    r"C:\Users\Darcy Reed\Documents\Budget.xlsx",
                     "Microsoft Excel Worksheet",
                     "2026-12-14 16:45",
                     24576,
                 ),
             ],
         );
-        vfs.insert(r"C:\Users\user\Desktop".to_string(), Vec::new());
-        vfs.insert(r"C:\Users\user\Downloads".to_string(), Vec::new());
-        vfs.insert(r"C:\Users\user\Music".to_string(), Vec::new());
-        vfs.insert(r"C:\Users\user\Pictures".to_string(), Vec::new());
-        vfs.insert(r"C:\Users\user\Videos".to_string(), Vec::new());
+        let desktop_icons = Self::build_desktop_icons();
+        let start_screen = Self::build_start_screen();
+        let desktop_entries: Vec<Win81FileEntry> = desktop_icons
+            .iter()
+            .filter(|icon| !icon.is_system_icon)
+            .map(|icon| {
+                let lnk_name = format!("{}.lnk", icon.label);
+                let lnk_path = format!(r"C:\Users\Darcy Reed\Desktop\{lnk_name}");
+                Self::file_entry(&lnk_name, &lnk_path, "Shortcut", "2026-12-15 10:00", 1_024)
+            })
+            .collect();
+        vfs.insert(r"C:\Users\Darcy Reed\Desktop".to_string(), desktop_entries);
+        vfs.insert(r"C:\Users\Darcy Reed\Downloads".to_string(), Vec::new());
+        vfs.insert(r"C:\Users\Darcy Reed\Music".to_string(), Vec::new());
+        vfs.insert(r"C:\Users\Darcy Reed\Pictures".to_string(), Vec::new());
+        vfs.insert(r"C:\Users\Darcy Reed\Videos".to_string(), Vec::new());
         vfs.insert(
             r"C:\Windows".to_string(),
             vec![
@@ -254,7 +313,7 @@ impl Win81Explorer {
                 id: "favorites",
                 parent_id: None,
                 label: "Favorites",
-                path: r"C:\Users\user\Desktop",
+                path: r"C:\Users\Darcy Reed\Desktop",
                 depth: 0,
                 expandable: true,
                 expanded: true,
@@ -263,7 +322,7 @@ impl Win81Explorer {
                 id: "fav_desktop",
                 parent_id: Some("favorites"),
                 label: "Desktop",
-                path: r"C:\Users\user\Desktop",
+                path: r"C:\Users\Darcy Reed\Desktop",
                 depth: 1,
                 expandable: false,
                 expanded: false,
@@ -272,7 +331,7 @@ impl Win81Explorer {
                 id: "fav_downloads",
                 parent_id: Some("favorites"),
                 label: "Downloads",
-                path: r"C:\Users\user\Downloads",
+                path: r"C:\Users\Darcy Reed\Downloads",
                 depth: 1,
                 expandable: false,
                 expanded: false,
@@ -290,7 +349,7 @@ impl Win81Explorer {
                 id: "pc_desktop",
                 parent_id: Some("this_pc"),
                 label: "Desktop",
-                path: r"C:\Users\user\Desktop",
+                path: r"C:\Users\Darcy Reed\Desktop",
                 depth: 1,
                 expandable: false,
                 expanded: false,
@@ -299,7 +358,7 @@ impl Win81Explorer {
                 id: "pc_documents",
                 parent_id: Some("this_pc"),
                 label: "Documents",
-                path: r"C:\Users\user\Documents",
+                path: r"C:\Users\Darcy Reed\Documents",
                 depth: 1,
                 expandable: false,
                 expanded: false,
@@ -308,7 +367,7 @@ impl Win81Explorer {
                 id: "pc_downloads",
                 parent_id: Some("this_pc"),
                 label: "Downloads",
-                path: r"C:\Users\user\Downloads",
+                path: r"C:\Users\Darcy Reed\Downloads",
                 depth: 1,
                 expandable: false,
                 expanded: false,
@@ -317,7 +376,7 @@ impl Win81Explorer {
                 id: "pc_music",
                 parent_id: Some("this_pc"),
                 label: "Music",
-                path: r"C:\Users\user\Music",
+                path: r"C:\Users\Darcy Reed\Music",
                 depth: 1,
                 expandable: false,
                 expanded: false,
@@ -326,7 +385,7 @@ impl Win81Explorer {
                 id: "pc_pictures",
                 parent_id: Some("this_pc"),
                 label: "Pictures",
-                path: r"C:\Users\user\Pictures",
+                path: r"C:\Users\Darcy Reed\Pictures",
                 depth: 1,
                 expandable: false,
                 expanded: false,
@@ -335,7 +394,7 @@ impl Win81Explorer {
                 id: "pc_videos",
                 parent_id: Some("this_pc"),
                 label: "Videos",
-                path: r"C:\Users\user\Videos",
+                path: r"C:\Users\Darcy Reed\Videos",
                 depth: 1,
                 expandable: false,
                 expanded: false,
@@ -398,6 +457,8 @@ impl Win81Explorer {
             nav_pane_width_px: Win81ExplorerMetrics::AUTHENTIC.default_nav_width_px,
             columns,
             nav_nodes,
+            desktop_icons,
+            start_screen,
             search_query: String::new(),
             selected_index: None,
             history: vec!["This PC".to_string()],
@@ -718,6 +779,153 @@ impl Win81Explorer {
         true
     }
 
+    fn catalog_to_start_item(entry: FullCatalogEntry) -> Win81StartAppItem {
+        Win81StartAppItem {
+            id: entry.id.to_string(),
+            display_name: entry.display_name.to_string(),
+            exe_name: entry.exe_name.to_string(),
+            launch_token: entry.host_launch_token().to_string(),
+            icon_slug: entry.icon_slug.to_string(),
+            group: entry.group,
+            group_label: entry.group.label(),
+        }
+    }
+
+    fn build_desktop_icons() -> Vec<Win81DesktopIcon> {
+        let mut icons = vec![
+            Win81DesktopIcon {
+                id: "this_pc".to_string(),
+                label: "This PC".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                target: "This PC".to_string(),
+                icon_slug: "computer".to_string(),
+                is_system_icon: true,
+            },
+            Win81DesktopIcon {
+                id: "recycle_bin".to_string(),
+                label: "Recycle Bin".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                target: "Recycle Bin".to_string(),
+                icon_slug: "recycle_bin".to_string(),
+                is_system_icon: true,
+            },
+        ];
+
+        let mut push_entry = |entry: FullCatalogEntry| {
+            if icons.iter().any(|existing| existing.id == entry.id) {
+                return;
+            }
+            icons.push(Win81DesktopIcon {
+                id: entry.id.to_string(),
+                label: entry.display_name.to_string(),
+                exe_name: entry.exe_name.to_string(),
+                target: entry.host_launch_token().to_string(),
+                icon_slug: entry.icon_slug.to_string(),
+                is_system_icon: false,
+            });
+        };
+
+        for entry in full_app_catalog::desktop_shortcuts_for_edition(WIN81_CATALOG_EDITION_ID) {
+            push_entry(entry);
+        }
+        for required_id in [
+            "iexplore",
+            "msedge",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ] {
+            if let Some(entry) = full_app_catalog::lookup_entry(required_id, WIN81_CATALOG_EDITION_ID)
+            {
+                push_entry(entry);
+            }
+        }
+        icons
+    }
+
+    fn build_start_screen() -> Win81StartScreen {
+        let mut pinned_tiles: Vec<Win81StartAppItem> =
+            full_app_catalog::pinned_start_apps_for_edition(WIN81_CATALOG_EDITION_ID)
+                .into_iter()
+                .map(Self::catalog_to_start_item)
+                .collect();
+        for required_id in [
+            "iexplore",
+            "msedge",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ] {
+            if !pinned_tiles.iter().any(|item| item.id == required_id) {
+                if let Some(entry) =
+                    full_app_catalog::lookup_entry(required_id, WIN81_CATALOG_EDITION_ID)
+                {
+                    pinned_tiles.push(Self::catalog_to_start_item(entry));
+                }
+            }
+        }
+
+        let all_apps_grouped: Vec<Win81StartTileGroup> =
+            full_app_catalog::all_apps_grouped(WIN81_CATALOG_EDITION_ID)
+                .into_iter()
+                .map(|section| Win81StartTileGroup {
+                    group: section.group,
+                    folder_id: section.folder_id,
+                    label: section.label,
+                    apps: section
+                        .entries
+                        .into_iter()
+                        .map(Self::catalog_to_start_item)
+                        .collect(),
+                })
+                .collect();
+
+        let all_apps: Vec<Win81StartAppItem> =
+            full_app_catalog::all_entries_for_edition(WIN81_CATALOG_EDITION_ID)
+                .into_iter()
+                .map(Self::catalog_to_start_item)
+                .collect();
+
+        Win81StartScreen {
+            pinned_tiles,
+            all_apps_grouped,
+            all_apps,
+        }
+    }
+
+    /// Returns all Desktop icons (system shell icons + curated suite shortcuts).
+    pub fn desktop_icons(&self) -> &[Win81DesktopIcon] {
+        &self.desktop_icons
+    }
+
+    /// Returns the Windows 8.1 Start Screen and Apps view catalog.
+    pub fn start_screen(&self) -> &Win81StartScreen {
+        &self.start_screen
+    }
+
+    /// Returns every application in the Windows 8.1 Apps view (full vibeDOS suite).
+    pub fn all_start_apps(&self) -> &[Win81StartAppItem] {
+        &self.start_screen.all_apps
+    }
+
+    /// Searches the Windows 8.1 Start Screen app catalog.
+    pub fn search_start_apps(&self, query: &str, max_results: usize) -> Vec<Win81StartAppItem> {
+        full_app_catalog::search_catalog(query, WIN81_CATALOG_EDITION_ID, max_results)
+            .into_iter()
+            .map(Self::catalog_to_start_item)
+            .collect()
+    }
+
     pub fn status_text(&self) -> String {
         let count = self.visible_entries().len();
         if self.selected_index.is_some() {
@@ -766,10 +974,10 @@ mod tests {
         exp.toggle_ribbon_collapsed();
         assert!(exp.ribbon_collapsed);
 
-        assert!(exp.navigate(r"C:\Users\user\Documents"));
+        assert!(exp.navigate(r"C:\Users\Darcy Reed\Documents"));
         assert_eq!(
             exp.breadcrumbs(),
-            vec!["This PC", "Local Disk (C:)", "Users", "user", "Documents"]
+            vec!["This PC", "Local Disk (C:)", "Users", "Darcy Reed", "Documents"]
         );
         assert!(exp.can_go_back());
         assert!(exp.can_go_up());
@@ -782,18 +990,18 @@ mod tests {
         assert_eq!(exp.visible_entries().len(), 2);
 
         assert!(exp.go_up());
-        assert_eq!(exp.current_path(), r"C:\Users\user");
+        assert_eq!(exp.current_path(), r"C:\Users\Darcy Reed");
         assert!(exp.go_back());
-        assert_eq!(exp.current_path(), r"C:\Users\user\Documents");
+        assert_eq!(exp.current_path(), r"C:\Users\Darcy Reed\Documents");
         assert!(exp.go_forward());
-        assert_eq!(exp.current_path(), r"C:\Users\user");
+        assert_eq!(exp.current_path(), r"C:\Users\Darcy Reed");
     }
 
     #[test]
     fn win81_column_sort_resize_nav_tree_collapse_and_new_folder() {
         let mut exp = Win81Explorer::new();
         assert!(exp.click_nav_node("pc_documents"));
-        assert_eq!(exp.current_path(), r"C:\Users\user\Documents");
+        assert_eq!(exp.current_path(), r"C:\Users\Darcy Reed\Documents");
 
         // Sort by Size ascending then descending.
         exp.click_column_header(Win81SortColumn::Size);
@@ -818,5 +1026,88 @@ mod tests {
         assert!(exp.visible_entries().iter().any(|e| e.name == "Projects" && e.is_dir));
         assert!(exp.select_index(0));
         assert_eq!(exp.status_text(), "3 items | 1 item selected");
+    }
+
+    #[test]
+    fn win81_start_screen_and_desktop_expose_full_vibedos_suite() {
+        let mut exp = Win81Explorer::new();
+
+        // Full Start Screen Apps view covers all 133 catalog apps across all 7 groups.
+        let catalog_total =
+            full_app_catalog::all_entries_for_edition(WIN81_CATALOG_EDITION_ID).len();
+        assert_eq!(exp.all_start_apps().len(), catalog_total);
+        assert!(exp.all_start_apps().len() >= 130);
+        assert_eq!(exp.start_screen().all_apps_grouped.len(), 7);
+        let grouped_total: usize = exp
+            .start_screen()
+            .all_apps_grouped
+            .iter()
+            .map(|g| g.apps.len())
+            .sum();
+        assert_eq!(grouped_total, catalog_total);
+
+        for required_id in [
+            "iexplore",
+            "msedge",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+            "winmine",
+            "sol",
+            "cavestory",
+            "dev-cpp",
+            "notepadpp",
+            "idafree",
+            "audacity",
+            "blender",
+            "inkscape",
+        ] {
+            assert!(
+                exp.all_start_apps().iter().any(|a| a.id == required_id),
+                "Win8.1 Start Screen missing app {required_id}"
+            );
+        }
+
+        // Desktop icons include system shell icons and key suite shortcuts.
+        let desktop = exp.desktop_icons();
+        for required_desktop in [
+            "this_pc",
+            "recycle_bin",
+            "iexplore",
+            "msedge",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ] {
+            assert!(
+                desktop.iter().any(|d| d.id == required_desktop),
+                "Win8.1 Desktop missing icon {required_desktop}"
+            );
+        }
+
+        // Navigating to Desktop in File Explorer shows the .lnk shortcuts.
+        assert!(exp.navigate(r"C:\Users\Darcy Reed\Desktop"));
+        let files = exp.visible_entries();
+        assert!(files.iter().any(|f| f.name == "Claude.lnk"));
+        assert!(files.iter().any(|f| f.name == "Antigravity.lnk"));
+        assert!(files.iter().any(|f| f.name == "Internet Explorer.lnk"));
+
+        // Start Screen search resolves modern and classic apps.
+        assert!(exp.search_start_apps("claude", 5).iter().any(|a| a.id == "claude"));
+        assert!(exp
+            .search_start_apps("antigravity", 5)
+            .iter()
+            .any(|a| a.id == "antigravity"));
+        assert!(exp.search_start_apps("doom", 5).iter().any(|a| a.id == "doom"));
     }
 }

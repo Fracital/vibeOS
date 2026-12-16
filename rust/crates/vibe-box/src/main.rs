@@ -331,18 +331,18 @@ pub fn send_key_chord(e: &mut dyn Engine, spec: &str) -> Result<(), String> {
 		eng.run_until(Instant::now() + Duration::from_millis(ms));
 	};
 	for &(m_sc, m_ext) in &mods {
-		emit(e, m_sc, m_ext, 20);
+		emit(e, m_sc, m_ext, 30);
 	}
 	if implicit_shift {
-		emit(e, 0x2A, false, 20);
+		emit(e, 0x2A, false, 30);
 	}
-	emit(e, sc, ext, 25);
-	emit(e, sc | 0x80, ext, 20);
+	emit(e, sc, ext, 120);
+	emit(e, sc | 0x80, ext, 30);
 	if implicit_shift {
-		emit(e, 0xAA, false, 20);
+		emit(e, 0xAA, false, 30);
 	}
 	for &(m_sc, m_ext) in mods.iter().rev() {
-		emit(e, m_sc | 0x80, m_ext, 20);
+		emit(e, m_sc | 0x80, m_ext, 30);
 	}
 	Ok(())
 }

@@ -1679,12 +1679,477 @@ impl LegacyCursorSuppressor {
 	}
 }
 
+/// Protected-mode Win16 `hCursor` offsets relative to `ptCursor` (Win 3.1, Win 98 SE, Win ME).
+pub const WIN16_CURSOR_OFFSETS: &[isize] = &[63069, 3912, 12104];
+
+/// Real-mode Win16 `hCursor` offsets relative to `ptCursor` (Win 3.0, Win 1.01, Win 2.03).
+pub const WIN16_REAL_MODE_CURSOR_OFFSETS: &[isize] = &[13687, 49611, 36945];
+
+/// Decoded Win16 monochrome `CURSORSHAPE` bitmap for host cursor rendering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Win16CursorImage {
+	pub handle: u16,
+	pub width: u16,
+	pub height: u16,
+	pub hot_x: u16,
+	pub hot_y: u16,
+	/// Straight RGBA, alpha 0 where transparent; inverted pixels are black.
+	pub rgba: Vec<u8>,
+	/// 1 where the cursor inverts the screen.
+	pub inverts: Vec<u8>,
+}
+
+/// Result of reading the active Win16 `CURSORSHAPE` from guest RAM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Win16CursorReadResult {
+	pub handle: u16,
+	pub shape_pa: usize,
+	pub image: Win16CursorImage,
+}
+
+#[derive(Clone, Debug)]
+struct SavedWin16Shape {
+	header: [u8; 12],
+	original: Vec<u8>,
+	image: Win16CursorImage,
+}
+
+#[derive(Clone, Debug)]
+struct RealModeDisplayCursor {
+	pa: usize,
+	mask_len: usize,
+	original: Vec<u8>,
+}
+
+#[inline]
+fn win16_rd16(ram: &[u8], pa: usize) -> u16 {
+	u16::from_le_bytes([ram[pa], ram[pa + 1]])
+}
+
+/// Validates a Win16 `CURSORSHAPE` header and mask bounds at physical address `p`.
+pub fn win16_valid_shape_at(ram: &[u8], p: usize) -> bool {
+	if p + 12 > ram.len() {
+		return false;
+	}
+	let hx = win16_rd16(ram, p);
+	let hy = win16_rd16(ram, p + 2);
+	let cx = win16_rd16(ram, p + 4);
+	let cy = win16_rd16(ram, p + 6);
+	let wb = win16_rd16(ram, p + 8);
+	if cx < 8 || cx > 64 || cy < 8 || cy > 64 || hx >= cx || hy >= cy {
+		return false;
+	}
+	// Windows 3.0+ stores Planes=1, BitsPixel=1 at +10..+11; Windows 1.x/2.x stores csColor=0x0000.
+	let planes_ok = (ram[p + 10] == 1 && ram[p + 11] == 1) || (ram[p + 10] == 0 && ram[p + 11] == 0);
+	let min_wb = cx / 8;
+	if wb < min_wb || wb > min_wb + 2 || !planes_ok {
+		return false;
+	}
+	p + 12 + (wb as usize) * (cy as usize) * 2 <= ram.len()
+}
+
+/// Decodes a Win16 monochrome `CURSORSHAPE` at physical address `p` into straight RGBA + invert mask.
+pub fn decode_win16_cursor_shape(ram: &[u8], p: usize, handle: u16) -> Win16CursorImage {
+	let hot_x = win16_rd16(ram, p);
+	let hot_y = win16_rd16(ram, p + 2);
+	let width = win16_rd16(ram, p + 4);
+	let height = win16_rd16(ram, p + 6);
+	let wb = win16_rd16(ram, p + 8) as usize;
+	let and_at = p + 12;
+	let xor_at = and_at + wb * (height as usize);
+	let w = width as usize;
+	let h = height as usize;
+	let mut rgba = vec![0u8; w * h * 4];
+	let mut inverts = vec![0u8; w * h];
+	for y in 0..h {
+		for x in 0..w {
+			let bit = 7 - (x & 7);
+			let and = (ram[and_at + y * wb + (x >> 3)] >> bit) & 1;
+			let xor = (ram[xor_at + y * wb + (x >> 3)] >> bit) & 1;
+			if and != 0 && xor == 0 {
+				continue;
+			}
+			if and != 0 && xor != 0 {
+				inverts[y * w + x] = 1;
+			}
+			let d = (y * w + x) * 4;
+			let c = if and == 0 && xor != 0 { 255u8 } else { 0u8 };
+			rgba[d] = c;
+			rgba[d + 1] = c;
+			rgba[d + 2] = c;
+			rgba[d + 3] = 255;
+		}
+	}
+	Win16CursorImage {
+		handle,
+		width,
+		height,
+		hot_x,
+		hot_y,
+		rgba,
+		inverts,
+	}
+}
+
+/// Returns true when the Win16 `CURSORSHAPE` at `shape_pa` has all-0xFF AND mask and all-0x00 XOR mask.
+pub fn is_win16_cursor_shape_blanked(ram: &[u8], shape_pa: usize) -> bool {
+	if !win16_valid_shape_at(ram, shape_pa) {
+		return false;
+	}
+	let cy = win16_rd16(ram, shape_pa + 6) as usize;
+	let wb = win16_rd16(ram, shape_pa + 8) as usize;
+	let mask_len = wb * cy;
+	let and_at = shape_pa + 12;
+	let xor_at = and_at + mask_len;
+	ram[and_at..xor_at].iter().all(|&b| b == 0xFF) && ram[xor_at..xor_at + mask_len].iter().all(|&b| b == 0x00)
+}
+
+/// Blanks a Win16 `CURSORSHAPE` in guest RAM (AND=0xFF, XOR=0x00) and returns the original AND+XOR bytes.
+pub fn blank_win16_cursor_shape(ram: &mut [u8], shape_pa: usize) -> Option<Vec<u8>> {
+	if !win16_valid_shape_at(ram, shape_pa) {
+		return None;
+	}
+	let cy = win16_rd16(ram, shape_pa + 6) as usize;
+	let wb = win16_rd16(ram, shape_pa + 8) as usize;
+	let mask_len = wb * cy;
+	let and_at = shape_pa + 12;
+	let xor_at = and_at + mask_len;
+	let original = ram[and_at..xor_at + mask_len].to_vec();
+	ram[and_at..xor_at].fill(0xFF);
+	ram[xor_at..xor_at + mask_len].fill(0x00);
+	Some(original)
+}
+
+fn win16_header_matches(ram: &[u8], shape_pa: usize, header: &[u8; 12]) -> bool {
+	shape_pa + 12 <= ram.len() && &ram[shape_pa..shape_pa + 12] == header
+}
+
+/// Builds DISPLAY.DRV's `(wb + 1)`-byte/row shifted AND+XOR mask for a real-mode Win 1.x/2.x cursor.
+pub fn build_display_drv_shifted_mask(original: &[u8], cy: usize, wb: usize, shift: usize) -> Vec<u8> {
+	let stride = wb + 1;
+	let mask_len = cy * stride;
+	let mut out = vec![0u8; mask_len * 2];
+	let src_mask_len = cy * wb;
+	let s = shift & 7;
+	let inv_s = 8 - s;
+	let lead_and = if s == 0 { 0u8 } else { ((0xFFu16 << inv_s) & 0xFF) as u8 };
+	let tail_and = if s == 0 { 0xFFu8 } else { ((1u16 << inv_s) - 1) as u8 };
+	for y in 0..cy {
+		let src_and = y * wb;
+		let dst_and = y * stride;
+		let src_xor = src_mask_len + src_and;
+		let dst_xor = mask_len + dst_and;
+		let mut prev_and = 0xFFu8;
+		let mut prev_xor = 0x00u8;
+		for i in 0..wb {
+			let a = original[src_and + i];
+			let x = original[src_xor + i];
+			if s == 0 {
+				out[dst_and + i] = a;
+				out[dst_xor + i] = x;
+			} else {
+				let hi_a = if i == 0 { lead_and } else { prev_and.wrapping_shl(inv_s as u32) };
+				let hi_x = if i == 0 { 0 } else { prev_xor.wrapping_shl(inv_s as u32) };
+				out[dst_and + i] = hi_a | (a >> s);
+				out[dst_xor + i] = hi_x | (x >> s);
+			}
+			prev_and = a;
+			prev_xor = x;
+		}
+		out[dst_and + wb] = if s == 0 { 0xFF } else { prev_and.wrapping_shl(inv_s as u32) | tail_and };
+		out[dst_xor + wb] = if s == 0 { 0x00 } else { prev_xor.wrapping_shl(inv_s as u32) };
+	}
+	out
+}
+
+fn find_real_mode_display_cursor(ram: &[u8], original: &[u8], cy: usize, wb: usize, shifts: &[usize]) -> Option<usize> {
+	let stride = wb + 1;
+	let total_len = cy * stride * 2;
+	let max_end = ram.len().min(0xA0000);
+	if max_end < total_len || max_end - total_len <= 0x500 {
+		return None;
+	}
+	let end = max_end - total_len;
+	for &shift in shifts {
+		let expected = build_display_drv_shifted_mask(original, cy, wb, shift);
+		let b0 = expected[0];
+		let b1 = expected[1];
+		let b_stride = expected[stride];
+		let b_xor0 = expected[cy * stride];
+		for p in 0x500..=end {
+			if ram[p] != b0 || ram[p + 1] != b1 || ram[p + stride] != b_stride || ram[p + cy * stride] != b_xor0 {
+				continue;
+			}
+			if ram[p..p + total_len] == expected[..] {
+				return Some(p);
+			}
+		}
+	}
+	None
+}
+
+/// Real-mode Win16 (Windows 1.01 / 2.03 / 3.0) guest software cursor blanking and restore engine,
+/// matching `Win16GuestCursorState` in `src/dos/guestCursorState.ts`.
+#[derive(Default)]
+pub struct Win16GuestCursorState {
+	offset: Option<isize>,
+	handle_table: Option<usize>,
+	cursor_block_handle: Option<u16>,
+	in_block_offset: Option<usize>,
+	saved_shapes: HashMap<usize, SavedWin16Shape>,
+	cached_images: HashMap<(u16, usize), Win16CursorImage>,
+	real_mode_display_cursor: Option<RealModeDisplayCursor>,
+}
+
+impl Win16GuestCursorState {
+	pub fn reset(&mut self) {
+		self.offset = None;
+		self.handle_table = None;
+		self.cursor_block_handle = None;
+		self.in_block_offset = None;
+		self.saved_shapes.clear();
+		self.cached_images.clear();
+		self.real_mode_display_cursor = None;
+	}
+
+	pub fn is_blanked(&self) -> bool {
+		!self.saved_shapes.is_empty() || self.real_mode_display_cursor.is_some()
+	}
+
+	/// Restores all blanked Win16 `CURSORSHAPE` AND/XOR masks and the real-mode DISPLAY.DRV
+	/// shifted cursor copy in guest RAM (used when Pointer Lock disables the host DOM cursor).
+	pub fn restore_win16_cursors(&mut self, ram: &mut [u8]) -> usize {
+		let mut restored = 0;
+		for (shape_pa, saved) in self.saved_shapes.drain() {
+			let end = shape_pa + 12 + saved.original.len();
+			if end <= ram.len() && win16_header_matches(ram, shape_pa, &saved.header) {
+				ram[shape_pa + 12..end].copy_from_slice(&saved.original);
+				restored += 1;
+			}
+		}
+		if let Some(disp) = self.real_mode_display_cursor.take() {
+			let end = disp.pa + disp.original.len();
+			if end <= ram.len() {
+				ram[disp.pa..end].copy_from_slice(&disp.original);
+			}
+		}
+		restored
+	}
+
+	fn blank_real_mode_display_buffer(&mut self, ram: &mut [u8], pt_cursor_pa: usize, shape_pa: usize, original: &[u8]) {
+		let cy = win16_rd16(ram, shape_pa + 6) as usize;
+		let wb = win16_rd16(ram, shape_pa + 8) as usize;
+		let stride = wb + 1;
+		let mask_len = cy * stride;
+		if let Some(disp) = &self.real_mode_display_cursor {
+			let end = disp.pa + disp.mask_len * 2;
+			if end <= ram.len() {
+				ram[disp.pa..disp.pa + disp.mask_len].fill(0xFF);
+				ram[disp.pa + disp.mask_len..end].fill(0x00);
+			}
+			return;
+		}
+		let hot_x = win16_rd16(ram, shape_pa) as usize;
+		let cur_x = if pt_cursor_pa + 2 <= ram.len() { win16_rd16(ram, pt_cursor_pa) as usize } else { 0 };
+		let shift = cur_x.wrapping_sub(hot_x) & 7;
+		let mut shifts = [0usize; 8];
+		shifts[0] = shift;
+		let mut idx = 1;
+		for s in 0..8 {
+			if s != shift {
+				shifts[idx] = s;
+				idx += 1;
+			}
+		}
+		if let Some(pa) = find_real_mode_display_cursor(ram, original, cy, wb, &shifts) {
+			let total_len = mask_len * 2;
+			self.real_mode_display_cursor = Some(RealModeDisplayCursor {
+				pa,
+				mask_len,
+				original: ram[pa..pa + total_len].to_vec(),
+			});
+			ram[pa..pa + mask_len].fill(0xFF);
+			ram[pa + mask_len..pa + total_len].fill(0x00);
+		}
+	}
+
+	fn real_mode_relocated_pa(&self, ram: &[u8]) -> Option<usize> {
+		let handle = self.cursor_block_handle? as usize;
+		let in_block = self.in_block_offset?;
+		let ht = self.handle_table?;
+		let limit = ram.len().min(0x110000).checked_sub(2)?;
+		if ht + handle > limit {
+			return None;
+		}
+		let seg = win16_rd16(ram, ht + handle) as usize;
+		if seg < 2 || seg * 16 > limit || win16_rd16(ram, (seg - 1) * 16 + 10) as usize != handle {
+			return None;
+		}
+		let pa = seg * 16 + in_block;
+		(pa + 2 <= ram.len()).then_some(pa)
+	}
+
+	fn cache_real_mode_cursor_block(&mut self, ram: &[u8], pa: usize) {
+		let Some(ht) = self.handle_table else {
+			return;
+		};
+		if pa < 16 {
+			return;
+		}
+		let Some(limit) = ram.len().min(0x110000).checked_sub(2) else {
+			return;
+		};
+		let start_arena = (pa & !15) - 16;
+		let min_arena = pa.saturating_sub(0x10000);
+		let mut arena_pa = start_arena;
+		loop {
+			let h = win16_rd16(ram, arena_pa + 10);
+			if h != 0 && h != 0xFFFF && ht + (h as usize) <= limit {
+				let block_seg = (arena_pa >> 4) + 1;
+				if win16_rd16(ram, ht + (h as usize)) as usize == block_seg {
+					let size_para = win16_rd16(ram, arena_pa + 3) as usize;
+					let next_seg = win16_rd16(ram, arena_pa + 8) as usize;
+					if size_para > 0 && next_seg > 0 && (arena_pa >> 4) + 1 + size_para == next_seg && pa >= next_seg * 16 {
+						break;
+					}
+					self.cursor_block_handle = Some(h);
+					self.in_block_offset = Some(pa - block_seg * 16);
+					return;
+				}
+			}
+			if arena_pa < min_arena + 16 {
+				break;
+			}
+			arena_pa -= 16;
+		}
+	}
+
+	fn real_mode_shape_lookup(&mut self, ram: &[u8], value: u16) -> Option<usize> {
+		if value == 0 || value == 0xFFFF {
+			return None;
+		}
+		let direct = (value as usize) * 16;
+		if win16_valid_shape_at(ram, direct) {
+			return Some(direct);
+		}
+		let limit = ram.len().min(0x110000).checked_sub(2)?;
+		let val = value as usize;
+		let seg_for = |base: usize| -> Option<usize> {
+			if base + val > limit {
+				return None;
+			}
+			let seg = win16_rd16(ram, base + val) as usize;
+			if seg < 2 || seg * 16 > limit || win16_rd16(ram, (seg - 1) * 16 + 10) as usize != val {
+				return None;
+			}
+			win16_valid_shape_at(ram, seg * 16).then_some(seg)
+		};
+		if let Some(ht) = self.handle_table {
+			if let Some(seg) = seg_for(ht) {
+				return Some(seg * 16);
+			}
+		}
+		let mut base = 0usize;
+		while base + val <= limit {
+			if let Some(seg) = seg_for(base) {
+				self.handle_table = Some(base);
+				return Some(seg * 16);
+			}
+			base += 16;
+		}
+		None
+	}
+
+	fn real_mode_shape(&mut self, ram: &[u8], value: u16) -> Option<usize> {
+		if let Some(shape_pa) = self.real_mode_shape_lookup(ram, value) {
+			return Some(shape_pa);
+		}
+		let reloc_pa = self.real_mode_relocated_pa(ram)?;
+		let reloc_val = win16_rd16(ram, reloc_pa);
+		self.real_mode_shape_lookup(ram, reloc_val)
+	}
+
+	fn try_real_mode_at(&mut self, ram: &[u8], pt_cursor_pa: usize, off: isize) -> Option<(u16, usize)> {
+		if let Some(reloc_pa) = self.real_mode_relocated_pa(ram) {
+			let handle = win16_rd16(ram, reloc_pa);
+			if let Some(shape_pa) = self.real_mode_shape_lookup(ram, handle) {
+				return Some((handle, shape_pa));
+			}
+		}
+		let pa = pt_cursor_pa.checked_add_signed(off)?;
+		if pa + 2 > ram.len() {
+			return None;
+		}
+		let handle = win16_rd16(ram, pa);
+		let shape_pa = self.real_mode_shape(ram, handle)?;
+		if self.cursor_block_handle.is_none() {
+			self.cache_real_mode_cursor_block(ram, pa);
+		}
+		Some((handle, shape_pa))
+	}
+
+	/// Reads the active real-mode Win16 `CURSORSHAPE`, decodes and caches its real AND/XOR image,
+	/// and when `blank_in_ram` is true blanks both the `CURSORSHAPE` and `DISPLAY.DRV`'s live
+	/// shifted cursor copy in guest RAM.
+	pub fn read_real_mode(&mut self, ram: &mut [u8], pt_cursor_pa: usize, blank_in_ram: bool) -> Option<Win16CursorReadResult> {
+		let mut found = None;
+		if let Some(off) = self.offset {
+			found = self.try_real_mode_at(ram, pt_cursor_pa, off);
+		}
+		if found.is_none() {
+			for &off in WIN16_REAL_MODE_CURSOR_OFFSETS {
+				if let Some(hit) = self.try_real_mode_at(ram, pt_cursor_pa, off) {
+					self.offset = Some(off);
+					found = Some(hit);
+					break;
+				}
+			}
+		}
+		let (handle, shape_pa) = found?;
+		let cache_key = (handle, shape_pa);
+		if let Some(saved) = self.saved_shapes.get(&shape_pa) {
+			if win16_header_matches(ram, shape_pa, &saved.header) && is_win16_cursor_shape_blanked(ram, shape_pa) {
+				let image = self.cached_images.entry(cache_key).or_insert_with(|| {
+					let mut img = saved.image.clone();
+					img.handle = handle;
+					img
+				});
+				return Some(Win16CursorReadResult {
+					handle,
+					shape_pa,
+					image: image.clone(),
+				});
+			}
+		}
+
+		let image = decode_win16_cursor_shape(ram, shape_pa, handle);
+		self.cached_images.insert(cache_key, image.clone());
+		if blank_in_ram {
+			if let Some(original) = blank_win16_cursor_shape(ram, shape_pa) {
+				let mut header = [0u8; 12];
+				header.copy_from_slice(&ram[shape_pa..shape_pa + 12]);
+				self.saved_shapes.insert(
+					shape_pa,
+					SavedWin16Shape {
+						header,
+						original: original.clone(),
+						image: image.clone(),
+					},
+				);
+				self.blank_real_mode_display_buffer(ram, pt_cursor_pa, shape_pa, &original);
+			}
+		}
+		Some(Win16CursorReadResult { handle, shape_pa, image })
+	}
+}
+
 /// Unified Rust Mouse & Cursor Suppression Engine owned by `Machine`.
 #[derive(Default)]
 pub struct MouseEngine {
 	pub router: MouseRouter,
 	pub modern_cursor: ModernCursorSuppressor,
 	pub legacy_cursor: LegacyCursorSuppressor,
+	pub win16_cursor: Win16GuestCursorState,
 	last_modern_shape: Option<ModernCursorShape>,
 }
 
@@ -1693,6 +2158,7 @@ impl MouseEngine {
 		self.router.reset();
 		self.modern_cursor.reset();
 		self.legacy_cursor.reset();
+		self.win16_cursor.reset();
 		self.last_modern_shape = None;
 	}
 
@@ -1701,7 +2167,7 @@ impl MouseEngine {
 	}
 
 	/// Toggles host DOM cursor ownership and immediately propagates suppression/restore to SVGA
-	/// and any already-blanked modern/legacy guest cursor state.
+	/// and any already-blanked modern/legacy/Win16 guest cursor state.
 	pub fn set_host_dom_cursor_active(&mut self, active: bool, svga: &mut Svga, ram: &mut [u8], root: Option<&Root>) {
 		self.router.host_dom_cursor_active = active;
 		svga.set_host_dom_cursor_active(active);
@@ -1709,6 +2175,19 @@ impl MouseEngine {
 			self.modern_cursor.sync_suppression(ram, active);
 		}
 		self.legacy_cursor.sync(ram, root, active);
+		if !active {
+			self.win16_cursor.restore_win16_cursors(ram);
+		}
+	}
+
+	/// Polls real-mode Win16 cursor blanking/restoration (Windows 1.01 / 2.03 / 3.0) according to
+	/// `host_dom_cursor_active`.
+	pub fn poll_win16_real_mode_cursor(&mut self, ram: &mut [u8], pt_cursor_pa: usize) -> Option<Win16CursorReadResult> {
+		let active = self.router.host_dom_cursor_active;
+		if !active {
+			self.win16_cursor.restore_win16_cursors(ram);
+		}
+		self.win16_cursor.read_real_mode(ram, pt_cursor_pa, active)
 	}
 
 	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy queue hiding).
@@ -1718,11 +2197,7 @@ impl MouseEngine {
 		let is_legacy_era = root.is_some_and(|r| {
 			matches!(
 				r.era,
-				crate::guest_windows::Era::Win16
-					| crate::guest_windows::Era::Win9x
-					| crate::guest_windows::Era::Nt4
-					| crate::guest_windows::Era::Nt50
-					| crate::guest_windows::Era::Nt51
+				crate::guest_windows::Era::Win16 | crate::guest_windows::Era::Win9x
 			)
 		});
 		let shape = if is_legacy_era {
@@ -2733,5 +3208,112 @@ mod tests {
 		// PS/2 AUX doorbell packets were queued for IRQ12 (3 packets * 3 bytes = 9 bytes).
 		assert_eq!(chip.kbd_queue_len().1, 9);
 		assert_ne!(chip.pic[1].irr & 0x10, 0, "IRQ12 must be raised for VMMouse doorbell");
+	}
+
+	fn write_win16_shape(ram: &mut [u8], pa: usize, hot_x: u16, hot_y: u16, cx: u16, cy: u16, wb: u16, planes: u8, bpp: u8, and_bytes: &[u8], xor_bytes: &[u8]) {
+		ram[pa..pa + 2].copy_from_slice(&hot_x.to_le_bytes());
+		ram[pa + 2..pa + 4].copy_from_slice(&hot_y.to_le_bytes());
+		ram[pa + 4..pa + 6].copy_from_slice(&cx.to_le_bytes());
+		ram[pa + 6..pa + 8].copy_from_slice(&cy.to_le_bytes());
+		ram[pa + 8..pa + 10].copy_from_slice(&wb.to_le_bytes());
+		ram[pa + 10] = planes;
+		ram[pa + 11] = bpp;
+		let mask_len = (wb as usize) * (cy as usize);
+		ram[pa + 12..pa + 12 + mask_len].copy_from_slice(and_bytes);
+		ram[pa + 12 + mask_len..pa + 12 + mask_len * 2].copy_from_slice(xor_bytes);
+	}
+
+	#[test]
+	fn win16_real_mode_direct_segment_blank_and_restore() {
+		let mut ram = vec![0u8; 0x100000];
+		let pt_cursor_pa: usize = 0x12000;
+		// Place cursor X = 19, Y = 40 at ptCursor
+		ram[pt_cursor_pa..pt_cursor_pa + 2].copy_from_slice(&19u16.to_le_bytes());
+		ram[pt_cursor_pa + 2..pt_cursor_pa + 4].copy_from_slice(&40u16.to_le_bytes());
+
+		// Windows 1.01 offset 49611 holds segment 0x3000 -> PA 0x30000
+		let h_cursor_pa = pt_cursor_pa + 49611;
+		let shape_seg: u16 = 0x3000;
+		let shape_pa = (shape_seg as usize) * 16;
+		ram[h_cursor_pa..h_cursor_pa + 2].copy_from_slice(&shape_seg.to_le_bytes());
+
+		// 16x16 Win1.01 cursor (planes=0, bpp=0, wb=2) with a visible arrow pixel at (0,0)
+		let mut and_mask = vec![0xFFu8; 32];
+		let mut xor_mask = vec![0x00u8; 32];
+		and_mask[0] = 0x7F; // pixel (0,0) opaque black
+		and_mask[2] = 0x3F;
+		xor_mask[2] = 0x40; // pixel (1,1) opaque white
+		write_win16_shape(&mut ram, shape_pa, 1, 0, 16, 16, 2, 0, 0, &and_mask, &xor_mask);
+
+		let mut orig = Vec::with_capacity(64);
+		orig.extend_from_slice(&and_mask);
+		orig.extend_from_slice(&xor_mask);
+
+		// Place DISPLAY.DRV live shifted cursor copy at 0x08000 with shift = (19 - 1) & 7 = 2
+		let disp_pa = 0x08000usize;
+		let shifted = build_display_drv_shifted_mask(&orig, 16, 2, 2);
+		ram[disp_pa..disp_pa + shifted.len()].copy_from_slice(&shifted);
+
+		let mut engine = MouseEngine::default();
+		let mut svga = Svga::new(4 * 1024 * 1024);
+
+		// First poll decodes real image and blanks both CURSORSHAPE and DISPLAY.DRV buffer.
+		let res1 = engine.poll_win16_real_mode_cursor(&mut ram, pt_cursor_pa).expect("should find Win16 cursor");
+		assert_eq!(res1.handle, shape_seg);
+		assert_eq!(res1.shape_pa, shape_pa);
+		assert_eq!(res1.image.width, 16);
+		assert_eq!(res1.image.height, 16);
+		assert_eq!(res1.image.rgba[3], 255, "pixel (0,0) should be opaque");
+		assert!(is_win16_cursor_shape_blanked(&ram, shape_pa));
+		assert!(engine.win16_cursor.is_blanked());
+		// DISPLAY.DRV buffer must also be blanked (AND=0xFF, XOR=0x00)
+		let disp_mask_len = 16 * 3;
+		assert!(ram[disp_pa..disp_pa + disp_mask_len].iter().all(|&b| b == 0xFF));
+		assert!(ram[disp_pa + disp_mask_len..disp_pa + disp_mask_len * 2].iter().all(|&b| b == 0x00));
+
+		// Second poll returns the cached real image without re-decoding the blanked mask.
+		let res2 = engine.poll_win16_real_mode_cursor(&mut ram, pt_cursor_pa).expect("cached Win16 cursor");
+		assert_eq!(res2.image, res1.image);
+
+		// Entering Pointer Lock (host_dom_cursor_active = false) restores both CURSORSHAPE and DISPLAY.DRV.
+		engine.set_host_dom_cursor_active(false, &mut svga, &mut ram, None);
+		assert!(!engine.win16_cursor.is_blanked());
+		assert_eq!(&ram[shape_pa + 12..shape_pa + 12 + 32], &and_mask[..]);
+		assert_eq!(&ram[shape_pa + 12 + 32..shape_pa + 12 + 64], &xor_mask[..]);
+		assert_eq!(&ram[disp_pa..disp_pa + shifted.len()], &shifted[..]);
+	}
+
+	#[test]
+	fn win16_real_mode_kernel_handle_table_lookup() {
+		let mut ram = vec![0u8; 0x100000];
+		let pt_cursor_pa: usize = 0x10000;
+		// Windows 3.0 offset 13687 holds a moveable KERNEL handle 0x0024
+		let handle: u16 = 0x0024;
+		ram[pt_cursor_pa + 13687..pt_cursor_pa + 13687 + 2].copy_from_slice(&handle.to_le_bytes());
+
+		// KERNEL handle table at paragraph 0x04000: word at 0x04000 + 0x24 = segment 0x2500
+		let ht_pa: usize = 0x04000;
+		let block_seg: u16 = 0x2500;
+		ram[ht_pa + (handle as usize)..ht_pa + (handle as usize) + 2].copy_from_slice(&block_seg.to_le_bytes());
+		// Arena header at (block_seg - 1) * 16 has back-pointer to handle at +10
+		let arena_pa = ((block_seg as usize) - 1) * 16;
+		ram[arena_pa + 10..arena_pa + 12].copy_from_slice(&handle.to_le_bytes());
+
+		// CURSORSHAPE at block_seg * 16 (Win 3.0 Planes=1, BitsPixel=1)
+		let shape_pa = (block_seg as usize) * 16;
+		let mut and_mask = vec![0xFFu8; 64];
+		let xor_mask = vec![0x00u8; 64];
+		and_mask[0] = 0x00;
+		write_win16_shape(&mut ram, shape_pa, 0, 0, 16, 32, 2, 1, 1, &and_mask, &xor_mask);
+
+		let mut state = Win16GuestCursorState::default();
+		let res = state.read_real_mode(&mut ram, pt_cursor_pa, true).expect("should resolve handle table");
+		assert_eq!(res.handle, handle);
+		assert_eq!(res.shape_pa, shape_pa);
+		assert!(is_win16_cursor_shape_blanked(&ram, shape_pa));
+
+		let restored = state.restore_win16_cursors(&mut ram);
+		assert_eq!(restored, 1);
+		assert_eq!(&ram[shape_pa + 12..shape_pa + 12 + 64], &and_mask[..]);
 	}
 }

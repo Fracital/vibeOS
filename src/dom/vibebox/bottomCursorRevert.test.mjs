@@ -155,4 +155,45 @@ test('vibeDosHost.ts preserves guest cursor on bottom edge moves and transient n
 	);
 	assert.match(src, /this\.canvas\.style\.setProperty\('cursor', cursor, 'important'\)/);
 	assert.match(src, /this\.container\.style\.setProperty\('cursor', cursor, 'important'\)/);
+	assert.match(
+		src,
+		/live && this\.hostDomCursorActive && \(over \|\| this\.mouseIntegration\) && picked && !locked/
+	);
+	assert.match(
+		src,
+		/this\.container\.addEventListener\('pointermove',[\s\S]*?this\.pointerInsideContainer = true;/
+	);
+});
+
+test('vibebox.css does not clobber .vibebox-screen cursor and hides keybar pointer events when hidden', () => {
+	const css = fs.readFileSync(path.join(root, 'src/dom/vibebox/vibebox.css'), 'utf8');
+	assert.match(css, /\.vibebox-viewport \*:not\(canvas\.vibebox-canvas\):not\(\.vibebox-screen\),/);
+	assert.match(
+		css,
+		/\.vibebox-keybar\[hidden\],\s*\.vibebox-keybar\[hidden\] \* \{[\s\S]*?display:\s*none !important;[\s\S]*?pointer-events:\s*none !important;/
+	);
+});
+
+test('runtime.ts mirrors guest cursor with !important onto screen, viewport, and centralWrap and filters 720x400 resize status', () => {
+	const src = fs.readFileSync(path.join(root, 'src/dom/vibebox/runtime.ts'), 'utf8');
+	assert.match(src, /el\.style\.setProperty\('cursor', cur, 'important'\)/);
+	assert.match(src, /setImportantCursor\(screenEl, cur\);/);
+	assert.match(src, /setImportantCursor\(viewport, cur\);/);
+	assert.match(src, /setImportantCursor\(centralWrap, cur\);/);
+	assert.match(
+		src,
+		/export function shouldReportGuestDisplayResize\([\s\S]*?if \(!native\.isGraphical\) return false;[\s\S]*?if \(native\.width === 720 && native\.height === 400\) return false;/
+	);
+	assert.match(src, /if \(pendingGuestResize && shouldReportGuestDisplayResize\(native, pendingGuestResize\)\)/);
+	assert.match(src, /if \(shouldReportGuestDisplayResize\(cur, req\)\)/);
+});
+
+test('nativeSession.ts mirrors guest cursor with !important across canvas, screen, viewport, and central containers', () => {
+	const src = fs.readFileSync(path.join(root, 'rust/crates/vibe-box/ui-js/shims/nativeSession.ts'), 'utf8');
+	assert.match(src, /el\.style\.setProperty\('cursor', value, 'important'\)/);
+	assert.match(src, /anchor\.closest<HTMLElement>\('\.vibebox-screen'\)/);
+	assert.match(src, /anchor\.closest<HTMLElement>\('\.vibebox-viewport'\)/);
+	assert.match(src, /anchor\.closest<HTMLElement>\('\.vibebox-runtime-central'\)/);
+	assert.match(src, /container\.addEventListener\('mousemove', onContainerMove\)/);
+	assert.match(src, /viewport\?\.addEventListener\('mousemove', onContainerMove\)/);
 });

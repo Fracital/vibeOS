@@ -3293,7 +3293,10 @@ class VibeDosHostApp {
 			: this.mouseIntegration && (this.pointerInsideVideo || this.pointerInsideContainer);
 		const allowGuestHide = locked || this.guestRawCapture;
 		const picked = allowGuestHide && this.guestCursorHidden && this.guestSystemCursor ? null : this.pickCursorBitmap();
-		const cssCandidate = live && this.hostDomCursorActive && over && picked && !locked ? this.cssCursorFor(picked.bitmap) : null;
+		const cssCandidate =
+			live && this.hostDomCursorActive && (over || this.mouseIntegration) && picked && !locked
+				? this.cssCursorFor(picked.bitmap)
+				: null;
 		const policy = computeVibeDosCanvasCursorPolicy({
 			live,
 			over,
@@ -3807,6 +3810,13 @@ class VibeDosHostApp {
 			{ passive: false }
 		);
 		this.container.addEventListener('pointerenter', () => {
+			if (!this.pointerInsideContainer) {
+				this.pointerInsideContainer = true;
+				this.updateCanvasCursor();
+			}
+		});
+		this.container.addEventListener('pointermove', (event: PointerEvent) => {
+			if (event.target === this.canvas) return;
 			if (!this.pointerInsideContainer) {
 				this.pointerInsideContainer = true;
 				this.updateCanvasCursor();

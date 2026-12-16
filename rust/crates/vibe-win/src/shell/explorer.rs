@@ -302,7 +302,7 @@ fn build_start_menu_tree(
                 ShellItem::pinned_app("app.notepad", "Notepad", "accessories-text-editor", "notepad.exe"),
             ],
             vec![
-                ShellItem::app_with_args("sys.mydocs", "My Documents", "folder-documents", "explorer.exe", r"C:\Documents and Settings\User\My Documents"),
+                ShellItem::app_with_args("sys.mydocs", "My Documents", "folder-documents", "explorer.exe", r"C:\Documents and Settings\Darcy Reed\My Documents"),
                 ShellItem::app_with_args("sys.mycomputer", "My Computer", "computer", "explorer.exe", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
                 ShellItem::app("sys.control", "Control Panel", "preferences-system", "control.exe"),
                 ShellItem::app_with_args("sys.printers", "Printers and Faxes", "printer", "control.exe", "printers"),
@@ -324,7 +324,7 @@ fn build_start_menu_tree(
                 ShellItem::pinned_app("app.calc", "Calculator", "accessories-calculator", "calc.exe"),
             ],
             vec![
-                ShellItem::app_with_args("sys.documents", "Documents", "folder-documents", "explorer.exe", r"C:\Users\User\Documents"),
+                ShellItem::app_with_args("sys.documents", "Documents", "folder-documents", "explorer.exe", r"C:\Users\Darcy Reed\Documents"),
                 ShellItem::app_with_args("sys.computer", "Computer", "computer", "explorer.exe", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
                 ShellItem::app("sys.control", "Control Panel", "preferences-system", "control.exe"),
                 ShellItem::app_with_args("sys.devices", "Devices and Printers", "printer", "control.exe", "printers"),
@@ -836,7 +836,7 @@ impl DesktopGrid {
                 },
                 icon: "folder-documents".to_string(),
                 target: "explorer.exe".to_string(),
-                args: r"C:\Users\User\Documents".to_string(),
+                args: r"C:\Users\Darcy Reed\Documents".to_string(),
                 col: 0,
                 row: 1,
             },

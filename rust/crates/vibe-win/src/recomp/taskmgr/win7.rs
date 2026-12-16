@@ -1435,7 +1435,7 @@ impl Win7TaskMgrRecomp {
                 Win7ProcessEntry {
                     pid: 1620,
                     image_name: "dwm.exe".to_string(),
-                    user_name: "User".to_string(),
+                    user_name: "Darcy Reed".to_string(),
                     cpu_percent: 1,
                     private_working_set_kb: 22_140,
                     description: "Desktop Window Manager".to_string(),
@@ -1443,7 +1443,7 @@ impl Win7TaskMgrRecomp {
                 Win7ProcessEntry {
                     pid: 1840,
                     image_name: "explorer.exe".to_string(),
-                    user_name: "User".to_string(),
+                    user_name: "Darcy Reed".to_string(),
                     cpu_percent: 1,
                     private_working_set_kb: 31_600,
                     description: "Windows Explorer".to_string(),
@@ -1451,7 +1451,7 @@ impl Win7TaskMgrRecomp {
                 Win7ProcessEntry {
                     pid: 2104,
                     image_name: "cmd.exe".to_string(),
-                    user_name: "User".to_string(),
+                    user_name: "Darcy Reed".to_string(),
                     cpu_percent: 0,
                     private_working_set_kb: 2_820,
                     description: "Windows Command Processor".to_string(),
@@ -1459,7 +1459,7 @@ impl Win7TaskMgrRecomp {
                 Win7ProcessEntry {
                     pid: 2480,
                     image_name: "notepad.exe".to_string(),
-                    user_name: "User".to_string(),
+                    user_name: "Darcy Reed".to_string(),
                     cpu_percent: 0,
                     private_working_set_kb: 4_120,
                     description: "Notepad".to_string(),
@@ -1467,7 +1467,7 @@ impl Win7TaskMgrRecomp {
                 Win7ProcessEntry {
                     pid: 2912,
                     image_name: "taskmgr.exe".to_string(),
-                    user_name: "User".to_string(),
+                    user_name: "Darcy Reed".to_string(),
                     cpu_percent: 1,
                     private_working_set_kb: 7_420,
                     description: "Windows Task Manager".to_string(),
@@ -1516,7 +1516,7 @@ impl Win7TaskMgrRecomp {
             }],
             users: vec![Win7UserSessionEntry {
                 session_id: 1,
-                user_name: "User".to_string(),
+                user_name: "Darcy Reed".to_string(),
                 status: "Active".to_string(),
                 client_name: "".to_string(),
                 session_name: "Console".to_string(),

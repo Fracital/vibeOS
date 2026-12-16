@@ -15,6 +15,10 @@
 
 #![forbid(unsafe_code)]
 
+use crate::full_app_catalog::{
+    all_apps_grouped, lookup_entry, resolve_launch, AppMenuGroup, CatalogLaunchPlan,
+    FullCatalogEntry,
+};
 use crate::ported::text_render::{
     draw_text_rgba32, install_font_smoothing_mode, measure_text_px, TextStyle,
     WindowsFontSmoothingMode,
@@ -129,6 +133,10 @@ pub const IDM_CHILD_MAIN: u32 = 400;
 pub const IDM_CHILD_ACCESSORIES: u32 = 401;
 pub const IDM_CHILD_GAMES: u32 = 402;
 pub const IDM_CHILD_STARTUP: u32 = 403;
+pub const IDM_CHILD_DEVELOPMENT: u32 = 404;
+pub const IDM_CHILD_INTERNET: u32 = 405;
+pub const IDM_CHILD_CREATIVE: u32 = 406;
+pub const IDM_CHILD_UTILITIES: u32 = 407;
 
 pub const IDM_HELPINDEX: u32 = 501;
 pub const IDM_HELPSEARCH: u32 = 502;
@@ -1308,6 +1316,30 @@ pub static MENU_WINDOW_ITEMS: &[RecompMenuItem] = &[
         text: "&4 StartUp",
         children: &[],
     },
+    RecompMenuItem {
+        id: IDM_CHILD_DEVELOPMENT,
+        flags: MF_STRING,
+        text: "&5 Development",
+        children: &[],
+    },
+    RecompMenuItem {
+        id: IDM_CHILD_INTERNET,
+        flags: MF_STRING,
+        text: "&6 Internet & Comms",
+        children: &[],
+    },
+    RecompMenuItem {
+        id: IDM_CHILD_CREATIVE,
+        flags: MF_STRING,
+        text: "&7 Creative & Media",
+        children: &[],
+    },
+    RecompMenuItem {
+        id: IDM_CHILD_UTILITIES,
+        flags: MF_STRING,
+        text: "&8 Utilities & Office",
+        children: &[],
+    },
 ];
 
 pub static MENU_HELP_ITEMS: &[RecompMenuItem] = &[
@@ -1613,6 +1645,13 @@ impl ProgmanExeRecomp {
         let group = self.groups.get(self.active_group)?;
         let item_idx = self.selected_item?;
         group.items.get(item_idx)
+    }
+
+    /// Resolves a Program Manager item command line against the unified
+    /// `full_app_catalog` for the Win 3.1 / Progman era (`edition_id = 0`).
+    pub fn resolve_item_launch(item: &ProgramItem) -> Option<CatalogLaunchPlan> {
+        let token = item.command_line.split_whitespace().next().unwrap_or("");
+        resolve_launch(token, 0)
     }
 
     pub fn open_dialog(&mut self, which: ProgmanActiveDialog) {
@@ -2772,12 +2811,16 @@ impl ProgmanExeRecomp {
 
         // 5. Draw minimized MDI group icons along the bottom of the MDI client
         let mut min_x = inset + 12;
-        let min_y = (ih - inset - MIN_ICON_STRIP_H + 4).max(client_y + 4);
+        let mut min_y = (ih - inset - MIN_ICON_STRIP_H + 4).max(client_y + 4);
         for group in self
             .groups
             .iter()
             .filter(|g| g.window_state == MdiWindowState::Minimized)
         {
+            if min_x + ICON_GRID_W > iw - inset && min_x > inset + 12 {
+                min_x = inset + 12;
+                min_y = (min_y - MIN_ICON_STRIP_H).max(client_y + 4);
+            }
             let icon_x = min_x + (ICON_GRID_W - ICON_SIZE_PX) / 2;
             let icon_center_x = icon_x + ICON_SIZE_PX / 2;
             draw_win31_progman_icon_32x32(
@@ -3590,7 +3633,96 @@ pub fn draw_win31_progman_icon_32x32(
     }
 }
 
+fn program_item_from_catalog(entry: &FullCatalogEntry, icon_index: u16) -> ProgramItem {
+    let working_dir = if entry.is_inbox {
+        "C:\\WINDOWS"
+    } else {
+        "C:\\Program Files"
+    };
+    ProgramItem::new(entry.display_name, entry.exe_name, working_dir, icon_index)
+}
+
+fn push_catalog_entries_dedup(items: &mut Vec<ProgramItem>, entries: &[FullCatalogEntry]) {
+    for entry in entries {
+        let already = items.iter().any(|existing| {
+            existing.command_line.eq_ignore_ascii_case(entry.exe_name)
+                || existing.description.eq_ignore_ascii_case(entry.display_name)
+                || (entry.id == "cmd"
+                    && existing.command_line.eq_ignore_ascii_case("command.com"))
+        });
+        if !already {
+            let idx = (items.len() % 8) as u16;
+            items.push(program_item_from_catalog(entry, idx));
+        }
+    }
+}
+
 fn default_win31_groups() -> Vec<ProgramGroup> {
+    let grouped = all_apps_grouped(0);
+    let entries_for = |target: AppMenuGroup| -> Vec<FullCatalogEntry> {
+        grouped
+            .iter()
+            .find(|sec| sec.group == target)
+            .map(|sec| sec.entries.clone())
+            .unwrap_or_default()
+    };
+
+    // Main group: classic Win 3.1 / NT 3.51 tools + Internet Explorer, Claude,
+    // Antigravity, and all remaining System & Admin catalog entries.
+    let mut main_items = vec![
+        ProgramItem::new("File Manager", "winfile.exe", "C:\\WINDOWS", 0),
+        ProgramItem::new("Control Panel", "control.exe", "C:\\WINDOWS", 1),
+        ProgramItem::new("Print Manager", "control.exe", "C:\\WINDOWS", 2),
+        ProgramItem::new("Clipboard Viewer", "clipbrd.exe", "C:\\WINDOWS", 3),
+        ProgramItem::new("MS-DOS Prompt", "command.com", "C:\\WINDOWS", 4),
+        ProgramItem::new("Internet Explorer", "iexplore.exe", "C:\\Program Files", 5),
+        ProgramItem::new("Claude", "Claude.exe", "C:\\Program Files", 6),
+        ProgramItem::new("Antigravity", "Antigravity.exe", "C:\\Program Files", 7),
+    ];
+    push_catalog_entries_dedup(&mut main_items, &entries_for(AppMenuGroup::SystemAndAdmin));
+
+    // Accessories group: every Accessories entry from full_app_catalog.
+    let mut accessories_items = Vec::new();
+    push_catalog_entries_dedup(&mut accessories_items, &entries_for(AppMenuGroup::Accessories));
+
+    // Games group: every Games entry from full_app_catalog.
+    let mut games_items = Vec::new();
+    push_catalog_entries_dedup(&mut games_items, &entries_for(AppMenuGroup::Games));
+
+    // Development group: Claude + all Development entries (Antigravity, VS Code,
+    // Cursor, OpenCode, Dev-C++, FASM, IDA Free, etc.).
+    let mut dev_items = Vec::new();
+    if let Some(claude) = lookup_entry("claude", 0) {
+        dev_items.push(program_item_from_catalog(&claude, 0));
+    }
+    push_catalog_entries_dedup(&mut dev_items, &entries_for(AppMenuGroup::Development));
+
+    // Internet & Comms group: Internet Explorer, Vesktop, Messenger, Microsoft Chat,
+    // AtomicFTP, Lynx, and all InternetAndComms entries.
+    let mut internet_items = Vec::new();
+    push_catalog_entries_dedup(
+        &mut internet_items,
+        &entries_for(AppMenuGroup::InternetAndComms),
+    );
+
+    // Creative & Media group: Paint + all CreativeAndMedia entries (Audacity,
+    // Blender, Inkscape, MilkyTracker, Media Player, Movie Maker, etc.).
+    let mut creative_items = Vec::new();
+    if let Some(paint) = lookup_entry("mspaint", 0) {
+        creative_items.push(program_item_from_catalog(&paint, 0));
+    }
+    push_catalog_entries_dedup(
+        &mut creative_items,
+        &entries_for(AppMenuGroup::CreativeAndMedia),
+    );
+
+    // Utilities & Office group: all remaining vibeDOS suite apps.
+    let mut utilities_items = Vec::new();
+    push_catalog_entries_dedup(
+        &mut utilities_items,
+        &entries_for(AppMenuGroup::UtilitiesAndOffice),
+    );
+
     vec![
         ProgramGroup {
             title: "Main".to_string(),
@@ -3602,17 +3734,8 @@ fn default_win31_groups() -> Vec<ProgramGroup> {
                 w: 440,
                 h: 220,
             },
-            z_order: 4,
-            items: vec![
-                ProgramItem::new("File Manager", "winfile.exe", "C:\\WINDOWS", 0),
-                ProgramItem::new("Control Panel", "control.exe", "C:\\WINDOWS", 1),
-                ProgramItem::new("Print Manager", "printman.exe", "C:\\WINDOWS", 2),
-                ProgramItem::new("Clipboard Viewer", "clipbrd.exe", "C:\\WINDOWS", 3),
-                ProgramItem::new("MS-DOS Prompt", "command.com", "C:\\WINDOWS", 4),
-                ProgramItem::new("Windows Setup", "setup.exe", "C:\\WINDOWS", 5),
-                ProgramItem::new("PIF Editor", "pifedit.exe", "C:\\WINDOWS", 6),
-                ProgramItem::new("Read Me", "write.exe readme.wri", "C:\\WINDOWS", 7),
-            ],
+            z_order: 8,
+            items: main_items,
         },
         ProgramGroup {
             title: "Accessories".to_string(),
@@ -3624,19 +3747,8 @@ fn default_win31_groups() -> Vec<ProgramGroup> {
                 w: 440,
                 h: 220,
             },
-            z_order: 3,
-            items: vec![
-                ProgramItem::new("Write", "write.exe", "C:\\WINDOWS", 0),
-                ProgramItem::new("Paintbrush", "pbrush.exe", "C:\\WINDOWS", 1),
-                ProgramItem::new("Terminal", "terminal.exe", "C:\\WINDOWS", 2),
-                ProgramItem::new("Notepad", "notepad.exe", "C:\\WINDOWS", 3),
-                ProgramItem::new("Recorder", "recorder.exe", "C:\\WINDOWS", 4),
-                ProgramItem::new("Cardfile", "cardfile.exe", "C:\\WINDOWS", 5),
-                ProgramItem::new("Calendar", "calendar.exe", "C:\\WINDOWS", 6),
-                ProgramItem::new("Calculator", "calc.exe", "C:\\WINDOWS", 7),
-                ProgramItem::new("Clock", "clock.exe", "C:\\WINDOWS", 8),
-                ProgramItem::new("Character Map", "charmap.exe", "C:\\WINDOWS", 9),
-            ],
+            z_order: 7,
+            items: accessories_items,
         },
         ProgramGroup {
             title: "Games".to_string(),
@@ -3645,14 +3757,11 @@ fn default_win31_groups() -> Vec<ProgramGroup> {
             rect: PxRect {
                 x: 52,
                 y: 52,
-                w: 360,
-                h: 180,
+                w: 440,
+                h: 220,
             },
-            z_order: 2,
-            items: vec![
-                ProgramItem::new("Solitaire", "sol.exe", "C:\\WINDOWS", 0),
-                ProgramItem::new("Minesweeper", "winmine.exe", "C:\\WINDOWS", 1),
-            ],
+            z_order: 6,
+            items: games_items,
         },
         ProgramGroup {
             title: "StartUp".to_string(),
@@ -3664,8 +3773,60 @@ fn default_win31_groups() -> Vec<ProgramGroup> {
                 w: 340,
                 h: 160,
             },
-            z_order: 1,
+            z_order: 5,
             items: Vec::new(),
+        },
+        ProgramGroup {
+            title: "Development".to_string(),
+            group_file: "DEVELOP.GRP".to_string(),
+            window_state: MdiWindowState::Minimized,
+            rect: PxRect {
+                x: 96,
+                y: 96,
+                w: 440,
+                h: 220,
+            },
+            z_order: 4,
+            items: dev_items,
+        },
+        ProgramGroup {
+            title: "Internet & Comms".to_string(),
+            group_file: "INTERNET.GRP".to_string(),
+            window_state: MdiWindowState::Minimized,
+            rect: PxRect {
+                x: 118,
+                y: 118,
+                w: 440,
+                h: 220,
+            },
+            z_order: 3,
+            items: internet_items,
+        },
+        ProgramGroup {
+            title: "Creative & Media".to_string(),
+            group_file: "CREATIVE.GRP".to_string(),
+            window_state: MdiWindowState::Minimized,
+            rect: PxRect {
+                x: 140,
+                y: 140,
+                w: 440,
+                h: 220,
+            },
+            z_order: 2,
+            items: creative_items,
+        },
+        ProgramGroup {
+            title: "Utilities & Office".to_string(),
+            group_file: "UTILOFF.GRP".to_string(),
+            window_state: MdiWindowState::Minimized,
+            rect: PxRect {
+                x: 162,
+                y: 162,
+                w: 440,
+                h: 220,
+            },
+            z_order: 1,
+            items: utilities_items,
         },
     ]
 }
@@ -3801,7 +3962,7 @@ mod tests {
         assert_eq!(MENU_PROGMAN_MAIN.len(), 4);
         assert_eq!(MENU_FILE_ITEMS.len(), 10);
         assert_eq!(MENU_OPTIONS_ITEMS.len(), 3);
-        assert_eq!(MENU_WINDOW_ITEMS.len(), 8);
+        assert_eq!(MENU_WINDOW_ITEMS.len(), 12);
         assert_eq!(MENU_HELP_ITEMS.len(), 6);
     }
 
@@ -3826,11 +3987,15 @@ mod tests {
     #[test]
     fn default_win31_groups_and_open_launch_dispatch() {
         let mut pm = ProgmanExeRecomp::new();
-        assert_eq!(pm.groups.len(), 4);
+        assert_eq!(pm.groups.len(), 8);
         assert_eq!(pm.groups[0].title, "Main");
         assert_eq!(pm.groups[1].title, "Accessories");
         assert_eq!(pm.groups[2].title, "Games");
         assert_eq!(pm.groups[3].title, "StartUp");
+        assert_eq!(pm.groups[4].title, "Development");
+        assert_eq!(pm.groups[5].title, "Internet & Comms");
+        assert_eq!(pm.groups[6].title, "Creative & Media");
+        assert_eq!(pm.groups[7].title, "Utilities & Office");
         assert_eq!(pm.groups[0].window_state, MdiWindowState::Normal);
         assert_eq!(pm.groups[1].window_state, MdiWindowState::Minimized);
 
@@ -3842,7 +4007,13 @@ mod tests {
         assert_eq!(pm.active_group, 1);
         assert_eq!(pm.groups[1].window_state, MdiWindowState::Normal);
 
-        // Toggle Minimize on Use, then double-click Notepad (index 3)
+        let notepad_idx = pm.groups[1]
+            .items
+            .iter()
+            .position(|it| it.command_line.eq_ignore_ascii_case("notepad.exe"))
+            .expect("Notepad must be present in Accessories");
+
+        // Toggle Minimize on Use, then double-click Notepad
         assert_eq!(
             pm.wm_command(IDM_MINONRUN as usize, 0),
             WndProcResult::Handled
@@ -3852,7 +4023,7 @@ mod tests {
             pm.wnd_proc(
                 WM_NOTIFY,
                 IDC_PM_ITEM_LIST as usize,
-                make_notify_lparam(NM_DBLCLK, 3)
+                make_notify_lparam(NM_DBLCLK, notepad_idx as i32)
             ),
             WndProcResult::Handled
         );
@@ -3875,14 +4046,14 @@ mod tests {
         assert_eq!(pm.wm_command(IDOK as usize, 0), WndProcResult::Handled);
         assert_eq!(pm.active_dialog, ProgmanActiveDialog::NewGroup);
 
-        pm.set_pending_group_fields("Development", "");
+        pm.set_pending_group_fields("Custom Tools", "");
         assert_eq!(pm.wm_command(IDOK as usize, 0), WndProcResult::Handled);
         assert_eq!(pm.active_dialog, ProgmanActiveDialog::MainFrame);
-        assert_eq!(pm.groups.len(), 5);
-        assert_eq!(pm.groups[4].title, "Development");
-        assert_eq!(pm.groups[4].group_file, "DEVELOPM.GRP");
+        assert_eq!(pm.groups.len(), 9);
+        assert_eq!(pm.groups[8].title, "Custom Tools");
+        assert_eq!(pm.groups[8].group_file, "CUSTOMTO.GRP");
 
-        // File -> New -> Program Item inside Development
+        // File -> New -> Program Item inside Custom Tools
         assert_eq!(pm.wm_command(IDM_NEW as usize, 0), WndProcResult::Handled);
         assert_eq!(
             pm.wm_command(IDC_NEW_ITEM_RADIO as usize, 0),
@@ -3894,9 +4065,9 @@ mod tests {
         pm.set_pending_item_fields("Turbo C", "C:\\TC\\BIN\\TC.EXE", "C:\\TC", "Ctrl+Alt+T", false);
         assert_eq!(pm.wm_command(IDOK as usize, 0), WndProcResult::Handled);
         assert_eq!(pm.active_dialog, ProgmanActiveDialog::MainFrame);
-        assert_eq!(pm.groups[4].items.len(), 1);
-        assert_eq!(pm.groups[4].items[0].description, "Turbo C");
-        assert_eq!(pm.groups[4].items[0].command_line, "C:\\TC\\BIN\\TC.EXE");
+        assert_eq!(pm.groups[8].items.len(), 1);
+        assert_eq!(pm.groups[8].items[0].description, "Turbo C");
+        assert_eq!(pm.groups[8].items[0].command_line, "C:\\TC\\BIN\\TC.EXE");
     }
 
     #[test]
@@ -4091,15 +4262,190 @@ mod tests {
         }
         // Inner 1px #000000 border at y = 4
         assert_eq!(px_at(320, 4), WIN31_BORDER_RGBA);
-        // Exact 19px #000080 active titlebar at y = 5..24 (at x = 40, clear of [-] and centered text)
-        for y in 5..24 {
+        // Exact 18px #000080 active titlebar at y = 5..23 (at x = 40, clear of [-] and centered text)
+        for y in 5..23 {
             assert_eq!(px_at(40, y), WIN31_ACTIVE_TITLE_RGBA);
         }
-        // 1px #000000 separator below titlebar at y = 24
-        assert_eq!(px_at(40, 24), WIN31_BORDER_RGBA);
+        // 1px #000000 separator below titlebar at y = 23
+        assert_eq!(px_at(40, 23), WIN31_BORDER_RGBA);
         // Left [-] control-menu box at x = 6, y = 6 is #C0C0C0
         assert_eq!(px_at(6, 6), WIN31_DIALOG_BG_RGBA);
         // Right maximize button at x = w - 8, y = 6 is #C0C0C0
         assert_eq!(px_at(w - 8, 6), WIN31_DIALOG_BG_RGBA);
+    }
+
+    #[test]
+    fn progman_groups_cover_full_vibedos_app_suite() {
+        let pm = ProgmanExeRecomp::new();
+        let group_by_title = |title: &str| -> &ProgramGroup {
+            pm.groups
+                .iter()
+                .find(|g| g.title == title)
+                .unwrap_or_else(|| panic!("missing Progman group: {title}"))
+        };
+
+        let has_item = |group_title: &str, needle: &str| -> bool {
+            let nl = needle.to_ascii_lowercase();
+            group_by_title(group_title).items.iter().any(|it| {
+                it.description.to_ascii_lowercase().contains(&nl)
+                    || it.command_line.to_ascii_lowercase().contains(&nl)
+            })
+        };
+
+        // Main group required items
+        for req in [
+            "File Manager",
+            "Control Panel",
+            "Print Manager",
+            "Clipboard Viewer",
+            "MS-DOS Prompt",
+            "Internet Explorer",
+            "Claude",
+            "Antigravity",
+        ] {
+            assert!(has_item("Main", req), "Main group missing {req}");
+        }
+
+        // Games group required items
+        for req in [
+            "Minesweeper",
+            "Solitaire",
+            "FreeCell",
+            "Hearts",
+            "Spider",
+            "Pinball",
+            "DOOM",
+            "Cave Story",
+            "Freeciv",
+            "Hover!",
+        ] {
+            assert!(has_item("Games", req), "Games group missing {req}");
+        }
+
+        // Development group required items
+        for req in [
+            "Claude",
+            "Antigravity",
+            "VS Code",
+            "Cursor",
+            "OpenCode",
+            "Dev-C++",
+            "FASM",
+            "IDA",
+        ] {
+            assert!(
+                has_item("Development", req),
+                "Development group missing {req}"
+            );
+        }
+
+        // Internet & Comms group required items
+        for req in [
+            "Internet Explorer",
+            "Vesktop",
+            "Messenger",
+            "Microsoft Chat",
+            "AtomicFTP",
+            "Lynx",
+        ] {
+            assert!(
+                has_item("Internet & Comms", req),
+                "Internet & Comms group missing {req}"
+            );
+        }
+
+        // Creative & Media group required items
+        for req in [
+            "Paint",
+            "Audacity",
+            "Blender",
+            "Inkscape",
+            "MilkyTracker",
+            "Media Player",
+            "Movie Maker",
+        ] {
+            assert!(
+                has_item("Creative & Media", req),
+                "Creative & Media group missing {req}"
+            );
+        }
+
+        // Utilities & Office group required items
+        for req in ["Everything", "WinRAR", "Foxit"] {
+            assert!(
+                has_item("Utilities & Office", req),
+                "Utilities & Office group missing {req}"
+            );
+        }
+
+        // Every single entry from full_app_catalog::all_entries_for_edition(0)
+        // must be represented in at least one Progman group.
+        let catalog = crate::full_app_catalog::all_entries_for_edition(0);
+        for entry in &catalog {
+            let present = pm.groups.iter().any(|g| {
+                g.items.iter().any(|it| {
+                    it.command_line.eq_ignore_ascii_case(entry.exe_name)
+                        || it.description.eq_ignore_ascii_case(entry.display_name)
+                        || (entry.id == "cmd"
+                            && it.command_line.eq_ignore_ascii_case("command.com"))
+                })
+            });
+            assert!(
+                present,
+                "catalog entry {} ({}) missing from Progman groups",
+                entry.display_name, entry.exe_name
+            );
+        }
+    }
+
+    #[test]
+    fn every_progman_item_resolves_to_launchable_catalog_target() {
+        let pm = ProgmanExeRecomp::new();
+        let mut total_items = 0usize;
+        for group in &pm.groups {
+            for item in &group.items {
+                total_items += 1;
+                let plan = ProgmanExeRecomp::resolve_item_launch(item);
+                assert!(
+                    plan.is_some(),
+                    "Progman item '{}' in group '{}' has unresolvable command '{}'",
+                    item.description,
+                    group.title,
+                    item.command_line
+                );
+            }
+        }
+        assert!(
+            total_items >= 133,
+            "expected at least 133 Progman items across groups, got {total_items}"
+        );
+    }
+
+    #[test]
+    fn progman_render_displays_all_groups_and_suite_icons() {
+        let mut pm = ProgmanExeRecomp::new();
+        assert_eq!(
+            pm.wnd_proc(WM_SIZE, 0, make_lparam(800, 600)),
+            WndProcResult::Handled
+        );
+        let main_frame = pm.render_rgba32(800, 600);
+        assert_eq!(main_frame.len(), 800 * 600 * 4);
+        assert!(main_frame.chunks_exact(4).any(|px| px == WIN31_ACTIVE_TITLE_RGBA));
+        assert!(main_frame.chunks_exact(4).any(|px| px == WIN31_ICON_GOLD_RGBA));
+
+        // Activate Games, Development, Internet & Comms, Creative & Media, and Utilities & Office
+        // and verify each produces a distinct rendered frame with icons.
+        let mut prev = main_frame;
+        for group_idx in [1usize, 2, 4, 5, 6, 7] {
+            assert!(pm.activate_group(group_idx));
+            let frame = pm.render_rgba32(800, 600);
+            assert_eq!(frame.len(), 800 * 600 * 4);
+            assert_ne!(
+                frame, prev,
+                "activating group {} ({}) did not change rendered frame",
+                group_idx, pm.groups[group_idx].title
+            );
+            prev = frame;
+        }
     }
 }

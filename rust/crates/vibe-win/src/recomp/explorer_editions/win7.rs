@@ -17,6 +17,11 @@
 
 use std::collections::BTreeMap;
 
+use crate::full_app_catalog::{self, AppMenuGroup, FullCatalogEntry};
+
+/// Edition ID for Windows 7 SP1 in `full_app_catalog`.
+pub const WIN7_EDITION_ID: u32 = 8;
+
 /// Authentic Windows 7 Explorer layout constants (96 DPI).
 pub const WIN7_EXP_GLASS_TOOLBAR_H: i32 = 38;
 pub const WIN7_EXP_NAV_BTN_DIAMETER: i32 = 28;
@@ -170,10 +175,10 @@ impl Win7Library {
 
     pub const fn default_folder_path(self) -> &'static str {
         match self {
-            Self::Documents => "C:\\Users\\user\\Documents",
-            Self::Music => "C:\\Users\\user\\Music",
-            Self::Pictures => "C:\\Users\\user\\Pictures",
-            Self::Videos => "C:\\Users\\user\\Videos",
+            Self::Documents => "C:\\Users\\Darcy Reed\\Documents",
+            Self::Music => "C:\\Users\\Darcy Reed\\Music",
+            Self::Pictures => "C:\\Users\\Darcy Reed\\Pictures",
+            Self::Videos => "C:\\Users\\Darcy Reed\\Videos",
         }
     }
 }
@@ -229,6 +234,80 @@ pub struct Win7DetailsPaneSummary {
     pub secondary_line: String,
     pub item_count: usize,
     pub selected_count: usize,
+}
+
+/// Desktop icon exposed by Windows 7 SP1 Explorer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win7DesktopIcon {
+    pub id: String,
+    pub label: String,
+    pub exe_name: String,
+    pub icon_slug: String,
+    pub is_shell_special: bool,
+    pub catalog_id: Option<String>,
+}
+
+/// Application entry inside the Windows 7 Start Menu (pinned or All Programs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win7StartMenuEntry {
+    pub id: String,
+    pub display_name: String,
+    pub exe_name: String,
+    pub icon_slug: String,
+    pub group: AppMenuGroup,
+    pub is_pinned: bool,
+}
+
+/// Grouped folder under Windows 7 Start Menu -> All Programs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win7StartMenuGroup {
+    pub group: AppMenuGroup,
+    pub label: String,
+    pub folder_id: String,
+    pub entries: Vec<Win7StartMenuEntry>,
+}
+
+/// Complete Windows 7 Start Menu model (pinned items + full All Programs tree).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win7StartMenu {
+    pub pinned_items: Vec<Win7StartMenuEntry>,
+    pub all_programs: Vec<Win7StartMenuGroup>,
+    pub total_apps: usize,
+}
+
+impl Win7StartMenu {
+    pub fn all_program_entries(&self) -> Vec<&Win7StartMenuEntry> {
+        self.all_programs
+            .iter()
+            .flat_map(|g| g.entries.iter())
+            .collect()
+    }
+
+    pub fn find_app(&self, query: &str) -> Option<&Win7StartMenuEntry> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        self.all_programs
+            .iter()
+            .flat_map(|g| g.entries.iter())
+            .find(|e| {
+                e.id.eq_ignore_ascii_case(&q)
+                    || e.display_name.eq_ignore_ascii_case(&q)
+                    || e.exe_name.eq_ignore_ascii_case(&q)
+            })
+    }
+}
+
+fn catalog_to_win7_start_entry(entry: FullCatalogEntry, is_pinned: bool) -> Win7StartMenuEntry {
+    Win7StartMenuEntry {
+        id: entry.id.to_string(),
+        display_name: entry.display_name.to_string(),
+        exe_name: entry.exe_name.to_string(),
+        icon_slug: entry.icon_slug.to_string(),
+        group: entry.group,
+        is_pinned,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -910,6 +989,157 @@ impl ExplorerWin7 {
     }
 
     // ------------------------------------------------------------------------
+    // Desktop Icons & Start Menu (Full vibeDOS App Suite)
+    // ------------------------------------------------------------------------
+
+    /// Returns Windows 7 Desktop icons: shell special icons (`Computer`, `Darcy Reed`,
+    /// `Recycle Bin`, `Games`) plus key shortcuts across the full vibeDOS suite
+    /// (Internet Explorer, Claude, Antigravity, VS Code, Cursor, OpenCode, Vesktop,
+    /// Prism Launcher, DOOM, and classic Win32 apps).
+    pub fn desktop_icons(&self) -> Vec<Win7DesktopIcon> {
+        let mut icons = vec![
+            Win7DesktopIcon {
+                id: "computer".to_string(),
+                label: "Computer".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                icon_slug: "computer".to_string(),
+                is_shell_special: true,
+                catalog_id: None,
+            },
+            Win7DesktopIcon {
+                id: "user-files".to_string(),
+                label: "Darcy Reed".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                icon_slug: "documents".to_string(),
+                is_shell_special: true,
+                catalog_id: None,
+            },
+            Win7DesktopIcon {
+                id: "recycle-bin".to_string(),
+                label: "Recycle Bin".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                icon_slug: "recycle-bin".to_string(),
+                is_shell_special: true,
+                catalog_id: None,
+            },
+            Win7DesktopIcon {
+                id: "games-folder".to_string(),
+                label: "Games".to_string(),
+                exe_name: "explorer.exe".to_string(),
+                icon_slug: "games".to_string(),
+                is_shell_special: true,
+                catalog_id: None,
+            },
+        ];
+
+        let headline_ids = [
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ];
+
+        let mut push_catalog_entry = |entry: FullCatalogEntry| {
+            if icons.iter().any(|i| i.id.eq_ignore_ascii_case(entry.id)) {
+                return;
+            }
+            icons.push(Win7DesktopIcon {
+                id: entry.id.to_string(),
+                label: entry.display_name.to_string(),
+                exe_name: entry.exe_name.to_string(),
+                icon_slug: entry.icon_slug.to_string(),
+                is_shell_special: false,
+                catalog_id: Some(entry.id.to_string()),
+            });
+        };
+
+        for id in headline_ids {
+            if let Some(entry) = full_app_catalog::lookup_entry(id, WIN7_EDITION_ID) {
+                push_catalog_entry(entry);
+            }
+        }
+        for entry in full_app_catalog::desktop_shortcuts_for_edition(WIN7_EDITION_ID) {
+            push_catalog_entry(entry);
+        }
+
+        icons
+    }
+
+    /// Returns the Windows 7 Aero Start Menu containing pinned items and the full
+    /// `All Programs` hierarchy covering every app in `full_app_catalog`.
+    pub fn start_menu(&self) -> Win7StartMenu {
+        let mut pinned_items: Vec<Win7StartMenuEntry> = Vec::new();
+        let headline_pinned = [
+            "iexplore",
+            "explorer",
+            "wmplayer",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ];
+
+        let mut push_pinned = |entry: FullCatalogEntry| {
+            if pinned_items
+                .iter()
+                .any(|p| p.id.eq_ignore_ascii_case(entry.id))
+            {
+                return;
+            }
+            pinned_items.push(catalog_to_win7_start_entry(entry, true));
+        };
+
+        for id in headline_pinned {
+            if let Some(entry) = full_app_catalog::lookup_entry(id, WIN7_EDITION_ID) {
+                push_pinned(entry);
+            }
+        }
+        for entry in full_app_catalog::pinned_start_apps_for_edition(WIN7_EDITION_ID) {
+            push_pinned(entry);
+        }
+
+        let all_programs: Vec<Win7StartMenuGroup> =
+            full_app_catalog::all_apps_grouped(WIN7_EDITION_ID)
+                .into_iter()
+                .map(|sec| Win7StartMenuGroup {
+                    group: sec.group,
+                    label: sec.label.to_string(),
+                    folder_id: sec.folder_id.to_string(),
+                    entries: sec
+                        .entries
+                        .into_iter()
+                        .map(|e| catalog_to_win7_start_entry(e, false))
+                        .collect(),
+                })
+                .collect();
+
+        let total_apps = all_programs.iter().map(|g| g.entries.len()).sum();
+
+        Win7StartMenu {
+            pinned_items,
+            all_programs,
+            total_apps,
+        }
+    }
+
+    /// Searches the full vibeDOS application catalog from the Windows 7 Start Menu search box.
+    pub fn search_start_menu(&self, query: &str, max_results: usize) -> Vec<Win7StartMenuEntry> {
+        full_app_catalog::search_catalog(query, WIN7_EDITION_ID, max_results)
+            .into_iter()
+            .map(|e| catalog_to_win7_start_entry(e, false))
+            .collect()
+    }
+
+    // ------------------------------------------------------------------------
     // Internal refresh & sorting helpers
     // ------------------------------------------------------------------------
 
@@ -920,7 +1150,7 @@ impl ExplorerWin7 {
             }
         }
         if self.current_path.eq_ignore_ascii_case("Libraries") {
-            return "C:\\Users\\user\\Documents".to_string();
+            return "C:\\Users\\Darcy Reed\\Documents".to_string();
         }
         self.current_path.clone()
     }
@@ -1083,7 +1313,7 @@ fn default_win7_nav_tree() -> Vec<Win7NavNode> {
             parent_id: None,
             depth: 0,
             label: "Favorites".to_string(),
-            target_path: "C:\\Users\\user\\Desktop".to_string(),
+            target_path: "C:\\Users\\Darcy Reed\\Desktop".to_string(),
             expandable: true,
             expanded: true,
         },
@@ -1092,7 +1322,7 @@ fn default_win7_nav_tree() -> Vec<Win7NavNode> {
             parent_id: Some(1),
             depth: 1,
             label: "Desktop".to_string(),
-            target_path: "C:\\Users\\user\\Desktop".to_string(),
+            target_path: "C:\\Users\\Darcy Reed\\Desktop".to_string(),
             expandable: false,
             expanded: false,
         },
@@ -1101,7 +1331,7 @@ fn default_win7_nav_tree() -> Vec<Win7NavNode> {
             parent_id: Some(1),
             depth: 1,
             label: "Downloads".to_string(),
-            target_path: "C:\\Users\\user\\Downloads".to_string(),
+            target_path: "C:\\Users\\Darcy Reed\\Downloads".to_string(),
             expandable: false,
             expanded: false,
         },
@@ -1228,18 +1458,18 @@ fn default_win7_vfs() -> Vec<VfsEntry> {
     push_dir(&mut v, "C:\\", "Users", "07/14/2009 03:20 AM", 1_247_541_600);
     push_dir(&mut v, "C:\\", "Windows", "07/14/2009 03:20 AM", 1_247_541_600);
 
-    push_dir(&mut v, "C:\\Users", "user", "07/14/2009 05:14 PM", 1_247_591_640);
-    push_dir(&mut v, "C:\\Users\\user", "Desktop", "07/14/2009 05:14 PM", 1_247_591_640);
-    push_dir(&mut v, "C:\\Users\\user", "Documents", "07/14/2009 05:14 PM", 1_247_591_640);
-    push_dir(&mut v, "C:\\Users\\user", "Downloads", "07/14/2009 05:14 PM", 1_247_591_640);
-    push_dir(&mut v, "C:\\Users\\user", "Music", "07/14/2009 05:14 PM", 1_247_591_640);
-    push_dir(&mut v, "C:\\Users\\user", "Pictures", "07/14/2009 05:14 PM", 1_247_591_640);
-    push_dir(&mut v, "C:\\Users\\user", "Videos", "07/14/2009 05:14 PM", 1_247_591_640);
+    push_dir(&mut v, "C:\\Users", "Darcy Reed", "07/14/2009 05:14 PM", 1_247_591_640);
+    push_dir(&mut v, "C:\\Users\\Darcy Reed", "Desktop", "07/14/2009 05:14 PM", 1_247_591_640);
+    push_dir(&mut v, "C:\\Users\\Darcy Reed", "Documents", "07/14/2009 05:14 PM", 1_247_591_640);
+    push_dir(&mut v, "C:\\Users\\Darcy Reed", "Downloads", "07/14/2009 05:14 PM", 1_247_591_640);
+    push_dir(&mut v, "C:\\Users\\Darcy Reed", "Music", "07/14/2009 05:14 PM", 1_247_591_640);
+    push_dir(&mut v, "C:\\Users\\Darcy Reed", "Pictures", "07/14/2009 05:14 PM", 1_247_591_640);
+    push_dir(&mut v, "C:\\Users\\Darcy Reed", "Videos", "07/14/2009 05:14 PM", 1_247_591_640);
 
-    push_dir(&mut v, "C:\\Users\\user\\Documents", "Notes", "07/14/2009 06:00 PM", 1_247_594_400);
+    push_dir(&mut v, "C:\\Users\\Darcy Reed\\Documents", "Notes", "07/14/2009 06:00 PM", 1_247_594_400);
     push_file(
         &mut v,
-        "C:\\Users\\user\\Documents",
+        "C:\\Users\\Darcy Reed\\Documents",
         "Readme.txt",
         "Text Document",
         2_048,
@@ -1248,7 +1478,7 @@ fn default_win7_vfs() -> Vec<VfsEntry> {
     );
     push_file(
         &mut v,
-        "C:\\Users\\user\\Documents",
+        "C:\\Users\\Darcy Reed\\Documents",
         "Budget.xlsx",
         "Microsoft Excel Worksheet",
         18_432,
@@ -1257,7 +1487,7 @@ fn default_win7_vfs() -> Vec<VfsEntry> {
     );
     push_file(
         &mut v,
-        "C:\\Users\\user\\Documents",
+        "C:\\Users\\Darcy Reed\\Documents",
         "Agenda.rtf",
         "Rich Text Format",
         6_144,
@@ -1267,7 +1497,7 @@ fn default_win7_vfs() -> Vec<VfsEntry> {
 
     push_file(
         &mut v,
-        "C:\\Users\\user\\Music",
+        "C:\\Users\\Darcy Reed\\Music",
         "Kalimba.mp3",
         "MP3 Format Sound",
         8_414_449,
@@ -1276,7 +1506,7 @@ fn default_win7_vfs() -> Vec<VfsEntry> {
     );
     push_file(
         &mut v,
-        "C:\\Users\\user\\Pictures",
+        "C:\\Users\\Darcy Reed\\Pictures",
         "Chrysanthemum.jpg",
         "JPEG image",
         879_394,
@@ -1285,7 +1515,7 @@ fn default_win7_vfs() -> Vec<VfsEntry> {
     );
     push_file(
         &mut v,
-        "C:\\Users\\user\\Videos",
+        "C:\\Users\\Darcy Reed\\Videos",
         "Wildlife.wmv",
         "Windows Media Audio/Video file",
         26_246_026,
@@ -1294,13 +1524,51 @@ fn default_win7_vfs() -> Vec<VfsEntry> {
     );
     push_file(
         &mut v,
-        "C:\\Users\\user\\Desktop",
+        "C:\\Users\\Darcy Reed\\Desktop",
         "Welcome.txt",
         "Text Document",
         512,
         "07/14/2009 05:20 PM",
         1_247_592_000,
     );
+    for shortcut in [
+        "Internet Explorer.lnk",
+        "Claude.lnk",
+        "Antigravity.lnk",
+        "VS Code.lnk",
+        "Cursor.lnk",
+        "OpenCode.lnk",
+        "Vesktop.lnk",
+        "Prism Launcher.lnk",
+        "DOOM (Win32).lnk",
+    ] {
+        push_file(
+            &mut v,
+            "C:\\Users\\Darcy Reed\\Desktop",
+            shortcut,
+            "Shortcut",
+            1_024,
+            "07/14/2009 05:20 PM",
+            1_247_592_000,
+        );
+    }
+
+    push_dir(
+        &mut v,
+        "C:\\ProgramData\\Microsoft\\Windows\\Start Menu",
+        "Programs",
+        "07/14/2009 05:20 PM",
+        1_247_592_000,
+    );
+    for grp in AppMenuGroup::ALL {
+        push_dir(
+            &mut v,
+            "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs",
+            grp.label(),
+            "07/14/2009 05:20 PM",
+            1_247_592_000,
+        );
+    }
     v
 }
 
@@ -1322,7 +1590,7 @@ mod tests {
         assert!(!exp.can_go_back());
         assert!(!exp.can_go_forward());
 
-        exp.navigate_to("C:\\Users\\user\\Documents");
+        exp.navigate_to("C:\\Users\\Darcy Reed\\Documents");
         assert!(exp.can_go_back());
         assert!(!exp.can_go_forward());
 
@@ -1330,7 +1598,7 @@ mod tests {
         let labels: Vec<&str> = crumbs.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(
             labels,
-            vec!["Computer", "Local Disk (C:)", "Users", "user", "Documents"]
+            vec!["Computer", "Local Disk (C:)", "Users", "Darcy Reed", "Documents"]
         );
 
         // Instant Search filters live inside current folder.
@@ -1345,7 +1613,7 @@ mod tests {
         assert!(exp.click_breadcrumb(1));
         assert_eq!(exp.current_path(), "C:\\");
         assert!(exp.go_back());
-        assert_eq!(exp.current_path(), "C:\\Users\\user\\Documents");
+        assert_eq!(exp.current_path(), "C:\\Users\\Darcy Reed\\Documents");
         assert!(exp.can_go_forward());
         assert!(exp.go_forward());
         assert_eq!(exp.current_path(), "C:\\");
@@ -1383,7 +1651,7 @@ mod tests {
     #[test]
     fn command_bar_organize_library_share_new_folder_and_collapsible_nav_tree() {
         let mut exp = ExplorerWin7::new();
-        exp.navigate_to("C:\\Users\\user\\Documents");
+        exp.navigate_to("C:\\Users\\Darcy Reed\\Documents");
 
         let cmds: Vec<&str> = exp
             .command_bar_buttons()
@@ -1412,7 +1680,7 @@ mod tests {
         assert!(exp
             .library_folders(Win7Library::Pictures)
             .iter()
-            .any(|p| p.eq_ignore_ascii_case("C:\\Users\\user\\Documents")));
+            .any(|p| p.eq_ignore_ascii_case("C:\\Users\\Darcy Reed\\Documents")));
         assert!(exp.share_with(Win7ShareTarget::HomegroupReadWrite));
         assert_eq!(
             exp.last_share_target().map(|(_, t)| t),
@@ -1437,7 +1705,7 @@ mod tests {
     #[test]
     fn details_and_icons_views_column_sort_resize_and_details_pane() {
         let mut exp = ExplorerWin7::new();
-        exp.navigate_to("C:\\Users\\user\\Documents");
+        exp.navigate_to("C:\\Users\\Darcy Reed\\Documents");
 
         // View mode cycling (Details -> Large Icons -> Medium Icons -> List -> Tiles -> Details).
         assert_eq!(exp.view_mode(), Win7ViewMode::Details);
@@ -1478,5 +1746,90 @@ mod tests {
         let two = exp.details_pane_summary();
         assert_eq!(two.primary_title, "2 items selected");
         assert!(two.secondary_line.contains("24 KB"));
+    }
+
+    #[test]
+    fn win7_start_menu_and_desktop_expose_full_vibedos_app_suite() {
+        let mut exp = ExplorerWin7::new();
+        let icons = exp.desktop_icons();
+        for required_label in [
+            "Computer",
+            "Darcy Reed",
+            "Recycle Bin",
+            "Games",
+            "Internet Explorer",
+            "Claude",
+            "Antigravity",
+            "VS Code",
+            "Cursor",
+            "OpenCode",
+            "Vesktop",
+            "Prism Launcher",
+            "DOOM (Win32)",
+        ] {
+            assert!(
+                icons.iter().any(|i| i.label == required_label),
+                "missing Win7 desktop icon: {required_label}"
+            );
+        }
+
+        let menu = exp.start_menu();
+        let catalog_total = full_app_catalog::all_entries_for_edition(WIN7_EDITION_ID).len();
+        assert_eq!(menu.all_programs.len(), AppMenuGroup::ALL.len());
+        assert_eq!(menu.total_apps, catalog_total);
+        assert!(menu.total_apps >= 130);
+
+        for required_id in [
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+            "winmine",
+            "sol",
+            "pinball",
+            "dev-cpp",
+            "notepadpp",
+            "idafree",
+            "audacity",
+            "blender",
+            "cavestory",
+        ] {
+            assert!(
+                menu.find_app(required_id).is_some(),
+                "missing Win7 All Programs entry: {required_id}"
+            );
+        }
+
+        for pinned_id in [
+            "iexplore",
+            "claude",
+            "antigravity",
+            "vscode",
+            "cursor",
+            "opencode",
+            "vesktop",
+            "prism-launcher",
+            "doom",
+        ] {
+            assert!(
+                menu.pinned_items.iter().any(|p| p.id == pinned_id),
+                "missing Win7 pinned Start Menu item: {pinned_id}"
+            );
+        }
+
+        let hits = exp.search_start_menu("antigravity", 5);
+        assert!(hits.iter().any(|h| h.id == "antigravity"));
+
+        exp.navigate_to("C:\\Users\\Darcy Reed\\Desktop");
+        assert!(exp.items().iter().any(|i| i.name == "Claude.lnk"));
+        assert!(exp.items().iter().any(|i| i.name == "Antigravity.lnk"));
+
+        exp.navigate_to("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs");
+        assert_eq!(exp.items().len(), AppMenuGroup::ALL.len());
     }
 }

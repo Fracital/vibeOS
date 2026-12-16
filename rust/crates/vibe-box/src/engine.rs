@@ -164,10 +164,18 @@ impl RustEngine {
 		if self.host_cursor_active && !self.m.host_dom_cursor_active() {
 			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
 		}
-		if !self.m.cpu.sys.protected()
-			|| !self.m.cpu.sys.paging()
-			|| (!self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode())
-		{
+		if !self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode() {
+			return;
+		}
+		if !self.m.cpu.sys.protected() {
+			if let Some(target) = self.guest_mouse_sync.target() {
+				if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
+					self.m.poll_win16_real_mode_cursor(target.addr);
+				}
+			}
+			return;
+		}
+		if !self.m.cpu.sys.paging() {
 			return;
 		}
 		let now = Instant::now();
