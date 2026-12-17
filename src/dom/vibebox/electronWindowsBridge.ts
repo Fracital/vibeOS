@@ -1269,6 +1269,15 @@ const KNOWN_VAB_BUNDLE_PRESETS: readonly KnownVabBundlePreset[] = Object.freeze(
 		guestPath: 'C:\\Program Files\\Audacity\\audacity.exe',
 		aliases: ['vapp-audacity', 'audacity', 'audacity.exe'],
 	}),
+	Object.freeze({
+		id: 'vapp-doom',
+		title: 'DOOM',
+		iconUrl: '/icons/windows-real/apps/vapp-doom.png',
+		defaultWidth: 642,
+		defaultHeight: 432,
+		guestPath: 'C:\\doom\\doom.exe',
+		aliases: ['vapp-doom', 'game-doom-win32', 'doom', 'doom.exe', 'freedoom'],
+	}),
 ]);
 
 function formatVabBundleTitle(bundleId: string): string {

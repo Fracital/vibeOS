@@ -2488,6 +2488,13 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 			};
 			root.tabIndex = -1;
 			root.addEventListener('keydown', onKeyDown);
+			const onWindowF12 = (e: KeyboardEvent): void => {
+				if (e.key !== 'F12' || e.defaultPrevented) return;
+				if (!root.isConnected || !root.closest('.vo-window.is-focused')) return;
+				e.preventDefault();
+				toggleDevTools();
+			};
+			window.addEventListener('keydown', onWindowF12);
 
 			const onRootClick = (): void => {
 				if (moreMenuOpen) {
@@ -2518,6 +2525,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 				closed = true;
 				stopTitlebarDrag();
 				root.removeEventListener('keydown', onKeyDown);
+				window.removeEventListener('keydown', onWindowF12);
 				root.removeEventListener('click', onRootClick);
 				for (const t of tabs) {
 					detachStompFrame(t);

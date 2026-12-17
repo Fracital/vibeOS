@@ -701,7 +701,7 @@ export function selectVibeDosOrigin(): VibeDosOriginTarget {
 			if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
 				return {
 					origin: parsed.origin,
-					url: `${parsed.origin}/vibedos-host`,
+					url: `${parsed.origin}/vibedos-host.html`,
 					crossOrigin: parsed.origin !== location.origin,
 				};
 			}
@@ -717,7 +717,7 @@ export function selectVibeDosOrigin(): VibeDosOriginTarget {
 	if (typeof self !== 'undefined' && Boolean((self as { crossOriginIsolated?: boolean }).crossOriginIsolated)) {
 		return {
 			origin: location.origin,
-			url: `${location.origin}/vibedos-host`,
+			url: `${location.origin}/vibedos-host.html`,
 			crossOrigin: false,
 		};
 	}
@@ -725,7 +725,7 @@ export function selectVibeDosOrigin(): VibeDosOriginTarget {
 	if (location.hostname === 'vibeos.fracit.al') {
 		return {
 			origin: SANDBOX_ORIGIN,
-			url: `${SANDBOX_ORIGIN}/vibedos-host`,
+			url: `${SANDBOX_ORIGIN}/vibedos-host.html`,
 			crossOrigin: true,
 		};
 	}
@@ -735,7 +735,7 @@ export function selectVibeDosOrigin(): VibeDosOriginTarget {
 		const origin = `${location.protocol}//127.0.0.1${portSuffix}`;
 		return {
 			origin,
-			url: `${origin}/vibedos-host`,
+			url: `${origin}/vibedos-host.html`,
 			crossOrigin: true,
 		};
 	}
@@ -745,14 +745,14 @@ export function selectVibeDosOrigin(): VibeDosOriginTarget {
 		const origin = `${location.protocol}//localhost${portSuffix}`;
 		return {
 			origin,
-			url: `${origin}/vibedos-host`,
+			url: `${origin}/vibedos-host.html`,
 			crossOrigin: true,
 		};
 	}
 
 	return {
 		origin: location.origin,
-		url: `${location.origin}/vibedos-host`,
+		url: `${location.origin}/vibedos-host.html`,
 		crossOrigin: false,
 	};
 }
@@ -1602,7 +1602,7 @@ export class VibeDosSession implements VmSession {
 					// denied SharedArrayBuffer in the cross-origin iframe while same-origin is isolated.
 					const fallbackTarget: VibeDosOriginTarget = {
 						origin: location.origin,
-						url: `${location.origin}/vibedos-host`,
+						url: `${location.origin}/vibedos-host.html`,
 						crossOrigin: false,
 					};
 					if (mounted) {

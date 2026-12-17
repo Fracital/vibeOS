@@ -1,25 +1,30 @@
 import type { DesktopAPI, DesktopWindow } from './types';
 import { loadAppBundleCatalog, registerElectronWindowsLauncherDelegate } from './vibebox/electronWindowsBridge';
-
-const KNOWN_VAB_OS_DEFAULTS: Readonly<Record<string, { osId: string; versionId?: string }>> = {
-	'dev-cpp': { osId: 'win2k', versionId: 'win2k' },
-	notepadpp: { osId: 'win2k', versionId: 'win2k' },
-	idafree: { osId: 'win2k', versionId: 'win2k' },
-	winrar: { osId: 'win7', versionId: 'win7' },
-	everything: { osId: 'win7', versionId: 'win7' },
-	foxit: { osId: 'win7', versionId: 'win7' },
-	hover: { osId: 'win95', versionId: 'win95' },
-	skifree: { osId: 'win31', versionId: 'win32-freeware' },
-	povray: { osId: 'win95', versionId: 'win95-3.5' },
-	fasm: { osId: 'win95', versionId: 'win95-17332' },
-	freeciv: { osId: 'win2k', versionId: 'win2k-2.1.11' },
-	cinebench: { osId: 'win2k', versionId: 'win2k-2000' },
-	xaos: { osId: 'win2k', versionId: 'win2k-3.1' },
-	blender: { osId: 'win2k', versionId: 'win2k-1.60' },
-	'internet-explorer': { osId: 'win2k', versionId: 'win2k' },
-};
+import {
+	KNOWN_VAB_OS_DEFAULTS,
+	inferOsIdFromVersionId,
+	resolveHostLaunchTarget,
+} from './vibebox/hostLaunchAppResolver';
 
 registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
+	const isDirectElectronId =
+		appId === 'vscode' ||
+		appId === 'claude' ||
+		appId === 'cursor' ||
+		appId === 'opencode' ||
+		appId === 'antigravity' ||
+		appId === 'vesktop' ||
+		appId === 'prism-launcher';
+	if (!isDirectElectronId) {
+		const hostTarget = resolveHostLaunchTarget(appId);
+		if (hostTarget?.kind === 'alias') {
+			const matched = vibeosApplications(api).find((entry) => entry.id === hostTarget.appId);
+			if (matched) {
+				matched.launch([]);
+				return;
+			}
+		}
+	}
 	if (appId.startsWith('vapp-')) {
 		const raw = appId.slice('vapp-'.length);
 		const [rawPkgId, explicitVerId] = raw.split('@');
@@ -41,28 +46,7 @@ registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
 				versionId = fallback?.versionId;
 			}
 		}
-		let osId = fallback?.osId;
-		if (!osId && versionId) {
-			const verPrefix = versionId.toLowerCase().split('-')[0];
-			if (
-				verPrefix === 'msdos' ||
-				verPrefix === 'win30' ||
-				verPrefix === 'win31' ||
-				verPrefix === 'win95' ||
-				verPrefix === 'win98' ||
-				verPrefix === 'winme' ||
-				verPrefix === 'winnt351' ||
-				verPrefix === 'winnt4' ||
-				verPrefix === 'win2k' ||
-				verPrefix === 'winxp' ||
-				verPrefix === 'win7' ||
-				verPrefix === 'win81' ||
-				verPrefix === 'win10' ||
-				verPrefix === 'win11'
-			) {
-				osId = verPrefix;
-			}
-		}
+		const osId = fallback?.osId ?? inferOsIdFromVersionId(versionId);
 		openPortableVapp(api, pkgId, {
 			osId,
 			versionId,
@@ -3609,14 +3593,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Dev-C++',
 			genericName: 'C/C++ IDE',
 			comment: 'Bloodshed Dev-C++ IDE in vibeDOS Suite',
-			icon: winxpIcon('applications-development.png'),
+			icon: winxpIcon('applications-accessories.png'),
 			categories: ['Wine', 'Development'],
 			keywords: ['devcpp', 'dev-cpp', 'dev-c++', 'c++', 'ide', 'compiler'],
 			launch: (args) =>
 				openPortableVapp(api, 'dev-cpp', {
 					osId: 'win2k',
 					title: 'Dev-C++',
-					icon: winxpIcon('applications-development.png'),
+					icon: winxpIcon('applications-accessories.png'),
 					args,
 				}),
 		},
@@ -4087,27 +4071,6 @@ export function registerApplications(api: DesktopAPI): void {
 	};
 	provideIcon(EDGE_ICON_DATA_URL, EDGE_ICON_DATA_URL);
 	addApplicationResolver((appId) => {
-		const lowerId = appId.toLowerCase();
-		if (lowerId === 'edge' || lowerId === 'legacy-edge' || lowerId === 'microsoft-edge' || lowerId === 'msedge.exe') {
-			return {
-				id: 'msedge',
-				name: 'Microsoft Edge (Legacy)',
-				icon: EDGE_ICON_DATA_URL,
-				categories: ['Network', 'WebBrowser'],
-				launch: (args) => {
-					openLegacyEdge(api, { initialUrl: args[0] });
-				},
-			};
-		}
-		if (lowerId === 'iexplore' || lowerId === 'iexplore.exe') {
-			return {
-				id: 'browser',
-				name: 'Internet Explorer',
-				icon: 'apps/16/internet-web-browser.png',
-				categories: ['Network', 'WebBrowser'],
-				launch: (args) => api.openBrowser(args[0]),
-			};
-		}
 		if (appId.startsWith('site-')) {
 			const site = installedSites().find((item) => siteAppId(item) === appId);
 			if (!site) return null;
@@ -4118,19 +4081,28 @@ export function registerApplications(api: DesktopAPI): void {
 			if (!app) return null;
 			return { id: appId, name: app.title, icon: app.icon, categories: [], launch: () => openWasmApp(api, app.manifestUrl) };
 		}
-		if (appId.startsWith('vapp-')) {
-			const raw = appId.slice('vapp-'.length);
-			const [pkgId, verId] = raw.split('@');
-			if (!pkgId) return null;
-			return {
-				id: appId,
-				name: pkgId,
-				icon: winxpIcon('applications-system.png'),
-				categories: ['Wine'],
-				launch: (args) => openPortableVapp(api, pkgId, { versionId: verId, args }),
-			};
+		const target = resolveHostLaunchTarget(appId);
+		if (!target) return null;
+		if (target.kind === 'alias') {
+			if (target.appId === appId) return null;
+			const resolvedApp = vibeosApplications(api).find((entry) => entry.id === target.appId);
+			if (!resolvedApp) return null;
+			return resolvedApp;
 		}
-		return null;
+		return {
+			id: appId,
+			name: target.title,
+			icon: winxpIcon(target.icon),
+			categories: ['Wine'],
+			launch: (args) =>
+				openPortableVapp(api, target.pkgId, {
+					osId: target.osId,
+					versionId: target.versionId,
+					title: target.title,
+					icon: winxpIcon(target.icon),
+					args,
+				}),
+		};
 	});
 	setUserApplicationSeed(() => [...installedSites().map(siteDesktopFile), ...installedWasmApps().map(wasmDesktopFile)]);
 	setVibeosApplications(vibeosApplications(api));

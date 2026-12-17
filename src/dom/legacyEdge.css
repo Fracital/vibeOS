@@ -1111,7 +1111,7 @@
 	margin: 0;
 }
 
-.vibe-edge-settings-nav-btn {
+.vibe-edge .vibe-edge-settings-nav-btn {
 	display: flex;
 	align-items: center;
 	width: 100%;
@@ -1266,7 +1266,7 @@
 /* More (...) Menu & Add Favorite Popover */
 .vibe-edge-menu {
 	position: absolute;
-	top: 40px;
+	top: 74px;
 	right: 4px;
 	width: 268px;
 	background: var(--edge-surface-alt);
@@ -1280,13 +1280,14 @@
 	display: none;
 }
 
-.vibe-edge-menu-item {
+.vibe-edge .vibe-edge-menu-item {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	width: 100%;
 	height: 34px;
 	padding: 0 16px;
+	box-sizing: border-box;
 	text-align: left;
 	font-size: 13px;
 	color: var(--edge-fg);
@@ -1419,8 +1420,8 @@
 	user-select: none;
 }
 
-.vibe-edge-devtools-tab {
-	padding: 0 10px;
+.vibe-edge .vibe-edge-devtools-tab {
+	padding: 0 12px;
 	font-size: 12px;
 	border-bottom: 2px solid transparent;
 }
@@ -1438,10 +1439,18 @@
 	margin-left: auto;
 	align-self: center;
 	font-size: 10px;
-	padding: 1px 6px;
+	padding: 2px 8px;
+	margin-right: 4px;
+	border-radius: 2px;
 	background: rgba(0, 120, 215, 0.14);
 	color: var(--edge-accent);
 	font-family: Consolas, monospace;
+}
+
+.vibe-edge[data-theme='dark'] .vibe-edge-devtools-badge,
+.vibe-edge.is-dark .vibe-edge-devtools-badge {
+	background: rgba(126, 200, 255, 0.16);
+	color: #7ec8ff;
 }
 
 .vibe-edge-devtools-ctrl {

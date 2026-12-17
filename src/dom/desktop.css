@@ -29,6 +29,7 @@
 	color-scheme: light;
 	position: fixed;
 	inset: 0;
+	overflow: clip;
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	font-size: var(--gtk-font-size, 12px);
 	background: #1e79d4;

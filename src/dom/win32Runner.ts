@@ -10727,9 +10727,24 @@ export function openPortableVapp(
 					// the bundle holds this version alone: its manifest and a cut-down archive under
 					// the URLs with #v=<key version>, read with bypassCache so the one-version
 					// manifest never stands in for the full one in the session's manifest cache
-					const bundleVersion = options?.versionId ?? installOsId ?? 'default';
+					let bundleVersion = options?.versionId ?? installOsId ?? 'default';
 					const bundleFetch: typeof fetch = (url, init) => fetchWithAppBundle(`${String(url)}#v=${bundleVersion}`, init);
-					const bundleOpen = openAppBundle(`vapp-${appId}@${bundleVersion}`);
+					const bundleOpen = (async (): Promise<boolean> => {
+						const directKey = `vapp-${appId}@${bundleVersion}`;
+						if (await openAppBundle(directKey)) return true;
+						if (!options?.versionId) {
+							const idx = await loadAppBundleIndex().catch(() => null);
+							const prefix = `vapp-${appId.toLowerCase()}@`;
+							const matchedKey = idx?.bundles
+								? Object.keys(idx.bundles).find((k) => k.toLowerCase().startsWith(prefix))
+								: undefined;
+							if (matchedKey && matchedKey !== directKey) {
+								bundleVersion = matchedKey.slice(matchedKey.indexOf('@') + 1);
+								if (await openAppBundle(matchedKey)) return true;
+							}
+						}
+						return false;
+					})();
 					void bundleOpen.then((hit) => {
 						if (!hit) void defaultAotWasmLoader.prefetchAotModulesParallel([appId]);
 					});
