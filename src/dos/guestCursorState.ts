@@ -1145,33 +1145,15 @@ export class Win16GuestCursorState {
 			patch.armX = curX;
 			patch.armY = curY;
 			patch.stage = DisplayPatchStage.ArmedHide;
-		} else if (patch.stage === DisplayPatchStage.ArmedHide) {
-			if (curX !== patch.armX || curY !== patch.armY) {
-				ram.set(patch.moveOrig, patch.moveCursor.pa);
-				// SVGA256.DRV!SetCursor returns AX=1; returning AX=0 triggers recursive USER.EXE re-entry on Win 3.1 clicks.
-				ram[patch.setCursor.pa] = 0xb8;
-				ram[patch.setCursor.pa + 1] = 0x01;
-				ram[patch.setCursor.pa + 2] = 0x00;
-				ram[patch.setCursor.pa + 3] = 0xca;
-				ram[patch.setCursor.pa + 4] = 0x04;
-				ram[patch.setCursor.pa + 5] = 0x00;
-				ram[patch.moveCursor.pa] = 0xca;
-				ram[patch.moveCursor.pa + 1] = 0x04;
-				ram[patch.moveCursor.pa + 2] = 0x00;
-				ram[patch.checkCursor.pa] = 0xcb;
-				patch.stage = DisplayPatchStage.Locked;
-			}
 		} else {
-			ram[patch.setCursor.pa] = 0xb8;
-			ram[patch.setCursor.pa + 1] = 0x01;
-			ram[patch.setCursor.pa + 2] = 0x00;
-			ram[patch.setCursor.pa + 3] = 0xca;
-			ram[patch.setCursor.pa + 4] = 0x04;
-			ram[patch.setCursor.pa + 5] = 0x00;
-			ram[patch.moveCursor.pa] = 0xca;
-			ram[patch.moveCursor.pa + 1] = 0x04;
-			ram[patch.moveCursor.pa + 2] = 0x00;
+			// Keep SetCursor intact: Win 3.1 SVGA256.DRV and Win 98/ME VGA.DRV have internal
+			// entry points and lock flags inside SetCursor that crash/spin if SetCursor is
+			// stubbed out. Keeping MoveCursor -> SetCursor(NULL) and CheckCursor -> RETF
+			// erases any snapshot-baked cursor on move #1 and keeps DISPLAY.DRV's cursor
+			// disabled with zero SaveUnder/RestoreSaveUnder collisions.
 			ram[patch.checkCursor.pa] = 0xcb;
+			void curX;
+			void curY;
 		}
 		return true;
 	}

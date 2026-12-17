@@ -3286,24 +3286,40 @@ impl Win16GuestCursorState {
 				patch.arm_pt = cur_pt;
 				patch.stage = DisplayPatchStage::ArmedHide;
 			}
-			DisplayPatchStage::ArmedHide => {
-				if cur_pt != patch.arm_pt {
-					// Stage 2: pre-existing cursor was erased by SetCursor(NULL); lock all 3 exports.
-					// DISPLAY.DRV!SetCursor must return AX=1 (MOV AX, 1; RETF 4) so Win 3.1/98/ME USER.EXE never recurses/spins.
-					ram[patch.move_cursor.pa..patch.move_cursor.pa + patch.move_orig.len()]
-						.copy_from_slice(&patch.move_orig);
-					ram[patch.set_cursor.pa..patch.set_cursor.pa + 6]
-						.copy_from_slice(&[0xB8, 0x01, 0x00, 0xCA, 0x04, 0x00]);
-					ram[patch.move_cursor.pa..patch.move_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
-					ram[patch.check_cursor.pa] = 0xCB;
-					patch.stage = DisplayPatchStage::Locked;
-				}
-			}
-			DisplayPatchStage::Locked => {
-				ram[patch.set_cursor.pa..patch.set_cursor.pa + 6]
-					.copy_from_slice(&[0xB8, 0x01, 0x00, 0xCA, 0x04, 0x00]);
-				ram[patch.move_cursor.pa..patch.move_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
+			DisplayPatchStage::ArmedHide | DisplayPatchStage::Locked => {
+				// Keep SetCursor intact: Win 3.1 SVGA256.DRV and Win 98/ME VGA.DRV have internal
+				// entry points and lock flags inside SetCursor that crash/spin if SetCursor is
+				// stubbed out. Keeping MoveCursor -> SetCursor(NULL) and CheckCursor -> RETF
+				// erases any snapshot-baked cursor on move #1 and keeps DISPLAY.DRV's cursor
+				// disabled on every move with zero SaveUnder/RestoreSaveUnder collisions.
+				let mut stub = [0u8; 17];
+				stub[0] = 0x55;
+				stub[1] = 0x89;
+				stub[2] = 0xE5;
+				stub[3] = 0x31;
+				stub[4] = 0xC0;
+				stub[5] = 0x89;
+				stub[6] = 0x46;
+				stub[7] = 0x06;
+				stub[8] = 0x89;
+				stub[9] = 0x46;
+				stub[10] = 0x08;
+				stub[11] = 0x5D;
+				let len = if patch.set_cursor.seg == patch.move_cursor.seg {
+					let rel = patch.set_cursor.off.wrapping_sub(patch.move_cursor.off.wrapping_add(15));
+					stub[12] = 0xE9;
+					stub[13..15].copy_from_slice(&rel.to_le_bytes());
+					15
+				} else {
+					stub[12] = 0xEA;
+					stub[13..15].copy_from_slice(&patch.set_cursor.off.to_le_bytes());
+					stub[15..17].copy_from_slice(&patch.set_cursor.seg.to_le_bytes());
+					17
+				};
+				ram[patch.move_cursor.pa..patch.move_cursor.pa + len].copy_from_slice(&stub[..len]);
 				ram[patch.check_cursor.pa] = 0xCB;
+				let _ = cur_pt;
+				patch.stage = DisplayPatchStage::ArmedHide;
 			}
 		}
 		true
