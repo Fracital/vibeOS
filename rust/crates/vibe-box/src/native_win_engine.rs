@@ -345,6 +345,13 @@ fn recomp_id_title(rid: RecompAppId) -> &'static str {
         RecompAppId::OutlookExpress => "Outlook Express",
         RecompAppId::Wmp => "Windows Media Player",
         RecompAppId::PhotoViewer => "Windows Photo Viewer",
+        RecompAppId::Claude => "Claude",
+        RecompAppId::Antigravity => "Antigravity",
+        RecompAppId::VsCode => "Visual Studio Code",
+        RecompAppId::Cursor => "Cursor",
+        RecompAppId::OpenCode => "OpenCode",
+        RecompAppId::Vesktop => "Vesktop",
+        RecompAppId::PrismLauncher => "Prism Launcher",
     }
 }
 
@@ -404,6 +411,13 @@ fn recomp_id_exe_name(rid: RecompAppId) -> &'static str {
         RecompAppId::OutlookExpress => "msimn.exe",
         RecompAppId::Wmp => "wmplayer.exe",
         RecompAppId::PhotoViewer => "PhotoViewer.dll",
+        RecompAppId::Claude => "claude.exe",
+        RecompAppId::Antigravity => "Antigravity.exe",
+        RecompAppId::VsCode => "Code.exe",
+        RecompAppId::Cursor => "Cursor.exe",
+        RecompAppId::OpenCode => "opencode.exe",
+        RecompAppId::Vesktop => "Vesktop.exe",
+        RecompAppId::PrismLauncher => "prismlauncher.exe",
     }
 }
 

@@ -12,6 +12,7 @@
 //! and scheduling re-arming after the guest takes and resolves the page fault.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use vibe_cpu::system::Access;
 use vibe_cpu::{Bus, Cpu, Mode, CS, SS};
@@ -56,6 +57,7 @@ const KNOWN_MODULES: &[&str] = &[
 	"gdi32.dll",
 	"user32.dll",
 	"advapi32.dll",
+	"shell32.dll",
 ];
 
 const CRC32_TABLE: [u32; 256] = make_crc32_table();
@@ -100,6 +102,12 @@ pub enum ReplaceKind {
 	GetTickCount,
 	QueryPerformanceFrequency,
 	KeStallExecutionProcessor,
+	// Win32 process/shell launch interception for Rust-implemented vibeOS apps
+	CreateProcessA,
+	CreateProcessW,
+	WinExec,
+	ShellExecuteA,
+	ShellExecuteW,
 }
 
 impl ReplaceKind {
@@ -120,6 +128,11 @@ impl ReplaceKind {
 			"GetTickCount" => Some((ReplaceKind::GetTickCount, "GetTickCount")),
 			"QueryPerformanceFrequency" => Some((ReplaceKind::QueryPerformanceFrequency, "QueryPerformanceFrequency")),
 			"KeStallExecutionProcessor" => Some((ReplaceKind::KeStallExecutionProcessor, "KeStallExecutionProcessor")),
+			"CreateProcessA" => Some((ReplaceKind::CreateProcessA, "CreateProcessA")),
+			"CreateProcessW" => Some((ReplaceKind::CreateProcessW, "CreateProcessW")),
+			"WinExec" => Some((ReplaceKind::WinExec, "WinExec")),
+			"ShellExecuteA" => Some((ReplaceKind::ShellExecuteA, "ShellExecuteA")),
+			"ShellExecuteW" => Some((ReplaceKind::ShellExecuteW, "ShellExecuteW")),
 			_ => None,
 		}
 	}
@@ -909,6 +922,55 @@ impl CallCtx<'_> {
 		self.read_u32(ss_base.wrapping_add(esp.wrapping_add(offset)))
 	}
 
+	fn read_ansi_string(&mut self, va: u32, max_len: usize) -> Option<String> {
+		if va == 0 {
+			return None;
+		}
+		let mut out = Vec::with_capacity(64);
+		let mut buf = [0u8; 256];
+		while out.len() < max_len {
+			let cur = va.wrapping_add(out.len() as u32);
+			let page_rem = 0x1000 - (cur & 0xFFF) as usize;
+			let n = (max_len - out.len()).min(page_rem).min(buf.len());
+			let pa = self.translate_va(cur, Access::Read)?;
+			if !self.hw.read(pa, &mut buf[..n]) {
+				return None;
+			}
+			if let Some(pos) = buf[..n].iter().position(|&b| b == 0) {
+				out.extend_from_slice(&buf[..pos]);
+				return Some(String::from_utf8_lossy(&out).into_owned());
+			}
+			out.extend_from_slice(&buf[..n]);
+		}
+		None
+	}
+
+	fn read_utf16le_string(&mut self, va: u32, max_chars: usize) -> Option<String> {
+		if va == 0 {
+			return None;
+		}
+		let mut units = Vec::with_capacity(64);
+		while units.len() < max_chars {
+			let cur = va.wrapping_add((units.len() * 2) as u32);
+			let mut b = [0u8; 2];
+			self.read_bytes(cur, &mut b)?;
+			let u = u16::from_le_bytes(b);
+			if u == 0 {
+				return Some(String::from_utf16_lossy(&units));
+			}
+			units.push(u);
+		}
+		None
+	}
+
+	fn read_guest_string(&mut self, va: u32, wide: bool, max_chars: usize) -> Option<String> {
+		if wide {
+			self.read_utf16le_string(va, max_chars)
+		} else {
+			self.read_ansi_string(va, max_chars)
+		}
+	}
+
 	/// Completes a 32-bit return: pops return address + `pop_bytes` (0 for cdecl,
 	/// `4 * argc` for stdcall), sets `EAX` if `ret_eax` is `Some`, and updates `EIP`.
 	fn finish_ret(&mut self, ret_addr: u32, pop_bytes: u32, ret_eax: Option<u32>) {
@@ -936,6 +998,11 @@ fn exec_kind(kind: ReplaceKind, ctx: &mut CallCtx<'_>) -> Option<u64> {
 		ReplaceKind::GetTickCount => handle_get_tick_count(ctx),
 		ReplaceKind::QueryPerformanceFrequency => handle_qpf(ctx),
 		ReplaceKind::KeStallExecutionProcessor => handle_ke_stall(ctx),
+		ReplaceKind::CreateProcessA => handle_create_process(ctx, false),
+		ReplaceKind::CreateProcessW => handle_create_process(ctx, true),
+		ReplaceKind::WinExec => handle_win_exec(ctx),
+		ReplaceKind::ShellExecuteA => handle_shell_execute(ctx, false),
+		ReplaceKind::ShellExecuteW => handle_shell_execute(ctx, true),
 	}
 }
 
@@ -1200,6 +1267,214 @@ fn handle_ke_stall(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	ctx.hw.now_ns = ctx.hw.now_ns.saturating_add(clamped_us * 1_000);
 	ctx.finish_ret(ret_addr, 4, None);
 	Some(50 + clamped_us * 20)
+}
+
+static SYNTH_PID_COUNTER: AtomicU32 = AtomicU32::new(0x4100);
+
+fn next_synthetic_process_info() -> [u8; 16] {
+	let pid = SYNTH_PID_COUNTER.fetch_add(4, Ordering::Relaxed);
+	let tid = pid.wrapping_add(1);
+	let h_process = 0x7642_0000 | (pid & 0xFFFF);
+	let h_thread = 0x7643_0000 | (tid & 0xFFFF);
+	let mut out = [0u8; 16];
+	out[0..4].copy_from_slice(&h_process.to_le_bytes());
+	out[4..8].copy_from_slice(&h_thread.to_le_bytes());
+	out[8..12].copy_from_slice(&pid.to_le_bytes());
+	out[12..16].copy_from_slice(&tid.to_le_bytes());
+	out
+}
+
+/// Splits the first command-line token (respecting double quotes) and returns `(token, rest)`.
+fn split_first_arg(raw: &str) -> (&str, &str) {
+	let s = raw.trim_start();
+	if let Some(after_quote) = s.strip_prefix('"') {
+		if let Some(end) = after_quote.find('"') {
+			return (&after_quote[..end], after_quote[end + 1..].trim_start());
+		}
+		return (after_quote, "");
+	}
+	match s.find(|c: char| c.is_ascii_whitespace()) {
+		Some(idx) => (&s[..idx], s[idx..].trim_start()),
+		None => (s, ""),
+	}
+}
+
+fn canonical_rust_app_id(raw_token: &str) -> Option<String> {
+	let cleaned = raw_token.trim().trim_matches('"').trim_matches('\'');
+	if cleaned.is_empty() {
+		return None;
+	}
+	let base = cleaned
+		.rsplit(['\\', '/'])
+		.next()
+		.unwrap_or(cleaned)
+		.to_ascii_lowercase();
+	match base.as_str() {
+		"claude.exe" | "claude" | "claude-desktop" | "claude-desktop.exe" => Some("claude".to_string()),
+		"antigravity.exe" | "antigravity" => Some("antigravity".to_string()),
+		"vscode.exe" | "vscode" | "code.exe" | "code" => Some("vscode".to_string()),
+		"cursor.exe" | "cursor" => Some("cursor".to_string()),
+		"opencode.exe" | "opencode" | "opencode-desktop" | "opencode-desktop.exe" => Some("opencode".to_string()),
+		"vesktop.exe" | "vesktop" | "discord.exe" | "discord" => Some("vesktop".to_string()),
+		"prismlauncher.exe" | "prismlauncher" | "prism-launcher.exe" | "prism-launcher" | "prism" => {
+			Some("prism-launcher".to_string())
+		}
+		"msedge.exe" | "msedge" | "edge.exe" | "edge" => Some("msedge".to_string()),
+		_ => None,
+	}
+}
+
+fn is_vibeapp_launcher(raw_token: &str) -> bool {
+	let cleaned = raw_token.trim().trim_matches('"').trim_matches('\'');
+	let base = cleaned
+		.rsplit(['\\', '/'])
+		.next()
+		.unwrap_or(cleaned)
+		.to_ascii_lowercase();
+	matches!(base.as_str(), "vibeapp.exe" | "vibeapp")
+}
+
+fn resolve_vibeapp_arg(arg: &str) -> Option<String> {
+	let (tok, _) = split_first_arg(arg);
+	if tok.is_empty() {
+		return None;
+	}
+	if let Some(canon) = canonical_rust_app_id(tok) {
+		return Some(canon);
+	}
+	let lower = tok.to_ascii_lowercase();
+	if lower.starts_with("vapp-") && lower.len() <= 64 {
+		return Some(lower);
+	}
+	None
+}
+
+/// Resolves a Win32 process/shell launch target into a canonical vibeOS Rust app ID.
+/// Returns `None` for normal Windows/user executables so they decline to normal guest execution.
+fn resolve_rust_app_target(app_or_file: Option<&str>, cmdline_or_params: Option<&str>) -> Option<String> {
+	if let Some(app) = app_or_file {
+		// lpApplicationName / lpFile is a direct path that may contain unquoted spaces
+		// (e.g. "C:\Program Files\Claude\claude.exe"). Check the full string first.
+		if is_vibeapp_launcher(app) {
+			if let Some(extra) = cmdline_or_params {
+				let (first, rest) = split_first_arg(extra);
+				if is_vibeapp_launcher(first) {
+					return resolve_vibeapp_arg(rest);
+				}
+				return resolve_vibeapp_arg(extra);
+			}
+			return None;
+		}
+		if let Some(canon) = canonical_rust_app_id(app) {
+			return Some(canon);
+		}
+		let (tok, _) = split_first_arg(app);
+		if is_vibeapp_launcher(tok) {
+			if let Some(extra) = cmdline_or_params {
+				let (first, rest) = split_first_arg(extra);
+				if is_vibeapp_launcher(first) {
+					return resolve_vibeapp_arg(rest);
+				}
+				return resolve_vibeapp_arg(extra);
+			}
+			return None;
+		}
+		if let Some(canon) = canonical_rust_app_id(tok) {
+			return Some(canon);
+		}
+	}
+	if let Some(cmd) = cmdline_or_params {
+		let (first, rest) = split_first_arg(cmd);
+		if is_vibeapp_launcher(first) {
+			return resolve_vibeapp_arg(rest);
+		}
+		if let Some(canon) = canonical_rust_app_id(first) {
+			return Some(canon);
+		}
+		// Handle unquoted paths containing spaces in lpCommandLine (e.g. C:\Program Files\Claude\claude.exe)
+		if let Some(exe_pos) = cmd.to_ascii_lowercase().find(".exe") {
+			let candidate = &cmd[..exe_pos + 4];
+			let rest = cmd[exe_pos + 4..].trim_start();
+			if is_vibeapp_launcher(candidate) {
+				return resolve_vibeapp_arg(rest);
+			}
+			if let Some(canon) = canonical_rust_app_id(candidate) {
+				return Some(canon);
+			}
+		}
+	}
+	None
+}
+
+fn handle_create_process(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let lp_app_name = ctx.read_stack_u32(4)?;
+	let lp_cmd_line = ctx.read_stack_u32(8)?;
+	let lp_proc_info = ctx.read_stack_u32(40)?;
+
+	if lp_app_name == 0 && lp_cmd_line == 0 {
+		return None;
+	}
+	let app_name = if lp_app_name != 0 {
+		Some(ctx.read_guest_string(lp_app_name, wide, 512)?)
+	} else {
+		None
+	};
+	let cmd_line = if lp_cmd_line != 0 {
+		Some(ctx.read_guest_string(lp_cmd_line, wide, 1024)?)
+	} else {
+		None
+	};
+
+	let app_id = resolve_rust_app_target(app_name.as_deref(), cmd_line.as_deref())?;
+
+	if lp_proc_info != 0 {
+		let pi = next_synthetic_process_info();
+		ctx.write_bytes(lp_proc_info, &pi)?;
+	}
+	ctx.hw.queue_host_launch(&app_id);
+	ctx.finish_ret(ret_addr, 40, Some(1));
+	Some(50_000)
+}
+
+fn handle_win_exec(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let lp_cmd_line = ctx.read_stack_u32(4)?;
+	if lp_cmd_line == 0 {
+		return None;
+	}
+	let cmd_line = ctx.read_ansi_string(lp_cmd_line, 1024)?;
+	let app_id = resolve_rust_app_target(None, Some(&cmd_line))?;
+	ctx.hw.queue_host_launch(&app_id);
+	ctx.finish_ret(ret_addr, 8, Some(33));
+	Some(50_000)
+}
+
+fn handle_shell_execute(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let lp_operation = ctx.read_stack_u32(8)?;
+	let lp_file = ctx.read_stack_u32(12)?;
+	let lp_parameters = ctx.read_stack_u32(16)?;
+	if lp_file == 0 {
+		return None;
+	}
+	if lp_operation != 0 {
+		let verb = ctx.read_guest_string(lp_operation, wide, 64)?;
+		let vl = verb.trim().to_ascii_lowercase();
+		if !vl.is_empty() && vl != "open" && vl != "runas" {
+			return None;
+		}
+	}
+	let file = ctx.read_guest_string(lp_file, wide, 512)?;
+	let params = if lp_parameters != 0 {
+		Some(ctx.read_guest_string(lp_parameters, wide, 1024)?)
+	} else {
+		None
+	};
+	let app_id = resolve_rust_app_target(Some(&file), params.as_deref())?;
+	ctx.hw.queue_host_launch(&app_id);
+	ctx.finish_ret(ret_addr, 24, Some(33));
+	Some(50_000)
 }
 
 // -----------------------------------------------------------------------------------------
@@ -1608,5 +1883,195 @@ mod tests {
 		let (_, esp) = call_32(&mut m, code_va, stack_top, map["KeStallExecutionProcessor"].1 as u32, &[250]);
 		assert_eq!(esp, stack_top);
 		assert_eq!(m.board.hw.now_ns, before_ns + 250_000);
+	}
+
+	fn write_cstr(m: &mut Machine, va: u32, s: &str) {
+		let mut bytes = s.as_bytes().to_vec();
+		bytes.push(0);
+		m.board.hw.write(va as u64, &bytes);
+	}
+
+	fn write_utf16le(m: &mut Machine, va: u32, s: &str) {
+		let mut bytes = Vec::with_capacity((s.len() + 1) * 2);
+		for u in s.encode_utf16() {
+			bytes.extend_from_slice(&u.to_le_bytes());
+		}
+		bytes.extend_from_slice(&[0, 0]);
+		m.board.hw.write(va as u64, &bytes);
+	}
+
+	#[test]
+	fn intercept_create_process_winexec_and_shell_execute_for_rust_apps() {
+		let mut m = new_test_machine();
+
+		let k32_base = 0x0024_0000usize;
+		let k32_exports = ["CreateProcessA", "CreateProcessW", "WinExec"];
+		let k32 = build_synthetic_pe32(&mut m.board.hw.ram, k32_base, k32_base as u32, "kernel32.dll", &k32_exports);
+
+		let sh32_base = 0x0026_0000usize;
+		let sh32_exports = ["ShellExecuteA", "ShellExecuteW"];
+		let sh32 = build_synthetic_pe32(&mut m.board.hw.ram, sh32_base, sh32_base as u32, "shell32.dll", &sh32_exports);
+
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), 5);
+
+		let code_va = 0x0010_0000u32;
+		let stack_top = 0x0018_0000u32;
+		let str1_va = 0x0011_0000u32;
+		let str2_va = 0x0011_1000u32;
+		let verb_va = 0x0011_2000u32;
+		let pi_va = 0x0011_3000u32;
+
+		// 1. CreateProcessA("C:\\Program Files\\Claude\\claude.exe", NULL, ..., &pi)
+		write_cstr(&mut m, str1_va, "C:\\Program Files\\Claude\\claude.exe");
+		m.board.hw.write(pi_va as u64, &[0u8; 16]);
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			k32["CreateProcessA"].1 as u32,
+			&[str1_va, 0, 0, 0, 0, 0, 0, 0, 0, pi_va],
+		);
+		assert_eq!(eax, 1);
+		assert_eq!(esp, stack_top); // stdcall ret 40
+		assert_eq!(m.take_host_launches(), vec!["claude".to_string()]);
+		let h_proc = u32::from_le_bytes(m.board.hw.ram[pi_va as usize..pi_va as usize + 4].try_into().unwrap());
+		let pid = u32::from_le_bytes(m.board.hw.ram[pi_va as usize + 8..pi_va as usize + 12].try_into().unwrap());
+		assert_ne!(h_proc, 0);
+		assert_ne!(pid, 0);
+
+		// 2. CreateProcessW(NULL, L"\"C:\\vibeos\\vibeapp.exe\" claude", ..., &pi)
+		write_utf16le(&mut m, str2_va, "\"C:\\vibeos\\vibeapp.exe\" claude");
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			k32["CreateProcessW"].1 as u32,
+			&[0, str2_va, 0, 0, 0, 0, 0, 0, 0, pi_va],
+		);
+		assert_eq!(eax, 1);
+		assert_eq!(esp, stack_top);
+		assert_eq!(m.take_host_launches(), vec!["claude".to_string()]);
+
+		// 3. WinExec("msedge.exe https://example.com", SW_SHOWNORMAL)
+		write_cstr(&mut m, str1_va, "msedge.exe https://example.com");
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			k32["WinExec"].1 as u32,
+			&[str1_va, 1],
+		);
+		assert_eq!(eax, 33);
+		assert_eq!(esp, stack_top); // stdcall ret 8
+		assert_eq!(m.take_host_launches(), vec!["msedge".to_string()]);
+
+		// 4. ShellExecuteA(0, "open", "vibeapp.exe", "claude", NULL, 1)
+		write_cstr(&mut m, verb_va, "open");
+		write_cstr(&mut m, str1_va, "C:\\vibeos\\vibeapp.exe");
+		write_cstr(&mut m, str2_va, "claude");
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			sh32["ShellExecuteA"].1 as u32,
+			&[0, verb_va, str1_va, str2_va, 0, 1],
+		);
+		assert_eq!(eax, 33);
+		assert_eq!(esp, stack_top); // stdcall ret 24
+		assert_eq!(m.take_host_launches(), vec!["claude".to_string()]);
+
+		// 5. ShellExecuteW(0, NULL, L"C:\\Program Files\\Microsoft\\Edge\\msedge.exe", NULL, NULL, 1)
+		write_utf16le(&mut m, str1_va, "C:\\Program Files\\Microsoft\\Edge\\msedge.exe");
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			sh32["ShellExecuteW"].1 as u32,
+			&[0, 0, str1_va, 0, 0, 1],
+		);
+		assert_eq!(eax, 33);
+		assert_eq!(esp, stack_top);
+		assert_eq!(m.take_host_launches(), vec!["msedge".to_string()]);
+	}
+
+	#[test]
+	fn decline_non_rust_exes_cleanly_for_process_and_shell_apis() {
+		let mut m = new_test_machine();
+		let k32_base = 0x0024_0000usize;
+		let k32 = build_synthetic_pe32(
+			&mut m.board.hw.ram,
+			k32_base,
+			k32_base as u32,
+			"kernel32.dll",
+			&["CreateProcessA", "WinExec"],
+		);
+		let sh32_base = 0x0026_0000usize;
+		let sh32 = build_synthetic_pe32(
+			&mut m.board.hw.ram,
+			sh32_base,
+			sh32_base as u32,
+			"shell32.dll",
+			&["ShellExecuteA", "ShellExecuteW"],
+		);
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), 4);
+
+		let code_va = 0x0010_0000u32;
+		let stack_top = 0x0018_0000u32;
+		let foo_va = 0x0011_0000u32;
+		write_cstr(&mut m, foo_va, "C:\\Windows\\foo.exe");
+
+		// 1. WinExec("C:\\Windows\\foo.exe", 1) -> must decline, restore original bytes, rewind EIP, queue nothing.
+		let (_, winexec_pa) = k32["WinExec"];
+		m.board.hw.w32((stack_top - 4) as usize, 1);
+		m.board.hw.w32((stack_top - 8) as usize, foo_va);
+		m.board.hw.w32((stack_top - 12) as usize, code_va + 5);
+		m.cpu.gpr[4] = (stack_top - 12) as u64;
+		m.cpu.rip = winexec_pa as u64;
+
+		m.cpu.step(&mut m.board).expect("WinExec decline step failed");
+		assert_eq!(m.cpu.rip as u32, winexec_pa as u32);
+		assert_eq!(&m.board.hw.ram[winexec_pa..winexec_pa + 3], &[0x55, 0x8B, 0xEC]);
+		assert!(m.take_host_launches().is_empty());
+
+		// Poll re-arms cleanly once EIP moves away.
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
+		assert_eq!(&m.board.hw.ram[winexec_pa..winexec_pa + 3], &TRAP_BYTES);
+
+		// 2. ShellExecuteW with L"foo.exe" -> must also decline cleanly.
+		let foo_w_va = 0x0011_1000u32;
+		write_utf16le(&mut m, foo_w_va, "foo.exe");
+		let (_, shw_pa) = sh32["ShellExecuteW"];
+		let mut esp = stack_top;
+		for &a in [0u32, 0, foo_w_va, 0, 0, 1].iter().rev() {
+			esp -= 4;
+			m.board.hw.w32(esp as usize, a);
+		}
+		esp -= 4;
+		m.board.hw.w32(esp as usize, code_va + 5);
+		m.cpu.gpr[4] = esp as u64;
+		m.cpu.rip = shw_pa as u64;
+
+		m.cpu.step(&mut m.board).expect("ShellExecuteW decline step failed");
+		assert_eq!(m.cpu.rip as u32, shw_pa as u32);
+		assert_eq!(&m.board.hw.ram[shw_pa..shw_pa + 3], &[0x55, 0x8B, 0xEC]);
+		assert!(m.take_host_launches().is_empty());
+
+		// 3. CreateProcessA with "foo.exe" -> must decline cleanly.
+		let (_, cpa_pa) = k32["CreateProcessA"];
+		let mut esp = stack_top;
+		for &a in [foo_va, 0, 0, 0, 0, 0, 0, 0, 0, 0].iter().rev() {
+			esp -= 4;
+			m.board.hw.w32(esp as usize, a);
+		}
+		esp -= 4;
+		m.board.hw.w32(esp as usize, code_va + 5);
+		m.cpu.gpr[4] = esp as u64;
+		m.cpu.rip = cpa_pa as u64;
+
+		m.cpu.step(&mut m.board).expect("CreateProcessA decline step failed");
+		assert_eq!(m.cpu.rip as u32, cpa_pa as u32);
+		assert_eq!(&m.board.hw.ram[cpa_pa..cpa_pa + 3], &[0x55, 0x8B, 0xEC]);
+		assert!(m.take_host_launches().is_empty());
 	}
 }

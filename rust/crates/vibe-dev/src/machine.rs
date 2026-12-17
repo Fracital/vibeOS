@@ -416,6 +416,13 @@ impl Hw {
 		}
 	}
 
+	pub fn queue_host_launch(&mut self, app_id: &str) {
+		let trimmed = app_id.trim();
+		if !trimmed.is_empty() {
+			self.pending_host_launches.push(trimmed.to_string());
+		}
+	}
+
 	pub fn take_host_launches(&mut self) -> Vec<String> {
 		std::mem::take(&mut self.pending_host_launches)
 	}

@@ -78,6 +78,10 @@ use crate::recomp::thirdparty::{
     idafree::IdaFreeRecomp,
     inkscape::InkscapeRecomp,
     milkytracker::MilkyTrackerRecomp,
+    modern_suite::{
+        AntigravityWin32App, ClaudeWin32App, CursorWin32App, OpenCodeWin32App,
+        PrismLauncherWin32App, VesktopWin32App, VsCodeWin32App,
+    },
     moviemaker::MovieMakerRecomp,
     notepadpp::NotepadPpRecomp,
     outlook_express::OutlookExpressRecomp,
@@ -169,9 +173,18 @@ pub enum RecompAppId {
     OutlookExpress,
     Wmp,
     PhotoViewer,
+
+    // Native Rust Win32 modern desktop suite
+    Claude,
+    Antigravity,
+    VsCode,
+    Cursor,
+    OpenCode,
+    Vesktop,
+    PrismLauncher,
 }
 
-/// Complete list of all 54 [`RecompAppId`] variants.
+/// Complete list of all 61 [`RecompAppId`] variants.
 pub const ALL_RECOMP_APP_IDS: &[RecompAppId] = &[
     RecompAppId::Calculator,
     RecompAppId::Notepad,
@@ -227,6 +240,13 @@ pub const ALL_RECOMP_APP_IDS: &[RecompAppId] = &[
     RecompAppId::OutlookExpress,
     RecompAppId::Wmp,
     RecompAppId::PhotoViewer,
+    RecompAppId::Claude,
+    RecompAppId::Antigravity,
+    RecompAppId::VsCode,
+    RecompAppId::Cursor,
+    RecompAppId::OpenCode,
+    RecompAppId::Vesktop,
+    RecompAppId::PrismLauncher,
 ];
 
 impl RecompAppId {
@@ -297,6 +317,13 @@ impl RecompAppId {
             "msimn" | "outlook-express" => Some(Self::OutlookExpress),
             "wmplayer" | "wmp" => Some(Self::Wmp),
             "photoviewer" => Some(Self::PhotoViewer),
+            "claude" | "claude-desktop" | "claude desktop" => Some(Self::Claude),
+            "antigravity" => Some(Self::Antigravity),
+            "vscode" | "code" | "visual studio code" => Some(Self::VsCode),
+            "cursor" => Some(Self::Cursor),
+            "opencode" | "opencode-desktop" => Some(Self::OpenCode),
+            "vesktop" | "discord" => Some(Self::Vesktop),
+            "prismlauncher" | "prism-launcher" | "prism" | "minecraft" => Some(Self::PrismLauncher),
             _ => None,
         }
     }
@@ -795,6 +822,13 @@ enum RecompAppInner {
     OutlookExpress(Box<OutlookExpressRecomp>),
     Wmp(Box<WmpRecomp>),
     PhotoViewer(Box<PhotoViewerRecomp>),
+    Claude(Box<ClaudeWin32App>),
+    Antigravity(Box<AntigravityWin32App>),
+    VsCode(Box<VsCodeWin32App>),
+    Cursor(Box<CursorWin32App>),
+    OpenCode(Box<OpenCodeWin32App>),
+    Vesktop(Box<VesktopWin32App>),
+    PrismLauncher(Box<PrismLauncherWin32App>),
 }
 
 impl RecompAppInstance {
@@ -1038,6 +1072,17 @@ impl RecompAppInstance {
             RecompAppId::PhotoViewer => {
                 RecompAppInner::PhotoViewer(Box::new(PhotoViewerRecomp::new()))
             }
+            RecompAppId::Claude => RecompAppInner::Claude(Box::new(ClaudeWin32App::new())),
+            RecompAppId::Antigravity => {
+                RecompAppInner::Antigravity(Box::new(AntigravityWin32App::new()))
+            }
+            RecompAppId::VsCode => RecompAppInner::VsCode(Box::new(VsCodeWin32App::new())),
+            RecompAppId::Cursor => RecompAppInner::Cursor(Box::new(CursorWin32App::new())),
+            RecompAppId::OpenCode => RecompAppInner::OpenCode(Box::new(OpenCodeWin32App::new())),
+            RecompAppId::Vesktop => RecompAppInner::Vesktop(Box::new(VesktopWin32App::new())),
+            RecompAppId::PrismLauncher => {
+                RecompAppInner::PrismLauncher(Box::new(PrismLauncherWin32App::new()))
+            }
         };
 
         Self {
@@ -1155,6 +1200,13 @@ impl RecompAppInstance {
             RecompAppInner::OutlookExpress(_) => "msimn.exe",
             RecompAppInner::Wmp(_) => "wmplayer.exe",
             RecompAppInner::PhotoViewer(_) => "PhotoViewer.dll",
+            RecompAppInner::Claude(_) => ClaudeWin32App::PE_FILE_NAME,
+            RecompAppInner::Antigravity(_) => AntigravityWin32App::PE_FILE_NAME,
+            RecompAppInner::VsCode(_) => VsCodeWin32App::PE_FILE_NAME,
+            RecompAppInner::Cursor(_) => CursorWin32App::PE_FILE_NAME,
+            RecompAppInner::OpenCode(_) => OpenCodeWin32App::PE_FILE_NAME,
+            RecompAppInner::Vesktop(_) => VesktopWin32App::PE_FILE_NAME,
+            RecompAppInner::PrismLauncher(_) => PrismLauncherWin32App::PE_FILE_NAME,
         }
     }
 
@@ -1238,6 +1290,13 @@ impl RecompAppInstance {
             RecompAppInner::OutlookExpress(_) => "Outlook Express",
             RecompAppInner::Wmp(_) => "Windows Media Player",
             RecompAppInner::PhotoViewer(_) => "Windows Photo Viewer",
+            RecompAppInner::Claude(_) => "Claude",
+            RecompAppInner::Antigravity(_) => "Antigravity",
+            RecompAppInner::VsCode(_) => "Visual Studio Code",
+            RecompAppInner::Cursor(_) => "Cursor",
+            RecompAppInner::OpenCode(_) => "OpenCode",
+            RecompAppInner::Vesktop(_) => "Vesktop",
+            RecompAppInner::PrismLauncher(_) => "Prism Launcher",
         }
     }
 
@@ -1397,6 +1456,13 @@ impl RecompAppInstance {
             RecompAppInner::OutlookExpress(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::Wmp(app) => copy_frame(buf, &app.render_rgba32(w, h)),
             RecompAppInner::PhotoViewer(app) => copy_frame(buf, &app.render_rgba32(w, h)),
+            RecompAppInner::Claude(app) => app.render_rgba32(buf, w, h),
+            RecompAppInner::Antigravity(app) => app.render_rgba32(buf, w, h),
+            RecompAppInner::VsCode(app) => app.render_rgba32(buf, w, h),
+            RecompAppInner::Cursor(app) => app.render_rgba32(buf, w, h),
+            RecompAppInner::OpenCode(app) => app.render_rgba32(buf, w, h),
+            RecompAppInner::Vesktop(app) => app.render_rgba32(buf, w, h),
+            RecompAppInner::PrismLauncher(app) => app.render_rgba32(buf, w, h),
         }
     }
 
@@ -1544,6 +1610,13 @@ impl RecompAppInstance {
             RecompAppInner::OutlookExpress(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             RecompAppInner::Wmp(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             RecompAppInner::PhotoViewer(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
+            RecompAppInner::Claude(app) => app.handle_click(x, y, w, h),
+            RecompAppInner::Antigravity(app) => app.handle_click(x, y, w, h),
+            RecompAppInner::VsCode(app) => app.handle_click(x, y, w, h),
+            RecompAppInner::Cursor(app) => app.handle_click(x, y, w, h),
+            RecompAppInner::OpenCode(app) => app.handle_click(x, y, w, h),
+            RecompAppInner::Vesktop(app) => app.handle_click(x, y, w, h),
+            RecompAppInner::PrismLauncher(app) => app.handle_click(x, y, w, h),
             RecompAppInner::Everything(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             _ => false,
         }
@@ -2013,6 +2086,13 @@ impl RecompAppInstance {
             RecompAppInner::OutlookExpress(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
             RecompAppInner::Wmp(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
             RecompAppInner::PhotoViewer(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
+            RecompAppInner::Claude(app) => app.handle_key(vk, ch),
+            RecompAppInner::Antigravity(app) => app.handle_key(vk, ch),
+            RecompAppInner::VsCode(app) => app.handle_key(vk, ch),
+            RecompAppInner::Cursor(app) => app.handle_key(vk, ch),
+            RecompAppInner::OpenCode(app) => app.handle_key(vk, ch),
+            RecompAppInner::Vesktop(app) => app.handle_key(vk, ch),
+            RecompAppInner::PrismLauncher(app) => app.handle_key(vk, ch),
             RecompAppInner::DevCpp(app) => {
                 if let Some(c) = ch {
                     app.handle_char(c)

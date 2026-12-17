@@ -302,6 +302,18 @@ fn recomp_app_id_for(app: WasmAppKind, edition: WindowsEdition) -> Option<Recomp
 			RecompAppletKind::SndVol32 => RecompAppId::SndVol32,
 			RecompAppletKind::Osk => RecompAppId::Osk,
 			RecompAppletKind::MPlay32 => RecompAppId::MPlay32,
+			RecompAppletKind::Clipbrd => RecompAppId::Clipbrd,
+			RecompAppletKind::Claude => RecompAppId::Claude,
+			RecompAppletKind::Antigravity => RecompAppId::Antigravity,
+			RecompAppletKind::VsCode => RecompAppId::VsCode,
+			RecompAppletKind::Cursor => RecompAppId::Cursor,
+			RecompAppletKind::OpenCode => RecompAppId::OpenCode,
+			RecompAppletKind::Vesktop => RecompAppId::Vesktop,
+			RecompAppletKind::PrismLauncher => RecompAppId::PrismLauncher,
+			RecompAppletKind::NotepadPlusPlus => RecompAppId::NotepadPlusPlus,
+			RecompAppletKind::DevCpp => RecompAppId::DevCpp,
+			RecompAppletKind::Audacity => RecompAppId::Audacity,
+			RecompAppletKind::IdaFree => RecompAppId::IdaFree,
 		}),
 	}
 }
@@ -1023,6 +1035,18 @@ pub enum RecompAppletKind {
 	SndVol32,
 	Osk,
 	MPlay32,
+	Clipbrd,
+	Claude,
+	Antigravity,
+	VsCode,
+	Cursor,
+	OpenCode,
+	Vesktop,
+	PrismLauncher,
+	NotepadPlusPlus,
+	DevCpp,
+	Audacity,
+	IdaFree,
 }
 
 impl RecompAppletKind {
@@ -1037,6 +1061,18 @@ impl RecompAppletKind {
 			Self::SndVol32 => "Volume Control",
 			Self::Osk => "On-Screen Keyboard",
 			Self::MPlay32 => "Media Player",
+			Self::Clipbrd => "ClipBook Viewer",
+			Self::Claude => "Claude",
+			Self::Antigravity => "Antigravity",
+			Self::VsCode => "Visual Studio Code",
+			Self::Cursor => "Cursor",
+			Self::OpenCode => "OpenCode",
+			Self::Vesktop => "Vesktop",
+			Self::PrismLauncher => "Prism Launcher",
+			Self::NotepadPlusPlus => "Notepad++",
+			Self::DevCpp => "Dev-C++",
+			Self::Audacity => "Audacity",
+			Self::IdaFree => "IDA Freeware",
 		}
 	}
 
@@ -1051,6 +1087,18 @@ impl RecompAppletKind {
 			Self::SndVol32 => "sndvol32.exe",
 			Self::Osk => "osk.exe",
 			Self::MPlay32 => "mplay32.exe",
+			Self::Clipbrd => "clipbrd.exe",
+			Self::Claude => "claude.exe",
+			Self::Antigravity => "Antigravity.exe",
+			Self::VsCode => "Code.exe",
+			Self::Cursor => "Cursor.exe",
+			Self::OpenCode => "opencode.exe",
+			Self::Vesktop => "Vesktop.exe",
+			Self::PrismLauncher => "prismlauncher.exe",
+			Self::NotepadPlusPlus => "notepad++.exe",
+			Self::DevCpp => "devcpp.exe",
+			Self::Audacity => "audacity.exe",
+			Self::IdaFree => "idag.exe",
 		}
 	}
 
@@ -1065,6 +1113,18 @@ impl RecompAppletKind {
 			Self::SndVol32 => "sndvol32",
 			Self::Osk => "osk",
 			Self::MPlay32 => "mplay32",
+			Self::Clipbrd => "clipbrd",
+			Self::Claude => "claude",
+			Self::Antigravity => "antigravity",
+			Self::VsCode => "vscode",
+			Self::Cursor => "cursor",
+			Self::OpenCode => "opencode",
+			Self::Vesktop => "vesktop",
+			Self::PrismLauncher => "prism-launcher",
+			Self::NotepadPlusPlus => "notepadpp",
+			Self::DevCpp => "devcpp",
+			Self::Audacity => "audacity",
+			Self::IdaFree => "idafree",
 		}
 	}
 
@@ -1079,6 +1139,18 @@ impl RecompAppletKind {
 			Self::SndVol32 => (460, 280),
 			Self::Osk => (560, 240),
 			Self::MPlay32 => (420, 220),
+			Self::Clipbrd => (520, 380),
+			Self::Claude => (760, 520),
+			Self::Antigravity => (800, 540),
+			Self::VsCode => (800, 540),
+			Self::Cursor => (800, 540),
+			Self::OpenCode => (740, 500),
+			Self::Vesktop => (760, 520),
+			Self::PrismLauncher => (720, 480),
+			Self::NotepadPlusPlus => (760, 520),
+			Self::DevCpp => (780, 540),
+			Self::Audacity => (780, 520),
+			Self::IdaFree => (800, 540),
 		}
 	}
 }
@@ -1097,18 +1169,30 @@ enum RecompAppletInstance {
 }
 
 impl RecompAppletInstance {
-	fn new(kind: RecompAppletKind, root_hwnd: u32, edition: WindowsEdition) -> Self {
+	fn try_new(kind: RecompAppletKind, root_hwnd: u32, edition: WindowsEdition) -> Option<Self> {
 		let era = vibe_win::recomp::era_from_edition_id(edition_id_for(edition));
 		match kind {
-			RecompAppletKind::Winmine => Self::Winmine(Win2kWinmineRecomp::default()),
-			RecompAppletKind::FreeCell => Self::FreeCell(Win2kFreeCellRecomp::new(root_hwnd)),
-			RecompAppletKind::Solitaire => Self::Solitaire(Win2kSolRecomp::new(root_hwnd)),
-			RecompAppletKind::Spider => Self::Spider(WinXpSpiderRecomp::new(root_hwnd)),
-			RecompAppletKind::Hearts => Self::Hearts(WinXpMsHeartsRecomp::new(root_hwnd)),
-			RecompAppletKind::Charmap => Self::Charmap(WinXpCharmap::new()),
-			RecompAppletKind::SndVol32 => Self::SndVol32(WinXpSndVol32Recomp::for_era(era)),
-			RecompAppletKind::Osk => Self::Osk(WinXpOskRecomp::new(root_hwnd)),
-			RecompAppletKind::MPlay32 => Self::MPlay32(WinXpMPlay32Recomp::default()),
+			RecompAppletKind::Winmine => Some(Self::Winmine(Win2kWinmineRecomp::default())),
+			RecompAppletKind::FreeCell => Some(Self::FreeCell(Win2kFreeCellRecomp::new(root_hwnd))),
+			RecompAppletKind::Solitaire => Some(Self::Solitaire(Win2kSolRecomp::new(root_hwnd))),
+			RecompAppletKind::Spider => Some(Self::Spider(WinXpSpiderRecomp::new(root_hwnd))),
+			RecompAppletKind::Hearts => Some(Self::Hearts(WinXpMsHeartsRecomp::new(root_hwnd))),
+			RecompAppletKind::Charmap => Some(Self::Charmap(WinXpCharmap::new())),
+			RecompAppletKind::SndVol32 => Some(Self::SndVol32(WinXpSndVol32Recomp::for_era(era))),
+			RecompAppletKind::Osk => Some(Self::Osk(WinXpOskRecomp::new(root_hwnd))),
+			RecompAppletKind::MPlay32 => Some(Self::MPlay32(WinXpMPlay32Recomp::default())),
+			RecompAppletKind::Clipbrd
+			| RecompAppletKind::Claude
+			| RecompAppletKind::Antigravity
+			| RecompAppletKind::VsCode
+			| RecompAppletKind::Cursor
+			| RecompAppletKind::OpenCode
+			| RecompAppletKind::Vesktop
+			| RecompAppletKind::PrismLauncher
+			| RecompAppletKind::NotepadPlusPlus
+			| RecompAppletKind::DevCpp
+			| RecompAppletKind::Audacity
+			| RecompAppletKind::IdaFree => None,
 		}
 	}
 
@@ -1586,7 +1670,7 @@ const PROGMAN_MAIN_ITEMS: [ProgmanItem; 8] = [
 	ProgmanItem { label: "File Manager", app: WasmAppKind::Explorer, host_app_id: None },
 	ProgmanItem { label: "Control Panel", app: WasmAppKind::ControlPanel, host_app_id: None },
 	ProgmanItem { label: "Print Manager", app: WasmAppKind::SystemInfo, host_app_id: None },
-	ProgmanItem { label: "Clipboard Viewer", app: WasmAppKind::Notepad, host_app_id: None },
+	ProgmanItem { label: "Clipboard Viewer", app: WasmAppKind::RecompApplet(RecompAppletKind::Clipbrd), host_app_id: None },
 	ProgmanItem { label: "MS-DOS Prompt", app: WasmAppKind::CmdPrompt, host_app_id: None },
 	ProgmanItem { label: "Windows Setup", app: WasmAppKind::DisplayProperties, host_app_id: None },
 	ProgmanItem { label: "PIF Editor", app: WasmAppKind::RegEdit, host_app_id: None },
@@ -1618,10 +1702,10 @@ const PROGMAN_GAMES_ITEMS: [ProgmanItem; 5] = [
 ];
 
 const PROGMAN_STARTUP_ITEMS: [ProgmanItem; 4] = [
-	ProgmanItem { label: "VS Code", app: WasmAppKind::Notepad, host_app_id: Some("vscode") },
-	ProgmanItem { label: "Dev-C++", app: WasmAppKind::Notepad, host_app_id: Some("vapp-dev-cpp") },
-	ProgmanItem { label: "Notepad++", app: WasmAppKind::Notepad, host_app_id: Some("vapp-notepadpp") },
-	ProgmanItem { label: "IDA Free", app: WasmAppKind::SystemInfo, host_app_id: Some("vapp-idafree") },
+	ProgmanItem { label: "VS Code", app: WasmAppKind::RecompApplet(RecompAppletKind::VsCode), host_app_id: Some("vscode") },
+	ProgmanItem { label: "Dev-C++", app: WasmAppKind::RecompApplet(RecompAppletKind::DevCpp), host_app_id: Some("vapp-dev-cpp") },
+	ProgmanItem { label: "Notepad++", app: WasmAppKind::RecompApplet(RecompAppletKind::NotepadPlusPlus), host_app_id: Some("vapp-notepadpp") },
+	ProgmanItem { label: "IDA Free", app: WasmAppKind::RecompApplet(RecompAppletKind::IdaFree), host_app_id: Some("vapp-idafree") },
 ];
 
 const PROGMAN_GROUPS: [ProgmanGroup; 4] = [
@@ -3307,21 +3391,21 @@ impl StartCategory {
 				("Run...", WasmAppKind::RunDialog, None),
 			],
 			Self::DevelopmentTools => &[
-				("VS Code", WasmAppKind::Notepad, Some("vscode")),
-				("Cursor", WasmAppKind::Notepad, Some("cursor")),
-				("OpenCode", WasmAppKind::CmdPrompt, Some("opencode")),
-				("Antigravity", WasmAppKind::Notepad, Some("antigravity")),
-				("IDA Free", WasmAppKind::SystemInfo, Some("vapp-idafree")),
-				("Notepad++", WasmAppKind::Notepad, Some("vapp-notepadpp")),
-				("Dev-C++", WasmAppKind::Notepad, Some("vapp-dev-cpp")),
+				("VS Code", WasmAppKind::RecompApplet(RecompAppletKind::VsCode), Some("vscode")),
+				("Cursor", WasmAppKind::RecompApplet(RecompAppletKind::Cursor), Some("cursor")),
+				("OpenCode", WasmAppKind::RecompApplet(RecompAppletKind::OpenCode), Some("opencode")),
+				("Antigravity", WasmAppKind::RecompApplet(RecompAppletKind::Antigravity), Some("antigravity")),
+				("IDA Free", WasmAppKind::RecompApplet(RecompAppletKind::IdaFree), Some("vapp-idafree")),
+				("Notepad++", WasmAppKind::RecompApplet(RecompAppletKind::NotepadPlusPlus), Some("vapp-notepadpp")),
+				("Dev-C++", WasmAppKind::RecompApplet(RecompAppletKind::DevCpp), Some("vapp-dev-cpp")),
 			],
 			Self::ElectronApps => &[
-				("VS Code", WasmAppKind::Notepad, Some("vscode")),
-				("Claude", WasmAppKind::Notepad, Some("claude")),
-				("Cursor", WasmAppKind::Notepad, Some("cursor")),
-				("OpenCode", WasmAppKind::CmdPrompt, Some("opencode")),
-				("Antigravity", WasmAppKind::Notepad, Some("antigravity")),
-				("Vesktop", WasmAppKind::Explorer, Some("vesktop")),
+				("VS Code", WasmAppKind::RecompApplet(RecompAppletKind::VsCode), Some("vscode")),
+				("Claude", WasmAppKind::RecompApplet(RecompAppletKind::Claude), Some("claude")),
+				("Cursor", WasmAppKind::RecompApplet(RecompAppletKind::Cursor), Some("cursor")),
+				("OpenCode", WasmAppKind::RecompApplet(RecompAppletKind::OpenCode), Some("opencode")),
+				("Antigravity", WasmAppKind::RecompApplet(RecompAppletKind::Antigravity), Some("antigravity")),
+				("Vesktop", WasmAppKind::RecompApplet(RecompAppletKind::Vesktop), Some("vesktop")),
 			],
 			Self::Games => &[
 				("Minesweeper", WasmAppKind::RecompApplet(RecompAppletKind::Winmine), None),
@@ -3329,18 +3413,18 @@ impl StartCategory {
 				("FreeCell", WasmAppKind::RecompApplet(RecompAppletKind::FreeCell), None),
 				("Spider Solitaire", WasmAppKind::RecompApplet(RecompAppletKind::Spider), None),
 				("Hearts", WasmAppKind::RecompApplet(RecompAppletKind::Hearts), None),
-				("Prism Launcher (MC)", WasmAppKind::Explorer, Some("prism-launcher")),
+				("Prism Launcher (MC)", WasmAppKind::RecompApplet(RecompAppletKind::PrismLauncher), Some("prism-launcher")),
 			],
 			Self::Internet => &[
 				("Internet Explorer", WasmAppKind::InternetExplorer, None),
-				("Vesktop", WasmAppKind::Explorer, Some("vesktop")),
-				("Claude", WasmAppKind::Notepad, Some("claude")),
+				("Vesktop", WasmAppKind::RecompApplet(RecompAppletKind::Vesktop), Some("vesktop")),
+				("Claude", WasmAppKind::RecompApplet(RecompAppletKind::Claude), Some("claude")),
 				("Windows Help and Support", WasmAppKind::HelpAndSupport, None),
 			],
 			Self::Multimedia => &[
 				("Volume Control", WasmAppKind::RecompApplet(RecompAppletKind::SndVol32), None),
 				("Media Player", WasmAppKind::RecompApplet(RecompAppletKind::MPlay32), None),
-				("Audacity", WasmAppKind::RecompApplet(RecompAppletKind::MPlay32), Some("vapp-audacity")),
+				("Audacity", WasmAppKind::RecompApplet(RecompAppletKind::Audacity), Some("vapp-audacity")),
 				("Paint", WasmAppKind::Paint, None),
 				("WordPad", WasmAppKind::WordPad, None),
 			],
@@ -3736,11 +3820,39 @@ impl NativeWasmWindow {
 fn is_rust_port_primary_exe(exe: &str) -> bool {
 	let base = exe
 		.trim()
+		.trim_matches('"')
 		.rsplit(['/', '\\'])
 		.next()
 		.unwrap_or("")
 		.to_ascii_lowercase();
-	matches!(base.as_str(), "dwm.exe" | "dwm")
+	if RecompAppId::from_name(&base).is_some() {
+		return true;
+	}
+	matches!(
+		base.as_str(),
+		"dwm.exe"
+			| "dwm"
+			| "explorer.exe"
+			| "explorer"
+			| "control.exe"
+			| "control"
+			| "desk.cpl"
+			| "systemsettings.exe"
+			| "settings"
+			| "msinfo32.exe"
+			| "msinfo32"
+			| "perfmon.exe"
+			| "perfmon"
+			| "perfmon.msc"
+			| "helppane.exe"
+			| "helppane"
+			| "helpctr.exe"
+			| "winhlp32.exe"
+			| "run.exe"
+			| "rundll32.exe"
+			| "devmgmt.msc"
+			| "devmgmt"
+	)
 }
 
 fn start_menu_item_label(default_label: &'static str, app: WasmAppKind, edition: WindowsEdition) -> &'static str {
@@ -4817,11 +4929,12 @@ impl NativeWinWasm {
 				if let Some(applet) = win.recomp_applet.as_mut() {
 					applet.sync_edition(edition);
 				} else {
-					win.recomp_applet = Some(Box::new(RecompAppletInstance::new(
+					win.recomp_applet = RecompAppletInstance::try_new(
 						kind,
 						0x0001_0000 + win.id * 0x100,
 						edition,
-					)));
+					)
+					.map(Box::new);
 				}
 			}
 			let exe_for_vab = if win.exe.is_empty() {
@@ -5425,13 +5538,12 @@ impl NativeWinWasm {
 			notepad_show_status_bar: true,
 			notepad_file_path: None,
 			recomp_applet: match app {
-				WasmAppKind::RecompApplet(kind) => {
-					Some(Box::new(RecompAppletInstance::new(
-						kind,
-						0x0001_0000 + id * 0x100,
-						self.edition,
-					)))
-				}
+				WasmAppKind::RecompApplet(kind) => RecompAppletInstance::try_new(
+					kind,
+					0x0001_0000 + id * 0x100,
+					self.edition,
+				)
+				.map(Box::new),
 				_ => None,
 			},
 			recomp_app: recomp_app_id_for(app, self.edition)
@@ -7284,7 +7396,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\VSCode",
 				keywords: "visual studio code vscode ide editor electron",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::Notepad,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::VsCode),
 				target: SearchActionTarget::HostApp("vscode"),
 			},
 			SearchEntry {
@@ -7292,7 +7404,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\Claude",
 				keywords: "claude desktop ai electron",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::HelpAndSupport,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::Claude),
 				target: SearchActionTarget::HostApp("claude"),
 			},
 			SearchEntry {
@@ -7300,7 +7412,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\Cursor",
 				keywords: "cursor ide editor ai electron",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::Notepad,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::Cursor),
 				target: SearchActionTarget::HostApp("cursor"),
 			},
 			SearchEntry {
@@ -7308,7 +7420,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\OpenCode",
 				keywords: "opencode ide code electron",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::CmdPrompt,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::OpenCode),
 				target: SearchActionTarget::HostApp("opencode"),
 			},
 			SearchEntry {
@@ -7316,7 +7428,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\Antigravity",
 				keywords: "antigravity ide electron",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::SystemInfo,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::Antigravity),
 				target: SearchActionTarget::HostApp("antigravity"),
 			},
 			SearchEntry {
@@ -7324,7 +7436,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\Vesktop",
 				keywords: "vesktop discord chat electron",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::HelpAndSupport,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::Vesktop),
 				target: SearchActionTarget::HostApp("vesktop"),
 			},
 			SearchEntry {
@@ -7332,7 +7444,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\PrismLauncher",
 				keywords: "prism launcher minecraft game",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::Explorer,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::PrismLauncher),
 				target: SearchActionTarget::HostApp("prism-launcher"),
 			},
 			SearchEntry {
@@ -7340,7 +7452,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\IDA Freeware",
 				keywords: "ida free disassembler reverse engineering hexrays",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::SystemInfo,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::IdaFree),
 				target: SearchActionTarget::HostApp("vapp-idafree"),
 			},
 			SearchEntry {
@@ -7348,7 +7460,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\Notepad++",
 				keywords: "notepad++ notepadpp editor code text",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::Notepad,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::NotepadPlusPlus),
 				target: SearchActionTarget::HostApp("vapp-notepadpp"),
 			},
 			SearchEntry {
@@ -7356,7 +7468,7 @@ impl NativeWinWasm {
 				subtitle: "C:\\Program Files\\Dev-Cpp",
 				keywords: "dev-c++ devcpp ide compiler c cpp",
 				category: SearchMatchCategory::App,
-				icon_app: WasmAppKind::Notepad,
+				icon_app: WasmAppKind::RecompApplet(RecompAppletKind::DevCpp),
 				target: SearchActionTarget::HostApp("vapp-dev-cpp"),
 			},
 			SearchEntry {
@@ -23317,6 +23429,18 @@ fn decode_wasm_app_kind(token: &str) -> Option<WasmAppKind> {
 				"SndVol32" => RecompAppletKind::SndVol32,
 				"Osk" => RecompAppletKind::Osk,
 				"MPlay32" => RecompAppletKind::MPlay32,
+				"Clipbrd" => RecompAppletKind::Clipbrd,
+				"Claude" => RecompAppletKind::Claude,
+				"Antigravity" => RecompAppletKind::Antigravity,
+				"VsCode" => RecompAppletKind::VsCode,
+				"Cursor" => RecompAppletKind::Cursor,
+				"OpenCode" => RecompAppletKind::OpenCode,
+				"Vesktop" => RecompAppletKind::Vesktop,
+				"PrismLauncher" => RecompAppletKind::PrismLauncher,
+				"NotepadPlusPlus" => RecompAppletKind::NotepadPlusPlus,
+				"DevCpp" => RecompAppletKind::DevCpp,
+				"Audacity" => RecompAppletKind::Audacity,
+				"IdaFree" => RecompAppletKind::IdaFree,
 				_ => return None,
 			};
 			Some(WasmAppKind::RecompApplet(kind))
@@ -27522,17 +27646,17 @@ fn build_desktop_icons(
 		("FreeCell", WasmAppKind::RecompApplet(RecompAppletKind::FreeCell), None),
 		("Character Map", WasmAppKind::RecompApplet(RecompAppletKind::Charmap), None),
 		("Volume Control", WasmAppKind::RecompApplet(RecompAppletKind::SndVol32), None),
-		("VS Code", WasmAppKind::Notepad, Some("vscode")),
-		("Claude", WasmAppKind::Notepad, Some("claude")),
-		("Cursor", WasmAppKind::Notepad, Some("cursor")),
-		("OpenCode", WasmAppKind::CmdPrompt, Some("opencode")),
-		("Antigravity", WasmAppKind::Notepad, Some("antigravity")),
-		("Vesktop", WasmAppKind::Explorer, Some("vesktop")),
-		("Prism Launcher", WasmAppKind::Explorer, Some("prism-launcher")),
-		("Audacity", WasmAppKind::RecompApplet(RecompAppletKind::MPlay32), Some("vapp-audacity")),
-		("IDA Free", WasmAppKind::SystemInfo, Some("vapp-idafree")),
-		("Notepad++", WasmAppKind::Notepad, Some("vapp-notepadpp")),
-		("Dev-C++", WasmAppKind::Notepad, Some("vapp-dev-cpp")),
+		("VS Code", WasmAppKind::RecompApplet(RecompAppletKind::VsCode), Some("vscode")),
+		("Claude", WasmAppKind::RecompApplet(RecompAppletKind::Claude), Some("claude")),
+		("Cursor", WasmAppKind::RecompApplet(RecompAppletKind::Cursor), Some("cursor")),
+		("OpenCode", WasmAppKind::RecompApplet(RecompAppletKind::OpenCode), Some("opencode")),
+		("Antigravity", WasmAppKind::RecompApplet(RecompAppletKind::Antigravity), Some("antigravity")),
+		("Vesktop", WasmAppKind::RecompApplet(RecompAppletKind::Vesktop), Some("vesktop")),
+		("Prism Launcher", WasmAppKind::RecompApplet(RecompAppletKind::PrismLauncher), Some("prism-launcher")),
+		("Audacity", WasmAppKind::RecompApplet(RecompAppletKind::Audacity), Some("vapp-audacity")),
+		("IDA Free", WasmAppKind::RecompApplet(RecompAppletKind::IdaFree), Some("vapp-idafree")),
+		("Notepad++", WasmAppKind::RecompApplet(RecompAppletKind::NotepadPlusPlus), Some("vapp-notepadpp")),
+		("Dev-C++", WasmAppKind::RecompApplet(RecompAppletKind::DevCpp), Some("vapp-dev-cpp")),
 	];
 	if matches!(
 		edition,
@@ -34632,13 +34756,20 @@ mod tests {
 		assert!(view_labels.contains(&"Always On Top"));
 		assert!(!view_labels.contains(&"End Process Tree"));
 
-		// 8. Host launch bridge (Run/launch + C ABI vibe_native_win_take_host_launch).
-		assert_eq!(win7.launch("code"), 0);
+		// 8. Native Rust Win32 launch for "code" + Host launch C ABI (vibe_native_win_take_host_launch).
+		assert!(win7.launch("code") > 0);
+		assert!(
+			win7.windows
+				.iter()
+				.any(|w| w.exe.eq_ignore_ascii_case("Code.exe") && w.recomp_app.is_some()),
+			"launching 'code' must open the native Rust Win32 VS Code app"
+		);
+		assert_eq!(win7.launch("doom.exe"), 0);
 		let mut buf = [0u8; 64];
 		let n = unsafe {
 			vibe_native_win_take_host_launch((&mut win7) as *mut NativeWinWasm, buf.as_mut_ptr(), buf.len() as u32)
 		};
-		assert_eq!(std::str::from_utf8(&buf[..n as usize]).unwrap(), "vscode");
+		assert_eq!(std::str::from_utf8(&buf[..n as usize]).unwrap(), "doom.exe");
 		// Drained on read.
 		let n2 = unsafe {
 			vibe_native_win_take_host_launch((&mut win7) as *mut NativeWinWasm, buf.as_mut_ptr(), buf.len() as u32)
@@ -36469,13 +36600,16 @@ mod tests {
 			WasmAppKind::RecompApplet(RecompAppletKind::Winmine),
 		];
 		assert!(is_rust_port_primary_exe("dwm.exe"));
-		assert!(!is_rust_port_primary_exe("explorer.exe"));
+		assert!(is_rust_port_primary_exe("explorer.exe"));
+		assert!(is_rust_port_primary_exe("claude.exe"));
+		assert!(is_rust_port_primary_exe("notepad++.exe"));
+		assert!(!is_rust_port_primary_exe("custom_unknown_user_app.exe"));
 		for app in apps {
 			let wid = host.launch_app(app);
 			let win = host.windows.iter().find(|w| w.id == wid).unwrap();
 			assert!(
-				win.exe_replacement_mode_primary,
-				"expected real_exe_primary default for {:?}",
+				!win.exe_replacement_mode_primary,
+				"expected rust_port_primary default for {:?}",
 				app
 			);
 			assert!(
@@ -36500,26 +36634,20 @@ mod tests {
 		let wins = status["windows"].as_array().unwrap();
 		assert_eq!(wins.len(), apps.len() + 1);
 		for w in wins {
-			assert_eq!(w["exeReplacementMode"], "real_exe_primary");
+			assert_eq!(w["exeReplacementMode"], "rust_port_primary");
 			assert!(w["activeRenderer"].as_str().is_some());
 			assert!(w["vabBundleId"].as_str().is_some());
 			assert!(w["nativePortTicks"].as_u64().unwrap() >= 1);
 			assert_eq!(w["exeFramesRendered"].as_u64().unwrap(), 0);
 		}
 
+		// Rust-primary apps must never emit VAB co-executor open events.
 		let events_json = host.poll_exe_events_json();
 		let events: Vec<serde_json::Value> = serde_json::from_str(&events_json).unwrap();
-		assert_eq!(events.len(), apps.len() + 1);
-		for ev in &events {
-			assert_eq!(ev["type"], "open");
-			assert!(ev["winId"].as_u64().unwrap() >= 1);
-			let ev_exe = ev["exe"].as_str().unwrap();
-			assert!(!is_rust_port_primary_exe(ev_exe));
-			assert!(ev["bundleId"].as_str().is_some());
-			assert_eq!(ev["edition"], "Windows XP");
-		}
-		assert!(events.iter().any(|ev| ev["exe"] == "explorer.exe"));
-		assert!(events.iter().any(|ev| ev["exe"] == "devcpp.exe"));
+		assert!(
+			events.is_empty(),
+			"Rust-primary apps must not spawn VibeExeCoExecutor open events, got {events:?}"
+		);
 	}
 
 	#[test]
@@ -36529,6 +36657,10 @@ mod tests {
 		let host = unsafe { &mut *host_ptr };
 
 		let win_id = host.launch_app(WasmAppKind::Notepad);
+		// Explicitly enable real_exe_primary for this surface-upload test.
+		if let Some(w) = host.windows.iter_mut().find(|w| w.id == win_id) {
+			w.exe_replacement_mode_primary = true;
+		}
 		host.render_internal();
 		host.build_status_json();
 		let before: serde_json::Value = serde_json::from_str(&host.status_json).unwrap();
@@ -40288,7 +40420,7 @@ mod tests {
 		let mut host = NativeWinWasm::new(WindowsEdition::WinXp, 1024, 768);
 		let _ = host.poll_exe_events_json();
 
-		// 1. Verify emit_exe_open_event fires with exact Windows EXE filenames for core apps.
+		// 1. Verify Rust-primary core apps never spawn VibeExeCoExecutor open events.
 		let core_apps = [
 			(WasmAppKind::Notepad, "notepad.exe"),
 			(WasmAppKind::Calculator, "calc.exe"),
@@ -40310,16 +40442,13 @@ mod tests {
 		];
 		for (app, expected_exe) in core_apps {
 			let _ = host.poll_exe_events_json();
+			assert!(is_rust_port_primary_exe(expected_exe));
 			let wid = host.launch_app(app);
 			let events: Vec<serde_json::Value> =
 				serde_json::from_str(&host.poll_exe_events_json()).unwrap();
 			assert!(
-				events.iter().any(|ev| {
-					ev["type"] == "open"
-						&& ev["winId"].as_u64() == Some(wid as u64)
-						&& ev["exe"] == expected_exe
-				}),
-				"launching {app:?} must emit open event for {expected_exe}, got {events:?}"
+				events.is_empty(),
+				"Rust-primary {app:?} ({expected_exe}) must not emit co-executor open event, got {events:?}"
 			);
 			host.close_window_by_id(wid);
 		}
@@ -40327,6 +40456,9 @@ mod tests {
 		// 2. Real GDI RGBX (a == 0, non-zero RGB) frames must be accepted and normalized to a == 255;
 		//    all-zero blank frames must still be rejected.
 		let np_id = host.launch_app(WasmAppKind::Notepad);
+		if let Some(w) = host.windows.iter_mut().find(|w| w.id == np_id) {
+			w.exe_replacement_mode_primary = true;
+		}
 		let blank = vec![0u8; 32 * 32 * 4];
 		assert!(!host.set_exe_surface(np_id, 32, 32, blank));
 
@@ -40557,21 +40689,23 @@ mod tests {
 
 	#[test]
 	fn recomp_applet_sndvol32_initializes_with_matching_era() {
-		let xp_applet = RecompAppletInstance::new(
+		let xp_applet = RecompAppletInstance::try_new(
 			RecompAppletKind::SndVol32,
 			0x0001_0100,
 			WindowsEdition::WinXp,
-		);
+		)
+		.expect("SndVol32 applet");
 		match xp_applet {
 			RecompAppletInstance::SndVol32(ref app) => assert!(!app.is_modern_mixer()),
 			_ => panic!("expected SndVol32 applet"),
 		}
 
-		let win11_applet = RecompAppletInstance::new(
+		let win11_applet = RecompAppletInstance::try_new(
 			RecompAppletKind::SndVol32,
 			0x0001_0200,
 			WindowsEdition::Win11,
-		);
+		)
+		.expect("SndVol32 applet");
 		match win11_applet {
 			RecompAppletInstance::SndVol32(ref app) => assert!(app.is_modern_mixer()),
 			_ => panic!("expected SndVol32 applet"),

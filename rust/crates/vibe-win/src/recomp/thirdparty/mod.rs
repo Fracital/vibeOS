@@ -14,6 +14,7 @@ pub mod hypertrm;
 pub mod idafree;
 pub mod inkscape;
 pub mod milkytracker;
+pub mod modern_suite;
 pub mod moviemaker;
 pub mod notepadpp;
 pub mod outlook_express;
