@@ -542,38 +542,58 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				return { width: w, height: h };
 			};
 
-			const applyViewportScale = (): void => {
-				vgaPage.classList.toggle('qemu-gtk-fit', zoomToFit);
+			let lastFitToggle: boolean | null = null;
+			let lastScreenHostLayoutKey = '';
+			let lastQemuSetScaleKey = '';
+
+			const applyViewportScale = (overrideVpW?: number, overrideVpH?: number): void => {
+				if (lastFitToggle !== zoomToFit) {
+					lastFitToggle = zoomToFit;
+					vgaPage.classList.toggle('qemu-gtk-fit', zoomToFit);
+				}
 				const native = session?.getNativeDisplaySize() ?? { width: 720, height: 400, isGraphical: true };
 				const crt = getCrtDisplaySize(native.width, native.height);
+				const vpW =
+					(typeof overrideVpW === 'number' && overrideVpW > 0 ? Math.round(overrideVpW) : 0) ||
+					vgaPage.clientWidth;
+				const vpH =
+					(typeof overrideVpH === 'number' && overrideVpH > 0 ? Math.round(overrideVpH) : 0) ||
+					vgaPage.clientHeight;
+				let nextW = '';
+				let nextH = '';
+				let nextTransform = '';
 				if (native.isGraphical) {
 					if (zoomToFit) {
-						const rect = vgaPage.getBoundingClientRect();
-						if (rect.width > 0 && rect.height > 0) {
-							const fitScale = Math.min(rect.width / crt.width, rect.height / crt.height);
-							screenHost.style.width = `${Math.max(1, Math.round(crt.width * fitScale))}px`;
-							screenHost.style.height = `${Math.max(1, Math.round(crt.height * fitScale))}px`;
-							screenHost.style.transform = '';
+						if (vpW > 0 && vpH > 0) {
+							const fitScale = Math.min(vpW / crt.width, vpH / crt.height);
+							nextW = `${Math.max(1, Math.round(crt.width * fitScale))}px`;
+							nextH = `${Math.max(1, Math.round(crt.height * fitScale))}px`;
 						}
 					} else {
-						screenHost.style.width = `${Math.max(1, Math.round(crt.width * zoomScale))}px`;
-						screenHost.style.height = `${Math.max(1, Math.round(crt.height * zoomScale))}px`;
-						screenHost.style.transform = '';
+						nextW = `${Math.max(1, Math.round(crt.width * zoomScale))}px`;
+						nextH = `${Math.max(1, Math.round(crt.height * zoomScale))}px`;
 					}
 				} else if (zoomToFit) {
-					const rect = vgaPage.getBoundingClientRect();
-					if (rect.width > 0 && rect.height > 0 && native.width > 0 && native.height > 0) {
-						const fitScale = Math.min(rect.width / native.width, rect.height / native.height);
-						screenHost.style.width = '';
-						screenHost.style.height = '';
-						screenHost.style.transform = `scale(${Math.max(0.2, fitScale)})`;
+					if (vpW > 0 && vpH > 0 && native.width > 0 && native.height > 0) {
+						const fitScale = Math.min(vpW / native.width, vpH / native.height);
+						nextTransform = `scale(${Math.max(0.2, fitScale)})`;
 					}
 				} else {
-					screenHost.style.width = '';
-					screenHost.style.height = '';
-					screenHost.style.transform = `scale(${zoomScale})`;
+					nextTransform = `scale(${zoomScale})`;
 				}
-				session?.setScale(zoomToFit ? 'fit' : 'fixed', zoomScale);
+				const layoutKey = `${nextW}|${nextH}|${nextTransform}`;
+				if (layoutKey !== lastScreenHostLayoutKey) {
+					lastScreenHostLayoutKey = layoutKey;
+					screenHost.style.width = nextW;
+					screenHost.style.height = nextH;
+					screenHost.style.transform = nextTransform;
+				}
+				const nextMode = zoomToFit ? 'fit' : 'fixed';
+				const scaleKey = `${nextMode}|${zoomScale}`;
+				if (scaleKey !== lastQemuSetScaleKey) {
+					lastQemuSetScaleKey = scaleKey;
+					session?.setScale(nextMode, zoomScale);
+				}
 			};
 
 			const setGrab = (next: boolean): void => {
@@ -1471,8 +1491,11 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			window.addEventListener('keydown', onKeyDown, true);
 
 			// ResizeObserver for Zoom To Fit
-			const resizeObserver = new ResizeObserver(() => {
-				if (zoomToFit && activeTab === 'vga') applyViewportScale();
+			const resizeObserver = new ResizeObserver((entries) => {
+				if (zoomToFit && activeTab === 'vga') {
+					const rect = entries[0]?.contentRect;
+					applyViewportScale(rect?.width, rect?.height);
+				}
 			});
 			resizeObserver.observe(vgaPage);
 

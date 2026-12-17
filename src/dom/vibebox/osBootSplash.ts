@@ -30,6 +30,7 @@ export interface WindowsBootSplashController {
 	readonly element: HTMLDivElement;
 	show(statusText?: string): void;
 	setResumeMode(resuming?: boolean): void;
+	setSuspendMode(suspending?: boolean): void;
 	setStatus(statusText: string): void;
 	setError(errorText: string): void;
 	fadeOutAndHide(): void;
@@ -41,9 +42,12 @@ export interface WindowsBootSplashController {
 export function detectWindowsBootSplashKind(vm: {
 	id?: string;
 	name?: string;
+	presetKey?: string;
+	osLabel?: string;
+	osFamily?: string;
 	osType?: string;
 }): WindowsBootSplashKind | null {
-	const hay = `${vm.id ?? ''} ${vm.name ?? ''} ${vm.osType ?? ''}`.toLowerCase();
+	const hay = `${vm.id ?? ''} ${vm.name ?? ''} ${vm.presetKey ?? ''} ${vm.osLabel ?? ''} ${vm.osType ?? ''}`.toLowerCase();
 	if (hay.includes('win11') || hay.includes('tiny11') || hay.includes('windows 11')) return 'win11';
 	if (/win10(?!\d)/.test(hay) || hay.includes('tiny10') || /windows\s*10(?!\d)/.test(hay)) return 'win10';
 	if (hay.includes('win81') || hay.includes('tiny81') || hay.includes('windows 8.1') || hay.includes('windows 8')) {
@@ -78,7 +82,26 @@ export function detectWindowsBootSplashKind(vm: {
 	if (hay.includes('win101') || /\bwin1(?!\d)/.test(hay) || /windows\s*1(?:\.0\d?)?(?!\d)/.test(hay)) {
 		return 'win1';
 	}
-	return null;
+	switch (vm.osFamily) {
+		case 'win11':
+			return 'win11';
+		case 'win10':
+			return 'win10';
+		case 'win81':
+			return 'win81';
+		case 'win7':
+			return 'win7';
+		case 'win98':
+			return 'win98';
+		case 'win95':
+			return 'win95';
+		case 'win2k':
+			return 'win2k';
+		case 'win31':
+			return 'win31';
+		default:
+			return null;
+	}
 }
 
 export type BootFrameClass = 'blank-or-cursor' | 'boot-splash' | 'bsod-or-error' | 'desktop-or-ui' | 'text-output';
@@ -703,9 +726,19 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 			Promise.all(spec.layers.map((l) => loadBootImage(l.src))),
 			sprite ? loadBootImage(sprite.src) : Promise.resolve(null),
 			fadeSpec ? loadBootImage(fadeSpec.src) : Promise.resolve(null),
-		]).then(([layers, sheet, fade]) => ({ layers, sheet, fade }));
+		])
+			.then(([layers, sheet, fade]) => ({ layers, sheet, fade }))
+			.catch((err) => {
+				assets = null;
+				throw err;
+			});
 		return assets;
 	};
+	// Preload real Microsoft boot bitmaps immediately on construction so they are ready
+	// before .show() is called, avoiding any color jump or blank delay.
+	if (typeof Image === 'function') {
+		void loadAssets().catch(() => {});
+	}
 
 	// palette index of every screen pixel plus the per-step palettes, so a fade step
 	// repaints the screen the way a VGA DAC write does
@@ -1006,7 +1039,7 @@ function buildWin2kContent(): SplashBuildResult {
 export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBootSplashController {
 	const element = document.createElement('div');
 	element.className = `vb-os-boot-splash vb-os-boot-splash-${kind}`;
-	// Boot splash is absent for normal boot/resume; never intercept pointer events or override guest cursor.
+	// Never intercept pointer events or override the guest Windows era cursor.
 	element.style.pointerEvents = 'none';
 	element.style.cursor = 'inherit';
 	element.style.display = 'none';
@@ -1054,6 +1087,17 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 	element.append(built.node, errorEl);
 
 	let visible = false;
+	let splashMode: 'boot' | 'resume' | 'suspend' = 'boot';
+	const setElementMode = (mode: 'boot' | 'resume' | 'suspend'): void => {
+		splashMode = mode;
+		if (element.dataset) {
+			element.dataset.mode = mode;
+		}
+		if (typeof element.setAttribute === 'function') {
+			element.setAttribute('data-mode', mode);
+		}
+	};
+	setElementMode('boot');
 
 	const clearErrorNode = (): void => {
 		if (typeof errorEl.replaceChildren === 'function') {
@@ -1081,20 +1125,37 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 		kind,
 		element,
 		show(_statusText?: string): void {
-			// Synthetic boot splash is absent: keep normal boot uncovered so the VM viewport shows directly.
 			clearErrorNode();
-			hideNow();
+			errorEl.hidden = true;
+			built.node.hidden = false;
+			built.node.style.display = '';
+			element.hidden = false;
+			element.style.display = '';
+			visible = true;
+			built.startAnim?.();
 		},
-		setResumeMode(_resuming?: boolean): void {
-			// Synthetic resume splash is absent: no-op.
+		setResumeMode(resuming = true): void {
+			setElementMode(resuming ? 'resume' : splashMode === 'suspend' ? 'suspend' : 'boot');
+		},
+		setSuspendMode(suspending = true): void {
+			setElementMode(suspending ? 'suspend' : splashMode === 'resume' ? 'resume' : 'boot');
 		},
 		setStatus(_statusText: string): void {
-			// Boot splash is absent.
+			// Keep splash 1:1 with real Windows (no CLI status text).
 		},
 		setError(errorText: string): void {
 			clearErrorNode();
 			if (!errorText) {
-				hideNow();
+				if (visible) {
+					errorEl.hidden = true;
+					built.node.hidden = false;
+					built.node.style.display = '';
+					element.hidden = false;
+					element.style.display = '';
+					built.startAnim?.();
+				} else {
+					hideNow();
+				}
 				return;
 			}
 			built.stopAnim?.();

@@ -227,9 +227,9 @@ test('Windows 3.1/3.0/2.03/NT4/XP+/DOS support dynamic resize while Win1.01 and 
 	});
 	assert.equal(xpManualZoom, 'fixed');
 
-	// DOS (msdos, freedos, drdos) text mode 720x400 always scales via 'fit' when Auto-resize is on.
-	assert.equal(guestSupportsDynamicResize('dos', 'vibedos-drdos'), false);
-	assert.equal(guestSupportsDynamicResize('other', 'drdos'), false);
+	// DOS (msdos, freedos, drdos) text mode supports dynamic text-row/col resize and 'fit' scaling.
+	assert.equal(guestSupportsDynamicResize('dos', 'vibedos-drdos'), true);
+	assert.equal(guestSupportsDynamicResize('other', 'drdos'), true);
 	const dosFit = resolveGuestCanvasScaleMode({
 		osFamily: 'dos',
 		presetKey: 'vibedos-msdos',

@@ -1121,6 +1121,8 @@ export class Cpu16 {
 		this.codePageLinear = -1;
 		this.fetchPtr = -1;
 		this.fetchEndPtr = -1;
+		this.jit.clearCache();
+		this.x64.jit.clearCache();
 	}
 
 	exportState(): {

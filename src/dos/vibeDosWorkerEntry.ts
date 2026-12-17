@@ -945,7 +945,7 @@ export class VibeDosDedicatedWorker {
 				this.hostDomCursorActive = Boolean(msg.active);
 				if (typeof msg.pointerInside === 'boolean') this.hostPointerInside = msg.pointerInside;
 				if (!this.hostDomCursorActive && this.machine) {
-					this.win16CursorState.restoreWin16Cursors(this.machine.memory.ram);
+					this.win16CursorState.restoreWin16Cursors(this.machine.memory.ram, this.machine.cpu);
 					this.lastWin16CursorKey = '';
 					this.cursorSprites.setCurrentKnown(0);
 					this.cursorSprites.setSuppressedInRam(false);
@@ -2670,6 +2670,10 @@ export class VibeDosDedicatedWorker {
 			this.win30DisplayResizer.tryResize(this.machine, width, height)
 		) {
 			this.guestMouseSync.reset();
+			const nextScreen = this.machine.getScreenSize();
+			this.guestMouseSync.detect(this.machine.memory.ram, nextScreen.width, nextScreen.height, false, false);
+			this.lastMouseScreenW = nextScreen.width;
+			this.lastMouseScreenH = nextScreen.height;
 		}
 		this.wakeNow();
 	}

@@ -317,11 +317,31 @@ export class Win31DisplayResizer {
 			}
 		}
 
-		// 5. Patch USER:SEG44 (rcCursorClip + rcScreen next to ptCursor).
+		// 5. Patch USER:SEG44 (rcCursorClip + rcScreen next to ptCursor), clamping ptCursor/ptCursor2
+		// inside the new clip rect so shrinking the screen never leaves ptCursor out of bounds.
 		for (let off = 0; off + 3 <= dUser44.limit; off++) {
 			if (rd16(ram, dUser44.base + off) === oldW && rd16(ram, dUser44.base + off + 2) === oldH) {
 				wr16(ram, dUser44.base + off, newW);
 				wr16(ram, dUser44.base + off + 2, newH);
+				if (
+					off >= 22 &&
+					rd16(ram, dUser44.base + off - 4) === 0 &&
+					rd16(ram, dUser44.base + off - 2) === 0 &&
+					rd16(ram, dUser44.base + off - 22) === 0x0001 &&
+					rd16(ram, dUser44.base + off - 20) === 0x0002 &&
+					rd16(ram, dUser44.base + off - 18) === 0 &&
+					rd16(ram, dUser44.base + off - 16) === 0 &&
+					rd16(ram, dUser44.base + off - 14) === 0
+				) {
+					for (const ptOff of [off - 12, off - 8]) {
+						const rawX = (rd16(ram, dUser44.base + ptOff) << 16) >> 16;
+						const rawY = (rd16(ram, dUser44.base + ptOff + 2) << 16) >> 16;
+						const cx = Math.max(0, Math.min(newW - 1, rawX));
+						const cy = Math.max(0, Math.min(newH - 1, rawY));
+						if (cx !== rawX) wr16(ram, dUser44.base + ptOff, cx);
+						if (cy !== rawY) wr16(ram, dUser44.base + ptOff + 2, cy);
+					}
+				}
 			}
 		}
 
@@ -413,6 +433,7 @@ export class Win31DisplayResizer {
 				if (dSs && (cpu.esp & 0xffff) >= 0x200) {
 					const savedCs = cpu.cs;
 					const savedEip = cpu.eip;
+					const savedSs = cpu.ss;
 					const savedSp = cpu.esp;
 					const savedDs = cpu.ds;
 					const savedEs = cpu.es;
@@ -437,14 +458,23 @@ export class Win31DisplayResizer {
 					const callWin16 = (fn: Win16FarProc, args: number[]): boolean => {
 						const retCs = savedCs;
 						const retIp = savedEip & 0xffff;
+						const expectedRetSp = cpu.esp & 0xffff;
 						for (let i = 0; i < args.length; i++) push16(args[i]);
 						push16(retCs);
 						push16(retIp);
 						setSeg(1, fn.sel);
 						cpu.eip = fn.off;
+						cpu.halted = false;
 						for (let ran = 0; ran < 4_000_000; ran++) {
-							machine.stepFrame(1);
-							if (cpu.cs === retCs && (cpu.eip & 0xffff) === retIp) return true;
+							if (cpu.terminated) return false;
+							if (cpu.halted) {
+								machine.stepFrame(2000, 16);
+							} else {
+								machine.stepFrame(1);
+							}
+							if (cpu.cs === retCs && (cpu.eip & 0xffff) === retIp && (cpu.esp & 0xffff) === expectedRetSp) {
+								return true;
+							}
 						}
 						return false;
 					};
@@ -467,6 +497,7 @@ export class Win31DisplayResizer {
 
 					setSeg(1, savedCs);
 					cpu.eip = savedEip;
+					setSeg(2, savedSs);
 					cpu.esp = savedSp;
 					setSeg(3, savedDs);
 					setSeg(0, savedEs);

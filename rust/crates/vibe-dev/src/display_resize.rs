@@ -2407,13 +2407,37 @@ impl DisplayResizer {
 			off += 2;
 		}
 
-		// 5. Patch USER:SEG44 (rcCursorClip + rcScreen next to ptCursor).
+		// 5. Patch USER:SEG44 (rcCursorClip + rcScreen next to ptCursor), clamping ptCursor/ptCursor2
+		// inside the new clip rect so shrinking never leaves ptCursor out of bounds.
 		let mut off = 0u32;
 		while off + 3 <= d_user44.limit {
 			let a = d_user44.base + off as u64;
 			if read_phys_u16(&hw.ram, a) == Some(old_w) && read_phys_u16(&hw.ram, a + 2) == Some(old_h) {
 				write_phys_u16(hw, a, new_w);
 				write_phys_u16(hw, a + 2, new_h);
+				if off >= 22
+					&& read_phys_u16(&hw.ram, a - 4) == Some(0)
+					&& read_phys_u16(&hw.ram, a - 2) == Some(0)
+					&& read_phys_u16(&hw.ram, a - 22) == Some(0x0001)
+					&& read_phys_u16(&hw.ram, a - 20) == Some(0x0002)
+					&& read_phys_u16(&hw.ram, a - 18) == Some(0)
+					&& read_phys_u16(&hw.ram, a - 16) == Some(0)
+					&& read_phys_u16(&hw.ram, a - 14) == Some(0)
+				{
+					for pt_off in [off - 12, off - 8] {
+						let pa = d_user44.base + pt_off as u64;
+						if let (Some(rx), Some(ry)) = (read_phys_u16(&hw.ram, pa), read_phys_u16(&hw.ram, pa + 2)) {
+							let cx = (rx as i16).clamp(0, new_w.saturating_sub(1) as i16) as u16;
+							let cy = (ry as i16).clamp(0, new_h.saturating_sub(1) as i16) as u16;
+							if cx != rx {
+								write_phys_u16(hw, pa, cx);
+							}
+							if cy != ry {
+								write_phys_u16(hw, pa + 2, cy);
+							}
+						}
+					}
+				}
 			}
 			off += 1;
 		}

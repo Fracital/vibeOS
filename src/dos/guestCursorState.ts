@@ -666,6 +666,7 @@ export interface Win16CursorImage {
 export interface Win16CpuLike {
 	ldtr: { base: number };
 	mmu: { cr0: number; cr3: number; cr4: number };
+	invalidateCodeCache?(): void;
 }
 
 function rd16(ram: Uint8Array, pa: number): number {
@@ -1062,7 +1063,7 @@ export class Win16GuestCursorState {
 		this.displayScanFailed = false;
 	}
 
-	private restoreDisplayDrv(ram: Uint8Array): boolean {
+	private restoreDisplayDrv(ram: Uint8Array, cpu?: Win16CpuLike): boolean {
 		const patch = this.displayPatch;
 		if (!patch || patch.stage === DisplayPatchStage.Restored) return false;
 		if (patch.setCursor.pa + 3 <= ram.length) {
@@ -1075,12 +1076,13 @@ export class Win16GuestCursorState {
 			ram[patch.checkCursor.pa] = patch.checkOrig;
 		}
 		patch.stage = DisplayPatchStage.Restored;
+		cpu?.invalidateCodeCache?.();
 		return true;
 	}
 
 	private syncDisplayDrv(ram: Uint8Array, cpu: Win16CpuLike, ptCursorPa: number, active: boolean): boolean {
 		if (!active) {
-			this.restoreDisplayDrv(ram);
+			this.restoreDisplayDrv(ram, cpu);
 			return false;
 		}
 		if (!this.displayPatch && !this.displayScanFailed) {
@@ -1145,13 +1147,17 @@ export class Win16GuestCursorState {
 			patch.armX = curX;
 			patch.armY = curY;
 			patch.stage = DisplayPatchStage.ArmedHide;
+			cpu.invalidateCodeCache?.();
 		} else {
 			// Keep SetCursor intact: Win 3.1 SVGA256.DRV and Win 98/ME VGA.DRV have internal
 			// entry points and lock flags inside SetCursor that crash/spin if SetCursor is
 			// stubbed out. Keeping MoveCursor -> SetCursor(NULL) and CheckCursor -> RETF
 			// erases any snapshot-baked cursor on move #1 and keeps DISPLAY.DRV's cursor
 			// disabled with zero SaveUnder/RestoreSaveUnder collisions.
-			ram[patch.checkCursor.pa] = 0xcb;
+			if (ram[patch.checkCursor.pa] !== 0xcb) {
+				ram[patch.checkCursor.pa] = 0xcb;
+				cpu.invalidateCodeCache?.();
+			}
 			void curX;
 			void curY;
 		}
@@ -1160,8 +1166,8 @@ export class Win16GuestCursorState {
 
 	// Restores DISPLAY.DRV cursor entry points and any fallback-blanked Win16 CURSORSHAPE
 	// AND/XOR masks in guest RAM (used when Pointer Lock disables the host DOM cursor).
-	restoreWin16Cursors(ram: Uint8Array): number {
-		let restored = this.restoreDisplayDrv(ram) ? 1 : 0;
+	restoreWin16Cursors(ram: Uint8Array, cpu?: Win16CpuLike): number {
+		let restored = this.restoreDisplayDrv(ram, cpu) ? 1 : 0;
 		for (const [shapePa, saved] of this.savedShapes) {
 			const end = shapePa + 12 + saved.original.length;
 			if (end <= ram.length && headerMatches(ram, shapePa, saved.header)) {

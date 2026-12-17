@@ -3695,7 +3695,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		let ro: ResizeObserver | null = null;
 		if (typeof ResizeObserver !== 'undefined') {
 			ro = new ResizeObserver(() => {
-				this.updateCursorScale();
 				this.compositor?.updateLayout();
 			});
 			ro.observe(canvas);
@@ -4017,9 +4016,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 
 	setVisible(_visible: boolean): void {}
 
-	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {
-		this.updateCursorScale();
-	}
+	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {}
 
 	requestGuestResize(width: number, height: number): void {
 		const w = Math.max(320, Math.min(2560, Math.round(width)));

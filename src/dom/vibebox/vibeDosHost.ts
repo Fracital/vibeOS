@@ -1609,7 +1609,6 @@ class VibeDosHostApp {
 				if (msg.mode === 'fixed' && typeof msg.scale === 'number' && msg.scale > 0) {
 					this.fixedScale = msg.scale;
 				}
-				this.lastViewportFitKey = '';
 				this.applyViewportFit();
 				return;
 			}
@@ -2887,11 +2886,19 @@ class VibeDosHostApp {
 		return crt.aspectCorrected ? 'fill' : 'contain';
 	}
 
-	private applyViewportFit(): void {
+	private applyViewportFit(overrideVpW?: number, overrideVpH?: number): void {
 		this.canvasRectCache = null;
 		this.paintedRectCache = null;
-		const vpW = this.container.clientWidth || window.innerWidth || 720;
-		const vpH = this.container.clientHeight || window.innerHeight || 400;
+		const vpW =
+			(typeof overrideVpW === 'number' && overrideVpW > 0 ? Math.round(overrideVpW) : 0) ||
+			this.container.clientWidth ||
+			window.innerWidth ||
+			720;
+		const vpH =
+			(typeof overrideVpH === 'number' && overrideVpH > 0 ? Math.round(overrideVpH) : 0) ||
+			this.container.clientHeight ||
+			window.innerHeight ||
+			400;
 		const rawW = Math.max(1, this.nativeWidth);
 		const rawH = Math.max(1, this.nativeHeight);
 		const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
@@ -2900,8 +2907,6 @@ class VibeDosHostApp {
 			return;
 		}
 		this.lastViewportFitKey = fitKey;
-		// the CSS cursor image is drawn at the guest's on-screen pixel scale, which just changed
-		queueMicrotask(() => this.updateCanvasCursor());
 		const crt = getCrtDisplaySize(rawW, rawH);
 		const w = crt.width;
 		const h = crt.height;
@@ -2939,7 +2944,6 @@ class VibeDosHostApp {
 				applyCrispRendering(geom.renderedRect.width / Math.max(1, rawW));
 			}
 			this.canvasRectCache = null;
-			this.renderVirtualCursorOverlay();
 			return;
 		}
 
@@ -2956,7 +2960,6 @@ class VibeDosHostApp {
 			this.canvas.style.height = '100%';
 			applyCrispRendering(fit.scale);
 			this.canvasRectCache = null;
-			this.renderVirtualCursorOverlay();
 			return;
 		}
 
@@ -2971,12 +2974,6 @@ class VibeDosHostApp {
 		this.canvas.style.height = `${fit.cssHeight}px`;
 		applyCrispRendering(fit.cssWidth / Math.max(1, rawW));
 		this.canvasRectCache = null;
-		this.renderVirtualCursorOverlay();
-		if (this.gpuActive && this.gpuReady) {
-			this.postToGpuWorker({ type: 'redraw' });
-		} else if (!this.gpuActive && this.imageDataValid && this.ctx && this.imageData) {
-			this.ctx.putImageData(this.imageData, 0, 0);
-		}
 	}
 
 	private isPointerLocked(): boolean {
@@ -3894,8 +3891,9 @@ class VibeDosHostApp {
 		});
 
 		if (typeof ResizeObserver === 'function') {
-			this.containerResizeObserver = new ResizeObserver(() => {
-				this.applyViewportFit();
+			this.containerResizeObserver = new ResizeObserver((entries) => {
+				const rect = entries[0]?.contentRect;
+				this.applyViewportFit(rect?.width, rect?.height);
 			});
 			this.containerResizeObserver.observe(this.container);
 		}

@@ -1005,7 +1005,10 @@ export class VibeRustSession implements VmSession {
 		container.appendChild(overlay);
 		this.overlay = overlay;
 		this.layer = new GuestWindowLayer(overlay);
-		this.resizeObserver = new ResizeObserver(() => this.placeOverlay());
+		this.resizeObserver = new ResizeObserver((entries) => {
+			const rect = entries[0]?.contentRect;
+			this.placeOverlay(rect?.width, rect?.height);
+		});
 		this.resizeObserver.observe(canvas);
 		this.placeOverlay();
 		// Apply the era-matched Windows cursor immediately so 1x viewports never show the host vibeOS cursor.
@@ -1326,26 +1329,36 @@ export class VibeRustSession implements VmSession {
 		return 'contain';
 	}
 
-	private placeOverlay(): void {
+	private lastOverlayKey = '';
+
+	private placeOverlay(boxWidth?: number, boxHeight?: number): void {
 		const canvas = this.canvas;
 		const overlay = this.overlay;
-		if (!canvas || !overlay) return;
-		const boxW = canvas.clientWidth;
-		const boxH = canvas.clientHeight;
+		const layerSize = this.layer?.size ?? 0;
+		if (!canvas || !overlay || layerSize === 0) return;
+		const boxW =
+			typeof boxWidth === 'number' && boxWidth > 0 ? Math.round(boxWidth) : canvas.clientWidth;
+		const boxH =
+			typeof boxHeight === 'number' && boxHeight > 0 ? Math.round(boxHeight) : canvas.clientHeight;
+		const offLeft = canvas.offsetLeft;
+		const offTop = canvas.offsetTop;
+		const fitMode = this.getEffectiveFitMode();
+		const overlayKey = `${boxW}x${boxH}|${offLeft},${offTop}|${this.width}x${this.height}|${fitMode}|${layerSize}`;
+		if (overlayKey === this.lastOverlayKey) return;
+		this.lastOverlayKey = overlayKey;
 		const painted = computePaintedVideoRect(
 			{ left: 0, top: 0, width: boxW, height: boxH },
 			this.width,
 			this.height,
-			this.getEffectiveFitMode()
+			fitMode
 		);
-		overlay.style.left = `${canvas.offsetLeft + painted.left}px`;
-		overlay.style.top = `${canvas.offsetTop + painted.top}px`;
+		overlay.style.left = `${offLeft + painted.left}px`;
+		overlay.style.top = `${offTop + painted.top}px`;
 		overlay.style.width = `${painted.width}px`;
 		overlay.style.height = `${painted.height}px`;
 		if (this.width > 0 && painted.width > 0) {
 			const scale = painted.width / this.width;
 			this.layer?.setScale(scale);
-			this.cursor.setScale(scale);
 		}
 	}
 
@@ -1545,8 +1558,9 @@ export class VibeRustSession implements VmSession {
 
 	// the runtime sizes .vibebox-screen from getNativeDisplaySize and the canvas fills it
 	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {
-		this.placeOverlay();
-		requestAnimationFrame(() => this.placeOverlay());
+		if (this.layer && this.layer.size > 0) {
+			this.placeOverlay();
+		}
 	}
 
 	// the host size the guest's EDID and dynamic VBE modes report (vibe_request_display_resize)

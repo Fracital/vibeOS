@@ -3543,6 +3543,10 @@ html[data-gtk-theme$='-Dark'] .vb-perf-overlay {
 	justify-content: center;
 }
 
+.vb-splash-stage[hidden] {
+	display: none !important;
+}
+
 /* --- Real 4:3 640x480 stage container (XP, Win2k, Win9x, Win3.0) --- */
 
 .vb-splash-4x3-frame {

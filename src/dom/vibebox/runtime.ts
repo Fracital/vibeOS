@@ -573,6 +573,7 @@ export function launchVmRuntime(
 			let closeDialogWin: DesktopWindow | null = null;
 			let closeDialogOpen = false;
 			let pausedByCloseDialog = false;
+			let savingStateInProgress = false;
 			let previewTickCounter = 0;
 
 			// Pure-black 640x480 Dell-style VGA BIOS splash state (streamlined: no 3.2s wait, no blink cursor)
@@ -610,13 +611,46 @@ export function launchVmRuntime(
 				vibeBoxStore.isSavedStateDiscarded(vmId);
 
 			const performSaveStateAndClose = async (): Promise<boolean> => {
-				if (closed) return false;
+				if (closed || savingStateInProgress) return false;
+				savingStateInProgress = true;
+				const previewDataUrl = session.capturePreview() ?? undefined;
+				closeDialogOpen = false;
+				if (closeDialogWin) {
+					closeDialogWin.close();
+				}
+				if (osBootSplash) {
+					clearOsSplashMinHideTimer();
+					stopOsSplashRevealTimer();
+					syncBootTelemetry(false);
+					hidePreBootCover();
+					hideRestoreOverlay();
+					biosOverlay.hidden = true;
+					splashPhase = 'hidden';
+					osBootSplash.setResumeMode(false);
+					osBootSplash.setSuspendMode(true);
+					osBootSplash.show('Saving machine state...');
+				} else {
+					const fallbackPreview = previewDataUrl ?? resolveSavedPreviewUrl();
+					if (fallbackPreview) {
+						showRestoreOverlay(fallbackPreview, 'Saving virtual machine...', 'Saving machine state...');
+						restoreBarFill.style.width = '55%';
+					}
+				}
+				syncPauseOverlay();
 				showStatus('Saving machine state...');
+				const minSuspendMs = osBootSplash ? (osBootSplash.kind === 'winxp' ? 950 : 700) : 450;
+				const suspendStartedAt = performance.now();
 				try {
-					const [stateBytes, previewDataUrl] = await Promise.all([
-						session.saveState(),
-						Promise.resolve(session.capturePreview() ?? undefined),
-					]);
+					const stateBytes = await session.saveState();
+					const elapsedSuspendMs = performance.now() - suspendStartedAt;
+					if (!closed && elapsedSuspendMs < minSuspendMs) {
+						await new Promise<void>((resolve) => window.setTimeout(resolve, minSuspendMs - elapsedSuspendMs));
+					}
+					if (closed) return false;
+					if (restoreOverlayActive) {
+						restoreBarFill.style.width = '100%';
+						restoreSubEl.textContent = 'State saved.';
+					}
 					const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 					vibeBoxStore.setSuspendedState(vmId, stateBytes, previewDataUrl);
 					vibeBoxStore.addSnapshot(vmId, {
@@ -630,13 +664,19 @@ export function launchVmRuntime(
 					});
 					preserveSavedState = true;
 				} catch (error) {
+					savingStateInProgress = false;
+					osBootSplash?.setSuspendMode(false);
+					osBootSplash?.hideImmediate();
+					hideRestoreOverlay();
+					if (pausedByCloseDialog && session.isPaused()) {
+						session.resume();
+					}
+					pausedByCloseDialog = false;
+					syncPauseOverlay();
 					showStatus(`Failed to save state: ${String(error)}`);
 					return false;
 				}
 				allowClose = true;
-				if (closeDialogWin) {
-					closeDialogWin.close();
-				}
 				windowHandle.close();
 				return true;
 			};
@@ -751,14 +791,16 @@ export function launchVmRuntime(
 					el.style.removeProperty('cursor');
 				}
 			};
+			let lastSyncedCursor: string | null = null;
 			const syncGuestCursorToContainers = (): void => {
 				const cur = canvasScreen.style.getPropertyValue('cursor') || canvasScreen.style.cursor;
+				if (cur === lastSyncedCursor) return;
+				lastSyncedCursor = cur;
 				setImportantCursor(screenEl, cur);
 				setImportantCursor(viewport, cur);
 				setImportantCursor(centralWrap, cur);
 				setImportantCursor(mainWin.element, cur);
 				setImportantCursor(seamlessCanvas, cur || 'inherit');
-				protectGuestWindowLayer();
 			};
 			// Forward pointer moves/clicks on the bottom statusbar chin (whose pointer-events: none
 			// background falls through to mainWin.element) to VibeDosSession with clamped guest coords
@@ -810,7 +852,11 @@ export function launchVmRuntime(
 			cursorStyleObserver.observe(canvasScreen, { attributes: true, attributeFilter: ['style'] });
 			const guestLayerObserver = new MutationObserver((mutations) => {
 				for (const m of mutations) {
-					if (m.type === 'attributes' && m.target instanceof HTMLElement) {
+					if (
+						m.type === 'attributes' &&
+						m.target instanceof HTMLCanvasElement &&
+						m.target.classList.contains('vibebox-guest-window')
+					) {
 						protectGuestWindowCanvas(m.target);
 					} else if (m.type === 'childList') {
 						protectGuestWindowLayer();
@@ -950,6 +996,18 @@ export function launchVmRuntime(
 				: null;
 			let osBootSplashShownAt = 0;
 			let osBootSplashMinHideTimer = 0;
+			let restoringPendingSnapshot = false;
+			let currentBootIsExplicitCold = false;
+			const clearOsSplashMinHideTimer = (): void => {
+				if (osBootSplashMinHideTimer) {
+					window.clearTimeout(osBootSplashMinHideTimer);
+					osBootSplashMinHideTimer = 0;
+				}
+			};
+			const getOsSplashMinDurationMs = (): number => {
+				if (!osBootSplash) return 0;
+				return osBootSplash.kind === 'winxp' ? 1450 : 850;
+			};
 			const seamlessBootGuard = new SeamlessBootGuard({ splashKind: osSplashKind });
 			let seamlessChromeActive = false;
 			let bootProgressStatusText = 'Starting up...';
@@ -979,9 +1037,11 @@ export function launchVmRuntime(
 			};
 
 			const dismissOsSplashImmediate = (): void => {
+				clearOsSplashMinHideTimer();
 				stopOsSplashRevealTimer();
 				syncBootTelemetry(false);
 				bootProgressStatusText = 'Starting up...';
+				osBootSplash?.setSuspendMode(false);
 				if (!osBootSplash || !osBootSplash.isVisible()) return;
 				osBootSplash.hideImmediate();
 				showStatus(session.isPaused() ? 'Paused' : 'Running');
@@ -991,12 +1051,32 @@ export function launchVmRuntime(
 				focusVmDisplay();
 			};
 
+			const scheduleOsSplashDesktopDismiss = (): void => {
+				if (closed || restoringPendingSnapshot || !osBootSplash || !osBootSplash.isVisible()) return;
+				if (currentBootIsExplicitCold) {
+					dismissOsSplashImmediate();
+					return;
+				}
+				stopOsSplashRevealTimer();
+				syncBootTelemetry(false);
+				const remainingMs = Math.max(0, getOsSplashMinDurationMs() - (performance.now() - osBootSplashShownAt));
+				if (remainingMs > 16) {
+					clearOsSplashMinHideTimer();
+					osBootSplashMinHideTimer = window.setTimeout(() => {
+						osBootSplashMinHideTimer = 0;
+						dismissOsSplashImmediate();
+					}, remainingMs);
+				} else {
+					dismissOsSplashImmediate();
+				}
+			};
+
 			const checkOsSplashReveal = (): void => {
 				if (closed || !osBootSplash || !osBootSplash.isVisible()) {
 					stopOsSplashRevealTimer();
 					return;
 				}
-				if (!emulatorReady) return;
+				if (!emulatorReady || restoringPendingSnapshot) return;
 				const native = session.getNativeDisplaySize();
 				if (typeof session.requestSeamlessFrame === 'function') {
 					const frame = session.requestSeamlessFrame();
@@ -1010,7 +1090,7 @@ export function launchVmRuntime(
 					if (cls === 'desktop-or-ui') {
 						osSplashDesktopConfirmCount++;
 						if (osSplashDesktopConfirmCount >= 1) {
-							dismissOsSplashImmediate();
+							scheduleOsSplashDesktopDismiss();
 						}
 						return;
 					}
@@ -1031,7 +1111,7 @@ export function launchVmRuntime(
 						osSplashFallbackGraphicalSinceMs = now;
 					}
 					if (now - osSplashFallbackGraphicalSinceMs >= 1200) {
-						dismissOsSplashImmediate();
+						scheduleOsSplashDesktopDismiss();
 					}
 				} else {
 					osSplashFallbackGraphicalSinceMs = 0;
@@ -1121,12 +1201,17 @@ export function launchVmRuntime(
 				restoreOverlay.hidden = true;
 			};
 
-			const showRestoreOverlay = (previewSrc: string): void => {
+			const showRestoreOverlay = (
+				previewSrc: string,
+				titleText = 'Restoring virtual machine...',
+				subText = 'Loading saved state...'
+			): void => {
 				if (splashMinTimer) {
 					window.clearTimeout(splashMinTimer);
 					splashMinTimer = 0;
 				}
 				stopSplashAnim();
+				clearOsSplashMinHideTimer();
 				stopOsSplashRevealTimer();
 				syncBootTelemetry(false);
 				hidePreBootCover();
@@ -1143,8 +1228,8 @@ export function launchVmRuntime(
 				// saved resolution (e.g. 1024x768 on Windows 3.1).
 				restorePreviewImg.onload = null;
 				restorePreviewImg.src = previewSrc;
-				restoreTitleEl.textContent = 'Restoring virtual machine...';
-				restoreSubEl.textContent = 'Loading saved state...';
+				restoreTitleEl.textContent = titleText;
+				restoreSubEl.textContent = subText;
 				restoreBarFill.style.width = '12%';
 				biosOverlay.hidden = true;
 				restoreOverlay.hidden = false;
@@ -1423,7 +1508,7 @@ export function launchVmRuntime(
 				}
 			};
 
-			const startBiosSplash = (): void => {
+			const startBiosSplash = (opts?: { resuming?: boolean; holdTelemetry?: boolean }): void => {
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (guestResizeHintTimer) {
 					window.clearTimeout(guestResizeHintTimer);
@@ -1448,15 +1533,19 @@ export function launchVmRuntime(
 					splashErrorText = '';
 					splashDownloadPct = -1;
 					biosOverlay.hidden = true;
-					bootProgressStatusText = 'Starting up...';
+					bootProgressStatusText = opts?.resuming ? 'Resuming...' : 'Starting up...';
 					osBootSplashShownAt = performance.now();
-					if (osBootSplashMinHideTimer) {
-						window.clearTimeout(osBootSplashMinHideTimer);
-						osBootSplashMinHideTimer = 0;
-					}
+					clearOsSplashMinHideTimer();
+					osBootSplash.setSuspendMode(false);
+					osBootSplash.setResumeMode(Boolean(opts?.resuming));
 					osBootSplash.show();
-					syncBootTelemetry(true);
-					startOsSplashRevealTimer();
+					if (opts?.holdTelemetry !== false) {
+						syncBootTelemetry(true);
+						startOsSplashRevealTimer();
+					} else {
+						syncBootTelemetry(false);
+						stopOsSplashRevealTimer();
+					}
 					return;
 				}
 				hidePreBootCover();
@@ -1683,6 +1772,7 @@ export function launchVmRuntime(
 			miniWinActions.append(miniMinimizeBtn, miniRestoreBtn, miniCloseBtn);
 
 			const syncMiniToolbarLayout = (): void => {
+				if (fsToolbarWrap.hidden) return;
 				fsToolbarWrap.classList.toggle('is-top', miniToolbarPosition === 'top');
 				fsToolbarWrap.classList.toggle('is-bottom', miniToolbarPosition === 'bottom');
 				const inTrueFullscreen =
@@ -2070,7 +2160,64 @@ export function launchVmRuntime(
 				showStatus(`Requesting guest display resize to ${aligned.width}x${aligned.height}...`);
 			};
 
-			const applyDisplayScale = (skipGuestResizeHint = false): void => {
+			let lastScaledClass: boolean | null = null;
+			let lastStretchClass: boolean | null = null;
+			let lastVpOverflow = '';
+			let lastScreenCssW = '';
+			let lastScreenCssH = '';
+			let lastScreenTransformCleared = false;
+			let lastCanvasObjectFit = '';
+			let lastCanvasImageRendering = '';
+			let lastSessionScaleKey = '';
+
+			const setDisplayScaleStyles = (
+				vpOverflow: string,
+				screenW: string,
+				screenH: string,
+				objectFit?: string,
+				imageRendering?: string
+			): void => {
+				if (lastVpOverflow !== vpOverflow) {
+					lastVpOverflow = vpOverflow;
+					viewport.style.overflow = vpOverflow;
+				}
+				if (lastScreenCssW !== screenW) {
+					lastScreenCssW = screenW;
+					screenEl.style.width = screenW;
+				}
+				if (lastScreenCssH !== screenH) {
+					lastScreenCssH = screenH;
+					screenEl.style.height = screenH;
+				}
+				if (!lastScreenTransformCleared) {
+					lastScreenTransformCleared = true;
+					screenEl.style.transform = '';
+				}
+				if (objectFit !== undefined && lastCanvasObjectFit !== objectFit) {
+					lastCanvasObjectFit = objectFit;
+					canvasScreen.style.objectFit = objectFit;
+				}
+				if (imageRendering !== undefined && lastCanvasImageRendering !== imageRendering) {
+					lastCanvasImageRendering = imageRendering;
+					canvasScreen.style.imageRendering = imageRendering;
+				}
+			};
+
+			const applySessionScaleIfChanged = (
+				mode: 'fit' | 'fill' | 'fixed',
+				scale?: number
+			): void => {
+				const key = `${mode}|${scale ?? ''}`;
+				if (key === lastSessionScaleKey) return;
+				lastSessionScaleKey = key;
+				session.setScale(mode, scale);
+			};
+
+			const applyDisplayScale = (
+				skipGuestResizeHint = false,
+				overrideVpW?: number,
+				overrideVpH?: number
+			): void => {
 				// Stretch to fill when Scaled Mode (Host+C) is toggled on.
 				// For fixed-resolution guests (Win 3.1, DOS, Win95/98/ME, NT 3.x/4.0) with Auto-resize
 				// Guest Display enabled, scale smoothly with 'fit' to fill the resized viewport while
@@ -2082,8 +2229,12 @@ export function launchVmRuntime(
 				const displayW = crt.width;
 				const displayH = crt.height;
 
-				const vpW = viewport.clientWidth;
-				const vpH = viewport.clientHeight;
+				const vpW =
+					(typeof overrideVpW === 'number' && overrideVpW > 0 ? Math.round(overrideVpW) : 0) ||
+					viewport.clientWidth;
+				const vpH =
+					(typeof overrideVpH === 'number' && overrideVpH > 0 ? Math.round(overrideVpH) : 0) ||
+					viewport.clientHeight;
 				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
 				const resolvedMode = resolveGuestCanvasScaleMode({
 					osFamily: vm.osFamily,
@@ -2095,8 +2246,15 @@ export function launchVmRuntime(
 				});
 				const fillWindow = resolvedMode === 'fill';
 				const fitToWindow = resolvedMode === 'fit' || fillWindow;
-				viewport.classList.toggle('vibebox-scaled', fitToWindow || overflowsViewport);
-				viewport.classList.toggle('vibebox-stretch', fillWindow);
+				const nextScaled = fitToWindow || overflowsViewport;
+				if (lastScaledClass !== nextScaled) {
+					lastScaledClass = nextScaled;
+					viewport.classList.toggle('vibebox-scaled', nextScaled);
+				}
+				if (lastStretchClass !== fillWindow) {
+					lastStretchClass = fillWindow;
+					viewport.classList.toggle('vibebox-stretch', fillWindow);
+				}
 				// Send dynamic guest mode-set hints when the user resized/maximized the window,
 				// entered fullscreen, or the guest was clamped to fit inside the screen.
 				if (
@@ -2113,11 +2271,8 @@ export function launchVmRuntime(
 				}
 
 				if (!isVibeNativeHost() && (session.isRemote() || session instanceof VibeDosSession)) {
-					viewport.style.overflow = 'hidden';
-					screenEl.style.width = '100%';
-					screenEl.style.height = '100%';
-					screenEl.style.transform = '';
-					session.setScale(
+					setDisplayScaleStyles('hidden', '100%', '100%');
+					applySessionScaleIfChanged(
 						resolvedMode,
 						autoResizeGuest && !scaledMode ? 1 : Math.max(0.5, scalePercent / 100)
 					);
@@ -2128,58 +2283,59 @@ export function launchVmRuntime(
 				let appliedCanvasScale = 1;
 
 				if (seamlessMode) {
-					viewport.style.overflow = 'hidden';
+					let nextW = `${displayW}px`;
+					let nextH = `${displayH}px`;
 					if (vpW > 0 && vpH > 0) {
 						const geom = computeSeamlessDisplayGeometry(vpW, vpH, displayW, displayH);
-						screenEl.style.width = `${geom.renderedRect.width}px`;
-						screenEl.style.height = `${geom.renderedRect.height}px`;
+						nextW = `${geom.renderedRect.width}px`;
+						nextH = `${geom.renderedRect.height}px`;
 						appliedCanvasScale = geom.renderedRect.width / Math.max(1, displayW);
-					} else {
-						screenEl.style.width = `${displayW}px`;
-						screenEl.style.height = `${displayH}px`;
 					}
-					screenEl.style.transform = '';
-					canvasScreen.style.objectFit = crt.aspectCorrected ? 'fill' : 'contain';
+					setDisplayScaleStyles(
+						'hidden',
+						nextW,
+						nextH,
+						crt.aspectCorrected ? 'fill' : 'contain'
+					);
 					syncSeamlessCanvasRect();
-					session.setScale('fit', appliedCanvasScale);
+					applySessionScaleIfChanged('fit', appliedCanvasScale);
 					return;
 				}
 
+				let nextOverflow = 'hidden';
+				let nextW = '';
+				let nextH = '';
+				let nextObjectFit = '';
+
 				if (fillWindow) {
-					viewport.style.overflow = 'hidden';
-					screenEl.style.width = vpW > 0 ? `${vpW}px` : '100%';
-					screenEl.style.height = vpH > 0 ? `${vpH}px` : '100%';
-					screenEl.style.transform = '';
-					canvasScreen.style.objectFit = 'fill';
+					nextW = vpW > 0 ? `${vpW}px` : '100%';
+					nextH = vpH > 0 ? `${vpH}px` : '100%';
+					nextObjectFit = 'fill';
 					appliedCanvasScale = vpW > 0 ? Math.min(vpW / displayW, vpH / displayH) : 1;
 				} else if (fitToWindow || overflowsViewport) {
-					viewport.style.overflow = 'hidden';
 					const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fit');
 					appliedCanvasScale = fit.scale;
-					screenEl.style.width = `${fit.cssWidth}px`;
-					screenEl.style.height = `${fit.cssHeight}px`;
-					screenEl.style.transform = '';
-					canvasScreen.style.objectFit = fit.objectFit;
+					nextW = `${fit.cssWidth}px`;
+					nextH = `${fit.cssHeight}px`;
+					nextObjectFit = fit.objectFit;
 				} else {
 					const factor = autoResizeGuest ? 1 : Math.max(0.5, scalePercent / 100);
 					const fit = computeGuestCanvasFit(vpW, vpH, native.width, native.height, 'fixed', factor);
-					viewport.style.overflow = !autoResizeGuest && fit.allowScroll ? 'auto' : 'hidden';
+					nextOverflow = !autoResizeGuest && fit.allowScroll ? 'auto' : 'hidden';
 					appliedCanvasScale = fit.scale;
-					screenEl.style.width = `${fit.cssWidth}px`;
-					screenEl.style.height = `${fit.cssHeight}px`;
-					screenEl.style.transform = '';
-					canvasScreen.style.objectFit = fit.objectFit;
+					nextW = `${fit.cssWidth}px`;
+					nextH = `${fit.cssHeight}px`;
+					nextObjectFit = fit.objectFit;
 				}
 				// Use nearest-neighbor only at exact integer physical pixel scales (1:1, 2x, etc.);
 				// fractional downscales and upscales use smooth filtering so text and borders stay crisp.
 				const dpr = window.devicePixelRatio || 1;
 				const physScale = appliedCanvasScale * dpr;
 				const isExactIntegerScale = physScale >= 0.99 && Math.abs(physScale - Math.round(physScale)) <= 0.01;
-				canvasScreen.style.imageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
-				session.setScale(
-					fillWindow ? 'fill' : fitToWindow || overflowsViewport ? 'fit' : 'fixed',
-					Math.max(0.25, appliedCanvasScale)
-				);
+				const nextImageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
+				setDisplayScaleStyles(nextOverflow, nextW, nextH, nextObjectFit, nextImageRendering);
+				const nextMode = fillWindow ? 'fill' : fitToWindow || overflowsViewport ? 'fit' : 'fixed';
+				applySessionScaleIfChanged(nextMode, Math.max(0.25, appliedCanvasScale));
 			};
 
 			let syncingNativeWinViewport = false;
@@ -2245,50 +2401,60 @@ export function launchVmRuntime(
 			let lastObservedWinW = 0;
 			let lastObservedWinH = 0;
 
-			const viewportResizeObserver = new ResizeObserver(() => {
+			const viewportResizeObserver = new ResizeObserver((entries) => {
 				if (closed) return;
 				const winEl = windowHandle.element;
-				const winW = winEl.offsetWidth;
-				const winH = winEl.offsetHeight;
-				const vpW = viewport.clientWidth;
-				const vpH = viewport.clientHeight;
 				const activelyResizing = isWindowInteractivelyMovingOrResizing(winEl);
-				const winSizeChanged =
-					lastObservedWinW > 0 &&
-					lastObservedWinH > 0 &&
-					(Math.abs(winW - lastObservedWinW) > 1 || Math.abs(winH - lastObservedWinH) > 1);
+				const rect = entries[0]?.contentRect;
+				const vpW =
+					(rect && rect.width > 0 ? Math.round(rect.width) : 0) || viewport.clientWidth;
+				const vpH =
+					(rect && rect.height > 0 ? Math.round(rect.height) : 0) || viewport.clientHeight;
 				const vpSizeChanged =
 					lastObservedVpW > 0 &&
 					lastObservedVpH > 0 &&
 					(Math.abs(vpW - lastObservedVpW) > 1 || Math.abs(vpH - lastObservedVpH) > 1);
-				const readyForUserResize =
-					emulatorReady &&
-					!restoreOverlayActive &&
-					!osBootSplash?.isVisible() &&
-					!preBootCoverActive;
-				if (
-					!windowHandle.isMaximized() &&
-					!fullscreenMode &&
-					!seamlessMode &&
-					(activelyResizing ||
-						(readyForUserResize &&
-							!adjustingWindowSize &&
-							(winSizeChanged || (winW === 0 && vpSizeChanged))))
-				) {
-					userResizedWindow = true;
-				}
-				if (winW > 0 && winH > 0) {
-					lastObservedWinW = winW;
-					lastObservedWinH = winH;
+				if (activelyResizing) {
+					if (!windowHandle.isMaximized() && !fullscreenMode && !seamlessMode) {
+						userResizedWindow = true;
+					}
+				} else {
+					const winW = winEl.offsetWidth;
+					const winH = winEl.offsetHeight;
+					const winSizeChanged =
+						lastObservedWinW > 0 &&
+						lastObservedWinH > 0 &&
+						(Math.abs(winW - lastObservedWinW) > 1 || Math.abs(winH - lastObservedWinH) > 1);
+					const readyForUserResize =
+						emulatorReady &&
+						!restoreOverlayActive &&
+						!osBootSplash?.isVisible() &&
+						!preBootCoverActive;
+					if (
+						!windowHandle.isMaximized() &&
+						!fullscreenMode &&
+						!seamlessMode &&
+						readyForUserResize &&
+						!adjustingWindowSize &&
+						(winSizeChanged || (winW === 0 && vpSizeChanged))
+					) {
+						userResizedWindow = true;
+					}
+					if (winW > 0 && winH > 0) {
+						lastObservedWinW = winW;
+						lastObservedWinH = winH;
+					}
 				}
 				lastObservedVpW = vpW;
 				lastObservedVpH = vpH;
-				syncMiniToolbarLayout();
+				if (!fsToolbarWrap.hidden) {
+					syncMiniToolbarLayout();
+				}
 				if (syncNativeWinViewportSize(vpW, vpH)) {
-					applyDisplayScale(true);
+					applyDisplayScale(true, vpW, vpH);
 					return;
 				}
-				applyDisplayScale();
+				applyDisplayScale(false, vpW, vpH);
 				if (
 					!activelyResizing &&
 					!isWindowInteractivelyMovingOrResizing(winEl) &&
@@ -2300,7 +2466,6 @@ export function launchVmRuntime(
 				}
 			});
 			viewportResizeObserver.observe(viewport);
-			viewportResizeObserver.observe(windowHandle.content);
 
 			let wasInteractivelyResizing = isWindowInteractivelyMovingOrResizing(windowHandle.element);
 			const windowResizeClassObserver = new MutationObserver(() => {
@@ -2544,8 +2709,11 @@ export function launchVmRuntime(
 				const showMiniToolbar = (fullscreenMode || seamlessMode) && showMiniToolbarEnabled;
 				fsToolbarWrap.hidden = !showMiniToolbar;
 				fsToolbarWrap.style.display = showMiniToolbar ? 'flex' : 'none';
-				if (!showMiniToolbar) miniMenubar?.close();
-				syncMiniToolbarLayout();
+				if (!showMiniToolbar) {
+					miniMenubar?.close();
+				} else {
+					syncMiniToolbarLayout();
+				}
 				applyDisplayScale();
 				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
 					focusVmDisplay();
@@ -4033,8 +4201,15 @@ export function launchVmRuntime(
 							rootClass: 'vibebox-close-window',
 							onCleanup: () => {
 								if (closeDialogWin === w) closeDialogWin = null;
-								const shouldResume = !wasPausedBeforeClose && pausedByCloseDialog && !allowClose && !closed;
-								pausedByCloseDialog = false;
+								const shouldResume =
+									!wasPausedBeforeClose &&
+									pausedByCloseDialog &&
+									!allowClose &&
+									!closed &&
+									!savingStateInProgress;
+								if (!savingStateInProgress) {
+									pausedByCloseDialog = false;
+								}
 								closeDialogOpen = false;
 								if (shouldResume && session.isPaused()) {
 									session.resume();
@@ -5288,6 +5463,7 @@ export function launchVmRuntime(
 				if (
 					previewTickCounter % 4 === 0 &&
 					splashPhase === 'hidden' &&
+					!osBootSplash?.isVisible() &&
 					session.isRunning() &&
 					!session.isPaused() &&
 					!document.hidden &&
@@ -5302,7 +5478,9 @@ export function launchVmRuntime(
 			const showWindowsBootBugcheck = (errorText: string): boolean => {
 				if (!osBootSplash) return false;
 				bsodErrorActive = true;
+				restoringPendingSnapshot = false;
 				hideRestoreOverlay();
+				clearOsSplashMinHideTimer();
 				stopOsSplashRevealTimer();
 				syncBootTelemetry(false);
 				splashPhase = 'hidden';
@@ -5316,6 +5494,9 @@ export function launchVmRuntime(
 			const startSession = async (cold = false): Promise<void> => {
 				bsodErrorActive = false;
 				const isNativeWin = session instanceof VibeNativeWinSession;
+				const isRestoringPending = !isNativeWin && Boolean(pendingRestoreBytes);
+				currentBootIsExplicitCold = Boolean(cold) && !isRestoringPending;
+				restoringPendingSnapshot = false;
 				const isRestoringSaved =
 					!isNativeWin &&
 					((!cold &&
@@ -5328,8 +5509,11 @@ export function launchVmRuntime(
 					showRestoreOverlay(savedPreviewSrc);
 					showStatus(`Restoring ${cleanVmDisplayName(vm.name)}...`);
 				} else {
-					startBiosSplash();
-					showStatus(`Starting ${cleanVmDisplayName(vm.name)}...`);
+					startBiosSplash({
+						resuming: isRestoringSaved,
+						holdTelemetry: !isRestoringPending,
+					});
+					showStatus(`${isRestoringSaved ? 'Resuming' : 'Starting'} ${cleanVmDisplayName(vm.name)}...`);
 				}
 				requestAnimationFrame(() => {
 					if (!closed) focusVmDisplay();
@@ -5374,9 +5558,11 @@ export function launchVmRuntime(
 									restoreBarFill.style.width = '90%';
 									restoreSubEl.textContent = 'Restoring saved state...';
 								}
+								restoringPendingSnapshot = true;
 								void session
 									.restoreState(bytesToRestore)
 									.then(() => {
+										restoringPendingSnapshot = false;
 										if (!closed) {
 											const finishRestoreReveal = (): void => {
 												if (closed) return;
@@ -5385,6 +5571,7 @@ export function launchVmRuntime(
 												hideRestoreOverlay();
 												stopOsSplashRevealTimer();
 												syncBootTelemetry(false);
+												osBootSplash?.setSuspendMode(false);
 												osBootSplash?.hideImmediate();
 												splashPhase = 'hidden';
 												biosOverlay.hidden = true;
@@ -5416,17 +5603,13 @@ export function launchVmRuntime(
 											};
 											// Keep the authentic OS boot animation visible long enough for its logo/fade
 											// (e.g. XP's rough stepped VGA fade-in) to play instead of flashing black.
-											const minBootMs = osBootSplash
-												? osBootSplash.kind === 'winxp'
-													? 1450
-													: 850
-												: 0;
+											const minBootMs = getOsSplashMinDurationMs();
 											const remainingMs =
 												osBootSplash && osBootSplash.isVisible()
 													? Math.max(0, minBootMs - (performance.now() - osBootSplashShownAt))
 													: 0;
 											if (remainingMs > 16) {
-												if (osBootSplashMinHideTimer) window.clearTimeout(osBootSplashMinHideTimer);
+												clearOsSplashMinHideTimer();
 												osBootSplashMinHideTimer = window.setTimeout(finishRestoreReveal, remainingMs);
 											} else {
 												finishRestoreReveal();
@@ -5434,6 +5617,7 @@ export function launchVmRuntime(
 										}
 									})
 									.catch((err) => {
+										restoringPendingSnapshot = false;
 										if (!closed) {
 											const msg = err instanceof Error ? err.message : String(err);
 											showStatus(`Restore failed: ${msg}`);
@@ -5603,12 +5787,20 @@ export function launchVmRuntime(
 					});
 					session.setSplashReleaseListener((reason) => {
 						if (closed || !osBootSplash?.isVisible()) return;
-						if (reason === 'desktop' || reason === 'error') dismissOsSplashImmediate();
+						if (reason === 'error') {
+							dismissOsSplashImmediate();
+						} else if (reason === 'desktop' && !restoringPendingSnapshot) {
+							scheduleOsSplashDesktopDismiss();
+						}
 					});
 				} else if (session instanceof VibeRustSession) {
 					session.setSplashReleaseListener((reason) => {
 						if (closed || !osBootSplash?.isVisible()) return;
-						if (reason === 'desktop' || reason === 'error') dismissOsSplashImmediate();
+						if (reason === 'error') {
+							dismissOsSplashImmediate();
+						} else if (reason === 'desktop' && !restoringPendingSnapshot) {
+							scheduleOsSplashDesktopDismiss();
+						}
 					});
 				}
 			};
@@ -5680,6 +5872,7 @@ export function launchVmRuntime(
 				clearPendingGuestResize();
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
 				stopSplashAnim();
+				clearOsSplashMinHideTimer();
 				stopOsSplashRevealTimer();
 				stopPreBootCoverTimer();
 				syncBootTelemetry(false);

@@ -72,8 +72,12 @@ test('detectWindowsBootSplashKind recognizes all 16 Windows OS presets and rejec
 		[{ id: 'vibedos-tiny81', name: 'Windows 8.1 (Tiny 8.1 x86)' }, 'win81'],
 		[{ id: 'vibedos-tiny10', name: 'Windows 10 (Tiny 10 x86)' }, 'win10'],
 		[{ id: 'vibedos-tiny11', name: 'Windows 11 (Tiny 11 x64)' }, 'win11'],
-		[{ id: 'vibedos-msdos', name: 'MS-DOS 6.22' }, null],
-		[{ id: 'vibedos-tinycore', name: 'TinyCore Linux' }, null],
+		[{ id: 'vm-custom-xp', name: 'My Workbox', presetKey: 'vibedos-winxp', osFamily: 'win2k' }, 'winxp'],
+		[{ id: 'vm-custom-10', name: 'Custom Box', osFamily: 'win10', osLabel: 'Windows 10 (64-bit)' }, 'win10'],
+		[{ id: 'vm-custom-7', name: 'Renamed VM', osFamily: 'win7' }, 'win7'],
+		[{ id: 'vibedos-msdos', name: 'MS-DOS 6.22', osFamily: 'dos' }, null],
+		[{ id: 'vibedos-reactos', name: 'ReactOS', osFamily: 'reactos' }, null],
+		[{ id: 'vibedos-tinycore', name: 'TinyCore Linux', osFamily: 'linux' }, null],
 	];
 	for (const [vm, expected] of cases) {
 		assert.equal(detectWindowsBootSplashKind(vm), expected, `preset ${vm.id}`);
@@ -180,29 +184,38 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 	const prevDoc = globalThis.document;
 	const prevWin = globalThis.window;
 
-	const makeEl = (tag) => ({
-		tagName: tag.toUpperCase(),
-		className: '',
-		hidden: false,
-		textContent: '',
-		style: {},
-		children: [],
-		classList: { toggle() {} },
-		setAttribute() {},
-		append(...nodes) {
-			this.children.push(...nodes);
-		},
-		appendChild(node) {
-			this.children.push(node);
-			return node;
-		},
-		remove() {},
-		getContext() {
-			return null;
-		},
-		clientWidth: 640,
-		clientHeight: 480,
-	});
+	const makeEl = (tag) => {
+		const attrs = new Map();
+		return {
+			tagName: tag.toUpperCase(),
+			className: '',
+			hidden: false,
+			textContent: '',
+			style: {},
+			dataset: {},
+			children: [],
+			classList: { toggle() {} },
+			setAttribute(name, value) {
+				attrs.set(name, String(value));
+			},
+			getAttribute(name) {
+				return attrs.get(name) ?? null;
+			},
+			append(...nodes) {
+				this.children.push(...nodes);
+			},
+			appendChild(node) {
+				this.children.push(node);
+				return node;
+			},
+			remove() {},
+			getContext() {
+				return null;
+			},
+			clientWidth: 640,
+			clientHeight: 480,
+		};
+	};
 
 	globalThis.document = { createElement: makeEl };
 	globalThis.window = {
@@ -242,7 +255,7 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 		for (const kind of allKinds) {
 			const ctrl = createWindowsBootSplash(kind);
 			assert.equal(ctrl.kind, kind);
-			assert.equal(ctrl.isVisible(), false, `${kind} starts absent`);
+			assert.equal(ctrl.isVisible(), false, `${kind} starts hidden`);
 			assert.equal(ctrl.element.hidden, true, `${kind} root starts hidden`);
 			assert.equal(ctrl.element.style.display, 'none', `${kind} root display starts none`);
 			assert.equal(ctrl.element.style.pointerEvents, 'none', `${kind} root pointerEvents`);
@@ -252,12 +265,21 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 			assert.equal(stage.style.display, 'none', `${kind} stage display starts none`);
 			assert.equal(stage.style.pointerEvents, 'none', `${kind} stage pointerEvents`);
 			assert.equal(stage.style.cursor, 'inherit', `${kind} stage cursor`);
-			// Normal boot and resume splash calls are clean no-ops and never cover the viewport
-			ctrl.show('Booting...');
+			// Boot, resume, and suspend splash transitions visibly uncover the stage and never block pointer/cursor
 			ctrl.setResumeMode(true);
-			assert.equal(ctrl.isVisible(), false, `${kind} stays absent after show/setResumeMode`);
-			assert.equal(ctrl.element.hidden, true, `${kind} root stays hidden after show/setResumeMode`);
-			assert.equal(ctrl.element.style.display, 'none', `${kind} root display stays none after show/setResumeMode`);
+			ctrl.show('Booting...');
+			assert.equal(ctrl.isVisible(), true, `${kind} becomes visible after show`);
+			assert.equal(ctrl.element.hidden, false, `${kind} root unhides on show`);
+			assert.equal(ctrl.element.style.display, '', `${kind} root clears display:none on show`);
+			assert.equal(stage.hidden, false, `${kind} stage unhides on show`);
+			assert.equal(stage.style.display, '', `${kind} stage clears display:none on show`);
+			assert.equal(ctrl.element.getAttribute('data-mode'), 'resume', `${kind} tracks resume mode`);
+			ctrl.setSuspendMode(true);
+			assert.equal(ctrl.element.getAttribute('data-mode'), 'suspend', `${kind} tracks suspend mode`);
+			ctrl.hideImmediate();
+			assert.equal(ctrl.isVisible(), false, `${kind} hides cleanly on hideImmediate`);
+			assert.equal(ctrl.element.hidden, true, `${kind} root hidden after hideImmediate`);
+			assert.equal(ctrl.element.style.display, 'none', `${kind} root display none after hideImmediate`);
 			// Windows NT splashes must never use a #0000aa bluescreen background
 			if (kind === 'winnt4' || kind === 'winnt35' || kind === 'winnt31') {
 				assert.notEqual(
@@ -487,13 +509,13 @@ test('osBootSplash.setError renders era-accurate Windows BugCheck screens for al
 				assert.equal(svgs[0].getAttribute('data-qr-version'), '3', `${kind} QR SVG is Version 3`);
 			}
 
-			// Clearing the error returns the splash to absent (hidden)
+			// Clearing the error restores the normal splash stage
 			ctrl.setError('');
 			assert.equal(errorEl.hidden, true, `${kind} hides error container when cleared`);
-			assert.equal(stage.hidden, true, `${kind} keeps normal splash stage hidden when cleared`);
-			assert.equal(ctrl.element.hidden, true, `${kind} hides root when error cleared`);
-			assert.equal(ctrl.element.style.display, 'none', `${kind} sets root display none when cleared`);
-			assert.equal(ctrl.isVisible(), false, `${kind} isVisible is false when cleared`);
+			assert.equal(stage.hidden, false, `${kind} restores normal splash stage when cleared`);
+			assert.equal(ctrl.element.hidden, false, `${kind} keeps root visible when restoring stage`);
+			assert.equal(ctrl.element.style.display, '', `${kind} clears display none when restoring stage`);
+			assert.equal(ctrl.isVisible(), true, `${kind} isVisible stays true when restoring stage`);
 
 			ctrl.dispose();
 		}
