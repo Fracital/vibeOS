@@ -37,6 +37,11 @@ import { DualDmaController } from './dma';
 import { DosExtenders } from './dosExtenders';
 import { DosKernel, MemoryDosFs, parseMzHeader, parseNeHeader, type DosFsLike } from './dosKernel';
 import { patchWin9xHighMemory, type Win9xPatchResult } from './fatPatch';
+import {
+	CB_DISPLAY_RESIZE,
+	CB_DISPLAY_RESIZE_RET,
+	GuestDisplayResizer,
+} from './guestDisplayResize';
 import { HPET_BASE, HPET_SIZE, HpetDevice } from './hpet';
 import { HyperVEnlightenments } from './hyperv';
 import {
@@ -73,7 +78,7 @@ import {
 } from './snapshot';
 import { BochsSvga, installRealModeVbeRom, type SvgaFrame } from './svga';
 import { UsbHidTablet } from './usbTablet';
-import { VBoxVmmDev } from './vboxVmmDev';
+import { VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST, VBoxVmmDev } from './vboxVmmDev';
 import { VgaController, type VideoFrame } from './vga';
 import { VmMouse } from './vmmouse';
 
@@ -181,6 +186,7 @@ export class VibeDosMachine {
 	readonly vmmouse: VmMouse;
 	readonly usbTablet: UsbHidTablet;
 	readonly vmmDev: VBoxVmmDev;
+	readonly displayResizer = new GuestDisplayResizer();
 	readonly enableVmmDev: boolean;
 	readonly dma: DualDmaController;
 	readonly audio: AudioHardware;
@@ -500,6 +506,12 @@ export class VibeDosMachine {
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
 		this.guestKernelHle = new GuestKernelHle(this.memory, { enabled: options?.guestKernelHle ?? false, win32k: { lfb: this.svga } });
+		this.memory.registerCallback<Cpu16>(CB_DISPLAY_RESIZE, (cpu) => {
+			this.displayResizer.onEntryTrap(cpu, this);
+		}, 'retf');
+		this.memory.registerCallback<Cpu16>(CB_DISPLAY_RESIZE_RET, (cpu) => {
+			this.displayResizer.onRetTrap(cpu, this);
+		}, 'retf');
 		const phys64: GuestPhysMemory64 = {
 			size: this.memory.ramSize,
 			readPhysBytes: (pa: bigint, out: Uint8Array): boolean => {
@@ -757,6 +769,7 @@ export class VibeDosMachine {
 		this.hvApicAssistPage.reset();
 		this.hltWarper.reset();
 		this.vmmDev.reset();
+		this.displayResizer.reset(this);
 		this.guestKernelHle.onReset();
 		this.guestKernelHle64.onReset();
 		this.pitInsnAccum = 0;
@@ -1256,6 +1269,9 @@ export class VibeDosMachine {
 			this.advanceActiveTimers(timeInsns, wallNs, externalCount, alreadyTickedAp);
 		}
 		this.guestKernelHle.poll(this.cpu, executed, !this.externalApWorkers, !this.externalApWorkers || !this.externalApStarted);
+		if (this.displayResizer.isActive()) {
+			this.displayResizer.poll(this, executed);
+		}
 		return {
 			executed,
 			halted: this.cpu.halted,
@@ -1565,6 +1581,15 @@ export class VibeDosMachine {
 		const activeMode = this.svga.isEnabled() ? this.svga.getMode() : null;
 		const bpp = activeMode && activeMode.bpp >= 16 ? activeMode.bpp : 32;
 		this.vmmDev.setDisplayChangeRequest(size.width, size.height, bpp);
+		if (
+			(this.vmmDev.getGuestFilterMask() & VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST) === 0 &&
+			this.svga.isEnabled() &&
+			!this.cpu.isLongMode64() &&
+			(this.cpu.mmu.cr0 & 1) !== 0 &&
+			(this.cpu.mmu.cr0 & 0x8000_0000) !== 0
+		) {
+			this.displayResizer.request(this, size.width, size.height, bpp);
+		}
 		return size;
 	}
 

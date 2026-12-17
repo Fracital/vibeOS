@@ -153,13 +153,16 @@ test('fixed-resolution guest inside arbitrary window fits with exact aspect rati
 	assert.equal(cgaFit.cssHeight, 500);
 });
 
-test('Windows 3.1 supports dynamic resize while older 16-bit and fixed-resolution guests stay fixed', () => {
+test('Windows 3.1/3.0/2.03/NT4/XP+/DOS support dynamic resize while Win1.01 and fixed-resolution guests stay fixed', () => {
 	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win31'), true);
-	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win30'), false);
-	assert.equal(guestSupportsDynamicResize('dos', 'vibedos-msdos'), false);
+	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win30'), true);
+	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win203'), true);
+	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win101'), false);
+	assert.equal(guestSupportsDynamicResize('dos', 'vibedos-msdos'), true);
 	assert.equal(guestSupportsDynamicResize('win95', 'vibedos-win95'), false);
 	assert.equal(guestSupportsDynamicResize('win98', 'vibedos-win98'), false);
-	assert.equal(guestSupportsDynamicResize('winxp', 'vibedos-winnt4'), false);
+	assert.equal(guestSupportsDynamicResize('winxp', 'vibedos-winnt35'), false);
+	assert.equal(guestSupportsDynamicResize('winxp', 'vibedos-winnt4'), true);
 	assert.equal(guestSupportsDynamicResize('win2k', 'vibedos-win2k'), false);
 	assert.equal(guestSupportsDynamicResize('winxp', 'vibedos-winxp'), true);
 	assert.equal(guestSupportsDynamicResize('win10', 'vibedos-tiny10'), true);

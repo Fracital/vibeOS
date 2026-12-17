@@ -37,6 +37,7 @@ const DM_PELSHEIGHT: u32 = 0x0010_0000;
 const DISP_CHANGE_SUCCESSFUL: i32 = 0;
 const DISP_CHANGE_FAILED: i32 = -1;
 const DISP_CHANGE_BADMODE: i32 = -2;
+const DISP_CHANGE_BADPARAM: i32 = -5;
 
 /// Safety timeout for an in-flight ChangeDisplaySettings call so a crashed/exited thread
 /// cannot permanently wedge future resize requests.
@@ -83,6 +84,10 @@ const HOOK_NAMES_NT: &[&str] = &[
 	"GetMessageA",
 	"WaitMessage",
 	"MsgWaitForMultipleObjectsEx",
+	"MsgWaitForMultipleObjects",
+	"DispatchMessageW",
+	"TranslateMessage",
+	"DispatchMessageA",
 ];
 
 const HOOK_NAMES_9X: &[&str] = &[
@@ -148,17 +153,33 @@ struct DynamicModeCache {
 	win32k_devmodes: Vec<(u64, u32)>,
 	/// `VIDEO_MODE_INFORMATION` entries (`Length` = `0x74` or `0x50`): `(phys_base, len, bpp)`.
 	vmi_entries: Vec<(u64, u32, u32)>,
+	/// BearWindows `vbemp.sys` (NT 4.0) alternating pair of 255-byte packed `VBE_MODEINFO`
+	/// dynamic 32bpp slots `[slot9, slot10]` as `(mi_pa, mn_pa)`. Alternating between two slots
+	/// guarantees consecutive arbitrary resizes never short-circuit `CurrentMode == RequestedMode`.
+	vbemp_nt4_pair: Option<[(u64, u64); 2]>,
+	nt4_slot_parity: usize,
+	nt4_dm_slot: [Option<u64>; 2],
+	/// Last `(width, height)` written into `vbemp_nt4_pair`, used to locate `win32k.sys`'s
+	/// cached `"framebuf"` `DEVMODEW` entries created on the first NT 4.0 mode switch.
+	last_nt4_dim: Option<(u32, u32)>,
 }
 
 impl DynamicModeCache {
 	fn is_empty(&self) -> bool {
-		self.vgapnp_modes.is_empty() && self.win32k_devmodes.is_empty() && self.vmi_entries.is_empty()
+		self.vgapnp_modes.is_empty()
+			&& self.win32k_devmodes.is_empty()
+			&& self.vmi_entries.is_empty()
+			&& self.vbemp_nt4_pair.is_none()
 	}
 
 	fn clear(&mut self) {
 		self.vgapnp_modes.clear();
 		self.win32k_devmodes.clear();
 		self.vmi_entries.clear();
+		self.vbemp_nt4_pair = None;
+		self.nt4_slot_parity = 0;
+		self.nt4_dm_slot = [None, None];
+		self.last_nt4_dim = None;
 	}
 }
 
@@ -294,6 +315,9 @@ impl DisplayResizer {
 				is_framebuf_devmode(&hw.ram, pa, Some(bpp))
 			}) && self.mode_cache.vmi_entries.iter().all(|&(pa, len, bpp)| {
 				is_vmi_entry(&hw.ram, pa, len, Some(bpp))
+			}) && self.mode_cache.vbemp_nt4_pair.map_or(true, |pair| {
+				is_vbemp_nt4_modeinfo(&hw.ram, pair[0].0, lfb_base)
+					&& is_vbemp_nt4_modeinfo(&hw.ram, pair[1].0, lfb_base)
 			});
 			if !cache_valid {
 				self.mode_cache.clear();
@@ -303,8 +327,26 @@ impl DisplayResizer {
 		if self.mode_cache.is_empty() {
 			self.mode_cache = scan_guest_dynamic_modes(&hw.ram, lfb_base);
 		}
+		// On NT 4.0, alternate between slot 9 and slot 10 on consecutive resizes so vbemp.sys
+		// never short-circuits CurrentMode == RequestedMode, and pick up win32k.sys's cached
+		// `"framebuf"` DEVMODEW entries created on the first ChangeDisplaySettingsW call.
+		if self.mode_cache.vbemp_nt4_pair.is_some() {
+			if let Some((pw, ph)) = self.mode_cache.last_nt4_dim {
+				self.mode_cache.nt4_slot_parity ^= 1;
+				if self.mode_cache.nt4_dm_slot[0].is_none() {
+					self.mode_cache.nt4_dm_slot[0] = find_nt4_cached_framebuf_devmode(&hw.ram, pw, ph);
+				}
+				if self.mode_cache.nt4_dm_slot[1].is_none() {
+					self.mode_cache.nt4_dm_slot[1] = find_nt4_cached_framebuf_devmode(&hw.ram, 800, 600);
+				}
+			}
+		}
 
-		apply_dynamic_mode_patches(&mut hw.ram, &self.mode_cache, width, height, vram_cap)
+		let patched = apply_dynamic_mode_patches(&mut hw.ram, &self.mode_cache, width, height, vram_cap);
+		if self.mode_cache.vbemp_nt4_pair.is_some() {
+			self.mode_cache.last_nt4_dim = Some((width, height));
+		}
+		patched
 	}
 
 	/// Called periodically from `Machine::run_instructions` only while `is_active()` is true.
@@ -489,10 +531,19 @@ impl DisplayResizer {
 			return true;
 		}
 		// demand-page it cleanly as soon as we transfer Ring 3 RIP to it.
-		// We DO need `ret_va` mapped so we can write the 3-byte return trampoline.
-		let Some(ret_phys) = translate_3(cpu, &hw.ram, ret_va) else {
-			self.note(format!("decline at {trap_va:#x}: ret_va {ret_va:#x} not mapped"));
-			return true;
+		// Resolve return trampoline: either USER32 .text slack (ret_va != 0) or an inline
+		// 3-byte trampoline on the thread's own user stack (32-bit non-NX guests like NT 3.51/4.0).
+		let use_stack_trampoline = ret_va == 0 && !is_64 && (cpu.sys.efer & 0x800) == 0;
+		let ret_phys_opt = if use_stack_trampoline {
+			None
+		} else {
+			match translate_3(cpu, &hw.ram, ret_va) {
+				Some(p) => Some(p),
+				None => {
+					self.note(format!("decline at {trap_va:#x}: ret_va {ret_va:#x} not mapped"));
+					return true;
+				}
+			}
 		};
 
 		// Prepare stack frame below current user RSP/ESP (staying compact so we stay inside the
@@ -511,12 +562,13 @@ impl DisplayResizer {
 			let devmode_va = call_rsp + 48;
 			(call_rsp, devmode_va, 0x130usize)
 		} else {
-			let call_rsp = (orig_rsp.wrapping_sub(0x140)) & !0xFu64;
+			let call_rsp = (orig_rsp.wrapping_sub(0x150)) & !0xFu64;
 			// [call_rsp + 0] = ret_va (4), [call_rsp + 4] = devmode_va (4), [call_rsp + 8] = flags (4)
-			// [call_rsp + 16] = DEVMODEW (220) or DEVMODEA (156)
+			// [call_rsp + 16] = DEVMODEW (220) or DEVMODEA (156), [call_rsp + 240] = optional stack trampoline (3)
 			let devmode_va = call_rsp + 16;
 			(call_rsp, devmode_va, 0x100usize)
 		};
+		let effective_ret_va = if use_stack_trampoline { call_rsp + 240 } else { ret_va };
 
 		// Verify the entire scratch stack region is already mapped and writable in RAM
 		// (so we never trigger a page fault from host injection).
@@ -549,8 +601,12 @@ impl DisplayResizer {
 			}
 		}
 
-		// Arm return trampoline at ret_va in USER32 .text slack.
-		if let Some(target) = self.target.as_mut() {
+		// Arm return trampoline in USER32 .text slack or on the thread's user stack.
+		if use_stack_trampoline {
+			if !write_guest_virt(cpu, hw, effective_ret_va, &TRAP_RET) {
+				return true;
+			}
+		} else if let (Some(target), Some(ret_phys)) = (self.target.as_mut(), ret_phys_opt) {
 			target.ret_phys = ret_phys;
 			for k in 0..3 {
 				let Some(b) = read_phys_u8(&hw.ram, ret_phys[k]) else {
@@ -565,14 +621,14 @@ impl DisplayResizer {
 		// Write call frame on user stack.
 		if is_64 {
 			let mut frame = [0u8; 40];
-			frame[0..8].copy_from_slice(&ret_va.to_le_bytes());
+			frame[0..8].copy_from_slice(&effective_ret_va.to_le_bytes());
 			if !write_guest_virt(cpu, hw, call_rsp, &frame) {
 				self.disarm_ret(hw);
 				return true;
 			}
 		} else {
 			let mut frame = [0u8; 12];
-			frame[0..4].copy_from_slice(&(ret_va as u32).to_le_bytes());
+			frame[0..4].copy_from_slice(&(effective_ret_va as u32).to_le_bytes());
 			frame[4..8].copy_from_slice(&(devmode_va as u32).to_le_bytes());
 			frame[8..12].copy_from_slice(&0u32.to_le_bytes()); // dwFlags = 0
 			if !write_guest_virt(cpu, hw, call_rsp, &frame) {
@@ -643,7 +699,7 @@ impl DisplayResizer {
 					if !req.is_fallback && req.attempts == 1 {
 						// Retry the exact target once with DM_BITSPERPEL toggled in case the driver rejects or requires explicit bpp.
 						req.include_bpp = !req.include_bpp;
-					} else if rc == DISP_CHANGE_BADMODE || rc == DISP_CHANGE_FAILED {
+					} else if rc == DISP_CHANGE_BADMODE || rc == DISP_CHANGE_FAILED || rc == DISP_CHANGE_BADPARAM {
 						if !req.fallbacks.is_empty() {
 							let (fw, fh) = req.fallbacks.remove(0);
 							if hw.svga.is_enabled() && fw == hw.svga.xres && fh == hw.svga.yres {
@@ -973,7 +1029,96 @@ fn scan_guest_dynamic_modes(ram: &Ram, lfb_base: u32) -> DynamicModeCache {
 		}
 		pa += 4;
 	}
+	// Fallback scan for BearWindows `vbemp.sys` (NT 4.0) packed 255-byte `VBE_MODEINFO` array
+	// when the snapshot's VBE BIOS predates dynamic modes 0x0160/0x0161: locate the 12-entry
+	// `ModeNumbers` table (`0x4101..0x4142`) and the matching 32bpp `VBE_MODEINFO` triple
+	// (`640x480x32`, `800x600x32`, `1024x768x32` spaced 0xFF bytes apart) and repurpose the
+	// `0x4140` slot as dynamic mode `0x4161`.
+	if cache.is_empty() {
+		const NT4_MODE_NUMS: [u8; 24] = [
+			0x01, 0x41, 0x03, 0x41, 0x05, 0x41, 0x11, 0x41, 0x12, 0x41, 0x14, 0x41,
+			0x15, 0x41, 0x17, 0x41, 0x18, 0x41, 0x40, 0x41, 0x41, 0x41, 0x42, 0x41,
+		];
+		let mut mode_num_pa: Option<u64> = None;
+		let mut p = 0x10_0000usize;
+		while p + 24 <= scan_end {
+			if ram[p..p + 24] == NT4_MODE_NUMS {
+				mode_num_pa = Some((p + 18) as u64); // slot 9: 0x4140
+				break;
+			}
+			p += 2;
+		}
+		if let Some(mn_pa) = mode_num_pa {
+			let lfb_bytes = lfb_base.to_le_bytes();
+			let mut q = 0x10_0000usize;
+			while q + 0x28 + 4 + 0x1FE <= scan_end {
+				if ram[q + 0x28..q + 0x2C] == lfb_bytes {
+					let base0 = q as u64;
+					if is_vbemp_nt4_modeinfo(ram, base0, lfb_base)
+						&& is_vbemp_nt4_modeinfo(ram, base0 + 0xFF, lfb_base)
+						&& is_vbemp_nt4_modeinfo(ram, base0 + 0x1FE, lfb_base)
+						&& read_phys_u16(ram, base0 + 0x12) == Some(640)
+						&& read_phys_u16(ram, base0 + 0x14) == Some(480)
+						&& read_phys_u16(ram, base0 + 0xFF + 0x12) == Some(800)
+						&& read_phys_u16(ram, base0 + 0xFF + 0x14) == Some(600)
+						&& read_phys_u16(ram, base0 + 0x1FE + 0x12) == Some(1024)
+						&& read_phys_u16(ram, base0 + 0x1FE + 0x14) == Some(768)
+					{
+						cache.vbemp_nt4_pair = Some([(base0, mn_pa), (base0 + 0xFF, mn_pa + 2)]);
+						break;
+					}
+				}
+				q += 1;
+			}
+		}
+	}
+
 	cache
+}
+
+/// Scans RAM for an NT 4.0 `win32k.sys` cached `"framebuf"` `DEVMODEW` entry matching `(w, h, 32)`.
+fn find_nt4_cached_framebuf_devmode(ram: &Ram, w: u32, h: u32) -> Option<u64> {
+	let scan_end = ram.len().min(DYNAMIC_MODE_SCAN_CAP);
+	if scan_end <= 0x10_0000 + DEVMODEW_SIZE as usize {
+		return None;
+	}
+	const FRAMEBUF_PREFIX: u32 = 0x0072_0066; // "fr" in UTF-16LE
+	let mut pa = 0x10_0000usize;
+	while pa + DEVMODEW_SIZE as usize <= scan_end {
+		let word = u32::from_le_bytes([ram[pa], ram[pa + 1], ram[pa + 2], ram[pa + 3]]);
+		if word == FRAMEBUF_PREFIX {
+			let base_pa = pa as u64;
+			if is_framebuf_devmode(ram, base_pa, Some(32))
+				&& read_phys_u32(ram, base_pa + 172) == Some(w)
+				&& read_phys_u32(ram, base_pa + 176) == Some(h)
+			{
+				return Some(base_pa);
+			}
+		}
+		pa += 4;
+	}
+	None
+}
+
+/// Validates a 255-byte packed BearWindows `vbemp.sys` 32bpp `VBE_MODEINFO` entry at `pa`.
+fn is_vbemp_nt4_modeinfo(ram: &Ram, pa: u64, lfb_base: u32) -> bool {
+	if pa < 0x10_0000 || !ram.contains_range(pa, 0x40) {
+		return false;
+	}
+	let Some(lfb) = read_phys_u32(ram, pa + 0x28) else { return false };
+	if lfb != lfb_base && lfb != crate::svga::LFB_BASE_DEFAULT {
+		return false;
+	}
+	let Some(planes) = read_phys_u8(ram, pa + 0x18) else { return false };
+	let Some(bpp) = read_phys_u8(ram, pa + 0x19) else { return false };
+	let Some(pitch) = read_phys_u16(ram, pa + 0x10) else { return false };
+	let Some(w) = read_phys_u16(ram, pa + 0x12) else { return false };
+	let Some(h) = read_phys_u16(ram, pa + 0x14) else { return false };
+	planes == 1
+		&& bpp == 32
+		&& (320..=4096).contains(&w)
+		&& (200..=4096).contains(&h)
+		&& pitch as u32 == (w as u32) * 4
 }
 
 /// Applies `(width, height)` to every cached kernel-RAM dynamic mode entry.
@@ -1031,6 +1176,27 @@ fn apply_dynamic_mode_patches(
 		}
 		if ok {
 			count += 1;
+		}
+	}
+
+	if let Some(pair) = cache.vbemp_nt4_pair {
+		let idx = cache.nt4_slot_parity & 1;
+		let (mi_pa, mn_pa) = pair[idx];
+		let pitch = ((width * 4) as u16).to_le_bytes();
+		let ok = ram.write_phys(mn_pa, &VBE_LFB_DYNAMIC_32BPP.to_le_bytes())
+			&& ram.write_phys(mi_pa + 0x10, &pitch)
+			&& ram.write_phys(mi_pa + 0x12, &(width as u16).to_le_bytes())
+			&& ram.write_phys(mi_pa + 0x14, &(height as u16).to_le_bytes());
+		if ok {
+			count += 1;
+		}
+		if let Some(dm_pa) = cache.nt4_dm_slot[idx] {
+			if is_framebuf_devmode(ram, dm_pa, Some(32))
+				&& ram.write_phys(dm_pa + 172, &width.to_le_bytes())
+				&& ram.write_phys(dm_pa + 176, &height.to_le_bytes())
+			{
+				count += 1;
+			}
 		}
 	}
 
@@ -1368,7 +1534,9 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 	let mut hooks = Vec::new();
 
 	for i in 0..num_names {
-		let nrva = read_u32_v(cpu, ram, base + names_rva + i * 4)? as u64;
+		let Some(nrva) = read_u32_v(cpu, ram, base + names_rva + i * 4).map(|v| v as u64) else {
+			continue;
+		};
 		let Some(fname) = read_cstr_v(cpu, ram, base + nrva, 64) else {
 			continue;
 		};
@@ -1377,8 +1545,12 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 		if !is_change && hook_match.is_none() {
 			continue;
 		}
-		let ord = read_u16_v(cpu, ram, base + ords_rva + i * 2)? as u64;
-		let fn_rva = read_u32_v(cpu, ram, base + funcs_rva + ord * 4)? as u64;
+		let Some(ord) = read_u16_v(cpu, ram, base + ords_rva + i * 2).map(|v| v as u64) else {
+			continue;
+		};
+		let Some(fn_rva) = read_u32_v(cpu, ram, base + funcs_rva + ord * 4).map(|v| v as u64) else {
+			continue;
+		};
 		let fn_va = base + fn_rva;
 		if is_change {
 			change_va = Some(fn_va);
@@ -1398,8 +1570,19 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 		}
 	}
 
-	let change_display_va = change_va?;
+	let change_display_va = match change_va {
+		Some(v) => v,
+		None => {
+			if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+				eprintln!("[display-resize] USER32 at {base:#x} (win9x={is_win9x}): missing {change_name} (num_names={num_names})");
+			}
+			return None;
+		}
+	};
 	if hooks.is_empty() {
+		if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+			eprintln!("[display-resize] USER32 at {base:#x} (win9x={is_win9x}): 0 mapped hooks (change={change_display_va:#x})");
+		}
 		return None;
 	}
 
@@ -1422,12 +1605,12 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 		let sec_start = opt + opt_size;
 		for s in 0..num_sections.min(32) as u64 {
 			let sh = sec_start + s * 40;
-			let chars = read_u32_v(cpu, ram, sh + 36)?;
+			let Some(chars) = read_u32_v(cpu, ram, sh + 36) else { continue };
 			if chars & 0x2000_0000 == 0 {
 				continue; // not IMAGE_SCN_MEM_EXECUTE
 			}
-			let vsize = read_u32_v(cpu, ram, sh + 8)? as u64;
-			let vaddr = read_u32_v(cpu, ram, sh + 12)? as u64;
+			let Some(vsize) = read_u32_v(cpu, ram, sh + 8).map(|v| v as u64) else { continue };
+			let Some(vaddr) = read_u32_v(cpu, ram, sh + 12).map(|v| v as u64) else { continue };
 			let page_end = (vaddr + vsize + 0xFFF) & !0xFFF;
 			let slack_rva = (vaddr + vsize + 3) & !3;
 			if slack_rva + 3 <= page_end {
@@ -1437,12 +1620,36 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 					break;
 				}
 			}
+			// Scan mapped pages of this executable section for 3+ consecutive 0xCC/0x90 padding bytes
+			// (covers NT 3.51 / NT 4.0 DLLs whose .text tail page is paged out or lacks /hotpatch).
+			let max_pages = ((vsize + 0xFFF) / 0x1000).min(96);
+			for p in 0..max_pages {
+				let page_va = base + ((vaddr + p * 0x1000) & !0xFFF);
+				if let Some(va) = find_padding_in_page(|a, buf| read_guest_virt(cpu, ram, a, buf), |a| translate_3(cpu, ram, a).is_some(), page_va) {
+					ret_va = Some(va);
+					break;
+				}
+			}
+			if ret_va.is_some() {
+				break;
+			}
 		}
 	}
-	let ret_va = ret_va?;
-	let ret_phys = translate_3(cpu, ram, ret_va)?;
-	let mut ret_orig = [0u8; 3];
-	read_guest_virt(cpu, ram, ret_va, &mut ret_orig);
+	let (ret_va, ret_phys, ret_orig) = match ret_va {
+		Some(v) => {
+			let rp = translate_3(cpu, ram, v)?;
+			let mut orig = [0u8; 3];
+			read_guest_virt(cpu, ram, v, &mut orig);
+			(v, rp, orig)
+		}
+		None if !is_64 => (0u64, [0u64; 3], [0u8; 3]),
+		None => {
+			if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+				eprintln!("[display-resize] USER32 at {base:#x} (win9x={is_win9x}): no ret_va slack (change={change_display_va:#x}, hooks={})", hooks.len());
+			}
+			return None;
+		}
+	};
 
 	Some(User32Target {
 		is_64bit: is_64,
@@ -1477,14 +1684,36 @@ fn find_padding_near(cpu: &Cpu, ram: &Ram, fn_va: u64) -> Option<u64> {
 			}
 		}
 	}
-	// Fallback: scan the entire 4 KiB code page for 4+ consecutive 0xCC or 0x90 bytes.
+	// Fallback: scan the entire 4 KiB code page for 3+ consecutive 0xCC or 0x90 bytes.
+	find_padding_in_page(|a, buf| read_guest_virt(cpu, ram, a, buf), |a| translate_3(cpu, ram, a).is_some(), page_start)
+}
+
+/// Scans a single 4 KiB executable page for 4+ consecutive `0xCC`/`0x90` bytes, or a `RET` (`0xC3`)
+/// immediately followed by 3+ `0xCC`/`0x90` alignment padding bytes (common in NT 3.51 / NT 4.0).
+fn find_padding_in_page<R, T>(read_v: R, is_mapped3: T, page_start: u64) -> Option<u64>
+where
+	R: Fn(u64, &mut [u8]) -> bool,
+	T: Fn(u64) -> bool,
+{
 	let mut page = [0u8; 0x1000];
-	if read_guest_virt(cpu, ram, page_start, &mut page) {
-		for i in 0..=0x1000 - 4 {
-			let b = page[i];
-			if (b == 0xCC || b == 0x90) && page[i + 1] == b && page[i + 2] == b && page[i + 3] == b {
-				let cand = page_start + i as u64;
-				if translate_3(cpu, ram, cand).is_some() {
+	if !read_v(page_start, &mut page) {
+		return None;
+	}
+	for i in 0..=0x1000 - 4 {
+		let b = page[i];
+		if (b == 0xCC || b == 0x90) && page[i + 1] == b && page[i + 2] == b && page[i + 3] == b {
+			let cand = page_start + i as u64;
+			if is_mapped3(cand) {
+				return Some(cand);
+			}
+		}
+	}
+	for i in 0..=0x1000 - 4 {
+		if page[i] == 0xC3 {
+			let b = page[i + 1];
+			if (b == 0xCC || b == 0x90) && page[i + 2] == b && page[i + 3] == b {
+				let cand = page_start + (i + 1) as u64;
+				if is_mapped3(cand) {
 					return Some(cand);
 				}
 			}
@@ -1544,6 +1773,10 @@ fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> O
 	let mut derived_paging: Option<Paging> = None;
 	let mut derive_calls = 0usize;
 
+	let log_en = std::env::var_os("VIBEBOX_RESIZE_LOG").is_some();
+	if log_en {
+		eprintln!("[display-resize] discover_user32_phys: is_64={is_64} desktop_paging={} ram_mb={}", desktop_paging.is_some(), ram.len() / (1024 * 1024));
+	}
 	let mut pa = 0x10_0000usize;
 	while pa + 0x1000 <= ram.len() {
 		if let Some((image_base, is_win9x)) = pe_dll_image_base(&ram[pa..pa + 0x1000], is_64) {
@@ -1573,7 +1806,7 @@ fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> O
 						}
 					}
 				}
-				if !inspected_in_pg && derive_calls < 16 {
+				if !inspected_in_pg && derive_calls < 64 {
 					derive_calls += 1;
 					if let Some(pg) = guest_windows::derive_paging(ram, image_base as u32, pa) {
 						derived_paging = Some(pg);
@@ -1688,15 +1921,15 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 	let mut change_va = None;
 	let mut hooks = Vec::new();
 	for i in 0..num_names {
-		let nrva = r32(base + names_rva + i * 4)? as u64;
+		let Some(nrva) = r32(base + names_rva + i * 4).map(|v| v as u64) else { continue };
 		let Some(fname) = rcstr(base + nrva, 64) else { continue };
 		let is_change = fname == change_name;
 		let hook_match = hook_names.iter().copied().find(|&h| h == fname);
 		if !is_change && hook_match.is_none() {
 			continue;
 		}
-		let ord = r16(base + ords_rva + i * 2)? as u64;
-		let fn_rva = r32(base + funcs_rva + ord * 4)? as u64;
+		let Some(ord) = r16(base + ords_rva + i * 2).map(|v| v as u64) else { continue };
+		let Some(fn_rva) = r32(base + funcs_rva + ord * 4).map(|v| v as u64) else { continue };
 		let fn_va = base + fn_rva;
 		if is_change {
 			change_va = Some(fn_va);
@@ -1711,8 +1944,19 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 		}
 	}
 
-	let change_display_va = change_va?;
+	let change_display_va = match change_va {
+		Some(v) => v,
+		None => {
+			if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+				eprintln!("[display-resize] USER32(pg) at {base:#x} (win9x={is_win9x}): missing {change_name} (num_names={num_names})");
+			}
+			return None;
+		}
+	};
 	if hooks.is_empty() {
+		if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+			eprintln!("[display-resize] USER32(pg) at {base:#x} (win9x={is_win9x}): 0 mapped hooks (change={change_display_va:#x})");
+		}
 		return None;
 	}
 
@@ -1734,19 +1978,7 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 				}
 			}
 		}
-		let mut page = [0u8; 0x1000];
-		if read_v(page_start, &mut page) {
-			for i in 0..=0x1000 - 4 {
-				let b = page[i];
-				if (b == 0xCC || b == 0x90) && page[i + 1] == b && page[i + 2] == b && page[i + 3] == b {
-					let cand = page_start + i as u64;
-					if tr3(cand).is_some() {
-						return Some(cand);
-					}
-				}
-			}
-		}
-		None
+		find_padding_in_page(&read_v, |a| tr3(a).is_some(), page_start)
 	};
 
 	let mut ret_va = find_pad(change_display_va);
@@ -1762,12 +1994,12 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 		let sec_start = opt + opt_size;
 		for s in 0..num_sections.min(32) as u64 {
 			let sh = sec_start + s * 40;
-			let chars = r32(sh + 36)?;
+			let Some(chars) = r32(sh + 36) else { continue };
 			if chars & 0x2000_0000 == 0 {
 				continue;
 			}
-			let vsize = r32(sh + 8)? as u64;
-			let vaddr = r32(sh + 12)? as u64;
+			let Some(vsize) = r32(sh + 8).map(|v| v as u64) else { continue };
+			let Some(vaddr) = r32(sh + 12).map(|v| v as u64) else { continue };
 			let page_end = (vaddr + vsize + 0xFFF) & !0xFFF;
 			let slack_rva = (vaddr + vsize + 3) & !3;
 			if slack_rva + 3 <= page_end {
@@ -1777,12 +2009,28 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 					break;
 				}
 			}
+			let max_pages = ((vsize + 0xFFF) / 0x1000).min(96);
+			for p in 0..max_pages {
+				let page_va = base + ((vaddr + p * 0x1000) & !0xFFF);
+				if let Some(va) = find_padding_in_page(&read_v, |a| tr3(a).is_some(), page_va) {
+					ret_va = Some(va);
+					break;
+				}
+			}
+			if ret_va.is_some() {
+				break;
+			}
 		}
 	}
-	let ret_va = ret_va?;
-	let ret_phys = tr3(ret_va)?;
-	let mut ret_orig = [0u8; 3];
-	read_v(ret_va, &mut ret_orig);
+	let (ret_va, ret_phys, ret_orig) = match ret_va {
+		Some(v) => {
+			let rp = tr3(v)?;
+			let mut orig = [0u8; 3];
+			read_v(v, &mut orig);
+			(v, rp, orig)
+		}
+		None => (0u64, [0u64; 3], [0u8; 3]),
+	};
 
 	Some(User32Target {
 		is_64bit: false,
@@ -2682,6 +2930,38 @@ mod tests {
 		// Anchor remains 2560x1440
 		assert_eq!(read_phys_u32(&ram, vmi50_anchor + 0x08), Some(2560));
 		assert_eq!(read_phys_u32(&ram, vmi50_anchor + 0x0C), Some(1440));
+	}
+
+	#[test]
+	fn patch_nt4_vbemp_dynamic_slot_in_ram() {
+		let mut ram = Ram::zeroed(4 * 1024 * 1024);
+		let mn_base = 0x0021_0000u64;
+		let mode_nums: [u16; 12] = [
+			0x4101, 0x4103, 0x4105, 0x4111, 0x4112, 0x4114,
+			0x4115, 0x4117, 0x4118, 0x4140, 0x4141, 0x4142,
+		];
+		for (i, m) in mode_nums.iter().enumerate() {
+			assert!(ram.write_phys(mn_base + (i as u64) * 2, &m.to_le_bytes()));
+		}
+		let mi_base = 0x0022_0000u64;
+		for (idx, (w, h)) in [(640u16, 480u16), (800, 600), (1024, 768)].iter().enumerate() {
+			let pa = mi_base + (idx as u64) * 0xFF;
+			assert!(ram.write_phys(pa + 0x10, &(*w * 4).to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x12, &w.to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x14, &h.to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x18, &[1u8, 32u8]));
+			assert!(ram.write_phys(pa + 0x28, &crate::svga::LFB_BASE_DEFAULT.to_le_bytes()));
+		}
+
+		let cache = scan_guest_dynamic_modes(&ram, crate::svga::LFB_BASE_DEFAULT);
+		assert_eq!(cache.vbemp_nt4_pair, Some([(mi_base, mn_base + 18), (mi_base + 0xFF, mn_base + 20)]));
+
+		let patched = apply_dynamic_mode_patches(&mut ram, &cache, 1280, 696, 32 * 1024 * 1024);
+		assert_eq!(patched, 1);
+		assert_eq!(read_phys_u16(&ram, mn_base + 18), Some(VBE_LFB_DYNAMIC_32BPP));
+		assert_eq!(read_phys_u16(&ram, mi_base + 0x10), Some(1280 * 4));
+		assert_eq!(read_phys_u16(&ram, mi_base + 0x12), Some(1280));
+		assert_eq!(read_phys_u16(&ram, mi_base + 0x14), Some(696));
 	}
 
 	#[test]
