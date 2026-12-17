@@ -1553,6 +1553,10 @@ export class VibeDosMachine {
 		if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
 			return this.svga.getPreferredDisplaySize();
 		}
+		if (!this.cpu.isProtectedMode() && !this.svga.isEnabled() && this.vga.isTextMode()) {
+			const resized = this.vga.resizeTextMode(width, height);
+			return resized;
+		}
 		// Clamp to desktop-safe bounds and snap width to a multiple of 8 (scanline alignment)
 		// and height to a multiple of 2 so guest video drivers never reject the mode as invalid.
 		const alignedW = Math.max(640, Math.min(2560, Math.round(width / 8) * 8));

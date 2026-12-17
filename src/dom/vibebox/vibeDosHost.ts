@@ -3266,12 +3266,10 @@ class VibeDosHostApp {
 
 	private syncHostCursorState(): void {
 		const locked = this.isPointerLocked();
-		// Host DOM owns cursor rendering unless the guest requested raw relative capture
-		// under Pointer Lock (a game drawing its own crosshair).
-		// A text-mode DOS mouse cursor is an inverted character cell the BIOS paints: leave it
-		// to the guest, it moves in 8x8 cells anyway.
-		const textModeMouse = this.guestMouseActive && !this.guestSoftwareCursor && !this.guestHasHardwareCursor;
-		this.hostDomCursorActive = !(locked && this.guestRawCapture) && !textModeMouse;
+		// Host DOM owns cursor rendering across both graphical Windows and DOS text-mode INT 33h
+		// apps unless the guest requested raw relative capture under Pointer Lock (a game drawing
+		// its own crosshair).
+		this.hostDomCursorActive = !(locked && this.guestRawCapture);
 		this.updateCanvasCursor();
 	}
 

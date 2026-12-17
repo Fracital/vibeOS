@@ -97,6 +97,8 @@ export interface MouseState {
 	minY: number;
 	maxY: number;
 	cursorVisible: number;
+	mickeyX: number;
+	mickeyY: number;
 	userMask: number;
 	userSeg: number;
 	userOff: number;
@@ -441,6 +443,8 @@ export class PcBios {
 		minY: 0,
 		maxY: 199,
 		cursorVisible: -1,
+		mickeyX: 0,
+		mickeyY: 0,
 		userMask: 0,
 		userSeg: 0,
 		userOff: 0,
@@ -1264,12 +1268,19 @@ export class PcBios {
 
 	private syncMouseBoundsToVideoMode(): void {
 		const m = this.mouse;
-		const screenW = this.svga?.isEnabled() ? this.svga.getMode().width : this.vga.width;
-		const screenH = this.svga?.isEnabled() ? this.svga.getMode().height : this.vga.height;
 		m.minX = 0;
-		m.maxX = Math.max(639, screenW - 1);
 		m.minY = 0;
-		m.maxY = Math.max(199, screenH - 1);
+		if (!this.svga?.isEnabled() && this.vga.isTextMode()) {
+			m.maxX = Math.max(639, Math.max(1, this.vga.textCols || 80) * 8 - 1);
+			m.maxY = Math.max(199, Math.max(1, this.vga.textRows || 25) * 8 - 1);
+		} else {
+			const screenW = this.svga?.isEnabled() ? this.svga.getMode().width : this.vga.width;
+			const screenH = this.svga?.isEnabled() ? this.svga.getMode().height : this.vga.height;
+			m.maxX = Math.max(639, screenW - 1);
+			m.maxY = Math.max(199, screenH - 1);
+		}
+		m.x = Math.max(m.minX, Math.min(m.maxX, m.x));
+		m.y = Math.max(m.minY, Math.min(m.maxY, m.y));
 	}
 
 	setHostDomCursorActive(active: boolean): void {
@@ -1341,6 +1352,9 @@ export class PcBios {
 		const clampedX = Math.max(m.minX, Math.min(m.maxX, Math.round(x)));
 		const clampedY = Math.max(m.minY, Math.min(m.maxY, Math.round(y)));
 		const newButtons = buttons & 0x07;
+
+		m.mickeyX += clampedX - m.x;
+		m.mickeyY += clampedY - m.y;
 
 		let eventMask = 0;
 		if (clampedX !== m.x || clampedY !== m.y) eventMask |= 0x01;
@@ -3011,6 +3025,8 @@ export class PcBios {
 				this.syncMouseBoundsToVideoMode();
 				this.eraseCursor();
 				m.cursorVisible = -1;
+				m.mickeyX = 0;
+				m.mickeyY = 0;
 				m.userMask = 0;
 				m.userSeg = 0;
 				m.userOff = 0;
@@ -3064,6 +3080,12 @@ export class PcBios {
 				m.minY = Math.min(cpu.cx, cpu.dx);
 				m.maxY = Math.max(cpu.cx, cpu.dx);
 				m.y = Math.max(m.minY, Math.min(m.maxY, m.y));
+				return;
+			case 0x000B: // Read motion counters (signed 16-bit mickeys since last call)
+				cpu.cx = Math.max(-32768, Math.min(32767, m.mickeyX)) & 0xFFFF;
+				cpu.dx = Math.max(-32768, Math.min(32767, m.mickeyY)) & 0xFFFF;
+				m.mickeyX = 0;
+				m.mickeyY = 0;
 				return;
 			case 0x000C: // Install user event handler (CX=mask, ES:DX=handler)
 				m.userMask = cpu.cx;
@@ -3159,6 +3181,8 @@ export class PcBios {
 			m.minY = s.minY ?? 0;
 			m.maxY = s.maxY ?? 199;
 			m.cursorVisible = s.cursorVisible ?? 0;
+			m.mickeyX = s.mickeyX ?? 0;
+			m.mickeyY = s.mickeyY ?? 0;
 			m.userMask = s.userMask ?? 0;
 			m.userSeg = s.userSeg ?? 0;
 			m.userOff = s.userOff ?? 0;

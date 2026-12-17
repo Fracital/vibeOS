@@ -1088,13 +1088,13 @@ export class Win16GuestCursorState {
 			if (entries) {
 				const moveLen = entries.setCursor.seg === entries.moveCursor.seg ? 15 : 17;
 				if (
-					entries.setCursor.pa + 3 <= ram.length &&
+					entries.setCursor.pa + 6 <= ram.length &&
 					entries.moveCursor.pa + moveLen <= ram.length &&
 					entries.checkCursor.pa < ram.length
 				) {
 					this.displayPatch = {
 						...entries,
-						setOrig: ram.slice(entries.setCursor.pa, entries.setCursor.pa + 3),
+						setOrig: ram.slice(entries.setCursor.pa, entries.setCursor.pa + 6),
 						moveOrig: ram.slice(entries.moveCursor.pa, entries.moveCursor.pa + moveLen),
 						checkOrig: ram[entries.checkCursor.pa],
 						armX: 0,
@@ -1148,9 +1148,13 @@ export class Win16GuestCursorState {
 		} else if (patch.stage === DisplayPatchStage.ArmedHide) {
 			if (curX !== patch.armX || curY !== patch.armY) {
 				ram.set(patch.moveOrig, patch.moveCursor.pa);
-				ram[patch.setCursor.pa] = 0xca;
-				ram[patch.setCursor.pa + 1] = 0x04;
+				// SVGA256.DRV!SetCursor returns AX=1; returning AX=0 triggers recursive USER.EXE re-entry on Win 3.1 clicks.
+				ram[patch.setCursor.pa] = 0xb8;
+				ram[patch.setCursor.pa + 1] = 0x01;
 				ram[patch.setCursor.pa + 2] = 0x00;
+				ram[patch.setCursor.pa + 3] = 0xca;
+				ram[patch.setCursor.pa + 4] = 0x04;
+				ram[patch.setCursor.pa + 5] = 0x00;
 				ram[patch.moveCursor.pa] = 0xca;
 				ram[patch.moveCursor.pa + 1] = 0x04;
 				ram[patch.moveCursor.pa + 2] = 0x00;
@@ -1158,9 +1162,12 @@ export class Win16GuestCursorState {
 				patch.stage = DisplayPatchStage.Locked;
 			}
 		} else {
-			ram[patch.setCursor.pa] = 0xca;
-			ram[patch.setCursor.pa + 1] = 0x04;
+			ram[patch.setCursor.pa] = 0xb8;
+			ram[patch.setCursor.pa + 1] = 0x01;
 			ram[patch.setCursor.pa + 2] = 0x00;
+			ram[patch.setCursor.pa + 3] = 0xca;
+			ram[patch.setCursor.pa + 4] = 0x04;
+			ram[patch.setCursor.pa + 5] = 0x00;
 			ram[patch.moveCursor.pa] = 0xca;
 			ram[patch.moveCursor.pa + 1] = 0x04;
 			ram[patch.moveCursor.pa + 2] = 0x00;

@@ -562,6 +562,7 @@ export class VgaController implements VideoMemoryDevice {
 	height = 400;
 	textCols = 80;
 	textRows = 25;
+	private dynamicTextRows: number | null = null;
 
 	// 4 EGA/VGA 64KB video planes (used by planar modes 0Dh/0Eh/10h/12h)
 	readonly planes: [Uint8Array, Uint8Array, Uint8Array, Uint8Array] = [
@@ -751,9 +752,11 @@ export class VgaController implements VideoMemoryDevice {
 		const cols = this.textCols || 80;
 		const charHeight = this.getTextCharHeight();
 		const charWidth = this.getTextCharWidth(charHeight);
-		const rows = this.customFontLoaded
-			? Math.max(1, Math.min(60, Math.floor(400 / charHeight)))
-			: (charHeight <= 8 ? 50 : 25);
+		const rows = this.dynamicTextRows !== null
+			? Math.max(1, Math.min(60, this.dynamicTextRows))
+			: this.customFontLoaded
+				? Math.max(1, Math.min(60, Math.floor(400 / charHeight)))
+				: (charHeight <= 8 ? 50 : 25);
 		this.textRows = rows;
 		const nextW = cols * charWidth;
 		const nextH = rows * charHeight;
@@ -763,6 +766,76 @@ export class VgaController implements VideoMemoryDevice {
 			this.invalidateTextCache();
 		}
 		return { cols, rows, charWidth, charHeight };
+	}
+
+	resizeTextMode(targetW: number, targetH: number): { width: number; height: number } {
+		if (!this.isTextMode()) {
+			return { width: this.width, height: this.height };
+		}
+		const charHeight = Math.max(8, this.getTextCharHeight());
+		const charWidth = Math.max(8, this.getTextCharWidth(charHeight));
+		const oldCols = Math.max(1, this.textCols);
+		const oldRows = Math.max(1, this.textRows);
+		let newCols = Math.max(80, Math.min(160, Math.floor(targetW / charWidth)));
+		let newRows = Math.max(25, Math.min(60, Math.floor(targetH / charHeight)));
+		while (newCols * newRows * 2 > 0x8000 && newRows > 25) newRows--;
+		while (newCols * newRows * 2 > 0x8000 && newCols > 80) newCols--;
+
+		const ram = this.memory.ram;
+		if (newCols !== oldCols || newRows !== oldRows) {
+			const vramBase = (this.mode === 0x07 || ((this.gcRegs[6] >> 2) & 3) === 2) ? 0xB0000 : 0xB8000;
+			const oldBytes = Math.min(0x8000, oldCols * oldRows * 2);
+			const oldBuf = ram.slice(vramBase, vramBase + oldBytes);
+			const newCells = newCols * newRows;
+			for (let i = 0; i < newCells; i++) {
+				ram[vramBase + i * 2] = 0x20;
+				ram[vramBase + i * 2 + 1] = 0x07;
+			}
+			const copyRows = Math.min(oldRows, newRows);
+			const copyCols = Math.min(oldCols, newCols);
+			for (let r = 0; r < copyRows; r++) {
+				const srcOff = r * oldCols * 2;
+				const dstOff = vramBase + r * newCols * 2;
+				ram.set(oldBuf.subarray(srcOff, srcOff + copyCols * 2), dstOff);
+			}
+		}
+
+		this.textCols = newCols;
+		this.textRows = newRows;
+		this.dynamicTextRows = newRows;
+		this.width = newCols * charWidth;
+		this.height = newRows * charHeight;
+
+		ram[BDA_VIDEO_COLS] = newCols & 0xFF;
+		ram[BDA_VIDEO_COLS + 1] = (newCols >> 8) & 0xFF;
+		const pageSize = Math.min(0x8000, newCols * newRows * 2);
+		ram[BDA_VIDEO_PAGE_SIZE] = pageSize & 0xFF;
+		ram[BDA_VIDEO_PAGE_SIZE + 1] = (pageSize >> 8) & 0xFF;
+		ram[BDA_VIDEO_ROWS_MINUS1] = (newRows - 1) & 0xFF;
+		for (let p = 0; p < 8; p++) {
+			const off = BDA_CURSOR_POS + p * 2;
+			ram[off] = Math.min(newCols - 1, ram[off]);
+			ram[off + 1] = Math.min(newRows - 1, ram[off + 1]);
+		}
+		const page = ram[BDA_ACTIVE_PAGE] & 7;
+		const curCol = ram[BDA_CURSOR_POS + page * 2];
+		const curRow = ram[BDA_CURSOR_POS + page * 2 + 1];
+		this.lastBdaCursorCol = curCol;
+		this.lastBdaCursorRow = curRow;
+		const pos = (curRow * newCols + curCol) & 0xFFFF;
+		this.crtcRegs[0x0E] = (pos >> 8) & 0xFF;
+		this.crtcRegs[0x0F] = pos & 0xFF;
+		this.crtcRegs[0x01] = Math.min(255, newCols - 1);
+		this.crtcRegs[0x13] = Math.min(255, Math.floor(newCols / 2));
+
+		const needed = Math.max(1, this.width * this.height * 4);
+		if (this.rgbaBuffer.length !== needed) {
+			this.rgbaBuffer = new Uint8ClampedArray(needed);
+			this.rgba32 = new Uint32Array(this.rgbaBuffer.buffer);
+		}
+		this.invalidateTextCache();
+		this.dirty = true;
+		return { width: this.width, height: this.height };
 	}
 
 	getOverscanColor(): number {
@@ -786,6 +859,7 @@ export class VgaController implements VideoMemoryDevice {
 		const clearVram = (rawMode & 0x80) === 0;
 		const m = rawMode & 0x7F;
 		this.mode = m;
+		this.dynamicTextRows = null;
 		this.resetRegisters();
 
 		switch (m) {
@@ -1993,6 +2067,7 @@ export class VgaController implements VideoMemoryDevice {
 		this.height = state.height;
 		this.textCols = state.textCols;
 		this.textRows = state.textRows;
+		this.dynamicTextRows = this.isTextMode() && this.textRows > 25 && this.getTextCharHeight() > 8 ? this.textRows : null;
 		for (let i = 0; i < 4; i++) this.latch[i] = (state.latch[i] ?? 0) & 0xFF;
 		this.dac.set(state.dac.subarray(0, Math.min(this.dac.length, state.dac.length)));
 		this.dacWriteIndex = state.dacWriteIndex & 0xFF;
