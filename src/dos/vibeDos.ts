@@ -1553,7 +1553,7 @@ export class VibeDosMachine {
 		if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
 			return this.svga.getPreferredDisplaySize();
 		}
-		if (!this.cpu.isProtectedMode() && !this.svga.isEnabled() && this.vga.isTextMode()) {
+		if ((this.cpu.mmu.cr0 & 1) === 0 && !this.svga.isEnabled() && this.vga.isTextMode()) {
 			const resized = this.vga.resizeTextMode(width, height);
 			return resized;
 		}
