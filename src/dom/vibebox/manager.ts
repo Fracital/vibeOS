@@ -3338,7 +3338,11 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				table.appendChild(tbody);
 				tableCard.appendChild(table);
 
-				if (runningSessions.size === 0) {
+				const activeSessions = [...runningSessions.entries()].filter(([vmId]) => {
+					const st = vibeBoxStore.getState(vmId);
+					return st === 'running' || st === 'paused';
+				});
+				if (activeSessions.length === 0) {
 					const tr = document.createElement('tr');
 					const td = document.createElement('td');
 					td.colSpan = 7;
@@ -3347,7 +3351,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					tr.appendChild(td);
 					tbody.appendChild(tr);
 				} else {
-					for (const [vmId, session] of runningSessions) {
+					for (const [vmId, session] of activeSessions) {
 						const stats = session.getStats();
 						const vmName = cleanVmDisplayName(vibeBoxStore.getVm(vmId)?.name ?? session.config.name);
 						const tr = document.createElement('tr');
@@ -3407,10 +3411,16 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				}
 			};
 
+			const getActiveRunningSessions = () =>
+				[...runningSessions.entries()].filter(([vmId]) => {
+					const st = vibeBoxStore.getState(vmId);
+					return st === 'running' || st === 'paused';
+				});
+
 			const updateStatusBar = (): void => {
 				const msg = (text: string): void => statusBar.showMessage(text);
 				const totalVms = vibeBoxStore.getVms().length;
-				const runningCount = runningSessions.size;
+				const runningCount = getActiveRunningSessions().length;
 				const vm = selectedVm();
 				if (activeTool === 'network') {
 					msg(`Network Manager | ${vibeBoxStore.getNetworks().length} virtual networks`);

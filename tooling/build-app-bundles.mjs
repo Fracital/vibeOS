@@ -26,17 +26,19 @@
 //
 // Usage: node tooling/build-app-bundles.mjs [--traces=tooling/data/app-bundle-traces.json]
 //   [--out=public/app-bundles] [--keys=a,b] [--base] [--cache=~/.cache/vibeos-app-bundles]
-//   [--aot-dir=~/.cache/vibeos-aot-full|none]
+//   [--aot-dir=~/.cache/vibeos-aot-full|none] [--force]
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, brotliDecompressSync, constants as zc } from 'node:zlib';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const tStart = performance.now();
+const scriptPath = fileURLToPath(import.meta.url);
+const root = resolve(dirname(scriptPath), '..');
 const args = process.argv.slice(2);
 const argValue = (name, fallback) => {
 	const hit = args.find((a) => a.startsWith(`--${name}=`));
@@ -47,12 +49,70 @@ const outDir = resolve(root, argValue('out', 'public/app-bundles'));
 const cacheDir = resolve(argValue('cache', join(homedir(), '.cache/vibeos-app-bundles')).replace(/^~/, homedir()));
 const onlyKeys = argValue('keys', '') ? new Set(argValue('keys', '').split(',')) : null;
 const useBase = args.includes('--base');
+const force = args.includes('--force');
 const aotDirArg = argValue('aot-dir', join(homedir(), '.cache/vibeos-aot-full')).replace(/^~/, homedir());
 const aotDir = aotDirArg !== 'none' && existsSync(aotDirArg) ? aotDirArg : null;
 const MAX_BUNDLE_BYTES = 24 * 1024 * 1024;
 const AOT_BASE = 'https://pages.eli.gift/vibedos/catalogs/aot';
 const AOT_CACHE = 'vibeos-aot-wasm-v1';
 const ORIGIN = 'http://vibeos.invalid';
+
+function computeInputHash() {
+	const h = createHash('sha256');
+	h.update(JSON.stringify({ useBase, onlyKeys: onlyKeys ? [...onlyKeys].sort() : null, aotDir: aotDir ?? 'none' }));
+	const inputFiles = [
+		scriptPath,
+		tracesPath,
+		join(root, 'public/catalogs/aot-index.json.br'),
+		join(root, 'public/catalogs/apps-index.json.br'),
+		join(root, 'src/nt/prefixManager.ts'),
+		join(root, 'src/nt/windowsCatalog.ts'),
+		join(root, 'src/nt/appPackageManager.ts'),
+	];
+	for (const p of inputFiles) {
+		h.update('\0' + p + '\0');
+		if (existsSync(p)) h.update(readFileSync(p));
+		else h.update('MISSING');
+	}
+	return h.digest('hex');
+}
+
+const inputHash = computeInputHash();
+
+if (!force) {
+	const indexPath = join(outDir, 'index.json');
+	if (existsSync(indexPath)) {
+		try {
+			const existing = JSON.parse(readFileSync(indexPath, 'utf8'));
+			if (existing?.inputHash === inputHash && existing.bundles && typeof existing.bundles === 'object') {
+				const entries = Object.values(existing.bundles);
+				let allPresent = true;
+				let existingBytes = 0;
+				for (const entry of entries) {
+					if (!entry || typeof entry.url !== 'string' || typeof entry.bytes !== 'number') {
+						allPresent = false;
+						break;
+					}
+					const vabPath = join(outDir, basename(entry.url));
+					if (!existsSync(vabPath) || statSync(vabPath).size !== entry.bytes) {
+						allPresent = false;
+						break;
+					}
+					existingBytes += entry.bytes;
+				}
+				if (allPresent) {
+					console.log(
+						`app bundles: up to date (${entries.length} bundles, ${(existingBytes / 1048576).toFixed(1)} MiB in ${outDir}, ` +
+							`${(performance.now() - tStart).toFixed(0)} ms; pass --force to rebuild)`,
+					);
+					process.exit(0);
+				}
+			}
+		} catch {
+			// invalid or unreadable index: fall through and rebuild
+		}
+	}
+}
 
 registerHooks({
 	resolve(specifier, context, next) {
@@ -475,7 +535,7 @@ if (useBase) {
 	}
 }
 
-const index = { schemaVersion: 1, generatedAt: new Date().toISOString(), bundles: {} };
+const index = { schemaVersion: 1, generatedAt: new Date().toISOString(), inputHash, bundles: {} };
 let totalBytes = 0;
 for (const [rel, base] of bases) {
 	const info = writeBundle(`base-${rel}`, [...base.values()]);

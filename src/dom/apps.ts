@@ -3909,11 +3909,12 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 	];
 	// the full build's menu is the native panel's. HTML launchers stay
 	// registered (the failure shell shows them again) but are not menu items,
-	// except the ones no native program replaces: vibeBrowser, Vesktop,
-	// Visual Studio Code, Emulator, and built-in Games.
+	// except the ones no native program replaces: vibeBrowser, Microsoft Edge (Legacy),
+	// Vesktop, Visual Studio Code, Emulator, and built-in Games.
 	const menuApps = new Set([
 		'welcome',
 		'browser',
+		'msedge',
 		'vesktop',
 		'vscode',
 		'claude',

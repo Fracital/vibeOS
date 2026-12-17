@@ -736,14 +736,16 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 					settingsOpen = false;
 					settingsEl.hidden = true;
 				}
-				if (except !== 'hub' && !hubPinned) {
+				if (except !== 'hub' && (!hubPinned || except === 'settings')) {
 					hubOpen = false;
 					hubEl.hidden = true;
 				}
+				hubBtn.classList.toggle('is-active', hubOpen);
 				if (except !== 'aside') {
 					asideDrawerOpen = false;
 					asideDrawerEl.hidden = true;
 				}
+				showAsideBtn.classList.toggle('is-active', asideDrawerOpen);
 				autocompleteEl.hidden = true;
 			}
 
@@ -814,6 +816,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 				lockBtn.title = secure ? 'Connection is secure (HTTPS via Stomp)' : 'Site information';
 
 				readingBtn.classList.toggle('is-active', Boolean(tab?.readingView));
+				hubBtn.classList.toggle('is-active', hubOpen);
 				const isFav = Boolean(tab && st.favorites.some((f) => f.url === tab.url));
 				favStarBtn.innerHTML = isFav ? ICON_SVG.starFilled : ICON_SVG.star;
 
@@ -1168,6 +1171,10 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 			}
 
 			async function renderPdfView(tab: EdgeTab, url: string): Promise<void> {
+				hubOpen = false;
+				hubEl.hidden = true;
+				hubBtn.classList.remove('is-active');
+				closeTransientPopups();
 				detachStompFrame(tab);
 				tab.iframe = null;
 				tab.isPdf = true;

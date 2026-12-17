@@ -284,6 +284,7 @@ const vibeosAppMimeTypes: Readonly<Record<string, readonly string[]>> = {
 	opencode: ideMimeTypes,
 	claude: ideMimeTypes,
 	browser: browserMimeTypes,
+	msedge: browserMimeTypes,
 	'text-editor': [
 		'text/plain',
 		'application/x-zerosize',
@@ -306,6 +307,7 @@ const vibeosAppAccepts: Readonly<Record<string, 'files' | 'urls'>> = {
 	'text-editor': 'files',
 	markdown: 'files',
 	browser: 'urls',
+	msedge: 'urls',
 };
 
 // the .desktop text of a vibeOS application
@@ -1003,8 +1005,12 @@ const nativeMirrorText = (file: ApplicationFile): string => {
 		const fallback = entry.categories.includes('Game') ? 'applications-games' : 'applications-internet';
 		return text.replace(/^Icon=.*$/m, 'Icon=' + fallback);
 	}
-	if (/^https?:\/\//i.test(entry.icon)) {
-		const fallback = entry.categories.includes('Game') ? 'applications-games' : 'text-html';
+	if (/^(?:https?:|data:)/i.test(entry.icon)) {
+		const fallback = entry.categories.includes('Game')
+			? 'applications-games'
+			: entry.categories.includes('WebBrowser')
+				? 'internet-web-browser'
+				: 'text-html';
 		return text.replace(/^Icon=.*$/m, 'Icon=' + fallback);
 	}
 	const path = xfceIcons[entry.icon];

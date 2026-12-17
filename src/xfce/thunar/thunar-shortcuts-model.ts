@@ -204,11 +204,14 @@ export class ThunarShortcutsModel {
 					?' (Paused)'
 					:vmState==='running'||isLiveVm
 						?' (Running)'
-						:vmState==='saved'
-							?' (Saved)'
-							:'')
+						:'')
 				:'';
-			const displayLabel=mount.label+stateTag;
+			const baseLabel=mount.scheme==='vm'
+				?mount.label
+					.replace(/^Windows\s+/,'Win ')
+					.replace(/\s+(?:Floppy Disk|Local Disk|Hard Disk|CD Drive|CD-ROM)\s+(\([A-Z]:\))$/,' $1')
+				:mount.label;
+			const displayLabel=baseLabel+stateTag;
 			allRows.push({group:'devices-mounts',name:displayLabel,visible:!hidden.has(hiddenKey),uri:hiddenKey});
 			if(hidden.has(hiddenKey))continue;
 			const chosenIcon=mount.mounted?(mount.iconUrl||''):(mount.dimmedIconUrl||mount.iconUrl||'');

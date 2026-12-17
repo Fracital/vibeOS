@@ -2173,7 +2173,11 @@ export function registerRunningVmDisk(
 	const gvfsBackend: GVfsBackend = {
 		scheme: 'vm',
 		id: volume.key,
-		label: volume.primary ? cleanName : `${cleanName} ${volume.label}`,
+		label: volume.primary
+			? cleanName
+			: volume.letter
+				? `${cleanName} (${volume.letter})`
+				: `${cleanName} (${volume.label})`,
 		iconName: 'computer',
 		iconUrl: iconUri,
 		dimmedIconUrl: dimmedIconUri,
