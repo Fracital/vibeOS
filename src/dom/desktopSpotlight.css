@@ -1,4 +1,22 @@
 .vo-spotlight {
+	--vo-spot-bg: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #232323));
+	--vo-spot-surface: var(--vgtk-color-theme_base_color, var(--gtk-base, #2c2c2c));
+	--vo-spot-fg: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #f0f2f5));
+	--vo-spot-fg-strong: #ffffff;
+	--vo-spot-muted: rgb(255 255 255 / 56%);
+	--vo-spot-body: rgb(255 255 255 / 68%);
+	--vo-spot-border: var(--vgtk-color-borders, var(--gtk-borders, rgb(255 255 255 / 8%)));
+	--vo-spot-surface-border: var(--vgtk-color-borders, var(--gtk-borders, rgb(255 255 255 / 10%)));
+	--vo-spot-btn-subtle-bg: rgb(255 255 255 / 6%);
+	--vo-spot-btn-strong-bg: rgb(255 255 255 / 9%);
+	--vo-spot-btn-hover-bg: rgb(255 255 255 / 15%);
+	--vo-spot-close-hover-bg: rgb(255 255 255 / 10%);
+	--vo-spot-focus-ring: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	--vo-spot-heart: #fb7185;
+	--vo-spot-gift: #fbbf24;
+	--vo-spot-shadow:
+		0 8px 32px rgb(0 0 0 / 50%),
+		inset 0 0 0 1px var(--vo-spot-border);
 	position: absolute;
 	right: calc(var(--vo-workarea-right, 0px) + 16px);
 	bottom: calc(var(--vo-workarea-bottom, 0px) + 16px);
@@ -10,17 +28,42 @@
 	width: 320px;
 	max-width: calc(100% - var(--vo-workarea-left, 0px) - var(--vo-workarea-right, 0px) - 32px);
 	border-radius: 16px;
-	background: #232323;
-	color: #ffffffdb;
-	box-shadow:
-		0 8px 32px #00000080,
-		inset 0 0 0 1px #ffffff10;
+	background: var(--vo-spot-bg);
+	color: var(--vo-spot-fg);
+	box-shadow: var(--vo-spot-shadow);
 	overflow: hidden;
 	/* keep opacity at 1 from mount: opacity 0 causes Chromium IntersectionObserver v2
-	   to mark the inner iframe not visible and suppress GPT/RevIQ bids. */
+	   to mark the inner slot not visible and suppress GPT/RevIQ bids. */
 	opacity: 1;
 	pointer-events: auto;
-	font-family: Inter, 'Open Sans', system-ui, -apple-system, sans-serif;
+	color-scheme: dark;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+}
+
+html[data-gtk-palette='light'] .vo-spotlight {
+	--vo-spot-bg: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #f5f6f8));
+	--vo-spot-surface: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+	--vo-spot-fg: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #1f2328));
+	--vo-spot-fg-strong: var(--vgtk-color-theme_text_color, var(--gtk-text, #111418));
+	--vo-spot-muted: color-mix(in srgb, var(--vo-spot-fg) 62%, transparent);
+	--vo-spot-body: color-mix(in srgb, var(--vo-spot-fg) 76%, transparent);
+	--vo-spot-border: var(--vgtk-color-borders, var(--gtk-borders, rgb(0 0 0 / 12%)));
+	--vo-spot-surface-border: var(--vgtk-color-borders, var(--gtk-borders, rgb(0 0 0 / 10%)));
+	--vo-spot-btn-subtle-bg: color-mix(in srgb, var(--vo-spot-fg) 6%, transparent);
+	--vo-spot-btn-strong-bg: color-mix(in srgb, var(--vo-spot-fg) 8%, transparent);
+	--vo-spot-btn-hover-bg: color-mix(in srgb, var(--vo-spot-fg) 14%, transparent);
+	--vo-spot-close-hover-bg: color-mix(in srgb, var(--vo-spot-fg) 9%, transparent);
+	--vo-spot-heart: #e11d48;
+	--vo-spot-gift: #d97706;
+	--vo-spot-shadow:
+		0 8px 28px rgb(0 0 0 / 18%),
+		inset 0 0 0 1px var(--vo-spot-border);
+	color-scheme: light;
+}
+
+.vo-spotlight[hidden],
+.vo-spotlight [hidden] {
+	display: none;
 }
 
 .vo-spotlight.vo-spotlight-visible {
@@ -28,44 +71,106 @@
 	pointer-events: auto;
 }
 
-.vo-spotlight-close {
+.vo-spotlight-header {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px 10px 6px;
+	background: var(--vo-spot-bg);
+}
+
+.vo-spotlight-controls {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	width: 100%;
+}
+
+.vo-spotlight-btn {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
 	gap: 5px;
-	margin: 6px auto 4px;
-	padding: 3px 10px;
+	flex: 1 1 0;
 	min-width: 0;
 	min-height: 0;
+	padding: 5px 8px;
 	border: 0;
 	border-radius: 8px;
 	box-sizing: border-box;
 	appearance: none;
 	-webkit-appearance: none;
-	background: transparent;
-	color: rgb(255 255 255 / 52%);
+	font-family: inherit;
 	font-size: 11px;
 	font-weight: 500;
 	line-height: 1.2;
+	white-space: nowrap;
+	user-select: none;
+	-webkit-user-select: none;
 	cursor: pointer;
 	transition:
 		color 150ms ease,
-		background-color 150ms ease;
+		background-color 150ms ease,
+		box-shadow 150ms ease;
 }
 
-.vo-spotlight-close:hover,
-.vo-spotlight-close:focus-visible {
-	color: rgb(255 255 255 / 86%);
-	background: rgb(255 255 255 / 8%);
-	outline: none;
-}
-
-.vo-spotlight-close svg {
+.vo-spotlight-btn svg {
 	width: 14px;
 	height: 14px;
 	flex-shrink: 0;
 	display: block;
+	shape-rendering: geometricPrecision;
 	pointer-events: none;
+}
+
+.vo-spotlight-btn:focus-visible {
+	outline: none;
+	box-shadow: inset 0 0 0 1.5px var(--vo-spot-focus-ring);
+}
+
+.vo-spotlight-close {
+	background: transparent;
+	color: var(--vo-spot-muted);
+}
+
+.vo-spotlight-close:hover,
+.vo-spotlight-close:focus-visible {
+	color: var(--vo-spot-fg-strong);
+	background: var(--vo-spot-close-hover-bg);
+}
+
+.vo-spotlight-support {
+	background: var(--vo-spot-btn-subtle-bg);
+	color: var(--vo-spot-fg);
+	font-weight: 600;
+}
+
+.vo-spotlight-support svg {
+	color: var(--vo-spot-heart);
+}
+
+.vo-spotlight-support:hover,
+.vo-spotlight-support:focus-visible {
+	color: var(--vo-spot-fg-strong);
+	background: var(--vo-spot-btn-hover-bg);
+}
+
+.vo-spotlight-reward {
+	flex: none;
+	width: 100%;
+	background: var(--vo-spot-btn-strong-bg);
+	color: var(--vo-spot-fg);
+	font-weight: 600;
+}
+
+.vo-spotlight-reward svg {
+	color: var(--vo-spot-gift);
+}
+
+.vo-spotlight-reward:hover,
+.vo-spotlight-reward:focus-visible {
+	color: var(--vo-spot-fg-strong);
+	background: var(--vo-spot-btn-hover-bg);
 }
 
 .vo-spotlight-stage {
@@ -76,15 +181,122 @@
 	justify-content: center;
 }
 
-.vo-spotlight-frame {
+.vo-spotlight-frame,
+.vo-spotlight-shadow-host {
 	width: 300px;
+	max-width: 100%;
 	height: 250px;
 	border: 0;
 	border-radius: 10px;
 	display: block;
 	background: transparent;
-	color-scheme: dark;
+	color-scheme: inherit;
 	overflow: hidden;
+}
+
+.vo-spotlight-fallback {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	width: 100%;
+	max-width: 300px;
+	box-sizing: border-box;
+	border-radius: 12px;
+	padding: 12px;
+	background: var(--vo-spot-surface);
+	border: 1px solid var(--vo-spot-surface-border);
+	text-align: left;
+}
+
+.vo-spotlight-fallback-badge {
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--vo-spot-muted);
+}
+
+.vo-spotlight-fallback-title {
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 1.35;
+	color: var(--vo-spot-fg-strong);
+}
+
+.vo-spotlight-fallback-body {
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--vo-spot-body);
+}
+
+.vo-spotlight-fallback-cta {
+	margin-top: 2px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	padding: 7px 12px;
+	border: 0;
+	border-radius: 8px;
+	box-sizing: border-box;
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	color: #ffffff;
+	user-select: none;
+	-webkit-user-select: none;
+	cursor: pointer;
+	transition:
+		filter 150ms ease,
+		transform 150ms ease,
+		box-shadow 150ms ease;
+}
+
+.vo-spotlight-fallback-cta:hover,
+.vo-spotlight-fallback-cta:focus-visible {
+	filter: brightness(1.08);
+	outline: none;
+}
+
+.vo-spotlight-fallback-cta:focus-visible {
+	box-shadow:
+		0 0 0 2px var(--vo-spot-surface),
+		0 0 0 3.5px var(--vo-spot-focus-ring);
+}
+
+.vo-spotlight-fallback-cta:active {
+	transform: scale(0.98);
+}
+
+.vo-rewarded-overlay {
+	position: fixed;
+	inset: 0;
+	width: 100vw;
+	height: 100vh;
+	z-index: -1;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 200ms ease;
+}
+
+.vo-rewarded-overlay:not(.vo-rewarded-active) .vo-rewarded-frame {
+	pointer-events: none;
+}
+
+.vo-rewarded-overlay.vo-rewarded-active {
+	z-index: 20000;
+	opacity: 1;
+	pointer-events: auto;
+	background: rgb(0 0 0 / 75%);
+}
+
+.vo-rewarded-frame {
+	width: 100%;
+	height: 100%;
+	border: 0;
+	display: block;
+	background: transparent;
+	color-scheme: dark;
 }
 
 @media (max-width: 520px), (max-height: 400px) {

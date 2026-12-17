@@ -10,6 +10,13 @@
 			"why": "stops the driver search through Windows Update for devices without an inbox driver (RTL8029 on 8.1, 10 and 11, the VMMDev on 8.1 and 10); 0 is the never-search setting of Device Installation Settings"
 		},
 		{
+			"op": "reg-delete-value",
+			"hive": "SOFTWARE",
+			"key": "Microsoft\\Windows\\CurrentVersion\\Run",
+			"value": "SecurityHealth",
+			"why": "drops SecurityHealthSystray.exe at logon so disabling Defender raises no tray icon or startup process"
+		},
+		{
 			"op": "service-start",
 			"service": "UsoSvc",
 			"start": 4,
@@ -23,9 +30,33 @@
 		},
 		{
 			"op": "service-start",
+			"service": "wuauserv",
+			"start": 4,
+			"why": "Windows Update cannot reach Microsoft from the guest"
+		},
+		{
+			"op": "service-start",
 			"service": "BITS",
 			"start": 4,
 			"why": "Background Intelligent Transfer only serves Windows Update and Store downloads, which cannot reach Microsoft from the guest"
+		},
+		{
+			"op": "service-start",
+			"service": "DoSvc",
+			"start": 4,
+			"why": "Delivery Optimization peers Windows Update and Store downloads, which have no route out of the guest"
+		},
+		{
+			"op": "service-start",
+			"service": "TrustedInstaller",
+			"start": 4,
+			"why": "Windows Modules Installer spawns TiWorker.exe servicing scans after logon"
+		},
+		{
+			"op": "service-start",
+			"service": "sppsvc",
+			"start": 4,
+			"why": "Software Protection Platform runs sppsvc.exe license store evaluation after logon in an unactivated guest"
 		},
 		{
 			"op": "service-start",
@@ -41,6 +72,12 @@
 		},
 		{
 			"op": "service-start",
+			"service": "WdiSystemHost",
+			"start": 4,
+			"why": "Diagnostic System Host, started by DPS"
+		},
+		{
+			"op": "service-start",
 			"service": "WerSvc",
 			"start": 4,
 			"why": "Error Reporting queues and shows crash dialogs; nothing can be sent from the guest"
@@ -53,6 +90,18 @@
 		},
 		{
 			"op": "service-start",
+			"service": "CDPUserSvc",
+			"start": 4,
+			"why": "Connected Devices Platform per-user service spawns UnistackSvcGroup at logon and retries against disabled CDPSvc"
+		},
+		{
+			"op": "service-start",
+			"service": "OneSyncSvc",
+			"start": 4,
+			"why": "Sync Host spawns UnistackSvcGroup for cloud Mail, Calendar and Contacts on a local account"
+		},
+		{
+			"op": "service-start",
 			"service": "lfsvc",
 			"start": 4,
 			"why": "Geolocation has no sensors to read"
@@ -62,6 +111,78 @@
 			"service": "defragsvc",
 			"start": 4,
 			"why": "Optimize Drives would rewrite the disk overlay"
+		},
+		{
+			"op": "service-start",
+			"service": "WinDefend",
+			"start": 4,
+			"why": "Windows Defender MsMpEng.exe consumes most guest CPU at logon and stalls shell initialization"
+		},
+		{
+			"op": "service-start",
+			"service": "WdNisSvc",
+			"start": 4,
+			"why": "Windows Defender Network Inspection Service is unused in the isolated guest"
+		},
+		{
+			"op": "service-start",
+			"service": "Sense",
+			"start": 4,
+			"why": "Windows Defender Advanced Threat Protection has no cloud endpoint in the guest"
+		},
+		{
+			"op": "service-start",
+			"service": "SgrmBroker",
+			"start": 4,
+			"why": "System Guard Runtime Monitor Broker only serves Windows Defender attestation"
+		},
+		{
+			"op": "service-start",
+			"service": "SecurityHealthService",
+			"start": 4,
+			"why": "Windows Security Health Service is unused once Windows Defender is off"
+		},
+		{
+			"op": "service-start",
+			"service": "wscsvc",
+			"start": 4,
+			"why": "Windows Security Center raises threat-protection warning toasts after logon when WinDefend is off"
+		},
+		{
+			"op": "service-start",
+			"service": "WSearch",
+			"start": 4,
+			"why": "Windows Search indexer burns CPU and dirties disk sectors after logon"
+		},
+		{
+			"op": "service-start",
+			"service": "SysMain",
+			"start": 4,
+			"why": "Superfetch preloads unused binaries into RAM and competes with the shell"
+		},
+		{
+			"op": "service-start",
+			"service": "DiagTrack",
+			"start": 4,
+			"why": "Connected User Experiences and Telemetry has no upload target in the guest"
+		},
+		{
+			"op": "service-start",
+			"service": "dmwappushservice",
+			"start": 4,
+			"why": "WAP push telemetry companion of DiagTrack"
+		},
+		{
+			"op": "service-start",
+			"service": "edgeupdate",
+			"start": 4,
+			"why": "Microsoft Edge Update service burns CPU polling unreachable update servers"
+		},
+		{
+			"op": "service-start",
+			"service": "edgeupdatem",
+			"start": 4,
+			"why": "Microsoft Edge Update manual service is unused in the guest"
 		}
 	]
 }
