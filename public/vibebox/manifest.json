@@ -1,0 +1,22 @@
+{
+	"name": "vibebox",
+	"version": "0.1.0",
+	"installer": "/vibebox/install.sh",
+	"aliases": [
+		"/vibebox.sh",
+		"/install.sh"
+	],
+	"installerSha256": "2fa49371ce59488d387e420380067ea5dc013f154dd13521905e7c65feeb655c",
+	"targets": {
+		"linux-x86_64": {
+			"archive": "vibebox.tar.xz",
+			"archiveBytes": 19832712,
+			"archiveSha256": "a9134f986984d26d340ccf3839615f51e383c3bcf7b6c24608b7fbd2a71c8cb8",
+			"binaryBytes": 78675336,
+			"binarySha256": "d3cd924e92ca8932aa822c52959c0fac42b95cc3162c3dfa088deab2a61e3737",
+			"sourceSha256": "13dbc42fb4ba38d04697d2566713e253f7c3423250eb984d1be4773e4fb4499a",
+			"chunked": false,
+			"parts": []
+		}
+	}
+}
