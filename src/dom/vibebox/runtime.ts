@@ -4915,6 +4915,23 @@ export function launchVmRuntime(
 			const onWindowKeyDown = (event: KeyboardEvent): void => {
 				if (closed) return;
 				const activeNow = isRuntimeActive();
+				if (
+					bsodErrorActive &&
+					activeNow &&
+					!childDialogs.hasOpen() &&
+					!miniMenubar?.isOpen() &&
+					event.key !== 'Shift' &&
+					event.key !== 'Control' &&
+					event.key !== 'Alt' &&
+					event.key !== 'Meta'
+				) {
+					event.preventDefault();
+					event.stopPropagation();
+					bsodErrorActive = false;
+					showStatus('Restarting virtual machine...');
+					void startSession(false);
+					return;
+				}
 
 				// Track Host Key pressed state for status bar LED and Host+<key> shortcuts
 				if (isConfiguredHostKey(event.code)) {
@@ -5281,8 +5298,10 @@ export function launchVmRuntime(
 				syncLeds();
 			}, 1000);
 
+			let bsodErrorActive = false;
 			const showWindowsBootBugcheck = (errorText: string): boolean => {
 				if (!osBootSplash) return false;
+				bsodErrorActive = true;
 				hideRestoreOverlay();
 				stopOsSplashRevealTimer();
 				syncBootTelemetry(false);
@@ -5295,6 +5314,7 @@ export function launchVmRuntime(
 
 			// Session lifecycle
 			const startSession = async (cold = false): Promise<void> => {
+				bsodErrorActive = false;
 				const isNativeWin = session instanceof VibeNativeWinSession;
 				const isRestoringSaved =
 					!isNativeWin &&

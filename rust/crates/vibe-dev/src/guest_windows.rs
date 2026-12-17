@@ -1308,12 +1308,10 @@ pub fn enumerate(ram: &[u8], root: &Root, opts: Options) -> Option<Vec<WindowInf
 	ok.then_some(out)
 }
 
-/// Sets the cursor show count of every input queue that owns a top-level window to -1, so
-/// win32k stops drawing the guest cursor. Returns the queues written, or None where the era
-/// has no verified queue offset (9x, 3.x).
-pub fn hide_cursor(ram: &mut [u8], root: &Root) -> Option<usize> {
+/// Returns the kernel virtual addresses of every input queue (`THREADINFO.pq`) that owns a
+/// top-level window on the desktop, or `None` for non-NT eras.
+pub fn find_queue_vas(ram: &[u8], root: &Root) -> Option<Vec<u32>> {
 	let l = nt_layout(root.era)?;
-	let qoff = l.q_cursor_level?;
 	let p = root.paging;
 	let mut queues = HashSet::new();
 	let mut threads = HashSet::new();
@@ -1346,18 +1344,42 @@ pub fn hide_cursor(ram: &mut [u8], root: &Root) -> Option<usize> {
 		}
 		va = r32(ram, phys + l.next);
 	}
-	let mut written = 0;
+	Some(queues.into_iter().collect())
+}
+
+/// Returns the physical addresses of every input queue `iCursorLevel` field that owns a
+/// top-level window on the desktop, or `None` where the era has no verified queue offset
+/// (9x, 3.x).
+pub fn find_cursor_level_addrs(ram: &[u8], root: &Root) -> Option<Vec<usize>> {
+	let l = nt_layout(root.era)?;
+	let qoff = l.q_cursor_level?;
+	let p = root.paging;
+	let queues = find_queue_vas(ram, root)?;
+	let mut addrs = Vec::with_capacity(queues.len());
 	for pq in queues {
 		let Some(at) = translate(ram, p, pq.wrapping_add(qoff as u32)) else {
 			continue;
 		};
-		if at & 0xfff > 0xffc {
+		if at & 0xfff > 0xffc || at + 4 > ram.len() {
 			continue;
 		}
 		let level = r32(ram, at) as i32;
 		if !(-64..=64).contains(&level) {
 			continue;
 		}
+		addrs.push(at);
+	}
+	Some(addrs)
+}
+
+/// Sets the cursor show count of every input queue that owns a top-level window to -1, so
+/// win32k stops drawing the guest cursor. Returns the queues written, or None where the era
+/// has no verified queue offset (9x, 3.x).
+pub fn hide_cursor(ram: &mut [u8], root: &Root) -> Option<usize> {
+	let addrs = find_cursor_level_addrs(ram, root)?;
+	let mut written = 0;
+	for at in addrs {
+		let level = r32(ram, at) as i32;
 		if level >= 0 {
 			ram[at..at + 4].copy_from_slice(&(-1i32).to_le_bytes());
 		}

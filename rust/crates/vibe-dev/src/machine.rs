@@ -53,6 +53,7 @@ use vibe_io::hid::{VmMouse, VmportRegs};
 use crate::vga::Vga;
 use crate::hle64::{GuestPhysMem64, Hle64Bridge, Hle64Telemetry};
 use crate::display_resize::{CB_DISPLAY_RESIZE, CB_DISPLAY_RESIZE_RET, DisplayResizer};
+use crate::win30_display_resize::{CB_WIN30_RESIZE, CB_WIN30_RESIZE_RET, Win30DisplayResizer};
 use crate::live_rust_replace::{CB_RUST_REPLACE, LiveRustReplacer, RustReplaceTelemetry};
 use crate::ud_intercept::{UdInterceptTelemetry, UdInterceptor, UdRecord};
 use crate::virtio_balloon::{BalloonController, ReclaimStats};
@@ -1385,6 +1386,8 @@ pub struct Board {
 	pub hle64: Hle64Bridge,
 	/// Live guest display resizer (`FE 38 C1`/`C2`, see display_resize.rs)
 	pub display_resize: DisplayResizer,
+	/// Live guest display resizer for real-mode planar VGA Windows (`FE 38 C3`/`C4`, see win30_display_resize.rs)
+	pub win30_display_resize: Win30DisplayResizer,
 	/// 32-bit Windows PE32 live Rust export replacer (`FE 38 C3`, see live_rust_replace.rs)
 	pub rust_replace: LiveRustReplacer,
 }
@@ -1505,6 +1508,9 @@ impl Bus for Board {
 		}
 		if id == CB_DISPLAY_RESIZE || id == CB_DISPLAY_RESIZE_RET {
 			return self.display_resize.callback(cpu, &mut self.hw, id);
+		}
+		if id == CB_WIN30_RESIZE || id == CB_WIN30_RESIZE_RET {
+			return self.win30_display_resize.callback(cpu, &mut self.hw, id);
 		}
 		if id == CB_GUEST_HLE && self.win32k.enabled {
 			return self.win32k.callback(cpu, &mut self.hw);
@@ -2466,6 +2472,7 @@ impl Machine {
 		fresh.executor = self.executor.take();
 		fresh.mouse_engine.router.host_dom_cursor_active = self.mouse_engine.router.host_dom_cursor_active;
 		fresh.board.hw.svga.set_host_dom_cursor_active(fresh.mouse_engine.router.host_dom_cursor_active);
+		fresh.board.bios.host_dom_cursor_active = fresh.mouse_engine.router.host_dom_cursor_active;
 		*self = fresh;
 		Ok(())
 	}
@@ -2654,6 +2661,7 @@ impl Machine {
 				win32k: Win32kHle::default(),
 				hle64: Hle64Bridge::new(),
 				display_resize: DisplayResizer::default(),
+				win30_display_resize: Win30DisplayResizer::default(),
 				rust_replace: LiveRustReplacer::new(),
 			},
 			ud_intercept: UdInterceptor::new(),
@@ -3192,7 +3200,7 @@ impl Machine {
 			cpu,
 			ap_cpus,
 			ap_wait_for_sipi,
-			board: Board { hw, bios, win32k: Win32kHle::default(), hle64, display_resize: DisplayResizer::default(), rust_replace },
+			board: Board { hw, bios, win32k: Win32kHle::default(), hle64, display_resize: DisplayResizer::default(), win30_display_resize: Win30DisplayResizer::default(), rust_replace },
 			ud_intercept: UdInterceptor::new(),
 			idle_halt_resume: false,
 			unimplemented: Vec::new(),
@@ -3786,6 +3794,9 @@ impl Machine {
 		if self.board.display_resize.is_active() {
 			self.board.display_resize.poll(&self.cpu, &mut self.board.hw, total_done);
 		}
+		if self.board.win30_display_resize.is_active() {
+			self.board.win30_display_resize.poll(&self.cpu, &mut self.board.hw, total_done);
+		}
 		if self.board.rust_replace.enabled {
 			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, total_done);
 		}
@@ -3827,6 +3838,9 @@ impl Machine {
 		}
 		if self.board.display_resize.is_active() {
 			self.board.display_resize.poll(&self.cpu, &mut self.board.hw, done);
+		}
+		if self.board.win30_display_resize.is_active() {
+			self.board.win30_display_resize.poll(&self.cpu, &mut self.board.hw, done);
 		}
 		if self.board.rust_replace.enabled {
 			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, done);
@@ -4176,6 +4190,11 @@ impl Machine {
 		let aligned_w = ((width + 4) / 8 * 8).clamp(640, 2560);
 		let aligned_h = ((height + 1) / 2 * 2).clamp(480, 1600);
 		let hw = &mut self.board.hw;
+		if !self.cpu.sys.protected() && !hw.svga.is_enabled() && hw.vga.is_text_mode() {
+			let (tw, th) = hw.vga.resize_text_mode(&mut hw.ram, width, height);
+			self.board.bios.sync_mouse_bounds_to_video_mode(&hw.vga, &hw.svga);
+			return (tw, th);
+		}
 		let (w, h) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
 		hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
 		let bpp = if hw.svga.is_enabled() && hw.svga.bpp >= 16 { hw.svga.bpp } else { 32 };
@@ -4193,6 +4212,10 @@ impl Machine {
 				if self.board.display_resize.request_win31(&self.cpu, hw, w31, h31) {
 					return (w31, h31);
 				}
+			}
+		} else if !self.cpu.sys.protected() && !hw.svga.is_enabled() && hw.vga.is_planar_mode() {
+			if let Some((rw, rh)) = self.board.win30_display_resize.request(&self.cpu, hw, width, height) {
+				return (rw, rh);
 			}
 		}
 		(w, h)
@@ -4221,6 +4244,8 @@ impl Machine {
 	pub fn set_host_dom_cursor_active(&mut self, active: bool, root: Option<&Root>) {
 		let hw = &mut self.board.hw;
 		self.mouse_engine.set_host_dom_cursor_active(active, &mut hw.svga, &mut hw.ram, root);
+		let svga_en = hw.svga.is_enabled();
+		self.board.bios.set_host_dom_cursor_active(active, &mut hw.ram, &mut hw.vga, svga_en);
 	}
 
 	pub fn host_dom_cursor_active(&self) -> bool {
@@ -4252,6 +4277,7 @@ impl Machine {
 	/// Unified absolute mouse movement in guest pixels (x, y) with PS/2 button mask (bits 0..2).
 	pub fn mouse_move_abs(&mut self, x: f64, y: f64, buttons: u8) -> MouseTransport {
 		let (screen_w, screen_h) = self.screen_dimensions();
+		self.board.bios.sync_mouse_bounds_to_video_mode(&self.board.hw.vga, &self.board.hw.svga);
 		let tr = {
 			let hw = &mut self.board.hw;
 			let (flat, high) = hw.ram.split_flat_and_high_mut();
@@ -4273,6 +4299,9 @@ impl Machine {
 			};
 			self.mouse_engine.router.move_abs_with_vmmouse(&mut targets, Some(&mut hw.vmmouse), x, y, buttons)
 		};
+		if matches!(tr, MouseTransport::Int33 | MouseTransport::None) {
+			self.finish_int33_mouse_update();
+		}
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
 		tr
@@ -4281,6 +4310,7 @@ impl Machine {
 	/// Unified relative mouse movement (dx right, dy down) with PS/2 button mask (bits 0..2).
 	pub fn mouse_move_rel(&mut self, dx: f64, dy: f64, buttons: u8) -> MouseTransport {
 		let (screen_w, screen_h) = self.screen_dimensions();
+		self.board.bios.sync_mouse_bounds_to_video_mode(&self.board.hw.vga, &self.board.hw.svga);
 		let tr = {
 			let hw = &mut self.board.hw;
 			let (flat, high) = hw.ram.split_flat_and_high_mut();
@@ -4302,6 +4332,9 @@ impl Machine {
 			};
 			self.mouse_engine.router.move_rel_with_vmmouse(&mut targets, Some(&mut hw.vmmouse), dx, dy, buttons)
 		};
+		if matches!(tr, MouseTransport::Int33 | MouseTransport::None) {
+			self.finish_int33_mouse_update();
+		}
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
 		tr
@@ -4310,6 +4343,7 @@ impl Machine {
 	/// Unified button state change without movement.
 	pub fn mouse_button(&mut self, buttons: u8) -> MouseTransport {
 		let (screen_w, screen_h) = self.screen_dimensions();
+		self.board.bios.sync_mouse_bounds_to_video_mode(&self.board.hw.vga, &self.board.hw.svga);
 		let tr = {
 			let hw = &mut self.board.hw;
 			let (flat, high) = hw.ram.split_flat_and_high_mut();
@@ -4331,9 +4365,81 @@ impl Machine {
 			};
 			self.mouse_engine.router.set_buttons_with_vmmouse(&mut targets, Some(&mut hw.vmmouse), buttons)
 		};
+		if matches!(tr, MouseTransport::Int33 | MouseTransport::None) {
+			self.finish_int33_mouse_update();
+		}
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
 		tr
+	}
+
+	fn finish_int33_mouse_update(&mut self) {
+		let svga_en = self.board.hw.svga.is_enabled();
+		self.board.bios.draw_mouse_cursor(&mut self.board.hw.ram, &mut self.board.hw.vga, svga_en);
+		let event_mask = self.board.bios.pending_mouse_event_mask;
+		if event_mask == 0 || self.cpu.sys.protected() {
+			self.board.bios.pending_mouse_event_mask = 0;
+			return;
+		}
+		self.board.bios.pending_mouse_event_mask = 0;
+		let user_seg = self.board.bios.mouse.user_seg;
+		let user_off = self.board.bios.mouse.user_off;
+		if user_seg == 0 && user_off == 0 {
+			return;
+		}
+		// Install a one-byte HLE sentinel return target in BIOS ROM (F000:EFA0 -> RETF).
+		const SENTINEL_SEG: u16 = 0xF000;
+		const SENTINEL_OFF: u16 = 0xEFA0;
+		let sentinel_pa = ((SENTINEL_SEG as usize) << 4) + SENTINEL_OFF as usize;
+		if sentinel_pa + 4 <= self.board.hw.ram.len() {
+			self.board.hw.ram[sentinel_pa] = 0xFE;
+			self.board.hw.ram[sentinel_pa + 1] = 0x38;
+			self.board.hw.ram[sentinel_pa + 2] = crate::bios::CB_RETF_SENTINEL;
+			self.board.hw.ram[sentinel_pa + 3] = 0xCB; // retf
+		}
+		let saved_gpr = self.cpu.gpr;
+		let saved_seg = self.cpu.seg;
+		let saved_rip = self.cpu.rip;
+		let saved_rflags = self.cpu.rflags;
+		let saved_halted = self.cpu.sys.halted;
+
+		// Push far return address (SENTINEL_SEG:SENTINEL_OFF) onto the guest real-mode stack.
+		let sp = (self.cpu.gpr[4] as u16).wrapping_sub(4);
+		self.cpu.gpr[4] = (self.cpu.gpr[4] & !0xFFFF) | sp as u64;
+		let ss_base = self.cpu.seg[SS].base as usize;
+		let stk = ss_base.wrapping_add(sp as usize);
+		if stk + 4 <= self.board.hw.ram.len() {
+			self.board.hw.ram[stk..stk + 2].copy_from_slice(&SENTINEL_OFF.to_le_bytes());
+			self.board.hw.ram[stk + 2..stk + 4].copy_from_slice(&SENTINEL_SEG.to_le_bytes());
+		}
+
+		// Microsoft Mouse ABI: AX=eventMask, BX=buttons, CX=x, DX=y, SI=mickeyX, DI=mickeyY.
+		self.cpu.gpr[0] = (self.cpu.gpr[0] & !0xFFFF) | event_mask as u64;
+		self.cpu.gpr[3] = (self.cpu.gpr[3] & !0xFFFF) | self.board.bios.mouse.buttons as u64;
+		self.cpu.gpr[1] = (self.cpu.gpr[1] & !0xFFFF) | (self.board.bios.mouse.x as u16) as u64;
+		self.cpu.gpr[2] = (self.cpu.gpr[2] & !0xFFFF) | (self.board.bios.mouse.y as u16) as u64;
+		self.cpu.gpr[6] = (self.cpu.gpr[6] & !0xFFFF) | (self.board.bios.mouse.mickey_x as i16 as u16) as u64;
+		self.cpu.gpr[7] = (self.cpu.gpr[7] & !0xFFFF) | (self.board.bios.mouse.mickey_y as i16 as u16) as u64;
+		self.cpu.seg[CS].selector = user_seg;
+		self.cpu.seg[CS].base = (user_seg as u64) << 4;
+		self.cpu.rip = user_off as u64;
+		self.cpu.sys.halted = false;
+
+		for _ in 0..10_000 {
+			if self.cpu.seg[CS].selector == SENTINEL_SEG && (self.cpu.rip as u16) == SENTINEL_OFF {
+				break;
+			}
+			let _ = self.cpu.step(&mut self.board);
+			if self.cpu.sys.halted {
+				break;
+			}
+		}
+
+		self.cpu.gpr = saved_gpr;
+		self.cpu.seg = saved_seg;
+		self.cpu.rip = saved_rip;
+		self.cpu.rflags = saved_rflags;
+		self.cpu.sys.halted = saved_halted;
 	}
 
 	/// Unified mouse wheel notches (positive down toward user).

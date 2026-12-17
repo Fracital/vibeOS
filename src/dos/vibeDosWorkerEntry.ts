@@ -19,6 +19,7 @@ import {
 } from './guestCursorState';
 import { GuestWindowSync, type GuestWindowEra, type GuestWindowInfo } from './guestWindowSync';
 import { Win31DisplayResizer } from './win31DisplayResize';
+import { Win30DisplayResizer } from './win30DisplayResize';
 import { GuestCursorSpriteTracker } from './guestCursorSprite';
 import { ModernGuestCursorState, modernCursorSetFromDiskUrl } from './guestCursorModern';
 import {
@@ -789,6 +790,7 @@ export class VibeDosDedicatedWorker {
 	private lastWin16CursorKey = '';
 	private readonly guestWindowSync = new GuestWindowSync();
 	private readonly win31DisplayResizer = new Win31DisplayResizer();
+	private readonly win30DisplayResizer = new Win30DisplayResizer();
 	private guestWindowsWatch: { children: boolean; hideCursor: boolean; intervalMs: number } | null = null;
 	private guestWindowsAtMs = 0;
 	private guestWindowsKey = '';
@@ -1321,6 +1323,7 @@ export class VibeDosDedicatedWorker {
 			this.lastWin16CursorKey = '';
 			this.guestWindowSync.reset();
 			this.win31DisplayResizer.reset();
+			this.win30DisplayResizer.reset();
 			this.guestWindowsAtMs = 0;
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
@@ -1782,6 +1785,7 @@ export class VibeDosDedicatedWorker {
 			this.lastWin16CursorKey = '';
 			this.guestWindowSync.reset();
 			this.win31DisplayResizer.reset();
+			this.win30DisplayResizer.reset();
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
 			machine.setHostDomCursorActive(this.hostDomCursorActive);
@@ -2661,7 +2665,10 @@ export class VibeDosDedicatedWorker {
 		const { width, height } = this.pendingDisplayResize;
 		this.pendingDisplayResize = null;
 		this.machine.requestDisplayResize(width, height);
-		if (this.win31DisplayResizer.tryResize(this.machine, width, height)) {
+		if (
+			this.win31DisplayResizer.tryResize(this.machine, width, height) ||
+			this.win30DisplayResizer.tryResize(this.machine, width, height)
+		) {
 			this.guestMouseSync.reset();
 		}
 		this.wakeNow();

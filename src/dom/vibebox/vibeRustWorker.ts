@@ -207,7 +207,7 @@ function pollHostLaunches(): void {
 	for (let i = 0; i < 8; i++) {
 		const n = x.vibe_take_host_launch(h, hostLaunchBufPtr, HOST_LAUNCH_BUF_LEN) >>> 0;
 		if (n === 0) break;
-		const appId = new TextDecoder().decode(new Uint8Array(mem(), hostLaunchBufPtr, n)).trim();
+		const appId = str(hostLaunchBufPtr, n).trim();
 		if (appId) {
 			post({ type: 'hostLaunchApp', appId });
 		}

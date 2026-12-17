@@ -9,6 +9,8 @@ use vibe_cpu::{Cpu, ES, SS};
 
 use crate::machine::Hw;
 use crate::snapshot::num;
+use crate::svga::Svga;
+use crate::vga::Vga;
 
 pub const CB_INT08: u8 = 0x08;
 pub const CB_INT09: u8 = 0x09;
@@ -118,7 +120,7 @@ const BP: usize = 5;
 const SI: usize = 6;
 const DI: usize = 7;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MouseState {
 	pub x: i32,
 	pub y: i32,
@@ -127,6 +129,44 @@ pub struct MouseState {
 	pub max_x: i32,
 	pub min_y: i32,
 	pub max_y: i32,
+	pub cursor_visible: i32,
+	pub mickey_x: i32,
+	pub mickey_y: i32,
+	pub user_mask: u16,
+	pub user_seg: u16,
+	pub user_off: u16,
+	pub press_count: [u16; 3],
+	pub release_count: [u16; 3],
+	pub last_press_x: [i32; 3],
+	pub last_press_y: [i32; 3],
+	pub last_release_x: [i32; 3],
+	pub last_release_y: [i32; 3],
+}
+
+impl Default for MouseState {
+	fn default() -> Self {
+		MouseState {
+			x: 0,
+			y: 0,
+			buttons: 0,
+			min_x: 0,
+			max_x: 639,
+			min_y: 0,
+			max_y: 199,
+			cursor_visible: -1,
+			mickey_x: 0,
+			mickey_y: 0,
+			user_mask: 0,
+			user_seg: 0,
+			user_off: 0,
+			press_count: [0; 3],
+			release_count: [0; 3],
+			last_press_x: [0; 3],
+			last_press_y: [0; 3],
+			last_release_x: [0; 3],
+			last_release_y: [0; 3],
+		}
+	}
 }
 
 pub struct Bios {
@@ -134,6 +174,14 @@ pub struct Bios {
 	pub current_vbe_mode: u16,
 	pub console_output: String,
 	pub mouse: MouseState,
+	/// When true, the host DOM renders the cursor and INT 33h never writes a text-cell block into VRAM.
+	pub host_dom_cursor_active: bool,
+	mouse_custom_bounds: bool,
+	cursor_drawn: bool,
+	cursor_drawn_cell: Option<usize>,
+	cursor_saved_attr: u8,
+	/// Pending INT 33h AX=000Ch user callback event mask queued by mouse movement or button edges.
+	pub pending_mouse_event_mask: u16,
 	pub ps2_handler_seg: u16,
 	pub ps2_handler_off: u16,
 	pub ps2_packet_size: usize,
@@ -148,7 +196,13 @@ impl Default for Bios {
 			last_disk_status: 0,
 			current_vbe_mode: 3,
 			console_output: String::new(),
-			mouse: MouseState { max_x: 639, max_y: 199, ..Default::default() },
+			mouse: MouseState::default(),
+			host_dom_cursor_active: true,
+			mouse_custom_bounds: false,
+			cursor_drawn: false,
+			cursor_drawn_cell: None,
+			cursor_saved_attr: 0,
+			pending_mouse_event_mask: 0,
 			ps2_handler_seg: 0,
 			ps2_handler_off: 0,
 			ps2_packet_size: 3,
@@ -172,16 +226,53 @@ impl Bios {
 		self.ps2_packet_buf = crate::snapshot::bytes(v, "ps2PacketBuf");
 		let m = &v["mouse"];
 		if m.is_object() {
+			let arr_u16 = |k: &str| -> [u16; 3] {
+				let mut out = [0u16; 3];
+				if let Some(a) = m[k].as_array() {
+					for i in 0..3 {
+						if let Some(n) = a.get(i).and_then(|x| x.as_u64()) {
+							out[i] = n as u16;
+						}
+					}
+				}
+				out
+			};
+			let arr_i32 = |k: &str| -> [i32; 3] {
+				let mut out = [0i32; 3];
+				if let Some(a) = m[k].as_array() {
+					for i in 0..3 {
+						if let Some(n) = a.get(i).and_then(|x| x.as_i64()) {
+							out[i] = n as i32;
+						}
+					}
+				}
+				out
+			};
 			self.mouse = MouseState {
-				x: num(m, "x") as i32,
-				y: num(m, "y") as i32,
+				x: m["x"].as_i64().unwrap_or(0) as i32,
+				y: m["y"].as_i64().unwrap_or(0) as i32,
 				buttons: num(m, "buttons") as u8,
-				min_x: num(m, "minX") as i32,
-				max_x: num(m, "maxX") as i32,
-				min_y: num(m, "minY") as i32,
-				max_y: num(m, "maxY") as i32,
+				min_x: m["minX"].as_i64().unwrap_or(0) as i32,
+				max_x: m["maxX"].as_i64().unwrap_or(639) as i32,
+				min_y: m["minY"].as_i64().unwrap_or(0) as i32,
+				max_y: m["maxY"].as_i64().unwrap_or(199) as i32,
+				cursor_visible: m["cursorVisible"].as_i64().unwrap_or(-1) as i32,
+				mickey_x: m["mickeyX"].as_i64().unwrap_or(0) as i32,
+				mickey_y: m["mickeyY"].as_i64().unwrap_or(0) as i32,
+				user_mask: num(m, "userMask") as u16,
+				user_seg: num(m, "userSeg") as u16,
+				user_off: num(m, "userOff") as u16,
+				press_count: arr_u16("pressCount"),
+				release_count: arr_u16("releaseCount"),
+				last_press_x: arr_i32("lastPressX"),
+				last_press_y: arr_i32("lastPressY"),
+				last_release_x: arr_i32("lastReleaseX"),
+				last_release_y: arr_i32("lastReleaseY"),
 			};
 		}
+		self.cursor_drawn = false;
+		self.cursor_drawn_cell = None;
+		self.pending_mouse_event_mask = 0;
 	}
 
 	pub fn export_state(&self) -> Value {
@@ -201,8 +292,164 @@ impl Bios {
 				"maxX": self.mouse.max_x,
 				"minY": self.mouse.min_y,
 				"maxY": self.mouse.max_y,
+				"cursorVisible": self.mouse.cursor_visible,
+				"mickeyX": self.mouse.mickey_x,
+				"mickeyY": self.mouse.mickey_y,
+				"userMask": self.mouse.user_mask,
+				"userSeg": self.mouse.user_seg,
+				"userOff": self.mouse.user_off,
+				"pressCount": self.mouse.press_count,
+				"releaseCount": self.mouse.release_count,
+				"lastPressX": self.mouse.last_press_x,
+				"lastPressY": self.mouse.last_press_y,
+				"lastReleaseX": self.mouse.last_release_x,
+				"lastReleaseY": self.mouse.last_release_y,
 			},
 		})
+	}
+
+	pub fn is_host_dom_cursor_active(&self) -> bool {
+		self.host_dom_cursor_active
+	}
+
+	pub fn is_cursor_drawn_by_guest(&self) -> bool {
+		!self.host_dom_cursor_active && self.mouse.cursor_visible >= 0
+	}
+
+	pub fn set_host_dom_cursor_active(&mut self, active: bool, ram: &mut [u8], vga: &mut Vga, svga_enabled: bool) {
+		if self.host_dom_cursor_active == active {
+			if active {
+				self.erase_mouse_cursor(ram, vga);
+			}
+			return;
+		}
+		self.host_dom_cursor_active = active;
+		if active {
+			self.erase_mouse_cursor(ram, vga);
+		} else if self.mouse.cursor_visible >= 0 {
+			self.draw_mouse_cursor(ram, vga, svga_enabled);
+		}
+	}
+
+	pub fn sync_mouse_bounds_to_video_mode(&mut self, vga: &Vga, svga: &Svga) {
+		if self.mouse_custom_bounds {
+			return;
+		}
+		let m = &mut self.mouse;
+		m.min_x = 0;
+		m.min_y = 0;
+		if !svga.is_enabled() && vga.is_text_mode() {
+			m.max_x = (vga.text_cols.max(1) as i32 * 8 - 1).max(639);
+			m.max_y = (vga.text_rows.max(1) as i32 * 8 - 1).max(199);
+		} else {
+			let sw = if svga.is_enabled() { svga.xres } else { vga.width } as i32;
+			let sh = if svga.is_enabled() { svga.yres } else { vga.height } as i32;
+			m.max_x = (sw - 1).max(639);
+			m.max_y = (sh - 1).max(199);
+		}
+		m.x = m.x.clamp(m.min_x, m.max_x);
+		m.y = m.y.clamp(m.min_y, m.max_y);
+	}
+
+	pub fn erase_mouse_cursor(&mut self, ram: &mut [u8], vga: &mut Vga) {
+		if let Some(cell) = self.cursor_drawn_cell.take() {
+			if self.cursor_drawn {
+				let attr_addr = 0xB8000 + cell * 2 + 1;
+				if attr_addr < ram.len() {
+					ram[attr_addr] = self.cursor_saved_attr;
+					vga.dirty = true;
+				}
+			}
+		}
+		self.cursor_drawn = false;
+	}
+
+	/// Draws the INT 33h text-mode inverted-cell block cursor ONLY when host_dom_cursor_active is false.
+	/// When host_dom_cursor_active is true, guarantees zero VRAM writes into 0xB8000.
+	pub fn draw_mouse_cursor(&mut self, ram: &mut [u8], vga: &mut Vga, svga_enabled: bool) {
+		if self.host_dom_cursor_active || self.mouse.cursor_visible < 0 {
+			self.erase_mouse_cursor(ram, vga);
+			return;
+		}
+		if svga_enabled || !vga.is_text_mode() {
+			self.erase_mouse_cursor(ram, vga);
+			return;
+		}
+		let cols = vga.text_cols.max(1) as usize;
+		let rows = vga.text_rows.max(1) as usize;
+		let col = (self.mouse.x / 8).clamp(0, cols as i32 - 1) as usize;
+		let row = (self.mouse.y / 8).clamp(0, rows as i32 - 1) as usize;
+		let cell = row * cols + col;
+		if self.cursor_drawn && self.cursor_drawn_cell == Some(cell) {
+			return;
+		}
+		self.erase_mouse_cursor(ram, vga);
+		let attr_addr = 0xB8000 + cell * 2 + 1;
+		if attr_addr < ram.len() {
+			self.cursor_saved_attr = ram[attr_addr];
+			ram[attr_addr] = self.cursor_saved_attr ^ 0x77;
+			self.cursor_drawn = true;
+			self.cursor_drawn_cell = Some(cell);
+			vga.dirty = true;
+		}
+	}
+
+	/// Updates INT 33h mouse coordinates, button press/release counters, mickey deltas,
+	/// and queues any matching AX=000Ch user callback event mask.
+	pub fn update_mouse_state(&mut self, x: f64, y: f64, screen_w: u32, screen_h: u32, buttons: u8) -> u16 {
+		let m = &mut self.mouse;
+		let max_x = m.max_x.max(m.min_x);
+		let max_y = m.max_y.max(m.min_y);
+		let mapped_x = if screen_w > 1 {
+			let span = (max_x - m.min_x) as f64;
+			m.min_x as f64 + (x.clamp(0.0, (screen_w - 1) as f64) / (screen_w - 1) as f64) * span
+		} else {
+			x
+		};
+		let mapped_y = if screen_h > 1 {
+			let span = (max_y - m.min_y) as f64;
+			m.min_y as f64 + (y.clamp(0.0, (screen_h - 1) as f64) / (screen_h - 1) as f64) * span
+		} else {
+			y
+		};
+		let clamped_x = (mapped_x.round() as i32).clamp(m.min_x, max_x);
+		let clamped_y = (mapped_y.round() as i32).clamp(m.min_y, max_y);
+		let new_buttons = buttons & 0x07;
+
+		let dx = clamped_x - m.x;
+		let dy = clamped_y - m.y;
+		m.mickey_x = m.mickey_x.saturating_add(dx);
+		m.mickey_y = m.mickey_y.saturating_add(dy);
+
+		let mut event_mask: u16 = 0;
+		if dx != 0 || dy != 0 {
+			event_mask |= 0x0001;
+		}
+		for b in 0..3 {
+			let bit = 1u8 << b;
+			let was_down = (m.buttons & bit) != 0;
+			let is_down = (new_buttons & bit) != 0;
+			if !was_down && is_down {
+				m.press_count[b] = m.press_count[b].wrapping_add(1);
+				m.last_press_x[b] = clamped_x;
+				m.last_press_y[b] = clamped_y;
+				event_mask |= match b { 0 => 0x0002, 1 => 0x0008, _ => 0x0020 };
+			} else if was_down && !is_down {
+				m.release_count[b] = m.release_count[b].wrapping_add(1);
+				m.last_release_x[b] = clamped_x;
+				m.last_release_y[b] = clamped_y;
+				event_mask |= match b { 0 => 0x0004, 1 => 0x0010, _ => 0x0040 };
+			}
+		}
+
+		m.x = clamped_x;
+		m.y = clamped_y;
+		m.buttons = new_buttons;
+
+		if (event_mask & m.user_mask) != 0 && (m.user_seg != 0 || m.user_off != 0) {
+			self.pending_mouse_event_mask |= event_mask & m.user_mask;
+		}
+		event_mask
 	}
 
 	/// The INT 74h ROM stub of bios.ts, rewritten on every restore as PcBios.importState does:
@@ -608,6 +855,7 @@ impl Bios {
 		hw.vga.dirty = true;
 		match ah {
 			0x00 => {
+				self.erase_mouse_cursor(&mut hw.ram, &mut hw.vga);
 				if hw.svga.is_enabled() {
 					hw.svga.io_write(0x1CE, 2, 4);
 					hw.svga.io_write(0x1CF, 2, 0);
@@ -615,6 +863,7 @@ impl Bios {
 				let al = lo(cpu, AX);
 				hw.vga.set_mode(&mut hw.ram, al);
 				self.current_vbe_mode = (al & 0x7F) as u16;
+				self.sync_mouse_bounds_to_video_mode(&hw.vga, &hw.svga);
 				let mut off = tbl;
 				let mut emit = |ram: &mut [u8], port: u16, idx: u8, val: u8| {
 					ram[off] = port as u8;
@@ -1643,19 +1892,126 @@ impl Bios {
 		}
 	}
 
-	fn int33(&mut self, cpu: &mut Cpu, _hw: &mut Hw) {
-		// minimal Microsoft mouse driver: reset reports a two-button mouse; the full driver
-		// (cursor drawing, user handlers) arrives with the bios.ts handleInt33 port
+	fn int33(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		// Microsoft Mouse Driver (INT 33h) with zero-collision host DOM cursor suppression.
 		match r16(cpu, AX) {
 			0x0000 => {
+				// Reset mouse driver
+				self.mouse_custom_bounds = false;
+				self.sync_mouse_bounds_to_video_mode(&hw.vga, &hw.svga);
+				self.erase_mouse_cursor(&mut hw.ram, &mut hw.vga);
+				let m = &mut self.mouse;
+				m.cursor_visible = -1;
+				m.mickey_x = 0;
+				m.mickey_y = 0;
+				m.user_mask = 0;
+				m.user_seg = 0;
+				m.user_off = 0;
+				m.press_count = [0; 3];
+				m.release_count = [0; 3];
+				self.pending_mouse_event_mask = 0;
 				set16(cpu, AX, 0xFFFF);
 				set16(cpu, BX, 2);
 			}
+			0x0001 => {
+				// Show cursor (increments internal visibility counter toward 0; suppressed from VRAM when host DOM cursor is active)
+				self.mouse.cursor_visible = (self.mouse.cursor_visible + 1).min(0);
+				let svga_en = hw.svga.is_enabled();
+				self.draw_mouse_cursor(&mut hw.ram, &mut hw.vga, svga_en);
+			}
+			0x0002 => {
+				// Hide cursor
+				self.mouse.cursor_visible = self.mouse.cursor_visible.saturating_sub(1);
+				self.erase_mouse_cursor(&mut hw.ram, &mut hw.vga);
+			}
 			0x0003 => {
+				// Get position and button status
 				let m = &self.mouse;
 				set16(cpu, BX, m.buttons as u16);
 				set16(cpu, CX, m.x as u16);
 				set16(cpu, DX, m.y as u16);
+			}
+			0x0004 => {
+				// Set mouse position
+				let cx = r16(cpu, CX) as i16 as i32;
+				let dx = r16(cpu, DX) as i16 as i32;
+				let max_x = self.mouse.max_x.max(self.mouse.min_x);
+				let max_y = self.mouse.max_y.max(self.mouse.min_y);
+				self.mouse.x = cx.clamp(self.mouse.min_x, max_x);
+				self.mouse.y = dx.clamp(self.mouse.min_y, max_y);
+				let svga_en = hw.svga.is_enabled();
+				self.draw_mouse_cursor(&mut hw.ram, &mut hw.vga, svga_en);
+			}
+			0x0005 => {
+				// Get button press info
+				let b = (r16(cpu, BX) as usize).min(2);
+				let m = &mut self.mouse;
+				set16(cpu, AX, m.buttons as u16);
+				set16(cpu, BX, m.press_count[b]);
+				set16(cpu, CX, m.last_press_x[b] as u16);
+				set16(cpu, DX, m.last_press_y[b] as u16);
+				m.press_count[b] = 0;
+			}
+			0x0006 => {
+				// Get button release info
+				let b = (r16(cpu, BX) as usize).min(2);
+				let m = &mut self.mouse;
+				set16(cpu, AX, m.buttons as u16);
+				set16(cpu, BX, m.release_count[b]);
+				set16(cpu, CX, m.last_release_x[b] as u16);
+				set16(cpu, DX, m.last_release_y[b] as u16);
+				m.release_count[b] = 0;
+			}
+			0x0007 => {
+				// Set horizontal min/max
+				self.mouse_custom_bounds = true;
+				let a = r16(cpu, CX) as i16 as i32;
+				let b = r16(cpu, DX) as i16 as i32;
+				self.mouse.min_x = a.min(b);
+				self.mouse.max_x = a.max(b);
+				self.mouse.x = self.mouse.x.clamp(self.mouse.min_x, self.mouse.max_x);
+			}
+			0x0008 => {
+				// Set vertical min/max
+				self.mouse_custom_bounds = true;
+				let a = r16(cpu, CX) as i16 as i32;
+				let b = r16(cpu, DX) as i16 as i32;
+				self.mouse.min_y = a.min(b);
+				self.mouse.max_y = a.max(b);
+				self.mouse.y = self.mouse.y.clamp(self.mouse.min_y, self.mouse.max_y);
+			}
+			0x000B => {
+				// Read motion counters (signed 16-bit mickeys since last call)
+				let mx = self.mouse.mickey_x.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16;
+				let my = self.mouse.mickey_y.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16;
+				set16(cpu, CX, mx);
+				set16(cpu, DX, my);
+				self.mouse.mickey_x = 0;
+				self.mouse.mickey_y = 0;
+			}
+			0x000C => {
+				// Install user event handler (CX=mask, ES:DX=handler)
+				self.mouse.user_mask = r16(cpu, CX);
+				self.mouse.user_seg = cpu.seg[ES].selector;
+				self.mouse.user_off = r16(cpu, DX);
+			}
+			0x0014 => {
+				// Swap user event handlers
+				let old_mask = self.mouse.user_mask;
+				let old_seg = self.mouse.user_seg;
+				let old_off = self.mouse.user_off;
+				self.mouse.user_mask = r16(cpu, CX);
+				self.mouse.user_seg = cpu.seg[ES].selector;
+				self.mouse.user_off = r16(cpu, DX);
+				set16(cpu, CX, old_mask);
+				cpu.load_segment(hw, ES, old_seg);
+				set16(cpu, DX, old_off);
+			}
+			0x0024 => {
+				// Get software version, mouse type, IRQ
+				set16(cpu, BX, 0x0800); // Version 8.00
+				set_hi(cpu, CX, 0x04);  // PS/2 / bus mouse
+				set_lo(cpu, CX, 0x00);
 			}
 			_ => {}
 		}
@@ -1774,5 +2130,219 @@ fn scroll_window(hw: &mut Hw, cols: usize, up: bool, lines: usize, attr: u8, top
 				ram[cell(r, c) + 1] = attr;
 			}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::disk::{Disk, MemSource};
+	use crate::machine::{ColdBootConfig, Machine, MachineConfig};
+	use std::io::Read;
+
+	fn make_test_machine() -> Machine {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4; // hlt
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(MemSource(mbr)), 0x80, false);
+		Machine::boot_cold(ColdBootConfig {
+			disks: vec![(0x80, disk)],
+			boot_drive: Some(0x80),
+			..Default::default()
+		})
+		.expect("boot_cold")
+	}
+
+	fn call_int33(m: &mut Machine, ax: u16, bx: u16, cx: u16, dx: u16) -> (u16, u16, u16, u16) {
+		set16(&mut m.cpu, AX, ax);
+		set16(&mut m.cpu, BX, bx);
+		set16(&mut m.cpu, CX, cx);
+		set16(&mut m.cpu, DX, dx);
+		m.board.bios.int33(&mut m.cpu, &mut m.board.hw);
+		(r16(&m.cpu, AX), r16(&m.cpu, BX), r16(&m.cpu, CX), r16(&m.cpu, DX))
+	}
+
+	#[test]
+	fn int33_zero_collision_when_host_dom_cursor_active() {
+		let mut m = make_test_machine();
+		assert!(m.host_dom_cursor_active());
+		assert!(m.board.bios.is_host_dom_cursor_active());
+
+		// Fill 80x25 text VRAM with a known pattern
+		m.board.hw.vga.set_mode(&mut m.board.hw.ram, 0x03);
+		for cell in 0..(80 * 25) {
+			m.board.hw.ram[0xB8000 + cell * 2] = b'A' + (cell % 26) as u8;
+			m.board.hw.ram[0xB8000 + cell * 2 + 1] = 0x1E;
+		}
+		let vram_before = m.board.hw.ram[0xB8000..0xB8000 + 80 * 25 * 2].to_vec();
+
+		// Reset driver and show cursor (AX=0000, AX=0001)
+		let (ax, bx, _, _) = call_int33(&mut m, 0x0000, 0, 0, 0);
+		assert_eq!(ax, 0xFFFF);
+		assert_eq!(bx, 2);
+		call_int33(&mut m, 0x0001, 0, 0, 0);
+		assert_eq!(m.board.bios.mouse.cursor_visible, 0);
+		assert!(!m.board.bios.is_cursor_drawn_by_guest());
+
+		// Set position (AX=0004) and move + click across the screen
+		call_int33(&mut m, 0x0004, 0, 160, 80);
+		let (_, _, cx, dx) = call_int33(&mut m, 0x0003, 0, 0, 0);
+		assert_eq!((cx, dx), (160, 80));
+
+		// Move via host absolute pointer (center of 640x400 -> ~320x100 in 640x200 virtual space) with left click
+		m.mouse_move_abs(320.0, 200.0, 1);
+		let (_, buttons, mx, my) = call_int33(&mut m, 0x0003, 0, 0, 0);
+		assert_eq!(buttons, 1);
+		assert!((mx as i32 - 320).abs() <= 1, "expected ~320, got {mx}");
+		assert!((my as i32 - 100).abs() <= 1, "expected ~100, got {my}");
+
+		// AX=0005 button press info
+		let (btn_mask, press_cnt, px, py) = call_int33(&mut m, 0x0005, 0, 0, 0);
+		assert_eq!(btn_mask, 1);
+		assert_eq!(press_cnt, 1);
+		assert_eq!((px, py), (mx, my));
+
+		// Release button and check AX=0006
+		m.mouse_move_abs(480.0, 300.0, 0);
+		let (btn_mask_r, rel_cnt, rx, ry) = call_int33(&mut m, 0x0006, 0, 0, 0);
+		assert_eq!(btn_mask_r, 0);
+		assert_eq!(rel_cnt, 1);
+		assert!((rx as i32 - 480).abs() <= 1, "expected ~480, got {rx}");
+		assert!((ry as i32 - 150).abs() <= 1, "expected ~150, got {ry}");
+
+		// AX=000B motion counters should report positive delta and reset to 0
+		let (_, _, mick_x, mick_y) = call_int33(&mut m, 0x000B, 0, 0, 0);
+		assert!((mick_x as i16) > 0, "expected positive mickey_x, got {}", mick_x as i16);
+		assert!((mick_y as i16) > 0, "expected positive mickey_y, got {}", mick_y as i16);
+		let (_, _, mick_x2, mick_y2) = call_int33(&mut m, 0x000B, 0, 0, 0);
+		assert_eq!((mick_x2, mick_y2), (0, 0));
+
+		// Zero VRAM bytes touched while host_dom_cursor_active == true!
+		assert_eq!(&m.board.hw.ram[0xB8000..0xB8000 + 80 * 25 * 2], &vram_before[..]);
+
+		// Switching to raw capture (host_dom_cursor_active = false) draws XOR cursor at current cell
+		m.set_host_dom_cursor_active(false, None);
+		assert!(m.board.bios.is_cursor_drawn_by_guest());
+		let col = (m.board.bios.mouse.x / 8) as usize;
+		let row = (m.board.bios.mouse.y / 8) as usize;
+		let attr_addr = 0xB8000 + (row * 80 + col) * 2 + 1;
+		assert_eq!(m.board.hw.ram[attr_addr], 0x1E ^ 0x77);
+
+		// Switching back to host DOM cursor cleanly restores the exact original attribute
+		m.set_host_dom_cursor_active(true, None);
+		assert!(!m.board.bios.is_cursor_drawn_by_guest());
+		assert_eq!(&m.board.hw.ram[0xB8000..0xB8000 + 80 * 25 * 2], &vram_before[..]);
+	}
+
+	#[test]
+	fn int33_user_event_handler_invoked_with_zero_vram_collision() {
+		let mut m = make_test_machine();
+		m.board.hw.vga.set_mode(&mut m.board.hw.ram, 0x03);
+		// Set up a valid real-mode stack at 0x2000:0x0100
+		m.cpu.seg[SS].selector = 0x2000;
+		m.cpu.seg[SS].base = 0x20000;
+		m.cpu.gpr[SP] = 0x0100;
+
+		// Place a tiny real-mode far callback at 0x3000:0x0000:
+		//   mov word ptr cs:[0x0020], ax  (2E A3 20 00)
+		//   mov word ptr cs:[0x0022], cx  (2E 89 0E 22 00)
+		//   mov word ptr cs:[0x0024], dx  (2E 89 16 24 00)
+		//   retf                          (CB)
+		let cb_pa = 0x30000usize;
+		let code: [u8; 15] = [
+			0x2E, 0xA3, 0x20, 0x00,
+			0x2E, 0x89, 0x0E, 0x22, 0x00,
+			0x2E, 0x89, 0x16, 0x24, 0x00,
+			0xCB,
+		];
+		m.board.hw.ram[cb_pa..cb_pa + code.len()].copy_from_slice(&code);
+
+		// Install user handler via AX=000C (ES=0x3000, DX=0x0000, CX=0x0003 move+Lpress)
+		m.cpu.seg[ES].selector = 0x3000;
+		m.cpu.seg[ES].base = 0x30000;
+		call_int33(&mut m, 0x000C, 0, 0x0003, 0x0000);
+
+		// Trigger movement + left press
+		m.mouse_move_abs(320.0, 200.0, 1);
+
+		let got_mask = u16::from_le_bytes([m.board.hw.ram[cb_pa + 0x20], m.board.hw.ram[cb_pa + 0x21]]);
+		let got_x = u16::from_le_bytes([m.board.hw.ram[cb_pa + 0x22], m.board.hw.ram[cb_pa + 0x23]]);
+		let got_y = u16::from_le_bytes([m.board.hw.ram[cb_pa + 0x24], m.board.hw.ram[cb_pa + 0x25]]);
+		assert_eq!(got_mask, 0x0003);
+		assert!((got_x as i32 - 320).abs() <= 1, "expected ~320, got {got_x}");
+		assert!((got_y as i32 - 100).abs() <= 1, "expected ~100, got {got_y}");
+	}
+
+	#[test]
+	fn dos_dynamic_text_mode_resize_and_zero_pixel_corruption_on_msdos_snapshot() {
+		let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+		let snap_path = repo.join("public/vibedos-states/msdos.vds.br");
+		let img_path = repo.join("scripts/v86/images/msdos4.img");
+		if !snap_path.exists() {
+			eprintln!("skipping msdos snapshot test: {} not found", snap_path.display());
+			return;
+		}
+		let raw = std::fs::read(&snap_path).expect("read msdos.vds.br");
+		let mut vds = Vec::new();
+		brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut vds).expect("brotli");
+		let mut cfg = MachineConfig::default();
+		if img_path.exists() {
+			let disk = Disk::new(Box::new(MemSource(std::fs::read(&img_path).expect("read msdos4.img"))), 0, false);
+			cfg.disks.push((0, disk));
+		}
+		let mut m = Machine::restore(&vds, cfg).expect("load msdos snapshot");
+		assert!(!m.cpu.sys.protected());
+		assert!(m.board.hw.vga.is_text_mode());
+		assert_eq!((m.board.hw.vga.text_cols, m.board.hw.vga.text_rows), (80, 25));
+
+		// Dynamically resize DOS text mode for a 1280x694 maximized vibeBox window
+		let (w, h) = m.request_display_resize(1280, 694);
+		assert_eq!((m.board.hw.vga.text_cols, m.board.hw.vga.text_rows), (142, 43));
+		assert_eq!((w, h), (142 * 9, 43 * 16));
+		assert_eq!(u16::from_le_bytes([m.board.hw.ram[0x44A], m.board.hw.ram[0x44B]]), 142);
+		assert_eq!(m.board.hw.ram[0x484], 42);
+		assert_eq!(u16::from_le_bytes([m.board.hw.ram[0x44C], m.board.hw.ram[0x44D]]), (142 * 43 * 2) as u16);
+
+		// Type "dir\r" and run MS-DOS so COMMAND.COM prints at the resized 142x43 grid
+		m.run_instructions(1_000_000);
+		for sc in [0x20u8, 0x17, 0x13, 0x1C] {
+			m.key(sc);
+			m.run_instructions(20_000);
+			m.key(sc | 0x80);
+			m.run_instructions(20_000);
+		}
+		m.run_instructions(30_000_000);
+		assert_eq!((m.board.hw.vga.text_cols, m.board.hw.vga.text_rows), (142, 43));
+		if img_path.exists() {
+			let screen = m.text_screen();
+			assert!(screen.contains("File(s)"), "expected dir output on resized 142x43 screen:\n{screen}");
+		}
+
+		// Render frame before moving mouse (with INT 33h cursor explicitly enabled by a DOS app)
+		call_int33(&mut m, 0x0000, 0, 0, 0);
+		call_int33(&mut m, 0x0001, 0, 0, 0);
+		let mut before_rgba = Vec::new();
+		let (bw, bh) = m.board.hw.vga.render(&m.board.hw.ram, 0.0, &mut before_rgba);
+		assert_eq!((bw, bh), (w, h));
+
+		// Sweep mouse across the resized DOS screen with clicks
+		for step in 0..20 {
+			let mx = (step as f64 / 19.0) * (w - 1) as f64;
+			let my = (step as f64 / 19.0) * (h - 1) as f64;
+			let btn = if step % 3 == 0 { 1 } else { 0 };
+			m.mouse_move_abs(mx, my, btn);
+		}
+
+		// Render frame after moving mouse: must have 0.00% pixel corruption
+		let mut after_rgba = Vec::new();
+		let (aw, ah) = m.board.hw.vga.render(&m.board.hw.ram, 0.0, &mut after_rgba);
+		assert_eq!((aw, ah), (w, h));
+		let diff_pixels = before_rgba
+			.iter()
+			.zip(after_rgba.iter())
+			.filter(|(a, b)| a != b)
+			.count();
+		assert_eq!(diff_pixels, 0, "expected 0.00% pixel corruption after mouse sweep on resized MS-DOS");
 	}
 }

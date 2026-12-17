@@ -213,11 +213,8 @@ impl MouseRouter {
 		MouseTransport::Int33
 	}
 
-	fn sync_bios_mouse(bios: &mut Bios, x: f64, y: f64, buttons: u8) {
-		let m = &mut bios.mouse;
-		m.x = (x.round() as i32).clamp(m.min_x, m.max_x.max(m.min_x));
-		m.y = (y.round() as i32).clamp(m.min_y, m.max_y.max(m.min_y));
-		m.buttons = buttons & 7;
+	fn sync_bios_mouse(bios: &mut Bios, x: f64, y: f64, screen_w: u32, screen_h: u32, buttons: u8) {
+		bios.update_mouse_state(x, y, screen_w, screen_h, buttons);
 	}
 
 	fn dispatch_relative_from_abs<F>(&mut self, tx: f64, ty: f64, btn: u8, mut emit: F)
@@ -340,7 +337,7 @@ impl MouseRouter {
 				});
 			}
 			MouseTransport::Int33 | MouseTransport::None => {
-				Self::sync_bios_mouse(t.bios, tx, ty, btn);
+				Self::sync_bios_mouse(t.bios, tx, ty, w, h, btn);
 			}
 		}
 
@@ -434,7 +431,7 @@ impl MouseRouter {
 				}
 			}
 			MouseTransport::Int33 | MouseTransport::None => {
-				Self::sync_bios_mouse(t.bios, nx, ny, btn);
+				Self::sync_bios_mouse(t.bios, nx, ny, w, h, btn);
 			}
 		}
 
@@ -1523,7 +1520,6 @@ impl ModernCursorSuppressor {
 			}
 			if self.suppress_phase == SuppressPhase::Idle {
 				self.init_suppression(ram, log_lo, log_hi);
-				self.blank_win32k_static_arrow_near_pair(ram);
 			}
 			if self.suppress_phase == SuppressPhase::Restored {
 				for c in &self.blanked_chunks {
@@ -1621,47 +1617,6 @@ impl ModernCursorSuppressor {
 		}
 	}
 
-	/// Blanks win32k.sys `.data`'s static 1bpp monochrome arrow bitmask near `pair_pa`
-	/// (used by Win 8.1 `EngMovePointer` / `vSetPointer` even after `CURSOR` surfaces are blanked).
-	fn blank_win32k_static_arrow_near_pair(&mut self, ram: &mut [u8]) {
-		let Some(pair_pa) = self.pair_pa else {
-			return;
-		};
-		let start = pair_pa.saturating_sub(0x20000);
-		let end = (pair_pa + 0x20000).min(ram.len().saturating_sub(256));
-		if start + 4 >= end {
-			return;
-		}
-		let mut p = start.max(4);
-		while p <= end {
-			if ram[p - 4] == 0xFF
-				&& ram[p - 3] == 0xFF
-				&& ram[p - 2] == 0xFF
-				&& ram[p - 1] == 0xFF
-				&& ram[p] == 0x7F
-				&& ram[p + 1] == 0xFF
-				&& ram[p + 4] == 0x3F
-				&& ram[p + 5] == 0xFF
-				&& ram[p + 8] == 0x1F
-				&& ram[p + 9] == 0xFF
-				&& ram[p + 12] == 0x0F
-				&& ram[p + 13] == 0xFF
-			{
-				let already = self.blanked_chunks.iter().any(|c| c.pa == p);
-				if !already {
-					let and_orig = ram[p..p + 128].to_vec();
-					let xor_orig = ram[p + 128..p + 256].to_vec();
-					ram[p..p + 128].fill(0xFF);
-					ram[p + 128..p + 256].fill(0x00);
-					self.blanked_chunks.push(BlankedChunk { pa: p, original: and_orig, fill_byte: 0xFF });
-					self.blanked_chunks.push(BlankedChunk { pa: p + 128, original: xor_orig, fill_byte: 0x00 });
-				}
-				break;
-			}
-			p += 4;
-		}
-	}
-
 	/// Synchronously completes cursor discovery and surface blanking in a single call
 	/// (used on snapshot restore at tick 0 so the guest never draws a stale or duplicate pointer
 	/// before suppression activates).
@@ -1683,7 +1638,6 @@ impl ModernCursorSuppressor {
 		}
 		let shape = self.read(ram, pos, host_dom_cursor_active);
 		if host_dom_cursor_active {
-			self.blank_win32k_static_arrow_near_pair(ram);
 			for _ in 0..pass_slices.max(16) {
 				if self.suppress_phase != SuppressPhase::Scan {
 					break;
@@ -2114,7 +2068,7 @@ impl NtLogicalCursorSuppressor {
 		Some(NtBlankedBitmap { bm, original })
 	}
 
-	fn restore(&mut self, ram: &mut [u8]) -> usize {
+	fn restore(&mut self, ram: &mut [u8], hint_root: Option<&Root>) -> usize {
 		let Some(root) = self.page_root else {
 			self.blanked.clear();
 			self.suppressed = false;
@@ -2134,37 +2088,48 @@ impl NtLogicalCursorSuppressor {
 			}
 		}
 		if restored > 0 {
-			self.force_reshape(ram);
+			self.force_reshape(ram, hint_root);
 		}
 		self.suppressed = false;
 		restored
 	}
 
-	fn force_reshape(&self, ram: &mut [u8]) {
+	fn force_reshape(&self, ram: &mut [u8], hint_root: Option<&Root>) {
 		if let Some(log_pa) = self.log_pa {
 			if log_pa + 8 <= ram.len() {
 				ram[log_pa..log_pa + 8].fill(0);
 			}
 		}
-		// Also clear gpqCursor->spcurCurrent near gasyscur so win32k's next WM_SETCURSOR
-		// unconditionally calls zzzUpdateCursorImage and hands GDI the blanked bitmap.
+		// Also clear gpqCursor->spcurCurrent (both via desktop queue enumeration and near
+		// gasyscur) so win32k's next WM_SETCURSOR unconditionally calls zzzUpdateCursorImage
+		// and hands GDI the blanked bitmap.
 		let (Some(table_pa), Some(root), Some(layout)) = (self.gasyscur_pa, self.page_root, self.layout) else {
 			return;
 		};
-		let start = table_pa.saturating_sub(0x400) & !3;
-		let end = (table_pa + 0x400).min(ram.len().saturating_sub(4));
+		let clear_q_spcur = |ram: &mut [u8], gpq: u32| {
+			if let Some(q_pa) = translate_session_va(ram, root, gpq.wrapping_add(layout.q_spcur as u32), 0) {
+				if (q_pa & 0xFFF) <= 0xFFC && q_pa + 4 <= ram.len() {
+					let spcur = u32::from_le_bytes(ram[q_pa..q_pa + 4].try_into().unwrap());
+					if Self::cursor_id(ram, root, layout, spcur).is_some_and(|id| id > 0) {
+						ram[q_pa..q_pa + 4].fill(0);
+					}
+				}
+			}
+		};
+		if let Some(gw_root) = hint_root {
+			if let Some(queues) = guest_windows::find_queue_vas(ram, gw_root) {
+				for pq in queues {
+					clear_q_spcur(ram, pq);
+				}
+			}
+		}
+		let start = table_pa.saturating_sub(0x2000) & !3;
+		let end = (table_pa + 0x2000).min(ram.len().saturating_sub(4));
 		let mut pa = start;
 		while pa < end {
 			let gpq = u32::from_le_bytes(ram[pa..pa + 4].try_into().unwrap());
 			if (0xE000_0000..0xF800_0000).contains(&gpq) {
-				if let Some(q_pa) = translate_session_va(ram, root, gpq.wrapping_add(layout.q_spcur as u32), 0) {
-					if (q_pa & 0xFFF) <= 0xFFC && q_pa + 4 <= ram.len() {
-						let spcur = u32::from_le_bytes(ram[q_pa..q_pa + 4].try_into().unwrap());
-						if Self::cursor_id(ram, root, layout, spcur).is_some_and(|id| id > 0) {
-							ram[q_pa..q_pa + 4].fill(0);
-						}
-					}
-				}
+				clear_q_spcur(ram, gpq);
 			}
 			pa += 4;
 		}
@@ -2180,7 +2145,7 @@ impl NtLogicalCursorSuppressor {
 		host_dom_cursor_active: bool,
 	) -> usize {
 		if !host_dom_cursor_active {
-			return self.restore(ram);
+			return self.restore(ram, hint_root);
 		}
 		if self.failed_scans > 12 {
 			return 0;
@@ -2283,7 +2248,7 @@ impl NtLogicalCursorSuppressor {
 		}
 		if changed {
 			self.suppressed = true;
-			self.force_reshape(ram);
+			self.force_reshape(ram, hint_root);
 		}
 		self.blanked.len()
 	}
@@ -2335,11 +2300,16 @@ impl LegacyCursorSuppressor {
 		if matches!(root.era, crate::guest_windows::Era::Nt61) {
 			return 0;
 		}
-		// Delegate to guest_windows::hide_cursor for queue discovery, and record prior levels
-		// when possible so Pointer Lock can cleanly restore them.
-		let written = guest_windows::hide_cursor(ram, root).unwrap_or(0);
-		if written > 0 {
-			self.suppressed = true;
+		// Discover queue iCursorLevel physical addresses and record prior levels so
+		// Pointer Lock cleanly restores them.
+		let Some(addrs) = guest_windows::find_cursor_level_addrs(ram, root) else {
+			return 0;
+		};
+		let mut written = 0;
+		for phys in addrs {
+			if self.suppress_level_at(ram, phys) {
+				written += 1;
+			}
 		}
 		written
 	}
@@ -2357,6 +2327,272 @@ impl LegacyCursorSuppressor {
 			return true;
 		}
 		false
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Windows NT 3.51 (csrss.exe winsrv.dll + gdisrv) Cursor Bitmap Blanking
+// ---------------------------------------------------------------------------
+
+/// Reversible `csrss.exe` (`winsrv.dll` + `gdisrv`) cursor bitmap suppressor for Windows NT 3.51.
+///
+/// NT 3.51 runs USER and GDI in user-mode `csrss.exe` rather than kernel `win32k.sys`.
+/// System monochrome `CURSOR` objects (`rt == 3`, `cx == 32`, `cy == 64`, `hbmColor == 0`)
+/// reference 32x64 1bpp `BMOBJ` surfaces (128B AND mask + 128B XOR mask), and `gdisrv`'s
+/// active `SimPointer` holds a 32x32 1bpp `psoMask` (`hdev == 0`) paired with a 32x32
+/// `psoColor` surface at handle index `mask_idx - 1`. Blanking those bitmaps (AND -> 0xFF,
+/// XOR/color -> 0x00) drops NT 3.51 cursor drawing to 0px while preserving `psoSave` so the
+/// old snapshot cursor erases cleanly on the first move, and storing original bytes makes
+/// Pointer Lock restoration reversible.
+#[derive(Default)]
+pub struct WinNt35CursorSuppressor {
+	saved_bitmaps: HashMap<usize, Vec<u8>>,
+	sim_mask_pa: Option<usize>,
+	suppressed: bool,
+	located: bool,
+	failed_scans: u32,
+}
+
+impl WinNt35CursorSuppressor {
+	pub fn reset(&mut self) {
+		*self = Self::default();
+	}
+
+	pub fn is_suppressed(&self) -> bool {
+		self.suppressed && !self.saved_bitmaps.is_empty()
+	}
+
+	pub fn blanked_count(&self) -> usize {
+		self.saved_bitmaps.len()
+	}
+
+	pub fn restore(&mut self, ram: &mut [u8]) -> usize {
+		let mut restored = 0;
+		for (pa, orig) in self.saved_bitmaps.drain() {
+			if pa + orig.len() <= ram.len() {
+				ram[pa..pa + orig.len()].copy_from_slice(&orig);
+				restored += 1;
+			}
+		}
+		self.sim_mask_pa = None;
+		self.suppressed = false;
+		self.located = false;
+		restored
+	}
+
+	/// Finds the 4 KiB page-table page that maps virtual address `va` to physical address `pa`
+	/// (32-bit non-PAE paging, used by Windows NT 3.51).
+	fn find_pt_for_va_pa(ram: &[u8], va: u32, pa: usize) -> Option<usize> {
+		let pte_idx = ((va >> 12) & 0x3FF) as usize;
+		let want_frame = (pa & !0xFFF) as u32;
+		let off = pte_idx * 4;
+		let mut pt_pa = 0usize;
+		while pt_pa + 0x1000 <= ram.len() {
+			let pte = u32::from_le_bytes(ram[pt_pa + off..pt_pa + off + 4].try_into().unwrap());
+			if (pte & 1) != 0 && (pte & !0xFFF) == want_frame {
+				return Some(pt_pa);
+			}
+			pt_pa += 0x1000;
+		}
+		None
+	}
+
+	/// Blanks a virtually-contiguous surface starting at `(va, pa)` across any 4 KiB page
+	/// boundaries, saving each physical chunk's original bytes for reversible restore.
+	fn blank_surface_va(
+		&mut self,
+		ram: &mut [u8],
+		va: u32,
+		pa: usize,
+		len: usize,
+		split: usize,
+		fill_a: u8,
+		fill_b: u8,
+	) -> bool {
+		if pa >= ram.len() || len == 0 {
+			return false;
+		}
+		let page_off = pa & 0xFFF;
+		if page_off + len <= 0x1000 && pa + len <= ram.len() {
+			self.saved_bitmaps
+				.entry(pa)
+				.or_insert_with(|| ram[pa..pa + len].to_vec());
+			let a_len = split.min(len);
+			if a_len > 0 {
+				ram[pa..pa + a_len].fill(fill_a);
+			}
+			if a_len < len {
+				ram[pa + a_len..pa + len].fill(fill_b);
+			}
+			return true;
+		}
+		// Crosses a 4 KiB page boundary: translate subsequent virtual pages via csrss.exe's PT.
+		let Some(pt_pa) = Self::find_pt_for_va_pa(ram, va, pa) else {
+			return false;
+		};
+		let start_pte = ((va >> 12) & 0x3FF) as usize;
+		let mut chunks: Vec<(usize, usize, usize)> = Vec::new();
+		let mut rem = len;
+		let mut off_in_buf = 0usize;
+		let mut cur_off_in_page = page_off;
+		let mut pte_step = 0usize;
+		while rem > 0 {
+			let idx = start_pte + pte_step;
+			if idx >= 1024 {
+				return false;
+			}
+			let pte = u32::from_le_bytes(ram[pt_pa + idx * 4..pt_pa + idx * 4 + 4].try_into().unwrap());
+			if (pte & 1) == 0 {
+				return false;
+			}
+			let frame = (pte & !0xFFF) as usize;
+			let chunk_len = rem.min(0x1000 - cur_off_in_page);
+			let chunk_pa = frame + cur_off_in_page;
+			if chunk_pa + chunk_len > ram.len() {
+				return false;
+			}
+			chunks.push((chunk_pa, off_in_buf, chunk_len));
+			rem -= chunk_len;
+			off_in_buf += chunk_len;
+			cur_off_in_page = 0;
+			pte_step += 1;
+		}
+		for (chunk_pa, buf_off, chunk_len) in chunks {
+			self.saved_bitmaps
+				.entry(chunk_pa)
+				.or_insert_with(|| ram[chunk_pa..chunk_pa + chunk_len].to_vec());
+			for k in 0..chunk_len {
+				ram[chunk_pa + k] = if buf_off + k < split { fill_a } else { fill_b };
+			}
+		}
+		true
+	}
+
+	/// Synchronizes NT 3.51 `csrss.exe` cursor bitmap blanking with `host_dom_cursor_active`.
+	pub fn sync(&mut self, ram: &mut [u8], cpu_cr3: u32, host_dom_cursor_active: bool) -> usize {
+		if !host_dom_cursor_active {
+			return self.restore(ram);
+		}
+		if cpu_cr3 == 0 || ram.len() > 512 * 1024 * 1024 || ram.len() < 4096 {
+			return 0;
+		}
+		if self.suppressed && !self.saved_bitmaps.is_empty() {
+			if let Some(mask_pa) = self.sim_mask_pa {
+				if (mask_pa & 0xFFF) + 128 <= 0x1000
+					&& mask_pa + 128 <= ram.len()
+					&& ram[mask_pa..mask_pa + 128].iter().any(|&b| b != 0xFF)
+				{
+					ram[mask_pa..mask_pa + 128].fill(0xFF);
+				}
+			}
+			return self.saved_bitmaps.len();
+		}
+		if self.failed_scans >= 4 {
+			return 0;
+		}
+
+		let mut bm64_by_handle: HashMap<u32, Vec<(u32, usize)>> = HashMap::new();
+		let mut cursor_mask_handles: HashSet<u32> = HashSet::new();
+		let mut sim_masks: Vec<(u32, u32, usize)> = Vec::new();
+		let mut sim_colors: Vec<(u32, u32, usize, usize)> = Vec::new();
+
+		let limit = ram.len().saturating_sub(0x54 + 128);
+		let mut i = 0x28usize;
+		while i <= limit {
+			let w = u32::from_le_bytes(ram[i..i + 4].try_into().unwrap());
+			if w != 32 {
+				i += 4;
+				continue;
+			}
+			let h = u32::from_le_bytes(ram[i + 4..i + 8].try_into().unwrap());
+			if h == 64 {
+				// Candidate 1: 32x64 1bpp BMOBJ header at i (-0x1c = hsurf, +0x54 = bits)
+				let cj = u32::from_le_bytes(ram[i + 8..i + 12].try_into().unwrap());
+				if cj == 256 && i + 0x54 < ram.len() {
+					let pv_bits = u32::from_le_bytes(ram[i + 12..i + 16].try_into().unwrap());
+					let pv_scan0 = u32::from_le_bytes(ram[i + 16..i + 20].try_into().unwrap());
+					let l_delta = u32::from_le_bytes(ram[i + 20..i + 24].try_into().unwrap());
+					let i_fmt = u32::from_le_bytes(ram[i + 28..i + 32].try_into().unwrap());
+					if l_delta == 4 && i_fmt == 1 && pv_bits != 0 && pv_bits == pv_scan0 {
+						let hsurf = u32::from_le_bytes(ram[i - 0x1c..i - 0x18].try_into().unwrap());
+						if hsurf != 0 {
+							bm64_by_handle.entry(hsurf).or_default().push((pv_bits, i + 0x54));
+						}
+					}
+				}
+				// Candidate 2: NT 3.51 monochrome CURSOR object (+0x18 = rt(3), +0x28 = cx(32), +0x2c = cy(64),
+				// +0x34 = hbmMask, +0x38 = hbmColor(0)).
+				if i + 0x14 <= ram.len() {
+					let rt = u32::from_le_bytes(ram[i - 0x10..i - 0x0c].try_into().unwrap());
+					let flags = u32::from_le_bytes(ram[i - 0x0c..i - 0x08].try_into().unwrap());
+					let hbm_mask = u32::from_le_bytes(ram[i + 0x0c..i + 0x10].try_into().unwrap());
+					let hbm_color = u32::from_le_bytes(ram[i + 0x10..i + 0x14].try_into().unwrap());
+					if rt == 3 && (flags & !0xFF) == 0 && hbm_mask != 0 && hbm_color == 0 {
+						cursor_mask_handles.insert(hbm_mask);
+					}
+				}
+			} else if h == 32 {
+				// Candidate 3: gdisrv SimPointer active 32x32 BMOBJ (hdev == 0)
+				let cj = u32::from_le_bytes(ram[i + 8..i + 12].try_into().unwrap()) as usize;
+				if matches!(cj, 128 | 512 | 1024 | 2048 | 3072 | 4096) && i + 0x54 < ram.len() {
+					let pv_bits = u32::from_le_bytes(ram[i + 12..i + 16].try_into().unwrap());
+					let pv_scan0 = u32::from_le_bytes(ram[i + 16..i + 20].try_into().unwrap());
+					let l_delta = u32::from_le_bytes(ram[i + 20..i + 24].try_into().unwrap()) as usize;
+					let i_fmt = u32::from_le_bytes(ram[i + 28..i + 32].try_into().unwrap());
+					let hdev = u32::from_le_bytes(ram[i - 0x08..i - 0x04].try_into().unwrap());
+					if hdev == 0 && pv_bits != 0 && pv_bits == pv_scan0 && l_delta > 0 && l_delta * 32 == cj {
+						let hsurf = u32::from_le_bytes(ram[i - 0x1c..i - 0x18].try_into().unwrap());
+						if hsurf != 0 {
+							if cj == 128 && l_delta == 4 && i_fmt == 1 {
+								sim_masks.push((hsurf, pv_bits, i + 0x54));
+							} else if (1..=6).contains(&i_fmt) {
+								sim_colors.push((hsurf, pv_bits, i + 0x54, cj));
+							}
+						}
+					}
+				}
+			}
+			i += 4;
+		}
+
+		let mut matched_bits: Vec<(u32, usize)> = Vec::new();
+		for hbm in &cursor_mask_handles {
+			if let Some(pas) = bm64_by_handle.get(hbm) {
+				matched_bits.extend_from_slice(pas);
+			}
+		}
+		if matched_bits.len() < 3 {
+			self.failed_scans = self.failed_scans.saturating_add(1);
+			return 0;
+		}
+
+		let mut count = 0usize;
+		for (pv_bits, bits_pa) in matched_bits {
+			if self.blank_surface_va(ram, pv_bits, bits_pa, 256, 128, 0xFF, 0x00) {
+				count += 1;
+			}
+		}
+		for (mask_hsurf, mask_va, mask_pa) in sim_masks {
+			if self.blank_surface_va(ram, mask_va, mask_pa, 128, 128, 0xFF, 0xFF) {
+				self.sim_mask_pa = Some(mask_pa);
+				count += 1;
+			}
+			let mask_idx = mask_hsurf >> 16;
+			let mask_lo = mask_hsurf & 0xFFFF;
+			if mask_idx > 0 {
+				let want_color_hsurf = ((mask_idx - 1) << 16) | mask_lo;
+				for &(color_hsurf, color_va, color_pa, cj) in &sim_colors {
+					if color_hsurf == want_color_hsurf
+						&& self.blank_surface_va(ram, color_va, color_pa, cj, 0, 0x00, 0x00)
+					{
+						count += 1;
+					}
+				}
+			}
+		}
+		self.located = true;
+		self.suppressed = count > 0;
+		count
 	}
 }
 
@@ -2717,7 +2953,7 @@ struct Win16DisplayCursorPatch {
 	set_cursor: DisplayEntryAddr,
 	move_cursor: DisplayEntryAddr,
 	check_cursor: DisplayEntryAddr,
-	set_orig: [u8; 3],
+	set_orig: [u8; 6],
 	move_orig: Vec<u8>,
 	check_orig: u8,
 	arm_pt: (u16, u16),
@@ -2950,8 +3186,8 @@ impl Win16GuestCursorState {
 		if patch.stage == DisplayPatchStage::Restored {
 			return false;
 		}
-		if patch.set_cursor.pa + 3 <= ram.len() {
-			ram[patch.set_cursor.pa..patch.set_cursor.pa + 3].copy_from_slice(&patch.set_orig);
+		if patch.set_cursor.pa + 6 <= ram.len() {
+			ram[patch.set_cursor.pa..patch.set_cursor.pa + 6].copy_from_slice(&patch.set_orig);
 		}
 		if patch.move_cursor.pa + patch.move_orig.len() <= ram.len() {
 			ram[patch.move_cursor.pa..patch.move_cursor.pa + patch.move_orig.len()].copy_from_slice(&patch.move_orig);
@@ -2984,12 +3220,12 @@ impl Win16GuestCursorState {
 				find_win16_display_cursor_entries(ram, ldtr_base, cr0, cr3, cr4)
 			{
 				let move_len = if set_cursor.seg == move_cursor.seg { 15 } else { 17 };
-				if set_cursor.pa + 3 <= ram.len()
+				if set_cursor.pa + 6 <= ram.len()
 					&& move_cursor.pa + move_len <= ram.len()
 					&& check_cursor.pa < ram.len()
 				{
-					let mut set_orig = [0u8; 3];
-					set_orig.copy_from_slice(&ram[set_cursor.pa..set_cursor.pa + 3]);
+					let mut set_orig = [0u8; 6];
+					set_orig.copy_from_slice(&ram[set_cursor.pa..set_cursor.pa + 6]);
 					let move_orig = ram[move_cursor.pa..move_cursor.pa + move_len].to_vec();
 					let check_orig = ram[check_cursor.pa];
 					self.display_patch = Some(Win16DisplayCursorPatch {
@@ -3053,16 +3289,19 @@ impl Win16GuestCursorState {
 			DisplayPatchStage::ArmedHide => {
 				if cur_pt != patch.arm_pt {
 					// Stage 2: pre-existing cursor was erased by SetCursor(NULL); lock all 3 exports.
+					// DISPLAY.DRV!SetCursor must return AX=1 (MOV AX, 1; RETF 4) so Win 3.1/98/ME USER.EXE never recurses/spins.
 					ram[patch.move_cursor.pa..patch.move_cursor.pa + patch.move_orig.len()]
 						.copy_from_slice(&patch.move_orig);
-					ram[patch.set_cursor.pa..patch.set_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
+					ram[patch.set_cursor.pa..patch.set_cursor.pa + 6]
+						.copy_from_slice(&[0xB8, 0x01, 0x00, 0xCA, 0x04, 0x00]);
 					ram[patch.move_cursor.pa..patch.move_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
 					ram[patch.check_cursor.pa] = 0xCB;
 					patch.stage = DisplayPatchStage::Locked;
 				}
 			}
 			DisplayPatchStage::Locked => {
-				ram[patch.set_cursor.pa..patch.set_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
+				ram[patch.set_cursor.pa..patch.set_cursor.pa + 6]
+					.copy_from_slice(&[0xB8, 0x01, 0x00, 0xCA, 0x04, 0x00]);
 				ram[patch.move_cursor.pa..patch.move_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
 				ram[patch.check_cursor.pa] = 0xCB;
 			}
@@ -3398,6 +3637,7 @@ pub struct MouseEngine {
 	pub router: MouseRouter,
 	pub modern_cursor: ModernCursorSuppressor,
 	pub nt_logical_cursor: NtLogicalCursorSuppressor,
+	pub winnt35_cursor: WinNt35CursorSuppressor,
 	pub legacy_cursor: LegacyCursorSuppressor,
 	pub win16_cursor: Win16GuestCursorState,
 	last_modern_shape: Option<ModernCursorShape>,
@@ -3408,6 +3648,7 @@ impl MouseEngine {
 		self.router.reset();
 		self.modern_cursor.reset();
 		self.nt_logical_cursor.reset();
+		self.winnt35_cursor.reset();
 		self.legacy_cursor.reset();
 		self.win16_cursor.reset();
 		self.last_modern_shape = None;
@@ -3427,6 +3668,7 @@ impl MouseEngine {
 		}
 		if !active {
 			self.nt_logical_cursor.sync(ram, root, 0, false, false);
+			self.winnt35_cursor.sync(ram, 0, false);
 		}
 		self.legacy_cursor.sync(ram, root, active);
 		if !active {
@@ -3484,19 +3726,31 @@ impl MouseEngine {
 			)
 		});
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
-			|| self.modern_cursor.is_located();
+			|| self.modern_cursor.is_located()
+			|| (root.is_none() && ram.len() >= 768 * 1024 * 1024);
 		if !is_legacy_era && !is_modern_nt61 {
 			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
 		}
-		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() {
+		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
 			None
 		} else {
 			self.modern_cursor.read(ram, pos, active)
 		};
+		if root.is_none()
+			&& !is_legacy_era
+			&& !is_modern_nt61
+			&& !self.nt_logical_cursor.is_suppressed()
+			&& !self.modern_cursor.is_located()
+		{
+			self.winnt35_cursor.sync(ram, cpu_cr3, active);
+		}
 		if shape.is_some() {
 			self.last_modern_shape = shape;
 		}
-		self.legacy_cursor.sync(ram, root, active);
+		// When NtLogicalCursorSuppressor has blanked gasyscur and cleared gpcurPhysCurrent = 0,
+		// keep iCursorLevel >= 0 so win32k's zzzUpdateCursorImage sees pcurNew != 0 and calls
+		// GreSetPointer to flush any cached vga.dll / framebuf.dll pointer shape.
+		self.legacy_cursor.sync(ram, root, active && !self.nt_logical_cursor.is_suppressed());
 		shape
 	}
 
@@ -3523,19 +3777,28 @@ impl MouseEngine {
 			)
 		});
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
-			|| self.modern_cursor.is_located();
+			|| self.modern_cursor.is_located()
+			|| (root.is_none() && ram.len() >= 768 * 1024 * 1024);
 		if !is_legacy_era && !is_modern_nt61 {
 			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
 		}
-		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() {
+		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
 			None
 		} else {
 			self.modern_cursor.suppress_immediately(ram, pos, active)
 		};
+		if root.is_none()
+			&& !is_legacy_era
+			&& !is_modern_nt61
+			&& !self.nt_logical_cursor.is_suppressed()
+			&& !self.modern_cursor.is_located()
+		{
+			self.winnt35_cursor.sync(ram, cpu_cr3, active);
+		}
 		if shape.is_some() {
 			self.last_modern_shape = shape;
 		}
-		self.legacy_cursor.sync(ram, root, active);
+		self.legacy_cursor.sync(ram, root, active && !self.nt_logical_cursor.is_suppressed());
 		shape
 	}
 
@@ -4711,5 +4974,132 @@ mod tests {
 		let _ = sup.read(&mut ram, Some((200, 150)), true);
 		assert!(ram[custom_mask_pa..custom_mask_pa + 32].iter().all(|&b| b == 0xFF));
 		assert!(ram[custom_mask_pa + 32..custom_mask_pa + 64].iter().all(|&b| b == 0x00));
+	}
+
+	#[test]
+	fn winnt35_cursor_suppressor_blanks_and_restores_without_touching_icons_or_save() {
+		let mut ram = vec![0u8; 128 * 1024];
+		let write_u32 = |ram: &mut [u8], pa: usize, val: u32| {
+			ram[pa..pa + 4].copy_from_slice(&val.to_le_bytes());
+		};
+		let write_bm64 = |ram: &mut [u8], base: usize, hsurf: u32, hdev: u32, and_fill: u8, xor_fill: u8| {
+			// base is the location of cx=32, cy=64, cjBits=256; hsurf is at -0x1c, hdev at -0x08, bits at +0x54.
+			write_u32(ram, base - 0x1c, hsurf);
+			write_u32(ram, base - 0x08, hdev);
+			write_u32(ram, base, 32);
+			write_u32(ram, base + 4, 64);
+			write_u32(ram, base + 8, 256);
+			write_u32(ram, base + 12, 0x0025_0000 + base as u32);
+			write_u32(ram, base + 16, 0x0025_0000 + base as u32);
+			write_u32(ram, base + 20, 4);
+			write_u32(ram, base + 24, 2);
+			write_u32(ram, base + 28, 1);
+			ram[base + 0x54..base + 0x54 + 128].fill(and_fill);
+			ram[base + 0x54 + 128..base + 0x54 + 256].fill(xor_fill);
+		};
+		let write_cursor_obj = |ram: &mut [u8], base: usize, lpname: u32, hbm_mask: u32, hbm_color: u32| {
+			// base is +0x28 of CURSOR struct (where cx=32, cy=64 live).
+			write_u32(ram, base - 0x10, 3); // rt = RT_CURSOR
+			write_u32(ram, base - 0x0c, 1); // flags
+			write_u32(ram, base - 0x08, lpname);
+			write_u32(ram, base, 32);
+			write_u32(ram, base + 4, 64);
+			write_u32(ram, base + 0x0c, hbm_mask);
+			write_u32(ram, base + 0x10, hbm_color);
+		};
+
+		// 3 system monochrome cursors
+		let cur_bases = [0x1000usize, 0x1400, 0x1800];
+		let handles = [0x00bc_0414u32, 0x0068_0494, 0x0063_0494];
+		for (idx, (&bm_base, &h)) in cur_bases.iter().zip(handles.iter()).enumerate() {
+			write_bm64(&mut ram, bm_base, h, 0x0025_4f28, 0x3F, 0x40);
+			write_cursor_obj(&mut ram, 0x3000 + idx * 0x80, 0x7F00 + idx as u32, h, 0);
+		}
+		// 1 color icon (hbmColor != 0): MUST NOT be blanked
+		let icon_bm_base = 0x1c00usize;
+		write_bm64(&mut ram, icon_bm_base, 0x0075_0394, 0x0025_4f28, 0xAA, 0x55);
+		write_cursor_obj(&mut ram, 0x3300, 0x7F01, 0x0075_0394, 0x0076_0394);
+
+		// SimPointer active surfaces: psoColor (0x00880094, crossing a 4 KiB page boundary into
+		// non-contiguous physical page 0x0A000 via page table at 0x09000), psoMask (0x00890094),
+		// and psoSave (0x008a0094).
+		let pt_pa = 0x9000usize;
+		let sim_color_base = 0x4A50usize; // bits start at 0x4AA4 -> 0x55C bytes in page 0x4000, 0xAA4 bytes in page 0xA000
+		let sim_color_va = 0x0026_7AA4u32;
+		let sim_color_page1 = 0xA000usize;
+		let pte_idx = ((sim_color_va >> 12) & 0x3FF) as usize;
+		write_u32(&mut ram, pt_pa + pte_idx * 4, 0x4000 | 0x67);
+		write_u32(&mut ram, pt_pa + (pte_idx + 1) * 4, (sim_color_page1 as u32) | 0x67);
+
+		write_u32(&mut ram, sim_color_base - 0x1c, 0x0088_0094);
+		write_u32(&mut ram, sim_color_base - 0x08, 0); // hdev == 0
+		write_u32(&mut ram, sim_color_base, 32);
+		write_u32(&mut ram, sim_color_base + 4, 32);
+		write_u32(&mut ram, sim_color_base + 8, 4096);
+		write_u32(&mut ram, sim_color_base + 12, sim_color_va);
+		write_u32(&mut ram, sim_color_base + 16, sim_color_va);
+		write_u32(&mut ram, sim_color_base + 20, 128);
+		write_u32(&mut ram, sim_color_base + 28, 6);
+		ram[sim_color_base + 0x54..0x5000].fill(0xCC);
+		ram[sim_color_page1..sim_color_page1 + 0xAA4].fill(0xDD);
+		// Unrelated adjacent physical page 0x5000 must NOT be touched!
+		ram[0x5000..0x5100].fill(0xEE);
+
+		let sim_mask_base = 0x6000usize;
+		write_u32(&mut ram, sim_mask_base - 0x1c, 0x0089_0094);
+		write_u32(&mut ram, sim_mask_base - 0x08, 0); // hdev == 0
+		write_u32(&mut ram, sim_mask_base, 32);
+		write_u32(&mut ram, sim_mask_base + 4, 32);
+		write_u32(&mut ram, sim_mask_base + 8, 128);
+		write_u32(&mut ram, sim_mask_base + 12, 0x0026_8b24);
+		write_u32(&mut ram, sim_mask_base + 16, 0x0026_8b24);
+		write_u32(&mut ram, sim_mask_base + 20, 4);
+		write_u32(&mut ram, sim_mask_base + 28, 1);
+		ram[sim_mask_base + 0x54..sim_mask_base + 0x54 + 128].fill(0x1F);
+
+		let sim_save_base = 0x7000usize;
+		write_u32(&mut ram, sim_save_base - 0x1c, 0x008a_0094);
+		write_u32(&mut ram, sim_save_base - 0x08, 0);
+		write_u32(&mut ram, sim_save_base, 32);
+		write_u32(&mut ram, sim_save_base + 4, 32);
+		write_u32(&mut ram, sim_save_base + 8, 4096);
+		write_u32(&mut ram, sim_save_base + 12, 0x0026_8c24);
+		write_u32(&mut ram, sim_save_base + 16, 0x0026_8c24);
+		write_u32(&mut ram, sim_save_base + 20, 128);
+		write_u32(&mut ram, sim_save_base + 28, 6);
+		ram[sim_save_base + 0x54..sim_save_base + 0x54 + 4096].fill(0x80);
+
+		let mut sup = WinNt35CursorSuppressor::default();
+		// Real-mode (cr3 == 0) must skip immediately
+		assert_eq!(sup.sync(&mut ram, 0, true), 0);
+		assert!(!sup.is_suppressed());
+
+		// Paged mode blanks 3 system cursors + psoMask + psoColor = 5 surfaces
+		let count = sup.sync(&mut ram, 0x0003_0000, true);
+		assert_eq!(count, 5);
+		assert!(sup.is_suppressed());
+		for &b in &cur_bases {
+			assert!(ram[b + 0x54..b + 0x54 + 128].iter().all(|&x| x == 0xFF));
+			assert!(ram[b + 0x54 + 128..b + 0x54 + 256].iter().all(|&x| x == 0x00));
+		}
+		assert!(ram[sim_mask_base + 0x54..sim_mask_base + 0x54 + 128].iter().all(|&x| x == 0xFF));
+		assert!(ram[sim_color_base + 0x54..0x5000].iter().all(|&x| x == 0x00));
+		assert!(ram[sim_color_page1..sim_color_page1 + 0xAA4].iter().all(|&x| x == 0x00));
+		// Unrelated adjacent physical page, icon, and psoSave must be completely untouched
+		assert!(ram[0x5000..0x5100].iter().all(|&x| x == 0xEE));
+		assert!(ram[icon_bm_base + 0x54..icon_bm_base + 0x54 + 128].iter().all(|&x| x == 0xAA));
+		assert!(ram[sim_save_base + 0x54..sim_save_base + 0x54 + 4096].iter().all(|&x| x == 0x80));
+
+		// Reversible restore for Pointer Lock (6 saved chunks: 3 cursors + psoMask + 2 psoColor pages)
+		let restored = sup.sync(&mut ram, 0x0003_0000, false);
+		assert_eq!(restored, 6);
+		assert!(!sup.is_suppressed());
+		for &b in &cur_bases {
+			assert!(ram[b + 0x54..b + 0x54 + 128].iter().all(|&x| x == 0x3F));
+			assert!(ram[b + 0x54 + 128..b + 0x54 + 256].iter().all(|&x| x == 0x40));
+		}
+		assert!(ram[sim_mask_base + 0x54..sim_mask_base + 0x54 + 128].iter().all(|&x| x == 0x1F));
+		assert!(ram[sim_color_base + 0x54..0x5000].iter().all(|&x| x == 0xCC));
+		assert!(ram[sim_color_page1..sim_color_page1 + 0xAA4].iter().all(|&x| x == 0xDD));
 	}
 }

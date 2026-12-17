@@ -703,6 +703,8 @@ pub struct Vga {
 	bda_shape_pending: bool,
 	// BDA character height (0x485) seen at the last call with RAM, for text resizing in out8.
 	bda_char_height: u8,
+	/// Optional host-requested dynamic text row count (set by resize_text_mode, cleared by set_mode_regs).
+	dynamic_text_rows: Option<u32>,
 }
 
 impl Default for Vga {
@@ -765,6 +767,7 @@ impl Vga {
 			bda_pos_pending: false,
 			bda_shape_pending: false,
 			bda_char_height: 16,
+			dynamic_text_rows: None,
 		};
 		v.set_mode_regs(0x03);
 		v
@@ -922,7 +925,9 @@ impl Vga {
 		let cols = if self.text_cols == 0 { 80 } else { self.text_cols };
 		let ch = self.text_char_height();
 		let cw = self.text_char_width(ch);
-		let rows = if self.custom_font_loaded {
+		let rows = if let Some(dyn_rows) = self.dynamic_text_rows {
+			dyn_rows.clamp(1, 60)
+		} else if self.custom_font_loaded {
 			(400 / ch).clamp(1, 60)
 		} else if ch <= 8 {
 			50
@@ -935,11 +940,94 @@ impl Vga {
 		(cols, rows, cw, ch)
 	}
 
+	/// Dynamically resizes VGA text mode columns and rows to fit `target_w` x `target_h`,
+	/// reflowing existing 0xB8000/0xB0000 cells, clamping BDA cursors, and updating BDA + CRTC.
+	pub fn resize_text_mode(&mut self, ram: &mut [u8], target_w: u32, target_h: u32) -> (u32, u32) {
+		if !self.is_text_mode() {
+			return (self.width, self.height);
+		}
+		let ch = self.text_char_height().max(8);
+		let cw = self.text_char_width(ch).max(8);
+		let old_cols = self.text_cols.max(1);
+		let old_rows = self.text_rows.max(1);
+		let mut new_cols = (target_w / cw).clamp(80, 160);
+		let mut new_rows = (target_h / ch).clamp(25, 60);
+		// Keep page 0 strictly within the 32 KiB text VRAM aperture (16,384 cells).
+		while new_cols * new_rows * 2 > 0x8000 && new_rows > 25 {
+			new_rows -= 1;
+		}
+		while new_cols * new_rows * 2 > 0x8000 && new_cols > 80 {
+			new_cols -= 1;
+		}
+		if new_cols != old_cols || new_rows != old_rows {
+			let vram_base: usize = if self.mode == 0x07 || (self.gc_regs[6] >> 2) & 3 == 2 { 0xB0000 } else { 0xB8000 };
+			let old_bytes = ((old_cols * old_rows) as usize * 2).min(0x8000);
+			let mut old_buf = vec![0u8; old_bytes];
+			if vram_base + old_bytes <= ram.len() {
+				old_buf.copy_from_slice(&ram[vram_base..vram_base + old_bytes]);
+			}
+			let new_cells = (new_cols * new_rows) as usize;
+			if vram_base + new_cells * 2 <= ram.len() {
+				for i in 0..new_cells {
+					ram[vram_base + i * 2] = 0x20;
+					ram[vram_base + i * 2 + 1] = 0x07;
+				}
+				let copy_rows = old_rows.min(new_rows) as usize;
+				let copy_cols = old_cols.min(new_cols) as usize;
+				for r in 0..copy_rows {
+					let src_off = r * old_cols as usize * 2;
+					let dst_off = vram_base + r * new_cols as usize * 2;
+					let row_bytes = copy_cols * 2;
+					if src_off + row_bytes <= old_buf.len() && dst_off + row_bytes <= ram.len() {
+						ram[dst_off..dst_off + row_bytes].copy_from_slice(&old_buf[src_off..src_off + row_bytes]);
+					}
+				}
+			}
+		}
+
+		self.text_cols = new_cols;
+		self.text_rows = new_rows;
+		self.dynamic_text_rows = Some(new_rows);
+		self.width = new_cols * cw;
+		self.height = new_rows * ch;
+
+		// Update BIOS Data Area (BDA) so DOS, COMMAND.COM, and INT 10h observe the live grid.
+		if ram.len() > BDA_VIDEO_ROWS_MINUS1 {
+			ram[BDA_VIDEO_COLS] = new_cols as u8;
+			ram[BDA_VIDEO_COLS + 1] = (new_cols >> 8) as u8;
+			let page_size = (new_cols * new_rows * 2).min(0x8000) as u16;
+			ram[BDA_VIDEO_PAGE_SIZE] = page_size as u8;
+			ram[BDA_VIDEO_PAGE_SIZE + 1] = (page_size >> 8) as u8;
+			ram[BDA_VIDEO_ROWS_MINUS1] = (new_rows - 1) as u8;
+			for p in 0..8 {
+				let off = BDA_CURSOR_POS + p * 2;
+				let col = (ram[off] as u32).min(new_cols - 1) as u8;
+				let row = (ram[off + 1] as u32).min(new_rows - 1) as u8;
+				ram[off] = col;
+				ram[off + 1] = row;
+			}
+			let page = (ram[BDA_ACTIVE_PAGE] & 7) as usize;
+			let cur_col = ram[BDA_CURSOR_POS + page * 2];
+			let cur_row = ram[BDA_CURSOR_POS + page * 2 + 1];
+			self.last_bda_cursor_col = cur_col;
+			self.last_bda_cursor_row = cur_row;
+			let pos = (cur_row as u32 * new_cols + cur_col as u32) & 0xFFFF;
+			self.crtc_regs[0x0E] = (pos >> 8) as u8;
+			self.crtc_regs[0x0F] = pos as u8;
+		}
+		self.crtc_regs[0x01] = (new_cols - 1).min(255) as u8;
+		self.crtc_regs[0x13] = (new_cols / 2).min(255) as u8;
+		self.dirty = true;
+		self.full_dirty = true;
+		(self.width, self.height)
+	}
+
 	/// The register, DAC and plane half of an INT 10h mode set; set_mode adds the RAM half.
 	fn set_mode_regs(&mut self, raw: u8) {
 		let clear_vram = raw & 0x80 == 0;
 		let m = raw & 0x7F;
 		self.mode = m;
+		self.dynamic_text_rows = None;
 		self.reset_registers();
 		match m {
 			0x00 | 0x01 => {
@@ -1961,6 +2049,7 @@ impl Vga {
 		self.height = num(v, "height") as u32;
 		self.text_cols = num(v, "textCols") as u32;
 		self.text_rows = num(v, "textRows") as u32;
+		self.dynamic_text_rows = None;
 		let latch = bytes(v, "latch");
 		copy_regs(&mut self.latch, &latch);
 		let dac = b64(&v["dac"]);
@@ -2000,6 +2089,9 @@ impl Vga {
 		// vga.ts reads the BDA cursor baseline from the restored RAM here
 		self.bda_pos_pending = true;
 		self.bda_shape_pending = true;
+		if self.is_text_mode() && self.text_rows > 25 && self.text_char_height() > 8 {
+			self.dynamic_text_rows = Some(self.text_rows);
+		}
 	}
 
 	/// The `meta.vga` object of a VDS1 snapshot, as VgaController.exportState writes it.
