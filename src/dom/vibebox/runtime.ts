@@ -948,6 +948,8 @@ export function launchVmRuntime(
 			const osBootSplash: WindowsBootSplashController | null = osSplashKind
 				? createWindowsBootSplash(osSplashKind)
 				: null;
+			let osBootSplashShownAt = 0;
+			let osBootSplashMinHideTimer = 0;
 			const seamlessBootGuard = new SeamlessBootGuard({ splashKind: osSplashKind });
 			let seamlessChromeActive = false;
 			let bootProgressStatusText = 'Starting up...';
@@ -1447,6 +1449,11 @@ export function launchVmRuntime(
 					splashDownloadPct = -1;
 					biosOverlay.hidden = true;
 					bootProgressStatusText = 'Starting up...';
+					osBootSplashShownAt = performance.now();
+					if (osBootSplashMinHideTimer) {
+						window.clearTimeout(osBootSplashMinHideTimer);
+						osBootSplashMinHideTimer = 0;
+					}
 					osBootSplash.show();
 					syncBootTelemetry(true);
 					startOsSplashRevealTimer();
@@ -5351,38 +5358,59 @@ export function launchVmRuntime(
 									.restoreState(bytesToRestore)
 									.then(() => {
 										if (!closed) {
-											if (session.isPaused()) session.resume();
-											hideRestoreOverlay();
-											stopOsSplashRevealTimer();
-											syncBootTelemetry(false);
-											osBootSplash?.hideImmediate();
-											splashPhase = 'hidden';
-											biosOverlay.hidden = true;
-											showStatus('Running');
-											syncPauseOverlay();
-											updateWindowTitle();
-											if (!userResizedWindow) {
-												lastGuestResizeW = 0;
-												lastGuestResizeH = 0;
-												lastObservedWinW = 0;
-												lastObservedWinH = 0;
-												lastObservedVpW = 0;
-												lastObservedVpH = 0;
-												syncWindowToGuest(true);
-											} else {
-												applyDisplayScale(true);
-												if (
-													dynamicGuestResize &&
-													autoResizeGuest &&
-													!scaledMode &&
-													!seamlessMode &&
-													viewport.clientWidth > 0 &&
-													viewport.clientHeight > 0
-												) {
-													scheduleGuestResizeHint(viewport.clientWidth, viewport.clientHeight, true);
+											const finishRestoreReveal = (): void => {
+												if (closed) return;
+												osBootSplashMinHideTimer = 0;
+												if (session.isPaused()) session.resume();
+												hideRestoreOverlay();
+												stopOsSplashRevealTimer();
+												syncBootTelemetry(false);
+												osBootSplash?.hideImmediate();
+												splashPhase = 'hidden';
+												biosOverlay.hidden = true;
+												showStatus('Running');
+												syncPauseOverlay();
+												updateWindowTitle();
+												if (!userResizedWindow) {
+													lastGuestResizeW = 0;
+													lastGuestResizeH = 0;
+													lastObservedWinW = 0;
+													lastObservedWinH = 0;
+													lastObservedVpW = 0;
+													lastObservedVpH = 0;
+													syncWindowToGuest(true);
+												} else {
+													applyDisplayScale(true);
+													if (
+														dynamicGuestResize &&
+														autoResizeGuest &&
+														!scaledMode &&
+														!seamlessMode &&
+														viewport.clientWidth > 0 &&
+														viewport.clientHeight > 0
+													) {
+														scheduleGuestResizeHint(viewport.clientWidth, viewport.clientHeight, true);
+													}
 												}
+												focusVmDisplay();
+											};
+											// Keep the authentic OS boot animation visible long enough for its logo/fade
+											// (e.g. XP's rough stepped VGA fade-in) to play instead of flashing black.
+											const minBootMs = osBootSplash
+												? osBootSplash.kind === 'winxp'
+													? 1450
+													: 850
+												: 0;
+											const remainingMs =
+												osBootSplash && osBootSplash.isVisible()
+													? Math.max(0, minBootMs - (performance.now() - osBootSplashShownAt))
+													: 0;
+											if (remainingMs > 16) {
+												if (osBootSplashMinHideTimer) window.clearTimeout(osBootSplashMinHideTimer);
+												osBootSplashMinHideTimer = window.setTimeout(finishRestoreReveal, remainingMs);
+											} else {
+												finishRestoreReveal();
 											}
-											focusVmDisplay();
 										}
 									})
 									.catch((err) => {

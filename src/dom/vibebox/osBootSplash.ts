@@ -485,6 +485,8 @@ interface BootScreenFade {
 	// layers are stored in
 	src: string;
 	stepMs: number;
+	// optional per-step durations (ms) for rough, non-linear hardware DAC fade stutter
+	stepDurationsMs?: readonly number[];
 }
 
 interface BootScreenSpec {
@@ -497,14 +499,19 @@ interface BootScreenSpec {
 
 const BOOT_ASSET_BASE = '/vibedos-boot/';
 
-// ntoskrnl.exe BITMAP 1 on the 640x480 mode, drawn untouched so the bright orange "xp",
-// flag shading and rounded progress bar track stay crisp without palette-index corruption.
+// ntoskrnl.exe BITMAP 1 on the 640x480 16-color VGA mode, stepped in with an authentic
+// rough, non-linear VGA DAC palette fade (winxp-fade.png) that stutters like real XP IDE boot.
 // BITMAP 8 (three glowing blue blocks) sweeps across the box interior at (259, 354) from
-// frame 0 at 80.11 ms per step over 18 positions.
+// 320 ms at 80.11 ms per step over 18 positions.
 const WINXP_SCREEN: BootScreenSpec = {
 	width: 640,
 	height: 480,
 	layers: [{ src: 'winxp-boot.png', x: 0, y: 0 }],
+	fade: {
+		src: 'winxp-fade.png',
+		stepMs: 68,
+		stepDurationsMs: [55, 115, 45, 130, 50, 95, 140, 45, 85, 120, 55, 95, 50, 115, 65, 80],
+	},
 	sprite: {
 		src: 'winxp-bar.png',
 		x: 259,
@@ -512,7 +519,7 @@ const WINXP_SCREEN: BootScreenSpec = {
 		w: 118,
 		h: 9,
 		cols: 18,
-		startMs: 0,
+		startMs: 320,
 		stepMs: 80.11,
 		cellAt: (step) => step % 18,
 	},
@@ -714,14 +721,41 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 		fadePalettes = pal;
 		const last = (fadeSteps - 1) * 16 * 4;
 		const lookup = new Map<number, number>();
+		const finalRgb = new Uint8Array(16 * 3);
 		for (let i = 15; i >= 0; i--) {
-			lookup.set((pal[last + i * 4] << 16) | (pal[last + i * 4 + 1] << 8) | pal[last + i * 4 + 2], i);
+			const r = pal[last + i * 4];
+			const g = pal[last + i * 4 + 1];
+			const b = pal[last + i * 4 + 2];
+			finalRgb[i * 3] = r;
+			finalRgb[i * 3 + 1] = g;
+			finalRgb[i * 3 + 2] = b;
+			lookup.set((r << 16) | (g << 8) | b, i);
 		}
 		fadeFrame = ctx.getImageData(0, 0, spec.width, spec.height);
 		const px = fadeFrame.data;
 		fadeIndex = new Uint8Array(spec.width * spec.height);
 		for (let i = 0, p = 0; i < fadeIndex.length; i++, p += 4) {
-			fadeIndex[i] = lookup.get((px[p] << 16) | (px[p + 1] << 8) | px[p + 2]) ?? 0;
+			const r = px[p];
+			const g = px[p + 1];
+			const b = px[p + 2];
+			const exact = lookup.get((r << 16) | (g << 8) | b);
+			if (exact !== undefined) {
+				fadeIndex[i] = exact;
+			} else {
+				let best = 0;
+				let bestDist = Infinity;
+				for (let k = 0; k < 16; k++) {
+					const dr = r - finalRgb[k * 3];
+					const dg = g - finalRgb[k * 3 + 1];
+					const db = b - finalRgb[k * 3 + 2];
+					const d = dr * dr + dg * dg + db * db;
+					if (d < bestDist) {
+						bestDist = d;
+						best = k;
+					}
+				}
+				fadeIndex[i] = best;
+			}
 		}
 	};
 	const drawFadeStep = (step: number): void => {
@@ -761,11 +795,37 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 		const startMs = performance.now();
 		let lastFade = -1;
 		let lastCell = -2;
+		const fadeStepAt = (elapsed: number): number => {
+			if (!fadeSpec) return fadeSteps - 1;
+			const durs = fadeSpec.stepDurationsMs;
+			if (!durs || durs.length === 0) {
+				return Math.min(fadeSteps - 1, Math.floor(elapsed / fadeSpec.stepMs));
+			}
+			let acc = 0;
+			for (let s = 0; s < fadeSteps - 1; s++) {
+				acc += durs[s % durs.length];
+				if (elapsed < acc) return s;
+			}
+			return fadeSteps - 1;
+		};
+		const nextFadeDueMs = (elapsed: number): number => {
+			if (!fadeSpec) return Infinity;
+			const durs = fadeSpec.stepDurationsMs;
+			if (!durs || durs.length === 0) {
+				return (Math.floor(elapsed / fadeSpec.stepMs) + 1) * fadeSpec.stepMs;
+			}
+			let acc = 0;
+			for (let s = 0; s < fadeSteps - 1; s++) {
+				acc += durs[s % durs.length];
+				if (elapsed < acc) return acc;
+			}
+			return Infinity;
+		};
 		const fadeDone = (): boolean => !fadeIndex || !fadeSpec || lastFade >= fadeSteps - 1;
 		const frame = (now: number): void => {
 			const elapsed = now - startMs;
 			if (fadeIndex && fadeSpec && lastFade < fadeSteps - 1) {
-				const step = Math.min(fadeSteps - 1, Math.floor(elapsed / fadeSpec.stepMs));
+				const step = fadeStepAt(elapsed);
 				if (step !== lastFade) {
 					lastFade = step;
 					drawFadeStep(step);
@@ -784,7 +844,7 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 		const nextDueMs = (now: number): number => {
 			const elapsed = now - startMs;
 			let due = Infinity;
-			if (!fadeDone() && fadeSpec) due = (Math.floor(elapsed / fadeSpec.stepMs) + 1) * fadeSpec.stepMs;
+			if (!fadeDone() && fadeSpec) due = nextFadeDueMs(elapsed);
 			if (sprite && loaded.sheet) {
 				const at =
 					elapsed < sprite.startMs
