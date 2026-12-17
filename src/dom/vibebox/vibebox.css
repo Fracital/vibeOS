@@ -2603,8 +2603,38 @@
 	display: none;
 }
 
-/* View > Profile Viewer Overlay (F12): compact engineering HUD */
+/* View > Profile Viewer Overlay (F12) & Manager Activity Viewer: follows vibeBox Light/Dark GTK theme */
 .vb-perf-overlay {
+	--vb-perf-bg: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #efefef));
+	--vb-perf-surface: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+	--vb-perf-fg: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222222));
+	--vb-perf-fg-muted: var(--gtk-insensitive-fg, color-mix(in srgb, var(--vb-perf-fg) 68%, transparent));
+	--vb-perf-border: var(--vgtk-color-borders, var(--gtk-borders, #b8b8b8));
+	--vb-perf-border-soft: color-mix(in srgb, var(--vb-perf-border) 68%, transparent);
+	--vb-perf-accent: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+	--vb-perf-btn-bg: var(--gtk-button-bg, var(--vb-perf-surface));
+	--vb-perf-btn-border: var(--gtk-button-border, var(--vb-perf-border));
+	--vb-perf-row-bg: color-mix(in srgb, var(--vb-perf-fg) 4%, transparent);
+	--vb-perf-hover-bg: color-mix(in srgb, var(--vb-perf-fg) 8%, transparent);
+	--vb-perf-plot-bg: color-mix(in srgb, var(--vb-perf-bg) 52%, var(--vb-perf-surface));
+	--vb-perf-grid-stroke: color-mix(in srgb, var(--vb-perf-fg) 16%, transparent);
+	--vb-perf-thr-bg: color-mix(in srgb, var(--vb-perf-fg) 10%, var(--vb-perf-surface));
+	--vb-perf-thr-border: color-mix(in srgb, var(--vb-perf-border) 85%, transparent);
+	--vb-perf-thr-ready-bg: color-mix(in srgb, var(--vb-perf-fg) 30%, var(--vb-perf-surface));
+	--vb-perf-thr-ready-border: color-mix(in srgb, var(--vb-perf-fg) 42%, transparent);
+	--vb-perf-thr-idle-bg: color-mix(in srgb, var(--vb-perf-bg) 75%, var(--vb-perf-surface));
+	--vb-perf-thr-idle-border: color-mix(in srgb, var(--vb-perf-border) 65%, transparent);
+	--vb-perf-ok-bg: rgba(22, 163, 74, 0.14);
+	--vb-perf-ok-border: rgba(22, 163, 74, 0.5);
+	--vb-perf-ok-fg: #15803d;
+	--vb-perf-warn-bg: rgba(217, 119, 6, 0.14);
+	--vb-perf-warn-border: rgba(217, 119, 6, 0.55);
+	--vb-perf-warn-fg: #b45309;
+	--vb-perf-sys-bg: rgba(37, 99, 235, 0.14);
+	--vb-perf-sys-fg: #1d4ed8;
+	--vb-perf-idle-bg: color-mix(in srgb, var(--vb-perf-fg) 10%, transparent);
+	--vb-perf-idle-fg: var(--vb-perf-fg-muted);
+	--vb-perf-cpu-fg: #1d4ed8;
 	position: absolute;
 	top: 6px;
 	right: 6px;
@@ -2613,14 +2643,32 @@
 	max-height: calc(100% - 12px);
 	display: flex;
 	flex-direction: column;
-	border: 1px solid #353f4f;
+	border: 1px solid var(--vb-perf-border);
 	border-radius: 2px;
-	background: rgba(16, 19, 24, 0.94);
-	color: #e2e8f0;
-	font: 11px/1.3 'Segoe UI', 'Open Sans', system-ui, sans-serif;
+	background: color-mix(in srgb, var(--vb-perf-bg) 95%, transparent);
+	color: var(--vb-perf-fg);
+	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+	font: 11px/1.3 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	pointer-events: auto;
 	user-select: none;
 	overflow: hidden;
+}
+
+html[data-gtk-palette='dark'] .vb-perf-overlay,
+html[data-gtk-theme='Adwaita-dark'] .vb-perf-overlay,
+html[data-gtk-theme$='-dark'] .vb-perf-overlay,
+html[data-gtk-theme$='-Dark'] .vb-perf-overlay {
+	--vb-perf-ok-bg: rgba(34, 197, 94, 0.16);
+	--vb-perf-ok-border: rgba(34, 197, 94, 0.55);
+	--vb-perf-ok-fg: #86efac;
+	--vb-perf-warn-bg: rgba(245, 158, 11, 0.18);
+	--vb-perf-warn-border: rgba(245, 158, 11, 0.65);
+	--vb-perf-warn-fg: #fde68a;
+	--vb-perf-sys-bg: rgba(59, 130, 246, 0.22);
+	--vb-perf-sys-fg: #93c5fd;
+	--vb-perf-idle-bg: rgba(148, 163, 184, 0.2);
+	--vb-perf-idle-fg: #cbd5e1;
+	--vb-perf-cpu-fg: #93c5fd;
 }
 
 .vb-perf-overlay.vb-perf-expanded {
@@ -2636,7 +2684,8 @@
 	max-width: none;
 	max-height: none;
 	margin-bottom: 10px;
-	background: #14181f;
+	background: var(--vb-perf-surface);
+	box-shadow: none;
 }
 
 .vb-perf-overlay[hidden] {
@@ -2648,8 +2697,8 @@
 	align-items: center;
 	gap: 6px;
 	padding: 3px 6px;
-	background: #1a2029;
-	border-bottom: 1px solid #2b3342;
+	background: var(--vb-perf-bg);
+	border-bottom: 1px solid var(--vb-perf-border);
 	white-space: nowrap;
 }
 
@@ -2662,9 +2711,9 @@
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
-	font: 10.5px/1.3 'Roboto Mono', 'Inconsolata', monospace;
+	font: 10.5px/1.3 var(--gtk-mono-font, 'Roboto Mono', 'Inconsolata', monospace);
 	font-variant-numeric: tabular-nums;
-	color: #d6dee9;
+	color: var(--vb-perf-fg);
 }
 
 .vb-perf-strip-leds {
@@ -2676,19 +2725,19 @@
 
 .vb-perf-mini-led {
 	padding: 0 4px;
-	border: 1px solid #2f3847;
+	border: 1px solid var(--vb-perf-border);
 	border-radius: 1px;
-	background: #13171e;
-	color: #64748b;
-	font: 600 9px/1.35 'Roboto Mono', monospace;
+	background: var(--vb-perf-surface);
+	color: var(--vb-perf-fg-muted);
+	font: 600 9px/1.35 var(--gtk-mono-font, 'Roboto Mono', monospace);
 	font-variant-numeric: tabular-nums;
 	letter-spacing: 0.02em;
 }
 
 .vb-perf-mini-led-on {
-	border-color: #38a169;
-	background: #182b22;
-	color: #86efac;
+	border-color: var(--vb-perf-ok-border);
+	background: var(--vb-perf-ok-bg);
+	color: var(--vb-perf-ok-fg);
 }
 
 .vb-perf-strip-actions {
@@ -2700,18 +2749,18 @@
 
 .vb-perf-btn {
 	appearance: none;
-	border: 1px solid #394455;
+	border: 1px solid var(--vb-perf-btn-border);
 	border-radius: 2px;
-	background: #232a36;
-	color: #e2e8f0;
+	background: var(--vb-perf-btn-bg);
+	color: var(--vb-perf-fg);
 	padding: 1px 6px;
-	font: 600 10px/1.35 'Segoe UI', 'Open Sans', sans-serif;
-	cursor: pointer;
+	font: 600 10px/1.35 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vb-perf-btn:hover {
-	border-color: #5b8fd9;
-	background: #2b3444;
+	border-color: var(--vb-perf-accent);
+	background: var(--vb-perf-hover-bg);
 }
 
 .vb-perf-expand-btn {
@@ -2729,9 +2778,9 @@
 }
 
 .vb-perf-btn-active {
-	border-color: #d97706;
-	background: #332512;
-	color: #fde68a;
+	border-color: var(--vb-perf-warn-border);
+	background: var(--vb-perf-warn-bg);
+	color: var(--vb-perf-warn-fg);
 }
 
 .vb-perf-panel {
@@ -2751,8 +2800,8 @@
 	justify-content: space-between;
 	gap: 6px;
 	padding: 4px 6px;
-	background: #171c24;
-	border-bottom: 1px solid #2b3342;
+	background: rgba(82, 148, 226, 0.12);
+	border-bottom: 1px solid var(--vb-perf-border);
 }
 
 .vb-perf-header-title-wrap {
@@ -2765,7 +2814,7 @@
 .vb-perf-vm-name {
 	font-weight: 700;
 	font-size: 11px;
-	color: #f8fafc;
+	color: var(--vb-perf-fg);
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -2774,17 +2823,17 @@
 .vb-perf-state-badge {
 	padding: 1px 5px;
 	border-radius: 2px;
-	background: rgba(34, 197, 94, 0.16);
-	border: 1px solid rgba(34, 197, 94, 0.55);
-	color: #86efac;
-	font: 600 9.5px/1.3 'Roboto Mono', monospace;
+	background: var(--vb-perf-ok-bg);
+	border: 1px solid var(--vb-perf-ok-border);
+	color: var(--vb-perf-ok-fg);
+	font: 600 9.5px/1.3 var(--gtk-mono-font, 'Roboto Mono', monospace);
 	white-space: nowrap;
 }
 
 .vb-perf-state-paused {
-	background: rgba(245, 158, 11, 0.18);
-	border-color: rgba(245, 158, 11, 0.65);
-	color: #fde68a;
+	background: var(--vb-perf-warn-bg);
+	border-color: var(--vb-perf-warn-border);
+	color: var(--vb-perf-warn-fg);
 }
 
 .vb-perf-header-controls {
@@ -2799,8 +2848,8 @@
 	align-items: stretch;
 	gap: 2px;
 	padding: 4px 8px 0;
-	background: #181e28;
-	border-bottom: 1px solid #2e3847;
+	background: var(--vb-perf-bg);
+	border-bottom: 1px solid var(--vb-perf-border);
 }
 
 .vb-perf-tab {
@@ -2809,27 +2858,27 @@
 	border-bottom: none;
 	border-radius: 3px 3px 0 0;
 	background: transparent;
-	color: #94a3b8;
+	color: var(--vb-perf-fg-muted);
 	padding: 3px 10px 4px;
-	font: 600 10.5px/1.2 'Segoe UI', 'Open Sans', sans-serif;
-	cursor: pointer;
+	font: 600 10.5px/1.2 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vb-perf-tab:hover {
-	color: #e2e8f0;
-	background: rgba(255, 255, 255, 0.04);
+	color: var(--vb-perf-fg);
+	background: var(--vb-perf-hover-bg);
 }
 
 .vb-perf-tab-active {
-	border-color: #3c4758;
-	background: #131820;
-	color: #f8fafc;
-	box-shadow: inset 0 2px 0 #2d7dd2;
+	border-color: var(--vb-perf-border);
+	background: var(--vb-perf-surface);
+	color: var(--vb-perf-fg);
+	box-shadow: inset 0 2px 0 var(--vb-perf-accent);
 }
 
 .vb-perf-body {
 	padding: 6px;
-	background: #11151c;
+	background: var(--vb-perf-surface);
 	overflow-y: auto;
 	max-height: 320px;
 }
@@ -2852,19 +2901,19 @@
 	gap: 8px;
 	padding: 2px 4px;
 	border-radius: 2px;
-	background: rgba(255, 255, 255, 0.025);
+	background: var(--vb-perf-row-bg);
 }
 
 .vb-perf-kv-key {
-	color: #94a3b8;
+	color: var(--vb-perf-fg-muted);
 	font-weight: 600;
 	font-size: 10.5px;
 	white-space: nowrap;
 }
 
 .vb-perf-kv-val {
-	color: #f1f5f9;
-	font: 10.5px/1.3 'Roboto Mono', monospace;
+	color: var(--vb-perf-fg);
+	font: 10.5px/1.3 var(--gtk-mono-font, 'Roboto Mono', monospace);
 	font-variant-numeric: tabular-nums;
 	text-align: right;
 	overflow: hidden;
@@ -2875,13 +2924,13 @@
 .vb-perf-mini-bar-wrap {
 	margin-top: 8px;
 	padding-top: 6px;
-	border-top: 1px solid #263040;
+	border-top: 1px solid var(--vb-perf-border-soft);
 }
 
 .vb-perf-section-label {
 	font-size: 10px;
 	font-weight: 600;
-	color: #94a3b8;
+	color: var(--vb-perf-fg-muted);
 	margin-bottom: 4px;
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
@@ -2895,9 +2944,9 @@
 }
 
 .vb-perf-graph-card {
-	border: 1px solid #27303f;
+	border: 1px solid var(--vb-perf-border);
 	border-radius: 2px;
-	background: #0d1117;
+	background: var(--vb-perf-bg);
 	padding: 4px 5px;
 	display: flex;
 	flex-direction: column;
@@ -2914,14 +2963,14 @@
 .vb-perf-graph-title {
 	font-size: 10px;
 	font-weight: 700;
-	color: #cbd5e1;
+	color: var(--vb-perf-fg);
 	white-space: nowrap;
 }
 
 .vb-perf-graph-val {
-	font: 600 10px/1.2 'Roboto Mono', monospace;
+	font: 600 10px/1.2 var(--gtk-mono-font, 'Roboto Mono', monospace);
 	font-variant-numeric: tabular-nums;
-	color: #f8fafc;
+	color: var(--vb-perf-fg);
 	white-space: nowrap;
 }
 
@@ -2929,13 +2978,13 @@
 	width: 100%;
 	height: 54px;
 	display: block;
-	background: #0a0e14;
-	border: 1px solid #1e2633;
+	background: var(--vb-perf-plot-bg);
+	border: 1px solid var(--vb-perf-border-soft);
 	border-radius: 2px;
 }
 
 .vb-perf-graph-grid {
-	stroke: rgba(148, 163, 184, 0.14);
+	stroke: var(--vb-perf-grid-stroke);
 	stroke-width: 1;
 	stroke-dasharray: 2 2;
 }
@@ -2956,18 +3005,18 @@
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	font: 9.5px/1.2 'Roboto Mono', monospace;
-	color: #8492a6;
+	font: 9.5px/1.2 var(--gtk-mono-font, 'Roboto Mono', monospace);
+	color: var(--vb-perf-fg-muted);
 }
 
 .vb-perf-graph-peak {
-	color: #94a3b8;
+	color: var(--vb-perf-fg-muted);
 }
 
 /* Consumers Tab: Proportional Consumer Blocks Bar + Active EXE/Thread Cards */
 .vb-perf-consumers-summary {
-	font: 600 10.5px/1.3 'Roboto Mono', monospace;
-	color: #cbd5e1;
+	font: 600 10.5px/1.3 var(--gtk-mono-font, 'Roboto Mono', monospace);
+	color: var(--vb-perf-fg);
 	margin-bottom: 5px;
 }
 
@@ -2975,10 +3024,10 @@
 	display: flex;
 	width: 100%;
 	height: 18px;
-	border: 1px solid #323e50;
+	border: 1px solid var(--vb-perf-border);
 	border-radius: 3px;
 	overflow: hidden;
-	background: #0b0f16;
+	background: var(--vb-perf-plot-bg);
 	gap: 1px;
 }
 
@@ -2997,8 +3046,9 @@
 }
 
 .vb-perf-block-seg-lbl {
-	font: 700 9px/1 'Roboto Mono', monospace;
-	color: #0b0f16;
+	font: 700 9px/1 var(--gtk-mono-font, 'Roboto Mono', monospace);
+	color: #ffffff;
+	text-shadow: 0 1px 1px rgba(0, 0, 0, 0.45);
 	padding: 0 3px;
 	white-space: nowrap;
 	overflow: hidden;
@@ -3016,8 +3066,8 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
-	font: 9.5px/1.2 'Roboto Mono', monospace;
-	color: #cbd5e1;
+	font: 9.5px/1.2 var(--gtk-mono-font, 'Roboto Mono', monospace);
+	color: var(--vb-perf-fg);
 }
 
 .vb-perf-legend-dot {
@@ -3034,9 +3084,9 @@
 }
 
 .vb-perf-consumer-card {
-	border: 1px solid #27303f;
+	border: 1px solid var(--vb-perf-border);
 	border-radius: 2px;
-	background: #151a23;
+	background: var(--vb-perf-bg);
 	padding: 4px 5px;
 	display: flex;
 	flex-direction: column;
@@ -3069,8 +3119,8 @@
 }
 
 .vb-perf-consumer-name {
-	font: 700 10.5px/1.2 'Roboto Mono', monospace;
-	color: #f8fafc;
+	font: 700 10.5px/1.2 var(--gtk-mono-font, 'Roboto Mono', monospace);
+	color: var(--vb-perf-fg);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -3084,34 +3134,34 @@
 }
 
 .vb-perf-consumer-pid {
-	font: 9px/1.2 'Roboto Mono', monospace;
-	color: #94a3b8;
+	font: 9px/1.2 var(--gtk-mono-font, 'Roboto Mono', monospace);
+	color: var(--vb-perf-fg-muted);
 }
 
 .vb-perf-consumer-state {
 	padding: 0 3px;
 	border-radius: 2px;
-	font: 700 8.5px/1.3 'Roboto Mono', monospace;
+	font: 700 8.5px/1.3 var(--gtk-mono-font, 'Roboto Mono', monospace);
 }
 
 .vb-perf-st-run {
-	background: rgba(34, 197, 94, 0.2);
-	color: #86efac;
+	background: var(--vb-perf-ok-bg);
+	color: var(--vb-perf-ok-fg);
 }
 
 .vb-perf-st-wait {
-	background: rgba(245, 158, 11, 0.2);
-	color: #fde68a;
+	background: var(--vb-perf-warn-bg);
+	color: var(--vb-perf-warn-fg);
 }
 
 .vb-perf-st-sys {
-	background: rgba(59, 130, 246, 0.22);
-	color: #93c5fd;
+	background: var(--vb-perf-sys-bg);
+	color: var(--vb-perf-sys-fg);
 }
 
 .vb-perf-st-idle {
-	background: rgba(100, 116, 139, 0.25);
-	color: #94a3b8;
+	background: var(--vb-perf-idle-bg);
+	color: var(--vb-perf-idle-fg);
 }
 
 .vb-perf-consumer-mid {
@@ -3123,7 +3173,7 @@
 
 .vb-perf-consumer-sub {
 	font-size: 9.5px;
-	color: #8492a6;
+	color: var(--vb-perf-fg-muted);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -3133,17 +3183,17 @@
 	display: inline-flex;
 	align-items: baseline;
 	gap: 5px;
-	font: 600 9.5px/1.2 'Roboto Mono', monospace;
+	font: 600 9.5px/1.2 var(--gtk-mono-font, 'Roboto Mono', monospace);
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
 }
 
 .vb-perf-consumer-cpu {
-	color: #93c5fd;
+	color: var(--vb-perf-cpu-fg);
 }
 
 .vb-perf-consumer-mem {
-	color: #cbd5e1;
+	color: var(--vb-perf-fg);
 }
 
 .vb-perf-consumer-threads {
@@ -3152,7 +3202,7 @@
 	justify-content: space-between;
 	gap: 4px;
 	padding-top: 2px;
-	border-top: 1px solid rgba(148, 163, 184, 0.1);
+	border-top: 1px solid var(--vb-perf-border-soft);
 }
 
 .vb-perf-thr-blocks {
@@ -3165,27 +3215,27 @@
 	width: 7px;
 	height: 7px;
 	border-radius: 1px;
-	background: #273142;
-	border: 1px solid #334155;
+	background: var(--vb-perf-thr-bg);
+	border: 1px solid var(--vb-perf-thr-border);
 }
 
 .vb-perf-thr-active {
-	border-color: rgba(255, 255, 255, 0.35);
+	border-color: color-mix(in srgb, var(--vb-perf-fg) 35%, transparent);
 }
 
 .vb-perf-thr-ready {
-	background: #475569;
-	border-color: #64748b;
+	background: var(--vb-perf-thr-ready-bg);
+	border-color: var(--vb-perf-thr-ready-border);
 }
 
 .vb-perf-thr-idle {
-	background: #1b2230;
-	border-color: #293345;
+	background: var(--vb-perf-thr-idle-bg);
+	border-color: var(--vb-perf-thr-idle-border);
 }
 
 .vb-perf-thr-count {
-	font: 9px/1.2 'Roboto Mono', monospace;
-	color: #94a3b8;
+	font: 9px/1.2 var(--gtk-mono-font, 'Roboto Mono', monospace);
+	color: var(--vb-perf-fg-muted);
 	white-space: nowrap;
 }
 

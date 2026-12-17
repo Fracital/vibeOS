@@ -970,10 +970,10 @@ export function createPerfOverlay(
 	const graphsGrid = document.createElement('div');
 	graphsGrid.className = 'vb-perf-graphs-grid';
 
-	const cpuGraph = createGraphCard('CPU & MIPS', '#3b82f6', '#93c5fd', 'CPU % / MIPS');
-	const fpsGraph = createGraphCard('FPS & Frame Time', '#10b981', '#fbbf24', 'FPS / Paint ms');
-	const memGraph = createGraphCard('Memory (MB)', '#8b5cf6', '#c4b5fd', 'Guest RAM / Heap');
-	const ioGraph = createGraphCard('I/O Activity', '#f59e0b', '#38bdf8', 'Disk ops / Net KB');
+	const cpuGraph = createGraphCard('CPU & MIPS', '#2563eb', '#60a5fa', 'CPU % / MIPS');
+	const fpsGraph = createGraphCard('FPS & Frame Time', '#059669', '#d97706', 'FPS / Paint ms');
+	const memGraph = createGraphCard('Memory (MB)', '#7c3aed', '#a855f7', 'Guest RAM / Heap');
+	const ioGraph = createGraphCard('I/O Activity', '#d97706', '#0284c7', 'Disk ops / Net KB');
 
 	graphsGrid.append(cpuGraph.root, fpsGraph.root, memGraph.root, ioGraph.root);
 	graphsPane.appendChild(graphsGrid);
