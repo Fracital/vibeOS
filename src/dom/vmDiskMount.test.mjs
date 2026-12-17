@@ -416,9 +416,9 @@ test('running VM registers into GVfsManager, exposes /mnt/vm/<id>, and supports 
 	assert.ok(resolved);
 	assert.equal(resolved.mount.key, 'vm:vibedos-win95');
 	assert.equal(resolved.mount.label, 'Windows 95');
-	assert.equal(resolved.mount.pixelatedIcon, false);
-	assert.ok(decodeURIComponent(resolved.mount.iconUrl ?? '').includes('viewBox="0 0 64 64"'));
-	assert.ok(resolved.mount.dimmedIconUrl?.includes('opacity%3D%220.46%22'));
+	assert.equal(resolved.mount.pixelatedIcon, true);
+	assert.equal(resolved.mount.iconUrl, '/icons/vm-os/win95.png');
+	assert.equal(resolved.mount.dimmedIconUrl, '/icons/vm-os/win95-dimmed.png');
 	assert.equal(resolved.relPath, '/AUTOEXEC.BAT');
 
 	// reads go through; writes are refused, since the guest could never see them
@@ -497,28 +497,41 @@ test('a stopped VM path that cannot be read is ENOENT and its root still opens',
 	unregisterRunningVmDisk('broken-vm', { keepOffline: false });
 });
 
-test('getVmOsIconDataUri returns authentic 9x Start-button flag and distinct crisp pixelated sprites', () => {
+test('getVmOsIconDataUri returns authentic 16x16 classic pixel-art PNGs matching the Thunar Devices eras', () => {
+	const win101 = getVmOsIconDataUri('win31', 'Windows 1.01', 'vibedos-win101');
+	const win203 = getVmOsIconDataUri('win31', 'Windows 2.03', 'vibedos-win203');
 	const win95 = getVmOsIconDataUri('win95', 'Windows 95', 'vibedos-win95');
 	const winnt4 = getVmOsIconDataUri('win2k', 'Windows NT 4.0', 'vibedos-winnt4');
 	const win2k = getVmOsIconDataUri('win2k', 'Windows 2000', 'vibedos-win2k');
+	const reactos = getVmOsIconDataUri('reactos', 'ReactOS', 'vibedos-reactos');
 	const winxp = getVmOsIconDataUri('win2k', 'Windows XP', 'vibedos-winxp');
+	const win7 = getVmOsIconDataUri('win7', 'Windows 7', 'vibedos-tiny7');
+	const win81 = getVmOsIconDataUri('win81', 'Windows 8.1', 'vibedos-tiny81');
+	const win10 = getVmOsIconDataUri('win10', 'Windows 10', 'vibedos-tiny10');
 	const win11 = getVmOsIconDataUri('win2k', 'Windows 11', 'vibedos-tiny11');
 	const linux = getVmOsIconDataUri('linux', 'Alpine Linux', 'alpine');
 	const dos = getVmOsIconDataUri('dos', 'FreeDOS', 'freedos');
 
-	for (const uri of [win95, winnt4, win2k, winxp, win11, linux, dos]) {
-		assert.ok(uri.startsWith('data:image/svg+xml,'));
-		assert.ok(decodeURIComponent(uri).includes('viewBox="0 0 64 64"'));
+	for (const uri of [win101, win203, win95, winnt4, win2k, reactos, winxp, win7, win81, win10, win11, linux, dos]) {
+		assert.ok(uri.startsWith('/icons/vm-os/') && uri.endsWith('.png'), `expected /icons/vm-os/*.png, got ${uri}`);
 	}
-	// Win95 / WinNT4 / Win2000 each have distinct crisp pixelated flags with dark outlines
-	assert.notEqual(win95, winnt4);
-	assert.notEqual(win95, win2k);
-	assert.notEqual(winnt4, win2k);
-	assert.ok(decodeURIComponent(win95).includes('fill="#000"'));
-	assert.notEqual(win95, winxp);
-	assert.notEqual(winxp, win11);
-	assert.notEqual(win95, linux);
-	assert.notEqual(linux, dos);
+	// Classic era groupings matching Untitled.webp:
+	// Win 1.01 & 2.03 -> win101.png; Win 3.0..2000 & NT -> win95.png; ReactOS -> reactos.png;
+	// Win XP & 7 -> winxp.png; Win 8.1 & 10 -> win10.png; Win 11 -> win11.png.
+	assert.equal(win101, '/icons/vm-os/win101.png');
+	assert.equal(win203, '/icons/vm-os/win101.png');
+	assert.equal(win95, '/icons/vm-os/win95.png');
+	assert.equal(winnt4, '/icons/vm-os/win95.png');
+	assert.equal(win2k, '/icons/vm-os/win95.png');
+	assert.equal(reactos, '/icons/vm-os/reactos.png');
+	assert.equal(winxp, '/icons/vm-os/winxp.png');
+	assert.equal(win7, '/icons/vm-os/winxp.png');
+	assert.equal(win81, '/icons/vm-os/win10.png');
+	assert.equal(win10, '/icons/vm-os/win10.png');
+	assert.equal(win11, '/icons/vm-os/win11.png');
+	assert.equal(linux, '/icons/vm-os/linux.png');
+	assert.equal(dos, '/icons/vm-os/dos.png');
+	assert.equal(getVmOsIconDataUri('win95', 'Windows 95', 'vibedos-win95', true), '/icons/vm-os/win95-dimmed.png');
 });
 
 test('LiveSessionBlockDevice coalesces 64 KiB read-ahead chunks and invalidates on write / notifyVmDiskWrite', async () => {
@@ -636,7 +649,7 @@ test('LiveSessionBlockDevice coalesces 64 KiB read-ahead chunks and invalidates 
 	clearMountedVmDisks();
 });
 
-test('listVmDeviceEntries always lists all 17 Windows + ReactOS VMs in canonical order with 17 distinct per-edition icons', () => {
+test('listVmDeviceEntries always lists all 17 Windows + ReactOS VMs in canonical order with canonical classic era icons', () => {
 	clearMountedVmDisks();
 	const entries = listVmDeviceEntries();
 	const expectedOrder = [
@@ -667,12 +680,19 @@ test('listVmDeviceEntries always lists all 17 Windows + ReactOS VMs in canonical
 	);
 	const icons = top17.map((e) => e.iconUrl);
 	for (const entry of top17) {
-		assert.ok(entry.iconUrl.startsWith('data:image/svg+xml,'), `${entry.name} must have crisp SVG icon`);
+		assert.ok(
+			entry.iconUrl.startsWith('/icons/vm-os/') && entry.iconUrl.endsWith('.png'),
+			`${entry.name} must use canonical /icons/vm-os/*.png icon`,
+		);
 		assert.equal(
 			entry.iconUrl,
 			vmDeviceIconUrl({ id: entry.vmId, name: entry.name, osFamily: entry.osFamily, osLabel: entry.osLabel }),
 		);
 	}
-	assert.equal(new Set(icons).size, expectedOrder.length, 'Every single Windows + ReactOS edition must have a distinct icon');
+	assert.equal(
+		new Set(icons).size,
+		6,
+		'Top 17 Windows + ReactOS editions map to the 6 canonical classic OS icons (win11, win10, winxp, win95, reactos, win101)',
+	);
 	clearMountedVmDisks();
 });

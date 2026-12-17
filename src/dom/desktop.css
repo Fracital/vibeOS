@@ -522,6 +522,10 @@ body.vo-desktop-menu-open iframe,
 	pointer-events: none;
 }
 
+.vo-title-icon[src*='/icons/vm-os/'] {
+	image-rendering: pixelated;
+}
+
 .vo-window-title {
 	position: absolute;
 	left: 40px;
@@ -1172,6 +1176,9 @@ html > body > .vgtk-menu-surface:not(.vgtk-menubar-popup) > .g-menu {
 	width: 48px;
 	height: 48px;
 	object-fit: contain;
+}
+.vo-xfwm-tabwin-icon[src*='/icons/vm-os/'] {
+	image-rendering: pixelated;
 }
 .vo-xfwm-tabwin[data-mode='list'] .vo-xfwm-tabwin-icon {
 	width: 24px;

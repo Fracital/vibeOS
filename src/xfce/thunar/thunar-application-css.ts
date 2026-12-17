@@ -25,7 +25,7 @@ export const thunarApplicationCss = `
 .thunar .standard-view .g-treeview tbody tr.drop-target, .thunar .standard-view .g-iconview .g-cell.drop-target { outline: 2px solid var(--vgtk-color-theme_selected_bg_color, #3584e4) !important; outline-offset: -2px !important; background-color: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, #3584e4) 16%, transparent) !important; }
 .thunar .thunar-emblem-icon { display: inline-block !important; width: 12px !important; height: 12px !important; object-fit: contain !important; vertical-align: middle !important; pointer-events: none !important; }
 .thunar .sidebar, .thunar .sidebar .g-treeview { user-select: none !important; -webkit-user-select: none !important; }
-.thunar .sidebar .g-treeview img[src*="crispEdges"] { image-rendering: pixelated !important; image-rendering: crisp-edges !important; }
+.thunar .sidebar .g-treeview img[src*="crispEdges"], .thunar .sidebar .g-treeview img[src*="/icons/vm-os/"] { image-rendering: pixelated !important; image-rendering: crisp-edges !important; }
 .thunar .sidebar .g-treeview:active, .thunar .sidebar .g-treeview.view:active, .thunar .sidebar .g-treeview:focus, .thunar .sidebar .g-treeview.view:focus { background-color: inherit !important; }
 .thunar .sidebar .g-treeview tbody tr:not(.selected):active { background-color: transparent !important; }
 .thunar #example { border-radius: 10px !important; }

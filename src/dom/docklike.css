@@ -76,6 +76,11 @@
 	-webkit-user-drag: none;
 }
 
+.vo-docklike-item img[src*='/icons/vm-os/'],
+.vo-docklike-window-item img[src*='/icons/vm-os/'] {
+	image-rendering: pixelated;
+}
+
 .vo-docklike-item.vo-running::after {
 	position: absolute;
 	left: 50%;

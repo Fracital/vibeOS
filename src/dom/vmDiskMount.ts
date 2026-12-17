@@ -2181,7 +2181,7 @@ export function registerRunningVmDisk(
 		iconName: 'computer',
 		iconUrl: iconUri,
 		dimmedIconUrl: dimmedIconUri,
-		pixelatedIcon: false,
+		pixelatedIcon: true,
 		get mounted() {
 			return gvfsMounted;
 		},

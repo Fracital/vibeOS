@@ -149,6 +149,10 @@
 	height: 16px;
 	object-fit: contain;
 }
+.vo-files-vm img,
+.vo-files-place img[src*='/icons/vm-os/'] {
+	image-rendering: pixelated;
+}
 .vo-files-vm {
 	margin-top: 2px;
 	font-weight: 600;

@@ -281,6 +281,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					vmImg.style.width = '16px';
 					vmImg.style.height = '16px';
 					vmImg.style.objectFit = 'contain';
+					vmImg.style.imageRendering = 'pixelated';
 					header.prepend(vmImg);
 					header.dataset.vm = entry.vmId;
 					header.dataset.path = entry.mountPath;
