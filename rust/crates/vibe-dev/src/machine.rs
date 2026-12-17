@@ -4174,11 +4174,19 @@ impl Machine {
 		let bpp = if hw.svga.is_enabled() && hw.svga.bpp >= 16 { hw.svga.bpp } else { 32 };
 		hw.vmm_dev.set_display_change_request(&mut hw.irq, w, h, bpp, 0);
 		if self.cpu.sys.protected()
-			&& self.cpu.sys.paging()
 			&& hw.svga.is_enabled()
 			&& (hw.vmm_dev.guest_filter_mask & crate::vbox_vmmdev::EVENT_DISPLAY_CHANGE_REQUEST) == 0
 		{
-			self.board.display_resize.request(hw, w, h, bpp);
+			if self.cpu.sys.paging() {
+				self.board.display_resize.request(hw, w, h, bpp);
+			} else if hw.svga.bpp == 8 {
+				// Windows 3.1 Standard Mode (16-bit protected mode, no paging, SVGA256.DRV 8bpp).
+				let w31 = w.min(2048);
+				let h31 = h.min(1600);
+				if self.board.display_resize.request_win31(&self.cpu, hw, w31, h31) {
+					return (w31, h31);
+				}
+			}
 		}
 		(w, h)
 	}

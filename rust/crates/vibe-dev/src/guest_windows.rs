@@ -209,8 +209,8 @@ const NT_LAYOUTS: [NtLayout; 4] = [
 		str_name: 0x6c,
 		cls_atom: 0x04,
 		cls_ansi_name: None,
-		ti_pq_before_rpdesk: 0,
-		q_cursor_level: None,
+		ti_pq_before_rpdesk: 0x38,
+		q_cursor_level: Some(0xe0),
 	},
 ];
 
@@ -1310,7 +1310,7 @@ pub fn enumerate(ram: &[u8], root: &Root, opts: Options) -> Option<Vec<WindowInf
 
 /// Sets the cursor show count of every input queue that owns a top-level window to -1, so
 /// win32k stops drawing the guest cursor. Returns the queues written, or None where the era
-/// has no verified queue offset (NT 4.0, 9x, 3.x).
+/// has no verified queue offset (9x, 3.x).
 pub fn hide_cursor(ram: &mut [u8], root: &Root) -> Option<usize> {
 	let l = nt_layout(root.era)?;
 	let qoff = l.q_cursor_level?;

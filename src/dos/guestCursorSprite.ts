@@ -59,6 +59,7 @@ export class GuestCursorSpriteTracker {
 	private known: GuestCursorSprite | null = null;
 	private knownFrames = 0;
 	private knownBlankedInRam = false;
+	private suppressedInRam = false;
 	private readonly library: GuestCursorSprite[] = [];
 	private tentative: { sprite: GuestCursorSprite; x: number; y: number } | null = null;
 	private active: GuestCursorSprite | null = null;
@@ -81,6 +82,7 @@ export class GuestCursorSpriteTracker {
 		this.known = null;
 		this.knownFrames = 0;
 		this.knownBlankedInRam = false;
+		this.suppressedInRam = false;
 	}
 
 	// A shape read from the guest's own cursor data (Win16 and 9x CURSORSHAPE): it goes into the
@@ -124,6 +126,22 @@ export class GuestCursorSpriteTracker {
 		if (next !== this.known) this.knownFrames = 0;
 		this.known = next;
 		this.knownBlankedInRam = next !== null && blankedInRam;
+	}
+
+	// Marks the guest cursor as blanked/suppressed directly in guest RAM (Win16/9x, NT4/2k,
+	// or Win7-11), disabling all framebuffer matching, learning, and background-restore erasures
+	// so stale cached pixels can never overwrite live UI under the pointer.
+	setSuppressedInRam(suppressed: boolean): void {
+		this.suppressedInRam = Boolean(suppressed);
+		if (this.suppressedInRam) {
+			this.erased = null;
+			this.tentative = null;
+			this.misses = 0;
+		}
+	}
+
+	isSuppressedInRam(): boolean {
+		return this.knownBlankedInRam || this.suppressedInRam;
 	}
 
 	// opaque pixels back to the cached background where it is known, inverted pixels inverted
@@ -188,6 +206,15 @@ export class GuestCursorSpriteTracker {
 		const fb = new Uint32Array(pixels.buffer, pixels.byteOffset, width * height);
 		if (!k) {
 			this.erased = null;
+			this.setActive(null, result);
+			return result;
+		}
+		// When the guest cursor is already blanked in guest RAM, the guest paints zero cursor
+		// pixels into the framebuffer: never match, learn, or overwrite pixels with stale bg.
+		if (this.knownBlankedInRam || this.suppressedInRam) {
+			this.erased = null;
+			this.tentative = null;
+			this.misses = 0;
 			this.setActive(null, result);
 			return result;
 		}

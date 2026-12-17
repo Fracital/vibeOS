@@ -58,6 +58,7 @@ pub struct Host {
 	windows_json: String,
 	last_root_scan: Option<Instant>,
 	host_dom_cursor_active: bool,
+	rust_cursor_suppression_enabled: bool,
 	cursor_json: String,
 	last_mouse: Option<(i32, i32)>,
 	last_buttons: u8,
@@ -125,6 +126,7 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		windows_json: String::new(),
 		last_root_scan: None,
 		host_dom_cursor_active: true,
+		rust_cursor_suppression_enabled: true,
 		cursor_json: String::new(),
 		last_mouse: None,
 		last_buttons: 0,
@@ -407,7 +409,9 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			h.height = hh;
 			if h.host_dom_cursor_active && w > 0 && hh > 0 {
 				m.mouse_engine.router.set_last_pos((w / 2) as f64, (hh / 2) as f64);
-				let _ = m.suppress_cursors_immediately(None);
+				if h.rust_cursor_suppression_enabled {
+					let _ = m.suppress_cursors_immediately(None);
+				}
 			}
 			// Keep VGA/SVGA marked full-dirty and invalidate tile hashes so the first
 			// vibe_display_present / vibe_get_framebuffer always paints the restored screen.
@@ -699,8 +703,25 @@ pub unsafe extern "C" fn vibe_set_host_dom_cursor_active(h: *mut Host, active: u
 	h.host_dom_cursor_active = active != 0;
 	let root = h.windows_root;
 	if let Some(m) = h.machine.as_mut() {
-		m.set_host_dom_cursor_active(h.host_dom_cursor_active, root.as_ref());
+		if h.rust_cursor_suppression_enabled {
+			m.set_host_dom_cursor_active(h.host_dom_cursor_active, root.as_ref());
+		} else {
+			m.mouse_engine.router.host_dom_cursor_active = h.host_dom_cursor_active;
+			m.board.hw.svga.set_host_dom_cursor_active(h.host_dom_cursor_active);
+		}
 	}
+}
+
+/// Enables (1, default) or disables (0) Rust-side guest RAM cursor blanking/suppression while
+/// keeping SVGA hardware cursor suppression active. Used by browser workers when JS owns
+/// cursor decoding and blanking for Win16/9x or NT4/2k so Rust and JS never double-blank RAM.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_set_rust_cursor_suppression(h: *mut Host, enabled: u32) {
+	let Some(h) = (unsafe { host(h) }) else { return };
+	h.rust_cursor_suppression_enabled = enabled != 0;
 }
 
 fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
@@ -916,6 +937,10 @@ pub unsafe extern "C" fn vibe_mouse_transport(h: *mut Host) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_poll_cursor_suppression(h: *mut Host) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	if !h.rust_cursor_suppression_enabled {
+		h.cursor_json.clear();
+		return 0;
+	}
 	let Some(m) = h.machine.as_mut() else { return 0 };
 	if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
 		m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
@@ -931,10 +956,8 @@ pub unsafe extern "C" fn vibe_poll_cursor_suppression(h: *mut Host) -> u32 {
 	if let Some(target) = h.guest_mouse_sync.target() {
 		if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
 			m.poll_win16_cursor(target.addr);
-			if !m.cpu.sys.protected() {
-				h.cursor_json.clear();
-				return 0;
-			}
+			h.cursor_json.clear();
+			return 0;
 		}
 	}
 	if !m.cpu.sys.protected() || !m.cpu.sys.paging() {
@@ -1551,6 +1574,25 @@ mod tests {
 		assert_eq!(all, 3);
 		assert_eq!(aux, 0);
 
+		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn disabling_rust_cursor_suppression_skips_ram_blanking_but_keeps_svga_hw_cursor_suppressed() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = vibe_create_machine(64, 1);
+		unsafe { vibe_set_rust_cursor_suppression(h, 0) };
+		assert_eq!(unsafe { vibe_restore_snapshot(h, vds.as_ptr(), vds.len()) }, 0);
+		let host_ref = unsafe { &mut *h };
+		assert!(!host_ref.rust_cursor_suppression_enabled);
+		// Polling returns 0 and never activates Rust's modern cursor suppressor.
+		assert_eq!(unsafe { vibe_poll_cursor_suppression(h) }, 0);
+		assert!(!host_ref.machine.as_ref().unwrap().mouse_engine.modern_cursor.is_located());
+		// Toggling host_dom_cursor_active still updates SVGA hw_cursor suppression.
+		unsafe { vibe_set_host_dom_cursor_active(h, 0) };
+		assert!(!host_ref.machine.as_ref().unwrap().host_dom_cursor_active());
+		unsafe { vibe_set_host_dom_cursor_active(h, 1) };
+		assert!(host_ref.machine.as_ref().unwrap().host_dom_cursor_active());
 		unsafe { vibe_destroy_machine(h) };
 	}
 }

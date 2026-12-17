@@ -62,6 +62,7 @@ interface CoreExports {
 	vibe_send_key(h: number, scancode: number, pressed: number): void;
 	vibe_send_mouse(h: number, x: number, y: number, buttons: number): void;
 	vibe_set_host_dom_cursor_active?(h: number, active: number): void;
+	vibe_set_rust_cursor_suppression?(h: number, enabled: number): void;
 	vibe_mouse_move_abs?(h: number, x: number, y: number, buttons: number): number;
 	vibe_mouse_set_pos?(h: number, x: number, y: number): void;
 	vibe_mouse_move_rel?(h: number, dx: number, dy: number, buttons: number): number;
@@ -262,6 +263,12 @@ function isModernCursorEra(): boolean {
 	return cursorEraSet === 'win7' || cursorEraSet === 'win81' || cursorEraSet === 'win10' || cursorEraSet === 'win11';
 }
 
+// Win16/9x and NT4/2k cursor decoding + RAM blanking + Pointer Lock restore are owned solely by
+// JS RustGuestPointer so Rust and JS never double-blank guest RAM or decode already-blanked masks.
+function usesJsCursorBlanking(): boolean {
+	return cursorEraSet === 'win31' || cursorEraSet === 'win9x' || cursorEraSet === 'nt4' || cursorEraSet === 'win2k';
+}
+
 function shouldSkipLegacyWindowScan(): boolean {
 	if (!lastGraphical || !x || !h) return true;
 	if (x.vibe_ram_len(h) >= LEGACY_SCAN_RAM_LIMIT) return true;
@@ -278,28 +285,32 @@ function shouldSkipLegacyCursorScan(): boolean {
 function pollCursor(now: number, force = false): void {
 	if (!force && now - lastCursorPoll < CURSOR_POLL_MS) return;
 	lastCursorPoll = now;
-	// Run native Rust cursor suppression (Win7/8.1/10/11 CURSOR+ACON blanking & NT queue hiding).
-	const modLen = x!.vibe_poll_cursor_suppression?.(h) ?? 0;
-	if (modLen > 0 && x!.vibe_cursor_json) {
-		try {
-			const rawJson = str(x!.vibe_cursor_json(h), modLen);
-			if (rawJson === lastRawCursorJson) return;
-			const parsed = JSON.parse(rawJson) as { name: string | null; hidden: boolean };
-			lastRawCursorJson = rawJson;
-			const set = cursorEraSet ?? 'win7';
-			const resolvedName = parsed.name || lastValidCursorName || 'arrow';
-			if (parsed.name) {
-				lastValidCursorSet = set;
-				lastValidCursorName = parsed.name;
+	// Run native Rust cursor suppression only for eras where Rust owns RAM suppression
+	// (Win7/8.1/10/11 CURSOR+ACON blanking and XP queue hiding), never on Win16/9x or NT4/2k
+	// where JS pointer.cursor() decodes and blanks guest RAM directly.
+	if (!usesJsCursorBlanking()) {
+		const modLen = x!.vibe_poll_cursor_suppression?.(h) ?? 0;
+		if (modLen > 0 && x!.vibe_cursor_json) {
+			try {
+				const rawJson = str(x!.vibe_cursor_json(h), modLen);
+				if (rawJson === lastRawCursorJson) return;
+				const parsed = JSON.parse(rawJson) as { name: string | null; hidden: boolean };
+				lastRawCursorJson = rawJson;
+				const set = cursorEraSet ?? 'win7';
+				const resolvedName = parsed.name || lastValidCursorName || 'arrow';
+				if (parsed.name) {
+					lastValidCursorSet = set;
+					lastValidCursorName = parsed.name;
+				}
+				const key = `${set}|${resolvedName}|${parsed.hidden}`;
+				if (key !== lastModernShapeKey) {
+					lastModernShapeKey = key;
+					post({ type: 'cursorShape', set, name: resolvedName, hidden: parsed.hidden });
+				}
+				return;
+			} catch {
+				// Fall through to legacy cursor reader if JSON is malformed.
 			}
-			const key = `${set}|${resolvedName}|${parsed.hidden}`;
-			if (key !== lastModernShapeKey) {
-				lastModernShapeKey = key;
-				post({ type: 'cursorShape', set, name: resolvedName, hidden: parsed.hidden });
-			}
-			return;
-		} catch {
-			// Fall through to legacy cursor reader if JSON is malformed.
 		}
 	}
 	if (shouldSkipLegacyCursorScan()) return;
@@ -989,6 +1000,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 			case 'cursorEra':
 				cursorEraSet = msg.set ?? null;
 				if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorEraSet;
+				if (x && h) x.vibe_set_rust_cursor_suppression?.(h, usesJsCursorBlanking() ? 0 : 1);
 				break;
 			case 'mouseButton':
 				if (x && h) {

@@ -126,8 +126,9 @@ pub struct RustEngine {
 
 impl RustEngine {
 	pub fn new(mut m: Machine) -> RustEngine {
-		// Suppress guest-drawn SVGA/modern/legacy cursors so only the 0ms host cursor renders.
+		// Suppress guest-drawn SVGA/modern/legacy cursors immediately at tick 0 so only the 0ms host cursor renders.
 		m.set_host_dom_cursor_active(true, None);
+		let _ = m.suppress_cursors_immediately(None);
 		RustEngine {
 			m,
 			host_cursor_active: true,
@@ -204,7 +205,7 @@ impl RustEngine {
 		// scans inside render(), and back off to 15s after a miss.
 		let skip_legacy_root_scan = !self.legacy_root_scan_enabled
 			|| self.m.cpu.sys.long_mode()
-			|| self.m.board.hw.ram.len() >= 1024 * 1024 * 1024;
+			|| self.m.mouse_engine.modern_cursor.is_located();
 		if !skip_legacy_root_scan
 			&& self.windows_root.is_none()
 			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(15))

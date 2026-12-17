@@ -16,6 +16,11 @@ publish = false
 lto = "thin"
 codegen-units = 16
 
+[profile.fast-release]
+inherits = "release"
+lto = false
+codegen-units = 64
+
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"

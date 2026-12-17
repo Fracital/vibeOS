@@ -532,8 +532,10 @@ const UNCONFIRMED_LIMIT: u32 = 200;
 const KNOWN_PAIR_ADDRESSES: &[usize] = &[
 	0x1EDD_86C0, // Tiny 7
 	0x01D9_647C, // Tiny 10
-	0x0199_DE40, // Tiny 11
-	0x03E7_6978, // Tiny 8.1
+	0x0D09_FE40, // Tiny 11 (resnapped)
+	0x0199_DE40, // Tiny 11 (legacy)
+	0x5D1C_E978, // Tiny 8.1 (resnapped)
+	0x03E7_6978, // Tiny 8.1 (legacy)
 ];
 
 /// Maps Windows OCR_ system cursor resource id to the cursor set filename stem.
@@ -1521,6 +1523,7 @@ impl ModernCursorSuppressor {
 			}
 			if self.suppress_phase == SuppressPhase::Idle {
 				self.init_suppression(ram, log_lo, log_hi);
+				self.blank_win32k_static_arrow_near_pair(ram);
 			}
 			if self.suppress_phase == SuppressPhase::Restored {
 				for c in &self.blanked_chunks {
@@ -1618,6 +1621,47 @@ impl ModernCursorSuppressor {
 		}
 	}
 
+	/// Blanks win32k.sys `.data`'s static 1bpp monochrome arrow bitmask near `pair_pa`
+	/// (used by Win 8.1 `EngMovePointer` / `vSetPointer` even after `CURSOR` surfaces are blanked).
+	fn blank_win32k_static_arrow_near_pair(&mut self, ram: &mut [u8]) {
+		let Some(pair_pa) = self.pair_pa else {
+			return;
+		};
+		let start = pair_pa.saturating_sub(0x20000);
+		let end = (pair_pa + 0x20000).min(ram.len().saturating_sub(256));
+		if start + 4 >= end {
+			return;
+		}
+		let mut p = start.max(4);
+		while p <= end {
+			if ram[p - 4] == 0xFF
+				&& ram[p - 3] == 0xFF
+				&& ram[p - 2] == 0xFF
+				&& ram[p - 1] == 0xFF
+				&& ram[p] == 0x7F
+				&& ram[p + 1] == 0xFF
+				&& ram[p + 4] == 0x3F
+				&& ram[p + 5] == 0xFF
+				&& ram[p + 8] == 0x1F
+				&& ram[p + 9] == 0xFF
+				&& ram[p + 12] == 0x0F
+				&& ram[p + 13] == 0xFF
+			{
+				let already = self.blanked_chunks.iter().any(|c| c.pa == p);
+				if !already {
+					let and_orig = ram[p..p + 128].to_vec();
+					let xor_orig = ram[p + 128..p + 256].to_vec();
+					ram[p..p + 128].fill(0xFF);
+					ram[p + 128..p + 256].fill(0x00);
+					self.blanked_chunks.push(BlankedChunk { pa: p, original: and_orig, fill_byte: 0xFF });
+					self.blanked_chunks.push(BlankedChunk { pa: p + 128, original: xor_orig, fill_byte: 0x00 });
+				}
+				break;
+			}
+			p += 4;
+		}
+	}
+
 	/// Synchronously completes cursor discovery and surface blanking in a single call
 	/// (used on snapshot restore at tick 0 so the guest never draws a stale or duplicate pointer
 	/// before suppression activates).
@@ -1627,8 +1671,9 @@ impl ModernCursorSuppressor {
 		pos: Option<(u32, u32)>,
 		host_dom_cursor_active: bool,
 	) -> Option<ModernCursorShape> {
-		let max_slices = ((ram.len() / (SLICE_WORDS * 4)) + 4).max(16);
-		for _ in 0..max_slices {
+		let pass_slices = (ram.len() / (SLICE_WORDS * 4)) + 2;
+		let max_locate_slices = (pass_slices * 2 + UNCONFIRMED_LIMIT as usize + 8).max(32);
+		for _ in 0..max_locate_slices {
 			if self.locate(ram, pos) || self.phase == ScanPhase::Failed {
 				break;
 			}
@@ -1638,7 +1683,8 @@ impl ModernCursorSuppressor {
 		}
 		let shape = self.read(ram, pos, host_dom_cursor_active);
 		if host_dom_cursor_active {
-			for _ in 0..max_slices {
+			self.blank_win32k_static_arrow_near_pair(ram);
+			for _ in 0..pass_slices.max(16) {
 				if self.suppress_phase != SuppressPhase::Scan {
 					break;
 				}
@@ -1751,6 +1797,14 @@ impl NtLogicalCursorSuppressor {
 		let rt = u16::from_le_bytes([ram[p + layout.cur_rt], ram[p + layout.cur_rt + 1]]);
 		if rt != RT_CURSOR as u16 {
 			return None;
+		}
+		// Reject Vista/Win7 CURSOR structs (which carry a GDI bitmap handle in hbmAlpha at +0x30)
+		// so NtLogicalCursorSuppressor never hijacks tiny7 from ModernCursorSuppressor.
+		if layout.cur_color == 0x2C && p + 0x34 <= ram.len() {
+			let maybe_alpha = u32::from_le_bytes(ram[p + 0x30..p + 0x34].try_into().unwrap());
+			if maybe_alpha != 0 && ((maybe_alpha >> 16) & 0x7F) == GDI_TYPE_BITMAP {
+				return None;
+			}
 		}
 		let name = u32::from_le_bytes(ram[p + layout.cur_name..p + layout.cur_name + 4].try_into().unwrap());
 		Some(if name < 0x10000 { name } else { 0 })
@@ -2639,8 +2693,224 @@ fn find_real_mode_display_cursor(ram: &[u8], original: &[u8], cy: usize, wb: usi
 	None
 }
 
-/// Real-mode Win16 (Windows 1.01 / 2.03 / 3.0) guest software cursor blanking and restore engine,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DisplayEntryAddr {
+	seg: u16,
+	off: u16,
+	pa: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayPatchStage {
+	/// Original DISPLAY.DRV bytes active (Pointer Lock / guest-owned cursor).
+	Restored,
+	/// CheckCursor is RETF and MoveCursor tail-jumps to SetCursor(NULL) so the first mouse move
+	/// cleanly erases any pre-existing cursor from VRAM and clears DISPLAY.DRV's enabled flag.
+	ArmedHide,
+	/// SetCursor -> RETF 4, MoveCursor -> RETF 4, CheckCursor -> RETF: zero SaveUnder,
+	/// zero RestoreSaveUnder, zero VRAM cursor writes, and zero GDI/Progman collision.
+	Locked,
+}
+
+#[derive(Clone, Debug)]
+struct Win16DisplayCursorPatch {
+	set_cursor: DisplayEntryAddr,
+	move_cursor: DisplayEntryAddr,
+	check_cursor: DisplayEntryAddr,
+	set_orig: [u8; 3],
+	move_orig: Vec<u8>,
+	check_orig: u8,
+	arm_pt: (u16, u16),
+	stage: DisplayPatchStage,
+}
+
+fn win16_sel_base(ram: &[u8], ldtr_base: u32, cr0: u32, cr3: u32, cr4: u32, sel: u16) -> Option<u32> {
+	if (cr0 & 1) == 0 {
+		return Some((sel as u32) * 16);
+	}
+	if (sel & 4) == 0 || sel == 0 || sel == 0xFFFF {
+		return None;
+	}
+	let desc_lin = ldtr_base.wrapping_add(((sel | 1) & !7) as u32);
+	let desc = win16_lin_to_pa(ram, cr0, cr3, cr4, desc_lin)?;
+	if desc + 8 > ram.len() || (ram[desc + 5] & 0x80) == 0 {
+		return None;
+	}
+	let base = (win16_rd16(ram, desc + 2) as u32)
+		| ((ram[desc + 4] as u32) << 16)
+		| ((ram[desc + 7] as u32) << 24);
+	Some(base)
+}
+
+/// Locates the live in-memory `DISPLAY.DRV` NE module's exported cursor DDI entry points:
+/// ordinal 102 (`SetCursor`), ordinal 103 (`MoveCursor`), and ordinal 104 (`CheckCursor`).
+/// Works across real-mode Win 1.01/2.03/3.0 and protected-mode Win 3.1/95/98/ME.
+fn find_win16_display_cursor_entries(
+	ram: &[u8],
+	ldtr_base: u32,
+	cr0: u32,
+	cr3: u32,
+	cr4: u32,
+) -> Option<(DisplayEntryAddr, DisplayEntryAddr, DisplayEntryAddr)> {
+	const PAT: &[u8; 8] = b"\x07DISPLAY";
+	let prot = (cr0 & 1) != 0;
+	// System NE modules for Win16/Win9x always reside in the lower 64 MiB of guest RAM.
+	let scan_end = ram.len().min(0x0400_0000).saturating_sub(PAT.len() + 64);
+	if scan_end <= 0x1000 {
+		return None;
+	}
+
+	for p in 0x1000..scan_end {
+		if ram[p] != 0x07 || ram[p + 1] != b'D' || &ram[p..p + PAT.len()] != PAT {
+			continue;
+		}
+		let max_back = p.min(0x2000);
+		for back in 0x40..=max_back {
+			let ne = p - back;
+			if ram[ne] != b'N' || ram[ne + 1] != b'E' || win16_rd16(ram, ne + 0x26) as usize != back {
+				continue;
+			}
+			let ent_off = win16_rd16(ram, ne + 0x04) as usize;
+			let seg_cnt = win16_rd16(ram, ne + 0x1C) as usize;
+			let seg_off = win16_rd16(ram, ne + 0x22) as usize;
+			if seg_cnt == 0 || seg_cnt > 64 || ne + ent_off + 6 > ram.len() || ne + seg_off + seg_cnt * 10 > ram.len() {
+				continue;
+			}
+
+			let mut ord102 = None;
+			let mut ord103 = None;
+			let mut ord104 = None;
+
+			if prot && win16_rd16(ram, ne + ent_off) == 0 {
+				// Win 3.1 / 95 / 98 / ME live KERNEL ETBUNDLE linked list.
+				let mut b_off = ent_off;
+				let mut hops = 0usize;
+				while b_off != 0 && ne + b_off + 6 <= ram.len() && hops < 64 {
+					let first = win16_rd16(ram, ne + b_off) as usize;
+					let last = win16_rd16(ram, ne + b_off + 2) as usize;
+					let next = win16_rd16(ram, ne + b_off + 4) as usize;
+					if last > first && last <= 512 {
+						for ord in (first + 1)..=last {
+							let e = ne + b_off + 6 + (ord - first - 1) * 5;
+							if e + 5 > ram.len() {
+								break;
+							}
+							if matches!(ord, 102 | 103 | 104) {
+								let seg_no = ram[e + 2] as usize;
+								let off = win16_rd16(ram, e + 3);
+								if seg_no >= 1 && seg_no <= seg_cnt {
+									let sel = win16_rd16(ram, ne + seg_off + (seg_no - 1) * 10 + 8);
+									if let Some(base) = win16_sel_base(ram, ldtr_base, cr0, cr3, cr4, sel) {
+										if let Some(cpa) = win16_lin_to_pa(ram, cr0, cr3, cr4, base.wrapping_add(off as u32)) {
+											if cpa + 17 <= ram.len() {
+												let ea = DisplayEntryAddr { seg: sel, off, pa: cpa };
+												match ord {
+													102 => ord102 = Some(ea),
+													103 => ord103 = Some(ea),
+													104 => ord104 = Some(ea),
+													_ => {}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+					b_off = next;
+					hops += 1;
+				}
+			} else if !prot {
+				// Real-mode Win 1.01 / 2.03 / 3.0 in-memory NE entry table.
+				let mut cur = ne + ent_off;
+				let mut ord = 1usize;
+				while cur + 2 <= ram.len() && ord <= 120 {
+					let count = ram[cur] as usize;
+					let seg_ind = ram[cur + 1];
+					cur += 2;
+					if count == 0 {
+						break;
+					}
+					if seg_ind == 0 {
+						ord += count;
+						continue;
+					}
+					for _ in 0..count {
+						let ea_opt = if seg_ind == 0xFF {
+							if cur + 6 > ram.len() {
+								break;
+							}
+							if cur + 11 <= ram.len() && ram[cur + 1] == 0x2E && ram[cur + 2] == 0xD0 {
+								// Win 2.03 / 3.0 11-byte moveable thunk (flags + SAR CS:[lru],1 + JMP FAR/INT 3F).
+								let res = if ram[cur + 6] == 0xEA {
+									let off = win16_rd16(ram, cur + 7);
+									let seg = win16_rd16(ram, cur + 9);
+									Some(DisplayEntryAddr { seg, off, pa: (seg as usize) * 16 + (off as usize) })
+								} else {
+									None
+								};
+								cur += 11;
+								res
+							} else {
+								let seg_no = ram[cur + 3] as usize;
+								let off = win16_rd16(ram, cur + 4);
+								cur += 6;
+								if seg_no >= 1 && seg_no <= seg_cnt {
+									let seg = win16_rd16(ram, ne + seg_off + (seg_no - 1) * 10 + 8);
+									Some(DisplayEntryAddr { seg, off, pa: (seg as usize) * 16 + (off as usize) })
+								} else {
+									None
+								}
+							}
+						} else if seg_ind == 0xFE {
+							cur += 3;
+							None
+						} else {
+							if cur + 3 > ram.len() {
+								break;
+							}
+							let off = win16_rd16(ram, cur + 1);
+							cur += 3;
+							let seg_no = seg_ind as usize;
+							if seg_no >= 1 && seg_no <= seg_cnt {
+								let seg = win16_rd16(ram, ne + seg_off + (seg_no - 1) * 10 + 8);
+								Some(DisplayEntryAddr { seg, off, pa: (seg as usize) * 16 + (off as usize) })
+							} else {
+								None
+							}
+						};
+						if let Some(ea) = ea_opt {
+							if ea.pa + 17 <= ram.len() {
+								match ord {
+									102 => ord102 = Some(ea),
+									103 => ord103 = Some(ea),
+									104 => ord104 = Some(ea),
+									_ => {}
+								}
+							}
+						}
+						ord += 1;
+					}
+				}
+			}
+
+			if let (Some(a), Some(b), Some(c)) = (ord102, ord103, ord104) {
+				return Some((a, b, c));
+			}
+		}
+	}
+	None
+}
+
+/// Win16/Win9x (Windows 1.01 / 2.03 / 3.0 / 3.1 / 95 / 98 / ME) guest cursor suppression engine,
 /// matching `Win16GuestCursorState` in `src/dos/guestCursorState.ts`.
+///
+/// Neutralizes `DISPLAY.DRV` cursor drawing (`SetCursor`/`MoveCursor`/`CheckCursor`) cleanly in
+/// two stages (first tail-jumping `MoveCursor` into `SetCursor(NULL)` to erase any pre-existing
+/// cursor from VRAM and clear `DISPLAY.DRV`'s enabled flag, then locking all three exports to
+/// `RETF`) so `DISPLAY.DRV` performs zero `SaveUnder`/`RestoreSaveUnder`/VRAM cursor writes and
+/// never collides with GDI or Program Manager, while `USER.EXE` continues tracking `ptCursor`
+/// and `hCursor` for the host DOM cursor.
 #[derive(Default)]
 pub struct Win16GuestCursorState {
 	offset: Option<isize>,
@@ -2650,6 +2920,8 @@ pub struct Win16GuestCursorState {
 	saved_shapes: HashMap<usize, SavedWin16Shape>,
 	cached_images: HashMap<(u16, usize), Win16CursorImage>,
 	real_mode_display_cursor: Option<RealModeDisplayCursor>,
+	display_patch: Option<Win16DisplayCursorPatch>,
+	display_scan_failed: bool,
 }
 
 impl Win16GuestCursorState {
@@ -2661,16 +2933,147 @@ impl Win16GuestCursorState {
 		self.saved_shapes.clear();
 		self.cached_images.clear();
 		self.real_mode_display_cursor = None;
+		self.display_patch = None;
+		self.display_scan_failed = false;
 	}
 
 	pub fn is_blanked(&self) -> bool {
-		!self.saved_shapes.is_empty() || self.real_mode_display_cursor.is_some()
+		self.display_patch.as_ref().is_some_and(|p| p.stage != DisplayPatchStage::Restored)
+			|| !self.saved_shapes.is_empty()
+			|| self.real_mode_display_cursor.is_some()
 	}
 
-	/// Restores all blanked Win16 `CURSORSHAPE` AND/XOR masks and the real-mode DISPLAY.DRV
-	/// shifted cursor copy in guest RAM (used when Pointer Lock disables the host DOM cursor).
+	fn restore_display_drv(&mut self, ram: &mut [u8]) -> bool {
+		let Some(patch) = &mut self.display_patch else {
+			return false;
+		};
+		if patch.stage == DisplayPatchStage::Restored {
+			return false;
+		}
+		if patch.set_cursor.pa + 3 <= ram.len() {
+			ram[patch.set_cursor.pa..patch.set_cursor.pa + 3].copy_from_slice(&patch.set_orig);
+		}
+		if patch.move_cursor.pa + patch.move_orig.len() <= ram.len() {
+			ram[patch.move_cursor.pa..patch.move_cursor.pa + patch.move_orig.len()].copy_from_slice(&patch.move_orig);
+		}
+		if patch.check_cursor.pa < ram.len() {
+			ram[patch.check_cursor.pa] = patch.check_orig;
+		}
+		patch.stage = DisplayPatchStage::Restored;
+		true
+	}
+
+	/// Synchronizes `DISPLAY.DRV` cursor DDI neutralization with `active` (`host_dom_cursor_active`).
+	/// Returns `true` when `DISPLAY.DRV` is neutralized and `CURSORSHAPE` RAM blanking is unnecessary.
+	fn sync_display_drv(
+		&mut self,
+		ram: &mut [u8],
+		pt_cursor_pa: usize,
+		ldtr_base: u32,
+		cr0: u32,
+		cr3: u32,
+		cr4: u32,
+		active: bool,
+	) -> bool {
+		if !active {
+			self.restore_display_drv(ram);
+			return false;
+		}
+		if self.display_patch.is_none() && !self.display_scan_failed {
+			if let Some((set_cursor, move_cursor, check_cursor)) =
+				find_win16_display_cursor_entries(ram, ldtr_base, cr0, cr3, cr4)
+			{
+				let move_len = if set_cursor.seg == move_cursor.seg { 15 } else { 17 };
+				if set_cursor.pa + 3 <= ram.len()
+					&& move_cursor.pa + move_len <= ram.len()
+					&& check_cursor.pa < ram.len()
+				{
+					let mut set_orig = [0u8; 3];
+					set_orig.copy_from_slice(&ram[set_cursor.pa..set_cursor.pa + 3]);
+					let move_orig = ram[move_cursor.pa..move_cursor.pa + move_len].to_vec();
+					let check_orig = ram[check_cursor.pa];
+					self.display_patch = Some(Win16DisplayCursorPatch {
+						set_cursor,
+						move_cursor,
+						check_cursor,
+						set_orig,
+						move_orig,
+						check_orig,
+						arm_pt: (0, 0),
+						stage: DisplayPatchStage::Restored,
+					});
+				}
+			} else {
+				self.display_scan_failed = true;
+			}
+		}
+
+		let Some(patch) = &mut self.display_patch else {
+			return false;
+		};
+		let cur_pt = if pt_cursor_pa + 4 <= ram.len() {
+			(win16_rd16(ram, pt_cursor_pa), win16_rd16(ram, pt_cursor_pa + 2))
+		} else {
+			(0, 0)
+		};
+
+		match patch.stage {
+			DisplayPatchStage::Restored => {
+				// Stage 1: CheckCursor -> RETF, MoveCursor -> SetCursor(NULL) tail-jump stub.
+				ram[patch.check_cursor.pa] = 0xCB;
+				let mut stub = [0u8; 17];
+				// PUSH BP; MOV BP, SP; XOR AX, AX; MOV [BP+6], AX; MOV [BP+8], AX; POP BP
+				stub[0] = 0x55;
+				stub[1] = 0x89;
+				stub[2] = 0xE5;
+				stub[3] = 0x31;
+				stub[4] = 0xC0;
+				stub[5] = 0x89;
+				stub[6] = 0x46;
+				stub[7] = 0x06;
+				stub[8] = 0x89;
+				stub[9] = 0x46;
+				stub[10] = 0x08;
+				stub[11] = 0x5D;
+				let len = if patch.set_cursor.seg == patch.move_cursor.seg {
+					let rel = patch.set_cursor.off.wrapping_sub(patch.move_cursor.off.wrapping_add(15));
+					stub[12] = 0xE9;
+					stub[13..15].copy_from_slice(&rel.to_le_bytes());
+					15
+				} else {
+					stub[12] = 0xEA;
+					stub[13..15].copy_from_slice(&patch.set_cursor.off.to_le_bytes());
+					stub[15..17].copy_from_slice(&patch.set_cursor.seg.to_le_bytes());
+					17
+				};
+				ram[patch.move_cursor.pa..patch.move_cursor.pa + len].copy_from_slice(&stub[..len]);
+				patch.arm_pt = cur_pt;
+				patch.stage = DisplayPatchStage::ArmedHide;
+			}
+			DisplayPatchStage::ArmedHide => {
+				if cur_pt != patch.arm_pt {
+					// Stage 2: pre-existing cursor was erased by SetCursor(NULL); lock all 3 exports.
+					ram[patch.move_cursor.pa..patch.move_cursor.pa + patch.move_orig.len()]
+						.copy_from_slice(&patch.move_orig);
+					ram[patch.set_cursor.pa..patch.set_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
+					ram[patch.move_cursor.pa..patch.move_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
+					ram[patch.check_cursor.pa] = 0xCB;
+					patch.stage = DisplayPatchStage::Locked;
+				}
+			}
+			DisplayPatchStage::Locked => {
+				ram[patch.set_cursor.pa..patch.set_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
+				ram[patch.move_cursor.pa..patch.move_cursor.pa + 3].copy_from_slice(&[0xCA, 0x04, 0x00]);
+				ram[patch.check_cursor.pa] = 0xCB;
+			}
+		}
+		true
+	}
+
+	/// Restores `DISPLAY.DRV` cursor entry points and any fallback-blanked Win16 `CURSORSHAPE`
+	/// AND/XOR masks in guest RAM (used when Pointer Lock disables the host DOM cursor).
 	pub fn restore_win16_cursors(&mut self, ram: &mut [u8]) -> usize {
-		let mut restored = 0;
+		let mut restored = usize::from(self.restore_display_drv(ram));
 		for (shape_pa, saved) in self.saved_shapes.drain() {
 			let end = shape_pa + 12 + saved.original.len();
 			if end <= ram.len() && win16_header_matches(ram, shape_pa, &saved.header) {
@@ -2840,9 +3243,10 @@ impl Win16GuestCursorState {
 	}
 
 	/// Reads the active real-mode Win16 `CURSORSHAPE`, decodes and caches its real AND/XOR image,
-	/// and when `blank_in_ram` is true blanks both the `CURSORSHAPE` and `DISPLAY.DRV`'s live
-	/// shifted cursor copy in guest RAM.
+	/// and when `blank_in_ram` is true neutralizes `DISPLAY.DRV` cursor drawing (falling back to
+	/// `CURSORSHAPE` RAM blanking only if no `DISPLAY` NE module is present).
 	pub fn read_real_mode(&mut self, ram: &mut [u8], pt_cursor_pa: usize, blank_in_ram: bool) -> Option<Win16CursorReadResult> {
+		let display_neutralized = self.sync_display_drv(ram, pt_cursor_pa, 0, 0, 0, 0, blank_in_ram);
 		let mut found = None;
 		if let Some(off) = self.offset {
 			found = self.try_real_mode_at(ram, pt_cursor_pa, off);
@@ -2875,7 +3279,7 @@ impl Win16GuestCursorState {
 
 		let image = decode_win16_cursor_shape(ram, shape_pa, handle);
 		self.cached_images.insert(cache_key, image.clone());
-		if blank_in_ram {
+		if blank_in_ram && !display_neutralized {
 			if let Some(original) = blank_win16_cursor_shape(ram, shape_pa) {
 				let mut header = [0u8; 12];
 				header.copy_from_slice(&ram[shape_pa..shape_pa + 12]);
@@ -2892,8 +3296,10 @@ impl Win16GuestCursorState {
 		}
 		Some(Win16CursorReadResult { handle, shape_pa, image })
 	}
-	/// Reads and optionally blanks the active protected-mode Win16/Win9x `CURSORSHAPE`
-	/// (Windows 3.1, 95, 98, ME) in guest RAM.
+
+	/// Reads the active protected-mode Win16/Win9x `CURSORSHAPE` (Windows 3.1, 95, 98, ME)
+	/// and when `blank_in_ram` is true neutralizes `DISPLAY.DRV` cursor drawing cleanly with
+	/// zero `USER.EXE` `hCursor` mutation and zero full-RAM scanning.
 	pub fn read_protected_mode(
 		&mut self,
 		ram: &mut [u8],
@@ -2904,6 +3310,7 @@ impl Win16GuestCursorState {
 		cr4: u32,
 		blank_in_ram: bool,
 	) -> Option<Win16CursorReadResult> {
+		let display_neutralized = self.sync_display_drv(ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4, blank_in_ram);
 		let try_at = |ram: &[u8], off: isize| -> Option<(u16, usize)> {
 			let pa = pt_cursor_pa.checked_add_signed(off)?;
 			if pa + 2 > ram.len() {
@@ -2967,7 +3374,7 @@ impl Win16GuestCursorState {
 		}
 		let image = decode_win16_cursor_shape(ram, shape_pa, handle);
 		self.cached_images.insert(cache_key, image.clone());
-		if blank_in_ram {
+		if blank_in_ram && !display_neutralized {
 			if let Some(original) = blank_win16_cursor_shape(ram, shape_pa) {
 				let mut header = [0u8; 12];
 				header.copy_from_slice(&ram[shape_pa..shape_pa + 12]);
@@ -2975,49 +3382,10 @@ impl Win16GuestCursorState {
 					shape_pa,
 					SavedWin16Shape {
 						header,
-						original: original.clone(),
+						original,
 						image: image.clone(),
 					},
 				);
-				// Clear USER.EXE's cached hCursor slot so the next WM_SETCURSOR forces
-				// DISPLAY.DRV!SetCursor to reload the now-blanked transparent CURSORSHAPE.
-				if let Some(off) = self.offset {
-					if let Some(hcur_pa) = pt_cursor_pa.checked_add_signed(off) {
-						if hcur_pa + 2 <= ram.len() {
-							ram[hcur_pa] = 0;
-							ram[hcur_pa + 1] = 0;
-						}
-					}
-				}
-				// Also blank any DISPLAY.DRV / VBEMP.DRV cached copy of the exact AND+XOR mask in RAM
-				// so the currently active cursor disappears immediately on the next mouse move.
-				if original.len() >= 16 {
-					let mask_len = original.len() / 2;
-					let b0 = original[0];
-					let b1 = original[1];
-					let b2 = original[2];
-					let b3 = original[3];
-					let bx0 = original[mask_len];
-					let bx1 = original[mask_len + 1];
-					let limit = ram.len().saturating_sub(original.len());
-					let mut p = 0x1000usize;
-					while p <= limit {
-						if ram[p] == b0
-							&& ram[p + 1] == b1
-							&& ram[p + 2] == b2
-							&& ram[p + 3] == b3
-							&& ram[p + mask_len] == bx0
-							&& ram[p + mask_len + 1] == bx1
-							&& ram[p..p + original.len()] == original[..]
-						{
-							ram[p..p + mask_len].fill(0xFF);
-							ram[p + mask_len..p + original.len()].fill(0x00);
-							p += original.len();
-							continue;
-						}
-						p += 1;
-					}
-				}
 			}
 		}
 		Some(Win16CursorReadResult { handle, shape_pa, image })

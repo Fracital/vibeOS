@@ -13,7 +13,7 @@ import { assetUrl } from '../types';
 import { isVextUrl } from '../vmDiskMount';
 import { GuestWindowLayer } from './guestWindowLayer';
 import { BrowserMicCapture } from './micCapture';
-import { RustCursor } from './vibeRustCursor';
+import { RustCursor, hasVisibleCursorPixels } from './vibeRustCursor';
 import { alignGuestDisplaySize } from './seamlessMode';
 import { isVibeNativeHost, resolveEffectiveCpuCount, vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
@@ -776,8 +776,8 @@ export class VibeRustSession implements VmSession {
 				break;
 			}
 			case 'cursorImage':
-				// Never clear to host vibeOS cursor on transient null Win16 frames.
-				if (ev.rgba && ev.width > 0 && ev.height > 0) {
+				// Never clear to host vibeOS cursor on transient null or all-transparent Win16 frames.
+				if (ev.rgba && ev.width > 0 && ev.height > 0 && hasVisibleCursorPixels(ev.rgba)) {
 					this.cursor.setGuestDrawsCursor(false);
 					this.cursor.image(ev.id, ev.width, ev.height, ev.hotX, ev.hotY, ev.rgba);
 				}
@@ -940,13 +940,16 @@ export class VibeRustSession implements VmSession {
 		const ctx = this.ctx;
 		if (canvas && ctx) {
 			const nextGraphical = typeof f.isGraphical === 'boolean' ? f.isGraphical : !(f.width === 720 && f.height === 400);
-			if (!this.sized || f.width !== this.width || f.height !== this.height || nextGraphical !== this.isGraphical || canvas.width !== f.width || canvas.height !== f.height) {
+			const sizeChanged = canvas.width !== f.width || canvas.height !== f.height;
+			if (!this.sized || f.width !== this.width || f.height !== this.height || nextGraphical !== this.isGraphical || sizeChanged) {
 				this.sized = true;
 				this.width = f.width;
 				this.height = f.height;
 				this.isGraphical = nextGraphical;
-				canvas.width = f.width;
-				canvas.height = f.height;
+				if (sizeChanged) {
+					canvas.width = f.width;
+					canvas.height = f.height;
+				}
 				this.placeOverlay();
 				this.callbacks.onScreenSize?.(f.width, f.height, this.isGraphical);
 			}

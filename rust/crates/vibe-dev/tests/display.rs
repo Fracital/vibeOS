@@ -136,3 +136,56 @@ fn present_vga_then_svga() {
 	dispi(&mut m, 9, 1);
 	assert_eq!(d.present(&mut m), 80);
 }
+
+#[test]
+fn win31_live_arbitrary_resize_and_progman_realign() {
+	let snap = repo().join("public/vibedos-states/win31.vds.br");
+	if !snap.exists() {
+		eprintln!("skipping: {} missing", snap.display());
+		return;
+	}
+	let raw = std::fs::read(&snap).unwrap();
+	let mut vds = Vec::new();
+	brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut vds).unwrap();
+	let mut m = Machine::restore(&vds, MachineConfig::default()).unwrap();
+
+	assert_eq!((m.board.hw.svga.xres, m.board.hw.svga.yres), (1024, 768));
+
+	let mut d = Display::new();
+	let mut frame = Vec::new();
+	for &(tw, th) in &[(1280u32, 696u32), (1600, 900), (1024, 768)] {
+		let (aw, ah) = m.request_display_resize(tw, th);
+		assert_eq!((aw, ah), (tw, th));
+		for _ in 0..120 {
+			m.run_instructions(200_000);
+			if !m.board.display_resize.is_active() {
+				break;
+			}
+		}
+		assert!(
+			!m.board.display_resize.is_active(),
+			"win31 resize batch should complete for {tw}x{th}; log={:?}",
+			m.board.display_resize.log
+		);
+		// Let WM_PAINT finish repainting the newly resized Program Manager.
+		for _ in 0..20 {
+			m.run_instructions(200_000);
+		}
+		assert_eq!((m.board.hw.svga.xres, m.board.hw.svga.yres), (tw, th));
+		assert_eq!(m.board.hw.svga.virt_width, 2048);
+
+		// Verify Program Manager's dark-blue titlebar spans edge-to-edge near the right side
+		// (x = tw - 60, y = 10), proving Progman resized cleanly rather than staying at 1024px.
+		d.present(&mut m);
+		draw(&mut d, &m, &mut frame);
+		ack(&d);
+		assert_eq!((d.header().width, d.header().height), (tw, th));
+		let px = frame[10 * tw as usize + (tw as usize - 60)];
+		let (r, g, b) = (px & 0xFF, (px >> 8) & 0xFF, (px >> 16) & 0xFF);
+		assert!(
+			b >= 0x70 && r < 0x30 && g < 0x30,
+			"expected Progman blue titlebar at ({}, 10) for {tw}x{th}, got rgb=({r:#x},{g:#x},{b:#x})",
+			tw - 60
+		);
+	}
+}

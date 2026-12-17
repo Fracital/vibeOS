@@ -212,3 +212,35 @@ test('does not erase the cursor with a background gone stale while it rested nea
 	const bad = []; for (let i = 0; i < patched.length; i++) if (patched[i] !== clean[i]) bad.push([i % W, (i / W) | 0]);
 	assert.deepEqual(bad.slice(0, 8), [], 'frame equals the guest screen without the cursor');
 });
+
+test('never matches, learns, or overwrites pixels when cursor is suppressed or blanked in RAM', () => {
+	const t = new GuestCursorSpriteTracker();
+	// Seed library with an arrow sprite and mark it blanked in RAM.
+	const rgba = new Uint8Array(11 * 19 * 4);
+	const inverts = new Uint8Array(11 * 19);
+	ARROW.forEach((row, j) => {
+		for (let i = 0; i < row.length; i++) {
+			const off = (j * 11 + i) * 4;
+			if (row[i] === '#') {
+				rgba[off + 3] = 255;
+			} else if (row[i] === 'W') {
+				rgba[off] = 255;
+				rgba[off + 1] = 255;
+				rgba[off + 2] = 255;
+				rgba[off + 3] = 255;
+			}
+		}
+	});
+	const id = t.addKnownSprite(11, 19, 0, 0, rgba, inverts);
+	t.setCurrentKnown(id, true);
+	t.setSuppressedInRam(true);
+
+	// Even if live UI pixels under the pointer happen to match the arrow sprite exactly,
+	// the tracker must leave the framebuffer 100% untouched.
+	const px = desktop();
+	paint(px, 60, 40);
+	const expected = new Uint8Array(px);
+	const r = t.process(px, W, H, 0, H, { x: 60, y: 40 }, true);
+	assert.equal(r.sprite, null);
+	assert.deepEqual(px, expected);
+});

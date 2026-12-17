@@ -158,6 +158,34 @@ function replaceAsciiPatternInPlace(buf, regex, replacer) {
 	return count;
 }
 
+// Replace UTF-16LE ASCII-range pattern in-place in a Buffer, NUL-padding if replacement is shorter.
+// Scans both even (0) and odd (1) byte alignments because VDS1 RAM payload pages may not be 2-byte aligned.
+function replaceUtf16PatternInPlace(buf, regex, replacer) {
+	let count = 0;
+	for (const align of [0, 1]) {
+		const usableLen = (buf.length - align) & ~1;
+		if (usableLen < 4) continue;
+		const view = buf.subarray(align, align + usableLen);
+		const text = view.toString('utf16le');
+		regex.lastIndex = 0;
+		let match;
+		while ((match = regex.exec(text)) !== null) {
+			const orig = match[0];
+			const rep = replacer(match);
+			if (!rep || rep.length > orig.length) continue;
+			const byteOff = align + match.index * 2;
+			const origBytes = orig.length * 2;
+			const repBuf = Buffer.from(rep, 'utf16le');
+			repBuf.copy(buf, byteOff);
+			if (repBuf.length < origBytes) {
+				buf.fill(0, byteOff + repBuf.length, byteOff + origBytes);
+			}
+			count++;
+		}
+	}
+	return count;
+}
+
 // Replace UTF-16LE suffix like `.bat` -> `.com` or `.cmd` -> `.exe` (same length, case-preserving)
 function replaceUtf16ExtensionInPlace(buf, fromExt, toExt) {
 	const fromLo = Buffer.from('.' + fromExt.toLowerCase(), 'utf16le');
@@ -381,14 +409,23 @@ function rebakeSnapshot(snap, cfg) {
 		sectorsReplaced++;
 	}
 
-	// 4. Patch Program Manager .GRP and Explorer .LNK references in BOTH disk dirty sectors and RAM payload
+	// 4. Patch Program Manager .GRP and Explorer .LNK references in BOTH disk dirty sectors and RAM payload.
+	// Concatenate contiguous dirty sector runs so paths straddling 512-byte sector boundaries are patched too.
 	let refsPatched = 0;
 	const patchRefs = (buf) => {
-		// Win3.0 / Win3.1 / NT3.51 Program Manager:
-		// "C:\WINDOWS\NOTEPAD.EXE C:\VIBEOS\DOCS\FOO.TXT" -> "C:\VIBEOS\DOCS\FOO.COM" (or .EXE), NUL-padded
+		// Win3.0 / Win3.1 / NT3.51 Program Manager (ASCII):
+		// "C:\WINDOWS\NOTEPAD.EXE C:\VIBEOS\DOCS\FOO.TXT" (or previously half-patched ".EXE"/".COM")
+		// -> "C:\VIBEOS\DOCS\FOO.COM" (or .EXE), NUL-padded
 		refsPatched += replaceAsciiPatternInPlace(
 			buf,
-			/(?:C:\\(?:WINDOWS|WINNT35|WINNT)\\)?NOTEPAD\.EXE\s+(C:\\VIBEOS\\DOCS\\[A-Za-z0-9_~!-]+)\.TXT/gi,
+			/(?:C:\\(?:WINDOWS|WINNT35|WINNT)\\)?NOTEPAD\.EXE\s+(C:\\VIBEOS\\DOCS\\[A-Za-z0-9_~!-]+)\.(TXT|EXE|COM)/gi,
+			(m) => `${m[1]}.${targetExt}`
+		);
+		// NT 3.51 Program Manager stores group items in the NT registry hive (hbin) as UTF-16LE:
+		// "C:\WINNT35\NOTEPAD.EXE C:\VIBEOS\DOCS\CLAUDE.TXT" (or ".EXE") -> "C:\VIBEOS\DOCS\CLAUDE.EXE"
+		refsPatched += replaceUtf16PatternInPlace(
+			buf,
+			/(?:C:\\(?:WINDOWS|WINNT35|WINNT)\\)?NOTEPAD\.EXE\s+(C:\\VIBEOS\\DOCS\\[A-Za-z0-9_~!-]+)\.(TXT|EXE|COM)/gi,
 			(m) => `${m[1]}.${targetExt}`
 		);
 		// C:\VIBEOS\FOO.BAT / .CMD / .TXT / .COM -> C:\VIBEOS\FOO.COM (or .EXE)
@@ -411,7 +448,27 @@ function rebakeSnapshot(snap, cfg) {
 		}
 	};
 
-	for (const [, sec] of dirty) patchRefs(sec);
+	const sortedLbas = [...dirty.keys()].sort((a, b) => a - b);
+	let runIdx = 0;
+	while (runIdx < sortedLbas.length) {
+		let endIdx = runIdx;
+		while (endIdx + 1 < sortedLbas.length && sortedLbas[endIdx + 1] === sortedLbas[endIdx] + 1) {
+			endIdx++;
+		}
+		if (endIdx === runIdx) {
+			patchRefs(dirty.get(sortedLbas[runIdx]));
+		} else {
+			const runSlices = [];
+			for (let i = runIdx; i <= endIdx; i++) runSlices.push(dirty.get(sortedLbas[i]));
+			const runBuf = Buffer.concat(runSlices);
+			patchRefs(runBuf);
+			for (let i = runIdx; i <= endIdx; i++) {
+				const off = (i - runIdx) * 512;
+				dirty.set(sortedLbas[i], Buffer.from(runBuf.subarray(off, off + 512)));
+			}
+		}
+		runIdx = endIdx + 1;
+	}
 	patchRefs(payload);
 
 	// 5. Scrub any lingering RAM-cached copies of mock stub text so zero mock license strings remain

@@ -12,7 +12,7 @@
 //!    Win9x) on the thread's own user stack with a return trampoline `FE 38 C2` in `.text` slack,
 //!    and restores all registers and patched bytes when the call returns.
 
-use vibe_cpu::{Bus, Cpu, Mode};
+use vibe_cpu::{Bus, Cpu, Mode, CS, DS, ES, SS};
 
 const RCX: usize = 1;
 const RDX: usize = 2;
@@ -162,6 +162,37 @@ impl DynamicModeCache {
 	}
 }
 
+#[derive(Clone, Debug)]
+struct Win16CallSpec {
+	sel: u16,
+	off: u16,
+	args: Vec<u16>,
+}
+
+#[derive(Clone, Debug)]
+struct Win16SavedState {
+	gpr: [u64; 16],
+	rip: u64,
+	rflags: u64,
+	cs: u16,
+	ds: u16,
+	es: u16,
+}
+
+#[derive(Clone, Debug)]
+struct Win16ResizeBatch {
+	hooks: Vec<EntryHook>,
+	ret_sel: u16,
+	ret_off: u16,
+	ret_phys: [u64; 3],
+	ret_orig: [u8; 3],
+	ret_armed: bool,
+	calls: Vec<Win16CallSpec>,
+	saved: Option<Win16SavedState>,
+	in_flight_instrs: u64,
+	polls: u32,
+}
+
 #[derive(Default)]
 pub struct DisplayResizer {
 	pending: Option<ResizeRequest>,
@@ -171,13 +202,15 @@ pub struct DisplayResizer {
 	in_flight_instrs: u64,
 	since_poll: u64,
 	since_wake: u64,
+	win16_promoted_pitch: bool,
+	win16_batch: Option<Win16ResizeBatch>,
 	pub last_result: Option<i32>,
 	pub log: Vec<String>,
 }
 
 impl DisplayResizer {
 	pub fn is_active(&self) -> bool {
-		self.pending.is_some() || self.in_flight.is_some()
+		self.pending.is_some() || self.in_flight.is_some() || self.win16_batch.is_some()
 	}
 
 	/// Queues a guest display resize to `width` x `height` at `bpp`.
@@ -231,12 +264,15 @@ impl DisplayResizer {
 	pub fn reset(&mut self, hw: &mut Hw) {
 		self.disarm_all_hooks(hw);
 		self.disarm_ret(hw);
+		self.disarm_win16(hw);
 		self.pending = None;
 		self.target = None;
 		self.mode_cache.clear();
 		self.in_flight = None;
 		self.in_flight_instrs = 0;
 		self.since_poll = 0;
+		self.win16_promoted_pitch = false;
+		self.win16_batch = None;
 	}
 
 	/// Locates and updates cached kernel-RAM display mode tables for the dynamic VBE modes
@@ -273,6 +309,10 @@ impl DisplayResizer {
 
 	/// Called periodically from `Machine::run_instructions` only while `is_active()` is true.
 	pub fn poll(&mut self, cpu: &Cpu, hw: &mut Hw, executed: u64) {
+		if self.win16_batch.is_some() {
+			self.poll_win16(cpu, hw, executed);
+			return;
+		}
 		if self.in_flight.is_some() {
 			self.in_flight_instrs = self.in_flight_instrs.saturating_add(executed);
 			if self.in_flight_instrs >= IN_FLIGHT_TIMEOUT_INSTRS {
@@ -384,6 +424,13 @@ impl DisplayResizer {
 
 	/// Handles `CB_DISPLAY_RESIZE` (0xC1) and `CB_DISPLAY_RESIZE_RET` (0xC2).
 	pub fn callback(&mut self, cpu: &mut Cpu, hw: &mut Hw, id: u8) -> bool {
+		if self.win16_batch.is_some() {
+			return match id {
+				CB_DISPLAY_RESIZE => self.on_win16_entry_trap(cpu, hw),
+				CB_DISPLAY_RESIZE_RET => self.on_win16_ret_trap(cpu, hw),
+				_ => false,
+			};
+		}
 		match id {
 			CB_DISPLAY_RESIZE => self.on_entry_trap(cpu, hw),
 			CB_DISPLAY_RESIZE_RET => self.on_ret_trap(cpu, hw),
@@ -1747,6 +1794,664 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 		ret_armed: false,
 		hooks,
 	})
+}
+
+// ---------------------------------------------------------------------------
+// Windows 3.1 (16-bit Standard Mode, SVGA256.DRV 8bpp) live arbitrary resize
+// ---------------------------------------------------------------------------
+
+const WIN31_PITCH_BYTES: u16 = 2048;
+const WIN31_SCANLINES_PER_BANK: u16 = 32; // 65536 / 2048
+const WIN31_WS_VISIBLE: u32 = 0x1000_0000;
+const WIN31_WS_MAXIMIZE: u32 = 0x0100_0000;
+
+#[derive(Clone, Copy)]
+struct Win16LdtDesc {
+	base: u64,
+	limit: u32,
+	is_code: bool,
+}
+
+struct Win16NeModule {
+	base: u64,
+	limit: u32,
+	auto_ds: u16,
+	segs: Vec<u16>,
+}
+
+fn write_phys_u16(hw: &mut Hw, pa: u64, v: u16) {
+	hw.write(pa, &v.to_le_bytes());
+}
+
+fn write_phys_u8(hw: &mut Hw, pa: u64, v: u8) {
+	hw.write(pa, &[v]);
+}
+
+fn win16_ldt_desc(ram: &Ram, ldtr_base: u64, ldtr_limit: u32, sel: u16) -> Option<Win16LdtDesc> {
+	let idx = (sel >> 3) as u32;
+	let byte_off = idx.checked_mul(8)?;
+	if byte_off.checked_add(7)? > ldtr_limit {
+		return None;
+	}
+	let pa = ldtr_base.checked_add(byte_off as u64)?;
+	let mut raw = [0u8; 8];
+	if !ram.read_phys(pa, &mut raw) {
+		return None;
+	}
+	let lo = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+	let hi = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+	let present = (hi & 0x8000) != 0;
+	let dtype = (hi >> 8) & 0x1F;
+	if !present || dtype == 0 {
+		return None;
+	}
+	let base = (((lo >> 16) & 0xFFFF) | ((hi & 0xFF) << 16) | (hi & 0xFF00_0000)) as u64;
+	let mut limit = (lo & 0xFFFF) | (hi & 0x000F_0000);
+	if (hi & 0x0080_0000) != 0 {
+		limit = (limit << 12) | 0xFFF;
+	}
+	if base.checked_add(limit as u64)? >= ram.len() as u64 {
+		return None;
+	}
+	Some(Win16LdtDesc { base, limit, is_code: (dtype & 8) != 0 })
+}
+
+fn win16_find_ne_module(ram: &Ram, ldtr_base: u64, ldtr_limit: u32, target: &str) -> Option<Win16NeModule> {
+	let count = ((ldtr_limit as usize + 1) / 8).min(8192);
+	let target_bytes = target.as_bytes();
+	for i in 1..count {
+		let sel = ((i as u16) << 3) | 7;
+		let Some(d) = win16_ldt_desc(ram, ldtr_base, ldtr_limit, sel) else {
+			continue;
+		};
+		if d.is_code || d.limit < 0x40 {
+			continue;
+		}
+		if read_phys_u16(ram, d.base) != Some(0x454E) {
+			continue; // 'NE'
+		}
+		let res_off = read_phys_u16(ram, d.base + 0x26)? as u32;
+		if res_off == 0 || res_off + 1 + target_bytes.len() as u32 > d.limit {
+			continue;
+		}
+		let name_len = read_phys_u8(ram, d.base + res_off as u64)? as usize;
+		if name_len != target_bytes.len() {
+			continue;
+		}
+		let mut name_buf = [0u8; 32];
+		if name_len > name_buf.len()
+			|| !ram.read_phys(d.base + res_off as u64 + 1, &mut name_buf[..name_len])
+		{
+			continue;
+		}
+		if !name_buf[..name_len].eq_ignore_ascii_case(target_bytes) {
+			continue;
+		}
+		let seg_count = read_phys_u16(ram, d.base + 0x1C)? as usize;
+		let seg_tab = read_phys_u16(ram, d.base + 0x22)? as u32;
+		let auto_ds = read_phys_u16(ram, d.base + 0x0E)?;
+		if seg_count == 0 || seg_count > 128 || seg_tab + (seg_count as u32) * 10 > d.limit + 1 {
+			continue;
+		}
+		let mut segs = Vec::with_capacity(seg_count);
+		for s in 0..seg_count {
+			let h = read_phys_u16(ram, d.base + seg_tab as u64 + (s as u64) * 10 + 8).unwrap_or(0);
+			segs.push(if h != 0 { h | 7 } else { 0 });
+		}
+		return Some(Win16NeModule { base: d.base, limit: d.limit, auto_ds, segs });
+	}
+	None
+}
+
+fn win16_resolve_ordinal(ram: &Ram, m: &Win16NeModule, ord: u16) -> Option<(u16, u16)> {
+	let mut pos = read_phys_u16(ram, m.base + 0x04)? as u32;
+	for _ in 0..512 {
+		if pos == 0 || pos + 6 > m.limit {
+			break;
+		}
+		let first_ord = read_phys_u16(ram, m.base + pos as u64)?;
+		let last_ord = read_phys_u16(ram, m.base + pos as u64 + 2)?;
+		let next_bundle = read_phys_u16(ram, m.base + pos as u64 + 4)? as u32;
+		if ord > first_ord && ord <= last_ord {
+			let entry_off = pos + 6 + ((ord - first_ord - 1) as u32) * 5;
+			if entry_off + 5 > m.limit + 1 {
+				return None;
+			}
+			let seg_num = read_phys_u8(ram, m.base + entry_off as u64 + 2)? as usize;
+			let off = read_phys_u16(ram, m.base + entry_off as u64 + 3)?;
+			if seg_num == 0 || seg_num > m.segs.len() {
+				return None;
+			}
+			let sel = m.segs[seg_num - 1];
+			return (sel != 0).then_some((sel, off));
+		}
+		if next_bundle == 0 || next_bundle <= pos {
+			break;
+		}
+		pos = next_bundle;
+	}
+	None
+}
+
+fn win16_find_sys_metrics_off(ram: &Ram, user_ds: Win16LdtDesc, old_w: u16, old_h: u16) -> Option<u32> {
+	let mut off = 0x20u32;
+	while off + 40 <= user_ds.limit {
+		let a = user_ds.base + off as u64;
+		if read_phys_u16(ram, a) == Some(old_w) && read_phys_u16(ram, a + 2) == Some(old_h) {
+			let cx_vscroll = read_phys_u16(ram, a + 4).unwrap_or(0);
+			let cy_hscroll = read_phys_u16(ram, a + 6).unwrap_or(0);
+			let cy_caption = read_phys_u16(ram, a + 8).unwrap_or(0);
+			let cx_border = read_phys_u16(ram, a + 10).unwrap_or(0);
+			if (12..=24).contains(&cx_vscroll)
+				&& cy_hscroll == cx_vscroll
+				&& (16..=32).contains(&cy_caption)
+				&& (1..=2).contains(&cx_border)
+			{
+				return Some(off);
+			}
+		}
+		off += 2;
+	}
+	None
+}
+
+fn win16_find_desktop_hwnd(ram: &Ram, user_ds: Win16LdtDesc, old_w: u16, old_h: u16) -> Option<u16> {
+	let mut off = 0x400u32;
+	while off + 0x2C <= user_ds.limit {
+		let a = user_ds.base + off as u64;
+		if read_phys_u16(ram, a) == Some(0)
+			&& read_phys_u16(ram, a + 4) == Some(0)
+			&& read_phys_u16(ram, a + 6) == Some(0)
+		{
+			let child = read_phys_u16(ram, a + 2).unwrap_or(0);
+			if child != 0
+				&& (child as u32) < user_ds.limit
+				&& read_phys_u16(ram, a + 0x08) == Some(0)
+				&& read_phys_u16(ram, a + 0x0A) == Some(0)
+				&& read_phys_u16(ram, a + 0x0C) == Some(old_w)
+				&& read_phys_u16(ram, a + 0x0E) == Some(old_h)
+				&& read_phys_u16(ram, a + 0x10) == Some(0)
+				&& read_phys_u16(ram, a + 0x12) == Some(0)
+				&& read_phys_u16(ram, a + 0x14) == Some(old_w)
+				&& read_phys_u16(ram, a + 0x16) == Some(old_h)
+			{
+				return Some(off as u16);
+			}
+		}
+		off += 2;
+	}
+	None
+}
+
+impl DisplayResizer {
+	/// Performs a live arbitrary-resolution display resize on a running Windows 3.1 Standard Mode
+	/// (SVGA256.DRV 8bpp) guest and arms a non-blocking Win16 message-loop batch to resize and
+	/// repaint Program Manager and any maximized top-level windows.
+	pub fn request_win31(&mut self, cpu: &Cpu, hw: &mut Hw, width: u32, height: u32) -> bool {
+		if !cpu.sys.protected() || cpu.sys.paging() || !hw.svga.is_enabled() || hw.svga.bpp != 8 {
+			return false;
+		}
+		let ldtr_base = cpu.sys.ldtr.base;
+		let ldtr_limit = cpu.sys.ldtr.limit;
+		if ldtr_limit < 0x40 {
+			return false;
+		}
+		let new_w = ((width + 4) / 8 * 8).clamp(640, 2048) as u16;
+		let new_h = ((height + 1) / 2 * 2).clamp(480, 1600) as u16;
+		let old_w = hw.svga.xres as u16;
+		let old_h = hw.svga.yres as u16;
+		if old_w == new_w && old_h == new_h {
+			return true;
+		}
+		// Never clobber an in-flight Win16 call stack; wait for it to return first.
+		if self.win16_batch.as_ref().is_some_and(|b| b.saved.is_some()) {
+			return true;
+		}
+		self.disarm_win16(hw);
+		self.win16_batch = None;
+
+		let Some(mod_disp) = win16_find_ne_module(&hw.ram, ldtr_base, ldtr_limit, "DISPLAY") else {
+			return false;
+		};
+		let Some(mod_gdi) = win16_find_ne_module(&hw.ram, ldtr_base, ldtr_limit, "GDI") else {
+			return false;
+		};
+		let Some(mod_user) = win16_find_ne_module(&hw.ram, ldtr_base, ldtr_limit, "USER") else {
+			return false;
+		};
+		if mod_disp.segs.len() < 17
+			|| mod_disp.auto_ds < 1
+			|| mod_gdi.auto_ds < 1
+			|| mod_user.auto_ds < 2
+		{
+			return false;
+		}
+
+		let (Some(d_disp1), Some(d_disp2), Some(d_disp5), Some(d_disp7), Some(d_disp_bank), Some(d_disp_ds)) = (
+			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[0]),
+			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[1]),
+			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[4]),
+			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[6]),
+			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[10]),
+			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[mod_disp.auto_ds as usize - 1]),
+		) else {
+			return false;
+		};
+		let (Some(d_gdi_ds), Some(d_user44), Some(d_user_ds)) = (
+			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_gdi.segs[mod_gdi.auto_ds as usize - 1]),
+			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_user.segs[mod_user.auto_ds as usize - 2]),
+			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_user.segs[mod_user.auto_ds as usize - 1]),
+		) else {
+			return false;
+		};
+
+		// Verify SVGA256.DRV instruction signatures before patching.
+		if d_disp1.limit < 0x2AD5
+			|| d_disp2.limit < 0x10DC
+			|| d_disp5.limit < 0x245
+			|| d_disp7.limit < 0xB0
+			|| d_disp_bank.limit < 0x18
+			|| read_phys_u8(&hw.ram, d_disp1.base + 0x1A80) != Some(0x3D)
+			|| read_phys_u8(&hw.ram, d_disp1.base + 0x2903) != Some(0xBA)
+			|| read_phys_u8(&hw.ram, d_disp_bank.base + 0x0D) != Some(0x80)
+			|| read_phys_u8(&hw.ram, d_disp_bank.base + 0x0E) != Some(0xFA)
+		{
+			return false;
+		}
+
+		let Some(sys_met_off) = win16_find_sys_metrics_off(&hw.ram, d_user_ds, old_w, old_h) else {
+			return false;
+		};
+		let Some(hwnd_desktop) = win16_find_desktop_hwnd(&hw.ram, d_user_ds, old_w, old_h) else {
+			return false;
+		};
+
+		// 1. Promote SVGA256.DRV to 2048-byte scanline pitch (32 scanlines/bank, 127-bank limit).
+		if !self.win16_promoted_pitch || hw.svga.virt_width != WIN31_PITCH_BYTES as u32 {
+			write_phys_u8(hw, d_disp_bank.base + 0x0F, 0x7F);
+			for off in [0x2904u64, 0x2A7E, 0x2AD1] {
+				if matches!(read_phys_u16(&hw.ram, d_disp1.base + off), Some(0x0400) | Some(WIN31_PITCH_BYTES)) {
+					write_phys_u16(hw, d_disp1.base + off, WIN31_PITCH_BYTES);
+				}
+			}
+			if matches!(read_phys_u16(&hw.ram, d_disp2.base + 0x722), Some(0x0400) | Some(WIN31_PITCH_BYTES)) {
+				write_phys_u16(hw, d_disp2.base + 0x722, WIN31_PITCH_BYTES);
+			}
+			if read_phys_u8(&hw.ram, d_disp2.base + 0x10C7) == Some(0xC1)
+				&& read_phys_u8(&hw.ram, d_disp2.base + 0x10C8) == Some(0xEA)
+			{
+				write_phys_u8(hw, d_disp2.base + 0x10C9, 5);
+			}
+			if read_phys_u8(&hw.ram, d_disp2.base + 0x10D6) == Some(0xC1)
+				&& read_phys_u8(&hw.ram, d_disp2.base + 0x10D7) == Some(0xE9)
+			{
+				write_phys_u8(hw, d_disp2.base + 0x10D8, 5);
+			}
+			for off in [0x210u64, 0x241] {
+				if matches!(read_phys_u16(&hw.ram, d_disp5.base + off), Some(0x0400) | Some(WIN31_PITCH_BYTES)) {
+					write_phys_u16(hw, d_disp5.base + off, WIN31_PITCH_BYTES);
+				}
+			}
+			if matches!(read_phys_u16(&hw.ram, d_disp7.base + 0xAB), Some(0x0400) | Some(WIN31_PITCH_BYTES)) {
+				write_phys_u16(hw, d_disp7.base + 0xAB, WIN31_PITCH_BYTES);
+			}
+			self.win16_promoted_pitch = true;
+		}
+
+		// 2. Update SVGA256.DRV screen/cursor clamps and DGROUP screen size.
+		write_phys_u16(hw, d_disp1.base + 0x1A81, new_w);
+		write_phys_u16(hw, d_disp1.base + 0x1A86, new_w - 1);
+		write_phys_u16(hw, d_disp1.base + 0x1A91, new_h);
+		write_phys_u16(hw, d_disp1.base + 0x1A96, new_h - 1);
+		write_phys_u16(hw, d_disp1.base + 0x2516, new_w);
+		write_phys_u16(hw, d_disp1.base + 0x28D1, new_w.saturating_sub(0x30));
+		write_phys_u16(hw, d_disp1.base + 0x28D7, new_w.saturating_sub(0x30));
+		write_phys_u16(hw, d_disp1.base + 0x28F7, new_h - 1);
+		write_phys_u16(hw, d_disp1.base + 0x28FD, new_h - 1);
+		write_phys_u16(hw, d_disp2.base + 0x6D2, new_w);
+		write_phys_u16(hw, d_disp2.base + 0x6D8, new_w);
+		if d_disp_ds.limit >= 0x102 {
+			write_phys_u16(hw, d_disp_ds.base + 0xFE, new_w);
+			write_phys_u16(hw, d_disp_ds.base + 0x100, new_h);
+		}
+
+		// 3. Patch screen PDEVICE (bmType=0x024F, bmWidth=old_w, bmHeight=old_h).
+		let ldt_count = ((ldtr_limit as usize + 1) / 8).min(8192);
+		for i in 1..ldt_count {
+			let sel = ((i as u16) << 3) | 7;
+			let Some(d) = win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, sel) else {
+				continue;
+			};
+			if d.is_code || d.limit < 0x1C {
+				continue;
+			}
+			if read_phys_u16(&hw.ram, d.base) == Some(0x024F)
+				&& read_phys_u16(&hw.ram, d.base + 2) == Some(old_w)
+				&& read_phys_u16(&hw.ram, d.base + 4) == Some(old_h)
+			{
+				write_phys_u16(hw, d.base + 2, new_w);
+				write_phys_u16(hw, d.base + 4, new_h);
+				write_phys_u16(hw, d.base + 6, WIN31_PITCH_BYTES);
+				write_phys_u16(hw, d.base + 0x18, WIN31_SCANLINES_PER_BANK);
+			}
+		}
+
+		// 4. Patch GDI DGROUP (GDIINFO + screen HRGN / DC visrgns).
+		let mut off = 0u32;
+		while off + 3 <= d_gdi_ds.limit {
+			let a = d_gdi_ds.base + off as u64;
+			if read_phys_u16(&hw.ram, a) == Some(old_w) && read_phys_u16(&hw.ram, a + 2) == Some(old_h) {
+				write_phys_u16(hw, a, new_w);
+				write_phys_u16(hw, a + 2, new_h);
+			}
+			off += 2;
+		}
+		let mut off = 4u32;
+		while off + 5 <= d_gdi_ds.limit {
+			let a = d_gdi_ds.base + off as u64;
+			if read_phys_u16(&hw.ram, a - 4) == Some(old_h)
+				&& read_phys_u16(&hw.ram, a - 2) == Some(0)
+				&& read_phys_u16(&hw.ram, a) == Some(old_w)
+			{
+				write_phys_u16(hw, a - 4, new_h);
+				write_phys_u16(hw, a, new_w);
+			}
+			off += 2;
+		}
+
+		// 5. Patch USER:SEG44 (rcCursorClip + rcScreen next to ptCursor).
+		let mut off = 0u32;
+		while off + 3 <= d_user44.limit {
+			let a = d_user44.base + off as u64;
+			if read_phys_u16(&hw.ram, a) == Some(old_w) && read_phys_u16(&hw.ram, a + 2) == Some(old_h) {
+				write_phys_u16(hw, a, new_w);
+				write_phys_u16(hw, a + 2, new_h);
+			}
+			off += 1;
+		}
+
+		// 6. Patch USER DGROUP (rgwSysMet, rcScreen, rgptMinMax, Desktop WND).
+		let cy_caption = read_phys_u16(&hw.ram, d_user_ds.base + sys_met_off as u64 + 8).unwrap_or(20);
+		write_phys_u16(hw, d_user_ds.base + sys_met_off as u64, new_w);
+		write_phys_u16(hw, d_user_ds.base + sys_met_off as u64 + 2, new_h);
+		write_phys_u16(hw, d_user_ds.base + sys_met_off as u64 + 32, new_w);
+		write_phys_u16(hw, d_user_ds.base + sys_met_off as u64 + 34, new_h.saturating_sub(cy_caption));
+
+		let global_end = d_user_ds.limit.saturating_sub(3).min(hwnd_desktop as u32);
+		let mut off = sys_met_off + 88;
+		while off <= global_end {
+			let a = d_user_ds.base + off as u64;
+			let v0 = read_phys_u16(&hw.ram, a).unwrap_or(0);
+			let v1 = read_phys_u16(&hw.ram, a + 2).unwrap_or(0);
+			if v0 == old_w && v1 == old_h {
+				write_phys_u16(hw, a, new_w);
+				write_phys_u16(hw, a + 2, new_h);
+			} else if v0 == old_w.wrapping_add(8) && v1 == old_h.wrapping_add(8) {
+				write_phys_u16(hw, a, new_w.wrapping_add(8));
+				write_phys_u16(hw, a + 2, new_h.wrapping_add(8));
+			}
+			off += 2;
+		}
+
+		let desk_pa = d_user_ds.base + hwnd_desktop as u64;
+		write_phys_u16(hw, desk_pa + 0x0C, new_w);
+		write_phys_u16(hw, desk_pa + 0x0E, new_h);
+		write_phys_u16(hw, desk_pa + 0x14, new_w);
+		write_phys_u16(hw, desk_pa + 0x16, new_h);
+
+		// 7. Reprogram Bochs VBE SVGA registers (8bpp, 2048-byte virtual pitch).
+		let vbe_write = |hw: &mut Hw, idx: u16, val: u16| {
+			hw.svga.io_write(0x01CE, 2, idx as u32);
+			hw.svga.io_write(0x01CF, 2, val as u32);
+		};
+		vbe_write(hw, 0x04, 0x00); // disable
+		vbe_write(hw, 0x01, new_w); // XRES
+		vbe_write(hw, 0x02, new_h); // YRES
+		vbe_write(hw, 0x03, 8); // BPP
+		vbe_write(hw, 0x06, WIN31_PITCH_BYTES); // VIRT_WIDTH
+		vbe_write(hw, 0x08, 0); // X_OFFSET
+		vbe_write(hw, 0x09, 0); // Y_OFFSET
+		vbe_write(hw, 0x04, 0x41); // ENABLE | LFB_ENABLED (clears visible VRAM)
+
+		// 8. Build queued Win16 calls for maximized top-level windows + desktop repaint.
+		let mut max_windows = Vec::new();
+		let mut hwnd = read_phys_u16(&hw.ram, desk_pa + 0x02).unwrap_or(0);
+		for _ in 0..64 {
+			if hwnd == 0 || (hwnd as u32) + 0x2C > d_user_ds.limit {
+				break;
+			}
+			let a = d_user_ds.base + hwnd as u64;
+			let style_lo = read_phys_u16(&hw.ram, a + 0x28).unwrap_or(0) as u32;
+			let style_hi = read_phys_u16(&hw.ram, a + 0x2A).unwrap_or(0) as u32;
+			let style = style_lo | (style_hi << 16);
+			if (style & (WIN31_WS_VISIBLE | WIN31_WS_MAXIMIZE)) == (WIN31_WS_VISIBLE | WIN31_WS_MAXIMIZE) {
+				max_windows.push(hwnd);
+			}
+			hwnd = read_phys_u16(&hw.ram, a).unwrap_or(0);
+		}
+
+		let fn_wait = win16_resolve_ordinal(&hw.ram, &mod_user, 112);
+		let fn_peek = win16_resolve_ordinal(&hw.ram, &mod_user, 109);
+		let fn_get = win16_resolve_ordinal(&hw.ram, &mod_user, 108);
+		let fn_move = win16_resolve_ordinal(&hw.ram, &mod_user, 56);
+		let fn_inval = win16_resolve_ordinal(&hw.ram, &mod_user, 125);
+		let fn_update = win16_resolve_ordinal(&hw.ram, &mod_user, 124);
+		let fn_arrange = win16_resolve_ordinal(&hw.ram, &mod_user, 170);
+
+		let mut calls = Vec::new();
+		if let Some((msel, moff)) = fn_move {
+			for &h in &max_windows {
+				calls.push(Win16CallSpec {
+					sel: msel,
+					off: moff,
+					args: vec![h, (-4i16) as u16, (-4i16) as u16, new_w + 8, new_h + 8, 1],
+				});
+				if let Some((asel, aoff)) = fn_arrange {
+					let child = read_phys_u16(&hw.ram, d_user_ds.base + h as u64 + 0x02).unwrap_or(0);
+					if child != 0 {
+						calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![child] });
+					}
+				}
+			}
+		}
+		if let Some((isel, ioff)) = fn_inval {
+			calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![0, 0, 0, 1] });
+		}
+		if let Some((usel, uoff)) = fn_update {
+			for &h in &max_windows {
+				calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![h] });
+			}
+		}
+
+		let mut hooks = Vec::new();
+		let mut ret_target: Option<(u16, u16, [u64; 3], [u8; 3])> = None;
+		for proc in [fn_wait, fn_peek, fn_get].into_iter().flatten() {
+			let Some(d) = win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, proc.0) else {
+				continue;
+			};
+			if (proc.1 as u32) + 3 > d.limit + 1 {
+				continue;
+			}
+			let pa0 = d.base + proc.1 as u64;
+			let phys = [pa0, pa0 + 1, pa0 + 2];
+			let mut orig = [0u8; 3];
+			if !hw.ram.read_phys(pa0, &mut orig) {
+				continue;
+			}
+			if ret_target.is_none() {
+				ret_target = Some((proc.0, proc.1, phys, orig));
+			}
+			write_phys_3(hw, &phys, &TRAP_ENTRY);
+			hooks.push(EntryHook {
+				va: ((proc.0 as u64) << 16) | (proc.1 as u64),
+				phys,
+				orig,
+				armed: true,
+			});
+		}
+
+		if !calls.is_empty() && !hooks.is_empty() {
+			if let Some((ret_sel, ret_off, ret_phys, ret_orig)) = ret_target {
+				self.win16_batch = Some(Win16ResizeBatch {
+					hooks,
+					ret_sel,
+					ret_off,
+					ret_phys,
+					ret_orig,
+					ret_armed: false,
+					calls,
+					saved: None,
+					in_flight_instrs: 0,
+					polls: 0,
+				});
+			}
+		}
+
+		self.note(format!(
+			"Win3.1 resized {old_w}x{old_h} -> {new_w}x{new_h} (pitch=2048, {} maximized windows)",
+			max_windows.len()
+		));
+		true
+	}
+
+	fn disarm_win16(&mut self, hw: &mut Hw) {
+		if let Some(batch) = self.win16_batch.as_mut() {
+			for h in &mut batch.hooks {
+				if h.armed {
+					if bytes_are(&hw.ram, &h.phys, &TRAP_ENTRY) {
+						write_phys_3(hw, &h.phys, &h.orig);
+					}
+					h.armed = false;
+				}
+			}
+			if batch.ret_armed {
+				if bytes_are(&hw.ram, &batch.ret_phys, &TRAP_RET) {
+					write_phys_3(hw, &batch.ret_phys, &batch.ret_orig);
+				}
+				batch.ret_armed = false;
+			}
+		}
+	}
+
+	fn poll_win16(&mut self, cpu: &Cpu, hw: &mut Hw, executed: u64) {
+		let mut timed_out = false;
+		let mut need_wake = false;
+		if let Some(batch) = self.win16_batch.as_mut() {
+			if batch.saved.is_some() {
+				batch.in_flight_instrs = batch.in_flight_instrs.saturating_add(executed);
+				if batch.in_flight_instrs >= IN_FLIGHT_TIMEOUT_INSTRS {
+					timed_out = true;
+				}
+			} else {
+				batch.polls = batch.polls.saturating_add(1);
+				if batch.polls > 600 {
+					timed_out = true;
+				} else if cpu.sys.halted && batch.polls % 4 == 1 && hw.chip.kbd_queue_len().0 == 0 {
+					need_wake = true;
+				}
+			}
+		}
+		if timed_out {
+			self.disarm_win16(hw);
+			self.win16_batch = None;
+			return;
+		}
+		if need_wake {
+			hw.chip.push_scancode(0x2A);
+			hw.chip.push_scancode(0xAA);
+			hw.service();
+		}
+	}
+
+	fn dispatch_next_win16_call(cpu: &mut Cpu, hw: &mut Hw, batch: &mut Win16ResizeBatch) -> bool {
+		if batch.calls.is_empty() {
+			return false;
+		}
+		let call = batch.calls.remove(0);
+		let ss_base = cpu.seg[SS].base;
+		let mut sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
+		for &arg in &call.args {
+			sp = sp.wrapping_sub(2);
+			write_phys_u16(hw, ss_base + sp as u64, arg);
+		}
+		sp = sp.wrapping_sub(2);
+		write_phys_u16(hw, ss_base + sp as u64, batch.ret_sel);
+		sp = sp.wrapping_sub(2);
+		write_phys_u16(hw, ss_base + sp as u64, batch.ret_off);
+		cpu.gpr[RSP] = (cpu.gpr[RSP] & !0xFFFF) | (sp as u64);
+		if !cpu.load_segment(hw, CS, call.sel) {
+			return false;
+		}
+		cpu.rip = call.off as u64;
+		true
+	}
+
+	fn on_win16_entry_trap(&mut self, cpu: &mut Cpu, hw: &mut Hw) -> bool {
+		let trap_ip = cpu.rip.wrapping_sub(3) & 0xFFFF;
+		self.disarm_win16(hw);
+		cpu.rip = trap_ip;
+
+		let Some(mut batch) = self.win16_batch.take() else {
+			return true;
+		};
+		if (cpu.gpr[RSP] & 0xFFFF) < 0x200 || batch.calls.is_empty() {
+			return true;
+		}
+		batch.saved = Some(Win16SavedState {
+			gpr: cpu.gpr,
+			rip: trap_ip,
+			rflags: cpu.rflags,
+			cs: cpu.seg[CS].selector,
+			ds: cpu.seg[DS].selector,
+			es: cpu.seg[ES].selector,
+		});
+		batch.in_flight_instrs = 0;
+
+		write_phys_3(hw, &batch.ret_phys, &TRAP_RET);
+		batch.ret_armed = true;
+
+		if !Self::dispatch_next_win16_call(cpu, hw, &mut batch) {
+			write_phys_3(hw, &batch.ret_phys, &batch.ret_orig);
+			if let Some(saved) = batch.saved {
+				cpu.gpr = saved.gpr;
+				cpu.rip = saved.rip;
+				cpu.rflags = saved.rflags;
+				let _ = cpu.load_segment(hw, CS, saved.cs);
+				let _ = cpu.load_segment(hw, DS, saved.ds);
+				let _ = cpu.load_segment(hw, ES, saved.es);
+			}
+			return true;
+		}
+		self.win16_batch = Some(batch);
+		true
+	}
+
+	fn on_win16_ret_trap(&mut self, cpu: &mut Cpu, hw: &mut Hw) -> bool {
+		let Some(mut batch) = self.win16_batch.take() else {
+			return false;
+		};
+		batch.in_flight_instrs = 0;
+		if !batch.calls.is_empty() && Self::dispatch_next_win16_call(cpu, hw, &mut batch) {
+			self.win16_batch = Some(batch);
+			return true;
+		}
+		if batch.ret_armed {
+			if bytes_are(&hw.ram, &batch.ret_phys, &TRAP_RET) {
+				write_phys_3(hw, &batch.ret_phys, &batch.ret_orig);
+			}
+			batch.ret_armed = false;
+		}
+		if let Some(saved) = batch.saved {
+			cpu.gpr = saved.gpr;
+			cpu.rip = saved.rip;
+			cpu.rflags = saved.rflags;
+			let _ = cpu.load_segment(hw, CS, saved.cs);
+			let _ = cpu.load_segment(hw, DS, saved.ds);
+			let _ = cpu.load_segment(hw, ES, saved.es);
+		}
+		self.last_result = Some(DISP_CHANGE_SUCCESSFUL);
+		true
+	}
 }
 
 #[cfg(test)]

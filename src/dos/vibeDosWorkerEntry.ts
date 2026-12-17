@@ -18,6 +18,7 @@ import {
 	XP_CURSOR_LAYOUT,
 } from './guestCursorState';
 import { GuestWindowSync, type GuestWindowEra, type GuestWindowInfo } from './guestWindowSync';
+import { Win31DisplayResizer } from './win31DisplayResize';
 import { GuestCursorSpriteTracker } from './guestCursorSprite';
 import { ModernGuestCursorState, modernCursorSetFromDiskUrl } from './guestCursorModern';
 import {
@@ -787,6 +788,7 @@ export class VibeDosDedicatedWorker {
 	private readonly win16CursorState = new Win16GuestCursorState();
 	private lastWin16CursorKey = '';
 	private readonly guestWindowSync = new GuestWindowSync();
+	private readonly win31DisplayResizer = new Win31DisplayResizer();
 	private guestWindowsWatch: { children: boolean; hideCursor: boolean; intervalMs: number } | null = null;
 	private guestWindowsAtMs = 0;
 	private guestWindowsKey = '';
@@ -944,6 +946,7 @@ export class VibeDosDedicatedWorker {
 					this.win16CursorState.restoreWin16Cursors(this.machine.memory.ram);
 					this.lastWin16CursorKey = '';
 					this.cursorSprites.setCurrentKnown(0);
+					this.cursorSprites.setSuppressedInRam(false);
 				} else if (this.hostDomCursorActive && !prevHostDomActive) {
 					this.lastWin16CursorKey = '';
 				}
@@ -1317,6 +1320,7 @@ export class VibeDosDedicatedWorker {
 			this.win16CursorState.reset();
 			this.lastWin16CursorKey = '';
 			this.guestWindowSync.reset();
+			this.win31DisplayResizer.reset();
 			this.guestWindowsAtMs = 0;
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
@@ -1777,6 +1781,7 @@ export class VibeDosDedicatedWorker {
 			this.win16CursorState.reset();
 			this.lastWin16CursorKey = '';
 			this.guestWindowSync.reset();
+			this.win31DisplayResizer.reset();
 			this.guestWindowsKey = '';
 			this.modernCursorState.reset();
 			machine.setHostDomCursorActive(this.hostDomCursorActive);
@@ -2037,8 +2042,13 @@ export class VibeDosDedicatedWorker {
 		const shape = state.read(ram, cr4, cursorAsyncPa);
 		// a trapped pointer (win32kHle.ts) is never drawn by the guest, and the host needs its real shape
 		const trapped = machine.guestKernelHle.isEnabled() && machine.guestKernelHle.win32k.isPointerTrapped();
-		if (shape && this.hostDomCursorActive && !trapped) state.blankSystemCursors(ram, cr4);
-		else if (!this.hostDomCursorActive || trapped) state.restoreSystemCursors(ram, cr4);
+		if (shape && this.hostDomCursorActive && !trapped) {
+			const blanked = state.blankSystemCursors(ram, cr4);
+			if (blanked > 0) this.cursorSprites.setSuppressedInRam(true);
+		} else if (!this.hostDomCursorActive || trapped) {
+			state.restoreSystemCursors(ram, cr4);
+			this.cursorSprites.setSuppressedInRam(false);
+		}
 		const name = shape?.name ?? null;
 		const hidden = shape !== null && shape.level < 0;
 		const set = kind === 'winnt4-user' ? 'nt4' : 'win2k';
@@ -2057,6 +2067,7 @@ export class VibeDosDedicatedWorker {
 			this.win16CursorState.restoreWin16Cursors(ram);
 			this.lastWin16CursorKey = '';
 			this.cursorSprites.setCurrentKnown(0);
+			this.cursorSprites.setSuppressedInRam(false);
 			return;
 		}
 		const hit = this.win16CursorState.read(ram, machine.cpu, ptCursorPa, true);
@@ -2065,6 +2076,7 @@ export class VibeDosDedicatedWorker {
 		this.lastWin16CursorKey = key;
 		if (!hit) {
 			this.cursorSprites.setCurrentKnown(0);
+			this.cursorSprites.setSuppressedInRam(false);
 			this.post({ type: 'guest-cursor-image', id: 0, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null });
 			return;
 		}
@@ -2073,6 +2085,7 @@ export class VibeDosDedicatedWorker {
 			this.cursorSprites.addKnownSprite(img.width, img.height, img.hotX, img.hotY, img.rgba.slice(), img.inverts),
 			true
 		);
+		this.cursorSprites.setSuppressedInRam(true);
 		const rgbaCopy = img.rgba.slice();
 		this.post(
 			{
@@ -2095,6 +2108,9 @@ export class VibeDosDedicatedWorker {
 		if (!set) return;
 		const pos = this.lastMouseX !== null && this.lastMouseY !== null ? { x: this.lastMouseX, y: this.lastMouseY } : null;
 		const shape = this.modernCursorState.read(machine.memory.ram, pos);
+		if (this.modernCursorState.isSuppressed()) {
+			this.cursorSprites.setSuppressedInRam(true);
+		}
 		if (!shape) return;
 		const name = shape.name;
 		const hidden = shape.hidden;
@@ -2587,7 +2603,8 @@ export class VibeDosDedicatedWorker {
 	): { dirtyY0: number; dirtyY1: number } {
 		const machine = this.machine;
 		const softwareCursor = this.lastGuestSoftwareCursor && !this.lastGuestHasHardwareCursor;
-		if (!machine || !softwareCursor || !this.hostDomCursorActive) {
+		const blankedInRam = this.cursorSprites.isSuppressedInRam() || this.modernCursorState.isSuppressed();
+		if (!machine || !softwareCursor || !this.hostDomCursorActive || blankedInRam) {
 			if (this.cursorSprites.release() || this.spriteCursorPosted) {
 				this.spriteCursorPosted = false;
 				this.postSpriteCursor(null);
@@ -2644,6 +2661,9 @@ export class VibeDosDedicatedWorker {
 		const { width, height } = this.pendingDisplayResize;
 		this.pendingDisplayResize = null;
 		this.machine.requestDisplayResize(width, height);
+		if (this.win31DisplayResizer.tryResize(this.machine, width, height)) {
+			this.guestMouseSync.reset();
+		}
 		this.wakeNow();
 	}
 

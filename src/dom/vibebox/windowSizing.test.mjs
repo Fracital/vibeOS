@@ -153,8 +153,8 @@ test('fixed-resolution guest inside arbitrary window fits with exact aspect rati
 	assert.equal(cgaFit.cssHeight, 500);
 });
 
-test('Windows 3.1 and other fixed-resolution guests always scale via fit on window resize', () => {
-	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win31'), false);
+test('Windows 3.1 supports dynamic resize while older 16-bit and fixed-resolution guests stay fixed', () => {
+	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win31'), true);
 	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win30'), false);
 	assert.equal(guestSupportsDynamicResize('dos', 'vibedos-msdos'), false);
 	assert.equal(guestSupportsDynamicResize('win95', 'vibedos-win95'), false);
