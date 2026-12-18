@@ -567,8 +567,14 @@ export function launchVmRuntime(
 			let fullscreenMode = false;
 			let scalePercent = vm.scalePercent || 100;
 			let keybarOpen = false;
-			let sharedClipboardMode: 'disabled' | 'host-to-guest' | 'guest-to-host' | 'bidirectional' = 'disabled';
-			let dragAndDropMode: 'disabled' | 'host-to-guest' | 'guest-to-host' | 'bidirectional' = 'disabled';
+			type TransferMode = 'disabled' | 'host-to-guest' | 'guest-to-host' | 'bidirectional';
+			type VmConfigWithTransfers = VmConfig & {
+				sharedClipboard?: TransferMode;
+				dragAndDrop?: TransferMode;
+			};
+			const initialTransfers = vm as VmConfigWithTransfers;
+			let sharedClipboardMode: TransferMode = initialTransfers.sharedClipboard ?? 'host-to-guest';
+			let dragAndDropMode: TransferMode = initialTransfers.dragAndDrop ?? 'disabled';
 			let mouseIntegration = true;
 			let guestAbsoluteMouse = false;
 			let hostKeyHeld = false;
@@ -2261,8 +2267,8 @@ export function launchVmRuntime(
 					lastStretchClass = fillWindow;
 					viewport.classList.toggle('vibebox-stretch', fillWindow);
 				}
-				// Send dynamic guest mode-set hints when the user resized/maximized the window,
-				// entered fullscreen, or the guest was clamped to fit inside the screen.
+				// Send dynamic guest mode-set hints whenever the viewport diverges from the guest resolution
+				// (unless auto-resize is off, scaled/seamless mode is active, or we are mid-adjust).
 				if (
 					!skipGuestResizeHint &&
 					dynamicGuestResize &&
@@ -2271,7 +2277,7 @@ export function launchVmRuntime(
 					!scaledMode &&
 					autoResizeGuest &&
 					!seamlessMode &&
-					(userResizedWindow || windowHandle.isMaximized() || fullscreenMode || lastAdjustClamped)
+					!adjustingWindowSize
 				) {
 					scheduleGuestResizeHint(vpW, vpH);
 				}
@@ -2333,12 +2339,9 @@ export function launchVmRuntime(
 					nextH = `${fit.cssHeight}px`;
 					nextObjectFit = fit.objectFit;
 				}
-				// Use nearest-neighbor only at exact integer physical pixel scales (1:1, 2x, etc.);
-				// fractional downscales and upscales use smooth filtering so text and borders stay crisp.
-				const dpr = window.devicePixelRatio || 1;
-				const physScale = appliedCanvasScale * dpr;
-				const isExactIntegerScale = physScale >= 0.99 && Math.abs(physScale - Math.round(physScale)) <= 0.01;
-				const nextImageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
+				// Keep 1:1 and upscaled frames crisp with nearest-neighbor scaling (including HiDPI and
+				// planar VGA guests); smooth only when downscaling so thin 1px strokes remain visible.
+				const nextImageRendering = appliedCanvasScale >= 0.99 ? 'pixelated' : 'auto';
 				setDisplayScaleStyles(nextOverflow, nextW, nextH, nextObjectFit, nextImageRendering);
 				const nextMode = fillWindow ? 'fill' : fitToWindow || overflowsViewport ? 'fit' : 'fixed';
 				applySessionScaleIfChanged(nextMode, Math.max(0.25, appliedCanvasScale));
@@ -2654,9 +2657,19 @@ export function launchVmRuntime(
 				}
 			};
 
-			// Keep the VM window strictly inside the desktop workarea if the browser viewport shrinks.
+			// Keep the VM window inside the desktop workarea and re-sync guest resolution on any browser
+			// viewport, zoom, or monitor DPR change.
 			const onHostWindowResize = (): void => {
-				if (isVibeNativeHost() || closed || fullscreenMode || seamlessMode || windowHandle.isMaximized()) return;
+				if (isVibeNativeHost() || closed) return;
+				if (fullscreenMode || seamlessMode || windowHandle.isMaximized()) {
+					applyDisplayScale();
+					const vpW = viewport.clientWidth;
+					const vpH = viewport.clientHeight;
+					if (vpW > 0 && vpH > 0) {
+						scheduleGuestResizeHint(vpW, vpH, false);
+					}
+					return;
+				}
 				const winEl = windowHandle.element;
 				if (isWindowInteractivelyMovingOrResizing(winEl)) return;
 				const work = getDesktopWorkarea();
@@ -2673,7 +2686,10 @@ export function launchVmRuntime(
 					curTop < work.top ||
 					curLeft + curW > work.left + work.width ||
 					curTop + curH > work.top + work.height;
-				if (!overflows) return;
+				if (!overflows) {
+					applyDisplayScale();
+					return;
+				}
 				if (!userResizedWindow) {
 					adjustWindowSize(true);
 					return;
@@ -2707,6 +2723,23 @@ export function launchVmRuntime(
 				});
 			};
 			window.addEventListener('resize', onHostWindowResize, { passive: true });
+			window.visualViewport?.addEventListener('resize', onHostWindowResize);
+			let dprMediaQuery: MediaQueryList | null = null;
+			const onDprChange = (): void => {
+				if (closed) return;
+				watchDprChange();
+				onHostWindowResize();
+			};
+			const watchDprChange = (): void => {
+				if (dprMediaQuery) {
+					dprMediaQuery.removeEventListener('change', onDprChange);
+					dprMediaQuery = null;
+				}
+				if (typeof window.matchMedia !== 'function') return;
+				dprMediaQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+				dprMediaQuery.addEventListener('change', onDprChange, { once: true });
+			};
+			watchDprChange();
 
 			const applyChromeVisibility = (): void => {
 				const hideChrome = fullscreenMode || seamlessMode;
@@ -2721,6 +2754,15 @@ export function launchVmRuntime(
 					syncMiniToolbarLayout();
 				}
 				applyDisplayScale();
+				window.requestAnimationFrame(() => {
+					if (closed) return;
+					applyDisplayScale();
+					const vpW = viewport.clientWidth;
+					const vpH = viewport.clientHeight;
+					if (vpW > 0 && vpH > 0) {
+						scheduleGuestResizeHint(vpW, vpH, true);
+					}
+				});
 				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
 					focusVmDisplay();
 				}
@@ -4538,9 +4580,32 @@ export function launchVmRuntime(
 				vibeBoxStore.upsertVm(vm);
 				if (slot === 'cdrom') {
 					void session.attachSecondaryDisk?.(null);
+					syncLeds();
+					showStatus('Removed optical disk from virtual drive');
+					return;
+				}
+				const floppyCap = session as VmSession & {
+					attachFloppyDisk?: (next: null) => Promise<void>;
+					ejectFloppy?: () => Promise<void> | void;
+				};
+				const inst = session.getInstance() as { eject_floppy?: () => void } | null | undefined;
+				if (typeof floppyCap.attachFloppyDisk === 'function') {
+					void floppyCap.attachFloppyDisk(null);
+					showStatus('Removed floppy disk from virtual drive');
+				} else if (typeof floppyCap.ejectFloppy === 'function') {
+					void floppyCap.ejectFloppy();
+					showStatus('Removed floppy disk from virtual drive');
+				} else if (inst && typeof inst.eject_floppy === 'function') {
+					try {
+						inst.eject_floppy();
+						showStatus('Removed floppy disk from virtual drive');
+					} catch {
+						showStatus('Removed floppy disk from configuration (restart VM to detach live)');
+					}
+				} else {
+					showStatus('Removed floppy disk from configuration (restart VM to detach live)');
 				}
 				syncLeds();
-				showStatus(slot === 'cdrom' ? 'Removed optical disk from virtual drive' : 'Removed floppy disk from virtual drive');
 			};
 
 			const isNetToolsMounted = (): boolean =>
@@ -5006,23 +5071,39 @@ export function launchVmRuntime(
 							{
 								label: 'Shared _Clipboard',
 								icon: 'description_16px.png',
-								submenu: (): VBoxMenuRow[] =>
-									(
-										[
-											['disabled', 'Disabled'],
-											['host-to-guest', 'Host to Guest'],
-											['guest-to-host', 'Guest to Host'],
-											['bidirectional', 'Bidirectional'],
-										] as const
-									).map(([mode, label]): VBoxMenuRow => ({
-										label,
-										kind: 'radio',
-										checked: sharedClipboardMode === mode,
-										activate: () => {
-											sharedClipboardMode = mode;
-											showStatus(`Shared Clipboard: ${label}`);
+								submenu: (): VBoxMenuRow[] => {
+									const canHostToGuest =
+										sharedClipboardMode === 'host-to-guest' ||
+										sharedClipboardMode === 'bidirectional';
+									return [
+										...(
+											[
+												['disabled', 'Disabled'],
+												['host-to-guest', 'Host to Guest'],
+												['guest-to-host', 'Guest to Host'],
+												['bidirectional', 'Bidirectional'],
+											] as const
+										).map(([mode, label]): VBoxMenuRow => ({
+											label,
+											kind: 'radio',
+											checked: sharedClipboardMode === mode,
+											activate: () => {
+												sharedClipboardMode = mode;
+												vm = { ...vm, sharedClipboard: mode } as VmConfig;
+												vibeBoxStore.upsertVm(vm);
+												showStatus(`Shared Clipboard: ${label}`);
+											},
+										})),
+										'separator',
+										{
+											label: 'Paste from Host Clipboard',
+											sensitive: canHostToGuest,
+											activate: () => {
+												void pasteFromHostClipboard();
+											},
 										},
-									})),
+									];
+								},
 							},
 							{
 								label: '_Drag and Drop',
@@ -5041,6 +5122,8 @@ export function launchVmRuntime(
 										checked: dragAndDropMode === mode,
 										activate: () => {
 											dragAndDropMode = mode;
+											vm = { ...vm, dragAndDrop: mode } as VmConfig;
+											vibeBoxStore.upsertVm(vm);
 											showStatus(`Drag and Drop: ${label}`);
 										},
 									})),
@@ -5491,6 +5574,43 @@ export function launchVmRuntime(
 				session.setMouseEnabled(true);
 			});
 
+			const canPasteHostToGuest = (): boolean =>
+				sharedClipboardMode === 'host-to-guest' || sharedClipboardMode === 'bidirectional';
+
+			const pasteFromHostClipboard = async (): Promise<void> => {
+				if (!canPasteHostToGuest()) {
+					showStatus('Shared Clipboard host-to-guest paste is disabled');
+					return;
+				}
+				if (!navigator.clipboard?.readText) {
+					showStatus('Host clipboard read API is unavailable in this browser');
+					return;
+				}
+				try {
+					const text = await navigator.clipboard.readText();
+					if (!text) {
+						showStatus('Host clipboard is empty');
+						return;
+					}
+					await session.sendText(text);
+					showStatus(`Pasted ${text.length} character(s) from host clipboard`);
+				} catch (error) {
+					showStatus(`Clipboard paste failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			};
+
+			const onScreenPaste = (event: ClipboardEvent): void => {
+				if (closed || !canPasteHostToGuest()) return;
+				const text = event.clipboardData?.getData('text/plain');
+				if (!text) return;
+				event.preventDefault();
+				void session.sendText(text).then(
+					() => showStatus(`Pasted ${text.length} character(s) to guest`),
+					(error) => showStatus(`Clipboard paste failed: ${String(error)}`)
+				);
+			};
+			screenEl.addEventListener('paste', onScreenPaste);
+
 			screenEl.addEventListener('blur', () => {
 				session.setFocused(false);
 				session.setKeyboardEnabled(false);
@@ -5502,6 +5622,13 @@ export function launchVmRuntime(
 				const latest = vibeBoxStore.getVm(vmId);
 				if (latest) {
 					vm = latest;
+					const latestTransfers = latest as VmConfigWithTransfers;
+					if (latestTransfers.sharedClipboard) {
+						sharedClipboardMode = latestTransfers.sharedClipboard;
+					}
+					if (latestTransfers.dragAndDrop) {
+						dragAndDropMode = latestTransfers.dragAndDrop;
+					}
 					fsVmName.textContent = cleanVmDisplayName(vm.name);
 					applyChromeVisibility();
 				}
@@ -5914,6 +6041,11 @@ export function launchVmRuntime(
 				window.removeEventListener('keyup', onWindowKeyUp, true);
 				window.removeEventListener('blur', onWindowBlur);
 				window.removeEventListener('resize', onHostWindowResize);
+				window.visualViewport?.removeEventListener('resize', onHostWindowResize);
+				if (dprMediaQuery) {
+					dprMediaQuery.removeEventListener('change', onDprChange);
+					dprMediaQuery = null;
+				}
 				mainWin.element.removeEventListener('pointermove', onChinPointerMove);
 				mainWin.element.removeEventListener('pointerdown', onChinPointerDown);
 				mainWin.element.removeEventListener('pointerup', onChinPointerUp);
@@ -5947,6 +6079,7 @@ export function launchVmRuntime(
 				unsubSessionGpu?.();
 				unsubSessionGpu = null;
 				unsubStore();
+				screenEl.removeEventListener('paste', onScreenPaste);
 				micCapture?.stop();
 				micCapture = null;
 				inVmAppHost.dispose();

@@ -82,6 +82,12 @@ pub struct LocalApic {
 	pub esr: u32,
 	pub icr_lo: u32,
 	pub icr_hi: u32,
+	/// Full 32-bit x2APIC ICR destination (bits 63:32 of MSR 0x830).
+	pub x2apic_icr_dest: u32,
+	/// Cached copy of IA32_APIC_BASE.EXTD (bit 10) for x2APIC MSR gating.
+	pub x2apic_enabled: bool,
+	/// IA32_TSC_DEADLINE (MSR 0x6E0) armed for LVT timer mode 2 (TSC-Deadline).
+	pub tsc_deadline: u64,
 	pub lvt_timer: u32,
 	pub lvt_thermal: u32,
 	pub lvt_perf: u32,
@@ -115,6 +121,9 @@ impl LocalApic {
 			esr: 0,
 			icr_lo: 0,
 			icr_hi: 0,
+			x2apic_icr_dest: 0,
+			x2apic_enabled: false,
+			tsc_deadline: 0,
 			lvt_timer: 0x10000,
 			lvt_thermal: 0x10000,
 			lvt_perf: 0x10000,
@@ -169,6 +178,35 @@ impl LocalApic {
 
 	pub fn is_enabled(&self) -> bool {
 		self.svr & 0x100 != 0
+	}
+
+	#[inline]
+	pub fn is_tsc_deadline_mode(&self) -> bool {
+		((self.lvt_timer >> 17) & 3) == 2
+	}
+
+	/// Writes IA32_TSC_DEADLINE (MSR 0x6E0). Per Intel SDM, writes are ignored unless the LVT
+	/// timer is in TSC-deadline mode (mode 2).
+	pub fn write_tsc_deadline(&mut self, deadline: u64) {
+		if self.is_tsc_deadline_mode() {
+			self.tsc_deadline = deadline;
+		} else {
+			self.tsc_deadline = 0;
+		}
+	}
+
+	/// Fires the LVT timer vector if TSC-deadline mode is active, armed (`tsc_deadline != 0`),
+	/// and `current_tsc >= tsc_deadline`. Disarms on fire. Returns true if an interrupt was raised.
+	pub fn check_tsc_deadline(&mut self, current_tsc: u64) -> bool {
+		if !self.is_tsc_deadline_mode() || self.tsc_deadline == 0 || current_tsc < self.tsc_deadline {
+			return false;
+		}
+		self.tsc_deadline = 0;
+		if self.lvt_timer & 0x10000 == 0 {
+			self.raise_vector(self.lvt_timer & 0xFF, false);
+			return true;
+		}
+		false
 	}
 
 	/// Matches a logical destination byte against this APIC's LDR/DFR (Flat or Cluster model).
@@ -395,8 +433,17 @@ impl LocalApic {
 					self.ipis.push(Ipi { dest, dest_mode, delivery_mode: mode, vector, shorthand });
 				}
 			}
-			0x310 => self.icr_hi = v & 0xFF00_0000,
-			0x320 => self.lvt_timer = v,
+			0x310 => {
+				self.icr_hi = v & 0xFF00_0000;
+				self.x2apic_icr_dest = v >> 24;
+			}
+			0x320 => {
+				// Changing the LVT timer mode disarms IA32_TSC_DEADLINE per Intel SDM Vol 3A.
+				if ((self.lvt_timer ^ v) & (3 << 17)) != 0 {
+					self.tsc_deadline = 0;
+				}
+				self.lvt_timer = v;
+			}
 			0x330 => self.lvt_thermal = v,
 			0x340 => self.lvt_perf = v,
 			0x350 => self.lvt_lint0 = v,
@@ -437,7 +484,7 @@ impl LocalApic {
 	}
 
 	pub fn export(&self) -> Value {
-		json!({
+		let mut obj = json!({
 			"apicId": self.apic_id,
 			"tpr": self.tpr,
 			"ldr": self.ldr,
@@ -459,7 +506,20 @@ impl LocalApic {
 			"timerCurrentCount": self.timer_current_count,
 			"timerDivideConfig": self.timer_divide_config,
 			"timerCycleAccumulator": self.timer_cycle_accumulator,
-		})
+		});
+		if let Some(map) = obj.as_object_mut() {
+			// Omit x2APIC / TSC-deadline keys at default values to stay byte-identical with TS apic.ts.
+			if self.x2apic_icr_dest != (self.icr_hi >> 24) {
+				map.insert("x2apicIcrDest".into(), json!(self.x2apic_icr_dest));
+			}
+			if self.x2apic_enabled {
+				map.insert("x2apicEnabled".into(), json!(true));
+			}
+			if self.tsc_deadline != 0 {
+				map.insert("tscDeadline".into(), json!(self.tsc_deadline));
+			}
+		}
+		obj
 	}
 
 	pub fn import(&mut self, v: &Value) {
@@ -476,6 +536,13 @@ impl LocalApic {
 		self.esr = u32_of(v, "esr", 0);
 		self.icr_lo = u32_of(v, "icrLo", 0);
 		self.icr_hi = u32_of(v, "icrHi", 0);
+		self.x2apic_icr_dest = if v["x2apicIcrDest"].is_number() {
+			u32_of(v, "x2apicIcrDest", 0)
+		} else {
+			self.icr_hi >> 24
+		};
+		self.x2apic_enabled = v["x2apicEnabled"].as_bool().unwrap_or(false);
+		self.tsc_deadline = v["tscDeadline"].as_u64().unwrap_or(0);
 		self.lvt_timer = u32_of(v, "lvtTimer", 0x10000);
 		self.lvt_thermal = u32_of(v, "lvtThermal", 0x10000);
 		self.lvt_perf = u32_of(v, "lvtPerf", 0x10000);

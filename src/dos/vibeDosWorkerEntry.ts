@@ -596,6 +596,7 @@ export type VibeDosWorkerHostMessage =
 	| { type: 'vm-disk-read'; requestId: number; offset: number; length: number }
 	| { type: 'vm-disk-write'; requestId: number; offset: number; data: Uint8Array }
 	| { type: 'mic-pcm'; samples: Int16Array; sampleRate: number }
+	| { type: 'audio-muted'; muted: boolean }
 	| VibeDosWorkerCommand;
 
 export type VibeDosWorkerOutMessage =
@@ -603,6 +604,7 @@ export type VibeDosWorkerOutMessage =
 	| { type: 'host-launch-app'; appId: string }
 	| { type: 'co-exec-app'; appId: string }
 	| { type: 'mic-demand'; active: boolean }
+	| { type: 'audio-pcm'; pcm: ArrayBuffer; sampleRate: number }
 	| { type: 'net-stats'; net: WispNetStats }
 	| { type: 'disk-read-chunk'; chunkIndex: number; prefetch?: number[] }
 	| {
@@ -813,6 +815,7 @@ export class VibeDosDedicatedWorker {
 	private lastFramePublishMs = 0;
 	private lastMicStepMs = 0;
 	private lastAudioStepMs = 0;
+	private audioMuted = true;
 	private lastPublishedWidth = 0;
 	private lastPublishedHeight = 0;
 	private lastPublishedMode = -1;
@@ -865,6 +868,11 @@ export class VibeDosDedicatedWorker {
 				if (this.machine && msg.samples instanceof Int16Array && msg.samples.length > 0) {
 					this.machine.audio.pushMicSamples(msg.samples, msg.sampleRate);
 				}
+				return;
+			}
+
+			case 'audio-muted': {
+				this.audioMuted = Boolean(msg.muted);
 				return;
 			}
 
@@ -2859,7 +2867,21 @@ export class VibeDosDedicatedWorker {
 				this.lastAudioStepMs = tStep;
 				const frames = Math.min(4410, Math.round(elapsedSec * 44100));
 				if (frames > 0) {
-					this.machine.audio.mixAudioSamples(frames, 44100);
+					const pcm = this.machine.audio.mixAudioSamples(frames, 44100);
+					if (!this.audioMuted) {
+						let nonSilent = false;
+						for (let i = 0; i < pcm.length; i++) {
+							const s = pcm[i];
+							if (s !== 0 && Number.isFinite(s)) {
+								nonSilent = true;
+								break;
+							}
+						}
+						if (nonSilent) {
+							const buf = pcm.buffer as ArrayBuffer;
+							this.post({ type: 'audio-pcm', pcm: buf, sampleRate: 44100 }, [buf]);
+						}
+					}
 				}
 			} else {
 				this.lastAudioStepMs = 0;

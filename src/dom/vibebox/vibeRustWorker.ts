@@ -179,6 +179,11 @@ let splashDesktopSamples = 0;
 let restoredMachine = false;
 let pendingDisplayResize: { width: number; height: number } | null = null;
 let lastMicDemand = false;
+let audioMuted = true;
+let lastAudioPollMs = 0;
+let audioBufPtr = 0;
+const AUDIO_SAMPLE_RATE = 44100;
+const AUDIO_MAX_FRAMES = 4410;
 let lastGraphical = true;
 let cachedDvBuf: ArrayBuffer | null = null;
 let cachedDv: DataView | null = null;
@@ -199,6 +204,39 @@ function pollMicDemand(): void {
 		lastMicDemand = active;
 		post({ type: 'micDemand', active });
 	}
+}
+
+function pollAudio(t0: number, t1: number): void {
+	if (audioMuted || !x || !h || !x.vibe_mix_audio_samples) {
+		lastAudioPollMs = 0;
+		return;
+	}
+	const prevMs = lastAudioPollMs > 0 ? lastAudioPollMs : t0;
+	const elapsedSec = Math.max(0, Math.min(0.1, (t1 - prevMs) / 1000));
+	lastAudioPollMs = t1;
+	const frames = Math.min(AUDIO_MAX_FRAMES, Math.round(elapsedSec * AUDIO_SAMPLE_RATE));
+	if (frames <= 0) return;
+	if (!audioBufPtr) {
+		const byteLen = AUDIO_MAX_FRAMES * 2 * 4;
+		audioBufPtr = (x.vibe_alloc_aligned ? x.vibe_alloc_aligned(byteLen, 4) : x.vibe_alloc(byteLen)) >>> 0;
+		if (!audioBufPtr) return;
+	}
+	const got = x.vibe_mix_audio_samples(h, audioBufPtr, frames, AUDIO_SAMPLE_RATE) >>> 0;
+	if (got === 0) return;
+	const sampleCount = Math.min(got, AUDIO_MAX_FRAMES) * 2;
+	const view = new Float32Array(mem(), audioBufPtr, sampleCount);
+	let nonSilent = false;
+	for (let i = 0; i < sampleCount; i++) {
+		const s = view[i];
+		if (s !== 0 && Number.isFinite(s)) {
+			nonSilent = true;
+			break;
+		}
+	}
+	if (!nonSilent) return;
+	const out = new Float32Array(sampleCount);
+	out.set(view);
+	post({ type: 'audioPcm', pcm: out.buffer, sampleRate: AUDIO_SAMPLE_RATE }, [out.buffer]);
 }
 
 const HOST_LAUNCH_BUF_LEN = 128;
@@ -581,6 +619,7 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	lastAppliedButtons = 0;
 	lastPointerX = null;
 	lastPointerY = null;
+	lastAudioPollMs = 0;
 	x!.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
 	splashHoldSinceMs = 0;
 	splashLastSampleMs = 0;
@@ -1000,6 +1039,7 @@ function slice(): void {
 			pollCursor(t1);
 		}
 		stats(t1);
+		pollAudio(t0, t1);
 		pollMicDemand();
 		pollHostLaunches();
 		schedule(x.vibe_is_halted(h) !== 0);
@@ -1050,6 +1090,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'pause':
 				running = false;
+				lastAudioPollMs = 0;
 				break;
 			case 'keys':
 				if (x && h) {
@@ -1148,6 +1189,10 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'splashHold':
 				setSplashHold(msg.kind ?? null);
+				break;
+			case 'audioMuted':
+				audioMuted = Boolean(msg.muted);
+				if (audioMuted) lastAudioPollMs = 0;
 				break;
 			case 'micPcm':
 				if (x && h && x.vibe_mic_buf_ptr && x.vibe_push_mic_pcm && msg.samples.length > 0) {

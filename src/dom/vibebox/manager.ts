@@ -37,6 +37,7 @@ import {
 import {
 	QAction,
 	QCheckBox,
+	QComboBox,
 	QFormLayout,
 	QGroupBox,
 	QHBoxLayout,
@@ -425,6 +426,30 @@ function renderCrispContainPreview(
 	drawImageMipDownscaled(ctx, img, nw, nh, 0, 0, backingW, backingH);
 }
 
+const PREF_WISP_RELAY_KEY = 'vibebox.defaultWispRelay';
+const PREF_HOST_KEY = 'vibebox.defaultHostKey';
+
+function loadSavedWispRelay(): string {
+	try {
+		const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(PREF_WISP_RELAY_KEY) : null;
+		const trimmed = raw?.trim();
+		if (trimmed && /^wss?:\/\//i.test(trimmed)) return trimmed;
+	} catch {
+		// ignore storage errors
+	}
+	return DEFAULT_WISP_RELAY;
+}
+
+function loadSavedHostKey(): 'ControlRight' | 'AltRight' {
+	try {
+		const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(PREF_HOST_KEY) : null;
+		if (raw === 'AltRight' || raw === 'ControlRight') return raw;
+	} catch {
+		// ignore storage errors
+	}
+	return 'ControlRight';
+}
+
 function openPreferencesDialog(
 	api: DesktopAPI,
 	parentWindow: DesktopWindow,
@@ -433,8 +458,8 @@ function openPreferencesDialog(
 	const win = api.openWindow({
 		title: 'vibeBox - Preferences',
 		icon: VBOX_WINDOW_ICON,
-		width: 440,
-		height: 260,
+		width: 460,
+		height: 310,
 		resizable: false,
 		position: 'center',
 		render: (w) => {
@@ -450,25 +475,64 @@ function openPreferencesDialog(
 			const form = new QFormLayout();
 			group.setLayout(form);
 
-			form.addRow('Default Wisp Relay:', new QLabel(DEFAULT_WISP_RELAY));
+			const relayInput = new QLineEdit(loadSavedWispRelay());
+			relayInput.setPlaceholderText(DEFAULT_WISP_RELAY);
+			form.addRow('Default Wisp Relay:', relayInput);
+
+			const hostKeyCombo = new QComboBox();
+			hostKeyCombo.addItem('Right Ctrl', 'ControlRight');
+			hostKeyCombo.addItem('Right Alt', 'AltRight');
+			hostKeyCombo.setCurrentData(loadSavedHostKey());
+			form.addRow('Default Host Key:', hostKeyCombo);
+
 			form.addRow('Registered VMs:', new QLabel(String(vibeBoxStore.getVms().length)));
 			form.addRow('Virtual Networks:', new QLabel(String(vibeBoxStore.getNetworks().length)));
 			form.addRow('Session Uploads:', new QLabel(String(vibeBoxStore.uploadedFiles.size)));
 
+			const errorLabel = new QLabel('');
+			errorLabel.element.style.color = '#c62828';
+			errorLabel.element.style.fontSize = '11px';
+
 			layout.addWidget(group);
+			layout.addWidget(errorLabel);
 			layout.addStretch();
 
 			const footer = document.createElement('div');
 			footer.className = 'vqt-dialog-footer';
-			const closeBtn = new QPushButton('OK');
-			closeBtn.setDefault(true);
-			closeBtn.clicked.connect(() => w.close());
-			footer.appendChild(closeBtn.element);
+			const resetBtn = new QPushButton('Reset Defaults');
+			resetBtn.clicked.connect(() => {
+				relayInput.setText(DEFAULT_WISP_RELAY);
+				hostKeyCombo.setCurrentData('ControlRight');
+				errorLabel.setText('');
+			});
+			const cancelBtn = new QPushButton('Cancel');
+			cancelBtn.clicked.connect(() => w.close());
+			const saveBtn = new QPushButton('OK');
+			saveBtn.setDefault(true);
+			saveBtn.clicked.connect(() => {
+				const rawRelay = relayInput.text().trim();
+				const nextRelay = rawRelay || DEFAULT_WISP_RELAY;
+				if (!/^wss?:\/\//i.test(nextRelay)) {
+					errorLabel.setText('Wisp relay URL must start with ws:// or wss://');
+					return;
+				}
+				const nextHostKey = hostKeyCombo.currentData() === 'AltRight' ? 'AltRight' : 'ControlRight';
+				try {
+					if (typeof localStorage !== 'undefined') {
+						localStorage.setItem(PREF_WISP_RELAY_KEY, nextRelay);
+						localStorage.setItem(PREF_HOST_KEY, nextHostKey);
+					}
+				} catch {
+					// ignore storage quota errors
+				}
+				w.close();
+			});
+			footer.append(resetBtn.element, cancelBtn.element, saveBtn.element);
 			layout.addElement(footer);
 
 			w.content.replaceChildren(root.element);
 			queueMicrotask(() => {
-				if (closeBtn.element.isConnected) closeBtn.element.focus({ preventScroll: true });
+				if (saveBtn.element.isConnected) saveBtn.element.focus({ preventScroll: true });
 			});
 			const unbindEscape = bindDialogEscape(w);
 			return () => {
@@ -489,11 +553,65 @@ function openShowLogDialog(
 ): void {
 	const displayName = cleanVmDisplayName(vm.name);
 	const displayOs = cleanVmDisplayName(vm.osLabel);
+	const buildLogText = (): string => {
+		const latestVm = vibeBoxStore.getVm(vm.id) ?? vm;
+		const session = runningSessions.get(vm.id);
+		const state = vibeBoxStore.getState(vm.id);
+		const snapCount = vibeBoxStore.getSnapshots(vm.id).length;
+		const logGfxController = latestVm.graphicsController ?? defaultGraphicsController(latestVm);
+		const logEnable3d =
+			is3dCapableController(logGfxController) &&
+			(typeof latestVm.enable3d === 'boolean' ? latestVm.enable3d : defaultEnable3d(latestVm));
+		const nowIso = new Date().toISOString();
+		const transfers = latestVm as VmConfig & { sharedClipboard?: string; dragAndDrop?: string };
+		const lines: string[] = [
+			`[${nowIso}] vibeBox VM Log: ${displayName} (${displayOs}) [id=${latestVm.id}]`,
+			`[${nowIso}] State: ${stateLabel(state)} | Engine: ${vibeDosDisplayEngineInfo(latestVm).label} | Snapshots: ${snapCount}`,
+			`[${nowIso}] Base Memory: ${latestVm.memoryMb} MB | Video Memory: ${latestVm.vgaMemoryMb} MB | CPUs: ${latestVm.cpuCount ?? 1} | Graphics: ${logGfxController} | 3D: ${logEnable3d ? 'Enabled' : 'Disabled'}`,
+			`[${nowIso}] Boot Order: ${latestVm.bootOrder.join(', ')} | ACPI: ${latestVm.acpi ? 'On' : 'Off'} | Host Key: ${latestVm.hostKey}`,
+			`[${nowIso}] Shared Clipboard: ${transfers.sharedClipboard ?? 'host-to-guest'} | Drag'n'Drop: ${transfers.dragAndDrop ?? 'disabled'}`,
+			`[${nowIso}] Storage HDA: ${latestVm.storage.hda?.label ?? '[Empty]'}`,
+			`[${nowIso}] Storage CDROM: ${latestVm.storage.cdrom?.label ?? '[Empty]'}`,
+			`[${nowIso}] Storage FDA: ${latestVm.storage.fda?.label ?? '[Empty]'}`,
+		];
+		for (const adapter of latestVm.adapters) {
+			if (!adapter.enabled) continue;
+			lines.push(
+				`[${nowIso}] NIC ${adapter.index + 1}: ${adapter.type} (${attachmentLabel(adapter.attachment)}) MAC=${adapter.mac} Link=${adapter.cableConnected ? 'Up' : 'Down'} Relay=${adapter.relayUrl || loadSavedWispRelay()}`
+			);
+		}
+		if (session) {
+			const stats = session.getStats();
+			const native = session.getNativeDisplaySize();
+			lines.push(
+				`[${nowIso}] Session status: ${stats.paused ? 'Paused' : stats.running ? 'Running' : 'Stopped'} | Uptime: ${formatUptime(stats.uptimeMs)} | Display: ${native.width}x${native.height}`,
+				`[${nowIso}] Disk I/O: ${stats.diskReads} reads, ${stats.diskWrites} writes | Audio muted: ${session.isAudioMuted() ? 'Yes' : 'No'} | NIC link: ${session.isCableConnected() ? 'Up' : 'Down'}`,
+				`[${nowIso}] Network TX: ${stats.net.txPackets} pkts (${formatBytes(stats.net.txBytes)})`,
+				`[${nowIso}] Network RX: ${stats.net.rxPackets} pkts (${formatBytes(stats.net.rxBytes)})`
+			);
+			const instr = session.getInstructionCounter?.();
+			if (typeof instr === 'number' && instr > 0) {
+				lines.push(`[${nowIso}] Executed instructions: ${instr.toLocaleString()}`);
+			}
+			if (session instanceof VibeRustSession) {
+				const rs = session.getRenderStats();
+				lines.push(
+					`[${nowIso}] Renderer: ${session.getActiveEngine()} | Host FPS: ${rs.hostFps.toFixed(1)} | Paint: ${rs.paintMs.toFixed(2)} ms | Tiles/frame: ${rs.tilesPerFrame}`
+				);
+			}
+		} else {
+			const suspended = vibeBoxStore.getSuspendedState(vm.id);
+			lines.push(
+				`[${nowIso}] Machine is not currently running.${suspended ? ` Saved state size: ${formatBytes(suspended.stateBytes.byteLength)}.` : ''}`
+			);
+		}
+		return lines.join('\n');
+	};
 	const win = api.openWindow({
 		title: `${displayName} - Log Viewer`,
 		icon: VBOX_WINDOW_ICON,
-		width: 560,
-		height: 380,
+		width: 600,
+		height: 400,
 		resizable: true,
 		position: 'center',
 		render: (w) => {
@@ -505,39 +623,6 @@ function openShowLogDialog(
 			layout.setContentsMargins(10, 10, 10, 10);
 			root.setLayout(layout);
 
-			const session = runningSessions.get(vm.id);
-			const state = vibeBoxStore.getState(vm.id);
-			const logGfxController = vm.graphicsController ?? defaultGraphicsController(vm);
-			const logEnable3d =
-				is3dCapableController(logGfxController) &&
-				(typeof vm.enable3d === 'boolean' ? vm.enable3d : defaultEnable3d(vm));
-			const lines: string[] = [
-				`00:00:00.000 vibeBox VM Log: ${displayName} (${displayOs})`,
-				`00:00:00.001 State: ${stateLabel(state)}`,
-				`00:00:00.002 Base Memory: ${vm.memoryMb} MB | Video Memory: ${vm.vgaMemoryMb} MB | Graphics: ${logGfxController} | 3D Acceleration: ${logEnable3d ? 'Enabled' : 'Disabled'}`,
-				`00:00:00.003 Boot Order: ${vm.bootOrder.join(', ')} | ACPI: ${vm.acpi ? 'On' : 'Off'}`,
-				`00:00:00.004 Storage HDA: ${vm.storage.hda?.label ?? '[Empty]'}`,
-				`00:00:00.005 Storage CDROM: ${vm.storage.cdrom?.label ?? '[Empty]'}`,
-				`00:00:00.006 Storage FDA: ${vm.storage.fda?.label ?? '[Empty]'}`,
-			];
-			for (const adapter of vm.adapters) {
-				if (!adapter.enabled) continue;
-				lines.push(
-					`00:00:00.007 NIC ${adapter.index + 1}: ${adapter.type} (${attachmentLabel(adapter.attachment)}) MAC=${adapter.mac} Link=${adapter.cableConnected ? 'Up' : 'Down'}`
-				);
-			}
-			if (session) {
-				const stats = session.getStats();
-				lines.push(
-					`00:00:00.010 Live session uptime: ${formatUptime(stats.uptimeMs)}`,
-					`00:00:00.011 Disk I/O: ${stats.diskReads} reads, ${stats.diskWrites} writes`,
-					`00:00:00.012 Network TX: ${stats.net.txPackets} pkts (${formatBytes(stats.net.txBytes)})`,
-					`00:00:00.013 Network RX: ${stats.net.rxPackets} pkts (${formatBytes(stats.net.rxBytes)})`
-				);
-			} else {
-				lines.push('00:00:00.010 Machine is not currently running.');
-			}
-
 			const pre = document.createElement('pre');
 			pre.className = 'vibebox-mono';
 			pre.style.flex = '1 1 auto';
@@ -547,16 +632,33 @@ function openShowLogDialog(
 			pre.style.background = 'var(--gtk-base, #ffffff)';
 			pre.style.border = '1px solid var(--gtk-borders, #b8b8b8)';
 			pre.style.borderRadius = '3px';
-			pre.textContent = lines.join('\n');
+			const refreshLog = (): void => {
+				pre.textContent = buildLogText();
+				pre.scrollTop = pre.scrollHeight;
+			};
+			refreshLog();
 
 			layout.addElement(pre, 1);
 
 			const footer = document.createElement('div');
 			footer.className = 'vqt-dialog-footer';
+			const refreshBtn = new QPushButton('Refresh');
+			refreshBtn.clicked.connect(refreshLog);
+			const saveBtn = new QPushButton('Save .log');
+			saveBtn.clicked.connect(() => {
+				const safeFile = displayName.replace(/[/\\:*?"<>|]/g, '_').trim() || vm.id;
+				const blob = new Blob([pre.textContent ?? ''], { type: 'text/plain;charset=utf-8' });
+				const url = URL.createObjectURL(blob);
+				const a = document.createElement('a');
+				a.href = url;
+				a.download = `${safeFile}.log`;
+				a.click();
+				window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+			});
 			const closeBtn = new QPushButton('Close');
 			closeBtn.setDefault(true);
 			closeBtn.clicked.connect(() => w.close());
-			footer.appendChild(closeBtn.element);
+			footer.append(refreshBtn.element, saveBtn.element, closeBtn.element);
 			layout.addElement(footer);
 
 			w.content.replaceChildren(root.element);
@@ -757,6 +859,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			let activeContextMenu: HTMLElement | null = null;
 			let previewResizeObserver: ResizeObserver | null = null;
 			let activityPerfOverlay: PerfOverlay | null = null;
+			let activityStatsTimer: number | null = null;
 			const childDialogs = new ChildDialogTracker();
 
 			const dismissContextMenu = (): void => {
@@ -1203,7 +1306,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						`Name=${cleanVmDisplayName(vm.name)}`,
 						`Comment=Start ${cleanVmDisplayName(vm.name)} in vibeBox`,
 						`Exec=vibeos-open emulator ${vm.id}`,
-						'Icon=bash',
+						`Icon=${vbIconUrl(vbOsIconFile(vm.osFamily, vm.id))}`,
 						'Terminal=false',
 						'Categories=System;Emulator;',
 					].join('\n') + '\n';
@@ -2853,21 +2956,23 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				table.className = 'vqt-table';
 				table.innerHTML = '<thead><tr><th>Metric</th><th>Value</th></tr></thead>';
 				const tbody = document.createElement('tbody');
-				const metrics: Array<[string, string]> = [
-					['State', stats.paused ? 'Paused' : stats.running ? 'Running' : 'Stopped'],
-					['Uptime', formatUptime(stats.uptimeMs)],
-					['Allocated RAM', `${stats.memoryMb} MB`],
-					['Disk Reads / Writes', `${stats.diskReads} reads / ${stats.diskWrites} writes`],
-					['Network TX', `${stats.net.txPackets} packets (${formatBytes(stats.net.txBytes)})`],
-					['Network RX', `${stats.net.rxPackets} packets (${formatBytes(stats.net.rxBytes)})`],
+				const metricRows = new Map<string, HTMLTableCellElement>();
+				const readMetrics = (s: ReturnType<typeof session.getStats>): Array<[string, string]> => [
+					['State', s.paused ? 'Paused' : s.running ? 'Running' : 'Stopped'],
+					['Uptime', formatUptime(s.uptimeMs)],
+					['Allocated RAM', `${s.memoryMb} MB`],
+					['Disk Reads / Writes', `${s.diskReads} reads / ${s.diskWrites} writes`],
+					['Network TX', `${s.net.txPackets} packets (${formatBytes(s.net.txBytes)})`],
+					['Network RX', `${s.net.rxPackets} packets (${formatBytes(s.net.rxBytes)})`],
 				];
-				for (const [k, v] of metrics) {
+				for (const [k, v] of readMetrics(stats)) {
 					const tr = document.createElement('tr');
 					const tdK = document.createElement('td');
 					tdK.style.fontWeight = '600';
 					tdK.textContent = k;
 					const tdV = document.createElement('td');
 					tdV.textContent = v;
+					metricRows.set(k, tdV);
 					tr.append(tdK, tdV);
 					tbody.appendChild(tr);
 				}
@@ -2875,6 +2980,25 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				tableCard.appendChild(table);
 				pane.appendChild(tableCard);
 				host.appendChild(pane);
+
+				if (activityStatsTimer !== null) {
+					window.clearInterval(activityStatsTimer);
+					activityStatsTimer = null;
+				}
+				activityStatsTimer = window.setInterval(() => {
+					const liveSession = runningSessions.get(vm.id);
+					if (!liveSession || !tbody.isConnected) {
+						if (activityStatsTimer !== null) {
+							window.clearInterval(activityStatsTimer);
+							activityStatsTimer = null;
+						}
+						return;
+					}
+					for (const [k, v] of readMetrics(liveSession.getStats())) {
+						const cell = metricRows.get(k);
+						if (cell && cell.textContent !== v) cell.textContent = v;
+					}
+				}, 1000);
 			};
 
 			const renderVmView = (vm: VmConfig): void => {
@@ -3386,6 +3510,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					activityPerfOverlay.destroy();
 					activityPerfOverlay = null;
 				}
+				if (activityStatsTimer !== null) {
+					window.clearInterval(activityStatsTimer);
+					activityStatsTimer = null;
+				}
 				if (activeTool === 'welcome') {
 					renderWelcomeView();
 					return;
@@ -3492,6 +3620,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				if (activityPerfOverlay) {
 					activityPerfOverlay.destroy();
 					activityPerfOverlay = null;
+				}
+				if (activityStatsTimer !== null) {
+					window.clearInterval(activityStatsTimer);
+					activityStatsTimer = null;
 				}
 				unsubscribe();
 				window.clearInterval(telemetryTimer);

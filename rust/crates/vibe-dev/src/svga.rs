@@ -908,6 +908,22 @@ impl Svga {
 		}
 	}
 
+	/// Read a single byte at `off` within logical VRAM (flat or sparse backing).
+	/// Returns `0xFF` if `off` is past configured VRAM.
+	#[inline]
+	pub fn lfb_read_byte(&self, off: u64) -> u8 {
+		let flat_len = self.vram.len() as u64;
+		if off < flat_len {
+			return self.vram[off as usize];
+		}
+		if off < self.vram_size() {
+			let mut b = [0u8; 1];
+			self.read_sparse(off, &mut b);
+			return b[0];
+		}
+		0xFF
+	}
+
 	/// LFB read at `off`. An access that runs past VRAM reads all 0xFF, as svga.ts does.
 	pub fn lfb_read(&mut self, off: u32, buf: &mut [u8]) {
 		let o = off as u64;

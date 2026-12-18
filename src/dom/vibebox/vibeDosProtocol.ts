@@ -142,7 +142,8 @@ export type HostToRunnerMsg =
 	| { type: 'vm-disk-info'; requestId: number }
 	| { type: 'vm-disk-read'; requestId: number; offset: number; length: number }
 	| { type: 'vm-disk-write'; requestId: number; offset: number; data: Uint8Array }
-	| { type: 'mic-pcm'; samples: Int16Array; sampleRate: number };
+	| { type: 'mic-pcm'; samples: Int16Array; sampleRate: number }
+	| { type: 'audio-muted'; muted: boolean };
 
 export type RunnerToHostMsg =
 	| {
@@ -248,6 +249,7 @@ export type RunnerToHostMsg =
 	| { type: 'guest-windows'; era: GuestWindowEra | null; windows: GuestWindowInfo[] }
 	| { type: 'pointer-lock'; locked: boolean }
 	| { type: 'mic-demand'; active: boolean }
+	| { type: 'audio-pcm'; pcm: ArrayBuffer; sampleRate: number }
 	| { type: 'host-launch-app'; appId: string }
 	| { type: 'co-exec-app'; appId: string }
 	| { type: 'focus-request' }

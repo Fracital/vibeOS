@@ -29,6 +29,76 @@ use crate::{CompiledBlock, FastMap, Key};
 
 const MAGIC: &[u8; 4] = b"VJA2";
 const INDEX_MAGIC: &[u8; 4] = b"VJAI";
+const DEFAULT_MAX_CACHE_MB: u64 = 512;
+
+fn max_cache_bytes() -> u64 {
+	std::env::var("VIBEBOX_AOT_MAX_MB")
+		.ok()
+		.and_then(|v| v.trim().parse::<u64>().ok())
+		.unwrap_or(DEFAULT_MAX_CACHE_MB)
+		.saturating_mul(1024 * 1024)
+}
+
+fn segment_matches_version(path: &Path, version: u64) -> Option<bool> {
+	use std::io::Read;
+	let mut file = std::fs::File::open(path).ok()?;
+	let mut header = [0u8; 12];
+	match file.read_exact(&mut header) {
+		Ok(()) => Some(&header[..4] == MAGIC && u64::from_le_bytes(header[4..12].try_into().unwrap()) == version),
+		Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Some(false),
+		Err(_) => None,
+	}
+}
+
+/// Removes stale-version/corrupt `.vja` segments and deletes oldest current-version segments
+/// until total size is at or below `max_bytes`. A newly written `keep` segment is never deleted.
+fn prune_dir(dir: &Path, version: u64, max_bytes: u64, keep: Option<&Path>) -> usize {
+	let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+	let mut removed = 0usize;
+	let mut current: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+	let mut total = 0u64;
+	for entry in rd.filter_map(|e| e.ok()) {
+		let path = entry.path();
+		if path.extension().is_none_or(|x| x != "vja") {
+			continue;
+		}
+		if keep.is_some_and(|k| k == path) {
+			if let Ok(meta) = entry.metadata() {
+				let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+				total = total.saturating_add(meta.len());
+				current.push((path, meta.len(), mtime));
+			}
+			continue;
+		}
+		if segment_matches_version(&path, version) == Some(false) {
+			if std::fs::remove_file(&path).is_ok() {
+				removed += 1;
+			}
+			continue;
+		}
+		let Ok(meta) = entry.metadata() else { continue };
+		let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+		total = total.saturating_add(meta.len());
+		current.push((path, meta.len(), mtime));
+	}
+	if total <= max_bytes {
+		return removed;
+	}
+	current.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+	for (path, size, _) in current {
+		if total <= max_bytes {
+			break;
+		}
+		if keep.is_some_and(|k| k == path) {
+			continue;
+		}
+		if std::fs::remove_file(&path).is_ok() {
+			total = total.saturating_sub(size);
+			removed += 1;
+		}
+	}
+	removed
+}
 
 /// What a lookup goes by: everything in [`Key`] except the physical page.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -197,19 +267,25 @@ impl Db {
 	pub fn open(dir: &Path, version: u64) -> Db {
 		let t = std::time::Instant::now();
 		let mut db = Db { dir: dir.to_path_buf(), version, segs: Vec::new(), map: FastMap::default(), records: 0, segments: 0, load_ms: 0.0 };
+		let _ = prune_dir(dir, version, max_cache_bytes(), None);
 		let Ok(rd) = std::fs::read_dir(dir) else { return db };
 		let mut files: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "vja")).collect();
 		files.sort();
+		let mut corrupt = Vec::new();
 		for f in files {
 			let Ok(file) = std::fs::File::open(&f) else { continue };
 			// a segment is never written in place (temporary name, then rename)
 			let Ok(b) = (unsafe { memmap2::Mmap::map(&file) }) else { continue };
 			if b.len() < 28 || &b[..4] != MAGIC || u64::from_le_bytes(b[4..12].try_into().unwrap()) != version || &b[b.len() - 4..] != INDEX_MAGIC {
+				drop(b);
+				corrupt.push(f);
 				continue;
 			}
 			let n = u32::from_le_bytes(b[b.len() - 16..b.len() - 12].try_into().unwrap()) as usize;
 			let at = u64::from_le_bytes(b[b.len() - 12..b.len() - 4].try_into().unwrap()) as usize;
 			if at.checked_add(n.saturating_mul(32)) != Some(b.len() - 16) {
+				drop(b);
+				corrupt.push(f);
 				continue;
 			}
 			db.segments += 1;
@@ -224,6 +300,9 @@ impl Db {
 				db.records += 1;
 			}
 			db.segs.push(b);
+		}
+		for f in corrupt {
+			let _ = std::fs::remove_file(f);
 		}
 		db.load_ms = t.elapsed().as_secs_f64() * 1e3;
 		db
@@ -282,6 +361,86 @@ impl Db {
 		std::fs::write(&tmp, &out)?;
 		let path = self.dir.join(name);
 		std::fs::rename(&tmp, &path)?;
+		let _ = prune_dir(&self.dir, self.version, max_cache_bytes(), Some(&path));
 		Ok(Some(path))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	struct TempDir(PathBuf);
+	impl Drop for TempDir {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
+	}
+
+	fn make_segment_bytes(version: u64, payload_len: usize) -> Vec<u8> {
+		let rec = Record {
+			idx: Idx { rip: 0x1000, cs_base: 0, mode: 1, cs_limit: 0xFFFF, ss_big: 0 },
+			cand: Cand {
+				off: 0,
+				code_len: 1,
+				bytes: vec![0x90],
+				block: CompiledBlock { code: vec![0xC3; payload_len], align: 16, relocs: Vec::new(), slots: Vec::new(), len: 1 },
+			},
+		};
+		let mut out = Vec::new();
+		out.extend_from_slice(MAGIC);
+		out.extend_from_slice(&version.to_le_bytes());
+		let off = out.len() as u32;
+		write_record(&mut out, &rec);
+		let at = out.len() as u64;
+		for v in [rec.idx.rip, rec.idx.cs_base] {
+			out.extend_from_slice(&v.to_le_bytes());
+		}
+		for v in [rec.idx.mode, rec.idx.cs_limit, rec.idx.ss_big, off] {
+			out.extend_from_slice(&v.to_le_bytes());
+		}
+		out.extend_from_slice(&1u32.to_le_bytes());
+		out.extend_from_slice(&at.to_le_bytes());
+		out.extend_from_slice(INDEX_MAGIC);
+		out
+	}
+
+	#[test]
+	fn prune_dir_removes_stale_and_enforces_budget_oldest_first() {
+		let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+		let dir = std::env::temp_dir().join(format!("vibe-jit-aot-test-{}-{unique}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let _guard = TempDir(dir.clone());
+
+		let current_ver = 0x1234_5678_9ABC_DEF0u64;
+		let stale_ver = current_ver ^ 1;
+		let stale = dir.join("seg-100-1.vja");
+		let corrupt = dir.join("seg-101-1.vja");
+		let old_ok = dir.join("seg-200-1.vja");
+		let mid_ok = dir.join("seg-300-1.vja");
+		let new_ok = dir.join("seg-400-1.vja");
+
+		std::fs::write(&stale, make_segment_bytes(stale_ver, 64)).unwrap();
+		std::fs::write(&corrupt, b"BAD").unwrap();
+		let seg_bytes = make_segment_bytes(current_ver, 512);
+		let seg_len = seg_bytes.len() as u64;
+		std::fs::write(&old_ok, &seg_bytes).unwrap();
+		std::thread::sleep(std::time::Duration::from_millis(15));
+		std::fs::write(&mid_ok, &seg_bytes).unwrap();
+		std::thread::sleep(std::time::Duration::from_millis(15));
+		std::fs::write(&new_ok, &seg_bytes).unwrap();
+
+		let budget = seg_len * 2;
+		let removed = prune_dir(&dir, current_ver, budget, Some(&new_ok));
+		assert_eq!(removed, 3);
+		assert!(!stale.exists(), "stale-version segment should be deleted");
+		assert!(!corrupt.exists(), "corrupt segment should be deleted");
+		assert!(!old_ok.exists(), "oldest current-version segment should be evicted");
+		assert!(mid_ok.exists(), "newer segment within budget should be kept");
+		assert!(new_ok.exists(), "newest segment should be kept");
+
+		let db = Db::open(&dir, current_ver);
+		assert_eq!(db.segments, 2);
+		assert_eq!(db.records, 2);
 	}
 }

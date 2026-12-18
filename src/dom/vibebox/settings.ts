@@ -369,15 +369,32 @@ function buildGeneralPage(draft: VmConfig, onNameChange: (name: string) => void)
 	snapFolder.setEnabled(false);
 	advForm.addRow('Snapshot Folder:', snapFolder);
 
+	type TransferMode = 'disabled' | 'host-to-guest' | 'guest-to-host' | 'bidirectional';
+	const draftWithTransfers = draft as VmConfig & {
+		sharedClipboard?: TransferMode;
+		dragAndDrop?: TransferMode;
+	};
+
 	const clipCombo = new QComboBox();
 	clipCombo.addItem('Disabled', 'disabled');
 	clipCombo.addItem('Host to Guest (Keyboard Paste)', 'host-to-guest');
-	clipCombo.setCurrentData('host-to-guest');
+	clipCombo.addItem('Guest to Host', 'guest-to-host');
+	clipCombo.addItem('Bidirectional', 'bidirectional');
+	clipCombo.setCurrentData(draftWithTransfers.sharedClipboard ?? 'host-to-guest');
+	clipCombo.currentDataChanged.connect((val) => {
+		draftWithTransfers.sharedClipboard = val as TransferMode;
+	});
 	advForm.addRow('Shared Clipboard:', clipCombo);
 
 	const dndCombo = new QComboBox();
 	dndCombo.addItem('Disabled', 'disabled');
-	dndCombo.setEnabled(false);
+	dndCombo.addItem('Host to Guest', 'host-to-guest');
+	dndCombo.addItem('Guest to Host', 'guest-to-host');
+	dndCombo.addItem('Bidirectional', 'bidirectional');
+	dndCombo.setCurrentData(draftWithTransfers.dragAndDrop ?? 'disabled');
+	dndCombo.currentDataChanged.connect((val) => {
+		draftWithTransfers.dragAndDrop = val as TransferMode;
+	});
 	advForm.addRow("Drag'n'Drop:", dndCombo);
 
 	tabs.addTab(advPane, 'Advanced');

@@ -27,6 +27,7 @@ enum Input {
 	Screenshot(String),
 	SaveState(String),
 	CtrlAltDel,
+	Resize(u32, u32),
 	/// Hand the running guest to the other engine: the current engine saves its state and the
 	/// new one restores it, so the guest keeps going where it was.
 	SwitchEngine(EngineKind),
@@ -238,6 +239,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 	loop {
 		let start = Instant::now();
 		let mut pending_mouse: Option<(i32, i32, u8)> = None;
+		let mut pending_resize: Option<(u32, u32)> = None;
 		let flush_mouse = |e: &mut dyn Engine, pending: &mut Option<(i32, i32, u8)>, lw: u32, lh: u32| {
 			if let Some((x, y, b)) = pending.take() {
 				let cx = if lw > 0 { x.clamp(0, lw as i32 - 1) } else { x.max(0) };
@@ -270,11 +272,15 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 						}
 					}
 				}
+				Input::Resize(rw, rh) => {
+					// Coalesce burst resize events so only the newest viewport size is applied per frame.
+					pending_resize = Some((rw, rh));
+				}
 				other => {
 					flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
 					match other {
 						Input::Key(k) => e.key(k),
-						Input::Mouse(..) => unreachable!(),
+						Input::Mouse(..) | Input::Resize(..) => unreachable!(),
 						Input::Wheel(notches) => e.mouse_wheel(notches),
 						Input::Pause(p) => paused = p,
 						Input::Screenshot(path) => {
@@ -337,6 +343,9 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 			}
 		}
 		flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+		if let Some((rw, rh)) = pending_resize.take() {
+			let _ = e.request_display_resize(rw, rh);
+		}
 		if !paused {
 			// leave about 2 ms of the frame for the render and the copy
 			match tools.run_until(e.as_mut(), start + frame - Duration::from_millis(2)) {
@@ -540,6 +549,8 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		};
 
 		let key_state = Arc::new(Mutex::new(WindowKeyboardState::default()));
+		let suppress_resize_until = std::rc::Rc::new(std::cell::Cell::new(None::<Instant>));
+		let pending_user_resize = std::rc::Rc::new(std::cell::Cell::new(None::<(u32, u32, Instant)>));
 		{
 			let t = tx.clone();
 			action(app, "pause", move || drop(t.send(Input::Pause(true))));
@@ -570,6 +581,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			let sm = set_overlay_mode.clone();
 			action(app, "perf-full", move || sm(OverlayMode::Full));
 			let (w_adj, sh_adj, bar_adj, st_adj, hdr_adj, pic_adj) = (win.clone(), shared.clone(), bar.clone(), status.clone(), header.clone(), picture.clone());
+			let (sup_adj, pend_adj) = (suppress_resize_until.clone(), pending_user_resize.clone());
 			action(app, "adjust-window-size", move || {
 				if w_adj.is_fullscreen() {
 					return;
@@ -585,6 +597,8 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					let chrome_h = measure_window_chrome_height(&w_adj, &pic_adj, &hdr_adj, &bar_adj, &st_adj, html_ui);
 					let (mon_w, mon_h) = monitor_size_for_window(Some(&w_adj));
 					let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
+					pend_adj.set(None);
+					sup_adj.set(Some(Instant::now() + Duration::from_millis(400)));
 					w_adj.set_default_size(tw, th);
 				}
 			});
@@ -798,11 +812,14 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		let last_gen = std::cell::Cell::new(0u64);
 		let last_profile_gen = std::cell::Cell::new(0u64);
 		let last_guest_size = std::cell::Cell::new((0u32, 0u32));
+		let last_pic_size = std::cell::Cell::new((0i32, 0i32));
+		let last_sent_resize = std::cell::Cell::new((0u32, 0u32));
 		let shot_done = std::cell::Cell::new(false);
 		let opened = Instant::now();
 		{
 			let (sh, st, pf, w2, shot, app2) = (shared.clone(), status.clone(), perf_area.clone(), win.clone(), shot.clone(), app.clone());
 			let (bar2, hdr2) = (bar.clone(), header.clone());
+			let (t_resize, sup_resize, pend_resize) = (tx.clone(), suppress_resize_until.clone(), pending_user_resize.clone());
 			let chrome: std::cell::RefCell<Option<crate::ui::HtmlChrome>> = std::cell::RefCell::new(None);
 			let chrome_failed = std::cell::Cell::new(false);
 			let (pg, vm_title, sync_cur_tick, pi_tick) = (page_geom.clone(), vm_title.clone(), sync_host_cursor.clone(), pointer_inside.clone());
@@ -857,11 +874,51 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				drop(s);
 				sync_cur_tick(pi_tick.get());
 				if let Some((gw, gh)) = resized_guest {
-					if !w2.is_maximized() && !w2.is_fullscreen() {
+					let (lrw, lrh) = last_sent_resize.get();
+					let echo_of_user_resize = lrw > 0 && lrh > 0 && gw.abs_diff(lrw) <= 8 && gh.abs_diff(lrh) <= 2;
+					if echo_of_user_resize {
+						last_sent_resize.set((0, 0));
+					} else if !w2.is_maximized() && !w2.is_fullscreen() {
 						let chrome_h = measure_window_chrome_height(&w2, pic, &hdr2, &bar2, &st, html_ui);
 						let (mon_w, mon_h) = monitor_size_for_window(Some(&w2));
 						let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
+						// Suppress the GTK size-change echo caused by this guest-driven resize.
+						pend_resize.set(None);
+						sup_resize.set(Some(Instant::now() + Duration::from_millis(400)));
 						w2.set_default_size(tw, th);
+					}
+				}
+				if !html_ui && have_frame {
+					let now = Instant::now();
+					if let Some(until) = sup_resize.get() {
+						if now >= until {
+							sup_resize.set(None);
+						}
+					}
+					let (gw, gh) = last_guest_size.get();
+					let (pw, ph) = (pic.width(), pic.height());
+					if pw > 0 && ph > 0 {
+						let prev = last_pic_size.get();
+						if prev == (0, 0) {
+							last_pic_size.set((pw, ph));
+						} else if (pw, ph) != prev {
+							last_pic_size.set((pw, ph));
+							let suppressed = sup_resize.get().is_some_and(|until| now < until);
+							let matches_guest = (pw as u32).abs_diff(gw) <= 8 && (ph as u32).abs_diff(gh) <= 2;
+							if !suppressed && !matches_guest && pw >= 320 && ph >= 240 {
+								pend_resize.set(Some((pw as u32, ph as u32, now)));
+							}
+						}
+					}
+					if let Some((rw, rh, at)) = pend_resize.get() {
+						if now.saturating_duration_since(at) >= Duration::from_millis(120) {
+							pend_resize.set(None);
+							let differs_from_guest = rw.abs_diff(gw) > 8 || rh.abs_diff(gh) > 2;
+							if rw >= 320 && rh >= 240 && differs_from_guest && (rw, rh) != last_sent_resize.get() {
+								last_sent_resize.set((rw, rh));
+								let _ = t_resize.send(Input::Resize(rw, rh));
+							}
+						}
 					}
 				}
 				if let (Some(path), Some(secs)) = (&shot, close_after) {

@@ -1597,15 +1597,30 @@ impl VmWorker {
 	fn cmd_launch_app(&mut self, params: &Value) -> Result<Value, String> {
 		let command = req_str(params, "command")?;
 		let wait_ms = params.get("wait_ms").and_then(Value::as_u64).unwrap_or(600);
+		let strategy = launch_strategy_for_preset(&self.preset);
 		let eng = self.engine.as_mut().unwrap();
-		crate::send_key_chord(eng.as_mut(), "Win+R")?;
-		self.total_instructions += eng.run_until(Instant::now() + Duration::from_millis(250)).instructions;
+		let method = match strategy {
+			LaunchStrategy::DirectType => "direct_type",
+			LaunchStrategy::ProgramManager => {
+				crate::send_key_chord(eng.as_mut(), "Alt+f")?;
+				self.total_instructions += eng.run_until(Instant::now() + Duration::from_millis(150)).instructions;
+				crate::type_text(eng.as_mut(), "r");
+				self.total_instructions += eng.run_until(Instant::now() + Duration::from_millis(250)).instructions;
+				"alt_f_r"
+			}
+			LaunchStrategy::RunDialog => {
+				crate::send_key_chord(eng.as_mut(), "Win+R")?;
+				self.total_instructions += eng.run_until(Instant::now() + Duration::from_millis(250)).instructions;
+				"win_r"
+			}
+		};
 		crate::type_text(eng.as_mut(), &format!("{command}\r"));
 		self.total_instructions += eng.run_until(Instant::now() + Duration::from_millis(wait_ms)).instructions;
 		self.refresh_frame_and_check_bugcheck();
 		Ok(json!({
 			"vm_id": self.vm_id,
 			"command": command,
+			"method": method,
 			"frame_serial": self.frame_serial,
 			"bugcheck": self.bugcheck,
 		}))
@@ -2352,6 +2367,39 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 	}
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchStrategy {
+	DirectType,
+	ProgramManager,
+	RunDialog,
+}
+
+fn launch_strategy_for_preset(preset: &str) -> LaunchStrategy {
+	let base = Path::new(preset)
+		.file_name()
+		.and_then(|s| s.to_str())
+		.unwrap_or(preset)
+		.to_ascii_lowercase();
+	let stem = base
+		.strip_suffix(".vds.br")
+		.or_else(|| base.strip_suffix(".vds"))
+		.unwrap_or(&base);
+	match stem {
+		"msdos" | "msdos622" | "freedos" | "freegem" | "drdos" | "drdos9" | "psychdos"
+		| "cpm386" | "elks" | "openbsd" => LaunchStrategy::DirectType,
+		"win30" | "win31" | "winnt31" | "winnt35" | "winnt351" => LaunchStrategy::ProgramManager,
+		_ => {
+			if stem.starts_with("msdos") || stem.starts_with("freedos") || stem.starts_with("drdos") {
+				LaunchStrategy::DirectType
+			} else if stem.starts_with("win3") || stem.starts_with("winnt3") {
+				LaunchStrategy::ProgramManager
+			} else {
+				LaunchStrategy::RunDialog
+			}
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -2421,6 +2469,23 @@ mod tests {
 		assert_eq!(base64_encode(b"fo"), "Zm8=");
 		assert_eq!(base64_encode(b"foo"), "Zm9v");
 		assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+	}
+
+	#[test]
+	fn launch_strategy_dispatches_by_guest_era() {
+		assert_eq!(launch_strategy_for_preset("msdos"), LaunchStrategy::DirectType);
+		assert_eq!(launch_strategy_for_preset("msdos622"), LaunchStrategy::DirectType);
+		assert_eq!(launch_strategy_for_preset("freedos"), LaunchStrategy::DirectType);
+		assert_eq!(launch_strategy_for_preset("drdos9"), LaunchStrategy::DirectType);
+		assert_eq!(launch_strategy_for_preset("public/vibedos-states/msdos.vds.br"), LaunchStrategy::DirectType);
+		assert_eq!(launch_strategy_for_preset("win30"), LaunchStrategy::ProgramManager);
+		assert_eq!(launch_strategy_for_preset("win31"), LaunchStrategy::ProgramManager);
+		assert_eq!(launch_strategy_for_preset("winnt35"), LaunchStrategy::ProgramManager);
+		assert_eq!(launch_strategy_for_preset("winnt351"), LaunchStrategy::ProgramManager);
+		assert_eq!(launch_strategy_for_preset("public/vibedos-states/win31.vds.br"), LaunchStrategy::ProgramManager);
+		assert_eq!(launch_strategy_for_preset("win95"), LaunchStrategy::RunDialog);
+		assert_eq!(launch_strategy_for_preset("winxp"), LaunchStrategy::RunDialog);
+		assert_eq!(launch_strategy_for_preset("tiny11"), LaunchStrategy::RunDialog);
 	}
 
 	#[test]

@@ -16,6 +16,7 @@ import {
 } from './model';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from './snapshotGuard';
 import { BrowserMicCapture } from './micCapture';
+import { VmAudioPlayer } from './vmAudioPlayer';
 import { createBootTrace, type VmBootTrace } from './vmBootTrace';
 import {
 	extentMapVersion,
@@ -1302,6 +1303,7 @@ export class VibeDosSession implements VmSession {
 	private mouseIntegration = true;
 	private pointerLocked = false;
 	private audioMuted = false;
+	private readonly audioPlayer: VmAudioPlayer;
 	private guestMicDemanded = false;
 	private readonly micCapture: BrowserMicCapture;
 	private cableConnected = false;
@@ -1353,6 +1355,8 @@ export class VibeDosSession implements VmSession {
 		this.config = config;
 		this.processMeta = processMeta;
 		this.audioMuted = !config.audioEnabled;
+		this.audioPlayer = new VmAudioPlayer();
+		this.audioPlayer.setMuted(this.audioMuted);
 		this.cableConnected = Boolean(config.adapters[0]?.enabled && config.adapters[0]?.cableConnected);
 		this.micCapture = new BrowserMicCapture({
 			onPcm: (samples, sampleRate) => {
@@ -1574,6 +1578,7 @@ export class VibeDosSession implements VmSession {
 				this.splashReleaseListener?.('desktop');
 			}
 			this.audioMuted = !this.config.audioEnabled;
+			this.audioPlayer.setMuted(this.audioMuted);
 			this.cableConnected = Boolean(
 				this.config.adapters[0]?.enabled && this.config.adapters[0]?.cableConnected
 			);
@@ -1972,6 +1977,7 @@ export class VibeDosSession implements VmSession {
 				focused: this.focused,
 				visible: this.visible,
 			});
+			this.postToRunner({ type: 'audio-muted', muted: this.audioMuted });
 
 			if (this.shaderMode !== 'nearest') {
 				this.postToRunner({ type: 'set-shader-mode', mode: this.shaderMode });
@@ -2170,6 +2176,7 @@ export class VibeDosSession implements VmSession {
 	private teardownRunner(): void {
 		this.guestMicDemanded = false;
 		this.micCapture.stop();
+		this.audioPlayer.clearQueue();
 		this.uninstallParentKeyboardBridge();
 		this.lastMouseX = null;
 		this.lastMouseY = null;
@@ -2241,6 +2248,7 @@ export class VibeDosSession implements VmSession {
 		const hostKey = this.config.hostKey || 'ControlRight';
 		const onKeyDown = (event: KeyboardEvent): void => {
 			if (!shouldForwardParentKey(event)) return;
+			this.audioPlayer.unlock();
 			if (isCtrlAltDelChord(event)) {
 				this.pendingBareMeta = null;
 				event.preventDefault();
@@ -2610,9 +2618,16 @@ export class VibeDosSession implements VmSession {
 			this.syncMicCaptureState();
 		},
 
+		'audio-pcm': (msg) => {
+			if (!this.audioMuted && !this.paused && !this.destroyed) {
+				this.audioPlayer.enqueueBuffer(msg.pcm, msg.sampleRate, 'f32');
+			}
+		},
+
 		'focus-request': () => {
 			this.focused = true;
 			this.keyboardEnabled = true;
+			this.audioPlayer.unlock();
 			this.postToRunner({ type: 'set-input', focused: true, keyboard: true });
 			if (this.iframe && document.activeElement !== this.iframe && !isEditableOrMenuTarget(document.activeElement)) {
 				this.iframe.focus({ preventScroll: true });
@@ -2710,6 +2725,7 @@ export class VibeDosSession implements VmSession {
 		if (!this.port || this.paused) return;
 		this.paused = true;
 		this.running = false;
+		this.audioPlayer.clearQueue();
 		this.syncMicCaptureState();
 		this.postToRunner({ type: 'pause' });
 		vibeBoxStore.setState(this.vmId, 'paused');
@@ -2719,6 +2735,7 @@ export class VibeDosSession implements VmSession {
 		if (!this.port || this.destroyed) return;
 		this.paused = false;
 		this.running = true;
+		this.audioPlayer.unlock();
 		this.syncMicCaptureState();
 		this.postToRunner({ type: 'resume' });
 		vibeBoxStore.setState(this.vmId, 'running');
@@ -2727,6 +2744,7 @@ export class VibeDosSession implements VmSession {
 	reset(): void {
 		if (this.destroyed || !this.port) return;
 		this.guestMicDemanded = false;
+		this.audioPlayer.clearQueue();
 		this.syncMicCaptureState();
 		this.lastMouseX = null;
 		this.lastMouseY = null;
@@ -2872,6 +2890,13 @@ export class VibeDosSession implements VmSession {
 
 	setAudioMuted(muted: boolean): void {
 		this.audioMuted = muted;
+		this.audioPlayer.setMuted(muted);
+		if (!muted) {
+			this.audioPlayer.unlock();
+		}
+		if (this.port && !this.destroyed) {
+			this.postToRunner({ type: 'audio-muted', muted });
+		}
 		this.syncMicCaptureState();
 	}
 
@@ -3279,6 +3304,7 @@ export class VibeDosSession implements VmSession {
 		this.assetPrefetch?.abort();
 		this.assetPrefetch = null;
 		this.teardownRunner();
+		this.audioPlayer.dispose();
 		this.hdaStream = null;
 		this.gpuInfoListeners.clear();
 		this.unregisterProcess();

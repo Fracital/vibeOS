@@ -270,3 +270,15 @@ test('runtime.ts never steals iframe focus during interactive window resize (pre
 		/if \(wasInteractivelyResizing && !active\) \{[\s\S]*?applyDisplayScale\(true\);[\s\S]*?focusVmDisplay\(\);/
 	);
 });
+
+test('computeGuestCanvasFit snaps 8x2 dynamic resize alignment slack to exact 1:1 pixels', () => {
+	const snapped = computeGuestCanvasFit(1405, 703, 1400, 702, 'fit');
+	assert.equal(snapped.scale, 1);
+	assert.equal(snapped.cssWidth, 1400);
+	assert.equal(snapped.cssHeight, 702);
+
+	const upscaled = computeGuestCanvasFit(1280, 960, 640, 480, 'fit');
+	assert.equal(upscaled.scale, 2);
+	assert.equal(upscaled.cssWidth, 1280);
+	assert.equal(upscaled.cssHeight, 960);
+});

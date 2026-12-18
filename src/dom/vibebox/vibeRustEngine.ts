@@ -13,6 +13,7 @@ import { assetUrl } from '../types';
 import { isVextUrl } from '../vmDiskMount';
 import { GuestWindowLayer } from './guestWindowLayer';
 import { BrowserMicCapture } from './micCapture';
+import { VmAudioPlayer } from './vmAudioPlayer';
 import { RustCursor, hasVisibleCursorPixels } from './vibeRustCursor';
 import { alignGuestDisplaySize } from './seamlessMode';
 import { isVibeNativeHost, resolveEffectiveCpuCount, vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
@@ -355,6 +356,7 @@ export interface RustHostStats {
 	inputState: number;
 	inputState2: number;
 	inputState3: number;
+	audioActive: boolean;
 }
 
 // Unified engine telemetry snapshot shared across runtime overlays, perf probes, and hot-resume sync.
@@ -380,6 +382,7 @@ export interface RustEngineTelemetry {
 	diskWrites: number;
 	streamedPacks: number;
 	streamedBytes: number;
+	audioActive: boolean;
 	render: RustRenderStats | null;
 	hotResume: HotResumeTableSummary | null;
 	updatedAt: number;
@@ -400,6 +403,7 @@ function createInitialHostStats(): RustHostStats {
 		inputState: 0,
 		inputState2: 0,
 		inputState3: 0,
+		audioActive: false,
 	};
 }
 
@@ -494,6 +498,7 @@ export class VibeRustSession implements VmSession {
 	private readonly keyTracker = new VmKeyboardTracker();
 	private mouseEnabled = true;
 	private audioMuted = true;
+	private readonly audioPlayer: VmAudioPlayer;
 	private guestMicDemanded = false;
 	private readonly micCapture: BrowserMicCapture;
 	private startedAt: number | null = null;
@@ -530,12 +535,15 @@ export class VibeRustSession implements VmSession {
 	private lastWindows: GuestWindowInfo[] = [];
 	// the first frame reports its size even when it matches the 720x400 default
 	private sized = false;
+	private shaderMode: 'nearest' | 'linear' | 'crt' = 'nearest';
 	private pendingGuestResize: { width: number; height: number } | null = null;
 
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
 		this.config = config;
 		this.audioMuted = !config.audioEnabled;
+		this.audioPlayer = new VmAudioPlayer();
+		this.audioPlayer.setMuted(this.audioMuted);
 		this.micCapture = new BrowserMicCapture({
 			onPcm: (samples, sampleRate) => {
 				if (!this.worker || !this.running || this.paused || this.audioMuted || this.destroyed) return;
@@ -672,6 +680,7 @@ export class VibeRustSession implements VmSession {
 		console.info(`vibeDOS RS: ${this.config.name} on ${r.threaded ? `vibe-core-mt.wasm, ${r.threads} tile threads` : 'vibe-core.wasm, 1 thread'}`);
 		this.send({ type: 'cursorEra', set: this.defaultCursorSet() });
 		this.send({ type: 'hostDomCursor', active: this.hostDomCursorActive });
+		this.send({ type: 'audioMuted', muted: this.audioMuted });
 		if (this.splashHoldKind !== null) {
 			this.send({ type: 'splashHold', kind: this.splashHoldKind });
 		}
@@ -796,6 +805,11 @@ export class VibeRustSession implements VmSession {
 				this.guestMicDemanded = ev.active;
 				this.syncMicCaptureState();
 				break;
+			case 'audioPcm':
+				if (!this.audioMuted && !this.paused && !this.destroyed) {
+					this.audioPlayer.enqueueBuffer(ev.pcm, ev.sampleRate, 'f32');
+				}
+				break;
 		}
 	}
 
@@ -910,6 +924,7 @@ export class VibeRustSession implements VmSession {
 			diskWrites: this.diskWrites,
 			streamedPacks: this.host.streamedPacks,
 			streamedBytes: this.host.streamedBytes,
+			audioActive: this.audioPlayer.isPlaying(),
 			render: this.host.render ? { ...this.host.render } : null,
 			hotResume: this.hotResumeTable ? this.hotResumeTable.toSummary() : null,
 			updatedAt: now,
@@ -991,8 +1006,13 @@ export class VibeRustSession implements VmSession {
 		canvas.style.display = '';
 		canvas.width = this.width;
 		canvas.height = this.height;
+		canvas.dataset.shaderMode = this.shaderMode;
+		canvas.style.imageRendering = this.shaderMode === 'nearest' ? 'pixelated' : 'auto';
 		this.canvas = canvas;
 		this.ctx = canvas.getContext('2d', { alpha: false });
+		if (this.ctx) {
+			this.ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
+		}
 		const text = container.querySelector<HTMLElement>('.vibebox-text-screen');
 		if (text) text.hidden = true;
 
@@ -1029,6 +1049,7 @@ export class VibeRustSession implements VmSession {
 		const hostKey = this.config.hostKey || 'ControlRight';
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
+			this.audioPlayer.unlock();
 			const winCodes = winMetaShortcutScancode(ev);
 			if (winCodes !== null) {
 				ev.preventDefault();
@@ -1201,6 +1222,7 @@ export class VibeRustSession implements VmSession {
 			// Explicitly fold in ev.button on down/up so synthetic/touch/scrollbar clicks never lose button state.
 			let nextButtons = typeof ev.buttons === 'number' ? ev.buttons & 7 : this.buttons;
 			if (ev.type === 'pointerdown') {
+				this.audioPlayer.unlock();
 				// Prevent browser autoscroll/pan mode and X11 paste on middle-click so
 				// middle-click tab close forwards bit 4 cleanly to the guest.
 				if (ev.button === 1) ev.preventDefault?.();
@@ -1409,6 +1431,7 @@ export class VibeRustSession implements VmSession {
 	private stopWorker(): void {
 		this.guestMicDemanded = false;
 		this.micCapture.stop();
+		this.audioPlayer.clearQueue();
 		this.bootAbort?.abort();
 		this.bootAbort = null;
 		this.waiters.splice(0).forEach((w) => w.reject(new Error('vibeDOS RS machine stopped')));
@@ -1443,6 +1466,7 @@ export class VibeRustSession implements VmSession {
 	async stop(): Promise<void> {
 		this.running = false;
 		this.paused = false;
+		this.audioPlayer.clearQueue();
 		this.syncMicCaptureState();
 		this.send({ type: 'pause' });
 		this.pauseTelemetryCounters();
@@ -1453,6 +1477,7 @@ export class VibeRustSession implements VmSession {
 	async pause(): Promise<void> {
 		if (!this.running || this.paused) return;
 		this.paused = true;
+		this.audioPlayer.clearQueue();
 		this.syncMicCaptureState();
 		this.send({ type: 'pause' });
 		this.pauseTelemetryCounters();
@@ -1464,6 +1489,7 @@ export class VibeRustSession implements VmSession {
 		this.paused = false;
 		this.running = true;
 		this.paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
+		this.audioPlayer.unlock();
 		this.syncMicCaptureState();
 		this.publishStats(false);
 		this.send({ type: 'run' });
@@ -1573,9 +1599,16 @@ export class VibeRustSession implements VmSession {
 		return Boolean(this.canvas) && document.pointerLockElement === this.canvas;
 	}
 
-	// vibe-dev's sound devices have no host output in the browser build yet; mute still gates mic capture
+	// Route guest PCM output through WebAudio and gate both playback and mic capture by mute state.
 	setAudioMuted(muted: boolean): void {
 		this.audioMuted = muted;
+		this.audioPlayer.setMuted(muted);
+		if (!muted) {
+			this.audioPlayer.unlock();
+		}
+		if (this.worker) {
+			this.send({ type: 'audioMuted', muted });
+		}
 		this.syncMicCaptureState();
 	}
 
@@ -1616,7 +1649,14 @@ export class VibeRustSession implements VmSession {
 
 	// nearest keeps guest pixels square; linear and crt both smooth (the 2D canvas has no CRT pass)
 	setShaderMode(mode: 'nearest' | 'linear' | 'crt'): void {
-		if (this.canvas) this.canvas.style.imageRendering = mode === 'nearest' ? 'pixelated' : 'auto';
+		this.shaderMode = mode;
+		if (this.canvas) {
+			this.canvas.dataset.shaderMode = mode;
+			this.canvas.style.imageRendering = mode === 'nearest' ? 'pixelated' : 'auto';
+		}
+		if (this.ctx) {
+			this.ctx.imageSmoothingEnabled = mode !== 'nearest';
+		}
 	}
 
 	// Holds boot frames in the Rust worker while the page's Windows boot splash covers the VM,
@@ -1676,7 +1716,11 @@ export class VibeRustSession implements VmSession {
 	}
 
 	getRenderStats(): RustHostStats {
-		return { ...this.host, render: this.host.render ? { ...this.host.render } : null };
+		return {
+			...this.host,
+			audioActive: this.audioPlayer.isPlaying(),
+			render: this.host.render ? { ...this.host.render } : null,
+		};
 	}
 
 	getEngineTelemetry(): RustEngineTelemetry {
@@ -1798,6 +1842,8 @@ export class VibeRustSession implements VmSession {
 		if (this.splashHoldKind !== null) {
 			this.send({ type: 'splashHold', kind: this.splashHoldKind });
 		}
+		this.audioPlayer.clearQueue();
+		this.send({ type: 'audioMuted', muted: this.audioMuted });
 		const restored = this.waitFor('restored');
 		this.send({ type: 'restore', vds: buf }, [buf]);
 		await restored;
@@ -1847,6 +1893,7 @@ export class VibeRustSession implements VmSession {
 		this.unlockMouse();
 		this.detachDisplay();
 		this.stopWorker();
+		this.audioPlayer.dispose();
 		this.clearHotResumeState();
 		if (globalThis.__vibeboxRustStats) delete globalThis.__vibeboxRustStats[this.vmId];
 		if (globalThis.__vibeboxEngineTelemetry) delete globalThis.__vibeboxEngineTelemetry[this.vmId];

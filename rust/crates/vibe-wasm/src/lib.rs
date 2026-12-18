@@ -1478,6 +1478,52 @@ pub unsafe extern "C" fn vibe_mix_audio_samples(h: *mut Host, out_ptr: *mut f32,
 	copy_frames as u32
 }
 
+/// Pops the oldest transmitted Ethernet frame from the guest NIC into `out_ptr`.
+/// Returns the frame length on success, `0` when no frame is queued, `-1` if `h` is invalid or
+/// no machine is loaded, or `-frame_len` if `out_ptr` is null or `max_len` is too small (leaving
+/// the frame queued so the caller can allocate and retry).
+///
+/// # Safety
+/// `h` from vibe_create_machine; when non-null, `out_ptr` points to `max_len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_net_poll_tx(h: *mut Host, out_ptr: *mut u8, max_len: usize) -> i32 {
+	let Some(h) = (unsafe { host(h) }) else { return -1 };
+	let Some(m) = h.machine.as_mut() else { return -1 };
+	let next_len = if let Some(f) = m.board.hw.e1000.tx_frames.first() {
+		f.len()
+	} else if let Some(f) = m.board.hw.ne2000.tx_frames.first() {
+		f.len()
+	} else {
+		return 0;
+	};
+	if out_ptr.is_null() || max_len < next_len {
+		return -(next_len as i32);
+	}
+	let Some(frame) = m.poll_net_tx() else {
+		return 0;
+	};
+	unsafe {
+		std::ptr::copy_nonoverlapping(frame.as_ptr(), out_ptr, frame.len());
+	}
+	frame.len() as i32
+}
+
+/// Pushes an inbound Ethernet frame into the active guest NIC (E1000 or NE2000).
+/// Returns `1` if accepted, `0` if dropped (ring full or RX disabled), or `-1` on invalid input.
+///
+/// # Safety
+/// `h` from vibe_create_machine; `data` points to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_net_push_rx(h: *mut Host, data: *const u8, len: usize) -> i32 {
+	let Some(h) = (unsafe { host(h) }) else { return -1 };
+	if data.is_null() || len == 0 {
+		return -1;
+	}
+	let Some(m) = h.machine.as_mut() else { return -1 };
+	let frame = unsafe { std::slice::from_raw_parts(data, len) };
+	i32::from(m.push_net_rx(frame))
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1743,5 +1789,31 @@ mod tests {
 			vibe_destroy_machine(h2);
 			vibe_destroy_machine(h);
 		}
+	}
+
+	#[test]
+	fn net_poll_tx_and_push_rx_abi_work() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = unsafe { make_restored_host(&vds) };
+		let mut buf = [0u8; 64];
+		assert_eq!(unsafe { vibe_net_poll_tx(h, buf.as_mut_ptr(), buf.len()) }, 0);
+
+		let sample = vec![0xFFu8; 60];
+		{
+			let m = unsafe { &mut *h }.machine.as_mut().unwrap();
+			m.board.hw.ne2000.tx_frames.push(sample.clone());
+		}
+		// Too-small buffer leaves frame queued and returns negative length.
+		assert_eq!(unsafe { vibe_net_poll_tx(h, buf.as_mut_ptr(), 16) }, -60);
+		assert_eq!(unsafe { vibe_net_poll_tx(h, buf.as_mut_ptr(), buf.len()) }, 60);
+		assert_eq!(&buf[..60], &sample[..]);
+		assert_eq!(unsafe { vibe_net_poll_tx(h, buf.as_mut_ptr(), buf.len()) }, 0);
+
+		// Inbound frame with RX disabled returns 0 (dropped) without panicking.
+		let rx = [0xAAu8; 60];
+		assert_eq!(unsafe { vibe_net_push_rx(h, rx.as_ptr(), rx.len()) }, 0);
+		assert_eq!(unsafe { vibe_net_push_rx(h, std::ptr::null(), 60) }, -1);
+
+		unsafe { vibe_destroy_machine(h) };
 	}
 }

@@ -44,6 +44,7 @@ const DISP_CHANGE_BADPARAM: i32 = -5;
 
 const WM_PAINT: u64 = 0x000F;
 const WM_DISPLAYCHANGE: u64 = 0x007E;
+const LVM_ARRANGE: u64 = 0x1016;
 
 const GW_HWNDNEXT: u64 = 2;
 const GW_CHILD: u64 = 5;
@@ -203,6 +204,7 @@ enum ShellStep {
 	PosDefView,
 	GetListView,
 	PosListView,
+	ArrangeListView,
 	FindTray,
 	RectTray,
 	NotifyTray,
@@ -1047,6 +1049,9 @@ impl DisplayResizer {
 						state.step = if ret_val != 0 { ShellStep::PosListView } else { ShellStep::FindTray };
 					}
 					ShellStep::PosListView => {
+						state.step = ShellStep::ArrangeListView;
+					}
+					ShellStep::ArrangeListView => {
 						state.step = ShellStep::FindTray;
 					}
 					ShellStep::FindTray => {
@@ -1525,7 +1530,7 @@ fn dispatch_shell_step(
 			}
 			ShellStep::PosListView => {
 				if shell.set_window_pos_va == 0 {
-					st.step = ShellStep::FindTray;
+					st.step = ShellStep::ArrangeListView;
 					continue;
 				}
 				let hwnd = st.hwnd_listview;
@@ -1536,6 +1541,28 @@ fn dispatch_shell_step(
 					shell.set_window_pos_va,
 					&[hwnd, 0, 0, 0, w, h, swp_shell],
 				);
+			}
+			ShellStep::ArrangeListView => {
+				let hwnd = st.hwnd_listview;
+				if hwnd == 0 {
+					st.step = ShellStep::FindTray;
+					continue;
+				}
+				if shell.send_msg_timeout_va != 0 {
+					return dispatch_win32_call(
+						cpu,
+						hw,
+						saved,
+						shell.send_msg_timeout_va,
+						&[hwnd, LVM_ARRANGE, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+					);
+				}
+				let nva = shell.notify_va();
+				if nva == 0 {
+					st.step = ShellStep::FindTray;
+					continue;
+				}
+				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, LVM_ARRANGE, 0, 0]);
 			}
 			ShellStep::FindTray => {
 				if shell.find_window_va == 0 {
@@ -3209,6 +3236,7 @@ const WIN31_SCANLINES_PER_BANK: u16 = 32; // 65536 / 2048
 const WIN31_WS_MINIMIZE: u32 = 0x2000_0000;
 const WIN31_WS_VISIBLE: u32 = 0x1000_0000;
 const WIN31_WS_MAXIMIZE: u32 = 0x0100_0000;
+const WIN31_WS_CAPTION: u32 = 0x00C0_0000;
 
 #[derive(Clone, Copy)]
 struct Win16LdtDesc {
@@ -3766,6 +3794,7 @@ impl DisplayResizer {
 						if (c_style & WIN31_WS_VISIBLE) != 0
 							&& (c_style & WIN31_WS_MINIMIZE) == 0
 							&& (c_style & WIN31_WS_MAXIMIZE) == 0
+							&& (c_style & WIN31_WS_CAPTION) == WIN31_WS_CAPTION
 						{
 							let cl = read_phys_u16(&hw.ram, ca + 0x08).unwrap_or(0) as i16;
 							let ct = read_phys_u16(&hw.ram, ca + 0x0A).unwrap_or(0) as i16;

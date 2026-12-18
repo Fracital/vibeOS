@@ -6,6 +6,7 @@ use iced_x86::{Mnemonic, OpKind, Register};
 use super::super::*;
 use crate::system::*;
 
+const MSR_TSC_ADJUST: u32 = 0x3B;
 const MSR_SPEC_CTRL: u32 = 0x48;
 const MSR_PRED_CMD: u32 = 0x49;
 const MSR_BIOS_SIGN_ID: u32 = 0x8B;
@@ -660,6 +661,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		match idx {
 			0x10 => s.tsc.wrapping_add(s.icount),
 			0x1B => s.apic_base,
+			MSR_TSC_ADJUST => stored(0),
 			MSR_PRED_CMD => 0,
 			MSR_BIOS_SIGN_ID => stored(0xEA_0000_0000),
 			MSR_MTRRCAP => 0x508,
@@ -686,10 +688,25 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		if Self::device_msr(idx) && self.bus.msr_write(idx, v) {
 			return;
 		}
+		if idx == 0x1B {
+			// Notify the board so x2APIC MSR gating stays synced with IA32_APIC_BASE.EXTD.
+			let _ = self.bus.msr_write(0x1B, v);
+		}
 		let s = &mut self.cpu.sys;
 		match idx {
-			0x10 => s.tsc = v.wrapping_sub(s.icount),
+			0x10 => {
+				let old_tsc = s.tsc.wrapping_add(s.icount);
+				let old_adj = *s.msrs.get(&MSR_TSC_ADJUST).unwrap_or(&0);
+				s.msrs.insert(MSR_TSC_ADJUST, old_adj.wrapping_add(v.wrapping_sub(old_tsc)));
+				s.tsc = v.wrapping_sub(s.icount);
+			}
 			0x1B => s.apic_base = v,
+			MSR_TSC_ADJUST => {
+				let old_adj = *s.msrs.get(&MSR_TSC_ADJUST).unwrap_or(&0);
+				let delta = v.wrapping_sub(old_adj);
+				s.tsc = s.tsc.wrapping_add(delta);
+				s.msrs.insert(MSR_TSC_ADJUST, v);
+			}
 			// IBRS, STIBP and SSBD
 			MSR_SPEC_CTRL => {
 				s.msrs.insert(idx, v & 7);
@@ -1050,5 +1067,85 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			}
 			_ => Err(fault(vector::UD)),
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	struct FlatBus(Vec<u8>);
+	impl Bus for FlatBus {
+		fn read(&mut self, a: u64, b: &mut [u8]) -> bool {
+			let s = a as usize;
+			if s + b.len() > self.0.len() {
+				return false;
+			}
+			b.copy_from_slice(&self.0[s..s + b.len()]);
+			true
+		}
+		fn write(&mut self, a: u64, d: &[u8]) -> bool {
+			let s = a as usize;
+			if s + d.len() > self.0.len() {
+				return false;
+			}
+			self.0[s..s + d.len()].copy_from_slice(d);
+			true
+		}
+	}
+
+	#[test]
+	fn tsc_adjust_applies_to_rdtsc_rdtscp_and_msr10() {
+		let mut bus = FlatBus(vec![0u8; 0x10000]);
+		let mut cpu = Cpu::new(Mode::Bits64);
+		cpu.sys.cr0 = CR0_PE | CR0_ET;
+		cpu.sys.cpl = 0;
+		cpu.sys.tsc = 1000;
+		cpu.sys.icount = 0;
+		cpu.rip = 0x1000;
+
+		// wrmsr(0x3B, 500)
+		bus.write(0x1000, &[0x0F, 0x30]);
+		cpu.gpr[RCX] = 0x3B;
+		cpu.gpr[RAX] = 500;
+		cpu.gpr[RDX] = 0;
+		cpu.step(&mut bus).unwrap();
+		// icount does not increment inside Cpu::step, so effective TSC = 1000 + 500 = 1500
+		let t_after_adj = cpu.sys.tsc.wrapping_add(cpu.sys.icount);
+		assert_eq!(t_after_adj, 1500);
+
+		// rdmsr(0x3B) returns 500
+		bus.write(cpu.rip, &[0x0F, 0x32]);
+		cpu.gpr[RCX] = 0x3B;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.gpr[RAX] | (cpu.gpr[RDX] << 32), 500);
+
+		// rdmsr(0x10) returns effective TSC
+		bus.write(cpu.rip, &[0x0F, 0x32]);
+		cpu.gpr[RCX] = 0x10;
+		cpu.step(&mut bus).unwrap();
+		let msr10 = cpu.gpr[RAX] | (cpu.gpr[RDX] << 32);
+		assert_eq!(msr10, 1500);
+
+		// rdtsc returns effective TSC
+		bus.write(cpu.rip, &[0x0F, 0x31]);
+		cpu.step(&mut bus).unwrap();
+		let rdtsc_val = cpu.gpr[RAX] | (cpu.gpr[RDX] << 32);
+		assert_eq!(rdtsc_val, 1500);
+
+		// rdtscp returns effective TSC
+		bus.write(cpu.rip, &[0x0F, 0x01, 0xF9]);
+		cpu.step(&mut bus).unwrap();
+		let rdtscp_val = cpu.gpr[RAX] | (cpu.gpr[RDX] << 32);
+		assert_eq!(rdtscp_val, 1500);
+
+		// wrmsr(0x10, 2000) updates TSC and shifts IA32_TSC_ADJUST by delta (2000 - 1500 = +500)
+		bus.write(cpu.rip, &[0x0F, 0x30]);
+		cpu.gpr[RCX] = 0x10;
+		cpu.gpr[RAX] = 2000;
+		cpu.gpr[RDX] = 0;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.sys.tsc.wrapping_add(cpu.sys.icount), 2000);
+		assert_eq!(*cpu.sys.msrs.get(&0x3B).unwrap(), 1000);
 	}
 }

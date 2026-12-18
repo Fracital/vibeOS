@@ -1315,7 +1315,152 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			let bookmarks = loadBrowserBookmarks();
 			let readingList = loadReadingList();
 			const visitHistory: HistoryEntry[] = [];
-			const downloadsList: Array<{ name: string; url: string; time: number }> = [];
+			type DownloadEntry = {
+				name: string;
+				url: string;
+				sourceUrl: string;
+				size: number;
+				time: number;
+				isBlob: boolean;
+			};
+			const downloadsList: DownloadEntry[] = [];
+			const MAX_DOWNLOADS = 50;
+			const formatDownloadSize = (bytes: number): string => {
+				if (!bytes || bytes < 0) return 'Unknown size';
+				if (bytes < 1024) return `${bytes} B`;
+				if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+				return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+			};
+			const triggerBlobOrUrlDownload = (entry: DownloadEntry): void => {
+				const link = document.createElement('a');
+				link.href = entry.url;
+				link.download = entry.name;
+				if (!entry.isBlob) {
+					link.target = '_blank';
+					link.rel = 'noopener noreferrer';
+				}
+				link.click();
+			};
+			const recordDownload = (name: string, sourceUrl: string, size: number, blob?: Blob): DownloadEntry => {
+				const isBlob = Boolean(blob);
+				const url = blob ? URL.createObjectURL(blob) : sourceUrl;
+				const entry: DownloadEntry = {
+					name,
+					url,
+					sourceUrl,
+					size: blob ? blob.size : size,
+					time: Date.now(),
+					isBlob,
+				};
+				downloadsList.unshift(entry);
+				while (downloadsList.length > MAX_DOWNLOADS) {
+					const evicted = downloadsList.pop();
+					if (evicted?.isBlob) URL.revokeObjectURL(evicted.url);
+				}
+				return entry;
+			};
+			const clearDownloadsList = (): void => {
+				for (const dl of downloadsList) {
+					if (dl.isBlob) URL.revokeObjectURL(dl.url);
+				}
+				downloadsList.length = 0;
+			};
+			let lastEditableTarget: HTMLElement | null = null;
+			const rememberEditableTarget = (target: EventTarget | null): void => {
+				if (!target || typeof target !== 'object') return;
+				const el = target as HTMLElement;
+				const tag = el.tagName?.toUpperCase();
+				if (tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable) {
+					lastEditableTarget = el;
+				}
+			};
+			const onWindowFocusIn = (event: FocusEvent): void => {
+				rememberEditableTarget(event.target);
+			};
+			document.addEventListener('focusin', onWindowFocusIn, true);
+			const performClipboardAction = async (action: 'cut' | 'copy' | 'paste'): Promise<void> => {
+				const isTextControl = (el: EventTarget | null): el is HTMLInputElement | HTMLTextAreaElement => {
+					if (!el || typeof el !== 'object') return false;
+					const tag = (el as HTMLElement).tagName?.toUpperCase();
+					return tag === 'INPUT' || tag === 'TEXTAREA';
+				};
+				let innerDoc: Document | null = null;
+				try {
+					innerDoc = active?.iframe.contentDocument ?? null;
+				} catch {
+					innerDoc = null;
+				}
+				const candidates: Array<Element | null | undefined> = [
+					document.activeElement,
+					innerDoc?.activeElement,
+					lastEditableTarget && lastEditableTarget.isConnected ? lastEditableTarget : null,
+				];
+				const control = candidates.find((el) => isTextControl(el ?? null)) as HTMLInputElement | HTMLTextAreaElement | undefined;
+				try {
+					if (control) {
+						const start = control.selectionStart ?? control.value.length;
+						const end = control.selectionEnd ?? control.value.length;
+						if (action === 'copy') {
+							const selected = control.value.slice(start, end);
+							if (selected && navigator.clipboard?.writeText) {
+								await navigator.clipboard.writeText(selected);
+							}
+						} else if (action === 'cut') {
+							const selected = control.value.slice(start, end);
+							if (selected && navigator.clipboard?.writeText) {
+								await navigator.clipboard.writeText(selected);
+							}
+							if (!control.readOnly && !control.disabled && start !== end) {
+								control.setRangeText('', start, end, 'start');
+								control.dispatchEvent(new Event('input', { bubbles: true }));
+							}
+						} else if (action === 'paste') {
+							if (!control.readOnly && !control.disabled && navigator.clipboard?.readText) {
+								const text = await navigator.clipboard.readText();
+								control.setRangeText(text, start, end, 'end');
+								control.dispatchEvent(new Event('input', { bubbles: true }));
+							}
+						}
+						control.focus();
+						return;
+					}
+					const targetDoc =
+						innerDoc && (innerDoc.getSelection()?.toString() || (innerDoc.activeElement as HTMLElement | null)?.isContentEditable)
+							? innerDoc
+							: document;
+					const sel = targetDoc.getSelection();
+					if (action === 'copy') {
+						const text = sel?.toString() ?? '';
+						if (text && navigator.clipboard?.writeText) {
+							await navigator.clipboard.writeText(text);
+						}
+					} else if (action === 'cut') {
+						const text = sel?.toString() ?? '';
+						if (text && navigator.clipboard?.writeText) {
+							await navigator.clipboard.writeText(text);
+						}
+						const activeEl = targetDoc.activeElement as HTMLElement | null;
+						if (activeEl?.isContentEditable && sel && sel.rangeCount > 0) {
+							sel.deleteFromDocument();
+						}
+					} else if (action === 'paste') {
+						const activeEl = targetDoc.activeElement as HTMLElement | null;
+						if (activeEl?.isContentEditable && sel && sel.rangeCount > 0 && navigator.clipboard?.readText) {
+							const text = await navigator.clipboard.readText();
+							const range = sel.getRangeAt(0);
+							range.deleteContents();
+							const node = targetDoc.createTextNode(text);
+							range.insertNode(node);
+							range.setStartAfter(node);
+							range.collapse(true);
+							sel.removeAllRanges();
+							sel.addRange(range);
+						}
+					}
+				} catch (error) {
+					console.warn(`Clipboard ${action} failed:`, error);
+				}
+			};
 			const MAX_CLOSED_TABS = 25;
 			const closedTabs: Array<{url: string | null; title: string; icon: string}> = [];
 			let menubarPinned = false;
@@ -1925,6 +2070,48 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					// Invalid links retain the proxied page's default behavior.
 				}
 			};
+			const onFrameDownloadClick = (event: MouseEvent): void => {
+				if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+				const doc = event.currentTarget;
+				const tab = tabs.find((item) => item.innerDocument === doc);
+				const target = event.target as Element | null;
+				if (!tab || tab.closed || !target || typeof target.closest !== 'function') return;
+				const anchor = target.closest('a[download][href]');
+				if (!anchor) return;
+				const raw = anchor.getAttribute('href');
+				if (!raw || raw.startsWith('#')) return;
+				try {
+					const base = tab.frame?.url || tab.url || tab.iframe.contentDocument?.baseURI || location.href;
+					const dest = new URL(raw, base);
+					if (!['http:', 'https:', 'blob:', 'data:'].includes(dest.protocol)) return;
+					const attrName = anchor.getAttribute('download')?.trim() || '';
+					const pathName = dest.pathname.split('/').filter(Boolean).pop() || 'download';
+					const fileName = (attrName || pathName).replace(/[\\/:*?"<>|]+/g, '-') || 'download';
+					if (dest.protocol === 'http:' || dest.protocol === 'https:') {
+						event.preventDefault();
+						event.stopPropagation();
+						void (async () => {
+							try {
+								const res = await stompFetch(dest.href);
+								if (res.ok) {
+									const blob = await res.blob();
+									const entry = recordDownload(fileName, dest.href, blob.size, blob);
+									triggerBlobOrUrlDownload(entry);
+									return;
+								}
+							} catch {
+								// Fall through to URL entry when fetch is blocked.
+							}
+							const entry = recordDownload(fileName, dest.href, 0);
+							triggerBlobOrUrlDownload(entry);
+						})();
+					} else {
+						recordDownload(fileName, dest.href, 0);
+					}
+				} catch {
+					// Ignore invalid download URLs.
+				}
+			};
 			const onFrameMiddleDown = (event: MouseEvent): void => {
 				const target = event.target as Element | null;
 				if(event.button === 1 && target && typeof target.closest === 'function' && target.closest('a[href], area[href]')){
@@ -1935,8 +2122,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				if (tab.innerDocument) {
 					try {
 						tab.innerDocument.removeEventListener('keydown', onShortcut, true);
+						tab.innerDocument.removeEventListener('focusin', onWindowFocusIn, true);
 						tab.innerDocument.removeEventListener('pointerdown', onFramePointer, true);
 						tab.innerDocument.removeEventListener('click', onFrameLinkGesture, true);
+						tab.innerDocument.removeEventListener('click', onFrameDownloadClick, true);
 						tab.innerDocument.removeEventListener('auxclick', onFrameLinkGesture, true);
 						tab.innerDocument.removeEventListener('mousedown', onFrameMiddleDown, true);
 					} catch {
@@ -1953,8 +2142,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					// Ignore restricted view.
 				}
 				doc.addEventListener('keydown', onShortcut, true);
+				doc.addEventListener('focusin', onWindowFocusIn, true);
 				doc.addEventListener('pointerdown', onFramePointer, true);
 				doc.addEventListener('click', onFrameLinkGesture, true);
+				doc.addEventListener('click', onFrameDownloadClick, true);
 				doc.addEventListener('auxclick', onFrameLinkGesture, true);
 				doc.addEventListener('mousedown', onFrameMiddleDown, true);
 			};
@@ -2871,8 +3062,44 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						body.append(empty);
 					} else {
 						for (const dl of downloadsList) {
-							addActionItem(dl.name, () => window.open(dl.url, '_blank', 'noopener,noreferrer'));
+							const row = document.createElement('div');
+							row.className = 'vibe-browser-popover-item';
+							row.style.display = 'flex';
+							row.style.alignItems = 'center';
+							row.style.justifyContent = 'space-between';
+							row.style.gap = '8px';
+							const meta = document.createElement('div');
+							meta.style.minWidth = '0';
+							meta.style.flex = '1 1 auto';
+							const titleEl = document.createElement('div');
+							titleEl.textContent = dl.name;
+							titleEl.style.overflow = 'hidden';
+							titleEl.style.textOverflow = 'ellipsis';
+							titleEl.style.whiteSpace = 'nowrap';
+							const subEl = document.createElement('div');
+							subEl.style.fontSize = '11px';
+							subEl.style.opacity = '0.72';
+							subEl.textContent = `${formatDownloadSize(dl.size)} - ${new Date(dl.time).toLocaleTimeString()}`;
+							meta.append(titleEl, subEl);
+							const redlBtn = document.createElement('button');
+							redlBtn.type = 'button';
+							redlBtn.textContent = 'Re-download';
+							redlBtn.style.flex = '0 0 auto';
+							redlBtn.addEventListener('click', (ev) => {
+								ev.stopPropagation();
+								triggerBlobOrUrlDownload(dl);
+							});
+							row.append(meta, redlBtn);
+							body.append(row);
 						}
+						const sep = document.createElement('div');
+						sep.className = 'vibe-browser-popover-sep';
+						body.append(sep);
+						addActionItem('Clear Downloads', () => {
+							clearDownloadsList();
+							dismissToolbarPopover();
+							openToolbarPopover('downloads', downloadsBtn);
+						});
 					}
 				} else if (kind === 'history') {
 					header.textContent = 'Recent History';
@@ -3035,12 +3262,9 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}
 				const safeName = rawName.replace(/[\\/:*?"<>|]+/g, '-').replace(/^\.+/, '') || 'page';
 				const fileName = /\.(html?|xhtml)$/i.test(safeName) ? safeName : `${safeName}.html`;
-				const blobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
-				const link = document.createElement('a');
-				link.href = blobUrl;
-				link.download = fileName;
-				link.click();
-				window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+				const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+				const entry = recordDownload(fileName, current, blob.size, blob);
+				triggerBlobOrUrlDownload(entry);
 			};
 
 			const openMenubarDropdown = (menuId: string) => {
@@ -3108,9 +3332,9 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					addItem('Undo', () => { try { document.execCommand('undo'); } catch { /* noop */ } }, 'Ctrl+Z');
 					addItem('Redo', () => { try { document.execCommand('redo'); } catch { /* noop */ } }, 'Ctrl+Y');
 					addSep();
-					addItem('Cut', () => { try { document.execCommand('cut'); } catch { /* noop */ } }, 'Ctrl+X');
-					addItem('Copy', () => { try { document.execCommand('copy'); } catch { /* noop */ } }, 'Ctrl+C');
-					addItem('Paste', () => { try { document.execCommand('paste'); } catch { /* noop */ } }, 'Ctrl+V');
+					addItem('Cut', () => { void performClipboardAction('cut'); }, 'Ctrl+X');
+					addItem('Copy', () => { void performClipboardAction('copy'); }, 'Ctrl+C');
+					addItem('Paste', () => { void performClipboardAction('paste'); }, 'Ctrl+V');
 					addItem('Select All', () => { try { document.execCommand('selectAll'); } catch { /* noop */ } }, 'Ctrl+A');
 					addSep();
 					addItem('Find', () => openFindBar(), 'Ctrl+F');
@@ -3250,9 +3474,9 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}),
 			);
 
-			panelCut.addEventListener('click', () => { updateMenu(false); try { document.execCommand('cut'); } catch { /* noop */ } });
-			panelCopy.addEventListener('click', () => { updateMenu(false); try { document.execCommand('copy'); } catch { /* noop */ } });
-			panelPaste.addEventListener('click', () => { updateMenu(false); try { document.execCommand('paste'); } catch { /* noop */ } });
+			panelCut.addEventListener('click', () => { updateMenu(false); void performClipboardAction('cut'); });
+			panelCopy.addEventListener('click', () => { updateMenu(false); void performClipboardAction('copy'); });
+			panelPaste.addEventListener('click', () => { updateMenu(false); void performClipboardAction('paste'); });
 			panelZoomOut.addEventListener('click', () => adjustZoom(-0.1));
 			panelZoomReset.addEventListener('click', () => adjustZoom('reset'));
 			panelZoomIn.addEventListener('click', () => adjustZoom(0.1));
@@ -3813,6 +4037,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				chromeTabs.dispose();
 				browserWindows.delete(registration);
 				document.removeEventListener('keydown', onShortcut, true);
+				document.removeEventListener('focusin', onWindowFocusIn, true);
+				clearDownloadsList();
 				document.removeEventListener('keyup', onKeyUp, true);
 				document.removeEventListener('pointerdown', outside, true);
 				document.removeEventListener('mousedown', outside, true);
@@ -3831,8 +4057,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					if (tab.innerDocument) {
 						try {
 							tab.innerDocument.removeEventListener('keydown', onShortcut, true);
+							tab.innerDocument.removeEventListener('focusin', onWindowFocusIn, true);
 							tab.innerDocument.removeEventListener('pointerdown', onFramePointer, true);
 							tab.innerDocument.removeEventListener('click', onFrameLinkGesture, true);
+							tab.innerDocument.removeEventListener('click', onFrameDownloadClick, true);
 							tab.innerDocument.removeEventListener('auxclick', onFrameLinkGesture, true);
 							tab.innerDocument.removeEventListener('mousedown', onFrameMiddleDown, true);
 						} catch { /* frame already gone */ }

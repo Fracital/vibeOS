@@ -303,6 +303,24 @@ export function computeGuestCanvasFit(
 	const objectFit: 'contain' | 'fill' = crt.aspectCorrected ? 'fill' : 'contain';
 
 	if (mode === 'fit') {
+		// Snap to exact 1:1 pixels when the viewport differs only by 8x2 dynamic resize alignment slack
+		// so HD guests never stretch by 1-7 pixels and blur.
+		if (
+			crt.width <= vpW &&
+			crt.height <= vpH &&
+			vpW - crt.width < 16 &&
+			vpH - crt.height < 8
+		) {
+			return {
+				cssWidth: crt.width,
+				cssHeight: crt.height,
+				scale: 1,
+				objectFit,
+				allowScroll: false,
+				crtWidth: crt.width,
+				crtHeight: crt.height,
+			};
+		}
 		const scale = Math.min(vpW / crt.width, vpH / crt.height);
 		const cssWidth = Math.max(1, Math.min(vpW, Math.round(crt.width * scale)));
 		const cssHeight = Math.max(1, Math.min(vpH, Math.round(crt.height * scale)));

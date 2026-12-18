@@ -922,6 +922,7 @@ class VibeDosHostApp {
 	private cpuSystemMicros = 0;
 
 	private bootTelemetryEnabled = false;
+	private audioMuted = true;
 	// the page's boot splash over the VM, forwarded to the worker (see 'set-splash-hold')
 	private splashHoldKind: WindowsBootSplashKind | null = null;
 	private bootStage: VibeDosBootStage = 'bios';
@@ -1472,6 +1473,12 @@ class VibeDosHostApp {
 					{ type: 'mic-pcm', samples: msg.samples, sampleRate: msg.sampleRate },
 					[msg.samples.buffer]
 				);
+				return;
+			}
+
+			case 'audio-muted': {
+				this.audioMuted = Boolean(msg.muted);
+				if (this.worker) this.postToWorker({ type: 'audio-muted', muted: this.audioMuted });
 				return;
 			}
 
@@ -2094,6 +2101,7 @@ class VibeDosHostApp {
 			const transfer: Transferable[] = msg.stateBytes ? [msg.stateBytes] : [];
 			if (msg.vmAotBytes) transfer.push(msg.vmAotBytes);
 			worker.postMessage(bootMsg, transfer);
+			this.postToWorker({ type: 'audio-muted', muted: this.audioMuted });
 			this.syncHostCursorState();
 			this.startLoop();
 		} catch (error) {
@@ -2370,6 +2378,16 @@ class VibeDosHostApp {
 
 			case 'mic-demand': {
 				this.postToParent({ type: 'mic-demand', active: msg.active });
+				return;
+			}
+
+			case 'audio-pcm': {
+				if (!this.audioMuted && msg.pcm instanceof ArrayBuffer && msg.pcm.byteLength > 0) {
+					this.postToParent(
+						{ type: 'audio-pcm', pcm: msg.pcm, sampleRate: msg.sampleRate },
+						[msg.pcm]
+					);
+				}
 				return;
 			}
 

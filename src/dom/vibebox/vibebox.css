@@ -1507,8 +1507,8 @@
    native Windows text, rounded corners, icons, and context menus stay smooth on HiDPI. */
 .vibebox-screen canvas[data-shader-mode='nearest']:not(.vbc-native-win-canvas):not(.vbc-shell-overlay-canvas):not(.vbc-shell-popup-canvas),
 .vibebox-canvas[data-shader-mode='nearest'] {
-	image-rendering: pixelated;
 	image-rendering: crisp-edges;
+	image-rendering: pixelated;
 }
 
 .vbc-native-win-canvas,

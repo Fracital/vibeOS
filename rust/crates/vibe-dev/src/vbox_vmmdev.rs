@@ -22,13 +22,17 @@ pub const VMMDEV_REQUEST_HEADER_VERSION: u32 = 0x0001_0001;
 
 pub const REQ_GET_MOUSE_STATUS: u32 = 1;
 pub const REQ_SET_MOUSE_STATUS: u32 = 2;
+pub const REQ_SET_POINTER_SHAPE: u32 = 3;
 pub const REQ_GET_HOST_TIME: u32 = 10;
 pub const REQ_ACKNOWLEDGE_EVENTS: u32 = 41;
 pub const REQ_CTL_GUEST_FILTER_MASK: u32 = 42;
 pub const REQ_REPORT_GUEST_INFO: u32 = 50;
 pub const REQ_GET_DISPLAY_CHANGE_REQUEST: u32 = 51;
+pub const REQ_VIDEO_MODE_SUPPORTED: u32 = 52;
 pub const REQ_GET_DISPLAY_CHANGE_REQUEST2: u32 = 54;
 pub const REQ_REPORT_GUEST_INFO2: u32 = 58;
+
+const MAX_POINTER_SHAPE_BYTES: usize = 64 * 1024;
 
 pub const EVENT_MOUSE_CAPABILITIES_CHANGED: u32 = 1 << 0;
 pub const EVENT_HGCM: u32 = 1 << 1;
@@ -61,6 +65,12 @@ pub struct VBoxVmmDev {
 	pub mouse_features: u32,
 	pub mouse_x: u16,
 	pub mouse_y: u16,
+	pub pointer_flags: u32,
+	pub pointer_hot_x: u32,
+	pub pointer_hot_y: u32,
+	pub pointer_width: u32,
+	pub pointer_height: u32,
+	pub pointer_shape: Vec<u8>,
 
 	pub guest_interface_version: u32,
 	pub guest_os_type: u32,
@@ -93,6 +103,12 @@ impl VBoxVmmDev {
 			mouse_features: 0,
 			mouse_x: 0,
 			mouse_y: 0,
+			pointer_flags: 0,
+			pointer_hot_x: 0,
+			pointer_hot_y: 0,
+			pointer_width: 0,
+			pointer_height: 0,
+			pointer_shape: Vec::new(),
 			guest_interface_version: 0,
 			guest_os_type: 0,
 			additions_major: 0,
@@ -125,6 +141,12 @@ impl VBoxVmmDev {
 		self.host_events = 0;
 		self.guest_filter_mask = 0;
 		self.mouse_features = 0;
+		self.pointer_flags = 0;
+		self.pointer_hot_x = 0;
+		self.pointer_hot_y = 0;
+		self.pointer_width = 0;
+		self.pointer_height = 0;
+		self.pointer_shape.clear();
 		self.guest_interface_version = 0;
 		self.guest_os_type = 0;
 		self.additions_major = 0;
@@ -213,6 +235,28 @@ impl VBoxVmmDev {
 					self.mouse_features = ctx.mem.r32(req_phys.wrapping_add(24));
 				}
 			}
+			REQ_SET_POINTER_SHAPE => {
+				if size < 44 {
+					rc = VERR_INVALID_PARAMETER;
+				} else {
+					let flags = ctx.mem.r32(req_phys.wrapping_add(24));
+					let hot_x = ctx.mem.r32(req_phys.wrapping_add(28));
+					let hot_y = ctx.mem.r32(req_phys.wrapping_add(32));
+					let width = ctx.mem.r32(req_phys.wrapping_add(36));
+					let height = ctx.mem.r32(req_phys.wrapping_add(40));
+					let payload_len = (size as usize).saturating_sub(44).min(MAX_POINTER_SHAPE_BYTES);
+					self.pointer_flags = flags;
+					self.pointer_hot_x = hot_x;
+					self.pointer_hot_y = hot_y;
+					self.pointer_width = width;
+					self.pointer_height = height;
+					self.pointer_shape.resize(payload_len, 0);
+					let data_phys = req_phys.wrapping_add(44);
+					for (i, b) in self.pointer_shape.iter_mut().enumerate() {
+						*b = ctx.mem.r8(data_phys.wrapping_add(i as u32));
+					}
+				}
+			}
 			REQ_GET_HOST_TIME => {
 				if size < 32 {
 					rc = VERR_INVALID_PARAMETER;
@@ -272,6 +316,21 @@ impl VBoxVmmDev {
 					}
 				}
 			}
+			REQ_VIDEO_MODE_SUPPORTED => {
+				if size < 40 {
+					rc = VERR_INVALID_PARAMETER;
+				} else {
+					let width = ctx.mem.r32(req_phys.wrapping_add(24));
+					let height = ctx.mem.r32(req_phys.wrapping_add(28));
+					let bpp = ctx.mem.r32(req_phys.wrapping_add(32));
+					let supported = width >= 1
+						&& width <= crate::svga::DISPI_MAX_XRES
+						&& height >= 1
+						&& height <= crate::svga::DISPI_MAX_YRES
+						&& matches!(bpp, 0 | 8 | 15 | 16 | 24 | 32);
+					ctx.mem.w32(req_phys.wrapping_add(36), u32::from(supported));
+				}
+			}
 			REQ_GET_DISPLAY_CHANGE_REQUEST2 => {
 				if size < 44 {
 					rc = VERR_INVALID_PARAMETER;
@@ -302,6 +361,11 @@ impl VBoxVmmDev {
 			"mouseFeatures": self.mouse_features,
 			"mouseX": self.mouse_x,
 			"mouseY": self.mouse_y,
+			"pointerFlags": self.pointer_flags,
+			"pointerHotX": self.pointer_hot_x,
+			"pointerHotY": self.pointer_hot_y,
+			"pointerWidth": self.pointer_width,
+			"pointerHeight": self.pointer_height,
 			"guestInterfaceVersion": self.guest_interface_version,
 			"guestOsType": self.guest_os_type,
 			"additionsMajor": self.additions_major,
@@ -326,6 +390,12 @@ impl VBoxVmmDev {
 		self.mouse_features = num(v, "mouseFeatures") as u32;
 		self.mouse_x = num(v, "mouseX") as u16;
 		self.mouse_y = num(v, "mouseY") as u16;
+		self.pointer_flags = num(v, "pointerFlags") as u32;
+		self.pointer_hot_x = num(v, "pointerHotX") as u32;
+		self.pointer_hot_y = num(v, "pointerHotY") as u32;
+		self.pointer_width = num(v, "pointerWidth") as u32;
+		self.pointer_height = num(v, "pointerHeight") as u32;
+		self.pointer_shape.clear();
 		self.guest_interface_version = num(v, "guestInterfaceVersion") as u32;
 		self.guest_os_type = num(v, "guestOsType") as u32;
 		self.additions_major = num(v, "additionsMajor") as u16;
@@ -462,5 +532,57 @@ mod tests {
 		assert_eq!(dev2.display_height, 1080);
 		assert_eq!(dev2.mouse_x, 12345);
 		assert_eq!(dev2.mouse_y, 54321);
+	}
+
+	#[test]
+	fn video_mode_supported_and_set_pointer_shape_work() {
+		let mut dev = VBoxVmmDev::default();
+		let mut ram = vec![0u8; 0x10000];
+		let mut irq = IrqSink::default();
+
+		// Valid video mode: 1280x720x32 -> supported = 1
+		let vreq = 0x3000u32;
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			ctx.mem.w32(vreq, 40);
+			ctx.mem.w32(vreq + 4, VMMDEV_REQUEST_HEADER_VERSION);
+			ctx.mem.w32(vreq + 8, REQ_VIDEO_MODE_SUPPORTED);
+			ctx.mem.w32(vreq + 24, 1280);
+			ctx.mem.w32(vreq + 28, 720);
+			ctx.mem.w32(vreq + 32, 32);
+			ctx.mem.w32(vreq + 36, 0xFFFF);
+			dev.port_out(&mut ctx, DEFAULT_IO_BASE, 4, vreq);
+			assert_eq!(ctx.mem.r32(vreq + 12) as i32, VINF_SUCCESS);
+			assert_eq!(ctx.mem.r32(vreq + 36), 1);
+
+			// Unsupported video mode: 9999x720x32 -> supported = 0
+			ctx.mem.w32(vreq + 24, 9999);
+			dev.port_out(&mut ctx, DEFAULT_IO_BASE, 4, vreq);
+			assert_eq!(ctx.mem.r32(vreq + 12) as i32, VINF_SUCCESS);
+			assert_eq!(ctx.mem.r32(vreq + 36), 0);
+		}
+
+		// SetPointerShape with 4 bytes of shape data
+		let preq = 0x4000u32;
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			ctx.mem.w32(preq, 48);
+			ctx.mem.w32(preq + 4, VMMDEV_REQUEST_HEADER_VERSION);
+			ctx.mem.w32(preq + 8, REQ_SET_POINTER_SHAPE);
+			ctx.mem.w32(preq + 24, 0x05); // flags
+			ctx.mem.w32(preq + 28, 2); // hot_x
+			ctx.mem.w32(preq + 32, 3); // hot_y
+			ctx.mem.w32(preq + 36, 16); // width
+			ctx.mem.w32(preq + 40, 16); // height
+			ctx.mem.w32(preq + 44, 0xDDCC_BBAA);
+			dev.port_out(&mut ctx, DEFAULT_IO_BASE, 4, preq);
+			assert_eq!(ctx.mem.r32(preq + 12) as i32, VINF_SUCCESS);
+		}
+		assert_eq!(dev.pointer_flags, 0x05);
+		assert_eq!(dev.pointer_hot_x, 2);
+		assert_eq!(dev.pointer_hot_y, 3);
+		assert_eq!(dev.pointer_width, 16);
+		assert_eq!(dev.pointer_height, 16);
+		assert_eq!(dev.pointer_shape, vec![0xAA, 0xBB, 0xCC, 0xDD]);
 	}
 }

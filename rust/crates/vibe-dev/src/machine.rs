@@ -21,7 +21,8 @@ use serde_json::Value;
 use vibe_cpu::system::{SysSeg, ATTR_DB, ATTR_G, ATTR_L};
 use vibe_cpu::{Bus, Cpu, Mode, Segment};
 
-use crate::acpi::{AcpiPm, AcpiPmEvent};
+use crate::acpi::{AcpiPm, AcpiPmEvent, build_acpi_tables, AcpiTableOptions};
+use crate::ahci::AhciController;
 use crate::apic::{
 	IoApic, IoApicDelivery, Ipi, LocalApic, APIC_DELIVERY_FIXED, APIC_DELIVERY_INIT,
 	APIC_DELIVERY_LOWEST, APIC_DELIVERY_NMI, APIC_DELIVERY_SIPI, APIC_SHORTHAND_ALL_EXCL,
@@ -33,6 +34,7 @@ use crate::bios::Bios;
 use crate::device::{DevCtx, Device, HighRamGuard, IrqEvent, IrqSink, PhysMem};
 use crate::disk::Disk;
 use crate::dma::DualDma;
+use crate::e1000::E1000Nic;
 use crate::guest_windows::Root;
 use crate::hpet::{Hpet, HPET_BASE, HPET_SIZE};
 use crate::hyperv::{
@@ -42,6 +44,7 @@ use crate::hyperv::{
 use crate::ide::{DriveOptions, IdeController};
 use crate::memory::Chipset;
 use crate::mouse::{ModernCursorShape, MouseEngine, MouseTargets, MouseTransport};
+use crate::ne2000::Ne2000;
 use crate::pci::PciBus;
 use crate::ram::{Ram, RamBacking};
 use crate::serial_mouse::{InPortMouse, SerialMouse};
@@ -120,6 +123,14 @@ pub struct Hw {
 	pub usb_tablet: UsbTablet,
 	/// VirtualBox VMMDev PCI device (BAR0 0xC300, BAR1 0xFEBE0000, IRQ 9).
 	pub vmm_dev: VBoxVmmDev,
+	/// Realtek RTL8029AS / NE2000 Ethernet NIC (PCI BAR0 0xC100, legacy ISA 0x300, IRQ 11).
+	pub ne2000: Ne2000,
+	/// Intel 82540EM Gigabit Ethernet NIC (PCI 00:03.0, BAR0 0xFEBA0000, BAR1 0xC400, IRQ 11).
+	pub e1000: E1000Nic,
+	/// Intel ICH9 AHCI 1.2 SATA controller (PCI 00:04.0, BAR5 0xFEBF0000, IRQ 11).
+	pub ahci: AhciController,
+	/// Cached guest TSC synced from the active CPU for Hyper-V MSRs and TSC-deadline timers.
+	pub current_tsc: u64,
 	/// Dual Intel 8237A ISA DMA controller (ports 0x00-0x0F, 0x81-0x8F, 0xC0-0xDF).
 	pub dma: DualDma,
 	/// Sound Blaster 16 (0x220), OPL3 (0x388), MPU-401 (0x330), PC speaker and gameport (0x201).
@@ -252,6 +263,14 @@ impl Hw {
 		}
 	}
 
+	#[inline]
+	fn svga_lfb_end(&self) -> u64 {
+		let lfb = self.svga.lfb_base as u64;
+		// Clamp strictly below IOAPIC/LAPIC/HPET/BIOS MMIO (0xFEC0_0000) so sparse VRAM
+		// larger than 256 MiB never shadows platform interrupt or firmware regions.
+		lfb.saturating_add(self.svga.vram_size()).min(IO_APIC_BASE)
+	}
+
 	fn read_byte(&mut self, a: u64) -> u8 {
 		if (0xA0000..0xC0000).contains(&a) {
 			if a < 0xB0000 && self.svga.banked_enabled() {
@@ -274,13 +293,13 @@ impl Hw {
 		if let Some((dev, off)) = self.mmio_dev(a) {
 			return self.mmio_dev_read(dev, off, 1) as u8;
 		}
-		let lfb = self.svga.lfb_base as u64;
-		if a >= lfb && a < lfb + self.svga.vram.len() as u64 {
-			return self.svga.vram[(a - lfb) as usize];
-		}
 		let mm = self.svga.mmio_base as u64;
 		if a >= mm && a < mm + crate::svga::MMIO_SIZE as u64 {
 			return self.svga.mmio_read((a - mm) as u32, 1) as u8;
+		}
+		let lfb = self.svga.lfb_base as u64;
+		if a >= lfb && a < self.svga_lfb_end() {
+			return self.svga.lfb_read_byte(a - lfb);
 		}
 		0xFF
 	}
@@ -314,14 +333,14 @@ impl Hw {
 			self.mmio_dev_write(dev, off, 1, v as u32);
 			return;
 		}
-		let lfb = self.svga.lfb_base as u64;
-		if a >= lfb && a < lfb + self.svga.vram.len() as u64 {
-			self.svga.lfb_write((a - lfb) as u32, &[v]);
-			return;
-		}
 		let mm = self.svga.mmio_base as u64;
 		if a >= mm && a < mm + crate::svga::MMIO_SIZE as u64 {
 			self.svga.mmio_write((a - mm) as u32, 1, v as u32);
+			return;
+		}
+		let lfb = self.svga.lfb_base as u64;
+		if a >= lfb && a < self.svga_lfb_end() {
+			self.svga.lfb_write((a - lfb) as u32, &[v]);
 		}
 	}
 
@@ -488,6 +507,27 @@ impl Hw {
 		(base..base.saturating_add(crate::vbox_vmmdev::IO_SIZE)).contains(&port)
 	}
 
+	fn slot3_is_e1000(&self) -> bool {
+		self.pci
+			.device(3, 0)
+			.map(|d| d.vendor_device() == (crate::e1000::VENDOR_ID, crate::e1000::DEVICE_ID))
+			.unwrap_or(false)
+	}
+
+	fn e1000_port(&self, port: u16) -> bool {
+		let base = self.e1000.io_base;
+		base != 0 && self.slot3_is_e1000() && (base..base.saturating_add(crate::e1000::IO_SIZE)).contains(&port)
+	}
+
+	fn ne2000_port(&self, port: u16) -> bool {
+		let pci_base = self.ne2000.pci_io_base();
+		if !self.slot3_is_e1000() && pci_base != 0 && (pci_base..pci_base.saturating_add(crate::ne2000::IO_SIZE)).contains(&port) {
+			return true;
+		}
+		let isa_base = self.ne2000.isa_io_base();
+		isa_base != 0 && !self.slot3_is_e1000() && (isa_base..isa_base.saturating_add(crate::ne2000::IO_SIZE)).contains(&port)
+	}
+
 	fn vmware_backdoor_impl(&mut self, regs: &mut [u32; 6]) -> bool {
 		let mut vr = VmportRegs {
 			eax: regs[0],
@@ -554,6 +594,16 @@ impl Hw {
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.vmm_dev.port_in(&mut ctx, port, size)
+		} else if self.e1000_port(port) {
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.e1000.port_in(&mut ctx, port, size)
+		} else if self.ne2000_port(port) {
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.ne2000.port_in(&mut ctx, port, size)
 		} else if DualDma::owns_port(port) {
 			let (flat, high) = self.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);
@@ -601,6 +651,16 @@ impl Hw {
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.vmm_dev.port_out(&mut ctx, port, size, v)
+		} else if self.e1000_port(port) {
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.e1000.port_out(&mut ctx, port, size, v)
+		} else if self.ne2000_port(port) {
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.ne2000.port_out(&mut ctx, port, size, v)
 		} else if DualDma::owns_port(port) {
 			let (flat, high) = self.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);
@@ -642,6 +702,16 @@ impl Hw {
 			&self.lapic
 		} else {
 			&self.ap_lapics[self.active_cpu - 1]
+		}
+	}
+
+	#[inline]
+	pub fn active_lapic_mut(&mut self) -> &mut LocalApic {
+		if self.active_cpu == 0 {
+			&mut self.lapic
+		} else {
+			self.ap_lapic_dirty = true;
+			&mut self.ap_lapics[self.active_cpu - 1]
 		}
 	}
 
@@ -974,6 +1044,9 @@ impl Hw {
 		if self.lapic.timer_current_count != 0 {
 			self.lapic.tick_cycles(apic_cycles);
 		}
+		if self.lapic.check_tsc_deadline(self.current_tsc) {
+			self.wake = true;
+		}
 		for (i, ap_lapic) in self.ap_lapics.iter_mut().enumerate() {
 			if ap_lapic.timer_current_count != 0 {
 				ap_lapic.tick_cycles(apic_cycles);
@@ -981,6 +1054,10 @@ impl Hw {
 					self.ap_pending[i].wake = true;
 					self.has_ap_pending = true;
 				}
+			}
+			if ap_lapic.check_tsc_deadline(self.current_tsc) {
+				self.ap_pending[i].wake = true;
+				self.has_ap_pending = true;
 			}
 		}
 		if self.inport_mouse.is_listening() {
@@ -1126,6 +1203,22 @@ impl Hw {
 		if a >= vmm_base && a < vmm_base + crate::vbox_vmmdev::MMIO_SIZE as u64 {
 			return Some((3, (a - vmm_base) as u32));
 		}
+		let e1000_base = self.e1000.mmio_base as u64;
+		if e1000_base >= 0x10_0000
+			&& self.slot3_is_e1000()
+			&& a >= e1000_base
+			&& a < e1000_base + crate::e1000::MMIO_SIZE as u64
+		{
+			return Some((4, (a - e1000_base) as u32));
+		}
+		let ahci_base = self.ahci.mmio_base as u64;
+		if ahci_base >= 0x10_0000
+			&& self.pci.device(4, 0).is_some()
+			&& a >= ahci_base
+			&& a < ahci_base + crate::ahci::MMIO_SIZE as u64
+		{
+			return Some((5, (a - ahci_base) as u32));
+		}
 		None
 	}
 
@@ -1134,11 +1227,23 @@ impl Hw {
 			0 => self.active_lapic().read_sized(off, size),
 			1 => self.ioapic.read_sized(off, size),
 			2 => self.hpet.read_sized(&mut self.irq, off, size),
-			_ => {
+			3 => {
 				let (flat, high) = self.ram.split_flat_and_high_mut();
 				let _guard = HighRamGuard::enter(high);
 				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 				self.vmm_dev.read(&mut ctx, 0, off as u64, size).unwrap_or(0)
+			}
+			4 => {
+				let (flat, high) = self.ram.split_flat_and_high_mut();
+				let _guard = HighRamGuard::enter(high);
+				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				self.e1000.read(&mut ctx, 0, off as u64, size).unwrap_or(0)
+			}
+			_ => {
+				let (flat, high) = self.ram.split_flat_and_high_mut();
+				let _guard = HighRamGuard::enter(high);
+				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				self.ahci.read(&mut ctx, 0, off as u64, size).unwrap_or(0)
 			}
 		};
 		self.service();
@@ -1150,24 +1255,38 @@ impl Hw {
 			0 => self.active_lapic_write_sized(off, size, v),
 			1 => self.ioapic.write_sized(off, size, v),
 			2 => self.hpet.write_sized(&mut self.irq, off, size, v),
-			_ => {
+			3 => {
 				let (flat, high) = self.ram.split_flat_and_high_mut();
 				let _guard = HighRamGuard::enter(high);
 				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 				self.vmm_dev.write(&mut ctx, 0, off as u64, size, v);
 			}
+			4 => {
+				let (flat, high) = self.ram.split_flat_and_high_mut();
+				let _guard = HighRamGuard::enter(high);
+				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				self.e1000.write(&mut ctx, 0, off as u64, size, v);
+			}
+			_ => {
+				let (flat, high) = self.ram.split_flat_and_high_mut();
+				let _guard = HighRamGuard::enter(high);
+				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+				self.ahci.write(&mut ctx, 0, off as u64, size, v);
+			}
 		}
 		self.service();
 	}
 
-	/// A whole access of 1, 2, 4 or 8 bytes starting inside an APIC, HPET or VMMDev region.
+	/// A whole access of 1, 2, 4 or 8 bytes starting inside an APIC, HPET, VMMDev, E1000 or AHCI region.
 	fn mmio_dev_access(&mut self, a: u64, len: usize) -> Option<(u8, u32)> {
 		let (dev, off) = self.mmio_dev(a)?;
 		let end = match dev {
 			0 => LOCAL_APIC_BASE + LOCAL_APIC_SIZE,
 			1 => IO_APIC_BASE + IO_APIC_SIZE,
 			2 => HPET_BASE + HPET_SIZE,
-			_ => self.vmm_dev.mmio_base as u64 + crate::vbox_vmmdev::MMIO_SIZE as u64,
+			3 => self.vmm_dev.mmio_base as u64 + crate::vbox_vmmdev::MMIO_SIZE as u64,
+			4 => self.e1000.mmio_base as u64 + crate::e1000::MMIO_SIZE as u64,
+			_ => self.ahci.mmio_base as u64 + crate::ahci::MMIO_SIZE as u64,
 		};
 		if !matches!(len, 1 | 2 | 4 | 8) || a + len as u64 > end {
 			return None;
@@ -1217,6 +1336,18 @@ impl Hw {
 				} else if off == 0x18 {
 					self.svga.relocate_mmio(base);
 				}
+			} else if (slot, func) == (3, 0) {
+				if self.slot3_is_e1000() {
+					if off == 0x10 {
+						self.e1000.relocate_mmio(base);
+					} else if off == 0x14 {
+						self.e1000.relocate_io(base as u16);
+					}
+				} else if off == 0x10 {
+					self.ne2000.relocate_pci_base(base as u16);
+				}
+			} else if (slot, func) == (4, 0) && off == 0x24 {
+				self.ahci.relocate_mmio(base);
 			} else if (slot, func) == (5, 0) {
 				if off == 0x10 {
 					self.vmm_dev.relocate_io_base(base as u16);
@@ -1244,11 +1375,6 @@ impl Bus for Hw {
 			self.vga.read_mem_slice(&self.ram, a as u32, buf);
 			return true;
 		}
-		let lfb = self.svga.lfb_base as u64;
-		if a >= lfb && a + buf.len() as u64 <= lfb + self.svga.vram.len() as u64 {
-			self.svga.lfb_read((a - lfb) as u32, buf);
-			return true;
-		}
 		if let Some((dev, off)) = self.mmio_dev_access(a, buf.len()) {
 			if buf.len() == 8 {
 				let lo = self.mmio_dev_read(dev, off, 4);
@@ -1258,6 +1384,11 @@ impl Bus for Hw {
 				let v = self.mmio_dev_read(dev, off, buf.len() as u8);
 				buf.copy_from_slice(&v.to_le_bytes()[..buf.len()]);
 			}
+			return true;
+		}
+		let lfb = self.svga.lfb_base as u64;
+		if a >= lfb && a + buf.len() as u64 <= self.svga_lfb_end() {
+			self.svga.lfb_read((a - lfb) as u32, buf);
 			return true;
 		}
 		for (i, b) in buf.iter_mut().enumerate() {
@@ -1284,11 +1415,6 @@ impl Bus for Hw {
 			self.vga.write_mem_slice(&mut self.ram, a as u32, data);
 			return true;
 		}
-		let lfb = self.svga.lfb_base as u64;
-		if a >= lfb && a + data.len() as u64 <= lfb + self.svga.vram.len() as u64 {
-			self.svga.lfb_write((a - lfb) as u32, data);
-			return true;
-		}
 		if let Some((dev, off)) = self.mmio_dev_access(a, data.len()) {
 			let mut b = [0u8; 8];
 			b[..data.len()].copy_from_slice(data);
@@ -1298,6 +1424,11 @@ impl Bus for Hw {
 			} else {
 				self.mmio_dev_write(dev, off, data.len() as u8, u32::from_le_bytes(b[..4].try_into().unwrap()));
 			}
+			return true;
+		}
+		let lfb = self.svga.lfb_base as u64;
+		if a >= lfb && a + data.len() as u64 <= self.svga_lfb_end() {
+			self.svga.lfb_write((a - lfb) as u32, data);
 			return true;
 		}
 		for (i, b) in data.iter().enumerate() {
@@ -1467,13 +1598,24 @@ impl Bus for Board {
 	}
 	fn msr_read(&mut self, idx: u32) -> Option<u64> {
 		if (0x800..=0x83F).contains(&idx) {
-			let reg = (idx - 0x800) << 4;
-			if reg == 0x300 {
-				let lo = self.hw.active_lapic().read32(0x300) as u64;
-				let hi = self.hw.active_lapic().read32(0x310) as u64;
+			if !self.hw.active_lapic().x2apic_enabled {
+				return None;
+			}
+			if idx == 0x802 {
+				// x2APIC ID MSR returns the unshifted 32-bit APIC ID.
+				return Some(self.hw.active_lapic().apic_id as u64);
+			}
+			if idx == 0x830 {
+				let apic = self.hw.active_lapic();
+				let lo = apic.read32(0x300) as u64;
+				let hi = apic.x2apic_icr_dest as u64;
 				return Some(lo | (hi << 32));
 			}
+			let reg = (idx - 0x800) << 4;
 			return Some(self.hw.active_lapic().read32(reg) as u64);
+		}
+		if idx == 0x6E0 {
+			return Some(self.hw.active_lapic().tsc_deadline);
 		}
 		if idx == HV_X64_MSR_TIME_REF_COUNT {
 			let (lo, hi) = self.hw.hyperv.read_time_ref_count_ns(self.hw.now_ns);
@@ -1491,7 +1633,8 @@ impl Bus for Board {
 			let tpr = self.hw.active_lapic().read32(0x080);
 			let vp_idx = self.hw.active_lapic().apic_id;
 			let now_ms = self.hw.now_ns as f64 / 1e6;
-			if let Some((lo, hi)) = self.hw.hyperv.read_msr(idx, vp_idx, 0, now_ms, Some(tpr)) {
+			let cycles = self.hw.current_tsc as u32;
+			if let Some((lo, hi)) = self.hw.hyperv.read_msr(idx, vp_idx, cycles, now_ms, Some(tpr)) {
 				return Some(lo as u64 | ((hi as u64) << 32));
 			}
 		}
@@ -1500,17 +1643,38 @@ impl Bus for Board {
 	fn msr_write(&mut self, idx: u32, value: u64) -> bool {
 		let lo = value as u32;
 		let hi = (value >> 32) as u32;
+		if idx == 0x1B {
+			self.hw.active_lapic_mut().x2apic_enabled = (value & (1 << 10)) != 0;
+			return false;
+		}
 		if (0x800..=0x83F).contains(&idx) {
+			if !self.hw.active_lapic().x2apic_enabled {
+				return false;
+			}
 			let reg = (idx - 0x800) << 4;
 			if reg == 0x300 {
-				// x2APIC MSR 0x830 places the 32-bit destination APIC ID in EDX (low bits),
-				// whereas xAPIC ICR_HI (0x310) places the 8-bit destination ID in bits 24..31.
+				// x2APIC MSR 0x830 places the 32-bit destination APIC ID in bits 63:32.
 				self.hw.active_lapic_write32(0x310, (hi & 0xFF) << 24);
+				self.hw.active_lapic_mut().x2apic_icr_dest = hi;
 				self.hw.active_lapic_write32(0x300, lo);
 			} else {
 				self.hw.active_lapic_write32(reg, lo);
 			}
 			self.hw.service();
+			return true;
+		}
+		if idx == 0x6E0 {
+			self.hw.active_lapic_mut().write_tsc_deadline(value);
+			let now_tsc = self.hw.current_tsc;
+			if self.hw.active_lapic_mut().check_tsc_deadline(now_tsc) {
+				if self.hw.active_cpu == 0 {
+					self.hw.wake = true;
+				} else {
+					let ap = self.hw.active_cpu - 1;
+					self.hw.ap_pending[ap].wake = true;
+					self.hw.has_ap_pending = true;
+				}
+			}
 			return true;
 		}
 		if idx == HV_X64_MSR_REFERENCE_TSC {
@@ -1563,7 +1727,11 @@ impl Bus for Board {
 		if self.hle64.is_active() && cpu.mode == Mode::Bits64 && self.hle64.handle_trap(cpu, &mut self.hw) {
 			return true;
 		}
-		self.bios.callback(cpu, &mut self.hw, id)
+		let handled = self.bios.callback(cpu, &mut self.hw, id);
+		if handled {
+			self.win30_display_resize.on_bios_callback(cpu, &mut self.hw);
+		}
+		handled
 	}
 }
 
@@ -2532,7 +2700,7 @@ impl Machine {
 		let mut svga = Svga::with_vram_bytes(vram_size);
 		let mut vga = Vga::new();
 		let mut chip = Chipset::new_u64(ram.total_size());
-		let pci = PciBus::new();
+		let mut pci = PciBus::new();
 		let mut bios = Bios::default();
 
 		let mut disks: HashMap<u8, Disk> = cfg.disks.into_iter().collect();
@@ -2555,6 +2723,16 @@ impl Machine {
 		let host_worker_threads = cfg.host_worker_threads.unwrap_or_else(host_cpu_count).clamp(1, MAX_VCPUS);
 		let mut cpu = reset_ap_cpu(0, cpu_count, None, 0);
 		cpu.sys.halted = false;
+
+		// Populate standard PCI devices matching src/dos/pci.ts slot conventions:
+		// host bridge (00:00.0), PIIX3 ISA/IDE/UHCI (00:01.0-2), SVGA (00:02.0),
+		// E1000 NIC (00:03.0), and VirtualBox VMMDev (00:05.0).
+		pci.populate_standard_devices(
+			vram_size.min(crate::svga::MAX_FLAT_VRAM_NATIVE as u64) as u32,
+			true,
+			false,
+			true,
+		);
 
 		let bios_rom = if let Some(rom) = cfg.bios_rom {
 			if rom.len() < 16 {
@@ -2601,6 +2779,29 @@ impl Machine {
 			}
 			ram[load_phys..end].copy_from_slice(&payload);
 
+			// Install ACPI 2.0 tables (RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT) for HLE BIOS boots.
+			const ACPI2_RSDP_ROM_PHYS: usize = 0x000F_A000;
+			const ACPI2_TABLES_ROM_PHYS: usize = 0x000F_A100;
+			const ACPI2_RSDP_EBDA_PHYS: usize = 0x0009_FC10;
+			let acpi_bundle = build_acpi_tables(&AcpiTableOptions {
+				acpi_base: ACPI2_TABLES_ROM_PHYS as u32,
+				rsdp_addr: ACPI2_RSDP_ROM_PHYS as u32,
+				cpu_count: Some(cpu_count as f64),
+				io_apic_id: Some(cpu_count),
+				lapic_addr: Some(LOCAL_APIC_BASE as u32),
+				io_apic_addr: Some(IO_APIC_BASE as u32),
+				hpet_addr: Some(HPET_BASE as u32),
+			});
+			if ACPI2_RSDP_ROM_PHYS + acpi_bundle.rsdp.len() <= 0x10_0000 {
+				ram[ACPI2_RSDP_ROM_PHYS..ACPI2_RSDP_ROM_PHYS + acpi_bundle.rsdp.len()].copy_from_slice(&acpi_bundle.rsdp);
+			}
+			if ACPI2_RSDP_EBDA_PHYS + acpi_bundle.rsdp.len() <= 0xA_0000 {
+				ram[ACPI2_RSDP_EBDA_PHYS..ACPI2_RSDP_EBDA_PHYS + acpi_bundle.rsdp.len()].copy_from_slice(&acpi_bundle.rsdp);
+			}
+			if ACPI2_TABLES_ROM_PHYS + acpi_bundle.reclaim_blob.len() <= 0x10_0000 {
+				ram[ACPI2_TABLES_ROM_PHYS..ACPI2_TABLES_ROM_PHYS + acpi_bundle.reclaim_blob.len()].copy_from_slice(&acpi_bundle.reclaim_blob);
+			}
+
 			cpu.seg[CS].selector = init_cs;
 			cpu.seg[CS].base = (init_cs as u64) << 4;
 			cpu.rip = init_ip as u64;
@@ -2642,6 +2843,9 @@ impl Machine {
 		let vmmouse = VmMouse::new();
 		let usb_tablet = UsbTablet::default();
 		let vmm_dev = VBoxVmmDev::default();
+		let ne2000 = Ne2000::default();
+		let e1000 = E1000Nic::default();
+		let ahci = AhciController::default();
 		let dma = DualDma::new();
 		let audio = AudioHardware::new(0.0);
 
@@ -2674,6 +2878,10 @@ impl Machine {
 			vmmouse,
 			usb_tablet,
 			vmm_dev,
+			ne2000,
+			e1000,
+			ahci,
+			current_tsc: 0,
 			dma,
 			audio,
 			audio_playback_ns: 0,
@@ -2797,6 +3005,9 @@ impl Machine {
 			"vmmouse": export_vmmouse_json(&hw.vmmouse),
 			"usbTablet": hw.usb_tablet.export(),
 			"vmmDev": hw.vmm_dev.export(),
+			"ne2000": hw.ne2000.export(),
+			"e1000": hw.e1000.export(),
+			"ahci": hw.ahci.export(),
 			"dma": hw.dma.export(),
 			"audio": hw.audio.export(),
 		});
@@ -2945,6 +3156,7 @@ impl Machine {
 		if meta["apic"].is_object() {
 			lapic.import(&meta["apic"]);
 		}
+		lapic.x2apic_enabled = (cpu.sys.apic_base & (1 << 10)) != 0;
 		let ap_cpu_states = meta["apCpus"].as_array();
 		let ap_apic_states = meta["apApics"].as_array();
 		let meta_cpu_count = num(&meta["machine"], "cpuCount") as u32;
@@ -2989,6 +3201,7 @@ impl Machine {
 			} else {
 				(reset_ap_cpu(apic_id, cpu_count, None, cpu.sys.tsc), true)
 			};
+			ap_lapic.x2apic_enabled = (ap_cpu.sys.apic_base & (1 << 10)) != 0;
 			ap_lapics.push(ap_lapic);
 			ap_cpus.push(ap_cpu);
 			ap_wait_for_sipi.push(wait_sipi);
@@ -3077,6 +3290,18 @@ impl Machine {
 		if meta["vmmDev"].is_object() {
 			vmm_dev.import(&meta["vmmDev"]);
 		}
+		let mut ne2000 = Ne2000::default();
+		if meta["ne2000"].is_object() {
+			ne2000.import(&meta["ne2000"]);
+		}
+		let mut e1000 = E1000Nic::default();
+		if meta["e1000"].is_object() {
+			e1000.import(&meta["e1000"]);
+		}
+		let mut ahci = AhciController::default();
+		if meta["ahci"].is_object() {
+			ahci.import(&meta["ahci"]);
+		}
 		let mut dma = DualDma::new();
 		if meta["dma"].is_object() {
 			dma.import(&meta["dma"]);
@@ -3112,6 +3337,21 @@ impl Machine {
 			} else if (dev.slot, dev.func) == (1, 2) {
 				if let Some(base) = dev.bar_base(0x20) {
 					usb_tablet.relocate_io_base(base as u16);
+				}
+			} else if (dev.slot, dev.func) == (3, 0) {
+				if dev.vendor_device() == (crate::e1000::VENDOR_ID, crate::e1000::DEVICE_ID) {
+					if let Some(base) = dev.bar_base(0x10) {
+						e1000.relocate_mmio(base);
+					}
+					if let Some(base) = dev.bar_base(0x14) {
+						e1000.relocate_io(base as u16);
+					}
+				} else if let Some(base) = dev.bar_base(0x10) {
+					ne2000.relocate_pci_base(base as u16);
+				}
+			} else if (dev.slot, dev.func) == (4, 0) {
+				if let Some(base) = dev.bar_base(0x24) {
+					ahci.relocate_mmio(base);
 				}
 			} else if (dev.slot, dev.func) == (5, 0) {
 				if let Some(base) = dev.bar_base(0x10) {
@@ -3152,6 +3392,10 @@ impl Machine {
 			vmmouse,
 			usb_tablet,
 			vmm_dev,
+			ne2000,
+			e1000,
+			ahci,
+			current_tsc: bsp_cycles,
 			dma,
 			audio,
 			audio_playback_ns: 0,
@@ -3272,6 +3516,33 @@ impl Machine {
 		})
 	}
 
+	/// Pops the oldest transmitted Ethernet frame from the active guest NIC (E1000 or NE2000).
+	pub fn poll_net_tx(&mut self) -> Option<Vec<u8>> {
+		if !self.board.hw.e1000.tx_frames.is_empty() {
+			return Some(self.board.hw.e1000.tx_frames.remove(0));
+		}
+		if !self.board.hw.ne2000.tx_frames.is_empty() {
+			return Some(self.board.hw.ne2000.tx_frames.remove(0));
+		}
+		None
+	}
+
+	/// Delivers an inbound Ethernet frame into the active guest NIC (E1000 if PCI 00:03.0 is
+	/// 8086:100E, otherwise NE2000). Returns true if the NIC accepted the frame.
+	pub fn push_net_rx(&mut self, frame: &[u8]) -> bool {
+		let hw = &mut self.board.hw;
+		let accepted = if hw.slot3_is_e1000() {
+			let (flat, high) = hw.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut hw.irq, dma: None, now_ns: hw.now_ns };
+			hw.e1000.receive_frame(&mut ctx, frame, false)
+		} else {
+			hw.ne2000.receive_frame(&mut hw.irq, frame, false)
+		};
+		hw.service();
+		accepted
+	}
+
 	/// Total guest virtual CPUs (BSP + APs), preserved verbatim across snapshot restores.
 	#[inline]
 	pub fn guest_cpu_count(&self) -> u32 {
@@ -3310,6 +3581,7 @@ impl Machine {
 		self.tsc_rem_ns = (total % 1_000_000_000) as u64;
 		let next_tsc = effective_tsc(&self.cpu).wrapping_add(cycles);
 		set_effective_tsc(&mut self.cpu, next_tsc);
+		self.board.hw.current_tsc = next_tsc;
 		for ap in &mut self.ap_cpus {
 			set_effective_tsc(ap, next_tsc);
 		}
@@ -3664,6 +3936,7 @@ impl Machine {
 			}
 			let is_pause = next_insn_is_pause(&mut self.ap_cpus[i], &mut self.board);
 			let mut ap_idle_resume = false;
+			self.board.hw.current_tsc = effective_tsc(&self.ap_cpus[i]);
 			step_cpu_with_ud_guard(
 				&mut self.ap_cpus[i],
 				&mut self.board,
@@ -3850,6 +4123,9 @@ impl Machine {
 		if self.board.win30_display_resize.is_active() {
 			self.board.win30_display_resize.poll(&self.cpu, &mut self.board.hw, total_done);
 		}
+		if self.board.win30_display_resize.has_active_planar_size() {
+			self.board.win30_display_resize.sync_planar_mode(&self.cpu, &mut self.board.hw);
+		}
 		if self.board.rust_replace.enabled {
 			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, total_done);
 		}
@@ -3894,6 +4170,9 @@ impl Machine {
 		}
 		if self.board.win30_display_resize.is_active() {
 			self.board.win30_display_resize.poll(&self.cpu, &mut self.board.hw, done);
+		}
+		if self.board.win30_display_resize.has_active_planar_size() {
+			self.board.win30_display_resize.sync_planar_mode(&self.cpu, &mut self.board.hw);
 		}
 		if self.board.rust_replace.enabled {
 			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, done);
@@ -3986,6 +4265,7 @@ impl Machine {
 				}
 			}
 			let is_pause = is_smp && next_insn_is_pause(&mut self.cpu, &mut self.board);
+			self.board.hw.current_tsc = effective_tsc(&self.cpu);
 			step_cpu_with_ud_guard(
 				&mut self.cpu,
 				&mut self.board,
@@ -6102,5 +6382,192 @@ mod tests {
 		m.board.hw.advance_devices(20_000_000, 2_000_000.0);
 		assert!(!m.board.hw.audio.is_playback_active());
 		assert_ne!(m.board.hw.chip.pic[0].irr & (1 << 5), 0, "SB16 DMA completion must raise IRQ 5");
+	}
+
+	#[test]
+	fn cold_boot_populates_standard_pci_and_acpi_tables() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(2)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot");
+
+		// Verify standard PCI devices exist at expected BDFs.
+		assert_eq!(m.board.hw.pci.device(0, 0).map(|d| d.vendor_device()), Some((0x8086, 0x1237)));
+		assert_eq!(m.board.hw.pci.device(1, 0).map(|d| d.vendor_device()), Some((0x8086, 0x7000)));
+		assert_eq!(m.board.hw.pci.device(1, 1).map(|d| d.vendor_device()), Some((0x8086, 0x7010)));
+		assert_eq!(m.board.hw.pci.device(1, 2).map(|d| d.vendor_device()), Some((0x8086, 0x7020)));
+		assert_eq!(m.board.hw.pci.device(2, 0).map(|d| d.vendor_device()), Some((0x1234, 0x1111)));
+		assert_eq!(m.board.hw.pci.device(3, 0).map(|d| d.vendor_device()), Some((crate::e1000::VENDOR_ID, crate::e1000::DEVICE_ID)));
+		assert_eq!(m.board.hw.pci.device(5, 0).map(|d| d.vendor_device()), Some((crate::vbox_vmmdev::VENDOR_ID, crate::vbox_vmmdev::DEVICE_ID)));
+
+		// Verify ACPI 2.0 RSDP signature and checksum at both ROM (0xFA000) and EBDA (0x9FC10).
+		for &rsdp_pa in &[0x000F_A000usize, 0x0009_FC10usize] {
+			let rsdp = &m.board.hw.ram[rsdp_pa..rsdp_pa + 36];
+			assert_eq!(&rsdp[..8], b"RSD PTR ");
+			assert_eq!(crate::acpi::acpi_checksum(&rsdp[..20]), 0);
+			assert_eq!(crate::acpi::acpi_checksum(rsdp), 0);
+		}
+		// Verify RSDT signature at the pointer stored in RSDP.
+		let rsdt_pa = u32::from_le_bytes(m.board.hw.ram[0xFA010..0xFA014].try_into().unwrap()) as usize;
+		assert_eq!(&m.board.hw.ram[rsdt_pa..rsdt_pa + 4], b"RSDT");
+	}
+
+	#[test]
+	fn x2apic_extd_gating_id_icr_and_tsc_deadline_work() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_cpu_count(2)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot");
+
+		// x2APIC MSRs must be gated off until IA32_APIC_BASE.EXTD (bit 10) is set.
+		assert_eq!(m.board.msr_read(0x802), None);
+		assert!(!m.board.msr_write(0x830, 0x0000_0001_0000_0040));
+
+		// Enable x2APIC via MSR 0x1B (EXTD = 1 << 10, EN = 1 << 11).
+		let _ = m.board.msr_write(0x1B, 0xFEE0_0D00);
+		assert!(m.board.hw.lapic.x2apic_enabled);
+
+		// MSR 0x802 returns unshifted 32-bit APIC ID.
+		m.board.hw.lapic.apic_id = 7;
+		assert_eq!(m.board.msr_read(0x802), Some(7));
+		// xAPIC MMIO 0x020 stays shifted by 24.
+		assert_eq!(m.board.hw.lapic.read32(0x020), 7 << 24);
+
+		// MSR 0x830 encodes full 32-bit destination in bits 63:32.
+		assert!(m.board.msr_write(0x830, (0x0001_0203u64 << 32) | 0x0000_0042));
+		let icr = m.board.msr_read(0x830).unwrap();
+		assert_eq!(icr >> 32, 0x0001_0203);
+		assert_eq!(icr & 0xFF, 0x42);
+
+		// Reset apic_id for TSC-deadline test.
+		m.board.hw.lapic.apic_id = 0;
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x0F0, 0x1FF); // enable LAPIC
+		// Program LVT timer in TSC-deadline mode (mode 2 = 2 << 17), vector 0x55, unmasked.
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x320, (2 << 17) | 0x55);
+		m.board.hw.current_tsc = 1_000;
+		assert!(m.board.msr_write(0x6E0, 5_000));
+		assert_eq!(m.board.msr_read(0x6E0), Some(5_000));
+
+		// Before deadline: no vector raised.
+		m.board.hw.current_tsc = 4_999;
+		m.board.hw.advance_devices(100, 10.0);
+		assert_eq!(m.board.hw.lapic.irr[(0x55 >> 5) as usize] & (1 << (0x55 & 31)), 0);
+
+		// At deadline: vector 0x55 raised and deadline disarmed.
+		m.board.hw.current_tsc = 5_000;
+		m.board.hw.advance_devices(100, 10.0);
+		assert_ne!(m.board.hw.lapic.irr[(0x55 >> 5) as usize] & (1 << (0x55 & 31)), 0);
+		assert_eq!(m.board.msr_read(0x6E0), Some(0));
+
+		// Changing LVT timer mode disarms pending TSC deadline.
+		assert!(m.board.msr_write(0x6E0, 9_000));
+		m.board.hw.lapic.write32(&mut m.board.hw.ram, 0x320, 0x55);
+		assert_eq!(m.board.msr_read(0x6E0), Some(0));
+	}
+
+	#[test]
+	fn sparse_vram_mmio_above_flat_cap_is_reachable_without_shadowing_ioapic() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_vram_size(512 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot");
+
+		assert_eq!(m.board.hw.svga.vram.len(), 256 << 20);
+		assert_eq!(m.board.hw.svga.vram_size(), 512 << 20);
+
+		// Address 260 MiB into LFB (above 256 MiB flat buffer, below 0xFEC0_0000).
+		let addr = m.board.hw.svga.lfb_base as u64 + (260u64 << 20);
+		assert!(addr < IO_APIC_BASE);
+		let pat = [0x12u8, 0x34, 0x56, 0x78];
+		assert!(m.board.write(addr, &pat));
+		let mut got = [0u8; 4];
+		assert!(m.board.read(addr, &mut got));
+		assert_eq!(got, pat);
+		assert_eq!(m.board.hw.read_byte(addr + 2), 0x56);
+
+		// IOAPIC at 0xFEC0_0000 must remain reachable and not shadowed by sparse VRAM.
+		m.board.write(IO_APIC_BASE, &0x01u32.to_le_bytes()); // select version register
+		let mut ver_buf = [0u8; 4];
+		assert!(m.board.read(IO_APIC_BASE + 0x10, &mut ver_buf));
+		assert_eq!(u32::from_le_bytes(ver_buf), 0x0017_0011);
+	}
+
+	#[test]
+	fn wired_nic_and_ahci_bar_relocation_and_vds1_roundtrip() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot");
+
+		// Add AHCI at 00:04.0 so we can test both E1000 and AHCI BAR decoding + relocation.
+		m.board.hw.pci.populate_standard_devices(16 << 20, true, true, true);
+
+		// E1000 MMIO default base reads STATUS register (nonzero link-up).
+		let mut status_buf = [0u8; 4];
+		assert!(m.board.read(crate::e1000::DEFAULT_MMIO_BASE as u64 + 0x08, &mut status_buf));
+		assert_ne!(u32::from_le_bytes(status_buf), 0xFFFF_FFFF);
+
+		// AHCI MMIO default base reads CAP register.
+		let mut cap_buf = [0u8; 4];
+		assert!(m.board.read(crate::ahci::DEFAULT_MMIO_BASE as u64, &mut cap_buf));
+		assert_ne!(u32::from_le_bytes(cap_buf), 0xFFFF_FFFF);
+
+		// Relocate E1000 BAR0 (MMIO) to 0xFEB0_0000 and BAR1 (I/O) to 0xC800 via PCI config space.
+		let e1000_bar0_addr = 0x8000_0000u32 | (3 << 11) | 0x10;
+		m.board.io_write(0xCF8, 4, e1000_bar0_addr);
+		m.board.io_write(0xCFC, 4, 0xFEB0_0000);
+		assert_eq!(m.board.hw.e1000.mmio_base, 0xFEB0_0000);
+
+		let e1000_bar1_addr = 0x8000_0000u32 | (3 << 11) | 0x14;
+		m.board.io_write(0xCF8, 4, e1000_bar1_addr);
+		m.board.io_write(0xCFC, 4, 0xC801);
+		assert_eq!(m.board.hw.e1000.io_base, 0xC800);
+
+		// Relocate AHCI BAR5 (0x24) to 0xFEBC_0000.
+		let ahci_bar5_addr = 0x8000_0000u32 | (4 << 11) | 0x24;
+		m.board.io_write(0xCF8, 4, ahci_bar5_addr);
+		m.board.io_write(0xCFC, 4, 0xFEBC_0000);
+		assert_eq!(m.board.hw.ahci.mmio_base, 0xFEBC_0000);
+
+		// Mutate device state and verify VDS1 save/restore roundtrip preserves it.
+		m.board.hw.e1000.tx_frames.push(vec![1, 2, 3, 4]);
+		m.board.hw.ne2000.pstart = 0x4C;
+		let vds = m.save().expect("save vds");
+		let m2 = Machine::restore(&vds, MachineConfig::default()).expect("restore vds");
+		assert_eq!(m2.board.hw.e1000.mmio_base, 0xFEB0_0000);
+		assert_eq!(m2.board.hw.e1000.io_base, 0xC800);
+		assert_eq!(m2.board.hw.ahci.mmio_base, 0xFEBC_0000);
+		assert_eq!(m2.board.hw.ne2000.pstart, 0x4C);
 	}
 }

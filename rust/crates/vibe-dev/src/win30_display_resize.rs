@@ -123,6 +123,7 @@ struct RealResizeBatch {
 pub struct Win30DisplayResizer {
 	batch: Option<RealResizeBatch>,
 	pending_resize: Option<(u32, u32)>,
+	active_planar_size: Option<(u16, u16)>,
 	pub log: Vec<String>,
 }
 
@@ -131,10 +132,15 @@ impl Win30DisplayResizer {
 		self.batch.is_some()
 	}
 
+	pub fn has_active_planar_size(&self) -> bool {
+		self.active_planar_size.is_some()
+	}
+
 	pub fn reset(&mut self, hw: &mut Hw) {
 		self.disarm(hw);
 		self.batch = None;
 		self.pending_resize = None;
+		self.active_planar_size = None;
 	}
 
 	fn note(&mut self, msg: String) {
@@ -398,20 +404,16 @@ impl Win30DisplayResizer {
 		); // SM_CYFULLSCREEN
 
 		let global_end = user_ds_sz.saturating_sub(4).min(hwnd_desktop as u32);
-		let mut off = sys_met_off + 88;
-		while off <= global_end {
-			let a = user_ds_base + off as u64;
-			let v0 = read_phys_u16(&hw.ram, a).unwrap_or(0);
-			let v1 = read_phys_u16(&hw.ram, a + 2).unwrap_or(0);
-			if v0 == old_w && v1 == old_h {
-				write_phys_u16(hw, a, new_w);
-				write_phys_u16(hw, a + 2, new_h);
-			} else if v0 == old_w.wrapping_add(8) && v1 == old_h.wrapping_add(8) {
-				write_phys_u16(hw, a, new_w.wrapping_add(8));
-				write_phys_u16(hw, a + 2, new_h.wrapping_add(8));
-			}
-			off += 2;
-		}
+		patch_user_dgroup_screen_globals(
+			hw,
+			user_ds_base,
+			sys_met_off + 88,
+			global_end,
+			old_w,
+			old_h,
+			new_w,
+			new_h,
+		);
 
 		let desk_pa = user_ds_base + hwnd_desktop as u64;
 		write_phys_u16(hw, desk_pa + 0x1A, new_w); // rcWindow.right
@@ -481,10 +483,16 @@ impl Win30DisplayResizer {
 					args: vec![h, x as u16, y as u16, w, ht, 1],
 				});
 				if arrange_children {
-					if let Some((asel, aoff)) = fn_arrange {
-						let child = read_phys_u16(&hw.ram, user_ds_base + h as u64 + 0x02).unwrap_or(0);
-						if child != 0 {
+					let child = read_phys_u16(&hw.ram, user_ds_base + h as u64 + 0x02).unwrap_or(0);
+					if child != 0 {
+						if let Some((asel, aoff)) = fn_arrange {
 							calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![child] });
+						}
+						if let Some((isel, ioff)) = fn_inval {
+							calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![child, 0, 0, 1] });
+						}
+						if let Some((usel, uoff)) = fn_update {
+							calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![child] });
 						}
 					}
 				}
@@ -536,6 +544,7 @@ impl Win30DisplayResizer {
 			}
 		}
 
+		self.active_planar_size = Some((new_w, new_h));
 		self.note(format!(
 			"Win3.0 resized {old_w}x{old_h} -> {new_w}x{new_h} (stride={new_stride}, save_base=0x{save_base:04X}, {} moved / {} visible windows)",
 			move_specs.len(),
@@ -733,20 +742,16 @@ impl Win30DisplayResizer {
 		);
 
 		let global_end = user_ds_sz.saturating_sub(4).min(hwnd_desktop as u32);
-		let mut off = sys_met_off + 64;
-		while off <= global_end {
-			let a = user_ds_base + off as u64;
-			let v0 = read_phys_u16(&hw.ram, a).unwrap_or(0);
-			let v1 = read_phys_u16(&hw.ram, a + 2).unwrap_or(0);
-			if v0 == old_w && v1 == old_h {
-				write_phys_u16(hw, a, new_w);
-				write_phys_u16(hw, a + 2, new_h);
-			} else if v0 == old_w.wrapping_add(8) && v1 == old_h.wrapping_add(8) {
-				write_phys_u16(hw, a, new_w.wrapping_add(8));
-				write_phys_u16(hw, a + 2, new_h.wrapping_add(8));
-			}
-			off += 2;
-		}
+		patch_user_dgroup_screen_globals(
+			hw,
+			user_ds_base,
+			sys_met_off + 64,
+			global_end,
+			old_w,
+			old_h,
+			new_w,
+			new_h,
+		);
 
 		let desk_pa = user_ds_base + hwnd_desktop as u64;
 		write_phys_u16(hw, desk_pa + 0x1A, new_w);
@@ -787,12 +792,36 @@ impl Win30DisplayResizer {
 						} else {
 							move_specs.push((hwnd, 0, 0, new_w, new_h));
 						}
+					} else if (0..=8).contains(&left)
+						&& (0..=8).contains(&top)
+						&& win_w >= (old_w as i16).saturating_sub(16)
+						&& win_h >= (old_h as i16).saturating_sub(72)
+					{
+						// Windows 2.03 MS-DOS Executive sits at (2, 2, 638, 423) leaving a bottom strip for icons.
+						let right_margin = (old_w as i16).saturating_sub(right).max(0) as u16;
+						let icon_strip_h = (old_h as i16).saturating_sub(bottom).max(0) as u16;
+						let target_w = new_w.saturating_sub(left as u16).saturating_sub(right_margin);
+						let target_h = new_h.saturating_sub(top as u16).saturating_sub(icon_strip_h);
+						move_specs.push((hwnd, left, top, target_w, target_h));
 					} else if right > new_w as i16 || bottom > new_h as i16 || left < 0 || top < 0 {
 						let cw = win_w.clamp(120.min(new_w as i16), new_w as i16);
 						let ch = win_h.clamp(80.min(new_h as i16), new_h as i16);
 						let cx = left.clamp(0, (new_w as i16).saturating_sub(cw));
 						let cy = top.clamp(0, (new_h as i16).saturating_sub(ch));
 						move_specs.push((hwnd, cx, cy, cw as u16, ch as u16));
+					}
+				} else {
+					let left = read_phys_u16(&hw.ram, a + 0x16).unwrap_or(0) as i16;
+					let top = read_phys_u16(&hw.ram, a + 0x18).unwrap_or(0) as i16;
+					let right = read_phys_u16(&hw.ram, a + 0x1A).unwrap_or(0) as i16;
+					let bottom = read_phys_u16(&hw.ram, a + 0x1C).unwrap_or(0) as i16;
+					let win_w = right.saturating_sub(left);
+					let win_h = bottom.saturating_sub(top);
+					if win_w > 0 && win_h > 0 {
+						let dy = (new_h as i16).saturating_sub(old_h as i16);
+						let nx = left.clamp(0, (new_w as i16).saturating_sub(win_w).max(0));
+						let ny = top.saturating_add(dy).clamp(0, (new_h as i16).saturating_sub(win_h).max(0));
+						move_specs.push((hwnd, nx, ny, win_w as u16, win_h as u16));
 					}
 				}
 			}
@@ -859,6 +888,7 @@ impl Win30DisplayResizer {
 			}
 		}
 
+		self.active_planar_size = Some((new_w, new_h));
 		self.note(format!(
 			"Win2.03 resized {old_w}x{old_h} -> {new_w}x{new_h} (stride={new_stride}, save_base=0x{save_base:04X}, {} moved / {} visible windows)",
 			move_specs.len(),
@@ -1020,9 +1050,215 @@ impl Win30DisplayResizer {
 		}
 		true
 	}
+
+	/// Restores resized planar VGA CRTC dimensions after a BIOS INT 10h mode reset (for example
+	/// exiting MS-DOS Prompt back into Windows 3.0 / 2.03).
+	pub fn on_bios_callback(&mut self, cpu: &Cpu, hw: &mut Hw) {
+		let Some((target_w, target_h)) = self.active_planar_size else {
+			return;
+		};
+		if cpu.sys.protected() || hw.svga.is_enabled() || !hw.vga.is_planar_mode() {
+			return;
+		}
+		if planar_crtc_matches(hw, target_w, target_h) {
+			return;
+		}
+		if let Some(mod_disp) = find_real_ne_module(&hw.ram, "DISPLAY") {
+			let disp1_seg = mod_disp.segs.first().map(|s| s.0).unwrap_or(0);
+			if disp1_seg >= 0x0500 {
+				if let Some((hmap, smap)) = build_global_heap_maps(&hw.ram, disp1_seg) {
+					let resolve_seg = |idx1: usize| -> Option<(u16, u32)> {
+						let &(handle, _flags, flen) = mod_disp.segs.get(idx1.checked_sub(1)?)?;
+						if handle == 0 {
+							return None;
+						}
+						let seg = hmap.get(&handle).copied().unwrap_or(handle);
+						let size = smap.get(&seg).copied().unwrap_or(flen as u32);
+						Some((seg, size))
+					};
+					if let Some((d1_seg, d1_sz)) = resolve_seg(1) {
+						let d1_base = (d1_seg as u64) << 4;
+						// If Windows reloaded VGA.DRV seg 1 at the BIOS dimensions, rerun full resize.
+						if mod_disp.segs.len() >= 10
+							&& d1_sz >= 0x1400
+							&& read_phys_u16(&hw.ram, d1_base) == Some(0xA000)
+							&& read_phys_u16(&hw.ram, d1_base + 2) == Some(hw.vga.width as u16)
+						{
+							let _ = self.request(cpu, hw, target_w as u32, target_h as u32);
+							return;
+						}
+					}
+					let target_stride = target_w / 8;
+					if mod_disp.segs.len() >= 10 {
+						if let Some((seg, sz)) = resolve_seg(4) {
+							let base = (seg as u64) << 4;
+							if sz >= 0x10 && read_phys_u16(&hw.ram, base) == Some(0xA000) {
+								write_phys_u16(hw, base + 2, target_w);
+								write_phys_u16(hw, base + 4, target_h);
+								write_phys_u16(hw, base + 6, target_stride);
+							}
+						}
+						if let Some((seg, sz)) = resolve_seg(5) {
+							let base = (seg as u64) << 4;
+							if sz >= 0xC0
+								&& read_phys_u8(&hw.ram, base + 0x71) == Some(0xBE)
+								&& read_phys_u8(&hw.ram, base + 0xA8) == Some(0x3D)
+								&& read_phys_u8(&hw.ram, base + 0xAD) == Some(0xBF)
+								&& read_phys_u8(&hw.ram, base + 0xB7) == Some(0xBA)
+							{
+								write_phys_u16(hw, base + 0x72, target_w.saturating_sub(1));
+								write_phys_u16(hw, base + 0xA9, target_h);
+								write_phys_u16(hw, base + 0xAE, target_stride);
+								write_phys_u16(hw, base + 0xB8, target_w);
+							}
+						}
+						if let Some((seg, sz)) = resolve_seg(9) {
+							let base = (seg as u64) << 4;
+							if sz >= 0x13D0
+								&& read_phys_u8(&hw.ram, base + 0x0F90) == Some(0xC7)
+								&& read_phys_u8(&hw.ram, base + 0x13B7) == Some(0xC7)
+								&& read_phys_u8(&hw.ram, base + 0x13BC) == Some(0xC7)
+							{
+								write_phys_u16(hw, base + 0x0F93, target_stride);
+								write_phys_u16(hw, base + 0x13BA, target_stride);
+								write_phys_u16(hw, base + 0x13BF, target_stride);
+							}
+						}
+					} else if mod_disp.segs.len() == 8 {
+						if let Some((seg, sz)) = resolve_seg(2) {
+							let base = (seg as u64) << 4;
+							if sz >= 0x30 && read_phys_u16(&hw.ram, base) == Some(0xA000) {
+								write_phys_u16(hw, base + 2, target_w);
+								write_phys_u16(hw, base + 4, target_h);
+								write_phys_u16(hw, base + 6, target_stride);
+							}
+						}
+						if let Some((seg, sz)) = resolve_seg(3) {
+							let base = (seg as u64) << 4;
+							if sz >= 0xA0
+								&& read_phys_u8(&hw.ram, base + 0x51) == Some(0xBE)
+								&& read_phys_u8(&hw.ram, base + 0x88) == Some(0x3D)
+								&& read_phys_u8(&hw.ram, base + 0x8D) == Some(0xBF)
+								&& read_phys_u8(&hw.ram, base + 0x97) == Some(0xBA)
+							{
+								write_phys_u16(hw, base + 0x52, target_w.saturating_sub(1));
+								write_phys_u16(hw, base + 0x89, target_h);
+								write_phys_u16(hw, base + 0x8E, target_stride);
+								write_phys_u16(hw, base + 0x98, target_w);
+							}
+						}
+					}
+				}
+			}
+		}
+		reprogram_planar_vga(hw, target_w as u32, target_h as u32);
+	}
+
+	/// Keeps CRTC timing aligned with the resized planar VGA resolution if VGA.DRV writes CRTC
+	/// registers directly when resuming from a DOS box. Preserves VRAM contents.
+	pub fn sync_planar_mode(&mut self, cpu: &Cpu, hw: &mut Hw) {
+		let Some((target_w, target_h)) = self.active_planar_size else {
+			return;
+		};
+		if cpu.sys.protected() || hw.svga.is_enabled() || !hw.vga.is_planar_mode() {
+			return;
+		}
+		if planar_crtc_matches(hw, target_w, target_h) {
+			return;
+		}
+		reprogram_planar_vga_regs(hw, target_w as u32, target_h as u32);
+	}
 }
 
-fn reprogram_planar_vga(hw: &mut Hw, new_w: u32, new_h: u32) {
+fn planar_crtc_matches(hw: &Hw, target_w: u16, target_h: u16) -> bool {
+	let want_stride = (target_w >> 3) as u32;
+	let want_vde = (target_h as u32).saturating_sub(1);
+	let want_cr01 = want_stride.saturating_sub(1) as u8;
+	let want_cr13 = (want_stride >> 1) as u8;
+	let want_cr12 = (want_vde & 0xFF) as u8;
+	let want_ov_bits = (if want_vde & 0x100 != 0 { 0x02 } else { 0 })
+		| (if want_vde & 0x200 != 0 { 0x40 } else { 0 });
+	hw.vga.width as u16 == target_w
+		&& hw.vga.height as u16 == target_h
+		&& hw.vga.crtc_regs[0x01] == want_cr01
+		&& hw.vga.crtc_regs[0x13] == want_cr13
+		&& hw.vga.crtc_regs[0x12] == want_cr12
+		&& (hw.vga.crtc_regs[0x07] & 0x42) == want_ov_bits
+}
+
+/// Scans `USER.EXE` DGROUP globals (excluding `rgwSysMet` and `WND` structs) and updates all
+/// cached screen dimensions, including `(old_h, old_w)` used for popup menu clamping, `rcWork`,
+/// `OEMINFO` `(old_w @ +0, old_h @ +10)`, and `rgptMinMax` maximized size.
+#[allow(clippy::too_many_arguments)]
+fn patch_user_dgroup_screen_globals(
+	hw: &mut Hw,
+	user_ds_base: u64,
+	start_off: u32,
+	global_end: u32,
+	old_w: u16,
+	old_h: u16,
+	new_w: u16,
+	new_h: u16,
+) {
+	let mut writes: Vec<(u64, u16)> = Vec::new();
+	let mut off = start_off;
+	while off <= global_end {
+		let a = user_ds_base + off as u64;
+		let v0 = read_phys_u16(&hw.ram, a).unwrap_or(0);
+		let v1 = read_phys_u16(&hw.ram, a + 2).unwrap_or(0);
+		if v0 == old_w && v1 == old_h {
+			writes.push((a, new_w));
+			writes.push((a + 2, new_h));
+		} else if v0 == old_w.wrapping_add(8) && v1 == old_h.wrapping_add(8) {
+			writes.push((a, new_w.wrapping_add(8)));
+			writes.push((a + 2, new_h.wrapping_add(8)));
+		} else if v0 == old_w.wrapping_add(12) && v1 == old_h.wrapping_add(12) {
+			writes.push((a, new_w.wrapping_add(12)));
+			writes.push((a + 2, new_h.wrapping_add(12)));
+		} else if v0 == old_h && v1 == old_w {
+			// Win 3.0 (+0x07FE/+0x0800) and Win 2.03 (+0x06E0/+0x06E2) store (cyScreen, cxScreen)
+			// immediately ahead of rcSysMenu / rcWork (0, 0, old_w, old_h - delta).
+			writes.push((a, new_h));
+			writes.push((a + 2, new_w));
+			if off + 10 <= global_end
+				&& read_phys_u16(&hw.ram, a + 4) == Some(0)
+				&& read_phys_u16(&hw.ram, a + 6) == Some(0)
+				&& read_phys_u16(&hw.ram, a + 8) == Some(old_w)
+			{
+				let y = read_phys_u16(&hw.ram, a + 10).unwrap_or(0);
+				if y >= old_h.saturating_sub(48) && y <= old_h {
+					let delta = old_h - y;
+					writes.push((a + 8, new_w));
+					writes.push((a + 10, new_h.saturating_sub(delta)));
+				}
+			}
+		} else if v0 == old_w
+			&& v1 != old_h
+			&& off + 10 <= global_end
+			&& read_phys_u16(&hw.ram, a + 10) == Some(old_h)
+		{
+			// OEMINFO / display metric block with cxScreen at +0 and cyScreen at +10.
+			writes.push((a, new_w));
+			writes.push((a + 10, new_h));
+		} else if v0 == old_w.wrapping_add(8)
+			&& v1 >= old_h.saturating_sub(24)
+			&& v1 < old_h
+			&& off + 4 <= global_end
+			&& read_phys_u16(&hw.ram, a + 4) == Some(0xFFFC)
+		{
+			// rgptMinMax maximized work size (old_w + 8, old_h - delta, -4).
+			let delta = old_h - v1;
+			writes.push((a, new_w.wrapping_add(8)));
+			writes.push((a + 2, new_h.saturating_sub(delta)));
+		}
+		off += 2;
+	}
+	for (addr, val) in writes {
+		write_phys_u16(hw, addr, val);
+	}
+}
+
+fn reprogram_planar_vga_regs(hw: &mut Hw, new_w: u32, new_h: u32) {
 	let stride = new_w >> 3;
 	let vde = new_h.saturating_sub(1);
 	hw.vga.width = new_w;
@@ -1043,11 +1279,15 @@ fn reprogram_planar_vga(hw: &mut Hw, new_w: u32, new_h: u32) {
 	hw.vga.crtc_regs[0x07] = ov;
 	hw.vga.crtc_regs[0x09] |= 0x40; // line compare bit 9 = 1
 	hw.vga.crtc_regs[0x18] = 0xFF; // line compare bits 0..7 = 0xFF
+	hw.vga.dirty = true;
+	hw.vga.full_dirty = true;
+}
+
+fn reprogram_planar_vga(hw: &mut Hw, new_w: u32, new_h: u32) {
+	reprogram_planar_vga_regs(hw, new_w, new_h);
 	for plane in &mut hw.vga.planes {
 		plane.fill(0);
 	}
-	hw.vga.dirty = true;
-	hw.vga.full_dirty = true;
 }
 
 fn read_phys_u8(ram: &Ram, pa: u64) -> Option<u8> {
@@ -1458,6 +1698,70 @@ mod tests {
 		}
 		let (rw2, rh2) = m.render(&mut fb);
 		assert_eq!((rw2, rh2), (640, 480));
+	}
+
+	#[test]
+	fn win30_dgroup_cy_cx_screen_patched_and_dos_exit_preserves_resized_planar_mode() {
+		let snap_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("../../../public/vibedos-states/win30.vds.br");
+		if !snap_path.exists() {
+			return;
+		}
+		let compressed = std::fs::read(&snap_path).expect("read win30.vds.br");
+		let mut raw = Vec::new();
+		let mut reader = brotli_decompressor::Decompressor::new(compressed.as_slice(), 4096);
+		std::io::Read::read_to_end(&mut reader, &mut raw).expect("decompress win30.vds.br");
+		let mut m = Machine::restore(&raw, Default::default()).expect("restore win30");
+
+		let (w1, h1) = m.request_display_resize(1400, 702);
+		assert_eq!((w1, h1), (1008, 506));
+		for _ in 0..40 {
+			m.run_instructions(200_000);
+			if !m.board.win30_display_resize.is_active() {
+				break;
+			}
+		}
+		assert!(!m.board.win30_display_resize.is_active());
+
+		let mod_disp = find_real_ne_module(&m.board.hw.ram, "DISPLAY").expect("DISPLAY");
+		let mod_user = find_real_ne_module(&m.board.hw.ram, "USER").expect("USER");
+		let (hmap, _smap) = build_global_heap_maps(&m.board.hw.ram, mod_disp.segs[0].0).expect("heap");
+		let user_ds_h = mod_user.segs[mod_user.auto_ds as usize - 1].0;
+		let user_ds_seg = hmap.get(&user_ds_h).copied().unwrap_or(user_ds_h);
+		let user_ds_base = (user_ds_seg as u64) << 4;
+
+		// Win 3.0 USER DGROUP (cyScreen, cxScreen) at +0x07FE/+0x0800 and OEMINFO at +0x0A10/+0x0A1A.
+		assert_eq!(read_phys_u16(&m.board.hw.ram, user_ds_base + 0x07FE), Some(506));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, user_ds_base + 0x0800), Some(1008));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, user_ds_base + 0x0806), Some(1008));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, user_ds_base + 0x0A10), Some(1008));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, user_ds_base + 0x0A1A), Some(506));
+
+		// Simulate BIOS INT 10h AL=12h resetting planar VGA back to 640x480 on DOS Prompt exit.
+		reprogram_planar_vga(&mut m.board.hw, 640, 480);
+		assert_eq!((m.board.hw.vga.width, m.board.hw.vga.height), (640, 480));
+		m.board.win30_display_resize.on_bios_callback(&m.cpu, &mut m.board.hw);
+		assert_eq!(m.board.hw.vga.width, 1008);
+		assert_eq!(m.board.hw.vga.height, 506);
+		assert_eq!(m.board.hw.vga.crtc_regs[0x13], 63);
+
+		// Also verify sync_planar_mode restores CRTC regs without clearing VRAM.
+		reprogram_planar_vga_regs(&mut m.board.hw, 640, 480);
+		m.board.win30_display_resize.sync_planar_mode(&m.cpu, &mut m.board.hw);
+		assert_eq!(m.board.hw.vga.width, 1008);
+		assert_eq!(m.board.hw.vga.height, 506);
+		assert_eq!(m.board.hw.vga.crtc_regs[0x13], 63);
+
+		// Simulate WINOLDAP restoring 640x480 CRTC registers directly via I/O ports while
+		// hw.vga.width/height remain 1008x506.
+		m.board.hw.vga.crtc_regs[0x01] = 79;
+		m.board.hw.vga.crtc_regs[0x13] = 40;
+		m.board.hw.vga.crtc_regs[0x12] = 223;
+		m.board.hw.vga.crtc_regs[0x07] = 62;
+		m.board.win30_display_resize.sync_planar_mode(&m.cpu, &mut m.board.hw);
+		assert_eq!(m.board.hw.vga.crtc_regs[0x01], 125);
+		assert_eq!(m.board.hw.vga.crtc_regs[0x13], 63);
+		assert_eq!(m.board.hw.vga.crtc_regs[0x12], 249);
 	}
 
 	fn save_rgba_png(path: &Path, w: u32, h: u32, pixels: &[u32]) {

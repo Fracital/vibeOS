@@ -36,7 +36,9 @@ export type RustWorkerRequest =
 	// measurement: n full-screen conversions on the tile path, and n on the old full-frame path
 	| { type: 'bench'; n: number }
 	// mono Int16 PCM captured from the host browser microphone for guest SB16 ADC recording
-	| { type: 'micPcm'; samples: Int16Array; sampleRate: number };
+	| { type: 'micPcm'; samples: Int16Array; sampleRate: number }
+	// host audio mute gate: worker skips mixing/posting PCM while muted
+	| { type: 'audioMuted'; muted: boolean };
 
 export interface RustRenderStats {
 	// pool threads converting tiles (1 on the single-threaded build)
@@ -82,6 +84,8 @@ export type RustWorkerEvent =
 	| { type: 'cursorGuestOwned'; active: boolean }
 	// true while the guest has an active unpaused SB16 ADC DMA recording transfer
 	| { type: 'micDemand'; active: boolean }
+	// interleaved stereo Float32 PCM mixed by vibe_mix_audio_samples (transferred zero-copy)
+	| { type: 'audioPcm'; pcm: ArrayBuffer; sampleRate: number }
 	// guest requested launching a host vibeOS app via port 0x51A or CPUID 0x40000099
 	| { type: 'hostLaunchApp'; appId: string }
 	// Win16 NE co-exec bridge requested launching a native/web app overlay inside the VM viewport via port 0x51B
