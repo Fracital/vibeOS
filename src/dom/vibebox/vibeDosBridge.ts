@@ -341,7 +341,7 @@ export function selectBootDrive(
 }
 
 const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
-const RUNNER_HANDSHAKE_TIMEOUT_MS = 4000;
+const RUNNER_HANDSHAKE_TIMEOUT_MS = 15000;
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
 const REMOTE_MAIN_CACHE_MAX_CHUNKS = 256;
 const MAX_VEXT_PREFETCH_IN_FLIGHT = 4;
@@ -1613,6 +1613,15 @@ export class VibeDosSession implements VmSession {
 					target = fallbackTarget;
 					mounted = await this.mountRunner(screenContainer, target, sequence);
 				}
+				if (!mounted && !target.crossOrigin && sequence === this.generation && !this.destroyed && !abort.signal.aborted) {
+					const retryTarget: VibeDosOriginTarget = {
+						origin: location.origin,
+						url: `${location.origin}/vibedos-host.html?retry=1`,
+						crossOrigin: false,
+					};
+					target = retryTarget;
+					mounted = await this.mountRunner(screenContainer, target, sequence);
+				}
 				return { target, mounted };
 			};
 			const runnerPromise = mountWithFallback();
@@ -2617,6 +2626,10 @@ export class VibeDosSession implements VmSession {
 
 		'host-launch-app': (_msg) => {
 			// Guest-to-host app bouncing is disabled; guest executables run inside the VM.
+		},
+
+		'co-exec-app': (msg) => {
+			this.callbacks.onCoExecApp?.(msg.appId);
 		},
 
 		'mouse-status': (msg) => {

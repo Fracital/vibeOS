@@ -93,6 +93,7 @@ interface CoreExports {
 	vibe_push_mic_pcm?(h: number, samples: number, sampleRate: number): void;
 	vibe_is_audio_recording?(h: number): number;
 	vibe_take_host_launch?(h: number, outPtr: number, maxLen: number): number;
+	vibe_take_coexec_app?(h: number, outPtr: number, maxLen: number): number;
 }
 
 // wasm32 addresses come back from exports as signed i32: every one past 2 GiB (XP and 7 guests with a
@@ -202,17 +203,29 @@ const HOST_LAUNCH_BUF_LEN = 128;
 let hostLaunchBufPtr = 0;
 
 function pollHostLaunches(): void {
-	if (!x || !h || !x.vibe_take_host_launch) return;
+	if (!x || !h || (!x.vibe_take_host_launch && !x.vibe_take_coexec_app)) return;
 	if (!hostLaunchBufPtr) {
 		hostLaunchBufPtr = x.vibe_alloc(HOST_LAUNCH_BUF_LEN) >>> 0;
 		if (!hostLaunchBufPtr) return;
 	}
-	for (let i = 0; i < 8; i++) {
-		const n = x.vibe_take_host_launch(h, hostLaunchBufPtr, HOST_LAUNCH_BUF_LEN) >>> 0;
-		if (n === 0) break;
-		const appId = str(hostLaunchBufPtr, n).trim();
-		if (appId) {
-			post({ type: 'hostLaunchApp', appId });
+	if (x.vibe_take_host_launch) {
+		for (let i = 0; i < 8; i++) {
+			const n = x.vibe_take_host_launch(h, hostLaunchBufPtr, HOST_LAUNCH_BUF_LEN) >>> 0;
+			if (n === 0) break;
+			const appId = str(hostLaunchBufPtr, n).trim();
+			if (appId) {
+				post({ type: 'hostLaunchApp', appId });
+			}
+		}
+	}
+	if (x.vibe_take_coexec_app) {
+		for (let i = 0; i < 8; i++) {
+			const n = x.vibe_take_coexec_app(h, hostLaunchBufPtr, HOST_LAUNCH_BUF_LEN) >>> 0;
+			if (n === 0) break;
+			const appId = str(hostLaunchBufPtr, n).trim();
+			if (appId) {
+				post({ type: 'coExecApp', appId });
+			}
 		}
 	}
 }

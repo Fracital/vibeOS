@@ -82,6 +82,8 @@ export type RustWorkerEvent =
 	| { type: 'micDemand'; active: boolean }
 	// guest requested launching a host vibeOS app via port 0x51A or CPUID 0x40000099
 	| { type: 'hostLaunchApp'; appId: string }
+	// Win16 NE co-exec bridge requested launching a native/web app overlay inside the VM viewport via port 0x51B
+	| { type: 'coExecApp'; appId: string }
 	| { type: 'error'; message: string; panic: string };
 
 // machine worker to each pool worker, as in rust/crates/vibe-dev/src/pool.rs: first this setup

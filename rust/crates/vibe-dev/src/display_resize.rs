@@ -364,6 +364,7 @@ pub struct DisplayResizer {
 	since_wake: u64,
 	win16_promoted_pitch: bool,
 	win16_batch: Option<Win16ResizeBatch>,
+	win16_pending_resize: Option<(u32, u32)>,
 	pub last_result: Option<i32>,
 	pub log: Vec<String>,
 }
@@ -433,6 +434,7 @@ impl DisplayResizer {
 		self.since_poll = 0;
 		self.win16_promoted_pitch = false;
 		self.win16_batch = None;
+		self.win16_pending_resize = None;
 	}
 
 	/// Locates and updates cached kernel-RAM display mode tables for the dynamic VBE modes
@@ -3358,6 +3360,63 @@ fn win16_find_sys_metrics_off(ram: &Ram, user_ds: Win16LdtDesc, old_w: u16, old_
 	None
 }
 
+fn clamp_win16_top_level_rect(
+	left: i16,
+	top: i16,
+	right: i16,
+	bottom: i16,
+	style: u32,
+	old_w: i16,
+	old_h: i16,
+	new_w: i16,
+	new_h: i16,
+) -> Option<(i16, i16, u16, u16, bool)> {
+	if (style & WIN31_WS_MAXIMIZE) != 0 {
+		return Some((-4, -4, (new_w + 8) as u16, (new_h + 8) as u16, true));
+	}
+	if (style & WIN31_WS_MINIMIZE) != 0 {
+		return None;
+	}
+	let win_w = right.saturating_sub(left);
+	let win_h = bottom.saturating_sub(top);
+	// Snap full-viewport shells (such as Program Manager) even if a prior drag/resize left negative coords.
+	if win_w >= old_w.saturating_sub(16) && win_h >= old_h.saturating_sub(16) {
+		if left >= -8 && left < 0 && top >= -8 && top < 0 && right >= old_w - 4 && bottom >= old_h - 4 {
+			return Some((-4, -4, (new_w + 8) as u16, (new_h + 8) as u16, true));
+		}
+		return Some((0, 0, new_w as u16, new_h as u16, true));
+	}
+	if left < 0 || top < 0 || right > new_w || bottom > new_h {
+		let cw = win_w.clamp(120.min(new_w), new_w);
+		let ch = win_h.clamp(80.min(new_h), new_h);
+		let cx = left.clamp(0, new_w.saturating_sub(cw));
+		let cy = top.clamp(0, new_h.saturating_sub(ch));
+		return Some((cx, cy, cw as u16, ch as u16, false));
+	}
+	None
+}
+
+fn clamp_win16_mdi_child_rect(
+	rel_left: i16,
+	rel_top: i16,
+	width: i16,
+	height: i16,
+	mdi_w: i16,
+	mdi_h: i16,
+) -> Option<(i16, i16, u16, u16)> {
+	if mdi_w <= 0 || mdi_h <= 0 {
+		return None;
+	}
+	if rel_left < 0 || rel_top < 0 || rel_left + width > mdi_w || rel_top + height > mdi_h {
+		let cw = width.clamp(120.min(mdi_w), mdi_w);
+		let ch = height.clamp(60.min(mdi_h), mdi_h);
+		let cx = rel_left.clamp(0, mdi_w.saturating_sub(cw));
+		let cy = rel_top.clamp(0, mdi_h.saturating_sub(ch));
+		return Some((cx, cy, cw as u16, ch as u16));
+	}
+	None
+}
+
 fn win16_find_desktop_hwnd(ram: &Ram, user_ds: Win16LdtDesc, old_w: u16, old_h: u16) -> Option<u16> {
 	let mut off = 0x400u32;
 	while off + 0x2C <= user_ds.limit {
@@ -3406,8 +3465,9 @@ impl DisplayResizer {
 		if old_w == new_w && old_h == new_h {
 			return true;
 		}
-		// Never clobber an in-flight Win16 call stack; wait for it to return first.
+		// Never clobber an in-flight Win16 call stack; remember the latest size and apply on return.
 		if self.win16_batch.as_ref().is_some_and(|b| b.saved.is_some()) {
+			self.win16_pending_resize = Some((width, height));
 			return true;
 		}
 		self.disarm_win16(hw);
@@ -3640,8 +3700,10 @@ impl DisplayResizer {
 		vbe_write(hw, 0x09, 0); // Y_OFFSET
 		vbe_write(hw, 0x04, 0x41); // ENABLE | LFB_ENABLED (clears visible VRAM)
 
-		// 8. Build queued Win16 calls for ALL visible maximized/oversized top-level windows + desktop repaint.
+		// 8. Build queued Win16 calls for ALL visible maximized/oversized top-level windows,
+		// visible non-minimized MDI children (e.g. Progman groups), and desktop repaint.
 		let mut move_specs: Vec<(u16, i16, i16, u16, u16, bool)> = Vec::new();
+		let mut mdi_move_specs: Vec<(u16, i16, i16, u16, u16)> = Vec::new();
 		let mut visible_windows: Vec<u16> = Vec::new();
 		let mut hwnd = read_phys_u16(&hw.ram, desk_pa + 0x02).unwrap_or(0);
 		for _ in 0..64 {
@@ -3654,27 +3716,72 @@ impl DisplayResizer {
 			let style = style_lo | (style_hi << 16);
 			if (style & WIN31_WS_VISIBLE) != 0 {
 				visible_windows.push(hwnd);
-				if (style & WIN31_WS_MAXIMIZE) != 0 {
-					move_specs.push((hwnd, -4, -4, new_w + 8, new_h + 8, true));
-				} else if (style & WIN31_WS_MINIMIZE) == 0 {
-					let left = read_phys_u16(&hw.ram, a + 0x08).unwrap_or(0) as i16;
-					let top = read_phys_u16(&hw.ram, a + 0x0A).unwrap_or(0) as i16;
-					let right = read_phys_u16(&hw.ram, a + 0x0C).unwrap_or(0) as i16;
-					let bottom = read_phys_u16(&hw.ram, a + 0x0E).unwrap_or(0) as i16;
-					let win_w = right.saturating_sub(left);
-					let win_h = bottom.saturating_sub(top);
-					if left <= 0 && top <= 0 && right >= old_w as i16 && bottom >= old_h as i16 {
-						if left < 0 || top < 0 {
-							move_specs.push((hwnd, -4, -4, new_w + 8, new_h + 8, true));
-						} else {
-							move_specs.push((hwnd, 0, 0, new_w, new_h, true));
+				let left = read_phys_u16(&hw.ram, a + 0x08).unwrap_or(0) as i16;
+				let top = read_phys_u16(&hw.ram, a + 0x0A).unwrap_or(0) as i16;
+				let right = read_phys_u16(&hw.ram, a + 0x0C).unwrap_or(0) as i16;
+				let bottom = read_phys_u16(&hw.ram, a + 0x0E).unwrap_or(0) as i16;
+				let top_moved = clamp_win16_top_level_rect(
+					left,
+					top,
+					right,
+					bottom,
+					style,
+					old_w as i16,
+					old_h as i16,
+					new_w as i16,
+					new_h as i16,
+				);
+				if let Some((nx, ny, nw, nh, arrange_children)) = top_moved {
+					move_specs.push((hwnd, nx, ny, nw, nh, arrange_children));
+				}
+
+				// Clamp any non-minimized/non-maximized MDI child (e.g. Progman group window) inside MDICLIENT.
+				let hwnd_mdi = read_phys_u16(&hw.ram, a + 0x02).unwrap_or(0);
+				if hwnd_mdi != 0 && (hwnd_mdi as u32) + 0x2C <= d_user_ds.limit {
+					let mdi_a = d_user_ds.base + hwnd_mdi as u64;
+					let mdi_cl = read_phys_u16(&hw.ram, mdi_a + 0x10).unwrap_or(0) as i16;
+					let mdi_ct = read_phys_u16(&hw.ram, mdi_a + 0x12).unwrap_or(0) as i16;
+					let mdi_cr = read_phys_u16(&hw.ram, mdi_a + 0x14).unwrap_or(0) as i16;
+					let mdi_cb = read_phys_u16(&hw.ram, mdi_a + 0x16).unwrap_or(0) as i16;
+					let (est_mdi_w, est_mdi_h) = if let Some((nx, ny, nw, nh, _)) = top_moved {
+						let dx = (nw as i16).saturating_sub(right.saturating_sub(left));
+						let dy = (nh as i16).saturating_sub(bottom.saturating_sub(top));
+						let base_w = mdi_cr.saturating_sub(mdi_cl).saturating_add(dx).max(120);
+						let base_h = mdi_cb.saturating_sub(mdi_ct).saturating_add(dy).max(80);
+						let max_w = (new_w as i16).saturating_sub(nx.max(0)).max(120);
+						let max_h = (new_h as i16).saturating_sub(ny.max(0)).max(80);
+						(base_w.min(max_w), base_h.min(max_h))
+					} else {
+						(mdi_cr.saturating_sub(mdi_cl), mdi_cb.saturating_sub(mdi_ct))
+					};
+					let mut child = read_phys_u16(&hw.ram, mdi_a + 0x02).unwrap_or(0);
+					for _ in 0..32 {
+						if child == 0 || (child as u32) + 0x2C > d_user_ds.limit {
+							break;
 						}
-					} else if right > new_w as i16 || bottom > new_h as i16 || left < 0 || top < 0 {
-						let cw = (win_w.max(64)).min(new_w as i16);
-						let ch = (win_h.max(48)).min(new_h as i16);
-						let cx = left.clamp(0, (new_w as i16).saturating_sub(cw));
-						let cy = top.clamp(0, (new_h as i16).saturating_sub(ch));
-						move_specs.push((hwnd, cx, cy, cw as u16, ch as u16, false));
+						let ca = d_user_ds.base + child as u64;
+						let c_style_lo = read_phys_u16(&hw.ram, ca + 0x28).unwrap_or(0) as u32;
+						let c_style_hi = read_phys_u16(&hw.ram, ca + 0x2A).unwrap_or(0) as u32;
+						let c_style = c_style_lo | (c_style_hi << 16);
+						if (c_style & WIN31_WS_VISIBLE) != 0
+							&& (c_style & WIN31_WS_MINIMIZE) == 0
+							&& (c_style & WIN31_WS_MAXIMIZE) == 0
+						{
+							let cl = read_phys_u16(&hw.ram, ca + 0x08).unwrap_or(0) as i16;
+							let ct = read_phys_u16(&hw.ram, ca + 0x0A).unwrap_or(0) as i16;
+							let cr = read_phys_u16(&hw.ram, ca + 0x0C).unwrap_or(0) as i16;
+							let cb = read_phys_u16(&hw.ram, ca + 0x0E).unwrap_or(0) as i16;
+							let rel_x = cl.saturating_sub(mdi_cl);
+							let rel_y = ct.saturating_sub(mdi_ct);
+							let cw = cr.saturating_sub(cl);
+							let ch = cb.saturating_sub(ct);
+							if let Some((cx, cy, nw, nh)) =
+								clamp_win16_mdi_child_rect(rel_x, rel_y, cw, ch, est_mdi_w, est_mdi_h)
+							{
+								mdi_move_specs.push((child, cx, cy, nw, nh));
+							}
+						}
+						child = read_phys_u16(&hw.ram, ca).unwrap_or(0);
 					}
 				}
 			}
@@ -3705,6 +3812,13 @@ impl DisplayResizer {
 						}
 					}
 				}
+			}
+			for &(ch, cx, cy, cw, ch_px) in &mdi_move_specs {
+				calls.push(Win16CallSpec {
+					sel: msel,
+					off: moff,
+					args: vec![ch, cx as u16, cy as u16, cw, ch_px, 1],
+				});
 			}
 		}
 		if let Some((asel, aoff)) = fn_arrange {
@@ -3908,6 +4022,9 @@ impl DisplayResizer {
 			let _ = cpu.load_segment(hw, ES, saved.es);
 		}
 		self.last_result = Some(DISP_CHANGE_SUCCESSFUL);
+		if let Some((pw, ph)) = self.win16_pending_resize.take() {
+			let _ = self.request_win31(cpu, hw, pw, ph);
+		}
 		true
 	}
 }
@@ -4277,5 +4394,22 @@ mod tests {
 		assert_eq!(w9x.send_msg_timeout_va, 0x2002);
 		assert_eq!(w9x.notify_va(), 0x2003);
 		assert_eq!(w9x.redraw_window_va, 0x2004);
+	}
+
+	#[test]
+	fn win16_window_clamping_keeps_progman_and_mdi_children_visible() {
+		// Offscreen full-size un-maximized Progman snaps cleanly back to (0, 0, new_w, new_h).
+		let snap = clamp_win16_top_level_rect(-215, -82, 809, 686, WIN31_WS_VISIBLE, 1024, 768, 1400, 702);
+		assert_eq!(snap, Some((0, 0, 1400, 702, true)));
+
+		// Normal non-fullscreen window drifted partially off top-left clamps strictly >= (0, 0).
+		let clamped = clamp_win16_top_level_rect(-120, -45, 380, 255, WIN31_WS_VISIBLE, 1024, 768, 800, 520);
+		assert_eq!(clamped, Some((0, 0, 500, 300, false)));
+
+		// MDI child window drifted negatively or past new MDICLIENT bottom-right clamps strictly inside.
+		let mdi = clamp_win16_mdi_child_rect(-30, -25, 420, 260, 1392, 640);
+		assert_eq!(mdi, Some((0, 0, 420, 260)));
+		let mdi_br = clamp_win16_mdi_child_rect(900, 500, 400, 300, 800, 500);
+		assert_eq!(mdi_br, Some((400, 200, 400, 300)));
 	}
 }

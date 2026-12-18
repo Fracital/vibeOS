@@ -31,7 +31,33 @@ const publicDir = join(root, 'public');
 const vibeboxDir = join(publicDir, 'vibebox');
 const binRootDir = join(vibeboxDir, 'bin');
 const installScriptPath = join(vibeboxDir, 'install.sh');
-const aliasPaths = [join(publicDir, 'vibebox.sh'), join(publicDir, 'install.sh')];
+const ps1ScriptPath = join(vibeboxDir, 'install.ps1');
+const cmdScriptPath = join(vibeboxDir, 'install.cmd');
+const shAliasPaths = [
+	join(publicDir, 'install.sh'),
+	join(publicDir, 'vibebox.sh'),
+	join(publicDir, 'vibedos.sh'),
+	join(publicDir, 'vibeos.sh'),
+	join(publicDir, 'vibedos', 'install.sh'),
+	join(publicDir, 'vibeos', 'install.sh'),
+];
+const ps1AliasPaths = [
+	join(publicDir, 'install.ps1'),
+	join(publicDir, 'vibebox.ps1'),
+	join(publicDir, 'vibedos.ps1'),
+	join(publicDir, 'vibeos.ps1'),
+	join(publicDir, 'vibedos', 'install.ps1'),
+	join(publicDir, 'vibeos', 'install.ps1'),
+];
+const cmdAliasPaths = [
+	join(publicDir, 'install.cmd'),
+	join(publicDir, 'vibebox.cmd'),
+	join(publicDir, 'vibedos.cmd'),
+	join(publicDir, 'vibeos.cmd'),
+	join(publicDir, 'vibedos', 'install.cmd'),
+	join(publicDir, 'vibeos', 'install.cmd'),
+];
+const aliasPaths = [...shAliasPaths, ...ps1AliasPaths, ...cmdAliasPaths];
 const rootManifestPath = join(vibeboxDir, 'manifest.json');
 
 const PAGES_MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -63,12 +89,13 @@ function detectHostTarget() {
 	let osName;
 	if (hostPlatform() === 'linux') osName = 'linux';
 	else if (hostPlatform() === 'darwin') osName = 'darwin';
+	else if (hostPlatform() === 'win32') osName = 'windows';
 	else throw new Error(`stage-vibebox-cli: unsupported host platform ${hostPlatform()}`);
 
 	const cpu = hostArch();
 	let archName;
 	if (cpu === 'x64') archName = 'x86_64';
-	else if (cpu === 'arm64') archName = osName === 'darwin' ? 'arm64' : 'aarch64';
+	else if (cpu === 'arm64') archName = osName === 'darwin' || osName === 'windows' ? 'arm64' : 'aarch64';
 	else throw new Error(`stage-vibebox-cli: unsupported host architecture ${cpu}`);
 
 	return `${osName}-${archName}`;
@@ -127,15 +154,27 @@ function stripBinary(binPath, target) {
 	spawnSync('strip', [binPath], { stdio: 'ignore' });
 }
 
-function buildTarXz(workDir, archivePath) {
+function buildZip(workDir, binName, archivePath) {
+	const pyRes = spawnSync(
+		'python3',
+		['-m', 'zipfile', '-c', archivePath, binName],
+		{ cwd: workDir, encoding: 'utf8' }
+	);
+	if (pyRes.status === 0) return;
+	const zipRes = spawnSync('zip', ['-q', '-j', archivePath, binName], { cwd: workDir, encoding: 'utf8' });
+	if (zipRes.status === 0) return;
+	throw new Error(`stage-vibebox-cli: zip failed: ${pyRes.stderr || zipRes.stderr || pyRes.status}`);
+}
+
+function buildTarXz(workDir, binName, archivePath) {
 	const tarPath = join(workDir, 'vibebox.tar');
 	let tarRes = spawnSync(
 		'tar',
-		['-C', workDir, '--owner=0', '--group=0', '--numeric-owner', '--mtime=@0', '-cf', tarPath, 'vibebox'],
+		['-C', workDir, '--owner=0', '--group=0', '--numeric-owner', '--mtime=@0', '-cf', tarPath, binName],
 		{ encoding: 'utf8' }
 	);
 	if (tarRes.status !== 0) {
-		tarRes = spawnSync('tar', ['-C', workDir, '-cf', tarPath, 'vibebox'], { encoding: 'utf8' });
+		tarRes = spawnSync('tar', ['-C', workDir, '-cf', tarPath, binName], { encoding: 'utf8' });
 	}
 	if (tarRes.status !== 0) {
 		throw new Error(`stage-vibebox-cli: tar failed: ${tarRes.stderr || tarRes.status}`);
@@ -156,6 +195,7 @@ function verifyExistingTarget(targetDir, meta) {
 	if (!meta || !existsSync(targetDir)) return false;
 	const manifestFile = join(targetDir, 'manifest.sha256');
 	if (!existsSync(manifestFile)) return false;
+	const archiveName = meta.archive || 'vibebox.tar.xz';
 	if (meta.chunked) {
 		if (!Array.isArray(meta.parts) || meta.parts.length === 0) return false;
 		const concatHash = createHash('sha256');
@@ -168,7 +208,7 @@ function verifyExistingTarget(targetDir, meta) {
 		}
 		return concatHash.digest('hex') === meta.archiveSha256;
 	}
-	const archivePath = join(targetDir, 'vibebox.tar.xz');
+	const archivePath = join(targetDir, archiveName);
 	if (!existsSync(archivePath)) return false;
 	const st = statSync(archivePath);
 	return st.size === meta.archiveBytes && sha256File(archivePath) === meta.archiveSha256;
@@ -202,21 +242,25 @@ function stageTargetBinary(binSource, target, chunkThresholdBytes, force) {
 		return existingTarget;
 	}
 
+	const isWindows = target.startsWith('windows-');
+	const binName = isWindows ? 'vibebox.exe' : 'vibebox';
+	const archiveName = isWindows ? 'vibebox.zip' : 'vibebox.tar.xz';
 	const workDir = mkdtempSync(join(tmpdir(), 'vibebox-stage-'));
 	try {
-		const stagedBin = join(workDir, 'vibebox');
+		const stagedBin = join(workDir, binName);
 		copyFileSync(binSource, stagedBin);
 		chmodSync(stagedBin, 0o755);
-		stripBinary(stagedBin, target);
+		if (!isWindows) stripBinary(stagedBin, target);
 
 		const binaryBytes = statSync(stagedBin).size;
 		const binarySha256 = sha256File(stagedBin);
 
-		const archivePath = join(workDir, 'vibebox.tar.xz');
+		const archivePath = join(workDir, archiveName);
 		console.log(
-			`[stage-vibebox-cli] compressing ${target} binary (${(binaryBytes / 1048576).toFixed(2)} MiB stripped) with xz -9...`
+			`[stage-vibebox-cli] compressing ${target} binary (${(binaryBytes / 1048576).toFixed(2)} MiB) into ${archiveName}...`
 		);
-		buildTarXz(workDir, archivePath);
+		if (isWindows) buildZip(workDir, binName, archivePath);
+		else buildTarXz(workDir, binName, archivePath);
 
 		const archiveBuf = readFileSync(archivePath);
 		const archiveBytes = archiveBuf.byteLength;
@@ -224,7 +268,11 @@ function stageTargetBinary(binSource, target, chunkThresholdBytes, force) {
 
 		mkdirSync(targetDir, { recursive: true });
 		for (const entry of readdirSync(targetDir)) {
-			if (entry === 'manifest.sha256' || entry.startsWith('vibebox.tar.xz')) {
+			if (
+				entry === 'manifest.sha256' ||
+				entry.startsWith('vibebox.tar.xz') ||
+				entry.startsWith('vibebox.zip')
+			) {
 				rmSync(join(targetDir, entry), { force: true });
 			}
 		}
@@ -239,18 +287,18 @@ function stageTargetBinary(binSource, target, chunkThresholdBytes, force) {
 				const start = i * CHUNK_PART_BYTES;
 				const end = Math.min(start + CHUNK_PART_BYTES, archiveBytes);
 				const slice = archiveBuf.subarray(start, end);
-				const name = `vibebox.tar.xz.part-${partSuffix(i)}`;
+				const name = `${archiveName}.part-${partSuffix(i)}`;
 				const sha = sha256Buffer(slice);
 				writeFileSync(join(targetDir, name), slice);
 				parts.push({ name, bytes: slice.byteLength, sha256: sha });
 				manifestLines.push(`${sha}  ${name}`);
 			}
 		} else {
-			writeFileSync(join(targetDir, 'vibebox.tar.xz'), archiveBuf);
+			writeFileSync(join(targetDir, archiveName), archiveBuf);
 		}
 
-		manifestLines.push(`${archiveSha256}  vibebox.tar.xz`);
-		manifestLines.push(`${binarySha256}  vibebox`);
+		manifestLines.push(`${archiveSha256}  ${archiveName}`);
+		manifestLines.push(`${binarySha256}  ${binName}`);
 		writeFileSync(join(targetDir, 'manifest.sha256'), `${manifestLines.join('\n')}\n`, 'utf8');
 
 		console.log(
@@ -258,7 +306,7 @@ function stageTargetBinary(binSource, target, chunkThresholdBytes, force) {
 		);
 
 		return {
-			archive: 'vibebox.tar.xz',
+			archive: archiveName,
 			archiveBytes,
 			archiveSha256,
 			binaryBytes,
@@ -272,19 +320,26 @@ function stageTargetBinary(binSource, target, chunkThresholdBytes, force) {
 	}
 }
 
-function syncInstallerScripts() {
-	if (!existsSync(installScriptPath)) {
-		throw new Error(`stage-vibebox-cli: missing ${relative(root, installScriptPath)}`);
+function syncInstallerGroup(srcPath, destPaths, mode) {
+	if (!existsSync(srcPath)) {
+		throw new Error(`stage-vibebox-cli: missing ${relative(root, srcPath)}`);
 	}
-	chmodSync(installScriptPath, 0o755);
-	const body = readFileSync(installScriptPath);
-	for (const aliasPath of aliasPaths) {
+	chmodSync(srcPath, mode);
+	const body = readFileSync(srcPath);
+	for (const aliasPath of destPaths) {
+		mkdirSync(dirname(aliasPath), { recursive: true });
 		writeFileSync(aliasPath, body);
-		chmodSync(aliasPath, 0o755);
+		chmodSync(aliasPath, mode);
 	}
 }
 
-function verifyPosixSyntax() {
+function syncInstallerScripts() {
+	syncInstallerGroup(installScriptPath, shAliasPaths, 0o755);
+	syncInstallerGroup(ps1ScriptPath, ps1AliasPaths, 0o644);
+	syncInstallerGroup(cmdScriptPath, cmdAliasPaths, 0o644);
+}
+
+function verifyInstallerScripts() {
 	for (const shell of ['sh', 'dash']) {
 		const probe = spawnSync('sh', ['-c', `command -v ${shell}`], { encoding: 'utf8' });
 		if (probe.status !== 0) continue;
@@ -293,6 +348,36 @@ function verifyPosixSyntax() {
 			throw new Error(
 				`stage-vibebox-cli: ${shell} -n failed on ${relative(root, installScriptPath)}:\n${check.stderr || check.stdout}`
 			);
+		}
+	}
+
+	const psText = readFileSync(ps1ScriptPath, 'utf8');
+	let depth = 0;
+	for (const ch of psText) {
+		if (ch === '{') depth++;
+		else if (ch === '}') depth--;
+		if (depth < 0) {
+			throw new Error(`stage-vibebox-cli: unmatched closing brace in ${relative(root, ps1ScriptPath)}`);
+		}
+	}
+	if (depth !== 0) {
+		throw new Error(`stage-vibebox-cli: unbalanced braces (depth=${depth}) in ${relative(root, ps1ScriptPath)}`);
+	}
+	for (const req of ['SecurityProtocolType]::Tls12', 'Get-FileHash', 'vibedos', 'vibeos']) {
+		if (!psText.includes(req)) {
+			throw new Error(`stage-vibebox-cli: ${relative(root, ps1ScriptPath)} missing expected token ${req}`);
+		}
+	}
+
+	const cmdText = readFileSync(cmdScriptPath, 'utf8');
+	if (!cmdText.includes('@echo off')) {
+		throw new Error(`stage-vibebox-cli: ${relative(root, cmdScriptPath)} must begin with @echo off`);
+	}
+
+	for (const scriptPath of [installScriptPath, ps1ScriptPath, cmdScriptPath]) {
+		const text = readFileSync(scriptPath, 'utf8');
+		if (text.includes('fracit' + '.al')) {
+			throw new Error(`stage-vibebox-cli: ${relative(root, scriptPath)} contains forbidden canary domain string`);
 		}
 	}
 }
@@ -326,7 +411,9 @@ async function verifyLeakGate() {
 		writeFileSync(join(scratch, 'index.html'), '<!doctype html><title>vibebox-check</title>\n', 'utf8');
 		cpSync(vibeboxDir, join(scratch, 'vibebox'), { recursive: true });
 		for (const aliasPath of aliasPaths) {
-			copyFileSync(aliasPath, join(scratch, relative(publicDir, aliasPath)));
+			const dst = join(scratch, relative(publicDir, aliasPath));
+			mkdirSync(dirname(dst), { recursive: true });
+			copyFileSync(aliasPath, dst);
 		}
 
 		const est = spawnSync(
@@ -359,7 +446,7 @@ async function main() {
 
 	mkdirSync(binRootDir, { recursive: true });
 	syncInstallerScripts();
-	verifyPosixSyntax();
+	verifyInstallerScripts();
 
 	const existing = loadExistingManifest();
 	const targets = { ...(existing?.targets ?? {}) };
@@ -390,8 +477,18 @@ async function main() {
 		name: 'vibebox',
 		version,
 		installer: '/vibebox/install.sh',
-		aliases: ['/vibebox.sh', '/install.sh'],
+		installers: {
+			sh: '/vibebox/install.sh',
+			ps1: '/vibebox/install.ps1',
+			cmd: '/vibebox/install.cmd',
+		},
+		aliases: aliasPaths.map((p) => `/${relative(publicDir, p).replace(/\\/g, '/')}`),
 		installerSha256,
+		installersSha256: {
+			sh: installerSha256,
+			ps1: sha256File(ps1ScriptPath),
+			cmd: sha256File(cmdScriptPath),
+		},
 		targets,
 	};
 	writeFileSync(rootManifestPath, `${JSON.stringify(rootManifest, null, '\t')}\n`, 'utf8');
@@ -399,7 +496,7 @@ async function main() {
 	const checkedFiles = verifySizes();
 	await verifyLeakGate();
 	console.log(
-		`[stage-vibebox-cli] verified ${checkedFiles} staged files (< 25 MiB, POSIX sh/dash syntax ok, estrogen + leak-gate 0 leaks)`
+		`[stage-vibebox-cli] verified ${checkedFiles} staged files (< 25 MiB, sh/dash/ps1/cmd checks ok, estrogen + leak-gate 0 leaks)`
 	);
 }
 

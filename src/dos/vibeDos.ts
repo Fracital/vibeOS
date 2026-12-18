@@ -126,6 +126,7 @@ export {
 export type { DiskImage, DosFsLike, DosMemoryOptions, IdeBlockDevice, NtDirectBootOutcome, SnapshotSummary, SvgaFrame, VideoFrame };
 
 export const VIBEOS_HOST_LAUNCH_PORT = 0x51A;
+export const VIBEOS_COEXEC_PORT = 0x51B;
 export const VIBEOS_HOST_LAUNCH_CPUID_LEAF = 0x40000099;
 
 export interface VibeDosOptions {
@@ -151,6 +152,8 @@ export interface VibeDosOptions {
 	enableVmmDev?: boolean;
 	// callback invoked when the guest triggers a host app launch via port 0x51A or CPUID 0x40000099
 	onHostLaunchApp?: (appId: string) => void;
+	// callback invoked when a real co-exec launcher writes an appId to port 0x51B
+	onCoExecApp?: (appId: string) => void;
 }
 
 export type VibeDosMachineOptions = VibeDosOptions;
@@ -215,8 +218,10 @@ export class VibeDosMachine {
 	externalApStarted = false;
 	onSmpIpi: ((destApicId: number, deliveryMode: number, vector: number, shorthand: number) => void) | null = null;
 	onHostLaunchApp: ((appId: string) => void) | null = null;
+	onCoExecApp: ((appId: string) => void) | null = null;
 	private hostLaunchBuf: number[] = [];
 	private pendingHostLaunches: string[] = [];
+	private coexecBuf: number[] = [];
 
 	// set when the guest asks for a machine reset (8042 0xFE, port 0x92 bit 0, ACPI 0xCF9). the hle
 	// bios cannot post again in place, so execution stops and the host rebuilds the machine on the
@@ -445,6 +450,7 @@ export class VibeDosMachine {
 
 		this.cpu = new Cpu16(this.memory);
 		this.onHostLaunchApp = options?.onHostLaunchApp ?? null;
+		this.onCoExecApp = options?.onCoExecApp ?? null;
 		const handleHostLaunchCpuid = (sub: number) => {
 			this.writeHostLaunchByte(sub & 0xFF);
 			return { eax: 0x56494245, ebx: 0x4F534C43, ecx: 0, edx: 0 };
@@ -494,6 +500,12 @@ export class VibeDosMachine {
 			in8: () => 0x56,
 			out8: (_port: number, val: number) => {
 				this.writeHostLaunchByte(val);
+			},
+		});
+		this.memory.registerIoPortRange(VIBEOS_COEXEC_PORT, VIBEOS_COEXEC_PORT, {
+			in8: () => 0x56,
+			out8: (_port: number, val: number) => {
+				this.writeCoExecByte(val);
 			},
 		});
 		this.bios.setSvga(this.svga);
@@ -1790,6 +1802,21 @@ export class VibeDosMachine {
 		// Guest-to-host app bouncing is disabled; guest applications run inside the VM.
 		this.hostLaunchBuf.length = 0;
 		this.pendingHostLaunches.length = 0;
+	}
+
+	writeCoExecByte(value: number): void {
+		const b = value & 0xff;
+		if (b === 0 || b === 0x0a) {
+			if (this.coexecBuf.length > 0) {
+				const appId = String.fromCharCode(...this.coexecBuf).trim();
+				this.coexecBuf.length = 0;
+				if (appId) this.onCoExecApp?.(appId);
+			}
+			return;
+		}
+		if (b >= 0x20 && b <= 0x7e && this.coexecBuf.length < 120) {
+			this.coexecBuf.push(b);
+		}
 	}
 
 	takeHostLaunches(): string[] {

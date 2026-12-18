@@ -759,6 +759,9 @@ export class VibeRustSession implements VmSession {
 			case 'hostLaunchApp':
 				// Guest-to-host app bouncing is disabled; guest executables run inside the VM.
 				break;
+			case 'coExecApp':
+				this.callbacks.onCoExecApp?.(ev.appId);
+				break;
 			case 'cursorShape': {
 				this.cursor.setGuestDrawsCursor(false);
 				const set = ev.set || this.lastCursorSet || this.defaultCursorSet();

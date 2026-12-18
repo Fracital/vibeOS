@@ -66,6 +66,7 @@ pub struct Host {
 	modern_mouse_sync: ModernMouseSync,
 	mic_buf: Vec<i16>,
 	host_launches: std::collections::VecDeque<String>,
+	coexec_apps: std::collections::VecDeque<String>,
 }
 
 thread_local! {
@@ -134,6 +135,7 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		modern_mouse_sync: ModernMouseSync::new(),
 		mic_buf: vec![0i16; MIC_BUF_CAP],
 		host_launches: std::collections::VecDeque::new(),
+		coexec_apps: std::collections::VecDeque::new(),
 	}))
 }
 
@@ -1173,6 +1175,33 @@ pub unsafe extern "C" fn vibe_take_host_launch(h: *mut Host, out_ptr: *mut u8, m
 		}
 	}
 	let Some(app_id) = h.host_launches.pop_front() else {
+		return 0;
+	};
+	if out_ptr.is_null() || max_len == 0 {
+		return 0;
+	}
+	let bytes = app_id.as_bytes();
+	let n = bytes.len().min(max_len as usize);
+	unsafe {
+		std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, n);
+	}
+	n as u32
+}
+
+/// Drains one queued real-app co-exec ID (written to port 0x51B) into `out_ptr[..max_len]`
+/// as UTF-8 bytes and returns the byte count (0 when the queue is empty).
+///
+/// # Safety
+/// `h` from vibe_create_machine; `out_ptr` valid for `max_len` bytes when `max_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_take_coexec_app(h: *mut Host, out_ptr: *mut u8, max_len: u32) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	if let Some(m) = h.machine.as_mut() {
+		for id in m.take_coexec_apps() {
+			h.coexec_apps.push_back(id);
+		}
+	}
+	let Some(app_id) = h.coexec_apps.pop_front() else {
 		return 0;
 	};
 	if out_ptr.is_null() || max_len == 0 {

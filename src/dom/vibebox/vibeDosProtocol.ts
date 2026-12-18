@@ -249,6 +249,7 @@ export type RunnerToHostMsg =
 	| { type: 'pointer-lock'; locked: boolean }
 	| { type: 'mic-demand'; active: boolean }
 	| { type: 'host-launch-app'; appId: string }
+	| { type: 'co-exec-app'; appId: string }
 	| { type: 'focus-request' }
 	| {
 		type: 'mouse-status';

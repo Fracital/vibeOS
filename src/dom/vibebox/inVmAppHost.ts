@@ -1,0 +1,699 @@
+import type { ClientPaintHost } from '../xfwmClientPaint';
+import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types';
+
+export interface InVmAppHost {
+	launch(rawAppId: string): void;
+	closeAll(): void;
+	dispose(): void;
+}
+
+interface OverlayWindowRecord {
+	readonly id: string;
+	readonly key: string;
+	readonly root: HTMLElement;
+	readonly close: () => void;
+	readonly focus: () => void;
+}
+
+const OVERLAY_STYLE_ID = 'vibebox-invm-overlay-styles';
+
+function ensureOverlayStyles(): void {
+	if (typeof document === 'undefined' || document.getElementById(OVERLAY_STYLE_ID)) return;
+	const style = document.createElement('style');
+	style.id = OVERLAY_STYLE_ID;
+	style.textContent = `
+.vibebox-invm-overlay {
+	position: absolute;
+	inset: 0;
+	z-index: 18;
+	pointer-events: none;
+	overflow: hidden;
+}
+.vibebox-invm-window {
+	position: absolute;
+	display: flex;
+	flex-direction: column;
+	background: #c0c0c0;
+	border: 2px solid #000000;
+	box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35), inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
+	color: #000000;
+	font-family: "MS Sans Serif", Tahoma, "Segoe UI", sans-serif;
+	font-size: 11px;
+	pointer-events: auto;
+	cursor: default !important;
+	min-width: 240px;
+	min-height: 160px;
+}
+.vibebox-invm-window * {
+	cursor: default !important;
+}
+.vibebox-invm-window button,
+.vibebox-invm-window a,
+.vibebox-invm-window [role="button"] {
+	cursor: pointer !important;
+}
+.vibebox-invm-window input,
+.vibebox-invm-window textarea,
+.vibebox-invm-window [contenteditable="true"] {
+	cursor: text !important;
+	user-select: text !important;
+	-webkit-user-select: text !important;
+}
+.vibebox-invm-titlebar {
+	height: 22px;
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	padding: 0 4px;
+	background: #000080;
+	color: #ffffff;
+	font-weight: 700;
+	font-size: 11px;
+	line-height: 22px;
+	user-select: none;
+	border-bottom: 1px solid #000000;
+}
+.vibebox-invm-window[data-active="false"] .vibebox-invm-titlebar {
+	background: #808080;
+	color: #d4d0c8;
+}
+.vibebox-invm-titlebar-icon {
+	width: 14px;
+	height: 14px;
+	flex: 0 0 auto;
+	image-rendering: pixelated;
+}
+.vibebox-invm-titlebar-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.vibebox-invm-titlebar-controls {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	flex: 0 0 auto;
+}
+.vibebox-invm-ctrl-btn {
+	width: 16px;
+	height: 16px;
+	padding: 0;
+	border: 1px solid #000000;
+	background: #c0c0c0;
+	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
+	color: #000000;
+	font-size: 11px;
+	font-weight: 700;
+	line-height: 13px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+.vibebox-invm-ctrl-btn:active {
+	box-shadow: inset -1px -1px 0 #ffffff, inset 1px 1px 0 #808080;
+}
+.vibebox-invm-body {
+	position: relative;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	background: #ffffff;
+	margin: 2px;
+	border: 1px solid #808080;
+}
+.vibebox-invm-resize-handle {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	width: 12px;
+	height: 12px;
+	cursor: nwse-resize !important;
+	background: linear-gradient(135deg, transparent 50%, #808080 50%, #808080 65%, transparent 65%, transparent 78%, #404040 78%);
+}
+`;
+	document.head.appendChild(style);
+}
+
+function clamp(value: number, min: number, max: number): number {
+	if (max < min) return min;
+	return Math.max(min, Math.min(max, value));
+}
+
+function stopGuestEventBleed(el: HTMLElement): void {
+	const stop = (ev: Event): void => {
+		ev.stopPropagation();
+	};
+	for (const evt of [
+		'pointerdown',
+		'pointerup',
+		'pointermove',
+		'mousedown',
+		'mouseup',
+		'mousemove',
+		'click',
+		'dblclick',
+		'contextmenu',
+		'wheel',
+		'keydown',
+		'keyup',
+	]) {
+		el.addEventListener(evt, stop);
+	}
+}
+
+export function createInVmAppHost(
+	parentApi: DesktopAPI,
+	screenEl: HTMLElement,
+	presetKey: string,
+): InVmAppHost {
+	ensureOverlayStyles();
+
+	const overlayRoot = document.createElement('div');
+	overlayRoot.className = 'vibebox-invm-overlay';
+	overlayRoot.dataset.preset = presetKey;
+	screenEl.appendChild(overlayRoot);
+
+	const windows = new Map<string, OverlayWindowRecord>();
+	const appKeyToWindowId = new Map<string, string>();
+	let nextWindowSeq = 1;
+	let topZ = 20;
+	let activeKey = '';
+	let disposed = false;
+
+	const clampBounds = (
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		minW = 240,
+		minH = 160,
+	) => {
+		const maxW = Math.max(minW + 16, screenEl.clientWidth || 640);
+		const maxH = Math.max(minH + 16, screenEl.clientHeight || 480);
+		const width = clamp(w, minW, maxW - 8);
+		const height = clamp(h, minH, maxH - 8);
+		const left = clamp(x, 4, maxW - width - 4);
+		const top = clamp(y, 4, maxH - height - 4);
+		return { left, top, width, height };
+	};
+
+	const createOverlayWindow = (spec: WindowSpec): DesktopWindow => {
+		const winId = `vibebox-invm-win-${nextWindowSeq++}`;
+		const key = activeKey || spec.appId || winId;
+
+		const root = document.createElement('div');
+		root.className = 'vibebox-invm-window';
+		root.dataset.active = 'true';
+		root.tabIndex = -1;
+		stopGuestEventBleed(root);
+
+		const minWidth = spec.minWidth ?? 240;
+		const minHeight = spec.minHeight ?? 160;
+		const screenW = screenEl.clientWidth || 640;
+		const screenH = screenEl.clientHeight || 480;
+		const cascade = ((nextWindowSeq - 1) % 6) * 20;
+		const initW = spec.width ?? Math.min(720, Math.max(320, screenW - 48));
+		const initH = spec.height ?? Math.min(480, Math.max(220, screenH - 48));
+		const initX =
+			spec.x ?? Math.max(12, Math.floor((screenW - initW) / 2) + (spec.position === 'center' ? 0 : cascade));
+		const initY =
+			spec.y ?? Math.max(12, Math.floor((screenH - initH) / 2) + (spec.position === 'center' ? 0 : cascade));
+		let bounds = clampBounds(initX, initY, initW, initH, minWidth, minHeight);
+		let savedRestoreBounds = { ...bounds };
+		let maximized = false;
+		let fullscreen = false;
+		let minimized = false;
+		let focused = true;
+		let keepAbove = false;
+		let closed = false;
+		let renderCleanup: (() => void) | undefined;
+		const stateListeners = new Set<(state: { maximized: boolean; focused: boolean }) => void>();
+
+		const notifyState = (): void => {
+			for (const listener of stateListeners) {
+				listener({ maximized, focused });
+			}
+		};
+
+		const applyBounds = (): void => {
+			if (maximized || fullscreen) {
+				const maxW = Math.max(minWidth + 16, screenEl.clientWidth || 640);
+				const maxH = Math.max(minHeight + 16, screenEl.clientHeight || 480);
+				root.style.left = '0px';
+				root.style.top = '0px';
+				root.style.width = `${maxW}px`;
+				root.style.height = `${maxH}px`;
+			} else {
+				root.style.left = `${bounds.left}px`;
+				root.style.top = `${bounds.top}px`;
+				root.style.width = `${bounds.width}px`;
+				root.style.height = minimized ? '26px' : `${bounds.height}px`;
+			}
+		};
+
+		const titleBar = document.createElement('div');
+		titleBar.className = 'vibebox-invm-titlebar';
+		if (spec.chrome === false || spec.frameless) {
+			titleBar.style.display = 'none';
+		}
+
+		let iconEl: HTMLImageElement | null = null;
+		const titleTextEl = document.createElement('span');
+		titleTextEl.className = 'vibebox-invm-titlebar-text';
+		titleTextEl.textContent = spec.title || 'Application';
+
+		const controlsEl = document.createElement('div');
+		controlsEl.className = 'vibebox-invm-titlebar-controls';
+
+		const minBtn = document.createElement('button');
+		minBtn.type = 'button';
+		minBtn.className = 'vibebox-invm-ctrl-btn';
+		minBtn.title = 'Minimize';
+		minBtn.textContent = '_';
+
+		const maxBtn = document.createElement('button');
+		maxBtn.type = 'button';
+		maxBtn.className = 'vibebox-invm-ctrl-btn';
+		maxBtn.title = 'Maximize';
+		maxBtn.textContent = '□';
+
+		const closeBtn = document.createElement('button');
+		closeBtn.type = 'button';
+		closeBtn.className = 'vibebox-invm-ctrl-btn';
+		closeBtn.title = 'Close';
+		closeBtn.textContent = '×';
+
+		controlsEl.append(minBtn, maxBtn, closeBtn);
+
+		if (spec.icon) {
+			iconEl = document.createElement('img');
+			iconEl.className = 'vibebox-invm-titlebar-icon';
+			iconEl.src = spec.icon;
+			iconEl.alt = '';
+			titleBar.appendChild(iconEl);
+		}
+		titleBar.append(titleTextEl, controlsEl);
+
+		const contentEl = document.createElement('div');
+		contentEl.className = 'vibebox-invm-body';
+
+		const resizeHandle = document.createElement('div');
+		resizeHandle.className = 'vibebox-invm-resize-handle';
+		if (spec.resizable === false) {
+			resizeHandle.style.display = 'none';
+		}
+
+		root.append(titleBar, contentEl, resizeHandle);
+		overlayRoot.appendChild(root);
+
+		const closeWindow = (): void => {
+			if (closed) return;
+			if (spec.beforeClose && spec.beforeClose() === false) return;
+			closed = true;
+			stateListeners.clear();
+			try {
+				renderCleanup?.();
+			} catch {
+				// Best-effort cleanup on close
+			}
+			root.remove();
+			windows.delete(winId);
+			if (appKeyToWindowId.get(key) === winId) {
+				appKeyToWindowId.delete(key);
+			}
+		};
+
+		const focusWindow = (): void => {
+			if (closed) return;
+			if (minimized) {
+				minimized = false;
+				contentEl.style.display = '';
+				applyBounds();
+			}
+			for (const rec of windows.values()) {
+				const isTarget = rec.id === winId;
+				rec.root.dataset.active = isTarget ? 'true' : 'false';
+				if (isTarget) {
+					topZ += 1;
+					rec.root.style.zIndex = String(topZ);
+				}
+			}
+			focused = true;
+			root.focus({ preventScroll: true });
+			notifyState();
+		};
+
+		const toggleMaximize = (): void => {
+			if (closed) return;
+			if (!maximized) {
+				savedRestoreBounds = { ...bounds };
+				maximized = true;
+				minimized = false;
+				contentEl.style.display = '';
+			} else {
+				maximized = false;
+				bounds = clampBounds(
+					savedRestoreBounds.left,
+					savedRestoreBounds.top,
+					savedRestoreBounds.width,
+					savedRestoreBounds.height,
+					minWidth,
+					minHeight,
+				);
+			}
+			applyBounds();
+			notifyState();
+		};
+
+		const bindDrag = (handle: HTMLElement): (() => void) => {
+			const onDown = (ev: PointerEvent): void => {
+				if (ev.button !== 0 || (ev.target as HTMLElement)?.closest('button')) return;
+				focusWindow();
+				if (maximized || fullscreen) return;
+				ev.preventDefault();
+				const startX = ev.clientX;
+				const startY = ev.clientY;
+				const origLeft = bounds.left;
+				const origTop = bounds.top;
+				const onMove = (moveEv: PointerEvent): void => {
+					bounds = clampBounds(
+						origLeft + (moveEv.clientX - startX),
+						origTop + (moveEv.clientY - startY),
+						bounds.width,
+						bounds.height,
+						minWidth,
+						minHeight,
+					);
+					applyBounds();
+				};
+				const onUp = (): void => {
+					window.removeEventListener('pointermove', onMove, true);
+					window.removeEventListener('pointerup', onUp, true);
+				};
+				window.addEventListener('pointermove', onMove, true);
+				window.addEventListener('pointerup', onUp, true);
+			};
+			handle.addEventListener('pointerdown', onDown);
+			return () => handle.removeEventListener('pointerdown', onDown);
+		};
+
+		bindDrag(titleBar);
+
+		root.addEventListener('pointerdown', () => {
+			focusWindow();
+		});
+
+		minBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			minimized = !minimized;
+			if (minimized) maximized = false;
+			contentEl.style.display = minimized ? 'none' : '';
+			applyBounds();
+			notifyState();
+		});
+		maxBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			toggleMaximize();
+		});
+		closeBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			closeWindow();
+		});
+
+		resizeHandle.addEventListener('pointerdown', (ev) => {
+			if (ev.button !== 0 || maximized || fullscreen || spec.resizable === false) return;
+			ev.stopPropagation();
+			ev.preventDefault();
+			const startX = ev.clientX;
+			const startY = ev.clientY;
+			const origW = bounds.width;
+			const origH = bounds.height;
+			const onMove = (moveEv: PointerEvent): void => {
+				bounds = clampBounds(
+					bounds.left,
+					bounds.top,
+					origW + (moveEv.clientX - startX),
+					origH + (moveEv.clientY - startY),
+					minWidth,
+					minHeight,
+				);
+				applyBounds();
+			};
+			const onUp = (): void => {
+				window.removeEventListener('pointermove', onMove, true);
+				window.removeEventListener('pointerup', onUp, true);
+			};
+			window.addEventListener('pointermove', onMove, true);
+			window.addEventListener('pointerup', onUp, true);
+		});
+
+		applyBounds();
+		const desktopWin: DesktopWindow = {
+			element: root,
+			content: contentEl,
+			controls: controlsEl,
+			setTitle(title: string) {
+				titleTextEl.textContent = title;
+			},
+			setIcon(icon: string) {
+				if (!iconEl) {
+					iconEl = document.createElement('img');
+					iconEl.className = 'vibebox-invm-titlebar-icon';
+					iconEl.alt = '';
+					titleBar.insertBefore(iconEl, titleTextEl);
+				}
+				iconEl.src = icon;
+			},
+			setAppId() {
+				// Window stays scoped to the VM overlay
+			},
+			setSize(width: number, height: number) {
+				bounds = clampBounds(bounds.left, bounds.top, width, height, minWidth, minHeight);
+				applyBounds();
+			},
+			setGeometryHints() {
+				// Bounded by viewport dimensions
+			},
+			attachClientPaint(): ClientPaintHost {
+				return {
+					beginFrame: () => undefined,
+					presentComplete: () => false,
+					invalidate: () => {},
+					dispose: () => {},
+				};
+			},
+			focus: focusWindow,
+			minimize() {
+				if (closed || minimized) return;
+				minimized = true;
+				maximized = false;
+				contentEl.style.display = 'none';
+				applyBounds();
+				notifyState();
+			},
+			toggleMaximize,
+			isMaximized: () => maximized,
+			isFocused: () => focused,
+			onStateChange(listener) {
+				stateListeners.add(listener);
+				return () => {
+					stateListeners.delete(listener);
+				};
+			},
+			toggleFullscreen() {
+				fullscreen = !fullscreen;
+				applyBounds();
+			},
+			isFullscreen: () => fullscreen,
+			bindDrag,
+			beginMoveResize() {
+				// Pointer drag and corner handle handle interactive move/resize
+			},
+			setKeepAbove(above: boolean) {
+				keepAbove = above;
+				if (above) {
+					topZ += 1;
+					root.style.zIndex = String(topZ + 10);
+				}
+			},
+			isKeepAbove: () => keepAbove,
+			bindTitlebar: bindDrag,
+			close: closeWindow,
+			setBounds(left: number, top: number, width: number, height: number) {
+				if (maximized) return;
+				bounds = clampBounds(left, top, width, height, minWidth, minHeight);
+				applyBounds();
+			},
+			moveBy(dx: number, dy: number) {
+				if (maximized) return;
+				bounds = clampBounds(bounds.left + dx, bounds.top + dy, bounds.width, bounds.height, minWidth, minHeight);
+				applyBounds();
+			},
+			setTransientFor() {
+				// Overlay windows remain self-contained inside screenEl
+			},
+			setModal() {
+				focusWindow();
+			},
+		};
+
+		windows.set(winId, {
+			id: winId,
+			key,
+			root,
+			close: closeWindow,
+			focus: focusWindow,
+		});
+		appKeyToWindowId.set(key, winId);
+		focusWindow();
+
+		try {
+			const cleanup = spec.render(desktopWin);
+			if (typeof cleanup === 'function') {
+				renderCleanup = cleanup;
+			}
+		} catch (err) {
+			const pre = document.createElement('pre');
+			pre.style.margin = '8px';
+			pre.style.fontFamily = 'monospace';
+			pre.style.whiteSpace = 'pre-wrap';
+			pre.textContent = err instanceof Error ? err.message : String(err);
+			contentEl.appendChild(pre);
+		}
+
+		return desktopWin;
+	};
+
+	const hostApi: DesktopAPI = new Proxy(parentApi, {
+		get(target, prop, receiver) {
+			switch (prop) {
+				case 'openWindow':
+					return (spec: WindowSpec) => createOverlayWindow(spec);
+				case 'openWebApp':
+					return (title: string, url: string, icon?: string, width?: number, height?: number) => {
+						return createOverlayWindow({
+							title,
+							icon,
+							width: width ?? 680,
+							height: height ?? 440,
+							render: (win) => {
+								const iframe = document.createElement('iframe');
+								iframe.src = url;
+								iframe.style.width = '100%';
+								iframe.style.height = '100%';
+								iframe.style.border = '0';
+								iframe.style.display = 'block';
+								win.content.appendChild(iframe);
+							},
+						});
+					};
+				case 'openBrowser':
+					return (url?: string) => {
+						void import('../browser').then(({ launchBrowser }) => {
+							if (!disposed) {
+								launchBrowser(hostApi, url);
+							}
+						});
+					};
+				case 'openApp':
+					return (appId: string) => {
+						void launchAsync(appId);
+						return true;
+					};
+				default: {
+					const value = Reflect.get(target, prop, receiver);
+					return typeof value === 'function' ? value.bind(target) : value;
+				}
+			}
+		},
+	});
+
+	const launchAsync = async (rawAppId: string): Promise<void> => {
+		const trimmed = rawAppId.trim();
+		if (!trimmed || disposed) return;
+		const normalizedKey = trimmed.toLowerCase();
+		const existingId = appKeyToWindowId.get(normalizedKey);
+		if (existingId) {
+			const existing = windows.get(existingId);
+			if (existing) {
+				existing.focus();
+				return;
+			}
+			appKeyToWindowId.delete(normalizedKey);
+		}
+
+		activeKey = normalizedKey;
+		try {
+			const [{ resolveHostLaunchTarget }, { vibeosApplications }, { openPortableVapp }] =
+				await Promise.all([
+					import('./hostLaunchAppResolver'),
+					import('../apps'),
+					import('../win32Runner'),
+				]);
+			if (disposed) return;
+
+			const apps = vibeosApplications(hostApi);
+			const target = resolveHostLaunchTarget(trimmed);
+			if (target?.kind === 'alias') {
+				const matched = apps.find((entry) => entry.id === target.appId);
+				if (matched) {
+					matched.launch([]);
+					return;
+				}
+			}
+			if (target?.kind === 'vapp') {
+				openPortableVapp(hostApi, target.pkgId, {
+					osId: target.osId,
+					versionId: target.versionId,
+					title: target.title,
+					icon: target.icon,
+				});
+				return;
+			}
+
+			const directApp = apps.find((entry) => entry.id.toLowerCase() === normalizedKey);
+			if (directApp) {
+				directApp.launch([]);
+				return;
+			}
+
+			const fallbackOs =
+				presetKey === 'win31' || presetKey === 'win30' || presetKey === 'win203' || presetKey === 'win101'
+					? 'winxp'
+					: presetKey;
+			openPortableVapp(hostApi, normalizedKey.replace(/^vapp-/, ''), {
+				osId: fallbackOs,
+				title: trimmed,
+			});
+		} finally {
+			if (activeKey === normalizedKey) {
+				activeKey = '';
+			}
+		}
+	};
+
+	return {
+		launch(rawAppId: string) {
+			void launchAsync(rawAppId);
+		},
+		closeAll() {
+			for (const rec of [...windows.values()]) {
+				rec.close();
+			}
+			windows.clear();
+			appKeyToWindowId.clear();
+		},
+		dispose() {
+			disposed = true;
+			for (const rec of [...windows.values()]) {
+				rec.close();
+			}
+			windows.clear();
+			appKeyToWindowId.clear();
+			overlayRoot.remove();
+		},
+	};
+}

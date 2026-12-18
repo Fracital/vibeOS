@@ -1007,7 +1007,13 @@ fn run_desktop(extra: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
 	let argv0 = std::env::args().next().unwrap_or_default();
-	let invoked_as_vibeos = Path::new(&argv0).file_name().and_then(|s| s.to_str()).map(|s| s == "vibeos").unwrap_or(false);
+	let exe_stem = Path::new(&argv0)
+		.file_stem()
+		.and_then(|s| s.to_str())
+		.unwrap_or("")
+		.to_ascii_lowercase();
+	let invoked_as_vibeos = exe_stem == "vibeos";
+	let invoked_as_vibedos = exe_stem == "vibedos";
 	let args: Vec<String> = std::env::args().skip(1).collect();
 	if invoked_as_vibeos {
 		match args.first().map(String::as_str) {
@@ -1021,6 +1027,21 @@ fn main() -> ExitCode {
 				return ExitCode::SUCCESS;
 			}
 			Some(a) if a.starts_with('-') => return run_desktop(&args),
+			_ => {}
+		}
+	}
+	if invoked_as_vibedos {
+		match args.first().map(String::as_str) {
+			Some("-V" | "--version" | "version") => {
+				println!("vibedos {}", env!("CARGO_PKG_VERSION"));
+				return ExitCode::SUCCESS;
+			}
+			Some(first) if PRESETS.iter().any(|p| p.name == first) => {
+				let mut run_args = Vec::with_capacity(args.len() + 1);
+				run_args.push("run".to_string());
+				run_args.extend(args.iter().cloned());
+				return run_or_aot("run", &run_args);
+			}
 			_ => {}
 		}
 	}
@@ -1105,43 +1126,45 @@ fn main() -> ExitCode {
 		Some("daemon") => daemon::cmd_daemon(&args[1..]),
 		Some("mcp") => mcp::cmd_mcp(&args[1..]),
 		Some("service") => service::cmd_service(&args[1..]),
-		Some(cmd @ ("run" | "aot-compile")) => {
-			if args[1..].iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
-				println!("{USAGE}");
-				return ExitCode::SUCCESS;
-			}
-			let mut o = match parse_run(&args[1..]) {
-				Ok(o) => o,
-				Err(e) => {
-					eprintln!("{e}");
-					return ExitCode::from(2);
-				}
-			};
-			o.raw_args = args.clone();
-			if cmd == "aot-compile" {
-				o.aot_compile = true;
-				o.jit = true;
-				if o.steps.is_empty() {
-					o.steps.push(("--run".into(), "20000000".into()));
-				}
-			}
-			if o.engine == EngineKind::Node {
-				return run_node(&o);
-			}
-			let t0 = Instant::now();
-			let res = run(o);
-			println!("[vibebox] wall {:.1} ms, peak RSS {:.0} MB", t0.elapsed().as_secs_f64() * 1e3, devtools::peak_rss_mb());
-			match res {
-				Ok(()) => ExitCode::SUCCESS,
-				Err(e) => {
-					eprintln!("vibebox: {e}");
-					ExitCode::FAILURE
-				}
-			}
-		}
+		Some(cmd @ ("run" | "aot-compile")) => run_or_aot(cmd, &args),
 		_ => {
 			eprintln!("{USAGE}");
 			ExitCode::from(2)
+		}
+	}
+}
+
+fn run_or_aot(cmd: &str, args: &[String]) -> ExitCode {
+	if args[1..].iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+		println!("{USAGE}");
+		return ExitCode::SUCCESS;
+	}
+	let mut o = match parse_run(&args[1..]) {
+		Ok(o) => o,
+		Err(e) => {
+			eprintln!("{e}");
+			return ExitCode::from(2);
+		}
+	};
+	o.raw_args = args.to_vec();
+	if cmd == "aot-compile" {
+		o.aot_compile = true;
+		o.jit = true;
+		if o.steps.is_empty() {
+			o.steps.push(("--run".into(), "20000000".into()));
+		}
+	}
+	if o.engine == EngineKind::Node {
+		return run_node(&o);
+	}
+	let t0 = Instant::now();
+	let res = run(o);
+	println!("[vibebox] wall {:.1} ms, peak RSS {:.0} MB", t0.elapsed().as_secs_f64() * 1e3, devtools::peak_rss_mb());
+	match res {
+		Ok(()) => ExitCode::SUCCESS,
+		Err(e) => {
+			eprintln!("vibebox: {e}");
+			ExitCode::FAILURE
 		}
 	}
 }

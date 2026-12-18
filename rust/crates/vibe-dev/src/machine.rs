@@ -160,10 +160,16 @@ pub struct Hw {
 	host_launch_buf: Vec<u8>,
 	/// Legacy guest-to-host app launch queue (always empty; guest apps never bounce to host).
 	pending_host_launches: Vec<String>,
+	/// Dedicated co-exec channel buffer for real in-VM app hosting (port 0x51B).
+	coexec_buf: Vec<u8>,
+	/// Queued co-exec app IDs written to port 0x51B.
+	pending_coexec_apps: Vec<String>,
 }
 
 /// Legacy I/O port for guest-to-host app launch probes (writes are ignored so apps stay in-guest).
 pub const VIBEOS_HOST_LAUNCH_PORT: u16 = 0x51A;
+/// Dedicated I/O port for real in-VM app co-execution (mounted inside the VM viewport).
+pub const VIBEOS_COEXEC_PORT: u16 = 0x51B;
 /// Legacy CPUID leaf for guest-to-host app launch probes (writes are ignored so apps stay in-guest).
 pub const VIBEOS_HOST_LAUNCH_CPUID_LEAF: u32 = 0x4000_0099;
 
@@ -345,7 +351,7 @@ impl Hw {
 		if (0x3B0..=0x3DF).contains(&port) {
 			return self.vga.in8(port);
 		}
-		if port == VIBEOS_HOST_LAUNCH_PORT {
+		if port == VIBEOS_HOST_LAUNCH_PORT || port == VIBEOS_COEXEC_PORT {
 			return 0x56;
 		}
 		if let Some(v) = self.dev_in(port, 1) {
@@ -393,6 +399,10 @@ impl Hw {
 			self.write_host_launch_byte(v);
 			return;
 		}
+		if port == VIBEOS_COEXEC_PORT {
+			self.write_coexec_byte(v);
+			return;
+		}
 		if self.dev_out(port, 1, v as u32) {
 			return;
 		}
@@ -413,6 +423,28 @@ impl Hw {
 	pub fn take_host_launches(&mut self) -> Vec<String> {
 		self.pending_host_launches.clear();
 		Vec::new()
+	}
+
+	fn write_coexec_byte(&mut self, v: u8) {
+		if v == 0 || v == b'\n' {
+			if !self.coexec_buf.is_empty() {
+				if let Ok(s) = std::str::from_utf8(&self.coexec_buf) {
+					let trimmed = s.trim();
+					if !trimmed.is_empty() && self.pending_coexec_apps.len() < 32 {
+						self.pending_coexec_apps.push(trimmed.to_string());
+					}
+				}
+				self.coexec_buf.clear();
+			}
+			return;
+		}
+		if (v.is_ascii_graphic() || v == b' ') && self.coexec_buf.len() < 120 {
+			self.coexec_buf.push(v);
+		}
+	}
+
+	pub fn take_coexec_apps(&mut self) -> Vec<String> {
+		std::mem::take(&mut self.pending_coexec_apps)
 	}
 
 	fn ctx(&mut self) -> (DevCtx<'_>, HighRamGuard, &mut IdeController, &mut AcpiPm) {
@@ -2635,6 +2667,8 @@ impl Machine {
 			bios_rom,
 			host_launch_buf: Vec::new(),
 			pending_host_launches: Vec::new(),
+			coexec_buf: Vec::new(),
+			pending_coexec_apps: Vec::new(),
 		};
 		hw.service();
 		let now = Instant::now();
@@ -3109,6 +3143,8 @@ impl Machine {
 			bios_rom: None,
 			host_launch_buf: Vec::new(),
 			pending_host_launches: Vec::new(),
+			coexec_buf: Vec::new(),
+			pending_coexec_apps: Vec::new(),
 		};
 		if hw.serial_mouse.is_mouse_attached() {
 			hw.serial_mouse.attach_bda(&mut hw.ram);
@@ -4211,6 +4247,11 @@ impl Machine {
 	/// Drains host app IDs queued by the guest via port 0x51A or CPUID leaf 0x40000099.
 	pub fn take_host_launches(&mut self) -> Vec<String> {
 		self.board.hw.take_host_launches()
+	}
+
+	/// Drains co-exec app IDs queued by the guest via dedicated port 0x51B.
+	pub fn take_coexec_apps(&mut self) -> Vec<String> {
+		self.board.hw.take_coexec_apps()
 	}
 
 	fn screen_dimensions(&self) -> (u32, u32) {
@@ -5892,5 +5933,12 @@ mod tests {
 			m.take_host_launches().is_empty(),
 			"CPUID 0x40000099 writes must be ignored so guest apps never bounce to the host UI"
 		);
+
+		assert_eq!(m.board.io_read(VIBEOS_COEXEC_PORT, 1), 0x56);
+		for &b in b"vapp-blender\0" {
+			m.board.io_write(VIBEOS_COEXEC_PORT, 1, b as u32);
+		}
+		assert_eq!(m.take_coexec_apps(), vec!["vapp-blender".to_string()]);
+		assert!(m.take_coexec_apps().is_empty());
 	}
 }

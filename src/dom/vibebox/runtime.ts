@@ -26,6 +26,7 @@ import { vmDeviceIconUrl } from '../vmOsIcons';
 import { VibeNativeWinSession } from './vibeNativeWinSession';
 import { V86Session, createV64Session } from './v86Session';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
+import { createInVmAppHost } from './inVmAppHost';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { activeVmSessions, type VmSession } from './session';
 import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
@@ -747,6 +748,7 @@ export function launchVmRuntime(
 			seamlessCanvas.style.pointerEvents = 'none';
 			seamlessCanvas.hidden = true;
 			screenEl.append(canvasScreen, seamlessCanvas);
+			const inVmAppHost = createInVmAppHost(api, screenEl, vm.presetKey ?? vm.id);
 
 			// Keep the active guest cursor mirrored across the viewport, screen container, and
 			// overlays so hovering over any VM overlay or seamless surface never reverts to the
@@ -5529,6 +5531,10 @@ export function launchVmRuntime(
 						onHostLaunchApp: (_appId) => {
 							// Guest applications always launch inside the emulator, never in the host vibeOS UI.
 						},
+						onCoExecApp: (appId) => {
+							if (closed) return;
+							inVmAppHost.launch(appId);
+						},
 						onProgress: (label, fraction) => {
 							if (closed) return;
 							const pct = Math.round(fraction * 100);
@@ -5737,6 +5743,7 @@ export function launchVmRuntime(
 						},
 						onStopped: () => {
 							if (closed) return;
+							inVmAppHost.closeAll();
 							syncPauseOverlay();
 							updateWindowTitle();
 							syncLeds();
@@ -5808,6 +5815,7 @@ export function launchVmRuntime(
 				const prev = session;
 				unsubSessionGpu?.();
 				unsubSessionGpu = null;
+				inVmAppHost.closeAll();
 				await prev.destroy();
 				if (closed) return;
 				session = createVmSession(vm, cold || Boolean(pendingRestoreBytes), selectedEngineOverride);
@@ -5888,6 +5896,7 @@ export function launchVmRuntime(
 				unsubSessionGpu?.();
 				unsubSessionGpu = null;
 				unsubStore();
+				inVmAppHost.dispose();
 				childDialogs.closeAll();
 				closeDialogWin = null;
 				closeDialogOpen = false;

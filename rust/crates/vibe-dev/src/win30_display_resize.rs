@@ -777,15 +777,15 @@ impl Win30DisplayResizer {
 					let bottom = read_phys_u16(&hw.ram, a + 0x1C).unwrap_or(0) as i16;
 					let win_w = right.saturating_sub(left);
 					let win_h = bottom.saturating_sub(top);
-					if left <= 0 && top <= 0 && right >= old_w as i16 && bottom >= old_h as i16 {
-						if left < 0 || top < 0 {
+					if win_w >= (old_w as i16).saturating_sub(16) && win_h >= (old_h as i16).saturating_sub(16) {
+						if left >= -8 && left < 0 && top >= -8 && top < 0 && right >= (old_w as i16) - 4 && bottom >= (old_h as i16) - 4 {
 							move_specs.push((hwnd, -4, -4, new_w + 8, new_h + 8));
 						} else {
 							move_specs.push((hwnd, 0, 0, new_w, new_h));
 						}
 					} else if right > new_w as i16 || bottom > new_h as i16 || left < 0 || top < 0 {
-						let cw = (win_w.max(64)).min(new_w as i16);
-						let ch = (win_h.max(48)).min(new_h as i16);
+						let cw = win_w.clamp(120.min(new_w as i16), new_w as i16);
+						let ch = win_h.clamp(80.min(new_h as i16), new_h as i16);
 						let cx = left.clamp(0, (new_w as i16).saturating_sub(cw));
 						let cy = top.clamp(0, (new_h as i16).saturating_sub(ch));
 						move_specs.push((hwnd, cx, cy, cw as u16, ch as u16));

@@ -2,19 +2,45 @@
 	"name": "vibebox",
 	"version": "0.1.0",
 	"installer": "/vibebox/install.sh",
+	"installers": {
+		"sh": "/vibebox/install.sh",
+		"ps1": "/vibebox/install.ps1",
+		"cmd": "/vibebox/install.cmd"
+	},
 	"aliases": [
+		"/install.sh",
 		"/vibebox.sh",
-		"/install.sh"
+		"/vibedos.sh",
+		"/vibeos.sh",
+		"/vibedos/install.sh",
+		"/vibeos/install.sh",
+		"/install.ps1",
+		"/vibebox.ps1",
+		"/vibedos.ps1",
+		"/vibeos.ps1",
+		"/vibedos/install.ps1",
+		"/vibeos/install.ps1",
+		"/install.cmd",
+		"/vibebox.cmd",
+		"/vibedos.cmd",
+		"/vibeos.cmd",
+		"/vibedos/install.cmd",
+		"/vibeos/install.cmd"
 	],
-	"installerSha256": "2fa49371ce59488d387e420380067ea5dc013f154dd13521905e7c65feeb655c",
+	"installerSha256": "4b579714b57a890d9d975bc2078dc97a055d6bb9a04f2a7a549c3bc79eecc527",
+	"installersSha256": {
+		"sh": "4b579714b57a890d9d975bc2078dc97a055d6bb9a04f2a7a549c3bc79eecc527",
+		"ps1": "f48657ee45aa78571d28faec90adbe1295f9419dac064681c79cccd8b28dceae",
+		"cmd": "d33471081e340df428cfdb61a1bc541fc3f352b89b62f2cdbee43de77c14c70a"
+	},
 	"targets": {
 		"linux-x86_64": {
 			"archive": "vibebox.tar.xz",
-			"archiveBytes": 19848216,
-			"archiveSha256": "b54efeb1b7c1179131c7ea8a1d8a2994262b6efac725db59e17688c4d2d9dc56",
-			"binaryBytes": 78699912,
-			"binarySha256": "aaa30fcf71df9bbbfaa5550b717909d6b4a1a6b18df0c64460fad9c8f10934f2",
-			"sourceSha256": "9732625c59d1bdc0a1d2f1b1970536025710975e9e7502edbfa68940652ae31a",
+			"archiveBytes": 19850916,
+			"archiveSha256": "9951f8cf7722b08e843b3fdf80d03b43376cfa55ec869ea5fcdb2271692dd42a",
+			"binaryBytes": 78708104,
+			"binarySha256": "1ea230a1e62772e38cbfa9b68174dd1115e0ed089b758b5a268a661b816d3f55",
+			"sourceSha256": "e7b5c91af8a7932285f2c2e5f1230d079427d43548e80ecb03cb3761ab56247a",
 			"chunked": false,
 			"parts": []
 		}

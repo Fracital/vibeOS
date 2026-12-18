@@ -409,15 +409,15 @@ export class Win31DisplayResizer {
 					const bottom = (rd16(ram, a + 0x0e) << 16) >> 16;
 					const winW = right - left;
 					const winH = bottom - top;
-					if (left <= 0 && top <= 0 && right >= oldW && bottom >= oldH) {
-						if (left < 0 || top < 0) {
+					if (winW >= oldW - 16 && winH >= oldH - 16) {
+						if (left >= -8 && left < 0 && top >= -8 && top < 0 && right >= oldW - 4 && bottom >= oldH - 4) {
 							moveSpecs.push({ h: hwnd, x: -4, y: -4, w: newW + 8, ht: newH + 8, arrangeChildren: true });
 						} else {
 							moveSpecs.push({ h: hwnd, x: 0, y: 0, w: newW, ht: newH, arrangeChildren: true });
 						}
 					} else if (right > newW || bottom > newH || left < 0 || top < 0) {
-						const cw = Math.min(newW, Math.max(64, winW));
-						const ch = Math.min(newH, Math.max(48, winH));
+						const cw = Math.min(newW, Math.max(Math.min(120, newW), winW));
+						const ch = Math.min(newH, Math.max(Math.min(80, newH), winH));
 						const cx = Math.max(0, Math.min(newW - cw, left));
 						const cy = Math.max(0, Math.min(newH - ch, top));
 						moveSpecs.push({ h: hwnd, x: cx, y: cy, w: cw, ht: ch, arrangeChildren: false });

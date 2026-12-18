@@ -56,8 +56,8 @@ const WORKER_RUNNER_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const TELEMETRY_INTERVAL_MS = 250;
 const BOOT_PROGRESS_MIN_INTERVAL_MS = 120;
 const GPU_INIT_TIMEOUT_MS = 1500;
-const HELLO_RETRY_INTERVAL_MS = 400;
-const HELLO_MAX_RETRIES = 15;
+const HELLO_RETRY_INTERVAL_MS = 250;
+const HELLO_MAX_RETRIES = 60;
 // pointer moves reach the worker at most this often: Chromium already aligns pointermove to
 // display frames, and 16-bit serial mouse guests (Windows 1.0 to 3.x) build an IRQ4 backlog
 // when moves arrive faster than about 60 Hz
@@ -1653,6 +1653,7 @@ class VibeDosHostApp {
 						return;
 					}
 					this.pendingGuestResize = aligned;
+					this.releaseHeldMouseButtons();
 					this.forwardPendingGuestResize();
 				}
 				return;
@@ -2201,6 +2202,10 @@ class VibeDosHostApp {
 
 			case 'host-launch-app': {
 				this.postToParent({ type: 'host-launch-app', appId: msg.appId });
+				return;
+			}
+			case 'co-exec-app': {
+				this.postToParent({ type: 'co-exec-app', appId: msg.appId });
 				return;
 			}
 
