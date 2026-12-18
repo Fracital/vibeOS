@@ -3,7 +3,11 @@
 // Callers read getRelayUrl() when they open a connection, so a probe that finished earlier in
 // the page session or a failover after a dropped connection applies to the next connection.
 
-export const RELAY_ENDPOINTS: readonly string[] = ['wss://wisp.baby/', 'wss://holywisp.fracit.al/'];
+export const RELAY_ENDPOINTS: readonly string[] = [
+	'wss://vibeos.fracit.al/wisp/',
+	'wss://wisp.baby/',
+	'wss://holywisp.fracit.al/',
+];
 export const PRIMARY_RELAY = RELAY_ENDPOINTS[0];
 
 // A relay that is up opens its WebSocket in tens of milliseconds; waiting for the browser's own

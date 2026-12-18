@@ -211,7 +211,7 @@ test('buildV86Config maps Wisp relay, disks, boot order, BIOS/WASM URLs, and sta
 	assert.equal(cfg.memory_size, 256 * 1024 * 1024);
 	assert.equal(cfg.vga_memory_size, 16 * 1024 * 1024);
 	assert.equal(cfg.boot_order, 0x132);
-	assert.equal(cfg.network_relay_url, 'wss://wisp.baby/');
+	assert.equal(cfg.network_relay_url, 'wss://vibeos.fracit.al/wisp/');
 	assert.equal(cfg.hda?.url, 'https://i.copy.sh/winxp.img');
 	assert.equal(cfg.hda?.async, true);
 	assert.equal(cfg.hda?.use_parts, true);
@@ -307,7 +307,7 @@ test('V86Session wires start, saveState/restoreState, input, resize, and createV
 		onSerialChar: (_port, b) => { serialByte = b; },
 	});
 
-	assert.equal(capturedOpts?.network_relay_url, 'wss://wisp.baby/');
+	assert.equal(capturedOpts?.network_relay_url, 'wss://vibeos.fracit.al/wisp/');
 	assert.equal(session.isRunning(), true);
 	assert.equal(session.getHleBridge().isAttached(), true);
 

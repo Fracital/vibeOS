@@ -22,8 +22,9 @@
 //
 //   node tooling/protect-build.mjs --self-test   (the self-test alone)
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dependencyOrder, finalName, listFiles, rewriteReferences, treeHash } from './immutable-assets.mjs';
@@ -134,6 +135,74 @@ const normalizeArrowExports = (filePath) => {
 // Protect independent groups separately. An unrelated desktop code change
 // must not alter the native session's seed. For an Astro asset, the seed is
 // derived from its own input with its already-final dependency URLs.
+// Unchanged single-file Astro assets and native/ trees reuse a 500 MB capped
+// content-hash disk cache so repeated builds skip redundant estrogen invocations.
+const CACHE_MAX_BYTES = 500 * 1024 * 1024;
+const cacheEnabled = process.env.VIBEOS_ESTROGEN_NO_CACHE !== '1';
+const cacheRoot = process.env.VIBEOS_ESTROGEN_CACHE || join(homedir(), '.cache', 'vibeos-estrogen-cache');
+const configBytes = readFileSync(config);
+const canaryBytes = readFileSync(join(root, 'estrogen.canaries.json'));
+const cachePrefix = createHash('sha256')
+	.update(version.text)
+	.update('\0')
+	.update(configBytes)
+	.update('\0')
+	.update(canaryBytes)
+	.digest('hex')
+	.slice(0, 16);
+
+const sha256Hex = (data) => createHash('sha256').update(data).digest('hex');
+
+const touchFile = (filePath) => {
+	try {
+		const now = new Date();
+		utimesSync(filePath, now, now);
+	} catch {}
+};
+
+const pruneCache = (dirPath, maxBytes) => {
+	if (!existsSync(dirPath)) return;
+	const entries = [];
+	let total = 0;
+	const walk = (cur) => {
+		for (const item of readdirSync(cur, { withFileTypes: true })) {
+			const full = join(cur, item.name);
+			if (item.isDirectory()) walk(full);
+			else if (item.isFile()) {
+				try {
+					const st = statSync(full);
+					total += st.size;
+					entries.push({ full, size: st.size, mtimeMs: st.mtimeMs });
+				} catch {}
+			}
+		}
+	};
+	walk(dirPath);
+	if (total <= maxBytes) return;
+	entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+	for (const entry of entries) {
+		if (total <= maxBytes) break;
+		try {
+			rmSync(entry.full, { force: true });
+			total -= entry.size;
+		} catch {}
+	}
+};
+
+const groupTreeDigest = (groupDir) => {
+	const h = createHash('sha256');
+	const rels = listFiles(groupDir).sort();
+	for (const rel of rels) {
+		h.update(rel);
+		h.update('\0');
+		h.update(readFileSync(join(groupDir, rel)));
+		h.update('\0');
+	}
+	return h.digest('hex');
+};
+
+let cacheHits = 0;
+let cacheMisses = 0;
 const scratch = mkdtempSync(join(dirname(dir), '.protect-'));
 const reports = [];
 const runGroup = (group) => {
@@ -142,6 +211,94 @@ const runGroup = (group) => {
 	const failures = reportFailures(group, run.report, exempt);
 	if(failures.length)throw Error(failures.join('\n'));
 	reports.push(run.report);
+};
+const runCachedSingleAstro = (name, inputBytes, singleDir) => {
+	const inputPath = join(singleDir, '_astro', name);
+	if (!cacheEnabled) {
+		mkdirSync(dirname(inputPath), { recursive: true });
+		writeFileSync(inputPath, inputBytes);
+		runGroup(singleDir);
+		return readFileSync(inputPath);
+	}
+	const key = `${cachePrefix}-${sha256Hex(Buffer.concat([Buffer.from(`astro:${name}\0`), inputBytes])).slice(0, 32)}`;
+	const entryDir = join(cacheRoot, 'astro', key.slice(0, 2));
+	const dataFile = join(entryDir, `${key}.bin`);
+	const metaFile = join(entryDir, `${key}.json`);
+	if (existsSync(dataFile) && existsSync(metaFile)) {
+		try {
+			const cachedReport = JSON.parse(readFileSync(metaFile, 'utf8'));
+			const outBytes = readFileSync(dataFile);
+			touchFile(dataFile);
+			touchFile(metaFile);
+			reports.push(cachedReport);
+			cacheHits++;
+			return outBytes;
+		} catch {}
+	}
+	mkdirSync(dirname(inputPath), { recursive: true });
+	writeFileSync(inputPath, inputBytes);
+	const before = reports.length;
+	runGroup(singleDir);
+	const outBytes = readFileSync(inputPath);
+	cacheMisses++;
+	try {
+		mkdirSync(entryDir, { recursive: true });
+		writeFileSync(dataFile, outBytes);
+		const report = reports[before] ?? { files: [] };
+		const normalized = {
+			...report,
+			files: (report.files || []).map((f) => ({ ...f, path: join('_astro', name) })),
+		};
+		writeFileSync(metaFile, JSON.stringify(normalized));
+	} catch {}
+	return outBytes;
+};
+const runCachedNativeGroup = (nativeGroupDir) => {
+	if (!cacheEnabled) {
+		runGroup(nativeGroupDir);
+		return;
+	}
+	const key = `${cachePrefix}-${groupTreeDigest(nativeGroupDir).slice(0, 32)}`;
+	const entryDir = join(cacheRoot, 'native', key);
+	const outTree = join(entryDir, 'files');
+	const metaFile = join(entryDir, 'report.json');
+	if (existsSync(outTree) && existsSync(metaFile)) {
+		try {
+			const cachedReport = JSON.parse(readFileSync(metaFile, 'utf8'));
+			rmSync(nativeGroupDir, { recursive: true, force: true });
+			mkdirSync(nativeGroupDir, { recursive: true });
+			for (const rel of listFiles(outTree)) {
+				const dst = join(nativeGroupDir, rel);
+				mkdirSync(dirname(dst), { recursive: true });
+				copyFileSync(join(outTree, rel), dst);
+			}
+			touchFile(metaFile);
+			reports.push(cachedReport);
+			cacheHits++;
+			return;
+		} catch {}
+	}
+	const before = reports.length;
+	runGroup(nativeGroupDir);
+	cacheMisses++;
+	try {
+		rmSync(entryDir, { recursive: true, force: true });
+		mkdirSync(outTree, { recursive: true });
+		for (const rel of listFiles(nativeGroupDir)) {
+			const dst = join(outTree, rel);
+			mkdirSync(dirname(dst), { recursive: true });
+			copyFileSync(join(nativeGroupDir, rel), dst);
+		}
+		const report = reports[before] ?? { files: [] };
+		const normalized = {
+			...report,
+			files: (report.files || []).map((f) => ({
+				...f,
+				path: relative(nativeGroupDir, resolve(f.path)).split(sep).join('/'),
+			})),
+		};
+		writeFileSync(metaFile, JSON.stringify(normalized));
+	} catch {}
 };
 try {
 	const astro = join(dir, '_astro');
@@ -152,16 +309,13 @@ try {
 	const single = join(scratch, 'single');
 	mkdirSync(finished);
 	for(const name of dependencyOrder(assets)){
-		const input = join(single, '_astro', name);
-		mkdirSync(dirname(input), {recursive: true});
-		writeFileSync(input, rewriteReferences(name, assets.get(name), renamed));
-		runGroup(single);
-		const bytes = readFileSync(input);
+		const rewritten = rewriteReferences(name, assets.get(name), renamed);
+		const bytes = runCachedSingleAstro(name, rewritten, single);
 		const output = finalName(name, bytes);
 		if(existsSync(join(finished, output)))throw Error('Duplicate final Astro name: ' + output);
 		writeFileSync(join(finished, output), bytes);
 		renamed.set(name, output);
-		rmSync(single, {recursive: true});
+		rmSync(single, {recursive: true, force: true});
 	}
 	rmSync(astro, {recursive: true});
 	// Rewrite all remaining references while they are still plain text,
@@ -178,13 +332,14 @@ try {
 		mkdirSync(nativeGroup);
 		renameSync(native, join(nativeGroup, 'native'));
 		normalizeArrowExports(join(nativeGroup, 'native/session/dbus-wire.mjs'));
-		runGroup(nativeGroup);
+		runCachedNativeGroup(nativeGroup);
 	}
 	runGroup(dir);
 	if(existsSync(nativeGroup))renameSync(join(nativeGroup, 'native'), native);
 	renameSync(finished, astro);
 } finally {
 	rmSync(scratch, {recursive: true, force: true});
+	if (cacheEnabled) pruneCache(cacheRoot, CACHE_MAX_BYTES);
 }
 // estrogen protected the verbatim files like any other; their loaders need the
 // original text (leak-gate.mjs verbatimFiles), so the source goes back
@@ -200,6 +355,7 @@ if(failures.length){
 	process.exit(4);
 }
 const totalJs = reports.flatMap(report => report.files).filter(file => file.kind === 'js').length;
-console.log(`protect-build: estrogen ${version.text} protected ${relative(root, dir)} in ${((Date.now() - started) / 1000).toFixed(1)} s (${totalJs} script(s) in literal-pool mode, bytecode VM off)`);
+const cacheNote = cacheEnabled ? `, cache ${cacheHits} hit / ${cacheMisses} miss` : ', cache disabled';
+console.log(`protect-build: estrogen ${version.text} protected ${relative(root, dir)} in ${((Date.now() - started) / 1000).toFixed(1)} s (${totalJs} script(s) in literal-pool mode, bytecode VM off${cacheNote})`);
 const result = await runGate(dir);
 process.exit(result.failures.length ? 1 : 0);

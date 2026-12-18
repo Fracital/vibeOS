@@ -588,7 +588,11 @@ test('WispNetworkStack: TCP SYN -> Wisp CONNECT, CONTINUE flow control, and coal
 });
 
 test('ISA NE2000 (0x300): 8-bit & 16-bit PIO Remote DMA, loopback self-test, and Crynwr packet driver TX/RX', () => {
-	assert.equal(DEFAULT_WISP_URL, 'wss://wisp.baby/', 'Default Wisp relay should be the primary endpoint wss://wisp.baby/');
+	assert.equal(
+		DEFAULT_WISP_URL,
+		'wss://vibeos.fracit.al/wisp/',
+		'Default Wisp relay should be the primary endpoint wss://vibeos.fracit.al/wisp/'
+	);
 
 	const mem = new DosMemory({ memoryMb: 4 });
 	const nic = new Ne2000Nic({ irq: 5 });

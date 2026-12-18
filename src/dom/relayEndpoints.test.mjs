@@ -3,10 +3,15 @@ import { test } from 'node:test';
 
 const relay = await import('./relayEndpoints.ts');
 
-test('relay endpoints: wisp.baby is primary, holywisp is the fallback', () => {
-	assert.deepEqual([...relay.RELAY_ENDPOINTS], ['wss://wisp.baby/', 'wss://holywisp.fracit.al/']);
-	assert.equal(relay.PRIMARY_RELAY, 'wss://wisp.baby/');
-	assert.equal(relay.getRelayUrl(), 'wss://wisp.baby/', 'selection starts on the primary without waiting');
+test('relay endpoints: vibeos same-origin /wisp/ is primary, wisp.baby and holywisp are fallbacks', () => {
+	assert.deepEqual([...relay.RELAY_ENDPOINTS], [
+		'wss://vibeos.fracit.al/wisp/',
+		'wss://wisp.baby/',
+		'wss://holywisp.fracit.al/',
+	]);
+	assert.equal(relay.PRIMARY_RELAY, 'wss://vibeos.fracit.al/wisp/');
+	assert.equal(relay.getRelayUrl(), 'wss://vibeos.fracit.al/wisp/', 'selection starts on the primary without waiting');
+	assert.equal(relay.isKnownRelay('wss://wisp.baby/'), true);
 	assert.equal(relay.isKnownRelay('wss://holywisp.fracit.al/'), true);
 	assert.equal(relay.isKnownRelay('wss://example.test/'), false);
 });
@@ -30,9 +35,9 @@ test('relay endpoints: probe picks the first endpoint in list order that opens',
 
 		// the fallback drops: switch back to the primary at once, then re-probe
 		opens.clear();
-		opens.add('wss://wisp.baby/');
-		assert.equal(relay.reportRelayFailure('wss://holywisp.fracit.al/'), 'wss://wisp.baby/');
-		assert.equal(await relay.resolveRelayUrl(200), 'wss://wisp.baby/');
+		opens.add('wss://vibeos.fracit.al/wisp/');
+		assert.equal(relay.reportRelayFailure('wss://holywisp.fracit.al/'), 'wss://vibeos.fracit.al/wisp/');
+		assert.equal(await relay.resolveRelayUrl(200), 'wss://vibeos.fracit.al/wisp/');
 		off();
 	} finally {
 		globalThis.WebSocket = saved;

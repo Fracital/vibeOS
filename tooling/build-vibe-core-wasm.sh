@@ -22,19 +22,38 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
 mkdir -p "$out"
 cd "$root/rust"
 
-if [ "$which" = all ] || [ "$which" = st ]; then
-	CARGO_TARGET_DIR="$target" cargo build --release -p vibe-wasm --target wasm32-unknown-unknown
-	cp "$target/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core.wasm"
-fi
-
-if [ "$which" = all ] || [ "$which" = mt ]; then
-	# its own target dir: build-std with different target features would otherwise rebuild std
-	# and every crate each time the plain build runs. 4 GiB maximum so XP's 2.7 GB disk and
-	# 256 MB of RAM fit; 32 MiB initial covers the data segments and the 1 MiB main stack.
+if [ "$which" = all ]; then
+	CARGO_TARGET_DIR="$target" cargo build --release -p vibe-wasm --target wasm32-unknown-unknown &
+	pid_st=$!
 	CARGO_TARGET_DIR="$target/wasm-mt" \
 	CARGO_PROFILE_RELEASE_PANIC=abort \
 	RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--initial-memory=33554432 -C link-arg=--max-memory=4294967296 -C link-arg=--export=__stack_pointer -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align' \
-		cargo +nightly build --release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort
+		cargo +nightly build --release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort &
+	pid_mt=$!
+	st_rc=0
+	mt_rc=0
+	wait "$pid_st" || st_rc=$?
+	wait "$pid_mt" || mt_rc=$?
+	if [ "$st_rc" -ne 0 ] || [ "$mt_rc" -ne 0 ]; then
+		echo "build-vibe-core-wasm: failed (st=$st_rc, mt=$mt_rc)" >&2
+		exit 1
+	fi
+	cp "$target/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core.wasm"
 	cp "$target/wasm-mt/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm"
+else
+	if [ "$which" = st ]; then
+		CARGO_TARGET_DIR="$target" cargo build --release -p vibe-wasm --target wasm32-unknown-unknown
+		cp "$target/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core.wasm"
+	fi
+	if [ "$which" = mt ]; then
+		# its own target dir: build-std with different target features would otherwise rebuild std
+		# and every crate each time the plain build runs. 4 GiB maximum so XP's 2.7 GB disk and
+		# 256 MB of RAM fit; 32 MiB initial covers the data segments and the 1 MiB main stack.
+		CARGO_TARGET_DIR="$target/wasm-mt" \
+		CARGO_PROFILE_RELEASE_PANIC=abort \
+		RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--initial-memory=33554432 -C link-arg=--max-memory=4294967296 -C link-arg=--export=__stack_pointer -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align' \
+			cargo +nightly build --release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort
+		cp "$target/wasm-mt/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm"
+	fi
 fi
 ls -l "$out"

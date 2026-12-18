@@ -4,7 +4,11 @@
 //! `select` with the probe winner), since this crate opens no sockets.
 
 /// RELAY_ENDPOINTS in relayEndpoints.ts.
-pub const RELAY_ENDPOINTS: [&str; 2] = ["wss://wisp.baby/", "wss://holywisp.fracit.al/"];
+pub const RELAY_ENDPOINTS: [&str; 3] = [
+	"wss://vibeos.fracit.al/wisp/",
+	"wss://wisp.baby/",
+	"wss://holywisp.fracit.al/",
+];
 
 /// A relay that is up opens its WebSocket in tens of milliseconds; waiting for the browser's
 /// own connect timeout would stall the first connection.
