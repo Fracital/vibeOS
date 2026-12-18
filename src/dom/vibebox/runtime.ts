@@ -5526,9 +5526,8 @@ export function launchVmRuntime(
 							if (closed) return;
 							windowHandle.focus();
 						},
-						onHostLaunchApp: (appId) => {
-							if (closed || !appId) return;
-							api.openApp?.(appId);
+						onHostLaunchApp: (_appId) => {
+							// Guest applications always launch inside the emulator, never in the host vibeOS UI.
 						},
 						onProgress: (label, fraction) => {
 							if (closed) return;

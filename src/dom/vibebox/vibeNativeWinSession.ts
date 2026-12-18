@@ -2825,29 +2825,23 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	}
 
 	private pollHostLaunch(): void {
+		// Drain and discard any legacy host-launch queue bytes from older WASM binaries;
+		// all applications run as in-guest Win32 windows inside the emulator framebuffer.
 		const wasm = this.wasm;
 		if (!wasm || !this.handle || typeof wasm.vibe_native_win_take_host_launch !== 'function') return;
 		const maxLen = 128;
 		const ptr = wasm.vibe_alloc(maxLen);
 		if (!ptr) return;
-		let appId = '';
 		try {
-			const n = wasm.vibe_native_win_take_host_launch(this.handle, ptr, maxLen) | 0;
-			if (n > 0) {
-				const bytes = new Uint8Array(wasm.memory.buffer, ptr, Math.min(n, maxLen));
-				appId = new TextDecoder().decode(bytes).trim();
-			}
+			wasm.vibe_native_win_take_host_launch(this.handle, ptr, maxLen);
 		} catch {
-			appId = '';
+			// Ignore drain errors if WASM instance was torn down.
 		} finally {
 			try {
 				wasm.vibe_free(ptr, maxLen);
 			} catch {
 				// Ignore free errors if WASM instance was torn down.
 			}
-		}
-		if (appId) {
-			this.launchHostBridgeApp(appId);
 		}
 	}
 
@@ -2940,6 +2934,34 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		}
 	}
 
+	private launchNativeCommandSync(cmd: string): number {
+		if (!this.wasm || !this.handle || !cmd) return -1;
+		const encoded = new TextEncoder().encode(cmd);
+		if (encoded.length === 0) return -1;
+		const ptr = this.wasm.vibe_alloc(encoded.length);
+		if (!ptr) return -1;
+		try {
+			new Uint8Array(this.wasm.memory.buffer, ptr, encoded.length).set(encoded);
+			const pid = this.wasm.vibe_native_win_launch(this.handle, ptr, encoded.length);
+			if (pid >= 0) {
+				this.recordHotResumeAppLaunch(cmd);
+			}
+			this.paintFrame(false);
+			this.pollExeCoExecEvents();
+			this.playSystemSound(pid >= 0 ? 'menuPopup' : 'exclamation');
+			return pid;
+		} catch {
+			this.playSystemSound('critical');
+			return -1;
+		} finally {
+			try {
+				this.wasm.vibe_free(ptr, encoded.length);
+			} catch {
+				// Ignore free errors if WASM instance was torn down.
+			}
+		}
+	}
+
 	private launchHostBridgeApp(appId: string): boolean {
 		const resolved = resolveCatalogHostLaunchId(
 			appId,
@@ -2947,51 +2969,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			this.cachedAppIconManifest
 		);
 		if (!resolved) return false;
-		this.recordHotResumeAppLaunch(resolved);
-		const isVab =
-			resolved.toLowerCase().startsWith('vapp-') ||
-			Boolean(this.cachedBundleIndex?.bundles?.[resolved]);
-		const hostOptions = {
-			cursor: this.cursor,
-			onWindowCreated: (created: ElectronWindowsHandle) => {
-				this.registerElectronWindow(created);
-			},
-			onWindowFocused: (winId: string) => {
-				this.compositor?.focusIframe(winId);
-			},
-		};
-		const handle = isVab
-			? ElectronWindowsHost.openVabBundleApp(resolved, this.editionId, this.container, hostOptions)
-			: ElectronWindowsHost.openApp(resolved, this.editionId, this.container, hostOptions);
-		if (handle) {
-			this.registerElectronWindow(handle);
-			this.playSystemSound('menuPopup');
-			return true;
-		}
-		// If manifests were still loading, resolve asynchronously and retry once.
-		if (!this.cachedBundleIndex || !this.cachedAppIconManifest) {
-			void Promise.all([loadAppBundleIndex(), loadAppIconManifest()]).then(([idx, icons]) => {
-				if (this.destroyed) return;
-				this.cachedBundleIndex = idx;
-				this.cachedAppIconManifest = icons;
-				const asyncResolved = resolveCatalogHostLaunchId(appId, idx, icons);
-				if (!asyncResolved || asyncResolved === resolved) return;
-				const retryHandle =
-					asyncResolved.toLowerCase().startsWith('vapp-') || Boolean(idx?.bundles?.[asyncResolved])
-						? ElectronWindowsHost.openVabBundleApp(
-								asyncResolved,
-								this.editionId,
-								this.container,
-								hostOptions
-							)
-						: ElectronWindowsHost.openApp(asyncResolved, this.editionId, this.container, hostOptions);
-				if (retryHandle) {
-					this.registerElectronWindow(retryHandle);
-					this.playSystemSound('menuPopup');
-				}
-			});
-		}
-		return false;
+		// Always launch inside the guest WASM desktop, never outside in ElectronWindowsHost or host UI.
+		return this.launchNativeCommandSync(resolved) >= 0;
 	}
 
 	private registerElectronWindow(handle: ElectronWindowsHandle): void {
@@ -3924,38 +3903,12 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	}
 
 	async launchNativeCommand(cmd: string): Promise<number> {
-		if (!this.wasm || !this.handle || !cmd) return -1;
-		const encoded = new TextEncoder().encode(cmd);
-		if (encoded.length === 0) return -1;
-		const ptr = this.wasm.vibe_alloc(encoded.length);
-		if (!ptr) return -1;
-		try {
-			new Uint8Array(this.wasm.memory.buffer, ptr, encoded.length).set(encoded);
-			const pid = this.wasm.vibe_native_win_launch(this.handle, ptr, encoded.length);
-			if (pid >= 0) {
-				this.recordHotResumeAppLaunch(cmd);
-			}
-			this.paintFrame(false);
-			this.pollHostLaunch();
-			this.pollExeCoExecEvents();
-			this.playSystemSound(pid >= 0 ? 'menuPopup' : 'exclamation');
-			return pid;
-		} catch {
-			this.playSystemSound('critical');
-			return -1;
-		} finally {
-			try {
-				this.wasm.vibe_free(ptr, encoded.length);
-			} catch {
-				// Ignore free errors if WASM instance was torn down.
-			}
-		}
+		return this.launchNativeCommandSync(cmd);
 	}
 
 	/**
-	 * Launches any Windows `.exe`, catalog ID, or `vapp-*` bundle.
-	 * Tries the native Rust recomp engine in WASM first and falls back to the
-	 * host VAB app-bundle / Electron bridge when WASM does not own the binary.
+	 * Launches any Windows `.exe`, catalog ID, or `vapp-*` bundle strictly inside
+	 * the guest WASM desktop (never bouncing out to host UI windows).
 	 */
 	async launchCatalogApp(appIdOrExe: string): Promise<number> {
 		const trimmed = appIdOrExe.trim();

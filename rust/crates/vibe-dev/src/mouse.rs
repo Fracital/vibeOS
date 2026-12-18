@@ -2943,8 +2943,8 @@ enum DisplayPatchStage {
 	/// CheckCursor is RETF and MoveCursor tail-jumps to SetCursor(NULL) so the first mouse move
 	/// cleanly erases any pre-existing cursor from VRAM and clears DISPLAY.DRV's enabled flag.
 	ArmedHide,
-	/// SetCursor -> RETF 4, MoveCursor -> RETF 4, CheckCursor -> RETF: zero SaveUnder,
-	/// zero RestoreSaveUnder, zero VRAM cursor writes, and zero GDI/Progman collision.
+	/// Reserved for future SetCursor-stubbed mode (kept intact on Win3.1/98/ME clicks).
+	#[allow(dead_code)]
 	Locked,
 }
 

@@ -155,17 +155,17 @@ pub struct Hw {
 	/// Optional external system BIOS ROM image, aliased at the top of the 4 GiB address space
 	/// (`0x1_0000_0000 - rom.len() .. 0x1_0000_0000`) as well as `0xE0000..0x100000`.
 	pub bios_rom: Option<Vec<u8>>,
-	/// Buffered ASCII bytes for the guest-to-host app launch hypercall (port 0x51A / CPUID 0x40000099).
+	/// Legacy guest-to-host app launch buffer (unused; guest apps run inside the VM).
+	#[allow(dead_code)]
 	host_launch_buf: Vec<u8>,
-	/// Queued host app IDs emitted by the guest, drained by `Machine::take_host_launches`.
+	/// Legacy guest-to-host app launch queue (always empty; guest apps never bounce to host).
 	pending_host_launches: Vec<String>,
 }
 
-/// I/O port for guest-to-host real app launching (ASCII appId terminated by `\n` or `\0`).
+/// Legacy I/O port for guest-to-host app launch probes (writes are ignored so apps stay in-guest).
 pub const VIBEOS_HOST_LAUNCH_PORT: u16 = 0x51A;
-/// Ring-3-safe CPUID leaf for guest-to-host real app launching (`ECX & 0xFF` = ASCII byte, `\n` or `\0` flushes).
+/// Legacy CPUID leaf for guest-to-host app launch probes (writes are ignored so apps stay in-guest).
 pub const VIBEOS_HOST_LAUNCH_CPUID_LEAF: u32 = 0x4000_0099;
-const VIBEOS_HOST_LAUNCH_MAX_LEN: usize = 128;
 
 impl Hw {
 	pub fn r16(&self, a: usize) -> u16 {
@@ -399,33 +399,20 @@ impl Hw {
 		self.unknown_ports.insert(port);
 	}
 
-	fn write_host_launch_byte(&mut self, v: u8) {
-		if v == 0 || v == b'\n' || v == b'\r' {
-			if !self.host_launch_buf.is_empty() {
-				if let Ok(raw) = std::str::from_utf8(&self.host_launch_buf) {
-					let trimmed = raw.trim();
-					if !trimmed.is_empty() {
-						self.pending_host_launches.push(trimmed.to_string());
-					}
-				}
-				self.host_launch_buf.clear();
-			}
-			return;
-		}
-		if (0x20..0x7F).contains(&v) && self.host_launch_buf.len() < VIBEOS_HOST_LAUNCH_MAX_LEN {
-			self.host_launch_buf.push(v);
-		}
+	fn write_host_launch_byte(&mut self, _v: u8) {
+		// Guest-to-host app bouncing is disabled; guest executables run inside the VM.
+		self.host_launch_buf.clear();
+		self.pending_host_launches.clear();
 	}
 
-	pub fn queue_host_launch(&mut self, app_id: &str) {
-		let trimmed = app_id.trim();
-		if !trimmed.is_empty() {
-			self.pending_host_launches.push(trimmed.to_string());
-		}
+	pub fn queue_host_launch(&mut self, _app_id: &str) {
+		// Guest-to-host app bouncing is disabled; guest executables run inside the VM.
+		self.pending_host_launches.clear();
 	}
 
 	pub fn take_host_launches(&mut self) -> Vec<String> {
-		std::mem::take(&mut self.pending_host_launches)
+		self.pending_host_launches.clear();
+		Vec::new()
 	}
 
 	fn ctx(&mut self) -> (DevCtx<'_>, HighRamGuard, &mut IdeController, &mut AcpiPm) {
@@ -5879,13 +5866,18 @@ mod tests {
 		for &b in b"claude\n" {
 			m.board.io_write(VIBEOS_HOST_LAUNCH_PORT, 1, b as u32);
 		}
-		assert_eq!(m.take_host_launches(), vec!["claude".to_string()]);
-		assert!(m.take_host_launches().is_empty());
+		assert!(
+			m.take_host_launches().is_empty(),
+			"port 0x51A writes must be ignored so guest apps never bounce to the host UI"
+		);
 
 		for &b in b"vapp-audacity\0" {
 			let res = m.board.cpuid(VIBEOS_HOST_LAUNCH_CPUID_LEAF, b as u32);
 			assert_eq!(res, Some([0x5649_4245, 0x4F53_4C43, 0, 0]));
 		}
-		assert_eq!(m.take_host_launches(), vec!["vapp-audacity".to_string()]);
+		assert!(
+			m.take_host_launches().is_empty(),
+			"CPUID 0x40000099 writes must be ignored so guest apps never bounce to the host UI"
+		);
 	}
 }

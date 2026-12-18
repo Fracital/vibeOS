@@ -485,6 +485,7 @@ export class Cpu16 {
 			this.writeMsrU64(msrId, value);
 			return true;
 		};
+		eng.onHostCallback = (cbId: number) => this.memory.invokeCallback(cbId, this);
 		eng.rethrowUnhandledFaults = true;
 		return eng;
 	}

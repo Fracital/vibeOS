@@ -388,4 +388,82 @@ mod tests {
         let dirty = shell.render().expect("tray should be dirty after minute tick");
         assert!(dirty.intersects(shell.layout.clock_rect));
     }
+
+    #[test]
+    fn instant_resize_and_draw_dispatcher_all_editions_resizes_taskbar_icons_and_programs() {
+        for edition in ExplorerShellEdition::ALL {
+            let mut shell = ExplorerShellRuntime::new(edition, 800, 600);
+            let old_wa = shell.layout.work_area;
+
+            // Add an explicitly maximized Explorer window with a solid green client surface,
+            // plus an implicitly full-work-area program window (maximized=false but fills old work_area).
+            let mut exp = ShellWindow::new(10, "File Explorer", "explorer.exe", old_wa);
+            exp.maximized = true;
+            shell.add_window(exp);
+            let fl0 = shell.windows[0].frame_layout(edition);
+            let green = vec![24u8, 200, 80, 255]
+                .repeat((fl0.client_rect.w as usize) * (fl0.client_rect.h as usize));
+            assert!(shell.set_window_client_surface(
+                10,
+                fl0.client_rect.w as u32,
+                fl0.client_rect.h as u32,
+                green,
+            ));
+
+            let prog = ShellWindow::new(11, "Notepad", "notepad.exe", old_wa);
+            shell.add_window(prog);
+            shell.focus_window(10);
+
+            // Resize up to 1440x900: framebuffer must be immediately rendered with opaque pixels
+            // and exact screen/work-area/taskbar geometry before render() is even called.
+            shell.resize(1440, 900);
+            assert_eq!(shell.layout.screen, Rect::new(0, 0, 1440, 900));
+            assert_eq!(
+                shell.layout.taskbar,
+                Rect::new(0, 900 - edition.taskbar_height(), 1440, edition.taskbar_height())
+            );
+            assert_eq!(shell.windows[0].rect, shell.layout.work_area);
+            assert_eq!(shell.windows[1].rect, shell.layout.work_area);
+            assert!(shell.windows[1].maximized);
+
+            // Backing client surface must be resized to the new maximized client area and filled green.
+            let fl_grown = shell.windows[0].frame_layout(edition);
+            let (cw, ch, _) = shell.windows[0]
+                .client_rgba
+                .as_ref()
+                .expect("client_rgba preserved and resized");
+            assert_eq!(*cw, fl_grown.client_rect.w as u32);
+            assert_eq!(*ch, fl_grown.client_rect.h as u32);
+            assert_eq!(
+                shell.get_pixel(fl_grown.client_rect.right() - 8, fl_grown.client_rect.bottom() - 8),
+                Rgba8::rgb(24, 200, 80),
+                "edition={:?} resized client surface must fill bottom-right without white gap",
+                edition
+            );
+            // Taskbar bottom-right pixel must be rendered and opaque immediately after resize().
+            assert_eq!(
+                shell.get_pixel(1430, 899).a,
+                255,
+                "edition={:?} taskbar pixel must be rendered immediately on resize",
+                edition
+            );
+            for icon in &shell.desktop_icons {
+                assert!(icon.rect.bottom() <= shell.layout.work_area.bottom());
+            }
+
+            // Simulate dimension drift right before render(): draw dispatcher must auto-detect and realign.
+            shell.width = 640;
+            shell.height = 480;
+            shell.dirty.clear();
+            let dirty = shell.render().expect("render() must auto-detect drift and redraw");
+            assert_eq!(dirty, Rect::new(0, 0, 640, 480));
+            assert_eq!(
+                shell.layout.taskbar,
+                Rect::new(0, 480 - edition.taskbar_height(), 640, edition.taskbar_height())
+            );
+            assert_eq!(shell.windows[0].rect, shell.layout.work_area);
+            assert_eq!(shell.windows[1].rect, shell.layout.work_area);
+            assert_eq!(shell.get_pixel(630, 479).a, 255);
+        }
+    }
 }

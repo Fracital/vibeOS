@@ -36,6 +36,7 @@ const MIN_PLANAR_WIDTH: u32 = 640;
 const MIN_PLANAR_HEIGHT: u32 = 400;
 const MAX_PLANAR_HEIGHT: u32 = 768;
 
+const WS_MINIMIZE: u32 = 0x2000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_MAXIMIZE: u32 = 0x0100_0000;
 
@@ -417,8 +418,10 @@ impl Win30DisplayResizer {
 		// 8. Reprogram VGA hardware registers and clear the 4 planar 64 KiB planes.
 		reprogram_planar_vga(hw, new_w_u32, new_h_u32);
 
-		// 9. Collect visible maximized top-level HWNDs under Desktop and queue Win16 resize/repaint calls.
-		let mut max_windows = Vec::new();
+		// 9. Collect ALL visible top-level HWNDs under Desktop (maximized, full-screen, or oversized)
+		// and queue Win16 MoveWindow + ArrangeIconicWindows + InvalidateRect + UpdateWindow calls.
+		let mut move_specs: Vec<(u16, i16, i16, u16, u16, bool)> = Vec::new();
+		let mut visible_windows: Vec<u16> = Vec::new();
 		let mut hwnd = read_phys_u16(&hw.ram, desk_pa + 0x02).unwrap_or(0);
 		for _ in 0..64 {
 			if hwnd == 0 || (hwnd as u32) + 0x34 > user_ds_sz {
@@ -428,8 +431,31 @@ impl Win30DisplayResizer {
 			let style_lo = read_phys_u16(&hw.ram, a + 0x2E).unwrap_or(0) as u32;
 			let style_hi = read_phys_u16(&hw.ram, a + 0x30).unwrap_or(0) as u32;
 			let style = style_lo | (style_hi << 16);
-			if (style & (WS_VISIBLE | WS_MAXIMIZE)) == (WS_VISIBLE | WS_MAXIMIZE) {
-				max_windows.push(hwnd);
+			if (style & WS_VISIBLE) != 0 {
+				visible_windows.push(hwnd);
+				if (style & WS_MAXIMIZE) != 0 {
+					move_specs.push((hwnd, -4, -4, new_w + 8, new_h + 8, true));
+				} else if (style & WS_MINIMIZE) == 0 {
+					let left = read_phys_u16(&hw.ram, a + 0x16).unwrap_or(0) as i16;
+					let top = read_phys_u16(&hw.ram, a + 0x18).unwrap_or(0) as i16;
+					let right = read_phys_u16(&hw.ram, a + 0x1A).unwrap_or(0) as i16;
+					let bottom = read_phys_u16(&hw.ram, a + 0x1C).unwrap_or(0) as i16;
+					let win_w = right.saturating_sub(left);
+					let win_h = bottom.saturating_sub(top);
+					if left <= 0 && top <= 0 && right >= old_w as i16 && bottom >= old_h as i16 {
+						if left < 0 || top < 0 {
+							move_specs.push((hwnd, -4, -4, new_w + 8, new_h + 8, true));
+						} else {
+							move_specs.push((hwnd, 0, 0, new_w, new_h, true));
+						}
+					} else if right > new_w as i16 || bottom > new_h as i16 || left < 0 || top < 0 {
+						let cw = (win_w.max(64)).min(new_w as i16);
+						let ch = (win_h.max(48)).min(new_h as i16);
+						let cx = left.clamp(0, (new_w as i16).saturating_sub(cw));
+						let cy = top.clamp(0, (new_h as i16).saturating_sub(ch));
+						move_specs.push((hwnd, cx, cy, cw as u16, ch as u16, false));
+					}
+				}
 			}
 			hwnd = read_phys_u16(&hw.ram, a).unwrap_or(0);
 		}
@@ -444,25 +470,31 @@ impl Win30DisplayResizer {
 
 		let mut calls = Vec::new();
 		if let Some((msel, moff)) = fn_move {
-			for &h in &max_windows {
+			for &(h, x, y, w, ht, arrange_children) in &move_specs {
 				calls.push(Win16CallSpec {
 					sel: msel,
 					off: moff,
-					args: vec![h, (-4i16) as u16, (-4i16) as u16, new_w + 8, new_h + 8, 1],
+					args: vec![h, x as u16, y as u16, w, ht, 1],
 				});
-				if let Some((asel, aoff)) = fn_arrange {
-					let child = read_phys_u16(&hw.ram, user_ds_base + h as u64 + 0x02).unwrap_or(0);
-					if child != 0 {
-						calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![child] });
+				if arrange_children {
+					if let Some((asel, aoff)) = fn_arrange {
+						let child = read_phys_u16(&hw.ram, user_ds_base + h as u64 + 0x02).unwrap_or(0);
+						if child != 0 {
+							calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![child] });
+						}
 					}
 				}
 			}
+		}
+		if let Some((asel, aoff)) = fn_arrange {
+			calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![hwnd_desktop] });
 		}
 		if let Some((isel, ioff)) = fn_inval {
 			calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![0, 0, 0, 1] });
 		}
 		if let Some((usel, uoff)) = fn_update {
-			for &h in &max_windows {
+			calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![hwnd_desktop] });
+			for &h in &visible_windows {
 				calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![h] });
 			}
 		}
@@ -501,8 +533,9 @@ impl Win30DisplayResizer {
 		}
 
 		self.note(format!(
-			"Win3.0 resized {old_w}x{old_h} -> {new_w}x{new_h} (stride={new_stride}, save_base=0x{save_base:04X}, {} max windows)",
-			max_windows.len()
+			"Win3.0 resized {old_w}x{old_h} -> {new_w}x{new_h} (stride={new_stride}, save_base=0x{save_base:04X}, {} moved / {} visible windows)",
+			move_specs.len(),
+			visible_windows.len()
 		));
 		Some((new_w_u32, new_h_u32))
 	}
@@ -720,8 +753,10 @@ impl Win30DisplayResizer {
 		// 7. Reprogram VGA hardware registers and clear planar VRAM.
 		reprogram_planar_vga(hw, new_w as u32, new_h as u32);
 
-		// 8. Queue USER!MoveWindow (for maximized top-level windows) + InvalidateRect + UpdateWindow.
-		let mut max_windows = Vec::new();
+		// 8. Queue USER!MoveWindow (for ALL visible maximized/full-screen/oversized top-level windows)
+		// + InvalidateRect + UpdateWindow(hwndDesktop) + UpdateWindow for all visible windows.
+		let mut move_specs: Vec<(u16, i16, i16, u16, u16)> = Vec::new();
+		let mut visible_windows: Vec<u16> = Vec::new();
 		let mut hwnd = read_phys_u16(&hw.ram, desk_pa + 0x02).unwrap_or(0);
 		for _ in 0..64 {
 			if hwnd == 0 || (hwnd as u32) + 0x30 > user_ds_sz {
@@ -731,8 +766,31 @@ impl Win30DisplayResizer {
 			let style_lo = read_phys_u16(&hw.ram, a + 0x28).unwrap_or(0) as u32;
 			let style_hi = read_phys_u16(&hw.ram, a + 0x2A).unwrap_or(0) as u32;
 			let style = style_lo | (style_hi << 16);
-			if (style & (WS_VISIBLE | WS_MAXIMIZE)) == (WS_VISIBLE | WS_MAXIMIZE) {
-				max_windows.push(hwnd);
+			if (style & WS_VISIBLE) != 0 {
+				visible_windows.push(hwnd);
+				if (style & WS_MAXIMIZE) != 0 {
+					move_specs.push((hwnd, -4, -4, new_w + 8, new_h + 8));
+				} else if (style & WS_MINIMIZE) == 0 {
+					let left = read_phys_u16(&hw.ram, a + 0x16).unwrap_or(0) as i16;
+					let top = read_phys_u16(&hw.ram, a + 0x18).unwrap_or(0) as i16;
+					let right = read_phys_u16(&hw.ram, a + 0x1A).unwrap_or(0) as i16;
+					let bottom = read_phys_u16(&hw.ram, a + 0x1C).unwrap_or(0) as i16;
+					let win_w = right.saturating_sub(left);
+					let win_h = bottom.saturating_sub(top);
+					if left <= 0 && top <= 0 && right >= old_w as i16 && bottom >= old_h as i16 {
+						if left < 0 || top < 0 {
+							move_specs.push((hwnd, -4, -4, new_w + 8, new_h + 8));
+						} else {
+							move_specs.push((hwnd, 0, 0, new_w, new_h));
+						}
+					} else if right > new_w as i16 || bottom > new_h as i16 || left < 0 || top < 0 {
+						let cw = (win_w.max(64)).min(new_w as i16);
+						let ch = (win_h.max(48)).min(new_h as i16);
+						let cx = left.clamp(0, (new_w as i16).saturating_sub(cw));
+						let cy = top.clamp(0, (new_h as i16).saturating_sub(ch));
+						move_specs.push((hwnd, cx, cy, cw as u16, ch as u16));
+					}
+				}
 			}
 			hwnd = read_phys_u16(&hw.ram, a).unwrap_or(0);
 		}
@@ -746,11 +804,11 @@ impl Win30DisplayResizer {
 
 		let mut calls = Vec::new();
 		if let Some((msel, moff)) = fn_move {
-			for &h in &max_windows {
+			for &(h, x, y, w, ht) in &move_specs {
 				calls.push(Win16CallSpec {
 					sel: msel,
 					off: moff,
-					args: vec![h, (-4i16) as u16, (-4i16) as u16, new_w + 8, new_h + 8, 1],
+					args: vec![h, x as u16, y as u16, w, ht, 1],
 				});
 			}
 		}
@@ -759,7 +817,7 @@ impl Win30DisplayResizer {
 		}
 		if let Some((usel, uoff)) = fn_update {
 			calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![hwnd_desktop] });
-			for &h in &max_windows {
+			for &h in &visible_windows {
 				calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![h] });
 			}
 		}
@@ -798,8 +856,9 @@ impl Win30DisplayResizer {
 		}
 
 		self.note(format!(
-			"Win2.03 resized {old_w}x{old_h} -> {new_w}x{new_h} (stride={new_stride}, save_base=0x{save_base:04X}, {} max windows)",
-			max_windows.len()
+			"Win2.03 resized {old_w}x{old_h} -> {new_w}x{new_h} (stride={new_stride}, save_base=0x{save_base:04X}, {} moved / {} visible windows)",
+			move_specs.len(),
+			visible_windows.len()
 		));
 		Some((new_w as u32, new_h as u32))
 	}

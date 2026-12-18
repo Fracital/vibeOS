@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Compiles tooling/vibeapp_real.c into a compact 4096-byte Win32 GUI PE32
-// launcher (CPUID 0x40000099 + native CreateProcessA, zero MessageBoxA) and
-// replaces the placeholder "vibeOS Application Suite" vibeapp.exe in-place
-// inside a VDS1 snapshot (.vds or .vds.br), updating both deviceDirtySectors,
+// Compiles tooling/vibeapp_real.c into a compact 3584-byte Win32 GUI PE32
+// launcher (pure in-guest CreateProcessA, zero CPUID 0x40000099, zero MessageBoxA)
+// and replaces any placeholder or legacy host-bounce vibeapp.exe in-place
+// inside a VDS1 snapshot (.vds or .vds.br), updating deviceDirtySectors,
 // NTFS MFT / FAT directory sizes, and any RAM-cached copies.
 //
 // Usage:
@@ -22,6 +22,8 @@ const CACHE_TMP_DIR = '/home/dev/.cache/vibebox/snapshots/ephemeral';
 const SUITE_NEEDLES = [
 	Buffer.from('vibeOS Application Suite', 'latin1'),
 	Buffer.from('vibeOS Suite Application', 'latin1'),
+	Buffer.from('minecraft-launcher\0', 'latin1'),
+	Buffer.from([0xb8, 0x99, 0x00, 0x00, 0x40, 0x0f, 0xa2]),
 ];
 
 export function compileRealVibeapp() {
@@ -40,6 +42,7 @@ export function compileRealVibeapp() {
 				'-nostdlib',
 				'-e', '_vibeapp_entry@0',
 				'-s',
+				'-Wl,--major-subsystem-version,3,--minor-subsystem-version,10,--major-os-version,1,--minor-os-version,0',
 				'-Wl,--file-alignment=512',
 				'-Wl,--section-alignment=4096',
 				'-T', LD_SCRIPT,

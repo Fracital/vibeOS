@@ -14,9 +14,12 @@
 
 use vibe_cpu::{Bus, Cpu, Mode, CS, DS, ES, SS};
 
+const RAX: usize = 0;
 const RCX: usize = 1;
 const RDX: usize = 2;
 const RSP: usize = 4;
+const R8: usize = 8;
+const R9: usize = 9;
 
 use crate::guest_windows::{self, Paging};
 use crate::machine::Hw;
@@ -39,9 +42,32 @@ const DISP_CHANGE_FAILED: i32 = -1;
 const DISP_CHANGE_BADMODE: i32 = -2;
 const DISP_CHANGE_BADPARAM: i32 = -5;
 
+const WM_PAINT: u64 = 0x000F;
+const WM_DISPLAYCHANGE: u64 = 0x007E;
+
+const GW_HWNDNEXT: u64 = 2;
+const GW_CHILD: u64 = 5;
+
+const SMTO_ABORTIFHUNG: u64 = 0x0002;
+const SMTO_TIMEOUT_MS: u64 = 500;
+
+const SWP_NOZORDER: u64 = 0x0004;
+const SWP_NOACTIVATE: u64 = 0x0010;
+const SWP_FRAMECHANGED: u64 = 0x0020;
+const SWP_SHOWWINDOW: u64 = 0x0040;
+const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
+
+const RDW_INVALIDATE: u64 = 0x0001;
+const RDW_ERASE: u64 = 0x0004;
+const RDW_ALLCHILDREN: u64 = 0x0080;
+const RDW_UPDATENOW: u64 = 0x0100;
+const RDW_FRAME: u64 = 0x0400;
+
 /// Safety timeout for an in-flight ChangeDisplaySettings call so a crashed/exited thread
 /// cannot permanently wedge future resize requests.
 const IN_FLIGHT_TIMEOUT_INSTRS: u64 = 4_000_000_000;
+/// Tight per-step instruction budget during post-resize shell realignment and redraw.
+const SHELL_STEP_TIMEOUT_INSTRS: u64 = 500_000_000;
 
 /// Standard VBE and common maximized-desktop modes supported by Windows display drivers
 /// (fallback order when an exact arbitrary window size is rejected with DISP_CHANGE_BADMODE).
@@ -120,8 +146,38 @@ struct EntryHook {
 	armed: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+struct User32ShellApi {
+	find_window_va: u64,
+	get_window_va: u64,
+	get_window_rect_va: u64,
+	set_window_pos_va: u64,
+	send_msg_timeout_va: u64,
+	send_notify_msg_va: u64,
+	post_msg_va: u64,
+	redraw_window_va: u64,
+	get_foreground_va: u64,
+	is_zoomed_va: u64,
+	is_window_visible_va: u64,
+}
+
+impl User32ShellApi {
+	fn has_any(&self) -> bool {
+		self.find_window_va != 0 || self.redraw_window_va != 0 || self.get_foreground_va != 0
+	}
+
+	fn notify_va(&self) -> u64 {
+		if self.send_notify_msg_va != 0 {
+			self.send_notify_msg_va
+		} else {
+			self.post_msg_va
+		}
+	}
+}
+
 #[derive(Clone, Debug)]
 struct User32Target {
+	base_va: u64,
 	is_64bit: bool,
 	is_win9x: bool,
 	change_display_va: u64,
@@ -130,6 +186,71 @@ struct User32Target {
 	ret_orig: [u8; 3],
 	ret_armed: bool,
 	hooks: Vec<EntryHook>,
+	shell: User32ShellApi,
+	get_proc_addr_va: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellStep {
+	ResolveSetWindowPos,
+	ResolveRedrawWindow,
+	ResolveSendMsgTimeout,
+	ResolveSendNotifyMsg,
+	FindProgman,
+	PosProgman,
+	NotifyProgman,
+	GetDefView,
+	PosDefView,
+	GetListView,
+	PosListView,
+	FindTray,
+	RectTray,
+	NotifyTray,
+	PosTray,
+	FindWorkerW,
+	CheckWorkerVisible,
+	PosWorkerW,
+	GetForeground,
+	CheckFgZoomed,
+	PosFg,
+	RedrawAllDesktop,
+	PaintProgman,
+	PaintDefView,
+	PaintListView,
+	PaintTray,
+	GetTrayFirstChild,
+	PaintTrayChild,
+	GetTrayFirstGrandchild,
+	PaintTrayGrandchild,
+	GetTrayNextGrandchild,
+	GetTrayNextChild,
+	PaintFg,
+	Done,
+}
+
+#[derive(Clone, Debug)]
+struct ShellRealignState {
+	actual_w: u32,
+	actual_h: u32,
+	actual_bpp: u32,
+	hwnd_progman: u64,
+	hwnd_defview: u64,
+	hwnd_listview: u64,
+	hwnd_tray: u64,
+	hwnd_tray_child: u64,
+	hwnd_tray_grandchild: u64,
+	tray_children_painted: u8,
+	tray_grandchildren_painted: u8,
+	hwnd_worker: u64,
+	hwnd_fg: u64,
+	tb_h: u32,
+	step: ShellStep,
+}
+
+#[derive(Clone, Debug)]
+enum CallPhase {
+	ChangeDisplay,
+	ShellRealign(ShellRealignState),
 }
 
 #[derive(Clone, Debug)]
@@ -141,6 +262,24 @@ struct SavedCall {
 	height: u32,
 	bpp: u32,
 	include_bpp: bool,
+	is_64bit: bool,
+	is_win9x: bool,
+	is_shell: bool,
+	use_stack_trampoline: bool,
+	call_rsp: u64,
+	ret_va: u64,
+	frame_size: usize,
+	phase: CallPhase,
+}
+
+impl SavedCall {
+	fn rect_va(&self) -> u64 {
+		if self.is_64bit { self.call_rsp + 0x48 } else { self.call_rsp + 0x20 }
+	}
+
+	fn str_va(&self) -> u64 {
+		if self.is_64bit { self.call_rsp + 0x60 } else { self.call_rsp + 0x30 }
+	}
 }
 
 /// Cached physical locations of kernel-RAM display mode tables for the dynamic VBE modes
@@ -355,12 +494,16 @@ impl DisplayResizer {
 			self.poll_win16(cpu, hw, executed);
 			return;
 		}
-		if self.in_flight.is_some() {
+		if let Some(saved) = self.in_flight.as_ref() {
 			self.in_flight_instrs = self.in_flight_instrs.saturating_add(executed);
-			if self.in_flight_instrs >= IN_FLIGHT_TIMEOUT_INSTRS {
+			let timeout = match saved.phase {
+				CallPhase::ChangeDisplay => IN_FLIGHT_TIMEOUT_INSTRS,
+				CallPhase::ShellRealign(_) => SHELL_STEP_TIMEOUT_INSTRS,
+			};
+			if self.in_flight_instrs >= timeout {
 				self.note(format!(
-					"in-flight ChangeDisplaySettings timed out after {} instructions; clearing",
-					self.in_flight_instrs
+					"in-flight {:?} timed out after {} instructions; clearing",
+					saved.phase, self.in_flight_instrs
 				));
 				self.disarm_ret(hw);
 				self.in_flight = None;
@@ -432,11 +575,15 @@ impl DisplayResizer {
 			});
 			if let Some(t) = found {
 				self.note(format!(
-					"discovered USER32.dll ({}, change_display={:#x}, ret={:#x}, {} hooks)",
+					"discovered USER32.dll ({}, change_display={:#x}, ret={:#x}, {} hooks, smto={:#x} getw={:#x} rdw={:#x} swp={:#x})",
 					if t.is_64bit { "x64" } else if t.is_win9x { "win9x" } else { "x86-nt" },
 					t.change_display_va,
 					t.ret_va,
-					t.hooks.len()
+					t.hooks.len(),
+					t.shell.send_msg_timeout_va,
+					t.shell.get_window_va,
+					t.shell.redraw_window_va,
+					t.shell.set_window_pos_va,
 				));
 				self.target = Some(t);
 			} else if polls <= 3 || polls % 40 == 0 {
@@ -637,6 +784,10 @@ impl DisplayResizer {
 			}
 		}
 
+		let is_shell = target_is_win9x
+			|| proc_lower.ends_with("explorer.exe")
+			|| proc_lower.ends_with("progman.exe");
+
 		self.in_flight = Some(SavedCall {
 			gpr: cpu.gpr,
 			rip: trap_va,
@@ -645,6 +796,14 @@ impl DisplayResizer {
 			height: req.height,
 			bpp: req.bpp,
 			include_bpp: req.include_bpp,
+			is_64bit: is_64,
+			is_win9x: target_is_win9x,
+			is_shell,
+			use_stack_trampoline,
+			call_rsp,
+			ret_va: effective_ret_va,
+			frame_size,
+			phase: CallPhase::ChangeDisplay,
 		});
 		self.in_flight_instrs = 0;
 
@@ -664,81 +823,379 @@ impl DisplayResizer {
 		true
 	}
 
-	fn on_ret_trap(&mut self, cpu: &mut Cpu, hw: &mut Hw) -> bool {
-		let rc = (cpu.gpr[0] & 0xFFFF_FFFF) as i32;
+	fn finish_in_flight(&mut self, cpu: &mut Cpu, hw: &mut Hw, saved: &SavedCall) {
 		self.disarm_ret(hw);
+		self.in_flight = None;
+		self.in_flight_instrs = 0;
+		cpu.gpr = saved.gpr;
+		cpu.rip = saved.rip;
+		cpu.rflags = saved.rflags;
+	}
 
-		let Some(saved) = self.in_flight.take() else {
+	fn on_ret_trap(&mut self, cpu: &mut Cpu, hw: &mut Hw) -> bool {
+		let Some(mut saved) = self.in_flight.take() else {
+			self.disarm_ret(hw);
 			return false;
 		};
 		self.in_flight_instrs = 0;
 
-		// Restore original thread state cleanly so the original message-pump call proceeds.
-		cpu.gpr = saved.gpr;
-		cpu.rip = saved.rip;
-		cpu.rflags = saved.rflags;
+		let ret_val = if saved.is_64bit { cpu.gpr[RAX] } else { cpu.gpr[RAX] & 0xFFFF_FFFF };
+		let ret_bool = (ret_val & 0xFFFF_FFFF) != 0;
 
-		self.last_result = Some(rc);
-		self.note(format!(
-			"ChangeDisplaySettings({}x{}x{}, bpp_flag={}) returned {} (svga now {}x{}x{})",
-			saved.width, saved.height, saved.bpp, saved.include_bpp, rc, hw.svga.xres, hw.svga.yres, hw.svga.bpp
-		));
+		match &mut saved.phase {
+			CallPhase::ChangeDisplay => {
+				let rc = (ret_val & 0xFFFF_FFFF) as i32;
+				self.last_result = Some(rc);
+				self.note(format!(
+					"ChangeDisplaySettings({}x{}x{}, bpp_flag={}) returned {} (svga now {}x{}x{})",
+					saved.width, saved.height, saved.bpp, saved.include_bpp, rc, hw.svga.xres, hw.svga.yres, hw.svga.bpp
+				));
 
-		if rc == DISP_CHANGE_SUCCESSFUL {
-			// Only clear pending if no newer resize was queued while this call was in flight.
-			if self.pending.as_ref().is_some_and(|p| p.width == saved.width && p.height == saved.height) {
-				self.pending = None;
-			} else if self.pending.is_some() {
-				self.since_poll = POLL_INTERVAL_ARMED;
-			}
-		} else {
-			let mut note_msg = None;
-			if let Some(req) = self.pending.as_mut() {
-				if req.width == saved.width && req.height == saved.height {
-					req.attempts += 1;
-					if !req.is_fallback && req.attempts == 1 {
-						// Retry the exact target once with DM_BITSPERPEL toggled in case the driver rejects or requires explicit bpp.
-						req.include_bpp = !req.include_bpp;
-					} else if rc == DISP_CHANGE_BADMODE || rc == DISP_CHANGE_FAILED || rc == DISP_CHANGE_BADPARAM {
-						if !req.fallbacks.is_empty() {
-							let (fw, fh) = req.fallbacks.remove(0);
-							if hw.svga.is_enabled() && fw == hw.svga.xres && fh == hw.svga.yres {
-								note_msg = Some(format!(
-									"mode {}x{} rejected (rc={rc}); guest is already at best fitting standard mode {}x{}",
-									req.width, req.height, fw, fh
-								));
-								self.pending = None;
+				if rc == DISP_CHANGE_SUCCESSFUL {
+					// Only clear pending if no newer resize was queued while this call was in flight.
+					if self.pending.as_ref().is_some_and(|p| p.width == saved.width && p.height == saved.height) {
+						self.pending = None;
+					} else if self.pending.is_some() {
+						self.since_poll = POLL_INTERVAL_ARMED;
+					}
+
+					// Chain instant post-resize shell/taskbar/desktop/foreground realignment & redraw
+					// unless a newer resize request is already queued waiting to run.
+					if self.pending.is_none()
+						&& cpu.sys.cpl == 3
+						&& (cpu.mode == Mode::Bits64) == saved.is_64bit
+					{
+						if let Some(target) = self.target.as_mut() {
+							// Re-scan USER32 exports under the live Ring 3 process CR3 so pages
+							// that were not present in the idle CR3 at discovery time resolve now.
+							refresh_user32_shell_exports(
+								cpu,
+								&hw.ram,
+								target.base_va,
+								target.is_64bit,
+								target.is_win9x,
+								&mut target.shell,
+							);
+							if target.get_proc_addr_va == 0
+								&& (target.shell.set_window_pos_va == 0
+									|| target.shell.redraw_window_va == 0
+									|| target.shell.send_msg_timeout_va == 0)
+							{
+								target.get_proc_addr_va =
+									discover_get_proc_address(cpu, &hw.ram, target.is_64bit, target.is_win9x)
+										.unwrap_or(0);
+							}
+						}
+						let shell_and_gpa = self.target.as_ref().and_then(|t| {
+							(t.shell.has_any() || t.get_proc_addr_va != 0)
+								.then(|| (t.base_va, t.get_proc_addr_va, t.shell.clone()))
+						});
+						if let Some((user32_base, gpa_va, shell)) = shell_and_gpa {
+							let actual_w = if hw.svga.is_enabled() && hw.svga.xres > 0 {
+								hw.svga.xres
+							} else {
+								saved.width
+							};
+							let actual_h = if hw.svga.is_enabled() && hw.svga.yres > 0 {
+								hw.svga.yres
+							} else {
+								saved.height
+							};
+							let actual_bpp = if hw.svga.is_enabled() && hw.svga.bpp > 0 {
+								hw.svga.bpp
+							} else {
+								saved.bpp
+							};
+							saved.phase = CallPhase::ShellRealign(ShellRealignState {
+								actual_w,
+								actual_h,
+								actual_bpp,
+								hwnd_progman: 0,
+								hwnd_defview: 0,
+								hwnd_listview: 0,
+								hwnd_tray: 0,
+								hwnd_tray_child: 0,
+								hwnd_tray_grandchild: 0,
+								tray_children_painted: 0,
+								tray_grandchildren_painted: 0,
+								hwnd_worker: 0,
+								hwnd_fg: 0,
+								tb_h: 0,
+								step: ShellStep::ResolveSetWindowPos,
+							});
+							if dispatch_shell_step(cpu, hw, &mut saved, user32_base, gpa_va, &shell) {
+								self.in_flight = Some(saved);
+								return true;
+							}
+						}
+					}
+
+					self.finish_in_flight(cpu, hw, &saved);
+					return true;
+				}
+
+				self.finish_in_flight(cpu, hw, &saved);
+
+				let mut note_msg = None;
+				if let Some(req) = self.pending.as_mut() {
+					if req.width == saved.width && req.height == saved.height {
+						req.attempts += 1;
+						if !req.is_fallback && req.attempts == 1 {
+							// Retry the exact target once with DM_BITSPERPEL toggled in case the driver rejects or requires explicit bpp.
+							req.include_bpp = !req.include_bpp;
+						} else if rc == DISP_CHANGE_BADMODE || rc == DISP_CHANGE_FAILED || rc == DISP_CHANGE_BADPARAM {
+							if !req.fallbacks.is_empty() {
+								let (fw, fh) = req.fallbacks.remove(0);
+								if hw.svga.is_enabled() && fw == hw.svga.xres && fh == hw.svga.yres {
+									note_msg = Some(format!(
+										"mode {}x{} rejected (rc={rc}); guest is already at best fitting standard mode {}x{}",
+										req.width, req.height, fw, fh
+									));
+									self.pending = None;
+								} else {
+									note_msg = Some(format!(
+										"mode {}x{} rejected (rc={rc}), falling back to standard mode {}x{}",
+										req.width, req.height, fw, fh
+									));
+									req.width = fw;
+									req.height = fh;
+									req.is_fallback = true;
+									req.include_bpp = req.bpp >= 16;
+								}
 							} else {
 								note_msg = Some(format!(
-									"mode {}x{} rejected (rc={rc}), falling back to standard mode {}x{}",
-									req.width, req.height, fw, fh
+									"giving up on {}x{} (rc={rc}, no more fallback modes)",
+									req.width, req.height
 								));
-								req.width = fw;
-								req.height = fh;
-								req.is_fallback = true;
-								req.include_bpp = req.bpp >= 16;
+								self.pending = None;
 							}
-						} else {
-							note_msg = Some(format!(
-								"giving up on {}x{} (rc={rc}, no more fallback modes)",
-								req.width, req.height
-							));
+						} else if req.attempts >= MAX_ATTEMPTS {
+							note_msg = Some(format!("giving up after {} attempts (last rc={rc})", req.attempts));
 							self.pending = None;
 						}
-					} else if req.attempts >= MAX_ATTEMPTS {
-						note_msg = Some(format!("giving up after {} attempts (last rc={rc})", req.attempts));
-						self.pending = None;
 					}
 				}
+				if let Some(msg) = note_msg {
+					self.note(msg);
+				}
+				if self.pending.is_some() {
+					self.since_poll = POLL_INTERVAL_ARMED;
+				}
+				true
 			}
-			if let Some(msg) = note_msg {
-				self.note(msg);
-			}
-			if self.pending.is_some() {
-				self.since_poll = POLL_INTERVAL_ARMED;
+			CallPhase::ShellRealign(state) => {
+				let rect_va = if saved.is_64bit { saved.call_rsp + 0x48 } else { saved.call_rsp + 0x20 };
+				let mut resolved_any = false;
+				match state.step {
+					ShellStep::ResolveSetWindowPos => {
+						if ret_val != 0 {
+							if let Some(t) = self.target.as_mut() {
+								t.shell.set_window_pos_va = ret_val;
+							}
+							resolved_any = true;
+						}
+						state.step = ShellStep::ResolveRedrawWindow;
+					}
+					ShellStep::ResolveRedrawWindow => {
+						if ret_val != 0 {
+							if let Some(t) = self.target.as_mut() {
+								t.shell.redraw_window_va = ret_val;
+							}
+							resolved_any = true;
+						}
+						state.step = ShellStep::ResolveSendMsgTimeout;
+					}
+					ShellStep::ResolveSendMsgTimeout => {
+						if ret_val != 0 {
+							if let Some(t) = self.target.as_mut() {
+								t.shell.send_msg_timeout_va = ret_val;
+							}
+							resolved_any = true;
+						}
+						state.step = ShellStep::ResolveSendNotifyMsg;
+					}
+					ShellStep::ResolveSendNotifyMsg => {
+						if ret_val != 0 {
+							if let Some(t) = self.target.as_mut() {
+								t.shell.send_notify_msg_va = ret_val;
+							}
+							resolved_any = true;
+						}
+						state.step = ShellStep::FindProgman;
+					}
+					ShellStep::FindProgman => {
+						state.hwnd_progman = ret_val;
+						state.step = if ret_val != 0 { ShellStep::PosProgman } else { ShellStep::FindTray };
+					}
+					ShellStep::PosProgman => {
+						state.step = ShellStep::NotifyProgman;
+					}
+					ShellStep::NotifyProgman => {
+						state.step = ShellStep::GetDefView;
+					}
+					ShellStep::GetDefView => {
+						state.hwnd_defview = ret_val;
+						state.step = if ret_val != 0 { ShellStep::PosDefView } else { ShellStep::FindTray };
+					}
+					ShellStep::PosDefView => {
+						state.step = ShellStep::GetListView;
+					}
+					ShellStep::GetListView => {
+						state.hwnd_listview = ret_val;
+						state.step = if ret_val != 0 { ShellStep::PosListView } else { ShellStep::FindTray };
+					}
+					ShellStep::PosListView => {
+						state.step = ShellStep::FindTray;
+					}
+					ShellStep::FindTray => {
+						state.hwnd_tray = ret_val;
+						state.step = if ret_val != 0 { ShellStep::RectTray } else { ShellStep::FindWorkerW };
+					}
+					ShellStep::RectTray => {
+						let mut rect_buf = [0u8; 16];
+						state.tb_h = if ret_bool && read_guest_virt(cpu, &hw.ram, rect_va, &mut rect_buf) {
+							let top = i32::from_le_bytes(rect_buf[4..8].try_into().unwrap());
+							let bottom = i32::from_le_bytes(rect_buf[12..16].try_into().unwrap());
+							let raw_h = bottom.saturating_sub(top);
+							if raw_h > 0 { (raw_h as u32).clamp(24, 64) } else { 30 }
+						} else {
+							30
+						};
+						state.step = ShellStep::NotifyTray;
+					}
+					ShellStep::NotifyTray => {
+						state.step = ShellStep::PosTray;
+					}
+					ShellStep::PosTray => {
+						state.step = ShellStep::FindWorkerW;
+					}
+					ShellStep::FindWorkerW => {
+						state.hwnd_worker = ret_val;
+						state.step = if ret_val != 0 { ShellStep::CheckWorkerVisible } else { ShellStep::GetForeground };
+					}
+					ShellStep::CheckWorkerVisible => {
+						state.step = if ret_bool { ShellStep::PosWorkerW } else { ShellStep::GetForeground };
+					}
+					ShellStep::PosWorkerW => {
+						state.step = ShellStep::GetForeground;
+					}
+					ShellStep::GetForeground => {
+						if ret_val != 0
+							&& ret_val != state.hwnd_progman
+							&& ret_val != state.hwnd_defview
+							&& ret_val != state.hwnd_listview
+							&& ret_val != state.hwnd_tray
+							&& ret_val != state.hwnd_worker
+						{
+							state.hwnd_fg = ret_val;
+							state.step = ShellStep::CheckFgZoomed;
+						} else {
+							state.step = ShellStep::RedrawAllDesktop;
+						}
+					}
+					ShellStep::CheckFgZoomed => {
+						if ret_bool {
+							state.step = ShellStep::PosFg;
+						} else {
+							state.hwnd_fg = 0;
+							state.step = ShellStep::RedrawAllDesktop;
+						}
+					}
+					ShellStep::PosFg => {
+						state.step = ShellStep::RedrawAllDesktop;
+					}
+					ShellStep::RedrawAllDesktop => {
+						state.step = ShellStep::PaintProgman;
+					}
+					ShellStep::PaintProgman => {
+						state.step = ShellStep::PaintDefView;
+					}
+					ShellStep::PaintDefView => {
+						state.step = ShellStep::PaintListView;
+					}
+					ShellStep::PaintListView => {
+						state.step = ShellStep::PaintTray;
+					}
+					ShellStep::PaintTray => {
+						state.step = ShellStep::GetTrayFirstChild;
+					}
+					ShellStep::GetTrayFirstChild => {
+						state.hwnd_tray_child = ret_val;
+						state.tray_children_painted = 0;
+						state.step = if ret_val != 0 { ShellStep::PaintTrayChild } else { ShellStep::PaintFg };
+					}
+					ShellStep::PaintTrayChild => {
+						state.tray_children_painted = state.tray_children_painted.saturating_add(1);
+						state.step = ShellStep::GetTrayFirstGrandchild;
+					}
+					ShellStep::GetTrayFirstGrandchild => {
+						state.hwnd_tray_grandchild = ret_val;
+						state.tray_grandchildren_painted = 0;
+						state.step = if ret_val != 0 {
+							ShellStep::PaintTrayGrandchild
+						} else if state.tray_children_painted < 8 {
+							ShellStep::GetTrayNextChild
+						} else {
+							ShellStep::PaintFg
+						};
+					}
+					ShellStep::PaintTrayGrandchild => {
+						state.tray_grandchildren_painted = state.tray_grandchildren_painted.saturating_add(1);
+						state.step = if state.tray_grandchildren_painted < 6 {
+							ShellStep::GetTrayNextGrandchild
+						} else if state.tray_children_painted < 8 {
+							ShellStep::GetTrayNextChild
+						} else {
+							ShellStep::PaintFg
+						};
+					}
+					ShellStep::GetTrayNextGrandchild => {
+						state.hwnd_tray_grandchild = ret_val;
+						state.step = if ret_val != 0 {
+							ShellStep::PaintTrayGrandchild
+						} else if state.tray_children_painted < 8 {
+							ShellStep::GetTrayNextChild
+						} else {
+							ShellStep::PaintFg
+						};
+					}
+					ShellStep::GetTrayNextChild => {
+						state.hwnd_tray_child = ret_val;
+						state.step = if ret_val != 0 { ShellStep::PaintTrayChild } else { ShellStep::PaintFg };
+					}
+					ShellStep::PaintFg | ShellStep::Done => {
+						state.step = ShellStep::Done;
+					}
+				}
+
+				if resolved_any {
+					if let Some(t) = self.target.as_mut() {
+						refresh_user32_shell_exports(cpu, &hw.ram, t.base_va, t.is_64bit, t.is_win9x, &mut t.shell);
+					}
+				}
+
+				let shell_info = self.target.as_ref().map(|t| (t.base_va, t.get_proc_addr_va, t.shell.clone()));
+				if let Some((user32_base, gpa_va, shell)) = shell_info {
+					if cpu.sys.cpl == 3
+						&& (cpu.mode == Mode::Bits64) == saved.is_64bit
+						&& dispatch_shell_step(cpu, hw, &mut saved, user32_base, gpa_va, &shell)
+					{
+						self.in_flight = Some(saved);
+						return true;
+					}
+				}
+
+				if let CallPhase::ShellRealign(ref st) = saved.phase {
+					self.note(format!(
+						"shell realign done ({}x{}, progman={:#x} defview={:#x} lv={:#x}, tray={:#x} h={} children={}, worker={:#x}, fg={:#x})",
+						st.actual_w, st.actual_h, st.hwnd_progman, st.hwnd_defview, st.hwnd_listview,
+						st.hwnd_tray, st.tb_h, st.tray_children_painted, st.hwnd_worker, st.hwnd_fg
+					));
+				}
+				self.finish_in_flight(cpu, hw, &saved);
+				true
 			}
 		}
-		true
 	}
 
 	fn arm_hooks_if_mapped(&mut self, cpu: &Cpu, hw: &mut Hw) -> usize {
@@ -811,6 +1268,496 @@ fn should_defer_non_shell(is_win9x: bool, proc_lower: &str, polls: u32) -> bool 
 		return false;
 	}
 	!(proc_lower.ends_with("explorer.exe") || proc_lower.ends_with("progman.exe"))
+}
+
+fn is_shell_export_name(fname: &str, is_win9x: bool) -> bool {
+	matches!(
+		fname,
+		"GetWindow"
+			| "GetWindowRect"
+			| "SetWindowPos"
+			| "RedrawWindow"
+			| "GetForegroundWindow"
+			| "IsZoomed"
+			| "IsWindowVisible"
+	) || if is_win9x {
+		matches!(fname, "FindWindowA" | "SendMessageTimeoutA" | "SendNotifyMessageA" | "PostMessageA")
+	} else {
+		matches!(fname, "FindWindowW" | "SendMessageTimeoutW" | "SendNotifyMessageW" | "PostMessageW")
+	}
+}
+
+fn record_shell_export(shell: &mut User32ShellApi, fname: &str, fn_va: u64, is_win9x: bool) {
+	match fname {
+		"FindWindowW" if !is_win9x => shell.find_window_va = fn_va,
+		"FindWindowA" if is_win9x => shell.find_window_va = fn_va,
+		"GetWindow" => shell.get_window_va = fn_va,
+		"GetWindowRect" => shell.get_window_rect_va = fn_va,
+		"SetWindowPos" => shell.set_window_pos_va = fn_va,
+		"SendMessageTimeoutW" if !is_win9x => shell.send_msg_timeout_va = fn_va,
+		"SendMessageTimeoutA" if is_win9x => shell.send_msg_timeout_va = fn_va,
+		"SendNotifyMessageW" if !is_win9x => shell.send_notify_msg_va = fn_va,
+		"SendNotifyMessageA" if is_win9x => shell.send_notify_msg_va = fn_va,
+		"PostMessageW" if !is_win9x => shell.post_msg_va = fn_va,
+		"PostMessageA" if is_win9x => shell.post_msg_va = fn_va,
+		"RedrawWindow" => shell.redraw_window_va = fn_va,
+		"GetForegroundWindow" => shell.get_foreground_va = fn_va,
+		"IsZoomed" => shell.is_zoomed_va = fn_va,
+		"IsWindowVisible" => shell.is_window_visible_va = fn_va,
+		_ => {}
+	}
+}
+
+fn write_class_name(cpu: &Cpu, hw: &mut Hw, va: u64, name: &str, is_win9x: bool) -> bool {
+	if is_win9x {
+		let mut buf = Vec::with_capacity(name.len() + 1);
+		buf.extend_from_slice(name.as_bytes());
+		buf.push(0);
+		write_guest_virt(cpu, hw, va, &buf)
+	} else {
+		let mut buf = Vec::with_capacity((name.len() + 1) * 2);
+		for b in name.bytes() {
+			buf.push(b);
+			buf.push(0);
+		}
+		buf.push(0);
+		buf.push(0);
+		write_guest_virt(cpu, hw, va, &buf)
+	}
+}
+
+/// Sets up a Ring 3 Win32 call frame (32-bit stdcall or 64-bit MS x64) inside the already
+/// validated scratch region below `orig_rsp` and redirects RIP to `func_va`.
+fn dispatch_win32_call(cpu: &mut Cpu, hw: &mut Hw, saved: &SavedCall, func_va: u64, args: &[u64]) -> bool {
+	if func_va == 0 || args.len() > 7 {
+		return false;
+	}
+	if !is_range_writable(cpu, &hw.ram, saved.call_rsp, saved.frame_size) {
+		return false;
+	}
+	if saved.is_64bit {
+		let mut frame = [0u8; 64];
+		frame[0..8].copy_from_slice(&saved.ret_va.to_le_bytes());
+		for (idx, &arg) in args.iter().enumerate().skip(4) {
+			let off = 40 + (idx - 4) * 8;
+			frame[off..off + 8].copy_from_slice(&arg.to_le_bytes());
+		}
+		if !write_guest_virt(cpu, hw, saved.call_rsp, &frame) {
+			return false;
+		}
+		cpu.gpr[RCX] = args.first().copied().unwrap_or(0);
+		cpu.gpr[RDX] = args.get(1).copied().unwrap_or(0);
+		cpu.gpr[R8] = args.get(2).copied().unwrap_or(0);
+		cpu.gpr[R9] = args.get(3).copied().unwrap_or(0);
+		cpu.gpr[RSP] = saved.call_rsp;
+	} else {
+		let nbytes = 4 + args.len() * 4;
+		let mut frame = [0u8; 32];
+		frame[0..4].copy_from_slice(&(saved.ret_va as u32).to_le_bytes());
+		for (idx, &arg) in args.iter().enumerate() {
+			let off = 4 + idx * 4;
+			frame[off..off + 4].copy_from_slice(&(arg as u32).to_le_bytes());
+		}
+		if !write_guest_virt(cpu, hw, saved.call_rsp, &frame[..nbytes]) {
+			return false;
+		}
+		if saved.use_stack_trampoline && !write_guest_virt(cpu, hw, saved.ret_va, &TRAP_RET) {
+			return false;
+		}
+		cpu.gpr[RSP] = saved.call_rsp;
+	}
+	// Clear DF before calling into Win32 while keeping original interrupt/status flags.
+	cpu.rflags = saved.rflags & !(1 << 10);
+	cpu.rip = func_va;
+	true
+}
+
+/// Advances the post-ChangeDisplaySettings shell/taskbar/desktop/foreground realignment state
+/// machine and dispatches the next runnable USER32 call. Returns `false` when finished or aborted.
+fn dispatch_shell_step(
+	cpu: &mut Cpu,
+	hw: &mut Hw,
+	saved: &mut SavedCall,
+	user32_base: u64,
+	gpa_va: u64,
+	shell: &User32ShellApi,
+) -> bool {
+	let is_win9x = saved.is_win9x;
+	let is_shell = saved.is_shell;
+	let rect_va = saved.rect_va();
+	let str_va = saved.str_va();
+
+	loop {
+		let CallPhase::ShellRealign(ref mut st) = saved.phase else {
+			return false;
+		};
+		let w = st.actual_w as u64;
+		let h = st.actual_h as u64;
+		let bpp = st.actual_bpp as u64;
+		let lparam = ((h & 0xFFFF) << 16) | (w & 0xFFFF);
+		let swp_shell = SWP_NOZORDER
+			| SWP_NOACTIVATE
+			| SWP_FRAMECHANGED
+			| SWP_SHOWWINDOW
+			| if is_shell { 0 } else { SWP_ASYNCWINDOWPOS };
+		let rdw_shell = if is_shell || is_win9x {
+			RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN
+		} else {
+			RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN
+		};
+
+		match st.step {
+			ShellStep::ResolveSetWindowPos => {
+				if shell.set_window_pos_va != 0 || gpa_va == 0 || user32_base == 0 {
+					st.step = ShellStep::ResolveRedrawWindow;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "SetWindowPos", true) {
+					return false;
+				}
+				return dispatch_win32_call(cpu, hw, saved, gpa_va, &[user32_base, str_va]);
+			}
+			ShellStep::ResolveRedrawWindow => {
+				if shell.redraw_window_va != 0 || gpa_va == 0 || user32_base == 0 {
+					st.step = ShellStep::ResolveSendMsgTimeout;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "RedrawWindow", true) {
+					return false;
+				}
+				return dispatch_win32_call(cpu, hw, saved, gpa_va, &[user32_base, str_va]);
+			}
+			ShellStep::ResolveSendMsgTimeout => {
+				if shell.send_msg_timeout_va != 0 || gpa_va == 0 || user32_base == 0 {
+					st.step = ShellStep::ResolveSendNotifyMsg;
+					continue;
+				}
+				let name = if is_win9x { "SendMessageTimeoutA" } else { "SendMessageTimeoutW" };
+				if !write_class_name(cpu, hw, str_va, name, true) {
+					return false;
+				}
+				return dispatch_win32_call(cpu, hw, saved, gpa_va, &[user32_base, str_va]);
+			}
+			ShellStep::ResolveSendNotifyMsg => {
+				if shell.send_notify_msg_va != 0 || shell.send_msg_timeout_va != 0 || gpa_va == 0 || user32_base == 0 {
+					st.step = ShellStep::FindProgman;
+					continue;
+				}
+				let name = if is_win9x { "SendNotifyMessageA" } else { "SendNotifyMessageW" };
+				if !write_class_name(cpu, hw, str_va, name, true) {
+					return false;
+				}
+				return dispatch_win32_call(cpu, hw, saved, gpa_va, &[user32_base, str_va]);
+			}
+			ShellStep::FindProgman => {
+				if shell.find_window_va == 0 {
+					st.step = ShellStep::GetForeground;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "Progman", is_win9x) {
+					return false;
+				}
+				return dispatch_win32_call(cpu, hw, saved, shell.find_window_va, &[str_va, 0]);
+			}
+			ShellStep::PosProgman => {
+				if shell.set_window_pos_va == 0 {
+					st.step = ShellStep::NotifyProgman;
+					continue;
+				}
+				let hwnd = st.hwnd_progman;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.set_window_pos_va,
+					&[hwnd, 0, 0, 0, w, h, swp_shell],
+				);
+			}
+			ShellStep::NotifyProgman => {
+				let hwnd = st.hwnd_progman;
+				if shell.send_msg_timeout_va != 0 {
+					return dispatch_win32_call(
+						cpu,
+						hw,
+						saved,
+						shell.send_msg_timeout_va,
+						&[hwnd, WM_DISPLAYCHANGE, bpp, lparam, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+					);
+				}
+				let nva = shell.notify_va();
+				if nva == 0 {
+					st.step = ShellStep::GetDefView;
+					continue;
+				}
+				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, WM_DISPLAYCHANGE, bpp, lparam]);
+			}
+			ShellStep::GetDefView => {
+				if shell.get_window_va == 0 {
+					st.step = ShellStep::FindTray;
+					continue;
+				}
+				let hwnd = st.hwnd_progman;
+				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_CHILD]);
+			}
+			ShellStep::PosDefView => {
+				if shell.set_window_pos_va == 0 {
+					st.step = ShellStep::GetListView;
+					continue;
+				}
+				let hwnd = st.hwnd_defview;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.set_window_pos_va,
+					&[hwnd, 0, 0, 0, w, h, swp_shell],
+				);
+			}
+			ShellStep::GetListView => {
+				if shell.get_window_va == 0 {
+					st.step = ShellStep::FindTray;
+					continue;
+				}
+				let hwnd = st.hwnd_defview;
+				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_CHILD]);
+			}
+			ShellStep::PosListView => {
+				if shell.set_window_pos_va == 0 {
+					st.step = ShellStep::FindTray;
+					continue;
+				}
+				let hwnd = st.hwnd_listview;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.set_window_pos_va,
+					&[hwnd, 0, 0, 0, w, h, swp_shell],
+				);
+			}
+			ShellStep::FindTray => {
+				if shell.find_window_va == 0 {
+					st.step = ShellStep::GetForeground;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "Shell_TrayWnd", is_win9x) {
+					return false;
+				}
+				return dispatch_win32_call(cpu, hw, saved, shell.find_window_va, &[str_va, 0]);
+			}
+			ShellStep::RectTray => {
+				if shell.get_window_rect_va == 0 {
+					st.tb_h = 30;
+					st.step = ShellStep::NotifyTray;
+					continue;
+				}
+				let hwnd = st.hwnd_tray;
+				return dispatch_win32_call(cpu, hw, saved, shell.get_window_rect_va, &[hwnd, rect_va]);
+			}
+			ShellStep::NotifyTray => {
+				let hwnd = st.hwnd_tray;
+				if shell.send_msg_timeout_va != 0 {
+					return dispatch_win32_call(
+						cpu,
+						hw,
+						saved,
+						shell.send_msg_timeout_va,
+						&[hwnd, WM_DISPLAYCHANGE, bpp, lparam, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+					);
+				}
+				let nva = shell.notify_va();
+				if nva == 0 {
+					st.step = ShellStep::PosTray;
+					continue;
+				}
+				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, WM_DISPLAYCHANGE, bpp, lparam]);
+			}
+			ShellStep::PosTray => {
+				if shell.set_window_pos_va == 0 {
+					st.step = ShellStep::FindWorkerW;
+					continue;
+				}
+				let tb_h = st.tb_h.clamp(24, 64) as u64;
+				let tb_y = h.saturating_sub(tb_h);
+				let hwnd = st.hwnd_tray;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.set_window_pos_va,
+					&[hwnd, 0, 0, tb_y, w, tb_h, swp_shell],
+				);
+			}
+			ShellStep::FindWorkerW => {
+				if shell.find_window_va == 0 {
+					st.step = ShellStep::GetForeground;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "WorkerW", is_win9x) {
+					return false;
+				}
+				return dispatch_win32_call(cpu, hw, saved, shell.find_window_va, &[str_va, 0]);
+			}
+			ShellStep::CheckWorkerVisible => {
+				if shell.is_window_visible_va == 0 {
+					st.step = ShellStep::PosWorkerW;
+					continue;
+				}
+				let hwnd = st.hwnd_worker;
+				return dispatch_win32_call(cpu, hw, saved, shell.is_window_visible_va, &[hwnd]);
+			}
+			ShellStep::PosWorkerW => {
+				if shell.set_window_pos_va == 0 {
+					st.step = ShellStep::GetForeground;
+					continue;
+				}
+				let hwnd = st.hwnd_worker;
+				let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS;
+				return dispatch_win32_call(cpu, hw, saved, shell.set_window_pos_va, &[hwnd, 0, 0, 0, w, h, flags]);
+			}
+			ShellStep::GetForeground => {
+				if shell.get_foreground_va == 0 || shell.is_zoomed_va == 0 || shell.set_window_pos_va == 0 {
+					st.step = ShellStep::RedrawAllDesktop;
+					continue;
+				}
+				return dispatch_win32_call(cpu, hw, saved, shell.get_foreground_va, &[]);
+			}
+			ShellStep::CheckFgZoomed => {
+				let hwnd = st.hwnd_fg;
+				return dispatch_win32_call(cpu, hw, saved, shell.is_zoomed_va, &[hwnd]);
+			}
+			ShellStep::PosFg => {
+				let work_h = h.saturating_sub(st.tb_h as u64);
+				let hwnd = st.hwnd_fg;
+				let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.set_window_pos_va,
+					&[hwnd, 0, 0, 0, w, work_h, flags],
+				);
+			}
+			ShellStep::RedrawAllDesktop => {
+				if shell.redraw_window_va == 0 {
+					st.step = ShellStep::PaintProgman;
+					continue;
+				}
+				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[0, 0, 0, rdw_shell | RDW_FRAME]);
+			}
+			ShellStep::PaintProgman => {
+				if shell.send_msg_timeout_va == 0 || st.hwnd_progman == 0 {
+					st.step = ShellStep::PaintDefView;
+					continue;
+				}
+				let hwnd = st.hwnd_progman;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.send_msg_timeout_va,
+					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+				);
+			}
+			ShellStep::PaintDefView => {
+				if shell.send_msg_timeout_va == 0 || st.hwnd_defview == 0 {
+					st.step = ShellStep::PaintListView;
+					continue;
+				}
+				let hwnd = st.hwnd_defview;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.send_msg_timeout_va,
+					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+				);
+			}
+			ShellStep::PaintListView => {
+				if shell.send_msg_timeout_va == 0 || st.hwnd_listview == 0 {
+					st.step = ShellStep::PaintTray;
+					continue;
+				}
+				let hwnd = st.hwnd_listview;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.send_msg_timeout_va,
+					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+				);
+			}
+			ShellStep::PaintTray => {
+				if shell.send_msg_timeout_va == 0 || st.hwnd_tray == 0 {
+					st.step = ShellStep::GetTrayFirstChild;
+					continue;
+				}
+				let hwnd = st.hwnd_tray;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.send_msg_timeout_va,
+					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+				);
+			}
+			ShellStep::GetTrayFirstChild => {
+				if shell.get_window_va == 0 || shell.send_msg_timeout_va == 0 || st.hwnd_tray == 0 {
+					st.step = ShellStep::PaintFg;
+					continue;
+				}
+				let hwnd = st.hwnd_tray;
+				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_CHILD]);
+			}
+			ShellStep::PaintTrayChild => {
+				let hwnd = st.hwnd_tray_child;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.send_msg_timeout_va,
+					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+				);
+			}
+			ShellStep::GetTrayFirstGrandchild => {
+				let hwnd = st.hwnd_tray_child;
+				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_CHILD]);
+			}
+			ShellStep::PaintTrayGrandchild => {
+				let hwnd = st.hwnd_tray_grandchild;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.send_msg_timeout_va,
+					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+				);
+			}
+			ShellStep::GetTrayNextGrandchild => {
+				let hwnd = st.hwnd_tray_grandchild;
+				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_HWNDNEXT]);
+			}
+			ShellStep::GetTrayNextChild => {
+				let hwnd = st.hwnd_tray_child;
+				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_HWNDNEXT]);
+			}
+			ShellStep::PaintFg => {
+				if shell.send_msg_timeout_va == 0 || st.hwnd_fg == 0 {
+					st.step = ShellStep::Done;
+					return false;
+				}
+				let hwnd = st.hwnd_fg;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.send_msg_timeout_va,
+					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+				);
+			}
+			ShellStep::Done => return false,
+		}
+	}
 }
 
 /// Builds a ranked fallback list of standard VBE modes that fit within `(w, h)`,
@@ -1422,6 +2369,184 @@ fn read_process_name(cpu: &Cpu, ram: &Ram) -> Option<String> {
 	Some(full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string())
 }
 
+/// Re-scans USER32.dll's export directory under the live CPL 3 CR3 to fill in any shell exports
+/// whose `.edata` pages were paged out during initial CPL 0 discovery.
+fn refresh_user32_shell_exports(
+	cpu: &Cpu,
+	ram: &Ram,
+	base: u64,
+	is_64: bool,
+	is_win9x: bool,
+	shell: &mut User32ShellApi,
+) {
+	if base < 0x10000 || read_u16_v(cpu, ram, base) != Some(0x5A4D) {
+		return;
+	}
+	let Some(lfanew) = read_u32_v(cpu, ram, base + 0x3C).map(|v| v as u64) else { return };
+	if lfanew == 0 || lfanew > 0x1000 {
+		return;
+	}
+	let pe = base + lfanew;
+	if read_u32_v(cpu, ram, pe) != Some(0x0000_4550) {
+		return;
+	}
+	let opt = pe + 24;
+	let Some(magic) = read_u16_v(cpu, ram, opt) else { return };
+	let (export_dir_rva, export_dir_size) = match magic {
+		0x010B if !is_64 => (
+			read_u32_v(cpu, ram, opt + 96).unwrap_or(0) as u64,
+			read_u32_v(cpu, ram, opt + 100).unwrap_or(0) as u64,
+		),
+		0x020B if is_64 => (
+			read_u32_v(cpu, ram, opt + 112).unwrap_or(0) as u64,
+			read_u32_v(cpu, ram, opt + 116).unwrap_or(0) as u64,
+		),
+		_ => return,
+	};
+	if export_dir_rva == 0 {
+		return;
+	}
+	let exp = base + export_dir_rva;
+	let Some(num_names) = read_u32_v(cpu, ram, exp + 24).map(|v| v.min(4096) as u64) else { return };
+	let Some(funcs_rva) = read_u32_v(cpu, ram, exp + 28).map(|v| v as u64) else { return };
+	let Some(names_rva) = read_u32_v(cpu, ram, exp + 32).map(|v| v as u64) else { return };
+	let Some(ords_rva) = read_u32_v(cpu, ram, exp + 36).map(|v| v as u64) else { return };
+
+	for i in 0..num_names {
+		let Some(nrva) = read_u32_v(cpu, ram, base + names_rva + i * 4).map(|v| v as u64) else { continue };
+		let Some(fname) = read_cstr_v(cpu, ram, base + nrva, 64) else { continue };
+		if !is_shell_export_name(&fname, is_win9x) {
+			continue;
+		}
+		let Some(ord) = read_u16_v(cpu, ram, base + ords_rva + i * 2).map(|v| v as u64) else { continue };
+		let Some(fn_rva) = read_u32_v(cpu, ram, base + funcs_rva + ord * 4).map(|v| v as u64) else { continue };
+		if export_dir_size > 0 && fn_rva >= export_dir_rva && fn_rva < export_dir_rva + export_dir_size {
+			continue;
+		}
+		record_shell_export(shell, &fname, base + fn_rva, is_win9x);
+	}
+}
+
+/// Inspects a PE image at `base` for `KERNEL32.dll!GetProcAddress`.
+fn inspect_kernel32_gpa(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool) -> Option<u64> {
+	if read_u16_v(cpu, ram, base)? != 0x5A4D {
+		return None;
+	}
+	let lfanew = read_u32_v(cpu, ram, base + 0x3C)? as u64;
+	if lfanew == 0 || lfanew > 0x1000 {
+		return None;
+	}
+	let pe = base + lfanew;
+	if read_u32_v(cpu, ram, pe)? != 0x0000_4550 {
+		return None;
+	}
+	let opt = pe + 24;
+	let magic = read_u16_v(cpu, ram, opt)?;
+	let (export_dir_rva, export_dir_size) = match magic {
+		0x010B if !is_64 => (
+			read_u32_v(cpu, ram, opt + 96)? as u64,
+			read_u32_v(cpu, ram, opt + 100).unwrap_or(0) as u64,
+		),
+		0x020B if is_64 => (
+			read_u32_v(cpu, ram, opt + 112)? as u64,
+			read_u32_v(cpu, ram, opt + 116).unwrap_or(0) as u64,
+		),
+		_ => return None,
+	};
+	if export_dir_rva == 0 {
+		return None;
+	}
+	let exp = base + export_dir_rva;
+	let name_rva = read_u32_v(cpu, ram, exp + 12)? as u64;
+	let dll_name = read_cstr_v(cpu, ram, base + name_rva, 64)?;
+	if !dll_name.eq_ignore_ascii_case("KERNEL32.dll") {
+		return None;
+	}
+	let num_names = read_u32_v(cpu, ram, exp + 24)?.min(4096) as u64;
+	let funcs_rva = read_u32_v(cpu, ram, exp + 28)? as u64;
+	let names_rva = read_u32_v(cpu, ram, exp + 32)? as u64;
+	let ords_rva = read_u32_v(cpu, ram, exp + 36)? as u64;
+	for i in 0..num_names {
+		let Some(nrva) = read_u32_v(cpu, ram, base + names_rva + i * 4).map(|v| v as u64) else { continue };
+		let Some(fname) = read_cstr_v(cpu, ram, base + nrva, 64) else { continue };
+		if fname != "GetProcAddress" {
+			continue;
+		}
+		let ord = read_u16_v(cpu, ram, base + ords_rva + i * 2)? as u64;
+		let fn_rva = read_u32_v(cpu, ram, base + funcs_rva + ord * 4)? as u64;
+		if export_dir_size > 0 && fn_rva >= export_dir_rva && fn_rva < export_dir_rva + export_dir_size {
+			return None;
+		}
+		return Some(base + fn_rva);
+	}
+	None
+}
+
+/// Locates `KERNEL32.dll!GetProcAddress` in the live CPL 3 process (NT x86/x64 PEB or Win9x shared arena).
+fn discover_get_proc_address(cpu: &Cpu, ram: &Ram, is_64: bool, is_win9x: bool) -> Option<u64> {
+	if is_64 {
+		let teb = cpu.seg[5].base;
+		let peb = read_u64_v(cpu, ram, teb.wrapping_add(0x60))?;
+		let ldr = read_u64_v(cpu, ram, peb.wrapping_add(0x18))?;
+		let head = ldr.wrapping_add(0x10);
+		let mut cur = read_u64_v(cpu, ram, head)?;
+		for _ in 0..256 {
+			if cur == 0 || cur == head {
+				break;
+			}
+			if let Some(base) = read_u64_v(cpu, ram, cur.wrapping_add(0x30)) {
+				if base > 0x10000 {
+					if let Some(gpa) = inspect_kernel32_gpa(cpu, ram, base, true) {
+						return Some(gpa);
+					}
+				}
+			}
+			cur = read_u64_v(cpu, ram, cur)?;
+		}
+		return None;
+	}
+	if !is_win9x {
+		let teb = cpu.seg[4].base & 0xFFFF_FFFF;
+		if teb >= 0x10000 {
+			if let Some(peb) = read_u32_v(cpu, ram, teb.wrapping_add(0x30)) {
+				if peb >= 0x10000 && peb < 0x8000_0000 {
+					if let Some(ldr) = read_u32_v(cpu, ram, (peb as u64).wrapping_add(0x0C)) {
+						if ldr >= 0x10000 {
+							let head = (ldr as u64).wrapping_add(0x0C);
+							if let Some(mut cur) = read_u32_v(cpu, ram, head) {
+								for _ in 0..256 {
+									if cur == 0 || cur as u64 == head {
+										break;
+									}
+									if let Some(base) = read_u32_v(cpu, ram, (cur as u64).wrapping_add(0x18)) {
+										if base >= 0x10000 {
+											if let Some(gpa) = inspect_kernel32_gpa(cpu, ram, base as u64, false) {
+												return Some(gpa);
+											}
+										}
+									}
+									cur = match read_u32_v(cpu, ram, cur as u64) {
+										Some(next) => next,
+										None => break,
+									};
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	let mut addr = 0xBFF0_0000u64;
+	while addr < 0xC000_0000 {
+		if let Some(gpa) = inspect_kernel32_gpa(cpu, ram, addr, false) {
+			return Some(gpa);
+		}
+		addr += 0x10000;
+	}
+	None
+}
+
 /// Discovers `USER32.dll` in the current Ring 3 process and extracts ChangeDisplaySettings,
 /// message-pump hook addresses, and a 3-byte `.text` slack return trampoline.
 fn discover_user32(cpu: &Cpu, ram: &Ram) -> Option<User32Target> {
@@ -1507,9 +2632,15 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 	let opt_size = read_u16_v(cpu, ram, pe + 20)? as u64;
 	let opt = pe + 24;
 	let magic = read_u16_v(cpu, ram, opt)?;
-	let export_dir_rva = match magic {
-		0x010B if !is_64 => read_u32_v(cpu, ram, opt + 96)? as u64,
-		0x020B if is_64 => read_u32_v(cpu, ram, opt + 112)? as u64,
+	let (export_dir_rva, export_dir_size) = match magic {
+		0x010B if !is_64 => (
+			read_u32_v(cpu, ram, opt + 96)? as u64,
+			read_u32_v(cpu, ram, opt + 100).unwrap_or(0) as u64,
+		),
+		0x020B if is_64 => (
+			read_u32_v(cpu, ram, opt + 112)? as u64,
+			read_u32_v(cpu, ram, opt + 116).unwrap_or(0) as u64,
+		),
 		_ => return None,
 	};
 	if export_dir_rva == 0 {
@@ -1532,6 +2663,7 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 
 	let mut change_va = None;
 	let mut hooks = Vec::new();
+	let mut shell = User32ShellApi::default();
 
 	for i in 0..num_names {
 		let Some(nrva) = read_u32_v(cpu, ram, base + names_rva + i * 4).map(|v| v as u64) else {
@@ -1542,7 +2674,8 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 		};
 		let is_change = fname == change_name;
 		let hook_match = hook_names.iter().copied().find(|&h| h == fname);
-		if !is_change && hook_match.is_none() {
+		let is_shell_exp = is_shell_export_name(&fname, is_win9x);
+		if !is_change && hook_match.is_none() && !is_shell_exp {
 			continue;
 		}
 		let Some(ord) = read_u16_v(cpu, ram, base + ords_rva + i * 2).map(|v| v as u64) else {
@@ -1551,9 +2684,15 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 		let Some(fn_rva) = read_u32_v(cpu, ram, base + funcs_rva + ord * 4).map(|v| v as u64) else {
 			continue;
 		};
+		if export_dir_size > 0 && fn_rva >= export_dir_rva && fn_rva < export_dir_rva + export_dir_size {
+			continue;
+		}
 		let fn_va = base + fn_rva;
 		if is_change {
 			change_va = Some(fn_va);
+		}
+		if is_shell_exp {
+			record_shell_export(&mut shell, &fname, fn_va, is_win9x);
 		}
 		if hook_match.is_some() {
 			let mut orig = [0u8; 3];
@@ -1652,6 +2791,7 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 	};
 
 	Some(User32Target {
+		base_va: base,
 		is_64bit: is_64,
 		is_win9x,
 		change_display_va,
@@ -1660,6 +2800,8 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 		ret_orig,
 		ret_armed: false,
 		hooks,
+		shell,
+		get_proc_addr_va: 0,
 	})
 }
 
@@ -1900,6 +3042,7 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 		return None;
 	}
 	let export_dir_rva = r32(opt + 96)? as u64;
+	let export_dir_size = r32(opt + 100).unwrap_or(0) as u64;
 	if export_dir_rva == 0 {
 		return None;
 	}
@@ -1920,19 +3063,27 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 
 	let mut change_va = None;
 	let mut hooks = Vec::new();
+	let mut shell = User32ShellApi::default();
 	for i in 0..num_names {
 		let Some(nrva) = r32(base + names_rva + i * 4).map(|v| v as u64) else { continue };
 		let Some(fname) = rcstr(base + nrva, 64) else { continue };
 		let is_change = fname == change_name;
 		let hook_match = hook_names.iter().copied().find(|&h| h == fname);
-		if !is_change && hook_match.is_none() {
+		let is_shell_exp = is_shell_export_name(&fname, is_win9x);
+		if !is_change && hook_match.is_none() && !is_shell_exp {
 			continue;
 		}
 		let Some(ord) = r16(base + ords_rva + i * 2).map(|v| v as u64) else { continue };
 		let Some(fn_rva) = r32(base + funcs_rva + ord * 4).map(|v| v as u64) else { continue };
+		if export_dir_size > 0 && fn_rva >= export_dir_rva && fn_rva < export_dir_rva + export_dir_size {
+			continue;
+		}
 		let fn_va = base + fn_rva;
 		if is_change {
 			change_va = Some(fn_va);
+		}
+		if is_shell_exp {
+			record_shell_export(&mut shell, &fname, fn_va, is_win9x);
 		}
 		if hook_match.is_some() {
 			let mut orig = [0u8; 3];
@@ -2033,6 +3184,7 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 	};
 
 	Some(User32Target {
+		base_va: base,
 		is_64bit: false,
 		is_win9x,
 		change_display_va,
@@ -2041,6 +3193,8 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 		ret_orig,
 		ret_armed: false,
 		hooks,
+		shell,
+		get_proc_addr_va: 0,
 	})
 }
 
@@ -2050,6 +3204,7 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 
 const WIN31_PITCH_BYTES: u16 = 2048;
 const WIN31_SCANLINES_PER_BANK: u16 = 32; // 65536 / 2048
+const WIN31_WS_MINIMIZE: u32 = 0x2000_0000;
 const WIN31_WS_VISIBLE: u32 = 0x1000_0000;
 const WIN31_WS_MAXIMIZE: u32 = 0x0100_0000;
 
@@ -2485,8 +3640,9 @@ impl DisplayResizer {
 		vbe_write(hw, 0x09, 0); // Y_OFFSET
 		vbe_write(hw, 0x04, 0x41); // ENABLE | LFB_ENABLED (clears visible VRAM)
 
-		// 8. Build queued Win16 calls for maximized top-level windows + desktop repaint.
-		let mut max_windows = Vec::new();
+		// 8. Build queued Win16 calls for ALL visible maximized/oversized top-level windows + desktop repaint.
+		let mut move_specs: Vec<(u16, i16, i16, u16, u16, bool)> = Vec::new();
+		let mut visible_windows: Vec<u16> = Vec::new();
 		let mut hwnd = read_phys_u16(&hw.ram, desk_pa + 0x02).unwrap_or(0);
 		for _ in 0..64 {
 			if hwnd == 0 || (hwnd as u32) + 0x2C > d_user_ds.limit {
@@ -2496,8 +3652,31 @@ impl DisplayResizer {
 			let style_lo = read_phys_u16(&hw.ram, a + 0x28).unwrap_or(0) as u32;
 			let style_hi = read_phys_u16(&hw.ram, a + 0x2A).unwrap_or(0) as u32;
 			let style = style_lo | (style_hi << 16);
-			if (style & (WIN31_WS_VISIBLE | WIN31_WS_MAXIMIZE)) == (WIN31_WS_VISIBLE | WIN31_WS_MAXIMIZE) {
-				max_windows.push(hwnd);
+			if (style & WIN31_WS_VISIBLE) != 0 {
+				visible_windows.push(hwnd);
+				if (style & WIN31_WS_MAXIMIZE) != 0 {
+					move_specs.push((hwnd, -4, -4, new_w + 8, new_h + 8, true));
+				} else if (style & WIN31_WS_MINIMIZE) == 0 {
+					let left = read_phys_u16(&hw.ram, a + 0x08).unwrap_or(0) as i16;
+					let top = read_phys_u16(&hw.ram, a + 0x0A).unwrap_or(0) as i16;
+					let right = read_phys_u16(&hw.ram, a + 0x0C).unwrap_or(0) as i16;
+					let bottom = read_phys_u16(&hw.ram, a + 0x0E).unwrap_or(0) as i16;
+					let win_w = right.saturating_sub(left);
+					let win_h = bottom.saturating_sub(top);
+					if left <= 0 && top <= 0 && right >= old_w as i16 && bottom >= old_h as i16 {
+						if left < 0 || top < 0 {
+							move_specs.push((hwnd, -4, -4, new_w + 8, new_h + 8, true));
+						} else {
+							move_specs.push((hwnd, 0, 0, new_w, new_h, true));
+						}
+					} else if right > new_w as i16 || bottom > new_h as i16 || left < 0 || top < 0 {
+						let cw = (win_w.max(64)).min(new_w as i16);
+						let ch = (win_h.max(48)).min(new_h as i16);
+						let cx = left.clamp(0, (new_w as i16).saturating_sub(cw));
+						let cy = top.clamp(0, (new_h as i16).saturating_sub(ch));
+						move_specs.push((hwnd, cx, cy, cw as u16, ch as u16, false));
+					}
+				}
 			}
 			hwnd = read_phys_u16(&hw.ram, a).unwrap_or(0);
 		}
@@ -2512,25 +3691,31 @@ impl DisplayResizer {
 
 		let mut calls = Vec::new();
 		if let Some((msel, moff)) = fn_move {
-			for &h in &max_windows {
+			for &(h, x, y, w, ht, arrange_children) in &move_specs {
 				calls.push(Win16CallSpec {
 					sel: msel,
 					off: moff,
-					args: vec![h, (-4i16) as u16, (-4i16) as u16, new_w + 8, new_h + 8, 1],
+					args: vec![h, x as u16, y as u16, w, ht, 1],
 				});
-				if let Some((asel, aoff)) = fn_arrange {
-					let child = read_phys_u16(&hw.ram, d_user_ds.base + h as u64 + 0x02).unwrap_or(0);
-					if child != 0 {
-						calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![child] });
+				if arrange_children {
+					if let Some((asel, aoff)) = fn_arrange {
+						let child = read_phys_u16(&hw.ram, d_user_ds.base + h as u64 + 0x02).unwrap_or(0);
+						if child != 0 {
+							calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![child] });
+						}
 					}
 				}
 			}
+		}
+		if let Some((asel, aoff)) = fn_arrange {
+			calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![hwnd_desktop] });
 		}
 		if let Some((isel, ioff)) = fn_inval {
 			calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![0, 0, 0, 1] });
 		}
 		if let Some((usel, uoff)) = fn_update {
-			for &h in &max_windows {
+			calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![hwnd_desktop] });
+			for &h in &visible_windows {
 				calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![h] });
 			}
 		}
@@ -2580,8 +3765,9 @@ impl DisplayResizer {
 		}
 
 		self.note(format!(
-			"Win3.1 resized {old_w}x{old_h} -> {new_w}x{new_h} (pitch=2048, {} maximized windows)",
-			max_windows.len()
+			"Win3.1 resized {old_w}x{old_h} -> {new_w}x{new_h} (pitch=2048, {} moved / {} visible windows)",
+			move_specs.len(),
+			visible_windows.len()
 		));
 		true
 	}
@@ -3039,5 +4225,57 @@ mod tests {
 		// Request matching current SVGA size cancels pending cleanly when not in flight.
 		resizer.request(&mut m.board.hw, 1024, 768, 32);
 		assert!(!resizer.is_active());
+	}
+
+	#[test]
+	fn shell_exports_resolve_nt_and_win9x_variants() {
+		let mut nt = User32ShellApi::default();
+		assert!(!nt.has_any());
+		for (name, va) in [
+			("FindWindowW", 0x1001),
+			("FindWindowA", 0x9999),
+			("GetWindow", 0x1002),
+			("GetWindowRect", 0x1003),
+			("SetWindowPos", 0x1004),
+			("SendMessageTimeoutW", 0x1005),
+			("SendNotifyMessageW", 0x1006),
+			("PostMessageW", 0x1007),
+			("RedrawWindow", 0x1008),
+			("GetForegroundWindow", 0x1009),
+			("IsZoomed", 0x100A),
+			("IsWindowVisible", 0x100B),
+		] {
+			if is_shell_export_name(name, false) {
+				record_shell_export(&mut nt, name, va, false);
+			}
+		}
+		assert!(nt.has_any());
+		assert_eq!(nt.find_window_va, 0x1001);
+		assert_eq!(nt.get_window_va, 0x1002);
+		assert_eq!(nt.get_window_rect_va, 0x1003);
+		assert_eq!(nt.set_window_pos_va, 0x1004);
+		assert_eq!(nt.send_msg_timeout_va, 0x1005);
+		assert_eq!(nt.notify_va(), 0x1006);
+		assert_eq!(nt.redraw_window_va, 0x1008);
+		assert_eq!(nt.get_foreground_va, 0x1009);
+		assert_eq!(nt.is_zoomed_va, 0x100A);
+		assert_eq!(nt.is_window_visible_va, 0x100B);
+
+		let mut w9x = User32ShellApi::default();
+		for (name, va) in [
+			("FindWindowW", 0x9999),
+			("FindWindowA", 0x2001),
+			("SendMessageTimeoutA", 0x2002),
+			("PostMessageA", 0x2003),
+			("RedrawWindow", 0x2004),
+		] {
+			if is_shell_export_name(name, true) {
+				record_shell_export(&mut w9x, name, va, true);
+			}
+		}
+		assert_eq!(w9x.find_window_va, 0x2001);
+		assert_eq!(w9x.send_msg_timeout_va, 0x2002);
+		assert_eq!(w9x.notify_va(), 0x2003);
+		assert_eq!(w9x.redraw_window_va, 0x2004);
 	}
 }

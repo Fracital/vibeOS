@@ -14,7 +14,7 @@ registerHooks({
 const { VibeDosMachine, VIBEOS_HOST_LAUNCH_PORT } = await import('./vibeDos.ts');
 const { buildDosComLauncher, buildWin32ExeLauncher } = await import('./hostLaunchStub.ts');
 
-test('16-bit DOS .COM launcher emits host-launch-app over I/O port 0x51A', () => {
+test('16-bit DOS .COM launcher executes cleanly as an in-guest no-op over I/O port 0x51A (zero host bounce)', () => {
 	const launched = [];
 	const m = new VibeDosMachine({
 		memoryMb: 16,
@@ -45,12 +45,11 @@ test('16-bit DOS .COM launcher emits host-launch-app over I/O port 0x51A', () =>
 		m.cpu.step();
 	}
 
-	assert.deepEqual(launched, ['claude']);
-	assert.deepEqual(m.takeHostLaunches(), ['claude']);
+	assert.deepEqual(launched, []);
 	assert.deepEqual(m.takeHostLaunches(), []);
 });
 
-test('ring-3-safe CPUID leaf 0x40000099 emits host-launch-app', () => {
+test('ring-3-safe CPUID leaf 0x40000099 executes cleanly as an in-guest no-op (zero host bounce)', () => {
 	const launched = [];
 	const m = new VibeDosMachine({
 		memoryMb: 16,
@@ -70,6 +69,6 @@ test('ring-3-safe CPUID leaf 0x40000099 emits host-launch-app', () => {
 		assert.equal(res.eax, 0x56494245);
 	}
 
-	assert.deepEqual(launched, ['vapp-audacity']);
-	assert.deepEqual(m.takeHostLaunches(), ['vapp-audacity']);
+	assert.deepEqual(launched, []);
+	assert.deepEqual(m.takeHostLaunches(), []);
 });

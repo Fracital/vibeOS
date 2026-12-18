@@ -5048,6 +5048,8 @@ pub struct NativeWinEngine {
     sub_edition: ClassicSubEdition,
     width: u32,
     height: u32,
+    last_synced_width: u32,
+    last_synced_height: u32,
     boot_elapsed: Duration,
     session: NativeWindowsSession,
     multi_user: MultiUserSessionManager,
@@ -5484,6 +5486,8 @@ impl NativeWinEngine {
             sub_edition,
             width,
             height,
+            last_synced_width: width,
+            last_synced_height: height,
             boot_elapsed: Duration::ZERO,
             session,
             multi_user,
@@ -15744,18 +15748,26 @@ impl NativeWinEngine {
     fn apply_display_settings(&mut self, action: DisplayApplyAction) {
         self.wallpaper_override = Some((action.wallpaper, action.position, action.background_color));
         let res = action.resolution;
-        if res.width >= 640 && res.height >= 480 && (res.width != self.width || res.height != self.height) {
+        let resized =
+            res.width >= 640 && res.height >= 480 && (res.width != self.width || res.height != self.height);
+        if resized {
             self.width = res.width;
             self.height = res.height;
         }
-        self.wallpaper = build_wallpaper_with_override(
-            self.edition,
-            self.width,
-            self.height,
-            &self.assets,
-            self.wallpaper_override,
-        );
-        self.wallpaper_dirty = false;
+        self.wallpaper_dirty = true;
+        if resized {
+            self.sync_shell_and_windows_for_screen(true);
+            self.render_frame_surface_internal();
+        } else {
+            self.wallpaper = build_wallpaper_with_override(
+                self.edition,
+                self.width,
+                self.height,
+                &self.assets,
+                self.wallpaper_override,
+            );
+            self.wallpaper_dirty = false;
+        }
     }
 
     fn apply_ported_display_snapshot(
@@ -15786,18 +15798,26 @@ impl NativeWinEngine {
         let bg = [wp_spec.primary.r, wp_spec.primary.g, wp_spec.primary.b, 255];
         self.wallpaper_override = Some((preset, pos, bg));
         let res = snap.resolution();
-        if res.width >= 640 && res.height >= 480 && (res.width != self.width || res.height != self.height) {
+        let resized =
+            res.width >= 640 && res.height >= 480 && (res.width != self.width || res.height != self.height);
+        if resized {
             self.width = res.width;
             self.height = res.height;
         }
-        self.wallpaper = build_wallpaper_with_override(
-            self.edition,
-            self.width,
-            self.height,
-            &self.assets,
-            self.wallpaper_override,
-        );
-        self.wallpaper_dirty = false;
+        self.wallpaper_dirty = true;
+        if resized {
+            self.sync_shell_and_windows_for_screen(true);
+            self.render_frame_surface_internal();
+        } else {
+            self.wallpaper = build_wallpaper_with_override(
+                self.edition,
+                self.width,
+                self.height,
+                &self.assets,
+                self.wallpaper_override,
+            );
+            self.wallpaper_dirty = false;
+        }
     }
 
     fn handle_display_dialog_click(&mut self, win_id: u32, client: DwmRect, x: i32, y: i32) {
@@ -29536,6 +29556,8 @@ impl NativeWinEngine {
         let work_h = (self.height as i32 - self.taskbar_height()).max(160);
         self.desktop_icon_mgr.work_area_w = self.width as i32;
         self.desktop_icon_mgr.work_area_h = work_h;
+        self.last_synced_width = self.width;
+        self.last_synced_height = self.height;
 
         // Clear existing windows and transient interactive state before rebuilding.
         self.windows.clear();
@@ -30078,6 +30100,458 @@ fn parse_native_win_desktop_blob(data: &[u8]) -> Result<NativeWinDesktopExt, Str
         virtual_desktops,
         active_desktop,
     })
+}
+
+impl NativeWinEngine {
+    /// Detects any resolution change or layout drift between `(self.width, self.height)` and
+    /// the live taskbar/explorer shell host, desktop icons, wallpaper, Win 8.1 Start screen,
+    /// and every open program window (snapping maximized/fullscreen programs and Win 1.01
+    /// MS-DOS Executive to exact screen/work-area dimensions and updating Edge layout).
+    fn sync_shell_and_windows_for_screen(&mut self, force: bool) {
+        let w = self.width.max(320);
+        let h = self.height.max(240);
+        if self.width != w || self.height != h {
+            self.width = w;
+            self.height = h;
+        }
+        let prev_w = self.last_synced_width;
+        let prev_h = self.last_synced_height;
+        let size_changed = w != prev_w || h != prev_h;
+        let tb_h = self.taskbar_height();
+        let work_h = (h as i32 - tb_h).max(120);
+        let prev_work_h = (prev_h as i32 - tb_h).max(120);
+
+        let shell_mismatch = match &self.shell {
+            ShellHost::Modern { tray, .. } => tray.screen_width != w as i32 || tray.screen_height != h as i32,
+            ShellHost::Classic { host } => {
+                (host.screen_rect.right - host.screen_rect.left) != w as i32
+                    || (host.screen_rect.bottom - host.screen_rect.top) != h as i32
+            }
+        };
+        let icon_mgr_mismatch =
+            self.desktop_icon_mgr.work_area_w != w as i32 || self.desktop_icon_mgr.work_area_h != work_h;
+        let win_mismatch = self.windows.iter().any(|win| {
+            if win.pre_max_bounds.is_some()
+                && (win.bounds.x != 0
+                    || win.bounds.y != 0
+                    || win.bounds.w != w as i32
+                    || win.bounds.h != work_h)
+            {
+                return true;
+            }
+            if win.app == NativeAppKind::MsDosExecutive && self.sub_edition == ClassicSubEdition::Win101 {
+                let target_w = (w as i32 - 8).max(168);
+                let target_h = (work_h - 40).max(140);
+                if win.bounds.x != 4
+                    || win.bounds.y != 4
+                    || win.bounds.w != target_w
+                    || win.bounds.h != target_h
+                {
+                    return true;
+                }
+            }
+            if let Some(edge) = win.edge_fluent.as_ref() {
+                if edge.window_w != win.bounds.w || edge.window_h != win.bounds.h {
+                    return true;
+                }
+            }
+            false
+        });
+
+        if force || size_changed || shell_mismatch || icon_mgr_mismatch || win_mismatch {
+            if force || size_changed || shell_mismatch {
+                let was_open = self.is_start_menu_open();
+                match &mut self.shell {
+                    ShellHost::Modern { tray, start, desktop } => {
+                        let ed = tray.edition;
+                        *tray = ShellTrayHost::new(ed, w as i32, h as i32, 96);
+                        start.update_geometry(
+                            w as i32,
+                            h as i32,
+                            tray.taskbar_height(),
+                            tray.start_rect(),
+                            96,
+                        );
+                        desktop.update_work_area(w as i32, h as i32, tray.taskbar_height(), 96);
+                    }
+                    ShellHost::Classic { host } => {
+                        host.handle_display_change(w as i32, h as i32);
+                    }
+                }
+                self.set_start_menu_open(was_open);
+                self.win81_start_screen.resize(w as i32, (h as i32).max(160));
+            }
+
+            if size_changed {
+                self.hovered_taskbar_btn = None;
+                self.active_preview_layout = None;
+                self.active_preview_btn_idx = None;
+                self.snap_preview_rect = None;
+                self.aero_snap_state.visible = false;
+                self.snap_layouts_flyout.open = false;
+            }
+
+            let refreshed_work_h = (h as i32 - self.taskbar_height()).max(120);
+            self.desktop_icon_mgr.work_area_w = w as i32;
+            self.desktop_icon_mgr.work_area_h = refreshed_work_h;
+            self.wrap_desktop_icons_to_work_area();
+
+            let max_x = (w as i32 - 96).max(0);
+            let max_y = (refreshed_work_h - 48).max(0);
+            for win in &mut self.windows {
+                let was_full_work = size_changed
+                    && prev_w > 0
+                    && prev_h > 0
+                    && win.bounds.x <= 4
+                    && win.bounds.y <= 4
+                    && win.bounds.w >= prev_w as i32 - 8
+                    && (win.bounds.h >= prev_work_h - 8 || win.bounds.h >= prev_h as i32 - 8);
+
+                if win.pre_max_bounds.is_some() || was_full_work {
+                    win.bounds = DwmRect::new(0, 0, w as i32, refreshed_work_h);
+                } else if win.app == NativeAppKind::MsDosExecutive
+                    && self.sub_edition == ClassicSubEdition::Win101
+                {
+                    win.bounds = DwmRect::new(
+                        4,
+                        4,
+                        (w as i32 - 8).max(168),
+                        (refreshed_work_h - 40).max(140),
+                    );
+                } else {
+                    let margin = if win.app == NativeAppKind::MsDosExecutive { 8 } else { 16 };
+                    let max_w = (w as i32 - margin).max(168);
+                    let max_h = (refreshed_work_h - margin).max(140);
+                    if win.bounds.w > max_w {
+                        win.bounds.w = max_w;
+                    }
+                    if win.bounds.h > max_h {
+                        win.bounds.h = max_h;
+                    }
+                    if win.bounds.x < 0 || win.bounds.x > max_x {
+                        win.bounds.x = win.bounds.x.clamp(0, max_x);
+                    }
+                    if win.bounds.y < 0 || win.bounds.y > max_y {
+                        win.bounds.y = win.bounds.y.clamp(0, max_y);
+                    }
+                }
+
+                if let Some(edge) = win.edge_fluent.as_mut() {
+                    if edge.window_w != win.bounds.w || edge.window_h != win.bounds.h {
+                        edge.window_w = win.bounds.w;
+                        edge.window_h = win.bounds.h;
+                        edge.compute_layout();
+                    }
+                }
+            }
+
+            self.mouse_x = self.mouse_x.clamp(0, w as i32 - 1);
+            self.mouse_y = self.mouse_y.clamp(0, h as i32 - 1);
+            self.last_synced_width = w;
+            self.last_synced_height = h;
+        }
+
+        if self.wallpaper_dirty || self.wallpaper.width != w || self.wallpaper.height != h {
+            self.wallpaper = if self.tiny7_basic_theme && self.wallpaper_override.is_none() {
+                build_tiny7_experience_wallpaper(w, h)
+            } else {
+                build_wallpaper_with_override(
+                    self.edition,
+                    w,
+                    h,
+                    &self.assets,
+                    self.wallpaper_override,
+                )
+            };
+            self.wallpaper_dirty = false;
+        }
+    }
+
+    /// Renders a complete RGBA32 desktop, icon, window, taskbar, Start Menu, and overlay
+    /// frame into `self.frame_scratch` after ensuring all shell/program geometry matches
+    /// `(self.width, self.height)`.
+    fn render_frame_surface_internal(&mut self) {
+        let _ported_text_guard = self.install_ported_text_renderer();
+        self.sync_shell_and_windows_for_screen(false);
+
+        let mut frame = std::mem::replace(&mut self.frame_scratch, Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)));
+        if frame.width != self.wallpaper.width || frame.height != self.wallpaper.height {
+            frame = self.wallpaper.clone();
+        } else {
+            frame.pixels.copy_from_slice(&self.wallpaper.pixels);
+        }
+        if self.locked {
+            self.draw_lock_screen(&mut frame);
+            if !self.host_cursor_active {
+                self.draw_cursor(&mut frame);
+            }
+            self.frame_scratch = frame;
+            return;
+        }
+        // Block hover propagation to underlying Explorer/desktop/taskbar UI when pointer is over an open menu or submenu.
+        let over_open_menu = self
+            .popup_menu
+            .as_ref()
+            .is_some_and(|m| m.rect().contains(self.mouse_x, self.mouse_y))
+            || self
+                .popup_submenu
+                .as_ref()
+                .is_some_and(|(_, m)| m.rect().contains(self.mouse_x, self.mouse_y));
+        let saved_mouse = (self.mouse_x, self.mouse_y);
+        if over_open_menu {
+            self.mouse_x = i32::MIN / 2;
+            self.mouse_y = i32::MIN / 2;
+        }
+        self.draw_desktop_icons(&mut frame);
+        self.draw_windows(&mut frame);
+        if self.aero_snap_state.visible && self.aero_snap_state.active_zone.is_active() {
+            let fw = frame.width as usize;
+            let fh = frame.height as usize;
+            self.aero_snap_state.render_snap_preview_rgba32(
+                &mut frame.pixels,
+                fw,
+                fh,
+                to_aero_snap_edition(self.edition),
+            );
+        }
+        if self.edition == WindowsEdition::Win11 && self.snap_layouts_flyout.open {
+            if let Some(wid) = self.snap_layouts_win {
+                if self.windows.iter().any(|w| w.id == wid && !w.minimized && w.desktop_idx == self.active_desktop) {
+                    let fw = frame.width;
+                    let fh = frame.height;
+                    let _ = self.snap_layouts_flyout.render_rgba32(
+                        &mut frame.pixels,
+                        fw,
+                        fh,
+                        to_dwm_snap_edition(self.edition),
+                        false,
+                    );
+                }
+            }
+        }
+        // Draw taskbar before Start Menu so Win7/Vista Aero Glass taskbar blur samples
+        // wallpaper/windows instead of bleeding the dark Start Menu into y >= taskbar_y.
+        self.draw_taskbar(&mut frame);
+        if over_open_menu {
+            self.mouse_x = saved_mouse.0;
+            self.mouse_y = saved_mouse.1;
+        }
+        self.draw_start_menu(&mut frame);
+        self.draw_search_flyout(&mut frame);
+        self.draw_task_view(&mut frame);
+        self.draw_taskbar_hover_preview(&mut frame);
+        let work_h = (self.height as i32 - self.taskbar_height()).max(120);
+        let ui_font = edition_ui_regular(self.edition);
+        let ui_bold = edition_ui_bold(self.edition);
+        let flyout_era = match self.edition {
+            WindowsEdition::Win11 => FlyoutEra::Win11,
+            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => FlyoutEra::Win10,
+            WindowsEdition::Win7 | WindowsEdition::WinVista => FlyoutEra::Win7,
+            WindowsEdition::WinXp => FlyoutEra::WinXp,
+            _ => FlyoutEra::Classic,
+        };
+        let is_light_flyout = matches!(self.edition, WindowsEdition::Win11);
+        let mut draw_flyout_text = |buf: &mut [u8],
+                                    bw: usize,
+                                    bh: usize,
+                                    x: i32,
+                                    y: i32,
+                                    px: f32,
+                                    style: FlyoutFontStyle,
+                                    rgba: [u8; 4],
+                                    max_x: i32,
+                                    text: &str| {
+            let f = match style {
+                FlyoutFontStyle::Bold | FlyoutFontStyle::Semibold => ui_bold,
+                FlyoutFontStyle::Regular | FlyoutFontStyle::Light => ui_font,
+            };
+            draw_text_ft_rgba_slice(
+                buf,
+                bw as u32,
+                bh as u32,
+                x,
+                y,
+                f,
+                px,
+                text,
+                Rgba8::new(rgba[0], rgba[1], rgba[2], rgba[3]),
+                max_x,
+            );
+        };
+        if self.clock_flyout_open {
+            let (year, month, day, hour, min, sec) = live_datetime_parts();
+            let mut cal_state = self.calendar_flyout.clone();
+            cal_state.year = year;
+            cal_state.month = month as u8;
+            cal_state.day = day as u8;
+            cal_state.hour = hour as u8;
+            cal_state.minute = min as u8;
+            cal_state.second = sec as u8;
+            let cal_rect = self.calendar_flyout_rect();
+            let cal_rgba = render_calendar_flyout_rgba32(
+                &cal_state,
+                cal_rect.w as u32,
+                cal_rect.h as u32,
+            );
+            blit_rgba_buf(&mut frame, cal_rect, &cal_rgba, cal_rect.w as u32, cal_rect.h as u32);
+        }
+        if self.volume_flyout_open {
+            let mut vol_state = self.volume_flyout.clone();
+            vol_state.set_master_volume(self.volume_pct);
+            vol_state.muted = self.volume_muted;
+            let vol_rect = self.volume_flyout_rect();
+            let mut vol_rgba = vec![0u8; (vol_rect.w as usize) * (vol_rect.h as usize) * 4];
+            render_volume_flyout_rgba32(
+                &vol_state,
+                &mut vol_rgba,
+                vol_rect.w as u32,
+                vol_rect.h as u32,
+            );
+            blit_rgba_buf(&mut frame, vol_rect, &vol_rgba, vol_rect.w as u32, vol_rect.h as u32);
+        }
+        if self.network_flyout_open {
+            let mut net_state = self.network_flyout.clone();
+            net_state.open = true;
+            let net_rect = self.network_flyout_rect();
+            let fw = frame.width;
+            let fh = frame.height;
+            render_network_flyout_rgba32(
+                &mut frame.pixels,
+                fw,
+                fh,
+                SdfRect::new(net_rect.x, net_rect.y, net_rect.w, net_rect.h),
+                &net_state,
+            );
+        }
+        if self.tray_overflow_open && self.supports_tray_overflow() {
+            let entries = self.tray_overflow_entries();
+            let (panel, tile_rects, customize_link) = self.tray_overflow_layout();
+            let hovered_index = tile_rects
+                .iter()
+                .position(|r| r.contains(self.mouse_x, self.mouse_y));
+            let customize_hovered = customize_link
+                .is_some_and(|r| r.contains(self.mouse_x, self.mouse_y));
+            let state = TrayOverflowState {
+                items: entries
+                    .iter()
+                    .map(|(label, kind, _)| TrayOverflowItem::new(*label, *kind))
+                    .collect(),
+                hovered_index,
+                customize_hovered,
+                light_theme: is_light_flyout,
+            };
+            let fw = frame.width as usize;
+            let fh = frame.height as usize;
+            let chev_r = self.taskbar_chevron_rect();
+            let chev_cx = if chev_r.w > 0 {
+                chev_r.x + chev_r.w / 2
+            } else {
+                self.width as i32 - 168
+            };
+            let _ = render_tray_overflow_flyout(
+                &mut frame.pixels,
+                fw,
+                fh,
+                flyout_era,
+                chev_cx,
+                work_h,
+                &state,
+                Some(&mut draw_flyout_text),
+            );
+            if let Some(hidx) = hovered_index {
+                let label = entries[hidx].0;
+                let style = PortedTextStyle::regular(11.5);
+                let text_w = measure_text_px(label, style).max(40);
+                let tip_w = (text_w + 16).min((self.width as i32 - 16).max(60));
+                let tip_h = 22;
+                let tile_r = tile_rects[hidx];
+                let tip_x = (tile_r.x + tile_r.w / 2 - tip_w / 2)
+                    .clamp(8, (self.width as i32 - tip_w - 8).max(8));
+                let tip_y = (panel.y - tip_h - 6).max(4);
+                let tip_r = DwmRect::new(tip_x, tip_y, tip_w, tip_h);
+                let (tip_bg, tip_border, tip_fg) = if is_light_flyout {
+                    (
+                        Rgba8::new(0xFC, 0xFC, 0xFE, 0xFA),
+                        Rgba8::new(0xC2, 0xC8, 0xD2, 0xFF),
+                        [0x18, 0x1C, 0x24, 0xFF],
+                    )
+                } else {
+                    (
+                        Rgba8::new(0x20, 0x23, 0x2A, 0xF5),
+                        Rgba8::new(0x52, 0x5A, 0x68, 0xFF),
+                        [0xF4, 0xF6, 0xFA, 0xFF],
+                    )
+                };
+                fill_rounded_rect_aa(&mut frame, tip_r, 4.0, 4.0, 4.0, 4.0, tip_bg);
+                stroke_rounded_rect_aa(&mut frame, tip_r, 4.0, 4.0, 4.0, 4.0, tip_border);
+                draw_text_rgba32(
+                    &mut frame.pixels,
+                    fw,
+                    tip_r.x + 8,
+                    tip_r.y + 4,
+                    label,
+                    tip_fg,
+                    style,
+                    tip_r.right() - 6,
+                );
+            }
+        }
+        if let Some((_, ref dlg)) = self.conhost_props_dialog {
+            if dlg.open {
+                let ox = ((self.width as i32) - (PROPERTIES_DIALOG_WIDTH as i32)) / 2;
+                let oy = ((self.height as i32 - self.taskbar_height()) - (PROPERTIES_DIALOG_HEIGHT as i32)) / 2;
+                let fw = frame.width as usize;
+                let fh = frame.height as usize;
+                render_conhost_properties_rgba32(dlg, &mut frame.pixels, fw, fh, ox, oy);
+            }
+        }
+        self.draw_popup_menu(&mut frame);
+        if self.alt_tab_active && !self.windows.is_empty() {
+            let accent = match self.edition {
+                WindowsEdition::Win11 => WIN11_ACCENT_BLUE,
+                WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => WIN10_ACCENT_BLUE,
+                WindowsEdition::Win7 | WindowsEdition::WinVista => WIN7_AERO_BLUE,
+                WindowsEdition::WinXp => Rgba8::new(0x31, 0x6A, 0xC5, 255),
+                WindowsEdition::Win2000 | WindowsEdition::WinMe => Rgba8::new(0x0A, 0x24, 0x6A, 255),
+                _ => Rgba8::new(0x00, 0x00, 0x80, 255),
+            };
+            let items: Vec<AltTabItem> = self
+                .windows
+                .iter()
+                .rev()
+                .map(|w| {
+                    let mut item = AltTabItem::new(&w.title, accent);
+                    item.is_minimized = w.minimized;
+                    item
+                })
+                .collect();
+            let _ = render_alt_tab_overlay(
+                &mut frame,
+                self.edition,
+                self.width as i32,
+                self.height as i32,
+                &items,
+                self.alt_tab_idx,
+                |s, x, y, px, txt, col, max_x| draw_text_ft(s, x, y, ui_font, px, txt, col, max_x),
+            );
+        }
+        if self.clipboard_flyout_open {
+            self.draw_clipboard_flyout(&mut frame);
+        }
+        if self.emoji_picker_open {
+            self.draw_emoji_picker(&mut frame);
+        }
+        if self.snip_overlay.is_some() {
+            self.draw_snip_overlay(&mut frame);
+        } else {
+            self.draw_snip_toast(&mut frame);
+            self.draw_hover_tooltip(&mut frame);
+        }
+        if !self.host_cursor_active {
+            self.draw_cursor(&mut frame);
+        }
+        self.frame_scratch = frame;
+    }
 }
 
 impl Engine for NativeWinEngine {
@@ -31987,7 +32461,6 @@ impl Engine for NativeWinEngine {
     }
 
     fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
-        let _ported_text_guard = self.install_ported_text_renderer();
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks % 20 == 0 {
             let t = self.ticks;
@@ -31997,313 +32470,19 @@ impl Engine for NativeWinEngine {
                 }
             }
         }
-        if self.wallpaper_dirty || self.wallpaper.width != self.width || self.wallpaper.height != self.height {
-            self.wallpaper = if self.tiny7_basic_theme && self.wallpaper_override.is_none() {
-                build_tiny7_experience_wallpaper(self.width, self.height)
-            } else {
-                build_wallpaper_with_override(
-                    self.edition,
-                    self.width,
-                    self.height,
-                    &self.assets,
-                    self.wallpaper_override,
-                )
-            };
-            self.wallpaper_dirty = false;
-        }
-        let mut frame = std::mem::replace(&mut self.frame_scratch, Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)));
-        if frame.width != self.wallpaper.width || frame.height != self.wallpaper.height {
-            frame = self.wallpaper.clone();
-        } else {
-            frame.pixels.copy_from_slice(&self.wallpaper.pixels);
-        }
-        if self.locked {
-            self.draw_lock_screen(&mut frame);
-            if !self.host_cursor_active {
-                self.draw_cursor(&mut frame);
-            }
-            let pixel_count = (self.width as usize) * (self.height as usize);
-            out.clear();
-            out.reserve(pixel_count);
-            for chunk in frame.pixels.chunks_exact(4) {
-                out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], 0xFF]));
-            }
-            self.frame_scratch = frame;
-            return (self.width, self.height);
-        }
-        // Block hover propagation to underlying Explorer/desktop/taskbar UI when pointer is over an open menu or submenu.
-        let over_open_menu = self
-            .popup_menu
-            .as_ref()
-            .is_some_and(|m| m.rect().contains(self.mouse_x, self.mouse_y))
-            || self
-                .popup_submenu
-                .as_ref()
-                .is_some_and(|(_, m)| m.rect().contains(self.mouse_x, self.mouse_y));
-        let saved_mouse = (self.mouse_x, self.mouse_y);
-        if over_open_menu {
-            self.mouse_x = i32::MIN / 2;
-            self.mouse_y = i32::MIN / 2;
-        }
-        self.draw_desktop_icons(&mut frame);
-        self.draw_windows(&mut frame);
-        if self.aero_snap_state.visible && self.aero_snap_state.active_zone.is_active() {
-            let fw = frame.width as usize;
-            let fh = frame.height as usize;
-            self.aero_snap_state.render_snap_preview_rgba32(
-                &mut frame.pixels,
-                fw,
-                fh,
-                to_aero_snap_edition(self.edition),
-            );
-        }
-        if self.edition == WindowsEdition::Win11 && self.snap_layouts_flyout.open {
-            if let Some(wid) = self.snap_layouts_win {
-                if self.windows.iter().any(|w| w.id == wid && !w.minimized && w.desktop_idx == self.active_desktop) {
-                    let fw = frame.width;
-                    let fh = frame.height;
-                    let _ = self.snap_layouts_flyout.render_rgba32(
-                        &mut frame.pixels,
-                        fw,
-                        fh,
-                        to_dwm_snap_edition(self.edition),
-                        false,
-                    );
-                }
-            }
-        }
-        // Draw taskbar before Start Menu so Win7/Vista Aero Glass taskbar blur samples
-        // wallpaper/windows instead of bleeding the dark Start Menu into y >= taskbar_y.
-        self.draw_taskbar(&mut frame);
-        if over_open_menu {
-            self.mouse_x = saved_mouse.0;
-            self.mouse_y = saved_mouse.1;
-        }
-        self.draw_start_menu(&mut frame);
-        self.draw_search_flyout(&mut frame);
-        self.draw_task_view(&mut frame);
-        self.draw_taskbar_hover_preview(&mut frame);
-        let work_h = (self.height as i32 - self.taskbar_height()).max(120);
-        let ui_font = edition_ui_regular(self.edition);
-        let ui_bold = edition_ui_bold(self.edition);
-        let flyout_era = match self.edition {
-            WindowsEdition::Win11 => FlyoutEra::Win11,
-            WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => FlyoutEra::Win10,
-            WindowsEdition::Win7 | WindowsEdition::WinVista => FlyoutEra::Win7,
-            WindowsEdition::WinXp => FlyoutEra::WinXp,
-            _ => FlyoutEra::Classic,
-        };
-        let is_light_flyout = matches!(self.edition, WindowsEdition::Win11);
-        let mut draw_flyout_text = |buf: &mut [u8],
-                                    bw: usize,
-                                    bh: usize,
-                                    x: i32,
-                                    y: i32,
-                                    px: f32,
-                                    style: FlyoutFontStyle,
-                                    rgba: [u8; 4],
-                                    max_x: i32,
-                                    text: &str| {
-            let f = match style {
-                FlyoutFontStyle::Bold | FlyoutFontStyle::Semibold => ui_bold,
-                FlyoutFontStyle::Regular | FlyoutFontStyle::Light => ui_font,
-            };
-            draw_text_ft_rgba_slice(
-                buf,
-                bw as u32,
-                bh as u32,
-                x,
-                y,
-                f,
-                px,
-                text,
-                Rgba8::new(rgba[0], rgba[1], rgba[2], rgba[3]),
-                max_x,
-            );
-        };
-        if self.clock_flyout_open {
-            let (year, month, day, hour, min, sec) = live_datetime_parts();
-            let mut cal_state = self.calendar_flyout.clone();
-            cal_state.year = year;
-            cal_state.month = month as u8;
-            cal_state.day = day as u8;
-            cal_state.hour = hour as u8;
-            cal_state.minute = min as u8;
-            cal_state.second = sec as u8;
-            let cal_rect = self.calendar_flyout_rect();
-            let cal_rgba = render_calendar_flyout_rgba32(
-                &cal_state,
-                cal_rect.w as u32,
-                cal_rect.h as u32,
-            );
-            blit_rgba_buf(&mut frame, cal_rect, &cal_rgba, cal_rect.w as u32, cal_rect.h as u32);
-        }
-        if self.volume_flyout_open {
-            let mut vol_state = self.volume_flyout.clone();
-            vol_state.set_master_volume(self.volume_pct);
-            vol_state.muted = self.volume_muted;
-            let vol_rect = self.volume_flyout_rect();
-            let mut vol_rgba = vec![0u8; (vol_rect.w as usize) * (vol_rect.h as usize) * 4];
-            render_volume_flyout_rgba32(
-                &vol_state,
-                &mut vol_rgba,
-                vol_rect.w as u32,
-                vol_rect.h as u32,
-            );
-            blit_rgba_buf(&mut frame, vol_rect, &vol_rgba, vol_rect.w as u32, vol_rect.h as u32);
-        }
-        if self.network_flyout_open {
-            let mut net_state = self.network_flyout.clone();
-            net_state.open = true;
-            let net_rect = self.network_flyout_rect();
-            let fw = frame.width;
-            let fh = frame.height;
-            render_network_flyout_rgba32(
-                &mut frame.pixels,
-                fw,
-                fh,
-                SdfRect::new(net_rect.x, net_rect.y, net_rect.w, net_rect.h),
-                &net_state,
-            );
-        }
-        if self.tray_overflow_open && self.supports_tray_overflow() {
-            let entries = self.tray_overflow_entries();
-            let (panel, tile_rects, customize_link) = self.tray_overflow_layout();
-            let hovered_index = tile_rects
-                .iter()
-                .position(|r| r.contains(self.mouse_x, self.mouse_y));
-            let customize_hovered = customize_link
-                .is_some_and(|r| r.contains(self.mouse_x, self.mouse_y));
-            let state = TrayOverflowState {
-                items: entries
-                    .iter()
-                    .map(|(label, kind, _)| TrayOverflowItem::new(*label, *kind))
-                    .collect(),
-                hovered_index,
-                customize_hovered,
-                light_theme: is_light_flyout,
-            };
-            let fw = frame.width as usize;
-            let fh = frame.height as usize;
-            let chev_r = self.taskbar_chevron_rect();
-            let chev_cx = if chev_r.w > 0 {
-                chev_r.x + chev_r.w / 2
-            } else {
-                self.width as i32 - 168
-            };
-            let _ = render_tray_overflow_flyout(
-                &mut frame.pixels,
-                fw,
-                fh,
-                flyout_era,
-                chev_cx,
-                work_h,
-                &state,
-                Some(&mut draw_flyout_text),
-            );
-            if let Some(hidx) = hovered_index {
-                let label = entries[hidx].0;
-                let style = PortedTextStyle::regular(11.5);
-                let text_w = measure_text_px(label, style).max(40);
-                let tip_w = (text_w + 16).min((self.width as i32 - 16).max(60));
-                let tip_h = 22;
-                let tile_r = tile_rects[hidx];
-                let tip_x = (tile_r.x + tile_r.w / 2 - tip_w / 2)
-                    .clamp(8, (self.width as i32 - tip_w - 8).max(8));
-                let tip_y = (panel.y - tip_h - 6).max(4);
-                let tip_r = DwmRect::new(tip_x, tip_y, tip_w, tip_h);
-                let (tip_bg, tip_border, tip_fg) = if is_light_flyout {
-                    (
-                        Rgba8::new(0xFC, 0xFC, 0xFE, 0xFA),
-                        Rgba8::new(0xC2, 0xC8, 0xD2, 0xFF),
-                        [0x18, 0x1C, 0x24, 0xFF],
-                    )
-                } else {
-                    (
-                        Rgba8::new(0x20, 0x23, 0x2A, 0xF5),
-                        Rgba8::new(0x52, 0x5A, 0x68, 0xFF),
-                        [0xF4, 0xF6, 0xFA, 0xFF],
-                    )
-                };
-                fill_rounded_rect_aa(&mut frame, tip_r, 4.0, 4.0, 4.0, 4.0, tip_bg);
-                stroke_rounded_rect_aa(&mut frame, tip_r, 4.0, 4.0, 4.0, 4.0, tip_border);
-                draw_text_rgba32(
-                    &mut frame.pixels,
-                    fw,
-                    tip_r.x + 8,
-                    tip_r.y + 4,
-                    label,
-                    tip_fg,
-                    style,
-                    tip_r.right() - 6,
-                );
-            }
-        }
-        if let Some((_, ref dlg)) = self.conhost_props_dialog {
-            if dlg.open {
-                let ox = ((self.width as i32) - (PROPERTIES_DIALOG_WIDTH as i32)) / 2;
-                let oy = ((self.height as i32 - self.taskbar_height()) - (PROPERTIES_DIALOG_HEIGHT as i32)) / 2;
-                let fw = frame.width as usize;
-                let fh = frame.height as usize;
-                render_conhost_properties_rgba32(dlg, &mut frame.pixels, fw, fh, ox, oy);
-            }
-        }
-        self.draw_popup_menu(&mut frame);
-        if self.alt_tab_active && !self.windows.is_empty() {
-            let accent = match self.edition {
-                WindowsEdition::Win11 => WIN11_ACCENT_BLUE,
-                WindowsEdition::Win10 | WindowsEdition::Win8 | WindowsEdition::Win81 => WIN10_ACCENT_BLUE,
-                WindowsEdition::Win7 | WindowsEdition::WinVista => WIN7_AERO_BLUE,
-                WindowsEdition::WinXp => Rgba8::new(0x31, 0x6A, 0xC5, 255),
-                WindowsEdition::Win2000 | WindowsEdition::WinMe => Rgba8::new(0x0A, 0x24, 0x6A, 255),
-                _ => Rgba8::new(0x00, 0x00, 0x80, 255),
-            };
-            let items: Vec<AltTabItem> = self
-                .windows
-                .iter()
-                .rev()
-                .map(|w| {
-                    let mut item = AltTabItem::new(&w.title, accent);
-                    item.is_minimized = w.minimized;
-                    item
-                })
-                .collect();
-            let _ = render_alt_tab_overlay(
-                &mut frame,
-                self.edition,
-                self.width as i32,
-                self.height as i32,
-                &items,
-                self.alt_tab_idx,
-                |s, x, y, px, txt, col, max_x| draw_text_ft(s, x, y, ui_font, px, txt, col, max_x),
-            );
-        }
-        if self.clipboard_flyout_open {
-            self.draw_clipboard_flyout(&mut frame);
-        }
-        if self.emoji_picker_open {
-            self.draw_emoji_picker(&mut frame);
-        }
-        if self.snip_overlay.is_some() {
-            self.draw_snip_overlay(&mut frame);
-        } else {
-            self.draw_snip_toast(&mut frame);
-            self.draw_hover_tooltip(&mut frame);
-        }
-        if !self.host_cursor_active {
-            self.draw_cursor(&mut frame);
-        }
+        self.render_frame_surface_internal();
 
         let pixel_count = (self.width as usize) * (self.height as usize);
         out.clear();
         out.reserve(pixel_count);
-        for chunk in frame.pixels.chunks_exact(4) {
+        for chunk in self.frame_scratch.pixels.chunks_exact(4) {
             out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], 0xFF]));
         }
 
         // If a real-VM CapturedUiAtlas is loaded for this edition & resolution, replay
         // localized Windows-rendered hover/tooltip sprites (e.g. start_hover, tray_clock_hover).
-        if !self.is_start_menu_open()
+        if !self.locked
+            && !self.is_start_menu_open()
             && self.popup_menu.is_none()
             && !self.clock_flyout_open
             && !self.volume_flyout_open
@@ -32326,7 +32505,6 @@ impl Engine for NativeWinEngine {
                 }
             }
         }
-        self.frame_scratch = frame;
         (self.width, self.height)
     }
 
@@ -32334,49 +32512,16 @@ impl Engine for NativeWinEngine {
         let w = (width.clamp(320, 3840) & !1).max(320);
         let h = (height.clamp(240, 2160) & !1).max(240);
         if w == self.width && h == self.height {
+            self.sync_shell_and_windows_for_screen(false);
             return (w, h);
         }
-        let was_open = self.is_start_menu_open();
         self.width = w;
         self.height = h;
         self.wallpaper_dirty = true;
-        match &mut self.shell {
-            ShellHost::Modern { tray, start, desktop } => {
-                let ed = tray.edition;
-                *tray = ShellTrayHost::new(ed, w as i32, h as i32, 96);
-                start.update_geometry(w as i32, h as i32, tray.taskbar_height(), tray.start_rect(), 96);
-                desktop.update_work_area(w as i32, h as i32, tray.taskbar_height(), 96);
-            }
-            ShellHost::Classic { host } => {
-                host.handle_display_change(w as i32, h as i32);
-            }
-        }
-        self.set_start_menu_open(was_open);
-        let work_h = (h as i32 - self.taskbar_height()).max(160);
-        self.desktop_icon_mgr.work_area_w = w as i32;
-        self.desktop_icon_mgr.work_area_h = work_h;
-        self.wrap_desktop_icons_to_work_area();
-        let max_x = (w as i32 - 96).max(0);
-        let max_y = (work_h - 48).max(0);
-        for win in &mut self.windows {
-            let margin = if win.app == NativeAppKind::MsDosExecutive { 8 } else { 16 };
-            let max_w = (w as i32 - margin).max(168);
-            let max_h = (work_h - margin).max(140);
-            if win.bounds.w > max_w {
-                win.bounds.w = max_w;
-            }
-            if win.bounds.h > max_h {
-                win.bounds.h = max_h;
-            }
-            if win.bounds.x < 0 || win.bounds.x > max_x {
-                win.bounds.x = win.bounds.x.clamp(0, max_x);
-            }
-            if win.bounds.y < 0 || win.bounds.y > max_y {
-                win.bounds.y = win.bounds.y.clamp(0, max_y);
-            }
-        }
-        self.mouse_x = self.mouse_x.clamp(0, w as i32 - 1);
-        self.mouse_y = self.mouse_y.clamp(0, h as i32 - 1);
+        self.sync_shell_and_windows_for_screen(true);
+        // Immediately render a complete new frame into `frame_scratch` so desktop, icons,
+        // taskbar, and every resized program are up to date in realtime right on resize.
+        self.render_frame_surface_internal();
         (w, h)
     }
 
@@ -37400,6 +37545,71 @@ mod tests {
         let (rw2, rh2) = eng.render(&mut px);
         assert_eq!((rw2, rh2), (800, 600));
         assert_eq!(px.len(), 800 * 600);
+    }
+
+    #[test]
+    fn instant_resize_and_draw_dispatcher_syncs_taskbar_icons_and_maximized_programs_all_editions() {
+        let presets = [
+            "win101", "win203", "win30", "win31", "win95", "win98", "winme",
+            "winnt4", "win2k", "winxp", "vista", "win7", "win81", "win10", "tiny11",
+        ];
+        for preset in presets {
+            let mut eng = NativeWinEngine::from_preset(preset, "");
+            eng.open_app(NativeAppKind::Explorer);
+            let exp_id = eng
+                .windows
+                .last()
+                .expect("Explorer window must be open")
+                .id;
+            eng.toggle_maximize_window(exp_id);
+
+            // Resize up to 1360x768: frame_scratch, wallpaper, shell host, desktop icons,
+            // and maximized program bounds must all update instantaneously on resize.
+            let (w1, h1) = eng.request_display_resize(1360, 768);
+            assert_eq!((w1, h1), (1360, 768), "preset={}", preset);
+            assert_eq!(eng.frame_scratch.width, 1360, "preset={}", preset);
+            assert_eq!(eng.frame_scratch.height, 768, "preset={}", preset);
+            assert_eq!(eng.frame_scratch.pixels.len(), 1360 * 768 * 4, "preset={}", preset);
+            let expected_work_h = (768 - eng.taskbar_height()).max(120);
+            let exp_win = eng.windows.iter().find(|w| w.id == exp_id).unwrap();
+            assert_eq!(
+                exp_win.bounds,
+                DwmRect::new(0, 0, 1360, expected_work_h),
+                "preset={} maximized Explorer must snap to exact work area on grow",
+                preset
+            );
+            match &eng.shell {
+                ShellHost::Modern { tray, .. } => {
+                    assert_eq!((tray.screen_width, tray.screen_height), (1360, 768));
+                }
+                ShellHost::Classic { host } => {
+                    assert_eq!(
+                        (
+                            host.screen_rect.right - host.screen_rect.left,
+                            host.screen_rect.bottom - host.screen_rect.top
+                        ),
+                        (1360, 768)
+                    );
+                }
+            }
+
+            // Simulate direct dimension mutation before render(): draw dispatcher must auto-detect
+            // and realign taskbar, desktop icons, and maximized programs before drawing.
+            eng.width = 800;
+            eng.height = 600;
+            let mut px = Vec::new();
+            let (rw, rh) = eng.render(&mut px);
+            assert_eq!((rw, rh), (800, 600), "preset={}", preset);
+            assert_eq!(px.len(), 800 * 600, "preset={}", preset);
+            let shrunk_work_h = (600 - eng.taskbar_height()).max(120);
+            let exp_win2 = eng.windows.iter().find(|w| w.id == exp_id).unwrap();
+            assert_eq!(
+                exp_win2.bounds,
+                DwmRect::new(0, 0, 800, shrunk_work_h),
+                "preset={} maximized Explorer must snap to exact work area on render() drift",
+                preset
+            );
+        }
     }
 
     fn save_rgba_u32_png(path: &str, w: u32, h: u32, px: &[u32]) {

@@ -2615,10 +2615,8 @@ export class VibeDosSession implements VmSession {
 			this.guestWindowsListener?.(msg.era, msg.windows);
 		},
 
-		'host-launch-app': (msg) => {
-			if (msg.appId) {
-				this.callbacks.onHostLaunchApp?.(msg.appId);
-			}
+		'host-launch-app': (_msg) => {
+			// Guest-to-host app bouncing is disabled; guest executables run inside the VM.
 		},
 
 		'mouse-status': (msg) => {

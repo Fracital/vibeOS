@@ -1037,6 +1037,9 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 
 				try {
 					await nextSession.start(screenHost, {
+						onHostLaunchApp: (_appId) => {
+							// Guest applications always launch inside the emulator, never in the host vibeOS UI.
+						},
 						onProgress: (label, fraction) => {
 							if (session !== nextSession || disposed) return;
 							overlayTitle.textContent = label;

@@ -1,4 +1,4 @@
-/* Compact PE32 linker script for vibeapp_real.exe (<= 4096 bytes, 1 NTFS cluster). */
+/* Compact PE32 linker script for vibeapp_real.exe (<= 3584 bytes, 1 NTFS cluster). */
 OUTPUT_FORMAT(pei-i386)
 SECTIONS {
   . = SIZEOF_HEADERS;

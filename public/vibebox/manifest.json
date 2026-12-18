@@ -10,11 +10,11 @@
 	"targets": {
 		"linux-x86_64": {
 			"archive": "vibebox.tar.xz",
-			"archiveBytes": 19832712,
-			"archiveSha256": "a9134f986984d26d340ccf3839615f51e383c3bcf7b6c24608b7fbd2a71c8cb8",
-			"binaryBytes": 78675336,
-			"binarySha256": "d3cd924e92ca8932aa822c52959c0fac42b95cc3162c3dfa088deab2a61e3737",
-			"sourceSha256": "13dbc42fb4ba38d04697d2566713e253f7c3423250eb984d1be4773e4fb4499a",
+			"archiveBytes": 20019188,
+			"archiveSha256": "ea0dacad88d68da61c4fcf494530964a26578fe2151f6f9e92806b2bebc5bfc2",
+			"binaryBytes": 78701264,
+			"binarySha256": "79a533ad861a11bad85b64ebfb35431f8c5b032f822a15e77c8d71a0eb1f76d5",
+			"sourceSha256": "5c6004f497f9465c48f2dec462ac0b192fa027b16dbab61c74e5e5a48c90e752",
 			"chunked": false,
 			"parts": []
 		}

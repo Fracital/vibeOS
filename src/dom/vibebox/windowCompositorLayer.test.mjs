@@ -45,6 +45,13 @@ function createMockClassList(el) {
 		contains(name) {
 			return set.has(name);
 		},
+		toggle(name, force) {
+			const enable = force === undefined ? !set.has(name) : Boolean(force);
+			if (enable) set.add(name);
+			else set.delete(name);
+			sync();
+			return enable;
+		},
 		setFromString(val) {
 			set.clear();
 			for (const part of String(val).split(/\s+/)) {
@@ -69,6 +76,14 @@ function createMockDom() {
 				return this.parentNode !== null;
 			},
 			children: [],
+			get firstChild() {
+				return this.children[0] ?? null;
+			},
+			get nextSibling() {
+				if (!this.parentNode || !this.parentNode.children) return null;
+				const idx = this.parentNode.children.indexOf(this);
+				return idx >= 0 ? (this.parentNode.children[idx + 1] ?? null) : null;
+			},
 			style: {},
 			dataset: {},
 			width: 0,
@@ -89,6 +104,12 @@ function createMockDom() {
 				}
 				child.parentNode = this;
 				this.children.push(child);
+				return child;
+			},
+			removeChild(child) {
+				const idx = this.children.indexOf(child);
+				if (idx >= 0) this.children.splice(idx, 1);
+				child.parentNode = null;
 				return child;
 			},
 			remove() {
@@ -149,6 +170,7 @@ function createMockDom() {
 					drawImage(...args) {
 						el._drawCalls.push(args);
 					},
+					clearRect() {},
 				};
 			},
 		};
@@ -549,4 +571,144 @@ test('blitNativeWindowRegion clips cleanly and copies 1:1 RGBA pixels with zero 
 	assert.equal(target._lastImageData.data[lastPx + 1], 47);
 	assert.equal(target._lastImageData.data[lastPx + 2], (63 + 47) >> 1);
 	assert.equal(target._lastImageData.data[lastPx + 3], 255);
+});
+
+const { GuestWindowLayer } = await import('./guestWindowLayer.ts');
+
+test('GuestWindowLayer instant resize snaps Shell_TrayWnd, Progman, and maximized programs across Win3.1/95/98/XP/7/10/11', () => {
+	const editions = [
+		{ name: 'Win3.1', tbH: 0, desktopClass: 'Program Manager' },
+		{ name: 'Win95', tbH: 28, desktopClass: 'Progman' },
+		{ name: 'Win98', tbH: 28, desktopClass: 'Progman' },
+		{ name: 'WinXP', tbH: 30, desktopClass: 'Progman' },
+		{ name: 'Win7', tbH: 40, desktopClass: 'WorkerW' },
+		{ name: 'Win10', tbH: 40, desktopClass: 'WorkerW' },
+		{ name: 'Win11', tbH: 48, desktopClass: 'WorkerW' },
+	];
+
+	for (const ed of editions) {
+		const { doc } = createMockDom();
+		const overlay = doc.createElement('div');
+		const layer = new GuestWindowLayer(overlay);
+		const src800 = doc.createElement('canvas');
+		src800.width = 800;
+		src800.height = 600;
+
+		const oldWorkH = 600 - ed.tbH;
+		const windows = [
+			{
+				hwnd: 101,
+				parent: 0,
+				owner: 0,
+				x: 0,
+				y: 0,
+				width: 800,
+				height: oldWorkH,
+				clientX: 0,
+				clientY: 0,
+				clientWidth: 800,
+				clientHeight: oldWorkH,
+				zOrder: 0,
+				depth: 0,
+				visible: true,
+				minimized: false,
+				maximized: true,
+				popup: false,
+				child: false,
+				active: true,
+				style: 0,
+				exStyle: 0,
+				title: 'File Explorer',
+				className: 'CabinetWClass',
+			},
+			...(ed.tbH > 0
+				? [
+						{
+							hwnd: 102,
+							parent: 0,
+							owner: 0,
+							x: 0,
+							y: 600 - ed.tbH,
+							width: 800,
+							height: ed.tbH,
+							clientX: 0,
+							clientY: 600 - ed.tbH,
+							clientWidth: 800,
+							clientHeight: ed.tbH,
+							zOrder: 1,
+							depth: 0,
+							visible: true,
+							minimized: false,
+							maximized: false,
+							popup: false,
+							child: false,
+							active: false,
+							style: 0,
+							exStyle: 0,
+							title: '',
+							className: 'Shell_TrayWnd',
+						},
+					]
+				: []),
+			{
+				hwnd: 103,
+				parent: 0,
+				owner: 0,
+				x: 0,
+				y: 0,
+				width: 800,
+				height: 600,
+				clientX: 0,
+				clientY: 0,
+				clientWidth: 800,
+				clientHeight: 600,
+				zOrder: 2,
+				depth: 0,
+				visible: true,
+				minimized: false,
+				maximized: false,
+				popup: false,
+				child: false,
+				active: false,
+				style: 0,
+				exStyle: 0,
+				title: 'Program Manager',
+				className: ed.desktopClass,
+			},
+		];
+
+		layer.update(windows, 800, 600, src800);
+
+		const src1280 = doc.createElement('canvas');
+		src1280.width = 1280;
+		src1280.height = 720;
+		layer.update(windows, 1280, 720, src1280);
+
+		const desktop = layer.getRect(103);
+		assert.deepEqual(
+			{ x: desktop.x, y: desktop.y, w: desktop.width, h: desktop.height },
+			{ x: 0, y: 0, w: 1280, h: 720 },
+			`${ed.name} desktop canvas must snap to 1280x720`
+		);
+		if (ed.tbH > 0) {
+			const tb = layer.getRect(102);
+			assert.deepEqual(
+				{ x: tb.x, y: tb.y, w: tb.width, h: tb.height },
+				{ x: 0, y: 720 - ed.tbH, w: 1280, h: ed.tbH },
+				`${ed.name} Shell_TrayWnd canvas must snap to (0, ${720 - ed.tbH}, 1280, ${ed.tbH})`
+			);
+			const tbCanvas = layer.getCanvas(102);
+			assert.equal(tbCanvas._drawCalls[tbCanvas._drawCalls.length - 1][0], src1280);
+		}
+		const maxWin = layer.getRect(101);
+		assert.deepEqual(
+			{ x: maxWin.x, y: maxWin.y, w: maxWin.width, h: maxWin.height },
+			{ x: 0, y: 0, w: 1280, h: 720 - ed.tbH },
+			`${ed.name} maximized program must snap to exact work area`
+		);
+		const maxCanvas = layer.getCanvas(101);
+		assert.equal(maxCanvas._drawCalls[maxCanvas._drawCalls.length - 1][0], src1280);
+
+		layer.clear();
+	}
 });

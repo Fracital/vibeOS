@@ -14,6 +14,7 @@ const MIN_PLANAR_WIDTH = 640;
 const MIN_PLANAR_HEIGHT = 400;
 const MAX_PLANAR_HEIGHT = 768;
 
+const WS_MINIMIZE = 0x20000000;
 const WS_VISIBLE = 0x10000000;
 const WS_MAXIMIZE = 0x01000000;
 
@@ -603,13 +604,37 @@ export class Win30DisplayResizer {
 		reprogramPlanarVga(machine, newW, newH);
 
 		const styleOff = isWin30 ? 0x2e : 0x28;
-		const maxWindows: number[] = [];
+		const moveSpecs: Array<{ h: number; x: number; y: number; w: number; ht: number; arrangeChildren: boolean }> = [];
+		const visibleWindows: number[] = [];
 		let hwnd = rd16(ram, deskPa + 0x02);
 		for (let g = 0; g < 64 && hwnd !== 0 && hwnd + styleOff + 4 <= userDs.size; g++) {
 			const a = userDsBase + hwnd;
 			const style = (rd16(ram, a + styleOff) | (rd16(ram, a + styleOff + 2) << 16)) >>> 0;
-			if ((style & (WS_VISIBLE | WS_MAXIMIZE)) === (WS_VISIBLE | WS_MAXIMIZE)) {
-				maxWindows.push(hwnd);
+			if ((style & WS_VISIBLE) !== 0) {
+				visibleWindows.push(hwnd);
+				if ((style & WS_MAXIMIZE) !== 0) {
+					moveSpecs.push({ h: hwnd, x: -4, y: -4, w: newW + 8, ht: newH + 8, arrangeChildren: true });
+				} else if ((style & WS_MINIMIZE) === 0) {
+					const left = (rd16(ram, a + 0x16) << 16) >> 16;
+					const top = (rd16(ram, a + 0x18) << 16) >> 16;
+					const right = (rd16(ram, a + 0x1a) << 16) >> 16;
+					const bottom = (rd16(ram, a + 0x1c) << 16) >> 16;
+					const winW = right - left;
+					const winH = bottom - top;
+					if (left <= 0 && top <= 0 && right >= oldW && bottom >= oldH) {
+						if (left < 0 || top < 0) {
+							moveSpecs.push({ h: hwnd, x: -4, y: -4, w: newW + 8, ht: newH + 8, arrangeChildren: true });
+						} else {
+							moveSpecs.push({ h: hwnd, x: 0, y: 0, w: newW, ht: newH, arrangeChildren: true });
+						}
+					} else if (right > newW || bottom > newH || left < 0 || top < 0) {
+						const cw = Math.min(newW, Math.max(64, winW));
+						const ch = Math.min(newH, Math.max(48, winH));
+						const cx = Math.max(0, Math.min(newW - cw, left));
+						const cy = Math.max(0, Math.min(newH - ch, top));
+						moveSpecs.push({ h: hwnd, x: cx, y: cy, w: cw, ht: ch, arrangeChildren: false });
+					}
+				}
 			}
 			hwnd = rd16(ram, a);
 		}
@@ -624,20 +649,21 @@ export class Win30DisplayResizer {
 
 		const calls: Array<{ fn: RealFarProc; args: number[] }> = [];
 		if (fnMove) {
-			for (let i = 0; i < maxWindows.length; i++) {
-				const h = maxWindows[i];
-				calls.push({ fn: fnMove, args: [h, (-4) & 0xffff, (-4) & 0xffff, newW + 8, newH + 8, 1] });
-				if (fnArrange) {
-					const child = rd16(ram, userDsBase + h + 0x02);
+			for (let i = 0; i < moveSpecs.length; i++) {
+				const s = moveSpecs[i];
+				calls.push({ fn: fnMove, args: [s.h, s.x & 0xffff, s.y & 0xffff, s.w & 0xffff, s.ht & 0xffff, 1] });
+				if (s.arrangeChildren && fnArrange) {
+					const child = rd16(ram, userDsBase + s.h + 0x02);
 					if (child) calls.push({ fn: fnArrange, args: [child] });
 				}
 			}
 		}
+		if (fnArrange) calls.push({ fn: fnArrange, args: [hwndDesktop] });
 		if (fnInval) calls.push({ fn: fnInval, args: [0, 0, 0, 1] });
 		if (fnUpdate) {
-			if (isWin203) calls.push({ fn: fnUpdate, args: [hwndDesktop] });
-			for (let i = 0; i < maxWindows.length; i++) {
-				calls.push({ fn: fnUpdate, args: [maxWindows[i]] });
+			calls.push({ fn: fnUpdate, args: [hwndDesktop] });
+			for (let i = 0; i < visibleWindows.length; i++) {
+				calls.push({ fn: fnUpdate, args: [visibleWindows[i]] });
 			}
 		}
 

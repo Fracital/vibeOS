@@ -346,9 +346,9 @@ fn vab_bundle_id_for(exe_name: &str, edition_id: u32) -> Option<String> {
 fn user_profile_dir(edition: WindowsEdition) -> &'static str {
 	match edition {
 		WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp => {
-			"C:\\Documents and Settings\\user"
+			"C:\\Documents and Settings\\Darcy Reed"
 		}
-		_ => "C:\\Users\\user",
+		_ => "C:\\Users\\Darcy Reed",
 	}
 }
 
@@ -1365,7 +1365,8 @@ impl WasmAppKind {
 			.next()
 			.unwrap_or("")
 			.to_ascii_lowercase();
-		let base = token.strip_suffix(".exe").unwrap_or(&token);
+		let without_ver = token.split('@').next().unwrap_or(&token);
+		let base = without_ver.strip_suffix(".exe").unwrap_or(without_ver);
 		match base {
 			"cmd" | "command" => Some(Self::CmdPrompt),
 			"powershell" | "pwsh" => Some(Self::PowerShell),
@@ -1387,7 +1388,9 @@ impl WasmAppKind {
 			"folderoptions" | "folders" => Some(Self::FolderOptions),
 			"properties" | "fileproperties" => Some(Self::FileProperties),
 			"helppane" | "help" | "helpctr" | "hh" | "winhlp32" => Some(Self::HelpAndSupport),
-			"iexplore" | "ie" | "msedge" | "edge" | "browser" => Some(Self::InternetExplorer),
+			"iexplore" | "ie" | "internet explorer" | "vapp-internet-explorer" | "msedge" | "edge" | "microsoft edge" | "browser" => {
+				Some(Self::InternetExplorer)
+			}
 			"winmine" | "minesweeper" => Some(Self::RecompApplet(RecompAppletKind::Winmine)),
 			"freecell" => Some(Self::RecompApplet(RecompAppletKind::FreeCell)),
 			"sol" | "solitaire" => Some(Self::RecompApplet(RecompAppletKind::Solitaire)),
@@ -1397,31 +1400,30 @@ impl WasmAppKind {
 			"sndvol32" | "sndvol" => Some(Self::RecompApplet(RecompAppletKind::SndVol32)),
 			"osk" => Some(Self::RecompApplet(RecompAppletKind::Osk)),
 			"mplay32" | "wmplayer" => Some(Self::RecompApplet(RecompAppletKind::MPlay32)),
-			_ => None,
-		}
-	}
-
-	fn host_app_id_for_command(raw: &str) -> Option<&'static str> {
-		let token = raw
-			.trim()
-			.trim_matches('"')
-			.rsplit(['\\', '/'])
-			.next()
-			.unwrap_or("")
-			.to_ascii_lowercase();
-		let base = token.strip_suffix(".exe").unwrap_or(&token);
-		match base {
-			"code" | "vscode" | "visual studio code" => Some("vscode"),
-			"claude" | "claude-desktop" => Some("claude"),
-			"cursor" => Some("cursor"),
-			"opencode" | "opencode-desktop" => Some("opencode"),
-			"antigravity" => Some("antigravity"),
-			"vesktop" | "discord" => Some("vesktop"),
-			"prism" | "prism-launcher" | "prismlauncher" | "minecraft" => Some("prism-launcher"),
-			"vapp-idafree" | "idafree" | "ida" | "ida64" | "ida free" => Some("vapp-idafree"),
-			"vapp-notepadpp" | "notepadpp" | "notepad++" => Some("vapp-notepadpp"),
-			"vapp-dev-cpp" | "vapp-dev-cpp@win2k" | "devcpp" | "dev-cpp" | "dev-c++" | "devc++" | "dev c++" => Some("vapp-dev-cpp"),
-			"vapp-audacity" | "audacity" => Some("vapp-audacity"),
+			"clipbrd" => Some(Self::RecompApplet(RecompAppletKind::Clipbrd)),
+			"code" | "vscode" | "vs code" | "visual studio code" => {
+				Some(Self::RecompApplet(RecompAppletKind::VsCode))
+			}
+			"claude" | "claude-desktop" | "claude desktop" => {
+				Some(Self::RecompApplet(RecompAppletKind::Claude))
+			}
+			"cursor" => Some(Self::RecompApplet(RecompAppletKind::Cursor)),
+			"opencode" | "opencode-desktop" => Some(Self::RecompApplet(RecompAppletKind::OpenCode)),
+			"antigravity" => Some(Self::RecompApplet(RecompAppletKind::Antigravity)),
+			"vesktop" | "discord" => Some(Self::RecompApplet(RecompAppletKind::Vesktop)),
+			"prism" | "prism-launcher" | "prismlauncher" | "prism launcher" | "prism launcher (mc)" | "minecraft" => {
+				Some(Self::RecompApplet(RecompAppletKind::PrismLauncher))
+			}
+			"vapp-idafree" | "idafree" | "idag" | "ida" | "ida64" | "ida free" | "ida freeware" => {
+				Some(Self::RecompApplet(RecompAppletKind::IdaFree))
+			}
+			"vapp-notepadpp" | "notepadpp" | "notepad++" => {
+				Some(Self::RecompApplet(RecompAppletKind::NotepadPlusPlus))
+			}
+			"vapp-dev-cpp" | "devcpp" | "dev-cpp" | "dev-c++" | "devc++" | "dev c++" => {
+				Some(Self::RecompApplet(RecompAppletKind::DevCpp))
+			}
+			"vapp-audacity" | "audacity" => Some(Self::RecompApplet(RecompAppletKind::Audacity)),
 			_ => None,
 		}
 	}
@@ -1565,6 +1567,7 @@ impl ExplorerLoc {
 				("Windows PowerShell", "powershell.exe", None),
 				("Windows Accessories", "wordpad.exe", None),
 				("Registry Editor", "regedit.exe", None),
+				("Internet Explorer", "iexplore.exe", None),
 				("Visual Studio Code", "vscode", None),
 				("Claude", "claude", None),
 				("Cursor", "cursor", None),
@@ -1572,9 +1575,14 @@ impl ExplorerLoc {
 				("Antigravity", "antigravity", None),
 				("Vesktop", "vesktop", None),
 				("Prism Launcher", "prism-launcher", None),
+				("Audacity", "vapp-audacity", None),
 				("IDA Free", "vapp-idafree", None),
 				("Notepad++", "vapp-notepadpp", None),
 				("Dev-C++", "vapp-dev-cpp", None),
+				("SkiFree", "skifree", None),
+				("Hover!", "hover.exe", None),
+				("Cave Story", "cavestory", None),
+				("DOOM (Win32)", "doom.exe", None),
 			],
 			Self::UsersDir => &[
 				(DEFAULT_USER_NAME, "User Profile Folder", Some(ExplorerLoc::UserProfileDir)),
@@ -1696,7 +1704,7 @@ const PROGMAN_GAMES_ITEMS: [ProgmanItem; 5] = [
 	ProgmanItem { label: "Hearts", app: WasmAppKind::RecompApplet(RecompAppletKind::Hearts), host_app_id: None },
 	ProgmanItem {
 		label: "Prism Launcher (MC)",
-		app: WasmAppKind::Explorer,
+		app: WasmAppKind::RecompApplet(RecompAppletKind::PrismLauncher),
 		host_app_id: Some("prism-launcher"),
 	},
 ];
@@ -3414,6 +3422,10 @@ impl StartCategory {
 				("Spider Solitaire", WasmAppKind::RecompApplet(RecompAppletKind::Spider), None),
 				("Hearts", WasmAppKind::RecompApplet(RecompAppletKind::Hearts), None),
 				("Prism Launcher (MC)", WasmAppKind::RecompApplet(RecompAppletKind::PrismLauncher), Some("prism-launcher")),
+				("SkiFree", WasmAppKind::ControlPanel, Some("skifree")),
+				("Hover!", WasmAppKind::ControlPanel, Some("hover.exe")),
+				("Cave Story", WasmAppKind::ControlPanel, Some("cavestory")),
+				("DOOM (Win32)", WasmAppKind::ControlPanel, Some("doom.exe")),
 			],
 			Self::Internet => &[
 				("Internet Explorer", WasmAppKind::InternetExplorer, None),
@@ -3779,6 +3791,7 @@ struct NativeWasmWindow {
 	recomp_applet: Option<Box<RecompAppletInstance>>,
 	recomp_app: Option<Rc<RefCell<RecompAppInstance>>>,
 	pure_recomp_window: bool,
+	pure_pe_window: bool,
 	exe_surface_rgba: Vec<u8>,
 	exe_surface_w: u32,
 	exe_surface_h: u32,
@@ -3802,7 +3815,7 @@ impl NativeWasmWindow {
 	}
 
 	fn active_renderer_tag(&self) -> &'static str {
-		if self.exe_replacement_mode_primary && self.has_live_exe_surface() {
+		if (self.exe_replacement_mode_primary && self.has_live_exe_surface()) || self.pure_pe_window {
 			"real_exe_vab"
 		} else if (self.pure_recomp_window
 			|| matches!(self.app, WasmAppKind::RecompApplet(_)))
@@ -4900,6 +4913,10 @@ impl NativeWinWasm {
 		let edition = self.edition;
 		let ed_id = self.edition_id();
 		for win in &mut self.windows {
+			if win.pure_pe_window {
+				win.invalidate_frame_cache();
+				continue;
+			}
 			if win.pure_recomp_window && !matches!(win.app, WasmAppKind::RecompApplet(_)) {
 				if let Some(recomp) = win.recomp_app.as_ref() {
 					recomp.borrow_mut().set_edition_id(ed_id);
@@ -4971,14 +4988,45 @@ impl NativeWinWasm {
 		self.open_app_window(app)
 	}
 
-	fn enqueue_host_launch(&mut self, app_id: &str) {
-		self.clear_desktop_icon_selection();
-		self.pending_host_launch = Some(app_id.to_string());
-		self.dirty = true;
-	}
-
 	pub fn take_host_launch(&mut self) -> Option<String> {
 		self.pending_host_launch.take()
+	}
+
+	fn open_pe_bundle_window(
+		&mut self,
+		title: &str,
+		exe_name: &str,
+		bundle_id: &str,
+		default_size: (u32, u32),
+	) -> i32 {
+		let outcome = self.session.launch(exe_name);
+		let wid = self.open_app_window_internal(WasmAppKind::ControlPanel, false);
+		let work_h = self.desktop_work_area_bottom();
+		let max_w = (self.width as i32 - 32).max(240);
+		let max_h = (work_h - 24).max(180);
+		let target_w = (default_size.0 as i32).clamp(240, max_w);
+		let target_h = (default_size.1 as i32).clamp(180, max_h);
+		if let Some(win) = self.windows.iter_mut().find(|w| w.id == wid) {
+			win.title = title.to_string();
+			win.exe = exe_name.to_string();
+			win.bounds.w = target_w;
+			win.bounds.h = target_h;
+			if win.bounds.x + win.bounds.w > self.width as i32 - 8 {
+				win.bounds.x = ((self.width as i32 - win.bounds.w) / 2).max(8);
+			}
+			if win.bounds.y + win.bounds.h > work_h - 4 {
+				win.bounds.y = ((work_h - win.bounds.h) / 2).max(8);
+			}
+			win.resizable = true;
+			win.pure_recomp_window = false;
+			win.pure_pe_window = true;
+			win.recomp_app = None;
+			win.recomp_applet = None;
+			win.exe_replacement_mode_primary = true;
+			win.vab_bundle_id = Some(bundle_id.to_string());
+		}
+		self.emit_exe_open_event(wid);
+		outcome.pid as i32
 	}
 
 	fn push_exe_event(&mut self, event_json: String) {
@@ -5549,6 +5597,7 @@ impl NativeWinWasm {
 			recomp_app: recomp_app_id_for(app, self.edition)
 				.map(|aid| Rc::new(RefCell::new(RecompAppInstance::open(aid, self.edition_id())))),
 			pure_recomp_window: matches!(app, WasmAppKind::RecompApplet(_)),
+			pure_pe_window: false,
 			exe_surface_rgba: Vec::new(),
 			exe_surface_w: 0,
 			exe_surface_h: 0,
@@ -5825,14 +5874,13 @@ impl NativeWinWasm {
 		changed
 	}
 
-	pub fn resize(&mut self, width: u32, height: u32) {
-		let w = width.clamp(MIN_DIM, MAX_DIM);
-		let h = height.clamp(MIN_DIM, MAX_DIM);
-		if w == self.width && h == self.height {
-			return;
-		}
-		self.width = w;
-		self.height = h;
+	fn sync_shell_and_windows_for_viewport(&mut self, prev_w: i32, prev_h: i32) {
+		let w = self.width as i32;
+		let h = self.height as i32;
+		let tb_h = self.taskbar_height();
+		let work_h = (h - tb_h).max(120);
+		let prev_work_h = (prev_h - tb_h).max(120);
+
 		self.cached_desktop_key = 0;
 		self.cached_desktop_rgba.clear();
 		self.glass_blur_surface = Surface::new(1, 1, Rgba8::new(0, 0, 0, 255));
@@ -5843,30 +5891,87 @@ impl NativeWinWasm {
 		self.hovered_taskbar_btn = None;
 		self.active_preview_layout = None;
 		self.active_preview_btn_idx = None;
-		self.win81_start.resize(w as i32, h as i32);
-		let tb_h = taskbar_height_for(self.edition);
-		let start_hot_rect = HotRect::new(4, (h as i32 - tb_h + 4).max(0), 68, (tb_h - 8).max(20));
+		self.win81_start.resize(w, h);
+		let start_hot_rect = HotRect::new(4, (h - tb_h + 4).max(0), 68, (tb_h - 8).max(20));
 		self.start_ctrl = explorer_edition_for(self.edition)
-			.map(|ed| StartHotController::new(ed, w as i32, h as i32, tb_h, start_hot_rect, 96));
-		let max_x = (w as i32 - 96).max(8);
-		let max_y = (h as i32 - tb_h - 64).max(8);
-		let max_w = (w as i32 - 16).max(200);
-		let max_h = (h as i32 - tb_h - 16).max(140);
+			.map(|ed| StartHotController::new(ed, w, h, tb_h, start_hot_rect, 96));
+
+		let max_x = (w - 96).max(8);
+		let max_y = (work_h - 64).max(8);
+		let max_w = (w - 16).max(200).min(w);
+		let max_h = (work_h - 16).max(140).min(work_h);
+		let mut resized_win_ids: Vec<u32> = Vec::new();
+		let sub_edition = self.sub_edition;
 		for win in &mut self.windows {
-			if win.bounds.x < 0 || win.bounds.x > max_x {
-				win.bounds.x = win.bounds.x.clamp(0, max_x);
+			let old_bounds = win.bounds;
+			let filled_prev_screen =
+				prev_w > 0 && prev_h > 0 && win.bounds.w >= prev_w - 4 && win.bounds.h >= prev_work_h - 4;
+			win.anim_from = None;
+			if win.maximized {
+				win.cached_frame_key = 0;
+				win.cached_frame_rev = win.cached_frame_rev.wrapping_add(1);
+				resized_win_ids.push(win.id);
+				continue;
 			}
-			if win.bounds.y < 0 || win.bounds.y > max_y {
-				win.bounds.y = win.bounds.y.clamp(0, max_y);
+			let is_win101_tiled_exec =
+				win.app == WasmAppKind::MsDosExecutive && sub_edition == ClassicSubEdition::Win101;
+			if is_win101_tiled_exec || filled_prev_screen {
+				win.bounds = Rect::new(0, 0, w, work_h);
+			} else {
+				if win.bounds.x < 0 || win.bounds.x > max_x {
+					win.bounds.x = win.bounds.x.clamp(0, max_x);
+				}
+				if win.bounds.y < 0 || win.bounds.y > max_y {
+					win.bounds.y = win.bounds.y.clamp(0, max_y);
+				}
+				if win.bounds.w > max_w {
+					win.bounds.w = max_w;
+				}
+				if win.bounds.h > max_h {
+					win.bounds.h = max_h;
+				}
 			}
-			if win.bounds.w > max_w {
-				win.bounds.w = max_w;
+			if win.app == WasmAppKind::ProgramManager {
+				let inner_w = (win.bounds.w - 10).max(160);
+				let inner_h = (win.bounds.h - 48).max(120);
+				for g in &mut win.progman_groups {
+					if g.w > 0 && g.w > inner_w - 16 {
+						g.w = (inner_w - 16).max(120);
+					}
+					if g.h > 0 && g.h > inner_h - 32 {
+						g.h = (inner_h - 32).max(90);
+					}
+					let max_gx = (inner_w - g.w.max(120)).max(0);
+					let max_gy = (inner_h - g.h.max(90)).max(24);
+					g.x = g.x.clamp(0, max_gx);
+					g.y = g.y.clamp(24, max_gy);
+				}
 			}
-			if win.bounds.h > max_h {
-				win.bounds.h = max_h;
+			if win.bounds != old_bounds {
+				win.cached_frame_key = 0;
+				win.cached_frame_rev = win.cached_frame_rev.wrapping_add(1);
+				resized_win_ids.push(win.id);
 			}
 		}
-		self.dirty = true;
+		for wid in resized_win_ids {
+			self.emit_exe_resize_event(wid);
+		}
+	}
+
+	pub fn resize(&mut self, width: u32, height: u32) {
+		let w = width.clamp(MIN_DIM, MAX_DIM);
+		let h = height.clamp(MIN_DIM, MAX_DIM);
+		if w == self.width && h == self.height {
+			return;
+		}
+		let prev_w = self.width as i32;
+		let prev_h = self.height as i32;
+		self.width = w;
+		self.height = h;
+		self.sync_shell_and_windows_for_viewport(prev_w, prev_h);
+		// Render a complete frame immediately so wallpaper, desktop icons, taskbar,
+		// and every resized/maximized program are present in the framebuffer at once.
+		self.render_internal();
 	}
 
 	pub fn launch(&mut self, cmd_line: &str) -> i32 {
@@ -5876,9 +5981,10 @@ impl NativeWinWasm {
 		}
 		let first_tok = trimmed.split_whitespace().next().unwrap_or(trimmed);
 		// Prefer dedicated WasmAppKind builtins first, then full_app_catalog Recomp apps
-		// (so Dev-C++, Notepad++, Audacity, EventVwr, Services, DiskMgmt, etc. open
-		// natively in-process instead of falling back to cmd.exe), then host VAB bundles.
-		if let Some(app) = WasmAppKind::from_command_name(first_tok) {
+		// and in-guest .vab Win32 PE bundle windows (never bouncing out to host UI).
+		if let Some(app) = WasmAppKind::from_command_name(first_tok)
+			.or_else(|| WasmAppKind::from_command_name(trimmed))
+		{
 			let outcome = self.session.launch(app.exe_name());
 			self.open_app_window(app);
 			return outcome.pid as i32;
@@ -5888,12 +5994,33 @@ impl NativeWinWasm {
 		{
 			match plan.primary {
 				CatalogLaunchDispatch::Recomp(recomp_id) => {
+					if let Some(wasm_app) = WasmAppKind::from_command_name(plan.entry.exe_name)
+						.or_else(|| WasmAppKind::from_command_name(plan.entry.id))
+						.filter(|a| matches!(a, WasmAppKind::RecompApplet(_) | WasmAppKind::InternetExplorer))
+					{
+						let outcome = self.session.launch(wasm_app.exe_name());
+						self.open_app_window(wasm_app);
+						return outcome.pid as i32;
+					}
 					let ed_id = self.edition_id();
 					let outcome = self.session.launch(plan.entry.exe_name);
 					let wid = self.open_app_window_internal(WasmAppKind::ControlPanel, false);
+					let work_h = self.desktop_work_area_bottom();
+					let max_w = (self.width as i32 - 32).max(240);
+					let max_h = (work_h - 24).max(180);
+					let target_w = (plan.entry.default_window_size.0 as i32).clamp(240, max_w);
+					let target_h = (plan.entry.default_window_size.1 as i32).clamp(180, max_h);
 					if let Some(win) = self.windows.iter_mut().find(|w| w.id == wid) {
 						win.title = plan.entry.display_name.to_string();
 						win.exe = plan.entry.exe_name.to_string();
+						win.bounds.w = target_w;
+						win.bounds.h = target_h;
+						if win.bounds.x + win.bounds.w > self.width as i32 - 8 {
+							win.bounds.x = ((self.width as i32 - win.bounds.w) / 2).max(8);
+						}
+						if win.bounds.y + win.bounds.h > work_h - 4 {
+							win.bounds.y = ((work_h - win.bounds.h) / 2).max(8);
+						}
 						win.exe_replacement_mode_primary = !is_rust_port_primary_exe(&win.exe);
 						win.resizable = true;
 						win.pure_recomp_window = true;
@@ -5909,8 +6036,12 @@ impl NativeWinWasm {
 					return outcome.pid as i32;
 				}
 				CatalogLaunchDispatch::HostBundle(bundle_id) => {
-					self.enqueue_host_launch(bundle_id);
-					return 0;
+					return self.open_pe_bundle_window(
+						plan.entry.display_name,
+						plan.entry.exe_name,
+						bundle_id,
+						plan.entry.default_window_size,
+					);
 				}
 				CatalogLaunchDispatch::ShellBuiltin("explorer") => {
 					let outcome = self.session.launch("explorer.exe");
@@ -5924,12 +6055,6 @@ impl NativeWinWasm {
 				}
 				CatalogLaunchDispatch::ShellBuiltin(_) => {}
 			}
-		}
-		if let Some(host_id) = WasmAppKind::host_app_id_for_command(first_tok)
-			.or_else(|| WasmAppKind::host_app_id_for_command(trimmed))
-		{
-			self.enqueue_host_launch(host_id);
-			return 0;
 		}
 		let app = {
 			let lower = trimmed.to_ascii_lowercase();
@@ -7598,7 +7723,7 @@ impl NativeWinWasm {
 					self.launch(cmd);
 				}
 				SearchActionTarget::HostApp(host_id) => {
-					self.enqueue_host_launch(host_id);
+					self.launch(host_id);
 				}
 				SearchActionTarget::ExplorerLoc(loc) => {
 					let wid = self.launch_app(WasmAppKind::Explorer);
@@ -9172,7 +9297,7 @@ impl NativeWinWasm {
 			ContextAction::DesktopIconOpen(idx) => {
 				if let Some(icon) = self.desktop_icons.get(idx).cloned() {
 					if let Some(hid) = icon.host_app_id {
-						self.enqueue_host_launch(hid);
+						self.launch(hid);
 					} else {
 						self.launch_app(icon.app);
 					}
@@ -9935,10 +10060,12 @@ impl NativeWinWasm {
 				}
 			}
 			other => {
-				if let Some(host_id) = WasmAppKind::host_app_id_for_command(other) {
-					self.enqueue_host_launch(host_id);
-				} else if let Some(app) = WasmAppKind::from_command_name(other) {
+				if let Some(app) = WasmAppKind::from_command_name(other) {
 					self.launch_app(app);
+				} else if resolve_catalog_launch(other, self.edition_id()).is_some()
+					|| RecompAppId::from_name(other).is_some()
+				{
+					self.launch(other);
 				} else {
 					self.launch_app(WasmAppKind::Explorer);
 				}
@@ -10219,14 +10346,14 @@ impl NativeWinWasm {
 				let lower = name.to_ascii_lowercase();
 				if lower.ends_with(".txt") || lower.ends_with(".ini") || lower.ends_with(".log") {
 					self.open_notepad_file(name);
-				} else if let Some(host_id) = WasmAppKind::host_app_id_for_command(detail)
-					.or_else(|| WasmAppKind::host_app_id_for_command(name))
-				{
-					self.enqueue_host_launch(host_id);
-				} else if let Some(app) = WasmAppKind::from_command_name(name)
-					.or_else(|| WasmAppKind::from_command_name(detail))
+				} else if let Some(app) = WasmAppKind::from_command_name(detail)
+					.or_else(|| WasmAppKind::from_command_name(name))
 				{
 					self.launch_app(app);
+				} else if resolve_catalog_launch(detail, self.edition_id()).is_some() {
+					self.launch(detail);
+				} else if resolve_catalog_launch(name, self.edition_id()).is_some() {
+					self.launch(name);
 				}
 			}
 		}
@@ -12065,7 +12192,7 @@ impl NativeWinWasm {
 						let app = self.desktop_icons[drag.idx].app;
 						let host_id = self.desktop_icons[drag.idx].host_app_id;
 						if let Some(hid) = host_id {
-							self.enqueue_host_launch(hid);
+							self.launch(hid);
 						} else {
 							self.launch_app(app);
 						}
@@ -13942,11 +14069,7 @@ impl NativeWinWasm {
 						let idx = ((self.pointer_y - sub_r.y - 6).max(0) / 24) as usize;
 						if let Some((_, app, host_id)) = cat.items().get(idx) {
 							if let Some(hid) = host_id {
-								if resolve_catalog_launch(hid, self.edition_id()).is_some() {
-									self.launch(hid);
-								} else {
-									self.enqueue_host_launch(hid);
-								}
+								self.launch(hid);
 							} else {
 								self.launch_app(*app);
 							}
@@ -14265,7 +14388,7 @@ impl NativeWinWasm {
 						let app = self.desktop_icons[idx].app;
 						let host_id = self.desktop_icons[idx].host_app_id;
 						if let Some(hid) = host_id {
-							self.enqueue_host_launch(hid);
+							self.launch(hid);
 						} else {
 							self.launch_app(app);
 						}
@@ -14321,7 +14444,9 @@ impl NativeWinWasm {
 		// When a real native Windows EXE surface is live, forward all client-area clicks
 		// (including the menu bar region y=0..22) directly to the real EXE without
 		// hijacking them into fake recomp menu bars or handlers.
-		if self.windows[pos].exe_replacement_mode_primary && self.windows[pos].has_live_exe_surface() {
+		if (self.windows[pos].exe_replacement_mode_primary && self.windows[pos].has_live_exe_surface())
+			|| self.windows[pos].pure_pe_window
+		{
 			self.open_menubar = None;
 			self.emit_exe_pointer_event(win_id, "down", rx, ry, self.buttons);
 			self.dirty = true;
@@ -15241,7 +15366,7 @@ impl NativeWinWasm {
 									if is_double {
 										self.last_progman_click = None;
 										if let Some(hid) = item.host_app_id {
-											self.enqueue_host_launch(hid);
+											self.launch(hid);
 										} else if item.label == "Read Me" {
 											self.open_notepad_file("readme.txt");
 										} else {
@@ -15520,6 +15645,7 @@ impl NativeWinWasm {
 
 		let mut out_lines = vec![prompt];
 		let mut spawn_app: Option<WasmAppKind> = None;
+		let mut spawn_cmd: Option<String> = None;
 		let mut kill_target: Option<(bool, String)> = None;
 
 		if !trimmed.is_empty() {
@@ -15791,11 +15917,18 @@ impl NativeWinWasm {
 					}
 				}
 				"start" => {
+					let rest_unquoted = rest.trim().trim_matches('"');
 					let target_tok = rest.split_whitespace().next().unwrap_or("");
-					if let Some(target_app) = WasmAppKind::from_command_name(target_tok) {
-						spawn_app = Some(target_app);
-					} else if target_tok.is_empty() {
+					if target_tok.is_empty() {
 						spawn_app = Some(WasmAppKind::CmdPrompt);
+					} else if let Some(target_app) = WasmAppKind::from_command_name(target_tok)
+						.or_else(|| WasmAppKind::from_command_name(rest_unquoted))
+					{
+						spawn_app = Some(target_app);
+					} else if resolve_catalog_launch(target_tok, self.edition_id()).is_some()
+						|| resolve_catalog_launch(rest_unquoted, self.edition_id()).is_some()
+					{
+						spawn_cmd = Some(rest_unquoted.to_string());
 					} else {
 						out_lines.push(format!("Windows cannot find '{}'.", target_tok));
 					}
@@ -15803,6 +15936,10 @@ impl NativeWinWasm {
 				_ => {
 					if let Some(target_app) = WasmAppKind::from_command_name(&verb) {
 						spawn_app = Some(target_app);
+					} else if !verb.contains('-')
+						&& resolve_catalog_launch(&verb, self.edition_id()).is_some()
+					{
+						spawn_cmd = Some(verb.clone());
 					} else if app == WasmAppKind::PowerShell {
 						self.ps_env.cwd = cwd.clone();
 						let res = run_powershell(&mut self.ps_env, &["-Command", &trimmed]);
@@ -15897,6 +16034,8 @@ impl NativeWinWasm {
 
 		if let Some(target_app) = spawn_app {
 			self.launch_app(target_app);
+		} else if let Some(cmd) = spawn_cmd {
+			self.launch(&cmd);
 		}
 		self.dirty = true;
 	}
@@ -16754,11 +16893,7 @@ impl NativeWinWasm {
 					0x1C => {
 						if let Some((_, app, host_id)) = items.get(self.start_sub_selected_idx) {
 							if let Some(hid) = host_id {
-								if resolve_catalog_launch(hid, self.edition_id()).is_some() {
-									self.launch(hid);
-								} else {
-									self.enqueue_host_launch(hid);
-								}
+								self.launch(hid);
 							} else {
 								self.launch_app(*app);
 							}
@@ -16873,7 +17008,9 @@ impl NativeWinWasm {
 		};
 		self.windows[pos].invalidate_frame_cache();
 		self.emit_exe_key_event(active_id, scancode, true);
-		if self.windows[pos].exe_replacement_mode_primary && self.windows[pos].has_live_exe_surface() {
+		if (self.windows[pos].exe_replacement_mode_primary && self.windows[pos].has_live_exe_surface())
+			|| self.windows[pos].pure_pe_window
+		{
 			self.dirty = true;
 			return true;
 		}
@@ -18726,7 +18863,7 @@ impl NativeWinWasm {
 
 	fn target_bounds(&self, win: &NativeWasmWindow) -> Rect {
 		if win.maximized {
-			let tb_h = taskbar_height_for(self.edition);
+			let tb_h = self.taskbar_height();
 			Rect::new(0, 0, self.width as i32, (self.height as i32 - tb_h).max(120))
 		} else {
 			win.bounds
@@ -18922,14 +19059,16 @@ impl NativeWinWasm {
 			ported_host_measure_text,
 		);
 
-		if self.wallpaper_cache.as_ref().map(|(w, h, _)| (*w, *h)) != Some((self.width, self.height))
+		if self.framebuffer.width != self.width
+			|| self.framebuffer.height != self.height
 			|| self.wallpaper.width != self.width
 			|| self.wallpaper.height != self.height
 		{
+			let prev_w = self.framebuffer.width as i32;
+			let prev_h = self.framebuffer.height as i32;
+			self.sync_shell_and_windows_for_viewport(prev_w, prev_h);
+		} else if self.wallpaper_cache.as_ref().map(|(w, h, _)| (*w, *h)) != Some((self.width, self.height)) {
 			self.rebuild_wallpaper();
-		}
-		if self.framebuffer.width != self.width || self.framebuffer.height != self.height {
-			self.framebuffer = self.wallpaper.clone();
 		}
 
 		if self.locked {
@@ -19485,6 +19624,11 @@ impl NativeWinWasm {
 			};
 
 			if cr.w > 0 && cr.h > 0 {
+				let cw = cr.w as u32;
+				let ch = cr.h as u32;
+				if self.windows[win_idx].cached_frame_w != cw || self.windows[win_idx].cached_frame_h != ch {
+					self.windows[win_idx].cached_frame_key = 0;
+				}
 				let open_menu_idx = self
 					.open_menubar
 					.filter(|m| m.win_id == win_id)
@@ -23956,7 +24100,19 @@ fn app_icon_id(app: WasmAppKind) -> u32 {
 		WasmAppKind::InternetExplorer => ICON_ID_BROWSER,
 		WasmAppKind::SystemInfo | WasmAppKind::RegEdit => ICON_ID_COMPUTER,
 		WasmAppKind::MsDosExecutive | WasmAppKind::ProgramManager => ICON_ID_EXPLORER,
-		WasmAppKind::RecompApplet(_) => ICON_ID_COMPUTER,
+		WasmAppKind::RecompApplet(kind) => match kind {
+			RecompAppletKind::VsCode => ICON_ID_VSCODE,
+			RecompAppletKind::Claude => ICON_ID_CLAUDE,
+			RecompAppletKind::Cursor => ICON_ID_CURSOR,
+			RecompAppletKind::OpenCode => ICON_ID_OPENCODE,
+			RecompAppletKind::Antigravity => ICON_ID_ANTIGRAVITY,
+			RecompAppletKind::Vesktop => ICON_ID_VESKTOP,
+			RecompAppletKind::PrismLauncher => ICON_ID_PRISM_LAUNCHER,
+			RecompAppletKind::NotepadPlusPlus => ICON_ID_NOTEPADPP,
+			RecompAppletKind::DevCpp => ICON_ID_DEVCPP,
+			RecompAppletKind::IdaFree => ICON_ID_IDAFREE,
+			_ => ICON_ID_COMPUTER,
+		},
 	}
 }
 
@@ -28233,6 +28389,35 @@ fn render_window_client(
 			win.exe_surface_h,
 		);
 		win.exe_frames_rendered = win.exe_frames_rendered.wrapping_add(1);
+		return;
+	}
+
+	if win.pure_pe_window {
+		surf.fill_rect(cr, Rgba8::new(0xF0, 0xF0, 0xF0, 0xFF));
+		let card_w = (cr.w - 32).clamp(120, 420);
+		let card_h = 76.min((cr.h - 16).max(36));
+		let cx = cr.x + (cr.w - card_w).max(0) / 2;
+		let cy = cr.y + (cr.h - card_h).max(0) / 2;
+		let card = Rect::new(cx, cy, card_w, card_h);
+		surf.fill_rect(card, Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+		draw_rect_outline(surf, card, Rgba8::new(0xB8, 0xC0, 0xCA, 0xFF));
+		draw_text_clipped(
+			surf,
+			cx + 14,
+			cy + 16,
+			(card_w - 28).max(20),
+			&win.title,
+			Rgba8::new(0x18, 0x20, 0x2C, 0xFF),
+		);
+		let sub = format!("Starting {}...", win.exe);
+		draw_text_clipped(
+			surf,
+			cx + 14,
+			cy + 40,
+			(card_w - 28).max(20),
+			&sub,
+			Rgba8::new(0x52, 0x5C, 0x6A, 0xFF),
+		);
 		return;
 	}
 
@@ -34756,7 +34941,7 @@ mod tests {
 		assert!(view_labels.contains(&"Always On Top"));
 		assert!(!view_labels.contains(&"End Process Tree"));
 
-		// 8. Native Rust Win32 launch for "code" + Host launch C ABI (vibe_native_win_take_host_launch).
+		// 8. Native Rust Win32 launch for "code" and "doom.exe": both open in-guest windows with zero host bounce.
 		assert!(win7.launch("code") > 0);
 		assert!(
 			win7.windows
@@ -34764,17 +34949,18 @@ mod tests {
 				.any(|w| w.exe.eq_ignore_ascii_case("Code.exe") && w.recomp_app.is_some()),
 			"launching 'code' must open the native Rust Win32 VS Code app"
 		);
-		assert_eq!(win7.launch("doom.exe"), 0);
+		assert!(win7.launch("doom.exe") > 0);
+		assert!(
+			win7.windows
+				.iter()
+				.any(|w| w.exe.eq_ignore_ascii_case("doom.exe") && w.pure_pe_window),
+			"launching 'doom.exe' must open an in-guest Win32 PE window"
+		);
 		let mut buf = [0u8; 64];
 		let n = unsafe {
 			vibe_native_win_take_host_launch((&mut win7) as *mut NativeWinWasm, buf.as_mut_ptr(), buf.len() as u32)
 		};
-		assert_eq!(std::str::from_utf8(&buf[..n as usize]).unwrap(), "doom.exe");
-		// Drained on read.
-		let n2 = unsafe {
-			vibe_native_win_take_host_launch((&mut win7) as *mut NativeWinWasm, buf.as_mut_ptr(), buf.len() as u32)
-		};
-		assert_eq!(n2, 0);
+		assert_eq!(n, 0, "guest launches must never bounce out to vibe_native_win_take_host_launch");
 	}
 
 	#[test]
@@ -35756,7 +35942,8 @@ mod tests {
 			host.handle_mouse(startup_x, startup_y, 0);
 			assert_eq!(host.windows[0].progman_active_group, 3);
 
-			// Double-click "IDA Free" (4th item in StartUp, col=3, row=0) -> queues real host app.
+			// Double-click "IDA Free" (4th item in StartUp, col=3, row=0) -> opens in-guest Win32 IDA Freeware window.
+			let win_count_before = host.windows.len();
 			let inner_x = cr.x + 12 + 5;
 			let inner_y = cr.y + 28 + 25;
 			let ida_x = inner_x + 8 + 3 * 76 + 38;
@@ -35766,7 +35953,10 @@ mod tests {
 			assert!(host.take_host_launch().is_none());
 			host.handle_mouse(ida_x, ida_y, 1);
 			host.handle_mouse(ida_x, ida_y, 0);
-			assert_eq!(host.take_host_launch().as_deref(), Some("vapp-idafree"));
+			assert!(host.take_host_launch().is_none());
+			assert_eq!(host.windows.len(), win_count_before + 1);
+			assert!(host.windows.last().unwrap().exe.eq_ignore_ascii_case("idag.exe"));
+			assert!(host.windows.last().unwrap().recomp_app.is_some());
 		}
 	}
 
@@ -35886,12 +36076,12 @@ mod tests {
 	}
 
 	#[test]
-	fn dev_cpp_notepadpp_and_ida_free_queue_real_host_apps() {
+	fn dev_cpp_notepadpp_and_ida_free_open_in_guest_windows() {
 		let dev_items = StartCategory::DevelopmentTools.items();
-		for (name, expected_id) in [
-			("IDA Free", "vapp-idafree"),
-			("Notepad++", "vapp-notepadpp"),
-			("Dev-C++", "vapp-dev-cpp"),
+		for (name, expected_id, expected_exe) in [
+			("IDA Free", "vapp-idafree", "idag.exe"),
+			("Notepad++", "vapp-notepadpp", "notepad++.exe"),
+			("Dev-C++", "vapp-dev-cpp", "devcpp.exe"),
 		] {
 			let found = dev_items
 				.iter()
@@ -35918,13 +36108,74 @@ mod tests {
 			host.handle_mouse(cx, cy, 0);
 			host.handle_mouse(cx, cy, 1);
 			host.handle_mouse(cx, cy, 0);
-			assert_eq!(host.take_host_launch().as_deref(), Some(expected_id));
+			assert!(
+				host.take_host_launch().is_none(),
+				"launching {name} must never bounce out to host UI"
+			);
 			assert_eq!(
 				host.windows.len(),
-				win_count_before,
-				"launching {name} must queue host app, not open fake Notepad/SystemInfo"
+				win_count_before + 1,
+				"double-clicking {name} desktop icon must open an in-guest Win32 window"
+			);
+			let opened = host.windows.last().unwrap();
+			assert!(opened.exe.eq_ignore_ascii_case(expected_exe));
+			assert!(opened.recomp_app.is_some());
+		}
+	}
+
+	#[test]
+	fn all_apps_launch_in_guest_windows_with_zero_host_bounce() {
+		let mut host = NativeWinWasm::new(WindowsEdition::Win10, 1280, 800);
+		let required_commands: &[(&str, &str)] = &[
+			("iexplore.exe", "iexplore.exe"),
+			("msedge.exe", "iexplore.exe"),
+			("claude", "claude.exe"),
+			("antigravity", "Antigravity.exe"),
+			("vscode", "Code.exe"),
+			("cursor", "Cursor.exe"),
+			("opencode", "opencode.exe"),
+			("vesktop", "Vesktop.exe"),
+			("prism-launcher", "prismlauncher.exe"),
+			("skifree", "ski32.exe"),
+			("hover.exe", "hover.exe"),
+			("cavestory", "Doukutsu.exe"),
+			("doom.exe", "doom.exe"),
+			("audacity", "audacity.exe"),
+			("notepad++", "notepad++.exe"),
+			("devcpp", "devcpp.exe"),
+			("idafree", "idag.exe"),
+		];
+		for &(cmd, expected_exe) in required_commands {
+			let before = host.windows.len();
+			let pid = host.launch(cmd);
+			assert!(pid > 0, "launch({cmd}) must return in-guest pid > 0, got {pid}");
+			assert!(
+				host.take_host_launch().is_none(),
+				"launch({cmd}) must never queue a host launch"
+			);
+			assert_eq!(host.windows.len(), before + 1, "launch({cmd}) must open an in-guest window");
+			let win = host.windows.last().unwrap();
+			assert!(
+				win.exe.eq_ignore_ascii_case(expected_exe),
+				"launch({cmd}) expected exe {expected_exe}, got {}",
+				win.exe
 			);
 		}
+		host.render_internal();
+
+		// Verify Explorer Program Files activation, Search, Modern Start, and CMD `start` stay 100% in-guest.
+		let mut w11 = NativeWinWasm::new(WindowsEdition::Win11, 1280, 800);
+		for modern_id in ["claude", "vscode", "vapp-skifree@win32-freeware", "vapp-hover@win95", "doom.exe"] {
+			let before = w11.windows.len();
+			w11.launch_modern_shell_app_id(modern_id);
+			assert!(w11.take_host_launch().is_none(), "modern shell {modern_id} must not bounce to host");
+			assert_eq!(w11.windows.len(), before + 1, "modern shell {modern_id} must open an in-guest window");
+		}
+		let cmd_id = w11.launch_app(WasmAppKind::CmdPrompt);
+		let cmd_pos = w11.windows.iter().position(|w| w.id == cmd_id).unwrap();
+		w11.execute_cmd_line(cmd_pos, WasmAppKind::CmdPrompt, "start skifree".to_string());
+		assert!(w11.take_host_launch().is_none());
+		assert!(w11.windows.iter().any(|w| w.exe.eq_ignore_ascii_case("ski32.exe")));
 	}
 
 	#[test]
@@ -36574,8 +36825,11 @@ mod tests {
 				"expected native Dev-C++ window for {cmd}"
 			);
 		}
+		let before_modern = host.windows.len();
 		host.launch_modern_shell_app_id("devcpp");
-		assert_eq!(host.take_host_launch().as_deref(), Some("vapp-dev-cpp"));
+		assert!(host.take_host_launch().is_none());
+		assert_eq!(host.windows.len(), before_modern + 1);
+		assert!(host.windows.last().unwrap().exe.eq_ignore_ascii_case("devcpp.exe"));
 	}
 
 	#[test]
@@ -40757,5 +41011,69 @@ mod tests {
 			_ => panic!("expected SndVol32 applet"),
 		}
 		assert_ne!(vol_win.cached_frame_rev, vol_rev_before);
+	}
+
+	#[test]
+	fn instant_resize_redraws_desktop_taskbar_icons_and_maximized_programs_all_editions() {
+		let editions = [
+			(WindowsEdition::Win31, ClassicSubEdition::Win101),
+			(WindowsEdition::Win31, ClassicSubEdition::Win30),
+			(WindowsEdition::Win31, ClassicSubEdition::None),
+			(WindowsEdition::Win95, ClassicSubEdition::None),
+			(WindowsEdition::Win98, ClassicSubEdition::None),
+			(WindowsEdition::WinMe, ClassicSubEdition::None),
+			(WindowsEdition::WinNt4, ClassicSubEdition::None),
+			(WindowsEdition::Win2000, ClassicSubEdition::None),
+			(WindowsEdition::WinXp, ClassicSubEdition::None),
+			(WindowsEdition::WinVista, ClassicSubEdition::None),
+			(WindowsEdition::Win7, ClassicSubEdition::None),
+			(WindowsEdition::Win81, ClassicSubEdition::None),
+			(WindowsEdition::Win10, ClassicSubEdition::None),
+			(WindowsEdition::Win11, ClassicSubEdition::None),
+		];
+		for (edition, sub) in editions {
+			let mut host = NativeWinWasm::new_with_sub(edition, sub, 800, 600);
+			let wid = host.launch_app(WasmAppKind::Calculator);
+			if let Some(win) = host.windows.iter_mut().find(|w| w.id == wid) {
+				win.maximized = true;
+			}
+			host.render_internal();
+
+			// Resize immediately to 1280x720 and inspect framebuffer without a separate render() call.
+			host.resize(1280, 720);
+			assert!(!host.dirty, "{edition:?} resize() must render a fresh frame immediately");
+			assert_eq!((host.framebuffer.width, host.framebuffer.height), (1280, 720));
+
+			let tb_h = host.taskbar_height();
+			let expected_work_h = 720 - tb_h;
+			let calc_win = host.windows.iter().find(|w| w.id == wid).unwrap();
+			let calc_bounds = host.effective_bounds(calc_win);
+			assert_eq!(
+				calc_bounds,
+				Rect::new(0, 0, 1280, expected_work_h),
+				"{edition:?} maximized program must immediately match screen work area"
+			);
+			let cr = host.window_chrome_metrics(calc_bounds, true).client_rect;
+			assert_eq!(
+				(calc_win.cached_frame_w, calc_win.cached_frame_h),
+				(cr.w as u32, cr.h as u32),
+				"{edition:?} maximized program draw surface must immediately re-render at exact new client size"
+			);
+
+			// Verify taskbar band differs from bare wallpaper on all editions that draw a taskbar.
+			if tb_h > 0 {
+				let tb_y = 720 - tb_h + tb_h / 2;
+				let mut diff_px = 0usize;
+				for x in (0..1280).step_by(8) {
+					if host.framebuffer.get_pixel(x, tb_y) != host.wallpaper.get_pixel(x, tb_y) {
+						diff_px += 1;
+					}
+				}
+				assert!(
+					diff_px > 20,
+					"{edition:?} taskbar must be freshly rendered across the new 1280px width right after resize()"
+				);
+			}
+		}
 	}
 }

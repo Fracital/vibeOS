@@ -440,6 +440,47 @@ impl ShellWindow {
         }
     }
 
+    /// Returns true if this window represents the Windows taskbar (`Shell_TrayWnd`).
+    pub fn is_taskbar_window(&self) -> bool {
+        let title = self.title.trim().to_ascii_lowercase();
+        let exe = self.exe_path.trim().to_ascii_lowercase();
+        title == "shell_traywnd"
+            || title == "shell_secondarytraywnd"
+            || exe == "shell_traywnd"
+    }
+
+    /// Returns true if this window represents the desktop shell host (`Progman`, `WorkerW`,
+    /// or `Program Manager`).
+    pub fn is_desktop_host_window(&self) -> bool {
+        let title = self.title.trim().to_ascii_lowercase();
+        let exe = self.exe_path.trim().to_ascii_lowercase();
+        title == "progman"
+            || title == "workerw"
+            || title == "program manager"
+            || exe == "progman"
+            || exe.ends_with("progman.exe")
+    }
+
+    /// Returns true if this window represents a Windows Explorer / File Explorer window.
+    pub fn is_explorer_window(&self) -> bool {
+        let title = self.title.trim().to_ascii_lowercase();
+        let exe = self.exe_path.trim().to_ascii_lowercase();
+        exe.ends_with("explorer.exe")
+            || title == "explorewclass"
+            || title == "cabinetwclass"
+    }
+
+    /// Returns true if `self.rect` filled `target` within an 8px border tolerance.
+    pub fn matches_rect_approx(&self, target: Rect) -> bool {
+        if target.w <= 0 || target.h <= 0 {
+            return false;
+        }
+        self.rect.x <= target.x + 4
+            && self.rect.y <= target.y + 4
+            && self.rect.right() >= target.right() - 8
+            && self.rect.bottom() >= target.bottom() - 8
+    }
+
     /// Compute caption button and client rectangles for the given edition.
     pub fn frame_layout(&self, edition: ExplorerShellEdition) -> WindowFrameLayout {
         let b = if self.maximized {
@@ -688,20 +729,44 @@ impl ExplorerShellRuntime {
         self.dirty.mark_full();
     }
 
-    /// Instant O(1) resolution resize that re-layouts desktop icons, taskbar,
-    /// Quick Launch, tray, clock, Start Menu, and clamps all open windows.
+    /// Instant resolution resize that re-layouts desktop icons, taskbar,
+    /// Quick Launch, tray, clock, Start Menu, snaps shell/taskbar/explorer/program
+    /// windows and their backing client surfaces to exact screen size, and
+    /// immediately renders a complete new RGBA32 frame into `self.framebuffer`.
     pub fn resize(&mut self, width: u32, height: u32) {
         let w = width.max(320);
         let h = height.max(240);
         if self.width == w && self.height == h {
             return;
         }
+        let prev_screen = self.layout.screen;
+        let prev_work_area = self.layout.work_area;
         self.width = w;
         self.height = h;
         self.framebuffer.resize((w as usize) * (h as usize) * 4, 0);
         self.relayout();
-        self.clamp_windows_to_work_area();
+        self.realign_windows_for_screen(prev_screen, prev_work_area);
+        self.sync_taskbar_buttons();
+        // Immediately paint a complete fresh frame so `self.framebuffer` is valid right after resize.
+        self.render_region_now(self.layout.screen);
+        // Keep full dirty mark so callers that follow `resize()` with `render()` still receive `Some(screen)`.
         self.dirty.mark_full();
+    }
+
+    /// Resize if needed and immediately return a freshly rendered full-screen frame rect.
+    pub fn render_at(&mut self, width: u32, height: u32) -> Rect {
+        let w = width.max(320);
+        let h = height.max(240);
+        if self.width != w || self.height != h {
+            self.resize(w, h);
+        } else {
+            self.ensure_screen_synced();
+            if self.dirty.is_dirty() {
+                let _ = self.render();
+            }
+        }
+        self.dirty.clear();
+        self.layout.screen
     }
 
     /// Add or register an open window and synchronize the taskbar.
@@ -986,11 +1051,126 @@ impl ExplorerShellRuntime {
         }
     }
 
+    /// Realigns taskbar, desktop host (`Progman`/`WorkerW`), Explorer, and maximized/open
+    /// program windows plus their backing `client_rgba` surfaces to match the current screen.
+    pub fn realign_windows_for_screen(&mut self, prev_screen: Rect, prev_work_area: Rect) {
+        let screen = self.layout.screen;
+        let wa = self.layout.work_area;
+        let taskbar = self.layout.taskbar;
+        let edition = self.edition;
+
+        for win in &mut self.windows {
+            if win.is_desktop_host_window() {
+                win.rect = screen;
+            } else if win.is_taskbar_window() {
+                win.rect = taskbar;
+            } else if win.maximized
+                || win.matches_rect_approx(prev_work_area)
+                || win.matches_rect_approx(prev_screen)
+            {
+                win.maximized = true;
+                win.rect = wa;
+            } else {
+                win.rect.w = win.rect.w.clamp(180, wa.w.max(180));
+                win.rect.h = win.rect.h.clamp(120, wa.h.max(120));
+                let max_x = (wa.w - win.rect.w).max(0);
+                let max_y = (wa.h - win.rect.h).max(0);
+                win.rect.x = win.rect.x.clamp(0, max_x);
+                win.rect.y = win.rect.y.clamp(0, max_y);
+            }
+
+            let fl = win.frame_layout(edition);
+            if fl.client_rect.w > 0 && fl.client_rect.h > 0 {
+                let target_w = fl.client_rect.w as u32;
+                let target_h = fl.client_rect.h as u32;
+                if let Some((cw, ch, ref rgba)) = win.client_rgba {
+                    if cw != target_w || ch != target_h {
+                        let resized = rescale_rgba_buf(rgba, cw, ch, target_w, target_h);
+                        win.client_rgba = Some((target_w, target_h, resized));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Detects any drift between `(self.width, self.height)` and the cached framebuffer,
+    /// taskbar/explorer layout, desktop icons, or open program windows/surfaces, and snaps
+    /// everything to exact screen size immediately before drawing.
+    pub fn ensure_screen_synced(&mut self) -> bool {
+        let w = self.width.max(320);
+        let h = self.height.max(240);
+        if self.width != w || self.height != h {
+            self.width = w;
+            self.height = h;
+        }
+        let expected_len = (w as usize) * (h as usize) * 4;
+        let expected_screen = Rect::new(0, 0, w as i32, h as i32);
+        let tb_h = self.edition.taskbar_height();
+        let expected_tb = Rect::new(0, (h as i32 - tb_h).max(0), w as i32, tb_h);
+        let expected_wa = Rect::new(0, 0, w as i32, (h as i32 - tb_h).max(0));
+
+        let fb_mismatch = self.framebuffer.len() != expected_len;
+        let layout_mismatch = self.layout.screen != expected_screen
+            || self.layout.taskbar != expected_tb
+            || self.layout.work_area != expected_wa;
+        let icon_mismatch = self.desktop_icons.iter().any(|ic| {
+            ic.rect.x < 0
+                || ic.rect.y < 0
+                || ic.rect.right() > expected_wa.w
+                || ic.rect.bottom() > expected_wa.h
+        });
+        let edition = self.edition;
+        let win_mismatch = self.windows.iter().any(|win| {
+            if win.is_desktop_host_window() && win.rect != expected_screen {
+                return true;
+            }
+            if win.is_taskbar_window() && win.rect != expected_tb {
+                return true;
+            }
+            if win.maximized && win.rect != expected_wa {
+                return true;
+            }
+            if let Some((cw, ch, _)) = win.client_rgba {
+                let fl = win.frame_layout(edition);
+                if fl.client_rect.w > 0
+                    && fl.client_rect.h > 0
+                    && (cw != fl.client_rect.w as u32 || ch != fl.client_rect.h as u32)
+                {
+                    return true;
+                }
+            }
+            false
+        });
+
+        if !fb_mismatch && !layout_mismatch && !icon_mismatch && !win_mismatch {
+            return false;
+        }
+
+        let prev_screen = self.layout.screen;
+        let prev_work_area = self.layout.work_area;
+        if fb_mismatch {
+            self.framebuffer.resize(expected_len, 0);
+        }
+        if layout_mismatch || icon_mismatch {
+            self.relayout();
+        }
+        self.realign_windows_for_screen(prev_screen, prev_work_area);
+        self.sync_taskbar_buttons();
+        self.dirty.mark_full();
+        true
+    }
+
     /// Clamp all open windows so they remain accessible inside the current work area.
     pub fn clamp_windows_to_work_area(&mut self) {
         let wa = self.layout.work_area;
+        let screen = self.layout.screen;
+        let taskbar = self.layout.taskbar;
         for win in &mut self.windows {
-            if win.maximized {
+            if win.is_desktop_host_window() {
+                win.rect = screen;
+            } else if win.is_taskbar_window() {
+                win.rect = taskbar;
+            } else if win.maximized {
                 win.rect = wa;
             } else {
                 win.rect.w = win.rect.w.clamp(180, wa.w.max(180));
@@ -1003,10 +1183,7 @@ impl ExplorerShellRuntime {
         }
     }
 
-    /// Render the dirty region (or full frame) into `self.framebuffer` (RGBA32).
-    /// Returns the rendered dirty rect if any pixels were updated.
-    pub fn render(&mut self) -> Option<Rect> {
-        let dirty_rect = self.dirty.dirty_union(self.layout.screen)?;
+    fn render_region_now(&mut self, dirty_rect: Rect) {
         self.render_desktop_backdrop(dirty_rect);
         self.render_desktop_icons(dirty_rect);
         if let Some(sel) = self.drag_select {
@@ -1017,6 +1194,16 @@ impl ExplorerShellRuntime {
         if self.start_menu_open {
             self.render_start_menu(dirty_rect);
         }
+    }
+
+    /// Render the dirty region (or full frame) into `self.framebuffer` (RGBA32).
+    /// Automatically detects any screen/taskbar/explorer/program size mismatch before
+    /// dispatching draw calls so every frame renders at exact screen dimensions.
+    /// Returns the rendered dirty rect if any pixels were updated.
+    pub fn render(&mut self) -> Option<Rect> {
+        self.ensure_screen_synced();
+        let dirty_rect = self.dirty.dirty_union(self.layout.screen)?;
+        self.render_region_now(dirty_rect);
         self.dirty.clear();
         Some(dirty_rect)
     }
@@ -1601,31 +1788,39 @@ impl ExplorerShellRuntime {
             }
         }
 
-        // Composite client area (guest RGBA32 surface or authentic era default client fill).
+        // Composite client area (guest RGBA32 surface scaled cleanly to full client rect,
+        // or authentic era default client fill).
         let client_clip = layout.client_rect.intersect(clip);
         if !client_clip.is_empty() {
             if let Some((cw, ch, ref rgba)) = win.client_rgba {
-                let cw_i = cw as i32;
-                let ch_i = ch as i32;
+                let cw_u = cw.max(1) as usize;
+                let ch_u = ch.max(1) as usize;
+                let dw_u = layout.client_rect.w.max(1) as usize;
+                let dh_u = layout.client_rect.h.max(1) as usize;
                 let stride = self.width as usize;
+                let exact_match = cw_u == dw_u && ch_u == dh_u;
                 for y in client_clip.y..client_clip.bottom() {
-                    let sy = y - layout.client_rect.y;
+                    let dy = (y - layout.client_rect.y).max(0) as usize;
+                    let sy = if exact_match {
+                        dy.min(ch_u - 1)
+                    } else {
+                        ((dy * ch_u) / dh_u).min(ch_u - 1)
+                    };
                     let row = (y as usize) * stride;
+                    let src_row = sy * cw_u;
                     for x in client_clip.x..client_clip.right() {
-                        let sx = x - layout.client_rect.x;
-                        let didx = (row + (x as usize)) * 4;
-                        if sx >= 0 && sy >= 0 && sx < cw_i && sy < ch_i {
-                            let sidx = ((sy as usize) * (cw as usize) + (sx as usize)) * 4;
-                            self.framebuffer[didx] = rgba[sidx];
-                            self.framebuffer[didx + 1] = rgba[sidx + 1];
-                            self.framebuffer[didx + 2] = rgba[sidx + 2];
-                            self.framebuffer[didx + 3] = 255;
+                        let dx = (x - layout.client_rect.x).max(0) as usize;
+                        let sx = if exact_match {
+                            dx.min(cw_u - 1)
                         } else {
-                            self.framebuffer[didx] = 255;
-                            self.framebuffer[didx + 1] = 255;
-                            self.framebuffer[didx + 2] = 255;
-                            self.framebuffer[didx + 3] = 255;
-                        }
+                            ((dx * cw_u) / dw_u).min(cw_u - 1)
+                        };
+                        let didx = (row + (x as usize)) * 4;
+                        let sidx = (src_row + sx) * 4;
+                        self.framebuffer[didx] = rgba[sidx];
+                        self.framebuffer[didx + 1] = rgba[sidx + 1];
+                        self.framebuffer[didx + 2] = rgba[sidx + 2];
+                        self.framebuffer[didx + 3] = 255;
                     }
                 }
             } else {
@@ -2636,6 +2831,32 @@ fn default_start_menu_items(edition: ExplorerShellEdition) -> Vec<StartMenuItem>
             }
         })
         .collect()
+}
+
+fn rescale_rgba_buf(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let sw_u = sw.max(1) as usize;
+    let sh_u = sh.max(1) as usize;
+    let dw_u = dw.max(1) as usize;
+    let dh_u = dh.max(1) as usize;
+    let mut out = vec![0u8; dw_u * dh_u * 4];
+    if src.len() < sw_u * sh_u * 4 {
+        return out;
+    }
+    for y in 0..dh_u {
+        let sy = ((y * sh_u) / dh_u).min(sh_u - 1);
+        let src_row = sy * sw_u;
+        let dst_row = y * dw_u;
+        for x in 0..dw_u {
+            let sx = ((x * sw_u) / dw_u).min(sw_u - 1);
+            let sidx = (src_row + sx) * 4;
+            let didx = (dst_row + x) * 4;
+            out[didx] = src[sidx];
+            out[didx + 1] = src[sidx + 1];
+            out[didx + 2] = src[sidx + 2];
+            out[didx + 3] = src[sidx + 3];
+        }
+    }
+    out
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {

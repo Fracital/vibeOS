@@ -29,7 +29,29 @@ const DISP_CHANGE_FAILED = -1;
 const DISP_CHANGE_BADMODE = -2;
 const DISP_CHANGE_BADPARAM = -5;
 
+const WM_PAINT = 0x000F;
+const WM_DISPLAYCHANGE = 0x007E;
+
+const GW_HWNDNEXT = 2;
+const GW_CHILD = 5;
+
+const SMTO_ABORTIFHUNG = 0x0002;
+const SMTO_TIMEOUT_MS = 500;
+
+const SWP_NOZORDER = 0x0004;
+const SWP_NOACTIVATE = 0x0010;
+const SWP_FRAMECHANGED = 0x0020;
+const SWP_SHOWWINDOW = 0x0040;
+const SWP_ASYNCWINDOWPOS = 0x4000;
+
+const RDW_INVALIDATE = 0x0001;
+const RDW_ERASE = 0x0004;
+const RDW_ALLCHILDREN = 0x0080;
+const RDW_UPDATENOW = 0x0100;
+const RDW_FRAME = 0x0400;
+
 const IN_FLIGHT_TIMEOUT_INSTRS = 4_000_000_000;
+const SHELL_STEP_TIMEOUT_INSTRS = 500_000_000;
 const POLL_INTERVAL_DISCOVER = 20_000;
 const POLL_INTERVAL_ARMED = 50_000;
 const MAX_ATTEMPTS = 8;
@@ -106,13 +128,85 @@ interface EntryHook {
 	armed: boolean;
 }
 
+interface User32ShellApi {
+	findWindowVa: number;
+	getWindowVa: number;
+	getWindowRectVa: number;
+	setWindowPosVa: number;
+	sendMsgTimeoutVa: number;
+	sendNotifyMsgVa: number;
+	postMsgVa: number;
+	redrawWindowVa: number;
+	getForegroundVa: number;
+	isZoomedVa: number;
+	isWindowVisibleVa: number;
+}
+
 interface User32Target {
+	baseVa: number;
 	changeDisplayVa: number;
 	retVa: number;
 	retPhys: [number, number, number];
 	retOrig: [number, number, number];
 	retArmed: boolean;
 	hooks: EntryHook[];
+	shell: User32ShellApi;
+	getProcAddrVa: number;
+}
+
+const enum ShellStep {
+	ResolveSetWindowPos = 0,
+	ResolveRedrawWindow = 1,
+	ResolveSendMsgTimeout = 2,
+	ResolveSendNotifyMsg = 3,
+	FindProgman = 4,
+	PosProgman = 5,
+	NotifyProgman = 6,
+	GetDefView = 7,
+	PosDefView = 8,
+	GetListView = 9,
+	PosListView = 10,
+	FindTray = 11,
+	RectTray = 12,
+	NotifyTray = 13,
+	PosTray = 14,
+	FindWorkerW = 15,
+	CheckWorkerVisible = 16,
+	PosWorkerW = 17,
+	GetForeground = 18,
+	CheckFgZoomed = 19,
+	PosFg = 20,
+	RedrawAllDesktop = 21,
+	PaintProgman = 22,
+	PaintDefView = 23,
+	PaintListView = 24,
+	PaintTray = 25,
+	GetTrayFirstChild = 26,
+	PaintTrayChild = 27,
+	GetTrayFirstGrandchild = 28,
+	PaintTrayGrandchild = 29,
+	GetTrayNextGrandchild = 30,
+	GetTrayNextChild = 31,
+	PaintFg = 32,
+	Done = 33,
+}
+
+interface ShellRealignState {
+	actualW: number;
+	actualH: number;
+	actualBpp: number;
+	hwndProgman: number;
+	hwndDefView: number;
+	hwndListView: number;
+	hwndTray: number;
+	hwndTrayChild: number;
+	hwndTrayGrandchild: number;
+	trayChildrenPainted: number;
+	trayGrandchildrenPainted: number;
+	hwndWorker: number;
+	hwndFg: number;
+	tbH: number;
+	step: ShellStep;
 }
 
 interface SavedCall {
@@ -130,6 +224,12 @@ interface SavedCall {
 	height: number;
 	bpp: number;
 	includeBpp: boolean;
+	isShell: boolean;
+	useStackTrampoline: boolean;
+	callEsp: number;
+	retVa: number;
+	frameSize: number;
+	shellState: ShellRealignState | null;
 }
 
 interface DynamicModeCache {
@@ -376,6 +476,174 @@ function findPaddingNear(ram: Uint8Array, pg: Paging32, fnVa: number): number {
 	return findPaddingInPage(ram, pg, pageStart);
 }
 
+function isShellExportName(fname: string): boolean {
+	return (
+		fname === 'FindWindowW' ||
+		fname === 'GetWindow' ||
+		fname === 'GetWindowRect' ||
+		fname === 'SetWindowPos' ||
+		fname === 'SendMessageTimeoutW' ||
+		fname === 'SendNotifyMessageW' ||
+		fname === 'PostMessageW' ||
+		fname === 'RedrawWindow' ||
+		fname === 'GetForegroundWindow' ||
+		fname === 'IsZoomed' ||
+		fname === 'IsWindowVisible'
+	);
+}
+
+function recordShellExport(shell: User32ShellApi, fname: string, fnVa: number): void {
+	switch (fname) {
+		case 'FindWindowW':
+			shell.findWindowVa = fnVa;
+			break;
+		case 'GetWindow':
+			shell.getWindowVa = fnVa;
+			break;
+		case 'GetWindowRect':
+			shell.getWindowRectVa = fnVa;
+			break;
+		case 'SetWindowPos':
+			shell.setWindowPosVa = fnVa;
+			break;
+		case 'SendMessageTimeoutW':
+			shell.sendMsgTimeoutVa = fnVa;
+			break;
+		case 'SendNotifyMessageW':
+			shell.sendNotifyMsgVa = fnVa;
+			break;
+		case 'PostMessageW':
+			shell.postMsgVa = fnVa;
+			break;
+		case 'RedrawWindow':
+			shell.redrawWindowVa = fnVa;
+			break;
+		case 'GetForegroundWindow':
+			shell.getForegroundVa = fnVa;
+			break;
+		case 'IsZoomed':
+			shell.isZoomedVa = fnVa;
+			break;
+		case 'IsWindowVisible':
+			shell.isWindowVisibleVa = fnVa;
+			break;
+	}
+}
+
+function hasAnyShellApi(shell: User32ShellApi): boolean {
+	return shell.findWindowVa !== 0 || shell.redrawWindowVa !== 0 || shell.getForegroundVa !== 0;
+}
+
+function writeUtf16Z(ram: Uint8Array, pg: Paging32, va: number, s: string): boolean {
+	const buf = new Uint8Array((s.length + 1) * 2);
+	for (let i = 0; i < s.length; i++) {
+		const code = s.charCodeAt(i);
+		buf[i * 2] = code & 0xFF;
+		buf[i * 2 + 1] = (code >>> 8) & 0xFF;
+	}
+	return writeGuestVirt(ram, pg, va, buf);
+}
+
+function writeAsciiZ(ram: Uint8Array, pg: Paging32, va: number, s: string): boolean {
+	const buf = new Uint8Array(s.length + 1);
+	for (let i = 0; i < s.length; i++) {
+		buf[i] = s.charCodeAt(i) & 0xFF;
+	}
+	return writeGuestVirt(ram, pg, va, buf);
+}
+
+function refreshUser32ShellExports(ram: Uint8Array, pg: Paging32, base: number, shell: User32ShellApi): void {
+	if (base < 0x10000 || readU16V(ram, pg, base) !== 0x5A4D) return;
+	const lfanew = readU32V(ram, pg, (base + 0x3C) >>> 0);
+	if (lfanew <= 0 || lfanew > 0x1000) return;
+	const pe = (base + lfanew) >>> 0;
+	if (readU32V(ram, pg, pe) !== 0x0000_4550) return;
+	const opt = (pe + 24) >>> 0;
+	if (readU16V(ram, pg, opt) !== 0x010B) return;
+	const exportDirRva = readU32V(ram, pg, (opt + 96) >>> 0);
+	const exportDirSize = readU32V(ram, pg, (opt + 100) >>> 0);
+	if (exportDirRva <= 0) return;
+	const exp = (base + exportDirRva) >>> 0;
+	const rawNumNames = readU32V(ram, pg, (exp + 24) >>> 0);
+	const funcsRva = readU32V(ram, pg, (exp + 28) >>> 0);
+	const namesRva = readU32V(ram, pg, (exp + 32) >>> 0);
+	const ordsRva = readU32V(ram, pg, (exp + 36) >>> 0);
+	if (rawNumNames <= 0 || funcsRva < 0 || namesRva < 0 || ordsRva < 0) return;
+	const numNames = Math.min(rawNumNames, 4096);
+	for (let i = 0; i < numNames; i++) {
+		const nrva = readU32V(ram, pg, (base + namesRva + i * 4) >>> 0);
+		if (nrva < 0) continue;
+		const fname = readCstrV(ram, pg, (base + nrva) >>> 0, 64);
+		if (!fname || !isShellExportName(fname)) continue;
+		const ord = readU16V(ram, pg, (base + ordsRva + i * 2) >>> 0);
+		if (ord < 0) continue;
+		const fnRva = readU32V(ram, pg, (base + funcsRva + ord * 4) >>> 0);
+		if (fnRva < 0) continue;
+		if (exportDirSize > 0 && fnRva >= exportDirRva && fnRva < exportDirRva + exportDirSize) continue;
+		recordShellExport(shell, fname, (base + fnRva) >>> 0);
+	}
+}
+
+function inspectKernel32Gpa(ram: Uint8Array, pg: Paging32, base: number): number {
+	if (readU16V(ram, pg, base) !== 0x5A4D) return 0;
+	const lfanew = readU32V(ram, pg, (base + 0x3C) >>> 0);
+	if (lfanew <= 0 || lfanew > 0x1000) return 0;
+	const pe = (base + lfanew) >>> 0;
+	if (readU32V(ram, pg, pe) !== 0x0000_4550) return 0;
+	const opt = (pe + 24) >>> 0;
+	if (readU16V(ram, pg, opt) !== 0x010B) return 0;
+	const exportDirRva = readU32V(ram, pg, (opt + 96) >>> 0);
+	const exportDirSize = readU32V(ram, pg, (opt + 100) >>> 0);
+	if (exportDirRva <= 0) return 0;
+	const exp = (base + exportDirRva) >>> 0;
+	const nameRva = readU32V(ram, pg, (exp + 12) >>> 0);
+	if (nameRva <= 0) return 0;
+	const dllName = readCstrV(ram, pg, (base + nameRva) >>> 0, 64);
+	if (!dllName || dllName.toLowerCase() !== 'kernel32.dll') return 0;
+	const rawNumNames = readU32V(ram, pg, (exp + 24) >>> 0);
+	const funcsRva = readU32V(ram, pg, (exp + 28) >>> 0);
+	const namesRva = readU32V(ram, pg, (exp + 32) >>> 0);
+	const ordsRva = readU32V(ram, pg, (exp + 36) >>> 0);
+	if (rawNumNames <= 0 || funcsRva < 0 || namesRva < 0 || ordsRva < 0) return 0;
+	const numNames = Math.min(rawNumNames, 4096);
+	for (let i = 0; i < numNames; i++) {
+		const nrva = readU32V(ram, pg, (base + namesRva + i * 4) >>> 0);
+		if (nrva < 0) continue;
+		const fname = readCstrV(ram, pg, (base + nrva) >>> 0, 64);
+		if (fname !== 'GetProcAddress') continue;
+		const ord = readU16V(ram, pg, (base + ordsRva + i * 2) >>> 0);
+		if (ord < 0) return 0;
+		const fnRva = readU32V(ram, pg, (base + funcsRva + ord * 4) >>> 0);
+		if (fnRva < 0) return 0;
+		if (exportDirSize > 0 && fnRva >= exportDirRva && fnRva < exportDirRva + exportDirSize) return 0;
+		return (base + fnRva) >>> 0;
+	}
+	return 0;
+}
+
+function discoverGetProcAddress(cpu: Cpu16, ram: Uint8Array, pg: Paging32): number {
+	const teb = cpu.segCache[4].base >>> 0;
+	if (teb >= 0x10000) {
+		const peb = readU32V(ram, pg, (teb + 0x30) >>> 0);
+		if (peb >= 0x10000 && peb < 0x8000_0000) {
+			const ldr = readU32V(ram, pg, (peb + 0x0C) >>> 0);
+			if (ldr >= 0x10000) {
+				const head = (ldr + 0x0C) >>> 0;
+				let cur = readU32V(ram, pg, head);
+				for (let i = 0; i < 256 && cur > 0 && cur !== head; i++) {
+					const base = readU32V(ram, pg, (cur + 0x18) >>> 0);
+					if (base >= 0x10000) {
+						const gpa = inspectKernel32Gpa(ram, pg, base);
+						if (gpa !== 0) return gpa;
+					}
+					cur = readU32V(ram, pg, cur);
+				}
+			}
+		}
+	}
+	return 0;
+}
+
 function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Target | null {
 	if (readU16V(ram, pg, base) !== 0x5A4D) return null;
 	const lfanew = readU32V(ram, pg, (base + 0x3C) >>> 0);
@@ -388,6 +656,7 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Tar
 	const opt = (pe + 24) >>> 0;
 	if (readU16V(ram, pg, opt) !== 0x010B) return null;
 	const exportDirRva = readU32V(ram, pg, (opt + 96) >>> 0);
+	const exportDirSize = readU32V(ram, pg, (opt + 100) >>> 0);
 	if (exportDirRva <= 0) return null;
 
 	const exp = (base + exportDirRva) >>> 0;
@@ -405,6 +674,19 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Tar
 
 	let changeDisplayVa = 0;
 	const hooks: EntryHook[] = [];
+	const shell: User32ShellApi = {
+		findWindowVa: 0,
+		getWindowVa: 0,
+		getWindowRectVa: 0,
+		setWindowPosVa: 0,
+		sendMsgTimeoutVa: 0,
+		sendNotifyMsgVa: 0,
+		postMsgVa: 0,
+		redrawWindowVa: 0,
+		getForegroundVa: 0,
+		isZoomedVa: 0,
+		isWindowVisibleVa: 0,
+	};
 	const origBuf = new Uint8Array(3);
 
 	for (let i = 0; i < numNames; i++) {
@@ -414,13 +696,16 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Tar
 		if (!fname) continue;
 		const isChange = fname === 'ChangeDisplaySettingsW';
 		const isHook = HOOK_NAMES_NT.includes(fname);
-		if (!isChange && !isHook) continue;
+		const isShellExp = isShellExportName(fname);
+		if (!isChange && !isHook && !isShellExp) continue;
 		const ord = readU16V(ram, pg, (base + ordsRva + i * 2) >>> 0);
 		if (ord < 0) continue;
 		const fnRva = readU32V(ram, pg, (base + funcsRva + ord * 4) >>> 0);
 		if (fnRva < 0) continue;
+		if (exportDirSize > 0 && fnRva >= exportDirRva && fnRva < exportDirRva + exportDirSize) continue;
 		const fnVa = (base + fnRva) >>> 0;
 		if (isChange) changeDisplayVa = fnVa;
+		if (isShellExp) recordShellExport(shell, fname, fnVa);
 		if (isHook) {
 			const phys = translate3(ram, pg, fnVa);
 			if (phys && readGuestVirt(ram, pg, fnVa, origBuf)) {
@@ -489,12 +774,15 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Tar
 	}
 
 	return {
+		baseVa: base,
 		changeDisplayVa,
 		retVa,
 		retPhys,
 		retOrig,
 		retArmed: false,
 		hooks,
+		shell,
+		getProcAddrVa: 0,
 	};
 }
 
@@ -1014,7 +1302,8 @@ export class GuestDisplayResizer {
 		const cpu = machine.cpu;
 		if (this.inFlight !== null) {
 			this.inFlightInstrs += executed;
-			if (this.inFlightInstrs >= IN_FLIGHT_TIMEOUT_INSTRS) {
+			const timeout = this.inFlight.shellState !== null ? SHELL_STEP_TIMEOUT_INSTRS : IN_FLIGHT_TIMEOUT_INSTRS;
+			if (this.inFlightInstrs >= timeout) {
 				this.disarmRet(machine);
 				this.inFlight = null;
 				this.inFlightInstrs = 0;
@@ -1148,6 +1437,8 @@ export class GuestDisplayResizer {
 			return;
 		}
 
+		const isShell = procLower.endsWith('explorer.exe') || procLower.endsWith('progman.exe');
+
 		this.inFlight = {
 			eax: cpu.eax,
 			ecx: cpu.ecx,
@@ -1163,6 +1454,12 @@ export class GuestDisplayResizer {
 			height: req.height,
 			bpp: req.bpp,
 			includeBpp: req.includeBpp,
+			isShell,
+			useStackTrampoline,
+			callEsp,
+			retVa: effectiveRetVa,
+			frameSize: 0x100,
+			shellState: null,
 		};
 		this.inFlightInstrs = 0;
 
@@ -1171,14 +1468,10 @@ export class GuestDisplayResizer {
 		cpu.invalidateCodeCache();
 	}
 
-	onRetTrap(cpu: Cpu16, machine: VibeDosMachine): void {
-		const rc = cpu.eax | 0;
+	private finishInFlight(cpu: Cpu16, machine: VibeDosMachine, saved: SavedCall): void {
 		this.disarmRet(machine);
-		const saved = this.inFlight;
 		this.inFlight = null;
 		this.inFlightInstrs = 0;
-		if (!saved) return;
-
 		cpu.eax = saved.eax;
 		cpu.ecx = saved.ecx;
 		cpu.edx = saved.edx;
@@ -1189,43 +1482,694 @@ export class GuestDisplayResizer {
 		cpu.edi = saved.edi;
 		cpu.eip = saved.eip;
 		cpu.eflags = saved.eflags;
+	}
 
-		if (rc === DISP_CHANGE_SUCCESSFUL) {
+	private dispatchWin32Call(
+		cpu: Cpu16,
+		machine: VibeDosMachine,
+		saved: SavedCall,
+		funcVa: number,
+		args: number[]
+	): boolean {
+		if (funcVa === 0 || args.length > 7) return false;
+		const ram = machine.memory.ram;
+		const pg = cpuPaging(cpu);
+		if (!isRangeWritable(ram, pg, saved.callEsp, saved.frameSize)) return false;
+		const frame = new Uint8Array(4 + args.length * 4);
+		wr32(frame, 0, saved.retVa);
+		for (let i = 0; i < args.length; i++) {
+			wr32(frame, 4 + i * 4, args[i] >>> 0);
+		}
+		if (!writeGuestVirt(ram, pg, saved.callEsp, frame)) return false;
+		if (saved.useStackTrampoline) {
+			if (!writeGuestVirt(ram, pg, saved.retVa, TRAP_RET)) return false;
+		}
+		cpu.esp = saved.callEsp;
+		cpu.eflags = saved.eflags & ~(1 << 10);
+		cpu.eip = funcVa;
+		return true;
+	}
+
+	private dispatchShellStep(
+		cpu: Cpu16,
+		machine: VibeDosMachine,
+		saved: SavedCall,
+		user32Base: number,
+		gpaVa: number,
+		shell: User32ShellApi
+	): boolean {
+		const st = saved.shellState;
+		if (!st) return false;
+		const ram = machine.memory.ram;
+		const pg = cpuPaging(cpu);
+		const rectVa = (saved.callEsp + 0x20) >>> 0;
+		const strVa = (saved.callEsp + 0x30) >>> 0;
+		const notifyVa = shell.sendNotifyMsgVa !== 0 ? shell.sendNotifyMsgVa : shell.postMsgVa;
+		const swpShell =
+			SWP_NOZORDER |
+			SWP_NOACTIVATE |
+			SWP_FRAMECHANGED |
+			SWP_SHOWWINDOW |
+			(saved.isShell ? 0 : SWP_ASYNCWINDOWPOS);
+		const rdwShell = saved.isShell
+			? RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN
+			: RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
+		const lparam = (((st.actualH & 0xFFFF) << 16) | (st.actualW & 0xFFFF)) >>> 0;
+
+		while (true) {
+			switch (st.step) {
+				case ShellStep.ResolveSetWindowPos:
+					if (shell.setWindowPosVa !== 0 || gpaVa === 0 || user32Base === 0) {
+						st.step = ShellStep.ResolveRedrawWindow;
+						continue;
+					}
+					if (!writeAsciiZ(ram, pg, strVa, 'SetWindowPos')) return false;
+					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
+				case ShellStep.ResolveRedrawWindow:
+					if (shell.redrawWindowVa !== 0 || gpaVa === 0 || user32Base === 0) {
+						st.step = ShellStep.ResolveSendMsgTimeout;
+						continue;
+					}
+					if (!writeAsciiZ(ram, pg, strVa, 'RedrawWindow')) return false;
+					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
+				case ShellStep.ResolveSendMsgTimeout:
+					if (shell.sendMsgTimeoutVa !== 0 || gpaVa === 0 || user32Base === 0) {
+						st.step = ShellStep.ResolveSendNotifyMsg;
+						continue;
+					}
+					if (!writeAsciiZ(ram, pg, strVa, 'SendMessageTimeoutW')) return false;
+					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
+				case ShellStep.ResolveSendNotifyMsg:
+					if (shell.sendNotifyMsgVa !== 0 || shell.sendMsgTimeoutVa !== 0 || gpaVa === 0 || user32Base === 0) {
+						st.step = ShellStep.FindProgman;
+						continue;
+					}
+					if (!writeAsciiZ(ram, pg, strVa, 'SendNotifyMessageW')) return false;
+					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
+				case ShellStep.FindProgman:
+					if (shell.findWindowVa === 0) {
+						st.step = ShellStep.GetForeground;
+						continue;
+					}
+					if (!writeUtf16Z(ram, pg, strVa, 'Progman')) return false;
+					return this.dispatchWin32Call(cpu, machine, saved, shell.findWindowVa, [strVa, 0]);
+				case ShellStep.PosProgman:
+					if (shell.setWindowPosVa === 0) {
+						st.step = ShellStep.NotifyProgman;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
+						st.hwndProgman,
+						0,
+						0,
+						0,
+						st.actualW,
+						st.actualH,
+						swpShell,
+					]);
+				case ShellStep.NotifyProgman:
+					if (shell.sendMsgTimeoutVa !== 0) {
+						return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+							st.hwndProgman,
+							WM_DISPLAYCHANGE,
+							st.actualBpp,
+							lparam,
+							SMTO_ABORTIFHUNG,
+							SMTO_TIMEOUT_MS,
+							rectVa,
+						]);
+					}
+					if (notifyVa === 0) {
+						st.step = ShellStep.GetDefView;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, notifyVa, [
+						st.hwndProgman,
+						WM_DISPLAYCHANGE,
+						st.actualBpp,
+						lparam,
+					]);
+				case ShellStep.GetDefView:
+					if (shell.getWindowVa === 0) {
+						st.step = ShellStep.FindTray;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [st.hwndProgman, GW_CHILD]);
+				case ShellStep.PosDefView:
+					if (shell.setWindowPosVa === 0) {
+						st.step = ShellStep.GetListView;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
+						st.hwndDefView,
+						0,
+						0,
+						0,
+						st.actualW,
+						st.actualH,
+						swpShell,
+					]);
+				case ShellStep.GetListView:
+					if (shell.getWindowVa === 0) {
+						st.step = ShellStep.FindTray;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [st.hwndDefView, GW_CHILD]);
+				case ShellStep.PosListView:
+					if (shell.setWindowPosVa === 0) {
+						st.step = ShellStep.FindTray;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
+						st.hwndListView,
+						0,
+						0,
+						0,
+						st.actualW,
+						st.actualH,
+						swpShell,
+					]);
+				case ShellStep.FindTray:
+					if (shell.findWindowVa === 0) {
+						st.step = ShellStep.GetForeground;
+						continue;
+					}
+					if (!writeUtf16Z(ram, pg, strVa, 'Shell_TrayWnd')) return false;
+					return this.dispatchWin32Call(cpu, machine, saved, shell.findWindowVa, [strVa, 0]);
+				case ShellStep.RectTray:
+					if (shell.getWindowRectVa === 0) {
+						st.tbH = 30;
+						st.step = ShellStep.NotifyTray;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowRectVa, [st.hwndTray, rectVa]);
+				case ShellStep.NotifyTray:
+					if (shell.sendMsgTimeoutVa !== 0) {
+						return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+							st.hwndTray,
+							WM_DISPLAYCHANGE,
+							st.actualBpp,
+							lparam,
+							SMTO_ABORTIFHUNG,
+							SMTO_TIMEOUT_MS,
+							rectVa,
+						]);
+					}
+					if (notifyVa === 0) {
+						st.step = ShellStep.PosTray;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, notifyVa, [
+						st.hwndTray,
+						WM_DISPLAYCHANGE,
+						st.actualBpp,
+						lparam,
+					]);
+				case ShellStep.PosTray: {
+					if (shell.setWindowPosVa === 0) {
+						st.step = ShellStep.FindWorkerW;
+						continue;
+					}
+					const tbH = Math.max(24, Math.min(64, st.tbH));
+					const tbY = Math.max(0, st.actualH - tbH);
+					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
+						st.hwndTray,
+						0,
+						0,
+						tbY,
+						st.actualW,
+						tbH,
+						swpShell,
+					]);
+				}
+				case ShellStep.FindWorkerW:
+					if (shell.findWindowVa === 0) {
+						st.step = ShellStep.GetForeground;
+						continue;
+					}
+					if (!writeUtf16Z(ram, pg, strVa, 'WorkerW')) return false;
+					return this.dispatchWin32Call(cpu, machine, saved, shell.findWindowVa, [strVa, 0]);
+				case ShellStep.CheckWorkerVisible:
+					if (shell.isWindowVisibleVa === 0) {
+						st.step = ShellStep.PosWorkerW;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.isWindowVisibleVa, [st.hwndWorker]);
+				case ShellStep.PosWorkerW:
+					if (shell.setWindowPosVa === 0) {
+						st.step = ShellStep.GetForeground;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
+						st.hwndWorker,
+						0,
+						0,
+						0,
+						st.actualW,
+						st.actualH,
+						SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+					]);
+				case ShellStep.GetForeground:
+					if (shell.getForegroundVa === 0 || shell.isZoomedVa === 0 || shell.setWindowPosVa === 0) {
+						st.step = ShellStep.RedrawAllDesktop;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.getForegroundVa, []);
+				case ShellStep.CheckFgZoomed:
+					return this.dispatchWin32Call(cpu, machine, saved, shell.isZoomedVa, [st.hwndFg]);
+				case ShellStep.PosFg: {
+					const workH = Math.max(0, st.actualH - st.tbH);
+					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
+						st.hwndFg,
+						0,
+						0,
+						0,
+						st.actualW,
+						workH,
+						SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+					]);
+				}
+				case ShellStep.RedrawAllDesktop:
+					if (shell.redrawWindowVa === 0) {
+						st.step = ShellStep.PaintProgman;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.redrawWindowVa, [
+						0,
+						0,
+						0,
+						rdwShell | RDW_FRAME,
+					]);
+				case ShellStep.PaintProgman:
+					if (shell.sendMsgTimeoutVa === 0 || st.hwndProgman === 0) {
+						st.step = ShellStep.PaintDefView;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+						st.hwndProgman,
+						WM_PAINT,
+						0,
+						0,
+						SMTO_ABORTIFHUNG,
+						SMTO_TIMEOUT_MS,
+						rectVa,
+					]);
+				case ShellStep.PaintDefView:
+					if (shell.sendMsgTimeoutVa === 0 || st.hwndDefView === 0) {
+						st.step = ShellStep.PaintListView;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+						st.hwndDefView,
+						WM_PAINT,
+						0,
+						0,
+						SMTO_ABORTIFHUNG,
+						SMTO_TIMEOUT_MS,
+						rectVa,
+					]);
+				case ShellStep.PaintListView:
+					if (shell.sendMsgTimeoutVa === 0 || st.hwndListView === 0) {
+						st.step = ShellStep.PaintTray;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+						st.hwndListView,
+						WM_PAINT,
+						0,
+						0,
+						SMTO_ABORTIFHUNG,
+						SMTO_TIMEOUT_MS,
+						rectVa,
+					]);
+				case ShellStep.PaintTray:
+					if (shell.sendMsgTimeoutVa === 0 || st.hwndTray === 0) {
+						st.step = ShellStep.GetTrayFirstChild;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+						st.hwndTray,
+						WM_PAINT,
+						0,
+						0,
+						SMTO_ABORTIFHUNG,
+						SMTO_TIMEOUT_MS,
+						rectVa,
+					]);
+				case ShellStep.GetTrayFirstChild:
+					if (shell.getWindowVa === 0 || shell.sendMsgTimeoutVa === 0 || st.hwndTray === 0) {
+						st.step = ShellStep.PaintFg;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [st.hwndTray, GW_CHILD]);
+				case ShellStep.PaintTrayChild:
+					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+						st.hwndTrayChild,
+						WM_PAINT,
+						0,
+						0,
+						SMTO_ABORTIFHUNG,
+						SMTO_TIMEOUT_MS,
+						rectVa,
+					]);
+				case ShellStep.GetTrayFirstGrandchild:
+					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [st.hwndTrayChild, GW_CHILD]);
+				case ShellStep.PaintTrayGrandchild:
+					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+						st.hwndTrayGrandchild,
+						WM_PAINT,
+						0,
+						0,
+						SMTO_ABORTIFHUNG,
+						SMTO_TIMEOUT_MS,
+						rectVa,
+					]);
+				case ShellStep.GetTrayNextGrandchild:
+					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [
+						st.hwndTrayGrandchild,
+						GW_HWNDNEXT,
+					]);
+				case ShellStep.GetTrayNextChild:
+					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [
+						st.hwndTrayChild,
+						GW_HWNDNEXT,
+					]);
+				case ShellStep.PaintFg:
+					if (shell.sendMsgTimeoutVa === 0 || st.hwndFg === 0) {
+						st.step = ShellStep.Done;
+						return false;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
+						st.hwndFg,
+						WM_PAINT,
+						0,
+						0,
+						SMTO_ABORTIFHUNG,
+						SMTO_TIMEOUT_MS,
+						rectVa,
+					]);
+				case ShellStep.Done:
+					return false;
+			}
+		}
+	}
+
+	onRetTrap(cpu: Cpu16, machine: VibeDosMachine): void {
+		const saved = this.inFlight;
+		this.inFlight = null;
+		this.inFlightInstrs = 0;
+		if (!saved) {
+			this.disarmRet(machine);
+			return;
+		}
+
+		const retVal = cpu.eax >>> 0;
+		const retBool = retVal !== 0;
+
+		if (saved.shellState === null) {
+			const rc = cpu.eax | 0;
+			if (rc === DISP_CHANGE_SUCCESSFUL) {
+				if (this.pending && this.pending.width === saved.width && this.pending.height === saved.height) {
+					this.pending = null;
+				} else if (this.pending) {
+					this.sincePoll = POLL_INTERVAL_ARMED;
+				}
+
+				if (this.pending === null && cpu.cpl === 3 && !cpu.isLongMode64() && this.target) {
+					const pg = cpuPaging(cpu);
+					refreshUser32ShellExports(machine.memory.ram, pg, this.target.baseVa, this.target.shell);
+					if (
+						this.target.getProcAddrVa === 0 &&
+						(this.target.shell.setWindowPosVa === 0 ||
+							this.target.shell.redrawWindowVa === 0 ||
+							this.target.shell.sendMsgTimeoutVa === 0)
+					) {
+						this.target.getProcAddrVa = discoverGetProcAddress(cpu, machine.memory.ram, pg);
+					}
+					if (hasAnyShellApi(this.target.shell) || this.target.getProcAddrVa !== 0) {
+						const mode = machine.svga.isEnabled() ? machine.svga.getMode() : null;
+						saved.shellState = {
+							actualW: mode && mode.width > 0 ? mode.width : saved.width,
+							actualH: mode && mode.height > 0 ? mode.height : saved.height,
+							actualBpp: mode && mode.bpp > 0 ? mode.bpp : saved.bpp,
+							hwndProgman: 0,
+							hwndDefView: 0,
+							hwndListView: 0,
+							hwndTray: 0,
+							hwndTrayChild: 0,
+							hwndTrayGrandchild: 0,
+							trayChildrenPainted: 0,
+							trayGrandchildrenPainted: 0,
+							hwndWorker: 0,
+							hwndFg: 0,
+							tbH: 0,
+							step: ShellStep.ResolveSetWindowPos,
+						};
+						if (
+							this.dispatchShellStep(
+								cpu,
+								machine,
+								saved,
+								this.target.baseVa,
+								this.target.getProcAddrVa,
+								this.target.shell
+							)
+						) {
+							this.inFlight = saved;
+							return;
+						}
+					}
+				}
+
+				this.finishInFlight(cpu, machine, saved);
+				return;
+			}
+
+			this.finishInFlight(cpu, machine, saved);
+
 			if (this.pending && this.pending.width === saved.width && this.pending.height === saved.height) {
-				this.pending = null;
-			} else if (this.pending) {
-				this.sincePoll = POLL_INTERVAL_ARMED;
+				const req = this.pending;
+				req.attempts++;
+				if (!req.isFallback && req.attempts === 1) {
+					req.includeBpp = !req.includeBpp;
+				} else if (rc === DISP_CHANGE_BADMODE || rc === DISP_CHANGE_FAILED || rc === DISP_CHANGE_BADPARAM) {
+					const next = req.fallbacks.shift();
+					if (next) {
+						const mode = machine.svga.isEnabled() ? machine.svga.getMode() : null;
+						if (mode && next[0] === mode.width && next[1] === mode.height) {
+							this.pending = null;
+						} else {
+							req.width = next[0];
+							req.height = next[1];
+							req.isFallback = true;
+							req.includeBpp = req.bpp >= 16;
+						}
+					} else {
+						this.pending = null;
+					}
+				} else if (req.attempts >= MAX_ATTEMPTS) {
+					this.pending = null;
+				}
+				if (this.pending) {
+					this.sincePoll = POLL_INTERVAL_ARMED;
+				}
 			}
 			return;
 		}
 
-		if (this.pending && this.pending.width === saved.width && this.pending.height === saved.height) {
-			const req = this.pending;
-			req.attempts++;
-			if (!req.isFallback && req.attempts === 1) {
-				req.includeBpp = !req.includeBpp;
-			} else if (rc === DISP_CHANGE_BADMODE || rc === DISP_CHANGE_FAILED || rc === DISP_CHANGE_BADPARAM) {
-				const next = req.fallbacks.shift();
-				if (next) {
-					const mode = machine.svga.isEnabled() ? machine.svga.getMode() : null;
-					if (mode && next[0] === mode.width && next[1] === mode.height) {
-						this.pending = null;
-					} else {
-						req.width = next[0];
-						req.height = next[1];
-						req.isFallback = true;
-						req.includeBpp = req.bpp >= 16;
-					}
-				} else {
-					this.pending = null;
+		const st = saved.shellState;
+		const rectVa = (saved.callEsp + 0x20) >>> 0;
+		let resolvedAny = false;
+		switch (st.step) {
+			case ShellStep.ResolveSetWindowPos:
+				if (retVal !== 0 && this.target) {
+					this.target.shell.setWindowPosVa = retVal;
+					resolvedAny = true;
 				}
-			} else if (req.attempts >= MAX_ATTEMPTS) {
-				this.pending = null;
+				st.step = ShellStep.ResolveRedrawWindow;
+				break;
+			case ShellStep.ResolveRedrawWindow:
+				if (retVal !== 0 && this.target) {
+					this.target.shell.redrawWindowVa = retVal;
+					resolvedAny = true;
+				}
+				st.step = ShellStep.ResolveSendMsgTimeout;
+				break;
+			case ShellStep.ResolveSendMsgTimeout:
+				if (retVal !== 0 && this.target) {
+					this.target.shell.sendMsgTimeoutVa = retVal;
+					resolvedAny = true;
+				}
+				st.step = ShellStep.ResolveSendNotifyMsg;
+				break;
+			case ShellStep.ResolveSendNotifyMsg:
+				if (retVal !== 0 && this.target) {
+					this.target.shell.sendNotifyMsgVa = retVal;
+					resolvedAny = true;
+				}
+				st.step = ShellStep.FindProgman;
+				break;
+			case ShellStep.FindProgman:
+				st.hwndProgman = retVal;
+				st.step = retVal !== 0 ? ShellStep.PosProgman : ShellStep.FindTray;
+				break;
+			case ShellStep.PosProgman:
+				st.step = ShellStep.NotifyProgman;
+				break;
+			case ShellStep.NotifyProgman:
+				st.step = ShellStep.GetDefView;
+				break;
+			case ShellStep.GetDefView:
+				st.hwndDefView = retVal;
+				st.step = retVal !== 0 ? ShellStep.PosDefView : ShellStep.FindTray;
+				break;
+			case ShellStep.PosDefView:
+				st.step = ShellStep.GetListView;
+				break;
+			case ShellStep.GetListView:
+				st.hwndListView = retVal;
+				st.step = retVal !== 0 ? ShellStep.PosListView : ShellStep.FindTray;
+				break;
+			case ShellStep.PosListView:
+				st.step = ShellStep.FindTray;
+				break;
+			case ShellStep.FindTray:
+				st.hwndTray = retVal;
+				st.step = retVal !== 0 ? ShellStep.RectTray : ShellStep.FindWorkerW;
+				break;
+			case ShellStep.RectTray: {
+				const rectBuf = new Uint8Array(16);
+				const pg = cpuPaging(cpu);
+				if (retBool && readGuestVirt(machine.memory.ram, pg, rectVa, rectBuf)) {
+					const top = rd32(rectBuf, 4) | 0;
+					const bottom = rd32(rectBuf, 12) | 0;
+					const rawH = bottom - top;
+					st.tbH = rawH > 0 ? Math.max(24, Math.min(64, rawH)) : 30;
+				} else {
+					st.tbH = 30;
+				}
+				st.step = ShellStep.NotifyTray;
+				break;
 			}
-			if (this.pending) {
-				this.sincePoll = POLL_INTERVAL_ARMED;
-			}
+			case ShellStep.NotifyTray:
+				st.step = ShellStep.PosTray;
+				break;
+			case ShellStep.PosTray:
+				st.step = ShellStep.FindWorkerW;
+				break;
+			case ShellStep.FindWorkerW:
+				st.hwndWorker = retVal;
+				st.step = retVal !== 0 ? ShellStep.CheckWorkerVisible : ShellStep.GetForeground;
+				break;
+			case ShellStep.CheckWorkerVisible:
+				st.step = retBool ? ShellStep.PosWorkerW : ShellStep.GetForeground;
+				break;
+			case ShellStep.PosWorkerW:
+				st.step = ShellStep.GetForeground;
+				break;
+			case ShellStep.GetForeground:
+				if (
+					retVal !== 0 &&
+					retVal !== st.hwndProgman &&
+					retVal !== st.hwndDefView &&
+					retVal !== st.hwndListView &&
+					retVal !== st.hwndTray &&
+					retVal !== st.hwndWorker
+				) {
+					st.hwndFg = retVal;
+					st.step = ShellStep.CheckFgZoomed;
+				} else {
+					st.step = ShellStep.RedrawAllDesktop;
+				}
+				break;
+			case ShellStep.CheckFgZoomed:
+				if (retBool) {
+					st.step = ShellStep.PosFg;
+				} else {
+					st.hwndFg = 0;
+					st.step = ShellStep.RedrawAllDesktop;
+				}
+				break;
+			case ShellStep.PosFg:
+				st.step = ShellStep.RedrawAllDesktop;
+				break;
+			case ShellStep.RedrawAllDesktop:
+				st.step = ShellStep.PaintProgman;
+				break;
+			case ShellStep.PaintProgman:
+				st.step = ShellStep.PaintDefView;
+				break;
+			case ShellStep.PaintDefView:
+				st.step = ShellStep.PaintListView;
+				break;
+			case ShellStep.PaintListView:
+				st.step = ShellStep.PaintTray;
+				break;
+			case ShellStep.PaintTray:
+				st.step = ShellStep.GetTrayFirstChild;
+				break;
+			case ShellStep.GetTrayFirstChild:
+				st.hwndTrayChild = retVal;
+				st.trayChildrenPainted = 0;
+				st.step = retVal !== 0 ? ShellStep.PaintTrayChild : ShellStep.PaintFg;
+				break;
+			case ShellStep.PaintTrayChild:
+				st.trayChildrenPainted++;
+				st.step = ShellStep.GetTrayFirstGrandchild;
+				break;
+			case ShellStep.GetTrayFirstGrandchild:
+				st.hwndTrayGrandchild = retVal;
+				st.trayGrandchildrenPainted = 0;
+				st.step =
+					retVal !== 0
+						? ShellStep.PaintTrayGrandchild
+						: st.trayChildrenPainted < 8
+							? ShellStep.GetTrayNextChild
+							: ShellStep.PaintFg;
+				break;
+			case ShellStep.PaintTrayGrandchild:
+				st.trayGrandchildrenPainted++;
+				st.step =
+					st.trayGrandchildrenPainted < 6
+						? ShellStep.GetTrayNextGrandchild
+						: st.trayChildrenPainted < 8
+							? ShellStep.GetTrayNextChild
+							: ShellStep.PaintFg;
+				break;
+			case ShellStep.GetTrayNextGrandchild:
+				st.hwndTrayGrandchild = retVal;
+				st.step =
+					retVal !== 0
+						? ShellStep.PaintTrayGrandchild
+						: st.trayChildrenPainted < 8
+							? ShellStep.GetTrayNextChild
+							: ShellStep.PaintFg;
+				break;
+			case ShellStep.GetTrayNextChild:
+				st.hwndTrayChild = retVal;
+				st.step = retVal !== 0 ? ShellStep.PaintTrayChild : ShellStep.PaintFg;
+				break;
+			case ShellStep.PaintFg:
+			case ShellStep.Done:
+				st.step = ShellStep.Done;
+				break;
 		}
+
+		if (resolvedAny && this.target) {
+			refreshUser32ShellExports(machine.memory.ram, cpuPaging(cpu), this.target.baseVa, this.target.shell);
+		}
+
+		if (
+			this.target &&
+			cpu.cpl === 3 &&
+			!cpu.isLongMode64() &&
+			this.dispatchShellStep(cpu, machine, saved, this.target.baseVa, this.target.getProcAddrVa, this.target.shell)
+		) {
+			this.inFlight = saved;
+			return;
+		}
+
+		this.finishInFlight(cpu, machine, saved);
 	}
 
 	private armHooksIfMapped(machine: VibeDosMachine): void {

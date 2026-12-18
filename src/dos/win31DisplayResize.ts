@@ -30,6 +30,7 @@ const WIN31_MAX_HEIGHT = 1600;
 const WIN31_MIN_WIDTH = 640;
 const WIN31_MIN_HEIGHT = 480;
 
+const WS_MINIMIZE = 0x20000000;
 const WS_VISIBLE = 0x10000000;
 const WS_MAXIMIZE = 0x01000000;
 
@@ -387,16 +388,41 @@ export class Win31DisplayResizer {
 		vbeWrite(VBE_DISPI_INDEX_Y_OFFSET, 0);
 		vbeWrite(VBE_DISPI_INDEX_ENABLE, 0x41);
 
-		// 8. Collect visible maximized top-level HWNDs under Desktop and invoke USER!MoveWindow +
-		// ArrangeIconicWindows + InvalidateRect + UpdateWindow in the guest's message loop.
-		const maxWindows: number[] = [];
+		// 8. Collect ALL visible top-level HWNDs under Desktop (maximized, full-screen, or oversized)
+		// and invoke USER!MoveWindow + ArrangeIconicWindows + InvalidateRect + UpdateWindow in the
+		// guest's message loop.
+		const moveSpecs: Array<{ h: number; x: number; y: number; w: number; ht: number; arrangeChildren: boolean }> = [];
+		const visibleWindows: number[] = [];
 		let hwnd = rd16(ram, dUserDs.base + hwndDesktop + 0x02);
 		let guard = 0;
 		while (hwnd && hwnd + 0x2c <= dUserDs.limit && guard++ < 64) {
 			const a = dUserDs.base + hwnd;
 			const style = (rd16(ram, a + 0x28) | (rd16(ram, a + 0x2a) << 16)) >>> 0;
-			if ((style & (WS_VISIBLE | WS_MAXIMIZE)) === (WS_VISIBLE | WS_MAXIMIZE)) {
-				maxWindows.push(hwnd);
+			if ((style & WS_VISIBLE) !== 0) {
+				visibleWindows.push(hwnd);
+				if ((style & WS_MAXIMIZE) !== 0) {
+					moveSpecs.push({ h: hwnd, x: -4, y: -4, w: newW + 8, ht: newH + 8, arrangeChildren: true });
+				} else if ((style & WS_MINIMIZE) === 0) {
+					const left = (rd16(ram, a + 0x08) << 16) >> 16;
+					const top = (rd16(ram, a + 0x0a) << 16) >> 16;
+					const right = (rd16(ram, a + 0x0c) << 16) >> 16;
+					const bottom = (rd16(ram, a + 0x0e) << 16) >> 16;
+					const winW = right - left;
+					const winH = bottom - top;
+					if (left <= 0 && top <= 0 && right >= oldW && bottom >= oldH) {
+						if (left < 0 || top < 0) {
+							moveSpecs.push({ h: hwnd, x: -4, y: -4, w: newW + 8, ht: newH + 8, arrangeChildren: true });
+						} else {
+							moveSpecs.push({ h: hwnd, x: 0, y: 0, w: newW, ht: newH, arrangeChildren: true });
+						}
+					} else if (right > newW || bottom > newH || left < 0 || top < 0) {
+						const cw = Math.min(newW, Math.max(64, winW));
+						const ch = Math.min(newH, Math.max(48, winH));
+						const cx = Math.max(0, Math.min(newW - cw, left));
+						const cy = Math.max(0, Math.min(newH - ch, top));
+						moveSpecs.push({ h: hwnd, x: cx, y: cy, w: cw, ht: ch, arrangeChildren: false });
+					}
+				}
 			}
 			hwnd = rd16(ram, a + 0x00);
 		}
@@ -480,18 +506,20 @@ export class Win31DisplayResizer {
 					};
 
 					let ok = true;
-					for (let i = 0; i < maxWindows.length && ok; i++) {
-						const h = maxWindows[i];
-						ok = callWin16(fnMove, [h, (-4) & 0xffff, (-4) & 0xffff, newW + 8, newH + 8, 1]);
-						if (ok && fnArrange) {
-							const child = rd16(ram, dUserDs.base + h + 0x02);
+					for (let i = 0; i < moveSpecs.length && ok; i++) {
+						const s = moveSpecs[i];
+						ok = callWin16(fnMove, [s.h, s.x & 0xffff, s.y & 0xffff, s.w & 0xffff, s.ht & 0xffff, 1]);
+						if (ok && s.arrangeChildren && fnArrange) {
+							const child = rd16(ram, dUserDs.base + s.h + 0x02);
 							if (child) ok = callWin16(fnArrange, [child]);
 						}
 					}
+					if (ok && fnArrange) ok = callWin16(fnArrange, [hwndDesktop]);
 					if (ok) ok = callWin16(fnInval, [0, 0, 0, 1]);
 					if (ok && fnUpdate) {
-						for (let i = 0; i < maxWindows.length && ok; i++) {
-							ok = callWin16(fnUpdate, [maxWindows[i]]);
+						ok = callWin16(fnUpdate, [hwndDesktop]);
+						for (let i = 0; i < visibleWindows.length && ok; i++) {
+							ok = callWin16(fnUpdate, [visibleWindows[i]]);
 						}
 					}
 

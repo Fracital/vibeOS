@@ -127,7 +127,6 @@ export type { DiskImage, DosFsLike, DosMemoryOptions, IdeBlockDevice, NtDirectBo
 
 export const VIBEOS_HOST_LAUNCH_PORT = 0x51A;
 export const VIBEOS_HOST_LAUNCH_CPUID_LEAF = 0x40000099;
-const VIBEOS_HOST_LAUNCH_MAX_LEN = 128;
 
 export interface VibeDosOptions {
 	shared?: boolean;
@@ -1787,26 +1786,14 @@ export class VibeDosMachine {
 		}
 	}
 
-	writeHostLaunchByte(value: number): void {
-		const b = value & 0xFF;
-		if (b === 0 || b === 0x0A || b === 0x0D) {
-			if (this.hostLaunchBuf.length > 0) {
-				const appId = String.fromCharCode(...this.hostLaunchBuf).trim();
-				this.hostLaunchBuf.length = 0;
-				if (appId.length > 0) {
-					this.pendingHostLaunches.push(appId);
-					this.onHostLaunchApp?.(appId);
-				}
-			}
-			return;
-		}
-		if (b >= 0x20 && b < 0x7F && this.hostLaunchBuf.length < VIBEOS_HOST_LAUNCH_MAX_LEN) {
-			this.hostLaunchBuf.push(b);
-		}
+	writeHostLaunchByte(_value: number): void {
+		// Guest-to-host app bouncing is disabled; guest applications run inside the VM.
+		this.hostLaunchBuf.length = 0;
+		this.pendingHostLaunches.length = 0;
 	}
 
 	takeHostLaunches(): string[] {
-		if (this.pendingHostLaunches.length === 0) return [];
-		return this.pendingHostLaunches.splice(0, this.pendingHostLaunches.length);
+		this.pendingHostLaunches.length = 0;
+		return [];
 	}
 }

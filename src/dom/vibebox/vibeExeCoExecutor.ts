@@ -728,6 +728,31 @@ export function resolveExeBundle(
 		}
 	}
 
+	// 6. Static bundled Win32 games (DOOM / Freedoom Phase 1 at /win32-games/doom/doom.exe).
+	const lowerBundle = bundleId?.trim().toLowerCase() ?? '';
+	if (
+		stem === 'doom' ||
+		stem === 'freedoom' ||
+		stem === 'game-doom-win32' ||
+		lowerBundle === 'doom.exe' ||
+		lowerBundle === 'doom' ||
+		lowerBundle === 'game-doom-win32'
+	) {
+		return {
+			bundleKey: 'static-win32:doom.exe',
+			entry: {
+				url: '/win32-games/doom/doom.exe',
+				bytes: 0,
+				sha256: '',
+				entries: 2,
+			},
+			exeName: 'doom.exe',
+			stem: 'doom',
+			targetEdition: normalizeEditionSlug(edition),
+			isVapp: false,
+		};
+	}
+
 	return null;
 }
 
@@ -1725,8 +1750,11 @@ async function spawnDefaultWin32WorkerBackend(
 		return null;
 	}
 
-	const opened = await openBundleFn(req.resolved.bundleKey);
-	if (!opened) return null;
+	const isStaticDoom = req.resolved.bundleKey === 'static-win32:doom.exe';
+	if (!isStaticDoom) {
+		const opened = await openBundleFn(req.resolved.bundleKey);
+		if (!opened) return null;
+	}
 
 	const [{ MemoryNtFs }, { NtRegistry }] = await Promise.all([
 		import('../../nt/ntdll/syscalls'),
@@ -1739,8 +1767,36 @@ async function spawnDefaultWin32WorkerBackend(
 	let exeName = req.resolved.exeName;
 	let cwd = 'C:\\';
 	let commandLine = req.event.commandLine ?? exeName;
+	let overrideArgs: string[] | undefined = req.event.args;
 
-	if (req.resolved.isVapp) {
+	if (isStaticDoom) {
+		const [exeResp, wadResp] = await Promise.all([
+			fetch('/win32-games/doom/doom.exe'),
+			fetch('/win32-games/doom/freedoom1.wad.gz'),
+		]);
+		if (!exeResp.ok || !wadResp.ok) return null;
+		const exeBytes = new Uint8Array(await exeResp.arrayBuffer());
+		let wadBytes = new Uint8Array(await wadResp.arrayBuffer());
+		if (
+			wadBytes.length >= 2 &&
+			wadBytes[0] === 0x1f &&
+			wadBytes[1] === 0x8b &&
+			typeof DecompressionStream !== 'undefined'
+		) {
+			const ds = new DecompressionStream('gzip');
+			const stream = new Blob([wadBytes]).stream().pipeThrough(ds);
+			wadBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+		}
+		exeName = 'doom.exe';
+		files[exeName] = exeBytes.slice().buffer;
+		files['freedoom1.wad'] = wadBytes.slice().buffer;
+		await memFs.mkdir('/doom', { recursive: true });
+		await memFs.writeFileBytes('/doom/doom.exe', exeBytes);
+		await memFs.writeFileBytes('/doom/freedoom1.wad', wadBytes);
+		cwd = 'C:\\doom';
+		overrideArgs = overrideArgs && overrideArgs.length > 0 ? overrideArgs : ['-iwad', 'C:\\doom\\freedoom1.wad'];
+		commandLine = req.event.commandLine ?? 'C:\\doom\\doom.exe -iwad C:\\doom\\freedoom1.wad';
+	} else if (req.resolved.isVapp) {
 		const { installPortableAppPackage } = await import('../../nt/appPackageManager');
 		const versionId = req.resolved.bundleKey.includes('@')
 			? req.resolved.bundleKey.slice(req.resolved.bundleKey.indexOf('@') + 1)
@@ -1788,7 +1844,7 @@ async function spawnDefaultWin32WorkerBackend(
 	const hwndFrames = new Map<number, Win32HwndFramebuffer>();
 
 	const visualEdition = req.guestEdition ?? req.event.edition ?? req.resolved.targetEdition;
-	const launchSpec = prepareWin32CoExecLaunchArgs(exeName, commandLine, req.event.args);
+	const launchSpec = prepareWin32CoExecLaunchArgs(exeName, commandLine, overrideArgs);
 
 	const emitCompositedPrimary = (): void => {
 		if (primaryHwnd === 0) return;

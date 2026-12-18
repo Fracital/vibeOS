@@ -1316,6 +1316,8 @@ export class X64Engine {
 	// Direct host HLE callback invoked on 0xFE 0x38 0xC0 (CB_GUEST_HLE).
 	// Returns 0 when handled (updating rip/regs/rflags), or non-zero on fault/unhandled.
 	hleCallback: ((nextRip: bigint) => number) | null = null;
+	// General host callback trap invoked on 0xFE 0x38 0xC1/0xC2 (display resize hooks).
+	onHostCallback: ((cbId: number) => boolean) | null = null;
 
 	readonly cr0U64 = new BigUint64Array(1);
 	readonly cr0U32 = new Uint32Array(this.cr0U64.buffer);
@@ -2885,8 +2887,9 @@ export class X64Engine {
 							if (modrm === 0xF8 || modrm === 0xF9) abort = false;
 						}
 					} else if (opcode === 0xFE && this.fetchPtr >= 0 && this.fetchPtr + 1 < this.fetchEndPtr) {
+						const cb = ram[this.fetchPtr + 1];
 						abort = !this.curPfx.hasRex && !this.curPfx.p66 && !this.curPfx.p67 && !this.curPfx.lock && this.curPfx.rep === 0 &&
-							ram[this.fetchPtr] === 0x38 && ram[this.fetchPtr + 1] === 0xC0;
+							ram[this.fetchPtr] === 0x38 && (cb === 0xC0 || cb === 0xC1 || cb === 0xC2);
 					} else if (opcode === 0xFF && this.fetchPtr >= 0 && this.fetchPtr < this.fetchEndPtr) {
 						const reg = (ram[this.fetchPtr] >> 3) & 7;
 						abort = reg === 3 || reg === 5;
@@ -3966,6 +3969,17 @@ export class X64Engine {
 						if (this.hleCallback !== null) {
 							const rc = this.hleCallback(nextRip);
 							if (rc === 0) return;
+						}
+						this.rip = (savedRip - 1n) & MASK64;
+						throw new X64Fault(VEC_UD);
+					}
+					if (b1 === 0x38n && (b2 === 0xC1n || b2 === 0xC2n)) {
+						const nextRip = (savedRip + 2n) & MASK64;
+						this.rip = nextRip;
+						if (this.onHostCallback !== null && this.onHostCallback(Number(b2))) {
+							this.fetchPtr = -1;
+							this.fetchEndPtr = -1;
+							return;
 						}
 						this.rip = (savedRip - 1n) & MASK64;
 						throw new X64Fault(VEC_UD);
