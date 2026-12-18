@@ -20,10 +20,12 @@ registerHooks({
 });
 
 const { buildDosComLauncher, buildWin32ExeLauncher } = await import('../src/dos/hostLaunchStub.ts');
+import { buildWin16AppForId } from './build-win16-apps.mjs';
 
 const TARGETS = {
-	win30:   { dataStart: 190, spc: 4,  mode: 'com' },
-	win31:   { dataStart: 226, spc: 4,  mode: 'com' },
+	win203:  { dataStart: 102, spc: 8,  mode: 'win16' },
+	win30:   { dataStart: 190, spc: 4,  mode: 'win16' },
+	win31:   { dataStart: 226, spc: 4,  mode: 'win16', fat1: 64, fat2: 129, allocStart: 12032 },
 	win95:   { dataStart: 546, spc: 16, mode: 'exe', fat1: 64, fat2: 289, allocStart: 57350 },
 	win98:   { dataStart: 396, spc: 16, mode: 'exe', fat1: 64, fat2: 214, allocStart: 38150 },
 	winnt35: { dataStart: 400, spc: 8,  mode: 'exe' },
@@ -254,11 +256,11 @@ function rebakeSnapshot(snap, cfg) {
 	for (const [lba, sec] of dirty) {
 		if (lba < cfg.dataStart || (lba - cfg.dataStart) % cfg.spc !== 0) continue;
 		const cl = (lba - cfg.dataStart) / cfg.spc + 2;
-		if (cfg.mode === 'exe' && sec.subarray(0, DOS_COM_LAUNCHER_SIG.length).equals(DOS_COM_LAUNCHER_SIG)) {
+		if ((cfg.mode === 'exe' || cfg.mode === 'win16') && sec.subarray(0, DOS_COM_LAUNCHER_SIG.length).equals(DOS_COM_LAUNCHER_SIG)) {
 			const nul = sec.indexOf(0, DOS_COM_LAUNCHER_SIG.length);
 			if (nul > DOS_COM_LAUNCHER_SIG.length && nul < 160) {
 				const appId = sec.subarray(DOS_COM_LAUNCHER_SIG.length, nul).toString('ascii');
-				const binBytes = buildWin32ExeLauncher(appId);
+				const binBytes = cfg.mode === 'win16' ? buildWin16AppForId(appId, snap) : buildWin32ExeLauncher(appId);
 				stubClusters.set(cl, { lba, appId, binBytes, str: '', fromExisting: true });
 				continue;
 			}
@@ -282,7 +284,12 @@ function rebakeSnapshot(snap, cfg) {
 		const isBat = str.startsWith('@echo') && str.includes('Darcy Reed');
 		if (!isTxt && !isBat) continue;
 		const appId = resolveAppId(str, '');
-		const binBytes = cfg.mode === 'com' ? buildDosComLauncher(appId) : buildWin32ExeLauncher(appId);
+		const binBytes =
+			cfg.mode === 'com'
+				? buildDosComLauncher(appId)
+				: cfg.mode === 'win16'
+					? buildWin16AppForId(appId, snap)
+					: buildWin32ExeLauncher(appId);
 		stubClusters.set(cl, { lba, appId, binBytes, str, fromExisting: false });
 	}
 
@@ -332,13 +339,13 @@ function rebakeSnapshot(snap, cfg) {
 		const attr = buf[o + 11];
 		if (attr === 0x0f || (attr & 0x18)) return;
 		const ext = buf.subarray(o + 8, o + 11).toString('ascii');
-		if (ext !== 'TXT' && ext !== 'BAT' && ext !== 'CMD' && !(cfg.mode === 'exe' && (ext === 'COM' || ext === 'EXE'))) return;
+		if (ext !== 'TXT' && ext !== 'BAT' && ext !== 'CMD' && !((cfg.mode === 'exe' || cfg.mode === 'win16') && (ext === 'COM' || ext === 'EXE'))) return;
 		const cl = buf.readUInt16LE(o + 26);
 		const info = stubClusters.get(cl);
 		if (!info) return;
 		const size = buf.readUInt32LE(o + 28);
-		// Sanity check: mock stubs and launchers are <= 1024 bytes
-		if (size === 0 || size > 1024) return;
+		// Sanity check: mock stubs, DOS .COM launchers, and Win16/Win32 launchers are <= 4096 bytes
+		if (size === 0 || size > 4096) return;
 		const short8 = buf.subarray(o, o + 8).toString('ascii');
 		if (isDisk) {
 			stubShortNames.set(short8, { cl, info });
@@ -349,7 +356,12 @@ function rebakeSnapshot(snap, cfg) {
 			const refinedId = resolveAppId(info.str, fname);
 			if (refinedId !== info.appId) {
 				info.appId = refinedId;
-				info.binBytes = cfg.mode === 'com' ? buildDosComLauncher(refinedId) : buildWin32ExeLauncher(refinedId);
+				info.binBytes =
+					cfg.mode === 'com'
+						? buildDosComLauncher(refinedId)
+						: cfg.mode === 'win16'
+							? buildWin16AppForId(refinedId, snap)
+							: buildWin32ExeLauncher(refinedId);
 			}
 		}
 		buf.write(targetExt, o + 8, 3, 'ascii');
@@ -498,7 +510,7 @@ function rebakeSnapshot(snap, cfg) {
 	header.writeUInt32LE(metaBuf.length, 8);
 	const outVds = Buffer.concat([header, metaBuf, payload]);
 	const compressed = zlib.brotliCompressSync(outVds, {
-		params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 6 },
+		params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 },
 	});
 	writeFileSync(snapPath, compressed);
 	console.log(

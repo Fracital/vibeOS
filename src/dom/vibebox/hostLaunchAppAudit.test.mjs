@@ -57,7 +57,7 @@ function resolvesInAppsTs(appId) {
 
 test('100% of appIds emitted by rebuild-win101-extras.mjs and rebake-real-app-launchers.mjs resolve in src/dom/apps.ts', () => {
 	const rebakeIds = [...new Set([...rebakeSource.matchAll(/\[\/[^,]+,\s*'([^']+)'\]/g)].map((m) => m[1]))];
-	const win101Ids = [...new Set([...win101Source.matchAll(/comLauncher\([^,]+,\s*'([^']+)'\)/g)].map((m) => m[1]))];
+	const win101Ids = [...new Set([...win101Source.matchAll(/win16App\([^,]+,\s*'([^']+)'\)/g)].map((m) => m[1]))];
 	const allGuestIds = [...new Set([...rebakeIds, ...win101Ids])].sort();
 
 	assert.ok(allGuestIds.length >= 75, `expected at least 75 unique guest launcher appIds, got ${allGuestIds.length}`);
@@ -76,9 +76,9 @@ test('no impersonating guest launcher mappings for GIMP, BOWEP, or K-Meleon', ()
 	assert.match(rebakeSource, /\[\/gimp\/i,\s*'vapp-gimp'\]/);
 	assert.match(rebakeSource, /\[\/bowep\|entertainment pack\/i,\s*'vapp-bowep'\]/);
 	assert.match(rebakeSource, /\[\/k-\?meleon\|kmeleon\/i,\s*'vapp-kmforwin2k'\]/);
-	assert.match(win101Source, /comLauncher\('MEDIA\/GIMP\.COM',\s*'vapp-gimp'\)/);
-	assert.match(win101Source, /comLauncher\('GAMES\/BOWEP\.COM',\s*'vapp-bowep'\)/);
-	assert.match(win101Source, /comLauncher\('INTERNET\/KMELEON\.COM',\s*'vapp-kmforwin2k'\)/);
+	assert.match(win101Source, /win16App\('MEDIA\/GIMP\.EXE',\s*'vapp-gimp'\)/);
+	assert.match(win101Source, /win16App\('GAMES\/BOWEP\.EXE',\s*'vapp-bowep'\)/);
+	assert.match(win101Source, /win16App\('INTERNET\/KMELEON\.EXE',\s*'vapp-kmforwin2k'\)/);
 });
 
 test('vapp-blender and vapp-movie-maker resolve to their exact pre-baked .vab bundles', () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S node --experimental-transform-types
 // Rebuilds public/vibedos-disks/win101-extras.manifest.json and
-// public/vibedos-disks/win101-extras.img with real executable launchers
-// (.COM via port 0x51A + native Win1.01 .EXE binaries) and zero mock .TXT stubs.
+// public/vibedos-disks/win101-extras.img with real Win16 NE GUI executables
+// and native Win 1.01 .EXE binaries (zero .COM stubs, zero mock .TXT stubs).
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -17,7 +17,7 @@ registerHooks({
 });
 
 const { synthesizeVirtualFatDiskFromManifest } = await import('../src/dos/virtualFatDisk.ts');
-const { buildDosComLauncher } = await import('../src/dos/hostLaunchStub.ts');
+import { buildWin16AppForId } from './build-win16-apps.mjs';
 
 // Extract a native Win1.01 .EXE from scripts/v86/images/windows101.img (FAT12 floppy)
 function extractFromFloppy(img, targetName) {
@@ -69,9 +69,9 @@ const origManifest = JSON.parse(
 );
 const win101Floppy = readFileSync(resolve('scripts/v86/images/windows101.img'));
 
-const comLauncher = (path, appId) => ({
+const win16App = (path, appId) => ({
 	path,
-	base64: Buffer.from(buildDosComLauncher(appId)).toString('base64'),
+	base64: Buffer.from(buildWin16AppForId(appId, 'win101')).toString('base64'),
 });
 
 const nativeExe = (path, floppyName) => ({
@@ -80,105 +80,105 @@ const nativeExe = (path, floppyName) => ({
 });
 
 const files = [
-	// Top-level real software (.EXE and .COM) on C:\ (zero .TXT / non-software files)
+	// Top-level real Win16 NE software on C:\ (zero .COM or .TXT stubs)
 	nativeExe('CALC.EXE', 'CALC.EXE'),
 	nativeExe('CLOCK.EXE', 'CLOCK.EXE'),
 	nativeExe('NOTEPAD.EXE', 'NOTEPAD.EXE'),
 	nativeExe('REVERSI.EXE', 'REVERSI.EXE'),
-	comLauncher('CLAUDE.COM', 'claude'),
-	comLauncher('DOOM.COM', 'game-doom-win32'),
-	comLauncher('IEXPLORE.COM', 'browser'),
-	comLauncher('MSEDGE.COM', 'msedge'),
-	comLauncher('SOL.COM', 'win2k-sol'),
-	comLauncher('VESKTOP.COM', 'vesktop'),
-	comLauncher('VSCODE.COM', 'vscode'),
-	comLauncher('WINMINE.COM', 'win2k-winmine'),
+	win16App('CLAUDE.EXE', 'claude'),
+	win16App('DOOM.EXE', 'game-doom-win32'),
+	win16App('IEXPLORE.EXE', 'browser'),
+	win16App('MSEDGE.EXE', 'msedge'),
+	win16App('SOL.EXE', 'win2k-sol'),
+	win16App('VESKTOP.EXE', 'vesktop'),
+	win16App('VSCODE.EXE', 'vscode'),
+	win16App('WINMINE.EXE', 'win2k-winmine'),
 
 	// GAMES/
-	comLauncher('GAMES/WINMINE.COM', 'win2k-winmine'),
-	comLauncher('GAMES/SOL.COM', 'win2k-sol'),
-	comLauncher('GAMES/FREECELL.COM', 'win2k-freecell'),
-	comLauncher('GAMES/MSHEARTS.COM', 'winxp-mshearts'),
-	comLauncher('GAMES/SPIDER.COM', 'winxp-spider'),
-	comLauncher('GAMES/PINBALL.COM', 'winxp-pinball'),
-	comLauncher('GAMES/DOOM.COM', 'game-doom-win32'),
-	comLauncher('GAMES/CAVESTRY.COM', 'vapp-cavestory'),
-	comLauncher('GAMES/FREECIV.COM', 'vapp-freeciv'),
-	comLauncher('GAMES/HOVER.COM', 'vapp-hover'),
-	comLauncher('GAMES/SKIFREE.COM', 'vapp-skifree'),
-	comLauncher('GAMES/NETHACK.COM', 'vapp-nethack'),
-	comLauncher('GAMES/BOWEP.COM', 'vapp-bowep'),
-	comLauncher('GAMES/MSNZONE.COM', 'vapp-msn-gaming-zone'),
+	win16App('GAMES/WINMINE.EXE', 'win2k-winmine'),
+	win16App('GAMES/SOL.EXE', 'win2k-sol'),
+	win16App('GAMES/FREECELL.EXE', 'win2k-freecell'),
+	win16App('GAMES/MSHEARTS.EXE', 'winxp-mshearts'),
+	win16App('GAMES/SPIDER.EXE', 'winxp-spider'),
+	win16App('GAMES/PINBALL.EXE', 'winxp-pinball'),
+	win16App('GAMES/DOOM.EXE', 'game-doom-win32'),
+	win16App('GAMES/CAVESTRY.EXE', 'vapp-cavestory'),
+	win16App('GAMES/FREECIV.EXE', 'vapp-freeciv'),
+	win16App('GAMES/HOVER.EXE', 'vapp-hover'),
+	win16App('GAMES/SKIFREE.EXE', 'vapp-skifree'),
+	win16App('GAMES/NETHACK.EXE', 'vapp-nethack'),
+	win16App('GAMES/BOWEP.EXE', 'vapp-bowep'),
+	win16App('GAMES/MSNZONE.EXE', 'vapp-msn-gaming-zone'),
 	nativeExe('GAMES/REVERSI.EXE', 'REVERSI.EXE'),
 
 	// INTERNET/
-	comLauncher('INTERNET/IEXPLORE.COM', 'browser'),
-	comLauncher('INTERNET/MSEDGE.COM', 'msedge'),
-	comLauncher('INTERNET/KMELEON.COM', 'vapp-kmforwin2k'),
-	comLauncher('INTERNET/LYNX.COM', 'vapp-lynx'),
-	comLauncher('INTERNET/MSIMN.COM', 'vapp-outlook-express'),
-	comLauncher('INTERNET/MSMSGS.COM', 'vapp-messenger'),
-	comLauncher('INTERNET/CCHAT.COM', 'vapp-microsoft-chat'),
-	comLauncher('INTERNET/NETMEET.COM', 'vapp-netmeeting'),
-	comLauncher('INTERNET/FPXPRESS.COM', 'vapp-frontpage-express'),
-	comLauncher('INTERNET/ATOMICWB.COM', 'vapp-atomicweb'),
-	comLauncher('INTERNET/ATOMICFT.COM', 'vapp-atomicftp'),
+	win16App('INTERNET/IEXPLORE.EXE', 'browser'),
+	win16App('INTERNET/MSEDGE.EXE', 'msedge'),
+	win16App('INTERNET/KMELEON.EXE', 'vapp-kmforwin2k'),
+	win16App('INTERNET/LYNX.EXE', 'vapp-lynx'),
+	win16App('INTERNET/MSIMN.EXE', 'vapp-outlook-express'),
+	win16App('INTERNET/MSMSGS.EXE', 'vapp-messenger'),
+	win16App('INTERNET/CCHAT.EXE', 'vapp-microsoft-chat'),
+	win16App('INTERNET/NETMEET.EXE', 'vapp-netmeeting'),
+	win16App('INTERNET/FPXPRESS.EXE', 'vapp-frontpage-express'),
+	win16App('INTERNET/ATOMICWB.EXE', 'vapp-atomicweb'),
+	win16App('INTERNET/ATOMICFT.EXE', 'vapp-atomicftp'),
 
 	// AIDEV/
-	comLauncher('AIDEV/CLAUDE.COM', 'claude'),
-	comLauncher('AIDEV/ANTIGRAV.COM', 'antigravity'),
-	comLauncher('AIDEV/VSCODE.COM', 'vscode'),
-	comLauncher('AIDEV/CURSOR.COM', 'cursor'),
-	comLauncher('AIDEV/OPENCODE.COM', 'opencode'),
-	comLauncher('AIDEV/VESKTOP.COM', 'vesktop'),
-	comLauncher('AIDEV/PRISM.COM', 'game-minecraft-launcher'),
-	comLauncher('AIDEV/DEVCPP.COM', 'vapp-dev-cpp'),
-	comLauncher('AIDEV/FASM.COM', 'vapp-fasm'),
-	comLauncher('AIDEV/IDAFREE.COM', 'vapp-idafree'),
-	comLauncher('AIDEV/NOTEPADP.COM', 'vapp-notepadpp'),
-	comLauncher('AIDEV/JASSPA.COM', 'vapp-jasspa'),
-	comLauncher('AIDEV/VFP.COM', 'vapp-vfp'),
-	comLauncher('AIDEV/PICOXT.COM', 'vapp-picoxt'),
-	comLauncher('AIDEV/PCE.COM', 'vapp-pce'),
-	comLauncher('AIDEV/REGEDIT.COM', 'win2k-regedit'),
-	comLauncher('AIDEV/TASKMGR.COM', 'win2k-taskmgr'),
+	win16App('AIDEV/CLAUDE.EXE', 'claude'),
+	win16App('AIDEV/ANTIGRAV.EXE', 'antigravity'),
+	win16App('AIDEV/VSCODE.EXE', 'vscode'),
+	win16App('AIDEV/CURSOR.EXE', 'cursor'),
+	win16App('AIDEV/OPENCODE.EXE', 'opencode'),
+	win16App('AIDEV/VESKTOP.EXE', 'vesktop'),
+	win16App('AIDEV/PRISM.EXE', 'game-minecraft-launcher'),
+	win16App('AIDEV/DEVCPP.EXE', 'vapp-dev-cpp'),
+	win16App('AIDEV/FASM.EXE', 'vapp-fasm'),
+	win16App('AIDEV/IDAFREE.EXE', 'vapp-idafree'),
+	win16App('AIDEV/NOTEPADP.EXE', 'vapp-notepadpp'),
+	win16App('AIDEV/JASSPA.EXE', 'vapp-jasspa'),
+	win16App('AIDEV/VFP.EXE', 'vapp-vfp'),
+	win16App('AIDEV/PICOXT.EXE', 'vapp-picoxt'),
+	win16App('AIDEV/PCE.EXE', 'vapp-pce'),
+	win16App('AIDEV/REGEDIT.EXE', 'win2k-regedit'),
+	win16App('AIDEV/TASKMGR.EXE', 'win2k-taskmgr'),
 
 	// MEDIA/
-	comLauncher('MEDIA/MSPAINT.COM', 'winxp-mspaint'),
-	comLauncher('MEDIA/MPLAY32.COM', 'winxp-mplay32'),
-	comLauncher('MEDIA/AUDACITY.COM', 'vapp-audacity'),
-	comLauncher('MEDIA/BLENDER.COM', 'vapp-blender'),
-	comLauncher('MEDIA/INKSCAPE.COM', 'vapp-inkscape'),
-	comLauncher('MEDIA/GIMP.COM', 'vapp-gimp'),
-	comLauncher('MEDIA/MILKYTRK.COM', 'vapp-milkytracker'),
-	comLauncher('MEDIA/WINAMP.COM', 'vapp-winamp'),
-	comLauncher('MEDIA/MOVIEMK.COM', 'vapp-movie-maker'),
-	comLauncher('MEDIA/SNDREC32.COM', 'vapp-sndrec32'),
-	comLauncher('MEDIA/SNDVOL32.COM', 'winxp-sndvol32'),
-	comLauncher('MEDIA/XAOS.COM', 'vapp-xaos'),
+	nativeExe('MEDIA/MSPAINT.EXE', 'PAINT.EXE'),
+	win16App('MEDIA/MPLAY32.EXE', 'winxp-mplay32'),
+	win16App('MEDIA/AUDACITY.EXE', 'vapp-audacity'),
+	win16App('MEDIA/BLENDER.EXE', 'vapp-blender'),
+	win16App('MEDIA/INKSCAPE.EXE', 'vapp-inkscape'),
+	win16App('MEDIA/GIMP.EXE', 'vapp-gimp'),
+	win16App('MEDIA/MILKYTRK.EXE', 'vapp-milkytracker'),
+	win16App('MEDIA/WINAMP.EXE', 'vapp-winamp'),
+	win16App('MEDIA/MOVIEMK.EXE', 'vapp-movie-maker'),
+	win16App('MEDIA/SNDREC32.EXE', 'vapp-sndrec32'),
+	win16App('MEDIA/SNDVOL32.EXE', 'winxp-sndvol32'),
+	win16App('MEDIA/XAOS.EXE', 'vapp-xaos'),
 
 	// UTILS/
-	comLauncher('UTILS/WINZIP.COM', 'vapp-winzip'),
-	comLauncher('UTILS/WINRAR.COM', 'vapp-winrar'),
-	comLauncher('UTILS/CINEBNCH.COM', 'vapp-cinebench'),
-	comLauncher('UTILS/3DMARK.COM', 'vapp-madonion'),
-	comLauncher('UTILS/SUPERPI.COM', 'vapp-superpi'),
-	comLauncher('UTILS/FOXIT.COM', 'vapp-foxit'),
-	comLauncher('UTILS/EVERYTHG.COM', 'vapp-everything'),
-	comLauncher('UTILS/CHARMAP.COM', 'winxp-charmap'),
-	comLauncher('UTILS/DXDIAG.COM', 'winxp-dxdiag'),
-	comLauncher('UTILS/WINVER.COM', 'winxp-winver'),
+	win16App('UTILS/WINZIP.EXE', 'vapp-winzip'),
+	win16App('UTILS/WINRAR.EXE', 'vapp-winrar'),
+	win16App('UTILS/CINEBNCH.EXE', 'vapp-cinebench'),
+	win16App('UTILS/3DMARK.EXE', 'vapp-madonion'),
+	win16App('UTILS/SUPERPI.EXE', 'vapp-superpi'),
+	win16App('UTILS/FOXIT.EXE', 'vapp-foxit'),
+	win16App('UTILS/EVERYTHG.EXE', 'vapp-everything'),
+	win16App('UTILS/CHARMAP.EXE', 'winxp-charmap'),
+	win16App('UTILS/DXDIAG.EXE', 'winxp-dxdiag'),
+	win16App('UTILS/WINVER.EXE', 'winxp-winver'),
 
 	// ACCESS/
-	comLauncher('ACCESS/NOTEPAD.COM', 'win2k-notepad'),
-	comLauncher('ACCESS/CALC.COM', 'win2k-calc'),
-	comLauncher('ACCESS/WORDPAD.COM', 'winxp-wordpad'),
+	nativeExe('ACCESS/NOTEPAD.EXE', 'NOTEPAD.EXE'),
+	nativeExe('ACCESS/CALC.EXE', 'CALC.EXE'),
+	nativeExe('ACCESS/WORDPAD.EXE', 'WRITE.EXE'),
 	nativeExe('ACCESS/CLOCK.EXE', 'CLOCK.EXE'),
 	nativeExe('ACCESS/CALENDAR.EXE', 'CALENDAR.EXE'),
 	nativeExe('ACCESS/CARDFILE.EXE', 'CARDFILE.EXE'),
-	comLauncher('ACCESS/CLIPBRD.COM', 'winxp-clipbrd'),
-	comLauncher('ACCESS/CONTROL.COM', 'settings'),
-	comLauncher('ACCESS/TERMINAL.COM', 'vapp-hypertrm'),
+	nativeExe('ACCESS/CLIPBRD.EXE', 'CLIPBRD.EXE'),
+	nativeExe('ACCESS/CONTROL.EXE', 'CONTROL.EXE'),
+	nativeExe('ACCESS/TERMINAL.EXE', 'TERMINAL.EXE'),
 ];
 
 const newManifest = {
@@ -190,4 +190,4 @@ const newManifest = {
 const imgBytes = await synthesizeVirtualFatDiskFromManifest(newManifest);
 writeFileSync(resolve('public/vibedos-disks/win101-extras.manifest.json'), JSON.stringify(newManifest));
 writeFileSync(resolve('public/vibedos-disks/win101-extras.img'), imgBytes);
-console.log(`Rebuilt win101-extras.img (${imgBytes.byteLength} bytes) and manifest (${files.length} files, 0 mock .TXT stubs)`);
+console.log(`Rebuilt win101-extras.img (${imgBytes.byteLength} bytes) and manifest (${files.length} files, 0 .COM/.TXT stubs)`);
