@@ -308,8 +308,8 @@ export function computeGuestCanvasFit(
 		if (
 			crt.width <= vpW &&
 			crt.height <= vpH &&
-			vpW - crt.width < 16 &&
-			vpH - crt.height < 8
+			vpW - crt.width <= 8 &&
+			vpH - crt.height <= 4
 		) {
 			return {
 				cssWidth: crt.width,

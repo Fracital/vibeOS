@@ -499,8 +499,8 @@ export function launchVmRuntime(
 		height: number;
 	}): { left: number; top: number; width: number; height: number } => {
 		if (work.width > 640 && work.height > 480) {
-			const maxW = Math.min(work.width - 48, 1024);
-			const maxH = Math.min(work.height - 48, 700);
+			const maxW = Math.min(work.width - 32, 1280);
+			const maxH = Math.min(work.height - 32, 760);
 			return {
 				left: work.left + Math.round((work.width - maxW) / 2),
 				top: work.top + Math.round((work.height - maxH) / 2),
@@ -518,9 +518,14 @@ export function launchVmRuntime(
 	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
 	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
 	const cascadeOffset = (runtimeWindows.size % 6) * 28;
-	const initGuest = session instanceof VibeNativeWinSession
-		? session.getNativeDisplaySize()
-		: { width: 640, height: 480 };
+	const initGuest =
+		session instanceof VibeNativeWinSession
+			? session.getNativeDisplaySize()
+			: guestSupportsDynamicResize(vm.osFamily, vm.presetKey)
+				? { width: 1280, height: 720 }
+				: /win95|winnt35/i.test(vm.presetKey ?? '')
+					? { width: 1024, height: 768 }
+					: { width: 640, height: 480 };
 	const initBounds = computeClampedWindowBounds({
 		guestWidth: initGuest.width,
 		guestHeight: initGuest.height,
@@ -1057,9 +1062,7 @@ export function launchVmRuntime(
 				if (!osBootSplash || !osBootSplash.isVisible()) return;
 				osBootSplash.hideImmediate();
 				showStatus(session.isPaused() ? 'Paused' : 'Running');
-				lastGuestResizeW = 0;
-				lastGuestResizeH = 0;
-				syncWindowToGuest(true);
+				syncPostRevealGuestDisplay();
 				focusVmDisplay();
 			};
 
@@ -1496,9 +1499,7 @@ export function launchVmRuntime(
 				}
 				splashPhase = 'hidden';
 				biosOverlay.hidden = true;
-				lastGuestResizeW = 0;
-				lastGuestResizeH = 0;
-				syncWindowToGuest(true);
+				syncPostRevealGuestDisplay();
 				focusVmDisplay();
 			};
 
@@ -1508,9 +1509,7 @@ export function launchVmRuntime(
 					hideRestoreOverlay();
 					splashPhase = 'hidden';
 					biosOverlay.hidden = true;
-					lastGuestResizeW = 0;
-					lastGuestResizeH = 0;
-					syncWindowToGuest(true);
+					syncPostRevealGuestDisplay();
 					focusVmDisplay();
 					return;
 				}
@@ -2088,8 +2087,8 @@ export function launchVmRuntime(
 					return;
 				}
 				const sinceLast = performance.now() - lastGuestResizeAt;
-				// Allow retrying the same target after 3s if the guest did not actually reach it.
-				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH && sinceLast < 3000) {
+				// Allow retrying the same target after 1s if the guest did not actually reach it.
+				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH && sinceLast < 1000) {
 					if (guestResizeHintTimer) {
 						window.clearTimeout(guestResizeHintTimer);
 						guestResizeHintTimer = 0;
@@ -2118,21 +2117,57 @@ export function launchVmRuntime(
 					showStatus('Guest is still starting...');
 					return;
 				}
-				const vpW = Math.round(viewport.clientWidth);
-				const vpH = Math.round(viewport.clientHeight);
+				if (scaledMode) scaledMode = false;
+				autoResizeGuest = true;
+				if (!dynamicGuestResize) {
+					if (!windowHandle.isMaximized() && !fullscreenMode) {
+						adjustWindowSize(false);
+					} else {
+						applyDisplayScale(true);
+					}
+					const vpW = Math.round(viewport.clientWidth);
+					const vpH = Math.round(viewport.clientHeight);
+					showStatus(`Adjusted window to fit fixed-resolution guest (${vpW}x${vpH})`);
+					return;
+				}
+				let vpW = Math.round(viewport.clientWidth);
+				let vpH = Math.round(viewport.clientHeight);
+				if (!windowHandle.isMaximized() && !fullscreenMode && vpW > 0 && vpH > 0 && vpW / Math.max(1, vpH) < 1.45) {
+					const winEl = windowHandle.element;
+					const menuH = menubar.element.hidden ? 0 : menubar.element.offsetHeight || 24;
+					const statusH = statusBar.element.hidden ? 0 : statusBar.element.offsetHeight || 24;
+					const keybarH = keybarEl.hidden ? 0 : keybarEl.offsetHeight || 34;
+					const chromeW =
+						winEl.offsetWidth > 0 && viewport.clientWidth > 0
+							? Math.max(0, winEl.offsetWidth - viewport.clientWidth)
+							: 2;
+					const chromeH =
+						winEl.offsetHeight > 0 && viewport.clientHeight > 0
+							? Math.max(0, winEl.offsetHeight - viewport.clientHeight)
+							: 30 + menuH + statusH + keybarH + 2;
+					const work = getDesktopWorkarea();
+					const maxVpW = Math.max(640, work.width - chromeW);
+					const maxVpH = Math.max(480, work.height - chromeH);
+					const targetVpW = Math.min(maxVpW, Math.max(vpW, Math.round((vpH * 16) / 9), 1152));
+					const targetVpH = Math.min(maxVpH, Math.max(vpH, Math.round((targetVpW * 9) / 16)));
+					const outerW = targetVpW + chromeW;
+					const outerH = targetVpH + chromeH;
+					const left = Math.round(work.left + Math.max(0, (work.width - outerW) / 2));
+					const top = Math.round(work.top + Math.max(0, (work.height - outerH) / 2));
+					if (isVibeNativeHost()) {
+						windowHandle.setSize(outerW, outerH);
+					} else {
+						windowHandle.setBounds(left, top, outerW, outerH);
+					}
+					vpW = targetVpW;
+					vpH = targetVpH;
+				}
 				const aligned = computeGuestAutoResizeTarget(vpW, vpH);
 				if (!aligned) {
 					showStatus('Viewport too small to resize guest');
 					return;
 				}
-				if (scaledMode) scaledMode = false;
-				autoResizeGuest = true;
 				userResizedWindow = true;
-				if (!dynamicGuestResize) {
-					applyDisplayScale(true);
-					showStatus(`Scaled guest display to fit ${vpW}x${vpH}`);
-					return;
-				}
 				if (guestResizeHintTimer) {
 					window.clearTimeout(guestResizeHintTimer);
 					guestResizeHintTimer = 0;
@@ -2141,11 +2176,13 @@ export function launchVmRuntime(
 				clearPendingGuestResize();
 				const native = session.getNativeDisplaySize();
 				// Always send a fresh resize request even if lastGuestResizeW/H matched a previous attempt.
-				lastGuestResizeW = aligned.width;
-				lastGuestResizeH = aligned.height;
+				lastGuestResizeW = 0;
+				lastGuestResizeH = 0;
 				lastGuestResizeAt = performance.now();
 				session.requestGuestResize?.(aligned.width, aligned.height);
-				applyDisplayScale(true);
+				lastGuestResizeW = aligned.width;
+				lastGuestResizeH = aligned.height;
+				applyDisplayScale(true, vpW, vpH);
 				if (native.width === aligned.width && native.height === aligned.height) {
 					showStatus(`Guest display is already ${native.width}x${native.height}`);
 					return;
@@ -2491,7 +2528,7 @@ export function launchVmRuntime(
 						} else {
 							syncNativeWinViewportSize(pending.w, pending.h, true);
 						}
-					} else if (pendingHintTarget && vpW > 0 && vpH > 0) {
+					} else if (dynamicGuestResize && autoResizeGuest && !scaledMode && !seamlessMode && vpW > 0 && vpH > 0) {
 						scheduleGuestResizeHint(vpW, vpH, true);
 					}
 					applyDisplayScale(true);
@@ -2525,6 +2562,15 @@ export function launchVmRuntime(
 					if (vpW > 0 && vpH > 0) {
 						scheduleGuestResizeHint(vpW, vpH, true);
 					}
+					window.requestAnimationFrame(() => {
+						if (closed || !autoResizeGuest || scaledMode || seamlessMode) return;
+						const nextW = viewport.clientWidth;
+						const nextH = viewport.clientHeight;
+						if (nextW > 0 && nextH > 0) {
+							applyDisplayScale(true, nextW, nextH);
+							scheduleGuestResizeHint(nextW, nextH, true);
+						}
+					});
 				}
 			});
 
@@ -2654,6 +2700,34 @@ export function launchVmRuntime(
 					adjustWindowSize(isAuto);
 				} else {
 					applyDisplayScale(skipGuestResizeHint);
+				}
+			};
+
+			const syncPostRevealGuestDisplay = (): void => {
+				lastGuestResizeW = 0;
+				lastGuestResizeH = 0;
+				lastObservedWinW = 0;
+				lastObservedWinH = 0;
+				lastObservedVpW = 0;
+				lastObservedVpH = 0;
+				if (dynamicGuestResize && autoResizeGuest && !scaledMode && !seamlessMode) {
+					const runHint = (): void => {
+						if (closed || !autoResizeGuest || scaledMode || seamlessMode) return;
+						const vpW = viewport.clientWidth;
+						const vpH = viewport.clientHeight;
+						if (vpW > 0 && vpH > 0) {
+							applyDisplayScale(true, vpW, vpH);
+							scheduleGuestResizeHint(vpW, vpH, true);
+						}
+					};
+					if (viewport.clientWidth > 0 && viewport.clientHeight > 0) {
+						runHint();
+					} else {
+						applyDisplayScale(true);
+						window.requestAnimationFrame(runHint);
+					}
+				} else {
+					syncWindowToGuest(true);
 				}
 			};
 
@@ -5761,27 +5835,7 @@ export function launchVmRuntime(
 												showStatus('Running');
 												syncPauseOverlay();
 												updateWindowTitle();
-												if (!userResizedWindow) {
-													lastGuestResizeW = 0;
-													lastGuestResizeH = 0;
-													lastObservedWinW = 0;
-													lastObservedWinH = 0;
-													lastObservedVpW = 0;
-													lastObservedVpH = 0;
-													syncWindowToGuest(true);
-												} else {
-													applyDisplayScale(true);
-													if (
-														dynamicGuestResize &&
-														autoResizeGuest &&
-														!scaledMode &&
-														!seamlessMode &&
-														viewport.clientWidth > 0 &&
-														viewport.clientHeight > 0
-													) {
-														scheduleGuestResizeHint(viewport.clientWidth, viewport.clientHeight, true);
-													}
-												}
+												syncPostRevealGuestDisplay();
 												focusVmDisplay();
 											};
 											// Keep the authentic OS boot animation visible long enough for its logo/fade
@@ -5825,18 +5879,7 @@ export function launchVmRuntime(
 							syncPauseOverlay();
 							syncLeds();
 							if (!osBootSplash?.isVisible() && !preBootCoverActive) {
-								syncWindowToGuest(true);
-								if (
-									dynamicGuestResize &&
-									autoResizeGuest &&
-									!scaledMode &&
-									!seamlessMode &&
-									(userResizedWindow || windowHandle.isMaximized() || fullscreenMode) &&
-									viewport.clientWidth > 0 &&
-									viewport.clientHeight > 0
-								) {
-									scheduleGuestResizeHint(viewport.clientWidth, viewport.clientHeight, true);
-								}
+								syncPostRevealGuestDisplay();
 							}
 							focusVmDisplay();
 							registerRunningVmDisk(vm, { session });

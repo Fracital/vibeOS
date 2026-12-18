@@ -2968,9 +2968,7 @@ class VibeDosHostApp {
 				this.canvas.style.imageRendering = 'auto';
 				return;
 			}
-			const physScale = appliedScale * dpr;
-			const isExactIntegerScale = physScale >= 0.99 && Math.abs(physScale - Math.round(physScale)) <= 0.01;
-			this.canvas.style.imageRendering = isExactIntegerScale ? 'pixelated' : 'auto';
+			this.canvas.style.imageRendering = appliedScale >= 0.99 ? 'pixelated' : 'auto';
 		};
 
 		if (this.seamlessMode) {

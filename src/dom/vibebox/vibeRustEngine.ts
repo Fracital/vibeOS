@@ -696,7 +696,9 @@ export class VibeRustSession implements VmSession {
 		await restored;
 		if (gen !== this.generation || this.destroyed) return;
 		if (this.pendingGuestResize) {
-			this.send({ type: 'displayResize', width: this.pendingGuestResize.width, height: this.pendingGuestResize.height });
+			const pending = this.pendingGuestResize;
+			this.pendingGuestResize = null;
+			this.send({ type: 'displayResize', width: pending.width, height: pending.height });
 		}
 		this.startedAt = Date.now();
 		this.running = true;
@@ -1634,16 +1636,11 @@ export class VibeRustSession implements VmSession {
 	requestGuestResize(width: number, height: number): void {
 		const aligned = alignGuestDisplaySize(width, height);
 		if (!aligned) return;
-		if (
-			this.pendingGuestResize &&
-			this.pendingGuestResize.width === aligned.width &&
-			this.pendingGuestResize.height === aligned.height
-		) {
-			return;
-		}
-		this.pendingGuestResize = aligned;
 		if (this.worker) {
+			this.pendingGuestResize = null;
 			this.send({ type: 'displayResize', width: aligned.width, height: aligned.height });
+		} else {
+			this.pendingGuestResize = aligned;
 		}
 	}
 

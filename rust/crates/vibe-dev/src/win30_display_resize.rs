@@ -103,6 +103,8 @@ struct SavedRealState {
 	cs: u16,
 	ds: u16,
 	es: u16,
+	ss: u16,
+	expected_ret_sp: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -965,7 +967,11 @@ impl Win30DisplayResizer {
 		}
 		let call = batch.calls.remove(0);
 		let ss_base = cpu.seg[SS].base;
-		let mut sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
+		let orig_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
+		if let Some(saved) = batch.saved.as_mut() {
+			saved.expected_ret_sp = orig_sp;
+		}
+		let mut sp = orig_sp;
 		for &arg in &call.args {
 			sp = sp.wrapping_sub(2);
 			write_phys_u16(hw, ss_base + sp as u64, arg);
@@ -1000,6 +1006,8 @@ impl Win30DisplayResizer {
 			cs: cpu.seg[CS].selector,
 			ds: cpu.seg[DS].selector,
 			es: cpu.seg[ES].selector,
+			ss: cpu.seg[SS].selector,
+			expected_ret_sp: (cpu.gpr[RSP] & 0xFFFF) as u16,
 		});
 		batch.in_flight_instrs = 0;
 
@@ -1026,6 +1034,21 @@ impl Win30DisplayResizer {
 		let Some(mut batch) = self.batch.take() else {
 			return false;
 		};
+		// Guard against cooperative task switches hitting TRAP_RET on a different stack.
+		if let Some(saved) = batch.saved.as_ref() {
+			let cur_ss = cpu.seg[SS].selector;
+			let cur_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
+			if cur_ss != saved.ss || cur_sp != saved.expected_ret_sp {
+				if batch.ret_armed {
+					if bytes_are(&hw.ram, &batch.ret_phys, &TRAP_RET) {
+						write_phys_3(hw, &batch.ret_phys, &batch.ret_orig);
+					}
+					batch.ret_armed = false;
+				}
+				cpu.rip = cpu.rip.wrapping_sub(3) & 0xFFFF;
+				return true;
+			}
+		}
 		batch.in_flight_instrs = 0;
 		if !batch.calls.is_empty() && Self::dispatch_next_call(cpu, hw, &mut batch) {
 			self.batch = Some(batch);

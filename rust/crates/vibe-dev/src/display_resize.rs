@@ -339,6 +339,8 @@ struct Win16SavedState {
 	cs: u16,
 	ds: u16,
 	es: u16,
+	ss: u16,
+	expected_ret_sp: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -348,6 +350,7 @@ struct Win16ResizeBatch {
 	ret_off: u16,
 	ret_phys: [u64; 3],
 	ret_orig: [u8; 3],
+	ret_uses_slack: bool,
 	ret_armed: bool,
 	calls: Vec<Win16CallSpec>,
 	saved: Option<Win16SavedState>,
@@ -3473,6 +3476,33 @@ fn win16_find_desktop_hwnd(ram: &Ram, user_ds: Win16LdtDesc, old_w: u16, old_h: 
 	None
 }
 
+fn win16_find_code_slack(
+	ram: &Ram,
+	ldtr_base: u64,
+	ldtr_limit: u32,
+	sel: u16,
+) -> Option<(u16, u16, [u64; 3], [u8; 3])> {
+	let d = win16_ldt_desc(ram, ldtr_base, ldtr_limit, sel)?;
+	if !d.is_code || d.limit < 3 {
+		return None;
+	}
+	let end = d.limit.min(0xFFFE);
+	let start = end.saturating_sub(64);
+	let mut off = end.saturating_sub(2);
+	while off >= start {
+		let pa0 = d.base + off as u64;
+		let mut b = [0u8; 3];
+		if ram.read_phys(pa0, &mut b) && b.iter().all(|&x| x == 0x00 || x == 0x90 || x == 0xCC) {
+			return Some((sel, off as u16, [pa0, pa0 + 1, pa0 + 2], b));
+		}
+		if off == 0 {
+			break;
+		}
+		off -= 1;
+	}
+	None
+}
+
 impl DisplayResizer {
 	/// Performs a live arbitrary-resolution display resize on a running Windows 3.1 Standard Mode
 	/// (SVGA256.DRV 8bpp) guest and arms a non-blocking Win16 message-loop batch to resize and
@@ -3864,8 +3894,15 @@ impl DisplayResizer {
 		}
 
 		let mut hooks = Vec::new();
-		let mut ret_target: Option<(u16, u16, [u64; 3], [u8; 3])> = None;
+		let mut ret_target: Option<(u16, u16, [u64; 3], [u8; 3], bool)> = None;
 		for proc in [fn_wait, fn_peek, fn_get].into_iter().flatten() {
+			if ret_target.is_none() {
+				if let Some((ssel, soff, sphys, sorig)) =
+					win16_find_code_slack(&hw.ram, ldtr_base, ldtr_limit, proc.0)
+				{
+					ret_target = Some((ssel, soff, sphys, sorig, true));
+				}
+			}
 			let Some(d) = win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, proc.0) else {
 				continue;
 			};
@@ -3879,7 +3916,7 @@ impl DisplayResizer {
 				continue;
 			}
 			if ret_target.is_none() {
-				ret_target = Some((proc.0, proc.1, phys, orig));
+				ret_target = Some((proc.0, proc.1, phys, orig, false));
 			}
 			write_phys_3(hw, &phys, &TRAP_ENTRY);
 			hooks.push(EntryHook {
@@ -3891,13 +3928,14 @@ impl DisplayResizer {
 		}
 
 		if !calls.is_empty() && !hooks.is_empty() {
-			if let Some((ret_sel, ret_off, ret_phys, ret_orig)) = ret_target {
+			if let Some((ret_sel, ret_off, ret_phys, ret_orig, ret_uses_slack)) = ret_target {
 				self.win16_batch = Some(Win16ResizeBatch {
 					hooks,
 					ret_sel,
 					ret_off,
 					ret_phys,
 					ret_orig,
+					ret_uses_slack,
 					ret_armed: false,
 					calls,
 					saved: None,
@@ -3970,7 +4008,11 @@ impl DisplayResizer {
 		}
 		let call = batch.calls.remove(0);
 		let ss_base = cpu.seg[SS].base;
-		let mut sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
+		let orig_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
+		if let Some(saved) = batch.saved.as_mut() {
+			saved.expected_ret_sp = orig_sp;
+		}
+		let mut sp = orig_sp;
 		for &arg in &call.args {
 			sp = sp.wrapping_sub(2);
 			write_phys_u16(hw, ss_base + sp as u64, arg);
@@ -4005,6 +4047,8 @@ impl DisplayResizer {
 			cs: cpu.seg[CS].selector,
 			ds: cpu.seg[DS].selector,
 			es: cpu.seg[ES].selector,
+			ss: cpu.seg[SS].selector,
+			expected_ret_sp: (cpu.gpr[RSP] & 0xFFFF) as u16,
 		});
 		batch.in_flight_instrs = 0;
 
@@ -4031,6 +4075,23 @@ impl DisplayResizer {
 		let Some(mut batch) = self.win16_batch.take() else {
 			return false;
 		};
+		// Guard against cooperatively-multitasked Win16 apps (e.g. Control Panel) hitting TRAP_RET
+		// on a different task stack while MoveWindow/UpdateWindow yields inside USER.EXE.
+		if let Some(saved) = batch.saved.as_ref() {
+			let cur_ss = cpu.seg[SS].selector;
+			let cur_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
+			let wrong_task = cur_ss != saved.ss || (!batch.ret_uses_slack && cur_sp != saved.expected_ret_sp);
+			if wrong_task {
+				if batch.ret_armed {
+					if bytes_are(&hw.ram, &batch.ret_phys, &TRAP_RET) {
+						write_phys_3(hw, &batch.ret_phys, &batch.ret_orig);
+					}
+					batch.ret_armed = false;
+				}
+				cpu.rip = cpu.rip.wrapping_sub(3) & 0xFFFF;
+				return true;
+			}
+		}
 		batch.in_flight_instrs = 0;
 		if !batch.calls.is_empty() && Self::dispatch_next_win16_call(cpu, hw, &mut batch) {
 			self.win16_batch = Some(batch);
@@ -4440,5 +4501,35 @@ mod tests {
 		assert_eq!(mdi, Some((0, 0, 420, 260)));
 		let mdi_br = clamp_win16_mdi_child_rect(900, 500, 400, 300, 800, 500);
 		assert_eq!(mdi_br, Some((400, 200, 400, 300)));
+	}
+
+	#[test]
+	fn win16_code_slack_finds_trailing_padding_only() {
+		let mut ram = Ram::zeroed(1024 * 1024);
+		let ldtr_base = 0x0002_0000u64;
+		let sel = 0x000Fu16; // index 1
+		let code_base = 0x0004_0000u32;
+		let limit = 0x0040u16;
+		// Write LDT code descriptor (type=0x9A, present=1, D=0, limit=0x40, base=0x40000).
+		let mut desc = [0u8; 8];
+		desc[0..2].copy_from_slice(&limit.to_le_bytes());
+		desc[2..4].copy_from_slice(&(code_base as u16).to_le_bytes());
+		desc[4] = ((code_base >> 16) & 0xFF) as u8;
+		desc[5] = 0x9A;
+		desc[6] = 0x00;
+		desc[7] = ((code_base >> 24) & 0xFF) as u8;
+		assert!(ram.write_phys(ldtr_base + 8, &desc));
+
+		// Fill with non-slack instructions: must return None.
+		let non_slack = vec![0xCB; limit as usize + 1];
+		assert!(ram.write_phys(code_base as u64, &non_slack));
+		assert!(win16_find_code_slack(&ram, ldtr_base, 0x00FF, sel).is_none());
+
+		// Place 3 trailing NOP bytes at offset 0x3C..0x3F: must return Some((sel, 0x3C, ...)).
+		assert!(ram.write_phys(code_base as u64 + 0x3C, &[0x90, 0x90, 0x90]));
+		let hit = win16_find_code_slack(&ram, ldtr_base, 0x00FF, sel).expect("slack found");
+		assert_eq!(hit.0, sel);
+		assert_eq!(hit.1, 0x3C);
+		assert_eq!(hit.3, [0x90, 0x90, 0x90]);
 	}
 }

@@ -648,7 +648,7 @@ function fitSplashBox(stage: HTMLElement, box: HTMLElement, width: number, heigh
 	const scale = (isIntegerScale ? whole : raw) / dpr;
 	box.style.width = `${Math.round(width * scale)}px`;
 	box.style.height = `${Math.round(height * scale)}px`;
-	box.classList.toggle('vb-splash-screen-down', !isIntegerScale);
+	box.classList.toggle('vb-splash-screen-down', raw < 0.75);
 	return true;
 }
 
