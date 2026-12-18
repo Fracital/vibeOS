@@ -39,37 +39,99 @@ class MemoryFileHandle {
 		return new File([copy], this.name, { lastModified: this.lastModified });
 	}
 
-	async createWritable(): Promise<FileSystemWritableFileStream> {
-		const chunks: Uint8Array[] = [];
+	async createWritable(options?: FileSystemCreateWritableOptions): Promise<FileSystemWritableFileStream> {
+		let buffer = options?.keepExistingData ? this.data.slice() : new Uint8Array(0);
+		let offset = 0;
 		let closed = false;
+
+		const ensureOpen = (): void => {
+			if (closed) throw domError('InvalidStateError', 'Writable stream is already closed');
+		};
+
+		const writeAt = (bytes: Uint8Array, pos: number): void => {
+			const end = pos + bytes.byteLength;
+			if (end > buffer.byteLength) {
+				const next = new Uint8Array(end);
+				next.set(buffer);
+				buffer = next;
+			}
+			buffer.set(bytes, pos);
+			offset = end;
+		};
+
+		const seekImpl = async (position: number): Promise<void> => {
+			ensureOpen();
+			if (typeof position !== 'number' || !Number.isFinite(position) || position < 0) {
+				throw domError('SyntaxError', 'Invalid seek position');
+			}
+			offset = Math.trunc(position);
+		};
+
+		const truncateImpl = async (size: number): Promise<void> => {
+			ensureOpen();
+			if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) {
+				throw domError('SyntaxError', 'Invalid truncate size');
+			}
+			const targetSize = Math.trunc(size);
+			if (targetSize < buffer.byteLength) {
+				buffer = buffer.slice(0, targetSize);
+			} else if (targetSize > buffer.byteLength) {
+				const next = new Uint8Array(targetSize);
+				next.set(buffer);
+				buffer = next;
+			}
+			if (offset > targetSize) {
+				offset = targetSize;
+			}
+		};
+
 		const writable = {
 			write: async (data: FileSystemWriteChunkType): Promise<void> => {
-				if (closed) throw domError('InvalidStateError', 'Writable stream is already closed');
-				chunks.push(await toBytes(data));
-			},
-			seek: async (): Promise<void> => {},
-			truncate: async (size: number): Promise<void> => {
-				if (closed) throw domError('InvalidStateError', 'Writable stream is already closed');
-				if (size <= 0) {
-					chunks.length = 0;
+				ensureOpen();
+				if (
+					data &&
+					typeof data === 'object' &&
+					!(data instanceof ArrayBuffer) &&
+					!ArrayBuffer.isView(data) &&
+					!(typeof Blob !== 'undefined' && data instanceof Blob) &&
+					'type' in data
+				) {
+					const typed = data as { type?: string; data?: unknown; position?: number; size?: number };
+					if (typed.type === 'seek') {
+						await seekImpl(typed.position as number);
+						return;
+					}
+					if (typed.type === 'truncate') {
+						await truncateImpl(typed.size as number);
+						return;
+					}
+					if (typed.type === 'write') {
+						let pos = offset;
+						if (typed.position !== undefined) {
+							if (typeof typed.position !== 'number' || !Number.isFinite(typed.position) || typed.position < 0) {
+								throw domError('SyntaxError', 'Invalid write position');
+							}
+							pos = Math.trunc(typed.position);
+						}
+						writeAt(await toBytes(typed.data), pos);
+						return;
+					}
+					throw domError('SyntaxError', 'Unsupported write chunk command');
 				}
+				writeAt(await toBytes(data), offset);
 			},
+			seek: seekImpl,
+			truncate: truncateImpl,
 			close: async (): Promise<void> => {
 				if (closed) return;
 				closed = true;
-				const total = chunks.reduce((sum, part) => sum + part.byteLength, 0);
-				const next = new Uint8Array(total);
-				let offset = 0;
-				for (const part of chunks) {
-					next.set(part, offset);
-					offset += part.byteLength;
-				}
-				this.data = next;
+				this.data = buffer;
 				this.lastModified = Date.now();
 			},
 			abort: async (): Promise<void> => {
 				closed = true;
-				chunks.length = 0;
+				buffer = new Uint8Array(0);
+				offset = 0;
 			},
 		};
 		return writable as unknown as FileSystemWritableFileStream;

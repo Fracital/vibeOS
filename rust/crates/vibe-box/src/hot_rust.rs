@@ -30,6 +30,9 @@ pub const WATCHED_CRATES: &[&str] = &[
 	"vibe-win",
 	"vibe-kernel",
 	"vibe-hot",
+	"vibe-io",
+	"vibe-gl",
+	"vibe-pe",
 	"vibe-box",
 ];
 

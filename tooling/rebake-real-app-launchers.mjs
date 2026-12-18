@@ -21,6 +21,7 @@ registerHooks({
 
 const { buildDosComLauncher, buildWin32ExeLauncher } = await import('../src/dos/hostLaunchStub.ts');
 import { buildWin16AppForId } from './build-win16-apps.mjs';
+import { buildRealVibeappForId } from './patch-real-vibeapp.mjs';
 
 const TARGETS = {
 	win203:  { dataStart: 102, spc: 8,  mode: 'win16' },
@@ -35,6 +36,17 @@ const TARGETS = {
 const DOS_COM_LAUNCHER_SIG = Buffer.from([
 	0xbe, 0x0e, 0x01, 0xba, 0x1a, 0x05, 0xac, 0xee, 0x84, 0xc0, 0x75, 0xfa, 0xcd, 0x20,
 ]);
+const CPUID_LAUNCHER_SIG = Buffer.from([0xb8, 0x99, 0x00, 0x00, 0x40, 0x0f, 0xa2]);
+const VIBE_CFG_MAGIC_FULL = Buffer.from('VIBE\0\0\0\0', 'ascii');
+let cachedVibeCfgOff = -1;
+function getVibeCfgOff() {
+	if (cachedVibeCfgOff === -1) {
+		cachedVibeCfgOff = buildRealVibeappForId('').indexOf(VIBE_CFG_MAGIC_FULL);
+	}
+	return cachedVibeCfgOff;
+}
+const LEGACY_VIBEAPP_SIG = Buffer.from('Vsupermium\0supermium_classic\0', 'latin1');
+const WIN16_WINMINE_SIG = Buffer.from('C:\\WINDOWS\\WINMINE.EXE\0', 'ascii');
 
 const APP_RULES = [
 	[/antigrav/i, 'antigravity'],
@@ -58,7 +70,7 @@ const APP_RULES = [
 	[/nethack/i, 'vapp-nethack'],
 	[/bowep|entertainment pack/i, 'vapp-bowep'],
 	[/msnzone|msngamin|gaming[_ ]?zone/i, 'vapp-msn-gaming-zone'],
-	[/reversi/i, 'win2k-winmine'],
+	[/reversi/i, 'vapp-bowep'],
 	[/k-?meleon|kmeleon/i, 'vapp-kmforwin2k'],
 	[/iexplore|internet[_ ]?explorer|\binternet\b/i, 'browser'],
 	[/lynx/i, 'vapp-lynx'],
@@ -105,11 +117,11 @@ const APP_RULES = [
 	[/notepad/i, 'win2k-notepad'],
 	[/calc/i, 'win2k-calc'],
 	[/hypertrm|hyperterminal/i, 'vapp-hypertrm'],
-	[/oracle[_ ]?java|\bjava\b/i, 'vapp-oracle-java'],
+	[/oracle[_ ]?java|oracleja|\bjava\b/i, 'vapp-oracle-java'],
 	[/netshow/i, 'vapp-netshow'],
 	[/online/i, 'vapp-online-services'],
 	[/photov|photo[_ ]?viewer/i, 'vapp-windows-photo-viewer'],
-	[/\bplus\b|ms plus/i, 'vapp-plus'],
+	[/\bplus\b|ms[_ ]plus/i, 'vapp-plus'],
 	[/realpl|realplayer/i, 'vapp-real'],
 	[/sidebar|windowss/i, 'vapp-windows-sidebar'],
 	[/winmail|windows[_ ]?mail/i, 'vapp-windows-mail'],
@@ -237,6 +249,53 @@ function patchPrecedingLfn(buf, entryOff, oldExt, newExt) {
 	}
 }
 
+function buildLauncherBytes(appId, cfg, snap) {
+	if (cfg.mode === 'com') return buildDosComLauncher(appId);
+	if (cfg.mode === 'win16') return buildWin16AppForId(appId, snap);
+	if (cfg.mode === 'exe') return buildRealVibeappForId(appId);
+	return buildWin32ExeLauncher(appId);
+}
+
+function isPe32Header(sec) {
+	if (!sec || sec[0] !== 0x4d || sec[1] !== 0x5a) return false;
+	const lfanew = sec.readUInt32LE(0x3c);
+	return lfanew >= 0x40 && lfanew + 4 <= 512 && sec[lfanew] === 0x50 && sec[lfanew + 1] === 0x45 && sec[lfanew + 2] === 0 && sec[lfanew + 3] === 0;
+}
+
+function extractWinnt4C0xxMap(dirty, payload) {
+	const map = new Map();
+	const scanText = (t) => {
+		const re = /\\([^\\/\r\n]+)\.(?:cmd|lnk)\s*->\s*C:\\VIBEOS\\CMD\\(c\d{3})\.(?:cmd|exe)/gi;
+		let m;
+		while ((m = re.exec(t)) !== null) {
+			map.set(m[2].toUpperCase(), m[1]);
+		}
+	};
+	const sortedLbas = [...dirty.keys()].sort((a, b) => a - b);
+	let i = 0;
+	while (i < sortedLbas.length) {
+		let j = i;
+		while (j + 1 < sortedLbas.length && sortedLbas[j + 1] === sortedLbas[j] + 1) j++;
+		const buf = Buffer.concat(sortedLbas.slice(i, j + 1).map((l) => dirty.get(l)));
+		scanText(buf.toString('latin1'));
+		i = j + 1;
+	}
+	scanText(payload.toString('latin1'));
+	return map;
+}
+
+function scrubPatternInPlace(buf, regex) {
+	const text = buf.toString('latin1');
+	let count = 0;
+	let m;
+	regex.lastIndex = 0;
+	while ((m = regex.exec(text)) !== null) {
+		buf.fill(0, m.index, m.index + m[0].length);
+		count++;
+	}
+	return count;
+}
+
 function rebakeSnapshot(snap, cfg) {
 	const snapPath = resolve(`public/vibedos-states/${snap}.vds.br`);
 	const raw = zlib.brotliDecompressSync(readFileSync(snapPath));
@@ -249,34 +308,107 @@ function rebakeSnapshot(snap, cfg) {
 		dirty.set(s.lba, Buffer.from(s.dataB64, 'base64'));
 	}
 
+	const winnt4Map = snap === 'winnt4' ? extractWinnt4C0xxMap(dirty, payload) : null;
+
+	// Pre-scan live FAT directory entries on disk to know which clusters are referenced
+	const referencedClusters = new Set();
+	for (const [, sec] of dirty) {
+		for (let o = 0; o + 32 <= sec.length; o += 32) {
+			const f = sec[o];
+			if (f === 0 || f === 0xe5) continue;
+			const attr = sec[o + 11];
+			if (attr === 0x0f || (attr & 0x18)) continue;
+			const ext = sec.subarray(o + 8, o + 11).toString('ascii');
+			if (ext !== 'TXT' && ext !== 'BAT' && ext !== 'CMD' && ext !== 'COM' && ext !== 'EXE') continue;
+			const size = sec.readUInt32LE(o + 28);
+			if (size === 0 || size > 4096) continue;
+			referencedClusters.add(sec.readUInt16LE(o + 26));
+		}
+	}
+
 	const targetExt = cfg.mode === 'com' ? 'COM' : 'EXE';
 	const stubClusters = new Map(); // cluster -> { lba, appId, binBytes, oldExt }
+	let orphanScrubbed = 0;
 
-	// 1. Identify every mock stub, legacy .COM launcher, or existing Win32 .EXE launcher in deviceDirtySectors
+	// 1. Identify every mock stub, legacy .COM launcher, CPUID .EXE, or legacy vibeapp_real.exe in deviceDirtySectors
 	for (const [lba, sec] of dirty) {
 		if (lba < cfg.dataStart || (lba - cfg.dataStart) % cfg.spc !== 0) continue;
 		const cl = (lba - cfg.dataStart) / cfg.spc + 2;
 		if ((cfg.mode === 'exe' || cfg.mode === 'win16') && sec.subarray(0, DOS_COM_LAUNCHER_SIG.length).equals(DOS_COM_LAUNCHER_SIG)) {
+			if (!referencedClusters.has(cl)) {
+				sec.fill(0);
+				orphanScrubbed++;
+				continue;
+			}
 			const nul = sec.indexOf(0, DOS_COM_LAUNCHER_SIG.length);
 			if (nul > DOS_COM_LAUNCHER_SIG.length && nul < 160) {
 				const appId = sec.subarray(DOS_COM_LAUNCHER_SIG.length, nul).toString('ascii');
-				const binBytes = cfg.mode === 'win16' ? buildWin16AppForId(appId, snap) : buildWin32ExeLauncher(appId);
-				stubClusters.set(cl, { lba, appId, binBytes, str: '', fromExisting: true });
+				const binBytes = buildLauncherBytes(appId, cfg, snap);
+				stubClusters.set(cl, { lba, appId, binBytes, str: '', fromExisting: true, oldLen: 1 });
 				continue;
 			}
 		}
-		// Recognize existing 1024-byte Win32 PE32 launcher (old layout appId at 0x220, new layout at 0x300)
+		// Recognize existing 1024-byte CPUID 0x40000099 Win32 PE32 launcher
 		if (cfg.mode === 'exe' && sec[0] === 0x4d && sec[1] === 0x5a && sec[0x80] === 0x50 && sec[0x81] === 0x45) {
 			const sec1 = dirty.get(lba + 1);
 			if (sec1 && sec1[0x0a] === 0xb8 && sec1[0x0b] === 0x99 && sec1[0x0e] === 0x40) {
+				if (!referencedClusters.has(cl)) {
+					sec.fill(0);
+					sec1.fill(0);
+					orphanScrubbed++;
+					continue;
+				}
 				const idOff = sec1[0x03] === 0x00 && sec1[0x04] === 0x11 ? 0x100 : 0x20;
 				const nul = sec1.indexOf(0, idOff);
 				if (nul > idOff && nul < idOff + 160) {
 					const appId = sec1.subarray(idOff, nul).toString('ascii');
-					const binBytes = buildWin32ExeLauncher(appId);
-					stubClusters.set(cl, { lba, appId, binBytes, str: '', fromExisting: true });
+					const binBytes = buildLauncherBytes(appId, cfg, snap);
+					stubClusters.set(cl, { lba, appId, binBytes, str: '', fromExisting: true, oldLen: 2 });
 					continue;
 				}
+			}
+		}
+		// Recognize existing vibeapp_real.exe (3584-byte PE32) so we can upgrade/stamp every copy cleanly
+		if (cfg.mode === 'exe' && isPe32Header(sec)) {
+			let isVibeapp = false;
+			let stampedId = '';
+			const cfgOff = getVibeCfgOff();
+			const full = Buffer.concat(
+				Array.from({ length: 7 }, (_, i) => dirty.get(lba + i) || Buffer.alloc(0))
+			);
+			if (full.includes(LEGACY_VIBEAPP_SIG)) {
+				isVibeapp = true;
+			}
+			if (cfgOff >= 0 && cfgOff + 128 <= full.length && full.subarray(cfgOff, cfgOff + 4).toString('ascii') === 'VIBE') {
+				isVibeapp = true;
+				const nul = full.indexOf(0, cfgOff + 4);
+				if (nul > cfgOff + 4 && nul < cfgOff + 128) {
+					stampedId = full.subarray(cfgOff + 4, nul).toString('ascii');
+				}
+			}
+			if (isVibeapp) {
+				if (!referencedClusters.has(cl)) {
+					for (let i = 0; i < 7; i++) {
+						const sub = dirty.get(lba + i);
+						if (sub) sub.fill(0);
+					}
+					orphanScrubbed++;
+					continue;
+				}
+				if (stampedId) {
+					const binBytes = buildLauncherBytes(stampedId, cfg, snap);
+					stubClusters.set(cl, { lba, appId: stampedId, binBytes, str: '', fromExisting: true, oldLen: 7 });
+				} else {
+					stubClusters.set(cl, { lba, appId: '', binBytes: buildLauncherBytes('', cfg, snap), str: '', fromExisting: false, oldLen: 7 });
+				}
+				continue;
+			}
+		}
+		// Recognize Win16 NE WINMINE.EXE wrapper on win31 in case REVERSI.EXE pointed to it
+		if (cfg.mode === 'win16' && sec[0] === 0x4d && sec[1] === 0x5a && sec[0x80] === 0x4e && sec[0x81] === 0x45) {
+			if (sec.includes(WIN16_WINMINE_SIG)) {
+				stubClusters.set(cl, { lba, appId: 'win2k-winmine', binBytes: sec, str: '', fromExisting: true, isWin16Winmine: true });
+				continue;
 			}
 		}
 		const str = sec.toString('latin1');
@@ -284,19 +416,27 @@ function rebakeSnapshot(snap, cfg) {
 		const isBat = str.startsWith('@echo') && str.includes('Darcy Reed');
 		if (!isTxt && !isBat) continue;
 		const appId = resolveAppId(str, '');
-		const binBytes =
-			cfg.mode === 'com'
-				? buildDosComLauncher(appId)
-				: cfg.mode === 'win16'
-					? buildWin16AppForId(appId, snap)
-					: buildWin32ExeLauncher(appId);
+		const binBytes = buildLauncherBytes(appId, cfg, snap);
 		stubClusters.set(cl, { lba, appId, binBytes, str, fromExisting: false });
+	}
+
+	// Scrub any unreferenced CPUID 0x40000099 slack sectors (e.g. winnt4 .LNK cluster sector +1)
+	for (const [, sec] of dirty) {
+		if (sec.includes(CPUID_LAUNCHER_SIG) && !isPe32Header(sec)) {
+			sec.fill(0);
+			orphanScrubbed++;
+		}
 	}
 
 	// 1b. On Win95/98, relocate launcher files to fresh high FAT16 clusters so VCACHE
 	// never serves stale 512-byte cached @echo stub sectors from RAM.
 	if (cfg.allocStart && cfg.fat1 && cfg.fat2) {
 		let nextCl = cfg.allocStart;
+		for (const [oldCl] of stubClusters) {
+			if (oldCl >= cfg.allocStart && oldCl >= nextCl) {
+				nextCl = oldCl + 1;
+			}
+		}
 		const markFat = (cl) => {
 			const secIdx = Math.floor(cl / 256);
 			const off = (cl % 256) * 2;
@@ -333,6 +473,7 @@ function rebakeSnapshot(snap, cfg) {
 	let dirPatchedDisk = 0;
 	let dirPatchedRam = 0;
 	const stubShortNames = new Map(); // 8-byte short name -> { cl, info }
+	const oldHeaders = [];
 	const patchDirEntry = (buf, o, isDisk) => {
 		const f = buf[o];
 		if (f === 0 || f === 0xe5) return;
@@ -347,21 +488,22 @@ function rebakeSnapshot(snap, cfg) {
 		// Sanity check: mock stubs, DOS .COM launchers, and Win16/Win32 launchers are <= 4096 bytes
 		if (size === 0 || size > 4096) return;
 		const short8 = buf.subarray(o, o + 8).toString('ascii');
+		const fname = short8.trim();
+		if (info.isWin16Winmine) {
+			if (fname.toUpperCase() !== 'REVERSI') return;
+			info.appId = 'vapp-bowep';
+			info.binBytes = buildLauncherBytes('vapp-bowep', cfg, snap);
+		}
 		if (isDisk) {
 			stubShortNames.set(short8, { cl, info });
 		}
-		// Re-resolve with filename if needed (only for mock stubs; existing launchers already hold exact appId)
-		if (!info.fromExisting) {
-			const fname = short8.trim();
-			const refinedId = resolveAppId(info.str, fname);
+		// Re-resolve with filename/winnt4 C0xx map if needed (also fix any C0xx stamped 'browser' when map says otherwise)
+		const c0xxName = winnt4Map?.get(fname.toUpperCase()) || '';
+		if (!info.fromExisting || (snap === 'winnt4' && info.appId === 'browser' && c0xxName)) {
+			const refinedId = resolveAppId(info.str || c0xxName, c0xxName || fname);
 			if (refinedId !== info.appId) {
 				info.appId = refinedId;
-				info.binBytes =
-					cfg.mode === 'com'
-						? buildDosComLauncher(refinedId)
-						: cfg.mode === 'win16'
-							? buildWin16AppForId(refinedId, snap)
-							: buildWin32ExeLauncher(refinedId);
+				info.binBytes = buildLauncherBytes(refinedId, cfg, snap);
 			}
 		}
 		buf.write(targetExt, o + 8, 3, 'ascii');
@@ -400,17 +542,21 @@ function rebakeSnapshot(snap, cfg) {
 			const o = m.index;
 			if (o + 32 > payload.length) continue;
 			const size = payload.readUInt32LE(o + 28);
-			if (size === 0 || size > 1024) continue;
+			if (size === 0 || size > 4096) continue;
 			payload.write('EXE', o + 8, 3, 'ascii');
-			payload.writeUInt32LE(1024, o + 28);
+			payload.writeUInt32LE(buildLauncherBytes('', cfg, snap).length, o + 28);
 			patchPrecedingLfn(payload, o, 'CMD', 'EXE');
 			dirPatchedRam++;
 		}
 	}
 
-	// 3. Overwrite target cluster sectors with real .COM / .EXE binaries
+	// 3. Overwrite target cluster sectors with real .COM / .EXE binaries (capture old headers for RAM cache update)
 	let sectorsReplaced = 0;
 	for (const [, info] of stubClusters) {
+		const oldSec0 = dirty.get(info.lba);
+		if (oldSec0 && oldSec0[0] === 0x4d && oldSec0[1] === 0x5a) {
+			oldHeaders.push({ hdr: Buffer.from(oldSec0.subarray(0, 256)), bin: info.binBytes });
+		}
 		const bin = info.binBytes;
 		const numSec = Math.ceil(bin.length / 512);
 		for (let i = 0; i < numSec; i++) {
@@ -419,6 +565,46 @@ function rebakeSnapshot(snap, cfg) {
 			dirty.set(info.targetLba + i, sec);
 		}
 		sectorsReplaced++;
+	}
+
+	// Also scrub any RAM-cached CPUID 0x40000099 or legacy vibeapp_real.exe copies
+	if (cfg.mode === 'exe') {
+		const genericExe = buildLauncherBytes('', cfg, snap);
+		for (const sig of [CPUID_LAUNCHER_SIG, LEGACY_VIBEAPP_SIG]) {
+			let idx = 0;
+			while ((idx = payload.indexOf(sig, idx)) !== -1) {
+				let mzOff = -1;
+				for (let probe = idx; probe >= Math.max(0, idx - 3584); probe--) {
+					if (
+						payload[probe] === 0x4d &&
+						payload[probe + 1] === 0x5a &&
+						probe + 0x40 <= payload.length &&
+						payload.readUInt32LE(probe + 0x3c) < 512 &&
+						probe + payload.readUInt32LE(probe + 0x3c) + 2 <= payload.length &&
+						payload[probe + payload.readUInt32LE(probe + 0x3c)] === 0x50 &&
+						payload[probe + payload.readUInt32LE(probe + 0x3c) + 1] === 0x45
+					) {
+						mzOff = probe;
+						break;
+					}
+				}
+				if (mzOff !== -1 && mzOff + genericExe.length <= payload.length) {
+					let ramExe = genericExe;
+					if (sig === CPUID_LAUNCHER_SIG) {
+						const idOff = payload[mzOff + 0x203] === 0x00 && payload[mzOff + 0x204] === 0x11 ? 0x300 : 0x220;
+						const nul = payload.indexOf(0, mzOff + idOff);
+						if (nul > mzOff + idOff && nul < mzOff + idOff + 120) {
+							const ramId = payload.subarray(mzOff + idOff, nul).toString('ascii');
+							ramExe = buildLauncherBytes(ramId, cfg, snap);
+						}
+					}
+					ramExe.copy(payload, mzOff, 0, ramExe.length);
+				} else if (sig === CPUID_LAUNCHER_SIG) {
+					payload.fill(0, idx, idx + sig.length);
+				}
+				idx += sig.length;
+			}
+		}
 	}
 
 	// 4. Patch Program Manager .GRP and Explorer .LNK references in BOTH disk dirty sectors and RAM payload.
@@ -451,6 +637,14 @@ function rebakeSnapshot(snap, cfg) {
 				return `${m[1]}.${repExt}`;
 			}
 		);
+		// NT4 .LNK PIDLs & FastFAT FCB strings: c001.cmd -> c001.exe, C001.CMD -> C001.EXE
+		if (snap === 'winnt4') {
+			refsPatched += replaceAsciiPatternInPlace(
+				buf,
+				/\b(c\d{3})\.(cmd)\b/gi,
+				(m) => `${m[1]}.${m[2] === m[2].toUpperCase() ? 'EXE' : 'exe'}`
+			);
+		}
 		// UTF-16LE .bat / .cmd / .txt / .com paths under VIBEOS
 		refsPatched += replaceUtf16ExtensionInPlace(buf, 'bat', targetExt);
 		refsPatched += replaceUtf16ExtensionInPlace(buf, 'cmd', targetExt);
@@ -483,20 +677,55 @@ function rebakeSnapshot(snap, cfg) {
 	}
 	patchRefs(payload);
 
-	// 5. Scrub any lingering RAM-cached copies of mock stub text so zero mock license strings remain
+	// 5. Scrub any lingering disk/RAM copies of mock stub text so zero mock license/echo strings remain
 	const scrubNeedles = [
 		'vibeOS Suite - Registered to Darcy Reed',
 	];
+	let diskScrubbed = 0;
 	let ramScrubbed = 0;
-	for (const needle of scrubNeedles) {
-		const nb = Buffer.from(needle, 'latin1');
-		let idx = 0;
-		while ((idx = payload.indexOf(nb, idx)) !== -1) {
-			payload.fill(0, idx, idx + nb.length);
-			idx += nb.length;
-			ramScrubbed++;
+	const scrubBuf = (buf) => {
+		let hits = 0;
+		for (const needle of scrubNeedles) {
+			for (const enc of ['latin1', 'utf16le']) {
+				const nb = Buffer.from(needle, enc);
+				let idx = 0;
+				while ((idx = buf.indexOf(nb, idx)) !== -1) {
+					buf.fill(0, idx, idx + nb.length);
+					idx += nb.length;
+					hits++;
+				}
+			}
 		}
+		hits += scrubPatternInPlace(buf, /@echo off[\r\n]+echo [^\r\n\x00]*vibeOS Suite \(Darcy Reed\)[^\r\n\x00]*/gi);
+		hits += scrubPatternInPlace(buf, /echo [^\r\n\x00]*vibeOS Suite \(Darcy Reed\)[^\r\n\x00]*/gi);
+		hits += scrubPatternInPlace(buf, /vibeOS Suite \(Darcy Reed\)/gi);
+		return hits;
+	};
+
+	runIdx = 0;
+	while (runIdx < sortedLbas.length) {
+		let endIdx = runIdx;
+		while (endIdx + 1 < sortedLbas.length && sortedLbas[endIdx + 1] === sortedLbas[endIdx] + 1) {
+			endIdx++;
+		}
+		if (endIdx === runIdx) {
+			diskScrubbed += scrubBuf(dirty.get(sortedLbas[runIdx]));
+		} else {
+			const runSlices = [];
+			for (let i = runIdx; i <= endIdx; i++) runSlices.push(dirty.get(sortedLbas[i]));
+			const runBuf = Buffer.concat(runSlices);
+			const n = scrubBuf(runBuf);
+			if (n > 0) {
+				diskScrubbed += n;
+				for (let i = runIdx; i <= endIdx; i++) {
+					const off = (i - runIdx) * 512;
+					dirty.set(sortedLbas[i], Buffer.from(runBuf.subarray(off, off + 512)));
+				}
+			}
+		}
+		runIdx = endIdx + 1;
 	}
+	ramScrubbed += scrubBuf(payload);
 
 	// 6. Rebuild VDS1 buffer and recompress with Brotli
 	meta.ide.drives[0].deviceDirtySectors = [...dirty.entries()]
@@ -514,7 +743,7 @@ function rebakeSnapshot(snap, cfg) {
 	});
 	writeFileSync(snapPath, compressed);
 	console.log(
-		`${snap.padEnd(8)} stubs=${sectorsReplaced} dirDisk=${dirPatchedDisk} dirRam=${dirPatchedRam} refs=${refsPatched} ramScrub=${ramScrubbed} size=${compressed.length}`
+		`${snap.padEnd(8)} stubs=${sectorsReplaced} orphans=${orphanScrubbed} dirDisk=${dirPatchedDisk} dirRam=${dirPatchedRam} refs=${refsPatched} diskScrub=${diskScrubbed} ramScrub=${ramScrubbed} size=${compressed.length}`
 	);
 }
 

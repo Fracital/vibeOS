@@ -1,10 +1,57 @@
 import type { DesktopAPI, DesktopWindow } from './types';
+import { launchBrowser } from './browser';
 import { loadAppBundleCatalog, registerElectronWindowsLauncherDelegate } from './vibebox/electronWindowsBridge';
+import { registerInVmAppLauncherDelegate } from './vibebox/inVmAppHost';
 import {
 	KNOWN_VAB_OS_DEFAULTS,
 	inferOsIdFromVersionId,
 	resolveHostLaunchTarget,
 } from './vibebox/hostLaunchAppResolver';
+
+registerInVmAppLauncherDelegate(
+	async (rawAppId, hostApi, presetKey) => {
+		const trimmed = rawAppId.trim();
+		if (!trimmed) return;
+		const normalizedKey = trimmed.toLowerCase();
+
+		const apps = vibeosApplications(hostApi);
+		const target = resolveHostLaunchTarget(trimmed);
+		if (target?.kind === 'alias') {
+			const matched = apps.find((entry) => entry.id === target.appId);
+			if (matched) {
+				matched.launch([]);
+				return;
+			}
+		}
+		if (target?.kind === 'vapp') {
+			openPortableVapp(hostApi, target.pkgId, {
+				osId: target.osId,
+				versionId: target.versionId,
+				title: target.title,
+				icon: target.icon,
+			});
+			return;
+		}
+
+		const directApp = apps.find((entry) => entry.id.toLowerCase() === normalizedKey);
+		if (directApp) {
+			directApp.launch([]);
+			return;
+		}
+
+		const fallbackOs =
+			presetKey === 'win31' || presetKey === 'win30' || presetKey === 'win203' || presetKey === 'win101'
+				? 'winxp'
+				: presetKey;
+		openPortableVapp(hostApi, normalizedKey.replace(/^vapp-/, ''), {
+			osId: fallbackOs,
+			title: trimmed,
+		});
+	},
+	(hostApi, url) => {
+		launchBrowser(hostApi, url);
+	}
+);
 
 registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
 	const isDirectElectronId =

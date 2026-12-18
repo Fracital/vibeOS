@@ -73,7 +73,8 @@ pub fn query(cpu: &Cpu, leaf: u32, sub: u32) -> [u32; 4] {
 			if sub != 0 {
 				return [0; 4];
 			}
-			let ebx = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18) | (1 << 19) | (1 << 20) | (1 << 23) | (1 << 29);
+			// Omit bit 20 (SMAP) until vibe-jit implements SMAP checks, so kernels do not set CR4.SMAP and fall back to the interpreter.
+			let ebx = (1 << 0) | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18) | (1 << 19) | (1 << 23) | (1 << 29);
 			[0, ebx, 1 << 22, (1 << 26) | (1 << 27) | (1 << 29) | (1u32 << 31)]
 		}
 		0xB | 0x1F => match sub {

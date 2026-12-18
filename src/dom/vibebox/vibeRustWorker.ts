@@ -47,6 +47,7 @@ interface CoreExports {
 	vibe_disk_chunk(h: number, drive: number, index: number): number;
 	vibe_disk_attach_host(h: number, drive: number, size: number): number;
 	vibe_restore_snapshot(h: number, ptr: number, len: number): number;
+	vibe_save_snapshot?(h: number, outLenPtr: number): number;
 	vibe_run_ms(h: number, maxInsns: number, budgetMs: number): number;
 	vibe_is_halted(h: number): number;
 	vibe_total_instructions(h: number): number;
@@ -92,6 +93,7 @@ interface CoreExports {
 	vibe_mic_buf_ptr?(h: number): number;
 	vibe_push_mic_pcm?(h: number, samples: number, sampleRate: number): void;
 	vibe_is_audio_recording?(h: number): number;
+	vibe_mix_audio_samples?(h: number, outPtr: number, frames: number, sampleRate: number): number;
 	vibe_take_host_launch?(h: number, outPtr: number, maxLen: number): number;
 	vibe_take_coexec_app?(h: number, outPtr: number, maxLen: number): number;
 }
@@ -621,6 +623,42 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	post({ type: 'restored', ms: performance.now() - t0 });
 }
 
+function saveSnapshot(): void {
+	if (!x || !h || !restoredMachine) {
+		post({ type: 'error', message: 'vibeDOS RS is not running', panic: '' });
+		return;
+	}
+	if (!x.vibe_save_snapshot) {
+		post({ type: 'error', message: 'vibeDOS RS WASM build does not export vibe_save_snapshot', panic: '' });
+		return;
+	}
+	const lenPtr = x.vibe_alloc(4) >>> 0;
+	if (!lenPtr) {
+		post({ type: 'error', message: 'save: out of memory', panic: '' });
+		return;
+	}
+	let dataPtr = 0;
+	let len = 0;
+	try {
+		dataPtr = x.vibe_save_snapshot(h, lenPtr) >>> 0;
+		len = memView().getUint32(lenPtr, true);
+	} finally {
+		x.vibe_free(lenPtr, 4);
+	}
+	if (!dataPtr || !len) {
+		if (dataPtr && len) x.vibe_free(dataPtr, len);
+		post({ type: 'error', message: str(x.vibe_last_error(h), x.vibe_last_error_len(h)) || 'save failed', panic: '' });
+		return;
+	}
+	try {
+		const out = new Uint8Array(len);
+		out.set(memU8().subarray(dataPtr, dataPtr + len));
+		post({ type: 'saved', vds: out.buffer }, [out.buffer]);
+	} finally {
+		x.vibe_free(dataPtr, len);
+	}
+}
+
 function isGuestGraphical(ex: CoreExports, width: number, height: number): boolean {
 	// Standard VGA text mode is 720x400; any other resolution (e.g. 800x600, 1024x768)
 	// is graphical, so avoid calling vibe_text_screen() on every frame in Windows guests.
@@ -1003,6 +1041,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
 				break;
 			case 'restore':
 				await restore(msg.vds);
+				break;
+			case 'save':
+				saveSnapshot();
 				break;
 			case 'run':
 				startLoop();

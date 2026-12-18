@@ -1,6 +1,34 @@
 import type { ClientPaintHost } from '../xfwmClientPaint';
 import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types';
 
+export type InVmAppLauncherDelegate = (
+	rawAppId: string,
+	hostApi: DesktopAPI,
+	presetKey: string,
+) => Promise<void>;
+
+export type InVmBrowserLauncherDelegate = (
+	hostApi: DesktopAPI,
+	url?: string,
+) => void;
+
+let inVmAppLauncherDelegate: InVmAppLauncherDelegate | null = null;
+let inVmBrowserLauncherDelegate: InVmBrowserLauncherDelegate | null = null;
+
+/**
+ * Registers host app and browser launcher delegates from `src/dom/apps.ts` so
+ * `inVmAppHost` stays acyclic with the apps, win32Runner, and browser chunks.
+ */
+export function registerInVmAppLauncherDelegate(
+	fn: InVmAppLauncherDelegate,
+	openBrowserFn?: InVmBrowserLauncherDelegate,
+): void {
+	inVmAppLauncherDelegate = fn;
+	if (openBrowserFn) {
+		inVmBrowserLauncherDelegate = openBrowserFn;
+	}
+}
+
 export interface InVmAppHost {
 	launch(rawAppId: string): void;
 	closeAll(): void;
@@ -132,6 +160,21 @@ function ensureOverlayStyles(): void {
 	height: 12px;
 	cursor: nwse-resize !important;
 	background: linear-gradient(135deg, transparent 50%, #808080 50%, #808080 65%, transparent 65%, transparent 78%, #404040 78%);
+}
+.vibebox-invm-pointer-shield {
+	display: none;
+	position: absolute;
+	inset: 0;
+	z-index: 9999;
+	background: transparent;
+	cursor: default !important;
+	pointer-events: auto;
+}
+.vibebox-invm-window[data-interacting="true"] .vibebox-invm-pointer-shield {
+	display: block;
+}
+.vibebox-invm-window[data-interacting="true"] iframe {
+	pointer-events: none !important;
 }
 `;
 	document.head.appendChild(style);
@@ -378,6 +421,7 @@ export function createInVmAppHost(
 				const startY = ev.clientY;
 				const origLeft = bounds.left;
 				const origTop = bounds.top;
+				root.dataset.interacting = 'true';
 				const onMove = (moveEv: PointerEvent): void => {
 					bounds = clampBounds(
 						origLeft + (moveEv.clientX - startX),
@@ -390,11 +434,14 @@ export function createInVmAppHost(
 					applyBounds();
 				};
 				const onUp = (): void => {
+					delete root.dataset.interacting;
 					window.removeEventListener('pointermove', onMove, true);
 					window.removeEventListener('pointerup', onUp, true);
+					window.removeEventListener('pointercancel', onUp, true);
 				};
 				window.addEventListener('pointermove', onMove, true);
 				window.addEventListener('pointerup', onUp, true);
+				window.addEventListener('pointercancel', onUp, true);
 			};
 			handle.addEventListener('pointerdown', onDown);
 			return () => handle.removeEventListener('pointerdown', onDown);
@@ -431,6 +478,7 @@ export function createInVmAppHost(
 			const startY = ev.clientY;
 			const origW = bounds.width;
 			const origH = bounds.height;
+			root.dataset.interacting = 'true';
 			const onMove = (moveEv: PointerEvent): void => {
 				bounds = clampBounds(
 					bounds.left,
@@ -443,11 +491,14 @@ export function createInVmAppHost(
 				applyBounds();
 			};
 			const onUp = (): void => {
+				delete root.dataset.interacting;
 				window.removeEventListener('pointermove', onMove, true);
 				window.removeEventListener('pointerup', onUp, true);
+				window.removeEventListener('pointercancel', onUp, true);
 			};
 			window.addEventListener('pointermove', onMove, true);
 			window.addEventListener('pointerup', onUp, true);
+			window.addEventListener('pointercancel', onUp, true);
 		});
 
 		applyBounds();
@@ -580,23 +631,27 @@ export function createInVmAppHost(
 							width: width ?? 680,
 							height: height ?? 440,
 							render: (win) => {
+								win.content.style.overflow = 'hidden';
 								const iframe = document.createElement('iframe');
 								iframe.src = url;
 								iframe.style.width = '100%';
 								iframe.style.height = '100%';
 								iframe.style.border = '0';
 								iframe.style.display = 'block';
-								win.content.appendChild(iframe);
+								const pointerShield = document.createElement('div');
+								pointerShield.className = 'vibebox-invm-pointer-shield';
+								win.content.append(iframe, pointerShield);
 							},
 						});
 					};
 				case 'openBrowser':
 					return (url?: string) => {
-						void import('../browser').then(({ launchBrowser }) => {
-							if (!disposed) {
-								launchBrowser(hostApi, url);
-							}
-						});
+						if (disposed) return;
+						if (inVmBrowserLauncherDelegate) {
+							inVmBrowserLauncherDelegate(hostApi, url);
+							return;
+						}
+						parentApi.openBrowser(url);
 					};
 				case 'openApp':
 					return (appId: string) => {
@@ -627,47 +682,8 @@ export function createInVmAppHost(
 
 		activeKey = normalizedKey;
 		try {
-			const [{ resolveHostLaunchTarget }, { vibeosApplications }, { openPortableVapp }] =
-				await Promise.all([
-					import('./hostLaunchAppResolver'),
-					import('../apps'),
-					import('../win32Runner'),
-				]);
-			if (disposed) return;
-
-			const apps = vibeosApplications(hostApi);
-			const target = resolveHostLaunchTarget(trimmed);
-			if (target?.kind === 'alias') {
-				const matched = apps.find((entry) => entry.id === target.appId);
-				if (matched) {
-					matched.launch([]);
-					return;
-				}
-			}
-			if (target?.kind === 'vapp') {
-				openPortableVapp(hostApi, target.pkgId, {
-					osId: target.osId,
-					versionId: target.versionId,
-					title: target.title,
-					icon: target.icon,
-				});
-				return;
-			}
-
-			const directApp = apps.find((entry) => entry.id.toLowerCase() === normalizedKey);
-			if (directApp) {
-				directApp.launch([]);
-				return;
-			}
-
-			const fallbackOs =
-				presetKey === 'win31' || presetKey === 'win30' || presetKey === 'win203' || presetKey === 'win101'
-					? 'winxp'
-					: presetKey;
-			openPortableVapp(hostApi, normalizedKey.replace(/^vapp-/, ''), {
-				osId: fallbackOs,
-				title: trimmed,
-			});
+			if (!inVmAppLauncherDelegate || disposed) return;
+			await inVmAppLauncherDelegate(trimmed, hostApi, presetKey);
 		} finally {
 			if (activeKey === normalizedKey) {
 				activeKey = '';

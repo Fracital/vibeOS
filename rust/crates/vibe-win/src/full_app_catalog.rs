@@ -285,7 +285,7 @@ const EXTRA_CATALOG_ENTRIES: &[FullCatalogEntry] = &[
         aliases: &["vscode", "code", "visual studio code"],
         group: AppMenuGroup::Development,
         icon_slug: "vscode",
-        recomp_app_id: Some(RecompAppId::VsCode),
+        recomp_app_id: None,
         host_bundle_id: Some("vscode"),
         shell_builtin_id: None,
         is_inbox: false,
@@ -298,7 +298,7 @@ const EXTRA_CATALOG_ENTRIES: &[FullCatalogEntry] = &[
         aliases: &["cursor"],
         group: AppMenuGroup::Development,
         icon_slug: "cursor",
-        recomp_app_id: Some(RecompAppId::Cursor),
+        recomp_app_id: None,
         host_bundle_id: Some("cursor"),
         shell_builtin_id: None,
         is_inbox: false,
@@ -311,7 +311,7 @@ const EXTRA_CATALOG_ENTRIES: &[FullCatalogEntry] = &[
         aliases: &["opencode"],
         group: AppMenuGroup::Development,
         icon_slug: "opencode",
-        recomp_app_id: Some(RecompAppId::OpenCode),
+        recomp_app_id: None,
         host_bundle_id: Some("opencode"),
         shell_builtin_id: None,
         is_inbox: false,
@@ -321,10 +321,10 @@ const EXTRA_CATALOG_ENTRIES: &[FullCatalogEntry] = &[
         id: "antigravity",
         display_name: "Antigravity",
         exe_name: "Antigravity.exe",
-        aliases: &["antigravity"],
+        aliases: &["antigravity", "antigrav"],
         group: AppMenuGroup::Development,
         icon_slug: "antigravity",
-        recomp_app_id: Some(RecompAppId::Antigravity),
+        recomp_app_id: None,
         host_bundle_id: Some("antigravity"),
         shell_builtin_id: None,
         is_inbox: false,
@@ -337,7 +337,7 @@ const EXTRA_CATALOG_ENTRIES: &[FullCatalogEntry] = &[
         aliases: &["claude", "claude desktop"],
         group: AppMenuGroup::InternetAndComms,
         icon_slug: "claude",
-        recomp_app_id: Some(RecompAppId::Claude),
+        recomp_app_id: None,
         host_bundle_id: Some("claude"),
         shell_builtin_id: None,
         is_inbox: false,
@@ -350,7 +350,7 @@ const EXTRA_CATALOG_ENTRIES: &[FullCatalogEntry] = &[
         aliases: &["vesktop", "discord"],
         group: AppMenuGroup::InternetAndComms,
         icon_slug: "vesktop",
-        recomp_app_id: Some(RecompAppId::Vesktop),
+        recomp_app_id: None,
         host_bundle_id: Some("vesktop"),
         shell_builtin_id: None,
         is_inbox: false,
@@ -360,10 +360,10 @@ const EXTRA_CATALOG_ENTRIES: &[FullCatalogEntry] = &[
         id: "prism-launcher",
         display_name: "Prism Launcher",
         exe_name: "prismlauncher.exe",
-        aliases: &["prism-launcher", "prism", "minecraft"],
+        aliases: &["prism-launcher", "prism", "minecraft", "game-minecraft-launcher"],
         group: AppMenuGroup::Games,
         icon_slug: "prism-launcher",
-        recomp_app_id: Some(RecompAppId::PrismLauncher),
+        recomp_app_id: None,
         host_bundle_id: Some("prism-launcher"),
         shell_builtin_id: None,
         is_inbox: false,
@@ -473,13 +473,6 @@ pub fn recomp_app_id_for_catalog_id(id: &str) -> Option<RecompAppId> {
         "msimn" => Some(RecompAppId::OutlookExpress),
         "wmplayer" => Some(RecompAppId::Wmp),
         "photoviewer" => Some(RecompAppId::PhotoViewer),
-        "claude" => Some(RecompAppId::Claude),
-        "antigravity" => Some(RecompAppId::Antigravity),
-        "vscode" | "code" => Some(RecompAppId::VsCode),
-        "cursor" => Some(RecompAppId::Cursor),
-        "opencode" => Some(RecompAppId::OpenCode),
-        "vesktop" => Some(RecompAppId::Vesktop),
-        "prism-launcher" | "prismlauncher" => Some(RecompAppId::PrismLauncher),
         _ => None,
     }
 }
@@ -1064,11 +1057,29 @@ mod tests {
         let all = all_entries_for_edition(11);
         assert!(all.len() >= 130, "expected 130+ apps, got {}", all.len());
         for &recomp_id in ALL_RECOMP_APP_IDS {
-            assert!(
-                all.iter().any(|e| e.recomp_app_id == Some(recomp_id)),
-                "RecompAppId::{:?} is missing from full_app_catalog",
-                recomp_id
+            let is_host_electron_or_prism = matches!(
+                recomp_id,
+                RecompAppId::Claude
+                    | RecompAppId::Antigravity
+                    | RecompAppId::VsCode
+                    | RecompAppId::Cursor
+                    | RecompAppId::OpenCode
+                    | RecompAppId::Vesktop
+                    | RecompAppId::PrismLauncher
             );
+            if is_host_electron_or_prism {
+                assert!(
+                    !all.iter().any(|e| e.recomp_app_id == Some(recomp_id)),
+                    "RecompAppId::{:?} must not hijack HostBundle dispatch in full_app_catalog",
+                    recomp_id
+                );
+            } else {
+                assert!(
+                    all.iter().any(|e| e.recomp_app_id == Some(recomp_id)),
+                    "RecompAppId::{:?} is missing from full_app_catalog",
+                    recomp_id
+                );
+            }
         }
     }
 
@@ -1215,21 +1226,39 @@ mod tests {
     fn every_all_programs_and_companion_app_resolves_to_real_rust_win32_handler_without_notepad_fallback() {
         use crate::recomp::app_launcher::RecompAppInstance;
 
+        let host_bundle_queries = [
+            ("claude", "claude"),
+            ("claude.exe", "claude"),
+            ("antigravity", "antigravity"),
+            ("Antigravity.exe", "antigravity"),
+            ("vscode", "vscode"),
+            ("Code.exe", "vscode"),
+            ("code", "vscode"),
+            ("cursor", "cursor"),
+            ("Cursor.exe", "cursor"),
+            ("opencode", "opencode"),
+            ("opencode.exe", "opencode"),
+            ("vesktop", "vesktop"),
+            ("Vesktop.exe", "vesktop"),
+            ("prism-launcher", "prism-launcher"),
+            ("prismlauncher.exe", "prism-launcher"),
+        ];
+
+        for (query, expected_bundle) in host_bundle_queries {
+            let plan = resolve_launch(query, 11)
+                .unwrap_or_else(|| panic!("Companion app query {query:?} failed to resolve"));
+            assert_eq!(
+                plan.primary,
+                CatalogLaunchDispatch::HostBundle(expected_bundle),
+                "query {query:?} must dispatch to HostBundle({expected_bundle:?}), not modern_suite.rs"
+            );
+            assert_eq!(
+                plan.recomp_app_id, None,
+                "query {query:?} must not set recomp_app_id"
+            );
+        }
+
         let all_programs_queries = [
-            ("claude", RecompAppId::Claude),
-            ("claude.exe", RecompAppId::Claude),
-            ("antigravity", RecompAppId::Antigravity),
-            ("Antigravity.exe", RecompAppId::Antigravity),
-            ("vscode", RecompAppId::VsCode),
-            ("Code.exe", RecompAppId::VsCode),
-            ("cursor", RecompAppId::Cursor),
-            ("Cursor.exe", RecompAppId::Cursor),
-            ("opencode", RecompAppId::OpenCode),
-            ("opencode.exe", RecompAppId::OpenCode),
-            ("vesktop", RecompAppId::Vesktop),
-            ("Vesktop.exe", RecompAppId::Vesktop),
-            ("prism-launcher", RecompAppId::PrismLauncher),
-            ("prismlauncher.exe", RecompAppId::PrismLauncher),
             ("msedge.exe", RecompAppId::Edge),
             ("notepad++.exe", RecompAppId::NotepadPlusPlus),
             ("devcpp.exe", RecompAppId::DevCpp),
@@ -1295,20 +1324,5 @@ mod tests {
                 );
             }
         }
-
-        // Verify the 7 modern suite apps emit real Win32 CreateWindowExW + SendMessageW calls
-        // and respond interactively to keyboard and mouse input.
-        let mut claude = crate::recomp::thirdparty::modern_suite::ClaudeWin32App::new();
-        assert!(!claude.win32_trace.calls_for_api("CreateWindowExW").is_empty());
-        assert!(!claude.win32_trace.calls_for_api("SendMessageW").is_empty());
-        assert!(claude.handle_key('H' as u32, Some('H')));
-        assert!(claude.handle_key('i' as u32, Some('i')));
-        assert!(claude.handle_key(0x0D, None));
-        assert!(claude.threads[0].1.len() >= 3);
-
-        let mut vscode = crate::recomp::thirdparty::modern_suite::VsCodeWin32App::new();
-        assert!(!vscode.win32_trace.calls_for_api("CreateWindowExW").is_empty());
-        assert!(vscode.handle_key('x' as u32, Some('x')));
-        assert!(vscode.buffers[0].2, "VS Code buffer should mark dirty on typing");
     }
 }

@@ -11,7 +11,7 @@ registerHooks({
 	},
 });
 
-const { safeGetOpfsDirectory, resetOpfsWarningForTests } = await import('./opfs.ts');
+const { safeGetOpfsDirectory, resetOpfsWarningForTests, createMemoryDirectoryHandle } = await import('./opfs.ts');
 const { createGuestFsBackend } = await import('./guestFs.ts');
 const { GVfsMetadataStore } = await import('../gvfs/metadata.ts');
 
@@ -128,4 +128,54 @@ test('GVfsMetadataStore handles OPFS SecurityError cleanly without throwing or r
 	} finally {
 		process.off('unhandledRejection', onUnhandled);
 	}
+});
+
+test('MemoryFileHandle.createWritable supports seek, partial overwrite, shrink truncate, and zero-extending truncate', async () => {
+	const root = createMemoryDirectoryHandle('root');
+	const fh = await root.getFileHandle('data.bin', { create: true });
+
+	// Sequential write + seek + partial overwrite
+	let writable = await fh.createWritable();
+	await writable.write('ABCDEFGH');
+	await writable.seek(2);
+	await writable.write('xy');
+	await writable.close();
+
+	let bytes = new Uint8Array(await (await fh.getFile()).arrayBuffer());
+	assert.equal(new TextDecoder().decode(bytes), 'ABxyEFGH');
+
+	// Positional write object + keepExistingData
+	writable = await fh.createWritable({ keepExistingData: true });
+	await writable.write({ type: 'write', data: '123', position: 5 });
+	await writable.close();
+
+	bytes = new Uint8Array(await (await fh.getFile()).arrayBuffer());
+	assert.equal(new TextDecoder().decode(bytes), 'ABxyE123');
+
+	// Shrink truncate(n)
+	writable = await fh.createWritable({ keepExistingData: true });
+	await writable.truncate(4);
+	await writable.close();
+
+	bytes = new Uint8Array(await (await fh.getFile()).arrayBuffer());
+	assert.equal(bytes.byteLength, 4);
+	assert.equal(new TextDecoder().decode(bytes), 'ABxy');
+
+	// Zero-extending truncate(n) + seek command object + write past EOF zero-fill
+	writable = await fh.createWritable({ keepExistingData: true });
+	await writable.truncate(7);
+	await writable.write({ type: 'seek', position: 9 });
+	await writable.write(new Uint8Array([0x5a]));
+	await writable.close();
+
+	bytes = new Uint8Array(await (await fh.getFile()).arrayBuffer());
+	assert.deepEqual([...bytes], [0x41, 0x42, 0x78, 0x79, 0, 0, 0, 0, 0, 0x5a]);
+
+	// Command-object truncate
+	writable = await fh.createWritable({ keepExistingData: true });
+	await writable.write({ type: 'truncate', size: 2 });
+	await writable.close();
+
+	bytes = new Uint8Array(await (await fh.getFile()).arrayBuffer());
+	assert.equal(new TextDecoder().decode(bytes), 'AB');
 });

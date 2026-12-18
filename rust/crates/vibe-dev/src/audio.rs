@@ -1394,6 +1394,15 @@ impl Sb16 {
 		}
 	}
 
+	/// True while SB16 DMA playback or silence timer is running and unpaused.
+	pub fn is_dma_playback_active(&self) -> bool {
+		if self.silence_remaining > 0 {
+			return true;
+		}
+		let paused = if self.dma16_active { self.dma_paused16 } else { self.dma_paused8 };
+		self.dma_active && !paused
+	}
+
 	/// Pulls DMA samples at the DSP rate and mixes them into `out`. `dma` None is the TS
 	/// case of an AudioHardware attached without a DMA controller: no playback.
 	pub fn render_stereo(&mut self, out: &mut [f32], frames: usize, out_rate: f64, mut dma: Option<&mut DualDma>, mem: &mut PhysMem, irq: &mut IrqSink) {
@@ -2041,6 +2050,10 @@ impl AudioHardware {
 
 	pub fn is_recording(&self) -> bool {
 		self.sb16.is_recording()
+	}
+
+	pub fn is_playback_active(&self) -> bool {
+		self.sb16.is_dma_playback_active()
 	}
 
 	pub fn step_recording(&mut self, ctx: &mut DevCtx, elapsed_sec: f64) {

@@ -18,6 +18,7 @@ import {
 } from './catalog';
 import type { InstalledSite } from './catalog';
 import { openVibeosApp } from './appRegistry';
+import { googleDrive } from './googleDriveSync';
 import { defaultStompBookmarks, loadBrowserBookmarks, saveBrowserBookmarks } from './bookmarks';
 import type { BrowserBookmark } from './bookmarks';
 import { getRelayUrl, resolveRelayUrl } from './relayEndpoints';
@@ -2946,11 +2947,38 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						}
 					}
 				} else if (kind === 'sync') {
-					header.textContent = 'vibeBrowser Sync';
+					header.textContent = 'vibeBrowser & Profile Sync';
+					const status = googleDrive.getStatus();
 					const info = document.createElement('div');
 					info.className = 'vibe-browser-popover-empty';
-					info.textContent = 'Bookmarks and reading list are stored locally in your vibeOS profile.';
+					if (status.connected) {
+						const who = status.email || status.displayName || 'Connected Google account';
+						const last = status.lastSyncAt
+							? `Last synced ${new Date(status.lastSyncAt).toLocaleTimeString()}`
+							: 'Not synced yet';
+						const stateText =
+							status.syncStatus === 'syncing'
+								? 'Syncing...'
+								: status.syncStatus === 'error'
+									? `Sync error: ${status.lastError || 'unknown'}`
+									: last;
+						info.textContent = `${who} (${status.syncEnabled ? 'Auto-sync on' : 'Auto-sync off'}). ${stateText}`;
+					} else {
+						info.textContent = 'Not signed in to Google Drive sync. Bookmarks and profile data are stored locally.';
+					}
 					body.append(info);
+					if (status.connected) {
+						addActionItem('Sync Now', () => {
+							void googleDrive.syncHomeNow();
+						});
+					} else {
+						addActionItem('Sign In with Google Drive...', () => {
+							void googleDrive.launchOAuthFlow({ syncEnabled: true });
+						});
+					}
+					addActionItem('Open Disks & Cloud Sync...', () => {
+						openVibeosApp('gnome-disks');
+					});
 				} else if (kind === 'options') {
 					header.textContent = 'Options';
 					addActionItem(menubarPinned ? 'Hide Menu Bar' : 'Always Show Menu Bar', () => {
@@ -2972,6 +3000,47 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				toolbarPopover.append(header, body);
 				toolbarPopover.hidden = false;
 				positionPopup(toolbarPopover, anchor, true);
+			};
+
+			const saveActivePageAs = async () => {
+				const current = activeUrl();
+				if (!current || !active) return;
+				let html = '';
+				try {
+					html = active.iframe.contentDocument?.documentElement?.outerHTML ?? '';
+				} catch {
+					html = '';
+				}
+				if (!html && /^https?:\/\//i.test(current)) {
+					try {
+						const res = await stompFetch(current);
+						if (res.ok) html = await res.text();
+					} catch {
+						// Fall back to minimal HTML wrapper below.
+					}
+				}
+				if (!html) {
+					const esc = (s: string) =>
+						s.replace(/[<&>"]/g, (c) => (c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '&' ? '&amp;' : '&quot;'));
+					html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(active.title || current)}</title></head><body><p>Saved from <a href="${esc(current)}">${esc(current)}</a></p></body></html>\n`;
+				}
+				let rawName = (active.title || '').trim();
+				if (!rawName) {
+					try {
+						const parsed = new URL(current);
+						rawName = parsed.pathname.split('/').filter(Boolean).pop() || parsed.hostname || 'page';
+					} catch {
+						rawName = 'page';
+					}
+				}
+				const safeName = rawName.replace(/[\\/:*?"<>|]+/g, '-').replace(/^\.+/, '') || 'page';
+				const fileName = /\.(html?|xhtml)$/i.test(safeName) ? safeName : `${safeName}.html`;
+				const blobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+				const link = document.createElement('a');
+				link.href = blobUrl;
+				link.download = fileName;
+				link.click();
+				window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
 			};
 
 			const openMenubarDropdown = (menuId: string) => {
@@ -3025,7 +3094,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					addSep();
 					addItem('Close Tab', () => { if (active) closeTab(active); }, 'Ctrl+W', !active);
 					addItem('Save Page As...', () => {
-						if (current) window.open(current, '_blank', 'noopener,noreferrer');
+						void saveActivePageAs();
 					}, 'Ctrl+S', !current);
 					addItem('Print...', () => {
 						try { active?.iframe.contentWindow?.print(); } catch { window.print(); }
@@ -3060,7 +3129,13 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					addItem('Zoom Out', () => adjustZoom(-0.1), 'Ctrl+-');
 					addItem('Reset Zoom', () => adjustZoom('reset'), 'Ctrl+0');
 					addSep();
-					addItem('Full Screen', () => win.toggleMaximize(), 'F11', false, win.isMaximized());
+					addItem(
+						'Full Screen',
+						() => win.toggleFullscreen?.() ?? win.toggleMaximize(),
+						'F11',
+						false,
+						win.isFullscreen?.() ?? win.isMaximized(),
+					);
 				} else if (menuId === 'history') {
 					addItem('Back', () => void command('back'), 'Alt+Left', back.disabled);
 					addItem('Forward', () => void command('forward'), 'Alt+Right', forward.disabled);
@@ -3141,8 +3216,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}),
 				makePanelTile('Save Page', createSvgIcon('0 0 24 24', '<path d="M12 4v11M7.5 11.5L12 16l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>', 24), () => {
 					updateMenu(false);
-					const current = activeUrl();
-					if (current) window.open(current, '_blank', 'noopener,noreferrer');
+					void saveActivePageAs();
 				}),
 				makePanelTile('Print', createSvgIcon('0 0 24 24', '<path d="M7 8V4h10v4M6 16H4v-5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5h-2M7 14h10v6H7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>', 24), () => {
 					updateMenu(false);
@@ -3154,7 +3228,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}),
 				makePanelTile('Full Screen', createSvgIcon('0 0 24 24', '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>', 24), () => {
 					updateMenu(false);
-					win.toggleMaximize();
+					win.toggleFullscreen?.() ?? win.toggleMaximize();
 				}),
 				makePanelTile('Find', createSvgIcon('0 0 24 24', '<circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>', 24), () => {
 					updateMenu(false);
@@ -3272,6 +3346,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					return;
 				}
 				if(key === 'f5' && !ctrl){handled();void command('reload');return;}
+				if(key === 'f11' && !ctrl){handled();win.toggleFullscreen?.() ?? win.toggleMaximize();return;}
 				if(event.altKey && !ctrl && !event.shiftKey){
 					const menubarMatch = menuBarItems.find((item) => item.key === key);
 					if (menubarMatch) {
@@ -3330,6 +3405,9 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}else if(key === 'r'){
 					handled();
 					void command('reload');
+				}else if(key === 's' && !event.shiftKey && activeUrl()){
+					handled();
+					void saveActivePageAs();
 				}else if(key === 'd' && activeUrl()){
 					handled();
 					star.click();

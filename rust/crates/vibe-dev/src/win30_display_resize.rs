@@ -122,6 +122,7 @@ struct RealResizeBatch {
 #[derive(Default)]
 pub struct Win30DisplayResizer {
 	batch: Option<RealResizeBatch>,
+	pending_resize: Option<(u32, u32)>,
 	pub log: Vec<String>,
 }
 
@@ -133,6 +134,7 @@ impl Win30DisplayResizer {
 	pub fn reset(&mut self, hw: &mut Hw) {
 		self.disarm(hw);
 		self.batch = None;
+		self.pending_resize = None;
 	}
 
 	fn note(&mut self, msg: String) {
@@ -154,11 +156,13 @@ impl Win30DisplayResizer {
 		let old_w = hw.vga.width as u16;
 		let old_h = hw.vga.height as u16;
 		if old_w == new_w && old_h == new_h {
+			self.pending_resize = None;
 			return Some((new_w_u32, new_h_u32));
 		}
 
-		// Never clobber an in-flight Win16 call stack; wait for it to return first.
+		// Never clobber an in-flight Win16 call stack; queue the latest size and replay on return.
 		if self.batch.as_ref().is_some_and(|b| b.saved.is_some()) {
+			self.pending_resize = Some((req_w, req_h));
 			return Some((new_w_u32, new_h_u32));
 		}
 		self.disarm(hw);
@@ -863,7 +867,7 @@ impl Win30DisplayResizer {
 		Some((new_w as u32, new_h as u32))
 	}
 
-	pub fn poll(&mut self, _cpu: &Cpu, hw: &mut Hw, executed: u64) {
+	pub fn poll(&mut self, cpu: &Cpu, hw: &mut Hw, executed: u64) {
 		let mut timed_out = false;
 		let mut need_wake = false;
 		if let Some(batch) = self.batch.as_mut() {
@@ -884,6 +888,9 @@ impl Win30DisplayResizer {
 		if timed_out {
 			self.disarm(hw);
 			self.batch = None;
+			if let Some((pw, ph)) = self.pending_resize.take() {
+				let _ = self.request(cpu, hw, pw, ph);
+			}
 			return;
 		}
 		if need_wake {
@@ -1007,6 +1014,9 @@ impl Win30DisplayResizer {
 			let _ = cpu.load_segment(hw, CS, saved.cs);
 			let _ = cpu.load_segment(hw, DS, saved.ds);
 			let _ = cpu.load_segment(hw, ES, saved.es);
+		}
+		if let Some((pw, ph)) = self.pending_resize.take() {
+			let _ = self.request(cpu, hw, pw, ph);
 		}
 		true
 	}

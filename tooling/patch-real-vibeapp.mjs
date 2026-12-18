@@ -23,8 +23,12 @@ const SUITE_NEEDLES = [
 	Buffer.from('vibeOS Application Suite', 'latin1'),
 	Buffer.from('vibeOS Suite Application', 'latin1'),
 	Buffer.from('minecraft-launcher\0', 'latin1'),
+	Buffer.from('Vsupermium\0supermium_classic\0', 'latin1'),
 	Buffer.from([0xb8, 0x99, 0x00, 0x00, 0x40, 0x0f, 0xa2]),
 ];
+
+const VIBE_CFG_MAGIC = Buffer.from('VIBE\0\0\0\0', 'ascii');
+let cachedBaseVibeapp = null;
 
 export function compileRealVibeapp() {
 	mkdirSync(CACHE_TMP_DIR, { recursive: true });
@@ -77,6 +81,27 @@ export function compileRealVibeapp() {
 			try { unlinkSync(tmpExe); } catch {}
 		}
 	}
+}
+
+export function buildRealVibeappForId(appId = '') {
+	const id = String(appId || '').trim();
+	if (id.length > 122) {
+		throw new Error(`Invalid appId for vibeapp_real.exe (max 122 chars): ${JSON.stringify(appId)}`);
+	}
+	if (!cachedBaseVibeapp) {
+		const { exe, rawSize } = compileRealVibeapp();
+		const cfgOff = exe.indexOf(VIBE_CFG_MAGIC);
+		if (cfgOff === -1 || exe.indexOf(VIBE_CFG_MAGIC, cfgOff + 4) !== -1) {
+			throw new Error('Could not locate unique VIBE config block in compiled vibeapp_real.exe');
+		}
+		cachedBaseVibeapp = { exe, rawSize, cfgOff };
+	}
+	const out = Buffer.from(cachedBaseVibeapp.exe);
+	out.fill(0, cachedBaseVibeapp.cfgOff + 4, cachedBaseVibeapp.cfgOff + 128);
+	if (id.length > 0) {
+		out.write(id, cachedBaseVibeapp.cfgOff + 4, 'ascii');
+	}
+	return out;
 }
 
 function patchNtfsMftVibeappSize(buf, newSize) {
@@ -175,22 +200,30 @@ function patchSnapshot(inputPath, opts) {
 		dirty.set(s.lba, Buffer.from(s.dataB64, 'base64'));
 	}
 
-	// Find every placeholder vibeapp.exe on disk
+	// Find every placeholder/legacy PE32 vibeapp.exe on disk (ignore Win16 NE binaries)
 	const placeholderStarts = new Set();
 	for (const [lba, sec] of dirty) {
 		const hit = SUITE_NEEDLES.some((n) => sec.includes(n));
 		if (!hit) continue;
-		// Walk backward up to 16 sectors to locate MZ header
+		// Walk backward up to 16 sectors to locate PE32 MZ header
 		let mzLba = -1;
 		for (let probe = lba; probe >= lba - 16; probe--) {
 			const pb = dirty.get(probe);
-			if (pb && pb[0] === 0x4d && pb[1] === 0x5a && pb.readUInt32LE(0x3c) < 512) {
-				mzLba = probe;
-				break;
+			if (pb && pb[0] === 0x4d && pb[1] === 0x5a) {
+				const lfanew = pb.readUInt32LE(0x3c);
+				if (lfanew >= 0x40 && lfanew + 4 <= 512 && pb[lfanew] === 0x50 && pb[lfanew + 1] === 0x45 && pb[lfanew + 2] === 0 && pb[lfanew + 3] === 0) {
+					mzLba = probe;
+					break;
+				}
 			}
 		}
 		if (mzLba !== -1) {
-			placeholderStarts.add(mzLba);
+			// Skip already-upgraded vibeapp_real.exe binaries containing a VIBE config block (e.g. game-minecraft-launcher)
+			const pb5 = dirty.get(mzLba + 5);
+			const isUpgradedVibe = pb5 && pb5.includes(Buffer.from('VIBE', 'ascii'));
+			if (!isUpgradedVibe) {
+				placeholderStarts.add(mzLba);
+			}
 		}
 	}
 

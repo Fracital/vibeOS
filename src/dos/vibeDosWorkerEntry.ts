@@ -812,6 +812,7 @@ export class VibeDosDedicatedWorker {
 	private cpuSysMicros = 0;
 	private lastFramePublishMs = 0;
 	private lastMicStepMs = 0;
+	private lastAudioStepMs = 0;
 	private lastPublishedWidth = 0;
 	private lastPublishedHeight = 0;
 	private lastPublishedMode = -1;
@@ -1618,6 +1619,7 @@ export class VibeDosDedicatedWorker {
 				this.post({ type: 'co-exec-app', appId });
 			};
 			this.lastMicStepMs = 0;
+			this.lastAudioStepMs = 0;
 			if (this.lastHdbBytes && msg.bootDrive !== 0xE0) {
 				machine.attachDiskImage(0x81, this.lastHdbBytes, false);
 			}
@@ -2847,6 +2849,20 @@ export class VibeDosDedicatedWorker {
 				}
 			} else {
 				this.lastMicStepMs = 0;
+			}
+
+			const sb16 = this.machine.audio.sb16;
+			const sb16Paused = sb16.dma16Active ? sb16.dmaPaused16 : sb16.dmaPaused8;
+			if (sb16.dmaActive && !sb16Paused) {
+				const prevMs = this.lastAudioStepMs > 0 ? this.lastAudioStepMs : t0;
+				const elapsedSec = Math.max(0, Math.min(0.1, (tStep - prevMs) / 1000));
+				this.lastAudioStepMs = tStep;
+				const frames = Math.min(4410, Math.round(elapsedSec * 44100));
+				if (frames > 0) {
+					this.machine.audio.mixAudioSamples(frames, 44100);
+				}
+			} else {
+				this.lastAudioStepMs = 0;
 			}
 
 			this.maybePublishVideoFrame(tStep, false, halted, terminated, exitCode);

@@ -16,10 +16,12 @@ import {
 	is3dCapableController,
 	isVibeNativeHost,
 	vibeBoxStore,
+	vibeDosEngineOf,
 	vboxIcon,
 	vmBuiltInStateUrlForEngine,
 } from './model';
 import type { VmConfig, VmState } from './model';
+import { BrowserMicCapture } from './micCapture';
 import { VibeDosSession } from './vibeDosBridge';
 import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
 import { vmDeviceIconUrl } from '../vmOsIcons';
@@ -241,6 +243,7 @@ export async function saveVmStateAndClose(vmId: string): Promise<boolean> {
 		name: `Saved State (${stamp})`,
 		description: 'Machine state saved on close.',
 		createdAt: Date.now(),
+		engine: vibeDosEngineOf(session.config),
 		stateBytes,
 		previewDataUrl,
 		savedState: true,
@@ -659,6 +662,7 @@ export function launchVmRuntime(
 						name: `Saved State (${stamp})`,
 						description: 'Machine state saved on close.',
 						createdAt: Date.now(),
+						engine: vibeDosEngineOf(vm),
 						stateBytes,
 						previewDataUrl,
 						savedState: true,
@@ -3666,6 +3670,52 @@ export function launchVmRuntime(
 				}, 150);
 			};
 
+			let micInputEnabled = false;
+			let micCapture: BrowserMicCapture | null = null;
+
+			const isAudioInputEnabled = (): boolean => {
+				const micSession = session as VmSession & { isMicEnabled?: () => boolean };
+				return typeof micSession.isMicEnabled === 'function' ? micSession.isMicEnabled() : micInputEnabled;
+			};
+
+			const toggleAudioInput = (): void => {
+				const micSession = session as VmSession & {
+					setMicEnabled?: (enabled: boolean) => void;
+					isMicEnabled?: () => boolean;
+				};
+				const nextEnabled = !isAudioInputEnabled();
+				micInputEnabled = nextEnabled;
+				if (typeof micSession.setMicEnabled === 'function') {
+					micSession.setMicEnabled(nextEnabled);
+					showStatus(nextEnabled ? 'Audio input enabled' : 'Audio input disabled');
+					return;
+				}
+				if (!micCapture) {
+					micCapture = new BrowserMicCapture({
+						onPcm: () => {},
+						onStateChange: (state) => {
+							if (state === 'denied') {
+								micInputEnabled = false;
+								showStatus('Audio input permission denied');
+							} else if (state === 'unavailable') {
+								micInputEnabled = false;
+								showStatus('Audio input unavailable');
+							}
+						},
+					});
+				}
+				if (nextEnabled) {
+					void micCapture.start().then((ok) => {
+						if (ok) {
+							showStatus('Audio input enabled');
+						}
+					});
+				} else {
+					micCapture.stop();
+					showStatus('Audio input disabled');
+				}
+			};
+
 			const toggleAudioMute = (): void => {
 				const nextMuted = !session.isAudioMuted();
 				session.setAudioMuted(nextMuted);
@@ -4389,6 +4439,7 @@ export function launchVmRuntime(
 										name: snapName,
 										description: descInput.value.trim(),
 										createdAt: Date.now(),
+										engine: vibeDosEngineOf(vm),
 										stateBytes,
 										previewDataUrl,
 									});
@@ -4911,8 +4962,8 @@ export function launchVmRuntime(
 									{
 										label: 'Audio Input',
 										kind: 'check',
-										checked: false,
-										sensitive: false,
+										checked: isAudioInputEnabled(),
+										activate: toggleAudioInput,
 									},
 									'separator',
 									{
@@ -5896,6 +5947,8 @@ export function launchVmRuntime(
 				unsubSessionGpu?.();
 				unsubSessionGpu = null;
 				unsubStore();
+				micCapture?.stop();
+				micCapture = null;
 				inVmAppHost.dispose();
 				childDialogs.closeAll();
 				closeDialogWin = null;

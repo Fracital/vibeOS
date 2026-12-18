@@ -21,9 +21,11 @@ import {
 	openLauncherEditorDialog,
 	openWithDialog,
 } from './xfceLauncherDialog';
+import { xfconf } from './xfconf';
 import './desktopIcons.css';
 
 const desktopDirectory = '/home/user/Desktop';
+const homeDirectory = '/home/user';
 const placementsKey = 'vibeos.desktop.icon-positions.v1';
 
 interface DesktopIconEntry {
@@ -32,6 +34,7 @@ interface DesktopIconEntry {
 	directory: boolean;
 	size: number;
 	modified: number;
+	isHome?: boolean;
 	desktopEntry?: DesktopEntry | null;
 }
 
@@ -84,7 +87,11 @@ const loadPlacements = (): Record<string, Placement> => {
 	}
 };
 
-const applyDesktopEntryIcon = (img: HTMLImageElement, entry: DesktopIconEntry): void => {
+const applyDesktopEntryIcon = (img: HTMLImageElement, entry: DesktopIconEntry, iconSize = 48): void => {
+	if (entry.isHome) {
+		img.src = assetUrl('/tango/places/32/user-home.png');
+		return;
+	}
 	const icon = entry.desktopEntry?.icon?.trim();
 	if (icon) {
 		if (/^(?:https?:|data:|blob:)/i.test(icon)) {
@@ -98,7 +105,7 @@ const applyDesktopEntryIcon = (img: HTMLImageElement, entry: DesktopIconEntry): 
 		const resolved = entryIcon(icon);
 		const srcset = iconSrcset(resolved);
 		if (srcset) {
-			img.sizes = '42px';
+			img.sizes = `${iconSize}px`;
 			img.srcset = srcset;
 		}
 		setIconImage(img, icon);
@@ -261,8 +268,12 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 		updateSelection([path], path);
 	};
 	const selectedEntries = (): DesktopIconEntry[] => entries.filter((entry) => selectedPaths.has(entry.path));
+	const mutableSelectedPaths = (): string[] =>
+		selectedEntries()
+			.filter((entry) => !entry.isHome)
+			.map((entry) => entry.path);
 	const copySelection = (cut: boolean): void => {
-		const paths = selectedEntries().map((entry) => entry.path);
+		const paths = mutableSelectedPaths();
 		if (paths.length) guestClipboardSet({ path: paths[0], paths, cut });
 	};
 	const showProperties = async (entry: DesktopIconEntry): Promise<void> => {
@@ -400,6 +411,7 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 		close.focus();
 	};
 	const renameEntry = async (entry: DesktopIconEntry): Promise<void> => {
+		if (entry.isHome) return;
 		const name = pickName('Rename file or folder', entry.name);
 		if (!name || name === entry.name) return;
 		const destination = desktopDirectory + '/' + name;
@@ -413,7 +425,8 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 		}
 	};
 	const trashSelection = async (): Promise<void> => {
-		const paths = selectedEntries().map((entry) => entry.path);
+		const paths = mutableSelectedPaths();
+		if (!paths.length) return;
 		let count = 0;
 		try {
 			for (const path of paths) {
@@ -430,7 +443,7 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 		}
 	};
 	const permanentlyDeleteSelection = async (): Promise<void> => {
-		const paths = selectedEntries().map((entry) => entry.path);
+		const paths = mutableSelectedPaths();
 		if (!paths.length) return;
 		const title =
 			paths.length === 1 ? paths[0].slice(paths[0].lastIndexOf('/') + 1) : paths.length + ' selected items';
@@ -487,8 +500,10 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 				})
 			);
 		if (!multiple && entry.directory) add('Open in New Window', () => options.openFileManager(entry.path));
-		add('Cut', () => copySelection(true));
-		add('Copy', () => copySelection(false));
+		if (!entry.isHome) {
+			add('Cut', () => copySelection(true));
+			add('Copy', () => copySelection(false));
+		}
 		if (!multiple && guestClipboardGet() && entry.directory)
 			add('Paste Into Folder', () =>
 				operation(async () => {
@@ -501,9 +516,11 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 					await pasteInto(desktopDirectory);
 				})
 			);
-		if (!multiple) add('Rename...', () => operation(() => renameEntry(entry)));
-		add('Move to Trash', () => operation(trashSelection));
-		add('Delete Permanently', () => operation(permanentlyDeleteSelection), true);
+		if (!multiple && !entry.isHome) add('Rename...', () => operation(() => renameEntry(entry)));
+		if (!entry.isHome) {
+			add('Move to Trash', () => operation(trashSelection));
+			add('Delete Permanently', () => operation(permanentlyDeleteSelection), true);
+		}
 		add('Properties...', () => showSelectionProperties(entry));
 		options.host.append(popup);
 		menu = popup;
@@ -516,6 +533,19 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			localStorage.setItem(placementsKey, JSON.stringify(placements));
 		} catch {}
 	};
+	const iconMetrics = (): { iconSize: number; cellWidth: number; cellHeight: number; pitchX: number; pitchY: number } => {
+		const rawSize = xfconf.getProperty('xfdesktop', '/desktop-icons/icon-size');
+		const iconSize = Math.max(16, Math.min(128, Number.isFinite(rawSize) ? Math.round(rawSize) : 48));
+		const cellWidth = Math.max(76, iconSize + 44);
+		const cellHeight = Math.max(76, iconSize + 52);
+		return {
+			iconSize,
+			cellWidth,
+			cellHeight,
+			pitchX: cellWidth + 4,
+			pitchY: cellHeight + 6,
+		};
+	};
 	const draw = (): void => {
 		if (disposed) return;
 		// Replacing pointer-captured buttons during a live drag releases their
@@ -526,9 +556,12 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 		}
 		deferredDraw = false;
 		dismissMenu();
+		const { iconSize, cellWidth, cellHeight, pitchX, pitchY } = iconMetrics();
+		layer.style.setProperty('--vo-desktop-icon-size', `${iconSize}px`);
+		options.host.style.setProperty('--vo-desktop-icon-size', `${iconSize}px`);
 		const icons: HTMLElement[] = [];
-		const columns = Math.max(1, Math.floor(Math.max(80, layer.clientWidth) / 94));
-		const rows = Math.max(1, Math.floor(Math.max(90, layer.clientHeight) / 102));
+		const columns = Math.max(1, Math.floor(Math.max(80, layer.clientWidth) / pitchX));
+		const rows = Math.max(1, Math.floor(Math.max(90, layer.clientHeight) / pitchY));
 		const occupied = new Set<string>();
 		const slot = (column: number, row: number): string => column + ':' + row;
 		let next = 0;
@@ -536,6 +569,8 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			const button = document.createElement('button');
 			button.type = 'button';
 			button.className = 'vo-desktop-icon';
+			button.style.width = `${cellWidth}px`;
+			button.style.height = `${cellHeight}px`;
 			button.dataset.path = entry.path;
 			button.dataset.name = entry.name;
 			const displayName = entry.desktopEntry?.name || entry.name;
@@ -545,7 +580,9 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			button.setAttribute('aria-selected', String(selectedPaths.has(entry.path)));
 			if (selectedPaths.has(entry.path)) button.classList.add('vo-selected');
 			const img = document.createElement('img');
-			applyDesktopEntryIcon(img, entry);
+			img.style.width = `${iconSize}px`;
+			img.style.height = `${iconSize}px`;
+			applyDesktopEntryIcon(img, entry, iconSize);
 			img.alt = '';
 			const title = document.createElement('span');
 			title.textContent = displayName;
@@ -560,8 +597,8 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 				next++;
 			}
 			occupied.add(slot(column, row));
-			button.style.left = column * 94 + 'px';
-			button.style.top = row * 102 + 'px';
+			button.style.left = column * pitchX + 'px';
+			button.style.top = row * pitchY + 'px';
 			let ignoreDragClick = false;
 			button.addEventListener('click', (event) => {
 				event.stopPropagation();
@@ -594,8 +631,8 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 				activePointerDrags++;
 				const startX = event.clientX;
 				const startY = event.clientY;
-				const originalX = column * 94;
-				const originalY = row * 102;
+				const originalX = column * pitchX;
+				const originalY = row * pitchY;
 				const group =
 					selectedPaths.size > 1 && selectedPaths.has(entry.path)
 						? [...layer.querySelectorAll<HTMLButtonElement>('.vo-desktop-icon')]
@@ -603,8 +640,8 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 								.map((icon) => ({
 									icon,
 									name: icon.dataset.name ?? icon.title,
-									column: Math.round(icon.offsetLeft / 94),
-									row: Math.round(icon.offsetTop / 102),
+									column: Math.round(icon.offsetLeft / pitchX),
+									row: Math.round(icon.offsetTop / pitchY),
 								}))
 						: [];
 				let dragging = false;
@@ -627,14 +664,14 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 						for (const member of group) {
 							member.icon.classList.add('vo-desktop-icon-dragging');
 							member.icon.style.left =
-								Math.max(0, Math.min(member.column * 94 + dx, layer.clientWidth - 90)) + 'px';
+								Math.max(0, Math.min(member.column * pitchX + dx, layer.clientWidth - cellWidth)) + 'px';
 							member.icon.style.top =
-								Math.max(0, Math.min(member.row * 102 + dy, layer.clientHeight - 96)) + 'px';
+								Math.max(0, Math.min(member.row * pitchY + dy, layer.clientHeight - cellHeight)) + 'px';
 						}
 					} else {
 						button.classList.add('vo-desktop-icon-dragging');
-						button.style.left = Math.max(0, Math.min(originalX + dx, layer.clientWidth - 90)) + 'px';
-						button.style.top = Math.max(0, Math.min(originalY + dy, layer.clientHeight - 96)) + 'px';
+						button.style.left = Math.max(0, Math.min(originalX + dx, layer.clientWidth - cellWidth)) + 'px';
+						button.style.top = Math.max(0, Math.min(originalY + dy, layer.clientHeight - cellHeight)) + 'px';
 					}
 				};
 				const end = (current: PointerEvent): void => {
@@ -661,13 +698,13 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 						});
 					} else if (dragging && current.type !== 'pointercancel' && !overWindow) {
 						if (group.length) {
-							const dx = Math.round(button.offsetLeft / 94) - column;
-							const dy = Math.round(button.offsetTop / 102) - row;
+							const dx = Math.round(button.offsetLeft / pitchX) - column;
+							const dy = Math.round(button.offsetTop / pitchY) - row;
 							const otherSlots = new Set(
 								[...layer.querySelectorAll<HTMLButtonElement>('.vo-desktop-icon')]
 									.filter((icon) => !selectedPaths.has(icon.dataset.path ?? ''))
 									.map((icon) =>
-										slot(Math.round(icon.offsetLeft / 94), Math.round(icon.offsetTop / 102))
+										slot(Math.round(icon.offsetLeft / pitchX), Math.round(icon.offsetTop / pitchY))
 									)
 							);
 							const destinations = group.map((member) => ({
@@ -691,8 +728,8 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 							}
 						} else {
 							placements[entry.name] = {
-								column: Math.max(0, Math.min(columns - 1, Math.round(button.offsetLeft / 94))),
-								row: Math.max(0, Math.min(rows - 1, Math.round(button.offsetTop / 102))),
+								column: Math.max(0, Math.min(columns - 1, Math.round(button.offsetLeft / pitchX))),
+								row: Math.max(0, Math.min(rows - 1, Math.round(button.offsetTop / pitchY))),
 							};
 							persistPlacements();
 							select(entry.path);
@@ -732,7 +769,7 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 				if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
 					event.preventDefault();
 					const index = entries.findIndex((item) => item.path === entry.path);
-					const columns = Math.max(1, Math.floor(Math.max(80, layer.clientWidth) / 94));
+					const columns = Math.max(1, Math.floor(Math.max(80, layer.clientWidth) / pitchX));
 					const direction =
 						event.key === 'ArrowUp'
 							? -columns
@@ -789,8 +826,24 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			try {
 				const kernel = await getKernel();
 				if (disposed || requested !== generation) return;
+				const showHome = xfconf.getProperty('xfdesktop', '/desktop-icons/show-home');
+				const buildEntriesWithHome = (fileEntries: DesktopIconEntry[]): DesktopIconEntry[] => {
+					const sorted = fileEntries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+					if (!showHome || sorted.some((item) => item.name === 'Home')) return sorted;
+					return [
+						{
+							name: 'Home',
+							path: homeDirectory,
+							directory: true,
+							size: 0,
+							modified: 0,
+							isHome: true,
+						},
+						...sorted,
+					];
+				};
 				if (!(await kernel.fs.exists(desktopDirectory))) {
-					entries = [];
+					entries = buildEntriesWithHome([]);
 					draw();
 					return;
 				}
@@ -836,7 +889,7 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 					)
 				).filter((item): item is DesktopIconEntry => item !== null);
 				if (disposed || requested !== generation) return;
-				entries = next.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+				entries = buildEntriesWithHome(next);
 				selectedPaths = new Set(
 					entries.filter((entry) => selectedPaths.has(entry.path)).map((entry) => entry.path)
 				);
@@ -915,6 +968,17 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 	options.host.addEventListener('dragover', onDesktopDragOver);
 	options.host.addEventListener('dragleave', onDesktopDragLeave);
 	options.host.addEventListener('drop', onDesktopDrop);
+	const unsubXfconf = xfconf.subscribe(
+		(change) => {
+			if (disposed) return;
+			if (change.path === '/desktop-icons/icon-size') {
+				draw();
+			} else if (change.path === '/desktop-icons/show-home') {
+				void refresh();
+			}
+		},
+		{ channel: 'xfdesktop' }
+	);
 	void getKernel()
 		.then((kernel) => {
 			if (disposed) return;
@@ -938,6 +1002,7 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			disposed = true;
 			generation++;
 			unsubscribe();
+			unsubXfconf();
 			dismissMenu();
 			dismissDialog();
 			window.removeEventListener('vibeos:files-changed', onExternalChange);

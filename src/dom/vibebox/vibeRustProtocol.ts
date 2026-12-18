@@ -15,6 +15,7 @@ export type RustWorkerRequest =
 	// fetches each pack the guest first touches, synchronously, while Rust waits for the sector
 	| { type: 'diskVext'; drive: number; map: ArrayBuffer }
 	| { type: 'restore'; vds: ArrayBuffer }
+	| { type: 'save' }
 	| { type: 'run' }
 	| { type: 'pause' }
 	| { type: 'keys'; bytes: number[] }
@@ -57,6 +58,7 @@ export interface RustRenderStats {
 export type RustWorkerEvent =
 	| { type: 'ready'; threads: number; threaded: boolean }
 	| { type: 'restored'; ms: number }
+	| { type: 'saved'; vds: ArrayBuffer }
 	// count tiles: rects holds x, y, w, h per tile (Uint16), pixels their R, G, B, A rows packed
 	// one after another, w * h * 4 bytes each
 	| { type: 'frame'; width: number; height: number; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }

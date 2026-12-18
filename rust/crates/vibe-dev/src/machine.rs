@@ -124,6 +124,10 @@ pub struct Hw {
 	pub dma: DualDma,
 	/// Sound Blaster 16 (0x220), OPL3 (0x388), MPU-401 (0x330), PC speaker and gameport (0x201).
 	pub audio: AudioHardware,
+	/// Nanosecond accumulator for draining active SB16 DMA playback at 44.1 kHz.
+	audio_playback_ns: u64,
+	/// Virtual timestamp until which a host audio pull owns SB16 playback draining.
+	audio_host_pull_until_ns: u64,
 	/// Nanosecond accumulator for 1 kHz UHCI frame processing.
 	usb_frame_ns: u64,
 	/// Nanosecond accumulator for periodic 8042 IRQ1/IRQ12 watchdog re-arming.
@@ -461,8 +465,9 @@ impl Hw {
 	}
 
 	fn acpi_port(port: u16) -> bool {
-		// 0xCF9 (RESET_REG) is registered too, but the PCI bus decodes 0xCF8-0xCFF first
-		(crate::acpi::ACPI_PM1A_EVT_BLK..crate::acpi::ACPI_PM_TMR_BLK + crate::acpi::ACPI_PM_TMR_LEN as u16).contains(&port) || port == crate::acpi::ACPI_SMI_CMD_PORT
+		(crate::acpi::ACPI_PM1A_EVT_BLK..crate::acpi::ACPI_PM_TMR_BLK + crate::acpi::ACPI_PM_TMR_LEN as u16).contains(&port)
+			|| port == crate::acpi::ACPI_SMI_CMD_PORT
+			|| port == crate::acpi::ACPI_RESET_REG_PORT
 	}
 
 	fn serial_mouse_port(&self, port: u16) -> bool {
@@ -1013,6 +1018,23 @@ impl Hw {
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
 			self.audio.step_recording(&mut ctx, ns as f64 / 1e9);
 		}
+		if self.audio.is_playback_active() && ns > 0 && self.now_ns >= self.audio_host_pull_until_ns {
+			const DRAIN_RATE_HZ: f64 = 44_100.0;
+			const MAX_DRAIN_FRAMES_PER_TICK: usize = 4410;
+			self.audio_playback_ns = self.audio_playback_ns.saturating_add(ns);
+			let raw_frames = ((self.audio_playback_ns as f64) * DRAIN_RATE_HZ / 1e9).floor() as usize;
+			if raw_frames > 0 {
+				let consumed_ns = ((raw_frames as f64) * 1e9 / DRAIN_RATE_HZ).round() as u64;
+				self.audio_playback_ns = self.audio_playback_ns.saturating_sub(consumed_ns);
+				let frames = raw_frames.min(MAX_DRAIN_FRAMES_PER_TICK);
+				let (flat, high) = self.ram.split_flat_and_high_mut();
+				let _guard = HighRamGuard::enter(high);
+				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
+				let _ = self.audio.mix_audio_samples(&mut ctx, frames, DRAIN_RATE_HZ, None);
+			}
+		} else if !self.audio.is_playback_active() {
+			self.audio_playback_ns = 0;
+		}
 		if self.ram.allocated_chunk_count() > 0 {
 			self.balloon_reclaim_ns = self.balloon_reclaim_ns.saturating_add(ns);
 			if self.balloon_reclaim_ns >= 250_000_000 {
@@ -1343,6 +1365,10 @@ impl Bus for Hw {
 	fn io_write(&mut self, port: u16, size: u8, value: u32) {
 		// ISA POST / I/O delay ports (0x80, 0xE9, 0xED): zero-cost no-op fast path.
 		if matches!(port, 0x80 | 0xE9 | 0xED) {
+			return;
+		}
+		// 1-byte writes to 0xCF9 target ACPI RESET_REG before PCI config space decodes 0xCF8..=0xCFF.
+		if port == crate::acpi::ACPI_RESET_REG_PORT && size == 1 && self.dev_out(port, size, value) {
 			return;
 		}
 		if PciBus::owns_port(port) {
@@ -2650,6 +2676,8 @@ impl Machine {
 			vmm_dev,
 			dma,
 			audio,
+			audio_playback_ns: 0,
+			audio_host_pull_until_ns: 0,
 			usb_frame_ns: 0,
 			kbd_watchdog_ns: 0,
 			balloon: BalloonController::default(),
@@ -3126,6 +3154,8 @@ impl Machine {
 			vmm_dev,
 			dma,
 			audio,
+			audio_playback_ns: 0,
+			audio_host_pull_until_ns: 0,
 			usb_frame_ns: 0,
 			kbd_watchdog_ns: 0,
 			balloon: BalloonController::default(),
@@ -4294,6 +4324,38 @@ impl Machine {
 	/// True when the guest has an active unpaused SB16 ADC DMA recording transfer.
 	pub fn is_audio_recording(&self) -> bool {
 		self.board.hw.audio.is_recording()
+	}
+
+	/// Mixes SB16 DMA/DAC, OPL3 FM, and PC speaker into interleaved stereo `f32` samples.
+	pub fn mix_audio_samples(&mut self, frames: usize, sample_rate: f64) -> Vec<f32> {
+		let hw = &mut self.board.hw;
+		hw.audio_host_pull_until_ns = hw.now_ns.saturating_add(500_000_000);
+		hw.audio_playback_ns = 0;
+		let rate = if sample_rate.is_finite() && sample_rate > 0.0 {
+			sample_rate.clamp(4000.0, 192_000.0)
+		} else {
+			44_100.0
+		};
+		let clamped_frames = frames.min(16_384);
+		let p61 = hw.chip.in8(0x61);
+		let ch2_reload = if hw.chip.pit.ch[2].reload > 0 {
+			hw.chip.pit.ch[2].reload as u32
+		} else {
+			0x10000
+		};
+		let out = {
+			let (flat, high) = hw.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx {
+				mem: PhysMem { ram: flat },
+				irq: &mut hw.irq,
+				dma: Some(&mut hw.dma),
+				now_ns: hw.now_ns,
+			};
+			hw.audio.mix_audio_samples(&mut ctx, clamped_frames, rate, Some((p61, ch2_reload)))
+		};
+		hw.service();
+		out
 	}
 
 	/// Returns the single active mouse transport selected by priority.
@@ -5940,5 +6002,105 @@ mod tests {
 		}
 		assert_eq!(m.take_coexec_apps(), vec!["vapp-blender".to_string()]);
 		assert!(m.take_coexec_apps().is_empty());
+	}
+
+	#[test]
+	fn acpi_0xcf9_reset_not_shadowed_by_pci_config_address() {
+		let mut floppy = vec![0u8; 1440 * 1024];
+		floppy[0] = 0xF4; // HLT
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(1)
+				.with_disk(0x00, fd0),
+		)
+		.expect("cold boot floppy");
+
+		// Register a PCI host bridge at 0:0.0 and verify 0xCF8/0xCFC PCI config accesses remain untouched.
+		let mut config = [0u8; 256];
+		config[0..2].copy_from_slice(&0x8086u16.to_le_bytes());
+		config[2..4].copy_from_slice(&0x1237u16.to_le_bytes());
+		m.board.hw.pci.devices.push(crate::pci::PciDevice {
+			bus: 0,
+			slot: 0,
+			func: 0,
+			config,
+			bars: Vec::new(),
+		});
+		m.board.io_write(0xCF8, 4, 0x8000_0000);
+		assert_eq!(m.board.hw.pci.config_address, 0x8000_0000);
+		assert_eq!(m.board.io_read(0xCF8, 4), 0x8000_0000);
+		assert_eq!(m.board.io_read(0xCFC, 4), 0x1237_8086);
+		m.board.io_write(0xCF8, 4, 0x8000_003C);
+		m.board.io_write(0xCFC, 1, 0x0B);
+		assert_eq!(m.board.io_read(0xCFC, 1), 0x0B);
+		m.board.io_write(0xCF8, 4, 0x8000_0000);
+
+		// 1-byte write 0x02 or 0x04 to 0xCF9 must not reset and must not corrupt pci.config_address.
+		m.board.io_write(0xCF9, 1, 0x02);
+		m.board.io_write(0xCF9, 1, 0x04);
+		assert!(!m.board.hw.reset_requested);
+		assert_eq!(m.board.hw.pci.config_address, 0x8000_0000);
+
+		// 1-byte write 0x06 (or 0x0E) to 0xCF9 triggers ACPI reset.
+		m.board.io_write(0xCF9, 1, 0x06);
+		assert!(m.board.hw.reset_requested);
+		assert_eq!(m.board.hw.pci.config_address, 0x8000_0000);
+
+		m.board.hw.reset_requested = false;
+		m.board.io_write(0xCF9, 1, 0x0E);
+		assert!(m.board.hw.reset_requested);
+	}
+
+	#[test]
+	fn sb16_dma_playback_drains_on_advance_devices_and_fires_irq5() {
+		let mut floppy = vec![0u8; 1440 * 1024];
+		floppy[0] = 0xF4;
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(1)
+				.with_disk(0x00, fd0),
+		)
+		.expect("cold boot floppy");
+
+		// Unmask IRQ 5 on master PIC (bit 5).
+		let imr = m.board.hw.chip.pic[0].imr;
+		m.board.hw.chip.pic[0].imr = imr & !(1 << 5);
+		m.board.hw.chip.pic[0].irr = 0;
+
+		// Program DMA channel 1 for single-cycle read from physical address 0x2000 (256 bytes).
+		m.board.hw.ram[0x2000..0x2100].fill(0xA0);
+		m.board.io_write(0x0A, 1, 0x05); // mask ch 1
+		m.board.io_write(0x0C, 1, 0x00); // clear flip-flop
+		m.board.io_write(0x0B, 1, 0x49); // single, increment, read (mem->dev), ch 1
+		m.board.io_write(0x02, 1, 0x00); // base lo
+		m.board.io_write(0x02, 1, 0x20); // base hi (0x2000)
+		m.board.io_write(0x83, 1, 0x00); // page 0
+		m.board.io_write(0x03, 1, 0xFF); // count lo (255 -> 256 bytes)
+		m.board.io_write(0x03, 1, 0x00); // count hi
+		m.board.io_write(0x0A, 1, 0x01); // unmask ch 1
+
+		// Program SB16 DSP: speaker on, 22050 Hz, 8-bit single-cycle DMA of 64 samples.
+		m.board.io_write(0x22C, 1, 0xD1);
+		m.board.io_write(0x22C, 1, 0x41);
+		m.board.io_write(0x22C, 1, (22050 >> 8) as u32);
+		m.board.io_write(0x22C, 1, (22050 & 0xFF) as u32);
+		m.board.io_write(0x22C, 1, 0xC0); // 8-bit single-cycle DMA output
+		m.board.io_write(0x22C, 1, 0x00); // unsigned mono
+		m.board.io_write(0x22C, 1, 63);   // length - 1
+		m.board.io_write(0x22C, 1, 0);
+
+		assert!(m.board.hw.audio.is_playback_active());
+		// Advance 20 ms of virtual time (~441 DSP samples at 22050 Hz): completes the 64-sample block and raises IRQ 5.
+		m.board.hw.advance_devices(20_000_000, 2_000_000.0);
+		assert!(!m.board.hw.audio.is_playback_active());
+		assert_ne!(m.board.hw.chip.pic[0].irr & (1 << 5), 0, "SB16 DMA completion must raise IRQ 5");
 	}
 }

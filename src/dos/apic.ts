@@ -556,7 +556,7 @@ export class IoApic implements MmioHandler {
 	remoteIrr = 0;
 
 	constructor(ioApicId = 0, onDeliverVector?: IoApicDeliverHandler) {
-		this.ioApicId = ioApicId & 0x0F;
+		this.ioApicId = ioApicId & 0xFF;
 		this.onDeliverVector = onDeliverVector;
 		this.reset();
 	}
@@ -653,14 +653,14 @@ export class IoApic implements MmioHandler {
 
 	private readIndirect(sel: number): number {
 		if (sel === 0x00) {
-			return ((this.ioApicId & 0x0F) << 24) >>> 0;
+			return ((this.ioApicId & 0xFF) << 24) >>> 0;
 		}
 		if (sel === 0x01) {
 			// Version 0x11, Max Redirection Entry = 23 (24 entries)
 			return 0x00170011;
 		}
 		if (sel === 0x02) {
-			return ((this.ioApicId & 0x0F) << 24) >>> 0;
+			return ((this.ioApicId & 0xFF) << 24) >>> 0;
 		}
 		if (sel >= 0x10 && sel <= 0x3F) {
 			const idx = (sel - 0x10) >>> 1;
@@ -678,7 +678,7 @@ export class IoApic implements MmioHandler {
 	private writeIndirect(sel: number, value: number): void {
 		const v = value >>> 0;
 		if (sel === 0x00) {
-			this.ioApicId = (v >>> 24) & 0x0F;
+			this.ioApicId = (v >>> 24) & 0xFF;
 			return;
 		}
 		if (sel >= 0x10 && sel <= 0x3F) {
@@ -766,7 +766,7 @@ export class IoApic implements MmioHandler {
 	}
 
 	importState(state: Partial<IoApicState>): void {
-		this.ioApicId = (state.ioApicId ?? 0) & 0x0F;
+		this.ioApicId = (state.ioApicId ?? 0) & 0xFF;
 		this.regSel = (state.regSel ?? 0) & 0xFF;
 		for (let i = 0; i < IoApic.NUM_ENTRIES; i++) {
 			this.redirLo[i] = (state.redirLo?.[i] ?? 0x00010000) >>> 0;

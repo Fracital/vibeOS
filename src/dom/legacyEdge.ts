@@ -105,13 +105,83 @@ interface VibeEdgeWasmExports {
 	edge_alloc?: (size: number) => number;
 	edge_free?: (ptr: number, size: number) => void;
 	edge_dealloc?: (ptr: number, size: number) => void;
-	edge_eval_js?: (ptr: number, len: number) => number;
+	edge_last_len?: () => number;
 }
 
-interface Js2WasmGlobal {
-	eval?: (code: string) => unknown;
-	evaluate?: (code: string) => unknown;
-	compileAndRun?: (code: string) => unknown;
+interface RustEdgeSettingsSnapshot {
+	search_provider?: string;
+	show_favorites_bar?: boolean;
+	show_home_button?: boolean;
+	send_do_not_track?: boolean;
+	block_popups?: boolean;
+	offer_to_save_passwords?: boolean;
+	save_form_entries?: boolean;
+}
+
+interface RustEdgeAppSnapshot {
+	theme?: EdgeTheme;
+	is_private?: boolean;
+	current_tab_id?: string | null;
+	tabs?: Array<{ id?: string; address?: string; title?: string; is_pinned?: boolean; is_muted?: boolean }>;
+	settings?: RustEdgeSettingsSnapshot;
+	devtools_open?: boolean;
+	devtools_panel?: string;
+}
+
+export interface WasmDispatchResponse {
+	ok: boolean;
+	error?: string | null;
+	effects?: unknown[];
+	data?: Record<string, unknown> | null;
+	snapshot?: RustEdgeAppSnapshot;
+}
+
+const VALID_SEARCH_ENGINES = new Set<EdgeSearchEngine>(['Bing', 'DuckDuckGo', 'Google', 'Wikipedia']);
+const VALID_DEVTOOLS_PANELS = new Set<EdgeDevToolsPanel>(['elements', 'console', 'network', 'sources', 'performance']);
+
+function toRustDevToolsPanel(panel: string): string {
+	switch (panel.toLowerCase()) {
+		case 'console':
+			return 'Console';
+		case 'network':
+			return 'Network';
+		case 'sources':
+			return 'Sources';
+		case 'performance':
+			return 'Performance';
+		default:
+			return 'Elements';
+	}
+}
+
+export function evalDevToolsJs(
+	code: string,
+	context: {
+		location: string;
+		title: string;
+		tabs: number;
+		contentWindow?: (Window & { eval?: (s: string) => unknown }) | null;
+	}
+): unknown {
+	try {
+		if (context.contentWindow && typeof context.contentWindow.eval === 'function') {
+			return context.contentWindow.eval(code);
+		}
+	} catch (err) {
+		if (!(err instanceof DOMException && err.name === 'SecurityError')) {
+			throw err;
+		}
+	}
+	try {
+		const exprFn = new Function('location', 'title', 'tabs', `return (${code});`);
+		return exprFn(context.location, context.title, context.tabs);
+	} catch (err) {
+		if (!(err instanceof SyntaxError)) {
+			throw err;
+		}
+		const stmtFn = new Function('location', 'title', 'tabs', code);
+		return stmtFn(context.location, context.title, context.tabs);
+	}
 }
 
 const DEFAULT_FAVORITES: EdgeFavorite[] = [
@@ -121,11 +191,13 @@ const DEFAULT_FAVORITES: EdgeFavorite[] = [
 	{ id: 'fav-pdf', title: 'dummy.pdf (Sample PDF)', url: 'edge://pdf/dummy.pdf', createdAt: Date.now() - 18000000 },
 ];
 
-class VibeEdgeEngineBridge {
+export class VibeEdgeEngineBridge {
 	private wasmExports: VibeEdgeWasmExports | null = null;
 	private wasmLoaded = false;
 	private wasmStatusText = 'TS state mirror (vibe-edge.wasm standby)';
 	private state: EdgeEngineSnapshot;
+	private tsTabToRustGuid = new Map<number, string>();
+	private pendingTabs: Array<{ id: number; url: string }> = [];
 
 	constructor(inPrivate: boolean) {
 		this.state = {
@@ -176,29 +248,259 @@ class VibeEdgeEngineBridge {
 		};
 	}
 
-	async initWasm(): Promise<void> {
+	private freeWasmPtr(ptr: number, size: number): void {
+		if (!ptr || size <= 0 || !this.wasmExports) return;
+		if (typeof this.wasmExports.edge_free === 'function') {
+			this.wasmExports.edge_free(ptr, size);
+		} else if (typeof this.wasmExports.edge_dealloc === 'function') {
+			this.wasmExports.edge_dealloc(ptr, size);
+		}
+	}
+
+	private readLengthPrefixedJson<T>(ptr: number): T | null {
+		if (!ptr || !this.wasmExports?.memory) return null;
+		let payloadLen = 0;
 		try {
-			const url = assetUrl('/vibedos-wasm/vibe-edge.wasm');
-			const res = await fetch(url);
-			if (!res.ok) return;
-			const contentType = res.headers.get('content-type') || '';
-			if (contentType.includes('text/html')) return;
-			const bytes = await res.arrayBuffer();
-			if (bytes.byteLength < 8) return;
-			const magic = new Uint8Array(bytes, 0, 4);
-			if (magic[0] !== 0x00 || magic[1] !== 0x61 || magic[2] !== 0x73 || magic[3] !== 0x6d) return;
-			const { instance } = await WebAssembly.instantiate(bytes, {
-				env: {
-					edge_host_log: () => {},
-				},
-			});
-			const exports = instance.exports as unknown as VibeEdgeWasmExports;
+			const buf = this.wasmExports.memory.buffer;
+			if (ptr < 0 || ptr + 4 > buf.byteLength) return null;
+			payloadLen = new DataView(buf, ptr, 4).getUint32(0, true);
+			if (ptr + 4 + payloadLen > buf.byteLength) return null;
+			const slice = new Uint8Array(buf, ptr + 4, payloadLen);
+			const text = new TextDecoder().decode(slice);
+			return JSON.parse(text) as T;
+		} catch {
+			return null;
+		} finally {
+			this.freeWasmPtr(ptr, 4 + payloadLen);
+		}
+	}
+
+	private applyRustSnapshot(rust: RustEdgeAppSnapshot): void {
+		if (rust.theme === 'Light' || rust.theme === 'Dark') {
+			this.state.theme = rust.theme;
+		}
+		if (rust.settings) {
+			if (typeof rust.settings.show_favorites_bar === 'boolean') {
+				this.state.showFavoritesBar = rust.settings.show_favorites_bar;
+			}
+			if (typeof rust.settings.show_home_button === 'boolean') {
+				this.state.showHomeButton = rust.settings.show_home_button;
+			}
+			if (typeof rust.settings.send_do_not_track === 'boolean') {
+				this.state.doNotTrack = rust.settings.send_do_not_track;
+			}
+			if (typeof rust.settings.block_popups === 'boolean') {
+				this.state.blockPopups = rust.settings.block_popups;
+			}
+			if (typeof rust.settings.offer_to_save_passwords === 'boolean') {
+				this.state.savePasswords = rust.settings.offer_to_save_passwords;
+			}
+			if (typeof rust.settings.save_form_entries === 'boolean') {
+				this.state.saveForms = rust.settings.save_form_entries;
+			}
+			if (
+				typeof rust.settings.search_provider === 'string' &&
+				VALID_SEARCH_ENGINES.has(rust.settings.search_provider as EdgeSearchEngine)
+			) {
+				this.state.searchEngine = rust.settings.search_provider as EdgeSearchEngine;
+			}
+		}
+		if (typeof rust.devtools_open === 'boolean') {
+			this.state.devtoolsOpen = rust.devtools_open;
+		}
+		if (typeof rust.devtools_panel === 'string') {
+			const lower = rust.devtools_panel.toLowerCase() as EdgeDevToolsPanel;
+			if (VALID_DEVTOOLS_PANELS.has(lower)) {
+				this.state.devtoolsPanel = lower;
+			}
+		}
+	}
+
+	private callWasmDispatch(cmdObj: Record<string, unknown>): WasmDispatchResponse | null {
+		if (
+			!this.wasmExports?.memory ||
+			typeof this.wasmExports.edge_dispatch !== 'function' ||
+			typeof this.wasmExports.edge_alloc !== 'function'
+		) {
+			return null;
+		}
+		const encoded = new TextEncoder().encode(JSON.stringify(cmdObj));
+		const inPtr = encoded.length > 0 ? this.wasmExports.edge_alloc(encoded.length) : 0;
+		if (encoded.length > 0 && !inPtr) return null;
+		let outPtr = 0;
+		try {
+			if (encoded.length > 0) {
+				new Uint8Array(this.wasmExports.memory.buffer, inPtr, encoded.length).set(encoded);
+			}
+			outPtr = this.wasmExports.edge_dispatch(inPtr, encoded.length);
+		} finally {
+			if (inPtr) this.freeWasmPtr(inPtr, encoded.length);
+		}
+		const resp = this.readLengthPrefixedJson<WasmDispatchResponse>(outPtr);
+		if (resp?.snapshot) {
+			this.applyRustSnapshot(resp.snapshot);
+		}
+		return resp;
+	}
+
+	private resolveRustTabId(rawId: unknown): string | undefined {
+		if (typeof rawId === 'string' && rawId) return rawId;
+		if (typeof rawId === 'number') return this.tsTabToRustGuid.get(rawId);
+		return undefined;
+	}
+
+	private buildEdgeCommand(action: string, payload?: Record<string, unknown>): Record<string, unknown> {
+		const tabId = this.resolveRustTabId(payload?.tab_id ?? payload?.id);
+		switch (action) {
+			case 'new_tab':
+				return {
+					cmd: 'new_tab',
+					url: typeof payload?.url === 'string' && payload.url !== START_URL ? payload.url : null,
+					activate: payload?.activate !== false,
+				};
+			case 'select_tab':
+			case 'switch_tab':
+				return tabId ? { cmd: 'switch_tab', tab_id: tabId } : { cmd: 'get_snapshot' };
+			case 'close_tab':
+				return { cmd: 'close_tab', ...(tabId ? { tab_id: tabId } : {}) };
+			case 'pin_tab':
+				return { cmd: 'pin_tab', ...(tabId ? { tab_id: tabId } : {}) };
+			case 'mute_tab':
+				return { cmd: 'mute_tab', ...(tabId ? { tab_id: tabId } : {}) };
+			case 'navigate':
+				return {
+					cmd: 'navigate',
+					input: String(payload?.input ?? payload?.url ?? ''),
+					...(tabId ? { tab_id: tabId } : {}),
+				};
+			case 'navigation_completed':
+				return {
+					cmd: 'navigation_completed',
+					...(tabId ? { tab_id: tabId } : {}),
+					url: String(payload?.url ?? ''),
+					title: String(payload?.title ?? ''),
+					success: payload?.success !== false,
+				};
+			case 'set_tabs_aside':
+				return { cmd: 'set_tabs_aside' };
+			case 'set_theme':
+				return { cmd: 'set_theme', theme: payload?.theme === 'Dark' ? 'Dark' : 'Light' };
+			case 'toggle_favorites_bar':
+				return { cmd: 'toggle_favorites_bar' };
+			case 'toggle_home_button':
+				return { cmd: 'toggle_home_button' };
+			case 'clear_browsing_data':
+				return { cmd: 'clear_browsing_data' };
+			case 'set_search_engine':
+				return {
+					cmd: 'update_settings',
+					patch: { search_provider: String(payload?.engine ?? 'Bing') },
+				};
+			case 'add_favorite':
+				return {
+					cmd: 'add_favorite',
+					title: String(payload?.title ?? ''),
+					url: String(payload?.url ?? ''),
+				};
+			case 'remove_favorite':
+				return { cmd: 'remove_favorite', url: String(payload?.url ?? '') };
+			case 'toggle_reading_list':
+				return {
+					cmd: 'toggle_reading_list',
+					title: String(payload?.title ?? ''),
+					url: String(payload?.url ?? ''),
+				};
+			case 'toggle_devtools':
+			case 'devtools_toggle':
+				return { cmd: 'devtools_toggle' };
+			case 'devtools_select_panel':
+				return {
+					cmd: 'devtools_select_panel',
+					panel: toRustDevToolsPanel(String(payload?.panel ?? 'elements')),
+				};
+			case 'devtools_eval':
+				return {
+					cmd: 'devtools_eval',
+					expression: String(payload?.expression ?? payload?.code ?? ''),
+				};
+			case 'open_find':
+				return { cmd: 'open_find' };
+			case 'close_find':
+				return { cmd: 'close_find' };
+			case 'find_query':
+				return {
+					cmd: 'find_query',
+					query: String(payload?.query ?? ''),
+					...(payload?.page_text !== undefined ? { page_text: String(payload.page_text) } : {}),
+				};
+			case 'find_step':
+				return { cmd: 'find_step', backwards: Boolean(payload?.backwards) };
+			default:
+				return { cmd: action, ...(payload ?? {}) };
+		}
+	}
+
+	async initWasm(preloadedExports?: VibeEdgeWasmExports): Promise<void> {
+		try {
+			let exports: VibeEdgeWasmExports;
+			if (preloadedExports) {
+				exports = preloadedExports;
+			} else {
+				const url = assetUrl('/vibedos-wasm/vibe-edge.wasm');
+				const res = await fetch(url);
+				if (!res.ok) return;
+				const contentType = res.headers.get('content-type') || '';
+				if (contentType.includes('text/html')) return;
+				const bytes = await res.arrayBuffer();
+				if (bytes.byteLength < 8) return;
+				const magic = new Uint8Array(bytes, 0, 4);
+				if (magic[0] !== 0x00 || magic[1] !== 0x61 || magic[2] !== 0x73 || magic[3] !== 0x6d) return;
+				const { instance } = await WebAssembly.instantiate(bytes, {
+					env: {
+						edge_host_log: () => {},
+					},
+				});
+				exports = instance.exports as unknown as VibeEdgeWasmExports;
+			}
 			if (typeof exports.edge_init === 'function') {
 				exports.edge_init();
 			}
 			this.wasmExports = exports;
 			this.wasmLoaded = true;
 			this.wasmStatusText = 'Rust vibe-edge.wasm active';
+
+			if (this.state.theme === 'Dark') {
+				this.callWasmDispatch({ cmd: 'set_theme', theme: 'Dark' });
+			}
+			if (typeof exports.edge_snapshot === 'function') {
+				const snapPtr = exports.edge_snapshot();
+				const initialSnap = this.readLengthPrefixedJson<RustEdgeAppSnapshot>(snapPtr);
+				if (initialSnap) {
+					if (this.pendingTabs.length > 0) {
+						const first = this.pendingTabs[0];
+						const initialRustGuid = initialSnap.tabs?.[0]?.id ?? initialSnap.current_tab_id ?? undefined;
+						if (initialRustGuid) {
+							this.tsTabToRustGuid.set(first.id, initialRustGuid);
+							if (first.url && first.url !== START_URL) {
+								this.callWasmDispatch({ cmd: 'navigate', input: first.url, tab_id: initialRustGuid });
+							}
+						}
+						for (let i = 1; i < this.pendingTabs.length; i++) {
+							const pending = this.pendingTabs[i];
+							const resp = this.callWasmDispatch({
+								cmd: 'new_tab',
+								url: pending.url !== START_URL ? pending.url : null,
+								activate: true,
+							});
+							if (resp?.data?.tab_id) {
+								this.tsTabToRustGuid.set(pending.id, String(resp.data.tab_id));
+							}
+						}
+						this.pendingTabs.length = 0;
+					}
+					this.applyRustSnapshot(initialSnap);
+				}
+			}
 		} catch {
 			// Fallback to the identical TypeScript state mirror when vibe-edge.wasm is not built yet.
 			this.wasmLoaded = false;
@@ -217,34 +519,36 @@ class VibeEdgeEngineBridge {
 	snapshot(): EdgeEngineSnapshot {
 		if (this.wasmExports && typeof this.wasmExports.edge_snapshot === 'function') {
 			try {
-				this.wasmExports.edge_snapshot();
+				const ptr = this.wasmExports.edge_snapshot();
+				const rustSnap = this.readLengthPrefixedJson<RustEdgeAppSnapshot>(ptr);
+				if (rustSnap) {
+					this.applyRustSnapshot(rustSnap);
+				}
 			} catch {
-				// Keep TS mirror authoritative if WASM snapshot returns a non-JSON handle.
+				// Keep TS mirror authoritative if WASM snapshot fails.
 			}
 		}
 		return this.state;
 	}
 
-	dispatch(action: string, payload?: Record<string, unknown>): void {
-		if (
-			this.wasmExports &&
-			this.wasmExports.memory &&
-			typeof this.wasmExports.edge_dispatch === 'function' &&
-			typeof this.wasmExports.edge_alloc === 'function'
-		) {
-			try {
-				const encoded = new TextEncoder().encode(JSON.stringify({ action, payload: payload ?? {} }));
-				const ptr = this.wasmExports.edge_alloc(encoded.length);
-				new Uint8Array(this.wasmExports.memory.buffer, ptr, encoded.length).set(encoded);
-				this.wasmExports.edge_dispatch(ptr, encoded.length);
-				if (typeof this.wasmExports.edge_free === 'function') {
-					this.wasmExports.edge_free(ptr, encoded.length);
-				} else if (typeof this.wasmExports.edge_dealloc === 'function') {
-					this.wasmExports.edge_dealloc(ptr, encoded.length);
-				}
-			} catch {
-				// Mirror handles all state transitions deterministically.
+	dispatch(action: string, payload?: Record<string, unknown>): WasmDispatchResponse | null {
+		if (!this.wasmLoaded) {
+			if (action === 'new_tab' && typeof payload?.id === 'number') {
+				this.pendingTabs.push({ id: payload.id, url: String(payload.url ?? START_URL) });
 			}
+			return null;
+		}
+		try {
+			const cmd = this.buildEdgeCommand(action, payload);
+			const resp = this.callWasmDispatch(cmd);
+			if (action === 'new_tab' && typeof payload?.id === 'number' && resp?.data?.tab_id) {
+				this.tsTabToRustGuid.set(payload.id, String(resp.data.tab_id));
+			} else if (action === 'close_tab' && typeof payload?.id === 'number') {
+				this.tsTabToRustGuid.delete(payload.id);
+			}
+			return resp;
+		} catch {
+			return null;
 		}
 	}
 }
@@ -431,7 +735,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 		{
 			id: nextConsoleId++,
 			level: 'info',
-			text: 'Microsoft EdgeHTML 18 F12 Developer Tools ready (js2wasm + live Stomp DOM bridge).',
+			text: 'Microsoft EdgeHTML 18 F12 Developer Tools ready (vibe-edge.wasm + JS runtime).',
 			timestamp: Date.now(),
 		},
 	];
@@ -606,20 +910,28 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 			const findCount = document.createElement('span');
 			findCount.style.fontSize = '12px';
 			findCount.style.opacity = '0.75';
-			const findNextBtn = makeButton('vibe-edge-subbar-btn', 'Next', 'Find next', () => runFindOnPage(findInput.value));
+			const findPrevBtn = makeButton('vibe-edge-subbar-btn', 'Prev', 'Find previous', () => runFindOnPage(findInput.value, true, true));
+			const findNextBtn = makeButton('vibe-edge-subbar-btn', 'Next', 'Find next', () => runFindOnPage(findInput.value, false, true));
 			const findCloseBtn = makeButton('vibe-edge-subbar-btn', 'Close', 'Close find bar', () => {
 				findBarOpen = false;
 				findBar.hidden = true;
+				clearFindHighlights();
+				engine.dispatch('close_find');
 			});
 			findInput.addEventListener('input', () => runFindOnPage(findInput.value));
 			findInput.addEventListener('keydown', (e) => {
-				if (e.key === 'Enter') runFindOnPage(findInput.value);
+				if (e.key === 'Enter') {
+					e.preventDefault();
+					runFindOnPage(findInput.value, e.shiftKey, true);
+				}
 				if (e.key === 'Escape') {
 					findBarOpen = false;
 					findBar.hidden = true;
+					clearFindHighlights();
+					engine.dispatch('close_find');
 				}
 			});
-			findBar.append(findInput, findCount, findNextBtn, findCloseBtn);
+			findBar.append(findInput, findCount, findPrevBtn, findNextBtn, findCloseBtn);
 
 			const webNotesBar = document.createElement('div');
 			webNotesBar.className = 'vibe-edge-subbar is-webnotes';
@@ -977,12 +1289,14 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 			}
 
 			function selectTab(tab: EdgeTab): void {
+				clearFindHighlights();
 				activeTab = tab;
 				for (const t of tabs) {
 					t.panel.hidden = t !== tab;
 				}
 				engine.dispatch('select_tab', { id: tab.id });
 				syncWindowChrome();
+				if (findBarOpen && findInput.value.trim()) runFindOnPage(findInput.value);
 				if (engine.snapshot().devtoolsOpen) renderDevTools();
 			}
 
@@ -1937,7 +2251,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 						<div>Microsoft EdgeHTML 18.19041</div>
 						<div>State engine: <code>${engine.statusLabel()}</code></div>
 						<div>Web transport: <code>Stomp (/scripts/stomp/) over Wisp</code></div>
-						<div>DevTools runtime: <code>F12 js2wasm + Live DOM/Console/Network</code></div>
+						<div>DevTools runtime: <code>F12 vibe-edge.wasm + Live DOM/Console/Network</code></div>
 						<div style="color:var(--edge-fg-muted);font-size:12px">Windows 10 Visual-Parity Legacy Edge for vibeOS (backwards-compatible launchers down to Windows 1.01).</div>
 					`;
 					main.append(info);
@@ -2127,34 +2441,141 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 				});
 			}
 
-			function runFindOnPage(query: string): void {
-				const q = query.trim().toLowerCase();
-				if (!q) {
-					findCount.textContent = '';
-					return;
+			const FIND_MARK_ATTR = 'data-vibe-edge-find';
+			let findMatchEls: HTMLElement[] = [];
+			let findActiveIdx = -1;
+
+			function clearFindHighlights(): void {
+				for (const mark of findMatchEls) {
+					const parent = mark.parentNode;
+					if (!parent) continue;
+					const textNode = mark.ownerDocument.createTextNode(mark.textContent || '');
+					parent.replaceChild(textNode, mark);
+					parent.normalize();
 				}
-				let text = '';
-				try {
-					text = activeTab?.iframe?.contentDocument?.body?.innerText || activeTab?.panel.innerText || '';
-				} catch {
-					text = activeTab?.panel.innerText || '';
-				}
-				const lower = text.toLowerCase();
-				let count = 0;
-				let pos = 0;
-				while ((pos = lower.indexOf(q, pos)) !== -1) {
-					count++;
-					pos += q.length;
-				}
-				findCount.textContent = count === 0 ? '0 matches' : `${count} match${count === 1 ? '' : 'es'}`;
+				findMatchEls = [];
+				findActiveIdx = -1;
 			}
 
-			// ---- F12 DevTools Drawer (js2wasm + Live DOM/Console/Network/Sources/Performance) ----
+			function highlightActiveFindMatch(idx: number): void {
+				for (let i = 0; i < findMatchEls.length; i++) {
+					const el = findMatchEls[i];
+					const active = i === idx;
+					el.style.background = active ? '#ff9632' : '#ffeb3b';
+					el.style.color = '#000000';
+					el.style.outline = active ? '1px solid #d83b01' : 'none';
+				}
+				const target = findMatchEls[idx];
+				if (target && typeof target.scrollIntoView === 'function') {
+					try {
+						target.scrollIntoView({ block: 'center', inline: 'nearest' });
+					} catch {
+						// Ignore scrollIntoView errors in synthetic DOMs.
+					}
+				}
+				findCount.textContent =
+					findMatchEls.length === 0 ? '0 matches' : `${idx + 1} of ${findMatchEls.length}`;
+			}
+
+			function getFindSearchRoots(): HTMLElement[] {
+				const roots: HTMLElement[] = [];
+				try {
+					const bodyEl = activeTab?.iframe?.contentDocument?.body;
+					if (bodyEl) roots.push(bodyEl);
+				} catch {
+					// Cross-origin frame cannot be traversed directly.
+				}
+				if (roots.length === 0 && activeTab?.panel) {
+					roots.push(activeTab.panel);
+				}
+				return roots;
+			}
+
+			function runFindOnPage(query: string, backwards = false, stepOnly = false): void {
+				const q = query.trim();
+				if (stepOnly && findMatchEls.length > 0 && q) {
+					const nextIdx =
+						(findActiveIdx + (backwards ? -1 : 1) + findMatchEls.length) % findMatchEls.length;
+					findActiveIdx = nextIdx;
+					highlightActiveFindMatch(nextIdx);
+					engine.dispatch('find_step', { backwards });
+					return;
+				}
+				clearFindHighlights();
+				if (!q) {
+					findCount.textContent = '';
+					engine.dispatch('find_query', { query: '', page_text: '' });
+					return;
+				}
+				const qLower = q.toLowerCase();
+				const roots = getFindSearchRoots();
+				const collectedText: string[] = [];
+				for (const rootNode of roots) {
+					const doc = rootNode.ownerDocument;
+					const textNodes: Text[] = [];
+					const walker = doc.createTreeWalker(rootNode, NodeFilter.SHOW_TEXT, {
+						acceptNode(node) {
+							const parent = node.parentElement;
+							if (!parent) return NodeFilter.FILTER_REJECT;
+							const tag = parent.tagName;
+							if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') {
+								return NodeFilter.FILTER_REJECT;
+							}
+							if (parent.hasAttribute(FIND_MARK_ATTR)) return NodeFilter.FILTER_REJECT;
+							return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+						},
+					});
+					let currentNode = walker.nextNode();
+					while (currentNode) {
+						textNodes.push(currentNode as Text);
+						currentNode = walker.nextNode();
+					}
+					for (const textNode of textNodes) {
+						const raw = textNode.nodeValue || '';
+						collectedText.push(raw);
+						const lower = raw.toLowerCase();
+						let searchPos = 0;
+						let idx = lower.indexOf(qLower, searchPos);
+						if (idx === -1) continue;
+						const frag = doc.createDocumentFragment();
+						while (idx !== -1) {
+							if (idx > searchPos) {
+								frag.appendChild(doc.createTextNode(raw.slice(searchPos, idx)));
+							}
+							const mark = doc.createElement('mark');
+							mark.setAttribute(FIND_MARK_ATTR, '1');
+							mark.style.padding = '0 1px';
+							mark.style.borderRadius = '2px';
+							mark.textContent = raw.slice(idx, idx + q.length);
+							frag.appendChild(mark);
+							findMatchEls.push(mark);
+							searchPos = idx + q.length;
+							idx = lower.indexOf(qLower, searchPos);
+						}
+						if (searchPos < raw.length) {
+							frag.appendChild(doc.createTextNode(raw.slice(searchPos)));
+						}
+						textNode.parentNode?.replaceChild(frag, textNode);
+					}
+				}
+				engine.dispatch('find_query', {
+					query: q,
+					page_text: collectedText.join('').slice(0, 8192),
+				});
+				if (findMatchEls.length === 0) {
+					findCount.textContent = '0 matches';
+					return;
+				}
+				findActiveIdx = backwards ? findMatchEls.length - 1 : 0;
+				highlightActiveFindMatch(findActiveIdx);
+			}
+
+			// ---- F12 DevTools Drawer (vibe-edge.wasm + Live DOM/Console/Network/Sources/Performance) ----
 
 			function toggleDevTools(force?: boolean): void {
 				const st = engine.snapshot();
 				st.devtoolsOpen = force !== undefined ? force : !st.devtoolsOpen;
-				engine.dispatch('toggle_devtools', { open: st.devtoolsOpen });
+				engine.dispatch('devtools_toggle', { open: st.devtoolsOpen });
 				renderDevTools();
 			}
 
@@ -2162,43 +2583,21 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 				const code = expr.trim();
 				if (!code) return '';
 				addConsole('input', `> ${code}`);
-				engine.dispatch('devtools_eval', { code });
+				engine.dispatch('devtools_eval', { expression: code });
 
-				// 1. Try global js2wasm engine if present
-				const j2w = (globalThis as unknown as { js2wasm?: Js2WasmGlobal }).js2wasm;
-				if (j2w) {
-					const runner = j2w.eval ?? j2w.evaluate ?? j2w.compileAndRun;
-					if (typeof runner === 'function') {
-						try {
-							const out = runner(code);
-							const formatted = typeof out === 'string' ? out : JSON.stringify(out, null, 2) ?? String(out);
-							addConsole('result', `[js2wasm] ${formatted}`);
-							return formatted;
-						} catch (err) {
-							const msg = err instanceof Error ? err.message : String(err);
-							addConsole('error', `[js2wasm] ${msg}`);
-							return msg;
-						}
-					}
-				}
-
-				// 2. Try live same-origin Stomp iframe contentWindow
 				try {
-					const cw = activeTab?.iframe?.contentWindow as (Window & { eval?: (s: string) => unknown }) | null;
-					if (cw && typeof cw.eval === 'function') {
-						const out = cw.eval(code);
-						const formatted = typeof out === 'string' ? out : JSON.stringify(out) ?? String(out);
-						addConsole('result', formatted);
-						return formatted;
+					let cw: (Window & { eval?: (s: string) => unknown }) | null = null;
+					try {
+						cw = activeTab?.iframe?.contentWindow as (Window & { eval?: (s: string) => unknown }) | null;
+					} catch {
+						cw = null;
 					}
-				} catch {
-					// Fall through to sandboxed Function evaluator
-				}
-
-				// 3. Fallback expression evaluator with active page context
-				try {
-					const fn = new Function('location', 'title', 'tabs', `return (${code});`);
-					const out = fn(activeTab?.url ?? START_URL, activeTab?.title ?? '', tabs.length);
+					const out = evalDevToolsJs(code, {
+						location: activeTab?.url ?? START_URL,
+						title: activeTab?.title ?? '',
+						tabs: tabs.length,
+						contentWindow: cw,
+					});
 					const formatted = typeof out === 'string' ? out : JSON.stringify(out) ?? String(out);
 					addConsole('result', formatted);
 					return formatted;
@@ -2229,6 +2628,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 				for (const p of panels) {
 					const b = makeButton('vibe-edge-devtools-tab', p.label, p.label, () => {
 						st.devtoolsPanel = p.id;
+						engine.dispatch('devtools_select_panel', { panel: p.id });
 						renderDevTools();
 					});
 					b.classList.toggle('is-active', st.devtoolsPanel === p.id);
@@ -2237,7 +2637,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 
 				const badge = document.createElement('span');
 				badge.className = 'vibe-edge-devtools-badge';
-				badge.textContent = engine.isWasmActive() ? 'vibe-edge.wasm + js2wasm' : 'F12 js2wasm';
+				badge.textContent = engine.isWasmActive() ? 'vibe-edge.wasm + JS' : 'JS DevTools';
 				header.append(badge);
 
 				const dockBtn = makeButton(
@@ -2305,11 +2705,19 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 						row.style.paddingLeft = `${depth * 14 + 4}px`;
 
 						const tag = el.tagName.toLowerCase();
-						const attrs = Array.from(el.attributes)
-							.slice(0, 3)
-							.map((a) => ` <span class="vibe-edge-dt-attr">${a.name}="${a.value.slice(0, 28)}"</span>`)
-							.join('');
-						row.innerHTML = `&lt;<span class="vibe-edge-dt-tag">${tag}</span>${attrs}&gt;`;
+						row.append(document.createTextNode('<'));
+						const tagSpan = document.createElement('span');
+						tagSpan.className = 'vibe-edge-dt-tag';
+						tagSpan.textContent = tag;
+						row.append(tagSpan);
+						for (const attr of Array.from(el.attributes).slice(0, 3)) {
+							row.append(document.createTextNode(' '));
+							const attrSpan = document.createElement('span');
+							attrSpan.className = 'vibe-edge-dt-attr';
+							attrSpan.textContent = `${attr.name}="${attr.value.slice(0, 28)}"`;
+							row.append(attrSpan);
+						}
+						row.append(document.createTextNode('>'));
 						row.addEventListener('click', () => {
 							selectedDomNode = el;
 							renderDevTools();
@@ -2389,7 +2797,25 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 				for (const r of networkRecords) {
 					const tr = document.createElement('tr');
 					const pct = Math.max(4, Math.min(100, Math.round((r.durationMs / maxDur) * 100)));
-					tr.innerHTML = `<td>${r.method}</td><td title="${r.url}">${r.url.slice(0, 52)}</td><td>${r.status || 'ERR'}</td><td>${r.via}</td><td>${r.type.slice(0, 20)}</td><td>${r.durationMs} ms</td><td><span class="vibe-edge-dt-waterfall" style="width:${pct}px"></span></td>`;
+					const tdMethod = document.createElement('td');
+					tdMethod.textContent = r.method;
+					const tdUrl = document.createElement('td');
+					tdUrl.title = r.url;
+					tdUrl.textContent = r.url.slice(0, 52);
+					const tdStatus = document.createElement('td');
+					tdStatus.textContent = String(r.status || 'ERR');
+					const tdVia = document.createElement('td');
+					tdVia.textContent = r.via;
+					const tdType = document.createElement('td');
+					tdType.textContent = r.type.slice(0, 20);
+					const tdTime = document.createElement('td');
+					tdTime.textContent = `${r.durationMs} ms`;
+					const tdWaterfall = document.createElement('td');
+					const bar = document.createElement('span');
+					bar.className = 'vibe-edge-dt-waterfall';
+					bar.style.width = `${pct}px`;
+					tdWaterfall.append(bar);
+					tr.append(tdMethod, tdUrl, tdStatus, tdVia, tdType, tdTime, tdWaterfall);
 					tbody.append(tr);
 				}
 				table.append(tbody);
@@ -2485,7 +2911,17 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 					e.preventDefault();
 					findBarOpen = !findBarOpen;
 					findBar.hidden = !findBarOpen;
-					if (findBarOpen) findInput.focus();
+					if (findBarOpen) {
+						engine.dispatch('open_find');
+						findInput.focus();
+						findInput.select();
+					} else {
+						clearFindHighlights();
+						engine.dispatch('close_find');
+					}
+				} else if (e.key === 'F3' && findBarOpen && findInput.value.trim()) {
+					e.preventDefault();
+					runFindOnPage(findInput.value, e.shiftKey, true);
 				} else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
 					e.preventDefault();
 					reloadOrStop();

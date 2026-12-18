@@ -1781,7 +1781,11 @@ export class VibeRustSession implements VmSession {
 	}
 
 	async saveState(): Promise<ArrayBuffer> {
-		throw new Error('vibeDOS RS cannot save a running machine yet (vibe-dev restores VDS1 states but does not write them).');
+		if (!this.worker) throw new Error('vibeDOS RS is not running');
+		const saved = this.waitFor('saved') as Promise<Extract<RustWorkerEvent, { type: 'saved' }>>;
+		this.send({ type: 'save' });
+		const ev = await saved;
+		return ev.vds;
 	}
 
 	async restoreState(buf: ArrayBuffer): Promise<void> {

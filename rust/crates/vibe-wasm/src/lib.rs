@@ -443,6 +443,47 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 	}
 }
 
+/// Serializes the running machine into a VDS1 snapshot buffer allocated with `vibe_alloc`.
+/// Writes the byte length to `out_len_ptr` and returns the buffer pointer (free with `vibe_free`),
+/// or null on error with details in `vibe_last_error`.
+///
+/// # Safety
+/// `h` from vibe_create_machine; `out_len_ptr` is null or points to a writable `u32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_save_snapshot(h: *mut Host, out_len_ptr: *mut u32) -> *mut u8 {
+	if !out_len_ptr.is_null() {
+		unsafe { *out_len_ptr = 0 };
+	}
+	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null_mut() };
+	let Some(m) = h.machine.as_ref() else {
+		h.error = "save: no machine loaded".into();
+		return std::ptr::null_mut();
+	};
+	let bytes = match m.save() {
+		Ok(b) => b,
+		Err(e) => {
+			h.error = format!("save: {e}");
+			return std::ptr::null_mut();
+		}
+	};
+	if bytes.is_empty() {
+		h.error = "save: empty snapshot".into();
+		return std::ptr::null_mut();
+	}
+	let len = bytes.len();
+	let ptr = vibe_alloc(len);
+	if ptr.is_null() {
+		h.error = "save: out of memory".into();
+		return std::ptr::null_mut();
+	}
+	unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len) };
+	if !out_len_ptr.is_null() {
+		unsafe { *out_len_ptr = len as u32 };
+	}
+	h.error.clear();
+	ptr
+}
+
 /// Runs the guest on host time for up to `max_insns` instructions or `budget_ms` milliseconds,
 /// returning early when it halts with nothing pending. Returns the instructions executed.
 ///
@@ -1416,6 +1457,27 @@ pub unsafe extern "C" fn vibe_is_audio_recording(h: *mut Host) -> u32 {
 	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.is_audio_recording() as u32).unwrap_or(0)
 }
 
+/// Mixes up to 16384 stereo frames of SB16 DMA/DAC, OPL3 FM, and PC speaker audio into
+/// `out_ptr` (`frames * 2` interleaved `f32` samples) at `sample_rate` Hz and returns the
+/// frame count rendered.
+///
+/// # Safety
+/// `h` from vibe_create_machine; `out_ptr` is valid for at least `min(frames, 16384) * 2` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mix_audio_samples(h: *mut Host, out_ptr: *mut f32, frames: u32, sample_rate: f64) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	if out_ptr.is_null() || frames == 0 {
+		return 0;
+	}
+	let clamped = (frames as usize).min(16_384);
+	let samples = m.mix_audio_samples(clamped, sample_rate);
+	let copy_frames = (samples.len() / 2).min(clamped);
+	if copy_frames > 0 {
+		unsafe { std::ptr::copy_nonoverlapping(samples.as_ptr(), out_ptr, copy_frames * 2) };
+	}
+	copy_frames as u32
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1649,5 +1711,37 @@ mod tests {
 		unsafe { vibe_set_host_dom_cursor_active(h, 1) };
 		assert!(host_ref.machine.as_ref().unwrap().host_dom_cursor_active());
 		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn save_snapshot_and_mix_audio_samples_roundtrip() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = unsafe { make_restored_host(&vds) };
+		{
+			let m = unsafe { &mut *h }.machine.as_mut().unwrap();
+			m.cpu.gpr[0] = 0xCAFE_1234;
+		}
+		let mut out_len = 0u32;
+		let ptr = unsafe { vibe_save_snapshot(h, &mut out_len) };
+		assert!(!ptr.is_null());
+		assert!(out_len > 4);
+		let saved = unsafe { std::slice::from_raw_parts(ptr, out_len as usize) }.to_vec();
+		assert_eq!(&saved[..4], b"VDS1");
+		unsafe { vibe_free(ptr, out_len as usize) };
+
+		let h2 = vibe_create_machine(64, 1);
+		assert_eq!(unsafe { vibe_restore_snapshot(h2, saved.as_ptr(), saved.len()) }, 0);
+		assert_eq!(unsafe { &*h2 }.machine.as_ref().unwrap().cpu.gpr[0], 0xCAFE_1234);
+
+		// Verify vibe_mix_audio_samples clamps excessive frame counts cleanly.
+		let mut pcm = vec![1.0f32; 16_384 * 2];
+		let n = unsafe { vibe_mix_audio_samples(h2, pcm.as_mut_ptr(), 1_000_000, 44_100.0) };
+		assert_eq!(n, 16_384);
+		assert_eq!(pcm[0], 0.0);
+
+		unsafe {
+			vibe_destroy_machine(h2);
+			vibe_destroy_machine(h);
+		}
 	}
 }

@@ -3055,6 +3055,36 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			running.spawn(argv, {nativeOnly: true});
 		}).catch(error => console.error('Native shortcut failed', error));
 	};
+	let screenshotInFlight = false;
+	const captureDesktopScreenshot = async (): Promise<void> => {
+		if (screenshotInFlight) return;
+		screenshotInFlight = true;
+		try {
+			const { screenshotDocument, screenshotPng } = await import('./screenshotSnapshot');
+			const { canvas } = await screenshotDocument(document);
+			const png = await screenshotPng(canvas);
+			const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+			const fileName = `vibeos-screenshot-${stamp}.png`;
+			try {
+				await portalGuestFs.mkdir('/home/user/Pictures', { recursive: true });
+				await portalGuestFs.writeFile('/home/user/Pictures/' + fileName, png);
+			} catch {
+				// Best-effort guest Pictures save; browser download still runs.
+			}
+			const blobBytes = new Uint8Array(png.byteLength);
+			blobBytes.set(png);
+			const blobUrl = URL.createObjectURL(new Blob([blobBytes], { type: 'image/png' }));
+			const link = document.createElement('a');
+			link.href = blobUrl;
+			link.download = fileName;
+			link.click();
+			window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+		} catch (error) {
+			console.error('Desktop screenshot failed', error);
+		} finally {
+			screenshotInFlight = false;
+		}
+	};
 	const runXfceCommand = (argv: string[]): void => {
 		switch(argv[0]){
 			case 'xfce4-popup-applicationsmenu':
@@ -3069,6 +3099,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			case 'xfce4-appfinder':
 				if(nativeEnabled)runNative(argv);
 				else launchApp('app-finder');
+				break;
+			case 'xfce4-screenshooter':
+				if(root.dataset.nativeShell === 'native')runNative(argv);
+				else void captureDesktopScreenshot();
 				break;
 			case 'xfce4-session-logout': session.showLogoutDialog(); break;
 			case 'xflock4': session.run('lock-screen', false); break;
@@ -3164,6 +3198,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		else if(chord === shortcuts['/commands/close-window'])activeWindow()?.close();
 		else if(chord === shortcuts['/commands/switch-window'])cycleWindow();
 		else if(chord === shortcuts['/commands/maximize-window'])activeWindow()?.toggleMaximize();
+		else if(chord === shortcuts['/commands/screenshot'])void captureDesktopScreenshot();
 		else if(chord === shortcuts['/commands/next-workspace'] && workspaces.count() > 1)
 			workspaces.activate((workspaces.active() + 1) % workspaces.count());
 		else if(chord === shortcuts['/commands/custom/open-terminal'])launchApp('terminal');

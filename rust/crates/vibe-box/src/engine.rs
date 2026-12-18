@@ -112,6 +112,7 @@ pub trait Engine {
 
 pub struct RustEngine {
 	pub m: Machine,
+	disk_bases: Vec<(u8, bool, u32, std::sync::Arc<std::sync::Mutex<vibe_dev::disk::DiskData>>)>,
 	host_cursor_active: bool,
 	legacy_root_scan_enabled: bool,
 	last_mouse: Option<(i32, i32)>,
@@ -124,13 +125,34 @@ pub struct RustEngine {
 	last_cursor_shape: Option<ModernCursorShape>,
 }
 
+struct SharedDiskBase(std::sync::Arc<std::sync::Mutex<vibe_dev::disk::DiskData>>);
+
+impl vibe_dev::disk::SectorSource for SharedDiskBase {
+	fn size_bytes(&self) -> u64 {
+		self.0.lock().unwrap_or_else(|e| e.into_inner()).source.size_bytes()
+	}
+
+	fn read_at(&mut self, off: u64, buf: &mut [u8]) {
+		self.0.lock().unwrap_or_else(|e| e.into_inner()).source.read_at(off, buf);
+	}
+}
+
 impl RustEngine {
 	pub fn new(mut m: Machine) -> RustEngine {
 		// Suppress guest-drawn SVGA/modern/legacy cursors immediately at tick 0 so only the 0ms host cursor renders.
 		m.set_host_dom_cursor_active(true, None);
 		let _ = m.suppress_cursors_immediately(None);
+		let mut disk_bases: Vec<_> = m
+			.board
+			.hw
+			.disks
+			.iter()
+			.map(|(&drv, d)| (drv, d.read_only, d.sector_size, std::sync::Arc::clone(&d.data)))
+			.collect();
+		disk_bases.sort_by_key(|(drv, _, _, _)| *drv);
 		RustEngine {
 			m,
+			disk_bases,
 			host_cursor_active: true,
 			legacy_root_scan_enabled: true,
 			last_mouse: None,
@@ -423,7 +445,7 @@ impl Engine for RustEngine {
 		for (i, s) in sregs.iter_mut().enumerate() {
 			*s = c.seg[i].selector;
 		}
-		CpuState { ip: c.rip, regs: std::array::from_fn(|i| c.gpr[i] & 0xFFFF_FFFF), sregs }
+		CpuState { ip: c.rip, regs: std::array::from_fn(|i| c.gpr[i]), sregs }
 	}
 
 	fn text_screen(&mut self) -> String {
@@ -434,8 +456,48 @@ impl Engine for RustEngine {
 		self.m.save().ok()
 	}
 
-	fn load(&mut self, _vds: &[u8]) -> Result<(), String> {
-		Err("vibe-dev cannot save or reload a running machine yet (Machine has restore, no save)".into())
+	fn load(&mut self, vds: &[u8]) -> Result<(), String> {
+		let mut cfg = vibe_dev::machine::MachineConfig::default();
+		cfg.unrestricted_resources = self.m.unrestricted_resources;
+		cfg.host_worker_threads = Some(self.m.host_worker_threads);
+		for &(drive, read_only, sector_size, ref data) in &self.disk_bases {
+			let mut disk = vibe_dev::disk::Disk::new(
+				Box::new(SharedDiskBase(std::sync::Arc::clone(data))),
+				drive,
+				read_only,
+			);
+			disk.sector_size = sector_size;
+			cfg.disks.push((drive, disk));
+		}
+		for (&drive, disk) in &self.m.board.hw.disks {
+			if !self.disk_bases.iter().any(|(d, _, _, _)| *d == drive) {
+				let mut fresh = vibe_dev::disk::Disk::new(
+					Box::new(SharedDiskBase(std::sync::Arc::clone(&disk.data))),
+					drive,
+					disk.read_only,
+				);
+				fresh.sector_size = disk.sector_size;
+				cfg.disks.push((drive, fresh));
+			}
+		}
+		let mut fresh = Machine::restore(vds, cfg)?;
+		if self.m.executor.is_some() {
+			fresh.executor = Some(Box::new(vibe_jit::machine::JitExecutor::new()));
+		}
+		fresh.set_host_dom_cursor_active(self.host_cursor_active, None);
+		if self.host_cursor_active {
+			let _ = fresh.suppress_cursors_immediately(None);
+		}
+		self.m = fresh;
+		self.windows_root = None;
+		self.last_root_scan = None;
+		self.last_cursor_poll = None;
+		self.last_cursor_shape = None;
+		self.last_mouse = None;
+		self.last_buttons = 0;
+		self.guest_mouse_sync.reset();
+		self.modern_mouse_sync.reset();
+		Ok(())
 	}
 
 	// the win32k traps (VIBEBOX_WIN32K_HLE=1)
@@ -547,5 +609,53 @@ mod tests {
 
 		assert!(crate::parse_key_chord("").is_err());
 		assert!(crate::parse_key_chord("Bogus+a").is_err());
+	}
+
+	#[test]
+	fn rust_engine_save_load_preserves_disks_and_cpu_state_preserves_64bit_gprs() {
+		use super::{Engine, RustEngine};
+		use vibe_dev::disk::{Disk, MemSource};
+		use vibe_dev::machine::{ColdBootConfig, Machine};
+
+		let mut disk_img = vec![0u8; 512 * 4];
+		disk_img[0] = 0xEB;
+		disk_img[1] = 0xFE;
+		disk_img[510] = 0x55;
+		disk_img[511] = 0xAA;
+		disk_img[512] = 0x33;
+
+		let cfg = ColdBootConfig::default()
+			.with_ram_size(2 << 20)
+			.with_vram_size(16 << 20)
+			.with_disk(0x80, Disk::new(Box::new(MemSource(disk_img)), 0x80, false));
+		let m = Machine::boot_cold(cfg).expect("boot_cold");
+		let mut eng = RustEngine::new(m);
+
+		eng.m.cpu.gpr[0] = 0x1234_5678_9ABC_DEF0;
+		eng.m.cpu.rip = 0xFFFF_8000_0000_1234;
+		let cs = eng.cpu_state();
+		assert_eq!(cs.regs[0], 0x1234_5678_9ABC_DEF0);
+		assert_eq!(cs.ip, 0xFFFF_8000_0000_1234);
+
+		// Write sector 2 before saving, save VDS1, then mutate GPR and sector 1 afterwards.
+		eng.m.board.hw.disks.get_mut(&0x80).unwrap().write_sectors(2, &[0x77u8; 512]);
+		let snap = eng.save().expect("save VDS1");
+
+		eng.m.cpu.gpr[0] = 0xDEAD_BEEF_CAFE_BABE;
+		eng.m.board.hw.disks.get_mut(&0x80).unwrap().write_sectors(1, &[0x99u8; 512]);
+		assert!(eng.load(b"not-a-vds").is_err(), "invalid snapshot must fail without corrupting engine");
+		assert_eq!(eng.cpu_state().regs[0], 0xDEAD_BEEF_CAFE_BABE);
+
+		eng.load(&snap).expect("load VDS1");
+		// In 16-bit real mode, VDS1 serializes 32-bit GPRs (64-bit GPRs use the x64 bank in long mode).
+		assert_eq!(eng.cpu_state().regs[0], 0x9ABC_DEF0);
+
+		let mut sec1 = [0u8; 512];
+		let mut sec2 = [0u8; 512];
+		let disk = eng.m.board.hw.disks.get_mut(&0x80).unwrap();
+		disk.read_sectors(1, 1, &mut sec1);
+		disk.read_sectors(2, 1, &mut sec2);
+		assert_eq!(sec1[0], 0x33, "post-save disk write must not leak across load");
+		assert_eq!(sec2[0], 0x77, "pre-save disk write must persist across load");
 	}
 }

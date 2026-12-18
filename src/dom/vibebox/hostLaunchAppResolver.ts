@@ -231,6 +231,7 @@ export const GUEST_HOST_APP_ALIASES: Readonly<Record<string, string>> = Object.f
 	hover: 'vapp-hover',
 	skifree: 'vapp-skifree',
 	ski32: 'vapp-skifree',
+	'win31-skifree': 'vapp-skifree',
 	nethack: 'vapp-nethack',
 	bowep: 'vapp-bowep',
 	msnzone: 'vapp-msn-gaming-zone',

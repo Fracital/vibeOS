@@ -314,7 +314,7 @@ const desktopPage = (api: DesktopAPI): HTMLElement => {
 			'Show Home icon',
 			'xfdesktop',
 			'/desktop-icons/show-home',
-			'Desktop icon management is not yet available in the web desktop.'
+			'Display the Home folder icon on the desktop.'
 		)
 	);
 	root.append(
