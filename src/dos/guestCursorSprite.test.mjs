@@ -61,43 +61,40 @@ const paint = (px, kx, ky) => {
 	return clean;
 };
 
-test('learns the guest arrow, confirms it after a move and erases it from frames', () => {
+test('never learns sprites or mutates framebuffer pixels on repeated moves', () => {
 	const t = new GuestCursorSpriteTracker();
-	// the cursor somewhere far away first, so the background around later positions is known
 	let px = desktop();
 	paint(px, 150, 100);
+	let expected = new Uint8Array(px);
 	let r = t.process(px, W, H, 0, H, { x: 150, y: 100 }, true);
 	assert.equal(r.sprite, null);
+	assert.equal(r.changed, false);
+	assert.deepEqual(px, expected);
+
 	px = desktop();
 	paint(px, 40, 30);
+	expected = new Uint8Array(px);
 	r = t.process(px, W, H, 0, H, { x: 40, y: 30 }, true);
-	assert.equal(r.sprite, null, 'a learned shape stays tentative until it shows up elsewhere');
+	assert.equal(r.sprite, null);
+	assert.equal(r.changed, false);
+	assert.deepEqual(px, expected);
+
 	px = desktop();
-	const clean = paint(px, 70, 50);
+	paint(px, 70, 50);
+	expected = new Uint8Array(px);
 	r = t.process(px, W, H, 0, H, { x: 70, y: 50 }, true);
-	assert.ok(r.changed && r.sprite, 'confirmed at the second position');
-	assert.equal(r.sprite.width, 11);
-	assert.equal(r.sprite.height, 19);
-	assert.equal(r.sprite.hotX, 0);
-	assert.equal(r.sprite.hotY, 0);
-	assert.deepEqual(new Uint32Array(px.buffer), clean, 'the published frame has no guest cursor left');
-	assert.ok(r.dirtyY0 <= 50 && r.dirtyY1 >= 69);
+	assert.equal(r.sprite, null);
+	assert.equal(r.changed, false);
+	assert.equal(t.getActive(), null);
+	assert.deepEqual(px, expected);
 });
 
-test('drops the shape when the guest paints something it does not know', () => {
+test('keeps getActive null even after arbitrary pixels appear at cursor position', () => {
 	const t = new GuestCursorSpriteTracker();
 	for (const [x, y] of [[150, 100], [40, 30], [70, 50]]) {
 		const px = desktop();
 		paint(px, x, y);
 		t.process(px, W, H, 0, H, { x, y }, true);
-	}
-	assert.ok(t.getActive());
-	// an unknown 3x3 block where the arrow should be, twice in a row
-	for (let n = 0; n < 2; n++) {
-		const px = desktop();
-		const u = new Uint32Array(px.buffer);
-		for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) u[(90 + j) * W + 100 + i] = 0xff0000ff;
-		t.process(px, W, H, 0, H, { x: 100, y: 90 }, true);
 	}
 	assert.equal(t.getActive(), null);
 });
@@ -114,10 +111,7 @@ test('leaves frames alone without a kernel cursor position', () => {
 	assert.notDeepEqual(px, before);
 });
 
-// an arrow learned over white (its white fill matches the background there) is only the
-// outline; over the desktop the whole arrow shows and must replace it, or the host shows a
-// cropped cursor and the white fill stays painted in the frame
-test('replaces a sprite learned with pieces missing by the whole cursor', () => {
+test('never replaces background pixels or learns outline sprites over white boxes', () => {
 	const t = new GuestCursorSpriteTracker();
 	const whiteBox = (px) => {
 		const u = new Uint32Array(px.buffer);
@@ -126,27 +120,19 @@ test('replaces a sprite learned with pieces missing by the whole cursor', () => 
 	const frame = (x, y, white) => {
 		const px = desktop();
 		if (white) whiteBox(px);
-		const clean = paint(px, x, y);
-		return { px, clean };
+		paint(px, x, y);
+		return { px, expected: new Uint8Array(px) };
 	};
 	let f = frame(160, 120, true);
 	t.process(f.px, W, H, 0, H, { x: 160, y: 120 }, true);
-	// six moves over the white box, so the desktop on the right is cached as background again
+	assert.deepEqual(f.px, f.expected);
 	for (const [x, y] of [[30, 25], [50, 40], [35, 30], [45, 35], [40, 45], [55, 30]]) {
 		f = frame(x, y, true);
-		t.process(f.px, W, H, 0, H, { x, y }, true);
+		const r = t.process(f.px, W, H, 0, H, { x, y }, true);
+		assert.equal(r.sprite, null);
+		assert.deepEqual(f.px, f.expected);
 	}
-	const outline = t.getActive();
-	assert.ok(outline, 'the outline is learned over the white box');
-	const outlinePixels = outline.mask.reduce((a, b) => a + b, 0);
-	for (const [x, y] of [[150, 60], [170, 80], [150, 100], [165, 65]]) {
-		f = frame(x, y, true);
-		t.process(f.px, W, H, 0, H, { x, y }, true);
-	}
-	const whole = t.getActive();
-	assert.ok(whole);
-	assert.ok(whole.mask.reduce((a, b) => a + b, 0) > outlinePixels, 'the whole arrow replaced the outline');
-	assert.deepEqual(new Uint32Array(f.px.buffer), f.clean, 'the white fill is erased too');
+	assert.equal(t.getActive(), null);
 });
 
 test('never learns a cursor cut off by the screen edge', () => {
@@ -159,35 +145,34 @@ test('never learns a cursor cut off by the screen edge', () => {
 	assert.equal(t.getActive(), null, 'only 6 of 11 columns were ever on screen');
 });
 
-test('erases the half of an earlier cursor the guest has not cleaned up yet', () => {
+test('never erases pixels at earlier cursor positions', () => {
 	const t = new GuestCursorSpriteTracker();
 	for (const [x, y] of [[150, 100], [40, 30], [70, 50]]) {
 		const px = desktop();
 		paint(px, x, y);
 		t.process(px, W, H, 0, H, { x, y }, true);
 	}
-	assert.ok(t.getActive());
-	// the guest has drawn the arrow at (20, 110) but only restored the bottom half at (70, 50)
+	assert.equal(t.getActive(), null);
 	const px = desktop();
 	const clean = new Uint32Array(px.buffer).slice();
 	paint(px, 70, 50);
 	const u = new Uint32Array(px.buffer);
 	for (let y = 60; y < 70; y++) for (let x = 70; x < 82; x++) u[y * W + x] = clean[y * W + x];
 	paint(px, 20, 110);
+	const expected = new Uint8Array(px);
 	const r = t.process(px, W, H, 0, H, { x: 20, y: 110 }, true);
-	assert.ok(r.sprite);
-	assert.deepEqual(new Uint32Array(px.buffer), clean, 'no cursor pixels left at either position');
+	assert.equal(r.sprite, null);
+	assert.equal(r.changed, false);
+	assert.deepEqual(px, expected);
 });
 
-test('does not erase the cursor with a background gone stale while it rested nearby', () => {
+test('leaves repainted regions untouched when cursor returns near an icon', () => {
 	const t = new GuestCursorSpriteTracker();
 	for (const [x, y] of [[170, 125], [40, 30], [70, 50]]) {
 		const px = desktop();
 		paint(px, x, y);
 		t.process(px, W, H, 0, H, { x, y }, true);
 	}
-	assert.ok(t.getActive());
-	// the guest repaints an icon 50 pixels from the resting cursor
 	const patch = (u) => {
 		for (let j = 0; j < 12; j++) for (let i = 0; i < 12; i++) u[(52 + j) * W + 120 + i] = 0xff202020;
 	};
@@ -195,22 +180,20 @@ test('does not erase the cursor with a background gone stale while it rested nea
 	patch(new Uint32Array(px.buffer));
 	paint(px, 70, 50);
 	t.process(px, W, H, 40, 80, { x: 70, y: 50 }, true);
-	// the cursor wanders elsewhere for a while, repainting only rows far from the icon
 	for (let n = 0; n < 8; n++) {
 		px = desktop();
 		patch(new Uint32Array(px.buffer));
 		paint(px, 20 + n * 9, 120);
 		t.process(px, W, H, 110, 145, { x: 20 + n * 9, y: 120 }, true);
 	}
-	// it comes back over the icon: erasing must show the icon, not the pixels from before it
 	px = desktop();
 	patch(new Uint32Array(px.buffer));
-	const clean = paint(px, 116, 52);
-	const patched = new Uint32Array(px.buffer);
+	paint(px, 116, 52);
+	const expected = new Uint8Array(px);
 	const r = t.process(px, W, H, 40, 80, { x: 116, y: 52 }, true);
-	assert.ok(r.sprite);
-	const bad = []; for (let i = 0; i < patched.length; i++) if (patched[i] !== clean[i]) bad.push([i % W, (i / W) | 0]);
-	assert.deepEqual(bad.slice(0, 8), [], 'frame equals the guest screen without the cursor');
+	assert.equal(r.sprite, null);
+	assert.equal(r.changed, false);
+	assert.deepEqual(px, expected);
 });
 
 test('never matches, learns, or overwrites pixels when cursor is suppressed or blanked in RAM', () => {

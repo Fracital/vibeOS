@@ -2093,9 +2093,7 @@ export class VibeDosDedicatedWorker {
 		if (key === this.lastWin16CursorKey) return;
 		this.lastWin16CursorKey = key;
 		if (!hit) {
-			this.cursorSprites.setCurrentKnown(0);
-			this.cursorSprites.setSuppressedInRam(false);
-			this.post({ type: 'guest-cursor-image', id: 0, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null });
+			// Hold the last valid cursor shape across transient Win16 handle misses.
 			return;
 		}
 		const img = hit.image;
@@ -2612,62 +2610,24 @@ export class VibeDosDedicatedWorker {
 		return null;
 	}
 
-	// learn the software cursor the guest paints and erase it from the frame the host shows,
-	// so the host-drawn DOM cursor is the only cursor on screen (see guestCursorSprite.ts)
+	// Framebuffer sprite learning, background restoration, and source: 'sprite' extraction are
+	// disabled so stale cached background pixels never corrupt the framebuffer or turn wallpaper
+	// chunks into a CSS cursor. Never post visible: false solely because blankedInRam flipped true.
 	private sweepGuestCursor(
-		frame: { width: number; height: number; rgba: Uint8ClampedArray },
+		_frame: { width: number; height: number; rgba: Uint8ClampedArray },
 		dirtyY0: number,
 		dirtyY1: number
 	): { dirtyY0: number; dirtyY1: number } {
-		const machine = this.machine;
-		const softwareCursor = this.lastGuestSoftwareCursor && !this.lastGuestHasHardwareCursor;
-		const blankedInRam = this.cursorSprites.isSuppressedInRam() || this.modernCursorState.isSuppressed();
-		if (!machine || !softwareCursor || !this.hostDomCursorActive || blankedInRam) {
-			if (this.cursorSprites.release() || this.spriteCursorPosted) {
-				this.spriteCursorPosted = false;
-				this.postSpriteCursor(null);
-			}
-			return { dirtyY0, dirtyY1 };
-		}
-		const k = this.guestCursorPosition(machine);
-		const res = this.cursorSprites.process(
-			frame.rgba,
-			frame.width,
-			frame.height,
-			dirtyY0,
-			dirtyY1,
-			k,
-			this.hostPointerInside
-		);
-		if (res.changed) {
-			this.spriteCursorPosted = res.sprite !== null;
-			this.postSpriteCursor(res.sprite);
-		}
-		return { dirtyY0: res.dirtyY0, dirtyY1: res.dirtyY1 };
+		return { dirtyY0, dirtyY1 };
 	}
 
 	private postSpriteCursor(
 		sprite: { id: number; width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array } | null
 	): void {
-		if (!sprite) {
-			this.post({ type: 'mouse-cursor', visible: false, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null, source: 'sprite' });
+		if (sprite) {
 			return;
 		}
-		const copy = sprite.rgba.slice();
-		this.post(
-			{
-				type: 'mouse-cursor',
-				visible: true,
-				width: sprite.width,
-				height: sprite.height,
-				hotX: sprite.hotX,
-				hotY: sprite.hotY,
-				rgba: copy,
-				source: 'sprite',
-				id: sprite.id,
-			},
-			[copy.buffer]
-		);
+		this.post({ type: 'mouse-cursor', visible: false, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null, source: 'sprite' });
 	}
 
 	private flushPendingDisplayResize(): void {

@@ -1202,6 +1202,16 @@ pub unsafe extern "C" fn vibe_request_display_resize(h: *mut Host, width: u32, h
 	(w << 16) | hh
 }
 
+/// Returns 1 while a live SVGA or planar VGA display resize batch is in flight, else 0.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_is_display_resize_active(h: *mut Host) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_ref()) else { return 0 };
+	(m.board.display_resize.is_active() || m.board.win30_display_resize.is_active()) as u32
+}
+
 /// Drains one queued guest-to-host app launch ID (from port 0x51A or CPUID 0x40000099) into
 /// `out_ptr[..max_len]` as UTF-8 bytes and returns the byte count (0 when the queue is empty).
 ///

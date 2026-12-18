@@ -10804,6 +10804,26 @@ export function openPortableVapp(
 					);
 					if (disposed) return;
 
+					// The win2k Internet Explorer manifest selects DW15.EXE (Dr. Watson) instead of IEXPLORE.EXE.
+					// Redirect to the sibling IEXPLORE.EXE when present in the installed package directory.
+					if (
+						normalizedAppId === 'internet-explorer' &&
+						basenameOf(installResult.entrypointWinPath).toLowerCase() === 'dw15.exe'
+					) {
+						const vfsDir = installResult.entrypointVfsPath.replace(/\/[^/]+$/, '');
+						const winDir = installResult.entrypointWinPath.replace(/\\[^\\]+$/, '');
+						const candidateVfs = `${vfsDir}/IEXPLORE.EXE`;
+						try {
+							const checkBytes = await ntKernel.fs.readFileBytes(candidateVfs);
+							if (checkBytes.byteLength > 0) {
+								installResult.entrypointVfsPath = candidateVfs;
+								installResult.entrypointWinPath = `${winDir}\\IEXPLORE.EXE`;
+							}
+						} catch {
+							// Leave original entrypoint if sibling IEXPLORE.EXE is absent.
+						}
+					}
+
 					const exeBytes = await ntKernel.fs.readFileBytes(installResult.entrypointVfsPath);
 					if (disposed) return;
 					const extractedIcon = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });

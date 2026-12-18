@@ -820,6 +820,92 @@ mod vmware_backdoor_tests {
 		let err = cpu.step(&mut bus).unwrap_err();
 		assert_eq!(err.vector, vector::GP);
 	}
+
+	struct CoExecPortBus {
+		mem: [u8; 64],
+		writes: Vec<(u16, u8, u32)>,
+		reads: u32,
+	}
+
+	impl Bus for CoExecPortBus {
+		fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+			let a = addr as usize;
+			if a + buf.len() > self.mem.len() {
+				return false;
+			}
+			buf.copy_from_slice(&self.mem[a..a + buf.len()]);
+			true
+		}
+		fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+			let a = addr as usize;
+			if a + data.len() > self.mem.len() {
+				return false;
+			}
+			self.mem[a..a + data.len()].copy_from_slice(data);
+			true
+		}
+		fn io_read(&mut self, port: u16, size: u8) -> u32 {
+			if port == 0x051B && size == 1 {
+				self.reads += 1;
+				return 0x56;
+			}
+			0
+		}
+		fn io_write(&mut self, port: u16, size: u8, value: u32) {
+			self.writes.push((port, size, value));
+		}
+	}
+
+	#[test]
+	fn coexec_port_0x51b_byte_io_allowed_at_ring3_iopl0() {
+		let mut bus = CoExecPortBus { mem: [0; 64], writes: Vec::new(), reads: 0 };
+		// 0: IN AL, DX (0xEC)
+		// 1: OUT DX, AL (0xEE)
+		// 2: OUT DX, EAX (0xEF) - must still #GP(0) at CPL=3, IOPL=0
+		// 3: IN EAX, DX (0xED) - must still #GP(0) at CPL=3, IOPL=0
+		bus.mem[0] = 0xEC;
+		bus.mem[1] = 0xEE;
+		bus.mem[2] = 0xEF;
+		bus.mem[3] = 0xED;
+
+		let mut cpu = Cpu::new(Mode::Bits32);
+		for s in &mut cpu.seg {
+			s.limit = 0xFFFF_FFFF;
+		}
+		cpu.sys.cr0 |= system::CR0_PE;
+		cpu.sys.cpl = 3;
+		cpu.rflags &= !system::IOPL_MASK;
+
+		// IN AL, 0x51B succeeds without #GP(0) and reads 0x56.
+		cpu.gpr[0] = 0;
+		cpu.gpr[2] = 0x051B;
+		cpu.rip = 0;
+		assert!(cpu.step(&mut bus).is_ok());
+		assert_eq!(bus.reads, 1);
+		assert_eq!(cpu.gpr[0] & 0xFF, 0x56);
+
+		// OUT 0x51B, AL succeeds without #GP(0) and writes byte to bus.
+		cpu.gpr[0] = b'v' as u64;
+		cpu.gpr[2] = 0x051B;
+		cpu.rip = 1;
+		assert!(cpu.step(&mut bus).is_ok());
+		assert_eq!(bus.writes, vec![(0x051B, 1, b'v' as u32)]);
+
+		// Non-byte OUT DX, EAX on 0x51B still faults with #GP(0).
+		cpu.gpr[0] = 0x1234_5678;
+		cpu.gpr[2] = 0x051B;
+		cpu.rip = 2;
+		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
+
+		// Non-byte IN EAX, DX on 0x51B still faults with #GP(0).
+		cpu.rip = 3;
+		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
+
+		// Other ports at CPL=3, IOPL=0 still fault with #GP(0).
+		cpu.gpr[2] = 0x051C;
+		cpu.rip = 1;
+		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
+	}
 }
 
 #[cfg(test)]

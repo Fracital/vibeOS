@@ -1040,7 +1040,11 @@ impl Hw {
 			self.hpet.tick_ns(&mut self.irq, ns as f64);
 		}
 		self.acpi_pm.clock_ns = self.now_ns as f64;
-		self.acpi_pm.read_pm_timer(&mut self.irq);
+		// TMR_EN is bit 0 of PM1_EN (same bit position as ACPI_PM1_STS_TMR_STS).
+		const ACPI_PM1_EN_TMR_EN: u32 = 1;
+		if self.acpi_pm.pm1_en & ACPI_PM1_EN_TMR_EN != 0 {
+			self.acpi_pm.read_pm_timer(&mut self.irq);
+		}
 		if self.lapic.timer_current_count != 0 {
 			self.lapic.tick_cycles(apic_cycles);
 		}
@@ -1114,8 +1118,8 @@ impl Hw {
 		}
 		if self.ram.allocated_chunk_count() > 0 {
 			self.balloon_reclaim_ns = self.balloon_reclaim_ns.saturating_add(ns);
-			if self.balloon_reclaim_ns >= 250_000_000 {
-				self.balloon_reclaim_ns %= 250_000_000;
+			if self.balloon_reclaim_ns >= 4_000_000_000 {
+				self.balloon_reclaim_ns %= 4_000_000_000;
 				self.ram.reclaim_sparse_chunks(&mut self.balloon);
 			}
 		}
@@ -1306,10 +1310,11 @@ impl Hw {
 
 	#[inline]
 	fn note_code_write(&mut self, a: u64, n: usize) {
-		if self.code_pages.is_empty() {
+		if n == 0 || self.code_pages.is_empty() {
 			return;
 		}
-		let (p0, p1) = ((a >> 12) as usize, ((a + n as u64 - 1) >> 12) as usize);
+		let end = a.saturating_add((n - 1) as u64);
+		let (p0, p1) = ((a >> 12) as usize, (end >> 12) as usize);
 		for p in p0..=p1 {
 			if let Some(w) = self.code_pages.get_mut(p / 64) {
 				if *w & (1 << (p % 64)) != 0 {
@@ -1549,6 +1554,95 @@ impl GuestPhysMem64 for Hw {
 		if len > 0 {
 			Hw::note_code_write(self, pa, len);
 		}
+	}
+}
+
+/// View over the RAM page section of a serialized VDS1 buffer so `&self` trap scrubbers
+/// implementing `GuestPhysMem64` (such as `Hle64Bridge::unpatch_all_into`) can restore
+/// original guest bytes in place without mutating live RAM or cloning guest memory.
+struct Vds1PhysMem<'a> {
+	vds: &'a mut [u8],
+	ram_size: usize,
+	pages: HashMap<u32, usize>,
+}
+
+impl<'a> Vds1PhysMem<'a> {
+	fn new(vds: &'a mut [u8], total_ram_bytes: u64) -> Option<Self> {
+		if vds.len() < 16 || &vds[0..4] != b"VDS1" {
+			return None;
+		}
+		let meta_len = u32::from_le_bytes([vds[8], vds[9], vds[10], vds[11]]) as usize;
+		let ram_sec = 12usize.checked_add(meta_len)?;
+		if ram_sec.checked_add(4)? > vds.len() {
+			return None;
+		}
+		let page_count = u32::from_le_bytes([
+			vds[ram_sec],
+			vds[ram_sec + 1],
+			vds[ram_sec + 2],
+			vds[ram_sec + 3],
+		]) as usize;
+		const PAGE: usize = snapshot::PAGE;
+		const STRIDE: usize = 4 + PAGE;
+		let mut pos = ram_sec + 4;
+		let mut pages = HashMap::with_capacity(page_count.min(65_536));
+		for _ in 0..page_count {
+			if pos.checked_add(STRIDE).is_none_or(|end| end > vds.len()) {
+				break;
+			}
+			let page_idx = u32::from_le_bytes([vds[pos], vds[pos + 1], vds[pos + 2], vds[pos + 3]]);
+			pages.insert(page_idx, pos + 4);
+			pos += STRIDE;
+		}
+		Some(Self {
+			vds,
+			ram_size: total_ram_bytes.min(usize::MAX as u64) as usize,
+			pages,
+		})
+	}
+}
+
+impl GuestPhysMem64 for Vds1PhysMem<'_> {
+	fn size(&self) -> usize {
+		self.ram_size
+	}
+
+	fn read_phys_bytes(&self, pa: u64, out: &mut [u8]) -> bool {
+		let mut done = 0usize;
+		let mut addr = pa;
+		while done < out.len() {
+			let Ok(page_idx) = u32::try_from(addr >> 12) else {
+				return false;
+			};
+			let page_off = (addr & 0xFFF) as usize;
+			let take = (snapshot::PAGE - page_off).min(out.len() - done);
+			if let Some(&data_pos) = self.pages.get(&page_idx) {
+				out[done..done + take].copy_from_slice(&self.vds[data_pos + page_off..data_pos + page_off + take]);
+			} else {
+				out[done..done + take].fill(0);
+			}
+			done += take;
+			addr = addr.saturating_add(take as u64);
+		}
+		true
+	}
+
+	fn write_phys_bytes(&mut self, pa: u64, data: &[u8]) -> bool {
+		let mut done = 0usize;
+		let mut addr = pa;
+		while done < data.len() {
+			let Ok(page_idx) = u32::try_from(addr >> 12) else {
+				return false;
+			};
+			let page_off = (addr & 0xFFF) as usize;
+			let take = (snapshot::PAGE - page_off).min(data.len() - done);
+			if let Some(&data_pos) = self.pages.get(&page_idx) {
+				self.vds[data_pos + page_off..data_pos + page_off + take].copy_from_slice(&data[done..done + take]);
+			}
+			done += take;
+			addr = addr.saturating_add(take as u64);
+		}
+		true
 	}
 }
 
@@ -2461,6 +2555,82 @@ fn next_insn_is_pause(cpu: &mut Cpu, board: &mut Board) -> bool {
 	cpu.read_linear(board, lin, &mut bytes) && bytes == [0xF3, 0x90]
 }
 
+#[inline(never)]
+fn try_win31_idle_halt(cpu: &mut Cpu, board: &mut Board, idle_halt_resume: &mut bool) -> bool {
+	if board.hw.chip.has_pending_irq() || board.hw.lapic.has_pending_interrupt(&mut board.hw.ram) {
+		return false;
+	}
+	let lin = match cpu.mode {
+		Mode::Bits64 => cpu.rip,
+		Mode::Bits32 => cpu.seg[CS].base.wrapping_add(cpu.rip & 0xFFFF_FFFF) & 0xFFFF_FFFF,
+		Mode::Bits16 => cpu.seg[CS].base.wrapping_add(cpu.rip & 0xFFFF) & 0xFFFF_FFFF,
+	};
+	let mut bytes = [0u8; 2];
+	if cpu.read_linear(board, lin, &mut bytes) && bytes == [0xCD, 0x2F] {
+		if !*idle_halt_resume {
+			*idle_halt_resume = true;
+			cpu.sys.halted = true;
+			return true;
+		}
+		*idle_halt_resume = false;
+	}
+	false
+}
+
+#[inline(never)]
+fn try_win98_vmpoll_halt(cpu: &mut Cpu, board: &mut Board, idle_halt_resume: &mut bool) -> bool {
+	if board.hw.chip.has_pending_irq() || board.hw.lapic.has_pending_interrupt(&mut board.hw.ram) {
+		return false;
+	}
+	let saved_inhibit = cpu.sys.inhibit;
+	let saved_rip = cpu.rip;
+	cpu.sys.inhibit = false;
+	cpu.sys.icount += 1;
+	match cpu.step(board) {
+		Ok(()) => return true,
+		Err(f) if f.vector == vibe_cpu::vector::UD => {
+			cpu.rip = saved_rip;
+			cpu.sys.icount -= 1;
+			cpu.sys.inhibit = saved_inhibit;
+			if !*idle_halt_resume {
+				*idle_halt_resume = true;
+				cpu.sys.halted = true;
+				return true;
+			}
+			*idle_halt_resume = false;
+		}
+		Err(_) => {
+			cpu.rip = saved_rip;
+			cpu.sys.icount -= 1;
+			cpu.sys.inhibit = saved_inhibit;
+		}
+	}
+	false
+}
+
+#[inline(never)]
+fn try_ring3_ud_intercept(cpu: &mut Cpu, board: &mut Board, ud: &mut UdInterceptor) -> bool {
+	let saved_inhibit = cpu.sys.inhibit;
+	cpu.sys.inhibit = false;
+	cpu.sys.icount += 1;
+	match cpu.step(board) {
+		Ok(()) => true,
+		Err(f) if f.vector == vibe_cpu::vector::UD => {
+			if ud.try_handle(cpu, board) {
+				return true;
+			}
+			cpu.sys.icount -= 1;
+			cpu.sys.inhibit = saved_inhibit;
+			false
+		}
+		Err(_) => {
+			cpu.sys.icount -= 1;
+			cpu.sys.inhibit = saved_inhibit;
+			false
+		}
+	}
+}
+
 /// Steps one instruction on `cpu`, intercepting Ring 3 `#UD` faults before vector 6 is
 /// dispatched to the guest IDT, and halting on known Win3.1 / Win98 busy-idle polls.
 fn step_cpu_with_ud_guard(
@@ -2473,23 +2643,9 @@ fn step_cpu_with_ud_guard(
 	// Win3.1 KRNL386 calls INT 2Fh AX=1689h in a tight idle loop.
 	if (cpu.gpr[0] & 0xFFFF) == 0x1689
 		&& (cpu.rflags & 0x200) != 0
-		&& !board.hw.chip.has_pending_irq()
-		&& !board.hw.lapic.has_pending_interrupt(&mut board.hw.ram)
+		&& try_win31_idle_halt(cpu, board, idle_halt_resume)
 	{
-		let lin = match cpu.mode {
-			Mode::Bits64 => cpu.rip,
-			Mode::Bits32 => cpu.seg[CS].base.wrapping_add(cpu.rip & 0xFFFF_FFFF) & 0xFFFF_FFFF,
-			Mode::Bits16 => cpu.seg[CS].base.wrapping_add(cpu.rip & 0xFFFF) & 0xFFFF_FFFF,
-		};
-		let mut bytes = [0u8; 2];
-		if cpu.read_linear(board, lin, &mut bytes) && bytes == [0xCD, 0x2F] {
-			if !*idle_halt_resume {
-				*idle_halt_resume = true;
-				cpu.sys.halted = true;
-				return;
-			}
-			*idle_halt_resume = false;
-		}
+		return;
 	}
 	// Win98 without APM loops VMPoll.VXD (INT 2Fh AX=1607h BX=0018h CX=0000h) via V86 #UD.
 	if (cpu.rflags & 0x20000) != 0
@@ -2497,51 +2653,12 @@ fn step_cpu_with_ud_guard(
 		&& (cpu.gpr[0] & 0xFFFF) == 0x1607
 		&& (cpu.gpr[3] & 0xFFFF) == 0x0018
 		&& (cpu.gpr[1] & 0xFFFF) == 0
-		&& !board.hw.chip.has_pending_irq()
-		&& !board.hw.lapic.has_pending_interrupt(&mut board.hw.ram)
+		&& try_win98_vmpoll_halt(cpu, board, idle_halt_resume)
 	{
-		let saved_inhibit = cpu.sys.inhibit;
-		let saved_rip = cpu.rip;
-		cpu.sys.inhibit = false;
-		cpu.sys.icount += 1;
-		match cpu.step(board) {
-			Ok(()) => return,
-			Err(f) if f.vector == vibe_cpu::vector::UD => {
-				cpu.rip = saved_rip;
-				cpu.sys.icount -= 1;
-				cpu.sys.inhibit = saved_inhibit;
-				if !*idle_halt_resume {
-					*idle_halt_resume = true;
-					cpu.sys.halted = true;
-					return;
-				}
-				*idle_halt_resume = false;
-			}
-			Err(_) => {
-				cpu.rip = saved_rip;
-				cpu.sys.icount -= 1;
-				cpu.sys.inhibit = saved_inhibit;
-			}
-		}
+		return;
 	}
-	if (cpu.seg[CS].selector & 3) == 3 {
-		let saved_inhibit = cpu.sys.inhibit;
-		cpu.sys.inhibit = false;
-		cpu.sys.icount += 1;
-		match cpu.step(board) {
-			Ok(()) => return,
-			Err(f) if f.vector == vibe_cpu::vector::UD => {
-				if ud.try_handle(cpu, board) {
-					return;
-				}
-				cpu.sys.icount -= 1;
-				cpu.sys.inhibit = saved_inhibit;
-			}
-			Err(_) => {
-				cpu.sys.icount -= 1;
-				cpu.sys.inhibit = saved_inhibit;
-			}
-		}
+	if (cpu.seg[CS].selector & 3) == 3 && try_ring3_ud_intercept(cpu, board, ud) {
+		return;
 	}
 	if !cpu.run_step(board) {
 		if let Some(u) = cpu.sys.unimplemented.take() {
@@ -3013,6 +3130,18 @@ impl Machine {
 		});
 		let mut vds = snapshot::serialize_ram(&meta, &hw.ram, &hw.svga.vram, &hw.vga.planes)?;
 		self.board.rust_replace.scrub_vds1_snapshot(&mut vds);
+		if self.board.hle64.active_trap_count() > 0
+			|| self.board.win32k.has_active_traps()
+			|| self.board.display_resize.has_active_traps()
+			|| self.board.win30_display_resize.has_active_traps()
+		{
+			if let Some(mut vds_mem) = Vds1PhysMem::new(&mut vds, hw.ram.total_size()) {
+				self.board.hle64.unpatch_all_into(&mut vds_mem);
+				self.board.win32k.unpatch_all_into(&mut vds_mem);
+				self.board.display_resize.unpatch_all_into(&mut vds_mem);
+				self.board.win30_display_resize.unpatch_all_into(&mut vds_mem);
+			}
+		}
 		Ok(vds)
 	}
 
@@ -3715,7 +3844,11 @@ impl Machine {
 	fn adaptive_slice(&self) -> u64 {
 		const BASE_SLICE: u64 = 4096;
 		const BURST_SLICE: u64 = 65_536;
-		if self.has_any_irq_candidate() || self.board.hw.wake || !self.board.hw.irq.events.is_empty() {
+		let any_interruptible = self.cpu.interruptible() || self.ap_cpus.iter().any(|ap| ap.interruptible());
+		if (any_interruptible && self.has_any_irq_candidate())
+			|| self.board.hw.wake
+			|| !self.board.hw.irq.events.is_empty()
+		{
 			return BASE_SLICE;
 		}
 		let hw = &self.board.hw;
@@ -3936,7 +4069,12 @@ impl Machine {
 			}
 			let is_pause = next_insn_is_pause(&mut self.ap_cpus[i], &mut self.board);
 			let mut ap_idle_resume = false;
-			self.board.hw.current_tsc = effective_tsc(&self.ap_cpus[i]);
+			if self.board.hw.ap_lapics[i].is_tsc_deadline_mode()
+				|| self.board.hw.hyperv.guest_os_id_lo != 0
+				|| self.board.hw.hyperv.guest_os_id_hi != 0
+			{
+				self.board.hw.current_tsc = effective_tsc(&self.ap_cpus[i]);
+			}
 			step_cpu_with_ud_guard(
 				&mut self.ap_cpus[i],
 				&mut self.board,
@@ -4103,6 +4241,7 @@ impl Machine {
 
 			total_done += round_instrs;
 			if advance_virtual_devices {
+				self.board.hw.current_tsc = round_max_tsc;
 				let time_cycles = max_vcpu_done.max(1);
 				self.board.hw.advance_devices(time_cycles * 10, time_cycles as f64);
 			}
@@ -4158,6 +4297,7 @@ impl Machine {
 		if advance_virtual_devices {
 			// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
 			// the local APIC timer counts instructions
+			self.board.hw.current_tsc = effective_tsc(&self.cpu);
 			self.board.hw.advance_devices(done * 10, done as f64);
 		}
 		self.sync_warp_tsc();
@@ -4265,7 +4405,12 @@ impl Machine {
 				}
 			}
 			let is_pause = is_smp && next_insn_is_pause(&mut self.cpu, &mut self.board);
-			self.board.hw.current_tsc = effective_tsc(&self.cpu);
+			if self.board.hw.lapic.is_tsc_deadline_mode()
+				|| self.board.hw.hyperv.guest_os_id_lo != 0
+				|| self.board.hw.hyperv.guest_os_id_hi != 0
+			{
+				self.board.hw.current_tsc = effective_tsc(&self.cpu);
+			}
 			step_cpu_with_ud_guard(
 				&mut self.cpu,
 				&mut self.board,
@@ -4326,21 +4471,45 @@ impl Machine {
 	/// returns as soon as the guest halts with nothing pending instead of sleeping. This is the
 	/// slice a browser frame runs (vibe-wasm), where the host cannot block.
 	pub fn run_frame(&mut self, max: u64, deadline: Instant) -> RunStats {
+		const CLOCK_CHECK_BATCH: u64 = 65_536;
 		let t0 = Instant::now();
 		let mut instr = 0;
+		let mut since_clock = 0u64;
 		let mut warp_rounds = 0u8;
+		self.advance_time(t0);
+		if t0 >= deadline {
+			let all_halted = self.cpu.sys.halted && self.ap_cpus.iter().all(|ap| ap.sys.halted);
+			return RunStats { instructions: 0, halted: all_halted, elapsed: t0.elapsed() };
+		}
 		while instr < max {
-			let now = Instant::now();
-			self.advance_time(now);
-			if now >= deadline {
-				break;
+			if since_clock >= CLOCK_CHECK_BATCH {
+				let now = Instant::now();
+				self.advance_time(now);
+				since_clock = 0;
+				if now >= deadline {
+					break;
+				}
 			}
 			if self.all_cpus_halted() {
-				// Warp short HLT timer waits (up to 20 ms, 8 rounds/frame) when not blocked
-				// in BIOS ROM INT 16h keyboard wait, so 15.625 ms Windows HAL HLT loops do not stall a frame.
+				// Warp short HLT timer waits (up to 20 ms, 8 rounds/frame; widened to 60 ms,
+				// 24 rounds/frame while a display resize is active so 18.2 Hz PIT guests do not
+				// stall waiting for real-time ticks between resize steps) when not blocked in
+				// BIOS ROM INT 16h keyboard wait. Loop without calling Instant::now() on every
+				// warp round to limit WASM to JS clock crossings.
 				let in_bios_kbd_wait = !self.cpu.sys.protected() && self.cpu.seg[CS].selector == 0xF000;
-				let wait = self.halt_wait_ns();
-				if !self.board.hw.powered_off && self.cpu.interruptible() && !in_bios_kbd_wait && warp_rounds < 8 && wait <= 20_000_000.0 {
+				let resize_active = self.board.display_resize.is_active() || self.board.win30_display_resize.is_active();
+				let max_warp_rounds = if resize_active { 24 } else { 8 };
+				let max_warp_ns = if resize_active { 60_000_000.0 } else { 20_000_000.0 };
+				let mut woke = false;
+				while !self.board.hw.powered_off
+					&& self.cpu.interruptible()
+					&& !in_bios_kbd_wait
+					&& warp_rounds < max_warp_rounds
+				{
+					let wait = self.halt_wait_ns();
+					if wait > max_warp_ns {
+						break;
+					}
 					let wait_ns = wait.ceil().max(1.0) as u64;
 					let pit_wait = self.board.hw.chip.pit.ticks_to_fire();
 					let t = ((wait * PIT_HZ / 1e9).ceil() as i64).clamp(1, pit_wait);
@@ -4353,16 +4522,25 @@ impl Machine {
 					self.idle_devices(wait_ns);
 					warp_rounds += 1;
 					if !self.all_cpus_halted() {
-						continue;
+						woke = true;
+						break;
 					}
+				}
+				if woke {
+					continue;
 				}
 				break;
 			}
 			let slice = self.adaptive_slice();
-			instr += self.run_slice_realtime((max - instr).min(slice));
+			let k = self.run_slice_realtime((max - instr).min(slice));
+			instr += k;
+			since_clock = since_clock.saturating_add(k);
 			if self.board.hw.reset_requested {
 				break;
 			}
+		}
+		if since_clock > 0 {
+			self.advance_time(Instant::now());
 		}
 		let all_halted = self.cpu.sys.halted && self.ap_cpus.iter().all(|ap| ap.sys.halted);
 		RunStats { instructions: instr, halted: all_halted, elapsed: t0.elapsed() }
@@ -4530,7 +4708,7 @@ impl Machine {
 		}
 		let (w, h) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
 		hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
-		let bpp = if hw.svga.is_enabled() && hw.svga.bpp >= 16 { hw.svga.bpp } else { 32 };
+		let bpp = if hw.svga.is_enabled() && (hw.svga.bpp == 8 || hw.svga.bpp >= 16) { hw.svga.bpp } else { 32 };
 		hw.vmm_dev.set_display_change_request(&mut hw.irq, w, h, bpp, 0);
 		if self.cpu.sys.protected()
 			&& hw.svga.is_enabled()
@@ -4582,6 +4760,9 @@ impl Machine {
 	pub fn set_host_dom_cursor_active(&mut self, active: bool, root: Option<&Root>) {
 		let hw = &mut self.board.hw;
 		self.mouse_engine.set_host_dom_cursor_active(active, &mut hw.svga, &mut hw.ram, root);
+		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
+			hw.note_code_write(pa, len);
+		}
 		let svga_en = hw.svga.is_enabled();
 		self.board.bios.set_host_dom_cursor_active(active, &mut hw.ram, &mut hw.vga, svga_en);
 	}
@@ -4853,7 +5034,11 @@ impl Machine {
 		}
 		let cr3 = self.cpu.sys.cr3 as u32;
 		let pae = (self.cpu.sys.cr4 & 0x20) != 0;
-		self.mouse_engine.poll_cursor_suppression_with_cpu(&mut hw.ram, root, cr3, pae)
+		let out = self.mouse_engine.poll_cursor_suppression_with_cpu(&mut hw.ram, root, cr3, pae);
+		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
+			hw.note_code_write(pa, len);
+		}
+		out
 	}
 
 	/// Synchronously completes guest cursor suppression right after snapshot restore (tick 0)
@@ -4865,7 +5050,11 @@ impl Machine {
 		}
 		let cr3 = self.cpu.sys.cr3 as u32;
 		let pae = (self.cpu.sys.cr4 & 0x20) != 0;
-		self.mouse_engine.suppress_cursors_immediately_with_cpu(&mut hw.ram, root, cr3, pae)
+		let out = self.mouse_engine.suppress_cursors_immediately_with_cpu(&mut hw.ram, root, cr3, pae);
+		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
+			hw.note_code_write(pa, len);
+		}
+		out
 	}
 
 	/// Polls real-mode Win16 cursor blanking/restoration when `GuestKernelMouseSync` has located `ptCursor`.
@@ -4875,6 +5064,9 @@ impl Machine {
 			return;
 		}
 		let _ = self.mouse_engine.poll_win16_real_mode_cursor(&mut hw.ram, pt_cursor_pa);
+		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
+			hw.note_code_write(pa, len);
+		}
 	}
 
 	/// Neutralizes `DISPLAY.DRV` cursor drawing on Win16/Win9x without modifying `USER.EXE` RAM.
@@ -4887,7 +5079,11 @@ impl Machine {
 		let cr0 = self.cpu.sys.cr0 as u32;
 		let cr3 = self.cpu.sys.cr3 as u32;
 		let cr4 = self.cpu.sys.cr4 as u32;
-		self.mouse_engine.sync_win16_display_cursor(&mut hw.ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4)
+		let out = self.mouse_engine.sync_win16_display_cursor(&mut hw.ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4);
+		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
+			hw.note_code_write(pa, len);
+		}
+		out
 	}
 
 	/// Polls Win16/Win9x cursor blanking/restoration (both real-mode 1.0/2.0/3.0 and protected-mode 3.1/95/98/ME).
@@ -4904,6 +5100,9 @@ impl Machine {
 			let cr3 = self.cpu.sys.cr3 as u32;
 			let cr4 = self.cpu.sys.cr4 as u32;
 			let _ = self.mouse_engine.poll_win16_protected_cursor(&mut hw.ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4);
+		}
+		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
+			hw.note_code_write(pa, len);
 		}
 	}
 

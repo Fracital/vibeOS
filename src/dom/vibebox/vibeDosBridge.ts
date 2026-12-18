@@ -563,7 +563,7 @@ export async function fetchCachedSnapshotBytes(
 	const { baseUrl, versionedUrl, hash } = resolveVersionedSnapshotUrl(stateImageUrl, manifest);
 	if (cache) {
 		if (hash) {
-			await evictStaleSnapshotOnce(cache, versionedUrl, hash);
+			void evictStaleSnapshotOnce(cache, versionedUrl, hash).catch(() => {});
 		}
 		try {
 			const cached = await cache.match(versionedUrl);
@@ -625,7 +625,7 @@ export function prefetchSnapshot(stateImageUrl: string): void {
 		if (!cache) return;
 		const { versionedUrl, hash } = resolveVersionedSnapshotUrl(stateImageUrl, manifest);
 		if (hash) {
-			await evictStaleSnapshotOnce(cache, versionedUrl, hash);
+			void evictStaleSnapshotOnce(cache, versionedUrl, hash).catch(() => {});
 		}
 		const cached = await cache.match(versionedUrl);
 		if (cached && cached.ok) {

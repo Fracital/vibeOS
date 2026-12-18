@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+	computeAlignedLaunchBounds,
 	computeClampedWindowBounds,
 	computeGuestAutoResizeTarget,
 	computeGuestCanvasFit,
@@ -245,8 +246,8 @@ test('Windows 3.1/3.0/2.03/NT4/XP+/DOS support dynamic resize while Win1.01 and 
 	assert.equal(dosTextUpscale.cssHeight, 800);
 });
 
-test('guest resize hint delay is 0 ms for maximize/restore/drag-end and low-latency (~40 ms) during active resize', () => {
-	assert.ok(GUEST_RESIZE_HINT_INTERVAL_MS >= 20 && GUEST_RESIZE_HINT_INTERVAL_MS <= 100);
+test('guest resize hint delay is 0 ms for maximize/restore/drag-end and low-latency (~16 ms) during active resize', () => {
+	assert.ok(GUEST_RESIZE_HINT_INTERVAL_MS >= 8 && GUEST_RESIZE_HINT_INTERVAL_MS <= 100);
 	assert.equal(computeGuestResizeHintDelay(0, true), 0);
 	assert.equal(computeGuestResizeHintDelay(10, true), 0);
 	assert.equal(computeGuestResizeHintDelay(1000, false), GUEST_RESIZE_HINT_INTERVAL_MS);
@@ -281,4 +282,90 @@ test('computeGuestCanvasFit snaps 8x2 dynamic resize alignment slack to exact 1:
 	assert.equal(upscaled.scale, 2);
 	assert.equal(upscaled.cssWidth, 1280);
 	assert.equal(upscaled.cssHeight, 960);
+});
+
+test('computeAlignedLaunchBounds guarantees 8x2 alignment and exact 1:1 viewport-to-guest parity across narrow, standard, and widescreen workareas', () => {
+	const cases = [
+		{
+			name: 'widescreen 1920x1054 with boot sub-box 1280x760',
+			guestWidth: 1280,
+			guestHeight: 720,
+			chromeWidth: 2,
+			chromeHeight: 80,
+			workarea: { left: 320, top: 147, width: 1280, height: 760 },
+		},
+		{
+			name: 'standard 1366x742 with boot sub-box 1280x710',
+			guestWidth: 1280,
+			guestHeight: 720,
+			chromeWidth: 2,
+			chromeHeight: 80,
+			workarea: { left: 43, top: 42, width: 1280, height: 710 },
+		},
+		{
+			name: 'odd chrome height (real DOM offsetHeight - clientHeight = 81px)',
+			guestWidth: 1280,
+			guestHeight: 720,
+			chromeWidth: 4,
+			chromeHeight: 81,
+			workarea: { left: 100, top: 50, width: 1200, height: 700 },
+		},
+		{
+			name: 'narrow 900x600 workarea',
+			guestWidth: 1280,
+			guestHeight: 720,
+			chromeWidth: 2,
+			chromeHeight: 80,
+			workarea: { left: 16, top: 42, width: 868, height: 568 },
+		},
+		{
+			name: 'ultra-narrow 520x420 workarea below 640x480',
+			guestWidth: 1280,
+			guestHeight: 720,
+			chromeWidth: 2,
+			chromeHeight: 80,
+			workarea: { left: 0, top: 26, width: 520, height: 420 },
+		},
+	];
+
+	for (const c of cases) {
+		const b = computeAlignedLaunchBounds({
+			guestWidth: c.guestWidth,
+			guestHeight: c.guestHeight,
+			chromeWidth: c.chromeWidth,
+			chromeHeight: c.chromeHeight,
+			workarea: c.workarea,
+			dynamicResize: true,
+			margin: 0,
+			minWidth: 420,
+			minHeight: 320,
+		});
+		assert.equal(b.alignedGuestWidth % 8, 0, `${c.name}: width ${b.alignedGuestWidth} not %8`);
+		assert.equal(b.alignedGuestHeight % 2, 0, `${c.name}: height ${b.alignedGuestHeight} not %2`);
+		assert.equal(b.viewportWidth, b.alignedGuestWidth, `${c.name}: viewportWidth mismatch`);
+		assert.equal(b.viewportHeight, b.alignedGuestHeight, `${c.name}: viewportHeight mismatch`);
+		assert.equal(b.outerWidth, b.alignedGuestWidth + c.chromeWidth, `${c.name}: outerWidth mismatch`);
+		assert.equal(b.outerHeight, b.alignedGuestHeight + c.chromeHeight, `${c.name}: outerHeight mismatch`);
+		assert.ok(b.outerWidth <= c.workarea.width, `${c.name}: outerWidth overflow`);
+		assert.ok(b.outerHeight <= c.workarea.height, `${c.name}: outerHeight overflow`);
+		assert.ok(b.left >= c.workarea.left && b.left + b.outerWidth <= c.workarea.left + c.workarea.width, `${c.name}: horizontal clamp`);
+		assert.ok(b.top >= c.workarea.top && b.top + b.outerHeight <= c.workarea.top + c.workarea.height, `${c.name}: vertical clamp`);
+	}
+
+	// Fixed-resolution guest keeps exact 1:1 native dimensions when space permits.
+	const fixed = computeAlignedLaunchBounds({
+		guestWidth: 640,
+		guestHeight: 480,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea: { left: 0, top: 26, width: 1280, height: 760 },
+		dynamicResize: false,
+		margin: 0,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(fixed.alignedGuestWidth, 640);
+	assert.equal(fixed.alignedGuestHeight, 480);
+	assert.equal(fixed.outerWidth, 642);
+	assert.equal(fixed.outerHeight, 560);
 });

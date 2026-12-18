@@ -11,7 +11,6 @@
 //! - `[PCI_HOLE_START .. HIGH_RAM_BASE)` (3.5 GiB .. 4 GiB) reserved for PCI MMIO / APIC / ROM
 //! - `[HIGH_RAM_BASE .. high_ram_end)` for RAM above 4 GiB when `total_bytes > PCI_HOLE_START`
 
-use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 /// Start of the 32-bit PCI MMIO hole (3.5 GiB). SVGA LFB (0xE0000000), VMMDev, IOAPIC,
@@ -23,6 +22,11 @@ pub const HIGH_RAM_BASE: u64 = 0x1_0000_0000;
 
 /// Granularity of lazily allocated chunks in `ChunkedRam` (4 MiB).
 pub const RAM_CHUNK_SIZE: usize = 4 * 1024 * 1024;
+const RAM_CHUNK_SHIFT: u32 = 22;
+const RAM_CHUNK_MASK: u64 = (RAM_CHUNK_SIZE as u64) - 1;
+/// Upper bound on chunk vector index (128 GiB physical address space ceiling) so bogus
+/// physical addresses never trigger huge pointer-table allocations.
+const MAX_CHUNK_INDEX: usize = 32_768;
 
 /// Maximum contiguous flat RAM allocation on 64-bit native hosts (2 GiB).
 pub const MAX_FLAT_RAM_NATIVE: usize = 0x8000_0000;
@@ -47,10 +51,12 @@ enum FlatRam {
 }
 
 /// Sparse, lazily allocated backing store for guest physical RAM above the flat slice.
-/// Unallocated chunks read as zero without consuming host memory.
+/// Direct-indexed by `pa >> 22` (4 MiB chunks); unallocated slots read as zero without
+/// consuming host memory.
 #[derive(Default)]
 struct ChunkedRam {
-	chunks: HashMap<u64, Box<[u8]>>,
+	chunks: Vec<Option<Box<[u8]>>>,
+	allocated: usize,
 }
 
 impl ChunkedRam {
@@ -58,16 +64,20 @@ impl ChunkedRam {
 		let mut pos = 0usize;
 		let mut addr = pa;
 		while pos < out.len() {
-			let chunk_idx = addr / RAM_CHUNK_SIZE as u64;
-			let chunk_off = (addr % RAM_CHUNK_SIZE as u64) as usize;
+			let raw_idx = addr >> RAM_CHUNK_SHIFT;
+			let chunk_off = (addr & RAM_CHUNK_MASK) as usize;
 			let take = (RAM_CHUNK_SIZE - chunk_off).min(out.len() - pos);
-			if let Some(chunk) = self.chunks.get(&chunk_idx) {
-				out[pos..pos + take].copy_from_slice(&chunk[chunk_off..chunk_off + take]);
+			if raw_idx < MAX_CHUNK_INDEX as u64 {
+				if let Some(Some(chunk)) = self.chunks.get(raw_idx as usize) {
+					out[pos..pos + take].copy_from_slice(&chunk[chunk_off..chunk_off + take]);
+				} else {
+					out[pos..pos + take].fill(0);
+				}
 			} else {
 				out[pos..pos + take].fill(0);
 			}
 			pos += take;
-			addr += take as u64;
+			addr = addr.saturating_add(take as u64);
 		}
 	}
 
@@ -75,11 +85,15 @@ impl ChunkedRam {
 		let mut pos = 0usize;
 		let mut addr = pa;
 		while pos < data.len() {
-			let chunk_idx = addr / RAM_CHUNK_SIZE as u64;
-			let chunk_off = (addr % RAM_CHUNK_SIZE as u64) as usize;
+			let raw_idx = addr >> RAM_CHUNK_SHIFT;
+			if raw_idx >= MAX_CHUNK_INDEX as u64 {
+				return false;
+			}
+			let chunk_idx = raw_idx as usize;
+			let chunk_off = (addr & RAM_CHUNK_MASK) as usize;
 			let take = (RAM_CHUNK_SIZE - chunk_off).min(data.len() - pos);
 			let slice = &data[pos..pos + take];
-			if let Some(chunk) = self.chunks.get_mut(&chunk_idx) {
+			if let Some(Some(chunk)) = self.chunks.get_mut(chunk_idx) {
 				chunk[chunk_off..chunk_off + take].copy_from_slice(slice);
 			} else if slice.iter().any(|&b| b != 0) {
 				let mut buf = Vec::new();
@@ -88,28 +102,37 @@ impl ChunkedRam {
 				}
 				buf.resize(RAM_CHUNK_SIZE, 0);
 				buf[chunk_off..chunk_off + take].copy_from_slice(slice);
-				self.chunks.insert(chunk_idx, buf.into_boxed_slice());
+				if chunk_idx >= self.chunks.len() {
+					let grow = (chunk_idx + 1) - self.chunks.len();
+					if self.chunks.try_reserve(grow).is_err() {
+						return false;
+					}
+					self.chunks.resize_with(chunk_idx + 1, || None);
+				}
+				self.chunks[chunk_idx] = Some(buf.into_boxed_slice());
+				self.allocated += 1;
 			}
 			pos += take;
-			addr += take as u64;
+			addr = addr.saturating_add(take as u64);
 		}
 		true
 	}
 
+	#[inline]
 	fn allocated_chunks(&self) -> usize {
-		self.chunks.len()
+		self.allocated
 	}
 
 	fn for_each_nonzero_page<'a, F: FnMut(u32, &'a [u8])>(&'a self, page_size: usize, mut f: F) {
-		if self.chunks.is_empty() {
+		if self.allocated == 0 {
 			return;
 		}
-		let mut keys: Vec<u64> = self.chunks.keys().copied().collect();
-		keys.sort_unstable();
 		let pages_per_chunk = RAM_CHUNK_SIZE / page_size;
-		for chunk_idx in keys {
-			let chunk = &self.chunks[&chunk_idx];
-			let base_page = chunk_idx * pages_per_chunk as u64;
+		for (chunk_idx, slot) in self.chunks.iter().enumerate() {
+			let Some(chunk) = slot.as_deref() else {
+				continue;
+			};
+			let base_page = (chunk_idx as u64) * (pages_per_chunk as u64);
 			for p in 0..pages_per_chunk {
 				let off = p * page_size;
 				let page = &chunk[off..off + page_size];
@@ -177,10 +200,19 @@ impl HighRamView {
 }
 
 pub struct Ram {
+	// Keeps the backing Vec or MmapMut alive until Ram is dropped.
+	#[allow(dead_code)]
 	flat: FlatRam,
+	flat_ptr: *mut u8,
+	flat_len: usize,
 	total_bytes: u64,
 	high: ChunkedRam,
 }
+
+// SAFETY: `flat_ptr` points solely to the heap/mmap backing owned by `self.flat`,
+// which is never reallocated, resized, or aliased after `Ram` construction.
+unsafe impl Send for Ram {}
+unsafe impl Sync for Ram {}
 
 /// Where restore_with_ram gets guest memory from.
 pub enum RamBacking {
@@ -225,17 +257,41 @@ pub fn default_flat_ram_cap() -> usize {
 }
 
 impl Ram {
+	#[inline]
+	fn from_flat(mut flat: FlatRam, total_bytes: u64) -> Ram {
+		let (flat_ptr, flat_len) = match &mut flat {
+			FlatRam::Owned(v) => (v.as_mut_ptr(), v.len()),
+			#[cfg(not(target_arch = "wasm32"))]
+			FlatRam::Mapped(m) => (m.as_mut_ptr(), m.len()),
+		};
+		Ram { flat, flat_ptr, flat_len, total_bytes, high: ChunkedRam::default() }
+	}
+
+	/// Raw read pointer to the contiguous flat RAM buffer (branchless).
+	#[inline]
+	pub fn flat_ptr(&self) -> *const u8 {
+		self.flat_ptr
+	}
+
+	/// Raw write pointer to the contiguous flat RAM buffer (branchless).
+	#[inline]
+	pub fn flat_mut_ptr(&mut self) -> *mut u8 {
+		self.flat_ptr
+	}
+
+	/// Byte length of the contiguous flat RAM buffer (branchless).
+	#[inline]
+	pub fn flat_len(&self) -> usize {
+		self.flat_len
+	}
+
 	/// Allocates zeroed guest RAM of `size` bytes. On wasm32 (or when `size` exceeds the
 	/// platform flat cap), bytes above the flat cap are backed lazily by `ChunkedRam`.
 	pub fn zeroed(size: usize) -> Ram {
 		let total = size as u64;
 		let flat_len = (total.min(PCI_HOLE_START) as usize).min(default_flat_ram_cap());
 		// vec![0; n] is calloc: untouched pages stay unmapped until written
-		Ram {
-			flat: FlatRam::Owned(vec![0u8; flat_len]),
-			total_bytes: total,
-			high: ChunkedRam::default(),
-		}
+		Self::from_flat(FlatRam::Owned(vec![0u8; flat_len]), total)
 	}
 
 	/// Fallibly allocates guest RAM of `total_bytes` (supporting >2 GiB via lazy chunked RAM
@@ -257,11 +313,7 @@ impl Ram {
 		.max(MIN_RAM_SIZE as usize);
 		let flat_len = (total.min(PCI_HOLE_START) as usize).min(effective_cap);
 		let buf = alloc_zeroed_vec(flat_len)?;
-		Ok(Ram {
-			flat: FlatRam::Owned(buf),
-			total_bytes: total,
-			high: ChunkedRam::default(),
-		})
+		Ok(Self::from_flat(FlatRam::Owned(buf), total))
 	}
 
 	pub fn open(b: RamBacking, size: usize) -> Result<Ram, String> {
@@ -270,11 +322,7 @@ impl Ram {
 				if v.len() != size {
 					return Err(format!("RAM image is {} bytes, snapshot wants {}", v.len(), size));
 				}
-				Ok(Ram {
-					flat: FlatRam::Owned(v),
-					total_bytes: size as u64,
-					high: ChunkedRam::default(),
-				})
+				Ok(Self::from_flat(FlatRam::Owned(v), size as u64))
 			}
 			#[cfg(not(target_arch = "wasm32"))]
 			RamBacking::MapPrivate(path) => {
@@ -288,11 +336,7 @@ impl Ram {
 				// the file, so nothing else mutates the pages this mapping can see
 				let m = unsafe { memmap2::MmapOptions::new().len(size).map_copy(&f) }
 					.map_err(|e| format!("mmap {}: {}", path.display(), e))?;
-				Ok(Ram {
-					flat: FlatRam::Mapped(m),
-					total_bytes: size as u64,
-					high: ChunkedRam::default(),
-				})
+				Ok(Self::from_flat(FlatRam::Mapped(m), size as u64))
 			}
 		}
 	}
@@ -408,16 +452,18 @@ impl Ram {
 		&mut self,
 		balloon: &mut crate::virtio_balloon::BalloonController,
 	) -> crate::virtio_balloon::ReclaimStats {
-		if self.high.chunks.is_empty() {
+		if self.high.allocated == 0 {
 			return crate::virtio_balloon::ReclaimStats::default();
 		}
-		balloon.reclaim_chunk_map(&mut self.high.chunks, RAM_CHUNK_SIZE)
+		let stats = balloon.reclaim_boxed_chunks(&mut self.high.chunks, 0, RAM_CHUNK_SIZE);
+		self.high.allocated = stats.active_chunks;
+		stats
 	}
 
 	/// True when guest RAM extends beyond the contiguous flat slice into `ChunkedRam`.
 	#[inline]
 	pub fn has_chunked(&self) -> bool {
-		self.total_bytes > self.len() as u64
+		self.total_bytes > self.flat_len as u64
 	}
 
 	/// Visits every non-zero `page_size`-byte page stored in `ChunkedRam` in ascending page order.
@@ -429,12 +475,10 @@ impl Ram {
 	#[inline]
 	pub(crate) fn split_flat_and_high_mut(&mut self) -> (&mut [u8], Option<HighRamView>) {
 		let total_bytes = self.total_bytes;
-		let flat: &mut [u8] = match &mut self.flat {
-			FlatRam::Owned(v) => v.as_mut_slice(),
-			#[cfg(not(target_arch = "wasm32"))]
-			FlatRam::Mapped(m) => m.as_mut(),
-		};
-		let flat_end = flat.len() as u64;
+		let flat_end = self.flat_len as u64;
+		// SAFETY: `self.flat_ptr` and `self.flat_len` describe the exclusive owned flat buffer,
+		// which is disjoint from `self.high`.
+		let flat = unsafe { std::slice::from_raw_parts_mut(self.flat_ptr, self.flat_len) };
 		if total_bytes <= flat_end {
 			return (flat, None);
 		}
@@ -452,22 +496,16 @@ impl Deref for Ram {
 	type Target = [u8];
 	#[inline]
 	fn deref(&self) -> &[u8] {
-		match &self.flat {
-			FlatRam::Owned(v) => v,
-			#[cfg(not(target_arch = "wasm32"))]
-			FlatRam::Mapped(m) => m,
-		}
+		// SAFETY: `self.flat_ptr` and `self.flat_len` describe the valid owned flat buffer.
+		unsafe { std::slice::from_raw_parts(self.flat_ptr, self.flat_len) }
 	}
 }
 
 impl DerefMut for Ram {
 	#[inline]
 	fn deref_mut(&mut self) -> &mut [u8] {
-		match &mut self.flat {
-			FlatRam::Owned(v) => v,
-			#[cfg(not(target_arch = "wasm32"))]
-			FlatRam::Mapped(m) => m,
-		}
+		// SAFETY: `self.flat_ptr` and `self.flat_len` describe the exclusive owned flat buffer.
+		unsafe { std::slice::from_raw_parts_mut(self.flat_ptr, self.flat_len) }
 	}
 }
 

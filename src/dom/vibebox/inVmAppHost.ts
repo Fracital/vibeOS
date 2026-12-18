@@ -1,5 +1,11 @@
 import type { ClientPaintHost } from '../xfwmClientPaint';
 import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types';
+import {
+	OVERLAY_ERA_CHROME_CSS,
+	getOverlayChromeSpec,
+	mountOverlaySystemMenu,
+	resolveOverlayEra,
+} from './inVmOverlayChrome';
 
 export type InVmAppLauncherDelegate = (
 	rawAppId: string,
@@ -176,6 +182,7 @@ function ensureOverlayStyles(): void {
 .vibebox-invm-window[data-interacting="true"] iframe {
 	pointer-events: none !important;
 }
+${OVERLAY_ERA_CHROME_CSS}
 `;
 	document.head.appendChild(style);
 }
@@ -186,24 +193,19 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function stopGuestEventBleed(el: HTMLElement): void {
-	const stop = (ev: Event): void => {
+	const blockContextMenu = (ev: Event): void => {
+		ev.preventDefault();
 		ev.stopPropagation();
 	};
-	for (const evt of [
-		'pointerdown',
-		'pointerup',
-		'pointermove',
-		'mousedown',
-		'mouseup',
-		'mousemove',
-		'click',
-		'dblclick',
-		'contextmenu',
-		'wheel',
-		'keydown',
-		'keyup',
-	]) {
-		el.addEventListener(evt, stop);
+	const stopClickBleed = (ev: Event): void => {
+		ev.stopPropagation();
+	};
+	// Always preventDefault() on contextmenu so the native browser menu never leaks on overlay
+	// chrome or app surfaces. Do NOT stopPropagation on keydown, keyup, pointermove, pointerup,
+	// mousemove, or mouseup because hosted apps (such as DOOM) attach input handlers on window/document.
+	el.addEventListener('contextmenu', blockContextMenu);
+	for (const evt of ['pointerdown', 'mousedown', 'click', 'dblclick', 'wheel']) {
+		el.addEventListener(evt, stopClickBleed);
 	}
 }
 
@@ -214,9 +216,17 @@ export function createInVmAppHost(
 ): InVmAppHost {
 	ensureOverlayStyles();
 
+	const era = resolveOverlayEra(presetKey);
+	const chromeSpec = getOverlayChromeSpec(era);
+
 	const overlayRoot = document.createElement('div');
 	overlayRoot.className = 'vibebox-invm-overlay';
 	overlayRoot.dataset.preset = presetKey;
+	overlayRoot.dataset.era = era;
+	overlayRoot.addEventListener('contextmenu', (ev) => {
+		ev.preventDefault();
+		ev.stopPropagation();
+	});
 	screenEl.appendChild(overlayRoot);
 
 	const windows = new Map<string, OverlayWindowRecord>();
@@ -250,6 +260,7 @@ export function createInVmAppHost(
 		const root = document.createElement('div');
 		root.className = 'vibebox-invm-window';
 		root.dataset.active = 'true';
+		root.dataset.era = era;
 		root.tabIndex = -1;
 		stopGuestEventBleed(root);
 
@@ -303,7 +314,33 @@ export function createInVmAppHost(
 			titleBar.style.display = 'none';
 		}
 
+		const setBtnGlyph = (btn: HTMLButtonElement, src: string): HTMLImageElement => {
+			const img = document.createElement('img');
+			img.className = 'vibebox-invm-ctrl-glyph';
+			img.src = src;
+			img.alt = '';
+			btn.textContent = '';
+			btn.appendChild(img);
+			return img;
+		};
+
 		let iconEl: HTMLImageElement | null = null;
+		let sysMenuBtn: HTMLButtonElement | null = null;
+		if (chromeSpec.hasSystemMenuBox) {
+			sysMenuBtn = document.createElement('button');
+			sysMenuBtn.type = 'button';
+			sysMenuBtn.className = 'vibebox-invm-sysmenu-btn';
+			sysMenuBtn.title = 'System Menu';
+			setBtnGlyph(sysMenuBtn, chromeSpec.systemMenuGlyph);
+			titleBar.appendChild(sysMenuBtn);
+		} else if (chromeSpec.hasAppIcon && spec.icon) {
+			iconEl = document.createElement('img');
+			iconEl.className = 'vibebox-invm-titlebar-icon';
+			iconEl.src = spec.icon;
+			iconEl.alt = '';
+			titleBar.appendChild(iconEl);
+		}
+
 		const titleTextEl = document.createElement('span');
 		titleTextEl.className = 'vibebox-invm-titlebar-text';
 		titleTextEl.textContent = spec.title || 'Application';
@@ -313,31 +350,28 @@ export function createInVmAppHost(
 
 		const minBtn = document.createElement('button');
 		minBtn.type = 'button';
-		minBtn.className = 'vibebox-invm-ctrl-btn';
+		minBtn.className = 'vibebox-invm-ctrl-btn vibebox-invm-ctrl-min';
 		minBtn.title = 'Minimize';
-		minBtn.textContent = '_';
+		setBtnGlyph(minBtn, chromeSpec.minGlyph);
 
 		const maxBtn = document.createElement('button');
 		maxBtn.type = 'button';
-		maxBtn.className = 'vibebox-invm-ctrl-btn';
+		maxBtn.className = 'vibebox-invm-ctrl-btn vibebox-invm-ctrl-max';
 		maxBtn.title = 'Maximize';
-		maxBtn.textContent = '□';
+		const maxGlyphImg = setBtnGlyph(maxBtn, chromeSpec.maxGlyph);
 
-		const closeBtn = document.createElement('button');
-		closeBtn.type = 'button';
-		closeBtn.className = 'vibebox-invm-ctrl-btn';
-		closeBtn.title = 'Close';
-		closeBtn.textContent = '×';
+		controlsEl.append(minBtn, maxBtn);
 
-		controlsEl.append(minBtn, maxBtn, closeBtn);
-
-		if (spec.icon) {
-			iconEl = document.createElement('img');
-			iconEl.className = 'vibebox-invm-titlebar-icon';
-			iconEl.src = spec.icon;
-			iconEl.alt = '';
-			titleBar.appendChild(iconEl);
+		let closeBtn: HTMLButtonElement | null = null;
+		if (chromeSpec.hasCloseButton) {
+			closeBtn = document.createElement('button');
+			closeBtn.type = 'button';
+			closeBtn.className = 'vibebox-invm-ctrl-btn vibebox-invm-ctrl-close';
+			closeBtn.title = 'Close';
+			setBtnGlyph(closeBtn, chromeSpec.closeGlyph);
+			controlsEl.appendChild(closeBtn);
 		}
+
 		titleBar.append(titleTextEl, controlsEl);
 
 		const contentEl = document.createElement('div');
@@ -352,10 +386,24 @@ export function createInVmAppHost(
 		root.append(titleBar, contentEl, resizeHandle);
 		overlayRoot.appendChild(root);
 
+		let sysMenuHandle: ReturnType<typeof mountOverlaySystemMenu> | null = null;
+		const focusAppSurface = (): boolean => {
+			const surface = contentEl.querySelector<HTMLElement>(
+				'canvas[tabindex], iframe, input, textarea, select, [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+			);
+			if (surface) {
+				surface.focus({ preventScroll: true });
+				return true;
+			}
+			return false;
+		};
+
 		const closeWindow = (): void => {
 			if (closed) return;
 			if (spec.beforeClose && spec.beforeClose() === false) return;
 			closed = true;
+			sysMenuHandle?.dispose();
+			sysMenuHandle = null;
 			stateListeners.clear();
 			try {
 				renderCleanup?.();
@@ -369,7 +417,7 @@ export function createInVmAppHost(
 			}
 		};
 
-		const focusWindow = (): void => {
+		const focusWindow = (focusSurface = true): void => {
 			if (closed) return;
 			if (minimized) {
 				minimized = false;
@@ -385,7 +433,11 @@ export function createInVmAppHost(
 				}
 			}
 			focused = true;
-			root.focus({ preventScroll: true });
+			if (focusSurface) {
+				if (!focusAppSurface()) {
+					root.focus({ preventScroll: true });
+				}
+			}
 			notifyState();
 		};
 
@@ -407,6 +459,7 @@ export function createInVmAppHost(
 					minHeight,
 				);
 			}
+			maxGlyphImg.src = maximized ? chromeSpec.restoreGlyph : chromeSpec.maxGlyph;
 			applyBounds();
 			notifyState();
 		};
@@ -447,10 +500,49 @@ export function createInVmAppHost(
 			return () => handle.removeEventListener('pointerdown', onDown);
 		};
 
+		const sysMenuCallbacks = {
+			onRestore: () => {
+				if (maximized) toggleMaximize();
+				else if (minimized) focusWindow();
+			},
+			onMinimize: () => {
+				if (!minimized) {
+					minimized = true;
+					maximized = false;
+					contentEl.style.display = 'none';
+					applyBounds();
+					notifyState();
+				}
+			},
+			onMaximize: () => {
+				if (!maximized) toggleMaximize();
+			},
+			onClose: closeWindow,
+		};
+
+		sysMenuHandle = mountOverlaySystemMenu({
+			era,
+			windowEl: root,
+			anchorEl: sysMenuBtn ?? titleBar,
+			isMaximized: () => maximized,
+			isMinimized: () => minimized,
+			isResizable: spec.resizable !== false,
+			callbacks: sysMenuCallbacks,
+		});
+
+		titleBar.addEventListener('contextmenu', (ev) => {
+			ev.preventDefault();
+			ev.stopPropagation();
+			focusWindow(false);
+			sysMenuHandle?.open();
+		});
+
 		bindDrag(titleBar);
 
-		root.addEventListener('pointerdown', () => {
-			focusWindow();
+		root.addEventListener('pointerdown', (ev) => {
+			const insideContent = contentEl.contains(ev.target as Node | null);
+			// Do not steal focus onto wrapper root when clicking inside contentEl (preserves app canvas/input focus).
+			focusWindow(!insideContent);
 		});
 
 		minBtn.addEventListener('click', (ev) => {
@@ -465,7 +557,7 @@ export function createInVmAppHost(
 			ev.stopPropagation();
 			toggleMaximize();
 		});
-		closeBtn.addEventListener('click', (ev) => {
+		closeBtn?.addEventListener('click', (ev) => {
 			ev.stopPropagation();
 			closeWindow();
 		});
@@ -510,6 +602,7 @@ export function createInVmAppHost(
 				titleTextEl.textContent = title;
 			},
 			setIcon(icon: string) {
+				if (!chromeSpec.hasAppIcon) return;
 				if (!iconEl) {
 					iconEl = document.createElement('img');
 					iconEl.className = 'vibebox-invm-titlebar-icon';
@@ -606,6 +699,8 @@ export function createInVmAppHost(
 			if (typeof cleanup === 'function') {
 				renderCleanup = cleanup;
 			}
+			// Re-focus app interactive surface once render() mounts canvas/iframe/inputs.
+			focusAppSurface();
 		} catch (err) {
 			const pre = document.createElement('pre');
 			pre.style.margin = '8px';

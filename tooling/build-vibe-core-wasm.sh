@@ -22,13 +22,41 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
 mkdir -p "$out"
 cd "$root/rust"
 
+st_rustflags="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-fptoint,+simd128"
+mt_rustflags="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+atomics,+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-fptoint,+simd128 -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--initial-memory=33554432 -C link-arg=--max-memory=4294967296 -C link-arg=--export=__stack_pointer -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align"
+
+run_wasm_opt() {
+	local src="$1"
+	local dst="$2"
+	local extra="${3:-}"
+	if command -v wasm-opt >/dev/null 2>&1; then
+		local flags=(
+			-O3
+			--enable-simd
+			--enable-bulk-memory
+			--enable-sign-ext
+			--enable-nontrapping-float-to-int
+			--enable-mutable-globals
+			--enable-multivalue
+			--enable-reference-types
+		)
+		if [ -n "$extra" ]; then
+			flags+=("$extra")
+		fi
+		wasm-opt "${flags[@]}" "$src" -o "$dst"
+	else
+		cp "$src" "$dst"
+	fi
+}
+
 if [ "$which" = all ]; then
-	CARGO_TARGET_DIR="$target" cargo build --release -p vibe-wasm --target wasm32-unknown-unknown &
+	CARGO_TARGET_DIR="$target" \
+	RUSTFLAGS="$st_rustflags" \
+		cargo build --profile wasm-release -p vibe-wasm --target wasm32-unknown-unknown &
 	pid_st=$!
 	CARGO_TARGET_DIR="$target/wasm-mt" \
-	CARGO_PROFILE_RELEASE_PANIC=abort \
-	RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--initial-memory=33554432 -C link-arg=--max-memory=4294967296 -C link-arg=--export=__stack_pointer -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align' \
-		cargo +nightly build --release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort &
+	RUSTFLAGS="$mt_rustflags" \
+		cargo +nightly build --profile wasm-release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort &
 	pid_mt=$!
 	st_rc=0
 	mt_rc=0
@@ -38,22 +66,23 @@ if [ "$which" = all ]; then
 		echo "build-vibe-core-wasm: failed (st=$st_rc, mt=$mt_rc)" >&2
 		exit 1
 	fi
-	cp "$target/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core.wasm"
-	cp "$target/wasm-mt/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm"
+	run_wasm_opt "$target/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core.wasm"
+	run_wasm_opt "$target/wasm-mt/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm" --enable-threads
 else
 	if [ "$which" = st ]; then
-		CARGO_TARGET_DIR="$target" cargo build --release -p vibe-wasm --target wasm32-unknown-unknown
-		cp "$target/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core.wasm"
+		CARGO_TARGET_DIR="$target" \
+		RUSTFLAGS="$st_rustflags" \
+			cargo build --profile wasm-release -p vibe-wasm --target wasm32-unknown-unknown
+		run_wasm_opt "$target/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core.wasm"
 	fi
 	if [ "$which" = mt ]; then
 		# its own target dir: build-std with different target features would otherwise rebuild std
 		# and every crate each time the plain build runs. 4 GiB maximum so XP's 2.7 GB disk and
 		# 256 MB of RAM fit; 32 MiB initial covers the data segments and the 1 MiB main stack.
 		CARGO_TARGET_DIR="$target/wasm-mt" \
-		CARGO_PROFILE_RELEASE_PANIC=abort \
-		RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--initial-memory=33554432 -C link-arg=--max-memory=4294967296 -C link-arg=--export=__stack_pointer -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align' \
-			cargo +nightly build --release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort
-		cp "$target/wasm-mt/wasm32-unknown-unknown/release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm"
+		RUSTFLAGS="$mt_rustflags" \
+			cargo +nightly build --profile wasm-release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort
+		run_wasm_opt "$target/wasm-mt/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm" --enable-threads
 	fi
 fi
 ls -l "$out"

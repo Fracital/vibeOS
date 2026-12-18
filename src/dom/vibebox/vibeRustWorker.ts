@@ -21,7 +21,8 @@ import { RustGuestPointer } from './vibeRustGuestPointer';
 import { RUST_DISK_CHUNK, type RustPoolSetup, type RustRenderStats, type RustWorkerEvent, type RustWorkerRequest } from './vibeRustProtocol';
 
 type WorkerRequest =
-	| RustWorkerRequest
+	| Exclude<RustWorkerRequest, { type: 'ack' }>
+	| { type: 'ack'; rects?: ArrayBuffer; pixels?: ArrayBuffer }
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
@@ -30,6 +31,7 @@ type WorkerRequest =
 type WorkerEvent =
 	| RustWorkerEvent
 	| { type: 'frame'; width: number; height: number; isGraphical: boolean; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }
+	| { type: 'screenSize'; width: number; height: number; isGraphical: boolean }
 	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason };
 
 interface CoreExports {
@@ -82,6 +84,7 @@ interface CoreExports {
 	vibe_mouse_protocol(h: number, id: number): number;
 	vibe_input_state(h: number): number;
 	vibe_request_display_resize(h: number, width: number, height: number): number;
+	vibe_is_display_resize_active?(h: number): number;
 	vibe_input_state2(h: number): number;
 	vibe_input_state3(h: number): number;
 	vibe_text_screen(h: number): number;
@@ -115,25 +118,28 @@ const SLOT_BYTES = TILE * TILE * 4;
 // guest instructions one slice may run; the time budget ends most slices first
 const SLICE_MAX_INSTRUCTIONS = 120_000_000;
 // a slice runs the guest this long, then the worker presents and reads messages (input, acks)
-const SLICE_MS = 14;
+const SLICE_MS = 6;
+// high-budget burst slice parameters while a live display resize batch is active
+const RESIZE_BURST_MAX_INSNS = 4_000_000;
+const RESIZE_BURST_SLICE_MS = 40;
+const RESIZE_BURST_WALL_CAP_MS = 250;
 // a pool Worker that never reports ready (blocked script, out of memory) fails the start
 const POOL_READY_TIMEOUT_MS = 15_000;
 // window list: walk the cached list this often, and look for one (a RAM scan) this often
-const WINDOWS_POLL_MS = 200;
+const WINDOWS_POLL_MS = 50;
 const WINDOWS_SCAN_MS = 3000;
 const WINDOWS_SCAN_BACKOFF_MS = 15_000;
 const LEGACY_SCAN_RAM_LIMIT = 1024 * 1024 * 1024;
 const FRAME_ACK_WATCHDOG_MS = 2000;
 const STATS_MS = 500;
-// cursor shape: polled this often, as the TS worker does with its mouse status
-const CURSOR_POLL_MS = 100;
+// cursor shape: polled every ~120Hz/60Hz frame
+const CURSOR_POLL_MS = 16;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
 const MT_MAXIMUM_PAGES = 65536;
-// splash hold sampling matches vibeDosWorkerEntry.ts: classify every 250 ms while the page's
-// era boot splash hides the VM, lift immediately on BSOD/error or after 2 desktop samples
-const SPLASH_SAMPLE_INTERVAL_MS = 250;
-const SPLASH_DESKTOP_CONFIRM_SAMPLES = 2;
+// Reveal immediately on the first non-blank desktop frame with zero artificial splash hold.
+const SPLASH_SAMPLE_INTERVAL_MS = 0;
+const SPLASH_DESKTOP_CONFIRM_SAMPLES = 1;
 const SPLASH_HOLD_MAX_MS = 300_000;
 
 const post = (msg: WorkerEvent, transfer: Transferable[] = []): void => (self as unknown as Worker).postMessage(msg, transfer);
@@ -147,9 +153,13 @@ let h = 0;
 let header = 0;
 let running = false;
 let looping = false;
+let restoring = false;
 let inflight = false;
 let inflightSinceMs = 0;
 let failed = false;
+let recycledRectsBuf: ArrayBuffer | null = null;
+let recycledPixelsBuf: ArrayBuffer | null = null;
+let msgChain: Promise<void> = Promise.resolve();
 const pool: Worker[] = [];
 // streamed disks by BIOS drive number, read by Rust through env.vibe_host_disk_read
 const streamed = new Map<number, CatalogExtentBlockDevice>();
@@ -270,13 +280,50 @@ function pollHostLaunches(): void {
 	}
 }
 
+function emitScreenSize(): void {
+	if (!x || !h) return;
+	const width = x.vibe_get_screen_width(h);
+	const height = x.vibe_get_screen_height(h);
+	if (width > 0 && height > 0) {
+		const isGraphical = isGuestGraphical(x, width, height);
+		lastGraphical = isGraphical;
+		post({ type: 'screenSize', width, height, isGraphical });
+	}
+}
+
+function isDisplayResizeActive(): boolean {
+	if (!x || !h || !x.vibe_is_display_resize_active) return false;
+	return x.vibe_is_display_resize_active(h) !== 0;
+}
+
+function runResizeBurstIfActive(): boolean {
+	if (!x || !h || !isDisplayResizeActive()) return false;
+	const burstStart = performance.now();
+	while (isDisplayResizeActive() && performance.now() - burstStart < RESIZE_BURST_WALL_CAP_MS) {
+		x.vibe_run_ms(h, RESIZE_BURST_MAX_INSNS, RESIZE_BURST_SLICE_MS);
+	}
+	const doneAt = performance.now();
+	if (!isDisplayResizeActive()) {
+		x.vibe_display_invalidate(h);
+		inflight = false;
+		present(doneAt);
+		emitScreenSize();
+		return false;
+	}
+	return true;
+}
+
 function flushPendingDisplayResize(): void {
 	if (!pendingDisplayResize || !x || !h || !restoredMachine) return;
-	if (splashHoldKind !== null) return;
 	const { width, height } = pendingDisplayResize;
 	pendingDisplayResize = null;
 	x.vibe_request_display_resize(h, width, height);
 	x.vibe_display_invalidate(h);
+	// Defer legacy full-RAM window table rescans while the guest handles the mode switch.
+	lastWindowsScan = performance.now();
+	if (isDisplayResizeActive()) {
+		runResizeBurstIfActive();
+	}
 	wakeOnInput();
 }
 
@@ -422,7 +469,7 @@ function mem(): ArrayBuffer {
 
 function memView(): DataView {
 	const buf = mem();
-	if (cachedDvBuf !== buf || !cachedDv) {
+	if (cachedDvBuf !== buf || !cachedDv || cachedDv.byteLength !== buf.byteLength) {
 		cachedDvBuf = buf;
 		cachedDv = new DataView(buf);
 	}
@@ -431,7 +478,7 @@ function memView(): DataView {
 
 function memU8(): Uint8Array {
 	const buf = mem();
-	if (cachedU8Buf !== buf || !cachedU8) {
+	if (cachedU8Buf !== buf || !cachedU8 || cachedU8.byteLength !== buf.byteLength) {
 		cachedU8Buf = buf;
 		cachedU8 = new Uint8Array(buf);
 	}
@@ -467,8 +514,11 @@ async function startPool(module: WebAssembly.Module, want: number): Promise<void
 	const tlsAlign = Math.max(ex.__tls_align!.value as number, 1);
 	const stack = 1 << 20;
 	const waits = Array.from({ length: want }, () => {
-		const stackTop = (ex.vibe_alloc_aligned(stack, 16) >>> 0) + stack;
+		const stackBase = ex.vibe_alloc_aligned(stack, 16) >>> 0;
+		if (!stackBase) throw new Error(`vibe-core pool: out of memory allocating stack (${stack} bytes)`);
+		const stackTop = stackBase + stack;
 		const tls = ex.vibe_alloc_aligned(tlsSize, tlsAlign) >>> 0;
+		if (!tls) throw new Error(`vibe-core pool: out of memory allocating TLS (${tlsSize} bytes)`);
 		// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
 		const w = new Worker(new URL('./vibeRustPoolWorker.ts', import.meta.url), { type: 'module' });
 		pool.push(w);
@@ -493,6 +543,9 @@ async function startPool(module: WebAssembly.Module, want: number): Promise<void
 }
 
 async function init(module: WebAssembly.Module, want: number, ramMb: number, cpuCount: number): Promise<void> {
+	recycledRectsBuf = null;
+	recycledPixelsBuf = null;
+	const cappedWant = Math.min(4, Math.max(1, Math.floor(want) || 1));
 	// Warm vibe-hot.wasm Rust Brotli decoder concurrently with vibe-core instantiation and pool startup.
 	void ensureVibeHotLoaded();
 	shared = WebAssembly.Module.imports(module).some((i) => i.kind === 'memory');
@@ -519,9 +572,9 @@ async function init(module: WebAssembly.Module, want: number, ramMb: number, cpu
 	if (!memory) memory = x.memory!;
 	// the pool must exist before any parallel work (restore copies pages on it); vibe_pool_init
 	// returns once every pool thread runs
-	if (shared && want > 1) {
-		await startPool(module, want);
-		if (x.vibe_pool_init(want) !== 0) throw new Error('vibe_pool_init failed');
+	if (shared && cappedWant > 1) {
+		await startPool(module, cappedWant);
+		if (x.vibe_pool_init(cappedWant) !== 0) throw new Error('vibe_pool_init failed');
 	}
 	threads = x.vibe_pool_threads();
 	h = x.vibe_create_machine(ramMb, cpuCount);
@@ -598,12 +651,17 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	}
 	const len = raw.byteLength;
 	const ptr = x!.vibe_alloc(len) >>> 0;
-	new Uint8Array(mem(), ptr, len).set(raw);
+	if (!ptr) throw new Error(`restore: out of memory allocating ${len} bytes`);
+	memU8().set(raw, ptr);
 	const rc = x!.vibe_restore_snapshot(h, ptr, len);
 	x!.vibe_free(ptr, len);
 	reportFetches();
 	if (rc !== 0) throw new Error(str(x!.vibe_last_error(h), x!.vibe_last_error_len(h)) || 'restore failed');
 	ramView = null;
+	cachedDvBuf = null;
+	cachedDv = null;
+	cachedU8Buf = null;
+	cachedU8 = null;
 	restoredMachine = true;
 	pointer.reset();
 	pointer.setHostDomCursorActive(hostDomCursorActive);
@@ -621,6 +679,9 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	lastPointerY = null;
 	lastAudioPollMs = 0;
 	x!.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
+	if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
+		x!.vibe_sync_win16_display_cursor?.(h);
+	}
 	splashHoldSinceMs = 0;
 	splashLastSampleMs = 0;
 	splashDesktopSamples = 0;
@@ -726,15 +787,16 @@ function sampleSplashHold(ex: CoreExports, now: number): VibeDosSplashReleaseRea
 	let reason: VibeDosSplashReleaseReason | null = null;
 	if (now - splashHoldSinceMs >= SPLASH_HOLD_MAX_MS) {
 		reason = 'timeout';
-	} else if (splashLastSampleMs === 0 || now - splashLastSampleMs >= SPLASH_SAMPLE_INTERVAL_MS) {
+	} else if (SPLASH_SAMPLE_INTERVAL_MS <= 0 || splashLastSampleMs === 0 || now - splashLastSampleMs >= SPLASH_SAMPLE_INTERVAL_MS) {
 		splashLastSampleMs = now;
-		const ptr = ex.vibe_get_framebuffer(h) >>> 0;
 		const width = ex.vibe_get_screen_width(h);
 		const height = ex.vibe_get_screen_height(h);
 		const graphical = isGuestGraphical(ex, width, height);
+		const screenText = str(ex.vibe_text_screen(h), ex.vibe_text_len(h));
+		// Resolve framebuffer pointer and memory view after text-screen calls so memory.grow cannot detach rgba.
+		const ptr = ex.vibe_get_framebuffer(h) >>> 0;
 		if (ptr && width > 0 && height > 0) {
 			const rgba = new Uint8ClampedArray(mem(), ptr, width * height * 4);
-			const screenText = str(ex.vibe_text_screen(h), ex.vibe_text_len(h));
 			const cls = classifyBootFrame({ width, height, rgba }, graphical, splashHoldKind, screenText);
 			if (cls === 'bsod-or-error') {
 				reason = 'error';
@@ -784,8 +846,16 @@ function present(now: number): void {
 	const height = dv.getUint32(header + OFF_HEIGHT, true);
 	const isGraphical = isGuestGraphical(ex, width, height);
 	lastGraphical = isGraphical;
+	// Re-acquire DataView after isGuestGraphical because WASM calls may grow memory.
+	dv = memView();
 	const atlas = dv.getUint32(header + OFF_ATLAS, true);
-	const rects = new Uint16Array(n * 4);
+	const rectsNeeded = n * 4 * 2;
+	const rectsBuf =
+		recycledRectsBuf && recycledRectsBuf.byteLength >= rectsNeeded
+			? recycledRectsBuf
+			: new ArrayBuffer(rectsNeeded);
+	recycledRectsBuf = null;
+	const rects = new Uint16Array(rectsBuf, 0, n * 4);
 	let total = 0;
 	for (let i = 0; i < n; i++) {
 		const t = dv.getUint32(header + OFF_TILES + i * 4, true);
@@ -800,7 +870,12 @@ function present(now: number): void {
 		rects[ri + 3] = th;
 		total += w * th * 4;
 	}
-	const pixels = new Uint8Array(total);
+	const pixelsBuf =
+		recycledPixelsBuf && recycledPixelsBuf.byteLength >= total
+			? recycledPixelsBuf
+			: new ArrayBuffer(total);
+	recycledPixelsBuf = null;
+	const pixels = new Uint8Array(pixelsBuf, 0, total);
 	let off = 0;
 	for (let first = 0; first < n; first += BATCH) {
 		const done = ex.vibe_display_convert_batch(h, first, BATCH);
@@ -821,7 +896,7 @@ function present(now: number): void {
 	win.frames++;
 	win.tiles += n;
 	win.convertMs += performance.now() - t0;
-	post({ type: 'frame', width, height, isGraphical, count: n, rects: rects.buffer, pixels: pixels.buffer }, [rects.buffer, pixels.buffer]);
+	post({ type: 'frame', width, height, isGraphical, count: n, rects: rectsBuf, pixels: pixelsBuf }, [rectsBuf, pixelsBuf]);
 	if (released !== null) post({ type: 'splashRelease', reason: released });
 }
 
@@ -834,14 +909,15 @@ function bench(n: number): void {
 		ex.vibe_display_invalidate(h);
 		const count = ex.vibe_display_present(h);
 		tiles = count;
-		const dv = new DataView(mem());
+		const dv = memView();
 		const atlas = dv.getUint32(header + OFF_ATLAS, true);
 		const out = new Uint8Array(BATCH * SLOT_BYTES);
 		for (let first = 0; first < count; first += BATCH) {
 			const done = ex.vibe_display_convert_batch(h, first, BATCH);
-			out.set(new Uint8Array(mem(), atlas, done * SLOT_BYTES));
+			out.set(memU8().subarray(atlas, atlas + done * SLOT_BYTES));
 		}
-		dv.setUint32(header + OFF_CONSUMED, dv.getUint32(header + OFF_SEQ, true), true);
+		const dvAfter = memView();
+		dvAfter.setUint32(header + OFF_CONSUMED, dvAfter.getUint32(header + OFF_SEQ, true), true);
 	}
 	const t1 = performance.now();
 	let width = 0;
@@ -916,7 +992,6 @@ function stats(now: number): void {
 // whenever host input arrives
 const tickChannel = new MessageChannel();
 tickChannel.port1.onmessage = () => slice();
-let activeSliceStreak = 0;
 
 function schedule(halted: boolean): void {
 	if (haltedTimer !== null) {
@@ -924,17 +999,10 @@ function schedule(halted: boolean): void {
 		haltedTimer = null;
 	}
 	if (halted) {
-		activeSliceStreak = 0;
 		haltedTimer = self.setTimeout(() => {
 			haltedTimer = null;
 			slice();
 		}, 1);
-	} else if (++activeSliceStreak >= 8) {
-		activeSliceStreak = 0;
-		haltedTimer = self.setTimeout(() => {
-			haltedTimer = null;
-			slice();
-		}, 0);
 	} else {
 		tickChannel.port2.postMessage(0);
 	}
@@ -1018,13 +1086,34 @@ function flushPendingMouse(): void {
 }
 
 function slice(): void {
-	if (!running || failed || !x) {
+	if (!running || restoring || failed || !x) {
 		looping = false;
 		return;
 	}
 	try {
 		flushPendingMouse();
 		const t0 = performance.now();
+		if (isDisplayResizeActive()) {
+			win.slices++;
+			const stillResizing = runResizeBurstIfActive();
+			const t1 = performance.now();
+			win.runMs += t1 - t0;
+			if (stillResizing) {
+				// Yield via MessageChannel without polling windows/cursors so zero RAM scans or 4ms clamps slow resize.
+				if (haltedTimer !== null) {
+					clearTimeout(haltedTimer);
+					haltedTimer = null;
+				}
+				tickChannel.port2.postMessage(0);
+				return;
+			}
+			stats(t1);
+			pollAudio(t0, t1);
+			pollMicDemand();
+			pollHostLaunches();
+			schedule(x.vibe_is_halted(h) !== 0);
+			return;
+		}
 		x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, SLICE_MS);
 		flushPendingMouse();
 		const t1 = performance.now();
@@ -1034,7 +1123,7 @@ function slice(): void {
 			inflight = false;
 		}
 		if (!inflight) present(t1);
-		if (splashHoldKind === null) {
+		if (splashHoldKind === null && !isDisplayResizeActive()) {
 			pollWindows(t1);
 			pollCursor(t1);
 		}
@@ -1056,160 +1145,204 @@ function startLoop(): void {
 	schedule(false);
 }
 
-self.onmessage = async (ev: MessageEvent<WorkerRequest>): Promise<void> => {
-	const msg = ev.data;
+async function handleMessage(msg: WorkerRequest): Promise<void> {
 	if (failed && msg.type !== 'init') return;
-	try {
-		switch (msg.type) {
-			case 'init':
-				await init(msg.module, msg.threads, msg.ramMb, msg.cpuCount);
-				break;
-			case 'diskBegin':
-				if (x!.vibe_disk_begin(h, msg.drive, msg.size) < 0) throw new Error(`disk 0x${msg.drive.toString(16)}: bad size ${msg.size}`);
-				break;
-			case 'diskChunk':
-				putChunk(msg.drive, msg.index, new Uint8Array(msg.bytes));
-				break;
-			case 'diskWhole': {
-				const bytes = new Uint8Array(msg.bytes);
-				const n = x!.vibe_disk_begin(h, msg.drive, bytes.byteLength);
-				for (let i = 0; i < n; i++) putChunk(msg.drive, i, bytes.subarray(i * RUST_DISK_CHUNK, (i + 1) * RUST_DISK_CHUNK));
-				break;
+	switch (msg.type) {
+		case 'init':
+			running = false;
+			looping = false;
+			if (haltedTimer !== null) {
+				clearTimeout(haltedTimer);
+				haltedTimer = null;
 			}
-			case 'diskVext':
-				attachStreamed(msg.drive, msg.map);
-				break;
-			case 'restore':
-				await restore(msg.vds);
-				break;
-			case 'save':
-				saveSnapshot();
-				break;
-			case 'run':
-				startLoop();
-				break;
-			case 'pause':
-				running = false;
-				lastAudioPollMs = 0;
-				break;
-			case 'keys':
-				if (x && h) {
-					flushPendingMouse();
-					const bytes = msg.bytes;
-					for (let i = 0; i < bytes.length; i++) {
-						const b = bytes[i];
-						if (b === 0xe0 && i + 1 < bytes.length) {
-							const next = bytes[++i];
-							x.vibe_send_key(h, 0xe000 | (next & 0x7f), next & 0x80 ? 0 : 1);
-						} else {
-							x.vibe_send_key(h, b & 0x7f, b & 0x80 ? 0 : 1);
-						}
-					}
-					wakeOnInput();
-				}
-				break;
-			case 'pointer':
-				if (x && h) {
-					const btn = msg.buttons & 7;
-					if (btn !== lastAppliedButtons) {
-						flushPendingMouse();
-						applyPointer(msg.x, msg.y, btn);
-					} else {
-						pendingRelMouse = null;
-						pendingAbsPointer = { x: msg.x, y: msg.y, buttons: btn };
-					}
-					wakeOnInput();
-				}
-				break;
-			case 'hostDomCursor':
-				hostDomCursorActive = Boolean(msg.active);
-				pointer.setHostDomCursorActive(hostDomCursorActive);
-				if (x && h) x.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
-				break;
-			case 'cursorEra':
-				cursorEraSet = msg.set ?? null;
-				if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorEraSet;
-				if (x && h) x.vibe_set_rust_cursor_suppression?.(h, usesJsCursorBlanking() ? 0 : 1);
-				break;
-			case 'mouseButton':
-				if (x && h) {
-					flushPendingMouse();
-					const btn = msg.buttons & 7;
-					pointer.syncButtons(btn);
-					if (x.vibe_mouse_button) x.vibe_mouse_button(h, btn);
-					else x.vibe_send_mouse(h, 0, 0, btn);
-					lastAppliedButtons = btn;
-					wakeOnInput();
-				}
-				break;
-			case 'displayResize':
-				if (Number.isFinite(msg.width) && Number.isFinite(msg.height) && msg.width > 0 && msg.height > 0) {
-					pendingDisplayResize = { width: msg.width, height: msg.height };
-					flushPendingDisplayResize();
-				}
-				break;
-			case 'mouseProtocol':
-				if (x && h) x.vibe_mouse_protocol(h, msg.id);
-				break;
-			case 'wheel':
-				if (x && h) {
-					flushPendingMouse();
-					lastWheelOk = x.vibe_mouse_wheel ? x.vibe_mouse_wheel(h, msg.notches) !== 0 : pointer.wheel(msg.notches);
-					wakeOnInput();
-				}
-				break;
-			case 'mouse':
-				if (x && h) {
-					const btn = msg.buttons & 7;
-					if (btn !== lastAppliedButtons) {
-						flushPendingMouse();
-						applyRelativeMouse(msg.dx, msg.dy, btn);
-					} else if (pendingRelMouse && pendingRelMouse.buttons === btn) {
-						pendingRelMouse.dx += msg.dx;
-						pendingRelMouse.dy += msg.dy;
-					} else {
-						pendingAbsPointer = null;
-						pendingRelMouse = { dx: msg.dx, dy: msg.dy, buttons: btn };
-					}
-					wakeOnInput();
-				}
-				break;
-			case 'ack':
-				inflight = false;
-				if (running && !failed && x && h && haltedTimer !== null) {
-					present(performance.now());
-				}
-				break;
-			case 'bench':
-				if (x && h) bench(msg.n);
-				break;
-			case 'invalidate':
-				if (x && h) x.vibe_display_invalidate(h);
-				inflight = false;
-				break;
-			case 'splashHold':
-				setSplashHold(msg.kind ?? null);
-				break;
-			case 'audioMuted':
-				audioMuted = Boolean(msg.muted);
-				if (audioMuted) lastAudioPollMs = 0;
-				break;
-			case 'micPcm':
-				if (x && h && x.vibe_mic_buf_ptr && x.vibe_push_mic_pcm && msg.samples.length > 0) {
-					const ptr = x.vibe_mic_buf_ptr(h) >>> 0;
-					if (ptr) {
-						const total = msg.samples.length;
-						const rate = Math.max(4000, Math.min(192000, Math.round(msg.sampleRate || 48000)));
-						for (let off = 0; off < total; off += MIC_BUF_CAP) {
-							const n = Math.min(MIC_BUF_CAP, total - off);
-							new Int16Array(mem(), ptr, n).set(msg.samples.subarray(off, off + n));
-							x.vibe_push_mic_pcm(h, n, rate);
-						}
-					}
-				}
-				break;
+			await init(msg.module, msg.threads, msg.ramMb, msg.cpuCount);
+			break;
+		case 'diskBegin':
+			if (x!.vibe_disk_begin(h, msg.drive, msg.size) < 0) throw new Error(`disk 0x${msg.drive.toString(16)}: bad size ${msg.size}`);
+			break;
+		case 'diskChunk':
+			putChunk(msg.drive, msg.index, new Uint8Array(msg.bytes));
+			break;
+		case 'diskWhole': {
+			const bytes = new Uint8Array(msg.bytes);
+			const n = x!.vibe_disk_begin(h, msg.drive, bytes.byteLength);
+			for (let i = 0; i < n; i++) putChunk(msg.drive, i, bytes.subarray(i * RUST_DISK_CHUNK, (i + 1) * RUST_DISK_CHUNK));
+			break;
 		}
-	} catch (err) {
-		fail(err);
+		case 'diskVext':
+			attachStreamed(msg.drive, msg.map);
+			break;
+		case 'restore':
+			running = false;
+			looping = false;
+			restoring = true;
+			if (haltedTimer !== null) {
+				clearTimeout(haltedTimer);
+				haltedTimer = null;
+			}
+			try {
+				await restore(msg.vds);
+			} finally {
+				restoring = false;
+			}
+			break;
+		case 'save':
+			saveSnapshot();
+			break;
+		case 'run':
+			if (!restoring) startLoop();
+			break;
+		case 'pause':
+			running = false;
+			lastAudioPollMs = 0;
+			break;
+		case 'keys':
+			if (x && h && !restoring) {
+				flushPendingMouse();
+				const bytes = msg.bytes;
+				for (let i = 0; i < bytes.length; i++) {
+					const b = bytes[i];
+					if (b === 0xe0 && i + 1 < bytes.length) {
+						const next = bytes[++i];
+						x.vibe_send_key(h, 0xe000 | (next & 0x7f), next & 0x80 ? 0 : 1);
+					} else {
+						x.vibe_send_key(h, b & 0x7f, b & 0x80 ? 0 : 1);
+					}
+				}
+				wakeOnInput();
+			}
+			break;
+		case 'pointer':
+			if (x && h && !restoring) {
+				const btn = msg.buttons & 7;
+				if (btn !== lastAppliedButtons) {
+					flushPendingMouse();
+					applyPointer(msg.x, msg.y, btn);
+				} else {
+					pendingRelMouse = null;
+					pendingAbsPointer = { x: msg.x, y: msg.y, buttons: btn };
+				}
+				wakeOnInput();
+			}
+			break;
+		case 'hostDomCursor':
+			hostDomCursorActive = Boolean(msg.active);
+			pointer.setHostDomCursorActive(hostDomCursorActive);
+			if (x && h && !restoring) {
+				x.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
+				if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
+					x.vibe_sync_win16_display_cursor?.(h);
+				}
+			}
+			break;
+		case 'cursorEra':
+			cursorEraSet = msg.set ?? null;
+			if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorEraSet;
+			if (x && h && !restoring) {
+				x.vibe_set_rust_cursor_suppression?.(h, usesJsCursorBlanking() ? 0 : 1);
+				if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
+					x.vibe_sync_win16_display_cursor?.(h);
+				}
+			}
+			break;
+		case 'mouseButton':
+			if (x && h && !restoring) {
+				flushPendingMouse();
+				const btn = msg.buttons & 7;
+				pointer.syncButtons(btn);
+				if (x.vibe_mouse_button) x.vibe_mouse_button(h, btn);
+				else x.vibe_send_mouse(h, 0, 0, btn);
+				lastAppliedButtons = btn;
+				wakeOnInput();
+			}
+			break;
+		case 'displayResize':
+			if (Number.isFinite(msg.width) && Number.isFinite(msg.height) && msg.width > 0 && msg.height > 0) {
+				pendingDisplayResize = { width: msg.width, height: msg.height };
+				if (!restoring) flushPendingDisplayResize();
+			}
+			break;
+		case 'mouseProtocol':
+			if (x && h && !restoring) x.vibe_mouse_protocol(h, msg.id);
+			break;
+		case 'wheel':
+			if (x && h && !restoring) {
+				flushPendingMouse();
+				lastWheelOk = x.vibe_mouse_wheel ? x.vibe_mouse_wheel(h, msg.notches) !== 0 : pointer.wheel(msg.notches);
+				wakeOnInput();
+			}
+			break;
+		case 'mouse':
+			if (x && h && !restoring) {
+				const btn = msg.buttons & 7;
+				if (btn !== lastAppliedButtons) {
+					flushPendingMouse();
+					applyRelativeMouse(msg.dx, msg.dy, btn);
+				} else if (pendingRelMouse && pendingRelMouse.buttons === btn) {
+					pendingRelMouse.dx += msg.dx;
+					pendingRelMouse.dy += msg.dy;
+				} else {
+					pendingAbsPointer = null;
+					pendingRelMouse = { dx: msg.dx, dy: msg.dy, buttons: btn };
+				}
+				wakeOnInput();
+			}
+			break;
+		case 'bench':
+			if (x && h && !restoring) bench(msg.n);
+			break;
+		case 'invalidate':
+			if (x && h && !restoring) x.vibe_display_invalidate(h);
+			inflight = false;
+			break;
+		case 'splashHold':
+			setSplashHold(msg.kind ?? null);
+			break;
+		case 'audioMuted':
+			audioMuted = Boolean(msg.muted);
+			if (audioMuted) lastAudioPollMs = 0;
+			break;
+		case 'micPcm':
+			if (x && h && !restoring && x.vibe_mic_buf_ptr && x.vibe_push_mic_pcm && msg.samples.length > 0) {
+				const ptr = x.vibe_mic_buf_ptr(h) >>> 0;
+				if (ptr) {
+					const total = msg.samples.length;
+					const rate = Math.max(4000, Math.min(192000, Math.round(msg.sampleRate || 48000)));
+					for (let off = 0; off < total; off += MIC_BUF_CAP) {
+						const n = Math.min(MIC_BUF_CAP, total - off);
+						new Int16Array(mem(), ptr, n).set(msg.samples.subarray(off, off + n));
+						x.vibe_push_mic_pcm(h, n, rate);
+					}
+				}
+			}
+			break;
 	}
+}
+
+self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
+	const msg = ev.data;
+	if (msg.type === 'ack') {
+		if (msg.rects && (!recycledRectsBuf || msg.rects.byteLength >= recycledRectsBuf.byteLength)) {
+			recycledRectsBuf = msg.rects;
+		}
+		if (msg.pixels && (!recycledPixelsBuf || msg.pixels.byteLength >= recycledPixelsBuf.byteLength)) {
+			recycledPixelsBuf = msg.pixels;
+		}
+		inflight = false;
+		if (running && !restoring && !failed && x && h && haltedTimer !== null) {
+			present(performance.now());
+		}
+		return;
+	}
+	if (msg.type === 'pause') {
+		running = false;
+		lastAudioPollMs = 0;
+	}
+	// Serialize async lifecycle operations (init, restore, save) so overlapping messages never
+	// re-enter WASM while restoreState is awaiting off-thread decompression.
+	msgChain = msgChain
+		.then(() => handleMessage(msg))
+		.catch((err) => {
+			fail(err);
+		});
 };

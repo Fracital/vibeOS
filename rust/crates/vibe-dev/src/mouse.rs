@@ -692,6 +692,18 @@ fn w32_ram(ram: &mut [u8], word_idx: usize, val: u32) {
 	}
 }
 
+#[inline]
+fn is_all_zero(bytes: &[u8]) -> bool {
+	let chunks = bytes.chunks_exact(8);
+	let rem = chunks.remainder();
+	for c in chunks {
+		if u64::from_ne_bytes(c.try_into().unwrap()) != 0 {
+			return false;
+		}
+	}
+	rem.iter().all(|&b| b == 0)
+}
+
 fn find_parent_64(ram: &[u8], num_pages: usize, entry_idx: usize, child_pages: &[usize], is_leaf: bool) -> Vec<usize> {
 	let mut out = Vec::new();
 	let word_off = entry_idx * 2;
@@ -975,95 +987,118 @@ impl ModernCursorSuppressor {
 			return;
 		}
 		let safe_end = to.min(words - 20);
-		for i in from.max(16)..safe_end {
-			let v = r32_ram(ram, i);
-			if !(OCR_FIRST..=OCR_LAST).contains(&v) {
+		let mut i = from.max(16);
+		while i < safe_end {
+			let byte_off = i * 4;
+			if (byte_off & 0xFFF) == 0 && byte_off + 4096 <= ram.len() && is_all_zero(&ram[byte_off..byte_off + 4096]) {
+				i += 1024;
 				continue;
 			}
-			let n1 = r32_ram(ram, i + 1);
-			let n2 = r32_ram(ram, i + 2);
-			let pa = i * 4;
-			if (n1 >> 16) == RT_CURSOR && (n1 & 0xFFFF) >= 0xC000 {
-				let self_ptr = r32_ram(ram, i - 2);
-				if self_ptr >= 0x8000_0000 && (self_ptr as usize & 0xFFF) == (pa.wrapping_sub(0x20) & 0xFFF) {
-					let acon = (r32_ram(ram, i + 3) & CURSORF_ACON) != 0;
-					self.add_object(self_ptr, v, acon);
-					self.cursor_records.push(CursorRecord {
-						pa: pa - 0x20,
-						va_lo: self_ptr,
-						va_hi: 0,
-						id: v,
-						win7: false,
-						acon,
-						hbm_mask: if acon { 0 } else { r32_ram(ram, i + 5) },
-						hbm_color: if acon { 0 } else { r32_ram(ram, i + 6) },
-						hbm_alpha: if acon { 0 } else { r32_ram(ram, i + 7) },
-						hbm_user_alpha: if acon { 0 } else { r32_ram(ram, i + 12) },
-						cpcur: if acon { r32_ram(ram, i + 4) } else { 0 },
-						aspcur_lo: if acon { r32_ram(ram, i + 6) } else { 0 },
-						aspcur_hi: 0,
-					});
-				} else if r32_ram(ram, i - 7) == POOL_TAG_USCU {
-					let acon = (r32_ram(ram, i + 2) & CURSORF_ACON) != 0;
-					self.cursor_records.push(CursorRecord {
-						pa: pa - 0x18,
-						va_lo: 0,
-						va_hi: 0,
-						id: v,
-						win7: true,
-						acon,
-						hbm_mask: if acon { 0 } else { r32_ram(ram, i + 4) },
-						hbm_color: if acon { 0 } else { r32_ram(ram, i + 5) },
-						hbm_alpha: if acon { 0 } else { r32_ram(ram, i + 6) },
-						hbm_user_alpha: if acon { 0 } else { r32_ram(ram, i + 11) },
-						cpcur: if acon { r32_ram(ram, i + 3) } else { 0 },
-						aspcur_lo: if acon { r32_ram(ram, i + 5) } else { 0 },
-						aspcur_hi: 0,
-					});
+			let page_end = (((byte_off & !0xFFF) + 4096) >> 2).min(safe_end);
+			while i < page_end {
+				let v = r32_ram(ram, i);
+				if !(OCR_FIRST..=OCR_LAST).contains(&v) {
+					i += 1;
+					continue;
 				}
-				continue;
-			}
-			if n1 == 0 && (n2 >> 16) == RT_CURSOR && (n2 & 0xFFFF) >= 0xC000 {
-				let lo = r32_ram(ram, i - 4);
-				let hi = r32_ram(ram, i - 3);
-				if hi >= 0xFFFF_8000 && (lo as usize & 0xFFF) == (pa.wrapping_sub(0x40) & 0xFFF) {
-					self.ptr_bytes = 8;
-					self.va_high = hi;
-					let acon = (r32_ram(ram, i + 4) & CURSORF_ACON) != 0;
-					self.add_object(lo, v, acon);
-					self.cursor_records.push(CursorRecord {
-						pa: pa - 0x40,
-						va_lo: lo,
-						va_hi: hi,
-						id: v,
-						win7: false,
-						acon,
-						hbm_mask: if acon { 0 } else { r32_ram(ram, i + 6) },
-						hbm_color: if acon { 0 } else { r32_ram(ram, i + 8) },
-						hbm_alpha: if acon { 0 } else { r32_ram(ram, i + 10) },
-						hbm_user_alpha: if acon { 0 } else { r32_ram(ram, i + 16) },
-						cpcur: if acon { r32_ram(ram, i + 6) } else { 0 },
-						aspcur_lo: if acon { r32_ram(ram, i + 8) } else { 0 },
-						aspcur_hi: if acon { r32_ram(ram, i + 9) } else { 0 },
-					});
+				let n1 = r32_ram(ram, i + 1);
+				let n2 = r32_ram(ram, i + 2);
+				let pa = i * 4;
+				if (n1 >> 16) == RT_CURSOR && (n1 & 0xFFFF) >= 0xC000 {
+					let self_ptr = r32_ram(ram, i - 2);
+					if self_ptr >= 0x8000_0000 && (self_ptr as usize & 0xFFF) == (pa.wrapping_sub(0x20) & 0xFFF) {
+						let acon = (r32_ram(ram, i + 3) & CURSORF_ACON) != 0;
+						self.add_object(self_ptr, v, acon);
+						self.cursor_records.push(CursorRecord {
+							pa: pa - 0x20,
+							va_lo: self_ptr,
+							va_hi: 0,
+							id: v,
+							win7: false,
+							acon,
+							hbm_mask: if acon { 0 } else { r32_ram(ram, i + 5) },
+							hbm_color: if acon { 0 } else { r32_ram(ram, i + 6) },
+							hbm_alpha: if acon { 0 } else { r32_ram(ram, i + 7) },
+							hbm_user_alpha: if acon { 0 } else { r32_ram(ram, i + 12) },
+							cpcur: if acon { r32_ram(ram, i + 4) } else { 0 },
+							aspcur_lo: if acon { r32_ram(ram, i + 6) } else { 0 },
+							aspcur_hi: 0,
+						});
+					} else if r32_ram(ram, i - 7) == POOL_TAG_USCU {
+						let acon = (r32_ram(ram, i + 2) & CURSORF_ACON) != 0;
+						self.cursor_records.push(CursorRecord {
+							pa: pa - 0x18,
+							va_lo: 0,
+							va_hi: 0,
+							id: v,
+							win7: true,
+							acon,
+							hbm_mask: if acon { 0 } else { r32_ram(ram, i + 4) },
+							hbm_color: if acon { 0 } else { r32_ram(ram, i + 5) },
+							hbm_alpha: if acon { 0 } else { r32_ram(ram, i + 6) },
+							hbm_user_alpha: if acon { 0 } else { r32_ram(ram, i + 11) },
+							cpcur: if acon { r32_ram(ram, i + 3) } else { 0 },
+							aspcur_lo: if acon { r32_ram(ram, i + 5) } else { 0 },
+							aspcur_hi: 0,
+						});
+					}
+					i += 1;
+					continue;
 				}
+				if n1 == 0 && (n2 >> 16) == RT_CURSOR && (n2 & 0xFFFF) >= 0xC000 {
+					let lo = r32_ram(ram, i - 4);
+					let hi = r32_ram(ram, i - 3);
+					if hi >= 0xFFFF_8000 && (lo as usize & 0xFFF) == (pa.wrapping_sub(0x40) & 0xFFF) {
+						self.ptr_bytes = 8;
+						self.va_high = hi;
+						let acon = (r32_ram(ram, i + 4) & CURSORF_ACON) != 0;
+						self.add_object(lo, v, acon);
+						self.cursor_records.push(CursorRecord {
+							pa: pa - 0x40,
+							va_lo: lo,
+							va_hi: hi,
+							id: v,
+							win7: false,
+							acon,
+							hbm_mask: if acon { 0 } else { r32_ram(ram, i + 6) },
+							hbm_color: if acon { 0 } else { r32_ram(ram, i + 8) },
+							hbm_alpha: if acon { 0 } else { r32_ram(ram, i + 10) },
+							hbm_user_alpha: if acon { 0 } else { r32_ram(ram, i + 16) },
+							cpcur: if acon { r32_ram(ram, i + 6) } else { 0 },
+							aspcur_lo: if acon { r32_ram(ram, i + 8) } else { 0 },
+							aspcur_hi: if acon { r32_ram(ram, i + 9) } else { 0 },
+						});
+					}
+				}
+				i += 1;
 			}
 		}
 		// Windows 7 x86 gasyscur table: { DWORD id (low word), PCURSOR }
 		let g_end = to.min(words.saturating_sub(3));
-		for i in from..g_end {
-			if (r32_ram(ram, i) & 0xFFFF) != OCR_FIRST || r32_ram(ram, i + 1) < 0x8000_0000 || (r32_ram(ram, i + 2) & 0xFFFF) != OCR_FIRST + 1 {
+		let mut i = from;
+		while i < g_end {
+			let byte_off = i * 4;
+			if (byte_off & 0xFFF) == 0 && byte_off + 4096 <= ram.len() && is_all_zero(&ram[byte_off..byte_off + 4096]) {
+				i += 1024;
 				continue;
 			}
-			let mut k = i;
-			while k < i + 64 && k + 1 < words {
-				let id = r32_ram(ram, k) & 0xFFFF;
-				let ptr = r32_ram(ram, k + 1);
-				if !(OCR_FIRST..=OCR_LAST).contains(&id) || ptr < 0x8000_0000 {
-					break;
+			let page_end = (((byte_off & !0xFFF) + 4096) >> 2).min(g_end);
+			while i < page_end {
+				if (r32_ram(ram, i) & 0xFFFF) != OCR_FIRST || r32_ram(ram, i + 1) < 0x8000_0000 || (r32_ram(ram, i + 2) & 0xFFFF) != OCR_FIRST + 1 {
+					i += 1;
+					continue;
 				}
-				self.by_va.entry(ptr).or_insert(Some(CursorObject { id, acon: id == 32514 || id == 32650 }));
-				k += 2;
+				let mut k = i;
+				while k < i + 64 && k + 1 < words {
+					let id = r32_ram(ram, k) & 0xFFFF;
+					let ptr = r32_ram(ram, k + 1);
+					if !(OCR_FIRST..=OCR_LAST).contains(&id) || ptr < 0x8000_0000 {
+						break;
+					}
+					self.by_va.entry(ptr).or_insert(Some(CursorObject { id, acon: id == 32514 || id == 32650 }));
+					k += 2;
+				}
+				i += 1;
 			}
 		}
 	}
@@ -1085,15 +1120,25 @@ impl ModernCursorSuppressor {
 
 	fn scan_pairs(&mut self, ram: &[u8], from: usize, to: usize) {
 		let step = self.ptr_bytes >> 2;
+		let end = to.min(ram.len() >> 2);
 		let mut i = from - (from % step);
-		while i < to && self.candidates.len() < MAX_CANDIDATES {
-			if self.is_pair_at(ram, i) {
-				let is_ghab = i >= 4 && (1..=4).any(|k| r32_ram(ram, i - k) == POOL_TAG_GHAB);
-				if !is_ghab {
-					self.candidates.push(i * 4);
-				}
+		while i < end && self.candidates.len() < MAX_CANDIDATES {
+			let byte_off = i * 4;
+			// Skip aligned 4 KiB all-zero pages in one pass instead of hashing every slot.
+			if (byte_off & 0xFFF) == 0 && byte_off + 4096 <= ram.len() && is_all_zero(&ram[byte_off..byte_off + 4096]) {
+				i += 1024;
+				continue;
 			}
-			i += step;
+			let page_end = (((byte_off & !0xFFF) + 4096) >> 2).min(end);
+			while i < page_end && self.candidates.len() < MAX_CANDIDATES {
+				if self.is_pair_at(ram, i) {
+					let is_ghab = i >= 4 && (1..=4).any(|k| r32_ram(ram, i - k) == POOL_TAG_GHAB);
+					if !is_ghab {
+						self.candidates.push(i * 4);
+					}
+				}
+				i += step;
+			}
 		}
 	}
 
@@ -1530,9 +1575,19 @@ impl ModernCursorSuppressor {
 		let words = (ram.len() >> 2).saturating_sub(32);
 		let to = words.min(self.surf_scan_at + SLICE_WORDS);
 		let mut wrote_in_slice = false;
-		for i in self.surf_scan_at..to {
-			if self.try_blank_surface_at(ram, root, i) {
-				wrote_in_slice = true;
+		let mut i = self.surf_scan_at;
+		while i < to {
+			let byte_off = i * 4;
+			if (byte_off & 0xFFF) == 0 && byte_off + 4096 <= ram.len() && is_all_zero(&ram[byte_off..byte_off + 4096]) {
+				i += 1024;
+				continue;
+			}
+			let page_end = (((byte_off & !0xFFF) + 4096) >> 2).min(to);
+			while i < page_end {
+				if self.try_blank_surface_at(ram, root, i) {
+					wrote_in_slice = true;
+				}
+				i += 1;
 			}
 		}
 		if wrote_in_slice {
@@ -1666,8 +1721,13 @@ impl ModernCursorSuppressor {
 	) -> Option<ModernCursorShape> {
 		let pass_slices = (ram.len() / (SLICE_WORDS * 4)) + 2;
 		let max_locate_slices = (pass_slices * 2 + UNCONFIRMED_LIMIT as usize + 8).max(32);
+		let start_attempts = self.attempts;
 		for _ in 0..max_locate_slices {
 			if self.locate(ram, pos) || self.phase == ScanPhase::Failed {
+				break;
+			}
+			// Allow at most 1 full-RAM pair scan pass per suppress_immediately call.
+			if self.attempts > start_attempts {
 				break;
 			}
 		}
@@ -1919,31 +1979,46 @@ impl NtLogicalCursorSuppressor {
 		}
 		// Scan physical RAM for win32k's gasyscur table: { u16 id, u16 _, u32 pcur } with ids 32512..32516.
 		let end = words.saturating_sub(12);
-		for i in 0..end {
-			if (r32_ram(ram, i) & 0xFFFF) != OCR_FIRST {
+		let mut i = 0usize;
+		while i < end {
+			let byte_off = i * 4;
+			if (byte_off & 0xFFF) == 0 && byte_off + 4096 <= ram.len() && is_all_zero(&ram[byte_off..byte_off + 4096]) {
+				i += 1024;
 				continue;
 			}
-			let p0 = r32_ram(ram, i + 1);
-			if p0 < 0x8000_0000 {
-				continue;
-			}
-			if (r32_ram(ram, i + 2) & 0xFFFF) != OCR_FIRST + 1 || r32_ram(ram, i + 3) < 0x8000_0000 {
-				continue;
-			}
-			if (r32_ram(ram, i + 4) & 0xFFFF) != OCR_FIRST + 2 || r32_ram(ram, i + 5) < 0x8000_0000 {
-				continue;
-			}
-			if (r32_ram(ram, i + 6) & 0xFFFF) != OCR_FIRST + 3 || r32_ram(ram, i + 7) < 0x8000_0000 {
-				continue;
-			}
-			let table_pa = i * 4;
-			if let Some((page_root, layout, count)) = Self::find_page_root_for_table(ram, table_pa, hint_root, cpu_cr3, cpu_pae) {
-				self.gasyscur_pa = Some(table_pa);
-				self.page_root = Some(page_root);
-				self.layout = Some(layout);
-				self.table_count = count;
-				self.locate_log_pair(ram);
-				return true;
+			let page_end = (((byte_off & !0xFFF) + 4096) >> 2).min(end);
+			while i < page_end {
+				if (r32_ram(ram, i) & 0xFFFF) != OCR_FIRST {
+					i += 1;
+					continue;
+				}
+				let p0 = r32_ram(ram, i + 1);
+				if p0 < 0x8000_0000 {
+					i += 1;
+					continue;
+				}
+				if (r32_ram(ram, i + 2) & 0xFFFF) != OCR_FIRST + 1 || r32_ram(ram, i + 3) < 0x8000_0000 {
+					i += 1;
+					continue;
+				}
+				if (r32_ram(ram, i + 4) & 0xFFFF) != OCR_FIRST + 2 || r32_ram(ram, i + 5) < 0x8000_0000 {
+					i += 1;
+					continue;
+				}
+				if (r32_ram(ram, i + 6) & 0xFFFF) != OCR_FIRST + 3 || r32_ram(ram, i + 7) < 0x8000_0000 {
+					i += 1;
+					continue;
+				}
+				let table_pa = i * 4;
+				if let Some((page_root, layout, count)) = Self::find_page_root_for_table(ram, table_pa, hint_root, cpu_cr3, cpu_pae) {
+					self.gasyscur_pa = Some(table_pa);
+					self.page_root = Some(page_root);
+					self.layout = Some(layout);
+					self.table_count = count;
+					self.locate_log_pair(ram);
+					return true;
+				}
+				i += 1;
 			}
 		}
 		self.failed_scans += 1;
@@ -2057,6 +2132,9 @@ impl NtLogicalCursorSuppressor {
 		if surf < 0x8000_0000 || Self::r32_va(ram, root, surf) != Some(handle) {
 			return None;
 		}
+		// Bound cursor bitmap dimensions so forged/corrupt SURFOBJ lDelta or cjBits cannot OOM.
+		const MAX_NT_BITMAP_DELTA: u32 = 4096;
+		const MAX_NT_BITMAP_BYTES: u32 = 512 * 1024;
 		// SURFOBJ: sizlBitmap {cx, cy}, cjBits, pvBits, pvScan0, lDelta
 		let mut o = 0x10u32;
 		while o < 0x60 {
@@ -2066,7 +2144,12 @@ impl NtLogicalCursorSuppressor {
 			let delta = Self::r32_va(ram, root, surf.wrapping_add(o + 20))? as i32;
 			if (8..=256).contains(&cx) && (8..=512).contains(&cy) && delta != 0 {
 				let abs_d = delta.unsigned_abs();
-				if abs_d >= cx / 8 && cj == abs_d.saturating_mul(cy) {
+				if abs_d >= cx / 8
+					&& abs_d <= MAX_NT_BITMAP_DELTA
+					&& cj > 0
+					&& cj <= MAX_NT_BITMAP_BYTES
+					&& abs_d.checked_mul(cy) == Some(cj)
+				{
 					let scan0 = Self::r32_va(ram, root, surf.wrapping_add(o + 16))?;
 					if scan0 >= 0x8000_0000 {
 						return Some(NtGuestBitmap { scan0, delta, height: cy });
@@ -2079,9 +2162,24 @@ impl NtLogicalCursorSuppressor {
 	}
 
 	fn bitmap_pas(ram: &[u8], root: PageRoot, bm: NtGuestBitmap) -> Option<Vec<usize>> {
-		let width = bm.delta.unsigned_abs() as usize;
-		let height = bm.height as usize;
-		let mut pas = Vec::with_capacity(width * height);
+		const MAX_NT_BITMAP_DELTA: u32 = 4096;
+		const MAX_NT_BITMAP_BYTES: u32 = 512 * 1024;
+		let width_u32 = bm.delta.unsigned_abs();
+		let height_u32 = bm.height;
+		if width_u32 == 0 || height_u32 == 0 || width_u32 > MAX_NT_BITMAP_DELTA || height_u32 > 512 {
+			return None;
+		}
+		let total_u32 = width_u32.checked_mul(height_u32)?;
+		if total_u32 > MAX_NT_BITMAP_BYTES {
+			return None;
+		}
+		let total = usize::try_from(total_u32).ok()?;
+		if total > ram.len() {
+			return None;
+		}
+		let width = width_u32 as usize;
+		let height = height_u32 as usize;
+		let mut pas = Vec::with_capacity(total);
 		for y in 0..height {
 			let row_va = bm.scan0.wrapping_add((y as i32).wrapping_mul(bm.delta) as u32);
 			for x in 0..width {
@@ -2185,7 +2283,7 @@ impl NtLogicalCursorSuppressor {
 		if !host_dom_cursor_active {
 			return self.restore(ram, hint_root);
 		}
-		if self.failed_scans > 12 {
+		if self.failed_scans > 2 {
 			return 0;
 		}
 		if !self.locate(ram, hint_root, cpu_cr3, cpu_pae) {
@@ -2537,6 +2635,10 @@ impl WinNt35CursorSuppressor {
 		let limit = ram.len().saturating_sub(0x54 + 128);
 		let mut i = 0x28usize;
 		while i <= limit {
+			if (i & 0xFFF) == 0 && i + 4096 <= ram.len() && is_all_zero(&ram[i..i + 4096]) {
+				i += 4096;
+				continue;
+			}
 			let w = u32::from_le_bytes(ram[i..i + 4].try_into().unwrap());
 			if w != 32 {
 				i += 4;
@@ -2972,6 +3074,9 @@ struct DisplayEntryAddr {
 	seg: u16,
 	off: u16,
 	pa: usize,
+	seg_base: u32,
+	seg_limit: u32,
+	ne_seg_len: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2981,8 +3086,8 @@ enum DisplayPatchStage {
 	/// CheckCursor is RETF and MoveCursor tail-jumps to SetCursor(NULL) so the first mouse move
 	/// cleanly erases any pre-existing cursor from VRAM and clears DISPLAY.DRV's enabled flag.
 	ArmedHide,
-	/// Reserved for future SetCursor-stubbed mode (kept intact on Win3.1/98/ME clicks).
-	#[allow(dead_code)]
+	/// CheckCursor is RETF, MoveCursor tail-jumps to SetCursor(NULL), and SetCursor jumps to a
+	/// CS-slack trampoline that forces lpCursorShape = NULL before executing the displaced prologue.
 	Locked,
 }
 
@@ -2991,16 +3096,47 @@ struct Win16DisplayCursorPatch {
 	set_cursor: DisplayEntryAddr,
 	move_cursor: DisplayEntryAddr,
 	check_cursor: DisplayEntryAddr,
-	set_orig: [u8; 6],
+	set_orig: Vec<u8>,
+	set_jmp: Vec<u8>,
+	trampoline_pa: usize,
+	trampoline_bytes: Vec<u8>,
 	move_orig: Vec<u8>,
+	move_stub: Vec<u8>,
 	check_orig: u8,
 	arm_pt: (u16, u16),
 	stage: DisplayPatchStage,
 }
 
-fn win16_sel_base(ram: &[u8], ldtr_base: u32, cr0: u32, cr3: u32, cr4: u32, sel: u16) -> Option<u32> {
+impl Win16DisplayCursorPatch {
+	fn is_patch_intact(&self, ram: &[u8]) -> bool {
+		if self.check_cursor.pa >= ram.len() || ram[self.check_cursor.pa] != 0xCB {
+			return false;
+		}
+		if self.move_cursor.pa + self.move_stub.len() > ram.len()
+			|| &ram[self.move_cursor.pa..self.move_cursor.pa + self.move_stub.len()] != self.move_stub.as_slice()
+		{
+			return false;
+		}
+		if !self.set_jmp.is_empty() {
+			if self.set_cursor.pa + self.set_jmp.len() > ram.len()
+				|| &ram[self.set_cursor.pa..self.set_cursor.pa + self.set_jmp.len()] != self.set_jmp.as_slice()
+			{
+				return false;
+			}
+			if self.trampoline_pa == 0
+				|| self.trampoline_pa + self.trampoline_bytes.len() > ram.len()
+				|| &ram[self.trampoline_pa..self.trampoline_pa + self.trampoline_bytes.len()] != self.trampoline_bytes.as_slice()
+			{
+				return false;
+			}
+		}
+		true
+	}
+}
+
+fn win16_sel_desc(ram: &[u8], ldtr_base: u32, cr0: u32, cr3: u32, cr4: u32, sel: u16) -> Option<(u32, u32)> {
 	if (cr0 & 1) == 0 {
-		return Some((sel as u32) * 16);
+		return Some(((sel as u32) * 16, 0xFFFF));
 	}
 	if (sel & 4) == 0 || sel == 0 || sel == 0xFFFF {
 		return None;
@@ -3013,7 +3149,235 @@ fn win16_sel_base(ram: &[u8], ldtr_base: u32, cr0: u32, cr3: u32, cr4: u32, sel:
 	let base = (win16_rd16(ram, desc + 2) as u32)
 		| ((ram[desc + 4] as u32) << 16)
 		| ((ram[desc + 7] as u32) << 24);
-	Some(base)
+	let lim_lo = win16_rd16(ram, desc) as u32;
+	let lim_hi = (ram[desc + 6] & 0x0F) as u32;
+	let raw_lim = lim_lo | (lim_hi << 16);
+	let limit = if (ram[desc + 6] & 0x80) != 0 {
+		(raw_lim << 12) | 0xFFF
+	} else {
+		raw_lim
+	};
+	Some((base, limit))
+}
+
+/// Computes the byte length of one 16-bit ModRM operand (excluding opcode and immediates).
+fn win16_modrm_len(bytes: &[u8], off: usize) -> Option<usize> {
+	let modrm = *bytes.get(off)?;
+	let m = modrm >> 6;
+	let rm = modrm & 7;
+	let len = match m {
+		0 if rm == 6 => 3,
+		0 | 3 => 1,
+		1 => 2,
+		2 => 3,
+		_ => return None,
+	};
+	(off + len <= bytes.len()).then_some(len)
+}
+
+/// Decodes complete, position-independent 16-bit prologue instructions starting at `bytes[0]`
+/// until at least 3 bytes are covered (enough for `JMP rel16`). Returns `None` on any relative
+/// branch, IP-relative instruction, prefix, or unrecognized opcode so we never split an
+/// instruction or relocate a relative offset.
+fn decode_win16_prologue_len(bytes: &[u8]) -> Option<usize> {
+	const MIN_LEN: usize = 3;
+	const MAX_LEN: usize = 8;
+	let mut pos = 0usize;
+	while pos < MIN_LEN {
+		let op = *bytes.get(pos)?;
+		let step = match op {
+			// mov reg16, imm16 (e.g. Win16/9x `mov ax, ds_sel`)
+			0xB8..=0xBF => 3,
+			// mov reg8, imm8
+			0xB0..=0xB7 => 2,
+			// inc/dec/push/pop reg16, push es/cs/ss/ds, nop, pushf, cli, sti, cld
+			0x40..=0x5F | 0x06 | 0x0E | 0x16 | 0x1E | 0x90 | 0x9C | 0xFA | 0xFB | 0xFC => 1,
+			// mov r/m16, r16 | mov r16, r/m16 | mov sreg, r/m16 | mov r/m16, sreg | xor r/m16, r16 | xor r16, r/m16
+			0x89 | 0x8B | 0x8E | 0x8C | 0x31 | 0x33 => 1 + win16_modrm_len(bytes, pos + 1)?,
+			// grp1 r/m16, imm8 (e.g. `sub sp, 2`)
+			0x83 => 2 + win16_modrm_len(bytes, pos + 1)?,
+			// Reject all relative jumps/calls, prefixes, 0F escapes, and unrecognized opcodes.
+			_ => return None,
+		};
+		pos = pos.checked_add(step)?;
+		if pos > bytes.len() || pos > MAX_LEN {
+			return None;
+		}
+	}
+	Some(pos)
+}
+
+/// Checks that `[lin_start, lin_start + len)` translates to contiguous physical RAM bytes.
+fn win16_lin_range_contig_pa(
+	ram: &[u8],
+	cr0: u32,
+	cr3: u32,
+	cr4: u32,
+	lin_start: u32,
+	len: usize,
+) -> Option<usize> {
+	if len == 0 {
+		return None;
+	}
+	let pa0 = win16_lin_to_pa(ram, cr0, cr3, cr4, lin_start)?;
+	if pa0.checked_add(len)? > ram.len() {
+		return None;
+	}
+	for i in 1..len {
+		let pa = win16_lin_to_pa(ram, cr0, cr3, cr4, lin_start.wrapping_add(i as u32))?;
+		if pa != pa0 + i {
+			return None;
+		}
+	}
+	Some(pa0)
+}
+
+struct SetCursorTrampolinePlan {
+	set_orig: Vec<u8>,
+	set_jmp: Vec<u8>,
+	trampoline_pa: usize,
+	trampoline_bytes: Vec<u8>,
+}
+
+/// Builds a `JMP rel16` (`0xE9`) patch at `SetCursor` targeting a trampoline placed strictly
+/// in `DISPLAY.DRV`'s own CS trailing slack (`ne_seg_len..=seg_limit`).
+///
+/// The trampoline rewrites the caller's far `lpCursorShape` argument (`[bp+6]:[bp+8]`) to
+/// `0000:0000` (NULL), runs the exact displaced prologue instructions, and jumps back to
+/// `SetCursor + displaced_len`. That prevents direct `SetCursor` calls during app launches from
+/// drawing a phantom cursor while preserving `DISPLAY.DRV`'s lock flags and teardown path.
+fn plan_win16_set_cursor_trampoline(
+	ram: &[u8],
+	cr0: u32,
+	cr3: u32,
+	cr4: u32,
+	set_cursor: DisplayEntryAddr,
+	move_cursor: DisplayEntryAddr,
+	check_cursor: DisplayEntryAddr,
+) -> Option<SetCursorTrampolinePlan> {
+	// push bp; mov bp, sp; push ax; xor ax, ax; mov [bp+6], ax; mov [bp+8], ax; pop ax; pop bp
+	// Keep push ax / pop ax inside the bp frame so [bp+6] and [bp+8] still point to lpCursorShape.
+	const TRAMP_NULL_ARGS: [u8; 14] = [
+		0x55,
+		0x89, 0xE5,
+		0x50,
+		0x31, 0xC0,
+		0x89, 0x46, 0x06,
+		0x89, 0x46, 0x08,
+		0x58,
+		0x5D,
+	];
+
+	// Must have a bounded 16-bit CS with trailing slack strictly past the NE segment body.
+	if set_cursor.ne_seg_len == 0 || set_cursor.ne_seg_len >= 0x10000 || set_cursor.seg_limit >= 0x10000 {
+		return None;
+	}
+	let seg_end = (set_cursor.seg_limit as usize) + 1;
+	let tramp_off = set_cursor.ne_seg_len as usize;
+	if tramp_off >= seg_end {
+		return None;
+	}
+
+	// Decode complete displaced prologue instructions at SetCursor.
+	// Win 3.1 SVGA256.DRV reads the DGROUP selector immediate straight out of SetCursor's
+	// leading `mov ax, 0x0497` (`0457:2CDD: mov ds, cs:[0x1989]`), so preserve a leading
+	// `B8 <imm16>` instruction intact and patch the JMP immediately after it.
+	let probe_len = 11usize.min(seg_end.saturating_sub(set_cursor.off as usize));
+	let set_lin = set_cursor.seg_base.wrapping_add(set_cursor.off as u32);
+	let probe_pa = win16_lin_range_contig_pa(ram, cr0, cr3, cr4, set_lin, probe_len)?;
+	let (prefix_len, displaced_len) = if probe_len >= 6 && ram[probe_pa] == 0xB8 {
+		if let Some(tail_len) = decode_win16_prologue_len(&ram[probe_pa + 3..probe_pa + probe_len]) {
+			(3usize, tail_len)
+		} else {
+			(0usize, decode_win16_prologue_len(&ram[probe_pa..probe_pa + probe_len])?)
+		}
+	} else {
+		(0usize, decode_win16_prologue_len(&ram[probe_pa..probe_pa + probe_len])?)
+	};
+	let total_len = prefix_len + displaced_len;
+	let set_orig = ram[probe_pa..probe_pa + total_len].to_vec();
+	let displaced = &set_orig[prefix_len..];
+
+	let tramp_len = TRAMP_NULL_ARGS.len() + displaced.len() + 3;
+	let tramp_end = tramp_off.checked_add(tramp_len)?;
+	if tramp_end > seg_end {
+		return None;
+	}
+
+	// Refuse if any known export in the same CS overlaps the slack slot.
+	for entry in [set_cursor, move_cursor, check_cursor] {
+		if entry.seg == set_cursor.seg {
+			let eo = entry.off as usize;
+			if eo >= tramp_off && eo < tramp_end {
+				return None;
+			}
+		}
+	}
+
+	// Verify both rel16 displacements fit in signed 16-bit range.
+	let rel_fwd = (tramp_off as i32) - (set_cursor.off as i32 + prefix_len as i32 + 3);
+	let resume_off = set_cursor.off as i32 + total_len as i32;
+	let rel_back = resume_off - (tramp_end as i32);
+	let rel_fwd_i16 = i16::try_from(rel_fwd).ok()?;
+	let rel_back_i16 = i16::try_from(rel_back).ok()?;
+
+	// Verify the entire trailing slack region is contiguous and strictly 0x00 or 0x90.
+	let slack_len = seg_end - tramp_off;
+	let tramp_lin = set_cursor.seg_base.wrapping_add(tramp_off as u32);
+	let trampoline_pa = win16_lin_range_contig_pa(ram, cr0, cr3, cr4, tramp_lin, slack_len)?;
+	if !ram[trampoline_pa..trampoline_pa + slack_len]
+		.iter()
+		.all(|&b| b == 0x00 || b == 0x90)
+	{
+		return None;
+	}
+
+	let mut trampoline_bytes = Vec::with_capacity(tramp_len);
+	trampoline_bytes.extend_from_slice(&TRAMP_NULL_ARGS);
+	trampoline_bytes.extend_from_slice(displaced);
+	trampoline_bytes.push(0xE9);
+	trampoline_bytes.extend_from_slice(&rel_back_i16.to_le_bytes());
+
+	let mut set_jmp = vec![0x90u8; total_len];
+	set_jmp[..prefix_len].copy_from_slice(&set_orig[..prefix_len]);
+	set_jmp[prefix_len] = 0xE9;
+	set_jmp[prefix_len + 1..prefix_len + 3].copy_from_slice(&rel_fwd_i16.to_le_bytes());
+
+	Some(SetCursorTrampolinePlan {
+		set_orig,
+		set_jmp,
+		trampoline_pa,
+		trampoline_bytes,
+	})
+}
+
+fn build_win16_move_stub(set_cursor: DisplayEntryAddr, move_cursor: DisplayEntryAddr) -> Vec<u8> {
+	let mut stub = [0u8; 17];
+	// PUSH BP; MOV BP, SP; XOR AX, AX; MOV [BP+6], AX; MOV [BP+8], AX; POP BP
+	stub[0] = 0x55;
+	stub[1] = 0x89;
+	stub[2] = 0xE5;
+	stub[3] = 0x31;
+	stub[4] = 0xC0;
+	stub[5] = 0x89;
+	stub[6] = 0x46;
+	stub[7] = 0x06;
+	stub[8] = 0x89;
+	stub[9] = 0x46;
+	stub[10] = 0x08;
+	stub[11] = 0x5D;
+	let len = if set_cursor.seg == move_cursor.seg {
+		let rel = set_cursor.off.wrapping_sub(move_cursor.off.wrapping_add(15));
+		stub[12] = 0xE9;
+		stub[13..15].copy_from_slice(&rel.to_le_bytes());
+		15
+	} else {
+		stub[12] = 0xEA;
+		stub[13..15].copy_from_slice(&set_cursor.off.to_le_bytes());
+		stub[15..17].copy_from_slice(&set_cursor.seg.to_le_bytes());
+		17
+	};
+	stub[..len].to_vec()
 }
 
 /// Locates the live in-memory `DISPLAY.DRV` NE module's exported cursor DDI entry points:
@@ -3073,16 +3437,28 @@ fn find_win16_display_cursor_entries(
 								let seg_no = ram[e + 2] as usize;
 								let off = win16_rd16(ram, e + 3);
 								if seg_no >= 1 && seg_no <= seg_cnt {
-									let sel = win16_rd16(ram, ne + seg_off + (seg_no - 1) * 10 + 8);
-									if let Some(base) = win16_sel_base(ram, ldtr_base, cr0, cr3, cr4, sel) {
-										if let Some(cpa) = win16_lin_to_pa(ram, cr0, cr3, cr4, base.wrapping_add(off as u32)) {
-											if cpa + 17 <= ram.len() {
-												let ea = DisplayEntryAddr { seg: sel, off, pa: cpa };
-												match ord {
-													102 => ord102 = Some(ea),
-													103 => ord103 = Some(ea),
-													104 => ord104 = Some(ea),
-													_ => {}
+									let seg_ent = ne + seg_off + (seg_no - 1) * 10;
+									let raw_len = win16_rd16(ram, seg_ent + 2) as u32;
+									let ne_seg_len = if raw_len == 0 { 0x10000 } else { raw_len };
+									let sel = win16_rd16(ram, seg_ent + 8);
+									if let Some((base, limit)) = win16_sel_desc(ram, ldtr_base, cr0, cr3, cr4, sel) {
+										if (off as u32) <= limit {
+											if let Some(cpa) = win16_lin_to_pa(ram, cr0, cr3, cr4, base.wrapping_add(off as u32)) {
+												if cpa + 17 <= ram.len() {
+													let ea = DisplayEntryAddr {
+														seg: sel,
+														off,
+														pa: cpa,
+														seg_base: base,
+														seg_limit: limit,
+														ne_seg_len,
+													};
+													match ord {
+														102 => ord102 = Some(ea),
+														103 => ord103 = Some(ea),
+														104 => ord104 = Some(ea),
+														_ => {}
+													}
 												}
 											}
 										}
@@ -3119,7 +3495,15 @@ fn find_win16_display_cursor_entries(
 								let res = if ram[cur + 6] == 0xEA {
 									let off = win16_rd16(ram, cur + 7);
 									let seg = win16_rd16(ram, cur + 9);
-									Some(DisplayEntryAddr { seg, off, pa: (seg as usize) * 16 + (off as usize) })
+									let base = (seg as u32) * 16;
+									Some(DisplayEntryAddr {
+										seg,
+										off,
+										pa: base as usize + (off as usize),
+										seg_base: base,
+										seg_limit: 0xFFFF,
+										ne_seg_len: 0x10000,
+									})
 								} else {
 									None
 								};
@@ -3130,8 +3514,19 @@ fn find_win16_display_cursor_entries(
 								let off = win16_rd16(ram, cur + 4);
 								cur += 6;
 								if seg_no >= 1 && seg_no <= seg_cnt {
-									let seg = win16_rd16(ram, ne + seg_off + (seg_no - 1) * 10 + 8);
-									Some(DisplayEntryAddr { seg, off, pa: (seg as usize) * 16 + (off as usize) })
+									let seg_ent = ne + seg_off + (seg_no - 1) * 10;
+									let raw_len = win16_rd16(ram, seg_ent + 2) as u32;
+									let ne_seg_len = if raw_len == 0 { 0x10000 } else { raw_len };
+									let seg = win16_rd16(ram, seg_ent + 8);
+									let base = (seg as u32) * 16;
+									Some(DisplayEntryAddr {
+										seg,
+										off,
+										pa: base as usize + (off as usize),
+										seg_base: base,
+										seg_limit: ne_seg_len.saturating_sub(1),
+										ne_seg_len,
+									})
 								} else {
 									None
 								}
@@ -3147,8 +3542,19 @@ fn find_win16_display_cursor_entries(
 							cur += 3;
 							let seg_no = seg_ind as usize;
 							if seg_no >= 1 && seg_no <= seg_cnt {
-								let seg = win16_rd16(ram, ne + seg_off + (seg_no - 1) * 10 + 8);
-								Some(DisplayEntryAddr { seg, off, pa: (seg as usize) * 16 + (off as usize) })
+								let seg_ent = ne + seg_off + (seg_no - 1) * 10;
+								let raw_len = win16_rd16(ram, seg_ent + 2) as u32;
+								let ne_seg_len = if raw_len == 0 { 0x10000 } else { raw_len };
+								let seg = win16_rd16(ram, seg_ent + 8);
+								let base = (seg as u32) * 16;
+								Some(DisplayEntryAddr {
+									seg,
+									off,
+									pa: base as usize + (off as usize),
+									seg_base: base,
+									seg_limit: ne_seg_len.saturating_sub(1),
+									ne_seg_len,
+								})
 							} else {
 								None
 							}
@@ -3179,12 +3585,22 @@ fn find_win16_display_cursor_entries(
 /// Win16/Win9x (Windows 1.01 / 2.03 / 3.0 / 3.1 / 95 / 98 / ME) guest cursor suppression engine,
 /// matching `Win16GuestCursorState` in `src/dos/guestCursorState.ts`.
 ///
-/// Neutralizes `DISPLAY.DRV` cursor drawing (`SetCursor`/`MoveCursor`/`CheckCursor`) cleanly in
-/// two stages (first tail-jumping `MoveCursor` into `SetCursor(NULL)` to erase any pre-existing
-/// cursor from VRAM and clear `DISPLAY.DRV`'s enabled flag, then locking all three exports to
-/// `RETF`) so `DISPLAY.DRV` performs zero `SaveUnder`/`RestoreSaveUnder`/VRAM cursor writes and
-/// never collides with GDI or Program Manager, while `USER.EXE` continues tracking `ptCursor`
-/// and `hCursor` for the host DOM cursor.
+/// Neutralizes `DISPLAY.DRV` cursor drawing (`SetCursor`/`MoveCursor`/`CheckCursor`) cleanly:
+/// `CheckCursor` becomes `RETF`, `MoveCursor` tail-jumps to `SetCursor(NULL)` to erase any
+/// snapshot-baked cursor on move #1, and when `DISPLAY.DRV`'s CS segment has trailing slack
+/// `SetCursor` jumps to a trampoline that forces `lpCursorShape = NULL` before executing the
+/// displaced prologue so direct `SetCursor` calls during app launches cannot draw a phantom cursor.
+#[inline]
+fn win16_ranges_overlap(a_start: usize, a_len: usize, b_start: usize, b_len: usize) -> bool {
+	let Some(a_end) = a_start.checked_add(a_len) else {
+		return true;
+	};
+	let Some(b_end) = b_start.checked_add(b_len) else {
+		return true;
+	};
+	a_start < b_end && b_start < a_end
+}
+
 #[derive(Default)]
 pub struct Win16GuestCursorState {
 	offset: Option<isize>,
@@ -3196,6 +3612,7 @@ pub struct Win16GuestCursorState {
 	real_mode_display_cursor: Option<RealModeDisplayCursor>,
 	display_patch: Option<Win16DisplayCursorPatch>,
 	display_scan_failed: bool,
+	dirty_code_writes: Vec<(u64, usize)>,
 }
 
 impl Win16GuestCursorState {
@@ -3209,6 +3626,13 @@ impl Win16GuestCursorState {
 		self.real_mode_display_cursor = None;
 		self.display_patch = None;
 		self.display_scan_failed = false;
+		self.dirty_code_writes.clear();
+	}
+
+	/// Drains guest physical ranges `(pa, len)` modified by live `DISPLAY.DRV` patches,
+	/// trampolines, restores, and zeroing so cached JIT blocks are invalidated.
+	pub fn take_dirty_code_writes(&mut self) -> Vec<(u64, usize)> {
+		std::mem::take(&mut self.dirty_code_writes)
 	}
 
 	pub fn is_blanked(&self) -> bool {
@@ -3218,20 +3642,44 @@ impl Win16GuestCursorState {
 	}
 
 	fn restore_display_drv(&mut self, ram: &mut [u8]) -> bool {
-		let Some(patch) = &mut self.display_patch else {
+		let Some(mut patch) = self.display_patch.take() else {
 			return false;
 		};
+		self.display_scan_failed = false;
 		if patch.stage == DisplayPatchStage::Restored {
 			return false;
 		}
-		if patch.set_cursor.pa + 6 <= ram.len() {
-			ram[patch.set_cursor.pa..patch.set_cursor.pa + 6].copy_from_slice(&patch.set_orig);
+		// Restore SetCursor entry before zeroing the trampoline so no caller can jump into zeros.
+		if !patch.set_jmp.is_empty()
+			&& patch.set_cursor.pa.checked_add(patch.set_orig.len()).is_some_and(|e| e <= ram.len())
+			&& patch.set_cursor.pa.checked_add(patch.set_jmp.len()).is_some_and(|e| e <= ram.len())
+			&& &ram[patch.set_cursor.pa..patch.set_cursor.pa + patch.set_jmp.len()] == patch.set_jmp.as_slice()
+		{
+			ram[patch.set_cursor.pa..patch.set_cursor.pa + patch.set_orig.len()]
+				.copy_from_slice(&patch.set_orig);
+			self.dirty_code_writes.push((patch.set_cursor.pa as u64, patch.set_orig.len()));
 		}
-		if patch.move_cursor.pa + patch.move_orig.len() <= ram.len() {
-			ram[patch.move_cursor.pa..patch.move_cursor.pa + patch.move_orig.len()].copy_from_slice(&patch.move_orig);
+		if patch.trampoline_pa != 0
+			&& !patch.trampoline_bytes.is_empty()
+			&& patch.trampoline_pa.checked_add(patch.trampoline_bytes.len()).is_some_and(|e| e <= ram.len())
+			&& &ram[patch.trampoline_pa..patch.trampoline_pa + patch.trampoline_bytes.len()]
+				== patch.trampoline_bytes.as_slice()
+		{
+			ram[patch.trampoline_pa..patch.trampoline_pa + patch.trampoline_bytes.len()].fill(0x00);
+			self.dirty_code_writes.push((patch.trampoline_pa as u64, patch.trampoline_bytes.len()));
 		}
-		if patch.check_cursor.pa < ram.len() {
+		if patch.move_cursor.pa.checked_add(patch.move_orig.len()).is_some_and(|e| e <= ram.len())
+			&& patch.move_cursor.pa.checked_add(patch.move_stub.len()).is_some_and(|e| e <= ram.len())
+			&& &ram[patch.move_cursor.pa..patch.move_cursor.pa + patch.move_stub.len()]
+				== patch.move_stub.as_slice()
+		{
+			ram[patch.move_cursor.pa..patch.move_cursor.pa + patch.move_orig.len()]
+				.copy_from_slice(&patch.move_orig);
+			self.dirty_code_writes.push((patch.move_cursor.pa as u64, patch.move_orig.len()));
+		}
+		if patch.check_cursor.pa < ram.len() && ram[patch.check_cursor.pa] == 0xCB {
 			ram[patch.check_cursor.pa] = patch.check_orig;
+			self.dirty_code_writes.push((patch.check_cursor.pa as u64, 1));
 		}
 		patch.stage = DisplayPatchStage::Restored;
 		true
@@ -3253,30 +3701,143 @@ impl Win16GuestCursorState {
 			self.restore_display_drv(ram);
 			return false;
 		}
+
+		// Detect drift if DISPLAY.DRV was reloaded, discarded, or relocated while patched.
+		// Retain the prior patch record briefly so a partial drift (for example only SetCursor
+		// overwritten) preserves the true original bytes of any entry that still holds our stub.
+		let prev_patch = match &self.display_patch {
+			Some(patch) if patch.stage != DisplayPatchStage::Restored && !patch.is_patch_intact(ram) => {
+				self.display_scan_failed = false;
+				self.display_patch.take()
+			}
+			_ => None,
+		};
+
 		if self.display_patch.is_none() && !self.display_scan_failed {
 			if let Some((set_cursor, move_cursor, check_cursor)) =
 				find_win16_display_cursor_entries(ram, ldtr_base, cr0, cr3, cr4)
 			{
-				let move_len = if set_cursor.seg == move_cursor.seg { 15 } else { 17 };
-				if set_cursor.pa + 6 <= ram.len()
-					&& move_cursor.pa + move_len <= ram.len()
-					&& check_cursor.pa < ram.len()
-				{
-					let mut set_orig = [0u8; 6];
-					set_orig.copy_from_slice(&ram[set_cursor.pa..set_cursor.pa + 6]);
-					let move_orig = ram[move_cursor.pa..move_cursor.pa + move_len].to_vec();
-					let check_orig = ram[check_cursor.pa];
-					self.display_patch = Some(Win16DisplayCursorPatch {
+				let move_stub = build_win16_move_stub(set_cursor, move_cursor);
+				let move_len = move_stub.len();
+				let move_end_off = (move_cursor.off as u64).checked_add(move_len as u64);
+				let move_seg_ok = move_end_off.is_some_and(|e| {
+					e <= (move_cursor.seg_limit as u64).saturating_add(1)
+						&& (move_cursor.ne_seg_len == 0
+							|| move_cursor.ne_seg_len >= 0x10000
+							|| e <= move_cursor.ne_seg_len as u64)
+				});
+				let check_seg_ok = (check_cursor.off as u64) <= (check_cursor.seg_limit as u64);
+				let move_lin = move_cursor.seg_base.wrapping_add(move_cursor.off as u32);
+				let check_lin = check_cursor.seg_base.wrapping_add(check_cursor.off as u32);
+				let move_contig_ok =
+					win16_lin_range_contig_pa(ram, cr0, cr3, cr4, move_lin, move_len) == Some(move_cursor.pa);
+				let check_contig_ok = win16_lin_to_pa(ram, cr0, cr3, cr4, check_lin) == Some(check_cursor.pa);
+				let bounds_ok = set_cursor.pa.checked_add(3).is_some_and(|e| e <= ram.len())
+					&& move_cursor.pa.checked_add(move_len).is_some_and(|e| e <= ram.len())
+					&& check_cursor.pa < ram.len();
+
+				if !bounds_ok || !move_seg_ok || !check_seg_ok || !move_contig_ok || !check_contig_ok {
+					self.display_scan_failed = true;
+					return false;
+				}
+
+				let move_orig = match &prev_patch {
+					Some(prev)
+						if prev.move_cursor.pa == move_cursor.pa
+							&& prev.move_stub.len() == move_len
+							&& &ram[move_cursor.pa..move_cursor.pa + move_len] == prev.move_stub.as_slice() =>
+					{
+						prev.move_orig.clone()
+					}
+					_ => ram[move_cursor.pa..move_cursor.pa + move_len].to_vec(),
+				};
+				let check_orig = match &prev_patch {
+					Some(prev) if prev.check_cursor.pa == check_cursor.pa && ram[check_cursor.pa] == 0xCB => {
+						prev.check_orig
+					}
+					_ => ram[check_cursor.pa],
+				};
+				let set_still_ours = prev_patch.as_ref().is_some_and(|prev| {
+					prev.set_cursor.pa == set_cursor.pa
+						&& !prev.set_jmp.is_empty()
+						&& set_cursor.pa.checked_add(prev.set_jmp.len()).is_some_and(|e| e <= ram.len())
+						&& &ram[set_cursor.pa..set_cursor.pa + prev.set_jmp.len()] == prev.set_jmp.as_slice()
+				});
+				let (set_orig, set_jmp, trampoline_pa, trampoline_bytes) = if set_still_ours {
+					let prev = prev_patch.as_ref().unwrap();
+					(
+						prev.set_orig.clone(),
+						prev.set_jmp.clone(),
+						prev.trampoline_pa,
+						prev.trampoline_bytes.clone(),
+					)
+				} else {
+					match plan_win16_set_cursor_trampoline(
+						ram,
+						cr0,
+						cr3,
+						cr4,
 						set_cursor,
 						move_cursor,
 						check_cursor,
-						set_orig,
-						move_orig,
-						check_orig,
-						arm_pt: (0, 0),
-						stage: DisplayPatchStage::Restored,
-					});
+					) {
+						Some(plan) => (
+							plan.set_orig,
+							plan.set_jmp,
+							plan.trampoline_pa,
+							plan.trampoline_bytes,
+						),
+						None => (Vec::new(), Vec::new(), 0, Vec::new()),
+					}
+				};
+
+				let set_check_len = set_jmp.len().max(3);
+				let phys_overlap = win16_ranges_overlap(move_cursor.pa, move_len, check_cursor.pa, 1)
+					|| win16_ranges_overlap(move_cursor.pa, move_len, set_cursor.pa, set_check_len)
+					|| win16_ranges_overlap(set_cursor.pa, set_check_len, check_cursor.pa, 1)
+					|| (trampoline_pa != 0
+						&& !trampoline_bytes.is_empty()
+						&& (win16_ranges_overlap(move_cursor.pa, move_len, trampoline_pa, trampoline_bytes.len())
+							|| win16_ranges_overlap(check_cursor.pa, 1, trampoline_pa, trampoline_bytes.len())
+							|| win16_ranges_overlap(set_cursor.pa, set_check_len, trampoline_pa, trampoline_bytes.len())));
+				let seg_overlap = (move_cursor.seg == check_cursor.seg
+					&& win16_ranges_overlap(move_cursor.off as usize, move_len, check_cursor.off as usize, 1))
+					|| (move_cursor.seg == set_cursor.seg
+						&& win16_ranges_overlap(move_cursor.off as usize, move_len, set_cursor.off as usize, set_check_len))
+					|| (set_cursor.seg == check_cursor.seg
+						&& win16_ranges_overlap(set_cursor.off as usize, set_check_len, check_cursor.off as usize, 1));
+				if phys_overlap || seg_overlap {
+					self.display_scan_failed = true;
+					return false;
 				}
+
+				// Zero an abandoned trampoline only if it still matches our prior bytes.
+				if let Some(prev) = &prev_patch {
+					if prev.trampoline_pa != 0
+						&& prev.trampoline_pa != trampoline_pa
+						&& !prev.trampoline_bytes.is_empty()
+						&& prev.trampoline_pa.checked_add(prev.trampoline_bytes.len()).is_some_and(|e| e <= ram.len())
+						&& &ram[prev.trampoline_pa..prev.trampoline_pa + prev.trampoline_bytes.len()]
+							== prev.trampoline_bytes.as_slice()
+					{
+						ram[prev.trampoline_pa..prev.trampoline_pa + prev.trampoline_bytes.len()].fill(0x00);
+						self.dirty_code_writes.push((prev.trampoline_pa as u64, prev.trampoline_bytes.len()));
+					}
+				}
+				self.display_patch = Some(Win16DisplayCursorPatch {
+					set_cursor,
+					move_cursor,
+					check_cursor,
+					set_orig,
+					set_jmp,
+					trampoline_pa,
+					trampoline_bytes,
+					move_orig,
+					move_stub,
+					check_orig,
+					arm_pt: (0, 0),
+					stage: DisplayPatchStage::Restored,
+				});
 			} else {
 				self.display_scan_failed = true;
 			}
@@ -3291,74 +3852,26 @@ impl Win16GuestCursorState {
 			(0, 0)
 		};
 
-		match patch.stage {
-			DisplayPatchStage::Restored => {
-				// Stage 1: CheckCursor -> RETF, MoveCursor -> SetCursor(NULL) tail-jump stub.
-				ram[patch.check_cursor.pa] = 0xCB;
-				let mut stub = [0u8; 17];
-				// PUSH BP; MOV BP, SP; XOR AX, AX; MOV [BP+6], AX; MOV [BP+8], AX; POP BP
-				stub[0] = 0x55;
-				stub[1] = 0x89;
-				stub[2] = 0xE5;
-				stub[3] = 0x31;
-				stub[4] = 0xC0;
-				stub[5] = 0x89;
-				stub[6] = 0x46;
-				stub[7] = 0x06;
-				stub[8] = 0x89;
-				stub[9] = 0x46;
-				stub[10] = 0x08;
-				stub[11] = 0x5D;
-				let len = if patch.set_cursor.seg == patch.move_cursor.seg {
-					let rel = patch.set_cursor.off.wrapping_sub(patch.move_cursor.off.wrapping_add(15));
-					stub[12] = 0xE9;
-					stub[13..15].copy_from_slice(&rel.to_le_bytes());
-					15
-				} else {
-					stub[12] = 0xEA;
-					stub[13..15].copy_from_slice(&patch.set_cursor.off.to_le_bytes());
-					stub[15..17].copy_from_slice(&patch.set_cursor.seg.to_le_bytes());
-					17
-				};
-				ram[patch.move_cursor.pa..patch.move_cursor.pa + len].copy_from_slice(&stub[..len]);
-				patch.arm_pt = cur_pt;
+		if patch.stage == DisplayPatchStage::Restored {
+			// CheckCursor -> RETF, MoveCursor -> SetCursor(NULL) tail-jump stub.
+			ram[patch.check_cursor.pa] = 0xCB;
+			self.dirty_code_writes.push((patch.check_cursor.pa as u64, 1));
+			ram[patch.move_cursor.pa..patch.move_cursor.pa + patch.move_stub.len()]
+				.copy_from_slice(&patch.move_stub);
+			self.dirty_code_writes.push((patch.move_cursor.pa as u64, patch.move_stub.len()));
+			// Write trampoline body before installing the SetCursor JMP rel16.
+			if patch.trampoline_pa != 0 && !patch.set_jmp.is_empty() {
+				ram[patch.trampoline_pa..patch.trampoline_pa + patch.trampoline_bytes.len()]
+					.copy_from_slice(&patch.trampoline_bytes);
+				self.dirty_code_writes.push((patch.trampoline_pa as u64, patch.trampoline_bytes.len()));
+				ram[patch.set_cursor.pa..patch.set_cursor.pa + patch.set_jmp.len()]
+					.copy_from_slice(&patch.set_jmp);
+				self.dirty_code_writes.push((patch.set_cursor.pa as u64, patch.set_jmp.len()));
+				patch.stage = DisplayPatchStage::Locked;
+			} else {
 				patch.stage = DisplayPatchStage::ArmedHide;
 			}
-			DisplayPatchStage::ArmedHide | DisplayPatchStage::Locked => {
-				// Keep SetCursor intact: Win 3.1 SVGA256.DRV and Win 98/ME VGA.DRV have internal
-				// entry points and lock flags inside SetCursor that crash/spin if SetCursor is
-				// stubbed out. Keeping MoveCursor -> SetCursor(NULL) and CheckCursor -> RETF
-				// erases any snapshot-baked cursor on move #1 and keeps DISPLAY.DRV's cursor
-				// disabled on every move with zero SaveUnder/RestoreSaveUnder collisions.
-				let mut stub = [0u8; 17];
-				stub[0] = 0x55;
-				stub[1] = 0x89;
-				stub[2] = 0xE5;
-				stub[3] = 0x31;
-				stub[4] = 0xC0;
-				stub[5] = 0x89;
-				stub[6] = 0x46;
-				stub[7] = 0x06;
-				stub[8] = 0x89;
-				stub[9] = 0x46;
-				stub[10] = 0x08;
-				stub[11] = 0x5D;
-				let len = if patch.set_cursor.seg == patch.move_cursor.seg {
-					let rel = patch.set_cursor.off.wrapping_sub(patch.move_cursor.off.wrapping_add(15));
-					stub[12] = 0xE9;
-					stub[13..15].copy_from_slice(&rel.to_le_bytes());
-					15
-				} else {
-					stub[12] = 0xEA;
-					stub[13..15].copy_from_slice(&patch.set_cursor.off.to_le_bytes());
-					stub[15..17].copy_from_slice(&patch.set_cursor.seg.to_le_bytes());
-					17
-				};
-				ram[patch.move_cursor.pa..patch.move_cursor.pa + len].copy_from_slice(&stub[..len]);
-				ram[patch.check_cursor.pa] = 0xCB;
-				let _ = cur_pt;
-				patch.stage = DisplayPatchStage::ArmedHide;
-			}
+			patch.arm_pt = cur_pt;
 		}
 		true
 	}
@@ -3752,6 +4265,12 @@ impl MouseEngine {
 		self.router.host_dom_cursor_active
 	}
 
+	/// Drains guest physical code ranges `(pa, len)` modified by live `DISPLAY.DRV` patches,
+	/// trampolines, restores, and zeroing so callers can forward them to `Hw::note_code_write`.
+	pub fn take_dirty_code_writes(&mut self) -> Vec<(u64, usize)> {
+		self.win16_cursor.take_dirty_code_writes()
+	}
+
 	/// Toggles host DOM cursor ownership and immediately propagates suppression/restore to SVGA
 	/// and any already-blanked modern/legacy/Win16 guest cursor state.
 	pub fn set_host_dom_cursor_active(&mut self, active: bool, svga: &mut Svga, ram: &mut [u8], root: Option<&Root>) {
@@ -3832,18 +4351,12 @@ impl MouseEngine {
 				r.era,
 				crate::guest_windows::Era::Win16 | crate::guest_windows::Era::Win9x
 			)
-		});
+		}) || self.win16_cursor.is_blanked();
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
 			|| self.modern_cursor.is_located()
 			|| (root.is_none() && ram.len() >= 768 * 1024 * 1024);
-		if !is_legacy_era && !is_modern_nt61 {
-			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
-		}
-		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
-			None
-		} else {
-			self.modern_cursor.read(ram, pos, active)
-		};
+		// Run NT 3.51 cursor suppression before NtLogicalCursorSuppressor and ModernCursorSuppressor
+		// so NT 3.51 gasyscur is not false-matched as Win7 x86.
 		if root.is_none()
 			&& !is_legacy_era
 			&& !is_modern_nt61
@@ -3852,6 +4365,14 @@ impl MouseEngine {
 		{
 			self.winnt35_cursor.sync(ram, cpu_cr3, active);
 		}
+		if !is_legacy_era && !is_modern_nt61 && !self.winnt35_cursor.is_suppressed() {
+			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
+		}
+		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
+			None
+		} else {
+			self.modern_cursor.read(ram, pos, active)
+		};
 		if shape.is_some() {
 			self.last_modern_shape = shape;
 		}
@@ -3883,18 +4404,12 @@ impl MouseEngine {
 				r.era,
 				crate::guest_windows::Era::Win16 | crate::guest_windows::Era::Win9x
 			)
-		});
+		}) || self.win16_cursor.is_blanked();
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
 			|| self.modern_cursor.is_located()
 			|| (root.is_none() && ram.len() >= 768 * 1024 * 1024);
-		if !is_legacy_era && !is_modern_nt61 {
-			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
-		}
-		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
-			None
-		} else {
-			self.modern_cursor.suppress_immediately(ram, pos, active)
-		};
+		// Run NT 3.51 cursor suppression before NtLogicalCursorSuppressor and ModernCursorSuppressor
+		// so NT 3.51 gasyscur is not false-matched as Win7 x86.
 		if root.is_none()
 			&& !is_legacy_era
 			&& !is_modern_nt61
@@ -3903,6 +4418,14 @@ impl MouseEngine {
 		{
 			self.winnt35_cursor.sync(ram, cpu_cr3, active);
 		}
+		if !is_legacy_era && !is_modern_nt61 && !self.winnt35_cursor.is_suppressed() {
+			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
+		}
+		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
+			None
+		} else {
+			self.modern_cursor.suppress_immediately(ram, pos, active)
+		};
 		if shape.is_some() {
 			self.last_modern_shape = shape;
 		}
@@ -5247,5 +5770,185 @@ mod tests {
 		assert!(ram[sim_mask_base + 0x54..sim_mask_base + 0x54 + 128].iter().all(|&x| x == 0x1F));
 		assert!(ram[sim_color_base + 0x54..0x5000].iter().all(|&x| x == 0xCC));
 		assert!(ram[sim_color_page1..sim_color_page1 + 0xAA4].iter().all(|&x| x == 0xDD));
+	}
+
+	#[test]
+	fn win16_prologue_decoder_handles_standard_and_rejects_relative() {
+		assert_eq!(decode_win16_prologue_len(&[0xB8, 0x97, 0x04, 0x45, 0x55, 0x8B, 0xEC]), Some(3));
+		assert_eq!(decode_win16_prologue_len(&[0x45, 0x55, 0x8B, 0xEC, 0x1E]), Some(4));
+		assert_eq!(decode_win16_prologue_len(&[0x55, 0x8B, 0xEC, 0x1E]), Some(3));
+		assert_eq!(decode_win16_prologue_len(&[0x1E, 0xB8, 0x34, 0x12]), Some(4));
+		assert_eq!(decode_win16_prologue_len(&[0x83, 0xEC, 0x02, 0x56]), Some(3));
+		assert_eq!(decode_win16_prologue_len(&[0x55, 0x89, 0xE5, 0x56]), Some(3));
+		// Reject relative branches/calls, escapes, and prefixes.
+		assert_eq!(decode_win16_prologue_len(&[0xE9, 0x10, 0x00, 0x90]), None);
+		assert_eq!(decode_win16_prologue_len(&[0xE8, 0x10, 0x00, 0x90]), None);
+		assert_eq!(decode_win16_prologue_len(&[0xEB, 0x04, 0x90, 0x90]), None);
+		assert_eq!(decode_win16_prologue_len(&[0x74, 0x04, 0x90, 0x90]), None);
+		assert_eq!(decode_win16_prologue_len(&[0x0F, 0xB6, 0xC0, 0x90]), None);
+		assert_eq!(decode_win16_prologue_len(&[0x66, 0x55, 0x89, 0xE5]), None);
+		assert_eq!(decode_win16_prologue_len(&[0x26, 0xA1, 0x00, 0x00]), None);
+		assert_eq!(decode_win16_prologue_len(&[0x55, 0xE9, 0x01, 0x00]), None);
+	}
+
+	#[test]
+	fn win16_set_cursor_trampoline_plan_and_guards() {
+		let mut ram = vec![0u8; 0x10000];
+		let seg_base = 0x2000u32;
+		let seg_limit = 0x2DBFu32;
+		let ne_seg_len = 0x2DA2u32;
+		let set_off = 0x1988u16;
+		let move_off = 0x1A62u16;
+		let check_off = 0x1A0Fu16;
+		let set_pa = seg_base as usize + set_off as usize;
+
+		// Win 3.1 SVGA256.DRV prologue + trailing `retf 6` ending at 0x2DA0.
+		ram[set_pa..set_pa + 7].copy_from_slice(&[0xB8, 0x97, 0x04, 0x45, 0x55, 0x8B, 0xEC]);
+		let end_instr_pa = seg_base as usize + 0x2D9E;
+		ram[end_instr_pa..end_instr_pa + 3].copy_from_slice(&[0xCA, 0x06, 0x00]);
+
+		let make_ea = |off: u16| DisplayEntryAddr {
+			seg: 0x0457,
+			off,
+			pa: seg_base as usize + off as usize,
+			seg_base,
+			seg_limit,
+			ne_seg_len,
+		};
+		let set_ea = make_ea(set_off);
+		let move_ea = make_ea(move_off);
+		let check_ea = make_ea(check_off);
+
+		let plan = plan_win16_set_cursor_trampoline(&ram, 0x11, 0, 0, set_ea, move_ea, check_ea)
+			.expect("should build trampoline in 30-byte slack");
+		assert_eq!(plan.set_orig, vec![0xB8, 0x97, 0x04, 0x45, 0x55, 0x8B, 0xEC]);
+		assert_eq!(plan.trampoline_pa, seg_base as usize + ne_seg_len as usize);
+		assert_eq!(plan.trampoline_bytes.len(), 21);
+		assert_eq!(&plan.set_jmp[0..3], &[0xB8, 0x97, 0x04]);
+		assert_eq!(plan.set_jmp[3], 0xE9);
+		assert_eq!(plan.set_jmp[6], 0x90);
+		let rel_fwd = i16::from_le_bytes([plan.set_jmp[4], plan.set_jmp[5]]) as i32;
+		assert_eq!(set_off as i32 + 6 + rel_fwd, ne_seg_len as i32);
+		assert_eq!(&plan.trampoline_bytes[0..4], &[0x55, 0x89, 0xE5, 0x50]);
+		assert_eq!(&plan.trampoline_bytes[12..14], &[0x58, 0x5D]);
+		assert_eq!(&plan.trampoline_bytes[14..18], &[0x45, 0x55, 0x8B, 0xEC]);
+		assert_eq!(plan.trampoline_bytes[18], 0xE9);
+		let rel_back = i16::from_le_bytes([plan.trampoline_bytes[19], plan.trampoline_bytes[20]]) as i32;
+		assert_eq!(ne_seg_len as i32 + 21 + rel_back, set_off as i32 + 7);
+		// Operand byte of `retf 6` at 0x2DA0 must lie strictly before trampoline_pa.
+		assert!(end_instr_pa + 3 < plan.trampoline_pa);
+
+		// Reject insufficient slack (real-mode Win 1.01/2.03/3.0 layout).
+		let mut tight_set = set_ea;
+		tight_set.seg_limit = ne_seg_len - 1;
+		assert!(plan_win16_set_cursor_trampoline(&ram, 0x11, 0, 0, tight_set, move_ea, check_ea).is_none());
+
+		// Reject dirty slack containing non-zero/non-NOP bytes.
+		ram[seg_base as usize + ne_seg_len as usize + 5] = 0xCC;
+		assert!(plan_win16_set_cursor_trampoline(&ram, 0x11, 0, 0, set_ea, move_ea, check_ea).is_none());
+		ram[seg_base as usize + ne_seg_len as usize + 5] = 0x00;
+
+		// Reject relative jump at SetCursor entry.
+		ram[set_pa..set_pa + 3].copy_from_slice(&[0xE9, 0x20, 0x00]);
+		assert!(plan_win16_set_cursor_trampoline(&ram, 0x11, 0, 0, set_ea, move_ea, check_ea).is_none());
+		ram[set_pa..set_pa + 3].copy_from_slice(&[0xB8, 0x97, 0x04]);
+
+		// Reject export overlapping slack.
+		let overlap_move = make_ea(ne_seg_len as u16 + 4);
+		assert!(plan_win16_set_cursor_trampoline(&ram, 0x11, 0, 0, set_ea, overlap_move, check_ea).is_none());
+	}
+
+	#[test]
+	fn win16_display_drv_trampoline_apply_drift_and_restore() {
+		let mut ram = vec![0u8; 0x20000];
+		let ldtr_base = 0x8000u32;
+		let cs_sel = 0x000Du16; // LDT slot 1 (index 1 * 8 = 8)
+		let cs_base = 0x10000u32;
+		let ne_seg_len = 0x200u16;
+		let seg_limit = 0x21Fu16; // 32 bytes trailing zero slack: 0x200..0x220
+
+		// Write LDT code descriptor at ldtr_base + 8.
+		let desc = ldtr_base as usize + ((cs_sel | 1) & !7) as usize;
+		ram[desc..desc + 2].copy_from_slice(&seg_limit.to_le_bytes());
+		ram[desc + 2..desc + 4].copy_from_slice(&(cs_base as u16).to_le_bytes());
+		ram[desc + 4] = ((cs_base >> 16) & 0xFF) as u8;
+		ram[desc + 5] = 0xFB; // present, code, DPL3
+		ram[desc + 6] = 0x00; // byte granularity, 16-bit
+		ram[desc + 7] = ((cs_base >> 24) & 0xFF) as u8;
+
+		// Build minimal protected-mode NE header for "DISPLAY" at 0x2000.
+		let ne = 0x2000usize;
+		let ent_off = 0x40usize;
+		let seg_off = 0x60usize;
+		let res_name_off = 0x80usize;
+		ram[ne] = b'N';
+		ram[ne + 1] = b'E';
+		ram[ne + 0x04..ne + 0x06].copy_from_slice(&(ent_off as u16).to_le_bytes());
+		ram[ne + 0x1C..ne + 0x1E].copy_from_slice(&1u16.to_le_bytes());
+		ram[ne + 0x22..ne + 0x24].copy_from_slice(&(seg_off as u16).to_le_bytes());
+		ram[ne + 0x26..ne + 0x28].copy_from_slice(&(res_name_off as u16).to_le_bytes());
+		ram[ne + res_name_off..ne + res_name_off + 8].copy_from_slice(b"\x07DISPLAY");
+
+		// Segment 1 table entry (10 bytes).
+		let seg_ent = ne + seg_off;
+		ram[seg_ent + 2..seg_ent + 4].copy_from_slice(&ne_seg_len.to_le_bytes());
+		ram[seg_ent + 6..seg_ent + 8].copy_from_slice(&ne_seg_len.to_le_bytes());
+		ram[seg_ent + 8..seg_ent + 10].copy_from_slice(&cs_sel.to_le_bytes());
+
+		// ETBUNDLE head at ent_off (first=0, last=0, next=ent_off+6), followed by ordinals 102..=104.
+		let set_off = 0x20u16;
+		let move_off = 0x60u16;
+		let check_off = 0x90u16;
+		let head = ne + ent_off;
+		ram[head + 4..head + 6].copy_from_slice(&((ent_off + 6) as u16).to_le_bytes());
+		let b = head + 6;
+		ram[b..b + 2].copy_from_slice(&101u16.to_le_bytes());
+		ram[b + 2..b + 4].copy_from_slice(&104u16.to_le_bytes());
+		ram[b + 4..b + 6].copy_from_slice(&0u16.to_le_bytes());
+		for (i, off) in [set_off, move_off, check_off].iter().enumerate() {
+			let e = b + 6 + i * 5;
+			ram[e + 2] = 1; // seg_no = 1
+			ram[e + 3..e + 5].copy_from_slice(&off.to_le_bytes());
+		}
+
+		// Populate original code at SetCursor, MoveCursor, CheckCursor.
+		let set_pa = cs_base as usize + set_off as usize;
+		let move_pa = cs_base as usize + move_off as usize;
+		let check_pa = cs_base as usize + check_off as usize;
+		let tramp_pa = cs_base as usize + ne_seg_len as usize;
+		let set_orig = [0xB8u8, 0x97, 0x04, 0x45, 0x55, 0x8B, 0xEC];
+		let move_orig = [0x11u8; 15];
+		let check_orig = 0x55u8;
+		ram[set_pa..set_pa + set_orig.len()].copy_from_slice(&set_orig);
+		ram[move_pa..move_pa + move_orig.len()].copy_from_slice(&move_orig);
+		ram[check_pa] = check_orig;
+
+		let mut state = Win16GuestCursorState::default();
+		assert!(state.sync_display_drv_only(&mut ram, 0, ldtr_base, 0x11, 0, 0, true));
+		assert_eq!(state.display_patch.as_ref().unwrap().stage, DisplayPatchStage::Locked);
+		assert_eq!(ram[check_pa], 0xCB);
+		assert_eq!(&ram[set_pa..set_pa + 3], &[0xB8, 0x97, 0x04]);
+		assert_eq!(ram[set_pa + 3], 0xE9);
+		assert_eq!(ram[set_pa + 6], 0x90);
+		assert_eq!(&ram[tramp_pa + 14..tramp_pa + 18], &set_orig[3..7]);
+
+		// Simulate driver drift: restore SetCursor entry externally and verify next sync re-patches.
+		ram[set_pa..set_pa + set_orig.len()].copy_from_slice(&set_orig);
+		ram[tramp_pa..tramp_pa + 21].fill(0x00);
+		assert!(state.sync_display_drv_only(&mut ram, 0, ldtr_base, 0x11, 0, 0, true));
+		assert_eq!(state.display_patch.as_ref().unwrap().stage, DisplayPatchStage::Locked);
+		assert_eq!(&ram[set_pa..set_pa + 3], &[0xB8, 0x97, 0x04]);
+		assert_eq!(ram[set_pa + 3], 0xE9);
+		assert_eq!(&ram[tramp_pa + 14..tramp_pa + 18], &set_orig[3..7]);
+
+		// Pointer Lock restore puts back original bytes and zeros the trampoline.
+		assert!(!state.sync_display_drv_only(&mut ram, 0, ldtr_base, 0x11, 0, 0, false));
+		assert!(state.display_patch.is_none());
+		assert_eq!(&ram[set_pa..set_pa + set_orig.len()], &set_orig);
+		assert_eq!(&ram[move_pa..move_pa + move_orig.len()], &move_orig);
+		assert_eq!(ram[check_pa], check_orig);
+		assert!(ram[tramp_pa..tramp_pa + 21].iter().all(|&x| x == 0x00));
+		let dirty = state.take_dirty_code_writes();
+		assert!(!dirty.is_empty());
 	}
 }

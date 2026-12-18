@@ -65,6 +65,11 @@ impl<'a, B: Bus> Ctx<'a, B> {
 						return Ok(());
 					}
 				}
+				// Allow Ring-3 Win16/Win32 co-exec bridge launchers to read port 0x51B (returns 0x56 magic).
+				if port == 0x051B && size == 1 {
+					let v = self.bus.io_read(port, 1) as u64;
+					return self.write_op(0, v);
+				}
 				self.check_io(port, size as u8)?;
 				let v = self.bus.io_read(port, size as u8) as u64;
 				self.write_op(0, v)
@@ -91,6 +96,12 @@ impl<'a, B: Bus> Ctx<'a, B> {
 						return Ok(());
 					}
 				}
+				// Allow Ring-3 Win16/Win32 co-exec bridge launchers to write app IDs to port 0x51B.
+				if port == 0x051B && size == 1 {
+					let v = self.read_op(1)?;
+					self.bus.io_write(port, 1, v as u32);
+					return Ok(());
+				}
 				self.check_io(port, size as u8)?;
 				let v = self.read_op(1)?;
 				self.bus.io_write(port, size as u8, v as u32);
@@ -106,7 +117,10 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				let a = self.asz;
 				let rep = self.ins.has_rep_prefix() || self.ins.has_repne_prefix();
 				let port = self.gget(RDX, 16) as u16;
-				self.check_io(port, size as u8)?;
+				// Allow Ring-3 Win16/Win32 co-exec bridge launchers to use INSB/OUTSB on port 0x51B.
+				if !(port == 0x051B && size == 1) {
+					self.check_io(port, size as u8)?;
+				}
 				let df = self.flag(DF);
 				let step = if df { size.wrapping_neg() } else { size };
 				let src_seg = seg_index(self.ins.memory_segment());
@@ -740,6 +754,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			_ => {
 				s.msrs.insert(idx, v);
 			}
+		}
+		if matches!(idx, 0xC000_0100 | 0xC000_0101) {
+			self.cpu.refresh_flat_segs();
 		}
 	}
 

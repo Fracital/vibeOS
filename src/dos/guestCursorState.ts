@@ -916,20 +916,31 @@ function findWin16DisplayCursorEntries(
 	const scanEnd = Math.min(ram.length, 0x04000000) - 72;
 	if (scanEnd <= 0x1000) return null;
 
-	for (let p = 0x1000; p < scanEnd; p++) {
-		if (
-			ram[p] !== 0x07 ||
-			ram[p + 1] !== 0x44 || // 'D'
-			ram[p + 2] !== 0x49 || // 'I'
-			ram[p + 3] !== 0x53 || // 'S'
-			ram[p + 4] !== 0x50 || // 'P'
-			ram[p + 5] !== 0x4c || // 'L'
-			ram[p + 6] !== 0x41 || // 'A'
-			ram[p + 7] !== 0x59    // 'Y'
-		) {
-			continue;
+	const pageSize = 4096;
+	for (let pageBase = 0x1000; pageBase < scanEnd; pageBase += pageSize) {
+		const pageEnd = Math.min(pageBase + pageSize, scanEnd);
+		let anyNonZero = false;
+		for (let k = pageBase; k < pageEnd; k++) {
+			if (ram[k] !== 0) {
+				anyNonZero = true;
+				break;
+			}
 		}
-		const maxBack = Math.min(p, 0x2000);
+		if (!anyNonZero) continue;
+		for (let p = pageBase; p < pageEnd; p++) {
+			if (
+				ram[p] !== 0x07 ||
+				ram[p + 1] !== 0x44 || // 'D'
+				ram[p + 2] !== 0x49 || // 'I'
+				ram[p + 3] !== 0x53 || // 'S'
+				ram[p + 4] !== 0x50 || // 'P'
+				ram[p + 5] !== 0x4c || // 'L'
+				ram[p + 6] !== 0x41 || // 'A'
+				ram[p + 7] !== 0x59    // 'Y'
+			) {
+				continue;
+			}
+			const maxBack = Math.min(p, 0x2000);
 		for (let back = 0x40; back <= maxBack; back++) {
 			const ne = p - back;
 			if (ram[ne] !== 0x4e || ram[ne + 1] !== 0x45 || rd16(ram, ne + 0x26) !== back) continue;
@@ -1033,6 +1044,7 @@ function findWin16DisplayCursorEntries(
 				return { setCursor: ord102, moveCursor: ord103, checkCursor: ord104 };
 			}
 		}
+		}
 	}
 	return null;
 }
@@ -1066,17 +1078,31 @@ export class Win16GuestCursorState {
 	private restoreDisplayDrv(ram: Uint8Array, cpu?: Win16CpuLike): boolean {
 		const patch = this.displayPatch;
 		if (!patch || patch.stage === DisplayPatchStage.Restored) return false;
-		if (patch.setCursor.pa + 3 <= ram.length) {
-			ram.set(patch.setOrig, patch.setCursor.pa);
+		let dirty = false;
+		if (patch.setCursor.pa + patch.setOrig.length <= ram.length) {
+			for (let i = 0; i < patch.setOrig.length; i++) {
+				if (ram[patch.setCursor.pa + i] !== patch.setOrig[i]) {
+					ram[patch.setCursor.pa + i] = patch.setOrig[i];
+					dirty = true;
+				}
+			}
 		}
 		if (patch.moveCursor.pa + patch.moveOrig.length <= ram.length) {
-			ram.set(patch.moveOrig, patch.moveCursor.pa);
+			for (let i = 0; i < patch.moveOrig.length; i++) {
+				if (ram[patch.moveCursor.pa + i] !== patch.moveOrig[i]) {
+					ram[patch.moveCursor.pa + i] = patch.moveOrig[i];
+					dirty = true;
+				}
+			}
 		}
-		if (patch.checkCursor.pa < ram.length) {
+		if (patch.checkCursor.pa < ram.length && ram[patch.checkCursor.pa] !== patch.checkOrig) {
 			ram[patch.checkCursor.pa] = patch.checkOrig;
+			dirty = true;
 		}
 		patch.stage = DisplayPatchStage.Restored;
-		cpu?.invalidateCodeCache?.();
+		if (dirty) {
+			cpu?.invalidateCodeCache?.();
+		}
 		return true;
 	}
 
@@ -1114,7 +1140,11 @@ export class Win16GuestCursorState {
 		const curY = ptCursorPa >= 0 && ptCursorPa + 4 <= ram.length ? rd16(ram, ptCursorPa + 2) : 0;
 
 		if (patch.stage === DisplayPatchStage.Restored) {
-			ram[patch.checkCursor.pa] = 0xcb;
+			let dirty = false;
+			if (ram[patch.checkCursor.pa] !== 0xcb) {
+				ram[patch.checkCursor.pa] = 0xcb;
+				dirty = true;
+			}
 			const stub = new Uint8Array(17);
 			stub[0] = 0x55;
 			stub[1] = 0x89;
@@ -1143,11 +1173,18 @@ export class Win16GuestCursorState {
 				stub[16] = (patch.setCursor.seg >>> 8) & 0xff;
 				len = 17;
 			}
-			ram.set(stub.subarray(0, len), patch.moveCursor.pa);
+			for (let i = 0; i < len; i++) {
+				if (ram[patch.moveCursor.pa + i] !== stub[i]) {
+					ram[patch.moveCursor.pa + i] = stub[i];
+					dirty = true;
+				}
+			}
 			patch.armX = curX;
 			patch.armY = curY;
 			patch.stage = DisplayPatchStage.ArmedHide;
-			cpu.invalidateCodeCache?.();
+			if (dirty) {
+				cpu.invalidateCodeCache?.();
+			}
 		} else {
 			// Keep SetCursor intact: Win 3.1 SVGA256.DRV and Win 98/ME VGA.DRV have internal
 			// entry points and lock flags inside SetCursor that crash/spin if SetCursor is

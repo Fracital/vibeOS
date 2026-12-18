@@ -66,6 +66,28 @@ const fn ega_palette_u32() -> [u32; 16] {
 
 const EGA_PALETTE_16_U32: [u32; 16] = ega_palette_u32();
 
+/// 1 KiB lookup table that spreads the 8 bits of one planar byte into 8 four-bit nibbles
+/// (MSB pixel 0 in bits 0..3, LSB pixel 7 in bits 28..31) so four planes combine via OR.
+const fn build_planar_nibble_lut() -> [u32; 256] {
+	let mut lut = [0u32; 256];
+	let mut byte = 0usize;
+	while byte < 256 {
+		let mut v = 0u32;
+		let mut bit = 0usize;
+		while bit < 8 {
+			if (byte & (0x80 >> bit)) != 0 {
+				v |= 1u32 << (bit * 4);
+			}
+			bit += 1;
+		}
+		lut[byte] = v;
+		byte += 1;
+	}
+	lut
+}
+
+static PLANAR_NIBBLE_LUT: [u32; 256] = build_planar_nibble_lut();
+
 // IBM VGA 8x16 BIOS font bitmaps for printable ASCII (0x20..0x7E) and common CP437 control
 // symbols. build_font16 expands them into a flat 256x16 table with the CP437 shade, block and
 // box-drawing glyphs (0xB0..0xDF) generated on top.
@@ -706,6 +728,9 @@ pub struct Vga {
 	bda_char_height: u8,
 	/// Optional host-requested dynamic text row count (set by resize_text_mode, cleared by set_mode_regs).
 	dynamic_text_rows: Option<u32>,
+	/// Cached hash of visible text VRAM so idle checks catch direct BIOS 0xB8000 writes.
+	last_text_vram_hash: u64,
+	last_text_vram_hash_valid: bool,
 }
 
 impl Default for Vga {
@@ -769,6 +794,8 @@ impl Vga {
 			bda_shape_pending: false,
 			bda_char_height: 16,
 			dynamic_text_rows: None,
+			last_text_vram_hash: 0,
+			last_text_vram_hash_valid: false,
 		};
 		v.set_mode_regs(0x03);
 		v
@@ -866,6 +893,72 @@ impl Vga {
 	/// invalidated the entire visible frame.
 	pub fn take_full_dirty(&mut self) -> bool {
 		std::mem::take(&mut self.full_dirty)
+	}
+
+	/// Forces refresh of `cached_dac32` on the next prepare() (used when callers mutate `dac` directly).
+	#[inline]
+	pub fn mark_dac32_dirty(&mut self) {
+		self.dac32_dirty = true;
+	}
+
+	#[inline]
+	fn text_vram_hash(&self, ram: &[u8]) -> u64 {
+		let vram_base: usize = if self.mode == 0x07 || (self.gc_regs[6] >> 2) & 3 == 2 { 0xB0000 } else { 0xB8000 };
+		let vis = (self.text_cols.max(1) as usize * self.text_rows.max(1) as usize * 2).min(0x8000);
+		let start = (self.start_addr() as usize * 2) & 0x7FFF;
+		let seed = 0xCBF2_9CE4_8422_2325u64;
+		if vram_base + 0x8000 > ram.len() {
+			return seed;
+		}
+		if start + vis <= 0x8000 {
+			crate::svga::hash_bytes(seed, &ram[vram_base + start..vram_base + start + vis])
+		} else {
+			crate::svga::hash_bytes(seed, &ram[vram_base..vram_base + 0x8000])
+		}
+	}
+
+	/// Calls prepare() only when VGA state, palette, blink phase, cursor, or visible text VRAM
+	/// may have changed since the previous prepare(). Returns true if prepare() ran.
+	pub fn prepare_if_dirty(&mut self, ram: &[u8], now_ms: f64) -> bool {
+		let screen_off = self.seq_regs[1] & 0x20 != 0;
+		let dac_blanked = self.dac_mask == 0 && !self.is_text_mode();
+		let blank_transition = if screen_off || dac_blanked {
+			!matches!(self.frame, FrameKind::Black)
+		} else {
+			matches!(self.frame, FrameKind::Black)
+		};
+		let mut needs = self.dirty
+			|| self.dac32_dirty
+			|| self.attr_palette_updating
+			|| self.bda_pos_pending
+			|| self.bda_shape_pending
+			|| blank_transition
+			|| self.bda_char_height != ram[BDA_VIDEO_CHAR_HEIGHT];
+		if !needs && self.is_text_mode() {
+			match &self.frame {
+				FrameKind::Text(t) => {
+					let blink_on = ((now_ms / CURSOR_BLINK_HALF_PERIOD_MS).floor() as i64) & 1 == 0;
+					let page = (ram[BDA_ACTIVE_PAGE] & 7) as usize;
+					let bda_col = ram[BDA_CURSOR_POS + page * 2];
+					let bda_row = ram[BDA_CURSOR_POS + page * 2 + 1];
+					let bda_end = ram[BDA_CURSOR_SHAPE];
+					let bda_start = ram[BDA_CURSOR_SHAPE + 1];
+					needs = blink_on != t.blink_on
+						|| bda_col != self.last_bda_cursor_col
+						|| bda_row != self.last_bda_cursor_row
+						|| bda_start != self.last_bda_cursor_start
+						|| bda_end != self.last_bda_cursor_end
+						|| !self.last_text_vram_hash_valid
+						|| self.text_vram_hash(ram) != self.last_text_vram_hash;
+				}
+				_ => needs = true,
+			}
+		}
+		if !needs {
+			return false;
+		}
+		self.prepare(ram, now_ms);
+		true
 	}
 
 	pub fn get_overscan(&self) -> u8 {
@@ -1089,6 +1182,7 @@ impl Vga {
 		self.dac32_dirty = true;
 		self.dirty = true;
 		self.full_dirty = true;
+		self.last_text_vram_hash_valid = false;
 
 		// CGA color select defaults: bright white foreground in 06h, palette 1 bright in 04h/05h
 		self.cga_background = if self.mode == 0x06 { 15 } else { 0 };
@@ -1688,6 +1782,7 @@ impl Vga {
 		self.sync_bda(ram);
 		self.blink_tick += 1;
 		self.dirty = false;
+		self.refresh_dac32();
 
 		if self.attr_palette_updating {
 			if self.attr_hold_frames < MAX_ATTR_HOLD_FRAMES {
@@ -1872,6 +1967,8 @@ impl Vga {
 			map_base_a: (slot_a & 3) * 0x4000 + if slot_a & 4 != 0 { 0x2000 } else { 0 },
 			map_base_b: (slot_b & 3) * 0x4000 + if slot_b & 4 != 0 { 0x2000 } else { 0 },
 		});
+		self.last_text_vram_hash = self.text_vram_hash(ram);
+		self.last_text_vram_hash_valid = true;
 		(self.width, self.height)
 	}
 
@@ -1945,21 +2042,24 @@ impl Vga {
 						(sh(p0), sh(p1), sh(p2), sh(p3))
 					};
 					let last = 8.min(end - bx * 8);
+					let packed = PLANAR_NIBBLE_LUT[b0 as usize]
+						| (PLANAR_NIBBLE_LUT[b1 as usize] << 1)
+						| (PLANAR_NIBBLE_LUT[b2 as usize] << 2)
+						| (PLANAR_NIBBLE_LUT[b3 as usize] << 3);
 					if (x & 7) == 0 && last == 8 {
-						out[o] = pal16[(((b0 >> 7) & 1) | (((b1 >> 7) & 1) << 1) | (((b2 >> 7) & 1) << 2) | (((b3 >> 7) & 1) << 3)) as usize];
-						out[o + 1] = pal16[(((b0 >> 6) & 1) | (((b1 >> 6) & 1) << 1) | (((b2 >> 6) & 1) << 2) | (((b3 >> 6) & 1) << 3)) as usize];
-						out[o + 2] = pal16[(((b0 >> 5) & 1) | (((b1 >> 5) & 1) << 1) | (((b2 >> 5) & 1) << 2) | (((b3 >> 5) & 1) << 3)) as usize];
-						out[o + 3] = pal16[(((b0 >> 4) & 1) | (((b1 >> 4) & 1) << 1) | (((b2 >> 4) & 1) << 2) | (((b3 >> 4) & 1) << 3)) as usize];
-						out[o + 4] = pal16[(((b0 >> 3) & 1) | (((b1 >> 3) & 1) << 1) | (((b2 >> 3) & 1) << 2) | (((b3 >> 3) & 1) << 3)) as usize];
-						out[o + 5] = pal16[(((b0 >> 2) & 1) | (((b1 >> 2) & 1) << 1) | (((b2 >> 2) & 1) << 2) | (((b3 >> 2) & 1) << 3)) as usize];
-						out[o + 6] = pal16[(((b0 >> 1) & 1) | (((b1 >> 1) & 1) << 1) | (((b2 >> 1) & 1) << 2) | (((b3 >> 1) & 1) << 3)) as usize];
-						out[o + 7] = pal16[((b0 & 1) | ((b1 & 1) << 1) | ((b2 & 1) << 2) | ((b3 & 1) << 3)) as usize];
+						let dst = &mut out[o..o + 8];
+						dst[0] = pal16[(packed & 0x0F) as usize];
+						dst[1] = pal16[((packed >> 4) & 0x0F) as usize];
+						dst[2] = pal16[((packed >> 8) & 0x0F) as usize];
+						dst[3] = pal16[((packed >> 12) & 0x0F) as usize];
+						dst[4] = pal16[((packed >> 16) & 0x0F) as usize];
+						dst[5] = pal16[((packed >> 20) & 0x0F) as usize];
+						dst[6] = pal16[((packed >> 24) & 0x0F) as usize];
+						dst[7] = pal16[(packed >> 28) as usize];
 						o += 8;
 					} else {
 						for i in (x & 7)..last {
-							let s = 7 - i;
-							let c = ((b0 >> s) & 1) | (((b1 >> s) & 1) << 1) | (((b2 >> s) & 1) << 2) | (((b3 >> s) & 1) << 3);
-							out[o] = pal16[c as usize];
+							out[o] = pal16[((packed >> (i * 4)) & 0x0F) as usize];
 							o += 1;
 						}
 					}
@@ -2091,6 +2191,7 @@ impl Vga {
 		self.dac32_dirty = true;
 		self.dirty = true;
 		self.full_dirty = true;
+		self.last_text_vram_hash_valid = false;
 		// vga.ts reads the BDA cursor baseline from the restored RAM here
 		self.bda_pos_pending = true;
 		self.bda_shape_pending = true;
@@ -2359,5 +2460,43 @@ mod tests {
 		vga.out8(0x3C0, 0x03);
 		assert!(vga.dirty, "AR13 write must mark VGA dirty");
 		assert!(vga.take_full_dirty(), "AR13 write must mark full_dirty");
+	}
+
+	#[test]
+	fn planar_nibble_lut_matches_bit_extraction() {
+		let samples: [(u8, u8, u8, u8); 4] = [
+			(0xAA, 0x55, 0xF0, 0x0F),
+			(0xFF, 0x00, 0x00, 0x00),
+			(0x80, 0x40, 0x20, 0x10),
+			(0x01, 0x02, 0x04, 0x08),
+		];
+		for (b0, b1, b2, b3) in samples {
+			let packed = PLANAR_NIBBLE_LUT[b0 as usize]
+				| (PLANAR_NIBBLE_LUT[b1 as usize] << 1)
+				| (PLANAR_NIBBLE_LUT[b2 as usize] << 2)
+				| (PLANAR_NIBBLE_LUT[b3 as usize] << 3);
+			for i in 0..8 {
+				let s = 7 - i;
+				let expected = ((b0 >> s) & 1) | (((b1 >> s) & 1) << 1) | (((b2 >> s) & 1) << 2) | (((b3 >> s) & 1) << 3);
+				let got = ((packed >> (i * 4)) & 0x0F) as u8;
+				assert_eq!(got, expected, "mismatch at pixel {i} for ({b0:#x}, {b1:#x}, {b2:#x}, {b3:#x})");
+			}
+		}
+	}
+
+	#[test]
+	fn prepare_if_dirty_short_circuits_idle_frames_and_detects_direct_text_writes() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x03);
+		assert!(vga.prepare_if_dirty(&ram, 0.0));
+		assert!(!vga.prepare_if_dirty(&ram, 16.0), "idle text frame should short-circuit");
+		// Direct 0xB8000 write (like BIOS INT 10h AH=09h) must still trigger prepare_if_dirty.
+		ram[0xB8000] = b'Z';
+		assert!(vga.prepare_if_dirty(&ram, 32.0));
+		assert!(!vga.prepare_if_dirty(&ram, 48.0));
+		// Blink transition at 533 ms must trigger prepare_if_dirty.
+		assert!(vga.prepare_if_dirty(&ram, 600.0));
+		assert!(!vga.prepare_if_dirty(&ram, 616.0));
 	}
 }

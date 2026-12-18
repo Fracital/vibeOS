@@ -74,8 +74,16 @@ const OCR_FIRST = 32512;
 const OCR_LAST = 32672;
 const RT_CURSOR = 1;
 const CURSORF_ACON = 0x8;
-const SLICE_BYTES = 64 * 1024 * 1024;
+const SLICE_BYTES = 16 * 1024 * 1024;
+const PAGE_WORDS = 1024;
 const MAX_CANDIDATES = 32;
+
+function isZeroPageU32(u32: Uint32Array, start: number, end: number): boolean {
+	for (let i = start; i < end; i++) {
+		if (u32[i] !== 0) return false;
+	}
+	return true;
+}
 // how far around a pair the cursor position is looked for (gptCursorAsync sits 0x18 after the
 // pair on 7 and 0x408 after it on 8.1)
 const POS_WINDOW = 0x800;
@@ -349,91 +357,101 @@ export class ModernGuestCursorState {
 	}
 
 	// one slice of the object pass: CURSOR objects of the system cursors and the gasyscur table
+	// Skips all-zero 4 KiB pages so sparse RAM stays untouched and scans run in a single pass.
 	private scanObjects(u32: Uint32Array, from: number, to: number): void {
 		const safeEnd = Math.min(to, u32.length - 20);
-		for (let i = Math.max(from, 16); i < safeEnd; i++) {
-			const v = u32[i];
-			if (v < OCR_FIRST || v > OCR_LAST) continue;
-			const n1 = u32[i + 1];
-			const n2 = u32[i + 2];
-			const pa = i * 4;
-			// x86: atomModName | rt << 16 right after strName.Buffer
-			if (n1 >>> 16 === RT_CURSOR && (n1 & 0xffff) >= 0xc000) {
-				const self = u32[i - 2];
-				if (self >= 0x80000000 && (self & 0xfff) === ((pa - 0x20) & 0xfff)) {
-					// 10: the object's pointer to itself 8 bytes before strName.Buffer, flags at +0xc
-					const acon = (u32[i + 3] & CURSORF_ACON) !== 0;
-					this.addObject(self, v, acon);
-					this.cursorRecords.push({
-						pa: pa - 0x20,
-						vaLo: self,
-						vaHi: 0,
-						id: v,
-						win7: false,
-						acon,
-						hbmMask: acon ? 0 : u32[i + 5],
-						hbmColor: acon ? 0 : u32[i + 6],
-						hbmAlpha: acon ? 0 : u32[i + 7],
-						hbmUserAlpha: acon ? 0 : u32[i + 12],
-						cpcur: acon ? u32[i + 4] : 0,
-						aspcurLo: acon ? u32[i + 6] : 0,
-						aspcurHi: 0,
-					});
-				} else if (u32[i - 7] === POOL_TAG_USCU) {
-					// 7 x86: pool tag 'Uscu' 0x1c before strName.Buffer, CURSOR starts 0x18 before it
-					const acon = (u32[i + 2] & CURSORF_ACON) !== 0;
-					this.cursorRecords.push({
-						pa: pa - 0x18,
-						vaLo: 0,
-						vaHi: 0,
-						id: v,
-						win7: true,
-						acon,
-						hbmMask: acon ? 0 : u32[i + 4],
-						hbmColor: acon ? 0 : u32[i + 5],
-						hbmAlpha: acon ? 0 : u32[i + 6],
-						hbmUserAlpha: acon ? 0 : u32[i + 11],
-						cpcur: acon ? u32[i + 3] : 0,
-						aspcurLo: acon ? u32[i + 5] : 0,
-						aspcurHi: 0,
-					});
+		const pageFrom = Math.max(0, from & ~(PAGE_WORDS - 1));
+		for (let pageStart = pageFrom; pageStart < to; pageStart += PAGE_WORDS) {
+			const pageEnd = Math.min(pageStart + PAGE_WORDS, to);
+			if (isZeroPageU32(u32, pageStart, pageEnd)) continue;
+			const start = Math.max(pageStart, from);
+			const objStart = Math.max(start, 16);
+			const objEnd = Math.min(pageEnd, safeEnd);
+			for (let i = objStart; i < objEnd; i++) {
+				const v = u32[i];
+				if (v < OCR_FIRST || v > OCR_LAST) continue;
+				const n1 = u32[i + 1];
+				const n2 = u32[i + 2];
+				const pa = i * 4;
+				// x86: atomModName | rt << 16 right after strName.Buffer
+				if (n1 >>> 16 === RT_CURSOR && (n1 & 0xffff) >= 0xc000) {
+					const self = u32[i - 2];
+					if (self >= 0x80000000 && (self & 0xfff) === ((pa - 0x20) & 0xfff)) {
+						// 10: the object's pointer to itself 8 bytes before strName.Buffer, flags at +0xc
+						const acon = (u32[i + 3] & CURSORF_ACON) !== 0;
+						this.addObject(self, v, acon);
+						this.cursorRecords.push({
+							pa: pa - 0x20,
+							vaLo: self,
+							vaHi: 0,
+							id: v,
+							win7: false,
+							acon,
+							hbmMask: acon ? 0 : u32[i + 5],
+							hbmColor: acon ? 0 : u32[i + 6],
+							hbmAlpha: acon ? 0 : u32[i + 7],
+							hbmUserAlpha: acon ? 0 : u32[i + 12],
+							cpcur: acon ? u32[i + 4] : 0,
+							aspcurLo: acon ? u32[i + 6] : 0,
+							aspcurHi: 0,
+						});
+					} else if (u32[i - 7] === POOL_TAG_USCU) {
+						// 7 x86: pool tag 'Uscu' 0x1c before strName.Buffer, CURSOR starts 0x18 before it
+						const acon = (u32[i + 2] & CURSORF_ACON) !== 0;
+						this.cursorRecords.push({
+							pa: pa - 0x18,
+							vaLo: 0,
+							vaHi: 0,
+							id: v,
+							win7: true,
+							acon,
+							hbmMask: acon ? 0 : u32[i + 4],
+							hbmColor: acon ? 0 : u32[i + 5],
+							hbmAlpha: acon ? 0 : u32[i + 6],
+							hbmUserAlpha: acon ? 0 : u32[i + 11],
+							cpcur: acon ? u32[i + 3] : 0,
+							aspcurLo: acon ? u32[i + 5] : 0,
+							aspcurHi: 0,
+						});
+					}
+					continue;
 				}
-				continue;
-			}
-			// x64: an 8-byte Buffer, then atom | rt << 16; the self pointer 0x10 before Buffer
-			if (n1 === 0 && n2 >>> 16 === RT_CURSOR && (n2 & 0xffff) >= 0xc000) {
-				const lo = u32[i - 4];
-				const hi = u32[i - 3];
-				if (hi >= 0xffff8000 && (lo & 0xfff) === ((pa - 0x40) & 0xfff)) {
-					this.ptr = 8;
-					this.vaHigh = hi;
-					const acon = (u32[i + 4] & CURSORF_ACON) !== 0;
-					this.addObject(lo, v, acon);
-					this.cursorRecords.push({
-						pa: pa - 0x40,
-						vaLo: lo,
-						vaHi: hi,
-						id: v,
-						win7: false,
-						acon,
-						hbmMask: acon ? 0 : u32[i + 6],
-						hbmColor: acon ? 0 : u32[i + 8],
-						hbmAlpha: acon ? 0 : u32[i + 10],
-						hbmUserAlpha: acon ? 0 : u32[i + 16],
-						cpcur: acon ? u32[i + 6] : 0,
-						aspcurLo: acon ? u32[i + 8] : 0,
-						aspcurHi: acon ? u32[i + 9] : 0,
-					});
+				// x64: an 8-byte Buffer, then atom | rt << 16; the self pointer 0x10 before Buffer
+				if (n1 === 0 && n2 >>> 16 === RT_CURSOR && (n2 & 0xffff) >= 0xc000) {
+					const lo = u32[i - 4];
+					const hi = u32[i - 3];
+					if (hi >= 0xffff8000 && (lo & 0xfff) === ((pa - 0x40) & 0xfff)) {
+						this.ptr = 8;
+						this.vaHigh = hi;
+						const acon = (u32[i + 4] & CURSORF_ACON) !== 0;
+						this.addObject(lo, v, acon);
+						this.cursorRecords.push({
+							pa: pa - 0x40,
+							vaLo: lo,
+							vaHi: hi,
+							id: v,
+							win7: false,
+							acon,
+							hbmMask: acon ? 0 : u32[i + 6],
+							hbmColor: acon ? 0 : u32[i + 8],
+							hbmAlpha: acon ? 0 : u32[i + 10],
+							hbmUserAlpha: acon ? 0 : u32[i + 16],
+							cpcur: acon ? u32[i + 6] : 0,
+							aspcurLo: acon ? u32[i + 8] : 0,
+							aspcurHi: acon ? u32[i + 9] : 0,
+						});
+					}
 				}
 			}
-		}
-		// 7 x86: gasyscur, { DWORD id (low word), PCURSOR } per system cursor, ids from 32512 up
-		for (let i = Math.max(from, 0); i < to; i++) {
-			if ((u32[i] & 0xffff) !== OCR_FIRST || u32[i + 1] < 0x80000000 || (u32[i + 2] & 0xffff) !== OCR_FIRST + 1) continue;
-			for (let k = i; k < i + 64 && k + 1 < u32.length; k += 2) {
-				const id = u32[k] & 0xffff;
-				if (id < OCR_FIRST || id > OCR_LAST || u32[k + 1] < 0x80000000) break;
-				if (!this.byVa.has(u32[k + 1])) this.byVa.set(u32[k + 1], { id, acon: id === 32514 || id === 32650 });
+			// 7 x86: gasyscur, { DWORD id (low word), PCURSOR } per system cursor, ids from 32512 up
+			const gasEnd = Math.min(pageEnd, u32.length - 3);
+			for (let i = start; i < gasEnd; i++) {
+				if ((u32[i] & 0xffff) !== OCR_FIRST || u32[i + 1] < 0x80000000 || (u32[i + 2] & 0xffff) !== OCR_FIRST + 1) continue;
+				for (let k = i; k < i + 64 && k + 1 < u32.length; k += 2) {
+					const id = u32[k] & 0xffff;
+					if (id < OCR_FIRST || id > OCR_LAST || u32[k + 1] < 0x80000000) break;
+					if (!this.byVa.has(u32[k + 1])) this.byVa.set(u32[k + 1], { id, acon: id === 32514 || id === 32650 });
+				}
 			}
 		}
 	}
@@ -452,10 +470,18 @@ export class ModernGuestCursorState {
 
 	private scanPairs(u32: Uint32Array, from: number, to: number): void {
 		const step = this.ptr >> 2;
-		for (let i = from - (from % step); i < to && this.candidates.length < MAX_CANDIDATES; i += step) {
-			if (!this.isPairAt(u32, i)) continue;
-			if (i >= 4 && [1, 2, 3, 4].some((k) => u32[i - k] === POOL_TAG_GHAB)) continue;
-			this.candidates.push(i * 4);
+		const pageFrom = Math.max(0, from & ~(PAGE_WORDS - 1));
+		for (let pageStart = pageFrom; pageStart < to && this.candidates.length < MAX_CANDIDATES; pageStart += PAGE_WORDS) {
+			const pageEnd = Math.min(pageStart + PAGE_WORDS, to);
+			if (isZeroPageU32(u32, pageStart, pageEnd)) continue;
+			let start = Math.max(pageStart, from);
+			const rem = start % step;
+			if (rem !== 0) start += step - rem;
+			for (let i = start; i < pageEnd && this.candidates.length < MAX_CANDIDATES; i += step) {
+				if (!this.isPairAt(u32, i)) continue;
+				if (i >= 4 && [1, 2, 3, 4].some((k) => u32[i - k] === POOL_TAG_GHAB)) continue;
+				this.candidates.push(i * 4);
+			}
 		}
 	}
 
@@ -821,8 +847,14 @@ export class ModernGuestCursorState {
 		const words = u32.length - 32;
 		const to = Math.min(words, this.surfScanAt + (SLICE_BYTES >> 2));
 		let wroteInSlice = false;
-		for (let i = this.surfScanAt; i < to; i++) {
-			if (this.tryBlankSurfaceAt(ram, u32, root, i)) wroteInSlice = true;
+		const pageFrom = Math.max(0, this.surfScanAt & ~(PAGE_WORDS - 1));
+		for (let pageStart = pageFrom; pageStart < to; pageStart += PAGE_WORDS) {
+			const pageEnd = Math.min(pageStart + PAGE_WORDS, to);
+			if (isZeroPageU32(u32, pageStart, pageEnd)) continue;
+			const start = Math.max(pageStart, this.surfScanAt);
+			for (let i = start; i < pageEnd; i++) {
+				if (this.tryBlankSurfaceAt(ram, u32, root, i)) wroteInSlice = true;
+			}
 		}
 		if (wroteInSlice) this.clearPhysCurrent(u32);
 		this.surfScanAt = to;
@@ -860,18 +892,14 @@ export class ModernGuestCursorState {
 				}
 				const needRescan = activeUnblanked.some((h) => !this.blankedHandles.has(h) && !this.surfacePas.has(h));
 				if (needRescan) {
-					// Immediately scan until every newly active unblanked cursor handle (e.g.
-					// demand-paged IDC_IBEAM or custom app cursor) is blanked in RAM, so the
-					// guest never paints an overlapping cursor into the framebuffer.
+					// Bound rescan work per read() call so large guests never stall the worker with
+					// a synchronous full-RAM sweep; remaining slices continue on subsequent ticks.
 					this.surfScanAt = 0;
 					this.suppressPhase = 'scan';
-					while (this.suppressPhase === 'scan') {
-						this.scanSurfacesSlice(ram, u32);
-						if (activeUnblanked.every((h) => this.blankedHandles.has(h))) {
-							this.clearPhysCurrent(u32);
-							this.suppressPhase = 'blanked';
-							break;
-						}
+					this.scanSurfacesSlice(ram, u32);
+					if (activeUnblanked.every((h) => this.blankedHandles.has(h))) {
+						this.clearPhysCurrent(u32);
+						this.suppressPhase = 'blanked';
 					}
 				}
 			}

@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use vibe_cpu::system::Access;
-use vibe_cpu::{Bus, Cpu, Mode, CS, SS};
+use vibe_cpu::{Bus, Cpu, Mode, CS, DS, ES, SS};
 
 use crate::guest_windows::{translate, Paging};
 use crate::machine::Hw;
@@ -285,8 +285,11 @@ impl LiveRustReplacer {
 			if patch.armed {
 				continue;
 			}
-			let idx = pa as usize;
-			if idx + 3 > hw.ram.len() {
+			let Some(idx) = usize::try_from(pa).ok() else {
+				self.patches.remove(&pa);
+				continue;
+			};
+			if idx.checked_add(3).is_none_or(|end| end > hw.ram.len()) {
 				self.patches.remove(&pa);
 				continue;
 			}
@@ -339,13 +342,33 @@ impl LiveRustReplacer {
 			if self.patches.contains_key(&cand.phys_addr) {
 				continue;
 			}
-			let idx = cand.phys_addr as usize;
-			if idx + 3 > hw.ram.len() {
+			// Reject traps that cross a 4 KiB page boundary or span non-contiguous physical pages.
+			if (cand.va_hint & 0xFFF) > 0xFFD || (cand.phys_addr & 0xFFF) > 0xFFD {
 				continue;
 			}
+			let Some(idx) = usize::try_from(cand.phys_addr).ok() else {
+				continue;
+			};
+			let Some(end) = idx.checked_add(3) else {
+				continue;
+			};
+			if end > hw.ram.len() {
+				continue;
+			}
+			if let Some(p) = paging {
+				let ok_contig = (1..3u32).all(|off| {
+					cand.va_hint
+						.checked_add(off)
+						.and_then(|va| translate(&hw.ram, p, va))
+						.is_some_and(|pa_i| pa_i == idx + off as usize)
+				});
+				if !ok_contig {
+					continue;
+				}
+			}
 			let orig = [hw.ram[idx], hw.ram[idx + 1], hw.ram[idx + 2]];
-			// Never patch zeroed memory or an existing FE 38 callback trap.
-			if orig == [0, 0, 0] || (orig[0] == 0xFE && orig[1] == 0x38) {
+			// Never patch zeroed memory, int3 padding, or an existing FE 38 callback trap.
+			if orig == [0, 0, 0] || orig == [0xCC, 0xCC, 0xCC] || (orig[0] == 0xFE && orig[1] == 0x38) {
 				continue;
 			}
 			hw.write(cand.phys_addr, &TRAP_BYTES);
@@ -390,6 +413,34 @@ impl LiveRustReplacer {
 			_ => return false,
 		};
 
+		// Verify the physical bytes still match our trap sequence before running or restoring.
+		let Some(idx) = usize::try_from(pa).ok() else {
+			if let Some(p) = self.patches.get_mut(&pa) {
+				p.armed = false;
+			}
+			return false;
+		};
+		if idx.checked_add(3).is_none_or(|end| end > hw.ram.len()) || hw.ram[idx..idx + 3] != TRAP_BYTES {
+			if let Some(p) = self.patches.get_mut(&pa) {
+				p.armed = false;
+			}
+			return false;
+		}
+
+		// Decline cleanly if CS/SS are 16-bit or DS/ES are non-flat so SP/segment bases are never corrupted.
+		if !cpu.seg[CS].big || !cpu.seg[SS].big || cpu.seg[DS].base != 0 || cpu.seg[ES].base != 0 {
+			if let Some(p) = self.patches.get_mut(&pa) {
+				p.declines += 1;
+				p.armed = false;
+			}
+			hw.write(pa, &orig_bytes);
+			cpu.rip = entry as u64;
+			if !self.pending_rearm.contains(&pa) {
+				self.pending_rearm.push(pa);
+			}
+			return true;
+		}
+
 		let mut ctx = CallCtx { cpu, hw };
 		match exec_kind(kind, &mut ctx) {
 			Some(est_saved) => {
@@ -409,7 +460,9 @@ impl LiveRustReplacer {
 				}
 				ctx.hw.write(pa, &orig_bytes);
 				ctx.cpu.rip = entry as u64;
-				self.pending_rearm.push(pa);
+				if !self.pending_rearm.contains(&pa) {
+					self.pending_rearm.push(pa);
+				}
 				true
 			}
 		}
@@ -427,8 +480,10 @@ impl LiveRustReplacer {
 			if !p.armed {
 				continue;
 			}
-			let idx = p.phys_addr as usize;
-			if idx + 3 <= ram.len() && ram[idx..idx + 3] == TRAP_BYTES {
+			let Some(idx) = usize::try_from(p.phys_addr).ok() else {
+				continue;
+			};
+			if idx.checked_add(3).is_some_and(|end| end <= ram.len()) && ram[idx..idx + 3] == TRAP_BYTES {
 				ram[idx..idx + 3].copy_from_slice(&p.orig_bytes);
 			}
 		}
@@ -458,7 +513,9 @@ impl LiveRustReplacer {
 			if !p.armed {
 				continue;
 			}
-			let page_idx = (p.phys_addr >> 12) as u32;
+			let Ok(page_idx) = u32::try_from(p.phys_addr >> 12) else {
+				continue;
+			};
 			let page_off = (p.phys_addr & 0xFFF) as usize;
 			if page_off <= 0xFFD {
 				by_page.entry(page_idx).or_default().push((page_off, p.orig_bytes));
@@ -941,9 +998,12 @@ impl CallCtx<'_> {
 	}
 
 	fn read_stack_u32(&mut self, offset: u32) -> Option<u32> {
+		if !self.cpu.seg[SS].big {
+			return None;
+		}
 		let ss_base = self.cpu.seg[SS].base as u32;
-		let esp = self.cpu.gpr[4] as u32;
-		self.read_u32(ss_base.wrapping_add(esp.wrapping_add(offset)))
+		let esp = (self.cpu.gpr[4] as u32).checked_add(offset)?;
+		self.read_u32(ss_base.checked_add(esp)?)
 	}
 
 	/// Completes a 32-bit return: pops return address + `pop_bytes` (0 for cdecl,
@@ -2166,5 +2226,26 @@ mod tests {
 		let mut copied_w4 = [0u8; 8];
 		m.board.hw.read(out_va as u64, &mut copied_w4);
 		assert_eq!(&copied_w4, &[b'S', 0, b'h', 0, b'e', 0, 0, 0]);
+	}
+
+	#[test]
+	fn declines_safely_on_non_32bit_stack_and_skips_int3_padding() {
+		let mut m = new_test_machine();
+		let dll_base = 0x0020_0000usize;
+		let map = build_synthetic_pe32(&mut m.board.hw.ram, dll_base, dll_base as u32, "ntdll.dll", &["strlen", "memset"]);
+		// Mark memset as int3 padding; scanner must skip it.
+		let memset_pa = map["memset"].1;
+		m.board.hw.ram[memset_pa..memset_pa + 3].copy_from_slice(&[0xCC, 0xCC, 0xCC]);
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), 1);
+		assert_eq!(&m.board.hw.ram[memset_pa..memset_pa + 3], &[0xCC, 0xCC, 0xCC]);
+
+		// Force 16-bit SS on strlen trap: must decline, restore original bytes, rewind EIP, and queue one rearm.
+		let strlen_pa = map["strlen"].1;
+		m.cpu.seg[SS].big = false;
+		m.cpu.rip = (strlen_pa + 3) as u64;
+		assert!(m.board.rust_replace.callback(&mut m.cpu, &mut m.board.hw));
+		assert_eq!(m.cpu.rip as u32, strlen_pa as u32);
+		assert_eq!(&m.board.hw.ram[strlen_pa..strlen_pa + 3], &[0x55, 0x8B, 0xEC]);
+		assert_eq!(m.board.rust_replace.pending_rearm.len(), 1);
 	}
 }

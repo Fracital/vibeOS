@@ -37,6 +37,8 @@ fn save(cpu: &Cpu) -> Saved {
 
 fn restore(cpu: &mut Cpu, s: Saved) {
 	(cpu.gpr, cpu.rip, cpu.rflags, cpu.seg, cpu.sys.seg_attr, cpu.mode, cpu.sys.cpl) = s;
+	// Keep cached flat-segment mask coherent after rolling back segment state.
+	cpu.refresh_flat_segs();
 }
 
 fn bare<'a, B: Bus>(cpu: &'a mut Cpu, bus: &'a mut B) -> Ctx<'a, B> {

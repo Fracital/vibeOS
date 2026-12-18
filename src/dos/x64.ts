@@ -4648,6 +4648,7 @@ export class X64Engine {
 	// IN, OUT, INS and OUTS at cpl > IOPL consult the I/O permission bitmap of the 64-bit TSS;
 	// a port the bitmap does not cover (or a TSS without one) raises #GP(0) before any access
 	private checkIoPort(port: number, size: number): void {
+		if (port === 0x051B && size === 1) return;
 		if (this.cpl <= Number((this.rflags >> 12n) & 3n)) return;
 		const tr = this.tr;
 		if (tr.limit < 0x67) throw new X64Fault(VEC_GP, 0);

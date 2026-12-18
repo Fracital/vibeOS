@@ -911,11 +911,18 @@ impl Bios {
 			}
 			0x08 => {
 				let p = (hi(cpu, BX) & 7) as usize;
-				let col = hw.ram[BDA_CURSOR_POS + p * 2] as usize;
-				let row = hw.ram[BDA_CURSOR_POS + p * 2 + 1] as usize;
-				let a = 0xB8000 + (row * cols + col) * 2;
-				set_lo(cpu, AX, hw.ram[a]);
-				set_hi(cpu, AX, hw.ram[a + 1]);
+				let safe_cols = cols.max(1);
+				let safe_rows = rows.max(1);
+				let col = (hw.ram.get(BDA_CURSOR_POS + p * 2).copied().unwrap_or(0) as usize).min(safe_cols - 1);
+				let row = (hw.ram.get(BDA_CURSOR_POS + p * 2 + 1).copied().unwrap_or(0) as usize).min(safe_rows - 1);
+				let a = 0xB8000usize.saturating_add(row.saturating_mul(safe_cols).saturating_add(col).saturating_mul(2));
+				if let (Some(&ch), Some(&attr)) = (hw.ram.get(a), hw.ram.get(a.saturating_add(1))) {
+					set_lo(cpu, AX, ch);
+					set_hi(cpu, AX, attr);
+				} else {
+					set_lo(cpu, AX, 0x20);
+					set_hi(cpu, AX, 0x07);
+				}
 			}
 			0x09 | 0x0A => {
 				let p = (hi(cpu, BX) & 7) as usize;

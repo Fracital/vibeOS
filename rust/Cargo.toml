@@ -16,6 +16,12 @@ publish = false
 lto = "thin"
 codegen-units = 16
 
+[profile.wasm-release]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
 [profile.fast-release]
 inherits = "release"
 lto = false

@@ -42,7 +42,8 @@ import {
 } from './winSnapshotResume';
 
 type EngineWorkerRequest =
-	| RustWorkerRequest
+	| Exclude<RustWorkerRequest, { type: 'ack' }>
+	| { type: 'ack'; rects?: ArrayBuffer; pixels?: ArrayBuffer }
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
@@ -53,6 +54,7 @@ type EngineFrameEvent = Extract<RustWorkerEvent, { type: 'frame' }> & { isGraphi
 type EngineWorkerEvent =
 	| Exclude<RustWorkerEvent, { type: 'frame' }>
 	| EngineFrameEvent
+	| { type: 'screenSize'; width: number; height: number; isGraphical: boolean }
 	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason };
 
 export const VIBE_CORE_WASM_URL = '/vibedos-wasm/vibe-core.wasm';
@@ -305,13 +307,13 @@ export function prewarmRustWasm(): Promise<WebAssembly.Module | null> {
 	return loadModule(VIBE_CORE_WASM_URL).catch(() => null);
 }
 
-// Pool Workers for tile conversion and background host work: use all available host threads
-// minus one for the main UI thread (no artificial 8-thread cap).
+// Pool Workers for tile conversion and background host work: cap at 4 so startup does not
+// stall spawning 15-31 workers on high-core machines.
 function poolThreads(): number {
 	const forced = Number((globalThis as { __vibeRustPoolThreads?: number }).__vibeRustPoolThreads);
 	if (forced >= 1) return Math.floor(forced);
 	const cores = navigator.hardwareConcurrency || 4;
-	return Math.max(1, cores - 1);
+	return Math.min(4, Math.max(1, cores - 1));
 }
 
 // US layout: each printable character as the DOM key code that types it and whether Shift is held
@@ -492,6 +494,7 @@ export class VibeRustSession implements VmSession {
 	private generation = 0;
 	private running = false;
 	private paused = false;
+	private stateOpInFlight: 'save' | 'restore' | null = null;
 	private focused = true;
 	private destroyed = false;
 	private keyboardEnabled = true;
@@ -737,6 +740,27 @@ export class VibeRustSession implements VmSession {
 			case 'frame':
 				this.paint(ev);
 				break;
+			case 'screenSize': {
+				const sizeChanged =
+					!this.sized ||
+					ev.width !== this.width ||
+					ev.height !== this.height ||
+					ev.isGraphical !== this.isGraphical ||
+					(this.canvas && (this.canvas.width !== ev.width || this.canvas.height !== ev.height));
+				if (sizeChanged && ev.width > 0 && ev.height > 0) {
+					this.sized = true;
+					this.width = ev.width;
+					this.height = ev.height;
+					this.isGraphical = ev.isGraphical;
+					if (this.canvas && (this.canvas.width !== ev.width || this.canvas.height !== ev.height)) {
+						this.canvas.width = ev.width;
+						this.canvas.height = ev.height;
+					}
+					this.placeOverlay();
+					this.callbacks.onScreenSize?.(ev.width, ev.height, this.isGraphical);
+				}
+				break;
+			}
 			case 'splashRelease':
 				this.splashHoldKind = null;
 				this.splashReleaseListener?.(ev.reason);
@@ -989,11 +1013,22 @@ export class VibeRustSession implements VmSession {
 		this.paintedFrames++;
 		this.paintWindow.tiles += f.count;
 		this.paintWindow.ms += performance.now() - t0;
-		// one frame per display refresh: the worker holds changes until this ack
+		// Ack immediately after painting and transfer the buffers back for reuse so the worker
+		// is never stalled behind a rAF tick or reallocating megabytes per frame.
 		const worker = this.worker;
-		requestAnimationFrame(() => {
-			if (worker === this.worker) this.send({ type: 'ack' });
-		});
+		if (worker === this.worker) {
+			const transfer: Transferable[] = [];
+			if (f.rects.byteLength > 0) transfer.push(f.rects);
+			if (f.pixels.byteLength > 0) transfer.push(f.pixels);
+			this.send(
+				{
+					type: 'ack',
+					rects: f.rects.byteLength > 0 ? f.rects : undefined,
+					pixels: f.pixels.byteLength > 0 ? f.pixels : undefined,
+				},
+				transfer
+			);
+		}
 	}
 
 	private attachDisplay(container: HTMLElement): void {
@@ -1011,7 +1046,7 @@ export class VibeRustSession implements VmSession {
 		canvas.dataset.shaderMode = this.shaderMode;
 		canvas.style.imageRendering = this.shaderMode === 'nearest' ? 'pixelated' : 'auto';
 		this.canvas = canvas;
-		this.ctx = canvas.getContext('2d', { alpha: false });
+		this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
 		if (this.ctx) {
 			this.ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
 		}
@@ -1040,6 +1075,11 @@ export class VibeRustSession implements VmSession {
 
 		if (container.tabIndex < 0) container.tabIndex = 0;
 
+		const isInsideInVmOverlay = (target: EventTarget | null): boolean =>
+			target instanceof Element && Boolean(target.closest('.vibebox-invm-overlay'));
+		const hasActiveInVmOverlay = (): boolean =>
+			Boolean(container.querySelector('.vibebox-invm-window[data-active="true"]'));
+
 		const isKeyTargetActive = (ev: KeyboardEvent): boolean => {
 			if (!this.keyboardEnabled || !this.worker || !this.running || this.paused) return false;
 			const activeEl = document.activeElement;
@@ -1050,6 +1090,7 @@ export class VibeRustSession implements VmSession {
 		};
 		const hostKey = this.config.hostKey || 'ControlRight';
 		const keydown = (ev: KeyboardEvent): void => {
+			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement) || hasActiveInVmOverlay()) return;
 			if (!isKeyTargetActive(ev)) return;
 			this.audioPlayer.unlock();
 			const winCodes = winMetaShortcutScancode(ev);
@@ -1096,6 +1137,7 @@ export class VibeRustSession implements VmSession {
 			if (res.codes.length > 0) this.sendBytes(res.codes);
 		};
 		const keyup = (ev: KeyboardEvent): void => {
+			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement) || hasActiveInVmOverlay()) return;
 			const active = isKeyTargetActive(ev);
 			if (
 				active &&
@@ -1118,6 +1160,7 @@ export class VibeRustSession implements VmSession {
 			}
 		};
 		const onPaste = (ev: ClipboardEvent): void => {
+			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement) || hasActiveInVmOverlay()) return;
 			if (!this.keyboardEnabled || !this.worker || !this.running || this.paused) return;
 			const activeEl = document.activeElement;
 			const inVm = this.focused || Boolean(activeEl && container.contains(activeEl));
@@ -1163,7 +1206,7 @@ export class VibeRustSession implements VmSession {
 		let lastMoveSentAt = 0;
 		let pendingMove: { x: number; y: number; buttons: number } | null = null;
 		let moveFlushTimer: number | null = null;
-		const MOVE_COALESCE_MS = 8;
+		const MOVE_COALESCE_MS = 0;
 		const flushPendingMove = (): void => {
 			if (moveFlushTimer !== null) {
 				window.clearTimeout(moveFlushTimer);
@@ -1180,6 +1223,7 @@ export class VibeRustSession implements VmSession {
 			this.send({ type: 'pointer', x: p.x, y: p.y, buttons: p.buttons });
 		};
 		const onMove = (ev: PointerEvent): void => {
+			if (isInsideInVmOverlay(ev.target)) return;
 			this.lastPointerClient = { clientX: ev.clientX, clientY: ev.clientY };
 			if (!live() || !this.canvas) return;
 			// Under Pointer Lock, document mousemove handles relative motion exclusively so we never double-inject.
@@ -1219,6 +1263,12 @@ export class VibeRustSession implements VmSession {
 		};
 		const pointerButtonBit = (button: number): number => (button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : 0);
 		const onButtons = (ev: PointerEvent): void => {
+			if (isInsideInVmOverlay(ev.target)) return;
+			if (ev.type === 'pointerdown') {
+				for (const w of container.querySelectorAll('.vibebox-invm-window[data-active="true"]')) {
+					(w as HTMLElement).dataset.active = 'false';
+				}
+			}
 			if (!live()) return;
 			// PointerEvent.buttons has the PS/2 bit order already: 1 left, 2 right, 4 middle.
 			// Explicitly fold in ev.button on down/up so synthetic/touch/scrollbar clicks never lose button state.
@@ -1278,6 +1328,7 @@ export class VibeRustSession implements VmSession {
 		let wheelRemainder = 0;
 		let lastWheelTime = 0;
 		const onWheel = (ev: WheelEvent): void => {
+			if (isInsideInVmOverlay(ev.target)) return;
 			if (!live() || ev.deltaY === 0) return;
 			ev.preventDefault();
 			// Emit Firefox line-mode notches immediately; in pixel mode ensure >=24px wheel
@@ -1324,15 +1375,15 @@ export class VibeRustSession implements VmSession {
 		canvas.addEventListener('auxclick', onAuxClick);
 		const viewportEl = container.closest<HTMLElement>('.vibebox-viewport');
 		const onViewportMarginMove = (ev: PointerEvent): void => {
-			if (ev.target === canvas) return;
+			if (ev.target === canvas || isInsideInVmOverlay(ev.target)) return;
 			onMove(ev);
 		};
 		const onViewportMarginButtons = (ev: PointerEvent): void => {
-			if (ev.target === canvas) return;
+			if (ev.target === canvas || isInsideInVmOverlay(ev.target)) return;
 			onButtons(ev);
 		};
 		const onViewportMarginWheel = (ev: WheelEvent): void => {
-			if (ev.target === canvas) return;
+			if (ev.target === canvas || isInsideInVmOverlay(ev.target)) return;
 			onWheel(ev);
 		};
 		if (viewportEl) {
@@ -1436,6 +1487,7 @@ export class VibeRustSession implements VmSession {
 		this.audioPlayer.clearQueue();
 		this.bootAbort?.abort();
 		this.bootAbort = null;
+		this.stateOpInFlight = null;
 		this.waiters.splice(0).forEach((w) => w.reject(new Error('vibeDOS RS machine stopped')));
 		this.worker?.terminate();
 		this.worker = null;
@@ -1823,35 +1875,51 @@ export class VibeRustSession implements VmSession {
 
 	async saveState(): Promise<ArrayBuffer> {
 		if (!this.worker) throw new Error('vibeDOS RS is not running');
-		const saved = this.waitFor('saved') as Promise<Extract<RustWorkerEvent, { type: 'saved' }>>;
-		this.send({ type: 'save' });
-		const ev = await saved;
-		return ev.vds;
+		if (this.stateOpInFlight) throw new Error(`vibeDOS RS is busy with ${this.stateOpInFlight}`);
+		this.stateOpInFlight = 'save';
+		try {
+			const saved = this.waitFor('saved') as Promise<Extract<RustWorkerEvent, { type: 'saved' }>>;
+			this.send({ type: 'save' });
+			const ev = await saved;
+			return ev.vds;
+		} finally {
+			if (this.stateOpInFlight === 'save') this.stateOpInFlight = null;
+		}
 	}
 
 	async restoreState(buf: ArrayBuffer): Promise<void> {
 		if (!this.worker) throw new Error('vibeDOS RS is not running');
-		this.guestMicDemanded = false;
-		this.micCapture.stop();
-		this.paintedFrames = 0;
-		this.syncedGuestHwnds.clear();
-		this.paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
-		if (this.splashHoldKind !== null) {
-			this.send({ type: 'splashHold', kind: this.splashHoldKind });
+		if (this.stateOpInFlight) throw new Error(`vibeDOS RS is busy with ${this.stateOpInFlight}`);
+		this.stateOpInFlight = 'restore';
+		this.running = false;
+		this.paused = true;
+		const gen = this.generation;
+		try {
+			this.guestMicDemanded = false;
+			this.micCapture.stop();
+			this.paintedFrames = 0;
+			this.syncedGuestHwnds.clear();
+			this.paintWindow = { frames: 0, ms: 0, tiles: 0, since: performance.now() };
+			if (this.splashHoldKind !== null) {
+				this.send({ type: 'splashHold', kind: this.splashHoldKind });
+			}
+			this.audioPlayer.clearQueue();
+			this.send({ type: 'audioMuted', muted: this.audioMuted });
+			const restored = this.waitFor('restored');
+			this.send({ type: 'restore', vds: buf }, [buf]);
+			await restored;
+			if (this.destroyed || gen !== this.generation || !this.worker) return;
+			this.running = true;
+			this.paused = false;
+			this.syncPointerAfterRestore?.();
+			this.syncMicCaptureState();
+			void this.hydrateHotResumeTable(this.generation);
+			this.publishStats(false);
+			this.send({ type: 'run' });
+			vibeBoxStore.setState(this.vmId, 'running');
+		} finally {
+			if (this.stateOpInFlight === 'restore') this.stateOpInFlight = null;
 		}
-		this.audioPlayer.clearQueue();
-		this.send({ type: 'audioMuted', muted: this.audioMuted });
-		const restored = this.waitFor('restored');
-		this.send({ type: 'restore', vds: buf }, [buf]);
-		await restored;
-		this.running = true;
-		this.paused = false;
-		this.syncPointerAfterRestore?.();
-		this.syncMicCaptureState();
-		void this.hydrateHotResumeTable(this.generation);
-		this.publishStats(false);
-		this.send({ type: 'run' });
-		vibeBoxStore.setState(this.vmId, 'running');
 	}
 
 	async getLiveDiskInfo(): Promise<{ size: number; sectorSize: number; drive: number; readOnly: boolean } | null> {

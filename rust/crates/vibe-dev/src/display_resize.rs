@@ -50,7 +50,7 @@ const GW_HWNDNEXT: u64 = 2;
 const GW_CHILD: u64 = 5;
 
 const SMTO_ABORTIFHUNG: u64 = 0x0002;
-const SMTO_TIMEOUT_MS: u64 = 500;
+const SMTO_TIMEOUT_MS: u64 = 50;
 
 const SWP_NOZORDER: u64 = 0x0004;
 const SWP_NOACTIVATE: u64 = 0x0010;
@@ -61,8 +61,10 @@ const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
 const RDW_INVALIDATE: u64 = 0x0001;
 const RDW_ERASE: u64 = 0x0004;
 const RDW_ALLCHILDREN: u64 = 0x0080;
-const RDW_UPDATENOW: u64 = 0x0100;
 const RDW_FRAME: u64 = 0x0400;
+
+/// Maximum guest RAM size for the physical USER32.dll fallback scan (512 MiB).
+const MAX_PHYS_SCAN_RAM: usize = 512 * 1024 * 1024;
 
 /// Safety timeout for an in-flight ChangeDisplaySettings call so a crashed/exited thread
 /// cannot permanently wedge future resize requests.
@@ -271,6 +273,9 @@ struct SavedCall {
 	call_rsp: u64,
 	ret_va: u64,
 	frame_size: usize,
+	prev_xres: u32,
+	prev_yres: u32,
+	aborted: bool,
 	phase: CallPhase,
 }
 
@@ -303,6 +308,9 @@ struct DynamicModeCache {
 	/// Last `(width, height)` written into `vbemp_nt4_pair`, used to locate `win32k.sys`'s
 	/// cached `"framebuf"` `DEVMODEW` entries created on the first NT 4.0 mode switch.
 	last_nt4_dim: Option<(u32, u32)>,
+	/// Set after the first full RAM scan so guests without dynamic VBE modes do not rescan on
+	/// every subsequent resize request.
+	scanned_once: bool,
 }
 
 impl DynamicModeCache {
@@ -321,6 +329,7 @@ impl DynamicModeCache {
 		self.nt4_slot_parity = 0;
 		self.nt4_dm_slot = [None, None];
 		self.last_nt4_dim = None;
+		self.scanned_once = false;
 	}
 }
 
@@ -350,12 +359,12 @@ struct Win16ResizeBatch {
 	ret_off: u16,
 	ret_phys: [u64; 3],
 	ret_orig: [u8; 3],
-	ret_uses_slack: bool,
 	ret_armed: bool,
 	calls: Vec<Win16CallSpec>,
 	saved: Option<Win16SavedState>,
 	in_flight_instrs: u64,
 	polls: u32,
+	aborted: bool,
 }
 
 #[derive(Default)]
@@ -367,6 +376,7 @@ pub struct DisplayResizer {
 	in_flight_instrs: u64,
 	since_poll: u64,
 	since_wake: u64,
+	phys_scan_attempted: bool,
 	win16_promoted_pitch: bool,
 	win16_batch: Option<Win16ResizeBatch>,
 	win16_pending_resize: Option<(u32, u32)>,
@@ -376,7 +386,9 @@ pub struct DisplayResizer {
 
 impl DisplayResizer {
 	pub fn is_active(&self) -> bool {
-		self.pending.is_some() || self.in_flight.is_some() || self.win16_batch.is_some()
+		self.pending.is_some()
+			|| self.in_flight.as_ref().is_some_and(|s| !s.aborted)
+			|| self.win16_batch.as_ref().is_some_and(|b| !b.aborted)
 	}
 
 	/// Queues a guest display resize to `width` x `height` at `bpp`.
@@ -426,17 +438,64 @@ impl DisplayResizer {
 		self.last_result = None;
 	}
 
-	/// Clears all pending state and restores any patched bytes (called on reset/restore).
-	pub fn reset(&mut self, hw: &mut Hw) {
+	/// Scrubs all armed entry hooks, return traps, and Win16 traps before writing a snapshot.
+	pub fn disarm_all(&mut self, hw: &mut Hw) {
 		self.disarm_all_hooks(hw);
 		self.disarm_ret(hw);
 		self.disarm_win16(hw);
+	}
+
+	/// Returns true when at least one resize entry hook or return trap is armed in guest RAM.
+	pub fn has_active_traps(&self) -> bool {
+		let nt_armed = self.target.as_ref().is_some_and(|t| t.ret_armed || t.hooks.iter().any(|h| h.armed));
+		let w16_armed = self.win16_batch.as_ref().is_some_and(|b| b.ret_armed || b.hooks.iter().any(|h| h.armed));
+		nt_armed || w16_armed
+	}
+
+	/// Restores original bytes for every armed resize hook and return trap inside `mem` without
+	/// mutating live state (used when serializing VDS1 snapshots).
+	pub fn unpatch_all_into(&self, mem: &mut dyn crate::hle64::GuestPhysMem64) {
+		fn restore_if_match(mem: &mut dyn crate::hle64::GuestPhysMem64, phys: &[u64; 3], trap: &[u8; 3], orig: &[u8; 3]) {
+			let mut cur = [0u8; 3];
+			let ok = (0..3).all(|k| mem.read_phys_bytes(phys[k], &mut cur[k..k + 1]));
+			if ok && &cur == trap {
+				for k in 0..3 {
+					let _ = mem.write_phys_bytes(phys[k], &orig[k..k + 1]);
+				}
+			}
+		}
+		if let Some(target) = self.target.as_ref() {
+			for h in &target.hooks {
+				if h.armed {
+					restore_if_match(mem, &h.phys, &TRAP_ENTRY, &h.orig);
+				}
+			}
+			if target.ret_armed {
+				restore_if_match(mem, &target.ret_phys, &TRAP_RET, &target.ret_orig);
+			}
+		}
+		if let Some(batch) = self.win16_batch.as_ref() {
+			for h in &batch.hooks {
+				if h.armed {
+					restore_if_match(mem, &h.phys, &TRAP_ENTRY, &h.orig);
+				}
+			}
+			if batch.ret_armed {
+				restore_if_match(mem, &batch.ret_phys, &TRAP_RET, &batch.ret_orig);
+			}
+		}
+	}
+
+	/// Clears all pending state and restores any patched bytes (called on reset/restore).
+	pub fn reset(&mut self, hw: &mut Hw) {
+		self.disarm_all(hw);
 		self.pending = None;
 		self.target = None;
 		self.mode_cache.clear();
 		self.in_flight = None;
 		self.in_flight_instrs = 0;
 		self.since_poll = 0;
+		self.phys_scan_attempted = false;
 		self.win16_promoted_pitch = false;
 		self.win16_batch = None;
 		self.win16_pending_resize = None;
@@ -470,7 +529,7 @@ impl DisplayResizer {
 			}
 		}
 
-		if self.mode_cache.is_empty() {
+		if self.mode_cache.is_empty() && !self.mode_cache.scanned_once {
 			self.mode_cache = scan_guest_dynamic_modes(&hw.ram, lfb_base);
 		}
 		// On NT 4.0, alternate between slot 9 and slot 10 on consecutive resizes so vbemp.sys
@@ -501,23 +560,27 @@ impl DisplayResizer {
 			self.poll_win16(cpu, hw, executed);
 			return;
 		}
-		if let Some(saved) = self.in_flight.as_ref() {
+		if let Some(saved) = self.in_flight.as_mut() {
+			if saved.aborted {
+				// Keep TRAP_RET armed and SavedCall intact so the guest can still restore cleanly
+				// if it eventually returns from the timed-out call.
+				return;
+			}
 			self.in_flight_instrs = self.in_flight_instrs.saturating_add(executed);
 			let timeout = match saved.phase {
 				CallPhase::ChangeDisplay => IN_FLIGHT_TIMEOUT_INSTRS,
 				CallPhase::ShellRealign(_) => SHELL_STEP_TIMEOUT_INSTRS,
 			};
 			if self.in_flight_instrs >= timeout {
+				saved.aborted = true;
+				let phase_dbg = format!("{:?}", saved.phase);
+				let instrs = self.in_flight_instrs;
+				self.pending = None;
 				self.note(format!(
-					"in-flight {:?} timed out after {} instructions; clearing",
-					saved.phase, self.in_flight_instrs
+					"in-flight {phase_dbg} timed out after {instrs} instructions; marking aborted (keeping TRAP_RET armed)"
 				));
-				self.disarm_ret(hw);
-				self.in_flight = None;
-				self.in_flight_instrs = 0;
-			} else {
-				return;
 			}
+			return;
 		}
 		if self.pending.is_none() {
 			return;
@@ -563,13 +626,21 @@ impl DisplayResizer {
 				None
 			}
 			.or_else(|| {
-				// Scan physical RAM for a non-relocated USER32.dll PE header (using either current
-				// CR3 or the desktop's page tables from guest_windows::find_root, which works even
-				// while the CPU is halted at CPL 0 in the System idle process).
-				// Skip multi-gigabyte physical scans on 64-bit ASLR guests where TEB->PEB->Ldr at
-				// CPL 3 is O(1) and handles relocated USER32.dll without stalling execution.
-				let allow_phys = !(is_64 && hw.ram.len() > 512 * 1024 * 1024);
-				if allow_phys && (polls == 1 || polls % 40 == 0) {
+				// O(1) probe of known fixed 32-bit USER32.dll bases under current CR3 and stock
+				// desktop paging candidates before falling back to any physical RAM scan.
+				if !is_64 && cpu.sys.paging() && (polls == 1 || polls == 15 || polls % 40 == 0) {
+					probe_known_user32(cpu, &hw.ram)
+				} else {
+					None
+				}
+			})
+			.or_else(|| {
+				// Cap physical RAM fallback scan to at most 1 attempt per session and guests
+				// <= 512 MiB (prevents 2 GiB scans on win2k-smp/tiny7 and repeated 128 MiB scans
+				// on 8bpp win95).
+				let allow_phys = !self.phys_scan_attempted && hw.ram.len() <= MAX_PHYS_SCAN_RAM;
+				if allow_phys && polls >= 15 {
+					self.phys_scan_attempted = true;
 					let (sw, sh) = if hw.svga.is_enabled() {
 						(hw.svga.xres as i32, hw.svga.yres as i32)
 					} else {
@@ -610,7 +681,7 @@ impl DisplayResizer {
 
 		// Gently wake a genuinely halted desktop with a harmless Left Shift tap+release.
 		// Never inject input into an actively running guest (some guests BSOD on stray i8042 IRQs).
-		if cpu.sys.halted && polls % 15 == 1 && hw.chip.kbd_queue_len().0 == 0 {
+		if cpu.sys.halted && polls % 3 == 1 && hw.chip.kbd_queue_len().0 == 0 {
 			self.since_wake = 0;
 			hw.chip.push_scancode(0x2A);
 			hw.chip.push_scancode(0xAA);
@@ -810,6 +881,9 @@ impl DisplayResizer {
 			call_rsp,
 			ret_va: effective_ret_va,
 			frame_size,
+			prev_xres: hw.svga.xres,
+			prev_yres: hw.svga.yres,
+			aborted: false,
 			phase: CallPhase::ChangeDisplay,
 		});
 		self.in_flight_instrs = 0;
@@ -845,6 +919,11 @@ impl DisplayResizer {
 			return false;
 		};
 		self.in_flight_instrs = 0;
+		if saved.aborted {
+			self.note("timed-out call hit TRAP_RET; restoring registers and disarming".to_string());
+			self.finish_in_flight(cpu, hw, &saved);
+			return true;
+		}
 
 		let ret_val = if saved.is_64bit { cpu.gpr[RAX] } else { cpu.gpr[RAX] & 0xFFFF_FFFF };
 		let ret_bool = (ret_val & 0xFFFF_FFFF) != 0;
@@ -864,6 +943,22 @@ impl DisplayResizer {
 						self.pending = None;
 					} else if self.pending.is_some() {
 						self.since_poll = POLL_INTERVAL_ARMED;
+					}
+
+					// NT 3.51 ChangeDisplaySettingsW can return 0 (DISP_CHANGE_SUCCESSFUL) as a
+					// no-op without changing the SVGA mode. Bail cleanly instead of running shell
+					// realignment or treating the unchanged mode as a stuck failure.
+					let noop_unchanged = hw.svga.is_enabled()
+						&& (hw.svga.xres != saved.width || hw.svga.yres != saved.height)
+						&& hw.svga.xres == saved.prev_xres
+						&& hw.svga.yres == saved.prev_yres;
+					if noop_unchanged {
+						self.note(format!(
+							"ChangeDisplaySettings({}x{}) returned 0 as a no-op (svga stayed {}x{}); bailing cleanly",
+							saved.width, saved.height, hw.svga.xres, hw.svga.yres
+						));
+						self.finish_in_flight(cpu, hw, &saved);
+						return true;
 					}
 
 					// Chain instant post-resize shell/taskbar/desktop/foreground realignment & redraw
@@ -1115,7 +1210,7 @@ impl DisplayResizer {
 						state.step = ShellStep::RedrawAllDesktop;
 					}
 					ShellStep::RedrawAllDesktop => {
-						state.step = ShellStep::PaintProgman;
+						state.step = ShellStep::Done;
 					}
 					ShellStep::PaintProgman => {
 						state.step = ShellStep::PaintDefView;
@@ -1410,11 +1505,7 @@ fn dispatch_shell_step(
 			| SWP_FRAMECHANGED
 			| SWP_SHOWWINDOW
 			| if is_shell { 0 } else { SWP_ASYNCWINDOWPOS };
-		let rdw_shell = if is_shell || is_win9x {
-			RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN
-		} else {
-			RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN
-		};
+		let rdw_shell = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
 
 		match st.step {
 			ShellStep::ResolveSetWindowPos => {
@@ -1935,12 +2026,21 @@ fn is_vmi_entry(ram: &Ram, pa: u64, expected_len: u32, expected_bpp: Option<u32>
 	}
 }
 
+/// Returns true if every byte in `page` is zero, scanning in 8-byte chunks.
+#[inline]
+fn is_zero_page(page: &[u8]) -> bool {
+	let mut chunks = page.chunks_exact(8);
+	chunks.all(|c| u64::from_ne_bytes(c.try_into().unwrap()) == 0)
+		&& chunks.remainder().iter().all(|&b| b == 0)
+}
+
 /// Scans physical RAM once for kernel-cached dynamic VBE mode entries (`vgapnp.sys` `VIDEOMODE`,
 /// `win32k.sys` `"framebuf"` `DEVMODEW`, and `vbemp.sys` `VIDEO_MODE_INFORMATION`).
 fn scan_guest_dynamic_modes(ram: &Ram, lfb_base: u32) -> DynamicModeCache {
 	let mut cache = DynamicModeCache::default();
 	let scan_end = ram.len().min(DYNAMIC_MODE_SCAN_CAP);
 	if scan_end <= 0x10_0000 + 4 {
+		cache.scanned_once = true;
 		return cache;
 	}
 
@@ -1948,65 +2048,80 @@ fn scan_guest_dynamic_modes(ram: &Ram, lfb_base: u32) -> DynamicModeCache {
 	let sig_32 = ((VBE_LFB_DYNAMIC_32BPP as u32) << 16) | 0x4F02;
 	const FRAMEBUF_PREFIX: u32 = 0x0072_0066; // "fr" in UTF-16LE
 
-	let mut pa = 0x10_0000usize;
-	while pa + 4 <= scan_end {
-		let word = u32::from_le_bytes([ram[pa], ram[pa + 1], ram[pa + 2], ram[pa + 3]]);
-		if word == sig_16 || word == sig_32 {
-			let mode = (word >> 16) as u16;
-			if let Some(base) = pa.checked_sub(0x24) {
-				let base_pa = base as u64;
-				if is_vgapnp_dynamic_entry(ram, base_pa, mode, lfb_base)
-					&& !cache.vgapnp_modes.contains(&(base_pa, mode))
-				{
-					cache.vgapnp_modes.push((base_pa, mode));
-				}
-			}
-		} else if word == FRAMEBUF_PREFIX {
-			let base_pa = pa as u64;
-			// Anchor on the last fixed VBE mode (0x0152: 2560x1440x32); the dynamic 16bpp and
-			// 32bpp entries (0x0160 / 0x0161) immediately follow at +0xDC and +2*0xDC.
-			if is_framebuf_devmode(ram, base_pa, Some(32))
-				&& read_phys_u32(ram, base_pa + 172) == Some(2560)
-				&& read_phys_u32(ram, base_pa + 176) == Some(1440)
-			{
-				for step in 1..=2u64 {
-					let cand = base_pa + step * DEVMODEW_SIZE;
-					if is_framebuf_devmode(ram, cand, None) {
-						if let Some(bpp) = read_phys_u32(ram, cand + 168) {
-							if !cache.win32k_devmodes.contains(&(cand, bpp)) {
-								cache.win32k_devmodes.push((cand, bpp));
+	let raw: &[u8] = &ram[..scan_end];
+	let mut page_start = 0x10_0000usize;
+	while page_start + 4 <= scan_end {
+		let page_end = (page_start + 0x1000).min(scan_end);
+		if !is_zero_page(&raw[page_start..page_end]) {
+			let mut pa = page_start;
+			while pa + 4 <= page_end {
+				let word = u32::from_le_bytes(raw[pa..pa + 4].try_into().unwrap());
+				if word == sig_16 || word == sig_32 {
+					let mode = (word >> 16) as u16;
+					if let Some(base) = pa.checked_sub(0x24) {
+						let base_pa = base as u64;
+						if is_vgapnp_dynamic_entry(ram, base_pa, mode, lfb_base)
+							&& !cache.vgapnp_modes.contains(&(base_pa, mode))
+						{
+							cache.vgapnp_modes.push((base_pa, mode));
+						}
+					}
+				} else if word == FRAMEBUF_PREFIX {
+					let base_pa = pa as u64;
+					// Anchor on the last fixed VBE mode (0x0152: 2560x1440x32); the dynamic 16bpp and
+					// 32bpp entries (0x0160 / 0x0161) immediately follow at +0xDC and +2*0xDC.
+					if is_framebuf_devmode(ram, base_pa, Some(32))
+						&& read_phys_u32(ram, base_pa + 172) == Some(2560)
+						&& read_phys_u32(ram, base_pa + 176) == Some(1440)
+					{
+						for step in 1..=2u64 {
+							let cand = base_pa + step * DEVMODEW_SIZE;
+							if is_framebuf_devmode(ram, cand, None) {
+								if let Some(bpp) = read_phys_u32(ram, cand + 168) {
+									if !cache.win32k_devmodes.contains(&(cand, bpp)) {
+										cache.win32k_devmodes.push((cand, bpp));
+									}
+								}
 							}
 						}
 					}
-				}
-			}
-		} else if word == 0x74 || word == 0x50 {
-			let base_pa = pa as u64;
-			if is_vmi_entry(ram, base_pa, word, None) {
-				let mode_idx = read_phys_u32(ram, base_pa + 0x04).unwrap_or(0);
-				let w = read_phys_u32(ram, base_pa + 0x08).unwrap_or(0);
-				let h = read_phys_u32(ram, base_pa + 0x0C).unwrap_or(0);
-				let bpp = read_phys_u32(ram, base_pa + 0x18).unwrap_or(0);
-				let low_mode = (mode_idx & 0x0FFF) as u16;
-				if low_mode == VBE_DYNAMIC_MODE_16BPP || low_mode == VBE_DYNAMIC_MODE_32BPP {
-					if !cache.vmi_entries.contains(&(base_pa, word, bpp)) {
-						cache.vmi_entries.push((base_pa, word, bpp));
-					}
-				} else if w == 2560 && h == 1440 && bpp == 32 {
-					for step in 1..=2u64 {
-						let cand = base_pa + step * (word as u64);
-						if is_vmi_entry(ram, cand, word, None) {
-							if let Some(cbpp) = read_phys_u32(ram, cand + 0x18) {
-								if !cache.vmi_entries.contains(&(cand, word, cbpp)) {
-									cache.vmi_entries.push((cand, word, cbpp));
+				} else if (word == 0x74 || word == 0x50) && pa + 0x1C <= raw.len() {
+					let w = u32::from_le_bytes(raw[pa + 0x08..pa + 0x0C].try_into().unwrap());
+					let h = u32::from_le_bytes(raw[pa + 0x0C..pa + 0x10].try_into().unwrap());
+					let planes = u32::from_le_bytes(raw[pa + 0x14..pa + 0x18].try_into().unwrap());
+					let bpp = u32::from_le_bytes(raw[pa + 0x18..pa + 0x1C].try_into().unwrap());
+					if planes == 1
+						&& (320..=4096).contains(&w)
+						&& (200..=2160).contains(&h)
+						&& matches!(bpp, 8 | 16 | 24 | 32)
+					{
+						let base_pa = pa as u64;
+						if is_vmi_entry(ram, base_pa, word, None) {
+							let mode_idx = read_phys_u32(ram, base_pa + 0x04).unwrap_or(0);
+							let low_mode = (mode_idx & 0x0FFF) as u16;
+							if low_mode == VBE_DYNAMIC_MODE_16BPP || low_mode == VBE_DYNAMIC_MODE_32BPP {
+								if !cache.vmi_entries.contains(&(base_pa, word, bpp)) {
+									cache.vmi_entries.push((base_pa, word, bpp));
+								}
+							} else if w == 2560 && h == 1440 && bpp == 32 {
+								for step in 1..=2u64 {
+									let cand = base_pa + step * (word as u64);
+									if is_vmi_entry(ram, cand, word, None) {
+										if let Some(cbpp) = read_phys_u32(ram, cand + 0x18) {
+											if !cache.vmi_entries.contains(&(cand, word, cbpp)) {
+												cache.vmi_entries.push((cand, word, cbpp));
+											}
+										}
+									}
 								}
 							}
 						}
 					}
 				}
+				pa += 4;
 			}
 		}
-		pa += 4;
+		page_start = page_end;
 	}
 	// Fallback scan for BearWindows `vbemp.sys` (NT 4.0) packed 255-byte `VBE_MODEINFO` array
 	// when the snapshot's VBE BIOS predates dynamic modes 0x0160/0x0161: locate the 12-entry
@@ -2019,39 +2134,62 @@ fn scan_guest_dynamic_modes(ram: &Ram, lfb_base: u32) -> DynamicModeCache {
 			0x15, 0x41, 0x17, 0x41, 0x18, 0x41, 0x40, 0x41, 0x41, 0x41, 0x42, 0x41,
 		];
 		let mut mode_num_pa: Option<u64> = None;
-		let mut p = 0x10_0000usize;
-		while p + 24 <= scan_end {
-			if ram[p..p + 24] == NT4_MODE_NUMS {
-				mode_num_pa = Some((p + 18) as u64); // slot 9: 0x4140
-				break;
+		let mn_limit = scan_end.saturating_sub(NT4_MODE_NUMS.len() - 1);
+		let mut p_page = 0x10_0000usize;
+		'mn_search: while p_page < mn_limit {
+			let p_end = (p_page + 0x1000).min(scan_end);
+			if !is_zero_page(&raw[p_page..p_end]) {
+				let search_end = p_end.min(mn_limit);
+				let mut p = p_page;
+				while p < search_end {
+					if raw[p..p + 24] == NT4_MODE_NUMS {
+						mode_num_pa = Some((p + 18) as u64); // slot 9: 0x4140
+						break 'mn_search;
+					}
+					p += 2;
+				}
 			}
-			p += 2;
+			p_page = p_end;
 		}
 		if let Some(mn_pa) = mode_num_pa {
 			let lfb_bytes = lfb_base.to_le_bytes();
-			let mut q = 0x10_0000usize;
-			while q + 0x28 + 4 + 0x1FE <= scan_end {
-				if ram[q + 0x28..q + 0x2C] == lfb_bytes {
-					let base0 = q as u64;
-					if is_vbemp_nt4_modeinfo(ram, base0, lfb_base)
-						&& is_vbemp_nt4_modeinfo(ram, base0 + 0xFF, lfb_base)
-						&& is_vbemp_nt4_modeinfo(ram, base0 + 0x1FE, lfb_base)
-						&& read_phys_u16(ram, base0 + 0x12) == Some(640)
-						&& read_phys_u16(ram, base0 + 0x14) == Some(480)
-						&& read_phys_u16(ram, base0 + 0xFF + 0x12) == Some(800)
-						&& read_phys_u16(ram, base0 + 0xFF + 0x14) == Some(600)
-						&& read_phys_u16(ram, base0 + 0x1FE + 0x12) == Some(1024)
-						&& read_phys_u16(ram, base0 + 0x1FE + 0x14) == Some(768)
-					{
-						cache.vbemp_nt4_pair = Some([(base0, mn_pa), (base0 + 0xFF, mn_pa + 2)]);
-						break;
+			let pos_min = 0x10_0000usize + 0x28;
+			let pos_limit = scan_end.saturating_sub(3 + 0x1FE);
+			let mut q_page = 0x10_0000usize;
+			'lfb_search: while q_page < scan_end {
+				let q_end = (q_page + 0x1000).min(scan_end);
+				if !is_zero_page(&raw[q_page..q_end]) {
+					// Step back 3 bytes so a cross-page pattern whose leading bytes are zero
+					// (such as 0xE000_0000 in LE) is still matched when this page holds its tail.
+					let start_pos = q_page.saturating_sub(3).max(pos_min);
+					let end_pos = q_end.min(pos_limit);
+					let mut pos = start_pos;
+					while pos < end_pos {
+						if raw[pos..pos + 4] == lfb_bytes {
+							let base0 = (pos - 0x28) as u64;
+							if is_vbemp_nt4_modeinfo(ram, base0, lfb_base)
+								&& is_vbemp_nt4_modeinfo(ram, base0 + 0xFF, lfb_base)
+								&& is_vbemp_nt4_modeinfo(ram, base0 + 0x1FE, lfb_base)
+								&& read_phys_u16(ram, base0 + 0x12) == Some(640)
+								&& read_phys_u16(ram, base0 + 0x14) == Some(480)
+								&& read_phys_u16(ram, base0 + 0xFF + 0x12) == Some(800)
+								&& read_phys_u16(ram, base0 + 0xFF + 0x14) == Some(600)
+								&& read_phys_u16(ram, base0 + 0x1FE + 0x12) == Some(1024)
+								&& read_phys_u16(ram, base0 + 0x1FE + 0x14) == Some(768)
+							{
+								cache.vbemp_nt4_pair = Some([(base0, mn_pa), (base0 + 0xFF, mn_pa + 2)]);
+								break 'lfb_search;
+							}
+						}
+						pos += 1;
 					}
 				}
-				q += 1;
+				q_page = q_end;
 			}
 		}
 	}
 
+	cache.scanned_once = true;
 	cache
 }
 
@@ -2062,19 +2200,29 @@ fn find_nt4_cached_framebuf_devmode(ram: &Ram, w: u32, h: u32) -> Option<u64> {
 		return None;
 	}
 	const FRAMEBUF_PREFIX: u32 = 0x0072_0066; // "fr" in UTF-16LE
-	let mut pa = 0x10_0000usize;
-	while pa + DEVMODEW_SIZE as usize <= scan_end {
-		let word = u32::from_le_bytes([ram[pa], ram[pa + 1], ram[pa + 2], ram[pa + 3]]);
-		if word == FRAMEBUF_PREFIX {
-			let base_pa = pa as u64;
-			if is_framebuf_devmode(ram, base_pa, Some(32))
-				&& read_phys_u32(ram, base_pa + 172) == Some(w)
-				&& read_phys_u32(ram, base_pa + 176) == Some(h)
-			{
-				return Some(base_pa);
+	let raw: &[u8] = &ram[..scan_end];
+	let limit = scan_end - DEVMODEW_SIZE as usize;
+	let mut page_start = 0x10_0000usize;
+	while page_start <= limit {
+		let page_end = (page_start + 0x1000).min(scan_end);
+		if !is_zero_page(&raw[page_start..page_end]) {
+			let search_end = page_end.min(limit + 1);
+			let mut pa = page_start;
+			while pa < search_end {
+				let word = u32::from_le_bytes(raw[pa..pa + 4].try_into().unwrap());
+				if word == FRAMEBUF_PREFIX {
+					let base_pa = pa as u64;
+					if is_framebuf_devmode(ram, base_pa, Some(32))
+						&& read_phys_u32(ram, base_pa + 172) == Some(w)
+						&& read_phys_u32(ram, base_pa + 176) == Some(h)
+					{
+						return Some(base_pa);
+					}
+				}
+				pa += 4;
 			}
 		}
-		pa += 4;
+		page_start = page_end;
 	}
 	None
 }
@@ -2934,44 +3082,127 @@ fn pe_dll_image_base(page: &[u8], is_64: bool) -> Option<(u64, bool)> {
 	Some((image_base, is_win9x))
 }
 
+const KNOWN_USER32_NT_BASES: &[u64] = &[
+	0x7E41_0000, // XP SP2/SP3
+	0x77D4_0000, // XP SP1/2003
+	0x77E7_0000, // NT 4.0
+	0x77E1_0000, // Win 2000
+	0x77EA_0000, // NT 3.51
+	0x77E6_0000, // NT 3.51 (alt)
+	0x77D1_0000,
+];
+const KNOWN_USER32_9X_BASES: &[u64] = &[0xBFF5_0000, 0xBFF2_0000];
+
+/// Stock snapshot desktop page tables matching `guest_windows::KNOWN`. Probed directly because
+/// `guest_windows::detect` falls through to a full RAM scan when no known desktop entry matches.
+const KNOWN_NT_PAGING: &[Paging] = &[
+	Paging::Pae(0x0368_0040), // XP
+	Paging::Pae(0x02cc_0040), // XP
+	Paging::X86(0x0003_0000), // Win 2000 / NT 4.0
+	Paging::X86(0x136a_2000), // Win 7 x86
+];
+const KNOWN_9X_PAGING: &[Paging] = &[
+	Paging::X86(0x006b_0000),
+	Paging::X86(0x007e_8000),
+	Paging::X86(0x005e_2000),
+];
+
+/// O(1) probe of known fixed 32-bit `USER32.dll` image bases under the current CR3 and stock
+/// desktop page table candidates (never scans physical RAM).
+fn probe_known_user32(cpu: &Cpu, ram: &Ram) -> Option<User32Target> {
+	let log_en = std::env::var_os("VIBEBOX_RESIZE_LOG").is_some();
+	for &base in KNOWN_USER32_NT_BASES {
+		if let Some(t) = inspect_user32_pe(cpu, ram, base, false, false) {
+			if log_en {
+				eprintln!("[display-resize] probe_known_user32: O(1) hit NT base {base:#x} (cur cr3)");
+			}
+			return Some(t);
+		}
+	}
+	for &base in KNOWN_USER32_9X_BASES {
+		if let Some(t) = inspect_user32_pe(cpu, ram, base, false, true) {
+			if log_en {
+				eprintln!("[display-resize] probe_known_user32: O(1) hit Win9x base {base:#x} (cur cr3)");
+			}
+			return Some(t);
+		}
+	}
+	for &pg in KNOWN_NT_PAGING {
+		for &base in KNOWN_USER32_NT_BASES {
+			if guest_windows::translate(ram, pg, base as u32).is_some() {
+				if let Some(t) = inspect_user32_pe_with_paging(ram, pg, base, false) {
+					if log_en {
+						eprintln!("[display-resize] probe_known_user32: O(1) hit NT base {base:#x} ({pg:?})");
+					}
+					return Some(t);
+				}
+			}
+		}
+	}
+	for &pg in KNOWN_9X_PAGING {
+		for &base in KNOWN_USER32_9X_BASES {
+			if guest_windows::translate(ram, pg, base as u32).is_some() {
+				if let Some(t) = inspect_user32_pe_with_paging(ram, pg, base, true) {
+					if log_en {
+						eprintln!("[display-resize] probe_known_user32: O(1) hit Win9x base {base:#x} ({pg:?})");
+					}
+					return Some(t);
+				}
+			}
+		}
+	}
+	None
+}
+
 /// Scans physical RAM (4 KiB aligned) for a loaded `USER32.dll` PE header and resolves it via
 /// its `OptionalHeader.ImageBase` in either the current address space or the desktop's page
 /// tables (`guest_windows::detect`), so it works even while the CPU is halted at CPL 0.
 fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> Option<User32Target> {
 	let is_64 = (cpu.sys.efer & 0x400) != 0;
-	let desktop_paging: Option<Paging> = if !is_64 {
-		guest_windows::detect(ram, screen_w, screen_h, false).map(|r| r.paging)
-	} else {
-		None
-	};
+	let log_en = std::env::var_os("VIBEBOX_RESIZE_LOG").is_some();
+
+	if !is_64 && cpu.sys.paging() {
+		if let Some(t) = probe_known_user32(cpu, ram) {
+			return Some(t);
+		}
+	}
+
+	if ram.len() > MAX_PHYS_SCAN_RAM {
+		if log_en {
+			eprintln!(
+				"[display-resize] discover_user32_phys: skipping fallback scan (ram_mb={} > {})",
+				ram.len() / (1024 * 1024),
+				MAX_PHYS_SCAN_RAM / (1024 * 1024)
+			);
+		}
+		return None;
+	}
+
+	let mut desktop_paging: Option<Option<Paging>> = None;
 	let mut derived_paging: Option<Paging> = None;
 	let mut derive_calls = 0usize;
 
-	let log_en = std::env::var_os("VIBEBOX_RESIZE_LOG").is_some();
 	if log_en {
-		eprintln!("[display-resize] discover_user32_phys: is_64={is_64} desktop_paging={} ram_mb={}", desktop_paging.is_some(), ram.len() / (1024 * 1024));
+		eprintln!("[display-resize] discover_user32_phys: fallback scan is_64={is_64} ram_mb={}", ram.len() / (1024 * 1024));
 	}
+	let raw: &[u8] = ram;
 	let mut pa = 0x10_0000usize;
-	while pa + 0x1000 <= ram.len() {
-		if let Some((image_base, is_win9x)) = pe_dll_image_base(&ram[pa..pa + 0x1000], is_64) {
-			if let Some(t) = inspect_user32_pe(cpu, ram, image_base, is_64, is_win9x) {
-				return Some(t);
-			}
-			// If current CR3 already maps image_base to this exact physical page, we already
-			// inspected this DLL and confirmed it is not USER32.dll.
-			let inspected_in_cur = translate_ro(cpu, ram, image_base) == Some(pa as u64);
-			if !is_64 && !inspected_in_cur {
-				let mut inspected_in_pg = false;
-				if let Some(pg) = desktop_paging {
-					if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
-						return Some(t);
-					}
-					if guest_windows::translate(ram, pg, image_base as u32) == Some(pa) {
-						inspected_in_pg = true;
-					}
+	while pa + 0x1000 <= raw.len() {
+		let page = &raw[pa..pa + 0x1000];
+		if page[0] == b'M' && page[1] == b'Z' {
+			if let Some((image_base, is_win9x)) = pe_dll_image_base(page, is_64) {
+				if let Some(t) = inspect_user32_pe(cpu, ram, image_base, is_64, is_win9x) {
+					return Some(t);
 				}
-				if !inspected_in_pg {
-					if let Some(pg) = derived_paging {
+				// If current CR3 already maps image_base to this exact physical page, we already
+				// inspected this DLL and confirmed it is not USER32.dll.
+				let inspected_in_cur = translate_ro(cpu, ram, image_base) == Some(pa as u64);
+				if !is_64 && !inspected_in_cur {
+					let mut inspected_in_pg = false;
+					let pg_opt = *desktop_paging.get_or_insert_with(|| {
+						guest_windows::detect(ram, screen_w, screen_h, false).map(|r| r.paging)
+					});
+					if let Some(pg) = pg_opt {
 						if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
 							return Some(t);
 						}
@@ -2979,13 +3210,23 @@ fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> O
 							inspected_in_pg = true;
 						}
 					}
-				}
-				if !inspected_in_pg && derive_calls < 64 {
-					derive_calls += 1;
-					if let Some(pg) = guest_windows::derive_paging(ram, image_base as u32, pa) {
-						derived_paging = Some(pg);
-						if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
-							return Some(t);
+					if !inspected_in_pg {
+						if let Some(pg) = derived_paging {
+							if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
+								return Some(t);
+							}
+							if guest_windows::translate(ram, pg, image_base as u32) == Some(pa) {
+								inspected_in_pg = true;
+							}
+						}
+					}
+					if !inspected_in_pg && derive_calls < 64 {
+						derive_calls += 1;
+						if let Some(pg) = guest_windows::derive_paging(ram, image_base as u32, pa) {
+							derived_paging = Some(pg);
+							if let Some(t) = inspect_user32_pe_with_paging(ram, pg, image_base, is_win9x) {
+								return Some(t);
+							}
 						}
 					}
 				}
@@ -3001,9 +3242,11 @@ fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> O
 			if found.is_some() {
 				return;
 			}
-			if let Some((image_base, is_win9x)) = pe_dll_image_base(page, is_64) {
-				if let Some(t) = inspect_user32_pe(cpu, ram, image_base, is_64, is_win9x) {
-					found = Some(t);
+			if page.len() >= 2 && page[0] == b'M' && page[1] == b'Z' {
+				if let Some((image_base, is_win9x)) = pe_dll_image_base(page, is_64) {
+					if let Some(t) = inspect_user32_pe(cpu, ram, image_base, is_64, is_win9x) {
+						found = Some(t);
+					}
 				}
 			}
 		});
@@ -3483,24 +3726,24 @@ fn win16_find_code_slack(
 	sel: u16,
 ) -> Option<(u16, u16, [u64; 3], [u8; 3])> {
 	let d = win16_ldt_desc(ram, ldtr_base, ldtr_limit, sel)?;
-	if !d.is_code || d.limit < 3 {
+	if !d.is_code || d.limit < 8 {
 		return None;
 	}
 	let end = d.limit.min(0xFFFE);
-	let start = end.saturating_sub(64);
-	let mut off = end.saturating_sub(2);
-	while off >= start {
-		let pa0 = d.base + off as u64;
-		let mut b = [0u8; 3];
-		if ram.read_phys(pa0, &mut b) && b.iter().all(|&x| x == 0x00 || x == 0x90 || x == 0xCC) {
-			return Some((sel, off as u16, [pa0, pa0 + 1, pa0 + 2], b));
-		}
-		if off == 0 {
-			break;
-		}
-		off -= 1;
+	let tail_start = end.saturating_sub(7);
+	let mut tail = [0u8; 8];
+	if !ram.read_phys(d.base + tail_start as u64, &mut tail) {
+		return None;
 	}
-	None
+	// Require 8 contiguous 0x00 or 0x90 alignment-padding bytes at the very end of the
+	// code segment so TRAP_RET never lands inside live instruction immediates or INT 3 traps.
+	if !tail.iter().all(|&x| x == 0x00 || x == 0x90) {
+		return None;
+	}
+	let off = end.saturating_sub(2);
+	let pa0 = d.base + off as u64;
+	let orig = [tail[5], tail[6], tail[7]];
+	Some((sel, off as u16, [pa0, pa0 + 1, pa0 + 2], orig))
 }
 
 impl DisplayResizer {
@@ -3894,13 +4137,13 @@ impl DisplayResizer {
 		}
 
 		let mut hooks = Vec::new();
-		let mut ret_target: Option<(u16, u16, [u64; 3], [u8; 3], bool)> = None;
+		let mut ret_target: Option<(u16, u16, [u64; 3], [u8; 3])> = None;
 		for proc in [fn_wait, fn_peek, fn_get].into_iter().flatten() {
 			if ret_target.is_none() {
 				if let Some((ssel, soff, sphys, sorig)) =
 					win16_find_code_slack(&hw.ram, ldtr_base, ldtr_limit, proc.0)
 				{
-					ret_target = Some((ssel, soff, sphys, sorig, true));
+					ret_target = Some((ssel, soff, sphys, sorig));
 				}
 			}
 			let Some(d) = win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, proc.0) else {
@@ -3916,7 +4159,7 @@ impl DisplayResizer {
 				continue;
 			}
 			if ret_target.is_none() {
-				ret_target = Some((proc.0, proc.1, phys, orig, false));
+				ret_target = Some((proc.0, proc.1, phys, orig));
 			}
 			write_phys_3(hw, &phys, &TRAP_ENTRY);
 			hooks.push(EntryHook {
@@ -3928,19 +4171,19 @@ impl DisplayResizer {
 		}
 
 		if !calls.is_empty() && !hooks.is_empty() {
-			if let Some((ret_sel, ret_off, ret_phys, ret_orig, ret_uses_slack)) = ret_target {
+			if let Some((ret_sel, ret_off, ret_phys, ret_orig)) = ret_target {
 				self.win16_batch = Some(Win16ResizeBatch {
 					hooks,
 					ret_sel,
 					ret_off,
 					ret_phys,
 					ret_orig,
-					ret_uses_slack,
 					ret_armed: false,
 					calls,
 					saved: None,
 					in_flight_instrs: 0,
 					polls: 0,
+					aborted: false,
 				});
 			}
 		}
@@ -3973,24 +4216,41 @@ impl DisplayResizer {
 	}
 
 	fn poll_win16(&mut self, cpu: &Cpu, hw: &mut Hw, executed: u64) {
-		let mut timed_out = false;
+		let mut timed_out_entry = false;
+		let mut timed_out_in_flight: Option<u64> = None;
 		let mut need_wake = false;
 		if let Some(batch) = self.win16_batch.as_mut() {
+			if batch.aborted {
+				// Keep TRAP_RET armed and batch intact so the guest can still restore cleanly
+				// if it eventually returns from the timed-out call.
+				return;
+			}
 			if batch.saved.is_some() {
 				batch.in_flight_instrs = batch.in_flight_instrs.saturating_add(executed);
 				if batch.in_flight_instrs >= IN_FLIGHT_TIMEOUT_INSTRS {
-					timed_out = true;
+					batch.aborted = true;
+					batch.calls.clear();
+					timed_out_in_flight = Some(batch.in_flight_instrs);
 				}
 			} else {
 				batch.polls = batch.polls.saturating_add(1);
 				if batch.polls > 600 {
-					timed_out = true;
+					timed_out_entry = true;
 				} else if cpu.sys.halted && batch.polls % 4 == 1 && hw.chip.kbd_queue_len().0 == 0 {
 					need_wake = true;
 				}
 			}
 		}
-		if timed_out {
+		if let Some(instrs) = timed_out_in_flight {
+			self.win16_pending_resize = None;
+			self.note(format!(
+				"Win16 resize batch timed out after {instrs} instructions; marking aborted (keeping TRAP_RET armed)"
+			));
+			return;
+		}
+		if timed_out_entry {
+			// No call is in flight yet (saved is None), so the guest stack does not point to
+			// TRAP_RET. Safe to disarm entry hooks and drop the batch.
 			self.disarm_win16(hw);
 			self.win16_batch = None;
 			return;
@@ -4080,20 +4340,17 @@ impl DisplayResizer {
 		if let Some(saved) = batch.saved.as_ref() {
 			let cur_ss = cpu.seg[SS].selector;
 			let cur_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
-			let wrong_task = cur_ss != saved.ss || (!batch.ret_uses_slack && cur_sp != saved.expected_ret_sp);
+			let wrong_task = cur_ss != saved.ss || cur_sp != saved.expected_ret_sp;
 			if wrong_task {
-				if batch.ret_armed {
-					if bytes_are(&hw.ram, &batch.ret_phys, &TRAP_RET) {
-						write_phys_3(hw, &batch.ret_phys, &batch.ret_orig);
-					}
-					batch.ret_armed = false;
-				}
+				// Put batch back and keep TRAP_RET armed so the owning guest task still completes
+				// or restores cleanly instead of leaking patched bytes.
 				cpu.rip = cpu.rip.wrapping_sub(3) & 0xFFFF;
+				self.win16_batch = Some(batch);
 				return true;
 			}
 		}
 		batch.in_flight_instrs = 0;
-		if !batch.calls.is_empty() && Self::dispatch_next_win16_call(cpu, hw, &mut batch) {
+		if !batch.aborted && !batch.calls.is_empty() && Self::dispatch_next_win16_call(cpu, hw, &mut batch) {
 			self.win16_batch = Some(batch);
 			return true;
 		}
@@ -4111,9 +4368,13 @@ impl DisplayResizer {
 			let _ = cpu.load_segment(hw, DS, saved.ds);
 			let _ = cpu.load_segment(hw, ES, saved.es);
 		}
-		self.last_result = Some(DISP_CHANGE_SUCCESSFUL);
-		if let Some((pw, ph)) = self.win16_pending_resize.take() {
-			let _ = self.request_win31(cpu, hw, pw, ph);
+		if batch.aborted {
+			self.note("timed-out Win16 resize batch hit TRAP_RET; restoring registers and disarming".to_string());
+		} else {
+			self.last_result = Some(DISP_CHANGE_SUCCESSFUL);
+			if let Some((pw, ph)) = self.win16_pending_resize.take() {
+				let _ = self.request_win31(cpu, hw, pw, ph);
+			}
 		}
 		true
 	}
@@ -4525,11 +4786,54 @@ mod tests {
 		assert!(ram.write_phys(code_base as u64, &non_slack));
 		assert!(win16_find_code_slack(&ram, ldtr_base, 0x00FF, sel).is_none());
 
-		// Place 3 trailing NOP bytes at offset 0x3C..0x3F: must return Some((sel, 0x3C, ...)).
-		assert!(ram.write_phys(code_base as u64 + 0x3C, &[0x90, 0x90, 0x90]));
+		// Place 8 trailing NOP bytes at offset 0x39..0x40: must return Some((sel, 0x3E, ...)).
+		assert!(ram.write_phys(code_base as u64 + 0x39, &[0x90; 8]));
 		let hit = win16_find_code_slack(&ram, ldtr_base, 0x00FF, sel).expect("slack found");
 		assert_eq!(hit.0, sel);
-		assert_eq!(hit.1, 0x3C);
+		assert_eq!(hit.1, 0x3E);
 		assert_eq!(hit.3, [0x90, 0x90, 0x90]);
+	}
+
+	#[test]
+	fn dynamic_mode_cache_sets_and_clears_scanned_once() {
+		let ram = Ram::zeroed(4 * 1024 * 1024);
+		let mut cache = scan_guest_dynamic_modes(&ram, crate::svga::LFB_BASE_DEFAULT);
+		assert!(cache.is_empty());
+		assert!(cache.scanned_once);
+		cache.clear();
+		assert!(!cache.scanned_once);
+	}
+
+	#[test]
+	fn scan_nt4_fallback_matches_cross_page_boundaries() {
+		let mut ram = Ram::zeroed(4 * 1024 * 1024);
+		// Place NT4_MODE_NUMS straddling 0x0020_F000 -> 0x0021_0000.
+		let mn_base = 0x0020_FFF6u64;
+		let mode_nums: [u16; 12] = [
+			0x4101, 0x4103, 0x4105, 0x4111, 0x4112, 0x4114,
+			0x4115, 0x4117, 0x4118, 0x4140, 0x4141, 0x4142,
+		];
+		for (i, m) in mode_nums.iter().enumerate() {
+			assert!(ram.write_phys(mn_base + (i as u64) * 2, &m.to_le_bytes()));
+		}
+		// Place lfb_base (0xE000_0000) straddling 0x0021_F000 -> 0x0022_0000.
+		let mi_base = 0x0021_FFD6u64;
+		for (idx, (w, h)) in [(640u16, 480u16), (800, 600), (1024, 768)].iter().enumerate() {
+			let pa = mi_base + (idx as u64) * 0xFF;
+			assert!(ram.write_phys(pa + 0x10, &(*w * 4).to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x12, &w.to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x14, &h.to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x18, &[1u8, 32u8]));
+			assert!(ram.write_phys(pa + 0x28, &crate::svga::LFB_BASE_DEFAULT.to_le_bytes()));
+		}
+		let cache = scan_guest_dynamic_modes(&ram, crate::svga::LFB_BASE_DEFAULT);
+		assert!(cache.scanned_once);
+		assert_eq!(cache.vbemp_nt4_pair, Some([(mi_base, mn_base + 18), (mi_base + 0xFF, mn_base + 20)]));
+
+		// Also verify find_nt4_cached_framebuf_devmode skips zero pages and finds entry.
+		let dm_pa = 0x0025_0080u64;
+		write_framebuf_dm(&mut ram, dm_pa, 1280, 720, 32);
+		assert_eq!(find_nt4_cached_framebuf_devmode(&ram, 1280, 720), Some(dm_pa));
+		assert_eq!(find_nt4_cached_framebuf_devmode(&ram, 1920, 1080), None);
 	}
 }

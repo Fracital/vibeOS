@@ -565,33 +565,34 @@ export function hasVisibleCursorPixels(rgba: Uint8Array | Uint8ClampedArray | nu
 	const pixelCount = rgba.length >>> 2;
 	let visible = 0;
 	let maxAlpha = 0;
-	let flips = 0;
-	let prevOpaque = false;
-	let prevLight = false;
-	const colors = pixelCount >= 256 ? new Set<number>() : null;
+	let firstR = 0;
+	let firstG = 0;
+	let firstB = 0;
+	let firstA = 0;
+	let hasVariance = false;
 	for (let p = 0; p < pixelCount; p++) {
 		const i = p << 2;
+		const r = rgba[i];
+		const g = rgba[i + 1];
+		const b = rgba[i + 2];
 		const a = rgba[i + 3];
 		if (a > maxAlpha) maxAlpha = a;
-		const opaque = a >= 16;
-		const light = opaque && (rgba[i] + rgba[i + 1] + rgba[i + 2]) >= 384;
-		if (opaque) {
+		if (a >= 16) {
 			visible++;
-			if (colors && colors.size <= 64) {
-				colors.add((rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2]);
-			}
 		}
-		if (p > 0 && (opaque !== prevOpaque || (opaque && prevOpaque && light !== prevLight))) {
-			flips++;
+		if (p === 0) {
+			firstR = r;
+			firstG = g;
+			firstB = b;
+			firstA = a;
+		} else if (!hasVariance && (r !== firstR || g !== firstG || b !== firstB || a !== firstA)) {
+			hasVariance = true;
 		}
-		prevOpaque = opaque;
-		prevLight = light;
 	}
 	if (visible === 0 || maxAlpha < 16) return false;
-	if (pixelCount >= 256 && (visible * 10 > pixelCount * 7 || flips * 10 > pixelCount * 4)) {
-		return false;
-	}
-	if (colors && visible * 20 > pixelCount * 17 && colors.size > 48) {
+	// Only reject empty/transparent masks or solid single-color dummy fills; keep Aero, Win10, and
+	// Win11 antialiased cursors with drop shadows, gradients, high opacity, and >48 colors.
+	if (pixelCount >= 256 && visible === pixelCount && !hasVariance) {
 		return false;
 	}
 	return true;
@@ -642,10 +643,10 @@ export function computeVibeDosCanvasCursorPolicy(
 		!input.guestHasHardwareCursor;
 	// Never show a virtual DOM cursor overlay in normal mouse-integration mode: only use the
 	// virtual overlay during explicit desktop Pointer Lock (locked && !guestRawCapture), where
-	// the browser hides the OS cursor. Enforce strict mutual exclusion with CSS cursor.
+	// the browser hides the OS cursor. Never return cursor: 'none' outside explicit Pointer Lock.
 	const showOverlay = showDom && input.locked && !input.guestRawCapture;
 	const effectiveCss = showDom && !input.locked ? input.cssCursor : null;
-	const cursor = showOverlay ? 'none' : (effectiveCss ?? (input.locked || guestDrawsOwn ? 'none' : 'default'));
+	const cursor = showOverlay ? 'none' : (effectiveCss ?? (input.locked ? 'none' : 'default'));
 	return {
 		allowGuestHide,
 		showDom,
@@ -860,6 +861,7 @@ class VibeDosHostApp {
 	// the system cursor the guest shows, read from its window manager (XP), and whether the guest
 	// hides its cursor (show count below 0)
 	private guestSystemCursor: PixelCursorBitmap | null = null;
+	private lastValidGuestCursor: PixelCursorBitmap | null = null;
 	private guestCursorHidden = false;
 	// cursors-<set>/cursors.json per image set, loaded on first use, and the animated system
 	// cursor being played (frames cut from its strip, one CSS cursor per step)
@@ -2421,6 +2423,7 @@ class VibeDosHostApp {
 					}
 					if (url) {
 						this.guestSystemCursor = { dataUrl: url, width: msg.width, height: msg.height, hotX: msg.hotX, hotY: msg.hotY };
+						this.lastValidGuestCursor = this.guestSystemCursor;
 					}
 				}
 				this.guestCursorHidden = false;
@@ -2449,6 +2452,7 @@ class VibeDosHostApp {
 							hotX: Math.max(0, Math.min(msg.width - 1, Math.trunc(msg.hotX))),
 							hotY: Math.max(0, Math.min(msg.height - 1, Math.trunc(msg.hotY))),
 						};
+						this.lastValidGuestCursor = this.guestCursorBitmap;
 						this.guestHasHardwareCursor = true;
 					} else {
 						this.guestCursorBitmap = null;
@@ -3108,8 +3112,10 @@ class VibeDosHostApp {
 				hotX: entry.hotX,
 				hotY: entry.hotY,
 			};
+			this.lastValidGuestCursor = this.guestSystemCursor;
 		} else if (hot) {
 			this.guestSystemCursor = { dataUrl: `/vibedos-boot/cursors-xp/${name}.png`, width: 32, height: 32, hotX: hot[0], hotY: hot[1] };
+			this.lastValidGuestCursor = this.guestSystemCursor;
 		} else if (!this.guestSystemCursor) {
 			this.guestSystemCursor = null;
 		}
@@ -3214,42 +3220,24 @@ class VibeDosHostApp {
 		this.syncGuestCursorTo(this.guestMouseX, this.guestMouseY, 0, true);
 	}
 
-	// the shape to draw comes from the guest only (never invented pixel art): its hardware
-	// cursor bitmap, else the software cursor sprite it paints (learned in the worker). null
-	// while the guest paints a shape not learned yet: the guest's own cursor stays visible then,
-	// so there is never a second one on top of it.
+	// the shape to draw comes from hardware/system guest cursor data (never framebuffer sprite
+	// extraction, which can capture stale wallpaper chunks). Outside Pointer Lock, fall back cleanly
+	// to the last valid guest cursor or the built-in default arrow so the mouse is never invisible.
 	private pickCursorBitmap(): { bitmap: PixelCursorBitmap; kind: string } | null {
 		if (this.guestHasHardwareCursor && this.guestCursorBitmap) {
 			return { bitmap: this.guestCursorBitmap, kind: 'hardware' };
 		}
 		if (this.guestSystemCursor) return { bitmap: this.guestSystemCursor, kind: 'system' };
-		if (this.guestSpriteBitmap) return { bitmap: this.guestSpriteBitmap, kind: 'sprite' };
+		if (this.lastValidGuestCursor) return { bitmap: this.lastValidGuestCursor, kind: 'system' };
 		if (this.fallbackCursorReady || (this.guestMouseActive && !this.guestSoftwareCursor && !this.guestHasHardwareCursor)) {
 			return { bitmap: this.fallbackCursor, kind: 'fallback' };
 		}
 		return null;
 	}
 
-	private applyGuestSprite(msg: Extract<VibeDosWorkerOutMessage, { type: 'mouse-cursor' }>): void {
-		if (msg.visible && msg.rgba && msg.width > 0 && msg.height > 0 && hasVisibleCursorPixels(msg.rgba)) {
-			const id = msg.id ?? 0;
-			let url = id ? this.guestSpriteUrls.get(id) : undefined;
-			if (!url) {
-				url = rgbaToPngDataUrl(msg.width, msg.height, msg.rgba);
-				if (id && url) this.guestSpriteUrls.set(id, url);
-			}
-			this.guestSpriteBitmap = url
-				? {
-					dataUrl: url,
-					width: msg.width,
-					height: msg.height,
-					hotX: Math.max(0, Math.min(msg.width - 1, Math.trunc(msg.hotX))),
-					hotY: Math.max(0, Math.min(msg.height - 1, Math.trunc(msg.hotY))),
-				}
-				: null;
-		} else {
-			this.guestSpriteBitmap = null;
-		}
+	private applyGuestSprite(_msg: Extract<VibeDosWorkerOutMessage, { type: 'mouse-cursor' }>): void {
+		// Disabled: never apply source: 'sprite' bitmaps scraped from the framebuffer.
+		this.guestSpriteBitmap = null;
 		this.updateCanvasCursor();
 	}
 
@@ -3263,18 +3251,21 @@ class VibeDosHostApp {
 	}
 
 	// Crisp 1:1 native CSS cursor value with zero synthesized drop-shadow blur (no alpha halo
-	// artifacting), or null when the bitmap exceeds CSS_CURSOR_MAX.
-	private cssCursorFor(bitmap: PixelCursorBitmap): string | null {
+	// artifacting). Falls back safely to 'default' for oversized or unloaded bitmaps.
+	private cssCursorFor(bitmap: PixelCursorBitmap): string {
+		if (!bitmap.dataUrl) {
+			return 'default';
+		}
 		const w = Math.max(1, Math.round(bitmap.width));
 		const h = Math.max(1, Math.round(bitmap.height));
 		if (w > CSS_CURSOR_MAX || h > CSS_CURSOR_MAX) {
-			return null;
+			return 'default';
 		}
 		const hx = Math.max(0, Math.min(w - 1, Math.round(bitmap.hotX)));
 		const hy = Math.max(0, Math.min(h - 1, Math.round(bitmap.hotY)));
 		const key = `1|${hx},${hy}|${bitmap.dataUrl}`;
 		const hit = this.cssCursorCache.get(key);
-		if (hit !== undefined) return hit;
+		if (hit !== undefined) return hit ?? 'default';
 		const value = `url("${bitmap.dataUrl}") ${hx} ${hy}, default`;
 		if (this.cssCursorCache.size > 64) this.cssCursorCache.clear();
 		this.cssCursorCache.set(key, value);

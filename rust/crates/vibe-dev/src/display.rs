@@ -70,6 +70,25 @@ pub const OFF_TILES: usize = 36;
 pub const BATCH: usize = 64;
 
 const SCRATCH_PX: usize = (TILE * TILE) as usize;
+/// Minimum tile count before waking rayon's thread pool (avoids pool overhead on small updates).
+const RAYON_TILE_THRESHOLD: usize = 16;
+
+#[inline]
+fn hash_pixels(px: &[u32]) -> u64 {
+	const MUL: u64 = 0x9E37_79B9_7F4A_7C15;
+	let mut h = 0xCBF2_9CE4_8422_2325u64;
+	let mut blocks = px.chunks_exact(4);
+	for b in &mut blocks {
+		let w0 = (b[0] as u64) | ((b[1] as u64) << 32);
+		let w1 = (b[2] as u64) | ((b[3] as u64) << 32);
+		h = (h ^ w0).wrapping_mul(MUL).rotate_left(29);
+		h = (h ^ w1).wrapping_mul(MUL).rotate_left(29);
+	}
+	for &p in blocks.remainder() {
+		h = (h ^ p as u64).wrapping_mul(MUL).rotate_left(29);
+	}
+	h
+}
 
 #[repr(C)]
 pub struct TileHeader {
@@ -104,8 +123,15 @@ pub struct Display {
 	tiles_y: u32,
 	/// Per tile: the hash of its source at the last present.
 	hashes: Vec<u64>,
+	/// Per tile: true once `hashes[i]` holds a valid hash (false after reset until hashed/converted).
+	hash_valid: Vec<bool>,
 	/// Per tile: changed and not yet acknowledged by the reader.
 	pending: Vec<bool>,
+	/// Reused scratch buffers to avoid per-frame allocations in present() and convert_batch().
+	scratch_coords: Vec<(u32, u32)>,
+	scratch_rects: Vec<(u32, u32, u32, u32)>,
+	scratch_tiles: Vec<usize>,
+	scratch_hashes: Vec<(usize, u64)>,
 	/// The 8 bpp SVGA palette the hashes were taken under (pixels change without VRAM writes).
 	palette: Box<[u32; 256]>,
 	/// The VGA DAC and Attribute Controller palette last presented (for full-frame invalidation).
@@ -141,7 +167,12 @@ impl Display {
 			tiles_x: 0,
 			tiles_y: 0,
 			hashes: Vec::new(),
+			hash_valid: Vec::new(),
 			pending: Vec::new(),
+			scratch_coords: Vec::new(),
+			scratch_rects: Vec::new(),
+			scratch_tiles: Vec::new(),
+			scratch_hashes: Vec::new(),
 			palette: Box::new([0; 256]),
 			vga_dac: Box::new([0; 768]),
 			vga_attr_palette: [0; 16],
@@ -188,7 +219,33 @@ impl Display {
 
 		let now_ms = m.elapsed().as_secs_f64() * 1000.0;
 		let hw = &mut m.board.hw;
-		let (layout, w, h) = if hw.svga.is_active_for_render() {
+		let is_svga = hw.svga.is_active_for_render();
+		if !is_svga {
+			let dac_changed = hw.vga.dac.as_slice() != &self.vga_dac[..];
+			let attr_changed = hw.vga.committed_attr_palette() != &self.vga_attr_palette;
+			let force = !self.valid
+				|| self.layout != Layout::Vga(hw.vga.width, hw.vga.height, hw.vga.mode)
+				|| dac_changed
+				|| attr_changed;
+			if dac_changed {
+				hw.vga.mark_dac32_dirty();
+			}
+			let vga_prepared = if force {
+				hw.vga.prepare(&hw.ram, now_ms);
+				true
+			} else {
+				hw.vga.prepare_if_dirty(&hw.ram, now_ms)
+			};
+			if !vga_prepared {
+				// Idle VGA frame: skip all tile rendering and hashing.
+				if acked {
+					self.publish();
+				}
+				self.header.seq.store(seq.wrapping_add(2), Ordering::Release);
+				return self.header.tile_count as usize;
+			}
+		}
+		let (layout, w, h) = if is_svga {
 			hw.svga.tick_mode_switch_hold();
 			// as Machine::render: an 8 bpp DISPI mode takes its palette from the VGA DAC
 			if hw.vga.dac_dirty && hw.svga.active_bpp() == 8 {
@@ -198,24 +255,52 @@ impl Display {
 			let (sw, sh) = hw.svga.active_size();
 			(Layout::Svga(hw.svga.layout_key()), sw, sh)
 		} else {
-			let (w, h) = hw.vga.prepare(&hw.ram, now_ms);
-			(Layout::Vga(w, h, hw.vga.mode), w, h)
+			(Layout::Vga(hw.vga.width, hw.vga.height, hw.vga.mode), hw.vga.width, hw.vga.height)
 		};
 		let svga_palette_changed = matches!(layout, Layout::Svga(k) if k[2] <= 8) && hw.svga.palette32() != &*self.palette;
 		let vga_full_dirty = matches!(layout, Layout::Vga(..)) && hw.vga.take_full_dirty();
 		let vga_palette_changed = matches!(layout, Layout::Vga(..))
 			&& (hw.vga.dac.as_slice() != &self.vga_dac[..] || hw.vga.committed_attr_palette() != &self.vga_attr_palette);
-		if !self.valid || layout != self.layout || svga_palette_changed || vga_palette_changed || vga_full_dirty {
+		let invalidated = !self.valid || layout != self.layout || svga_palette_changed || vga_palette_changed || vga_full_dirty;
+		if invalidated {
 			self.reset_tiles(layout, w, h);
 			match layout {
 				Layout::Svga(_) => {
 					self.palette.copy_from_slice(hw.svga.palette32());
 					// seed every hash, so a later write that restores old bytes reads as unchanged
-					for ty in 0..self.tiles_y {
-						for tx in 0..self.tiles_x {
-							let (x, y, tw, th) = self.tile_rect(tx, ty);
-							let i = (ty * self.tiles_x + tx) as usize;
-							self.hashes[i] = hw.svga.rect_hash(x, y, tw, th);
+					let tiles_x = self.tiles_x;
+					let tiles_y = self.tiles_y;
+					self.scratch_coords.clear();
+					for ty in 0..tiles_y {
+						for tx in 0..tiles_x {
+							self.scratch_coords.push((tx, ty));
+						}
+					}
+					let svga = &hw.svga;
+					if self.scratch_coords.len() >= RAYON_TILE_THRESHOLD {
+						self.scratch_coords
+							.par_iter()
+							.map(|&(tx, ty)| {
+								let x = tx * TILE;
+								let y = ty * TILE;
+								let tw = TILE.min(w - x);
+								let th = TILE.min(h - y);
+								((ty * tiles_x + tx) as usize, svga.rect_hash(x, y, tw, th))
+							})
+							.collect_into_vec(&mut self.scratch_hashes);
+						for &(i, hash) in &self.scratch_hashes {
+							self.hashes[i] = hash;
+							self.hash_valid[i] = true;
+						}
+					} else {
+						for &(tx, ty) in &self.scratch_coords {
+							let x = tx * TILE;
+							let y = ty * TILE;
+							let tw = TILE.min(w - x);
+							let th = TILE.min(h - y);
+							let i = (ty * tiles_x + tx) as usize;
+							self.hashes[i] = svga.rect_hash(x, y, tw, th);
+							self.hash_valid[i] = true;
 						}
 					}
 					hw.svga.take_dirty_band();
@@ -224,6 +309,8 @@ impl Display {
 					let n = hw.vga.dac.len().min(self.vga_dac.len());
 					self.vga_dac[..n].copy_from_slice(&hw.vga.dac[..n]);
 					self.vga_attr_palette = *hw.vga.committed_attr_palette();
+					// Skip rendering all VGA tiles here; pending is already all true.
+					// convert_tile()/convert_batch() render each tile once and record its hash.
 				}
 				Layout::None => {}
 			}
@@ -232,43 +319,82 @@ impl Display {
 		match layout {
 			Layout::Svga(_) => {
 				if let Some((y0, y1)) = hw.svga.take_dirty_band() {
+					let tiles_x = self.tiles_x;
+					self.scratch_coords.clear();
+					for ty in y0 / TILE..y1.div_ceil(TILE).min(self.tiles_y) {
+						for tx in 0..tiles_x {
+							self.scratch_coords.push((tx, ty));
+						}
+					}
 					let svga = &hw.svga;
-					let me = &*self;
-					let found: Vec<(u32, u32, u64)> = (y0 / TILE..y1.div_ceil(TILE).min(self.tiles_y))
-						.flat_map(|ty| (0..me.tiles_x).map(move |tx| (tx, ty)))
-						.collect::<Vec<_>>()
-						.into_par_iter()
-						.map(|(tx, ty)| {
-							let (x, y, tw, th) = me.tile_rect(tx, ty);
-							(tx, ty, svga.rect_hash(x, y, tw, th))
-						})
-						.collect();
-					for (tx, ty, hash) in found {
-						self.note(tx, ty, hash);
+					if self.scratch_coords.len() >= RAYON_TILE_THRESHOLD {
+						self.scratch_coords
+							.par_iter()
+							.map(|&(tx, ty)| {
+								let x = tx * TILE;
+								let y = ty * TILE;
+								let tw = TILE.min(w - x);
+								let th = TILE.min(h - y);
+								((ty * tiles_x + tx) as usize, svga.rect_hash(x, y, tw, th))
+							})
+							.collect_into_vec(&mut self.scratch_hashes);
+						for k in 0..self.scratch_hashes.len() {
+							let (i, hash) = self.scratch_hashes[k];
+							self.note_idx(i, hash);
+						}
+					} else {
+						for k in 0..self.scratch_coords.len() {
+							let (tx, ty) = self.scratch_coords[k];
+							let x = tx * TILE;
+							let y = ty * TILE;
+							let tw = TILE.min(w - x);
+							let th = TILE.min(h - y);
+							let i = (ty * tiles_x + tx) as usize;
+							self.note_idx(i, svga.rect_hash(x, y, tw, th));
+						}
 					}
 				}
 			}
-			Layout::Vga(..) => {
+			Layout::Vga(..) if !invalidated => {
 				let (vga, ram) = (&hw.vga, &hw.ram[..]);
-				let me = &*self;
-				let found: Vec<(u32, u32, u64)> = (0..self.tiles_y * self.tiles_x)
-					.into_par_iter()
-					.map_init(
-						|| vec![0u32; SCRATCH_PX],
-						|px, i| {
-							let (tx, ty) = (i % me.tiles_x, i / me.tiles_x);
-							let (x, y, tw, th) = me.tile_rect(tx, ty);
-							let px = &mut px[..(tw * th) as usize];
-							vga.render_rect(ram, x, y, tw, th, px);
-							(tx, ty, px.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &p| (h ^ p as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)))
-						},
-					)
-					.collect();
-				for (tx, ty, hash) in found {
-					self.note(tx, ty, hash);
+				let tiles_x = self.tiles_x;
+				let tile_count = (self.tiles_y * tiles_x) as usize;
+				if tile_count >= RAYON_TILE_THRESHOLD {
+					(0..tile_count)
+						.into_par_iter()
+						.map_init(
+							|| [0u32; SCRATCH_PX],
+							|px, i| {
+								let (tx, ty) = (i as u32 % tiles_x, i as u32 / tiles_x);
+								let x = tx * TILE;
+								let y = ty * TILE;
+								let tw = TILE.min(w - x);
+								let th = TILE.min(h - y);
+								let px = &mut px[..(tw * th) as usize];
+								vga.render_rect(ram, x, y, tw, th, px);
+								(i, hash_pixels(px))
+							},
+						)
+						.collect_into_vec(&mut self.scratch_hashes);
+					for k in 0..self.scratch_hashes.len() {
+						let (i, hash) = self.scratch_hashes[k];
+						self.note_idx(i, hash);
+					}
+				} else {
+					let mut px_buf = [0u32; SCRATCH_PX];
+					for i in 0..tile_count {
+						let (tx, ty) = (i as u32 % tiles_x, i as u32 / tiles_x);
+						let x = tx * TILE;
+						let y = ty * TILE;
+						let tw = TILE.min(w - x);
+						let th = TILE.min(h - y);
+						let px = &mut px_buf[..(tw * th) as usize];
+						vga.render_rect(ram, x, y, tw, th, px);
+						self.note_idx(i, hash_pixels(px));
+					}
 				}
 			}
-			Layout::None => {}
+			Layout::Vga(..) | Layout::None => {}
 		}
 
 		self.header.width = w;
@@ -289,7 +415,14 @@ impl Display {
 		let hw = &m.board.hw;
 		match self.layout {
 			Layout::Svga(_) => hw.svga.convert_rect(x, y, w, h, px),
-			Layout::Vga(..) => hw.vga.render_rect(&hw.ram, x, y, w, h, px),
+			Layout::Vga(..) => {
+				hw.vga.render_rect(&hw.ram, x, y, w, h, px);
+				let i = (ty * self.tiles_x + tx) as usize;
+				if i < self.hashes.len() {
+					self.hashes[i] = hash_pixels(px);
+					self.hash_valid[i] = true;
+				}
+			}
 			Layout::None => return (0, 0),
 		}
 		(w, h)
@@ -301,19 +434,69 @@ impl Display {
 		let listed = self.header.tile_count as usize;
 		let first = first.min(listed);
 		let n = count.min(BATCH).min(listed - first);
-		let tiles: Vec<u32> = self.header.tiles[first..first + n].to_vec();
+		if n == 0 {
+			return 0;
+		}
+		let w_frame = self.frame_w();
+		let h_frame = self.frame_h();
+		self.scratch_rects.clear();
+		self.scratch_tiles.clear();
+		for &t in &self.header.tiles[first..first + n] {
+			let tx = t & 0xFFFF;
+			let ty = t >> 16;
+			let x = tx * TILE;
+			let y = ty * TILE;
+			self.scratch_rects.push((x, y, TILE.min(w_frame - x), TILE.min(h_frame - y)));
+			self.scratch_tiles.push((ty * self.tiles_x + tx) as usize);
+		}
 		let (svga, vga, ram) = (&m.board.hw.svga, &m.board.hw.vga, &m.board.hw.ram[..]);
 		let layout = self.layout;
-		let me = &*self;
-		let rects: Vec<(u32, u32, u32, u32)> = tiles.iter().map(|t| me.tile_rect(t & 0xFFFF, t >> 16)).collect();
-		self.atlas[..n * SCRATCH_PX].par_chunks_mut(SCRATCH_PX).zip(rects.par_iter()).for_each(|(slot, &(x, y, w, h))| {
-			let px = &mut slot[..(w * h) as usize];
-			match layout {
-				Layout::Svga(_) => svga.convert_rect(x, y, w, h, px),
-				Layout::Vga(..) => vga.render_rect(ram, x, y, w, h, px),
-				Layout::None => {}
+		let is_vga = matches!(layout, Layout::Vga(..));
+		let atlas_slice = &mut self.atlas[..n * SCRATCH_PX];
+		if n >= RAYON_TILE_THRESHOLD {
+			let rects = &self.scratch_rects[..];
+			let tile_indices = &self.scratch_tiles[..];
+			if is_vga {
+				atlas_slice
+					.par_chunks_mut(SCRATCH_PX)
+					.zip(rects.par_iter())
+					.zip(tile_indices.par_iter())
+					.map(|((slot, &(x, y, w, h)), &ti)| {
+						let px = &mut slot[..(w * h) as usize];
+						vga.render_rect(ram, x, y, w, h, px);
+						(ti, hash_pixels(px))
+					})
+					.collect_into_vec(&mut self.scratch_hashes);
+			} else {
+				atlas_slice.par_chunks_mut(SCRATCH_PX).zip(rects.par_iter()).for_each(|(slot, &(x, y, w, h))| {
+					let px = &mut slot[..(w * h) as usize];
+					if matches!(layout, Layout::Svga(_)) {
+						svga.convert_rect(x, y, w, h, px);
+					}
+				});
 			}
-		});
+		} else {
+			self.scratch_hashes.clear();
+			for (i, &(x, y, w, h)) in self.scratch_rects.iter().enumerate() {
+				let slot = &mut atlas_slice[i * SCRATCH_PX..i * SCRATCH_PX + (w * h) as usize];
+				match layout {
+					Layout::Svga(_) => svga.convert_rect(x, y, w, h, slot),
+					Layout::Vga(..) => {
+						vga.render_rect(ram, x, y, w, h, slot);
+						self.scratch_hashes.push((self.scratch_tiles[i], hash_pixels(slot)));
+					}
+					Layout::None => {}
+				}
+			}
+		}
+		if is_vga {
+			for &(ti, hash) in &self.scratch_hashes {
+				if ti < self.hashes.len() {
+					self.hashes[ti] = hash;
+					self.hash_valid[ti] = true;
+				}
+			}
+		}
 		n
 	}
 
@@ -360,15 +543,17 @@ impl Display {
 		let n = (self.tiles_x * self.tiles_y) as usize;
 		self.hashes.clear();
 		self.hashes.resize(n, 0);
+		self.hash_valid.clear();
+		self.hash_valid.resize(n, false);
 		self.pending.clear();
 		self.pending.resize(n, true);
 		self.valid = true;
 	}
 
-	fn note(&mut self, tx: u32, ty: u32, hash: u64) {
-		let i = (ty * self.tiles_x + tx) as usize;
-		if self.hashes[i] != hash {
+	fn note_idx(&mut self, i: usize, hash: u64) {
+		if !self.hash_valid[i] || self.hashes[i] != hash {
 			self.hashes[i] = hash;
+			self.hash_valid[i] = true;
 			self.pending[i] = true;
 		}
 	}

@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use vibe_cpu::system::Access;
-use vibe_cpu::{Bus, Cpu};
+use vibe_cpu::{Bus, Cpu, Mode, CS, SS};
 
 use crate::guest_windows::{translate, Paging};
 use crate::machine::Hw;
@@ -46,6 +46,8 @@ const BMF_32BPP: u32 = 6;
 const XO_TRIVIAL: u32 = 1;
 const XO_TABLE: u32 = 2;
 const MAX_POINTER: u32 = 256;
+const MAX_SCAN_SECTION: usize = 16 * 1024 * 1024;
+const MAX_BLIT_BYTES: u64 = 16 * 1024 * 1024;
 
 const MOUSE_MOVE_ABSOLUTE: u16 = 1;
 const MOUSE_WHEEL: u16 = 0x400;
@@ -330,43 +332,47 @@ fn parse_pe(sp: &Space, base: u32) -> Option<Pe> {
 	if lfanew > 0x1000 {
 		return None;
 	}
-	let nt = base + lfanew;
-	if sp.u32(nt)? != 0x0000_4550 || sp.u16(nt + 4)? != 0x14c {
+	let nt = base.checked_add(lfanew)?;
+	if sp.u32(nt)? != 0x0000_4550 || sp.u16(nt.checked_add(4)?)? != 0x14c {
 		return None;
 	}
-	let nsec = sp.u16(nt + 6)?;
-	let optsz = sp.u16(nt + 20)?;
-	let opt = nt + 24;
-	if sp.u16(opt)? != 0x10b {
+	let nsec = sp.u16(nt.checked_add(6)?)?;
+	let optsz = sp.u16(nt.checked_add(20)?)?;
+	let opt = nt.checked_add(24)?;
+	if sp.u16(opt)? != 0x10b || optsz < 100 {
 		return None;
 	}
-	let size = sp.u32(opt + 56)?;
-	let exp_rva = sp.u32(opt + 96)?;
+	let size = sp.u32(opt.checked_add(56)?)?;
+	let exp_rva = sp.u32(opt.checked_add(96)?)?;
 	let mut sections = Vec::new();
 	for i in 0..nsec.min(96) {
-		let s = opt + optsz + i * 40;
-		sections.push((sp.u32(s + 12)?, sp.u32(s + 8)?, sp.u32(s + 36)?));
+		let s = opt.checked_add(optsz)?.checked_add(i.checked_mul(40)?)?;
+		sections.push((sp.u32(s.checked_add(12)?)?, sp.u32(s.checked_add(8)?)?, sp.u32(s.checked_add(36)?)?));
 	}
 	let mut exports = Vec::new();
 	let mut name = String::new();
 	if exp_rva != 0 {
-		let ed = base + exp_rva;
+		let ed = base.checked_add(exp_rva)?;
 		if let Some(dir) = sp.read(ed, 40) {
 			let nnames = rd32(&dir, 24).min(4096);
-			let funcs = base + rd32(&dir, 28);
-			let names = base + rd32(&dir, 32);
-			let ords = base + rd32(&dir, 36);
+			let funcs = base.checked_add(rd32(&dir, 28))?;
+			let names = base.checked_add(rd32(&dir, 32))?;
+			let ords = base.checked_add(rd32(&dir, 36))?;
 			let read_str = |va: u32| -> Option<String> {
 				let b = sp.read(va, 64).or_else(|| sp.read(va, 0x1000 - (va & 0xfff) as usize))?;
 				let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
 				Some(String::from_utf8_lossy(&b[..end]).into_owned())
 			};
-			if let Some(n) = read_str(base + rd32(&dir, 12)) {
-				name = n.to_ascii_lowercase();
+			if let Some(nva) = base.checked_add(rd32(&dir, 12)) {
+				if let Some(n) = read_str(nva) {
+					name = n.to_ascii_lowercase();
+				}
 			}
 			for i in 0..nnames {
-				let (Some(np), Some(ord)) = (sp.u32(names + i * 4), sp.u16(ords + i * 2)) else { continue };
-				let (Some(n), Some(rva)) = (read_str(base + np), sp.u32(funcs + ord * 4)) else { continue };
+				let (Some(nptr_va), Some(ord_va)) = (names.checked_add(i * 4), ords.checked_add(i * 2)) else { continue };
+				let (Some(np), Some(ord)) = (sp.u32(nptr_va), sp.u16(ord_va)) else { continue };
+				let (Some(nva), Some(fva)) = (base.checked_add(np), ord.checked_mul(4).and_then(|o| funcs.checked_add(o))) else { continue };
+				let (Some(n), Some(rva)) = (read_str(nva), sp.u32(fva)) else { continue };
 				exports.push((n, rva));
 			}
 		}
@@ -413,7 +419,9 @@ impl Ctx<'_> {
 		let mut out = vec![0u8; len];
 		let mut o = 0;
 		for (pa, n) in self.chunks(va, len, false)? {
-			self.hw.read(pa, &mut out[o..o + n]);
+			if !self.hw.read(pa, &mut out[o..o + n]) {
+				return None;
+			}
 			o += n;
 		}
 		Some(out)
@@ -423,9 +431,19 @@ impl Ctx<'_> {
 		self.read(va, 4).map(|b| rd32(&b, 0))
 	}
 
+	fn stack_va(&self, offset: u32) -> Option<u32> {
+		if !self.cpu.seg[SS].big {
+			return None;
+		}
+		let ss_base = self.cpu.seg[SS].base as u32;
+		let esp = (self.cpu.gpr[4] as u32).checked_add(offset)?;
+		Some(ss_base.wrapping_add(esp))
+	}
+
 	fn arg(&mut self, i: u32) -> Option<u32> {
-		let esp = self.cpu.gpr[4] as u32;
-		self.u32(esp.wrapping_add(4 + 4 * i))
+		let off = 4u32.checked_add(i.checked_mul(4)?)?;
+		let va = self.stack_va(off)?;
+		self.u32(va)
 	}
 
 	/// Writes after translating every destination page.
@@ -433,15 +451,18 @@ impl Ctx<'_> {
 		let ch = self.chunks(va, data.len(), true)?;
 		let mut o = 0;
 		for (pa, n) in ch {
-			self.hw.write(pa, &data[o..o + n]);
+			if !self.hw.write(pa, &data[o..o + n]) {
+				return None;
+			}
 			o += n;
 		}
 		Some(())
 	}
 
 	fn ret(&mut self, value: u32, args: u32) -> Option<()> {
+		let ra_va = self.stack_va(0)?;
+		let ra = self.u32(ra_va)?;
 		let esp = self.cpu.gpr[4] as u32;
-		let ra = self.u32(esp)?;
 		self.cpu.gpr[0] = value as u64;
 		self.cpu.gpr[4] = esp.wrapping_add(4 + 4 * args) as u64;
 		self.cpu.rip = ra as u64;
@@ -757,7 +778,7 @@ impl Win32kHle {
 		for _ in 0..0x2000 {
 			if sp.u16(page) == Some(0x5a4d) {
 				if let Some(pe) = parse_pe(sp, page) {
-					if handler < page + pe.size {
+					if page.checked_add(pe.size).is_some_and(|end| handler < end) {
 						nt = Some((page, pe));
 						break;
 					}
@@ -766,7 +787,7 @@ impl Win32kHle {
 			page = page.wrapping_sub(0x1000);
 		}
 		let (base, pe) = nt?;
-		let list = base + pe.exports.iter().find(|(n, _)| n == "PsLoadedModuleList")?.1;
+		let list = base.checked_add(pe.exports.iter().find(|(n, _)| n == "PsLoadedModuleList")?.1)?;
 		Self::walk_module_list(sp, list)
 	}
 
@@ -776,13 +797,15 @@ impl Win32kHle {
 			if e == 0 || e == list {
 				break;
 			}
-			let dll = sp.u32(e + 0x18)?;
-			let len = sp.u16(e + 0x2c)? as usize;
-			let buf = sp.u32(e + 0x30)?;
-			if let Some(raw) = sp.read(buf, len.min(64)) {
-				let name: String = raw.chunks(2).map(|c| (c[0] as char).to_ascii_lowercase()).collect();
-				if name == "win32k.sys" {
-					return Some(dll);
+			let dll = sp.u32(e.checked_add(0x18)?)?;
+			let len = sp.u16(e.checked_add(0x2c)?)? as usize;
+			let buf = sp.u32(e.checked_add(0x30)?)?;
+			if len > 0 && len & 1 == 0 {
+				if let Some(raw) = sp.read(buf, len.min(64)) {
+					let name: String = raw.chunks_exact(2).map(|c| (c[0] as char).to_ascii_lowercase()).collect();
+					if name == "win32k.sys" {
+						return Some(dll);
+					}
 				}
 			}
 			e = sp.u32(e)?;
@@ -801,7 +824,7 @@ impl Win32kHle {
 				if sec.2 & IMAGE_SCN_MEM_EXECUTE == 0 || sec.2 & IMAGE_SCN_MEM_DISCARDABLE != 0 {
 					return None;
 				}
-				m.base + rva
+				m.base.checked_add(rva)?
 			} else {
 				match self.scan(&sp, m.base, &pe, t.sig) {
 					Ok(v) => v,
@@ -875,10 +898,18 @@ impl Win32kHle {
 				continue;
 			}
 			let size = size as usize;
+			if size == 0 || size > MAX_SCAN_SECTION {
+				continue;
+			}
+			let Some(sec_base) = base.checked_add(rva) else {
+				continue;
+			};
 			let mut buf = vec![0u8; size + pat.len()];
 			let mut o = 0;
 			while o < size {
-				let va = base + rva + o as u32;
+				let Some(va) = sec_base.checked_add(o as u32) else {
+					break;
+				};
 				let n = (size - o).min(0x1000 - (va & 0xfff) as usize);
 				match sp.read(va, n) {
 					Some(b) => buf[o..o + n].copy_from_slice(&b),
@@ -889,9 +920,11 @@ impl Win32kHle {
 			let mut p = 0;
 			while p + pat.len() <= size {
 				if buf[p] == first && pat.iter().enumerate().all(|(k, v)| v.is_none_or(|b| buf[p + k] == b)) {
-					hits.push(base + rva + p as u32);
-					if hits.len() > 1 {
-						return Err(true);
+					if let Some(hit) = sec_base.checked_add(p as u32) {
+						hits.push(hit);
+						if hits.len() > 1 {
+							return Err(true);
+						}
 					}
 				}
 				p += 1;
@@ -904,12 +937,13 @@ impl Win32kHle {
 	}
 
 	fn install(&mut self, hw: &mut Hw, paging: Paging, va: u32, target: usize, ret_of: bool, data: [u32; 2], original: &[u8]) -> Option<usize> {
-		if original[0] == 0xfe && original[1] == 0x38 {
+		if original.len() < 3 || (original[0] == 0xfe && original[1] == 0x38) {
 			return None;
 		}
 		let mut phys = [0u64; 3];
 		for (k, p) in phys.iter_mut().enumerate() {
-			*p = translate(&hw.ram[..], paging, va + k as u32)? as u64;
+			let cur = va.checked_add(k as u32)?;
+			*p = translate(&hw.ram[..], paging, cur)? as u64;
 		}
 		if self.by_phys.contains_key(&phys[0]) {
 			return None;
@@ -927,7 +961,8 @@ impl Win32kHle {
 	}
 
 	fn bytes_are(hw: &Hw, phys: &[u64; 3], bytes: &[u8; 3]) -> bool {
-		(0..3).all(|k| (phys[k] as usize) < hw.ram.len() && hw.ram[phys[k] as usize] == bytes[k])
+		let ram_len = hw.ram.len() as u64;
+		(0..3).all(|k| phys[k] < ram_len && hw.ram[phys[k] as usize] == bytes[k])
 	}
 
 	fn arm(&mut self, hw: &mut Hw, ti: usize) {
@@ -948,6 +983,28 @@ impl Win32kHle {
 		t.active = false;
 	}
 
+	/// Returns true when at least one win32k trap is armed in guest RAM.
+	pub fn has_active_traps(&self) -> bool {
+		self.traps.iter().any(|t| t.active)
+	}
+
+	/// Restores original bytes for every armed win32k trap inside `mem` without mutating live
+	/// state (used when writing VDS1 snapshots so restored images never contain `#UD` traps).
+	pub fn unpatch_all_into(&self, mem: &mut dyn crate::hle64::GuestPhysMem64) {
+		for t in &self.traps {
+			if !t.active {
+				continue;
+			}
+			let mut cur = [0u8; 3];
+			let ok = (0..3).all(|k| mem.read_phys_bytes(t.phys[k], &mut cur[k..k + 1]));
+			if ok && cur == TRAP {
+				for k in 0..3 {
+					let _ = mem.write_phys_bytes(t.phys[k], &t.original[k..k + 1]);
+				}
+			}
+		}
+	}
+
 	/// A code page that was discarded and read back from the image loses its trap; it is armed
 	/// again once the original bytes are back.
 	fn revalidate(&mut self, hw: &mut Hw, paging: Paging) {
@@ -959,12 +1016,18 @@ impl Win32kHle {
 			let mut phys = [0u64; 3];
 			let mut ok = true;
 			for (k, p) in phys.iter_mut().enumerate() {
-				match translate(&hw.ram[..], paging, va + k as u32) {
+				match va.checked_add(k as u32).and_then(|a| translate(&hw.ram[..], paging, a)) {
 					Some(pa) => *p = pa as u64,
 					None => ok = false,
 				}
 			}
 			if !ok {
+				// Drop stale physical mapping if the page is no longer present and trap bytes are gone.
+				let t = &mut self.traps[ti];
+				if t.active && !Self::bytes_are(hw, &t.phys, &TRAP) {
+					self.by_phys.remove(&t.phys[0]);
+					t.active = false;
+				}
 				continue;
 			}
 			let t = &self.traps[ti];
@@ -998,13 +1061,23 @@ impl Win32kHle {
 
 	/// The `FE 38 C0` trap; false raises #UD (a stale or foreign trap byte sequence).
 	pub fn callback(&mut self, cpu: &mut Cpu, hw: &mut Hw) -> bool {
+		if cpu.mode != Mode::Bits32 || !cpu.seg[CS].big || !cpu.seg[SS].big {
+			return false;
+		}
 		let entry = (cpu.rip as u32).wrapping_sub(3);
+		let lin_entry = (cpu.seg[CS].base as u32).wrapping_add(entry);
 		let cr2 = cpu.sys.cr2;
-		let pa = cpu.sys.translate(hw, entry as u64, Access::Fetch, cpu.sys.cpl);
+		let pa = cpu.sys.translate(hw, lin_entry as u64, Access::Fetch, cpu.sys.cpl);
 		cpu.sys.cr2 = cr2;
 		let Ok(pa) = pa else { return false };
 		let Some(&ti) = self.by_phys.get(&pa) else { return false };
 		if !self.traps[ti].active || cpu.sys.cpl != 0 || self.is_dead(ti) {
+			return false;
+		}
+		if !Self::bytes_are(hw, &self.traps[ti].phys, &TRAP) {
+			let old_pa = self.traps[ti].phys[0];
+			self.by_phys.remove(&old_pa);
+			self.traps[ti].active = false;
 			return false;
 		}
 		self.traps[ti].calls += 1;
@@ -1036,9 +1109,10 @@ impl Win32kHle {
 	fn decline(&mut self, ctx: &mut Ctx, ti: usize, entry: u32) -> bool {
 		let o = self.traps[ti].original;
 		let push_ebp = |ctx: &mut Ctx| -> Option<()> {
-			let esp = (ctx.cpu.gpr[4] as u32).wrapping_sub(4);
-			ctx.write(esp, &(ctx.cpu.gpr[5] as u32).to_le_bytes())?;
-			ctx.cpu.gpr[4] = esp as u64;
+			let new_esp = (ctx.cpu.gpr[4] as u32).checked_sub(4)?;
+			let lin_esp = (ctx.cpu.seg[SS].base as u32).wrapping_add(new_esp);
+			ctx.write(lin_esp, &(ctx.cpu.gpr[5] as u32).to_le_bytes())?;
+			ctx.cpu.gpr[4] = new_esp as u64;
 			Some(())
 		};
 		if o == [0x8b, 0xff, 0x55] {
@@ -1102,8 +1176,8 @@ impl Win32kHle {
 		};
 		if self.guest_sprite {
 			// let the guest tear its sprite down (mask and color NULL), keep the shape here
-			let esp = ctx.cpu.gpr[4] as u32;
-			ctx.write(esp + 8, &[0; 8])?;
+			let mask_va = ctx.stack_va(8)?;
+			ctx.write(mask_va, &[0; 8])?;
 			self.guest_sprite = false;
 			self.set_cursor(x != -1, x, y, Some(Some(shape)));
 			return Some(Outcome::Decline);
@@ -1154,7 +1228,11 @@ impl Win32kHle {
 		}
 		let mut rows = Vec::new();
 		for y in 0..cy {
-			rows.push(ctx.read((scan0 as i64 + y as i64 * delta as i64) as u32, row)?);
+			let addr = scan0 as i64 + y as i64 * delta as i64;
+			if !(0..=u32::MAX as i64).contains(&addr) {
+				return None;
+			}
+			rows.push(ctx.read(addr as u32, row)?);
 		}
 		Some((cx, cy, fmt, rows))
 	}
@@ -1291,7 +1369,10 @@ impl Win32kHle {
 		}
 		let [iosb, data] = self.traps[ti].data;
 		let info = ctx.arg(0)?;
-		if info == 0 || i32_of(ctx.u32(info + iosb)?) < 0 {
+		let iosb_va = info.checked_add(iosb)?;
+		let iosb_info_va = iosb_va.checked_add(4)?;
+		let data_va = info.checked_add(data)?;
+		if info == 0 || i32_of(ctx.u32(iosb_va)?) < 0 {
 			return Some(Outcome::Decline);
 		}
 		if self.mouse_queue.is_empty() {
@@ -1308,10 +1389,10 @@ impl Win32kHle {
 			buf[o + 12..o + 16].copy_from_slice(&r.x.to_le_bytes());
 			buf[o + 16..o + 20].copy_from_slice(&r.y.to_le_bytes());
 		}
-		ctx.chunks(info + data, buf.len(), true)?;
-		ctx.chunks(info + iosb + 4, 4, true)?;
-		ctx.write(info + data, &buf)?;
-		ctx.write(info + iosb + 4, &(buf.len() as u32).to_le_bytes())?;
+		ctx.chunks(data_va, buf.len(), true)?;
+		ctx.chunks(iosb_info_va, 4, true)?;
+		ctx.write(data_va, &buf)?;
+		ctx.write(iosb_info_va, &(buf.len() as u32).to_le_bytes())?;
 		self.mouse_queue.drain(..n);
 		Some(Outcome::Decline)
 	}
@@ -1322,10 +1403,13 @@ impl Win32kHle {
 		}
 		let [iosb, data] = self.traps[ti].data;
 		let info = ctx.arg(0)?;
-		if info == 0 || i32_of(ctx.u32(info + iosb)?) < 0 {
+		let iosb_va = info.checked_add(iosb)?;
+		let iosb_info_va = iosb_va.checked_add(4)?;
+		let data_va = info.checked_add(data)?;
+		if info == 0 || i32_of(ctx.u32(iosb_va)?) < 0 {
 			return Some(Outcome::Decline);
 		}
-		let guest_records = ctx.u32(info + iosb + 4)? as usize / KEYBOARD_INPUT_DATA_SIZE;
+		let guest_records = ctx.u32(iosb_info_va)? as usize / KEYBOARD_INPUT_DATA_SIZE;
 		let n = self.key_queue.len().min(MAXIMUM_ITEMS_READ);
 		let mut buf = vec![0u8; n * KEYBOARD_INPUT_DATA_SIZE];
 		for (k, r) in self.key_queue[..n].iter().enumerate() {
@@ -1333,12 +1417,12 @@ impl Win32kHle {
 			buf[o + 2..o + 4].copy_from_slice(&r.make.to_le_bytes());
 			buf[o + 4..o + 6].copy_from_slice(&r.flags.to_le_bytes());
 		}
-		ctx.chunks(info + data, buf.len().max(1), true)?;
-		ctx.chunks(info + iosb + 4, 4, true)?;
+		ctx.chunks(data_va, buf.len().max(1), true)?;
+		ctx.chunks(iosb_info_va, 4, true)?;
 		if n > 0 {
-			ctx.write(info + data, &buf)?;
+			ctx.write(data_va, &buf)?;
 		}
-		ctx.write(info + iosb + 4, &(buf.len() as u32).to_le_bytes())?;
+		ctx.write(iosb_info_va, &(buf.len() as u32).to_le_bytes())?;
 		self.key_queue.drain(..n);
 		self.key_doorbells = self.key_doorbells.saturating_sub(guest_records.max(1));
 		self.ring_if_idle();
@@ -1384,20 +1468,23 @@ impl Win32kHle {
 		let (xdir, cx, cy) = (i32_of(rd32(&b, 0x0c)), i32_of(rd32(&b, 0x10)), i32_of(rd32(&b, 0x14)));
 		let (dsrc, ddst) = (i32_of(rd32(&b, 0x1c)) as i64, i32_of(rd32(&b, 0x20)) as i64);
 		let (xs, xd) = (i32_of(rd32(&b, 0x24)) as i64, i32_of(rd32(&b, 0x2c)) as i64);
-		if cx <= 0 || cy <= 0 || cx > 0x10000 || cy > 0x10000 {
+		if cx <= 0 || cy <= 0 || cx > 0x10000 || cy > 0x10000 || (cx as u64) * (cy as u64) * 4 > MAX_BLIT_BYTES {
 			return Some(Outcome::Decline);
 		}
 		let back = if xdir < 0 { cx as i64 - 1 } else { 0 };
 		let src0 = pj_src as i64 + 4 * (xs - back);
 		let dst0 = pj_dst as i64 + 4 * (xd - back);
 		let n = cx as usize * 4;
-		let row = |base: i64, d: i64, y: i64| (base + y * d) as u32;
+		let row = |base: i64, d: i64, y: i64| -> Option<u32> {
+			let addr = base.checked_add(y.checked_mul(d)?)?;
+			(0..=u32::MAX as i64).contains(&addr).then_some(addr as u32)
+		};
 		if self.diff {
 			// replay the row moves over an overlay of the bytes already written
 			let mut overlay: HashMap<u32, u8> = HashMap::new();
 			let mut rows = Vec::new();
 			for y in 0..cy as i64 {
-				let (sv, dv) = (row(src0, dsrc, y), row(dst0, ddst, y));
+				let (sv, dv) = (row(src0, dsrc, y)?, row(dst0, ddst, y)?);
 				let mut got = ctx.read(sv, n)?;
 				for (k, g) in got.iter_mut().enumerate() {
 					if let Some(v) = overlay.get(&sv.wrapping_add(k as u32)) {
@@ -1419,11 +1506,11 @@ impl Win32kHle {
 		}
 		// every page first: a fault after some rows moved would replay overlapping rows wrongly
 		for y in 0..cy as i64 {
-			ctx.chunks(row(src0, dsrc, y), n, false)?;
-			ctx.chunks(row(dst0, ddst, y), n, true)?;
+			ctx.chunks(row(src0, dsrc, y)?, n, false)?;
+			ctx.chunks(row(dst0, ddst, y)?, n, true)?;
 		}
 		for y in 0..cy as i64 {
-			Self::move_guest(ctx, row(dst0, ddst, y), row(src0, dsrc, y), n)?;
+			Self::move_guest(ctx, row(dst0, ddst, y)?, row(src0, dsrc, y)?, n)?;
 		}
 		ctx.ret(0, 1)?;
 		Some(Outcome::Return)
@@ -1439,9 +1526,9 @@ impl Win32kHle {
 		let (pj_src, src_left, dsrc, pj_dst) = (a[0], i32_of(a[1]), i32_of(a[2]) as i64, a[3]);
 		let (dst_left, dst_right, ddst, cy) = (i32_of(a[4]), i32_of(a[5]), i32_of(a[6]) as i64, i32_of(a[7]));
 		let (uf, ub) = (a[8].to_le_bytes(), a[9].to_le_bytes());
-		let cx = dst_right - dst_left;
+		let cx = dst_right.checked_sub(dst_left)?;
 		// the guest loops never end for an empty rectangle, so it never passes one
-		if cx <= 0 || cy <= 0 || cx > 0x10000 || cy > 0x10000 || src_left < 0 {
+		if cx <= 0 || cy <= 0 || cx > 0x10000 || cy > 0x10000 || src_left < 0 || (cx as u64) * (cy as u64) * 4 > MAX_BLIT_BYTES {
 			return Some(Outcome::Decline);
 		}
 		let ix = (src_left & 7) as usize;
@@ -1449,12 +1536,20 @@ impl Win32kHle {
 		let n = cx as usize * 4;
 		let mut src_rows = Vec::with_capacity(cy as usize);
 		for y in 0..cy as i64 {
-			src_rows.push(ctx.read((pj_src as i64 + (src_left >> 3) as i64 + y * dsrc) as u32, sbytes)?);
+			let addr = (pj_src as i64 + (src_left >> 3) as i64).checked_add(y.checked_mul(dsrc)?)?;
+			if !(0..=u32::MAX as i64).contains(&addr) {
+				return None;
+			}
+			src_rows.push(ctx.read(addr as u32, sbytes)?);
 		}
 		let mut rows = Vec::with_capacity(cy as usize);
 		let mut out = Vec::with_capacity(n * cy as usize);
 		for y in 0..cy as usize {
-			let va = (pj_dst as i64 + dst_left as i64 * 4 + y as i64 * ddst) as u32;
+			let addr = (pj_dst as i64 + dst_left as i64 * 4).checked_add((y as i64).checked_mul(ddst)?)?;
+			if !(0..=u32::MAX as i64).contains(&addr) {
+				return None;
+			}
+			let va = addr as u32;
 			let mut row = if transparent { ctx.read(va, n)? } else { vec![0u8; n] };
 			let bits = &src_rows[y];
 			for i in 0..cx as usize {
@@ -1492,8 +1587,9 @@ impl Win32kHle {
 		let target = self.traps[ti].target;
 		let Some(rt) = self.return_trap(ctx, ti) else { return Some(Outcome::Decline) };
 		let esp = ctx.cpu.gpr[4] as u32;
-		let return_to = ctx.u32(esp)?;
-		ctx.write(esp, &self.traps[rt].va.to_le_bytes())?;
+		let sp_va = ctx.stack_va(0)?;
+		let return_to = ctx.u32(sp_va)?;
+		ctx.write(sp_va, &self.traps[rt].va.to_le_bytes())?;
 		self.pending.push(PendingDiff { target, rows, expected, return_to, esp_after: esp.wrapping_add(4 + 4 * TARGETS[target].args), note });
 		if self.pending.len() > 64 {
 			self.pending.remove(0);
@@ -1506,7 +1602,7 @@ impl Win32kHle {
 		if let Some(&rt) = self.return_traps.get(&target) {
 			return if self.traps[rt].active { Some(rt) } else { None };
 		}
-		let va = self.traps[ti].va.wrapping_sub(5);
+		let va = self.traps[ti].va.checked_sub(5)?;
 		let pad = ctx.read(va, 3)?;
 		if pad != [0x90, 0x90, 0x90] && pad != [0xcc, 0xcc, 0xcc] {
 			return None;
@@ -1587,5 +1683,45 @@ mod tests {
 	#[test]
 	fn signatures_parse_wildcards() {
 		assert_eq!(parse_sig("8bff ??55"), vec![Some(0x8b), Some(0xff), None, Some(0x55)]);
+	}
+
+	#[test]
+	fn stale_by_phys_and_non_32bit_stack_are_rejected_without_panic() {
+		use crate::machine::{ColdBootConfig, Machine};
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(2 << 20)
+				.with_bios_rom(vec![0x90; 0x10000]),
+		)
+		.unwrap();
+		m.cpu.mode = Mode::Bits32;
+		m.cpu.sys.cpl = 0;
+		m.cpu.sys.cr0 = 1; // protected mode, no paging
+		m.cpu.seg[CS].base = 0;
+		m.cpu.seg[CS].big = true;
+		m.cpu.seg[SS].base = 0;
+		m.cpu.seg[SS].big = false;
+		let mut hle = Win32kHle::default();
+		assert!(!hle.callback(&mut m.cpu, &mut m.board.hw));
+		// Even with a 32-bit stack, a stale trap entry whose bytes no longer hold FE 38 C0 is rejected and cleared.
+		m.cpu.seg[SS].big = true;
+		m.cpu.rip = 0x1003;
+		hle.traps.push(Trap {
+			target: 0,
+			ret_of: false,
+			va: 0x1000,
+			phys: [0x1000, 0x1001, 0x1002],
+			original: [0x55, 0x8b, 0xec],
+			active: true,
+			calls: 0,
+			declines: 0,
+			data: [0, 0],
+		});
+		hle.states[0].trap = Some(0);
+		hle.by_phys.insert(0x1000, 0);
+		m.board.hw.ram[0x1000..0x1003].copy_from_slice(&[0x55, 0x8b, 0xec]);
+		assert!(!hle.callback(&mut m.cpu, &mut m.board.hw));
+		assert!(!hle.traps[0].active);
+		assert!(!hle.by_phys.contains_key(&0x1000));
 	}
 }

@@ -79,6 +79,69 @@ const OPAQUE_BLACK: u32 = 0xFF00_0000;
 /// Number of frames to keep rendering the last committed SVGA geometry when a guest briefly
 /// disables DISPI (`VBE_DISPI_DISABLED`) to reprogram XRES/YRES/BPP and re-enable it.
 const SVGA_DISABLE_HOLD_FRAMES: u8 = 4;
+const DIRTY_PAGE_SHIFT: usize = 12;
+const HASH_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
+
+const fn build_rgb565_lo() -> [u32; 256] {
+	let mut t = [0u32; 256];
+	let mut i = 0usize;
+	while i < 256 {
+		let g_lo = (i >> 5) as u32 & 0x07;
+		let b = i as u32 & 0x1F;
+		let g_part = g_lo << 2;
+		let b8 = (b << 3) | (b >> 2);
+		t[i] = (b8 << 16) | (g_part << 8);
+		i += 1;
+	}
+	t
+}
+
+const fn build_rgb565_hi() -> [u32; 256] {
+	let mut t = [0u32; 256];
+	let mut i = 0usize;
+	while i < 256 {
+		let r = (i >> 3) as u32 & 0x1F;
+		let g_hi = i as u32 & 0x07;
+		let r8 = (r << 3) | (r >> 2);
+		let g_part = (g_hi << 5) | (g_hi >> 1);
+		t[i] = OPAQUE_BLACK | (g_part << 8) | r8;
+		i += 1;
+	}
+	t
+}
+
+const fn build_rgb555_lo() -> [u32; 256] {
+	let mut t = [0u32; 256];
+	let mut i = 0usize;
+	while i < 256 {
+		let g_lo = (i >> 5) as u32 & 0x07;
+		let b = i as u32 & 0x1F;
+		let g_part = (g_lo << 3) | (g_lo >> 2);
+		let b8 = (b << 3) | (b >> 2);
+		t[i] = (b8 << 16) | (g_part << 8);
+		i += 1;
+	}
+	t
+}
+
+const fn build_rgb555_hi() -> [u32; 256] {
+	let mut t = [0u32; 256];
+	let mut i = 0usize;
+	while i < 256 {
+		let r = (i >> 2) as u32 & 0x1F;
+		let g_hi = i as u32 & 0x03;
+		let r8 = (r << 3) | (r >> 2);
+		let g_part = (g_hi << 6) | (g_hi << 1);
+		t[i] = OPAQUE_BLACK | (g_part << 8) | r8;
+		i += 1;
+	}
+	t
+}
+
+static RGB565_LO: [u32; 256] = build_rgb565_lo();
+static RGB565_HI: [u32; 256] = build_rgb565_hi();
+static RGB555_LO: [u32; 256] = build_rgb555_lo();
+static RGB555_HI: [u32; 256] = build_rgb555_hi();
 
 const EGA_PALETTE_16: [[u8; 3]; 16] = [
 	[0x00, 0x00, 0x00],
@@ -316,6 +379,10 @@ pub struct Svga {
 	/// Two-slot dirty-band cache keyed by output buffer pointer/capacity so double-buffered
 	/// callers (such as vibe-box's GTK window) skip re-converting untouched scanlines.
 	render_cache: [RenderCacheSlot; 2],
+	/// 4 KiB page dirty bitset sized to `vram.len()` (128 u64s = 1 KiB at 32 MiB wasm cap).
+	/// LFB writes set bits here instead of running integer divisions per write.
+	dirty_pages: Box<[u64]>,
+	dirty_pages_any: bool,
 }
 
 impl Svga {
@@ -368,6 +435,8 @@ impl Svga {
 			has_committed_mode: false,
 			disable_hold_frames: 0,
 			render_cache: [RenderCacheSlot::default(); 2],
+			dirty_pages: vec![0u64; flat_len.div_ceil(1usize << DIRTY_PAGE_SHIFT).div_ceil(64)].into_boxed_slice(),
+			dirty_pages_any: false,
 		};
 		s.rebuild_palette32();
 		s.recompute_virt_height();
@@ -577,8 +646,16 @@ impl Svga {
 		}
 	}
 
+	fn clear_dirty_pages(&mut self) {
+		if self.dirty_pages_any {
+			self.dirty_pages.fill(0);
+			self.dirty_pages_any = false;
+		}
+	}
+
 	fn mark_full_dirty(&mut self) {
 		let (_, yres, _, _, _, _) = self.active_geometry();
+		self.clear_dirty_pages();
 		self.dirty = true;
 		self.dirty_y0 = 0;
 		self.dirty_y1 = yres;
@@ -595,42 +672,113 @@ impl Svga {
 		if len == 0 {
 			return;
 		}
-		let (xres, yres, depth, virt_width, x_offset, y_offset) = self.active_geometry();
 		self.dirty = true;
+		self.dirty_pages_any = true;
+		let p0 = off >> DIRTY_PAGE_SHIFT;
+		let p1 = off.saturating_add(len - 1) >> DIRTY_PAGE_SHIFT;
+		let max_words = self.dirty_pages.len();
+		let w0 = p0 >> 6;
+		if w0 >= max_words {
+			return;
+		}
+		let w1 = p1 >> 6;
+		if w0 == w1 {
+			let bit_start = p0 & 63;
+			let count = (p1 & 63) - bit_start + 1;
+			let mask = if count == 64 { u64::MAX } else { ((1u64 << count) - 1) << bit_start };
+			self.dirty_pages[w0] |= mask;
+		} else {
+			let last_w = w1.min(max_words - 1);
+			self.dirty_pages[w0] |= u64::MAX << (p0 & 63);
+			for w in (w0 + 1)..last_w {
+				self.dirty_pages[w] = u64::MAX;
+			}
+			if w1 < max_words {
+				let end_bits = (p1 & 63) + 1;
+				self.dirty_pages[w1] |= if end_bits == 64 { u64::MAX } else { (1u64 << end_bits) - 1 };
+			} else {
+				self.dirty_pages[last_w] = u64::MAX;
+			}
+		}
+	}
+
+	/// Converts queued 4 KiB dirty page bits into row bounds and merges them into
+	/// `dirty_y0..dirty_y1` and every valid `render_cache` slot.
+	fn flush_dirty_pages(&mut self) {
+		if !self.dirty_pages_any {
+			return;
+		}
+		self.dirty_pages_any = false;
+		let (xres, yres, depth, virt_width, x_offset, y_offset) = self.active_geometry();
 		let bpp = Self::bytes_per_pixel_for(depth) as usize;
 		let stride = (xres.max(virt_width) as usize) * bpp;
-		if stride == 0 {
+		if stride == 0 || yres == 0 {
+			self.dirty_pages.fill(0);
 			self.mark_dirty_rows(0, yres);
 			return;
 		}
 		let x_off = (x_offset as usize) * bpp;
 		let y_off = y_offset as usize;
-		let (cy0, cy1) = if off >= x_off {
-			let rel_start = off - x_off;
-			let rel_end = rel_start + len - 1;
-			let ys = rel_start / stride;
-			let ye = rel_end / stride + 1;
-			if ye <= y_off {
-				return;
+		let vis_end = (y_off + yres as usize).saturating_mul(stride).saturating_add(x_off);
+		let vis_words = vis_end.div_ceil(1usize << DIRTY_PAGE_SHIFT).div_ceil(64).min(self.dirty_pages.len());
+		let stride_i = stride as i64;
+		let x_off_i = x_off as i64;
+		let yres_i = yres as i64;
+		let y_off_i = y_off as i64;
+		let vram_last = self.vram.len().saturating_sub(1);
+		let mut min_y = u32::MAX;
+		let mut max_y = 0u32;
+		for wi in 0..self.dirty_pages.len() {
+			let mut word = self.dirty_pages[wi];
+			if word == 0 {
+				continue;
 			}
-			let y_start = ys.saturating_sub(y_off);
-			let y_end = ye - y_off;
-			if y_start >= yres as usize {
-				return;
+			self.dirty_pages[wi] = 0;
+			if wi >= vis_words {
+				continue;
 			}
-			(y_start as u32, (y_end as u32).min(yres))
-		} else {
-			let yres_i = yres as i64;
-			let stride_i = stride as i64;
-			let x_off_i = x_off as i64;
-			let y_start = (off as i64 - x_off_i).div_euclid(stride_i) - y_off as i64;
-			let y_end = (off as i64 + len as i64 - 1 - x_off_i).div_euclid(stride_i) - y_off as i64 + 1;
-			if y_end <= 0 || y_start >= yres_i {
-				return;
+			while word != 0 {
+				let bit = word.trailing_zeros() as usize;
+				let run_mask = u64::MAX << bit;
+				let inverted = !(word | !run_mask);
+				let end_bit = if inverted == 0 { 64 } else { inverted.trailing_zeros() as usize };
+				let clear_mask = if end_bit == 64 {
+					u64::MAX << bit
+				} else {
+					((1u64 << end_bit) - 1) & (u64::MAX << bit)
+				};
+				word &= !clear_mask;
+				let start_off = ((wi << 6) + bit) << DIRTY_PAGE_SHIFT;
+				let end_off = ((((wi << 6) + end_bit) << DIRTY_PAGE_SHIFT) - 1).min(vram_last);
+				let (cy0, cy1) = if start_off >= x_off {
+					let rel_start = start_off - x_off;
+					let rel_end = end_off - x_off;
+					let ys = rel_start / stride;
+					let ye = rel_end / stride + 1;
+					if ye <= y_off {
+						continue;
+					}
+					let y_start = ys.saturating_sub(y_off);
+					let y_end = ye - y_off;
+					if y_start >= yres as usize {
+						continue;
+					}
+					(y_start as u32, (y_end as u32).min(yres))
+				} else {
+					let y_start = (start_off as i64 - x_off_i).div_euclid(stride_i) - y_off_i;
+					let y_end = (end_off as i64 - x_off_i).div_euclid(stride_i) - y_off_i + 1;
+					if y_end <= 0 || y_start >= yres_i {
+						continue;
+					}
+					(y_start.max(0) as u32, y_end.min(yres_i) as u32)
+				};
+				min_y = min_y.min(cy0);
+				max_y = max_y.max(cy1);
 			}
-			(y_start.max(0) as u32, y_end.min(yres_i) as u32)
-		};
-		self.mark_dirty_rows(cy0, cy1);
+		}
+		if min_y < max_y {
+			self.mark_dirty_rows(min_y, max_y);
+		}
 	}
 
 	pub fn edid(&self) -> &[u8; 128] {
@@ -1159,6 +1307,7 @@ impl Svga {
 	/// Renders the enabled mode into `out` (bytes R, G, B, A per pixel) and returns (w, h).
 	/// Only converts scanlines touched since the last render into `out`.
 	pub fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
+		self.flush_dirty_pages();
 		let (w, h, depth, _, _, _) = self.active_geometry();
 		let n = (w * h) as usize;
 		if n == 0 {
@@ -1241,6 +1390,7 @@ impl Svga {
 	/// Pass dirty_y0/dirty_y1 to redraw what the guest changed since the last render. The
 	/// rows convert in parallel bands (src/raster.rs).
 	pub fn render_rows(&mut self, out: &mut Vec<u32>, y0: u32, y1: u32) -> (u32, u32) {
+		self.flush_dirty_pages();
 		self.invalidate_render_cache();
 		self.render_rows_inner(out, y0, y1)
 	}
@@ -1351,6 +1501,7 @@ impl Svga {
 	/// The scanline band [y0, y1) written since the last call (None when nothing was), and
 	/// clears it, as render_rows does after a redraw.
 	pub fn take_dirty_band(&mut self) -> Option<(u32, u32)> {
+		self.flush_dirty_pages();
 		let (_, yres, _, _, _, _) = self.active_geometry();
 		let band = if self.dirty { Some((self.dirty_y0.min(yres), self.dirty_y1.min(yres))) } else { None };
 		self.dirty = false;
@@ -1461,7 +1612,29 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 		32 => {
 			if whole {
 				let src = &vram[row_src..row_src + line.len() * 4];
-				#[cfg(target_endian = "little")]
+				#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+				{
+					use core::arch::wasm32::{i8x16_swizzle, u32x4_splat, u8x16, v128, v128_load, v128_or, v128_store};
+					let mask = u8x16(2, 1, 0, 255, 6, 5, 4, 255, 10, 9, 8, 255, 14, 13, 12, 255);
+					let alpha = u32x4_splat(OPAQUE_BLACK);
+					let mut out_quads = line.chunks_exact_mut(4);
+					let mut in_quads = src.chunks_exact(16);
+					for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
+						// SAFETY: v128_load and v128_store permit unaligned wasm32 accesses;
+						// chunks_exact guarantees 16 input bytes and 4 output u32 pixels.
+						unsafe {
+							let v = v128_load(s.as_ptr() as *const v128);
+							let sw = v128_or(i8x16_swizzle(v, mask), alpha);
+							v128_store(dst.as_mut_ptr() as *mut v128, sw);
+						}
+					}
+					for (p, s) in out_quads.into_remainder().iter_mut().zip(in_quads.remainder().chunks_exact(4)) {
+						let px = u32::from_le_bytes(s.try_into().unwrap());
+						*p = ((px & 0x00FF_00FF).rotate_left(16)) | (px & 0x0000_FF00) | OPAQUE_BLACK;
+					}
+					return;
+				}
+				#[cfg(all(target_endian = "little", not(all(target_arch = "wasm32", target_feature = "simd128"))))]
 				{
 					let mut out_pairs = line.chunks_exact_mut(2);
 					let mut in_pairs = src.chunks_exact(8);
@@ -1496,10 +1669,36 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 		24 => {
 			if whole {
 				let src = &vram[row_src..row_src + line.len() * 3];
-				for (p, s) in line.iter_mut().zip(src.chunks_exact(3)) {
-					*p = rgba(s[2], s[1], s[0]);
+				#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+				{
+					use core::arch::wasm32::{i8x16_swizzle, u32x4_splat, u8x16, v128, v128_load, v128_or, v128_store};
+					let mask = u8x16(2, 1, 0, 255, 5, 4, 3, 255, 8, 7, 6, 255, 11, 10, 9, 255);
+					let alpha = u32x4_splat(OPAQUE_BLACK);
+					let mut si = 0usize;
+					let mut di = 0usize;
+					while si + 16 <= src.len() && di + 4 <= line.len() {
+						// SAFETY: v128_load and v128_store permit unaligned wasm32 accesses;
+						// the loop condition guarantees 16 readable source bytes and 4 output u32s.
+						unsafe {
+							let v = v128_load(src.as_ptr().add(si) as *const v128);
+							let sw = v128_or(i8x16_swizzle(v, mask), alpha);
+							v128_store(line.as_mut_ptr().add(di) as *mut v128, sw);
+						}
+						si += 12;
+						di += 4;
+					}
+					for (p, s) in line[di..].iter_mut().zip(src[si..].chunks_exact(3)) {
+						*p = rgba(s[2], s[1], s[0]);
+					}
+					return;
 				}
-				return;
+				#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+				{
+					for (p, s) in line.iter_mut().zip(src.chunks_exact(3)) {
+						*p = rgba(s[2], s[1], s[0]);
+					}
+					return;
+				}
 			}
 			for (x, p) in line.iter_mut().enumerate() {
 				let s = row_src + x * 3;
@@ -1512,31 +1711,20 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 				let mut out_quads = line.chunks_exact_mut(4);
 				let mut in_quads = src.chunks_exact(8);
 				for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
-					for i in 0..4 {
-						let px = u16::from_le_bytes([s[i * 2], s[i * 2 + 1]]) as u32;
-						let r = ((px >> 8) & 0xF8) | (px >> 13);
-						let g = ((px >> 3) & 0xFC) | ((px >> 9) & 0x03);
-						let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
-						dst[i] = OPAQUE_BLACK | (b << 16) | (g << 8) | r;
-					}
+					dst[0] = RGB565_LO[s[0] as usize] | RGB565_HI[s[1] as usize];
+					dst[1] = RGB565_LO[s[2] as usize] | RGB565_HI[s[3] as usize];
+					dst[2] = RGB565_LO[s[4] as usize] | RGB565_HI[s[5] as usize];
+					dst[3] = RGB565_LO[s[6] as usize] | RGB565_HI[s[7] as usize];
 				}
 				for (p, s) in out_quads.into_remainder().iter_mut().zip(in_quads.remainder().chunks_exact(2)) {
-					let px = u16::from_le_bytes([s[0], s[1]]) as u32;
-					let r = ((px >> 8) & 0xF8) | (px >> 13);
-					let g = ((px >> 3) & 0xFC) | ((px >> 9) & 0x03);
-					let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
-					*p = OPAQUE_BLACK | (b << 16) | (g << 8) | r;
+					*p = RGB565_LO[s[0] as usize] | RGB565_HI[s[1] as usize];
 				}
 				return;
 			}
 			for (x, p) in line.iter_mut().enumerate() {
 				let s = row_src + x * 2;
 				*p = if px_ok(s) {
-					let px = u16::from_le_bytes([vram[s], vram[s + 1]]) as u32;
-					let r = ((px >> 8) & 0xF8) | (px >> 13);
-					let g = ((px >> 3) & 0xFC) | ((px >> 9) & 0x03);
-					let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
-					OPAQUE_BLACK | (b << 16) | (g << 8) | r
+					RGB565_LO[vram[s] as usize] | RGB565_HI[vram[s + 1] as usize]
 				} else {
 					OPAQUE_BLACK
 				};
@@ -1545,23 +1733,23 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 		15 => {
 			if whole {
 				let src = &vram[row_src..row_src + line.len() * 2];
-				for (p, s) in line.iter_mut().zip(src.chunks_exact(2)) {
-					let px = u16::from_le_bytes([s[0], s[1]]) as u32;
-					let r = ((px >> 7) & 0xF8) | ((px >> 12) & 0x07);
-					let g = ((px >> 2) & 0xF8) | ((px >> 7) & 0x07);
-					let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
-					*p = OPAQUE_BLACK | (b << 16) | (g << 8) | r;
+				let mut out_quads = line.chunks_exact_mut(4);
+				let mut in_quads = src.chunks_exact(8);
+				for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
+					dst[0] = RGB555_LO[s[0] as usize] | RGB555_HI[s[1] as usize];
+					dst[1] = RGB555_LO[s[2] as usize] | RGB555_HI[s[3] as usize];
+					dst[2] = RGB555_LO[s[4] as usize] | RGB555_HI[s[5] as usize];
+					dst[3] = RGB555_LO[s[6] as usize] | RGB555_HI[s[7] as usize];
+				}
+				for (p, s) in out_quads.into_remainder().iter_mut().zip(in_quads.remainder().chunks_exact(2)) {
+					*p = RGB555_LO[s[0] as usize] | RGB555_HI[s[1] as usize];
 				}
 				return;
 			}
 			for (x, p) in line.iter_mut().enumerate() {
 				let s = row_src + x * 2;
 				*p = if px_ok(s) {
-					let px = u16::from_le_bytes([vram[s], vram[s + 1]]) as u32;
-					let r = ((px >> 7) & 0xF8) | ((px >> 12) & 0x07);
-					let g = ((px >> 2) & 0xF8) | ((px >> 7) & 0x07);
-					let b = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
-					OPAQUE_BLACK | (b << 16) | (g << 8) | r
+					RGB555_LO[vram[s] as usize] | RGB555_HI[vram[s + 1] as usize]
 				} else {
 					OPAQUE_BLACK
 				};
@@ -1586,14 +1774,32 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 
 
 /// Word-at-a-time mixing hash for tile change detection (not cryptographic; a collision
-/// costs one stale tile until its next write).
+/// costs one stale tile until its next write). Unrolled 4x u64 to break the serial chain.
 pub fn hash_bytes(mut h: u64, b: &[u8]) -> u64 {
-	let mut chunks = b.chunks_exact(8);
+	let mut blocks = b.chunks_exact(32);
+	if b.len() >= 32 {
+		let mut h0 = h;
+		let mut h1 = h ^ 0x517C_C1B7_2722_0A95;
+		let mut h2 = h ^ 0x9E37_79B9_7F4A_7C15;
+		let mut h3 = h ^ 0xBF58_476D_1CE4_E5B9;
+		for blk in &mut blocks {
+			let w0 = u64::from_le_bytes(blk[0..8].try_into().unwrap());
+			let w1 = u64::from_le_bytes(blk[8..16].try_into().unwrap());
+			let w2 = u64::from_le_bytes(blk[16..24].try_into().unwrap());
+			let w3 = u64::from_le_bytes(blk[24..32].try_into().unwrap());
+			h0 = (h0 ^ w0).wrapping_mul(HASH_MUL).rotate_left(29);
+			h1 = (h1 ^ w1).wrapping_mul(HASH_MUL).rotate_left(29);
+			h2 = (h2 ^ w2).wrapping_mul(HASH_MUL).rotate_left(29);
+			h3 = (h3 ^ w3).wrapping_mul(HASH_MUL).rotate_left(29);
+		}
+		h = (h0 ^ h1.rotate_left(11) ^ h2.rotate_left(23) ^ h3.rotate_left(37)).wrapping_mul(HASH_MUL).rotate_left(29);
+	}
+	let mut chunks = blocks.remainder().chunks_exact(8);
 	for c in &mut chunks {
-		h = (h ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+		h = (h ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(HASH_MUL).rotate_left(29);
 	}
 	for &x in chunks.remainder() {
-		h = (h ^ x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+		h = (h ^ x as u64).wrapping_mul(HASH_MUL).rotate_left(29);
 	}
 	h
 }
@@ -1803,5 +2009,42 @@ mod tests {
 
 		s.render(&mut buf_a);
 		assert_eq!(buf_a, buf_b);
+	}
+
+	#[test]
+	fn rgb565_and_rgb555_split_luts_match_shift_formulas() {
+		for px in 0u32..=0xFFFF {
+			let lo = (px & 0xFF) as usize;
+			let hi = ((px >> 8) & 0xFF) as usize;
+
+			let r565 = ((px >> 8) & 0xF8) | (px >> 13);
+			let g565 = ((px >> 3) & 0xFC) | ((px >> 9) & 0x03);
+			let b565 = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
+			assert_eq!(RGB565_LO[lo] | RGB565_HI[hi], OPAQUE_BLACK | (b565 << 16) | (g565 << 8) | r565);
+
+			let r555 = ((px >> 7) & 0xF8) | ((px >> 12) & 0x07);
+			let g555 = ((px >> 2) & 0xF8) | ((px >> 7) & 0x07);
+			let b555 = ((px << 3) & 0xF8) | ((px >> 2) & 0x07);
+			assert_eq!(RGB555_LO[lo] | RGB555_HI[hi], OPAQUE_BLACK | (b555 << 16) | (g555 << 8) | r555);
+		}
+	}
+
+	#[test]
+	fn dirty_page_bitset_handles_multi_word_and_offscreen_writes() {
+		let mut s = Svga::new(16 << 20);
+		for (i, v) in [(4u32, 0u32), (1, 160), (2, 120), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		assert!(s.take_dirty_band().is_some());
+		assert_eq!(s.take_dirty_band(), None);
+		// Off-screen write past 160 * 120 * 4 = 76800 bytes must not produce a visible dirty band.
+		s.lfb_write(8 * 1024 * 1024, &[0xAA, 0xBB, 0xCC, 0xDD]);
+		assert_eq!(s.take_dirty_band(), None);
+		// Visible write sets a bounded band.
+		s.lfb_write(10 * 160 * 4, &[0x11, 0x22, 0x33, 0x44]);
+		let band = s.take_dirty_band().expect("visible write must mark band dirty");
+		assert!(band.0 <= 10 && band.1 > 10);
+		assert_eq!(s.take_dirty_band(), None);
 	}
 }

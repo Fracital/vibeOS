@@ -119,6 +119,7 @@ struct RealResizeBatch {
 	saved: Option<SavedRealState>,
 	in_flight_instrs: u64,
 	polls: u32,
+	aborted: bool,
 }
 
 #[derive(Default)]
@@ -131,15 +132,49 @@ pub struct Win30DisplayResizer {
 
 impl Win30DisplayResizer {
 	pub fn is_active(&self) -> bool {
-		self.batch.is_some()
+		self.batch.as_ref().is_some_and(|b| !b.aborted)
 	}
 
 	pub fn has_active_planar_size(&self) -> bool {
 		self.active_planar_size.is_some()
 	}
 
-	pub fn reset(&mut self, hw: &mut Hw) {
+	/// Scrubs all armed entry hooks and return traps before writing a snapshot.
+	pub fn disarm_all(&mut self, hw: &mut Hw) {
 		self.disarm(hw);
+	}
+
+	/// Returns true when at least one real-mode resize entry hook or return trap is armed.
+	pub fn has_active_traps(&self) -> bool {
+		self.batch.as_ref().is_some_and(|b| b.ret_armed || b.hooks.iter().any(|h| h.armed))
+	}
+
+	/// Restores original bytes for every armed real-mode resize hook and return trap inside `mem`
+	/// without mutating live state (used when serializing VDS1 snapshots).
+	pub fn unpatch_all_into(&self, mem: &mut dyn crate::hle64::GuestPhysMem64) {
+		fn restore_if_match(mem: &mut dyn crate::hle64::GuestPhysMem64, phys: &[u64; 3], trap: &[u8; 3], orig: &[u8; 3]) {
+			let mut cur = [0u8; 3];
+			let ok = (0..3).all(|k| mem.read_phys_bytes(phys[k], &mut cur[k..k + 1]));
+			if ok && &cur == trap {
+				for k in 0..3 {
+					let _ = mem.write_phys_bytes(phys[k], &orig[k..k + 1]);
+				}
+			}
+		}
+		if let Some(batch) = self.batch.as_ref() {
+			for h in &batch.hooks {
+				if h.armed {
+					restore_if_match(mem, &h.phys, &TRAP_ENTRY, &h.orig);
+				}
+			}
+			if batch.ret_armed {
+				restore_if_match(mem, &batch.ret_phys, &TRAP_RET, &batch.ret_orig);
+			}
+		}
+	}
+
+	pub fn reset(&mut self, hw: &mut Hw) {
+		self.disarm_all(hw);
 		self.batch = None;
 		self.pending_resize = None;
 		self.active_planar_size = None;
@@ -542,6 +577,7 @@ impl Win30DisplayResizer {
 					saved: None,
 					in_flight_instrs: 0,
 					polls: 0,
+					aborted: false,
 				});
 			}
 		}
@@ -799,12 +835,9 @@ impl Win30DisplayResizer {
 						&& win_w >= (old_w as i16).saturating_sub(16)
 						&& win_h >= (old_h as i16).saturating_sub(72)
 					{
-						// Windows 2.03 MS-DOS Executive sits at (2, 2, 638, 423) leaving a bottom strip for icons.
-						let right_margin = (old_w as i16).saturating_sub(right).max(0) as u16;
-						let icon_strip_h = (old_h as i16).saturating_sub(bottom).max(0) as u16;
-						let target_w = new_w.saturating_sub(left as u16).saturating_sub(right_margin);
-						let target_h = new_h.saturating_sub(top as u16).saturating_sub(icon_strip_h);
-						move_specs.push((hwnd, left, top, target_w, target_h));
+						// Windows 2.03 MS-DOS Executive boots at (2, 2, 638, 423); expand it to fill
+						// the full resized screen (0, 0, new_w, new_h) with no cyan desktop gap.
+						move_specs.push((hwnd, 0, 0, new_w, new_h));
 					} else if right > new_w as i16 || bottom > new_h as i16 || left < 0 || top < 0 {
 						let cw = win_w.clamp(120.min(new_w as i16), new_w as i16);
 						let ch = win_h.clamp(80.min(new_h as i16), new_h as i16);
@@ -886,6 +919,7 @@ impl Win30DisplayResizer {
 					saved: None,
 					in_flight_instrs: 0,
 					polls: 0,
+					aborted: false,
 				});
 			}
 		}
@@ -900,24 +934,41 @@ impl Win30DisplayResizer {
 	}
 
 	pub fn poll(&mut self, cpu: &Cpu, hw: &mut Hw, executed: u64) {
-		let mut timed_out = false;
+		let mut timed_out_entry = false;
+		let mut timed_out_in_flight: Option<u64> = None;
 		let mut need_wake = false;
 		if let Some(batch) = self.batch.as_mut() {
+			if batch.aborted {
+				// Keep TRAP_RET armed and batch intact so the guest can still restore cleanly
+				// if it eventually returns from the timed-out call.
+				return;
+			}
 			if batch.saved.is_some() {
 				batch.in_flight_instrs = batch.in_flight_instrs.saturating_add(executed);
 				if batch.in_flight_instrs >= IN_FLIGHT_TIMEOUT_INSTRS {
-					timed_out = true;
+					batch.aborted = true;
+					batch.calls.clear();
+					timed_out_in_flight = Some(batch.in_flight_instrs);
 				}
 			} else {
 				batch.polls = batch.polls.saturating_add(1);
 				if batch.polls > 600 {
-					timed_out = true;
+					timed_out_entry = true;
 				} else if batch.polls % 8 == 1 && hw.chip.kbd_queue_len().0 == 0 {
 					need_wake = true;
 				}
 			}
 		}
-		if timed_out {
+		if let Some(instrs) = timed_out_in_flight {
+			self.pending_resize = None;
+			self.note(format!(
+				"Win3.0/2.03 resize batch timed out after {instrs} instructions; marking aborted (keeping TRAP_RET armed)"
+			));
+			return;
+		}
+		if timed_out_entry {
+			// No call is in flight yet (saved is None), so the guest stack does not point to
+			// TRAP_RET. Safe to disarm entry hooks and drop the batch.
 			self.disarm(hw);
 			self.batch = None;
 			if let Some((pw, ph)) = self.pending_resize.take() {
@@ -1039,18 +1090,15 @@ impl Win30DisplayResizer {
 			let cur_ss = cpu.seg[SS].selector;
 			let cur_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
 			if cur_ss != saved.ss || cur_sp != saved.expected_ret_sp {
-				if batch.ret_armed {
-					if bytes_are(&hw.ram, &batch.ret_phys, &TRAP_RET) {
-						write_phys_3(hw, &batch.ret_phys, &batch.ret_orig);
-					}
-					batch.ret_armed = false;
-				}
+				// Put batch back and keep TRAP_RET armed so the owning guest task still completes
+				// or restores cleanly instead of leaking patched bytes.
 				cpu.rip = cpu.rip.wrapping_sub(3) & 0xFFFF;
+				self.batch = Some(batch);
 				return true;
 			}
 		}
 		batch.in_flight_instrs = 0;
-		if !batch.calls.is_empty() && Self::dispatch_next_call(cpu, hw, &mut batch) {
+		if !batch.aborted && !batch.calls.is_empty() && Self::dispatch_next_call(cpu, hw, &mut batch) {
 			self.batch = Some(batch);
 			return true;
 		}
@@ -1068,7 +1116,9 @@ impl Win30DisplayResizer {
 			let _ = cpu.load_segment(hw, DS, saved.ds);
 			let _ = cpu.load_segment(hw, ES, saved.es);
 		}
-		if let Some((pw, ph)) = self.pending_resize.take() {
+		if batch.aborted {
+			self.note("timed-out Win3.0/2.03 resize batch hit TRAP_RET; restoring registers and disarming".to_string());
+		} else if let Some((pw, ph)) = self.pending_resize.take() {
 			let _ = self.request(cpu, hw, pw, ph);
 		}
 		true
@@ -1689,8 +1739,8 @@ mod tests {
 		assert_eq!(m.board.hw.vga.width, 640);
 		assert_eq!(m.board.hw.vga.height, 480);
 
-		let (w1, h1) = m.request_display_resize(1280, 694);
-		assert_eq!((w1, h1), (960, 520));
+		let (w1, h1) = m.request_display_resize(1280, 720);
+		assert_eq!((w1, h1), (944, 532));
 		for _ in 0..40 {
 			m.run_instructions(200_000);
 			if !m.board.win30_display_resize.is_active() {
@@ -1703,9 +1753,53 @@ mod tests {
 		}
 		let mut fb = Vec::new();
 		let (rw, rh) = m.render(&mut fb);
-		assert_eq!((rw, rh), (960, 520));
+		assert_eq!((rw, rh), (944, 532));
 		if let Ok(out_dir) = std::env::var("WIN30_RESIZE_PNG_DIR") {
-			save_rgba_png(&Path::new(&out_dir).join("win203_resized_960x520.png"), rw, rh, &fb);
+			save_rgba_png(&Path::new(&out_dir).join("win203_resized_944x532.png"), rw, rh, &fb);
+		}
+		// Verify MS-DOS Executive fills the full height and width with no cyan desktop gap.
+		let is_cyan_bg = |px: u32| -> bool {
+			let r = px & 0xFF;
+			let g = (px >> 8) & 0xFF;
+			let b = (px >> 16) & 0xFF;
+			r < 120 && g > 200 && b > 200
+		};
+		let mut cyan_bottom = 0usize;
+		for y in (rh as usize - 56)..(rh as usize - 6) {
+			for x in 10..(rw as usize - 10) {
+				if is_cyan_bg(fb[y * (rw as usize) + x]) {
+					cyan_bottom += 1;
+				}
+			}
+		}
+		assert_eq!(cyan_bottom, 0, "cyan desktop background exposed at bottom of Win 2.03");
+		let mut cyan_sides = 0usize;
+		for y in 40..(rh as usize - 6) {
+			if is_cyan_bg(fb[y * (rw as usize) + 1]) {
+				cyan_sides += 1;
+			}
+			if is_cyan_bg(fb[y * (rw as usize) + (rw as usize - 2)]) {
+				cyan_sides += 1;
+			}
+		}
+		assert_eq!(cyan_sides, 0, "cyan desktop background exposed on left/right edges of Win 2.03");
+
+		let (w_wide, h_wide) = m.request_display_resize(1280, 694);
+		assert_eq!((w_wide, h_wide), (960, 520));
+		for _ in 0..40 {
+			m.run_instructions(200_000);
+			if !m.board.win30_display_resize.is_active() {
+				break;
+			}
+		}
+		assert!(!m.board.win30_display_resize.is_active(), "win203 960x520 resize batch did not finish");
+		for _ in 0..15 {
+			m.run_instructions(200_000);
+		}
+		let (rw_wide, rh_wide) = m.render(&mut fb);
+		assert_eq!((rw_wide, rh_wide), (960, 520));
+		if let Ok(out_dir) = std::env::var("WIN30_RESIZE_PNG_DIR") {
+			save_rgba_png(&Path::new(&out_dir).join("win203_resized_960x520.png"), rw_wide, rh_wide, &fb);
 		}
 
 		let (w2, h2) = m.request_display_resize(640, 480);

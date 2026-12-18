@@ -387,8 +387,31 @@ fn r32(ram: &[u8], o: usize) -> u32 {
 	u32::from_le_bytes([ram[o], ram[o + 1], ram[o + 2], ram[o + 3]])
 }
 
+const PAGE_SIZE: usize = 4096;
+
+#[inline]
+fn page_is_zero(page: &[u8]) -> bool {
+	let mut it = page.chunks_exact(8);
+	for c in &mut it {
+		if u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) != 0 {
+			return false;
+		}
+	}
+	it.remainder().iter().all(|&b| b == 0)
+}
+
+fn for_each_nonzero_page(ram: &[u8], mut f: impl FnMut(usize, &[u8])) {
+	let mut base = 0usize;
+	for page in ram.chunks(PAGE_SIZE) {
+		if !page_is_zero(page) {
+			f(base, page);
+		}
+		base += page.len();
+	}
+}
+
 fn get32(ram: &[u8], o: usize) -> Option<u32> {
-	if o + 4 <= ram.len() {
+	if o.checked_add(4).is_some_and(|end| end <= ram.len()) {
 		Some(r32(ram, o))
 	} else {
 		None
@@ -490,12 +513,6 @@ fn v_ansi(ram: &[u8], p: Paging, va: u32) -> Option<String> {
 	Some(s)
 }
 
-fn words(ram: &[u8]) -> impl Iterator<Item = (usize, u32)> + '_ {
-	ram.chunks_exact(4)
-		.enumerate()
-		.map(|(i, c)| (i * 4, u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
-}
-
 fn pte_matches(lo: u32, hi: u32, target: usize) -> bool {
 	lo & 0xffff_f001 == (target as u32 | 1) && hi & 0x7fff_fff0 == 0
 }
@@ -515,7 +532,7 @@ pub fn derive_paging(ram: &[u8], va: u32, pa: usize) -> Option<Paging> {
 			break;
 		}
 		let k = (pg << 12) + pt_idx;
-		if !pte_matches(q(k), q(k + 4), frame) {
+		if k + 8 > ram.len() || !pte_matches(q(k), q(k + 4), frame) {
 			continue;
 		}
 		pts += 1;
@@ -526,24 +543,38 @@ pub fn derive_paging(ram: &[u8], va: u32, pa: usize) -> Option<Paging> {
 				break;
 			}
 			let k2 = (pg2 << 12) + pd_idx;
-			if !pte_matches(q(k2), q(k2 + 4), pt) {
+			if k2 + 8 > ram.len() || !pte_matches(q(k2), q(k2 + 4), pt) {
 				continue;
 			}
 			pds += 1;
 			let pd = pg2 << 12;
-			let mut k3 = quadrant * 8;
-			while k3 + 8 <= ram.len() {
-				if q(k3) & 0xffff_f001 == (pd as u32 | 1) && q(k3 + 4) == 0 {
-					let base = k3 - quadrant * 8;
-					let good = (0..4).all(|e| {
-						let lo = q(base + e * 8);
-						lo & 1 != 0 && lo & 0x1e6 == 0 && q(base + e * 8 + 4) & 0xffff_fff0 == 0
-					});
-					if good && translate(ram, Paging::Pae(base), va) == Some(pa) {
-						return Some(Paging::Pae(base));
-					}
+			let mut found_pae = None;
+			for_each_nonzero_page(ram, |page_base, page| {
+				if found_pae.is_some() {
+					return;
 				}
-				k3 += 32;
+				let mut off = quadrant * 8;
+				while off + 8 <= page.len() {
+					let k3 = page_base + off;
+					let base = k3 - quadrant * 8;
+					if base + 32 <= ram.len()
+						&& r32(page, off) & 0xffff_f001 == (pd as u32 | 1)
+						&& r32(page, off + 4) == 0
+					{
+						let good = (0..4).all(|e| {
+							let lo = q(base + e * 8);
+							lo & 1 != 0 && lo & 0x1e6 == 0 && q(base + e * 8 + 4) & 0xffff_fff0 == 0
+						});
+						if good && translate(ram, Paging::Pae(base), va) == Some(pa) {
+							found_pae = Some(Paging::Pae(base));
+							return;
+						}
+					}
+					off += 32;
+				}
+			});
+			if let Some(p) = found_pae {
+				return Some(p);
 			}
 		}
 	}
@@ -555,18 +586,20 @@ pub fn derive_paging(ram: &[u8], va: u32, pa: usize) -> Option<Paging> {
 		if pts >= 8 {
 			break;
 		}
-		if q((pg << 12) + pt_idx) & 0xffff_f001 != (frame as u32 | 1) {
+		let k = (pg << 12) + pt_idx;
+		if k + 4 > ram.len() || q(k) & 0xffff_f001 != (frame as u32 | 1) {
 			continue;
 		}
 		pts += 1;
 		let pt = pg << 12;
 		for pg2 in 0..pages {
-			if q((pg2 << 12) + pd_idx) & 0xffff_f001 != (pt as u32 | 1) {
+			let k2 = (pg2 << 12) + pd_idx;
+			if k2 + 4 > ram.len() || q(k2) & 0xffff_f001 != (pt as u32 | 1) {
 				continue;
 			}
 			let pd = pg2 << 12;
 			// NT maps the page directory at 0xC0300000
-			if q(pd + 0xc00) & 0xffff_f001 != (pd as u32 | 1) {
+			if pd + 0xc04 > ram.len() || q(pd + 0xc00) & 0xffff_f001 != (pd as u32 | 1) {
 				continue;
 			}
 			if translate(ram, Paging::X86(pd), va) == Some(pa) {
@@ -955,35 +988,46 @@ fn reverse_frames(ram: &[u8], p: Paging) -> HashMap<usize, u32> {
 fn win9x_mappings(ram: &[u8], phys: usize) -> Vec<(u32, Paging)> {
 	let want = (phys & !0xfff) as u32 | 1;
 	let mut pts: HashMap<usize, usize> = HashMap::new();
-	for (o, v) in words(ram) {
-		if v & 0xffff_f001 == want && pts.len() < 1024 {
-			pts.insert(o & !0xfff, (o & 0xfff) >> 2);
+	for_each_nonzero_page(ram, |page_base, page| {
+		if pts.len() >= 1024 {
+			return;
 		}
-	}
+		for (i, c) in page.chunks_exact(4).enumerate() {
+			let v = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+			if v & 0xffff_f001 == want && pts.len() < 1024 {
+				pts.insert(page_base, i);
+			}
+		}
+	});
 	let mut out = Vec::new();
 	if pts.is_empty() {
 		return out;
 	}
-	for (o, v) in words(ram) {
-		if v & 1 == 0 || v & 0x80 != 0 {
-			continue;
+	for_each_nonzero_page(ram, |page_base, page| {
+		if out.len() >= 16 {
+			return;
 		}
-		let Some(&i) = pts.get(&((v & 0xffff_f000) as usize)) else {
-			continue;
-		};
-		let pd = o & !0xfff;
-		let va = ((((o & 0xfff) >> 2) << 22) | (i << 12) | (phys & 0xfff)) as u32;
-		let p = Paging::X86(pd);
-		if !(0x8000_0000..0xc000_0000).contains(&va) || translate(ram, p, va) != Some(phys) {
-			continue;
-		}
-		if translate(ram, p, WIN9X_PAGEDIR_VA) == Some(pd) {
-			out.push((va, p));
-			if out.len() >= 16 {
-				break;
+		for (i, c) in page.chunks_exact(4).enumerate() {
+			let v = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+			if v & 1 == 0 || v & 0x80 != 0 {
+				continue;
+			}
+			let Some(&pt_i) = pts.get(&((v & 0xffff_f000) as usize)) else {
+				continue;
+			};
+			let va = ((i << 22) | (pt_i << 12) | (phys & 0xfff)) as u32;
+			let p = Paging::X86(page_base);
+			if !(0x8000_0000..0xc000_0000).contains(&va) || translate(ram, p, va) != Some(phys) {
+				continue;
+			}
+			if translate(ram, p, WIN9X_PAGEDIR_VA) == Some(page_base) {
+				out.push((va, p));
+				if out.len() >= 16 {
+					return;
+				}
 			}
 		}
-	}
+	});
 	out
 }
 
@@ -1001,43 +1045,54 @@ fn find_text_heap(ram: &[u8], p: Paging, offsets: &[u32]) -> Option<u32> {
 	};
 	let end = ram.len().saturating_sub(0x200);
 	let mut tried = 0;
-	let mut x = 8;
-	while x < end && tried < 16 {
-		let c = ram[x];
-		x += 2;
-		let x = x - 2;
-		if !(0x20..=0x7e).contains(&c) {
-			continue;
+	let mut found = None;
+	for_each_nonzero_page(ram, |page_base, page| {
+		if found.is_some() || tried >= 16 || page_base >= end {
+			return;
 		}
-		let prev = r16(ram, x - 4) as usize;
-		if prev & 1 == 0 || prev & !3 >= t - 4 {
-			continue;
+		let start_off = if page_base == 0 { 8 } else { 0 };
+		let mut off = start_off;
+		while off < page.len() && tried < 16 {
+			let x = page_base + off;
+			off += 2;
+			if x >= end {
+				break;
+			}
+			let c = ram[x];
+			if !(0x20..=0x7e).contains(&c) {
+				continue;
+			}
+			let prev = r16(ram, x - 4) as usize;
+			if prev & 1 == 0 || prev & !3 >= t - 4 {
+				continue;
+			}
+			let next = r16(ram, x - 2) as usize;
+			if next <= t || next - t > 0x400 {
+				continue;
+			}
+			let prev_at = (x - 4).wrapping_sub(t - 4 - (prev & !3));
+			if prev_at >= ram.len() || (prev_at ^ x) & !0xfff != 0 || r16(ram, prev_at + 2) as usize != t - 4 {
+				continue;
+			}
+			let len = ram[x..(x + next - t).min(ram.len())].iter().position(|&b| b == 0);
+			if len.is_none() {
+				continue;
+			}
+			tried += 1;
+			let base = match &rev {
+				None => (x - t) as u32,
+				Some(r) => match r.get(&(x & !0xfff)) {
+					Some(pg) => pg.wrapping_add((x & 0xfff) as u32).wrapping_sub(t as u32),
+					None => continue,
+				},
+			};
+			if uniq.iter().filter(|&&o| local_heap_string(ram, p, base, o).is_some()).count() >= need {
+				found = Some(base);
+				return;
+			}
 		}
-		let next = r16(ram, x - 2) as usize;
-		if next <= t || next - t > 0x400 {
-			continue;
-		}
-		let prev_at = (x - 4).wrapping_sub(t - 4 - (prev & !3));
-		if prev_at >= ram.len() || (prev_at ^ x) & !0xfff != 0 || r16(ram, prev_at + 2) as usize != t - 4 {
-			continue;
-		}
-		let len = ram[x..(x + next - t).min(ram.len())].iter().position(|&b| b == 0);
-		if len.is_none() {
-			continue;
-		}
-		tried += 1;
-		let base = match &rev {
-			None => (x - t) as u32,
-			Some(r) => match r.get(&(x & !0xfff)) {
-				Some(pg) => pg.wrapping_add((x & 0xfff) as u32).wrapping_sub(t as u32),
-				None => continue,
-			},
-		};
-		if uniq.iter().filter(|&&o| local_heap_string(ram, p, base, o).is_some()).count() >= need {
-			return Some(base);
-		}
-	}
-	None
+	});
+	found
 }
 
 fn is_atom_entry(ram: &[u8], p: usize) -> bool {
@@ -1060,35 +1115,45 @@ fn find_atom_table(ram: &[u8], p: Paging, atoms: &[u16]) -> Option<u32> {
 	} else {
 		Some(reverse_frames(ram, p))
 	};
-	let mut q = 0;
-	while q + 0x60 < ram.len() {
-		let at = q;
-		q += 2;
-		if !is_atom_entry(ram, at) {
-			continue;
+	let mut found = None;
+	for_each_nonzero_page(ram, |page_base, page| {
+		if found.is_some() {
+			return;
 		}
-		let base = match &rev {
-			None => match (at as u32).checked_sub(h0) {
-				Some(b) => b,
-				None => continue,
-			},
-			Some(r) => match r.get(&(at & !0xfff)) {
-				Some(pg) => pg.wrapping_add((at & 0xfff) as u32).wrapping_sub(h0),
-				None => continue,
-			},
-		};
-		let bad = uniq
-			.iter()
-			.filter(|&&a| match translate(ram, p, base.wrapping_add(((a & 0x3fff) as u32) << 2)) {
-				Some(e) if e + 0x60 < ram.len() => !is_atom_entry(ram, e),
-				_ => true,
-			})
-			.count();
-		if bad <= allowed_bad {
-			return Some(base);
+		let mut off = 0usize;
+		while off < page.len() {
+			let at = page_base + off;
+			off += 2;
+			if at + 0x60 >= ram.len() {
+				return;
+			}
+			if !is_atom_entry(ram, at) {
+				continue;
+			}
+			let base = match &rev {
+				None => match (at as u32).checked_sub(h0) {
+					Some(b) => b,
+					None => continue,
+				},
+				Some(r) => match r.get(&(at & !0xfff)) {
+					Some(pg) => pg.wrapping_add((at & 0xfff) as u32).wrapping_sub(h0),
+					None => continue,
+				},
+			};
+			let bad = uniq
+				.iter()
+				.filter(|&&a| match translate(ram, p, base.wrapping_add(((a & 0x3fff) as u32) << 2)) {
+					Some(e) if e + 0x60 < ram.len() => !is_atom_entry(ram, e),
+					_ => true,
+				})
+				.count();
+			if bad <= allowed_bad {
+				found = Some(base);
+				return;
+			}
 		}
-	}
-	None
+	});
+	found
 }
 
 fn attach_text_heap(ram: &[u8], root: &mut Root) {
@@ -1125,76 +1190,88 @@ fn attach_text_heap(ram: &[u8], root: &mut Root) {
 fn scan_small(ram: &[u8], w: i32, h: i32) -> Option<Root> {
 	let end = ram.len().saturating_sub(0x60);
 	let wh = ((h as u32) << 16) | w as u32;
-	let mut x = 0x20;
-	while x < end {
-		let o = x;
-		x += 2;
-		if r16(ram, o + 4) as i32 != w || r16(ram, o + 6) as i32 != h || r32(ram, o) != 0 || r32(ram, o + 8) != 0 || r32(ram, o + 12) != wh
-		{
-			continue;
+	let mut found = None;
+	for_each_nonzero_page(ram, |page_base, page| {
+		if found.is_some() || page_base >= end {
+			return;
 		}
-		let p9 = o.wrapping_sub(WIN9X.rc_window as usize);
-		if p9 < ram.len() && p9 & 3 == 0 && is_small_desktop(ram, &WIN9X, p9, w, h) {
-			let s = r32(ram, p9 + WIN9X.self_.unwrap() as usize);
-			if s != 0 && s < 0x0100_0000 && (s as usize ^ p9) & 0xfff == 0 {
-				for (va, paging) in win9x_mappings(ram, p9) {
-					let root = Root {
-						era: Era::Win9x,
-						desktop_phys: p9,
-						desktop_va: s,
-						paging,
-						heap_base: va.wrapping_sub(s),
-						text_base: None,
-						atom_base: None,
-						width: w,
-						height: h,
-					};
-					if stats(ram, &root).is_some_and(|s| s.windows > 0) {
-						return Some(root);
+		let start_off = if page_base == 0 { 0x20 } else { 0 };
+		let mut off = start_off;
+		while off < page.len() {
+			let o = page_base + off;
+			off += 2;
+			if o >= end {
+				return;
+			}
+			if r16(ram, o + 4) as i32 != w || r16(ram, o + 6) as i32 != h || r32(ram, o) != 0 || r32(ram, o + 8) != 0 || r32(ram, o + 12) != wh
+			{
+				continue;
+			}
+			let p9 = o.wrapping_sub(WIN9X.rc_window as usize);
+			if p9 < ram.len() && p9 & 3 == 0 && is_small_desktop(ram, &WIN9X, p9, w, h) {
+				let s = r32(ram, p9 + WIN9X.self_.unwrap() as usize);
+				if s != 0 && s < 0x0100_0000 && (s as usize ^ p9) & 0xfff == 0 {
+					for (va, paging) in win9x_mappings(ram, p9) {
+						let root = Root {
+							era: Era::Win9x,
+							desktop_phys: p9,
+							desktop_va: s,
+							paging,
+							heap_base: va.wrapping_sub(s),
+							text_base: None,
+							atom_base: None,
+							width: w,
+							height: h,
+						};
+						if stats(ram, &root).is_some_and(|s| s.windows > 0) {
+							found = Some(root);
+							return;
+						}
 					}
 				}
 			}
-		}
-		let p16 = o.wrapping_sub(WIN16.rc_window as usize);
-		if p16 < ram.len() && is_small_desktop(ram, &WIN16, p16, w, h) {
-			let child = r16(ram, p16 + WIN16.child as usize) as usize;
-			let mut hwnd = 2;
-			while hwnd < 0x10000 && hwnd <= p16 {
-				let base = p16 - hwnd;
-				let c = base + child;
-				if c + 0x40 <= ram.len() && r16(ram, c + WIN16.parent as usize) as usize == hwnd {
-					let root = Root {
-						era: Era::Win16,
-						desktop_phys: p16,
-						desktop_va: hwnd as u32,
-						paging: Paging::Flat,
-						heap_base: base as u32,
-						text_base: None,
-						atom_base: Some(base as u32),
-						width: w,
-						height: h,
-					};
-					let mut st = Stats::default();
-					if walk_small(
-						ram,
-						&root,
-						&WIN16,
-						Options {
-							children: true,
-							visible_only: false,
-						},
-						None,
-						&mut st,
-					) && st.windows > 1
-					{
-						return Some(root);
+			let p16 = o.wrapping_sub(WIN16.rc_window as usize);
+			if p16 < ram.len() && is_small_desktop(ram, &WIN16, p16, w, h) {
+				let child = r16(ram, p16 + WIN16.child as usize) as usize;
+				let mut hwnd = 2;
+				while hwnd < 0x10000 && hwnd <= p16 {
+					let base = p16 - hwnd;
+					let c = base + child;
+					if c + 0x40 <= ram.len() && r16(ram, c + WIN16.parent as usize) as usize == hwnd {
+						let root = Root {
+							era: Era::Win16,
+							desktop_phys: p16,
+							desktop_va: hwnd as u32,
+							paging: Paging::Flat,
+							heap_base: base as u32,
+							text_base: None,
+							atom_base: Some(base as u32),
+							width: w,
+							height: h,
+						};
+						let mut st = Stats::default();
+						if walk_small(
+							ram,
+							&root,
+							&WIN16,
+							Options {
+								children: true,
+								visible_only: false,
+							},
+							None,
+							&mut st,
+						) && st.windows > 1
+						{
+							found = Some(root);
+							return;
+						}
 					}
+					hwnd += 2;
 				}
-				hwnd += 2;
 			}
 		}
-	}
-	None
+	});
+	found
 }
 
 /// Finds the guest window list root, from the stock snapshot table first, then by a scan of RAM
@@ -1231,48 +1308,58 @@ pub fn detect(ram: &[u8], width: i32, height: i32, skip_known: bool) -> Option<R
 	let mut best: Option<(i64, Root)> = None;
 	let mut last: Option<Paging> = None;
 	let mut found = 0;
-	for (o, v) in words(ram) {
+	for_each_nonzero_page(ram, |page_base, page| {
 		if found >= 64 {
-			break;
+			return;
 		}
-		if v as i32 != w || o < 8 || o + 8 > ram.len() || r32(ram, o + 4) as i32 != h || r32(ram, o - 8) != 0 || r32(ram, o - 4) != 0 {
-			continue;
-		}
-		let rc = o - 8;
-		for l in &NT_LAYOUTS {
-			let Some(phys) = rc.checked_sub(l.rc_window) else {
-				continue;
-			};
-			if !is_nt_desktop(ram, l, phys, w, h) {
+		for (idx, chunk) in page.chunks_exact(4).enumerate() {
+			if found >= 64 {
+				return;
+			}
+			let v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+			if v as i32 != w {
 				continue;
 			}
-			found += 1;
-			let va = r32(ram, phys + l.self_);
-			let paging = match last {
-				Some(p) if translate(ram, p, va) == Some(phys) => Some(p),
-				_ => derive_paging(ram, va, phys),
-			};
-			let Some(paging) = paging else { continue };
-			last = Some(paging);
-			let root = Root {
-				era: l.era,
-				desktop_phys: phys,
-				desktop_va: va,
-				paging,
-				heap_base: 0,
-				text_base: None,
-				atom_base: None,
-				width: w,
-				height: h,
-			};
-			if let Some(s) = stats(ram, &root) {
-				let score = s.visible as i64 * 1000 + s.titled as i64 * 10 + s.windows as i64 - s.bad_titles as i64 * 100;
-				if best.as_ref().is_none_or(|(b, _)| score > *b) {
-					best = Some((score, root));
+			let o = page_base + idx * 4;
+			if o < 8 || o + 8 > ram.len() || r32(ram, o + 4) as i32 != h || r32(ram, o - 8) != 0 || r32(ram, o - 4) != 0 {
+				continue;
+			}
+			let rc = o - 8;
+			for l in &NT_LAYOUTS {
+				let Some(phys) = rc.checked_sub(l.rc_window) else {
+					continue;
+				};
+				if !is_nt_desktop(ram, l, phys, w, h) {
+					continue;
+				}
+				found += 1;
+				let va = r32(ram, phys + l.self_);
+				let paging = match last {
+					Some(p) if translate(ram, p, va) == Some(phys) => Some(p),
+					_ => derive_paging(ram, va, phys),
+				};
+				let Some(paging) = paging else { continue };
+				last = Some(paging);
+				let root = Root {
+					era: l.era,
+					desktop_phys: phys,
+					desktop_va: va,
+					paging,
+					heap_base: 0,
+					text_base: None,
+					atom_base: None,
+					width: w,
+					height: h,
+				};
+				if let Some(s) = stats(ram, &root) {
+					let score = s.visible as i64 * 1000 + s.titled as i64 * 10 + s.windows as i64 - s.bad_titles as i64 * 100;
+					if best.as_ref().is_none_or(|(b, _)| score > *b) {
+						best = Some((score, root));
+					}
 				}
 			}
 		}
-	}
+	});
 	if let Some((_, r)) = best {
 		return Some(r);
 	}
@@ -1315,15 +1402,20 @@ pub fn find_queue_vas(ram: &[u8], root: &Root) -> Option<Vec<u32>> {
 	let p = root.paging;
 	let mut queues = HashSet::new();
 	let mut threads = HashSet::new();
-	let mut va = r32(ram, root.desktop_phys + l.child);
+	let mut va = get32(ram, root.desktop_phys.saturating_add(l.child))?;
 	let mut guard = 0;
 	while va != 0 && guard < MAX_WINDOWS {
 		guard += 1;
 		let Some(phys) = translate(ram, p, va) else {
 			break;
 		};
-		let pti = r32(ram, phys + l.pti);
-		let rpdesk = r32(ram, phys + l.rpdesk);
+		let (Some(pti), Some(rpdesk), Some(next_va)) = (
+			get32(ram, phys.saturating_add(l.pti)),
+			get32(ram, phys.saturating_add(l.rpdesk)),
+			get32(ram, phys.saturating_add(l.next)),
+		) else {
+			break;
+		};
 		if pti != 0 && threads.insert(pti) {
 			// THREADINFO: ..., ppi, pq, spklActive, pcti, rpdesk: find rpdesk and step back
 			let mut off = 0x20;
@@ -1342,7 +1434,7 @@ pub fn find_queue_vas(ram: &[u8], root: &Root) -> Option<Vec<u32>> {
 				off += 4;
 			}
 		}
-		va = r32(ram, phys + l.next);
+		va = next_va;
 	}
 	Some(queues.into_iter().collect())
 }
@@ -1386,4 +1478,66 @@ pub fn hide_cursor(ram: &mut [u8], root: &Root) -> Option<usize> {
 		written += 1;
 	}
 	Some(written)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn page_is_zero_skips_zero_pages_and_detects_nonzero_bytes() {
+		let zero_page = [0u8; PAGE_SIZE];
+		assert!(page_is_zero(&zero_page));
+		let mut tail_page = [0u8; PAGE_SIZE + 3];
+		assert!(page_is_zero(&tail_page));
+		tail_page[PAGE_SIZE + 2] = 1;
+		assert!(!page_is_zero(&tail_page));
+		let mut mid_page = [0u8; PAGE_SIZE];
+		mid_page[2049] = 0x42;
+		assert!(!page_is_zero(&mid_page));
+	}
+
+	#[test]
+	fn detect_skips_zero_pages_and_finds_synthetic_nt_desktop() {
+		// 2 MiB sparse RAM with one page directory, one page table, and a synthetic NT5.1 desktop.
+		let mut ram = vec![0u8; 2 * 1024 * 1024];
+		let pd_pa = 0x1000usize;
+		let pt_pa = 0x2000usize;
+		let desk_pa = 0x10_0400usize;
+		let desk_va = 0xbc00_0400u32;
+		let child_pa = 0x10_0800usize;
+		let child_va = 0xbc00_0800u32;
+		let w = 800i32;
+		let h = 600i32;
+
+		let put32 = |buf: &mut [u8], o: usize, v: u32| buf[o..o + 4].copy_from_slice(&v.to_le_bytes());
+		let put16 = |buf: &mut [u8], o: usize, v: u16| buf[o..o + 2].copy_from_slice(&v.to_le_bytes());
+
+		// Map desk_va and child_va in 2-level x86 paging, plus NT self-map at 0xC0300000.
+		put32(&mut ram, pd_pa + ((desk_va >> 22) as usize) * 4, (pt_pa as u32) | 1);
+		put32(&mut ram, pd_pa + 0xc00, (pd_pa as u32) | 1);
+		put32(&mut ram, pt_pa + (((desk_va >> 12) & 0x3ff) as usize) * 4, (desk_pa as u32 & !0xfff) | 1);
+
+		let l = &NT_LAYOUTS[0]; // NT 5.1
+		put32(&mut ram, desk_pa, 0x0001_0010);
+		put32(&mut ram, desk_pa + l.self_, desk_va);
+		put16(&mut ram, desk_pa + l.fnid, FNID_DESKTOP);
+		put32(&mut ram, desk_pa + l.child, child_va);
+		put32(&mut ram, desk_pa + l.rc_window + 8, w as u32);
+		put32(&mut ram, desk_pa + l.rc_window + 12, h as u32);
+
+		put32(&mut ram, child_pa, 0x0002_0020);
+		put32(&mut ram, child_pa + l.self_, child_va);
+		put32(&mut ram, child_pa + l.parent, desk_va);
+		put32(&mut ram, child_pa + l.style, WS_VISIBLE);
+
+		let root = detect(&ram, w, h, true).expect("detect should find synthetic NT desktop");
+		assert_eq!(root.era, Era::Nt51);
+		assert_eq!(root.desktop_phys, desk_pa);
+		assert_eq!(root.desktop_va, desk_va);
+		assert_eq!(root.paging, Paging::X86(pd_pa));
+		let wins = enumerate(&ram, &root, Options::default()).expect("enumerate should succeed");
+		assert_eq!(wins.len(), 1);
+		assert_eq!(wins[0].hwnd, 0x0002_0020);
+	}
 }

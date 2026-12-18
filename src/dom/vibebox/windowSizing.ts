@@ -40,6 +40,16 @@ export interface ClampedWindowBounds {
 	clamped: boolean;
 }
 
+export interface AlignedLaunchBoundsParams extends ClampedWindowBoundsParams {
+	dynamicResize: boolean;
+	autoResizeLimits?: GuestAutoResizeLimits;
+}
+
+export interface AlignedLaunchBounds extends ClampedWindowBounds {
+	alignedGuestWidth: number;
+	alignedGuestHeight: number;
+}
+
 export interface GuestAutoResizeLimits {
 	minWidth?: number;
 	minHeight?: number;
@@ -242,6 +252,115 @@ export function computeClampedWindowBounds(params: ClampedWindowBoundsParams): C
 }
 
 /**
+ * Computes launch window bounds with exact 1:1 viewport-to-guest parity.
+ * For dynamic-resize guests, floor-aligns the viewport width to a multiple of 8
+ * and height to a multiple of 2 so outerWidth = alignedW + chromeWidth and
+ * outerHeight = alignedH + chromeHeight fit inside the workarea with zero slack.
+ */
+export function computeAlignedLaunchBounds(params: AlignedLaunchBoundsParams): AlignedLaunchBounds {
+	if (!params.dynamicResize) {
+		const bounds = computeClampedWindowBounds(params);
+		return {
+			...bounds,
+			alignedGuestWidth: bounds.viewportWidth,
+			alignedGuestHeight: bounds.viewportHeight,
+		};
+	}
+
+	const workLeft = Number.isFinite(params.workarea.left) ? Math.round(params.workarea.left) : 0;
+	const workTop = Number.isFinite(params.workarea.top) ? Math.round(params.workarea.top) : 0;
+	const workW = Math.max(1, Math.floor(Number.isFinite(params.workarea.width) ? params.workarea.width : 1024));
+	const workH = Math.max(1, Math.floor(Number.isFinite(params.workarea.height) ? params.workarea.height : 768));
+
+	const chromeW = Math.max(0, Math.round(Number.isFinite(params.chromeWidth) ? params.chromeWidth : 0));
+	const chromeH = Math.max(0, Math.round(Number.isFinite(params.chromeHeight) ? params.chromeHeight : 0));
+	const scaleFactor = Number.isFinite(params.scaleFactor) && (params.scaleFactor ?? 0) > 0 ? params.scaleFactor! : 1;
+	const margin = Number.isFinite(params.margin) && (params.margin ?? -1) >= 0 ? Math.round(params.margin!) : 12;
+
+	const crt = getCrtDisplaySize(params.guestWidth, params.guestHeight);
+	const desiredGuestW = Math.max(1, Math.round(crt.width * scaleFactor));
+	const desiredGuestH = Math.max(1, Math.round(crt.height * scaleFactor));
+
+	const marginTotalW = workW > 480 ? Math.min(margin * 2, workW - 420) : 0;
+	const marginTotalH = workH > 360 ? Math.min(margin * 2, workH - 320) : 0;
+	const maxOuterW = Math.max(1, workW - marginTotalW);
+	const maxOuterH = Math.max(1, workH - marginTotalH);
+
+	const maxGuestW = Math.max(1, maxOuterW - chromeW);
+	const maxGuestH = Math.max(1, maxOuterH - chromeH);
+	const maxAlignedW = maxGuestW >= 8 ? Math.floor(maxGuestW / 8) * 8 : maxGuestW;
+	const maxAlignedH = maxGuestH >= 2 ? Math.floor(maxGuestH / 2) * 2 : maxGuestH;
+
+	const fitScale = Math.min(1, maxGuestW / desiredGuestW, maxGuestH / desiredGuestH);
+	const rawVpW = Math.max(1, Math.min(maxGuestW, Math.floor(desiredGuestW * fitScale)));
+	const rawVpH = Math.max(1, Math.min(maxGuestH, Math.floor(desiredGuestH * fitScale)));
+
+	const limitMaxW = Math.min(
+		maxAlignedW,
+		params.autoResizeLimits?.maxWidth !== undefined
+			? Math.max(8, Math.floor(params.autoResizeLimits.maxWidth / 8) * 8)
+			: Math.floor(AUTO_RESIZE_MAX_WIDTH / 8) * 8
+	);
+	const limitMaxH = Math.min(
+		maxAlignedH,
+		params.autoResizeLimits?.maxHeight !== undefined
+			? Math.max(2, Math.floor(params.autoResizeLimits.maxHeight / 2) * 2)
+			: Math.floor(AUTO_RESIZE_MAX_HEIGHT / 2) * 2
+	);
+	const canFitMin =
+		maxAlignedW >= (params.autoResizeLimits?.minWidth ?? AUTO_RESIZE_MIN_WIDTH) &&
+		maxAlignedH >= (params.autoResizeLimits?.minHeight ?? AUTO_RESIZE_MIN_HEIGHT);
+
+	const autoTarget = canFitMin
+		? computeGuestAutoResizeTarget(rawVpW, rawVpH, {
+				minWidth: params.autoResizeLimits?.minWidth ?? AUTO_RESIZE_MIN_WIDTH,
+				minHeight: params.autoResizeLimits?.minHeight ?? AUTO_RESIZE_MIN_HEIGHT,
+				maxWidth: limitMaxW,
+				maxHeight: limitMaxH,
+			})
+		: null;
+
+	let alignedGuestWidth = autoTarget ? autoTarget.width : maxGuestW >= 8 ? Math.max(8, Math.floor(rawVpW / 8) * 8) : rawVpW;
+	let alignedGuestHeight = autoTarget ? autoTarget.height : maxGuestH >= 2 ? Math.max(2, Math.floor(rawVpH / 2) * 2) : rawVpH;
+	alignedGuestWidth = Math.min(alignedGuestWidth, maxAlignedW);
+	alignedGuestHeight = Math.min(alignedGuestHeight, maxAlignedH);
+
+	const outerWidth = Math.min(workW, alignedGuestWidth + chromeW);
+	const outerHeight = Math.min(workH, alignedGuestHeight + chromeH);
+
+	const cascade = Number.isFinite(params.cascadeOffset) ? Math.round(params.cascadeOffset!) : 0;
+	const centeredLeft = workLeft + Math.round((workW - outerWidth) / 2) + cascade;
+	const centeredTop = workTop + Math.round((workH - outerHeight) / 2) + cascade;
+
+	const rawLeft =
+		typeof params.currentLeft === 'number' && Number.isFinite(params.currentLeft)
+			? params.currentLeft
+			: centeredLeft;
+	const rawTop =
+		typeof params.currentTop === 'number' && Number.isFinite(params.currentTop)
+			? params.currentTop
+			: centeredTop;
+
+	const maxLeft = workLeft + Math.max(0, workW - outerWidth);
+	const maxTop = workTop + Math.max(0, workH - outerHeight);
+	const left = Math.round(Math.min(maxLeft, Math.max(workLeft, rawLeft)));
+	const top = Math.round(Math.min(maxTop, Math.max(workTop, rawTop)));
+
+	return {
+		outerWidth,
+		outerHeight,
+		viewportWidth: alignedGuestWidth,
+		viewportHeight: alignedGuestHeight,
+		alignedGuestWidth,
+		alignedGuestHeight,
+		left,
+		top,
+		fitScale,
+		clamped: alignedGuestWidth < desiredGuestW || alignedGuestHeight < desiredGuestH,
+	};
+}
+
+/**
  * Computes a clean, hardware-aligned SVGA/VBE guest resolution for an inner viewport.
  * Floor-aligns width to a multiple of 8 and height to a multiple of 2 so the guest
  * never overflows the viewport, clamped to valid SVGA/VBE limits (default 640x480..2560x1600).
@@ -393,7 +512,7 @@ export function resolveGuestCanvasScaleMode(input: GuestScaleModeInput): GuestCa
 }
 
 /** Clean debounce delay (ms) after window resize motion settles before sending a guest mode-set. */
-export const GUEST_RESIZE_HINT_INTERVAL_MS = 40;
+export const GUEST_RESIZE_HINT_INTERVAL_MS = 16;
 
 /**
  * Delay before sending a guest resize hint. Maximize, restore, drag-end, and explicit

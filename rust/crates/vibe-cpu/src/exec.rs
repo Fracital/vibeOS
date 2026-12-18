@@ -1335,9 +1335,7 @@ fn linear_fast(cpu: &Cpu, seg: u8, off: u64, size: u64) -> Result<u64, Fault> {
 		}
 		return Err(fault(if seg == SS { vector::SS } else { vector::GP }));
 	}
-	let s = &cpu.seg[seg];
-	let attr = cpu.sys.seg_attr[seg];
-	if s.base == 0 && s.limit == 0xFFFF_FFFF && (attr & ATTR_P != 0) && (attr & 0x1C != 0x14) {
+	if (cpu.flat_segs_mask & (1u8 << seg)) != 0 {
 		let end = off.wrapping_add(size.saturating_sub(1));
 		if end <= 0xFFFF_FFFF && end >= off {
 			return Ok(off);
@@ -2068,7 +2066,6 @@ fn imul2_compute(a: u64, b: u64, w: Width) -> (u64, bool) {
 	}
 }
 
-#[inline(always)]
 fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u64) -> Result<(), Fault> {
 	match fast {
 		FastOp::AluRR { op, dst, src, w } => {
@@ -3433,13 +3430,19 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 			if (lo as u16) == 0x38FE {
 				return step_hle(cpu, bus, ip, mask_ip, buf16[2]);
 			}
-			let hi = u64::from_le_bytes(buf16[8..16].try_into().unwrap());
 			let mode_amd = (cpu.mode as u8) | ((cpu.amd as u8) << 2) | 0x80;
 			let slot = ((ip as usize) ^ ((ip as usize) >> 13)) & (ICACHE_SIZE - 1);
 			let e = &cpu.icache_fast[slot];
 			if e.ip == ip && e.mode_amd == mode_amd {
-				let (mlo, mhi) = LEN_MASK[(e.len as usize) & 15];
-				if (((lo ^ e.raw_lo) & mlo) | ((hi ^ e.raw_hi) & mhi)) == 0 {
+				let len = (e.len as usize) & 15;
+				let (mlo, mhi) = LEN_MASK[len];
+				let hit = if len <= 8 {
+					((lo ^ e.raw_lo) & mlo) == 0
+				} else {
+					let hi = u64::from_le_bytes(buf16[8..16].try_into().unwrap());
+					(((lo ^ e.raw_lo) & mlo) | ((hi ^ e.raw_hi) & mhi)) == 0
+				};
+				if hit {
 					let fast = e.fast;
 					let asz = e.asz as u32;
 					let next = ip.wrapping_add(e.len as u64) & mask_ip;
@@ -3458,6 +3461,7 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 					};
 				}
 			}
+			let hi = u64::from_le_bytes(buf16[8..16].try_into().unwrap());
 			let raw: [u8; 15] = buf16[..15].try_into().unwrap();
 			let (fast, ins, asz, len) = decode_and_cache(cpu, slot, ip, mode_amd, &raw, lo, hi)?;
 			let next = ip.wrapping_add(len as u64) & mask_ip;
