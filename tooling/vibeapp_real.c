@@ -87,17 +87,32 @@ static NOINLINE int exec_kind(char kind, const char *rel, const char *selfPath) 
 }
 
 static NOINLINE int launch_browser(int preferIe, const char *selfPath) {
-    if (preferIe) {
-        if (exec_kind('P', "Internet Explorer\\iexplore", selfPath) ||
-            exec_kind('X', "Internet Explorer\\iexplore", selfPath) ||
-            exec_kind('P', "Plus!\\Microsoft Internet\\iexplore", selfPath) ||
-            exec_kind('C', "IEXPLORE\\IEXPLORE", selfPath)) return 1;
+    static const char B_IE[] =
+        "Viexplore\0"
+        "PInternet Explorer\\iexplore\0"
+        "XInternet Explorer\\iexplore\0"
+        "PPlus!\\Microsoft Internet\\iexplore\0"
+        "CIEXPLORE\\IEXPLORE\0"
+        "Vkmeleon\0"
+        "\0";
+    static const char B_MOD[] =
+        "Vsupermium_classic\0"
+        "VSUPERM\0"
+        "PSupermium\\supermium_classic\0"
+        "DSupermium\\chrome\0"
+        "Vlynx\0"
+        "\0";
+    for (int pass = 0; pass < 2; pass++) {
+        const char *p = (pass == 0) ? (preferIe ? B_IE : B_MOD) : (preferIe ? B_MOD : B_IE);
+        while (*p) {
+            char k = *p++;
+            const char *rel = p;
+            while (*p) p++;
+            p++;
+            if (exec_kind(k, rel, selfPath)) return 1;
+        }
     }
-    return exec_kind('V', "supermium_classic", selfPath) ||
-           exec_kind('V', "SUPERM", selfPath) ||
-           exec_kind('P', "Supermium\\supermium_classic", selfPath) ||
-           exec_kind('D', "Supermium\\chrome", selfPath) ||
-           (!preferIe && launch_browser(1, selfPath));
+    return 0;
 }
 
 static const char RULES[] =

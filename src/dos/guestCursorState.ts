@@ -1221,13 +1221,31 @@ export class Win16GuestCursorState {
 		}
 	}
 
+	private realModeArenaBlock(ram: Uint8Array, handle: number): number {
+		if (handle <= 0 || handle === 0xffff) return -1;
+		const limit = Math.min(ram.length, 0x110000);
+		for (let arenaPa = 0x04000; arenaPa + 32 <= limit; arenaPa += 16) {
+			if (rd16(ram, arenaPa + 10) === handle) {
+				return arenaPa + 16;
+			}
+		}
+		return -1;
+	}
+
 	private realModeRelocatedPa(ram: Uint8Array): number {
-		if (this.cursorBlockHandle < 0 || this.inBlockOffset < 0 || this.handleTable < 0) return -1;
+		if (this.cursorBlockHandle < 0 || this.inBlockOffset < 0) return -1;
 		const limit = Math.min(ram.length, 0x110000) - 2;
-		if (this.handleTable + this.cursorBlockHandle > limit) return -1;
-		const seg = rd16(ram, this.handleTable + this.cursorBlockHandle);
-		if (seg < 2 || seg * 16 > limit || rd16(ram, (seg - 1) * 16 + 10) !== this.cursorBlockHandle) return -1;
-		const pa = seg * 16 + this.inBlockOffset;
+		if (this.handleTable >= 0 && this.handleTable + this.cursorBlockHandle <= limit) {
+			const seg = rd16(ram, this.handleTable + this.cursorBlockHandle);
+			if (seg >= 2 && seg * 16 <= limit && rd16(ram, (seg - 1) * 16 + 10) === this.cursorBlockHandle) {
+				const pa = seg * 16 + this.inBlockOffset;
+				if (pa >= 0 && pa + 2 <= ram.length) return pa;
+			}
+			this.handleTable = -1;
+		}
+		const blkPa = this.realModeArenaBlock(ram, this.cursorBlockHandle);
+		if (blkPa < 0) return -1;
+		const pa = blkPa + this.inBlockOffset;
 		return pa >= 0 && pa + 2 <= ram.length ? pa : -1;
 	}
 
@@ -1275,6 +1293,8 @@ export class Win16GuestCursorState {
 			this.handleTable = base;
 			return seg * 16;
 		}
+		const blkPa = this.realModeArenaBlock(ram, value);
+		if (blkPa >= 0 && validShapeAt(ram, blkPa)) return blkPa;
 		return -1;
 	}
 
@@ -1327,6 +1347,18 @@ export class Win16GuestCursorState {
 					this.offset = off;
 					found = hit;
 					break;
+				}
+			}
+		}
+		if (!found && realMode && this.cursorBlockHandle < 0) {
+			const blkPa = this.realModeArenaBlock(ram, 0x2e);
+			if (blkPa >= 0 && blkPa + 0x72 <= ram.length) {
+				const h = rd16(ram, blkPa + 0x70);
+				const shapePa = this.realModeShapeLookup(ram, h);
+				if (shapePa >= 0) {
+					this.cursorBlockHandle = 0x2e;
+					this.inBlockOffset = 0x70;
+					found = { handle: h, shapePa };
 				}
 			}
 		}

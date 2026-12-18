@@ -100,6 +100,19 @@ pub enum ReplaceKind {
 	GetTickCount,
 	QueryPerformanceFrequency,
 	KeStallExecutionProcessor,
+	// Win32 stdcall kernel32/user32 leaf fast-paths heavily used by explorer.exe/shell32/comctl32
+	LstrlenA,
+	LstrlenW,
+	MulDiv,
+	PtInRect,
+	SetRect,
+	CopyRect,
+	EqualRect,
+	IsRectEmpty,
+	OffsetRect,
+	InflateRect,
+	IntersectRect,
+	UnionRect,
 }
 
 impl ReplaceKind {
@@ -120,6 +133,18 @@ impl ReplaceKind {
 			"GetTickCount" => Some((ReplaceKind::GetTickCount, "GetTickCount")),
 			"QueryPerformanceFrequency" => Some((ReplaceKind::QueryPerformanceFrequency, "QueryPerformanceFrequency")),
 			"KeStallExecutionProcessor" => Some((ReplaceKind::KeStallExecutionProcessor, "KeStallExecutionProcessor")),
+			"lstrlenA" => Some((ReplaceKind::LstrlenA, "lstrlenA")),
+			"lstrlenW" => Some((ReplaceKind::LstrlenW, "lstrlenW")),
+			"MulDiv" => Some((ReplaceKind::MulDiv, "MulDiv")),
+			"PtInRect" => Some((ReplaceKind::PtInRect, "PtInRect")),
+			"SetRect" => Some((ReplaceKind::SetRect, "SetRect")),
+			"CopyRect" => Some((ReplaceKind::CopyRect, "CopyRect")),
+			"EqualRect" => Some((ReplaceKind::EqualRect, "EqualRect")),
+			"IsRectEmpty" => Some((ReplaceKind::IsRectEmpty, "IsRectEmpty")),
+			"OffsetRect" => Some((ReplaceKind::OffsetRect, "OffsetRect")),
+			"InflateRect" => Some((ReplaceKind::InflateRect, "InflateRect")),
+			"IntersectRect" => Some((ReplaceKind::IntersectRect, "IntersectRect")),
+			"UnionRect" => Some((ReplaceKind::UnionRect, "UnionRect")),
 			_ => None,
 		}
 	}
@@ -926,8 +951,10 @@ fn exec_kind(kind: ReplaceKind, ctx: &mut CallCtx<'_>) -> Option<u64> {
 		ReplaceKind::Memcpy | ReplaceKind::Memmove => handle_memcopy(ctx, false),
 		ReplaceKind::Memset => handle_memset(ctx),
 		ReplaceKind::Memcmp => handle_memcmp(ctx),
-		ReplaceKind::Strlen => handle_strlen(ctx),
-		ReplaceKind::Wcslen => handle_wcslen(ctx),
+		ReplaceKind::Strlen => handle_strlen(ctx, false),
+		ReplaceKind::Wcslen => handle_wcslen(ctx, false),
+		ReplaceKind::LstrlenA => handle_strlen(ctx, true),
+		ReplaceKind::LstrlenW => handle_wcslen(ctx, true),
 		ReplaceKind::RtlMoveMemory | ReplaceKind::RtlCopyMemory => handle_memcopy(ctx, true),
 		ReplaceKind::RtlFillMemory => handle_rtl_fill(ctx, false),
 		ReplaceKind::RtlZeroMemory => handle_rtl_fill(ctx, true),
@@ -936,6 +963,16 @@ fn exec_kind(kind: ReplaceKind, ctx: &mut CallCtx<'_>) -> Option<u64> {
 		ReplaceKind::GetTickCount => handle_get_tick_count(ctx),
 		ReplaceKind::QueryPerformanceFrequency => handle_qpf(ctx),
 		ReplaceKind::KeStallExecutionProcessor => handle_ke_stall(ctx),
+		ReplaceKind::MulDiv => handle_mul_div(ctx),
+		ReplaceKind::PtInRect => handle_pt_in_rect(ctx),
+		ReplaceKind::SetRect => handle_set_rect(ctx),
+		ReplaceKind::CopyRect => handle_copy_rect(ctx),
+		ReplaceKind::EqualRect => handle_equal_rect(ctx),
+		ReplaceKind::IsRectEmpty => handle_is_rect_empty(ctx),
+		ReplaceKind::OffsetRect => handle_offset_rect(ctx),
+		ReplaceKind::InflateRect => handle_inflate_rect(ctx),
+		ReplaceKind::IntersectRect => handle_intersect_rect(ctx),
+		ReplaceKind::UnionRect => handle_union_rect(ctx),
 	}
 }
 
@@ -1088,9 +1125,14 @@ fn handle_rtl_compare(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	Some(15 + (len as u64 / 4).max(1))
 }
 
-fn handle_strlen(ctx: &mut CallCtx<'_>) -> Option<u64> {
+fn handle_strlen(ctx: &mut CallCtx<'_>, stdcall_null_safe: bool) -> Option<u64> {
 	let ret_addr = ctx.read_stack_u32(0)?;
 	let s = ctx.read_stack_u32(4)?;
+	let pop = if stdcall_null_safe { 4 } else { 0 };
+	if stdcall_null_safe && s == 0 {
+		ctx.finish_ret(ret_addr, pop, Some(0));
+		return Some(10);
+	}
 	let mut total = 0usize;
 	let mut buf = [0u8; 4096];
 	while total < MAX_BULK_LEN {
@@ -1102,7 +1144,7 @@ fn handle_strlen(ctx: &mut CallCtx<'_>) -> Option<u64> {
 		}
 		if let Some(pos) = buf[..n].iter().position(|&b| b == 0) {
 			let len = total + pos;
-			ctx.finish_ret(ret_addr, 0, Some(len as u32));
+			ctx.finish_ret(ret_addr, pop, Some(len as u32));
 			return Some(12 + (len as u64 / 2).max(1));
 		}
 		total += n;
@@ -1110,9 +1152,14 @@ fn handle_strlen(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	None
 }
 
-fn handle_wcslen(ctx: &mut CallCtx<'_>) -> Option<u64> {
+fn handle_wcslen(ctx: &mut CallCtx<'_>, stdcall_null_safe: bool) -> Option<u64> {
 	let ret_addr = ctx.read_stack_u32(0)?;
 	let s = ctx.read_stack_u32(4)?;
+	let pop = if stdcall_null_safe { 4 } else { 0 };
+	if stdcall_null_safe && s == 0 {
+		ctx.finish_ret(ret_addr, pop, Some(0));
+		return Some(10);
+	}
 	let max_chars = MAX_BULK_LEN / 2;
 	let mut chars = 0usize;
 	let mut buf = [0u8; 4096];
@@ -1129,7 +1176,7 @@ fn handle_wcslen(ctx: &mut CallCtx<'_>) -> Option<u64> {
 			for i in 0..pairs {
 				if buf[i * 2] == 0 && buf[i * 2 + 1] == 0 {
 					let len = chars + i;
-					ctx.finish_ret(ret_addr, 0, Some(len as u32));
+					ctx.finish_ret(ret_addr, pop, Some(len as u32));
 					return Some(12 + (len as u64).max(1));
 				}
 			}
@@ -1139,7 +1186,7 @@ fn handle_wcslen(ctx: &mut CallCtx<'_>) -> Option<u64> {
 			let mut b = [0u8; 2];
 			ctx.read_bytes(cur, &mut b)?;
 			if b == [0, 0] {
-				ctx.finish_ret(ret_addr, 0, Some(chars as u32));
+				ctx.finish_ret(ret_addr, pop, Some(chars as u32));
 				return Some(12 + (chars as u64).max(1));
 			}
 			chars += 1;
@@ -1200,6 +1247,221 @@ fn handle_ke_stall(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	ctx.hw.now_ns = ctx.hw.now_ns.saturating_add(clamped_us * 1_000);
 	ctx.finish_ret(ret_addr, 4, None);
 	Some(50 + clamped_us * 20)
+}
+
+#[inline]
+fn read_rect(ctx: &mut CallCtx<'_>, va: u32) -> Option<[i32; 4]> {
+	let mut b = [0u8; 16];
+	ctx.read_bytes(va, &mut b)?;
+	Some([
+		i32::from_le_bytes(b[0..4].try_into().unwrap()),
+		i32::from_le_bytes(b[4..8].try_into().unwrap()),
+		i32::from_le_bytes(b[8..12].try_into().unwrap()),
+		i32::from_le_bytes(b[12..16].try_into().unwrap()),
+	])
+}
+
+#[inline]
+fn write_rect(ctx: &mut CallCtx<'_>, va: u32, r: [i32; 4]) -> Option<()> {
+	let mut b = [0u8; 16];
+	for (i, v) in r.iter().enumerate() {
+		b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+	}
+	ctx.write_bytes(va, &b)
+}
+
+#[inline]
+fn rect_empty(r: [i32; 4]) -> bool {
+	r[0] >= r[2] || r[1] >= r[3]
+}
+
+fn handle_pt_in_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let lprc = ctx.read_stack_u32(4)?;
+	let px = ctx.read_stack_u32(8)? as i32;
+	let py = ctx.read_stack_u32(12)? as i32;
+	if lprc == 0 {
+		ctx.finish_ret(ret_addr, 12, Some(0));
+		return Some(12);
+	}
+	let r = read_rect(ctx, lprc)?;
+	let inside = u32::from(px >= r[0] && px < r[2] && py >= r[1] && py < r[3]);
+	ctx.finish_ret(ret_addr, 12, Some(inside));
+	Some(20)
+}
+
+fn handle_set_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let lprc = ctx.read_stack_u32(4)?;
+	let left = ctx.read_stack_u32(8)? as i32;
+	let top = ctx.read_stack_u32(12)? as i32;
+	let right = ctx.read_stack_u32(16)? as i32;
+	let bottom = ctx.read_stack_u32(20)? as i32;
+	if lprc == 0 {
+		ctx.finish_ret(ret_addr, 20, Some(0));
+		return Some(14);
+	}
+	write_rect(ctx, lprc, [left, top, right, bottom])?;
+	ctx.finish_ret(ret_addr, 20, Some(1));
+	Some(24)
+}
+
+fn handle_copy_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dst = ctx.read_stack_u32(4)?;
+	let src = ctx.read_stack_u32(8)?;
+	if dst == 0 || src == 0 {
+		ctx.finish_ret(ret_addr, 8, Some(0));
+		return Some(12);
+	}
+	let r = read_rect(ctx, src)?;
+	write_rect(ctx, dst, r)?;
+	ctx.finish_ret(ret_addr, 8, Some(1));
+	Some(22)
+}
+
+fn handle_equal_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let r1_va = ctx.read_stack_u32(4)?;
+	let r2_va = ctx.read_stack_u32(8)?;
+	if r1_va == 0 || r2_va == 0 {
+		ctx.finish_ret(ret_addr, 8, Some(0));
+		return Some(12);
+	}
+	let r1 = read_rect(ctx, r1_va)?;
+	let r2 = read_rect(ctx, r2_va)?;
+	ctx.finish_ret(ret_addr, 8, Some(u32::from(r1 == r2)));
+	Some(20)
+}
+
+fn handle_is_rect_empty(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let lprc = ctx.read_stack_u32(4)?;
+	if lprc == 0 {
+		ctx.finish_ret(ret_addr, 4, Some(1));
+		return Some(10);
+	}
+	let r = read_rect(ctx, lprc)?;
+	ctx.finish_ret(ret_addr, 4, Some(u32::from(rect_empty(r))));
+	Some(18)
+}
+
+fn handle_offset_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let lprc = ctx.read_stack_u32(4)?;
+	let dx = ctx.read_stack_u32(8)? as i32;
+	let dy = ctx.read_stack_u32(12)? as i32;
+	if lprc == 0 {
+		ctx.finish_ret(ret_addr, 12, Some(0));
+		return Some(12);
+	}
+	let mut r = read_rect(ctx, lprc)?;
+	r[0] = r[0].wrapping_add(dx);
+	r[1] = r[1].wrapping_add(dy);
+	r[2] = r[2].wrapping_add(dx);
+	r[3] = r[3].wrapping_add(dy);
+	write_rect(ctx, lprc, r)?;
+	ctx.finish_ret(ret_addr, 12, Some(1));
+	Some(22)
+}
+
+fn handle_inflate_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let lprc = ctx.read_stack_u32(4)?;
+	let dx = ctx.read_stack_u32(8)? as i32;
+	let dy = ctx.read_stack_u32(12)? as i32;
+	if lprc == 0 {
+		ctx.finish_ret(ret_addr, 12, Some(0));
+		return Some(12);
+	}
+	let mut r = read_rect(ctx, lprc)?;
+	r[0] = r[0].wrapping_sub(dx);
+	r[1] = r[1].wrapping_sub(dy);
+	r[2] = r[2].wrapping_add(dx);
+	r[3] = r[3].wrapping_add(dy);
+	write_rect(ctx, lprc, r)?;
+	ctx.finish_ret(ret_addr, 12, Some(1));
+	Some(22)
+}
+
+fn handle_intersect_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dst = ctx.read_stack_u32(4)?;
+	let src1 = ctx.read_stack_u32(8)?;
+	let src2 = ctx.read_stack_u32(12)?;
+	if dst == 0 || src1 == 0 || src2 == 0 {
+		ctx.finish_ret(ret_addr, 12, Some(0));
+		return Some(14);
+	}
+	let s1 = read_rect(ctx, src1)?;
+	let s2 = read_rect(ctx, src2)?;
+	if rect_empty(s1) || rect_empty(s2) {
+		write_rect(ctx, dst, [0, 0, 0, 0])?;
+		ctx.finish_ret(ret_addr, 12, Some(0));
+		return Some(28);
+	}
+	let out = [s1[0].max(s2[0]), s1[1].max(s2[1]), s1[2].min(s2[2]), s1[3].min(s2[3])];
+	if rect_empty(out) {
+		write_rect(ctx, dst, [0, 0, 0, 0])?;
+		ctx.finish_ret(ret_addr, 12, Some(0));
+	} else {
+		write_rect(ctx, dst, out)?;
+		ctx.finish_ret(ret_addr, 12, Some(1));
+	}
+	Some(32)
+}
+
+fn handle_union_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dst = ctx.read_stack_u32(4)?;
+	let src1 = ctx.read_stack_u32(8)?;
+	let src2 = ctx.read_stack_u32(12)?;
+	if dst == 0 || src1 == 0 || src2 == 0 {
+		ctx.finish_ret(ret_addr, 12, Some(0));
+		return Some(14);
+	}
+	let s1 = read_rect(ctx, src1)?;
+	let s2 = read_rect(ctx, src2)?;
+	let e1 = rect_empty(s1);
+	let e2 = rect_empty(s2);
+	if e1 && e2 {
+		write_rect(ctx, dst, [0, 0, 0, 0])?;
+		ctx.finish_ret(ret_addr, 12, Some(0));
+	} else if e1 {
+		write_rect(ctx, dst, s2)?;
+		ctx.finish_ret(ret_addr, 12, Some(1));
+	} else if e2 {
+		write_rect(ctx, dst, s1)?;
+		ctx.finish_ret(ret_addr, 12, Some(1));
+	} else {
+		write_rect(ctx, dst, [s1[0].min(s2[0]), s1[1].min(s2[1]), s1[2].max(s2[2]), s1[3].max(s2[3])])?;
+		ctx.finish_ret(ret_addr, 12, Some(1));
+	}
+	Some(32)
+}
+
+fn handle_mul_div(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let num = ctx.read_stack_u32(4)? as i32 as i128;
+	let mul = ctx.read_stack_u32(8)? as i32 as i128;
+	let den = ctx.read_stack_u32(12)? as i32 as i128;
+	if den == 0 {
+		ctx.finish_ret(ret_addr, 12, Some((-1i32) as u32));
+		return Some(14);
+	}
+	let prod = num * mul;
+	let neg = (prod < 0) ^ (den < 0);
+	let u_num = prod.unsigned_abs();
+	let u_den = den.unsigned_abs();
+	let q = ((u_num + (u_den >> 1)) / u_den) as i128;
+	let signed = if neg { -q } else { q };
+	let res = if signed < i32::MIN as i128 || signed > i32::MAX as i128 {
+		-1i32
+	} else {
+		signed as i32
+	};
+	ctx.finish_ret(ret_addr, 12, Some(res as u32));
+	Some(20)
 }
 
 // -----------------------------------------------------------------------------------------
@@ -1641,5 +1903,109 @@ mod tests {
 			assert_eq!(&m.board.hw.ram[pa..pa + 3], &[0x55, 0x8B, 0xEC]);
 		}
 		assert!(m.take_host_launches().is_empty());
+	}
+
+	#[test]
+	fn explorer_user32_and_kernel32_leaf_fast_paths_match_win32_abi() {
+		let mut m = new_test_machine();
+
+		let k32_base = 0x0024_0000usize;
+		let k32_exports = ["lstrlenA", "lstrlenW", "MulDiv"];
+		let k32 = build_synthetic_pe32(&mut m.board.hw.ram, k32_base, k32_base as u32, "kernel32.dll", &k32_exports);
+
+		let u32_base = 0x0025_0000usize;
+		let u32_exports = [
+			"PtInRect",
+			"SetRect",
+			"CopyRect",
+			"EqualRect",
+			"IsRectEmpty",
+			"OffsetRect",
+			"InflateRect",
+			"IntersectRect",
+			"UnionRect",
+		];
+		let u32_map = build_synthetic_pe32(&mut m.board.hw.ram, u32_base, u32_base as u32, "user32.dll", &u32_exports);
+
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), k32_exports.len() + u32_exports.len());
+
+		let code_va = 0x0010_0000u32;
+		let stack_top = 0x0018_0000u32;
+		let str_va = 0x0011_0000u32;
+		let r1_va = 0x0011_1000u32;
+		let r2_va = 0x0011_1020u32;
+		let dst_va = 0x0011_1040u32;
+
+		// lstrlenA / lstrlenW (stdcall: NULL returns 0 without faulting)
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32["lstrlenA"].1 as u32, &[0]);
+		assert_eq!((eax, esp), (0, stack_top));
+		m.board.hw.write(str_va as u64, b"Explorer\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32["lstrlenA"].1 as u32, &[str_va]);
+		assert_eq!((eax, esp), (8, stack_top));
+
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32["lstrlenW"].1 as u32, &[0]);
+		assert_eq!((eax, esp), (0, stack_top));
+		m.board.hw.write(str_va as u64, &[b'T', 0, b'a', 0, b's', 0, b'k', 0, 0, 0]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32["lstrlenW"].1 as u32, &[str_va]);
+		assert_eq!((eax, esp), (4, stack_top));
+
+		// MulDiv: normal rounding, negative rounding, divide-by-zero (-1), overflow (-1)
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32["MulDiv"].1 as u32, &[3, 5, 2]);
+		assert_eq!((eax as i32, esp), (8, stack_top));
+		let (eax, _) = call_32(&mut m, code_va, stack_top, k32["MulDiv"].1 as u32, &[(-3i32) as u32, 5, 2]);
+		assert_eq!(eax as i32, -8);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, k32["MulDiv"].1 as u32, &[10, 20, 0]);
+		assert_eq!(eax as i32, -1);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, k32["MulDiv"].1 as u32, &[i32::MAX as u32, 4, 2]);
+		assert_eq!(eax as i32, -1);
+
+		// SetRect + PtInRect (half-open [left, right) x [top, bottom)) + NULL pointer
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, u32_map["SetRect"].1 as u32, &[r1_va, 10, 20, 110, 60]);
+		assert_eq!((eax, esp), (1, stack_top));
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["PtInRect"].1 as u32, &[r1_va, 10, 20]);
+		assert_eq!(eax, 1);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["PtInRect"].1 as u32, &[r1_va, 110, 20]);
+		assert_eq!(eax, 0);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["PtInRect"].1 as u32, &[0, 15, 25]);
+		assert_eq!(eax, 0);
+
+		// CopyRect + EqualRect + OffsetRect + InflateRect + IsRectEmpty
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["CopyRect"].1 as u32, &[r2_va, r1_va]);
+		assert_eq!(eax, 1);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["EqualRect"].1 as u32, &[r1_va, r2_va]);
+		assert_eq!(eax, 1);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["OffsetRect"].1 as u32, &[r2_va, 5, 10]);
+		assert_eq!(eax, 1);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["EqualRect"].1 as u32, &[r1_va, r2_va]);
+		assert_eq!(eax, 0);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["InflateRect"].1 as u32, &[r2_va, 2, 3]);
+		assert_eq!(eax, 1);
+		let read_rect_raw = |m: &Machine, va: usize| -> [i32; 4] {
+			[
+				i32::from_le_bytes(m.board.hw.ram[va..va + 4].try_into().unwrap()),
+				i32::from_le_bytes(m.board.hw.ram[va + 4..va + 8].try_into().unwrap()),
+				i32::from_le_bytes(m.board.hw.ram[va + 8..va + 12].try_into().unwrap()),
+				i32::from_le_bytes(m.board.hw.ram[va + 12..va + 16].try_into().unwrap()),
+			]
+		};
+		assert_eq!(read_rect_raw(&m, r2_va as usize), [13, 27, 117, 73]);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["IsRectEmpty"].1 as u32, &[r2_va]);
+		assert_eq!(eax, 0);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["IsRectEmpty"].1 as u32, &[0]);
+		assert_eq!(eax, 1);
+
+		// IntersectRect & UnionRect
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["IntersectRect"].1 as u32, &[dst_va, r1_va, r2_va]);
+		assert_eq!(eax, 1);
+		assert_eq!(read_rect_raw(&m, dst_va as usize), [13, 27, 110, 60]);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["UnionRect"].1 as u32, &[dst_va, r1_va, r2_va]);
+		assert_eq!(eax, 1);
+		assert_eq!(read_rect_raw(&m, dst_va as usize), [10, 20, 117, 73]);
+
+		// Disjoint intersection zeroes dst and returns 0
+		call_32(&mut m, code_va, stack_top, u32_map["SetRect"].1 as u32, &[r2_va, 200, 200, 240, 240]);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["IntersectRect"].1 as u32, &[dst_va, r1_va, r2_va]);
+		assert_eq!(eax, 0);
+		assert_eq!(read_rect_raw(&m, dst_va as usize), [0, 0, 0, 0]);
 	}
 }

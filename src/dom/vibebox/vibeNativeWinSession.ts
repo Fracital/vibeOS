@@ -3611,16 +3611,28 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		const onLostCapture = (): void => {
 			releaseButtons();
 		};
+		let wheelRemainder = 0;
+		let lastWheelTime = 0;
 		const onWheel = (ev: WheelEvent): void => {
-			if (!this.mouseEnabled || !this.wasm || !this.handle || !this.running || this.paused) return;
+			if (!this.mouseEnabled || !this.wasm || !this.handle || !this.running || this.paused || ev.deltaY === 0) return;
 			ev.preventDefault();
-			const step = ev.deltaMode === 0 ? ev.deltaY / 100 : ev.deltaY;
-			const notches = step > 0 ? Math.max(1, Math.round(step)) : step < 0 ? Math.min(-1, Math.round(step)) : 0;
-			if (notches !== 0 && typeof this.wasm.vibe_native_win_wheel === 'function') {
-				if (this.wasm.vibe_native_win_wheel(this.handle, notches) !== 0) {
-					this.paintFrame(false);
+			const unit = ev.deltaMode === 1 ? 3 : ev.deltaMode === 2 ? 1 : 100;
+			const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+			const step = ev.deltaY / unit;
+			if ((wheelRemainder !== 0 && Math.sign(step) !== Math.sign(wheelRemainder)) || now - lastWheelTime > 300) {
+				wheelRemainder = 0;
+			}
+			lastWheelTime = now;
+			wheelRemainder += step;
+			const notches = Math.trunc(wheelRemainder);
+			if (notches !== 0) {
+				wheelRemainder -= notches;
+				if (typeof this.wasm.vibe_native_win_wheel === 'function') {
+					if (this.wasm.vibe_native_win_wheel(this.handle, notches) !== 0) {
+						this.paintFrame(false);
+					}
+					this.pollExeCoExecEvents();
 				}
-				this.pollExeCoExecEvents();
 			}
 		};
 		const onContext = (ev: Event): void => ev.preventDefault();

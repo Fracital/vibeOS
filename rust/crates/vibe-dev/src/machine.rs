@@ -4494,6 +4494,19 @@ impl Machine {
 		let _ = self.mouse_engine.poll_win16_real_mode_cursor(&mut hw.ram, pt_cursor_pa);
 	}
 
+	/// Neutralizes `DISPLAY.DRV` cursor drawing on Win16/Win9x without modifying `USER.EXE` RAM.
+	pub fn sync_win16_display_cursor(&mut self, pt_cursor_pa: usize) -> bool {
+		let hw = &mut self.board.hw;
+		if !hw.svga.is_enabled() && hw.vga.is_text_mode() {
+			return false;
+		}
+		let ldtr_base = self.cpu.sys.ldtr.base as u32;
+		let cr0 = self.cpu.sys.cr0 as u32;
+		let cr3 = self.cpu.sys.cr3 as u32;
+		let cr4 = self.cpu.sys.cr4 as u32;
+		self.mouse_engine.sync_win16_display_cursor(&mut hw.ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4)
+	}
+
 	/// Polls Win16/Win9x cursor blanking/restoration (both real-mode 1.0/2.0/3.0 and protected-mode 3.1/95/98/ME).
 	pub fn poll_win16_cursor(&mut self, pt_cursor_pa: usize) {
 		let hw = &mut self.board.hw;

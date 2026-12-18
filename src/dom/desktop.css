@@ -1023,8 +1023,11 @@ html > body > .vgtk-menu-surface > .g-decoration {
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	border: none;
 }
-html > body > .vgtk-menu-surface > .g-menu {
-	overflow: hidden;
+html > body > .vgtk-menu-surface > .g-menu,
+html > body > .vgtk-theme.vgtk-menu-surface > .g-menu {
+	overflow-x: hidden !important;
+	overflow-y: auto !important;
+	max-height: calc(100vh - 30px);
 	box-sizing: border-box;
 }
 html > body > .vgtk-menu-surface:not(.vgtk-menubar-popup) > .g-menu {

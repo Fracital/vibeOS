@@ -919,6 +919,32 @@ pub unsafe extern "C" fn vibe_mouse_wheel(h: *mut Host, notches: i32) -> u32 {
 	host_mouse_wheel(h, notches)
 }
 
+/// Neutralizes `DISPLAY.DRV` cursor drawing for Win16/Win9x while JS decodes `CURSORSHAPE`.
+/// Returns 1 when `DISPLAY.DRV` cursor drawing is neutralized, 0 otherwise.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_sync_win16_display_cursor(h: *mut Host) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
+		m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
+	}
+	if !m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode() {
+		return 0;
+	}
+	let (sw, sh) = screen_dimensions(m);
+	if h.guest_mouse_sync.target().is_none() {
+		let _ = h.guest_mouse_sync.detect(&m.board.hw.ram, sw, sh);
+	}
+	let Some(target) = h.guest_mouse_sync.target() else { return 0 };
+	if target.kind != vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
+		return 0;
+	}
+	m.sync_win16_display_cursor(target.addr) as u32
+}
+
 /// Returns the active `MouseTransport` code chosen by priority.
 ///
 /// # Safety

@@ -478,12 +478,21 @@ impl MouseRouter {
 			}
 			MouseTransport::VmMouse => {
 				if let Some(vm) = vmmouse {
-					if vm.push_relative_packet(0, 0, self.last_buttons, n) && t.chip.aux_reporting() {
-						t.chip.push_mouse(0, 0, self.last_buttons);
+					if vm.push_relative_packet(0, 0, self.last_buttons, n) {
+						if t.chip.aux_reporting() {
+							t.chip.push_mouse(0, 0, self.last_buttons);
+						}
+						return true;
 					}
+				}
+				if t.chip.aux_reporting() && t.chip.push_mouse_wheel(n, self.last_buttons) {
 					true
-				} else if t.chip.aux_reporting() {
-					t.chip.push_mouse_wheel(n, self.last_buttons)
+				} else if t.usb_tablet.is_active() {
+					let x = self.last_x.unwrap_or((w / 2) as f64);
+					let y = self.last_y.unwrap_or((h / 2) as f64);
+					let mut ctx = DevCtx { mem: PhysMem { ram: t.ram }, irq: t.irq, dma: None, now_ns: t.now_ns };
+					t.usb_tablet.set_absolute_position(&mut ctx, x, y, w as f64, h as f64, self.last_buttons, -n as f64);
+					true
 				} else {
 					false
 				}
@@ -495,11 +504,40 @@ impl MouseRouter {
 				t.usb_tablet.set_absolute_position(&mut ctx, x, y, w as f64, h as f64, self.last_buttons, -n as f64);
 				true
 			}
-			MouseTransport::Ps2Aux => t.chip.push_mouse_wheel(n, self.last_buttons),
+			MouseTransport::Ps2Aux => {
+				if t.chip.push_mouse_wheel(n, self.last_buttons) {
+					true
+				} else if t.usb_tablet.is_active() {
+					let x = self.last_x.unwrap_or((w / 2) as f64);
+					let y = self.last_y.unwrap_or((h / 2) as f64);
+					let mut ctx = DevCtx { mem: PhysMem { ram: t.ram }, irq: t.irq, dma: None, now_ns: t.now_ns };
+					t.usb_tablet.set_absolute_position(&mut ctx, x, y, w as f64, h as f64, self.last_buttons, -n as f64);
+					true
+				} else if t.win32k.enabled && t.chip.aux_reporting() {
+					let x = self.last_x.unwrap_or((w / 2) as f64).round() as i32;
+					let y = self.last_y.unwrap_or((h / 2) as f64).round() as i32;
+					t.win32k.push_mouse(x, y, self.last_buttons, -n * 120, w, h);
+					true
+				} else {
+					false
+				}
+			}
 			_ => {
-				// If a VBoxVmmDev guest also enabled IntelliMouse PS/2 wheel, allow wheel via PS/2.
-				if t.chip.aux_reporting() {
-					t.chip.push_mouse_wheel(n, self.last_buttons)
+				// VBoxVmmDev has no native wheel field: prefer PS/2 IntelliMouse when negotiated,
+				// then USB HID tablet or Win32k HLE so wheel events never drop silently.
+				if t.chip.aux_reporting() && t.chip.push_mouse_wheel(n, self.last_buttons) {
+					true
+				} else if t.usb_tablet.is_active() {
+					let x = self.last_x.unwrap_or((w / 2) as f64);
+					let y = self.last_y.unwrap_or((h / 2) as f64);
+					let mut ctx = DevCtx { mem: PhysMem { ram: t.ram }, irq: t.irq, dma: None, now_ns: t.now_ns };
+					t.usb_tablet.set_absolute_position(&mut ctx, x, y, w as f64, h as f64, self.last_buttons, -n as f64);
+					true
+				} else if t.win32k.enabled && t.chip.aux_reporting() {
+					let x = self.last_x.unwrap_or((w / 2) as f64).round() as i32;
+					let y = self.last_y.unwrap_or((h / 2) as f64).round() as i32;
+					t.win32k.push_mouse(x, y, self.last_buttons, -n * 120, w, h);
+					true
 				} else {
 					false
 				}
@@ -3382,19 +3420,40 @@ impl Win16GuestCursorState {
 		}
 	}
 
-	fn real_mode_relocated_pa(&self, ram: &[u8]) -> Option<usize> {
-		let handle = self.cursor_block_handle? as usize;
+	fn find_real_mode_arena_block(ram: &[u8], handle: u16) -> Option<usize> {
+		if handle == 0 || handle == 0xFFFF {
+			return None;
+		}
+		let limit = ram.len().min(0x110000);
+		let mut arena_pa = 0x04000usize;
+		while arena_pa + 32 <= limit {
+			if win16_rd16(ram, arena_pa + 10) == handle {
+				return Some(arena_pa + 16);
+			}
+			arena_pa += 16;
+		}
+		None
+	}
+
+	fn real_mode_relocated_pa(&mut self, ram: &[u8]) -> Option<usize> {
+		let handle = self.cursor_block_handle?;
 		let in_block = self.in_block_offset?;
-		let ht = self.handle_table?;
 		let limit = ram.len().min(0x110000).checked_sub(2)?;
-		if ht + handle > limit {
-			return None;
+		if let Some(ht) = self.handle_table {
+			if ht + (handle as usize) <= limit {
+				let seg = win16_rd16(ram, ht + (handle as usize)) as usize;
+				if seg >= 2 && seg * 16 <= limit && win16_rd16(ram, (seg - 1) * 16 + 10) == handle {
+					let pa = seg * 16 + in_block;
+					if pa + 2 <= ram.len() {
+						return Some(pa);
+					}
+				}
+			}
+			// Handle table block itself may have moved during real-mode memory compaction.
+			self.handle_table = None;
 		}
-		let seg = win16_rd16(ram, ht + handle) as usize;
-		if seg < 2 || seg * 16 > limit || win16_rd16(ram, (seg - 1) * 16 + 10) as usize != handle {
-			return None;
-		}
-		let pa = seg * 16 + in_block;
+		let blk_pa = Self::find_real_mode_arena_block(ram, handle)?;
+		let pa = blk_pa + in_block;
 		(pa + 2 <= ram.len()).then_some(pa)
 	}
 
@@ -3466,6 +3525,11 @@ impl Win16GuestCursorState {
 			}
 			base += 16;
 		}
+		if let Some(blk_pa) = Self::find_real_mode_arena_block(ram, value) {
+			if win16_valid_shape_at(ram, blk_pa) {
+				return Some(blk_pa);
+			}
+		}
 		None
 	}
 
@@ -3495,6 +3559,20 @@ impl Win16GuestCursorState {
 			self.cache_real_mode_cursor_block(ram, pa);
 		}
 		Some((handle, shape_pa))
+	}
+
+	/// Neutralizes `DISPLAY.DRV` cursor drawing without touching `USER.EXE` `CURSORSHAPE` RAM.
+	pub fn sync_display_drv_only(
+		&mut self,
+		ram: &mut [u8],
+		pt_cursor_pa: usize,
+		ldtr_base: u32,
+		cr0: u32,
+		cr3: u32,
+		cr4: u32,
+		active: bool,
+	) -> bool {
+		self.sync_display_drv(ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4, active)
 	}
 
 	/// Reads the active real-mode Win16 `CURSORSHAPE`, decodes and caches its real AND/XOR image,
@@ -3690,6 +3768,20 @@ impl MouseEngine {
 		if !active {
 			self.win16_cursor.restore_win16_cursors(ram);
 		}
+	}
+
+	/// Neutralizes `DISPLAY.DRV` cursor drawing for Win16/Win9x without modifying `USER.EXE` RAM.
+	pub fn sync_win16_display_cursor(
+		&mut self,
+		ram: &mut [u8],
+		pt_cursor_pa: usize,
+		ldtr_base: u32,
+		cr0: u32,
+		cr3: u32,
+		cr4: u32,
+	) -> bool {
+		let active = self.router.host_dom_cursor_active;
+		self.win16_cursor.sync_display_drv_only(ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4, active)
 	}
 
 	/// Polls real-mode Win16 cursor blanking/restoration (Windows 1.01 / 2.03 / 3.0) according to
@@ -4814,6 +4906,44 @@ mod tests {
 		// PS/2 AUX doorbell packets were queued for IRQ12 (3 packets * 3 bytes = 9 bytes).
 		assert_eq!(chip.kbd_queue_len().1, 9);
 		assert_ne!(chip.pic[1].irr & 0x10, 0, "IRQ12 must be raised for VMMouse doorbell");
+	}
+
+	#[test]
+	fn vmmdev_wheel_falls_back_to_usb_tablet_when_ps2_wheel_unavailable() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		chip.set_aux_state(true, true, Some(true));
+		chip.set_aux_device_id(0);
+		vmm.mouse_features = 1;
+		// Enable USB HID tablet as active secondary wheel receiver.
+		usb.import(&serde_json::json!({
+			"usbCmd": 1,
+			"usbSts": 0,
+			"portSc1": 0x0080 | 0x0002 | 0x0004,
+			"devAddress": 1,
+			"configuration": 1,
+		}));
+
+		let mut engine = MouseEngine::default();
+		engine.router.set_last_pos(320.0, 240.0);
+		let mut targets = MouseTargets {
+			ram: &mut ram,
+			irq: &mut irq,
+			now_ns: 0,
+			chip: &mut chip,
+			svga: &mut svga,
+			serial_mouse: &mut serial,
+			inport_mouse: &mut inport,
+			usb_tablet: &mut usb,
+			vmm_dev: &mut vmm,
+			bios: &mut bios,
+			win32k: &mut win32k,
+			screen_w: 800,
+			screen_h: 600,
+		};
+		assert!(engine.router.wheel_with_vmmouse(&mut targets, None, 2));
+		// Must not corrupt 3-byte PS/2 stream when aux_device_id == 0, and must queue USB HID wheel (-2 up-axis).
+		assert_eq!(chip.kbd_queue_len().1, 0);
+		assert_eq!(usb.report_bytes()[5] as i8, -2);
 	}
 
 	fn write_win16_shape(ram: &mut [u8], pa: usize, hot_x: u16, hot_y: u16, cx: u16, cy: u16, wb: u16, planes: u8, bpp: u8, and_bytes: &[u8], xor_bytes: &[u8]) {

@@ -1052,20 +1052,23 @@ const syncNativeFolder = async (fs: KernelFs, vfs: KernelVfs | null): Promise<vo
 		if (suppressedSystemFile(file.path)) continue;
 		mirrored.push(file);
 	}
-	await stageNativeIcons(fs, mirrored);
-	const wanted = new Map<string, string>();
-	for (const file of mirrored) wanted.set(fileName(file.path), nativeMirrorText(file));
-	// panel launchers keep the old desktop ids. Hidden aliases resolve those
-	// files to their native programs without putting twins back in the menus.
-	for (const [appId, nativeId] of Object.entries(nativeTwins)) {
-		if (!nativeTwinAvailable(appId)) continue;
-		const native = state.system.get(systemApplicationsDir + '/' + nativeId);
-		if (!native) continue;
-		const text = nativeMirrorText(native)
-			.replace(/^NoDisplay=.*$/gim, '')
-			.replace('[Desktop Entry]\n', '[Desktop Entry]\nNoDisplay=true\n');
-		wanted.set(vibeosDesktopId(appId), text);
-	}
+	const buildWanted = (): Map<string, string> => {
+		const wanted = new Map<string, string>();
+		for (const file of mirrored) wanted.set(fileName(file.path), nativeMirrorText(file));
+		// panel launchers keep the old desktop ids. Hidden aliases resolve those
+		// files to their native programs without putting twins back in the menus.
+		for (const [appId, nativeId] of Object.entries(nativeTwins)) {
+			if (!nativeTwinAvailable(appId)) continue;
+			const native = state.system.get(systemApplicationsDir + '/' + nativeId);
+			if (!native) continue;
+			const text = nativeMirrorText(native)
+				.replace(/^NoDisplay=.*$/gim, '')
+				.replace('[Desktop Entry]\n', '[Desktop Entry]\nNoDisplay=true\n');
+			wanted.set(vibeosDesktopId(appId), text);
+		}
+		return wanted;
+	};
+	const wanted = buildWanted();
 	const existingNative = new Set<string>(await fs.readdir(nativeApplicationsDir).catch(() => []));
 	await writeTextBatch(
 		fs,
@@ -1076,6 +1079,24 @@ const syncNativeFolder = async (fs: KernelFs, vfs: KernelVfs | null): Promise<vo
 	);
 	const stale = [...existingNative].filter((name) => name.endsWith('.desktop') && !wanted.has(name));
 	await Promise.all(stale.map((name) => fs.rm(nativeApplicationsDir + '/' + name)));
+	// Stage web icons asynchronously so slow OPFS writes in Firefox never delay
+	// populating the Applications menu .desktop files; update changed entries once staged.
+	void stageNativeIcons(fs, mirrored)
+		.then(async () => {
+			const updated = buildWanted();
+			const changedEntries: Array<readonly [string, string]> = [];
+			for (const [name, nextText] of updated) {
+				if (wanted.get(name) !== nextText) {
+					changedEntries.push([nativeApplicationsDir + '/' + name, nextText] as const);
+				}
+			}
+			if (changedEntries.length) {
+				await writeTextBatch(fs, vfs, changedEntries);
+			}
+		})
+		.catch((error) => {
+			console.warn('vibeOS: background native icon staging warning', error);
+		});
 };
 
 const cliAppLaunchers: ReadonlyArray<readonly [command: string, appId: string]> = [
@@ -1149,6 +1170,7 @@ export const syncSystemFolder = (): Promise<void> => {
 					[
 						systemApplicationsDir,
 						userApplicationsDir,
+						nativeApplicationsDir,
 						desktopDirectoriesPath,
 						xfceApplicationsMenuPath.slice(0, xfceApplicationsMenuPath.lastIndexOf('/')),
 					].map((dir) => fs.mkdir(dir, { recursive: true }))
@@ -1163,24 +1185,31 @@ export const syncSystemFolder = (): Promise<void> => {
 					fs.readdir(systemApplicationsDir).then((names) => new Set(names)).catch(() => new Set<string>()),
 				]);
 				const written = new Map<string, string>();
-				const systemEntries: Array<readonly [string, string]> = [
+				const menuEntries: Array<readonly [string, string]> = [
 					[xfceApplicationsMenuPath, xfceApplicationsMenu],
 					...Object.entries(xfceDirectoryFiles).map(
 						([name, text]) => [desktopDirectoriesPath + '/' + name, text] as const
 					),
-					...[...state.system.values()]
-						.filter((file) => !suppressedSystemFile(file.path))
-						.map((file) => [file.path, file.text] as const),
 				];
+				await writeTextBatch(
+					fs,
+					vfs,
+					menuEntries,
+					written,
+					new Map([[desktopDirectoriesPath, existingDirs]])
+				);
+				// Populate Garcon's overlay directory before /usr/share/applications so
+				// slow per-file OPFS syncs never delay xfce4-panel menus in Firefox.
+				await syncNativeFolder(fs, vfs);
+				const systemEntries: Array<readonly [string, string]> = [...state.system.values()]
+					.filter((file) => !suppressedSystemFile(file.path))
+					.map((file) => [file.path, file.text] as const);
 				await writeTextBatch(
 					fs,
 					vfs,
 					systemEntries,
 					written,
-					new Map([
-						[desktopDirectoriesPath, existingDirs],
-						[systemApplicationsDir, existingSystem],
-					])
+					new Map([[systemApplicationsDir, existingSystem]])
 				);
 				// a vibeos-*.desktop file vibeOS wrote earlier and no longer provides,
 				// or whose native twin now takes its place
@@ -1193,7 +1222,6 @@ export const syncSystemFolder = (): Promise<void> => {
 							(!state.system.has(path) || suppressedSystemFile(path))
 					);
 				await Promise.all(stale.map((path) => fs.rm(path)));
-				await syncNativeFolder(fs, vfs);
 				// CLI launchers and legacy user file migration are not needed for first paint.
 				void Promise.all([syncCliLaunchers(fs), migrateUserFiles(fs)]).catch((error) =>
 					console.warn('vibeOS: background app sync warning', error)

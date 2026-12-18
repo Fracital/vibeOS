@@ -204,7 +204,7 @@ impl Display {
 		let svga_palette_changed = matches!(layout, Layout::Svga(k) if k[2] <= 8) && hw.svga.palette32() != &*self.palette;
 		let vga_full_dirty = matches!(layout, Layout::Vga(..)) && hw.vga.take_full_dirty();
 		let vga_palette_changed = matches!(layout, Layout::Vga(..))
-			&& (hw.vga.dac.as_slice() != &self.vga_dac[..] || hw.vga.attr_palette != self.vga_attr_palette);
+			&& (hw.vga.dac.as_slice() != &self.vga_dac[..] || hw.vga.committed_attr_palette() != &self.vga_attr_palette);
 		if !self.valid || layout != self.layout || svga_palette_changed || vga_palette_changed || vga_full_dirty {
 			self.reset_tiles(layout, w, h);
 			match layout {
@@ -223,7 +223,7 @@ impl Display {
 				Layout::Vga(..) => {
 					let n = hw.vga.dac.len().min(self.vga_dac.len());
 					self.vga_dac[..n].copy_from_slice(&hw.vga.dac[..n]);
-					self.vga_attr_palette = hw.vga.attr_palette;
+					self.vga_attr_palette = *hw.vga.committed_attr_palette();
 				}
 				Layout::None => {}
 			}

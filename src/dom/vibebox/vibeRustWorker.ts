@@ -70,6 +70,7 @@ interface CoreExports {
 	vibe_mouse_wheel?(h: number, notches: number): number;
 	vibe_mouse_transport?(h: number): number;
 	vibe_poll_cursor_suppression?(h: number): number;
+	vibe_sync_win16_display_cursor?(h: number): number;
 	vibe_cursor_json?(h: number): number;
 	vibe_mouse_reporting(h: number): number;
 	vibe_send_wheel(h: number, notches: number, buttons: number): number;
@@ -165,6 +166,8 @@ let cursorEraSet: string | null = null;
 let lastValidCursorSet: string | null = null;
 let lastValidCursorName = 'arrow';
 let lastModernShapeKey = '';
+let busyCursorStreak = 0;
+const BUSY_CURSOR_DEBOUNCE = 2;
 let ramView: Uint8Array | null = null;
 let splashHoldKind: WindowsBootSplashKind | null = null;
 let splashHoldSinceMs = 0;
@@ -295,9 +298,17 @@ function pollCursor(now: number, force = false): void {
 				const rawJson = str(x!.vibe_cursor_json(h), modLen);
 				if (rawJson === lastRawCursorJson) return;
 				const parsed = JSON.parse(rawJson) as { name: string | null; hidden: boolean };
-				lastRawCursorJson = rawJson;
 				const set = cursorEraSet ?? 'win7';
 				const resolvedName = parsed.name || lastValidCursorName || 'arrow';
+				const isBusy = resolvedName === 'wait' || resolvedName === 'appstarting';
+				if (isBusy) {
+					if (++busyCursorStreak < BUSY_CURSOR_DEBOUNCE && lastValidCursorName !== resolvedName) {
+						return;
+					}
+				} else {
+					busyCursorStreak = 0;
+				}
+				lastRawCursorJson = rawJson;
 				if (parsed.name) {
 					lastValidCursorSet = set;
 					lastValidCursorName = parsed.name;
@@ -312,6 +323,8 @@ function pollCursor(now: number, force = false): void {
 				// Fall through to legacy cursor reader if JSON is malformed.
 			}
 		}
+	} else if (cursorEraSet === 'win31' || cursorEraSet === 'win9x') {
+		x!.vibe_sync_win16_display_cursor?.(h);
 	}
 	if (shouldSkipLegacyCursorScan()) return;
 	const report = pointer.cursor();
@@ -321,16 +334,26 @@ function pollCursor(now: number, force = false): void {
 		return;
 	}
 	if (report.type === 'cursorImage') {
+		busyCursorStreak = 0;
 		if (report.rgba) post(report, [report.rgba.buffer as ArrayBuffer]);
 		// Hold last valid guest cursor on transient null Win16 image instead of reverting to host cursor.
 		return;
 	}
 	if (report.name) {
+		const isBusy = report.name === 'wait' || report.name === 'appstarting';
+		if (isBusy) {
+			if (++busyCursorStreak < BUSY_CURSOR_DEBOUNCE && lastValidCursorName !== report.name) {
+				return;
+			}
+		} else {
+			busyCursorStreak = 0;
+		}
 		lastValidCursorSet = report.set;
 		lastValidCursorName = report.name;
 		post(report);
 		return;
 	}
+	busyCursorStreak = 0;
 	// Never emit a null cursor name on transient frames: hold the last valid guest cursor shape.
 	const holdSet = lastValidCursorSet ?? report.set;
 	const holdName = lastValidCursorName || 'arrow';
@@ -801,6 +824,7 @@ function stats(now: number): void {
 // whenever host input arrives
 const tickChannel = new MessageChannel();
 tickChannel.port1.onmessage = () => slice();
+let activeSliceStreak = 0;
 
 function schedule(halted: boolean): void {
 	if (haltedTimer !== null) {
@@ -808,10 +832,17 @@ function schedule(halted: boolean): void {
 		haltedTimer = null;
 	}
 	if (halted) {
+		activeSliceStreak = 0;
 		haltedTimer = self.setTimeout(() => {
 			haltedTimer = null;
 			slice();
 		}, 1);
+	} else if (++activeSliceStreak >= 8) {
+		activeSliceStreak = 0;
+		haltedTimer = self.setTimeout(() => {
+			haltedTimer = null;
+			slice();
+		}, 0);
 	} else {
 		tickChannel.port2.postMessage(0);
 	}
@@ -903,6 +934,7 @@ function slice(): void {
 		flushPendingMouse();
 		const t0 = performance.now();
 		x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, SLICE_MS);
+		flushPendingMouse();
 		const t1 = performance.now();
 		win.slices++;
 		win.runMs += t1 - t0;

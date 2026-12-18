@@ -94,7 +94,7 @@ export const structureCss=`
 .vgtk-theme .g-menubar > .g-menuitem > .vgtk-menu-arrow {display:none}
 .vgtk-theme.vgtk-menu-surface > .g-decoration {border:none!important;background:transparent!important}
 :where(.vgtk-theme.vgtk-menu-surface > .g-decoration) {border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,0.22),0 0 0 1px var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)))}
-.vgtk-theme.vgtk-menu-surface > .g-menu,.vgtk-theme .g-menu {overflow:hidden}
+.vgtk-theme.vgtk-menu-surface > .g-menu,.vgtk-theme .g-menu {overflow-x:hidden;overflow-y:auto}
 :where(.vgtk-theme.vgtk-menu-surface > .g-menu) {border:none;border-radius:2px}
 .vgtk-theme.vgtk-menubar-popup > .g-decoration,.vgtk-theme.vgtk-menubar-popup > .g-menu {border-top-left-radius:0!important;border-top-right-radius:0!important}
 .vgtk-theme.vgtk-menubar-popup > .g-menu {padding:4px 0}

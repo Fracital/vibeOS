@@ -220,9 +220,8 @@ static int try_eval_math(const char *s, long *result_out) {
     return 0;
 }
 
-/* Try optional HTTP relay on local gateway 10.0.2.2:11434 or C:\VIBEOS\CLAUDE.HOST */
+/* Try optional HTTP relay on local gateway 10.0.2.2:11434 or C:\VIBEOS\CLAUDE.HOST via dynamic WSOCK32.DLL */
 static int try_network_completion(const char *prompt, const char *model, char *out, int cap) {
-    WSADATA wsa;
     HANDLE hf = CreateFileA("C:\\VIBEOS\\CLAUDE.HOST", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (hf == INVALID_HANDLE_VALUE) return 0;
 
@@ -233,6 +232,34 @@ static int try_network_completion(const char *prompt, const char *model, char *o
     CloseHandle(hf);
     while (rd > 0 && (unsigned char)hostbuf[rd - 1] <= ' ') hostbuf[--rd] = '\0';
     if (!hostbuf[0]) return 0;
+
+    HMODULE hWs = LoadLibraryA("WSOCK32.DLL");
+    if (!hWs) return 0;
+    typedef int (WINAPI *pfn_WSAStartup)(WORD, LPWSADATA);
+    typedef int (WINAPI *pfn_WSACleanup)(void);
+    typedef SOCKET (WINAPI *pfn_socket)(int, int, int);
+    typedef u_short (WINAPI *pfn_htons)(u_short);
+    typedef unsigned long (WINAPI *pfn_inet_addr)(const char *);
+    typedef struct hostent *(WINAPI *pfn_gethostbyname)(const char *);
+    typedef int (WINAPI *pfn_connect)(SOCKET, const struct sockaddr *, int);
+    typedef int (WINAPI *pfn_send)(SOCKET, const char *, int, int);
+    typedef int (WINAPI *pfn_recv)(SOCKET, char *, int, int);
+    typedef int (WINAPI *pfn_closesocket)(SOCKET);
+
+    pfn_WSAStartup pWSAStartup = (pfn_WSAStartup)GetProcAddress(hWs, "WSAStartup");
+    pfn_WSACleanup pWSACleanup = (pfn_WSACleanup)GetProcAddress(hWs, "WSACleanup");
+    pfn_socket pSocket = (pfn_socket)GetProcAddress(hWs, "socket");
+    pfn_htons pHtons = (pfn_htons)GetProcAddress(hWs, "htons");
+    pfn_inet_addr pInetAddr = (pfn_inet_addr)GetProcAddress(hWs, "inet_addr");
+    pfn_gethostbyname pGethostbyname = (pfn_gethostbyname)GetProcAddress(hWs, "gethostbyname");
+    pfn_connect pConnect = (pfn_connect)GetProcAddress(hWs, "connect");
+    pfn_send pSend = (pfn_send)GetProcAddress(hWs, "send");
+    pfn_recv pRecv = (pfn_recv)GetProcAddress(hWs, "recv");
+    pfn_closesocket pClosesocket = (pfn_closesocket)GetProcAddress(hWs, "closesocket");
+    if (!pWSAStartup || !pWSACleanup || !pSocket || !pHtons || !pInetAddr || !pConnect || !pSend || !pRecv || !pClosesocket) {
+        FreeLibrary(hWs);
+        return 0;
+    }
 
     char host[96];
     int port = 80;
@@ -249,20 +276,29 @@ static int try_network_completion(const char *prompt, const char *model, char *o
     }
     if (port <= 0) port = 80;
 
-    if (WSAStartup(0x0101, &wsa) != 0) return 0;
-    SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (sock == INVALID_SOCKET) { WSACleanup(); return 0; }
+    WSADATA wsa;
+    if (pWSAStartup(0x0101, &wsa) != 0) {
+        FreeLibrary(hWs);
+        return 0;
+    }
+    SOCKET sock = pSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock == INVALID_SOCKET) {
+        pWSACleanup();
+        FreeLibrary(hWs);
+        return 0;
+    }
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons((u_short)port);
-    unsigned long ip = inet_addr(host);
+    addr.sin_port = pHtons((u_short)port);
+    unsigned long ip = pInetAddr(host);
     if (ip == INADDR_NONE) {
-        struct hostent *he = gethostbyname(host);
+        struct hostent *he = pGethostbyname ? pGethostbyname(host) : NULL;
         if (!he || !he->h_addr_list[0]) {
-            closesocket(sock);
-            WSACleanup();
+            pClosesocket(sock);
+            pWSACleanup();
+            FreeLibrary(hWs);
             return 0;
         }
         memcpy(&addr.sin_addr, he->h_addr_list[0], 4);
@@ -270,9 +306,10 @@ static int try_network_completion(const char *prompt, const char *model, char *o
         addr.sin_addr.s_addr = ip;
     }
 
-    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        closesocket(sock);
-        WSACleanup();
+    if (pConnect(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        pClosesocket(sock);
+        pWSACleanup();
+        FreeLibrary(hWs);
         return 0;
     }
 
@@ -307,18 +344,19 @@ static int try_network_completion(const char *prompt, const char *model, char *o
     s_cat(req, sizeof(req), "\r\nConnection: close\r\n\r\n");
     s_cat(req, sizeof(req), body);
 
-    send(sock, req, s_len(req), 0);
+    pSend(sock, req, s_len(req), 0);
 
     char resp[2048];
     int total = 0;
     while (total < (int)sizeof(resp) - 1) {
-        int n = recv(sock, resp + total, (int)sizeof(resp) - 1 - total, 0);
+        int n = pRecv(sock, resp + total, (int)sizeof(resp) - 1 - total, 0);
         if (n <= 0) break;
         total += n;
     }
     resp[total] = '\0';
-    closesocket(sock);
-    WSACleanup();
+    pClosesocket(sock);
+    pWSACleanup();
+    FreeLibrary(hWs);
 
     /* Locate HTTP body after \r\n\r\n */
     const char *bstart = NULL;
@@ -532,7 +570,7 @@ static DWORD WINAPI worker_thread(LPVOID unused) {
 }
 
 static void submit_input(void) {
-    if (InterlockedCompareExchange(&g_busy, 1, 0) != 0) return;
+    if (InterlockedExchange(&g_busy, 1) != 0) return;
     char buf[MAX_MSG_TEXT];
     int n = GetWindowTextA(g_hInput, buf, sizeof(buf) - 1);
     buf[n >= 0 ? n : 0] = '\0';
@@ -808,7 +846,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
             8, 360, 480, 54, hwnd, (HMENU)ID_EDIT_INPUT, g_hInst, NULL);
         SendMessageA(g_hInput, WM_SETFONT, (WPARAM)g_fontBody, TRUE);
-        g_origEditProc = (WNDPROC)SetWindowLongPtrA(g_hInput, GWLP_WNDPROC, (LONG_PTR)input_subclass_proc);
+        g_origEditProc = (WNDPROC)SetWindowLongA(g_hInput, GWL_WNDPROC, (LONG)input_subclass_proc);
 
         g_hBtnSend = CreateWindowExA(0, "BUTTON", "Send",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,

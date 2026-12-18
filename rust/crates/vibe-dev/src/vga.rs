@@ -28,6 +28,7 @@ const CURSOR_BLINK_HALF_PERIOD_MS: f64 = 533.0;
 /// (SR01 bit 5 screen-off, DAC mask == 0, or ATC PAS == 0 palette reprogramming) so
 /// Windows 2000/9x palette updates and mode transitions do not flash black or garbled colors.
 const MAX_BLANK_HOLD_FRAMES: u8 = 4;
+const MAX_ATTR_HOLD_FRAMES: u8 = 12;
 
 /// Standard 16-color EGA/VGA text palette, 8 bits per channel.
 const EGA_PALETTE_16: [[u8; 3]; 16] = [
@@ -1613,6 +1614,10 @@ impl Vga {
 		0
 	}
 
+	pub fn committed_attr_palette(&self) -> &[u8; 16] {
+		&self.committed_attr_palette
+	}
+
 	fn refresh_dac32(&mut self) {
 		if !self.dac32_dirty {
 			return;
@@ -1685,7 +1690,7 @@ impl Vga {
 		self.dirty = false;
 
 		if self.attr_palette_updating {
-			if self.attr_hold_frames < MAX_BLANK_HOLD_FRAMES {
+			if self.attr_hold_frames < MAX_ATTR_HOLD_FRAMES {
 				self.attr_hold_frames += 1;
 			} else {
 				// Guest left PAS == 0 across several frames; commit so palette updates are not lost.

@@ -1248,13 +1248,26 @@ export class VibeRustSession implements VmSession {
 			releaseButtons();
 			this.releaseAllHeldKeys();
 		};
+		let wheelRemainder = 0;
+		let lastWheelTime = 0;
 		const onWheel = (ev: WheelEvent): void => {
-			if (!live()) return;
+			if (!live() || ev.deltaY === 0) return;
 			ev.preventDefault();
-			// one notch per 100 px (pixel mode) or per line or page step, at least one per event
-			const step = ev.deltaMode === 0 ? ev.deltaY / 100 : ev.deltaY;
-			const notches = step > 0 ? Math.max(1, Math.round(step)) : step < 0 ? Math.min(-1, Math.round(step)) : 0;
-			if (notches) this.send({ type: 'wheel', notches });
+			// Normalize Chromium pixels (100/notch), Firefox lines (3/notch), and pages (1/notch)
+			// while accumulating fractional touchpad deltas without dropping discrete notches.
+			const unit = ev.deltaMode === 1 ? 3 : ev.deltaMode === 2 ? 1 : 100;
+			const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+			const step = ev.deltaY / unit;
+			if ((wheelRemainder !== 0 && Math.sign(step) !== Math.sign(wheelRemainder)) || now - lastWheelTime > 300) {
+				wheelRemainder = 0;
+			}
+			lastWheelTime = now;
+			wheelRemainder += step;
+			const notches = Math.trunc(wheelRemainder);
+			if (notches !== 0) {
+				wheelRemainder -= notches;
+				this.send({ type: 'wheel', notches });
+			}
 		};
 		const onContext = (ev: Event): void => ev.preventDefault();
 		const onAuxClick = (ev: MouseEvent): void => {
@@ -1277,10 +1290,15 @@ export class VibeRustSession implements VmSession {
 			if (ev.target === canvas) return;
 			onButtons(ev);
 		};
+		const onViewportMarginWheel = (ev: WheelEvent): void => {
+			if (ev.target === canvas) return;
+			onWheel(ev);
+		};
 		if (viewportEl) {
 			viewportEl.addEventListener('pointermove', onViewportMarginMove);
 			viewportEl.addEventListener('pointerdown', onViewportMarginButtons);
 			viewportEl.addEventListener('pointerup', onViewportMarginButtons);
+			viewportEl.addEventListener('wheel', onViewportMarginWheel, { passive: false });
 		}
 		const onPointerLockChange = (): void => {
 			const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
@@ -1312,6 +1330,7 @@ export class VibeRustSession implements VmSession {
 				viewportEl.removeEventListener('pointermove', onViewportMarginMove);
 				viewportEl.removeEventListener('pointerdown', onViewportMarginButtons);
 				viewportEl.removeEventListener('pointerup', onViewportMarginButtons);
+				viewportEl.removeEventListener('wheel', onViewportMarginWheel);
 			}
 			document.removeEventListener('mousemove', sendLockedMove);
 			document.removeEventListener('pointerlockchange', onPointerLockChange);

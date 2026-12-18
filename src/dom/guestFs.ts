@@ -886,6 +886,10 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		},
 		writeTextBatch: async (entries) => {
 			if (!entries.length) return;
+			const deduped = new Map<string, string>();
+			for (const [rawPath, text] of entries) {
+				deduped.set(normalizePath(rawPath), text);
+			}
 			const mutated: string[] = [];
 			await exclusive(async () => {
 				const dirCache = new Map<string, FileSystemDirectoryHandle>();
@@ -898,41 +902,54 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 					dirCache.set(dirPath, ensured.directory);
 					return ensured.directory;
 				};
-				for (const [rawPath, text] of entries) {
-					const target = normalizePath(rawPath);
+				const uniqueDirs = new Set<string>();
+				for (const target of deduped.keys()) {
 					if (target === '/') throw fsError('EISDIR', 'write', target);
 					guard(target, 'write');
-					const parentPath = parentOf(target);
-					const name = baseOf(target);
-					const dir = await getParent(parentPath);
-					let existingFile: FileSystemFileHandle | null = null;
-					try {
-						existingFile = await dir.getFileHandle(name);
-					} catch (error) {
-						if (!named(error, 'NotFoundError')) throw translate(error, 'write', target);
-					}
-					let previous = 0;
-					if (existingFile) {
-						if (isLink(target, { kind: 'file', handle: existingFile })) {
-							throw fsError('EINVAL', 'write', target, 'refusing to write through a symlink placeholder');
-						}
-						const file = await existingFile.getFile();
-						previous = file.size;
-						if ((await file.text()) === text) continue;
-					}
-					const bytes = encoder.encode(text);
-					checkQuota(bytes.length - previous, target);
-					await writeAtomic(dir, name, bytes, target);
-					if (!existingFile) {
-						dropInodes(target);
-						touchDirectory(parentPath);
-						dirty = true;
-					}
-					if (quota !== null) {
-						usedBytes += bytes.length - previous;
-						dirty = true;
-					}
-					mutated.push(target);
+					uniqueDirs.add(parentOf(target));
+				}
+				for (const dirPath of uniqueDirs) {
+					await getParent(dirPath);
+				}
+				const batchItems = [...deduped.entries()];
+				const CONCURRENCY = 64;
+				for (let i = 0; i < batchItems.length; i += CONCURRENCY) {
+					const chunk = batchItems.slice(i, i + CONCURRENCY);
+					await Promise.all(
+						chunk.map(async ([target, text]) => {
+							const parentPath = parentOf(target);
+							const name = baseOf(target);
+							const dir = await getParent(parentPath);
+							let existingFile: FileSystemFileHandle | null = null;
+							try {
+								existingFile = await dir.getFileHandle(name);
+							} catch (error) {
+								if (!named(error, 'NotFoundError')) throw translate(error, 'write', target);
+							}
+							let previous = 0;
+							if (existingFile) {
+								if (isLink(target, { kind: 'file', handle: existingFile })) {
+									throw fsError('EINVAL', 'write', target, 'refusing to write through a symlink placeholder');
+								}
+								const file = await existingFile.getFile();
+								previous = file.size;
+								if ((await file.text()) === text) return;
+							}
+							const bytes = encoder.encode(text);
+							checkQuota(bytes.length - previous, target);
+							await writeAtomic(dir, name, bytes, target);
+							if (!existingFile) {
+								dropInodes(target);
+								touchDirectory(parentPath);
+								dirty = true;
+							}
+							if (quota !== null) {
+								usedBytes += bytes.length - previous;
+								dirty = true;
+							}
+							mutated.push(target);
+						})
+					);
 				}
 				if (dirty) markDirty();
 			});

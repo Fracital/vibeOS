@@ -561,11 +561,26 @@ const CSS_CURSOR_MAX = 128;
 let cursorScratchCanvas: HTMLCanvasElement | null = null;
 
 export function hasVisibleCursorPixels(rgba: Uint8Array | Uint8ClampedArray | null | undefined): boolean {
-	if (!rgba || rgba.length < 4) return false;
-	for (let i = 3; i < rgba.length; i += 4) {
-		if (rgba[i] > 0) return true;
+	if (!rgba || rgba.length < 4 || (rgba.length & 3) !== 0) return false;
+	const pixelCount = rgba.length >>> 2;
+	let visible = 0;
+	let maxAlpha = 0;
+	const colors = pixelCount >= 256 ? new Set<number>() : null;
+	for (let i = 0; i + 3 < rgba.length; i += 4) {
+		const a = rgba[i + 3];
+		if (a > maxAlpha) maxAlpha = a;
+		if (a >= 16) {
+			visible++;
+			if (colors && colors.size <= 64) {
+				colors.add((rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2]);
+			}
+		}
 	}
-	return false;
+	if (visible === 0 || maxAlpha < 16) return false;
+	if (colors && visible * 20 > pixelCount * 17 && colors.size > 48) {
+		return false;
+	}
+	return true;
 }
 
 export interface VibeDosCanvasCursorPolicyInput {

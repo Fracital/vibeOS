@@ -1370,7 +1370,8 @@ impl WasmAppKind {
 		match base {
 			"cmd" | "command" => Some(Self::CmdPrompt),
 			"powershell" | "pwsh" => Some(Self::PowerShell),
-			"explorer" => Some(Self::Explorer),
+			"explorer" | "fileman" | "winfile" => Some(Self::Explorer),
+			"executive" | "msdosexec" => Some(Self::MsDosExecutive),
 			"taskmgr" => Some(Self::TaskManager),
 			"control" | "controlpanel" => Some(Self::ControlPanel),
 			"notepad" => Some(Self::Notepad),
@@ -1709,18 +1710,33 @@ const PROGMAN_GAMES_ITEMS: [ProgmanItem; 5] = [
 	},
 ];
 
-const PROGMAN_STARTUP_ITEMS: [ProgmanItem; 4] = [
+const PROGMAN_STARTUP_ITEMS: [ProgmanItem; 5] = [
 	ProgmanItem { label: "VS Code", app: WasmAppKind::RecompApplet(RecompAppletKind::VsCode), host_app_id: Some("vscode") },
+	ProgmanItem { label: "Dev-C++", app: WasmAppKind::RecompApplet(RecompAppletKind::DevCpp), host_app_id: Some("vapp-dev-cpp") },
+	ProgmanItem { label: "Notepad++", app: WasmAppKind::RecompApplet(RecompAppletKind::NotepadPlusPlus), host_app_id: Some("vapp-notepadpp") },
+	ProgmanItem { label: "IDA Free", app: WasmAppKind::RecompApplet(RecompAppletKind::IdaFree), host_app_id: Some("vapp-idafree") },
+	ProgmanItem { label: "Claude", app: WasmAppKind::RecompApplet(RecompAppletKind::Claude), host_app_id: Some("claude") },
+];
+
+const PROGMAN_VIBEOS_SUITE_ITEMS: [ProgmanItem; 10] = [
+	ProgmanItem { label: "Claude", app: WasmAppKind::RecompApplet(RecompAppletKind::Claude), host_app_id: Some("claude") },
+	ProgmanItem { label: "Antigravity", app: WasmAppKind::RecompApplet(RecompAppletKind::Antigravity), host_app_id: Some("antigravity") },
+	ProgmanItem { label: "VS Code", app: WasmAppKind::RecompApplet(RecompAppletKind::VsCode), host_app_id: Some("vscode") },
+	ProgmanItem { label: "Cursor", app: WasmAppKind::RecompApplet(RecompAppletKind::Cursor), host_app_id: Some("cursor") },
+	ProgmanItem { label: "OpenCode", app: WasmAppKind::RecompApplet(RecompAppletKind::OpenCode), host_app_id: Some("opencode") },
+	ProgmanItem { label: "Vesktop", app: WasmAppKind::RecompApplet(RecompAppletKind::Vesktop), host_app_id: Some("vesktop") },
+	ProgmanItem { label: "Internet Explorer", app: WasmAppKind::InternetExplorer, host_app_id: None },
 	ProgmanItem { label: "Dev-C++", app: WasmAppKind::RecompApplet(RecompAppletKind::DevCpp), host_app_id: Some("vapp-dev-cpp") },
 	ProgmanItem { label: "Notepad++", app: WasmAppKind::RecompApplet(RecompAppletKind::NotepadPlusPlus), host_app_id: Some("vapp-notepadpp") },
 	ProgmanItem { label: "IDA Free", app: WasmAppKind::RecompApplet(RecompAppletKind::IdaFree), host_app_id: Some("vapp-idafree") },
 ];
 
-const PROGMAN_GROUPS: [ProgmanGroup; 4] = [
+const PROGMAN_GROUPS: [ProgmanGroup; 5] = [
 	ProgmanGroup { title: "Main", items: &PROGMAN_MAIN_ITEMS },
 	ProgmanGroup { title: "Accessories", items: &PROGMAN_ACCESSORIES_ITEMS },
 	ProgmanGroup { title: "Games", items: &PROGMAN_GAMES_ITEMS },
 	ProgmanGroup { title: "StartUp", items: &PROGMAN_STARTUP_ITEMS },
+	ProgmanGroup { title: "vibeOS Suite", items: &PROGMAN_VIBEOS_SUITE_ITEMS },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1754,6 +1770,8 @@ fn default_progman_mdi_groups() -> [ProgmanMdiGroupState; PROGMAN_GROUPS.len()] 
 		ProgmanMdiGroupState { x: 56, y: 68, w: 260, h: 150, minimized: true, z_order: 1 },
 		// StartUp: minimized along bottom row by default; opens at (12, 28)
 		ProgmanMdiGroupState { x: 12, y: 28, w: 360, h: 184, minimized: true, z_order: 1 },
+		// vibeOS Suite: minimized along bottom row by default
+		ProgmanMdiGroupState { x: 48, y: 42, w: 400, h: 210, minimized: true, z_order: 1 },
 	]
 }
 
@@ -5357,7 +5375,13 @@ impl NativeWinWasm {
 			),
 			WasmAppKind::HelpAndSupport => (116 + offset, 48 + offset, 760, 520),
 			WasmAppKind::InternetExplorer => (88 + offset, 44 + offset, 780, 520),
-			WasmAppKind::MsDosExecutive => (64, 40, 560, 360),
+			WasmAppKind::MsDosExecutive => {
+				if self.sub_edition == ClassicSubEdition::Win101 {
+					(0, 0, self.width as i32, self.desktop_work_area_bottom())
+				} else {
+					(64, 40, 560, 360)
+				}
+			}
 			// Authentic Win 3.1 PROGMAN.INI default [Settings] Window=68 48 580 384 1 (512x336).
 			WasmAppKind::ProgramManager => (68, 48, 512, 336),
 			WasmAppKind::RecompApplet(RecompAppletKind::Winmine) => {
@@ -5499,17 +5523,23 @@ impl NativeWinWasm {
 			app.title(self.edition).to_string()
 		};
 
+		let tiled_win101 =
+			app == WasmAppKind::MsDosExecutive && self.sub_edition == ClassicSubEdition::Win101;
 		let win = NativeWasmWindow {
 			id,
 			app,
 			title: initial_title,
 			exe: app.exe_name().to_string(),
-			bounds: Rect::new(
-				bx.clamp(8, (self.width as i32 - 120).max(8)),
-				by.clamp(8, (self.height as i32 - 120).max(8)),
-				bw.min(max_w),
-				bh.min(max_h),
-			),
+			bounds: if tiled_win101 {
+				Rect::new(bx, by, bw, bh)
+			} else {
+				Rect::new(
+					bx.clamp(8, (self.width as i32 - 120).max(8)),
+					by.clamp(8, (self.height as i32 - 120).max(8)),
+					bw.min(max_w),
+					bh.min(max_h),
+				)
+			},
 			pre_snap_bounds: None,
 			anim_from: None,
 			maximized: false,
@@ -10093,6 +10123,10 @@ impl NativeWinWasm {
 						ShellAppIcon::Settings
 					}
 					WasmAppKind::TaskManager => ShellAppIcon::TaskManager,
+					WasmAppKind::InternetExplorer => ShellAppIcon::Edge,
+					WasmAppKind::RegEdit | WasmAppKind::SystemInfo | WasmAppKind::WinVer | WasmAppKind::HelpAndSupport => {
+						ShellAppIcon::Settings
+					}
 					_ => ShellAppIcon::Terminal,
 				};
 				let state = if entry.active {
@@ -26119,8 +26153,74 @@ fn draw_app_icon_16(
 			surf.fill_rect(Rect::new(x + 9, y + 4, 3, 4), Rgba8::new(0xFF, 0xD0, 0x40, 0xFF));
 			surf.fill_rect(Rect::new(x + 5, y + 8, 3, 4), Rgba8::new(0xFF, 0xD0, 0x40, 0xFF));
 		}
+		WasmAppKind::InternetExplorer => {
+			surf.fill_rect(Rect::new(x + 2, y + 2, 12, 12), Rgba8::new(0x1E, 0x78, 0xD8, 0xFF));
+			surf.fill_rect(Rect::new(x + 4, y + 4, 8, 8), Rgba8::new(0x36, 0xA8, 0xF4, 0xFF));
+			surf.fill_rect(Rect::new(x + 5, y + 5, 6, 2), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			surf.fill_rect(Rect::new(x + 5, y + 7, 5, 2), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			surf.fill_rect(Rect::new(x + 5, y + 10, 6, 2), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			draw_line(surf, x + 1, y + 11, x + 14, y + 4, Rgba8::new(0xFF, 0xC8, 0x38, 0xFF));
+		}
+		WasmAppKind::WordPad | WasmAppKind::HelpAndSupport => {
+			surf.fill_rect(Rect::new(x + 2, y + 1, 12, 14), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			surf.fill_rect(Rect::new(x + 2, y + 1, 12, 3), Rgba8::new(0x28, 0x60, 0xB8, 0xFF));
+			surf.fill_rect(Rect::new(x + 4, y + 6, 8, 2), Rgba8::new(0x28, 0x60, 0xB8, 0xFF));
+			surf.fill_rect(Rect::new(x + 4, y + 10, 8, 1), Rgba8::new(0x50, 0x60, 0x78, 0xFF));
+			draw_rect_outline(surf, Rect::new(x + 2, y + 1, 12, 14), Rgba8::new(0x40, 0x58, 0x78, 0xFF));
+		}
+		WasmAppKind::RecompApplet(RecompAppletKind::Claude) => {
+			surf.fill_rect(Rect::new(x + 1, y + 1, 14, 14), Rgba8::new(0xD9, 0x77, 0x57, 0xFF));
+			draw_rect_outline(surf, Rect::new(x + 1, y + 1, 14, 14), Rgba8::new(0x98, 0x46, 0x2C, 0xFF));
+			let star = Rgba8::new(0xFA, 0xF9, 0xF5, 0xFF);
+			draw_line(surf, x + 8, y + 3, x + 8, y + 12, star);
+			draw_line(surf, x + 3, y + 8, x + 12, y + 8, star);
+			draw_line(surf, x + 4, y + 4, x + 12, y + 12, star);
+			draw_line(surf, x + 12, y + 4, x + 4, y + 12, star);
+		}
+		WasmAppKind::RecompApplet(RecompAppletKind::VsCode) => {
+			surf.fill_rect(Rect::new(x + 1, y + 1, 14, 14), Rgba8::new(0x00, 0x6A, 0xB8, 0xFF));
+			let rib = Rgba8::new(0x4C, 0xC2, 0xFF, 0xFF);
+			draw_line(surf, x + 3, y + 5, x + 12, y + 12, rib);
+			draw_line(surf, x + 3, y + 11, x + 12, y + 3, rib);
+			surf.fill_rect(Rect::new(x + 11, y + 3, 2, 10), rib);
+		}
+		WasmAppKind::RecompApplet(RecompAppletKind::Antigravity) => {
+			surf.fill_rect(Rect::new(x + 1, y + 1, 14, 14), Rgba8::new(0x16, 0x1A, 0x28, 0xFF));
+			draw_line(surf, x + 8, y + 3, x + 4, y + 12, Rgba8::new(0xA8, 0x70, 0xFF, 0xFF));
+			draw_line(surf, x + 8, y + 3, x + 12, y + 12, Rgba8::new(0x48, 0xD8, 0xFF, 0xFF));
+			surf.fill_rect(Rect::new(x + 5, y + 9, 6, 2), Rgba8::new(0xE8, 0xF0, 0xFF, 0xFF));
+		}
+		WasmAppKind::RecompApplet(RecompAppletKind::Cursor) => {
+			surf.fill_rect(Rect::new(x + 1, y + 1, 14, 14), Rgba8::new(0x1A, 0x1C, 0x22, 0xFF));
+			draw_line(surf, x + 4, y + 3, x + 4, y + 12, Rgba8::new(0xF4, 0xF6, 0xFF, 0xFF));
+			draw_line(surf, x + 4, y + 3, x + 12, y + 9, Rgba8::new(0xF4, 0xF6, 0xFF, 0xFF));
+			draw_line(surf, x + 4, y + 12, x + 12, y + 9, Rgba8::new(0x90, 0xA8, 0xFF, 0xFF));
+		}
+		WasmAppKind::RecompApplet(RecompAppletKind::Vesktop) => {
+			surf.fill_rect(Rect::new(x + 1, y + 2, 14, 11), Rgba8::new(0x58, 0x65, 0xF2, 0xFF));
+			surf.fill_rect(Rect::new(x + 4, y + 6, 2, 3), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			surf.fill_rect(Rect::new(x + 10, y + 6, 2, 3), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+		}
+		WasmAppKind::RecompApplet(RecompAppletKind::PrismLauncher) => {
+			surf.fill_rect(Rect::new(x + 2, y + 2, 12, 4), Rgba8::new(0x4C, 0xB8, 0x38, 0xFF));
+			surf.fill_rect(Rect::new(x + 2, y + 6, 12, 8), Rgba8::new(0x7C, 0x52, 0x30, 0xFF));
+			draw_rect_outline(surf, Rect::new(x + 2, y + 2, 12, 12), Rgba8::new(0x28, 0x38, 0x1E, 0xFF));
+		}
+		WasmAppKind::RecompApplet(RecompAppletKind::Winmine) => {
+			surf.fill_rect(Rect::new(x + 1, y + 1, 14, 14), Rgba8::new(0xC8, 0xCC, 0xD4, 0xFF));
+			surf.fill_rect(Rect::new(x + 5, y + 5, 6, 6), Rgba8::new(0x18, 0x18, 0x18, 0xFF));
+			surf.fill_rect(Rect::new(x + 6, y + 6, 2, 2), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+		}
+		WasmAppKind::RecompApplet(
+			RecompAppletKind::Solitaire | RecompAppletKind::FreeCell | RecompAppletKind::Spider | RecompAppletKind::Hearts,
+		) => {
+			surf.fill_rect(Rect::new(x + 2, y + 1, 12, 14), Rgba8::new(0x18, 0x74, 0x38, 0xFF));
+			surf.fill_rect(Rect::new(x + 4, y + 3, 8, 10), Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF));
+			surf.fill_rect(Rect::new(x + 6, y + 6, 4, 4), Rgba8::new(0xD8, 0x24, 0x30, 0xFF));
+		}
 		_ => {
 			surf.fill_rect(Rect::new(x + 2, y + 2, 12, 12), app_dominant_color(app));
+			surf.fill_rect(Rect::new(x + 4, y + 4, 8, 3), Rgba8::new(0xFA, 0xFC, 0xFF, 0xFF));
 			draw_rect_outline(surf, Rect::new(x + 2, y + 2, 12, 12), Rgba8::new(0x20, 0x30, 0x48, 0xFF));
 		}
 	}
@@ -30372,19 +30472,7 @@ fn render_window_client(
 						.and_then(host_app_icon_id)
 						.unwrap_or_else(|| app_icon_id(item.app));
 					if !try_blit_real_icon(surf, real_icons, ic_id, ic_r) {
-						let accent = match item.app {
-							WasmAppKind::Explorer => Rgba8::new(0xE8, 0xB8, 0x38, 0xFF),
-							WasmAppKind::CmdPrompt => Rgba8::new(0x18, 0x18, 0x18, 0xFF),
-							WasmAppKind::ControlPanel | WasmAppKind::DisplayProperties => {
-								Rgba8::new(0x28, 0x70, 0xC8, 0xFF)
-							}
-							WasmAppKind::Paint => Rgba8::new(0xD8, 0x48, 0x48, 0xFF),
-							WasmAppKind::Calculator => Rgba8::new(0x38, 0x88, 0x58, 0xFF),
-							_ => Rgba8::new(0x40, 0x64, 0xA8, 0xFF),
-						};
-						surf.fill_rect(ic_r, accent);
-						draw_rect_outline(surf, ic_r, black);
-						surf.fill_rect(Rect::new(ic_x + 4, ic_y + 4, 24, 6), white);
+						draw_app_icon_32(surf, ic_x, ic_y, item.app, real_icons);
 					}
 
 					let selected = is_active && win.progman_selected_item == Some(idx);

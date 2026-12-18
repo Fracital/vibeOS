@@ -997,8 +997,22 @@ impl Svga {
 			let c = v & 0x3F;
 			(c << 2) | (c >> 4)
 		};
+		let mut changed = false;
 		for i in 0..256.min(dac.len() / 3) {
-			self.set_palette_entry(i as u8, x(dac[i * 3]), x(dac[i * 3 + 1]), x(dac[i * 3 + 2]));
+			let r = x(dac[i * 3]);
+			let g = x(dac[i * 3 + 1]);
+			let b = x(dac[i * 3 + 2]);
+			let base = i * 3;
+			if self.palette[base] != r || self.palette[base + 1] != g || self.palette[base + 2] != b {
+				self.palette[base] = r;
+				self.palette[base + 1] = g;
+				self.palette[base + 2] = b;
+				self.palette32[i] = rgba(r, g, b);
+				changed = true;
+			}
+		}
+		if changed {
+			self.mark_full_dirty();
 		}
 	}
 

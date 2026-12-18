@@ -178,11 +178,27 @@ export function hasBakedCursorShadow(rgba: Uint8ClampedArray | Uint8Array): bool
 }
 
 export function hasVisibleCursorPixels(rgba: Uint8ClampedArray | Uint8Array | null | undefined): boolean {
-	if (!rgba || rgba.length < 4) return false;
-	for (let i = 3; i < rgba.length; i += 4) {
-		if (rgba[i] > 0) return true;
+	if (!rgba || rgba.length < 4 || (rgba.length & 3) !== 0) return false;
+	const pixelCount = rgba.length >>> 2;
+	let visible = 0;
+	let maxAlpha = 0;
+	const colors = pixelCount >= 256 ? new Set<number>() : null;
+	for (let i = 0; i + 3 < rgba.length; i += 4) {
+		const a = rgba[i + 3];
+		if (a > maxAlpha) maxAlpha = a;
+		if (a >= 16) {
+			visible++;
+			if (colors && colors.size <= 64) {
+				colors.add((rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2]);
+			}
+		}
 	}
-	return false;
+	if (visible === 0 || maxAlpha < 16) return false;
+	// Reject uninitialized/corrupt RAM noise decoded as a solid multi-colored rectangle.
+	if (colors && visible * 20 > pixelCount * 17 && colors.size > 48) {
+		return false;
+	}
+	return true;
 }
 
 export type CursorScheme =
@@ -497,16 +513,8 @@ export function resolveCursorVariant(
 
 function rgbaToUrl(width: number, height: number, rgba: Uint8Array): string | null {
 	if (width <= 0 || height <= 0 || rgba.byteLength !== width * height * 4) return null;
-	// Reject completely transparent bitmaps (transient or uninitialized Win16 cursor reads)
-	// so the pointer never disappears.
-	let hasOpaque = false;
-	for (let i = 3; i < rgba.byteLength; i += 4) {
-		if (rgba[i] !== 0) {
-			hasOpaque = true;
-			break;
-		}
-	}
-	if (!hasOpaque) return null;
+	// Reject transparent, near-invisible, or corrupt random-noise bitmaps so the pointer never vanishes.
+	if (!hasVisibleCursorPixels(rgba)) return null;
 	const c = document.createElement('canvas');
 	c.width = width;
 	c.height = height;
