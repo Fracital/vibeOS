@@ -375,7 +375,7 @@ const syncNativeMenuConfig = async (): Promise<void> => {
 		const menuPath = menuDir + '/xfce-applications.menu';
 		const customDirectories = ['xfce-wine.directory', 'xfce-windows-desktops.directory', 'xfce-windows-hle.directory'];
 		const directoryDirs = [
-			'/home/user/.local/share/vibeos/desktop-directories',
+			'/tmp/vibeos/desktop-directories',
 			'/home/user/.local/share/desktop-directories',
 		];
 		await Promise.all([menuDir, ...directoryDirs].map((dir) => fs.mkdir(dir, { recursive: true })));

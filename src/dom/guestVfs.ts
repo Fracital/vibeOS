@@ -210,7 +210,6 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	// Guest IPC and DESKTOP_USER act as uid 1000.
 	const uidOf = (caller?: FSCaller): number => (caller ? GUEST_UID : 0);
 	const areaOf = (path: string): Area => {
-		if (under(path, HOME + '/.local/share/vibeos')) return 'memory';
 		if (under(path, HOME) || under(path, PROJECT)) return 'persistent';
 		if (driveMount?.isMounted() && under(path, GDRIVE_MOUNT_PATH)) return 'gdrive';
 		if (gvfs && (gvfs.resolvePosixPath(path) !== null || gvfs.isVirtualAncestorDir(path))) return 'gvfs';
