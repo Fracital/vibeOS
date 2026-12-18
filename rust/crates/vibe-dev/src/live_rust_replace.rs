@@ -103,6 +103,12 @@ pub enum ReplaceKind {
 	// Win32 stdcall kernel32/user32 leaf fast-paths heavily used by explorer.exe/shell32/comctl32
 	LstrlenA,
 	LstrlenW,
+	LstrcmpA,
+	LstrcmpiA,
+	LstrcmpW,
+	LstrcmpiW,
+	LstrcpynA,
+	LstrcpynW,
 	MulDiv,
 	PtInRect,
 	SetRect,
@@ -135,6 +141,12 @@ impl ReplaceKind {
 			"KeStallExecutionProcessor" => Some((ReplaceKind::KeStallExecutionProcessor, "KeStallExecutionProcessor")),
 			"lstrlenA" => Some((ReplaceKind::LstrlenA, "lstrlenA")),
 			"lstrlenW" => Some((ReplaceKind::LstrlenW, "lstrlenW")),
+			"lstrcmpA" => Some((ReplaceKind::LstrcmpA, "lstrcmpA")),
+			"lstrcmpiA" => Some((ReplaceKind::LstrcmpiA, "lstrcmpiA")),
+			"lstrcmpW" => Some((ReplaceKind::LstrcmpW, "lstrcmpW")),
+			"lstrcmpiW" => Some((ReplaceKind::LstrcmpiW, "lstrcmpiW")),
+			"lstrcpynA" => Some((ReplaceKind::LstrcpynA, "lstrcpynA")),
+			"lstrcpynW" => Some((ReplaceKind::LstrcpynW, "lstrcpynW")),
 			"MulDiv" => Some((ReplaceKind::MulDiv, "MulDiv")),
 			"PtInRect" => Some((ReplaceKind::PtInRect, "PtInRect")),
 			"SetRect" => Some((ReplaceKind::SetRect, "SetRect")),
@@ -955,6 +967,12 @@ fn exec_kind(kind: ReplaceKind, ctx: &mut CallCtx<'_>) -> Option<u64> {
 		ReplaceKind::Wcslen => handle_wcslen(ctx, false),
 		ReplaceKind::LstrlenA => handle_strlen(ctx, true),
 		ReplaceKind::LstrlenW => handle_wcslen(ctx, true),
+		ReplaceKind::LstrcmpA => handle_lstrcmp(ctx, false, false),
+		ReplaceKind::LstrcmpiA => handle_lstrcmp(ctx, false, true),
+		ReplaceKind::LstrcmpW => handle_lstrcmp(ctx, true, false),
+		ReplaceKind::LstrcmpiW => handle_lstrcmp(ctx, true, true),
+		ReplaceKind::LstrcpynA => handle_lstrcpyn(ctx, false),
+		ReplaceKind::LstrcpynW => handle_lstrcpyn(ctx, true),
 		ReplaceKind::RtlMoveMemory | ReplaceKind::RtlCopyMemory => handle_memcopy(ctx, true),
 		ReplaceKind::RtlFillMemory => handle_rtl_fill(ctx, false),
 		ReplaceKind::RtlZeroMemory => handle_rtl_fill(ctx, true),
@@ -1464,6 +1482,96 @@ fn handle_mul_div(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	Some(20)
 }
 
+/// Reads a NUL-terminated ASCII string (`wide == false`) or UTF-16LE ASCII string (`wide == true`).
+/// Declines (`None`) if any character is non-ASCII (`>= 0x80`) or exceeds `max_units`, so locale
+/// collation and surrogate pairs stay handled by guest `kernel32.dll`.
+fn read_ascii_str_units(ctx: &mut CallCtx<'_>, va: u32, wide: bool, max_units: usize) -> Option<Vec<u8>> {
+	let mut out = Vec::new();
+	let unit = if wide { 2usize } else { 1usize };
+	let mut off = 0usize;
+	while out.len() < max_units {
+		let cur = va.wrapping_add((off * unit) as u32);
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(cur, &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			return Some(out);
+		}
+		if val >= 0x80 {
+			return None;
+		}
+		out.push(val as u8);
+		off += 1;
+	}
+	None
+}
+
+fn handle_lstrcmp(ctx: &mut CallCtx<'_>, wide: bool, ignore_case: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let s1 = ctx.read_stack_u32(4)?;
+	let s2 = ctx.read_stack_u32(8)?;
+	if s1 == 0 && s2 == 0 {
+		ctx.finish_ret(ret_addr, 8, Some(0));
+		return Some(12);
+	}
+	if s1 == 0 {
+		ctx.finish_ret(ret_addr, 8, Some((-1i32) as u32));
+		return Some(12);
+	}
+	if s2 == 0 {
+		ctx.finish_ret(ret_addr, 8, Some(1));
+		return Some(12);
+	}
+	const MAX_CMP_CHARS: usize = 4096;
+	let a = read_ascii_str_units(ctx, s1, wide, MAX_CMP_CHARS)?;
+	let b = read_ascii_str_units(ctx, s2, wide, MAX_CMP_CHARS)?;
+	let cmp = if ignore_case {
+		a.iter().map(|c| c.to_ascii_lowercase()).cmp(b.iter().map(|c| c.to_ascii_lowercase()))
+	} else {
+		a.iter().cmp(b.iter())
+	};
+	let res: i32 = match cmp {
+		std::cmp::Ordering::Less => -1,
+		std::cmp::Ordering::Equal => 0,
+		std::cmp::Ordering::Greater => 1,
+	};
+	ctx.finish_ret(ret_addr, 8, Some(res as u32));
+	Some(20 + ((a.len() + b.len()) as u64 / 2).max(1))
+}
+
+fn handle_lstrcpyn(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dst = ctx.read_stack_u32(4)?;
+	let src = ctx.read_stack_u32(8)?;
+	let max_len = ctx.read_stack_u32(12)? as i32;
+	if dst == 0 || src == 0 || max_len <= 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let limit = max_len as usize;
+	if limit.saturating_mul(unit) > MAX_BULK_LEN {
+		return None;
+	}
+	let copy_max = limit - 1;
+	let mut bytes = Vec::with_capacity(limit * unit);
+	let mut copied = 0usize;
+	while copied < copy_max {
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(src.wrapping_add((copied * unit) as u32), &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			break;
+		}
+		bytes.extend_from_slice(&ch[..unit]);
+		copied += 1;
+	}
+	bytes.extend_from_slice(&[0u8; 2][..unit]);
+	let _ = ctx.translate_chunks(dst, bytes.len(), Access::Write)?;
+	ctx.write_bytes(dst, &bytes)?;
+	ctx.finish_ret(ret_addr, 12, Some(dst));
+	Some(25 + (copied as u64).max(1))
+}
+
 // -----------------------------------------------------------------------------------------
 // Unit tests
 // -----------------------------------------------------------------------------------------
@@ -1910,7 +2018,17 @@ mod tests {
 		let mut m = new_test_machine();
 
 		let k32_base = 0x0024_0000usize;
-		let k32_exports = ["lstrlenA", "lstrlenW", "MulDiv"];
+		let k32_exports = [
+			"lstrlenA",
+			"lstrlenW",
+			"lstrcmpA",
+			"lstrcmpiA",
+			"lstrcmpW",
+			"lstrcmpiW",
+			"lstrcpynA",
+			"lstrcpynW",
+			"MulDiv",
+		];
 		let k32 = build_synthetic_pe32(&mut m.board.hw.ram, k32_base, k32_base as u32, "kernel32.dll", &k32_exports);
 
 		let u32_base = 0x0025_0000usize;
@@ -2007,5 +2125,46 @@ mod tests {
 		let (eax, _) = call_32(&mut m, code_va, stack_top, u32_map["IntersectRect"].1 as u32, &[dst_va, r1_va, r2_va]);
 		assert_eq!(eax, 0);
 		assert_eq!(read_rect_raw(&m, dst_va as usize), [0, 0, 0, 0]);
+
+		// lstrcmpA / lstrcmpiA / lstrcmpW / lstrcmpiW + lstrcpynA / lstrcpynW
+		let s1_va = 0x0011_2000u32;
+		let s2_va = 0x0011_2100u32;
+		let out_va = 0x0011_2200u32;
+		m.board.hw.write(s1_va as u64, b"Explorer\0");
+		m.board.hw.write(s2_va as u64, b"explorer\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32["lstrcmpA"].1 as u32, &[s1_va, s2_va]);
+		assert_eq!((eax as i32, esp), (-1, stack_top));
+		let (eax, _) = call_32(&mut m, code_va, stack_top, k32["lstrcmpiA"].1 as u32, &[s1_va, s2_va]);
+		assert_eq!(eax as i32, 0);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, k32["lstrcmpA"].1 as u32, &[0, s1_va]);
+		assert_eq!(eax as i32, -1);
+		let (eax, _) = call_32(&mut m, code_va, stack_top, k32["lstrcmpA"].1 as u32, &[s1_va, 0]);
+		assert_eq!(eax as i32, 1);
+
+		let w1: [u8; 10] = [b'S', 0, b'h', 0, b'e', 0, b'l', 0, b'l', 0];
+		let w2: [u8; 10] = [b's', 0, b'h', 0, b'e', 0, b'l', 0, b'l', 0];
+		m.board.hw.write(s1_va as u64, &w1);
+		m.board.hw.write((s1_va + 10) as u64, &[0, 0]);
+		m.board.hw.write(s2_va as u64, &w2);
+		m.board.hw.write((s2_va + 10) as u64, &[0, 0]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32["lstrcmpW"].1 as u32, &[s1_va, s2_va]);
+		assert_eq!((eax as i32, esp), (-1, stack_top));
+		let (eax, _) = call_32(&mut m, code_va, stack_top, k32["lstrcmpiW"].1 as u32, &[s1_va, s2_va]);
+		assert_eq!(eax as i32, 0);
+
+		m.board.hw.write(s1_va as u64, b"Explorer\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32["lstrcpynA"].1 as u32, &[out_va, s1_va, 5]);
+		assert_eq!((eax, esp), (out_va, stack_top));
+		let mut copied_a5 = [0u8; 5];
+		m.board.hw.read(out_va as u64, &mut copied_a5);
+		assert_eq!(&copied_a5, b"Expl\0");
+
+		m.board.hw.write(s1_va as u64, &w1);
+		m.board.hw.write((s1_va + 10) as u64, &[0, 0]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32["lstrcpynW"].1 as u32, &[out_va, s1_va, 4]);
+		assert_eq!((eax, esp), (out_va, stack_top));
+		let mut copied_w4 = [0u8; 8];
+		m.board.hw.read(out_va as u64, &mut copied_w4);
+		assert_eq!(&copied_w4, &[b'S', 0, b'h', 0, b'e', 0, 0, 0]);
 	}
 }

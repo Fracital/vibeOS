@@ -1253,19 +1253,33 @@ export class VibeRustSession implements VmSession {
 		const onWheel = (ev: WheelEvent): void => {
 			if (!live() || ev.deltaY === 0) return;
 			ev.preventDefault();
-			// Normalize Chromium pixels (100/notch), Firefox lines (3/notch), and pages (1/notch)
-			// while accumulating fractional touchpad deltas without dropping discrete notches.
-			const unit = ev.deltaMode === 1 ? 3 : ev.deltaMode === 2 ? 1 : 100;
+			// Emit Firefox line-mode notches immediately; in pixel mode ensure >=24px wheel
+			// ticks never drop while smoothing smaller touchpad deltas across a 600ms window.
+			if (ev.deltaMode === 1) {
+				wheelRemainder = 0;
+				const notches =
+					ev.deltaY >= 0
+						? Math.max(1, Math.round(ev.deltaY / 3))
+						: -Math.max(1, Math.round(Math.abs(ev.deltaY) / 3));
+				this.send({ type: 'wheel', notches });
+				return;
+			}
+			const unit = ev.deltaMode === 2 ? 1 : 100;
 			const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 			const step = ev.deltaY / unit;
-			if ((wheelRemainder !== 0 && Math.sign(step) !== Math.sign(wheelRemainder)) || now - lastWheelTime > 300) {
+			if ((wheelRemainder !== 0 && Math.sign(step) !== Math.sign(wheelRemainder)) || now - lastWheelTime > 600) {
 				wheelRemainder = 0;
 			}
 			lastWheelTime = now;
 			wheelRemainder += step;
-			const notches = Math.trunc(wheelRemainder);
+			let notches = Math.trunc(wheelRemainder);
 			if (notches !== 0) {
 				wheelRemainder -= notches;
+			} else if (ev.deltaMode === 0 && Math.abs(ev.deltaY) >= 24) {
+				notches = Math.sign(ev.deltaY);
+				wheelRemainder = 0;
+			}
+			if (notches !== 0) {
 				this.send({ type: 'wheel', notches });
 			}
 		};

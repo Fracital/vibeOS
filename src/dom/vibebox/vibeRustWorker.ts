@@ -252,9 +252,11 @@ const pointer = new RustGuestPointer({
 	mouseDelta: (dx, dy, buttons) => {
 		if (x!.vibe_mouse_move_rel) x!.vibe_mouse_move_rel(h, dx, dy, buttons & 7);
 		else x!.vibe_send_mouse(h, dx | 0, dy | 0, buttons & 7);
+		if (cursorEraSet === 'win31' || cursorEraSet === 'win9x') x!.vibe_sync_win16_display_cursor?.(h);
 	},
 	mouseAbs: (ax, ay, buttons) => {
 		if (x!.vibe_mouse_move_abs) x!.vibe_mouse_move_abs(h, ax, ay, buttons & 7);
+		if (cursorEraSet === 'win31' || cursorEraSet === 'win9x') x!.vibe_sync_win16_display_cursor?.(h);
 	},
 	setPos: (px, py) => {
 		x!.vibe_mouse_set_pos?.(h, px, py);

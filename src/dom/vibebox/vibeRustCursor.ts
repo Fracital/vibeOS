@@ -182,19 +182,33 @@ export function hasVisibleCursorPixels(rgba: Uint8ClampedArray | Uint8Array | nu
 	const pixelCount = rgba.length >>> 2;
 	let visible = 0;
 	let maxAlpha = 0;
+	let flips = 0;
+	let prevOpaque = false;
+	let prevLight = false;
 	const colors = pixelCount >= 256 ? new Set<number>() : null;
-	for (let i = 0; i + 3 < rgba.length; i += 4) {
+	for (let p = 0; p < pixelCount; p++) {
+		const i = p << 2;
 		const a = rgba[i + 3];
 		if (a > maxAlpha) maxAlpha = a;
-		if (a >= 16) {
+		const opaque = a >= 16;
+		const light = opaque && (rgba[i] + rgba[i + 1] + rgba[i + 2]) >= 384;
+		if (opaque) {
 			visible++;
 			if (colors && colors.size <= 64) {
 				colors.add((rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2]);
 			}
 		}
+		if (p > 0 && (opaque !== prevOpaque || (opaque && prevOpaque && light !== prevLight))) {
+			flips++;
+		}
+		prevOpaque = opaque;
+		prevLight = light;
 	}
 	if (visible === 0 || maxAlpha < 16) return false;
-	// Reject uninitialized/corrupt RAM noise decoded as a solid multi-colored rectangle.
+	// Reject uninitialized/corrupt RAM noise decoded as a filled or salt-and-pepper block.
+	if (pixelCount >= 256 && (visible * 10 > pixelCount * 7 || flips * 10 > pixelCount * 4)) {
+		return false;
+	}
 	if (colors && visible * 20 > pixelCount * 17 && colors.size > 48) {
 		return false;
 	}

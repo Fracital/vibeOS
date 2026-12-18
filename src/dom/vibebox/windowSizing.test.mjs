@@ -245,8 +245,8 @@ test('Windows 3.1/3.0/2.03/NT4/XP+/DOS support dynamic resize while Win1.01 and 
 	assert.equal(dosTextUpscale.cssHeight, 800);
 });
 
-test('guest resize hint delay is 0 ms for maximize/restore/drag-end and debounced (~200 ms) during active resize', () => {
-	assert.ok(GUEST_RESIZE_HINT_INTERVAL_MS >= 180 && GUEST_RESIZE_HINT_INTERVAL_MS <= 250);
+test('guest resize hint delay is 0 ms for maximize/restore/drag-end and low-latency (~40 ms) during active resize', () => {
+	assert.ok(GUEST_RESIZE_HINT_INTERVAL_MS >= 20 && GUEST_RESIZE_HINT_INTERVAL_MS <= 100);
 	assert.equal(computeGuestResizeHintDelay(0, true), 0);
 	assert.equal(computeGuestResizeHintDelay(10, true), 0);
 	assert.equal(computeGuestResizeHintDelay(1000, false), GUEST_RESIZE_HINT_INTERVAL_MS);
