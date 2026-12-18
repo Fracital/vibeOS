@@ -39,7 +39,7 @@ const multiOption = (name) => {
 	return out;
 };
 
-const mode = flag('--static') ? 'static' : flag('--relay') ? 'relay' : 'bridge';
+const mode = flag('--static') ? 'static' : flag('--relay') || flag('--native') ? 'relay' : 'bridge';
 const checkOnly = flag('--check');
 const host = option('--host', '127.0.0.1');
 const port = option('--port', mode === 'static' ? '8443' : '6001');

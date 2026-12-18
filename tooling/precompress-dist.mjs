@@ -16,8 +16,10 @@ import { brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 const argv = process.argv.slice(2);
 const dryRun = argv.includes('--dry-run');
 const brOnly = argv.includes('--br-only');
-const positional = argv.filter((a) => !a.startsWith('--'));
-const targetDir = resolve(positional[0] || 'dist');
+const dirFlagIdx = argv.indexOf('--dir');
+const dirFlagVal = dirFlagIdx !== -1 && argv[dirFlagIdx + 1] ? argv[dirFlagIdx + 1] : null;
+const positional = argv.filter((a, i) => !a.startsWith('--') && i !== dirFlagIdx + 1);
+const targetDir = resolve(dirFlagVal || positional[0] || 'dist');
 
 const MIN_BYTES = 16 * 1024;
 const TARGET_SUBDIRS = ['vibedos-wasm', 'native/session', '_astro'];
