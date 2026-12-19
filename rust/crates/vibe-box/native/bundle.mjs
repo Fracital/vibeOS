@@ -68,7 +68,7 @@ const bundle = await rolldown({
 	plugins: [plugin],
 	transform: { define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', 'import.meta.env.SSR': 'false', 'import.meta.env.BASE_URL': '"/"', 'import.meta.env.MODE': '"production"', 'import.meta.hot': 'undefined', ...define } },
 });
-const { output } = await bundle.generate({ format: 'iife', codeSplitting: false, sourcemap: false });
+const { output } = await bundle.generate({ format: 'iife', codeSplitting: false, sourcemap: false, minify: true });
 await bundle.close();
 const chunk = output.find((o) => o.type === 'chunk' && o.isEntry);
 if (!chunk) throw new Error('rolldown produced no entry chunk');

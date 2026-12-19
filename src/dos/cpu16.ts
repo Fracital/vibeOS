@@ -5426,10 +5426,12 @@ export class Cpu16 {
 						sysValid &&
 						(isConformingCode(desc) || (this.cpl <= desc.dpl && rpl <= desc.dpl));
 					if (ok) {
-						// Preserve descriptor bits 8..15 (access) and 20..23 (AVL, L, D/B, G).
-						// Win16 KRNL286/KRNL386 stores GMEM_DISCARDABLE in the AVL bit (bit 20).
+						// Preserve descriptor bits 8..15 (access), 16..19 (limit_hi), and 20..23 (AVL, L, D/B, G).
+						// Win16 KRNL286/KRNL386 stores GMEM_DISCARDABLE in AVL (bit 20) and writes LAR back into LDT[sel]+5..6.
+						const limitHi = ((desc.granularity ? (desc.limit >>> 28) : (desc.limit >>> 16)) & 0x0f) << 16;
 						const ar = (
 							(desc.access << 8) |
+							limitHi |
 							(desc.avl ? 0x00100000 : 0) |
 							(desc.isLong ? 0x00200000 : 0) |
 							(desc.is32 ? 0x00400000 : 0) |

@@ -58,6 +58,7 @@ use crate::hle64::{GuestPhysMem64, Hle64Bridge, Hle64Telemetry};
 use crate::display_resize::{CB_DISPLAY_RESIZE, CB_DISPLAY_RESIZE_RET, DisplayResizer};
 use crate::win30_display_resize::{CB_WIN30_RESIZE, CB_WIN30_RESIZE_RET, Win30DisplayResizer};
 use crate::live_rust_replace::{CB_RUST_REPLACE, LiveRustReplacer, RustReplaceTelemetry};
+use crate::profiler::{Profiler, linear_pc};
 use crate::ud_intercept::{UdInterceptTelemetry, UdInterceptor, UdRecord};
 use crate::virtio_balloon::{BalloonController, ReclaimStats};
 use crate::win32k_hle::{Win32kHle, CB_GUEST_HLE};
@@ -1656,7 +1657,7 @@ pub struct Board {
 	pub hle64: Hle64Bridge,
 	/// Live guest display resizer (`FE 38 C1`/`C2`, see display_resize.rs)
 	pub display_resize: DisplayResizer,
-	/// Live guest display resizer for real-mode planar VGA Windows (`FE 38 C3`/`C4`, see win30_display_resize.rs)
+	/// Live guest display resizer for real-mode planar VGA Windows (`FE 38 C5`/`C6`, see win30_display_resize.rs)
 	pub win30_display_resize: Win30DisplayResizer,
 	/// 32-bit Windows PE32 live Rust export replacer (`FE 38 C3`, see live_rust_replace.rs)
 	pub rust_replace: LiveRustReplacer,
@@ -2034,6 +2035,8 @@ pub struct Machine {
 	tsc_freq_hz: u64,
 	/// Sub-cycle nanosecond remainder accumulator for exact ns-to-TSC conversion.
 	tsc_rem_ns: u64,
+	/// Optional low-overhead sampling profiler and debugger (zero cost when `enabled == false`).
+	pub profiler: Profiler,
 }
 
 /// A runner for compiled guest blocks, installed with `Machine::executor`. `execute` has the
@@ -3042,6 +3045,7 @@ impl Machine {
 				rust_replace: LiveRustReplacer::new(),
 			},
 			ud_intercept: UdInterceptor::new(),
+			profiler: Profiler::new(),
 			idle_halt_resume: false,
 			unimplemented: Vec::new(),
 			pit_time: now,
@@ -3659,6 +3663,7 @@ impl Machine {
 			ap_wait_for_sipi,
 			board: Board { hw, bios, win32k: Win32kHle::default(), hle64, display_resize, win30_display_resize: Win30DisplayResizer::default(), rust_replace },
 			ud_intercept: UdInterceptor::new(),
+			profiler: Profiler::new(),
 			idle_halt_resume: false,
 			unimplemented: Vec::new(),
 			pit_time: now,
@@ -4322,6 +4327,7 @@ impl Machine {
 		if !self.ap_cpus.is_empty() {
 			return self.run_slice_smp_mode(n, advance_virtual_devices);
 		}
+		let prof_t0 = if self.profiler.enabled { Some(Instant::now()) } else { None };
 		let done = match self.executor.take() {
 			Some(mut ex) => {
 				let done = self.run_slice_with(n, |cpu, board, max| ex.execute(cpu, board, max));
@@ -4330,6 +4336,14 @@ impl Machine {
 			}
 			None => self.run_slice_with(n, |_, _, _| None),
 		};
+		if let Some(t0) = prof_t0 {
+			let elapsed_ns = t0.elapsed().as_nanos() as u64;
+			self.profiler.record_slice(&self.cpu, self.total_instructions, done, elapsed_ns, self.cpu.sys.halted);
+			if self.profiler.has_breakpoints {
+				let pc = linear_pc(&self.cpu);
+				self.profiler.check_breakpoint(pc);
+			}
+		}
 		if advance_virtual_devices {
 			// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
 			// the local APIC timer counts instructions

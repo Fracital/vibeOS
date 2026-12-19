@@ -2308,7 +2308,7 @@ impl Hle64TrapTable {
                 };
                 let value = match action {
                     0x1002 | 0x1004 | 0x1006 | 0x1012 | 0x1014 | 0x1016 | 0x1018 | 0x1042 => 1u32,
-                    0x006A => 25u32,
+                    0x006A => 0u32,
                     _ => return Hle64Action::Decline,
                 };
                 let Some(pv_param) = ctx.read_arg(2) else {
@@ -2322,8 +2322,8 @@ impl Hle64TrapTable {
             }
             Win11TrapKind::AnimateWindow => {
                 let dw_time = ctx.cpu.get_reg(Reg64::Rdx);
-                if dw_time == 0 || dw_time > 90 {
-                    ctx.cpu.set_reg(Reg64::Rdx, 75);
+                if dw_time == 0 || dw_time > 40 {
+                    ctx.cpu.set_reg(Reg64::Rdx, 32);
                 }
                 Hle64Action::Decline
             }
@@ -2334,7 +2334,7 @@ impl Hle64TrapTable {
             Win11TrapKind::SetTimer => {
                 let u_elapse = ctx.cpu.get_reg(Reg64::R8) as u32;
                 if (10..=25).contains(&u_elapse) {
-                    ctx.cpu.set_reg(Reg64::R8, 8);
+                    ctx.cpu.set_reg(Reg64::R8, 4);
                 }
                 Hle64Action::Decline
             }
@@ -4676,7 +4676,7 @@ mod tests {
         setup_call(&mut cpu, &mut ram, user32_va + 0x1010, ret_rip, rsp, &[0x006A, 0, out_va, 0]);
         assert!(bridge.handle_trap(&mut cpu, &mut ram));
         assert_eq!(cpu.get_reg(Reg64::Rax), 1);
-        assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(25));
+        assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(0));
 
         // SystemParametersInfoW: SPI_GETDROPSHADOW (0x1024) declines and leaves output untouched.
         assert!(write_va_bytes(
@@ -4707,18 +4707,18 @@ mod tests {
         assert_eq!(cpu.get_reg(Reg64::Rax), 1);
         assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(1));
 
-        // AnimateWindow: rewrites RDX (dwTime) to 75 when 0 or > 90 and declines to guest code.
+        // AnimateWindow: rewrites RDX (dwTime) to 32 when 0 or > 40 and declines to guest code.
         setup_call(&mut cpu, &mut ram, user32_va + 0x1030, ret_rip, rsp, &[0x1234, 250, 0x10]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
-        assert_eq!(cpu.get_reg(Reg64::Rdx), 75);
+        assert_eq!(cpu.get_reg(Reg64::Rdx), 32);
 
         setup_call(&mut cpu, &mut ram, user32_va + 0x1030, ret_rip, rsp, &[0x1234, 0, 0x10]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
-        assert_eq!(cpu.get_reg(Reg64::Rdx), 75);
+        assert_eq!(cpu.get_reg(Reg64::Rdx), 32);
 
-        setup_call(&mut cpu, &mut ram, user32_va + 0x1030, ret_rip, rsp, &[0x1234, 60, 0x10]);
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1030, ret_rip, rsp, &[0x1234, 30, 0x10]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
-        assert_eq!(cpu.get_reg(Reg64::Rdx), 60);
+        assert_eq!(cpu.get_reg(Reg64::Rdx), 30);
 
         // SetLayeredWindowAttributes: preserves LWA_ALPHA values untouched and declines.
         setup_call(&mut cpu, &mut ram, user32_va + 0x1040, ret_rip, rsp, &[0x1234, 0, 128, 0x02]);
@@ -4734,10 +4734,10 @@ mod tests {
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
         assert_eq!(cpu.get_reg(Reg64::R8), 0);
 
-        // SetTimer: rewrites R8 (uElapse) in 10..=25 ms to 8 ms and declines.
+        // SetTimer: rewrites R8 (uElapse) in 10..=25 ms to 4 ms and declines.
         setup_call(&mut cpu, &mut ram, user32_va + 0x1050, ret_rip, rsp, &[0x1234, 1, 15, 0]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
-        assert_eq!(cpu.get_reg(Reg64::R8), 8);
+        assert_eq!(cpu.get_reg(Reg64::R8), 4);
 
         setup_call(&mut cpu, &mut ram, user32_va + 0x1050, ret_rip, rsp, &[0x1234, 1, 100, 0]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));

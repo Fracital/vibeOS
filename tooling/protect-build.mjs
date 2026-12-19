@@ -264,18 +264,23 @@ const runCachedNativeGroup = (nativeGroupDir) => {
 	const metaFile = join(entryDir, 'report.json');
 	if (existsSync(outTree) && existsSync(metaFile)) {
 		try {
-			const cachedReport = JSON.parse(readFileSync(metaFile, 'utf8'));
-			rmSync(nativeGroupDir, { recursive: true, force: true });
-			mkdirSync(nativeGroupDir, { recursive: true });
-			for (const rel of listFiles(outTree)) {
-				const dst = join(nativeGroupDir, rel);
-				mkdirSync(dirname(dst), { recursive: true });
-				copyFileSync(join(outTree, rel), dst);
+			const expectedCount = listFiles(nativeGroupDir).length;
+			const cachedFiles = listFiles(outTree);
+			if (cachedFiles.length === expectedCount) {
+				const cachedReport = JSON.parse(readFileSync(metaFile, 'utf8'));
+				rmSync(nativeGroupDir, { recursive: true, force: true });
+				mkdirSync(nativeGroupDir, { recursive: true });
+				for (const rel of cachedFiles) {
+					const dst = join(nativeGroupDir, rel);
+					mkdirSync(dirname(dst), { recursive: true });
+					copyFileSync(join(outTree, rel), dst);
+				}
+				touchFile(metaFile);
+				reports.push(cachedReport);
+				cacheHits++;
+				return;
 			}
-			touchFile(metaFile);
-			reports.push(cachedReport);
-			cacheHits++;
-			return;
+			rmSync(entryDir, { recursive: true, force: true });
 		} catch {}
 	}
 	const before = reports.length;

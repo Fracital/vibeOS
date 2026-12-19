@@ -112,7 +112,7 @@ pub struct LazyFlags {
 }
 
 /// Inline software TLB for `MemoryModel::Callback`: direct-mapped 4 KiB page cache of plain RAM.
-pub const TLB_BITS: usize = 10;
+pub const TLB_BITS: usize = 11;
 pub const TLB_SIZE: usize = 1 << TLB_BITS;
 pub const TLB_MASK: u64 = (TLB_SIZE - 1) as u64;
 
@@ -133,7 +133,7 @@ impl TlbEntry {
 pub static EMPTY_TLB: [TlbEntry; TLB_SIZE] = [TlbEntry::EMPTY; TLB_SIZE];
 
 /// Inline direct-mapped block dispatch cache for cross-page and indirect branches in machine mode.
-pub const JMP_CACHE_BITS: usize = 11;
+pub const JMP_CACHE_BITS: usize = 13;
 pub const JMP_CACHE_SIZE: usize = 1 << JMP_CACHE_BITS;
 pub const JMP_CACHE_MASK: u64 = (JMP_CACHE_SIZE - 1) as u64;
 
@@ -3526,6 +3526,10 @@ impl Jit {
 						st.ic_slot = 0;
 						break Exit::Budget;
 					}
+					if code == 3 {
+						st.ic_slot = 0;
+						break Exit::Unsupported;
+					}
 					continue;
 				}
 			}
@@ -3581,6 +3585,10 @@ impl Jit {
 			if code == 2 {
 				st.ic_slot = 0;
 				break Exit::Budget;
+			}
+			if code == 3 {
+				st.ic_slot = 0;
+				break Exit::Unsupported;
 			}
 		};
 		if reset_xmm_ptr {

@@ -233,9 +233,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	registerPortalGuestFs(portalGuestFs);
 	installClipboardPage();
 	performance.mark('vibeos:desktop-boot');
-	// Full builds boot the native XFCE shell directly and keep the HTML panel hidden.
-	root.dataset.nativeShell = nativeEnabled ? 'booting' : 'legacy';
-	if(nativeEnabled)workarea = {top: 0, right: 0, bottom: 0, left: 0};
+	// Full browser builds boot the native XFCE shell directly and keep the HTML panel hidden.
+	// Inside the vibeNative desktop host, render the native HTML/CSS panel and wallpaper directly.
+	const inVibeNativeHost = typeof (globalThis as { __vibeNativeLaunchXfceApp?: unknown }).__vibeNativeLaunchXfceApp === 'function';
+	const useNativeShell = nativeEnabled && !inVibeNativeHost;
+	root.dataset.nativeShell = useNativeShell ? 'booting' : 'legacy';
+	if(useNativeShell)workarea = {top: 0, right: 0, bottom: 0, left: 0};
 	if(host){
 		setBrowserHost(host);
 		setAssetPages(host.pages);
@@ -835,6 +838,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const releaseProcess = trackHtmlWindowProcess(spec, element, () => close(true));
 		const minimize = () => {
 			if(closed || minimized)return;
+			activeWindowOpStop?.();
 			minimized = true;
 			// out of sight and reach but still laid out (desktop.css): a frame in it keeps its
 			// document's scroll, focus and selection, which display: none would lose
@@ -1078,6 +1082,22 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				flushMove();
 				stop();
 			};
+			const onLostCapture = (current: PointerEvent) => {
+				if(stopped || current.pointerId !== event.pointerId)return;
+				flushMove();
+				stop();
+			};
+			const onMouseUp = () => {
+				if(stopped)return;
+				flushMove();
+				stop();
+			};
+			const onVisibilityChange = () => {
+				if(document.hidden && !stopped){
+					flushMove();
+					stop();
+				}
+			};
 			const stop = () => {
 				if(stopped)return;
 				stopped = true;
@@ -1092,10 +1112,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					w.removeEventListener('pointermove', onMove, true);
 					w.removeEventListener('pointerup', onUp, true);
 					w.removeEventListener('pointercancel', onCancel, true);
+					w.removeEventListener('mouseup', onMouseUp, true);
 					w.removeEventListener('blur', onBlur);
 				}
+				handle.removeEventListener('lostpointercapture', onLostCapture);
+				document.removeEventListener('visibilitychange', onVisibilityChange);
 				try { if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				if(shieldMounted)shield.remove();
+				shield.remove();
 				element.classList.remove('vo-xfwm-moving');
 				document.body.classList.remove('vo-dragging');
 				if(box){
@@ -1119,8 +1143,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				w.addEventListener('pointermove', onMove, true);
 				w.addEventListener('pointerup', onUp, true);
 				w.addEventListener('pointercancel', onCancel, true);
+				w.addEventListener('mouseup', onMouseUp, true);
 				w.addEventListener('blur', onBlur);
 			}
+			handle.addEventListener('lostpointercapture', onLostCapture);
+			document.addEventListener('visibilitychange', onVisibilityChange);
 			if(firstMotion)onMove(firstMotion);
 		};
 		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
@@ -1234,6 +1261,22 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				flushResize();
 				stop();
 			};
+			const onLostCapture = (current: PointerEvent) => {
+				if(stopped || current.pointerId !== event.pointerId)return;
+				flushResize();
+				stop();
+			};
+			const onMouseUp = () => {
+				if(stopped)return;
+				flushResize();
+				stop();
+			};
+			const onVisibilityChange = () => {
+				if(document.hidden && !stopped){
+					flushResize();
+					stop();
+				}
+			};
 			const stop = () => {
 				if(stopped)return;
 				stopped = true;
@@ -1248,8 +1291,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					w.removeEventListener('pointermove', onMove, true);
 					w.removeEventListener('pointerup', onUp, true);
 					w.removeEventListener('pointercancel', onCancel, true);
+					w.removeEventListener('mouseup', onMouseUp, true);
 					w.removeEventListener('blur', onBlur);
 				}
+				handle.removeEventListener('lostpointercapture', onLostCapture);
+				document.removeEventListener('visibilitychange', onVisibilityChange);
 				try { if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				shield.remove();
 				element.classList.remove('vo-xfwm-resizing');
@@ -1270,8 +1316,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				w.addEventListener('pointermove', onMove, true);
 				w.addEventListener('pointerup', onUp, true);
 				w.addEventListener('pointercancel', onCancel, true);
+				w.addEventListener('mouseup', onMouseUp, true);
 				w.addEventListener('blur', onBlur);
 			}
+			handle.addEventListener('lostpointercapture', onLostCapture);
+			document.addEventListener('visibilitychange', onVisibilityChange);
 		};
 		const bindDrag = (handle: HTMLElement): (() => void) => {
 			const move = (event: PointerEvent) => {
@@ -3406,7 +3455,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				.catch(() => { vibeBoxWasmScheduled = false; });
 		}, 3000, 800);
 	};
-	if(nativeEnabled){
+	if(useNativeShell){
 		window.addEventListener('vibeos:shell-native', scheduleVibeBoxWasmWarm, {once: true});
 		window.addEventListener('vibeos:shell-ready', scheduleVibeBoxWasmWarm, {once: true});
 		void bootNativeShell().finally(scheduleVibeBoxWasmWarm);
@@ -3416,12 +3465,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// an embedding host opens the desktop on its own tabs, not on the welcome screen
 	if(!host){
 		bootWelcome(api);
-		scheduleIdleAfterPaint(() => {
-			mountDesktopSpotlight({
-				host: root,
-				openUrl: (url) => api.openBrowser(url),
-			});
-		}, 1200, 100);
+		if(!inVibeNativeHost){
+			scheduleIdleAfterPaint(() => {
+				mountDesktopSpotlight({
+					host: root,
+					openUrl: (url) => api.openBrowser(url),
+				});
+			}, 1200, 100);
+		}
 	}
 	return api;
 }

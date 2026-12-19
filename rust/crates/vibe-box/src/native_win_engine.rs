@@ -7101,7 +7101,13 @@ impl NativeWinEngine {
         let ty = self.height as i32 - th;
         match self.edition {
             WindowsEdition::Win10 => match self.show_search {
-                TaskbarSearchMode::Box => Some(DwmRect::new(48, ty + 2, 240, (th - 4).max(22))),
+                TaskbarSearchMode::Box => {
+                    if self.width < 680 {
+                        Some(DwmRect::new(48, ty, 48, th))
+                    } else {
+                        Some(DwmRect::new(48, ty + 2, 240, (th - 4).max(22)))
+                    }
+                }
                 TaskbarSearchMode::Icon => Some(DwmRect::new(48, ty, 48, th)),
                 TaskbarSearchMode::Hidden => None,
             },
@@ -7111,8 +7117,12 @@ impl NativeWinEngine {
                 let slot_y = ty + (th - slot_sz) / 2;
                 match self.show_search {
                     TaskbarSearchMode::Box => {
-                        let sh = (th - 16).clamp(24, 30);
-                        Some(DwmRect::new(start.x + start.w + 6, ty + (th - sh) / 2, 136, sh))
+                        if self.width < 680 {
+                            Some(DwmRect::new(start.x + start.w + 6, slot_y, slot_sz, slot_sz))
+                        } else {
+                            let sh = (th - 16).clamp(24, 30);
+                            Some(DwmRect::new(start.x + start.w + 6, ty + (th - sh) / 2, 136, sh))
+                        }
                     }
                     TaskbarSearchMode::Icon => Some(DwmRect::new(start.x + start.w + 6, slot_y, slot_sz, slot_sz)),
                     TaskbarSearchMode::Hidden => None,
@@ -37778,11 +37788,26 @@ mod tests {
             }
             let calc_bounds = xp.windows.iter().find(|w| w.id == calc_id).unwrap().bounds;
             let (_, _, _, c_client, _) = xp.window_layout(calc_bounds);
-            let btns = calc_button_rects(c_client);
+            let calc_layout = compute_calc_layout(
+                to_calc_edition(xp.edition),
+                VariantRect::new(0, 0, c_client.w.max(1), c_client.h.max(1)),
+            );
             for key in ["7", "*", "6", "="] {
-                let (_, br, _) = btns.iter().find(|(l, _, _)| *l == key).expect("calc button");
-                xp.mouse_abs(br.x + br.w / 2, br.y + br.h / 2, 1);
-                xp.mouse_abs(br.x + br.w / 2, br.y + br.h / 2, 0);
+                let btn = calc_layout
+                    .buttons
+                    .iter()
+                    .find(|b| calc_id_to_press_label(b.id) == Some(key))
+                    .expect("calc button");
+                xp.mouse_abs(
+                    c_client.x + btn.rect.x + btn.rect.w / 2,
+                    c_client.y + btn.rect.y + btn.rect.h / 2,
+                    1,
+                );
+                xp.mouse_abs(
+                    c_client.x + btn.rect.x + btn.rect.w / 2,
+                    c_client.y + btn.rect.y + btn.rect.h / 2,
+                    0,
+                );
             }
             let calc_disp = xp.windows.iter().find(|w| w.id == calc_id).unwrap().calc.display.clone();
             assert_eq!(calc_disp, "42.", "Calculator 7*6= must equal 42., got {calc_disp}");
@@ -38465,19 +38490,34 @@ mod tests {
             }
             let std_bounds = xp.windows.iter().find(|w| w.id == std_id).unwrap().bounds;
             let (_, _, _, std_client, _) = xp.window_layout(std_bounds);
-            let btns = calc_button_rects_for(std_client, false);
-            let (_, b7, _) = btns.iter().find(|(l, _, _)| *l == "7").unwrap();
+            let std_layout = compute_calc_layout(
+                to_calc_edition(xp.edition),
+                VariantRect::new(0, 0, std_client.w.max(1), std_client.h.max(1)),
+            );
+            let b7 = std_layout
+                .buttons
+                .iter()
+                .find(|b| calc_id_to_press_label(b.id) == Some("7"))
+                .unwrap();
+            let b7x = std_client.x + b7.rect.x;
+            let b7y = std_client.y + b7.rect.y;
             // Press 7, drag off, release -> canceled!
-            xp.mouse_abs(b7.x + 8, b7.y + 8, 1);
-            xp.mouse_abs(b7.x - 40, b7.y - 40, 1);
-            xp.mouse_abs(b7.x - 40, b7.y - 40, 0);
+            xp.mouse_abs(b7x + 8, b7y + 8, 1);
+            xp.mouse_abs(b7x - 40, b7y - 40, 1);
+            xp.mouse_abs(b7x - 40, b7y - 40, 0);
             assert_eq!(xp.windows.iter().find(|w| w.id == std_id).unwrap().calc.display, "0.");
 
             // Enter 12345 and store in memory so [M] indicator lights up
             for key in ["1", "2", "3", "4", "5", "MS"] {
-                let (_, br, _) = btns.iter().find(|(l, _, _)| *l == key).unwrap();
-                xp.mouse_abs(br.x + br.w / 2, br.y + br.h / 2, 1);
-                xp.mouse_abs(br.x + br.w / 2, br.y + br.h / 2, 0);
+                let btn = std_layout
+                    .buttons
+                    .iter()
+                    .find(|b| calc_id_to_press_label(b.id) == Some(key))
+                    .unwrap();
+                let bx = std_client.x + btn.rect.x + btn.rect.w / 2;
+                let by = std_client.y + btn.rect.y + btn.rect.h / 2;
+                xp.mouse_abs(bx, by, 1);
+                xp.mouse_abs(bx, by, 0);
             }
             assert_eq!(xp.windows.iter().find(|w| w.id == std_id).unwrap().calc.memory, 12345.0);
 

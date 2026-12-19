@@ -44,7 +44,7 @@ import {
 	type MountedVmDisk,
 	type VmDiskDirEntry,
 } from './vmDiskMount';
-import { inferWindowsEraForVmMount, resolveInitialVmExeIcon } from './win32Runner';
+import { inferWindowsEraForVmMount, resolveInitialVmExeIcon } from './win32RunnerMeta';
 import { loadExeIcon, peekExeIcon, type ExeIconRequest } from './vmExeIcons';
 import { vibeBoxStore } from './vibebox/model';
 import './fileManager.css';

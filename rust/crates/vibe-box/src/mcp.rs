@@ -469,6 +469,38 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
 			vm_id_schema(json!({})),
 		),
 		tool(
+			"dbg_mem_read",
+			"Read physical guest RAM bytes (hex dump + ASCII) from a running VM.",
+			vm_id_schema(json!({
+				"addr": { "type": "string", "description": "Physical address (hex like 0x7c00 or decimal)." },
+				"len": { "type": "integer", "description": "Byte count to read (default 256, max 4096)." }
+			})),
+		),
+		tool(
+			"dbg_mem_search",
+			"Search live guest RAM for an ASCII string or hex byte sequence.",
+			vm_id_schema(json!({
+				"pattern": { "type": "string", "description": "ASCII text or space-separated hex bytes (e.g. '4D 5A 90')." },
+				"is_hex": { "type": "boolean", "description": "Interpret pattern as hex bytes (default false)." },
+				"max_hits": { "type": "integer", "description": "Maximum matches to return (default 16, max 128)." }
+			})),
+		),
+		tool(
+			"dbg_extract_file",
+			"Extract a file (e.g. BOOTLOG.TXT, SYSTEM.INI) from a mounted FAT12/FAT16/FAT32 disk image.",
+			vm_id_schema(json!({
+				"path": { "type": "string", "description": "Guest path like C:\\BOOTLOG.TXT or BOOTLOG.TXT." },
+				"drive": { "type": "integer", "description": "BIOS drive number (0=A:, 0x80=C:, optional)." }
+			})),
+		),
+		tool(
+			"dbg_trace_dll",
+			"Return engine HLE/DLL trace statistics filtered by substring.",
+			vm_id_schema(json!({
+				"filter": { "type": "string", "description": "Optional module/export substring filter." }
+			})),
+		),
+		tool(
 			"instance_spawn",
 			"Compile an optional worktree and spawn an isolated agent-owned daemon instance on its own IPC socket.",
 			json!({

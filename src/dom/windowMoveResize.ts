@@ -113,11 +113,17 @@ export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize
 		window.removeEventListener('keydown', keydown, true);
 		window.removeEventListener('keyup', swallow, true);
 		window.removeEventListener('blur', blur);
+		window.removeEventListener('pointercancel', cancelOp, true);
+		document.removeEventListener('visibilitychange', onVisibilityChange);
 		if (!target.element.isConnected) return;
 		if (restore) target.apply(original);
 		target.finish();
 	};
 	const cancel = (): void => end(true);
+	const cancelOp = (): void => end(false);
+	const onVisibilityChange = (): void => {
+		if (document.hidden) end(false);
+	};
 	const keydown = (event: KeyboardEvent): void => {
 		swallow(event);
 		if (!target.element.isConnected) return end(false);
@@ -163,5 +169,7 @@ export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize
 	window.addEventListener('keydown', keydown, true);
 	window.addEventListener('keyup', swallow, true);
 	window.addEventListener('blur', blur);
+	window.addEventListener('pointercancel', cancelOp, true);
+	document.addEventListener('visibilitychange', onVisibilityChange);
 	cancelCurrent = cancel;
 };

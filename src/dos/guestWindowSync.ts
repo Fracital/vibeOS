@@ -1316,7 +1316,7 @@ const KNOWN_SMALL_DESKTOPS: readonly KnownSmallDesktop[] = [
 	{
 		// Windows 95
 		era: 'win9x',
-		desktopPhys: 0x0129e4cc,
+		desktopPhys: 0x012954cc,
 		desktopVa: 0x000204cc,
 		paging: { mode: 'x86', root: 0x006b0000 },
 		heapBase: 0x81e40000,
@@ -1324,14 +1324,14 @@ const KNOWN_SMALL_DESKTOPS: readonly KnownSmallDesktop[] = [
 		atomBase: 0x802ac9a0,
 	},
 	{
-		// Windows 98 SE
+		// Windows 98 SE (1024x768x32bpp)
 		era: 'win9x',
-		desktopPhys: 0x0053750c,
+		desktopPhys: 0x004e350c,
 		desktopVa: 0x0002050c,
 		paging: { mode: 'x86', root: 0x007e8000 },
-		heapBase: 0x81f86000,
-		textBase: 0x803d5740,
-		atomBase: 0x803ca4a0,
+		heapBase: 0x81f84000,
+		textBase: 0x8055a220,
+		atomBase: 0x80364960,
 	},
 	{
 		// Windows ME

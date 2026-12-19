@@ -4,7 +4,6 @@ import type { DesktopAPI } from '../types';
 import { v86Images as builtinDiskImages } from '../v86files';
 import { createDefaultAdapters, vibeBoxStore } from './model';
 import type { VmConfig, VmStorageSlot } from './model';
-import { openQemuWindow } from './qemuWindow';
 import type { QemuWindowHandle, StandaloneEngine } from './qemuWindow';
 
 type ProcessManager = BootReplResult['processManager'];
@@ -465,6 +464,7 @@ export function registerEmulatorCommands(manager: ProcessManager, fs: FSBackend)
 					return 1;
 				}
 
+				const { openQemuWindow } = await import('./qemuWindow');
 				if (killed) return 130;
 
 				handle = openQemuWindow(desktopApi, {

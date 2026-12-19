@@ -5034,7 +5034,7 @@ export class X64Engine {
 					}
 					res = limit >>> 0;
 				} else {
-					res = Number((desc >> 32n) & 0x00F0FF00n) >>> 0;
+					res = Number((desc >> 32n) & 0x00FFFF00n) >>> 0;
 				}
 				this.setReg(m.reg, this.opSize(p), BigInt(res), p.hasRex);
 				this.setFlag(FLAG_ZF, true);

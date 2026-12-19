@@ -68,6 +68,8 @@ async function tryNativeBrotliDecode(bytes: Uint8Array): Promise<Uint8Array | nu
 }
 
 function poolSize(): number {
+	const memGb = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory : undefined;
+	if (typeof memGb === 'number' && memGb <= 2) return 1;
 	const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
 	return Math.max(1, Math.min(POOL_MAX, cores - 2));
 }

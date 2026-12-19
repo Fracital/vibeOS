@@ -1581,8 +1581,7 @@ export class VibeDosMachine {
 			return this.svga.getPreferredDisplaySize();
 		}
 		if ((this.cpu.mmu.cr0 & 1) === 0 && !this.svga.isEnabled() && this.vga.isTextMode()) {
-			const resized = this.vga.resizeTextMode(width, height);
-			return resized;
+			this.vga.resizeTextMode(width, height);
 		}
 		// Clamp to desktop-safe bounds and snap width to a multiple of 8 (scanline alignment)
 		// and height to a multiple of 2 so guest video drivers never reject the mode as invalid.

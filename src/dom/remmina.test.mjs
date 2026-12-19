@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import {
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/i.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const {
 	REMMINA_ICON_DATA_URI,
 	REMMINA_PROTOCOL_ICONS,
 	REMMINA_UI_ICONS,
@@ -38,7 +49,7 @@ import {
 	parseVvFile,
 	serializeRemminaIni,
 	vncDesEncryptChallenge,
-} from './remmina.ts';
+} = await import('./remmina.ts');
 
 // ============================================================================
 // 1. .remmina INI / .rdp / .vv Parsing & Serialization

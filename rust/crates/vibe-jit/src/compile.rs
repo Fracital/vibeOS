@@ -440,19 +440,41 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Rol | Ror | Shl | Sal | Shr | Sar => {
 			gpr_ops(ins) && (ins.op1_kind() == OpKind::Immediate8 || (ins.op1_kind() == OpKind::Register && ins.op1_register() == Register::CL))
 		}
+		Rcl | Rcr => gpr_ops(ins) && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 1,
 		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg => is_near_rel(ins),
 		Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz => true,
 		Jmp | Call => {
 			is_near_rel(ins)
-				|| matches!(ins.code(), Code::Jmp_rm16 | Code::Jmp_rm32 | Code::Jmp_rm64 | Code::Call_rm16 | Code::Call_rm32 | Code::Call_rm64)
+				|| matches!(
+					ins.code(),
+					Code::Jmp_rm16
+						| Code::Jmp_rm32
+						| Code::Jmp_rm64
+						| Code::Call_rm16
+						| Code::Call_rm32
+						| Code::Call_rm64
+						| Code::Jmp_ptr1616
+						| Code::Jmp_m1616
+						| Code::Call_ptr1616
+						| Code::Call_m1616
+				)
 		}
+		Retf => matches!(ins.code(), Code::Retfw | Code::Retfw_imm16),
 		Ret => matches!(ins.code(), Code::Retnw | Code::Retnd | Code::Retnq | Code::Retnw_imm16 | Code::Retnd_imm16 | Code::Retnq_imm16),
 		Push if ins.op0_kind() == OpKind::Register && ins.op0_register().is_segment_register() => true,
 		Pop if ins.op_count() == 1
 			&& ins.op0_kind() == OpKind::Register
 			&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS) => true,
+		Lds | Les | Lfs | Lgs => {
+			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_gpr()
+				&& matches!(ins.op0_register().size(), 2 | 4)
+				&& ins.op1_kind() == OpKind::Memory
+		}
 		Push | Pop => gpr_ops(ins),
 		Verr | Verw => ins.op_count() == 1 && is_gpr_op(ins, 0),
+		Enter if ins.op_count() == 2 && ins.immediate8_2nd() == 0 => true,
 		Pushf | Pushfd | Pushfq | Popf | Popfd | Popfq | Leave => true,
 		Ud2 => true,
 		Bt | Bts | Btr | Btc | Bsf | Bsr | Tzcnt | Lzcnt | Popcnt | Xadd | Cmpxchg | Movbe => gpr_ops(ins),
@@ -1043,7 +1065,7 @@ fn is_terminator(ins: &Instruction) -> bool {
 	use Mnemonic::*;
 	matches!(
 		ins.mnemonic(),
-		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz
+		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Retf | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz
 			// POPF can set TF; STI can set inhibit; ending the block keeps the next instruction at a boundary
 			| Popf | Popfd | Popfq | Sti
 	)
@@ -1099,6 +1121,7 @@ fn requires_seg_load(ins: &Instruction) -> bool {
 				&& ins.op0_kind() == OpKind::Register
 				&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS)
 		}
+		Mnemonic::Lds | Mnemonic::Les | Mnemonic::Lfs | Mnemonic::Lgs => true,
 		_ => false,
 	}
 }
@@ -3525,6 +3548,23 @@ impl Tr<'_, '_> {
 				let sreg = seg_index(ins.op0_register());
 				return self.load_seg_op(sreg, sel, None);
 			}
+			Lds | Les | Lfs | Lgs => {
+				let w = ins.op0_register().size();
+				let seg = seg_index(ins.memory_segment());
+				let ea = self.ea(None);
+				let lin = self.linear(seg, ea, (w + 2) as u64);
+				let off = self.mem_read(lin, w);
+				let sel_lin = self.b.ins().iadd_imm_s(lin, w as i64);
+				let sel = self.mem_read(sel_lin, 2);
+				let sreg = match m {
+					Lds => DS,
+					Les => ES,
+					Lfs => FS,
+					Lgs => GS,
+					_ => unreachable!(),
+				};
+				return self.load_seg_op_dst(sreg, sel, None, Some(off));
+			}
 			Mov | Movzx => {
 				let v = self.read_op(1);
 				self.write_op(0, v);
@@ -3647,6 +3687,7 @@ impl Tr<'_, '_> {
 				}
 			}
 			Rol | Ror | Shl | Sal | Shr | Sar => self.shift(),
+			Rcl | Rcr => self.rotate_carry_1(),
 			Imul | Mul => self.mul(),
 			Bt | Bts | Btr | Btc => self.bit_test(),
 			Bsf | Bsr => {
@@ -4148,6 +4189,7 @@ impl Tr<'_, '_> {
 				self.branch2(z, ins.near_branch_target());
 				return true;
 			}
+			Jmp if matches!(ins.code(), Code::Jmp_ptr1616 | Code::Jmp_m1616) => return self.far_real_mode_op(),
 			Jmp => {
 				if is_near_rel(&ins) {
 					self.goto_static(ins.near_branch_target());
@@ -4157,6 +4199,7 @@ impl Tr<'_, '_> {
 				}
 				return true;
 			}
+			Call if matches!(ins.code(), Code::Call_ptr1616 | Code::Call_m1616) => return self.far_real_mode_op(),
 			Call => {
 				let size = (-ins.stack_pointer_increment()) as u64;
 				let ret = self.c(self.next);
@@ -4240,6 +4283,7 @@ impl Tr<'_, '_> {
 				self.commit_sp(sp);
 			}
 			Popf | Popfd | Popfq => return self.popf_op(),
+			Retf => return self.far_real_mode_op(),
 			Leave => {
 				let size = match ins.code() {
 					Code::Leavew => 2,
@@ -4254,6 +4298,25 @@ impl Tr<'_, '_> {
 				let nsp = if sb < 64 { self.b.ins().band_imm_s(nsp, mask(sb) as i64) } else { nsp };
 				self.gset(RSP, sb, nsp);
 				self.gset(RBP, size as u32 * 8, v);
+			}
+			Enter => {
+				let size = match ins.code() {
+					Code::Enterw_imm16_imm8 => 2u64,
+					Code::Enterd_imm16_imm8 => 4u64,
+					_ => 8u64,
+				};
+				let sb = self.stack_bits();
+				let alloc = ins.immediate16() as i64;
+				let bp = self.gget(RBP, size as u32 * 8);
+				let frame_sp = self.push_val(bp, size);
+				let nsp = if alloc != 0 {
+					let t = self.b.ins().iadd_imm_s(frame_sp, -alloc);
+					if sb < 64 { self.b.ins().band_imm_s(t, mask(sb) as i64) } else { t }
+				} else {
+					frame_sp
+				};
+				self.commit_sp(nsp);
+				self.gset(RBP, size as u32 * 8, frame_sp);
 			}
 			_ => unreachable!("vibe-jit: planned an unsupported instruction {m:?}"),
 		}
@@ -4374,6 +4437,133 @@ impl Tr<'_, '_> {
 				self.write_op(0, r);
 			}
 		}
+	}
+
+	fn rotate_carry_1(&mut self) {
+		self.materialize();
+		let w = self.op_bits(0);
+		let v = self.read_op(0);
+		let old_cf = self.flag(CF);
+		let (res, new_cf, of) = if self.ins.mnemonic() == Mnemonic::Rcl {
+			let ncf = self.bit(v, w - 1);
+			let sh = self.b.ins().ishl_imm_s(v, 1);
+			let o = self.b.ins().bor(sh, old_cf);
+			let r = if w == 64 { o } else { self.b.ins().band_imm_s(o, mask(w) as i64) };
+			let msb = self.bit(r, w - 1);
+			let of = self.b.ins().bxor(ncf, msb);
+			(r, ncf, of)
+		} else {
+			let ncf = self.bit(v, 0);
+			let sh = self.b.ins().ushr_imm_s(v, 1);
+			let cf_hi = self.b.ins().ishl_imm_s(old_cf, (w - 1) as i64);
+			let r = self.b.ins().bor(sh, cf_hi);
+			let msb = self.bit(r, w - 1);
+			let next = self.bit(r, w - 2);
+			let of = self.b.ins().bxor(msb, next);
+			(r, ncf, of)
+		};
+		self.write_op(0, res);
+		self.set_flag_bits(CF, new_cf);
+		self.set_flag_bits(OF, of);
+	}
+
+	fn far_real_mode_op(&mut self) -> bool {
+		// Fast path for 16-bit real-mode far CALL/JMP/RETF (CR0.PE == 0 && RFLAGS.VM == 0).
+		// Protected/V86 mode falls straight back to the interpreter via exit code 3.
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let rf = self.b.use_var(self.rflags);
+		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+		let blocked = self.b.ins().bor(pe, vm);
+		let is_real = self.b.ins().icmp_imm_s(IntCC::Equal, blocked, 0);
+		let real_bb = self.b.create_block();
+		let bail_bb = self.b.create_block();
+		self.b.set_cold_block(bail_bb);
+		self.b.ins().brif(is_real, real_bb, &[], bail_bb, &[]);
+
+		let saved = self.flags;
+		self.b.switch_to_block(bail_bb);
+		let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+		let bv = self.b.use_var(self.budget);
+		let bv = self.b.ins().iadd_imm_s(bv, back);
+		self.b.def_var(self.budget, bv);
+		let cur_ip = self.c(self.ins.ip());
+		self.store_state(cur_ip);
+		let code3 = self.b.ins().iconst(types::I32, 3);
+		self.b.ins().return_(&[code3]);
+
+		self.flags = saved;
+		self.b.switch_to_block(real_bb);
+		let (new_ip, new_cs) = match self.ins.code() {
+			Code::Retfw | Code::Retfw_imm16 => {
+				let sb = self.stack_bits();
+				let sp = self.gget(RSP, sb);
+				let a0 = self.linear(SS, sp, 4);
+				let ip = self.mem_read(a0, 2);
+				let a1 = self.b.ins().iadd_imm_s(a0, 2);
+				let cs = self.mem_read(a1, 2);
+				let pop_bytes = 4i64 + if self.ins.code() == Code::Retfw_imm16 { self.ins.immediate16() as i64 } else { 0 };
+				let nsp = self.b.ins().iadd_imm_s(sp, pop_bytes);
+				let nsp = if sb < 64 { self.b.ins().band_imm_s(nsp, mask(sb) as i64) } else { nsp };
+				self.commit_sp(nsp);
+				(ip, cs)
+			}
+			Code::Jmp_ptr1616 => {
+				let ip = self.c(self.ins.far_branch16() as u64);
+				let cs = self.c(self.ins.far_branch_selector() as u64);
+				(ip, cs)
+			}
+			Code::Jmp_m1616 => {
+				let seg = seg_index(self.ins.memory_segment());
+				let ea = self.ea(None);
+				let lin = self.linear(seg, ea, 4);
+				let ip = self.mem_read(lin, 2);
+				let a1 = self.b.ins().iadd_imm_s(lin, 2);
+				let cs = self.mem_read(a1, 2);
+				(ip, cs)
+			}
+			Code::Call_ptr1616 => {
+				let ip = self.c(self.ins.far_branch16() as u64);
+				let cs = self.c(self.ins.far_branch_selector() as u64);
+				let old_cs = self.b.ins().uload16(types::I64, mf(), self.st, OFF_SEG_SEL + (CS * 2) as i32);
+				let sp1 = self.push_val(old_cs, 2);
+				self.commit_sp(sp1);
+				let ret_ip = self.c(self.next & 0xFFFF);
+				let sp2 = self.push_val(ret_ip, 2);
+				self.commit_sp(sp2);
+				(ip, cs)
+			}
+			Code::Call_m1616 => {
+				let seg = seg_index(self.ins.memory_segment());
+				let ea = self.ea(None);
+				let lin = self.linear(seg, ea, 4);
+				let ip = self.mem_read(lin, 2);
+				let a1 = self.b.ins().iadd_imm_s(lin, 2);
+				let cs = self.mem_read(a1, 2);
+				let old_cs = self.b.ins().uload16(types::I64, mf(), self.st, OFF_SEG_SEL + (CS * 2) as i32);
+				let sp1 = self.push_val(old_cs, 2);
+				self.commit_sp(sp1);
+				let ret_ip = self.c(self.next & 0xFFFF);
+				let sp2 = self.push_val(ret_ip, 2);
+				self.commit_sp(sp2);
+				(ip, cs)
+			}
+			_ => unreachable!(),
+		};
+		let cs16 = self.b.ins().ireduce(types::I16, new_cs);
+		self.b.ins().store(mf(), cs16, self.st, OFF_SEG_SEL + (CS * 2) as i32);
+		let new_base = self.b.ins().ishl_imm_s(new_cs, 4);
+		self.b.ins().store(mf(), new_base, self.st, off_seg_base(CS));
+		let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
+		if rem != 0 {
+			let bv = self.b.use_var(self.budget);
+			let bv = self.b.ins().iadd_imm_s(bv, rem);
+			self.b.def_var(self.budget, bv);
+		}
+		self.store_state(new_ip);
+		let code2 = self.b.ins().iconst(types::I32, if self.opts.machine { 2 } else { 0 });
+		self.b.ins().return_(&[code2]);
+		true
 	}
 
 	fn shift(&mut self) {
@@ -4983,6 +5173,10 @@ impl Tr<'_, '_> {
 	}
 
 	fn load_seg_op(&mut self, sreg: usize, sel: Value, pop_sp: Option<Value>) -> bool {
+		self.load_seg_op_dst(sreg, sel, pop_sp, None)
+	}
+
+	fn load_seg_op_dst(&mut self, sreg: usize, sel: Value, pop_sp: Option<Value>, dst_val: Option<Value>) -> bool {
 		let f = self.sym(RELOC_HELPER, HELPER_LOAD_SEG);
 		let sreg_v = self.b.ins().iconst(types::I32, sreg as i64);
 		let sel_u16 = self.b.ins().band_imm_s(sel, 0xFFFF);
@@ -5003,6 +5197,9 @@ impl Tr<'_, '_> {
 			self.b.ins().brif(stay, cont, &[], exit_flat, &[]);
 			self.b.switch_to_block(exit_flat);
 			let saved = self.flags;
+			if let Some(v) = dst_val {
+				self.write_op(0, v);
+			}
 			let back = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
 			if back != 0 {
 				let bv = self.b.use_var(self.budget);
@@ -5015,6 +5212,9 @@ impl Tr<'_, '_> {
 			self.b.ins().return_(&[code]);
 			self.flags = saved;
 			self.b.switch_to_block(cont);
+		}
+		if let Some(v) = dst_val {
+			self.write_op(0, v);
 		}
 		false
 	}

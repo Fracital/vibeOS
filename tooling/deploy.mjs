@@ -92,23 +92,35 @@ try {
 } catch(error){fail(error.message);}
 
 
+const isDeadEdgeSidecar = (filePath) => /\.(wasm|js|mjs|css)\.(br|zst)$/i.test(filePath);
+
 // 3. the checked copy
 const work = mkdtempSync(join(tmpdir(), 'vibeos-deploy-'));
 const assets = join(work, 'site');
 // fail () exits without unwinding, so the copy also goes on exit
 process.on('exit', () => rmSync(work, {recursive: true, force: true}));
 try{
-	cpSync(dist, assets, {recursive: true});
-	rmSync(join(assets, '_redirects'), {force: true});
 	const source = listFiles(dist);
+	const skippedSidecars = source.filter(isDeadEdgeSidecar);
+	const skippedSidecarBytes = skippedSidecars.reduce((sum, file) => sum + statSync(file).size, 0);
+	cpSync(dist, assets, {
+		recursive: true,
+		filter: (src) => {
+			if(src === join(dist, '_redirects'))return false;
+			if(isDeadEdgeSidecar(src))return false;
+			return true;
+		},
+	});
 	const copied = listFiles(assets);
-	const expected = source.length - (existsSync(join(dist, '_redirects')) ? 1 : 0);
+	const expected = source.length - (existsSync(join(dist, '_redirects')) ? 1 : 0) - skippedSidecars.length;
 	if(copied.length !== expected)fail(`the copy has ${copied.length} files, dist/ has ${expected} to deploy`);
 	if(copied.length === 0 || copied.length >= maxFiles)fail(`${copied.length} files is outside 1 to ${maxFiles - 1}`);
 	for(const required of ['index.html', '_headers'])if(!existsSync(join(assets, required)))fail(`the copy has no ${required}`);
 	const large = copied.filter((file) => statSync(file).size >= maxFileBytes);
 	if(large.length)fail(`files of 25 MiB or more: ${large.map((file) => relative(assets, file)).join(', ')}`);
-	console.log(`deploy: ${copied.length} files checked in ${assets}`);
+	const savedMib = (skippedSidecarBytes / (1024 * 1024)).toFixed(2);
+	console.log(`deploy: ${copied.length} files checked in ${assets} (excluded ${skippedSidecars.length} edge .br/.zst sidecars, ${savedMib} MiB)`);
+	run('node', [join(root, 'tooling', 'check-cf-limits.mjs'), assets]);
 
 	// 4. wrangler
 	const template = readFileSync(join(root, 'tooling', 'wrangler.deploy.jsonc'), 'utf8');

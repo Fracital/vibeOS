@@ -97,7 +97,7 @@ test('runtime.ts adjustWindowSize never clamps already-positioned windows into c
 		'runtime.ts flushes debounced guest resize cleanly on interactive drag-end'
 	);
 	assert.ok(
-		src.includes('if (isVibeNativeHost() || closed || fullscreenMode || seamlessMode || windowHandle.isMaximized()) return;'),
+		src.includes('if (isVibeNativeHost() || closed) return;'),
 		'onHostWindowResize skips virtual slot clamping in native GTK4 host'
 	);
 });

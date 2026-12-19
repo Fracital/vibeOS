@@ -28,6 +28,7 @@ import { vmDeviceIconUrl } from '../vmOsIcons';
 import { VibeNativeWinSession } from './vibeNativeWinSession';
 import { V86Session, createV64Session } from './v86Session';
 import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
+import { createDevToolsProfiler } from './devtoolsProfiler';
 import { createInVmAppHost } from './inVmAppHost';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
 import { activeVmSessions, type VmSession } from './session';
@@ -2004,6 +2005,107 @@ export function launchVmRuntime(
 				setPerfOverlayEnabled(next);
 				perfOverlay.setEnabled(next);
 				syncPerfLed();
+			};
+			let latestProfileSnap: import('./devtoolsProfiler').ProfilerSnapshot | null = null;
+			let latestDebuggerSnap: import('./devtoolsProfiler').DebuggerSnapshot | null = null;
+			let attachedProfilerSession: VibeRustSession | null = null;
+			const ensureProfilerListener = (): VibeRustSession | null => {
+				if (!(session instanceof VibeRustSession)) return null;
+				if (attachedProfilerSession !== session) {
+					attachedProfilerSession?.onProfilerData(null);
+					attachedProfilerSession = session;
+					session.onProfilerData((data) => {
+						if (data.profileJson) {
+							try {
+								latestProfileSnap = JSON.parse(data.profileJson) as import('./devtoolsProfiler').ProfilerSnapshot;
+							} catch {
+								// ignore malformed snapshot chunk
+							}
+						}
+						if (data.debuggerJson) {
+							try {
+								latestDebuggerSnap = JSON.parse(data.debuggerJson) as import('./devtoolsProfiler').DebuggerSnapshot;
+							} catch {
+								// ignore malformed debugger chunk
+							}
+						}
+					});
+				}
+				return session;
+			};
+			const devtoolsProfiler = createDevToolsProfiler(
+				centralWrap,
+				{
+					getFallbackStats: () => {
+						if (!session) return null;
+						if (session instanceof VibeRustSession) {
+							const rs = session.getRenderStats();
+							return {
+								mips: rs.render?.mips ?? 0,
+								fps: rs.hostFps ?? 0,
+								totalInstructions: session.getInstructionCounter(),
+								halted: false,
+								convertMs: rs.render?.convertMs ?? rs.paintMs ?? 0,
+								tiles: rs.render?.tiles ?? rs.tilesPerFrame ?? 0,
+								engineLabel: 'vibeDOS RS',
+							};
+						}
+						return {
+							mips: 0,
+							fps: 0,
+							totalInstructions: session.getInstructionCounter?.() ?? 0,
+							halted: false,
+							convertMs: 0,
+							tiles: 0,
+							engineLabel: activeNativeEngineLabel(session) ?? 'vibeDOS',
+						};
+					},
+					getProfile: () => {
+						const rs = ensureProfilerListener();
+						if (rs) rs.requestProfilerPoll(false, null);
+						return latestProfileSnap;
+					},
+					getDebugger: (memAddr?: number) => {
+						const rs = ensureProfilerListener();
+						if (rs) rs.requestProfilerPoll(true, memAddr ?? null);
+						return latestDebuggerSnap;
+					},
+					setEnabled: (enabled: boolean) => {
+						ensureProfilerListener()?.setProfilerEnabled(enabled);
+					},
+					setRecording: (recording: boolean) => {
+						ensureProfilerListener()?.setProfilerRecording(recording);
+					},
+					reset: () => {
+						latestProfileSnap = null;
+						latestDebuggerSnap = null;
+						ensureProfilerListener()?.resetProfiler();
+					},
+					scanModules: () => {
+						ensureProfilerListener()?.scanProfilerModules();
+					},
+					togglePause: () => {
+						const rs = ensureProfilerListener();
+						if (rs) {
+							rs.setProfilerPaused(!rs.isProfilerPaused());
+						} else {
+							togglePause();
+						}
+					},
+					addBreakpoint: (addr: number) => {
+						ensureProfilerListener()?.addProfilerBreakpoint(addr);
+					},
+					removeBreakpoint: (addr: number) => {
+						ensureProfilerListener()?.removeProfilerBreakpoint(addr);
+					},
+					clearBreakpoints: () => {
+						ensureProfilerListener()?.clearProfilerBreakpoints();
+					},
+				},
+				{ vmName: cleanVmDisplayName(vm.name) }
+			);
+			const toggleDevTools = (): void => {
+				devtoolsProfiler.toggle();
 			};
 
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas and isolated runner iframe)
@@ -5036,6 +5138,14 @@ export function launchVmRuntime(
 								checked: perfOverlay.isEnabled(),
 								activate: togglePerfOverlay,
 							},
+							{
+								label: '_DevTools Profiler & Debugger',
+								icon: 'performance_monitor_16px.png',
+								accel: 'Shift+F12',
+								kind: 'check',
+								checked: devtoolsProfiler.isOpen(),
+								activate: toggleDevTools,
+							},
 							'separator',
 							{
 								label: 'Take Screensh_ot...',
@@ -5648,7 +5758,11 @@ export function launchVmRuntime(
 						if (event.key === 'F12' && splashPhase === 'hidden' && !osBootSplash?.isVisible()) {
 							event.preventDefault();
 							event.stopPropagation();
-							togglePerfOverlay();
+							if (event.shiftKey) {
+								toggleDevTools();
+							} else {
+								togglePerfOverlay();
+							}
 							return;
 						}
 						const fnKey = isFunctionKeyName(event.key);
@@ -6309,6 +6423,7 @@ export function launchVmRuntime(
 				cursorStyleObserver.disconnect();
 				guestLayerObserver.disconnect();
 				perfOverlay.destroy();
+				devtoolsProfiler.destroy();
 				unsubWindowState?.();
 				window.clearInterval(previewInterval);
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);

@@ -1,8 +1,2 @@
-export interface BrotliDecodeOptions {
-	customDictionary?: Int8Array | null;
-}
-
-export declare const BrotliDecode: (
-	input: Int8Array,
-	options?: BrotliDecodeOptions | null
-) => Int8Array;
+// Single source of truth lives in src/dom/vibebox/core/brotliDecodeVendor.d.ts.
+export * from '../dom/vibebox/core/brotliDecodeVendor.d.ts';

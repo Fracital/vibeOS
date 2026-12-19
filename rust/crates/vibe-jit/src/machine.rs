@@ -276,6 +276,10 @@ pub struct JitExecutor {
 	overflow_pending: bool,
 	/// 1-bit-per-4KiB-page watched-code bitmap for unpaged flat-RAM writes.
 	code_watch: Vec<u8>,
+	/// Cached last fetch code-page translation to skip page walks across calls.
+	last_code_lin_page: u64,
+	last_code_phys_page: u64,
+	last_code_tlb_key: TlbKey,
 }
 
 const MISS_SLOTS: usize = 4096;
@@ -373,6 +377,9 @@ impl JitExecutor {
 			vcpu_pending: [VcpuPending::default(); VCPU_TRACK],
 			overflow_pending: false,
 			code_watch: Vec::new(),
+			last_code_lin_page: u64::MAX,
+			last_code_phys_page: 0,
+			last_code_tlb_key: (u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0),
 		}
 	}
 
@@ -402,10 +409,40 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		)
 	}
 
+	fn invalidate_code_page_cache(&mut self) {
+		self.last_code_lin_page = u64::MAX;
+	}
+
+	fn translate_code_page_cached(&mut self, cpu: &mut Cpu, board: &mut Board, lin: u64) -> Option<u64> {
+		let lp = lin & !0xFFF;
+		let tlb_key = Self::tlb_key_of(cpu, board);
+		if lp == self.last_code_lin_page && self.last_code_tlb_key == tlb_key {
+			return Some(self.last_code_phys_page);
+		}
+		let phys_page = if !cpu.sys.paging() {
+			(if board.hw.chip.a20 { lin } else { lin & !0x10_0000 }) & !0xFFF
+		} else {
+			let cpl = cpu.sys.cpl;
+			let cr2 = cpu.sys.cr2;
+			match cpu.sys.translate(board, lin, Access::Fetch, cpl) {
+				Ok(p) => p & !0xFFF,
+				Err(_) => {
+					cpu.sys.cr2 = cr2;
+					return None;
+				}
+			}
+		};
+		self.last_code_lin_page = lp;
+		self.last_code_phys_page = phys_page;
+		self.last_code_tlb_key = tlb_key;
+		Some(phys_page)
+	}
+
 	fn mark_all_slots_dirty(&mut self) {
 		for s in &mut self.slots {
 			s.dirty = true;
 		}
+		self.invalidate_code_page_cache();
 	}
 
 	fn mark_vcpu_slots_dirty(&mut self, apic_id: usize) {
@@ -419,6 +456,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				s.dirty = true;
 			}
 		}
+		self.invalidate_code_page_cache();
 	}
 
 	fn switch_to_slot(&mut self, slot_idx: usize) {
@@ -484,6 +522,9 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		let slot = &mut self.slots[self.active_slot];
 		slot.tlb_r[idx].tag = u64::MAX;
 		slot.tlb_w[idx].tag = u64::MAX;
+		if (va & !0xFFF) == self.last_code_lin_page {
+			self.last_code_lin_page = u64::MAX;
+		}
 	}
 
 	fn bump_active_jmp_gen(&mut self) {
@@ -1059,7 +1100,14 @@ impl BlockExecutor for JitExecutor {
 			// Run the single instruction in the STI interrupt shadow in the interpreter
 			// so the run loop can deliver pending IRQs right after it (before a following
 			// CLI in patterns like Windows NT KiIdleLoop: sti; nop; nop; cli).
-			let action = Self::classify_interp_tlb_action(cpu, board);
+			let mut lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
+			if cpu.mode != Mode::Bits64 {
+				lin &= 0xFFFF_FFFF;
+			}
+			let action = match self.translate_code_page_cached(cpu, board, lin) {
+				Some(code_page) => Self::classify_interp_tlb_action_at(cpu, board, lin, code_page),
+				None => PendingTlbAction::None,
+			};
 			self.record_interp_miss(cpu, apic_id, action);
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 			return None;
@@ -1158,19 +1206,7 @@ impl BlockExecutor for JitExecutor {
 			}
 		};
 		if !hot_jmp_hit && !self.profile && max > 0 {
-			let code_page = if !cpu.sys.paging() {
-				Some((if board.hw.chip.a20 { lin } else { lin & !0x10_0000 }) & !0xFFF)
-			} else {
-				let cpl = cpu.sys.cpl;
-				let cr2 = cpu.sys.cr2;
-				match cpu.sys.translate(board, lin, Access::Fetch, cpl) {
-					Ok(p) => Some(p & !0xFFF),
-					Err(_) => {
-						cpu.sys.cr2 = cr2;
-						None
-					}
-				}
-			};
+			let code_page = self.translate_code_page_cached(cpu, board, lin);
 			let Some(code_page) = code_page else {
 				self.record_interp_miss(cpu, apic_id, PendingTlbAction::None);
 				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
@@ -1212,34 +1248,42 @@ impl BlockExecutor for JitExecutor {
 		}
 		self.lru_tick = self.lru_tick.wrapping_add(1);
 		let tick = self.lru_tick;
-		let slot_idx = if self.slots[self.active_slot].valid && self.slots[self.active_slot].tlb_key == cur_tlb_key {
-			self.active_slot
-		} else if let Some(idx) = self.slots.iter().position(|s| s.valid && s.tlb_key == cur_tlb_key) {
-			idx
-		} else if let Some(idx) = self.slots.iter().position(|s| !s.valid) {
-			idx
-		} else {
-			self.slots.iter().enumerate().min_by_key(|(_, s)| s.last_used).map(|(i, _)| i).unwrap_or(0)
-		};
-		self.switch_to_slot(slot_idx);
-		self.slots[slot_idx].last_used = tick;
-		if self.slots[slot_idx].dirty || !self.slots[slot_idx].valid || self.slots[slot_idx].tlb_key != cur_tlb_key {
-			self.flush_active_slot();
-			self.bump_active_jmp_gen();
-			let s = &mut self.slots[slot_idx];
-			s.tlb_key = cur_tlb_key;
-			s.jmp_key = cur_jmp_key;
-			s.dirty = false;
-			s.valid = true;
-			s.vcpu_mask = if apic_id < VCPU_TRACK { 1u64 << apic_id } else { 0 };
-		} else {
-			let s = &mut self.slots[slot_idx];
+		if hot_jmp_hit {
+			let s = &mut self.slots[self.active_slot];
+			s.last_used = tick;
 			if apic_id < VCPU_TRACK {
 				s.vcpu_mask |= 1u64 << apic_id;
 			}
-			if s.jmp_key != cur_jmp_key {
+		} else {
+			let slot_idx = if self.slots[self.active_slot].valid && self.slots[self.active_slot].tlb_key == cur_tlb_key {
+				self.active_slot
+			} else if let Some(idx) = self.slots.iter().position(|s| s.valid && s.tlb_key == cur_tlb_key) {
+				idx
+			} else if let Some(idx) = self.slots.iter().position(|s| !s.valid) {
+				idx
+			} else {
+				self.slots.iter().enumerate().min_by_key(|(_, s)| s.last_used).map(|(i, _)| i).unwrap_or(0)
+			};
+			self.switch_to_slot(slot_idx);
+			self.slots[slot_idx].last_used = tick;
+			if self.slots[slot_idx].dirty || !self.slots[slot_idx].valid || self.slots[slot_idx].tlb_key != cur_tlb_key {
+				self.flush_active_slot();
 				self.bump_active_jmp_gen();
-				self.slots[slot_idx].jmp_key = cur_jmp_key;
+				let s = &mut self.slots[slot_idx];
+				s.tlb_key = cur_tlb_key;
+				s.jmp_key = cur_jmp_key;
+				s.dirty = false;
+				s.valid = true;
+				s.vcpu_mask = if apic_id < VCPU_TRACK { 1u64 << apic_id } else { 0 };
+			} else {
+				let s = &mut self.slots[slot_idx];
+				if apic_id < VCPU_TRACK {
+					s.vcpu_mask |= 1u64 << apic_id;
+				}
+				if s.jmp_key != cur_jmp_key {
+					self.bump_active_jmp_gen();
+					self.slots[slot_idx].jmp_key = cur_jmp_key;
+				}
 			}
 		}
 		if unpaged_flat {
@@ -1418,6 +1462,10 @@ impl BlockExecutor for JitExecutor {
 		cpu.gpr = st.gpr;
 		cpu.rip = st.rip;
 		cpu.rflags = st.flags();
+		if st.mode != 64 {
+			cpu.seg[vibe_cpu::CS].selector = st.seg_sel[vibe_cpu::CS];
+			cpu.seg[vibe_cpu::CS].base = st.seg_base[vibe_cpu::CS];
+		}
 		cpu.seg[vibe_cpu::FS].base = st.seg_base[vibe_cpu::FS];
 		cpu.seg[vibe_cpu::GS].base = st.seg_base[vibe_cpu::GS];
 		cpu.sys.kernel_gs_base = st.kernel_gs_base;

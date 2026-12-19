@@ -11,13 +11,25 @@
 # after changing vibe-wasm, vibe-dev or vibe-cpu. Uses the installed `nightly` toolchain with its
 # rust-src component; it installs nothing.
 #
-#   tooling/build-vibe-core-wasm.sh          both builds
-#   tooling/build-vibe-core-wasm.sh st|mt    one of them
+#   tooling/build-vibe-core-wasm.sh               all builds (st, mt, native-win)
+#   tooling/build-vibe-core-wasm.sh st|mt|native-win  one of them
+#   tooling/build-vibe-core-wasm.sh --fast        single st vibe-core.wasm, skip wasm-opt -O3
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 target=${CARGO_TARGET_DIR:-/home/dev/.cache/vibeos-cargo-target}
 out="$root/public/vibedos-wasm"
-which=${1:-all}
+fast=0
+which=all
+for arg in "$@"; do
+	case "$arg" in
+		--fast) fast=1 ;;
+		all|st|mt|native-win) which="$arg" ;;
+		*) echo "usage: $0 [--fast] [all|st|mt|native-win]" >&2; exit 2 ;;
+	esac
+done
+if [ "$fast" -eq 1 ] && [ "$which" = all ]; then
+	which=st
+fi
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
 mkdir -p "$out"
 cd "$root/rust"
@@ -29,7 +41,7 @@ run_wasm_opt() {
 	local src="$1"
 	local dst="$2"
 	local extra="${3:-}"
-	if command -v wasm-opt >/dev/null 2>&1; then
+	if [ "$fast" -eq 0 ] && command -v wasm-opt >/dev/null 2>&1; then
 		local flags=(
 			-O3
 			--enable-simd
@@ -58,16 +70,23 @@ if [ "$which" = all ]; then
 	RUSTFLAGS="$mt_rustflags" \
 		cargo +nightly build --profile wasm-release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort &
 	pid_mt=$!
+	CARGO_TARGET_DIR="$target/wasm-native-win" \
+	RUSTFLAGS="$st_rustflags" \
+		cargo build --profile wasm-release -p vibe-wasm --features native-win --target wasm32-unknown-unknown &
+	pid_nw=$!
 	st_rc=0
 	mt_rc=0
+	nw_rc=0
 	wait "$pid_st" || st_rc=$?
 	wait "$pid_mt" || mt_rc=$?
-	if [ "$st_rc" -ne 0 ] || [ "$mt_rc" -ne 0 ]; then
-		echo "build-vibe-core-wasm: failed (st=$st_rc, mt=$mt_rc)" >&2
+	wait "$pid_nw" || nw_rc=$?
+	if [ "$st_rc" -ne 0 ] || [ "$mt_rc" -ne 0 ] || [ "$nw_rc" -ne 0 ]; then
+		echo "build-vibe-core-wasm: failed (st=$st_rc, mt=$mt_rc, native-win=$nw_rc)" >&2
 		exit 1
 	fi
 	run_wasm_opt "$target/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core.wasm"
 	run_wasm_opt "$target/wasm-mt/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm" --enable-threads
+	run_wasm_opt "$target/wasm-native-win/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-native-win.wasm"
 else
 	if [ "$which" = st ]; then
 		CARGO_TARGET_DIR="$target" \
@@ -83,6 +102,12 @@ else
 		RUSTFLAGS="$mt_rustflags" \
 			cargo +nightly build --profile wasm-release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort
 		run_wasm_opt "$target/wasm-mt/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm" --enable-threads
+	fi
+	if [ "$which" = native-win ]; then
+		CARGO_TARGET_DIR="$target/wasm-native-win" \
+		RUSTFLAGS="$st_rustflags" \
+			cargo build --profile wasm-release -p vibe-wasm --features native-win --target wasm32-unknown-unknown
+		run_wasm_opt "$target/wasm-native-win/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-native-win.wasm"
 	fi
 fi
 ls -l "$out"

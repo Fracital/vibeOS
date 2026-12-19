@@ -411,6 +411,14 @@ fn list() -> ExitCode {
 
 const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--key", "--mouse", "--abs", "--settle", "--resize", "--reboot", "--png", "--save"];
 
+fn set_disk_override(disks: &mut Vec<(u8, String)>, drive: u8, path: String) {
+	if let Some(slot) = disks.iter_mut().find(|(d, _)| *d == drive) {
+		slot.1 = path;
+	} else {
+		disks.push((drive, path));
+	}
+}
+
 pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	let mut o = RunOpts {
 		title: String::new(),
@@ -502,7 +510,7 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			"--disk" => {
 				let spec = val()?;
 				let (d, p) = spec.split_once('=').ok_or("--disk needs N=path")?;
-				o.disks.push((parse_drive(d)?, p.to_string()));
+				set_disk_override(&mut o.disks, parse_drive(d)?, p.to_string());
 			}
 			"--vext" => o.vext = Some(val()?),
 			"--breakpoint" | "--bp" => o.breakpoints.push(parse_u64(&val()?)?),
@@ -1389,4 +1397,31 @@ fn cmd_replay_list() -> ExitCode {
 		);
 	}
 	ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod disk_override_tests {
+	use super::*;
+
+	#[test]
+	fn disk_override_merges_and_replaces_single_slot() {
+		let args: Vec<String> = ["win101", "--disk", "1=extra.img"]
+			.iter()
+			.map(|s| s.to_string())
+			.collect();
+		let opts = parse_run(&args).unwrap();
+		assert!(opts.disks.iter().any(|(d, _)| *d == 0), "preset A: must be kept");
+		assert!(opts.disks.iter().any(|(d, _)| *d == 0x80), "preset C: must be kept");
+		assert!(opts.disks.iter().any(|(d, p)| *d == 1 && p == "extra.img"));
+
+		let args2: Vec<String> = ["win101", "--disk", "0=first.img", "--disk", "0=second.img"]
+			.iter()
+			.map(|s| s.to_string())
+			.collect();
+		let opts2 = parse_run(&args2).unwrap();
+		let a_slots: Vec<_> = opts2.disks.iter().filter(|(d, _)| *d == 0).collect();
+		assert_eq!(a_slots.len(), 1, "duplicate --disk 0 should override in place");
+		assert_eq!(a_slots[0].1, "second.img");
+		assert!(opts2.disks.iter().any(|(d, _)| *d == 0x80), "preset C: must be kept");
+	}
 }

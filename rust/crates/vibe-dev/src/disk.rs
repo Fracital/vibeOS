@@ -98,9 +98,15 @@ pub fn detect_geometry(bytes: u64, drive: u8) -> Geometry {
 
 /// Sector data of a disk: the base image, copy-on-write overlay, and a sequential
 /// read-ahead buffer that absorbs contiguous boot-loader / kernel reads in one source fetch.
+///
+/// The overlay keeps its LBA hash table (`overlay_index`: 16 B/entry, L3-resident) separate
+/// from the 512-byte sector payloads (`overlay_data`: contiguous sequential arena) so large
+/// snapshot restores (e.g. WinXP's 161K dirty sectors) avoid random cache misses and wasted
+/// power-of-two table padding inside `HashMap<u64, [u8; 512]>`.
 pub struct DiskData {
 	pub source: Box<dyn SectorSource>,
-	pub overlay: HashMap<u64, [u8; 512], FastU64BuildHasher>,
+	overlay_index: HashMap<u64, u32, FastU64BuildHasher>,
+	overlay_data: Vec<[u8; 512]>,
 	overlay_min_lba: u64,
 	overlay_max_lba: u64,
 	ra_start_lba: u64,
@@ -110,6 +116,28 @@ pub struct DiskData {
 	seq_hits: u32,
 	pub readahead_hits: u64,
 	pub readahead_fills: u64,
+}
+
+impl DiskData {
+	#[inline]
+	fn overlay_get(&self, lba: u64) -> Option<&[u8; 512]> {
+		self.overlay_index.get(&lba).map(|&idx| &self.overlay_data[idx as usize])
+	}
+
+	#[inline]
+	fn overlay_insert(&mut self, lba: u64, sector: [u8; 512]) {
+		use std::collections::hash_map::Entry;
+		match self.overlay_index.entry(lba) {
+			Entry::Occupied(e) => {
+				self.overlay_data[*e.get() as usize] = sector;
+			}
+			Entry::Vacant(e) => {
+				let idx = self.overlay_data.len() as u32;
+				self.overlay_data.push(sector);
+				e.insert(idx);
+			}
+		}
+	}
 }
 
 /// A BIOS drive. Clones share one DiskData, because vibeDos hands the same block device
@@ -131,7 +159,8 @@ impl Disk {
 		Disk {
 			data: Arc::new(Mutex::new(DiskData {
 				source,
-				overlay: HashMap::with_hasher(FastU64BuildHasher::default()),
+				overlay_index: HashMap::with_hasher(FastU64BuildHasher::default()),
+				overlay_data: Vec::new(),
 				overlay_min_lba: u64::MAX,
 				overlay_max_lba: 0,
 				ra_start_lba: 0,
@@ -166,9 +195,9 @@ impl Disk {
 		let mut guard = self.lock();
 		let d = &mut *guard;
 		let end_lba = lba.saturating_add(count as u64);
-		let has_overlay = !d.overlay.is_empty() && end_lba > d.overlay_min_lba && lba <= d.overlay_max_lba;
+		let has_overlay = !d.overlay_index.is_empty() && end_lba > d.overlay_min_lba && lba <= d.overlay_max_lba;
 		if count == 1 && has_overlay {
-			if let Some(s) = d.overlay.get(&lba) {
+			if let Some(s) = d.overlay_get(lba) {
 				buf[..512].copy_from_slice(s);
 				d.last_read_end_lba = end_lba;
 				return;
@@ -216,7 +245,7 @@ impl Disk {
 
 		if has_overlay {
 			for i in 0..count as u64 {
-				if let Some(s) = d.overlay.get(&(lba + i)) {
+				if let Some(s) = d.overlay_get(lba + i) {
 					let o = i as usize * 512;
 					buf[o..o + 512].copy_from_slice(s);
 				}
@@ -247,7 +276,7 @@ impl Disk {
 				let off = (cur_lba - ra_start) as usize * 512;
 				d.ra_buf[off..off + 512].copy_from_slice(&s);
 			}
-			d.overlay.insert(cur_lba, s);
+			d.overlay_insert(cur_lba, s);
 		}
 		d.overlay_min_lba = d.overlay_min_lba.min(lba);
 		d.overlay_max_lba = d.overlay_max_lba.max(max_written);
@@ -261,13 +290,14 @@ impl Disk {
 
 	/// The guest-written sectors, sorted by LBA.
 	pub fn overlay_sectors(&self) -> Vec<(u64, Vec<u8>)> {
-		let mut v: Vec<(u64, Vec<u8>)> = self.lock().overlay.iter().map(|(l, s)| (*l, s.to_vec())).collect();
+		let d = self.lock();
+		let mut v: Vec<(u64, Vec<u8>)> = d.overlay_index.iter().map(|(&l, &idx)| (l, d.overlay_data[idx as usize].to_vec())).collect();
 		v.sort_by_key(|e| e.0);
 		v
 	}
 
 	pub fn overlay_len(&self) -> usize {
-		self.lock().overlay.len()
+		self.lock().overlay_index.len()
 	}
 
 	/// Applies `[{lba, dataB64}]` dirty sector records from a snapshot.
@@ -290,7 +320,8 @@ impl Disk {
 		let d = &mut *guard;
 		let ra_start = d.ra_start_lba;
 		let ra_end = ra_start.saturating_add(d.ra_sectors as u64);
-		d.overlay.reserve(sectors.len());
+		d.overlay_index.reserve(sectors.len());
+		d.overlay_data.reserve(sectors.len());
 		for entry in sectors {
 			match &entry.data {
 				crate::snapshot::SectorPayload::Fixed(s) => {
@@ -298,7 +329,7 @@ impl Disk {
 						let off = (entry.lba - ra_start) as usize * 512;
 						d.ra_buf[off..off + 512].copy_from_slice(s);
 					}
-					d.overlay.insert(entry.lba, *s);
+					d.overlay_insert(entry.lba, *s);
 					d.overlay_min_lba = d.overlay_min_lba.min(entry.lba);
 					d.overlay_max_lba = d.overlay_max_lba.max(entry.lba);
 				}
@@ -316,7 +347,7 @@ impl Disk {
 							let off = (cur_lba - ra_start) as usize * 512;
 							d.ra_buf[off..off + 512].copy_from_slice(&s);
 						}
-						d.overlay.insert(cur_lba, s);
+						d.overlay_insert(cur_lba, s);
 						d.overlay_min_lba = d.overlay_min_lba.min(cur_lba);
 						d.overlay_max_lba = d.overlay_max_lba.max(cur_lba);
 					}

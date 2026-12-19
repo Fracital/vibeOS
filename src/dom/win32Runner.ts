@@ -156,7 +156,6 @@ export interface BundledWin32AppSpec {
 	compatProfile?: Win32CompatProfile;
 }
 
-let activeWin32CompatOverride: Win32CompatProfile | undefined;
 let activeWin32SessionShutdown: ((flags: number) => void) | undefined;
 let activeWin32SessionDesktopApi: DesktopAPI | undefined;
 let activeWin32SessionEra: WindowsIconEra | undefined;
@@ -167,195 +166,36 @@ function resolveWin32HostApi(api: DesktopAPI): DesktopAPI {
 
 function resolveWin32IconEra(profile?: Win32CompatProfile): WindowsIconEra {
 	if (activeWin32SessionEra) return activeWin32SessionEra;
-	return profile ?? activeWin32CompatOverride ?? 'winxp';
+	return profile ?? getActiveWin32CompatOverride() ?? 'winxp';
 }
 
-const MAX_VM_PE_ICON_CACHE = 512;
-const vmPeIconCache = new Map<string, string | null>();
+import {
+	getActiveWin32CompatOverride,
+	getActiveWin32CompatProfile,
+	getCachedVmExeIcon,
+	isModernWin32CompatProfile,
+	setCachedVmExeIcon,
+	inferWindowsEraForVmMount,
+	inferWin32CompatProfileForVmMount,
+	inferWindowsEraIconRoleForExe,
+	resolveInitialVmExeIcon,
+	withWin32CompatProfile,
+	type ResolvedVmExeIcon,
+} from './win32RunnerMeta';
+export {
+	getActiveWin32CompatProfile,
+	getCachedVmExeIcon,
+	isModernWin32CompatProfile,
+	setCachedVmExeIcon,
+	inferWindowsEraForVmMount,
+	inferWin32CompatProfileForVmMount,
+	inferWindowsEraIconRoleForExe,
+	resolveInitialVmExeIcon,
+	withWin32CompatProfile,
+	type ResolvedVmExeIcon,
+};
+
 const extractedAppPeIconCache = new Map<string, string>();
-
-function vmPeIconCacheKey(vmId: string, relPath: string): string {
-	return `${vmId.trim().toLowerCase()}:${normalizeVmRelPath(relPath).toLowerCase()}`;
-}
-
-export function getCachedVmExeIcon(vmId: string, relPath: string): string | null | undefined {
-	return vmPeIconCache.get(vmPeIconCacheKey(vmId, relPath));
-}
-
-export function setCachedVmExeIcon(
-	vmId: string,
-	relPath: string,
-	iconDataUrl: string | null,
-): void {
-	const key = vmPeIconCacheKey(vmId, relPath);
-	if (vmPeIconCache.has(key)) {
-		vmPeIconCache.delete(key);
-	} else if (vmPeIconCache.size >= MAX_VM_PE_ICON_CACHE) {
-		const oldest = vmPeIconCache.keys().next().value;
-		if (oldest !== undefined) vmPeIconCache.delete(oldest);
-	}
-	vmPeIconCache.set(key, iconDataUrl);
-}
-
-export function inferWindowsEraForVmMount(mount: MountedVmDisk): WindowsIconEra {
-	const hay = `${mount.vmId} ${mount.osLabel} ${mount.osFamily}`.toLowerCase();
-	if (/win11|tiny11|windows\s*11/.test(hay)) return 'win11';
-	if (/win10(?!\d)|tiny10|windows\s*10(?!\d)/.test(hay)) return 'win10';
-	if (/win81|tiny81|win8\b|windows\s*8/.test(hay)) return 'win81';
-	if (/win7|tiny7|windows\s*7|vista/.test(hay)) return 'win7';
-	if (/winxp|sandboxp|windows\s*xp/.test(hay)) return 'winxp';
-	if (/win2k|windows\s*2000/.test(hay)) return 'win2k';
-	if (/winnt4|nt\s*4/.test(hay)) return 'winnt4';
-	if (/winme|windows\s*me/.test(hay)) return 'winme';
-	if (/win98|windows\s*98/.test(hay)) return 'win98';
-	if (/win95|windows\s*95/.test(hay)) return 'win95';
-	if (
-		/win101|windows\s*1\.0|win203|win20\b|win2\b|windows\s*2(?!\d)|win31|win30|windows\s*3(?!\d)|winnt31|winnt351?|nt\s*3(?:\.[15])?|windows\s*1(?!\d)/.test(
-			hay,
-		)
-	) {
-		return 'win31';
-	}
-	switch (mount.winTheme) {
-		case 'mica11':
-			return 'win11';
-		case 'fluent10':
-			return 'win10';
-		case 'aero':
-			return 'win7';
-		case 'luna-blue':
-			return 'winxp';
-		case 'classic':
-			return 'win2k';
-		default:
-			return 'win2k';
-	}
-}
-
-export function inferWin32CompatProfileForVmMount(
-	mount: MountedVmDisk,
-): Win32CompatProfile | undefined {
-	const era = inferWindowsEraForVmMount(mount);
-	return era === 'win31' ? undefined : era;
-}
-
-export function inferWindowsEraIconRoleForExe(exeName: string): WindowsEraIconRole {
-	const lower = exeName.trim().toLowerCase().replace(/^.*[\\/]/, '');
-	if (
-		lower.endsWith('.bat') ||
-		lower.endsWith('.cmd') ||
-		lower === 'cmd.exe' ||
-		lower === 'command.com' ||
-		lower === 'powershell.exe' ||
-		lower === 'pwsh.exe'
-	) {
-		return 'terminal';
-	}
-	switch (lower) {
-		case 'notepad.exe':
-		case 'notepad':
-			return 'notepad';
-		case 'calc.exe':
-		case 'win32calc.exe':
-		case 'calc':
-			return 'calc';
-		case 'mspaint.exe':
-		case 'pbrush.exe':
-		case 'snippingtool.exe':
-		case 'mspaint':
-			return 'paint';
-		case 'wordpad.exe':
-		case 'write.exe':
-		case 'wordpad':
-			return 'write';
-		case 'taskmgr.exe':
-		case 'taskmgr':
-			return 'taskmgr';
-		case 'regedit.exe':
-		case 'regedt32.exe':
-		case 'regedit':
-			return 'regedit';
-		case 'explorer.exe':
-		case 'winfile.exe':
-		case 'explorer':
-			return 'file-manager';
-		case 'progman.exe':
-			return 'progman';
-		case 'control.exe':
-		case 'control':
-			return 'control-panel';
-		case 'charmap.exe':
-		case 'charmap':
-			return 'charmap';
-		case 'sndvol.exe':
-		case 'sndvol32.exe':
-		case 'sndvol':
-			return 'volume';
-		case 'sol.exe':
-		case 'sol':
-			return 'solitaire';
-		case 'winmine.exe':
-		case 'winmine':
-			return 'minesweeper';
-		case 'mshearts.exe':
-		case 'freecell.exe':
-			return 'hearts';
-		case 'ski32.exe':
-		case 'skifree.exe':
-			return 'skifree';
-		case 'clock.exe':
-			return 'clock';
-		case 'calendar.exe':
-			return 'calendar';
-		case 'cardfile.exe':
-			return 'cardfile';
-		case 'winver.exe':
-		case 'winver':
-			return 'info';
-		case 'clipbrd.exe':
-			return 'clipboard';
-		case 'iexplore.exe':
-		case 'msedge.exe':
-			return 'browser';
-		case 'wmplayer.exe':
-		case 'mplayer.exe':
-		case 'mplayer2.exe':
-			return 'media';
-		case 'winhlp32.exe':
-		case 'winhelp.exe':
-		case 'hh.exe':
-			return 'help';
-		case 'dxdiag.exe':
-		case 'msinfo32.exe':
-			return 'system-tools';
-		default:
-			return 'executable';
-	}
-}
-
-export interface ResolvedVmExeIcon {
-	icon: string;
-	isRealPeIcon: boolean;
-	era: WindowsIconEra;
-	role: WindowsEraIconRole;
-}
-
-export function resolveInitialVmExeIcon(mount: MountedVmDisk, relPath: string): ResolvedVmExeIcon {
-	const normRel = normalizeVmRelPath(relPath);
-	const exeName = normRel.slice(normRel.lastIndexOf('/') + 1) || 'program.exe';
-	const era = inferWindowsEraForVmMount(mount);
-	const role = inferWindowsEraIconRoleForExe(exeName);
-	const cached = getCachedVmExeIcon(mount.vmId, normRel);
-	if (typeof cached === 'string' && cached.length > 0) {
-		return { icon: cached, isRealPeIcon: true, era, role };
-	}
-	const stubIcon = lookupVmPeStub(mount, normRel)?.iconDataUrl;
-	if (stubIcon) {
-		setCachedVmExeIcon(mount.vmId, normRel, stubIcon);
-		return { icon: stubIcon, isRealPeIcon: true, era, role };
-	}
-	return { icon: getWindowsEraIcon(era, role), isRealPeIcon: false, era, role };
-}
 
 function withWin32SessionDesktopApi<T>(
 	sessionApi: DesktopAPI,
@@ -372,14 +212,6 @@ function withWin32SessionDesktopApi<T>(
 		activeWin32SessionDesktopApi = prevApi;
 		activeWin32SessionEra = prevEra;
 	}
-}
-
-export function getActiveWin32CompatProfile(): Win32CompatProfile | undefined {
-	return activeWin32CompatOverride;
-}
-
-export function isModernWin32CompatProfile(profile?: Win32CompatProfile): boolean {
-	return profile === 'win7' || profile === 'win81' || profile === 'win10' || profile === 'win11';
 }
 
 export function winThemeForProfile(profile?: Win32CompatProfile): Win32WindowsTheme {
@@ -455,15 +287,7 @@ function catalogFallbackProfilesFor(
 	return result;
 }
 
-export function withWin32CompatProfile<T>(profile: Win32CompatProfile, fn: () => T): T {
-	const prev = activeWin32CompatOverride;
-	activeWin32CompatOverride = profile;
-	try {
-		return fn();
-	} finally {
-		activeWin32CompatOverride = prev;
-	}
-}
+
 
 export function withWin32SessionShutdown<T>(onShutdown: (flags: number) => void, fn: () => T): T {
 	const prev = activeWin32SessionShutdown;
@@ -1293,7 +1117,7 @@ export function openNtMsiInstaller(
 	source: NtMsiPackageSource,
 	profile?: Win32CompatProfile,
 ): DesktopWindow {
-	return openNtMsiPackage(createNtUtilityContext(api, profile ?? activeWin32CompatOverride), source);
+	return openNtMsiPackage(createNtUtilityContext(api, profile ?? getActiveWin32CompatOverride()), source);
 }
 
 // the folder an explorer.exe command line asks for (/e, /n, /root, /select switches
@@ -1338,7 +1162,7 @@ export function launchWin32Command(
 	const target = parsed.target;
 	if (!target) return false;
 
-	const effectiveProfile = explicitProfile ?? activeWin32CompatOverride;
+	const effectiveProfile = explicitProfile ?? getActiveWin32CompatOverride();
 
 	// control.exe, rundll32, cmd.exe, msiexec and the MMC snap-ins run on the TS NT utility
 	// hosts inside a Windows session; outside one only .msi packages do, so XFCE keeps its own
@@ -1454,7 +1278,7 @@ function handleWin32ShellExecute(
 	compatProfile?: Win32CompatProfile,
 ): boolean {
 	if (!req.file.trim()) return false;
-	return launchWin32Command(api, req.file, req.parameters, compatProfile ?? activeWin32CompatOverride);
+	return launchWin32Command(api, req.file, req.parameters, compatProfile ?? getActiveWin32CompatOverride());
 }
 
 function openWin32RunDialog(
@@ -1464,7 +1288,7 @@ function openWin32RunDialog(
 	parentWin?: DesktopWindow,
 	osProfile?: Win32CompatProfile,
 ): Promise<string | null> {
-	const resolvedProfile = osProfile ?? activeWin32CompatOverride;
+	const resolvedProfile = osProfile ?? getActiveWin32CompatOverride();
 	const palette = getWin32DialogPalette(resolvedProfile);
 	return new Promise<string | null>((resolve) => {
 		let settled = false;
@@ -2544,7 +2368,7 @@ function detectMessageBoxProfile(
 			}
 		}
 	}
-	return activeWin32CompatOverride;
+	return getActiveWin32CompatOverride();
 }
 
 function openWin32MessageBox(
@@ -3725,7 +3549,7 @@ export function prefetchAppRuntimeBundle(
 		if (resolvedExeName) {
 			const targetProfile =
 				options?.compatProfile ??
-				activeWin32CompatOverride ??
+				getActiveWin32CompatOverride() ??
 				inboxTemplate?.defaultProfile ??
 				'winxp';
 			tasks.push(
@@ -3749,7 +3573,7 @@ export function prefetchAppRuntimeBundle(
 					.then((manifest) => {
 						const ver = selectPortableAppVersion(
 							manifest,
-							options?.osId ?? options?.compatProfile ?? activeWin32CompatOverride ?? 'win2k',
+							options?.osId ?? options?.compatProfile ?? getActiveWin32CompatOverride() ?? 'win2k',
 							options?.versionId,
 						);
 						const peSha256s = ver.files
@@ -4108,7 +3932,7 @@ export function openEmulatedWin2kApp(
 	spec: Win2kAppSpec,
 	args: readonly string[] = [],
 ): DesktopWindow {
-	const resolvedCompatProfile = spec.compatProfile ?? activeWin32CompatOverride;
+	const resolvedCompatProfile = spec.compatProfile ?? getActiveWin32CompatOverride();
 	const sessionShutdown = activeWin32SessionShutdown;
 	const exeBasenameForPreview = basenameOf(spec.exePath);
 	const previewCandidates = [spec.id, exeBasenameForPreview, spec.title];
@@ -4789,7 +4613,7 @@ export function openBundledWin32App(
 	spec: BundledWin32AppSpec,
 	extraArgs: readonly string[] = [],
 ): DesktopWindow {
-	const resolvedCompatProfile = spec.compatProfile ?? activeWin32CompatOverride;
+	const resolvedCompatProfile = spec.compatProfile ?? getActiveWin32CompatOverride();
 	const sessionShutdown = activeWin32SessionShutdown;
 	const exeBasename = basenameOf(spec.exeName);
 	const defaultDirName = exeBasename.replace(/\.exe$/i, '') || 'app';
@@ -5283,7 +5107,7 @@ export function openSupermiumWin32App(
 	api: DesktopAPI,
 	extraArgs: readonly string[] = [],
 ): DesktopWindow {
-	const resolvedCompatProfile = activeWin32CompatOverride;
+	const resolvedCompatProfile = getActiveWin32CompatOverride();
 	const sessionShutdown = activeWin32SessionShutdown;
 	const spec: BundledWin32AppSpec = {
 		id: 'winxp-supermium',
@@ -5643,7 +5467,7 @@ export function openWin32ExeFromVmDisk(
 	extraArgs: readonly string[] = [],
 ): DesktopWindow {
 	const vmEra = inferWindowsEraForVmMount(mount);
-	const resolvedCompatProfile = activeWin32CompatOverride ?? inferWin32CompatProfileForVmMount(mount);
+	const resolvedCompatProfile = getActiveWin32CompatOverride() ?? inferWin32CompatProfileForVmMount(mount);
 	const sessionShutdown = activeWin32SessionShutdown;
 	const normRel = normalizeVmRelPath(relPath);
 	const exeName = basenameOf(normRel) || 'program.exe';
@@ -10525,7 +10349,7 @@ export function openPortableVapp(
 	options?: OpenPortableVappOptions,
 ): DesktopWindow {
 	const resolvedCompatProfile =
-		options?.compatProfile ?? activeWin32CompatOverride ?? mapOsIdToCompatProfile(options?.osId);
+		options?.compatProfile ?? getActiveWin32CompatOverride() ?? mapOsIdToCompatProfile(options?.osId);
 	const sessionShutdown = activeWin32SessionShutdown;
 	const installOsId = options?.osId ?? resolvedCompatProfile;
 	const windowTitle = options?.title ?? appId;

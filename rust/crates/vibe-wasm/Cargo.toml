@@ -9,8 +9,12 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+native-win = ["dep:vibe-win"]
+
 [dependencies]
 vibe-dev = { path = "../vibe-dev" }
-vibe-win = { path = "../vibe-win" }
+vibe-win = { path = "../vibe-win", optional = true }
 # already in the graph through vibe-dev; formats the guest window list for the page
 serde_json = "1"

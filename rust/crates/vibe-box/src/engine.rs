@@ -123,6 +123,10 @@ pub struct RustEngine {
 	last_root_scan: Option<Instant>,
 	last_cursor_poll: Option<Instant>,
 	last_cursor_shape: Option<ModernCursorShape>,
+	needs_cursor_erase_nudge: bool,
+	/// True while an unblanked guest (e.g. ReactOS) still needs one delayed bottom-right park
+	/// nudge after ~350 ms of execution so it actually processes the mouse IRQ after restore.
+	delayed_park_pending: bool,
 }
 
 struct SharedDiskBase(std::sync::Arc<std::sync::Mutex<vibe_dev::disk::DiskData>>);
@@ -150,7 +154,7 @@ impl RustEngine {
 			.map(|(&drv, d)| (drv, d.read_only, d.sector_size, std::sync::Arc::clone(&d.data)))
 			.collect();
 		disk_bases.sort_by_key(|(drv, _, _, _)| *drv);
-		RustEngine {
+		let mut engine = RustEngine {
 			m,
 			disk_bases,
 			host_cursor_active: true,
@@ -163,7 +167,11 @@ impl RustEngine {
 			last_root_scan: None,
 			last_cursor_poll: None,
 			last_cursor_shape: None,
-		}
+			needs_cursor_erase_nudge: true,
+			delayed_park_pending: true,
+		};
+		engine.poll_guest_cursor_suppression();
+		engine
 	}
 
 	/// Enables or disables the legacy `guest_windows::detect` RAM scan (useful for skipping
@@ -202,11 +210,13 @@ impl RustEngine {
 			if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
 				self.m.poll_win16_cursor(target.addr);
 				if !self.m.cpu.sys.protected() {
+					self.maybe_nudge_erase_baked_cursor(sw, sh);
 					return;
 				}
 			}
 		}
 		if !self.m.cpu.sys.protected() || !self.m.cpu.sys.paging() {
+			self.maybe_nudge_erase_baked_cursor(sw, sh);
 			return;
 		}
 		let now = Instant::now();
@@ -243,7 +253,49 @@ impl RustEngine {
 				self.last_cursor_shape = Some(shape);
 			}
 		}
+		self.maybe_nudge_erase_baked_cursor(sw, sh);
 		self.last_cursor_poll = Some(Instant::now());
+	}
+
+	/// Nudges the guest pointer by 1 pixel once after snapshot restore/cursor blanking so
+	/// DISPLAY.DRV / win32k erases any stale software cursor baked into the restored framebuffer.
+	fn maybe_nudge_erase_baked_cursor(&mut self, sw: u32, sh: u32) {
+		if !self.needs_cursor_erase_nudge || !self.host_cursor_active {
+			return;
+		}
+		if !self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode() {
+			return;
+		}
+		if self.last_mouse.is_some() {
+			self.needs_cursor_erase_nudge = false;
+			return;
+		}
+		let cx = (sw / 2) as i32;
+		let cy = (sh / 2) as i32;
+		let nx = if cx > 0 { cx - 1 } else { (cx + 1).min((sw.saturating_sub(1)) as i32) };
+		// Only nudge when we have located a guest cursor structure or an active graphics mode
+		// cursor transport so we never inject spurious movement on non-GUI boots.
+		let cursor_blanked = self.m.mouse_engine.win16_cursor.is_blanked()
+			|| self.m.mouse_engine.nt_logical_cursor.is_suppressed()
+			|| self.m.mouse_engine.winnt35_cursor.is_suppressed()
+			|| self.m.mouse_engine.modern_cursor.is_suppressed();
+		let has_guest_cursor = cursor_blanked || self.guest_mouse_sync.target().is_some();
+		let transport = self.m.mouse_transport();
+		let has_abs_transport = transport.is_absolute()
+			|| (self.m.board.hw.svga.is_enabled() && matches!(transport, MouseTransport::Ps2Aux));
+		if !has_guest_cursor && !has_abs_transport {
+			return;
+		}
+		self.needs_cursor_erase_nudge = false;
+		let saved_last = self.last_mouse;
+		if cursor_blanked {
+			self.mouse_abs(nx, cy, 0);
+		} else {
+			// Guest cursor sprite is not blanked (e.g. ReactOS): park at bottom-right
+			// corner so no phantom arrow sits in the dead center of the desktop.
+			self.mouse_abs((sw.saturating_sub(1)) as i32, (sh.saturating_sub(1)) as i32, 0);
+		}
+		self.last_mouse = saved_last;
 	}
 }
 
@@ -253,16 +305,55 @@ impl Engine for RustEngine {
 	}
 
 	fn run(&mut self, n: u64) -> RunStats {
+		if self.needs_cursor_erase_nudge && self.host_cursor_active {
+			self.poll_guest_cursor_suppression();
+		}
 		let s = self.m.run_instructions(n);
 		RunStats { instructions: s.instructions, elapsed: s.elapsed, halted: s.halted }
 	}
 
 	fn run_until(&mut self, deadline: Instant) -> RunStats {
+		if self.needs_cursor_erase_nudge && self.host_cursor_active {
+			self.poll_guest_cursor_suppression();
+		}
+		const PARK_AFTER_INSTRUCTIONS: u64 = 10_000_000;
 		let t0 = Instant::now();
 		let mut total_instr = 0u64;
 		loop {
-			let s = self.m.run_until(deadline);
+			let s = if self.delayed_park_pending
+				&& self.host_cursor_active
+				&& self.last_mouse.is_none()
+				&& self.m.total_instructions < PARK_AFTER_INSTRUCTIONS
+			{
+				let rem = PARK_AFTER_INSTRUCTIONS - self.m.total_instructions;
+				self.m.run_instructions(rem)
+			} else {
+				self.m.run_until(deadline)
+			};
 			total_instr += s.instructions;
+			if self.delayed_park_pending
+				&& self.host_cursor_active
+				&& self.last_mouse.is_none()
+				&& self.m.total_instructions >= PARK_AFTER_INSTRUCTIONS
+			{
+				let has_windows_sync = self.guest_mouse_sync.target().is_some()
+					|| self.m.mouse_engine.win16_cursor.is_blanked()
+					|| self.m.mouse_engine.winnt35_cursor.is_suppressed()
+					|| self.m.mouse_engine.modern_cursor.is_suppressed();
+				if !has_windows_sync
+					&& self.m.mouse_transport().is_absolute()
+					&& (self.m.board.hw.svga.is_enabled() || !self.m.board.hw.vga.is_text_mode())
+				{
+					let (sw, sh) = self.screen_dimensions();
+					let saved = self.last_mouse;
+					self.mouse_abs((sw.saturating_sub(1)) as i32, (sh.saturating_sub(1)) as i32, 0);
+					self.last_mouse = saved;
+				}
+				self.delayed_park_pending = false;
+				if Instant::now() < deadline {
+					continue;
+				}
+			}
 			if self.m.board.hw.reset_requested {
 				if let Ok(()) = self.m.reboot_preserving_disks() {
 					self.windows_root = None;
@@ -292,6 +383,9 @@ impl Engine for RustEngine {
 		self.last_cursor_shape = None;
 		self.guest_mouse_sync.reset();
 		self.modern_mouse_sync.reset();
+		self.needs_cursor_erase_nudge = self.host_cursor_active;
+		self.delayed_park_pending = self.host_cursor_active;
+		self.poll_guest_cursor_suppression();
 		Ok(())
 	}
 
@@ -497,6 +591,9 @@ impl Engine for RustEngine {
 		self.last_buttons = 0;
 		self.guest_mouse_sync.reset();
 		self.modern_mouse_sync.reset();
+		self.needs_cursor_erase_nudge = self.host_cursor_active;
+		self.delayed_park_pending = self.host_cursor_active;
+		self.poll_guest_cursor_suppression();
 		Ok(())
 	}
 

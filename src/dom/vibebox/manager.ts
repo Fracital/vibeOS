@@ -21,11 +21,7 @@ import { createGtkMenubar } from '../gtkMenubar';
 import { openFileManager } from '../fileManager';
 import { registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
 import * as fs from '../fsPromises';
-import {
-	openRealExplorerDesktop,
-	openRealProgmanDesktop,
-	type RealProgmanDesktopEdition,
-} from '../win32Runner';
+import type { RealProgmanDesktopEdition } from '../win32Runner';
 import {
 	getWindowsEraIcon,
 	type KernelOsProfileId,
@@ -745,17 +741,13 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		const displayName = cleanVmDisplayName(vm.name);
 		const wlx = createWinlogonController({ era: target.winlogonEra });
 		const init = wlx.fastAutoLogon();
-		let desktopWin: DesktopWindow;
-		if (target.kind === 'progman' && target.progmanEdition) {
-			desktopWin = openRealProgmanDesktop(api, target.progmanEdition, target.icon);
-		} else if (target.explorerProfile) {
-			desktopWin = openRealExplorerDesktop(api, target.explorerProfile, target.icon);
-		} else {
+		if (!(target.kind === 'progman' && target.progmanEdition) && !target.explorerProfile) {
 			return false;
 		}
 		vibeBoxStore.setState(vm.id, 'running');
 		registerRunningVmDisk(vm);
 		let mountCleanedUp = false;
+		let observer: MutationObserver | null = null;
 		const cleanupFastDesktopMount = (): void => {
 			if (mountCleanedUp) return;
 			mountCleanedUp = true;
@@ -765,28 +757,38 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				vibeBoxStore.setState(vm.id, 'powered-off');
 			}
 		};
-		let observer: MutationObserver | null = null;
-		const parent = desktopWin.element.parentElement;
-		if (parent && typeof MutationObserver === 'function') {
-			observer = new MutationObserver(() => {
-				if (!desktopWin.element.isConnected) {
-					cleanupFastDesktopMount();
+		void import('../win32Runner')
+			.then(({ openRealExplorerDesktop, openRealProgmanDesktop }) => {
+				const desktopWin: DesktopWindow =
+					target.kind === 'progman' && target.progmanEdition
+						? openRealProgmanDesktop(api, target.progmanEdition, target.icon)
+						: openRealExplorerDesktop(api, target.explorerProfile!, target.icon);
+				const parent = desktopWin.element.parentElement;
+				if (parent && typeof MutationObserver === 'function') {
+					observer = new MutationObserver(() => {
+						if (!desktopWin.element.isConnected) {
+							cleanupFastDesktopMount();
+						}
+					});
+					observer.observe(parent, { childList: true });
 				}
-			});
-			observer.observe(parent, { childList: true });
-		}
-		const origClose = desktopWin.close.bind(desktopWin);
-		desktopWin.close = () => {
-			try {
-				origClose();
-			} finally {
+				const origClose = desktopWin.close.bind(desktopWin);
+				desktopWin.close = () => {
+					try {
+						origClose();
+					} finally {
+						cleanupFastDesktopMount();
+					}
+				};
+				const durationLabel = init.bootDurationMs < 1 ? `${init.bootDurationMs.toFixed(2)}ms` : `${init.bootDurationMs.toFixed(1)}ms`;
+				showStatusMessage(
+					`Booted "${displayName}" via Winlogon HLE desktop (WinSta0\\${init.activeDesktopName}) in ${durationLabel}.`
+				);
+			})
+			.catch((err) => {
 				cleanupFastDesktopMount();
-			}
-		};
-		const durationLabel = init.bootDurationMs < 1 ? `${init.bootDurationMs.toFixed(2)}ms` : `${init.bootDurationMs.toFixed(1)}ms`;
-		showStatusMessage(
-			`Booted "${displayName}" via Winlogon HLE desktop (WinSta0\\${init.activeDesktopName}) in ${durationLabel}.`
-		);
+				showStatusMessage(`Failed to boot "${displayName}": ${err instanceof Error ? err.message : String(err)}`);
+			});
 		return true;
 	};
 

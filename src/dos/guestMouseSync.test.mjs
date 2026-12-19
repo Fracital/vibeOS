@@ -211,10 +211,10 @@ test('4. Snapshot detection finds exact kernel cursor addresses across Windows s
 	const expectedWindows = [
 		{ name: 'win101', kind: 'win16-user', addr: 0x00026995 },
 		{ name: 'win203', kind: 'win16-user', addr: 0x0002cb8d },
-		{ name: 'win30', kind: 'win16-user', addr: 0x0003437d },
+		{ name: 'win30', kind: 'win16-user', addr: 0x0003403d },
 		{ name: 'win31', kind: 'win16-user', addr: 0x00045737 },
-		{ name: 'win95', kind: 'win16-user', addr: 0x011d90d4 },
-		{ name: 'win98', kind: 'win16-user', addr: 0x0044f596 },
+		{ name: 'win95', kind: 'win16-user', addr: 0x011d00d4 },
+		{ name: 'win98', kind: 'win16-user', addr: 0x004ae596 },
 		{ name: 'winme', kind: 'win16-user', addr: 0x01e1a596 },
 		{ name: 'win2k', kind: 'winnt-win32k', addr: 0x039c39e8 },
 		{ name: 'winnt4', kind: 'winnt4-user', addr: 0x0193b660 },
@@ -247,11 +247,11 @@ test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, 
 	const liveTargets = [
 		{ name: 'win101', points: [[123, 234], [456, 300], [0, 0], [639, 349]] },
 		{ name: 'win203', points: [[123, 234], [456, 321], [0, 0], [639, 479]] },
-		{ name: 'win30', points: [[123, 234], [456, 321], [0, 0], [639, 479]] },
+		{ name: 'win30', points: [[123, 234], [456, 321], [0, 0], [639, 479]], blankGuestCursor: true },
 		{ name: 'win31', points: [[123, 234], [456, 321], [0, 0], [1023, 767]] },
-		{ name: 'win98', points: [[123, 234], [456, 321], [25, 450], [639, 479]], stepCycles: 250_000, stepFrames: 40 },
+		{ name: 'win98', points: [[123, 234], [456, 321], [25, 450], [639, 479]], stepCycles: 250_000, stepFrames: 40, blankGuestCursor: true },
 		{ name: 'win2k', points: [[123, 234], [456, 321], [0, 0], [639, 479]] },
-		{ name: 'winnt4', points: [[123, 234], [456, 321], [0, 0], [1023, 767]], stepCycles: 100_000, stepFrames: 60 },
+		{ name: 'winnt4', points: [[123, 234], [456, 321], [0, 0], [1023, 767]], stepCycles: 100_000, stepFrames: 60, blankGuestCursor: true },
 		// The shipped XP snapshot uses blank system cursors on disk so only the host cursor draws.
 		{ name: 'winxp', points: [[123, 234], [456, 321], [0, 0], [799, 599]], stepCycles: 100_000, stepFrames: 60, blankGuestCursor: true },
 	];

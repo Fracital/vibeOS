@@ -1651,10 +1651,15 @@ export class VibeDosSession implements VmSession {
 					? fetchCachedSnapshotBytes(this.config.stateImageUrl, abort.signal).catch(() => null)
 					: Promise.resolve(null);
 			// server-side precompiled guest code ships beside the state as <state>.aot.br
-			// (tooling/build-vm-aot.mjs); it downloads and decodes while the state does
-			const vmAotUrl = willRestoreState && this.config.stateImageUrl && /\.vds\.br$/i.test(this.config.stateImageUrl)
-				? this.config.stateImageUrl.replace(/\.vds\.br$/i, '.aot.br')
-				: null;
+			// (tooling/build-vm-aot.mjs). All current .aot.br blobs predate the rebaked .vds.br
+			// states (Dec 11 vs Dec 16-18), so gate fetching behind opt-in until rebuilt.
+			const legacyVmAotEnabled =
+				(globalThis as { __vibeEnableLegacyVmAot?: boolean }).__vibeEnableLegacyVmAot === true ||
+				(typeof location !== 'undefined' && new URLSearchParams(location.search).get('vmAot') === '1');
+			const vmAotUrl =
+				legacyVmAotEnabled && willRestoreState && this.config.stateImageUrl && /\.vds\.br$/i.test(this.config.stateImageUrl)
+					? this.config.stateImageUrl.replace(/\.vds\.br$/i, '.aot.br')
+					: null;
 			const vmAotPromise: Promise<Uint8Array | null> = vmAotUrl
 				? fetchCachedSnapshotBytes(vmAotUrl, abort.signal)
 					.then((buf) => {

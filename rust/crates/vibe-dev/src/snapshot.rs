@@ -203,6 +203,14 @@ fn parse_ascii_u64(s: &[u8]) -> Option<u64> {
 
 #[inline]
 fn decode_b64_payload(raw: &[u8]) -> Option<SectorPayload> {
+	if raw.len() == 684 {
+		let mut fixed = [0u8; 512];
+		let n = base64::engine::general_purpose::STANDARD.decode_slice(raw, &mut fixed).ok()?;
+		if n == 512 {
+			return Some(SectorPayload::Fixed(fixed));
+		}
+		return Some(SectorPayload::Bytes(fixed[..n].to_vec()));
+	}
 	if raw.len() <= 688 {
 		let mut tmp = [0u8; 516];
 		let n = base64::engine::general_purpose::STANDARD.decode_slice(raw, &mut tmp).ok()?;
@@ -238,6 +246,113 @@ fn parse_sector_object_fallback(obj_bytes: &[u8]) -> Result<ParsedSector, String
 	}
 }
 
+/// Parses a contiguous slice of flat `{"lba": u64, "dataB64": "..."}` objects separated by commas.
+/// Returns `Some((sectors, close_bracket_end))` if valid. `close_bracket_end` is `Some(offset)`
+/// (relative to `slice`) when a closing `]` of the enclosing array is encountered.
+/// Returns `None` if any object needs the full JSON fallback parser.
+fn parse_sector_chunk_fast(slice: &[u8], allow_close: bool) -> Option<(Vec<ParsedSector>, Option<usize>)> {
+	let mut i = 0usize;
+	let mut out = Vec::with_capacity(slice.len() / 700 + 4);
+	loop {
+		skip_ws(slice, &mut i);
+		if i >= slice.len() {
+			return Some((out, None));
+		}
+		if allow_close && slice[i] == b']' {
+			return Some((out, Some(i + 1)));
+		}
+		if slice[i] != b'{' {
+			return None;
+		}
+		i += 1;
+		let mut lba: Option<u64> = None;
+		let mut b64_range: Option<(usize, usize)> = None;
+		loop {
+			skip_ws(slice, &mut i);
+			if slice.get(i) == Some(&b'}') {
+				i += 1;
+				break;
+			}
+			let (ks, ke, kesc) = scan_json_string(slice, &mut i).ok()?;
+			if kesc {
+				return None;
+			}
+			skip_ws(slice, &mut i);
+			if slice.get(i) != Some(&b':') {
+				return None;
+			}
+			i += 1;
+			skip_ws(slice, &mut i);
+			let key = &slice[ks..ke];
+			if key == b"lba" {
+				let vs = i;
+				while i < slice.len() && slice[i].is_ascii_digit() {
+					i += 1;
+				}
+				lba = Some(parse_ascii_u64(&slice[vs..i])?);
+			} else if (key == b"dataB64" || key == b"data") && slice.get(i) == Some(&b'"') {
+				let (vs, ve, vesc) = scan_json_string(slice, &mut i).ok()?;
+				if vesc {
+					return None;
+				}
+				b64_range = Some((vs, ve));
+			} else {
+				return None;
+			}
+			skip_ws(slice, &mut i);
+			match slice.get(i) {
+				Some(&b',') => i += 1,
+				Some(&b'}') => {
+					i += 1;
+					break;
+				}
+				_ => return None,
+			}
+		}
+		let lba_val = lba?;
+		let (vs, ve) = b64_range?;
+		let payload = decode_b64_payload(&slice[vs..ve])?;
+		out.push(ParsedSector { lba: lba_val, data: payload });
+		skip_ws(slice, &mut i);
+		if i >= slice.len() {
+			return Some((out, None));
+		}
+		if allow_close && slice[i] == b']' {
+			return Some((out, Some(i + 1)));
+		}
+		if slice[i] == b',' {
+			i += 1;
+		} else {
+			return None;
+		}
+	}
+}
+
+/// Finds a candidate `}` `,` `{` object boundary starting at or after `from` inside `inner`.
+/// Stops and returns `None` if it encounters `]` before a boundary.
+fn find_sector_boundary(inner: &[u8], from: usize) -> Option<usize> {
+	let mut pos = from;
+	while pos < inner.len() {
+		let c = inner[pos];
+		if c == b']' {
+			return None;
+		}
+		if c == b'}' {
+			let mut p = pos + 1;
+			skip_ws(inner, &mut p);
+			if inner.get(p) == Some(&b',') {
+				p += 1;
+				skip_ws(inner, &mut p);
+				if inner.get(p) == Some(&b'{') {
+					return Some(p);
+				}
+			}
+		}
+		pos += 1;
+	}
+	None
+}
+
 /// Parses a JSON array of `{"lba": u64, "dataB64": "..."}` objects directly into `out`,
 /// bypassing `serde_json::Value` DOM allocations while falling back per-object for unusual forms.
 fn parse_sector_array(b: &[u8], i: &mut usize, out: Option<&mut Vec<ParsedSector>>) -> Result<(), String> {
@@ -250,11 +365,84 @@ fn parse_sector_array(b: &[u8], i: &mut usize, out: Option<&mut Vec<ParsedSector
 		skip_json_value(b, i)?;
 		return Ok(());
 	};
+	let arr_start = *i;
+	let inner = &b[arr_start + 1..];
+	// Single-pass parallel path for large sector arrays (>= 256 KiB): no full pre-scan!
+	if inner.len() >= 256 * 1024 {
+		let n_threads = rayon::current_num_threads().clamp(1, 16);
+		if n_threads > 1 {
+			let target_chunks = (inner.len() / (256 * 1024)).clamp(2, n_threads * 2);
+			let step = inner.len() / target_chunks;
+			let mut cuts = Vec::with_capacity(target_chunks + 1);
+			cuts.push(0usize);
+			for c in 1..target_chunks {
+				let hint = c * step;
+				let prev = *cuts.last().unwrap();
+				if hint > prev {
+					if let Some(boundary) = find_sector_boundary(inner, hint) {
+						if boundary > prev && boundary < inner.len() {
+							cuts.push(boundary);
+						}
+					} else {
+						break;
+					}
+				}
+			}
+			cuts.push(inner.len());
+			if cuts.len() > 2 {
+				let last_idx = cuts.len() - 2;
+				let slices: Vec<(usize, &[u8], bool)> = cuts
+					.windows(2)
+					.enumerate()
+					.map(|(idx, w)| {
+						let is_last = idx == last_idx;
+						let s = &inner[w[0]..w[1]];
+						if is_last {
+							return (w[0], s, true);
+						}
+						// Trim trailing whitespace and comma separating from next chunk.
+						let mut e = s.len();
+						while e > 0 && matches!(s[e - 1], b' ' | b'\t' | b'\n' | b'\r') {
+							e -= 1;
+						}
+						if e > 0 && s[e - 1] == b',' {
+							e -= 1;
+						}
+						(w[0], &s[..e], false)
+					})
+					.collect();
+				use rayon::prelude::*;
+				let parsed: Vec<Option<(Vec<ParsedSector>, Option<usize>)>> = slices
+					.par_iter()
+					.map(|(_, s, is_last)| parse_sector_chunk_fast(s, *is_last))
+					.collect();
+				if parsed.iter().all(Option::is_some) {
+					if let Some(Some((_, Some(rel_end)))) = parsed.last() {
+						let end_off = arr_start + 1 + slices[last_idx].0 + *rel_end;
+						let total: usize = parsed
+							.iter()
+							.filter_map(|p| p.as_ref().map(|(v, _)| v.len()))
+							.sum();
+						out.reserve(total);
+						for (chunk, _) in parsed.into_iter().flatten() {
+							out.extend(chunk);
+						}
+						*i = end_off;
+						return Ok(());
+					}
+				}
+			}
+		}
+	}
 	*i += 1;
 	skip_ws(b, i);
 	if b.get(*i) == Some(&b']') {
 		*i += 1;
 		return Ok(());
+	}
+	let rem = b.len().saturating_sub(*i);
+	if rem >= 700 {
+		out.reserve((rem / 720).min(1024));
 	}
 	loop {
 		skip_ws(b, i);

@@ -573,7 +573,11 @@ fn dispatch_request(
 		| "vm_snapshot_save"
 		| "vm_snapshot_restore"
 		| "dbg_bugcheck_status"
-		| "dbg_regs" => forward_to_vm(state, method, params),
+		| "dbg_regs"
+		| "dbg_mem_read"
+		| "dbg_mem_search"
+		| "dbg_extract_file"
+		| "dbg_trace_dll" => forward_to_vm(state, method, params),
 		other => Err(format!("unknown daemon method: {other}")),
 	}
 }
@@ -1104,6 +1108,10 @@ impl VmWorker {
 				let c = self.engine.as_mut().unwrap().cpu_state();
 				Ok(json!({ "vm_id": self.vm_id, "regs": RegsSnapshot::from(c) }))
 			}
+			"dbg_mem_read" => self.cmd_dbg_mem_read(params),
+			"dbg_mem_search" => self.cmd_dbg_mem_search(params),
+			"dbg_extract_file" => self.cmd_dbg_extract_file(params),
+			"dbg_trace_dll" => self.cmd_dbg_trace_dll(params),
 			other => Err(format!("unsupported VM method: {other}")),
 		}
 	}
@@ -2500,5 +2508,396 @@ mod tests {
 		assert!(!dead_dir.exists());
 		assert!(live_dir.exists());
 		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn dbg_parse_addr_and_search_needle() {
+		assert_eq!(parse_addr_u64("0x7c00").unwrap(), 0x7c00);
+		assert_eq!(parse_addr_u64("1024").unwrap(), 1024);
+		assert_eq!(parse_search_needle("MZ", false).unwrap(), b"MZ".to_vec());
+		assert_eq!(parse_search_needle("4D 5A 90", true).unwrap(), vec![0x4D, 0x5A, 0x90]);
+		assert!(parse_search_needle("ZZ", true).is_err());
+	}
+
+	#[test]
+	fn dbg_extract_fat_file_reads_synthetic_fat12() {
+		let img = vibe_dev::virtual_fat::synthesize_fat_disk(
+			&[vibe_dev::virtual_fat::VirtualFatFile {
+				path: "BOOTLOG.TXT".to_string(),
+				data: b"LoadSuccess=SYSTEM.DRV\r\n".to_vec(),
+				attributes: 0x20,
+			}],
+			&vibe_dev::virtual_fat::VirtualFatOptions::default(),
+		)
+		.unwrap();
+		let got = extract_fat_file_bytes(&img, "C:\\BOOTLOG.TXT").unwrap();
+		assert_eq!(got, b"LoadSuccess=SYSTEM.DRV\r\n");
+	}
+}
+
+fn parse_addr_u64(raw: &str) -> Result<u64, String> {
+	let s = raw.trim();
+	if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+		u64::from_str_radix(hex, 16).map_err(|_| format!("invalid hex address: {raw}"))
+	} else {
+		s.parse::<u64>().map_err(|_| format!("invalid address: {raw}"))
+	}
+}
+
+fn parse_search_needle(pattern: &str, is_hex: bool) -> Result<Vec<u8>, String> {
+	if !is_hex {
+		if pattern.is_empty() {
+			return Err("pattern must not be empty".into());
+		}
+		return Ok(pattern.as_bytes().to_vec());
+	}
+	let cleaned: String = pattern.chars().filter(|c| !c.is_whitespace()).collect();
+	if cleaned.is_empty() || cleaned.len() % 2 != 0 {
+		return Err("hex pattern must contain an even number of hex digits".into());
+	}
+	let mut out = Vec::with_capacity(cleaned.len() / 2);
+	let bytes = cleaned.as_bytes();
+	for chunk in bytes.chunks_exact(2) {
+		let pair = std::str::from_utf8(chunk).map_err(|_| "invalid hex")?;
+		let b = u8::from_str_radix(pair, 16).map_err(|_| format!("invalid hex byte: {pair}"))?;
+		out.push(b);
+	}
+	Ok(out)
+}
+
+fn read_le_u16(b: &[u8], off: usize) -> u16 {
+	u16::from_le_bytes([b[off], b[off + 1]])
+}
+
+fn read_le_u32(b: &[u8], off: usize) -> u32 {
+	u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+fn format_hex_dump(base: u64, data: &[u8]) -> String {
+	let mut lines = Vec::new();
+	for (row, chunk) in data.chunks(16).enumerate() {
+		let addr = base.wrapping_add((row * 16) as u64);
+		let mut hex = String::with_capacity(48);
+		for i in 0..16 {
+			if i < chunk.len() {
+				hex.push_str(&format!("{:02x} ", chunk[i]));
+			} else {
+				hex.push_str("   ");
+			}
+		}
+		let ascii: String = chunk
+			.iter()
+			.map(|&b| if (0x20..=0x7E).contains(&b) { b as char } else { '.' })
+			.collect();
+		lines.push(format!("{addr:08x}  {hex} {ascii}"));
+	}
+	lines.join("\n")
+}
+
+/// Extract a file from a FAT12/FAT16/FAT32 disk image (MBR partitioned or superfloppy).
+fn extract_fat_file_bytes(img: &[u8], guest_path: &str) -> Result<Vec<u8>, String> {
+	if img.len() < 512 {
+		return Err("disk image smaller than 512 bytes".into());
+	}
+	// Strip drive prefix like "C:\" and split path components.
+	let normalized = guest_path.trim().replace('/', "\\");
+	let stripped = if normalized.len() >= 2 && normalized.as_bytes()[1] == b':' {
+		&normalized[2..]
+	} else {
+		&normalized
+	};
+	let parts: Vec<String> = stripped
+		.split('\\')
+		.filter(|s| !s.is_empty())
+		.map(|s| s.to_ascii_uppercase())
+		.collect();
+	if parts.is_empty() {
+		return Err("empty guest file path".into());
+	}
+
+	// Detect MBR partition offset if sector 0 isn't already a FAT BPB.
+	let mut part_off = 0usize;
+	let bps0 = read_le_u16(img, 11);
+	let looks_bpb = matches!(bps0, 512 | 1024 | 2048 | 4096) && img[13] > 0 && img[16] > 0;
+	if !looks_bpb && img[510] == 0x55 && img[511] == 0xAA {
+		for p in 0..4 {
+			let e = 446 + p * 16;
+			let ptype = img[e + 4];
+			let lba = read_le_u32(img, e + 8) as usize;
+			if ptype != 0 && lba > 0 && lba * 512 + 512 <= img.len() {
+				part_off = lba * 512;
+				break;
+			}
+		}
+	}
+	let vol = &img[part_off..];
+	if vol.len() < 512 {
+		return Err("partition out of bounds".into());
+	}
+	let bps = read_le_u16(vol, 11) as usize;
+	let spc = vol[13] as usize;
+	let reserved = read_le_u16(vol, 14) as usize;
+	let num_fats = vol[16] as usize;
+	let root_entries = read_le_u16(vol, 17) as usize;
+	let total_16 = read_le_u16(vol, 19) as usize;
+	let fatsz_16 = read_le_u16(vol, 22) as usize;
+	let total_32 = read_le_u32(vol, 32) as usize;
+	if bps == 0 || spc == 0 || num_fats == 0 {
+		return Err("invalid FAT BPB geometry".into());
+	}
+	let fatsz = if fatsz_16 != 0 { fatsz_16 } else { read_le_u32(vol, 36) as usize };
+	let total_sectors = if total_16 != 0 { total_16 } else { total_32 };
+	let root_dir_sectors = (root_entries * 32).div_ceil(bps);
+	let first_data_sector = reserved + num_fats * fatsz + root_dir_sectors;
+	let data_sectors = total_sectors.saturating_sub(first_data_sector);
+	let total_clusters = data_sectors / spc;
+	let fat_type = if fatsz_16 == 0 && total_clusters >= 65525 {
+		32
+	} else if total_clusters < 4085 {
+		12
+	} else {
+		16
+	};
+	let fat_off = reserved * bps;
+	let cluster_size = spc * bps;
+
+	let next_cluster = |clus: u32| -> Option<u32> {
+		match fat_type {
+			12 => {
+				let off = fat_off + (clus as usize * 3) / 2;
+				if off + 2 > vol.len() {
+					return None;
+				}
+				let v = read_le_u16(vol, off);
+				let next = if clus & 1 == 0 { v & 0x0FFF } else { v >> 4 } as u32;
+				if next >= 0xFF8 || next < 2 { None } else { Some(next) }
+			}
+			16 => {
+				let off = fat_off + clus as usize * 2;
+				if off + 2 > vol.len() {
+					return None;
+				}
+				let next = read_le_u16(vol, off) as u32;
+				if next >= 0xFFF8 || next < 2 { None } else { Some(next) }
+			}
+			_ => {
+				let off = fat_off + clus as usize * 4;
+				if off + 4 > vol.len() {
+					return None;
+				}
+				let next = read_le_u32(vol, off) & 0x0FFF_FFFF;
+				if next >= 0x0FFF_FFF8 || next < 2 { None } else { Some(next) }
+			}
+		}
+	};
+
+	let read_chain = |start_clus: u32, max_bytes: usize| -> Vec<u8> {
+		let mut out = Vec::new();
+		let mut c = start_clus;
+		let mut guard = 0usize;
+		while c >= 2 && guard < 131072 {
+			guard += 1;
+			let sec = first_data_sector + (c as usize - 2) * spc;
+			let off = sec * bps;
+			if off >= vol.len() {
+				break;
+			}
+			let end = (off + cluster_size).min(vol.len());
+			out.extend_from_slice(&vol[off..end]);
+			if out.len() >= max_bytes {
+				out.truncate(max_bytes);
+				break;
+			}
+			match next_cluster(c) {
+				Some(n) => c = n,
+				None => break,
+			}
+		}
+		out
+	};
+
+	let format_83 = |ent: &[u8]| -> String {
+		let name = String::from_utf8_lossy(&ent[0..8]).trim_end().to_ascii_uppercase();
+		let ext = String::from_utf8_lossy(&ent[8..11]).trim_end().to_ascii_uppercase();
+		if ext.is_empty() { name } else { format!("{name}.{ext}") }
+	};
+
+	let mut dir_bytes = if fat_type == 32 {
+		let root_clus = read_le_u32(vol, 44);
+		read_chain(root_clus, 1024 * 1024)
+	} else {
+		let off = (reserved + num_fats * fatsz) * bps;
+		let end = (off + root_dir_sectors * bps).min(vol.len());
+		vol[off..end].to_vec()
+	};
+
+	for (idx, component) in parts.iter().enumerate() {
+		let is_last = idx + 1 == parts.len();
+		let mut matched: Option<(u32, usize, u8)> = None;
+		for ent in dir_bytes.chunks_exact(32) {
+			if ent[0] == 0x00 {
+				break;
+			}
+			if ent[0] == 0xE5 || ent[11] == 0x0F || (ent[11] & 0x08) != 0 {
+				continue;
+			}
+			if format_83(ent) == *component {
+				let hi = if fat_type == 32 { read_le_u16(ent, 20) as u32 } else { 0 };
+				let lo = read_le_u16(ent, 26) as u32;
+				let size = read_le_u32(ent, 28) as usize;
+				matched = Some(((hi << 16) | lo, size, ent[11]));
+				break;
+			}
+		}
+		let (clus, size, attr) = matched.ok_or_else(|| format!("file not found: {guest_path}"))?;
+		if is_last {
+			if (attr & 0x10) != 0 {
+				return Err(format!("path is a directory: {guest_path}"));
+			}
+			if size == 0 || clus < 2 {
+				return Ok(Vec::new());
+			}
+			return Ok(read_chain(clus, size));
+		}
+		if (attr & 0x10) == 0 {
+			return Err(format!("not a directory: {component}"));
+		}
+		dir_bytes = read_chain(clus, 1024 * 1024);
+	}
+	Err(format!("file not found: {guest_path}"))
+}
+
+impl VmWorker {
+	fn cmd_dbg_mem_read(&mut self, params: &Value) -> Result<Value, String> {
+		let addr_str = params
+			.get("addr")
+			.and_then(|v| v.as_str())
+			.ok_or("dbg_mem_read requires 'addr' (hex or decimal string)")?;
+		let addr = parse_addr_u64(addr_str)?;
+		let len = params.get("len").and_then(|v| v.as_u64()).unwrap_or(256).clamp(1, 4096) as usize;
+		let eng = self.engine.as_mut().ok_or("VM engine unavailable")?;
+		let vds = eng.save().ok_or("engine does not support snapshot memory read")?;
+		let snap = vibe_dev::snapshot::parse(&vds)?;
+		let mut out = vec![0u8; len];
+		for (page_idx, page) in &snap.ram {
+			let p_start = (*page_idx as u64) * 4096;
+			let p_end = p_start + 4096;
+			let r_end = addr.saturating_add(len as u64);
+			if p_end <= addr || p_start >= r_end {
+				continue;
+			}
+			let copy_start = p_start.max(addr);
+			let copy_end = p_end.min(r_end);
+			let src_off = (copy_start - p_start) as usize;
+			let dst_off = (copy_start - addr) as usize;
+			let n = (copy_end - copy_start) as usize;
+			out[dst_off..dst_off + n].copy_from_slice(&page[src_off..src_off + n]);
+		}
+		Ok(json!({
+			"vm_id": self.vm_id,
+			"addr": format!("0x{addr:08x}"),
+			"len": len,
+			"hexdump": format_hex_dump(addr, &out),
+			"bytes": out,
+		}))
+	}
+
+	fn cmd_dbg_mem_search(&mut self, params: &Value) -> Result<Value, String> {
+		let pattern = params
+			.get("pattern")
+			.and_then(|v| v.as_str())
+			.ok_or("dbg_mem_search requires 'pattern'")?;
+		let is_hex = params.get("is_hex").and_then(|v| v.as_bool()).unwrap_or(false);
+		let max_hits = params.get("max_hits").and_then(|v| v.as_u64()).unwrap_or(16).clamp(1, 128) as usize;
+		let needle = parse_search_needle(pattern, is_hex)?;
+		let eng = self.engine.as_mut().ok_or("VM engine unavailable")?;
+		let vds = eng.save().ok_or("engine does not support snapshot memory search")?;
+		let snap = vibe_dev::snapshot::parse(&vds)?;
+		let mut hits = Vec::new();
+		for (page_idx, page) in &snap.ram {
+			if hits.len() >= max_hits {
+				break;
+			}
+			let base = (*page_idx as u64) * 4096;
+			if needle.len() > page.len() {
+				continue;
+			}
+			for off in 0..=(page.len() - needle.len()) {
+				if &page[off..off + needle.len()] == needle.as_slice() {
+					hits.push(format!("0x{:08x}", base + off as u64));
+					if hits.len() >= max_hits {
+						break;
+					}
+				}
+			}
+		}
+		Ok(json!({
+			"vm_id": self.vm_id,
+			"pattern": pattern,
+			"is_hex": is_hex,
+			"hits": hits,
+			"count": hits.len(),
+		}))
+	}
+
+	fn cmd_dbg_extract_file(&mut self, params: &Value) -> Result<Value, String> {
+		let path = params
+			.get("path")
+			.and_then(|v| v.as_str())
+			.ok_or("dbg_extract_file requires 'path' (e.g. BOOTLOG.TXT)")?;
+		let drive_filter = params.get("drive").and_then(|v| v.as_u64()).map(|v| v as u8);
+		let mut last_err = "no local disk images attached to VM".to_string();
+		for (drive, disk_path) in &self.opts.disks {
+			if let Some(want) = drive_filter {
+				if *drive != want {
+					continue;
+				}
+			}
+			match std::fs::read(disk_path) {
+				Ok(img) => match extract_fat_file_bytes(&img, path) {
+					Ok(data) => {
+						let text = String::from_utf8_lossy(&data).into_owned();
+						return Ok(json!({
+							"vm_id": self.vm_id,
+							"drive": *drive,
+							"disk": disk_path,
+							"path": path,
+							"size": data.len(),
+							"content": text,
+						}));
+					}
+					Err(e) => last_err = e,
+				},
+				Err(e) => last_err = format!("failed to read disk {disk_path}: {e}"),
+			}
+		}
+		Err(last_err)
+	}
+
+	fn cmd_dbg_trace_dll(&mut self, params: &Value) -> Result<Value, String> {
+		let filter = params
+			.get("filter")
+			.and_then(|v| v.as_str())
+			.unwrap_or("")
+			.to_ascii_lowercase();
+		let eng = self.engine.as_mut().ok_or("VM engine unavailable")?;
+		let stats = eng.extra_stats();
+		let probe = eng.profile_probe();
+		let lines: Vec<String> = stats
+			.lines()
+			.filter(|l| filter.is_empty() || l.to_ascii_lowercase().contains(&filter))
+			.map(|s| s.to_string())
+			.collect();
+		Ok(json!({
+			"vm_id": self.vm_id,
+			"filter": filter,
+			"lines": lines,
+			"raw_stats": stats,
+			"mips": (self.last_mips * 100.0).round() / 100.0,
+			"rip": format!("0x{:x}", probe.rip),
+			"cr3": format!("0x{:x}", probe.cr3),
+			"cpl": probe.cpl,
+			"instructions": self.total_instructions,
+		}))
 	}
 }

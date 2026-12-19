@@ -383,6 +383,7 @@ test('VibeNativeWinSession coalesces pointermove bursts via rAF, flushes before 
 			querySelector: (sel) => (sel === 'canvas.vibebox-canvas' ? canvas : null),
 			appendChild: () => {},
 			contains: () => true,
+			closest: () => null,
 		};
 
 		const mem = new WebAssembly.Memory({ initial: 128 });
@@ -510,6 +511,7 @@ test('VibeNativeWinSession.hydrateGuestPersistence ignores stale wallpaper prese
 
 test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents autoscroll/auxclick, and forwards Win+S/R/E/Tab/D/L/M/X/I/Z/V/./Arrows, Ctrl+Shift+Escape, Alt+Space/Tab/F4, F2, F5, Ctrl+H, and paste', async () => {
 	const prevImageData = globalThis.ImageData;
+	const prevElement = globalThis.Element;
 	const prevHtmlElement = globalThis.HTMLElement;
 	const prevWinAdd = globalThis.window.addEventListener;
 	const prevWinRemove = globalThis.window.removeEventListener;
@@ -517,6 +519,7 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 	const prevCancelRaf = globalThis.cancelAnimationFrame;
 
 	const winListeners = new Map();
+	globalThis.Element = class FakeElement {};
 	globalThis.HTMLElement = class FakeHTMLElement {};
 	globalThis.window.addEventListener = (type, fn) => winListeners.set(type, fn);
 	globalThis.window.removeEventListener = (type) => winListeners.delete(type);
@@ -563,6 +566,7 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			querySelector: (sel) => (sel === 'canvas.vibebox-canvas' ? canvas : null),
 			appendChild: () => {},
 			contains: () => true,
+			closest: () => null,
 		};
 
 		const mem = new WebAssembly.Memory({ initial: 128 });
@@ -877,6 +881,7 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 		await session.stop();
 	} finally {
 		globalThis.ImageData = prevImageData;
+		globalThis.Element = prevElement;
 		globalThis.HTMLElement = prevHtmlElement;
 		globalThis.window.addEventListener = prevWinAdd;
 		globalThis.window.removeEventListener = prevWinRemove;
@@ -1184,6 +1189,7 @@ test('VibeNativeWinSession exportNativeSnapshotBlob and importNativeSnapshotBuff
 });
 
 test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, stopPropagation, and repeat suppression', () => {
+	const prevElement = globalThis.Element;
 	const prevHtmlElement = globalThis.HTMLElement;
 	const prevWinAdd = globalThis.window.addEventListener;
 	const prevWinRemove = globalThis.window.removeEventListener;
@@ -1193,6 +1199,7 @@ test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, 
 	const prevResizeObserver = globalThis.ResizeObserver;
 
 	const winListeners = new Map();
+	globalThis.Element = class FakeElement {};
 	globalThis.HTMLElement = class FakeHTMLElement {};
 	globalThis.window.addEventListener = (type, fn) => winListeners.set(type, fn);
 	globalThis.window.removeEventListener = (type) => winListeners.delete(type);
@@ -1240,6 +1247,7 @@ test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, 
 			offsetTop: 0,
 			offsetWidth: 800,
 			offsetHeight: 600,
+			dataset: {},
 			style: { display: '', setProperty: () => {}, removeProperty: () => {} },
 			getContext: () => ({ putImageData: () => {} }),
 			getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
@@ -1253,6 +1261,7 @@ test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, 
 			querySelector: (sel) => (sel === 'canvas.vibebox-canvas' ? canvas : null),
 			appendChild: () => {},
 			contains: () => true,
+			closest: () => null,
 		};
 
 		session.attachDisplay(container);
@@ -1417,6 +1426,7 @@ test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, 
 
 		session.detachDisplay();
 	} finally {
+		globalThis.Element = prevElement;
 		globalThis.HTMLElement = prevHtmlElement;
 		globalThis.window.addEventListener = prevWinAdd;
 		globalThis.window.removeEventListener = prevWinRemove;
@@ -1428,6 +1438,7 @@ test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, 
 });
 
 test('VibeNativeWinSession forwards Win+1..9 and Alt+Space with preventDefault, stopPropagation, and repeat/keyup suppression', () => {
+	const prevElement = globalThis.Element;
 	const prevHtmlElement = globalThis.HTMLElement;
 	const prevWinAdd = globalThis.window.addEventListener;
 	const prevWinRemove = globalThis.window.removeEventListener;
@@ -1437,6 +1448,7 @@ test('VibeNativeWinSession forwards Win+1..9 and Alt+Space with preventDefault, 
 	const prevResizeObserver = globalThis.ResizeObserver;
 
 	const winListeners = new Map();
+	globalThis.Element = class FakeElement {};
 	globalThis.HTMLElement = class FakeHTMLElement {};
 	globalThis.window.addEventListener = (type, fn) => winListeners.set(type, fn);
 	globalThis.window.removeEventListener = (type) => winListeners.delete(type);
@@ -1489,6 +1501,7 @@ test('VibeNativeWinSession forwards Win+1..9 and Alt+Space with preventDefault, 
 			offsetTop: 0,
 			offsetWidth: 800,
 			offsetHeight: 600,
+			dataset: {},
 			style: { display: '', setProperty: () => {}, removeProperty: () => {} },
 			getContext: () => ({ putImageData: () => {} }),
 			getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
@@ -1502,6 +1515,7 @@ test('VibeNativeWinSession forwards Win+1..9 and Alt+Space with preventDefault, 
 			querySelector: (sel) => (sel === 'canvas.vibebox-canvas' ? canvas : null),
 			appendChild: () => {},
 			contains: () => true,
+			closest: () => null,
 		};
 
 		session.attachDisplay(container);
@@ -1584,6 +1598,7 @@ test('VibeNativeWinSession forwards Win+1..9 and Alt+Space with preventDefault, 
 
 		session.detachDisplay();
 	} finally {
+		globalThis.Element = prevElement;
 		globalThis.HTMLElement = prevHtmlElement;
 		globalThis.window.addEventListener = prevWinAdd;
 		globalThis.window.removeEventListener = prevWinRemove;

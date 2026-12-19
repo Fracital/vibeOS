@@ -631,7 +631,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 					Some(d) => {
 						self.set_flags(ZF, ZF);
 						match m {
-							Lar => self.write_op(0, (d.raw >> 32) & 0x00F0_FF00),
+							// Preserve bits 16..19 (limit_hi) alongside access/AVL/D/G: Win95 KRNL386.EXE
+							// reads LAR, toggles AVL (bit 12 after >> 8), and writes CX back to LDT[sel]+5..6.
+							Lar => self.write_op(0, (d.raw >> 32) & 0x00FF_FF00),
 							Lsl => self.write_op(0, d.limit as u64),
 							_ => Ok(()),
 						}

@@ -781,6 +781,7 @@ export interface Win16CursorImage {
 export interface Win16CpuLike {
 	ldtr: { base: number };
 	mmu: { cr0: number; cr3: number; cr4: number };
+	invalidateCodeCache?(): void;
 }
 
 function rd16(ram: Uint8Array, pa: number): number {
@@ -990,6 +991,179 @@ function findRealModeDisplayCursor(
 	return -1;
 }
 
+interface DisplayEntryAddr {
+	seg: number;
+	off: number;
+	pa: number;
+}
+
+const enum DisplayPatchStage {
+	Restored = 0,
+	ArmedHide = 1,
+	Locked = 2,
+}
+
+interface Win16DisplayCursorPatch {
+	setCursor: DisplayEntryAddr;
+	moveCursor: DisplayEntryAddr;
+	checkCursor: DisplayEntryAddr;
+	setOrig: Uint8Array;
+	moveOrig: Uint8Array;
+	checkOrig: number;
+	armX: number;
+	armY: number;
+	stage: DisplayPatchStage;
+}
+
+function win16SelBase(ram: Uint8Array, cpu: Win16CpuLike, sel: number): number {
+	if ((cpu.mmu.cr0 & 1) === 0) return (sel << 4) >>> 0;
+	if ((sel & 4) === 0 || sel === 0 || sel === 0xffff) return -1;
+	const desc = linearToPhysical(ram, cpu, ((cpu.ldtr.base >>> 0) + ((sel | 1) & ~7)) >>> 0);
+	if (desc < 0 || desc + 8 > ram.length || (ram[desc + 5] & 0x80) === 0) return -1;
+	return (rd16(ram, desc + 2) | (ram[desc + 4] << 16) | (ram[desc + 7] << 24)) >>> 0;
+}
+
+function findWin16DisplayCursorEntries(
+	ram: Uint8Array,
+	cpu: Win16CpuLike
+): { setCursor: DisplayEntryAddr; moveCursor: DisplayEntryAddr; checkCursor: DisplayEntryAddr } | null {
+	const prot = (cpu.mmu.cr0 & 1) !== 0;
+	const scanEnd = Math.min(ram.length, 0x04000000) - 72;
+	if (scanEnd <= 0x1000) return null;
+
+	const pageSize = 4096;
+	for (let pageBase = 0x1000; pageBase < scanEnd; pageBase += pageSize) {
+		const pageEnd = Math.min(pageBase + pageSize, scanEnd);
+		let anyNonZero = false;
+		for (let k = pageBase; k < pageEnd; k++) {
+			if (ram[k] !== 0) {
+				anyNonZero = true;
+				break;
+			}
+		}
+		if (!anyNonZero) continue;
+		for (let p = pageBase; p < pageEnd; p++) {
+			if (
+				ram[p] !== 0x07 ||
+				ram[p + 1] !== 0x44 || // 'D'
+				ram[p + 2] !== 0x49 || // 'I'
+				ram[p + 3] !== 0x53 || // 'S'
+				ram[p + 4] !== 0x50 || // 'P'
+				ram[p + 5] !== 0x4c || // 'L'
+				ram[p + 6] !== 0x41 || // 'A'
+				ram[p + 7] !== 0x59    // 'Y'
+			) {
+				continue;
+			}
+			const maxBack = Math.min(p, 0x2000);
+			for (let back = 0x40; back <= maxBack; back++) {
+				const ne = p - back;
+				if (ram[ne] !== 0x4e || ram[ne + 1] !== 0x45 || rd16(ram, ne + 0x26) !== back) continue;
+				const entOff = rd16(ram, ne + 0x04);
+				const segCnt = rd16(ram, ne + 0x1c);
+				const segOff = rd16(ram, ne + 0x22);
+				if (segCnt === 0 || segCnt > 64 || ne + entOff + 6 > ram.length || ne + segOff + segCnt * 10 > ram.length) {
+					continue;
+				}
+				let ord102: DisplayEntryAddr | null = null;
+				let ord103: DisplayEntryAddr | null = null;
+				let ord104: DisplayEntryAddr | null = null;
+
+				if (prot && rd16(ram, ne + entOff) === 0) {
+					let bOff = entOff;
+					let hops = 0;
+					while (bOff !== 0 && ne + bOff + 6 <= ram.length && hops < 64) {
+						const first = rd16(ram, ne + bOff);
+						const last = rd16(ram, ne + bOff + 2);
+						const next = rd16(ram, ne + bOff + 4);
+						if (last > first && last <= 512) {
+							for (let ord = first + 1; ord <= last; ord++) {
+								const e = ne + bOff + 6 + (ord - first - 1) * 5;
+								if (e + 5 > ram.length) break;
+								if (ord === 102 || ord === 103 || ord === 104) {
+									const segNo = ram[e + 2];
+									const off = rd16(ram, e + 3);
+									if (segNo >= 1 && segNo <= segCnt) {
+										const sel = rd16(ram, ne + segOff + (segNo - 1) * 10 + 8);
+										const base = win16SelBase(ram, cpu, sel);
+										if (base >= 0) {
+											const cpa = linearToPhysical(ram, cpu, (base + off) >>> 0);
+											if (cpa >= 0 && cpa + 17 <= ram.length) {
+												const ea = { seg: sel, off, pa: cpa };
+												if (ord === 102) ord102 = ea;
+												else if (ord === 103) ord103 = ea;
+												else ord104 = ea;
+											}
+										}
+									}
+								}
+							}
+						}
+						bOff = next;
+						hops++;
+					}
+				} else if (!prot) {
+					let cur = ne + entOff;
+					let ord = 1;
+					while (cur + 2 <= ram.length && ord <= 120) {
+						const count = ram[cur];
+						const segInd = ram[cur + 1];
+						cur += 2;
+						if (count === 0) break;
+						if (segInd === 0) {
+							ord += count;
+							continue;
+						}
+						for (let i = 0; i < count; i++) {
+							let ea: DisplayEntryAddr | null = null;
+							if (segInd === 0xff) {
+								if (cur + 6 > ram.length) break;
+								if (cur + 11 <= ram.length && ram[cur + 1] === 0x2e && ram[cur + 2] === 0xd0) {
+									if (ram[cur + 6] === 0xea) {
+										const off = rd16(ram, cur + 7);
+										const seg = rd16(ram, cur + 9);
+										ea = { seg, off, pa: seg * 16 + off };
+									}
+									cur += 11;
+								} else {
+									const segNo = ram[cur + 3];
+									const off = rd16(ram, cur + 4);
+									cur += 6;
+									if (segNo >= 1 && segNo <= segCnt) {
+										const seg = rd16(ram, ne + segOff + (segNo - 1) * 10 + 8);
+										ea = { seg, off, pa: seg * 16 + off };
+									}
+								}
+							} else if (segInd === 0xfe) {
+								cur += 3;
+							} else {
+								if (cur + 3 > ram.length) break;
+								const off = rd16(ram, cur + 1);
+								cur += 3;
+								if (segInd >= 1 && segInd <= segCnt) {
+									const seg = rd16(ram, ne + segOff + (segInd - 1) * 10 + 8);
+									ea = { seg, off, pa: seg * 16 + off };
+								}
+							}
+							if (ea && ea.pa + 17 <= ram.length) {
+								if (ord === 102) ord102 = ea;
+								else if (ord === 103) ord103 = ea;
+								else if (ord === 104) ord104 = ea;
+							}
+							ord++;
+						}
+					}
+				}
+
+				if (ord102 && ord103 && ord104) {
+					return { setCursor: ord102, moveCursor: ord103, checkCursor: ord104 };
+				}
+			}
+		}
+	}
+	return null;
+}
+
 export class Win16GuestCursorState {
 	private offset: number | null = null;
 	private handleTable = -1;
@@ -1001,6 +1175,8 @@ export class Win16GuestCursorState {
 	private readonly cachedImages = new Map<string, Win16CursorImage>();
 	// Real-mode DISPLAY.DRV live shifted cursor copy (cur_and_mask + cur_xor_mask).
 	private realModeDisplayCursor: { pa: number; maskLen: number; original: Uint8Array } | null = null;
+	private displayPatch: Win16DisplayCursorPatch | null = null;
+	private displayScanFailed = false;
 
 	reset(): void {
 		this.offset = null;
@@ -1010,12 +1186,135 @@ export class Win16GuestCursorState {
 		this.savedShapes.clear();
 		this.cachedImages.clear();
 		this.realModeDisplayCursor = null;
+		this.displayPatch = null;
+		this.displayScanFailed = false;
 	}
 
-	// Restores all blanked Win16 CURSORSHAPE AND/XOR masks in guest RAM (used when Pointer Lock
-	// disables the host DOM cursor). Returns how many shapes were restored.
-	restoreWin16Cursors(ram: Uint8Array): number {
-		let restored = 0;
+	private restoreDisplayDrv(ram: Uint8Array, cpu?: Win16CpuLike): boolean {
+		const patch = this.displayPatch;
+		if (!patch || patch.stage === DisplayPatchStage.Restored) return false;
+		let dirty = false;
+		if (patch.setCursor.pa + patch.setOrig.length <= ram.length) {
+			for (let i = 0; i < patch.setOrig.length; i++) {
+				if (ram[patch.setCursor.pa + i] !== patch.setOrig[i]) {
+					ram[patch.setCursor.pa + i] = patch.setOrig[i];
+					dirty = true;
+				}
+			}
+		}
+		if (patch.moveCursor.pa + patch.moveOrig.length <= ram.length) {
+			for (let i = 0; i < patch.moveOrig.length; i++) {
+				if (ram[patch.moveCursor.pa + i] !== patch.moveOrig[i]) {
+					ram[patch.moveCursor.pa + i] = patch.moveOrig[i];
+					dirty = true;
+				}
+			}
+		}
+		if (patch.checkCursor.pa < ram.length && ram[patch.checkCursor.pa] !== patch.checkOrig) {
+			ram[patch.checkCursor.pa] = patch.checkOrig;
+			dirty = true;
+		}
+		patch.stage = DisplayPatchStage.Restored;
+		if (dirty) {
+			cpu?.invalidateCodeCache?.();
+		}
+		return true;
+	}
+
+	private syncDisplayDrv(ram: Uint8Array, cpu: Win16CpuLike, ptCursorPa: number, active: boolean): boolean {
+		if (!active) {
+			this.restoreDisplayDrv(ram, cpu);
+			return false;
+		}
+		if (!this.displayPatch && !this.displayScanFailed) {
+			const entries = findWin16DisplayCursorEntries(ram, cpu);
+			if (entries) {
+				const moveLen = entries.setCursor.seg === entries.moveCursor.seg ? 15 : 17;
+				if (
+					entries.setCursor.pa + 6 <= ram.length &&
+					entries.moveCursor.pa + moveLen <= ram.length &&
+					entries.checkCursor.pa < ram.length
+				) {
+					this.displayPatch = {
+						...entries,
+						setOrig: ram.slice(entries.setCursor.pa, entries.setCursor.pa + 6),
+						moveOrig: ram.slice(entries.moveCursor.pa, entries.moveCursor.pa + moveLen),
+						checkOrig: ram[entries.checkCursor.pa],
+						armX: 0,
+						armY: 0,
+						stage: DisplayPatchStage.Restored,
+					};
+				}
+			} else {
+				this.displayScanFailed = true;
+			}
+		}
+		const patch = this.displayPatch;
+		if (!patch) return false;
+		const curX = ptCursorPa >= 0 && ptCursorPa + 4 <= ram.length ? rd16(ram, ptCursorPa) : 0;
+		const curY = ptCursorPa >= 0 && ptCursorPa + 4 <= ram.length ? rd16(ram, ptCursorPa + 2) : 0;
+
+		if (patch.stage === DisplayPatchStage.Restored) {
+			let dirty = false;
+			if (ram[patch.checkCursor.pa] !== 0xcb) {
+				ram[patch.checkCursor.pa] = 0xcb;
+				dirty = true;
+			}
+			const stub = new Uint8Array(17);
+			stub[0] = 0x55;
+			stub[1] = 0x89;
+			stub[2] = 0xe5;
+			stub[3] = 0x31;
+			stub[4] = 0xc0;
+			stub[5] = 0x89;
+			stub[6] = 0x46;
+			stub[7] = 0x06;
+			stub[8] = 0x89;
+			stub[9] = 0x46;
+			stub[10] = 0x08;
+			stub[11] = 0x5d;
+			let len: number;
+			if (patch.setCursor.seg === patch.moveCursor.seg) {
+				const rel = (patch.setCursor.off - ((patch.moveCursor.off + 15) & 0xffff)) & 0xffff;
+				stub[12] = 0xe9;
+				stub[13] = rel & 0xff;
+				stub[14] = (rel >>> 8) & 0xff;
+				len = 15;
+			} else {
+				stub[12] = 0xea;
+				stub[13] = patch.setCursor.off & 0xff;
+				stub[14] = (patch.setCursor.off >>> 8) & 0xff;
+				stub[15] = patch.setCursor.seg & 0xff;
+				stub[16] = (patch.setCursor.seg >>> 8) & 0xff;
+				len = 17;
+			}
+			for (let i = 0; i < len; i++) {
+				if (ram[patch.moveCursor.pa + i] !== stub[i]) {
+					ram[patch.moveCursor.pa + i] = stub[i];
+					dirty = true;
+				}
+			}
+			patch.armX = curX;
+			patch.armY = curY;
+			patch.stage = DisplayPatchStage.ArmedHide;
+			if (dirty) {
+				cpu.invalidateCodeCache?.();
+			}
+		} else {
+			if (ram[patch.checkCursor.pa] !== 0xcb) {
+				ram[patch.checkCursor.pa] = 0xcb;
+				cpu.invalidateCodeCache?.();
+			}
+			void curX;
+			void curY;
+		}
+		return true;
+	}
+
+	// Restores DISPLAY.DRV cursor entry points and any fallback-blanked Win16 CURSORSHAPE
+	// AND/XOR masks in guest RAM (used when Pointer Lock disables the host DOM cursor).
+	restoreWin16Cursors(ram: Uint8Array, cpu?: Win16CpuLike): number {
+		let restored = this.restoreDisplayDrv(ram, cpu) ? 1 : 0;
 		for (const [shapePa, saved] of this.savedShapes) {
 			const end = shapePa + 12 + saved.original.length;
 			if (end <= ram.length && headerMatches(ram, shapePa, saved.header)) {
@@ -1156,14 +1455,15 @@ export class Win16GuestCursorState {
 	}
 
 	// Reads the active Win16 CURSORSHAPE, decodes and caches its real AND/XOR image for the host
-	// DOM cursor, and (when blankInRam is true) blanks the guest RAM AND mask to 0xFF and XOR mask
-	// to 0x00 so DISPLAY.DRV draws zero pixels into VGA VRAM.
+	// DOM cursor, and (when blankInRam is true) neutralizes DISPLAY.DRV cursor drawing (falling
+	// back to CURSORSHAPE blanking only when no DISPLAY NE module is present).
 	read(
 		ram: Uint8Array,
 		cpu: Win16CpuLike,
 		ptCursorPa: number,
 		blankInRam = true
 	): Win16CursorReadResult | null {
+		const displayNeutralized = this.syncDisplayDrv(ram, cpu, ptCursorPa, blankInRam);
 		const realMode = (cpu.mmu.cr0 & 1) === 0;
 		const tryAt = (off: number): { handle: number; shapePa: number } | null => {
 			if (realMode) {
@@ -1229,7 +1529,7 @@ export class Win16GuestCursorState {
 		// Decode the real AND/XOR bitmap first before blanking guest RAM.
 		const image = decodeWin16CursorShape(ram, shapePa, handle);
 		this.cachedImages.set(cacheKey, image);
-		if (blankInRam) {
+		if (blankInRam && !displayNeutralized) {
 			const original = blankWin16CursorShape(ram, shapePa);
 			if (original) {
 				this.savedShapes.set(shapePa, {

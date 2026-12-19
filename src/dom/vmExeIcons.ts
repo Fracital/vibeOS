@@ -313,7 +313,13 @@ export interface ExeIconRequest {
 	prebuilt?: () => Promise<Uint8Array | null | undefined>;
 }
 
-const MAX_CONCURRENT_READS = Math.max(4, Math.min(8, (globalThis.navigator?.hardwareConcurrency ?? 4) >> 1));
+const LOW_MEMORY_DEVICE =
+	typeof navigator !== 'undefined' &&
+	typeof (navigator as Navigator & { deviceMemory?: number }).deviceMemory === 'number' &&
+	((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4) <= 2;
+const MAX_CONCURRENT_READS = LOW_MEMORY_DEVICE
+	? 2
+	: Math.max(4, Math.min(8, (globalThis.navigator?.hardwareConcurrency ?? 4) >> 1));
 const memory = new Map<string, string | null>();
 const inFlight = new Map<string, { promise: Promise<string | null>; wants: Array<() => boolean> }>();
 const queue: Array<() => void> = [];

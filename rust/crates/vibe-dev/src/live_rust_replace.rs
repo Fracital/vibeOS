@@ -498,9 +498,25 @@ impl LiveRustReplacer {
 			}
 		}
 
+		let has_nt_modules = self.modules.contains("ntdll.dll")
+			|| self.modules.contains("ntoskrnl.exe")
+			|| self.modules.contains("ntkrnlpa.exe")
+			|| self.modules.contains("hal.dll")
+			|| candidates.iter().any(|c| {
+				matches!(
+					c.module_name.as_str(),
+					"ntdll.dll" | "ntoskrnl.exe" | "ntkrnlpa.exe" | "hal.dll"
+				)
+			});
+
 		let mut newly_patched = 0usize;
 		for cand in candidates {
 			if self.patches.contains_key(&cand.phys_addr) {
+				continue;
+			}
+			// Win95/98/ME use a Win9x TIB/TDB at FS:0, not the NT TEB32 layout.
+			// Patching NT-TEB exports on Win9x corrupts FS:0x34 (pvTLSArray) and FS:0xE10.
+			if !has_nt_modules && is_nt_teb32_export(cand.kind) {
 				continue;
 			}
 			// Reject traps that cross a 4 KiB page boundary or span non-contiguous physical pages.
@@ -1571,7 +1587,7 @@ fn handle_get_tick_count64(ctx: &mut CallCtx<'_>) -> Option<u64> {
 fn handle_sleep_clamp(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let ms = ctx.read_stack_u32(4)?;
 	if (1..=50).contains(&ms) {
-		let clamped = ms.min(4);
+		let clamped = ms.min(2);
 		if clamped != ms {
 			let _ = ctx.write_stack_u32(4, clamped);
 		}
@@ -1735,6 +1751,18 @@ fn is_kernel_safe_export(name: &str) -> bool {
 			| "RtlComputeCrc32"
 			| "QueryPerformanceFrequency"
 			| "KeStallExecutionProcessor"
+	)
+}
+
+fn is_nt_teb32_export(kind: ReplaceKind) -> bool {
+	matches!(
+		kind,
+		ReplaceKind::GetLastError
+			| ReplaceKind::SetLastError
+			| ReplaceKind::GetCurrentThreadId
+			| ReplaceKind::GetCurrentProcessId
+			| ReplaceKind::TlsGetValue
+			| ReplaceKind::TlsSetValue
 	)
 }
 
@@ -2115,8 +2143,9 @@ fn handle_lstrcpyn(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
 }
 
 /// Reports animation and fade queries as enabled (TRUE) so context menus and the Start menu
-/// animate smoothly, and returns 25 ms for `SPI_GETMENUSHOWDELAY` (0x006A). Leaves
-/// `SPI_GETDROPSHADOW` (0x1024) to the guest so menus keep authentic drop shadows.
+/// animate smoothly, and returns 0 ms for `SPI_GETMENUSHOWDELAY` (0x006A) so submenus open
+/// instantaneously. Leaves `SPI_GETDROPSHADOW` (0x1024) to the guest so menus keep authentic
+/// drop shadows.
 fn handle_system_parameters_info(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let ret_addr = ctx.read_stack_u32(0)?;
 	let ui_action = ctx.read_stack_u32(4)?;
@@ -2134,7 +2163,7 @@ fn handle_system_parameters_info(ctx: &mut CallCtx<'_>) -> Option<u64> {
 		| 0x1042 // SPI_GETCLIENTAREAANIMATION
 		=> 1u32,
 		0x006A // SPI_GETMENUSHOWDELAY
-		=> 25u32,
+		=> 0u32,
 		_ => return None,
 	};
 	if pv_param == 0 {
@@ -2145,14 +2174,14 @@ fn handle_system_parameters_info(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	Some(25)
 }
 
-/// Clamps `AnimateWindow` duration (when 0 or > 90 ms) to 75 ms and declines to guest
-/// `user32!AnimateWindow` so show/hide semantics and smooth 120 Hz animations stay intact.
+/// Clamps `AnimateWindow` duration (when 0 or > 40 ms) to 32 ms and declines to guest
+/// `user32!AnimateWindow` so show/hide semantics and snappy animations stay intact.
 fn handle_animate_window(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let _hwnd = ctx.read_stack_u32(4)?;
 	let dw_time = ctx.read_stack_u32(8)?;
 	let _dw_flags = ctx.read_stack_u32(12)?;
-	if dw_time == 0 || dw_time > 90 {
-		let _ = ctx.write_stack_u32(8, 75);
+	if dw_time == 0 || dw_time > 40 {
+		let _ = ctx.write_stack_u32(8, 32);
 	}
 	None
 }
@@ -2166,7 +2195,7 @@ fn handle_set_layered_window_attributes(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	None
 }
 
-/// Rewrites `SetTimer` animation intervals in 10..=25 ms to 8 ms (125 Hz) and declines to
+/// Rewrites `SetTimer` animation intervals in 10..=25 ms to 4 ms (250 Hz) and declines to
 /// guest `user32!SetTimer`.
 fn handle_set_timer(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let _hwnd = ctx.read_stack_u32(4)?;
@@ -2174,7 +2203,7 @@ fn handle_set_timer(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let u_elapse = ctx.read_stack_u32(12)?;
 	let _timer_proc = ctx.read_stack_u32(16)?;
 	if (10..=25).contains(&u_elapse) {
-		let _ = ctx.write_stack_u32(12, 8);
+		let _ = ctx.write_stack_u32(12, 4);
 	}
 	None
 }
@@ -3654,7 +3683,7 @@ mod tests {
 			&[0x006A, 0, out_va, 0],
 		);
 		assert_eq!((eax, esp), (1, stack_top));
-		assert_eq!(read_u32_raw(&m, out_va), 25);
+		assert_eq!(read_u32_raw(&m, out_va), 0);
 
 		// SystemParametersInfoW: SPI_GETDROPSHADOW (0x1024) must decline cleanly to preserve drop shadows.
 		m.board.hw.w32(out_va as usize, 1);
@@ -3667,7 +3696,7 @@ mod tests {
 		);
 		assert_eq!(read_u32_raw(&m, out_va), 1);
 
-		// AnimateWindow: dwTime == 0 is rewritten to 75 and declined.
+		// AnimateWindow: dwTime == 0 is rewritten to 32 and declined.
 		let esp = call_32_expect_decline(
 			&mut m,
 			code_va,
@@ -3675,9 +3704,9 @@ mod tests {
 			u32_map["AnimateWindow"].1 as u32,
 			&[0x1234, 0, 0x10],
 		);
-		assert_eq!(read_u32_raw(&m, esp + 8), 75);
+		assert_eq!(read_u32_raw(&m, esp + 8), 32);
 
-		// AnimateWindow: dwTime > 90 is rewritten to 75 and declined.
+		// AnimateWindow: dwTime > 40 is rewritten to 32 and declined.
 		m.cpu.rip = code_va as u64;
 		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
 		let esp = call_32_expect_decline(
@@ -3687,9 +3716,9 @@ mod tests {
 			u32_map["AnimateWindow"].1 as u32,
 			&[0x1234, 200, 0x10],
 		);
-		assert_eq!(read_u32_raw(&m, esp + 8), 75);
+		assert_eq!(read_u32_raw(&m, esp + 8), 32);
 
-		// AnimateWindow: dwTime in 1..=90 stays untouched and declines.
+		// AnimateWindow: dwTime in 1..=40 stays untouched and declines.
 		m.cpu.rip = code_va as u64;
 		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
 		let esp = call_32_expect_decline(
@@ -3697,9 +3726,9 @@ mod tests {
 			code_va,
 			stack_top,
 			u32_map["AnimateWindow"].1 as u32,
-			&[0x1234, 60, 0x10],
+			&[0x1234, 30, 0x10],
 		);
-		assert_eq!(read_u32_raw(&m, esp + 8), 60);
+		assert_eq!(read_u32_raw(&m, esp + 8), 30);
 
 		// SetLayeredWindowAttributes: LWA_ALPHA with bAlpha=128 is preserved and declines.
 		let esp = call_32_expect_decline(
@@ -3723,7 +3752,7 @@ mod tests {
 		);
 		assert_eq!(read_u32_raw(&m, esp + 12), 0);
 
-		// SetTimer: uElapse in 10..=25 is rewritten to 8 ms and declined.
+		// SetTimer: uElapse in 10..=25 is rewritten to 4 ms and declined.
 		let esp = call_32_expect_decline(
 			&mut m,
 			code_va,
@@ -3731,7 +3760,7 @@ mod tests {
 			u32_map["SetTimer"].1 as u32,
 			&[0x1234, 1, 15, 0],
 		);
-		assert_eq!(read_u32_raw(&m, esp + 12), 8);
+		assert_eq!(read_u32_raw(&m, esp + 12), 4);
 
 		// SetTimer: uElapse outside 10..=25 stays untouched and declines.
 		m.cpu.rip = code_va as u64;
@@ -3821,6 +3850,27 @@ mod tests {
 	}
 
 	#[test]
+	fn win9x_without_nt_modules_skips_nt_teb32_exports() {
+		let mut m = new_test_machine();
+		let k32_base = 0x0028_0000usize;
+		let k32_exports = [
+			"InterlockedIncrement",
+			"GetLastError",
+			"SetLastError",
+			"GetCurrentThreadId",
+			"GetCurrentProcessId",
+			"TlsGetValue",
+			"TlsSetValue",
+			"lstrlenA",
+		];
+		let _k32_map = build_synthetic_pe32(&mut m.board.hw.ram, k32_base, k32_base as u32, "kernel32.dll", &k32_exports);
+		// Without ntdll.dll / ntoskrnl.exe / ntkrnlpa.exe / hal.dll, only non-TEB exports patch.
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), 2);
+		let tel = m.board.rust_replace.telemetry();
+		assert_eq!(tel.replaced_exports, 2);
+	}
+
+	#[test]
 	fn explorer_leaf_interlocked_teb_rect_and_string_handlers() {
 		let mut m = new_test_machine();
 
@@ -3846,9 +3896,13 @@ mod tests {
 		let u32_base = 0x0029_0000usize;
 		let u32_map = build_synthetic_pe32(&mut m.board.hw.ram, u32_base, u32_base as u32, "user32.dll", &["SetRectEmpty"]);
 
+		// Map ntdll.dll so the replacer confirms NT TEB32 layout before patching TEB exports.
+		let nt_base = 0x002A_0000usize;
+		let _nt_map = build_synthetic_pe32(&mut m.board.hw.ram, nt_base, nt_base as u32, "ntdll.dll", &["strlen"]);
+
 		assert_eq!(
 			m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw),
-			k32_exports.len() + 1
+			k32_exports.len() + 2
 		);
 
 		let code_va = 0x0010_0000u32;
@@ -4377,12 +4431,12 @@ mod tests {
 			m.board.hw.write(va as u64, &bytes);
 		};
 
-		// Sleep clamp: 15 -> 4, 0 -> 0, 100 -> 100 (all decline cleanly).
+		// Sleep clamp: 15 -> 2, 0 -> 0, 100 -> 100 (all decline cleanly).
 		for (export, args, expected_ms) in [
-			("Sleep", &[15u32][..], 4u32),
+			("Sleep", &[15u32][..], 2u32),
 			("Sleep", &[0u32][..], 0u32),
 			("Sleep", &[100u32][..], 100u32),
-			("SleepEx", &[15u32, 1u32][..], 4u32),
+			("SleepEx", &[15u32, 1u32][..], 2u32),
 			("SleepEx", &[0u32, 0u32][..], 0u32),
 			("SleepEx", &[100u32, 1u32][..], 100u32),
 		] {

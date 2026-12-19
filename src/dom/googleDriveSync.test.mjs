@@ -1,15 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/i.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const {
 	GoogleDriveManager,
 	buildGoogleOAuthUrl,
 	extractOAuthTokenFromUrl,
-} from './googleDriveSync.ts';
-import {
+} = await import('./googleDriveSync.ts');
+const {
 	GOOGLE_DRIVE_ICON_DATA_URI,
 	GOOGLE_DRIVE_ICON_DIMMED_DATA_URI,
 	ThunarShortcutsModel,
-} from '../xfce/thunar/thunar-shortcuts-model.ts';
+} = await import('../xfce/thunar/thunar-shortcuts-model.ts');
 
 function createMockDriveServer() {
 	let seq = 1;

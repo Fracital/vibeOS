@@ -380,6 +380,8 @@ export class HostPool {
 
 	// every core but the one running this thread
 	static defaultWorkerCount(): number {
+		const memGb = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory : undefined;
+		if (typeof memGb === 'number' && memGb <= 2) return 1;
 		const cores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
 		return Math.max(1, cores - 1);
 	}

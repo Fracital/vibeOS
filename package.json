@@ -26,6 +26,8 @@
 		"preview": "astro preview",
 		"preview:lite": "VIBEOS_VARIANT=lite astro preview",
 		"check": "node tooling/stage-dusk.mjs && node tooling/stage-native.mjs && node tooling/stage-vscode.mjs && node tooling/smoke-dusk-fs-patch.mjs && npm run build:desktop && node tooling/check-build.mjs --source && node tooling/verify-windows-replays.mjs && node tooling/verify-ida-skeleton-equivalence.mjs",
+		"test": "node --experimental-transform-types --test 'src/dos/*.test.mjs' 'src/dom/**/*.test.mjs' && npm run test:smoke-imports",
+		"test:smoke-imports": "node --experimental-transform-types tooling/smoke-browser-imports.mjs",
 		"test:replays": "node tooling/verify-windows-replays.mjs",
 		"test:c-parity": "node tooling/verify-ida-skeleton-equivalence.mjs",
 		"replays:generate": "node tooling/run-parallel-replays-bench.mjs"

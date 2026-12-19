@@ -178,7 +178,7 @@ test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypass
 	globalThis.__vibeNativeLaunchXfceApp = () => ({ ok: true });
 	try {
 		assert.equal(vibeDosDisplayEngineInfo().badge, '');
-		assert.equal(vibeDosDisplayEngineInfo().label, 'vibeDOS Native');
+		assert.equal(vibeDosDisplayEngineInfo().label, 'vibeDOS Rust');
 		assert.equal(rustEngineFallbackReason(vmsByPreset.get('vibedos-tiny81')), null);
 		assert.equal(rustEngineFallbackReason(vmsByPreset.get('vibedos-tiny11')), null);
 		assert.equal(rustEngineFallbackReason(customOverCap), null);

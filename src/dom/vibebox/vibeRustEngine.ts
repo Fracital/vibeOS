@@ -49,7 +49,16 @@ type EngineWorkerRequest =
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
 	| { type: 'cursorEra'; set: string | null }
-	| { type: 'windowPolling'; active: boolean };
+	| { type: 'windowPolling'; active: boolean }
+	| { type: 'profilerSetEnabled'; enabled: boolean }
+	| { type: 'profilerSetRecording'; recording: boolean }
+	| { type: 'profilerReset' }
+	| { type: 'profilerScanModules' }
+	| { type: 'profilerPoll'; includeDebugger?: boolean; memAddr?: number | null }
+	| { type: 'profilerBpAdd'; addr: number }
+	| { type: 'profilerBpRemove'; addr: number }
+	| { type: 'profilerBpClear' }
+	| { type: 'profilerSetPaused'; paused: boolean };
 
 type EngineFrameEvent = Extract<RustWorkerEvent, { type: 'frame' }> & { seq?: number; isGraphical?: boolean };
 
@@ -57,7 +66,8 @@ type EngineWorkerEvent =
 	| Exclude<RustWorkerEvent, { type: 'frame' }>
 	| EngineFrameEvent
 	| { type: 'screenSize'; width: number; height: number; isGraphical: boolean }
-	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason };
+	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason }
+	| { type: 'profilerData'; profileJson: string | null; debuggerJson: string | null; paused: boolean };
 
 export const VIBE_CORE_WASM_URL = '/vibedos-wasm/vibe-core.wasm';
 export const VIBE_CORE_MT_WASM_URL = '/vibedos-wasm/vibe-core-mt.wasm';
@@ -523,6 +533,10 @@ export class VibeRustSession implements VmSession {
 	private isGraphical = false;
 	private splashHoldKind: WindowsBootSplashKind | null = null;
 	private splashReleaseListener: ((reason: VibeDosSplashReleaseReason) => void) | null = null;
+	private lastProfileJson: string | null = null;
+	private lastDebuggerJson: string | null = null;
+	private profilerPaused = false;
+	private profilerListener: ((data: { profileJson: string | null; debuggerJson: string | null; paused: boolean }) => void) | null = null;
 	private buttons = 0;
 	private totalInstructions = 0;
 	private text = '';
@@ -792,6 +806,16 @@ export class VibeRustSession implements VmSession {
 			case 'splashRelease':
 				this.splashHoldKind = null;
 				this.splashReleaseListener?.(ev.reason);
+				break;
+			case 'profilerData':
+				this.lastProfileJson = ev.profileJson;
+				this.lastDebuggerJson = ev.debuggerJson;
+				this.profilerPaused = ev.paused;
+				this.profilerListener?.({
+					profileJson: ev.profileJson,
+					debuggerJson: ev.debuggerJson,
+					paused: ev.paused,
+				});
 				break;
 			case 'stats':
 				this.totalInstructions = ev.totalInstructions;
@@ -2166,6 +2190,61 @@ export class VibeRustSession implements VmSession {
 			audioActive: this.audioPlayer.isPlaying(),
 			render: this.host.render ? { ...this.host.render } : null,
 		};
+	}
+
+	setProfilerEnabled(enabled: boolean): void {
+		this.send({ type: 'profilerSetEnabled', enabled });
+	}
+
+	setProfilerRecording(recording: boolean): void {
+		this.send({ type: 'profilerSetRecording', recording });
+	}
+
+	resetProfiler(): void {
+		this.lastProfileJson = null;
+		this.lastDebuggerJson = null;
+		this.send({ type: 'profilerReset' });
+	}
+
+	scanProfilerModules(): void {
+		this.send({ type: 'profilerScanModules' });
+	}
+
+	requestProfilerPoll(includeDebugger = false, memAddr: number | null = null): void {
+		this.send({ type: 'profilerPoll', includeDebugger, memAddr });
+	}
+
+	getCachedProfileJson(): string | null {
+		return this.lastProfileJson;
+	}
+
+	getCachedDebuggerJson(): string | null {
+		return this.lastDebuggerJson;
+	}
+
+	isProfilerPaused(): boolean {
+		return this.profilerPaused;
+	}
+
+	setProfilerPaused(paused: boolean): void {
+		this.profilerPaused = paused;
+		this.send({ type: 'profilerSetPaused', paused });
+	}
+
+	addProfilerBreakpoint(addr: number): void {
+		this.send({ type: 'profilerBpAdd', addr: addr >>> 0 });
+	}
+
+	removeProfilerBreakpoint(addr: number): void {
+		this.send({ type: 'profilerBpRemove', addr: addr >>> 0 });
+	}
+
+	clearProfilerBreakpoints(): void {
+		this.send({ type: 'profilerBpClear' });
+	}
+
+	onProfilerData(listener: ((data: { profileJson: string | null; debuggerJson: string | null; paused: boolean }) => void) | null): void {
+		this.profilerListener = listener;
 	}
 
 	getEngineTelemetry(): RustEngineTelemetry {

@@ -171,24 +171,53 @@ import { openWelcome, readWelcomeOnBoot, saveWelcomeOnBoot } from './welcome';
 import { openMouseSettings } from './mouse';
 import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
-import { openRemminaWindow } from './remmina';
-import { EDGE_ICON_DATA_URL, openLegacyEdge } from './legacyEdge';
+const EDGE_ICON_DATA_URL =
+	'data:image/svg+xml;utf8,' +
+	encodeURIComponent(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="4" fill="#0078D7"/><path d="M26.5 17.5c.2-.8.3-1.6.3-2.5 0-6.2-5-11-11.4-11-5.8 0-10.5 4.1-11.2 9.6 1.9-2.3 5.1-3.8 8.7-3.8 4.1 0 6.8 1.9 6.8 4.4 0 1-.4 1.7-1.1 2.2h-7.3c.5 2.9 3.1 4.9 6.7 4.9 2.6 0 4.9-.8 6.7-2.1l-1.1 4.3c-2 1.2-4.6 1.9-7.5 1.9-6.7 0-11.6-4.5-11.6-10.8 0-6.5 5.2-11.5 11.8-11.5 6.8 0 11.4 4.6 11.4 11.2 0 1.1-.1 2.1-.4 3.2h-.8z" fill="#FFFFFF"/></svg>`
+	);
 import {
 	getActiveWin32CompatProfile,
 	isModernWin32CompatProfile,
-	launchWin32Command,
-	openBundledWin32App,
-	openEmulatedWinXpApp,
-	openNtMsiInstaller,
-	openPortableAppCatalog,
-	openPortableVapp,
-	openProfileWin32App,
-	openRealExplorerDesktop,
-	openRealProgmanDesktop,
-	openSupermiumWin32App,
-	openWin32ExeFromVmDisk,
 	withWin32CompatProfile,
-} from './win32Runner';
+} from './win32RunnerMeta';
+import type * as Win32RunnerMod from './win32Runner';
+
+const loadWin32Runner = () => import('./win32Runner');
+const launchWin32Command = (...args: Parameters<typeof Win32RunnerMod.launchWin32Command>): boolean => {
+	void loadWin32Runner().then((m) => m.launchWin32Command(...args));
+	return true;
+};
+const openBundledWin32App = (...args: Parameters<typeof Win32RunnerMod.openBundledWin32App>): void => {
+	void loadWin32Runner().then((m) => m.openBundledWin32App(...args));
+};
+const openEmulatedWinXpApp = (...args: Parameters<typeof Win32RunnerMod.openEmulatedWinXpApp>): void => {
+	void loadWin32Runner().then((m) => m.openEmulatedWinXpApp(...args));
+};
+const openNtMsiInstaller = (...args: Parameters<typeof Win32RunnerMod.openNtMsiInstaller>): void => {
+	void loadWin32Runner().then((m) => m.openNtMsiInstaller(...args));
+};
+const openPortableAppCatalog = (...args: Parameters<typeof Win32RunnerMod.openPortableAppCatalog>): void => {
+	void loadWin32Runner().then((m) => m.openPortableAppCatalog(...args));
+};
+const openPortableVapp = (...args: Parameters<typeof Win32RunnerMod.openPortableVapp>): void => {
+	void loadWin32Runner().then((m) => m.openPortableVapp(...args));
+};
+const openProfileWin32App = (...args: Parameters<typeof Win32RunnerMod.openProfileWin32App>): void => {
+	void loadWin32Runner().then((m) => m.openProfileWin32App(...args));
+};
+const openRealExplorerDesktop = (...args: Parameters<typeof Win32RunnerMod.openRealExplorerDesktop>): void => {
+	void loadWin32Runner().then((m) => m.openRealExplorerDesktop(...args));
+};
+const openRealProgmanDesktop = (...args: Parameters<typeof Win32RunnerMod.openRealProgmanDesktop>): void => {
+	void loadWin32Runner().then((m) => m.openRealProgmanDesktop(...args));
+};
+const openSupermiumWin32App = (...args: Parameters<typeof Win32RunnerMod.openSupermiumWin32App>): void => {
+	void loadWin32Runner().then((m) => m.openSupermiumWin32App(...args));
+};
+const openWin32ExeFromVmDisk = (...args: Parameters<typeof Win32RunnerMod.openWin32ExeFromVmDisk>): void => {
+	void loadWin32Runner().then((m) => m.openWin32ExeFromVmDisk(...args));
+};
 import type { Win32CompatProfile } from '../nt/x86hle/win32Hle';
 import { getKernel } from './kernel';
 import { seedPortableAppIndexToRootfs } from '../nt/appPackageManager';
@@ -283,7 +312,7 @@ export function openKernelWindowsDesktop(
 	api: DesktopAPI,
 	profile: KernelOsProfileId,
 	icon: string,
-): DesktopWindow {
+): void {
 	const resolvedIcon =
 		icon && !icon.includes('/icons/windows-modern/')
 			? icon
@@ -292,7 +321,7 @@ export function openKernelWindowsDesktop(
 				: profile === 'win81' || profile === 'win10' || profile === 'win11'
 					? winRealIcon(`${profile}/computer.png`)
 					: winEraIcon(profile, 'computer');
-	return openRealExplorerDesktop(api, profile, resolvedIcon);
+	openRealExplorerDesktop(api, profile, resolvedIcon);
 }
 
 function wallpaperValue(value: string): string {
@@ -2107,7 +2136,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			keywords: ['edge', 'msedge', 'legacy-edge', 'microsoft-edge', 'browser', 'web', 'internet'],
 			accepts: 'urls',
 			launch: (args) => {
-				openLegacyEdge(api, { initialUrl: args[0] });
+				void import('./legacyEdge').then((m) => m.openLegacyEdge(api, { initialUrl: args[0] }));
 			},
 		},
 		{
@@ -2416,7 +2445,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			keywords: ['rdp', 'vnc', 'ssh', 'spice', 'remote', 'desktop', 'remmina'],
 			mimeTypes: ['application/x-remmina', 'application/x-rdp', 'application/x-virt-viewer'],
 			launch: (args) => {
-				openRemminaWindow(api, args[0]);
+				void import('./remmina').then((m) => m.openRemminaWindow(api, args[0]));
 			},
 		},
 		{

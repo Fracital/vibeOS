@@ -23,7 +23,9 @@
 //!   vibe_spawn_worker, each of which instantiates the module on the same memory and calls
 //!   vibe_pool_worker(handle). See vibe_dev::pool for the stack and TLS setup.
 
+#[cfg(feature = "native-win")]
 pub mod native_win;
+#[cfg(feature = "native-win")]
 pub use native_win::*;
 
 use std::cell::RefCell;
@@ -1535,6 +1537,139 @@ pub unsafe extern "C" fn vibe_net_push_rx(h: *mut Host, data: *const u8, len: us
 	let Some(m) = h.machine.as_mut() else { return -1 };
 	let frame = unsafe { std::slice::from_raw_parts(data, len) };
 	i32::from(m.push_net_rx(frame))
+}
+
+// ---------------------------------------------------------------------------
+// DevTools Profiler & Debugger C ABI (zero overhead when disabled)
+// ---------------------------------------------------------------------------
+
+/// Enables or disables the low-overhead sampling profiler.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_set_enabled(h: *mut Host, enabled: u32) {
+	if let Some(h) = unsafe { host(h) } {
+		if let Some(m) = h.machine.as_mut() {
+			m.profiler.set_enabled(enabled != 0);
+		}
+	}
+}
+
+/// Starts or stops timeline recording inside the profiler.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_set_recording(h: *mut Host, recording: u32) {
+	if let Some(h) = unsafe { host(h) } {
+		if let Some(m) = h.machine.as_mut() {
+			m.profiler.set_recording(recording != 0);
+		}
+	}
+}
+
+/// Clears all recorded PC samples, timeline entries, and HLE counters.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_reset(h: *mut Host) {
+	if let Some(h) = unsafe { host(h) } {
+		if let Some(m) = h.machine.as_mut() {
+			m.profiler.reset();
+		}
+	}
+}
+
+/// Scans guest physical RAM for PE/NE modules and export symbols.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_scan_modules(h: *mut Host) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	m.profiler.scan_guest_modules(&mut m.board) as u32
+}
+
+/// Returns JSON for the Performance timeline and Heat Map tabs in `h.text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_get_profile_json(h: *mut Host, out_len: *mut u32) -> *const u8 {
+	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null() };
+	let Some(m) = h.machine.as_mut() else { return std::ptr::null() };
+	h.text = m.profiler.profile_json(&m.cpu, &mut m.board, m.total_instructions);
+	if !out_len.is_null() {
+		unsafe { *out_len = h.text.len() as u32 };
+	}
+	h.text.as_ptr()
+}
+
+/// Returns JSON for the Debugger tab (registers, flags, disassembly, hex dump, stack, breakpoints).
+/// Pass `mem_addr = u64::MAX` to default the hex dump to CS:EIP.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_get_debugger_json(
+	h: *mut Host,
+	mem_addr: u64,
+	out_len: *mut u32,
+) -> *const u8 {
+	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null() };
+	let Some(m) = h.machine.as_mut() else { return std::ptr::null() };
+	let addr = if mem_addr == u64::MAX { None } else { Some(mem_addr) };
+	h.text = m.profiler.debugger_json(&mut m.cpu, &mut m.board, m.total_instructions, addr);
+	if !out_len.is_null() {
+		unsafe { *out_len = h.text.len() as u32 };
+	}
+	h.text.as_ptr()
+}
+
+/// Adds a linear PC breakpoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_bp_add(h: *mut Host, addr: u32) {
+	if let Some(h) = unsafe { host(h) } {
+		if let Some(m) = h.machine.as_mut() {
+			m.profiler.add_breakpoint(addr as u64);
+		}
+	}
+}
+
+/// Removes a linear PC breakpoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_bp_remove(h: *mut Host, addr: u32) {
+	if let Some(h) = unsafe { host(h) } {
+		if let Some(m) = h.machine.as_mut() {
+			m.profiler.remove_breakpoint(addr as u64);
+		}
+	}
+}
+
+/// Clears all breakpoints.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_bp_clear(h: *mut Host) {
+	if let Some(h) = unsafe { host(h) } {
+		if let Some(m) = h.machine.as_mut() {
+			m.profiler.clear_breakpoints();
+		}
+	}
+}
+
+/// Records a host VGA/SVGA frame presentation duration in milliseconds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_record_present_ms(h: *mut Host, ms: f64) {
+	if let Some(h) = unsafe { host(h) } {
+		if let Some(m) = h.machine.as_mut() {
+			m.profiler.record_vga_present_ms(ms);
+		}
+	}
+}
+
+/// Pauses or resumes the profiler's debugger pause flag.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_set_paused(h: *mut Host, paused: u32) {
+	if let Some(h) = unsafe { host(h) } {
+		if let Some(m) = h.machine.as_mut() {
+			m.profiler.paused = paused != 0;
+			if paused == 0 {
+				m.profiler.hit_breakpoint = None;
+			}
+		}
+	}
+}
+
+/// Returns 1 if the debugger is paused (manually or by hitting a breakpoint).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_profiler_is_paused(h: *mut Host) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_ref() else { return 0 };
+	u32::from(m.profiler.paused)
 }
 
 #[cfg(test)]

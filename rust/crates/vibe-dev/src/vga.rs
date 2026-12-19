@@ -1761,7 +1761,14 @@ impl Vga {
 		let (w, h) = self.prepare(ram, now_ms);
 		size_frame(out, (w * h) as usize);
 		let me = &*self;
-		crate::raster::rows(out, w as usize, 0, h as usize, |y, line| me.span(ram, y, 0, line));
+		if matches!(me.frame, FrameKind::Text(_)) {
+			let wu = w as usize;
+			for y in 0..h as usize {
+				me.span(ram, y, 0, &mut out[y * wu..(y + 1) * wu]);
+			}
+		} else {
+			crate::raster::rows(out, w as usize, 0, h as usize, |y, line| me.span(ram, y, 0, line));
+		}
 		(w, h)
 	}
 

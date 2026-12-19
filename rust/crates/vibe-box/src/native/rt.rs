@@ -2134,11 +2134,14 @@ pub(super) fn run(mut spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -
 					Err(e) => eprintln!("[{}] {e}", spec.name),
 				}
 			}
+			let scripts_ms = t0.elapsed().as_secs_f64() * 1e3 - prelude_ms;
+			let t_loaded = Instant::now();
 			call_global(&r, &r.js_state, |s| vec![v8::String::new(s, "loaded").unwrap().into()]);
+			let loaded_ms = t_loaded.elapsed().as_secs_f64() * 1e3;
 			if reload_count > 0 {
 				eprintln!("[hmr] runtime reloaded (#{reload_count}) in {:.1} ms", t_boot.elapsed().as_secs_f64() * 1e3);
 			} else if std::env::var_os("VIBENATIVE_VERBOSE").is_some() {
-				eprintln!("[{}] setup {setup_ms:.1} ms, prelude {prelude_ms:.1} ms, scripts {:.1} ms", spec.name, t0.elapsed().as_secs_f64() * 1e3 - prelude_ms);
+				eprintln!("[{}] setup {setup_ms:.1} ms, prelude {prelude_ms:.1} ms, scripts {scripts_ms:.1} ms, loaded {loaded_ms:.1} ms", spec.name);
 			}
 			let (cache_writer, exit) = event_loop(&r, &rx, spec.refresh_hz.max(1.0), &mut pending_caches);
 			pending_caches.clear();
@@ -2183,6 +2186,8 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<Pe
 	let mut pending_input: Option<Instant> = None;
 	let mut lat_n = 0u64;
 	let mut cache_writer: Option<std::thread::JoinHandle<()>> = None;
+	let verbose = std::env::var_os("VIBENATIVE_VERBOSE").is_some();
+	let mut first_turn = true;
 	loop {
 		// input first: everything queued since the last turn
 		loop {
@@ -2200,15 +2205,26 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<Pe
 			}
 		}
 		// timers
+		let t_tick = verbose.then(Instant::now);
 		let next_timer = call_global(r, &r.js_tick, |s| vec![v8::Number::new(s, now_ms()).into()]).unwrap_or(-1.0);
+		let tick_ms = t_tick.map(|t| t.elapsed().as_secs_f64() * 1e3).unwrap_or(0.0);
 		let now = Instant::now();
 		let mut frame_due = false;
 		if now >= next_frame {
+			let t_raf = verbose.then(Instant::now);
 			let raf = r.raf_wanted.replace(false);
 			if raf {
 				call_global(r, &r.js_raf, |s| vec![v8::Number::new(s, now_ms()).into()]);
 			}
-			if render(r, false) {
+			let raf_ms = t_raf.map(|t| t.elapsed().as_secs_f64() * 1e3).unwrap_or(0.0);
+			let t_ren = verbose.then(Instant::now);
+			let drew = render(r, false);
+			if first_turn && verbose {
+				let ren_ms = t_ren.map(|t| t.elapsed().as_secs_f64() * 1e3).unwrap_or(0.0);
+				eprintln!("[{}] first_turn: tick {tick_ms:.1} ms, raf {raf_ms:.1} ms (ran={raf}), render {ren_ms:.1} ms (drew={drew})", r.shared.name);
+				first_turn = false;
+			}
+			if drew {
 				if !pending_caches.is_empty() {
 					// Persist V8 code caches after the first frame is published so functions
 					// compiled during loaded / first tick / first rAF are cached too without

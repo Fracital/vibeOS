@@ -360,8 +360,15 @@ export const installWasmApp = async (input: string): Promise<InstalledWasmApp> =
 	if (prior.length > 32) throw new Error('Maximum 32 installed WASM applications');
 	try {
 		localStorage.setItem(storageKey, JSON.stringify(prior));
-	} catch {
-		throw new Error('Cannot persist WASM application registration');
+	} catch (error) {
+		const isQuota =
+			error instanceof DOMException &&
+			(error.name === 'QuotaExceededError' || error.name === 'NS_ERROR_DOM_QUOTA_REACHED');
+		if (isQuota) {
+			console.warn('vibeOS: storage quota exceeded while persisting WASM app registration; continuing in-memory', error);
+		} else {
+			console.warn('vibeOS: cannot persist WASM application registration; continuing in-memory', error);
+		}
 	}
 	const file = wasmDesktopFile(installed);
 	void installUserApplication(file.name, file.text).catch((error: unknown) => console.warn('vibeOS: could not write ' + file.name, error));

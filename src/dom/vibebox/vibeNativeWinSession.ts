@@ -9,7 +9,6 @@ import { domCodeToPs2Scancodes } from './vibeDosProtocol';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import {
-	VIBE_CORE_WASM_URL,
 	altSpaceShortcutScancode,
 	ctrlShiftEscShortcutScancode,
 	printScreenShortcutScancode,
@@ -1633,11 +1632,13 @@ function loadMsstylesPartRgba(url: string, nativeW: number, nativeH: number): Pr
 	return p;
 }
 
+const VIBE_NATIVE_WIN_WASM_URL = '/vibedos-wasm/vibe-native-win.wasm';
+
 function loadNativeWinWasmModule(): Promise<WebAssembly.Module> {
 	if (cachedNativeModule) return cachedNativeModule;
 	cachedNativeModule = (async () => {
-		const res = await fetch(assetUrl(VIBE_CORE_WASM_URL));
-		if (!res.ok) throw new Error(`${VIBE_CORE_WASM_URL}: HTTP ${res.status} ${res.statusText}`.trim());
+		const res = await fetch(assetUrl(VIBE_NATIVE_WIN_WASM_URL));
+		if (!res.ok) throw new Error(`${VIBE_NATIVE_WIN_WASM_URL}: HTTP ${res.status} ${res.statusText}`.trim());
 		if (
 			typeof WebAssembly.compileStreaming === 'function' &&
 			res.headers.get('content-type')?.includes('application/wasm')
@@ -2346,7 +2347,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			});
 			const exportsObj = inst.exports as unknown as Partial<NativeWinWasmExports>;
 			if (typeof exportsObj.vibe_native_win_create !== 'function' || !exportsObj.memory) {
-				throw new Error('vibe-core.wasm does not export vibe_native_win_create (rebuild vibe-wasm)');
+				throw new Error('vibe-native-win.wasm does not export vibe_native_win_create (rebuild with tooling/build-vibe-core-wasm.sh native-win)');
 			}
 			const wasm = exportsObj as NativeWinWasmExports;
 			this.wasm = wasm;

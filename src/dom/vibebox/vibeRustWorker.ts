@@ -28,13 +28,23 @@ type WorkerRequest =
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
 	| { type: 'cursorEra'; set: string | null }
-	| { type: 'windowPolling'; active: boolean };
+	| { type: 'windowPolling'; active: boolean }
+	| { type: 'profilerSetEnabled'; enabled: boolean }
+	| { type: 'profilerSetRecording'; recording: boolean }
+	| { type: 'profilerReset' }
+	| { type: 'profilerScanModules' }
+	| { type: 'profilerPoll'; includeDebugger?: boolean; memAddr?: number | null }
+	| { type: 'profilerBpAdd'; addr: number }
+	| { type: 'profilerBpRemove'; addr: number }
+	| { type: 'profilerBpClear' }
+	| { type: 'profilerSetPaused'; paused: boolean };
 
 type WorkerEvent =
 	| RustWorkerEvent
 	| { type: 'frame'; seq: number; width: number; height: number; isGraphical: boolean; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }
 	| { type: 'screenSize'; width: number; height: number; isGraphical: boolean }
-	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason };
+	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason }
+	| { type: 'profilerData'; profileJson: string | null; debuggerJson: string | null; paused: boolean };
 
 interface CoreExports {
 	memory?: WebAssembly.Memory;
@@ -102,6 +112,18 @@ interface CoreExports {
 	vibe_mix_audio_samples?(h: number, outPtr: number, frames: number, sampleRate: number): number;
 	vibe_take_host_launch?(h: number, outPtr: number, maxLen: number): number;
 	vibe_take_coexec_app?(h: number, outPtr: number, maxLen: number): number;
+	vibe_profiler_set_enabled?(h: number, enabled: number): void;
+	vibe_profiler_set_recording?(h: number, recording: number): void;
+	vibe_profiler_reset?(h: number): void;
+	vibe_profiler_scan_modules?(h: number): number;
+	vibe_profiler_get_profile_json?(h: number, outLenPtr: number): number;
+	vibe_profiler_get_debugger_json?(h: number, memAddr: bigint, outLenPtr: number): number;
+	vibe_profiler_bp_add?(h: number, addr: number): void;
+	vibe_profiler_bp_remove?(h: number, addr: number): void;
+	vibe_profiler_bp_clear?(h: number): void;
+	vibe_profiler_record_present_ms?(h: number, ms: number): void;
+	vibe_profiler_set_paused?(h: number, paused: number): void;
+	vibe_profiler_is_paused?(h: number): number;
 }
 
 // wasm32 addresses come back from exports as signed i32: every one past 2 GiB (XP and 7 guests with a
@@ -121,7 +143,9 @@ const SLOT_BYTES = TILE * TILE * 4;
 // guest instructions one slice may run; the time budget ends most slices first
 const SLICE_MAX_INSTRUCTIONS = 120_000_000;
 // a slice runs the guest this long, then the worker presents and reads messages (input, acks)
-const SLICE_MS = 4;
+const SLICE_MS = 6;
+// slightly longer slice while the previous frame is still being presented on the main thread
+const SLICE_INFLIGHT_MS = 8;
 // high-budget burst slice parameters while a live display resize batch is active
 const RESIZE_BURST_MAX_INSNS = 8_000_000;
 const RESIZE_BURST_SLICE_MS = 60;
@@ -966,9 +990,13 @@ function present(now: number): void {
 	}
 	inflight = true;
 	inflightSinceMs = performance.now();
+	const convertMs = inflightSinceMs - t0;
 	win.frames++;
 	win.tiles += n;
-	win.convertMs += performance.now() - t0;
+	win.convertMs += convertMs;
+	if (profilerEnabled && ex.vibe_profiler_record_present_ms) {
+		ex.vibe_profiler_record_present_ms(h, convertMs);
+	}
 	post({ type: 'frame', seq, width, height, isGraphical, count: n, rects: rectsBuf, pixels: pixelsBuf }, [rectsBuf, pixelsBuf]);
 	if (holdState === 'release') emitScreenSize();
 	if (released !== null) post({ type: 'splashRelease', reason: released });
@@ -1192,7 +1220,7 @@ function slice(): void {
 			schedule(x.vibe_is_halted(h) !== 0);
 			return;
 		}
-		x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, SLICE_MS);
+		x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, inflight ? SLICE_INFLIGHT_MS : SLICE_MS);
 		flushPendingMouse();
 		const t1 = performance.now();
 		win.slices++;
@@ -1409,7 +1437,86 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 				}
 			}
 			break;
+		case 'profilerSetEnabled':
+			profilerEnabled = Boolean(msg.enabled);
+			if (x && h && !restoring && x.vibe_profiler_set_enabled) {
+				x.vibe_profiler_set_enabled(h, profilerEnabled ? 1 : 0);
+			}
+			break;
+		case 'profilerSetRecording':
+			if (x && h && !restoring && x.vibe_profiler_set_recording) {
+				x.vibe_profiler_set_recording(h, msg.recording ? 1 : 0);
+			}
+			break;
+		case 'profilerReset':
+			if (x && h && !restoring && x.vibe_profiler_reset) {
+				x.vibe_profiler_reset(h);
+			}
+			break;
+		case 'profilerScanModules':
+			if (x && h && !restoring && x.vibe_profiler_scan_modules) {
+				x.vibe_profiler_scan_modules(h);
+			}
+			break;
+		case 'profilerBpAdd':
+			if (x && h && !restoring && x.vibe_profiler_bp_add) {
+				x.vibe_profiler_bp_add(h, msg.addr >>> 0);
+			}
+			break;
+		case 'profilerBpRemove':
+			if (x && h && !restoring && x.vibe_profiler_bp_remove) {
+				x.vibe_profiler_bp_remove(h, msg.addr >>> 0);
+			}
+			break;
+		case 'profilerBpClear':
+			if (x && h && !restoring && x.vibe_profiler_bp_clear) {
+				x.vibe_profiler_bp_clear(h);
+			}
+			break;
+		case 'profilerSetPaused':
+			if (x && h && !restoring && x.vibe_profiler_set_paused) {
+				x.vibe_profiler_set_paused(h, msg.paused ? 1 : 0);
+			}
+			break;
+		case 'profilerPoll':
+			if (x && h && !restoring) {
+				pollProfiler(Boolean(msg.includeDebugger), msg.memAddr ?? null);
+			}
+			break;
 	}
+}
+
+let profilerEnabled = false;
+let profilerLenPtr = 0;
+
+function readProfilerJson(ptr: number, lenPtr: number): string | null {
+	if (!ptr) return null;
+	const len = memView().getUint32(lenPtr, true);
+	return len > 0 ? str(ptr, len) : null;
+}
+
+function pollProfiler(includeDebugger: boolean, memAddr: number | null): void {
+	const ex = x;
+	if (!ex || !h) return;
+	if (!profilerLenPtr) {
+		profilerLenPtr = ex.vibe_alloc(4) >>> 0;
+		if (!profilerLenPtr) return;
+	}
+	let profileJson: string | null = null;
+	if (ex.vibe_profiler_get_profile_json) {
+		memView().setUint32(profilerLenPtr, 0, true);
+		const ptr = ex.vibe_profiler_get_profile_json(h, profilerLenPtr) >>> 0;
+		profileJson = readProfilerJson(ptr, profilerLenPtr);
+	}
+	let debuggerJson: string | null = null;
+	if (includeDebugger && ex.vibe_profiler_get_debugger_json) {
+		memView().setUint32(profilerLenPtr, 0, true);
+		const addr = memAddr !== null && Number.isFinite(memAddr) ? BigInt(memAddr >>> 0) : 0xffff_ffff_ffff_ffffn;
+		const ptr = ex.vibe_profiler_get_debugger_json(h, addr, profilerLenPtr) >>> 0;
+		debuggerJson = readProfilerJson(ptr, profilerLenPtr);
+	}
+	const paused = ex.vibe_profiler_is_paused ? ex.vibe_profiler_is_paused(h) !== 0 : false;
+	post({ type: 'profilerData', profileJson, debuggerJson, paused });
 }
 
 self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
