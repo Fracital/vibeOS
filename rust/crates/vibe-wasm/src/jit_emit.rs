@@ -34,7 +34,7 @@ pub const MODE_USER: u32 = 1 << 2;
 pub const MODE_ELIGIBLE: u32 = 1 << 3;
 pub const MODE_PAE: u32 = 1 << 4;
 
-pub const MAX_BATCH_BLOCKS: usize = 48;
+pub const MAX_BATCH_BLOCKS: usize = 256;
 pub const MAX_BLOCK_INSNS: usize = 64;
 pub const MAX_BLOCK_BYTES: usize = 512;
 

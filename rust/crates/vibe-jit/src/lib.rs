@@ -2645,6 +2645,8 @@ struct PageBlock {
 	/// instruction bytes (the write watch); `bytes` may extend past them for a fault block
 	code_len: u16,
 	bytes: Vec<u8>,
+	/// For a 2-page straddling block, the other physical page holding the remaining bytes.
+	partner_page: Option<u64>,
 }
 
 /// Where a machine-mode block came from: its physical page and the bytes it was compiled
@@ -2654,6 +2656,9 @@ pub(crate) struct PageInfo {
 	off: u16,
 	code_len: u16,
 	bytes: Vec<u8>,
+	/// Optional second physical page and its bytes (starting at offset 0) for straddling blocks.
+	page_2: Option<u64>,
+	bytes_2: Vec<u8>,
 }
 
 fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
@@ -2661,11 +2666,16 @@ fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
 	let mut min_off = usize::MAX;
 	let mut max_code_end = 0usize;
 	let mut max_bytes_end = 0usize;
+	let mut bytes_2_len = 0usize;
 	for bb in &plan.blocks {
 		let lin = st.seg_base[CS].wrapping_add(bb.start) & lmask;
 		let off = (lin & 0xFFF) as usize;
 		let last = bb.insns.last().unwrap();
-		let clen = ((last.ip.wrapping_sub(bb.start) + last.ins.len() as u64) as usize).min(0x1000 - off);
+		let raw_clen = (last.ip.wrapping_sub(bb.start) + last.ins.len() as u64) as usize;
+		let clen = raw_clen.min(0x1000 - off);
+		if raw_clen > 0x1000 - off && plan.phys_page_2.is_some() {
+			bytes_2_len = bytes_2_len.max(raw_clen - (0x1000 - off));
+		}
 		// a fault block (invalid opcode, fetch fault) compares a whole decode window, so it also
 		// goes when the bytes after it change
 		let n = if last.fault.is_some() { clen.max(15).min(0x1000 - off) } else { clen };
@@ -2679,7 +2689,18 @@ fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
 	if let Some(r) = st.phys_read {
 		unsafe { r(st.bus_ctx, st.code_page + min_off as u64, bytes.as_mut_ptr(), n as u32) };
 	}
-	PageInfo { page: st.code_page, off: min_off as u16, code_len, bytes }
+	let (page_2, bytes_2) = if let Some(p2) = plan.phys_page_2 {
+		let mut b2 = vec![0u8; bytes_2_len];
+		if bytes_2_len > 0
+			&& let Some(r) = st.phys_read
+		{
+			unsafe { r(st.bus_ctx, p2, b2.as_mut_ptr(), bytes_2_len as u32) };
+		}
+		(Some(p2), b2)
+	} else {
+		(None, Vec::new())
+	};
+	PageInfo { page: st.code_page, off: min_off as u16, code_len, bytes, page_2, bytes_2 }
 }
 
 /// A block for a compile worker.
@@ -3240,37 +3261,45 @@ impl Jit {
 		self.stats.guest_insns += len;
 		self.cache.insert(key, (f, len));
 		if let Some(p) = page {
-			if fresh && self.aot.is_some() {
+			if fresh && self.aot.is_some() && p.page_2.is_none() {
 				self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, block));
 			}
-			let first_on_page = !self.by_page.contains_key(&p.page);
-			self.by_page.entry(p.page).or_default().push(PageBlock { key, off: p.off, code_len: p.code_len, bytes: p.bytes });
-			self.new_blocks.push((p.page, p.off, p.code_len));
-			if first_on_page {
-				if let Some(cb) = st.on_code_install {
-					unsafe { cb(st.bus_ctx, p.page) };
-				}
-				let pg = p.page >> 12;
-				if !st.code_watch.is_null() && pg < st.code_watch_pages {
-					unsafe {
-						let byte = st.code_watch.add((pg >> 3) as usize);
-						*byte |= 1u8 << (pg & 7);
+			let mut regs = Vec::with_capacity(if p.page_2.is_some() { 2 } else { 1 });
+			regs.push((p.page, p.off, p.code_len, p.bytes, p.page_2));
+			if let Some(p2) = p.page_2 {
+				let b2_len = p.bytes_2.len() as u16;
+				regs.push((p2, 0u16, b2_len, p.bytes_2, Some(p.page)));
+			}
+			for (pg_addr, off, code_len, bytes, partner_page) in regs {
+				let first_on_page = !self.by_page.contains_key(&pg_addr);
+				self.by_page.entry(pg_addr).or_default().push(PageBlock { key, off, code_len, bytes, partner_page });
+				self.new_blocks.push((pg_addr, off, code_len));
+				if first_on_page {
+					if let Some(cb) = st.on_code_install {
+						unsafe { cb(st.bus_ctx, pg_addr) };
 					}
-				}
-				if !st.tlb_w.is_null() && !std::ptr::eq(st.tlb_w, EMPTY_TLB.as_ptr()) {
-					// Prevent same-slice direct RAM writes from bypassing SMC detection on a newly watched page.
-					unsafe {
-						let tlb = std::slice::from_raw_parts_mut(st.tlb_w, TLB_SIZE);
-						if !st.ram_base.is_null() {
-							let target_host = (st.ram_base as u64).wrapping_add(p.page);
-							for e in tlb {
-								if e.tag != u64::MAX && e.tag.wrapping_add(e.addend) == target_host {
+					let pg = pg_addr >> 12;
+					if !st.code_watch.is_null() && pg < st.code_watch_pages {
+						unsafe {
+							let byte = st.code_watch.add((pg >> 3) as usize);
+							*byte |= 1u8 << (pg & 7);
+						}
+					}
+					if !st.tlb_w.is_null() && !std::ptr::eq(st.tlb_w, EMPTY_TLB.as_ptr()) {
+						// Prevent same-slice direct RAM writes from bypassing SMC detection on a newly watched page.
+						unsafe {
+							let tlb = std::slice::from_raw_parts_mut(st.tlb_w, TLB_SIZE);
+							if !st.ram_base.is_null() {
+								let target_host = (st.ram_base as u64).wrapping_add(pg_addr);
+								for e in tlb {
+									if e.tag != u64::MAX && e.tag.wrapping_add(e.addend) == target_host {
+										e.tag = u64::MAX;
+									}
+								}
+							} else {
+								for e in tlb {
 									e.tag = u64::MAX;
 								}
-							}
-						} else {
-							for e in tlb {
-								e.tag = u64::MAX;
 							}
 						}
 					}
@@ -3324,18 +3353,33 @@ impl Jit {
 			};
 			if let (Some(p), Some(r)) = (&d.page, st.phys_read) {
 				let n = p.bytes.len();
+				let mut matched = true;
 				if n <= 4096 {
 					let mut now = [0u8; 4096];
 					unsafe { r(st.bus_ctx, p.page + p.off as u64, now.as_mut_ptr(), n as u32) };
 					if now[..n] != p.bytes[..] {
-						continue;
+						matched = false;
 					}
 				} else {
 					let mut now = vec![0u8; n];
 					unsafe { r(st.bus_ctx, p.page + p.off as u64, now.as_mut_ptr(), n as u32) };
 					if now != p.bytes {
-						continue;
+						matched = false;
 					}
+				}
+				if matched
+					&& let Some(p2) = p.page_2
+					&& !p.bytes_2.is_empty()
+				{
+					let mut now2 = [0u8; 16];
+					let n2 = p.bytes_2.len();
+					unsafe { r(st.bus_ctx, p2, now2.as_mut_ptr(), n2 as u32) };
+					if now2[..n2] != p.bytes_2[..] {
+						matched = false;
+					}
+				}
+				if !matched {
+					continue;
 				}
 			}
 			self.stats.codegen_ns += d.codegen_ns;
@@ -3374,7 +3418,7 @@ impl Jit {
 			now == bytes
 		})?;
 		self.stats.aot_hits += 1;
-		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.clone() };
+		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.clone(), page_2: None, bytes_2: Vec::new() };
 		Some(self.install(st, key, &c.block, Some(page), false))
 	}
 
@@ -3483,8 +3527,18 @@ impl Jit {
 				keep.push(b);
 				continue;
 			}
-			self.cache.remove(&b.key);
-			self.stats.invalidated += 1;
+			if self.cache.remove(&b.key).is_some() {
+				self.stats.invalidated += 1;
+			}
+			if let Some(partner) = b.partner_page
+				&& partner != page
+				&& let Some(plist) = self.by_page.get_mut(&partner)
+			{
+				plist.retain(|pb| pb.key != b.key);
+				if plist.is_empty() {
+					self.by_page.remove(&partner);
+				}
+			}
 			for s in self.incoming.remove(&b.key).unwrap_or_default() {
 				unsafe {
 					(*s).len.store(u64::MAX, Ordering::Release);

@@ -657,6 +657,82 @@ fn read_vext(spec: &str) -> Result<Vec<u8>, String> {
 	}
 }
 
+/// Uses `existing` when present; otherwise, for local uncompressed `.vds` files of large guests
+/// (>= 128 MiB RAM), materializes a sparse `<stem>.ram` sidecar next to the `.vds` file so
+/// subsequent KVM/Rust runs can use instant `MAP_PRIVATE` demand paging.
+fn resolve_or_materialize_ram_sidecar(
+	snapshot: &str,
+	vds: &[u8],
+	existing: Option<PathBuf>,
+	memory_explicit: bool,
+) -> Option<PathBuf> {
+	if existing.is_some() || memory_explicit {
+		return existing;
+	}
+	if snapshot.starts_with("http://") || snapshot.starts_with("https://") {
+		return None;
+	}
+	let vds_path = Path::new(snapshot);
+	if vds_path.extension().and_then(|e| e.to_str()) != Some("vds") {
+		return None;
+	}
+	let vds_meta = std::fs::metadata(vds_path).ok()?;
+	let sidecar = vds_path.with_extension("ram");
+	let (raw_ram_size, ram_pages) = vibe_dev::snapshot::parse_ram_image(vds).ok()?;
+	let size = raw_ram_size.max(0x11_0000);
+	const MIN_SIDECAR_BYTES: u64 = 128 * 1024 * 1024;
+	if size < MIN_SIDECAR_BYTES {
+		return None;
+	}
+	if let Ok(sc_meta) = std::fs::metadata(&sidecar) {
+		let up_to_date = match (sc_meta.modified(), vds_meta.modified()) {
+			(Ok(sc_m), Ok(vds_m)) => sc_m >= vds_m,
+			_ => true,
+		};
+		if sc_meta.len() == size && up_to_date {
+			return Some(sidecar);
+		}
+	}
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::FileExt;
+		let tmp = sidecar.with_extension(format!("ram.{}.tmp", std::process::id()));
+		let ok = (|| -> std::io::Result<()> {
+			let f = std::fs::File::create(&tmp)?;
+			f.set_len(size)?;
+			let page = vibe_dev::snapshot::PAGE as u64;
+			const BATCH: usize = 512 * 1024;
+			let mut buf = Vec::with_capacity(BATCH);
+			let mut run_start = 0u64;
+			for &(idx, data) in &ram_pages {
+				let off = idx as u64 * page;
+				let Some(end) = off.checked_add(data.len() as u64) else { continue };
+				if end > size || vibe_dev::snapshot::is_zero_slice(data) {
+					continue;
+				}
+				if !buf.is_empty() && (off != run_start + buf.len() as u64 || buf.len() + data.len() > BATCH) {
+					f.write_all_at(&buf, run_start)?;
+					buf.clear();
+				}
+				if buf.is_empty() {
+					run_start = off;
+				}
+				buf.extend_from_slice(data);
+			}
+			if !buf.is_empty() {
+				f.write_all_at(&buf, run_start)?;
+			}
+			Ok(())
+		})()
+		.is_ok();
+		if ok && std::fs::rename(&tmp, &sidecar).is_ok() {
+			return Some(sidecar);
+		}
+		let _ = std::fs::remove_file(&tmp);
+	}
+	None
+}
+
 /// Builds and restores an engine of `kind` from the parsed options. Prints the restore timing.
 pub fn open_engine(kind: EngineKind, o: &RunOpts, vds: &[u8]) -> Result<Box<dyn Engine>, String> {
 	open_engine_with_ram(kind, o, vds, RAM_IMAGE.get().cloned().flatten())
@@ -739,7 +815,8 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				let src = vext::VextSource::parse(&read_vext(v)?)?;
 				cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
 			}
-			let m = match &ram {
+			let ram_path = resolve_or_materialize_ram_sidecar(&o.snapshot, vds, ram, o.memory_explicit);
+			let m = match &ram_path {
 				Some(ram_path) => Machine::restore_with_ram(vds, vibe_dev::ram::RamBacking::MapPrivate(ram_path.clone()), cfg),
 				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
 			}
@@ -751,7 +828,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 					let mut fallback = o.clone();
 					fallback.engine = EngineKind::Rust;
 					fallback.engine_explicit = true;
-					return open_engine_with_ram(EngineKind::Rust, &fallback, vds, ram);
+					return open_engine_with_ram(EngineKind::Rust, &fallback, vds, ram_path);
 				}
 				Err(err) => return Err(err),
 			};

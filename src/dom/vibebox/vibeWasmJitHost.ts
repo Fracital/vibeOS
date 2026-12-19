@@ -1,6 +1,6 @@
 // Browser/V8 host driver for the shared-memory x86-to-WASM Dynamic Block JIT in vibe-core.wasm.
 //
-// Each compiled WebAssembly.Module holds a batch of up to 48 interconnected basic blocks importing
+// Each compiled WebAssembly.Module holds a batch of up to 256 interconnected basic blocks importing
 // vibe-core.wasm's own WebAssembly.Memory and env.tlb_miss(va, isWrite) -> i32. Hot guest x86
 // executes directly in V8 TurboFan / SpiderMonkey Ion native code; unsupported ops, MMIO, page
 // faults, and SMC writes bail cleanly back to vibe-cpu.
@@ -32,6 +32,18 @@ interface CompiledBatch {
 interface BlockEntry {
 	batch: CompiledBatch;
 	blockId: number;
+}
+
+interface PendingCompile {
+	key: bigint;
+	bytes: Uint8Array;
+	entries: Array<{ eip: number; blockId: number }>;
+	pages: number[];
+	modeFlags: number;
+	cr3: number;
+	csBase: number;
+	generation: number;
+	cancelled: boolean;
 }
 
 export interface JitStats {
@@ -67,7 +79,9 @@ const MODE_PAGING = 1 << 1;
 
 const HOT_THRESHOLD = 2;
 const MAX_COMPILES_PER_SLICE = 16;
-const MAX_CACHED_BATCHES = 512;
+const MAX_CACHED_BATCHES = 2048;
+const MAX_ASYNC_IN_FLIGHT = 8;
+const MAX_PENDING_QUEUE = 64;
 const MAX_BLACKLIST = 8192;
 const JIT_CHUNK_INSNS = 500_000;
 const INTERP_BAIL_INSNS = 256;
@@ -84,6 +98,11 @@ export class VibeWasmJitHost {
 	private blacklist = new Set<bigint>();
 	private pageToBatches = new Map<number, Set<CompiledBatch>>();
 	private batches = new Map<number, CompiledBatch>();
+	private inFlight = new Set<bigint>();
+	private inFlightJobs = new Set<PendingCompile>();
+	private pendingQueue: PendingCompile[] = [];
+	private generation = 0;
+	private disposed = false;
 	private cachedBuf: ArrayBufferLike | null = null;
 	private cachedU32: Uint32Array | null = null;
 	private readonly tlbMissFn: (va: number, isWrite: number) => number;
@@ -132,6 +151,7 @@ export class VibeWasmJitHost {
 	}
 
 	dispose(): void {
+		this.disposed = true;
 		this.reset();
 		if (this.scratchPtr) {
 			this.x.vibe_free(this.scratchPtr, 16);
@@ -140,6 +160,13 @@ export class VibeWasmJitHost {
 	}
 
 	reset(): void {
+		this.generation++;
+		for (const job of this.inFlightJobs) {
+			job.cancelled = true;
+		}
+		this.inFlightJobs.clear();
+		this.inFlight.clear();
+		this.pendingQueue.length = 0;
 		this.blocks.clear();
 		this.hotCounts.clear();
 		this.blacklist.clear();
@@ -165,66 +192,51 @@ export class VibeWasmJitHost {
 		return (BigInt(domain) << 32n) | BigInt(pc);
 	}
 
+	private removeBatchReferences(batch: CompiledBatch, skipPhysPage?: number): void {
+		for (const k of batch.entries) {
+			const cur = this.blocks.get(k);
+			if (cur && cur.batch === batch) {
+				this.blocks.delete(k);
+			}
+		}
+		for (const p of batch.pages) {
+			if (p !== skipPhysPage) {
+				const other = this.pageToBatches.get(p);
+				other?.delete(batch);
+				if (other && other.size === 0) this.pageToBatches.delete(p);
+			}
+		}
+	}
+
+	private evictOldestQuarter(): void {
+		const evictCount = Math.max(1, Math.floor(this.batches.size / 4));
+		let removed = 0;
+		for (const [id, batch] of this.batches) {
+			if (removed >= evictCount) break;
+			this.batches.delete(id);
+			this.removeBatchReferences(batch);
+			removed++;
+		}
+	}
+
 	private invalidatePhysPage(physPage: number): void {
-		const set = this.pageToBatches.get(physPage >>> 0);
+		const phys = physPage >>> 0;
+		for (const job of this.inFlightJobs) {
+			if (job.pages.includes(phys)) {
+				job.cancelled = true;
+			}
+		}
+		const set = this.pageToBatches.get(phys);
 		if (!set) return;
 		this.stats.smcInvalidations++;
 		for (const batch of set) {
 			this.batches.delete(batch.id);
-			for (const k of batch.entries) {
-				const cur = this.blocks.get(k);
-				if (cur && cur.batch === batch) {
-					this.blocks.delete(k);
-				}
-			}
-			for (const p of batch.pages) {
-				if (p !== physPage) {
-					const other = this.pageToBatches.get(p);
-					other?.delete(batch);
-					if (other && other.size === 0) this.pageToBatches.delete(p);
-				}
-			}
+			this.removeBatchReferences(batch, phys);
 		}
-		this.pageToBatches.delete(physPage >>> 0);
+		this.pageToBatches.delete(phys);
 	}
 
-	private compileFromSeed(eip: number, modeFlags: number, cr3: number, csBase: number): BlockEntry | null {
-		if (!this.scratchPtr) return null;
-		const mem32 = this.u32();
-		const seedOff = this.scratchPtr >>> 2;
-		const outLenOff = seedOff + 1;
-		mem32[seedOff] = eip >>> 0;
-		mem32[outLenOff] = 0;
-
-		const wasmPtr = this.x.vibe_jit_compile_batch!(this.h, this.scratchPtr, 1, this.scratchPtr + 4) >>> 0;
-		const wasmLen = this.u32()[outLenOff] >>> 0;
-		if (!wasmPtr || !wasmLen) {
-			const key = this.makeKey(modeFlags, cr3, csBase, eip);
-			if (this.blacklist.size >= MAX_BLACKLIST) this.blacklist.clear();
-			this.blacklist.add(key);
-			return null;
-		}
-
-		let instance: WebAssembly.Instance;
-		try {
-			const bytes = new Uint8Array(this.x.memory.buffer, wasmPtr, wasmLen).slice();
-			this.x.vibe_free(wasmPtr, wasmLen);
-			const mod = new WebAssembly.Module(bytes);
-			instance = new WebAssembly.Instance(mod, {
-				env: {
-					memory: this.x.memory,
-					tlb_miss: this.tlbMissFn,
-				},
-			});
-		} catch {
-			this.stats.compileErrors++;
-			const key = this.makeKey(modeFlags, cr3, csBase, eip);
-			if (this.blacklist.size >= MAX_BLACKLIST) this.blacklist.clear();
-			this.blacklist.add(key);
-			return null;
-		}
-
-		const run = instance.exports.run as (entryId: number, maxInsns: number) => number;
+	private readMetaSnapshot(): { entries: Array<{ eip: number; blockId: number }>; pages: number[] } | null {
 		const metaPtr = this.x.vibe_jit_meta_ptr!(this.h) >>> 0;
 		const metaLen = this.x.vibe_jit_meta_len!(this.h) >>> 0;
 		if (!metaPtr || metaLen < 2) return null;
@@ -233,36 +245,61 @@ export class VibeWasmJitHost {
 		const mBase = metaPtr >>> 2;
 		const entryCount = view[mBase] >>> 0;
 		const pageCount = view[mBase + 1] >>> 0;
+		const entries: Array<{ eip: number; blockId: number }> = new Array(entryCount);
+		for (let i = 0; i < entryCount; i++) {
+			entries[i] = {
+				eip: view[mBase + 2 + i * 2] >>> 0,
+				blockId: view[mBase + 2 + i * 2 + 1] >>> 0,
+			};
+		}
+		const pStart = mBase + 2 + entryCount * 2;
+		const pages: number[] = new Array(pageCount);
+		for (let i = 0; i < pageCount; i++) {
+			pages[i] = view[pStart + i] >>> 0;
+		}
+		return { entries, pages };
+	}
 
-		// Simple FIFO eviction when cache reaches cap
+	private installBatch(
+		mod: WebAssembly.Module,
+		entries: Array<{ eip: number; blockId: number }>,
+		pages: number[],
+		modeFlags: number,
+		cr3: number,
+		csBase: number
+	): BlockEntry | null {
+		const instance = new WebAssembly.Instance(mod, {
+			env: {
+				memory: this.x.memory,
+				tlb_miss: this.tlbMissFn,
+			},
+		});
+		const run = instance.exports.run as (entryId: number, maxInsns: number) => number;
+
 		if (this.batches.size >= MAX_CACHED_BATCHES) {
-			this.reset();
+			this.evictOldestQuarter();
 		}
 
 		const batch: CompiledBatch = {
 			id: this.nextBatchId++,
 			run,
 			entries: [],
-			pages: [],
+			pages: pages.slice(),
 			cr3,
 		};
 		this.batches.set(batch.id, batch);
 
 		let firstEntry: BlockEntry | null = null;
-		for (let i = 0; i < entryCount; i++) {
-			const bEip = view[mBase + 2 + i * 2] >>> 0;
-			const bId = view[mBase + 2 + i * 2 + 1] >>> 0;
-			const key = this.makeKey(modeFlags, cr3, csBase, bEip);
-			const entry: BlockEntry = { batch, blockId: bId };
+		for (let i = 0; i < entries.length; i++) {
+			const key = this.makeKey(modeFlags, cr3, csBase, entries[i].eip);
+			const entry: BlockEntry = { batch, blockId: entries[i].blockId };
 			this.blocks.set(key, entry);
 			this.blacklist.delete(key);
 			batch.entries.push(key);
 			if (i === 0) firstEntry = entry;
 		}
-		const pStart = mBase + 2 + entryCount * 2;
-		for (let i = 0; i < pageCount; i++) {
-			const phys = view[pStart + i] >>> 0;
-			batch.pages.push(phys);
+		for (let i = 0; i < pages.length; i++) {
+			const phys = pages[i];
 			let set = this.pageToBatches.get(phys);
 			if (!set) {
 				set = new Set();
@@ -272,8 +309,111 @@ export class VibeWasmJitHost {
 		}
 
 		this.stats.compiledBatches++;
-		this.stats.compiledBlocks += entryCount;
+		this.stats.compiledBlocks += entries.length;
 		return firstEntry;
+	}
+
+	private blacklistKey(key: bigint): void {
+		if (this.blacklist.size >= MAX_BLACKLIST) this.blacklist.clear();
+		this.blacklist.add(key);
+	}
+
+	private drainPendingQueue(): void {
+		while (this.inFlightJobs.size < MAX_ASYNC_IN_FLIGHT && this.pendingQueue.length > 0) {
+			const job = this.pendingQueue.shift()!;
+			if (job.cancelled || job.generation !== this.generation || this.disposed) {
+				this.inFlight.delete(job.key);
+				continue;
+			}
+			this.launchAsyncCompile(job);
+		}
+	}
+
+	private launchAsyncCompile(job: PendingCompile): void {
+		this.inFlightJobs.add(job);
+		WebAssembly.compile(job.bytes as BufferSource).then(
+			(mod) => {
+				this.inFlightJobs.delete(job);
+				this.inFlight.delete(job.key);
+				if (!this.disposed && !job.cancelled && job.generation === this.generation) {
+					try {
+						this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase);
+					} catch {
+						this.stats.compileErrors++;
+						this.blacklistKey(job.key);
+					}
+				}
+				this.drainPendingQueue();
+			},
+			() => {
+				this.inFlightJobs.delete(job);
+				this.inFlight.delete(job.key);
+				if (!this.disposed && job.generation === this.generation) {
+					this.stats.compileErrors++;
+					this.blacklistKey(job.key);
+				}
+				this.drainPendingQueue();
+			}
+		);
+	}
+
+	private compileFromSeed(eip: number, modeFlags: number, cr3: number, csBase: number): BlockEntry | null {
+		if (!this.scratchPtr) return null;
+		const key = this.makeKey(modeFlags, cr3, csBase, eip);
+		if (this.inFlight.has(key)) return null;
+
+		const mem32 = this.u32();
+		const seedOff = this.scratchPtr >>> 2;
+		const outLenOff = seedOff + 1;
+		mem32[seedOff] = eip >>> 0;
+		mem32[outLenOff] = 0;
+
+		const wasmPtr = this.x.vibe_jit_compile_batch!(this.h, this.scratchPtr, 1, this.scratchPtr + 4) >>> 0;
+		const wasmLen = this.u32()[outLenOff] >>> 0;
+		if (!wasmPtr || !wasmLen) {
+			this.blacklistKey(key);
+			return null;
+		}
+
+		const bytes = new Uint8Array(this.x.memory.buffer, wasmPtr, wasmLen).slice();
+		this.x.vibe_free(wasmPtr, wasmLen);
+
+		const meta = this.readMetaSnapshot();
+		if (!meta) return null;
+
+		const useAsync = this.batches.size > 0 && typeof WebAssembly.compile === 'function';
+		if (useAsync) {
+			if (this.inFlightJobs.size >= MAX_ASYNC_IN_FLIGHT && this.pendingQueue.length >= MAX_PENDING_QUEUE) {
+				return null;
+			}
+			const job: PendingCompile = {
+				key,
+				bytes,
+				entries: meta.entries,
+				pages: meta.pages,
+				modeFlags,
+				cr3,
+				csBase,
+				generation: this.generation,
+				cancelled: false,
+			};
+			this.inFlight.add(key);
+			if (this.inFlightJobs.size < MAX_ASYNC_IN_FLIGHT) {
+				this.launchAsyncCompile(job);
+			} else {
+				this.pendingQueue.push(job);
+			}
+			return null;
+		}
+
+		try {
+			const mod = new WebAssembly.Module(bytes);
+			return this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase);
+		} catch {
+			this.stats.compileErrors++;
+			this.blacklistKey(key);
+			return null;
+		}
 	}
 
 	/**

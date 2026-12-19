@@ -32,7 +32,10 @@ pub mod abi {
 	pub const KVM_SET_IDENTITY_MAP_ADDR: u64 = 0x4008_ae48;
 	pub const KVM_CREATE_IRQCHIP: u64 = 0xae60;
 	pub const KVM_IRQ_LINE: u64 = 0x4008_ae61;
+	pub const KVM_GET_IRQCHIP: u64 = 0xc208_ae62;
+	pub const KVM_SET_IRQCHIP: u64 = 0x8208_ae63;
 	pub const KVM_CREATE_PIT2: u64 = 0x4040_ae77;
+	pub const KVM_SET_CLOCK: u64 = 0x4030_ae7b;
 	pub const KVM_RUN: u64 = 0xae80;
 	pub const KVM_GET_REGS: u64 = 0x8090_ae81;
 	pub const KVM_SET_REGS: u64 = 0x4090_ae82;
@@ -43,10 +46,25 @@ pub mod abi {
 	pub const KVM_SET_MSRS: u64 = 0x4008_ae89;
 	pub const KVM_GET_FPU: u64 = 0x81a0_ae8c;
 	pub const KVM_SET_FPU: u64 = 0x41a0_ae8d;
+	pub const KVM_GET_LAPIC: u64 = 0x8400_ae8e;
+	pub const KVM_SET_LAPIC: u64 = 0x4400_ae8f;
 	pub const KVM_SET_CPUID2: u64 = 0x4008_ae90;
+	pub const KVM_SET_MP_STATE: u64 = 0x4004_ae99;
+	pub const KVM_GET_PIT2: u64 = 0x8070_ae9f;
+	pub const KVM_SET_PIT2: u64 = 0x4070_aea0;
+	pub const KVM_SET_VCPU_EVENTS: u64 = 0x4040_aea0;
 	pub const KVM_SET_TSC_KHZ: u64 = 0xaea2;
 	pub const KVM_GET_TSC_KHZ: u64 = 0xaea3;
 	pub const KVM_ENABLE_CAP: u64 = 0x4068_aea3;
+	pub const KVM_GET_XSAVE: u64 = 0x9000_aea4;
+	pub const KVM_SET_XSAVE: u64 = 0x5000_aea5;
+
+	pub const KVM_IRQCHIP_PIC_MASTER: u32 = 0;
+	pub const KVM_IRQCHIP_PIC_SLAVE: u32 = 1;
+	pub const KVM_IRQCHIP_IOAPIC: u32 = 2;
+
+	pub const KVM_MP_STATE_RUNNABLE: u32 = 0;
+	pub const KVM_MP_STATE_HALTED: u32 = 3;
 
 	pub const MSR_IA32_SYSENTER_CS: u32 = 0x174;
 	pub const MSR_IA32_SYSENTER_ESP: u32 = 0x175;
@@ -64,7 +82,12 @@ pub mod abi {
 	pub const KVM_CAP_IRQCHIP: u64 = 0;
 	pub const KVM_CAP_HLT: u64 = 1;
 	pub const KVM_CAP_USER_MEMORY: u64 = 3;
+	pub const KVM_CAP_MP_STATE: u64 = 14;
 	pub const KVM_CAP_PIT2: u64 = 33;
+	pub const KVM_CAP_PIT_STATE2: u64 = 35;
+	pub const KVM_CAP_ADJUST_CLOCK: u64 = 39;
+	pub const KVM_CAP_VCPU_EVENTS: u64 = 41;
+	pub const KVM_CAP_XSAVE: u64 = 55;
 	pub const KVM_CAP_SYNC_REGS: u64 = 74;
 	pub const KVM_CAP_X2APIC_API: u64 = 129;
 	pub const KVM_CAP_IMMEDIATE_EXIT: u64 = 136;
@@ -280,10 +303,143 @@ pub mod abi {
 	}
 
 	#[repr(C)]
-	#[derive(Clone, Copy, Debug, Default)]
+	#[derive(Clone, Copy, Debug)]
 	pub struct KvmPitConfig {
 		pub flags: u32,
 		pub pad: [u32; 15],
+	}
+
+	impl Default for KvmPitConfig {
+		fn default() -> Self {
+			Self { flags: 0, pad: [0; 15] }
+		}
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy)]
+	pub struct KvmIrqchip {
+		pub chip_id: u32,
+		pub pad: u32,
+		pub chip: [u8; 512],
+	}
+
+	impl Default for KvmIrqchip {
+		fn default() -> Self {
+			Self { chip_id: 0, pad: 0, chip: [0; 512] }
+		}
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy)]
+	pub struct KvmLapicState {
+		pub regs: [u8; 1024],
+	}
+
+	impl Default for KvmLapicState {
+		fn default() -> Self {
+			Self { regs: [0; 1024] }
+		}
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy)]
+	pub struct KvmPitState2 {
+		pub channels: [[u8; 24]; 3],
+		pub flags: u32,
+		pub reserved: [u32; 9],
+	}
+
+	impl Default for KvmPitState2 {
+		fn default() -> Self {
+			Self { channels: [[0; 24]; 3], flags: 0, reserved: [0; 9] }
+		}
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmMpState {
+		pub mp_state: u32,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy)]
+	pub struct KvmVcpuEvents {
+		pub raw: [u8; 64],
+	}
+
+	impl Default for KvmVcpuEvents {
+		fn default() -> Self {
+			Self { raw: [0; 64] }
+		}
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmClockData {
+		pub clock: u64,
+		pub flags: u32,
+		pub pad0: u32,
+		pub realtime: u64,
+		pub host_tsc: u64,
+		pub pad: [u32; 4],
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy)]
+	pub struct KvmXsave {
+		pub region: [u32; 1024],
+	}
+
+	impl Default for KvmXsave {
+		fn default() -> Self {
+			Self { region: [0; 1024] }
+		}
+	}
+
+	pub const SYS_PERF_EVENT_OPEN: i64 = 298;
+	pub const PERF_TYPE_HARDWARE: u32 = 0;
+	pub const PERF_COUNT_HW_CPU_CYCLES: u64 = 0;
+	pub const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;
+	pub const PERF_FLAG_FD_CLOEXEC: u64 = 8;
+	pub const PERF_ATTR_FLAG_DISABLED: u64 = 0x1;
+	pub const PERF_ATTR_FLAG_EXCLUDE_HV: u64 = 0x40;
+	pub const PERF_ATTR_FLAG_EXCLUDE_HOST: u64 = 0x80000;
+	pub const PERF_EVENT_IOC_ENABLE: u64 = 0x2400;
+	pub const PERF_EVENT_IOC_DISABLE: u64 = 0x2401;
+	pub const PERF_EVENT_IOC_RESET: u64 = 0x2403;
+
+	#[repr(C)]
+	#[derive(Clone, Copy)]
+	pub struct PerfEventAttr {
+		pub type_: u32,
+		pub size: u32,
+		pub config: u64,
+		pub sample_period: u64,
+		pub sample_type: u64,
+		pub read_format: u64,
+		pub flags: u64,
+		pub wakeup_events: u32,
+		pub bp_type: u32,
+		pub config1: u64,
+		pub config2: u64,
+		pub branch_sample_type: u64,
+		pub sample_regs_user: u64,
+		pub sample_stack_user: u32,
+		pub clockid: i32,
+		pub sample_regs_intr: u64,
+		pub aux_watermark: u32,
+		pub sample_max_stack: u16,
+		pub reserved2: u16,
+		pub aux_sample_size: u32,
+		pub aux_action: u32,
+		pub sig_data: u64,
+		pub config3: u64,
+	}
+
+	impl Default for PerfEventAttr {
+		fn default() -> Self {
+			unsafe { std::mem::zeroed() }
+		}
 	}
 
 	#[repr(C)]
@@ -354,6 +510,8 @@ pub mod abi {
 		pub fn pthread_self() -> u64;
 		pub fn pthread_kill(thread: u64, sig: i32) -> i32;
 		pub fn sigaction(signum: i32, act: *const SigAction, oldact: *mut SigAction) -> i32;
+		pub fn read(fd: i32, buf: *mut c_void, count: usize) -> isize;
+		pub fn syscall(num: i64, ...) -> i64;
 	}
 }
 
@@ -566,6 +724,11 @@ pub struct KvmSession {
 	run_size: usize,
 	has_irqchip: bool,
 	has_pit2: bool,
+	has_pit_state2: bool,
+	has_mp_state: bool,
+	has_vcpu_events: bool,
+	has_adjust_clock: bool,
+	has_xsave: bool,
 	has_sync_regs: bool,
 	disabled_exits: u64,
 	tsc_khz: u32,
@@ -644,6 +807,16 @@ impl KvmSession {
 		} else {
 			false
 		};
+		let has_pit_state2 = has_pit2
+			&& unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_PIT_STATE2) } > 0;
+		let has_mp_state =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_MP_STATE) } > 0;
+		let has_vcpu_events =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_VCPU_EVENTS) } > 0;
+		let has_adjust_clock =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_ADJUST_CLOCK) } > 0;
+		let has_xsave =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_XSAVE) } > 0;
 		let has_sync_regs =
 			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_SYNC_REGS) } > 0;
 		let vcpu_fd = unsafe { abi::ioctl(vm_fd, abi::KVM_CREATE_VCPU, 0u64) };
@@ -686,6 +859,11 @@ impl KvmSession {
 			run_size: run_size as usize,
 			has_irqchip,
 			has_pit2,
+			has_pit_state2,
+			has_mp_state,
+			has_vcpu_events,
+			has_adjust_clock,
+			has_xsave,
 			has_sync_regs,
 			disabled_exits,
 			tsc_khz,
@@ -701,6 +879,31 @@ impl KvmSession {
 	#[inline]
 	pub fn has_pit2(&self) -> bool {
 		self.has_pit2
+	}
+
+	#[inline]
+	pub fn has_pit_state2(&self) -> bool {
+		self.has_pit_state2
+	}
+
+	#[inline]
+	pub fn has_mp_state(&self) -> bool {
+		self.has_mp_state
+	}
+
+	#[inline]
+	pub fn has_vcpu_events(&self) -> bool {
+		self.has_vcpu_events
+	}
+
+	#[inline]
+	pub fn has_adjust_clock(&self) -> bool {
+		self.has_adjust_clock
+	}
+
+	#[inline]
+	pub fn has_xsave(&self) -> bool {
+		self.has_xsave
 	}
 
 	#[inline]
@@ -893,6 +1096,99 @@ impl KvmSession {
 		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_FPU, fpu) };
 		if rc < 0 {
 			return Err(format!("KVM_SET_FPU failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	pub fn get_irqchip(&self, chip_id: u32) -> Result<abi::KvmIrqchip, String> {
+		let mut ic = abi::KvmIrqchip { chip_id, ..Default::default() };
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_GET_IRQCHIP, &mut ic) };
+		if rc < 0 {
+			return Err(format!("KVM_GET_IRQCHIP({chip_id}) failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(ic)
+	}
+
+	pub fn set_irqchip(&mut self, ic: &abi::KvmIrqchip) -> Result<(), String> {
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_SET_IRQCHIP, ic) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_IRQCHIP({}) failed: {}", ic.chip_id, std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	pub fn get_lapic(&self) -> Result<abi::KvmLapicState, String> {
+		let mut lapic = abi::KvmLapicState::default();
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_GET_LAPIC, &mut lapic) };
+		if rc < 0 {
+			return Err(format!("KVM_GET_LAPIC failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(lapic)
+	}
+
+	pub fn set_lapic(&mut self, lapic: &abi::KvmLapicState) -> Result<(), String> {
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_LAPIC, lapic) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_LAPIC failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	pub fn get_pit2(&self) -> Result<abi::KvmPitState2, String> {
+		let mut pit = abi::KvmPitState2::default();
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_GET_PIT2, &mut pit) };
+		if rc < 0 {
+			return Err(format!("KVM_GET_PIT2 failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(pit)
+	}
+
+	pub fn set_pit2(&mut self, pit: &abi::KvmPitState2) -> Result<(), String> {
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_SET_PIT2, pit) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_PIT2 failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	pub fn set_mp_state(&mut self, mp_state: u32) -> Result<(), String> {
+		let req = abi::KvmMpState { mp_state };
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_MP_STATE, &req) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_MP_STATE({mp_state}) failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	pub fn set_vcpu_events(&mut self, events: &abi::KvmVcpuEvents) -> Result<(), String> {
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_VCPU_EVENTS, events) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_VCPU_EVENTS failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	pub fn set_clock(&mut self, clock: &abi::KvmClockData) -> Result<(), String> {
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_SET_CLOCK, clock) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_CLOCK failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	pub fn get_xsave(&self) -> Result<abi::KvmXsave, String> {
+		let mut xs = abi::KvmXsave::default();
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_GET_XSAVE, &mut xs) };
+		if rc < 0 {
+			return Err(format!("KVM_GET_XSAVE failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(xs)
+	}
+
+	pub fn set_xsave(&mut self, xs: &abi::KvmXsave) -> Result<(), String> {
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_XSAVE, xs) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_XSAVE failed: {}", std::io::Error::last_os_error()));
 		}
 		Ok(())
 	}
@@ -1104,6 +1400,14 @@ mod tests {
 		assert_eq!(std::mem::size_of::<abi::KvmRunIo>(), 16);
 		assert_eq!(std::mem::size_of::<abi::KvmRunMmio>(), 24);
 		assert_eq!(std::mem::size_of::<abi::KvmPitConfig>(), 64);
+		assert_eq!(std::mem::size_of::<abi::KvmIrqchip>(), 520);
+		assert_eq!(std::mem::size_of::<abi::KvmLapicState>(), 1024);
+		assert_eq!(std::mem::size_of::<abi::KvmPitState2>(), 112);
+		assert_eq!(std::mem::size_of::<abi::KvmMpState>(), 4);
+		assert_eq!(std::mem::size_of::<abi::KvmVcpuEvents>(), 64);
+		assert_eq!(std::mem::size_of::<abi::KvmClockData>(), 48);
+		assert_eq!(std::mem::size_of::<abi::KvmXsave>(), 4096);
+		assert_eq!(std::mem::size_of::<abi::PerfEventAttr>(), 136);
 		assert_eq!(std::mem::size_of::<abi::KvmEnableCap>(), 104);
 		assert_eq!(std::mem::size_of::<abi::SigAction>(), 152);
 	}

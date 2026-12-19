@@ -569,6 +569,8 @@ export class VibeRustSession implements VmSession {
 	private dirtyMaxX = 0;
 	private dirtyMaxY = 0;
 	private hasDirty = false;
+	private dirtyRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+	private dirtyRectsOverflow = false;
 	private presentRafId: number | null = null;
 	// the first frame reports its size even when it matches the 720x400 default
 	private sized = false;
@@ -1036,6 +1038,8 @@ export class VibeRustSession implements VmSession {
 		this.dirtyMaxX = 0;
 		this.dirtyMaxY = 0;
 		this.hasDirty = false;
+		this.dirtyRects.length = 0;
+		this.dirtyRectsOverflow = false;
 	}
 
 	private cancelPresentRaf(): void {
@@ -1302,6 +1306,9 @@ export class VibeRustSession implements VmSession {
 			return;
 		}
 		// Resize canvas and repaint atomically in the same synchronous turn so no wiped frame flashes.
+		const rectsToDraw = !sizeChanged && !this.dirtyRectsOverflow && this.dirtyRects.length > 0
+			? this.dirtyRects.slice()
+			: null;
 		if (sizeChanged && ctx) {
 			canvas.width = backing.width;
 			canvas.height = backing.height;
@@ -1312,7 +1319,31 @@ export class VibeRustSession implements VmSession {
 			dh = backing.height;
 		}
 		this.resetDirtyRect();
-		if (ctx && dw > 0 && dh > 0) {
+		if (!ctx) return;
+		const bw = backing.width;
+		const bh = backing.height;
+		if (rectsToDraw) {
+			for (let i = 0; i < rectsToDraw.length; i++) {
+				const r = rectsToDraw[i];
+				let rx = r.x;
+				let ry = r.y;
+				let rw = r.w;
+				let rh = r.h;
+				if (rx < 0) { rw += rx; rx = 0; }
+				if (ry < 0) { rh += ry; ry = 0; }
+				if (rx + rw > bw) rw = bw - rx;
+				if (ry + rh > bh) rh = bh - ry;
+				if (rw > 0 && rh > 0) {
+					ctx.putImageData(backing, 0, 0, rx, ry, rw, rh);
+				}
+			}
+			return;
+		}
+		if (dx < 0) { dw += dx; dx = 0; }
+		if (dy < 0) { dh += dy; dy = 0; }
+		if (dx + dw > bw) dw = bw - dx;
+		if (dy + dh > bh) dh = bh - dy;
+		if (dw > 0 && dh > 0) {
 			ctx.putImageData(backing, 0, 0, dx, dy, dw, dh);
 		}
 	}
@@ -1360,11 +1391,15 @@ export class VibeRustSession implements VmSession {
 				if (w > 0 && h > 0 && x < dstW && y < dstH && off + tileBytes <= srcAll.byteLength) {
 					const copyW = Math.min(w, dstW - x);
 					const copyH = Math.min(h, dstH - y);
-					const copyRowBytes = copyW * 4;
-					for (let row = 0; row < copyH; row++) {
-						const srcRowStart = off + row * rowBytes;
-						const dstRowStart = ((y + row) * dstW + x) * 4;
-						dst.set(srcAll.subarray(srcRowStart, srcRowStart + copyRowBytes), dstRowStart);
+					if (x === 0 && copyW === dstW && w === dstW) {
+						dst.set(srcAll.subarray(off, off + copyH * rowBytes), y * dstW * 4);
+					} else {
+						const copyRowBytes = copyW * 4;
+						for (let row = 0; row < copyH; row++) {
+							const srcRowStart = off + row * rowBytes;
+							const dstRowStart = ((y + row) * dstW + x) * 4;
+							dst.set(srcAll.subarray(srcRowStart, srcRowStart + copyRowBytes), dstRowStart);
+						}
 					}
 					if (!this.hasDirty) {
 						this.hasDirty = true;
@@ -1377,6 +1412,14 @@ export class VibeRustSession implements VmSession {
 						if (y < this.dirtyMinY) this.dirtyMinY = y;
 						if (x + copyW > this.dirtyMaxX) this.dirtyMaxX = x + copyW;
 						if (y + copyH > this.dirtyMaxY) this.dirtyMaxY = y + copyH;
+					}
+					if (!this.dirtyRectsOverflow && !this.gl) {
+						if (this.dirtyRects.length < 16) {
+							this.dirtyRects.push({ x, y, w: copyW, h: copyH });
+						} else {
+							this.dirtyRectsOverflow = true;
+							this.dirtyRects.length = 0;
+						}
 					}
 					if (this.windowCanvases && this.layer && this.layer.size > 0) {
 						const img = new ImageData(new Uint8ClampedArray(f.pixels, off, tileBytes), w, h);

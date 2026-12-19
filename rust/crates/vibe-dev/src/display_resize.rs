@@ -239,6 +239,7 @@ enum ShellStep {
 	PosFg,
 	RedrawAllDesktop,
 	QueryWallpaper,
+	ClearWallpaper,
 	RestoreWallpaper,
 	RedrawAfterWallpaper,
 	PaintProgman,
@@ -1307,6 +1308,9 @@ impl DisplayResizer {
 						state.step = ShellStep::QueryWallpaper;
 					}
 					ShellStep::QueryWallpaper => {
+						state.step = ShellStep::ClearWallpaper;
+					}
+					ShellStep::ClearWallpaper => {
 						state.step = ShellStep::RestoreWallpaper;
 					}
 					ShellStep::RestoreWallpaper => {
@@ -1910,17 +1914,16 @@ fn dispatch_shell_step(
 					&[SPI_GETDESKWALLPAPER, MAX_CHARS, str_va, 0],
 				);
 			}
-			ShellStep::RestoreWallpaper => {
-				// SPI_SETDESKWALLPAPER (0x0014): pass the queried wallpaper path. If empty or a
-				// .jpg path (which XP's SystemParametersInfoW cannot decode directly), write
-				// C:\WINDOWS\Web\Wallpaper\Bliss.bmp so ChangeDisplaySettingsW reloads Bliss.
+			ShellStep::ClearWallpaper => {
+				// Windows XP's xxxSetDeskWallpaper short-circuits when the new path equals the
+				// current path, leaving the solid background color after resize. Capture the
+				// queried path (falling back to Bliss.bmp if empty or .jpg) and first clear to
+				// "" with fWinIni = 0 so the subsequent RestoreWallpaper forces a full redraw.
 				if is_win9x || shell.system_params_info_va == 0 {
 					st.step = ShellStep::Done;
 					continue;
 				}
 				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
-				const SPIF_UPDATEINIFILE: u64 = 0x0001;
-				const SPIF_SENDCHANGE: u64 = 0x0002;
 				let mut raw_w = [0u8; 400];
 				let got = read_guest_virt(cpu, &hw.ram, str_va, &mut raw_w);
 				let mut units = Vec::with_capacity(200);
@@ -1938,18 +1941,35 @@ fn dispatch_shell_step(
 				let queried_is_bmp = !units.is_empty() && !lower.ends_with(".jpg") && !lower.ends_with(".jpeg");
 				if queried_is_bmp {
 					*saved_wallpaper = Some(queried.clone());
+				} else if saved_wallpaper.is_none() {
+					*saved_wallpaper = Some("C:\\WINDOWS\\Web\\Wallpaper\\Bliss.bmp".to_string());
 				}
-				let fallback_wp = if queried_is_bmp {
-					None
-				} else {
-					Some(saved_wallpaper.as_deref().unwrap_or("C:\\WINDOWS\\Web\\Wallpaper\\Bliss.bmp"))
-				};
 				if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
-					eprintln!("[display-resize] QueryWallpaper='{queried}' fallback={fallback_wp:?}");
+					eprintln!("[display-resize] QueryWallpaper='{queried}' target={saved_wallpaper:?}");
 				}
-				if let Some(path) = fallback_wp {
-					let _ = write_class_name(cpu, hw, str_va, path, false);
+				let _ = write_guest_virt(cpu, hw, str_va, &[0u8, 0u8]);
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.system_params_info_va,
+					&[SPI_SETDESKWALLPAPER, 0, str_va, 0],
+				);
+			}
+			ShellStep::RestoreWallpaper => {
+				// Step 2: re-apply the saved wallpaper path (default Bliss.bmp) with
+				// SPIF_UPDATEINIFILE | SPIF_SENDCHANGE now that the previous step cleared it.
+				if is_win9x || shell.system_params_info_va == 0 {
+					st.step = ShellStep::Done;
+					continue;
 				}
+				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
+				const SPIF_UPDATEINIFILE: u64 = 0x0001;
+				const SPIF_SENDCHANGE: u64 = 0x0002;
+				let path = saved_wallpaper
+					.as_deref()
+					.unwrap_or("C:\\WINDOWS\\Web\\Wallpaper\\Bliss.bmp");
+				let _ = write_class_name(cpu, hw, str_va, path, false);
 				return dispatch_win32_call(
 					cpu,
 					hw,

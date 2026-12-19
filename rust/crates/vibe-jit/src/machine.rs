@@ -191,9 +191,9 @@ struct TlbSlot {
 	tlb_r: Box<[TlbEntry; TLB_SIZE]>,
 	tlb_w: Box<[TlbEntry; TLB_SIZE]>,
 	jmp_cache: Box<[JmpEntry; JMP_CACHE_SIZE]>,
-	tlb_r_dirty: [u16; TLB_DIRTY_CAP],
+	tlb_r_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_r_len: usize,
-	tlb_w_dirty: [u16; TLB_DIRTY_CAP],
+	tlb_w_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_w_len: usize,
 	tlb_key: TlbKey,
 	jmp_key: JmpKey,
@@ -210,9 +210,9 @@ impl TlbSlot {
 			tlb_r: Box::new([TlbEntry::EMPTY; TLB_SIZE]),
 			tlb_w: Box::new([TlbEntry::EMPTY; TLB_SIZE]),
 			jmp_cache: Box::new([JmpEntry::EMPTY; JMP_CACHE_SIZE]),
-			tlb_r_dirty: [0; TLB_DIRTY_CAP],
+			tlb_r_dirty: Box::new([0; TLB_DIRTY_CAP]),
 			tlb_r_len: 0,
-			tlb_w_dirty: [0; TLB_DIRTY_CAP],
+			tlb_w_dirty: Box::new([0; TLB_DIRTY_CAP]),
 			tlb_w_len: 0,
 			tlb_key: (u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0),
 			jmp_key: (u64::MAX, 0, 0, 0, u64::MAX),
@@ -233,9 +233,9 @@ struct Ctx {
 	st: *mut JitState,
 	tlb_r: *mut TlbEntry,
 	tlb_w: *mut TlbEntry,
-	tlb_r_dirty: [u16; TLB_DIRTY_CAP],
+	tlb_r_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_r_len: usize,
-	tlb_w_dirty: [u16; TLB_DIRTY_CAP],
+	tlb_w_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_w_len: usize,
 	/// bytes of each watched physical page that compiled blocks came from (bit per byte)
 	code_map: crate::FastMap<u64, Box<[u64; 64]>>,
@@ -387,9 +387,9 @@ impl JitExecutor {
 				st: std::ptr::null_mut(),
 				tlb_r: tlb_r_ptr,
 				tlb_w: tlb_w_ptr,
-				tlb_r_dirty: [0; TLB_DIRTY_CAP],
+				tlb_r_dirty: Box::new([0; TLB_DIRTY_CAP]),
 				tlb_r_len: 0,
-				tlb_w_dirty: [0; TLB_DIRTY_CAP],
+				tlb_w_dirty: Box::new([0; TLB_DIRTY_CAP]),
 				tlb_w_len: 0,
 				code_map: Default::default(),
 			}),
@@ -498,19 +498,15 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		}
 		let old = &mut self.slots[self.active_slot];
 		old.tlb_r_len = self.ctx.tlb_r_len;
-		let r_n = self.ctx.tlb_r_len.min(TLB_DIRTY_CAP);
-		old.tlb_r_dirty[..r_n].copy_from_slice(&self.ctx.tlb_r_dirty[..r_n]);
+		std::mem::swap(&mut old.tlb_r_dirty, &mut self.ctx.tlb_r_dirty);
 		old.tlb_w_len = self.ctx.tlb_w_len;
-		let w_n = self.ctx.tlb_w_len.min(TLB_DIRTY_CAP);
-		old.tlb_w_dirty[..w_n].copy_from_slice(&self.ctx.tlb_w_dirty[..w_n]);
+		std::mem::swap(&mut old.tlb_w_dirty, &mut self.ctx.tlb_w_dirty);
 
 		let new = &mut self.slots[slot_idx];
 		self.ctx.tlb_r_len = new.tlb_r_len;
-		let r_n = new.tlb_r_len.min(TLB_DIRTY_CAP);
-		self.ctx.tlb_r_dirty[..r_n].copy_from_slice(&new.tlb_r_dirty[..r_n]);
+		std::mem::swap(&mut new.tlb_r_dirty, &mut self.ctx.tlb_r_dirty);
 		self.ctx.tlb_w_len = new.tlb_w_len;
-		let w_n = new.tlb_w_len.min(TLB_DIRTY_CAP);
-		self.ctx.tlb_w_dirty[..w_n].copy_from_slice(&new.tlb_w_dirty[..w_n]);
+		std::mem::swap(&mut new.tlb_w_dirty, &mut self.ctx.tlb_w_dirty);
 
 		let tlb_r_ptr = new.tlb_r.as_mut_ptr();
 		let tlb_w_ptr = new.tlb_w.as_mut_ptr();

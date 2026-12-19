@@ -1395,25 +1395,13 @@ class VibeDosGpuRenderer {
 		this.uploadCount++;
 
 		if (this.backend === 'webgpu' && this.gpuDevice && this.gpuTexture) {
-			if (x === 0 && w === width) {
-				const byteOffset = y * rowBytes;
-				const byteLen = h * rowBytes;
-				this.gpuDevice.queue.writeTexture(
-					{ texture: this.gpuTexture, origin: { x: 0, y, z: 0 } },
-					shadowBytes.subarray(byteOffset, byteOffset + byteLen),
-					{ bytesPerRow: rowBytes, rowsPerImage: h },
-					{ width, height: h, depthOrArrayLayers: 1 }
-				);
-			} else {
-				const byteOffset = y * rowBytes + x * 4;
-				const byteLen = (h - 1) * rowBytes + w * 4;
-				this.gpuDevice.queue.writeTexture(
-					{ texture: this.gpuTexture, origin: { x, y, z: 0 } },
-					shadowBytes.subarray(byteOffset, byteOffset + byteLen),
-					{ bytesPerRow: rowBytes, rowsPerImage: h },
-					{ width: w, height: h, depthOrArrayLayers: 1 }
-				);
-			}
+			const byteOffset = y * rowBytes + x * 4;
+			this.gpuDevice.queue.writeTexture(
+				{ texture: this.gpuTexture, origin: { x, y, z: 0 } },
+				shadowBytes,
+				{ offset: byteOffset, bytesPerRow: rowBytes, rowsPerImage: h },
+				{ width: w, height: h, depthOrArrayLayers: 1 }
+			);
 			return;
 		}
 

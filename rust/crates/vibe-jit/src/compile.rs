@@ -162,6 +162,8 @@ pub(crate) struct Plan {
 	/// general registers read or written by any instruction (bit per register number)
 	pub touched: u16,
 	pub written: u16,
+	/// Second physical page when a machine-mode block's first instruction straddles 4 KiB.
+	pub phys_page_2: Option<u64>,
 }
 
 impl Plan {
@@ -170,7 +172,7 @@ impl Plan {
 	}
 }
 
-const DEFAULT_MAX_REGION_BLOCKS: usize = 16;
+const DEFAULT_MAX_REGION_BLOCKS: usize = 64;
 const DEFAULT_REGION_BACK_WINDOW: u64 = 512;
 const DEFAULT_REGION_FWD_WINDOW: u64 = 1024;
 
@@ -1104,24 +1106,26 @@ fn fetch(st: &JitState, model: MemoryModel, lin: u64, buf: &mut [u8; 15]) -> usi
 
 /// Machine-mode fetch: bytes of `lin` from the block's physical page (`page_lin` maps to
 /// `st.code_page`); only the first instruction may continue into the next page.
-fn fetch_phys(st: &JitState, page_lin: u64, lin: u64, first: bool, buf: &mut [u8; 15]) -> usize {
+/// Returns `(bytes_read, second_phys_page)` where `second_phys_page` is `Some(p)` if the
+/// next linear page was translated and resolved to a valid physical page.
+fn fetch_phys(st: &JitState, page_lin: u64, lin: u64, first: bool, buf: &mut [u8; 15]) -> (usize, Option<u64>) {
 	if lin < page_lin || lin >= page_lin + 0x1000 {
-		return 0;
+		return (0, None);
 	}
 	let off = lin - page_lin;
 	let n = (15).min(0x1000 - off as usize);
 	let read = st.phys_read.unwrap();
 	unsafe { read(st.bus_ctx, st.code_page + off, buf.as_mut_ptr(), n as u32) };
 	if n == 15 || !first {
-		return n;
+		return (n, None);
 	}
 	let x = st.code_xlate.unwrap();
 	let next = unsafe { x(st.bus_ctx, (page_lin + 0x1000) & if st.mode == 64 { u64::MAX } else { 0xFFFF_FFFF }) };
 	if next == u64::MAX {
-		return n;
+		return (n, None);
 	}
 	unsafe { read(st.bus_ctx, next, buf[n..].as_mut_ptr(), (15 - n) as u32) };
-	15
+	(15, Some(next & !0xFFF))
 }
 
 fn requires_seg_load(ins: &Instruction) -> bool {
@@ -1151,6 +1155,7 @@ fn decode_bb(
 	touched: &mut u16,
 	written: &mut u16,
 	allow_fault_first: bool,
+	phys_page_2: &mut Option<u64>,
 ) -> Option<Vec<Insn>> {
 	let mode = st.mode;
 	let im = ip_mask(mode);
@@ -1164,7 +1169,11 @@ fn decode_bb(
 			lin &= 0xFFFF_FFFF;
 		}
 		let mut buf = [0u8; 15];
-		let n = if opts.machine { fetch_phys(st, page_lin, lin, allow_fault_first && insns.is_empty(), &mut buf) } else { fetch(st, opts.memory, lin, &mut buf) };
+		let (n, p2) = if opts.machine {
+			fetch_phys(st, page_lin, lin, allow_fault_first && insns.is_empty(), &mut buf)
+		} else {
+			(fetch(st, opts.memory, lin, &mut buf), None)
+		};
 		let mut dec = Decoder::with_ip(mode, &buf[..n], ip, dopts);
 		let ins = dec.decode();
 		let (asz, rex) = address_size(&buf[..ins.len().min(n)], mode);
@@ -1192,13 +1201,18 @@ fn decode_bb(
 			// code segments are never writable
 			fault = Some(GP);
 		}
-		// machine mode keeps every block on one physical page (the write watch and the
-		// recorded code bytes are per page): an instruction crossing the end stays interpreted
-		if opts.machine && fault.is_none() && (lin & 0xFFF) + ins.len() as u64 > 0x1000 {
-			if insns.is_empty() {
-				return None;
+		// Machine mode allows a single instruction straddling a 4 KiB page boundary as its own
+		// block when the second physical page resolves; both pages are watched for writes and
+		// the second-page probe keeps #PF semantics exact.
+		let is_straddle = opts.machine && fault.is_none() && (lin & 0xFFF) + ins.len() as u64 > 0x1000;
+		if is_straddle {
+			if !insns.is_empty() {
+				break;
 			}
-			break;
+			let Some(next_page) = p2.filter(|&p| p != u64::MAX) else {
+				return None;
+			};
+			*phys_page_2 = Some(next_page & !0xFFF);
 		}
 		let probe = if opts.machine && (lin & 0xFFF) + 15 > 0x1000 { Some(((lin & !0xFFF) + 0x1000) & lmask) } else { None };
 		if fault.is_some() {
@@ -1227,7 +1241,7 @@ fn decode_bb(
 		}
 		let term = is_terminator(&ins);
 		insns.push(Insn { ins, ip, next, asz, probe, fault: None });
-		if term {
+		if term || is_straddle {
 			break;
 		}
 		ip = next;
@@ -1263,10 +1277,11 @@ pub(crate) fn plan(st: &JitState, opts: &Options) -> Option<Plan> {
 	let max_total = opts.max_insns.max(1);
 	let mut info = InstructionInfoFactory::new();
 	let (mut touched, mut written) = (0u16, 0u16);
-	let bb0_insns = decode_bb(st, opts, start, page_lin, max_total, &mut info, &mut touched, &mut written, true)?;
+	let mut phys_page_2 = None;
+	let bb0_insns = decode_bb(st, opts, start, page_lin, max_total, &mut info, &mut touched, &mut written, true, &mut phys_page_2)?;
 	let mut total_insns = bb0_insns.len();
 	let mut blocks = vec![BasicBlock { start, insns: bb0_insns, live_after: Vec::new(), live_in: F_ALL, preds: 0 }];
-	if opts.loops && blocks[0].insns.last().unwrap().fault.is_none() {
+	if opts.loops && blocks[0].insns.last().unwrap().fault.is_none() && phys_page_2.is_none() {
 		let max_blocks = max_region_blocks();
 		let win_lo = start.saturating_sub(region_back_window());
 		let win_hi = start.saturating_add(region_fwd_window());
@@ -1299,7 +1314,8 @@ pub(crate) fn plan(st: &JitState, opts: &Options) -> Option<Plan> {
 					}
 				}
 				let rem = max_total - total_insns;
-				if let Some(insns) = decode_bb(st, opts, t, page_lin, rem, &mut info, &mut touched, &mut written, false) {
+				let mut _p2 = None;
+				if let Some(insns) = decode_bb(st, opts, t, page_lin, rem, &mut info, &mut touched, &mut written, false, &mut _p2) {
 					total_insns += insns.len();
 					blocks.push(BasicBlock { start: t, insns, live_after: Vec::new(), live_in: F_ALL, preds: 0 });
 				}
@@ -1422,7 +1438,7 @@ pub(crate) fn plan(st: &JitState, opts: &Options) -> Option<Plan> {
 		bb.live_in = live;
 	}
 	let needs_lazy_vars = blocks.iter().any(|bb| bb.preds > 1 && bb.live_in != 0);
-	Some(Plan { blocks, start, has_loop, needs_lazy_vars, touched, written })
+	Some(Plan { blocks, start, has_loop, needs_lazy_vars, touched, written, phys_page_2 })
 }
 
 fn cc_flags(cc: ConditionCode) -> u8 {
