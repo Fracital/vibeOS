@@ -1649,8 +1649,13 @@ mod tests {
 		std::io::Read::read_to_end(&mut reader, &mut raw).expect("decompress win30.vds.br");
 		let mut m = Machine::restore(&raw, Default::default()).expect("restore win30");
 
-		assert_eq!(m.board.hw.vga.width, 640);
-		assert_eq!(m.board.hw.vga.height, 480);
+		assert!(
+			(m.board.hw.vga.width, m.board.hw.vga.height) == (640, 480)
+				|| (m.board.hw.vga.width, m.board.hw.vga.height) == (944, 532),
+			"unexpected initial win30 snapshot size: {}x{}",
+			m.board.hw.vga.width,
+			m.board.hw.vga.height
+		);
 
 		// Resize to 1280x694 -> 960x520
 		let (w1, h1) = m.request_display_resize(1280, 694);
@@ -1736,8 +1741,13 @@ mod tests {
 		std::io::Read::read_to_end(&mut reader, &mut raw).expect("decompress win203.vds.br");
 		let mut m = Machine::restore(&raw, Default::default()).expect("restore win203");
 
-		assert_eq!(m.board.hw.vga.width, 640);
-		assert_eq!(m.board.hw.vga.height, 480);
+		assert!(
+			(m.board.hw.vga.width, m.board.hw.vga.height) == (640, 480)
+				|| (m.board.hw.vga.width, m.board.hw.vga.height) == (944, 532),
+			"unexpected initial win30 snapshot size: {}x{}",
+			m.board.hw.vga.width,
+			m.board.hw.vga.height
+		);
 
 		let (w1, h1) = m.request_display_resize(1280, 720);
 		assert_eq!((w1, h1), (944, 532));

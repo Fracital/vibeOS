@@ -3841,16 +3841,18 @@ impl DisplayResizer {
 			return false;
 		}
 
-		let (Some(d_disp1), Some(d_disp2), Some(d_disp5), Some(d_disp7), Some(d_disp_bank), Some(d_disp_ds)) = (
+		let (Some(d_disp1), Some(d_disp2), Some(d_disp5), Some(d_disp_bank), Some(d_disp_ds)) = (
 			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[0]),
 			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[1]),
 			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[4]),
-			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[6]),
 			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[10]),
 			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[mod_disp.auto_ds as usize - 1]),
 		) else {
 			return false;
 		};
+		// Segment 7 (DISPLAY.7) is discardable in Standard Mode and may be marked not-present
+		// until first use; patch its scanline pitch whenever it is resident.
+		let d_disp7 = win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_disp.segs[6]);
 		let (Some(d_gdi_ds), Some(d_user44), Some(d_user_ds)) = (
 			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_gdi.segs[mod_gdi.auto_ds as usize - 1]),
 			win16_ldt_desc(&hw.ram, ldtr_base, ldtr_limit, mod_user.segs[mod_user.auto_ds as usize - 2]),
@@ -3863,7 +3865,6 @@ impl DisplayResizer {
 		if d_disp1.limit < 0x2AD5
 			|| d_disp2.limit < 0x10DC
 			|| d_disp5.limit < 0x245
-			|| d_disp7.limit < 0xB0
 			|| d_disp_bank.limit < 0x18
 			|| read_phys_u8(&hw.ram, d_disp1.base + 0x1A80) != Some(0x3D)
 			|| read_phys_u8(&hw.ram, d_disp1.base + 0x2903) != Some(0xBA)
@@ -3906,10 +3907,18 @@ impl DisplayResizer {
 					write_phys_u16(hw, d_disp5.base + off, WIN31_PITCH_BYTES);
 				}
 			}
-			if matches!(read_phys_u16(&hw.ram, d_disp7.base + 0xAB), Some(0x0400) | Some(WIN31_PITCH_BYTES)) {
-				write_phys_u16(hw, d_disp7.base + 0xAB, WIN31_PITCH_BYTES);
+			if let Some(d_disp7) = d_disp7 {
+				if d_disp7.limit >= 0xB0
+					&& matches!(read_phys_u16(&hw.ram, d_disp7.base + 0xAB), Some(0x0400) | Some(WIN31_PITCH_BYTES))
+				{
+					write_phys_u16(hw, d_disp7.base + 0xAB, WIN31_PITCH_BYTES);
+				}
 			}
 			self.win16_promoted_pitch = true;
+		} else if let Some(d_disp7) = d_disp7 {
+			if d_disp7.limit >= 0xB0 && read_phys_u16(&hw.ram, d_disp7.base + 0xAB) == Some(0x0400) {
+				write_phys_u16(hw, d_disp7.base + 0xAB, WIN31_PITCH_BYTES);
+			}
 		}
 
 		// 2. Update SVGA256.DRV screen/cursor clamps and DGROUP screen size.
