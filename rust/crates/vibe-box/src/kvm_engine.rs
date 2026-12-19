@@ -966,7 +966,7 @@ impl KvmEngine {
 							}
 						}
 					}
-					if self.m.board.hw.has_pending_coexec_apps() {
+					if self.m.board.hw.has_pending_coexec_apps() || self.m.board.hw.has_pending_hwnd_sync() {
 						break;
 					}
 					let irq_pending = self.m.board.hw.chip.pic[0].irr != 0

@@ -180,12 +180,33 @@ pub struct Hw {
 	coexec_buf: Vec<u8>,
 	/// Queued co-exec app IDs written to port 0x51B.
 	pending_coexec_apps: Vec<String>,
+	/// Fixed 16-byte binary packet buffer for real guest HWND client-rect sync (port 0x51C).
+	hwnd_sync_buf: Vec<u8>,
+	/// Queued real guest HWND lifecycle and client-rect updates written to port 0x51C.
+	pending_hwnd_syncs: Vec<GuestHwndSyncEvent>,
+}
+
+/// Binary packet emitted over port 0x51C by a real guest Win16/Win32 HWND.
+/// Format (16 bytes LE): [magic=0x56, ver=1, opcode, flags, hwnd:u32, x:i16, y:i16, w:u16, h:u16].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestHwndSyncEvent {
+	/// 1 = HWND_SYNC (geometry/state), 2 = HWND_DESTROY.
+	pub opcode: u8,
+	/// Bit 0 = visible, bit 1 = focused, bit 2 = minimized, bit 3 = maximized.
+	pub flags: u8,
+	pub hwnd: u32,
+	pub client_x: i16,
+	pub client_y: i16,
+	pub client_w: u16,
+	pub client_h: u16,
 }
 
 /// Legacy I/O port for guest-to-host app launch probes (writes are ignored so apps stay in-guest).
 pub const VIBEOS_HOST_LAUNCH_PORT: u16 = 0x51A;
 /// Dedicated I/O port for real in-VM app co-execution (mounted inside the VM viewport).
 pub const VIBEOS_COEXEC_PORT: u16 = 0x51B;
+/// Dedicated I/O port for real guest HWND client-rect sync (zero fabricated host borders).
+pub const VIBEOS_HWND_SYNC_PORT: u16 = 0x51C;
 /// Legacy CPUID leaf for guest-to-host app launch probes (writes are ignored so apps stay in-guest).
 pub const VIBEOS_HOST_LAUNCH_CPUID_LEAF: u32 = 0x4000_0099;
 
@@ -375,7 +396,7 @@ impl Hw {
 		if (0x3B0..=0x3DF).contains(&port) {
 			return self.vga.in8(port);
 		}
-		if port == VIBEOS_HOST_LAUNCH_PORT || port == VIBEOS_COEXEC_PORT {
+		if port == VIBEOS_HOST_LAUNCH_PORT || port == VIBEOS_COEXEC_PORT || port == VIBEOS_HWND_SYNC_PORT {
 			return 0x56;
 		}
 		if let Some(v) = self.dev_in(port, 1) {
@@ -427,6 +448,10 @@ impl Hw {
 			self.write_coexec_byte(v);
 			return;
 		}
+		if port == VIBEOS_HWND_SYNC_PORT {
+			self.write_hwnd_sync_byte(v);
+			return;
+		}
 		if self.dev_out(port, 1, v as u32) {
 			return;
 		}
@@ -474,6 +499,40 @@ impl Hw {
 
 	pub fn take_coexec_apps(&mut self) -> Vec<String> {
 		std::mem::take(&mut self.pending_coexec_apps)
+	}
+
+	fn write_hwnd_sync_byte(&mut self, v: u8) {
+		// Re-sync frame start on magic byte 0x56 ('V') when buffer is empty.
+		if self.hwnd_sync_buf.is_empty() && v != 0x56 {
+			return;
+		}
+		self.hwnd_sync_buf.push(v);
+		if self.hwnd_sync_buf.len() < 16 {
+			return;
+		}
+		let b = &self.hwnd_sync_buf;
+		let valid = b[0] == 0x56 && b[1] == 1 && matches!(b[2], 1 | 2);
+		if valid && self.pending_hwnd_syncs.len() < 64 {
+			self.pending_hwnd_syncs.push(GuestHwndSyncEvent {
+				opcode: b[2],
+				flags: b[3],
+				hwnd: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+				client_x: i16::from_le_bytes([b[8], b[9]]),
+				client_y: i16::from_le_bytes([b[10], b[11]]),
+				client_w: u16::from_le_bytes([b[12], b[13]]),
+				client_h: u16::from_le_bytes([b[14], b[15]]),
+			});
+		}
+		self.hwnd_sync_buf.clear();
+	}
+
+	#[inline]
+	pub fn has_pending_hwnd_sync(&self) -> bool {
+		!self.pending_hwnd_syncs.is_empty()
+	}
+
+	pub fn take_hwnd_syncs(&mut self) -> Vec<GuestHwndSyncEvent> {
+		std::mem::take(&mut self.pending_hwnd_syncs)
 	}
 
 	fn ctx(&mut self) -> (DevCtx<'_>, HighRamGuard, &mut IdeController, &mut AcpiPm) {
@@ -3033,6 +3092,8 @@ impl Machine {
 			pending_host_launches: Vec::new(),
 			coexec_buf: Vec::new(),
 			pending_coexec_apps: Vec::new(),
+			hwnd_sync_buf: Vec::new(),
+			pending_hwnd_syncs: Vec::new(),
 		};
 		hw.service();
 		let now = Instant::now();
@@ -3586,6 +3647,8 @@ impl Machine {
 			pending_host_launches: Vec::new(),
 			coexec_buf: Vec::new(),
 			pending_coexec_apps: Vec::new(),
+			hwnd_sync_buf: Vec::new(),
+			pending_hwnd_syncs: Vec::new(),
 		};
 		if hw.serial_mouse.is_mouse_attached() {
 			hw.serial_mouse.attach_bda(&mut hw.ram);

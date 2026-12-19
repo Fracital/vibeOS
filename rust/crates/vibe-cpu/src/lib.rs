@@ -845,7 +845,7 @@ mod vmware_backdoor_tests {
 			true
 		}
 		fn io_read(&mut self, port: u16, size: u8) -> u32 {
-			if port == 0x051B && size == 1 {
+			if matches!(port, 0x051B | 0x051C) && size == 1 {
 				self.reads += 1;
 				return 0x56;
 			}
@@ -901,8 +901,28 @@ mod vmware_backdoor_tests {
 		cpu.rip = 3;
 		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
 
-		// Other ports at CPL=3, IOPL=0 still fault with #GP(0).
+		// Port 0x51C byte I/O (HWND client-rect sync) also succeeds at CPL=3, IOPL=0.
+		cpu.gpr[0] = 0;
 		cpu.gpr[2] = 0x051C;
+		cpu.rip = 0;
+		assert!(cpu.step(&mut bus).is_ok());
+		assert_eq!(bus.reads, 2);
+		assert_eq!(cpu.gpr[0] & 0xFF, 0x56);
+
+		cpu.gpr[0] = 0x56;
+		cpu.gpr[2] = 0x051C;
+		cpu.rip = 1;
+		assert!(cpu.step(&mut bus).is_ok());
+		assert_eq!(bus.writes, vec![(0x051B, 1, b'v' as u32), (0x051C, 1, 0x56)]);
+
+		// Non-byte OUT DX, EAX on 0x51C still faults with #GP(0).
+		cpu.gpr[0] = 0x1234_5678;
+		cpu.gpr[2] = 0x051C;
+		cpu.rip = 2;
+		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
+
+		// Other ports at CPL=3, IOPL=0 still fault with #GP(0).
+		cpu.gpr[2] = 0x051D;
 		cpu.rip = 1;
 		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
 	}
