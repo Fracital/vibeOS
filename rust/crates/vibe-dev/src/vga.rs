@@ -731,6 +731,20 @@ pub struct Vga {
 	/// Cached hash of visible text VRAM so idle checks catch direct BIOS 0xB8000 writes.
 	last_text_vram_hash: u64,
 	last_text_vram_hash_valid: bool,
+	/// 2-slot render cache keyed by `(ptr, cap, w, h)` + 3 sentinel pixels so unchanged VGA frames return in O(1).
+	render_cache: [VgaRenderCacheSlot; 2],
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct VgaRenderCacheSlot {
+	valid: bool,
+	ptr: usize,
+	cap: usize,
+	w: u32,
+	h: u32,
+	s0: u32,
+	s_mid: u32,
+	s_last: u32,
 }
 
 impl Default for Vga {
@@ -796,6 +810,7 @@ impl Vga {
 			dynamic_text_rows: None,
 			last_text_vram_hash: 0,
 			last_text_vram_hash_valid: false,
+			render_cache: [VgaRenderCacheSlot::default(); 2],
 		};
 		v.set_mode_regs(0x03);
 		v
@@ -1758,8 +1773,31 @@ impl Vga {
 	/// order) and returns (width, height). `now_ms` drives cursor and attribute blink. Rows
 	/// convert in parallel bands (src/raster.rs).
 	pub fn render(&mut self, ram: &[u8], now_ms: f64, out: &mut Vec<u32>) -> (u32, u32) {
-		let (w, h) = self.prepare(ram, now_ms);
-		size_frame(out, (w * h) as usize);
+		let dirty = self.prepare_if_dirty(ram, now_ms);
+		let (w, h) = (self.width, self.height);
+		let n = (w as usize).saturating_mul(h as usize);
+		if !dirty && n > 0 && out.len() == n {
+			let ptr = out.as_ptr() as usize;
+			let cap = out.capacity();
+			if self.render_cache.iter().any(|s| {
+				s.valid
+					&& s.ptr == ptr
+					&& s.cap == cap
+					&& s.w == w
+					&& s.h == h
+					&& out[0] == s.s0
+					&& out[n / 2] == s.s_mid
+					&& out[n - 1] == s.s_last
+			}) {
+				return (w, h);
+			}
+		}
+		if dirty {
+			for s in &mut self.render_cache {
+				s.valid = false;
+			}
+		}
+		size_frame(out, n);
 		let me = &*self;
 		if matches!(me.frame, FrameKind::Text(_)) {
 			let wu = w as usize;
@@ -1768,6 +1806,22 @@ impl Vga {
 			}
 		} else {
 			crate::raster::rows(out, w as usize, 0, h as usize, |y, line| me.span(ram, y, 0, line));
+		}
+		if n > 0 {
+			let slot = VgaRenderCacheSlot {
+				valid: true,
+				ptr: out.as_ptr() as usize,
+				cap: out.capacity(),
+				w,
+				h,
+				s0: out[0],
+				s_mid: out[n / 2],
+				s_last: out[n - 1],
+			};
+			if self.render_cache[0].valid && self.render_cache[0].ptr != slot.ptr {
+				self.render_cache[1] = self.render_cache[0];
+			}
+			self.render_cache[0] = slot;
 		}
 		(w, h)
 	}

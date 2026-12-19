@@ -1229,6 +1229,15 @@ pub enum Win11TrapKind {
     RtlInitUnicodeString,
     RtlInitAnsiString,
     SubtractRect,
+    PtInRect,
+    EqualRect,
+    CopyRect,
+    IsRectEmpty,
+    SetRect,
+    OffsetRect,
+    InflateRect,
+    IntersectRect,
+    UnionRect,
     StrCmpNA,
     StrCmpNW,
     StrCmpNIA,
@@ -1680,6 +1689,15 @@ impl Hle64TrapTable {
         }
         self.register_spec("user32.dll", "SetRectEmpty", Win11TrapKind::SetRectEmpty, true);
         self.register_spec("user32.dll", "SubtractRect", Win11TrapKind::SubtractRect, true);
+        self.register_spec("user32.dll", "PtInRect", Win11TrapKind::PtInRect, true);
+        self.register_spec("user32.dll", "EqualRect", Win11TrapKind::EqualRect, true);
+        self.register_spec("user32.dll", "CopyRect", Win11TrapKind::CopyRect, true);
+        self.register_spec("user32.dll", "IsRectEmpty", Win11TrapKind::IsRectEmpty, true);
+        self.register_spec("user32.dll", "SetRect", Win11TrapKind::SetRect, true);
+        self.register_spec("user32.dll", "OffsetRect", Win11TrapKind::OffsetRect, true);
+        self.register_spec("user32.dll", "InflateRect", Win11TrapKind::InflateRect, true);
+        self.register_spec("user32.dll", "IntersectRect", Win11TrapKind::IntersectRect, true);
+        self.register_spec("user32.dll", "UnionRect", Win11TrapKind::UnionRect, true);
         self.register_spec("user32.dll", "CharNextA", Win11TrapKind::CharNextA, true);
         self.register_spec("user32.dll", "CharNextW", Win11TrapKind::CharNextW, true);
         self.register_spec("user32.dll", "CharPrevA", Win11TrapKind::CharPrevA, true);
@@ -3183,6 +3201,189 @@ impl Hle64TrapTable {
                     }
                 }
                 Hle64Action::Decline
+            }
+            Win11TrapKind::PtInRect => {
+                let Some(rc_ptr) = ctx.read_arg(0) else { return Hle64Action::Decline };
+                let Some(pt_raw) = ctx.read_arg(1) else { return Hle64Action::Decline };
+                if rc_ptr == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let Some(b) = ctx.read_bytes(rc_ptr, 16) else { return Hle64Action::Decline };
+                let l = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                let t = i32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                let r = i32::from_le_bytes([b[8], b[9], b[10], b[11]]);
+                let bt = i32::from_le_bytes([b[12], b[13], b[14], b[15]]);
+                let x = pt_raw as u32 as i32;
+                let y = (pt_raw >> 32) as u32 as i32;
+                ctx.record_saved_us(1);
+                Hle64Action::Return(u64::from(x >= l && x < r && y >= t && y < bt))
+            }
+            Win11TrapKind::EqualRect => {
+                let Some(a) = ctx.read_arg(0) else { return Hle64Action::Decline };
+                let Some(b) = ctx.read_arg(1) else { return Hle64Action::Decline };
+                if a == 0 || b == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let Some(ba) = ctx.read_bytes(a, 16) else { return Hle64Action::Decline };
+                let Some(bb) = ctx.read_bytes(b, 16) else { return Hle64Action::Decline };
+                ctx.record_saved_us(1);
+                Hle64Action::Return(u64::from(ba == bb))
+            }
+            Win11TrapKind::CopyRect => {
+                let Some(dst) = ctx.read_arg(0) else { return Hle64Action::Decline };
+                let Some(src) = ctx.read_arg(1) else { return Hle64Action::Decline };
+                if dst == 0 || src == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let Some(b) = ctx.read_bytes(src, 16) else { return Hle64Action::Decline };
+                if !ctx.write_bytes(dst, &b) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(1)
+            }
+            Win11TrapKind::IsRectEmpty => {
+                let Some(rc_ptr) = ctx.read_arg(0) else { return Hle64Action::Decline };
+                if rc_ptr == 0 {
+                    return Hle64Action::Return(1);
+                }
+                let Some(b) = ctx.read_bytes(rc_ptr, 16) else { return Hle64Action::Decline };
+                let l = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                let t = i32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                let r = i32::from_le_bytes([b[8], b[9], b[10], b[11]]);
+                let bt = i32::from_le_bytes([b[12], b[13], b[14], b[15]]);
+                ctx.record_saved_us(1);
+                Hle64Action::Return(u64::from(l >= r || t >= bt))
+            }
+            Win11TrapKind::SetRect => {
+                let Some(dst) = ctx.read_arg(0) else { return Hle64Action::Decline };
+                let Some(l) = ctx.read_arg(1) else { return Hle64Action::Decline };
+                let Some(t) = ctx.read_arg(2) else { return Hle64Action::Decline };
+                let Some(r) = ctx.read_arg(3) else { return Hle64Action::Decline };
+                let Some(bt) = ctx.read_arg(4) else { return Hle64Action::Decline };
+                if dst == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let mut out = [0u8; 16];
+                out[0..4].copy_from_slice(&(l as u32).to_le_bytes());
+                out[4..8].copy_from_slice(&(t as u32).to_le_bytes());
+                out[8..12].copy_from_slice(&(r as u32).to_le_bytes());
+                out[12..16].copy_from_slice(&(bt as u32).to_le_bytes());
+                if !ctx.write_bytes(dst, &out) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(1)
+            }
+            Win11TrapKind::OffsetRect => {
+                let Some(dst) = ctx.read_arg(0) else { return Hle64Action::Decline };
+                let Some(dx_raw) = ctx.read_arg(1) else { return Hle64Action::Decline };
+                let Some(dy_raw) = ctx.read_arg(2) else { return Hle64Action::Decline };
+                if dst == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let Some(b) = ctx.read_bytes(dst, 16) else { return Hle64Action::Decline };
+                let dx = dx_raw as u32 as i32;
+                let dy = dy_raw as u32 as i32;
+                let mut out = [0u8; 16];
+                out[0..4].copy_from_slice(&i32::from_le_bytes([b[0], b[1], b[2], b[3]]).wrapping_add(dx).to_le_bytes());
+                out[4..8].copy_from_slice(&i32::from_le_bytes([b[4], b[5], b[6], b[7]]).wrapping_add(dy).to_le_bytes());
+                out[8..12].copy_from_slice(&i32::from_le_bytes([b[8], b[9], b[10], b[11]]).wrapping_add(dx).to_le_bytes());
+                out[12..16].copy_from_slice(&i32::from_le_bytes([b[12], b[13], b[14], b[15]]).wrapping_add(dy).to_le_bytes());
+                if !ctx.write_bytes(dst, &out) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(1)
+            }
+            Win11TrapKind::InflateRect => {
+                let Some(dst) = ctx.read_arg(0) else { return Hle64Action::Decline };
+                let Some(dx_raw) = ctx.read_arg(1) else { return Hle64Action::Decline };
+                let Some(dy_raw) = ctx.read_arg(2) else { return Hle64Action::Decline };
+                if dst == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let Some(b) = ctx.read_bytes(dst, 16) else { return Hle64Action::Decline };
+                let dx = dx_raw as u32 as i32;
+                let dy = dy_raw as u32 as i32;
+                let mut out = [0u8; 16];
+                out[0..4].copy_from_slice(&i32::from_le_bytes([b[0], b[1], b[2], b[3]]).wrapping_sub(dx).to_le_bytes());
+                out[4..8].copy_from_slice(&i32::from_le_bytes([b[4], b[5], b[6], b[7]]).wrapping_sub(dy).to_le_bytes());
+                out[8..12].copy_from_slice(&i32::from_le_bytes([b[8], b[9], b[10], b[11]]).wrapping_add(dx).to_le_bytes());
+                out[12..16].copy_from_slice(&i32::from_le_bytes([b[12], b[13], b[14], b[15]]).wrapping_add(dy).to_le_bytes());
+                if !ctx.write_bytes(dst, &out) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(1)
+            }
+            Win11TrapKind::IntersectRect => {
+                let Some(dst) = ctx.read_arg(0) else { return Hle64Action::Decline };
+                let Some(s1) = ctx.read_arg(1) else { return Hle64Action::Decline };
+                let Some(s2) = ctx.read_arg(2) else { return Hle64Action::Decline };
+                if dst == 0 || s1 == 0 || s2 == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let Some(b1) = ctx.read_bytes(s1, 16) else { return Hle64Action::Decline };
+                let Some(b2) = ctx.read_bytes(s2, 16) else { return Hle64Action::Decline };
+                let read_r = |b: &[u8]| [
+                    i32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                    i32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+                    i32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+                    i32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+                ];
+                let r1 = read_r(&b1);
+                let r2 = read_r(&b2);
+                let inter = [r1[0].max(r2[0]), r1[1].max(r2[1]), r1[2].min(r2[2]), r1[3].min(r2[3])];
+                let non_empty = inter[0] < inter[2] && inter[1] < inter[3];
+                let out_r = if non_empty { inter } else { [0, 0, 0, 0] };
+                let mut out = [0u8; 16];
+                for i in 0..4 {
+                    out[i * 4..i * 4 + 4].copy_from_slice(&out_r[i].to_le_bytes());
+                }
+                if !ctx.write_bytes(dst, &out) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(u64::from(non_empty))
+            }
+            Win11TrapKind::UnionRect => {
+                let Some(dst) = ctx.read_arg(0) else { return Hle64Action::Decline };
+                let Some(s1) = ctx.read_arg(1) else { return Hle64Action::Decline };
+                let Some(s2) = ctx.read_arg(2) else { return Hle64Action::Decline };
+                if dst == 0 || s1 == 0 || s2 == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let Some(b1) = ctx.read_bytes(s1, 16) else { return Hle64Action::Decline };
+                let Some(b2) = ctx.read_bytes(s2, 16) else { return Hle64Action::Decline };
+                let read_r = |b: &[u8]| [
+                    i32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                    i32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+                    i32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+                    i32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+                ];
+                let r1 = read_r(&b1);
+                let r2 = read_r(&b2);
+                let e1 = r1[0] >= r1[2] || r1[1] >= r1[3];
+                let e2 = r2[0] >= r2[2] || r2[1] >= r2[3];
+                let (out_r, non_empty) = match (e1, e2) {
+                    (true, true) => ([0, 0, 0, 0], false),
+                    (true, false) => (r2, true),
+                    (false, true) => (r1, true),
+                    (false, false) => (
+                        [r1[0].min(r2[0]), r1[1].min(r2[1]), r1[2].max(r2[2]), r1[3].max(r2[3])],
+                        true,
+                    ),
+                };
+                let mut out = [0u8; 16];
+                for i in 0..4 {
+                    out[i * 4..i * 4 + 4].copy_from_slice(&out_r[i].to_le_bytes());
+                }
+                if !ctx.write_bytes(dst, &out) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(u64::from(non_empty))
             }
             Win11TrapKind::SubtractRect => {
                 let Some(dst) = ctx.read_arg(0) else {

@@ -604,7 +604,7 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	if o.vext.as_deref() == Some("none") {
 		o.vext = None;
 	}
-	if !o.engine_explicit && !o.diff && o.jit && std::env::var_os("VIBEBOX_KVM").is_some() && crate::kvm_backend::probe_kvm().available {
+	if !o.engine_explicit && !o.diff && o.jit && std::env::var_os("VIBEBOX_NO_KVM").is_none() && crate::kvm_backend::probe_kvm().available {
 		o.engine = EngineKind::Kvm;
 		println!("[vibebox] auto-selected KVM silicon acceleration (/dev/kvm)");
 	}

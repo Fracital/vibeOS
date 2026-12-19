@@ -167,7 +167,7 @@ impl Machines {
 			Some("native") => "--engine=native",
 			Some("kvm") => "--engine=kvm",
 			_ => {
-				if std::env::var_os("VIBEBOX_KVM").is_some() && crate::kvm_backend::probe_kvm().available {
+				if std::env::var_os("VIBEBOX_NO_KVM").is_none() && crate::kvm_backend::probe_kvm().available {
 					"--engine=kvm"
 				} else {
 					"--engine=rust"

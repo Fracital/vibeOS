@@ -2167,7 +2167,6 @@ impl Tr<'_, '_> {
 		let erip0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_RIP);
 		let egen0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_ENTRY_GEN);
 		let elen0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_LEN);
-		let ef0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_F);
 		let rip_ok0 = self.b.ins().icmp(IntCC::Equal, erip0, target);
 		let gen_ok0 = self.b.ins().icmp(IntCC::Equal, egen0, sgen);
 		let bud_ok0 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen0);
@@ -2176,6 +2175,7 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(go0, chain0, &[], try1, &[]);
 
 		self.b.switch_to_block(chain0);
+		let ef0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_F);
 		self.b.ins().return_call_indirect(self.tail_sig, ef0, &[self.st]);
 
 		// Way 1 (+32, same 64-byte cache line)
@@ -2183,7 +2183,6 @@ impl Tr<'_, '_> {
 		let erip1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_RIP);
 		let egen1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_ENTRY_GEN);
 		let elen1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_LEN);
-		let ef1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_F);
 		let rip_ok1 = self.b.ins().icmp(IntCC::Equal, erip1, target);
 		let gen_ok1 = self.b.ins().icmp(IntCC::Equal, egen1, sgen);
 		let bud_ok1 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen1);
@@ -2192,6 +2191,7 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(go1, chain1, &[], miss, &[]);
 
 		self.b.switch_to_block(chain1);
+		let ef1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_F);
 		self.b.ins().return_call_indirect(self.tail_sig, ef1, &[self.st]);
 
 		self.b.switch_to_block(miss);
