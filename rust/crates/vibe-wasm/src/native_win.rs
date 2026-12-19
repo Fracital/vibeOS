@@ -1736,7 +1736,7 @@ const PROGMAN_GROUPS: [ProgmanGroup; 5] = [
 	ProgmanGroup { title: "Accessories", items: &PROGMAN_ACCESSORIES_ITEMS },
 	ProgmanGroup { title: "Games", items: &PROGMAN_GAMES_ITEMS },
 	ProgmanGroup { title: "StartUp", items: &PROGMAN_STARTUP_ITEMS },
-	ProgmanGroup { title: "vibeOS Suite", items: &PROGMAN_VIBEOS_SUITE_ITEMS },
+	ProgmanGroup { title: "AI & Dev", items: &PROGMAN_VIBEOS_SUITE_ITEMS },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1770,7 +1770,7 @@ fn default_progman_mdi_groups() -> [ProgmanMdiGroupState; PROGMAN_GROUPS.len()] 
 		ProgmanMdiGroupState { x: 56, y: 68, w: 260, h: 150, minimized: true, z_order: 1 },
 		// StartUp: minimized along bottom row by default; opens at (12, 28)
 		ProgmanMdiGroupState { x: 12, y: 28, w: 360, h: 184, minimized: true, z_order: 1 },
-		// vibeOS Suite: minimized along bottom row by default
+		// AI & Dev: minimized along bottom row by default
 		ProgmanMdiGroupState { x: 48, y: 42, w: 400, h: 210, minimized: true, z_order: 1 },
 	]
 }
