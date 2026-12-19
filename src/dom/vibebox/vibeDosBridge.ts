@@ -1109,10 +1109,12 @@ class RemoteDiskChunkStream {
 			this.cache.delete(chunkIndex);
 		}
 		this.cache.set(chunkIndex, data);
-		while (this.cache.size > REMOTE_MAIN_CACHE_MAX_CHUNKS) {
-			const oldest = this.cache.keys().next().value;
-			if (oldest === undefined || oldest === 0) break;
-			this.cache.delete(oldest);
+		if (this.cache.size > REMOTE_MAIN_CACHE_MAX_CHUNKS) {
+			for (const key of this.cache.keys()) {
+				if (this.cache.size <= REMOTE_MAIN_CACHE_MAX_CHUNKS) break;
+				if (key === 0) continue;
+				this.cache.delete(key);
+			}
 		}
 	}
 

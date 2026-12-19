@@ -24,6 +24,48 @@ const pending = new Map<number, { resolve: (b: Uint8Array) => void; reject: (e: 
 const pool: PoolWorker[] = [];
 let nextId = 1;
 let workersBroken = typeof Worker === 'undefined';
+let nativeBrotliSupported: boolean | null = null;
+
+export interface DecodeBrotliOptions {
+	// Transfer bytes.buffer directly to the worker instead of copying when
+	// bytes spans the entire backing buffer. Avoids duplicating large inputs
+	// (such as 100+ MB snapshots), but detaches bytes if the worker fails.
+	transfer?: boolean;
+}
+
+async function tryNativeBrotliDecode(bytes: Uint8Array): Promise<Uint8Array | null> {
+	if (nativeBrotliSupported === false) return null;
+	let ds: DecompressionStream;
+	if (nativeBrotliSupported === null) {
+		if (
+			typeof DecompressionStream === 'undefined' ||
+			typeof Blob === 'undefined' ||
+			typeof Response === 'undefined'
+		) {
+			nativeBrotliSupported = false;
+			return null;
+		}
+		try {
+			ds = new DecompressionStream('brotli' as CompressionFormat);
+			nativeBrotliSupported = true;
+		} catch {
+			nativeBrotliSupported = false;
+			return null;
+		}
+	} else {
+		try {
+			ds = new DecompressionStream('brotli' as CompressionFormat);
+		} catch {
+			return null;
+		}
+	}
+	try {
+		const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(ds);
+		return new Uint8Array(await new Response(stream).arrayBuffer());
+	} catch {
+		return null;
+	}
+}
 
 function poolSize(): number {
 	const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
@@ -74,22 +116,40 @@ function pick(): PoolWorker | null {
 	return best;
 }
 
-// decodes BYTES; the worker gets a copy, so a worker that dies mid-job still
-// leaves the input for the inline fallback
-export async function decodeBrotliOffThread(bytes: Uint8Array): Promise<Uint8Array> {
+// Decodes BYTES using native DecompressionStream('brotli') when supported,
+// then the worker pool, then inline brotliDecode. By default the worker gets
+// a copy so a worker that dies mid-job leaves input intact for fallback.
+export async function decodeBrotliOffThread(
+	bytes: Uint8Array,
+	options?: DecodeBrotliOptions
+): Promise<Uint8Array> {
+	const native = await tryNativeBrotliDecode(bytes);
+	if (native) return native;
 	if (!workersBroken) {
 		const entry = pick();
 		if (entry) {
 			const id = nextId++;
 			entry.busy++;
+			const canTransfer =
+				Boolean(options?.transfer) &&
+				bytes.byteOffset === 0 &&
+				bytes.byteLength === bytes.buffer.byteLength;
 			try {
 				return await new Promise<Uint8Array>((resolve, reject) => {
 					pending.set(id, { resolve, reject, owner: entry });
-					const copy = bytes.slice();
-					entry.worker.postMessage(
-						{ id, bytes: copy.buffer, byteOffset: 0, byteLength: copy.byteLength },
-						[copy.buffer]
-					);
+					if (canTransfer) {
+						const buffer = bytes.buffer as ArrayBuffer;
+						entry.worker.postMessage(
+							{ id, bytes: buffer, byteOffset: 0, byteLength: bytes.byteLength },
+							[buffer]
+						);
+					} else {
+						const copy = bytes.slice();
+						entry.worker.postMessage(
+							{ id, bytes: copy.buffer, byteOffset: 0, byteLength: copy.byteLength },
+							[copy.buffer]
+						);
+					}
 				});
 			} catch {
 				// decode inline below

@@ -572,9 +572,8 @@ async function tryLoadCatalogCompanionDll(
 			});
 			if (!res.ok) return null;
 			const compressed = new Uint8Array(await res.arrayBuffer());
-			await ensureVibeHotLoaded().catch(() => null);
-			const { brotliDecode } = await import('./vibebox/core/brotliDecode');
-			const raw = brotliDecode(compressed);
+			const { decodeBrotliOffThread } = await import('./vibebox/brotliWorkerPool');
+			const raw = await decodeBrotliOffThread(compressed);
 			if (raw.byteLength >= 64) {
 				catalogCompanionCache.set(key, raw);
 				return raw;

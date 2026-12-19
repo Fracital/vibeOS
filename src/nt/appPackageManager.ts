@@ -204,6 +204,14 @@ async function decodeBrotliBytes(
 	if (options?.decompressBrotli) {
 		return await options.decompressBrotli(bytes);
 	}
+	if (typeof DecompressionStream !== 'undefined' || typeof Worker !== 'undefined') {
+		try {
+			const { decodeBrotliOffThread } = await import('../dom/vibebox/brotliWorkerPool');
+			return await decodeBrotliOffThread(bytes);
+		} catch {
+			// Fall back to inline decode when native streaming and workers are unavailable.
+		}
+	}
 	return brotliDecode(bytes);
 }
 

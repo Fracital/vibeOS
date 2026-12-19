@@ -3435,7 +3435,30 @@ impl Machine {
 		}
 		let mut ahci = AhciController::default();
 		if meta["ahci"].is_object() {
-			ahci.import(&meta["ahci"]);
+			// ahci.rs only exposes import(&Value) with private cow_overlay fields. When
+			// parse_meta_fast streamed ahci.cowSectors out of the raw metadata JSON, pass them
+			// through until ahci.rs gains import_with_preloaded so no dirty sectors are dropped.
+			if let Some(ref pre_cow) = snap.ahci_cow {
+				if !pre_cow.is_empty() {
+					use base64::Engine as _;
+					let mut ahci_meta = meta["ahci"].clone();
+					let arr: Vec<Value> = pre_cow
+						.iter()
+						.map(|s| {
+							serde_json::json!({
+								"lba": s.lba,
+								"data": base64::engine::general_purpose::STANDARD.encode(s.data.as_slice()),
+							})
+						})
+						.collect();
+					ahci_meta["cowSectors"] = Value::Array(arr);
+					ahci.import(&ahci_meta);
+				} else {
+					ahci.import(&meta["ahci"]);
+				}
+			} else {
+				ahci.import(&meta["ahci"]);
+			}
 		}
 		let mut dma = DualDma::new();
 		if meta["dma"].is_object() {
@@ -4068,6 +4091,7 @@ impl Machine {
 						|| self.board.hw.wake
 						|| self.board.hw.bsp_nmi
 						|| self.board.hw.has_ap_pending
+						|| !self.board.hw.pending_coexec_apps.is_empty()
 						|| self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset)
 					{
 						break;
@@ -4097,6 +4121,7 @@ impl Machine {
 				|| self.board.hw.wake
 				|| self.board.hw.bsp_nmi
 				|| self.board.hw.has_ap_pending
+				|| !self.board.hw.pending_coexec_apps.is_empty()
 				|| self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset)
 			{
 				break;
@@ -4153,7 +4178,10 @@ impl Machine {
 		let mut ex = self.executor.take();
 		let mut total_done = 0u64;
 		while total_done < n {
-			if self.board.hw.powered_off || self.board.hw.reset_requested {
+			if self.board.hw.powered_off
+				|| self.board.hw.reset_requested
+				|| !self.board.hw.pending_coexec_apps.is_empty()
+			{
 				break;
 			}
 			self.apply_ap_pending();
@@ -4406,6 +4434,7 @@ impl Machine {
 						|| self.board.hw.reset_requested
 						|| self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset)
 						|| self.board.hw.has_ap_pending
+						|| !self.board.hw.pending_coexec_apps.is_empty()
 					{
 						break;
 					}
@@ -4432,6 +4461,7 @@ impl Machine {
 				|| self.board.hw.reset_requested
 				|| self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset)
 				|| self.board.hw.has_ap_pending
+				|| !self.board.hw.pending_coexec_apps.is_empty()
 			{
 				break;
 			}
@@ -4467,7 +4497,7 @@ impl Machine {
 			}
 			let slice = self.adaptive_slice();
 			instr += self.run_slice_realtime(slice);
-			if self.board.hw.reset_requested {
+			if self.board.hw.reset_requested || !self.board.hw.pending_coexec_apps.is_empty() {
 				break;
 			}
 		}
@@ -4543,7 +4573,7 @@ impl Machine {
 			let k = self.run_slice_realtime((max - instr).min(slice));
 			instr += k;
 			since_clock = since_clock.saturating_add(k);
-			if self.board.hw.reset_requested {
+			if self.board.hw.reset_requested || !self.board.hw.pending_coexec_apps.is_empty() {
 				break;
 			}
 		}
@@ -6489,6 +6519,31 @@ mod tests {
 		}
 		assert_eq!(m.take_coexec_apps(), vec!["vapp-blender".to_string()]);
 		assert!(m.take_coexec_apps().is_empty());
+	}
+
+	#[test]
+	fn coexec_queue_breaks_slice_early() {
+		let mut floppy = vec![0u8; 1440 * 1024];
+		floppy[0] = 0xEB; // JMP -2 (tight spin loop)
+		floppy[1] = 0xFE;
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(1)
+				.with_disk(0x00, fd0),
+		)
+		.expect("boot_cold");
+		let done = m.run_slice_with(10_000, |_cpu, board, _max| {
+			for &b in b"vapp-calc\0" {
+				board.io_write(VIBEOS_COEXEC_PORT, 1, b as u32);
+			}
+			Some(1)
+		});
+		assert_eq!(done, 1, "coexec write on port 0x51B must break the active slice immediately");
+		assert_eq!(m.take_coexec_apps(), vec!["vapp-calc".to_string()]);
 	}
 
 	#[test]

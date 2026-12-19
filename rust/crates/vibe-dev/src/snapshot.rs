@@ -67,6 +67,7 @@ pub struct ParsedIdeDrive {
 pub struct RestoreSnapshot<'a> {
 	pub meta: Value,
 	pub ide_drives: Option<Vec<ParsedIdeDrive>>,
+	pub ahci_cow: Option<Vec<ParsedSector>>,
 	pub ram_size: u64,
 	pub ram: Vec<(u32, &'a [u8])>,
 	pub vram: Vec<(u32, &'a [u8])>,
@@ -295,7 +296,7 @@ fn parse_sector_array(b: &[u8], i: &mut usize, out: Option<&mut Vec<ParsedSector
 					need_fallback = true;
 					break;
 				}
-			} else if key == b"dataB64" && b.get(*i) == Some(&b'"') {
+			} else if (key == b"dataB64" || key == b"data") && b.get(*i) == Some(&b'"') {
 				let (vs, ve, vesc) = scan_json_string(b, i)?;
 				if vesc {
 					need_fallback = true;
@@ -487,23 +488,79 @@ fn parse_ide_object(b: &[u8], i: &mut usize, small: &mut Vec<u8>, decode: bool) 
 	}
 }
 
-/// Parses snapshot JSON metadata while streaming large `ide.drives[*].cowSectors` and
-/// `deviceDirtySectors` arrays directly into `ParsedIdeDrive` instead of `serde_json::Value`.
-fn parse_meta_fast(meta_bytes: &[u8], decode_sectors: bool) -> Result<(Value, Option<Vec<ParsedIdeDrive>>), String> {
+fn parse_ahci_object(b: &[u8], i: &mut usize, small: &mut Vec<u8>, decode: bool) -> Result<Vec<ParsedSector>, String> {
+	let mut cow = Vec::new();
+	skip_ws(b, i);
+	if b.get(*i) != Some(&b'{') {
+		let start = *i;
+		let end = skip_json_value(b, i)?;
+		small.extend_from_slice(&b[start..end]);
+		return Ok(cow);
+	}
+	*i += 1;
+	small.push(b'{');
+	let mut first = true;
+	loop {
+		skip_ws(b, i);
+		if b.get(*i) == Some(&b'}') {
+			*i += 1;
+			small.push(b'}');
+			return Ok(cow);
+		}
+		if !first {
+			small.push(b',');
+		}
+		first = false;
+		let key_start = *i;
+		let (ks, ke, kesc) = scan_json_string(b, i)?;
+		skip_ws(b, i);
+		if b.get(*i) != Some(&b':') {
+			return Err("expected ':' in ahci object".into());
+		}
+		*i += 1;
+		let key = if kesc { &b""[..] } else { &b[ks..ke] };
+		if key == b"cowSectors" {
+			small.extend_from_slice(b"\"cowSectors\":[]");
+			parse_sector_array(b, i, decode.then_some(&mut cow))?;
+		} else {
+			let end = skip_json_value(b, i)?;
+			small.extend_from_slice(&b[key_start..end]);
+		}
+		skip_ws(b, i);
+		match b.get(*i) {
+			Some(&b',') => *i += 1,
+			Some(&b'}') => {
+				*i += 1;
+				small.push(b'}');
+				return Ok(cow);
+			}
+			_ => return Err("expected ',' or '}' in ahci object".into()),
+		}
+	}
+}
+
+/// Parses snapshot JSON metadata while streaming large `ide.drives[*].cowSectors`,
+/// `ide.drives[*].deviceDirtySectors`, and `ahci.cowSectors` arrays directly into `ParsedSector`
+/// vectors instead of `serde_json::Value`.
+fn parse_meta_fast(
+	meta_bytes: &[u8],
+	decode_sectors: bool,
+) -> Result<(Value, Option<Vec<ParsedIdeDrive>>, Option<Vec<ParsedSector>>), String> {
 	if meta_bytes.len() < 64 * 1024 {
 		let meta: Value = serde_json::from_slice(meta_bytes).map_err(|e| format!("metadata JSON: {}", e))?;
-		return Ok((meta, None));
+		return Ok((meta, None, None));
 	}
 	let mut i = 0usize;
 	skip_ws(meta_bytes, &mut i);
 	if meta_bytes.get(i) != Some(&b'{') {
 		let meta: Value = serde_json::from_slice(meta_bytes).map_err(|e| format!("metadata JSON: {}", e))?;
-		return Ok((meta, None));
+		return Ok((meta, None, None));
 	}
 	i += 1;
 	let mut small = Vec::with_capacity(128 * 1024);
 	small.push(b'{');
 	let mut drives: Option<Vec<ParsedIdeDrive>> = None;
+	let mut ahci_cow: Option<Vec<ParsedSector>> = None;
 	let mut first = true;
 	loop {
 		skip_ws(meta_bytes, &mut i);
@@ -526,6 +583,9 @@ fn parse_meta_fast(meta_bytes: &[u8], decode_sectors: bool) -> Result<(Value, Op
 		if key == b"ide" {
 			small.extend_from_slice(b"\"ide\":");
 			drives = Some(parse_ide_object(meta_bytes, &mut i, &mut small, decode_sectors)?);
+		} else if key == b"ahci" {
+			small.extend_from_slice(b"\"ahci\":");
+			ahci_cow = Some(parse_ahci_object(meta_bytes, &mut i, &mut small, decode_sectors)?);
 		} else {
 			let end = skip_json_value(meta_bytes, &mut i)?;
 			small.extend_from_slice(&meta_bytes[key_start..end]);
@@ -541,7 +601,7 @@ fn parse_meta_fast(meta_bytes: &[u8], decode_sectors: bool) -> Result<(Value, Op
 		}
 	}
 	let meta: Value = serde_json::from_slice(&small).map_err(|e| format!("metadata JSON: {}", e))?;
-	Ok((meta, drives))
+	Ok((meta, drives, ahci_cow))
 }
 
 /// Parses a VDS1 snapshot for `Machine::restore_inner`.
@@ -563,7 +623,7 @@ where
 	let meta_len = u32_at(b, 8)? as usize;
 	let meta_end = 12usize.checked_add(meta_len).ok_or("metadata length out of bounds")?;
 	let meta_bytes = b.get(12..meta_end).ok_or("metadata length out of bounds")?;
-	let (meta, ide_drives) = parse_meta_fast(meta_bytes, true)?;
+	let (meta, ide_drives, ahci_cow) = parse_meta_fast(meta_bytes, true)?;
 	let ram_size = num(&meta["memory"], "ramSize");
 	let mut pos = meta_end;
 	let ram = if should_skip_ram(ram_size) {
@@ -574,7 +634,7 @@ where
 	};
 	let vram = pages(b, &mut pos, "SVGA VRAM")?;
 	let vga_planes = pages(b, &mut pos, "VGA plane")?;
-	Ok(RestoreSnapshot { meta, ide_drives, ram_size, ram, vram, vga_planes })
+	Ok(RestoreSnapshot { meta, ide_drives, ahci_cow, ram_size, ram, vram, vga_planes })
 }
 
 /// Parses only `ramSize` and the RAM pages of a VDS1 snapshot (skipping IDE dirty sector
@@ -590,7 +650,7 @@ pub fn parse_ram_image(b: &[u8]) -> Result<(u64, Vec<(u32, &[u8])>), String> {
 	let meta_len = u32_at(b, 8)? as usize;
 	let meta_end = 12usize.checked_add(meta_len).ok_or("metadata length out of bounds")?;
 	let meta_bytes = b.get(12..meta_end).ok_or("metadata length out of bounds")?;
-	let (meta, _) = parse_meta_fast(meta_bytes, false)?;
+	let (meta, _, _) = parse_meta_fast(meta_bytes, false)?;
 	let ram_size = num(&meta["memory"], "ramSize");
 	let mut pos = meta_end;
 	let ram = pages(b, &mut pos, "RAM")?;
@@ -883,5 +943,50 @@ mod tests {
 		assert_eq!(ram_pages.len(), 2);
 		assert_eq!(ram_pages[0].0, 0);
 		assert_eq!(ram_pages[1].0, 2);
+	}
+
+	#[test]
+	fn parse_for_restore_streams_large_ahci_cow_sectors() {
+		let sector0 = vec![0x3Cu8; 512];
+		let sector1 = vec![0xC3u8; 512];
+		let b64_0 = base64::engine::general_purpose::STANDARD.encode(&sector0);
+		let b64_1 = base64::engine::general_purpose::STANDARD.encode(&sector1);
+		let mut cow: Vec<Value> = Vec::new();
+		for idx in 0..120u64 {
+			if idx % 2 == 0 {
+				cow.push(json!({ "lba": idx * 5, "data": &b64_0 }));
+			} else {
+				cow.push(json!({ "lba": idx * 5, "dataB64": &b64_1 }));
+			}
+		}
+		cow.push(json!({ "data": [9, 8, 7, 6], "lba": 12345 }));
+
+		let meta = json!({
+			"version": 1,
+			"memory": { "ramSize": 16 * 1024 * 1024 },
+			"ahci": {
+				"ghc": 0x8000_0000u32,
+				"pxCi": 3,
+				"cowSectors": cow
+			}
+		});
+		let ram = vec![0u8; PAGE];
+		let vram = vec![0u8; PAGE];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let bytes = serialize(&meta, &ram, &vram, &planes).unwrap();
+
+		let snap = parse_for_restore(&bytes, |_| false).unwrap();
+		assert_eq!(snap.meta["ahci"]["ghc"], 0x8000_0000u32);
+		assert_eq!(snap.meta["ahci"]["pxCi"], 3);
+		assert_eq!(snap.meta["ahci"]["cowSectors"], json!([]));
+
+		let ahci_cow = snap.ahci_cow.expect("metadata >= 64 KiB should stream ahci.cowSectors");
+		assert_eq!(ahci_cow.len(), 121);
+		assert_eq!(ahci_cow[0].lba, 0);
+		assert_eq!(ahci_cow[0].data.as_slice(), &sector0[..]);
+		assert_eq!(ahci_cow[1].lba, 5);
+		assert_eq!(ahci_cow[1].data.as_slice(), &sector1[..]);
+		assert_eq!(ahci_cow[120].lba, 12345);
+		assert_eq!(ahci_cow[120].data.as_slice(), &[9, 8, 7, 6]);
 	}
 }

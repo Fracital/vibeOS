@@ -206,6 +206,41 @@ pub fn resolve_snapshot(spec: &str) -> Result<PathBuf, String> {
 	Err(format!("{trimmed}: snapshot not found locally or remotely"))
 }
 
+/// Maximum contiguous byte run buffered before issuing a single `write_all_at` syscall.
+const RAM_WRITE_BATCH_BYTES: usize = 512 * 1024;
+
+/// Writes non-zero snapshot pages to `f`, coalescing consecutive pages into contiguous
+/// buffers up to `RAM_WRITE_BATCH_BYTES` so sparse gaps remain holes. Returns the number
+/// of `write_all_at` calls issued.
+fn write_ram_pages(f: &File, size: u64, ram_pages: &[(u32, &[u8])]) -> std::io::Result<usize> {
+	let page = vibe_dev::snapshot::PAGE as u64;
+	let mut buf = Vec::with_capacity(RAM_WRITE_BATCH_BYTES);
+	let mut run_start: u64 = 0;
+	let mut writes: usize = 0;
+
+	for &(idx, data) in ram_pages {
+		let off = idx as u64 * page;
+		let Some(end) = off.checked_add(data.len() as u64) else { continue };
+		if end > size || vibe_dev::snapshot::is_zero_slice(data) {
+			continue;
+		}
+		if !buf.is_empty() && (off != run_start + buf.len() as u64 || buf.len() + data.len() > RAM_WRITE_BATCH_BYTES) {
+			f.write_all_at(&buf, run_start)?;
+			buf.clear();
+			writes += 1;
+		}
+		if buf.is_empty() {
+			run_start = off;
+		}
+		buf.extend_from_slice(data);
+	}
+	if !buf.is_empty() {
+		f.write_all_at(&buf, run_start)?;
+		writes += 1;
+	}
+	Ok(writes)
+}
+
 /// Writes the flat RAM image for `vds` to `ram` (through a temporary name). False when the
 /// snapshot does not parse or the write fails.
 fn write_ram(vds: &[u8], ram: &Path) -> bool {
@@ -216,12 +251,7 @@ fn write_ram(vds: &[u8], ram: &Path) -> bool {
 	let ok = (|| -> std::io::Result<()> {
 		let f = File::create(&tmp)?;
 		f.set_len(size)?;
-		for (idx, data) in &ram_pages {
-			let off = *idx as u64 * vibe_dev::snapshot::PAGE as u64;
-			if off + data.len() as u64 <= size && !vibe_dev::snapshot::is_zero_slice(data) {
-				f.write_all_at(data, off)?;
-			}
-		}
+		write_ram_pages(&f, size, &ram_pages)?;
 		Ok(())
 	})()
 	.is_ok();
@@ -309,5 +339,65 @@ mod tests {
 		assert!(find_local_snapshot("msdos").is_some());
 		assert!(find_local_snapshot("msdos.vds").is_some());
 		assert!(find_local_snapshot("/vibedos-states/winxp.vds.br").is_some());
+	}
+
+	#[test]
+	fn write_ram_pages_coalesces_runs_and_preserves_sparse_gaps() {
+		let page = vibe_dev::snapshot::PAGE;
+		// 140 pages spans more than one 512 KiB batch (128 pages per batch) so we
+		// test batch splitting, sparse zero gaps, explicit zero-page skipping,
+		// out-of-range filtering, and out-of-order/overwrite semantics.
+		let total_pages = 200u32;
+		let size = total_pages as u64 * page as u64;
+		let zero_page = vec![0u8; page];
+
+		let mut owned_pages: Vec<(u32, Vec<u8>)> = Vec::new();
+		// Contiguous run crossing the 512 KiB batch boundary (pages 0..140).
+		for i in 0..140u32 {
+			owned_pages.push((i, vec![(i as u8).wrapping_add(1); page]));
+		}
+		// Explicit zero page at 140 (must be skipped and left as a hole).
+		owned_pages.push((140, zero_page.clone()));
+		// Gap at 141..145, then a second contiguous run at 145..150.
+		for i in 145..150u32 {
+			owned_pages.push((i, vec![0xA0 | (i as u8); page]));
+		}
+		// Out-of-order single page in the middle of the gap (142).
+		owned_pages.push((142, vec![0x55; page]));
+		// Overwrite an earlier page (3) to verify last-write-wins order.
+		owned_pages.push((3, vec![0xEE; page]));
+		// Out-of-bounds page (must be ignored).
+		owned_pages.push((total_pages, vec![0xFF; page]));
+
+		let pages: Vec<(u32, &[u8])> = owned_pages.iter().map(|(idx, data)| (*idx, data.as_slice())).collect();
+
+		let dir = std::env::temp_dir().join(format!("vibebox-snapcache-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let batched_path = dir.join("batched.ram");
+		let reference_path = dir.join("reference.ram");
+
+		let bf = File::create(&batched_path).unwrap();
+		bf.set_len(size).unwrap();
+		let writes = write_ram_pages(&bf, size, &pages).unwrap();
+		drop(bf);
+
+		let rf = File::create(&reference_path).unwrap();
+		rf.set_len(size).unwrap();
+		for &(idx, data) in &pages {
+			let off = idx as u64 * page as u64;
+			if off + data.len() as u64 <= size && !vibe_dev::snapshot::is_zero_slice(data) {
+				rf.write_all_at(data, off).unwrap();
+			}
+		}
+		drop(rf);
+
+		let batched_bytes = std::fs::read(&batched_path).unwrap();
+		let reference_bytes = std::fs::read(&reference_path).unwrap();
+		let _ = std::fs::remove_dir_all(&dir);
+
+		assert_eq!(batched_bytes, reference_bytes);
+		// Expect 5 writes: [0..128], [128..140], [145..150], [142], [3].
+		assert_eq!(writes, 5);
 	}
 }
