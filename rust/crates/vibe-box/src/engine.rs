@@ -210,6 +210,9 @@ impl RustEngine {
 		if self.guest_mouse_sync.target().is_none() {
 			let _ = self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh);
 		}
+		if !self.host_cursor_active {
+			return;
+		}
 		if let Some(target) = self.guest_mouse_sync.target() {
 			if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
 				self.m.poll_win16_cursor(target.addr);
