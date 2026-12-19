@@ -860,12 +860,12 @@ impl DisplayResizer {
 		}
 
 		let (call_rsp, devmode_va, frame_size) = if is_64 {
-			// Reserve 0x180 bytes, align 16, then subtract 8 for return address (RSP % 16 == 8 at entry).
-			let base = (orig_rsp.wrapping_sub(0x180)) & !0xFu64;
+			// Reserve 0x280 bytes, align 16, then subtract 8 for return address (RSP % 16 == 8 at entry).
+			let base = (orig_rsp.wrapping_sub(0x280)) & !0xFu64;
 			let call_rsp = base.wrapping_sub(8);
 			// [call_rsp + 0] = ret_va (8), [call_rsp + 8..40] = shadow space (32), [call_rsp + 48] = DEVMODEW (220)
 			let devmode_va = call_rsp + 48;
-			(call_rsp, devmode_va, 0x130usize)
+			(call_rsp, devmode_va, 0x240usize)
 		} else {
 			let call_rsp = (orig_rsp.wrapping_sub(0x260)) & !0xFu64;
 			// [call_rsp + 0] = ret_va (4), [call_rsp + 4] = devmode_va (4), [call_rsp + 8] = flags (4)

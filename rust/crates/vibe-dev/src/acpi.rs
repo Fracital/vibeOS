@@ -559,14 +559,6 @@ pub enum AcpiPmEvent {
 	Reset,
 }
 
-/// ToUint32 of a finite JS number, as `>>> 0` does.
-fn to_u32(f: f64) -> u32 {
-	if !f.is_finite() {
-		return 0;
-	}
-	f.trunc().rem_euclid(4_294_967_296.0) as u32
-}
-
 #[derive(Clone, Debug)]
 pub struct AcpiPm {
 	pub smi_cmd: u32,
@@ -622,8 +614,8 @@ impl AcpiPm {
 
 	/// The 24/32-bit 3.579545 MHz counter; an MSB fall sets TMR_STS.
 	pub fn read_pm_timer(&mut self, irq: &mut IrqSink) -> u32 {
-		let elapsed = (self.clock_ns - self.base_ns).max(0.0) + self.manual_ns;
-		let v = to_u32(((elapsed * ACPI_PM_TMR_FREQ_HZ) / 1e9).floor());
+		let elapsed_ns = ((self.clock_ns - self.base_ns).max(0.0) + self.manual_ns) as u128;
+		let v = ((elapsed_ns.saturating_mul(3_579_545)) / 1_000_000_000) as u32;
 		if (self.last_pm_tmr ^ v) & 0x8000_0000 != 0 && v & 0x8000_0000 == 0 {
 			self.raise_pm1_event(irq, ACPI_PM1_STS_TMR_STS);
 		}

@@ -1799,6 +1799,27 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 				}
 				#[cfg(all(target_endian = "little", not(all(target_arch = "wasm32", target_feature = "simd128"))))]
 				{
+					#[cfg(target_arch = "x86_64")]
+					if std::arch::is_x86_feature_detected!("ssse3") {
+						// Safety: SSSE3 checked at runtime; chunks_exact(4)/(16) guarantee in-bounds 16-byte accesses.
+						unsafe {
+							use std::arch::x86_64::*;
+							let shuf = _mm_setr_epi8(2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1);
+							let alpha = _mm_set1_epi32(OPAQUE_BLACK as i32);
+							let mut out_quads = line.chunks_exact_mut(4);
+							let mut in_quads = src.chunks_exact(16);
+							for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
+								let v = _mm_loadu_si128(s.as_ptr() as *const __m128i);
+								let sw = _mm_or_si128(_mm_shuffle_epi8(v, shuf), alpha);
+								_mm_storeu_si128(dst.as_mut_ptr() as *mut __m128i, sw);
+							}
+							for (p, s) in out_quads.into_remainder().iter_mut().zip(in_quads.remainder().chunks_exact(4)) {
+								let px = u32::from_le_bytes(s.try_into().unwrap());
+								*p = ((px & 0x00FF_00FF).rotate_left(16)) | (px & 0x0000_FF00) | OPAQUE_BLACK;
+							}
+						}
+						return;
+					}
 					let mut out_pairs = line.chunks_exact_mut(2);
 					let mut in_pairs = src.chunks_exact(8);
 					for (dst, s) in (&mut out_pairs).zip(&mut in_pairs) {

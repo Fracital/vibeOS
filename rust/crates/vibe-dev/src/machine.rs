@@ -4421,6 +4421,8 @@ impl Machine {
 	pub fn run_slice_with<F: FnMut(&mut Cpu, &mut Board, u64) -> Option<u64>>(&mut self, n: u64, mut block: F) -> u64 {
 		let mut done = 0;
 		let is_smp = !self.ap_cpus.is_empty();
+		let hle64_active = self.board.hle64.is_active();
+		let mut trace_on = self.trace > 0;
 		while done < n {
 			if self.board.hw.powered_off {
 				self.cpu.sys.halted = true;
@@ -4436,13 +4438,14 @@ impl Machine {
 			} else if self.cpu.interruptible() {
 				self.deliver_irq();
 			}
-			if self.trace > 0 {
+			if trace_on {
 				self.trace -= 1;
+				trace_on = self.trace > 0;
 				let d = self.cpu.describe(&mut self.board);
 				let g = &self.cpu.gpr;
 				eprintln!("{} ax={:04X} bx={:04X} cx={:04X} dx={:04X} si={:04X} di={:04X} bp={:04X} sp={:04X} ds={:04X} es={:04X} ss={:04X} fl={:04X}", d, g[0] as u16, g[3] as u16, g[1] as u16, g[2] as u16, g[6] as u16, g[7] as u16, g[5] as u16, g[4] as u16, self.cpu.seg[DS].selector, self.cpu.seg[ES].selector, self.cpu.seg[SS].selector, self.cpu.rflags as u16);
 			}
-			if self.board.hle64.is_active() && self.cpu.mode == Mode::Bits64 {
+			if hle64_active && self.cpu.mode == Mode::Bits64 {
 				let trap_rip = self.cpu.rip;
 				if self.board.hle64.handle_trap(&mut self.cpu, &mut self.board.hw) {
 					done += 1;

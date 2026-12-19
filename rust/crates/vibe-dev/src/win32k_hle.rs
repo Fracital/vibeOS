@@ -833,9 +833,16 @@ impl Win32kHle {
 			self.session_cr3s.insert(0, cur);
 			self.session_cr3s.truncate(4);
 		}
-		let mut candidates = vec![cur];
-		candidates.extend(self.session_cr3s.iter().copied().filter(|c| *c != cur));
-		for cr3 in candidates {
+		let mut candidates = [0u64; 5];
+		let mut clen = 1usize;
+		candidates[0] = cur;
+		for &c in &self.session_cr3s {
+			if c != cur && clen < candidates.len() {
+				candidates[clen] = c;
+				clen += 1;
+			}
+		}
+		for &cr3 in &candidates[..clen] {
 			if self.poll_space(cpu, hw, paging_of(cpu, cr3)) {
 				break;
 			}

@@ -336,8 +336,14 @@ impl KvmEngine {
 				for irq in 0..16u32 {
 					let bit = 1u16 << irq;
 					if (changed & bit) != 0 {
-						let level = u32::from((pic_mask & bit) != 0);
-						let _ = self.kvm.irq_line(irq, level);
+						let asserted = (pic_mask & bit) != 0;
+						if asserted {
+							// Edge-pulse 0 -> 1 so in-kernel irqchip never misses an IDE/PIC re-raise when userspace IRR stays latched.
+							let _ = self.kvm.irq_line(irq, 0);
+							let _ = self.kvm.irq_line(irq, 1);
+						} else {
+							let _ = self.kvm.irq_line(irq, 0);
+						}
 					}
 				}
 				self.last_irq_asserted = pic_mask;
@@ -420,6 +426,30 @@ impl KvmEngine {
 			rflags: c.rflags | 0x2,
 		};
 		self.kvm.set_regs(&regs)?;
+		Ok(())
+	}
+
+	/// Lightweight GPR/RIP/segment-selector sync for probes and breakpoints (skips MSR/FPU ioctls).
+	fn sync_kvm_to_cpu_light(&mut self) -> Result<(), String> {
+		let regs = self.kvm.get_regs()?;
+		let sregs = self.kvm.get_sregs()?;
+		let c = &mut self.m.cpu;
+		c.gpr[0] = regs.rax;
+		c.gpr[1] = regs.rcx;
+		c.gpr[2] = regs.rdx;
+		c.gpr[3] = regs.rbx;
+		c.gpr[4] = regs.rsp;
+		c.gpr[5] = regs.rbp;
+		c.gpr[6] = regs.rsi;
+		c.gpr[7] = regs.rdi;
+		c.rip = regs.rip;
+		c.rflags = regs.rflags;
+		for (i, ks) in [sregs.es, sregs.cs, sregs.ss, sregs.ds, sregs.fs, sregs.gs]
+			.into_iter()
+			.enumerate()
+		{
+			c.seg[i].selector = ks.selector;
+		}
 		Ok(())
 	}
 
@@ -674,8 +704,7 @@ impl Engine for KvmEngine {
 
 	fn cpu_state(&mut self) -> CpuState {
 		if self.cpu_dirty {
-			let _ = self.sync_kvm_to_cpu();
-			self.cpu_dirty = false;
+			let _ = self.sync_kvm_to_cpu_light();
 		}
 		let c = &self.m.cpu;
 		CpuState {

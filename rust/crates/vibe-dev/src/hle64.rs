@@ -206,7 +206,7 @@ fn canonical_va_from_indices(i4: u64, i3: u64, i2: u64, i1: u64) -> u64 {
 fn canonical_auto_module_name(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "ntoskrnl.exe" | "ntkrnlmp.exe" => Some("ntoskrnl.exe"),
-        "hal.dll" | "halmacpi.dll" => Some("hal.dll"),
+        "hal.dll" | "halmacpi.dll" | "halapic.dll" | "halaacpi.dll" => Some("hal.dll"),
         "ntdll.dll" => Some("ntdll.dll"),
         "kernel32.dll" => Some("kernel32.dll"),
         "kernelbase.dll" => Some("kernelbase.dll"),
