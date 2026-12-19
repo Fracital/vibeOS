@@ -32,7 +32,11 @@ import {
 } from '../../dos/virtualFatDisk';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import type { WindowsBootSplashKind } from './osBootSplash';
-import type { RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
+import type { GuestHwndSyncEvent, RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
+
+export type VibeRustSessionCallbacks = VmSessionCallbacks & {
+	onHwndSync?: (ev: GuestHwndSyncEvent) => void;
+};
 import {
 	HotResumeHandleTable,
 	editionSlugForVm,
@@ -495,7 +499,7 @@ export class VibeRustSession implements VmSession {
 	private worker: Worker | null = null;
 	private bootAbort: AbortController | null = null;
 	private waiters: { type: EngineWorkerEvent['type']; resolve: (ev: EngineWorkerEvent) => void; reject: (err: Error) => void }[] = [];
-	private callbacks: VmSessionCallbacks = {};
+	private callbacks: VibeRustSessionCallbacks = {};
 	private container: HTMLElement | null = null;
 	private canvas: HTMLCanvasElement | null = null;
 	private ctx: CanvasRenderingContext2D | null = null;
@@ -650,7 +654,7 @@ export class VibeRustSession implements VmSession {
 		}
 	}
 
-	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}, options?: { cold?: boolean }): Promise<void> {
+	async start(screenContainer: HTMLElement, callbacks: VibeRustSessionCallbacks = {}, options?: { cold?: boolean }): Promise<void> {
 		this.callbacks = callbacks;
 		this.container = screenContainer;
 		this.destroyed = false;
@@ -853,6 +857,9 @@ export class VibeRustSession implements VmSession {
 				break;
 			case 'coExecApp':
 				this.callbacks.onCoExecApp?.(ev.appId);
+				break;
+			case 'hwndSync':
+				this.callbacks.onHwndSync?.(ev.event);
 				break;
 			case 'cursorShape': {
 				this.cursor.setGuestDrawsCursor(false);

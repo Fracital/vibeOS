@@ -1,5 +1,7 @@
 import type { ClientPaintHost } from '../xfwmClientPaint';
 import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types';
+import { computePaintedVideoRect } from './core/mouseSync';
+import type { GuestHwndSyncEvent } from './vibeRustProtocol';
 import {
 	OVERLAY_ERA_CHROME_CSS,
 	getOverlayChromeSpec,
@@ -37,6 +39,8 @@ export function registerInVmAppLauncherDelegate(
 
 export interface InVmAppHost {
 	launch(rawAppId: string): void;
+	syncGuestHwnd(ev: GuestHwndSyncEvent): void;
+	reconcileAliveHwnds(aliveHwnds: ReadonlySet<number>): void;
 	closeAll(): void;
 	dispose(): void;
 }
@@ -45,8 +49,11 @@ interface OverlayWindowRecord {
 	readonly id: string;
 	readonly key: string;
 	readonly root: HTMLElement;
-	readonly close: () => void;
+	readonly close: (force?: boolean) => void;
 	readonly focus: () => void;
+	readonly getBoundHwnd: () => number | null;
+	readonly bindToHwnd: (hwnd: number) => void;
+	readonly applyHwndSync: (ev: GuestHwndSyncEvent) => void;
 }
 
 const OVERLAY_STYLE_ID = 'vibebox-invm-overlay-styles';
@@ -184,6 +191,12 @@ function ensureOverlayStyles(): void {
 	border: 0 !important;
 	box-shadow: none !important;
 	padding: 0 !important;
+	min-width: 0 !important;
+	min-height: 0 !important;
+}
+.vibebox-invm-window[data-frameless="true"] > .vibebox-invm-titlebar,
+.vibebox-invm-window[data-frameless="true"] > .vibebox-invm-resize-handle {
+	display: none !important;
 }
 .vibebox-invm-window[data-frameless="true"] > .vibebox-invm-body {
 	margin: 0 !important;
@@ -242,10 +255,40 @@ export function createInVmAppHost(
 
 	const windows = new Map<string, OverlayWindowRecord>();
 	const appKeyToWindowId = new Map<string, string>();
+	const hwndToWindowId = new Map<number, string>();
 	let nextWindowSeq = 1;
 	let topZ = 20;
 	let activeKey = '';
 	let disposed = false;
+
+	const getPaintedFramebufferRect = (): {
+		left: number;
+		top: number;
+		width: number;
+		height: number;
+		guestWidth: number;
+		guestHeight: number;
+	} | null => {
+		const canvas = screenEl.querySelector<HTMLCanvasElement>('canvas.vibebox-canvas, canvas');
+		if (!canvas) return null;
+		const canvasRect = canvas.getBoundingClientRect();
+		if (canvasRect.width <= 0 || canvasRect.height <= 0) return null;
+		const overlayRect = overlayRoot.getBoundingClientRect();
+		const computed = typeof getComputedStyle === 'function' ? getComputedStyle(canvas) : null;
+		const objectFit = computed?.objectFit === 'fill' ? 'fill' : 'contain';
+		const guestWidth = canvas.width > 0 ? canvas.width : canvasRect.width;
+		const guestHeight = canvas.height > 0 ? canvas.height : canvasRect.height;
+		const painted = computePaintedVideoRect(canvasRect, guestWidth, guestHeight, objectFit);
+		if (painted.width <= 0 || painted.height <= 0) return null;
+		return {
+			left: painted.left - overlayRect.left,
+			top: painted.top - overlayRect.top,
+			width: painted.width,
+			height: painted.height,
+			guestWidth,
+			guestHeight,
+		};
+	};
 
 	const clampBounds = (
 		x: number,
@@ -294,6 +337,7 @@ export function createInVmAppHost(
 		let focused = true;
 		let keepAbove = false;
 		let closed = false;
+		let boundHwnd: number | null = null;
 		let renderCleanup: (() => void) | undefined;
 		let activeInteractionCleanup: (() => void) | null = null;
 		const stopActiveInteraction = (): void => {
@@ -419,9 +463,9 @@ export function createInVmAppHost(
 			return false;
 		};
 
-		const closeWindow = (): void => {
+		const closeWindow = (force = false): void => {
 			if (closed) return;
-			if (spec.beforeClose && spec.beforeClose() === false) return;
+			if (!force && spec.beforeClose && spec.beforeClose() === false) return;
 			closed = true;
 			stopActiveInteraction();
 			sysMenuHandle?.dispose();
@@ -437,6 +481,76 @@ export function createInVmAppHost(
 			if (appKeyToWindowId.get(key) === winId) {
 				appKeyToWindowId.delete(key);
 			}
+			if (boundHwnd !== null && hwndToWindowId.get(boundHwnd) === winId) {
+				hwndToWindowId.delete(boundHwnd);
+			}
+		};
+
+		const bindToHwnd = (hwnd: number): void => {
+			const normalized = hwnd >>> 0;
+			if (normalized === 0 || closed) return;
+			if (boundHwnd !== null && hwndToWindowId.get(boundHwnd) === winId) {
+				hwndToWindowId.delete(boundHwnd);
+			}
+			boundHwnd = normalized;
+			hwndToWindowId.set(normalized, winId);
+			root.dataset.frameless = 'true';
+			root.dataset.hwnd = String(normalized);
+			root.style.border = '0';
+			root.style.boxShadow = 'none';
+			root.style.minWidth = '0';
+			root.style.minHeight = '0';
+			root.style.pointerEvents = 'auto';
+			titleBar.style.display = 'none';
+			resizeHandle.style.display = 'none';
+			contentEl.style.margin = '0';
+			contentEl.style.border = '0';
+		};
+
+		const applyHwndSync = (ev: GuestHwndSyncEvent): void => {
+			if (closed || boundHwnd === null || ev.opcode !== 1) return;
+			const visible = (ev.flags & 0x01) !== 0;
+			const isFocused = (ev.flags & 0x02) !== 0;
+			const isMinimized = (ev.flags & 0x04) !== 0;
+			const isMaximized = (ev.flags & 0x08) !== 0;
+
+			if (!visible || isMinimized || ev.clientW <= 0 || ev.clientH <= 0) {
+				minimized = isMinimized;
+				root.style.display = 'none';
+				return;
+			}
+
+			minimized = false;
+			maximized = isMaximized;
+			root.style.display = 'flex';
+			contentEl.style.display = '';
+			root.dataset.active = isFocused ? 'true' : 'false';
+
+			const fb = getPaintedFramebufferRect();
+			if (fb) {
+				const scaleX = fb.width / fb.guestWidth;
+				const scaleY = fb.height / fb.guestHeight;
+				// One-way guest-to-host geometry authority: never echo SetWindowPos back.
+				root.style.left = `${fb.left + ev.clientX * scaleX}px`;
+				root.style.top = `${fb.top + ev.clientY * scaleY}px`;
+				root.style.width = `${ev.clientW * scaleX}px`;
+				root.style.height = `${ev.clientH * scaleY}px`;
+			}
+
+			if (isFocused) {
+				for (const rec of windows.values()) {
+					const isTarget = rec.id === winId;
+					rec.root.dataset.active = isTarget ? 'true' : 'false';
+					if (isTarget) {
+						topZ += 1;
+						rec.root.style.zIndex = String(topZ);
+					}
+				}
+				focused = true;
+			} else {
+				focused = false;
+			}
+			notifyState();
 		};
 
 		const focusWindow = (focusSurface = true): void => {
@@ -464,7 +578,7 @@ export function createInVmAppHost(
 		};
 
 		const toggleMaximize = (): void => {
-			if (closed) return;
+			if (closed || boundHwnd !== null) return;
 			if (!maximized) {
 				savedRestoreBounds = { ...bounds };
 				maximized = true;
@@ -490,7 +604,7 @@ export function createInVmAppHost(
 			const onDown = (ev: PointerEvent): void => {
 				if (ev.button !== 0 || (ev.target as HTMLElement)?.closest('button')) return;
 				focusWindow();
-				if (maximized || fullscreen || closed) return;
+				if (maximized || fullscreen || closed || boundHwnd !== null) return;
 				ev.preventDefault();
 				stopActiveInteraction();
 				const startX = ev.clientX;
@@ -563,7 +677,7 @@ export function createInVmAppHost(
 			onMaximize: () => {
 				if (!maximized) toggleMaximize();
 			},
-			onClose: closeWindow,
+			onClose: () => closeWindow(false),
 		};
 
 		sysMenuHandle = mountOverlaySystemMenu({
@@ -605,11 +719,11 @@ export function createInVmAppHost(
 		});
 		closeBtn?.addEventListener('click', (ev) => {
 			ev.stopPropagation();
-			closeWindow();
+			closeWindow(false);
 		});
 
 		resizeHandle.addEventListener('pointerdown', (ev) => {
-			if (ev.button !== 0 || maximized || fullscreen || closed || spec.resizable === false) return;
+			if (ev.button !== 0 || maximized || fullscreen || closed || spec.resizable === false || boundHwnd !== null) return;
 			ev.stopPropagation();
 			ev.preventDefault();
 			stopActiveInteraction();
@@ -685,6 +799,7 @@ export function createInVmAppHost(
 				// Window stays scoped to the VM overlay
 			},
 			setSize(width: number, height: number) {
+				if (boundHwnd !== null) return;
 				bounds = clampBounds(bounds.left, bounds.top, width, height, minWidth, minHeight);
 				applyBounds();
 			},
@@ -735,14 +850,14 @@ export function createInVmAppHost(
 			},
 			isKeepAbove: () => keepAbove,
 			bindTitlebar: bindDrag,
-			close: closeWindow,
+			close: () => closeWindow(false),
 			setBounds(left: number, top: number, width: number, height: number) {
-				if (maximized) return;
+				if (maximized || boundHwnd !== null) return;
 				bounds = clampBounds(left, top, width, height, minWidth, minHeight);
 				applyBounds();
 			},
 			moveBy(dx: number, dy: number) {
-				if (maximized) return;
+				if (maximized || boundHwnd !== null) return;
 				bounds = clampBounds(bounds.left + dx, bounds.top + dy, bounds.width, bounds.height, minWidth, minHeight);
 				applyBounds();
 			},
@@ -760,6 +875,9 @@ export function createInVmAppHost(
 			root,
 			close: closeWindow,
 			focus: focusWindow,
+			getBoundHwnd: () => boundHwnd,
+			bindToHwnd,
+			applyHwndSync,
 		});
 		appKeyToWindowId.set(key, winId);
 		focusWindow();
@@ -898,20 +1016,64 @@ export function createInVmAppHost(
 		launch(rawAppId: string) {
 			void launchAsync(rawAppId);
 		},
+		syncGuestHwnd(ev: GuestHwndSyncEvent) {
+			if (disposed || !ev) return;
+			const hwnd = ev.hwnd >>> 0;
+			if (hwnd === 0) return;
+			if (ev.opcode === 2) {
+				const existingId = hwndToWindowId.get(hwnd);
+				if (existingId) {
+					hwndToWindowId.delete(hwnd);
+					windows.get(existingId)?.close(true);
+				}
+				return;
+			}
+			if (ev.opcode !== 1) return;
+			const existingId = hwndToWindowId.get(hwnd);
+			if (existingId) {
+				const existing = windows.get(existingId);
+				if (existing) {
+					existing.applyHwndSync(ev);
+					return;
+				}
+				hwndToWindowId.delete(hwnd);
+			}
+			// Bind the most recently opened unbound overlay window to this real guest HWND.
+			let candidate: OverlayWindowRecord | null = null;
+			for (const rec of windows.values()) {
+				if (rec.getBoundHwnd() === null) {
+					candidate = rec;
+				}
+			}
+			if (!candidate) return;
+			candidate.bindToHwnd(hwnd);
+			candidate.applyHwndSync(ev);
+		},
+		reconcileAliveHwnds(aliveHwnds: ReadonlySet<number>) {
+			if (disposed) return;
+			for (const [hwnd, winId] of [...hwndToWindowId.entries()]) {
+				if (!aliveHwnds.has(hwnd) && !aliveHwnds.has(hwnd | 0)) {
+					hwndToWindowId.delete(hwnd);
+					windows.get(winId)?.close(true);
+				}
+			}
+		},
 		closeAll() {
 			for (const rec of [...windows.values()]) {
-				rec.close();
+				rec.close(true);
 			}
 			windows.clear();
 			appKeyToWindowId.clear();
+			hwndToWindowId.clear();
 		},
 		dispose() {
 			disposed = true;
 			for (const rec of [...windows.values()]) {
-				rec.close();
+				rec.close(true);
 			}
 			windows.clear();
 			appKeyToWindowId.clear();
+			hwndToWindowId.clear();
 			overlayRoot.remove();
 		},
 	};

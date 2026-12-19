@@ -56,6 +56,19 @@ export interface RustRenderStats {
 	windowMs: number;
 }
 
+// Binary packet emitted over port 0x51C by a real guest Win16/Win32 HWND.
+// opcode: 1 = HWND_SYNC (geometry/state), 2 = HWND_DESTROY.
+// flags: bit 0 = visible, bit 1 = focused, bit 2 = minimized, bit 3 = maximized.
+export interface GuestHwndSyncEvent {
+	opcode: 1 | 2;
+	flags: number;
+	hwnd: number;
+	clientX: number;
+	clientY: number;
+	clientW: number;
+	clientH: number;
+}
+
 // machine worker to page
 export type RustWorkerEvent =
 	| { type: 'ready'; threads: number; threaded: boolean }
@@ -90,6 +103,8 @@ export type RustWorkerEvent =
 	| { type: 'hostLaunchApp'; appId: string }
 	// Win16 NE co-exec bridge requested launching a native/web app overlay inside the VM viewport via port 0x51B
 	| { type: 'coExecApp'; appId: string }
+	// real guest Win16/Win32 HWND client-rect sync or destroy emitted via port 0x51C
+	| { type: 'hwndSync'; event: GuestHwndSyncEvent }
 	| { type: 'error'; message: string; panic: string };
 
 // machine worker to each pool worker, as in rust/crates/vibe-dev/src/pool.rs: first this setup

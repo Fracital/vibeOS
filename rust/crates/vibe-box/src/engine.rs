@@ -112,6 +112,10 @@ pub trait Engine {
 	fn take_coexec_apps(&mut self) -> Vec<String> {
 		Vec::new()
 	}
+	/// Drains real guest HWND lifecycle and client-rect sync packets queued via port 0x51C.
+	fn take_hwnd_syncs(&mut self) -> Vec<vibe_dev::machine::GuestHwndSyncEvent> {
+		Vec::new()
+	}
 }
 
 pub struct RustEngine {
@@ -639,6 +643,10 @@ impl Engine for RustEngine {
 
 	fn take_coexec_apps(&mut self) -> Vec<String> {
 		self.m.take_coexec_apps()
+	}
+
+	fn take_hwnd_syncs(&mut self) -> Vec<vibe_dev::machine::GuestHwndSyncEvent> {
+		self.m.board.hw.take_hwnd_syncs()
 	}
 }
 

@@ -1251,6 +1251,7 @@ impl VmWorker {
 		let mut instr = 0u64;
 		let mut halted = false;
 		let mut coexec_apps: Vec<String> = Vec::new();
+		let mut hwnd_events: Vec<vibe_dev::machine::GuestHwndSyncEvent> = Vec::new();
 		let target_fps = std::env::var("VIBEBOX_FPS")
 			.ok()
 			.and_then(|v| v.parse::<u64>().ok())
@@ -1262,6 +1263,7 @@ impl VmWorker {
 		if let Some(n) = params.get("instructions").and_then(Value::as_u64) {
 			let st = eng.run(n);
 			coexec_apps.extend(eng.take_coexec_apps());
+			hwnd_events.extend(eng.take_hwnd_syncs());
 			instr += st.instructions;
 			halted = st.halted;
 		} else if let Some(frames) = params.get("frames").and_then(Value::as_u64) {
@@ -1272,6 +1274,7 @@ impl VmWorker {
 				let ft0 = Instant::now();
 				let st = eng.run_until(next_deadline);
 				coexec_apps.extend(eng.take_coexec_apps());
+				hwnd_events.extend(eng.take_hwnd_syncs());
 				instr += st.instructions;
 				halted = st.halted;
 				let (w, h) = eng.render(&mut px);
@@ -1287,6 +1290,7 @@ impl VmWorker {
 			let ms = params.get("ms").and_then(Value::as_u64).unwrap_or(100);
 			let st = eng.run_until(Instant::now() + Duration::from_millis(ms));
 			coexec_apps.extend(eng.take_coexec_apps());
+			hwnd_events.extend(eng.take_hwnd_syncs());
 			instr += st.instructions;
 			halted = st.halted;
 		}
@@ -1313,6 +1317,21 @@ impl VmWorker {
 		self.last_mips = instr as f64 / elapsed.as_secs_f64().max(1e-9) / 1e6;
 		self.refresh_frame_and_check_bugcheck();
 
+		let hwnd_events_json: Vec<Value> = hwnd_events
+			.into_iter()
+			.map(|ev| {
+				json!({
+					"opcode": ev.opcode,
+					"flags": ev.flags,
+					"hwnd": ev.hwnd,
+					"client_x": ev.client_x,
+					"client_y": ev.client_y,
+					"client_w": ev.client_w,
+					"client_h": ev.client_h,
+				})
+			})
+			.collect();
+
 		Ok(json!({
 			"vm_id": self.vm_id,
 			"instructions": instr,
@@ -1327,6 +1346,7 @@ impl VmWorker {
 			"frame_max_ms": frame_max_ms,
 			"bugcheck": self.bugcheck,
 			"coexec_apps": coexec_apps,
+			"hwnd_events": hwnd_events_json,
 		}))
 	}
 

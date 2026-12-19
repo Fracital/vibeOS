@@ -65,6 +65,12 @@ import {
 	sendSpacedCtrlAltDel,
 } from './keyboardShortcuts';
 
+import type { GuestHwndSyncEvent } from './vibeRustProtocol';
+
+export type VibeDosSessionCallbacks = VmSessionCallbacks & {
+	onHwndSync?: (ev: GuestHwndSyncEvent) => void;
+};
+
 export type { VibeDosBootProgress, VibeDosGpuInfo, VibeDosShaderMode };
 
 type RunnerMessageType = RunnerToHostMsg['type'];
@@ -1274,7 +1280,7 @@ export class VibeDosSession implements VmSession {
 	readonly engine = 'vibedos' as const;
 
 	private screenContainer: HTMLElement | null = null;
-	private callbacks: VmSessionCallbacks = {};
+	private callbacks: VibeDosSessionCallbacks = {};
 	private iframe: HTMLIFrameElement | null = null;
 	private port: MessagePort | null = null;
 	private crossOrigin = false;
@@ -1547,7 +1553,7 @@ export class VibeDosSession implements VmSession {
 
 	async start(
 		screenContainer: HTMLElement,
-		callbacks: VmSessionCallbacks = {},
+		callbacks: VibeDosSessionCallbacks = {},
 		options?: { cold?: boolean }
 	): Promise<void> {
 		this.callbacks = callbacks;
@@ -2713,12 +2719,19 @@ export class VibeDosSession implements VmSession {
 		},
 	};
 
-	private handleRunnerMessage(msg: RunnerToHostMsg, sequence: number): void {
+	private handleRunnerMessage(msg: RunnerToHostMsg | { type: 'hwnd-sync'; event: GuestHwndSyncEvent }, sequence: number): void {
 		if (!msg || typeof msg !== 'object') return;
-		const handler = this.runnerMessageHandlers[msg.type] as
+		if ((msg as { type?: string }).type === 'hwnd-sync') {
+			const ev = (msg as { event?: GuestHwndSyncEvent }).event;
+			if (ev && typeof ev.hwnd === 'number' && (ev.opcode === 1 || ev.opcode === 2)) {
+				this.callbacks.onHwndSync?.(ev);
+			}
+			return;
+		}
+		const handler = this.runnerMessageHandlers[msg.type as RunnerMessageType] as
 			| ((message: RunnerToHostMsg, seq: number) => void)
 			| undefined;
-		handler?.(msg, sequence);
+		handler?.(msg as RunnerToHostMsg, sequence);
 	}
 
 	async stop(): Promise<void> {

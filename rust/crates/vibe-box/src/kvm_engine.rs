@@ -1094,6 +1094,10 @@ impl Engine for KvmEngine {
 		self.m.take_coexec_apps()
 	}
 
+	fn take_hwnd_syncs(&mut self) -> Vec<vibe_dev::machine::GuestHwndSyncEvent> {
+		self.m.board.hw.take_hwnd_syncs()
+	}
+
 	fn cpu_state(&mut self) -> CpuState {
 		if self.cpu_dirty {
 			let _ = self.sync_kvm_to_cpu_light();

@@ -404,6 +404,139 @@ export interface RectLike {
 	height: number;
 }
 
+function fmtClipPx(value: number): string {
+	const rounded = Math.round(value * 100) / 100;
+	return `${rounded === 0 ? 0 : rounded}px`;
+}
+
+/**
+ * Computes a CSS `clip-path` value in `target`-local pixel coordinates that subtracts
+ * any overlapping `occluders` (for example native guest modal dialogs positioned above
+ * a chromeless viewport). Uses a Y-band union decomposition so overlapping occluders
+ * never double-punch through `evenodd` winding parity.
+ *
+ * Returns:
+ * - `'none'` when no valid occluder overlaps `target`
+ * - `'inset(100%)'` when occluders completely cover `target`
+ * - `'polygon(evenodd, ...)'` otherwise
+ */
+export function computeOcclusionClipPath(
+	target: RectLike,
+	occluders: readonly RectLike[]
+): string {
+	if (
+		!Number.isFinite(target.left) ||
+		!Number.isFinite(target.top) ||
+		!Number.isFinite(target.width) ||
+		!Number.isFinite(target.height) ||
+		target.width <= 0 ||
+		target.height <= 0 ||
+		occluders.length === 0
+	) {
+		return 'none';
+	}
+
+	const w = target.width;
+	const h = target.height;
+	interface Box {
+		x0: number;
+		y0: number;
+		x1: number;
+		y1: number;
+	}
+	const holes: Box[] = [];
+	for (let i = 0; i < occluders.length; i++) {
+		const o = occluders[i];
+		if (
+			!o ||
+			!Number.isFinite(o.left) ||
+			!Number.isFinite(o.top) ||
+			!Number.isFinite(o.width) ||
+			!Number.isFinite(o.height) ||
+			o.width <= 0 ||
+			o.height <= 0
+		) {
+			continue;
+		}
+		const x0 = Math.max(0, o.left - target.left);
+		const y0 = Math.max(0, o.top - target.top);
+		const x1 = Math.min(w, o.left + o.width - target.left);
+		const y1 = Math.min(h, o.top + o.height - target.top);
+		if (x1 <= x0 || y1 <= y0) continue;
+		if (x0 <= 0 && y0 <= 0 && x1 >= w && y1 >= h) {
+			return 'inset(100%)';
+		}
+		holes.push({ x0, y0, x1, y1 });
+	}
+
+	if (holes.length === 0) return 'none';
+
+	// Decompose the union of clipped occluder rectangles into strictly disjoint
+	// axis-aligned strips so overlapping occluders never invert evenodd parity.
+	const ySet = new Set<number>();
+	for (let i = 0; i < holes.length; i++) {
+		ySet.add(holes[i].y0);
+		ySet.add(holes[i].y1);
+	}
+	const ys = Array.from(ySet).sort((a, b) => a - b);
+
+	const disjoint: Box[] = [];
+	let coveredArea = 0;
+	for (let yi = 0; yi < ys.length - 1; yi++) {
+		const sy0 = ys[yi];
+		const sy1 = ys[yi + 1];
+		if (sy1 <= sy0) continue;
+
+		const spans: Array<[number, number]> = [];
+		for (let i = 0; i < holes.length; i++) {
+			const hole = holes[i];
+			if (hole.y0 <= sy0 && hole.y1 >= sy1) {
+				spans.push([hole.x0, hole.x1]);
+			}
+		}
+		if (spans.length === 0) continue;
+		spans.sort((a, b) => a[0] - b[0]);
+
+		let curX0 = spans[0][0];
+		let curX1 = spans[0][1];
+		for (let si = 1; si < spans.length; si++) {
+			const [nx0, nx1] = spans[si];
+			if (nx0 <= curX1) {
+				if (nx1 > curX1) curX1 = nx1;
+			} else {
+				disjoint.push({ x0: curX0, y0: sy0, x1: curX1, y1: sy1 });
+				coveredArea += (curX1 - curX0) * (sy1 - sy0);
+				curX0 = nx0;
+				curX1 = nx1;
+			}
+		}
+		disjoint.push({ x0: curX0, y0: sy0, x1: curX1, y1: sy1 });
+		coveredArea += (curX1 - curX0) * (sy1 - sy0);
+	}
+
+	if (disjoint.length === 0) return 'none';
+	if (coveredArea >= w * h - 1e-6) return 'inset(100%)';
+
+	const wPx = fmtClipPx(w);
+	const hPx = fmtClipPx(h);
+	const pts: string[] = [
+		'0px 0px',
+		`${wPx} 0px`,
+		`${wPx} ${hPx}`,
+		`0px ${hPx}`,
+		'0px 0px',
+	];
+	for (let i = 0; i < disjoint.length; i++) {
+		const d = disjoint[i];
+		const x0 = fmtClipPx(d.x0);
+		const y0 = fmtClipPx(d.y0);
+		const x1 = fmtClipPx(d.x1);
+		const y1 = fmtClipPx(d.y1);
+		pts.push(`${x0} ${y0}`, `${x0} ${y1}`, `${x1} ${y1}`, `${x1} ${y0}`, `${x0} ${y0}`, '0px 0px');
+	}
+	return `polygon(evenodd, ${pts.join(', ')})`;
+}
+
 type StorageReader = Pick<Storage, 'getItem'>;
 type StorageWriter = Pick<Storage, 'setItem' | 'removeItem'>;
 

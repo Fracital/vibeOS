@@ -31,7 +31,8 @@ import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from '
 import { createDevToolsProfiler } from './devtoolsProfiler';
 import { createInVmAppHost } from './inVmAppHost';
 import { listLiveWin32Processes } from '../win32ProcessRegistry';
-import { activeVmSessions, type VmSession } from './session';
+import { activeVmSessions, type VmSession, type VmSessionCallbacks } from './session';
+import type { GuestHwndSyncEvent } from './vibeRustProtocol';
 import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
 import {
 	createVBoxMenubar,
@@ -6347,9 +6348,7 @@ export function launchVmRuntime(
 				) {
 					session.requestGuestResize?.(initBounds.alignedGuestWidth, initBounds.alignedGuestHeight);
 				}
-				await session.start(
-					screenEl,
-					{
+				const sessionCallbacks: VmSessionCallbacks & { onHwndSync?: (ev: GuestHwndSyncEvent) => void } = {
 						onFocusRequest: () => {
 							if (closed) return;
 							windowHandle.focus();
@@ -6361,6 +6360,10 @@ export function launchVmRuntime(
 						onCoExecApp: (appId) => {
 							if (closed) return;
 							inVmAppHost.launch(appId);
+						},
+						onHwndSync: (ev: GuestHwndSyncEvent) => {
+							if (closed) return;
+							inVmAppHost.syncGuestHwnd(ev);
 						},
 						onProgress: (label, fraction) => {
 							if (closed) return;
@@ -6578,9 +6581,8 @@ export function launchVmRuntime(
 							allowClose = true;
 							windowHandle.close();
 						},
-					},
-					{ cold }
-				);
+				};
+				await session.start(screenEl, sessionCallbacks, { cold });
 				} catch (err) {
 					if (closed) return;
 					const msg = err instanceof Error ? err.message : String(err);
