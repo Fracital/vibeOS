@@ -354,6 +354,12 @@ pub struct Svga {
 	/// Scanline band [dirty_y0, dirty_y1) touched since the last render.
 	pub dirty_y0: u32,
 	pub dirty_y1: u32,
+	/// Separate dirty tracking for Display::present() so Machine::render() never clears
+	/// unpresented scanlines.
+	pub display_dirty: bool,
+	/// Scanline band [display_dirty_y0, display_dirty_y1) touched since the last Display::present().
+	pub display_dirty_y0: u32,
+	pub display_dirty_y1: u32,
 	/// Set by a write to DISPI register 0x0B (the C000 VBE ROM's AH=00h path). The machine
 	/// takes it with take_legacy_mode and runs Vga::set_mode, as vibeDos.ts onLegacyVgaMode does.
 	pub pending_legacy_mode: Option<u8>,
@@ -417,6 +423,9 @@ impl Svga {
 			dirty: true,
 			dirty_y0: 0,
 			dirty_y1: 480,
+			display_dirty: true,
+			display_dirty_y0: 0,
+			display_dirty_y1: 480,
 			pending_legacy_mode: None,
 			index_reg: 0,
 			dispi_id: DISPI_ID5,
@@ -638,6 +647,14 @@ impl Svga {
 		self.dirty = true;
 		self.dirty_y0 = self.dirty_y0.min(cy0);
 		self.dirty_y1 = self.dirty_y1.max(cy1);
+		if self.display_dirty && self.display_dirty_y0 < self.display_dirty_y1 {
+			self.display_dirty_y0 = self.display_dirty_y0.min(cy0);
+			self.display_dirty_y1 = self.display_dirty_y1.max(cy1);
+		} else {
+			self.display_dirty = true;
+			self.display_dirty_y0 = cy0;
+			self.display_dirty_y1 = cy1;
+		}
 		for slot in &mut self.render_cache {
 			if slot.valid {
 				slot.dirty_y0 = slot.dirty_y0.min(cy0);
@@ -659,6 +676,9 @@ impl Svga {
 		self.dirty = true;
 		self.dirty_y0 = 0;
 		self.dirty_y1 = yres;
+		self.display_dirty = true;
+		self.display_dirty_y0 = 0;
+		self.display_dirty_y1 = yres;
 		for slot in &mut self.render_cache {
 			if slot.valid {
 				slot.dirty_y0 = 0;
@@ -673,6 +693,7 @@ impl Svga {
 			return;
 		}
 		self.dirty = true;
+		self.display_dirty = true;
 		self.dirty_pages_any = true;
 		let p0 = off >> DIRTY_PAGE_SHIFT;
 		let p1 = off.saturating_add(len - 1) >> DIRTY_PAGE_SHIFT;
@@ -1499,7 +1520,7 @@ impl Svga {
 	}
 
 	/// The scanline band [y0, y1) written since the last call (None when nothing was), and
-	/// clears it, as render_rows does after a redraw.
+	/// clears it, as render_rows does after a redraw. Does not clear `display_dirty`.
 	pub fn take_dirty_band(&mut self) -> Option<(u32, u32)> {
 		self.flush_dirty_pages();
 		let (_, yres, _, _, _, _) = self.active_geometry();
@@ -1507,6 +1528,22 @@ impl Svga {
 		self.dirty = false;
 		self.dirty_y0 = yres;
 		self.dirty_y1 = 0;
+		band.filter(|b| b.0 < b.1)
+	}
+
+	/// The scanline band [y0, y1) written since the last Display::present() (None when nothing
+	/// was), and clears only display dirty tracking so Machine::render() stays decoupled.
+	pub fn take_display_dirty_band(&mut self) -> Option<(u32, u32)> {
+		self.flush_dirty_pages();
+		let (_, yres, _, _, _, _) = self.active_geometry();
+		let band = if self.display_dirty {
+			Some((self.display_dirty_y0.min(yres), self.display_dirty_y1.min(yres)))
+		} else {
+			None
+		};
+		self.display_dirty = false;
+		self.display_dirty_y0 = yres;
+		self.display_dirty_y1 = 0;
 		band.filter(|b| b.0 < b.1)
 	}
 
@@ -2046,5 +2083,34 @@ mod tests {
 		let band = s.take_dirty_band().expect("visible write must mark band dirty");
 		assert!(band.0 <= 10 && band.1 > 10);
 		assert_eq!(s.take_dirty_band(), None);
+	}
+
+	#[test]
+	fn display_dirty_band_is_decoupled_from_render_and_take_dirty_band() {
+		let mut s = Svga::new(16 << 20);
+		for (i, v) in [(4u32, 0u32), (1, 160), (2, 120), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		assert!(s.take_dirty_band().is_some());
+		assert!(s.take_display_dirty_band().is_some());
+		assert_eq!(s.take_dirty_band(), None);
+		assert_eq!(s.take_display_dirty_band(), None);
+
+		// A write rendered by Machine::render() must remain visible to take_display_dirty_band().
+		s.lfb_write(12 * 160 * 4, &[0x11, 0x22, 0x33, 0x44]);
+		let mut out = Vec::new();
+		s.render(&mut out);
+		assert_eq!(s.take_dirty_band(), None);
+		let dband = s.take_display_dirty_band().expect("render must not clear display_dirty");
+		assert!(dband.0 <= 12 && dband.1 > 12);
+		assert_eq!(s.take_display_dirty_band(), None);
+
+		// Consuming display_dirty must not clear render's dirty band.
+		s.lfb_write(20 * 160 * 4, &[0x55, 0x66, 0x77, 0x88]);
+		let dband2 = s.take_display_dirty_band().expect("visible write must mark display_dirty");
+		assert!(dband2.0 <= 20 && dband2.1 > 20);
+		let rband = s.take_dirty_band().expect("take_display_dirty_band must not clear dirty");
+		assert!(rband.0 <= 20 && rband.1 > 20);
 	}
 }

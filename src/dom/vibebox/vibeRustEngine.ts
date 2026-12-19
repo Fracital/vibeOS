@@ -43,13 +43,13 @@ import {
 
 type EngineWorkerRequest =
 	| Exclude<RustWorkerRequest, { type: 'ack' }>
-	| { type: 'ack'; rects?: ArrayBuffer; pixels?: ArrayBuffer }
+	| { type: 'ack'; seq?: number; rects?: ArrayBuffer; pixels?: ArrayBuffer }
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
 	| { type: 'cursorEra'; set: string | null };
 
-type EngineFrameEvent = Extract<RustWorkerEvent, { type: 'frame' }> & { isGraphical?: boolean };
+type EngineFrameEvent = Extract<RustWorkerEvent, { type: 'frame' }> & { seq?: number; isGraphical?: boolean };
 
 type EngineWorkerEvent =
 	| Exclude<RustWorkerEvent, { type: 'frame' }>
@@ -533,9 +533,16 @@ export class VibeRustSession implements VmSession {
 	private lastCursorName = 'arrow';
 	private lastPointerClient: { clientX: number; clientY: number } | null = null;
 	private syncPointerAfterRestore: (() => void) | null = null;
-	// one canvas per guest top-level window over the screen canvas, from the list the worker reads
-	private windowCanvases = true;
+	// one canvas per guest top-level window over the screen canvas, enabled only in seamless mode
+	private windowCanvases = false;
 	private lastWindows: GuestWindowInfo[] = [];
+	private backingImage: ImageData | null = null;
+	private dirtyMinX = 0;
+	private dirtyMinY = 0;
+	private dirtyMaxX = 0;
+	private dirtyMaxY = 0;
+	private hasDirty = false;
+	private presentRafId: number | null = null;
 	// the first frame reports its size even when it matches the 720x400 default
 	private sized = false;
 	private shaderMode: 'nearest' | 'linear' | 'crt' = 'nearest';
@@ -571,13 +578,18 @@ export class VibeRustSession implements VmSession {
 		if (fam === 'dos') return null;
 		const key = (this.config.presetKey ?? '').toLowerCase();
 		if (fam === 'win11' || fam === 'win10' || fam === 'win81' || fam === 'win7') return fam;
-		if (key.includes('winnt31') || key.includes('winnt35') || key.includes('winnt4')) return 'nt4';
+		if (key.includes('winnt31') || key.includes('winnt35')) return 'nt35';
+		if (key.includes('winnt4')) return 'nt4';
 		if (fam === 'win2k') return 'win2k';
 		if (fam === 'win31') return 'win31';
 		if (fam === 'win95' || fam === 'win98') return 'win9x';
 		if (key.includes('win101') || key.includes('win203') || key.includes('win30') || key.includes('win31')) return 'win31';
 		if (key.includes('win95') || key.includes('win98') || key.includes('winme')) return 'win9x';
 		return 'xp';
+	}
+
+	private cursorIconSet(set: string): string {
+		return set === 'nt35' ? 'nt4' : set;
 	}
 
 	private syncHostDomCursor(active: boolean): void {
@@ -590,7 +602,7 @@ export class VibeRustSession implements VmSession {
 		}
 		if (active && this.config.osFamily !== 'dos' && !this.cursor.hasKnownCursor()) {
 			const set = this.lastCursorSet ?? this.defaultCursorSet();
-			if (set) this.cursor.shape(set, this.lastCursorName || 'arrow', false);
+			if (set) this.cursor.shape(this.cursorIconSet(set), this.lastCursorName || 'arrow', false);
 		}
 	}
 
@@ -745,17 +757,12 @@ export class VibeRustSession implements VmSession {
 					!this.sized ||
 					ev.width !== this.width ||
 					ev.height !== this.height ||
-					ev.isGraphical !== this.isGraphical ||
-					(this.canvas && (this.canvas.width !== ev.width || this.canvas.height !== ev.height));
+					ev.isGraphical !== this.isGraphical;
 				if (sizeChanged && ev.width > 0 && ev.height > 0) {
 					this.sized = true;
 					this.width = ev.width;
 					this.height = ev.height;
 					this.isGraphical = ev.isGraphical;
-					if (this.canvas && (this.canvas.width !== ev.width || this.canvas.height !== ev.height)) {
-						this.canvas.width = ev.width;
-						this.canvas.height = ev.height;
-					}
 					this.placeOverlay();
 					this.callbacks.onScreenSize?.(ev.width, ev.height, this.isGraphical);
 				}
@@ -781,7 +788,10 @@ export class VibeRustSession implements VmSession {
 				const filtered = filterGuestWindows(ev.windows);
 				this.host.guestWindows = filtered.filter((w) => w.depth === 0 && w.visible && !w.minimized).length;
 				this.lastWindows = filtered;
-				if (this.windowCanvases) this.layer?.update(filtered, this.width, this.height, this.canvas ?? undefined);
+				if (this.windowCanvases) {
+					this.layer?.update(filtered, this.width, this.height, this.canvas ?? undefined);
+					this.placeOverlay();
+				}
 				if (this.syncGuestWindowsIntoHotResumeTable(filtered)) {
 					this.publishHotResumeState();
 				}
@@ -807,7 +817,7 @@ export class VibeRustSession implements VmSession {
 					// Never hide the host DOM cursor while outside Pointer Lock (prevents XP
 					// SPI_SETMOUSEVANISH / transient gCursorLevel < 0 from making the mouse invisible).
 					const hidden = !this.hostDomCursorActive && ev.hidden;
-					this.cursor.shape(set, name, hidden);
+					this.cursor.shape(this.cursorIconSet(set), name, hidden);
 				}
 				break;
 			}
@@ -975,46 +985,140 @@ export class VibeRustSession implements VmSession {
 		telemetryAll[this.vmId] = this.buildEngineTelemetry();
 	}
 
-	// puts each changed tile on the screen canvas and on every guest window canvas it overlaps
+	private resetDirtyRect(): void {
+		this.dirtyMinX = 0;
+		this.dirtyMinY = 0;
+		this.dirtyMaxX = 0;
+		this.dirtyMaxY = 0;
+		this.hasDirty = false;
+	}
+
+	private cancelPresentRaf(): void {
+		if (this.presentRafId !== null) {
+			cancelAnimationFrame(this.presentRafId);
+			this.presentRafId = null;
+		}
+	}
+
+	private schedulePresent(): void {
+		if (this.presentRafId !== null || !this.hasDirty) return;
+		if (typeof requestAnimationFrame !== 'function') {
+			this.flushPresent();
+			return;
+		}
+		this.presentRafId = requestAnimationFrame(() => {
+			this.presentRafId = null;
+			this.flushPresent();
+		});
+	}
+
+	private flushPresent(): void {
+		this.cancelPresentRaf();
+		const canvas = this.canvas;
+		const ctx = this.ctx;
+		const backing = this.backingImage;
+		if (!canvas || !ctx || !backing || !this.hasDirty) {
+			this.resetDirtyRect();
+			return;
+		}
+		const sizeChanged = canvas.width !== backing.width || canvas.height !== backing.height;
+		let dx = this.dirtyMinX;
+		let dy = this.dirtyMinY;
+		let dw = this.dirtyMaxX - this.dirtyMinX;
+		let dh = this.dirtyMaxY - this.dirtyMinY;
+		// Resize canvas and repaint atomically in the same synchronous turn so no wiped frame flashes.
+		if (sizeChanged) {
+			canvas.width = backing.width;
+			canvas.height = backing.height;
+			ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
+			dx = 0;
+			dy = 0;
+			dw = backing.width;
+			dh = backing.height;
+		}
+		this.resetDirtyRect();
+		if (dw > 0 && dh > 0) {
+			ctx.putImageData(backing, 0, 0, dx, dy, dw, dh);
+		}
+	}
+
+	// Copies each changed tile into the persistent backing ImageData and coalesces screen paints onto one rAF.
 	private paint(f: EngineFrameEvent): void {
 		const t0 = performance.now();
 		const canvas = this.canvas;
 		const ctx = this.ctx;
-		if (canvas && ctx) {
+		if (canvas && ctx && f.width > 0 && f.height > 0) {
 			const nextGraphical = typeof f.isGraphical === 'boolean' ? f.isGraphical : !(f.width === 720 && f.height === 400);
-			const sizeChanged = canvas.width !== f.width || canvas.height !== f.height;
+			const backingResized = !this.backingImage || this.backingImage.width !== f.width || this.backingImage.height !== f.height;
+			if (backingResized) {
+				this.backingImage = new ImageData(f.width, f.height);
+				this.dirtyMinX = 0;
+				this.dirtyMinY = 0;
+				this.dirtyMaxX = f.width;
+				this.dirtyMaxY = f.height;
+				this.hasDirty = true;
+			}
+			const sizeChanged = canvas.width !== f.width || canvas.height !== f.height || backingResized;
 			if (!this.sized || f.width !== this.width || f.height !== this.height || nextGraphical !== this.isGraphical || sizeChanged) {
 				this.sized = true;
 				this.width = f.width;
 				this.height = f.height;
 				this.isGraphical = nextGraphical;
-				if (sizeChanged) {
-					canvas.width = f.width;
-					canvas.height = f.height;
-				}
 				this.placeOverlay();
 				this.callbacks.onScreenSize?.(f.width, f.height, this.isGraphical);
 			}
-			const rects = new Uint16Array(f.rects);
+			const backing = this.backingImage!;
+			const dst = backing.data;
+			const dstW = backing.width;
+			const dstH = backing.height;
+			const srcAll = new Uint8Array(f.pixels);
+			const rectCount = Math.min(f.count * 4, f.rects.byteLength >>> 1);
+			const rects = new Uint16Array(f.rects, 0, rectCount);
+			const tileCount = Math.min(f.count, rectCount >>> 2);
 			let off = 0;
-			for (let i = 0; i < f.count; i++) {
+			for (let i = 0; i < tileCount; i++) {
 				const x = rects[i * 4];
 				const y = rects[i * 4 + 1];
 				const w = rects[i * 4 + 2];
 				const h = rects[i * 4 + 3];
-				const bytes = w * h * 4;
-				const img = new ImageData(new Uint8ClampedArray(f.pixels, off, bytes), w, h);
-				ctx.putImageData(img, x, y);
-				this.layer?.paintTile(img, x, y);
-				off += bytes;
+				const rowBytes = w * 4;
+				const tileBytes = rowBytes * h;
+				if (w > 0 && h > 0 && x < dstW && y < dstH && off + tileBytes <= srcAll.byteLength) {
+					const copyW = Math.min(w, dstW - x);
+					const copyH = Math.min(h, dstH - y);
+					const copyRowBytes = copyW * 4;
+					for (let row = 0; row < copyH; row++) {
+						const srcRowStart = off + row * rowBytes;
+						const dstRowStart = ((y + row) * dstW + x) * 4;
+						dst.set(srcAll.subarray(srcRowStart, srcRowStart + copyRowBytes), dstRowStart);
+					}
+					if (!this.hasDirty) {
+						this.hasDirty = true;
+						this.dirtyMinX = x;
+						this.dirtyMinY = y;
+						this.dirtyMaxX = x + copyW;
+						this.dirtyMaxY = y + copyH;
+					} else {
+						if (x < this.dirtyMinX) this.dirtyMinX = x;
+						if (y < this.dirtyMinY) this.dirtyMinY = y;
+						if (x + copyW > this.dirtyMaxX) this.dirtyMaxX = x + copyW;
+						if (y + copyH > this.dirtyMaxY) this.dirtyMaxY = y + copyH;
+					}
+					if (this.windowCanvases && this.layer && this.layer.size > 0) {
+						const img = new ImageData(new Uint8ClampedArray(f.pixels, off, tileBytes), w, h);
+						this.layer.paintTile(img, x, y);
+					}
+				}
+				off += tileBytes;
 			}
+			this.schedulePresent();
 		}
 		this.paintWindow.frames++;
 		this.paintedFrames++;
 		this.paintWindow.tiles += f.count;
 		this.paintWindow.ms += performance.now() - t0;
-		// Ack immediately after painting and transfer the buffers back for reuse so the worker
-		// is never stalled behind a rAF tick or reallocating megabytes per frame.
+		// Ack after copying tiles into backingImage and return buffers for reuse so the worker
+		// never stalls waiting on rAF or reallocates megabytes per frame.
 		const worker = this.worker;
 		if (worker === this.worker) {
 			const transfer: Transferable[] = [];
@@ -1023,6 +1127,7 @@ export class VibeRustSession implements VmSession {
 			this.send(
 				{
 					type: 'ack',
+					seq: f.seq,
 					rects: f.rects.byteLength > 0 ? f.rects : undefined,
 					pixels: f.pixels.byteLength > 0 ? f.pixels : undefined,
 				},
@@ -1046,7 +1151,7 @@ export class VibeRustSession implements VmSession {
 		canvas.dataset.shaderMode = this.shaderMode;
 		canvas.style.imageRendering = this.shaderMode === 'nearest' ? 'pixelated' : 'auto';
 		this.canvas = canvas;
-		this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+		this.ctx = canvas.getContext('2d', { alpha: false });
 		if (this.ctx) {
 			this.ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
 		}
@@ -1060,6 +1165,7 @@ export class VibeRustSession implements VmSession {
 		overlay.style.position = 'absolute';
 		overlay.style.pointerEvents = 'none';
 		overlay.style.overflow = 'hidden';
+		overlay.style.display = this.windowCanvases ? '' : 'none';
 		container.appendChild(overlay);
 		this.overlay = overlay;
 		this.layer = new GuestWindowLayer(overlay);
@@ -1472,6 +1578,9 @@ export class VibeRustSession implements VmSession {
 	}
 
 	private detachDisplay(): void {
+		this.cancelPresentRaf();
+		this.resetDirtyRect();
+		this.backingImage = null;
 		for (const fn of this.cleanup.splice(0)) fn();
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
@@ -1479,6 +1588,7 @@ export class VibeRustSession implements VmSession {
 		this.layer = null;
 		this.overlay?.remove();
 		this.overlay = null;
+		this.lastOverlayKey = '';
 	}
 
 	private stopWorker(): void {
@@ -1735,16 +1845,21 @@ export class VibeRustSession implements VmSession {
 		return 'rust';
 	}
 
-	// per-window canvases on or off (on by default; off leaves the single screen canvas, for A/B
-	// measurements). Turning them on repaints every tile so the new canvases fill at once.
+	// per-window canvases on or off (only active in seamless mode). Turning them on updates
+	// the layer from the last guest window list and repositions the overlay.
 	setGuestWindowCanvases(enabled: boolean): void {
-		if (enabled === this.windowCanvases) return;
-		this.windowCanvases = enabled;
-		if (!enabled) {
+		const next = enabled && this.seamless;
+		if (next === this.windowCanvases) return;
+		this.windowCanvases = next;
+		if (!next) {
 			this.layer?.clear();
+			this.lastOverlayKey = '';
+			if (this.overlay) this.overlay.style.display = 'none';
 			return;
 		}
+		if (this.overlay) this.overlay.style.display = '';
 		this.layer?.update(this.lastWindows, this.width, this.height, this.canvas ?? undefined);
+		this.placeOverlay();
 	}
 
 	// frames with at least one changed tile painted since start (the perf overlay's guest fps)
@@ -1828,6 +1943,7 @@ export class VibeRustSession implements VmSession {
 
 	capturePreview(): string | null {
 		if (!this.canvas || !this.worker) return this.lastPreview;
+		if (this.hasDirty) this.flushPresent();
 		// the preview keeps the guest resolution (the canvas is sized to the frame). Shrinking it
 		// to 320 px wide here, then again into the manager's preview box, blurred 8pt guest text
 		// twice; the img element does the one smooth downscale at the size it is shown
@@ -1837,6 +1953,7 @@ export class VibeRustSession implements VmSession {
 
 	captureScreenshot(): string | null {
 		if (!this.canvas || !this.worker) return this.lastScreenshot;
+		if (this.hasDirty) this.flushPresent();
 		this.lastScreenshot = this.canvas.toDataURL('image/png');
 		return this.lastScreenshot;
 	}
@@ -1848,9 +1965,18 @@ export class VibeRustSession implements VmSession {
 	setSeamlessMode(enabled: boolean, _onPointerNorm?: (normX: number, normY: number) => void): void {
 		this.seamless = enabled;
 		this.seamlessFrame = null;
+		this.windowCanvases = enabled;
 		if (this.canvas) this.canvas.style.opacity = enabled ? '0' : '';
-		if (this.overlay) this.overlay.style.display = enabled ? '' : this.windowCanvases ? '' : 'none';
-		if (enabled) this.requestGuestResize(window.innerWidth, Math.max(200, window.innerHeight - 26));
+		if (enabled) {
+			if (this.overlay) this.overlay.style.display = '';
+			this.layer?.update(this.lastWindows, this.width, this.height, this.canvas ?? undefined);
+			this.placeOverlay();
+			this.requestGuestResize(window.innerWidth, Math.max(200, window.innerHeight - 26));
+		} else {
+			this.layer?.clear();
+			this.lastOverlayKey = '';
+			if (this.overlay) this.overlay.style.display = 'none';
+		}
 	}
 
 	// the display canvas read back once per painted frame; the same object until something changes,
@@ -1858,6 +1984,7 @@ export class VibeRustSession implements VmSession {
 	requestSeamlessFrame(): { width: number; height: number; rgba: Uint8ClampedArray } | null {
 		if ((!this.seamless && this.paintedFrames === 0) || !this.ctx || !this.canvas || this.width <= 0 || this.height <= 0) return null;
 		if (this.seamlessFrame && this.seamlessFrameAt === this.paintedFrames) return this.seamlessFrame;
+		if (this.hasDirty) this.flushPresent();
 		const img = this.ctx.getImageData(0, 0, this.width, this.height);
 		this.seamlessFrame = { width: img.width, height: img.height, rgba: img.data };
 		this.seamlessFrameAt = this.paintedFrames;

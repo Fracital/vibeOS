@@ -3588,85 +3588,19 @@ html[data-gtk-theme$='-Dark'] .vb-perf-overlay {
 	image-rendering: auto;
 }
 
-/* --- Windows 2000: Real ntoskrnl.exe BITMAP #1 + GPU-composited shimmer & progress --- */
+/* --- Windows 2000 and 95/98/ME: 640x480 pixel-exact overlay canvas --- */
 
-.vb-splash-win2k-ribbon {
-	position: absolute;
-	left: 0;
-	top: 86.6667%;
-	width: 100%;
-	height: 2.0833%;
-	overflow: hidden;
-	opacity: 0.72;
-	mix-blend-mode: screen;
-	contain: strict;
-}
-
-.vb-splash-win2k-ribbon::before {
-	content: "";
+.vb-splash-overlay-canvas {
 	position: absolute;
 	inset: 0;
-	width: 200%;
-	background: linear-gradient(90deg, #003399 0%, #2a6be0 12.5%, #8ec2ff 25%, #2a6be0 37.5%, #003399 50%, #2a6be0 62.5%, #8ec2ff 75%, #2a6be0 87.5%, #003399 100%);
-	will-change: transform;
-	animation: vb-win2k-shimmer 2.2s linear infinite;
-}
-
-@keyframes vb-win2k-shimmer {
-	0% { transform: translate3d(0%, 0, 0); }
-	100% { transform: translate3d(-50%, 0, 0); }
-}
-
-/* Exact recessed trough interior in 640x480 win2k-logo.png: x=275..435 (161px), y=438..443 (6px) */
-.vb-splash-win2k-progress {
-	position: absolute;
-	left: 42.9688%;
-	top: 91.25%;
-	width: 25.1563%;
-	height: 1.25%;
-	overflow: hidden;
-	contain: strict;
-}
-
-.vb-splash-win2k-progress-fill {
+	width: 100%;
 	height: 100%;
-	width: 100%;
-	background: repeating-linear-gradient(90deg, #000080 0px, #000080 6px, transparent 6px, transparent 8px);
-	transform-origin: left center;
-	will-change: transform;
-	animation: vb-win2k-fill 6s steps(20, end) infinite;
+	pointer-events: none;
+	image-rendering: pixelated;
 }
 
-@keyframes vb-win2k-fill {
-	0% { transform: scaleX(0.05); }
-	100% { transform: scaleX(1); }
-}
-
-/* --- Windows 95/98/ME: Real cloud splash + GPU-composited bottom wave bar --- */
-
-.vb-splash-win9x-wave {
-	position: absolute;
-	left: 0;
-	bottom: 0;
-	width: 100%;
-	height: 3.75%;
-	overflow: hidden;
-	contain: strict;
-}
-
-.vb-splash-win9x-wave::before {
-	content: "";
-	position: absolute;
-	inset: 0;
-	width: 200%;
-	background: linear-gradient(90deg, #4b8fe8 0%, #8bc6ff 12.5%, #d6eeff 25%, #8bc6ff 37.5%, #4b8fe8 50%, #8bc6ff 62.5%, #d6eeff 75%, #8bc6ff 87.5%, #4b8fe8 100%);
-	will-change: transform;
-	animation: vb-win9x-bar 1.8s linear infinite;
-}
-
-@keyframes vb-win9x-bar {
-	0% { transform: translate3d(0%, 0, 0); }
-	100% { transform: translate3d(-50%, 0, 0); }
+.vb-splash-4x3-frame.vb-splash-screen-down .vb-splash-overlay-canvas {
+	image-rendering: auto;
 }
 
 /* --- Windows 3.1 / 3.11: Real VGALOGO.RLE on authentic 1992 teal --- */

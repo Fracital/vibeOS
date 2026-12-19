@@ -2935,6 +2935,9 @@ impl Machine {
 		svga.dirty = true;
 		svga.dirty_y0 = 0;
 		svga.dirty_y1 = svga.yres;
+		svga.display_dirty = true;
+		svga.display_dirty_y0 = 0;
+		svga.display_dirty_y1 = svga.yres;
 
 		let ap_count = cpu_count.saturating_sub(1) as usize;
 		let mut ap_lapics = Vec::with_capacity(ap_count);
@@ -3236,6 +3239,9 @@ impl Machine {
 		svga.dirty = true;
 		svga.dirty_y0 = 0;
 		svga.dirty_y1 = svga.yres;
+		svga.display_dirty = true;
+		svga.display_dirty_y0 = 0;
+		svga.display_dirty_y1 = svga.yres;
 		let mut chip = Chipset::new_u64(ram.total_size());
 		chip.import(&meta["memory"]);
 		let mut pci = PciBus::new();

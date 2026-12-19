@@ -562,7 +562,7 @@ const POOL_TAG_GHAB: u32 = 0x6261_6847;
 const POOL_TAG_USCU: u32 = 0x7563_7355;
 const GDI_TYPE_BITMAP: u32 = 5;
 const MAX_ACON_FRAMES: u32 = 128;
-const UNCONFIRMED_LIMIT: u32 = 200;
+const UNCONFIRMED_LIMIT: u32 = 8;
 
 const KNOWN_PAIR_ADDRESSES: &[usize] = &[
 	0x1EDD_86C0, // Tiny 7
@@ -884,6 +884,7 @@ pub struct ModernCursorSuppressor {
 	failures: u32,
 	attempts: u32,
 	unconfirmed: u32,
+	last_confirm_pos: Option<(u32, u32)>,
 	cursor_records: Vec<CursorRecord>,
 	suppress_phase: SuppressPhase,
 	page_root: Option<PageRoot>,
@@ -912,6 +913,7 @@ impl Default for ModernCursorSuppressor {
 			failures: 0,
 			attempts: 0,
 			unconfirmed: 0,
+			last_confirm_pos: None,
 			cursor_records: Vec::new(),
 			suppress_phase: SuppressPhase::Idle,
 			page_root: None,
@@ -1165,7 +1167,16 @@ impl ModernCursorSuppressor {
 			return true;
 		}
 		if self.phase == ScanPhase::Failed {
-			return false;
+			if pos.is_some() && pos != self.last_confirm_pos && self.attempts < 16 {
+				self.last_confirm_pos = pos;
+				self.attempts += 1;
+				self.phase = ScanPhase::Idle;
+				self.scan_at = 0;
+				self.candidates.clear();
+				self.unconfirmed = 0;
+			} else {
+				return false;
+			}
 		}
 		let words = (ram.len() >> 2).saturating_sub(8);
 		if words == 0 {
@@ -1183,6 +1194,7 @@ impl ModernCursorSuppressor {
 				return false;
 			}
 			if self.by_va.is_empty() {
+				self.last_confirm_pos = pos;
 				self.phase = ScanPhase::Failed;
 				return false;
 			}
@@ -1197,19 +1209,18 @@ impl ModernCursorSuppressor {
 				if let Some(hit) = self.confirm_by_position(ram, px, py) {
 					self.pair_pa = Some(hit);
 					self.phase = ScanPhase::Ready;
+					self.last_confirm_pos = pos;
 					return true;
 				}
-			} else if self.candidates.len() == 1 {
-				self.pair_pa = Some(self.candidates[0]);
-				self.phase = ScanPhase::Ready;
-				return true;
 			}
 			return false;
 		}
 		if self.phase == ScanPhase::Pairs {
 			let to = words.min(self.scan_at + SLICE_WORDS);
-			self.scan_pairs(ram, self.scan_at, to);
-			self.scan_at = to;
+			if to > self.scan_at {
+				self.scan_pairs(ram, self.scan_at, to);
+				self.scan_at = to;
+			}
 			if to < words {
 				return false;
 			}
@@ -1221,16 +1232,32 @@ impl ModernCursorSuppressor {
 				self.scan_at = 0;
 				return false;
 			}
-			let confirmed = pos.and_then(|(px, py)| self.confirm_by_position(ram, px, py));
-			if confirmed.is_none() && self.candidates.len() > 1 {
-				self.unconfirmed += 1;
-				if self.unconfirmed < UNCONFIRMED_LIMIT {
-					return false;
+			if let Some((px, py)) = pos {
+				if let Some(hit) = self.confirm_by_position(ram, px, py) {
+					self.pair_pa = Some(hit);
+					self.phase = ScanPhase::Ready;
+					self.last_confirm_pos = pos;
+					return true;
 				}
 			}
-			self.pair_pa = Some(confirmed.unwrap_or(self.candidates[0]));
-			self.phase = ScanPhase::Ready;
-			return true;
+			// Never lock onto candidates[0] without a matching pointer position.
+			// Track distinct cursor moves so stale candidate lists eventually rescan RAM.
+			if pos != self.last_confirm_pos {
+				self.last_confirm_pos = pos;
+				if pos.is_some() {
+					self.unconfirmed += 1;
+					if self.unconfirmed >= UNCONFIRMED_LIMIT {
+						self.candidates.clear();
+						self.scan_at = 0;
+						self.unconfirmed = 0;
+						self.attempts += 1;
+						if self.attempts > 8 {
+							self.phase = ScanPhase::Failed;
+						}
+					}
+				}
+			}
+			return false;
 		}
 		false
 	}
@@ -1719,15 +1746,21 @@ impl ModernCursorSuppressor {
 		pos: Option<(u32, u32)>,
 		host_dom_cursor_active: bool,
 	) -> Option<ModernCursorShape> {
+		let words = (ram.len() >> 2).saturating_sub(8);
 		let pass_slices = (ram.len() / (SLICE_WORDS * 4)) + 2;
-		let max_locate_slices = (pass_slices * 2 + UNCONFIRMED_LIMIT as usize + 8).max(32);
+		let max_locate_slices = (pass_slices * 2 + 8).max(32);
 		let start_attempts = self.attempts;
+		let start_unconfirmed = self.unconfirmed;
 		for _ in 0..max_locate_slices {
 			if self.locate(ram, pos) || self.phase == ScanPhase::Failed {
 				break;
 			}
 			// Allow at most 1 full-RAM pair scan pass per suppress_immediately call.
 			if self.attempts > start_attempts {
+				break;
+			}
+			// Do not spin or guess candidates[0] when waiting for a real pointer move.
+			if self.phase == ScanPhase::Pairs && (self.scan_at >= words || self.unconfirmed > start_unconfirmed) {
 				break;
 			}
 		}
@@ -2283,7 +2316,7 @@ impl NtLogicalCursorSuppressor {
 		if !host_dom_cursor_active {
 			return self.restore(ram, hint_root);
 		}
-		if self.failed_scans > 2 {
+		if self.failed_scans > 12 {
 			return 0;
 		}
 		if !self.locate(ram, hint_root, cpu_cr3, cpu_pae) {
@@ -3601,6 +3634,8 @@ fn win16_ranges_overlap(a_start: usize, a_len: usize, b_start: usize, b_len: usi
 	a_start < b_end && b_start < a_end
 }
 
+const MAX_WIN16_DISPLAY_SCAN_FAILURES: u8 = 8;
+
 #[derive(Default)]
 pub struct Win16GuestCursorState {
 	offset: Option<isize>,
@@ -3611,7 +3646,8 @@ pub struct Win16GuestCursorState {
 	cached_images: HashMap<(u16, usize), Win16CursorImage>,
 	real_mode_display_cursor: Option<RealModeDisplayCursor>,
 	display_patch: Option<Win16DisplayCursorPatch>,
-	display_scan_failed: bool,
+	display_scan_failures: u8,
+	display_scan_ctx: Option<(u32, u32)>,
 	dirty_code_writes: Vec<(u64, usize)>,
 }
 
@@ -3625,7 +3661,8 @@ impl Win16GuestCursorState {
 		self.cached_images.clear();
 		self.real_mode_display_cursor = None;
 		self.display_patch = None;
-		self.display_scan_failed = false;
+		self.display_scan_failures = 0;
+		self.display_scan_ctx = None;
 		self.dirty_code_writes.clear();
 	}
 
@@ -3645,7 +3682,8 @@ impl Win16GuestCursorState {
 		let Some(mut patch) = self.display_patch.take() else {
 			return false;
 		};
-		self.display_scan_failed = false;
+		self.display_scan_failures = 0;
+		self.display_scan_ctx = None;
 		if patch.stage == DisplayPatchStage::Restored {
 			return false;
 		}
@@ -3702,18 +3740,24 @@ impl Win16GuestCursorState {
 			return false;
 		}
 
+		let scan_ctx = (ldtr_base, cr0);
+		if self.display_scan_ctx != Some(scan_ctx) {
+			self.display_scan_ctx = Some(scan_ctx);
+			self.display_scan_failures = 0;
+		}
+
 		// Detect drift if DISPLAY.DRV was reloaded, discarded, or relocated while patched.
 		// Retain the prior patch record briefly so a partial drift (for example only SetCursor
 		// overwritten) preserves the true original bytes of any entry that still holds our stub.
 		let prev_patch = match &self.display_patch {
 			Some(patch) if patch.stage != DisplayPatchStage::Restored && !patch.is_patch_intact(ram) => {
-				self.display_scan_failed = false;
+				self.display_scan_failures = 0;
 				self.display_patch.take()
 			}
 			_ => None,
 		};
 
-		if self.display_patch.is_none() && !self.display_scan_failed {
+		if self.display_patch.is_none() && self.display_scan_failures < MAX_WIN16_DISPLAY_SCAN_FAILURES {
 			if let Some((set_cursor, move_cursor, check_cursor)) =
 				find_win16_display_cursor_entries(ram, ldtr_base, cr0, cr3, cr4)
 			{
@@ -3737,7 +3781,7 @@ impl Win16GuestCursorState {
 					&& check_cursor.pa < ram.len();
 
 				if !bounds_ok || !move_seg_ok || !check_seg_ok || !move_contig_ok || !check_contig_ok {
-					self.display_scan_failed = true;
+					self.display_scan_failures = self.display_scan_failures.saturating_add(1);
 					return false;
 				}
 
@@ -3807,7 +3851,7 @@ impl Win16GuestCursorState {
 					|| (set_cursor.seg == check_cursor.seg
 						&& win16_ranges_overlap(set_cursor.off as usize, set_check_len, check_cursor.off as usize, 1));
 				if phys_overlap || seg_overlap {
-					self.display_scan_failed = true;
+					self.display_scan_failures = self.display_scan_failures.saturating_add(1);
 					return false;
 				}
 
@@ -3839,7 +3883,7 @@ impl Win16GuestCursorState {
 					stage: DisplayPatchStage::Restored,
 				});
 			} else {
-				self.display_scan_failed = true;
+				self.display_scan_failures = self.display_scan_failures.saturating_add(1);
 			}
 		}
 
@@ -4355,8 +4399,12 @@ impl MouseEngine {
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
 			|| self.modern_cursor.is_located()
 			|| (root.is_none() && ram.len() >= 768 * 1024 * 1024);
-		// Run NT 3.51 cursor suppression before NtLogicalCursorSuppressor and ModernCursorSuppressor
-		// so NT 3.51 gasyscur is not false-matched as Win7 x86.
+		// Run NtLogicalCursorSuppressor before WinNt35CursorSuppressor on NT4/2k/XP when root is
+		// None so gasyscur is matched by the NT4/2k/XP suppressor first, and only fall back to
+		// NT 3.51 when neither NtLogicalCursorSuppressor nor ModernCursorSuppressor matched.
+		if !is_legacy_era && !is_modern_nt61 && !self.winnt35_cursor.is_suppressed() {
+			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
+		}
 		if root.is_none()
 			&& !is_legacy_era
 			&& !is_modern_nt61
@@ -4364,9 +4412,6 @@ impl MouseEngine {
 			&& !self.modern_cursor.is_located()
 		{
 			self.winnt35_cursor.sync(ram, cpu_cr3, active);
-		}
-		if !is_legacy_era && !is_modern_nt61 && !self.winnt35_cursor.is_suppressed() {
-			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
 		}
 		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
 			None
@@ -4379,7 +4424,11 @@ impl MouseEngine {
 		// When NtLogicalCursorSuppressor has blanked gasyscur and cleared gpcurPhysCurrent = 0,
 		// keep iCursorLevel >= 0 so win32k's zzzUpdateCursorImage sees pcurNew != 0 and calls
 		// GreSetPointer to flush any cached vga.dll / framebuf.dll pointer shape.
-		self.legacy_cursor.sync(ram, root, active && !self.nt_logical_cursor.is_suppressed());
+		self.legacy_cursor.sync(
+			ram,
+			root,
+			active && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
+		);
 		shape
 	}
 
@@ -4408,8 +4457,12 @@ impl MouseEngine {
 		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
 			|| self.modern_cursor.is_located()
 			|| (root.is_none() && ram.len() >= 768 * 1024 * 1024);
-		// Run NT 3.51 cursor suppression before NtLogicalCursorSuppressor and ModernCursorSuppressor
-		// so NT 3.51 gasyscur is not false-matched as Win7 x86.
+		// Run NtLogicalCursorSuppressor before WinNt35CursorSuppressor on NT4/2k/XP when root is
+		// None so gasyscur is matched by the NT4/2k/XP suppressor first, and only fall back to
+		// NT 3.51 when neither NtLogicalCursorSuppressor nor ModernCursorSuppressor matched.
+		if !is_legacy_era && !is_modern_nt61 && !self.winnt35_cursor.is_suppressed() {
+			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
+		}
 		if root.is_none()
 			&& !is_legacy_era
 			&& !is_modern_nt61
@@ -4417,9 +4470,6 @@ impl MouseEngine {
 			&& !self.modern_cursor.is_located()
 		{
 			self.winnt35_cursor.sync(ram, cpu_cr3, active);
-		}
-		if !is_legacy_era && !is_modern_nt61 && !self.winnt35_cursor.is_suppressed() {
-			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
 		}
 		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
 			None
@@ -4429,7 +4479,11 @@ impl MouseEngine {
 		if shape.is_some() {
 			self.last_modern_shape = shape;
 		}
-		self.legacy_cursor.sync(ram, root, active && !self.nt_logical_cursor.is_suppressed());
+		self.legacy_cursor.sync(
+			ram,
+			root,
+			active && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
+		);
 		shape
 	}
 
@@ -5950,5 +6004,57 @@ mod tests {
 		assert!(ram[tramp_pa..tramp_pa + 21].iter().all(|&x| x == 0x00));
 		let dirty = state.take_dirty_code_writes();
 		assert!(!dirty.is_empty());
+	}
+
+	#[test]
+	fn modern_cursor_suppress_immediately_waits_for_real_position_match() {
+		let mut ram = vec![0u8; 24 * 4096];
+		let pd_pa = 0x1000usize;
+		let pt_pa = 0x2000usize;
+		let arrow_pa = 0x3000usize;
+		let arrow_va = 0xA000_3000u32;
+		let arrow_mask_pa = 0x4000usize;
+		let arrow_mask_va = 0xA000_4000u32;
+		let surf_pa = 0xA000usize;
+		let bogus_pair_pa = 0xB000usize;
+		let real_pair_pa = 0xC000usize;
+
+		w32_ram(&mut ram, (pd_pa >> 2) + ((arrow_va >> 22) & 0x3FF) as usize, (pt_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((arrow_va >> 12) & 0x3FF) as usize, (arrow_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + ((arrow_mask_va >> 12) & 0x3FF) as usize, (arrow_mask_pa as u32) | 1);
+
+		let h_mask = (GDI_TYPE_BITMAP << 16) | 0x0010;
+		let aw = (arrow_pa + 0x20) >> 2;
+		w32_ram(&mut ram, aw - 2, arrow_va);
+		w32_ram(&mut ram, aw, OCR_FIRST);
+		w32_ram(&mut ram, aw + 1, (RT_CURSOR << 16) | 0xC001);
+		w32_ram(&mut ram, aw + 5, h_mask);
+		ram[arrow_mask_pa..arrow_mask_pa + 64].fill(0x55);
+		w32_ram(&mut ram, surf_pa >> 2, h_mask);
+		w32_ram(&mut ram, (surf_pa + 20) >> 2, h_mask);
+		w32_ram(&mut ram, (surf_pa + 32) >> 2, 16);
+		w32_ram(&mut ram, (surf_pa + 36) >> 2, 32);
+		w32_ram(&mut ram, (surf_pa + 40) >> 2, 64);
+		w32_ram(&mut ram, (surf_pa + 44) >> 2, arrow_mask_va);
+
+		// Two candidate pairs: bogus at lower PA with no matching position, real at higher PA.
+		w32_ram(&mut ram, bogus_pair_pa >> 2, arrow_va);
+		w32_ram(&mut ram, (bogus_pair_pa + 4) >> 2, arrow_va);
+		w32_ram(&mut ram, real_pair_pa >> 2, arrow_va);
+		w32_ram(&mut ram, (real_pair_pa + 4) >> 2, arrow_va);
+		w32_ram(&mut ram, (real_pair_pa + 24) >> 2, 312);
+		w32_ram(&mut ram, (real_pair_pa + 28) >> 2, 188);
+
+		let mut sup = ModernCursorSuppressor::default();
+		// Synthetic boot position (400, 300) does not match either pair: must not lock onto bogus candidate.
+		assert!(sup.suppress_immediately(&mut ram, Some((400, 300)), true).is_none());
+		assert!(!sup.is_located());
+		assert_eq!(r32_ram(&ram, bogus_pair_pa >> 2), arrow_va);
+
+		// Real pointer move matches the second candidate immediately.
+		let shape = sup.read(&mut ram, Some((312, 188)), true);
+		assert_eq!(shape.and_then(|s| s.name), Some("arrow"));
+		assert!(sup.is_located());
+		assert_eq!(sup.pair_pa, Some(real_pair_pa));
 	}
 }

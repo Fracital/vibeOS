@@ -271,13 +271,14 @@ function normKey(it) {
 	return it.name.trim().toLowerCase() + '|' + baseExe;
 }
 
-function rewriteProgmanIni(text) {
+function rewriteProgmanIni(text, removeBasenames = new Set(['VGAMES.GRP'])) {
 	const eol = text.includes('\r\n') ? '\r\n' : '\n';
 	const lines = text.replace(/\0+$/, '').split(/\r?\n/);
 	const groups = [];
 	const outLines = [];
 	let inGroups = false;
-	let removedIdx = -1;
+	const removedIndices = new Set();
+	const removedEntries = [];
 
 	for (const line of lines) {
 		const trimmed = line.trim();
@@ -301,8 +302,10 @@ function rewriteProgmanIni(text) {
 			if (m) {
 				const num = Number(m[1]);
 				const val = m[2].trim();
-				if (/\\VGAMES\.GRP$/i.test(val)) {
-					removedIdx = num;
+				const base = val.split(/[\\/]/).pop().toUpperCase();
+				if (removeBasenames.has(base)) {
+					removedIndices.add(num);
+					removedEntries.push(`Group${num}=${base}`);
 				} else {
 					groups.push({ origNum: num, val });
 				}
@@ -317,7 +320,7 @@ function rewriteProgmanIni(text) {
 		}
 	}
 
-	if (removedIdx !== -1) {
+	if (removedIndices.size > 0) {
 		const remap = new Map();
 		for (let i = 0; i < groups.length; i++) {
 			remap.set(groups[i].origNum, i + 1);
@@ -329,15 +332,39 @@ function rewriteProgmanIni(text) {
 					.trim()
 					.split(/\s+/)
 					.map(Number)
-					.filter((n) => n !== removedIdx && remap.has(n))
+					.filter((n) => !removedIndices.has(n) && remap.has(n))
 					.map((n) => remap.get(n));
-				outLines[i] = `${m[1]} ${nums.join(' ')}`;
+				outLines[i] = `${m[1].trimEnd()} ${nums.join(' ')}`;
 			}
 		}
 	}
 
 	const joined = outLines.join(eol).replace(/(\r?\n)*$/, eol);
-	return { text: joined, removedIdx };
+	return { text: joined, removedEntries };
+}
+
+function listProgmanGroupFiles(text) {
+	const out = [];
+	let inGroups = false;
+	for (const line of text.replace(/\0+$/, '').split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (/^\[groups\]$/i.test(trimmed)) {
+			inGroups = true;
+			continue;
+		}
+		if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+			inGroups = false;
+			continue;
+		}
+		if (!inGroups) continue;
+		const m = trimmed.match(/^Group(\d+)=(.+)$/i);
+		if (m) {
+			const val = m[2].trim();
+			const base = val.split(/[\\/]/).pop().toUpperCase();
+			out.push({ num: Number(m[1]), val, base });
+		}
+	}
+	return out;
 }
 
 function findDirEntry(dirty, targetUpper) {
@@ -384,98 +411,138 @@ function mergeClassicSnapshot(snap, cfg, dryRun) {
 		console.log(`[${snap}] missing GAMES.GRP or PROGMAN.INI, skipping`);
 		return false;
 	}
-	if (!vgamesEntry) {
-		console.log(`[${snap}] already merged (no VGAMES.GRP dir entry)`);
-		return false;
-	}
-
-	const gamesChain = fatChain(readSec, cfg.fat1, gamesEntry.cluster);
-	const vgamesChain = fatChain(readSec, cfg.fat1, vgamesEntry.cluster);
-	const gamesBuf = readChainBytes(readSec, cfg, gamesChain, gamesEntry.size);
-	let vgamesBuf = readChainBytes(readSec, cfg, vgamesChain, vgamesEntry.size);
-
-	let vgames = parsePmcc(vgamesBuf);
-	const games = parsePmcc(gamesBuf);
-	if (!games || !vgames) {
-		throw new Error(`[${snap}] failed to parse PMCC header (games=${!!games}, vgames=${!!vgames})`);
-	}
-
-	// For win30, check the richer 14-item VGAMES.GRP sector copy if it has more games.
-	if (cfg.preferFallbackVgamesLba && dirty.has(cfg.preferFallbackVgamesLba)) {
-		const candHdr = dirty.get(cfg.preferFallbackVgamesLba);
-		if (candHdr.subarray(0, 4).toString('ascii') === 'PMCC') {
-			const cb = candHdr.readUInt16LE(0x06);
-			const nSec = Math.ceil(cb / 512);
-			const candBuf = Buffer.concat(
-				Array.from({ length: nSec }, (_, i) => readSec(cfg.preferFallbackVgamesLba + i)),
-			).subarray(0, cb);
-			const cand = parsePmcc(candBuf);
-			if (cand && cand.name === 'vibeOS Games' && cand.items.length > vgames.items.length) {
-				console.log(`[${snap}] upgrading VGAMES source from ${vgames.items.length} items to ${cand.items.length} items (LBA ${cfg.preferFallbackVgamesLba})`);
-				vgames = cand;
-			}
-		}
-	}
-
-	const seen = new Set();
-	const mergedItems = [];
-	for (const it of [...games.items, ...vgames.items]) {
-		const k = normKey(it);
-		if (seen.has(k)) continue;
-		seen.add(k);
-		mergedItems.push(it);
-	}
-
-	const mergedBuf = buildPmcc(vgames.header, 'Games', mergedItems, 5);
-	const maxTargetBytes = vgamesChain.length * cfg.spc * 512;
-	if (mergedBuf.length > maxTargetBytes) {
-		throw new Error(
-			`[${snap}] merged GAMES.GRP (${mergedBuf.length}B) exceeds VGAMES chain capacity (${maxTargetBytes}B)`,
-		);
-	}
 
 	const iniChain = fatChain(readSec, cfg.fat1, iniEntry.cluster);
 	const iniText = readChainBytes(readSec, cfg, iniChain, iniEntry.size).toString('latin1');
-	const { text: newIniText, removedIdx } = rewriteProgmanIni(iniText);
+
+	// Identify empty .GRP files referenced in PROGMAN.INI [Groups].
+	// Windows 3.1 writes cItems=1 at PMCC offset 0x20 with a null rgiItems[0]=0x0000
+	// slot for an empty STARTUP.GRP, so checking parsed.items.length === 0 handles both
+	// cItems===0 and all-null slot arrays.
+	const removeBasenames = new Set();
+	if (vgamesEntry) removeBasenames.add('VGAMES.GRP');
+	const emptyPruned = [];
+	for (const grpRef of listProgmanGroupFiles(iniText)) {
+		if (grpRef.base === 'GAMES.GRP' || grpRef.base === 'VGAMES.GRP') continue;
+		const entry = findDirEntry(dirty, grpRef.base);
+		if (!entry) continue;
+		const grpChain = fatChain(readSec, cfg.fat1, entry.cluster);
+		const grpBuf = readChainBytes(readSec, cfg, grpChain, entry.size);
+		const parsed = parsePmcc(grpBuf);
+		if (!parsed) continue;
+		const rawCItems = grpBuf.readUInt16LE(0x20);
+		if (rawCItems === 0 || parsed.items.length === 0) {
+			removeBasenames.add(grpRef.base);
+			emptyPruned.push(`${grpRef.base}(raw cItems=${rawCItems}, valid=${parsed.items.length})`);
+		}
+	}
+
+	let mergedBuf = null;
+	let gamesChain = null;
+	let vgamesChain = null;
+	if (vgamesEntry) {
+		gamesChain = fatChain(readSec, cfg.fat1, gamesEntry.cluster);
+		vgamesChain = fatChain(readSec, cfg.fat1, vgamesEntry.cluster);
+		const gamesBuf = readChainBytes(readSec, cfg, gamesChain, gamesEntry.size);
+		const vgamesBuf = readChainBytes(readSec, cfg, vgamesChain, vgamesEntry.size);
+
+		let vgames = parsePmcc(vgamesBuf);
+		const games = parsePmcc(gamesBuf);
+		if (!games || !vgames) {
+			throw new Error(`[${snap}] failed to parse PMCC header (games=${!!games}, vgames=${!!vgames})`);
+		}
+
+		// For win30, check the richer 14-item VGAMES.GRP sector copy if it has more games.
+		if (cfg.preferFallbackVgamesLba && dirty.has(cfg.preferFallbackVgamesLba)) {
+			const candHdr = dirty.get(cfg.preferFallbackVgamesLba);
+			if (candHdr.subarray(0, 4).toString('ascii') === 'PMCC') {
+				const cb = candHdr.readUInt16LE(0x06);
+				const nSec = Math.ceil(cb / 512);
+				const candBuf = Buffer.concat(
+					Array.from({ length: nSec }, (_, i) => readSec(cfg.preferFallbackVgamesLba + i)),
+				).subarray(0, cb);
+				const cand = parsePmcc(candBuf);
+				if (cand && cand.name === 'vibeOS Games' && cand.items.length > vgames.items.length) {
+					console.log(`[${snap}] upgrading VGAMES source from ${vgames.items.length} items to ${cand.items.length} items (LBA ${cfg.preferFallbackVgamesLba})`);
+					vgames = cand;
+				}
+			}
+		}
+
+		const seen = new Set();
+		const mergedItems = [];
+		for (const it of [...games.items, ...vgames.items]) {
+			const k = normKey(it);
+			if (seen.has(k)) continue;
+			seen.add(k);
+			mergedItems.push(it);
+		}
+
+		mergedBuf = buildPmcc(vgames.header, 'Games', mergedItems, 5);
+		const maxTargetBytes = vgamesChain.length * cfg.spc * 512;
+		if (mergedBuf.length > maxTargetBytes) {
+			throw new Error(
+				`[${snap}] merged GAMES.GRP (${mergedBuf.length}B) exceeds VGAMES chain capacity (${maxTargetBytes}B)`,
+			);
+		}
+		console.log(
+			`[${snap}] merge plan: GAMES(${games.items.length}) + VGAMES(${vgames.items.length}) -> "Games"(${mergedItems.length} unique, ${mergedBuf.length}B in ${vgamesChain.length} clusters)`,
+		);
+		console.log(`[${snap}] items: ${mergedItems.map((it) => it.name).join(', ')}`);
+	} else {
+		console.log(`[${snap}] already merged (no VGAMES.GRP dir entry)`);
+	}
+
+	const { text: newIniText, removedEntries } = rewriteProgmanIni(iniText, removeBasenames);
 	const newIniBuf = Buffer.from(newIniText, 'latin1');
+	const iniChanged = removedEntries.length > 0;
+	if (!vgamesEntry && !iniChanged) {
+		console.log(`[${snap}] no empty groups to prune in PROGMAN.INI`);
+		return false;
+	}
 	if (newIniBuf.length > iniChain.length * cfg.spc * 512) {
 		throw new Error(`[${snap}] updated PROGMAN.INI exceeds cluster chain capacity`);
 	}
 
-	console.log(
-		`[${snap}] merge plan: GAMES(${games.items.length}) + VGAMES(${vgames.items.length}) -> "Games"(${mergedItems.length} unique, ${mergedBuf.length}B in ${vgamesChain.length} clusters); PROGMAN.INI removed Group${removedIdx} (${iniEntry.size}B -> ${newIniBuf.length}B)`,
-	);
-	console.log(`[${snap}] items: ${mergedItems.map((it) => it.name).join(', ')}`);
+	if (emptyPruned.length > 0) {
+		console.log(`[${snap}] empty groups to prune: ${emptyPruned.join(', ')}`);
+	}
+	if (iniChanged) {
+		console.log(
+			`[${snap}] PROGMAN.INI plan: removed ${removedEntries.join(', ')} (${iniEntry.size}B -> ${newIniBuf.length}B)`,
+		);
+	}
 
 	if (dryRun) return true;
 
-	// 1. Write merged GAMES.GRP into the existing VGAMES cluster chain.
-	writeChainBytes(dirty, cfg, vgamesChain, mergedBuf);
+	// 1. Apply VGAMES -> GAMES merge when present.
+	if (vgamesEntry && mergedBuf && gamesChain && vgamesChain) {
+		writeChainBytes(dirty, cfg, vgamesChain, mergedBuf);
 
-	// 2. Point GAMES.GRP dir entry to VGAMES's cluster chain and new size.
-	const gDir = Buffer.from(dirty.get(gamesEntry.lba));
-	gDir.writeUInt16LE(vgamesEntry.cluster, gamesEntry.off + 26);
-	gDir.writeUInt32LE(mergedBuf.length, gamesEntry.off + 28);
-	dirty.set(gamesEntry.lba, gDir);
+		const gDir = Buffer.from(dirty.get(gamesEntry.lba));
+		gDir.writeUInt16LE(vgamesEntry.cluster, gamesEntry.off + 26);
+		gDir.writeUInt32LE(mergedBuf.length, gamesEntry.off + 28);
+		dirty.set(gamesEntry.lba, gDir);
 
-	// 3. Mark VGAMES.GRP dir entry deleted (0xE5).
-	const vDir = Buffer.from(dirty.get(vgamesEntry.lba));
-	vDir[vgamesEntry.off] = 0xe5;
-	dirty.set(vgamesEntry.lba, vDir);
+		const vDir = Buffer.from(dirty.get(vgamesEntry.lba));
+		vDir[vgamesEntry.off] = 0xe5;
+		dirty.set(vgamesEntry.lba, vDir);
 
-	// 4. Free the old GAMES.GRP cluster chain in both FAT1 and FAT2.
-	for (const cl of gamesChain) {
-		setFat16Entry(dirty, readSec, cfg.fat1, cl, 0x0000);
-		setFat16Entry(dirty, readSec, cfg.fat2, cl, 0x0000);
+		for (const cl of gamesChain) {
+			setFat16Entry(dirty, readSec, cfg.fat1, cl, 0x0000);
+			setFat16Entry(dirty, readSec, cfg.fat2, cl, 0x0000);
+		}
 	}
 
-	// 5. Write updated PROGMAN.INI and update its directory entry size.
-	writeChainBytes(dirty, cfg, iniChain, newIniBuf);
-	const iDir = Buffer.from(dirty.get(iniEntry.lba));
-	iDir.writeUInt32LE(newIniBuf.length, iniEntry.off + 28);
-	dirty.set(iniEntry.lba, iDir);
+	// 2. Write updated PROGMAN.INI and update its directory entry size.
+	if (iniChanged) {
+		writeChainBytes(dirty, cfg, iniChain, newIniBuf);
+		const iDir = Buffer.from(dirty.get(iniEntry.lba));
+		iDir.writeUInt32LE(newIniBuf.length, iniEntry.off + 28);
+		dirty.set(iniEntry.lba, iDir);
+	}
 
-	// 6. Save updated VDS1 snapshot.
+	// 3. Save updated VDS1 snapshot.
 	meta.ide.drives[0].deviceDirtySectors = [...dirty.entries()]
 		.sort((a, b) => a[0] - b[0])
 		.map(([lba, buf]) => ({ lba, dataB64: buf.toString('base64') }));

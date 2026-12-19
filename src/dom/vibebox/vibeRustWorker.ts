@@ -22,7 +22,7 @@ import { RUST_DISK_CHUNK, type RustPoolSetup, type RustRenderStats, type RustWor
 
 type WorkerRequest =
 	| Exclude<RustWorkerRequest, { type: 'ack' }>
-	| { type: 'ack'; rects?: ArrayBuffer; pixels?: ArrayBuffer }
+	| { type: 'ack'; seq?: number; rects?: ArrayBuffer; pixels?: ArrayBuffer }
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
@@ -30,7 +30,7 @@ type WorkerRequest =
 
 type WorkerEvent =
 	| RustWorkerEvent
-	| { type: 'frame'; width: number; height: number; isGraphical: boolean; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }
+	| { type: 'frame'; seq: number; width: number; height: number; isGraphical: boolean; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }
 	| { type: 'screenSize'; width: number; height: number; isGraphical: boolean }
 	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason };
 
@@ -372,6 +372,11 @@ function isModernCursorEra(): boolean {
 	return cursorEraSet === 'win7' || cursorEraSet === 'win81' || cursorEraSet === 'win10' || cursorEraSet === 'win11';
 }
 
+// NT 3.1/3.51 use Rust WinNt35CursorSuppressor while reusing the NT 4.0 host cursor icon set.
+function cursorIconSetForEra(era: string | null): string | null {
+	return era === 'nt35' ? 'nt4' : era;
+}
+
 // Win16/9x and NT4/2k cursor decoding + RAM blanking + Pointer Lock restore are owned solely by
 // JS RustGuestPointer so Rust and JS never double-blank guest RAM or decode already-blanked masks.
 function usesJsCursorBlanking(): boolean {
@@ -404,7 +409,7 @@ function pollCursor(now: number, force = false): void {
 				const rawJson = str(x!.vibe_cursor_json(h), modLen);
 				if (rawJson === lastRawCursorJson) return;
 				const parsed = JSON.parse(rawJson) as { name: string | null; hidden: boolean };
-				const set = cursorEraSet ?? 'win7';
+				const set = cursorIconSetForEra(cursorEraSet) ?? 'win7';
 				const resolvedName = parsed.name || lastValidCursorName || 'arrow';
 				const isBusy = resolvedName === 'wait' || resolvedName === 'appstarting';
 				if (isBusy) {
@@ -549,6 +554,8 @@ async function startPool(module: WebAssembly.Module, want: number): Promise<void
 async function init(module: WebAssembly.Module, want: number, ramMb: number, cpuCount: number): Promise<void> {
 	recycledRectsBuf = null;
 	recycledPixelsBuf = null;
+	inflight = false;
+	inflightSinceMs = 0;
 	const cappedWant = Math.min(4, Math.max(1, Math.floor(want) || 1));
 	// Warm vibe-hot.wasm Rust Brotli decoder concurrently with vibe-core instantiation and pool startup.
 	void ensureVibeHotLoaded();
@@ -669,7 +676,7 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	restoredMachine = true;
 	pointer.reset();
 	pointer.setHostDomCursorActive(hostDomCursorActive);
-	lastValidCursorSet = cursorEraSet;
+	lastValidCursorSet = cursorIconSetForEra(cursorEraSet);
 	lastValidCursorName = 'arrow';
 	lastModernShapeKey = '';
 	lastRawCursorJson = '';
@@ -893,14 +900,12 @@ function present(now: number): void {
 			off += bytes;
 		}
 	}
-	dv = memView();
-	dv.setUint32(header + OFF_CONSUMED, seq, true);
 	inflight = true;
 	inflightSinceMs = performance.now();
 	win.frames++;
 	win.tiles += n;
 	win.convertMs += performance.now() - t0;
-	post({ type: 'frame', width, height, isGraphical, count: n, rects: rectsBuf, pixels: pixelsBuf }, [rectsBuf, pixelsBuf]);
+	post({ type: 'frame', seq, width, height, isGraphical, count: n, rects: rectsBuf, pixels: pixelsBuf }, [rectsBuf, pixelsBuf]);
 	if (released !== null) post({ type: 'splashRelease', reason: released });
 }
 
@@ -1111,6 +1116,9 @@ function slice(): void {
 				tickChannel.port2.postMessage(0);
 				return;
 			}
+			if (splashHoldKind === null) {
+				pollCursor(t1);
+			}
 			stats(t1);
 			pollAudio(t0, t1);
 			pollMicDemand();
@@ -1127,8 +1135,10 @@ function slice(): void {
 			inflight = false;
 		}
 		if (!inflight) present(t1);
-		if (splashHoldKind === null && !isDisplayResizeActive()) {
-			pollWindows(t1);
+		if (splashHoldKind === null) {
+			if (!isDisplayResizeActive()) {
+				pollWindows(t1);
+			}
 			pollCursor(t1);
 		}
 		stats(t1);
@@ -1180,6 +1190,8 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			running = false;
 			looping = false;
 			restoring = true;
+			inflight = false;
+			inflightSinceMs = 0;
 			if (haltedTimer !== null) {
 				clearTimeout(haltedTimer);
 				haltedTimer = null;
@@ -1198,6 +1210,8 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			break;
 		case 'pause':
 			running = false;
+			inflight = false;
+			inflightSinceMs = 0;
 			lastAudioPollMs = 0;
 			break;
 		case 'keys':
@@ -1241,7 +1255,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			break;
 		case 'cursorEra':
 			cursorEraSet = msg.set ?? null;
-			if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorEraSet;
+			if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorIconSetForEra(cursorEraSet);
 			if (x && h && !restoring) {
 				x.vibe_set_rust_cursor_suppression?.(h, usesJsCursorBlanking() ? 0 : 1);
 				if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
@@ -1332,6 +1346,10 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 		if (msg.pixels && (!recycledPixelsBuf || msg.pixels.byteLength >= recycledPixelsBuf.byteLength)) {
 			recycledPixelsBuf = msg.pixels;
 		}
+		if (h !== 0 && header !== 0 && typeof msg.seq === 'number') {
+			const dv = memView();
+			dv.setUint32(header + OFF_CONSUMED, msg.seq >>> 0, true);
+		}
 		inflight = false;
 		if (running && !restoring && !failed && x && h && haltedTimer !== null) {
 			present(performance.now());
@@ -1340,6 +1358,8 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 	}
 	if (msg.type === 'pause') {
 		running = false;
+		inflight = false;
+		inflightSinceMs = 0;
 		lastAudioPollMs = 0;
 	}
 	// Serialize async lifecycle operations (init, restore, save) so overlapping messages never

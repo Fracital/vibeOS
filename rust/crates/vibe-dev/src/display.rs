@@ -225,6 +225,7 @@ impl Display {
 			let attr_changed = hw.vga.committed_attr_palette() != &self.vga_attr_palette;
 			let force = !self.valid
 				|| self.layout != Layout::Vga(hw.vga.width, hw.vga.height, hw.vga.mode)
+				|| hw.vga.full_dirty
 				|| dac_changed
 				|| attr_changed;
 			if dac_changed {
@@ -303,7 +304,7 @@ impl Display {
 							self.hash_valid[i] = true;
 						}
 					}
-					hw.svga.take_dirty_band();
+					hw.svga.take_display_dirty_band();
 				}
 				Layout::Vga(..) => {
 					let n = hw.vga.dac.len().min(self.vga_dac.len());
@@ -318,7 +319,7 @@ impl Display {
 
 		match layout {
 			Layout::Svga(_) => {
-				if let Some((y0, y1)) = hw.svga.take_dirty_band() {
+				if let Some((y0, y1)) = hw.svga.take_display_dirty_band() {
 					let tiles_x = self.tiles_x;
 					self.scratch_coords.clear();
 					for ty in y0 / TILE..y1.div_ceil(TILE).min(self.tiles_y) {
@@ -652,5 +653,10 @@ mod tests {
 		assert_eq!((d.header().width, d.header().height), (320, 200));
 		ack(&d);
 		assert_eq!(d.present(&mut m), 0);
+		ack(&d);
+
+		// full_dirty set alone (without dirty) must still force a full repaint in Display::present().
+		m.board.hw.vga.full_dirty = true;
+		assert_eq!(d.present(&mut m), 20, "full_dirty must not be skipped by prepare_if_dirty");
 	}
 }

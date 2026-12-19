@@ -938,7 +938,57 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 }
 
 // Real 4:3 640x480 Microsoft bitmap splash (Win 1.01, Win 2.03, Win 3.0, Win 95, Win 98, Win ME)
-// with optional classic bottom palette-cycling wave bar for Windows 9x.
+// with a 640x480 canvas overlay for the Windows 9x bottom palette-cycling wave bar.
+const WIN9X_WAVE_BARS: Partial<Record<WindowsBootSplashKind, { y: number; h: number }>> = {
+	// Rows sampled from the extracted 640x480 LOGO.SYS PNGs so only the uniform wave band shifts.
+	win95: { y: 467, h: 13 },
+	win98: { y: 473, h: 7 },
+	winme: { y: 473, h: 7 },
+};
+
+function createSplashOverlayCanvas(width: number, height: number): HTMLCanvasElement {
+	const canvas = document.createElement('canvas');
+	canvas.className = 'vb-splash-screen vb-splash-overlay-canvas';
+	canvas.width = width;
+	canvas.height = height;
+	canvas.setAttribute('aria-hidden', 'true');
+	return canvas;
+}
+
+function captureImageStrip(
+	img: HTMLImageElement,
+	srcX: number,
+	srcY: number,
+	w: number,
+	h: number
+): HTMLCanvasElement | null {
+	if (!img.complete || img.naturalWidth < srcX + w || img.naturalHeight < srcY + h) return null;
+	const strip = document.createElement('canvas');
+	strip.width = w;
+	strip.height = h;
+	const sctx = strip.getContext('2d', { alpha: false });
+	if (!sctx) return null;
+	sctx.imageSmoothingEnabled = false;
+	sctx.drawImage(img, srcX, srcY, w, h, 0, 0, w, h);
+	return strip;
+}
+
+function blitWrappedStrip(
+	ctx: CanvasRenderingContext2D,
+	strip: HTMLCanvasElement,
+	dstY: number,
+	shiftPx: number
+): void {
+	const w = strip.width;
+	const h = strip.height;
+	const sx = ((shiftPx % w) + w) % w;
+	const rightW = w - sx;
+	ctx.drawImage(strip, 0, 0, rightW, h, sx, dstY, rightW, h);
+	if (sx > 0) {
+		ctx.drawImage(strip, rightW, 0, sx, h, 0, dstY, sx, h);
+	}
+}
+
 function buildFullFrameSplash(
 	kind: WindowsBootSplashKind,
 	src: string,
@@ -960,17 +1010,86 @@ function buildFullFrameSplash(
 	img.draggable = false;
 
 	frame.appendChild(img);
-	if (withWin9xWave) {
-		const wave = document.createElement('div');
-		wave.className = 'vb-splash-win9x-wave';
-		frame.appendChild(wave);
+
+	const waveBar = withWin9xWave ? WIN9X_WAVE_BARS[kind] : undefined;
+	let overlay: HTMLCanvasElement | null = null;
+	let ctx: CanvasRenderingContext2D | null = null;
+	let strip: HTMLCanvasElement | null = null;
+	let timerId = 0;
+	let running = false;
+	let startMs = 0;
+	let lastShift = -1;
+	let loadListener: (() => void) | null = null;
+
+	if (waveBar) {
+		overlay = createSplashOverlayCanvas(640, 480);
+		ctx = overlay.getContext('2d', { alpha: true });
+		if (ctx) ctx.imageSmoothingEnabled = false;
+		frame.appendChild(overlay);
 	}
+
+	const clearLoadListener = (): void => {
+		if (loadListener && typeof img.removeEventListener === 'function') {
+			img.removeEventListener('load', loadListener);
+		}
+		loadListener = null;
+	};
+
+	const stopAnim = (): void => {
+		running = false;
+		if (timerId) {
+			window.clearTimeout(timerId);
+			timerId = 0;
+		}
+		clearLoadListener();
+	};
+
+	const drawWaveTick = (): void => {
+		if (!running || !waveBar || !ctx) return;
+		if (!strip) {
+			strip = captureImageStrip(img, 0, waveBar.y, 640, waveBar.h);
+			if (!strip) return;
+		}
+		const elapsed = performance.now() - startMs;
+		const shift = (Math.floor(elapsed / 45) * 8) % 640;
+		if (shift !== lastShift) {
+			lastShift = shift;
+			blitWrappedStrip(ctx, strip, waveBar.y, shift);
+		}
+		const nextAt = (Math.floor(elapsed / 45) + 1) * 45;
+		timerId = window.setTimeout(drawWaveTick, Math.max(1, startMs + nextAt - performance.now()));
+	};
+
 	stage.appendChild(frame);
 	const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
 	return {
 		node: stage,
-		startAnim: fitter.fit,
-		dispose: fitter.dispose,
+		startAnim(): void {
+			stopAnim();
+			fitter.fit();
+			if (!waveBar || !ctx) return;
+			running = true;
+			startMs = performance.now();
+			lastShift = -1;
+			ctx.clearRect(0, 0, 640, 480);
+			strip ??= captureImageStrip(img, 0, waveBar.y, 640, waveBar.h);
+			if (strip) {
+				drawWaveTick();
+			} else if (typeof img.addEventListener === 'function') {
+				loadListener = () => {
+					clearLoadListener();
+					if (!running) return;
+					startMs = performance.now();
+					drawWaveTick();
+				};
+				img.addEventListener('load', loadListener);
+			}
+		},
+		stopAnim,
+		dispose(): void {
+			stopAnim();
+			fitter.dispose();
+		},
 	};
 }
 
@@ -1004,7 +1123,26 @@ function buildCenteredBitmapSplash(
 	};
 }
 
-// Real Windows 2000 ntoskrnl.exe BITMAP #1 (640x480) + animated shimmer & progress bar at (262, 438).
+// Exact recessed trough and ribbon coordinates inside 640x480 win2k-logo.png:
+// ribbon y=416..425 (10px tall), bevel border x=273..437 y=436..445,
+// trough interior x=274..436 (163px) y=437..444 (8px).
+const WIN2K_RIBBON_Y = 416;
+const WIN2K_RIBBON_H = 10;
+const WIN2K_TROUGH_X = 274;
+const WIN2K_TROUGH_Y = 437;
+const WIN2K_TROUGH_W = 163;
+const WIN2K_TROUGH_H = 8;
+const WIN2K_BLOCK_X = 275;
+const WIN2K_BLOCK_Y = 438;
+const WIN2K_BLOCK_W = 6;
+const WIN2K_BLOCK_H = 6;
+const WIN2K_BLOCK_PITCH = 8;
+const WIN2K_BLOCK_COUNT = 20;
+const WIN2K_RIBBON_STEP_MS = 50;
+const WIN2K_BLOCK_STEP_MS = 300;
+
+// Real Windows 2000 ntoskrnl.exe BITMAP #1 (640x480) + 640x480 canvas overlay for the
+// scrolling blue shimmer ribbon and discrete integer-pixel progress blocks.
 function buildWin2kContent(): SplashBuildResult {
 	const stage = document.createElement('div');
 	stage.className = 'vb-splash-stage vb-splash-win2k';
@@ -1020,22 +1158,106 @@ function buildWin2kContent(): SplashBuildResult {
 	img.alt = 'Microsoft Windows 2000 Professional';
 	img.draggable = false;
 
-	const ribbon = document.createElement('div');
-	ribbon.className = 'vb-splash-win2k-ribbon';
+	const overlay = createSplashOverlayCanvas(640, 480);
+	const ctx = overlay.getContext('2d', { alpha: true });
+	if (ctx) ctx.imageSmoothingEnabled = false;
 
-	const progress = document.createElement('div');
-	progress.className = 'vb-splash-win2k-progress';
-	const fill = document.createElement('div');
-	fill.className = 'vb-splash-win2k-progress-fill';
-	progress.appendChild(fill);
-
-	frame.append(img, ribbon, progress);
+	frame.append(img, overlay);
 	stage.appendChild(frame);
+
+	let ribbonStrip: HTMLCanvasElement | null = null;
+	let timerId = 0;
+	let running = false;
+	let startMs = 0;
+	let lastRibbonShift = -1;
+	let lastBlocks = -1;
+	let loadListener: (() => void) | null = null;
+
+	const clearLoadListener = (): void => {
+		if (loadListener && typeof img.removeEventListener === 'function') {
+			img.removeEventListener('load', loadListener);
+		}
+		loadListener = null;
+	};
+
+	const drawProgressBlocks = (blocks: number): void => {
+		if (!ctx) return;
+		if (blocks <= lastBlocks || lastBlocks < 0) {
+			ctx.fillStyle = '#c0c0c0';
+			ctx.fillRect(WIN2K_TROUGH_X, WIN2K_TROUGH_Y, WIN2K_TROUGH_W, WIN2K_TROUGH_H);
+		}
+		ctx.fillStyle = '#000080';
+		const startIdx = blocks > lastBlocks && lastBlocks >= 0 ? lastBlocks : 0;
+		for (let i = startIdx; i < blocks; i++) {
+			ctx.fillRect(WIN2K_BLOCK_X + i * WIN2K_BLOCK_PITCH, WIN2K_BLOCK_Y, WIN2K_BLOCK_W, WIN2K_BLOCK_H);
+		}
+		lastBlocks = blocks;
+	};
+
+	const stopAnim = (): void => {
+		running = false;
+		if (timerId) {
+			window.clearTimeout(timerId);
+			timerId = 0;
+		}
+		clearLoadListener();
+	};
+
+	const tick = (): void => {
+		if (!running || !ctx) return;
+		const elapsed = performance.now() - startMs;
+
+		if (!ribbonStrip) {
+			ribbonStrip = captureImageStrip(img, 0, WIN2K_RIBBON_Y, 640, WIN2K_RIBBON_H);
+		}
+		if (ribbonStrip) {
+			const shift = (Math.floor(elapsed / WIN2K_RIBBON_STEP_MS) * 8) % 640;
+			if (shift !== lastRibbonShift) {
+				lastRibbonShift = shift;
+				blitWrappedStrip(ctx, ribbonStrip, WIN2K_RIBBON_Y, shift);
+			}
+		}
+
+		const blocks = (Math.floor(elapsed / WIN2K_BLOCK_STEP_MS) % WIN2K_BLOCK_COUNT) + 1;
+		if (blocks !== lastBlocks) {
+			drawProgressBlocks(blocks);
+		}
+
+		const nextRibbon = (Math.floor(elapsed / WIN2K_RIBBON_STEP_MS) + 1) * WIN2K_RIBBON_STEP_MS;
+		const nextBlock = (Math.floor(elapsed / WIN2K_BLOCK_STEP_MS) + 1) * WIN2K_BLOCK_STEP_MS;
+		const nextAt = ribbonStrip ? Math.min(nextRibbon, nextBlock) : nextBlock;
+		timerId = window.setTimeout(tick, Math.max(1, startMs + nextAt - performance.now()));
+	};
+
 	const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
 	return {
 		node: stage,
-		startAnim: fitter.fit,
-		dispose: fitter.dispose,
+		startAnim(): void {
+			stopAnim();
+			fitter.fit();
+			if (!ctx) return;
+			running = true;
+			startMs = performance.now();
+			lastRibbonShift = -1;
+			lastBlocks = -1;
+			ctx.clearRect(0, 0, 640, 480);
+			ribbonStrip ??= captureImageStrip(img, 0, WIN2K_RIBBON_Y, 640, WIN2K_RIBBON_H);
+			if (!ribbonStrip && typeof img.addEventListener === 'function') {
+				loadListener = () => {
+					clearLoadListener();
+					if (!running) return;
+					ribbonStrip = captureImageStrip(img, 0, WIN2K_RIBBON_Y, 640, WIN2K_RIBBON_H);
+					lastRibbonShift = -1;
+				};
+				img.addEventListener('load', loadListener);
+			}
+			tick();
+		},
+		stopAnim,
+		dispose(): void {
+			stopAnim();
+			fitter.dispose();
+		},
 	};
 }
 

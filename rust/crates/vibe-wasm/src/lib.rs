@@ -422,6 +422,9 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			m.board.hw.svga.dirty = true;
 			m.board.hw.svga.dirty_y0 = 0;
 			m.board.hw.svga.dirty_y1 = m.board.hw.svga.yres;
+			m.board.hw.svga.display_dirty = true;
+			m.board.hw.svga.display_dirty_y0 = 0;
+			m.board.hw.svga.display_dirty_y1 = m.board.hw.svga.yres;
 			h.machine = Some(m);
 			h.display.invalidate();
 			h.windows_root = None;
