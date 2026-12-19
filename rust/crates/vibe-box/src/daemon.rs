@@ -1258,6 +1258,7 @@ impl VmWorker {
 			.clamp(30, 240);
 		let frame_slice = Duration::from_micros((1_000_000u64 / target_fps).max(1));
 
+		let mut frame_times_ms: Vec<f64> = Vec::new();
 		if let Some(n) = params.get("instructions").and_then(Value::as_u64) {
 			let st = eng.run(n);
 			coexec_apps.extend(eng.take_coexec_apps());
@@ -1265,14 +1266,20 @@ impl VmWorker {
 			halted = st.halted;
 		} else if let Some(frames) = params.get("frames").and_then(Value::as_u64) {
 			let mut px = Vec::new();
+			frame_times_ms.reserve(frames as usize);
+			let mut next_deadline = Instant::now() + frame_slice;
 			for _ in 0..frames {
-				let st = eng.run_until(Instant::now() + frame_slice);
+				let ft0 = Instant::now();
+				let st = eng.run_until(next_deadline);
 				coexec_apps.extend(eng.take_coexec_apps());
 				instr += st.instructions;
 				halted = st.halted;
 				let (w, h) = eng.render(&mut px);
 				self.width = w;
 				self.height = h;
+				let now = Instant::now();
+				frame_times_ms.push(ft0.elapsed().as_secs_f64() * 1e3);
+				next_deadline = (next_deadline + frame_slice).max(now);
 			}
 			let secs = t0.elapsed().as_secs_f64().max(1e-6);
 			self.last_fps = frames as f64 / secs;
@@ -1283,6 +1290,18 @@ impl VmWorker {
 			instr += st.instructions;
 			halted = st.halted;
 		}
+
+		let (frame_p99_ms, frame_max_ms) = if !frame_times_ms.is_empty() {
+			frame_times_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+			let n = frame_times_ms.len();
+			let p99_idx = ((n * 99 + 99) / 100).saturating_sub(1).min(n - 1);
+			(
+				(frame_times_ms[p99_idx] * 100.0).round() / 100.0,
+				(frame_times_ms[n - 1] * 100.0).round() / 100.0,
+			)
+		} else {
+			(0.0, 0.0)
+		};
 
 		if !coexec_apps.is_empty() {
 			eprintln!("[daemon] vm {} coexec_apps: {}", self.vm_id, coexec_apps.join(", "));
@@ -1304,6 +1323,8 @@ impl VmWorker {
 			"width": self.width,
 			"height": self.height,
 			"frame_serial": self.frame_serial,
+			"frame_p99_ms": frame_p99_ms,
+			"frame_max_ms": frame_max_ms,
 			"bugcheck": self.bugcheck,
 			"coexec_apps": coexec_apps,
 		}))
