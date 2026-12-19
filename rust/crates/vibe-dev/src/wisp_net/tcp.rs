@@ -86,6 +86,7 @@ impl WispNetworkStack {
 			c.state = TcpState::Closed;
 			c.rto_timer = None;
 			c.snd_buf.clear();
+			c.snd_buf_head_off = 0;
 			c.snd_buf_bytes = 0;
 			(c.key, c.stream_id)
 		};
@@ -102,7 +103,7 @@ impl WispNetworkStack {
 	fn read_snd_buf(&self, h: usize, offset: i64, length: usize) -> Vec<u8> {
 		let c = self.tcp_ref(h);
 		let mut idx = 0;
-		let mut off = offset as usize;
+		let mut off = offset as usize + c.snd_buf_head_off;
 		while idx < c.snd_buf.len() && off >= c.snd_buf[idx].len() {
 			off -= c.snd_buf[idx].len();
 			idx += 1;
@@ -235,12 +236,13 @@ impl WispNetworkStack {
 			let data_acked = acked.min(c.snd_buf_bytes);
 			let mut drop = data_acked as usize;
 			while drop > 0 && !c.snd_buf.is_empty() {
-				let head_len = c.snd_buf[0].len();
+				let head_len = c.snd_buf[0].len() - c.snd_buf_head_off;
 				if head_len <= drop {
 					c.snd_buf.pop_front();
+					c.snd_buf_head_off = 0;
 					drop -= head_len;
 				} else {
-					c.snd_buf[0].drain(..drop);
+					c.snd_buf_head_off += drop;
 					drop = 0;
 				}
 			}
@@ -467,6 +469,7 @@ impl WispNetworkStack {
 			answered: false,
 			snd_una: init_host_seq.wrapping_add(1),
 			snd_buf: VecDeque::new(),
+			snd_buf_head_off: 0,
 			snd_buf_bytes: 0,
 			snd_sent: 0,
 			snd_wnd: window as i64,

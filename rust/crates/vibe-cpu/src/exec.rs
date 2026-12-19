@@ -4807,12 +4807,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 	) -> Result<bool, Fault> {
 		use Mnemonic::*;
 		let wbits = a;
-		let mut bulk_buf = [0u8; 4096];
-		let mut stos_filled = if matches!(m, Stosb | Stosw | Stosd | Stosq) && self.gget(RAX, bits) == 0 {
-			4096
-		} else {
-			0
-		};
+		let mut bulk_buf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
+		let buf_ptr = bulk_buf.as_mut_ptr() as *mut u8;
+		let mut stos_filled = 0usize;
 		loop {
 			let count = self.gget(RCX, a);
 			if count == 0 {
@@ -4871,30 +4868,40 @@ impl<'a, B: Bus> Ctx<'a, B> {
 						}
 					} else {
 						if chunk_bytes > stos_filled {
-							match size {
-								1 => bulk_buf[stos_filled..chunk_bytes].fill(v as u8),
-								2 => {
-									let pat = (v as u16).to_le_bytes();
-									for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(2) {
-										c.copy_from_slice(&pat);
+							let mut off = stos_filled;
+							// SAFETY: chunk_bytes <= 4096 (bounded by max_chunk_elems to one page)
+							// and this loop only writes to buf_ptr[off..chunk_bytes].
+							unsafe {
+								match size {
+									1 => std::ptr::write_bytes(buf_ptr.add(off), v as u8, chunk_bytes - off),
+									2 => {
+										let pat = (v as u16).to_le_bytes();
+										while off < chunk_bytes {
+											std::ptr::copy_nonoverlapping(pat.as_ptr(), buf_ptr.add(off), 2);
+											off += 2;
+										}
 									}
-								}
-								4 => {
-									let pat = (v as u32).to_le_bytes();
-									for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(4) {
-										c.copy_from_slice(&pat);
+									4 => {
+										let pat = (v as u32).to_le_bytes();
+										while off < chunk_bytes {
+											std::ptr::copy_nonoverlapping(pat.as_ptr(), buf_ptr.add(off), 4);
+											off += 4;
+										}
 									}
-								}
-								_ => {
-									let pat = v.to_le_bytes();
-									for c in bulk_buf[stos_filled..chunk_bytes].chunks_exact_mut(8) {
-										c.copy_from_slice(&pat);
+									_ => {
+										let pat = v.to_le_bytes();
+										while off < chunk_bytes {
+											std::ptr::copy_nonoverlapping(pat.as_ptr(), buf_ptr.add(off), 8);
+											off += 8;
+										}
 									}
 								}
 							}
 							stos_filled = chunk_bytes;
 						}
-						if !self.bus.write(d_phys, &bulk_buf[..chunk_bytes]) {
+						// SAFETY: bytes 0..stos_filled (with chunk_bytes <= stos_filled) are initialized.
+						let slice = unsafe { std::slice::from_raw_parts(buf_ptr, chunk_bytes) };
+						if !self.bus.write(d_phys, slice) {
 							return Ok(false);
 						}
 					}
@@ -4958,7 +4965,8 @@ impl<'a, B: Bus> Ctx<'a, B> {
 					if !no_hazard || !self.bus.peek(s_phys, &mut probe) || !self.bus.peek(d_phys, &mut probe) {
 						return Ok(false);
 					}
-					let slice = &mut bulk_buf[..chunk_bytes];
+					// SAFETY: chunk_bytes <= 4096; bus.read populates slice before bus.write reads it.
+					let slice = unsafe { std::slice::from_raw_parts_mut(buf_ptr, chunk_bytes) };
 					if !self.bus.read(s_phys, slice) || !self.bus.write(d_phys, slice) {
 						return Ok(false);
 					}
@@ -5017,7 +5025,8 @@ impl<'a, B: Bus> Ctx<'a, B> {
 						continue;
 					}
 					let chunk_bytes = (chunk_elems * size) as usize;
-					let slice = &mut bulk_buf[..chunk_bytes];
+					// SAFETY: chunk_bytes <= 4096; bus.read populates slice before the scan reads it.
+					let slice = unsafe { std::slice::from_raw_parts_mut(buf_ptr, chunk_bytes) };
 					if !self.bus.read(d_phys, slice) {
 						return Ok(false);
 					}
@@ -5163,9 +5172,14 @@ impl<'a, B: Bus> Ctx<'a, B> {
 						continue;
 					}
 					let chunk_bytes = (chunk_elems * size) as usize;
-					let (src_half, dst_half) = bulk_buf.split_at_mut(2048);
-					let src_slice = &mut src_half[..chunk_bytes];
-					let dst_slice = &mut dst_half[..chunk_bytes];
+					// SAFETY: chunk_bytes <= 2048 so both halves are disjoint and within 4096 bytes.
+					// bus.read populates both slices before the compare loop reads them.
+					let (src_slice, dst_slice) = unsafe {
+						(
+							std::slice::from_raw_parts_mut(buf_ptr, chunk_bytes),
+							std::slice::from_raw_parts_mut(buf_ptr.add(2048), chunk_bytes),
+						)
+					};
 					if !self.bus.read(s_phys, src_slice) || !self.bus.read(d_phys, dst_slice) {
 						return Ok(false);
 					}

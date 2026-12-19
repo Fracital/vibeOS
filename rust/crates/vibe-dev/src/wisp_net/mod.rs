@@ -47,7 +47,7 @@ const UDP_HDR_LEN: usize = 8;
 const TCP_HDR_LEN: usize = 20;
 const TCP_MSS: u32 = 1460;
 const TCP_WINDOW: i64 = 65535;
-const TCP_RTO_MIN_MS: f64 = 1000.0;
+const TCP_RTO_MIN_MS: f64 = 200.0;
 const TCP_RTO_MAX_MS: f64 = 8000.0;
 const TCP_LINGER_MS: f64 = 60_000.0;
 const TCP_FLAG_FIN: u8 = 0x01;
@@ -230,6 +230,7 @@ struct TcpConn {
 	answered: bool,
 	snd_una: u32,
 	snd_buf: VecDeque<Vec<u8>>,
+	snd_buf_head_off: usize,
 	snd_buf_bytes: i64,
 	snd_sent: i64,
 	snd_wnd: i64,

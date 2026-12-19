@@ -1484,18 +1484,19 @@ impl Sb16 {
 		let ch = if self.dma16_active { self.dma16 } else { self.dma8 } as usize;
 		let samples = if self.dma_stereo { 2 } else { 1 };
 		let need = if self.dma16_active { samples * 2 } else { samples };
-		let b = dma.read_channel_bytes(ch, need, mem);
-		if b.is_empty() {
+		let mut b = [0u8; 4];
+		let len = dma.read_channel_into(ch, &mut b[..need], mem);
+		if len == 0 {
 			return;
 		}
 		if self.dma16_active {
-			let left = if b.len() >= 2 { self.decode16(b[0], b[1]) } else { 0.0 };
-			let right = if self.dma_stereo && b.len() >= 4 { self.decode16(b[2], b[3]) } else { left };
+			let left = if len >= 2 { self.decode16(b[0], b[1]) } else { 0.0 };
+			let right = if self.dma_stereo && len >= 4 { self.decode16(b[2], b[3]) } else { left };
 			self.current_left = left;
 			self.current_right = right;
 		} else {
 			let left = self.decode8(b[0]);
-			let right = if self.dma_stereo && b.len() >= 2 { self.decode8(b[1]) } else { left };
+			let right = if self.dma_stereo && len >= 2 { self.decode8(b[1]) } else { left };
 			self.current_left = left;
 			self.current_right = right;
 		}

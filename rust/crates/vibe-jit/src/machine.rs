@@ -153,6 +153,7 @@ type JmpKey = (u64, u32, u32, u32, u64);
 enum PendingTlbAction {
 	#[default]
 	None,
+	Invlpg(u64),
 	FlushVcpuSlots,
 }
 
@@ -478,6 +479,13 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		slot.tlb_w_len = 0;
 	}
 
+	fn invlpg_active_slot(&mut self, va: u64) {
+		let idx = ((va >> 12) & TLB_MASK) as usize;
+		let slot = &mut self.slots[self.active_slot];
+		slot.tlb_r[idx].tag = u64::MAX;
+		slot.tlb_w[idx].tag = u64::MAX;
+	}
+
 	fn bump_active_jmp_gen(&mut self) {
 		let slot = &mut self.slots[self.active_slot];
 		let next = slot.jmp_gen.wrapping_add(1);
@@ -492,14 +500,81 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		self.st.jmp_gen = slot.jmp_gen;
 	}
 
-	fn decode_tlb_action(mode: Mode, bytes: &[u8]) -> PendingTlbAction {
+	fn eval_invlpg_va(cpu: &Cpu, ins: &iced_x86::Instruction) -> Option<u64> {
+		use iced_x86::{OpKind, Register};
+		if ins.op_count() < 1 || ins.op0_kind() != OpKind::Memory {
+			return None;
+		}
+		let seg_reg = ins.memory_segment();
+		let seg_idx = match seg_reg {
+			Register::ES => vibe_cpu::ES,
+			Register::CS => vibe_cpu::CS,
+			Register::SS => vibe_cpu::SS,
+			Register::DS => vibe_cpu::DS,
+			Register::FS => vibe_cpu::FS,
+			Register::GS => vibe_cpu::GS,
+			_ => return None,
+		};
+		let seg_base = if cpu.mode == Mode::Bits64 && !matches!(seg_reg, Register::FS | Register::GS) {
+			0
+		} else {
+			cpu.seg[seg_idx].base
+		};
+		if ins.is_ip_rel_memory_operand() {
+			let target = ins.ip_rel_memory_address();
+			let va = seg_base.wrapping_add(target);
+			return Some(if cpu.mode == Mode::Bits64 { va } else { va & 0xFFFF_FFFF });
+		}
+		let gpr_val = |reg: Register| -> Option<u64> {
+			if reg == Register::None {
+				return Some(0);
+			}
+			let n = reg.number();
+			if reg.is_gpr64() {
+				Some(cpu.gpr[n])
+			} else if reg.is_gpr32() {
+				Some(cpu.gpr[n] & 0xFFFF_FFFF)
+			} else if reg.is_gpr16() {
+				Some(cpu.gpr[n] & 0xFFFF)
+			} else {
+				None
+			}
+		};
+		let base = gpr_val(ins.memory_base())?;
+		let index = gpr_val(ins.memory_index())?;
+		let scale = ins.memory_index_scale() as u64;
+		let disp = ins.memory_displacement64();
+		let mut off = base.wrapping_add(index.wrapping_mul(scale)).wrapping_add(disp);
+		if cpu.mode != Mode::Bits64 {
+			let addr_mask = if ins.code_size() == iced_x86::CodeSize::Code16 {
+				if ins.memory_base().is_gpr32() || ins.memory_index().is_gpr32() {
+					0xFFFF_FFFFu64
+				} else {
+					0xFFFFu64
+				}
+			} else if ins.memory_base().is_gpr16() || ins.memory_index().is_gpr16() {
+				0xFFFFu64
+			} else {
+				0xFFFF_FFFFu64
+			};
+			off &= addr_mask;
+			Some(seg_base.wrapping_add(off) & 0xFFFF_FFFF)
+		} else {
+			if ins.memory_base().is_gpr32() || ins.memory_index().is_gpr32() {
+				off &= 0xFFFF_FFFF;
+			}
+			Some(seg_base.wrapping_add(off))
+		}
+	}
+
+	fn decode_tlb_action(cpu: &Cpu, bytes: &[u8]) -> PendingTlbAction {
 		use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
-		let bits = match mode {
+		let bits = match cpu.mode {
 			Mode::Bits16 => 16,
 			Mode::Bits32 => 32,
 			Mode::Bits64 => 64,
 		};
-		let mut dec = Decoder::new(bits, bytes, DecoderOptions::NONE);
+		let mut dec = Decoder::with_ip(bits, bytes, cpu.rip, DecoderOptions::NONE);
 		let ins = dec.decode();
 		if ins.is_invalid() {
 			return if bytes.len() < 15 {
@@ -516,7 +591,11 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 			{
 				PendingTlbAction::FlushVcpuSlots
 			}
-			Mnemonic::Invlpg | Mnemonic::Invpcid | Mnemonic::Lmsw | Mnemonic::Wrmsr => PendingTlbAction::FlushVcpuSlots,
+			Mnemonic::Invlpg => match Self::eval_invlpg_va(cpu, &ins) {
+				Some(va) => PendingTlbAction::Invlpg(va),
+				None => PendingTlbAction::FlushVcpuSlots,
+			},
+			Mnemonic::Invpcid | Mnemonic::Lmsw | Mnemonic::Wrmsr => PendingTlbAction::FlushVcpuSlots,
 			_ => PendingTlbAction::None,
 		}
 	}
@@ -548,7 +627,9 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		cold: bool,
 	) {
 		let action = Self::classify_interp_tlb_action_at(cpu, board, lin, code_page);
-		self.misses_fast[miss_slot] = MissFast { tag, jit_gen, left, skipped: 0, action, cold };
+		// Never cache a resolved INVLPG target VA in MissFast because registers can change.
+		let cached_left = if matches!(action, PendingTlbAction::Invlpg(_)) { 0 } else { left };
+		self.misses_fast[miss_slot] = MissFast { tag, jit_gen, left: cached_left, skipped: 0, action, cold };
 		self.record_interp_miss(cpu, apic_id, action);
 		STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 	}
@@ -564,9 +645,9 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 			^ ((cpu.sys.cpl as u64) << 59)
 	}
 
-	fn decode_tlb_action_fast(mode: Mode, bytes: &[u8]) -> PendingTlbAction {
+	fn decode_tlb_action_fast(cpu: &Cpu, bytes: &[u8]) -> PendingTlbAction {
 		if bytes.len() == 15 {
-			let is_64 = mode == Mode::Bits64;
+			let is_64 = cpu.mode == Mode::Bits64;
 			let mut idx = 0;
 			while idx < 15 {
 				let b = bytes[idx];
@@ -585,7 +666,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				return PendingTlbAction::None;
 			}
 		}
-		Self::decode_tlb_action(mode, bytes)
+		Self::decode_tlb_action(cpu, bytes)
 	}
 
 	fn classify_interp_tlb_action_at(cpu: &mut Cpu, board: &mut Board, lin: u64, code_page: u64) -> PendingTlbAction {
@@ -594,7 +675,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		let p0 = code_page | (off as u64);
 		if first == 15 && plain(board, p0, 15) && (p0 as usize + 15) <= board.hw.ram.len() {
 			let bytes = &board.hw.ram[p0 as usize..p0 as usize + 15];
-			return Self::decode_tlb_action_fast(cpu.mode, bytes);
+			return Self::decode_tlb_action_fast(cpu, bytes);
 		}
 		let mut bytes = [0u8; 15];
 		board.read(p0, &mut bytes[..first]);
@@ -620,7 +701,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				}
 			}
 		}
-		Self::decode_tlb_action_fast(cpu.mode, &bytes[..len])
+		Self::decode_tlb_action_fast(cpu, &bytes[..len])
 	}
 
 	fn classify_interp_tlb_action(cpu: &mut Cpu, board: &mut Board) -> PendingTlbAction {
@@ -947,6 +1028,27 @@ impl BlockExecutor for JitExecutor {
 				let single_step = cpu.sys.icount == vp.last_icount.wrapping_add(1);
 				if !single_step || vp.action == PendingTlbAction::FlushVcpuSlots {
 					self.mark_vcpu_slots_dirty(apic_id);
+				} else if let PendingTlbAction::Invlpg(va) = vp.action {
+					self.invlpg_active_slot(va);
+					let bit = 1u64 << apic_id;
+					let active = self.active_slot;
+					let idx = ((va >> 12) & TLB_MASK) as usize;
+					for (i, s) in self.slots.iter_mut().enumerate() {
+						if i != active && (s.vcpu_mask & bit != 0) {
+							s.tlb_r[idx].tag = u64::MAX;
+							s.tlb_w[idx].tag = u64::MAX;
+							let next = s.jmp_gen.wrapping_add(1);
+							if next == 0 {
+								for e in s.jmp_cache.iter_mut() {
+									e.epoch = 0;
+								}
+								s.jmp_gen = 1;
+							} else {
+								s.jmp_gen = next;
+							}
+						}
+					}
+					self.bump_active_jmp_gen();
 				}
 			}
 		} else if self.overflow_pending {

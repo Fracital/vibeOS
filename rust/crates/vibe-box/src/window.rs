@@ -204,7 +204,7 @@ fn send_scancodes(tx: &Sender<Input>, bytes: &[u8]) {
 	}
 }
 
-/// The guest thread: owns the engine, paces it to 60 frames a second, publishes frames.
+/// The guest thread: owns the engine, paces it to VIBEBOX_FPS (default 120 Hz, clamped 30..=240), publishes frames.
 fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared: Arc<Mutex<Shared>>, overlay_mode: Arc<AtomicU8>, rx: Receiver<Input>, t0: Instant) {
 	let mut e: Box<dyn Engine> = match &vds {
 		Some(bytes) => match crate::open_engine(o.engine, &o, bytes) {
@@ -229,7 +229,13 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 	let mut tools = Tools::new(&o);
 	let mut hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
 	let mut rust_hot = (o.hot && o.engine == EngineKind::Rust).then(|| crate::hot_rust::RustHotWatch::new(&crate::repo_root()));
-	let frame = Duration::from_secs_f64(1.0 / 60.0);
+	let target_fps = std::env::var("VIBEBOX_FPS")
+		.ok()
+		.and_then(|v| v.trim().parse::<f64>().ok())
+		.filter(|v| v.is_finite())
+		.map(|v| v.clamp(30.0, 240.0))
+		.unwrap_or(120.0);
+	let frame = Duration::from_secs_f64(1.0 / target_fps);
 	let mut paused = false;
 	let mut px = Vec::new();
 	let mut last_status = Instant::now();
@@ -363,7 +369,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 			}
 		}
 		if !paused {
-			// Leave about 2 ms of the frame for render and copy. During an active resize, allow a
+			// Leave about 500 us of the frame for render and copy. During an active resize, allow a
 			// bounded burst slice (capped tightly by the 250 ms resize deadline) so the guest mode
 			// switch and synchronous redraw finish within 1-2 frames.
 			let slice_deadline = match resize_hold {
@@ -371,7 +377,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 					let burst_end = start + Duration::from_millis(40);
 					burst_end.min(deadline)
 				}
-				None => start + frame - Duration::from_millis(2),
+				None => start + frame.saturating_sub(Duration::from_micros(500)),
 			};
 			match tools.run_until(e.as_mut(), slice_deadline) {
 				Ok(st) => {

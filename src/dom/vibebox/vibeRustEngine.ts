@@ -489,6 +489,7 @@ export class VibeRustSession implements VmSession {
 	private canvas: HTMLCanvasElement | null = null;
 	private ctx: CanvasRenderingContext2D | null = null;
 	private overlay: HTMLDivElement | null = null;
+	private canvasRect: DOMRect | null = null;
 	private layer: GuestWindowLayer | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 	private cleanup: (() => void)[] = [];
@@ -1178,6 +1179,7 @@ export class VibeRustSession implements VmSession {
 		this.overlay = overlay;
 		this.layer = new GuestWindowLayer(overlay);
 		this.resizeObserver = new ResizeObserver((entries) => {
+			this.canvasRect = null;
 			const rect = entries[0]?.contentRect;
 			this.placeOverlay(rect?.width, rect?.height);
 		});
@@ -1297,16 +1299,16 @@ export class VibeRustSession implements VmSession {
 		// video sub-rect rather than the full letterboxed/pillarboxed canvas bounding box.
 		const fitMode = (): 'contain' | 'fill' => this.getEffectiveFitMode();
 		const guestXY = (ev: MouseEvent): { x: number; y: number; inside: boolean } | null => {
-			if (!this.canvas) return null;
-			const rect = this.canvas.getBoundingClientRect();
-			if (rect.width <= 0 || rect.height <= 0 || this.width <= 0 || this.height <= 0) return null;
+			const rect = this.getCanvasRect();
+			if (!rect || rect.width <= 0 || rect.height <= 0 || this.width <= 0 || this.height <= 0) return null;
 			return mapClientToGuestCoords(ev.clientX, ev.clientY, rect, this.width, this.height, fitMode());
 		};
 		const live = (): boolean => this.mouseEnabled && Boolean(this.worker) && this.running && !this.paused;
 		const sendLockedMove = (ev: MouseEvent): void => {
 			if (!live() || !this.canvas || document.pointerLockElement !== this.canvas) return;
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
-			const rect = this.canvas.getBoundingClientRect();
+			const rect = this.getCanvasRect();
+			if (!rect) return;
 			const painted = computePaintedVideoRect(rect, this.width, this.height, fitMode());
 			const sx = painted.width > 0 ? this.width / painted.width : 1;
 			const sy = painted.height > 0 ? this.height / painted.height : 1;
@@ -1368,8 +1370,8 @@ export class VibeRustSession implements VmSession {
 			if (!live() || !this.canvas || document.pointerLockElement === this.canvas) return;
 			const last = this.lastPointerClient;
 			if (!last) return;
-			const rect = this.canvas.getBoundingClientRect();
-			if (rect.width <= 0 || rect.height <= 0 || this.width <= 0 || this.height <= 0) return;
+			const rect = this.getCanvasRect();
+			if (!rect || rect.width <= 0 || rect.height <= 0 || this.width <= 0 || this.height <= 0) return;
 			const mapped = mapClientToGuestCoords(last.clientX, last.clientY, rect, this.width, this.height, fitMode());
 			if (!mapped.inside) return;
 			pendingMove = { x: mapped.x, y: mapped.y, buttons: this.buttons };
@@ -1510,9 +1512,14 @@ export class VibeRustSession implements VmSession {
 			const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
 			this.syncHostDomCursor(!locked);
 		};
+		const invalidateCanvasRect = (): void => {
+			this.canvasRect = null;
+		};
 		document.addEventListener('mousemove', sendLockedMove);
 		document.addEventListener('pointerlockchange', onPointerLockChange);
 		window.addEventListener('blur', releaseOnBlur);
+		window.addEventListener('resize', invalidateCanvasRect, { passive: true });
+		window.addEventListener('scroll', invalidateCanvasRect, { passive: true, capture: true });
 		const cv = canvas;
 		this.cleanup.push(() => {
 			if (moveFlushTimer !== null) {
@@ -1541,6 +1548,8 @@ export class VibeRustSession implements VmSession {
 			document.removeEventListener('mousemove', sendLockedMove);
 			document.removeEventListener('pointerlockchange', onPointerLockChange);
 			window.removeEventListener('blur', releaseOnBlur);
+			window.removeEventListener('resize', invalidateCanvasRect);
+			window.removeEventListener('scroll', invalidateCanvasRect, true);
 		});
 	}
 
@@ -1554,7 +1563,17 @@ export class VibeRustSession implements VmSession {
 
 	private lastOverlayKey = '';
 
+	private getCanvasRect(): DOMRect | null {
+		const canvas = this.canvas;
+		if (!canvas) return null;
+		if (!this.canvasRect) {
+			this.canvasRect = canvas.getBoundingClientRect();
+		}
+		return this.canvasRect;
+	}
+
 	private placeOverlay(boxWidth?: number, boxHeight?: number): void {
+		this.canvasRect = null;
 		const canvas = this.canvas;
 		const overlay = this.overlay;
 		const layerSize = this.layer?.size ?? 0;
@@ -1586,6 +1605,7 @@ export class VibeRustSession implements VmSession {
 	}
 
 	private detachDisplay(): void {
+		this.canvasRect = null;
 		this.cancelPresentRaf();
 		this.resetDirtyRect();
 		this.backingImage = null;

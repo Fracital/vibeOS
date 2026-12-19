@@ -366,6 +366,29 @@ impl DualDma {
 		out
 	}
 
+	/// Memory to device into a caller-provided slice, stopping early when a channel without
+	/// auto-init reaches terminal count.
+	pub fn read_channel_into(&mut self, ch: usize, out: &mut [u8], mem: &PhysMem) -> usize {
+		let c = self.channel(ch);
+		if c.masked || out.is_empty() {
+			return 0;
+		}
+		let mut n = 0;
+		while n < out.len() {
+			let phys = c.phys();
+			out[n] = mem.r8(phys);
+			n += 1;
+			if c.is16 && n < out.len() {
+				out[n] = mem.r8(phys.wrapping_add(1));
+				n += 1;
+			}
+			if c.advance() && !c.auto_init {
+				break;
+			}
+		}
+		n
+	}
+
 	/// Device to memory (floppy read, SB16 record); returns the bytes transferred.
 	pub fn write_channel_bytes(&mut self, ch: usize, data: &[u8], mem: &mut PhysMem) -> usize {
 		let c = self.channel(ch);

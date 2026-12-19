@@ -284,6 +284,14 @@ export function createInVmAppHost(
 		let keepAbove = false;
 		let closed = false;
 		let renderCleanup: (() => void) | undefined;
+		let activeInteractionCleanup: (() => void) | null = null;
+		const stopActiveInteraction = (): void => {
+			if (activeInteractionCleanup) {
+				const cleanup = activeInteractionCleanup;
+				activeInteractionCleanup = null;
+				cleanup();
+			}
+		};
 		const stateListeners = new Set<(state: { maximized: boolean; focused: boolean }) => void>();
 
 		const notifyState = (): void => {
@@ -402,6 +410,7 @@ export function createInVmAppHost(
 			if (closed) return;
 			if (spec.beforeClose && spec.beforeClose() === false) return;
 			closed = true;
+			stopActiveInteraction();
 			sysMenuHandle?.dispose();
 			sysMenuHandle = null;
 			stateListeners.clear();
@@ -468,17 +477,22 @@ export function createInVmAppHost(
 			const onDown = (ev: PointerEvent): void => {
 				if (ev.button !== 0 || (ev.target as HTMLElement)?.closest('button')) return;
 				focusWindow();
-				if (maximized || fullscreen) return;
+				if (maximized || fullscreen || closed) return;
 				ev.preventDefault();
+				stopActiveInteraction();
 				const startX = ev.clientX;
 				const startY = ev.clientY;
 				const origLeft = bounds.left;
 				const origTop = bounds.top;
-				root.dataset.interacting = 'true';
-				const onMove = (moveEv: PointerEvent): void => {
+				let rafId: number | null = null;
+				let pendingX = startX;
+				let pendingY = startY;
+				const flushMove = (): void => {
+					rafId = null;
+					if (closed || maximized || fullscreen) return;
 					bounds = clampBounds(
-						origLeft + (moveEv.clientX - startX),
-						origTop + (moveEv.clientY - startY),
+						origLeft + (pendingX - startX),
+						origTop + (pendingY - startY),
 						bounds.width,
 						bounds.height,
 						minWidth,
@@ -486,12 +500,31 @@ export function createInVmAppHost(
 					);
 					applyBounds();
 				};
-				const onUp = (): void => {
+				const onMove = (moveEv: PointerEvent): void => {
+					pendingX = moveEv.clientX;
+					pendingY = moveEv.clientY;
+					if (rafId === null) {
+						rafId = requestAnimationFrame(flushMove);
+					}
+				};
+				const cleanup = (): void => {
+					if (rafId !== null) {
+						cancelAnimationFrame(rafId);
+						rafId = null;
+					}
 					delete root.dataset.interacting;
 					window.removeEventListener('pointermove', onMove, true);
 					window.removeEventListener('pointerup', onUp, true);
 					window.removeEventListener('pointercancel', onUp, true);
+					if (activeInteractionCleanup === cleanup) {
+						activeInteractionCleanup = null;
+					}
 				};
+				const onUp = (): void => {
+					cleanup();
+				};
+				root.dataset.interacting = 'true';
+				activeInteractionCleanup = cleanup;
 				window.addEventListener('pointermove', onMove, true);
 				window.addEventListener('pointerup', onUp, true);
 				window.addEventListener('pointercancel', onUp, true);
@@ -563,31 +596,55 @@ export function createInVmAppHost(
 		});
 
 		resizeHandle.addEventListener('pointerdown', (ev) => {
-			if (ev.button !== 0 || maximized || fullscreen || spec.resizable === false) return;
+			if (ev.button !== 0 || maximized || fullscreen || closed || spec.resizable === false) return;
 			ev.stopPropagation();
 			ev.preventDefault();
+			stopActiveInteraction();
 			const startX = ev.clientX;
 			const startY = ev.clientY;
 			const origW = bounds.width;
 			const origH = bounds.height;
-			root.dataset.interacting = 'true';
-			const onMove = (moveEv: PointerEvent): void => {
+			let rafId: number | null = null;
+			let pendingX = startX;
+			let pendingY = startY;
+			const flushResize = (): void => {
+				rafId = null;
+				if (closed || maximized || fullscreen) return;
 				bounds = clampBounds(
 					bounds.left,
 					bounds.top,
-					origW + (moveEv.clientX - startX),
-					origH + (moveEv.clientY - startY),
+					origW + (pendingX - startX),
+					origH + (pendingY - startY),
 					minWidth,
 					minHeight,
 				);
 				applyBounds();
 			};
-			const onUp = (): void => {
+			const onMove = (moveEv: PointerEvent): void => {
+				pendingX = moveEv.clientX;
+				pendingY = moveEv.clientY;
+				if (rafId === null) {
+					rafId = requestAnimationFrame(flushResize);
+				}
+			};
+			const cleanup = (): void => {
+				if (rafId !== null) {
+					cancelAnimationFrame(rafId);
+					rafId = null;
+				}
 				delete root.dataset.interacting;
 				window.removeEventListener('pointermove', onMove, true);
 				window.removeEventListener('pointerup', onUp, true);
 				window.removeEventListener('pointercancel', onUp, true);
+				if (activeInteractionCleanup === cleanup) {
+					activeInteractionCleanup = null;
+				}
 			};
+			const onUp = (): void => {
+				cleanup();
+			};
+			root.dataset.interacting = 'true';
+			activeInteractionCleanup = cleanup;
 			window.addEventListener('pointermove', onMove, true);
 			window.addEventListener('pointerup', onUp, true);
 			window.addEventListener('pointercancel', onUp, true);

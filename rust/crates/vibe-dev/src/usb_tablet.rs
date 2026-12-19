@@ -806,7 +806,9 @@ impl UsbTablet {
 		}
 
 		if nak {
-			wr32(mem, td + 4, ctrl | TD_NAK);
+			if ctrl & TD_NAK == 0 {
+				wr32(mem, td + 4, ctrl | TD_NAK);
+			}
 			return TdResult { completed: false, link };
 		}
 		let enc = if act > 0 { ((act - 1) & 0x7FF) as u32 } else { 0x7FF };
