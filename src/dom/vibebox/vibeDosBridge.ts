@@ -2660,6 +2660,13 @@ export class VibeDosSession implements VmSession {
 			this.callbacks.onCoExecApp?.(msg.appId);
 		},
 
+		'hwnd-sync': (msg) => {
+			const ev = msg.event;
+			if (ev && typeof ev.hwnd === 'number' && (ev.opcode === 1 || ev.opcode === 2)) {
+				this.callbacks.onHwndSync?.(ev);
+			}
+		},
+
 		'mouse-status': (msg) => {
 			if (msg.absolute) {
 				this.callbacks.onMouseIntegration?.(true);
@@ -2719,19 +2726,12 @@ export class VibeDosSession implements VmSession {
 		},
 	};
 
-	private handleRunnerMessage(msg: RunnerToHostMsg | { type: 'hwnd-sync'; event: GuestHwndSyncEvent }, sequence: number): void {
+	private handleRunnerMessage(msg: RunnerToHostMsg, sequence: number): void {
 		if (!msg || typeof msg !== 'object') return;
-		if ((msg as { type?: string }).type === 'hwnd-sync') {
-			const ev = (msg as { event?: GuestHwndSyncEvent }).event;
-			if (ev && typeof ev.hwnd === 'number' && (ev.opcode === 1 || ev.opcode === 2)) {
-				this.callbacks.onHwndSync?.(ev);
-			}
-			return;
-		}
 		const handler = this.runnerMessageHandlers[msg.type as RunnerMessageType] as
 			| ((message: RunnerToHostMsg, seq: number) => void)
 			| undefined;
-		handler?.(msg as RunnerToHostMsg, sequence);
+		handler?.(msg, sequence);
 	}
 
 	async stop(): Promise<void> {

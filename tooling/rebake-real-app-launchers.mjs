@@ -5,8 +5,10 @@
 // Win32 GUI PE32 .EXE via CPUID 0x40000099 for NT 3.51 / NT 4.0) and updates
 // Program Manager .GRP / Explorer .LNK references and RAM-cached copies.
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { registerHooks } from 'node:module';
 
@@ -19,9 +21,8 @@ registerHooks({
 	},
 });
 
-const { buildDosComLauncher, buildWin32ExeLauncher } = await import('../src/dos/hostLaunchStub.ts');
+const { buildDosComLauncher } = await import('../src/dos/hostLaunchStub.ts');
 import { buildWin16AppForId } from './build-win16-apps.mjs';
-import { buildRealVibeappForId } from './patch-real-vibeapp.mjs';
 
 const TARGETS = {
 	win203:  { dataStart: 102, spc: 8,  mode: 'win16' },
@@ -38,10 +39,318 @@ const DOS_COM_LAUNCHER_SIG = Buffer.from([
 ]);
 const CPUID_LAUNCHER_SIG = Buffer.from([0xb8, 0x99, 0x00, 0x00, 0x40, 0x0f, 0xa2]);
 const VIBE_CFG_MAGIC_FULL = Buffer.from('VIBE\0\0\0\0', 'ascii');
+const WIN32_LAUNCHER_TMP_DIR = '/home/dev/.cache/vibebox/snapshots/ephemeral/win32_hwnd_build';
+const WIN32_LAUNCHER_MAX_SIZE = 3584;
+
+// Compact resident Win32 GUI launcher:
+// - Emits appId over co-exec port 0x051B (FS:[0] SEH-guarded for Ring-3 NT safety)
+// - Registers a real WS_OVERLAPPEDWINDOW so Windows draws the border/titlebar/menu
+// - Emits 16-byte LE HWND_SYNC (0x051C, opcode=1) from GetClientRect + ClientToScreen
+//   on WM_MOVE, WM_SIZE, WM_SHOWWINDOW, and WM_ACTIVATE
+// - Emits HWND_DESTROY (0x051C, opcode=2) on WM_DESTROY before PostQuitMessage(0)
+const WIN32_HWND_LAUNCHER_C = `
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+typedef struct {
+	char magic[4];
+	char app_id[124];
+} VibeAppConfig;
+
+__attribute__((section(".rdata.vibe"), used))
+static volatile const VibeAppConfig VIBE_CFG = {
+	{ 'V', 'I', 'B', 'E' },
+	""
+};
+
+static volatile unsigned char g_visible = 0;
+static volatile unsigned char g_focused = 0;
+static volatile unsigned char g_maximized = 0;
+
+static EXCEPTION_DISPOSITION __cdecl port_seh(
+	EXCEPTION_RECORD *rec,
+	void *frame,
+	CONTEXT *ctx,
+	void *disp
+) {
+	(void)rec;
+	(void)disp;
+	ctx->Eip = ((DWORD *)frame)[2];
+	return ExceptionContinueExecution;
+}
+
+static __attribute__((noinline)) void out_bytes_seh(unsigned short port, const unsigned char *buf, unsigned int len) {
+	if (!buf || !len) return;
+	volatile struct {
+		DWORD next;
+		DWORD handler;
+		DWORD recover_eip;
+	} reg;
+	reg.handler = (DWORD)(void *)port_seh;
+	DWORD saved_next = 0;
+	__asm__ __volatile__(
+		"movl $2f, %[rec]\\n\\t"
+		"movl %%fs:0, %[tmp]\\n\\t"
+		"movl %[tmp], %[nxt]\\n\\t"
+		"movl %[regp], %%fs:0\\n\\t"
+		"cld\\n\\t"
+		"1:\\n\\t"
+		"lodsb\\n\\t"
+		"outb %%al, %%dx\\n\\t"
+		"decl %%ecx\\n\\t"
+		"jnz 1b\\n\\t"
+		"2:\\n\\t"
+		"movl %[tmp], %%fs:0\\n\\t"
+		: [tmp] "=&r"(saved_next), [nxt] "=m"(reg.next), [rec] "=m"(reg.recover_eip),
+		  "+S"(buf), "+c"(len)
+		: [regp] "r"(&reg), "d"(port)
+		: "eax", "cc", "memory"
+	);
+}
+
+static __attribute__((noinline)) void emit_coexec_port(const char *app_id) {
+	unsigned int n = 0;
+	while (n < 123 && app_id[n]) n++;
+	if (!n) return;
+	out_bytes_seh(0x051B, (const unsigned char *)app_id, n + 1);
+}
+
+static __attribute__((noinline)) void emit_hwnd_pkt(unsigned char opcode, unsigned char flags, HWND hwnd, short x, short y, unsigned short w, unsigned short h) {
+	unsigned char pkt[16];
+	DWORD hv = (DWORD)hwnd;
+	pkt[0] = 0x56;
+	pkt[1] = 1;
+	pkt[2] = opcode;
+	pkt[3] = flags;
+	pkt[4] = (unsigned char)(hv & 0xff);
+	pkt[5] = (unsigned char)((hv >> 8) & 0xff);
+	pkt[6] = (unsigned char)((hv >> 16) & 0xff);
+	pkt[7] = (unsigned char)((hv >> 24) & 0xff);
+	pkt[8] = (unsigned char)((unsigned short)x & 0xff);
+	pkt[9] = (unsigned char)(((unsigned short)x >> 8) & 0xff);
+	pkt[10] = (unsigned char)((unsigned short)y & 0xff);
+	pkt[11] = (unsigned char)(((unsigned short)y >> 8) & 0xff);
+	pkt[12] = (unsigned char)(w & 0xff);
+	pkt[13] = (unsigned char)((w >> 8) & 0xff);
+	pkt[14] = (unsigned char)(h & 0xff);
+	pkt[15] = (unsigned char)((h >> 8) & 0xff);
+	out_bytes_seh(0x051C, pkt, 16);
+}
+
+static __attribute__((noinline)) void emit_hwnd_sync(HWND hwnd) {
+	RECT rc;
+	POINT pt;
+	pt.x = 0;
+	pt.y = 0;
+	GetClientRect(hwnd, &rc);
+	ClientToScreen(hwnd, &pt);
+	unsigned char flags = 0;
+	if (g_visible) flags |= 1;
+	if (g_focused) flags |= 2;
+	if (IsIconic(hwnd)) flags |= 4;
+	if (g_maximized) flags |= 8;
+	emit_hwnd_pkt(
+		1,
+		flags,
+		hwnd,
+		(short)pt.x,
+		(short)pt.y,
+		(unsigned short)(rc.right - rc.left),
+		(unsigned short)(rc.bottom - rc.top)
+	);
+}
+
+static LRESULT CALLBACK vibe_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	switch (msg) {
+	case WM_MOVE:
+		emit_hwnd_sync(hwnd);
+		break;
+	case WM_SIZE:
+		g_maximized = (wp == SIZE_MAXIMIZED) ? 1 : 0;
+		emit_hwnd_sync(hwnd);
+		break;
+	case WM_SHOWWINDOW:
+		g_visible = wp ? 1 : 0;
+		emit_hwnd_sync(hwnd);
+		break;
+	case WM_ACTIVATE:
+		g_focused = (LOWORD(wp) != WA_INACTIVE) ? 1 : 0;
+		emit_hwnd_sync(hwnd);
+		break;
+	case WM_DESTROY:
+		emit_hwnd_pkt(2, 0, hwnd, 0, 0, 0, 0);
+		PostQuitMessage(0);
+		return 0;
+	}
+	return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+void __stdcall vibeapp_entry(void) {
+	char app_id[124];
+	int i = 0;
+	while (i < 123) {
+		char c = VIBE_CFG.app_id[i];
+		if (!c) break;
+		app_id[i++] = c;
+	}
+	app_id[i] = '\\0';
+	emit_coexec_port(app_id);
+
+	HINSTANCE hinst = GetModuleHandleA(NULL);
+	WNDCLASSA wc;
+	for (unsigned k = 0; k < sizeof(wc); k++) ((char *)&wc)[k] = 0;
+	wc.style = CS_HREDRAW | CS_VREDRAW;
+	wc.lpfnWndProc = vibe_wnd_proc;
+	wc.hInstance = hinst;
+	wc.lpszClassName = "VibeW32CoExec";
+	RegisterClassA(&wc);
+
+	HWND hwnd = CreateWindowExA(
+		0,
+		"VibeW32CoExec",
+		app_id[0] ? app_id : "vibeOS",
+		WS_OVERLAPPEDWINDOW,
+		CW_USEDEFAULT,
+		CW_USEDEFAULT,
+		CW_USEDEFAULT,
+		CW_USEDEFAULT,
+		NULL,
+		NULL,
+		hinst,
+		NULL
+	);
+	if (!hwnd) ExitProcess(1);
+
+	ShowWindow(hwnd, SW_SHOWNORMAL);
+	UpdateWindow(hwnd);
+
+	MSG msg;
+	while (GetMessageA(&msg, NULL, 0, 0) > 0) {
+		TranslateMessage(&msg);
+		DispatchMessageA(&msg);
+	}
+	ExitProcess(0);
+}
+`;
+
+const WIN32_HWND_LAUNCHER_LD = `
+OUTPUT_FORMAT(pei-i386)
+SECTIONS {
+  . = SIZEOF_HEADERS;
+  . = ALIGN(0x1000);
+  .text __image_base__ + 0x1000 : {
+    *(.text*)
+    *(.rdata*)
+    *(.rodata*)
+  }
+  .data BLOCK(0x1000) : {
+    *(.data*)
+    *(.bss*)
+  }
+  .idata BLOCK(0x1000) : {
+    SORT(*)(.idata$2)
+    SORT(*)(.idata$3)
+    LONG(0); LONG(0); LONG(0); LONG(0); LONG(0);
+    SORT(*)(.idata$4)
+    SORT(*)(.idata$5)
+    SORT(*)(.idata$6)
+    SORT(*)(.idata$7)
+  }
+  /DISCARD/ : {
+    *(.eh_frame*)
+    *(.comment*)
+    *(.reloc*)
+    *(.ctors*)
+    *(.dtors*)
+  }
+}
+`;
+
+let cachedWin32HwndBase = null;
+function compileWin32HwndLauncherBase() {
+	mkdirSync(WIN32_LAUNCHER_TMP_DIR, { recursive: true });
+	const srcPath = resolve(WIN32_LAUNCHER_TMP_DIR, `win32_hwnd_${process.pid}.c`);
+	const ldPath = resolve(WIN32_LAUNCHER_TMP_DIR, `win32_hwnd_${process.pid}.ld`);
+	const exePath = resolve(WIN32_LAUNCHER_TMP_DIR, `win32_hwnd_${process.pid}.exe`);
+	try {
+		writeFileSync(srcPath, WIN32_HWND_LAUNCHER_C, 'utf8');
+		writeFileSync(ldPath, WIN32_HWND_LAUNCHER_LD, 'utf8');
+		execFileSync(
+			'i686-w64-mingw32-gcc',
+			[
+				'-Oz',
+				'-fomit-frame-pointer',
+				'-fno-asynchronous-unwind-tables',
+				'-fno-unwind-tables',
+				'-fno-ident',
+				'-mwindows',
+				'-nostdlib',
+				'-e', '_vibeapp_entry@0',
+				'-s',
+				'-Wl,--major-subsystem-version,3,--minor-subsystem-version,10,--major-os-version,1,--minor-os-version,0',
+				'-Wl,--file-alignment=512',
+				'-Wl,--section-alignment=4096',
+				'-T', ldPath,
+				srcPath,
+				'-o', exePath,
+				'-lkernel32',
+				'-luser32',
+			],
+			{ stdio: 'pipe' }
+		);
+		const raw = readFileSync(exePath);
+		if (raw.length > WIN32_LAUNCHER_MAX_SIZE) {
+			throw new Error(`Compiled Win32 HWND launcher is ${raw.length} bytes (max ${WIN32_LAUNCHER_MAX_SIZE})`);
+		}
+		const exe = Buffer.alloc(WIN32_LAUNCHER_MAX_SIZE);
+		raw.copy(exe, 0);
+		// Mark .idata writable so Win95 through Win11 PE loaders can patch IAT in place.
+		const eLfanew = exe.readUInt32LE(0x3c);
+		const numSections = exe.readUInt16LE(eLfanew + 6);
+		const optHdrSize = exe.readUInt16LE(eLfanew + 20);
+		const secTable = eLfanew + 24 + optHdrSize;
+		for (let i = 0; i < numSections; i++) {
+			const off = secTable + i * 40;
+			const name = exe.subarray(off, off + 8).toString('ascii').replace(/\0+$/, '');
+			if (name === '.idata') {
+				const ch = exe.readUInt32LE(off + 36);
+				exe.writeUInt32LE((ch | 0x80000000) >>> 0, off + 36);
+			}
+		}
+		const cfgOff = exe.indexOf(VIBE_CFG_MAGIC_FULL);
+		if (cfgOff === -1 || exe.indexOf(VIBE_CFG_MAGIC_FULL, cfgOff + 4) !== -1) {
+			throw new Error('Could not locate unique VIBE config block in Win32 HWND launcher');
+		}
+		return { exe, rawSize: raw.length, cfgOff };
+	} finally {
+		for (const p of [srcPath, ldPath, exePath]) {
+			if (existsSync(p)) {
+				try { unlinkSync(p); } catch {}
+			}
+		}
+	}
+}
+
+export function buildWin32HwndCoExecExe(appId = '') {
+	const id = String(appId || '').trim();
+	if (id.length > 122) {
+		throw new Error(`Invalid appId for Win32 HWND launcher (max 122 chars): ${JSON.stringify(appId)}`);
+	}
+	if (!cachedWin32HwndBase) {
+		cachedWin32HwndBase = compileWin32HwndLauncherBase();
+	}
+	const out = Buffer.from(cachedWin32HwndBase.exe);
+	out.fill(0, cachedWin32HwndBase.cfgOff + 4, cachedWin32HwndBase.cfgOff + 128);
+	if (id.length > 0) {
+		out.write(id, cachedWin32HwndBase.cfgOff + 4, 'ascii');
+	}
+	return out;
+}
+
 let cachedVibeCfgOff = -1;
 function getVibeCfgOff() {
 	if (cachedVibeCfgOff === -1) {
-		cachedVibeCfgOff = buildRealVibeappForId('').indexOf(VIBE_CFG_MAGIC_FULL);
+		cachedVibeCfgOff = buildWin32HwndCoExecExe('').indexOf(VIBE_CFG_MAGIC_FULL);
 	}
 	return cachedVibeCfgOff;
 }
@@ -252,8 +561,7 @@ function patchPrecedingLfn(buf, entryOff, oldExt, newExt) {
 function buildLauncherBytes(appId, cfg, snap) {
 	if (cfg.mode === 'com') return buildDosComLauncher(appId);
 	if (cfg.mode === 'win16') return buildWin16AppForId(appId, snap);
-	if (cfg.mode === 'exe') return buildRealVibeappForId(appId);
-	return buildWin32ExeLauncher(appId);
+	return buildWin32HwndCoExecExe(appId);
 }
 
 function isPe32Header(sec) {
@@ -747,8 +1055,11 @@ function rebakeSnapshot(snap, cfg) {
 	);
 }
 
-const requested = process.argv.slice(2);
-for (const [snap, cfg] of Object.entries(TARGETS)) {
-	if (requested.length > 0 && !requested.includes(snap)) continue;
-	rebakeSnapshot(snap, cfg);
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (isMain) {
+	const requested = process.argv.slice(2);
+	for (const [snap, cfg] of Object.entries(TARGETS)) {
+		if (requested.length > 0 && !requested.includes(snap)) continue;
+		rebakeSnapshot(snap, cfg);
+	}
 }

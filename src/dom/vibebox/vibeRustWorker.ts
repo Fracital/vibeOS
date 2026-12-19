@@ -113,6 +113,7 @@ interface CoreExports {
 	vibe_mix_audio_samples?(h: number, outPtr: number, frames: number, sampleRate: number): number;
 	vibe_take_host_launch?(h: number, outPtr: number, maxLen: number): number;
 	vibe_take_coexec_app?(h: number, outPtr: number, maxLen: number): number;
+	vibe_take_hwnd_sync?(h: number, outPtr: number, maxLen: number): number;
 	vibe_profiler_set_enabled?(h: number, enabled: number): void;
 	vibe_profiler_set_recording?(h: number, recording: number): void;
 	vibe_profiler_reset?(h: number): void;
@@ -300,7 +301,7 @@ const HOST_LAUNCH_BUF_LEN = 128;
 let hostLaunchBufPtr = 0;
 
 function pollHostLaunches(): void {
-	if (!x || !h || (!x.vibe_take_host_launch && !x.vibe_take_coexec_app)) return;
+	if (!x || !h || (!x.vibe_take_host_launch && !x.vibe_take_coexec_app && !x.vibe_take_hwnd_sync)) return;
 	if (!hostLaunchBufPtr) {
 		hostLaunchBufPtr = x.vibe_alloc(HOST_LAUNCH_BUF_LEN) >>> 0;
 		if (!hostLaunchBufPtr) return;
@@ -323,6 +324,29 @@ function pollHostLaunches(): void {
 			if (appId) {
 				post({ type: 'coExecApp', appId });
 			}
+		}
+	}
+	if (x.vibe_take_hwnd_sync) {
+		for (let i = 0; i < 16; i++) {
+			const n = x.vibe_take_hwnd_sync(h, hostLaunchBufPtr, 16) >>> 0;
+			if (n < 16) break;
+			const dv = memView();
+			const base = hostLaunchBufPtr;
+			if (dv.getUint8(base) !== 0x56 || dv.getUint8(base + 1) !== 1) continue;
+			const opcode = dv.getUint8(base + 2);
+			if (opcode !== 1 && opcode !== 2) continue;
+			post({
+				type: 'hwndSync',
+				event: {
+					opcode,
+					flags: dv.getUint8(base + 3),
+					hwnd: dv.getUint32(base + 4, true),
+					clientX: dv.getInt16(base + 8, true),
+					clientY: dv.getInt16(base + 10, true),
+					clientW: dv.getUint16(base + 12, true),
+					clientH: dv.getUint16(base + 14, true),
+				},
+			});
 		}
 	}
 }

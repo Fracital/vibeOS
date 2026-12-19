@@ -10,6 +10,19 @@ export interface VmProcessMeta {
 	cwd?: string;
 }
 
+// Binary packet emitted over port 0x51C by a real guest Win16/Win32 HWND.
+// opcode: 1 = HWND_SYNC (geometry/state), 2 = HWND_DESTROY.
+// flags: bit 0 = visible, bit 1 = focused, bit 2 = minimized, bit 3 = maximized.
+export interface GuestHwndSyncEvent {
+	opcode: 1 | 2;
+	flags: number;
+	hwnd: number;
+	clientX: number;
+	clientY: number;
+	clientW: number;
+	clientH: number;
+}
+
 export interface VmSessionCallbacks {
 	onProgress?: (label: string, fraction: number) => void;
 	onReady?: () => void;
@@ -23,6 +36,7 @@ export interface VmSessionCallbacks {
 	onFocusRequest?: () => void;
 	onHostLaunchApp?: (appId: string) => void;
 	onCoExecApp?: (appId: string) => void;
+	onHwndSync?: (ev: GuestHwndSyncEvent) => void;
 	onStopped?: () => void;
 	onKilled?: () => void;
 }

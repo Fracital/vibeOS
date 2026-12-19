@@ -3,6 +3,7 @@ import type { VibeDosCpuRegs, VibeDosSplashReleaseReason } from '../../dos/vibeD
 import type { GuestWindowEra, GuestWindowInfo } from '../../dos/guestWindowSync';
 import type { WispNetStats } from '../../dos/wispNet';
 import type { WindowsBootSplashKind } from './osBootSplash';
+import type { GuestHwndSyncEvent } from './session';
 
 export type { GuestWindowEra, GuestWindowInfo, VibeDosCpuRegs, VibeDosSplashReleaseReason };
 
@@ -252,6 +253,7 @@ export type RunnerToHostMsg =
 	| { type: 'audio-pcm'; pcm: ArrayBuffer; sampleRate: number }
 	| { type: 'host-launch-app'; appId: string }
 	| { type: 'co-exec-app'; appId: string }
+	| { type: 'hwnd-sync'; event: GuestHwndSyncEvent }
 	| { type: 'focus-request' }
 	| {
 		type: 'mouse-status';

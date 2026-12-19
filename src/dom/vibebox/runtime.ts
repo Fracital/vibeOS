@@ -3741,6 +3741,13 @@ export function launchVmRuntime(
 						session.watchGuestWindows(
 							(era, windows) => {
 								seamlessWatchedWindows = era ? windows : null;
+								if (closed) return;
+								const alive = new Set<number>();
+								for (const w of windows) {
+									alive.add(w.hwnd >>> 0);
+								}
+								inVmAppHost.reconcileAliveHwnds(alive);
+								inVmAppHost.applyOcclusionForGuestWindows(windows);
 							},
 							{ intervalMs: 100 }
 						);

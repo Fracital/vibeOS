@@ -539,6 +539,18 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			for app_id in e.take_coexec_apps() {
 				post(&app, &vm, "coexec", &format!("\"appId\":{}", json::quote(&app_id)));
 			}
+			// Always drain port 0x51C guest HWND sync queue alongside co-exec launches.
+			for ev in e.take_hwnd_syncs() {
+				post(
+					&app,
+					&vm,
+					"hwndSync",
+					&format!(
+						"\"event\":{{\"opcode\":{},\"flags\":{},\"hwnd\":{},\"clientX\":{},\"clientY\":{},\"clientW\":{},\"clientH\":{}}}",
+						ev.opcode, ev.flags, ev.hwnd, ev.client_x, ev.client_y, ev.client_w, ev.client_h
+					),
+				);
+			}
 		}
 		let r0 = Instant::now();
 		let (w, h) = e.render(&mut px);

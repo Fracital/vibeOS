@@ -71,6 +71,7 @@ pub struct Host {
 	mic_buf: Vec<i16>,
 	host_launches: std::collections::VecDeque<String>,
 	coexec_apps: std::collections::VecDeque<String>,
+	hwnd_syncs: std::collections::VecDeque<vibe_dev::machine::GuestHwndSyncEvent>,
 	jit: jit_emit::JitContext,
 }
 
@@ -141,6 +142,7 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		mic_buf: vec![0i16; MIC_BUF_CAP],
 		host_launches: std::collections::VecDeque::new(),
 		coexec_apps: std::collections::VecDeque::new(),
+		hwnd_syncs: std::collections::VecDeque::new(),
 		jit: jit_emit::JitContext::default(),
 	}))
 }
@@ -1276,6 +1278,43 @@ pub unsafe extern "C" fn vibe_take_coexec_app(h: *mut Host, out_ptr: *mut u8, ma
 	n as u32
 }
 
+/// Drains one queued real guest HWND sync/destroy event (written to port 0x51C) into
+/// `out_ptr[..16]` as a 16-byte little-endian packet:
+/// `[magic=0x56, ver=1, opcode, flags, hwnd:u32, client_x:i16, client_y:i16, client_w:u16, client_h:u16]`.
+/// Returns 16 when a packet was written, or 0 when the queue is empty or `max_len < 16`.
+///
+/// # Safety
+/// `h` from vibe_create_machine; `out_ptr` valid for `max_len` bytes when `max_len >= 16`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_take_hwnd_sync(h: *mut Host, out_ptr: *mut u8, max_len: u32) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	if let Some(m) = h.machine.as_mut() {
+		for ev in m.board.hw.take_hwnd_syncs() {
+			h.hwnd_syncs.push_back(ev);
+		}
+	}
+	if out_ptr.is_null() || max_len < 16 {
+		return 0;
+	}
+	let Some(ev) = h.hwnd_syncs.pop_front() else {
+		return 0;
+	};
+	let mut pkt = [0u8; 16];
+	pkt[0] = 0x56;
+	pkt[1] = 1;
+	pkt[2] = ev.opcode;
+	pkt[3] = ev.flags;
+	pkt[4..8].copy_from_slice(&ev.hwnd.to_le_bytes());
+	pkt[8..10].copy_from_slice(&ev.client_x.to_le_bytes());
+	pkt[10..12].copy_from_slice(&ev.client_y.to_le_bytes());
+	pkt[12..14].copy_from_slice(&ev.client_w.to_le_bytes());
+	pkt[14..16].copy_from_slice(&ev.client_h.to_le_bytes());
+	unsafe {
+		std::ptr::copy_nonoverlapping(pkt.as_ptr(), out_ptr, 16);
+	}
+	16
+}
+
 /// Mouse wheel notches through the unified mouse engine, `notches` > 0 scrolling down
 /// (toward the user). Returns 0 when the active transport does not support wheel input.
 ///
@@ -2170,6 +2209,42 @@ mod tests {
 		assert_eq!(unsafe { vibe_net_push_rx(h, rx.as_ptr(), rx.len()) }, 0);
 		assert_eq!(unsafe { vibe_net_push_rx(h, std::ptr::null(), 60) }, -1);
 
+		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn take_hwnd_sync_encodes_16_byte_le_packet() {
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = unsafe { make_restored_host(&vds) };
+		let mut buf = [0u8; 16];
+		assert_eq!(unsafe { vibe_take_hwnd_sync(h, buf.as_mut_ptr(), 16) }, 0);
+
+		let ev = vibe_dev::machine::GuestHwndSyncEvent {
+			opcode: 1,
+			flags: 0x03, // visible | focused
+			hwnd: 0x0012_3456,
+			client_x: -12,
+			client_y: 48,
+			client_w: 640,
+			client_h: 480,
+		};
+		unsafe { &mut *h }.hwnd_syncs.push_back(ev);
+
+		// Too-small buffer keeps event queued and returns 0.
+		assert_eq!(unsafe { vibe_take_hwnd_sync(h, buf.as_mut_ptr(), 15) }, 0);
+		assert_eq!(unsafe { vibe_take_hwnd_sync(h, buf.as_mut_ptr(), 16) }, 16);
+
+		assert_eq!(buf[0], 0x56);
+		assert_eq!(buf[1], 1);
+		assert_eq!(buf[2], ev.opcode);
+		assert_eq!(buf[3], ev.flags);
+		assert_eq!(u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]), ev.hwnd);
+		assert_eq!(i16::from_le_bytes([buf[8], buf[9]]), ev.client_x);
+		assert_eq!(i16::from_le_bytes([buf[10], buf[11]]), ev.client_y);
+		assert_eq!(u16::from_le_bytes([buf[12], buf[13]]), ev.client_w);
+		assert_eq!(u16::from_le_bytes([buf[14], buf[15]]), ev.client_h);
+
+		assert_eq!(unsafe { vibe_take_hwnd_sync(h, buf.as_mut_ptr(), 16) }, 0);
 		unsafe { vibe_destroy_machine(h) };
 	}
 }

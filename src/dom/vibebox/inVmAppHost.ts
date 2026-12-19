@@ -1,6 +1,7 @@
 import type { ClientPaintHost } from '../xfwmClientPaint';
 import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types';
 import { computePaintedVideoRect } from './core/mouseSync';
+import { computeOcclusionClipPath, type GuestWindowInfo, type RectLike } from './seamlessMode';
 import type { GuestHwndSyncEvent } from './vibeRustProtocol';
 import {
 	OVERLAY_ERA_CHROME_CSS,
@@ -41,6 +42,7 @@ export interface InVmAppHost {
 	launch(rawAppId: string): void;
 	syncGuestHwnd(ev: GuestHwndSyncEvent): void;
 	reconcileAliveHwnds(aliveHwnds: ReadonlySet<number>): void;
+	applyOcclusionForGuestWindows(guestWindows: readonly GuestWindowInfo[]): void;
 	closeAll(): void;
 	dispose(): void;
 }
@@ -1056,6 +1058,61 @@ export function createInVmAppHost(
 					hwndToWindowId.delete(hwnd);
 					windows.get(winId)?.close(true);
 				}
+			}
+		},
+		applyOcclusionForGuestWindows(guestWindows: readonly GuestWindowInfo[]) {
+			if (disposed || hwndToWindowId.size === 0) return;
+			const fb = getPaintedFramebufferRect();
+			if (!fb || fb.guestWidth <= 0 || fb.guestHeight <= 0) return;
+			const scaleX = fb.width / fb.guestWidth;
+			const scaleY = fb.height / fb.guestHeight;
+			const indexByHwnd = new Map<number, number>();
+			for (let i = 0; i < guestWindows.length; i++) {
+				const w = guestWindows[i];
+				if (w) indexByHwnd.set(w.hwnd >>> 0, i);
+			}
+			for (const [hwnd, winId] of hwndToWindowId.entries()) {
+				const rec = windows.get(winId);
+				if (!rec) continue;
+				const selfIdx = indexByHwnd.get(hwnd);
+				if (selfIdx === undefined) {
+					rec.root.style.clipPath = '';
+					continue;
+				}
+				const selfWin = guestWindows[selfIdx];
+				const styleLeft = parseFloat(rec.root.style.left);
+				const styleTop = parseFloat(rec.root.style.top);
+				const styleW = parseFloat(rec.root.style.width);
+				const styleH = parseFloat(rec.root.style.height);
+				const target: RectLike =
+					Number.isFinite(styleLeft) &&
+					Number.isFinite(styleTop) &&
+					Number.isFinite(styleW) &&
+					Number.isFinite(styleH) &&
+					styleW > 0 &&
+					styleH > 0
+						? { left: styleLeft, top: styleTop, width: styleW, height: styleH }
+						: {
+								left: fb.left + selfWin.clientX * scaleX,
+								top: fb.top + selfWin.clientY * scaleY,
+								width: selfWin.clientWidth * scaleX,
+								height: selfWin.clientHeight * scaleY,
+							};
+				const occluders: RectLike[] = [];
+				for (let i = 0; i < selfIdx; i++) {
+					const g = guestWindows[i];
+					if (!g || g.depth !== 0 || !g.visible || g.minimized) continue;
+					if (g.width <= 0 || g.height <= 0) continue;
+					if ((g.hwnd >>> 0) === hwnd) continue;
+					occluders.push({
+						left: fb.left + g.x * scaleX,
+						top: fb.top + g.y * scaleY,
+						width: g.width * scaleX,
+						height: g.height * scaleY,
+					});
+				}
+				const clip = computeOcclusionClipPath(target, occluders);
+				rec.root.style.clipPath = clip === 'none' ? '' : clip;
 			}
 		},
 		closeAll() {
