@@ -373,7 +373,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 			// switch and synchronous redraw finish within 1-2 frames.
 			let slice_deadline = match resize_hold {
 				Some((_, _, _, _, deadline)) => {
-					let burst_end = start + Duration::from_millis(40);
+					let burst_end = start + Duration::from_millis(8);
 					burst_end.min(deadline)
 				}
 				None => start + frame.saturating_sub(Duration::from_micros(500)),
@@ -472,7 +472,14 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 		}
 		let spent = start.elapsed();
 		if spent < frame {
-			std::thread::sleep(frame - spent);
+			let rem = frame - spent;
+			let spin_tail = Duration::from_micros(1200);
+			if rem > spin_tail {
+				std::thread::sleep(rem - spin_tail);
+			}
+			while start.elapsed() < frame {
+				std::hint::spin_loop();
+			}
 		}
 	}
 }
@@ -640,7 +647,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					let (mon_w, mon_h) = monitor_size_for_window(Some(&w_adj));
 					let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
 					pend_adj.set(None);
-					sup_adj.set(Some(Instant::now() + Duration::from_millis(400)));
+					sup_adj.set(Some(Instant::now() + Duration::from_millis(180)));
 					w_adj.set_default_size(tw, th);
 				}
 			});
@@ -926,7 +933,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 						let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
 						// Suppress the GTK size-change echo caused by this guest-driven resize.
 						pend_resize.set(None);
-						sup_resize.set(Some(Instant::now() + Duration::from_millis(400)));
+						sup_resize.set(Some(Instant::now() + Duration::from_millis(180)));
 						w2.set_default_size(tw, th);
 					}
 				}
@@ -953,7 +960,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 						}
 					}
 					if let Some((rw, rh, at)) = pend_resize.get() {
-						if now.saturating_duration_since(at) >= Duration::from_millis(120) {
+						if now.saturating_duration_since(at) >= Duration::from_millis(16) {
 							pend_resize.set(None);
 							let differs_from_guest = rw.abs_diff(gw) > 8 || rh.abs_diff(gh) > 2;
 							if rw >= 320 && rh >= 240 && differs_from_guest && (rw, rh) != last_sent_resize.get() {

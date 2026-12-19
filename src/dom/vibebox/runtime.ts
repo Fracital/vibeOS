@@ -2143,7 +2143,7 @@ export function launchVmRuntime(
 			let preRevealResizeWaiter: (() => void) | null = null;
 			let preRevealResizeTimer = 0;
 			let preRevealResizeDone = false;
-			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 2500;
+			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 350;
 
 			const clearPreRevealResizeGate = (): void => {
 				preRevealResizeWaiter = null;

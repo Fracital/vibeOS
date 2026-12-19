@@ -1216,7 +1216,11 @@ export class VibeRustSession implements VmSession {
 			this.dirtyMaxX = prevBacking.width;
 			this.dirtyMaxY = prevBacking.height;
 			this.hasDirty = true;
-			this.schedulePresent();
+			if (this.paintedFrames === 0) {
+				this.flushPresent();
+			} else {
+				this.schedulePresent();
+			}
 		}
 	}
 
@@ -1381,7 +1385,11 @@ export class VibeRustSession implements VmSession {
 				}
 				off += tileBytes;
 			}
-			this.schedulePresent();
+			if (this.paintedFrames === 0) {
+				this.flushPresent();
+			} else {
+				this.schedulePresent();
+			}
 		}
 		this.paintWindow.frames++;
 		this.paintedFrames++;

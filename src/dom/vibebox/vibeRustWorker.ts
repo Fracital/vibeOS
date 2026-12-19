@@ -160,12 +160,12 @@ const INPUT_BURST_SLICE_MS = 16;
 const INPUT_BURST_WINDOW_MS = 120;
 let inputBurstUntilMs = 0;
 // high-budget burst slice parameters while a live display resize batch is active
-const RESIZE_BURST_MAX_INSNS = 8_000_000;
-const RESIZE_BURST_SLICE_MS = 60;
-const RESIZE_BURST_WALL_CAP_MS = 600;
+const RESIZE_BURST_MAX_INSNS = 2_000_000;
+const RESIZE_BURST_SLICE_MS = 4;
+const RESIZE_BURST_WALL_CAP_MS = 300;
 const INITIAL_RESIZE_BURST_WALL_CAP_MS = 1200;
 // Cap for holding intermediate old-resolution frames while a display resize completes.
-const RESIZE_FRAME_HOLD_MAX_MS = 900;
+const RESIZE_FRAME_HOLD_MAX_MS = 250;
 // a pool Worker that never reports ready (blocked script, out of memory) fails the start
 const POOL_READY_TIMEOUT_MS = 15_000;
 // window list: walk the cached list this often, and look for one (a RAM scan) this often
@@ -787,20 +787,6 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	splashLastSampleMs = 0;
 	splashDesktopSamples = 0;
 	resetResizeFrameHold();
-	if (
-		initialResize &&
-		Number.isFinite(initialResize.width) &&
-		Number.isFinite(initialResize.height) &&
-		initialResize.width > 0 &&
-		initialResize.height > 0
-	) {
-		pendingDisplayResize = { width: initialResize.width, height: initialResize.height };
-	}
-	flushPendingDisplayResize(true);
-	// Seed the Rust mouse router to the restored screen center so modern Windows cursor
-	// suppression (Win7/8.1/10/11 CURSOR+ACON blanking) can locate gpcurLogCurrent immediately
-	// on tick 0, then nudge absolute pointer transports by 1px so the guest erases any stale
-	// software cursor baked into the middle of the restored framebuffer.
 	const restoredW = x!.vibe_get_screen_width(h);
 	const restoredH = x!.vibe_get_screen_height(h);
 	if (restoredW > 0 && restoredH > 0) {
@@ -808,8 +794,8 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 		const cy = Math.floor(restoredH / 2);
 		x!.vibe_mouse_set_pos?.(h, cx, cy);
 	}
-	// Zero-stall first frame: run cursor suppression before publishing the restored frame
-	// and cursor state on tick 0.
+	// Zero-stall first frame: publish the restored frame and cursor state on tick 0 BEFORE
+	// running the initial display-resize burst so startup never blocks 1200 ms before paint.
 	x!.vibe_display_invalidate(h);
 	inflight = false;
 	inflightSinceMs = 0;
@@ -832,6 +818,16 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	present(now);
 	pollMicDemand();
 	post({ type: 'restored', ms: performance.now() - t0 });
+	if (
+		initialResize &&
+		Number.isFinite(initialResize.width) &&
+		Number.isFinite(initialResize.height) &&
+		initialResize.width > 0 &&
+		initialResize.height > 0
+	) {
+		pendingDisplayResize = { width: initialResize.width, height: initialResize.height };
+		flushPendingDisplayResize(true);
+	}
 }
 
 function saveSnapshot(): void {

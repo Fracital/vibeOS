@@ -140,16 +140,18 @@ static NOINLINE int exec_kind(char kind, const char *rel, const char *selfPath) 
 }
 
 static const char RULES[] =
+    "Piexplore\0Internet Explorer\\iexplore\0"
+    "Xiexplore\0Internet Explorer\\iexplore\0"
+    "Pinternet\0Internet Explorer\\iexplore\0"
+    "Xinternet\0Internet Explorer\\iexplore\0"
+    "Pbrowser\0Internet Explorer\\iexplore\0"
+    "Xbrowser\0Internet Explorer\\iexplore\0"
     "Sfile exp\0explorer\0"
     "Swindows exp\0explorer\0"
     "Svapp-explorer\0explorer\0"
     "Sexplorer\0\0"
     "Swinfile\0\0"
     "Sprogman\0\0"
-    "Piexplore\0Internet Explorer\\iexplore\0"
-    "Xiexplore\0Internet Explorer\\iexplore\0"
-    "Pbrowser\0Internet Explorer\\iexplore\0"
-    "Xbrowser\0Internet Explorer\\iexplore\0"
     "Xmsedge\0Microsoft\\Edge\\Application\\msedge\0"
     "Xedge\0Microsoft\\Edge\\Application\\msedge\0"
     "Pmeleon\0kmforwin2k\\km74_g22_1\\k-meleon\0"
