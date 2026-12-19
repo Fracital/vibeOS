@@ -29,37 +29,6 @@ const EDGE_EXTENTS_BASE = `${EDGE_VIBEDOS_BASE}/catalogs/extents`;
 
 export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 	{
-		key: 'vibedos-win2k-smp',
-		name: 'Windows 2000 (SMP 4-CPU)',
-		group: 'Windows',
-		osFamily: 'win2k',
-		osLabel: 'Windows 2000 Pro SMP (32-bit)',
-		description:
-			'Windows 2000 Professional SP4 upgraded to MPS Multiprocessor PC HAL (halmps.dll) with patched ntkrnlmp.exe removing the 2-CPU Pro license cap (up to 32 CPUs) and 2 GB RAM.',
-		engine: 'vibedos',
-		cpuCount: 4,
-		memoryMb: 2048,
-		vgaMemoryMb: 32,
-		graphicsController: 'VBoxSVGA',
-		enable3d: true,
-		acpi: true,
-		bootOrder: ['hda', 'fda', 'cdrom'],
-		previewUrl: '/vibedos-previews/vibedos-win2k-smp.png',
-		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/win2k-smp.vds.br`,
-		storage: {
-			hda: {
-				kind: 'hda',
-				source: 'remote',
-				label: 'win2k-smp.vext.br',
-				url: `${EDGE_EXTENTS_BASE}/win2k-smp.vext.br`,
-				size: 2_147_483_648,
-				async: true,
-				fixedChunkSize: 262_144,
-				useParts: false,
-			},
-		},
-	},
-	{
 		key: 'vibedos-tiny7',
 		name: 'Windows 7 (Tiny 7 x86)',
 		group: 'Windows',

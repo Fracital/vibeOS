@@ -481,7 +481,7 @@ export function guestSupportsDynamicResize(osFamily: string, presetKey?: string)
 	if (osFamily === 'win95' || osFamily === 'win98') {
 		return false;
 	}
-	if (presetKey && /winnt3|win2k|win101|win95|win98|winme/i.test(presetKey)) {
+	if (presetKey && /winnt3|win2k|win101|win203|win95|win98|winme/i.test(presetKey)) {
 		return false;
 	}
 	return true;

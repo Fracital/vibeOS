@@ -1460,7 +1460,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 ];
 
 // Legacy built-in non-vibeDOS preset IDs pruned from persisted stores during migration.
-const LEGACY_BUILTIN_PRESET_IDS = new Set<string>(["unkernel-alpine","unkernel-debian","unkernel-ubuntu","doswasmx-win95","doswasmx-win31","doswasmx-win101","doswasmx-msdos","doswasmx-freedos","doswasmx-dos","freedos","msdos4","windows1","kolibri","linux","linux3","msdos622","windows31","windows95","windows98","windows2000","windowsxp","floppybird","tetros","invaders","pillman","bootrogue","dino","bootchess","doof","archlinux","copy-skiffos","serenity","redox","helenos","fiwix","haiku","beos","drdos","quantixos","chip4504","forthos","chimaeraos","freegem","xcom","psychdos","86dos","oberon","gentleos16","gentleos32","windows2","linux4","basiclinux","xpud","elks","dsl","xwoaf","minix","unix-v7","mu","openbsd","netbsd","sortix","solos","bootbasic","bootlogo","bootos","sectorlisp","sectorforth","stillalive","hello-v86","duskos","windows-me","windowsnt4","windowsnt35","windowsnt3","windows30","tilck","sanos","386bsd","freebsd","reactos","skift","snowdrop","cpm386","openwrt","qnx","qnx6","9front","9legacy","plan9","mobius","android","android4","tinycore","slitaz","freenos","syllable","toaruos","nopeos","soso","pcmos","jx","house","bleskos","boneos","mikeos","bluejay","t3xforth","nanoshell","catk","mcp","ibm-exploring","leetos","newos","newos-notion","aros-broadway","icaros","tinyaros","dancy","curios","os64","ipxe","netboot.xyz","squeaknos","chokanji4","archhurd","prettyos","vanadium","xenus","mojo","bsdos","asuro"]);
+const LEGACY_BUILTIN_PRESET_IDS = new Set<string>(["vibedos-win2k-smp","unkernel-alpine","unkernel-debian","unkernel-ubuntu","doswasmx-win95","doswasmx-win31","doswasmx-win101","doswasmx-msdos","doswasmx-freedos","doswasmx-dos","freedos","msdos4","windows1","kolibri","linux","linux3","msdos622","windows31","windows95","windows98","windows2000","windowsxp","floppybird","tetros","invaders","pillman","bootrogue","dino","bootchess","doof","archlinux","copy-skiffos","serenity","redox","helenos","fiwix","haiku","beos","drdos","quantixos","chip4504","forthos","chimaeraos","freegem","xcom","psychdos","86dos","oberon","gentleos16","gentleos32","windows2","linux4","basiclinux","xpud","elks","dsl","xwoaf","minix","unix-v7","mu","openbsd","netbsd","sortix","solos","bootbasic","bootlogo","bootos","sectorlisp","sectorforth","stillalive","hello-v86","duskos","windows-me","windowsnt4","windowsnt35","windowsnt3","windows30","tilck","sanos","386bsd","freebsd","reactos","skift","snowdrop","cpm386","openwrt","qnx","qnx6","9front","9legacy","plan9","mobius","android","android4","tinycore","slitaz","freenos","syllable","toaruos","nopeos","soso","pcmos","jx","house","bleskos","boneos","mikeos","bluejay","t3xforth","nanoshell","catk","mcp","ibm-exploring","leetos","newos","newos-notion","aros-broadway","icaros","tinyaros","dancy","curios","os64","ipxe","netboot.xyz","squeaknos","chokanji4","archhurd","prettyos","vanadium","xenus","mojo","bsdos","asuro"]);
 
 const LEGACY_VM_ALIASES: Record<string, string> = {
 	windows1: 'vibedos-win101',
@@ -1973,7 +1973,6 @@ export class VibeBoxStore {
 			'vibedos-tiny81',
 			'vibedos-tiny7',
 			'vibedos-winxp',
-			'vibedos-win2k-smp',
 			'vibedos-win2k',
 			'vibedos-winnt4',
 			'vibedos-winnt35',

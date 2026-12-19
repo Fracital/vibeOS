@@ -207,18 +207,40 @@ interface RuntimeEntry {
 const runtimeWindows = new Map<string, RuntimeEntry>();
 
 export function getRunningRuntimeWindow(vmId: string): DesktopWindow | undefined {
-	return runtimeWindows.get(vmId)?.win;
+	const entry = runtimeWindows.get(vmId);
+	if (!entry) return undefined;
+	if (!entry.win.element?.isConnected) {
+		runtimeWindows.delete(vmId);
+		if (vibeBoxStore.getState(vmId) === 'running') {
+			vibeBoxStore.setState(vmId, vibeBoxStore.getSuspendedState(vmId) ? 'saved' : 'powered-off');
+		}
+		return undefined;
+	}
+	return entry.win;
 }
 
 export function focusVmRuntime(vmId: string): boolean {
 	const entry = runtimeWindows.get(vmId);
 	if (!entry) return false;
+	if (!entry.win.element?.isConnected) {
+		runtimeWindows.delete(vmId);
+		if (vibeBoxStore.getState(vmId) === 'running') {
+			vibeBoxStore.setState(vmId, vibeBoxStore.getSuspendedState(vmId) ? 'saved' : 'powered-off');
+		}
+		return false;
+	}
+	if (entry.win.element.hidden) {
+		entry.win.element.hidden = false;
+	}
+	if (entry.win.element.style.display === 'none') {
+		entry.win.element.style.display = '';
+	}
 	entry.win.focus();
 	// Re-assert focus on the next frame so a dblclick/click event on the Manager
 	// window cannot bubble or trigger focusin and pull Manager back on top.
 	if (typeof requestAnimationFrame === 'function') {
 		requestAnimationFrame(() => {
-			if (runtimeWindows.get(vmId) === entry) entry.win.focus();
+			if (runtimeWindows.get(vmId) === entry && entry.win.element?.isConnected) entry.win.focus();
 		});
 	}
 	return true;
@@ -524,7 +546,7 @@ export function launchVmRuntime(
 	const initGuest =
 		session instanceof VibeNativeWinSession
 			? session.getNativeDisplaySize()
-			: /win203|win30/i.test(vm.presetKey ?? '')
+			: /win30/i.test(vm.presetKey ?? '')
 				? { width: 944, height: 532 }
 				: guestSupportsDynamicResize(vm.osFamily, vm.presetKey)
 					? { width: 1280, height: 720 }
@@ -2143,7 +2165,7 @@ export function launchVmRuntime(
 			let preRevealResizeWaiter: (() => void) | null = null;
 			let preRevealResizeTimer = 0;
 			let preRevealResizeDone = false;
-			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 350;
+			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 3500;
 
 			const clearPreRevealResizeGate = (): void => {
 				preRevealResizeWaiter = null;

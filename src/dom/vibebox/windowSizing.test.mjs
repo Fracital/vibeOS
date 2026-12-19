@@ -158,7 +158,7 @@ test('fixed-resolution guest inside arbitrary window fits with exact aspect rati
 test('Windows 3.1/3.0/2.03/NT4/XP+/DOS support dynamic resize while Win1.01 and fixed-resolution guests stay fixed', () => {
 	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win31'), true);
 	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win30'), true);
-	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win203'), true);
+	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win203'), false);
 	assert.equal(guestSupportsDynamicResize('win31', 'vibedos-win101'), false);
 	assert.equal(guestSupportsDynamicResize('dos', 'vibedos-msdos'), true);
 	assert.equal(guestSupportsDynamicResize('win95', 'vibedos-win95'), false);

@@ -465,7 +465,7 @@ function cursorIconSetForEra(era: string | null): string | null {
 // Win16/9x and NT4/2k cursor decoding + RAM blanking + Pointer Lock restore are owned solely by
 // JS RustGuestPointer so Rust and JS never double-blank guest RAM or decode already-blanked masks.
 function usesJsCursorBlanking(): boolean {
-	return cursorEraSet === 'win31' || cursorEraSet === 'win9x' || cursorEraSet === 'nt4' || cursorEraSet === 'win2k';
+	return cursorEraSet === 'win31' || cursorEraSet === 'win9x' || cursorEraSet === 'nt4';
 }
 
 function shouldSkipLegacyWindowScan(): boolean {
