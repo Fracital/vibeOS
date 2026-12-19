@@ -1235,6 +1235,12 @@ pub enum Win11TrapKind {
     StrStrW,
     PathIsRelativeA,
     PathIsRelativeW,
+    PathIsRootA,
+    PathIsRootW,
+    CharNextA,
+    CharNextW,
+    CharPrevA,
+    CharPrevW,
     Strncmp,
     Wcsncmp,
     Strchr,
@@ -1666,6 +1672,10 @@ impl Hle64TrapTable {
         }
         self.register_spec("user32.dll", "SetRectEmpty", Win11TrapKind::SetRectEmpty, true);
         self.register_spec("user32.dll", "SubtractRect", Win11TrapKind::SubtractRect, true);
+        self.register_spec("user32.dll", "CharNextA", Win11TrapKind::CharNextA, true);
+        self.register_spec("user32.dll", "CharNextW", Win11TrapKind::CharNextW, true);
+        self.register_spec("user32.dll", "CharPrevA", Win11TrapKind::CharPrevA, true);
+        self.register_spec("user32.dll", "CharPrevW", Win11TrapKind::CharPrevW, true);
 
         // COM GUID, shell32 PIDL, and extended shlwapi leaf helpers.
         self.register_spec("ole32.dll", "IsEqualGUID", Win11TrapKind::IsEqualGUID, true);
@@ -1688,6 +1698,18 @@ impl Hle64TrapTable {
             "shlwapi.dll",
             "PathIsRelativeW",
             Win11TrapKind::PathIsRelativeW,
+            true,
+        );
+        self.register_spec(
+            "shlwapi.dll",
+            "PathIsRootA",
+            Win11TrapKind::PathIsRootA,
+            true,
+        );
+        self.register_spec(
+            "shlwapi.dll",
+            "PathIsRootW",
+            Win11TrapKind::PathIsRootW,
             true,
         );
     }
@@ -3387,6 +3409,137 @@ impl Hle64TrapTable {
                 };
                 ctx.record_saved_us(1);
                 Hle64Action::Return(is_rel)
+            }
+            Win11TrapKind::PathIsRootA | Win11TrapKind::PathIsRootW => {
+                const MAX_PATH_IS_ROOT_UNITS: usize = 512;
+                let wide = kind == Win11TrapKind::PathIsRootW;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(path) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if path == 0 {
+                    return Hle64Action::Decline;
+                }
+                let mut chars = Vec::with_capacity(16);
+                let mut found_nul = false;
+                for i in 0..MAX_PATH_IS_ROOT_UNITS {
+                    let Some(ch) = ctx.read_bytes(path.wrapping_add((i * unit) as u64), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == 0 {
+                        found_nul = true;
+                        break;
+                    }
+                    if !wide && val >= 0x80 {
+                        return Hle64Action::Decline;
+                    }
+                    chars.push(val);
+                }
+                if !found_nul {
+                    return Hle64Action::Decline;
+                }
+                let is_root = if chars.is_empty() {
+                    false
+                } else if chars.len() == 1 {
+                    chars[0] == b'\\' as u16 || chars[0] == b'/' as u16
+                } else if chars.len() == 3
+                    && chars[0] < 0x80
+                    && (chars[0] as u8).is_ascii_alphabetic()
+                    && chars[1] == b':' as u16
+                    && (chars[2] == b'\\' as u16 || chars[2] == b'/' as u16)
+                {
+                    true
+                } else if chars.len() >= 5
+                    && chars[0] == b'\\' as u16
+                    && chars[1] == b'\\' as u16
+                {
+                    let rest = &chars[2..];
+                    if let Some(slash_idx) = rest
+                        .iter()
+                        .position(|&c| c == b'\\' as u16 || c == b'/' as u16)
+                    {
+                        let share = &rest[slash_idx + 1..];
+                        slash_idx > 0
+                            && !share.is_empty()
+                            && !share.iter().any(|&c| c == b'\\' as u16 || c == b'/' as u16)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                ctx.record_saved_us(1);
+                Hle64Action::Return(u64::from(is_root))
+            }
+            Win11TrapKind::CharNextA | Win11TrapKind::CharNextW => {
+                let wide = kind == Win11TrapKind::CharNextW;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(ptr) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if ptr == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(ch) = ctx.read_bytes(ptr, unit) else {
+                    return Hle64Action::Decline;
+                };
+                let val = if wide {
+                    u16::from_le_bytes([ch[0], ch[1]])
+                } else {
+                    ch[0] as u16
+                };
+                if !wide && val >= 0x80 {
+                    return Hle64Action::Decline;
+                }
+                let next = if val == 0 {
+                    ptr
+                } else {
+                    ptr.wrapping_add(unit as u64)
+                };
+                ctx.record_saved_us(1);
+                Hle64Action::Return(next)
+            }
+            Win11TrapKind::CharPrevA | Win11TrapKind::CharPrevW => {
+                let wide = kind == Win11TrapKind::CharPrevW;
+                let Some(start) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(current) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if start == 0 || current == 0 {
+                    return Hle64Action::Decline;
+                }
+                if current <= start {
+                    ctx.record_saved_us(1);
+                    return Hle64Action::Return(start);
+                }
+                if wide {
+                    let prev = if current.wrapping_sub(start) < 2 {
+                        start
+                    } else {
+                        current.wrapping_sub(2)
+                    };
+                    ctx.record_saved_us(1);
+                    return Hle64Action::Return(prev);
+                }
+                let dist = current.wrapping_sub(start);
+                if dist > (MAX_STR_COPY_UNITS as u64) {
+                    return Hle64Action::Decline;
+                }
+                let Some(bytes) = ctx.read_bytes(start, dist as usize) else {
+                    return Hle64Action::Decline;
+                };
+                if bytes.iter().any(|&b| b >= 0x80) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(current.wrapping_sub(1))
             }
             Win11TrapKind::Strchr | Win11TrapKind::Wcschr => {
                 let wide = kind == Win11TrapKind::Wcschr;
@@ -5403,5 +5556,161 @@ mod tests {
         setup_call(&mut cpu, &mut ram, crt_va + 0x1080, ret_rip, rsp, &[buf_a, buf_b]);
         assert!(bridge.handle_trap(&mut cpu, &mut ram));
         assert_eq!(cpu.get_reg(Reg64::Rax) as u32 as i32, -1);
+    }
+
+    #[test]
+    fn test_char_next_prev_and_path_is_root() {
+        let mut ram = FlatRam64::new(0x40_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+        let user_va = 0x0000_7FF8_2000_0000u64;
+        let shl_va = 0x0000_7FF8_2010_0000u64;
+        let data_va = 0x0000_7FF8_3000_0000u64;
+        let stack_va = 0x0000_7FF8_4000_0000u64;
+        let ret_rip = 0x0000_7FF8_5000_0000u64;
+
+        let flags = PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        pt.map_4k(&mut ram, data_va, 0x30_0000, flags);
+        pt.map_4k(&mut ram, stack_va, 0x31_0000, flags);
+        for (va_base, pa_base) in [(user_va, 0x20_0000u64), (shl_va, 0x21_0000u64)] {
+            for i in 0..4u64 {
+                pt.map_4k(&mut ram, va_base + i * 0x1000, pa_base + i * 0x1000, flags);
+            }
+        }
+
+        let opts_w = TranslateOptions64 {
+            write: true,
+            user: true,
+        };
+
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            user_va,
+            "user32.dll",
+            &[
+                ("CharNextA", 0x1010, None),
+                ("CharNextW", 0x1020, None),
+                ("CharPrevA", 0x1030, None),
+                ("CharPrevW", 0x1040, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            shl_va,
+            "shlwapi.dll",
+            &[
+                ("PathIsRootA", 0x1010, None),
+                ("PathIsRootW", 0x1020, None),
+            ],
+        );
+
+        let mut bridge = Hle64Bridge::new();
+        assert_eq!(bridge.install_module_traps(&mut ram, "user32.dll", user_va, pt.cr3), 4);
+        assert_eq!(bridge.install_module_traps(&mut ram, "shlwapi.dll", shl_va, pt.cr3), 2);
+
+        let mut cpu = MockCpu64 {
+            cr3: pt.cr3,
+            cpl: 3,
+            ..Default::default()
+        };
+        let rsp = stack_va + 0x800;
+        let buf_a = data_va;
+        let buf_b = data_va + 0x400;
+
+        let write_w = |ram: &mut FlatRam64, va: u64, s: &str| {
+            let mut bytes = Vec::with_capacity((s.len() + 1) * 2);
+            for cu in s.encode_utf16() {
+                bytes.extend_from_slice(&cu.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[0, 0]);
+            write_va_bytes(ram, pt.cr3, va, &bytes, opts_w);
+        };
+
+        // CharNextA / CharNextW
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"ab\0", opts_w);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1010, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 1);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1010, ret_rip, rsp, &[buf_a + 2]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 2);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1010, ret_rip, rsp, &[0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        write_va_bytes(&mut ram, pt.cr3, buf_b, &[0x81, 0x40, 0x00], opts_w);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1010, ret_rip, rsp, &[buf_b]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        write_w(&mut ram, buf_a, "ab");
+        setup_call(&mut cpu, &mut ram, user_va + 0x1020, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 2);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1020, ret_rip, rsp, &[buf_a + 4]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 4);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1020, ret_rip, rsp, &[0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        // CharPrevA / CharPrevW
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"abcd\0", opts_w);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1030, ret_rip, rsp, &[buf_a, buf_a + 3]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 2);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1030, ret_rip, rsp, &[buf_a, buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1030, ret_rip, rsp, &[0, buf_a]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        write_va_bytes(&mut ram, pt.cr3, buf_b, &[b'a', 0x82, b'b', 0], opts_w);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1030, ret_rip, rsp, &[buf_b, buf_b + 3]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        write_w(&mut ram, buf_a, "abcd");
+        setup_call(&mut cpu, &mut ram, user_va + 0x1040, ret_rip, rsp, &[buf_a, buf_a + 6]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 4);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1040, ret_rip, rsp, &[buf_a, buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1040, ret_rip, rsp, &[buf_a, 0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        // PathIsRootA / PathIsRootW
+        for (s, expect) in [
+            ("\\", 1u64),
+            ("/", 1),
+            ("C:\\", 1),
+            ("D:/", 1),
+            ("\\\\server\\share", 1),
+            ("\\\\server\\share\\", 0),
+            ("\\\\server\\share\\dir", 0),
+            ("\\\\", 0),
+            ("\\\\server", 0),
+            ("C:\\Win", 0),
+            ("", 0),
+        ] {
+            let mut bytes = s.as_bytes().to_vec();
+            bytes.push(0);
+            write_va_bytes(&mut ram, pt.cr3, buf_a, &bytes, opts_w);
+            setup_call(&mut cpu, &mut ram, shl_va + 0x1010, ret_rip, rsp, &[buf_a]);
+            assert!(bridge.handle_trap(&mut cpu, &mut ram), "PathIsRootA({s:?})");
+            assert_eq!(cpu.get_reg(Reg64::Rax), expect, "PathIsRootA({s:?})");
+
+            write_w(&mut ram, buf_b, s);
+            setup_call(&mut cpu, &mut ram, shl_va + 0x1020, ret_rip, rsp, &[buf_b]);
+            assert!(bridge.handle_trap(&mut cpu, &mut ram), "PathIsRootW({s:?})");
+            assert_eq!(cpu.get_reg(Reg64::Rax), expect, "PathIsRootW({s:?})");
+        }
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1010, ret_rip, rsp, &[0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1020, ret_rip, rsp, &[0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        write_va_bytes(&mut ram, pt.cr3, buf_a, &[0x81, b'\\', 0], opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1010, ret_rip, rsp, &[buf_a]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        let oversize = vec![b'a'; 600];
+        write_va_bytes(&mut ram, pt.cr3, buf_a, &oversize, opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1010, ret_rip, rsp, &[buf_a]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
     }
 }

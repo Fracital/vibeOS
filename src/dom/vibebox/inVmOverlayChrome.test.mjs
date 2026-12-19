@@ -337,11 +337,32 @@ test('OVERLAY_ERA_CHROME_CSS defines all 16 eras without gradient leaks or forbi
 	const win203Close = getRulesForEra(rules, 'win203', ' .vibebox-invm-ctrl-close')[0].body;
 	assert.match(win203Close, /display:\s*none\b/i);
 
+	// No Courier New or generic monospace fallback in overlay chrome or classic system menus.
+	assert.doesNotMatch(OVERLAY_ERA_CHROME_CSS, /Courier New/i, 'CSS must not fall back to Courier New');
+	assert.doesNotMatch(OVERLAY_ERA_CHROME_CSS, /\bmonospace\b/i, 'CSS must not fall back to monospace');
+
+	const sysMenuRule = rules.find((r) => r.selectors.includes('.vibebox-invm-sysmenu'));
+	assert.ok(sysMenuRule, 'Missing .vibebox-invm-sysmenu rule');
+	assert.match(sysMenuRule.body, /"MS Sans Serif",\s*"Microsoft Sans Serif",\s*"Tahoma",\s*sans-serif/);
+	assert.match(sysMenuRule.body, /-webkit-font-smoothing:\s*none\b/i);
+	assert.match(sysMenuRule.body, /font-smooth:\s*never\b/i);
+
+	for (const era of ['win101', 'win203', 'win30', 'win31', 'winnt31', 'winnt35', 'win95', 'winnt4', 'win98', 'winme', 'win2k']) {
+		const winBody = getRulesForEra(rules, era)[0].body;
+		assert.match(winBody, /-webkit-font-smoothing:\s*none\b/i, `${era} must disable webkit font smoothing`);
+		assert.match(winBody, /font-smooth:\s*never\b/i, `${era} must set font-smooth: never`);
+		assert.match(winBody, /"Microsoft Sans Serif"/, `${era} must include Microsoft Sans Serif fallback`);
+	}
+
 	// Distinct key colors across later eras.
 	assert.match(getRulesForEra(rules, 'win98', ' .vibebox-invm-titlebar')[0].body, /#000080[\s\S]*#1084d0/i);
 	assert.match(getRulesForEra(rules, 'win2k', ' .vibebox-invm-titlebar')[0].body, /#0a246a[\s\S]*#a6caf0/i);
 	assert.match(getRulesForEra(rules, 'winxp')[0].body, /#0054e3/i);
+	assert.match(getRulesForEra(rules, 'winxp', ' .vibebox-invm-titlebar')[0].body, /height:\s*26px\b/i);
 	assert.match(getRulesForEra(rules, 'win7')[0].body, /rgba\(185,\s*209,\s*234/i);
+	assert.match(getRulesForEra(rules, 'win7')[0].body, /border-radius:\s*7px\b/i);
+	assert.match(getRulesForEra(rules, 'win7', ' .vibebox-invm-ctrl-btn')[0].body, /width:\s*29px\b/i);
+	assert.match(getRulesForEra(rules, 'win7', ' .vibebox-invm-ctrl-close')[0].body, /width:\s*49px\b/i);
 	assert.match(getRulesForEra(rules, 'win81')[0].body, /#6bb3e8/i);
 	assert.match(getRulesForEra(rules, 'win81', ' .vibebox-invm-ctrl-close')[0].body, /#c75050/i);
 	assert.match(getRulesForEra(rules, 'win10')[0].body, /#1883d7/i);

@@ -27,7 +27,8 @@ type WorkerRequest =
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
-	| { type: 'cursorEra'; set: string | null };
+	| { type: 'cursorEra'; set: string | null }
+	| { type: 'windowPolling'; active: boolean };
 
 type WorkerEvent =
 	| RustWorkerEvent
@@ -176,6 +177,7 @@ let lastWindowsPoll = 0;
 let lastWindowsScan = -Infinity;
 let lastWindowsMiss = false;
 let lastWindowsJson = '';
+let windowPollingActive = false;
 let lastCursorPoll = 0;
 let lastRawCursorJson = '';
 let lastWheelOk: boolean | null = null;
@@ -1007,6 +1009,7 @@ function bench(n: number): void {
 }
 
 function pollWindows(now: number): void {
+	if (!windowPollingActive) return;
 	if (now - lastWindowsPoll < WINDOWS_POLL_MS) return;
 	lastWindowsPoll = now;
 	if (shouldSkipLegacyWindowScan()) {
@@ -1316,6 +1319,13 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 				if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
 					x.vibe_sync_win16_display_cursor?.(h);
 				}
+			}
+			break;
+		case 'windowPolling':
+			windowPollingActive = Boolean(msg.active);
+			if (!windowPollingActive && lastWindowsJson !== '') {
+				lastWindowsJson = '';
+				post({ type: 'windows', era: null, windows: [] });
 			}
 			break;
 		case 'cursorEra':

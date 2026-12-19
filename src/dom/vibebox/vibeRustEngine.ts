@@ -48,7 +48,8 @@ type EngineWorkerRequest =
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
-	| { type: 'cursorEra'; set: string | null };
+	| { type: 'cursorEra'; set: string | null }
+	| { type: 'windowPolling'; active: boolean };
 
 type EngineFrameEvent = Extract<RustWorkerEvent, { type: 'frame' }> & { seq?: number; isGraphical?: boolean };
 
@@ -707,6 +708,7 @@ export class VibeRustSession implements VmSession {
 		console.info(`vibeDOS RS: ${this.config.name} on ${r.threaded ? `vibe-core-mt.wasm, ${r.threads} tile threads` : 'vibe-core.wasm, 1 thread'}`);
 		this.send({ type: 'cursorEra', set: this.defaultCursorSet() });
 		this.send({ type: 'hostDomCursor', active: this.hostDomCursorActive });
+		this.send({ type: 'windowPolling', active: this.seamless });
 		this.send({ type: 'audioMuted', muted: this.audioMuted });
 		if (this.splashHoldKind !== null) {
 			this.send({ type: 'splashHold', kind: this.splashHoldKind });
@@ -2245,6 +2247,7 @@ export class VibeRustSession implements VmSession {
 		this.seamless = enabled;
 		this.seamlessFrame = null;
 		this.windowCanvases = enabled;
+		this.send({ type: 'windowPolling', active: enabled });
 		if (this.canvas) this.canvas.style.opacity = enabled ? '0' : '';
 		if (enabled) {
 			if (this.overlay) this.overlay.style.display = '';

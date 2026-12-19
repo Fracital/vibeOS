@@ -449,7 +449,7 @@ const CHROME_SPECS: Readonly<Record<OverlayChromeEra, OverlayChromeSpec>> = {
 		hasSystemMenuBox: false,
 		hasCloseButton: true,
 		centerTitle: false,
-		titlebarHeight: 28,
+		titlebarHeight: 26,
 		borderWidth: 3,
 		systemMenuGlyph: '',
 		minGlyph: GLYPH_XP_MIN,
@@ -632,9 +632,11 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	background: #ffffff;
 	border: 1px solid #000000;
 	color: #000000;
-	font-family: "MS Sans Serif", "Courier New", monospace;
+	font-family: "MS Sans Serif", "Microsoft Sans Serif", "Tahoma", sans-serif;
 	font-size: 11px;
 	line-height: 16px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 	user-select: none;
 }
 .vibebox-invm-sysmenu-item {
@@ -676,8 +678,10 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	border-radius: 0;
 	box-shadow: none;
 	padding: 0;
-	font-family: "Fixedsys", "Courier New", monospace;
+	font-family: "MS Sans Serif", "Microsoft Sans Serif", "Tahoma", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vibebox-invm-window[data-era="win101"] .vibebox-invm-titlebar {
 	position: relative;
@@ -913,8 +917,10 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	border-radius: 0;
 	box-shadow: none;
 	padding: 3px;
-	font-family: "MS Sans Serif", Tahoma, sans-serif;
+	font-family: "MS Sans Serif", "Microsoft Sans Serif", "Tahoma", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vibebox-invm-window[data-era="win30"] .vibebox-invm-titlebar,
 .vibebox-invm-window[data-era="win31"] .vibebox-invm-titlebar,
@@ -929,7 +935,7 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	border: 1px solid #000000;
 	font-weight: 700;
 	font-size: 11px;
-	line-height: 19px;
+	line-height: 17px;
 }
 .vibebox-invm-window[data-era="win30"][data-active="false"] .vibebox-invm-titlebar,
 .vibebox-invm-window[data-era="win31"][data-active="false"] .vibebox-invm-titlebar,
@@ -978,7 +984,7 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	top: 0;
 	bottom: 0;
 	text-align: center;
-	line-height: 19px;
+	line-height: 17px;
 	pointer-events: none;
 }
 .vibebox-invm-window[data-era="win30"] .vibebox-invm-titlebar-controls,
@@ -1061,8 +1067,10 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	border-radius: 0;
 	padding: 2px;
 	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
-	font-family: "MS Sans Serif", Tahoma, sans-serif;
+	font-family: "MS Sans Serif", "Microsoft Sans Serif", "Tahoma", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vibebox-invm-window[data-era="win95"] .vibebox-invm-titlebar,
 .vibebox-invm-window[data-era="winnt4"] .vibebox-invm-titlebar {
@@ -1132,8 +1140,10 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	border-radius: 0;
 	padding: 2px;
 	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
-	font-family: "MS Sans Serif", Tahoma, sans-serif;
+	font-family: "MS Sans Serif", "Microsoft Sans Serif", "Tahoma", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vibebox-invm-window[data-era="win98"] .vibebox-invm-titlebar {
 	height: 18px;
@@ -1196,8 +1206,10 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	border-radius: 0;
 	padding: 2px;
 	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
-	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-family: "Tahoma", "MS Sans Serif", "Microsoft Sans Serif", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vibebox-invm-window[data-era="winme"] .vibebox-invm-titlebar,
 .vibebox-invm-window[data-era="win2k"] .vibebox-invm-titlebar {
@@ -1273,7 +1285,7 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
 }
 .vibebox-invm-window[data-era="winxp"] .vibebox-invm-titlebar {
-	height: 28px;
+	height: 26px;
 	margin: 0 -3px;
 	padding: 0 6px;
 	gap: 5px;
@@ -1294,7 +1306,7 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	font-family: "Trebuchet MS", Tahoma, sans-serif;
 	font-size: 13px;
 	font-weight: 700;
-	line-height: 28px;
+	line-height: 26px;
 	text-shadow: 1px 1px 0 #0a1883;
 }
 .vibebox-invm-window[data-era="winxp"][data-active="false"] .vibebox-invm-titlebar {
@@ -1343,7 +1355,7 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	backdrop-filter: blur(8px);
 	-webkit-backdrop-filter: blur(8px);
 	border: 1px solid rgba(40, 62, 86, 0.65);
-	border-radius: 6px 6px 0 0;
+	border-radius: 7px;
 	padding: 0 5px 5px 5px;
 	box-shadow:
 		inset 0 0 0 1px rgba(255, 255, 255, 0.72),
@@ -1359,7 +1371,7 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	height: 28px;
 	padding: 0 2px 0 4px;
 	gap: 5px;
-	border-radius: 5px 5px 0 0;
+	border-radius: 6px 6px 0 0;
 	border-bottom: 0;
 	background: linear-gradient(
 		180deg,
@@ -1396,8 +1408,8 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	box-shadow: 0 1px 0 rgba(255, 255, 255, 0.65);
 }
 .vibebox-invm-window[data-era="win7"] .vibebox-invm-ctrl-btn {
-	width: 28px;
-	height: 19px;
+	width: 29px;
+	height: 20px;
 	border: 0;
 	border-right: 1px solid rgba(40, 62, 86, 0.5);
 	border-radius: 0;
@@ -1415,7 +1427,7 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	height: 13px;
 }
 .vibebox-invm-window[data-era="win7"] .vibebox-invm-ctrl-close {
-	width: 44px;
+	width: 49px;
 	border-right: 0;
 	background: linear-gradient(180deg, #e9a19a 0%, #d46559 48%, #bc3c2d 50%, #cc5446 100%);
 }

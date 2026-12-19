@@ -105,6 +105,9 @@ pub enum ReplaceKind {
 	RtlCompareMemory,
 	RtlComputeCrc32,
 	GetTickCount,
+	GetTickCount64,
+	Sleep,
+	SleepEx,
 	QueryPerformanceFrequency,
 	KeStallExecutionProcessor,
 	// Win32 stdcall kernel32/user32 leaf fast-paths heavily used by explorer.exe/shell32/comctl32
@@ -188,6 +191,12 @@ pub enum ReplaceKind {
 	StrStrW,
 	PathIsRelativeA,
 	PathIsRelativeW,
+	PathIsRootA,
+	PathIsRootW,
+	CharNextA,
+	CharNextW,
+	CharPrevA,
+	CharPrevW,
 	Strncmp,
 	Wcsncmp,
 	Strchr,
@@ -214,6 +223,9 @@ impl ReplaceKind {
 			"RtlCompareMemory" => Some((ReplaceKind::RtlCompareMemory, "RtlCompareMemory")),
 			"RtlComputeCrc32" => Some((ReplaceKind::RtlComputeCrc32, "RtlComputeCrc32")),
 			"GetTickCount" => Some((ReplaceKind::GetTickCount, "GetTickCount")),
+			"GetTickCount64" => Some((ReplaceKind::GetTickCount64, "GetTickCount64")),
+			"Sleep" => Some((ReplaceKind::Sleep, "Sleep")),
+			"SleepEx" => Some((ReplaceKind::SleepEx, "SleepEx")),
 			"QueryPerformanceFrequency" => Some((ReplaceKind::QueryPerformanceFrequency, "QueryPerformanceFrequency")),
 			"KeStallExecutionProcessor" => Some((ReplaceKind::KeStallExecutionProcessor, "KeStallExecutionProcessor")),
 			"lstrlenA" => Some((ReplaceKind::LstrlenA, "lstrlenA")),
@@ -292,6 +304,12 @@ impl ReplaceKind {
 			"StrStrW" => Some((ReplaceKind::StrStrW, "StrStrW")),
 			"PathIsRelativeA" => Some((ReplaceKind::PathIsRelativeA, "PathIsRelativeA")),
 			"PathIsRelativeW" => Some((ReplaceKind::PathIsRelativeW, "PathIsRelativeW")),
+			"PathIsRootA" => Some((ReplaceKind::PathIsRootA, "PathIsRootA")),
+			"PathIsRootW" => Some((ReplaceKind::PathIsRootW, "PathIsRootW")),
+			"CharNextA" => Some((ReplaceKind::CharNextA, "CharNextA")),
+			"CharNextW" => Some((ReplaceKind::CharNextW, "CharNextW")),
+			"CharPrevA" => Some((ReplaceKind::CharPrevA, "CharPrevA")),
+			"CharPrevW" => Some((ReplaceKind::CharPrevW, "CharPrevW")),
 			"strncmp" => Some((ReplaceKind::Strncmp, "strncmp")),
 			"wcsncmp" => Some((ReplaceKind::Wcsncmp, "wcsncmp")),
 			"strchr" => Some((ReplaceKind::Strchr, "strchr")),
@@ -1197,6 +1215,8 @@ fn exec_kind(kind: ReplaceKind, ctx: &mut CallCtx<'_>) -> Option<u64> {
 		ReplaceKind::RtlCompareMemory => handle_rtl_compare(ctx),
 		ReplaceKind::RtlComputeCrc32 => handle_rtl_crc32(ctx),
 		ReplaceKind::GetTickCount => handle_get_tick_count(ctx),
+		ReplaceKind::GetTickCount64 => handle_get_tick_count64(ctx),
+		ReplaceKind::Sleep | ReplaceKind::SleepEx => handle_sleep_clamp(ctx),
 		ReplaceKind::QueryPerformanceFrequency => handle_qpf(ctx),
 		ReplaceKind::KeStallExecutionProcessor => handle_ke_stall(ctx),
 		ReplaceKind::MulDiv => handle_mul_div(ctx),
@@ -1268,6 +1288,12 @@ fn exec_kind(kind: ReplaceKind, ctx: &mut CallCtx<'_>) -> Option<u64> {
 		ReplaceKind::StrStrW => handle_strstr(ctx, true),
 		ReplaceKind::PathIsRelativeA => handle_path_is_relative(ctx, false),
 		ReplaceKind::PathIsRelativeW => handle_path_is_relative(ctx, true),
+		ReplaceKind::PathIsRootA => handle_path_is_root(ctx, false),
+		ReplaceKind::PathIsRootW => handle_path_is_root(ctx, true),
+		ReplaceKind::CharNextA => handle_char_next(ctx, false),
+		ReplaceKind::CharNextW => handle_char_next(ctx, true),
+		ReplaceKind::CharPrevA => handle_char_prev(ctx, false),
+		ReplaceKind::CharPrevW => handle_char_prev(ctx, true),
 		ReplaceKind::Strncmp => handle_strcmp_n(ctx, false, false, false),
 		ReplaceKind::Wcsncmp => handle_strcmp_n(ctx, true, false, false),
 		ReplaceKind::Strchr => handle_crt_strchr(ctx, false),
@@ -1530,6 +1556,27 @@ fn handle_get_tick_count(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let ms = (ctx.hw.now_ns / 1_000_000) as u32;
 	ctx.finish_ret(ret_addr, 0, Some(ms));
 	Some(15)
+}
+
+fn handle_get_tick_count64(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let ms = ctx.hw.now_ns / 1_000_000;
+	let lo = ms as u32;
+	let hi = (ms >> 32) as u32;
+	ctx.cpu.gpr[2] = hi as u64;
+	ctx.finish_ret(ret_addr, 0, Some(lo));
+	Some(15)
+}
+
+fn handle_sleep_clamp(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ms = ctx.read_stack_u32(4)?;
+	if (1..=50).contains(&ms) {
+		let clamped = ms.min(4);
+		if clamped != ms {
+			let _ = ctx.write_stack_u32(4, clamped);
+		}
+	}
+	None
 }
 
 fn handle_qpf(ctx: &mut CallCtx<'_>) -> Option<u64> {
@@ -2649,6 +2696,129 @@ fn handle_path_is_relative(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
 	};
 	ctx.finish_ret(ret_addr, 4, Some(is_rel));
 	Some(12)
+}
+
+const MAX_PATH_IS_ROOT_UNITS: usize = 512;
+
+fn is_path_root_units(chars: &[u16]) -> bool {
+	if chars.is_empty() {
+		return false;
+	}
+	if chars.len() == 1 {
+		return chars[0] == b'\\' as u16 || chars[0] == b'/' as u16;
+	}
+	if chars.len() == 3
+		&& chars[0] < 0x80
+		&& (chars[0] as u8).is_ascii_alphabetic()
+		&& chars[1] == b':' as u16
+		&& (chars[2] == b'\\' as u16 || chars[2] == b'/' as u16)
+	{
+		return true;
+	}
+	if chars.len() >= 5 && chars[0] == b'\\' as u16 && chars[1] == b'\\' as u16 {
+		let rest = &chars[2..];
+		let Some(slash_idx) = rest.iter().position(|&c| c == b'\\' as u16 || c == b'/' as u16) else {
+			return false;
+		};
+		if slash_idx == 0 {
+			return false;
+		}
+		let share = &rest[slash_idx + 1..];
+		if share.is_empty() {
+			return false;
+		}
+		return !share.iter().any(|&c| c == b'\\' as u16 || c == b'/' as u16);
+	}
+	false
+}
+
+fn handle_path_is_root(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let path = ctx.read_stack_u32(4)?;
+	if path == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let mut chars = Vec::with_capacity(16);
+	let mut found_nul = false;
+	for i in 0..MAX_PATH_IS_ROOT_UNITS {
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(path.wrapping_add((i * unit) as u32), &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			found_nul = true;
+			break;
+		}
+		if !wide && val >= 0x80 {
+			return None;
+		}
+		chars.push(val);
+	}
+	if !found_nul {
+		return None;
+	}
+	let is_root = u32::from(is_path_root_units(&chars));
+	ctx.finish_ret(ret_addr, 4, Some(is_root));
+	Some(12 + (chars.len() as u64 / 4))
+}
+
+fn handle_char_next(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let ptr = ctx.read_stack_u32(4)?;
+	if ptr == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let mut ch = [0u8; 2];
+	ctx.read_bytes(ptr, &mut ch[..unit])?;
+	let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+	if !wide && val >= 0x80 {
+		return None;
+	}
+	let next = if val == 0 {
+		ptr
+	} else {
+		ptr.wrapping_add(unit as u32)
+	};
+	ctx.finish_ret(ret_addr, 4, Some(next));
+	Some(10)
+}
+
+fn handle_char_prev(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let start = ctx.read_stack_u32(4)?;
+	let current = ctx.read_stack_u32(8)?;
+	if start == 0 || current == 0 {
+		return None;
+	}
+	if current <= start {
+		ctx.finish_ret(ret_addr, 8, Some(start));
+		return Some(10);
+	}
+	let unit = if wide { 2u32 } else { 1u32 };
+	if wide {
+		let prev = if current.wrapping_sub(start) < unit {
+			start
+		} else {
+			current.wrapping_sub(unit)
+		};
+		ctx.finish_ret(ret_addr, 8, Some(prev));
+		return Some(10);
+	}
+	let dist = current.wrapping_sub(start) as usize;
+	if dist > MAX_STR_COPY_UNITS {
+		return None;
+	}
+	for i in 0..dist {
+		let mut b = [0u8; 1];
+		ctx.read_bytes(start.wrapping_add(i as u32), &mut b)?;
+		if b[0] >= 0x80 {
+			return None;
+		}
+	}
+	let prev = current.wrapping_sub(1);
+	ctx.finish_ret(ret_addr, 8, Some(prev));
+	Some(10 + (dist as u64 / 8))
 }
 
 fn handle_crt_strchr(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
@@ -4157,8 +4327,153 @@ mod tests {
 		assert!(!is_kernel_safe_export("InterlockedCompareExchange"));
 		assert!(!is_kernel_safe_export("GetLastError"));
 		assert!(!is_kernel_safe_export("RtlInitUnicodeString"));
+		assert!(!is_kernel_safe_export("Sleep"));
+		assert!(!is_kernel_safe_export("SleepEx"));
+		assert!(!is_kernel_safe_export("GetTickCount64"));
+		assert!(!is_kernel_safe_export("CharNextA"));
+		assert!(!is_kernel_safe_export("CharNextW"));
+		assert!(!is_kernel_safe_export("CharPrevA"));
+		assert!(!is_kernel_safe_export("CharPrevW"));
+		assert!(!is_kernel_safe_export("PathIsRootA"));
+		assert!(!is_kernel_safe_export("PathIsRootW"));
 		assert!(is_kernel_safe_export("memcpy"));
 		assert!(is_kernel_safe_export("RtlMoveMemory"));
 		assert!(is_kernel_safe_export("KeStallExecutionProcessor"));
+	}
+
+	#[test]
+	fn sleep_clamp_tick64_char_and_path_is_root() {
+		let mut m = new_test_machine();
+		m.cpu.seg[CS].selector = 0x1B;
+		m.cpu.seg[SS].selector = 0x23;
+		m.cpu.sys.cpl = 3;
+
+		let k32_base = 0x002C_0000usize;
+		let k32_exports = ["Sleep", "SleepEx", "GetTickCount64"];
+		let k32_map = build_synthetic_pe32(&mut m.board.hw.ram, k32_base, k32_base as u32, "kernel32.dll", &k32_exports);
+
+		let user_base = 0x0030_0000usize;
+		let user_exports = ["CharNextA", "CharNextW", "CharPrevA", "CharPrevW"];
+		let user_map = build_synthetic_pe32(&mut m.board.hw.ram, user_base, user_base as u32, "user32.dll", &user_exports);
+
+		let shl_base = 0x0031_0000usize;
+		let shl_exports = ["PathIsRootA", "PathIsRootW"];
+		let shl_map = build_synthetic_pe32(&mut m.board.hw.ram, shl_base, shl_base as u32, "shlwapi.dll", &shl_exports);
+
+		let expected = k32_exports.len() + user_exports.len() + shl_exports.len();
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), expected);
+
+		let code_va = 0x0010_0000u32;
+		let stack_top = 0x0018_0000u32;
+		let buf_a = 0x0012_0000u32;
+		let buf_b = 0x0012_0200u32;
+
+		let write_w = |m: &mut Machine, va: u32, s: &str| {
+			let mut bytes = Vec::with_capacity((s.len() + 1) * 2);
+			for cu in s.encode_utf16() {
+				bytes.extend_from_slice(&cu.to_le_bytes());
+			}
+			bytes.extend_from_slice(&[0, 0]);
+			m.board.hw.write(va as u64, &bytes);
+		};
+
+		// Sleep clamp: 15 -> 4, 0 -> 0, 100 -> 100 (all decline cleanly).
+		for (export, args, expected_ms) in [
+			("Sleep", &[15u32][..], 4u32),
+			("Sleep", &[0u32][..], 0u32),
+			("Sleep", &[100u32][..], 100u32),
+			("SleepEx", &[15u32, 1u32][..], 4u32),
+			("SleepEx", &[0u32, 0u32][..], 0u32),
+			("SleepEx", &[100u32, 1u32][..], 100u32),
+		] {
+			let fn_va = k32_map[export].1 as u32;
+			call_32_expect_decline(&mut m, code_va, stack_top, fn_va, args);
+			let sp = m.cpu.gpr[4] as u32;
+			let mut ms_bytes = [0u8; 4];
+			m.board.hw.read((sp + 4) as u64, &mut ms_bytes);
+			assert_eq!(u32::from_le_bytes(ms_bytes), expected_ms, "{export}({args:?})");
+			m.cpu.rip = code_va as u64;
+			m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 0);
+		}
+
+		// 32-bit GetTickCount64 returns 64-bit ms in EAX:EDX.
+		let ms64: u64 = 0x0000_0005_1234_5678;
+		m.board.hw.now_ns = ms64 * 1_000_000;
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["GetTickCount64"].1 as u32, &[]);
+		let edx = m.cpu.gpr[2] as u32;
+		assert_eq!((eax, edx, esp), (0x1234_5678, 0x0000_0005, stack_top));
+
+		// CharNextA / CharNextW
+		m.board.hw.write(buf_a as u64, b"ab\0");
+		assert_eq!(call_32(&mut m, code_va, stack_top, user_map["CharNextA"].1 as u32, &[buf_a]), (buf_a + 1, stack_top));
+		assert_eq!(call_32(&mut m, code_va, stack_top, user_map["CharNextA"].1 as u32, &[buf_a + 2]), (buf_a + 2, stack_top));
+		call_32_expect_decline(&mut m, code_va, stack_top, user_map["CharNextA"].1 as u32, &[0]);
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 0);
+		m.board.hw.write(buf_b as u64, &[0x81, 0x40, 0x00]);
+		call_32_expect_decline(&mut m, code_va, stack_top, user_map["CharNextA"].1 as u32, &[buf_b]);
+
+		write_w(&mut m, buf_a, "ab");
+		assert_eq!(call_32(&mut m, code_va, stack_top, user_map["CharNextW"].1 as u32, &[buf_a]), (buf_a + 2, stack_top));
+		assert_eq!(call_32(&mut m, code_va, stack_top, user_map["CharNextW"].1 as u32, &[buf_a + 4]), (buf_a + 4, stack_top));
+		call_32_expect_decline(&mut m, code_va, stack_top, user_map["CharNextW"].1 as u32, &[0]);
+
+		// CharPrevA / CharPrevW
+		m.board.hw.write(buf_a as u64, b"abcd\0");
+		assert_eq!(call_32(&mut m, code_va, stack_top, user_map["CharPrevA"].1 as u32, &[buf_a, buf_a + 3]), (buf_a + 2, stack_top));
+		assert_eq!(call_32(&mut m, code_va, stack_top, user_map["CharPrevA"].1 as u32, &[buf_a, buf_a]), (buf_a, stack_top));
+		call_32_expect_decline(&mut m, code_va, stack_top, user_map["CharPrevA"].1 as u32, &[0, buf_a]);
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 0);
+		m.board.hw.write(buf_b as u64, &[b'a', 0x82, b'b', 0]);
+		call_32_expect_decline(&mut m, code_va, stack_top, user_map["CharPrevA"].1 as u32, &[buf_b, buf_b + 3]);
+
+		write_w(&mut m, buf_a, "abcd");
+		assert_eq!(call_32(&mut m, code_va, stack_top, user_map["CharPrevW"].1 as u32, &[buf_a, buf_a + 6]), (buf_a + 4, stack_top));
+		assert_eq!(call_32(&mut m, code_va, stack_top, user_map["CharPrevW"].1 as u32, &[buf_a, buf_a]), (buf_a, stack_top));
+		call_32_expect_decline(&mut m, code_va, stack_top, user_map["CharPrevW"].1 as u32, &[buf_a, 0]);
+
+		// PathIsRootA / PathIsRootW
+		for (s, expect) in [
+			("\\", 1u32),
+			("/", 1),
+			("C:\\", 1),
+			("D:/", 1),
+			("\\\\server\\share", 1),
+			("\\\\server\\share\\", 0),
+			("\\\\server\\share\\dir", 0),
+			("\\\\", 0),
+			("\\\\server", 0),
+			("C:\\Win", 0),
+			("", 0),
+		] {
+			let mut bytes = s.as_bytes().to_vec();
+			bytes.push(0);
+			m.board.hw.write(buf_a as u64, &bytes);
+			assert_eq!(
+				call_32(&mut m, code_va, stack_top, shl_map["PathIsRootA"].1 as u32, &[buf_a]),
+				(expect, stack_top),
+				"PathIsRootA({s:?})"
+			);
+			write_w(&mut m, buf_b, s);
+			assert_eq!(
+				call_32(&mut m, code_va, stack_top, shl_map["PathIsRootW"].1 as u32, &[buf_b]),
+				(expect, stack_top),
+				"PathIsRootW({s:?})"
+			);
+		}
+		call_32_expect_decline(&mut m, code_va, stack_top, shl_map["PathIsRootA"].1 as u32, &[0]);
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 0);
+		call_32_expect_decline(&mut m, code_va, stack_top, shl_map["PathIsRootW"].1 as u32, &[0]);
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 0);
+		m.board.hw.write(buf_a as u64, &[0x81, b'\\', 0]);
+		call_32_expect_decline(&mut m, code_va, stack_top, shl_map["PathIsRootA"].1 as u32, &[buf_a]);
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 0);
+		let oversize = vec![b'a'; 600];
+		m.board.hw.write(buf_a as u64, &oversize);
+		call_32_expect_decline(&mut m, code_va, stack_top, shl_map["PathIsRootA"].1 as u32, &[buf_a]);
 	}
 }
