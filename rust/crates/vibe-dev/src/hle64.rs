@@ -2086,6 +2086,12 @@ impl Hle64TrapTable {
                 Hle64Action::Return(0)
             }
             Win11TrapKind::NtDelayExecution => {
+                // Alertable waits (such as RtlpTimerThread waiting on an infinite alertable delay)
+                // must yield to the guest scheduler and APC delivery so 1-vCPU guests never spin.
+                let alertable = ctx.read_arg_u32(0).unwrap_or(1);
+                if alertable != 0 {
+                    return Hle64Action::Decline;
+                }
                 let Some(interval_ptr) = ctx.read_arg(1) else {
                     return Hle64Action::Decline;
                 };
@@ -2095,11 +2101,12 @@ impl Hle64TrapTable {
                 let Some(interval) = ctx.read_i64(interval_ptr) else {
                     return Hle64Action::Decline;
                 };
-                if interval < 0 {
-                    let us = (interval.unsigned_abs()) / 10;
-                    let capped = us.min(self.max_boot_sleep_ms.saturating_mul(1000));
-                    ctx.record_saved_us(capped);
+                if interval == i64::MIN || interval >= 0 {
+                    return Hle64Action::Decline;
                 }
+                let us = interval.unsigned_abs() / 10;
+                let capped = us.min(self.max_boot_sleep_ms.saturating_mul(1000));
+                ctx.record_saved_us(capped);
                 Hle64Action::Return(STATUS_SUCCESS)
             }
             Win11TrapKind::Memcpy => {

@@ -2039,24 +2039,28 @@ export function launchVmRuntime(
 			const ensureProfilerListener = (): VibeRustSession | null => {
 				if (!(session instanceof VibeRustSession)) return null;
 				if (attachedProfilerSession !== session) {
-					attachedProfilerSession?.onProfilerData(null);
+					if (typeof attachedProfilerSession?.onProfilerData === 'function') {
+						attachedProfilerSession.onProfilerData(null);
+					}
 					attachedProfilerSession = session;
-					session.onProfilerData((data) => {
-						if (data.profileJson) {
-							try {
-								latestProfileSnap = JSON.parse(data.profileJson) as import('./devtoolsProfiler').ProfilerSnapshot;
-							} catch {
-								// ignore malformed snapshot chunk
+					if (typeof session.onProfilerData === 'function') {
+						session.onProfilerData((data) => {
+							if (data.profileJson) {
+								try {
+									latestProfileSnap = JSON.parse(data.profileJson) as import('./devtoolsProfiler').ProfilerSnapshot;
+								} catch {
+									// ignore malformed snapshot chunk
+								}
 							}
-						}
-						if (data.debuggerJson) {
-							try {
-								latestDebuggerSnap = JSON.parse(data.debuggerJson) as import('./devtoolsProfiler').DebuggerSnapshot;
-							} catch {
-								// ignore malformed debugger chunk
+							if (data.debuggerJson) {
+								try {
+									latestDebuggerSnap = JSON.parse(data.debuggerJson) as import('./devtoolsProfiler').DebuggerSnapshot;
+								} catch {
+									// ignore malformed debugger chunk
+								}
 							}
-						}
-					});
+						});
+					}
 				}
 				return session;
 			};
@@ -3369,10 +3373,11 @@ export function launchVmRuntime(
 
 			const requestSeamlessHostDisplaySize = (): void => {
 				if (!seamlessMode || closed || typeof session.requestGuestResize !== 'function') return;
-				const aligned = alignGuestDisplaySize(
-					Math.floor(window.innerWidth),
-					Math.max(200, Math.floor(window.innerHeight) - 26)
-				);
+				const isNativeShell =
+					document.getElementById('vibeos-root')?.dataset.nativeShell === 'native';
+				const rawW = isNativeShell ? viewport.clientWidth : window.innerWidth;
+				const rawH = isNativeShell ? viewport.clientHeight : window.innerHeight - 26;
+				const aligned = alignGuestDisplaySize(Math.floor(rawW), Math.max(200, Math.floor(rawH)));
 				if (!aligned) return;
 				if (aligned.width === lastSeamlessResizeW && aligned.height === lastSeamlessResizeH) return;
 				lastSeamlessResizeW = aligned.width;
@@ -3506,12 +3511,14 @@ export function launchVmRuntime(
 					if (!bootUpdate.shouldComposite) {
 						seamlessCanvas.hidden = true;
 						setGuestWindowsOverlayHidden(false);
+						canvasScreen.style.opacity = '';
 						if (runnerFrame) runnerFrame.style.opacity = '';
 						return;
 					}
 					if (!frame || frame.width <= 0 || frame.height <= 0) {
 						seamlessCanvas.hidden = true;
 						setGuestWindowsOverlayHidden(false);
+						canvasScreen.style.opacity = '';
 						if (runnerFrame) runnerFrame.style.opacity = '';
 						return;
 					}
@@ -3585,6 +3592,19 @@ export function launchVmRuntime(
 					seamlessScratchCtx.clearRect(0, 0, w, h);
 					seamlessScratchCtx.drawImage(srcCanvas, 0, 0, w, h);
 					const imgData = seamlessScratchCtx.getImageData(0, 0, w, h);
+					let hasVisiblePixel = false;
+					for (let i = 3; i < imgData.data.length; i += 64) {
+						if (imgData.data[i] !== 0) {
+							hasVisiblePixel = true;
+							break;
+						}
+					}
+					if (!hasVisiblePixel) {
+						seamlessCanvas.hidden = true;
+						setGuestWindowsOverlayHidden(false);
+						srcCanvas.style.opacity = '';
+						return;
+					}
 
 					// Scale taskbar preservation height proportionally for hi-res guests.
 					const adaptiveTaskbarPx = Math.max(28, Math.min(44, Math.round(h * 0.06)));

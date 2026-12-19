@@ -223,7 +223,10 @@ impl Machines {
 				let p = public.join(s.trim_start_matches('/'));
 				if p.is_file() { p.display().to_string() } else { s.to_string() }
 			}
-			None => a.get("presetKey").and_then(Json::as_str).unwrap_or(id).to_string(),
+			None => {
+				let raw = a.get("presetKey").and_then(Json::as_str).unwrap_or(id);
+				raw.strip_prefix("vibedos-").unwrap_or(raw).to_string()
+			}
 		};
 		args.push(target_arg);
 		let mut o = crate::parse_run(&args)?;

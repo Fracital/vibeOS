@@ -68,17 +68,19 @@ impl ChunkDisk {
 		false
 	}
 
-	fn chunk(&mut self, i: u64) -> &Chunk {
+	fn chunk(&mut self, i: u64) -> Option<&Chunk> {
 		if !self.chunks.contains_key(&i) {
 			let file = self.dir.join(format!("chunk-{i}.bin"));
 			if !file.exists() {
 				self.fetch(i, &file);
 			}
-			// SAFETY: chunk files are only ever created by rename and never rewritten
-			let c = File::open(&file).ok().and_then(|f| unsafe { memmap2::Mmap::map(&f) }.ok()).map(Chunk::Mapped).unwrap_or(Chunk::Missing);
+			// Do not permanently cache Chunk::Missing on transient fetch failures.
+			let Some(c) = File::open(&file).ok().and_then(|f| unsafe { memmap2::Mmap::map(&f) }.ok()).map(Chunk::Mapped) else {
+				return None;
+			};
 			self.chunks.insert(i, c);
 		}
-		&self.chunks[&i]
+		self.chunks.get(&i)
 	}
 }
 
@@ -99,13 +101,13 @@ impl SectorSource for ChunkDisk {
 				dst.fill(0);
 			} else {
 				match self.chunk(i) {
-					Chunk::Mapped(m) if m.len() >= within + n => dst.copy_from_slice(&m[within..within + n]),
-					Chunk::Mapped(m) => {
+					Some(Chunk::Mapped(m)) if m.len() >= within + n => dst.copy_from_slice(&m[within..within + n]),
+					Some(Chunk::Mapped(m)) => {
 						let have = m.len().saturating_sub(within);
 						dst[..have].copy_from_slice(&m[within..within + have]);
 						dst[have..].fill(0);
 					}
-					Chunk::Missing => dst.fill(0),
+					Some(Chunk::Missing) | None => dst.fill(0),
 				}
 			}
 			done += n;

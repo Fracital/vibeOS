@@ -237,17 +237,47 @@ pub fn load_pack(url: &str) -> Option<Vec<u8>> {
 		let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
 		let ok = std::process::Command::new("curl").args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o"]).arg(&tmp).arg(url).status().map(|s| s.success()).unwrap_or(false);
 		if !ok || std::fs::rename(&tmp, &file).is_err() {
+			let _ = std::fs::remove_file(&tmp);
 			eprintln!("vibebox: cannot fetch pack {url}");
 			return None;
 		}
 	}
-	let raw = std::fs::read(&file).ok()?;
-	if !url.ends_with(".br") {
-		return Some(raw);
+	for attempt in 0..2 {
+		let raw = match std::fs::read(&file) {
+			Ok(r) => r,
+			Err(_) => {
+				if attempt == 0 {
+					let _ = std::fs::remove_file(&file);
+					let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+					let ok = std::process::Command::new("curl").args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o"]).arg(&tmp).arg(url).status().map(|s| s.success()).unwrap_or(false);
+					if ok && std::fs::rename(&tmp, &file).is_ok() {
+						continue;
+					}
+					let _ = std::fs::remove_file(&tmp);
+				}
+				return None;
+			}
+		};
+		if !url.ends_with(".br") {
+			return Some(raw);
+		}
+		let mut out = Vec::with_capacity(raw.len() * 4);
+		if brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).is_ok() {
+			return Some(out);
+		}
+		// Corrupt cached .br file: remove and re-fetch once before giving up.
+		let _ = std::fs::remove_file(&file);
+		if attempt == 0 {
+			let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+			let ok = std::process::Command::new("curl").args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o"]).arg(&tmp).arg(url).status().map(|s| s.success()).unwrap_or(false);
+			if !ok || std::fs::rename(&tmp, &file).is_err() {
+				let _ = std::fs::remove_file(&tmp);
+				eprintln!("vibebox: corrupt pack {url} and re-fetch failed");
+				return None;
+			}
+		}
 	}
-	let mut out = Vec::with_capacity(raw.len() * 4);
-	brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).ok()?;
-	Some(out)
+	None
 }
 
 pub fn default_pack_cache() -> PathBuf {

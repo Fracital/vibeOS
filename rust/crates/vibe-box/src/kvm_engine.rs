@@ -215,6 +215,21 @@ pub struct KvmEngine {
 	timer_stop: Arc<AtomicBool>,
 	timer_thread: Option<JoinHandle<()>>,
 	last_irq_asserted: u16,
+	disk_bases: Vec<(u8, bool, u32, Arc<std::sync::Mutex<vibe_dev::disk::DiskData>>)>,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+struct SharedKvmDiskBase(Arc<std::sync::Mutex<vibe_dev::disk::DiskData>>);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl vibe_dev::disk::SectorSource for SharedKvmDiskBase {
+	fn size_bytes(&self) -> u64 {
+		self.0.lock().unwrap_or_else(|e| e.into_inner()).source.size_bytes()
+	}
+
+	fn read_at(&mut self, offset: u64, out: &mut [u8]) {
+		self.0.lock().unwrap_or_else(|e| e.into_inner()).source.read_at(offset, out);
+	}
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -267,6 +282,14 @@ impl KvmEngine {
 				})
 				.ok()
 		};
+		let mut disk_bases: Vec<_> = m
+			.board
+			.hw
+			.disks
+			.iter()
+			.map(|(&drv, d)| (drv, d.read_only, d.sector_size, Arc::clone(&d.data)))
+			.collect();
+		disk_bases.sort_by_key(|(drv, _, _, _)| *drv);
 		let mut eng = Self {
 			m,
 			kvm,
@@ -286,6 +309,7 @@ impl KvmEngine {
 			timer_stop,
 			timer_thread,
 			last_irq_asserted: 0,
+			disk_bases,
 		};
 		eng.sync_cpu_to_kvm()?;
 		Ok(eng)
@@ -405,21 +429,18 @@ impl KvmEngine {
 		if self.kvm.has_irqchip() {
 			let pic_mask = self.m.board.hw.chip.pic[0].irr as u16
 				| ((self.m.board.hw.chip.pic[1].irr as u16) << 8);
-			let changed = pic_mask ^ self.last_irq_asserted;
-			if changed != 0 {
+			if pic_mask != 0 {
 				for irq in 0..16u32 {
-					let bit = 1u16 << irq;
-					if (changed & bit) != 0 {
-						let asserted = (pic_mask & bit) != 0;
-						if asserted {
-							// Edge-pulse 0 -> 1 so in-kernel irqchip never misses an IDE/PIC re-raise when userspace IRR stays latched.
-							let _ = self.kvm.irq_line(irq, 0);
-							let _ = self.kvm.irq_line(irq, 1);
-						} else {
-							let _ = self.kvm.irq_line(irq, 0);
-						}
+					if (pic_mask & (1u16 << irq)) != 0 {
+						// Pulse 0 -> 1 on every raised ISA IRQ and clear userspace IRR so
+						// KVM's in-kernel irqchip (which owns IRR/ISR/EOI) never misses a
+						// subsequent IDE IRQ 14 or PS/2 IRQ 1/12.
+						let _ = self.kvm.irq_line(irq, 0);
+						let _ = self.kvm.irq_line(irq, 1);
 					}
 				}
+				self.m.board.hw.chip.pic[0].irr = 0;
+				self.m.board.hw.chip.pic[1].irr = 0;
 				self.last_irq_asserted = pic_mask;
 			}
 		} else if self.kvm.ready_for_interrupt_injection() && self.m.board.hw.chip.has_pending_irq() {
@@ -715,7 +736,10 @@ impl KvmEngine {
 							}
 						}
 					}
-					if exits & 0x3F == 0 {
+					let irq_pending = self.m.board.hw.chip.pic[0].irr != 0
+						|| self.m.board.hw.chip.pic[1].irr != 0
+						|| self.m.board.hw.chip.irq_out.raise != 0;
+					if irq_pending || (exits & 0x3F == 0) {
 						self.service_and_inject_irqs();
 					}
 				}
@@ -833,7 +857,29 @@ impl Engine for KvmEngine {
 	}
 
 	fn load(&mut self, vds: &[u8]) -> Result<(), String> {
-		let cfg = vibe_dev::machine::MachineConfig::default();
+		let mut cfg = vibe_dev::machine::MachineConfig::default();
+		cfg.unrestricted_resources = self.m.unrestricted_resources;
+		cfg.host_worker_threads = Some(self.m.host_worker_threads);
+		for &(drive, read_only, sector_size, ref data) in &self.disk_bases {
+			let mut disk = vibe_dev::disk::Disk::new(
+				Box::new(SharedKvmDiskBase(Arc::clone(data))),
+				drive,
+				read_only,
+			);
+			disk.sector_size = sector_size;
+			cfg.disks.push((drive, disk));
+		}
+		for (&drive, disk) in &self.m.board.hw.disks {
+			if !self.disk_bases.iter().any(|(d, _, _, _)| *d == drive) {
+				let mut fresh = vibe_dev::disk::Disk::new(
+					Box::new(SharedKvmDiskBase(Arc::clone(&disk.data))),
+					drive,
+					disk.read_only,
+				);
+				fresh.sector_size = disk.sector_size;
+				cfg.disks.push((drive, fresh));
+			}
+		}
 		let mut m = Machine::restore(vds, cfg).map_err(|e| format!("vds load: {e:?}"))?;
 		let _ = m.board.hle64.detach_all(&mut m.board.hw);
 		m.board.display_resize.disarm_all(&mut m.board.hw);

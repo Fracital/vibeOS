@@ -495,6 +495,16 @@ host!(h_set_selection, |s, a, rv| {
 
 // ---- canvas 2D
 
+fn read_surface_rgba(r: &Rt, name: &str) -> Option<(Vec<u8>, u32, u32)> {
+	let surfaces = r.shared.surfaces.lock().unwrap();
+	let sf = surfaces.get(name)?;
+	let b = sf.lock();
+	if b.w == 0 || b.h == 0 || b.rgba.len() < (b.w as usize) * (b.h as usize) * 4 {
+		return None;
+	}
+	Some((b.rgba.clone(), b.w, b.h))
+}
+
 fn canvas_key(n: Node) -> usize {
 	n as usize
 }
@@ -687,8 +697,20 @@ host!(h_cv_draw, |s, a, rv| {
 		r.images.borrow().get(&(src_id as u32)).map(|im| (im.px.clone(), im.w, im.h))
 	} else {
 		let key = src_id as usize;
-		if key == canvas_key(n) {
-			r.canvases.borrow().get(&key).map(|c| (c.px.clone(), c.w, c.h))
+		let surf_name = r.canvases.borrow().get(&key).and_then(|c| c.surface.clone());
+		if let Some(name) = surf_name {
+			read_surface_rgba(&r, &name).map(|(mut px, w, h)| {
+				for chunk in px.chunks_exact_mut(4) {
+					let a = chunk[3];
+					if a < 255 {
+						let af = a as u16;
+						chunk[0] = ((chunk[0] as u16 * af + 127) / 255) as u8;
+						chunk[1] = ((chunk[1] as u16 * af + 127) / 255) as u8;
+						chunk[2] = ((chunk[2] as u16 * af + 127) / 255) as u8;
+					}
+				}
+				(px, w, h)
+			})
 		} else {
 			r.canvases.borrow().get(&key).map(|c| (c.px.clone(), c.w, c.h))
 		}
@@ -710,7 +732,31 @@ host!(h_cv_put, |s, a, rv| {
 host!(h_cv_get, |s, a, rv| {
 	let n = arg_node(s, &a, 0);
 	let (x, y, w, h) = (arg_num(s, &a, 1) as i32, arg_num(s, &a, 2) as i32, arg_num(s, &a, 3).max(0.0) as u32, arg_num(s, &a, 4).max(0.0) as u32);
-	let data = with_canvas(n, |cv| cv.get_image_data(x, y, w, h)).unwrap_or_else(|| vec![0; (w * h * 4) as usize]);
+	let r = rt();
+	let surf_name = r.canvases.borrow().get(&canvas_key(n)).and_then(|c| c.surface.clone());
+	let data = if let Some(name) = surf_name {
+		let mut out = vec![0u8; (w * h * 4) as usize];
+		if let Some((rgba, sw, sh)) = read_surface_rgba(&r, &name) {
+			for row in 0..h as i32 {
+				let sy = y + row;
+				if sy < 0 || sy >= sh as i32 {
+					continue;
+				}
+				let sx0 = x.max(0);
+				let sx1 = (x + w as i32).min(sw as i32);
+				if sx1 <= sx0 {
+					continue;
+				}
+				let copy_px = (sx1 - sx0) as usize;
+				let src_off = ((sy as usize) * (sw as usize) + sx0 as usize) * 4;
+				let dst_off = ((row as usize) * (w as usize) + (sx0 - x) as usize) * 4;
+				out[dst_off..dst_off + copy_px * 4].copy_from_slice(&rgba[src_off..src_off + copy_px * 4]);
+			}
+		}
+		out
+	} else {
+		with_canvas(n, |cv| cv.get_image_data(x, y, w, h)).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+	};
 	let u = new_u8(s, data);
 	rv.set(u.into());
 });
