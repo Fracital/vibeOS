@@ -272,6 +272,8 @@ pub struct JitState {
 	pub _pad_fpu: [u16; 2],
 	/// Optional lazy x87/MMX state loader invoked from compiled code on first FPU/MMX op.
 	pub fpu_sync: Option<unsafe extern "C" fn(*mut c_void)>,
+	/// Optional synchronous callback invoked when the first block on a physical page is installed.
+	pub on_code_install: Option<unsafe extern "C" fn(*mut c_void, u64)>,
 }
 
 impl JitState {
@@ -345,6 +347,7 @@ impl JitState {
 			fpu_loaded: 1,
 			_pad_fpu: [0; 2],
 			fpu_sync: None,
+			on_code_install: None,
 		}
 	}
 
@@ -2703,6 +2706,19 @@ pub(crate) struct CompiledBlock {
 	pub len: u64,
 }
 
+pub(crate) const TAIL_GPRS: [usize; 4] = [0, 1, 2, 4];
+pub(crate) const TAIL_GPR_MASK: u16 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 4);
+
+pub(crate) fn make_tail_sig() -> Signature {
+	let mut sig = Signature::new(CallConv::Tail);
+	// rdi=st, rsi=budget, rdx=RAX, rcx=RCX, r8=RDX, r9=RSP (all in registers, 0 stack args)
+	for _ in 0..6 {
+		sig.params.push(AbiParam::new(types::I64));
+	}
+	sig.returns.push(AbiParam::new(types::I32));
+	sig
+}
+
 /// Translates and generates code for a planned block.
 fn codegen(
 	isa: &dyn cranelift_codegen::isa::TargetIsa,
@@ -2713,9 +2729,7 @@ fn codegen(
 	opts: &Options,
 	times: &mut (u64, u64),
 ) -> Result<CompiledBlock, String> {
-	let mut sig = Signature::new(CallConv::Tail);
-	sig.params.push(AbiParam::new(types::I64));
-	sig.returns.push(AbiParam::new(types::I32));
+	let sig = make_tail_sig();
 	ctx.clear();
 	ctx.func.signature = sig;
 	let mut slots = Vec::new();
@@ -3054,10 +3068,7 @@ impl Jit {
 	}
 
 	pub(crate) fn tail_sig(&self) -> Signature {
-		let mut s = Signature::new(CallConv::Tail);
-		s.params.push(AbiParam::new(types::I64));
-		s.returns.push(AbiParam::new(types::I32));
-		s
+		make_tail_sig()
 	}
 
 	fn build_trampoline(&mut self) -> Trampoline {
@@ -3070,9 +3081,7 @@ impl Jit {
 		// the context may still hold the last block (codegen leaves it for error messages)
 		self.ctx.clear();
 		self.ctx.func.signature = sig;
-		let mut tail = Signature::new(CallConv::Tail);
-		tail.params.push(AbiParam::new(types::I64));
-		tail.returns.push(AbiParam::new(types::I32));
+		let tail = make_tail_sig();
 		let fe = self.isa.frontend_config();
 		{
 			let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.fctx);
@@ -3082,7 +3091,15 @@ impl Jit {
 			b.switch_to_block(blk);
 			let st = b.block_params(blk)[0];
 			let f = b.block_params(blk)[1];
-			let call = b.ins().call_indirect(tsig, f, &[st]);
+			let mf = cranelift_codegen::ir::MemFlagsData::trusted();
+			let off_budget = std::mem::offset_of!(JitState, budget) as i32;
+			let off_gpr = |i: usize| (std::mem::offset_of!(JitState, gpr) + i * 8) as i32;
+			let budget = b.ins().load(types::I64, mf, st, off_budget);
+			let g0 = b.ins().load(types::I64, mf, st, off_gpr(TAIL_GPRS[0]));
+			let g1 = b.ins().load(types::I64, mf, st, off_gpr(TAIL_GPRS[1]));
+			let g2 = b.ins().load(types::I64, mf, st, off_gpr(TAIL_GPRS[2]));
+			let g4 = b.ins().load(types::I64, mf, st, off_gpr(TAIL_GPRS[3]));
+			let call = b.ins().call_indirect(tsig, f, &[st, budget, g0, g1, g2, g4]);
 			let r = b.inst_results(call)[0];
 			b.ins().return_(&[r]);
 			b.seal_all_blocks();
@@ -3230,6 +3247,9 @@ impl Jit {
 			self.by_page.entry(p.page).or_default().push(PageBlock { key, off: p.off, code_len: p.code_len, bytes: p.bytes });
 			self.new_blocks.push((p.page, p.off, p.code_len));
 			if first_on_page {
+				if let Some(cb) = st.on_code_install {
+					unsafe { cb(st.bus_ctx, p.page) };
+				}
 				let pg = p.page >> 12;
 				if !st.code_watch.is_null() && pg < st.code_watch_pages {
 					unsafe {
@@ -3293,7 +3313,9 @@ impl Jit {
 			}
 			self.queued.remove(&d.key);
 			for k in self.inner_of.remove(&d.key).unwrap_or_default() {
-				self.interior.remove(&k);
+				if self.interior.get(&k) == Some(&d.key) {
+					self.interior.remove(&k);
+				}
 			}
 			self.generation += 1;
 			let Some(block) = d.block else {

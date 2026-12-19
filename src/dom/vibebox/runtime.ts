@@ -5872,6 +5872,9 @@ export function launchVmRuntime(
 					if (k === 'f') toggleFullscreenMode();
 					else if (k === 'c') toggleScaledMode();
 					else if (k === 'a' && event.shiftKey) adjustWindowSize();
+					else if (k === 'a' && !event.shiftKey) {
+						void session.sendScancodes([0x1d, 0x1e, 0x9e, 0x9d]);
+					}
 					else if (k === 'g') toggleAutoResizeGuest();
 					else if (k === 'l') toggleSeamlessMode();
 					else if (k === 'e') takeScreenshot();

@@ -155,7 +155,7 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 	}
 }
 
-const AOT_CODEGEN_ABI_VERSION: u32 = 1;
+const AOT_CODEGEN_ABI_VERSION: u32 = 2;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

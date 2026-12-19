@@ -261,6 +261,19 @@ unsafe extern "C" fn fpu_sync_cb(st_ptr: *mut c_void) {
 	}
 }
 
+unsafe extern "C" fn on_code_install_cb(bus_ctx: *mut c_void, page: u64) {
+	if bus_ctx.is_null() {
+		return;
+	}
+	unsafe {
+		let c = &mut *(bus_ctx as *mut Ctx);
+		if !c.board.is_null() {
+			(*c.board).hw.watch_code_page(page);
+		}
+		c.code_map.entry(page).or_insert_with(|| Box::new([0u64; 64]));
+	}
+}
+
 fn overlaps(map: &[u64; 64], off: usize, len: usize) -> bool {
 	(off..(off + len).min(0x1000)).any(|i| map[i / 64] & (1 << (i % 64)) != 0)
 }
@@ -1377,6 +1390,7 @@ impl BlockExecutor for JitExecutor {
 		st.ymm_zero_mask = 0;
 		st.fpu_loaded = 0;
 		st.fpu_sync = Some(fpu_sync_cb);
+		st.on_code_install = Some(on_code_install_cb);
 		st.mmx_written = 0;
 		st.mmx_dirty = 0;
 		st.x87_dirty = 0;
@@ -1392,8 +1406,8 @@ impl BlockExecutor for JitExecutor {
 		let mut new_code_pages: Vec<u64> = Vec::new();
 		let new_blocks = jit.take_new_blocks();
 		for (page, off, n) in new_blocks {
-			let is_new = !self.ctx.code_map.contains_key(&page);
 			let m = self.ctx.code_map.entry(page).or_insert_with(|| Box::new([0u64; 64]));
+			let is_new = m.iter().all(|&w| w == 0);
 			mark(m, off as usize, n as usize);
 			board.hw.watch_code_page(page);
 			if is_new {
@@ -1404,7 +1418,8 @@ impl BlockExecutor for JitExecutor {
 		if !new_code_pages.is_empty() && !board.hw.ram.is_empty() {
 			let ram_base = board.hw.ram.as_ptr() as u64;
 			for (si, s) in self.slots.iter_mut().enumerate() {
-				if si == self.active_slot || !s.valid || s.dirty {
+				let _ = si;
+				if !s.valid || s.dirty {
 					continue;
 				}
 				if s.tlb_w_len > TLB_DIRTY_CAP {

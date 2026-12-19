@@ -1747,10 +1747,7 @@ pub(crate) fn translate(
 	slots: &mut Vec<Option<u64>>,
 ) {
 	let mut b = FunctionBuilder::new(func, fctx);
-	let mut tail = Signature::new(CallConv::Tail);
-	tail.params.push(AbiParam::new(types::I64));
-	tail.returns.push(AbiParam::new(types::I32));
-	let tail_sig = b.import_signature(tail);
+	let tail_sig = b.import_signature(crate::make_tail_sig());
 	let mut bus = Signature::new(CallConv::SystemV);
 	for t in [types::I64, types::I64, types::I64, types::I32] {
 		bus.params.push(AbiParam::new(t));
@@ -1825,13 +1822,22 @@ pub(crate) fn translate(
 	let entry = b.create_block();
 	b.append_block_params_for_function_params(entry);
 	b.switch_to_block(entry);
-	let stv = b.block_params(entry)[0];
+	let params = b.block_params(entry);
+	let stv = params[0];
+	let budget_p = params[1];
+	let tail_p = [params[2], params[3], params[4], params[5]];
 	let regs: [Variable; 16] = std::array::from_fn(|_| b.declare_var(types::I64));
 	let rflags = b.declare_var(types::I64);
 	let lazy: [Variable; 6] = std::array::from_fn(|_| b.declare_var(types::I64));
 	let budget = b.declare_var(types::I64);
 	for (i, r) in regs.iter().enumerate() {
-		let v = if plan.touched & (1 << i) != 0 { b.ins().load(types::I64, mf(), stv, off_gpr(i)) } else { b.ins().iconst(types::I64, 0) };
+		let v = if let Some(slot) = crate::TAIL_GPRS.iter().position(|&g| g == i) {
+			tail_p[slot]
+		} else if plan.touched & (1 << i) != 0 {
+			b.ins().load(types::I64, mf(), stv, off_gpr(i))
+		} else {
+			b.ins().iconst(types::I64, 0)
+		};
 		b.def_var(*r, v);
 	}
 	let v = b.ins().load(types::I64, mf(), stv, OFF_RFLAGS);
@@ -1846,8 +1852,7 @@ pub(crate) fn translate(
 			b.def_var(lazy[2 + i], v);
 		}
 	}
-	let v = b.ins().load(types::I64, mf(), stv, OFF_BUDGET);
-	b.def_var(budget, v);
+	b.def_var(budget, budget_p);
 	let (mem_base, mem_size) = if opts.memory == MemoryModel::Flat || st.unpaged_flat {
 		(
 			Some(b.ins().load(types::I64, mf().with_readonly(true), stv, OFF_MEM_BASE)),
@@ -2044,8 +2049,18 @@ impl Tr<'_, '_> {
 
 	/// Stores the guest state (as of the current point) with `rip`.
 	fn store_state(&mut self, rip: Value) {
+		self.store_state_mode(rip, true);
+	}
+
+	/// Stores the guest state with `rip`. When `store_tail` is false, the 4 tail-passed GPRs
+	/// and `budget` are deferred to the cold non-chaining exit block. When `store_tail` is true,
+	/// all 4 tail-passed GPRs are flushed unconditionally because a predecessor block may have
+	/// modified them in registers before tail-calling into this block.
+	fn store_state_mode(&mut self, rip: Value, store_tail: bool) {
 		for i in 0..16 {
-			if self.plan.written & (1 << i) != 0 {
+			let is_tail = crate::TAIL_GPR_MASK & (1 << i) != 0;
+			let must_store = if is_tail { store_tail } else { self.plan.written & (1 << i) != 0 };
+			if must_store {
 				let v = self.b.use_var(self.regs[i]);
 				self.b.ins().store(mf(), v, self.st, off_gpr(i));
 			}
@@ -2078,8 +2093,34 @@ impl Tr<'_, '_> {
 				}
 			}
 		}
+		if store_tail {
+			let bv = self.b.use_var(self.budget);
+			self.b.ins().store(mf(), bv, self.st, OFF_BUDGET);
+		}
+	}
+
+	/// Stores all 4 deferred tail-passed GPRs and `budget` before returning to the dispatcher.
+	/// Flushes all 4 unconditionally because a predecessor block may have modified them in
+	/// registers before chaining into this block.
+	fn store_tail_only(&mut self) {
+		for &i in &crate::TAIL_GPRS {
+			let v = self.b.use_var(self.regs[i]);
+			self.b.ins().store(mf(), v, self.st, off_gpr(i));
+		}
 		let bv = self.b.use_var(self.budget);
 		self.b.ins().store(mf(), bv, self.st, OFF_BUDGET);
+	}
+
+	/// Builds the 6-register `CallConv::Tail` argument list for chaining to the next block.
+	fn tail_args(&mut self) -> [Value; 6] {
+		[
+			self.st,
+			self.b.use_var(self.budget),
+			self.b.use_var(self.regs[crate::TAIL_GPRS[0]]),
+			self.b.use_var(self.regs[crate::TAIL_GPRS[1]]),
+			self.b.use_var(self.regs[crate::TAIL_GPRS[2]]),
+			self.b.use_var(self.regs[crate::TAIL_GPRS[3]]),
+		]
 	}
 
 	fn store_lazy_vars(&mut self) {
@@ -2176,7 +2217,8 @@ impl Tr<'_, '_> {
 
 		self.b.switch_to_block(chain0);
 		let ef0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_F);
-		self.b.ins().return_call_indirect(self.tail_sig, ef0, &[self.st]);
+		let args0 = self.tail_args();
+		self.b.ins().return_call_indirect(self.tail_sig, ef0, &args0);
 
 		// Way 1 (+32, same 64-byte cache line)
 		self.b.switch_to_block(try1);
@@ -2192,20 +2234,23 @@ impl Tr<'_, '_> {
 
 		self.b.switch_to_block(chain1);
 		let ef1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_F);
-		self.b.ins().return_call_indirect(self.tail_sig, ef1, &[self.st]);
+		let args1 = self.tail_args();
+		self.b.ins().return_call_indirect(self.tail_sig, ef1, &args1);
 
 		self.b.switch_to_block(miss);
+		self.store_tail_only();
 		self.b.ins().return_(&[zero]);
 	}
 
 	/// Ends the block with the guest at `target`; a static target is linked through a slot.
 	fn exit_to(&mut self, target: Value, static_target: Option<u64>) {
-		self.store_state(target);
 		let zero = self.b.ins().iconst(types::I32, 0);
 		if !self.opts.link {
+			self.store_state(target);
 			self.b.ins().return_(&[zero]);
 			return;
 		}
+		self.store_state_mode(target, false);
 		let same_page = static_target.is_some_and(|t| self.lin_page(t) == self.lin_page(self.plan.start));
 		let linkable = match static_target {
 			// machine mode links only inside the page: its blocks all share one translation
@@ -2217,6 +2262,7 @@ impl Tr<'_, '_> {
 			if self.opts.machine {
 				self.emit_jmp_cache_exit(target, static_target);
 			} else {
+				self.store_tail_only();
 				self.b.ins().return_(&[zero]);
 			}
 			return;
@@ -2239,8 +2285,10 @@ impl Tr<'_, '_> {
 			self.b.set_cold_block(miss);
 			self.b.ins().brif(go, chain, &[], miss, &[]);
 			self.b.switch_to_block(chain);
-			self.b.ins().return_call_indirect(self.tail_sig, f, &[self.st]);
+			let args = self.tail_args();
+			self.b.ins().return_call_indirect(self.tail_sig, f, &args);
 			self.b.switch_to_block(miss);
+			self.store_tail_only();
 			self.b.ins().store(MemFlagsData::trusted(), sa, self.st, OFF_IC_SLOT);
 			self.b.ins().return_(&[zero]);
 			return;
@@ -2250,8 +2298,10 @@ impl Tr<'_, '_> {
 		self.b.set_cold_block(ret);
 		self.b.ins().brif(go, chain, &[], ret, &[]);
 		self.b.switch_to_block(chain);
-		self.b.ins().return_call_indirect(self.tail_sig, f, &[self.st]);
+		let args = self.tail_args();
+		self.b.ins().return_call_indirect(self.tail_sig, f, &args);
 		self.b.switch_to_block(ret);
+		self.store_tail_only();
 		self.b.ins().return_(&[zero]);
 	}
 
@@ -2296,7 +2346,7 @@ impl Tr<'_, '_> {
 			self.exit_to(target, None);
 			return;
 		}
-		self.store_state(target);
+		self.store_state_mode(target, false);
 		let zero = self.b.ins().iconst(types::I32, 0);
 		let top = self.b.ins().uload32(mf(), self.st, OFF_RAS_TOP);
 		let off = self.b.ins().ishl_imm_s(top, 4); // sizeof(RasEntry) == 16
@@ -2328,8 +2378,10 @@ impl Tr<'_, '_> {
 		self.b.set_cold_block(ret_disp);
 		self.b.ins().brif(go, chain, &[], ret_disp, &[]);
 		self.b.switch_to_block(chain);
-		self.b.ins().return_call_indirect(self.tail_sig, f, &[self.st]);
+		let args = self.tail_args();
+		self.b.ins().return_call_indirect(self.tail_sig, f, &args);
 		self.b.switch_to_block(ret_disp);
+		self.store_tail_only();
 		self.b.ins().return_(&[zero]);
 
 		self.b.switch_to_block(ras_miss);
@@ -2351,8 +2403,10 @@ impl Tr<'_, '_> {
 		self.b.set_cold_block(ic_miss);
 		self.b.ins().brif(ic_go, ic_chain, &[], ic_miss, &[]);
 		self.b.switch_to_block(ic_chain);
-		self.b.ins().return_call_indirect(self.tail_sig, ic_f, &[self.st]);
+		let ic_args = self.tail_args();
+		self.b.ins().return_call_indirect(self.tail_sig, ic_f, &ic_args);
 		self.b.switch_to_block(ic_miss);
+		self.store_tail_only();
 		self.b.ins().store(MemFlagsData::trusted(), sa, self.st, OFF_IC_SLOT);
 		self.b.ins().return_(&[zero]);
 	}

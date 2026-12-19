@@ -14,6 +14,17 @@ registerInVmAppLauncherDelegate(
 		if (!trimmed) return;
 		const normalizedKey = trimmed.toLowerCase();
 
+		if (
+			normalizedKey === 'iexplore' ||
+			normalizedKey === 'internet-explorer' ||
+			normalizedKey === 'vapp-internet-explorer' ||
+			normalizedKey === 'msedge' ||
+			normalizedKey === 'browser'
+		) {
+			launchBrowser(hostApi);
+			return;
+		}
+
 		const apps = vibeosApplications(hostApi);
 		const target = resolveHostLaunchTarget(trimmed);
 		if (target?.kind === 'alias') {
