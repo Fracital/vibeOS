@@ -187,6 +187,7 @@ pub struct RunOpts {
 	pub window_seconds: Option<f64>,
 	pub html_ui: bool,
 	pub engine: EngineKind,
+	pub engine_explicit: bool,
 	pub snapshot: String,
 	pub cold: bool,
 	pub memory_mb: u32,
@@ -441,6 +442,7 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		window_seconds: None,
 		html_ui: false,
 		engine: EngineKind::Rust,
+		engine_explicit: false,
 		snapshot: String::new(),
 		cold: false,
 		memory_mb: 0,
@@ -484,6 +486,7 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		};
 		match flag {
 			"--engine" => {
+				o.engine_explicit = true;
 				o.engine = match val()?.as_str() {
 					"rust" => EngineKind::Rust,
 					"kvm" => EngineKind::Kvm,
@@ -493,7 +496,10 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 					e => return Err(format!("unknown engine {e}: rust, kvm, native, legacy or node")),
 				}
 			}
-			"--legacy" => o.engine = EngineKind::Legacy,
+			"--legacy" => {
+				o.engine_explicit = true;
+				o.engine = EngineKind::Legacy;
+			}
 			"--window" => o.window = true,
 			"--profile-view" => o.profile_view = true,
 			"--window-screenshot" => o.window_screenshot = Some(val()?),
@@ -590,6 +596,10 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	}
 	if o.vext.as_deref() == Some("none") {
 		o.vext = None;
+	}
+	if !o.engine_explicit && !o.diff && o.jit && crate::kvm_backend::probe_kvm().available {
+		o.engine = EngineKind::Kvm;
+		println!("[vibebox] auto-selected KVM silicon acceleration (/dev/kvm)");
 	}
 	Ok(o)
 }
@@ -722,12 +732,22 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				let src = vext::VextSource::parse(&read_vext(v)?)?;
 				cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
 			}
-			let m = match ram {
-				Some(ram) => Machine::restore_with_ram(vds, vibe_dev::ram::RamBacking::MapPrivate(ram), cfg),
+			let m = match &ram {
+				Some(ram_path) => Machine::restore_with_ram(vds, vibe_dev::ram::RamBacking::MapPrivate(ram_path.clone()), cfg),
 				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
 			}
 			.map_err(|e| format!("restore: {e}"))?;
-			let eng = kvm_engine::KvmEngine::new(m)?;
+			let eng = match kvm_engine::KvmEngine::new(m) {
+				Ok(eng) => eng,
+				Err(err) if !o.engine_explicit => {
+					eprintln!("[kvm] init failed ({err}); falling back to Rust JIT");
+					let mut fallback = o.clone();
+					fallback.engine = EngineKind::Rust;
+					fallback.engine_explicit = true;
+					return open_engine_with_ram(EngineKind::Rust, &fallback, vds, ram);
+				}
+				Err(err) => return Err(err),
+			};
 			println!("[kvm] restore + KVM init {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
 			Ok(Box::new(eng))
 		}

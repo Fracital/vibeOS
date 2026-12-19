@@ -4721,6 +4721,26 @@ export function launchVmRuntime(
 						cancelBtn.textContent = 'Cancel';
 						cancelBtn.addEventListener('click', () => w.close());
 
+						const onCloseDialogKeyDown = (event: KeyboardEvent): void => {
+							if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+								if (!okBtn.disabled) {
+									event.preventDefault();
+									event.stopPropagation();
+									okBtn.click();
+								}
+							} else if (event.key === 'Escape') {
+								event.preventDefault();
+								event.stopPropagation();
+								w.close();
+							}
+						};
+						w.element.addEventListener('keydown', onCloseDialogKeyDown, true);
+						if (typeof requestAnimationFrame === 'function') {
+							requestAnimationFrame(() => {
+								if (closeDialogWin === w && !okBtn.disabled) okBtn.focus();
+							});
+						}
+
 						return {
 							body: content,
 							footerButtons: [okBtn, cancelBtn],
@@ -5909,7 +5929,9 @@ export function launchVmRuntime(
 					hostKeyComboUsed = false;
 					syncLeds();
 				}
+				session.setKeyboardEnabled(false);
 				session.setFocused(false);
+				session.setKeyboardEnabled(true);
 			};
 
 			let pointerLockPending = false;

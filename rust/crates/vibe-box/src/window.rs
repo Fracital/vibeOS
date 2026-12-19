@@ -835,6 +835,16 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			});
 		}
 		win.add_controller(keys);
+		{
+			let (t_blur, ks_blur, hkd_blur) = (tx.clone(), key_state.clone(), host_key_down.clone());
+			win.connect_is_active_notify(move |w| {
+				if !w.is_active() {
+					hkd_blur.set(false);
+					let released = ks_blur.lock().unwrap().release_all();
+					send_scancodes(&t_blur, &released);
+				}
+			});
+		}
 
 		// mouse: widget coordinates mapped through exact ContentFit::Contain letterboxing to guest pixels
 		let mouse_state = Arc::new(Mutex::new((0i32, 0i32, 0u8)));

@@ -849,6 +849,8 @@ export function createInVmAppHost(
 		try {
 			if (!inVmAppLauncherDelegate || disposed) return;
 			await inVmAppLauncherDelegate(trimmed, hostApi, presetKey);
+		} catch (err) {
+			console.error(`[inVmAppHost] failed to launch "${trimmed}":`, err);
 		} finally {
 			if (activeKey === normalizedKey) {
 				activeKey = '';
