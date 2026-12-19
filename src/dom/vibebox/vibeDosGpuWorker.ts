@@ -453,6 +453,7 @@ class VibeDosGpuRenderer {
 	// WebGPU state
 	private gpuDevice: GpuDeviceLike | null = null;
 	private gpuCtx: GpuCanvasContextLike | null = null;
+	private gpuFormat = 'bgra8unorm';
 	private gpuPipeline: GpuRenderPipelineLike | null = null;
 	private gpuNearestSampler: GpuSamplerLike | null = null;
 	private gpuLinearSampler: GpuSamplerLike | null = null;
@@ -694,6 +695,7 @@ class VibeDosGpuRenderer {
 			}
 
 			const format = nav.gpu.getPreferredCanvasFormat();
+			this.gpuFormat = format;
 			ctx.configure({
 				device,
 				format,
@@ -1115,11 +1117,19 @@ class VibeDosGpuRenderer {
 		if (
 			this.backend === 'webgpu' &&
 			this.gpuDevice &&
+			this.gpuCtx &&
 			this.gpuPipeline &&
 			this.gpuNearestSampler &&
 			this.gpuLinearSampler &&
 			this.gpuUniformBuffer
 		) {
+			// Reconfigure the WebGPU swapchain after OffscreenCanvas resize so Dawn/Vulkan
+			// drivers never present a cleared black surface at the new dimensions.
+			this.gpuCtx.configure({
+				device: this.gpuDevice,
+				format: this.gpuFormat,
+				alphaMode: 'opaque',
+			});
 			if (this.gpuTexture) {
 				this.gpuTexture.destroy();
 			}
@@ -1151,6 +1161,8 @@ class VibeDosGpuRenderer {
 
 		if (this.backend === 'webgl2' && this.gl) {
 			this.gl.viewport(0, 0, width, height);
+			if (this.glProgram) this.gl.useProgram(this.glProgram);
+			if (this.glVao) this.gl.bindVertexArray(this.glVao);
 			if (this.glTexture) {
 				const glFilter = this.shaderMode === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR;
 				this.gl.bindTexture(this.gl.TEXTURE_2D, this.glTexture);
@@ -1290,7 +1302,18 @@ class VibeDosGpuRenderer {
 				this.lastGpuUniformMode = modeNum;
 			}
 
-			const currentTex = this.gpuCtx.getCurrentTexture();
+			let currentTex: GpuTextureLike;
+			try {
+				currentTex = this.gpuCtx.getCurrentTexture();
+			} catch {
+				// Retry once after reconfiguring if the swapchain went stale during resize.
+				this.gpuCtx.configure({
+					device: this.gpuDevice,
+					format: this.gpuFormat,
+					alphaMode: 'opaque',
+				});
+				currentTex = this.gpuCtx.getCurrentTexture();
+			}
 			const encoder = this.gpuDevice.createCommandEncoder();
 			const pass = encoder.beginRenderPass({
 				colorAttachments: [
