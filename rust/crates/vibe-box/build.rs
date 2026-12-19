@@ -34,4 +34,70 @@ fn main() {
 		println!("cargo:rustc-link-lib=brotlidec");
 	}
 	println!("cargo:rustc-link-lib=m");
+
+	let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+	let repo_root = manifest.join("../../..").canonicalize().ok();
+	let ui_dir = out_dir.join("embedded-ui");
+	let desktop_dir = out_dir.join("embedded-desktop");
+	let _ = std::fs::create_dir_all(&ui_dir);
+	let _ = std::fs::create_dir_all(&desktop_dir);
+
+	let ui_js_path = ui_dir.join("vibebox-ui.mjs");
+	let ui_css_path = ui_dir.join("vibebox-ui.css");
+	let desktop_js_path = desktop_dir.join("desktop.js");
+	let desktop_css_path = desktop_dir.join("desktop.css");
+
+	for rel in [
+		"ui-js/bundle.mjs",
+		"ui-js/entry.ts",
+		"ui-js/css-entry.ts",
+		"ui-js/shell.html",
+		"native/bundle.mjs",
+		"native/desktop/entry.ts",
+	] {
+		let p = manifest.join(rel);
+		if p.exists() {
+			println!("cargo:rerun-if-changed={}", p.display());
+		}
+	}
+
+	if let Some(root) = repo_root {
+		let ui_bundle_script = manifest.join("ui-js/bundle.mjs");
+		if ui_bundle_script.is_file() && root.join("src/dom").is_dir() {
+			let status = Command::new("node")
+				.arg(&ui_bundle_script)
+				.arg(&ui_dir)
+				.current_dir(&root)
+				.status();
+			if !matches!(status, Ok(s) if s.success()) {
+				panic!("ui-js/bundle.mjs failed during build.rs: {status:?}");
+			}
+		}
+
+		let desktop_bundle_script = manifest.join("native/bundle.mjs");
+		let desktop_entry = manifest.join("native/desktop/entry.ts");
+		if desktop_bundle_script.is_file() && desktop_entry.is_file() && root.join("src/dom").is_dir() {
+			let status = Command::new("node")
+				.arg(&desktop_bundle_script)
+				.arg(&desktop_entry)
+				.arg(&desktop_js_path)
+				.args([
+					"--define",
+					"__VIBEOS_NATIVE__=true",
+					"--define",
+					"import.meta.env.PUBLIC_VIBEOS_VARIANT=\"full\"",
+				])
+				.current_dir(&root)
+				.status();
+			if !matches!(status, Ok(s) if s.success()) {
+				panic!("native/bundle.mjs failed during build.rs: {status:?}");
+			}
+		}
+	}
+
+	for p in [&ui_js_path, &ui_css_path, &desktop_js_path, &desktop_css_path] {
+		if !p.exists() {
+			let _ = std::fs::write(p, "");
+		}
+	}
 }

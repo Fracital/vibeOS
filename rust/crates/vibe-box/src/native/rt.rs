@@ -2092,7 +2092,10 @@ pub(super) fn run(mut spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -
 			js_state: RefCell::new(None),
 			shared: shared.clone(),
 			root: root.clone(),
-			fonts: crate::repo_root().join("public"),
+			fonts: {
+				let repo_pub = crate::repo_root().join("public");
+				if repo_pub.is_dir() { repo_pub } else { root.clone() }
+			},
 			dpr: spec.dpr,
 			canvases: RefCell::new(HashMap::new()),
 			images: RefCell::new(HashMap::new()),

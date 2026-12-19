@@ -111,7 +111,16 @@ pub fn main(args: &[String]) -> Result<(), String> {
 fn run(args: &[String]) -> Result<(), String> {
 	let mut script: Option<PathBuf> = None;
 	let mut css: Vec<String> = Vec::new();
-	let mut root = crate::repo_root().join("public");
+	let mut root = {
+		let repo_pub = crate::repo_root().join("public");
+		if repo_pub.is_dir() {
+			repo_pub
+		} else {
+			let fallback = bundle_dir().join("public");
+			let _ = std::fs::create_dir_all(&fallback);
+			fallback
+		}
+	};
 	let (mut w, mut h) = (1280u32, 800u32);
 	let mut dpr: Option<f32> = None;
 	let mut steps: Vec<Step> = Vec::new();

@@ -4,7 +4,7 @@
 //! functions in rt.rs. docs/VIBENATIVE_RUNTIME.md has the API and the JS surface.
 
 mod canvas;
-mod cli;
+pub mod cli;
 pub mod ffi;
 pub mod hmr;
 mod rt;

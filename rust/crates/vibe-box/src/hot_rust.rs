@@ -149,7 +149,12 @@ impl RustHotWatch {
 pub fn cargo_target_dir() -> PathBuf {
 	std::env::var_os("CARGO_TARGET_DIR")
 		.map(PathBuf::from)
-		.unwrap_or_else(|| PathBuf::from("/home/dev/.cache/vibeos-cargo-target"))
+		.unwrap_or_else(|| {
+			crate::snapcache::cache_dir()
+				.parent()
+				.map(|p| p.join("vibeos-cargo-target"))
+				.unwrap_or_else(|| PathBuf::from("/tmp/vibeos-cargo-target"))
+		})
 }
 
 /// Path to the temporary live VDS1 snapshot written before re-exec.

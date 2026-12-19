@@ -33836,7 +33836,7 @@ struct RealXpLunaSprites {
 const NT51_LUNA_BLUE_DIR: &str = "/home/dev/src/NT5.1/Source/XPSP1/NT/shell/themes/themedir/luna/blue";
 const NT51_EXPLORER_DIR: &str = "/home/dev/src/NT5.1/Source/XPSP1/NT/shell/explorer";
 const NT51_SHGINA_RES_DIR: &str = "/home/dev/src/NT5.1/Source/XPSP1/NT/shell/ext/shgina/res";
-const WINXP_EXPLORER_PE_PATH: &str = "/home/dev/.cache/vibebox/rsrc/winxp/pe/explorer.exe";
+const WINXP_EXPLORER_PE_REL: &str = "rsrc/winxp/pe/explorer.exe";
 
 /// Zero-dependency decoder for uncompressed 8-bit palettized, 24-bit BGR, and 32-bit BGRA Windows DIBs
 /// (BITMAPINFOHEADER + optional palette + pixel bits, as stored in PE `RT_BITMAP` resources and `.bmp` files).
@@ -34095,7 +34095,7 @@ fn real_xp_luna_sprites() -> Option<&'static RealXpLunaSprites> {
     CACHE
         .get_or_init(|| {
             let dir = std::path::Path::new(NT51_LUNA_BLUE_DIR);
-            let explorer_pe = std::fs::read(WINXP_EXPLORER_PE_PATH).ok();
+            let explorer_pe = std::fs::read(crate::snapcache::cache_dir().join(WINXP_EXPLORER_PE_REL)).ok();
             let pe_ref = explorer_pe.as_deref();
             let start_button_flag = load_explorer_start_bitmap(pe_ref, 143, "start.bmp");
             let start_classic_flag = load_explorer_start_bitmap(pe_ref, 176, "startclassic.bmp");

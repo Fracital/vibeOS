@@ -1756,7 +1756,10 @@ fn default_target_dir() -> PathBuf {
 			return PathBuf::from(d);
 		}
 	}
-	PathBuf::from("/home/dev/.cache/vibeos-cargo-target")
+	crate::snapcache::cache_dir()
+		.parent()
+		.map(|p| p.join("vibeos-cargo-target"))
+		.unwrap_or_else(|| PathBuf::from("/tmp/vibeos-cargo-target"))
 }
 
 /// Compiles `vibe-box` from `tree_path` with `--message-format=json` and returns

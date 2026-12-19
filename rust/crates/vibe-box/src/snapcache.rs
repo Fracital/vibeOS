@@ -165,6 +165,7 @@ fn fetch_to(url: &str, dest: PathBuf) -> Result<PathBuf, String> {
 		.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "600", "-o"])
 		.arg(&tmp)
 		.arg(url)
+		.stderr(std::process::Stdio::null())
 		.status()
 		.map(|s| s.success())
 		.unwrap_or(false);
@@ -194,16 +195,50 @@ pub fn resolve_snapshot(spec: &str) -> Result<PathBuf, String> {
 	}
 	if let Some(stem) = snapshot_stem(trimmed) {
 		let dest = cache_dir().join("states").join(format!("{stem}.vds.br"));
-		for url in [
-			format!("https://pages.eli.gift/vibedos/states/{stem}.vds.br"),
-			format!("https://vibeos.fracit.al/vibedos-states/{stem}.vds.br"),
-		] {
+		let urls = if trimmed.starts_with("public/vibedos-states/") || trimmed.starts_with("/vibedos-states/") {
+			[
+				format!("https://vibeos.fracit.al/vibedos-states/{stem}.vds.br"),
+				format!("https://pages.eli.gift/vibedos/states/{stem}.vds.br"),
+			]
+		} else {
+			[
+				format!("https://pages.eli.gift/vibedos/states/{stem}.vds.br"),
+				format!("https://vibeos.fracit.al/vibedos-states/{stem}.vds.br"),
+			]
+		};
+		for url in urls {
 			if let Ok(path) = fetch_to(&url, dest.clone()) {
 				return Ok(path);
 			}
 		}
 	}
 	Err(format!("{trimmed}: snapshot not found locally or remotely"))
+}
+
+/// Resolves a disk asset path, auto-downloading known repo-relative floppy/disk images
+/// from `https://vibeos.fracit.al/` into `<cache_dir>/disks/` when running standalone.
+pub fn resolve_disk_asset(spec: &str) -> Result<PathBuf, String> {
+	let direct = PathBuf::from(spec);
+	if direct.is_file() {
+		return Ok(direct);
+	}
+	let norm = spec.replace('\\', "/");
+	let rel_url = if let Some(idx) = norm.find("scripts/v86/images/") {
+		Some(norm[idx..].to_string())
+	} else if let Some(idx) = norm.find("public/vibedos-disks/") {
+		Some(norm[idx + "public/".len()..].to_string())
+	} else if let Some(idx) = norm.find("public/") {
+		Some(norm[idx + "public/".len()..].to_string())
+	} else {
+		None
+	};
+	if let Some(rel) = rel_url {
+		let fname = rel.rsplit('/').next().unwrap_or(&rel);
+		let dest = cache_dir().join("disks").join(fname);
+		let url = format!("https://vibeos.fracit.al/{rel}");
+		return fetch_to(&url, dest);
+	}
+	Err(format!("{spec}: No such file or directory"))
 }
 
 /// Maximum contiguous byte run buffered before issuing a single `write_all_at` syscall.

@@ -215,10 +215,20 @@ pub struct RunOpts {
 }
 
 pub fn repo_root() -> PathBuf {
-	match std::env::var_os("VIBEOS_ROOT") {
-		Some(p) => PathBuf::from(p),
-		None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."),
+	if let Some(p) = std::env::var_os("VIBEOS_ROOT") {
+		return PathBuf::from(p);
 	}
+	if let Ok(mut cur) = std::env::current_dir() {
+		loop {
+			if cur.join("public/vibedos-states").is_dir() {
+				return cur;
+			}
+			if !cur.pop() {
+				break;
+			}
+		}
+	}
+	Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
 /// Set 1 make codes for the characters `--type` knows, and whether Shift is needed.
@@ -397,7 +407,7 @@ fn list() -> ExitCode {
 			snapcache::find_local_snapshot(p.state)
 				.and_then(|path| std::fs::metadata(path).ok())
 				.map(|m| format!("{:.1} MB", m.len() as f64 / 1e6))
-				.unwrap_or_else(|| if p.state.starts_with("http") { "remote".into() } else { "missing".into() })
+				.unwrap_or_else(|| "remote".into())
 		};
 		let disk = match (p.disks.is_empty(), p.vext) {
 			(false, _) => p
@@ -900,7 +910,12 @@ fn read_or_synthesize_disk(spec: &str) -> Result<Vec<u8>, String> {
 			&vibe_dev::virtual_fat::VirtualFatOptions::default(),
 		);
 	}
-	std::fs::read(path).map_err(|e| format!("{spec}: {e}"))
+	let resolved = if path.is_file() {
+		path.to_path_buf()
+	} else {
+		snapcache::resolve_disk_asset(spec)?
+	};
+	std::fs::read(&resolved).map_err(|e| format!("{}: {e}", resolved.display()))
 }
 
 /// Cold-boots a machine from its attached disk images without a saved snapshot (using the
@@ -1007,6 +1022,20 @@ pub(crate) fn check_graphical_display(cmd: &str) -> Result<(), String> {
 	))
 }
 
+const EMBEDDED_DESKTOP_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded-desktop/desktop.js"));
+const EMBEDDED_DESKTOP_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded-desktop/desktop.css"));
+
+fn write_embedded_if_changed(path: &Path, content: &str) -> Result<(), String> {
+	let needs_write = match std::fs::metadata(path) {
+		Ok(m) if m.len() == content.len() as u64 => std::fs::read_to_string(path).map(|s| s != content).unwrap_or(true),
+		_ => true,
+	};
+	if needs_write {
+		std::fs::write(path, content).map_err(|e| format!("{}: {e}", path.display()))?;
+	}
+	Ok(())
+}
+
 fn run_desktop(extra: &[String]) -> ExitCode {
 	if extra.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
 		println!(
@@ -1023,7 +1052,9 @@ fn run_desktop(extra: &[String]) -> ExitCode {
 		);
 		return ExitCode::SUCCESS;
 	}
-	let entry = repo_root().join("rust/crates/vibe-box/native/desktop/entry.ts");
+	let root = repo_root();
+	let entry = root.join("rust/crates/vibe-box/native/desktop/entry.ts");
+	let bundle_script = root.join("rust/crates/vibe-box/native/bundle.mjs");
 	let has_headless = extra.iter().any(|a| matches!(a.as_str(), "--ms" | "--png" | "--frames" | "--headless" | "--bench"));
 	let has_window = extra.iter().any(|a| a == "--window");
 	if !has_headless {
@@ -1032,9 +1063,37 @@ fn run_desktop(extra: &[String]) -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 	}
-	let mut native_args: Vec<String> = Vec::with_capacity(extra.len() + 3);
+	let mut native_args: Vec<String> = Vec::with_capacity(extra.len() + 7);
 	native_args.push("run".into());
-	native_args.push(entry.display().to_string());
+	if entry.is_file() && bundle_script.is_file() {
+		native_args.push(entry.display().to_string());
+	} else {
+		let dir = native::cli::bundle_dir();
+		let pub_dir = dir.join("public");
+		if let Err(e) = std::fs::create_dir_all(&pub_dir) {
+			eprintln!("vibeos desktop: {}: {e}", pub_dir.display());
+			return ExitCode::FAILURE;
+		}
+		let js_path = dir.join("desktop-embedded.js");
+		let css_path = dir.join("desktop-embedded.css");
+		if let Err(e) = write_embedded_if_changed(&js_path, EMBEDDED_DESKTOP_JS) {
+			eprintln!("vibeos desktop: {e}");
+			return ExitCode::FAILURE;
+		}
+		if let Err(e) = write_embedded_if_changed(&css_path, EMBEDDED_DESKTOP_CSS) {
+			eprintln!("vibeos desktop: {e}");
+			return ExitCode::FAILURE;
+		}
+		native_args.push(js_path.display().to_string());
+		if !EMBEDDED_DESKTOP_CSS.is_empty() {
+			native_args.push("--css".into());
+			native_args.push(format!("file://{}", css_path.display()));
+		}
+		if !extra.iter().any(|a| a == "--root") {
+			native_args.push("--root".into());
+			native_args.push(pub_dir.display().to_string());
+		}
+	}
 	if !has_headless && !has_window {
 		native_args.push("--window".into());
 	}

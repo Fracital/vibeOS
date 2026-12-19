@@ -29,8 +29,33 @@ use crate::native::{self, AppEvent, AppHandle, AppSpec, HostFn};
 const PAGE_W: u32 = 4 * 4096;
 const PAGE_H: u32 = 2 * 2400;
 
+const EMBEDDED_UI_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded-ui/vibebox-ui.mjs"));
+const EMBEDDED_UI_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded-ui/vibebox-ui.css"));
+const EMBEDDED_SHELL_HTML: &str = include_str!("../../ui-js/shell.html");
+
 fn ui_js() -> PathBuf {
-	Path::new(env!("CARGO_MANIFEST_DIR")).join("ui-js")
+	crate::repo_root().join("rust/crates/vibe-box/ui-js")
+}
+
+fn public_root() -> PathBuf {
+	let repo_pub = crate::repo_root().join("public");
+	if repo_pub.is_dir() {
+		return repo_pub;
+	}
+	let fallback = bundle_dir().join("public");
+	let _ = std::fs::create_dir_all(&fallback);
+	fallback
+}
+
+fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
+	let needs_write = match std::fs::metadata(path) {
+		Ok(m) if m.len() == content.len() as u64 => std::fs::read_to_string(path).map(|s| s != content).unwrap_or(true),
+		_ => true,
+	};
+	if needs_write {
+		std::fs::write(path, content).map_err(|e| format!("{}: {e}", path.display()))?;
+	}
+	Ok(())
 }
 
 fn bundle_dir() -> PathBuf {
@@ -53,11 +78,18 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 fn ensure_bundle() -> Result<(PathBuf, PathBuf), String> {
 	let dir = bundle_dir();
 	let (js, css) = (dir.join("vibebox-ui.mjs"), dir.join("vibebox-ui.css"));
+	let ui = ui_js();
+	let has_repo_ui = ui.join("bundle.mjs").is_file() && crate::repo_root().join("src/dom").is_dir();
+	if !has_repo_ui {
+		std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+		write_if_changed(&js, EMBEDDED_UI_JS)?;
+		write_if_changed(&css, EMBEDDED_UI_CSS)?;
+		return Ok((js, css));
+	}
 	let built = mtime(&js).min(mtime(&css));
 	let stale = match built {
 		None => true,
 		Some(b) => {
-			let ui = ui_js();
 			let meta_stale = [ui.join("bundle.mjs"), ui.join("shell.html")]
 				.iter()
 				.any(|p| mtime(p).map(|m| m > b).unwrap_or(true));
@@ -76,11 +108,19 @@ fn ensure_bundle() -> Result<(PathBuf, PathBuf), String> {
 	};
 	if stale {
 		let t = std::time::Instant::now();
-		let out = std::process::Command::new("node").arg(ui_js().join("bundle.mjs")).arg(&dir).current_dir(crate::repo_root()).output().map_err(|e| format!("node (to bundle the vibeBox UI): {e}"))?;
-		if !out.status.success() {
-			return Err(format!("ui-js/bundle.mjs failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+		match std::process::Command::new("node").arg(ui.join("bundle.mjs")).arg(&dir).current_dir(crate::repo_root()).output() {
+			Ok(out) if out.status.success() => {
+				println!("[vibebox] {} ({:.0} ms)", String::from_utf8_lossy(&out.stdout).trim(), t.elapsed().as_secs_f64() * 1e3);
+			}
+			Ok(out) => {
+				return Err(format!("ui-js/bundle.mjs failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+			}
+			Err(_) => {
+				std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+				write_if_changed(&js, EMBEDDED_UI_JS)?;
+				write_if_changed(&css, EMBEDDED_UI_CSS)?;
+			}
 		}
-		println!("[vibebox] {} ({:.0} ms)", String::from_utf8_lossy(&out.stdout).trim(), t.elapsed().as_secs_f64() * 1e3);
 	}
 	Ok((js, css))
 }
@@ -89,7 +129,12 @@ fn ensure_bundle() -> Result<(PathBuf, PathBuf), String> {
 /// under the document root, public/, and the bundle lives in the cache), adapted to the live
 /// desktop GTK/XFCE theme with a transparent root canvas and native GTK4 window chrome.
 fn document(css: &Path, theme: &crate::theme::ThemeInfo) -> Result<String, String> {
-	let shell = std::fs::read_to_string(ui_js().join("shell.html")).map_err(|e| format!("ui-js/shell.html: {e}"))?;
+	let shell_path = ui_js().join("shell.html");
+	let shell = if shell_path.is_file() {
+		std::fs::read_to_string(&shell_path).map_err(|e| format!("ui-js/shell.html: {e}"))?
+	} else {
+		EMBEDDED_SHELL_HTML.to_string()
+	};
 	// Apply theme replacements on the tiny shell.html first so we do not scan the ~430 KB CSS 5 times.
 	let themed_shell = crate::theme::apply_to_shell_html(&shell, theme, true);
 	let sheet = std::fs::read_to_string(css).map_err(|e| format!("{}: {e}", css.display()))?;
@@ -171,7 +216,7 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 		hosts.push((name.into(), Box::new(move |arg: &str| fs_host(&n, arg))));
 	}
 
-	let mut spec = AppSpec::new("vibebox", crate::repo_root().join("public"), html);
+	let mut spec = AppSpec::new("vibebox", public_root(), html);
 	spec.scripts = vec![js];
 	spec.width = PAGE_W;
 	spec.height = PAGE_H;
@@ -399,7 +444,7 @@ mod tests {
 		let frame_count: Arc<std::sync::atomic::AtomicU64> = Arc::new(std::sync::atomic::AtomicU64::new(0));
 		let fc_c = frame_count.clone();
 
-		let mut spec = AppSpec::new("vibebox-test", crate::repo_root().join("public"), html);
+		let mut spec = AppSpec::new("vibebox-test", public_root(), html);
 		spec.scripts = vec![js];
 		spec.width = PAGE_W;
 		spec.height = PAGE_H;

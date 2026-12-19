@@ -122,7 +122,7 @@ const graph = await rolldown({
 		{
 			name: 'css-order',
 			async resolveId(id, importer, opts) {
-				if (/\.(wasm|png|svg|jpg|gif|woff2?)(\?.*)?$/.test(id) || /\?(url|worker|raw)/.test(id)) return `\0asset:${id}`;
+				if (/\.(wasm|png|svg|jpg|gif|woff2?)(\?.*)?$/.test(id) || /\?(url|worker|raw|capture)/.test(id)) return `\0asset:${id}`;
 				if (isCss(id)) {
 					const r = await this.resolve(id.replace(/\?.*$/, ''), importer, opts);
 					// a .js id: rolldown refuses to load anything named .css
