@@ -954,7 +954,7 @@ impl KvmEngine {
 			match run_res {
 				Ok(exit) => {
 					exits += 1;
-					let check_clock = matches!(exit, KvmExit::Hlt | KvmExit::Interrupted);
+					let check_clock = matches!(exit, KvmExit::Hlt | KvmExit::Interrupted) || (exits & 0x3F) == 0;
 					if self.handle_exit(exit) {
 						halted = true;
 						break;

@@ -1250,17 +1250,24 @@ impl VmWorker {
 		let t0 = Instant::now();
 		let mut instr = 0u64;
 		let mut halted = false;
+		let mut coexec_apps: Vec<String> = Vec::new();
+		let target_fps = std::env::var("VIBEBOX_FPS")
+			.ok()
+			.and_then(|v| v.parse::<u64>().ok())
+			.unwrap_or(120)
+			.clamp(30, 240);
+		let frame_slice = Duration::from_micros((1_000_000u64 / target_fps).max(1));
 
 		if let Some(n) = params.get("instructions").and_then(Value::as_u64) {
 			let st = eng.run(n);
-			let _ = eng.take_coexec_apps();
+			coexec_apps.extend(eng.take_coexec_apps());
 			instr += st.instructions;
 			halted = st.halted;
 		} else if let Some(frames) = params.get("frames").and_then(Value::as_u64) {
 			let mut px = Vec::new();
 			for _ in 0..frames {
-				let st = eng.run_until(Instant::now() + Duration::from_micros(16_667));
-				let _ = eng.take_coexec_apps();
+				let st = eng.run_until(Instant::now() + frame_slice);
+				coexec_apps.extend(eng.take_coexec_apps());
 				instr += st.instructions;
 				halted = st.halted;
 				let (w, h) = eng.render(&mut px);
@@ -1272,9 +1279,13 @@ impl VmWorker {
 		} else {
 			let ms = params.get("ms").and_then(Value::as_u64).unwrap_or(100);
 			let st = eng.run_until(Instant::now() + Duration::from_millis(ms));
-			let _ = eng.take_coexec_apps();
+			coexec_apps.extend(eng.take_coexec_apps());
 			instr += st.instructions;
 			halted = st.halted;
+		}
+
+		if !coexec_apps.is_empty() {
+			eprintln!("[daemon] vm {} coexec_apps: {}", self.vm_id, coexec_apps.join(", "));
 		}
 
 		let elapsed = t0.elapsed();
@@ -1294,6 +1305,7 @@ impl VmWorker {
 			"height": self.height,
 			"frame_serial": self.frame_serial,
 			"bugcheck": self.bugcheck,
+			"coexec_apps": coexec_apps,
 		}))
 	}
 

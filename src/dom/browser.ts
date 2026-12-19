@@ -2852,6 +2852,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				iframe.className = 'vibe-browser-frame';
 				iframe.title = 'Browser tab';
 				iframe.referrerPolicy = 'no-referrer';
+				iframe.allow = 'pointer-lock; autoplay; gamepad; fullscreen';
 				iframe.style.contain = 'strict';
 				iframe.hidden = true;
 				const home = document.createElement('div');

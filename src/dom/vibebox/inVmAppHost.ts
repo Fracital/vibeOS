@@ -799,13 +799,29 @@ export function createInVmAppHost(
 								win.content.style.overflow = 'hidden';
 								const iframe = document.createElement('iframe');
 								iframe.src = url;
+								iframe.allow = 'pointer-lock; autoplay; gamepad; fullscreen';
 								iframe.style.width = '100%';
 								iframe.style.height = '100%';
 								iframe.style.border = '0';
 								iframe.style.display = 'block';
 								const pointerShield = document.createElement('div');
 								pointerShield.className = 'vibebox-invm-pointer-shield';
+								const syncPointerShield = () => {
+									const locked = document.pointerLockElement;
+									const inside = locked !== null && (locked === iframe || win.content.contains(locked));
+									pointerShield.style.pointerEvents = inside ? 'none' : '';
+								};
+								document.addEventListener('pointerlockchange', syncPointerShield);
+								const observer = new MutationObserver(() => {
+									if (!iframe.isConnected) {
+										document.removeEventListener('pointerlockchange', syncPointerShield);
+										observer.disconnect();
+									}
+								});
 								win.content.append(iframe, pointerShield);
+								if (win.content.parentElement) {
+									observer.observe(win.content.parentElement, { childList: true });
+								}
 							},
 						});
 					};
