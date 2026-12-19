@@ -284,7 +284,7 @@ function makeFixtureRegistry() {
 			return bytes;
 		},
 	};
-	return { fetcher, packuments, tarballs };
+	return { fetcher, packuments, tarballs, addPkg };
 }
 
 async function execHandler(fn, args, cwd = '/home/user/workspace', env = { HOME: '/home/user', PATH: '/usr/bin:/bin' }) {
@@ -490,4 +490,73 @@ test('registerNpmCommands exposes /bin/npm, /bin/npx, /bin/claude, and /bin/open
 	});
 	assert.equal(opencodeRes.status, 0);
 	assert.match(opencodeRes.stdout, /opencode-ai\/bin\/opencode\.js --help/);
+});
+
+test('resolveVersion falls back from native-only .exe latest release to newest pure-JS release', () => {
+	const packument = {
+		name: '@anthropic-ai/claude-code',
+		'dist-tags': { latest: '2.1.353' },
+		versions: {
+			'2.1.353': { name: '@anthropic-ai/claude-code', version: '2.1.353', bin: { claude: 'bin/claude.exe' } },
+			'2.1.112': { name: '@anthropic-ai/claude-code', version: '2.1.112', bin: { claude: 'cli.js' } },
+			'2.1.111': { name: '@anthropic-ai/claude-code', version: '2.1.111', bin: { claude: 'cli.js' } },
+			'2.2.0-beta.1': { name: '@anthropic-ai/claude-code', version: '2.2.0-beta.1', bin: { claude: 'cli.js' } },
+		},
+	};
+	assert.equal(resolveVersion(packument, 'latest'), '2.1.112');
+	assert.equal(resolveVersion(packument, '2.1.353'), '2.1.353');
+});
+
+test('runNpx replaces stale cached .exe package with pure-JS fallback version', async () => {
+	const { fs, vfs } = makeMemFs();
+	const manager = makeMockManager();
+	const { fetcher, addPkg } = makeFixtureRegistry();
+	addPkg('@anthropic-ai/claude-code', '2.1.112', {
+		bin: { claude: 'cli.js' },
+	}, [
+		['package/cli.js', '#!/usr/bin/env node\nconsole.log("claude-js");\n', 0o755],
+	]);
+	addPkg('@anthropic-ai/claude-code', '2.1.353', {
+		bin: { claude: 'bin/claude.exe' },
+	}, [
+		['package/bin/claude.exe', 'echo "Error: claude native binary not installed." >&2\n', 0o755],
+	]);
+	const staleDir = '/home/user/.npm/_npx/@anthropic-ai__claude-code@latest/node_modules/@anthropic-ai/claude-code';
+	await fs.mkdir(`${staleDir}/bin`, { recursive: true });
+	await fs.writeFile(
+		`${staleDir}/package.json`,
+		JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.353', bin: { claude: 'bin/claude.exe' } })
+	);
+	await fs.writeFile(`${staleDir}/bin/claude.exe`, 'echo "Error: claude native binary not installed." >&2\n');
+
+	const { runNpx } = createNpmHandlers({ manager, fs, vfs, fetcher: { fetchText: fetcher.fetchText, fetchBytes: fetcher.fetchBytes } });
+	const res = await execHandler(runNpx, ['@anthropic-ai/claude-code', '--version']);
+	assert.equal(res.status, 0);
+	assert.equal(fetcher.tarballFetches, 1);
+	assert.match(res.stdout, /SPAWN:\/bin\/node:.*\/@anthropic-ai\/claude-code\/cli\.js --version/);
+});
+
+test('runNpx routes shebang-less .exe shell stub to /bin/sh and rejects native binary', async () => {
+	const { fs, vfs } = makeMemFs();
+	const manager = makeMockManager();
+	const { fetcher, addPkg } = makeFixtureRegistry();
+	addPkg('stub-cli', '1.0.0', {
+		bin: { 'stub-cli': 'bin/stub.exe' },
+	}, [
+		['package/bin/stub.exe', 'echo "Error: stub not installed." >&2\n', 0o755],
+	]);
+	addPkg('bin-cli', '1.0.0', {
+		bin: { 'bin-cli': 'bin/tool.exe' },
+	}, [
+		['package/bin/tool.exe', '\x7fELF\x02\x01\x01\x00', 0o755],
+	]);
+
+	const { runNpx } = createNpmHandlers({ manager, fs, vfs, fetcher: { fetchText: fetcher.fetchText, fetchBytes: fetcher.fetchBytes } });
+	const stubRes = await execHandler(runNpx, ['stub-cli@1.0.0', '--help']);
+	assert.equal(stubRes.status, 0);
+	assert.match(stubRes.stdout, /SPAWN:\/bin\/sh:.*\/stub-cli\/bin\/stub\.exe --help/);
+
+	const binRes = await execHandler(runNpx, ['bin-cli@1.0.0', '--help']);
+	assert.equal(binRes.status, 1);
+	assert.match(binRes.stderr, /native binary cannot run inside browser Node\.js runtime/);
 });

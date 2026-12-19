@@ -381,27 +381,66 @@ export const satisfiesRange = (version: string, range: string): boolean => {
 	return clauses.some((clause) => matchesClause(ver, clause));
 };
 
+const isJsBinTarget = (target: string): boolean => /\.(?:[cm]?js|ts)$/i.test(target.trim());
+
+const isExeBinTarget = (target: string): boolean => /\.exe$/i.test(target.trim());
+
+const hasOnlyNativeExeBin = (manifest: PackageJson | undefined): boolean => {
+	if (!manifest) return false;
+	const entries = getBinEntries(manifest);
+	if (entries.length === 0) return false;
+	return entries.every(([, target]) => isExeBinTarget(target)) && !entries.some(([, target]) => isJsBinTarget(target));
+};
+
+const hasJsBinEntry = (manifest: PackageJson | undefined): boolean => {
+	if (!manifest) return false;
+	return getBinEntries(manifest).some(([, target]) => isJsBinTarget(target));
+};
+
 export const resolveVersion = (packument: Packument, spec: string): string | null => {
 	const versions = packument.versions ?? {};
 	const distTags = packument['dist-tags'] ?? {};
 	const trimmed = spec.trim() || 'latest';
+	const isImplicitLatest = trimmed === '*' || trimmed === 'x' || trimmed === 'X' || trimmed === 'latest';
+	let resolved: string | null = null;
 	if (Object.prototype.hasOwnProperty.call(distTags, trimmed)) {
 		const tagged = distTags[trimmed];
-		if (tagged && versions[tagged]) return tagged;
+		if (tagged && versions[tagged]) resolved = tagged;
 	}
-	if (versions[trimmed]) return trimmed;
-	if (trimmed === '*' || trimmed === 'x' || trimmed === 'X' || trimmed === 'latest') {
-		if (distTags.latest && versions[distTags.latest]) return distTags.latest;
+	if (!resolved && versions[trimmed]) resolved = trimmed;
+	if (!resolved && isImplicitLatest) {
+		if (distTags.latest && versions[distTags.latest]) resolved = distTags.latest;
 	}
-	const matching: Array<{ raw: string; parsed: Semver }> = [];
-	for (const raw of Object.keys(versions)) {
-		const parsed = parseSemver(raw);
-		if (!parsed) continue;
-		if (satisfiesRange(raw, trimmed)) matching.push({ raw, parsed });
+	if (!resolved) {
+		const matching: Array<{ raw: string; parsed: Semver }> = [];
+		for (const raw of Object.keys(versions)) {
+			const parsed = parseSemver(raw);
+			if (!parsed) continue;
+			if (satisfiesRange(raw, trimmed)) matching.push({ raw, parsed });
+		}
+		if (matching.length === 0) return null;
+		matching.sort((a, b) => compareSemver(b.parsed, a.parsed));
+		resolved = matching[0].raw;
 	}
-	if (matching.length === 0) return null;
-	matching.sort((a, b) => compareSemver(b.parsed, a.parsed));
-	return matching[0].raw;
+	// Packages such as @anthropic-ai/claude-code and opencode-ai switched their
+	// `latest` release to a native `.exe` wrapper whose postinstall does not run
+	// in the browser runtime; pick the newest pure-JS release instead.
+	if (isImplicitLatest && hasOnlyNativeExeBin(versions[resolved])) {
+		const stableJs: Array<{ raw: string; parsed: Semver }> = [];
+		const preJs: Array<{ raw: string; parsed: Semver }> = [];
+		for (const [raw, manifest] of Object.entries(versions)) {
+			const parsed = parseSemver(raw);
+			if (!parsed || !hasJsBinEntry(manifest)) continue;
+			if (parsed.prerelease.length > 0) preJs.push({ raw, parsed });
+			else stableJs.push({ raw, parsed });
+		}
+		const pool = stableJs.length > 0 ? stableJs : preJs;
+		if (pool.length > 0) {
+			pool.sort((a, b) => compareSemver(b.parsed, a.parsed));
+			return pool[0].raw;
+		}
+	}
+	return resolved;
 };
 
 // --- Gzip decompression & POSIX/USTAR/GNU/PAX tar parser ---
@@ -988,6 +1027,25 @@ const findLocalBin = async (fs: FSBackend, cwd: string, binName: string): Promis
 	}
 };
 
+const SHELL_STUB_RE = /^(?:echo|printf|exit|exec|set\s+-)\b/;
+
+const isNativeBinaryHead = (head: string): boolean => {
+	if (head.startsWith('\x7fELF')) return true;
+	if (head.startsWith('MZ')) return true;
+	if (head.length >= 4) {
+		const b0 = head.charCodeAt(0);
+		const b1 = head.charCodeAt(1);
+		const b2 = head.charCodeAt(2);
+		const b3 = head.charCodeAt(3);
+		const isMachO =
+			(b0 === 0xfe && b1 === 0xed && b2 === 0xfa && (b3 === 0xce || b3 === 0xcf)) ||
+			((b0 === 0xce || b0 === 0xcf) && b1 === 0xfa && b2 === 0xed && b3 === 0xfe) ||
+			(b0 === 0xca && b1 === 0xfe && b2 === 0xba && b3 === 0xbe);
+		if (isMachO) return true;
+	}
+	return false;
+};
+
 const runEntryFile = async (
 	manager: ProcessManager,
 	fs: FSBackend,
@@ -1000,9 +1058,26 @@ const runEntryFile = async (
 	let command = '/bin/node';
 	let execArgs = [entryPath, ...args];
 	try {
-		const firstLine = (await fs.readFile(entryPath)).split('\n', 1)[0];
-		if (firstLine.startsWith('#!') && (firstLine.includes('/sh') || firstLine.includes('bash'))) {
-			command = '/bin/sh';
+		const content = await fs.readFile(entryPath);
+		const head = content.slice(0, 512);
+		if (isNativeBinaryHead(head)) {
+			const name = entryPath.split('/').pop() || entryPath;
+			await context.stderr(encoder.encode(`${name}: native binary cannot run inside browser Node.js runtime\n`));
+			return 1;
+		}
+		const firstLine = head.split('\n', 1)[0];
+		if (firstLine.startsWith('#!')) {
+			if (firstLine.includes('/sh') || firstLine.includes('bash')) {
+				command = '/bin/sh';
+			}
+		} else if (isExeBinTarget(entryPath) || !isJsBinTarget(entryPath)) {
+			const firstNonEmpty = head
+				.split('\n')
+				.map((line) => line.trim())
+				.find((line) => line.length > 0 && !line.startsWith('#'));
+			if (firstNonEmpty && SHELL_STUB_RE.test(firstNonEmpty)) {
+				command = '/bin/sh';
+			}
 		}
 	} catch {
 		// Default to /bin/node.
@@ -1179,7 +1254,15 @@ export const createNpmHandlers = (runtime: NpmRuntime) => {
 		const cacheBinDir = joinPath(nmDir, '.bin');
 		const pkgDir = joinPath(nmDir, spec.name);
 
-		if (!(await exists(fs, joinPath(pkgDir, 'package.json')))) {
+		let needsInstall = !(await exists(fs, joinPath(pkgDir, 'package.json')));
+		if (!needsInstall && !spec.hasExplicitVersion) {
+			const cachedEntry = await resolveBinPath(fs, pkgDir, desiredBin);
+			if (cachedEntry && isExeBinTarget(cachedEntry)) {
+				needsInstall = true;
+			}
+		}
+
+		if (needsInstall) {
 			if (noInstall) {
 				await err(`npx: ${spec.name} is not installed (and --no-install was set)\n`);
 				return 1;
@@ -1190,6 +1273,7 @@ export const createNpmHandlers = (runtime: NpmRuntime) => {
 			await installPackagesDirect(fs, vfs, registryClient, registry, cacheDir, [spec], {
 				binDir: cacheBinDir,
 				nodeModulesDir: nmDir,
+				force: true,
 				signal,
 			});
 		}
