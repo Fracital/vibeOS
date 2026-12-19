@@ -1724,6 +1724,14 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					renderInstalledMenu();
 					menuStatus.hidden = true;
 					menuStatus.textContent = '';
+					menu.style.maxHeight = '';
+					const bounds = root.getBoundingClientRect();
+					const toggleRect = menuToggle.getBoundingClientRect();
+					const menuRect = menu.getBoundingClientRect();
+					const availHeight = Math.floor(bounds.height - (toggleRect.bottom - bounds.top) - 12);
+					if (menuRect.height > availHeight) {
+						menu.style.maxHeight = `${Math.max(200, availHeight)}px`;
+					}
 				}
 			};
 			const tabUrl = (tab: BrowserTab): string | null => tab.host ? tab.host.url() || null : !tab.errorPage.hidden || tab.button.classList.contains('is-loading') ? tab.url : tab.frame?.url || tab.url;
@@ -1761,14 +1769,19 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					item.addEventListener('auxclick', (event) => { if(event.button === 1)dismissBookmarkMenu(); });
 					bookmarkMenu.append(item);
 				}
+				bookmarkMenu.style.maxHeight = '';
 				bookmarkMenu.hidden = false;
 				bookmarkOverflow.setAttribute('aria-expanded', 'true');
 				bookmarkOverflow.classList.add('vibe-browser-bookmarks-overflow-open');
 				const bounds = root.getBoundingClientRect();
 				const anchor = bookmarkOverflow.getBoundingClientRect();
 				const top = anchor.bottom - bounds.top;
-				bookmarkMenu.style.maxHeight = `${Math.max(60, bounds.height - top - 4)}px`;
-				const width = bookmarkMenu.getBoundingClientRect().width;
+				const naturalRect = bookmarkMenu.getBoundingClientRect();
+				const availHeight = Math.max(160, Math.floor(bounds.height - top - 8));
+				if (naturalRect.height > availHeight) {
+					bookmarkMenu.style.maxHeight = `${availHeight}px`;
+				}
+				const width = naturalRect.width;
 				bookmarkMenu.style.left = `${Math.max(0, Math.min(anchor.right - bounds.left - width, bounds.width - width))}px`;
 				bookmarkMenu.style.top = `${top}px`;
 				if(fromKeyboard)bookmarkMenu.querySelector<HTMLButtonElement>('button')?.focus();
@@ -2990,15 +3003,30 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				if (!bookmarksBar.hidden) layoutBookmarks();
 			};
 			const positionPopup = (popup: HTMLElement, anchor: HTMLElement, alignRight = true) => {
+				popup.style.maxHeight = '';
 				const bounds = root.getBoundingClientRect();
 				const rect = anchor.getBoundingClientRect();
 				const popRect = popup.getBoundingClientRect();
-				const top = Math.round(rect.bottom - bounds.top + 2);
+				const spaceBelow = Math.floor(bounds.height - (rect.bottom - bounds.top) - 10);
+				const spaceAbove = Math.floor((rect.top - bounds.top) - 10);
+				const below = popRect.height <= spaceBelow || spaceBelow >= spaceAbove;
+				let top: number;
+				let availHeight: number;
+				if (below) {
+					top = Math.round(rect.bottom - bounds.top + 2);
+					availHeight = Math.max(160, Math.floor(bounds.height - top - 8));
+				} else {
+					availHeight = Math.max(160, spaceAbove);
+					const usedHeight = Math.min(popRect.height, availHeight);
+					top = Math.max(6, Math.round(rect.top - bounds.top - usedHeight - 4));
+				}
 				const rawLeft = alignRight ? rect.right - bounds.left - popRect.width : rect.left - bounds.left;
-				const left = Math.round(Math.max(4, Math.min(rawLeft, bounds.width - popRect.width - 4)));
+				const left = Math.round(Math.max(4, Math.min(rawLeft, Math.max(4, bounds.width - popRect.width - 4))));
 				popup.style.left = `${left}px`;
-				popup.style.top = `${Math.max(4, Math.min(top, bounds.height - Math.min(popRect.height, 260) - 4))}px`;
-				popup.style.maxHeight = `${Math.max(120, bounds.height - top - 8)}px`;
+				popup.style.top = `${top}px`;
+				if (popRect.height > availHeight) {
+					popup.style.maxHeight = `${availHeight}px`;
+				}
 			};
 			const openToolbarPopover = (
 				kind: 'bookmarks' | 'downloads' | 'history' | 'pocket' | 'addons' | 'sync' | 'options' | 'about',
