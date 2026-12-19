@@ -810,31 +810,6 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		options?.startVm(api, vmId, opts);
 	};
 
-	const computeCenteredManagerPosition = (winWidth: number, winHeight: number): { x: number; y: number } => {
-		const rootEl = document.getElementById('vibeos-root') ?? document.documentElement;
-		const cs = typeof getComputedStyle === 'function' ? getComputedStyle(rootEl) : null;
-		const px = (name: string, fallback: number): number => {
-			const raw = cs?.getPropertyValue(name)?.trim() ?? '';
-			const parsed = Number.parseFloat(raw);
-			return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
-		};
-		const workTop = px('--vo-workarea-top', 26);
-		const workRight = px('--vo-workarea-right', 0);
-		const workBottom = px('--vo-workarea-bottom', 0);
-		const workLeft = px('--vo-workarea-left', 0);
-		const workW = Math.max(540, window.innerWidth - workLeft - workRight);
-		const workH = Math.max(360, window.innerHeight - workTop - workBottom);
-		// desktop.ts openWindow adds 20px of frame chrome to spec.height
-		const outerW = Math.min(winWidth, workW);
-		const outerH = Math.min(winHeight + 20, workH);
-		const maxX = workLeft + Math.max(0, workW - outerW);
-		const maxY = workTop + Math.max(0, workH - outerH);
-		const x = Math.max(workLeft, Math.min(maxX, workLeft + Math.round((workW - outerW) / 2)));
-		const y = Math.max(workTop, Math.min(maxY, workTop + Math.round((workH - outerH) / 2)));
-		return { x, y };
-	};
-
-	const managerPos = computeCenteredManagerPosition(760, 500);
 	const win = api.openWindow({
 		appId: 'emulator',
 		title: 'vibeBox Manager',
@@ -844,10 +819,21 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		minWidth: 540,
 		minHeight: 360,
 		position: 'center',
-		x: managerPos.x,
-		y: managerPos.y,
 		resizable: true,
 		render: (w) => {
+			w.element.addEventListener('keydown', (event) => {
+				if (
+					event.ctrlKey &&
+					!event.altKey &&
+					!event.shiftKey &&
+					!event.metaKey &&
+					event.key.toLowerCase() === 'q'
+				) {
+					event.preventDefault();
+					event.stopPropagation();
+					w.close();
+				}
+			});
 			let activeTool: GlobalTool | null = options?.selectVmId ? null : 'welcome';
 			let selectedVmId: string | null = options?.selectVmId ?? null;
 			let vmSubMode: VmSubMode = 'details';

@@ -25,8 +25,11 @@ pub mod abi {
 	pub const KVM_CREATE_VM: u64 = 0xae01;
 	pub const KVM_CHECK_EXTENSION: u64 = 0xae03;
 	pub const KVM_GET_VCPU_MMAP_SIZE: u64 = 0xae04;
+	pub const KVM_GET_SUPPORTED_CPUID: u64 = 0xc008_ae05;
 	pub const KVM_CREATE_VCPU: u64 = 0xae41;
 	pub const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020_ae46;
+	pub const KVM_SET_TSS_ADDR: u64 = 0xae47;
+	pub const KVM_SET_IDENTITY_MAP_ADDR: u64 = 0x4008_ae48;
 	pub const KVM_CREATE_IRQCHIP: u64 = 0xae60;
 	pub const KVM_IRQ_LINE: u64 = 0x4008_ae61;
 	pub const KVM_RUN: u64 = 0xae80;
@@ -35,6 +38,24 @@ pub mod abi {
 	pub const KVM_GET_SREGS: u64 = 0x8138_ae83;
 	pub const KVM_SET_SREGS: u64 = 0x4138_ae84;
 	pub const KVM_INTERRUPT: u64 = 0x4004_ae86;
+	pub const KVM_GET_MSRS: u64 = 0xc008_ae88;
+	pub const KVM_SET_MSRS: u64 = 0x4008_ae89;
+	pub const KVM_GET_FPU: u64 = 0x81a0_ae8c;
+	pub const KVM_SET_FPU: u64 = 0x41a0_ae8d;
+	pub const KVM_SET_CPUID2: u64 = 0x4008_ae90;
+
+	pub const MSR_IA32_SYSENTER_CS: u32 = 0x174;
+	pub const MSR_IA32_SYSENTER_ESP: u32 = 0x175;
+	pub const MSR_IA32_SYSENTER_EIP: u32 = 0x176;
+	pub const MSR_STAR: u32 = 0xC000_0081;
+	pub const MSR_LSTAR: u32 = 0xC000_0082;
+	pub const MSR_CSTAR: u32 = 0xC000_0083;
+	pub const MSR_SFMASK: u32 = 0xC000_0084;
+	pub const MSR_KERNEL_GS_BASE: u32 = 0xC000_0102;
+
+	pub const KVM_MAX_CPUID_ENTRIES: usize = 256;
+	pub const KVM_DEFAULT_TSS_ADDR: u64 = 0xfffb_d000;
+	pub const KVM_DEFAULT_IDENTITY_MAP_ADDR: u64 = 0xfffb_c000;
 
 	pub const KVM_CAP_IRQCHIP: u64 = 0;
 	pub const KVM_CAP_HLT: u64 = 1;
@@ -147,6 +168,81 @@ pub mod abi {
 
 	#[repr(C)]
 	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmInterrupt {
+		pub irq: u32,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmCpuidEntry2 {
+		pub function: u32,
+		pub index: u32,
+		pub flags: u32,
+		pub eax: u32,
+		pub ebx: u32,
+		pub ecx: u32,
+		pub edx: u32,
+		pub padding: [u32; 3],
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmCpuid2Header {
+		pub nent: u32,
+		pub padding: u32,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmMsrEntry {
+		pub index: u32,
+		pub reserved: u32,
+		pub data: u64,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmMsrsHeader {
+		pub nmsrs: u32,
+		pub pad: u32,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug)]
+	pub struct KvmFpu {
+		pub fpr: [[u8; 16]; 8],
+		pub fcw: u16,
+		pub fsw: u16,
+		pub ftwx: u8,
+		pub pad1: u8,
+		pub last_opcode: u16,
+		pub last_ip: u64,
+		pub last_dp: u64,
+		pub xmm: [[u8; 16]; 16],
+		pub mxcsr: u32,
+		pub pad2: u32,
+	}
+
+	impl Default for KvmFpu {
+		fn default() -> Self {
+			Self {
+				fpr: [[0; 16]; 8],
+				fcw: 0x037F,
+				fsw: 0,
+				ftwx: 0,
+				pad1: 0,
+				last_opcode: 0,
+				last_ip: 0,
+				last_dp: 0,
+				xmm: [[0; 16]; 16],
+				mxcsr: 0x1F80,
+				pad2: 0,
+			}
+		}
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
 	pub struct KvmRunIo {
 		pub direction: u8,
 		pub size: u8,
@@ -165,8 +261,13 @@ pub mod abi {
 		pub _pad: [u8; 3],
 	}
 
+	pub const KVM_RUN_IMMEDIATE_EXIT_OFFSET: usize = 1;
 	pub const KVM_RUN_EXIT_REASON_OFFSET: usize = 8;
+	pub const KVM_RUN_READY_FOR_IRQ_OFFSET: usize = 12;
+	pub const KVM_RUN_IF_FLAG_OFFSET: usize = 13;
 	pub const KVM_RUN_PAYLOAD_OFFSET: usize = 32;
+
+	pub const EINTR: i32 = 4;
 
 	pub const O_RDWR: i32 = 2;
 	pub const O_CLOEXEC: i32 = 0x80000;
@@ -212,6 +313,7 @@ pub enum KvmExit {
 	MmioRead { phys_addr: u64, len: u32 },
 	MmioWrite { phys_addr: u64, len: u32, data: [u8; 8] },
 	Hlt,
+	Interrupted,
 	Shutdown,
 	InternalError,
 	Other(u32),
@@ -269,6 +371,45 @@ pub fn probe_kvm() -> KvmProbe {
 	}
 }
 
+/// Thread-safe handle to trigger `kvm_run.immediate_exit` from a 1 kHz timer thread.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[derive(Clone)]
+pub struct KvmImmediateExit {
+	inner: std::sync::Arc<std::sync::Mutex<Option<usize>>>,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl KvmImmediateExit {
+	fn new(run_ptr: *mut u8) -> Self {
+		let addr = unsafe { run_ptr.add(abi::KVM_RUN_IMMEDIATE_EXIT_OFFSET) as usize };
+		Self {
+			inner: std::sync::Arc::new(std::sync::Mutex::new(Some(addr))),
+		}
+	}
+
+	pub fn request(&self) {
+		if let Ok(guard) = self.inner.lock() {
+			if let Some(addr) = *guard {
+				unsafe { (addr as *mut u8).write_volatile(1) };
+			}
+		}
+	}
+
+	pub fn clear(&self) {
+		if let Ok(guard) = self.inner.lock() {
+			if let Some(addr) = *guard {
+				unsafe { (addr as *mut u8).write_volatile(0) };
+			}
+		}
+	}
+
+	fn detach(&self) {
+		if let Ok(mut guard) = self.inner.lock() {
+			*guard = None;
+		}
+	}
+}
+
 /// Active KVM VM + single vCPU executing guest x86 code directly on silicon.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub struct KvmSession {
@@ -277,6 +418,8 @@ pub struct KvmSession {
 	vcpu_fd: i32,
 	run_ptr: *mut u8,
 	run_size: usize,
+	has_irqchip: bool,
+	immediate_exit: KvmImmediateExit,
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -312,6 +455,13 @@ impl KvmSession {
 			}
 			return Err(format!("KVM_CREATE_VM failed: {err}"));
 		}
+		// Intel VMX requires TSS/identity-map addresses before creating an in-kernel irqchip.
+		unsafe {
+			let _ = abi::ioctl(vm_fd, abi::KVM_SET_TSS_ADDR, abi::KVM_DEFAULT_TSS_ADDR);
+			let id_addr = abi::KVM_DEFAULT_IDENTITY_MAP_ADDR;
+			let _ = abi::ioctl(vm_fd, abi::KVM_SET_IDENTITY_MAP_ADDR, &id_addr);
+		}
+		let has_irqchip = unsafe { abi::ioctl(vm_fd, abi::KVM_CREATE_IRQCHIP, 0u64) } == 0;
 		let vcpu_fd = unsafe { abi::ioctl(vm_fd, abi::KVM_CREATE_VCPU, 0u64) };
 		if vcpu_fd < 0 {
 			let err = std::io::Error::last_os_error();
@@ -340,13 +490,172 @@ impl KvmSession {
 			}
 			return Err(format!("mmap(kvm_run) failed: {err}"));
 		}
+		let run_ptr = run_ptr.cast::<u8>();
+		let immediate_exit = KvmImmediateExit::new(run_ptr);
 		Ok(Self {
 			kvm_fd,
 			vm_fd,
 			vcpu_fd,
-			run_ptr: run_ptr.cast::<u8>(),
+			run_ptr,
 			run_size: run_size as usize,
+			has_irqchip,
+			immediate_exit,
 		})
+	}
+
+	#[inline]
+	pub fn has_irqchip(&self) -> bool {
+		self.has_irqchip
+	}
+
+	#[inline]
+	pub fn immediate_exit_handle(&self) -> KvmImmediateExit {
+		self.immediate_exit.clone()
+	}
+
+	#[inline]
+	pub fn clear_immediate_exit(&self) {
+		self.immediate_exit.clear();
+	}
+
+	#[inline]
+	pub fn ready_for_interrupt_injection(&self) -> bool {
+		unsafe { self.run_ptr.add(abi::KVM_RUN_READY_FOR_IRQ_OFFSET).read_volatile() != 0 }
+	}
+
+	#[inline]
+	pub fn guest_if_flag(&self) -> bool {
+		unsafe { self.run_ptr.add(abi::KVM_RUN_IF_FLAG_OFFSET).read_volatile() != 0 }
+	}
+
+	/// Drives an IRQ line on the in-kernel PIC/IOAPIC created by `KVM_CREATE_IRQCHIP`.
+	pub fn irq_line(&self, irq: u32, level: u32) -> Result<(), String> {
+		let req = abi::KvmIrqLevel { irq, level };
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_IRQ_LINE, &req) };
+		if rc < 0 {
+			return Err(format!("KVM_IRQ_LINE(irq={irq}, level={level}) failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	/// Queues an external interrupt vector directly on vCPU 0 (`KVM_INTERRUPT`).
+	pub fn interrupt(&self, vector: u32) -> Result<(), String> {
+		let req = abi::KvmInterrupt { irq: vector };
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_INTERRUPT, &req) };
+		if rc < 0 {
+			return Err(format!("KVM_INTERRUPT(vec=0x{vector:x}) failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	/// Queries supported CPUID entries from `/dev/kvm` (`KVM_GET_SUPPORTED_CPUID`).
+	pub fn get_supported_cpuid(&self) -> Result<Vec<abi::KvmCpuidEntry2>, String> {
+		let hdr_sz = std::mem::size_of::<abi::KvmCpuid2Header>();
+		let ent_sz = std::mem::size_of::<abi::KvmCpuidEntry2>();
+		let cap = abi::KVM_MAX_CPUID_ENTRIES;
+		let mut buf = vec![0u8; hdr_sz + cap * ent_sz];
+		let hdr = abi::KvmCpuid2Header { nent: cap as u32, padding: 0 };
+		unsafe {
+			buf.as_mut_ptr().cast::<abi::KvmCpuid2Header>().write(hdr);
+		}
+		let rc = unsafe { abi::ioctl(self.kvm_fd, abi::KVM_GET_SUPPORTED_CPUID, buf.as_mut_ptr()) };
+		if rc < 0 {
+			return Err(format!("KVM_GET_SUPPORTED_CPUID failed: {}", std::io::Error::last_os_error()));
+		}
+		let out_hdr = unsafe { buf.as_ptr().cast::<abi::KvmCpuid2Header>().read() };
+		let n = (out_hdr.nent as usize).min(cap);
+		let mut out = Vec::with_capacity(n);
+		for i in 0..n {
+			let entry = unsafe { buf.as_ptr().add(hdr_sz + i * ent_sz).cast::<abi::KvmCpuidEntry2>().read() };
+			out.push(entry);
+		}
+		Ok(out)
+	}
+
+	/// Configures vCPU 0 CPUID leaves (`KVM_SET_CPUID2`).
+	pub fn set_cpuid2(&mut self, entries: &[abi::KvmCpuidEntry2]) -> Result<(), String> {
+		let hdr_sz = std::mem::size_of::<abi::KvmCpuid2Header>();
+		let ent_sz = std::mem::size_of::<abi::KvmCpuidEntry2>();
+		let mut buf = vec![0u8; hdr_sz + entries.len() * ent_sz];
+		let hdr = abi::KvmCpuid2Header { nent: entries.len() as u32, padding: 0 };
+		unsafe {
+			buf.as_mut_ptr().cast::<abi::KvmCpuid2Header>().write(hdr);
+			for (i, e) in entries.iter().enumerate() {
+				buf.as_mut_ptr().add(hdr_sz + i * ent_sz).cast::<abi::KvmCpuidEntry2>().write(*e);
+			}
+		}
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_CPUID2, buf.as_ptr()) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_CPUID2(nent={}) failed: {}", entries.len(), std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	/// Reads the requested MSRs from vCPU 0 (`KVM_GET_MSRS`).
+	pub fn get_msrs(&self, indices: &[u32]) -> Result<Vec<abi::KvmMsrEntry>, String> {
+		let hdr_sz = std::mem::size_of::<abi::KvmMsrsHeader>();
+		let ent_sz = std::mem::size_of::<abi::KvmMsrEntry>();
+		let mut buf = vec![0u8; hdr_sz + indices.len() * ent_sz];
+		let hdr = abi::KvmMsrsHeader { nmsrs: indices.len() as u32, pad: 0 };
+		unsafe {
+			buf.as_mut_ptr().cast::<abi::KvmMsrsHeader>().write(hdr);
+			for (i, &idx) in indices.iter().enumerate() {
+				let entry = abi::KvmMsrEntry { index: idx, reserved: 0, data: 0 };
+				buf.as_mut_ptr().add(hdr_sz + i * ent_sz).cast::<abi::KvmMsrEntry>().write(entry);
+			}
+		}
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_GET_MSRS, buf.as_mut_ptr()) };
+		if rc < 0 {
+			return Err(format!("KVM_GET_MSRS failed: {}", std::io::Error::last_os_error()));
+		}
+		let count = (rc as usize).min(indices.len());
+		let mut out = Vec::with_capacity(count);
+		for i in 0..count {
+			let entry = unsafe { buf.as_ptr().add(hdr_sz + i * ent_sz).cast::<abi::KvmMsrEntry>().read() };
+			out.push(entry);
+		}
+		Ok(out)
+	}
+
+	/// Writes MSR entries to vCPU 0 (`KVM_SET_MSRS`).
+	pub fn set_msrs(&mut self, entries: &[abi::KvmMsrEntry]) -> Result<(), String> {
+		let hdr_sz = std::mem::size_of::<abi::KvmMsrsHeader>();
+		let ent_sz = std::mem::size_of::<abi::KvmMsrEntry>();
+		let mut buf = vec![0u8; hdr_sz + entries.len() * ent_sz];
+		let hdr = abi::KvmMsrsHeader { nmsrs: entries.len() as u32, pad: 0 };
+		unsafe {
+			buf.as_mut_ptr().cast::<abi::KvmMsrsHeader>().write(hdr);
+			for (i, e) in entries.iter().enumerate() {
+				buf.as_mut_ptr().add(hdr_sz + i * ent_sz).cast::<abi::KvmMsrEntry>().write(*e);
+			}
+		}
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_MSRS, buf.as_ptr()) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_MSRS failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	pub fn get_fpu(&self) -> Result<abi::KvmFpu, String> {
+		let mut fpu = abi::KvmFpu::default();
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_GET_FPU, &mut fpu) };
+		if rc < 0 {
+			return Err(format!("KVM_GET_FPU failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(fpu)
+	}
+
+	pub fn set_fpu(&mut self, fpu: &abi::KvmFpu) -> Result<(), String> {
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_FPU, fpu) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_FPU failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	/// Removes a previously mapped guest physical memory slot (`memory_size = 0`).
+	pub fn unmap_user_memory(&mut self, slot: u32, guest_phys_addr: u64) -> Result<(), String> {
+		unsafe { self.map_user_memory(slot, guest_phys_addr, 0, 0) }
 	}
 
 	/// Maps a host slice directly into guest physical memory (zero-copy).
@@ -415,7 +724,12 @@ impl KvmSession {
 	pub fn run_once(&mut self) -> Result<KvmExit, String> {
 		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_RUN, 0u64) };
 		if rc < 0 {
-			return Err(format!("KVM_RUN failed: {}", std::io::Error::last_os_error()));
+			let err = std::io::Error::last_os_error();
+			if err.raw_os_error() == Some(abi::EINTR) {
+				self.immediate_exit.clear();
+				return Ok(KvmExit::Interrupted);
+			}
+			return Err(format!("KVM_RUN failed: {err}"));
 		}
 		let exit_reason = unsafe {
 			self.run_ptr
@@ -502,6 +816,7 @@ impl KvmSession {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 impl Drop for KvmSession {
 	fn drop(&mut self) {
+		self.immediate_exit.detach();
 		unsafe {
 			if !self.run_ptr.is_null() && self.run_size > 0 {
 				let _ = abi::munmap(self.run_ptr.cast::<std::ffi::c_void>(), self.run_size);
@@ -525,6 +840,12 @@ mod tests {
 		assert_eq!(std::mem::size_of::<abi::KvmDtable>(), 16);
 		assert_eq!(std::mem::size_of::<abi::KvmSregs>(), 312);
 		assert_eq!(std::mem::size_of::<abi::KvmIrqLevel>(), 8);
+		assert_eq!(std::mem::size_of::<abi::KvmInterrupt>(), 4);
+		assert_eq!(std::mem::size_of::<abi::KvmCpuid2Header>(), 8);
+		assert_eq!(std::mem::size_of::<abi::KvmCpuidEntry2>(), 40);
+		assert_eq!(std::mem::size_of::<abi::KvmMsrsHeader>(), 8);
+		assert_eq!(std::mem::size_of::<abi::KvmMsrEntry>(), 16);
+		assert_eq!(std::mem::size_of::<abi::KvmFpu>(), 416);
 		assert_eq!(std::mem::size_of::<abi::KvmRunIo>(), 16);
 		assert_eq!(std::mem::size_of::<abi::KvmRunMmio>(), 24);
 	}

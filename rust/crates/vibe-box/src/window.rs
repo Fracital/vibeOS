@@ -12,7 +12,69 @@ use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
 use gtk::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::subclass::prelude::*;
+use gtk::{gdk, gio, glib, gsk};
+
+/// Wraps a `gdk::Texture` so `gtk::Picture` always scales it with `gsk::ScalingFilter::Nearest`
+/// for razor-sharp guest pixels at every viewport size.
+mod nearest_paintable {
+	use super::*;
+	use std::cell::RefCell;
+
+	#[derive(Default)]
+	pub struct NearestPaintableInner {
+		pub tex: RefCell<Option<gdk::Texture>>,
+	}
+
+	#[glib::object_subclass]
+	impl ObjectSubclass for NearestPaintableInner {
+		const NAME: &'static str = "VibeBoxNearestPaintable";
+		type Type = NearestPaintable;
+		type Interfaces = (gdk::Paintable,);
+	}
+
+	impl ObjectImpl for NearestPaintableInner {}
+
+	impl PaintableImpl for NearestPaintableInner {
+		fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, height: f64) {
+			if let Some(tex) = self.tex.borrow().as_ref() {
+				let bounds = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+				snapshot.append_scaled_texture(tex, gsk::ScalingFilter::Nearest, &bounds);
+			}
+		}
+
+		fn intrinsic_width(&self) -> i32 {
+			self.tex.borrow().as_ref().map(|t| t.width()).unwrap_or(0)
+		}
+
+		fn intrinsic_height(&self) -> i32 {
+			self.tex.borrow().as_ref().map(|t| t.height()).unwrap_or(0)
+		}
+	}
+
+	glib::wrapper! {
+		pub struct NearestPaintable(ObjectSubclass<NearestPaintableInner>)
+			@implements gdk::Paintable;
+	}
+
+	impl NearestPaintable {
+		pub fn new() -> Self {
+			glib::Object::new()
+		}
+
+		pub fn set_texture(&self, tex: gdk::MemoryTexture) {
+			let old_size = (self.intrinsic_width(), self.intrinsic_height());
+			let new_size = (tex.width(), tex.height());
+			*self.imp().tex.borrow_mut() = Some(tex.upcast());
+			if old_size != new_size {
+				self.invalidate_size();
+			}
+			self.invalidate_contents();
+		}
+	}
+}
+
+use nearest_paintable::NearestPaintable;
 
 use crate::devtools::{self, HotWatch, Tools};
 use crate::engine::{Engine, EngineProfileProbe};
@@ -538,13 +600,22 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		let engines = gio::Menu::new();
 		engines.append(Some("vibeDOS RS (Rust)"), Some("app.engine-rust"));
 		engines.append(Some("vibeDOS (TypeScript in V8)"), Some("app.engine-legacy"));
+		let kvm_probe = crate::kvm_backend::probe_kvm();
+		let kvm_label = if kvm_probe.available {
+			"vibeBox KVM (x86_64 Hardware)"
+		} else {
+			"vibeBox KVM (unavailable)"
+		};
+		engines.append(Some(kvm_label), Some("app.engine-kvm"));
 		menu.append_submenu(Some("Engine"), &engines);
 		let input = gio::Menu::new();
 		input.append(Some("Send Ctrl+Alt+Del"), Some("app.cad"));
 		menu.append_submenu(Some("Input"), &input);
 		let bar = gtk::PopoverMenuBar::from_model(Some(&menu));
 
+		let nearest_paintable = NearestPaintable::new();
 		let picture = gtk::Picture::new();
+		picture.set_paintable(Some(&nearest_paintable));
 		picture.set_content_fit(gtk::ContentFit::Contain);
 		picture.set_hexpand(true);
 		picture.set_vexpand(true);
@@ -620,6 +691,15 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			action(app, "engine-rust", move || drop(t.send(Input::SwitchEngine(EngineKind::Rust))));
 			let t = tx.clone();
 			action(app, "engine-legacy", move || drop(t.send(Input::SwitchEngine(EngineKind::Legacy))));
+			{
+				let t = tx.clone();
+				let a = gio::SimpleAction::new("engine-kvm", None);
+				a.set_enabled(kvm_probe.available);
+				a.connect_activate(move |_, _| {
+					let _ = t.send(Input::SwitchEngine(EngineKind::Kvm));
+				});
+				app.add_action(&a);
+			}
 			let (om, sm) = (overlay_mode.clone(), set_overlay_mode.clone());
 			action(app, "perf", move || {
 				let next = OverlayMode::from_u8(om.load(Ordering::Relaxed)).next();
@@ -653,28 +733,98 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			});
 			let w = win.clone();
 			action(app, "quit", move || w.close());
+			app.set_accels_for_action("app.quit", &["<Primary>q"]);
 		}
 
-		// keyboard: every key goes to the guest except plain F12, which cycles the overlay
+		// Keyboard: VirtualBox-style Ctrl+Q and Right-Ctrl Host+ chords are handled here;
+		// plain F12 cycles the performance overlay; everything else goes to the guest.
+		let host_key_down = std::rc::Rc::new(std::cell::Cell::new(false));
+		let paused_ui = std::rc::Rc::new(std::cell::Cell::new(false));
 		let keys = gtk::EventControllerKey::new();
 		keys.set_propagation_phase(gtk::PropagationPhase::Capture);
 		{
 			let (t, om, sm, ks) = (tx.clone(), overlay_mode.clone(), set_overlay_mode.clone(), key_state.clone());
+			let (hkd, pu, w_kb, app_kb, bar_kb) = (
+				host_key_down.clone(),
+				paused_ui.clone(),
+				win.clone(),
+				app.clone(),
+				bar.clone(),
+			);
 			keys.connect_key_pressed(move |_, key, code, state| {
-				let any_mod = state.intersects(
-					gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK,
-				);
+				if key == gdk::Key::Control_R {
+					hkd.set(true);
+					return glib::Propagation::Stop;
+				}
+				let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+				let alt = state.contains(gdk::ModifierType::ALT_MASK);
+				let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+				let any_mod = ctrl || alt || shift;
 				if key == gdk::Key::F12 && !any_mod {
 					let next = OverlayMode::from_u8(om.load(Ordering::Relaxed)).next();
 					sm(next);
 					return glib::Propagation::Stop;
 				}
+				// Ctrl+Q or RightCtrl+Q closes the VM window (matches VirtualBox).
+				if (key == gdk::Key::q || key == gdk::Key::Q) && ((ctrl && !alt && !shift) || hkd.get()) {
+					let released = ks.lock().unwrap().release_all();
+					send_scancodes(&t, &released);
+					w_kb.close();
+					return glib::Propagation::Stop;
+				}
+				// VirtualBox Right-Ctrl Host+<key> shortcuts.
+				if hkd.get() {
+					let handled = match key {
+						gdk::Key::f | gdk::Key::F => {
+							if w_kb.is_fullscreen() {
+								w_kb.unfullscreen();
+							} else {
+								w_kb.fullscreen();
+							}
+							true
+						}
+						gdk::Key::a | gdk::Key::A => {
+							gio::prelude::ActionGroupExt::activate_action(&app_kb, "adjust-window-size", None);
+							true
+						}
+						gdk::Key::p | gdk::Key::P => {
+							let next = !pu.get();
+							pu.set(next);
+							let _ = t.send(Input::Pause(next));
+							true
+						}
+						gdk::Key::e | gdk::Key::E => {
+							gio::prelude::ActionGroupExt::activate_action(&app_kb, "screenshot", None);
+							true
+						}
+						gdk::Key::s | gdk::Key::S => {
+							gio::prelude::ActionGroupExt::activate_action(&app_kb, "save-state", None);
+							true
+						}
+						gdk::Key::Delete | gdk::Key::KP_Delete => {
+							gio::prelude::ActionGroupExt::activate_action(&app_kb, "cad", None);
+							true
+						}
+						gdk::Key::Home => {
+							bar_kb.set_visible(!bar_kb.is_visible());
+							true
+						}
+						_ => false,
+					};
+					if handled {
+						return glib::Propagation::Stop;
+					}
+				}
 				let bytes = ks.lock().unwrap().press(code, state);
 				send_scancodes(&t, &bytes);
 				glib::Propagation::Stop
 			});
-			let (t, ks) = (tx.clone(), key_state.clone());
+			let (t, ks, hkd) = (tx.clone(), key_state.clone(), host_key_down.clone());
 			keys.connect_key_released(move |_, key, code, state| {
+				if key == gdk::Key::Control_R {
+					hkd.set(false);
+					return;
+				}
 				if key == gdk::Key::F12 && !state.intersects(
 					gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK,
 				) {
@@ -871,6 +1021,8 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			let (t_resize, sup_resize, pend_resize) = (tx.clone(), suppress_resize_until.clone(), pending_user_resize.clone());
 			let chrome: std::cell::RefCell<Option<crate::ui::HtmlChrome>> = std::cell::RefCell::new(None);
 			let chrome_failed = std::cell::Cell::new(false);
+			let opaque_buf: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::new());
+			let np = nearest_paintable.clone();
 			let (pg, vm_title, sync_cur_tick, pi_tick) = (page_geom.clone(), vm_title.clone(), sync_host_cursor.clone(), pointer_inside.clone());
 			picture.add_tick_callback(move |pic, _| {
 				let mut s = sh.lock().unwrap();
@@ -885,6 +1037,11 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 						last_guest_size.set((s.w, s.h));
 						resized_guest = Some((s.w, s.h));
 					}
+					assert_eq!(
+						Some(s.frame.len()),
+						(s.w as usize).checked_mul(s.h as usize),
+						"shared frame length does not match width * height"
+					);
 					let bytes: &[u8] = unsafe { std::slice::from_raw_parts(s.frame.as_ptr() as *const u8, s.frame.len() * 4) };
 					let mut chrome = chrome.borrow_mut();
 					if html_ui && chrome.is_none() && !chrome_failed.get() {
@@ -903,14 +1060,19 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					}
 					let tex = match chrome.as_mut() {
 						Some(c) => {
-							let opaque: Vec<u8> = bytes.chunks(4).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+							let mut opaque = opaque_buf.borrow_mut();
+							opaque.resize(bytes.len(), 0);
+							opaque.copy_from_slice(bytes);
+							for px in opaque.chunks_exact_mut(4) {
+								px[3] = 255;
+							}
 							let msg = s.status.split("  |  ").next().unwrap_or("Running").to_string();
 							let (page, _) = c.frame(&opaque, s.w, s.h, &msg);
 							gdk::MemoryTexture::new(c.w as i32, c.h as i32, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from(&page[..]), (c.w * 4) as usize)
 						}
 						None => gdk::MemoryTexture::new(s.w as i32, s.h as i32, gdk::MemoryFormat::R8g8b8x8, &glib::Bytes::from(bytes), (s.w * 4) as usize),
 					};
-					pic.set_paintable(Some(&tex));
+					np.set_texture(tex);
 				}
 				if !s.status.is_empty() {
 					st.set_text(&s.status);
@@ -1074,7 +1236,13 @@ pub fn launcher() -> Result<(), String> {
 		scroll.set_child(Some(&list));
 		scroll.set_vexpand(true);
 
-		let engine = gtk::DropDown::from_strings(&["vibeDOS RS (Rust)", "vibeDOS (TypeScript in V8)"]);
+		let kvm_available = crate::kvm_backend::probe_kvm().available;
+		let engine_labels = [
+			"vibeDOS RS (Rust)",
+			"vibeDOS (TypeScript in V8)",
+			if kvm_available { "vibeBox KVM (x86_64 Hardware)" } else { "vibeBox KVM (unavailable)" },
+		];
+		let engine = gtk::DropDown::from_strings(&engine_labels);
 		let start = gtk::Button::with_label("Start");
 		start.add_css_class("suggested-action");
 		let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1100,7 +1268,15 @@ pub fn launcher() -> Result<(), String> {
 			move || {
 				let Some(row) = list.selected_row() else { return };
 				let Some(p) = crate::PRESETS.get(row.index() as usize) else { return };
-				let eng = if engine.selected() == 1 { "--engine=legacy" } else { "--engine=rust" };
+				let eng = match engine.selected() {
+					1 => "--engine=legacy",
+					2 if kvm_available => "--engine=kvm",
+					2 => {
+						eprintln!("vibebox: KVM is unavailable on this host; falling back to --engine=rust");
+						"--engine=rust"
+					}
+					_ => "--engine=rust",
+				};
 				match std::process::Command::new(&exe).args(["run", "--window", eng, p.name]).spawn() {
 					Ok(child) => println!("[vibebox] started {} on {eng} (pid {})", p.name, child.id()),
 					Err(err) => eprintln!("vibebox: cannot start {}: {err}", p.name),

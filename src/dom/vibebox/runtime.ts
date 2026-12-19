@@ -2357,6 +2357,7 @@ export function launchVmRuntime(
 				lastGuestResizeW = targetW;
 				lastGuestResizeH = targetH;
 				lastGuestResizeAt = performance.now();
+				clearPendingGuestResize();
 				pendingGuestResize = {
 					targetW,
 					targetH,
@@ -2364,7 +2365,14 @@ export function launchVmRuntime(
 					prevH: cur.height,
 					explicit: false,
 				};
+				pendingGuestResizeTimer = window.setTimeout(() => {
+					pendingGuestResizeTimer = 0;
+					if (closed || !pendingGuestResize) return;
+					pendingGuestResize = null;
+					applyDisplayScale(true);
+				}, 3000);
 				session.requestGuestResize?.(targetW, targetH);
+				applyDisplayScale(true);
 			};
 
 			const scheduleGuestResizeHint = (vpW: number, vpH: number, immediate = false): void => {
@@ -2483,8 +2491,8 @@ export function launchVmRuntime(
 				session.requestGuestResize?.(aligned.width, aligned.height);
 				lastGuestResizeW = aligned.width;
 				lastGuestResizeH = aligned.height;
-				applyDisplayScale(true, vpW, vpH);
 				if (native.width === aligned.width && native.height === aligned.height) {
+					applyDisplayScale(true, vpW, vpH);
 					showStatus(`Guest display is already ${native.width}x${native.height}`);
 					return;
 				}
@@ -2495,12 +2503,14 @@ export function launchVmRuntime(
 					prevH: native.height,
 					explicit: true,
 				};
+				applyDisplayScale(true, vpW, vpH);
 				pendingGuestResizeTimer = window.setTimeout(() => {
 					pendingGuestResizeTimer = 0;
 					if (closed || !pendingGuestResize) return;
 					const cur = session.getNativeDisplaySize();
 					const req = pendingGuestResize;
 					pendingGuestResize = null;
+					applyDisplayScale(true);
 					if (shouldReportGuestDisplayResize(cur, req)) {
 						showStatus(`Guest display resized to ${cur.width}x${cur.height}`);
 					} else if (cur.isGraphical && !(cur.width === 720 && cur.height === 400)) {
@@ -2586,25 +2596,6 @@ export function launchVmRuntime(
 					(typeof overrideVpH === 'number' && overrideVpH > 0 ? Math.round(overrideVpH) : 0) ||
 					viewport.clientHeight;
 				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
-				const resolvedMode = resolveGuestCanvasScaleMode({
-					osFamily: vm.osFamily,
-					presetKey: vm.presetKey,
-					scaledMode,
-					seamlessMode,
-					autoResizeGuest,
-					overflowsViewport,
-				});
-				const fillWindow = resolvedMode === 'fill';
-				const fitToWindow = resolvedMode === 'fit' || fillWindow;
-				const nextScaled = fitToWindow || overflowsViewport;
-				if (lastScaledClass !== nextScaled) {
-					lastScaledClass = nextScaled;
-					viewport.classList.toggle('vibebox-scaled', nextScaled);
-				}
-				if (lastStretchClass !== fillWindow) {
-					lastStretchClass = fillWindow;
-					viewport.classList.toggle('vibebox-stretch', fillWindow);
-				}
 				// Send dynamic guest mode-set hints whenever the viewport diverges from the guest resolution
 				// (unless auto-resize is off, scaled/seamless mode is active, or we are mid-adjust).
 				if (
@@ -2620,11 +2611,44 @@ export function launchVmRuntime(
 					scheduleGuestResizeHint(vpW, vpH);
 				}
 
+				// While a dynamic guest resize is in flight, hold the previous framebuffer at 1:1
+				// unstretched aspect/crop until the new resolution frame lands.
+				const holdingPendingGuestResize = Boolean(pendingGuestResize && !scaledMode && !seamlessMode);
+				const resolvedMode = holdingPendingGuestResize
+					? 'fixed'
+					: resolveGuestCanvasScaleMode({
+							osFamily: vm.osFamily,
+							presetKey: vm.presetKey,
+							scaledMode,
+							seamlessMode,
+							autoResizeGuest,
+							overflowsViewport,
+						});
+				const fillWindow = resolvedMode === 'fill';
+				const fitToWindow = resolvedMode === 'fit' || fillWindow;
+				const nextScaled = holdingPendingGuestResize ? false : fitToWindow || overflowsViewport;
+				if (lastScaledClass !== nextScaled) {
+					lastScaledClass = nextScaled;
+					viewport.classList.toggle('vibebox-scaled', nextScaled);
+				}
+				if (lastStretchClass !== fillWindow) {
+					lastStretchClass = fillWindow;
+					viewport.classList.toggle('vibebox-stretch', fillWindow);
+				}
+
 				if (!isVibeNativeHost() && (session.isRemote() || session instanceof VibeDosSession)) {
-					setDisplayScaleStyles('hidden', '100%', '100%');
+					setDisplayScaleStyles(
+						'hidden',
+						holdingPendingGuestResize ? `${displayW}px` : '100%',
+						holdingPendingGuestResize ? `${displayH}px` : '100%',
+						holdingPendingGuestResize ? (crt.aspectCorrected ? 'fill' : 'contain') : undefined,
+						holdingPendingGuestResize ? 'pixelated' : undefined
+					);
 					applySessionScaleIfChanged(
 						resolvedMode,
-						autoResizeGuest && !scaledMode ? 1 : Math.max(0.5, scalePercent / 100)
+						holdingPendingGuestResize || (autoResizeGuest && !scaledMode)
+							? 1
+							: Math.max(0.5, scalePercent / 100)
 					);
 					if (seamlessMode) syncSeamlessCanvasRect();
 					return;
@@ -2657,7 +2681,13 @@ export function launchVmRuntime(
 				let nextH = '';
 				let nextObjectFit = '';
 
-				if (fillWindow) {
+				if (holdingPendingGuestResize) {
+					nextOverflow = 'hidden';
+					nextW = `${displayW}px`;
+					nextH = `${displayH}px`;
+					nextObjectFit = crt.aspectCorrected ? 'fill' : 'contain';
+					appliedCanvasScale = 1;
+				} else if (fillWindow) {
 					nextW = vpW > 0 ? `${vpW}px` : '100%';
 					nextH = vpH > 0 ? `${vpH}px` : '100%';
 					nextObjectFit = 'fill';
@@ -2681,7 +2711,13 @@ export function launchVmRuntime(
 				// planar VGA guests); smooth only when downscaling so thin 1px strokes remain visible.
 				const nextImageRendering = appliedCanvasScale >= 0.99 ? 'pixelated' : 'auto';
 				setDisplayScaleStyles(nextOverflow, nextW, nextH, nextObjectFit, nextImageRendering);
-				const nextMode = fillWindow ? 'fill' : fitToWindow || overflowsViewport ? 'fit' : 'fixed';
+				const nextMode = holdingPendingGuestResize
+					? 'fixed'
+					: fillWindow
+						? 'fill'
+						: fitToWindow || overflowsViewport
+							? 'fit'
+							: 'fixed';
 				applySessionScaleIfChanged(nextMode, Math.max(0.25, appliedCanvasScale));
 			};
 
@@ -5639,6 +5675,22 @@ export function launchVmRuntime(
 						event.stopPropagation();
 						event.stopImmediatePropagation();
 					}
+					return;
+				}
+
+				// Ctrl+Q closes the VM window (matches VirtualBox) even without holding the Host key.
+				if (
+					event.ctrlKey &&
+					!event.altKey &&
+					!event.shiftKey &&
+					!event.metaKey &&
+					event.key.toLowerCase() === 'q' &&
+					activeNow &&
+					!childDialogs.hasOpen()
+				) {
+					event.preventDefault();
+					event.stopPropagation();
+					openCloseVmDialog();
 					return;
 				}
 

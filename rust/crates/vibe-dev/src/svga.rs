@@ -1280,19 +1280,22 @@ impl Svga {
 		};
 		let cw = self.hw_cursor.width as i32;
 		let ch = self.hw_cursor.height as i32;
-		if cw <= 0 || ch <= 0 || src.len() < (cw as usize) * (ch as usize) * 4 {
+		let needed = (self.hw_cursor.width as usize)
+			.checked_mul(self.hw_cursor.height as usize)
+			.and_then(|n| n.checked_mul(4));
+		if cw <= 0 || ch <= 0 || needed.is_none_or(|n| src.len() < n) {
 			return;
 		}
-		let ox = self.hw_cursor.x - self.hw_cursor.hot_x;
-		let oy = self.hw_cursor.y - self.hw_cursor.hot_y;
+		let ox = self.hw_cursor.x.saturating_sub(self.hw_cursor.hot_x);
+		let oy = self.hw_cursor.y.saturating_sub(self.hw_cursor.hot_y);
 		let rx0 = rx as i32;
 		let ry0 = ry as i32;
-		let rx1 = rx0 + rw as i32;
-		let ry1 = ry0 + rh as i32;
+		let rx1 = rx0.saturating_add(rw as i32);
+		let ry1 = ry0.saturating_add(rh as i32);
 		let ix0 = ox.max(rx0);
 		let iy0 = oy.max(ry0);
-		let ix1 = (ox + cw).min(rx1);
-		let iy1 = (oy + ch).min(ry1);
+		let ix1 = ox.saturating_add(cw).min(rx1);
+		let iy1 = oy.saturating_add(ch).min(ry1);
 		if ix0 >= ix1 || iy0 >= iy1 {
 			return;
 		}
@@ -1443,13 +1446,27 @@ impl Svga {
 		let (xres, _, depth, virt_width, x_offset, y_offset) = self.active_geometry();
 		let width = xres as usize;
 		let bpp = Self::bytes_per_pixel_for(depth) as usize;
-		let stride = xres.max(virt_width) as usize * bpp;
-		let x_off = x_offset as usize * bpp;
+		let Some(stride) = (xres.max(virt_width) as usize).checked_mul(bpp) else {
+			out.fill(OPAQUE_BLACK);
+			return;
+		};
+		let Some(x_off) = (x_offset as usize).checked_mul(bpp) else {
+			out.fill(OPAQUE_BLACK);
+			return;
+		};
 		let y_off = y_offset as usize;
 		let vram = &self.vram[..];
 		let pal32 = &self.palette32;
 		crate::raster::rows(out, width, y0 as usize, y1 as usize, |y, line| {
-			convert_line(depth, bpp, vram, pal32, (y + y_off) * stride + x_off, line);
+			let Some(row_src) = y
+				.checked_add(y_off)
+				.and_then(|r| r.checked_mul(stride))
+				.and_then(|o| o.checked_add(x_off))
+			else {
+				line.fill(OPAQUE_BLACK);
+				return;
+			};
+			convert_line(depth, bpp, vram, pal32, row_src, line);
 		});
 	}
 
@@ -1458,12 +1475,36 @@ impl Svga {
 	pub fn convert_rect(&self, x: u32, y: u32, w: u32, h: u32, out: &mut [u32]) {
 		let (xres, _, depth, virt_width, x_offset, y_offset) = self.active_geometry();
 		let bpp = Self::bytes_per_pixel_for(depth) as usize;
-		let stride = xres.max(virt_width) as usize * bpp;
-		let x_off = (x_offset + x) as usize * bpp;
+		let Some(stride) = (xres.max(virt_width) as usize).checked_mul(bpp) else {
+			out.fill(OPAQUE_BLACK);
+			return;
+		};
+		let Some(x_off) = (x_offset as usize)
+			.checked_add(x as usize)
+			.and_then(|px| px.checked_mul(bpp))
+		else {
+			out.fill(OPAQUE_BLACK);
+			return;
+		};
 		let wu = w as usize;
 		for r in 0..h as usize {
-			let row = y as usize + r + y_offset as usize;
-			convert_line(depth, bpp, &self.vram, &self.palette32, row * stride + x_off, &mut out[r * wu..(r + 1) * wu]);
+			let Some(dst_start) = r.checked_mul(wu) else {
+				break;
+			};
+			let Some(dst_end) = dst_start.checked_add(wu).filter(|&e| e <= out.len()) else {
+				break;
+			};
+			let line = &mut out[dst_start..dst_end];
+			let Some(row_src) = (y as usize)
+				.checked_add(r)
+				.and_then(|row| row.checked_add(y_offset as usize))
+				.and_then(|row| row.checked_mul(stride))
+				.and_then(|o| o.checked_add(x_off))
+			else {
+				line.fill(OPAQUE_BLACK);
+				continue;
+			};
+			convert_line(depth, bpp, &self.vram, &self.palette32, row_src, line);
 		}
 		self.composite_hw_cursor_rect(out, x, y, w, h);
 	}
@@ -1473,22 +1514,57 @@ impl Svga {
 	pub fn rect_hash(&self, x: u32, y: u32, w: u32, h: u32) -> u64 {
 		let (xres, _, depth, virt_width, x_offset, y_offset) = self.active_geometry();
 		let bpp = Self::bytes_per_pixel_for(depth) as usize;
-		let stride = xres.max(virt_width) as usize * bpp;
-		let x_off = (x_offset + x) as usize * bpp;
-		let len = w as usize * bpp;
 		let mut hash = 0xCBF2_9CE4_8422_2325u64;
+		let (Some(stride), Some(x_off), Some(len)) = (
+			(xres.max(virt_width) as usize).checked_mul(bpp),
+			(x_offset as usize).checked_add(x as usize).and_then(|px| px.checked_mul(bpp)),
+			(w as usize).checked_mul(bpp),
+		) else {
+			return hash;
+		};
 		let vram_len = self.vram.len();
-		if h > 0 && (y as usize + (h as usize - 1) + y_offset as usize) * stride + x_off + len <= vram_len {
-			let mut s = (y as usize + y_offset as usize) * stride + x_off;
-			let len_u64 = len as u64;
-			for _ in 0..h as usize {
-				hash = hash_bytes(hash ^ len_u64, &self.vram[s..s + len]);
-				s += stride;
-			}
+		let fast_start = (y as usize)
+			.checked_add(y_offset as usize)
+			.and_then(|row| row.checked_mul(stride))
+			.and_then(|o| o.checked_add(x_off));
+		let fast_end = if h > 0 {
+			(y as usize)
+				.checked_add(h as usize - 1)
+				.and_then(|row| row.checked_add(y_offset as usize))
+				.and_then(|row| row.checked_mul(stride))
+				.and_then(|o| o.checked_add(x_off))
+				.and_then(|o| o.checked_add(len))
 		} else {
+			None
+		};
+		if let (Some(mut s), Some(end)) = (fast_start, fast_end) {
+			if end <= vram_len {
+				let len_u64 = len as u64;
+				for _ in 0..h as usize {
+					hash = hash_bytes(hash ^ len_u64, &self.vram[s..s + len]);
+					s = s.saturating_add(stride);
+				}
+			} else {
+				for r in 0..h as usize {
+					let row = (y as usize)
+						.checked_add(r)
+						.and_then(|row| row.checked_add(y_offset as usize))
+						.and_then(|row| row.checked_mul(stride))
+						.and_then(|o| o.checked_add(x_off))
+						.and_then(|row_s| self.vram.get(row_s..row_s.saturating_add(len).min(vram_len)))
+						.unwrap_or(&[]);
+					hash = hash_bytes(hash ^ row.len() as u64, row);
+				}
+			}
+		} else if h > 0 {
 			for r in 0..h as usize {
-				let s = (y as usize + r + y_offset as usize) * stride + x_off;
-				let row = self.vram.get(s..(s + len).min(vram_len)).unwrap_or(&[]);
+				let row = (y as usize)
+					.checked_add(r)
+					.and_then(|row| row.checked_add(y_offset as usize))
+					.and_then(|row| row.checked_mul(stride))
+					.and_then(|o| o.checked_add(x_off))
+					.and_then(|row_s| self.vram.get(row_s..row_s.saturating_add(len).min(vram_len)))
+					.unwrap_or(&[]);
 				hash = hash_bytes(hash ^ row.len() as u64, row);
 			}
 		}
@@ -1552,15 +1628,18 @@ impl Svga {
 		self.relocate_lfb(num(v, "lfbBase") as u32);
 		self.index_reg = num(v, "indexReg") as u16;
 		self.dispi_id = num(v, "dispiId") as u16;
-		self.xres = num(v, "xres") as u32;
-		self.yres = num(v, "yres") as u32;
-		self.bpp = num(v, "bpp") as u32;
+		self.xres = (num(v, "xres") as u32).min(DISPI_MAX_XRES);
+		self.yres = (num(v, "yres") as u32).min(DISPI_MAX_YRES);
+		self.bpp = match num(v, "bpp") as u32 {
+			b @ (0 | 4 | 8 | 15 | 16 | 24 | 32) => b,
+			_ => 0,
+		};
 		self.enable = num(v, "enableFlags") as u16;
 		self.bank = num(v, "bank") as u32 & 0xFFFF;
-		self.virt_width = num(v, "virtWidth") as u32;
-		self.virt_height = num(v, "virtHeight") as u32;
-		self.x_offset = num(v, "xOffset") as u32;
-		self.y_offset = num(v, "yOffset") as u32;
+		self.virt_width = (num(v, "virtWidth") as u32).min(DISPI_MAX_XRES);
+		self.virt_height = (num(v, "virtHeight") as u32).min(DISPI_MAX_YRES * 4);
+		self.x_offset = (num(v, "xOffset") as u32).min(self.virt_width.max(self.xres));
+		self.y_offset = (num(v, "yOffset") as u32).min(self.virt_height.max(self.yres));
 		if v["mmioBase"].is_number() {
 			self.relocate_mmio(num(v, "mmioBase") as u32);
 		}
@@ -1572,22 +1651,49 @@ impl Svga {
 		}
 		if v["hwCursor"].is_object() {
 			let hc = &v["hwCursor"];
-			self.hw_cursor = HwCursor {
-				visible: hc["visible"].as_bool().unwrap_or(false),
-				x: hc["x"].as_i64().unwrap_or(0) as i32,
-				y: hc["y"].as_i64().unwrap_or(0) as i32,
-				hot_x: hc["hotX"].as_i64().unwrap_or(0) as i32,
-				hot_y: hc["hotY"].as_i64().unwrap_or(0) as i32,
-				width: num(hc, "width") as u32,
-				height: num(hc, "height") as u32,
-				revision: self.hw_cursor.revision.wrapping_add(1),
-				rgba: if hc["rgba"].is_string() {
-					Some(b64(&hc["rgba"]))
-				} else if let Some(a) = hc["rgba"].as_array() {
-					Some(a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect())
-				} else {
-					None
-				},
+			let raw_w = num(hc, "width") as u32;
+			let raw_h = num(hc, "height") as u32;
+			let raw_rgba = if hc["rgba"].is_string() {
+				Some(b64(&hc["rgba"]))
+			} else if let Some(a) = hc["rgba"].as_array() {
+				Some(a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect())
+			} else {
+				None
+			};
+			let valid_cursor = match raw_rgba.as_deref() {
+				Some(bytes) => raw_w > 0
+					&& raw_h > 0
+					&& raw_w
+						.checked_mul(raw_h)
+						.and_then(|n| n.checked_mul(4))
+						.is_some_and(|need| bytes.len() >= need as usize),
+				None => false,
+			};
+			self.hw_cursor = if valid_cursor {
+				HwCursor {
+					visible: hc["visible"].as_bool().unwrap_or(false),
+					x: hc["x"].as_i64().unwrap_or(0) as i32,
+					y: hc["y"].as_i64().unwrap_or(0) as i32,
+					hot_x: hc["hotX"].as_i64().unwrap_or(0) as i32,
+					hot_y: hc["hotY"].as_i64().unwrap_or(0) as i32,
+					width: raw_w,
+					height: raw_h,
+					revision: self.hw_cursor.revision.wrapping_add(1),
+					rgba: raw_rgba,
+				}
+			} else {
+				// No valid pixel buffer: clear dimensions/rgba; preserve visible only when rgba was absent.
+				HwCursor {
+					visible: raw_rgba.is_none() && hc["visible"].as_bool().unwrap_or(false),
+					x: hc["x"].as_i64().unwrap_or(0) as i32,
+					y: hc["y"].as_i64().unwrap_or(0) as i32,
+					hot_x: hc["hotX"].as_i64().unwrap_or(0) as i32,
+					hot_y: hc["hotY"].as_i64().unwrap_or(0) as i32,
+					width: 0,
+					height: 0,
+					revision: self.hw_cursor.revision.wrapping_add(1),
+					rgba: None,
+				}
 			};
 		}
 		let pal = b64(&v["palette"]);
@@ -1643,8 +1749,12 @@ impl Svga {
 #[inline]
 fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src: usize, line: &mut [u32]) {
 	let size = vram.len();
-	let whole = row_src + line.len() * bpp <= size;
-	let px_ok = |src: usize| whole || src + bpp <= size;
+	let whole = line
+		.len()
+		.checked_mul(bpp)
+		.and_then(|n| row_src.checked_add(n))
+		.is_some_and(|end| end <= size);
+	let px_ok = |src: usize| whole || src.checked_add(bpp).is_some_and(|end| end <= size);
 	match depth {
 		32 => {
 			if whole {
@@ -2112,5 +2222,47 @@ mod tests {
 		assert!(dband2.0 <= 20 && dband2.1 > 20);
 		let rband = s.take_dirty_band().expect("take_display_dirty_band must not clear dirty");
 		assert!(rband.0 <= 20 && rband.1 > 20);
+	}
+
+	#[test]
+	fn import_state_clamps_geometry_and_rejects_short_hw_cursor() {
+		let mut s = Svga::new(16 << 20);
+		let bad = json!({
+			"lfbBase": LFB_BASE_DEFAULT,
+			"xres": 99_999,
+			"yres": 99_999,
+			"bpp": 17,
+			"enableFlags": 0x41,
+			"virtWidth": 120_000,
+			"virtHeight": 120_000,
+			"xOffset": 50_000,
+			"yOffset": 50_000,
+			"hwCursor": {
+				"visible": true,
+				"x": 10,
+				"y": 10,
+				"hotX": 0,
+				"hotY": 0,
+				"width": 64,
+				"height": 64,
+				"rgba": [0, 0, 0, 255],
+			}
+		});
+		s.import_state(&bad);
+		assert_eq!(s.xres, DISPI_MAX_XRES);
+		assert_eq!(s.yres, DISPI_MAX_YRES);
+		assert_eq!(s.bpp, 0);
+		assert!(s.virt_width <= DISPI_MAX_XRES);
+		assert!(s.virt_height <= DISPI_MAX_YRES * 4);
+		assert!(s.x_offset <= s.virt_width.max(s.xres));
+		assert!(s.y_offset <= s.virt_height.max(s.yres));
+		assert!(!s.hw_cursor.visible);
+		assert_eq!(s.hw_cursor.width, 0);
+		assert_eq!(s.hw_cursor.height, 0);
+		assert!(s.hw_cursor.rgba.is_none());
+
+		let mut out = Vec::new();
+		s.convert_rows(&mut out, 0, 0);
+		let _ = s.rect_hash(u32::MAX, u32::MAX, 16, 16);
 	}
 }

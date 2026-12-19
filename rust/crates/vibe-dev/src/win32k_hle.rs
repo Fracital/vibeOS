@@ -227,6 +227,8 @@ struct GdiScratch {
 	row_buf: Vec<u8>,
 	chunks: Vec<(u64, usize)>,
 	dst_chunks: Vec<(u64, usize)>,
+	flat_dst_chunks: Vec<(u64, usize)>,
+	dst_row_ranges: Vec<(usize, usize)>,
 	rows_meta: Vec<(u32, usize)>,
 }
 
@@ -475,6 +477,29 @@ impl Ctx<'_> {
 		let r = self.cpu.sys.translate(self.hw, va as u64, if write { Access::Write } else { Access::Read }, 0);
 		self.cpu.sys.cr2 = cr2;
 		r.ok()
+	}
+
+	fn append_chunks_into(&mut self, va: u32, len: usize, write: bool, out: &mut Vec<(u64, usize)>) -> Option<(usize, usize)> {
+		let start = out.len();
+		let mut done = 0;
+		while done < len {
+			let cur = va.wrapping_add(done as u32);
+			let n = (len - done).min(0x1000 - (cur & 0xfff) as usize);
+			out.push((self.tr(cur, write)?, n));
+			done += n;
+		}
+		Some((start, out.len()))
+	}
+
+	fn write_pretranslated(&mut self, data: &[u8], chunks: &[(u64, usize)]) -> Option<()> {
+		let mut o = 0;
+		for &(pa, n) in chunks {
+			if !self.hw.write(pa, &data[o..o + n]) {
+				return None;
+			}
+			o += n;
+		}
+		Some(())
 	}
 
 	fn chunks_into(&mut self, va: u32, len: usize, write: bool, out: &mut Vec<(u64, usize)>) -> Option<()> {
@@ -1575,8 +1600,18 @@ impl Win32kHle {
 			let expected = ctx.read(src, n)?;
 			return self.begin_diff(ctx, ti, vec![(dst, n)], expected, format!("dst=0x{:x} src=0x{:x} n={}", dst, src, n));
 		}
-		ctx.chunks_into(dst, n, true, &mut self.scratch.dst_chunks)?;
-		Self::move_guest_scratch(ctx, dst, src, n, &mut self.scratch)?;
+		if n > 0 && dst != src {
+			ctx.chunks_into(dst, n, true, &mut self.scratch.dst_chunks)?;
+			if n <= STACK_ROW_BYTES {
+				let mut stack = [0u8; STACK_ROW_BYTES];
+				ctx.read_into(src, &mut stack[..n], &mut self.scratch.chunks)?;
+				ctx.write_pretranslated(&stack[..n], &self.scratch.dst_chunks)?;
+			} else {
+				self.scratch.row_buf.resize(n, 0);
+				ctx.read_into(src, &mut self.scratch.row_buf[..n], &mut self.scratch.chunks)?;
+				ctx.write_pretranslated(&self.scratch.row_buf[..n], &self.scratch.dst_chunks)?;
+			}
+		}
 		ctx.ret(0, 3)?;
 		Some(Outcome::Return)
 	}
@@ -1693,11 +1728,15 @@ impl Win32kHle {
 			let expected = self.scratch.dst_buf[..dst_total].to_vec();
 			return self.begin_diff(ctx, ti, rows, expected, format!("cx={} cy={} srcLeft={}", cx, cy, src_left));
 		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(self.scratch.rows_meta.len());
 		for &(va, len) in &self.scratch.rows_meta {
-			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
 		}
-		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
-			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
 		}
 		ctx.ret(0, 11)?;
 		Some(Outcome::Return)
@@ -1887,11 +1926,15 @@ impl Win32kHle {
 				}
 			}
 		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(self.scratch.rows_meta.len());
 		for &(va, len) in &self.scratch.rows_meta {
-			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
 		}
-		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
-			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
 		}
 		ctx.ret(1, ret_args)?;
 		Some(Outcome::Return)
@@ -1986,11 +2029,15 @@ impl Win32kHle {
 				_ => return Some(Outcome::Decline),
 			}
 		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(self.scratch.rows_meta.len());
 		for &(va, len) in &self.scratch.rows_meta {
-			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
 		}
-		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
-			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
 		}
 		ctx.ret(1, ret_args)?;
 		Some(Outcome::Return)
@@ -2039,11 +2086,15 @@ impl Win32kHle {
 				dr[x * 4 + 3] = 0;
 			}
 		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(self.scratch.rows_meta.len());
 		for &(va, len) in &self.scratch.rows_meta {
-			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
 		}
-		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
-			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
 		}
 		ctx.ret(1, ret_args)?;
 		Some(Outcome::Return)
@@ -2096,14 +2147,17 @@ impl Win32kHle {
 			return self.begin_diff(ctx, ti, rows, expected, format!("fill cx={} cy={} color=0x{:08x}", cx, cy, color));
 		}
 
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(cy_u);
 		for y in 0..cy_u {
-			ctx.chunks_into(row_va(dst0, dst_info.delta, y as i64, n)?, n, true, &mut self.scratch.dst_chunks)?;
+			let range = ctx.append_chunks_into(row_va(dst0, dst_info.delta, y as i64, n)?, n, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
 		}
 		self.scratch.row_buf.resize(n, 0);
 		fill_u32_row(&mut self.scratch.row_buf[..n], color_le);
-		for y in 0..cy_u {
-			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
-			ctx.write_with_chunks(dv, &self.scratch.row_buf[..n], &mut self.scratch.dst_chunks)?;
+		for &(start, end) in &self.scratch.dst_row_ranges {
+			ctx.write_pretranslated(&self.scratch.row_buf[..n], &self.scratch.flat_dst_chunks[start..end])?;
 		}
 		ctx.ret(1, ret_args)?;
 		Some(Outcome::Return)
@@ -2237,11 +2291,15 @@ impl Win32kHle {
 			let expected = self.scratch.dst_buf[..total].to_vec();
 			return self.begin_diff(ctx, ti, rows, expected, format!("alpha cx={} cy={} sca={} fmt={}", cx, cy, sca, alpha_fmt));
 		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(self.scratch.rows_meta.len());
 		for &(va, len) in &self.scratch.rows_meta {
-			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
 		}
-		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
-			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
 		}
 		ctx.ret(1, 7)?;
 		Some(Outcome::Return)
@@ -2324,11 +2382,15 @@ impl Win32kHle {
 			let expected = self.scratch.dst_buf[..total].to_vec();
 			return self.begin_diff(ctx, ti, rows, expected, format!("trans cx={} cy={} key=0x{:08x}", cx, cy, trans_color));
 		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(self.scratch.rows_meta.len());
 		for &(va, len) in &self.scratch.rows_meta {
-			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
 		}
-		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
-			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
 		}
 		ctx.ret(1, 8)?;
 		Some(Outcome::Return)
@@ -2413,11 +2475,15 @@ impl Win32kHle {
 			let expected = self.scratch.dst_buf[..dst_total].to_vec();
 			return self.begin_diff(ctx, ti, rows, expected, format!("stretch {}x{}->{}x{}", sw, sh, dw, dh));
 		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(self.scratch.rows_meta.len());
 		for &(va, len) in &self.scratch.rows_meta {
-			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
 		}
-		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
-			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
 		}
 		ctx.ret(1, 11)?;
 		Some(Outcome::Return)
@@ -2465,6 +2531,8 @@ impl Win32kHle {
 		}
 		let mut rects = Vec::with_capacity(n_mesh as usize);
 		let mut total_bytes: u64 = 0;
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
 		for i in 0..n_mesh {
 			let va = p_mesh.checked_add(i.checked_mul(8)?)?;
 			let b = ctx.read_fixed::<8>(va)?;
@@ -2490,19 +2558,21 @@ impl Win32kHle {
 			if total_bytes > MAX_BLIT_BYTES {
 				return Some(Outcome::Decline);
 			}
-			// Validate every destination page before writing any pixel.
+			// Translate every destination page once before writing any pixel.
 			let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
 			let n = cx as usize * 4;
+			let row_range_start = self.scratch.dst_row_ranges.len();
 			for y in 0..cy as i64 {
-				ctx.chunks_into(row_va(dst0, dst_info.delta, y, n)?, n, true, &mut self.scratch.dst_chunks)?;
+				let range = ctx.append_chunks_into(row_va(dst0, dst_info.delta, y, n)?, n, true, &mut self.scratch.flat_dst_chunks)?;
+				self.scratch.dst_row_ranges.push(range);
 			}
-			rects.push((clipped, v0, v1));
+			rects.push((clipped, v0, v1, row_range_start));
 		}
 
 		if self.diff {
 			let mut rows = Vec::new();
 			let mut expected = Vec::with_capacity(total_bytes as usize);
-			for &(clipped, v0, v1) in &rects {
+			for &(clipped, v0, v1, _) in &rects {
 				let n = (clipped.2 - clipped.0) as usize * 4;
 				let cy_u = (clipped.3 - clipped.1) as usize;
 				let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
@@ -2516,21 +2586,20 @@ impl Win32kHle {
 			return self.begin_diff(ctx, ti, rows, expected, format!("grad nMesh={} mode={}", n_mesh, mode));
 		}
 
-		for &(clipped, v0, v1) in &rects {
+		for &(clipped, v0, v1, row_range_start) in &rects {
 			let n = (clipped.2 - clipped.0) as usize * 4;
 			let cy_u = (clipped.3 - clipped.1) as usize;
-			let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+			let row_ranges = &self.scratch.dst_row_ranges[row_range_start..row_range_start + cy_u];
 			self.scratch.row_buf.resize(n, 0);
 			if mode == GRADIENT_FILL_RECT_V {
 				let y0 = v0.1.min(v1.1) as i64;
 				let span = (v1.1 as i64 - v0.1 as i64).abs().max(1);
 				let (c0, c1) = if v0.1 <= v1.1 { (v0, v1) } else { (v1, v0) };
-				for y in 0..cy_u {
+				for (y, &(start, end)) in row_ranges.iter().enumerate() {
 					let pos = (clipped.1 as i64 + y as i64 - y0).clamp(0, span);
 					let color = lerp_gradient_bgra(c0, c1, pos, span);
 					fill_u32_row(&mut self.scratch.row_buf[..n], color.to_le_bytes());
-					let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
-					ctx.write_with_chunks(dv, &self.scratch.row_buf[..n], &mut self.scratch.dst_chunks)?;
+					ctx.write_pretranslated(&self.scratch.row_buf[..n], &self.scratch.flat_dst_chunks[start..end])?;
 				}
 			} else {
 				let x0 = v0.0.min(v1.0) as i64;
@@ -2541,9 +2610,8 @@ impl Win32kHle {
 					let color = lerp_gradient_bgra(c0, c1, pos, span);
 					self.scratch.row_buf[x * 4..x * 4 + 4].copy_from_slice(&color.to_le_bytes());
 				}
-				for y in 0..cy_u {
-					let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
-					ctx.write_with_chunks(dv, &self.scratch.row_buf[..n], &mut self.scratch.dst_chunks)?;
+				for &(start, end) in row_ranges {
+					ctx.write_pretranslated(&self.scratch.row_buf[..n], &self.scratch.flat_dst_chunks[start..end])?;
 				}
 			}
 		}

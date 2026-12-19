@@ -59,14 +59,12 @@ const SWP_SHOWWINDOW: u64 = 0x0040;
 const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
 
 const RDW_INVALIDATE: u64 = 0x0001;
-#[cfg(test)]
 const RDW_ERASE: u64 = 0x0004;
 const RDW_ALLCHILDREN: u64 = 0x0080;
 #[cfg(test)]
 const RDW_UPDATENOW: u64 = 0x0100;
 #[cfg(test)]
 const RDW_ERASENOW: u64 = 0x0200;
-#[cfg(test)]
 const RDW_FRAME: u64 = 0x0400;
 
 /// Maximum guest RAM size for the physical USER32.dll fallback scan (512 MiB).
@@ -174,6 +172,21 @@ struct User32ShellApi {
 impl User32ShellApi {
 	fn has_any(&self) -> bool {
 		self.find_window_va != 0 || self.redraw_window_va != 0 || self.get_foreground_va != 0
+	}
+
+	fn has_all(&self) -> bool {
+		self.find_window_va != 0
+			&& self.get_window_va != 0
+			&& self.get_window_rect_va != 0
+			&& self.set_window_pos_va != 0
+			&& self.send_msg_timeout_va != 0
+			&& self.send_notify_msg_va != 0
+			&& self.post_msg_va != 0
+			&& self.redraw_window_va != 0
+			&& self.get_foreground_va != 0
+			&& self.is_zoomed_va != 0
+			&& self.is_window_visible_va != 0
+			&& self.system_params_info_va != 0
 	}
 
 	fn notify_va(&self) -> u64 {
@@ -1025,16 +1038,18 @@ impl DisplayResizer {
 						&& (cpu.mode == Mode::Bits64) == saved.is_64bit
 					{
 						if let Some(target) = self.target.as_mut() {
-							// Re-scan USER32 exports under the live Ring 3 process CR3 so pages
-							// that were not present in the idle CR3 at discovery time resolve now.
-							refresh_user32_shell_exports(
-								cpu,
-								&hw.ram,
-								target.base_va,
-								target.is_64bit,
-								target.is_win9x,
-								&mut target.shell,
-							);
+							// Re-scan USER32 exports under the live Ring 3 process CR3 only when
+							// any export is still missing (pages not present at discovery time).
+							if !target.shell.has_all() {
+								refresh_user32_shell_exports(
+									cpu,
+									&hw.ram,
+									target.base_va,
+									target.is_64bit,
+									target.is_win9x,
+									&mut target.shell,
+								);
+							}
 							if target.get_proc_addr_va == 0
 								&& (target.shell.set_window_pos_va == 0
 									|| target.shell.redraw_window_va == 0
@@ -1458,9 +1473,23 @@ fn is_shell_export_name(fname: &str, is_win9x: bool) -> bool {
 			| "IsZoomed"
 			| "IsWindowVisible"
 	) || if is_win9x {
-		matches!(fname, "FindWindowA" | "SendMessageTimeoutA" | "SendNotifyMessageA" | "PostMessageA")
+		matches!(
+			fname,
+			"FindWindowA"
+				| "SendMessageTimeoutA"
+				| "SendNotifyMessageA"
+				| "PostMessageA"
+				| "SystemParametersInfoA"
+		)
 	} else {
-		matches!(fname, "FindWindowW" | "SendMessageTimeoutW" | "SendNotifyMessageW" | "PostMessageW")
+		matches!(
+			fname,
+			"FindWindowW"
+				| "SendMessageTimeoutW"
+				| "SendNotifyMessageW"
+				| "PostMessageW"
+				| "SystemParametersInfoW"
+		)
 	}
 }
 
@@ -1578,7 +1607,7 @@ fn dispatch_shell_step(
 			| SWP_NOACTIVATE
 			| SWP_SHOWWINDOW
 			| if is_shell { 0 } else { SWP_ASYNCWINDOWPOS };
-		let rdw_shell = RDW_INVALIDATE | RDW_ALLCHILDREN;
+		let rdw_shell = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME;
 
 		match st.step {
 			ShellStep::ResolveSetWindowPos => {
@@ -2661,7 +2690,7 @@ fn refresh_user32_shell_exports(
 	is_win9x: bool,
 	shell: &mut User32ShellApi,
 ) {
-	if base < 0x10000 || read_u16_v(cpu, ram, base) != Some(0x5A4D) {
+	if shell.has_all() || base < 0x10000 || read_u16_v(cpu, ram, base) != Some(0x5A4D) {
 		return;
 	}
 	let Some(lfanew) = read_u32_v(cpu, ram, base + 0x3C).map(|v| v as u64) else { return };
@@ -4973,5 +5002,29 @@ mod tests {
 	fn redraw_flags_include_sync_update_and_erase() {
 		let flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_ERASENOW | RDW_FRAME;
 		assert_eq!(flags, 0x0785);
+	}
+
+	#[test]
+	fn shell_exports_include_system_parameters_info_and_has_all() {
+		assert!(is_shell_export_name("SystemParametersInfoW", false));
+		assert!(!is_shell_export_name("SystemParametersInfoW", true));
+		assert!(is_shell_export_name("SystemParametersInfoA", true));
+		assert!(!is_shell_export_name("SystemParametersInfoA", false));
+		let mut shell = User32ShellApi::default();
+		assert!(!shell.has_all());
+		shell.find_window_va = 1;
+		shell.get_window_va = 2;
+		shell.get_window_rect_va = 3;
+		shell.set_window_pos_va = 4;
+		shell.send_msg_timeout_va = 5;
+		shell.send_notify_msg_va = 6;
+		shell.post_msg_va = 7;
+		shell.redraw_window_va = 8;
+		shell.get_foreground_va = 9;
+		shell.is_zoomed_va = 10;
+		shell.is_window_visible_va = 11;
+		assert!(!shell.has_all());
+		shell.system_params_info_va = 12;
+		assert!(shell.has_all());
 	}
 }

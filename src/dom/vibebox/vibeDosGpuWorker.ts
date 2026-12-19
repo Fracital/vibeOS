@@ -394,6 +394,194 @@ void main() {
 }
 `;
 
+export const GPU_PIXEL_FMT = {
+	BGRA32: 0,
+	BGR24: 1,
+	RGB565: 2,
+	RGB555: 3,
+	R8_PALETTE: 4,
+} as const;
+
+export const MAX_GPU_CMDS_PER_FRAME = 1024;
+export const MAX_GPU_PIXELS_PER_FRAME = 16_777_216;
+
+// WGSL pixel-format unpack shader matching rust/crates/vibe-dev/src/gpu_cmd.rs (GpuPixelFmt)
+// and svga.rs::convert_line bit-for-bit. All offsets are bounds-checked against uUnpack.vramBytes.
+export const WGSL_UNPACK_SHADER = /* wgsl */ `
+struct UnpackUniforms {
+	dstWidth: u32,
+	dstHeight: u32,
+	srcOffset: u32,
+	srcStride: u32,
+	fmt: u32,
+	vramBytes: u32,
+	_pad0: u32,
+	_pad1: u32,
+};
+
+@group(0) @binding(0) var<storage, read> uVram: array<u32>;
+@group(0) @binding(1) var<uniform> uPalette: array<u32, 256>;
+@group(0) @binding(2) var<uniform> uUnpack: UnpackUniforms;
+
+fn read_vram_byte(byteOff: u32) -> u32 {
+	if (byteOff >= uUnpack.vramBytes) {
+		return 0u;
+	}
+	let wordIdx = byteOff >> 2u;
+	let shift = (byteOff & 3u) << 3u;
+	return (uVram[wordIdx] >> shift) & 0xFFu;
+}
+
+fn unpack_pixel(x: u32, y: u32) -> vec4<f32> {
+	let rowBase = uUnpack.srcOffset + y * uUnpack.srcStride;
+	let fmt = uUnpack.fmt;
+	if (fmt == 0u) {
+		// BGRA32 -> opaque RGBA
+		let off = rowBase + x * 4u;
+		if (off + 3u >= uUnpack.vramBytes) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+		let b = f32(read_vram_byte(off)) / 255.0;
+		let g = f32(read_vram_byte(off + 1u)) / 255.0;
+		let r = f32(read_vram_byte(off + 2u)) / 255.0;
+		return vec4<f32>(r, g, b, 1.0);
+	}
+	if (fmt == 1u) {
+		// BGR24 -> opaque RGBA
+		let off = rowBase + x * 3u;
+		if (off + 2u >= uUnpack.vramBytes) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+		let b = f32(read_vram_byte(off)) / 255.0;
+		let g = f32(read_vram_byte(off + 1u)) / 255.0;
+		let r = f32(read_vram_byte(off + 2u)) / 255.0;
+		return vec4<f32>(r, g, b, 1.0);
+	}
+	if (fmt == 2u) {
+		// RGB565 little-endian
+		let off = rowBase + x * 2u;
+		if (off + 1u >= uUnpack.vramBytes) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+		let px = read_vram_byte(off) | (read_vram_byte(off + 1u) << 8u);
+		let r5 = (px >> 11u) & 0x1Fu;
+		let g6 = (px >> 5u) & 0x3Fu;
+		let b5 = px & 0x1Fu;
+		let r8 = (r5 << 3u) | (r5 >> 2u);
+		let g8 = (g6 << 2u) | (g6 >> 4u);
+		let b8 = (b5 << 3u) | (b5 >> 2u);
+		return vec4<f32>(f32(r8) / 255.0, f32(g8) / 255.0, f32(b8) / 255.0, 1.0);
+	}
+	if (fmt == 3u) {
+		// RGB555 little-endian
+		let off = rowBase + x * 2u;
+		if (off + 1u >= uUnpack.vramBytes) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+		let px = read_vram_byte(off) | (read_vram_byte(off + 1u) << 8u);
+		let r5 = (px >> 10u) & 0x1Fu;
+		let g5 = (px >> 5u) & 0x1Fu;
+		let b5 = px & 0x1Fu;
+		let r8 = (r5 << 3u) | (r5 >> 2u);
+		let g8 = (g5 << 3u) | (g5 >> 2u);
+		let b8 = (b5 << 3u) | (b5 >> 2u);
+		return vec4<f32>(f32(r8) / 255.0, f32(g8) / 255.0, f32(b8) / 255.0, 1.0);
+	}
+	// R8 palette lookup (packed RGBA u32: R in low byte, G, B, A)
+	let off = rowBase + x;
+	if (off >= uUnpack.vramBytes) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+	let idx = read_vram_byte(off);
+	let p = uPalette[idx];
+	let r = f32(p & 0xFFu) / 255.0;
+	let g = f32((p >> 8u) & 0xFFu) / 255.0;
+	let b = f32((p >> 16u) & 0xFFu) / 255.0;
+	return vec4<f32>(r, g, b, 1.0);
+}
+
+@fragment
+fn fs_unpack(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+	let x = u32(pos.x);
+	let y = u32(pos.y);
+	if (x >= uUnpack.dstWidth || y >= uUnpack.dstHeight) {
+		return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+	}
+	return unpack_pixel(x, y);
+}
+`;
+
+// GLSL ES 3.0 pixel-format unpack shaders for WebGL2 (R8UI raw VRAM texture + 256x1 RGBA8 palette).
+export const GLSL_UNPACK_VERTEX_SHADER = `#version 300 es
+void main() {
+	vec2 pos = vec2(
+		gl_VertexID == 1 ? 3.0 : -1.0,
+		gl_VertexID == 2 ? 3.0 : -1.0
+	);
+	gl_Position = vec4(pos, 0.0, 1.0);
+}
+`;
+
+export const GLSL_UNPACK_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+precision highp int;
+uniform highp usampler2D uRawVram;
+uniform sampler2D uPalette;
+uniform uvec4 uRect;   // dstW, dstH, srcOffset, srcStride
+uniform uvec2 uParams; // fmt (0..4), vramTexWidth
+out vec4 fragColor;
+
+uint readVramByte(uint byteOff) {
+	uint texW = max(uParams.y, 1u);
+	int tx = int(byteOff % texW);
+	int ty = int(byteOff / texW);
+	return texelFetch(uRawVram, ivec2(tx, ty), 0).r;
+}
+
+void main() {
+	uint x = uint(gl_FragCoord.x);
+	uint y = uint(gl_FragCoord.y);
+	if (x >= uRect.x || y >= uRect.y) {
+		fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+		return;
+	}
+	uint rowBase = uRect.z + y * uRect.w;
+	uint fmt = uParams.x;
+	if (fmt == 0u) {
+		uint off = rowBase + x * 4u;
+		float b = float(readVramByte(off)) / 255.0;
+		float g = float(readVramByte(off + 1u)) / 255.0;
+		float r = float(readVramByte(off + 2u)) / 255.0;
+		fragColor = vec4(r, g, b, 1.0);
+		return;
+	}
+	if (fmt == 1u) {
+		uint off = rowBase + x * 3u;
+		float b = float(readVramByte(off)) / 255.0;
+		float g = float(readVramByte(off + 1u)) / 255.0;
+		float r = float(readVramByte(off + 2u)) / 255.0;
+		fragColor = vec4(r, g, b, 1.0);
+		return;
+	}
+	if (fmt == 2u) {
+		uint off = rowBase + x * 2u;
+		uint px = readVramByte(off) | (readVramByte(off + 1u) << 8u);
+		uint r5 = (px >> 11u) & 0x1Fu;
+		uint g6 = (px >> 5u) & 0x3Fu;
+		uint b5 = px & 0x1Fu;
+		uint r8 = (r5 << 3u) | (r5 >> 2u);
+		uint g8 = (g6 << 2u) | (g6 >> 4u);
+		uint b8 = (b5 << 3u) | (b5 >> 2u);
+		fragColor = vec4(float(r8) / 255.0, float(g8) / 255.0, float(b8) / 255.0, 1.0);
+		return;
+	}
+	if (fmt == 3u) {
+		uint off = rowBase + x * 2u;
+		uint px = readVramByte(off) | (readVramByte(off + 1u) << 8u);
+		uint r5 = (px >> 10u) & 0x1Fu;
+		uint g5 = (px >> 5u) & 0x1Fu;
+		uint b5 = px & 0x1Fu;
+		uint r8 = (r5 << 3u) | (r5 >> 2u);
+		uint g8 = (g5 << 3u) | (g5 >> 2u);
+		uint b8 = (b5 << 3u) | (b5 >> 2u);
+		fragColor = vec4(float(r8) / 255.0, float(g8) / 255.0, float(b8) / 255.0, 1.0);
+		return;
+	}
+	uint idx = readVramByte(rowBase + x);
+	fragColor = vec4(texelFetch(uPalette, ivec2(int(idx), 0), 0).rgb, 1.0);
+}
+`;
+
 function normalizeShaderMode(mode: unknown): VibeDosShaderMode {
 	if (mode === 'linear' || mode === 'crt') return mode;
 	return 'nearest';
@@ -1043,10 +1231,11 @@ class VibeDosGpuRenderer {
 		const tornMeta = seqAfter !== meta.seq;
 		const width = meta.width;
 		const height = meta.height;
-		if (width <= 0 || height <= 0) return false;
+		const maxTex = this.gpuInfo?.maxTextureSize ?? 4096;
+		if (width <= 0 || height <= 0 || width > maxTex || height > maxTex) return false;
 
 		const pixelCount = width * height;
-		if (pixelCount * 4 > videoBytes.byteLength) return false;
+		if (!Number.isSafeInteger(pixelCount) || pixelCount * 4 > videoBytes.byteLength) return false;
 
 		const resized = width !== this.width || height !== this.height;
 		const consecutive = !tornMeta && this.lastSeq !== 0 && meta.seq === this.lastSeq + 1;
@@ -1110,6 +1299,9 @@ class VibeDosGpuRenderer {
 	}
 
 	private resizeTarget(canvas: OffscreenCanvas, width: number, height: number): void {
+		const maxTex = this.gpuInfo?.maxTextureSize ?? 4096;
+		width = Math.max(1, Math.min(Math.trunc(width), maxTex));
+		height = Math.max(1, Math.min(Math.trunc(height), maxTex));
 		canvas.width = width;
 		canvas.height = height;
 		this.shadowValid = false;

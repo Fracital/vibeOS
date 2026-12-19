@@ -16,6 +16,7 @@ pub mod dma;
 pub mod dos_extenders;
 pub mod dos_kernel;
 pub mod e1000;
+pub mod gpu_cmd;
 pub mod guest_mouse_sync;
 pub mod guest_windows;
 pub mod hle64;

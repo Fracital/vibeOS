@@ -445,10 +445,12 @@ impl Display {
 		for &t in &self.header.tiles[first..first + n] {
 			let tx = t & 0xFFFF;
 			let ty = t >> 16;
-			let x = tx * TILE;
-			let y = ty * TILE;
-			self.scratch_rects.push((x, y, TILE.min(w_frame - x), TILE.min(h_frame - y)));
-			self.scratch_tiles.push((ty * self.tiles_x + tx) as usize);
+			let x = tx.saturating_mul(TILE);
+			let y = ty.saturating_mul(TILE);
+			let tw = TILE.min(w_frame.saturating_sub(x));
+			let th = TILE.min(h_frame.saturating_sub(y));
+			self.scratch_rects.push((x, y, tw, th));
+			self.scratch_tiles.push((ty.saturating_mul(self.tiles_x).saturating_add(tx)) as usize);
 		}
 		let (svga, vga, ram) = (&m.board.hw.svga, &m.board.hw.vga, &m.board.hw.ram[..]);
 		let layout = self.layout;
@@ -517,8 +519,8 @@ impl Display {
 	}
 
 	fn tile_rect(&self, tx: u32, ty: u32) -> (u32, u32, u32, u32) {
-		let (x, y) = (tx * TILE, ty * TILE);
-		(x, y, TILE.min(self.frame_w() - x), TILE.min(self.frame_h() - y))
+		let (x, y) = (tx.saturating_mul(TILE), ty.saturating_mul(TILE));
+		(x, y, TILE.min(self.frame_w().saturating_sub(x)), TILE.min(self.frame_h().saturating_sub(y)))
 	}
 
 	fn frame_w(&self) -> u32 {
@@ -541,7 +543,14 @@ impl Display {
 		self.layout = layout;
 		self.tiles_x = w.div_ceil(TILE);
 		self.tiles_y = h.div_ceil(TILE);
-		let n = (self.tiles_x * self.tiles_y) as usize;
+		let n = (self.tiles_x as usize)
+			.checked_mul(self.tiles_y as usize)
+			.unwrap_or(0)
+			.min(MAX_TILES);
+		if n == 0 && (self.tiles_x > 0 && self.tiles_y > 0) {
+			self.tiles_x = 0;
+			self.tiles_y = 0;
+		}
 		self.hashes.clear();
 		self.hashes.resize(n, 0);
 		self.hash_valid.clear();

@@ -6437,7 +6437,10 @@ impl NativeWinWasm {
 			WindowsEdition::Win8 | WindowsEdition::Win81 | WindowsEdition::Win11 => 16,
 			_ => 8,
 		};
-		let clock_w = (tw + 12).max(52);
+		let clock_w = match self.edition {
+			WindowsEdition::WinXp => (tw + 16).max(66),
+			_ => (tw + 12).max(52),
+		};
 		let clock_x = (w - right_pad - clock_w).max(8);
 		let icon_h = (tb_h - 6).clamp(16, 26);
 		let icon_y = tb_y + (tb_h - icon_h) / 2;
@@ -26279,6 +26282,40 @@ fn draw_win7_elliptical_title_glow(
 	}
 }
 
+/// Authentic Windows XP Luna circular blue Hide Inactive Icons button (`<` collapsed, `>` expanded).
+fn draw_xp_tray_chevron(surf: &mut Surface, r: Rect, expanded: bool, hovered: bool) {
+	let cx = r.x + r.w / 2;
+	let cy = r.y + r.h / 2;
+	let rad = 7i32;
+	for dy in -rad..=rad {
+		for dx in -rad..=rad {
+			let d2 = dx * dx + dy * dy;
+			if d2 > rad * rad {
+				continue;
+			}
+			let col = if d2 >= (rad - 1) * (rad - 1) {
+				Rgba8::new(0x0D, 0x39, 0x80, 0xFF)
+			} else if hovered {
+				if dy < 0 { Rgba8::new(0x6C, 0xB8, 0xF8, 0xFF) } else { Rgba8::new(0x2E, 0x7A, 0xD8, 0xFF) }
+			} else if dy < 0 {
+				Rgba8::new(0x4F, 0x9F, 0xEA, 0xFF)
+			} else {
+				Rgba8::new(0x1E, 0x62, 0xBF, 0xFF)
+			};
+			surf.blend_pixel(cx + dx, cy + dy, col);
+		}
+	}
+	let fg = Rgba8::new(0xFF, 0xFF, 0xFF, 0xFF);
+	let dir = if expanded { 1 } else { -1 };
+	for i in 0..=3i32 {
+		let px = cx + dir * (2 - i);
+		surf.blend_pixel(px, cy - i, fg);
+		surf.blend_pixel(px, cy + i, fg);
+		surf.blend_pixel(px - dir, cy - i, fg);
+		surf.blend_pixel(px - dir, cy + i, fg);
+	}
+}
+
 /// Exact 7x4 1px crisp tray chevron (`^`) centered inside `r`.
 fn draw_tray_chevron_7x4(surf: &mut Surface, r: Rect, col: Rgba8, shadow: Option<Rgba8>) {
 	let x0 = r.x + (r.w - 7) / 2;
@@ -26464,7 +26501,12 @@ fn draw_system_tray(
 		return;
 	}
 
-	draw_tray_chevron_7x4(surf, tray.chevron, fg, shadow);
+	if edition == WindowsEdition::WinXp {
+		let chev_hovered = rect_contains(tray.chevron, pointer.0, pointer.1);
+		draw_xp_tray_chevron(surf, tray.chevron, active_flyout == TrayFlyout::Overflow, chev_hovered);
+	} else {
+		draw_tray_chevron_7x4(surf, tray.chevron, fg, shadow);
+	}
 	draw_tray_network_icon(surf, tray.network, wifi_connected, fg);
 	draw_tray_volume_icon(surf, tray.volume, muted, volume_level, fg);
 

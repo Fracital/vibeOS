@@ -6,7 +6,10 @@
 
 #![cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code))]
 
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use vibe_cpu::Bus;
 use vibe_dev::machine::Machine;
@@ -15,6 +18,18 @@ use vibe_dev::ram::PCI_HOLE_START;
 use crate::engine::{CpuState, Engine, EngineProfileProbe, RunStats};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use crate::kvm_backend::{abi, KvmExit, KvmSession};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const SYNC_MSRS: [u32; 8] = [
+	abi::MSR_IA32_SYSENTER_CS,
+	abi::MSR_IA32_SYSENTER_ESP,
+	abi::MSR_IA32_SYSENTER_EIP,
+	abi::MSR_STAR,
+	abi::MSR_LSTAR,
+	abi::MSR_CSTAR,
+	abi::MSR_SFMASK,
+	abi::MSR_KERNEL_GS_BASE,
+];
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn seg_to_kvm(seg: vibe_cpu::Segment, attr: u16) -> abi::KvmSegment {
@@ -92,44 +107,241 @@ fn kvm_to_sys_seg(k: abi::KvmSegment) -> vibe_cpu::system::SysSeg {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn fpu_to_kvm(f: &vibe_cpu::fpu::Fpu) -> abi::KvmFpu {
+	let mut kf = abi::KvmFpu {
+		fcw: f.cw,
+		fsw: f.status(),
+		ftwx: compact_ftag(f.tag),
+		pad1: 0,
+		last_opcode: f.fop,
+		last_ip: f.fip,
+		last_dp: f.fdp,
+		mxcsr: f.mxcsr,
+		pad2: 0,
+		..abi::KvmFpu::default()
+	};
+	for i in 0..8 {
+		kf.fpr[i][0..8].copy_from_slice(&f.st[i].m.to_le_bytes());
+		kf.fpr[i][8..10].copy_from_slice(&f.st[i].se.to_le_bytes());
+	}
+	for i in 0..16 {
+		kf.xmm[i] = f.xmm[i].to_le_bytes();
+	}
+	kf
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn kvm_to_fpu(kf: &abi::KvmFpu, f: &mut vibe_cpu::fpu::Fpu) {
+	f.cw = kf.fcw;
+	f.top = ((kf.fsw >> 11) & 7) as u8;
+	f.sw = kf.fsw & !0x3800;
+	f.tag = expand_ftag(kf.ftwx);
+	f.fop = kf.last_opcode;
+	f.fip = kf.last_ip;
+	f.fdp = kf.last_dp;
+	f.mxcsr = kf.mxcsr;
+	for i in 0..8 {
+		let mut m = [0u8; 8];
+		let mut se = [0u8; 2];
+		m.copy_from_slice(&kf.fpr[i][0..8]);
+		se.copy_from_slice(&kf.fpr[i][8..10]);
+		f.st[i].m = u64::from_le_bytes(m);
+		f.st[i].se = u16::from_le_bytes(se);
+	}
+	for i in 0..16 {
+		f.xmm[i] = u128::from_le_bytes(kf.xmm[i]);
+	}
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn compact_ftag(tag: u16) -> u8 {
+	let mut ftwx = 0u8;
+	for i in 0..8 {
+		if ((tag >> (i * 2)) & 3) != 3 {
+			ftwx |= 1 << i;
+		}
+	}
+	ftwx
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn expand_ftag(ftwx: u8) -> u16 {
+	let mut tag = 0u16;
+	for i in 0..8 {
+		if (ftwx & (1 << i)) == 0 {
+			tag |= 3 << (i * 2);
+		}
+	}
+	tag
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub struct KvmEngine {
 	pub m: Machine,
 	kvm: KvmSession,
 	io_exits: u64,
 	mmio_exits: u64,
 	hlt_exits: u64,
+	interrupted_exits: u64,
 	other_exits: u64,
+	mapped_ram_ptr: usize,
 	mapped_bytes: u64,
+	mapped_vram: Option<(u64, u64, usize)>,
+	host_cursor_active: bool,
+	timer_stop: Arc<AtomicBool>,
+	timer_thread: Option<JoinHandle<()>>,
+	last_irq_asserted: u16,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl Drop for KvmEngine {
+	fn drop(&mut self) {
+		self.timer_stop.store(true, Ordering::Release);
+		if let Some(h) = self.timer_thread.take() {
+			let _ = h.join();
+		}
+	}
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 impl KvmEngine {
 	pub fn new(mut m: Machine) -> Result<Self, String> {
 		let mut kvm = KvmSession::new()?;
-		let mapped_bytes = Self::map_machine_ram(&mut kvm, &mut m)?;
+		if let Ok(cpuid) = kvm.get_supported_cpuid() {
+			if !cpuid.is_empty() {
+				let _ = kvm.set_cpuid2(&cpuid);
+			}
+		}
+		let (mapped_ram_ptr, mapped_bytes) = Self::map_machine_ram(&mut kvm, &mut m, 0)?;
+		let mapped_vram = Self::map_svga_vram(&mut kvm, &mut m, None)?;
+		let timer_stop = Arc::new(AtomicBool::new(false));
+		let timer_thread = {
+			let stop = Arc::clone(&timer_stop);
+			let imm = kvm.immediate_exit_handle();
+			std::thread::Builder::new()
+				.name("vibebox-kvm-1khz".into())
+				.spawn(move || {
+					while !stop.load(Ordering::Acquire) {
+						std::thread::sleep(Duration::from_millis(1));
+						if stop.load(Ordering::Acquire) {
+							break;
+						}
+						imm.request();
+					}
+				})
+				.ok()
+		};
 		let mut eng = Self {
 			m,
 			kvm,
 			io_exits: 0,
 			mmio_exits: 0,
 			hlt_exits: 0,
+			interrupted_exits: 0,
 			other_exits: 0,
+			mapped_ram_ptr,
 			mapped_bytes,
+			mapped_vram,
+			host_cursor_active: false,
+			timer_stop,
+			timer_thread,
+			last_irq_asserted: 0,
 		};
 		eng.sync_cpu_to_kvm()?;
 		Ok(eng)
 	}
 
-	fn map_machine_ram(kvm: &mut KvmSession, m: &mut Machine) -> Result<u64, String> {
+	fn map_machine_ram(kvm: &mut KvmSession, m: &mut Machine, prev_len: u64) -> Result<(usize, u64), String> {
 		let ram_len = (m.board.hw.ram.len() as u64).min(PCI_HOLE_START) & !0xFFF;
 		if ram_len == 0 {
 			return Err("guest RAM is empty".into());
 		}
-		let ptr = m.board.hw.ram.as_mut_ptr() as u64;
-		unsafe {
-			kvm.map_user_memory(0, 0, ram_len, ptr)?;
+		if prev_len != 0 && prev_len != ram_len {
+			let _ = kvm.unmap_user_memory(0, 0);
 		}
-		Ok(ram_len)
+		let ptr = m.board.hw.ram.as_mut_ptr();
+		unsafe {
+			kvm.map_user_memory(0, 0, ram_len, ptr as u64)?;
+		}
+		Ok((ptr as usize, ram_len))
+	}
+
+	fn map_svga_vram(
+		kvm: &mut KvmSession,
+		m: &mut Machine,
+		prev: Option<(u64, u64, usize)>,
+	) -> Result<Option<(u64, u64, usize)>, String> {
+		let svga = &mut m.board.hw.svga;
+		let lfb_base = svga.lfb_base as u64;
+		let vram_len = (svga.vram.len() as u64) & !0xFFF;
+		if lfb_base == 0 || vram_len == 0 || (lfb_base & 0xFFF) != 0 {
+			if let Some((old_pa, _, _)) = prev {
+				let _ = kvm.unmap_user_memory(1, old_pa);
+			}
+			return Ok(None);
+		}
+		let ptr = svga.vram.as_mut_ptr();
+		let next = (lfb_base, vram_len, ptr as usize);
+		if prev == Some(next) {
+			return Ok(prev);
+		}
+		if let Some((old_pa, _, _)) = prev {
+			let _ = kvm.unmap_user_memory(1, old_pa);
+		}
+		match unsafe { kvm.map_user_memory(1, lfb_base, vram_len, ptr as u64) } {
+			Ok(()) => Ok(Some(next)),
+			Err(_) => Ok(None),
+		}
+	}
+
+	/// Ensures slot 0 (guest RAM) and slot 1 (SVGA VRAM) still match their stable backing buffers.
+	fn ensure_memory_slots(&mut self) {
+		let cur_ram_ptr = self.m.board.hw.ram.as_ptr() as usize;
+		let cur_ram_len = (self.m.board.hw.ram.len() as u64).min(PCI_HOLE_START) & !0xFFF;
+		if cur_ram_ptr != self.mapped_ram_ptr || cur_ram_len != self.mapped_bytes {
+			if let Ok((p, l)) = Self::map_machine_ram(&mut self.kvm, &mut self.m, self.mapped_bytes) {
+				self.mapped_ram_ptr = p;
+				self.mapped_bytes = l;
+			}
+		}
+		let cur_vram = {
+			let s = &self.m.board.hw.svga;
+			let base = s.lfb_base as u64;
+			let len = (s.vram.len() as u64) & !0xFFF;
+			if base != 0 && len != 0 && (base & 0xFFF) == 0 {
+				Some((base, len, s.vram.as_ptr() as usize))
+			} else {
+				None
+			}
+		};
+		if cur_vram != self.mapped_vram {
+			if let Ok(mapped) = Self::map_svga_vram(&mut self.kvm, &mut self.m, self.mapped_vram) {
+				self.mapped_vram = mapped;
+			}
+		}
+	}
+
+	fn service_and_inject_irqs(&mut self) {
+		self.m.board.hw.service();
+		if self.kvm.has_irqchip() {
+			let pic_mask = self.m.board.hw.chip.pic[0].irr as u16
+				| ((self.m.board.hw.chip.pic[1].irr as u16) << 8);
+			let changed = pic_mask ^ self.last_irq_asserted;
+			if changed != 0 {
+				for irq in 0..16u32 {
+					let bit = 1u16 << irq;
+					if (changed & bit) != 0 {
+						let level = u32::from((pic_mask & bit) != 0);
+						let _ = self.kvm.irq_line(irq, level);
+					}
+				}
+				self.last_irq_asserted = pic_mask;
+			}
+		} else if self.kvm.ready_for_interrupt_injection() && self.m.board.hw.chip.has_pending_irq() {
+			if let Some(vec) = self.m.board.hw.chip.ack_irq() {
+				let _ = self.kvm.interrupt(vec as u32);
+			}
+		}
 	}
 
 	pub fn sync_cpu_to_kvm(&mut self) -> Result<(), String> {
@@ -157,9 +369,28 @@ impl KvmEngine {
 		sregs.cr2 = c.sys.cr2;
 		sregs.cr3 = c.sys.cr3;
 		sregs.cr4 = c.sys.cr4;
+		sregs.cr8 = c.sys.cr8;
 		sregs.efer = c.sys.efer;
-		// Keep NE/ET sane and preserve real/protected mode from snapshot.
+		if c.sys.apic_base != 0 {
+			sregs.apic_base = c.sys.apic_base;
+		}
+		// Keep NE/ET sane and preserve real/protected/long mode from snapshot.
 		self.kvm.set_sregs(&sregs)?;
+
+		let msrs = [
+			abi::KvmMsrEntry { index: abi::MSR_IA32_SYSENTER_CS, reserved: 0, data: c.sys.sysenter_cs },
+			abi::KvmMsrEntry { index: abi::MSR_IA32_SYSENTER_ESP, reserved: 0, data: c.sys.sysenter_esp },
+			abi::KvmMsrEntry { index: abi::MSR_IA32_SYSENTER_EIP, reserved: 0, data: c.sys.sysenter_eip },
+			abi::KvmMsrEntry { index: abi::MSR_STAR, reserved: 0, data: c.sys.star },
+			abi::KvmMsrEntry { index: abi::MSR_LSTAR, reserved: 0, data: c.sys.lstar },
+			abi::KvmMsrEntry { index: abi::MSR_CSTAR, reserved: 0, data: c.sys.cstar },
+			abi::KvmMsrEntry { index: abi::MSR_SFMASK, reserved: 0, data: c.sys.sfmask },
+			abi::KvmMsrEntry { index: abi::MSR_KERNEL_GS_BASE, reserved: 0, data: c.sys.kernel_gs_base },
+		];
+		let _ = self.kvm.set_msrs(&msrs);
+
+		let kfpu = fpu_to_kvm(&c.fpu);
+		let _ = self.kvm.set_fpu(&kfpu);
 
 		let regs = abi::KvmRegs {
 			rax: c.gpr[0],
@@ -226,7 +457,29 @@ impl KvmEngine {
 		c.sys.cr2 = sregs.cr2;
 		c.sys.cr3 = sregs.cr3;
 		c.sys.cr4 = sregs.cr4;
+		c.sys.cr8 = sregs.cr8;
 		c.sys.efer = sregs.efer;
+		c.sys.apic_base = sregs.apic_base;
+
+		if let Ok(msrs) = self.kvm.get_msrs(&SYNC_MSRS) {
+			for m in msrs {
+				match m.index {
+					abi::MSR_IA32_SYSENTER_CS => c.sys.sysenter_cs = m.data,
+					abi::MSR_IA32_SYSENTER_ESP => c.sys.sysenter_esp = m.data,
+					abi::MSR_IA32_SYSENTER_EIP => c.sys.sysenter_eip = m.data,
+					abi::MSR_STAR => c.sys.star = m.data,
+					abi::MSR_LSTAR => c.sys.lstar = m.data,
+					abi::MSR_CSTAR => c.sys.cstar = m.data,
+					abi::MSR_SFMASK => c.sys.sfmask = m.data,
+					abi::MSR_KERNEL_GS_BASE => c.sys.kernel_gs_base = m.data,
+					_ => {}
+				}
+			}
+		}
+
+		if let Ok(kfpu) = self.kvm.get_fpu() {
+			kvm_to_fpu(&kfpu, &mut c.fpu);
+		}
 		Ok(())
 	}
 
@@ -277,7 +530,16 @@ impl KvmEngine {
 			}
 			KvmExit::Hlt => {
 				self.hlt_exits += 1;
-				true
+				self.service_and_inject_irqs();
+				if !self.m.board.hw.chip.has_pending_irq() && self.last_irq_asserted == 0 {
+					std::thread::sleep(Duration::from_micros(250));
+				}
+				false
+			}
+			KvmExit::Interrupted => {
+				self.interrupted_exits += 1;
+				self.service_and_inject_irqs();
+				false
 			}
 			KvmExit::Shutdown | KvmExit::InternalError | KvmExit::Other(_) => {
 				self.other_exits += 1;
@@ -287,6 +549,7 @@ impl KvmEngine {
 	}
 
 	fn run_budget(&mut self, max_exits: u64, deadline: Option<Instant>) -> RunStats {
+		self.ensure_memory_slots();
 		let t0 = Instant::now();
 		let mut exits = 0u64;
 		let mut halted = false;
@@ -303,8 +566,8 @@ impl KvmEngine {
 						halted = true;
 						break;
 					}
-					if exits & 0xFF == 0 {
-						self.m.board.hw.service();
+					if exits & 0x3F == 0 {
+						self.service_and_inject_irqs();
 					}
 				}
 				Err(e) => {
@@ -358,6 +621,22 @@ impl Engine for KvmEngine {
 		self.m.render(out)
 	}
 
+	fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {
+		self.m.request_display_resize(width, height)
+	}
+
+	fn cursor_name(&self) -> Option<&'static str> {
+		if !self.host_cursor_active {
+			return None;
+		}
+		Some("default")
+	}
+
+	fn set_host_cursor_active(&mut self, active: bool) {
+		self.host_cursor_active = active;
+		self.m.set_host_dom_cursor_active(active, None);
+	}
+
 	fn cpu_state(&mut self) -> CpuState {
 		let _ = self.sync_kvm_to_cpu();
 		let c = &self.m.cpu;
@@ -390,17 +669,25 @@ impl Engine for KvmEngine {
 		let cfg = vibe_dev::machine::MachineConfig::default();
 		let m = Machine::restore(vds, cfg).map_err(|e| format!("vds load: {e:?}"))?;
 		self.m = m;
-		self.mapped_bytes = Self::map_machine_ram(&mut self.kvm, &mut self.m)?;
+		let (p, l) = Self::map_machine_ram(&mut self.kvm, &mut self.m, self.mapped_bytes)?;
+		self.mapped_ram_ptr = p;
+		self.mapped_bytes = l;
+		self.mapped_vram = Self::map_svga_vram(&mut self.kvm, &mut self.m, self.mapped_vram)?;
+		self.last_irq_asserted = 0;
 		self.sync_cpu_to_kvm()
 	}
 
 	fn extra_stats(&mut self) -> String {
+		let vram_mb = self.mapped_vram.map(|(_, l, _)| l / (1024 * 1024)).unwrap_or(0);
 		format!(
-			"kvm_ram={}MiB io_exits={} mmio_exits={} hlt_exits={} other_exits={}",
+			"kvm_ram={}MiB vram={}MiB irqchip={} io_exits={} mmio_exits={} hlt_exits={} intr_exits={} other_exits={}",
 			self.mapped_bytes / (1024 * 1024),
+			vram_mb,
+			u8::from(self.kvm.has_irqchip()),
 			self.io_exits,
 			self.mmio_exits,
 			self.hlt_exits,
+			self.interrupted_exits,
 			self.other_exits,
 		)
 	}
