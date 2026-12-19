@@ -50,6 +50,7 @@ mod theme;
 mod tray_flyouts_render;
 mod ui;
 mod ui_capture;
+mod update;
 mod vbui;
 mod vext;
 mod win_cursors;
@@ -132,6 +133,8 @@ const USAGE: &str = "usage:
                            run the MCP JSON-RPC 2.0 stdio server backed by vibebox daemon
   vibebox service <install|uninstall|status|start|stop>
                            manage userspace autostart for vibebox daemon
+  vibebox update [--check] [--force] [--no-service] [--no-desktop] [--clear-cache]
+                           update vibebox, vibedos, vibeos, icons, and desktop shortcuts
   vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
                            touch into the AOT cache (default steps: --run 20000000)
 
@@ -1259,6 +1262,7 @@ fn main() -> ExitCode {
 		Some("daemon") => daemon::cmd_daemon(&args[1..]),
 		Some("mcp") => mcp::cmd_mcp(&args[1..]),
 		Some("service") => service::cmd_service(&args[1..]),
+		Some("update" | "upgrade") => update::cmd_update(&args[1..]),
 		Some(cmd @ ("run" | "aot-compile")) => run_or_aot(cmd, &args),
 		_ => {
 			eprintln!("{USAGE}");

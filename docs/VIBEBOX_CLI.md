@@ -47,7 +47,20 @@ Once installed, all three commands run from the same native binary:
 
 - `vibedos list` / `vibedos <preset> --ms 2000 --png out.png`: run vibeDOS VMs directly (passing a preset name like `vibedos winxp --ms 2000` dispatches straight into `run`).
 - `vibeos`: launch the full vibeNative desktop (`vibeos --help` for flags).
-- `vibebox`: run the VM manager GUI, `vibebox daemon`, `vibebox mcp`, and `vibebox service <install|uninstall|status|start|stop>`.
+- `vibebox`: run the VM manager GUI, `vibebox daemon`, `vibebox mcp`, `vibebox service <install|uninstall|status|start|stop>`, and `vibebox update` (`upgrade` alias).
+
+## Updating installed CLIs
+
+`vibebox update`, `vibedos update`, and `vibeos update` check `${base_url}/manifest.json`, compare the running binary's SHA-256 against `targets["<os>-<arch>"].binarySha256`, re-run the installer into the current install directory, clear `~/.cache/vibebox/ui` so fresh embedded icons and fonts extract on next launch, and restart the daemon service when running:
+
+```sh
+vibebox update --check      # check without installing
+vibebox update              # download, verify, reinstall, and refresh UI assets
+vibebox update --force      # reinstall even when SHA-256 already matches
+vibebox update --clear-cache # also clear cached snapshots and extent packs
+```
+
+Additional flags: `--base-url <URL>`, `--no-service`, and `--no-desktop` (Linux `.desktop` shortcuts).
 
 ## What the installers do
 
