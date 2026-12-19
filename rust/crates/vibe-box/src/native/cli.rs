@@ -118,6 +118,7 @@ fn run(args: &[String]) -> Result<(), String> {
 		} else {
 			let fallback = bundle_dir().join("public");
 			let _ = std::fs::create_dir_all(&fallback);
+			crate::vbui::ensure_embedded_public_assets(&fallback);
 			fallback
 		}
 	};

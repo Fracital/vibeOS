@@ -2344,7 +2344,7 @@ pub fn unified_app_catalog() -> Vec<CatalogAppEntry> {
             id: util.id.to_string(),
             display_name: util.display_name.to_string(),
             executable: util.executable.to_string(),
-            command: format!("ntvdm {}", util.executable),
+            command: util.executable.to_string(),
             category: StartMenuCategory::DosAndWin16,
             runtime_kind,
             origin_edition: WindowsEdition::Win2000,

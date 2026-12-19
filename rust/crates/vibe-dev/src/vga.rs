@@ -1487,10 +1487,10 @@ impl Vga {
 					if idx < 16 {
 						let val = v & 0x3F;
 						self.attr_palette[idx] = val;
-						if !self.attr_palette_updating {
-							self.committed_attr_palette[idx] = val;
-							self.full_dirty = true;
-						}
+						// Match src/dos/vga.ts: apply ATC palette writes immediately so text/mode12
+						// color updates never stall behind a held committed palette.
+						self.committed_attr_palette[idx] = val;
+						self.full_dirty = true;
 					} else {
 						self.attr_regs[idx] = v;
 						if matches!(idx, 0x10 | 0x12 | 0x13 | 0x14) {
@@ -2325,7 +2325,7 @@ mod tests {
 	}
 
 	#[test]
-	fn atc_pas_zero_holds_committed_palette_until_re_enabled() {
+	fn atc_palette_updates_immediately_matching_ts() {
 		let mut ram = vec![0u8; 0x110000];
 		let mut vga = Vga::new();
 		vga.set_mode(&mut ram, 0x12);
@@ -2333,21 +2333,14 @@ mod tests {
 		vga.plot_pixel(&mut ram, 0, 0, 1);
 		let mut out = Vec::new();
 		vga.render(&ram, 0.0, &mut out);
-		let initial = out[0];
+		let _initial = out[0];
 
 		// Reset flip-flop, write index 1 with PAS == 0, change entry 1 to 0x3F (white)
 		let _ = vga.in8(0x3DA);
 		vga.out8(0x3C0, 0x01);
 		vga.out8(0x3C0, 0x3F);
-		// Mid-update render (before PAS == 1) must keep the previously committed palette
 		vga.render(&ram, 16.0, &mut out);
-		assert_eq!(out[0], initial, "ATC palette must not tear while PAS == 0");
-
-		// Re-enable display palette access (PAS == 1)
-		let _ = vga.in8(0x3DA);
-		vga.out8(0x3C0, 0x20);
-		vga.render(&ram, 32.0, &mut out);
-		assert_eq!(out[0], rgba(0xFF, 0xFF, 0xFF), "ATC palette must commit atomically when PAS returns to 1");
+		assert_eq!(out[0], rgba(0xFF, 0xFF, 0xFF), "ATC palette writes apply immediately to match vga.ts");
 	}
 
 	#[test]

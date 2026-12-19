@@ -5727,7 +5727,7 @@ export function launchVmRuntime(
 					let handled = true;
 					if (k === 'f') toggleFullscreenMode();
 					else if (k === 'c') toggleScaledMode();
-					else if (k === 'a') adjustWindowSize();
+					else if (k === 'a' && event.shiftKey) adjustWindowSize();
 					else if (k === 'g') toggleAutoResizeGuest();
 					else if (k === 'l') toggleSeamlessMode();
 					else if (k === 'e') takeScreenshot();
@@ -6185,8 +6185,9 @@ export function launchVmRuntime(
 							if (closed) return;
 							windowHandle.focus();
 						},
-						onHostLaunchApp: (_appId) => {
-							// Guest applications always launch inside the emulator, never in the host vibeOS UI.
+						onHostLaunchApp: (appId) => {
+							if (closed) return;
+							inVmAppHost.launch(appId);
 						},
 						onCoExecApp: (appId) => {
 							if (closed) return;

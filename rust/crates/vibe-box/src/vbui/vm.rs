@@ -167,7 +167,7 @@ impl Machines {
 			Some("native") => "--engine=native",
 			Some("kvm") => "--engine=kvm",
 			_ => {
-				if crate::kvm_backend::probe_kvm().available {
+				if std::env::var_os("VIBEBOX_KVM").is_some() && crate::kvm_backend::probe_kvm().available {
 					"--engine=kvm"
 				} else {
 					"--engine=rust"
@@ -199,8 +199,7 @@ impl Machines {
 				args.push("none".into());
 			}
 			_ => {
-				args.push("--vext".into());
-				args.push("none".into());
+				// Leave --vext unset so main.rs keeps the preset's extent map (e.g. winxp.vext.br).
 			}
 		}
 		if let Some(u) = slot_url("fda") {

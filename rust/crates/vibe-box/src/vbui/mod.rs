@@ -33,6 +33,25 @@ const EMBEDDED_UI_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded-ui
 const EMBEDDED_UI_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/embedded-ui/vibebox-ui.css"));
 const EMBEDDED_SHELL_HTML: &str = include_str!("../../ui-js/shell.html");
 
+include!(concat!(env!("OUT_DIR"), "/embedded-ui/public_assets.rs"));
+
+/// Materializes embedded UI icons and web fonts into `dir` when running outside a repo checkout.
+pub(crate) fn ensure_embedded_public_assets(dir: &Path) {
+	static EXTRACTED: OnceLock<()> = OnceLock::new();
+	let _ = EXTRACTED.get_or_init(|| {
+		for &(rel, bytes) in EMBEDDED_PUBLIC_ASSETS {
+			let dst = dir.join(rel);
+			let ok = std::fs::metadata(&dst).is_ok_and(|m| m.len() == bytes.len() as u64);
+			if !ok {
+				if let Some(parent) = dst.parent() {
+					let _ = std::fs::create_dir_all(parent);
+				}
+				let _ = std::fs::write(&dst, bytes);
+			}
+		}
+	});
+}
+
 fn ui_js() -> PathBuf {
 	crate::repo_root().join("rust/crates/vibe-box/ui-js")
 }
@@ -44,6 +63,7 @@ fn public_root() -> PathBuf {
 	}
 	let fallback = bundle_dir().join("public");
 	let _ = std::fs::create_dir_all(&fallback);
+	ensure_embedded_public_assets(&fallback);
 	fallback
 }
 

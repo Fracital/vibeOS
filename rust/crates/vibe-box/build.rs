@@ -100,4 +100,45 @@ fn main() {
 			let _ = std::fs::write(p, "");
 		}
 	}
+
+	// Embed standalone UI icons and web fonts so installed vibebox binaries outside a repo
+	// checkout still render all icons and Noto Sans / Open Sans faces cleanly.
+	let assets_rs_path = ui_dir.join("public_assets.rs");
+	let mut assets_code = String::from("pub const EMBEDDED_PUBLIC_ASSETS: &[(&str, &[u8])] = &[\n");
+	if let Some(root) = manifest.join("../../..").canonicalize().ok() {
+		let public_dir = root.join("public");
+		fn collect_assets(public_dir: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, PathBuf)>) {
+			let Ok(entries) = std::fs::read_dir(dir) else { return };
+			let mut items: Vec<_> = entries.flatten().collect();
+			items.sort_by_key(|e| e.path());
+			for entry in items {
+				let p = entry.path();
+				if p.is_dir() {
+					collect_assets(public_dir, &p, out);
+				} else if p.is_file() {
+					if let Ok(rel) = p.strip_prefix(public_dir) {
+						let rel_str = rel.to_string_lossy().replace('\\', "/");
+						out.push((rel_str, p));
+					}
+				}
+			}
+		}
+		let mut collected = Vec::new();
+		for sub in ["vibebox-icons", "fonts/open-sans", "fonts/noto-sans"] {
+			let d = public_dir.join(sub);
+			if d.is_dir() {
+				println!("cargo:rerun-if-changed={}", d.display());
+				collect_assets(&public_dir, &d, &mut collected);
+			}
+		}
+		for (rel, path) in collected {
+			let path_str = path.to_string_lossy().replace('\\', "/");
+			assets_code.push_str(&format!("\t({rel:?}, include_bytes!({path_str:?})),\n"));
+		}
+	}
+	assets_code.push_str("];\n");
+	let needs_write = std::fs::read_to_string(&assets_rs_path).map(|s| s != assets_code).unwrap_or(true);
+	if needs_write {
+		let _ = std::fs::write(&assets_rs_path, assets_code);
+	}
 }

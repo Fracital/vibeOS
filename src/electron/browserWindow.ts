@@ -2813,7 +2813,7 @@ export class BrowserWindow extends EventEmitterShim {
 		this.currentUrl = url;
 		this.webContents.emit('did-start-loading');
 
-		if (/^https?:\/\//i.test(url)) {
+		if (/^https?:\/\//i.test(url) && !this.asar && this.appId !== 'vesktop') {
 			if (this.desktopWindow) {
 				this.closeWindowForReplacement();
 			}

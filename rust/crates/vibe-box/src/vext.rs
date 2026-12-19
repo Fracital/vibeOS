@@ -110,7 +110,14 @@ impl VextSource {
 				out[..n].copy_from_slice(&p[off..off + n]);
 				out[n..].fill(0);
 			}
-			_ => out.fill(0),
+			Some(p) => {
+				eprintln!("[vext] pack {pack_id} offset {off} out of bounds (len={}), returning zero sector for lba {lba}", p.len());
+				out.fill(0);
+			}
+			None => {
+				eprintln!("[vext] pack {pack_id} failed to load; returning zero sector for lba {lba}");
+				out.fill(0);
+			}
 		}
 	}
 }
@@ -173,7 +180,14 @@ impl SectorSource for VextSource {
 						buf[pos + n..pos + bytes].fill(0);
 					}
 				}
-				_ => buf[pos..pos + bytes].fill(0),
+				Some(p) => {
+					eprintln!("[vext] pack {pack_id} offset {pack_off} out of bounds (len={}), returning {bytes} zero bytes for lba {lba}", p.len());
+					buf[pos..pos + bytes].fill(0);
+				}
+				None => {
+					eprintln!("[vext] pack {pack_id} failed to load; returning {bytes} zero bytes for lba {lba}");
+					buf[pos..pos + bytes].fill(0);
+				}
 			}
 			lba += avail;
 			pos += bytes;

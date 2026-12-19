@@ -32,6 +32,7 @@ VB_FROM_SOURCE="${VIBEBOX_FROM_SOURCE:-${VIBEDOS_FROM_SOURCE:-${VIBEOS_FROM_SOUR
 VB_NO_SERVICE_ENV="${VIBEBOX_NO_SERVICE:-${VIBEDOS_NO_SERVICE:-${VIBEOS_NO_SERVICE:-0}}}"
 VB_ALLOW_SOURCE_FALLBACK=1
 VB_CREATE_SYMLINK=1
+VB_CREATE_DESKTOP=1
 VB_UNINSTALL=0
 VB_SERVICE_MODE="auto"
 VB_EXE_EXT=""
@@ -79,6 +80,7 @@ Options:
   --service               Require userspace daemon setup (vibebox service install)
   --no-service            Skip userspace daemon setup
   --no-symlink            Do not create vibedos and vibeos links next to vibebox
+  --no-desktop            Do not create Linux .desktop application shortcuts
   --repo <GIT_URL>        Git URL for source fallback (default: $VB_DEFAULT_GIT_URL)
   --uninstall             Remove vibebox, vibedos, and vibeos binaries and daemon autostart
   -h, --help              Show this help text
@@ -162,6 +164,10 @@ while [ $# -gt 0 ]; do
 			;;
 		--no-symlink)
 			VB_CREATE_SYMLINK=0
+			shift
+			;;
+		--no-desktop)
+			VB_CREATE_DESKTOP=0
 			shift
 			;;
 		--uninstall)
@@ -779,6 +785,57 @@ vb_smoke_check() {
 	vb_log "verified $VB_VERSION_OUT at $VB_INSTALLED_BIN"
 }
 
+vb_setup_desktop_entries() {
+	if [ "$VB_OS" != "linux" ] || [ "$VB_CREATE_DESKTOP" -ne 1 ]; then
+		return 0
+	fi
+	VB_DATA_HOME="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
+	[ -n "$VB_DATA_HOME" ] || return 0
+	VB_APPS_DIR="${VB_DATA_HOME%/}/applications"
+	VB_ICONS_DIR="${VB_DATA_HOME%/}/icons/hicolor/64x64/apps"
+	mkdir -p "$VB_APPS_DIR" "$VB_ICONS_DIR" 2>/dev/null || {
+		vb_warn "could not create $VB_APPS_DIR; skipping .desktop shortcuts"
+		return 0
+	}
+	VB_SITE_URL="${VB_BASE_URL%/vibebox}"
+	VB_ICON_PATH="${VB_ICONS_DIR}/vibebox.png"
+	if [ -n "$VB_SITE_URL" ]; then
+		if command -v curl >/dev/null 2>&1; then
+			curl -fsSL "${VB_SITE_URL}/vibebox-icons/VirtualBox_64px.png" -o "$VB_ICON_PATH" 2>/dev/null || true
+		elif command -v wget >/dev/null 2>&1; then
+			wget -qO "$VB_ICON_PATH" "${VB_SITE_URL}/vibebox-icons/VirtualBox_64px.png" 2>/dev/null || true
+		fi
+	fi
+	cat > "${VB_APPS_DIR}/vibebox.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=vibeBox
+Comment=vibeBox VM Manager
+Exec=${VB_INSTALLED_BIN}
+Icon=vibebox
+Terminal=false
+Categories=System;Emulator;
+StartupWMClass=vibebox
+EOF
+	if [ "$VB_CREATE_SYMLINK" -eq 1 ]; then
+		cat > "${VB_APPS_DIR}/vibeos.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=vibeOS
+Comment=vibeOS Desktop
+Exec=${VB_INSTALLED_DIR}/vibeos${VB_EXE_EXT}
+Icon=vibebox
+Terminal=false
+Categories=System;Emulator;
+StartupWMClass=vibeos
+EOF
+	fi
+	if command -v update-desktop-database >/dev/null 2>&1; then
+		update-desktop-database "$VB_APPS_DIR" >/dev/null 2>&1 || true
+	fi
+	vb_log "installed desktop shortcuts in $VB_APPS_DIR"
+}
+
 vb_setup_service() {
 	if [ "$VB_SERVICE_MODE" = "no" ]; then
 		return 0
@@ -843,6 +900,7 @@ main() {
 	vb_select_and_install
 	vb_smoke_check
 	vb_setup_service
+	vb_setup_desktop_entries
 
 	if [ "$VB_CREATE_SYMLINK" -eq 1 ]; then
 		vb_log "installed ${VB_INSTALLED_BIN}, ${VB_INSTALLED_DIR}/vibedos${VB_EXE_EXT}, and ${VB_INSTALLED_DIR}/vibeos${VB_EXE_EXT}"
