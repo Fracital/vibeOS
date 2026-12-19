@@ -18,6 +18,7 @@
 //! `--png PATH` writes the screen. Options are listed in USAGE.
 
 mod chunkdisk;
+mod completions;
 mod daemon;
 #[allow(dead_code)]
 mod desktop_parity_suite;
@@ -135,6 +136,8 @@ const USAGE: &str = "usage:
                            manage userspace autostart for vibebox daemon
   vibebox update [--check] [--force] [--no-service] [--no-desktop] [--clear-cache]
                            update vibebox, vibedos, vibeos, icons, and desktop shortcuts
+  vibebox completions <bash|zsh|fish|--install>
+                           print or install shell tab completions for vibebox, vibedos, vibeos
   vibebox aot-compile [options] <preset|snapshot> [steps]   compile every block the steps
                            touch into the AOT cache (default steps: --run 20000000)
 
@@ -601,7 +604,7 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	if o.vext.as_deref() == Some("none") {
 		o.vext = None;
 	}
-	if !o.engine_explicit && !o.diff && o.jit && crate::kvm_backend::probe_kvm().available {
+	if !o.engine_explicit && !o.diff && o.jit && std::env::var_os("VIBEBOX_KVM").is_some() && crate::kvm_backend::probe_kvm().available {
 		o.engine = EngineKind::Kvm;
 		println!("[vibebox] auto-selected KVM silicon acceleration (/dev/kvm)");
 	}
@@ -1263,6 +1266,7 @@ fn main() -> ExitCode {
 		Some("mcp") => mcp::cmd_mcp(&args[1..]),
 		Some("service") => service::cmd_service(&args[1..]),
 		Some("update" | "upgrade") => update::cmd_update(&args[1..]),
+		Some("completions") => completions::cmd_completions(&args[1..]),
 		Some(cmd @ ("run" | "aot-compile")) => run_or_aot(cmd, &args),
 		_ => {
 			eprintln!("{USAGE}");

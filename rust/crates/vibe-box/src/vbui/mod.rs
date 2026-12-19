@@ -198,6 +198,41 @@ fn fs_host(name: &str, arg: &str) -> String {
 			let target = if path.starts_with("http://") || path.starts_with("https://") { path.clone() } else { host_path(&path).display().to_string() };
 			ok(std::process::Command::new("xdg-open").arg(target).spawn().map(|_| ()))
 		}
+		"app.launch" => {
+			let app_id = a.get("appId").and_then(|v| v.as_str()).unwrap_or("").trim();
+			if app_id.is_empty() {
+				return "{\"ok\":false,\"error\":\"empty appId\"}".to_string();
+			}
+			let key = app_id.to_ascii_lowercase();
+			let local_bins: &[&str] = match key.as_str() {
+				"vscode" | "visual studio code" | "code" => &["code"],
+				"vesktop" | "discord" => &["vesktop", "discord"],
+				"prism" | "prism-launcher" | "prismlauncher" | "game-minecraft-launcher" | "minecraft" => &["prismlauncher"],
+				"antigravity" => &["antigravity"],
+				"cursor" => &["cursor"],
+				"claude" => &["claude-desktop", "claude"],
+				"opencode" => &["opencode"],
+				"iexplore" | "internet-explorer" | "vapp-internet-explorer" | "msedge" | "edge" | "browser" => {
+					return ok(std::process::Command::new("xdg-open").arg("https://www.google.com").spawn().map(|_| ()));
+				}
+				_ => &[],
+			};
+			for bin in local_bins {
+				if std::process::Command::new(bin).spawn().is_ok() {
+					return "{\"ok\":true}".to_string();
+				}
+			}
+			let mut encoded = String::with_capacity(app_id.len());
+			for b in app_id.bytes() {
+				if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+					encoded.push(b as char);
+				} else {
+					encoded.push_str(&format!("%{b:02X}"));
+				}
+			}
+			let url = format!("https://vibeos.fracit.al/?app={encoded}");
+			ok(std::process::Command::new("xdg-open").arg(url).spawn().map(|_| ()))
+		}
 		_ => format!("{{\"ok\":false,\"error\":{}}}", json::quote(&format!("unknown host call {name}"))),
 	}
 }
@@ -231,7 +266,7 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 			}),
 		));
 	}
-	for name in ["fs.mkdir", "fs.writeFile", "fs.open"] {
+	for name in ["fs.mkdir", "fs.writeFile", "fs.open", "app.launch"] {
 		let n = name.to_string();
 		hosts.push((name.into(), Box::new(move |arg: &str| fs_host(&n, arg))));
 	}
@@ -456,7 +491,7 @@ mod tests {
 		for name in ["win.open", "win.title", "win.icon", "win.focus", "win.minimize", "win.maximize", "win.fullscreen", "win.modal", "win.transient", "win.keepAbove", "win.hints", "win.moveBy", "win.menu", "win.popup", "win.beginMove", "win.beginResize"] {
 			hosts.push((name.into(), Box::new(|_arg: &str| "{}".to_string())));
 		}
-		for name in ["fs.mkdir", "fs.writeFile", "fs.open"] {
+		for name in ["fs.mkdir", "fs.writeFile", "fs.open", "app.launch"] {
 			let n = name.to_string();
 			hosts.push((name.into(), Box::new(move |arg: &str| fs_host(&n, arg))));
 		}

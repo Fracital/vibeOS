@@ -118,6 +118,22 @@ vibebox update --clear-cache # also clear cached snapshots and extent packs afte
 
 `vibedos update` and `vibeos update` are aliases for the same command.
 
+## Shell tab completions
+
+Install bash, zsh, and fish completions for `vibebox`, `vibedos`, and `vibeos` (subcommands, presets, engines, and flags):
+
+```sh
+vibebox completions --install
+```
+
+Or print a script for one shell:
+
+```sh
+vibebox completions bash
+vibebox completions zsh
+vibebox completions fish
+```
+
 ## Daemon service and MCP server
 
 Once installed, verify presets and daemon status:

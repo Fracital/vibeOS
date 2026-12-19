@@ -27,31 +27,31 @@
 		"/vibedos/install.cmd",
 		"/vibeos/install.cmd"
 	],
-	"installerSha256": "58e35b142c77458bcb82f2728a4be5067cec12982cef9ba4bcebb60bb07848a5",
+	"installerSha256": "00657859c0e21c24d5f032b0df33c3728e8bec14fee342332d02d1b36c39c7b8",
 	"installersSha256": {
-		"sh": "58e35b142c77458bcb82f2728a4be5067cec12982cef9ba4bcebb60bb07848a5",
+		"sh": "00657859c0e21c24d5f032b0df33c3728e8bec14fee342332d02d1b36c39c7b8",
 		"ps1": "f48657ee45aa78571d28faec90adbe1295f9419dac064681c79cccd8b28dceae",
 		"cmd": "d33471081e340df428cfdb61a1bc541fc3f352b89b62f2cdbee43de77c14c70a"
 	},
 	"targets": {
 		"linux-x86_64": {
 			"archive": "vibebox.tar.xz",
-			"archiveBytes": 24111240,
-			"archiveSha256": "ea2ddfb334f080c01855fe07035f84ad159d2c706ada11d7d046cbde490d09b1",
-			"binaryBytes": 97041800,
-			"binarySha256": "86b3ea79618b0e104eb3d27b7d35dac30293f8af3b0a7ebea22adac396f7922c",
-			"sourceSha256": "4b7d123b1ab83f58e18f102f6002be77ad161d4424e4a2ae614c1062b6ef58f4",
+			"archiveBytes": 24123792,
+			"archiveSha256": "f7f61d51f856df101ada3326918a898b00839a80e48e4903639e6d13802c7fd4",
+			"binaryBytes": 97099144,
+			"binarySha256": "cdc7b7618e9a52aeb97b6c4fa43130dda2a56f33466ff257595bb5d53374c9a4",
+			"sourceSha256": "42e31725aaf5bde8928e346e612fe3345307f4a0fa0c0ac0dd5212dfe70e19a1",
 			"chunked": true,
 			"parts": [
 				{
 					"name": "vibebox.tar.xz.part-aa",
 					"bytes": 16777216,
-					"sha256": "05920690b7c0f8995fee9767664323c8bc58ff653703f59ceeb8595bf40a33b9"
+					"sha256": "fb37fbacf01389d70bfdac696eaa126930407da7c68f6aac15b208a8f63eeafc"
 				},
 				{
 					"name": "vibebox.tar.xz.part-ab",
-					"bytes": 7334024,
-					"sha256": "4477fe3f5a3f68e760631d7d7148bb49191a59211b94d4beb53fe4292a19946b"
+					"bytes": 7346576,
+					"sha256": "4406d12a70ed304d841b3cc70ff8a46422a5c27b06f5d29dc219d8b249c2905b"
 				}
 			]
 		}

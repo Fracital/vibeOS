@@ -970,6 +970,9 @@ main() {
 	vb_smoke_check
 	vb_setup_service
 	vb_setup_desktop_entries
+	if [ "$VB_OS" != "windows" ]; then
+		"$VB_INSTALLED_BIN" completions --install >/dev/null 2>&1 || true
+	fi
 
 	if [ "$VB_CREATE_SYMLINK" -eq 1 ]; then
 		vb_log "installed ${VB_INSTALLED_BIN}, ${VB_INSTALLED_DIR}/vibedos${VB_EXE_EXT}, and ${VB_INSTALLED_DIR}/vibeos${VB_EXE_EXT}"

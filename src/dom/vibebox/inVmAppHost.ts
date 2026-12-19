@@ -858,12 +858,16 @@ export function createInVmAppHost(
 					width: 420,
 					height: 180,
 					render: (win) => {
-						const pre = document.createElement('pre');
-						pre.style.margin = '12px';
-						pre.style.fontFamily = 'monospace';
-						pre.style.whiteSpace = 'pre-wrap';
-						pre.textContent = msg;
-						win.content.appendChild(pre);
+						const body = document.createElement('div');
+						body.style.padding = '12px';
+						body.style.fontFamily = 'sans-serif';
+						body.style.fontSize = '13px';
+						body.style.lineHeight = '1.45';
+						body.style.whiteSpace = 'normal';
+						body.style.wordBreak = 'break-word';
+						body.style.color = '#111';
+						body.textContent = msg;
+						win.content.appendChild(body);
 					},
 				});
 			}

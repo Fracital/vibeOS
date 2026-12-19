@@ -1084,6 +1084,7 @@ export function launchVmRuntime(
 				if (!osBootSplash || !osBootSplash.isVisible()) return;
 				osBootSplash.hideImmediate();
 				showStatus(session.isPaused() ? 'Paused' : 'Running');
+				adjustWindowSize(true);
 				syncPostRevealGuestDisplay();
 				focusVmDisplay();
 			};
@@ -1578,6 +1579,7 @@ export function launchVmRuntime(
 					osBootSplash.setSuspendMode(false);
 					osBootSplash.setResumeMode(Boolean(opts?.resuming));
 					osBootSplash.show();
+					adjustWindowSize(true, { width: 640, height: 480 });
 					if (opts?.holdTelemetry !== false) {
 						syncBootTelemetry(true);
 						startOsSplashRevealTimer();
