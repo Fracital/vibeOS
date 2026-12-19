@@ -41,6 +41,7 @@ pub const APIC_SHORTHAND_ALL_INCL: u8 = 2;
 pub const APIC_SHORTHAND_ALL_EXCL: u8 = 3;
 
 const TIMER_DIVISORS: [u32; 8] = [2, 4, 8, 16, 32, 64, 128, 1];
+const TIMER_DIVISOR_SHIFTS: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 0];
 
 /// One ICR write that the TS passed to onIpi.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +228,12 @@ impl LocalApic {
 		TIMER_DIVISORS[code as usize]
 	}
 
+	#[inline]
+	pub fn timer_divisor_shift(&self) -> u32 {
+		let code = ((self.timer_divide_config & 8) >> 1) | (self.timer_divide_config & 3);
+		TIMER_DIVISOR_SHIFTS[code as usize]
+	}
+
 	/// Advances the timer by `cycles` CPU cycles (LocalApic.tick).
 	pub fn tick_cycles(&mut self, cycles: f64) {
 		if !(cycles > 0.0) || self.timer_initial_count == 0 || self.timer_current_count == 0 {
@@ -236,10 +243,24 @@ impl LocalApic {
 		if mode > 1 {
 			return;
 		}
-		let d = self.timer_divisor() as f64;
+		let shift = self.timer_divisor_shift();
+		let d_int = 1u64 << shift;
 		let total = self.timer_cycle_accumulator + cycles;
-		let ticks = (total / d).floor();
-		self.timer_cycle_accumulator = total - ticks * d;
+		let (ticks, rem) = if total >= 0.0 && total < 9_223_372_036_854_775_808.0 {
+			let whole = total as u64;
+			if whole as f64 == total {
+				((whole >> shift) as f64, (whole & (d_int - 1)) as f64)
+			} else {
+				let d = d_int as f64;
+				let t = (total * (1.0 / d)).floor();
+				(t, total - t * d)
+			}
+		} else {
+			let d = d_int as f64;
+			let t = (total * (1.0 / d)).floor();
+			(t, total - t * d)
+		};
+		self.timer_cycle_accumulator = rem;
 		if ticks <= 0.0 {
 			return;
 		}

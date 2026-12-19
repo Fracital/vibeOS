@@ -157,10 +157,14 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 
 /// The cache version: the code generator's sources and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
-	let mut h = 0xCBF2_9CE4_8422_2325u64;
-	for src in [include_str!("compile.rs"), include_str!("lib.rs"), include_str!("aot.rs"), "cranelift 0.138"] {
-		fnv(&mut h, src.as_bytes());
-	}
+	static BASE_HASH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+	let mut h = *BASE_HASH.get_or_init(|| {
+		let mut base = 0xCBF2_9CE4_8422_2325u64;
+		for src in [include_str!("compile.rs"), include_str!("lib.rs"), include_str!("aot.rs"), "cranelift 0.138"] {
+			fnv(&mut base, src.as_bytes());
+		}
+		base
+	});
 	fnv(&mut h, isa_flags.as_bytes());
 	fnv(&mut h, &[amd as u8]);
 	h

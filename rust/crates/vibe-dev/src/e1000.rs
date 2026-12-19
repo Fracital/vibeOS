@@ -750,9 +750,7 @@ impl E1000Nic {
 		while head != tail && processed < n {
 			let desc_addr = base.wrapping_add((head * 16) as u32);
 			let mut desc = [0u8; 16];
-			for (i, b) in desc.iter_mut().enumerate() {
-				*b = ctx.mem.r8(desc_addr.wrapping_add(i as u32));
-			}
+			ctx.mem.read(desc_addr, &mut desc);
 			let cmd = desc[11];
 			self.handle_tx_descriptor(ctx, &desc, cmd);
 			if cmd & (TXD_CMD_RS | TXD_CMD_RPS) != 0 {
@@ -838,9 +836,7 @@ impl E1000Nic {
 		}
 		let room = TX_BUF_SIZE - self.tx_len;
 		let n = len.min(room);
-		for i in 0..n {
-			self.tx_buf[self.tx_len + i] = mem.r8(addr_lo.wrapping_add(i as u32));
-		}
+		mem.read(addr_lo, &mut self.tx_buf[self.tx_len..self.tx_len + n]);
 		self.tx_len += n;
 	}
 

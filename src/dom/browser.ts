@@ -159,18 +159,17 @@ const overlayProperties = ['position', 'left', 'top', 'width', 'height', 'inset'
 // window or menu above it covers the panel (the frame is drawn over the whole desktop)
 function overlayFrame(panel: HTMLElement, frame: () => HTMLIFrameElement, win: HTMLElement): () => void {
 	let raf = 0;
+	let disposed = false;
 	let lastLeft = NaN;
 	let lastTop = NaN;
 	let lastWidth = NaN;
 	let lastHeight = NaN;
 	let lastZ = NaN;
 	let lastShown: boolean | null = null;
-	let lastCoverCheck = 0;
 	let lastCovered = false;
 	const covers = (box: DOMRect, rect: DOMRect): boolean =>
 		rect.right > box.left && rect.left < box.right && rect.bottom > box.top && rect.top < box.bottom;
-	const update = (now = performance.now()) => {
-		raf = requestAnimationFrame(update);
+	const update = () => {
 		const element = frame();
 		if(element.parentNode === panel)return;
 		const box = panel.getBoundingClientRect();
@@ -194,17 +193,14 @@ function overlayFrame(panel: HTMLElement, frame: () => HTMLIFrameElement, win: H
 		}
 		let shown = !panel.hidden && box.width > 0 && box.height > 0 && !win.hidden;
 		if(shown){
-			if(moved || now - lastCoverCheck >= 100){
-				lastCoverCheck = now;
-				lastCovered = false;
-				for(const other of document.querySelectorAll<HTMLElement>(overlayCovers)){
-					if(other === win || win.contains(other) && !other.matches(windowMenus))continue;
-					if(other.hidden || !other.getClientRects().length)continue;
-					const above = other.classList.contains('vo-window') ? (Number(other.style.zIndex) || 0) > z : true;
-					if(above && covers(box, other.getBoundingClientRect())){
-						lastCovered = true;
-						break;
-					}
+			lastCovered = false;
+			for(const other of document.querySelectorAll<HTMLElement>(overlayCovers)){
+				if(other === win || win.contains(other) && !other.matches(windowMenus))continue;
+				if(other.hidden || !other.getClientRects().length)continue;
+				const above = other.classList.contains('vo-window') ? (Number(other.style.zIndex) || 0) > z : true;
+				if(above && covers(box, other.getBoundingClientRect())){
+					lastCovered = true;
+					break;
 				}
 			}
 			if(lastCovered)shown = false;
@@ -216,9 +212,41 @@ function overlayFrame(panel: HTMLElement, frame: () => HTMLIFrameElement, win: H
 		// a minimized window's frame is out of reach too, as the window is
 		if(element.inert !== win.hidden)element.inert = win.hidden;
 	};
+	const schedule = () => {
+		if(disposed || raf)return;
+		raf = requestAnimationFrame(() => {
+			raf = 0;
+			if(!disposed)update();
+		});
+	};
+	const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+	if(resizeObserver){
+		resizeObserver.observe(panel);
+		resizeObserver.observe(win);
+	}
+	const winObserver = new MutationObserver(schedule);
+	winObserver.observe(win, { attributes: true, attributeFilter: ['style', 'hidden', 'class'] });
+	const panelObserver = new MutationObserver(schedule);
+	panelObserver.observe(panel, { attributes: true, attributeFilter: ['hidden', 'style', 'class'] });
+	const bodyObserver = new MutationObserver(schedule);
+	bodyObserver.observe(document.body, { childList: true, subtree: false });
+	window.addEventListener('resize', schedule, { passive: true });
+	window.addEventListener('pointerdown', schedule, { passive: true });
+	window.addEventListener('pointerup', schedule, { passive: true });
 	update();
 	return () => {
-		cancelAnimationFrame(raf);
+		disposed = true;
+		if(raf){
+			cancelAnimationFrame(raf);
+			raf = 0;
+		}
+		resizeObserver?.disconnect();
+		winObserver.disconnect();
+		panelObserver.disconnect();
+		bodyObserver.disconnect();
+		window.removeEventListener('resize', schedule);
+		window.removeEventListener('pointerdown', schedule);
+		window.removeEventListener('pointerup', schedule);
 		const style = frame().style;
 		for(const name of overlayProperties)style.removeProperty(name);
 	};

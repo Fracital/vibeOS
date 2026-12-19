@@ -488,6 +488,16 @@ export class VibeRustSession implements VmSession {
 	private container: HTMLElement | null = null;
 	private canvas: HTMLCanvasElement | null = null;
 	private ctx: CanvasRenderingContext2D | null = null;
+	private gl: WebGL2RenderingContext | null = null;
+	private glProgram: WebGLProgram | null = null;
+	private glVertShader: WebGLShader | null = null;
+	private glFragShader: WebGLShader | null = null;
+	private glTexture: WebGLTexture | null = null;
+	private glTexWidth = 0;
+	private glTexHeight = 0;
+	private glDisabled = false;
+	private glContextLostHandler: ((ev: Event) => void) | null = null;
+	private glCanvas: HTMLCanvasElement | null = null;
 	private overlay: HTMLDivElement | null = null;
 	private canvasRect: DOMRect | null = null;
 	private layer: GuestWindowLayer | null = null;
@@ -1021,12 +1031,176 @@ export class VibeRustSession implements VmSession {
 		});
 	}
 
+	private initWebGl(canvas: HTMLCanvasElement): boolean {
+		if (this.glDisabled) return false;
+		let gl: WebGL2RenderingContext | null = null;
+		try {
+			gl = canvas.getContext('webgl2', {
+				alpha: false,
+				antialias: false,
+				depth: false,
+				stencil: false,
+				preserveDrawingBuffer: true,
+				powerPreference: 'high-performance',
+			});
+		} catch {
+			return false;
+		}
+		if (!gl) return false;
+
+		const vertSrc = [
+			'#version 300 es',
+			'out vec2 v_uv;',
+			'void main() {',
+			'	vec2 pos = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));',
+			'	v_uv = vec2(pos.x, 1.0 - pos.y);',
+			'	gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);',
+			'}',
+		].join('\n');
+		const fragSrc = [
+			'#version 300 es',
+			'precision mediump float;',
+			'in vec2 v_uv;',
+			'uniform sampler2D u_tex;',
+			'out vec4 fragColor;',
+			'void main() {',
+			'	fragColor = texture(u_tex, v_uv);',
+			'}',
+		].join('\n');
+
+		let vert: WebGLShader | null = null;
+		let frag: WebGLShader | null = null;
+		let prog: WebGLProgram | null = null;
+		let tex: WebGLTexture | null = null;
+		try {
+			vert = gl.createShader(gl.VERTEX_SHADER);
+			if (!vert) throw new Error('createShader(VERTEX_SHADER) failed');
+			gl.shaderSource(vert, vertSrc);
+			gl.compileShader(vert);
+			if (!gl.getShaderParameter(vert, gl.COMPILE_STATUS)) {
+				throw new Error(gl.getShaderInfoLog(vert) || 'vertex shader compile failed');
+			}
+
+			frag = gl.createShader(gl.FRAGMENT_SHADER);
+			if (!frag) throw new Error('createShader(FRAGMENT_SHADER) failed');
+			gl.shaderSource(frag, fragSrc);
+			gl.compileShader(frag);
+			if (!gl.getShaderParameter(frag, gl.COMPILE_STATUS)) {
+				throw new Error(gl.getShaderInfoLog(frag) || 'fragment shader compile failed');
+			}
+
+			prog = gl.createProgram();
+			if (!prog) throw new Error('createProgram failed');
+			gl.attachShader(prog, vert);
+			gl.attachShader(prog, frag);
+			gl.linkProgram(prog);
+			if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+				throw new Error(gl.getProgramInfoLog(prog) || 'program link failed');
+			}
+
+			tex = gl.createTexture();
+			if (!tex) throw new Error('createTexture failed');
+			gl.useProgram(prog);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.bindTexture(gl.TEXTURE_2D, tex);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+			const filter = this.shaderMode === 'nearest' ? gl.NEAREST : gl.LINEAR;
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+			const texLoc = gl.getUniformLocation(prog, 'u_tex');
+			if (texLoc !== null) {
+				gl.uniform1i(texLoc, 0);
+			}
+			gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+		} catch (err) {
+			if (tex) gl.deleteTexture(tex);
+			if (prog) gl.deleteProgram(prog);
+			if (vert) gl.deleteShader(vert);
+			if (frag) gl.deleteShader(frag);
+			console.warn(`vibeDOS RS: WebGL2 init failed, falling back to 2D canvas (${err instanceof Error ? err.message : String(err)})`);
+			return false;
+		}
+
+		const onContextLost = (ev: Event): void => {
+			ev.preventDefault();
+			this.handleWebGlContextLost();
+		};
+		canvas.addEventListener('webglcontextlost', onContextLost);
+		this.gl = gl;
+		this.glProgram = prog;
+		this.glVertShader = vert;
+		this.glFragShader = frag;
+		this.glTexture = tex;
+		this.glTexWidth = 0;
+		this.glTexHeight = 0;
+		this.glCanvas = canvas;
+		this.glContextLostHandler = onContextLost;
+		return true;
+	}
+
+	private disposeWebGl(): void {
+		if (this.glCanvas && this.glContextLostHandler) {
+			this.glCanvas.removeEventListener('webglcontextlost', this.glContextLostHandler);
+		}
+		this.glCanvas = null;
+		this.glContextLostHandler = null;
+		const gl = this.gl;
+		if (gl) {
+			try {
+				if (this.glTexture) gl.deleteTexture(this.glTexture);
+				if (this.glProgram) gl.deleteProgram(this.glProgram);
+				if (this.glVertShader) gl.deleteShader(this.glVertShader);
+				if (this.glFragShader) gl.deleteShader(this.glFragShader);
+			} catch {
+				// Ignore errors while tearing down a lost GL context.
+			}
+		}
+		this.gl = null;
+		this.glProgram = null;
+		this.glVertShader = null;
+		this.glFragShader = null;
+		this.glTexture = null;
+		this.glTexWidth = 0;
+		this.glTexHeight = 0;
+	}
+
+	private handleWebGlContextLost(): void {
+		const prevBacking = this.backingImage;
+		const container = this.container;
+		const oldCanvas = this.canvas;
+		this.glDisabled = true;
+		this.disposeWebGl();
+		if (this.destroyed || !oldCanvas) return;
+		this.ctx = oldCanvas.getContext('2d', { alpha: false });
+		if (this.ctx) {
+			this.ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
+		} else if (container) {
+			// A canvas permanently bound to WebGL2 returns null for getContext('2d'),
+			// so swap in a fresh canvas element and re-attach display listeners.
+			const freshCanvas = document.createElement('canvas');
+			freshCanvas.className = 'vibebox-canvas';
+			oldCanvas.replaceWith(freshCanvas);
+			this.attachDisplay(container);
+		}
+		if (prevBacking && (this.ctx || this.gl)) {
+			this.backingImage = prevBacking;
+			this.dirtyMinX = 0;
+			this.dirtyMinY = 0;
+			this.dirtyMaxX = prevBacking.width;
+			this.dirtyMaxY = prevBacking.height;
+			this.hasDirty = true;
+			this.schedulePresent();
+		}
+	}
+
 	private flushPresent(): void {
 		this.cancelPresentRaf();
 		const canvas = this.canvas;
-		const ctx = this.ctx;
 		const backing = this.backingImage;
-		if (!canvas || !ctx || !backing || !this.hasDirty) {
+		const gl = this.gl;
+		const ctx = this.ctx;
+		if (!canvas || !backing || (!gl && !ctx) || !this.hasDirty) {
 			this.resetDirtyRect();
 			return;
 		}
@@ -1035,8 +1209,70 @@ export class VibeRustSession implements VmSession {
 		let dy = this.dirtyMinY;
 		let dw = this.dirtyMaxX - this.dirtyMinX;
 		let dh = this.dirtyMaxY - this.dirtyMinY;
+		if (gl && this.glTexture) {
+			const texSizeChanged = this.glTexWidth !== backing.width || this.glTexHeight !== backing.height;
+			const pixels = new Uint8Array(backing.data.buffer, backing.data.byteOffset, backing.data.byteLength);
+			// Resize canvas, viewport, and RGBA8 texture atomically so no cleared frame flashes.
+			if (sizeChanged || texSizeChanged) {
+				canvas.width = backing.width;
+				canvas.height = backing.height;
+				gl.viewport(0, 0, backing.width, backing.height);
+				gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
+				gl.texImage2D(
+					gl.TEXTURE_2D,
+					0,
+					gl.RGBA8,
+					backing.width,
+					backing.height,
+					0,
+					gl.RGBA,
+					gl.UNSIGNED_BYTE,
+					pixels
+				);
+				this.glTexWidth = backing.width;
+				this.glTexHeight = backing.height;
+				this.resetDirtyRect();
+				gl.drawArrays(gl.TRIANGLES, 0, 3);
+				return;
+			}
+			this.resetDirtyRect();
+			const bw = backing.width;
+			const bh = backing.height;
+			if (dx < 0) {
+				dw += dx;
+				dx = 0;
+			}
+			if (dy < 0) {
+				dh += dy;
+				dy = 0;
+			}
+			if (dx + dw > bw) dw = bw - dx;
+			if (dy + dh > bh) dh = bh - dy;
+			if (dw > 0 && dh > 0) {
+				gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
+				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, bw);
+				gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, dx);
+				gl.pixelStorei(gl.UNPACK_SKIP_ROWS, dy);
+				gl.texSubImage2D(
+					gl.TEXTURE_2D,
+					0,
+					dx,
+					dy,
+					dw,
+					dh,
+					gl.RGBA,
+					gl.UNSIGNED_BYTE,
+					pixels
+				);
+				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+				gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+				gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+				gl.drawArrays(gl.TRIANGLES, 0, 3);
+			}
+			return;
+		}
 		// Resize canvas and repaint atomically in the same synchronous turn so no wiped frame flashes.
-		if (sizeChanged) {
+		if (sizeChanged && ctx) {
 			canvas.width = backing.width;
 			canvas.height = backing.height;
 			ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
@@ -1046,7 +1282,7 @@ export class VibeRustSession implements VmSession {
 			dh = backing.height;
 		}
 		this.resetDirtyRect();
-		if (dw > 0 && dh > 0) {
+		if (ctx && dw > 0 && dh > 0) {
 			ctx.putImageData(backing, 0, 0, dx, dy, dw, dh);
 		}
 	}
@@ -1055,8 +1291,7 @@ export class VibeRustSession implements VmSession {
 	private paint(f: EngineFrameEvent): void {
 		const t0 = performance.now();
 		const canvas = this.canvas;
-		const ctx = this.ctx;
-		if (canvas && ctx && f.width > 0 && f.height > 0) {
+		if (canvas && (this.ctx || this.gl) && f.width > 0 && f.height > 0) {
 			const nextGraphical = typeof f.isGraphical === 'boolean' ? f.isGraphical : !(f.width === 720 && f.height === 400);
 			const backingResized = !this.backingImage || this.backingImage.width !== f.width || this.backingImage.height !== f.height;
 			if (backingResized) {
@@ -1160,9 +1395,13 @@ export class VibeRustSession implements VmSession {
 		canvas.dataset.shaderMode = this.shaderMode;
 		canvas.style.imageRendering = this.shaderMode === 'nearest' ? 'pixelated' : 'auto';
 		this.canvas = canvas;
-		this.ctx = canvas.getContext('2d', { alpha: false });
-		if (this.ctx) {
-			this.ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
+		if (this.initWebGl(canvas)) {
+			this.ctx = null;
+		} else {
+			this.ctx = canvas.getContext('2d', { alpha: false });
+			if (this.ctx) {
+				this.ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
+			}
 		}
 		const text = container.querySelector<HTMLElement>('.vibebox-text-screen');
 		if (text) text.hidden = true;
@@ -1609,6 +1848,8 @@ export class VibeRustSession implements VmSession {
 		this.cancelPresentRaf();
 		this.resetDirtyRect();
 		this.backingImage = null;
+		this.disposeWebGl();
+		this.ctx = null;
 		for (const fn of this.cleanup.splice(0)) fn();
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
@@ -1834,12 +2075,22 @@ export class VibeRustSession implements VmSession {
 		}
 	}
 
-	// nearest keeps guest pixels square; linear and crt both smooth (the 2D canvas has no CRT pass)
+	// nearest keeps guest pixels square; linear and crt both smooth (no CRT pass yet)
 	setShaderMode(mode: 'nearest' | 'linear' | 'crt'): void {
 		this.shaderMode = mode;
 		if (this.canvas) {
 			this.canvas.dataset.shaderMode = mode;
 			this.canvas.style.imageRendering = mode === 'nearest' ? 'pixelated' : 'auto';
+		}
+		if (this.gl && this.glTexture) {
+			const gl = this.gl;
+			const filter = mode === 'nearest' ? gl.NEAREST : gl.LINEAR;
+			gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+			if (this.backingImage && this.glTexWidth > 0 && this.glTexHeight > 0) {
+				gl.drawArrays(gl.TRIANGLES, 0, 3);
+			}
 		}
 		if (this.ctx) {
 			this.ctx.imageSmoothingEnabled = mode !== 'nearest';
@@ -2010,9 +2261,19 @@ export class VibeRustSession implements VmSession {
 	// the display canvas read back once per painted frame; the same object until something changes,
 	// which the runtime takes as "no new frame"
 	requestSeamlessFrame(): { width: number; height: number; rgba: Uint8ClampedArray } | null {
-		if ((!this.seamless && this.paintedFrames === 0) || !this.ctx || !this.canvas || this.width <= 0 || this.height <= 0) return null;
+		if ((!this.seamless && this.paintedFrames === 0) || (!this.ctx && !this.gl) || !this.canvas || this.width <= 0 || this.height <= 0) return null;
 		if (this.seamlessFrame && this.seamlessFrameAt === this.paintedFrames) return this.seamlessFrame;
 		if (this.hasDirty) this.flushPresent();
+		if (this.backingImage) {
+			this.seamlessFrame = {
+				width: this.backingImage.width,
+				height: this.backingImage.height,
+				rgba: this.backingImage.data,
+			};
+			this.seamlessFrameAt = this.paintedFrames;
+			return this.seamlessFrame;
+		}
+		if (!this.ctx) return null;
 		const img = this.ctx.getImageData(0, 0, this.width, this.height);
 		this.seamlessFrame = { width: img.width, height: img.height, rgba: img.data };
 		this.seamlessFrameAt = this.paintedFrames;
