@@ -837,7 +837,7 @@ export function launchVmRuntime(
 					return;
 				}
 				const now = performance.now();
-				if (edge === 'move' && now - lastChinMouseMs < 8) return;
+				if (edge === 'move' && now - lastChinMouseMs < 4) return;
 				lastChinMouseMs = now;
 				const displayEl = screenEl.querySelector<HTMLElement>('iframe.vibebox-runner-frame') ?? viewport;
 				const rect = displayEl.getBoundingClientRect();

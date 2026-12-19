@@ -19,6 +19,7 @@ import { classifyBootFrame, type WindowsBootSplashKind } from './osBootSplash';
 import type { GuestWindowEra, GuestWindowInfo, VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import { RustGuestPointer } from './vibeRustGuestPointer';
 import { RUST_DISK_CHUNK, type RustPoolSetup, type RustRenderStats, type RustWorkerEvent, type RustWorkerRequest } from './vibeRustProtocol';
+import { VibeWasmJitHost, type JitCoreExports } from './vibeWasmJitHost';
 
 type WorkerRequest =
 	| Exclude<RustWorkerRequest, { type: 'ack' | 'restore' }>
@@ -124,6 +125,14 @@ interface CoreExports {
 	vibe_profiler_record_present_ms?(h: number, ms: number): void;
 	vibe_profiler_set_paused?(h: number, paused: number): void;
 	vibe_profiler_is_paused?(h: number): number;
+	vibe_jit_state_ptr?(h: number): number;
+	vibe_jit_sync_in?(h: number): number;
+	vibe_jit_sync_out?(h: number): void;
+	vibe_jit_fill_tlb?(h: number, va: number, isWrite: number): number;
+	vibe_jit_compile_batch?(h: number, seedsPtr: number, seedCount: number, outLenPtr: number): number;
+	vibe_jit_meta_ptr?(h: number): number;
+	vibe_jit_meta_len?(h: number): number;
+	vibe_jit_flush_code?(h: number): void;
 }
 
 // wasm32 addresses come back from exports as signed i32: every one past 2 GiB (XP and 7 guests with a
@@ -181,6 +190,7 @@ const utf8 = new TextDecoder();
 
 let x: CoreExports | null = null;
 let memory: WebAssembly.Memory | null = null;
+let jitHost: VibeWasmJitHost | null = null;
 let shared = false;
 let threads = 1;
 let h = 0;
@@ -363,7 +373,8 @@ function runResizeBurstIfActive(wallCapMs = RESIZE_BURST_WALL_CAP_MS): boolean {
 	if (!x || !h || !isDisplayResizeActive()) return false;
 	const burstStart = performance.now();
 	while (isDisplayResizeActive() && performance.now() - burstStart < wallCapMs) {
-		x.vibe_run_ms(h, RESIZE_BURST_MAX_INSNS, RESIZE_BURST_SLICE_MS);
+		if (jitHost) jitHost.runMs(RESIZE_BURST_MAX_INSNS, RESIZE_BURST_SLICE_MS);
+		else x.vibe_run_ms(h, RESIZE_BURST_MAX_INSNS, RESIZE_BURST_SLICE_MS);
 	}
 	const doneAt = performance.now();
 	if (!isDisplayResizeActive()) {
@@ -749,6 +760,9 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	cachedU8Buf = null;
 	cachedU8 = null;
 	restoredMachine = true;
+	const jitMem = memory ?? x!.memory;
+	jitHost?.dispose();
+	jitHost = jitMem ? new VibeWasmJitHost({ ...(x as CoreExports), memory: jitMem } as JitCoreExports, h) : null;
 	x!.vibe_win32k_enable?.(h, 1);
 	pointer.reset();
 	pointer.setHostDomCursorActive(hostDomCursorActive);
@@ -1226,7 +1240,8 @@ function slice(): void {
 			return;
 		}
 		const sliceMs = t0 < inputBurstUntilMs ? INPUT_BURST_SLICE_MS : inflight ? SLICE_INFLIGHT_MS : SLICE_MS;
-		x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, sliceMs);
+		if (jitHost) jitHost.runMs(SLICE_MAX_INSTRUCTIONS, sliceMs);
+		else x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, sliceMs);
 		flushPendingMouse();
 		const t1 = performance.now();
 		win.slices++;

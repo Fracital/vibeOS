@@ -33,13 +33,13 @@
 # Revalidate on reload so updated snapshots are never pinned for a year in Firefox.
 /vibedos-states/*.vds.br
   Content-Type: application/octet-stream
-  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+  Cache-Control: public, max-age=0, must-revalidate
 
 # Per-state sidecars (directory index, icons, guest-written sectors) beside each snapshot,
 # decoded in JS like the snapshots; tooling/build-vm-state-sidecars.mjs writes them.
 /vibedos-states/sidecars/*.br
   Content-Type: application/octet-stream
-  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+  Cache-Control: public, max-age=0, must-revalidate
 
 /vibedos-previews/*
   Cache-Control: public, max-age=0, must-revalidate
@@ -65,7 +65,7 @@
 
 /vibedos-wasm/*.wasm
   Content-Type: application/wasm
-  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+  Cache-Control: public, max-age=0, must-revalidate
 
 /replays/*.json
   Content-Type: application/json

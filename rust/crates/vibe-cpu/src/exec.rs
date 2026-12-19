@@ -3636,10 +3636,8 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			}
 			return Err(Self::seg_fault(seg));
 		}
-		// Flat 32-bit zero-base 4 GiB segment fast path: skips CR0/VM/expand-down/base-add.
-		let s = &self.cpu.seg[seg];
-		let attr = self.cpu.sys.seg_attr[seg];
-		if s.base == 0 && s.limit == 0xFFFF_FFFF && (attr & ATTR_P != 0) && (attr & 0x1C != 0x14) {
+		// Flat 32-bit zero-base 4 GiB segment fast path: single bitmask test.
+		if (self.cpu.flat_segs_mask & (1u8 << seg)) != 0 {
 			let end = off.wrapping_add(size.saturating_sub(1));
 			if end <= 0xFFFF_FFFF && end >= off {
 				return Ok(off);
@@ -4888,6 +4886,12 @@ impl<'a, B: Bus> Ctx<'a, B> {
 								match size {
 									1 => std::ptr::write_bytes(buf_ptr.add(off), v as u8, chunk_bytes - off),
 									2 => {
+										let w = (v as u16) as u64;
+										let pat64 = (w | (w << 16) | (w << 32) | (w << 48)).to_le();
+										while off + 8 <= chunk_bytes {
+											std::ptr::write_unaligned(buf_ptr.add(off) as *mut u64, pat64);
+											off += 8;
+										}
 										let pat = (v as u16).to_le_bytes();
 										while off < chunk_bytes {
 											std::ptr::copy_nonoverlapping(pat.as_ptr(), buf_ptr.add(off), 2);
@@ -4895,16 +4899,21 @@ impl<'a, B: Bus> Ctx<'a, B> {
 										}
 									}
 									4 => {
-										let pat = (v as u32).to_le_bytes();
-										while off < chunk_bytes {
+										let d = (v as u32) as u64;
+										let pat64 = (d | (d << 32)).to_le();
+										while off + 8 <= chunk_bytes {
+											std::ptr::write_unaligned(buf_ptr.add(off) as *mut u64, pat64);
+											off += 8;
+										}
+										if off < chunk_bytes {
+											let pat = (v as u32).to_le_bytes();
 											std::ptr::copy_nonoverlapping(pat.as_ptr(), buf_ptr.add(off), 4);
-											off += 4;
 										}
 									}
 									_ => {
-										let pat = v.to_le_bytes();
+										let pat64 = v.to_le();
 										while off < chunk_bytes {
-											std::ptr::copy_nonoverlapping(pat.as_ptr(), buf_ptr.add(off), 8);
+											std::ptr::write_unaligned(buf_ptr.add(off) as *mut u64, pat64);
 											off += 8;
 										}
 									}

@@ -168,6 +168,7 @@ struct User32ShellApi {
 	get_foreground_va: u64,
 	is_zoomed_va: u64,
 	is_window_visible_va: u64,
+	system_params_info_va: u64,
 }
 
 impl User32ShellApi {
@@ -205,6 +206,7 @@ enum ShellStep {
 	ResolveRedrawWindow,
 	ResolveSendMsgTimeout,
 	ResolveSendNotifyMsg,
+	ResolveSystemParamsInfo,
 	FindProgman,
 	PosProgman,
 	NotifyProgman,
@@ -224,6 +226,7 @@ enum ShellStep {
 	CheckFgZoomed,
 	PosFg,
 	RedrawAllDesktop,
+	RestoreWallpaper,
 	PaintProgman,
 	PaintDefView,
 	PaintListView,
@@ -1035,7 +1038,8 @@ impl DisplayResizer {
 							if target.get_proc_addr_va == 0
 								&& (target.shell.set_window_pos_va == 0
 									|| target.shell.redraw_window_va == 0
-									|| target.shell.send_msg_timeout_va == 0)
+									|| target.shell.send_msg_timeout_va == 0
+									|| target.shell.system_params_info_va == 0)
 							{
 								target.get_proc_addr_va =
 									discover_get_proc_address(cpu, &hw.ram, target.is_64bit, target.is_win9x)
@@ -1177,6 +1181,15 @@ impl DisplayResizer {
 							}
 							resolved_any = true;
 						}
+						state.step = ShellStep::ResolveSystemParamsInfo;
+					}
+					ShellStep::ResolveSystemParamsInfo => {
+						if ret_val != 0 {
+							if let Some(t) = self.target.as_mut() {
+								t.shell.system_params_info_va = ret_val;
+							}
+							resolved_any = true;
+						}
 						state.step = ShellStep::FindProgman;
 					}
 					ShellStep::FindProgman => {
@@ -1266,6 +1279,9 @@ impl DisplayResizer {
 						state.step = ShellStep::RedrawAllDesktop;
 					}
 					ShellStep::RedrawAllDesktop => {
+						state.step = ShellStep::RestoreWallpaper;
+					}
+					ShellStep::RestoreWallpaper => {
 						state.step = ShellStep::Done;
 					}
 					ShellStep::PaintProgman => {
@@ -1465,6 +1481,8 @@ fn record_shell_export(shell: &mut User32ShellApi, fname: &str, fn_va: u64, is_w
 		"GetForegroundWindow" => shell.get_foreground_va = fn_va,
 		"IsZoomed" => shell.is_zoomed_va = fn_va,
 		"IsWindowVisible" => shell.is_window_visible_va = fn_va,
+		"SystemParametersInfoW" if !is_win9x => shell.system_params_info_va = fn_va,
+		"SystemParametersInfoA" if is_win9x => shell.system_params_info_va = fn_va,
 		_ => {}
 	}
 }
@@ -1596,11 +1614,21 @@ fn dispatch_shell_step(
 			}
 			ShellStep::ResolveSendNotifyMsg => {
 				if shell.send_notify_msg_va != 0 || shell.send_msg_timeout_va != 0 || gpa_va == 0 || user32_base == 0 {
-					st.step = ShellStep::FindProgman;
+					st.step = ShellStep::ResolveSystemParamsInfo;
 					continue;
 				}
 				let name = if is_win9x { "SendNotifyMessageA" } else { "SendNotifyMessageW" };
 				if !write_class_name(cpu, hw, str_va, name, true) {
+					return false;
+				}
+				return dispatch_win32_call(cpu, hw, saved, gpa_va, &[user32_base, str_va]);
+			}
+			ShellStep::ResolveSystemParamsInfo => {
+				if is_win9x || shell.system_params_info_va != 0 || gpa_va == 0 || user32_base == 0 {
+					st.step = ShellStep::FindProgman;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "SystemParametersInfoW", true) {
 					return false;
 				}
 				return dispatch_win32_call(cpu, hw, saved, gpa_va, &[user32_base, str_va]);
@@ -1818,10 +1846,29 @@ fn dispatch_shell_step(
 			}
 			ShellStep::RedrawAllDesktop => {
 				if shell.redraw_window_va == 0 {
-					st.step = ShellStep::PaintProgman;
+					st.step = ShellStep::RestoreWallpaper;
 					continue;
 				}
 				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[0, 0, 0, rdw_shell]);
+			}
+			ShellStep::RestoreWallpaper => {
+				// SPI_SETDESKWALLPAPER (0x0014) with pvParam = SETWALLPAPER_DEFAULT (-1)
+				// reloads the user's configured wallpaper (e.g. Bliss on WinXP) scaled to the
+				// new desktop resolution so ChangeDisplaySettingsW does not leave solid #004E98.
+				if is_win9x || shell.system_params_info_va == 0 {
+					st.step = ShellStep::Done;
+					continue;
+				}
+				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
+				const SPIF_SENDCHANGE: u64 = 0x0002;
+				let set_default = if saved.is_64bit { u64::MAX } else { 0xFFFF_FFFF };
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.system_params_info_va,
+					&[SPI_SETDESKWALLPAPER, 0, set_default, SPIF_SENDCHANGE],
+				);
 			}
 			ShellStep::PaintProgman => {
 				if shell.send_msg_timeout_va == 0 || st.hwnd_progman == 0 {

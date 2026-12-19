@@ -1148,7 +1148,8 @@ impl BlockExecutor for JitExecutor {
 		}
 		if self.jit.as_ref().is_none_or(|j| j.options().amd != amd) {
 			self.write_aot();
-			let mut j = Jit::new(Options { memory: MemoryModel::Callback, max_insns: 64, amd, link: true, loops: true, machine: true, hot: self.hot, background: self.workers });
+			let max_insns = std::env::var("VIBE_JIT_MAX_INSNS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(128).clamp(16, 1024);
+			let mut j = Jit::new(Options { memory: MemoryModel::Callback, max_insns, amd, link: true, loops: true, machine: true, hot: self.hot, background: self.workers });
 			if let Some(dir) = &self.aot_dir {
 				let db = std::sync::Arc::new(crate::aot::Db::open(dir, j.aot_version()));
 				STATS.aot_loaded.fetch_add(db.records as u64, Ordering::Relaxed);

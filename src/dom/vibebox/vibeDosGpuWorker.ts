@@ -450,9 +450,6 @@ class VibeDosGpuRenderer {
 	private rafId = 0;
 	private timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-	// Single preallocated non-shared staging buffer for packing narrow dirty rects.
-	private uploadBuf = new Uint8Array(0);
-
 	// WebGPU state
 	private gpuDevice: GpuDeviceLike | null = null;
 	private gpuCtx: GpuCanvasContextLike | null = null;
@@ -979,31 +976,6 @@ class VibeDosGpuRenderer {
 		}
 	}
 
-	private ensureUploadBuf(byteLen: number): Uint8Array {
-		if (this.uploadBuf.byteLength < byteLen) {
-			this.uploadBuf = new Uint8Array(byteLen);
-		}
-		return this.uploadBuf;
-	}
-
-	private packRectBytes(
-		srcBytes: Uint8Array,
-		rowBytes: number,
-		x: number,
-		y: number,
-		w: number,
-		h: number
-	): Uint8Array {
-		const rectRowBytes = w * 4;
-		const rectByteLen = rectRowBytes * h;
-		const buf = this.ensureUploadBuf(rectByteLen);
-		for (let row = 0; row < h; row++) {
-			const srcOff = (y + row) * rowBytes + x * 4;
-			buf.set(srcBytes.subarray(srcOff, srcOff + rectRowBytes), row * rectRowBytes);
-		}
-		return buf.subarray(0, rectByteLen);
-	}
-
 	private stepRenderTick(): void {
 		try {
 			this.presentLatestIfChanged();
@@ -1035,7 +1007,7 @@ class VibeDosGpuRenderer {
 				this.timeoutId = null;
 				if (this.stopped || !this.active || !this.bridge) return;
 				this.stepRenderTick();
-			}, 16);
+			}, 8);
 		}
 	}
 
@@ -1223,11 +1195,12 @@ class VibeDosGpuRenderer {
 					{ width, height: h, depthOrArrayLayers: 1 }
 				);
 			} else {
-				const packed = this.packRectBytes(shadowBytes, rowBytes, x, y, w, h);
+				const byteOffset = y * rowBytes + x * 4;
+				const byteLen = (h - 1) * rowBytes + w * 4;
 				this.gpuDevice.queue.writeTexture(
 					{ texture: this.gpuTexture, origin: { x, y, z: 0 } },
-					packed,
-					{ bytesPerRow: w * 4, rowsPerImage: h },
+					shadowBytes.subarray(byteOffset, byteOffset + byteLen),
+					{ bytesPerRow: rowBytes, rowsPerImage: h },
 					{ width: w, height: h, depthOrArrayLayers: 1 }
 				);
 			}
@@ -1263,7 +1236,9 @@ class VibeDosGpuRenderer {
 					shadowBytes.subarray(byteOffset, byteOffset + h * rowBytes)
 				);
 			} else {
-				const packed = this.packRectBytes(shadowBytes, rowBytes, x, y, w, h);
+				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, width);
+				gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x);
+				gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
 				gl.texSubImage2D(
 					gl.TEXTURE_2D,
 					0,
@@ -1273,8 +1248,11 @@ class VibeDosGpuRenderer {
 					h,
 					gl.RGBA,
 					gl.UNSIGNED_BYTE,
-					packed
+					shadowBytes
 				);
+				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+				gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+				gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
 			}
 			return;
 		}
@@ -1513,7 +1491,6 @@ class VibeDosGpuRenderer {
 		this.shadowU32 = new Uint32Array(0);
 		this.shadowBytes = new Uint8Array(0);
 		this.shadowValid = false;
-		this.uploadBuf = new Uint8Array(0);
 		this.width = 0;
 		this.height = 0;
 		this.lastSeq = 0;

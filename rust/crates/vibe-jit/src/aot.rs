@@ -312,6 +312,13 @@ impl Db {
 		db
 	}
 
+	/// True when any cached segment holds a record at `key`'s address.
+	#[cfg(feature = "machine")]
+	#[inline]
+	pub(crate) fn contains_key(&self, key: &Key) -> bool {
+		self.map.contains_key(&Idx::of(key))
+	}
+
 	/// The records for this address whose code bytes `matches` accepts, decoded.
 	pub(crate) fn find(&self, key: &Key, mut matches: impl FnMut(u16, &[u8]) -> bool) -> Option<Cand> {
 		for &(seg, off) in self.map.get(&Idx::of(key))? {

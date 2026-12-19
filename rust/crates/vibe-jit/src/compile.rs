@@ -170,9 +170,24 @@ impl Plan {
 	}
 }
 
-const MAX_REGION_BLOCKS: usize = 6;
-const REGION_BACK_WINDOW: u64 = 128;
-const REGION_FWD_WINDOW: u64 = 256;
+const DEFAULT_MAX_REGION_BLOCKS: usize = 16;
+const DEFAULT_REGION_BACK_WINDOW: u64 = 512;
+const DEFAULT_REGION_FWD_WINDOW: u64 = 1024;
+
+fn max_region_blocks() -> usize {
+	static V: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+	*V.get_or_init(|| std::env::var("VIBE_JIT_REGION_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_MAX_REGION_BLOCKS).clamp(1, 64))
+}
+
+fn region_back_window() -> u64 {
+	static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+	*V.get_or_init(|| std::env::var("VIBE_JIT_REGION_BACK").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_REGION_BACK_WINDOW))
+}
+
+fn region_fwd_window() -> u64 {
+	static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+	*V.get_or_init(|| std::env::var("VIBE_JIT_REGION_FWD").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_REGION_FWD_WINDOW))
+}
 
 fn ip_mask(mode: u32) -> u64 {
 	match mode {
@@ -1252,20 +1267,26 @@ pub(crate) fn plan(st: &JitState, opts: &Options) -> Option<Plan> {
 	let mut total_insns = bb0_insns.len();
 	let mut blocks = vec![BasicBlock { start, insns: bb0_insns, live_after: Vec::new(), live_in: F_ALL, preds: 0 }];
 	if opts.loops && blocks[0].insns.last().unwrap().fault.is_none() {
-		let win_lo = start.saturating_sub(REGION_BACK_WINDOW);
-		let win_hi = start.saturating_add(REGION_FWD_WINDOW);
+		let max_blocks = max_region_blocks();
+		let win_lo = start.saturating_sub(region_back_window());
+		let win_hi = start.saturating_add(region_fwd_window());
 		let mut bi = 0usize;
-		while bi < blocks.len() {
-			let targets = bb_static_targets(&blocks[bi]);
+		while bi < blocks.len() && blocks.len() < max_blocks && total_insns < max_total {
+			let raw_targets = bb_static_targets(&blocks[bi]);
+			// Superblock order: prefer backward loop edges first, otherwise fallthrough before side branch.
+			let targets = match raw_targets {
+				[Some(t), Some(ft)] if t > blocks[bi].start => [Some(ft), Some(t)],
+				other => other,
+			};
 			for t in targets.into_iter().flatten() {
+				if blocks.len() >= max_blocks || total_insns >= max_total {
+					break;
+				}
 				let valid = if mode == 64 { canonical(t) } else { t <= cs_limit };
 				if !valid {
 					continue;
 				}
 				if blocks.iter().any(|b| b.start == t) {
-					continue;
-				}
-				if blocks.len() >= MAX_REGION_BLOCKS || total_insns >= max_total {
 					continue;
 				}
 				if t < win_lo || t > win_hi {
@@ -2047,6 +2068,7 @@ impl Tr<'_, '_> {
 		let egen = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_ENTRY_GEN);
 		let sgen = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_JMP_GEN);
 		let elen = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_LEN);
+		let ef = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_F);
 		let bv = self.b.use_var(self.budget);
 		let rip_ok = self.b.ins().icmp(IntCC::Equal, erip, target);
 		let gen_ok = self.b.ins().icmp(IntCC::Equal, egen, sgen);
@@ -2058,7 +2080,6 @@ impl Tr<'_, '_> {
 		self.b.set_cold_block(miss);
 		self.b.ins().brif(go, chain, &[], miss, &[]);
 		self.b.switch_to_block(chain);
-		let ef = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_F);
 		self.b.ins().return_call_indirect(self.tail_sig, ef, &[self.st]);
 		self.b.switch_to_block(miss);
 		self.b.ins().return_(&[zero]);

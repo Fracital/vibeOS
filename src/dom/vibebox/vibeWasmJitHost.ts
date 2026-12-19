@@ -1,0 +1,418 @@
+// Browser/V8 host driver for the shared-memory x86-to-WASM Dynamic Block JIT in vibe-core.wasm.
+//
+// Each compiled WebAssembly.Module holds a batch of up to 48 interconnected basic blocks importing
+// vibe-core.wasm's own WebAssembly.Memory and env.tlb_miss(va, isWrite) -> i32. Hot guest x86
+// executes directly in V8 TurboFan / SpiderMonkey Ion native code; unsupported ops, MMIO, page
+// faults, and SMC writes bail cleanly back to vibe-cpu.
+
+export interface JitCoreExports {
+	memory: WebAssembly.Memory;
+	vibe_alloc(len: number): number;
+	vibe_free(ptr: number, len: number): void;
+	vibe_run_ms(h: number, maxInsns: number, budgetMs: number): number;
+	vibe_is_halted(h: number): number;
+	vibe_jit_state_ptr?(h: number): number;
+	vibe_jit_sync_in?(h: number): number;
+	vibe_jit_sync_out?(h: number): void;
+	vibe_jit_fill_tlb?(h: number, va: number, isWrite: number): number;
+	vibe_jit_compile_batch?(h: number, seedsPtr: number, seedCount: number, outLenPtr: number): number;
+	vibe_jit_meta_ptr?(h: number): number;
+	vibe_jit_meta_len?(h: number): number;
+	vibe_jit_flush_code?(h: number): void;
+}
+
+interface CompiledBatch {
+	id: number;
+	run: (entryId: number, maxInsns: number) => number;
+	entries: bigint[];
+	pages: number[];
+	cr3: number;
+}
+
+interface BlockEntry {
+	batch: CompiledBatch;
+	blockId: number;
+}
+
+export interface JitStats {
+	enabled: boolean;
+	jitInsns: number;
+	interpInsns: number;
+	compiledBatches: number;
+	compiledBlocks: number;
+	chains: number;
+	bails: number;
+	smcInvalidations: number;
+	compileErrors: number;
+}
+
+// Byte offsets matching `jit_emit::JitState`
+const ST_EIP_IDX = 32 >> 2;
+const ST_EXECUTED_IDX = 40 >> 2;
+const ST_EXIT_REASON_IDX = 44 >> 2;
+const ST_CR3_IDX = 72 >> 2;
+const ST_CS_BASE_IDX = 76 >> 2;
+const ST_MODE_FLAGS_IDX = 96 >> 2;
+const ST_MISS_VA_IDX = 100 >> 2;
+
+const EXIT_BUDGET = 0;
+const EXIT_CHAIN = 1;
+const EXIT_BAIL = 2;
+const EXIT_TLB_MISS_R = 3;
+const EXIT_TLB_MISS_W = 4;
+const EXIT_SMC = 5;
+
+const MODE_IS32 = 1 << 0;
+const MODE_PAGING = 1 << 1;
+
+const HOT_THRESHOLD = 2;
+const MAX_COMPILES_PER_SLICE = 16;
+const MAX_CACHED_BATCHES = 512;
+const MAX_BLACKLIST = 8192;
+const JIT_CHUNK_INSNS = 500_000;
+const INTERP_BAIL_INSNS = 256;
+
+export class VibeWasmJitHost {
+	private readonly x: JitCoreExports;
+	private readonly h: number;
+	private readonly supported: boolean;
+	private statePtr = 0;
+	private scratchPtr = 0;
+	private nextBatchId = 1;
+	private blocks = new Map<bigint, BlockEntry>();
+	private hotCounts = new Map<bigint, number>();
+	private blacklist = new Set<bigint>();
+	private pageToBatches = new Map<number, Set<CompiledBatch>>();
+	private batches = new Map<number, CompiledBatch>();
+	private cachedBuf: ArrayBufferLike | null = null;
+	private cachedU32: Uint32Array | null = null;
+	private readonly tlbMissFn: (va: number, isWrite: number) => number;
+	private enabled = true;
+
+	readonly stats: JitStats = {
+		enabled: false,
+		jitInsns: 0,
+		interpInsns: 0,
+		compiledBatches: 0,
+		compiledBlocks: 0,
+		chains: 0,
+		bails: 0,
+		smcInvalidations: 0,
+		compileErrors: 0,
+	};
+
+	constructor(x: JitCoreExports, h: number) {
+		this.x = x;
+		this.h = h;
+		this.supported =
+			typeof x.vibe_jit_state_ptr === 'function' &&
+			typeof x.vibe_jit_sync_in === 'function' &&
+			typeof x.vibe_jit_sync_out === 'function' &&
+			typeof x.vibe_jit_fill_tlb === 'function' &&
+			typeof x.vibe_jit_compile_batch === 'function' &&
+			typeof x.vibe_jit_meta_ptr === 'function' &&
+			typeof x.vibe_jit_meta_len === 'function';
+		this.stats.enabled = this.supported && this.enabled;
+		if (this.supported) {
+			this.statePtr = x.vibe_jit_state_ptr!(h) >>> 0;
+			this.scratchPtr = x.vibe_alloc(16) >>> 0;
+		}
+		this.tlbMissFn = (va: number, isWrite: number): number => {
+			return this.x.vibe_jit_fill_tlb!(this.h, va >>> 0, isWrite ? 1 : 0);
+		};
+	}
+
+	isSupported(): boolean {
+		return this.supported;
+	}
+
+	setEnabled(on: boolean): void {
+		this.enabled = on;
+		this.stats.enabled = this.supported && on;
+	}
+
+	dispose(): void {
+		this.reset();
+		if (this.scratchPtr) {
+			this.x.vibe_free(this.scratchPtr, 16);
+			this.scratchPtr = 0;
+		}
+	}
+
+	reset(): void {
+		this.blocks.clear();
+		this.hotCounts.clear();
+		this.blacklist.clear();
+		this.pageToBatches.clear();
+		this.batches.clear();
+		this.x.vibe_jit_flush_code?.(this.h);
+	}
+
+	private u32(): Uint32Array {
+		const buf = this.x.memory.buffer;
+		if (buf !== this.cachedBuf || !this.cachedU32) {
+			this.cachedBuf = buf;
+			this.cachedU32 = new Uint32Array(buf);
+		}
+		return this.cachedU32;
+	}
+
+	private makeKey(modeFlags: number, cr3: number, csBase: number, eip: number): bigint {
+		const is32 = (modeFlags & MODE_IS32) !== 0;
+		const paging = (modeFlags & MODE_PAGING) !== 0;
+		const domain = is32 ? (paging ? cr3 >>> 0 : 0) : csBase >>> 0;
+		const pc = is32 ? eip >>> 0 : eip & 0xffff;
+		return (BigInt(domain) << 32n) | BigInt(pc);
+	}
+
+	private invalidatePhysPage(physPage: number): void {
+		const set = this.pageToBatches.get(physPage >>> 0);
+		if (!set) return;
+		this.stats.smcInvalidations++;
+		for (const batch of set) {
+			this.batches.delete(batch.id);
+			for (const k of batch.entries) {
+				const cur = this.blocks.get(k);
+				if (cur && cur.batch === batch) {
+					this.blocks.delete(k);
+				}
+			}
+			for (const p of batch.pages) {
+				if (p !== physPage) {
+					const other = this.pageToBatches.get(p);
+					other?.delete(batch);
+					if (other && other.size === 0) this.pageToBatches.delete(p);
+				}
+			}
+		}
+		this.pageToBatches.delete(physPage >>> 0);
+	}
+
+	private compileFromSeed(eip: number, modeFlags: number, cr3: number, csBase: number): BlockEntry | null {
+		if (!this.scratchPtr) return null;
+		const mem32 = this.u32();
+		const seedOff = this.scratchPtr >>> 2;
+		const outLenOff = seedOff + 1;
+		mem32[seedOff] = eip >>> 0;
+		mem32[outLenOff] = 0;
+
+		const wasmPtr = this.x.vibe_jit_compile_batch!(this.h, this.scratchPtr, 1, this.scratchPtr + 4) >>> 0;
+		const wasmLen = this.u32()[outLenOff] >>> 0;
+		if (!wasmPtr || !wasmLen) {
+			const key = this.makeKey(modeFlags, cr3, csBase, eip);
+			if (this.blacklist.size >= MAX_BLACKLIST) this.blacklist.clear();
+			this.blacklist.add(key);
+			return null;
+		}
+
+		let instance: WebAssembly.Instance;
+		try {
+			const bytes = new Uint8Array(this.x.memory.buffer, wasmPtr, wasmLen).slice();
+			this.x.vibe_free(wasmPtr, wasmLen);
+			const mod = new WebAssembly.Module(bytes);
+			instance = new WebAssembly.Instance(mod, {
+				env: {
+					memory: this.x.memory,
+					tlb_miss: this.tlbMissFn,
+				},
+			});
+		} catch {
+			this.stats.compileErrors++;
+			const key = this.makeKey(modeFlags, cr3, csBase, eip);
+			if (this.blacklist.size >= MAX_BLACKLIST) this.blacklist.clear();
+			this.blacklist.add(key);
+			return null;
+		}
+
+		const run = instance.exports.run as (entryId: number, maxInsns: number) => number;
+		const metaPtr = this.x.vibe_jit_meta_ptr!(this.h) >>> 0;
+		const metaLen = this.x.vibe_jit_meta_len!(this.h) >>> 0;
+		if (!metaPtr || metaLen < 2) return null;
+
+		const view = this.u32();
+		const mBase = metaPtr >>> 2;
+		const entryCount = view[mBase] >>> 0;
+		const pageCount = view[mBase + 1] >>> 0;
+
+		// Simple FIFO eviction when cache reaches cap
+		if (this.batches.size >= MAX_CACHED_BATCHES) {
+			this.reset();
+		}
+
+		const batch: CompiledBatch = {
+			id: this.nextBatchId++,
+			run,
+			entries: [],
+			pages: [],
+			cr3,
+		};
+		this.batches.set(batch.id, batch);
+
+		let firstEntry: BlockEntry | null = null;
+		for (let i = 0; i < entryCount; i++) {
+			const bEip = view[mBase + 2 + i * 2] >>> 0;
+			const bId = view[mBase + 2 + i * 2 + 1] >>> 0;
+			const key = this.makeKey(modeFlags, cr3, csBase, bEip);
+			const entry: BlockEntry = { batch, blockId: bId };
+			this.blocks.set(key, entry);
+			this.blacklist.delete(key);
+			batch.entries.push(key);
+			if (i === 0) firstEntry = entry;
+		}
+		const pStart = mBase + 2 + entryCount * 2;
+		for (let i = 0; i < pageCount; i++) {
+			const phys = view[pStart + i] >>> 0;
+			batch.pages.push(phys);
+			let set = this.pageToBatches.get(phys);
+			if (!set) {
+				set = new Set();
+				this.pageToBatches.set(phys, set);
+			}
+			set.add(batch);
+		}
+
+		this.stats.compiledBatches++;
+		this.stats.compiledBlocks += entryCount;
+		return firstEntry;
+	}
+
+	/**
+	 * Executes up to `maxInsns` or `budgetMs` using compiled WASM blocks with seamless fallback
+	 * to `vibe_run_ms` for unsupported instructions, MMIO, page faults, and HLT states.
+	 */
+	runMs(maxInsns: number, budgetMs: number): number {
+		if (!this.supported || !this.enabled || maxInsns <= 0 || budgetMs <= 0) {
+			const n = this.x.vibe_run_ms(this.h, maxInsns, budgetMs) >>> 0;
+			this.stats.interpInsns += n;
+			return n;
+		}
+
+		const deadline = performance.now() + budgetMs;
+		let total = 0;
+		let compiles = 0;
+
+		while (total < maxInsns) {
+			const now = performance.now();
+			const remMs = deadline - now;
+			if (remMs <= 0) break;
+			if (this.x.vibe_is_halted(this.h)) {
+				const n = this.x.vibe_run_ms(this.h, maxInsns - total, remMs) >>> 0;
+				total += n;
+				this.stats.interpInsns += n;
+				if (this.x.vibe_is_halted(this.h)) break;
+				continue;
+			}
+
+			if (this.x.vibe_jit_sync_in!(this.h) === 0) {
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_BAIL_INSNS), remMs) >>> 0;
+				total += n;
+				this.stats.interpInsns += n;
+				if (n === 0) break;
+				continue;
+			}
+
+			const sBase = this.statePtr >>> 2;
+			let view = this.u32();
+			let eip = view[sBase + ST_EIP_IDX] >>> 0;
+			const modeFlags = view[sBase + ST_MODE_FLAGS_IDX] >>> 0;
+			const cr3 = view[sBase + ST_CR3_IDX] >>> 0;
+			const csBase = view[sBase + ST_CS_BASE_IDX] >>> 0;
+
+			let key = this.makeKey(modeFlags, cr3, csBase, eip);
+			let entry = this.blocks.get(key) ?? null;
+
+			if (!entry && !this.blacklist.has(key) && compiles < MAX_COMPILES_PER_SLICE) {
+				const count = (this.hotCounts.get(key) ?? 0) + 1;
+				if (count >= HOT_THRESHOLD) {
+					this.hotCounts.delete(key);
+					compiles++;
+					entry = this.compileFromSeed(eip, modeFlags, cr3, csBase);
+				} else {
+					this.hotCounts.set(key, count);
+				}
+			}
+
+			if (!entry) {
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_BAIL_INSNS), Math.min(remMs, 2)) >>> 0;
+				total += n;
+				this.stats.interpInsns += n;
+				if (n === 0) break;
+				continue;
+			}
+
+			// Tight JS chaining loop across compiled batches with zero sync_in/sync_out overhead.
+			let sliceExecuted = 0;
+			const chunkCap = Math.min(maxInsns - total, JIT_CHUNK_INSNS);
+			while (entry && sliceExecuted < chunkCap) {
+				const runBudget = Math.min(chunkCap - sliceExecuted, 65_536);
+				const ran = entry.batch.run(entry.blockId, runBudget) >>> 0;
+				view = this.u32();
+				const reason = view[sBase + ST_EXIT_REASON_IDX] >>> 0;
+				eip = view[sBase + ST_EIP_IDX] >>> 0;
+				sliceExecuted += ran;
+
+				if (reason === EXIT_CHAIN) {
+					key = this.makeKey(modeFlags, cr3, csBase, eip);
+					const next = this.blocks.get(key);
+					if (next) {
+						this.stats.chains++;
+						entry = next;
+						continue;
+					}
+					if (!this.blacklist.has(key) && compiles < MAX_COMPILES_PER_SLICE) {
+						const c = (this.hotCounts.get(key) ?? 0) + 1;
+						if (c >= HOT_THRESHOLD) {
+							this.hotCounts.delete(key);
+							compiles++;
+							const compiled = this.compileFromSeed(eip, modeFlags, cr3, csBase);
+							if (compiled) {
+								this.stats.chains++;
+								entry = compiled;
+								continue;
+							}
+						} else {
+							this.hotCounts.set(key, c);
+						}
+					}
+					break;
+				} else if (reason === EXIT_BUDGET) {
+					if (performance.now() >= deadline) break;
+					continue;
+				} else if (reason === EXIT_SMC) {
+					const phys = view[sBase + ST_MISS_VA_IDX] >>> 0;
+					this.invalidatePhysPage(phys);
+					break;
+				} else if (reason === EXIT_BAIL || reason === EXIT_TLB_MISS_R || reason === EXIT_TLB_MISS_W) {
+					this.stats.bails++;
+					break;
+				} else {
+					break;
+				}
+			}
+
+			// Commit exact executed instruction count back to vibe-core.wasm
+			this.u32()[sBase + ST_EXECUTED_IDX] = sliceExecuted >>> 0;
+			this.x.vibe_jit_sync_out!(this.h);
+			total += sliceExecuted;
+			this.stats.jitInsns += sliceExecuted;
+
+			// If we exited on a bail/miss/SMC, step the interpreter to make forward progress.
+			const exitReason = this.u32()[sBase + ST_EXIT_REASON_IDX] >>> 0;
+			if (exitReason === EXIT_BAIL || exitReason === EXIT_TLB_MISS_R || exitReason === EXIT_TLB_MISS_W || exitReason === EXIT_SMC) {
+				const remAfter = deadline - performance.now();
+				if (remAfter <= 0 || total >= maxInsns) break;
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_BAIL_INSNS), Math.min(remAfter, 2)) >>> 0;
+				total += n;
+				this.stats.interpInsns += n;
+			} else if (sliceExecuted === 0) {
+				// Safety against zero-progress loop
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_BAIL_INSNS), Math.min(remMs, 2)) >>> 0;
+				total += n;
+				this.stats.interpInsns += n;
+				if (n === 0) break;
+			}
+		}
+
+		return total;
+	}
+}

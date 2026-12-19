@@ -5093,6 +5093,45 @@ impl Machine {
 		out
 	}
 
+	/// Sends a single 1-pixel nudge across the active transport (including PS/2) once a guest
+	/// cursor shape has been blanked/suppressed so the guest erases any stale cursor baked into
+	/// the restored framebuffer on tick 0 (works identically in native vibebox and browser WASM).
+	pub fn nudge_erase_baked_cursor(&mut self) {
+		if !self.mouse_engine.host_dom_cursor_active() {
+			return;
+		}
+		let (w, h) = {
+			let hw = &self.board.hw;
+			if hw.svga.is_enabled() {
+				(hw.svga.xres, hw.svga.yres)
+			} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
+				(hw.vga.width as u32, hw.vga.height as u32)
+			} else {
+				return;
+			}
+		};
+		if w == 0 || h == 0 {
+			return;
+		}
+		let cx = (w / 2) as f64;
+		let cy = (h / 2) as f64;
+		let nx = if cx >= 1.0 { cx - 1.0 } else { (cx + 1.0).min((w - 1) as f64) };
+		match self.mouse_transport() {
+			MouseTransport::Win32kHle
+			| MouseTransport::VBoxVmmDev
+			| MouseTransport::VmMouse
+			| MouseTransport::UsbTablet => {
+				self.mouse_move_abs(nx, cy, 0);
+			}
+			MouseTransport::Ps2Aux
+			| MouseTransport::SerialMouse
+			| MouseTransport::InPortMouse => {
+				self.mouse_move_rel(1.0, 0.0, 0);
+			}
+			MouseTransport::None | MouseTransport::Int33 => {}
+		}
+	}
+
 	/// Synchronously completes guest cursor suppression right after snapshot restore (tick 0)
 	/// so no guest cursor pixels are drawn before the first frame.
 	pub fn suppress_cursors_immediately(&mut self, root: Option<&Root>) -> Option<ModernCursorShape> {
@@ -5105,6 +5144,13 @@ impl Machine {
 		let out = self.mouse_engine.suppress_cursors_immediately_with_cpu(&mut hw.ram, root, cr3, pae);
 		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
 			hw.note_code_write(pa, len);
+		}
+		if self.mouse_engine.host_dom_cursor_active()
+			&& (self.mouse_engine.nt_logical_cursor.is_suppressed()
+				|| self.mouse_engine.winnt35_cursor.is_suppressed()
+				|| self.mouse_engine.modern_cursor.is_suppressed())
+		{
+			self.nudge_erase_baked_cursor();
 		}
 		out
 	}

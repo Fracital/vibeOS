@@ -1077,4 +1077,77 @@ mod tests {
 		assert_eq!(insns[3]["text"], "hlt");
 		assert_eq!(insns[4]["text"], "ret");
 	}
+
+	#[test]
+	#[ignore]
+	fn global_heatmap_report() {
+		use std::io::Read;
+		let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+		let presets = [
+			("winxp", "public/vibedos-states/winxp.vds.br"),
+			("win95", "public/vibedos-states/win95.vds.br"),
+			("winme", "public/vibedos-states/winme.vds.br"),
+		];
+		let mut global_funcs: HashMap<String, u64> = HashMap::new();
+		let mut global_mods: HashMap<String, u64> = HashMap::new();
+		let mut global_total: u64 = 0;
+
+		for (name, rel) in presets {
+			let path = root.join(rel);
+			let Ok(raw) = std::fs::read(&path) else {
+				println!("[heatmap] skipping {name}: missing {}", path.display());
+				continue;
+			};
+			let mut vds = Vec::new();
+			brotli_decompressor::Decompressor::new(raw.as_slice(), 65536)
+				.read_to_end(&mut vds)
+				.expect("brotli decode");
+			let cfg = crate::machine::MachineConfig::default();
+			let mut m = crate::machine::Machine::restore(&vds, cfg).expect("restore");
+			m.profiler.set_recording(true);
+			// Wake Start Menu (Ctrl+Esc) so shell/USER32/GDI32/win32k paint actively.
+			for sc in [0x1Du8, 0x01, 0x81, 0x9D] {
+				m.key(sc);
+			}
+			// Run in 200k slices so PC histogram captures diverse active sites across 12M instructions.
+			for _ in 0..60 {
+				let s = m.run_instructions(200_000);
+				if s.instructions > 0 {
+					m.profiler.record_slice(&m.cpu, m.total_instructions, s.instructions, s.elapsed.as_nanos() as u64, false);
+				}
+			}
+			let mod_count = m.profiler.scan_guest_modules(&mut m.board);
+			let pj: Value = serde_json::from_str(&m.profiler.profile_json(&m.cpu, &mut m.board, m.total_instructions)).unwrap();
+			let total = pj["summary"]["totalSamples"].as_u64().unwrap_or(0);
+			println!("=== {name} (modules={mod_count}, totalSamples={total}) ===");
+			if let Some(mods) = pj["modulesHeat"].as_array() {
+				for row in mods.iter().take(8) {
+					let mn = row["name"].as_str().unwrap_or("?");
+					let s = row["samples"].as_u64().unwrap_or(0);
+					let pct = row["pct"].as_f64().unwrap_or(0.0);
+					println!("  MOD {mn:<22} {pct:>6.2}% ({s})");
+					*global_mods.entry(format!("{name}:{mn}")).or_insert(0) += s;
+				}
+			}
+			if let Some(funcs) = pj["functions"].as_array() {
+				for row in funcs.iter().take(12) {
+					let sym = row["symbol"].as_str().unwrap_or("?");
+					let addr = row["addr"].as_str().unwrap_or("?");
+					let s = row["samples"].as_u64().unwrap_or(0);
+					let pct = row["pct"].as_f64().unwrap_or(0.0);
+					println!("  FN  {sym:<38} {addr:<12} {pct:>6.2}% ({s})");
+					*global_funcs.entry(format!("{name} | {sym} @ {addr}")).or_insert(0) += s;
+				}
+			}
+			global_total += total;
+		}
+
+		let mut ranked: Vec<(String, u64)> = global_funcs.into_iter().collect();
+		ranked.sort_by(|a, b| b.1.cmp(&a.1));
+		println!("=== TOP-30 GLOBAL HOTSPOTS (totalSamples={global_total}) ===");
+		for (i, (label, samples)) in ranked.iter().take(30).enumerate() {
+			let pct = if global_total > 0 { *samples as f64 / global_total as f64 * 100.0 } else { 0.0 };
+			println!("{:>2}. {:<62} {:>6.2}% ({})", i + 1, label, pct, samples);
+		}
+	}
 }

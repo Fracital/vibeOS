@@ -28,6 +28,8 @@ pub mod native_win;
 #[cfg(feature = "native-win")]
 pub use native_win::*;
 
+pub mod jit_emit;
+
 use std::cell::RefCell;
 
 use vibe_dev::Machine;
@@ -69,6 +71,7 @@ pub struct Host {
 	mic_buf: Vec<i16>,
 	host_launches: std::collections::VecDeque<String>,
 	coexec_apps: std::collections::VecDeque<String>,
+	jit: jit_emit::JitContext,
 }
 
 thread_local! {
@@ -138,6 +141,7 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		mic_buf: vec![0i16; MIC_BUF_CAP],
 		host_launches: std::collections::VecDeque::new(),
 		coexec_apps: std::collections::VecDeque::new(),
+		jit: jit_emit::JitContext::default(),
 	}))
 }
 
@@ -437,6 +441,7 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			h.last_buttons = 0;
 			h.guest_mouse_sync.reset();
 			h.modern_mouse_sync.reset();
+			h.jit.clear_code_pages();
 			h.text.clear();
 			h.error.clear();
 			0
@@ -1670,6 +1675,208 @@ pub unsafe extern "C" fn vibe_profiler_is_paused(h: *mut Host) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	let Some(m) = h.machine.as_ref() else { return 0 };
 	u32::from(m.profiler.paused)
+}
+
+// ================================================================================================
+// Shared-memory x86-to-WASM Dynamic Block JIT C ABI
+// ================================================================================================
+
+/// Returns the linear-memory pointer to `Host.jit.state` (`JitState`), refreshed for direct
+/// sharing with dynamically compiled `WebAssembly.Module` block batches.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_state_ptr(h: *mut Host) -> *mut jit_emit::JitState {
+	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null_mut() };
+	h.jit.refresh_ptrs();
+	&mut h.jit.state
+}
+
+/// Snapshots guest CPU registers and memory pointers into `Host.jit.state`.
+/// Returns 1 if the CPU is currently in a JIT-eligible mode (32-bit flat protected mode or
+/// 16-bit real mode), 0 otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_ref() else { return 0 };
+	if m.cpu.sys.halted
+		|| m.cpu.sys.long_mode()
+		|| (m.cpu.rflags & 0x100) != 0
+		|| (m.cpu.rflags & 0x20000) != 0
+		|| m.board.hw.powered_off
+		|| m.board.hw.reset_requested
+	{
+		h.jit.state.mode_flags = 0;
+		return 0;
+	}
+	let protected = m.cpu.sys.protected();
+	let is32 = m.cpu.mode.bitness() == 32;
+	if protected {
+		if !is32 {
+			h.jit.state.mode_flags = 0;
+			return 0;
+		}
+		if m.cpu.seg[1].base != 0 || m.cpu.seg[2].base != 0 || m.cpu.seg[3].base != 0 || m.cpu.seg[0].base != 0 {
+			h.jit.state.mode_flags = 0;
+			return 0;
+		}
+	} else if is32 {
+		h.jit.state.mode_flags = 0;
+		return 0;
+	}
+	let paging = m.cpu.sys.paging();
+	let cr3 = m.cpu.sys.cr3 as u32;
+	if cr3 != h.jit.last_cr3 {
+		h.jit.flush_tlb();
+		h.jit.last_cr3 = cr3;
+	}
+	h.jit.refresh_ptrs();
+	for i in 0..8 {
+		h.jit.state.gpr[i] = m.cpu.gpr[i] as u32;
+	}
+	h.jit.state.eip = m.cpu.rip as u32;
+	h.jit.state.eflags = m.cpu.rflags as u32;
+	h.jit.state.executed = 0;
+	h.jit.state.exit_reason = jit_emit::EXIT_BUDGET;
+	h.jit.state.ram_base = m.board.hw.ram.as_ptr() as u32;
+	h.jit.state.ram_len = m.board.hw.ram.len() as u32;
+	h.jit.state.cr3 = cr3;
+	h.jit.state.cs_base = m.cpu.seg[1].base as u32;
+	h.jit.state.ds_base = m.cpu.seg[3].base as u32;
+	h.jit.state.ss_base = m.cpu.seg[2].base as u32;
+	h.jit.state.es_base = m.cpu.seg[0].base as u32;
+	h.jit.state.fs_base = m.cpu.seg[4].base as u32;
+	let mut flags = jit_emit::MODE_ELIGIBLE;
+	if is32 {
+		flags |= jit_emit::MODE_IS32;
+	}
+	if paging {
+		flags |= jit_emit::MODE_PAGING;
+	}
+	if (m.cpu.sys.cr4 & 0x20) != 0 {
+		flags |= jit_emit::MODE_PAE;
+	}
+	if m.cpu.sys.cpl == 3 {
+		flags |= jit_emit::MODE_USER;
+	}
+	h.jit.state.mode_flags = flags;
+	1
+}
+
+/// Commits guest CPU registers and executed instruction count from `Host.jit.state` back into
+/// `Machine.cpu`. Preserves all system EFLAGS bits not modified by the JIT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
+	let Some(h) = (unsafe { host(h) }) else { return };
+	let Some(m) = h.machine.as_mut() else { return };
+	const JIT_EFLAGS_MASK: u64 = 0x0CD5; // CF, PF, AF, ZF, SF, DF, OF
+	for i in 0..8 {
+		m.cpu.gpr[i] = h.jit.state.gpr[i] as u64;
+	}
+	m.cpu.rip = if (h.jit.state.mode_flags & jit_emit::MODE_IS32) != 0 {
+		h.jit.state.eip as u64
+	} else {
+		(h.jit.state.eip & 0xFFFF) as u64
+	};
+	m.cpu.rflags = (m.cpu.rflags & !JIT_EFLAGS_MASK) | ((h.jit.state.eflags as u64) & JIT_EFLAGS_MASK);
+	let exec = h.jit.state.executed as u64;
+	if exec > 0 {
+		m.total_instructions = m.total_instructions.saturating_add(exec);
+		let prev = ((h.jit.state.jit_insns_total_hi as u64) << 32) | (h.jit.state.jit_insns_total_lo as u64);
+		let next = prev.wrapping_add(exec);
+		h.jit.state.jit_insns_total_lo = next as u32;
+		h.jit.state.jit_insns_total_hi = (next >> 32) as u32;
+		h.jit.state.executed = 0;
+	}
+}
+
+/// Called directly by compiled JIT blocks on a software TLB miss (`env.tlb_miss(va, is_write)`).
+/// Returns 1 if the page was resolved to plain RAM and cached in the TLB, 0 to bail to `vibe-cpu`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_fill_tlb(h: *mut Host, va: u32, is_write: u32) -> i32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_ref() else { return 0 };
+	let flags = h.jit.state.mode_flags;
+	let paging = (flags & jit_emit::MODE_PAGING) != 0;
+	let pae = (flags & jit_emit::MODE_PAE) != 0;
+	let user = (flags & jit_emit::MODE_USER) != 0;
+	let cr3 = h.jit.state.cr3;
+	h.jit.fill_tlb(&m.board.hw.ram, cr3, va, paging, pae, is_write != 0, user)
+}
+
+/// Compiles a batch of hot x86 basic blocks starting from `seeds_ptr[0..seed_count]` into a
+/// single WebAssembly module importing `env.memory` and `env.tlb_miss`.
+/// Metadata describing compiled `(eip, block_id)` pairs and protected physical code pages is
+/// stored in `vibe_jit_meta_ptr` / `vibe_jit_meta_len`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_compile_batch(
+	h: *mut Host,
+	seeds_ptr: *const u32,
+	seed_count: u32,
+	out_len_ptr: *mut u32,
+) -> *mut u8 {
+	if !out_len_ptr.is_null() {
+		unsafe { *out_len_ptr = 0 };
+	}
+	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null_mut() };
+	let Some(m) = h.machine.as_ref() else { return std::ptr::null_mut() };
+	if seeds_ptr.is_null() || seed_count == 0 {
+		return std::ptr::null_mut();
+	}
+	let flags = h.jit.state.mode_flags;
+	if (flags & jit_emit::MODE_ELIGIBLE) == 0 {
+		return std::ptr::null_mut();
+	}
+	let is32 = (flags & jit_emit::MODE_IS32) != 0;
+	let paging = (flags & jit_emit::MODE_PAGING) != 0;
+	let pae = (flags & jit_emit::MODE_PAE) != 0;
+	let user = (flags & jit_emit::MODE_USER) != 0;
+	let cr3 = h.jit.state.cr3;
+	let cs_base = h.jit.state.cs_base;
+	let state_ptr = (&h.jit.state as *const jit_emit::JitState) as u32;
+	let seeds = unsafe { std::slice::from_raw_parts(seeds_ptr, seed_count.min(32) as usize) };
+	let shared_mem = cfg!(all(target_arch = "wasm32", target_feature = "atomics"));
+	let Some(batch) = jit_emit::compile_batch(&m.board.hw.ram, cr3, seeds, paging, pae, is32, cs_base, user, state_ptr, shared_mem) else {
+		return std::ptr::null_mut();
+	};
+	for &page in &batch.code_pages {
+		h.jit.protect_code_page(page);
+	}
+	h.jit.last_meta.clear();
+	h.jit.last_meta.push(batch.entries.len() as u32);
+	h.jit.last_meta.push(batch.code_pages.len() as u32);
+	for &(eip, id) in &batch.entries {
+		h.jit.last_meta.push(eip);
+		h.jit.last_meta.push(id);
+	}
+	for &page in &batch.code_pages {
+		h.jit.last_meta.push(page);
+	}
+	let len = batch.wasm.len();
+	let ptr = vibe_alloc(len);
+	if ptr.is_null() {
+		return std::ptr::null_mut();
+	}
+	unsafe { std::ptr::copy_nonoverlapping(batch.wasm.as_ptr(), ptr, len) };
+	if !out_len_ptr.is_null() {
+		unsafe { *out_len_ptr = len as u32 };
+	}
+	ptr
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_meta_ptr(h: *mut Host) -> *const u32 {
+	unsafe { host(h) }.map(|h| h.jit.last_meta.as_ptr()).unwrap_or(std::ptr::null())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_meta_len(h: *mut Host) -> u32 {
+	unsafe { host(h) }.map(|h| h.jit.last_meta.len() as u32).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_flush_code(h: *mut Host) {
+	if let Some(h) = unsafe { host(h) } {
+		h.jit.clear_code_pages();
+	}
 }
 
 #[cfg(test)]

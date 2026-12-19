@@ -301,7 +301,7 @@ impl Default for Win32kHle {
 						let group_default = if is_eng_gdi {
 							enable_eng_gdi
 						} else {
-							t.group == Group::Gdi || enable_all_groups
+							matches!(t.group, Group::Gdi | Group::Cursor) || enable_all_groups
 						};
 						let enabled = group_default && !off.iter().any(|o| *o == group || *o == t.name.to_ascii_lowercase());
 						TargetState { enabled, trap: None, unresolvable: false, diff_checks: 0, diff_mismatches: 0 }
@@ -1708,22 +1708,24 @@ impl Win32kHle {
 		if pso_dst == 0 || pso_src == 0 || prcl_dst == 0 || pptl_src == 0 {
 			return Some(Outcome::Decline);
 		}
-		if !is_xlate_trivial(ctx, pxlo)? {
-			return Some(Outcome::Decline);
-		}
-		let dst_info = read_surf_info(ctx, pso_dst)?;
-		let src_info = read_surf_info(ctx, pso_src)?;
-		if dst_info.fmt != src_info.fmt {
-			return Some(Outcome::Decline);
-		}
+		let xlate_trivial = is_xlate_trivial(ctx, pxlo)?;
+		let dst_info = match read_surf_info_ex(ctx, pso_dst) {
+			Some(s) => s,
+			None => return Some(Outcome::Decline),
+		};
+		let src_info = match read_surf_info_ex(ctx, pso_src) {
+			Some(s) => s,
+			None => return Some(Outcome::Decline),
+		};
 		let orig_dst = read_rect(ctx, prcl_dst)?;
 		let (mut sx, mut sy) = read_point(ctx, pptl_src)?;
-		let clipped = match clip_rect(ctx, pco, orig_dst)? {
-			Some(r) => r,
-			None => {
+		let clipped = match clip_rect(ctx, pco, orig_dst) {
+			Some(Some(r)) => r,
+			Some(None) => {
 				ctx.ret(1, ret_args)?;
 				return Some(Outcome::Return);
 			}
+			None => return Some(Outcome::Decline),
 		};
 		sx = sx.checked_add(clipped.0.checked_sub(orig_dst.0)?)?;
 		sy = sy.checked_add(clipped.1.checked_sub(orig_dst.1)?)?;
@@ -1736,7 +1738,28 @@ impl Win32kHle {
 		if !rect_in_surf(clipped, &dst_info) || !rect_in_surf((sx, sy, sx.checked_add(cx)?, sy.checked_add(cy)?), &src_info) {
 			return Some(Outcome::Decline);
 		}
+		if !xlate_trivial {
+			if self.diff || dst_info.fmt != BMF_32BPP || !matches!(src_info.fmt, BMF_1BPP | BMF_4BPP | BMF_8BPP) {
+				return Some(Outcome::Decline);
+			}
+			return self.copy_bits_xlate_to_32_impl(ctx, &dst_info, &src_info, pxlo, clipped, sx, sy, cx as usize, cy as usize, ret_args);
+		}
+		if dst_info.fmt != src_info.fmt {
+			if !self.diff && src_info.fmt == BMF_24BPP && dst_info.fmt == BMF_32BPP {
+				return self.copy_bits_24_to_32_impl(ctx, &dst_info, &src_info, clipped, sx, sy, cx as usize, cy as usize, ret_args);
+			}
+			return Some(Outcome::Decline);
+		}
+		if dst_info.fmt == BMF_1BPP {
+			if self.diff {
+				return Some(Outcome::Decline);
+			}
+			return self.copy_bits_1bpp_impl(ctx, &dst_info, &src_info, clipped, sx, sy, cx as usize, cy as usize, ret_args);
+		}
 		let bpp = dst_info.bpp_bytes;
+		if bpp == 0 {
+			return Some(Outcome::Decline);
+		}
 		let n = (cx as usize).checked_mul(bpp)?;
 		let cy_u = cy as usize;
 		if (n as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
@@ -1777,6 +1800,255 @@ impl Win32kHle {
 	}
 
 	/// Guarded solid 32bpp rectangle fill for `EngBitBlt` (`PATCOPY` solid, `BLACKNESS`, `WHITENESS`).
+	/// Exact MSB-first `BMF_1BPP -> BMF_1BPP` copy (icon/cursor/menu masks), validating all pages
+	/// before mutating guest memory.
+	#[allow(clippy::too_many_arguments)]
+	fn copy_bits_1bpp_impl(
+		&mut self,
+		ctx: &mut Ctx,
+		dst_info: &SurfInfo,
+		src_info: &SurfInfo,
+		clipped: (i32, i32, i32, i32),
+		sx: i32,
+		sy: i32,
+		cx: usize,
+		cy: usize,
+		ret_args: u32,
+	) -> Option<Outcome> {
+		let sx_byte = (sx as usize) >> 3;
+		let sx_bit = (sx as usize) & 7;
+		let dx_byte = (clipped.0 as usize) >> 3;
+		let dx_bit = (clipped.0 as usize) & 7;
+		let src_bytes = (sx_bit + cx).div_ceil(8);
+		let dst_bytes = (dx_bit + cx).div_ceil(8);
+		if (dst_bytes as u64).checked_mul(cy as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let head_mask = 0xFFu8 >> dx_bit;
+		let tail_bits = (dx_bit + cx) & 7;
+		let tail_mask = if tail_bits == 0 { 0xFFu8 } else { 0xFFu8 << (8 - tail_bits) };
+		let src_total = src_bytes.checked_mul(cy)?;
+		let dst_total = dst_bytes.checked_mul(cy)?;
+		self.scratch.src_buf.resize(src_total, 0);
+		self.scratch.dst_buf.resize(dst_total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy);
+		let src0 = src_info.scan0 as i64 + sx_byte as i64 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + dx_byte as i64 + clipped.1 as i64 * dst_info.delta;
+		for y in 0..cy {
+			let sv = row_va(src0, src_info.delta, y as i64, src_bytes)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, dst_bytes)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * src_bytes..(y + 1) * src_bytes], &mut self.scratch.chunks)?;
+			if dst_bytes == 1 || head_mask != 0xFF || tail_mask != 0xFF {
+				ctx.read_into(dv, &mut self.scratch.dst_buf[y * dst_bytes..(y + 1) * dst_bytes], &mut self.scratch.chunks)?;
+			}
+			self.scratch.rows_meta.push((dv, dst_bytes));
+		}
+		for y in 0..cy {
+			let sr = &self.scratch.src_buf[y * src_bytes..(y + 1) * src_bytes];
+			let dr = &mut self.scratch.dst_buf[y * dst_bytes..(y + 1) * dst_bytes];
+			if sx_bit == dx_bit {
+				if dst_bytes == 1 {
+					let m = head_mask & tail_mask;
+					dr[0] = (dr[0] & !m) | (sr[0] & m);
+				} else {
+					dr[0] = (dr[0] & !head_mask) | (sr[0] & head_mask);
+					if dst_bytes > 2 {
+						dr[1..dst_bytes - 1].copy_from_slice(&sr[1..dst_bytes - 1]);
+					}
+					let last = dst_bytes - 1;
+					dr[last] = (dr[last] & !tail_mask) | (sr[last] & tail_mask);
+				}
+			} else {
+				let old_head = dr[0];
+				let old_tail = dr[dst_bytes - 1];
+				for b in 0..dst_bytes {
+					let out_start = b * 8;
+					let mut val = 0u8;
+					for k in 0..8 {
+						let di = out_start + k;
+						if di < dx_bit || di >= dx_bit + cx {
+							continue;
+						}
+						let si = sx_bit + (di - dx_bit);
+						if (sr[si >> 3] & (0x80 >> (si & 7))) != 0 {
+							val |= 0x80 >> k;
+						}
+					}
+					dr[b] = val;
+				}
+				if dst_bytes == 1 {
+					let m = head_mask & tail_mask;
+					dr[0] = (old_head & !m) | (dr[0] & m);
+				} else {
+					dr[0] = (old_head & !head_mask) | (dr[0] & head_mask);
+					let last = dst_bytes - 1;
+					dr[last] = (old_tail & !tail_mask) | (dr[last] & tail_mask);
+				}
+			}
+		}
+		for &(va, len) in &self.scratch.rows_meta {
+			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+		}
+		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
+			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
+	}
+
+	/// Exact `XO_TABLE` indexed (`BMF_1BPP` / `BMF_4BPP` / `BMF_8BPP`) -> `BMF_32BPP` copy.
+	#[allow(clippy::too_many_arguments)]
+	fn copy_bits_xlate_to_32_impl(
+		&mut self,
+		ctx: &mut Ctx,
+		dst_info: &SurfInfo,
+		src_info: &SurfInfo,
+		pxlo: u32,
+		clipped: (i32, i32, i32, i32),
+		sx: i32,
+		sy: i32,
+		cx: usize,
+		cy: usize,
+		ret_args: u32,
+	) -> Option<Outcome> {
+		let xhdr = ctx.read_fixed::<0x14>(pxlo)?;
+		let fl = rd32(&xhdr, 0x04);
+		let c_entries = rd32(&xhdr, 0x0c) as usize;
+		let pul_xlate = rd32(&xhdr, 0x10);
+		if (fl & XO_TABLE) == 0 || pul_xlate == 0 || c_entries == 0 || c_entries > 256 {
+			return Some(Outcome::Decline);
+		}
+		let mut pal = [0u32; 256];
+		let mut pal_bytes = [0u8; 256 * 4];
+		ctx.read_into(pul_xlate, &mut pal_bytes[..c_entries * 4], &mut self.scratch.chunks)?;
+		for i in 0..c_entries {
+			pal[i] = rd32(&pal_bytes, i * 4);
+		}
+		let (src_byte_off, src_bit_off, src_row_bytes) = match src_info.fmt {
+			BMF_1BPP => ((sx as usize) >> 3, (sx as usize) & 7, (((sx as usize) & 7) + cx).div_ceil(8)),
+			BMF_4BPP => ((sx as usize) >> 1, (sx as usize) & 1, (((sx as usize) & 1) + cx).div_ceil(2)),
+			BMF_8BPP => (sx as usize, 0, cx),
+			_ => return Some(Outcome::Decline),
+		};
+		let dst_row_bytes = cx.checked_mul(4)?;
+		if (dst_row_bytes as u64).checked_mul(cy as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let src_total = src_row_bytes.checked_mul(cy)?;
+		let dst_total = dst_row_bytes.checked_mul(cy)?;
+		self.scratch.src_buf.resize(src_total, 0);
+		self.scratch.dst_buf.resize(dst_total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy);
+		let src0 = src_info.scan0 as i64 + src_byte_off as i64 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+		for y in 0..cy {
+			let sv = row_va(src0, src_info.delta, y as i64, src_row_bytes)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, dst_row_bytes)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * src_row_bytes..(y + 1) * src_row_bytes], &mut self.scratch.chunks)?;
+			self.scratch.rows_meta.push((dv, dst_row_bytes));
+		}
+		for y in 0..cy {
+			let sr = &self.scratch.src_buf[y * src_row_bytes..(y + 1) * src_row_bytes];
+			let dr = &mut self.scratch.dst_buf[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+			match src_info.fmt {
+				BMF_1BPP => {
+					let c0 = pal[0].to_le_bytes();
+					let c1 = if c_entries > 1 { pal[1].to_le_bytes() } else { c0 };
+					for x in 0..cx {
+						let si = src_bit_off + x;
+						let bit = (sr[si >> 3] >> (7 - (si & 7))) & 1;
+						let px = if bit != 0 { c1 } else { c0 };
+						dr[x * 4..x * 4 + 4].copy_from_slice(&px);
+					}
+				}
+				BMF_4BPP => {
+					for x in 0..cx {
+						let si = src_bit_off + x;
+						let b = sr[si >> 1];
+						let idx = if (si & 1) == 0 { (b >> 4) as usize } else { (b & 0x0f) as usize };
+						if idx >= c_entries {
+							return Some(Outcome::Decline);
+						}
+						dr[x * 4..x * 4 + 4].copy_from_slice(&pal[idx].to_le_bytes());
+					}
+				}
+				BMF_8BPP => {
+					for x in 0..cx {
+						let idx = sr[x] as usize;
+						if idx >= c_entries {
+							return Some(Outcome::Decline);
+						}
+						dr[x * 4..x * 4 + 4].copy_from_slice(&pal[idx].to_le_bytes());
+					}
+				}
+				_ => return Some(Outcome::Decline),
+			}
+		}
+		for &(va, len) in &self.scratch.rows_meta {
+			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+		}
+		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
+			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
+	}
+
+	/// Exact `BMF_24BPP -> BMF_32BPP` identity copy (zero-extends byte 3).
+	#[allow(clippy::too_many_arguments)]
+	fn copy_bits_24_to_32_impl(
+		&mut self,
+		ctx: &mut Ctx,
+		dst_info: &SurfInfo,
+		src_info: &SurfInfo,
+		clipped: (i32, i32, i32, i32),
+		sx: i32,
+		sy: i32,
+		cx: usize,
+		cy: usize,
+		ret_args: u32,
+	) -> Option<Outcome> {
+		let src_row_bytes = cx.checked_mul(3)?;
+		let dst_row_bytes = cx.checked_mul(4)?;
+		if (dst_row_bytes as u64).checked_mul(cy as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let src_total = src_row_bytes.checked_mul(cy)?;
+		let dst_total = dst_row_bytes.checked_mul(cy)?;
+		self.scratch.src_buf.resize(src_total, 0);
+		self.scratch.dst_buf.resize(dst_total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy);
+		let src0 = src_info.scan0 as i64 + sx as i64 * 3 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+		for y in 0..cy {
+			let sv = row_va(src0, src_info.delta, y as i64, src_row_bytes)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, dst_row_bytes)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * src_row_bytes..(y + 1) * src_row_bytes], &mut self.scratch.chunks)?;
+			self.scratch.rows_meta.push((dv, dst_row_bytes));
+		}
+		for y in 0..cy {
+			let sr = &self.scratch.src_buf[y * src_row_bytes..(y + 1) * src_row_bytes];
+			let dr = &mut self.scratch.dst_buf[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+			for x in 0..cx {
+				dr[x * 4] = sr[x * 3];
+				dr[x * 4 + 1] = sr[x * 3 + 1];
+				dr[x * 4 + 2] = sr[x * 3 + 2];
+				dr[x * 4 + 3] = 0;
+			}
+		}
+		for &(va, len) in &self.scratch.rows_meta {
+			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+		}
+		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
+			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
+	}
+
 	fn solid_fill_32_impl(&mut self, ctx: &mut Ctx, ti: usize, pso_dst: u32, pco: u32, prcl_dst: u32, color: u32, ret_args: u32) -> Option<Outcome> {
 		if pso_dst == 0 || prcl_dst == 0 {
 			return Some(Outcome::Decline);
@@ -2397,6 +2669,36 @@ fn read_surf_info(ctx: &mut Ctx, so: u32) -> Option<SurfInfo> {
 	Some(SurfInfo { cx, cy, scan0, delta, fmt, bpp_bytes })
 }
 
+/// Like `read_surf_info`, but also accepts `BMF_1BPP` monochrome bitmaps (`bpp_bytes = 0`).
+fn read_surf_info_ex(ctx: &mut Ctx, so: u32) -> Option<SurfInfo> {
+	let b = ctx.read_fixed::<0x34>(so)?;
+	let i_type = rd16(&b, 0x30);
+	if i_type != STYPE_BITMAP {
+		return None;
+	}
+	let cx = i32_of(rd32(&b, 0x10));
+	let cy = i32_of(rd32(&b, 0x14));
+	let scan0 = rd32(&b, 0x20);
+	let delta = i32_of(rd32(&b, 0x24)) as i64;
+	let fmt = rd32(&b, 0x2c);
+	if cx <= 0 || cy <= 0 || cx > 0x10000 || cy > 0x10000 || scan0 == 0 || delta == 0 {
+		return None;
+	}
+	let (bpp_bytes, min_stride) = match fmt {
+		BMF_1BPP => (0, (cx as usize).div_ceil(8)),
+		BMF_4BPP => (0, (cx as usize).div_ceil(2)),
+		BMF_8BPP => (1, cx as usize),
+		BMF_16BPP => (2, (cx as usize).checked_mul(2)?),
+		BMF_24BPP => (3, (cx as usize).checked_mul(3)?),
+		BMF_32BPP => (4, (cx as usize).checked_mul(4)?),
+		_ => return None,
+	};
+	if (delta.unsigned_abs() as usize) < min_stride {
+		return None;
+	}
+	Some(SurfInfo { cx, cy, scan0, delta, fmt, bpp_bytes })
+}
+
 fn is_xlate_trivial(ctx: &mut Ctx, pxlo: u32) -> Option<bool> {
 	if pxlo == 0 {
 		return Some(true);
@@ -2926,7 +3228,7 @@ mod tests {
 			let hle = Win32kHle::default();
 			assert!(hle.enabled);
 			for (i, t) in TARGETS.iter().enumerate() {
-				let expect_on = t.group == Group::Gdi;
+				let expect_on = matches!(t.group, Group::Gdi | Group::Cursor);
 				assert_eq!(hle.states[i].enabled, expect_on, "unexpected default for {}", t.name);
 			}
 		}
