@@ -299,8 +299,10 @@ export class NativeVmSession implements VmSession {
 		};
 		const viewport = typeof container.closest === 'function' ? container.closest<HTMLElement>('.vibebox-viewport') : null;
 		const onWheel = (ev: WheelEvent): void => {
-			if (!live()) return;
-			host('vm.wheel', { vmId: this.vmId, delta: Math.sign(ev.deltaY), buttons: this.buttons });
+			if (!live() || ev.defaultPrevented) return;
+			const delta = Math.sign(ev.deltaY);
+			if (!delta) return;
+			host('vm.wheel', { vmId: this.vmId, delta, buttons: this.buttons });
 			ev.preventDefault();
 		};
 		const onContext = (ev: Event): void => ev.preventDefault();
@@ -315,6 +317,7 @@ export class NativeVmSession implements VmSession {
 		canvas.addEventListener('mousedown', onDown);
 		window.addEventListener('mouseup', onUp);
 		canvas.addEventListener('wheel', onWheel as EventListener);
+		container.addEventListener('wheel', onWheel as EventListener);
 		canvas.addEventListener('contextmenu', onContext);
 		this.cleanup.push(() => {
 			window.removeEventListener('keydown', keydown, true);
@@ -328,6 +331,7 @@ export class NativeVmSession implements VmSession {
 			canvas?.removeEventListener('mousedown', onDown);
 			window.removeEventListener('mouseup', onUp);
 			canvas?.removeEventListener('wheel', onWheel as EventListener);
+			container.removeEventListener('wheel', onWheel as EventListener);
 			canvas?.removeEventListener('contextmenu', onContext);
 		});
 	}

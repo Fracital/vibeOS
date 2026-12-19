@@ -507,9 +507,18 @@ fn wire_input(id: &str, picture: &gtk::Picture, app: &AppHandle) {
 	{
 		let app = app.clone();
 		scroll.connect_scroll(move |c, dx, dy| {
-			// a wheel notch is 1.0 here and about 40 CSS px in Chromium on Linux
-			let px = if c.unit() == gdk::ScrollUnit::Wheel { 40.0 } else { 1.0 };
-			app.send(Input::Wheel { dx: (dx * px) as f32, dy: (dy * px) as f32 });
+			// A wheel notch is 1.0 here (~53 CSS px in vibe-html). Touchpad/surface deltas can be
+			// fractional, so scale and ensure any non-zero scroll produces at least 1 px after rounding.
+			let scale = if c.unit() == gdk::ScrollUnit::Wheel { 53.0 } else { 4.0 };
+			let clamp_nz = |v: f64| -> f32 {
+				if v.abs() < 1e-4 {
+					0.0
+				} else {
+					let s = v * scale;
+					if s.abs() < 1.0 { s.signum() as f32 } else { s as f32 }
+				}
+			};
+			app.send(Input::Wheel { dx: clamp_nz(dx), dy: clamp_nz(dy) });
 			glib::Propagation::Stop
 		});
 	}

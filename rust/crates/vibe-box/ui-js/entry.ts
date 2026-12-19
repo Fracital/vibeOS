@@ -1,6 +1,7 @@
 // Native vibeBox: the browser vibeBox manager opened the way the page's System menu opens it
 // (src/dom/emulator.ts launchEmulator), on the native DesktopAPI.
 import type { DesktopAPI, DesktopWindow } from '../../../../src/dom/types';
+import { registerInVmAppLauncherDelegate } from '../../../../src/dom/vibebox/inVmAppHost';
 import { openVibeBoxManager } from '../../../../src/dom/vibebox/manager';
 import { vibeBoxStore } from '../../../../src/dom/vibebox/model';
 import { focusVmRuntime, launchVmRuntime } from '../../../../src/dom/vibebox/runtime';
@@ -9,6 +10,24 @@ import { createNativeDesktop } from './shims/nativeDesktop';
 import { on } from './shims/vn';
 
 const api = createNativeDesktop();
+
+registerInVmAppLauncherDelegate(async (appId, hostApi) => {
+	const key = appId.trim().toLowerCase();
+	if (
+		key === 'iexplore' ||
+		key === 'internet-explorer' ||
+		key === 'vapp-internet-explorer' ||
+		key === 'msedge' ||
+		key === 'edge' ||
+		key === 'browser'
+	) {
+		hostApi.openBrowser('https://www.google.com');
+		return;
+	}
+	throw new Error(
+		`"${appId}" is not bundled in standalone vibeBox; launch it from the full vibeOS desktop (vibeos or https://vibeos.fracit.al/).`
+	);
+});
 
 const startVm = (
 	desktop: DesktopAPI,

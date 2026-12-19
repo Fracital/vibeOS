@@ -5072,8 +5072,25 @@ impl Machine {
 		if ok {
 			self.board.hw.service();
 			self.cpu.sys.halted = false;
+			return true;
 		}
-		ok
+		// Fallback for guests without IntelliMouse 4-byte wheel, USB tablet, or Win32k HLE input
+		// (e.g. Windows 1.x/2.x/3.x Progman, Win95, DOS): synthesize Up/Down arrow key strokes.
+		if notches != 0 {
+			let steps = notches.unsigned_abs().clamp(1, 3);
+			let make = if notches < 0 { 0x48u8 } else { 0x50u8 };
+			let brk = make | 0x80;
+			for _ in 0..steps {
+				self.key(0xE0);
+				self.key(make);
+				self.key(0xE0);
+				self.key(brk);
+			}
+			self.board.hw.service();
+			self.cpu.sys.halted = false;
+			return true;
+		}
+		false
 	}
 
 	/// Polls guest cursor suppression (modern CURSOR+ACON blanking, NT4/2k/XP bitmap blanking, and legacy queue hiding).
