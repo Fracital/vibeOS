@@ -143,9 +143,7 @@ static const char RULES[] =
     "Piexplore\0Internet Explorer\\iexplore\0"
     "Xiexplore\0Internet Explorer\\iexplore\0"
     "Pinternet\0Internet Explorer\\iexplore\0"
-    "Xinternet\0Internet Explorer\\iexplore\0"
     "Pbrowser\0Internet Explorer\\iexplore\0"
-    "Xbrowser\0Internet Explorer\\iexplore\0"
     "Sfile exp\0explorer\0"
     "Swindows exp\0explorer\0"
     "Svapp-explorer\0explorer\0"
@@ -248,11 +246,13 @@ void __stdcall vibeapp_entry(void) {
     }
 
     int is_npp = has_ci(arg, "notepadp") || has_ci(arg, "notepad+");
+    int is_ie = has_ci(arg, "iexplore") || has_ci(arg, "internet");
     for (const char *r = RULES; *r; ) {
         char kind = *r++;
         const char *ndl = r; while (*r) r++; r++;
         const char *rel = r; while (*r) r++; r++;
-        if (is_npp && ndl[0] == 'n' && ndl[1] == 'o' && ndl[7] == '\0') continue;
+        if (is_npp && ndl[0] == 'n' && ndl[7] == '\0') continue;
+        if (is_ie && ndl[0] == 'e' && ndl[1] == 'x') continue;
         if (has_ci(arg, ndl) && exec_kind(kind, *rel ? rel : ndl, self)) ExitProcess(0);
     }
 

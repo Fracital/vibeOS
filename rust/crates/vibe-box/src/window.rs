@@ -1049,11 +1049,9 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 						last_guest_size.set((s.w, s.h));
 						resized_guest = Some((s.w, s.h));
 					}
-					assert_eq!(
-						Some(s.frame.len()),
-						(s.w as usize).checked_mul(s.h as usize),
-						"shared frame length does not match width * height"
-					);
+					if Some(s.frame.len()) != (s.w as usize).checked_mul(s.h as usize) {
+						return glib::ControlFlow::Continue;
+					}
 					let bytes: &[u8] = unsafe { std::slice::from_raw_parts(s.frame.as_ptr() as *const u8, s.frame.len() * 4) };
 					let mut chrome = chrome.borrow_mut();
 					if html_ui && chrome.is_none() && !chrome_failed.get() {

@@ -1932,6 +1932,9 @@ impl NtLogicalCursorSuppressor {
 		cpu_cr3: u32,
 		cpu_pae: bool,
 	) -> Option<(PageRoot, NtLogicalLayout, usize)> {
+		if table_pa.checked_add(8).map_or(true, |end| end > ram.len()) {
+			return None;
+		}
 		let mut candidates = Vec::new();
 		if let Some(r) = hint_root {
 			match r.paging {

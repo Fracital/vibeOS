@@ -579,6 +579,7 @@ impl Svga {
 	fn write_sparse(&mut self, off: u64, data: &[u8]) {
 		let mut pos = 0usize;
 		let mut addr = off;
+		let mut changed = false;
 		while pos < data.len() {
 			let chunk_idx = addr / VRAM_CHUNK_SIZE as u64;
 			let chunk_off = (addr % VRAM_CHUNK_SIZE as u64) as usize;
@@ -586,6 +587,7 @@ impl Svga {
 			let slice = &data[pos..pos + take];
 			if let Some(chunk) = self.sparse_vram.get_mut(&chunk_idx) {
 				chunk[chunk_off..chunk_off + take].copy_from_slice(slice);
+				changed = true;
 			} else if slice.iter().any(|&b| b != 0) {
 				let mut buf = Vec::new();
 				if buf.try_reserve_exact(VRAM_CHUNK_SIZE).is_err() {
@@ -594,9 +596,13 @@ impl Svga {
 				buf.resize(VRAM_CHUNK_SIZE, 0);
 				buf[chunk_off..chunk_off + take].copy_from_slice(slice);
 				self.sparse_vram.insert(chunk_idx, buf.into_boxed_slice());
+				changed = true;
 			}
 			pos += take;
 			addr += take as u64;
+		}
+		if changed {
+			self.mark_full_dirty();
 		}
 	}
 
@@ -749,15 +755,13 @@ impl Svga {
 		let vram_last = self.vram.len().saturating_sub(1);
 		let mut min_y = u32::MAX;
 		let mut max_y = 0u32;
-		for wi in 0..self.dirty_pages.len() {
+		let scan_words = vis_words.min(self.dirty_pages.len());
+		for wi in 0..scan_words {
 			let mut word = self.dirty_pages[wi];
 			if word == 0 {
 				continue;
 			}
 			self.dirty_pages[wi] = 0;
-			if wi >= vis_words {
-				continue;
-			}
 			while word != 0 {
 				let bit = word.trailing_zeros() as usize;
 				let run_mask = u64::MAX << bit;
@@ -1129,10 +1133,8 @@ impl Svga {
 		if end <= flat_len {
 			let s = o as usize;
 			let dst = &mut self.vram[s..s + data.len()];
-			if dst != data {
-				dst.copy_from_slice(data);
-				self.mark_dirty_range(s, data.len());
-			}
+			dst.copy_from_slice(data);
+			self.mark_dirty_range(s, data.len());
 			return;
 		}
 		if end > self.vram_size() {

@@ -1349,8 +1349,9 @@ impl IdeController {
 			Some("write") => Dir::Write,
 			_ => Dir::None,
 		};
-		self.offset = num(v, "transferOffset") as usize;
 		self.length = num(v, "transferLength") as usize;
+		self.ensure_buf(self.length);
+		self.offset = (num(v, "transferOffset") as usize).min(self.length);
 		self.xfer_lba = num(v, "transferLba");
 		self.remaining = num(v, "transferSectorsRemaining") as u32;
 		self.chunk = num(v, "transferChunkSectors") as u32;

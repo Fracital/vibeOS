@@ -1521,18 +1521,12 @@ export async function launchAsarApp(
 	options: LaunchAsarAppOptions
 ): Promise<BootedAsarSession | null> {
 	const resolvedUrl = asarUrl.startsWith('/') ? assetUrl(asarUrl) : asarUrl;
-	let booted: BootedAsarSession | null = null;
-
-	try {
-		const [archive] = await Promise.all([loadCachedAsar(resolvedUrl), prewarmElectronRewriter()]);
-		booted = bootAsarArchive(api, archive, options);
-	} catch (err) {
-		console.warn(`[electron/loader] Failed to load ASAR '${resolvedUrl}':`, err);
-	}
+	const [archive] = await Promise.all([loadCachedAsar(resolvedUrl), prewarmElectronRewriter()]);
+	const booted = bootAsarArchive(api, archive, options);
 
 	// Give async app.whenReady() callbacks a brief window to create a main BrowserWindow,
 	// resolving immediately once a window appears instead of stalling the full timeout.
-	if (booted && booted.runtime._ownedWindows.size === 0) {
+	if (booted.runtime._ownedWindows.size === 0) {
 		const deadline = Date.now() + 450;
 		while (booted.runtime._ownedWindows.size === 0 && Date.now() < deadline) {
 			await new Promise<void>((resolve) => {
@@ -1541,77 +1535,15 @@ export async function launchAsarApp(
 		}
 	}
 
-	const hasOpenWindow = Boolean(booted && booted.runtime._ownedWindows.size > 0);
-	if (hasOpenWindow && booted) {
-		// Ensure the primary opened window is focused cleanly.
+	if (booted.runtime._ownedWindows.size > 0) {
 		for (const win of booted.runtime._ownedWindows) {
 			if (!win.isDestroyed()) {
 				win.focus();
 				break;
 			}
 		}
-	} else if (!hasOpenWindow && options.fallbackUrl) {
-		console.info(
-			`[electron/loader] Opening fallback BrowserWindow for ${options.name} -> ${options.fallbackUrl}`
-		);
-		const runtime =
-			booted?.runtime ??
-			createElectronRuntime(api, {
-				appId: options.appId,
-				name: options.name,
-				icon: options.icon,
-			});
-		if (!runtime.Menu.getApplicationMenu()) {
-			const menu = runtime.Menu.buildFromTemplate([
-				{
-					label: 'File',
-					submenu: [
-						{ role: 'reload' },
-						{ type: 'separator' },
-						{ role: 'close' },
-					],
-				},
-				{
-					label: 'Edit',
-					submenu: [
-						{ role: 'undo' },
-						{ role: 'redo' },
-						{ type: 'separator' },
-						{ role: 'cut' },
-						{ role: 'copy' },
-						{ role: 'paste' },
-						{ role: 'selectAll' },
-					],
-				},
-				{
-					label: 'View',
-					submenu: [
-						{ role: 'reload' },
-						{ role: 'resetZoom' },
-						{ role: 'zoomIn' },
-						{ role: 'zoomOut' },
-					],
-				},
-			]);
-			runtime.Menu.setApplicationMenu(menu);
-		}
-		const win = new runtime.BrowserWindow({
-			title: options.name,
-			appId: options.appId,
-			icon: options.icon,
-			width: options.width ?? 1080,
-			height: options.height ?? 720,
-			backgroundColor: '#313338',
-		});
-		await win.loadURL(options.fallbackUrl);
-		if (!win.isDestroyed()) {
-			if (!win.getTitle()) {
-				win.setTitle(options.name);
-			}
-			win.show();
-			win.focus();
-		}
+		return booted;
 	}
 
-	return booted;
+	throw new Error(`ASAR app '${options.name}' (${resolvedUrl}) booted without opening a window`);
 }

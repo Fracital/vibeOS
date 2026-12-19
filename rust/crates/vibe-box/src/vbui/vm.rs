@@ -402,6 +402,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 						Cmd::Type(t) => crate::type_text(e.as_mut(), &t),
 						Cmd::Pause(p) => paused = p,
 						Cmd::Reset => {
+							last_sent_buttons = 0;
+							last_cursor = None;
 							if o.engine == EngineKind::Native {
 								match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
 									Ok(next) => {
@@ -430,6 +432,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 						// guest gets to a shutdown request through the keyboard
 						Cmd::Acpi => [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D].into_iter().for_each(|b| e.key(b)),
 						Cmd::SwitchEngine(kind) if kind != o.engine => {
+							last_sent_buttons = 0;
+							last_cursor = None;
 							let t = Instant::now();
 							let from = e.name();
 							if kind == EngineKind::Native {
@@ -500,6 +504,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 						Cmd::Restore(bytes, reply) => {
 							let res = e.load(&bytes);
 							if res.is_ok() {
+								last_sent_buttons = 0;
+								last_cursor = None;
 								e.set_host_cursor_active(true);
 							}
 							let _ = reply.send(res);

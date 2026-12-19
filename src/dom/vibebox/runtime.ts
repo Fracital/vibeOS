@@ -6277,7 +6277,7 @@ export function launchVmRuntime(
 									syncNativeWinViewportSize(viewport.clientWidth, viewport.clientHeight, true);
 									showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
 									maybeDismissSplash();
-								} else if (session instanceof VibeRustSession && !cold) {
+								} else if ((session instanceof VibeRustSession || typeof session.requestGuestResize === 'function') && !cold) {
 									showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
 									runPreRevealResizeGate(() => {
 										if (closed) return;

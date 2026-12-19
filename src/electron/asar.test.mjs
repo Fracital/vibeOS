@@ -12,16 +12,36 @@ registerHooks({
 	resolve(specifier, context, nextResolve) {
 		if (
 			(specifier.startsWith('./') || specifier.startsWith('../')) &&
-			!path.extname(specifier) &&
 			context.parentURL?.startsWith('file://')
 		) {
 			const parentDir = path.dirname(fileURLToPath(context.parentURL));
-			const tsCandidate = path.resolve(parentDir, `${specifier}.ts`);
-			if (fs.existsSync(tsCandidate)) {
-				return { url: pathToFileURL(tsCandidate).href, shortCircuit: true };
+			if (specifier.endsWith('.js')) {
+				const jsCandidate = path.resolve(parentDir, specifier);
+				if (!fs.existsSync(jsCandidate)) {
+					const tsCandidate = path.resolve(parentDir, `${specifier.slice(0, -3)}.ts`);
+					if (fs.existsSync(tsCandidate)) {
+						return { url: pathToFileURL(tsCandidate).href, shortCircuit: true };
+					}
+				}
+			}
+			if (!path.extname(specifier)) {
+				const tsCandidate = path.resolve(parentDir, `${specifier}.ts`);
+				if (fs.existsSync(tsCandidate)) {
+					return { url: pathToFileURL(tsCandidate).href, shortCircuit: true };
+				}
+				const indexCandidate = path.resolve(parentDir, specifier, 'index.ts');
+				if (fs.existsSync(indexCandidate)) {
+					return { url: pathToFileURL(indexCandidate).href, shortCircuit: true };
+				}
 			}
 		}
 		return nextResolve(specifier, context);
+	},
+	load(url, context, nextLoad) {
+		if (url.split('?')[0].endsWith('.css')) {
+			return { format: 'module', source: 'export default "";', shortCircuit: true };
+		}
+		return nextLoad(url, context);
 	},
 });
 

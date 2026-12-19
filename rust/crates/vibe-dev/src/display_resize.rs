@@ -239,7 +239,9 @@ enum ShellStep {
 	CheckFgZoomed,
 	PosFg,
 	RedrawAllDesktop,
+	QueryWallpaper,
 	RestoreWallpaper,
+	RedrawAfterWallpaper,
 	PaintProgman,
 	PaintDefView,
 	PaintListView,
@@ -431,6 +433,12 @@ impl DisplayResizer {
 			if cur.requested_width == width && cur.requested_height == height && cur.bpp == bpp {
 				return;
 			}
+		}
+		// If a previous request timed out and stayed aborted, clear it so new resizes are not wedged.
+		if self.in_flight.as_ref().is_some_and(|s| s.aborted) {
+			self.disarm_ret(hw);
+			self.in_flight = None;
+			self.in_flight_instrs = 0;
 		}
 		// If a previous request left hooks armed (not in-flight), disarm them cleanly first.
 		if self.in_flight.is_none() {
@@ -857,11 +865,12 @@ impl DisplayResizer {
 			let devmode_va = call_rsp + 48;
 			(call_rsp, devmode_va, 0x130usize)
 		} else {
-			let call_rsp = (orig_rsp.wrapping_sub(0x150)) & !0xFu64;
+			let call_rsp = (orig_rsp.wrapping_sub(0x260)) & !0xFu64;
 			// [call_rsp + 0] = ret_va (4), [call_rsp + 4] = devmode_va (4), [call_rsp + 8] = flags (4)
-			// [call_rsp + 16] = DEVMODEW (220) or DEVMODEA (156), [call_rsp + 240] = optional stack trampoline (3)
+			// [call_rsp + 16] = DEVMODEW (220) or DEVMODEA (156), [call_rsp + 0x30..0x210] = str_va (480 bytes),
+			// [call_rsp + 240] = optional stack trampoline (3)
 			let devmode_va = call_rsp + 16;
-			(call_rsp, devmode_va, 0x100usize)
+			(call_rsp, devmode_va, 0x220usize)
 		};
 		let effective_ret_va = if use_stack_trampoline { call_rsp + 240 } else { ret_va };
 
@@ -1294,9 +1303,15 @@ impl DisplayResizer {
 						state.step = ShellStep::RedrawAllDesktop;
 					}
 					ShellStep::RedrawAllDesktop => {
+						state.step = ShellStep::QueryWallpaper;
+					}
+					ShellStep::QueryWallpaper => {
 						state.step = ShellStep::RestoreWallpaper;
 					}
 					ShellStep::RestoreWallpaper => {
+						state.step = ShellStep::RedrawAfterWallpaper;
+					}
+					ShellStep::RedrawAfterWallpaper => {
 						state.step = ShellStep::Done;
 					}
 					ShellStep::PaintProgman => {
@@ -1875,29 +1890,72 @@ fn dispatch_shell_step(
 			}
 			ShellStep::RedrawAllDesktop => {
 				if shell.redraw_window_va == 0 {
-					st.step = ShellStep::RestoreWallpaper;
+					st.step = ShellStep::QueryWallpaper;
 					continue;
 				}
 				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[0, 0, 0, rdw_shell]);
 			}
+			ShellStep::QueryWallpaper => {
+				if is_win9x || shell.system_params_info_va == 0 {
+					st.step = ShellStep::Done;
+					continue;
+				}
+				const SPI_GETDESKWALLPAPER: u64 = 0x0073;
+				const MAX_CHARS: u64 = 200;
+				let _ = write_guest_virt(cpu, hw, str_va, &[0u8, 0u8]);
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.system_params_info_va,
+					&[SPI_GETDESKWALLPAPER, MAX_CHARS, str_va, 0],
+				);
+			}
 			ShellStep::RestoreWallpaper => {
-				// SPI_SETDESKWALLPAPER (0x0014) with pvParam = SETWALLPAPER_DEFAULT (-1)
-				// reloads the user's configured wallpaper (e.g. Bliss on WinXP) scaled to the
-				// new desktop resolution so ChangeDisplaySettingsW does not leave solid #004E98.
+				// SPI_SETDESKWALLPAPER (0x0014): pass the queried wallpaper path. If empty or a
+				// .jpg path (which XP's SystemParametersInfoW cannot decode directly), write
+				// C:\WINDOWS\Web\Wallpaper\Bliss.bmp so ChangeDisplaySettingsW reloads Bliss.
 				if is_win9x || shell.system_params_info_va == 0 {
 					st.step = ShellStep::Done;
 					continue;
 				}
 				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
 				const SPIF_SENDCHANGE: u64 = 0x0002;
-				let set_default = if saved.is_64bit { u64::MAX } else { 0xFFFF_FFFF };
+				let mut raw_w = [0u8; 400];
+				let got = read_guest_virt(cpu, &hw.ram, str_va, &mut raw_w);
+				let mut units = Vec::with_capacity(200);
+				if got {
+					for chunk in raw_w.chunks_exact(2) {
+						let u = u16::from_le_bytes([chunk[0], chunk[1]]);
+						if u == 0 {
+							break;
+						}
+						units.push(u);
+					}
+				}
+				let queried = String::from_utf16_lossy(&units);
+				let lower = queried.to_ascii_lowercase();
+				let use_bliss = units.is_empty() || lower.ends_with(".jpg") || lower.ends_with(".jpeg");
+				if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+					eprintln!("[display-resize] QueryWallpaper='{queried}' use_bliss={use_bliss}");
+				}
+				if use_bliss {
+					let _ = write_class_name(cpu, hw, str_va, "C:\\WINDOWS\\Web\\Wallpaper\\Bliss.bmp", false);
+				}
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.system_params_info_va,
-					&[SPI_SETDESKWALLPAPER, 0, set_default, SPIF_SENDCHANGE],
+					&[SPI_SETDESKWALLPAPER, 0, str_va, SPIF_SENDCHANGE],
 				);
+			}
+			ShellStep::RedrawAfterWallpaper => {
+				if shell.redraw_window_va == 0 {
+					st.step = ShellStep::Done;
+					continue;
+				}
+				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[0, 0, 0, rdw_shell]);
 			}
 			ShellStep::PaintProgman => {
 				if shell.send_msg_timeout_va == 0 || st.hwnd_progman == 0 {
@@ -4475,18 +4533,18 @@ impl DisplayResizer {
 		let Some(mut batch) = self.win16_batch.take() else {
 			return false;
 		};
-		// Guard against cooperatively-multitasked Win16 apps (e.g. Control Panel) hitting TRAP_RET
-		// on a different task stack while MoveWindow/UpdateWindow yields inside USER.EXE.
-		if let Some(saved) = batch.saved.as_ref() {
-			let cur_ss = cpu.seg[SS].selector;
-			let cur_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
-			let wrong_task = cur_ss != saved.ss || cur_sp != saved.expected_ret_sp;
-			if wrong_task {
-				// Put batch back and keep TRAP_RET armed so the owning guest task still completes
-				// or restores cleanly instead of leaking patched bytes.
-				cpu.rip = cpu.rip.wrapping_sub(3) & 0xFFFF;
-				self.win16_batch = Some(batch);
-				return true;
+		// Check aborted before wrong_task so a timed-out Win16 batch disarms TRAP_RET and bails
+		// instead of rewinding onto the armed trap forever.
+		if !batch.aborted {
+			if let Some(saved) = batch.saved.as_ref() {
+				let cur_ss = cpu.seg[SS].selector;
+				let cur_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
+				let wrong_task = cur_ss != saved.ss || cur_sp != saved.expected_ret_sp;
+				if wrong_task {
+					cpu.rip = cpu.rip.wrapping_sub(3) & 0xFFFF;
+					self.win16_batch = Some(batch);
+					return true;
+				}
 			}
 		}
 		batch.in_flight_instrs = 0;

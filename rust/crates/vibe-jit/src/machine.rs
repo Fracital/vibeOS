@@ -126,7 +126,7 @@ impl Default for Config {
 /// Records written per segment while running; the rest are written when the executor drops.
 const AOT_WRITE_EVERY: usize = 4096;
 
-const TLB_DIRTY_CAP: usize = 64;
+const TLB_DIRTY_CAP: usize = 256;
 const TLB_SLOTS: usize = 8;
 const VCPU_TRACK: usize = 64;
 
@@ -1070,26 +1070,34 @@ impl BlockExecutor for JitExecutor {
 				if !single_step || vp.action == PendingTlbAction::FlushVcpuSlots {
 					self.mark_vcpu_slots_dirty(apic_id);
 				} else if let PendingTlbAction::Invlpg(va) = vp.action {
-					self.invlpg_active_slot(va);
-					let bit = 1u64 << apic_id;
+					let page_tag = va & !0xFFF;
 					let active = self.active_slot;
 					let idx = ((va >> 12) & TLB_MASK) as usize;
+					let active_hit = self.slots[active].tlb_r[idx].tag == page_tag
+						|| self.slots[active].tlb_w[idx].tag == page_tag;
+					self.invlpg_active_slot(va);
+					let bit = 1u64 << apic_id;
 					for (i, s) in self.slots.iter_mut().enumerate() {
 						if i != active && (s.vcpu_mask & bit != 0) {
+							let slot_hit = s.tlb_r[idx].tag == page_tag || s.tlb_w[idx].tag == page_tag;
 							s.tlb_r[idx].tag = u64::MAX;
 							s.tlb_w[idx].tag = u64::MAX;
-							let next = s.jmp_gen.wrapping_add(1);
-							if next == 0 {
-								for e in s.jmp_cache.iter_mut() {
-									e.epoch = 0;
+							if slot_hit {
+								let next = s.jmp_gen.wrapping_add(1);
+								if next == 0 {
+									for e in s.jmp_cache.iter_mut() {
+										e.epoch = 0;
+									}
+									s.jmp_gen = 1;
+								} else {
+									s.jmp_gen = next;
 								}
-								s.jmp_gen = 1;
-							} else {
-								s.jmp_gen = next;
 							}
 						}
 					}
-					self.bump_active_jmp_gen();
+					if active_hit {
+						self.bump_active_jmp_gen();
+					}
 				}
 			}
 		} else if self.overflow_pending {

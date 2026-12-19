@@ -1229,6 +1229,7 @@ class VibeDosGpuRenderer {
 			seqAfter = Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ);
 		}
 		const tornMeta = seqAfter !== meta.seq;
+		if (tornMeta) return false;
 		const width = meta.width;
 		const height = meta.height;
 		const maxTex = this.gpuInfo?.maxTextureSize ?? 4096;

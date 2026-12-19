@@ -39,14 +39,7 @@ registerInVmAppLauncherDelegate(
 			return;
 		}
 
-		const fallbackOs =
-			presetKey === 'win31' || presetKey === 'win30' || presetKey === 'win203' || presetKey === 'win101'
-				? 'winxp'
-				: presetKey;
-		openPortableVapp(hostApi, normalizedKey.replace(/^vapp-/, ''), {
-			osId: fallbackOs,
-			title: trimmed,
-		});
+		throw new Error(`Unknown in-VM app id: ${trimmed}`);
 	},
 	(hostApi, url) => {
 		launchBrowser(hostApi, url);
@@ -124,8 +117,8 @@ registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
 			return;
 		}
 		case 'antigravity': {
-			const { launchAntigravityNative } = await import('../electron/antigravityLauncher');
-			await launchAntigravityNative(api, []);
+			const { launchAntigravity } = await import('../electron/aiAppsLauncher');
+			await launchAntigravity(api, []);
 			return;
 		}
 		case 'vesktop': {
@@ -134,7 +127,6 @@ registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
 				appId: 'vesktop',
 				name: spec.title,
 				icon: spec.iconUrl,
-				fallbackUrl: 'https://discord.com/app',
 				width: spec.defaultWidth,
 				height: spec.defaultHeight,
 			});
@@ -185,7 +177,9 @@ import type * as Win32RunnerMod from './win32Runner';
 
 const loadWin32Runner = () => import('./win32Runner');
 const launchWin32Command = (...args: Parameters<typeof Win32RunnerMod.launchWin32Command>): boolean => {
-	void loadWin32Runner().then((m) => m.launchWin32Command(...args));
+	void loadWin32Runner()
+		.then((m) => m.launchWin32Command(...args))
+		.catch((err) => console.error('[win32Runner] launch failed:', err));
 	return true;
 };
 const openBundledWin32App = (...args: Parameters<typeof Win32RunnerMod.openBundledWin32App>): void => {
@@ -2162,7 +2156,6 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						appId: 'vesktop',
 						name: 'Vesktop',
 						icon: assetUrl('/electron-apps/vesktop/icon.png'),
-						fallbackUrl: 'https://discord.com/app',
 						width: 1080,
 						height: 720,
 					})

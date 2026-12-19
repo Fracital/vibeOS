@@ -1735,7 +1735,7 @@ function createLanguageServerBackend(
 						userStatus: {
 							name: VIBEOS_DEMO_USER.name,
 							email: '',
-							profilePictureUrl: '/electron-apps/claude/avatar.png',
+							profilePictureUrl: '/electron-apps/antigravity/icon.png',
 							disableTelemetry: true,
 							userDataCollectionForceDisabled: true,
 							userTier: {

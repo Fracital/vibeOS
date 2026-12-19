@@ -62,6 +62,8 @@ const KNOWN_MODULES: &[&str] = &[
 	"dwmapi.dll",
 	"shell32.dll",
 	"shlwapi.dll",
+	"browseui.dll",
+	"shdocvw.dll",
 	"ole32.dll",
 ];
 

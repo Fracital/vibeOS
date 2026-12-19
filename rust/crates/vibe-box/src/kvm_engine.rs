@@ -188,6 +188,7 @@ pub struct KvmEngine {
 	mapped_bytes: u64,
 	mapped_vram: Option<(u64, u64, usize)>,
 	host_cursor_active: bool,
+	cpu_dirty: bool,
 	timer_stop: Arc<AtomicBool>,
 	timer_thread: Option<JoinHandle<()>>,
 	last_irq_asserted: u16,
@@ -243,6 +244,7 @@ impl KvmEngine {
 			mapped_bytes,
 			mapped_vram,
 			host_cursor_active: false,
+			cpu_dirty: false,
 			timer_stop,
 			timer_thread,
 			last_irq_asserted: 0,
@@ -377,7 +379,7 @@ impl KvmEngine {
 		// Keep NE/ET sane and preserve real/protected/long mode from snapshot.
 		self.kvm.set_sregs(&sregs)?;
 
-		let msrs = [
+		let base_msrs = [
 			abi::KvmMsrEntry { index: abi::MSR_IA32_SYSENTER_CS, reserved: 0, data: c.sys.sysenter_cs },
 			abi::KvmMsrEntry { index: abi::MSR_IA32_SYSENTER_ESP, reserved: 0, data: c.sys.sysenter_esp },
 			abi::KvmMsrEntry { index: abi::MSR_IA32_SYSENTER_EIP, reserved: 0, data: c.sys.sysenter_eip },
@@ -387,7 +389,9 @@ impl KvmEngine {
 			abi::KvmMsrEntry { index: abi::MSR_SFMASK, reserved: 0, data: c.sys.sfmask },
 			abi::KvmMsrEntry { index: abi::MSR_KERNEL_GS_BASE, reserved: 0, data: c.sys.kernel_gs_base },
 		];
-		let _ = self.kvm.set_msrs(&msrs);
+		// Skip the 5 64-bit syscall/GS MSRs when long mode is inactive (e.g. 32-bit Windows XP).
+		let msr_count = if (c.sys.efer & (1 << 8)) != 0 { base_msrs.len() } else { 3 };
+		let _ = self.kvm.set_msrs(&base_msrs[..msr_count]);
 
 		let kfpu = fpu_to_kvm(&c.fpu);
 		let _ = self.kvm.set_fpu(&kfpu);
@@ -501,16 +505,29 @@ impl KvmEngine {
 			KvmExit::IoOut { port, size, count, data_offset } => {
 				self.io_exits += 1;
 				let unit = (size as usize).clamp(1, 4);
-				let total = unit.saturating_mul(count as usize);
-				// Copy out to avoid overlapping &mut borrows on self.
-				let mut tmp = vec![0u8; total];
-				if let Some(buf) = self.kvm.run_io_data_mut(data_offset, total) {
-					tmp.copy_from_slice(buf);
-				}
-				for chunk in tmp.chunks(unit) {
-					let mut b = [0u8; 4];
-					b[..unit].copy_from_slice(chunk);
-					self.m.board.hw.io_write(port, unit as u8, u32::from_le_bytes(b));
+				let max_bytes = (64 * 1024 / unit) * unit;
+				let total = unit.saturating_mul(count as usize).min(max_bytes);
+				if total <= 64 {
+					// Stack fast path avoids heap allocation on almost all port writes.
+					let mut stack_buf = [0u8; 64];
+					if let Some(buf) = self.kvm.run_io_data_mut(data_offset, total) {
+						stack_buf[..total].copy_from_slice(buf);
+					}
+					for chunk in stack_buf[..total].chunks(unit) {
+						let mut b = [0u8; 4];
+						b[..unit].copy_from_slice(chunk);
+						self.m.board.hw.io_write(port, unit as u8, u32::from_le_bytes(b));
+					}
+				} else {
+					let mut tmp = vec![0u8; total];
+					if let Some(buf) = self.kvm.run_io_data_mut(data_offset, total) {
+						tmp.copy_from_slice(buf);
+					}
+					for chunk in tmp.chunks(unit) {
+						let mut b = [0u8; 4];
+						b[..unit].copy_from_slice(chunk);
+						self.m.board.hw.io_write(port, unit as u8, u32::from_le_bytes(b));
+					}
 				}
 				false
 			}
@@ -554,17 +571,27 @@ impl KvmEngine {
 		let mut exits = 0u64;
 		let mut halted = false;
 		while exits < max_exits {
-			if let Some(dl) = deadline {
-				if Instant::now() >= dl {
-					break;
+			if (exits & 0x3F) == 0 {
+				if let Some(dl) = deadline {
+					if Instant::now() >= dl {
+						break;
+					}
 				}
 			}
 			match self.kvm.run_once() {
 				Ok(exit) => {
 					exits += 1;
+					let check_clock = matches!(exit, KvmExit::Hlt | KvmExit::Interrupted);
 					if self.handle_exit(exit) {
 						halted = true;
 						break;
+					}
+					if check_clock {
+						if let Some(dl) = deadline {
+							if Instant::now() >= dl {
+								break;
+							}
+						}
 					}
 					if exits & 0x3F == 0 {
 						self.service_and_inject_irqs();
@@ -577,7 +604,7 @@ impl KvmEngine {
 				}
 			}
 		}
-		let _ = self.sync_kvm_to_cpu();
+		self.cpu_dirty = true;
 		RunStats {
 			instructions: exits,
 			elapsed: t0.elapsed(),
@@ -642,7 +669,10 @@ impl Engine for KvmEngine {
 	}
 
 	fn cpu_state(&mut self) -> CpuState {
-		let _ = self.sync_kvm_to_cpu();
+		if self.cpu_dirty {
+			let _ = self.sync_kvm_to_cpu();
+			self.cpu_dirty = false;
+		}
 		let c = &self.m.cpu;
 		CpuState {
 			ip: c.rip,
@@ -665,7 +695,10 @@ impl Engine for KvmEngine {
 	}
 
 	fn save(&mut self) -> Option<Vec<u8>> {
-		let _ = self.sync_kvm_to_cpu();
+		if self.cpu_dirty {
+			let _ = self.sync_kvm_to_cpu();
+			self.cpu_dirty = false;
+		}
 		self.m.save().ok()
 	}
 
@@ -678,6 +711,7 @@ impl Engine for KvmEngine {
 		self.mapped_bytes = l;
 		self.mapped_vram = Self::map_svga_vram(&mut self.kvm, &mut self.m, self.mapped_vram)?;
 		self.last_irq_asserted = 0;
+		self.cpu_dirty = false;
 		self.sync_cpu_to_kvm()
 	}
 
@@ -697,7 +731,10 @@ impl Engine for KvmEngine {
 	}
 
 	fn profile_probe(&mut self) -> EngineProfileProbe {
-		let _ = self.sync_kvm_to_cpu();
+		if self.cpu_dirty {
+			let _ = self.sync_kvm_to_cpu();
+			self.cpu_dirty = false;
+		}
 		let c = &self.m.cpu;
 		EngineProfileProbe {
 			rip: c.rip,

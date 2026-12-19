@@ -429,8 +429,8 @@ export function createInVmAppHost(
 			stateListeners.clear();
 			try {
 				renderCleanup?.();
-			} catch {
-				// Best-effort cleanup on close
+			} catch (err) {
+				console.warn('[inVmAppHost] cleanup failed:', err);
 			}
 			root.remove();
 			windows.delete(winId);
@@ -850,7 +850,23 @@ export function createInVmAppHost(
 			if (!inVmAppLauncherDelegate || disposed) return;
 			await inVmAppLauncherDelegate(trimmed, hostApi, presetKey);
 		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
 			console.error(`[inVmAppHost] failed to launch "${trimmed}":`, err);
+			if (!disposed) {
+				createOverlayWindow({
+					title: `Failed to launch ${trimmed}`,
+					width: 420,
+					height: 180,
+					render: (win) => {
+						const pre = document.createElement('pre');
+						pre.style.margin = '12px';
+						pre.style.fontFamily = 'monospace';
+						pre.style.whiteSpace = 'pre-wrap';
+						pre.textContent = msg;
+						win.content.appendChild(pre);
+					},
+				});
+			}
 		} finally {
 			if (activeKey === normalizedKey) {
 				activeKey = '';

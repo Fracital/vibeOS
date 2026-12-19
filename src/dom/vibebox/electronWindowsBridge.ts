@@ -185,7 +185,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsBuiltinAppId,
 		launchMode: 'vesktop-asar',
 		bootUrl: '/electron-apps/vesktop/app.asar',
 		bootScriptUrl: null,
-		iframeUrl: 'https://discord.com/app',
+		iframeUrl: null,
 		swUrl: null,
 		manifestUrl: null,
 		payloadUrls: Object.freeze(['/electron-apps/vesktop/app.asar']),
@@ -2591,9 +2591,11 @@ export class ElectronWindowsHost {
 					}
 					proxyTeardown = typeof teardown === 'function' ? teardown : null;
 				})
-				.catch(() => {
-					if (active && isAlive() && !iframe.src) {
-						iframe.src = targetUrl;
+				.catch((err) => {
+					if (active && isAlive()) {
+						const msg = err instanceof Error ? err.message : String(err);
+						console.error(`[electronWindowsBridge] proxied webview failed for ${targetUrl}:`, err);
+						iframe.srcdoc = `<pre style="font-family:monospace;padding:12px;margin:0;color:#fca5a5;background:#1e1f22;white-space:pre-wrap">Failed to mount proxied view: ${msg.replace(/</g, '&lt;')}</pre>`;
 					}
 				});
 			return () => {
@@ -3530,11 +3532,13 @@ export class ElectronWindowsHost {
 			void nav.serviceWorker
 				.register(spec.swUrl, { scope, updateViaCache: 'none' })
 				.then((reg) => waitForServiceWorkerActive(reg))
-				.catch(() => {
-					// Load iframe even if SW registration fails in non-secure or test contexts.
-				})
-				.finally(() => {
+				.then(() => {
 					loadFrame();
+				})
+				.catch((err) => {
+					const msg = err instanceof Error ? err.message : String(err);
+					console.error(`[electronWindowsBridge] service worker failed for ${spec.id}:`, err);
+					iframe.srcdoc = `<pre style="font-family:monospace;padding:12px;margin:0;color:#fca5a5;background:#1e1f22;white-space:pre-wrap">Service worker required for ${spec.title}: ${msg.replace(/</g, '&lt;')}</pre>`;
 				});
 			return;
 		}

@@ -702,6 +702,32 @@ type GdkX11DisplayGetXdisplay = unsafe extern "C" fn(*mut c_void) -> *mut c_void
 type GdkX11SurfaceGetXid = unsafe extern "C" fn(*mut c_void) -> c_ulong;
 type XMoveWindowFn = unsafe extern "C" fn(*mut c_void, c_ulong, c_int, c_int) -> c_int;
 type XFlushFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+type XDefaultRootWindowFn = unsafe extern "C" fn(*mut c_void) -> c_ulong;
+type XInternAtomFn = unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_ulong;
+type XQueryPointerFn = unsafe extern "C" fn(
+	*mut c_void,
+	c_ulong,
+	*mut c_ulong,
+	*mut c_ulong,
+	*mut c_int,
+	*mut c_int,
+	*mut c_int,
+	*mut c_int,
+	*mut u32,
+) -> c_int;
+type XSendEventFn = unsafe extern "C" fn(*mut c_void, c_ulong, c_int, i64, *mut XClientMessageEvent) -> c_int;
+
+#[repr(C)]
+struct XClientMessageEvent {
+	type_: c_int,
+	serial: c_ulong,
+	send_event: c_int,
+	display: *mut c_void,
+	window: c_ulong,
+	message_type: c_ulong,
+	format: c_int,
+	data: [i64; 5],
+}
 
 /// Computes centered `(x, y)` inside monitor geometry `(mx, my, mw, mh)` for a window `(w, h)`.
 pub fn centered_position(mx: i32, my: i32, mw: i32, mh: i32, w: i32, h: i32) -> (i32, i32) {
@@ -719,12 +745,6 @@ fn try_x11_move(win: &gtk::ApplicationWindow, fallback_w: i32, fallback_h: i32) 
 		return;
 	}
 	let display = WidgetExt::display(win);
-	let monitor = display.monitor_at_surface(&surface).or_else(|| display.monitors().item(0).and_then(|o| o.downcast::<gdk::Monitor>().ok()));
-	let Some(mon) = monitor else { return };
-	let geom = mon.geometry();
-	let w = win.width().max(win.default_width()).max(fallback_w).max(1);
-	let h = win.height().max(win.default_height()).max(fallback_h).max(1);
-	let (cx, cy) = centered_position(geom.x(), geom.y(), geom.width(), geom.height(), w, h);
 
 	unsafe {
 		let self_handle = dlopen(std::ptr::null(), RTLD_LAZY);
@@ -755,10 +775,79 @@ fn try_x11_move(win: &gtk::ApplicationWindow, fallback_w: i32, fallback_h: i32) 
 
 		let xdpy = get_xdpy(display.as_ptr() as *mut c_void);
 		let xid = get_xid(surface.as_ptr() as *mut c_void);
-		if !xdpy.is_null() && xid != 0 {
-			move_win(xdpy, xid, cx, cy);
-			flush(xdpy);
+		if xdpy.is_null() || xid == 0 {
+			return;
 		}
+
+		let default_root = lookup(self_handle, b"libX11.so.6\0", b"XDefaultRootWindow\0");
+		let query_ptr = lookup(self_handle, b"libX11.so.6\0", b"XQueryPointer\0");
+		let intern_atom = lookup(self_handle, b"libX11.so.6\0", b"XInternAtom\0");
+		let send_event = lookup(self_handle, b"libX11.so.6\0", b"XSendEvent\0");
+
+		let root_xid = if !default_root.is_null() {
+			let f: XDefaultRootWindowFn = std::mem::transmute(default_root);
+			f(xdpy)
+		} else {
+			0
+		};
+
+		// Prefer the monitor under the active X11 pointer before placement assigns monitor 0.
+		let mut ptr_mon: Option<gdk::Monitor> = None;
+		if root_xid != 0 && !query_ptr.is_null() {
+			let qp: XQueryPointerFn = std::mem::transmute(query_ptr);
+			let (mut rret, mut cret) = (0 as c_ulong, 0 as c_ulong);
+			let (mut rx, mut ry, mut wx, mut wy) = (0i32, 0i32, 0i32, 0i32);
+			let mut mask = 0u32;
+			if qp(xdpy, root_xid, &mut rret, &mut cret, &mut rx, &mut ry, &mut wx, &mut wy, &mut mask) != 0 {
+				let mons = display.monitors();
+				for i in 0..mons.n_items() {
+					if let Some(m) = mons.item(i).and_then(|o| o.downcast::<gdk::Monitor>().ok()) {
+						let g = m.geometry();
+						let s = m.scale_factor().max(1);
+						let (mx, my, mw, mh) = (g.x() * s, g.y() * s, g.width() * s, g.height() * s);
+						if rx >= mx && rx < mx + mw && ry >= my && ry < my + mh {
+							ptr_mon = Some(m);
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		let monitor = ptr_mon
+			.or_else(|| display.monitor_at_surface(&surface))
+			.or_else(|| display.monitors().item(0).and_then(|o| o.downcast::<gdk::Monitor>().ok()));
+		let Some(mon) = monitor else { return };
+		let geom = mon.geometry();
+		let scale = mon.scale_factor().max(1);
+		let w = win.width().max(win.default_width()).max(fallback_w).max(1) * scale;
+		let h = win.height().max(win.default_height()).max(fallback_h).max(1) * scale;
+		let (cx, cy) = centered_position(geom.x() * scale, geom.y() * scale, geom.width() * scale, geom.height() * scale, w, h);
+
+		// Send EWMH _NET_MOVERESIZE_WINDOW with NorthWestGravity (1) | X (1<<8) | Y (1<<9) | source=pager (2<<12).
+		if root_xid != 0 && !intern_atom.is_null() && !send_event.is_null() {
+			let ia: XInternAtomFn = std::mem::transmute(intern_atom);
+			let se: XSendEventFn = std::mem::transmute(send_event);
+			let atom = ia(xdpy, b"_NET_MOVERESIZE_WINDOW\0".as_ptr() as *const c_char, 0);
+			if atom != 0 {
+				let mut ev = XClientMessageEvent {
+					type_: 33, // ClientMessage
+					serial: 0,
+					send_event: 1,
+					display: xdpy,
+					window: xid,
+					message_type: atom,
+					format: 32,
+					data: [1 | (1 << 8) | (1 << 9) | (2 << 12), cx as i64, cy as i64, 0, 0],
+				};
+				const SUBSTRUCTURE_NOTIFY_MASK: i64 = 1 << 19;
+				const SUBSTRUCTURE_REDIRECT_MASK: i64 = 1 << 20;
+				se(xdpy, root_xid, 0, SUBSTRUCTURE_REDIRECT_MASK | SUBSTRUCTURE_NOTIFY_MASK, &mut ev);
+			}
+		}
+
+		move_win(xdpy, xid, cx, cy);
+		flush(xdpy);
 	}
 }
 

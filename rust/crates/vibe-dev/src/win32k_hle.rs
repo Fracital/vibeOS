@@ -1514,13 +1514,17 @@ impl Win32kHle {
 		if info == 0 || i32_of(ctx.u32(iosb_va)?) < 0 {
 			return Some(Outcome::Decline);
 		}
-		if self.mouse_queue.is_empty() {
-			// a doorbell after its records were delivered: the current position again
-			self.mouse_queue.push(MouseRecord { x: self.mouse_x, y: self.mouse_y, flags: 0, data: 0 });
-		}
-		let n = self.mouse_queue.len().min(MAXIMUM_ITEMS_READ);
+		let synthetic = MouseRecord { x: self.mouse_x, y: self.mouse_y, flags: 0, data: 0 };
+		let queued_count = self.mouse_queue.len();
+		let records: &[MouseRecord] = if queued_count == 0 {
+			std::slice::from_ref(&synthetic)
+		} else {
+			let take = queued_count.min(MAXIMUM_ITEMS_READ);
+			&self.mouse_queue[..take]
+		};
+		let n = records.len();
 		let mut buf = vec![0u8; n * MOUSE_INPUT_DATA_SIZE];
-		for (k, r) in self.mouse_queue[..n].iter().enumerate() {
+		for (k, r) in records.iter().enumerate() {
 			let o = k * MOUSE_INPUT_DATA_SIZE;
 			buf[o + 2..o + 4].copy_from_slice(&MOUSE_MOVE_ABSOLUTE.to_le_bytes());
 			buf[o + 4..o + 6].copy_from_slice(&r.flags.to_le_bytes());
@@ -1532,7 +1536,9 @@ impl Win32kHle {
 		ctx.chunks(iosb_info_va, 4, true)?;
 		ctx.write(data_va, &buf)?;
 		ctx.write(iosb_info_va, &(buf.len() as u32).to_le_bytes())?;
-		self.mouse_queue.drain(..n);
+		if queued_count > 0 {
+			self.mouse_queue.drain(..n);
+		}
 		Some(Outcome::Decline)
 	}
 

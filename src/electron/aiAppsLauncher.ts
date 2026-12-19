@@ -272,13 +272,6 @@ export async function launchAntigravity(api: DesktopAPI, args: readonly string[]
 
 export async function launchOpenCode(api: DesktopAPI, args: readonly string[] = []): Promise<void> {
 	ensureAiBridge(api);
-	await launchAsarApp(api, assetUrl('/electron-apps/opencode/app.asar'), {
-		appId: 'opencode',
-		name: 'OpenCode',
-		icon: assetUrl('/electron-apps/opencode/icon.png'),
-		width: 1080,
-		height: 720,
-		argv: ['opencode', ...args],
-		env: buildDemoUserEnv(),
-	});
+	const { launchOpenCodeDesktop } = await import('./opencodeLauncher');
+	await launchOpenCodeDesktop(api, args);
 }
