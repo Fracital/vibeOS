@@ -1,33 +1,15 @@
 // Native vibeBox: the browser vibeBox manager opened the way the page's System menu opens it
 // (src/dom/emulator.ts launchEmulator), on the native DesktopAPI.
 import type { DesktopAPI, DesktopWindow } from '../../../../src/dom/types';
-import { resolveHostLaunchTarget } from '../../../../src/dom/vibebox/hostLaunchAppResolver';
-import { registerInVmAppLauncherDelegate } from '../../../../src/dom/vibebox/inVmAppHost';
+import '../../../../src/dom/apps';
 import { openVibeBoxManager } from '../../../../src/dom/vibebox/manager';
 import { vibeBoxStore } from '../../../../src/dom/vibebox/model';
 import { focusVmRuntime, launchVmRuntime } from '../../../../src/dom/vibebox/runtime';
 import { openVmSettings } from '../../../../src/dom/vibebox/settings';
 import { createNativeDesktop } from './shims/nativeDesktop';
-import { host, on } from './shims/vn';
+import { on } from './shims/vn';
 
 const api = createNativeDesktop();
-
-registerInVmAppLauncherDelegate(async (appId, hostApi) => {
-	const key = appId.trim().toLowerCase();
-	if (
-		key === 'iexplore' ||
-		key === 'internet-explorer' ||
-		key === 'vapp-internet-explorer' ||
-		key === 'msedge' ||
-		key === 'edge' ||
-		key === 'browser'
-	) {
-		hostApi.openBrowser('https://www.google.com');
-		return;
-	}
-	const resolved = resolveHostLaunchTarget(appId)?.appId ?? appId.trim();
-	host('app.launch', { appId: resolved });
-});
 
 const startVm = (
 	desktop: DesktopAPI,

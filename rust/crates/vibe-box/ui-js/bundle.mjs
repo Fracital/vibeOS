@@ -30,11 +30,8 @@ const SHIMS = {
 	'/src/dom/vibebox/vibeNativeWinSession': 'shims/vibeNativeWinSession.ts',
 	'/src/dom/vibebox/v86Session': 'shims/v86Session.ts',
 	'/src/dom/vibebox/vmBootPrefetch': 'shims/vmBootPrefetch.ts',
-	'/src/dom/vmDiskMount': 'shims/vmDiskMount.ts',
 	'/src/dom/fileManager': 'shims/fileManager.ts',
 	'/src/dom/fsPromises': 'shims/fsPromises.ts',
-	'/src/dom/win32Runner': 'shims/win32Runner.ts',
-	'/src/nt/x86hle/kernelDesktop': 'shims/kernelDesktop.ts',
 };
 
 const isCss = (id) => /\.css(\?.*)?$/.test(id);

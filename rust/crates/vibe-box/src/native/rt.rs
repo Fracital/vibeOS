@@ -1071,16 +1071,25 @@ host!(h_fetch, |s, a, rv| {
 });
 
 fn do_fetch(id: u32, root: &Path, url: &str, method: &str, headers: &str, body: Option<Vec<u8>>) -> FetchResult {
+	let mut cache_local_path: Option<PathBuf> = None;
+	let mut effective_url = url.to_string();
 	if let Some(p) = resolve_local(root, url) {
 		let coop_coep = "\"cross-origin-opener-policy\":\"same-origin\",\"cross-origin-embedder-policy\":\"credentialless\",\"cross-origin-resource-policy\":\"cross-origin\"";
-		return match std::fs::read(&p) {
-			Ok(b) => FetchResult { id, status: 200, headers: format!("{{\"content-type\":\"{}\",{coop_coep}}}", mime(&p)), body: Some(b), error: None },
-			Err(_) => FetchResult { id, status: 404, headers: format!("{{{coop_coep}}}"), body: Some(Vec::new()), error: None },
-		};
+		if let Ok(b) = std::fs::read(&p) {
+			return FetchResult { id, status: 200, headers: format!("{{\"content-type\":\"{}\",{coop_coep}}}", mime(&p)), body: Some(b), error: None };
+		}
+		if url.starts_with('/') {
+			// Standalone vibebox ships a minimal public cache; fetch missing app/asar/vab assets on demand and cache locally.
+			effective_url = format!("https://vibeos.fracit.al{url}");
+			cache_local_path = Some(p);
+		} else {
+			return FetchResult { id, status: 404, headers: format!("{{{coop_coep}}}"), body: Some(Vec::new()), error: None };
+		}
 	}
-	if !(url.starts_with("http://") || url.starts_with("https://")) {
-		return FetchResult { id, status: 0, headers: "{}".into(), body: None, error: Some(format!("unsupported URL {url}")) };
+	if !(effective_url.starts_with("http://") || effective_url.starts_with("https://")) {
+		return FetchResult { id, status: 0, headers: "{}".into(), body: None, error: Some(format!("unsupported URL {effective_url}")) };
 	}
+	let url = effective_url.as_str();
 	let dir = std::env::temp_dir();
 	let hfile = dir.join(format!("vn-fetch-{}-{id}.h", std::process::id()));
 	let mut cmd = std::process::Command::new("curl");
@@ -1123,6 +1132,14 @@ fn do_fetch(id: u32, root: &Path, url: &str, method: &str, headers: &str, body: 
 				}
 			}
 			hj.push('}');
+			if status == 200 {
+				if let Some(local_p) = cache_local_path {
+					if let Some(parent) = local_p.parent() {
+						let _ = std::fs::create_dir_all(parent);
+					}
+					let _ = std::fs::write(&local_p, &o.stdout);
+				}
+			}
 			FetchResult { id, status, headers: hj, body: Some(o.stdout), error: None }
 		}
 		Ok(o) => FetchResult { id, status: 0, headers: "{}".into(), body: None, error: Some(String::from_utf8_lossy(&o.stderr).trim().to_string()) },
