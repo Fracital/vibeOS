@@ -317,6 +317,17 @@ pub mod abi {
 	pub const KVM_RUN_SYNC_SREGS_OFFSET: usize = 448;
 
 	pub const EINTR: i32 = 4;
+	pub const SIGUSR1: i32 = 10;
+
+	#[repr(C)]
+	#[derive(Clone, Copy)]
+	pub struct SigAction {
+		pub sa_handler: usize,
+		pub sa_mask: [u64; 16],
+		pub sa_flags: i32,
+		pub _pad: i32,
+		pub sa_restorer: usize,
+	}
 
 	pub const O_RDWR: i32 = 2;
 	pub const O_CLOEXEC: i32 = 0x80000;
@@ -340,6 +351,9 @@ pub mod abi {
 		) -> *mut c_void;
 		pub fn munmap(addr: *mut c_void, length: usize) -> i32;
 		pub fn madvise(addr: *mut c_void, length: usize, advice: i32) -> i32;
+		pub fn pthread_self() -> u64;
+		pub fn pthread_kill(thread: u64, sig: i32) -> i32;
+		pub fn sigaction(signum: i32, act: *const SigAction, oldact: *mut SigAction) -> i32;
 	}
 }
 
@@ -466,11 +480,32 @@ pub fn advise_hugepage(_ptr: *mut u8, _len: usize) -> bool {
 	false
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+extern "C" fn kvm_sigusr1_handler(_sig: i32) {}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn install_kvm_signal_handler() {
+	static INIT: std::sync::Once = std::sync::Once::new();
+	INIT.call_once(|| {
+		let act = abi::SigAction {
+			sa_handler: kvm_sigusr1_handler as *const () as usize,
+			sa_mask: [0u64; 16],
+			sa_flags: 0, // Explicitly no SA_RESTART so KVM_RUN returns EINTR immediately.
+			_pad: 0,
+			sa_restorer: 0,
+		};
+		unsafe {
+			let _ = abi::sigaction(abi::SIGUSR1, &act, std::ptr::null_mut());
+		}
+	});
+}
+
 /// Lock-free thread-safe handle to trigger `kvm_run.immediate_exit` from a timer thread or input path.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[derive(Clone)]
 pub struct KvmImmediateExit {
 	addr: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+	vcpu_tid: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -479,7 +514,18 @@ impl KvmImmediateExit {
 		let addr = unsafe { run_ptr.add(abi::KVM_RUN_IMMEDIATE_EXIT_OFFSET) as usize };
 		Self {
 			addr: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(addr)),
+			vcpu_tid: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
 		}
+	}
+
+	#[inline]
+	pub fn attach_current_thread(&self) {
+		self.vcpu_tid.store(unsafe { abi::pthread_self() }, std::sync::atomic::Ordering::Release);
+	}
+
+	#[inline]
+	pub fn detach_thread(&self) {
+		self.vcpu_tid.store(0, std::sync::atomic::Ordering::Release);
 	}
 
 	#[inline]
@@ -487,6 +533,12 @@ impl KvmImmediateExit {
 		let addr = self.addr.load(std::sync::atomic::Ordering::Acquire);
 		if addr != 0 {
 			unsafe { (addr as *mut u8).write_volatile(1) };
+		}
+		let tid = self.vcpu_tid.load(std::sync::atomic::Ordering::Acquire);
+		if tid != 0 {
+			unsafe {
+				let _ = abi::pthread_kill(tid, abi::SIGUSR1);
+			}
 		}
 	}
 
@@ -500,6 +552,7 @@ impl KvmImmediateExit {
 
 	fn detach(&self) {
 		self.addr.store(0, std::sync::atomic::Ordering::Release);
+		self.vcpu_tid.store(0, std::sync::atomic::Ordering::Release);
 	}
 }
 
@@ -526,6 +579,7 @@ unsafe impl Send for KvmSession {}
 impl KvmSession {
 	/// Opens `/dev/kvm`, creates a VM, and creates vCPU 0 with its shared `kvm_run` page.
 	pub fn new() -> Result<Self, String> {
+		install_kvm_signal_handler();
 		let kvm_fd = unsafe { abi::open(c"/dev/kvm".as_ptr(), abi::O_RDWR | abi::O_CLOEXEC) };
 		if kvm_fd < 0 {
 			return Err(format!("open(/dev/kvm) failed: {}", std::io::Error::last_os_error()));
@@ -1051,6 +1105,7 @@ mod tests {
 		assert_eq!(std::mem::size_of::<abi::KvmRunMmio>(), 24);
 		assert_eq!(std::mem::size_of::<abi::KvmPitConfig>(), 64);
 		assert_eq!(std::mem::size_of::<abi::KvmEnableCap>(), 104);
+		assert_eq!(std::mem::size_of::<abi::SigAction>(), 152);
 	}
 
 	#[test]
@@ -1058,6 +1113,7 @@ mod tests {
 		let mut flag = 0u8;
 		let imm = KvmImmediateExit {
 			addr: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(&mut flag as *mut u8 as usize)),
+			vcpu_tid: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
 		};
 		imm.request();
 		assert_eq!(flag, 1);

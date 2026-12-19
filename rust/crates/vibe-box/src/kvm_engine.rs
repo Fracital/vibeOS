@@ -351,7 +351,13 @@ impl KvmEngine {
 		}
 		match unsafe { kvm.map_user_memory(1, lfb_base, vram_len, ptr as u64) } {
 			Ok(()) => Ok(Some(next)),
-			Err(_) => Ok(None),
+			Err(e) => {
+				eprintln!(
+					"[kvm] map_svga_vram(lfb=0x{lfb_base:x}, len=0x{vram_len:x}, ptr=0x{:x}) failed: {e}",
+					ptr as usize
+				);
+				Ok(None)
+			}
 		}
 	}
 
@@ -661,6 +667,14 @@ impl KvmEngine {
 	}
 
 	fn run_budget(&mut self, max_exits: u64, deadline: Option<Instant>) -> RunStats {
+		struct VcpuTidGuard(crate::kvm_backend::KvmImmediateExit);
+		impl Drop for VcpuTidGuard {
+			fn drop(&mut self) {
+				self.0.detach_thread();
+			}
+		}
+		let _imm_guard = VcpuTidGuard(self.kvm.immediate_exit_handle());
+		_imm_guard.0.attach_current_thread();
 		self.ensure_memory_slots();
 		let t0 = Instant::now();
 		let mut exits = 0u64;

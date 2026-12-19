@@ -2261,7 +2261,7 @@
    Authentic VirtualBox Seamless (Immersive) Mode & Floating UIMiniToolBar
    ========================================================================= */
 
-.vo-window.vibebox-window-seamless {
+#vibeos-root:not([data-native-shell='native']) .vo-window.vibebox-window-seamless {
 	position: fixed !important;
 	top: 26px !important;
 	left: 0 !important;
@@ -2269,6 +2269,9 @@
 	bottom: 0 !important;
 	width: auto !important;
 	height: auto !important;
+}
+
+.vo-window.vibebox-window-seamless {
 	min-width: 0 !important;
 	min-height: 0 !important;
 	border: none !important;

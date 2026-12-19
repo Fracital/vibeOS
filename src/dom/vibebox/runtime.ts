@@ -1814,7 +1814,9 @@ export function launchVmRuntime(
 				const inTrueFullscreen =
 					document.fullscreenElement === mainWin.element ||
 					Boolean(document.fullscreenElement && mainWin.element.contains(document.fullscreenElement));
-				if (miniToolbarPosition === 'top' && !inTrueFullscreen) {
+				const isNativeShell =
+					document.getElementById('vibeos-root')?.dataset.nativeShell === 'native';
+				if (miniToolbarPosition === 'top' && !inTrueFullscreen && !isNativeShell) {
 					const vpTop = viewport.getBoundingClientRect().top;
 					const clearance = vpTop < 26 ? Math.ceil(26 - vpTop) : 0;
 					fsToolbarWrap.style.top = clearance > 0 ? `${clearance}px` : '';

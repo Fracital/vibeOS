@@ -328,8 +328,54 @@ struct RenderCacheSlot {
 	valid: bool,
 }
 
+/// Contiguous flat VRAM buffer backed by page-aligned anonymous mmap on native hosts so
+/// `/dev/kvm` can map it directly as a zero-copy guest physical memory slot.
+pub enum VramBuf {
+	Owned(Vec<u8>),
+	#[cfg(not(target_arch = "wasm32"))]
+	Mapped(memmap2::MmapMut),
+}
+
+impl VramBuf {
+	pub fn new_zeroed(len: usize) -> Self {
+		#[cfg(not(target_arch = "wasm32"))]
+		{
+			if len >= 4096 && (len & 0xFFF) == 0 {
+				if let Ok(m) = memmap2::MmapMut::map_anon(len) {
+					return Self::Mapped(m);
+				}
+			}
+		}
+		Self::Owned(vec![0; len])
+	}
+}
+
+impl std::ops::Deref for VramBuf {
+	type Target = [u8];
+
+	#[inline]
+	fn deref(&self) -> &[u8] {
+		match self {
+			Self::Owned(v) => v,
+			#[cfg(not(target_arch = "wasm32"))]
+			Self::Mapped(m) => m,
+		}
+	}
+}
+
+impl std::ops::DerefMut for VramBuf {
+	#[inline]
+	fn deref_mut(&mut self) -> &mut [u8] {
+		match self {
+			Self::Owned(v) => v,
+			#[cfg(not(target_arch = "wasm32"))]
+			Self::Mapped(m) => m,
+		}
+	}
+}
+
 pub struct Svga {
-	pub vram: Vec<u8>,
+	pub vram: VramBuf,
 	/// Logical configured VRAM size in bytes (may exceed `vram.len()` up to `MAX_VRAM_BYTES`,
 	/// with bytes above `vram.len()` allocated lazily in 4 MiB sparse chunks).
 	pub configured_vram_bytes: u64,
@@ -404,7 +450,7 @@ impl Svga {
 		let flat_len = total.min(default_flat_vram_cap() as u64) as usize;
 		let palette = default_palette();
 		let mut s = Svga {
-			vram: vec![0; flat_len],
+			vram: VramBuf::new_zeroed(flat_len),
 			configured_vram_bytes: total,
 			sparse_vram: HashMap::new(),
 			lfb_base: LFB_BASE_DEFAULT,
