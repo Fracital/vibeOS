@@ -827,11 +827,17 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 			"--run" => {
 				let n = parse_u64(val)?;
 				let st = tools.run(e, n)?;
+				for app_id in e.take_coexec_apps() {
+					println!("[{tag}] coexec: {app_id}");
+				}
 				println!("[{tag}] ran {} instructions in {:.1} ms ({:.1} MIPS), halted={}", st.instructions, st.elapsed.as_secs_f64() * 1e3, mips(&st), st.halted);
 			}
 			"--ms" => {
 				let ms = parse_u64(val)?;
 				let st = tools.run_until(e, Instant::now() + Duration::from_millis(ms))?;
+				for app_id in e.take_coexec_apps() {
+					println!("[{tag}] coexec: {app_id}");
+				}
 				println!("[{tag}] ran {} instructions in {} ms real time ({:.1} MIPS)", st.instructions, ms, mips(&st));
 			}
 			"--frames" => {

@@ -1253,12 +1253,14 @@ impl VmWorker {
 
 		if let Some(n) = params.get("instructions").and_then(Value::as_u64) {
 			let st = eng.run(n);
+			let _ = eng.take_coexec_apps();
 			instr += st.instructions;
 			halted = st.halted;
 		} else if let Some(frames) = params.get("frames").and_then(Value::as_u64) {
 			let mut px = Vec::new();
 			for _ in 0..frames {
 				let st = eng.run_until(Instant::now() + Duration::from_micros(16_667));
+				let _ = eng.take_coexec_apps();
 				instr += st.instructions;
 				halted = st.halted;
 				let (w, h) = eng.render(&mut px);
@@ -1270,6 +1272,7 @@ impl VmWorker {
 		} else {
 			let ms = params.get("ms").and_then(Value::as_u64).unwrap_or(100);
 			let st = eng.run_until(Instant::now() + Duration::from_millis(ms));
+			let _ = eng.take_coexec_apps();
 			instr += st.instructions;
 			halted = st.halted;
 		}

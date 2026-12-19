@@ -450,6 +450,9 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 					return;
 				}
 			}
+			for app_id in e.take_coexec_apps() {
+				eprintln!("[vibebox] coexec: {app_id}");
+			}
 		}
 		let r = Instant::now();
 		let (w, h) = e.render(&mut px);
@@ -733,7 +736,6 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			});
 			let w = win.clone();
 			action(app, "quit", move || w.close());
-			app.set_accels_for_action("app.quit", &["<Primary>q"]);
 		}
 
 		// Keyboard: VirtualBox-style Ctrl+Q and Right-Ctrl Host+ chords are handled here;
@@ -765,8 +767,8 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					sm(next);
 					return glib::Propagation::Stop;
 				}
-				// Ctrl+Q or RightCtrl+Q closes the VM window (matches VirtualBox).
-				if (key == gdk::Key::q || key == gdk::Key::Q) && ((ctrl && !alt && !shift) || hkd.get()) {
+				// Only Host+Q (Right Ctrl + Q) closes the VM window; plain Ctrl+Q passes straight to the guest.
+				if (key == gdk::Key::q || key == gdk::Key::Q) && hkd.get() {
 					let released = ks.lock().unwrap().release_all();
 					send_scancodes(&t, &released);
 					w_kb.close();

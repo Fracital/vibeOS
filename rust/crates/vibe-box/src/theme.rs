@@ -2,7 +2,7 @@
 //! HeaderBar / shadow integration, and X11 monitor-centered window placement.
 
 use std::cell::Cell;
-use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
+use std::ffi::{c_char, c_int, c_ulong, c_void};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -728,13 +728,23 @@ fn try_x11_move(win: &gtk::ApplicationWindow, fallback_w: i32, fallback_h: i32) 
 
 	unsafe {
 		let self_handle = dlopen(std::ptr::null(), RTLD_LAZY);
-		if self_handle.is_null() {
-			return;
-		}
-		let get_xdpy = dlsym(self_handle, CStr::from_bytes_with_nul_unchecked(b"gdk_x11_display_get_xdisplay\0").as_ptr());
-		let get_xid = dlsym(self_handle, CStr::from_bytes_with_nul_unchecked(b"gdk_x11_surface_get_xid\0").as_ptr());
-		let move_win = dlsym(self_handle, CStr::from_bytes_with_nul_unchecked(b"XMoveWindow\0").as_ptr());
-		let flush = dlsym(self_handle, CStr::from_bytes_with_nul_unchecked(b"XFlush\0").as_ptr());
+		let lookup = |primary: *mut c_void, fallback_lib: &[u8], sym: &[u8]| -> *mut c_void {
+			if !primary.is_null() {
+				let p = dlsym(primary, sym.as_ptr() as *const c_char);
+				if !p.is_null() {
+					return p;
+				}
+			}
+			let h = dlopen(fallback_lib.as_ptr() as *const c_char, RTLD_LAZY);
+			if h.is_null() {
+				return std::ptr::null_mut();
+			}
+			dlsym(h, sym.as_ptr() as *const c_char)
+		};
+		let get_xdpy = lookup(self_handle, b"libgtk-4.so.1\0", b"gdk_x11_display_get_xdisplay\0");
+		let get_xid = lookup(self_handle, b"libgtk-4.so.1\0", b"gdk_x11_surface_get_xid\0");
+		let move_win = lookup(self_handle, b"libX11.so.6\0", b"XMoveWindow\0");
+		let flush = lookup(self_handle, b"libX11.so.6\0", b"XFlush\0");
 		if get_xdpy.is_null() || get_xid.is_null() || move_win.is_null() || flush.is_null() {
 			return;
 		}
@@ -761,9 +771,11 @@ pub fn center_window_on_monitor(win: &gtk::ApplicationWindow, fallback_w: i32, f
 			return;
 		}
 		try_x11_move(w, fallback_w, fallback_h);
-		// xfwm4 may apply initial placement right after MapNotify; re-center once on idle
+		// xfwm4 may apply initial placement right after MapNotify; re-center on idle and 60 ms later.
 		let w2 = w.clone();
 		glib::idle_add_local_once(move || try_x11_move(&w2, fallback_w, fallback_h));
+		let w3 = w.clone();
+		glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || try_x11_move(&w3, fallback_w, fallback_h));
 	});
 }
 

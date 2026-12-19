@@ -637,6 +637,10 @@ impl Engine for KvmEngine {
 		self.m.set_host_dom_cursor_active(active, None);
 	}
 
+	fn take_coexec_apps(&mut self) -> Vec<String> {
+		self.m.take_coexec_apps()
+	}
+
 	fn cpu_state(&mut self) -> CpuState {
 		let _ = self.sync_kvm_to_cpu();
 		let c = &self.m.cpu;

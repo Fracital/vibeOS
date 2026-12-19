@@ -526,11 +526,23 @@ fn dom_button(b: u32) -> Option<u8> {
 	}
 }
 
-fn wire_keys(widget: &impl IsA<gtk::Widget>, app: &AppHandle) {
+fn wire_keys(widget: &impl IsA<gtk::Widget>, app: &AppHandle, view_id: &str) {
 	let keys = gtk::EventControllerKey::new();
 	keys.set_propagation_phase(gtk::PropagationPhase::Capture);
 	let app2 = app.clone();
+	let vid = view_id.to_string();
 	keys.connect_key_pressed(move |_, key, code, state| {
+		// On non-VM windows (e.g. vibeBox Manager), handle Ctrl+Q directly so it closes even when
+		// DOM focus is not inside an input. On VM windows, pass Ctrl+Q straight through to the guest.
+		let is_vm_window = with_ui(|ui| ui.views.get(&vid).map(|v| is_vm_runtime_title(&v.title)).unwrap_or(false)).unwrap_or(false);
+		let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+		let alt = state.contains(gdk::ModifierType::ALT_MASK);
+		let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+		let super_key = state.contains(gdk::ModifierType::SUPER_MASK);
+		if !is_vm_window && ctrl && !alt && !shift && !super_key && (key == gdk::Key::q || key == gdk::Key::Q) {
+			post_win(&app2, &vid, "close", "");
+			return glib::Propagation::Stop;
+		}
 		let evdev = code.saturating_sub(8);
 		app2.send(Input::Key { down: true, key: native_window::dom_key(key), code: native_window::dom_code(evdev).to_string(), mods: native_window::mods_for_key(state, evdev, true), repeat: false });
 		glib::Propagation::Stop
@@ -581,7 +593,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			// its left edge at the popup's x and its top at the popup's y
 			pop.set_pointing_to(Some(&gdk::Rectangle::new((x - px) as i32, (y - py) as i32 - 1, w.ceil() as i32, 1)));
 			pop.popup();
-			wire_keys(&pop, &ui.app);
+			wire_keys(&pop, &ui.app, id);
 			(Shell::Popup(pop), String::new(), None, None)
 		} else {
 			let win_w = w.ceil() as i32;
@@ -599,7 +611,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			let (header, title_label) = crate::theme::build_headerbar(&title);
 			win.set_titlebar(Some(&header));
 			win.set_child(Some(&picture));
-			wire_keys(&win, &ui.app);
+			wire_keys(&win, &ui.app, id);
 			{
 				let (app, id) = (ui.app.clone(), id.to_string());
 				win.connect_close_request(move |_| {

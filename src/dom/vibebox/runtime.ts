@@ -5720,23 +5720,8 @@ export function launchVmRuntime(
 					return;
 				}
 
-				// Ctrl+Q closes the VM window (matches VirtualBox) even without holding the Host key.
-				if (
-					event.ctrlKey &&
-					!event.altKey &&
-					!event.shiftKey &&
-					!event.metaKey &&
-					event.key.toLowerCase() === 'q' &&
-					activeNow &&
-					!childDialogs.hasOpen()
-				) {
-					event.preventDefault();
-					event.stopPropagation();
-					openCloseVmDialog();
-					return;
-				}
-
-				// VirtualBox Host+<key> shortcuts while Host Key is held
+				// Only Host+<key> (default Right Ctrl) is intercepted on VM windows; plain Ctrl+Q
+				// and other keybinds pass straight through to the guest OS.
 				if (hostKeyHeld && activeNow && !childDialogs.hasOpen()) {
 					const k = event.key.toLowerCase();
 					let handled = true;

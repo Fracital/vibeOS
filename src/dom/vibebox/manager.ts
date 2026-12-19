@@ -821,19 +821,6 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		position: 'center',
 		resizable: true,
 		render: (w) => {
-			w.element.addEventListener('keydown', (event) => {
-				if (
-					event.ctrlKey &&
-					!event.altKey &&
-					!event.shiftKey &&
-					!event.metaKey &&
-					event.key.toLowerCase() === 'q'
-				) {
-					event.preventDefault();
-					event.stopPropagation();
-					w.close();
-				}
-			});
 			let activeTool: GlobalTool | null = options?.selectVmId ? null : 'welcome';
 			let selectedVmId: string | null = options?.selectVmId ?? null;
 			let vmSubMode: VmSubMode = 'details';
@@ -865,8 +852,24 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			const onDocKeyDown = (ev: KeyboardEvent): void => {
 				if (ev.key === 'Escape') dismissContextMenu();
 			};
+			const onManagerKeyDown = (event: KeyboardEvent): void => {
+				if (
+					event.ctrlKey &&
+					!event.altKey &&
+					!event.shiftKey &&
+					!event.metaKey &&
+					event.key.toLowerCase() === 'q' &&
+					(w.element.classList.contains('vo-active') || w.element.contains(document.activeElement)) &&
+					!childDialogs.hasOpen()
+				) {
+					event.preventDefault();
+					event.stopPropagation();
+					w.close();
+				}
+			};
 			document.addEventListener('pointerdown', onDocPointerDown);
 			document.addEventListener('keydown', onDocKeyDown);
+			window.addEventListener('keydown', onManagerKeyDown, true);
 
 			const mainWin = new QMainWindow();
 			mainWin.element.classList.add('vibebox-manager');
@@ -3619,6 +3622,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				dismissContextMenu();
 				document.removeEventListener('pointerdown', onDocPointerDown);
 				document.removeEventListener('keydown', onDocKeyDown);
+				window.removeEventListener('keydown', onManagerKeyDown, true);
 				menubar.dispose();
 			};
 		},

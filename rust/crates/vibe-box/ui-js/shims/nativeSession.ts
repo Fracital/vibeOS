@@ -20,7 +20,8 @@ export type NativeEngine = 'native' | 'rust' | 'ts';
 
 interface VmEvent {
 	vmId: string;
-	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine' | 'cursor';
+	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine' | 'cursor' | 'coexec';
+	appId?: string;
 	width?: number;
 	height?: number;
 	graphical?: boolean;
@@ -417,6 +418,9 @@ export class NativeVmSession implements VmSession {
 				break;
 			case 'cursor':
 				this.applyGuestCursor(ev.cursor);
+				break;
+			case 'coexec':
+				if (ev.appId) cb.onCoExecApp?.(ev.appId);
 				break;
 			case 'error':
 				cb.onError?.(ev.message ?? 'the machine stopped with an error');

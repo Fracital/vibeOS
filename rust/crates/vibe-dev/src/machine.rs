@@ -6607,6 +6607,35 @@ mod tests {
 	}
 
 	#[test]
+	fn coexec_drain_unblocks_subsequent_slices() {
+		let mut floppy = vec![0u8; 1440 * 1024];
+		floppy[0] = 0xEB; // JMP -2
+		floppy[1] = 0xFE;
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(1)
+				.with_disk(0x00, fd0),
+		)
+		.expect("boot_cold");
+		for &b in b"vesktop\0" {
+			m.board.io_write(VIBEOS_COEXEC_PORT, 1, b as u32);
+		}
+		assert!(
+			m.run_frame(100_000, Instant::now() + std::time::Duration::from_millis(50)).instructions <= 1,
+			"undrained coexec queue must break frame slice immediately"
+		);
+		assert_eq!(m.take_coexec_apps(), vec!["vesktop".to_string()]);
+		assert!(
+			m.run_frame(100, Instant::now() + std::time::Duration::from_millis(50)).instructions > 0,
+			"draining coexec queue must unblock execution"
+		);
+	}
+
+	#[test]
 	fn acpi_0xcf9_reset_not_shadowed_by_pci_config_address() {
 		let mut floppy = vec![0u8; 1440 * 1024];
 		floppy[0] = 0xF4; // HLT

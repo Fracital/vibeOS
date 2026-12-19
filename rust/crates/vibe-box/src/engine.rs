@@ -108,6 +108,10 @@ pub trait Engine {
 	/// Tells the engine whether the host desktop cursor is active over the VM display so it
 	/// suppresses guest-drawn cursors (avoiding a detached second cursor) or restores them.
 	fn set_host_cursor_active(&mut self, _active: bool) {}
+	/// Drains co-exec app IDs queued by guest launchers via port 0x51B so the slice loop never stalls.
+	fn take_coexec_apps(&mut self) -> Vec<String> {
+		Vec::new()
+	}
 }
 
 pub struct RustEngine {
@@ -634,6 +638,10 @@ impl Engine for RustEngine {
 			audio_active: false,
 			guest_modules,
 		}
+	}
+
+	fn take_coexec_apps(&mut self) -> Vec<String> {
+		self.m.take_coexec_apps()
 	}
 }
 

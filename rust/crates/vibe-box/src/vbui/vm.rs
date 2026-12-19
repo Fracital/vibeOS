@@ -84,6 +84,7 @@ impl Machines {
 				let kind = match a.get("engine").and_then(Json::as_str) {
 					Some("ts") => EngineKind::Legacy,
 					Some("native") => EngineKind::Native,
+					Some("kvm") => EngineKind::Kvm,
 					_ => EngineKind::Rust,
 				};
 				ok(self.send(&id, Cmd::SwitchEngine(kind)))
@@ -164,7 +165,14 @@ impl Machines {
 		let engine = match a.get("engine").and_then(Json::as_str) {
 			Some("ts") => "--engine=legacy",
 			Some("native") => "--engine=native",
-			_ => "--engine=rust",
+			Some("kvm") => "--engine=kvm",
+			_ => {
+				if crate::kvm_backend::probe_kvm().available {
+					"--engine=kvm"
+				} else {
+					"--engine=rust"
+				}
+			}
 		};
 		let mut args: Vec<String> = vec![engine.into()];
 		if let Some(n) = a.get("cpuCount").and_then(Json::as_f64) {
@@ -305,6 +313,14 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 		match &vds {
 			Some(bytes) => match crate::open_engine_with_ram(o.engine, &o, bytes, ram.clone()) {
 				Ok(e) => e,
+				Err(err) if o.engine == EngineKind::Kvm => {
+					eprintln!("vibebox: {vm}: kvm init failed ({err}); falling back to rust engine");
+					o.engine = EngineKind::Rust;
+					match crate::open_engine_with_ram(EngineKind::Rust, &o, bytes, ram.clone()) {
+						Ok(e) => e,
+						Err(err2) => return fail(err2),
+					}
+				}
 				Err(err) => return fail(err),
 			},
 			None => {
@@ -333,7 +349,13 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 		});
 	}
 	let mut tools = Tools::new(&o);
-	let frame = Duration::from_secs_f64(1.0 / 60.0);
+	let target_fps: f64 = std::env::var("VIBEBOX_FPS")
+		.ok()
+		.and_then(|v| v.parse::<f64>().ok())
+		.filter(|v| v.is_finite())
+		.unwrap_or(120.0)
+		.clamp(30.0, 240.0);
+	let frame = Duration::from_secs_f64(1.0 / target_fps);
 	let mut paused = false;
 	let mut px: Vec<u32> = Vec::new();
 	let (mut last_w, mut last_h) = (0u32, 0u32);
@@ -498,12 +520,16 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			}
 		}
 		if !paused {
-			match tools.run_until(e.as_mut(), start + frame - Duration::from_millis(2)) {
+			match tools.run_until(e.as_mut(), start + frame.saturating_sub(Duration::from_micros(600))) {
 				Ok(st) => {
 					insns += st.instructions;
 					run_ms += st.elapsed.as_secs_f64() * 1e3;
 				}
 				Err(err) => return fail(err),
+			}
+			// Always drain port 0x51B co-exec queue so guest launchers never wedge the slice loop.
+			for app_id in e.take_coexec_apps() {
+				post(&app, &vm, "coexec", &format!("\"appId\":{}", json::quote(&app_id)));
 			}
 		}
 		let r0 = Instant::now();
@@ -534,12 +560,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			// the engines draw R, G, B and an unused byte; the surface is straight-alpha RGBA
 			surface.write(|dst, sw, sh| {
 				let n = (sw * sh) as usize;
-				for (d, s) in dst.chunks_exact_mut(4).zip(px.iter()).take(n) {
-					let b = s.to_le_bytes();
-					d[0] = b[0];
-					d[1] = b[1];
-					d[2] = b[2];
-					d[3] = 255;
+				for (d, &s) in dst.chunks_exact_mut(4).zip(px.iter()).take(n) {
+					d.copy_from_slice(&(s | 0xFF00_0000).to_le_bytes());
 				}
 			});
 		}
