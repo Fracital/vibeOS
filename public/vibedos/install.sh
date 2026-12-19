@@ -754,6 +754,23 @@ vb_do_uninstall() {
 				fi
 			fi
 		done
+		if [ "$VB_OS" = "linux" ]; then
+			VB_DATA_HOME="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
+			if [ -n "$VB_DATA_HOME" ]; then
+				for VB_DF in al.fracit.vibebox.ui.desktop al.fracit.vibebox.native.desktop vibebox.desktop vibeos.desktop; do
+					rm -f "${VB_DATA_HOME%/}/applications/${VB_DF}" 2>/dev/null || true
+				done
+				for VB_SZ in 16x16 32x32 64x64; do
+					rm -f "${VB_DATA_HOME%/}/icons/hicolor/${VB_SZ}/apps/vibebox.png" 2>/dev/null || true
+				done
+				if command -v update-desktop-database >/dev/null 2>&1; then
+					update-desktop-database "${VB_DATA_HOME%/}/applications" >/dev/null 2>&1 || true
+				fi
+				if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+					gtk-update-icon-cache -f -t "${VB_DATA_HOME%/}/icons/hicolor" >/dev/null 2>&1 || true
+				fi
+			fi
+		fi
 	fi
 	vb_log "uninstall complete"
 }
@@ -785,53 +802,105 @@ vb_smoke_check() {
 	vb_log "verified $VB_VERSION_OUT at $VB_INSTALLED_BIN"
 }
 
+vb_download_icon() {
+	# $1: URL, $2: destination path
+	VB_ICON_URL="$1"
+	VB_ICON_DEST="$2"
+	VB_ICON_TMP="${VB_ICON_DEST}.tmp"
+	if command -v curl >/dev/null 2>&1; then
+		if curl -fsSL "$VB_ICON_URL" -o "$VB_ICON_TMP" 2>/dev/null && [ -s "$VB_ICON_TMP" ]; then
+			mv -f "$VB_ICON_TMP" "$VB_ICON_DEST"
+			chmod 0644 "$VB_ICON_DEST" 2>/dev/null || true
+			return 0
+		fi
+	elif command -v wget >/dev/null 2>&1; then
+		if wget -qO "$VB_ICON_TMP" "$VB_ICON_URL" 2>/dev/null && [ -s "$VB_ICON_TMP" ]; then
+			mv -f "$VB_ICON_TMP" "$VB_ICON_DEST"
+			chmod 0644 "$VB_ICON_DEST" 2>/dev/null || true
+			return 0
+		fi
+	fi
+	rm -f "$VB_ICON_TMP" 2>/dev/null || true
+	return 1
+}
+
 vb_setup_desktop_entries() {
 	if [ "$VB_OS" != "linux" ] || [ "$VB_CREATE_DESKTOP" -ne 1 ]; then
 		return 0
 	fi
-	VB_DATA_HOME="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
+	VB_TARGET_HOME="${HOME:-}"
+	if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+		VB_SUDO_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
+		if [ -n "$VB_SUDO_HOME" ] && [ -d "$VB_SUDO_HOME" ]; then
+			VB_TARGET_HOME="$VB_SUDO_HOME"
+		fi
+	fi
+	VB_DATA_HOME="${XDG_DATA_HOME:-${VB_TARGET_HOME%/}/.local/share}"
 	[ -n "$VB_DATA_HOME" ] || return 0
 	VB_APPS_DIR="${VB_DATA_HOME%/}/applications"
-	VB_ICONS_DIR="${VB_DATA_HOME%/}/icons/hicolor/64x64/apps"
-	mkdir -p "$VB_APPS_DIR" "$VB_ICONS_DIR" 2>/dev/null || {
+	VB_HICOLOR_DIR="${VB_DATA_HOME%/}/icons/hicolor"
+	mkdir -p "$VB_APPS_DIR" \
+		"${VB_HICOLOR_DIR}/16x16/apps" \
+		"${VB_HICOLOR_DIR}/32x32/apps" \
+		"${VB_HICOLOR_DIR}/64x64/apps" 2>/dev/null || {
 		vb_warn "could not create $VB_APPS_DIR; skipping .desktop shortcuts"
 		return 0
 	}
 	VB_SITE_URL="${VB_BASE_URL%/vibebox}"
-	VB_ICON_PATH="${VB_ICONS_DIR}/vibebox.png"
+	VB_ICON_64="${VB_HICOLOR_DIR}/64x64/apps/vibebox.png"
 	if [ -n "$VB_SITE_URL" ]; then
-		if command -v curl >/dev/null 2>&1; then
-			curl -fsSL "${VB_SITE_URL}/vibebox-icons/VirtualBox_64px.png" -o "$VB_ICON_PATH" 2>/dev/null || true
-		elif command -v wget >/dev/null 2>&1; then
-			wget -qO "$VB_ICON_PATH" "${VB_SITE_URL}/vibebox-icons/VirtualBox_64px.png" 2>/dev/null || true
-		fi
+		vb_download_icon "${VB_SITE_URL}/vibebox-icons/VirtualBox_16px.png" "${VB_HICOLOR_DIR}/16x16/apps/vibebox.png" || true
+		vb_download_icon "${VB_SITE_URL}/vibebox-icons/VirtualBox_32px.png" "${VB_HICOLOR_DIR}/32x32/apps/vibebox.png" || true
+		vb_download_icon "${VB_SITE_URL}/vibebox-icons/VirtualBox_64px.png" "$VB_ICON_64" || true
 	fi
-	cat > "${VB_APPS_DIR}/vibebox.desktop" <<EOF
+	if [ -s "$VB_ICON_64" ]; then
+		VB_ICON_REF="$VB_ICON_64"
+	else
+		VB_ICON_REF="vibebox"
+	fi
+	# Remove legacy mismatched desktop entries so launchers do not show duplicates.
+	rm -f "${VB_APPS_DIR}/vibebox.desktop" "${VB_APPS_DIR}/vibeos.desktop" 2>/dev/null || true
+	# Filenames and StartupWMClass match GTK4 application_id values in vbui/mod.rs and native/window.rs.
+	cat > "${VB_APPS_DIR}/al.fracit.vibebox.ui.desktop" <<EOF
 [Desktop Entry]
+Version=1.0
 Type=Application
 Name=vibeBox
 Comment=vibeBox VM Manager
+TryExec=${VB_INSTALLED_BIN}
 Exec=${VB_INSTALLED_BIN}
-Icon=vibebox
+Icon=${VB_ICON_REF}
 Terminal=false
 Categories=System;Emulator;
-StartupWMClass=vibebox
+StartupWMClass=al.fracit.vibebox.ui
 EOF
+	chmod 0644 "${VB_APPS_DIR}/al.fracit.vibebox.ui.desktop" 2>/dev/null || true
 	if [ "$VB_CREATE_SYMLINK" -eq 1 ]; then
-		cat > "${VB_APPS_DIR}/vibeos.desktop" <<EOF
+		cat > "${VB_APPS_DIR}/al.fracit.vibebox.native.desktop" <<EOF
 [Desktop Entry]
+Version=1.0
 Type=Application
 Name=vibeOS
 Comment=vibeOS Desktop
+TryExec=${VB_INSTALLED_DIR}/vibeos${VB_EXE_EXT}
 Exec=${VB_INSTALLED_DIR}/vibeos${VB_EXE_EXT}
-Icon=vibebox
+Icon=${VB_ICON_REF}
 Terminal=false
 Categories=System;Emulator;
-StartupWMClass=vibeos
+StartupWMClass=al.fracit.vibebox.native
 EOF
+		chmod 0644 "${VB_APPS_DIR}/al.fracit.vibebox.native.desktop" 2>/dev/null || true
+	fi
+	if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+		gtk-update-icon-cache -f -t "$VB_HICOLOR_DIR" >/dev/null 2>&1 || true
 	fi
 	if command -v update-desktop-database >/dev/null 2>&1; then
 		update-desktop-database "$VB_APPS_DIR" >/dev/null 2>&1 || true
+	fi
+	if command -v kbuildsycoca6 >/dev/null 2>&1; then
+		kbuildsycoca6 >/dev/null 2>&1 || true
+	elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+		kbuildsycoca5 >/dev/null 2>&1 || true
 	fi
 	vb_log "installed desktop shortcuts in $VB_APPS_DIR"
 }

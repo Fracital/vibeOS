@@ -105,6 +105,19 @@ node tooling/stage-vibebox-cli.mjs --target linux-aarch64 --bin /path/to/linux-a
 
 `tooling/stage-vibebox-cli.mjs` also validates `sh -n` and `dash -n` on `.sh`, brace/token checks on `.ps1`, batch header checks on `.cmd`, verifies all files are below 25 MiB, and runs `estrogen` plus `tooling/leak-gate.mjs` over a scratch build.
 
+## Updating
+
+Check for or install updates across `vibebox`, `vibedos`, `vibeos`, embedded UI assets, and Linux `.desktop` entries:
+
+```sh
+vibebox update --check      # compare local binary SHA-256 against remote manifest.json
+vibebox update              # update binaries, refresh daemon service, icons, and .desktop entries
+vibebox update --desktop    # refresh Linux .desktop shortcuts and icons without network access
+vibebox update --clear-cache # also clear cached snapshots and extent packs after updating
+```
+
+`vibedos update` and `vibeos update` are aliases for the same command.
+
 ## Daemon service and MCP server
 
 Once installed, verify presets and daemon status:

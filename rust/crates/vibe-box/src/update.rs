@@ -10,7 +10,7 @@ use std::process::{Command, ExitCode};
 
 const DEFAULT_BASE_URL: &str = "https://vibeos.fracit.al/vibebox";
 
-const UPDATE_USAGE: &str = "usage: vibebox update [--check] [--force] [--base-url URL] [--no-service] [--no-desktop] [--clear-cache]
+const UPDATE_USAGE: &str = "usage: vibebox update [--check] [--force] [--base-url URL] [--no-service] [--no-desktop] [--desktop] [--clear-cache]
   check for and install the latest vibebox, vibedos, and vibeos release.
 
 options:
@@ -19,6 +19,7 @@ options:
   --base-url URL    override release base URL (default: https://vibeos.fracit.al/vibebox)
   --no-service      skip daemon service install/restart
   --no-desktop      skip Linux .desktop shortcut creation (install.sh)
+  --desktop         refresh Linux .desktop shortcuts and icons from embedded assets and exit
   --clear-cache     also clear cached snapshots and extent packs after updating";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +30,7 @@ struct UpdateOpts {
 	base_url: String,
 	no_service: bool,
 	no_desktop: bool,
+	desktop_only: bool,
 	clear_cache: bool,
 }
 
@@ -52,6 +54,7 @@ fn parse_args(args: &[String]) -> Result<UpdateOpts, String> {
 		base_url: default_base_url(),
 		no_service: false,
 		no_desktop: false,
+		desktop_only: false,
 		clear_cache: false,
 	};
 	let mut i = 0;
@@ -66,6 +69,7 @@ fn parse_args(args: &[String]) -> Result<UpdateOpts, String> {
 			"--force" => opts.force = true,
 			"--no-service" => opts.no_service = true,
 			"--no-desktop" => opts.no_desktop = true,
+			"--desktop" => opts.desktop_only = true,
 			"--clear-cache" => opts.clear_cache = true,
 			"--base-url" => {
 				i += 1;
@@ -247,6 +251,76 @@ fn remove_dir_if_exists(path: &Path) {
 	}
 }
 
+#[cfg(target_os = "linux")]
+fn refresh_linux_desktop_entries(install_dir: &Path) -> Result<(), String> {
+	let data_home = std::env::var_os("XDG_DATA_HOME")
+		.map(PathBuf::from)
+		.unwrap_or_else(|| {
+			let home = std::env::var_os("HOME").unwrap_or_default();
+			PathBuf::from(home).join(".local/share")
+		});
+	let apps_dir = data_home.join("applications");
+	let hicolor_dir = data_home.join("icons/hicolor");
+	std::fs::create_dir_all(&apps_dir)
+		.map_err(|e| format!("failed to create {}: {e}", apps_dir.display()))?;
+	for sz in ["16x16", "32x32", "64x64"] {
+		let _ = std::fs::create_dir_all(hicolor_dir.join(sz).join("apps"));
+	}
+	let ui_cache_pub = cache_base_dir().join("vibebox/ui/public");
+	let _ = std::fs::create_dir_all(&ui_cache_pub);
+	crate::vbui::ensure_embedded_public_assets(&ui_cache_pub);
+	for (sz, fname) in [
+		("16x16", "VirtualBox_16px.png"),
+		("32x32", "VirtualBox_32px.png"),
+		("64x64", "VirtualBox_64px.png"),
+	] {
+		let src = ui_cache_pub.join("vibebox-icons").join(fname);
+		let dst = hicolor_dir.join(sz).join("apps/vibebox.png");
+		if src.is_file() {
+			let _ = std::fs::copy(&src, &dst);
+		}
+	}
+	let icon_64 = hicolor_dir.join("64x64/apps/vibebox.png");
+	let icon_ref = if icon_64.is_file() {
+		icon_64.display().to_string()
+	} else {
+		"vibebox".to_string()
+	};
+	for legacy in ["vibebox.desktop", "vibeos.desktop"] {
+		let _ = std::fs::remove_file(apps_dir.join(legacy));
+	}
+	let vb_bin = install_dir.join("vibebox");
+	let vb_desktop = format!(
+		"[Desktop Entry]\nVersion=1.0\nType=Application\nName=vibeBox\nComment=vibeBox VM Manager\nTryExec={b}\nExec={b}\nIcon={icon_ref}\nTerminal=false\nCategories=System;Emulator;\nStartupWMClass=al.fracit.vibebox.ui\n",
+		b = vb_bin.display()
+	);
+	std::fs::write(apps_dir.join("al.fracit.vibebox.ui.desktop"), vb_desktop)
+		.map_err(|e| format!("failed to write al.fracit.vibebox.ui.desktop: {e}"))?;
+	let vo_bin = install_dir.join("vibeos");
+	if vo_bin.exists() {
+		let vo_desktop = format!(
+			"[Desktop Entry]\nVersion=1.0\nType=Application\nName=vibeOS\nComment=vibeOS Desktop\nTryExec={b}\nExec={b}\nIcon={icon_ref}\nTerminal=false\nCategories=System;Emulator;\nStartupWMClass=al.fracit.vibebox.native\n",
+			b = vo_bin.display()
+		);
+		let _ = std::fs::write(apps_dir.join("al.fracit.vibebox.native.desktop"), vo_desktop);
+	}
+	let _ = Command::new("gtk-update-icon-cache")
+		.args(["-f", "-t"])
+		.arg(&hicolor_dir)
+		.status();
+	let _ = Command::new("update-desktop-database").arg(&apps_dir).status();
+	if Command::new("kbuildsycoca6").status().is_err() {
+		let _ = Command::new("kbuildsycoca5").status();
+	}
+	println!("[vibebox] refreshed desktop shortcuts in {}", apps_dir.display());
+	Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn refresh_linux_desktop_entries(_install_dir: &Path) -> Result<(), String> {
+	Ok(())
+}
+
 fn run_update(opts: &UpdateOpts) -> Result<(), String> {
 	let target = target_triple();
 	let exe = std::env::current_exe()
@@ -257,6 +331,10 @@ fn run_update(opts: &UpdateOpts) -> Result<(), String> {
 		.ok_or_else(|| format!("cannot determine install directory for {}", exe.display()))?
 		.to_path_buf();
 
+	if opts.desktop_only {
+		return refresh_linux_desktop_entries(&install_dir);
+	}
+
 	let manifest_url = format!("{}/manifest.json", opts.base_url);
 	let manifest_text = fetch_url_text(&manifest_url)?;
 	let remote_sha = extract_target_binary_sha256(&manifest_text, target);
@@ -265,6 +343,9 @@ fn run_update(opts: &UpdateOpts) -> Result<(), String> {
 	match (&local_sha, &remote_sha) {
 		(Some(loc), Some(rem)) if loc == rem && !opts.force => {
 			println!("[vibebox] already up to date ({})", short_sha(loc));
+			if !opts.no_desktop && !opts.check {
+				let _ = refresh_linux_desktop_entries(&install_dir);
+			}
 			return Ok(());
 		}
 		(Some(loc), Some(rem)) if opts.check => {
@@ -406,6 +487,7 @@ mod tests {
 			"https://example.invalid/vibebox/",
 			"--no-service",
 			"--no-desktop",
+			"--desktop",
 			"--clear-cache",
 		]
 		.iter()
@@ -417,6 +499,7 @@ mod tests {
 		assert_eq!(opts.base_url, "https://example.invalid/vibebox");
 		assert!(opts.no_service);
 		assert!(opts.no_desktop);
+		assert!(opts.desktop_only);
 		assert!(opts.clear_cache);
 	}
 
