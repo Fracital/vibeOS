@@ -66,6 +66,7 @@ export class LocalApic implements MmioHandler {
 	onIpi?: LocalApicIpiHandler;
 	onEoi?: LocalApicEoiHandler;
 	getCr8?: () => number;
+	setCr8?: (cr8: number) => void;
 	apicAssistPage: HyperVApicAssistPage | null = null;
 	private assistGuestRam: Uint8Array | null = null;
 
@@ -220,6 +221,7 @@ export class LocalApic implements MmioHandler {
 
 	setTprFromCr8(cr8: number): void {
 		this.tpr = ((cr8 & 0x0F) << 4) >>> 0;
+		this.setCr8?.(cr8 & 0x0F);
 	}
 
 	getCr8FromTpr(): number {
@@ -227,9 +229,12 @@ export class LocalApic implements MmioHandler {
 	}
 
 	private getEffectiveTprClass(): number {
-		const tprClass = (this.tpr >>> 4) & 0x0F;
-		const cr8Class = this.getCr8 ? (this.getCr8() & 0x0F) : 0;
-		return Math.max(tprClass, cr8Class);
+		// CR8 aliases APIC.TPR[7:4]; when wired to CPU CR8, read CR8 directly so
+		// lowering CR8 via MOV CR8 is never shadowed by a stale MMIO TPR write.
+		if (this.getCr8) {
+			return this.getCr8() & 0x0F;
+		}
+		return (this.tpr >>> 4) & 0x0F;
 	}
 
 	getPendingVector(): number {
@@ -377,6 +382,7 @@ export class LocalApic implements MmioHandler {
 				return;
 			case 0x080:
 				this.tpr = v & 0xFF;
+				this.setCr8?.((v >>> 4) & 0x0F);
 				return;
 			case 0x0B0: {
 				if (this.apicAssistPage && this.assistGuestRam) {

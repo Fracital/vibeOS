@@ -464,6 +464,9 @@ export class VibeDosMachine {
 		this.cpu.hvApicAssistPage = this.hvApicAssistPage;
 		this.cpu.localApic = this.apic;
 		this.apic.getCr8 = () => (this.cpu.isLongMode64() ? Number(this.cpu.x64.cr8 & 0xfn) : 0);
+		this.apic.setCr8 = (cr8) => {
+			if (this.cpu.isLongMode64()) this.cpu.x64.cr8 = BigInt(cr8 & 0x0f);
+		};
 		this.apCpus = [];
 		this.apApics = [];
 		for (let id = 1; id < this.cpuCount; id++) {
@@ -478,6 +481,9 @@ export class VibeDosMachine {
 			ap.apicId = id;
 			ap.cpuCount = this.cpuCount;
 			apApic.getCr8 = () => (ap.isLongMode64() ? Number(ap.x64.cr8 & 0xfn) : 0);
+			apApic.setCr8 = (cr8) => {
+				if (ap.isLongMode64()) ap.x64.cr8 = BigInt(cr8 & 0x0f);
+			};
 			ap.cpuidMaxBasicLeaf = options?.cpuidMaxBasicLeaf;
 			ap.hyperv = this.hyperv;
 			ap.onHostLaunchCpuid = handleHostLaunchCpuid;
@@ -797,6 +803,9 @@ export class VibeDosMachine {
 			ap.cpuCount = this.cpuCount;
 			if (this.apApics[i]) {
 				this.apApics[i].getCr8 = () => (ap.isLongMode64() ? Number(ap.x64.cr8 & 0xfn) : 0);
+				this.apApics[i].setCr8 = (cr8) => {
+					if (ap.isLongMode64()) ap.x64.cr8 = BigInt(cr8 & 0x0f);
+				};
 			}
 			ap.halted = true;
 		}

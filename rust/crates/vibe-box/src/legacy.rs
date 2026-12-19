@@ -571,8 +571,12 @@ impl Engine for Legacy {
 
 	fn cpu_state(&mut self) -> CpuState {
 		let v = self.call_nums("cpuState", &[]).unwrap_or_default();
-		let g = |i: usize| v.get(i).copied().unwrap_or(0.0) as u64;
-		CpuState { ip: g(0), regs: std::array::from_fn(|i| g(1 + i)), sregs: std::array::from_fn(|i| g(9 + i) as u16) }
+		let g64 = |i: usize| {
+			let lo = v.get(i * 2).copied().unwrap_or(0.0) as u32 as u64;
+			let hi = v.get(i * 2 + 1).copied().unwrap_or(0.0) as u32 as u64;
+			lo | (hi << 32)
+		};
+		CpuState { ip: g64(0), regs: std::array::from_fn(|i| g64(1 + i)), sregs: std::array::from_fn(|i| v.get(18 + i).copied().unwrap_or(0.0) as u16) }
 	}
 
 	fn text_screen(&mut self) -> String {

@@ -339,13 +339,24 @@ export function videoDirty(): boolean {
 	return machine().isVideoDirty();
 }
 
-// CPU state for --diff and breakpoints: eip, then eax ecx edx ebx esp ebp esi edi, then the
-// six segment selectors (es cs ss ds fs gs), the order legacy.rs reads
+// CPU state for --diff and breakpoints: exact 64-bit eip + 8 GPRs split into (lo, hi) u32
+// pairs (avoiding IEEE-754 double rounding of low bits on 64-bit BigInts), then the six segment
+// selectors (es cs ss ds fs gs), matching legacy.rs.
 export function cpuState(): number[] {
 	const c = machine().cpu;
 	const long64 = c.isLongMode64();
-	const out: number[] = [long64 ? Number(c.x64.rip) : c.eip >>> 0];
-	for (let i = 0; i < 8; i++) out.push(long64 ? Number(c.x64.regs[i]) : c.regs[i] >>> 0);
+	const out: number[] = [];
+	const push64 = (v: bigint): void => {
+		out.push(Number(v & 0xffffffffn));
+		out.push(Number((v >> 32n) & 0xffffffffn));
+	};
+	if (long64) {
+		push64(c.x64.rip);
+		for (let i = 0; i < 8; i++) push64(c.x64.regs[i]);
+	} else {
+		out.push(c.eip >>> 0, 0);
+		for (let i = 0; i < 8; i++) out.push(c.regs[i] >>> 0, 0);
+	}
 	for (let i = 0; i < 6; i++) out.push(c.sregs[i] & 0xffff);
 	return out;
 }
