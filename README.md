@@ -23,6 +23,14 @@ This repository contains the current source code for vibeOS. It does not need to
 
 Some documentation is avaiable inside vibeOS (under System Docs) however full documentation is yet to be written.
 
+### CLI (`vibebox`, `vibedos`, `vibeos`)
+
+Full install and update guide: [docs/VIBEBOX_CLI.md](docs/VIBEBOX_CLI.md).
+
+- Supports one-line installers for Linux/macOS/WSL/BSD/Git Bash (`vibedos.sh`), Windows PowerShell (`vibedos.ps1`), and Windows Command Prompt (`vibedos.cmd`) served from the deployed site root.
+- Update later with `vibebox update` (`--check`, `--desktop`, `--clear-cache`, `--force`).
+- `vibedos update` and `vibeos update` are aliases for the same command.
+
 ---
 
 ## Contributing

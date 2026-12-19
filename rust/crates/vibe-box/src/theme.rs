@@ -803,8 +803,7 @@ fn try_x11_move(win: &gtk::ApplicationWindow, fallback_w: i32, fallback_h: i32) 
 				for i in 0..mons.n_items() {
 					if let Some(m) = mons.item(i).and_then(|o| o.downcast::<gdk::Monitor>().ok()) {
 						let g = m.geometry();
-						let s = m.scale_factor().max(1);
-						let (mx, my, mw, mh) = (g.x() * s, g.y() * s, g.width() * s, g.height() * s);
+						let (mx, my, mw, mh) = (g.x(), g.y(), g.width(), g.height());
 						if rx >= mx && rx < mx + mw && ry >= my && ry < my + mh {
 							ptr_mon = Some(m);
 							break;
@@ -819,10 +818,9 @@ fn try_x11_move(win: &gtk::ApplicationWindow, fallback_w: i32, fallback_h: i32) 
 			.or_else(|| display.monitors().item(0).and_then(|o| o.downcast::<gdk::Monitor>().ok()));
 		let Some(mon) = monitor else { return };
 		let geom = mon.geometry();
-		let scale = mon.scale_factor().max(1);
-		let w = win.width().max(win.default_width()).max(fallback_w).max(1) * scale;
-		let h = win.height().max(win.default_height()).max(fallback_h).max(1) * scale;
-		let (cx, cy) = centered_position(geom.x() * scale, geom.y() * scale, geom.width() * scale, geom.height() * scale, w, h);
+		let w = win.width().max(win.default_width()).max(fallback_w).max(1);
+		let h = win.height().max(win.default_height()).max(fallback_h).max(1);
+		let (cx, cy) = centered_position(geom.x(), geom.y(), geom.width(), geom.height(), w, h);
 
 		// Send EWMH _NET_MOVERESIZE_WINDOW with NorthWestGravity (1) | X (1<<8) | Y (1<<9) | source=pager (2<<12).
 		if root_xid != 0 && !intern_atom.is_null() && !send_event.is_null() {
