@@ -2038,7 +2038,7 @@ export function launchVmRuntime(
 			let preRevealResizeWaiter: (() => void) | null = null;
 			let preRevealResizeTimer = 0;
 			let preRevealResizeDone = false;
-			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 1200;
+			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 2500;
 
 			const clearPreRevealResizeGate = (): void => {
 				preRevealResizeWaiter = null;
@@ -2177,10 +2177,12 @@ export function launchVmRuntime(
 					clearPreRevealResizeGate();
 					if (closed) return;
 					const actual = session.getNativeDisplaySize();
+					const matchesTarget = actual.width === snappedTarget.width && actual.height === snappedTarget.height;
 					if (
 						!userResizedWindow &&
 						actual.isGraphical &&
 						!(actual.width === 720 && actual.height === 400) &&
+						(!dynamicGuestResize || matchesTarget) &&
 						(actual.width !== viewport.clientWidth || actual.height !== viewport.clientHeight)
 					) {
 						snapBoundsToGuestSize(actual.width, actual.height, false, false);

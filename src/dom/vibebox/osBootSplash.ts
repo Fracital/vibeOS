@@ -857,16 +857,19 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 		const fadeDone = (): boolean => !fadeIndex || !fadeSpec || lastFade >= fadeSteps - 1;
 		const frame = (now: number): void => {
 			const elapsed = now - startMs;
+			let fadeDrew = false;
 			if (fadeIndex && fadeSpec && lastFade < fadeSteps - 1) {
 				const step = fadeStepAt(elapsed);
 				if (step !== lastFade) {
 					lastFade = step;
+					// putImageData repaints the full 640x480 frame, so redraw the bar on the same tick.
 					drawFadeStep(step);
+					fadeDrew = true;
 				}
 			}
 			if (sprite && loaded.sheet && elapsed >= sprite.startMs) {
 				const cell = sprite.cellAt(Math.floor((elapsed - sprite.startMs) / sprite.stepMs));
-				if (cell !== lastCell) {
+				if (cell !== lastCell || fadeDrew) {
 					lastCell = cell;
 					drawCell(loaded.sheet, cell);
 				}

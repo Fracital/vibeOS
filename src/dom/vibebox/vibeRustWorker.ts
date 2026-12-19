@@ -323,6 +323,10 @@ function flushPendingDisplayResize(): void {
 	lastWindowsScan = performance.now();
 	if (isDisplayResizeActive()) {
 		runResizeBurstIfActive();
+	} else {
+		inflight = false;
+		present(performance.now());
+		emitScreenSize();
 	}
 	wakeOnInput();
 }
