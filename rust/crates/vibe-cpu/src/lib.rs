@@ -139,7 +139,7 @@ impl Fault {
 	}
 }
 
-pub(crate) const ICACHE_SIZE: usize = 8192;
+pub(crate) const ICACHE_SIZE: usize = 32768;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -476,8 +476,8 @@ pub struct Cpu {
 	pub(crate) journal: Journal,
 	/// State after the last completed iteration of a REP string instruction.
 	checkpoint: Option<([u64; 16], u64, u64)>,
-	/// 2-entry MRU instruction fetch micro-TLB.
-	pub(crate) code_cache: [CodePageCache; 2],
+	/// 4-entry MRU instruction fetch micro-TLB.
+	pub(crate) code_cache: [CodePageCache; 4],
 	/// Direct-mapped verified fast-op decode cache.
 	pub(crate) icache_fast: Box<[FastEntry; ICACHE_SIZE]>,
 	/// Cold iced-x86 Instruction storage for `FastOp::Generic` / `GenericSys` entries.
@@ -521,7 +521,7 @@ impl Cpu {
 			fpu: fpu::Fpu::default(),
 			journal: Journal::default(),
 			checkpoint: None,
-			code_cache: [CodePageCache::default(); 2],
+			code_cache: [CodePageCache::default(); 4],
 			icache_fast: alloc_icache_fast(),
 			icache_ins: alloc_icache_ins(),
 			flat_segs_mask: 0,

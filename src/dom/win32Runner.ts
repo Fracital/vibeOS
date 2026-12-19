@@ -4643,9 +4643,14 @@ export function openBundledWin32App(
 		minHeight: windowMeta.minHeight,
 		resizable: true,
 		render: (win: DesktopWindow) => {
-			const surfaceBg = win32SurfaceBgForProfile(resolvedCompatProfile);
+			const isPureGameCanvas =
+				spec.id === 'game-doom-win32' || exeBasename.toLowerCase() === 'doom.exe';
+			const surfaceBg = isPureGameCanvas ? '#000000' : win32SurfaceBgForProfile(resolvedCompatProfile);
 			const root = document.createElement('div');
 			root.className = 'vo-app-root vo-win32-runner';
+			if (isPureGameCanvas) {
+				root.dataset.win32PureCanvas = 'true';
+			}
 			root.style.position = 'relative';
 			root.style.width = '100%';
 			root.style.height = '100%';
@@ -4653,6 +4658,9 @@ export function openBundledWin32App(
 			root.style.flexDirection = 'column';
 			root.style.overflow = 'hidden';
 			root.style.background = surfaceBg;
+			root.style.border = '0';
+			root.style.padding = '0';
+			root.style.margin = '0';
 			root.style.color = '#000000';
 			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
 			root.style.fontSize = '12px';
@@ -4665,6 +4673,9 @@ export function openBundledWin32App(
 			stage.style.overflow = 'hidden';
 			stage.style.display = 'block';
 			stage.style.background = surfaceBg;
+			stage.style.border = '0';
+			stage.style.padding = '0';
+			stage.style.margin = '0';
 
 			const previewLayer = createWin32LaunchPreviewLayer({
 				win,
@@ -10404,6 +10415,9 @@ export function openPortableVapp(
 			root.style.flexDirection = 'column';
 			root.style.overflow = 'hidden';
 			root.style.background = surfaceBg;
+			root.style.border = '0';
+			root.style.padding = '0';
+			root.style.margin = '0';
 			root.style.color = '#000000';
 			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
 			root.style.fontSize = '12px';
@@ -10416,6 +10430,9 @@ export function openPortableVapp(
 			stage.style.overflow = 'hidden';
 			stage.style.display = 'block';
 			stage.style.background = surfaceBg;
+			stage.style.border = '0';
+			stage.style.padding = '0';
+			stage.style.margin = '0';
 
 			const previewLayer = createWin32LaunchPreviewLayer({
 				win,

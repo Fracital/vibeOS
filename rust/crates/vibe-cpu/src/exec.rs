@@ -3405,21 +3405,34 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 			let c0 = cpu.code_cache[0];
 			if c0.tag == tag && c0.flush_seq == flush_seq {
 				c0.phys | (lin & 0xFFF)
+			} else if cpu.code_cache[1].tag == tag && cpu.code_cache[1].flush_seq == flush_seq {
+				let phys = cpu.code_cache[1].phys;
+				cpu.code_cache.swap(0, 1);
+				phys | (lin & 0xFFF)
+			} else if cpu.code_cache[2].tag == tag && cpu.code_cache[2].flush_seq == flush_seq {
+				let c2 = cpu.code_cache[2];
+				cpu.code_cache[2] = cpu.code_cache[1];
+				cpu.code_cache[1] = c0;
+				cpu.code_cache[0] = c2;
+				c2.phys | (lin & 0xFFF)
+			} else if cpu.code_cache[3].tag == tag && cpu.code_cache[3].flush_seq == flush_seq {
+				let c3 = cpu.code_cache[3];
+				cpu.code_cache[3] = cpu.code_cache[2];
+				cpu.code_cache[2] = cpu.code_cache[1];
+				cpu.code_cache[1] = c0;
+				cpu.code_cache[0] = c3;
+				c3.phys | (lin & 0xFFF)
 			} else {
-				let c1 = cpu.code_cache[1];
-				if c1.tag == tag && c1.flush_seq == flush_seq {
-					cpu.code_cache.swap(0, 1);
-					c1.phys | (lin & 0xFFF)
-				} else {
-					let p = cpu.sys.translate(bus, lin, Access::Fetch, cpl)?;
-					cpu.code_cache[1] = c0;
-					cpu.code_cache[0] = CodePageCache {
-						tag,
-						phys: p & !0xFFF,
-						flush_seq,
-					};
-					p
-				}
+				let p = cpu.sys.translate(bus, lin, Access::Fetch, cpl)?;
+				cpu.code_cache[3] = cpu.code_cache[2];
+				cpu.code_cache[2] = cpu.code_cache[1];
+				cpu.code_cache[1] = c0;
+				cpu.code_cache[0] = CodePageCache {
+					tag,
+					phys: p & !0xFFF,
+					flush_seq,
+				};
+				p
 			}
 		} else {
 			lin
@@ -3431,7 +3444,7 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 				return step_hle(cpu, bus, ip, mask_ip, buf16[2]);
 			}
 			let mode_amd = (cpu.mode as u8) | ((cpu.amd as u8) << 2) | 0x80;
-			let slot = ((ip as usize) ^ ((ip as usize) >> 13)) & (ICACHE_SIZE - 1);
+			let slot = ((ip as usize) ^ ((ip as usize) >> 15)) & (ICACHE_SIZE - 1);
 			let e = &cpu.icache_fast[slot];
 			if e.ip == ip && e.mode_amd == mode_amd {
 				let len = (e.len as usize) & 15;

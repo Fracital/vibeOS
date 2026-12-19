@@ -185,6 +185,7 @@ import {
 	getCrtDisplaySize,
 	guestSupportsDynamicResize,
 	resolveGuestCanvasScaleMode,
+	shouldSyncOuterWindowOnGuestResize,
 } from './windowSizing';
 
 export interface VmRuntimeCallbacks {
@@ -494,6 +495,10 @@ export function launchVmRuntime(
 		};
 	};
 
+	const initChromeW = 2;
+	// Actual inner chrome height: 30px titlebar + menubar + statusbar + 2px top/bottom borders.
+	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
+	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
 	const getWindowedBootWorkarea = (work: {
 		left: number;
 		top: number;
@@ -501,8 +506,8 @@ export function launchVmRuntime(
 		height: number;
 	}): { left: number; top: number; width: number; height: number } => {
 		if (work.width > 640 && work.height > 480) {
-			const maxW = Math.min(work.width - 32, 1280);
-			const maxH = Math.min(work.height - 32, 760);
+			const maxW = Math.min(work.width - 32, 1280 + initChromeW);
+			const maxH = Math.min(work.height - 32, 720 + initChromeH);
 			return {
 				left: work.left + Math.round((work.width - maxW) / 2),
 				top: work.top + Math.round((work.height - maxH) / 2),
@@ -515,10 +520,6 @@ export function launchVmRuntime(
 
 	const initWork = getDesktopWorkarea();
 	const initBootWork = getWindowedBootWorkarea(initWork);
-	const initChromeW = 2;
-	// Actual inner chrome height: 30px titlebar + menubar + statusbar + 2px top/bottom borders.
-	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
-	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
 	const cascadeOffset = (runtimeWindows.size % 6) * 28;
 	const initGuest =
 		session instanceof VibeNativeWinSession
@@ -2250,6 +2251,18 @@ export function launchVmRuntime(
 			const snapLaunchBoundsToMeasuredChrome = (): void => {
 				if (closed || userResizedWindow || windowHandle.isMaximized() || fullscreenMode || seamlessMode) return;
 				if (session instanceof VibeNativeWinSession) return;
+				const { chromeW, chromeH } = measureWindowChrome();
+				// Skip redundant outer resize if measured chrome already matches the initial estimate
+				// and the viewport already matches the aligned launch target.
+				if (
+					launchAlignedTarget &&
+					chromeW === initChromeW &&
+					chromeH === initChromeH &&
+					viewport.clientWidth === launchAlignedTarget.width &&
+					viewport.clientHeight === launchAlignedTarget.height
+				) {
+					return;
+				}
 				const snapped = snapBoundsToGuestSize(initGuest.width, initGuest.height, true, dynamicGuestResize);
 				launchAlignedTarget = snapped;
 			};
@@ -2318,9 +2331,7 @@ export function launchVmRuntime(
 				preRevealResizeWaiter = () => {
 					const cur = session.getNativeDisplaySize();
 					if (!cur.isGraphical || (cur.width === 720 && cur.height === 400)) return;
-					const matchesTarget = cur.width === snappedTarget.width && cur.height === snappedTarget.height;
-					const changedFromSnapshot = cur.width !== nativeBefore.width || cur.height !== nativeBefore.height;
-					if (matchesTarget || changedFromSnapshot) {
+					if (cur.width === snappedTarget.width && cur.height === snappedTarget.height) {
 						clearPendingGuestResize();
 						finishGate();
 					}
@@ -2790,7 +2801,7 @@ export function launchVmRuntime(
 					applyDisplayScale(true, vpW, vpH);
 					return;
 				}
-				applyDisplayScale(false, vpW, vpH);
+				applyDisplayScale(!activelyResizing && !vpSizeChanged, vpW, vpH);
 				if (
 					!activelyResizing &&
 					!isWindowInteractivelyMovingOrResizing(winEl) &&
@@ -2984,8 +2995,6 @@ export function launchVmRuntime(
 			};
 
 			const syncPostRevealGuestDisplay = (): void => {
-				lastGuestResizeW = 0;
-				lastGuestResizeH = 0;
 				lastObservedWinW = 0;
 				lastObservedWinH = 0;
 				lastObservedVpW = 0;
@@ -2995,10 +3004,22 @@ export function launchVmRuntime(
 						if (closed || !autoResizeGuest || scaledMode || seamlessMode) return;
 						const vpW = viewport.clientWidth;
 						const vpH = viewport.clientHeight;
-						if (vpW > 0 && vpH > 0) {
-							applyDisplayScale(true, vpW, vpH);
-							scheduleGuestResizeHint(vpW, vpH, true);
+						if (vpW <= 0 || vpH <= 0) return;
+						applyDisplayScale(true, vpW, vpH);
+						const lockedTarget = !userResizedWindow ? launchAlignedTarget : null;
+						if (lockedTarget) {
+							const cur = session.getNativeDisplaySize();
+							if (cur.width === lockedTarget.width && cur.height === lockedTarget.height) {
+								lastGuestResizeW = lockedTarget.width;
+								lastGuestResizeH = lockedTarget.height;
+								return;
+							}
+							scheduleGuestResizeHint(lockedTarget.width, lockedTarget.height, true);
+							return;
 						}
+						lastGuestResizeW = 0;
+						lastGuestResizeH = 0;
+						scheduleGuestResizeHint(vpW, vpH, true);
 					};
 					if (viewport.clientWidth > 0 && viewport.clientHeight > 0) {
 						runHint();
@@ -6280,7 +6301,19 @@ export function launchVmRuntime(
 								clearPendingGuestResize();
 								showStatus(`Guest display resized to ${native.width}x${native.height}`);
 							}
-							syncWindowToGuest(true, true);
+							const syncOuter = shouldSyncOuterWindowOnGuestResize({
+								dynamicGuestResize,
+								autoResizeGuest,
+								userResizedWindow,
+								maximized: windowHandle.isMaximized(),
+								fullscreen: fullscreenMode,
+								seamless: seamlessMode,
+							});
+							if (syncOuter) {
+								syncWindowToGuest(true, true);
+							} else {
+								applyDisplayScale(true);
+							}
 						},
 						onStopped: () => {
 							if (closed) return;

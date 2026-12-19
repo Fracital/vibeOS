@@ -146,6 +146,10 @@ const SLICE_MAX_INSTRUCTIONS = 120_000_000;
 const SLICE_MS = 6;
 // slightly longer slice while the previous frame is still being presented on the main thread
 const SLICE_INFLIGHT_MS = 8;
+// brief contiguous slice boost right after user input (keys/click/wheel) for snappier Start Menu & UI
+const INPUT_BURST_SLICE_MS = 16;
+const INPUT_BURST_WINDOW_MS = 120;
+let inputBurstUntilMs = 0;
 // high-budget burst slice parameters while a live display resize batch is active
 const RESIZE_BURST_MAX_INSNS = 8_000_000;
 const RESIZE_BURST_SLICE_MS = 60;
@@ -1113,6 +1117,7 @@ function schedule(halted: boolean): void {
 
 function wakeOnInput(): void {
 	if (!x || !h || !running || failed) return;
+	inputBurstUntilMs = performance.now() + INPUT_BURST_WINDOW_MS;
 	x.vibe_wake(h);
 	if (haltedTimer !== null) {
 		clearTimeout(haltedTimer);
@@ -1220,7 +1225,8 @@ function slice(): void {
 			schedule(x.vibe_is_halted(h) !== 0);
 			return;
 		}
-		x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, inflight ? SLICE_INFLIGHT_MS : SLICE_MS);
+		const sliceMs = t0 < inputBurstUntilMs ? INPUT_BURST_SLICE_MS : inflight ? SLICE_INFLIGHT_MS : SLICE_MS;
+		x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, sliceMs);
 		flushPendingMouse();
 		const t1 = performance.now();
 		win.slices++;

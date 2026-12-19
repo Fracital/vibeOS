@@ -279,12 +279,9 @@ impl Default for Win32kHle {
 	fn default() -> Self {
 		let env_mode = std::env::var("VIBEBOX_WIN32K_HLE").ok();
 		let (enabled, enable_all_groups) = parse_env_mode(env_mode.as_deref());
-		let enable_eng_gdi = matches!(
+		let enable_eng_gdi = !matches!(
 			std::env::var("VIBEBOX_WIN32K_ENG").ok().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
-			Some("1") | Some("true") | Some("on")
-		) || matches!(
-			env_mode.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
-			Some("eng")
+			Some("0") | Some("false") | Some("off")
 		);
 		Win32kHle {
 			enabled,
@@ -2929,7 +2926,7 @@ mod tests {
 			let hle = Win32kHle::default();
 			assert!(hle.enabled);
 			for (i, t) in TARGETS.iter().enumerate() {
-				let expect_on = t.group == Group::Gdi && !t.name.starts_with("Eng");
+				let expect_on = t.group == Group::Gdi;
 				assert_eq!(hle.states[i].enabled, expect_on, "unexpected default for {}", t.name);
 			}
 		}

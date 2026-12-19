@@ -59,10 +59,14 @@ const SWP_SHOWWINDOW: u64 = 0x0040;
 const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
 
 const RDW_INVALIDATE: u64 = 0x0001;
+#[cfg(test)]
 const RDW_ERASE: u64 = 0x0004;
 const RDW_ALLCHILDREN: u64 = 0x0080;
+#[cfg(test)]
 const RDW_UPDATENOW: u64 = 0x0100;
+#[cfg(test)]
 const RDW_ERASENOW: u64 = 0x0200;
+#[cfg(test)]
 const RDW_FRAME: u64 = 0x0400;
 
 /// Maximum guest RAM size for the physical USER32.dll fallback scan (512 MiB).
@@ -1197,7 +1201,9 @@ impl DisplayResizer {
 						state.step = if ret_val != 0 { ShellStep::PosListView } else { ShellStep::FindTray };
 					}
 					ShellStep::PosListView => {
-						state.step = ShellStep::ArrangeListView;
+						// Skip redundant LVM_ARRANGE to avoid wiping/re-painting every desktop
+						// icon and label twice under the pure interpreter.
+						state.step = ShellStep::FindTray;
 					}
 					ShellStep::ArrangeListView => {
 						state.step = ShellStep::FindTray;
@@ -1552,10 +1558,9 @@ fn dispatch_shell_step(
 		let lparam = ((h & 0xFFFF) << 16) | (w & 0xFFFF);
 		let swp_shell = SWP_NOZORDER
 			| SWP_NOACTIVATE
-			| SWP_FRAMECHANGED
 			| SWP_SHOWWINDOW
 			| if is_shell { 0 } else { SWP_ASYNCWINDOWPOS };
-		let rdw_shell = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_ERASENOW;
+		let rdw_shell = RDW_INVALIDATE | RDW_ALLCHILDREN;
 
 		match st.step {
 			ShellStep::ResolveSetWindowPos => {
@@ -1758,7 +1763,7 @@ fn dispatch_shell_step(
 					hw,
 					saved,
 					shell.set_window_pos_va,
-					&[hwnd, 0, 0, tb_y, w, tb_h, swp_shell],
+					&[hwnd, 0, 0, tb_y, w, tb_h, swp_shell | SWP_FRAMECHANGED],
 				);
 			}
 			ShellStep::FindWorkerW => {
@@ -1816,7 +1821,7 @@ fn dispatch_shell_step(
 					st.step = ShellStep::PaintProgman;
 					continue;
 				}
-				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[0, 0, 0, rdw_shell | RDW_FRAME]);
+				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[0, 0, 0, rdw_shell]);
 			}
 			ShellStep::PaintProgman => {
 				if shell.send_msg_timeout_va == 0 || st.hwnd_progman == 0 {

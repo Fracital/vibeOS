@@ -11,6 +11,7 @@ import {
 	getCrtDisplaySize,
 	guestSupportsDynamicResize,
 	resolveGuestCanvasScaleMode,
+	shouldSyncOuterWindowOnGuestResize,
 } from './windowSizing.ts';
 
 test('small guest (640x480) on large screen (1920x1080) fits 1:1 inside workarea', () => {
@@ -368,4 +369,80 @@ test('computeAlignedLaunchBounds guarantees 8x2 alignment and exact 1:1 viewport
 	assert.equal(fixed.alignedGuestHeight, 480);
 	assert.equal(fixed.outerWidth, 642);
 	assert.equal(fixed.outerHeight, 560);
+});
+
+test('WinXP dynamic launch opens at exact 1280x720 when chrome-padded boot box fits and never shrinks outer window on guest mode-set', async () => {
+	// With chrome included in boot workarea (1280 + 2 by 720 + 80), 1280x720 lands 1:1 with zero clamp.
+	const xpBounds = computeAlignedLaunchBounds({
+		guestWidth: 1280,
+		guestHeight: 720,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea: { left: 319, top: 153, width: 1282, height: 800 },
+		dynamicResize: true,
+		margin: 0,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(xpBounds.alignedGuestWidth, 1280);
+	assert.equal(xpBounds.alignedGuestHeight, 720);
+	assert.equal(xpBounds.outerWidth, 1282);
+	assert.equal(xpBounds.outerHeight, 800);
+	assert.equal(xpBounds.clamped, false);
+
+	// Dynamic guests with auto-resize on never shrink the host outer window on onScreenSize.
+	assert.equal(
+		shouldSyncOuterWindowOnGuestResize({
+			dynamicGuestResize: true,
+			autoResizeGuest: true,
+			userResizedWindow: false,
+			maximized: false,
+			fullscreen: false,
+			seamless: false,
+		}),
+		false
+	);
+	// Fixed-resolution guests or manual zoom still sync the outer window to the guest.
+	assert.equal(
+		shouldSyncOuterWindowOnGuestResize({
+			dynamicGuestResize: false,
+			autoResizeGuest: true,
+			userResizedWindow: false,
+			maximized: false,
+			fullscreen: false,
+			seamless: false,
+		}),
+		true
+	);
+	assert.equal(
+		shouldSyncOuterWindowOnGuestResize({
+			dynamicGuestResize: true,
+			autoResizeGuest: false,
+			userResizedWindow: false,
+			maximized: false,
+			fullscreen: false,
+			seamless: false,
+		}),
+		true
+	);
+	// User-resized, maximized, fullscreen, and seamless windows never snap outer bounds back.
+	assert.equal(
+		shouldSyncOuterWindowOnGuestResize({
+			dynamicGuestResize: false,
+			autoResizeGuest: false,
+			userResizedWindow: true,
+			maximized: false,
+			fullscreen: false,
+			seamless: false,
+		}),
+		false
+	);
+
+	const { readFileSync } = await import('node:fs');
+	const src = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
+	assert.match(src, /const maxW = Math\.min\(work\.width - 32, 1280 \+ initChromeW\);/);
+	assert.match(src, /const maxH = Math\.min\(work\.height - 32, 720 \+ initChromeH\);/);
+	assert.match(src, /const syncOuter = shouldSyncOuterWindowOnGuestResize\(/);
+	assert.match(src, /applyDisplayScale\(!activelyResizing && !vpSizeChanged, vpW, vpH\);/);
+	assert.match(src, /const lockedTarget = !userResizedWindow \? launchAlignedTarget : null;/);
 });

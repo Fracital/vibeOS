@@ -524,3 +524,26 @@ export function computeGuestResizeHintDelay(_sinceLastMs: number, immediate: boo
 	if (immediate) return 0;
 	return GUEST_RESIZE_HINT_INTERVAL_MS;
 }
+
+/**
+ * Returns true when an incoming guest mode-set (onScreenSize) should resize the host outer
+ * window to match the guest resolution. When auto-resize is enabled for a dynamic guest
+ * (such as Windows XP), the host window drives the guest resolution and must never shrink
+ * to chase an intermediate or snapshot resolution emitted by the guest during launch.
+ */
+export function shouldSyncOuterWindowOnGuestResize(input: {
+	dynamicGuestResize: boolean;
+	autoResizeGuest: boolean;
+	userResizedWindow: boolean;
+	maximized: boolean;
+	fullscreen: boolean;
+	seamless: boolean;
+}): boolean {
+	if (input.maximized || input.fullscreen || input.seamless || input.userResizedWindow) {
+		return false;
+	}
+	if (input.dynamicGuestResize && input.autoResizeGuest) {
+		return false;
+	}
+	return true;
+}

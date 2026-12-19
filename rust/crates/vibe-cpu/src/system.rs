@@ -103,8 +103,8 @@ const RAW_USER: u64 = 1 << 8;
 const RAW_WRITE: u64 = 1 << 9;
 const RAW_NX: u64 = 1 << 10;
 
-const TLB_SIZE: usize = 4096;
-const LARGE_TLB_SIZE: usize = 32;
+const TLB_SIZE: usize = 8192;
+const LARGE_TLB_SIZE: usize = 64;
 /// Distinct large-page virtual ranges tracked so INVLPG on a 4 KiB page does not evict
 /// unrelated 2 MiB / 4 MiB / 1 GiB kernel mappings.
 const TLB_LARGE_TRACK: usize = 64;

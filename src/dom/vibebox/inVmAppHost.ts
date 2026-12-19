@@ -179,6 +179,17 @@ function ensureOverlayStyles(): void {
 .vibebox-invm-window[data-interacting="true"] .vibebox-invm-pointer-shield {
 	display: block;
 }
+.vibebox-invm-window[data-frameless="true"] {
+	background: transparent;
+	border: 0 !important;
+	box-shadow: none !important;
+	padding: 0 !important;
+}
+.vibebox-invm-window[data-frameless="true"] > .vibebox-invm-body {
+	margin: 0 !important;
+	border: 0 !important;
+	background: transparent;
+}
 .vibebox-invm-window[data-interacting="true"] iframe {
 	pointer-events: none !important;
 }
@@ -318,7 +329,9 @@ export function createInVmAppHost(
 
 		const titleBar = document.createElement('div');
 		titleBar.className = 'vibebox-invm-titlebar';
-		if (spec.chrome === false || spec.frameless) {
+		const isFramelessOverlay = spec.chrome === false || Boolean(spec.frameless);
+		if (isFramelessOverlay) {
+			root.dataset.frameless = 'true';
 			titleBar.style.display = 'none';
 		}
 
@@ -387,7 +400,7 @@ export function createInVmAppHost(
 
 		const resizeHandle = document.createElement('div');
 		resizeHandle.className = 'vibebox-invm-resize-handle';
-		if (spec.resizable === false) {
+		if (spec.resizable === false || isFramelessOverlay) {
 			resizeHandle.style.display = 'none';
 		}
 
