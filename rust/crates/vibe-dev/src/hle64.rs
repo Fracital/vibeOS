@@ -3692,6 +3692,30 @@ impl Hle64TrapTable {
         }
     }
 
+    pub fn temporarily_unpatch<M: GuestPhysMem64 + ?Sized>(
+        &self,
+        phys: &mut M,
+        rip: u64,
+    ) -> Option<u64> {
+        let va = self.find_trap_va(rip)?;
+        let entry = self.traps_by_va.get(&va)?;
+        if !entry.active {
+            return None;
+        }
+        phys.write_phys_bytes(entry.pa, &entry.original_bytes);
+        phys.note_code_write(entry.pa, entry.original_bytes.len());
+        Some(va)
+    }
+
+    pub fn repatch_trap<M: GuestPhysMem64 + ?Sized>(&self, phys: &mut M, trap_va: u64) {
+        if let Some(entry) = self.traps_by_va.get(&trap_va)
+            && entry.active
+        {
+            phys.write_phys_bytes(entry.pa, &entry.trap_bytes);
+            phys.note_code_write(entry.pa, entry.trap_bytes.len());
+        }
+    }
+
     pub fn handle_trap<C: Hle64Cpu + ?Sized, M: GuestPhysMem64 + ?Sized>(
         &mut self,
         cpu: &mut C,

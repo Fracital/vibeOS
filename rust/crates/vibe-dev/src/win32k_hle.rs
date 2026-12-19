@@ -1091,6 +1091,9 @@ impl Win32kHle {
 		if original.len() < 3 || (original[0] == 0xfe && original[1] == 0x38) {
 			return None;
 		}
+		if !ret_of && !matches!(&original[..3], [0x8b, 0xff, 0x55] | [0x55, 0x8b, 0xec]) {
+			return None;
+		}
 		let mut phys = [0u64; 3];
 		for (k, p) in phys.iter_mut().enumerate() {
 			let cur = va.checked_add(k as u32)?;
@@ -2782,15 +2785,16 @@ impl Win32kHle {
 	/// of the function (every hot patchable win32k function has them).
 	fn begin_diff(&mut self, ctx: &mut Ctx, ti: usize, rows: Vec<(u32, usize)>, expected: Vec<u8>, note: String) -> Option<Outcome> {
 		let target = self.traps[ti].target;
+		if self.pending.len() >= 64 {
+			// Skip patching return address when diff ring is full so late returns cannot orphan a trap and #UD.
+			return Some(Outcome::Decline);
+		}
 		let Some(rt) = self.return_trap(ctx, ti) else { return Some(Outcome::Decline) };
 		let esp = ctx.cpu.gpr[4] as u32;
 		let sp_va = ctx.stack_va(0)?;
 		let return_to = ctx.u32(sp_va)?;
 		ctx.write(sp_va, &self.traps[rt].va.to_le_bytes())?;
 		self.pending.push(PendingDiff { target, rows, expected, return_to, esp_after: esp.wrapping_add(4 + 4 * TARGETS[target].args), note });
-		if self.pending.len() > 64 {
-			self.pending.remove(0);
-		}
 		Some(Outcome::Decline)
 	}
 

@@ -69,10 +69,12 @@ static NOINLINE void emit_coexec_port(const char *app_id) {
         DWORD recover_eip;
     } reg;
     reg.handler = (DWORD)(void *)coexec_seh;
+    DWORD saved_next = 0;
     /* Wrap OUT 0x51B in an FS:[0] SEH frame so Ring-3 NT never raises a crash dialog on IOPB deny. */
     __asm__ __volatile__(
         "movl $2f, %[rec]\n\t"
-        "movl %%fs:0, %[nxt]\n\t"
+        "movl %%fs:0, %[tmp]\n\t"
+        "movl %[tmp], %[nxt]\n\t"
         "movl %[regp], %%fs:0\n\t"
         "cld\n\t"
         "movl %[ptr], %%esi\n\t"
@@ -83,8 +85,8 @@ static NOINLINE void emit_coexec_port(const char *app_id) {
         "testb %%al, %%al\n\t"
         "jnz 1b\n\t"
         "2:\n\t"
-        "movl %[nxt], %%fs:0\n\t"
-        : [nxt] "=&r"(reg.next), [rec] "=m"(reg.recover_eip)
+        "movl %[tmp], %%fs:0\n\t"
+        : [tmp] "=&r"(saved_next), [nxt] "=m"(reg.next), [rec] "=m"(reg.recover_eip)
         : [regp] "r"(&reg), [ptr] "r"(app_id)
         : "eax", "edx", "esi", "cc", "memory"
     );

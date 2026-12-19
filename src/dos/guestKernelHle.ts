@@ -1068,7 +1068,11 @@ export class GuestTrapManager {
 		// probe the pushes first so a fault leaves every register untouched
 		let sp = Number(cpu.getReg(REG_ESP) & 0xFFFFFFFFn);
 		const pushes = pro.ops.filter((o) => o.kind === 'push' || o.kind === 'pushImm').length;
-		if (pushes > 0) ctx.probe((sp - pushes * 4) >>> 0, pushes * 4, true);
+		if (pushes > 0) {
+			const needed = pushes * 4;
+			if (sp < needed) throw new Error(`guest HLE ${trap.spec.name} stack underflow on prologue decline (esp=0x${sp.toString(16)})`);
+			ctx.probe((sp - needed) >>> 0, needed, true);
+		}
 		const loads: number[] = [];
 		let probeSp = sp;
 		for (const op of pro.ops) {

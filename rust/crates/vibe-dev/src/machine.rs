@@ -4091,13 +4091,15 @@ impl Machine {
 				if let Some(k) = executor.execute(&mut self.ap_cpus[i], &mut self.board, max) {
 					debug_assert!(k >= 1 && k <= max, "ap block retired {} of {}", k, max);
 					done += k.clamp(1, max);
+					if self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+						self.board.hw.reset_requested = true;
+					}
 					if self.ap_cpus[i].sys.halted
 						|| self.board.hw.reset_requested
 						|| self.board.hw.wake
 						|| self.board.hw.bsp_nmi
 						|| self.board.hw.has_ap_pending
 						|| !self.board.hw.pending_coexec_apps.is_empty()
-						|| self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset)
 					{
 						break;
 					}
@@ -4120,6 +4122,9 @@ impl Machine {
 				&mut ap_idle_resume,
 			);
 			done += 1;
+			if self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+				self.board.hw.reset_requested = true;
+			}
 			if is_pause
 				|| self.ap_cpus[i].sys.halted
 				|| self.board.hw.reset_requested
@@ -4127,7 +4132,6 @@ impl Machine {
 				|| self.board.hw.bsp_nmi
 				|| self.board.hw.has_ap_pending
 				|| !self.board.hw.pending_coexec_apps.is_empty()
-				|| self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset)
 			{
 				break;
 			}
@@ -4432,21 +4436,46 @@ impl Machine {
 				let g = &self.cpu.gpr;
 				eprintln!("{} ax={:04X} bx={:04X} cx={:04X} dx={:04X} si={:04X} di={:04X} bp={:04X} sp={:04X} ds={:04X} es={:04X} ss={:04X} fl={:04X}", d, g[0] as u16, g[3] as u16, g[1] as u16, g[2] as u16, g[6] as u16, g[7] as u16, g[5] as u16, g[4] as u16, self.cpu.seg[DS].selector, self.cpu.seg[ES].selector, self.cpu.seg[SS].selector, self.cpu.rflags as u16);
 			}
-			if self.board.hle64.is_active()
-				&& self.cpu.mode == Mode::Bits64
-				&& self.board.hle64.handle_trap(&mut self.cpu, &mut self.board.hw)
-			{
-				done += 1;
-				continue;
+			if self.board.hle64.is_active() && self.cpu.mode == Mode::Bits64 {
+				let trap_rip = self.cpu.rip;
+				if self.board.hle64.handle_trap(&mut self.cpu, &mut self.board.hw) {
+					done += 1;
+					continue;
+				}
+				if let Some(va) = self.board.hle64.temporarily_unpatch(&mut self.board.hw, trap_rip) {
+					// Execute the real guest instruction once on decline so the patched UD2 trap opcode never faults.
+					step_cpu_with_ud_guard(
+						&mut self.cpu,
+						&mut self.board,
+						&mut self.ud_intercept,
+						&mut self.unimplemented,
+						&mut self.idle_halt_resume,
+					);
+					self.board.hle64.repatch_trap(&mut self.board.hw, va);
+					done += 1;
+					if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+						self.board.hw.reset_requested = true;
+					}
+					if (is_smp && self.cpu.sys.halted)
+						|| self.board.hw.reset_requested
+						|| self.board.hw.has_ap_pending
+						|| !self.board.hw.pending_coexec_apps.is_empty()
+					{
+						break;
+					}
+					continue;
+				}
 			}
 			if self.trace == 0 {
 				let max = n - done;
 				if let Some(k) = block(&mut self.cpu, &mut self.board, max) {
 					debug_assert!(k >= 1 && k <= max, "block retired {} of {}", k, max);
 					done += k.clamp(1, max);
+					if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+						self.board.hw.reset_requested = true;
+					}
 					if (is_smp && self.cpu.sys.halted)
 						|| self.board.hw.reset_requested
-						|| self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset)
 						|| self.board.hw.has_ap_pending
 						|| !self.board.hw.pending_coexec_apps.is_empty()
 					{
@@ -4470,10 +4499,12 @@ impl Machine {
 				&mut self.idle_halt_resume,
 			);
 			done += 1;
+			if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+				self.board.hw.reset_requested = true;
+			}
 			if is_pause
 				|| (is_smp && self.cpu.sys.halted)
 				|| self.board.hw.reset_requested
-				|| self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset)
 				|| self.board.hw.has_ap_pending
 				|| !self.board.hw.pending_coexec_apps.is_empty()
 			{
