@@ -32,6 +32,7 @@ pub mod abi {
 	pub const KVM_SET_IDENTITY_MAP_ADDR: u64 = 0x4008_ae48;
 	pub const KVM_CREATE_IRQCHIP: u64 = 0xae60;
 	pub const KVM_IRQ_LINE: u64 = 0x4008_ae61;
+	pub const KVM_CREATE_PIT2: u64 = 0x4040_ae77;
 	pub const KVM_RUN: u64 = 0xae80;
 	pub const KVM_GET_REGS: u64 = 0x8090_ae81;
 	pub const KVM_SET_REGS: u64 = 0x4090_ae82;
@@ -43,6 +44,9 @@ pub mod abi {
 	pub const KVM_GET_FPU: u64 = 0x81a0_ae8c;
 	pub const KVM_SET_FPU: u64 = 0x41a0_ae8d;
 	pub const KVM_SET_CPUID2: u64 = 0x4008_ae90;
+	pub const KVM_SET_TSC_KHZ: u64 = 0xaea2;
+	pub const KVM_GET_TSC_KHZ: u64 = 0xaea3;
+	pub const KVM_ENABLE_CAP: u64 = 0x4068_aea3;
 
 	pub const MSR_IA32_SYSENTER_CS: u32 = 0x174;
 	pub const MSR_IA32_SYSENTER_ESP: u32 = 0x175;
@@ -60,7 +64,21 @@ pub mod abi {
 	pub const KVM_CAP_IRQCHIP: u64 = 0;
 	pub const KVM_CAP_HLT: u64 = 1;
 	pub const KVM_CAP_USER_MEMORY: u64 = 3;
+	pub const KVM_CAP_PIT2: u64 = 33;
+	pub const KVM_CAP_SYNC_REGS: u64 = 74;
+	pub const KVM_CAP_X2APIC_API: u64 = 129;
 	pub const KVM_CAP_IMMEDIATE_EXIT: u64 = 136;
+	pub const KVM_CAP_X86_DISABLE_EXITS: u64 = 143;
+
+	pub const KVM_PIT_SPEAKER_DUMMY: u32 = 1;
+
+	pub const KVM_X86_DISABLE_EXITS_MWAIT: u64 = 1 << 0;
+	pub const KVM_X86_DISABLE_EXITS_HLT: u64 = 1 << 1;
+	pub const KVM_X86_DISABLE_EXITS_PAUSE: u64 = 1 << 2;
+	pub const KVM_X86_DISABLE_EXITS_CSTATE: u64 = 1 << 3;
+
+	pub const KVM_SYNC_X86_REGS: u64 = 0x1;
+	pub const KVM_SYNC_X86_SREGS: u64 = 0x2;
 
 	pub const KVM_EXIT_UNKNOWN: u32 = 0;
 	pub const KVM_EXIT_EXCEPTION: u32 = 1;
@@ -261,11 +279,42 @@ pub mod abi {
 		pub _pad: [u8; 3],
 	}
 
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmPitConfig {
+		pub flags: u32,
+		pub pad: [u32; 15],
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug)]
+	pub struct KvmEnableCap {
+		pub cap: u32,
+		pub flags: u32,
+		pub args: [u64; 4],
+		pub pad: [u8; 64],
+	}
+
+	impl Default for KvmEnableCap {
+		fn default() -> Self {
+			Self {
+				cap: 0,
+				flags: 0,
+				args: [0; 4],
+				pad: [0; 64],
+			}
+		}
+	}
+
 	pub const KVM_RUN_IMMEDIATE_EXIT_OFFSET: usize = 1;
 	pub const KVM_RUN_EXIT_REASON_OFFSET: usize = 8;
 	pub const KVM_RUN_READY_FOR_IRQ_OFFSET: usize = 12;
 	pub const KVM_RUN_IF_FLAG_OFFSET: usize = 13;
 	pub const KVM_RUN_PAYLOAD_OFFSET: usize = 32;
+	pub const KVM_RUN_KVM_VALID_REGS_OFFSET: usize = 288;
+	pub const KVM_RUN_KVM_DIRTY_REGS_OFFSET: usize = 296;
+	pub const KVM_RUN_SYNC_REGS_OFFSET: usize = 304;
+	pub const KVM_RUN_SYNC_SREGS_OFFSET: usize = 448;
 
 	pub const EINTR: i32 = 4;
 
@@ -275,6 +324,7 @@ pub mod abi {
 	pub const PROT_WRITE: i32 = 2;
 	pub const MAP_SHARED: i32 = 0x01;
 	pub const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
+	pub const MADV_HUGEPAGE: i32 = 14;
 
 	unsafe extern "C" {
 		pub fn open(path: *const i8, oflag: i32, ...) -> i32;
@@ -289,6 +339,7 @@ pub mod abi {
 			offset: i64,
 		) -> *mut c_void;
 		pub fn munmap(addr: *mut c_void, length: usize) -> i32;
+		pub fn madvise(addr: *mut c_void, length: usize, advice: i32) -> i32;
 	}
 }
 
@@ -299,9 +350,12 @@ pub struct KvmProbe {
 	pub api_version: i32,
 	pub vcpu_mmap_size: usize,
 	pub has_irqchip: bool,
+	pub has_pit2: bool,
 	pub has_hlt: bool,
 	pub has_user_memory: bool,
 	pub has_immediate_exit: bool,
+	pub has_sync_regs: bool,
+	pub disable_exits_mask: u64,
 	pub reason: String,
 }
 
@@ -334,11 +388,17 @@ pub fn probe_kvm() -> KvmProbe {
 	let api = unsafe { abi::ioctl(fd, abi::KVM_GET_API_VERSION, 0u64) };
 	let vcpu_mmap_size = unsafe { abi::ioctl(fd, abi::KVM_GET_VCPU_MMAP_SIZE, 0u64) };
 	let has_irqchip = unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_IRQCHIP) } > 0;
+	let has_pit2 = unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_PIT2) } > 0;
 	let has_hlt = unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HLT) } > 0;
 	let has_user_memory =
 		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_USER_MEMORY) } > 0;
 	let has_immediate_exit =
 		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_IMMEDIATE_EXIT) } > 0;
+	let has_sync_regs =
+		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_SYNC_REGS) } > 0;
+	let disable_exits_rc =
+		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_X86_DISABLE_EXITS) };
+	let disable_exits_mask = if disable_exits_rc > 0 { disable_exits_rc as u64 } else { 0 };
 	unsafe {
 		let _ = abi::close(fd);
 	}
@@ -355,9 +415,12 @@ pub fn probe_kvm() -> KvmProbe {
 		api_version: api,
 		vcpu_mmap_size: vcpu_mmap_size as usize,
 		has_irqchip,
+		has_pit2,
 		has_hlt,
 		has_user_memory,
 		has_immediate_exit,
+		has_sync_regs,
+		disable_exits_mask,
 		reason: "ok".into(),
 	}
 }
@@ -371,11 +434,43 @@ pub fn probe_kvm() -> KvmProbe {
 	}
 }
 
-/// Thread-safe handle to trigger `kvm_run.immediate_exit` from a 1 kHz timer thread.
+/// Hints Linux transparent huge pages (2 MiB EPT/NPT entries) for a backing buffer.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn advise_hugepage(ptr: *mut u8, len: usize) -> bool {
+	const HUGE_ALIGN: usize = 0x20_0000;
+	if ptr.is_null() || len < HUGE_ALIGN {
+		return false;
+	}
+	let addr = ptr as usize;
+	let aligned_start = (addr + HUGE_ALIGN - 1) & !(HUGE_ALIGN - 1);
+	let end = match addr.checked_add(len) {
+		Some(e) => e,
+		None => return false,
+	};
+	let aligned_end = end & !(HUGE_ALIGN - 1);
+	if aligned_end <= aligned_start {
+		return false;
+	}
+	let rc = unsafe {
+		abi::madvise(
+			aligned_start as *mut std::ffi::c_void,
+			aligned_end - aligned_start,
+			abi::MADV_HUGEPAGE,
+		)
+	};
+	rc == 0
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub fn advise_hugepage(_ptr: *mut u8, _len: usize) -> bool {
+	false
+}
+
+/// Lock-free thread-safe handle to trigger `kvm_run.immediate_exit` from a timer thread or input path.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[derive(Clone)]
 pub struct KvmImmediateExit {
-	inner: std::sync::Arc<std::sync::Mutex<Option<usize>>>,
+	addr: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -383,30 +478,28 @@ impl KvmImmediateExit {
 	fn new(run_ptr: *mut u8) -> Self {
 		let addr = unsafe { run_ptr.add(abi::KVM_RUN_IMMEDIATE_EXIT_OFFSET) as usize };
 		Self {
-			inner: std::sync::Arc::new(std::sync::Mutex::new(Some(addr))),
+			addr: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(addr)),
 		}
 	}
 
+	#[inline]
 	pub fn request(&self) {
-		if let Ok(guard) = self.inner.lock() {
-			if let Some(addr) = *guard {
-				unsafe { (addr as *mut u8).write_volatile(1) };
-			}
+		let addr = self.addr.load(std::sync::atomic::Ordering::Acquire);
+		if addr != 0 {
+			unsafe { (addr as *mut u8).write_volatile(1) };
 		}
 	}
 
+	#[inline]
 	pub fn clear(&self) {
-		if let Ok(guard) = self.inner.lock() {
-			if let Some(addr) = *guard {
-				unsafe { (addr as *mut u8).write_volatile(0) };
-			}
+		let addr = self.addr.load(std::sync::atomic::Ordering::Acquire);
+		if addr != 0 {
+			unsafe { (addr as *mut u8).write_volatile(0) };
 		}
 	}
 
 	fn detach(&self) {
-		if let Ok(mut guard) = self.inner.lock() {
-			*guard = None;
-		}
+		self.addr.store(0, std::sync::atomic::Ordering::Release);
 	}
 }
 
@@ -419,6 +512,10 @@ pub struct KvmSession {
 	run_ptr: *mut u8,
 	run_size: usize,
 	has_irqchip: bool,
+	has_pit2: bool,
+	has_sync_regs: bool,
+	disabled_exits: u64,
+	tsc_khz: u32,
 	immediate_exit: KvmImmediateExit,
 }
 
@@ -461,7 +558,40 @@ impl KvmSession {
 			let id_addr = abi::KVM_DEFAULT_IDENTITY_MAP_ADDR;
 			let _ = abi::ioctl(vm_fd, abi::KVM_SET_IDENTITY_MAP_ADDR, &id_addr);
 		}
+		// Disable non-essential VM exits (PAUSE, MWAIT, C-state) when the host kernel supports it.
+		// Keep HLT exits enabled so idle wakeups stay safe.
+		let mut disabled_exits = 0u64;
+		let supported_disable =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_X86_DISABLE_EXITS) };
+		if supported_disable > 0 {
+			let mask = (supported_disable as u64)
+				& (abi::KVM_X86_DISABLE_EXITS_PAUSE
+					| abi::KVM_X86_DISABLE_EXITS_MWAIT
+					| abi::KVM_X86_DISABLE_EXITS_CSTATE);
+			if mask != 0 {
+				let cap = abi::KvmEnableCap {
+					cap: abi::KVM_CAP_X86_DISABLE_EXITS as u32,
+					flags: 0,
+					args: [mask, 0, 0, 0],
+					pad: [0; 64],
+				};
+				if unsafe { abi::ioctl(vm_fd, abi::KVM_ENABLE_CAP, &cap) } == 0 {
+					disabled_exits = mask;
+				}
+			}
+		}
 		let has_irqchip = unsafe { abi::ioctl(vm_fd, abi::KVM_CREATE_IRQCHIP, 0u64) } == 0;
+		let has_pit2 = if has_irqchip {
+			let pit_cfg = abi::KvmPitConfig {
+				flags: abi::KVM_PIT_SPEAKER_DUMMY,
+				pad: [0; 15],
+			};
+			unsafe { abi::ioctl(vm_fd, abi::KVM_CREATE_PIT2, &pit_cfg) == 0 }
+		} else {
+			false
+		};
+		let has_sync_regs =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_SYNC_REGS) } > 0;
 		let vcpu_fd = unsafe { abi::ioctl(vm_fd, abi::KVM_CREATE_VCPU, 0u64) };
 		if vcpu_fd < 0 {
 			let err = std::io::Error::last_os_error();
@@ -471,6 +601,8 @@ impl KvmSession {
 			}
 			return Err(format!("KVM_CREATE_VCPU failed: {err}"));
 		}
+		let tsc_rc = unsafe { abi::ioctl(vcpu_fd, abi::KVM_GET_TSC_KHZ, 0u64) };
+		let tsc_khz = if tsc_rc > 0 { tsc_rc as u32 } else { 0 };
 		let run_ptr = unsafe {
 			abi::mmap(
 				std::ptr::null_mut(),
@@ -499,6 +631,10 @@ impl KvmSession {
 			run_ptr,
 			run_size: run_size as usize,
 			has_irqchip,
+			has_pit2,
+			has_sync_regs,
+			disabled_exits,
+			tsc_khz,
 			immediate_exit,
 		})
 	}
@@ -506,6 +642,60 @@ impl KvmSession {
 	#[inline]
 	pub fn has_irqchip(&self) -> bool {
 		self.has_irqchip
+	}
+
+	#[inline]
+	pub fn has_pit2(&self) -> bool {
+		self.has_pit2
+	}
+
+	#[inline]
+	pub fn has_sync_regs(&self) -> bool {
+		self.has_sync_regs
+			&& self.run_size >= abi::KVM_RUN_SYNC_SREGS_OFFSET + std::mem::size_of::<abi::KvmSregs>()
+	}
+
+	#[inline]
+	pub fn disabled_exits(&self) -> u64 {
+		self.disabled_exits
+	}
+
+	#[inline]
+	pub fn tsc_khz(&self) -> u32 {
+		self.tsc_khz
+	}
+
+	#[inline]
+	pub fn set_sync_valid_regs(&mut self, mask: u64) {
+		if !self.has_sync_regs() {
+			return;
+		}
+		unsafe {
+			self.run_ptr
+				.add(abi::KVM_RUN_KVM_VALID_REGS_OFFSET)
+				.cast::<u64>()
+				.write_volatile(mask);
+		}
+	}
+
+	#[inline]
+	pub fn read_sync_regs(&self) -> abi::KvmRegs {
+		unsafe {
+			self.run_ptr
+				.add(abi::KVM_RUN_SYNC_REGS_OFFSET)
+				.cast::<abi::KvmRegs>()
+				.read_volatile()
+		}
+	}
+
+	#[inline]
+	pub fn read_sync_sregs(&self) -> abi::KvmSregs {
+		unsafe {
+			self.run_ptr
+				.add(abi::KVM_RUN_SYNC_SREGS_OFFSET)
+				.cast::<abi::KvmSregs>()
+				.read_volatile()
+		}
 	}
 
 	#[inline]
@@ -788,6 +978,17 @@ impl KvmSession {
 		}
 	}
 
+	/// Immutable zero-copy slice view into the shared `kvm_run` I/O payload buffer.
+	#[inline]
+	pub fn run_io_data(&self, data_offset: u64, byte_len: usize) -> Option<&[u8]> {
+		let off = usize::try_from(data_offset).ok()?;
+		let end = off.checked_add(byte_len)?;
+		if end > self.run_size {
+			return None;
+		}
+		Some(unsafe { std::slice::from_raw_parts(self.run_ptr.add(off), byte_len) })
+	}
+
 	/// Raw slice view into the shared `kvm_run` I/O payload buffer for reading/writing port data.
 	#[inline]
 	pub fn run_io_data_mut(&mut self, data_offset: u64, byte_len: usize) -> Option<&mut [u8]> {
@@ -848,6 +1049,23 @@ mod tests {
 		assert_eq!(std::mem::size_of::<abi::KvmFpu>(), 416);
 		assert_eq!(std::mem::size_of::<abi::KvmRunIo>(), 16);
 		assert_eq!(std::mem::size_of::<abi::KvmRunMmio>(), 24);
+		assert_eq!(std::mem::size_of::<abi::KvmPitConfig>(), 64);
+		assert_eq!(std::mem::size_of::<abi::KvmEnableCap>(), 104);
+	}
+
+	#[test]
+	fn kvm_immediate_exit_is_lock_free() {
+		let mut flag = 0u8;
+		let imm = KvmImmediateExit {
+			addr: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(&mut flag as *mut u8 as usize)),
+		};
+		imm.request();
+		assert_eq!(flag, 1);
+		imm.clear();
+		assert_eq!(flag, 0);
+		imm.detach();
+		imm.request();
+		assert_eq!(flag, 0);
 	}
 
 	#[test]
