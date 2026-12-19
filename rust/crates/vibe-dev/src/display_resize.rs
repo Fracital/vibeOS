@@ -61,6 +61,8 @@ const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
 const RDW_INVALIDATE: u64 = 0x0001;
 const RDW_ERASE: u64 = 0x0004;
 const RDW_ALLCHILDREN: u64 = 0x0080;
+const RDW_UPDATENOW: u64 = 0x0100;
+const RDW_ERASENOW: u64 = 0x0200;
 const RDW_FRAME: u64 = 0x0400;
 
 /// Maximum guest RAM size for the physical USER32.dll fallback scan (512 MiB).
@@ -499,6 +501,54 @@ impl DisplayResizer {
 		self.win16_promoted_pitch = false;
 		self.win16_batch = None;
 		self.win16_pending_resize = None;
+	}
+
+	/// Safely pre-warms `USER32.dll` and `DynamicModeCache` discovery after snapshot restore.
+	///
+	/// Runs only when the CPU is in protected or 64-bit mode with paging enabled, a non-zero CR3,
+	/// and SVGA active. Never arms traps, never writes to guest RAM, and skips full physical
+	/// `USER32.dll` scans (and mode-table scans over `MAX_PHYS_SCAN_RAM`) so restore stays fast.
+	pub fn prewarm_on_restore(&mut self, cpu: &Cpu, hw: &mut Hw) {
+		if !cpu.sys.protected() || !cpu.sys.paging() || cpu.sys.cr3 == 0 || !hw.svga.is_enabled() {
+			return;
+		}
+		if self.target.is_none() {
+			let is_64 = (cpu.sys.efer & 0x400) != 0;
+			let found = if cpu.sys.cpl == 3 {
+				discover_user32(cpu, &hw.ram)
+			} else {
+				None
+			}
+			.or_else(|| {
+				if !is_64 {
+					probe_known_user32(cpu, &hw.ram)
+				} else {
+					None
+				}
+			});
+			if let Some(t) = found {
+				self.note(format!(
+					"prewarmed USER32.dll ({}, change_display={:#x}, ret={:#x}, {} hooks)",
+					if t.is_64bit { "x64" } else if t.is_win9x { "win9x" } else { "x86-nt" },
+					t.change_display_va,
+					t.ret_va,
+					t.hooks.len(),
+				));
+				self.target = Some(t);
+			}
+		}
+		if self.mode_cache.is_empty() && !self.mode_cache.scanned_once && hw.ram.len() <= MAX_PHYS_SCAN_RAM {
+			self.mode_cache = scan_guest_dynamic_modes(&hw.ram, hw.svga.lfb_base);
+			if !self.mode_cache.is_empty() {
+				self.note(format!(
+					"prewarmed dynamic mode cache (vgapnp={}, devmode={}, vmi={}, nt4={})",
+					self.mode_cache.vgapnp_modes.len(),
+					self.mode_cache.win32k_devmodes.len(),
+					self.mode_cache.vmi_entries.len(),
+					self.mode_cache.vbemp_nt4_pair.is_some(),
+				));
+			}
+		}
 	}
 
 	/// Locates and updates cached kernel-RAM display mode tables for the dynamic VBE modes
@@ -1505,7 +1555,7 @@ fn dispatch_shell_step(
 			| SWP_FRAMECHANGED
 			| SWP_SHOWWINDOW
 			| if is_shell { 0 } else { SWP_ASYNCWINDOWPOS };
-		let rdw_shell = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
+		let rdw_shell = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_ERASENOW;
 
 		match st.step {
 			ShellStep::ResolveSetWindowPos => {
@@ -4835,5 +4885,32 @@ mod tests {
 		write_framebuf_dm(&mut ram, dm_pa, 1280, 720, 32);
 		assert_eq!(find_nt4_cached_framebuf_devmode(&ram, 1280, 720), Some(dm_pa));
 		assert_eq!(find_nt4_cached_framebuf_devmode(&ram, 1920, 1080), None);
+	}
+
+	#[test]
+	fn prewarm_on_restore_guards_invalid_cpu_and_svga() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		let mut resizer = DisplayResizer::default();
+		// Real mode / zero CR3 / disabled SVGA must return cleanly without modifying state.
+		m.cpu.sys.cr3 = 0;
+		resizer.prewarm_on_restore(&m.cpu, &mut m.board.hw);
+		assert!(resizer.target.is_none());
+		assert!(!resizer.mode_cache.scanned_once);
+		assert!(!resizer.is_active());
+	}
+
+	#[test]
+	fn redraw_flags_include_sync_update_and_erase() {
+		let flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_ERASENOW | RDW_FRAME;
+		assert_eq!(flags, 0x0785);
 	}
 }

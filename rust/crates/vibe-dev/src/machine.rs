@@ -3619,7 +3619,7 @@ impl Machine {
 		let mut rust_replace = LiveRustReplacer::new();
 		rust_replace.on_restore(&cpu, &mut hw);
 		let mut hle64 = Hle64Bridge::new();
-		if std::env::var_os("VIBEBOX_HLE64").is_some()
+		if std::env::var_os("VIBEBOX_HLE64").map_or(true, |v| v != "0")
 			&& cpu.mode == Mode::Bits64
 			&& cpu.sys.cr3 != 0
 			&& (cpu.sys.cr0 & 0x8000_0001) == 0x8000_0001
@@ -3627,12 +3627,14 @@ impl Machine {
 			hle64.register_default_win11_traps();
 			hle64.auto_discover_and_patch(&mut hw, cpu.sys.cr3);
 		}
+		let mut display_resize = DisplayResizer::default();
+		display_resize.prewarm_on_restore(&cpu, &mut hw);
 		let now = Instant::now();
 		Ok(Machine {
 			cpu,
 			ap_cpus,
 			ap_wait_for_sipi,
-			board: Board { hw, bios, win32k: Win32kHle::default(), hle64, display_resize: DisplayResizer::default(), win30_display_resize: Win30DisplayResizer::default(), rust_replace },
+			board: Board { hw, bios, win32k: Win32kHle::default(), hle64, display_resize, win30_display_resize: Win30DisplayResizer::default(), rust_replace },
 			ud_intercept: UdInterceptor::new(),
 			idle_halt_resume: false,
 			unimplemented: Vec::new(),

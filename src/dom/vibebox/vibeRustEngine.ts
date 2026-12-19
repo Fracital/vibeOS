@@ -42,7 +42,8 @@ import {
 } from './winSnapshotResume';
 
 type EngineWorkerRequest =
-	| Exclude<RustWorkerRequest, { type: 'ack' }>
+	| Exclude<RustWorkerRequest, { type: 'ack' | 'restore' }>
+	| { type: 'restore'; vds: ArrayBuffer; initialResize?: { width: number; height: number } }
 	| { type: 'ack'; seq?: number; rects?: ArrayBuffer; pixels?: ArrayBuffer }
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
@@ -706,8 +707,15 @@ export class VibeRustSession implements VmSession {
 		}
 		progress(`Starting ${this.config.name}...`, 0.85);
 		const restored = this.waitFor('restored');
+		const initialResize = this.pendingGuestResize ?? undefined;
+		if (initialResize) {
+			this.pendingGuestResize = null;
+		}
 		// Transfer the snapshot buffer zero-copy into the worker; compressed .vds.br decodes off-thread via vibe-hot.wasm.
-		this.send({ type: 'restore', vds: stateBuf }, [stateBuf]);
+		this.send(
+			initialResize ? { type: 'restore', vds: stateBuf, initialResize } : { type: 'restore', vds: stateBuf },
+			[stateBuf]
+		);
 		await restored;
 		if (gen !== this.generation || this.destroyed) return;
 		if (this.pendingGuestResize) {
@@ -2033,7 +2041,14 @@ export class VibeRustSession implements VmSession {
 			this.audioPlayer.clearQueue();
 			this.send({ type: 'audioMuted', muted: this.audioMuted });
 			const restored = this.waitFor('restored');
-			this.send({ type: 'restore', vds: buf }, [buf]);
+			const initialResize = this.pendingGuestResize ?? undefined;
+			if (initialResize) {
+				this.pendingGuestResize = null;
+			}
+			this.send(
+				initialResize ? { type: 'restore', vds: buf, initialResize } : { type: 'restore', vds: buf },
+				[buf]
+			);
 			await restored;
 			if (this.destroyed || gen !== this.generation || !this.worker) return;
 			this.running = true;

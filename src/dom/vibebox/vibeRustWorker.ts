@@ -21,7 +21,8 @@ import { RustGuestPointer } from './vibeRustGuestPointer';
 import { RUST_DISK_CHUNK, type RustPoolSetup, type RustRenderStats, type RustWorkerEvent, type RustWorkerRequest } from './vibeRustProtocol';
 
 type WorkerRequest =
-	| Exclude<RustWorkerRequest, { type: 'ack' }>
+	| Exclude<RustWorkerRequest, { type: 'ack' | 'restore' }>
+	| { type: 'restore'; vds: ArrayBuffer; initialResize?: { width: number; height: number } }
 	| { type: 'ack'; seq?: number; rects?: ArrayBuffer; pixels?: ArrayBuffer }
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
@@ -85,6 +86,7 @@ interface CoreExports {
 	vibe_input_state(h: number): number;
 	vibe_request_display_resize(h: number, width: number, height: number): number;
 	vibe_is_display_resize_active?(h: number): number;
+	vibe_win32k_enable?(h: number, on: number): void;
 	vibe_input_state2(h: number): number;
 	vibe_input_state3(h: number): number;
 	vibe_text_screen(h: number): number;
@@ -123,6 +125,8 @@ const SLICE_MS = 6;
 const RESIZE_BURST_MAX_INSNS = 4_000_000;
 const RESIZE_BURST_SLICE_MS = 40;
 const RESIZE_BURST_WALL_CAP_MS = 250;
+// Cap for holding intermediate old-resolution frames while a display resize completes.
+const RESIZE_FRAME_HOLD_MAX_MS = 400;
 // a pool Worker that never reports ready (blocked script, out of memory) fails the start
 const POOL_READY_TIMEOUT_MS = 15_000;
 // window list: walk the cached list this often, and look for one (a RAM scan) this often
@@ -188,6 +192,8 @@ let splashLastSampleMs = 0;
 let splashDesktopSamples = 0;
 let restoredMachine = false;
 let pendingDisplayResize: { width: number; height: number } | null = null;
+let resizeHoldSinceMs = 0;
+let resizeHoldReleased = false;
 let lastMicDemand = false;
 let audioMuted = true;
 let lastAudioPollMs = 0;
@@ -296,6 +302,32 @@ function isDisplayResizeActive(): boolean {
 	return x.vibe_is_display_resize_active(h) !== 0;
 }
 
+function resetResizeFrameHold(): void {
+	resizeHoldSinceMs = 0;
+	resizeHoldReleased = false;
+}
+
+function pollResizeFrameHold(now: number): 'idle' | 'holding' | 'release' {
+	if (!isDisplayResizeActive()) {
+		if (resizeHoldSinceMs !== 0 || resizeHoldReleased) {
+			const hadUnflushedHold = resizeHoldSinceMs !== 0 && !resizeHoldReleased;
+			resetResizeFrameHold();
+			return hadUnflushedHold ? 'release' : 'idle';
+		}
+		return 'idle';
+	}
+	if (resizeHoldReleased) return 'idle';
+	if (resizeHoldSinceMs === 0) {
+		resizeHoldSinceMs = now;
+		return 'holding';
+	}
+	if (now - resizeHoldSinceMs >= RESIZE_FRAME_HOLD_MAX_MS) {
+		resizeHoldReleased = true;
+		return 'release';
+	}
+	return 'holding';
+}
+
 function runResizeBurstIfActive(): boolean {
 	if (!x || !h || !isDisplayResizeActive()) return false;
 	const burstStart = performance.now();
@@ -304,11 +336,19 @@ function runResizeBurstIfActive(): boolean {
 	}
 	const doneAt = performance.now();
 	if (!isDisplayResizeActive()) {
+		resetResizeFrameHold();
 		x.vibe_display_invalidate(h);
 		inflight = false;
 		present(doneAt);
 		emitScreenSize();
 		return false;
+	}
+	const holdState = pollResizeFrameHold(doneAt);
+	if (holdState === 'release') {
+		x.vibe_display_invalidate(h);
+		inflight = false;
+		present(doneAt);
+		emitScreenSize();
 	}
 	return true;
 }
@@ -317,11 +357,14 @@ function flushPendingDisplayResize(): void {
 	if (!pendingDisplayResize || !x || !h || !restoredMachine) return;
 	const { width, height } = pendingDisplayResize;
 	pendingDisplayResize = null;
+	resetResizeFrameHold();
 	x.vibe_request_display_resize(h, width, height);
 	x.vibe_display_invalidate(h);
 	// Defer legacy full-RAM window table rescans while the guest handles the mode switch.
 	lastWindowsScan = performance.now();
 	if (isDisplayResizeActive()) {
+		resizeHoldSinceMs = performance.now();
+		resizeHoldReleased = false;
 		runResizeBurstIfActive();
 	} else {
 		inflight = false;
@@ -556,6 +599,7 @@ async function init(module: WebAssembly.Module, want: number, ramMb: number, cpu
 	recycledPixelsBuf = null;
 	inflight = false;
 	inflightSinceMs = 0;
+	resetResizeFrameHold();
 	const cappedWant = Math.min(4, Math.max(1, Math.floor(want) || 1));
 	// Warm vibe-hot.wasm Rust Brotli decoder concurrently with vibe-core instantiation and pool startup.
 	void ensureVibeHotLoaded();
@@ -649,7 +693,7 @@ function reportFetches(): void {
 	fetched.ms = 0;
 }
 
-async function restore(vds: ArrayBuffer): Promise<void> {
+async function restore(vds: ArrayBuffer, initialResize?: { width: number; height: number }): Promise<void> {
 	const t0 = performance.now();
 	const input = new Uint8Array(vds);
 	let raw: Uint8Array = input;
@@ -674,6 +718,7 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	cachedU8Buf = null;
 	cachedU8 = null;
 	restoredMachine = true;
+	x!.vibe_win32k_enable?.(h, 1);
 	pointer.reset();
 	pointer.setHostDomCursorActive(hostDomCursorActive);
 	lastValidCursorSet = cursorIconSetForEra(cursorEraSet);
@@ -696,6 +741,16 @@ async function restore(vds: ArrayBuffer): Promise<void> {
 	splashHoldSinceMs = 0;
 	splashLastSampleMs = 0;
 	splashDesktopSamples = 0;
+	resetResizeFrameHold();
+	if (
+		initialResize &&
+		Number.isFinite(initialResize.width) &&
+		Number.isFinite(initialResize.height) &&
+		initialResize.width > 0 &&
+		initialResize.height > 0
+	) {
+		pendingDisplayResize = { width: initialResize.width, height: initialResize.height };
+	}
 	flushPendingDisplayResize();
 	// Seed the Rust mouse router to the restored screen center so modern Windows cursor
 	// suppression (Win7/8.1/10/11 CURSOR+ACON blanking) can locate gpcurLogCurrent immediately
@@ -840,6 +895,11 @@ function present(now: number): void {
 		// desktop or BSOD on the exact frame the page lifts the splash.
 		ex.vibe_display_invalidate(h);
 	}
+	const holdState = pollResizeFrameHold(now);
+	if (holdState === 'holding') return;
+	if (holdState === 'release') {
+		ex.vibe_display_invalidate(h);
+	}
 	const t0 = performance.now();
 	const n = ex.vibe_display_present(h);
 	let dv = memView();
@@ -850,6 +910,7 @@ function present(now: number): void {
 	}
 	if (n === 0) {
 		dv.setUint32(header + OFF_CONSUMED, seq, true);
+		if (holdState === 'release') emitScreenSize();
 		if (released !== null) post({ type: 'splashRelease', reason: released });
 		return;
 	}
@@ -906,6 +967,7 @@ function present(now: number): void {
 	win.tiles += n;
 	win.convertMs += performance.now() - t0;
 	post({ type: 'frame', seq, width, height, isGraphical, count: n, rects: rectsBuf, pixels: pixelsBuf }, [rectsBuf, pixelsBuf]);
+	if (holdState === 'release') emitScreenSize();
 	if (released !== null) post({ type: 'splashRelease', reason: released });
 }
 
@@ -1192,12 +1254,13 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			restoring = true;
 			inflight = false;
 			inflightSinceMs = 0;
+			resetResizeFrameHold();
 			if (haltedTimer !== null) {
 				clearTimeout(haltedTimer);
 				haltedTimer = null;
 			}
 			try {
-				await restore(msg.vds);
+				await restore(msg.vds, msg.initialResize);
 			} finally {
 				restoring = false;
 			}
@@ -1212,6 +1275,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			running = false;
 			inflight = false;
 			inflightSinceMs = 0;
+			resetResizeFrameHold();
 			lastAudioPollMs = 0;
 			break;
 		case 'keys':
@@ -1352,7 +1416,15 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 		}
 		inflight = false;
 		if (running && !restoring && !failed && x && h && haltedTimer !== null) {
-			present(performance.now());
+			const ackNow = performance.now();
+			const holdState = pollResizeFrameHold(ackNow);
+			if (holdState === 'release') {
+				x.vibe_display_invalidate(h);
+				present(ackNow);
+				emitScreenSize();
+			} else if (holdState === 'idle') {
+				present(ackNow);
+			}
 		}
 		return;
 	}
@@ -1360,6 +1432,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 		running = false;
 		inflight = false;
 		inflightSinceMs = 0;
+		resetResizeFrameHold();
 		lastAudioPollMs = 0;
 	}
 	// Serialize async lifecycle operations (init, restore, save) so overlapping messages never

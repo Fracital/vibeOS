@@ -513,7 +513,7 @@ impl MouseRouter {
 					let mut ctx = DevCtx { mem: PhysMem { ram: t.ram }, irq: t.irq, dma: None, now_ns: t.now_ns };
 					t.usb_tablet.set_absolute_position(&mut ctx, x, y, w as f64, h as f64, self.last_buttons, -n as f64);
 					true
-				} else if t.win32k.enabled && t.chip.aux_reporting() {
+				} else if t.win32k.enabled && t.win32k.is_input_trapped() && t.chip.aux_reporting() {
 					let x = self.last_x.unwrap_or((w / 2) as f64).round() as i32;
 					let y = self.last_y.unwrap_or((h / 2) as f64).round() as i32;
 					t.win32k.push_mouse(x, y, self.last_buttons, -n * 120, w, h);
@@ -533,7 +533,7 @@ impl MouseRouter {
 					let mut ctx = DevCtx { mem: PhysMem { ram: t.ram }, irq: t.irq, dma: None, now_ns: t.now_ns };
 					t.usb_tablet.set_absolute_position(&mut ctx, x, y, w as f64, h as f64, self.last_buttons, -n as f64);
 					true
-				} else if t.win32k.enabled && t.chip.aux_reporting() {
+				} else if t.win32k.enabled && t.win32k.is_input_trapped() && t.chip.aux_reporting() {
 					let x = self.last_x.unwrap_or((w / 2) as f64).round() as i32;
 					let y = self.last_y.unwrap_or((h / 2) as f64).round() as i32;
 					t.win32k.push_mouse(x, y, self.last_buttons, -n * 120, w, h);

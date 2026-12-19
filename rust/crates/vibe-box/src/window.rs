@@ -236,6 +236,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 	let mut tracker = ProfileTracker::new();
 	let (mut insns, mut frames, mut render_ms, mut run_ms, mut total_insns) = (0u64, 0u64, 0.0f64, 0.0f64, 0u64);
 	let (mut last_w, mut last_h) = (0u32, 0u32);
+	let mut resize_hold: Option<(u32, u32, u32, u32, Instant)> = None;
 	loop {
 		let start = Instant::now();
 		let mut pending_mouse: Option<(i32, i32, u8)> = None;
@@ -323,6 +324,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 								Ok(next) => {
 									e = next;
 									e.set_host_cursor_active(true);
+									resize_hold = None;
 									o.engine = kind;
 									hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
 									rust_hot = (o.hot && o.engine == EngineKind::Rust).then(|| crate::hot_rust::RustHotWatch::new(&crate::repo_root()));
@@ -344,11 +346,34 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 		}
 		flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
 		if let Some((rw, rh)) = pending_resize.take() {
-			let _ = e.request_display_resize(rw, rh);
+			let (aw, ah) = e.request_display_resize(rw, rh);
+			if aw == 0 || ah == 0 || (aw, ah) == (last_w, last_h) {
+				resize_hold = None;
+			} else if last_w > 0 && last_h > 0 {
+				let now = Instant::now();
+				let deadline = match resize_hold {
+					Some((ow, oh, tw, th, d)) if tw == aw && th == ah => {
+						let _ = (ow, oh);
+						d
+					}
+					Some((ow, oh, _, _, d)) if ow == last_w && oh == last_h && now < d => d,
+					_ => now + Duration::from_millis(250),
+				};
+				resize_hold = Some((last_w, last_h, aw, ah, deadline));
+			}
 		}
 		if !paused {
-			// leave about 2 ms of the frame for the render and the copy
-			match tools.run_until(e.as_mut(), start + frame - Duration::from_millis(2)) {
+			// Leave about 2 ms of the frame for render and copy. During an active resize, allow a
+			// bounded burst slice (capped tightly by the 250 ms resize deadline) so the guest mode
+			// switch and synchronous redraw finish within 1-2 frames.
+			let slice_deadline = match resize_hold {
+				Some((_, _, _, _, deadline)) => {
+					let burst_end = start + Duration::from_millis(40);
+					burst_end.min(deadline)
+				}
+				None => start + frame - Duration::from_millis(2),
+			};
+			match tools.run_until(e.as_mut(), slice_deadline) {
 				Ok(st) => {
 					insns += st.instructions;
 					run_ms += st.elapsed.as_secs_f64() * 1e3;
@@ -365,16 +390,28 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 		let cur_name = e.cursor_name();
 		render_ms += rms;
 		frames += 1;
+		let mut hold_old_frame = false;
+		if let Some((old_w, old_h, target_w, target_h, deadline)) = resize_hold {
+			let resized = w > 0 && h > 0 && ((w, h) == (target_w, target_h) || (w, h) != (old_w, old_h));
+			if resized || Instant::now() >= deadline {
+				resize_hold = None;
+			} else if w == old_w && h == old_h {
+				hold_old_frame = true;
+			}
+		}
 		if w > 0 && h > 0 {
 			(last_w, last_h) = (w, h);
 		}
 		{
 			let mut s = shared.lock().unwrap();
-			std::mem::swap(&mut s.frame, &mut px);
-			s.w = w;
-			s.h = h;
-			s.cursor_name = cur_name;
-			s.serial += 1;
+			let can_hold = hold_old_frame && s.first_frame_ms.is_some() && s.w > 0 && s.h > 0;
+			if !can_hold {
+				std::mem::swap(&mut s.frame, &mut px);
+				s.w = w;
+				s.h = h;
+				s.cursor_name = cur_name;
+				s.serial += 1;
+			}
 			if s.first_frame_ms.is_none() && w > 0 {
 				let ms = t0.elapsed().as_secs_f64() * 1e3;
 				s.first_frame_ms = Some(ms);

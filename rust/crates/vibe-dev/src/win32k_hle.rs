@@ -3,15 +3,21 @@
 //! guest stops executing them as x86. Same traps, same discovery, same kill switches and the
 //! same differential mode as the TypeScript engine.
 //!
-//! - EngSetPointerShape, EngMovePointer (exports): the software pointer GDI draws when the display
-//!   driver (framebuf.dll on the Bochs adapter) has no hardware pointer. The host records shape,
-//!   hot spot, position and visibility, answers SPS_ACCEPT_NOEXCLUDE and creates no sprite.
-//! - ProcessMouseInput, ProcessKeyboardInput (signatures): the raw input thread's record readers.
-//!   The host's MOUSE_INPUT_DATA (absolute moves, buttons, wheel) and KEYBOARD_INPUT_DATA records
-//!   replace what mouclass and kbdclass delivered; one PS/2 byte or key rings the guest per batch.
+//! - EngSetPointerShape, EngMovePointer (exports, opt-in via VIBEBOX_WIN32K_HLE=all|1): the
+//!   software pointer GDI draws when the display driver (framebuf.dll on the Bochs adapter) has
+//!   no hardware pointer. The host records shape, hot spot, position and visibility, answers
+//!   SPS_ACCEPT_NOEXCLUDE and creates no sprite.
+//! - ProcessMouseInput, ProcessKeyboardInput (signatures, opt-in via VIBEBOX_WIN32K_HLE=all|1):
+//!   the raw input thread's record readers. The host's MOUSE_INPUT_DATA and KEYBOARD_INPUT_DATA
+//!   records replace what mouclass and kbdclass delivered; one PS/2 byte or key rings the guest
+//!   per batch.
 //! - vSrcAlignCopyMemory, vSrcCopyS32D32Identity, vSrcOpaqCopyS1D32, vSrcTranCopyS1D32
-//!   (signatures): scanline and 32bpp source copy blits and 1bpp to 32bpp expansion, on RAM and
-//!   the linear framebuffer.
+//!   (signatures, Gdi group, on by default): scanline and 32bpp source copy blits and 1bpp to
+//!   32bpp expansion, on RAM and the linear framebuffer.
+//! - EngCopyBits, EngBitBlt, EngAlphaBlend, EngTransparentBlt, EngStretchBlt, EngGradientFill
+//!   (exports, Gdi group, on by default): guarded fast paths for standard NT bitmap blits,
+//!   solid fills, alpha blends, transparent blits, stretches, and gradient rect fills. Any
+//!   unsupported surface format, clip, xlate, ROP, or unmapped page declines to guest code.
 //!
 //! A handler reads every guest page it needs before it changes anything; a page that does not
 //! translate makes it decline: the overwritten prologue is emulated and the guest code runs (and
@@ -45,6 +51,25 @@ const BMF_24BPP: u32 = 5;
 const BMF_32BPP: u32 = 6;
 const XO_TRIVIAL: u32 = 1;
 const XO_TABLE: u32 = 2;
+const STYPE_BITMAP: u32 = 0;
+const DC_TRIVIAL: u8 = 0;
+const DC_RECT: u8 = 1;
+const ROP4_SRCCOPY: u32 = 0x0000_cccc;
+const ROP4_PATCOPY: u32 = 0x0000_f0f0;
+const ROP4_BLACKNESS: u32 = 0x0000_0000;
+const ROP4_WHITENESS: u32 = 0x0000_ffff;
+const AC_SRC_OVER: u8 = 0;
+const AC_SRC_ALPHA: u8 = 1;
+const COLORONCOLOR: u32 = 3;
+const GRADIENT_FILL_RECT_H: u32 = 0;
+const GRADIENT_FILL_RECT_V: u32 = 1;
+const MAX_GRADIENT_VERTS: u32 = 512;
+const MAX_GRADIENT_MESHES: u32 = 256;
+const STACK_ROW_BYTES: usize = 4096;
+#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+const MIN_PARALLEL_BLIT_PIXELS: usize = 65_536;
+#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+const BLIT_BAND_ROWS: usize = 16;
 const MAX_POINTER: u32 = 256;
 const MAX_SCAN_SECTION: usize = 16 * 1024 * 1024;
 const MAX_BLIT_BYTES: u64 = 16 * 1024 * 1024;
@@ -78,6 +103,12 @@ enum Kind {
 	CopyS32D32,
 	OpaqS1D32,
 	TranS1D32,
+	EngCopyBits,
+	EngBitBlt,
+	EngAlphaBlend,
+	EngTransparentBlt,
+	EngStretchBlt,
+	EngGradientFill,
 }
 
 struct Target {
@@ -91,7 +122,7 @@ struct Target {
 	args: u32,
 }
 
-const TARGETS: [Target; 8] = [
+const TARGETS: [Target; 14] = [
 	Target { name: "EngSetPointerShape", group: Group::Cursor, kind: Kind::SetPointerShape, export: true, sig: "", args: 10 },
 	Target { name: "EngMovePointer", group: Group::Cursor, kind: Kind::MovePointer, export: true, sig: "", args: 4 },
 	Target { name: "ProcessMouseInput", group: Group::Input, kind: Kind::MouseInput, export: false, sig: "8bff558bec 5151 53 e8???????? 33db 391d???????? a3???????? 0f85", args: 1 },
@@ -100,6 +131,12 @@ const TARGETS: [Target; 8] = [
 	Target { name: "vSrcCopyS32D32Identity", group: Group::Gdi, kind: Kind::CopyS32D32, export: false, sig: "8bff558bec 51 53 56 8b7508 837e0c00 8b4624 8b4e04 57 8d3c81 8b462c 8b4e08 8d1c81", args: 1 },
 	Target { name: "vSrcTranCopyS1D32", group: Group::Gdi, kind: Kind::TranS1D32, export: false, sig: "8bff558bec 8b450c 8b4d18 8b5514 53 56 8b7520 57 8bf8 c1f803 034508 8d148a", args: 11 },
 	Target { name: "vSrcOpaqCopyS1D32", group: Group::Gdi, kind: Kind::OpaqS1D32, export: false, sig: "8bff558bec 83ec24 8b550c a1???????? 8b4d18 53 56 8bf2 c1fa03 035508 8945fc 8b4514 8d0488", args: 11 },
+	Target { name: "EngCopyBits", group: Group::Gdi, kind: Kind::EngCopyBits, export: true, sig: "", args: 6 },
+	Target { name: "EngBitBlt", group: Group::Gdi, kind: Kind::EngBitBlt, export: true, sig: "", args: 11 },
+	Target { name: "EngAlphaBlend", group: Group::Gdi, kind: Kind::EngAlphaBlend, export: true, sig: "", args: 7 },
+	Target { name: "EngTransparentBlt", group: Group::Gdi, kind: Kind::EngTransparentBlt, export: true, sig: "", args: 8 },
+	Target { name: "EngStretchBlt", group: Group::Gdi, kind: Kind::EngStretchBlt, export: true, sig: "", args: 11 },
+	Target { name: "EngGradientFill", group: Group::Gdi, kind: Kind::EngGradientFill, export: true, sig: "", args: 10 },
 ];
 
 /// The pointer shape GDI handed over, as straight RGBA.
@@ -182,9 +219,32 @@ enum Outcome {
 	Decline,
 }
 
+/// Reusable host-side scratch buffers so hot GDI scanline loops avoid per-row heap allocations.
+#[derive(Default)]
+struct GdiScratch {
+	src_buf: Vec<u8>,
+	dst_buf: Vec<u8>,
+	row_buf: Vec<u8>,
+	chunks: Vec<(u64, usize)>,
+	dst_chunks: Vec<(u64, usize)>,
+	rows_meta: Vec<(u32, usize)>,
+}
+
+/// Parses `VIBEBOX_WIN32K_HLE` into `(layer_enabled, enable_cursor_and_input_groups)`.
+/// Unset defaults to `(true, false)` so only `Group::Gdi` runs by default without taking over
+/// pointer or raw input routing.
+fn parse_env_mode(raw: Option<&str>) -> (bool, bool) {
+	match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+		None | Some("") | Some("gdi") | Some("eng") => (true, false),
+		Some("0") | Some("false") | Some("off") => (false, false),
+		Some("all") | Some("1") | Some("true") | Some("on") => (true, true),
+		Some(_) => (true, true),
+	}
+}
+
 /// Per-machine win32k HLE state, owned by the Board and polled by the run loop.
 pub struct Win32kHle {
-	/// the whole layer; off unless the host turns it on (the per-VM guestKernelHle setting)
+	/// the whole layer; on by default for Group::Gdi unless VIBEBOX_WIN32K_HLE=0|false|off
 	pub enabled: bool,
 	pub diff: bool,
 	module: Option<Module>,
@@ -209,6 +269,7 @@ pub struct Win32kHle {
 	key_prefix: u8,
 	key_doorbells: usize,
 	host_owns_keyboard: bool,
+	scratch: GdiScratch,
 	/// scancode bytes the machine must put in the 8042 queue (keyboard doorbells)
 	pub ring: Vec<u8>,
 	pub log: Vec<String>,
@@ -216,8 +277,17 @@ pub struct Win32kHle {
 
 impl Default for Win32kHle {
 	fn default() -> Self {
+		let env_mode = std::env::var("VIBEBOX_WIN32K_HLE").ok();
+		let (enabled, enable_all_groups) = parse_env_mode(env_mode.as_deref());
+		let enable_eng_gdi = matches!(
+			std::env::var("VIBEBOX_WIN32K_ENG").ok().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+			Some("1") | Some("true") | Some("on")
+		) || matches!(
+			env_mode.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+			Some("eng")
+		);
 		Win32kHle {
-			enabled: std::env::var_os("VIBEBOX_WIN32K_HLE").is_some(),
+			enabled,
 			diff: std::env::var_os("VIBEBOX_WIN32K_DIFF").is_some(),
 			module: None,
 			listed_base: None,
@@ -230,7 +300,13 @@ impl Default for Win32kHle {
 					.iter()
 					.map(|t| {
 						let group = format!("{:?}", t.group).to_ascii_lowercase();
-						let enabled = !off.iter().any(|o| *o == group || *o == t.name.to_ascii_lowercase());
+						let is_eng_gdi = t.group == Group::Gdi && t.name.starts_with("Eng");
+						let group_default = if is_eng_gdi {
+							enable_eng_gdi
+						} else {
+							t.group == Group::Gdi || enable_all_groups
+						};
+						let enabled = group_default && !off.iter().any(|o| *o == group || *o == t.name.to_ascii_lowercase());
 						TargetState { enabled, trap: None, unresolvable: false, diff_checks: 0, diff_mismatches: 0 }
 					})
 					.collect()
@@ -253,6 +329,7 @@ impl Default for Win32kHle {
 			key_prefix: 0,
 			key_doorbells: 0,
 			host_owns_keyboard: false,
+			scratch: GdiScratch::default(),
 			ring: Vec::new(),
 			log: Vec::new(),
 		}
@@ -403,8 +480,8 @@ impl Ctx<'_> {
 		r.ok()
 	}
 
-	fn chunks(&mut self, va: u32, len: usize, write: bool) -> Option<Vec<(u64, usize)>> {
-		let mut out = Vec::new();
+	fn chunks_into(&mut self, va: u32, len: usize, write: bool, out: &mut Vec<(u64, usize)>) -> Option<()> {
+		out.clear();
 		let mut done = 0;
 		while done < len {
 			let cur = va.wrapping_add(done as u32);
@@ -412,23 +489,51 @@ impl Ctx<'_> {
 			out.push((self.tr(cur, write)?, n));
 			done += n;
 		}
+		Some(())
+	}
+
+	fn chunks(&mut self, va: u32, len: usize, write: bool) -> Option<Vec<(u64, usize)>> {
+		let mut out = Vec::new();
+		self.chunks_into(va, len, write, &mut out)?;
 		Some(out)
 	}
 
-	fn read(&mut self, va: u32, len: usize) -> Option<Vec<u8>> {
-		let mut out = vec![0u8; len];
+	fn read_into(&mut self, va: u32, out: &mut [u8], chunks: &mut Vec<(u64, usize)>) -> Option<()> {
+		self.chunks_into(va, out.len(), false, chunks)?;
 		let mut o = 0;
-		for (pa, n) in self.chunks(va, len, false)? {
+		for &(pa, n) in chunks.iter() {
 			if !self.hw.read(pa, &mut out[o..o + n]) {
 				return None;
 			}
 			o += n;
 		}
+		Some(())
+	}
+
+	fn read_fixed<const N: usize>(&mut self, va: u32) -> Option<[u8; N]> {
+		let mut out = [0u8; N];
+		let mut done = 0;
+		while done < N {
+			let cur = va.wrapping_add(done as u32);
+			let n = (N - done).min(0x1000 - (cur & 0xfff) as usize);
+			let pa = self.tr(cur, false)?;
+			if !self.hw.read(pa, &mut out[done..done + n]) {
+				return None;
+			}
+			done += n;
+		}
+		Some(out)
+	}
+
+	fn read(&mut self, va: u32, len: usize) -> Option<Vec<u8>> {
+		let mut out = vec![0u8; len];
+		let mut chunks = Vec::new();
+		self.read_into(va, &mut out, &mut chunks)?;
 		Some(out)
 	}
 
 	fn u32(&mut self, va: u32) -> Option<u32> {
-		self.read(va, 4).map(|b| rd32(&b, 0))
+		self.read_fixed::<4>(va).map(|b| u32::from_le_bytes(b))
 	}
 
 	fn stack_va(&self, offset: u32) -> Option<u32> {
@@ -446,17 +551,23 @@ impl Ctx<'_> {
 		self.u32(va)
 	}
 
-	/// Writes after translating every destination page.
-	fn write(&mut self, va: u32, data: &[u8]) -> Option<()> {
-		let ch = self.chunks(va, data.len(), true)?;
+	/// Writes after translating every destination page, reusing `chunks`.
+	fn write_with_chunks(&mut self, va: u32, data: &[u8], chunks: &mut Vec<(u64, usize)>) -> Option<()> {
+		self.chunks_into(va, data.len(), true, chunks)?;
 		let mut o = 0;
-		for (pa, n) in ch {
+		for &(pa, n) in chunks.iter() {
 			if !self.hw.write(pa, &data[o..o + n]) {
 				return None;
 			}
 			o += n;
 		}
 		Some(())
+	}
+
+	/// Writes after translating every destination page.
+	fn write(&mut self, va: u32, data: &[u8]) -> Option<()> {
+		let mut chunks = Vec::new();
+		self.write_with_chunks(va, data, &mut chunks)
 	}
 
 	fn ret(&mut self, value: u32, args: u32) -> Option<()> {
@@ -686,10 +797,10 @@ impl Win32kHle {
 		candidates.extend(self.session_cr3s.iter().copied().filter(|c| *c != cur));
 		for cr3 in candidates {
 			if self.poll_space(cpu, hw, paging_of(cpu, cr3)) {
-				self.since_poll = 0;
 				break;
 			}
 		}
+		self.since_poll = 0;
 	}
 
 	fn all_armed(&self) -> bool {
@@ -1095,6 +1206,12 @@ impl Win32kHle {
 			Kind::CopyS32D32 => self.copy_s32d32(&mut ctx, ti),
 			Kind::OpaqS1D32 => self.expand_s1d32(&mut ctx, ti, false),
 			Kind::TranS1D32 => self.expand_s1d32(&mut ctx, ti, true),
+			Kind::EngCopyBits => self.eng_copy_bits(&mut ctx, ti),
+			Kind::EngBitBlt => self.eng_bit_blt(&mut ctx, ti),
+			Kind::EngAlphaBlend => self.eng_alpha_blend(&mut ctx, ti),
+			Kind::EngTransparentBlt => self.eng_transparent_blt(&mut ctx, ti),
+			Kind::EngStretchBlt => self.eng_stretch_blt(&mut ctx, ti),
+			Kind::EngGradientFill => self.eng_gradient_fill(&mut ctx, ti),
 		};
 		match out {
 			Some(Outcome::Return) => true,
@@ -1433,13 +1550,21 @@ impl Win32kHle {
 	// GDI
 	// -------------------------------------------------------------------------------------
 
-	/// memmove of guest linear memory (RAM and VRAM): every page translated first.
-	fn move_guest(ctx: &mut Ctx, dst: u32, src: u32, n: usize) -> Option<()> {
+	/// memmove of guest linear memory (RAM and VRAM): every page translated first, using a stack
+	/// buffer for standard scanlines and reusing `scratch.row_buf` for wider rows.
+	fn move_guest_scratch(ctx: &mut Ctx, dst: u32, src: u32, n: usize, scratch: &mut GdiScratch) -> Option<()> {
 		if n == 0 || dst == src {
 			return Some(());
 		}
-		let data = ctx.read(src, n)?;
-		ctx.write(dst, &data)
+		if n <= STACK_ROW_BYTES {
+			let mut stack = [0u8; STACK_ROW_BYTES];
+			ctx.read_into(src, &mut stack[..n], &mut scratch.chunks)?;
+			ctx.write_with_chunks(dst, &stack[..n], &mut scratch.dst_chunks)
+		} else {
+			scratch.row_buf.resize(n, 0);
+			ctx.read_into(src, &mut scratch.row_buf[..n], &mut scratch.chunks)?;
+			ctx.write_with_chunks(dst, &scratch.row_buf[..n], &mut scratch.dst_chunks)
+		}
 	}
 
 	fn align_copy(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
@@ -1453,8 +1578,8 @@ impl Win32kHle {
 			let expected = ctx.read(src, n)?;
 			return self.begin_diff(ctx, ti, vec![(dst, n)], expected, format!("dst=0x{:x} src=0x{:x} n={}", dst, src, n));
 		}
-		ctx.chunks(dst, n, true)?;
-		Self::move_guest(ctx, dst, src, n)?;
+		ctx.chunks_into(dst, n, true, &mut self.scratch.dst_chunks)?;
+		Self::move_guest_scratch(ctx, dst, src, n, &mut self.scratch)?;
 		ctx.ret(0, 3)?;
 		Some(Outcome::Return)
 	}
@@ -1463,7 +1588,7 @@ impl Win32kHle {
 	/// 0x20, xSrcStart 0x24, xDstStart 0x2c.
 	fn copy_s32d32(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
 		let psb = ctx.arg(0)?;
-		let b = ctx.read(psb, 0x30)?;
+		let b = ctx.read_fixed::<0x30>(psb)?;
 		let (pj_src, pj_dst) = (rd32(&b, 4), rd32(&b, 8));
 		let (xdir, cx, cy) = (i32_of(rd32(&b, 0x0c)), i32_of(rd32(&b, 0x10)), i32_of(rd32(&b, 0x14)));
 		let (dsrc, ddst) = (i32_of(rd32(&b, 0x1c)) as i64, i32_of(rd32(&b, 0x20)) as i64);
@@ -1475,16 +1600,12 @@ impl Win32kHle {
 		let src0 = pj_src as i64 + 4 * (xs - back);
 		let dst0 = pj_dst as i64 + 4 * (xd - back);
 		let n = cx as usize * 4;
-		let row = |base: i64, d: i64, y: i64| -> Option<u32> {
-			let addr = base.checked_add(y.checked_mul(d)?)?;
-			(0..=u32::MAX as i64).contains(&addr).then_some(addr as u32)
-		};
 		if self.diff {
 			// replay the row moves over an overlay of the bytes already written
 			let mut overlay: HashMap<u32, u8> = HashMap::new();
 			let mut rows = Vec::new();
 			for y in 0..cy as i64 {
-				let (sv, dv) = (row(src0, dsrc, y)?, row(dst0, ddst, y)?);
+				let (sv, dv) = (row_va(src0, dsrc, y, n)?, row_va(dst0, ddst, y, n)?);
 				let mut got = ctx.read(sv, n)?;
 				for (k, g) in got.iter_mut().enumerate() {
 					if let Some(v) = overlay.get(&sv.wrapping_add(k as u32)) {
@@ -1506,11 +1627,13 @@ impl Win32kHle {
 		}
 		// every page first: a fault after some rows moved would replay overlapping rows wrongly
 		for y in 0..cy as i64 {
-			ctx.chunks(row(src0, dsrc, y)?, n, false)?;
-			ctx.chunks(row(dst0, ddst, y)?, n, true)?;
+			ctx.chunks_into(row_va(src0, dsrc, y, n)?, n, false, &mut self.scratch.chunks)?;
+			ctx.chunks_into(row_va(dst0, ddst, y, n)?, n, true, &mut self.scratch.dst_chunks)?;
 		}
 		for y in 0..cy as i64 {
-			Self::move_guest(ctx, row(dst0, ddst, y)?, row(src0, dsrc, y)?, n)?;
+			let sv = row_va(src0, dsrc, y, n)?;
+			let dv = row_va(dst0, ddst, y, n)?;
+			Self::move_guest_scratch(ctx, dv, sv, n, &mut self.scratch)?;
 		}
 		ctx.ret(0, 1)?;
 		Some(Outcome::Return)
@@ -1534,45 +1657,628 @@ impl Win32kHle {
 		let ix = (src_left & 7) as usize;
 		let sbytes = (cx as usize + ix + 7) >> 3;
 		let n = cx as usize * 4;
-		let mut src_rows = Vec::with_capacity(cy as usize);
-		for y in 0..cy as i64 {
-			let addr = (pj_src as i64 + (src_left >> 3) as i64).checked_add(y.checked_mul(dsrc)?)?;
-			if !(0..=u32::MAX as i64).contains(&addr) {
-				return None;
+		let cy_u = cy as usize;
+		let src_total = sbytes.checked_mul(cy_u)?;
+		let dst_total = n.checked_mul(cy_u)?;
+		let src0 = pj_src as i64 + (src_left >> 3) as i64;
+		let dst0 = pj_dst as i64 + dst_left as i64 * 4;
+
+		self.scratch.src_buf.resize(src_total, 0);
+		self.scratch.dst_buf.resize(dst_total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy_u);
+
+		// Validate and read every source row and (if transparent) destination row into flat scratch buffers.
+		for y in 0..cy_u {
+			let sv = row_va(src0, dsrc, y as i64, sbytes)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * sbytes..(y + 1) * sbytes], &mut self.scratch.chunks)?;
+			let dv = row_va(dst0, ddst, y as i64, n)?;
+			if transparent {
+				ctx.read_into(dv, &mut self.scratch.dst_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
 			}
-			src_rows.push(ctx.read(addr as u32, sbytes)?);
+			self.scratch.rows_meta.push((dv, n));
 		}
-		let mut rows = Vec::with_capacity(cy as usize);
-		let mut out = Vec::with_capacity(n * cy as usize);
-		for y in 0..cy as usize {
-			let addr = (pj_dst as i64 + dst_left as i64 * 4).checked_add((y as i64).checked_mul(ddst)?)?;
-			if !(0..=u32::MAX as i64).contains(&addr) {
-				return None;
-			}
-			let va = addr as u32;
-			let mut row = if transparent { ctx.read(va, n)? } else { vec![0u8; n] };
-			let bits = &src_rows[y];
-			for i in 0..cx as usize {
-				let b = ix + i;
-				let set = (bits[b >> 3] >> (7 - (b & 7))) & 1 == 1;
-				if transparent && !set {
-					continue;
-				}
-				row[i * 4..i * 4 + 4].copy_from_slice(if set { &uf } else { &ub });
-			}
-			rows.push((va, n));
-			out.extend_from_slice(&row);
-		}
+
+		expand_s1d32_block(
+			&mut self.scratch.dst_buf[..dst_total],
+			&self.scratch.src_buf[..src_total],
+			n,
+			sbytes,
+			cy_u,
+			ix,
+			uf,
+			ub,
+			transparent,
+		);
+
 		if self.diff {
-			return self.begin_diff(ctx, ti, rows, out, format!("cx={} cy={} srcLeft={}", cx, cy, src_left));
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..dst_total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("cx={} cy={} srcLeft={}", cx, cy, src_left));
 		}
-		for &(va, len) in &rows {
-			ctx.chunks(va, len, true)?;
+		for &(va, len) in &self.scratch.rows_meta {
+			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
 		}
-		for (k, &(va, len)) in rows.iter().enumerate() {
-			ctx.write(va, &out[k * len..(k + 1) * len])?;
+		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
+			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
 		}
 		ctx.ret(0, 11)?;
+		Some(Outcome::Return)
+	}
+
+	/// Shared validated bitmap copy for `EngCopyBits`, `EngBitBlt(SRCCOPY)`, and 1:1 `EngStretchBlt`.
+	fn copy_bits_impl(&mut self, ctx: &mut Ctx, ti: usize, pso_dst: u32, pso_src: u32, pco: u32, pxlo: u32, prcl_dst: u32, pptl_src: u32, ret_args: u32) -> Option<Outcome> {
+		if pso_dst == 0 || pso_src == 0 || prcl_dst == 0 || pptl_src == 0 {
+			return Some(Outcome::Decline);
+		}
+		if !is_xlate_trivial(ctx, pxlo)? {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		let src_info = read_surf_info(ctx, pso_src)?;
+		if dst_info.fmt != src_info.fmt {
+			return Some(Outcome::Decline);
+		}
+		let orig_dst = read_rect(ctx, prcl_dst)?;
+		let (mut sx, mut sy) = read_point(ctx, pptl_src)?;
+		let clipped = match clip_rect(ctx, pco, orig_dst)? {
+			Some(r) => r,
+			None => {
+				ctx.ret(1, ret_args)?;
+				return Some(Outcome::Return);
+			}
+		};
+		sx = sx.checked_add(clipped.0.checked_sub(orig_dst.0)?)?;
+		sy = sy.checked_add(clipped.1.checked_sub(orig_dst.1)?)?;
+		let cx = clipped.2.checked_sub(clipped.0)?;
+		let cy = clipped.3.checked_sub(clipped.1)?;
+		if cx <= 0 || cy <= 0 {
+			ctx.ret(1, ret_args)?;
+			return Some(Outcome::Return);
+		}
+		if !rect_in_surf(clipped, &dst_info) || !rect_in_surf((sx, sy, sx.checked_add(cx)?, sy.checked_add(cy)?), &src_info) {
+			return Some(Outcome::Decline);
+		}
+		let bpp = dst_info.bpp_bytes;
+		let n = (cx as usize).checked_mul(bpp)?;
+		let cy_u = cy as usize;
+		if (n as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let src0 = src_info.scan0 as i64 + sx as i64 * bpp as i64 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * bpp as i64 + clipped.1 as i64 * dst_info.delta;
+
+		if self.diff {
+			let total = n.checked_mul(cy_u)?;
+			self.scratch.src_buf.resize(total, 0);
+			self.scratch.rows_meta.clear();
+			self.scratch.rows_meta.reserve(cy_u);
+			for y in 0..cy_u {
+				let sv = row_va(src0, src_info.delta, y as i64, n)?;
+				let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+				ctx.read_into(sv, &mut self.scratch.src_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+				self.scratch.rows_meta.push((dv, n));
+			}
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.src_buf[..total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("cx={} cy={} bpp={}", cx, cy, bpp * 8));
+		}
+
+		for y in 0..cy_u {
+			ctx.chunks_into(row_va(src0, src_info.delta, y as i64, n)?, n, false, &mut self.scratch.chunks)?;
+			ctx.chunks_into(row_va(dst0, dst_info.delta, y as i64, n)?, n, true, &mut self.scratch.dst_chunks)?;
+		}
+		let reverse = dst0 > src0;
+		for step in 0..cy_u {
+			let y = if reverse { cy_u - 1 - step } else { step };
+			let sv = row_va(src0, src_info.delta, y as i64, n)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+			Self::move_guest_scratch(ctx, dv, sv, n, &mut self.scratch)?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
+	}
+
+	/// Guarded solid 32bpp rectangle fill for `EngBitBlt` (`PATCOPY` solid, `BLACKNESS`, `WHITENESS`).
+	fn solid_fill_32_impl(&mut self, ctx: &mut Ctx, ti: usize, pso_dst: u32, pco: u32, prcl_dst: u32, color: u32, ret_args: u32) -> Option<Outcome> {
+		if pso_dst == 0 || prcl_dst == 0 {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		if dst_info.fmt != BMF_32BPP {
+			return Some(Outcome::Decline);
+		}
+		let orig_dst = read_rect(ctx, prcl_dst)?;
+		let clipped = match clip_rect(ctx, pco, orig_dst)? {
+			Some(r) => r,
+			None => {
+				ctx.ret(1, ret_args)?;
+				return Some(Outcome::Return);
+			}
+		};
+		let cx = clipped.2.checked_sub(clipped.0)?;
+		let cy = clipped.3.checked_sub(clipped.1)?;
+		if cx <= 0 || cy <= 0 {
+			ctx.ret(1, ret_args)?;
+			return Some(Outcome::Return);
+		}
+		if !rect_in_surf(clipped, &dst_info) {
+			return Some(Outcome::Decline);
+		}
+		let n = (cx as usize).checked_mul(4)?;
+		let cy_u = cy as usize;
+		if (n as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+		let color_le = color.to_le_bytes();
+
+		if self.diff {
+			let total = n.checked_mul(cy_u)?;
+			self.scratch.dst_buf.resize(total, 0);
+			self.scratch.rows_meta.clear();
+			self.scratch.rows_meta.reserve(cy_u);
+			for y in 0..cy_u {
+				self.scratch.rows_meta.push((row_va(dst0, dst_info.delta, y as i64, n)?, n));
+			}
+			fill_u32_block(&mut self.scratch.dst_buf[..total], n, cy_u, color_le);
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("fill cx={} cy={} color=0x{:08x}", cx, cy, color));
+		}
+
+		for y in 0..cy_u {
+			ctx.chunks_into(row_va(dst0, dst_info.delta, y as i64, n)?, n, true, &mut self.scratch.dst_chunks)?;
+		}
+		self.scratch.row_buf.resize(n, 0);
+		fill_u32_row(&mut self.scratch.row_buf[..n], color_le);
+		for y in 0..cy_u {
+			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+			ctx.write_with_chunks(dv, &self.scratch.row_buf[..n], &mut self.scratch.dst_chunks)?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
+	}
+
+	/// `EngCopyBits(psoDest, psoSrc, pco, pxlo, prclDest, pptlSrc)` (6 stdcall args).
+	fn eng_copy_bits(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
+		let pso_dst = ctx.arg(0)?;
+		let pso_src = ctx.arg(1)?;
+		let pco = ctx.arg(2)?;
+		let pxlo = ctx.arg(3)?;
+		let prcl_dst = ctx.arg(4)?;
+		let pptl_src = ctx.arg(5)?;
+		self.copy_bits_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, 6)
+	}
+
+	/// `EngBitBlt(psoTrg, psoSrc, psoMask, pco, pxlo, prclTrg, pptlSrc, pptlMask, pbo,
+	/// pptlBrush, rop4)` (11 stdcall args).
+	fn eng_bit_blt(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
+		let pso_dst = ctx.arg(0)?;
+		let pso_src = ctx.arg(1)?;
+		let pso_mask = ctx.arg(2)?;
+		let pco = ctx.arg(3)?;
+		let pxlo = ctx.arg(4)?;
+		let prcl_dst = ctx.arg(5)?;
+		let pptl_src = ctx.arg(6)?;
+		let pbo = ctx.arg(8)?;
+		let rop4 = ctx.arg(10)?;
+		if pso_mask != 0 {
+			return Some(Outcome::Decline);
+		}
+		match rop4 {
+			ROP4_SRCCOPY => self.copy_bits_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, 11),
+			ROP4_BLACKNESS => self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0x0000_0000, 11),
+			ROP4_WHITENESS => self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0xffff_ffff, 11),
+			ROP4_PATCOPY if pbo != 0 => {
+				let color = ctx.u32(pbo)?;
+				if color == 0xffff_ffff {
+					return Some(Outcome::Decline);
+				}
+				self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, color, 11)
+			}
+			_ => Some(Outcome::Decline),
+		}
+	}
+
+	/// `EngAlphaBlend(psoDest, psoSrc, pco, pxlo, prclDest, prclSrc, pBlendObj)` (7 stdcall args).
+	fn eng_alpha_blend(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
+		let pso_dst = ctx.arg(0)?;
+		let pso_src = ctx.arg(1)?;
+		let pco = ctx.arg(2)?;
+		let pxlo = ctx.arg(3)?;
+		let prcl_dst = ctx.arg(4)?;
+		let prcl_src = ctx.arg(5)?;
+		let pblend = ctx.arg(6)?;
+		if pso_dst == 0 || pso_src == 0 || prcl_dst == 0 || prcl_src == 0 || pblend == 0 {
+			return Some(Outcome::Decline);
+		}
+		if !is_xlate_trivial(ctx, pxlo)? {
+			return Some(Outcome::Decline);
+		}
+		let bf = ctx.read_fixed::<4>(pblend)?;
+		let (blend_op, blend_flags, sca, alpha_fmt) = (bf[0], bf[1], bf[2], bf[3]);
+		if blend_op != AC_SRC_OVER || blend_flags != 0 || (alpha_fmt != 0 && alpha_fmt != AC_SRC_ALPHA) {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		let src_info = read_surf_info(ctx, pso_src)?;
+		if dst_info.fmt != BMF_32BPP || src_info.fmt != BMF_32BPP {
+			return Some(Outcome::Decline);
+		}
+		let orig_dst = read_rect(ctx, prcl_dst)?;
+		let orig_src = read_rect(ctx, prcl_src)?;
+		let dst_w = orig_dst.2.checked_sub(orig_dst.0)?;
+		let dst_h = orig_dst.3.checked_sub(orig_dst.1)?;
+		let src_w = orig_src.2.checked_sub(orig_src.0)?;
+		let src_h = orig_src.3.checked_sub(orig_src.1)?;
+		if dst_w <= 0 || dst_h <= 0 || dst_w != src_w || dst_h != src_h {
+			return Some(Outcome::Decline);
+		}
+		let clipped = match clip_rect(ctx, pco, orig_dst)? {
+			Some(r) => r,
+			None => {
+				ctx.ret(1, 7)?;
+				return Some(Outcome::Return);
+			}
+		};
+		let sx = orig_src.0.checked_add(clipped.0.checked_sub(orig_dst.0)?)?;
+		let sy = orig_src.1.checked_add(clipped.1.checked_sub(orig_dst.1)?)?;
+		let cx = clipped.2.checked_sub(clipped.0)?;
+		let cy = clipped.3.checked_sub(clipped.1)?;
+		if cx <= 0 || cy <= 0 {
+			ctx.ret(1, 7)?;
+			return Some(Outcome::Return);
+		}
+		if !rect_in_surf(clipped, &dst_info) || !rect_in_surf((sx, sy, sx.checked_add(cx)?, sy.checked_add(cy)?), &src_info) {
+			return Some(Outcome::Decline);
+		}
+		let n = (cx as usize).checked_mul(4)?;
+		let cy_u = cy as usize;
+		if (n as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let total = n.checked_mul(cy_u)?;
+		let src0 = src_info.scan0 as i64 + sx as i64 * 4 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+
+		self.scratch.src_buf.resize(total, 0);
+		self.scratch.dst_buf.resize(total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy_u);
+		for y in 0..cy_u {
+			let sv = row_va(src0, src_info.delta, y as i64, n)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			ctx.read_into(dv, &mut self.scratch.dst_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			self.scratch.rows_meta.push((dv, n));
+		}
+
+		alpha_blend_block(
+			&mut self.scratch.dst_buf[..total],
+			&self.scratch.src_buf[..total],
+			n,
+			cy_u,
+			sca,
+			alpha_fmt == AC_SRC_ALPHA,
+		);
+
+		if self.diff {
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("alpha cx={} cy={} sca={} fmt={}", cx, cy, sca, alpha_fmt));
+		}
+		for &(va, len) in &self.scratch.rows_meta {
+			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+		}
+		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
+			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		}
+		ctx.ret(1, 7)?;
+		Some(Outcome::Return)
+	}
+
+	/// `EngTransparentBlt(psoDst, psoSrc, pco, pxlo, prclDst, prclSrc, iTransColor, ulReserved)`
+	/// (8 stdcall args).
+	fn eng_transparent_blt(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
+		let pso_dst = ctx.arg(0)?;
+		let pso_src = ctx.arg(1)?;
+		let pco = ctx.arg(2)?;
+		let pxlo = ctx.arg(3)?;
+		let prcl_dst = ctx.arg(4)?;
+		let prcl_src = ctx.arg(5)?;
+		let trans_color = ctx.arg(6)?;
+		let reserved = ctx.arg(7)?;
+		if pso_dst == 0 || pso_src == 0 || prcl_dst == 0 || prcl_src == 0 || reserved != 0 {
+			return Some(Outcome::Decline);
+		}
+		if !is_xlate_trivial(ctx, pxlo)? {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		let src_info = read_surf_info(ctx, pso_src)?;
+		if dst_info.fmt != BMF_32BPP || src_info.fmt != BMF_32BPP {
+			return Some(Outcome::Decline);
+		}
+		let orig_dst = read_rect(ctx, prcl_dst)?;
+		let orig_src = read_rect(ctx, prcl_src)?;
+		let dst_w = orig_dst.2.checked_sub(orig_dst.0)?;
+		let dst_h = orig_dst.3.checked_sub(orig_dst.1)?;
+		let src_w = orig_src.2.checked_sub(orig_src.0)?;
+		let src_h = orig_src.3.checked_sub(orig_src.1)?;
+		if dst_w <= 0 || dst_h <= 0 || dst_w != src_w || dst_h != src_h {
+			return Some(Outcome::Decline);
+		}
+		let clipped = match clip_rect(ctx, pco, orig_dst)? {
+			Some(r) => r,
+			None => {
+				ctx.ret(1, 8)?;
+				return Some(Outcome::Return);
+			}
+		};
+		let sx = orig_src.0.checked_add(clipped.0.checked_sub(orig_dst.0)?)?;
+		let sy = orig_src.1.checked_add(clipped.1.checked_sub(orig_dst.1)?)?;
+		let cx = clipped.2.checked_sub(clipped.0)?;
+		let cy = clipped.3.checked_sub(clipped.1)?;
+		if cx <= 0 || cy <= 0 {
+			ctx.ret(1, 8)?;
+			return Some(Outcome::Return);
+		}
+		if !rect_in_surf(clipped, &dst_info) || !rect_in_surf((sx, sy, sx.checked_add(cx)?, sy.checked_add(cy)?), &src_info) {
+			return Some(Outcome::Decline);
+		}
+		let n = (cx as usize).checked_mul(4)?;
+		let cy_u = cy as usize;
+		if (n as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let total = n.checked_mul(cy_u)?;
+		let src0 = src_info.scan0 as i64 + sx as i64 * 4 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+
+		self.scratch.src_buf.resize(total, 0);
+		self.scratch.dst_buf.resize(total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy_u);
+		for y in 0..cy_u {
+			let sv = row_va(src0, src_info.delta, y as i64, n)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			ctx.read_into(dv, &mut self.scratch.dst_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			self.scratch.rows_meta.push((dv, n));
+		}
+
+		transparent_blt_block(&mut self.scratch.dst_buf[..total], &self.scratch.src_buf[..total], n, cy_u, trans_color);
+
+		if self.diff {
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("trans cx={} cy={} key=0x{:08x}", cx, cy, trans_color));
+		}
+		for &(va, len) in &self.scratch.rows_meta {
+			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+		}
+		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
+			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		}
+		ctx.ret(1, 8)?;
+		Some(Outcome::Return)
+	}
+
+	/// `EngStretchBlt(psoDest, psoSrc, psoMask, pco, pxlo, pca, pptlHTOrg, prclDest, prclSrc,
+	/// pptlMask, iMode)` (11 stdcall args). Handles 1:1 identity stretch and 32bpp `COLORONCOLOR`.
+	fn eng_stretch_blt(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
+		let pso_dst = ctx.arg(0)?;
+		let pso_src = ctx.arg(1)?;
+		let pso_mask = ctx.arg(2)?;
+		let pco = ctx.arg(3)?;
+		let pxlo = ctx.arg(4)?;
+		let prcl_dst = ctx.arg(7)?;
+		let prcl_src = ctx.arg(8)?;
+		let mode = ctx.arg(10)?;
+		if pso_dst == 0 || pso_src == 0 || pso_mask != 0 || prcl_dst == 0 || prcl_src == 0 {
+			return Some(Outcome::Decline);
+		}
+		if !is_xlate_trivial(ctx, pxlo)? {
+			return Some(Outcome::Decline);
+		}
+		let dst_rect = read_rect(ctx, prcl_dst)?;
+		let src_rect = read_rect(ctx, prcl_src)?;
+		let dw = dst_rect.2.checked_sub(dst_rect.0)?;
+		let dh = dst_rect.3.checked_sub(dst_rect.1)?;
+		let sw = src_rect.2.checked_sub(src_rect.0)?;
+		let sh = src_rect.3.checked_sub(src_rect.1)?;
+		if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 {
+			return Some(Outcome::Decline);
+		}
+		if dw == sw && dh == sh {
+			return self.copy_bits_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, prcl_src, 11);
+		}
+		if mode != COLORONCOLOR || pco != 0 && ctx.read_fixed::<0x18>(pco)?[0x14] != DC_TRIVIAL {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		let src_info = read_surf_info(ctx, pso_src)?;
+		if dst_info.fmt != BMF_32BPP || src_info.fmt != BMF_32BPP {
+			return Some(Outcome::Decline);
+		}
+		if !rect_in_surf(dst_rect, &dst_info) || !rect_in_surf(src_rect, &src_info) {
+			return Some(Outcome::Decline);
+		}
+		let src_row_bytes = (sw as usize).checked_mul(4)?;
+		let dst_row_bytes = (dw as usize).checked_mul(4)?;
+		let sh_u = sh as usize;
+		let dh_u = dh as usize;
+		let src_total = src_row_bytes.checked_mul(sh_u)?;
+		let dst_total = dst_row_bytes.checked_mul(dh_u)?;
+		if src_total as u64 > MAX_BLIT_BYTES || dst_total as u64 > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let src0 = src_info.scan0 as i64 + src_rect.0 as i64 * 4 + src_rect.1 as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + dst_rect.0 as i64 * 4 + dst_rect.1 as i64 * dst_info.delta;
+
+		self.scratch.src_buf.resize(src_total, 0);
+		self.scratch.dst_buf.resize(dst_total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(dh_u);
+
+		for y in 0..sh_u {
+			let sv = row_va(src0, src_info.delta, y as i64, src_row_bytes)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * src_row_bytes..(y + 1) * src_row_bytes], &mut self.scratch.chunks)?;
+		}
+		for y in 0..dh_u {
+			self.scratch.rows_meta.push((row_va(dst0, dst_info.delta, y as i64, dst_row_bytes)?, dst_row_bytes));
+		}
+
+		stretch_nearest_32_block(
+			&mut self.scratch.dst_buf[..dst_total],
+			&self.scratch.src_buf[..src_total],
+			dw as usize,
+			dh_u,
+			sw as usize,
+			sh_u,
+		);
+
+		if self.diff {
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..dst_total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("stretch {}x{}->{}x{}", sw, sh, dw, dh));
+		}
+		for &(va, len) in &self.scratch.rows_meta {
+			ctx.chunks_into(va, len, true, &mut self.scratch.chunks)?;
+		}
+		for (y, &(va, len)) in self.scratch.rows_meta.iter().enumerate() {
+			ctx.write_with_chunks(va, &self.scratch.dst_buf[y * len..(y + 1) * len], &mut self.scratch.chunks)?;
+		}
+		ctx.ret(1, 11)?;
+		Some(Outcome::Return)
+	}
+
+	/// `EngGradientFill(psoDest, pco, pxlo, pVertex, nVertex, pMesh, nMesh, prclExtents,
+	/// pptlDitherOrg, ulMode)` (10 stdcall args). Handles 32bpp `GRADIENT_FILL_RECT_H` and `_V`.
+	fn eng_gradient_fill(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
+		let pso_dst = ctx.arg(0)?;
+		let pco = ctx.arg(1)?;
+		let pxlo = ctx.arg(2)?;
+		let p_vert = ctx.arg(3)?;
+		let n_vert = ctx.arg(4)?;
+		let p_mesh = ctx.arg(5)?;
+		let n_mesh = ctx.arg(6)?;
+		let mode = ctx.arg(9)?;
+		if pso_dst == 0 || p_vert == 0 || p_mesh == 0 || n_vert == 0 || n_mesh == 0 {
+			return Some(Outcome::Decline);
+		}
+		if n_vert > MAX_GRADIENT_VERTS || n_mesh > MAX_GRADIENT_MESHES {
+			return Some(Outcome::Decline);
+		}
+		if mode != GRADIENT_FILL_RECT_H && mode != GRADIENT_FILL_RECT_V {
+			return Some(Outcome::Decline);
+		}
+		if !is_xlate_trivial(ctx, pxlo)? {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		if dst_info.fmt != BMF_32BPP {
+			return Some(Outcome::Decline);
+		}
+		// Read all vertices and meshes up front before touching guest memory.
+		let mut verts = Vec::with_capacity(n_vert as usize);
+		for i in 0..n_vert {
+			let va = p_vert.checked_add(i.checked_mul(16)?)?;
+			let b = ctx.read_fixed::<16>(va)?;
+			verts.push((
+				i32_of(rd32(&b, 0)),
+				i32_of(rd32(&b, 4)),
+				rd16(&b, 8) as i64,
+				rd16(&b, 10) as i64,
+				rd16(&b, 12) as i64,
+			));
+		}
+		let mut rects = Vec::with_capacity(n_mesh as usize);
+		let mut total_bytes: u64 = 0;
+		for i in 0..n_mesh {
+			let va = p_mesh.checked_add(i.checked_mul(8)?)?;
+			let b = ctx.read_fixed::<8>(va)?;
+			let ul = rd32(&b, 0) as usize;
+			let lr = rd32(&b, 4) as usize;
+			if ul >= verts.len() || lr >= verts.len() {
+				return Some(Outcome::Decline);
+			}
+			let v0 = verts[ul];
+			let v1 = verts[lr];
+			let raw = (v0.0.min(v1.0), v0.1.min(v1.1), v0.0.max(v1.0), v0.1.max(v1.1));
+			let Some(clipped) = clip_rect(ctx, pco, raw)? else { continue };
+			let cx = clipped.2.checked_sub(clipped.0)?;
+			let cy = clipped.3.checked_sub(clipped.1)?;
+			if cx <= 0 || cy <= 0 {
+				continue;
+			}
+			if !rect_in_surf(clipped, &dst_info) {
+				return Some(Outcome::Decline);
+			}
+			let rb = (cx as u64).checked_mul(4)?.checked_mul(cy as u64)?;
+			total_bytes = total_bytes.checked_add(rb)?;
+			if total_bytes > MAX_BLIT_BYTES {
+				return Some(Outcome::Decline);
+			}
+			// Validate every destination page before writing any pixel.
+			let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+			let n = cx as usize * 4;
+			for y in 0..cy as i64 {
+				ctx.chunks_into(row_va(dst0, dst_info.delta, y, n)?, n, true, &mut self.scratch.dst_chunks)?;
+			}
+			rects.push((clipped, v0, v1));
+		}
+
+		if self.diff {
+			let mut rows = Vec::new();
+			let mut expected = Vec::with_capacity(total_bytes as usize);
+			for &(clipped, v0, v1) in &rects {
+				let n = (clipped.2 - clipped.0) as usize * 4;
+				let cy_u = (clipped.3 - clipped.1) as usize;
+				let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+				let mut block = vec![0u8; n * cy_u];
+				render_gradient_rect(&mut block, n, cy_u, clipped, v0, v1, mode == GRADIENT_FILL_RECT_V);
+				for y in 0..cy_u {
+					rows.push((row_va(dst0, dst_info.delta, y as i64, n)?, n));
+				}
+				expected.extend_from_slice(&block);
+			}
+			return self.begin_diff(ctx, ti, rows, expected, format!("grad nMesh={} mode={}", n_mesh, mode));
+		}
+
+		for &(clipped, v0, v1) in &rects {
+			let n = (clipped.2 - clipped.0) as usize * 4;
+			let cy_u = (clipped.3 - clipped.1) as usize;
+			let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+			self.scratch.row_buf.resize(n, 0);
+			if mode == GRADIENT_FILL_RECT_V {
+				let y0 = v0.1.min(v1.1) as i64;
+				let span = (v1.1 as i64 - v0.1 as i64).abs().max(1);
+				let (c0, c1) = if v0.1 <= v1.1 { (v0, v1) } else { (v1, v0) };
+				for y in 0..cy_u {
+					let pos = (clipped.1 as i64 + y as i64 - y0).clamp(0, span);
+					let color = lerp_gradient_bgra(c0, c1, pos, span);
+					fill_u32_row(&mut self.scratch.row_buf[..n], color.to_le_bytes());
+					let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+					ctx.write_with_chunks(dv, &self.scratch.row_buf[..n], &mut self.scratch.dst_chunks)?;
+				}
+			} else {
+				let x0 = v0.0.min(v1.0) as i64;
+				let span = (v1.0 as i64 - v0.0 as i64).abs().max(1);
+				let (c0, c1) = if v0.0 <= v1.0 { (v0, v1) } else { (v1, v0) };
+				for x in 0..(n / 4) {
+					let pos = (clipped.0 as i64 + x as i64 - x0).clamp(0, span);
+					let color = lerp_gradient_bgra(c0, c1, pos, span);
+					self.scratch.row_buf[x * 4..x * 4 + 4].copy_from_slice(&color.to_le_bytes());
+				}
+				for y in 0..cy_u {
+					let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+					ctx.write_with_chunks(dv, &self.scratch.row_buf[..n], &mut self.scratch.dst_chunks)?;
+				}
+			}
+		}
+		ctx.ret(1, 10)?;
 		Some(Outcome::Return)
 	}
 
@@ -1640,6 +2346,484 @@ impl Win32kHle {
 		}
 		ctx.cpu.rip = p.return_to as u64;
 		true
+	}
+}
+
+// -----------------------------------------------------------------------------------------
+// GDI geometry guards and SIMD128 / rayon pixel kernels
+// -----------------------------------------------------------------------------------------
+
+struct SurfInfo {
+	cx: i32,
+	cy: i32,
+	scan0: u32,
+	delta: i64,
+	fmt: u32,
+	bpp_bytes: usize,
+}
+
+#[inline]
+fn row_va(base: i64, delta: i64, y: i64, len: usize) -> Option<u32> {
+	let addr = base.checked_add(y.checked_mul(delta)?)?;
+	let end = addr.checked_add(len as i64)?;
+	if addr < 0 || end > u32::MAX as i64 + 1 {
+		return None;
+	}
+	Some(addr as u32)
+}
+
+fn read_surf_info(ctx: &mut Ctx, so: u32) -> Option<SurfInfo> {
+	let b = ctx.read_fixed::<0x34>(so)?;
+	let i_type = rd16(&b, 0x30);
+	if i_type != STYPE_BITMAP {
+		return None;
+	}
+	let cx = i32_of(rd32(&b, 0x10));
+	let cy = i32_of(rd32(&b, 0x14));
+	let scan0 = rd32(&b, 0x20);
+	let delta = i32_of(rd32(&b, 0x24)) as i64;
+	let fmt = rd32(&b, 0x2c);
+	if cx <= 0 || cy <= 0 || cx > 0x10000 || cy > 0x10000 || scan0 == 0 || delta == 0 {
+		return None;
+	}
+	let bpp_bytes = match fmt {
+		BMF_8BPP => 1,
+		BMF_16BPP => 2,
+		BMF_24BPP => 3,
+		BMF_32BPP => 4,
+		_ => return None,
+	};
+	let min_stride = (cx as usize).checked_mul(bpp_bytes)?;
+	if (delta.unsigned_abs() as usize) < min_stride {
+		return None;
+	}
+	Some(SurfInfo { cx, cy, scan0, delta, fmt, bpp_bytes })
+}
+
+fn is_xlate_trivial(ctx: &mut Ctx, pxlo: u32) -> Option<bool> {
+	if pxlo == 0 {
+		return Some(true);
+	}
+	let fl = ctx.u32(pxlo.checked_add(4)?)?;
+	Some(fl & XO_TRIVIAL != 0)
+}
+
+fn read_rect(ctx: &mut Ctx, va: u32) -> Option<(i32, i32, i32, i32)> {
+	let b = ctx.read_fixed::<16>(va)?;
+	Some((i32_of(rd32(&b, 0)), i32_of(rd32(&b, 4)), i32_of(rd32(&b, 8)), i32_of(rd32(&b, 12))))
+}
+
+fn read_point(ctx: &mut Ctx, va: u32) -> Option<(i32, i32)> {
+	let b = ctx.read_fixed::<8>(va)?;
+	Some((i32_of(rd32(&b, 0)), i32_of(rd32(&b, 4))))
+}
+
+/// Returns `None` to decline (unmapped or complex clip), `Some(None)` when clipped empty, or
+/// `Some(Some(rect))` with the intersected bounds.
+fn clip_rect(ctx: &mut Ctx, pco: u32, rect: (i32, i32, i32, i32)) -> Option<Option<(i32, i32, i32, i32)>> {
+	if pco == 0 {
+		return Some(Some(rect));
+	}
+	let b = ctx.read_fixed::<0x18>(pco)?;
+	match b[0x14] {
+		DC_TRIVIAL => Some(Some(rect)),
+		DC_RECT => {
+			let l = rect.0.max(i32_of(rd32(&b, 4)));
+			let t = rect.1.max(i32_of(rd32(&b, 8)));
+			let r = rect.2.min(i32_of(rd32(&b, 12)));
+			let bt = rect.3.min(i32_of(rd32(&b, 16)));
+			if l >= r || t >= bt {
+				Some(None)
+			} else {
+				Some(Some((l, t, r, bt)))
+			}
+		}
+		_ => None,
+	}
+}
+
+#[inline]
+fn rect_in_surf(r: (i32, i32, i32, i32), s: &SurfInfo) -> bool {
+	r.0 >= 0 && r.1 >= 0 && r.2 <= s.cx && r.3 <= s.cy && r.0 < r.2 && r.1 < r.3
+}
+
+#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+#[inline]
+fn use_parallel(pixels: usize) -> bool {
+	pixels >= MIN_PARALLEL_BLIT_PIXELS && rayon::current_num_threads() > 1
+}
+
+#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+#[allow(dead_code)]
+#[inline]
+fn use_parallel(_pixels: usize) -> bool {
+	false
+}
+
+/// Exact integer `(x + 127) / 255` for all `x` in `0..=65025`.
+#[inline]
+fn div255_round(x: u32) -> u8 {
+	let t = x + 128;
+	((t + (t >> 8)) >> 8) as u8
+}
+
+fn fill_u32_row(dst: &mut [u8], color_le: [u8; 4]) {
+	#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+	{
+		use core::arch::wasm32::{u32x4_splat, v128, v128_store};
+		let v = u32x4_splat(u32::from_le_bytes(color_le));
+		let mut chunks = dst.chunks_exact_mut(16);
+		for c in &mut chunks {
+			// SAFETY: chunks_exact_mut(16) guarantees 16 writable bytes and v128_store allows unaligned wasm32 writes.
+			unsafe { v128_store(c.as_mut_ptr() as *mut v128, v) };
+		}
+		for p in chunks.into_remainder().chunks_exact_mut(4) {
+			p.copy_from_slice(&color_le);
+		}
+		return;
+	}
+	#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+	{
+		for p in dst.chunks_exact_mut(4) {
+			p.copy_from_slice(&color_le);
+		}
+	}
+}
+
+fn fill_u32_block(dst: &mut [u8], row_bytes: usize, rows: usize, color_le: [u8; 4]) {
+	let pixels = (row_bytes / 4) * rows;
+	#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+	if use_parallel(pixels) && row_bytes > 0 {
+		use rayon::prelude::*;
+		dst.par_chunks_mut(row_bytes * BLIT_BAND_ROWS).for_each(|band| {
+			for row in band.chunks_mut(row_bytes) {
+				fill_u32_row(row, color_le);
+			}
+		});
+		return;
+	}
+	let _ = pixels;
+	for row in dst.chunks_mut(row_bytes) {
+		fill_u32_row(row, color_le);
+	}
+}
+
+fn expand_s1d32_row(dst: &mut [u8], bits: &[u8], ix: usize, uf: [u8; 4], ub: [u8; 4], transparent: bool) {
+	let cx = dst.len() / 4;
+	let uf_u32 = u32::from_le_bytes(uf);
+	let ub_u32 = u32::from_le_bytes(ub);
+	let mut i = 0usize;
+
+	#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+	{
+		use core::arch::wasm32::{i32x4_ne, u32x4, u32x4_splat, v128, v128_and, v128_bitselect, v128_load, v128_store};
+		let v_uf = u32x4_splat(uf_u32);
+		let v_ub = u32x4_splat(ub_u32);
+		let v_zero = u32x4_splat(0);
+		let v_bit_mask = u32x4(8, 4, 2, 1);
+
+		// Align up to a nibble boundary (4 pixels) relative to the bit offset.
+		while i < cx && ((ix + i) & 3) != 0 {
+			let b = ix + i;
+			let set = (bits[b >> 3] >> (7 - (b & 7))) & 1 == 1;
+			if !transparent || set {
+				dst[i * 4..i * 4 + 4].copy_from_slice(if set { &uf } else { &ub });
+			}
+			i += 1;
+		}
+		while i + 4 <= cx {
+			let b = ix + i;
+			let byte = bits[b >> 3];
+			let nibble = if (b & 7) == 0 { byte >> 4 } else { byte & 0x0f };
+			if transparent && nibble == 0 {
+				i += 4;
+				continue;
+			}
+			let mask = i32x4_ne(v128_and(u32x4_splat(nibble as u32), v_bit_mask), v_zero);
+			let dptr = &mut dst[i * 4..i * 4 + 16];
+			if transparent {
+				// SAFETY: dptr is 16 bytes; v128_load/v128_store permit unaligned wasm32 accesses.
+				unsafe {
+					let cur = v128_load(dptr.as_ptr() as *const v128);
+					v128_store(dptr.as_mut_ptr() as *mut v128, v128_bitselect(v_uf, cur, mask));
+				}
+			} else {
+				// SAFETY: dptr is 16 bytes; v128_store permits unaligned wasm32 accesses.
+				unsafe {
+					v128_store(dptr.as_mut_ptr() as *mut v128, v128_bitselect(v_uf, v_ub, mask));
+				}
+			}
+			i += 4;
+		}
+	}
+
+	// Native/scalar byte-at-a-time fast path when bit-aligned.
+	if i < cx {
+		while i < cx && ((ix + i) & 7) != 0 {
+			let b = ix + i;
+			let set = (bits[b >> 3] >> (7 - (b & 7))) & 1 == 1;
+			if !transparent || set {
+				dst[i * 4..i * 4 + 4].copy_from_slice(if set { &uf } else { &ub });
+			}
+			i += 1;
+		}
+		while i + 8 <= cx {
+			let byte = bits[(ix + i) >> 3];
+			if byte == 0 {
+				if !transparent {
+					fill_u32_row(&mut dst[i * 4..i * 4 + 32], ub);
+				}
+			} else if byte == 0xff {
+				fill_u32_row(&mut dst[i * 4..i * 4 + 32], uf);
+			} else {
+				for k in 0..8 {
+					let set = (byte >> (7 - k)) & 1 == 1;
+					if !transparent || set {
+						let p = (i + k) * 4;
+						dst[p..p + 4].copy_from_slice(if set { &uf } else { &ub });
+					}
+				}
+			}
+			i += 8;
+		}
+		while i < cx {
+			let b = ix + i;
+			let set = (bits[b >> 3] >> (7 - (b & 7))) & 1 == 1;
+			if !transparent || set {
+				dst[i * 4..i * 4 + 4].copy_from_slice(if set { &uf } else { &ub });
+			}
+			i += 1;
+		}
+	}
+	let _ = (uf_u32, ub_u32);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_s1d32_block(dst: &mut [u8], src: &[u8], dst_stride: usize, src_stride: usize, rows: usize, ix: usize, uf: [u8; 4], ub: [u8; 4], transparent: bool) {
+	let pixels = (dst_stride / 4) * rows;
+	#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+	if use_parallel(pixels) && dst_stride > 0 && src_stride > 0 {
+		use rayon::prelude::*;
+		dst.par_chunks_mut(dst_stride * BLIT_BAND_ROWS)
+			.zip(src.par_chunks(src_stride * BLIT_BAND_ROWS))
+			.for_each(|(dband, sband)| {
+				for (drow, srow) in dband.chunks_mut(dst_stride).zip(sband.chunks(src_stride)) {
+					expand_s1d32_row(drow, srow, ix, uf, ub, transparent);
+				}
+			});
+		return;
+	}
+	let _ = pixels;
+	for (drow, srow) in dst.chunks_mut(dst_stride).zip(src.chunks(src_stride)) {
+		expand_s1d32_row(drow, srow, ix, uf, ub, transparent);
+	}
+}
+
+fn transparent_blt_row_32(dst: &mut [u8], src: &[u8], trans_color: u32) {
+	#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+	{
+		use core::arch::wasm32::{i32x4_eq, u32x4_splat, v128, v128_bitselect, v128_load, v128_store};
+		let key = u32x4_splat(trans_color);
+		let mut dchunks = dst.chunks_exact_mut(16);
+		let mut schunks = src.chunks_exact(16);
+		for (d, s) in (&mut dchunks).zip(&mut schunks) {
+			// SAFETY: chunks_exact guarantees 16 bytes; v128_load/v128_store allow unaligned wasm32 accesses.
+			unsafe {
+				let sv = v128_load(s.as_ptr() as *const v128);
+				let dv = v128_load(d.as_ptr() as *const v128);
+				let eq = i32x4_eq(sv, key);
+				v128_store(d.as_mut_ptr() as *mut v128, v128_bitselect(dv, sv, eq));
+			}
+		}
+		for (d, s) in dchunks.into_remainder().chunks_exact_mut(4).zip(schunks.remainder().chunks_exact(4)) {
+			if u32::from_le_bytes([s[0], s[1], s[2], s[3]]) != trans_color {
+				d.copy_from_slice(s);
+			}
+		}
+		return;
+	}
+	#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+	{
+		for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+			if u32::from_le_bytes([s[0], s[1], s[2], s[3]]) != trans_color {
+				d.copy_from_slice(s);
+			}
+		}
+	}
+}
+
+fn transparent_blt_block(dst: &mut [u8], src: &[u8], row_bytes: usize, rows: usize, trans_color: u32) {
+	let pixels = (row_bytes / 4) * rows;
+	#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+	if use_parallel(pixels) && row_bytes > 0 {
+		use rayon::prelude::*;
+		dst.par_chunks_mut(row_bytes * BLIT_BAND_ROWS)
+			.zip(src.par_chunks(row_bytes * BLIT_BAND_ROWS))
+			.for_each(|(dband, sband)| {
+				for (drow, srow) in dband.chunks_mut(row_bytes).zip(sband.chunks(row_bytes)) {
+					transparent_blt_row_32(drow, srow, trans_color);
+				}
+			});
+		return;
+	}
+	let _ = pixels;
+	for (drow, srow) in dst.chunks_mut(row_bytes).zip(src.chunks(row_bytes)) {
+		transparent_blt_row_32(drow, srow, trans_color);
+	}
+}
+
+fn alpha_blend_row_32(dst: &mut [u8], src: &[u8], sca: u8, per_pixel_alpha: bool) {
+	if !per_pixel_alpha {
+		if sca == 255 {
+			dst.copy_from_slice(src);
+			return;
+		}
+		if sca == 0 {
+			return;
+		}
+		let a = sca as u32;
+		let inv = 255 - a;
+		#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+		{
+			use core::arch::wasm32::{u16x8_add, u16x8_extmul_low_u8x16, u16x8_shr, u16x8_splat, u8x16_narrow_i16x8, u8x16_splat, v128, v128_load64_zero, v128_store64_lane};
+			let va = u8x16_splat(sca);
+			let vinv = u8x16_splat(inv as u8);
+			let v128 = u16x8_splat(128);
+			let mut dchunks = dst.chunks_exact_mut(8);
+			let mut schunks = src.chunks_exact(8);
+			for (d, s) in (&mut dchunks).zip(&mut schunks) {
+				// SAFETY: chunks_exact(8) guarantees 8 bytes; v128_load64_zero/v128_store64_lane handle unaligned wasm32 accesses.
+				unsafe {
+					let sv = v128_load64_zero(s.as_ptr() as *const u64);
+					let dv = v128_load64_zero(d.as_ptr() as *const u64);
+					let sv16 = u16x8_extmul_low_u8x16(sv, va);
+					let dv16 = u16x8_extmul_low_u8x16(dv, vinv);
+					let sum = u16x8_add(u16x8_add(sv16, dv16), v128);
+					let out16 = u16x8_shr(u16x8_add(sum, u16x8_shr(sum, 8)), 8);
+					let out8: v128 = u8x16_narrow_i16x8(out16, out16);
+					v128_store64_lane::<0>(out8, d.as_mut_ptr() as *mut u64);
+				}
+			}
+			for (d, s) in dchunks.into_remainder().iter_mut().zip(schunks.remainder().iter()) {
+				*d = div255_round(*s as u32 * a + *d as u32 * inv);
+			}
+			return;
+		}
+		#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+		{
+			for (d, s) in dst.iter_mut().zip(src.iter()) {
+				*d = div255_round(*s as u32 * a + *d as u32 * inv);
+			}
+			return;
+		}
+	}
+
+	if sca == 0 {
+		return;
+	}
+	let sca_u = sca as u32;
+	for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+		let (sb, sg, sr, sa) = if sca == 255 {
+			(s[0] as u32, s[1] as u32, s[2] as u32, s[3] as u32)
+		} else {
+			(
+				div255_round(s[0] as u32 * sca_u) as u32,
+				div255_round(s[1] as u32 * sca_u) as u32,
+				div255_round(s[2] as u32 * sca_u) as u32,
+				div255_round(s[3] as u32 * sca_u) as u32,
+			)
+		};
+		if sa == 255 {
+			d[0] = sb as u8;
+			d[1] = sg as u8;
+			d[2] = sr as u8;
+			d[3] = 255;
+		} else if sa > 0 {
+			let inv = 255 - sa;
+			d[0] = sb.saturating_add(div255_round(d[0] as u32 * inv) as u32).min(255) as u8;
+			d[1] = sg.saturating_add(div255_round(d[1] as u32 * inv) as u32).min(255) as u8;
+			d[2] = sr.saturating_add(div255_round(d[2] as u32 * inv) as u32).min(255) as u8;
+			d[3] = sa.saturating_add(div255_round(d[3] as u32 * inv) as u32).min(255) as u8;
+		}
+	}
+}
+
+fn alpha_blend_block(dst: &mut [u8], src: &[u8], row_bytes: usize, rows: usize, sca: u8, per_pixel_alpha: bool) {
+	let pixels = (row_bytes / 4) * rows;
+	#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+	if use_parallel(pixels) && row_bytes > 0 {
+		use rayon::prelude::*;
+		dst.par_chunks_mut(row_bytes * BLIT_BAND_ROWS)
+			.zip(src.par_chunks(row_bytes * BLIT_BAND_ROWS))
+			.for_each(|(dband, sband)| {
+				for (drow, srow) in dband.chunks_mut(row_bytes).zip(sband.chunks(row_bytes)) {
+					alpha_blend_row_32(drow, srow, sca, per_pixel_alpha);
+				}
+			});
+		return;
+	}
+	let _ = pixels;
+	for (drow, srow) in dst.chunks_mut(row_bytes).zip(src.chunks(row_bytes)) {
+		alpha_blend_row_32(drow, srow, sca, per_pixel_alpha);
+	}
+}
+
+fn stretch_nearest_32_block(dst: &mut [u8], src: &[u8], dw: usize, dh: usize, sw: usize, sh: usize) {
+	let dst_row_bytes = dw * 4;
+	let src_row_bytes = sw * 4;
+	let stretch_row = |dy: usize, drow: &mut [u8]| {
+		let sy = ((dy as u64) * (sh as u64) / (dh as u64)) as usize;
+		let srow = &src[sy * src_row_bytes..(sy + 1) * src_row_bytes];
+		for dx in 0..dw {
+			let sx = ((dx as u64) * (sw as u64) / (dw as u64)) as usize;
+			drow[dx * 4..dx * 4 + 4].copy_from_slice(&srow[sx * 4..sx * 4 + 4]);
+		}
+	};
+	#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+	if use_parallel(dw * dh) && dst_row_bytes > 0 {
+		use rayon::prelude::*;
+		dst.par_chunks_mut(dst_row_bytes * BLIT_BAND_ROWS).enumerate().for_each(|(b, band)| {
+			for (i, drow) in band.chunks_mut(dst_row_bytes).enumerate() {
+				stretch_row(b * BLIT_BAND_ROWS + i, drow);
+			}
+		});
+		return;
+	}
+	for (dy, drow) in dst.chunks_mut(dst_row_bytes).enumerate() {
+		stretch_row(dy, drow);
+	}
+}
+
+#[inline]
+fn lerp_gradient_bgra(c0: (i32, i32, i64, i64, i64), c1: (i32, i32, i64, i64, i64), pos: i64, span: i64) -> u32 {
+	let r = ((c0.2 + ((c1.2 - c0.2) * pos) / span) >> 8).clamp(0, 255) as u32;
+	let g = ((c0.3 + ((c1.3 - c0.3) * pos) / span) >> 8).clamp(0, 255) as u32;
+	let b = ((c0.4 + ((c1.4 - c0.4) * pos) / span) >> 8).clamp(0, 255) as u32;
+	b | (g << 8) | (r << 16)
+}
+
+fn render_gradient_rect(dst: &mut [u8], row_bytes: usize, cy: usize, clipped: (i32, i32, i32, i32), v0: (i32, i32, i64, i64, i64), v1: (i32, i32, i64, i64, i64), vertical: bool) {
+	if vertical {
+		let y0 = v0.1.min(v1.1) as i64;
+		let span = (v1.1 as i64 - v0.1 as i64).abs().max(1);
+		let (c0, c1) = if v0.1 <= v1.1 { (v0, v1) } else { (v1, v0) };
+		for y in 0..cy {
+			let pos = (clipped.1 as i64 + y as i64 - y0).clamp(0, span);
+			fill_u32_row(&mut dst[y * row_bytes..(y + 1) * row_bytes], lerp_gradient_bgra(c0, c1, pos, span).to_le_bytes());
+		}
+	} else {
+		let x0 = v0.0.min(v1.0) as i64;
+		let span = (v1.0 as i64 - v0.0 as i64).abs().max(1);
+		let (c0, c1) = if v0.0 <= v1.0 { (v0, v1) } else { (v1, v0) };
+		let w = row_bytes / 4;
+		for x in 0..w {
+			let pos = (clipped.0 as i64 + x as i64 - x0).clamp(0, span);
+			let color = lerp_gradient_bgra(c0, c1, pos, span).to_le_bytes();
+			dst[x * 4..x * 4 + 4].copy_from_slice(&color);
+		}
+		for y in 1..cy {
+			dst.copy_within(0..row_bytes, y * row_bytes);
+		}
 	}
 }
 
@@ -1723,5 +2907,251 @@ mod tests {
 		assert!(!hle.callback(&mut m.cpu, &mut m.board.hw));
 		assert!(!hle.traps[0].active);
 		assert!(!hle.by_phys.contains_key(&0x1000));
+	}
+
+	#[test]
+	fn env_mode_defaults_to_gdi_only() {
+		assert_eq!(parse_env_mode(None), (true, false));
+		assert_eq!(parse_env_mode(Some("")), (true, false));
+		assert_eq!(parse_env_mode(Some("gdi")), (true, false));
+		assert_eq!(parse_env_mode(Some(" GDI ")), (true, false));
+		assert_eq!(parse_env_mode(Some("0")), (false, false));
+		assert_eq!(parse_env_mode(Some("false")), (false, false));
+		assert_eq!(parse_env_mode(Some("OFF")), (false, false));
+		assert_eq!(parse_env_mode(Some("all")), (true, true));
+		assert_eq!(parse_env_mode(Some("1")), (true, true));
+		assert_eq!(parse_env_mode(Some("true")), (true, true));
+		assert_eq!(parse_env_mode(Some("on")), (true, true));
+		if std::env::var_os("VIBEBOX_WIN32K_HLE").is_none()
+			&& std::env::var_os("VIBEBOX_WIN32K_ENG").is_none()
+			&& std::env::var_os("VIBEBOX_WIN32K_OFF").is_none()
+		{
+			let hle = Win32kHle::default();
+			assert!(hle.enabled);
+			for (i, t) in TARGETS.iter().enumerate() {
+				let expect_on = t.group == Group::Gdi && !t.name.starts_with("Eng");
+				assert_eq!(hle.states[i].enabled, expect_on, "unexpected default for {}", t.name);
+			}
+		}
+	}
+
+	#[test]
+	fn div255_round_is_exact_for_all_products() {
+		for x in 0u32..=65025 {
+			assert_eq!(div255_round(x), ((x + 127) / 255) as u8, "mismatch at x={}", x);
+		}
+	}
+
+	#[test]
+	fn expand_s1d32_row_matches_reference() {
+		let uf = [0x11u8, 0x22, 0x33, 0x44];
+		let ub = [0xaau8, 0xbb, 0xcc, 0xdd];
+		let bits: Vec<u8> = (0..32u8).map(|i| i.wrapping_mul(73) ^ 0xa5).collect();
+		for transparent in [false, true] {
+			for ix in 0..8usize {
+				for cx in [1usize, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 129] {
+					let mut got = vec![0x5eu8; cx * 4];
+					let mut expected = got.clone();
+					for i in 0..cx {
+						let b = ix + i;
+						let set = (bits[b >> 3] >> (7 - (b & 7))) & 1 == 1;
+						if !transparent || set {
+							expected[i * 4..i * 4 + 4].copy_from_slice(if set { &uf } else { &ub });
+						}
+					}
+					expand_s1d32_row(&mut got, &bits, ix, uf, ub, transparent);
+					assert_eq!(got, expected, "transparent={} ix={} cx={}", transparent, ix, cx);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn alpha_and_transparent_and_fill_rows_match_reference() {
+		let mut row = vec![0u8; 17 * 4];
+		fill_u32_row(&mut row, 0x1234_5678u32.to_le_bytes());
+		for px in row.chunks_exact(4) {
+			assert_eq!(px, &0x1234_5678u32.to_le_bytes());
+		}
+
+		let src = [
+			0x11, 0x22, 0x33, 0x00, // key
+			0xaa, 0xbb, 0xcc, 0xff, // copy
+			0x11, 0x22, 0x33, 0x00, // key
+			0x44, 0x55, 0x66, 0x80, // copy
+			0x77, 0x88, 0x99, 0x00, // copy
+		];
+		let mut dst = [0xeeu8; 20];
+		transparent_blt_row_32(&mut dst, &src, 0x0033_2211);
+		assert_eq!(&dst[0..4], &[0xee; 4]);
+		assert_eq!(&dst[4..8], &[0xaa, 0xbb, 0xcc, 0xff]);
+		assert_eq!(&dst[8..12], &[0xee; 4]);
+		assert_eq!(&dst[12..16], &[0x44, 0x55, 0x66, 0x80]);
+		assert_eq!(&dst[16..20], &[0x77, 0x88, 0x99, 0x00]);
+
+		let mut cdst = [20u8, 40, 60, 255, 100, 150, 200, 255, 0, 10, 20, 30];
+		let csrc = [200u8, 100, 50, 255, 10, 20, 30, 255, 255, 255, 255, 255];
+		let mut cexp = cdst;
+		for (d, s) in cexp.iter_mut().zip(csrc.iter()) {
+			*d = ((*s as u32 * 128 + *d as u32 * 127 + 127) / 255) as u8;
+		}
+		alpha_blend_row_32(&mut cdst, &csrc, 128, false);
+		assert_eq!(cdst, cexp);
+
+		// Premultiplied per-pixel alpha with sca=255.
+		let mut pdst = [100u8, 100, 100, 255, 50, 60, 70, 200];
+		let psrc = [10u8, 20, 30, 128, 40, 50, 60, 255];
+		alpha_blend_row_32(&mut pdst, &psrc, 255, true);
+		assert_eq!(pdst[0], 10 + ((100u32 * 127 + 127) / 255) as u8);
+		assert_eq!(pdst[1], 20 + ((100u32 * 127 + 127) / 255) as u8);
+		assert_eq!(pdst[2], 30 + ((100u32 * 127 + 127) / 255) as u8);
+		assert_eq!(pdst[3], 255);
+		assert_eq!(&pdst[4..8], &[40, 50, 60, 255]);
+	}
+
+	fn make_paged_32bit_machine() -> crate::machine::Machine {
+		use crate::machine::{ColdBootConfig, Machine};
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(2 << 20)
+				.with_bios_rom(vec![0x90; 0x10000]),
+		)
+		.unwrap();
+		// Identity-map the first 2 MiB using a single page directory + page table.
+		let pd = 0x10_0000usize;
+		let pt = 0x10_1000usize;
+		m.board.hw.ram[pd..pd + 4].copy_from_slice(&((pt as u32) | 0x07).to_le_bytes());
+		for i in 0..512u32 {
+			let off = pt + (i as usize) * 4;
+			m.board.hw.ram[off..off + 4].copy_from_slice(&((i * 0x1000) | 0x07).to_le_bytes());
+		}
+		m.cpu.mode = Mode::Bits32;
+		m.cpu.sys.cpl = 0;
+		m.cpu.sys.cr0 = 0x8000_0001;
+		m.cpu.sys.cr3 = pd as u64;
+		m.cpu.seg[CS].base = 0;
+		m.cpu.seg[CS].big = true;
+		m.cpu.seg[SS].base = 0;
+		m.cpu.seg[SS].big = true;
+		m.cpu.gpr[4] = 0x11_0000;
+		m
+	}
+
+	fn write_surf(ram: &mut [u8], va: u32, cx: i32, cy: i32, scan0: u32, delta: i32, fmt: u32, i_type: u16) {
+		let b = va as usize;
+		ram[b + 0x10..b + 0x14].copy_from_slice(&cx.to_le_bytes());
+		ram[b + 0x14..b + 0x18].copy_from_slice(&cy.to_le_bytes());
+		ram[b + 0x20..b + 0x24].copy_from_slice(&scan0.to_le_bytes());
+		ram[b + 0x24..b + 0x28].copy_from_slice(&delta.to_le_bytes());
+		ram[b + 0x2c..b + 0x30].copy_from_slice(&fmt.to_le_bytes());
+		ram[b + 0x30..b + 0x32].copy_from_slice(&i_type.to_le_bytes());
+	}
+
+	fn write_rect(ram: &mut [u8], va: u32, l: i32, t: i32, r: i32, bt: i32) {
+		let b = va as usize;
+		ram[b..b + 4].copy_from_slice(&l.to_le_bytes());
+		ram[b + 4..b + 8].copy_from_slice(&t.to_le_bytes());
+		ram[b + 8..b + 12].copy_from_slice(&r.to_le_bytes());
+		ram[b + 12..b + 16].copy_from_slice(&bt.to_le_bytes());
+	}
+
+	fn push_stdcall_frame(ram: &mut [u8], esp: u32, ra: u32, args: &[u32]) {
+		let b = esp as usize;
+		ram[b..b + 4].copy_from_slice(&ra.to_le_bytes());
+		for (i, a) in args.iter().enumerate() {
+			let o = b + 4 + i * 4;
+			ram[o..o + 4].copy_from_slice(&a.to_le_bytes());
+		}
+	}
+
+	#[test]
+	fn eng_exports_execute_and_decline_safely() {
+		let mut m = make_paged_32bit_machine();
+		let mut hle = Win32kHle::default();
+		let src_surf = 0x12_0000u32;
+		let dst_surf = 0x12_0100u32;
+		let src_bits = 0x13_0000u32;
+		let dst_bits = 0x14_0000u32;
+		let rc_dst = 0x12_0200u32;
+		let rc_src = 0x12_0220u32;
+		let pt_src = 0x12_0240u32;
+		let pbo = 0x12_0260u32;
+		let pblend = 0x12_0280u32;
+		let verts = 0x12_0300u32;
+		let mesh = 0x12_0340u32;
+
+		write_surf(&mut m.board.hw.ram, src_surf, 4, 4, src_bits, 16, BMF_32BPP, 0);
+		write_surf(&mut m.board.hw.ram, dst_surf, 4, 4, dst_bits, 16, BMF_32BPP, 0);
+		write_rect(&mut m.board.hw.ram, rc_dst, 0, 0, 4, 4);
+		write_rect(&mut m.board.hw.ram, rc_src, 0, 0, 4, 4);
+		m.board.hw.ram[pt_src as usize..pt_src as usize + 8].copy_from_slice(&[0; 8]);
+		m.board.hw.ram[pbo as usize..pbo as usize + 4].copy_from_slice(&0x0011_2233u32.to_le_bytes());
+		m.board.hw.ram[pblend as usize..pblend as usize + 4].copy_from_slice(&[0, 0, 255, 0]);
+		for i in 0..16u32 {
+			let o = src_bits as usize + (i as usize) * 4;
+			m.board.hw.ram[o..o + 4].copy_from_slice(&(0x00a0_0000u32 + i).to_le_bytes());
+		}
+
+		// EngCopyBits
+		push_stdcall_frame(&mut m.board.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, rc_dst, pt_src]);
+		let mut ctx = Ctx { cpu: &mut m.cpu, hw: &mut m.board.hw };
+		assert!(matches!(hle.eng_copy_bits(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(ctx.cpu.gpr[0], 1);
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x00a0_0000u32.to_le_bytes());
+
+		// EngBitBlt PATCOPY solid fill
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, 0, 0, rc_dst, 0, 0, pbo, 0, ROP4_PATCOPY]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize + 60..dst_bits as usize + 64], &0x0011_2233u32.to_le_bytes());
+
+		// EngBitBlt declines unsupported ROP4
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, 0, rc_dst, pt_src, 0, 0, 0, 0x6666]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Decline)));
+
+		// EngTransparentBlt skips matching key pixels
+		let key = 0x00a0_0000u32;
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, rc_dst, rc_src, key, 0]);
+		assert!(matches!(hle.eng_transparent_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x0011_2233u32.to_le_bytes());
+		assert_eq!(&ctx.hw.ram[dst_bits as usize + 4..dst_bits as usize + 8], &0x00a0_0001u32.to_le_bytes());
+
+		// EngAlphaBlend constant alpha 255 copies source
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, rc_dst, rc_src, pblend]);
+		assert!(matches!(hle.eng_alpha_blend(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x00a0_0000u32.to_le_bytes());
+
+		// EngStretchBlt 2x2 -> 4x4 COLORONCOLOR
+		write_rect(&mut ctx.hw.ram, rc_src, 0, 0, 2, 2);
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, 0, 0, 0, rc_dst, rc_src, 0, COLORONCOLOR]);
+		assert!(matches!(hle.eng_stretch_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x00a0_0000u32.to_le_bytes());
+		assert_eq!(&ctx.hw.ram[dst_bits as usize + 8..dst_bits as usize + 12], &0x00a0_0001u32.to_le_bytes());
+
+		// EngGradientFill horizontal rect from black to white
+		ctx.hw.ram[verts as usize..verts as usize + 16].copy_from_slice(&[0u8; 16]);
+		let v1 = verts as usize + 16;
+		ctx.hw.ram[v1..v1 + 4].copy_from_slice(&4i32.to_le_bytes());
+		ctx.hw.ram[v1 + 4..v1 + 8].copy_from_slice(&4i32.to_le_bytes());
+		ctx.hw.ram[v1 + 8..v1 + 10].copy_from_slice(&0xff00u16.to_le_bytes());
+		ctx.hw.ram[v1 + 10..v1 + 12].copy_from_slice(&0xff00u16.to_le_bytes());
+		ctx.hw.ram[v1 + 12..v1 + 14].copy_from_slice(&0xff00u16.to_le_bytes());
+		ctx.hw.ram[mesh as usize..mesh as usize + 4].copy_from_slice(&0u32.to_le_bytes());
+		ctx.hw.ram[mesh as usize + 4..mesh as usize + 8].copy_from_slice(&1u32.to_le_bytes());
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, verts, 2, mesh, 1, 0, 0, GRADIENT_FILL_RECT_H]);
+		assert!(matches!(hle.eng_gradient_fill(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0u32.to_le_bytes());
+		assert_eq!(u32::from_le_bytes(ctx.hw.ram[dst_bits as usize + 12..dst_bits as usize + 16].try_into().unwrap()), 0x00bf_bfbf);
+
+		// Unmapped surface pointer returns None (clean decline in callback)
+		write_surf(&mut ctx.hw.ram, dst_surf, 4, 4, 0xdead_0000, 16, BMF_32BPP, 0);
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, rc_dst, pt_src]);
+		assert!(hle.eng_copy_bits(&mut ctx, 0).is_none());
 	}
 }
