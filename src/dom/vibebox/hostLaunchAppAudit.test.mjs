@@ -226,3 +226,10 @@ test('short/unprefixed/exe guest aliases resolve cleanly to real apps and NT-ker
 		assert.equal(res.target, expected, `${input} resolved to ${res.target}, expected ${expected}`);
 	}
 });
+
+test('suite-qualified display names resolve cleanly without Unknown in-VM app id errors', () => {
+	const vscode = resolveHostLaunchTarget('Visual Studio Code (vibeOS Suite)');
+	assert.deepEqual(vscode, { kind: 'alias', appId: 'vscode' });
+	const supermium = resolveHostLaunchTarget('Supermium (vibeOS Suite)');
+	assert.deepEqual(supermium, { kind: 'alias', appId: 'supermium' });
+});

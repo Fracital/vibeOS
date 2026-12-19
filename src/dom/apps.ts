@@ -2132,6 +2132,17 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: (args) => api.openBrowser(args[0]),
 		},
 		{
+			id: 'supermium',
+			name: 'Supermium',
+			genericName: 'Web Browser',
+			comment: 'Browse live websites in Supermium via the Stomp proxy',
+			icon: 'apps/16/internet-web-browser.png',
+			categories: ['Network', 'WebBrowser'],
+			keywords: ['supermium', 'chrome', 'chromium', 'browser', 'web', 'stomp', 'krunk'],
+			accepts: 'urls',
+			launch: (args) => api.openBrowser(args[0]),
+		},
+		{
 			id: 'msedge',
 			name: 'Microsoft Edge (Legacy)',
 			genericName: 'Web Browser',

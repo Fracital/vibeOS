@@ -90,6 +90,7 @@ const files = [
 	win16App('IEXPLORE.EXE', 'browser'),
 	win16App('MSEDGE.EXE', 'msedge'),
 	win16App('SOL.EXE', 'win2k-sol'),
+	win16App('SUPERMIUM.EXE', 'supermium'),
 	win16App('VESKTOP.EXE', 'vesktop'),
 	win16App('VSCODE.EXE', 'vscode'),
 	win16App('WINMINE.EXE', 'win2k-winmine'),
@@ -114,6 +115,7 @@ const files = [
 	// INTERNET/
 	win16App('INTERNET/IEXPLORE.EXE', 'browser'),
 	win16App('INTERNET/MSEDGE.EXE', 'msedge'),
+	win16App('INTERNET/SUPERMIUM.EXE', 'supermium'),
 	win16App('INTERNET/KMELEON.EXE', 'vapp-kmforwin2k'),
 	win16App('INTERNET/LYNX.EXE', 'vapp-lynx'),
 	win16App('INTERNET/MSIMN.EXE', 'vapp-outlook-express'),

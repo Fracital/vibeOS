@@ -118,6 +118,9 @@ export const GUEST_HOST_APP_ALIASES: Readonly<Record<string, string>> = Object.f
 	iexplore: 'browser',
 	'internet-explorer': 'browser',
 	'vapp-internet-explorer': 'browser',
+	supermium: 'supermium',
+	chrome: 'supermium',
+	chromium: 'supermium',
 	control: 'settings',
 	systemsettings: 'settings',
 	settings: 'settings',
@@ -337,8 +340,10 @@ export function resolveHostLaunchTarget(rawAppId: string): ResolvedHostLaunchTar
 	if (!trimmed) return null;
 
 	const lower = trimmed.toLowerCase();
-	const basename = lower.split(/[\\/]/).pop() ?? lower;
+	const cleaned = lower.replace(/\s*\((vibeos(?:\s+suite)?|vibebox|vibedos)\)\s*$/i, '').trim();
+	const basename = cleaned.split(/[\\/]/).pop() ?? cleaned;
 	const withoutExt = basename.replace(/\.(exe|com|bat|cmd|cpl|msc)$/i, '');
+	const slug = withoutExt.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
 	// Built-in Win32 bundle keys like "win2k-calc@winxp", "win11-powershell@win11",
 	// or "vapp-win2k-calc@winxp" (from openVabBundleApp) map to their registered Win32 app.
@@ -352,11 +357,13 @@ export function resolveHostLaunchTarget(rawAppId: string): ResolvedHostLaunchTar
 		}
 	}
 
-	// Direct alias match (full lower, basename, or extension-stripped stem).
+	// Direct alias match (full lower, suite-stripped, basename, extension-stripped stem, or slug).
 	const aliased =
 		GUEST_HOST_APP_ALIASES[lower] ??
+		GUEST_HOST_APP_ALIASES[cleaned] ??
 		GUEST_HOST_APP_ALIASES[basename] ??
-		GUEST_HOST_APP_ALIASES[withoutExt];
+		GUEST_HOST_APP_ALIASES[withoutExt] ??
+		GUEST_HOST_APP_ALIASES[slug];
 	if (aliased) {
 		if (aliased.startsWith('vapp-')) {
 			return buildVappTarget(aliased.slice('vapp-'.length), undefined);
