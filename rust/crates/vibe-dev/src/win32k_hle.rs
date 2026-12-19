@@ -67,7 +67,7 @@ const MAX_GRADIENT_VERTS: u32 = 512;
 const MAX_GRADIENT_MESHES: u32 = 256;
 const STACK_ROW_BYTES: usize = 4096;
 #[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
-const MIN_PARALLEL_BLIT_PIXELS: usize = 65_536;
+const MIN_PARALLEL_BLIT_PIXELS: usize = 32_768;
 #[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
 const BLIT_BAND_ROWS: usize = 16;
 const MAX_POINTER: u32 = 256;
@@ -3153,5 +3153,11 @@ mod tests {
 		ctx.cpu.gpr[4] = 0x11_0000;
 		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, rc_dst, pt_src]);
 		assert!(hle.eng_copy_bits(&mut ctx, 0).is_none());
+	}
+
+	#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+	#[test]
+	fn min_parallel_blit_pixels_is_32k() {
+		assert_eq!(MIN_PARALLEL_BLIT_PIXELS, 32_768);
 	}
 }

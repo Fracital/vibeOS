@@ -208,6 +208,13 @@ fn canonical_auto_module_name(raw: &str) -> Option<&'static str> {
         "win32kfull.sys" => Some("win32kfull.sys"),
         "ci.dll" => Some("ci.dll"),
         "newdev.dll" => Some("newdev.dll"),
+        "user32.dll" => Some("user32.dll"),
+        "gdi32.dll" => Some("gdi32.dll"),
+        "comctl32.dll" => Some("comctl32.dll"),
+        "uxtheme.dll" => Some("uxtheme.dll"),
+        "msimg32.dll" => Some("msimg32.dll"),
+        "dwmapi.dll" => Some("dwmapi.dll"),
+        "shell32.dll" => Some("shell32.dll"),
         _ => None,
     }
 }
@@ -1109,6 +1116,14 @@ pub enum Win11TrapKind {
     GetTickCount,
     GetTickCount64,
     QueryPerformanceFrequency,
+    SystemParametersInfo,
+    AnimateWindow,
+    SetLayeredWindowAttributes,
+    DwmFlush,
+    GdiFlush,
+    AlphaBlend,
+    TransparentBlt,
+    GradientFill,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1346,6 +1361,47 @@ impl Hle64TrapTable {
             self.register_spec(module, "memset", Win11TrapKind::Memset, false);
             self.register_spec(module, "memcmp", Win11TrapKind::Memcmp, false);
         }
+
+        // Fast-UI traps for Win7/8.1/10/11 user-mode graphics and windowing modules.
+        self.register_spec(
+            "user32.dll",
+            "SystemParametersInfoW",
+            Win11TrapKind::SystemParametersInfo,
+            true,
+        );
+        self.register_spec(
+            "user32.dll",
+            "SystemParametersInfoA",
+            Win11TrapKind::SystemParametersInfo,
+            true,
+        );
+        self.register_spec(
+            "user32.dll",
+            "AnimateWindow",
+            Win11TrapKind::AnimateWindow,
+            true,
+        );
+        self.register_spec(
+            "user32.dll",
+            "SetLayeredWindowAttributes",
+            Win11TrapKind::SetLayeredWindowAttributes,
+            true,
+        );
+        self.register_spec("dwmapi.dll", "DwmFlush", Win11TrapKind::DwmFlush, true);
+        self.register_spec("gdi32.dll", "GdiFlush", Win11TrapKind::GdiFlush, true);
+        self.register_spec("msimg32.dll", "AlphaBlend", Win11TrapKind::AlphaBlend, true);
+        self.register_spec(
+            "msimg32.dll",
+            "TransparentBlt",
+            Win11TrapKind::TransparentBlt,
+            true,
+        );
+        self.register_spec(
+            "msimg32.dll",
+            "GradientFill",
+            Win11TrapKind::GradientFill,
+            true,
+        );
     }
 
     #[inline]
@@ -1933,6 +1989,85 @@ impl Hle64TrapTable {
                 }
                 ctx.record_saved_us(1);
                 Hle64Action::Return(1)
+            }
+            Win11TrapKind::SystemParametersInfo => {
+                // Only handle the 8 animation/fade SPI_GET* queries; leave SPI_GETDROPSHADOW (0x1024) alone.
+                let Some(action) = ctx.read_arg_u32(0) else {
+                    return Hle64Action::Decline;
+                };
+                let is_anim_or_fade = matches!(
+                    action,
+                    0x1002 | 0x1004 | 0x1006 | 0x1012 | 0x1014 | 0x1016 | 0x1018 | 0x1042
+                );
+                if !is_anim_or_fade {
+                    return Hle64Action::Decline;
+                }
+                let Some(pv_param) = ctx.read_arg(2) else {
+                    return Hle64Action::Decline;
+                };
+                if pv_param == 0 || !ctx.write_bytes(pv_param, &0u32.to_le_bytes()) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(10);
+                Hle64Action::Return(1)
+            }
+            Win11TrapKind::AnimateWindow => {
+                let dw_time = ctx.cpu.get_reg(Reg64::Rdx);
+                if dw_time == 0 || dw_time > 1 {
+                    ctx.cpu.set_reg(Reg64::Rdx, 1);
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::SetLayeredWindowAttributes => {
+                let alpha = ctx.cpu.get_reg(Reg64::R8) & 0xFF;
+                let flags = ctx.cpu.get_reg(Reg64::R9);
+                if (flags & 0x02) != 0 && (1..=254).contains(&alpha) {
+                    ctx.cpu.set_reg(Reg64::R8, 0xFF);
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::DwmFlush => {
+                ctx.record_saved_us(1000);
+                Hle64Action::Return(STATUS_SUCCESS)
+            }
+            Win11TrapKind::GdiFlush => {
+                ctx.record_saved_us(1);
+                Hle64Action::Return(1)
+            }
+            Win11TrapKind::AlphaBlend => {
+                let w_dest = ctx.read_arg_u32(3);
+                let h_dest = ctx.read_arg_u32(4);
+                if w_dest == Some(0) || h_dest == Some(0) {
+                    ctx.record_saved_us(5);
+                    return Hle64Action::Return(1);
+                }
+                if let Some(ftn) = ctx.read_arg_u32(10) {
+                    let src_const_alpha = (ftn >> 16) & 0xFF;
+                    let alpha_format = (ftn >> 24) & 0xFF;
+                    if src_const_alpha == 0 && alpha_format == 0 {
+                        ctx.record_saved_us(5);
+                        return Hle64Action::Return(1);
+                    }
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::TransparentBlt => {
+                let w_dest = ctx.read_arg_u32(3);
+                let h_dest = ctx.read_arg_u32(4);
+                if w_dest == Some(0) || h_dest == Some(0) {
+                    ctx.record_saved_us(5);
+                    return Hle64Action::Return(1);
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::GradientFill => {
+                let n_vertex = ctx.read_arg_u32(2);
+                let n_mesh = ctx.read_arg_u32(4);
+                if n_vertex == Some(0) || n_mesh == Some(0) {
+                    ctx.record_saved_us(5);
+                    return Hle64Action::Return(1);
+                }
+                Hle64Action::Decline
             }
         }
     }
@@ -2836,5 +2971,244 @@ mod tests {
             read_va_bytes(&ram, pt.cr3, stack_va + 0x100, 8, TranslateOptions64::default()).unwrap(),
             vec![0x42u8; 8]
         );
+    }
+
+    #[test]
+    fn executes_x64_fast_ui_traps_and_discovers_ui_modules() {
+        let mut ram = FlatRam64::new(0x40_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+
+        let stack_va = 0x0000_0000_0010_0000u64;
+        let data_va = 0x0000_0000_0020_0000u64;
+        pt.map_4k(&mut ram, stack_va, 0x5_0000, PTE_PRESENT | PTE_WRITABLE | PTE_USER);
+        pt.map_4k(&mut ram, data_va, 0x6_0000, PTE_PRESENT | PTE_WRITABLE | PTE_USER);
+
+        let user32_va = 0x0000_7FF9_1000_0000u64;
+        let dwmapi_va = 0x0000_7FF9_2000_0000u64;
+        let gdi32_va = 0x0000_7FF9_3000_0000u64;
+        let msimg32_va = 0x0000_7FF9_4000_0000u64;
+        for (va_base, pa_base) in [
+            (user32_va, 0x10_0000u64),
+            (dwmapi_va, 0x11_0000u64),
+            (gdi32_va, 0x12_0000u64),
+            (msimg32_va, 0x13_0000u64),
+        ] {
+            for i in 0..4u64 {
+                pt.map_4k(
+                    &mut ram,
+                    va_base + i * 0x1000,
+                    pa_base + i * 0x1000,
+                    PTE_PRESENT | PTE_WRITABLE | PTE_USER,
+                );
+            }
+        }
+
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            user32_va,
+            "user32.dll",
+            &[
+                ("SystemParametersInfoW", 0x1010, None),
+                ("SystemParametersInfoA", 0x1020, None),
+                ("AnimateWindow", 0x1030, None),
+                ("SetLayeredWindowAttributes", 0x1040, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            dwmapi_va,
+            "dwmapi.dll",
+            &[("DwmFlush", 0x1010, None)],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            gdi32_va,
+            "gdi32.dll",
+            &[("GdiFlush", 0x1010, None)],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            msimg32_va,
+            "msimg32.dll",
+            &[
+                ("AlphaBlend", 0x1010, None),
+                ("TransparentBlt", 0x1020, None),
+                ("GradientFill", 0x1030, None),
+            ],
+        );
+
+        let mut bridge = Hle64Bridge::new();
+        assert_eq!(bridge.auto_discover_and_patch(&mut ram, pt.cr3), 9);
+
+        let mut cpu = MockCpu64 {
+            cr3: pt.cr3,
+            cpl: 3,
+            ..Default::default()
+        };
+        let rsp = stack_va + 0x800;
+        let ret_rip = 0x0000_7FF7_5555_0000u64;
+        let out_va = data_va + 0x20;
+
+        // SystemParametersInfoW: animation query writes 0u32 and returns TRUE (1).
+        for spi in [0x1002u64, 0x1004, 0x1006, 0x1012, 0x1014, 0x1016, 0x1018, 0x1042] {
+            assert!(write_va_bytes(
+                &mut ram,
+                pt.cr3,
+                out_va,
+                &1u32.to_le_bytes(),
+                TranslateOptions64::default()
+            ));
+            setup_call(&mut cpu, &mut ram, user32_va + 0x1010, ret_rip, rsp, &[spi, 0, out_va, 0]);
+            assert!(bridge.handle_trap(&mut cpu, &mut ram));
+            assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+            assert_eq!(cpu.get_rip(), ret_rip);
+            assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(0));
+        }
+
+        // SystemParametersInfoW: SPI_GETDROPSHADOW (0x1024) declines and leaves output untouched.
+        assert!(write_va_bytes(
+            &mut ram,
+            pt.cr3,
+            out_va,
+            &1u32.to_le_bytes(),
+            TranslateOptions64::default()
+        ));
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1010, ret_rip, rsp, &[0x1024, 0, out_va, 0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(1));
+
+        // SystemParametersInfoW: null pvParam declines.
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1010, ret_rip, rsp, &[0x1002, 0, 0, 0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        // SystemParametersInfoA: animation query also writes 0u32 and returns TRUE (1).
+        assert!(write_va_bytes(
+            &mut ram,
+            pt.cr3,
+            out_va,
+            &1u32.to_le_bytes(),
+            TranslateOptions64::default()
+        ));
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1020, ret_rip, rsp, &[0x1016, 0, out_va, 0]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(0));
+
+        // AnimateWindow: rewrites RDX (dwTime) to 1 when 0 or > 1 and declines to guest code.
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1030, ret_rip, rsp, &[0x1234, 250, 0x10]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rdx), 1);
+
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1030, ret_rip, rsp, &[0x1234, 0, 0x10]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rdx), 1);
+
+        // SetLayeredWindowAttributes: rewrites R8 (bAlpha) to 0xff when LWA_ALPHA (0x02) set and 1..=254.
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1040, ret_rip, rsp, &[0x1234, 0, 128, 0x02]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::R8), 0xFF);
+
+        // SetLayeredWindowAttributes: leaves R8 alone when LWA_ALPHA is clear or alpha is 0.
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1040, ret_rip, rsp, &[0x1234, 0, 128, 0x01]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::R8), 128);
+
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1040, ret_rip, rsp, &[0x1234, 0, 0, 0x02]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::R8), 0);
+
+        // DwmFlush returns S_OK (0) and GdiFlush returns TRUE (1).
+        setup_call(&mut cpu, &mut ram, dwmapi_va + 0x1010, ret_rip, rsp, &[]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), STATUS_SUCCESS);
+        assert_eq!(cpu.get_rip(), ret_rip);
+
+        setup_call(&mut cpu, &mut ram, gdi32_va + 0x1010, ret_rip, rsp, &[]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        assert_eq!(cpu.get_rip(), ret_rip);
+
+        // AlphaBlend: zero destination area fast-returns TRUE (1).
+        setup_call(
+            &mut cpu,
+            &mut ram,
+            msimg32_va + 0x1010,
+            ret_rip,
+            rsp,
+            &[1, 0, 0, 0, 10, 2, 0, 0, 10, 10, 0x00FF_0000],
+        );
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+
+        // AlphaBlend: zero srcConstAlpha and alphaFormat fast-returns TRUE (1).
+        setup_call(
+            &mut cpu,
+            &mut ram,
+            msimg32_va + 0x1010,
+            ret_rip,
+            rsp,
+            &[1, 0, 0, 10, 10, 2, 0, 0, 10, 10, 0x0000_0000],
+        );
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+
+        // AlphaBlend: non-zero area and alpha declines cleanly.
+        setup_call(
+            &mut cpu,
+            &mut ram,
+            msimg32_va + 0x1010,
+            ret_rip,
+            rsp,
+            &[1, 0, 0, 10, 10, 2, 0, 0, 10, 10, 0x00FF_0000],
+        );
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        // TransparentBlt: zero hDest fast-returns TRUE (1); non-zero declines.
+        setup_call(
+            &mut cpu,
+            &mut ram,
+            msimg32_va + 0x1020,
+            ret_rip,
+            rsp,
+            &[1, 0, 0, 10, 0],
+        );
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+
+        setup_call(
+            &mut cpu,
+            &mut ram,
+            msimg32_va + 0x1020,
+            ret_rip,
+            rsp,
+            &[1, 0, 0, 10, 10],
+        );
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        // GradientFill: zero nVertex or nMesh fast-returns TRUE (1); non-zero declines.
+        setup_call(
+            &mut cpu,
+            &mut ram,
+            msimg32_va + 0x1030,
+            ret_rip,
+            rsp,
+            &[1, data_va, 0, data_va + 0x40, 2, 0],
+        );
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+
+        setup_call(
+            &mut cpu,
+            &mut ram,
+            msimg32_va + 0x1030,
+            ret_rip,
+            rsp,
+            &[1, data_va, 2, data_va + 0x40, 1, 0],
+        );
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
     }
 }

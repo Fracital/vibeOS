@@ -56,6 +56,11 @@ const KNOWN_MODULES: &[&str] = &[
 	"gdi32.dll",
 	"user32.dll",
 	"advapi32.dll",
+	"comctl32.dll",
+	"uxtheme.dll",
+	"msimg32.dll",
+	"dwmapi.dll",
+	"shell32.dll",
 ];
 
 const CRC32_TABLE: [u32; 256] = make_crc32_table();
@@ -119,6 +124,16 @@ pub enum ReplaceKind {
 	InflateRect,
 	IntersectRect,
 	UnionRect,
+	// Win32 stdcall UI animation, flush, and zero-area graphics short-circuits
+	SystemParametersInfoW,
+	SystemParametersInfoA,
+	AnimateWindow,
+	SetLayeredWindowAttributes,
+	DwmFlush,
+	GdiFlush,
+	AlphaBlend,
+	TransparentBlt,
+	GradientFill,
 }
 
 impl ReplaceKind {
@@ -157,6 +172,15 @@ impl ReplaceKind {
 			"InflateRect" => Some((ReplaceKind::InflateRect, "InflateRect")),
 			"IntersectRect" => Some((ReplaceKind::IntersectRect, "IntersectRect")),
 			"UnionRect" => Some((ReplaceKind::UnionRect, "UnionRect")),
+			"SystemParametersInfoW" => Some((ReplaceKind::SystemParametersInfoW, "SystemParametersInfoW")),
+			"SystemParametersInfoA" => Some((ReplaceKind::SystemParametersInfoA, "SystemParametersInfoA")),
+			"AnimateWindow" => Some((ReplaceKind::AnimateWindow, "AnimateWindow")),
+			"SetLayeredWindowAttributes" => Some((ReplaceKind::SetLayeredWindowAttributes, "SetLayeredWindowAttributes")),
+			"DwmFlush" => Some((ReplaceKind::DwmFlush, "DwmFlush")),
+			"GdiFlush" => Some((ReplaceKind::GdiFlush, "GdiFlush")),
+			"AlphaBlend" => Some((ReplaceKind::AlphaBlend, "AlphaBlend")),
+			"TransparentBlt" => Some((ReplaceKind::TransparentBlt, "TransparentBlt")),
+			"GradientFill" => Some((ReplaceKind::GradientFill, "GradientFill")),
 			_ => None,
 		}
 	}
@@ -1006,6 +1030,15 @@ impl CallCtx<'_> {
 		self.read_u32(ss_base.checked_add(esp)?)
 	}
 
+	fn write_stack_u32(&mut self, offset: u32, val: u32) -> Option<()> {
+		if !self.cpu.seg[SS].big {
+			return None;
+		}
+		let ss_base = self.cpu.seg[SS].base as u32;
+		let esp = (self.cpu.gpr[4] as u32).checked_add(offset)?;
+		self.write_bytes(ss_base.checked_add(esp)?, &val.to_le_bytes())
+	}
+
 	/// Completes a 32-bit return: pops return address + `pop_bytes` (0 for cdecl,
 	/// `4 * argc` for stdcall), sets `EAX` if `ret_eax` is `Some`, and updates `EIP`.
 	fn finish_ret(&mut self, ret_addr: u32, pop_bytes: u32, ret_eax: Option<u32>) {
@@ -1051,6 +1084,16 @@ fn exec_kind(kind: ReplaceKind, ctx: &mut CallCtx<'_>) -> Option<u64> {
 		ReplaceKind::InflateRect => handle_inflate_rect(ctx),
 		ReplaceKind::IntersectRect => handle_intersect_rect(ctx),
 		ReplaceKind::UnionRect => handle_union_rect(ctx),
+		ReplaceKind::SystemParametersInfoW | ReplaceKind::SystemParametersInfoA => {
+			handle_system_parameters_info(ctx)
+		}
+		ReplaceKind::AnimateWindow => handle_animate_window(ctx),
+		ReplaceKind::SetLayeredWindowAttributes => handle_set_layered_window_attributes(ctx),
+		ReplaceKind::DwmFlush => handle_dwm_flush(ctx),
+		ReplaceKind::GdiFlush => handle_gdi_flush(ctx),
+		ReplaceKind::AlphaBlend => handle_alpha_blend(ctx),
+		ReplaceKind::TransparentBlt => handle_transparent_blt(ctx),
+		ReplaceKind::GradientFill => handle_gradient_fill(ctx),
 	}
 }
 
@@ -1630,6 +1673,110 @@ fn handle_lstrcpyn(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
 	ctx.write_bytes(dst, &bytes)?;
 	ctx.finish_ret(ret_addr, 12, Some(dst));
 	Some(25 + (copied as u64).max(1))
+}
+
+/// Reports animation and fade queries as disabled (FALSE) so menus and tooltips open
+/// without multi-frame transition delays. Intentionally leaves `SPI_GETDROPSHADOW` (0x1024)
+/// to the guest so menus and the Start menu keep authentic drop shadows.
+fn handle_system_parameters_info(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let ui_action = ctx.read_stack_u32(4)?;
+	let _ui_param = ctx.read_stack_u32(8)?;
+	let pv_param = ctx.read_stack_u32(12)?;
+	let _f_win_ini = ctx.read_stack_u32(16)?;
+	match ui_action {
+		0x1002 // SPI_GETMENUANIMATION
+		| 0x1004 // SPI_GETCOMBOBOXANIMATION
+		| 0x1006 // SPI_GETLISTBOXSMOOTHSCROLLING
+		| 0x1012 // SPI_GETMENUFADE
+		| 0x1014 // SPI_GETSELECTIONFADE
+		| 0x1016 // SPI_GETTOOLTIPANIMATION
+		| 0x1018 // SPI_GETTOOLTIPFADE
+		| 0x1042 // SPI_GETCLIENTAREAANIMATION
+		=> {}
+		_ => return None,
+	}
+	if pv_param == 0 {
+		return None;
+	}
+	ctx.write_bytes(pv_param, &0u32.to_le_bytes())?;
+	ctx.finish_ret(ret_addr, 16, Some(1));
+	Some(25)
+}
+
+/// Clamps `AnimateWindow` duration to 1 ms (0 defaults to 200 ms in Win32) and declines
+/// to guest `user32!AnimateWindow` so show/hide semantics stay intact.
+fn handle_animate_window(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let _hwnd = ctx.read_stack_u32(4)?;
+	let dw_time = ctx.read_stack_u32(8)?;
+	let _dw_flags = ctx.read_stack_u32(12)?;
+	if dw_time == 0 || dw_time > 1 {
+		let _ = ctx.write_stack_u32(8, 1);
+	}
+	None
+}
+
+/// Snaps translucent `LWA_ALPHA` values (1..=254) to opaque (255) and declines to the
+/// guest so hidden windows (`alpha == 0`) and `LWA_COLORKEY` stay unchanged.
+fn handle_set_layered_window_attributes(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let _hwnd = ctx.read_stack_u32(4)?;
+	let _cr_key = ctx.read_stack_u32(8)?;
+	let b_alpha = ctx.read_stack_u32(12)?;
+	let dw_flags = ctx.read_stack_u32(16)?;
+	const LWA_ALPHA: u32 = 0x02;
+	let alpha = b_alpha & 0xFF;
+	if (dw_flags & LWA_ALPHA) != 0 && (1..=254).contains(&alpha) {
+		let _ = ctx.write_stack_u32(12, 0xFF);
+	}
+	None
+}
+
+fn handle_dwm_flush(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	ctx.finish_ret(ret_addr, 0, Some(0)); // S_OK
+	Some(15)
+}
+
+fn handle_gdi_flush(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	ctx.finish_ret(ret_addr, 0, Some(1)); // TRUE
+	Some(15)
+}
+
+fn handle_alpha_blend(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let w_dest = ctx.read_stack_u32(16)?;
+	let h_dest = ctx.read_stack_u32(20)?;
+	let blend_fn = ctx.read_stack_u32(44)?;
+	let src_const_alpha = (blend_fn >> 16) & 0xFF;
+	let alpha_format = (blend_fn >> 24) & 0xFF;
+	if w_dest == 0 || h_dest == 0 || (src_const_alpha == 0 && alpha_format == 0) {
+		ctx.finish_ret(ret_addr, 44, Some(1));
+		return Some(20);
+	}
+	None
+}
+
+fn handle_transparent_blt(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let w_dest = ctx.read_stack_u32(16)?;
+	let h_dest = ctx.read_stack_u32(20)?;
+	if w_dest == 0 || h_dest == 0 {
+		ctx.finish_ret(ret_addr, 44, Some(1));
+		return Some(20);
+	}
+	None
+}
+
+fn handle_gradient_fill(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let n_vertex = ctx.read_stack_u32(12)?;
+	let n_mesh = ctx.read_stack_u32(20)?;
+	if n_vertex == 0 || n_mesh == 0 {
+		ctx.finish_ret(ret_addr, 24, Some(1));
+		return Some(20);
+	}
+	None
 }
 
 // -----------------------------------------------------------------------------------------
@@ -2247,5 +2394,206 @@ mod tests {
 		assert_eq!(m.cpu.rip as u32, strlen_pa as u32);
 		assert_eq!(&m.board.hw.ram[strlen_pa..strlen_pa + 3], &[0x55, 0x8B, 0xEC]);
 		assert_eq!(m.board.rust_replace.pending_rearm.len(), 1);
+	}
+
+	/// Sets up a guest call frame and steps one trap instruction expecting a clean decline
+	/// (restored prologue bytes and EIP rewound to `target_va`). Returns the post-trap ESP.
+	fn call_32_expect_decline(m: &mut Machine, code_va: u32, stack_top: u32, target_va: u32, args: &[u32]) -> u32 {
+		let mut esp = stack_top;
+		for &a in args.iter().rev() {
+			esp -= 4;
+			m.board.hw.w32(esp as usize, a);
+		}
+		esp -= 4;
+		m.board.hw.w32(esp as usize, code_va + 5);
+		m.cpu.gpr[4] = esp as u64;
+		m.cpu.rip = target_va as u64;
+		m.cpu.sys.halted = false;
+		m.cpu.step(&mut m.board).expect("decline step failed");
+		assert_eq!(m.cpu.rip as u32, target_va, "declined trap must rewind EIP");
+		assert_eq!(
+			&m.board.hw.ram[target_va as usize..target_va as usize + 3],
+			&[0x55, 0x8B, 0xEC],
+			"declined trap must restore original bytes"
+		);
+		esp
+	}
+
+	#[test]
+	fn wave3_ui_animation_flush_and_zero_area_handlers() {
+		let mut m = new_test_machine();
+
+		let u32_base = 0x0024_0000usize;
+		let u32_exports = [
+			"SystemParametersInfoW",
+			"SystemParametersInfoA",
+			"AnimateWindow",
+			"SetLayeredWindowAttributes",
+		];
+		let u32_map = build_synthetic_pe32(&mut m.board.hw.ram, u32_base, u32_base as u32, "user32.dll", &u32_exports);
+
+		let dwm_base = 0x0025_0000usize;
+		let dwm_map = build_synthetic_pe32(&mut m.board.hw.ram, dwm_base, dwm_base as u32, "dwmapi.dll", &["DwmFlush"]);
+
+		let gdi_base = 0x0026_0000usize;
+		let gdi_map = build_synthetic_pe32(&mut m.board.hw.ram, gdi_base, gdi_base as u32, "gdi32.dll", &["GdiFlush"]);
+
+		let msimg_base = 0x0027_0000usize;
+		let msimg_exports = ["AlphaBlend", "TransparentBlt", "GradientFill"];
+		let msimg_map = build_synthetic_pe32(&mut m.board.hw.ram, msimg_base, msimg_base as u32, "msimg32.dll", &msimg_exports);
+
+		let expected_count = u32_exports.len() + 1 + 1 + msimg_exports.len();
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), expected_count);
+
+		let code_va = 0x0010_0000u32;
+		let stack_top = 0x0018_0000u32;
+		let out_va = 0x0011_0000u32;
+
+		let read_u32_raw = |m: &Machine, va: u32| -> u32 {
+			u32::from_le_bytes(m.board.hw.ram[va as usize..va as usize + 4].try_into().unwrap())
+		};
+
+		// SystemParametersInfoW: SPI_GETMENUANIMATION (0x1002) and SPI_GETMENUFADE (0x1012) write 0, return 1.
+		for action in [0x1002u32, 0x1012u32] {
+			m.board.hw.w32(out_va as usize, 1);
+			let (eax, esp) = call_32(
+				&mut m,
+				code_va,
+				stack_top,
+				u32_map["SystemParametersInfoW"].1 as u32,
+				&[action, 0, out_va, 0],
+			);
+			assert_eq!((eax, esp), (1, stack_top));
+			assert_eq!(read_u32_raw(&m, out_va), 0);
+		}
+
+		// SystemParametersInfoW: SPI_GETDROPSHADOW (0x1024) must decline cleanly to preserve drop shadows.
+		m.board.hw.w32(out_va as usize, 1);
+		call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			u32_map["SystemParametersInfoW"].1 as u32,
+			&[0x1024, 0, out_va, 0],
+		);
+		assert_eq!(read_u32_raw(&m, out_va), 1);
+
+		// AnimateWindow: dwTime == 0 is rewritten to 1 and declined.
+		let esp = call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			u32_map["AnimateWindow"].1 as u32,
+			&[0x1234, 0, 0x10],
+		);
+		assert_eq!(read_u32_raw(&m, esp + 8), 1);
+
+		// AnimateWindow: dwTime > 1 is rewritten to 1 and declined.
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
+		let esp = call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			u32_map["AnimateWindow"].1 as u32,
+			&[0x1234, 200, 0x10],
+		);
+		assert_eq!(read_u32_raw(&m, esp + 8), 1);
+
+		// SetLayeredWindowAttributes: LWA_ALPHA with bAlpha=128 snaps to 255 and declines.
+		let esp = call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			u32_map["SetLayeredWindowAttributes"].1 as u32,
+			&[0x1234, 0, 128, 0x02],
+		);
+		assert_eq!(read_u32_raw(&m, esp + 12), 255);
+
+		// SetLayeredWindowAttributes: LWA_ALPHA with bAlpha=0 stays untouched and declines.
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
+		let esp = call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			u32_map["SetLayeredWindowAttributes"].1 as u32,
+			&[0x1234, 0, 0, 0x02],
+		);
+		assert_eq!(read_u32_raw(&m, esp + 12), 0);
+
+		// DwmFlush returns S_OK (0), GdiFlush returns TRUE (1).
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, dwm_map["DwmFlush"].1 as u32, &[]);
+		assert_eq!((eax, esp), (0, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, gdi_map["GdiFlush"].1 as u32, &[]);
+		assert_eq!((eax, esp), (1, stack_top));
+
+		// AlphaBlend: zero width returns 1 (pop 44); zero const alpha + zero format returns 1.
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			msimg_map["AlphaBlend"].1 as u32,
+			&[1, 0, 0, 0, 10, 2, 0, 0, 10, 10, 0x00FF_0000],
+		);
+		assert_eq!((eax, esp), (1, stack_top));
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			msimg_map["AlphaBlend"].1 as u32,
+			&[1, 0, 0, 10, 10, 2, 0, 0, 10, 10, 0],
+		);
+		assert_eq!((eax, esp), (1, stack_top));
+		// AlphaBlend: non-zero opaque blend declines cleanly.
+		call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			msimg_map["AlphaBlend"].1 as u32,
+			&[1, 0, 0, 10, 10, 2, 0, 0, 10, 10, 0x00FF_0000],
+		);
+
+		// TransparentBlt: zero height returns 1 (pop 44); non-zero declines.
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			msimg_map["TransparentBlt"].1 as u32,
+			&[1, 0, 0, 10, 0, 2, 0, 0, 10, 10, 0x00FF_00FF],
+		);
+		assert_eq!((eax, esp), (1, stack_top));
+		call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			msimg_map["TransparentBlt"].1 as u32,
+			&[1, 0, 0, 10, 10, 2, 0, 0, 10, 10, 0x00FF_00FF],
+		);
+
+		// GradientFill: zero vertex count or zero mesh count returns 1 (pop 24); non-zero declines.
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			msimg_map["GradientFill"].1 as u32,
+			&[1, 0x1000, 0, 0x2000, 1, 0],
+		);
+		assert_eq!((eax, esp), (1, stack_top));
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			msimg_map["GradientFill"].1 as u32,
+			&[1, 0x1000, 2, 0x2000, 0, 0],
+		);
+		assert_eq!((eax, esp), (1, stack_top));
+		call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			msimg_map["GradientFill"].1 as u32,
+			&[1, 0x1000, 2, 0x2000, 1, 0],
+		);
 	}
 }
