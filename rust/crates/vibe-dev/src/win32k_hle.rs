@@ -25,6 +25,7 @@
 
 use std::collections::HashMap;
 
+use crate::gpu_cmd::{GpuCmd2d, GpuCmdLimits, GpuCmdRing};
 use vibe_cpu::system::Access;
 use vibe_cpu::{Bus, Cpu, Mode, CS, SS};
 
@@ -244,6 +245,16 @@ fn parse_env_mode(raw: Option<&str>) -> (bool, bool) {
 	}
 }
 
+/// Cached host-side nearest-neighbor stretch for full-screen 32bpp wallpaper blits.
+struct WallpaperStretchCache {
+	src_hash: u64,
+	sw: u32,
+	sh: u32,
+	dw: u32,
+	dh: u32,
+	stretched: Vec<u8>,
+}
+
 /// Per-machine win32k HLE state, owned by the Board and polled by the run loop.
 pub struct Win32kHle {
 	/// the whole layer; on by default for Group::Gdi unless VIBEBOX_WIN32K_HLE=0|false|off
@@ -273,6 +284,9 @@ pub struct Win32kHle {
 	host_owns_keyboard: bool,
 	scratch: GdiScratch,
 	input_scratch: Vec<u8>,
+	/// Bounded 2D GPU command ring populated by LFB-backed GDI fast paths.
+	pub gpu_ring: GpuCmdRing,
+	wallpaper_cache: Option<WallpaperStretchCache>,
 	/// scancode bytes the machine must put in the 8042 queue (keyboard doorbells)
 	pub ring: Vec<u8>,
 	pub log: Vec<String>,
@@ -331,6 +345,8 @@ impl Default for Win32kHle {
 			host_owns_keyboard: false,
 			scratch: GdiScratch::default(),
 			input_scratch: Vec::new(),
+			gpu_ring: GpuCmdRing::new(),
+			wallpaper_cache: None,
 			ring: Vec::new(),
 			log: Vec::new(),
 		}
@@ -1755,6 +1771,69 @@ impl Win32kHle {
 	}
 
 	/// Shared validated bitmap copy for `EngCopyBits`, `EngBitBlt(SRCCOPY)`, and 1:1 `EngStretchBlt`.
+	/// Starts a new GPU command frame, clearing overflow state and queued commands.
+	pub fn begin_gpu_frame(&mut self) {
+		self.gpu_ring.begin_frame();
+	}
+
+	/// Drains validated 2D GPU commands emitted since the last call.
+	pub fn take_gpu_cmds(&mut self) -> Vec<GpuCmd2d> {
+		let cmds = self.gpu_ring.cmds().to_vec();
+		self.gpu_ring.begin_frame();
+		cmds
+	}
+
+	fn svga_gpu_limits(hw: &Hw) -> Option<GpuCmdLimits> {
+		if !hw.svga.is_enabled() {
+			return None;
+		}
+		let (xres, yres, depth, _, _, _) = hw.svga.active_geometry();
+		if depth != 32 || xres == 0 || yres == 0 {
+			return None;
+		}
+		Some(GpuCmdLimits {
+			fb_w: xres,
+			fb_h: yres,
+			vram_len: hw.svga.vram_size() as usize,
+			max_texture_size: 4096,
+		})
+	}
+
+	/// Maps a 32bpp surface rect into active SVGA LFB coordinates `(fb_x, fb_y)` if the surface
+	/// directly backs the visible linear framebuffer with matching stride and zero pan offset.
+	fn map_lfb_rect(ctx: &mut Ctx, info: &SurfInfo, x: i32, y: i32, w: i32, h: i32) -> Option<(u32, u32)> {
+		if info.fmt != BMF_32BPP || w <= 0 || h <= 0 || x < 0 || y < 0 {
+			return None;
+		}
+		let (xres, yres, depth, virt_width, x_offset, y_offset) = ctx.hw.svga.active_geometry();
+		if depth != 32 || x_offset != 0 || y_offset != 0 || xres == 0 || yres == 0 {
+			return None;
+		}
+		let expected_stride = (xres.max(virt_width) as i64).checked_mul(4)?;
+		if info.delta != expected_stride {
+			return None;
+		}
+		if (x as u32).checked_add(w as u32)? > xres || (y as u32).checked_add(h as u32)? > yres {
+			return None;
+		}
+		let start_va = info.scan0.checked_add(
+			(x as u32).checked_mul(4)?.checked_add((y as u32).checked_mul(expected_stride as u32)?)?,
+		)?;
+		let pa = ctx.tr(start_va, true)?;
+		let lfb_base = ctx.hw.svga.lfb_base as u64;
+		let lfb_end = ctx.hw.svga_lfb_end();
+		if pa < lfb_base || pa >= lfb_end {
+			return None;
+		}
+		let rel = pa - lfb_base;
+		let fb_y = rel / expected_stride as u64;
+		let fb_x = (rel % expected_stride as u64) / 4;
+		if fb_x.checked_add(w as u64)? > xres as u64 || fb_y.checked_add(h as u64)? > yres as u64 {
+			return None;
+		}
+		Some((fb_x as u32, fb_y as u32))
+	}
+
 	fn copy_bits_impl(&mut self, ctx: &mut Ctx, ti: usize, pso_dst: u32, pso_src: u32, pco: u32, pxlo: u32, prcl_dst: u32, pptl_src: u32, ret_args: u32) -> Option<Outcome> {
 		if pso_dst == 0 || pso_src == 0 || prcl_dst == 0 || pptl_src == 0 {
 			return Some(Outcome::Decline);
@@ -1845,6 +1924,17 @@ impl Win32kHle {
 			let sv = row_va(src0, src_info.delta, y as i64, n)?;
 			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
 			Self::move_guest_scratch(ctx, dv, sv, n, &mut self.scratch)?;
+		}
+		if bpp == 4 {
+			let limits = Self::svga_gpu_limits(ctx.hw);
+			let src_fb = Self::map_lfb_rect(ctx, &src_info, sx, sy, cx, cy);
+			let dst_fb = Self::map_lfb_rect(ctx, &dst_info, clipped.0, clipped.1, cx, cy);
+			if let (Some(limits), Some((sx_fb, sy_fb)), Some((dx_fb, dy_fb))) = (limits, src_fb, dst_fb) {
+				let _ = self.gpu_ring.push(
+					GpuCmd2d::rect_copy(sx_fb, sy_fb, dx_fb, dy_fb, cx as u32, cy as u32),
+					&limits,
+				);
+			}
 		}
 		ctx.ret(1, ret_args)?;
 		Some(Outcome::Return)
@@ -2112,7 +2202,7 @@ impl Win32kHle {
 		Some(Outcome::Return)
 	}
 
-	fn solid_fill_32_impl(&mut self, ctx: &mut Ctx, ti: usize, pso_dst: u32, pco: u32, prcl_dst: u32, color: u32, ret_args: u32) -> Option<Outcome> {
+	fn solid_fill_32_impl(&mut self, ctx: &mut Ctx, ti: usize, pso_dst: u32, pco: u32, prcl_dst: u32, color: u32, rop4: u32, ret_args: u32) -> Option<Outcome> {
 		if pso_dst == 0 || prcl_dst == 0 {
 			return Some(Outcome::Decline);
 		}
@@ -2171,6 +2261,14 @@ impl Win32kHle {
 		for &(start, end) in &self.scratch.dst_row_ranges {
 			ctx.write_pretranslated(&self.scratch.row_buf[..n], &self.scratch.flat_dst_chunks[start..end])?;
 		}
+		let limits = Self::svga_gpu_limits(ctx.hw);
+		let dst_fb = Self::map_lfb_rect(ctx, &dst_info, clipped.0, clipped.1, cx, cy);
+		if let (Some(limits), Some((dx_fb, dy_fb))) = (limits, dst_fb) {
+			let _ = self.gpu_ring.push(
+				GpuCmd2d::pat_blt(dx_fb, dy_fb, cx as u32, cy as u32, color, rop4),
+				&limits,
+			);
+		}
 		ctx.ret(1, ret_args)?;
 		Some(Outcome::Return)
 	}
@@ -2203,14 +2301,14 @@ impl Win32kHle {
 		}
 		match rop4 {
 			ROP4_SRCCOPY => self.copy_bits_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, 11),
-			ROP4_BLACKNESS => self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0x0000_0000, 11),
-			ROP4_WHITENESS => self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0xffff_ffff, 11),
+			ROP4_BLACKNESS => self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0x0000_0000, ROP4_BLACKNESS, 11),
+			ROP4_WHITENESS => self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0xffff_ffff, ROP4_WHITENESS, 11),
 			ROP4_PATCOPY if pbo != 0 => {
 				let color = ctx.u32(pbo)?;
 				if color == 0xffff_ffff {
 					return Some(Outcome::Decline);
 				}
-				self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, color, 11)
+				self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, color, ROP4_PATCOPY, 11)
 			}
 			_ => Some(Outcome::Decline),
 		}
@@ -2473,14 +2571,49 @@ impl Win32kHle {
 			self.scratch.rows_meta.push((row_va(dst0, dst_info.delta, y as i64, dst_row_bytes)?, dst_row_bytes));
 		}
 
-		stretch_nearest_32_block(
-			&mut self.scratch.dst_buf[..dst_total],
-			&self.scratch.src_buf[..src_total],
-			dw as usize,
-			dh_u,
-			sw as usize,
-			sh_u,
-		);
+		let (xres, yres, depth, _, _, _) = ctx.hw.svga.active_geometry();
+		let is_full_lfb_wallpaper = !self.diff
+			&& depth == 32
+			&& dst_rect == (0, 0, xres as i32, yres as i32)
+			&& (dw as u64) * (dh as u64) >= 200_000
+			&& (sw as u64) * (sh as u64) <= 4096 * 4096
+			&& Self::map_lfb_rect(ctx, &dst_info, dst_rect.0, dst_rect.1, dw, dh).is_some();
+		let mut used_cache = false;
+		let mut wallpaper_hash = 0u64;
+		if is_full_lfb_wallpaper {
+			wallpaper_hash = crate::svga::hash_bytes(0, &self.scratch.src_buf[..src_total]);
+			if let Some(cache) = self.wallpaper_cache.as_ref()
+				&& cache.src_hash == wallpaper_hash
+				&& cache.sw == sw as u32
+				&& cache.sh == sh as u32
+				&& cache.dw == dw as u32
+				&& cache.dh == dh as u32
+				&& cache.stretched.len() == dst_total
+			{
+				self.scratch.dst_buf[..dst_total].copy_from_slice(&cache.stretched);
+				used_cache = true;
+			}
+		}
+		if !used_cache {
+			stretch_nearest_32_block(
+				&mut self.scratch.dst_buf[..dst_total],
+				&self.scratch.src_buf[..src_total],
+				dw as usize,
+				dh_u,
+				sw as usize,
+				sh_u,
+			);
+			if is_full_lfb_wallpaper {
+				self.wallpaper_cache = Some(WallpaperStretchCache {
+					src_hash: wallpaper_hash,
+					sw: sw as u32,
+					sh: sh as u32,
+					dw: dw as u32,
+					dh: dh as u32,
+					stretched: self.scratch.dst_buf[..dst_total].to_vec(),
+				});
+			}
+		}
 
 		if self.diff {
 			let rows = self.scratch.rows_meta.clone();
@@ -2496,6 +2629,15 @@ impl Win32kHle {
 		}
 		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
 			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
+		}
+		let limits = Self::svga_gpu_limits(ctx.hw);
+		let src_fb = Self::map_lfb_rect(ctx, &src_info, src_rect.0, src_rect.1, sw, sh);
+		let dst_fb = Self::map_lfb_rect(ctx, &dst_info, dst_rect.0, dst_rect.1, dw, dh);
+		if let (Some(limits), Some((sx_fb, sy_fb)), Some((dx_fb, dy_fb))) = (limits, src_fb, dst_fb) {
+			let _ = self.gpu_ring.push(
+				GpuCmd2d::stretch_blit(sx_fb, sy_fb, sw as u32, sh as u32, dx_fb, dy_fb, dw as u32, dh as u32),
+				&limits,
+			);
 		}
 		ctx.ret(1, 11)?;
 		Some(Outcome::Return)

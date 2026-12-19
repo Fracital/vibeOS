@@ -622,7 +622,9 @@ pub fn detect_guest_kernel_mouse(
 		return None;
 	}
 
-	if let Some(addr) = scan_win16_user(ram, w, h) {
+	if ram.len() <= 256 * 1024 * 1024
+		&& let Some(addr) = scan_win16_user(ram, w, h)
+	{
 		return Some(found(GuestKernelMouseKind::Win16User, addr));
 	}
 

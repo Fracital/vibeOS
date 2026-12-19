@@ -265,7 +265,7 @@ impl Hw {
 	}
 
 	#[inline]
-	fn svga_lfb_end(&self) -> u64 {
+	pub(crate) fn svga_lfb_end(&self) -> u64 {
 		let lfb = self.svga.lfb_base as u64;
 		// Clamp strictly below IOAPIC/LAPIC/HPET/BIOS MMIO (0xFEC0_0000) so sparse VRAM
 		// larger than 256 MiB never shadows platform interrupt or firmware regions.

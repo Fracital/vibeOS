@@ -1622,6 +1622,7 @@ struct Tr<'a, 'b> {
 	ea: Option<Value>,
 	lin: Option<(usize, Value, u64, Value)>,
 	simd_checked: u8,
+	fpu_ensured: bool,
 	slots: &'a mut Vec<Option<u64>>,
 	cl_blocks: Vec<cranelift_codegen::ir::Block>,
 	bb_entry_flags: Vec<Option<Flags>>,
@@ -1702,6 +1703,8 @@ const OFF_FPU_TOP: i32 = offset_of!(JitState, fpu_top) as i32;
 const OFF_MMX_WRITTEN: i32 = offset_of!(JitState, mmx_written) as i32;
 const OFF_MMX_DIRTY: i32 = offset_of!(JitState, mmx_dirty) as i32;
 const OFF_X87_DIRTY: i32 = offset_of!(JitState, x87_dirty) as i32;
+const OFF_FPU_LOADED: i32 = offset_of!(JitState, fpu_loaded) as i32;
+const OFF_FPU_SYNC: i32 = offset_of!(JitState, fpu_sync) as i32;
 
 fn mf() -> MemFlagsData {
 	MemFlagsData::trusted()
@@ -1918,6 +1921,7 @@ pub(crate) fn translate(
 		ea: None,
 		lin: None,
 		simd_checked: 0,
+		fpu_ensured: false,
 		slots,
 		cl_blocks,
 		bb_entry_flags,
@@ -1927,6 +1931,7 @@ pub(crate) fn translate(
 		t.cur_bb = bi;
 		t.exits.clear();
 		t.simd_checked = 0;
+		t.fpu_ensured = false;
 		t.flags = t.bb_entry_flags[bi].unwrap_or(Flags::Dynamic);
 		let blk = t.cl_blocks[bi];
 		t.b.switch_to_block(blk);
@@ -2135,37 +2140,60 @@ impl Tr<'_, '_> {
 		}
 	}
 
-	/// Probes the direct-mapped `jmp_cache` in machine mode for cross-page and indirect exits.
+	/// Probes the 2-way set-associative `jmp_cache` in machine mode for cross-page and indirect exits.
 	fn emit_jmp_cache_exit(&mut self, target: Value, static_target: Option<u64>) {
 		let zero = self.b.ins().iconst(types::I32, 0);
 		let off = if let Some(t) = static_target {
-			let idx = (t ^ (t >> JMP_CACHE_BITS)) & JMP_CACHE_MASK;
-			self.c(idx << 5)
+			let set = (t ^ (t >> JMP_CACHE_BITS)) & JMP_CACHE_MASK;
+			self.c(set << 6) // 2 ways * sizeof(JmpEntry) == 64
 		} else {
 			let shifted = self.b.ins().ushr_imm_s(target, JMP_CACHE_BITS as i64);
 			let h = self.b.ins().bxor(target, shifted);
-			let idx = self.b.ins().band_imm_s(h, JMP_CACHE_MASK as i64);
-			self.b.ins().ishl_imm_s(idx, 5) // sizeof(JmpEntry) == 32
+			let set = self.b.ins().band_imm_s(h, JMP_CACHE_MASK as i64);
+			self.b.ins().ishl_imm_s(set, 6)
 		};
 		let base = self.b.ins().load(types::I64, MemFlagsData::trusted().with_readonly(true), self.st, OFF_JMP_CACHE);
-		let ent = self.b.ins().iadd(base, off);
-		let erip = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, OFF_JMP_RIP);
-		let egen = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, OFF_JMP_ENTRY_GEN);
+		let set_ptr = self.b.ins().iadd(base, off);
 		let sgen = self.b.ins().load(types::I64, MemFlagsData::trusted().with_readonly(true), self.st, OFF_JMP_GEN);
-		let elen = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, OFF_JMP_LEN);
-		let ef = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, OFF_JMP_F);
 		let bv = self.b.use_var(self.budget);
-		let rip_ok = self.b.ins().icmp(IntCC::Equal, erip, target);
-		let gen_ok = self.b.ins().icmp(IntCC::Equal, egen, sgen);
-		let bud_ok = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen);
-		let go = self.b.ins().band(rip_ok, gen_ok);
-		let go = self.b.ins().band(go, bud_ok);
-		let chain = self.b.create_block();
+
+		let chain0 = self.b.create_block();
+		let try1 = self.b.create_block();
+		let chain1 = self.b.create_block();
 		let miss = self.b.create_block();
 		self.b.set_cold_block(miss);
-		self.b.ins().brif(go, chain, &[], miss, &[]);
-		self.b.switch_to_block(chain);
-		self.b.ins().return_call_indirect(self.tail_sig, ef, &[self.st]);
+
+		// Way 0 (+0)
+		let erip0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_RIP);
+		let egen0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_ENTRY_GEN);
+		let elen0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_LEN);
+		let ef0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_F);
+		let rip_ok0 = self.b.ins().icmp(IntCC::Equal, erip0, target);
+		let gen_ok0 = self.b.ins().icmp(IntCC::Equal, egen0, sgen);
+		let bud_ok0 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen0);
+		let go0 = self.b.ins().band(rip_ok0, gen_ok0);
+		let go0 = self.b.ins().band(go0, bud_ok0);
+		self.b.ins().brif(go0, chain0, &[], try1, &[]);
+
+		self.b.switch_to_block(chain0);
+		self.b.ins().return_call_indirect(self.tail_sig, ef0, &[self.st]);
+
+		// Way 1 (+32, same 64-byte cache line)
+		self.b.switch_to_block(try1);
+		let erip1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_RIP);
+		let egen1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_ENTRY_GEN);
+		let elen1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_LEN);
+		let ef1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, 32 + OFF_JMP_F);
+		let rip_ok1 = self.b.ins().icmp(IntCC::Equal, erip1, target);
+		let gen_ok1 = self.b.ins().icmp(IntCC::Equal, egen1, sgen);
+		let bud_ok1 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen1);
+		let go1 = self.b.ins().band(rip_ok1, gen_ok1);
+		let go1 = self.b.ins().band(go1, bud_ok1);
+		self.b.ins().brif(go1, chain1, &[], miss, &[]);
+
+		self.b.switch_to_block(chain1);
+		self.b.ins().return_call_indirect(self.tail_sig, ef1, &[self.st]);
+
 		self.b.switch_to_block(miss);
 		self.b.ins().return_(&[zero]);
 	}
@@ -5366,6 +5394,7 @@ impl Tr<'_, '_> {
 		let new_cr0 = self.b.ins().band_imm_s(cr0, !(CR0_TS as i64));
 		self.b.ins().store(mf(), new_cr0, self.st, OFF_CR0);
 		self.simd_checked = 0;
+		self.fpu_ensured = false;
 	}
 
 	fn xgetbv(&mut self) {
@@ -7671,7 +7700,31 @@ impl Tr<'_, '_> {
 		(0..self.ins.op_count()).any(|i| self.ins.op_kind(i) == OpKind::Register && self.ins.op_register(i).is_mm())
 	}
 
+	fn ensure_fpu_loaded(&mut self) {
+		if self.fpu_ensured {
+			return;
+		}
+		self.fpu_ensured = true;
+		let loaded = self.b.ins().uload8(types::I32, mf(), self.st, OFF_FPU_LOADED);
+		let is_loaded = self.b.ins().icmp_imm_s(IntCC::NotEqual, loaded, 0);
+		let need_sync = self.b.create_block();
+		let ready = self.b.create_block();
+		self.b.set_cold_block(need_sync);
+		self.b.ins().brif(is_loaded, ready, &[], need_sync, &[]);
+		self.b.switch_to_block(need_sync);
+		let cb = self.b.ins().load(types::I64, mf(), self.st, OFF_FPU_SYNC);
+		let has_cb = self.b.ins().icmp_imm_s(IntCC::NotEqual, cb, 0);
+		let do_call = self.b.create_block();
+		self.b.set_cold_block(do_call);
+		self.b.ins().brif(has_cb, do_call, &[], ready, &[]);
+		self.b.switch_to_block(do_call);
+		self.b.ins().call_indirect(self.helper_sig, cb, &[self.st]);
+		self.b.ins().jump(ready, &[]);
+		self.b.switch_to_block(ready);
+	}
+
 	fn check_mmx_enabled(&mut self) {
+		self.ensure_fpu_loaded();
 		if self.simd_checked & 4 != 0 {
 			return;
 		}
@@ -8779,6 +8832,7 @@ impl Tr<'_, '_> {
 	}
 
 	fn check_x87_enabled(&mut self, waits: bool) {
+		self.ensure_fpu_loaded();
 		if self.simd_checked & 8 == 0 {
 			let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
 			let em_ts = self.b.ins().band_imm_s(cr0, (CR0_EM | CR0_TS) as i64);

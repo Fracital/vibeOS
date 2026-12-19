@@ -132,10 +132,15 @@ impl TlbEntry {
 
 pub static EMPTY_TLB: [TlbEntry; TLB_SIZE] = [TlbEntry::EMPTY; TLB_SIZE];
 
-/// Inline direct-mapped block dispatch cache for cross-page and indirect branches in machine mode.
-pub const JMP_CACHE_BITS: usize = 15;
-pub const JMP_CACHE_SIZE: usize = 1 << JMP_CACHE_BITS;
-pub const JMP_CACHE_MASK: u64 = (JMP_CACHE_SIZE - 1) as u64;
+/// Inline 2-way set-associative block dispatch cache for cross-page and indirect branches in machine mode.
+/// 16,384 sets x 2 ways = 32,768 entries (1 MiB per `TlbSlot`); each 2-way set is 64 bytes (1 cache line).
+pub const JMP_CACHE_SET_BITS: usize = 14;
+pub const JMP_CACHE_WAYS: usize = 2;
+pub const JMP_CACHE_SETS: usize = 1 << JMP_CACHE_SET_BITS;
+pub const JMP_CACHE_SET_MASK: u64 = (JMP_CACHE_SETS - 1) as u64;
+pub const JMP_CACHE_BITS: usize = JMP_CACHE_SET_BITS;
+pub const JMP_CACHE_SIZE: usize = JMP_CACHE_SETS * JMP_CACHE_WAYS;
+pub const JMP_CACHE_MASK: u64 = JMP_CACHE_SET_MASK;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -263,7 +268,10 @@ pub struct JitState {
 	pub mmx_written: u8,
 	pub mmx_dirty: u8,
 	pub x87_dirty: u8,
-	pub _pad_fpu: [u16; 3],
+	pub fpu_loaded: u8,
+	pub _pad_fpu: [u16; 2],
+	/// Optional lazy x87/MMX state loader invoked from compiled code on first FPU/MMX op.
+	pub fpu_sync: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 impl JitState {
@@ -334,7 +342,9 @@ impl JitState {
 			mmx_written: 0,
 			mmx_dirty: 0,
 			x87_dirty: 0,
-			_pad_fpu: [0; 3],
+			fpu_loaded: 1,
+			_pad_fpu: [0; 2],
+			fpu_sync: None,
 		}
 	}
 
@@ -2959,11 +2969,17 @@ pub struct Jit {
 impl Jit {
 	pub fn new(opts: Options) -> Jit {
 		let mut flags = settings::builder();
-		flags.set("opt_level", "speed").unwrap();
+		let opt_level = std::env::var("VIBE_JIT_OPT_LEVEL").unwrap_or_else(|_| "speed".to_string());
+		let opt_level = match opt_level.as_str() {
+			"none" | "speed" | "speed_and_size" => opt_level.as_str(),
+			_ => "speed",
+		};
+		flags.set("opt_level", opt_level).unwrap();
 		// the verifier costs about a third of compile time; tests turn it back on
 		flags.set("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }).unwrap();
 		flags.set("use_colocated_libcalls", "false").unwrap();
 		flags.set("is_pic", "false").unwrap();
+		// Cranelift 0.138 x64 requires frame pointers for CallConv::Tail block chaining.
 		flags.set("preserve_frame_pointers", "true").unwrap();
 		let isa = cranelift_native::builder().expect("host ISA").finish(settings::Flags::new(flags)).expect("ISA flags");
 		let mut j = Jit {
@@ -3501,12 +3517,19 @@ impl Jit {
 			if self.in_flight > 0 {
 				self.install_finished(st);
 			}
-			// Direct-mapped block dispatch fast path: avoids code_xlate, Key::of, and HashMap lookup
+			// 2-way set-associative block dispatch fast path: avoids code_xlate, Key::of, and HashMap lookup
 			// when the target block is already cached for the active architectural epoch.
 			if has_jmp_cache && st.jmp_gen != 0 {
-				let idx = ((st.rip ^ (st.rip >> JMP_CACHE_BITS)) & JMP_CACHE_MASK) as usize;
-				let ent = unsafe { *st.jmp_cache.add(idx) };
-				if ent.rip == st.rip && ent.epoch == st.jmp_gen {
+				let set = ((st.rip ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
+				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
+				let ent0 = unsafe { *base };
+				let hit = if ent0.rip == st.rip && ent0.epoch == st.jmp_gen {
+					Some(ent0)
+				} else {
+					let ent1 = unsafe { *base.add(1) };
+					if ent1.rip == st.rip && ent1.epoch == st.jmp_gen { Some(ent1) } else { None }
+				};
+				if let Some(ent) = hit {
 					if ent.len as i64 > st.budget {
 						self.cold = false;
 						self.was_queued = false;
@@ -3569,9 +3592,18 @@ impl Jit {
 				break Exit::Budget;
 			}
 			if has_jmp_cache {
-				let idx = ((st.rip ^ (st.rip >> JMP_CACHE_BITS)) & JMP_CACHE_MASK) as usize;
+				let set = ((st.rip ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
+				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
+				let entry = JmpEntry { rip: st.rip, f: f as u64, len, epoch: st.jmp_gen };
 				unsafe {
-					*st.jmp_cache.add(idx) = JmpEntry { rip: st.rip, f: f as u64, len, epoch: st.jmp_gen };
+					if (*base).epoch != st.jmp_gen {
+						*base = entry;
+					} else if (*base.add(1)).epoch != st.jmp_gen {
+						*base.add(1) = entry;
+					} else {
+						let way = (self.stats.dispatches as usize) & 1;
+						*base.add(way) = entry;
+					}
 				}
 			}
 			if st.ic_slot != 0 {
@@ -3666,6 +3698,7 @@ mod cpu_conv {
 			self.mmx_written = 0;
 			self.mmx_dirty = 0;
 			self.x87_dirty = 0;
+			self.fpu_loaded = 1;
 		}
 
 		/// Writes registers, RIP and the materialized flags back into a vibe-cpu interpreter.

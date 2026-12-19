@@ -806,7 +806,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows XP Professional x64 (64-bit)',
 		description: 'Streamed Windows XP Professional x64 SP2 hard disk image booted natively on vibeDOS over Wisp chunk streaming with 1024 MB RAM.',
 		engine: 'vibedos',
-		cpuCount: 4,
+		cpuCount: 1,
 		memoryMb: 1024,
 		vgaMemoryMb: 32,
 		graphicsController: 'VBoxSVGA',

@@ -28,7 +28,7 @@ use vibe_cpu::system::Access;
 use vibe_cpu::{Bus, Cpu, Mode};
 use vibe_dev::machine::{BlockExecutor, Board};
 
-use crate::{Jit, JitState, JmpEntry, MemoryModel, Options, TlbEntry, JMP_CACHE_BITS, JMP_CACHE_MASK, JMP_CACHE_SIZE, SS, TLB_MASK, TLB_SIZE};
+use crate::{Jit, JitState, JmpEntry, MemoryModel, Options, TlbEntry, JMP_CACHE_SIZE, SS, TLB_MASK, TLB_SIZE};
 
 /// Entries of a block address before it is compiled.
 pub const DEFAULT_HOT: u32 = 16;
@@ -239,6 +239,26 @@ struct Ctx {
 	tlb_w_len: usize,
 	/// bytes of each watched physical page that compiled blocks came from (bit per byte)
 	code_map: crate::FastMap<u64, Box<[u64; 64]>>,
+}
+
+unsafe extern "C" fn fpu_sync_cb(st_ptr: *mut c_void) {
+	unsafe {
+		let st = &mut *(st_ptr as *mut JitState);
+		if st.fpu_loaded != 0 || st.bus_ctx.is_null() {
+			return;
+		}
+		let ctx = &*(st.bus_ctx as *const Ctx);
+		let fpu = &(*ctx.cpu).fpu;
+		for i in 0..8 {
+			st.mmx[i] = fpu.st[i].m;
+			st.fpu_se[i] = fpu.st[i].se;
+		}
+		st.fpu_tag = fpu.tag;
+		st.fpu_sw = fpu.sw;
+		st.fpu_cw = fpu.cw;
+		st.fpu_top = fpu.top;
+		st.fpu_loaded = 1;
+	}
 }
 
 fn overlaps(map: &[u64; 64], off: usize, len: usize) -> bool {
@@ -1156,7 +1176,7 @@ impl BlockExecutor for JitExecutor {
 		}
 		if self.jit.as_ref().is_none_or(|j| j.options().amd != amd) {
 			self.write_aot();
-			let max_insns = std::env::var("VIBE_JIT_MAX_INSNS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(128).clamp(16, 1024);
+			let max_insns = std::env::var("VIBE_JIT_MAX_INSNS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(64).clamp(16, 1024);
 			let mut j = Jit::new(Options { memory: MemoryModel::Callback, max_insns, amd, link: true, loops: true, machine: true, hot: self.hot, background: self.workers });
 			if let Some(dir) = &self.aot_dir {
 				let db = std::sync::Arc::new(crate::aot::Db::open(dir, j.aot_version()));
@@ -1207,9 +1227,11 @@ impl BlockExecutor for JitExecutor {
 		let hot_jmp_hit = {
 			let s = &self.slots[self.active_slot];
 			if s.valid && !s.dirty && s.tlb_key == cur_tlb_key && s.jmp_key == cur_jmp_key && s.jmp_gen != 0 {
-				let idx = ((cpu.rip ^ (cpu.rip >> JMP_CACHE_BITS)) & JMP_CACHE_MASK) as usize;
-				let ent = s.jmp_cache[idx];
-				ent.rip == cpu.rip && ent.epoch == s.jmp_gen
+				let set = ((cpu.rip ^ (cpu.rip >> crate::JMP_CACHE_SET_BITS)) & crate::JMP_CACHE_SET_MASK) as usize;
+				let base = set * crate::JMP_CACHE_WAYS;
+				let e0 = s.jmp_cache[base];
+				let e1 = s.jmp_cache[base + 1];
+				(e0.rip == cpu.rip && e0.epoch == s.jmp_gen) || (e1.rip == cpu.rip && e1.epoch == s.jmp_gen)
 			} else {
 				false
 			}
@@ -1353,14 +1375,8 @@ impl BlockExecutor for JitExecutor {
 		st.xmm_ptr = cpu.fpu.xmm.as_mut_ptr();
 		st.ymmh_ptr = cpu.fpu.ymmh.as_mut_ptr();
 		st.ymm_zero_mask = 0;
-		for i in 0..8 {
-			st.mmx[i] = cpu.fpu.st[i].m;
-			st.fpu_se[i] = cpu.fpu.st[i].se;
-		}
-		st.fpu_tag = cpu.fpu.tag;
-		st.fpu_sw = cpu.fpu.sw;
-		st.fpu_cw = cpu.fpu.cw;
-		st.fpu_top = cpu.fpu.top;
+		st.fpu_loaded = 0;
+		st.fpu_sync = Some(fpu_sync_cb);
 		st.mmx_written = 0;
 		st.mmx_dirty = 0;
 		st.x87_dirty = 0;

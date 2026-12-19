@@ -573,27 +573,29 @@ pub fn read_va_cstring<M: GuestPhysMem64 + ?Sized>(
     va: u64,
     max_len: usize,
 ) -> Option<String> {
-    if va == 0 {
+    if va == 0 || max_len == 0 {
         return None;
     }
     let mut bytes = Vec::new();
-    for i in 0..max_len {
-        let Some(b) = read_va_bytes(
-            phys,
-            cr3,
-            va.wrapping_add(i as u64),
-            1,
-            TranslateOptions64::default(),
-        ) else {
+    let mut cur = va;
+    let mut remaining = max_len;
+    let opts = TranslateOptions64::default();
+    while remaining > 0 {
+        let page_left = 0x1000usize - (cur as usize & 0x0FFF);
+        let chunk_len = remaining.min(page_left);
+        let Some(chunk) = read_va_bytes(phys, cr3, cur, chunk_len, opts) else {
             if bytes.is_empty() {
                 return None;
             }
             break;
         };
-        if b[0] == 0 {
+        if let Some(nul) = chunk.iter().position(|&b| b == 0) {
+            bytes.extend_from_slice(&chunk[..nul]);
             break;
         }
-        bytes.push(b[0]);
+        bytes.extend_from_slice(&chunk);
+        cur = cur.wrapping_add(chunk_len as u64);
+        remaining -= chunk_len;
     }
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -1313,6 +1315,9 @@ pub struct Hle64TrapTable {
     active_trap_count: usize,
     specs: HashMap<String, (Win11TrapKind, bool)>,
     traps_by_va: HashMap<u64, Hle64TrapEntry>,
+    active_trap_pas: std::collections::HashSet<u64>,
+    min_trap_va: u64,
+    max_trap_va: u64,
     debug_log: VecDeque<DebugPrintRecord64>,
 }
 
@@ -1336,6 +1341,9 @@ impl Hle64TrapTable {
             active_trap_count: 0,
             specs: HashMap::new(),
             traps_by_va: HashMap::new(),
+            active_trap_pas: std::collections::HashSet::new(),
+            min_trap_va: u64::MAX,
+            max_trap_va: 0,
             debug_log: VecDeque::new(),
         };
         table.register_default_win11_traps();
@@ -1726,6 +1734,9 @@ impl Hle64TrapTable {
 
     pub fn clear_without_restore(&mut self) {
         self.traps_by_va.clear();
+        self.active_trap_pas.clear();
+        self.min_trap_va = u64::MAX;
+        self.max_trap_va = 0;
         self.active_trap_count = 0;
         self.debug_log.clear();
     }
@@ -1762,11 +1773,7 @@ impl Hle64TrapTable {
         if end_xlat.pa != start_xlat.pa.wrapping_add((trap_len - 1) as u64) {
             return false;
         }
-        if self
-            .traps_by_va
-            .values()
-            .any(|e| e.active && e.pa == start_xlat.pa)
-        {
+        if self.active_trap_pas.contains(&start_xlat.pa) {
             return false;
         }
 
@@ -1798,6 +1805,13 @@ impl Hle64TrapTable {
                 active: true,
             },
         );
+        self.active_trap_pas.insert(start_xlat.pa);
+        if va < self.min_trap_va {
+            self.min_trap_va = va;
+        }
+        if va > self.max_trap_va {
+            self.max_trap_va = va;
+        }
         self.active_trap_count += 1;
         true
     }
@@ -1944,7 +1958,12 @@ impl Hle64TrapTable {
             phys.write_phys_bytes(entry.pa, &entry.original_bytes);
             phys.note_code_write(entry.pa, entry.original_bytes.len());
             entry.active = false;
+            self.active_trap_pas.remove(&entry.pa);
             self.active_trap_count = self.active_trap_count.saturating_sub(1);
+        }
+        if self.traps_by_va.is_empty() {
+            self.min_trap_va = u64::MAX;
+            self.max_trap_va = 0;
         }
         true
     }
@@ -1961,6 +1980,12 @@ impl Hle64TrapTable {
     }
 
     fn find_trap_va(&self, rip: u64) -> Option<u64> {
+        if self.traps_by_va.is_empty()
+            || rip.saturating_add(1) < self.min_trap_va
+            || rip > self.max_trap_va.saturating_add(self.trap_opcode.len() as u64).saturating_add(2)
+        {
+            return None;
+        }
         if let Some(t) = self.traps_by_va.get(&rip)
             && t.active
         {

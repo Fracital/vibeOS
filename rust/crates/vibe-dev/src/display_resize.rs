@@ -404,6 +404,7 @@ pub struct DisplayResizer {
 	win16_promoted_pitch: bool,
 	win16_batch: Option<Win16ResizeBatch>,
 	win16_pending_resize: Option<(u32, u32)>,
+	saved_wallpaper: Option<String>,
 	pub last_result: Option<i32>,
 	pub log: Vec<String>,
 }
@@ -526,6 +527,7 @@ impl DisplayResizer {
 		self.in_flight_instrs = 0;
 		self.since_poll = 0;
 		self.phys_scan_attempted = false;
+		self.saved_wallpaper = None;
 		self.win16_promoted_pitch = false;
 		self.win16_batch = None;
 		self.win16_pending_resize = None;
@@ -1107,7 +1109,7 @@ impl DisplayResizer {
 								tb_h: 0,
 								step: ShellStep::ResolveSetWindowPos,
 							});
-							if dispatch_shell_step(cpu, hw, &mut saved, user32_base, gpa_va, &shell) {
+							if dispatch_shell_step(cpu, hw, &mut saved, user32_base, gpa_va, &shell, &mut self.saved_wallpaper) {
 								self.in_flight = Some(saved);
 								return true;
 							}
@@ -1296,11 +1298,11 @@ impl DisplayResizer {
 							state.step = ShellStep::PosFg;
 						} else {
 							state.hwnd_fg = 0;
-							state.step = ShellStep::RedrawAllDesktop;
+							state.step = ShellStep::QueryWallpaper;
 						}
 					}
 					ShellStep::PosFg => {
-						state.step = ShellStep::RedrawAllDesktop;
+						state.step = ShellStep::QueryWallpaper;
 					}
 					ShellStep::RedrawAllDesktop => {
 						state.step = ShellStep::QueryWallpaper;
@@ -1312,7 +1314,7 @@ impl DisplayResizer {
 						state.step = ShellStep::RedrawAfterWallpaper;
 					}
 					ShellStep::RedrawAfterWallpaper => {
-						state.step = ShellStep::Done;
+						state.step = ShellStep::PaintProgman;
 					}
 					ShellStep::PaintProgman => {
 						state.step = ShellStep::PaintDefView;
@@ -1385,7 +1387,7 @@ impl DisplayResizer {
 				if let Some((user32_base, gpa_va, shell)) = shell_info {
 					if cpu.sys.cpl == 3
 						&& (cpu.mode == Mode::Bits64) == saved.is_64bit
-						&& dispatch_shell_step(cpu, hw, &mut saved, user32_base, gpa_va, &shell)
+						&& dispatch_shell_step(cpu, hw, &mut saved, user32_base, gpa_va, &shell, &mut self.saved_wallpaper)
 					{
 						self.in_flight = Some(saved);
 						return true;
@@ -1604,6 +1606,7 @@ fn dispatch_shell_step(
 	user32_base: u64,
 	gpa_va: u64,
 	shell: &User32ShellApi,
+	saved_wallpaper: &mut Option<String>,
 ) -> bool {
 	let is_win9x = saved.is_win9x;
 	let is_shell = saved.is_shell;
@@ -1889,11 +1892,8 @@ fn dispatch_shell_step(
 				);
 			}
 			ShellStep::RedrawAllDesktop => {
-				if shell.redraw_window_va == 0 {
-					st.step = ShellStep::QueryWallpaper;
-					continue;
-				}
-				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[0, 0, 0, rdw_shell]);
+				st.step = ShellStep::QueryWallpaper;
+				continue;
 			}
 			ShellStep::QueryWallpaper => {
 				if is_win9x || shell.system_params_info_va == 0 {
@@ -1935,12 +1935,20 @@ fn dispatch_shell_step(
 				}
 				let queried = String::from_utf16_lossy(&units);
 				let lower = queried.to_ascii_lowercase();
-				let use_bliss = units.is_empty() || lower.ends_with(".jpg") || lower.ends_with(".jpeg");
-				if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
-					eprintln!("[display-resize] QueryWallpaper='{queried}' use_bliss={use_bliss}");
+				let queried_is_bmp = !units.is_empty() && !lower.ends_with(".jpg") && !lower.ends_with(".jpeg");
+				if queried_is_bmp {
+					*saved_wallpaper = Some(queried.clone());
 				}
-				if use_bliss {
-					let _ = write_class_name(cpu, hw, str_va, "C:\\WINDOWS\\Web\\Wallpaper\\Bliss.bmp", false);
+				let fallback_wp = if queried_is_bmp {
+					None
+				} else {
+					Some(saved_wallpaper.as_deref().unwrap_or("C:\\WINDOWS\\Web\\Wallpaper\\Bliss.bmp"))
+				};
+				if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+					eprintln!("[display-resize] QueryWallpaper='{queried}' fallback={fallback_wp:?}");
+				}
+				if let Some(path) = fallback_wp {
+					let _ = write_class_name(cpu, hw, str_va, path, false);
 				}
 				return dispatch_win32_call(
 					cpu,

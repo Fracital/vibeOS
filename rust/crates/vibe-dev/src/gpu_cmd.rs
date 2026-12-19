@@ -5,7 +5,7 @@
 //! side (`GpuCmd2d::validate` / `GpuCmdRing::iter_validated`) for defense in depth.
 
 pub const GPU_CMD_MAGIC: u32 = u32::from_le_bytes(*b"VG2D");
-pub const GPU_CMD_VERSION: u16 = 1;
+pub const GPU_CMD_VERSION: u16 = 2;
 pub const GPU_CMD_SIZE: usize = 48;
 
 /// Maximum number of 2D GPU commands accepted per presented frame.
@@ -63,6 +63,8 @@ pub enum GpuCmdOp {
 	RectFill = 4,
 	AlphaBlit = 5,
 	SetCursor = 6,
+	StretchBlit = 7,
+	PatBlt = 8,
 }
 
 impl GpuCmdOp {
@@ -76,6 +78,8 @@ impl GpuCmdOp {
 			4 => Some(Self::RectFill),
 			5 => Some(Self::AlphaBlit),
 			6 => Some(Self::SetCursor),
+			7 => Some(Self::StretchBlit),
+			8 => Some(Self::PatBlt),
 			_ => None,
 		}
 	}
@@ -217,6 +221,28 @@ impl GpuCmd2d {
 				off,
 			],
 		)
+	}
+
+	/// Nearest-neighbor (`COLORONCOLOR`) stretch blit between two rectangles inside the active framebuffer.
+	pub fn stretch_blit(
+		src_x: u32,
+		src_y: u32,
+		src_w: u32,
+		src_h: u32,
+		dst_x: u32,
+		dst_y: u32,
+		dst_w: u32,
+		dst_h: u32,
+	) -> Self {
+		Self::new(
+			GpuCmdOp::StretchBlit,
+			[src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h],
+		)
+	}
+
+	/// Solid pattern fill with a restricted Win32 ROP4 (`0x0000` BLACKNESS, `0xFFFF` WHITENESS, `0xF0F0` PATCOPY).
+	pub fn pat_blt(dst_x: u32, dst_y: u32, w: u32, h: u32, color_bgra: u32, rop4: u32) -> Self {
+		Self::new(GpuCmdOp::PatBlt, [dst_x, dst_y, w, h, color_bgra, rop4, 0, 0])
 	}
 
 	/// Serializes this command into a fixed 48-byte little-endian buffer.
@@ -366,6 +392,22 @@ impl GpuCmd2d {
 				}
 				Ok(u64::from(w) * u64::from(h))
 			}
+			GpuCmdOp::StretchBlit => {
+				let [src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h] = self.args;
+				let spx = check_rect(src_x, src_y, src_w, src_h)?;
+				let dpx = check_rect(dst_x, dst_y, dst_w, dst_h)?;
+				Ok(spx.max(dpx))
+			}
+			GpuCmdOp::PatBlt => {
+				let [dst_x, dst_y, w, h, _color_bgra, rop4, p0, p1] = self.args;
+				if p0 != 0 || p1 != 0 {
+					return Err(GpuCmdError::NonZeroReserved);
+				}
+				if !matches!(rop4, 0x0000_0000 | 0x0000_ffff | 0x0000_f0f0) {
+					return Err(GpuCmdError::OutOfBounds);
+				}
+				check_rect(dst_x, dst_y, w, h)
+			}
 		}
 	}
 }
@@ -406,6 +448,10 @@ impl GpuCmdRing {
 	}
 
 	/// Validates and enqueues a command if within the per-frame command and pixel budgets.
+	pub fn cmds(&self) -> &[GpuCmd2d] {
+		&self.cmds
+	}
+
 	pub fn push(&mut self, cmd: GpuCmd2d, limits: &GpuCmdLimits) -> Result<(), GpuCmdError> {
 		if self.overflowed {
 			self.dropped_cmds = self.dropped_cmds.saturating_add(1);
@@ -654,5 +700,33 @@ mod tests {
 			Err(GpuCmdError::BudgetExceededPixels)
 		);
 		assert!(ring.is_overflowed());
+	}
+
+	#[test]
+	fn validate_stretch_blit_and_pat_blt() {
+		let limits = GpuCmdLimits {
+			fb_w: 1280,
+			fb_h: 720,
+			vram_len: 16 * 1024 * 1024,
+			max_texture_size: 4096,
+		};
+		let ok_stretch = GpuCmd2d::stretch_blit(0, 0, 640, 480, 0, 0, 1280, 720);
+		assert_eq!(ok_stretch.validate(&limits), Ok(1280 * 720));
+		assert_eq!(GpuCmd2d::from_le_bytes(&ok_stretch.to_le_bytes()), Some(ok_stretch));
+		assert!(GpuCmd2d::stretch_blit(0, 0, 0, 480, 0, 0, 1280, 720).validate(&limits).is_err());
+		assert!(GpuCmd2d::stretch_blit(0, 0, 1281, 480, 0, 0, 1280, 720).validate(&limits).is_err());
+		assert!(GpuCmd2d::stretch_blit(0, 0, 640, 480, 1000, 0, 300, 720).validate(&limits).is_err());
+		assert!(GpuCmd2d::stretch_blit(u32::MAX, 0, 2, 1, 0, 0, 1, 1).validate(&limits).is_err());
+
+		for rop4 in [0x0000_0000, 0x0000_ffff, 0x0000_f0f0] {
+			let ok_pat = GpuCmd2d::pat_blt(10, 20, 100, 50, 0xFF11_2233, rop4);
+			assert_eq!(ok_pat.validate(&limits), Ok(5000));
+			assert_eq!(GpuCmd2d::from_le_bytes(&ok_pat.to_le_bytes()), Some(ok_pat));
+		}
+		assert_eq!(
+			GpuCmd2d::pat_blt(10, 20, 100, 50, 0xFF11_2233, 0x0000_cccc).validate(&limits),
+			Err(GpuCmdError::OutOfBounds)
+		);
+		assert!(GpuCmd2d::pat_blt(1200, 20, 100, 50, 0, 0x0000_f0f0).validate(&limits).is_err());
 	}
 }

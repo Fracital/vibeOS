@@ -499,7 +499,7 @@ impl Svga {
 	}
 
 	#[inline]
-	fn active_geometry(&self) -> (u32, u32, u32, u32, u32, u32) {
+	pub(crate) fn active_geometry(&self) -> (u32, u32, u32, u32, u32, u32) {
 		if self.has_committed_mode {
 			(
 				self.committed_xres,
@@ -1394,7 +1394,15 @@ impl Svga {
 		}
 		self.render_rows_inner(out, 0, h);
 		if out.len() == n {
-			self.render_cache[1] = self.render_cache[0];
+			let prev_ok = self.render_cache[0].valid
+				&& self.render_cache[0].w == w
+				&& self.render_cache[0].h == h
+				&& self.render_cache[0].bpp == depth;
+			if prev_ok {
+				self.render_cache[1] = self.render_cache[0];
+			} else {
+				self.render_cache[1].valid = false;
+			}
 			self.render_cache[0] = RenderCacheSlot {
 				ptr: out.as_ptr() as usize,
 				cap: out.capacity(),
@@ -1424,12 +1432,18 @@ impl Svga {
 	fn render_rows_inner(&mut self, out: &mut Vec<u32>, y0: u32, y1: u32) -> (u32, u32) {
 		let (w, h, _, _, _, _) = self.active_geometry();
 		let n = (w * h) as usize;
-		if out.len() != n {
-			out.clear();
-			out.resize(n, OPAQUE_BLACK);
-		}
 		let y0 = y0.min(h);
 		let y1 = y1.clamp(y0, h);
+		if out.len() != n {
+			out.clear();
+			if y0 == 0 && y1 == h {
+				// convert_rows writes every element in [0..n] (or fills OPAQUE_BLACK on overflow).
+				out.reserve(n);
+				unsafe { out.set_len(n) };
+			} else {
+				out.resize(n, OPAQUE_BLACK);
+			}
+		}
 		self.convert_rows(out, y0, y1);
 		if y1 > y0 {
 			let start = (y0 * w) as usize;
