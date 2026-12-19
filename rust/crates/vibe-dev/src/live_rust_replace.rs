@@ -2163,8 +2163,7 @@ fn handle_system_parameters_info(ctx: &mut CallCtx<'_>) -> Option<u64> {
 		| 0x1016 // SPI_GETTOOLTIPANIMATION
 		| 0x1018 // SPI_GETTOOLTIPFADE
 		| 0x1042 // SPI_GETCLIENTAREAANIMATION
-		=> 1u32,
-		0x006A // SPI_GETMENUSHOWDELAY
+		| 0x006A // SPI_GETMENUSHOWDELAY
 		=> 0u32,
 		_ => return None,
 	};
@@ -3661,9 +3660,9 @@ mod tests {
 			u32::from_le_bytes(m.board.hw.ram[va as usize..va as usize + 4].try_into().unwrap())
 		};
 
-		// SystemParametersInfoW: animation/fade queries write 1 (TRUE), return 1.
+		// SystemParametersInfoW: animation/fade queries write 0 (FALSE) for instant menus, return 1.
 		for action in [0x1002u32, 0x1004, 0x1006, 0x1012, 0x1014, 0x1016, 0x1018, 0x1042] {
-			m.board.hw.w32(out_va as usize, 0);
+			m.board.hw.w32(out_va as usize, 1);
 			let (eax, esp) = call_32(
 				&mut m,
 				code_va,
@@ -3672,7 +3671,7 @@ mod tests {
 				&[action, 0, out_va, 0],
 			);
 			assert_eq!((eax, esp), (1, stack_top));
-			assert_eq!(read_u32_raw(&m, out_va), 1);
+			assert_eq!(read_u32_raw(&m, out_va), 0);
 		}
 
 		// SystemParametersInfoW: SPI_GETMENUSHOWDELAY (0x006A) writes 25 ms, return 1.

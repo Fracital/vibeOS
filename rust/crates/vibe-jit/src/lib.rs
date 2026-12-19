@@ -2952,6 +2952,7 @@ pub struct Jit {
 	aot_new: Vec<aot::Record>,
 	epoch: u64,
 	next_id: u64,
+	last_ras_ctx: (u64, usize, u64),
 	pub stats: Stats,
 }
 
@@ -2995,6 +2996,7 @@ impl Jit {
 			aot_new: Vec::new(),
 			epoch: 0,
 			next_id: 0,
+			last_ras_ctx: (0, 0, u64::MAX),
 			stats: Stats::default(),
 		};
 		j.flush();
@@ -3318,12 +3320,18 @@ impl Jit {
 	fn from_aot(&mut self, st: &JitState, key: Key) -> Option<(BlockFn, u64)> {
 		let db = self.aot.clone()?;
 		let r = st.phys_read?;
-		let mut now = Vec::new();
+		let mut stack_buf = [0u8; 4096];
+		let mut heap_buf = Vec::new();
 		let c = db.find(&key, |off, bytes| {
 			if off as usize + bytes.len() > 0x1000 {
 				return false;
 			}
-			now.resize(bytes.len(), 0);
+			let now: &mut [u8] = if bytes.len() <= stack_buf.len() {
+				&mut stack_buf[..bytes.len()]
+			} else {
+				heap_buf.resize(bytes.len(), 0);
+				&mut heap_buf
+			};
 			unsafe { r(st.bus_ctx, st.code_page + off as u64, now.as_mut_ptr(), now.len() as u32) };
 			now == bytes
 		})?;
@@ -3467,8 +3475,12 @@ impl Jit {
 		let tramp = self.trampoline.unwrap();
 		// a slot left from before a flush may be gone
 		st.ic_slot = 0;
-		st.ras[0].slot = 0;
-		st.ras_top = 0;
+		let ras_ctx = (st.jmp_gen, st.tlb_r as usize, self.inval_gen);
+		if self.last_ras_ctx != ras_ctx {
+			st.ras[0].slot = 0;
+			st.ras_top = 0;
+			self.last_ras_ctx = ras_ctx;
+		}
 		let reset_xmm_ptr = st.xmm_ptr.is_null();
 		if reset_xmm_ptr {
 			st.xmm_ptr = st.xmm.as_mut_ptr();

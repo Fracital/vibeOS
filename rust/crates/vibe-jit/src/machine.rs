@@ -127,7 +127,7 @@ impl Default for Config {
 const AOT_WRITE_EVERY: usize = 4096;
 
 const TLB_DIRTY_CAP: usize = 256;
-const TLB_SLOTS: usize = 8;
+const TLB_SLOTS: usize = 32;
 const VCPU_TRACK: usize = 64;
 
 const CR0_PE: u64 = 1 << 0;
@@ -1339,7 +1339,7 @@ impl BlockExecutor for JitExecutor {
 		st.ss_big = cpu.seg[SS].big as u32;
 		st.kernel_gs_base = cpu.sys.kernel_gs_base;
 		st.tsc_base = cpu.sys.tsc.wrapping_add(cpu.sys.icount).wrapping_add(max);
-		st.tsc_aux = if cpu.sys.msrs.is_empty() { 0 } else { *cpu.sys.msrs.get(&0xC000_0103).unwrap_or(&0) as u32 };
+		st.tsc_aux = cpu.sys.tsc_aux;
 		st.cpl = cpu.sys.cpl as u32;
 		st.cr0 = cpu.sys.cr0;
 		st.cr2 = cpu.sys.cr2;

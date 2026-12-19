@@ -178,6 +178,7 @@ pub struct System {
 	pub kernel_gs_base: u64,
 	pub apic_base: u64,
 	pub pat: u64,
+	pub tsc_aux: u32,
 	/// Other MSRs written by the guest and read back unchanged.
 	pub msrs: std::collections::BTreeMap<u32, u64>,
 	/// Error code of the fault being raised by the current instruction.
@@ -244,6 +245,7 @@ impl Default for System {
 			kernel_gs_base: 0,
 			apic_base: 0xFEE0_0900,
 			pat: 0x0007_0406_0007_0406,
+			tsc_aux: 0,
 			msrs: Default::default(),
 			error: None,
 			supervisor: false,

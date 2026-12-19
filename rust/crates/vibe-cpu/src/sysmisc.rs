@@ -751,6 +751,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			0xC000_0101 => self.cpu.seg[GS].base = v,
 			0xC000_0102 => s.kernel_gs_base = v,
 			MSR_TSC_AUX => {
+				s.tsc_aux = v as u32;
 				s.msrs.insert(idx, v & 0xFFFF_FFFF);
 			}
 			_ => {
@@ -763,7 +764,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 	}
 
 	fn tsc_aux(&self) -> u64 {
-		*self.cpu.sys.msrs.get(&MSR_TSC_AUX).unwrap_or(&0)
+		self.cpu.sys.tsc_aux as u64
 	}
 
 	/// SYSCALL from 64-bit mode (to IA32_LSTAR) or compatibility mode (to IA32_CSTAR, the

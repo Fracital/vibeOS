@@ -1267,7 +1267,12 @@ class VibeDosGpuRenderer {
 			// framebuffer so skipped CPU frames still upload only the tight changed rectangle.
 			const scanY0 = consecutive ? Math.max(0, Math.min(height, meta.dirtyY0)) : 0;
 			const scanY1 = consecutive ? Math.max(scanY0, Math.min(height, meta.dirtyY1)) : height;
-			if (scanY1 <= scanY0) return false;
+			if (scanY1 <= scanY0) {
+				if (this.backend === 'webgl2') {
+					this.drawCurrentTexture();
+				}
+				return false;
+			}
 
 			let minX = width;
 			let maxX = -1;

@@ -136,6 +136,7 @@ EDITIONS = {
     "win2k":        {"osName": "Windows 2000",      "image": "images/win2k.img",            "offset": 63},
     "win2k-smp":    {"osName": "Windows 2000 SMP",  "image": "win2k-smp.img",               "offset": 63},
     "winxp":        {"osName": "Windows XP",        "image": "images/xp.img",               "offset": 63},
+    "winxp-x64":    {"osName": "Windows XP Professional x64", "image": "images/winxp-x64.img", "offset": 63},
     "win7":         {"osName": "Windows 7",         "image": "tiny7-x86.img",               "offset": 206848},
     "win81":        {"osName": "Windows 8.1",       "image": "tiny81-x86.img",              "offset": 2048},
     "win10":        {"osName": "Windows 10",        "image": "tiny10-x86.img",              "offset": 2048},

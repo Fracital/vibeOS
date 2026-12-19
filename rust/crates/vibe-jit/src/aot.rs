@@ -155,14 +155,16 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 	}
 }
 
-/// The cache version: the code generator's sources and the host ISA flags.
+const AOT_CODEGEN_ABI_VERSION: u32 = 1;
+
+/// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
 	static BASE_HASH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 	let mut h = *BASE_HASH.get_or_init(|| {
 		let mut base = 0xCBF2_9CE4_8422_2325u64;
-		for src in [include_str!("compile.rs"), include_str!("lib.rs"), include_str!("aot.rs"), "cranelift 0.138"] {
-			fnv(&mut base, src.as_bytes());
-		}
+		fnv(&mut base, &AOT_CODEGEN_ABI_VERSION.to_le_bytes());
+		fnv(&mut base, std::env::consts::ARCH.as_bytes());
+		fnv(&mut base, b"cranelift 0.138");
 		base
 	});
 	fnv(&mut h, isa_flags.as_bytes());
@@ -275,6 +277,7 @@ impl Db {
 		let Ok(rd) = std::fs::read_dir(dir) else { return db };
 		let mut files: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "vja")).collect();
 		files.sort();
+		files.reverse();
 		let mut corrupt = Vec::new();
 		for f in files {
 			let Ok(file) = std::fs::File::open(&f) else { continue };

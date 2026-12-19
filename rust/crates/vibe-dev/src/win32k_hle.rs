@@ -272,6 +272,7 @@ pub struct Win32kHle {
 	key_doorbells: usize,
 	host_owns_keyboard: bool,
 	scratch: GdiScratch,
+	input_scratch: Vec<u8>,
 	/// scancode bytes the machine must put in the 8042 queue (keyboard doorbells)
 	pub ring: Vec<u8>,
 	pub log: Vec<String>,
@@ -329,6 +330,7 @@ impl Default for Win32kHle {
 			key_doorbells: 0,
 			host_owns_keyboard: false,
 			scratch: GdiScratch::default(),
+			input_scratch: Vec::new(),
 			ring: Vec::new(),
 			log: Vec::new(),
 		}
@@ -1523,19 +1525,21 @@ impl Win32kHle {
 			&self.mouse_queue[..take]
 		};
 		let n = records.len();
-		let mut buf = vec![0u8; n * MOUSE_INPUT_DATA_SIZE];
+		let buf_len = n * MOUSE_INPUT_DATA_SIZE;
+		self.input_scratch.clear();
+		self.input_scratch.resize(buf_len, 0);
 		for (k, r) in records.iter().enumerate() {
 			let o = k * MOUSE_INPUT_DATA_SIZE;
-			buf[o + 2..o + 4].copy_from_slice(&MOUSE_MOVE_ABSOLUTE.to_le_bytes());
-			buf[o + 4..o + 6].copy_from_slice(&r.flags.to_le_bytes());
-			buf[o + 6..o + 8].copy_from_slice(&r.data.to_le_bytes());
-			buf[o + 12..o + 16].copy_from_slice(&r.x.to_le_bytes());
-			buf[o + 16..o + 20].copy_from_slice(&r.y.to_le_bytes());
+			self.input_scratch[o + 2..o + 4].copy_from_slice(&MOUSE_MOVE_ABSOLUTE.to_le_bytes());
+			self.input_scratch[o + 4..o + 6].copy_from_slice(&r.flags.to_le_bytes());
+			self.input_scratch[o + 6..o + 8].copy_from_slice(&r.data.to_le_bytes());
+			self.input_scratch[o + 12..o + 16].copy_from_slice(&r.x.to_le_bytes());
+			self.input_scratch[o + 16..o + 20].copy_from_slice(&r.y.to_le_bytes());
 		}
-		ctx.chunks(data_va, buf.len(), true)?;
+		ctx.chunks(data_va, buf_len, true)?;
 		ctx.chunks(iosb_info_va, 4, true)?;
-		ctx.write(data_va, &buf)?;
-		ctx.write(iosb_info_va, &(buf.len() as u32).to_le_bytes())?;
+		ctx.write(data_va, &self.input_scratch)?;
+		ctx.write(iosb_info_va, &(buf_len as u32).to_le_bytes())?;
 		if queued_count > 0 {
 			self.mouse_queue.drain(..n);
 		}
@@ -1556,18 +1560,20 @@ impl Win32kHle {
 		}
 		let guest_records = ctx.u32(iosb_info_va)? as usize / KEYBOARD_INPUT_DATA_SIZE;
 		let n = self.key_queue.len().min(MAXIMUM_ITEMS_READ);
-		let mut buf = vec![0u8; n * KEYBOARD_INPUT_DATA_SIZE];
+		let buf_len = n * KEYBOARD_INPUT_DATA_SIZE;
+		self.input_scratch.clear();
+		self.input_scratch.resize(buf_len, 0);
 		for (k, r) in self.key_queue[..n].iter().enumerate() {
 			let o = k * KEYBOARD_INPUT_DATA_SIZE;
-			buf[o + 2..o + 4].copy_from_slice(&r.make.to_le_bytes());
-			buf[o + 4..o + 6].copy_from_slice(&r.flags.to_le_bytes());
+			self.input_scratch[o + 2..o + 4].copy_from_slice(&r.make.to_le_bytes());
+			self.input_scratch[o + 4..o + 6].copy_from_slice(&r.flags.to_le_bytes());
 		}
-		ctx.chunks(data_va, buf.len().max(1), true)?;
+		ctx.chunks(data_va, buf_len.max(1), true)?;
 		ctx.chunks(iosb_info_va, 4, true)?;
 		if n > 0 {
-			ctx.write(data_va, &buf)?;
+			ctx.write(data_va, &self.input_scratch)?;
 		}
-		ctx.write(iosb_info_va, &(buf.len() as u32).to_le_bytes())?;
+		ctx.write(iosb_info_va, &(buf_len as u32).to_le_bytes())?;
 		self.key_queue.drain(..n);
 		self.key_doorbells = self.key_doorbells.saturating_sub(guest_records.max(1));
 		self.ring_if_idle();

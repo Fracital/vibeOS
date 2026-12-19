@@ -207,6 +207,9 @@ impl Drop for KvmEngine {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 impl KvmEngine {
 	pub fn new(mut m: Machine) -> Result<Self, String> {
+		// Disarm host-only UD2 traps before KVM_RUN so 64-bit guests never take unhandled #UD BSODs.
+		let _ = m.board.hle64.detach_all(&mut m.board.hw);
+		m.board.display_resize.disarm_all(&mut m.board.hw);
 		let mut kvm = KvmSession::new()?;
 		if let Ok(cpuid) = kvm.get_supported_cpuid() {
 			if !cpuid.is_empty() {
@@ -465,7 +468,8 @@ impl KvmEngine {
 		c.sys.efer = sregs.efer;
 		c.sys.apic_base = sregs.apic_base;
 
-		if let Ok(msrs) = self.kvm.get_msrs(&SYNC_MSRS) {
+		let msr_count = if (c.sys.efer & (1 << 8)) != 0 { SYNC_MSRS.len() } else { 3 };
+		if let Ok(msrs) = self.kvm.get_msrs(&SYNC_MSRS[..msr_count]) {
 			for m in msrs {
 				match m.index {
 					abi::MSR_IA32_SYSENTER_CS => c.sys.sysenter_cs = m.data,
@@ -704,7 +708,9 @@ impl Engine for KvmEngine {
 
 	fn load(&mut self, vds: &[u8]) -> Result<(), String> {
 		let cfg = vibe_dev::machine::MachineConfig::default();
-		let m = Machine::restore(vds, cfg).map_err(|e| format!("vds load: {e:?}"))?;
+		let mut m = Machine::restore(vds, cfg).map_err(|e| format!("vds load: {e:?}"))?;
+		let _ = m.board.hle64.detach_all(&mut m.board.hw);
+		m.board.display_resize.disarm_all(&mut m.board.hw);
 		self.m = m;
 		let (p, l) = Self::map_machine_ram(&mut self.kvm, &mut self.m, self.mapped_bytes)?;
 		self.mapped_ram_ptr = p;
