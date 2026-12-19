@@ -1825,6 +1825,7 @@ export class Win32GraphicsEngine {
 				return this.dispatchDxgi(fn, cpu, mem, readArg, returnStdcall);
 			case 'd3d11.dll':
 				return this.dispatchD3D11(fn, cpu, mem, readArg, returnStdcall);
+			case 'dinput.dll':
 			case 'dinput8.dll':
 				return this.dispatchDInput8(fn, cpu, mem, readArg, returnStdcall);
 			case 'xinput1_3.dll':
@@ -5044,6 +5045,18 @@ export class Win32GraphicsEngine {
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
 		switch (fn) {
+			case 'DirectInputCreateA':
+			case 'DirectInputCreateW': {
+				// (hinst, dwVersion, ppDI, punkOuter)
+				const ppOut = readArg(cpu, 2);
+				const vt = this.ensureDInput8Vtables(mem);
+				const addr = this.allocComObject(mem, vt.di8);
+				this.dinputObjects.set(addr, { addr, refCount: 1 });
+				if (ppOut !== 0) mem.writeU32(ppOut, addr);
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'DirectInputCreateEx':
 			case 'DirectInput8Create': {
 				// (hinst, dwVersion, riidltf, ppvOut, punkOuter)
 				const ppvOut = readArg(cpu, 3);

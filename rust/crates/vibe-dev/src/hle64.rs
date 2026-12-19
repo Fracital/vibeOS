@@ -32,6 +32,14 @@ pub const DEFAULT_TICK_STEP_MS: u64 = 1;
 
 const MAX_BULK_OP_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STRING_SCAN_LEN: usize = 1024 * 1024;
+const MAX_STR_COPY_UNITS: usize = 16_384;
+
+// 64-bit Windows TEB field offsets relative to GS base.
+const TEB64_PROCESS_ID_OFF: u64 = 0x40;
+const TEB64_THREAD_ID_OFF: u64 = 0x48;
+const TEB64_LAST_ERROR_OFF: u64 = 0x68;
+const TEB64_TLS_SLOTS_OFF: u64 = 0x1480;
+const TEB_TLS_SLOT_COUNT: u32 = 64;
 
 const CRC32_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
@@ -215,6 +223,8 @@ fn canonical_auto_module_name(raw: &str) -> Option<&'static str> {
         "msimg32.dll" => Some("msimg32.dll"),
         "dwmapi.dll" => Some("dwmapi.dll"),
         "shell32.dll" => Some("shell32.dll"),
+        "shlwapi.dll" => Some("shlwapi.dll"),
+        "ole32.dll" => Some("ole32.dll"),
         _ => None,
     }
 }
@@ -850,6 +860,9 @@ pub trait Hle64Cpu {
     fn set_rip(&mut self, value: u64);
     fn get_cr3(&self) -> u64;
     fn get_cpl(&self) -> u8;
+    fn get_gs_base(&self) -> u64 {
+        0
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -858,6 +871,7 @@ pub struct MockCpu64 {
     pub rip: u64,
     pub cr3: u64,
     pub cpl: u8,
+    pub gs_base: u64,
 }
 
 impl Hle64Cpu for MockCpu64 {
@@ -884,6 +898,10 @@ impl Hle64Cpu for MockCpu64 {
     fn get_cpl(&self) -> u8 {
         self.cpl
     }
+
+    fn get_gs_base(&self) -> u64 {
+        self.gs_base
+    }
 }
 
 impl Hle64Cpu for vibe_cpu::Cpu {
@@ -909,6 +927,10 @@ impl Hle64Cpu for vibe_cpu::Cpu {
 
     fn get_cpl(&self) -> u8 {
         self.sys.cpl
+    }
+
+    fn get_gs_base(&self) -> u64 {
+        self.seg[vibe_cpu::GS].base
     }
 }
 
@@ -983,6 +1005,46 @@ impl<'a, C: Hle64Cpu + ?Sized, M: GuestPhysMem64 + ?Sized> Hle64Context<'a, C, M
 
     pub fn write_u64(&mut self, va: u64, value: u64) -> bool {
         write_va_u64(self.phys, self.cr3, va, value, self.access_opts(true))
+    }
+
+    pub fn read_u32(&self, va: u64) -> Option<u32> {
+        let bytes = self.read_bytes(va, 4)?;
+        Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    pub fn read_u64(&self, va: u64) -> Option<u64> {
+        let bytes = self.read_bytes(va, 8)?;
+        Some(u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]))
+    }
+
+    pub fn write_u32(&mut self, va: u64, value: u32) -> bool {
+        self.write_bytes(va, &value.to_le_bytes())
+    }
+
+    pub fn read_zstr_bytes(&self, va: u64, wide: bool, max_units: usize) -> Option<Vec<u8>> {
+        if va == 0 {
+            return None;
+        }
+        let unit = if wide { 2usize } else { 1usize };
+        let mut out = Vec::new();
+        let mut units = 0usize;
+        while units < max_units {
+            let cur = va.wrapping_add((units * unit) as u64);
+            let ch = self.read_bytes(cur, unit)?;
+            out.extend_from_slice(&ch);
+            let val = if wide {
+                u16::from_le_bytes([ch[0], ch[1]])
+            } else {
+                ch[0] as u16
+            };
+            if val == 0 {
+                return Some(out);
+            }
+            units += 1;
+        }
+        None
     }
 
     /// Scans a NUL-terminated ASCII/UTF-8 string page-by-page without walking page tables per byte.
@@ -1119,11 +1181,68 @@ pub enum Win11TrapKind {
     SystemParametersInfo,
     AnimateWindow,
     SetLayeredWindowAttributes,
+    SetTimer,
     DwmFlush,
     GdiFlush,
     AlphaBlend,
     TransparentBlt,
     GradientFill,
+    InterlockedIncrement,
+    InterlockedDecrement,
+    InterlockedExchange,
+    InterlockedCompareExchange,
+    GetLastError,
+    SetLastError,
+    GetCurrentThreadId,
+    GetCurrentProcessId,
+    TlsGetValue,
+    TlsSetValue,
+    SetRectEmpty,
+    LstrcpyA,
+    LstrcpyW,
+    LstrcatA,
+    LstrcatW,
+    StrCmpA,
+    StrCmpIA,
+    StrCmpW,
+    StrCmpIW,
+    StrCpyNA,
+    StrCpyNW,
+    PathFindFileNameA,
+    PathFindFileNameW,
+    PathFindExtensionA,
+    PathFindExtensionW,
+    StrChrA,
+    StrChrW,
+    StrRChrA,
+    StrRChrW,
+    Strcmp,
+    Wcscmp,
+    Memchr,
+    RtlEqualMemory,
+    RtlFillMemoryUlong,
+    IsEqualGUID,
+    ILGetSize,
+    ILFindLastID,
+    RtlInitUnicodeString,
+    RtlInitAnsiString,
+    SubtractRect,
+    StrCmpNA,
+    StrCmpNW,
+    StrCmpNIA,
+    StrCmpNIW,
+    StrStrA,
+    StrStrW,
+    PathIsRelativeA,
+    PathIsRelativeW,
+    Strncmp,
+    Wcsncmp,
+    Strchr,
+    Wcschr,
+    Strrchr,
+    Wcsrchr,
+    Stricmp,
+    Wcsicmp,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1329,6 +1448,41 @@ impl Hle64TrapTable {
                 Win11TrapKind::RtlComputeCrc32,
                 user_mode,
             );
+            self.register_spec(
+                module,
+                "RtlEqualMemory",
+                Win11TrapKind::RtlEqualMemory,
+                user_mode,
+            );
+            self.register_spec(
+                module,
+                "RtlFillMemoryUlong",
+                Win11TrapKind::RtlFillMemoryUlong,
+                user_mode,
+            );
+            self.register_spec(module, "strcmp", Win11TrapKind::Strcmp, user_mode);
+            self.register_spec(module, "wcscmp", Win11TrapKind::Wcscmp, user_mode);
+            self.register_spec(module, "memchr", Win11TrapKind::Memchr, user_mode);
+            self.register_spec(
+                module,
+                "RtlInitUnicodeString",
+                Win11TrapKind::RtlInitUnicodeString,
+                user_mode,
+            );
+            self.register_spec(
+                module,
+                "RtlInitAnsiString",
+                Win11TrapKind::RtlInitAnsiString,
+                user_mode,
+            );
+            self.register_spec(module, "strncmp", Win11TrapKind::Strncmp, user_mode);
+            self.register_spec(module, "wcsncmp", Win11TrapKind::Wcsncmp, user_mode);
+            self.register_spec(module, "strchr", Win11TrapKind::Strchr, user_mode);
+            self.register_spec(module, "wcschr", Win11TrapKind::Wcschr, user_mode);
+            self.register_spec(module, "strrchr", Win11TrapKind::Strrchr, user_mode);
+            self.register_spec(module, "wcsrchr", Win11TrapKind::Wcsrchr, user_mode);
+            self.register_spec(module, "_stricmp", Win11TrapKind::Stricmp, user_mode);
+            self.register_spec(module, "_wcsicmp", Win11TrapKind::Wcsicmp, user_mode);
         }
 
         for &module in &["kernel32.dll", "kernelbase.dll"] {
@@ -1336,6 +1490,18 @@ impl Hle64TrapTable {
             self.register_spec(module, "RtlMoveMemory", Win11TrapKind::Memcpy, true);
             self.register_spec(module, "RtlFillMemory", Win11TrapKind::RtlFillMemory, true);
             self.register_spec(module, "RtlZeroMemory", Win11TrapKind::RtlZeroMemory, true);
+            self.register_spec(
+                module,
+                "RtlEqualMemory",
+                Win11TrapKind::RtlEqualMemory,
+                true,
+            );
+            self.register_spec(
+                module,
+                "RtlFillMemoryUlong",
+                Win11TrapKind::RtlFillMemoryUlong,
+                true,
+            );
             self.register_spec(module, "GetTickCount", Win11TrapKind::GetTickCount, true);
             self.register_spec(module, "GetTickCount64", Win11TrapKind::GetTickCount64, true);
             self.register_spec(
@@ -1351,8 +1517,19 @@ impl Hle64TrapTable {
             self.register_spec(module, "memmove", Win11TrapKind::Memcpy, true);
             self.register_spec(module, "memset", Win11TrapKind::Memset, true);
             self.register_spec(module, "memcmp", Win11TrapKind::Memcmp, true);
+            self.register_spec(module, "memchr", Win11TrapKind::Memchr, true);
             self.register_spec(module, "strlen", Win11TrapKind::Strlen, true);
             self.register_spec(module, "wcslen", Win11TrapKind::Wcslen, true);
+            self.register_spec(module, "strcmp", Win11TrapKind::Strcmp, true);
+            self.register_spec(module, "wcscmp", Win11TrapKind::Wcscmp, true);
+            self.register_spec(module, "strncmp", Win11TrapKind::Strncmp, true);
+            self.register_spec(module, "wcsncmp", Win11TrapKind::Wcsncmp, true);
+            self.register_spec(module, "strchr", Win11TrapKind::Strchr, true);
+            self.register_spec(module, "wcschr", Win11TrapKind::Wcschr, true);
+            self.register_spec(module, "strrchr", Win11TrapKind::Strrchr, true);
+            self.register_spec(module, "wcsrchr", Win11TrapKind::Wcsrchr, true);
+            self.register_spec(module, "_stricmp", Win11TrapKind::Stricmp, true);
+            self.register_spec(module, "_wcsicmp", Win11TrapKind::Wcsicmp, true);
         }
 
         for &module in &["win32k.sys", "win32kfull.sys"] {
@@ -1387,6 +1564,7 @@ impl Hle64TrapTable {
             Win11TrapKind::SetLayeredWindowAttributes,
             true,
         );
+        self.register_spec("user32.dll", "SetTimer", Win11TrapKind::SetTimer, true);
         self.register_spec("dwmapi.dll", "DwmFlush", Win11TrapKind::DwmFlush, true);
         self.register_spec("gdi32.dll", "GdiFlush", Win11TrapKind::GdiFlush, true);
         self.register_spec("msimg32.dll", "AlphaBlend", Win11TrapKind::AlphaBlend, true);
@@ -1400,6 +1578,116 @@ impl Hle64TrapTable {
             "msimg32.dll",
             "GradientFill",
             Win11TrapKind::GradientFill,
+            true,
+        );
+
+        // shlwapi.dll pure leaf string and path helpers.
+        self.register_spec("shlwapi.dll", "StrCmpA", Win11TrapKind::StrCmpA, true);
+        self.register_spec("shlwapi.dll", "StrCmpIA", Win11TrapKind::StrCmpIA, true);
+        self.register_spec("shlwapi.dll", "StrCmpW", Win11TrapKind::StrCmpW, true);
+        self.register_spec("shlwapi.dll", "StrCmpIW", Win11TrapKind::StrCmpIW, true);
+        self.register_spec("shlwapi.dll", "StrCpyNA", Win11TrapKind::StrCpyNA, true);
+        self.register_spec("shlwapi.dll", "StrCpyNW", Win11TrapKind::StrCpyNW, true);
+        self.register_spec(
+            "shlwapi.dll",
+            "PathFindFileNameA",
+            Win11TrapKind::PathFindFileNameA,
+            true,
+        );
+        self.register_spec(
+            "shlwapi.dll",
+            "PathFindFileNameW",
+            Win11TrapKind::PathFindFileNameW,
+            true,
+        );
+        self.register_spec(
+            "shlwapi.dll",
+            "PathFindExtensionA",
+            Win11TrapKind::PathFindExtensionA,
+            true,
+        );
+        self.register_spec(
+            "shlwapi.dll",
+            "PathFindExtensionW",
+            Win11TrapKind::PathFindExtensionW,
+            true,
+        );
+        self.register_spec("shlwapi.dll", "StrChrA", Win11TrapKind::StrChrA, true);
+        self.register_spec("shlwapi.dll", "StrChrW", Win11TrapKind::StrChrW, true);
+        self.register_spec("shlwapi.dll", "StrRChrA", Win11TrapKind::StrRChrA, true);
+        self.register_spec("shlwapi.dll", "StrRChrW", Win11TrapKind::StrRChrW, true);
+
+        // Explorer/COM/TEB/rect/string leaf fast-paths.
+        for &module in &["kernel32.dll", "kernelbase.dll"] {
+            self.register_spec(
+                module,
+                "InterlockedIncrement",
+                Win11TrapKind::InterlockedIncrement,
+                true,
+            );
+            self.register_spec(
+                module,
+                "InterlockedDecrement",
+                Win11TrapKind::InterlockedDecrement,
+                true,
+            );
+            self.register_spec(
+                module,
+                "InterlockedExchange",
+                Win11TrapKind::InterlockedExchange,
+                true,
+            );
+            self.register_spec(
+                module,
+                "InterlockedCompareExchange",
+                Win11TrapKind::InterlockedCompareExchange,
+                true,
+            );
+            self.register_spec(module, "GetLastError", Win11TrapKind::GetLastError, true);
+            self.register_spec(module, "SetLastError", Win11TrapKind::SetLastError, true);
+            self.register_spec(
+                module,
+                "GetCurrentThreadId",
+                Win11TrapKind::GetCurrentThreadId,
+                true,
+            );
+            self.register_spec(
+                module,
+                "GetCurrentProcessId",
+                Win11TrapKind::GetCurrentProcessId,
+                true,
+            );
+            self.register_spec(module, "TlsGetValue", Win11TrapKind::TlsGetValue, true);
+            self.register_spec(module, "TlsSetValue", Win11TrapKind::TlsSetValue, true);
+            self.register_spec(module, "lstrcpyA", Win11TrapKind::LstrcpyA, true);
+            self.register_spec(module, "lstrcpyW", Win11TrapKind::LstrcpyW, true);
+            self.register_spec(module, "lstrcatA", Win11TrapKind::LstrcatA, true);
+            self.register_spec(module, "lstrcatW", Win11TrapKind::LstrcatW, true);
+        }
+        self.register_spec("user32.dll", "SetRectEmpty", Win11TrapKind::SetRectEmpty, true);
+        self.register_spec("user32.dll", "SubtractRect", Win11TrapKind::SubtractRect, true);
+
+        // COM GUID, shell32 PIDL, and extended shlwapi leaf helpers.
+        self.register_spec("ole32.dll", "IsEqualGUID", Win11TrapKind::IsEqualGUID, true);
+        self.register_spec("shlwapi.dll", "IsEqualGUID", Win11TrapKind::IsEqualGUID, true);
+        self.register_spec("shell32.dll", "ILGetSize", Win11TrapKind::ILGetSize, true);
+        self.register_spec("shell32.dll", "ILFindLastID", Win11TrapKind::ILFindLastID, true);
+        self.register_spec("shlwapi.dll", "StrCmpNA", Win11TrapKind::StrCmpNA, true);
+        self.register_spec("shlwapi.dll", "StrCmpNW", Win11TrapKind::StrCmpNW, true);
+        self.register_spec("shlwapi.dll", "StrCmpNIA", Win11TrapKind::StrCmpNIA, true);
+        self.register_spec("shlwapi.dll", "StrCmpNIW", Win11TrapKind::StrCmpNIW, true);
+        self.register_spec("shlwapi.dll", "StrStrA", Win11TrapKind::StrStrA, true);
+        self.register_spec("shlwapi.dll", "StrStrW", Win11TrapKind::StrStrW, true);
+        self.register_spec(
+            "shlwapi.dll",
+            "PathIsRelativeA",
+            Win11TrapKind::PathIsRelativeA,
+            true,
+        );
+        self.register_spec(
+            "shlwapi.dll",
+            "PathIsRelativeW",
+            Win11TrapKind::PathIsRelativeW,
             true,
         );
     }
@@ -1991,21 +2279,20 @@ impl Hle64TrapTable {
                 Hle64Action::Return(1)
             }
             Win11TrapKind::SystemParametersInfo => {
-                // Only handle the 8 animation/fade SPI_GET* queries; leave SPI_GETDROPSHADOW (0x1024) alone.
+                // Report animation/fade SPI_GET* queries as enabled (1) and SPI_GETMENUSHOWDELAY
+                // (0x006A) as 25 ms so menus animate smoothly. Leave SPI_GETDROPSHADOW (0x1024) alone.
                 let Some(action) = ctx.read_arg_u32(0) else {
                     return Hle64Action::Decline;
                 };
-                let is_anim_or_fade = matches!(
-                    action,
-                    0x1002 | 0x1004 | 0x1006 | 0x1012 | 0x1014 | 0x1016 | 0x1018 | 0x1042
-                );
-                if !is_anim_or_fade {
-                    return Hle64Action::Decline;
-                }
+                let value = match action {
+                    0x1002 | 0x1004 | 0x1006 | 0x1012 | 0x1014 | 0x1016 | 0x1018 | 0x1042 => 1u32,
+                    0x006A => 25u32,
+                    _ => return Hle64Action::Decline,
+                };
                 let Some(pv_param) = ctx.read_arg(2) else {
                     return Hle64Action::Decline;
                 };
-                if pv_param == 0 || !ctx.write_bytes(pv_param, &0u32.to_le_bytes()) {
+                if pv_param == 0 || !ctx.write_bytes(pv_param, &value.to_le_bytes()) {
                     return Hle64Action::Decline;
                 }
                 ctx.record_saved_us(10);
@@ -2013,16 +2300,19 @@ impl Hle64TrapTable {
             }
             Win11TrapKind::AnimateWindow => {
                 let dw_time = ctx.cpu.get_reg(Reg64::Rdx);
-                if dw_time == 0 || dw_time > 1 {
-                    ctx.cpu.set_reg(Reg64::Rdx, 1);
+                if dw_time == 0 || dw_time > 90 {
+                    ctx.cpu.set_reg(Reg64::Rdx, 75);
                 }
                 Hle64Action::Decline
             }
             Win11TrapKind::SetLayeredWindowAttributes => {
-                let alpha = ctx.cpu.get_reg(Reg64::R8) & 0xFF;
-                let flags = ctx.cpu.get_reg(Reg64::R9);
-                if (flags & 0x02) != 0 && (1..=254).contains(&alpha) {
-                    ctx.cpu.set_reg(Reg64::R8, 0xFF);
+                // Preserve LWA_ALPHA values untouched and let guest user32 handle translucency.
+                Hle64Action::Decline
+            }
+            Win11TrapKind::SetTimer => {
+                let u_elapse = ctx.cpu.get_reg(Reg64::R8) as u32;
+                if (10..=25).contains(&u_elapse) {
+                    ctx.cpu.set_reg(Reg64::R8, 8);
                 }
                 Hle64Action::Decline
             }
@@ -2066,6 +2356,1158 @@ impl Hle64TrapTable {
                 if n_vertex == Some(0) || n_mesh == Some(0) {
                     ctx.record_saved_us(5);
                     return Hle64Action::Return(1);
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::InterlockedIncrement => {
+                let Some(ptr) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if ptr == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(old) = ctx.read_u32(ptr) else {
+                    return Hle64Action::Decline;
+                };
+                let new_val = (old as i32).wrapping_add(1) as u32;
+                if !ctx.write_u32(ptr, new_val) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(new_val as u64)
+            }
+            Win11TrapKind::InterlockedDecrement => {
+                let Some(ptr) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if ptr == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(old) = ctx.read_u32(ptr) else {
+                    return Hle64Action::Decline;
+                };
+                let new_val = (old as i32).wrapping_sub(1) as u32;
+                if !ctx.write_u32(ptr, new_val) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(new_val as u64)
+            }
+            Win11TrapKind::InterlockedExchange => {
+                let Some(target) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(val) = ctx.read_arg_u32(1) else {
+                    return Hle64Action::Decline;
+                };
+                if target == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(old) = ctx.read_u32(target) else {
+                    return Hle64Action::Decline;
+                };
+                if !ctx.write_u32(target, val) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(old as u64)
+            }
+            Win11TrapKind::InterlockedCompareExchange => {
+                let Some(dest) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(exchange) = ctx.read_arg_u32(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(comperand) = ctx.read_arg_u32(2) else {
+                    return Hle64Action::Decline;
+                };
+                if dest == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(old) = ctx.read_u32(dest) else {
+                    return Hle64Action::Decline;
+                };
+                if old == comperand && !ctx.write_u32(dest, exchange) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(old as u64)
+            }
+            Win11TrapKind::GetLastError => {
+                let gs = ctx.cpu.get_gs_base();
+                if gs == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(val) = ctx.read_u32(gs.wrapping_add(TEB64_LAST_ERROR_OFF)) else {
+                    return Hle64Action::Decline;
+                };
+                ctx.record_saved_us(1);
+                Hle64Action::Return(val as u64)
+            }
+            Win11TrapKind::SetLastError => {
+                let gs = ctx.cpu.get_gs_base();
+                if gs == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(err) = ctx.read_arg_u32(0) else {
+                    return Hle64Action::Decline;
+                };
+                if !ctx.write_u32(gs.wrapping_add(TEB64_LAST_ERROR_OFF), err) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::ReturnVoid
+            }
+            Win11TrapKind::GetCurrentThreadId => {
+                let gs = ctx.cpu.get_gs_base();
+                if gs == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(val) = ctx.read_u32(gs.wrapping_add(TEB64_THREAD_ID_OFF)) else {
+                    return Hle64Action::Decline;
+                };
+                ctx.record_saved_us(1);
+                Hle64Action::Return(val as u64)
+            }
+            Win11TrapKind::GetCurrentProcessId => {
+                let gs = ctx.cpu.get_gs_base();
+                if gs == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(val) = ctx.read_u32(gs.wrapping_add(TEB64_PROCESS_ID_OFF)) else {
+                    return Hle64Action::Decline;
+                };
+                ctx.record_saved_us(1);
+                Hle64Action::Return(val as u64)
+            }
+            Win11TrapKind::TlsGetValue => {
+                let gs = ctx.cpu.get_gs_base();
+                let Some(idx) = ctx.read_arg_u32(0) else {
+                    return Hle64Action::Decline;
+                };
+                if gs == 0 || idx >= TEB_TLS_SLOT_COUNT {
+                    return Hle64Action::Decline;
+                }
+                let slot_va = gs.wrapping_add(TEB64_TLS_SLOTS_OFF + (idx as u64) * 8);
+                let err_va = gs.wrapping_add(TEB64_LAST_ERROR_OFF);
+                let Some(val) = ctx.read_u64(slot_va) else {
+                    return Hle64Action::Decline;
+                };
+                if !ctx.write_u32(err_va, 0) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(val)
+            }
+            Win11TrapKind::TlsSetValue => {
+                let gs = ctx.cpu.get_gs_base();
+                let Some(idx) = ctx.read_arg_u32(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(val) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if gs == 0 || idx >= TEB_TLS_SLOT_COUNT {
+                    return Hle64Action::Decline;
+                }
+                let slot_va = gs.wrapping_add(TEB64_TLS_SLOTS_OFF + (idx as u64) * 8);
+                if !ctx.write_u64(slot_va, val) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(1)
+            }
+            Win11TrapKind::SetRectEmpty => {
+                let Some(lprc) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if lprc == 0 {
+                    return Hle64Action::Return(0);
+                }
+                if !ctx.write_bytes(lprc, &[0u8; 16]) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(1)
+            }
+            Win11TrapKind::LstrcpyA | Win11TrapKind::LstrcpyW => {
+                let wide = kind == Win11TrapKind::LstrcpyW;
+                let Some(dst) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(src) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if dst == 0 || src == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(bytes) = ctx.read_zstr_bytes(src, wide, MAX_STR_COPY_UNITS) else {
+                    return Hle64Action::Decline;
+                };
+                if !ctx.write_bytes(dst, &bytes) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(((bytes.len() / 64) as u64).max(1));
+                Hle64Action::Return(dst)
+            }
+            Win11TrapKind::LstrcatA | Win11TrapKind::LstrcatW => {
+                let wide = kind == Win11TrapKind::LstrcatW;
+                let unit = if wide { 2u64 } else { 1u64 };
+                let Some(dst) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(src) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if dst == 0 || src == 0 {
+                    return Hle64Action::Decline;
+                }
+                let dst_units = if wide {
+                    ctx.scan_wcslen(dst, MAX_STR_COPY_UNITS)
+                } else {
+                    ctx.scan_strlen(dst, MAX_STR_COPY_UNITS)
+                };
+                let Some(dst_units) = dst_units else {
+                    return Hle64Action::Decline;
+                };
+                let Some(src_bytes) = ctx.read_zstr_bytes(src, wide, MAX_STR_COPY_UNITS) else {
+                    return Hle64Action::Decline;
+                };
+                let append_va = dst.wrapping_add((dst_units as u64) * unit);
+                if !ctx.write_bytes(append_va, &src_bytes) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(((src_bytes.len() / 64) as u64).max(1));
+                Hle64Action::Return(dst)
+            }
+            Win11TrapKind::StrCmpA
+            | Win11TrapKind::StrCmpIA
+            | Win11TrapKind::StrCmpW
+            | Win11TrapKind::StrCmpIW => {
+                let wide = matches!(kind, Win11TrapKind::StrCmpW | Win11TrapKind::StrCmpIW);
+                let ignore_case =
+                    matches!(kind, Win11TrapKind::StrCmpIA | Win11TrapKind::StrCmpIW);
+                let Some(s1) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(s2) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if s1 == 0 && s2 == 0 {
+                    return Hle64Action::Return(0);
+                }
+                if s1 == 0 {
+                    return Hle64Action::Return((-1i32) as u64);
+                }
+                if s2 == 0 {
+                    return Hle64Action::Return(1);
+                }
+                const MAX_CMP_CHARS: usize = 4096;
+                let Some(a) = ctx.read_zstr_bytes(s1, wide, MAX_CMP_CHARS) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(b) = ctx.read_zstr_bytes(s2, wide, MAX_CMP_CHARS) else {
+                    return Hle64Action::Decline;
+                };
+                let unit = if wide { 2 } else { 1 };
+                let a_len = a.len() / unit - 1;
+                let b_len = b.len() / unit - 1;
+                let mut a_ascii = Vec::with_capacity(a_len);
+                for i in 0..a_len {
+                    let v = if wide {
+                        u16::from_le_bytes([a[i * 2], a[i * 2 + 1]])
+                    } else {
+                        a[i] as u16
+                    };
+                    if v >= 0x80 {
+                        return Hle64Action::Decline;
+                    }
+                    a_ascii.push(v as u8);
+                }
+                let mut b_ascii = Vec::with_capacity(b_len);
+                for i in 0..b_len {
+                    let v = if wide {
+                        u16::from_le_bytes([b[i * 2], b[i * 2 + 1]])
+                    } else {
+                        b[i] as u16
+                    };
+                    if v >= 0x80 {
+                        return Hle64Action::Decline;
+                    }
+                    b_ascii.push(v as u8);
+                }
+                let cmp = if ignore_case {
+                    a_ascii
+                        .iter()
+                        .map(|c| c.to_ascii_lowercase())
+                        .cmp(b_ascii.iter().map(|c| c.to_ascii_lowercase()))
+                } else {
+                    a_ascii.iter().cmp(b_ascii.iter())
+                };
+                let res: i32 = match cmp {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                };
+                ctx.record_saved_us(((a_len + b_len) as u64 / 32).max(1));
+                Hle64Action::Return(res as u32 as u64)
+            }
+            Win11TrapKind::StrCpyNA | Win11TrapKind::StrCpyNW => {
+                let wide = kind == Win11TrapKind::StrCpyNW;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(dst) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(src) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(max_len_u32) = ctx.read_arg_u32(2) else {
+                    return Hle64Action::Decline;
+                };
+                let max_len = max_len_u32 as i32;
+                if dst == 0 || src == 0 || max_len <= 0 {
+                    return Hle64Action::Decline;
+                }
+                let limit = max_len as usize;
+                if limit.saturating_mul(unit) > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let copy_max = limit - 1;
+                let mut bytes = Vec::with_capacity(limit * unit);
+                let mut copied = 0usize;
+                while copied < copy_max {
+                    let Some(ch) = ctx.read_bytes(src.wrapping_add((copied * unit) as u64), unit)
+                    else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&ch);
+                    copied += 1;
+                }
+                bytes.extend_from_slice(&[0u8; 2][..unit]);
+                if !ctx.write_bytes(dst, &bytes) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(((copied / 32) as u64).max(1));
+                Hle64Action::Return(dst)
+            }
+            Win11TrapKind::PathFindFileNameA | Win11TrapKind::PathFindFileNameW => {
+                let wide = kind == Win11TrapKind::PathFindFileNameW;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(path) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if path == 0 {
+                    return Hle64Action::Decline;
+                }
+                const MAX_PATH_SCAN_UNITS: usize = 4096;
+                let mut last_idx = 0usize;
+                let mut pending_sep = false;
+                for i in 0..MAX_PATH_SCAN_UNITS {
+                    let Some(ch) = ctx.read_bytes(path.wrapping_add((i * unit) as u64), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == 0 {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(path.wrapping_add((last_idx * unit) as u64));
+                    }
+                    if pending_sep {
+                        last_idx = i;
+                        pending_sep = false;
+                    }
+                    if val == b'\\' as u16 || val == b'/' as u16 || val == b':' as u16 {
+                        pending_sep = true;
+                    }
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::PathFindExtensionA | Win11TrapKind::PathFindExtensionW => {
+                let wide = kind == Win11TrapKind::PathFindExtensionW;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(path) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if path == 0 {
+                    return Hle64Action::Decline;
+                }
+                const MAX_PATH_SCAN_UNITS: usize = 4096;
+                let mut dot_idx: Option<usize> = None;
+                for i in 0..MAX_PATH_SCAN_UNITS {
+                    let Some(ch) = ctx.read_bytes(path.wrapping_add((i * unit) as u64), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == 0 {
+                        let out_idx = dot_idx.unwrap_or(i);
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(path.wrapping_add((out_idx * unit) as u64));
+                    }
+                    if val == b'.' as u16 {
+                        dot_idx = Some(i);
+                    } else if val == b'\\' as u16 || val == b'/' as u16 || val == b' ' as u16 {
+                        dot_idx = None;
+                    }
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::StrChrA | Win11TrapKind::StrChrW => {
+                let wide = kind == Win11TrapKind::StrChrW;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(start) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(needle_raw) = ctx.read_arg_u32(1) else {
+                    return Hle64Action::Decline;
+                };
+                if start == 0 {
+                    return Hle64Action::Decline;
+                }
+                let needle = if wide {
+                    (needle_raw & 0xFFFF) as u16
+                } else {
+                    (needle_raw & 0xFF) as u16
+                };
+                for i in 0..MAX_STR_COPY_UNITS {
+                    let cur = start.wrapping_add((i * unit) as u64);
+                    let Some(ch) = ctx.read_bytes(cur, unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == needle {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(cur);
+                    }
+                    if val == 0 {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(0);
+                    }
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::StrRChrA | Win11TrapKind::StrRChrW => {
+                let wide = kind == Win11TrapKind::StrRChrW;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(start) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(end) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(needle_raw) = ctx.read_arg_u32(2) else {
+                    return Hle64Action::Decline;
+                };
+                if start == 0 {
+                    return Hle64Action::Decline;
+                }
+                let needle = if wide {
+                    (needle_raw & 0xFFFF) as u16
+                } else {
+                    (needle_raw & 0xFF) as u16
+                };
+                let max_units = if end != 0 {
+                    if end < start {
+                        return Hle64Action::Decline;
+                    }
+                    let byte_diff = end - start;
+                    if (byte_diff % (unit as u64)) != 0 {
+                        return Hle64Action::Decline;
+                    }
+                    let units = (byte_diff / (unit as u64)) as usize;
+                    if units > MAX_STR_COPY_UNITS {
+                        return Hle64Action::Decline;
+                    }
+                    units
+                } else {
+                    MAX_STR_COPY_UNITS
+                };
+                let mut last_hit = 0u64;
+                for i in 0..max_units {
+                    let cur = start.wrapping_add((i * unit) as u64);
+                    let Some(ch) = ctx.read_bytes(cur, unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == 0 {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(last_hit);
+                    }
+                    if val == needle {
+                        last_hit = cur;
+                    }
+                }
+                if end != 0 {
+                    ctx.record_saved_us(1);
+                    return Hle64Action::Return(last_hit);
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::Strcmp | Win11TrapKind::Wcscmp => {
+                let wide = kind == Win11TrapKind::Wcscmp;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(s1) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(s2) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if s1 == 0 || s2 == 0 {
+                    return Hle64Action::Decline;
+                }
+                for i in 0..MAX_STR_COPY_UNITS {
+                    let off = (i * unit) as u64;
+                    let Some(c1) = ctx.read_bytes(s1.wrapping_add(off), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let Some(c2) = ctx.read_bytes(s2.wrapping_add(off), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let v1 = if wide {
+                        u16::from_le_bytes([c1[0], c1[1]])
+                    } else {
+                        c1[0] as u16
+                    };
+                    let v2 = if wide {
+                        u16::from_le_bytes([c2[0], c2[1]])
+                    } else {
+                        c2[0] as u16
+                    };
+                    if v1 != v2 {
+                        let res: i32 = if v1 < v2 { -1 } else { 1 };
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(res as u32 as u64);
+                    }
+                    if v1 == 0 {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(0);
+                    }
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::Memchr => {
+                let Some(ptr) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(ch_u32) = ctx.read_arg_u32(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(len_u64) = ctx.read_arg(2) else {
+                    return Hle64Action::Decline;
+                };
+                let len = len_u64 as usize;
+                if len == 0 {
+                    return Hle64Action::Return(0);
+                }
+                if ptr == 0 || len > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let Some(buf) = ctx.read_bytes(ptr, len) else {
+                    return Hle64Action::Decline;
+                };
+                let ch = (ch_u32 & 0xFF) as u8;
+                let res = buf
+                    .iter()
+                    .position(|&b| b == ch)
+                    .map(|idx| ptr.wrapping_add(idx as u64))
+                    .unwrap_or(0);
+                ctx.record_saved_us(((len / 128) as u64).max(1));
+                Hle64Action::Return(res)
+            }
+            Win11TrapKind::RtlEqualMemory => {
+                let Some(s1) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(s2) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(len_u64) = ctx.read_arg(2) else {
+                    return Hle64Action::Decline;
+                };
+                let len = len_u64 as usize;
+                if len == 0 {
+                    return Hle64Action::Return(1);
+                }
+                if s1 == 0 || s2 == 0 || len > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let Some(a) = ctx.read_bytes(s1, len) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(b) = ctx.read_bytes(s2, len) else {
+                    return Hle64Action::Decline;
+                };
+                ctx.record_saved_us(((len / 128) as u64).max(1));
+                Hle64Action::Return(if a == b { 1 } else { 0 })
+            }
+            Win11TrapKind::RtlFillMemoryUlong => {
+                let Some(dst) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(len_u64) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(pattern) = ctx.read_arg_u32(2) else {
+                    return Hle64Action::Decline;
+                };
+                let fill_len = (len_u64 as usize) & !3;
+                if fill_len == 0 {
+                    return Hle64Action::ReturnVoid;
+                }
+                if dst == 0 || fill_len > MAX_BULK_OP_BYTES {
+                    return Hle64Action::Decline;
+                }
+                let pat = pattern.to_le_bytes();
+                let mut buf = Vec::with_capacity(fill_len);
+                for _ in 0..(fill_len / 4) {
+                    buf.extend_from_slice(&pat);
+                }
+                if !ctx.write_bytes(dst, &buf) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(((fill_len / 128) as u64).max(1));
+                Hle64Action::ReturnVoid
+            }
+            Win11TrapKind::IsEqualGUID => {
+                let Some(g1) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(g2) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if g1 == 0 || g2 == 0 {
+                    return Hle64Action::Decline;
+                }
+                let Some(a) = ctx.read_bytes(g1, 16) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(b) = ctx.read_bytes(g2, 16) else {
+                    return Hle64Action::Decline;
+                };
+                ctx.record_saved_us(1);
+                Hle64Action::Return(if a == b { 1 } else { 0 })
+            }
+            Win11TrapKind::ILGetSize => {
+                const MAX_PIDL_BYTES: usize = 65_536;
+                let Some(pidl) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if pidl == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let mut offset = 0usize;
+                loop {
+                    let Some(cb_bytes) = ctx.read_bytes(pidl.wrapping_add(offset as u64), 2) else {
+                        return Hle64Action::Decline;
+                    };
+                    let cb = u16::from_le_bytes([cb_bytes[0], cb_bytes[1]]) as usize;
+                    if cb == 0 {
+                        let Some(total) = offset.checked_add(2) else {
+                            return Hle64Action::Decline;
+                        };
+                        if total > MAX_PIDL_BYTES {
+                            return Hle64Action::Decline;
+                        }
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(total as u64);
+                    }
+                    if cb < 2 {
+                        return Hle64Action::Decline;
+                    }
+                    let Some(next) = offset.checked_add(cb) else {
+                        return Hle64Action::Decline;
+                    };
+                    let Some(end) = next.checked_add(2) else {
+                        return Hle64Action::Decline;
+                    };
+                    if end > MAX_PIDL_BYTES {
+                        return Hle64Action::Decline;
+                    }
+                    offset = next;
+                }
+            }
+            Win11TrapKind::ILFindLastID => {
+                const MAX_PIDL_BYTES: usize = 65_536;
+                let Some(pidl) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if pidl == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let mut offset = 0usize;
+                let mut last_offset = 0usize;
+                loop {
+                    let Some(cb_bytes) = ctx.read_bytes(pidl.wrapping_add(offset as u64), 2) else {
+                        return Hle64Action::Decline;
+                    };
+                    let cb = u16::from_le_bytes([cb_bytes[0], cb_bytes[1]]) as usize;
+                    if cb == 0 {
+                        let Some(end) = offset.checked_add(2) else {
+                            return Hle64Action::Decline;
+                        };
+                        if end > MAX_PIDL_BYTES {
+                            return Hle64Action::Decline;
+                        }
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(pidl.wrapping_add(last_offset as u64));
+                    }
+                    if cb < 2 {
+                        return Hle64Action::Decline;
+                    }
+                    let Some(next) = offset.checked_add(cb) else {
+                        return Hle64Action::Decline;
+                    };
+                    let Some(end) = next.checked_add(2) else {
+                        return Hle64Action::Decline;
+                    };
+                    if end > MAX_PIDL_BYTES {
+                        return Hle64Action::Decline;
+                    }
+                    last_offset = offset;
+                    offset = next;
+                }
+            }
+            Win11TrapKind::RtlInitUnicodeString | Win11TrapKind::RtlInitAnsiString => {
+                let wide = kind == Win11TrapKind::RtlInitUnicodeString;
+                let Some(dest) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(source) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if dest == 0 {
+                    return Hle64Action::Decline;
+                }
+                if source == 0 {
+                    if !ctx.write_bytes(dest, &[0u8; 16]) {
+                        return Hle64Action::Decline;
+                    }
+                    ctx.record_saved_us(1);
+                    return Hle64Action::ReturnVoid;
+                }
+                let unit = if wide { 2usize } else { 1usize };
+                let max_units = if wide { 0xFFFC / 2 } else { 0xFFFE };
+                for i in 0..=max_units {
+                    let Some(ch) = ctx.read_bytes(source.wrapping_add((i * unit) as u64), unit)
+                    else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == 0 {
+                        let len_bytes = (i * unit) as u16;
+                        let max_len_bytes = len_bytes.wrapping_add(unit as u16);
+                        let mut out = [0u8; 16];
+                        out[0..2].copy_from_slice(&len_bytes.to_le_bytes());
+                        out[2..4].copy_from_slice(&max_len_bytes.to_le_bytes());
+                        // Bytes 4..8 are zero alignment padding on x64.
+                        out[8..16].copy_from_slice(&source.to_le_bytes());
+                        if !ctx.write_bytes(dest, &out) {
+                            return Hle64Action::Decline;
+                        }
+                        ctx.record_saved_us(1);
+                        return Hle64Action::ReturnVoid;
+                    }
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::SubtractRect => {
+                let Some(dst) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(src1) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(src2) = ctx.read_arg(2) else {
+                    return Hle64Action::Decline;
+                };
+                if dst == 0 || src1 == 0 || src2 == 0 {
+                    return Hle64Action::Return(0);
+                }
+                let Some(b1) = ctx.read_bytes(src1, 16) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(b2) = ctx.read_bytes(src2, 16) else {
+                    return Hle64Action::Decline;
+                };
+                let read_r = |b: &[u8]| -> [i32; 4] {
+                    [
+                        i32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                        i32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+                        i32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+                        i32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+                    ]
+                };
+                let is_empty = |r: [i32; 4]| r[0] >= r[2] || r[1] >= r[3];
+                let r1 = read_r(&b1);
+                let r2 = read_r(&b2);
+                let out = if is_empty(r1) {
+                    [0, 0, 0, 0]
+                } else {
+                    let mut res = r1;
+                    let inter = [
+                        r1[0].max(r2[0]),
+                        r1[1].max(r2[1]),
+                        r1[2].min(r2[2]),
+                        r1[3].min(r2[3]),
+                    ];
+                    if !is_empty(inter) {
+                        let full_x = r2[0] <= r1[0] && r2[2] >= r1[2];
+                        let full_y = r2[1] <= r1[1] && r2[3] >= r1[3];
+                        if full_x && full_y {
+                            res = [0, 0, 0, 0];
+                        } else if full_x {
+                            if r2[1] <= r1[1] {
+                                res[1] = r2[3];
+                            } else if r2[3] >= r1[3] {
+                                res[3] = r2[1];
+                            }
+                        } else if full_y {
+                            if r2[0] <= r1[0] {
+                                res[0] = r2[2];
+                            } else if r2[2] >= r1[2] {
+                                res[2] = r2[0];
+                            }
+                        }
+                    }
+                    res
+                };
+                let mut out_bytes = [0u8; 16];
+                for (i, v) in out.iter().enumerate() {
+                    out_bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+                }
+                if !ctx.write_bytes(dst, &out_bytes) {
+                    return Hle64Action::Decline;
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(if is_empty(out) { 0 } else { 1 })
+            }
+            Win11TrapKind::StrCmpNA
+            | Win11TrapKind::StrCmpNW
+            | Win11TrapKind::StrCmpNIA
+            | Win11TrapKind::StrCmpNIW
+            | Win11TrapKind::Strncmp
+            | Win11TrapKind::Wcsncmp => {
+                let wide = matches!(
+                    kind,
+                    Win11TrapKind::StrCmpNW | Win11TrapKind::StrCmpNIW | Win11TrapKind::Wcsncmp
+                );
+                let ignore_case =
+                    matches!(kind, Win11TrapKind::StrCmpNIA | Win11TrapKind::StrCmpNIW);
+                let signed_n = !matches!(kind, Win11TrapKind::Strncmp | Win11TrapKind::Wcsncmp);
+                let Some(s1) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(s2) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                let n = if signed_n {
+                    let Some(raw_n) = ctx.read_arg_u32(2) else {
+                        return Hle64Action::Decline;
+                    };
+                    let signed = raw_n as i32;
+                    if signed <= 0 {
+                        return Hle64Action::Return(0);
+                    }
+                    signed as usize
+                } else {
+                    let Some(raw_n) = ctx.read_arg(2) else {
+                        return Hle64Action::Decline;
+                    };
+                    if raw_n == 0 {
+                        return Hle64Action::Return(0);
+                    }
+                    raw_n as usize
+                };
+                if s1 == 0 || s2 == 0 || n > MAX_STR_COPY_UNITS {
+                    return Hle64Action::Decline;
+                }
+                let unit = if wide { 2usize } else { 1usize };
+                for i in 0..n {
+                    let off = (i * unit) as u64;
+                    let Some(c1) = ctx.read_bytes(s1.wrapping_add(off), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let Some(c2) = ctx.read_bytes(s2.wrapping_add(off), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let mut v1 = if wide {
+                        u16::from_le_bytes([c1[0], c1[1]])
+                    } else {
+                        c1[0] as u16
+                    };
+                    let mut v2 = if wide {
+                        u16::from_le_bytes([c2[0], c2[1]])
+                    } else {
+                        c2[0] as u16
+                    };
+                    if ignore_case {
+                        if v1 >= 0x80 || v2 >= 0x80 {
+                            return Hle64Action::Decline;
+                        }
+                        v1 = (v1 as u8).to_ascii_lowercase() as u16;
+                        v2 = (v2 as u8).to_ascii_lowercase() as u16;
+                    }
+                    if v1 != v2 {
+                        let res: i32 = if v1 < v2 { -1 } else { 1 };
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(res as u32 as u64);
+                    }
+                    if v1 == 0 {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(0);
+                    }
+                }
+                ctx.record_saved_us(1);
+                Hle64Action::Return(0)
+            }
+            Win11TrapKind::StrStrA | Win11TrapKind::StrStrW => {
+                let wide = kind == Win11TrapKind::StrStrW;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(first) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(srch) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if first == 0 || srch == 0 {
+                    return Hle64Action::Decline;
+                }
+                let mut needle = Vec::new();
+                for i in 0..MAX_STR_COPY_UNITS {
+                    let Some(ch) = ctx.read_bytes(srch.wrapping_add((i * unit) as u64), unit)
+                    else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == 0 {
+                        break;
+                    }
+                    needle.push(val);
+                    if i + 1 == MAX_STR_COPY_UNITS {
+                        return Hle64Action::Decline;
+                    }
+                }
+                if needle.is_empty() {
+                    return Hle64Action::Decline;
+                }
+                let mut hay = Vec::new();
+                for i in 0..MAX_STR_COPY_UNITS {
+                    let Some(ch) = ctx.read_bytes(first.wrapping_add((i * unit) as u64), unit)
+                    else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == 0 {
+                        break;
+                    }
+                    hay.push(val);
+                    if i + 1 == MAX_STR_COPY_UNITS {
+                        return Hle64Action::Decline;
+                    }
+                }
+                let res = if needle.len() > hay.len() {
+                    0
+                } else {
+                    hay.windows(needle.len())
+                        .position(|w| w == needle.as_slice())
+                        .map(|idx| first.wrapping_add((idx * unit) as u64))
+                        .unwrap_or(0)
+                };
+                ctx.record_saved_us(1);
+                Hle64Action::Return(res)
+            }
+            Win11TrapKind::PathIsRelativeA | Win11TrapKind::PathIsRelativeW => {
+                let wide = kind == Win11TrapKind::PathIsRelativeW;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(path) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                if path == 0 {
+                    return Hle64Action::Return(1);
+                }
+                let Some(ch) = ctx.read_bytes(path, unit) else {
+                    return Hle64Action::Decline;
+                };
+                let c0 = if wide {
+                    u16::from_le_bytes([ch[0], ch[1]])
+                } else {
+                    ch[0] as u16
+                };
+                let is_rel = if c0 == 0 {
+                    1u64
+                } else if c0 == b'\\' as u16 {
+                    0u64
+                } else if (c0 < 0x80) && (c0 as u8).is_ascii_alphabetic() {
+                    let Some(ch1) = ctx.read_bytes(path.wrapping_add(unit as u64), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let c1 = if wide {
+                        u16::from_le_bytes([ch1[0], ch1[1]])
+                    } else {
+                        ch1[0] as u16
+                    };
+                    if c1 == b':' as u16 { 0 } else { 1 }
+                } else {
+                    1u64
+                };
+                ctx.record_saved_us(1);
+                Hle64Action::Return(is_rel)
+            }
+            Win11TrapKind::Strchr | Win11TrapKind::Wcschr => {
+                let wide = kind == Win11TrapKind::Wcschr;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(start) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(needle_raw) = ctx.read_arg_u32(1) else {
+                    return Hle64Action::Decline;
+                };
+                if start == 0 {
+                    return Hle64Action::Decline;
+                }
+                let needle = if wide {
+                    (needle_raw & 0xFFFF) as u16
+                } else {
+                    (needle_raw & 0xFF) as u16
+                };
+                for i in 0..MAX_STR_COPY_UNITS {
+                    let cur = start.wrapping_add((i * unit) as u64);
+                    let Some(ch) = ctx.read_bytes(cur, unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == needle {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(cur);
+                    }
+                    if val == 0 {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(0);
+                    }
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::Strrchr | Win11TrapKind::Wcsrchr => {
+                let wide = kind == Win11TrapKind::Wcsrchr;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(start) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(needle_raw) = ctx.read_arg_u32(1) else {
+                    return Hle64Action::Decline;
+                };
+                if start == 0 {
+                    return Hle64Action::Decline;
+                }
+                let needle = if wide {
+                    (needle_raw & 0xFFFF) as u16
+                } else {
+                    (needle_raw & 0xFF) as u16
+                };
+                let mut last_hit = 0u64;
+                for i in 0..MAX_STR_COPY_UNITS {
+                    let cur = start.wrapping_add((i * unit) as u64);
+                    let Some(ch) = ctx.read_bytes(cur, unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let val = if wide {
+                        u16::from_le_bytes([ch[0], ch[1]])
+                    } else {
+                        ch[0] as u16
+                    };
+                    if val == needle {
+                        last_hit = cur;
+                    }
+                    if val == 0 {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(last_hit);
+                    }
+                }
+                Hle64Action::Decline
+            }
+            Win11TrapKind::Stricmp | Win11TrapKind::Wcsicmp => {
+                let wide = kind == Win11TrapKind::Wcsicmp;
+                let unit = if wide { 2usize } else { 1usize };
+                let Some(s1) = ctx.read_arg(0) else {
+                    return Hle64Action::Decline;
+                };
+                let Some(s2) = ctx.read_arg(1) else {
+                    return Hle64Action::Decline;
+                };
+                if s1 == 0 || s2 == 0 {
+                    return Hle64Action::Decline;
+                }
+                for i in 0..MAX_STR_COPY_UNITS {
+                    let off = (i * unit) as u64;
+                    let Some(c1) = ctx.read_bytes(s1.wrapping_add(off), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let Some(c2) = ctx.read_bytes(s2.wrapping_add(off), unit) else {
+                        return Hle64Action::Decline;
+                    };
+                    let raw1 = if wide {
+                        u16::from_le_bytes([c1[0], c1[1]])
+                    } else {
+                        c1[0] as u16
+                    };
+                    let raw2 = if wide {
+                        u16::from_le_bytes([c2[0], c2[1]])
+                    } else {
+                        c2[0] as u16
+                    };
+                    if raw1 >= 0x80 || raw2 >= 0x80 {
+                        return Hle64Action::Decline;
+                    }
+                    let v1 = (raw1 as u8).to_ascii_lowercase();
+                    let v2 = (raw2 as u8).to_ascii_lowercase();
+                    if v1 != v2 {
+                        let res: i32 = if v1 < v2 { -1 } else { 1 };
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(res as u32 as u64);
+                    }
+                    if v1 == 0 {
+                        ctx.record_saved_us(1);
+                        return Hle64Action::Return(0);
+                    }
                 }
                 Hle64Action::Decline
             }
@@ -3013,6 +4455,7 @@ mod tests {
                 ("SystemParametersInfoA", 0x1020, None),
                 ("AnimateWindow", 0x1030, None),
                 ("SetLayeredWindowAttributes", 0x1040, None),
+                ("SetTimer", 0x1050, None),
             ],
         );
         write_synthetic_pe64(
@@ -3042,7 +4485,7 @@ mod tests {
         );
 
         let mut bridge = Hle64Bridge::new();
-        assert_eq!(bridge.auto_discover_and_patch(&mut ram, pt.cr3), 9);
+        assert_eq!(bridge.auto_discover_and_patch(&mut ram, pt.cr3), 10);
 
         let mut cpu = MockCpu64 {
             cr3: pt.cr3,
@@ -3053,21 +4496,34 @@ mod tests {
         let ret_rip = 0x0000_7FF7_5555_0000u64;
         let out_va = data_va + 0x20;
 
-        // SystemParametersInfoW: animation query writes 0u32 and returns TRUE (1).
+        // SystemParametersInfoW: animation query writes 1u32 (TRUE) and returns TRUE (1).
         for spi in [0x1002u64, 0x1004, 0x1006, 0x1012, 0x1014, 0x1016, 0x1018, 0x1042] {
             assert!(write_va_bytes(
                 &mut ram,
                 pt.cr3,
                 out_va,
-                &1u32.to_le_bytes(),
+                &0u32.to_le_bytes(),
                 TranslateOptions64::default()
             ));
             setup_call(&mut cpu, &mut ram, user32_va + 0x1010, ret_rip, rsp, &[spi, 0, out_va, 0]);
             assert!(bridge.handle_trap(&mut cpu, &mut ram));
             assert_eq!(cpu.get_reg(Reg64::Rax), 1);
             assert_eq!(cpu.get_rip(), ret_rip);
-            assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(0));
+            assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(1));
         }
+
+        // SystemParametersInfoW: SPI_GETMENUSHOWDELAY (0x006A) writes 25u32 ms and returns TRUE (1).
+        assert!(write_va_bytes(
+            &mut ram,
+            pt.cr3,
+            out_va,
+            &400u32.to_le_bytes(),
+            TranslateOptions64::default()
+        ));
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1010, ret_rip, rsp, &[0x006A, 0, out_va, 0]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(25));
 
         // SystemParametersInfoW: SPI_GETDROPSHADOW (0x1024) declines and leaves output untouched.
         assert!(write_va_bytes(
@@ -3085,32 +4541,36 @@ mod tests {
         setup_call(&mut cpu, &mut ram, user32_va + 0x1010, ret_rip, rsp, &[0x1002, 0, 0, 0]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
 
-        // SystemParametersInfoA: animation query also writes 0u32 and returns TRUE (1).
+        // SystemParametersInfoA: animation query also writes 1u32 (TRUE) and returns TRUE (1).
         assert!(write_va_bytes(
             &mut ram,
             pt.cr3,
             out_va,
-            &1u32.to_le_bytes(),
+            &0u32.to_le_bytes(),
             TranslateOptions64::default()
         ));
         setup_call(&mut cpu, &mut ram, user32_va + 0x1020, ret_rip, rsp, &[0x1016, 0, out_va, 0]);
         assert!(bridge.handle_trap(&mut cpu, &mut ram));
         assert_eq!(cpu.get_reg(Reg64::Rax), 1);
-        assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(0));
+        assert_eq!(read_va_u32(&ram, pt.cr3, out_va), Some(1));
 
-        // AnimateWindow: rewrites RDX (dwTime) to 1 when 0 or > 1 and declines to guest code.
+        // AnimateWindow: rewrites RDX (dwTime) to 75 when 0 or > 90 and declines to guest code.
         setup_call(&mut cpu, &mut ram, user32_va + 0x1030, ret_rip, rsp, &[0x1234, 250, 0x10]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
-        assert_eq!(cpu.get_reg(Reg64::Rdx), 1);
+        assert_eq!(cpu.get_reg(Reg64::Rdx), 75);
 
         setup_call(&mut cpu, &mut ram, user32_va + 0x1030, ret_rip, rsp, &[0x1234, 0, 0x10]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
-        assert_eq!(cpu.get_reg(Reg64::Rdx), 1);
+        assert_eq!(cpu.get_reg(Reg64::Rdx), 75);
 
-        // SetLayeredWindowAttributes: rewrites R8 (bAlpha) to 0xff when LWA_ALPHA (0x02) set and 1..=254.
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1030, ret_rip, rsp, &[0x1234, 60, 0x10]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rdx), 60);
+
+        // SetLayeredWindowAttributes: preserves LWA_ALPHA values untouched and declines.
         setup_call(&mut cpu, &mut ram, user32_va + 0x1040, ret_rip, rsp, &[0x1234, 0, 128, 0x02]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
-        assert_eq!(cpu.get_reg(Reg64::R8), 0xFF);
+        assert_eq!(cpu.get_reg(Reg64::R8), 128);
 
         // SetLayeredWindowAttributes: leaves R8 alone when LWA_ALPHA is clear or alpha is 0.
         setup_call(&mut cpu, &mut ram, user32_va + 0x1040, ret_rip, rsp, &[0x1234, 0, 128, 0x01]);
@@ -3120,6 +4580,15 @@ mod tests {
         setup_call(&mut cpu, &mut ram, user32_va + 0x1040, ret_rip, rsp, &[0x1234, 0, 0, 0x02]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
         assert_eq!(cpu.get_reg(Reg64::R8), 0);
+
+        // SetTimer: rewrites R8 (uElapse) in 10..=25 ms to 8 ms and declines.
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1050, ret_rip, rsp, &[0x1234, 1, 15, 0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::R8), 8);
+
+        setup_call(&mut cpu, &mut ram, user32_va + 0x1050, ret_rip, rsp, &[0x1234, 1, 100, 0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::R8), 100);
 
         // DwmFlush returns S_OK (0) and GdiFlush returns TRUE (1).
         setup_call(&mut cpu, &mut ram, dwmapi_va + 0x1010, ret_rip, rsp, &[]);
@@ -3210,5 +4679,729 @@ mod tests {
             &[1, data_va, 2, data_va + 0x40, 1, 0],
         );
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+    }
+
+    #[test]
+    fn explorer_leaf_interlocked_teb_rect_and_string_handlers_64() {
+        let mut ram = FlatRam64::new(0x40_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+
+        let stack_va = 0x0000_0000_0010_0000u64;
+        let data_va = 0x0000_0000_0020_0000u64;
+        let teb_va = 0x0000_0000_0030_0000u64;
+        pt.map_4k(&mut ram, stack_va, 0x5_0000, PTE_PRESENT | PTE_WRITABLE | PTE_USER);
+        pt.map_4k(&mut ram, data_va, 0x6_0000, PTE_PRESENT | PTE_WRITABLE | PTE_USER);
+        // TEB spans two pages because TlsSlots starts at offset 0x1480.
+        pt.map_4k(&mut ram, teb_va, 0x7_0000, PTE_PRESENT | PTE_WRITABLE | PTE_USER);
+        pt.map_4k(&mut ram, teb_va + 0x1000, 0x8_0000, PTE_PRESENT | PTE_WRITABLE | PTE_USER);
+
+        let k32_va = 0x0000_7FF9_3000_0000u64;
+        let u32_va = 0x0000_7FF9_4000_0000u64;
+        for (va_base, pa_base) in [(k32_va, 0x10_0000u64), (u32_va, 0x11_0000u64)] {
+            for i in 0..4u64 {
+                pt.map_4k(
+                    &mut ram,
+                    va_base + i * 0x1000,
+                    pa_base + i * 0x1000,
+                    PTE_PRESENT | PTE_WRITABLE | PTE_USER,
+                );
+            }
+        }
+
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            k32_va,
+            "kernel32.dll",
+            &[
+                ("InterlockedIncrement", 0x1010, None),
+                ("InterlockedDecrement", 0x1020, None),
+                ("InterlockedExchange", 0x1030, None),
+                ("InterlockedCompareExchange", 0x1040, None),
+                ("GetLastError", 0x1050, None),
+                ("SetLastError", 0x1060, None),
+                ("GetCurrentThreadId", 0x1070, None),
+                ("GetCurrentProcessId", 0x1080, None),
+                ("TlsGetValue", 0x1090, None),
+                ("TlsSetValue", 0x10A0, None),
+                ("lstrcpyA", 0x10B0, None),
+                ("lstrcpyW", 0x10C0, None),
+                ("lstrcatA", 0x10D0, None),
+                ("lstrcatW", 0x10E0, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            u32_va,
+            "user32.dll",
+            &[("SetRectEmpty", 0x1010, None)],
+        );
+
+        let mut bridge = Hle64Bridge::new();
+        assert_eq!(bridge.install_module_traps(&mut ram, "kernel32.dll", k32_va, pt.cr3), 14);
+        assert_eq!(bridge.install_module_traps(&mut ram, "user32.dll", u32_va, pt.cr3), 1);
+
+        let mut cpu = MockCpu64 {
+            cr3: pt.cr3,
+            cpl: 3,
+            gs_base: teb_va,
+            ..Default::default()
+        };
+        let rsp = stack_va + 0x800;
+        let ret_rip = 0x0000_7FF7_1234_5678u64;
+        let opts_w = TranslateOptions64 { write: true, user: true };
+        let opts_r = TranslateOptions64 { write: false, user: true };
+
+        let read_u32_va = |ram: &FlatRam64, va: u64| -> u32 {
+            let b = read_va_bytes(ram, pt.cr3, va, 4, opts_r).unwrap();
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        };
+        let read_u64_va = |ram: &FlatRam64, va: u64| -> u64 {
+            read_va_u64(ram, pt.cr3, va).unwrap()
+        };
+
+        // InterlockedIncrement / Decrement / Exchange / CompareExchange
+        write_va_bytes(&mut ram, pt.cr3, data_va, &10u32.to_le_bytes(), opts_w);
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1010, ret_rip, rsp, &[data_va]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!((cpu.get_reg(Reg64::Rax), cpu.get_rip(), cpu.get_reg(Reg64::Rsp)), (11, ret_rip, rsp + 8));
+        assert_eq!(read_u32_va(&ram, data_va), 11);
+
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1020, ret_rip, rsp, &[data_va]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!((cpu.get_reg(Reg64::Rax), read_u32_va(&ram, data_va)), (10, 10));
+
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1030, ret_rip, rsp, &[data_va, 42]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!((cpu.get_reg(Reg64::Rax), read_u32_va(&ram, data_va)), (10, 42));
+
+        // CompareExchange miss keeps 42; hit writes 99 and returns old 42.
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1040, ret_rip, rsp, &[data_va, 99, 7]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!((cpu.get_reg(Reg64::Rax), read_u32_va(&ram, data_va)), (42, 42));
+
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1040, ret_rip, rsp, &[data_va, 99, 42]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!((cpu.get_reg(Reg64::Rax), read_u32_va(&ram, data_va)), (42, 99));
+
+        // Null pointer declines cleanly.
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1010, ret_rip, rsp, &[0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        // TEB reads/writes: PID, TID, LastError, TLS slots 0..63
+        write_va_bytes(&mut ram, pt.cr3, teb_va + TEB64_PROCESS_ID_OFF, &0x1111u32.to_le_bytes(), opts_w);
+        write_va_bytes(&mut ram, pt.cr3, teb_va + TEB64_THREAD_ID_OFF, &0x2222u32.to_le_bytes(), opts_w);
+        write_va_bytes(&mut ram, pt.cr3, teb_va + TEB64_LAST_ERROR_OFF, &0x0005u32.to_le_bytes(), opts_w);
+
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1080, ret_rip, rsp, &[]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0x1111);
+
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1070, ret_rip, rsp, &[]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0x2222);
+
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1050, ret_rip, rsp, &[]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0x0005);
+
+        cpu.set_reg(Reg64::Rax, 0xDEAD_BEEF);
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1060, ret_rip, rsp, &[0x007B]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0xDEAD_BEEF);
+        assert_eq!(read_u32_va(&ram, teb_va + TEB64_LAST_ERROR_OFF), 0x007B);
+
+        // TlsSetValue keeps LastError; TlsGetValue clears LastError to 0.
+        let tls_val = 0x0000_0123_4567_89ABu64;
+        setup_call(&mut cpu, &mut ram, k32_va + 0x10A0, ret_rip, rsp, &[7, tls_val]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        assert_eq!(read_u64_va(&ram, teb_va + TEB64_TLS_SLOTS_OFF + 7 * 8), tls_val);
+        assert_eq!(read_u32_va(&ram, teb_va + TEB64_LAST_ERROR_OFF), 0x007B);
+
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1090, ret_rip, rsp, &[7]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), tls_val);
+        assert_eq!(read_u32_va(&ram, teb_va + TEB64_LAST_ERROR_OFF), 0);
+
+        // Slot >= 64 declines cleanly.
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1090, ret_rip, rsp, &[64]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+        setup_call(&mut cpu, &mut ram, k32_va + 0x10A0, ret_rip, rsp, &[64, 1]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        // Null GS base declines cleanly.
+        cpu.gs_base = 0;
+        setup_call(&mut cpu, &mut ram, k32_va + 0x1050, ret_rip, rsp, &[]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        // SetRectEmpty
+        let rect_va = data_va + 0x40;
+        write_va_bytes(&mut ram, pt.cr3, rect_va, &[1u8; 16], opts_w);
+        setup_call(&mut cpu, &mut ram, u32_va + 0x1010, ret_rip, rsp, &[rect_va]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        assert_eq!(read_va_bytes(&ram, pt.cr3, rect_va, 16, opts_r).unwrap(), vec![0u8; 16]);
+        setup_call(&mut cpu, &mut ram, u32_va + 0x1010, ret_rip, rsp, &[0]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+
+        // lstrcpyA / lstrcatA / lstrcpyW / lstrcatW
+        let s_dst = data_va + 0x100;
+        let s_src = data_va + 0x200;
+        let s_cat = data_va + 0x300;
+        write_va_bytes(&mut ram, pt.cr3, s_src, b"Shell\0", opts_w);
+        write_va_bytes(&mut ram, pt.cr3, s_cat, b"32.dll\0", opts_w);
+        setup_call(&mut cpu, &mut ram, k32_va + 0x10B0, ret_rip, rsp, &[s_dst, s_src]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), s_dst);
+        setup_call(&mut cpu, &mut ram, k32_va + 0x10D0, ret_rip, rsp, &[s_dst, s_cat]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), s_dst);
+        assert_eq!(read_va_bytes(&ram, pt.cr3, s_dst, 12, opts_r).unwrap(), b"Shell32.dll\0");
+
+        let w_src: [u8; 6] = [b'H', 0, b'i', 0, 0, 0];
+        let w_cat: [u8; 4] = [b'!', 0, 0, 0];
+        write_va_bytes(&mut ram, pt.cr3, s_src, &w_src, opts_w);
+        write_va_bytes(&mut ram, pt.cr3, s_cat, &w_cat, opts_w);
+        setup_call(&mut cpu, &mut ram, k32_va + 0x10C0, ret_rip, rsp, &[s_dst, s_src]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), s_dst);
+        setup_call(&mut cpu, &mut ram, k32_va + 0x10E0, ret_rip, rsp, &[s_dst, s_cat]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), s_dst);
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, s_dst, 8, opts_r).unwrap(),
+            vec![b'H', 0, b'i', 0, b'!', 0, 0, 0]
+        );
+
+        // Null pointer declines cleanly on lstrcpyA.
+        setup_call(&mut cpu, &mut ram, k32_va + 0x10B0, ret_rip, rsp, &[0, s_src]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+    }
+
+    #[test]
+    fn shlwapi_crt_and_nt_leaf_string_and_memory_handlers() {
+        let mut ram = FlatRam64::new(0x40_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+
+        let shl_va = 0x0000_7FF7_3000_0000u64;
+        let crt_va = 0x0000_7FF7_3001_0000u64;
+        let nt_va = 0x0000_7FF7_3002_0000u64;
+        let data_va = 0x0000_7FF7_4000_0000u64;
+        let stack_va = 0x0000_7FF7_5000_0000u64;
+
+        let flags = PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        pt.map_4k(&mut ram, data_va, 0x6_0000, flags);
+        pt.map_4k(&mut ram, stack_va, 0x5_0000, flags);
+        for (va_base, pa_base) in [
+            (shl_va, 0x10_0000u64),
+            (crt_va, 0x11_0000u64),
+            (nt_va, 0x12_0000u64),
+        ] {
+            for i in 0..4u64 {
+                pt.map_4k(&mut ram, va_base + i * 0x1000, pa_base + i * 0x1000, flags);
+            }
+        }
+
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            shl_va,
+            "shlwapi.dll",
+            &[
+                ("StrCmpA", 0x1010, None),
+                ("StrCmpIA", 0x1020, None),
+                ("StrCmpW", 0x1030, None),
+                ("StrCmpIW", 0x1040, None),
+                ("StrCpyNA", 0x1050, None),
+                ("StrCpyNW", 0x1060, None),
+                ("PathFindFileNameA", 0x1070, None),
+                ("PathFindFileNameW", 0x1080, None),
+                ("PathFindExtensionA", 0x1090, None),
+                ("PathFindExtensionW", 0x10A0, None),
+                ("StrChrA", 0x10B0, None),
+                ("StrChrW", 0x10C0, None),
+                ("StrRChrA", 0x10D0, None),
+                ("StrRChrW", 0x10E0, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            crt_va,
+            "msvcrt.dll",
+            &[
+                ("strcmp", 0x1010, None),
+                ("wcscmp", 0x1020, None),
+                ("memchr", 0x1030, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            nt_va,
+            "ntdll.dll",
+            &[
+                ("RtlEqualMemory", 0x1010, None),
+                ("RtlFillMemoryUlong", 0x1020, None),
+            ],
+        );
+
+        let mut bridge = Hle64Bridge::new();
+        assert_eq!(bridge.install_module_traps(&mut ram, "shlwapi.dll", shl_va, pt.cr3), 14);
+        assert_eq!(bridge.install_module_traps(&mut ram, "msvcrt.dll", crt_va, pt.cr3), 3);
+        assert_eq!(bridge.install_module_traps(&mut ram, "ntdll.dll", nt_va, pt.cr3), 2);
+
+        let mut cpu = MockCpu64 {
+            cr3: pt.cr3,
+            cpl: 3,
+            ..Default::default()
+        };
+        let rsp = stack_va + 0x800;
+        let ret_rip = 0x0000_7FF7_6666_0000u64;
+        let opts_w = TranslateOptions64 {
+            write: true,
+            user: true,
+        };
+        let opts_r = TranslateOptions64 {
+            write: false,
+            user: true,
+        };
+
+        let buf_a = data_va + 0x100;
+        let buf_b = data_va + 0x300;
+        let out_va = data_va + 0x500;
+
+        let write_w = |ram: &mut FlatRam64, va: u64, s: &str| {
+            let mut bytes = Vec::with_capacity((s.len() + 1) * 2);
+            for cu in s.encode_utf16() {
+                bytes.extend_from_slice(&cu.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[0, 0]);
+            write_va_bytes(ram, pt.cr3, va, &bytes, opts_w);
+        };
+
+        // PathFindFileNameA / W
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"C:\\Windows\\explorer.exe\0", opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1070, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 11);
+
+        write_w(&mut ram, buf_b, "C:\\dir\\notes.txt");
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1080, ret_rip, rsp, &[buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_b + 14);
+
+        // PathFindExtensionA / W
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1090, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 19);
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"C:\\dir.v1\\noext\0", opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1090, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 15);
+
+        setup_call(&mut cpu, &mut ram, shl_va + 0x10A0, ret_rip, rsp, &[buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_b + 24);
+
+        // StrChrA / W and StrRChrA / W
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"abacad\0", opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x10B0, ret_rip, rsp, &[buf_a, b'a' as u64]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x10B0, ret_rip, rsp, &[buf_a, b'z' as u64]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x10D0, ret_rip, rsp, &[buf_a, 0, b'a' as u64]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 4);
+
+        write_w(&mut ram, buf_b, "abacad");
+        setup_call(&mut cpu, &mut ram, shl_va + 0x10C0, ret_rip, rsp, &[buf_b, b'c' as u64]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_b + 6);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x10E0, ret_rip, rsp, &[buf_b, 0, b'a' as u64]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_b + 8);
+
+        // StrCmpA / StrCmpIA / StrCpyNA
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"Hello\0", opts_w);
+        write_va_bytes(&mut ram, pt.cr3, buf_b, b"hello\0", opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1010, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax) as u32 as i32, -1);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1020, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1050, ret_rip, rsp, &[out_va, buf_a, 4]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), out_va);
+        assert_eq!(read_va_bytes(&ram, pt.cr3, out_va, 4, opts_r).unwrap(), b"Hel\0");
+
+        // strcmp / wcscmp / memchr
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1010, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax) as u32 as i32, -1);
+        write_w(&mut ram, buf_a, "abc");
+        write_w(&mut ram, buf_b, "abd");
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1020, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax) as u32 as i32, -1);
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"xyz123", opts_w);
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1030, ret_rip, rsp, &[buf_a, b'1' as u64, 6]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 3);
+
+        // RtlEqualMemory / RtlFillMemoryUlong
+        write_va_bytes(&mut ram, pt.cr3, buf_a, &[1, 2, 3, 4], opts_w);
+        write_va_bytes(&mut ram, pt.cr3, buf_b, &[1, 2, 3, 4], opts_w);
+        setup_call(&mut cpu, &mut ram, nt_va + 0x1010, ret_rip, rsp, &[buf_a, buf_b, 4]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+
+        write_va_bytes(&mut ram, pt.cr3, out_va, &[0u8; 16], opts_w);
+        setup_call(&mut cpu, &mut ram, nt_va + 0x1020, ret_rip, rsp, &[out_va, 12, 0x1122_3344]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(
+            read_va_bytes(&ram, pt.cr3, out_va, 16, opts_r).unwrap(),
+            vec![0x44, 0x33, 0x22, 0x11, 0x44, 0x33, 0x22, 0x11, 0x44, 0x33, 0x22, 0x11, 0, 0, 0, 0]
+        );
+
+        // Null pointer declines cleanly.
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1070, ret_rip, rsp, &[0]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+    }
+
+    #[test]
+    fn com_pidl_nt_string_rect_shlwapi_and_crt_extended_leaf_handlers() {
+        let mut ram = FlatRam64::new(0x40_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+        let opts_r = TranslateOptions64 { write: false, user: true };
+        let opts_w = TranslateOptions64 { write: true, user: true };
+
+        let ole_va = 0x0000_7FF8_2000_0000u64;
+        let shell_va = 0x0000_7FF8_2100_0000u64;
+        let nt_va = 0x0000_7FF8_2200_0000u64;
+        let user_va = 0x0000_7FF8_2300_0000u64;
+        let shl_va = 0x0000_7FF8_2400_0000u64;
+        let crt_va = 0x0000_7FF8_2500_0000u64;
+        let data_va = 0x0000_7FF8_4000_0000u64;
+        let stack_va = 0x0000_7FF8_5000_0000u64;
+        let ret_rip = 0x0000_7FF8_6666_0000u64;
+
+        let flags = PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        pt.map_4k(&mut ram, data_va, 0x6_0000, flags);
+        pt.map_4k(&mut ram, stack_va, 0x5_0000, flags);
+        for (va_base, pa_base) in [
+            (ole_va, 0x10_0000u64),
+            (shell_va, 0x11_0000u64),
+            (nt_va, 0x12_0000u64),
+            (user_va, 0x13_0000u64),
+            (shl_va, 0x14_0000u64),
+            (crt_va, 0x15_0000u64),
+        ] {
+            for i in 0..4u64 {
+                pt.map_4k(&mut ram, va_base + i * 0x1000, pa_base + i * 0x1000, flags);
+            }
+        }
+
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            ole_va,
+            "ole32.dll",
+            &[("IsEqualGUID", 0x1010, None)],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            shell_va,
+            "shell32.dll",
+            &[("ILGetSize", 0x1010, None), ("ILFindLastID", 0x1020, None)],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            nt_va,
+            "ntdll.dll",
+            &[
+                ("RtlInitUnicodeString", 0x1010, None),
+                ("RtlInitAnsiString", 0x1020, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            user_va,
+            "user32.dll",
+            &[("SubtractRect", 0x1010, None)],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            shl_va,
+            "shlwapi.dll",
+            &[
+                ("IsEqualGUID", 0x1010, None),
+                ("StrCmpNA", 0x1020, None),
+                ("StrCmpNW", 0x1030, None),
+                ("StrCmpNIA", 0x1040, None),
+                ("StrCmpNIW", 0x1050, None),
+                ("StrStrA", 0x1060, None),
+                ("StrStrW", 0x1070, None),
+                ("PathIsRelativeA", 0x1080, None),
+                ("PathIsRelativeW", 0x1090, None),
+            ],
+        );
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            crt_va,
+            "msvcrt.dll",
+            &[
+                ("strncmp", 0x1010, None),
+                ("wcsncmp", 0x1020, None),
+                ("strchr", 0x1030, None),
+                ("wcschr", 0x1040, None),
+                ("strrchr", 0x1050, None),
+                ("wcsrchr", 0x1060, None),
+                ("_stricmp", 0x1070, None),
+                ("_wcsicmp", 0x1080, None),
+            ],
+        );
+
+        let mut bridge = Hle64Bridge::new();
+        assert_eq!(bridge.install_module_traps(&mut ram, "ole32.dll", ole_va, pt.cr3), 1);
+        assert_eq!(bridge.install_module_traps(&mut ram, "shell32.dll", shell_va, pt.cr3), 2);
+        assert_eq!(bridge.install_module_traps(&mut ram, "ntdll.dll", nt_va, pt.cr3), 2);
+        assert_eq!(bridge.install_module_traps(&mut ram, "user32.dll", user_va, pt.cr3), 1);
+        assert_eq!(bridge.install_module_traps(&mut ram, "shlwapi.dll", shl_va, pt.cr3), 9);
+        assert_eq!(bridge.install_module_traps(&mut ram, "msvcrt.dll", crt_va, pt.cr3), 8);
+
+        let mut cpu = MockCpu64 {
+            cr3: pt.cr3,
+            cpl: 3,
+            ..Default::default()
+        };
+        let rsp = stack_va + 0x800;
+        let buf_a = data_va;
+        let buf_b = data_va + 0x200;
+        let out_va = data_va + 0x400;
+
+        let write_w = |ram: &mut FlatRam64, va: u64, s: &str| {
+            let mut bytes = Vec::with_capacity((s.len() + 1) * 2);
+            for cu in s.encode_utf16() {
+                bytes.extend_from_slice(&cu.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[0, 0]);
+            write_va_bytes(ram, pt.cr3, va, &bytes, opts_w);
+        };
+        let write_rect_mem = |ram: &mut FlatRam64, va: u64, r: [i32; 4]| {
+            let mut b = [0u8; 16];
+            for (i, v) in r.iter().enumerate() {
+                b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            write_va_bytes(ram, pt.cr3, va, &b, opts_w);
+        };
+        let read_rect_mem = |ram: &FlatRam64, va: u64| -> [i32; 4] {
+            let b = read_va_bytes(ram, pt.cr3, va, 16, opts_r).unwrap();
+            [
+                i32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                i32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+                i32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+                i32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+            ]
+        };
+
+        // IsEqualGUID
+        let guid_a: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let mut guid_b = guid_a;
+        write_va_bytes(&mut ram, pt.cr3, buf_a, &guid_a, opts_w);
+        write_va_bytes(&mut ram, pt.cr3, buf_b, &guid_b, opts_w);
+        setup_call(&mut cpu, &mut ram, ole_va + 0x1010, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        guid_b[15] = 99;
+        write_va_bytes(&mut ram, pt.cr3, buf_b, &guid_b, opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1010, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        setup_call(&mut cpu, &mut ram, ole_va + 0x1010, ret_rip, rsp, &[0, buf_b]);
+        assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+
+        // ILGetSize & ILFindLastID
+        let pidl: [u8; 12] = [6, 0, 1, 2, 3, 4, 4, 0, 5, 6, 0, 0];
+        write_va_bytes(&mut ram, pt.cr3, buf_a, &pidl, opts_w);
+        setup_call(&mut cpu, &mut ram, shell_va + 0x1010, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 12);
+        setup_call(&mut cpu, &mut ram, shell_va + 0x1010, ret_rip, rsp, &[0]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        setup_call(&mut cpu, &mut ram, shell_va + 0x1020, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 6);
+        setup_call(&mut cpu, &mut ram, shell_va + 0x1020, ret_rip, rsp, &[0]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        write_va_bytes(&mut ram, pt.cr3, buf_b, &[0u8, 0u8], opts_w);
+        setup_call(&mut cpu, &mut ram, shell_va + 0x1010, ret_rip, rsp, &[buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 2);
+        setup_call(&mut cpu, &mut ram, shell_va + 0x1020, ret_rip, rsp, &[buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_b);
+
+        // RtlInitUnicodeString & RtlInitAnsiString (16-byte x64 struct)
+        write_w(&mut ram, buf_a, "Hello");
+        setup_call(&mut cpu, &mut ram, nt_va + 0x1010, ret_rip, rsp, &[out_va, buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        let ustr = read_va_bytes(&ram, pt.cr3, out_va, 16, opts_r).unwrap();
+        assert_eq!(u16::from_le_bytes([ustr[0], ustr[1]]), 10);
+        assert_eq!(u16::from_le_bytes([ustr[2], ustr[3]]), 12);
+        assert_eq!(&ustr[4..8], &[0, 0, 0, 0]);
+        assert_eq!(u64::from_le_bytes(ustr[8..16].try_into().unwrap()), buf_a);
+
+        setup_call(&mut cpu, &mut ram, nt_va + 0x1010, ret_rip, rsp, &[out_va, 0]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(read_va_bytes(&ram, pt.cr3, out_va, 16, opts_r).unwrap(), vec![0u8; 16]);
+
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"World\0", opts_w);
+        setup_call(&mut cpu, &mut ram, nt_va + 0x1020, ret_rip, rsp, &[out_va, buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        let astr = read_va_bytes(&ram, pt.cr3, out_va, 16, opts_r).unwrap();
+        assert_eq!(u16::from_le_bytes([astr[0], astr[1]]), 5);
+        assert_eq!(u16::from_le_bytes([astr[2], astr[3]]), 6);
+        assert_eq!(&astr[4..8], &[0, 0, 0, 0]);
+        assert_eq!(u64::from_le_bytes(astr[8..16].try_into().unwrap()), buf_a);
+
+        // SubtractRect
+        write_rect_mem(&mut ram, buf_a, [0, 0, 100, 100]);
+        write_rect_mem(&mut ram, buf_b, [0, 0, 100, 40]);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1010, ret_rip, rsp, &[out_va, buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        assert_eq!(read_rect_mem(&ram, out_va), [0, 40, 100, 100]);
+
+        write_rect_mem(&mut ram, buf_b, [-10, -10, 120, 120]);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1010, ret_rip, rsp, &[out_va, buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        assert_eq!(read_rect_mem(&ram, out_va), [0, 0, 0, 0]);
+
+        write_rect_mem(&mut ram, buf_b, [10, 10, 50, 50]);
+        setup_call(&mut cpu, &mut ram, user_va + 0x1010, ret_rip, rsp, &[out_va, buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        assert_eq!(read_rect_mem(&ram, out_va), [0, 0, 100, 100]);
+
+        setup_call(&mut cpu, &mut ram, user_va + 0x1010, ret_rip, rsp, &[0, buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+
+        // StrCmpNA / W / NIA / NIW
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"HelloX\0", opts_w);
+        write_va_bytes(&mut ram, pt.cr3, buf_b, b"helloY\0", opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1020, ret_rip, rsp, &[buf_a, buf_b, 5]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax) as u32 as i32, -1);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1040, ret_rip, rsp, &[buf_a, buf_b, 5]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1040, ret_rip, rsp, &[buf_a, buf_b, 6]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax) as u32 as i32, -1);
+
+        write_w(&mut ram, buf_a, "HelloX");
+        write_w(&mut ram, buf_b, "helloY");
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1030, ret_rip, rsp, &[buf_a, buf_b, 5]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax) as u32 as i32, -1);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1050, ret_rip, rsp, &[buf_a, buf_b, 5]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+
+        // StrStrA / W
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"hello world\0", opts_w);
+        write_va_bytes(&mut ram, pt.cr3, buf_b, b"world\0", opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1060, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 6);
+        write_w(&mut ram, buf_a, "hello world");
+        write_w(&mut ram, buf_b, "wor");
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1070, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 12);
+
+        // PathIsRelativeA / W
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"foo\\bar\0", opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1080, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"\\root\0", opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1080, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"C:\\Win\0", opts_w);
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1080, ret_rip, rsp, &[buf_a]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        write_w(&mut ram, buf_b, "");
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1090, ret_rip, rsp, &[buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 1);
+        write_w(&mut ram, buf_b, "D:rel");
+        setup_call(&mut cpu, &mut ram, shl_va + 0x1090, ret_rip, rsp, &[buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+
+        // CRT: strncmp, wcsncmp, strchr, wcschr, strrchr, wcsrchr, _stricmp, _wcsicmp
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"abcX\0", opts_w);
+        write_va_bytes(&mut ram, pt.cr3, buf_b, b"abcY\0", opts_w);
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1010, ret_rip, rsp, &[buf_a, buf_b, 3]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1010, ret_rip, rsp, &[buf_a, buf_b, 4]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax) as u32 as i32, -1);
+
+        write_w(&mut ram, buf_a, "abcX");
+        write_w(&mut ram, buf_b, "abcY");
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1020, ret_rip, rsp, &[buf_a, buf_b, 3]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"abacad\0", opts_w);
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1030, ret_rip, rsp, &[buf_a, b'c' as u64]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 3);
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1030, ret_rip, rsp, &[buf_a, 0]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 6);
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1050, ret_rip, rsp, &[buf_a, b'a' as u64]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_a + 4);
+
+        write_w(&mut ram, buf_b, "abacad");
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1040, ret_rip, rsp, &[buf_b, b'c' as u64]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_b + 6);
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1060, ret_rip, rsp, &[buf_b, b'a' as u64]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), buf_b + 8);
+
+        write_va_bytes(&mut ram, pt.cr3, buf_a, b"AbC\0", opts_w);
+        write_va_bytes(&mut ram, pt.cr3, buf_b, b"aBc\0", opts_w);
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1070, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax), 0);
+        write_w(&mut ram, buf_a, "AbC");
+        write_w(&mut ram, buf_b, "aBd");
+        setup_call(&mut cpu, &mut ram, crt_va + 0x1080, ret_rip, rsp, &[buf_a, buf_b]);
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.get_reg(Reg64::Rax) as u32 as i32, -1);
     }
 }

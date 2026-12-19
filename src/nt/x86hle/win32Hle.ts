@@ -5722,6 +5722,7 @@ export class Win32HleSubsystem {
 			dll === 'd3d9.dll' ||
 			dll === 'd3d8.dll' ||
 			dll === 'd3d11.dll' ||
+			dll === 'dinput.dll' ||
 			dll === 'dinput8.dll' ||
 			dll === 'xinput1_3.dll' ||
 			dll === 'xinput1_4.dll' ||
@@ -6995,6 +6996,7 @@ export class Win32HleSubsystem {
 			dll === 'd3d9.dll' ||
 			dll === 'd3d8.dll' ||
 			dll === 'd3d11.dll' ||
+			dll === 'dinput.dll' ||
 			dll === 'dinput8.dll' ||
 			dll === 'xinput1_3.dll' ||
 			dll === 'xinput1_4.dll' ||

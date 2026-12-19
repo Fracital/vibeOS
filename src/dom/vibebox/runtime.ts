@@ -522,11 +522,13 @@ export function launchVmRuntime(
 	const initGuest =
 		session instanceof VibeNativeWinSession
 			? session.getNativeDisplaySize()
-			: guestSupportsDynamicResize(vm.osFamily, vm.presetKey)
-				? { width: 1280, height: 720 }
-				: /win95|winnt35/i.test(vm.presetKey ?? '')
-					? { width: 1024, height: 768 }
-					: { width: 640, height: 480 };
+			: /win203|win30/i.test(vm.presetKey ?? '')
+				? { width: 944, height: 532 }
+				: guestSupportsDynamicResize(vm.osFamily, vm.presetKey)
+					? { width: 1280, height: 720 }
+					: /win95|winnt35/i.test(vm.presetKey ?? '')
+						? { width: 1024, height: 768 }
+						: { width: 640, height: 480 };
 	const initBounds = computeAlignedLaunchBounds({
 		guestWidth: initGuest.width,
 		guestHeight: initGuest.height,
@@ -5951,6 +5953,15 @@ export function launchVmRuntime(
 					if (!closed) focusVmDisplay();
 				});
 				try {
+				if (
+					dynamicGuestResize &&
+					autoResizeGuest &&
+					!cold &&
+					!pendingRestoreBytes &&
+					!(session instanceof VibeNativeWinSession)
+				) {
+					session.requestGuestResize?.(initBounds.alignedGuestWidth, initBounds.alignedGuestHeight);
+				}
 				await session.start(
 					screenEl,
 					{

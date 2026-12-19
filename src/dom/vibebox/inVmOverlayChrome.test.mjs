@@ -307,17 +307,32 @@ test('OVERLAY_ERA_CHROME_CSS defines all 16 eras without gradient leaks or forbi
 	// Exact Windows 2.03 parity checks against reference screenshot.
 	const win203Window = getRulesForEra(rules, 'win203')[0].body;
 	assert.match(win203Window, /background:\s*#00ffff\b/i);
+	assert.match(win203Window, /background-image:\s*linear-gradient\(#000000,\s*#000000\)/i);
 	assert.match(win203Window, /padding:\s*4px\b/i);
 	assert.match(win203Window, /border:\s*1px\s+solid\s+#000000\b/i);
 	assert.match(win203Window, /box-shadow:\s*none\b/i);
 	assert.match(win203Window, /border-radius:\s*0\b/i);
+	assert.match(win203Window, /font-family:\s*"MS Sans Serif"/i);
+	assert.match(win203Window, /font-size:\s*12px\b/i);
+	assert.match(win203Window, /font-weight:\s*700\b/i);
+	assert.match(win203Window, /-webkit-font-smoothing:\s*none\b/i);
+	assert.match(win203Window, /font-smooth:\s*never\b/i);
 
 	const win203Title = getRulesForEra(rules, 'win203', ' .vibebox-invm-titlebar')[0].body;
-	assert.match(win203Title, /background:\s*#0000aa\b/i);
+	assert.match(win203Title, /background:\s*#5555ff\b/i);
+
+	const win203TitleText = getRulesForEra(rules, 'win203', ' .vibebox-invm-titlebar-text')[0].body;
+	assert.match(win203TitleText, /background:\s*#000000\b/i);
+	assert.match(win203TitleText, /color:\s*#ffffff\b/i);
+	assert.match(win203TitleText, /flex:\s*0\s+1\s+auto\b/i);
 
 	const win203Inactive = getRulesForEra(rules, 'win203', '[data-active="false"] .vibebox-invm-titlebar')[0].body;
 	assert.match(win203Inactive, /background:\s*#ffffff\b/i);
 	assert.match(win203Inactive, /color:\s*#000000\b/i);
+
+	const win203InactiveText = getRulesForEra(rules, 'win203', '[data-active="false"] .vibebox-invm-titlebar-text')[0].body;
+	assert.match(win203InactiveText, /background:\s*transparent\b/i);
+	assert.match(win203InactiveText, /color:\s*#000000\b/i);
 
 	const win203Close = getRulesForEra(rules, 'win203', ' .vibebox-invm-ctrl-close')[0].body;
 	assert.match(win203Close, /display:\s*none\b/i);

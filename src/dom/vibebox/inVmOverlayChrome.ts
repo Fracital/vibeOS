@@ -759,27 +759,61 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	background: #ffffff;
 }
 
-/* Windows 2.03: 4px #00ffff sizing frame, 1px #000000 outer/inner rules, flat white [-]/[down]/[up] */
+/* Windows 2.03: 4px #00ffff sizing frame with 1px black corner ticks, #5555ff active bar with black title pill */
 .vibebox-invm-window[data-era="win203"] {
 	background: #00ffff;
+	background-image:
+		linear-gradient(#000000, #000000),
+		linear-gradient(#000000, #000000),
+		linear-gradient(#000000, #000000),
+		linear-gradient(#000000, #000000),
+		linear-gradient(#000000, #000000),
+		linear-gradient(#000000, #000000),
+		linear-gradient(#000000, #000000),
+		linear-gradient(#000000, #000000);
+	background-repeat: no-repeat;
+	background-size:
+		1px 4px,
+		1px 4px,
+		1px 4px,
+		1px 4px,
+		4px 1px,
+		4px 1px,
+		4px 1px,
+		4px 1px;
+	background-position:
+		20px 0,
+		calc(100% - 20px) 0,
+		20px 100%,
+		calc(100% - 20px) 100%,
+		0 20px,
+		100% 20px,
+		0 calc(100% - 20px),
+		100% calc(100% - 20px);
 	border: 1px solid #000000;
 	border-radius: 0;
 	box-shadow: none;
 	padding: 4px;
-	font-family: "Fixedsys", "Courier New", monospace;
-	font-size: 11px;
+	font-family: "MS Sans Serif", "Microsoft Sans Serif", "Tahoma", sans-serif;
+	font-size: 12px;
+	font-weight: 700;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vibebox-invm-window[data-era="win203"] .vibebox-invm-titlebar {
 	position: relative;
 	height: 19px;
 	padding: 0;
 	gap: 0;
-	background: #0000aa;
+	background: #5555ff;
 	color: #ffffff;
 	border: 1px solid #000000;
+	font-family: "MS Sans Serif", "Microsoft Sans Serif", "Tahoma", sans-serif;
 	font-weight: 700;
-	font-size: 11px;
-	line-height: 19px;
+	font-size: 12px;
+	line-height: 17px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vibebox-invm-window[data-era="win203"][data-active="false"] .vibebox-invm-titlebar {
 	background: #ffffff;
@@ -807,17 +841,26 @@ export const OVERLAY_ERA_CHROME_CSS = `
 	filter: invert(1);
 }
 .vibebox-invm-window[data-era="win203"] .vibebox-invm-titlebar-text {
-	position: absolute;
-	left: 26px;
-	right: 46px;
-	top: 0;
-	bottom: 0;
+	flex: 0 1 auto;
+	margin: 0 auto;
+	padding: 0 4px;
+	max-width: calc(100% - 68px);
+	height: 100%;
+	background: #000000;
+	color: #ffffff;
 	text-align: center;
-	line-height: 19px;
+	line-height: 17px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 	pointer-events: none;
 }
+.vibebox-invm-window[data-era="win203"][data-active="false"] .vibebox-invm-titlebar-text {
+	background: transparent;
+	color: #000000;
+}
 .vibebox-invm-window[data-era="win203"] .vibebox-invm-titlebar-controls {
-	margin-left: auto;
+	margin-left: 0;
 	height: 100%;
 	gap: 0;
 }

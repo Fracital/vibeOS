@@ -16,7 +16,18 @@ const TMP_DIR = '/home/dev/.cache/vibebox/snapshots/ephemeral/win16_build';
 //   Mod 1 = KERNEL: 91=INITTASK, 30=WAITEVENT, 166=WINEXEC
 //   Mod 3 = USER:   5=INITAPP
 
-function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSize = 1024, win3x = true) {
+function sanitizeModName(raw) {
+	const clean = String(raw || '')
+		.toUpperCase()
+		.replace(/^VAPP-/, '')
+		.replace(/^GAME-/, '')
+		.replace(/^WIN(?:2K|XP|31|30|95|98|ME)-/, '')
+		.replace(/[^A-Z0-9]/g, '')
+		.slice(0, 8);
+	return clean || 'VIBEW16';
+}
+
+function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSize = 1024, win3x = true, modName = 'VIBEW16') {
 	const shift = 4;
 	const align16 = (n) => (n + 15) & ~15;
 
@@ -38,7 +49,8 @@ function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSi
 
 	const segTable = Buffer.alloc(16);
 	const resTable = Buffer.alloc(4);
-	const resNames = Buffer.from([7, 0x56, 0x49, 0x42, 0x45, 0x57, 0x31, 0x36, 0, 0, 0]);
+	const modBytes = Buffer.from(sanitizeModName(modName), 'ascii');
+	const resNames = Buffer.concat([Buffer.from([modBytes.length]), modBytes, Buffer.from([0, 0, 0])]);
 	const impNames = Buffer.from('\x00\x06KERNEL\x03GDI\x04USER', 'ascii');
 	const modRef = Buffer.alloc(6);
 	modRef.writeUInt16LE(1, 0);
@@ -87,12 +99,13 @@ function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSi
 
 	neHdr[0] = 0x4e;
 	neHdr[1] = 0x45;
-	neHdr[2] = 5;
-	neHdr[3] = 10;
+	neHdr[2] = win3x ? 5 : 4;
+	neHdr[3] = win3x ? 10 : 0;
 	neHdr.writeUInt16LE(offEntTab, 0x04);
 	neHdr.writeUInt16LE(entryTable.length, 0x06);
 	neHdr.writeUInt32LE(0, 0x08);
-	neHdr.writeUInt16LE(0x0002, 0x0c);
+	// Match native Win 1.01 NE executables (flags 0x0006, linker 4.0) so LoadModule accepts them without PIF fallback.
+	neHdr.writeUInt16LE(win3x ? 0x0002 : 0x0006, 0x0c);
 	neHdr.writeUInt16LE(2, 0x0e);
 	neHdr.writeUInt16LE(heapSize, 0x10);
 	neHdr.writeUInt16LE(stackSize, 0x12);
@@ -135,7 +148,7 @@ function packNeExecutable(codeBytes, dataBytes, relocs, stackSize = 4096, heapSi
 	return out;
 }
 
-function assembleWin16(name, asmText, win3x = true) {
+function assembleWin16(name, asmText, win3x = true, modName = 'VIBEW16') {
 	mkdirSync(TMP_DIR, { recursive: true });
 	let relIdx = 0;
 	const relMeta = [];
@@ -170,7 +183,7 @@ function assembleWin16(name, asmText, win3x = true) {
 		});
 		const codeBytes = readFileSync(codeBin);
 		const dataBytes = readFileSync(dataBin);
-		return packNeExecutable(codeBytes, dataBytes, relocs, 4096, 1024, win3x);
+		return packNeExecutable(codeBytes, dataBytes, relocs, 4096, 1024, win3x, modName);
 	} finally {
 		for (const f of [sFile, oFile, codeBin, dataBin]) {
 			if (existsSync(f)) {
@@ -214,7 +227,7 @@ _start:
 .space 16, 0
 cmd_str: .asciz "${escAsmStr(cmdLine)}"
 `;
-	return assembleWin16('winexec16', asm, win3x);
+	return assembleWin16('winexec16', asm, win3x, cmdLine.split('\\').pop()?.replace(/\.exe$/i, '') || 'WINEXEC');
 }
 
 /**
@@ -254,7 +267,7 @@ _start:
 .space 16, 0
 app_id: .asciz "${safeId}"
 `;
-	return assembleWin16('coexec16', asm, win3x);
+	return assembleWin16('coexec16', asm, win3x, appId);
 }
 
 const WINEXEC_WIN31 = {

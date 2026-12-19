@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use vibe_cpu::system::Access;
-use vibe_cpu::{Bus, Cpu, Mode, CS, DS, ES, SS};
+use vibe_cpu::{Bus, Cpu, Mode, CS, DS, ES, FS, SS};
 
 use crate::guest_windows::{translate, Paging};
 use crate::machine::Hw;
@@ -61,6 +61,8 @@ const KNOWN_MODULES: &[&str] = &[
 	"msimg32.dll",
 	"dwmapi.dll",
 	"shell32.dll",
+	"shlwapi.dll",
+	"ole32.dll",
 ];
 
 const CRC32_TABLE: [u32; 256] = make_crc32_table();
@@ -129,11 +131,71 @@ pub enum ReplaceKind {
 	SystemParametersInfoA,
 	AnimateWindow,
 	SetLayeredWindowAttributes,
+	SetTimer,
 	DwmFlush,
 	GdiFlush,
 	AlphaBlend,
 	TransparentBlt,
 	GradientFill,
+	// Explorer/COM/TEB/rect/string leaf fast-paths
+	InterlockedIncrement,
+	InterlockedDecrement,
+	InterlockedExchange,
+	InterlockedCompareExchange,
+	GetLastError,
+	SetLastError,
+	GetCurrentThreadId,
+	GetCurrentProcessId,
+	TlsGetValue,
+	TlsSetValue,
+	SetRectEmpty,
+	LstrcpyA,
+	LstrcpyW,
+	LstrcatA,
+	LstrcatW,
+	// shlwapi / CRT / NT pure leaf string & memory fast-paths
+	StrCmpA,
+	StrCmpIA,
+	StrCmpW,
+	StrCmpIW,
+	StrCpyNA,
+	StrCpyNW,
+	PathFindFileNameA,
+	PathFindFileNameW,
+	PathFindExtensionA,
+	PathFindExtensionW,
+	StrChrA,
+	StrChrW,
+	StrRChrA,
+	StrRChrW,
+	Strcmp,
+	Wcscmp,
+	Memchr,
+	RtlEqualMemory,
+	RtlFillMemoryUlong,
+	// COM GUID, Shell32 PIDL, NT string init, User32 SubtractRect, shlwapi & CRT leaf fast-paths
+	IsEqualGUID,
+	ILGetSize,
+	ILFindLastID,
+	RtlInitUnicodeString,
+	RtlInitAnsiString,
+	SubtractRect,
+	StrCmpNA,
+	StrCmpNW,
+	StrCmpNIA,
+	StrCmpNIW,
+	StrStrA,
+	StrStrW,
+	PathIsRelativeA,
+	PathIsRelativeW,
+	Strncmp,
+	Wcsncmp,
+	Strchr,
+	Wcschr,
+	Strrchr,
+	Wcsrchr,
+	Stricmp,
+	Wcsicmp,
 }
 
 impl ReplaceKind {
@@ -176,11 +238,68 @@ impl ReplaceKind {
 			"SystemParametersInfoA" => Some((ReplaceKind::SystemParametersInfoA, "SystemParametersInfoA")),
 			"AnimateWindow" => Some((ReplaceKind::AnimateWindow, "AnimateWindow")),
 			"SetLayeredWindowAttributes" => Some((ReplaceKind::SetLayeredWindowAttributes, "SetLayeredWindowAttributes")),
+			"SetTimer" => Some((ReplaceKind::SetTimer, "SetTimer")),
 			"DwmFlush" => Some((ReplaceKind::DwmFlush, "DwmFlush")),
 			"GdiFlush" => Some((ReplaceKind::GdiFlush, "GdiFlush")),
 			"AlphaBlend" => Some((ReplaceKind::AlphaBlend, "AlphaBlend")),
 			"TransparentBlt" => Some((ReplaceKind::TransparentBlt, "TransparentBlt")),
 			"GradientFill" => Some((ReplaceKind::GradientFill, "GradientFill")),
+			"InterlockedIncrement" => Some((ReplaceKind::InterlockedIncrement, "InterlockedIncrement")),
+			"InterlockedDecrement" => Some((ReplaceKind::InterlockedDecrement, "InterlockedDecrement")),
+			"InterlockedExchange" => Some((ReplaceKind::InterlockedExchange, "InterlockedExchange")),
+			"InterlockedCompareExchange" => Some((ReplaceKind::InterlockedCompareExchange, "InterlockedCompareExchange")),
+			"GetLastError" => Some((ReplaceKind::GetLastError, "GetLastError")),
+			"SetLastError" => Some((ReplaceKind::SetLastError, "SetLastError")),
+			"GetCurrentThreadId" => Some((ReplaceKind::GetCurrentThreadId, "GetCurrentThreadId")),
+			"GetCurrentProcessId" => Some((ReplaceKind::GetCurrentProcessId, "GetCurrentProcessId")),
+			"TlsGetValue" => Some((ReplaceKind::TlsGetValue, "TlsGetValue")),
+			"TlsSetValue" => Some((ReplaceKind::TlsSetValue, "TlsSetValue")),
+			"SetRectEmpty" => Some((ReplaceKind::SetRectEmpty, "SetRectEmpty")),
+			"lstrcpyA" => Some((ReplaceKind::LstrcpyA, "lstrcpyA")),
+			"lstrcpyW" => Some((ReplaceKind::LstrcpyW, "lstrcpyW")),
+			"lstrcatA" => Some((ReplaceKind::LstrcatA, "lstrcatA")),
+			"lstrcatW" => Some((ReplaceKind::LstrcatW, "lstrcatW")),
+			"StrCmpA" => Some((ReplaceKind::StrCmpA, "StrCmpA")),
+			"StrCmpIA" => Some((ReplaceKind::StrCmpIA, "StrCmpIA")),
+			"StrCmpW" => Some((ReplaceKind::StrCmpW, "StrCmpW")),
+			"StrCmpIW" => Some((ReplaceKind::StrCmpIW, "StrCmpIW")),
+			"StrCpyNA" => Some((ReplaceKind::StrCpyNA, "StrCpyNA")),
+			"StrCpyNW" => Some((ReplaceKind::StrCpyNW, "StrCpyNW")),
+			"PathFindFileNameA" => Some((ReplaceKind::PathFindFileNameA, "PathFindFileNameA")),
+			"PathFindFileNameW" => Some((ReplaceKind::PathFindFileNameW, "PathFindFileNameW")),
+			"PathFindExtensionA" => Some((ReplaceKind::PathFindExtensionA, "PathFindExtensionA")),
+			"PathFindExtensionW" => Some((ReplaceKind::PathFindExtensionW, "PathFindExtensionW")),
+			"StrChrA" => Some((ReplaceKind::StrChrA, "StrChrA")),
+			"StrChrW" => Some((ReplaceKind::StrChrW, "StrChrW")),
+			"StrRChrA" => Some((ReplaceKind::StrRChrA, "StrRChrA")),
+			"StrRChrW" => Some((ReplaceKind::StrRChrW, "StrRChrW")),
+			"strcmp" => Some((ReplaceKind::Strcmp, "strcmp")),
+			"wcscmp" => Some((ReplaceKind::Wcscmp, "wcscmp")),
+			"memchr" => Some((ReplaceKind::Memchr, "memchr")),
+			"RtlEqualMemory" => Some((ReplaceKind::RtlEqualMemory, "RtlEqualMemory")),
+			"RtlFillMemoryUlong" => Some((ReplaceKind::RtlFillMemoryUlong, "RtlFillMemoryUlong")),
+			"IsEqualGUID" => Some((ReplaceKind::IsEqualGUID, "IsEqualGUID")),
+			"ILGetSize" => Some((ReplaceKind::ILGetSize, "ILGetSize")),
+			"ILFindLastID" => Some((ReplaceKind::ILFindLastID, "ILFindLastID")),
+			"RtlInitUnicodeString" => Some((ReplaceKind::RtlInitUnicodeString, "RtlInitUnicodeString")),
+			"RtlInitAnsiString" => Some((ReplaceKind::RtlInitAnsiString, "RtlInitAnsiString")),
+			"SubtractRect" => Some((ReplaceKind::SubtractRect, "SubtractRect")),
+			"StrCmpNA" => Some((ReplaceKind::StrCmpNA, "StrCmpNA")),
+			"StrCmpNW" => Some((ReplaceKind::StrCmpNW, "StrCmpNW")),
+			"StrCmpNIA" => Some((ReplaceKind::StrCmpNIA, "StrCmpNIA")),
+			"StrCmpNIW" => Some((ReplaceKind::StrCmpNIW, "StrCmpNIW")),
+			"StrStrA" => Some((ReplaceKind::StrStrA, "StrStrA")),
+			"StrStrW" => Some((ReplaceKind::StrStrW, "StrStrW")),
+			"PathIsRelativeA" => Some((ReplaceKind::PathIsRelativeA, "PathIsRelativeA")),
+			"PathIsRelativeW" => Some((ReplaceKind::PathIsRelativeW, "PathIsRelativeW")),
+			"strncmp" => Some((ReplaceKind::Strncmp, "strncmp")),
+			"wcsncmp" => Some((ReplaceKind::Wcsncmp, "wcsncmp")),
+			"strchr" => Some((ReplaceKind::Strchr, "strchr")),
+			"wcschr" => Some((ReplaceKind::Wcschr, "wcschr")),
+			"strrchr" => Some((ReplaceKind::Strrchr, "strrchr")),
+			"wcsrchr" => Some((ReplaceKind::Wcsrchr, "wcsrchr")),
+			"_stricmp" => Some((ReplaceKind::Stricmp, "_stricmp")),
+			"_wcsicmp" => Some((ReplaceKind::Wcsicmp, "_wcsicmp")),
 			_ => None,
 		}
 	}
@@ -892,6 +1011,8 @@ fn collect_pe32_exports<F, R>(
 
 	let exp_end = exp.saturating_add(hdr.export_size);
 
+	let is_kernel_mod = matches!(module_name.as_str(), "ntoskrnl.exe" | "ntkrnlpa.exe" | "hal.dll");
+
 	for i in 0..num_names {
 		let Some(en_rva) = read_u32_via(&read_byte, addr_names + i * 4) else {
 			continue;
@@ -905,6 +1026,10 @@ fn collect_pe32_exports<F, R>(
 		let Some((kind, export_name)) = ReplaceKind::from_export_name(&en) else {
 			continue;
 		};
+		// x86 NT kernel Interlocked* exports use __fastcall, not __stdcall, and kernel FS is KPCR.
+		if is_kernel_mod && !is_kernel_safe_export(export_name) {
+			continue;
+		}
 		let Some(ord) = read_u16_via(&read_byte, addr_ords + i * 2) else {
 			continue;
 		};
@@ -1089,11 +1214,68 @@ fn exec_kind(kind: ReplaceKind, ctx: &mut CallCtx<'_>) -> Option<u64> {
 		}
 		ReplaceKind::AnimateWindow => handle_animate_window(ctx),
 		ReplaceKind::SetLayeredWindowAttributes => handle_set_layered_window_attributes(ctx),
+		ReplaceKind::SetTimer => handle_set_timer(ctx),
 		ReplaceKind::DwmFlush => handle_dwm_flush(ctx),
 		ReplaceKind::GdiFlush => handle_gdi_flush(ctx),
 		ReplaceKind::AlphaBlend => handle_alpha_blend(ctx),
 		ReplaceKind::TransparentBlt => handle_transparent_blt(ctx),
 		ReplaceKind::GradientFill => handle_gradient_fill(ctx),
+		ReplaceKind::InterlockedIncrement => handle_interlocked_add(ctx, 1),
+		ReplaceKind::InterlockedDecrement => handle_interlocked_add(ctx, -1),
+		ReplaceKind::InterlockedExchange => handle_interlocked_exchange(ctx),
+		ReplaceKind::InterlockedCompareExchange => handle_interlocked_cmpxchg(ctx),
+		ReplaceKind::GetLastError => handle_teb_read_u32(ctx, TEB32_LAST_ERROR_OFF),
+		ReplaceKind::SetLastError => handle_set_last_error(ctx),
+		ReplaceKind::GetCurrentThreadId => handle_teb_read_u32(ctx, TEB32_THREAD_ID_OFF),
+		ReplaceKind::GetCurrentProcessId => handle_teb_read_u32(ctx, TEB32_PROCESS_ID_OFF),
+		ReplaceKind::TlsGetValue => handle_tls_get_value(ctx),
+		ReplaceKind::TlsSetValue => handle_tls_set_value(ctx),
+		ReplaceKind::SetRectEmpty => handle_set_rect_empty(ctx),
+		ReplaceKind::LstrcpyA => handle_lstrcpy(ctx, false),
+		ReplaceKind::LstrcpyW => handle_lstrcpy(ctx, true),
+		ReplaceKind::LstrcatA => handle_lstrcat(ctx, false),
+		ReplaceKind::LstrcatW => handle_lstrcat(ctx, true),
+		ReplaceKind::StrCmpA => handle_lstrcmp(ctx, false, false),
+		ReplaceKind::StrCmpIA => handle_lstrcmp(ctx, false, true),
+		ReplaceKind::StrCmpW => handle_lstrcmp(ctx, true, false),
+		ReplaceKind::StrCmpIW => handle_lstrcmp(ctx, true, true),
+		ReplaceKind::StrCpyNA => handle_lstrcpyn(ctx, false),
+		ReplaceKind::StrCpyNW => handle_lstrcpyn(ctx, true),
+		ReplaceKind::PathFindFileNameA => handle_path_find_file_name(ctx, false),
+		ReplaceKind::PathFindFileNameW => handle_path_find_file_name(ctx, true),
+		ReplaceKind::PathFindExtensionA => handle_path_find_extension(ctx, false),
+		ReplaceKind::PathFindExtensionW => handle_path_find_extension(ctx, true),
+		ReplaceKind::StrChrA => handle_str_chr(ctx, false),
+		ReplaceKind::StrChrW => handle_str_chr(ctx, true),
+		ReplaceKind::StrRChrA => handle_str_rchr(ctx, false),
+		ReplaceKind::StrRChrW => handle_str_rchr(ctx, true),
+		ReplaceKind::Strcmp => handle_crt_strcmp(ctx, false),
+		ReplaceKind::Wcscmp => handle_crt_strcmp(ctx, true),
+		ReplaceKind::Memchr => handle_memchr(ctx),
+		ReplaceKind::RtlEqualMemory => handle_rtl_equal_memory(ctx),
+		ReplaceKind::RtlFillMemoryUlong => handle_rtl_fill_memory_ulong(ctx),
+		ReplaceKind::IsEqualGUID => handle_is_equal_guid(ctx),
+		ReplaceKind::ILGetSize => handle_il_get_size(ctx),
+		ReplaceKind::ILFindLastID => handle_il_find_last_id(ctx),
+		ReplaceKind::RtlInitUnicodeString => handle_rtl_init_string(ctx, true),
+		ReplaceKind::RtlInitAnsiString => handle_rtl_init_string(ctx, false),
+		ReplaceKind::SubtractRect => handle_subtract_rect(ctx),
+		ReplaceKind::StrCmpNA => handle_strcmp_n(ctx, false, false, true),
+		ReplaceKind::StrCmpNW => handle_strcmp_n(ctx, true, false, true),
+		ReplaceKind::StrCmpNIA => handle_strcmp_n(ctx, false, true, true),
+		ReplaceKind::StrCmpNIW => handle_strcmp_n(ctx, true, true, true),
+		ReplaceKind::StrStrA => handle_strstr(ctx, false),
+		ReplaceKind::StrStrW => handle_strstr(ctx, true),
+		ReplaceKind::PathIsRelativeA => handle_path_is_relative(ctx, false),
+		ReplaceKind::PathIsRelativeW => handle_path_is_relative(ctx, true),
+		ReplaceKind::Strncmp => handle_strcmp_n(ctx, false, false, false),
+		ReplaceKind::Wcsncmp => handle_strcmp_n(ctx, true, false, false),
+		ReplaceKind::Strchr => handle_crt_strchr(ctx, false),
+		ReplaceKind::Wcschr => handle_crt_strchr(ctx, true),
+		ReplaceKind::Strrchr => handle_crt_strrchr(ctx, false),
+		ReplaceKind::Wcsrchr => handle_crt_strrchr(ctx, true),
+		ReplaceKind::Stricmp => handle_crt_stricmp(ctx, false),
+		ReplaceKind::Wcsicmp => handle_crt_stricmp(ctx, true),
 	}
 }
 
@@ -1427,6 +1609,216 @@ fn handle_set_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	Some(24)
 }
 
+fn handle_set_rect_empty(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let lprc = ctx.read_stack_u32(4)?;
+	if lprc == 0 {
+		ctx.finish_ret(ret_addr, 4, Some(0));
+		return Some(10);
+	}
+	write_rect(ctx, lprc, [0, 0, 0, 0])?;
+	ctx.finish_ret(ret_addr, 4, Some(1));
+	Some(18)
+}
+
+// 32-bit Windows TEB field offsets relative to FS base.
+const TEB32_PROCESS_ID_OFF: u32 = 0x20;
+const TEB32_THREAD_ID_OFF: u32 = 0x24;
+const TEB32_LAST_ERROR_OFF: u32 = 0x34;
+const TEB32_TLS_SLOTS_OFF: u32 = 0x0E10;
+const TEB_TLS_SLOT_COUNT: u32 = 64;
+const MAX_STR_COPY_UNITS: usize = 16_384;
+
+fn handle_interlocked_add(ctx: &mut CallCtx<'_>, delta: i32) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let ptr = ctx.read_stack_u32(4)?;
+	if ptr == 0 {
+		return None;
+	}
+	let old = ctx.read_u32(ptr)? as i32;
+	let new_val = old.wrapping_add(delta) as u32;
+	ctx.write_bytes(ptr, &new_val.to_le_bytes())?;
+	ctx.finish_ret(ret_addr, 4, Some(new_val));
+	Some(14)
+}
+
+fn handle_interlocked_exchange(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let target = ctx.read_stack_u32(4)?;
+	let val = ctx.read_stack_u32(8)?;
+	if target == 0 {
+		return None;
+	}
+	let old = ctx.read_u32(target)?;
+	ctx.write_bytes(target, &val.to_le_bytes())?;
+	ctx.finish_ret(ret_addr, 8, Some(old));
+	Some(16)
+}
+
+fn handle_interlocked_cmpxchg(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dest = ctx.read_stack_u32(4)?;
+	let exchange = ctx.read_stack_u32(8)?;
+	let comperand = ctx.read_stack_u32(12)?;
+	if dest == 0 {
+		return None;
+	}
+	let old = ctx.read_u32(dest)?;
+	if old == comperand {
+		ctx.write_bytes(dest, &exchange.to_le_bytes())?;
+	}
+	ctx.finish_ret(ret_addr, 12, Some(old));
+	Some(18)
+}
+
+fn is_kernel_safe_export(name: &str) -> bool {
+	matches!(
+		name,
+		"memcpy"
+			| "memmove"
+			| "memset"
+			| "memcmp"
+			| "strlen"
+			| "wcslen"
+			| "RtlMoveMemory"
+			| "RtlCopyMemory"
+			| "RtlFillMemory"
+			| "RtlZeroMemory"
+			| "RtlCompareMemory"
+			| "RtlComputeCrc32"
+			| "QueryPerformanceFrequency"
+			| "KeStallExecutionProcessor"
+	)
+}
+
+fn teb32_base(ctx: &CallCtx<'_>) -> Option<u32> {
+	if (ctx.cpu.seg[CS].selector & 3) != 3 {
+		return None;
+	}
+	let base = ctx.cpu.seg[FS].base as u32;
+	if base == 0 {
+		None
+	} else {
+		Some(base)
+	}
+}
+
+fn handle_teb_read_u32(ctx: &mut CallCtx<'_>, offset: u32) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let base = teb32_base(ctx)?;
+	let val = ctx.read_u32(base.checked_add(offset)?)?;
+	ctx.finish_ret(ret_addr, 0, Some(val));
+	Some(10)
+}
+
+fn handle_set_last_error(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let err = ctx.read_stack_u32(4)?;
+	let base = teb32_base(ctx)?;
+	ctx.write_bytes(base.checked_add(TEB32_LAST_ERROR_OFF)?, &err.to_le_bytes())?;
+	ctx.finish_ret(ret_addr, 4, None);
+	Some(12)
+}
+
+fn handle_tls_get_value(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let idx = ctx.read_stack_u32(4)?;
+	if idx >= TEB_TLS_SLOT_COUNT {
+		return None;
+	}
+	let base = teb32_base(ctx)?;
+	let slot_va = base.checked_add(TEB32_TLS_SLOTS_OFF + idx * 4)?;
+	let err_va = base.checked_add(TEB32_LAST_ERROR_OFF)?;
+	// Pre-translate LastErrorValue write so we never clear only half on a fault.
+	let _ = ctx.translate_chunks(err_va, 4, Access::Write)?;
+	let val = ctx.read_u32(slot_va)?;
+	// Win32 TlsGetValue always clears LastErrorValue to ERROR_SUCCESS (0) on success.
+	ctx.write_bytes(err_va, &0u32.to_le_bytes())?;
+	ctx.finish_ret(ret_addr, 4, Some(val));
+	Some(16)
+}
+
+fn handle_tls_set_value(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let idx = ctx.read_stack_u32(4)?;
+	let val = ctx.read_stack_u32(8)?;
+	if idx >= TEB_TLS_SLOT_COUNT {
+		return None;
+	}
+	let base = teb32_base(ctx)?;
+	let slot_va = base.checked_add(TEB32_TLS_SLOTS_OFF + idx * 4)?;
+	ctx.write_bytes(slot_va, &val.to_le_bytes())?;
+	ctx.finish_ret(ret_addr, 8, Some(1));
+	Some(16)
+}
+
+fn read_zstr_bytes(ctx: &mut CallCtx<'_>, va: u32, wide: bool, max_units: usize) -> Option<Vec<u8>> {
+	let unit = if wide { 2usize } else { 1usize };
+	let mut out = Vec::new();
+	let mut units = 0usize;
+	while units < max_units {
+		let cur = va.wrapping_add((units * unit) as u32);
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(cur, &mut ch[..unit])?;
+		out.extend_from_slice(&ch[..unit]);
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			return Some(out);
+		}
+		units += 1;
+	}
+	None
+}
+
+fn scan_zstr_units(ctx: &mut CallCtx<'_>, va: u32, wide: bool, max_units: usize) -> Option<usize> {
+	let unit = if wide { 2usize } else { 1usize };
+	let mut units = 0usize;
+	while units < max_units {
+		let cur = va.wrapping_add((units * unit) as u32);
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(cur, &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			return Some(units);
+		}
+		units += 1;
+	}
+	None
+}
+
+fn handle_lstrcpy(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dst = ctx.read_stack_u32(4)?;
+	let src = ctx.read_stack_u32(8)?;
+	if dst == 0 || src == 0 {
+		return None;
+	}
+	let bytes = read_zstr_bytes(ctx, src, wide, MAX_STR_COPY_UNITS)?;
+	let _ = ctx.translate_chunks(dst, bytes.len(), Access::Write)?;
+	ctx.write_bytes(dst, &bytes)?;
+	ctx.finish_ret(ret_addr, 8, Some(dst));
+	let units = bytes.len() / if wide { 2 } else { 1 };
+	Some(22 + (units as u64).max(1))
+}
+
+fn handle_lstrcat(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dst = ctx.read_stack_u32(4)?;
+	let src = ctx.read_stack_u32(8)?;
+	if dst == 0 || src == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let dst_units = scan_zstr_units(ctx, dst, wide, MAX_STR_COPY_UNITS)?;
+	let src_bytes = read_zstr_bytes(ctx, src, wide, MAX_STR_COPY_UNITS)?;
+	let append_va = dst.checked_add((dst_units * unit) as u32)?;
+	let _ = ctx.translate_chunks(append_va, src_bytes.len(), Access::Write)?;
+	ctx.write_bytes(append_va, &src_bytes)?;
+	ctx.finish_ret(ret_addr, 8, Some(dst));
+	let src_units = src_bytes.len() / unit;
+	Some(26 + ((dst_units + src_units) as u64).max(1))
+}
+
 fn handle_copy_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let ret_addr = ctx.read_stack_u32(0)?;
 	let dst = ctx.read_stack_u32(4)?;
@@ -1675,16 +2067,16 @@ fn handle_lstrcpyn(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
 	Some(25 + (copied as u64).max(1))
 }
 
-/// Reports animation and fade queries as disabled (FALSE) so menus and tooltips open
-/// without multi-frame transition delays. Intentionally leaves `SPI_GETDROPSHADOW` (0x1024)
-/// to the guest so menus and the Start menu keep authentic drop shadows.
+/// Reports animation and fade queries as enabled (TRUE) so context menus and the Start menu
+/// animate smoothly, and returns 25 ms for `SPI_GETMENUSHOWDELAY` (0x006A). Leaves
+/// `SPI_GETDROPSHADOW` (0x1024) to the guest so menus keep authentic drop shadows.
 fn handle_system_parameters_info(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let ret_addr = ctx.read_stack_u32(0)?;
 	let ui_action = ctx.read_stack_u32(4)?;
 	let _ui_param = ctx.read_stack_u32(8)?;
 	let pv_param = ctx.read_stack_u32(12)?;
 	let _f_win_ini = ctx.read_stack_u32(16)?;
-	match ui_action {
+	let value = match ui_action {
 		0x1002 // SPI_GETMENUANIMATION
 		| 0x1004 // SPI_GETCOMBOBOXANIMATION
 		| 0x1006 // SPI_GETLISTBOXSMOOTHSCROLLING
@@ -1693,40 +2085,654 @@ fn handle_system_parameters_info(ctx: &mut CallCtx<'_>) -> Option<u64> {
 		| 0x1016 // SPI_GETTOOLTIPANIMATION
 		| 0x1018 // SPI_GETTOOLTIPFADE
 		| 0x1042 // SPI_GETCLIENTAREAANIMATION
-		=> {}
+		=> 1u32,
+		0x006A // SPI_GETMENUSHOWDELAY
+		=> 25u32,
 		_ => return None,
-	}
+	};
 	if pv_param == 0 {
 		return None;
 	}
-	ctx.write_bytes(pv_param, &0u32.to_le_bytes())?;
+	ctx.write_bytes(pv_param, &value.to_le_bytes())?;
 	ctx.finish_ret(ret_addr, 16, Some(1));
 	Some(25)
 }
 
-/// Clamps `AnimateWindow` duration to 1 ms (0 defaults to 200 ms in Win32) and declines
-/// to guest `user32!AnimateWindow` so show/hide semantics stay intact.
+/// Clamps `AnimateWindow` duration (when 0 or > 90 ms) to 75 ms and declines to guest
+/// `user32!AnimateWindow` so show/hide semantics and smooth 120 Hz animations stay intact.
 fn handle_animate_window(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let _hwnd = ctx.read_stack_u32(4)?;
 	let dw_time = ctx.read_stack_u32(8)?;
 	let _dw_flags = ctx.read_stack_u32(12)?;
-	if dw_time == 0 || dw_time > 1 {
-		let _ = ctx.write_stack_u32(8, 1);
+	if dw_time == 0 || dw_time > 90 {
+		let _ = ctx.write_stack_u32(8, 75);
 	}
 	None
 }
 
-/// Snaps translucent `LWA_ALPHA` values (1..=254) to opaque (255) and declines to the
-/// guest so hidden windows (`alpha == 0`) and `LWA_COLORKEY` stay unchanged.
+/// Preserves `LWA_ALPHA` values untouched and declines to guest `user32!SetLayeredWindowAttributes`.
 fn handle_set_layered_window_attributes(ctx: &mut CallCtx<'_>) -> Option<u64> {
 	let _hwnd = ctx.read_stack_u32(4)?;
 	let _cr_key = ctx.read_stack_u32(8)?;
-	let b_alpha = ctx.read_stack_u32(12)?;
-	let dw_flags = ctx.read_stack_u32(16)?;
-	const LWA_ALPHA: u32 = 0x02;
-	let alpha = b_alpha & 0xFF;
-	if (dw_flags & LWA_ALPHA) != 0 && (1..=254).contains(&alpha) {
-		let _ = ctx.write_stack_u32(12, 0xFF);
+	let _b_alpha = ctx.read_stack_u32(12)?;
+	let _dw_flags = ctx.read_stack_u32(16)?;
+	None
+}
+
+/// Rewrites `SetTimer` animation intervals in 10..=25 ms to 8 ms (125 Hz) and declines to
+/// guest `user32!SetTimer`.
+fn handle_set_timer(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let _hwnd = ctx.read_stack_u32(4)?;
+	let _id = ctx.read_stack_u32(8)?;
+	let u_elapse = ctx.read_stack_u32(12)?;
+	let _timer_proc = ctx.read_stack_u32(16)?;
+	if (10..=25).contains(&u_elapse) {
+		let _ = ctx.write_stack_u32(12, 8);
+	}
+	None
+}
+
+const MAX_PATH_SCAN_UNITS: usize = 4096;
+
+fn handle_path_find_file_name(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let path = ctx.read_stack_u32(4)?;
+	if path == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let mut last_idx = 0usize;
+	let mut pending_sep = false;
+	for i in 0..MAX_PATH_SCAN_UNITS {
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(path.wrapping_add((i * unit) as u32), &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			let res = path.wrapping_add((last_idx * unit) as u32);
+			ctx.finish_ret(ret_addr, 4, Some(res));
+			return Some(15 + (i as u64 / 4));
+		}
+		if pending_sep {
+			last_idx = i;
+			pending_sep = false;
+		}
+		if val == b'\\' as u16 || val == b'/' as u16 || val == b':' as u16 {
+			pending_sep = true;
+		}
+	}
+	None
+}
+
+fn handle_path_find_extension(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let path = ctx.read_stack_u32(4)?;
+	if path == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let mut dot_idx: Option<usize> = None;
+	for i in 0..MAX_PATH_SCAN_UNITS {
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(path.wrapping_add((i * unit) as u32), &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			let out_idx = dot_idx.unwrap_or(i);
+			let res = path.wrapping_add((out_idx * unit) as u32);
+			ctx.finish_ret(ret_addr, 4, Some(res));
+			return Some(15 + (i as u64 / 4));
+		}
+		if val == b'.' as u16 {
+			dot_idx = Some(i);
+		} else if val == b'\\' as u16 || val == b'/' as u16 || val == b' ' as u16 {
+			dot_idx = None;
+		}
+	}
+	None
+}
+
+fn handle_str_chr(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let start = ctx.read_stack_u32(4)?;
+	let needle_raw = ctx.read_stack_u32(8)?;
+	if start == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let needle = if wide { (needle_raw & 0xFFFF) as u16 } else { (needle_raw & 0xFF) as u16 };
+	for i in 0..MAX_STR_COPY_UNITS {
+		let cur = start.wrapping_add((i * unit) as u32);
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(cur, &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == needle {
+			ctx.finish_ret(ret_addr, 8, Some(cur));
+			return Some(15 + (i as u64 / 4));
+		}
+		if val == 0 {
+			ctx.finish_ret(ret_addr, 8, Some(0));
+			return Some(15 + (i as u64 / 4));
+		}
+	}
+	None
+}
+
+fn handle_str_rchr(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let start = ctx.read_stack_u32(4)?;
+	let end = ctx.read_stack_u32(8)?;
+	let needle_raw = ctx.read_stack_u32(12)?;
+	if start == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let needle = if wide { (needle_raw & 0xFFFF) as u16 } else { (needle_raw & 0xFF) as u16 };
+	let max_units = if end != 0 {
+		if end < start {
+			return None;
+		}
+		let byte_diff = (end - start) as usize;
+		if (byte_diff % unit) != 0 {
+			return None;
+		}
+		let units = byte_diff / unit;
+		if units > MAX_STR_COPY_UNITS {
+			return None;
+		}
+		units
+	} else {
+		MAX_STR_COPY_UNITS
+	};
+	let mut last_hit: u32 = 0;
+	for i in 0..max_units {
+		let cur = start.wrapping_add((i * unit) as u32);
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(cur, &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			ctx.finish_ret(ret_addr, 12, Some(last_hit));
+			return Some(15 + (i as u64 / 4));
+		}
+		if val == needle {
+			last_hit = cur;
+		}
+	}
+	if end != 0 {
+		ctx.finish_ret(ret_addr, 12, Some(last_hit));
+		return Some(15 + (max_units as u64 / 4));
+	}
+	None
+}
+
+fn handle_crt_strcmp(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let s1 = ctx.read_stack_u32(4)?;
+	let s2 = ctx.read_stack_u32(8)?;
+	if s1 == 0 || s2 == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	for i in 0..MAX_STR_COPY_UNITS {
+		let off = (i * unit) as u32;
+		let mut c1 = [0u8; 2];
+		let mut c2 = [0u8; 2];
+		ctx.read_bytes(s1.wrapping_add(off), &mut c1[..unit])?;
+		ctx.read_bytes(s2.wrapping_add(off), &mut c2[..unit])?;
+		let v1 = if wide { u16::from_le_bytes(c1) } else { c1[0] as u16 };
+		let v2 = if wide { u16::from_le_bytes(c2) } else { c2[0] as u16 };
+		if v1 != v2 {
+			let res: i32 = if v1 < v2 { -1 } else { 1 };
+			ctx.finish_ret(ret_addr, 0, Some(res as u32));
+			return Some(15 + (i as u64 / 4));
+		}
+		if v1 == 0 {
+			ctx.finish_ret(ret_addr, 0, Some(0));
+			return Some(15 + (i as u64 / 4));
+		}
+	}
+	None
+}
+
+fn handle_memchr(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let ptr = ctx.read_stack_u32(4)?;
+	let ch = (ctx.read_stack_u32(8)? & 0xFF) as u8;
+	let len = ctx.read_stack_u32(12)? as usize;
+	if len == 0 {
+		ctx.finish_ret(ret_addr, 0, Some(0));
+		return Some(10);
+	}
+	if ptr == 0 || len > MAX_BULK_LEN {
+		return None;
+	}
+	let mut buf = vec![0u8; len];
+	ctx.read_bytes(ptr, &mut buf)?;
+	let res = buf.iter().position(|&b| b == ch).map(|idx| ptr.wrapping_add(idx as u32)).unwrap_or(0);
+	ctx.finish_ret(ret_addr, 0, Some(res));
+	Some(15 + (len as u64 / 64).max(1))
+}
+
+fn handle_rtl_equal_memory(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let s1 = ctx.read_stack_u32(4)?;
+	let s2 = ctx.read_stack_u32(8)?;
+	let len = ctx.read_stack_u32(12)? as usize;
+	if len == 0 {
+		ctx.finish_ret(ret_addr, 12, Some(1));
+		return Some(10);
+	}
+	if s1 == 0 || s2 == 0 || len > MAX_BULK_LEN {
+		return None;
+	}
+	let mut a = vec![0u8; len];
+	let mut b = vec![0u8; len];
+	ctx.read_bytes(s1, &mut a)?;
+	ctx.read_bytes(s2, &mut b)?;
+	let eq = if a == b { 1u32 } else { 0u32 };
+	ctx.finish_ret(ret_addr, 12, Some(eq));
+	Some(15 + (len as u64 / 64).max(1))
+}
+
+fn handle_rtl_fill_memory_ulong(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dst = ctx.read_stack_u32(4)?;
+	let len = ctx.read_stack_u32(8)? as usize;
+	let pattern = ctx.read_stack_u32(12)?;
+	let fill_len = len & !3;
+	if fill_len == 0 {
+		ctx.finish_ret(ret_addr, 12, None);
+		return Some(10);
+	}
+	if dst == 0 || fill_len > MAX_BULK_LEN {
+		return None;
+	}
+	let _ = ctx.translate_chunks(dst, fill_len, Access::Write)?;
+	let pat = pattern.to_le_bytes();
+	let mut buf = Vec::with_capacity(fill_len);
+	for _ in 0..(fill_len / 4) {
+		buf.extend_from_slice(&pat);
+	}
+	ctx.write_bytes(dst, &buf)?;
+	ctx.finish_ret(ret_addr, 12, None);
+	Some(15 + (fill_len as u64 / 64).max(1))
+}
+
+const MAX_PIDL_BYTES: usize = 65_536;
+
+fn handle_is_equal_guid(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let g1 = ctx.read_stack_u32(4)?;
+	let g2 = ctx.read_stack_u32(8)?;
+	if g1 == 0 || g2 == 0 {
+		return None;
+	}
+	let mut a = [0u8; 16];
+	let mut b = [0u8; 16];
+	ctx.read_bytes(g1, &mut a)?;
+	ctx.read_bytes(g2, &mut b)?;
+	let eq = if a == b { 1u32 } else { 0u32 };
+	ctx.finish_ret(ret_addr, 8, Some(eq));
+	Some(18)
+}
+
+fn handle_il_get_size(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let pidl = ctx.read_stack_u32(4)?;
+	if pidl == 0 {
+		ctx.finish_ret(ret_addr, 4, Some(0));
+		return Some(10);
+	}
+	let mut offset = 0usize;
+	let mut steps = 0u64;
+	loop {
+		let mut cb_bytes = [0u8; 2];
+		ctx.read_bytes(pidl.wrapping_add(offset as u32), &mut cb_bytes)?;
+		let cb = u16::from_le_bytes(cb_bytes) as usize;
+		if cb == 0 {
+			let total = offset.checked_add(2)?;
+			if total > MAX_PIDL_BYTES {
+				return None;
+			}
+			ctx.finish_ret(ret_addr, 4, Some(total as u32));
+			return Some(12 + steps * 4);
+		}
+		if cb < 2 {
+			return None;
+		}
+		offset = offset.checked_add(cb)?;
+		if offset.checked_add(2)? > MAX_PIDL_BYTES {
+			return None;
+		}
+		steps += 1;
+	}
+}
+
+fn handle_il_find_last_id(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let pidl = ctx.read_stack_u32(4)?;
+	if pidl == 0 {
+		ctx.finish_ret(ret_addr, 4, Some(0));
+		return Some(10);
+	}
+	let mut offset = 0usize;
+	let mut last_offset = 0usize;
+	let mut steps = 0u64;
+	loop {
+		let mut cb_bytes = [0u8; 2];
+		ctx.read_bytes(pidl.wrapping_add(offset as u32), &mut cb_bytes)?;
+		let cb = u16::from_le_bytes(cb_bytes) as usize;
+		if cb == 0 {
+			if offset.checked_add(2)? > MAX_PIDL_BYTES {
+				return None;
+			}
+			let res = pidl.wrapping_add(last_offset as u32);
+			ctx.finish_ret(ret_addr, 4, Some(res));
+			return Some(12 + steps * 4);
+		}
+		if cb < 2 {
+			return None;
+		}
+		last_offset = offset;
+		offset = offset.checked_add(cb)?;
+		if offset.checked_add(2)? > MAX_PIDL_BYTES {
+			return None;
+		}
+		steps += 1;
+	}
+}
+
+fn handle_rtl_init_string(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dest = ctx.read_stack_u32(4)?;
+	let source = ctx.read_stack_u32(8)?;
+	if dest == 0 {
+		return None;
+	}
+	let _ = ctx.translate_chunks(dest, 8, Access::Write)?;
+	if source == 0 {
+		ctx.write_bytes(dest, &[0u8; 8])?;
+		ctx.finish_ret(ret_addr, 8, None);
+		return Some(12);
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let max_units = if wide { 0xFFFC / 2 } else { 0xFFFE };
+	for i in 0..=max_units {
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(source.wrapping_add((i * unit) as u32), &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			let len_bytes = (i * unit) as u16;
+			let max_len_bytes = len_bytes.wrapping_add(unit as u16);
+			let mut out = [0u8; 8];
+			out[0..2].copy_from_slice(&len_bytes.to_le_bytes());
+			out[2..4].copy_from_slice(&max_len_bytes.to_le_bytes());
+			out[4..8].copy_from_slice(&source.to_le_bytes());
+			ctx.write_bytes(dest, &out)?;
+			ctx.finish_ret(ret_addr, 8, None);
+			return Some(14 + (i as u64 / 4));
+		}
+	}
+	None
+}
+
+fn handle_subtract_rect(ctx: &mut CallCtx<'_>) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let dst = ctx.read_stack_u32(4)?;
+	let src1 = ctx.read_stack_u32(8)?;
+	let src2 = ctx.read_stack_u32(12)?;
+	if dst == 0 || src1 == 0 || src2 == 0 {
+		ctx.finish_ret(ret_addr, 12, Some(0));
+		return Some(12);
+	}
+	let r1 = read_rect(ctx, src1)?;
+	let r2 = read_rect(ctx, src2)?;
+	if rect_empty(r1) {
+		write_rect(ctx, dst, [0, 0, 0, 0])?;
+		ctx.finish_ret(ret_addr, 12, Some(0));
+		return Some(18);
+	}
+	let mut out = r1;
+	let inter = [
+		r1[0].max(r2[0]),
+		r1[1].max(r2[1]),
+		r1[2].min(r2[2]),
+		r1[3].min(r2[3]),
+	];
+	if !rect_empty(inter) {
+		let full_x = r2[0] <= r1[0] && r2[2] >= r1[2];
+		let full_y = r2[1] <= r1[1] && r2[3] >= r1[3];
+		if full_x && full_y {
+			out = [0, 0, 0, 0];
+		} else if full_x {
+			if r2[1] <= r1[1] {
+				out[1] = r2[3];
+			} else if r2[3] >= r1[3] {
+				out[3] = r2[1];
+			}
+		} else if full_y {
+			if r2[0] <= r1[0] {
+				out[0] = r2[2];
+			} else if r2[2] >= r1[2] {
+				out[2] = r2[0];
+			}
+		}
+	}
+	write_rect(ctx, dst, out)?;
+	let non_empty = if rect_empty(out) { 0u32 } else { 1u32 };
+	ctx.finish_ret(ret_addr, 12, Some(non_empty));
+	Some(24)
+}
+
+fn handle_strcmp_n(ctx: &mut CallCtx<'_>, wide: bool, ignore_case: bool, stdcall: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let s1 = ctx.read_stack_u32(4)?;
+	let s2 = ctx.read_stack_u32(8)?;
+	let raw_n = ctx.read_stack_u32(12)?;
+	let pop_bytes = if stdcall { 12 } else { 0 };
+	let n = if stdcall {
+		let signed = raw_n as i32;
+		if signed <= 0 {
+			ctx.finish_ret(ret_addr, pop_bytes, Some(0));
+			return Some(10);
+		}
+		signed as usize
+	} else {
+		if raw_n == 0 {
+			ctx.finish_ret(ret_addr, pop_bytes, Some(0));
+			return Some(10);
+		}
+		raw_n as usize
+	};
+	if s1 == 0 || s2 == 0 || n > MAX_STR_COPY_UNITS {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	for i in 0..n {
+		let off = (i * unit) as u32;
+		let mut c1 = [0u8; 2];
+		let mut c2 = [0u8; 2];
+		ctx.read_bytes(s1.wrapping_add(off), &mut c1[..unit])?;
+		ctx.read_bytes(s2.wrapping_add(off), &mut c2[..unit])?;
+		let mut v1 = if wide { u16::from_le_bytes(c1) } else { c1[0] as u16 };
+		let mut v2 = if wide { u16::from_le_bytes(c2) } else { c2[0] as u16 };
+		if ignore_case {
+			if v1 >= 0x80 || v2 >= 0x80 {
+				return None;
+			}
+			v1 = (v1 as u8).to_ascii_lowercase() as u16;
+			v2 = (v2 as u8).to_ascii_lowercase() as u16;
+		}
+		if v1 != v2 {
+			let res: i32 = if v1 < v2 { -1 } else { 1 };
+			ctx.finish_ret(ret_addr, pop_bytes, Some(res as u32));
+			return Some(15 + (i as u64 / 4));
+		}
+		if v1 == 0 {
+			ctx.finish_ret(ret_addr, pop_bytes, Some(0));
+			return Some(15 + (i as u64 / 4));
+		}
+	}
+	ctx.finish_ret(ret_addr, pop_bytes, Some(0));
+	Some(15 + (n as u64 / 4))
+}
+
+fn handle_strstr(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let first = ctx.read_stack_u32(4)?;
+	let srch = ctx.read_stack_u32(8)?;
+	if first == 0 || srch == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let mut needle = Vec::new();
+	for i in 0..MAX_STR_COPY_UNITS {
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(srch.wrapping_add((i * unit) as u32), &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			break;
+		}
+		needle.push(val);
+		if i + 1 == MAX_STR_COPY_UNITS {
+			return None;
+		}
+	}
+	if needle.is_empty() {
+		return None;
+	}
+	let mut hay = Vec::new();
+	for i in 0..MAX_STR_COPY_UNITS {
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(first.wrapping_add((i * unit) as u32), &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == 0 {
+			break;
+		}
+		hay.push(val);
+		if i + 1 == MAX_STR_COPY_UNITS {
+			return None;
+		}
+	}
+	let res = if needle.len() > hay.len() {
+		0
+	} else {
+		hay.windows(needle.len())
+			.position(|w| w == needle.as_slice())
+			.map(|idx| first.wrapping_add((idx * unit) as u32))
+			.unwrap_or(0)
+	};
+	ctx.finish_ret(ret_addr, 8, Some(res));
+	Some(15 + ((hay.len() + needle.len()) as u64 / 4))
+}
+
+fn handle_path_is_relative(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let path = ctx.read_stack_u32(4)?;
+	if path == 0 {
+		ctx.finish_ret(ret_addr, 4, Some(1));
+		return Some(10);
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let mut ch = [0u8; 2];
+	ctx.read_bytes(path, &mut ch[..unit])?;
+	let c0 = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+	let is_rel = if c0 == 0 {
+		1u32
+	} else if c0 == b'\\' as u16 {
+		0u32
+	} else if (c0 < 0x80) && (c0 as u8).is_ascii_alphabetic() {
+		let mut ch1 = [0u8; 2];
+		ctx.read_bytes(path.wrapping_add(unit as u32), &mut ch1[..unit])?;
+		let c1 = if wide { u16::from_le_bytes(ch1) } else { ch1[0] as u16 };
+		if c1 == b':' as u16 { 0u32 } else { 1u32 }
+	} else {
+		1u32
+	};
+	ctx.finish_ret(ret_addr, 4, Some(is_rel));
+	Some(12)
+}
+
+fn handle_crt_strchr(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let start = ctx.read_stack_u32(4)?;
+	let needle_raw = ctx.read_stack_u32(8)?;
+	if start == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let needle = if wide { (needle_raw & 0xFFFF) as u16 } else { (needle_raw & 0xFF) as u16 };
+	for i in 0..MAX_STR_COPY_UNITS {
+		let cur = start.wrapping_add((i * unit) as u32);
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(cur, &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == needle {
+			ctx.finish_ret(ret_addr, 0, Some(cur));
+			return Some(15 + (i as u64 / 4));
+		}
+		if val == 0 {
+			ctx.finish_ret(ret_addr, 0, Some(0));
+			return Some(15 + (i as u64 / 4));
+		}
+	}
+	None
+}
+
+fn handle_crt_strrchr(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let start = ctx.read_stack_u32(4)?;
+	let needle_raw = ctx.read_stack_u32(8)?;
+	if start == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	let needle = if wide { (needle_raw & 0xFFFF) as u16 } else { (needle_raw & 0xFF) as u16 };
+	let mut last_hit: u32 = 0;
+	for i in 0..MAX_STR_COPY_UNITS {
+		let cur = start.wrapping_add((i * unit) as u32);
+		let mut ch = [0u8; 2];
+		ctx.read_bytes(cur, &mut ch[..unit])?;
+		let val = if wide { u16::from_le_bytes(ch) } else { ch[0] as u16 };
+		if val == needle {
+			last_hit = cur;
+		}
+		if val == 0 {
+			ctx.finish_ret(ret_addr, 0, Some(last_hit));
+			return Some(15 + (i as u64 / 4));
+		}
+	}
+	None
+}
+
+fn handle_crt_stricmp(ctx: &mut CallCtx<'_>, wide: bool) -> Option<u64> {
+	let ret_addr = ctx.read_stack_u32(0)?;
+	let s1 = ctx.read_stack_u32(4)?;
+	let s2 = ctx.read_stack_u32(8)?;
+	if s1 == 0 || s2 == 0 {
+		return None;
+	}
+	let unit = if wide { 2usize } else { 1usize };
+	for i in 0..MAX_STR_COPY_UNITS {
+		let off = (i * unit) as u32;
+		let mut c1 = [0u8; 2];
+		let mut c2 = [0u8; 2];
+		ctx.read_bytes(s1.wrapping_add(off), &mut c1[..unit])?;
+		ctx.read_bytes(s2.wrapping_add(off), &mut c2[..unit])?;
+		let raw1 = if wide { u16::from_le_bytes(c1) } else { c1[0] as u16 };
+		let raw2 = if wide { u16::from_le_bytes(c2) } else { c2[0] as u16 };
+		if raw1 >= 0x80 || raw2 >= 0x80 {
+			return None;
+		}
+		let v1 = (raw1 as u8).to_ascii_lowercase();
+		let v2 = (raw2 as u8).to_ascii_lowercase();
+		if v1 != v2 {
+			let res: i32 = if v1 < v2 { -1 } else { 1 };
+			ctx.finish_ret(ret_addr, 0, Some(res as u32));
+			return Some(15 + (i as u64 / 4));
+		}
+		if v1 == 0 {
+			ctx.finish_ret(ret_addr, 0, Some(0));
+			return Some(15 + (i as u64 / 4));
+		}
 	}
 	None
 }
@@ -2429,6 +3435,7 @@ mod tests {
 			"SystemParametersInfoA",
 			"AnimateWindow",
 			"SetLayeredWindowAttributes",
+			"SetTimer",
 		];
 		let u32_map = build_synthetic_pe32(&mut m.board.hw.ram, u32_base, u32_base as u32, "user32.dll", &u32_exports);
 
@@ -2453,9 +3460,9 @@ mod tests {
 			u32::from_le_bytes(m.board.hw.ram[va as usize..va as usize + 4].try_into().unwrap())
 		};
 
-		// SystemParametersInfoW: SPI_GETMENUANIMATION (0x1002) and SPI_GETMENUFADE (0x1012) write 0, return 1.
-		for action in [0x1002u32, 0x1012u32] {
-			m.board.hw.w32(out_va as usize, 1);
+		// SystemParametersInfoW: animation/fade queries write 1 (TRUE), return 1.
+		for action in [0x1002u32, 0x1004, 0x1006, 0x1012, 0x1014, 0x1016, 0x1018, 0x1042] {
+			m.board.hw.w32(out_va as usize, 0);
 			let (eax, esp) = call_32(
 				&mut m,
 				code_va,
@@ -2464,8 +3471,20 @@ mod tests {
 				&[action, 0, out_va, 0],
 			);
 			assert_eq!((eax, esp), (1, stack_top));
-			assert_eq!(read_u32_raw(&m, out_va), 0);
+			assert_eq!(read_u32_raw(&m, out_va), 1);
 		}
+
+		// SystemParametersInfoW: SPI_GETMENUSHOWDELAY (0x006A) writes 25 ms, return 1.
+		m.board.hw.w32(out_va as usize, 400);
+		let (eax, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			u32_map["SystemParametersInfoW"].1 as u32,
+			&[0x006A, 0, out_va, 0],
+		);
+		assert_eq!((eax, esp), (1, stack_top));
+		assert_eq!(read_u32_raw(&m, out_va), 25);
 
 		// SystemParametersInfoW: SPI_GETDROPSHADOW (0x1024) must decline cleanly to preserve drop shadows.
 		m.board.hw.w32(out_va as usize, 1);
@@ -2478,7 +3497,7 @@ mod tests {
 		);
 		assert_eq!(read_u32_raw(&m, out_va), 1);
 
-		// AnimateWindow: dwTime == 0 is rewritten to 1 and declined.
+		// AnimateWindow: dwTime == 0 is rewritten to 75 and declined.
 		let esp = call_32_expect_decline(
 			&mut m,
 			code_va,
@@ -2486,9 +3505,9 @@ mod tests {
 			u32_map["AnimateWindow"].1 as u32,
 			&[0x1234, 0, 0x10],
 		);
-		assert_eq!(read_u32_raw(&m, esp + 8), 1);
+		assert_eq!(read_u32_raw(&m, esp + 8), 75);
 
-		// AnimateWindow: dwTime > 1 is rewritten to 1 and declined.
+		// AnimateWindow: dwTime > 90 is rewritten to 75 and declined.
 		m.cpu.rip = code_va as u64;
 		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
 		let esp = call_32_expect_decline(
@@ -2498,9 +3517,21 @@ mod tests {
 			u32_map["AnimateWindow"].1 as u32,
 			&[0x1234, 200, 0x10],
 		);
-		assert_eq!(read_u32_raw(&m, esp + 8), 1);
+		assert_eq!(read_u32_raw(&m, esp + 8), 75);
 
-		// SetLayeredWindowAttributes: LWA_ALPHA with bAlpha=128 snaps to 255 and declines.
+		// AnimateWindow: dwTime in 1..=90 stays untouched and declines.
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
+		let esp = call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			u32_map["AnimateWindow"].1 as u32,
+			&[0x1234, 60, 0x10],
+		);
+		assert_eq!(read_u32_raw(&m, esp + 8), 60);
+
+		// SetLayeredWindowAttributes: LWA_ALPHA with bAlpha=128 is preserved and declines.
 		let esp = call_32_expect_decline(
 			&mut m,
 			code_va,
@@ -2508,7 +3539,7 @@ mod tests {
 			u32_map["SetLayeredWindowAttributes"].1 as u32,
 			&[0x1234, 0, 128, 0x02],
 		);
-		assert_eq!(read_u32_raw(&m, esp + 12), 255);
+		assert_eq!(read_u32_raw(&m, esp + 12), 128);
 
 		// SetLayeredWindowAttributes: LWA_ALPHA with bAlpha=0 stays untouched and declines.
 		m.cpu.rip = code_va as u64;
@@ -2521,6 +3552,28 @@ mod tests {
 			&[0x1234, 0, 0, 0x02],
 		);
 		assert_eq!(read_u32_raw(&m, esp + 12), 0);
+
+		// SetTimer: uElapse in 10..=25 is rewritten to 8 ms and declined.
+		let esp = call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			u32_map["SetTimer"].1 as u32,
+			&[0x1234, 1, 15, 0],
+		);
+		assert_eq!(read_u32_raw(&m, esp + 12), 8);
+
+		// SetTimer: uElapse outside 10..=25 stays untouched and declines.
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
+		let esp = call_32_expect_decline(
+			&mut m,
+			code_va,
+			stack_top,
+			u32_map["SetTimer"].1 as u32,
+			&[0x1234, 1, 100, 0],
+		);
+		assert_eq!(read_u32_raw(&m, esp + 12), 100);
 
 		// DwmFlush returns S_OK (0), GdiFlush returns TRUE (1).
 		let (eax, esp) = call_32(&mut m, code_va, stack_top, dwm_map["DwmFlush"].1 as u32, &[]);
@@ -2595,5 +3648,517 @@ mod tests {
 			msimg_map["GradientFill"].1 as u32,
 			&[1, 0x1000, 2, 0x2000, 1, 0],
 		);
+	}
+
+	#[test]
+	fn explorer_leaf_interlocked_teb_rect_and_string_handlers() {
+		let mut m = new_test_machine();
+
+		let k32_base = 0x0028_0000usize;
+		let k32_exports = [
+			"InterlockedIncrement",
+			"InterlockedDecrement",
+			"InterlockedExchange",
+			"InterlockedCompareExchange",
+			"GetLastError",
+			"SetLastError",
+			"GetCurrentThreadId",
+			"GetCurrentProcessId",
+			"TlsGetValue",
+			"TlsSetValue",
+			"lstrcpyA",
+			"lstrcpyW",
+			"lstrcatA",
+			"lstrcatW",
+		];
+		let k32_map = build_synthetic_pe32(&mut m.board.hw.ram, k32_base, k32_base as u32, "kernel32.dll", &k32_exports);
+
+		let u32_base = 0x0029_0000usize;
+		let u32_map = build_synthetic_pe32(&mut m.board.hw.ram, u32_base, u32_base as u32, "user32.dll", &["SetRectEmpty"]);
+
+		assert_eq!(
+			m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw),
+			k32_exports.len() + 1
+		);
+
+		let code_va = 0x0010_0000u32;
+		let stack_top = 0x0018_0000u32;
+		let data_va = 0x0012_0000u32;
+		let teb_va = 0x0013_0000u32;
+
+		let read_u32_raw = |m: &Machine, va: u32| -> u32 {
+			u32::from_le_bytes(m.board.hw.ram[va as usize..va as usize + 4].try_into().unwrap())
+		};
+
+		// InterlockedIncrement / Decrement / Exchange / CompareExchange
+		m.board.hw.w32(data_va as usize, 10);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["InterlockedIncrement"].1 as u32, &[data_va]);
+		assert_eq!((eax, esp, read_u32_raw(&m, data_va)), (11, stack_top, 11));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["InterlockedDecrement"].1 as u32, &[data_va]);
+		assert_eq!((eax, esp, read_u32_raw(&m, data_va)), (10, stack_top, 10));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["InterlockedExchange"].1 as u32, &[data_va, 42]);
+		assert_eq!((eax, esp, read_u32_raw(&m, data_va)), (10, stack_top, 42));
+		// CompareExchange miss keeps 42 and returns old 42.
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["InterlockedCompareExchange"].1 as u32, &[data_va, 99, 7]);
+		assert_eq!((eax, esp, read_u32_raw(&m, data_va)), (42, stack_top, 42));
+		// CompareExchange hit writes 99 and returns old 42.
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["InterlockedCompareExchange"].1 as u32, &[data_va, 99, 42]);
+		assert_eq!((eax, esp, read_u32_raw(&m, data_va)), (42, stack_top, 99));
+		// Null pointer declines cleanly.
+		call_32_expect_decline(&mut m, code_va, stack_top, k32_map["InterlockedIncrement"].1 as u32, &[0]);
+
+		// TEB reads/writes: PID, TID, LastError, TLS slots 0..63
+		m.cpu.seg[FS].base = teb_va as u64;
+		m.board.hw.w32((teb_va + TEB32_PROCESS_ID_OFF) as usize, 0x1234);
+		m.board.hw.w32((teb_va + TEB32_THREAD_ID_OFF) as usize, 0x5678);
+		m.board.hw.w32((teb_va + TEB32_LAST_ERROR_OFF) as usize, 0x0002);
+
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["GetCurrentProcessId"].1 as u32, &[]);
+		assert_eq!((eax, esp), (0x1234, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["GetCurrentThreadId"].1 as u32, &[]);
+		assert_eq!((eax, esp), (0x5678, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["GetLastError"].1 as u32, &[]);
+		assert_eq!((eax, esp), (0x0002, stack_top));
+
+		m.cpu.gpr[0] = 0xDEAD_BEEF;
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["SetLastError"].1 as u32, &[0x007B]);
+		assert_eq!((eax, esp, read_u32_raw(&m, teb_va + TEB32_LAST_ERROR_OFF)), (0xDEAD_BEEF, stack_top, 0x007B));
+
+		// TlsSetValue preserves LastError; TlsGetValue clears LastError to 0.
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["TlsSetValue"].1 as u32, &[5, 0xCAFE_BABE]);
+		assert_eq!((eax, esp), (1, stack_top));
+		assert_eq!(read_u32_raw(&m, teb_va + TEB32_TLS_SLOTS_OFF + 5 * 4), 0xCAFE_BABE);
+		assert_eq!(read_u32_raw(&m, teb_va + TEB32_LAST_ERROR_OFF), 0x007B);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["TlsGetValue"].1 as u32, &[5]);
+		assert_eq!((eax, esp), (0xCAFE_BABE, stack_top));
+		assert_eq!(read_u32_raw(&m, teb_va + TEB32_LAST_ERROR_OFF), 0);
+
+		// TLS slot >= 64 declines cleanly.
+		call_32_expect_decline(&mut m, code_va, stack_top, k32_map["TlsGetValue"].1 as u32, &[64]);
+		call_32_expect_decline(&mut m, code_va, stack_top, k32_map["TlsSetValue"].1 as u32, &[64, 1]);
+
+		// Null FS base declines cleanly.
+		m.cpu.seg[FS].base = 0;
+		call_32_expect_decline(&mut m, code_va, stack_top, k32_map["GetLastError"].1 as u32, &[]);
+
+		// SetRectEmpty
+		let rect_va = data_va + 0x40;
+		m.board.hw.write(rect_va as u64, &[1u8; 16]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, u32_map["SetRectEmpty"].1 as u32, &[rect_va]);
+		assert_eq!((eax, esp), (1, stack_top));
+		let mut rect_bytes = [0xFFu8; 16];
+		m.board.hw.read(rect_va as u64, &mut rect_bytes);
+		assert_eq!(rect_bytes, [0u8; 16]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, u32_map["SetRectEmpty"].1 as u32, &[0]);
+		assert_eq!((eax, esp), (0, stack_top));
+
+		// lstrcpyA / lstrcatA / lstrcpyW / lstrcatW
+		let s_dst = data_va + 0x100;
+		let s_src = data_va + 0x200;
+		let s_cat = data_va + 0x300;
+		m.board.hw.write(s_src as u64, b"Shell\0");
+		m.board.hw.write(s_cat as u64, b"32.dll\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["lstrcpyA"].1 as u32, &[s_dst, s_src]);
+		assert_eq!((eax, esp), (s_dst, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["lstrcatA"].1 as u32, &[s_dst, s_cat]);
+		assert_eq!((eax, esp), (s_dst, stack_top));
+		let mut got_a = [0u8; 12];
+		m.board.hw.read(s_dst as u64, &mut got_a);
+		assert_eq!(&got_a, b"Shell32.dll\0");
+
+		let w_src: [u8; 6] = [b'H', 0, b'i', 0, 0, 0];
+		let w_cat: [u8; 4] = [b'!', 0, 0, 0];
+		m.board.hw.write(s_src as u64, &w_src);
+		m.board.hw.write(s_cat as u64, &w_cat);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["lstrcpyW"].1 as u32, &[s_dst, s_src]);
+		assert_eq!((eax, esp), (s_dst, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, k32_map["lstrcatW"].1 as u32, &[s_dst, s_cat]);
+		assert_eq!((eax, esp), (s_dst, stack_top));
+		let mut got_w = [0u8; 8];
+		m.board.hw.read(s_dst as u64, &mut got_w);
+		assert_eq!(&got_w, &[b'H', 0, b'i', 0, b'!', 0, 0, 0]);
+
+		// Null pointer declines cleanly on lstrcpyA.
+		call_32_expect_decline(&mut m, code_va, stack_top, k32_map["lstrcpyA"].1 as u32, &[0, s_src]);
+	}
+
+	#[test]
+	fn shlwapi_crt_and_nt_leaf_string_and_memory_handlers() {
+		let mut m = new_test_machine();
+
+		let shl_base = 0x002A_0000usize;
+		let shl_exports = [
+			"StrCmpA",
+			"StrCmpIA",
+			"StrCmpW",
+			"StrCmpIW",
+			"StrCpyNA",
+			"StrCpyNW",
+			"PathFindFileNameA",
+			"PathFindFileNameW",
+			"PathFindExtensionA",
+			"PathFindExtensionW",
+			"StrChrA",
+			"StrChrW",
+			"StrRChrA",
+			"StrRChrW",
+		];
+		let shl_map = build_synthetic_pe32(&mut m.board.hw.ram, shl_base, shl_base as u32, "shlwapi.dll", &shl_exports);
+
+		let crt_base = 0x002B_0000usize;
+		let crt_exports = ["strcmp", "wcscmp", "memchr"];
+		let crt_map = build_synthetic_pe32(&mut m.board.hw.ram, crt_base, crt_base as u32, "msvcrt.dll", &crt_exports);
+
+		let nt_base = 0x002C_0000usize;
+		let nt_exports = ["RtlEqualMemory", "RtlFillMemoryUlong"];
+		let nt_map = build_synthetic_pe32(&mut m.board.hw.ram, nt_base, nt_base as u32, "ntdll.dll", &nt_exports);
+
+		let expected = shl_exports.len() + crt_exports.len() + nt_exports.len();
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), expected);
+
+		let code_va = 0x0010_0000u32;
+		let stack_top = 0x0018_0000u32;
+		let buf_a = 0x0012_0000u32;
+		let buf_b = 0x0012_0200u32;
+		let out_va = 0x0012_0400u32;
+
+		let write_w = |m: &mut Machine, va: u32, s: &str| {
+			let mut bytes = Vec::with_capacity((s.len() + 1) * 2);
+			for cu in s.encode_utf16() {
+				bytes.extend_from_slice(&cu.to_le_bytes());
+			}
+			bytes.extend_from_slice(&[0, 0]);
+			m.board.hw.write(va as u64, &bytes);
+		};
+
+		// PathFindFileNameA / W
+		m.board.hw.write(buf_a as u64, b"C:\\Windows\\explorer.exe\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["PathFindFileNameA"].1 as u32, &[buf_a]);
+		assert_eq!((eax, esp), (buf_a + 11, stack_top));
+
+		write_w(&mut m, buf_b, "C:\\dir\\notes.txt");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["PathFindFileNameW"].1 as u32, &[buf_b]);
+		assert_eq!((eax, esp), (buf_b + 14, stack_top));
+
+		// PathFindExtensionA / W
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["PathFindExtensionA"].1 as u32, &[buf_a]);
+		assert_eq!((eax, esp), (buf_a + 19, stack_top));
+		m.board.hw.write(buf_a as u64, b"C:\\dir.v1\\noext\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["PathFindExtensionA"].1 as u32, &[buf_a]);
+		assert_eq!((eax, esp), (buf_a + 15, stack_top));
+
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["PathFindExtensionW"].1 as u32, &[buf_b]);
+		assert_eq!((eax, esp), (buf_b + 24, stack_top));
+
+		// StrChrA / W and StrRChrA / W
+		m.board.hw.write(buf_a as u64, b"abacad\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrChrA"].1 as u32, &[buf_a, b'a' as u32]);
+		assert_eq!((eax, esp), (buf_a, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrChrA"].1 as u32, &[buf_a, b'z' as u32]);
+		assert_eq!((eax, esp), (0, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrRChrA"].1 as u32, &[buf_a, 0, b'a' as u32]);
+		assert_eq!((eax, esp), (buf_a + 4, stack_top));
+
+		write_w(&mut m, buf_b, "abacad");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrChrW"].1 as u32, &[buf_b, b'c' as u32]);
+		assert_eq!((eax, esp), (buf_b + 6, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrRChrW"].1 as u32, &[buf_b, 0, b'a' as u32]);
+		assert_eq!((eax, esp), (buf_b + 8, stack_top));
+
+		// StrCmpIA / StrCpyNA
+		m.board.hw.write(buf_a as u64, b"Hello\0");
+		m.board.hw.write(buf_b as u64, b"hello\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrCmpA"].1 as u32, &[buf_a, buf_b]);
+		assert_eq!((eax as i32, esp), (-1, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrCmpIA"].1 as u32, &[buf_a, buf_b]);
+		assert_eq!((eax as i32, esp), (0, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrCpyNA"].1 as u32, &[out_va, buf_a, 4]);
+		assert_eq!((eax, esp), (out_va, stack_top));
+		let mut copied = [0u8; 4];
+		m.board.hw.read(out_va as u64, &mut copied);
+		assert_eq!(&copied, b"Hel\0");
+
+		// strcmp / wcscmp / memchr (cdecl: ESP drops by 4 for return addr only)
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, crt_map["strcmp"].1 as u32, &[buf_a, buf_b]);
+		assert_eq!((eax as i32, esp), (-1, stack_top - 8));
+		write_w(&mut m, buf_a, "abc");
+		write_w(&mut m, buf_b, "abd");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, crt_map["wcscmp"].1 as u32, &[buf_a, buf_b]);
+		assert_eq!((eax as i32, esp), (-1, stack_top - 8));
+		m.board.hw.write(buf_a as u64, b"xyz123");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, crt_map["memchr"].1 as u32, &[buf_a, b'1' as u32, 6]);
+		assert_eq!((eax, esp), (buf_a + 3, stack_top - 12));
+
+		// RtlEqualMemory / RtlFillMemoryUlong
+		m.board.hw.write(buf_a as u64, &[1, 2, 3, 4]);
+		m.board.hw.write(buf_b as u64, &[1, 2, 3, 4]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, nt_map["RtlEqualMemory"].1 as u32, &[buf_a, buf_b, 4]);
+		assert_eq!((eax, esp), (1, stack_top));
+		m.board.hw.write(out_va as u64, &[0u8; 16]);
+		let (_, esp) = call_32(
+			&mut m,
+			code_va,
+			stack_top,
+			nt_map["RtlFillMemoryUlong"].1 as u32,
+			&[out_va, 12, 0x1122_3344],
+		);
+		assert_eq!(esp, stack_top);
+		let mut filled = [0u8; 16];
+		m.board.hw.read(out_va as u64, &mut filled);
+		assert_eq!(
+			filled,
+			[0x44, 0x33, 0x22, 0x11, 0x44, 0x33, 0x22, 0x11, 0x44, 0x33, 0x22, 0x11, 0, 0, 0, 0]
+		);
+
+		// Null pointer declines cleanly.
+		call_32_expect_decline(&mut m, code_va, stack_top, shl_map["PathFindFileNameA"].1 as u32, &[0]);
+	}
+
+	#[test]
+	fn com_pidl_nt_string_rect_shlwapi_and_crt_extended_leaf_handlers() {
+		let mut m = new_test_machine();
+
+		let ole_base = 0x002D_0000usize;
+		let ole_exports = ["IsEqualGUID"];
+		let ole_map = build_synthetic_pe32(&mut m.board.hw.ram, ole_base, ole_base as u32, "ole32.dll", &ole_exports);
+
+		let shell_base = 0x002E_0000usize;
+		let shell_exports = ["ILGetSize", "ILFindLastID"];
+		let shell_map = build_synthetic_pe32(&mut m.board.hw.ram, shell_base, shell_base as u32, "shell32.dll", &shell_exports);
+
+		let nt_base = 0x002F_0000usize;
+		let nt_exports = ["RtlInitUnicodeString", "RtlInitAnsiString"];
+		let nt_map = build_synthetic_pe32(&mut m.board.hw.ram, nt_base, nt_base as u32, "ntdll.dll", &nt_exports);
+
+		let user_base = 0x0030_0000usize;
+		let user_exports = ["SubtractRect"];
+		let user_map = build_synthetic_pe32(&mut m.board.hw.ram, user_base, user_base as u32, "user32.dll", &user_exports);
+
+		let shl_base = 0x0031_0000usize;
+		let shl_exports = [
+			"IsEqualGUID",
+			"StrCmpNA",
+			"StrCmpNW",
+			"StrCmpNIA",
+			"StrCmpNIW",
+			"StrStrA",
+			"StrStrW",
+			"PathIsRelativeA",
+			"PathIsRelativeW",
+		];
+		let shl_map = build_synthetic_pe32(&mut m.board.hw.ram, shl_base, shl_base as u32, "shlwapi.dll", &shl_exports);
+
+		let crt_base = 0x0032_0000usize;
+		let crt_exports = [
+			"strncmp",
+			"wcsncmp",
+			"strchr",
+			"wcschr",
+			"strrchr",
+			"wcsrchr",
+			"_stricmp",
+			"_wcsicmp",
+		];
+		let crt_map = build_synthetic_pe32(&mut m.board.hw.ram, crt_base, crt_base as u32, "msvcrt.dll", &crt_exports);
+
+		let expected = ole_exports.len()
+			+ shell_exports.len()
+			+ nt_exports.len()
+			+ user_exports.len()
+			+ shl_exports.len()
+			+ crt_exports.len();
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), expected);
+
+		let code_va = 0x0010_0000u32;
+		let stack_top = 0x0018_0000u32;
+		let buf_a = 0x0012_0000u32;
+		let buf_b = 0x0012_0200u32;
+		let out_va = 0x0012_0400u32;
+
+		let write_w = |m: &mut Machine, va: u32, s: &str| {
+			let mut bytes = Vec::with_capacity((s.len() + 1) * 2);
+			for cu in s.encode_utf16() {
+				bytes.extend_from_slice(&cu.to_le_bytes());
+			}
+			bytes.extend_from_slice(&[0, 0]);
+			m.board.hw.write(va as u64, &bytes);
+		};
+		let write_rect_mem = |m: &mut Machine, va: u32, r: [i32; 4]| {
+			let mut b = [0u8; 16];
+			for (i, v) in r.iter().enumerate() {
+				b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+			}
+			m.board.hw.write(va as u64, &b);
+		};
+		let read_rect_mem = |m: &mut Machine, va: u32| -> [i32; 4] {
+			let mut b = [0u8; 16];
+			m.board.hw.read(va as u64, &mut b);
+			[
+				i32::from_le_bytes(b[0..4].try_into().unwrap()),
+				i32::from_le_bytes(b[4..8].try_into().unwrap()),
+				i32::from_le_bytes(b[8..12].try_into().unwrap()),
+				i32::from_le_bytes(b[12..16].try_into().unwrap()),
+			]
+		};
+
+		// IsEqualGUID (ole32.dll & shlwapi.dll)
+		let guid_a: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+		let mut guid_b = guid_a;
+		m.board.hw.write(buf_a as u64, &guid_a);
+		m.board.hw.write(buf_b as u64, &guid_b);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, ole_map["IsEqualGUID"].1 as u32, &[buf_a, buf_b]);
+		assert_eq!((eax, esp), (1, stack_top));
+		guid_b[15] = 99;
+		m.board.hw.write(buf_b as u64, &guid_b);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["IsEqualGUID"].1 as u32, &[buf_a, buf_b]);
+		assert_eq!((eax, esp), (0, stack_top));
+		call_32_expect_decline(&mut m, code_va, stack_top, ole_map["IsEqualGUID"].1 as u32, &[0, buf_b]);
+
+		// ILGetSize & ILFindLastID
+		// PIDL: [cb=6, 4 bytes] [cb=4, 2 bytes] [cb=0]
+		let pidl: [u8; 12] = [6, 0, 1, 2, 3, 4, 4, 0, 5, 6, 0, 0];
+		m.board.hw.write(buf_a as u64, &pidl);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shell_map["ILGetSize"].1 as u32, &[buf_a]);
+		assert_eq!((eax, esp), (12, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shell_map["ILGetSize"].1 as u32, &[0]);
+		assert_eq!((eax, esp), (0, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shell_map["ILFindLastID"].1 as u32, &[buf_a]);
+		assert_eq!((eax, esp), (buf_a + 6, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shell_map["ILFindLastID"].1 as u32, &[0]);
+		assert_eq!((eax, esp), (0, stack_top));
+		// Empty PIDL -> ILGetSize == 2, ILFindLastID == pidl
+		m.board.hw.write(buf_b as u64, &[0u8, 0u8]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shell_map["ILGetSize"].1 as u32, &[buf_b]);
+		assert_eq!((eax, esp), (2, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shell_map["ILFindLastID"].1 as u32, &[buf_b]);
+		assert_eq!((eax, esp), (buf_b, stack_top));
+
+		// RtlInitUnicodeString & RtlInitAnsiString
+		write_w(&mut m, buf_a, "Hello");
+		let (_, esp) = call_32(&mut m, code_va, stack_top, nt_map["RtlInitUnicodeString"].1 as u32, &[out_va, buf_a]);
+		assert_eq!(esp, stack_top);
+		let mut ustr = [0u8; 8];
+		m.board.hw.read(out_va as u64, &mut ustr);
+		assert_eq!(u16::from_le_bytes([ustr[0], ustr[1]]), 10);
+		assert_eq!(u16::from_le_bytes([ustr[2], ustr[3]]), 12);
+		assert_eq!(u32::from_le_bytes(ustr[4..8].try_into().unwrap()), buf_a);
+
+		let (_, esp) = call_32(&mut m, code_va, stack_top, nt_map["RtlInitUnicodeString"].1 as u32, &[out_va, 0]);
+		assert_eq!(esp, stack_top);
+		m.board.hw.read(out_va as u64, &mut ustr);
+		assert_eq!(ustr, [0u8; 8]);
+
+		m.board.hw.write(buf_a as u64, b"World\0");
+		let (_, esp) = call_32(&mut m, code_va, stack_top, nt_map["RtlInitAnsiString"].1 as u32, &[out_va, buf_a]);
+		assert_eq!(esp, stack_top);
+		m.board.hw.read(out_va as u64, &mut ustr);
+		assert_eq!(u16::from_le_bytes([ustr[0], ustr[1]]), 5);
+		assert_eq!(u16::from_le_bytes([ustr[2], ustr[3]]), 6);
+		assert_eq!(u32::from_le_bytes(ustr[4..8].try_into().unwrap()), buf_a);
+
+		// SubtractRect
+		write_rect_mem(&mut m, buf_a, [0, 0, 100, 100]);
+		write_rect_mem(&mut m, buf_b, [0, 0, 100, 40]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, user_map["SubtractRect"].1 as u32, &[out_va, buf_a, buf_b]);
+		assert_eq!((eax, esp), (1, stack_top));
+		assert_eq!(read_rect_mem(&mut m, out_va), [0, 40, 100, 100]);
+
+		// Full cover -> empty rect, return 0
+		write_rect_mem(&mut m, buf_b, [-10, -10, 120, 120]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, user_map["SubtractRect"].1 as u32, &[out_va, buf_a, buf_b]);
+		assert_eq!((eax, esp), (0, stack_top));
+		assert_eq!(read_rect_mem(&mut m, out_va), [0, 0, 0, 0]);
+
+		// Partial inner overlap -> copy src1
+		write_rect_mem(&mut m, buf_b, [10, 10, 50, 50]);
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, user_map["SubtractRect"].1 as u32, &[out_va, buf_a, buf_b]);
+		assert_eq!((eax, esp), (1, stack_top));
+		assert_eq!(read_rect_mem(&mut m, out_va), [0, 0, 100, 100]);
+
+		// Null dst -> return 0
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, user_map["SubtractRect"].1 as u32, &[0, buf_a, buf_b]);
+		assert_eq!((eax, esp), (0, stack_top));
+
+		// StrCmpNA / W / NIA / NIW (stdcall)
+		m.board.hw.write(buf_a as u64, b"HelloX\0");
+		m.board.hw.write(buf_b as u64, b"helloY\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrCmpNA"].1 as u32, &[buf_a, buf_b, 5]);
+		assert_eq!((eax as i32, esp), (-1, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrCmpNIA"].1 as u32, &[buf_a, buf_b, 5]);
+		assert_eq!((eax as i32, esp), (0, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrCmpNIA"].1 as u32, &[buf_a, buf_b, 6]);
+		assert_eq!((eax as i32, esp), (-1, stack_top));
+
+		write_w(&mut m, buf_a, "HelloX");
+		write_w(&mut m, buf_b, "helloY");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrCmpNW"].1 as u32, &[buf_a, buf_b, 5]);
+		assert_eq!((eax as i32, esp), (-1, stack_top));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrCmpNIW"].1 as u32, &[buf_a, buf_b, 5]);
+		assert_eq!((eax as i32, esp), (0, stack_top));
+
+		// StrStrA / W
+		m.board.hw.write(buf_a as u64, b"hello world\0");
+		m.board.hw.write(buf_b as u64, b"world\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrStrA"].1 as u32, &[buf_a, buf_b]);
+		assert_eq!((eax, esp), (buf_a + 6, stack_top));
+		write_w(&mut m, buf_a, "hello world");
+		write_w(&mut m, buf_b, "wor");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, shl_map["StrStrW"].1 as u32, &[buf_a, buf_b]);
+		assert_eq!((eax, esp), (buf_a + 12, stack_top));
+
+		// PathIsRelativeA / W
+		m.board.hw.write(buf_a as u64, b"foo\\bar\0");
+		assert_eq!(call_32(&mut m, code_va, stack_top, shl_map["PathIsRelativeA"].1 as u32, &[buf_a]), (1, stack_top));
+		m.board.hw.write(buf_a as u64, b"\\root\0");
+		assert_eq!(call_32(&mut m, code_va, stack_top, shl_map["PathIsRelativeA"].1 as u32, &[buf_a]), (0, stack_top));
+		m.board.hw.write(buf_a as u64, b"C:\\Win\0");
+		assert_eq!(call_32(&mut m, code_va, stack_top, shl_map["PathIsRelativeA"].1 as u32, &[buf_a]), (0, stack_top));
+		write_w(&mut m, buf_b, "");
+		assert_eq!(call_32(&mut m, code_va, stack_top, shl_map["PathIsRelativeW"].1 as u32, &[buf_b]), (1, stack_top));
+		write_w(&mut m, buf_b, "D:rel");
+		assert_eq!(call_32(&mut m, code_va, stack_top, shl_map["PathIsRelativeW"].1 as u32, &[buf_b]), (0, stack_top));
+
+		// CRT cdecl: strncmp, wcsncmp, strchr, wcschr, strrchr, wcsrchr, _stricmp, _wcsicmp
+		m.board.hw.write(buf_a as u64, b"abcX\0");
+		m.board.hw.write(buf_b as u64, b"abcY\0");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, crt_map["strncmp"].1 as u32, &[buf_a, buf_b, 3]);
+		assert_eq!((eax, esp), (0, stack_top - 12));
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, crt_map["strncmp"].1 as u32, &[buf_a, buf_b, 4]);
+		assert_eq!((eax as i32, esp), (-1, stack_top - 12));
+
+		write_w(&mut m, buf_a, "abcX");
+		write_w(&mut m, buf_b, "abcY");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, crt_map["wcsncmp"].1 as u32, &[buf_a, buf_b, 3]);
+		assert_eq!((eax, esp), (0, stack_top - 12));
+
+		m.board.hw.write(buf_a as u64, b"abacad\0");
+		assert_eq!(call_32(&mut m, code_va, stack_top, crt_map["strchr"].1 as u32, &[buf_a, b'c' as u32]), (buf_a + 3, stack_top - 8));
+		assert_eq!(call_32(&mut m, code_va, stack_top, crt_map["strchr"].1 as u32, &[buf_a, 0]), (buf_a + 6, stack_top - 8));
+		assert_eq!(call_32(&mut m, code_va, stack_top, crt_map["strrchr"].1 as u32, &[buf_a, b'a' as u32]), (buf_a + 4, stack_top - 8));
+
+		write_w(&mut m, buf_b, "abacad");
+		assert_eq!(call_32(&mut m, code_va, stack_top, crt_map["wcschr"].1 as u32, &[buf_b, b'c' as u32]), (buf_b + 6, stack_top - 8));
+		assert_eq!(call_32(&mut m, code_va, stack_top, crt_map["wcsrchr"].1 as u32, &[buf_b, b'a' as u32]), (buf_b + 8, stack_top - 8));
+
+		m.board.hw.write(buf_a as u64, b"AbC\0");
+		m.board.hw.write(buf_b as u64, b"aBc\0");
+		assert_eq!(call_32(&mut m, code_va, stack_top, crt_map["_stricmp"].1 as u32, &[buf_a, buf_b]), (0, stack_top - 8));
+		write_w(&mut m, buf_a, "AbC");
+		write_w(&mut m, buf_b, "aBd");
+		let (eax, esp) = call_32(&mut m, code_va, stack_top, crt_map["_wcsicmp"].1 as u32, &[buf_a, buf_b]);
+		assert_eq!((eax as i32, esp), (-1, stack_top - 8));
+	}
+
+	#[test]
+	fn kernel_modules_skip_user_stdcall_exports() {
+		assert!(!is_kernel_safe_export("InterlockedIncrement"));
+		assert!(!is_kernel_safe_export("InterlockedDecrement"));
+		assert!(!is_kernel_safe_export("InterlockedExchange"));
+		assert!(!is_kernel_safe_export("InterlockedCompareExchange"));
+		assert!(!is_kernel_safe_export("GetLastError"));
+		assert!(!is_kernel_safe_export("RtlInitUnicodeString"));
+		assert!(is_kernel_safe_export("memcpy"));
+		assert!(is_kernel_safe_export("RtlMoveMemory"));
+		assert!(is_kernel_safe_export("KeStallExecutionProcessor"));
 	}
 }

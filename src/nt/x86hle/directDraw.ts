@@ -549,20 +549,34 @@ export function ddBlit(
 			const sBase = src.pixelAddr >>> shift;
 			const dBase = dst.pixelAddr >>> shift;
 			const dxs = srcRect.left - dstRect.left;
-			for (let y = c.top; y < c.bottom; y++) {
+			const selfOverlapDown =
+				src.pixelAddr === dst.pixelAddr &&
+				(dstRect.top > srcRect.top || (dstRect.top === srcRect.top && dstRect.left > srcRect.left));
+			const yStart = selfOverlapDown ? c.bottom - 1 : c.top;
+			const yEnd = selfOverlapDown ? c.top - 1 : c.bottom;
+			const yStep = selfOverlapDown ? -1 : 1;
+			for (let y = yStart; y !== yEnd; y += yStep) {
 				const sy = srcRect.top + (y - dstRect.top);
 				if (sy < 0 || sy >= src.height) continue;
-				let si = sBase + sy * sStride + x0 + dxs;
-				let di = dBase + y * dStride + x0;
-				const end = di + (x1 - x0);
+				const si0 = sBase + sy * sStride + x0 + dxs;
+				const di0 = dBase + y * dStride + x0;
+				const count = x1 - x0;
 				if (!sk) {
-					if (end > di) arr.copyWithin(di, si, si + (end - di));
+					if (count > 0) arr.copyWithin(di0, si0, si0 + count);
 					continue;
 				}
-				for (; di < end; di++, si++) {
-					const v = arr[si];
-					const k = (v & srcMask) >>> 0;
-					if (k < skLo || k > skHi) arr[di] = v;
+				if (selfOverlapDown && si0 < di0) {
+					for (let i = count - 1; i >= 0; i--) {
+						const v = arr[si0 + i];
+						const k = (v & srcMask) >>> 0;
+						if (k < skLo || k > skHi) arr[di0 + i] = v;
+					}
+				} else {
+					for (let i = 0; i < count; i++) {
+						const v = arr[si0 + i];
+						const k = (v & srcMask) >>> 0;
+						if (k < skLo || k > skHi) arr[di0 + i] = v;
+					}
 				}
 			}
 			return c;

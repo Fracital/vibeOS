@@ -4529,15 +4529,15 @@ impl Machine {
 				}
 			}
 			if self.all_cpus_halted() {
-				// Warp short HLT timer waits (up to 20 ms, 8 rounds/frame; widened to 60 ms,
-				// 24 rounds/frame while a display resize is active so 18.2 Hz PIT guests do not
+				// Warp short HLT timer waits (up to 20 ms, 8 rounds/frame; widened to 100 ms,
+				// 48 rounds/frame while a display resize is active so 18.2 Hz PIT guests do not
 				// stall waiting for real-time ticks between resize steps) when not blocked in
 				// BIOS ROM INT 16h keyboard wait. Loop without calling Instant::now() on every
 				// warp round to limit WASM to JS clock crossings.
 				let in_bios_kbd_wait = !self.cpu.sys.protected() && self.cpu.seg[CS].selector == 0xF000;
 				let resize_active = self.board.display_resize.is_active() || self.board.win30_display_resize.is_active();
-				let max_warp_rounds = if resize_active { 24 } else { 8 };
-				let max_warp_ns = if resize_active { 60_000_000.0 } else { 20_000_000.0 };
+				let max_warp_rounds = if resize_active { 48 } else { 8 };
+				let max_warp_ns = if resize_active { 100_000_000.0 } else { 20_000_000.0 };
 				let mut woke = false;
 				while !self.board.hw.powered_off
 					&& self.cpu.interruptible()

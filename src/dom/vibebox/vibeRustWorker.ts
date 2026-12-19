@@ -120,13 +120,14 @@ const SLOT_BYTES = TILE * TILE * 4;
 // guest instructions one slice may run; the time budget ends most slices first
 const SLICE_MAX_INSTRUCTIONS = 120_000_000;
 // a slice runs the guest this long, then the worker presents and reads messages (input, acks)
-const SLICE_MS = 6;
+const SLICE_MS = 4;
 // high-budget burst slice parameters while a live display resize batch is active
-const RESIZE_BURST_MAX_INSNS = 4_000_000;
-const RESIZE_BURST_SLICE_MS = 40;
-const RESIZE_BURST_WALL_CAP_MS = 250;
+const RESIZE_BURST_MAX_INSNS = 8_000_000;
+const RESIZE_BURST_SLICE_MS = 60;
+const RESIZE_BURST_WALL_CAP_MS = 600;
+const INITIAL_RESIZE_BURST_WALL_CAP_MS = 1200;
 // Cap for holding intermediate old-resolution frames while a display resize completes.
-const RESIZE_FRAME_HOLD_MAX_MS = 400;
+const RESIZE_FRAME_HOLD_MAX_MS = 900;
 // a pool Worker that never reports ready (blocked script, out of memory) fails the start
 const POOL_READY_TIMEOUT_MS = 15_000;
 // window list: walk the cached list this often, and look for one (a RAM scan) this often
@@ -137,7 +138,7 @@ const LEGACY_SCAN_RAM_LIMIT = 1024 * 1024 * 1024;
 const FRAME_ACK_WATCHDOG_MS = 2000;
 const STATS_MS = 500;
 // cursor shape: polled every ~120Hz/60Hz frame
-const CURSOR_POLL_MS = 16;
+const CURSOR_POLL_MS = 8;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
 const MT_MAXIMUM_PAGES = 65536;
@@ -328,10 +329,10 @@ function pollResizeFrameHold(now: number): 'idle' | 'holding' | 'release' {
 	return 'holding';
 }
 
-function runResizeBurstIfActive(): boolean {
+function runResizeBurstIfActive(wallCapMs = RESIZE_BURST_WALL_CAP_MS): boolean {
 	if (!x || !h || !isDisplayResizeActive()) return false;
 	const burstStart = performance.now();
-	while (isDisplayResizeActive() && performance.now() - burstStart < RESIZE_BURST_WALL_CAP_MS) {
+	while (isDisplayResizeActive() && performance.now() - burstStart < wallCapMs) {
 		x.vibe_run_ms(h, RESIZE_BURST_MAX_INSNS, RESIZE_BURST_SLICE_MS);
 	}
 	const doneAt = performance.now();
@@ -353,7 +354,7 @@ function runResizeBurstIfActive(): boolean {
 	return true;
 }
 
-function flushPendingDisplayResize(): void {
+function flushPendingDisplayResize(isInitial = false): void {
 	if (!pendingDisplayResize || !x || !h || !restoredMachine) return;
 	const { width, height } = pendingDisplayResize;
 	pendingDisplayResize = null;
@@ -365,7 +366,7 @@ function flushPendingDisplayResize(): void {
 	if (isDisplayResizeActive()) {
 		resizeHoldSinceMs = performance.now();
 		resizeHoldReleased = false;
-		runResizeBurstIfActive();
+		runResizeBurstIfActive(isInitial ? INITIAL_RESIZE_BURST_WALL_CAP_MS : RESIZE_BURST_WALL_CAP_MS);
 	} else {
 		inflight = false;
 		present(performance.now());
@@ -751,7 +752,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	) {
 		pendingDisplayResize = { width: initialResize.width, height: initialResize.height };
 	}
-	flushPendingDisplayResize();
+	flushPendingDisplayResize(true);
 	// Seed the Rust mouse router to the restored screen center so modern Windows cursor
 	// suppression (Win7/8.1/10/11 CURSOR+ACON blanking) can locate gpcurLogCurrent immediately
 	// on tick 0, then nudge absolute pointer transports by 1px so the guest erases any stale

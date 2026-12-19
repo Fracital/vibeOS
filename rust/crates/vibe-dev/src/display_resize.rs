@@ -99,10 +99,10 @@ const FALLBACK_MODES: &[(u32, u32)] = &[
 ];
 
 /// Poll interval while a resize request is waiting for a Ring 3 GUI thread.
-const POLL_INTERVAL_DISCOVER: u64 = 4_000;
-const POLL_INTERVAL_ARMED: u64 = 8_000;
+const POLL_INTERVAL_DISCOVER: u64 = 1_000;
+const POLL_INTERVAL_ARMED: u64 = 2_000;
 /// Minimum instructions between gentle wake nudges when CPU is halted.
-const WAKE_NUDGE_INTERVAL: u64 = 40_000;
+const WAKE_NUDGE_INTERVAL: u64 = 12_000;
 /// Maximum number of ChangeDisplaySettings attempts before giving up on one request.
 const MAX_ATTEMPTS: u32 = 8;
 /// Maximum polls to defer a known non-shell NT process in favor of Explorer/Progman.
