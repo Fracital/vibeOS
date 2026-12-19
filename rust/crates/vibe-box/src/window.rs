@@ -785,8 +785,13 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 							}
 							true
 						}
-						gdk::Key::a | gdk::Key::A => {
+						gdk::Key::a | gdk::Key::A if shift => {
 							gio::prelude::ActionGroupExt::activate_action(&app_kb, "adjust-window-size", None);
+							true
+						}
+						gdk::Key::a | gdk::Key::A => {
+							// Forward plain Right-Ctrl+A as Left-Ctrl+A chord to the guest.
+							send_scancodes(&t, &[0x1d, 0x1e, 0x9e, 0x9d]);
 							true
 						}
 						gdk::Key::p | gdk::Key::P => {

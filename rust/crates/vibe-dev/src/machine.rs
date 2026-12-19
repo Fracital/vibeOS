@@ -467,6 +467,11 @@ impl Hw {
 		}
 	}
 
+	#[inline]
+	pub fn has_pending_coexec_apps(&self) -> bool {
+		!self.pending_coexec_apps.is_empty()
+	}
+
 	pub fn take_coexec_apps(&mut self) -> Vec<String> {
 		std::mem::take(&mut self.pending_coexec_apps)
 	}
@@ -4085,12 +4090,37 @@ impl Machine {
 			} else if self.ap_cpus[i].interruptible() || self.board.hw.ap_pending[i].nmi {
 				self.deliver_ap_irq(i);
 			}
-			if self.board.hle64.is_active()
-				&& self.ap_cpus[i].mode == Mode::Bits64
-				&& self.board.hle64.handle_trap(&mut self.ap_cpus[i], &mut self.board.hw)
-			{
-				done += 1;
-				continue;
+			if self.board.hle64.is_active() && self.ap_cpus[i].mode == Mode::Bits64 {
+				let trap_rip = self.ap_cpus[i].rip;
+				if self.board.hle64.handle_trap(&mut self.ap_cpus[i], &mut self.board.hw) {
+					done += 1;
+					continue;
+				}
+				if let Some(va) = self.board.hle64.temporarily_unpatch(&mut self.board.hw, trap_rip) {
+					// Execute the real guest instruction once on decline so patched UD2 never faults on APs.
+					step_cpu_with_ud_guard(
+						&mut self.ap_cpus[i],
+						&mut self.board,
+						&mut self.ud_intercept,
+						&mut self.unimplemented,
+						&mut self.idle_halt_resume,
+					);
+					self.board.hle64.repatch_trap(&mut self.board.hw, va);
+					done += 1;
+					if self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+						self.board.hw.reset_requested = true;
+					}
+					if self.ap_cpus[i].sys.halted
+						|| self.board.hw.reset_requested
+						|| self.board.hw.wake
+						|| self.board.hw.bsp_nmi
+						|| self.board.hw.has_ap_pending
+						|| !self.board.hw.pending_coexec_apps.is_empty()
+					{
+						break;
+					}
+					continue;
+				}
 			}
 			if let Some(executor) = ex.as_mut() {
 				let max = n - done;

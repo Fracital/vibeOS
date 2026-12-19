@@ -61,14 +61,13 @@ const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
 const RDW_INVALIDATE: u64 = 0x0001;
 const RDW_ERASE: u64 = 0x0004;
 const RDW_ALLCHILDREN: u64 = 0x0080;
-#[cfg(test)]
 const RDW_UPDATENOW: u64 = 0x0100;
 #[cfg(test)]
 const RDW_ERASENOW: u64 = 0x0200;
 const RDW_FRAME: u64 = 0x0400;
 
-/// Maximum guest RAM size for the physical USER32.dll fallback scan (512 MiB).
-const MAX_PHYS_SCAN_RAM: usize = 512 * 1024 * 1024;
+/// Maximum guest RAM size for the physical USER32.dll fallback scan (1024 MiB for XP x64).
+const MAX_PHYS_SCAN_RAM: usize = 1024 * 1024 * 1024;
 
 /// Safety timeout for an in-flight ChangeDisplaySettings call so a crashed/exited thread
 /// cannot permanently wedge future resize requests.
@@ -874,7 +873,7 @@ impl DisplayResizer {
 			let devmode_va = call_rsp + 16;
 			(call_rsp, devmode_va, 0x220usize)
 		};
-		let effective_ret_va = if use_stack_trampoline { call_rsp + 240 } else { ret_va };
+		let effective_ret_va = if use_stack_trampoline { call_rsp + 0x210 } else { ret_va };
 
 		// Verify the entire scratch stack region is already mapped and writable in RAM
 		// (so we never trigger a page fault from host injection).
@@ -1920,6 +1919,7 @@ fn dispatch_shell_step(
 					continue;
 				}
 				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
+				const SPIF_UPDATEINIFILE: u64 = 0x0001;
 				const SPIF_SENDCHANGE: u64 = 0x0002;
 				let mut raw_w = [0u8; 400];
 				let got = read_guest_virt(cpu, &hw.ram, str_va, &mut raw_w);
@@ -1955,7 +1955,7 @@ fn dispatch_shell_step(
 					hw,
 					saved,
 					shell.system_params_info_va,
-					&[SPI_SETDESKWALLPAPER, 0, str_va, SPIF_SENDCHANGE],
+					&[SPI_SETDESKWALLPAPER, 0, str_va, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE],
 				);
 			}
 			ShellStep::RedrawAfterWallpaper => {
@@ -1963,7 +1963,13 @@ fn dispatch_shell_step(
 					st.step = ShellStep::Done;
 					continue;
 				}
-				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[0, 0, 0, rdw_shell]);
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.redraw_window_va,
+					&[0, 0, 0, rdw_shell | RDW_UPDATENOW],
+				);
 			}
 			ShellStep::PaintProgman => {
 				if shell.send_msg_timeout_va == 0 || st.hwnd_progman == 0 {

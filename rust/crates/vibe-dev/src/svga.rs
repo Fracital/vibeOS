@@ -1478,17 +1478,16 @@ impl Svga {
 	fn render_rows_inner(&mut self, out: &mut Vec<u32>, y0: u32, y1: u32) -> (u32, u32) {
 		let (w, h, _, _, _, _) = self.active_geometry();
 		let n = (w * h) as usize;
-		let y0 = y0.min(h);
-		let y1 = y1.clamp(y0, h);
+		let mut y0 = y0.min(h);
+		let mut y1 = y1.clamp(y0, h);
 		if out.len() != n {
+			// Force full conversion when resizing `out` so partial bands never fill untouched rows with black.
+			y0 = 0;
+			y1 = h;
 			out.clear();
-			if y0 == 0 && y1 == h {
-				// convert_rows writes every element in [0..n] (or fills OPAQUE_BLACK on overflow).
-				out.reserve(n);
-				unsafe { out.set_len(n) };
-			} else {
-				out.resize(n, OPAQUE_BLACK);
-			}
+			// convert_rows writes every element in [0..n] (or fills OPAQUE_BLACK on overflow).
+			out.reserve(n);
+			unsafe { out.set_len(n) };
 		}
 		self.convert_rows(out, y0, y1);
 		if y1 > y0 {

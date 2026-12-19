@@ -736,6 +736,9 @@ impl KvmEngine {
 							}
 						}
 					}
+					if self.m.board.hw.has_pending_coexec_apps() {
+						break;
+					}
 					let irq_pending = self.m.board.hw.chip.pic[0].irr != 0
 						|| self.m.board.hw.chip.pic[1].irr != 0
 						|| self.m.board.hw.chip.irq_out.raise != 0;
@@ -798,7 +801,10 @@ impl Engine for KvmEngine {
 	fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
 		if self.mapped_vram.is_some() {
 			// Bare-metal guest writes hit mapped VRAM directly without triggering MMIO exits.
-			self.m.board.hw.svga.dirty = true;
+			let svga = &mut self.m.board.hw.svga;
+			svga.dirty = true;
+			svga.dirty_y0 = 0;
+			svga.dirty_y1 = svga.yres;
 		}
 		self.m.render(out)
 	}

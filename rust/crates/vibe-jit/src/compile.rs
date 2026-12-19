@@ -2065,7 +2065,9 @@ impl Tr<'_, '_> {
 				self.b.ins().store(mf(), v, self.st, off_gpr(i));
 			}
 		}
-		self.b.ins().store(mf(), rip, self.st, OFF_RIP);
+		if store_tail {
+			self.b.ins().store(mf(), rip, self.st, OFF_RIP);
+		}
 		if self.rflags_dirty {
 			let rf = self.b.use_var(self.rflags);
 			self.b.ins().store(mf(), rf, self.st, OFF_RFLAGS);
@@ -2099,10 +2101,11 @@ impl Tr<'_, '_> {
 		}
 	}
 
-	/// Stores all 4 deferred tail-passed GPRs and `budget` before returning to the dispatcher.
-	/// Flushes all 4 unconditionally because a predecessor block may have modified them in
-	/// registers before chaining into this block.
-	fn store_tail_only(&mut self) {
+	/// Stores `rip`, all 4 deferred tail-passed GPRs, and `budget` before returning to the
+	/// dispatcher. Flushes all 4 unconditionally because a predecessor block may have modified them
+	/// in registers before chaining into this block.
+	fn store_tail_only(&mut self, rip: Value) {
+		self.b.ins().store(mf(), rip, self.st, OFF_RIP);
 		for &i in &crate::TAIL_GPRS {
 			let v = self.b.use_var(self.regs[i]);
 			self.b.ins().store(mf(), v, self.st, off_gpr(i));
@@ -2238,7 +2241,7 @@ impl Tr<'_, '_> {
 		self.b.ins().return_call_indirect(self.tail_sig, ef1, &args1);
 
 		self.b.switch_to_block(miss);
-		self.store_tail_only();
+		self.store_tail_only(target);
 		self.b.ins().return_(&[zero]);
 	}
 
@@ -2262,7 +2265,7 @@ impl Tr<'_, '_> {
 			if self.opts.machine {
 				self.emit_jmp_cache_exit(target, static_target);
 			} else {
-				self.store_tail_only();
+				self.store_tail_only(target);
 				self.b.ins().return_(&[zero]);
 			}
 			return;
@@ -2288,7 +2291,7 @@ impl Tr<'_, '_> {
 			let args = self.tail_args();
 			self.b.ins().return_call_indirect(self.tail_sig, f, &args);
 			self.b.switch_to_block(miss);
-			self.store_tail_only();
+			self.store_tail_only(target);
 			self.b.ins().store(MemFlagsData::trusted(), sa, self.st, OFF_IC_SLOT);
 			self.b.ins().return_(&[zero]);
 			return;
@@ -2301,7 +2304,7 @@ impl Tr<'_, '_> {
 		let args = self.tail_args();
 		self.b.ins().return_call_indirect(self.tail_sig, f, &args);
 		self.b.switch_to_block(ret);
-		self.store_tail_only();
+		self.store_tail_only(target);
 		self.b.ins().return_(&[zero]);
 	}
 
@@ -2381,7 +2384,7 @@ impl Tr<'_, '_> {
 		let args = self.tail_args();
 		self.b.ins().return_call_indirect(self.tail_sig, f, &args);
 		self.b.switch_to_block(ret_disp);
-		self.store_tail_only();
+		self.store_tail_only(target);
 		self.b.ins().return_(&[zero]);
 
 		self.b.switch_to_block(ras_miss);
@@ -2406,7 +2409,7 @@ impl Tr<'_, '_> {
 		let ic_args = self.tail_args();
 		self.b.ins().return_call_indirect(self.tail_sig, ic_f, &ic_args);
 		self.b.switch_to_block(ic_miss);
-		self.store_tail_only();
+		self.store_tail_only(target);
 		self.b.ins().store(MemFlagsData::trusted(), sa, self.st, OFF_IC_SLOT);
 		self.b.ins().return_(&[zero]);
 	}

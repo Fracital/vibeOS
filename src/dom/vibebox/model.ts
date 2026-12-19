@@ -812,6 +812,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		acpi: true,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: 'https://pages.eli.gift/vibedos/states/winxp-x64.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
