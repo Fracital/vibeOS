@@ -5780,10 +5780,27 @@ impl Tr<'_, '_> {
 		self.check(ok, GP);
 		let w = if self.is64() { 64 } else { 32 };
 		if self.ins.op0_register() == Register::CR8 {
+			let old_cr8 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR8);
 			let src = reg_loc(self.ins.op_register(1)).0;
 			let v = self.gget(src, w);
 			let v = self.b.ins().band_imm_s(v, 0xF);
 			self.b.ins().store(mf(), v, self.st, OFF_CR8);
+			if self.opts.machine {
+				// Exit the block when lowering CR8 so pending interrupts are delivered at the exact IRQL drop.
+				let lowered = self.b.ins().icmp(IntCC::UnsignedLessThan, v, old_cr8);
+				let tb = self.b.create_block();
+				let fb = self.b.create_block();
+				self.b.set_cold_block(tb);
+				self.b.ins().brif(lowered, tb, &[], fb, &[]);
+				let saved = self.flags;
+				self.b.switch_to_block(tb);
+				let next_v = self.c(self.next);
+				self.store_state(next_v);
+				let two = self.b.ins().iconst(types::I32, 2);
+				self.b.ins().return_(&[two]);
+				self.flags = saved;
+				self.b.switch_to_block(fb);
+			}
 		} else {
 			let off = match self.ins.op_register(1) {
 				Register::CR0 => OFF_CR0,

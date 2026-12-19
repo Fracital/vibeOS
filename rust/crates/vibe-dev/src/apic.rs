@@ -300,6 +300,7 @@ impl LocalApic {
 
 	pub fn set_tpr_from_cr8(&mut self, cr8: u32) {
 		self.tpr = (cr8 & 0xF) << 4;
+		self.cr8 = (cr8 & 0xF) as u8;
 	}
 
 	pub fn cr8_from_tpr(&self) -> u32 {
@@ -307,7 +308,7 @@ impl LocalApic {
 	}
 
 	fn effective_tpr_class(&self) -> u32 {
-		((self.tpr >> 4) & 0xF).max(self.cr8 as u32 & 0xF)
+		(self.tpr >> 4) & 0xF
 	}
 
 	/// The vector the CPU would take next, or -1 (getPendingVector).
@@ -426,7 +427,10 @@ impl LocalApic {
 	pub fn write32(&mut self, ram: &mut [u8], offset: u32, v: u32) {
 		match offset & 0xFF0 {
 			0x020 => self.apic_id = (v >> 24) & 0xFF,
-			0x080 => self.tpr = v & 0xFF,
+			0x080 => {
+				self.tpr = v & 0xFF;
+				self.cr8 = ((v >> 4) & 0xF) as u8;
+			}
 			0x0B0 => {
 				if let Some(page) = self.assist.as_mut() {
 					page.disarm(ram, None);

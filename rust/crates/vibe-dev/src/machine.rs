@@ -3796,7 +3796,13 @@ impl Machine {
 
 	/// The CPU's CR8 as the local APIC sees it (getCr8: long mode only).
 	fn sync_cr8(&mut self) {
-		self.board.hw.lapic.cr8 = if self.cpu.mode == Mode::Bits64 { (self.cpu.sys.cr8 & 0xF) as u8 } else { 0 };
+		if self.cpu.mode == Mode::Bits64 {
+			let cr8 = (self.cpu.sys.cr8 & 0xF) as u8;
+			self.board.hw.lapic.cr8 = cr8;
+			self.board.hw.lapic.set_tpr_from_cr8(cr8 as u32);
+		} else {
+			self.board.hw.lapic.cr8 = 0;
+		}
 	}
 
 	/// Fast check for whether the 8259 pair, local APIC IRR, or Hyper-V assist page could
