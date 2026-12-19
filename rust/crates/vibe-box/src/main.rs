@@ -27,6 +27,7 @@ mod fastmem;
 mod hot_rust;
 mod ipc;
 mod kvm_backend;
+mod kvm_engine;
 mod legacy;
 mod mcp;
 mod native;
@@ -138,6 +139,7 @@ in $VIBEBOX_CACHE/aot or ~/.cache/vibebox/aot); the interpreter runs what vibe-j
 
 engines:
   --engine=rust            vibe-dev on vibe-cpu (default)
+  --engine=kvm             Linux /dev/kvm hardware-accelerated silicon backend (reuses vibe-dev devices)
   --engine=native          100% Rust zero-emulation Windows engine (vibe-win + vibe-kernel, 0% MS EXE)
   --engine=legacy          the TypeScript vibeDOS engine (src/dos) in embedded V8 (--legacy is short)
   --engine=node            the TypeScript engine through node, for comparison
@@ -171,6 +173,7 @@ steps (run in order):
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EngineKind {
 	Rust,
+	Kvm,
 	Native,
 	Legacy,
 	Node,
@@ -473,10 +476,11 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			"--engine" => {
 				o.engine = match val()?.as_str() {
 					"rust" => EngineKind::Rust,
+					"kvm" => EngineKind::Kvm,
 					"native" => EngineKind::Native,
 					"legacy" | "v8" => EngineKind::Legacy,
 					"node" => EngineKind::Node,
-					e => return Err(format!("unknown engine {e}: rust, native, legacy or node")),
+					e => return Err(format!("unknown engine {e}: rust, kvm, native, legacy or node")),
 				}
 			}
 			"--legacy" => o.engine = EngineKind::Legacy,
@@ -682,6 +686,39 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				&o.snapshot,
 				o.vext.as_deref(),
 			));
+			Ok(Box::new(eng))
+		}
+		EngineKind::Kvm => {
+			let mut cfg = MachineConfig::default();
+			cfg.unrestricted_resources = o.unrestricted;
+			if o.cpus_explicit {
+				cfg.cpu_count = Some(o.cpus);
+			}
+			if o.memory_explicit {
+				cfg.ram_size = Some((o.memory_mb as u64) << 20);
+			}
+			if o.vram_explicit {
+				cfg.vram_size = Some((o.vram_mb as u64) << 20);
+			}
+			for (drive, p) in &o.disks {
+				if let Some(spec) = p.strip_prefix("chunks:") {
+					cfg.disks.push((*drive, Disk::new(Box::new(chunk_disk(spec)?), *drive, false)));
+					continue;
+				}
+				let img = read_or_synthesize_disk(p)?;
+				cfg.disks.push((*drive, Disk::new(Box::new(MemSource(img)), *drive, false)));
+			}
+			if let Some(v) = &o.vext {
+				let src = vext::VextSource::parse(&read_vext(v)?)?;
+				cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
+			}
+			let m = match ram {
+				Some(ram) => Machine::restore_with_ram(vds, vibe_dev::ram::RamBacking::MapPrivate(ram), cfg),
+				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
+			}
+			.map_err(|e| format!("restore: {e}"))?;
+			let eng = kvm_engine::KvmEngine::new(m)?;
+			println!("[kvm] restore + KVM init {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
 			Ok(Box::new(eng))
 		}
 		EngineKind::Native => {

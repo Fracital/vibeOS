@@ -243,40 +243,39 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 	let (mut insns, mut frames, mut render_ms, mut run_ms, mut total_insns) = (0u64, 0u64, 0.0f64, 0.0f64, 0u64);
 	let (mut last_w, mut last_h) = (0u32, 0u32);
 	let mut resize_hold: Option<(u32, u32, u32, u32, Instant)> = None;
+	let mut last_sent_buttons: u8 = 0;
 	loop {
 		let start = Instant::now();
 		let mut pending_mouse: Option<(i32, i32, u8)> = None;
 		let mut pending_resize: Option<(u32, u32)> = None;
-		let flush_mouse = |e: &mut dyn Engine, pending: &mut Option<(i32, i32, u8)>, lw: u32, lh: u32| {
+		let flush_mouse = |e: &mut dyn Engine, pending: &mut Option<(i32, i32, u8)>, lw: u32, lh: u32, last_btn: &mut u8| {
 			if let Some((x, y, b)) = pending.take() {
 				let cx = if lw > 0 { x.clamp(0, lw as i32 - 1) } else { x.max(0) };
 				let cy = if lh > 0 { y.clamp(0, lh as i32 - 1) } else { y.max(0) };
-				e.mouse_abs(cx, cy, b & 7);
+				let b = b & 7;
+				e.mouse_abs(cx, cy, b);
+				*last_btn = b;
 			}
 		};
 		for msg in rx.try_iter() {
 			match msg {
 				Input::Mouse(x, y, b) => {
 					let b = b & 7;
-					match pending_mouse {
-						Some((_, _, pb)) if pb == b => {
-							// Coalesce consecutive pure-motion updates with identical buttons.
-							pending_mouse = Some((x, y, b));
-						}
-						Some((px, py, pb)) => {
-							if px != x || py != y {
-								flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+					if b != last_sent_buttons {
+						if let Some((px, py, pb)) = pending_mouse {
+							if px != x || py != y || pb != last_sent_buttons {
+								flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h, &mut last_sent_buttons);
 							} else {
 								pending_mouse = None;
 							}
-							let cx = if last_w > 0 { x.clamp(0, last_w as i32 - 1) } else { x.max(0) };
-							let cy = if last_h > 0 { y.clamp(0, last_h as i32 - 1) } else { y.max(0) };
-							let _ = pb;
-							e.mouse_abs(cx, cy, b);
 						}
-						None => {
-							pending_mouse = Some((x, y, b));
-						}
+						let cx = if last_w > 0 { x.clamp(0, last_w as i32 - 1) } else { x.max(0) };
+						let cy = if last_h > 0 { y.clamp(0, last_h as i32 - 1) } else { y.max(0) };
+						e.mouse_abs(cx, cy, b);
+						last_sent_buttons = b;
+					} else {
+						// Coalesce consecutive pure-motion updates with identical buttons.
+						pending_mouse = Some((x, y, b));
 					}
 				}
 				Input::Resize(rw, rh) => {
@@ -284,7 +283,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 					pending_resize = Some((rw, rh));
 				}
 				other => {
-					flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+					flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h, &mut last_sent_buttons);
 					match other {
 						Input::Key(k) => e.key(k),
 						Input::Mouse(..) | Input::Resize(..) => unreachable!(),
@@ -350,7 +349,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 				}
 			}
 		}
-		flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
+		flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h, &mut last_sent_buttons);
 		if let Some((rw, rh)) = pending_resize.take() {
 			let (aw, ah) = e.request_display_resize(rw, rh);
 			if aw == 0 || ah == 0 || (aw, ah) == (last_w, last_h) {

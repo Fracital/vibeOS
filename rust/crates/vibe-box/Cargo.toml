@@ -11,6 +11,7 @@ name = "vibebox"
 path = "src/main.rs"
 
 [dependencies]
+vibe-cpu = { path = "../vibe-cpu" }
 vibe-dev = { path = "../vibe-dev" }
 vibe-jit = { path = "../vibe-jit", features = ["machine"] }
 vibe-win = { path = "../vibe-win" }

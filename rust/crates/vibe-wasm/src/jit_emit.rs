@@ -14,6 +14,7 @@
 //!   holds compiled JIT code, so SMC writes always trap into `env.tlb_miss(va, 1)` and bail cleanly.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use vibe_dev::ram::Ram;
 
 pub const TLB_BITS: usize = 12;
 pub const TLB_SIZE: usize = 1 << TLB_BITS;
@@ -43,6 +44,7 @@ const FLAG_PF: u32 = 1 << 2;
 const FLAG_AF: u32 = 1 << 4;
 const FLAG_ZF: u32 = 1 << 6;
 const FLAG_SF: u32 = 1 << 7;
+const FLAG_IF: u32 = 1 << 9;
 const FLAG_DF: u32 = 1 << 10;
 const FLAG_OF: u32 = 1 << 11;
 
@@ -111,7 +113,11 @@ pub struct JitContext {
 	pub tlb_r_phys: Box<[u32; TLB_SIZE]>,
 	pub tlb_w_tag: Box<[u32; TLB_SIZE]>,
 	pub tlb_w_phys: Box<[u32; TLB_SIZE]>,
+	/// Static zero page mapped read-only for unallocated sparse chunked RAM reads.
+	pub zero_page: Box<[u8; 4096]>,
 	pub code_pages: HashSet<u32>,
+	/// Maps `host_page_ptr` back to guest `phys_page` only for SMC eviction checks.
+	pub code_page_ptrs: HashSet<u32>,
 	/// Pairs of `(entry_eip, block_id)` followed by `0xFFFF_FFFF` sentinel and unique `phys_page` list.
 	/// Layout: `[block_count, page_count, eip0, id0, ..., phys_page0, ...]`
 	pub last_meta: Vec<u32>,
@@ -126,7 +132,9 @@ impl Default for JitContext {
 			tlb_r_phys: Box::new([0; TLB_SIZE]),
 			tlb_w_tag: Box::new([TLB_INVALID; TLB_SIZE]),
 			tlb_w_phys: Box::new([0; TLB_SIZE]),
+			zero_page: Box::new([0; 4096]),
 			code_pages: HashSet::new(),
+			code_page_ptrs: HashSet::new(),
 			last_meta: Vec::new(),
 			last_cr3: 0xFFFF_FFFF,
 		};
@@ -155,38 +163,52 @@ impl JitContext {
 
 	pub fn clear_code_pages(&mut self) {
 		self.code_pages.clear();
+		self.code_page_ptrs.clear();
 		self.state.code_epoch = self.state.code_epoch.wrapping_add(1);
 		self.flush_tlb();
 	}
 
+	/// Helper to read a little-endian `u32` from flat or chunked guest `Ram`.
+	#[inline]
+	fn read_ram_u32(ram: &Ram, pa: u64) -> Option<u32> {
+		let mut b = [0u8; 4];
+		if ram.read_phys(pa, &mut b) {
+			Some(u32::from_le_bytes(b))
+		} else {
+			None
+		}
+	}
+
+	/// Helper to read a little-endian `u64` from flat or chunked guest `Ram`.
+	#[inline]
+	fn read_ram_u64(ram: &Ram, pa: u64) -> Option<u64> {
+		let mut b = [0u8; 8];
+		if ram.read_phys(pa, &mut b) {
+			Some(u64::from_le_bytes(b))
+		} else {
+			None
+		}
+	}
+
 	/// Resolves a 32-bit linear address `va` against guest 2-level (non-PAE) or 3-level (PAE)
-	/// page tables without mutating guest CR2/EFLAGS. Returns `Some((phys_page, writable))` if
-	/// present and accessible.
-	pub fn translate_page_ro(ram: &[u8], cr3: u32, va: u32, paging: bool, pae: bool, is_write: bool, user: bool) -> Option<(u32, bool)> {
+	/// page tables across BOTH flat and chunked high `Ram` without mutating guest CR2/EFLAGS.
+	pub fn translate_page_ro(ram: &Ram, cr3: u32, va: u32, paging: bool, pae: bool, is_write: bool, user: bool) -> Option<(u32, bool)> {
+		let ram_total = ram.low_ram_end();
 		if !paging {
 			let phys = va & !0xFFF;
-			if is_plain_ram_page(phys, ram.len()) {
+			if is_plain_ram_page(phys, ram_total) {
 				return Some((phys, true));
 			}
 			return None;
 		}
 		if pae {
-			// 3-level PAE paging: 4 PDPTEs (8B each at cr3 & ~0x1F) -> PDE (8B) -> PTE (8B)
-			let pdpt_base = (cr3 & !0x1F) as usize;
-			let pdpte_off = pdpt_base.checked_add(((va >> 30) as usize) * 8)?;
-			if pdpte_off + 8 > ram.len() {
-				return None;
-			}
-			let pdpte = u64::from_le_bytes(ram[pdpte_off..pdpte_off + 8].try_into().unwrap());
+			let pdpt_base = (cr3 & !0x1F) as u64;
+			let pdpte = Self::read_ram_u64(ram, pdpt_base + ((va >> 30) as u64) * 8)?;
 			if pdpte & 1 == 0 {
 				return None;
 			}
-			let pd_base = (pdpte & 0x000F_FFFF_FFFF_F000) as usize;
-			let pde_off = pd_base.checked_add((((va >> 21) & 0x1FF) as usize) * 8)?;
-			if pde_off + 8 > ram.len() {
-				return None;
-			}
-			let pde = u64::from_le_bytes(ram[pde_off..pde_off + 8].try_into().unwrap());
+			let pd_base = pdpte & 0x000F_FFFF_FFFF_F000;
+			let pde = Self::read_ram_u64(ram, pd_base + (((va >> 21) & 0x1FF) as u64) * 8)?;
 			if pde & 1 == 0 {
 				return None;
 			}
@@ -197,24 +219,19 @@ impl JitContext {
 			if is_write && user && !pde_w {
 				return None;
 			}
-			// 2 MiB PAE large page
 			if pde & 0x80 != 0 {
 				let phys64 = (pde & 0x000F_FFFF_FFE0_0000) | ((va & 0x001F_F000) as u64);
 				if phys64 >= u32::MAX as u64 {
 					return None;
 				}
 				let phys = phys64 as u32;
-				if !is_plain_ram_page(phys, ram.len()) || (is_write && !pde_w) {
+				if !is_plain_ram_page(phys, ram_total) || (is_write && !pde_w) {
 					return None;
 				}
 				return Some((phys, pde_w));
 			}
-			let pt_base = (pde & 0x000F_FFFF_FFFF_F000) as usize;
-			let pte_off = pt_base.checked_add((((va >> 12) & 0x1FF) as usize) * 8)?;
-			if pte_off + 8 > ram.len() {
-				return None;
-			}
-			let pte = u64::from_le_bytes(ram[pte_off..pte_off + 8].try_into().unwrap());
+			let pt_base = pde & 0x000F_FFFF_FFFF_F000;
+			let pte = Self::read_ram_u64(ram, pt_base + (((va >> 12) & 0x1FF) as u64) * 8)?;
 			if pte & 1 == 0 {
 				return None;
 			}
@@ -230,18 +247,13 @@ impl JitContext {
 				return None;
 			}
 			let phys = phys64 as u32;
-			if !is_plain_ram_page(phys, ram.len()) {
+			if !is_plain_ram_page(phys, ram_total) {
 				return None;
 			}
 			return Some((phys, writable));
 		}
-		let pd_base = (cr3 & !0xFFF) as usize;
-		let pde_idx = (va >> 22) as usize;
-		let pde_off = pd_base.checked_add(pde_idx * 4)?;
-		if pde_off + 4 > ram.len() {
-			return None;
-		}
-		let pde = u32::from_le_bytes(ram[pde_off..pde_off + 4].try_into().unwrap());
+		let pd_base = (cr3 & !0xFFF) as u64;
+		let pde = Self::read_ram_u32(ram, pd_base + ((va >> 22) as u64) * 4)?;
 		if pde & 1 == 0 {
 			return None;
 		}
@@ -252,21 +264,15 @@ impl JitContext {
 		if is_write && user && !pde_w {
 			return None;
 		}
-		// 4 MiB PSE large page
 		if pde & 0x80 != 0 {
 			let phys = (pde & 0xFFC0_0000) | (va & 0x003F_F000);
-			if !is_plain_ram_page(phys, ram.len()) {
+			if !is_plain_ram_page(phys, ram_total) {
 				return None;
 			}
 			return Some((phys, pde_w));
 		}
-		let pt_base = (pde & !0xFFF) as usize;
-		let pte_idx = ((va >> 12) & 0x3FF) as usize;
-		let pte_off = pt_base.checked_add(pte_idx * 4)?;
-		if pte_off + 4 > ram.len() {
-			return None;
-		}
-		let pte = u32::from_le_bytes(ram[pte_off..pte_off + 4].try_into().unwrap());
+		let pt_base = (pde & !0xFFF) as u64;
+		let pte = Self::read_ram_u32(ram, pt_base + (((va >> 12) & 0x3FF) as u64) * 4)?;
 		if pte & 1 == 0 {
 			return None;
 		}
@@ -274,54 +280,65 @@ impl JitContext {
 			return None;
 		}
 		let writable = pde_w && (pte & 2 != 0);
-		if is_write && (!writable && user) {
-			return None;
-		}
-		// For kernel writes with CR0.WP, let the interpreter handle read-only kernel pages.
 		if is_write && !writable {
 			return None;
 		}
 		let phys = pte & !0xFFF;
-		if !is_plain_ram_page(phys, ram.len()) {
+		if !is_plain_ram_page(phys, ram_total) {
 			return None;
 		}
 		Some((phys, writable))
 	}
 
-	/// Fills the software TLB for `va`. Returns `1` if filled cleanly and the JIT can retry,
-	/// or `0` if the access must bail to the interpreter (page fault, MMIO, SMC code write).
-	pub fn fill_tlb(&mut self, ram: &[u8], cr3: u32, va: u32, paging: bool, pae: bool, is_write: bool, user: bool) -> i32 {
+	/// Fills the software TLB for `va` with a DIRECT host linear-memory page pointer (supporting
+	/// both flat low RAM and chunked high RAM above 128 MiB). Returns `1` if filled cleanly and
+	/// the JIT can retry, or `0` to bail to `vibe-cpu`.
+	pub fn fill_tlb(&mut self, ram: &mut Ram, cr3: u32, va: u32, paging: bool, pae: bool, is_write: bool, user: bool) -> i32 {
 		self.state.jit_tlb_misses = self.state.jit_tlb_misses.wrapping_add(1);
 		let vpn = va >> 12;
 		let slot = (vpn & TLB_MASK) as usize;
 		let Some((phys, writable)) = Self::translate_page_ro(ram, cr3, va, paging, pae, is_write, user) else {
 			return 0;
 		};
-		// Refuse to cache write entries for pages containing compiled JIT code (SMC safety).
 		if is_write {
 			if self.code_pages.contains(&phys) {
 				self.state.exit_reason = EXIT_SMC;
 				self.state.miss_va = phys;
 				return 0;
 			}
+			let Some(ptr) = ram.page_ptr_mut(phys as u64, true) else {
+				return 0;
+			};
+			let host_ptr = ptr as u32;
+			self.tlb_r_tag[slot] = vpn;
+			self.tlb_r_phys[slot] = host_ptr;
 			self.tlb_w_tag[slot] = vpn;
-			self.tlb_w_phys[slot] = phys;
+			self.tlb_w_phys[slot] = host_ptr;
+			return 1;
 		}
+		let (host_ptr, is_zero_backing) = match ram.page_ptr_ro(phys as u64) {
+			Some(p) => (p as u32, false),
+			None => (self.zero_page.as_ptr() as u32, true),
+		};
 		self.tlb_r_tag[slot] = vpn;
-		self.tlb_r_phys[slot] = phys;
-		if writable && !self.code_pages.contains(&phys) {
+		self.tlb_r_phys[slot] = host_ptr;
+		if writable && !is_zero_backing && !self.code_pages.contains(&phys) {
 			self.tlb_w_tag[slot] = vpn;
-			self.tlb_w_phys[slot] = phys;
+			self.tlb_w_phys[slot] = host_ptr;
 		}
 		1
 	}
 
 	/// Marks `phys_page` as holding compiled code and evicts any writable TLB slot pointing to it.
-	pub fn protect_code_page(&mut self, phys_page: u32) {
+	pub fn protect_code_page(&mut self, ram: &Ram, phys_page: u32) {
 		if self.code_pages.insert(phys_page) {
-			for i in 0..TLB_SIZE {
-				if self.tlb_w_tag[i] != TLB_INVALID && self.tlb_w_phys[i] == phys_page {
-					self.tlb_w_tag[i] = TLB_INVALID;
+			let ptr_opt = ram.page_ptr_ro(phys_page as u64).map(|p| p as u32);
+			if let Some(host_ptr) = ptr_opt {
+				self.code_page_ptrs.insert(host_ptr);
+				for i in 0..TLB_SIZE {
+					if self.tlb_w_tag[i] != TLB_INVALID && self.tlb_w_phys[i] == host_ptr {
+						self.tlb_w_tag[i] = TLB_INVALID;
+					}
 				}
 			}
 		}
@@ -329,24 +346,29 @@ impl JitContext {
 }
 
 #[inline]
-fn is_plain_ram_page(phys: u32, ram_len: usize) -> bool {
+fn is_plain_ram_page(phys: u32, ram_total: u64) -> bool {
+	let p = phys as u64;
 	if phys < 0xA0000 {
-		(phys as usize) + 4096 <= ram_len
+		p + 4096 <= ram_total
 	} else if phys >= 0x100000 {
-		(phys as usize).saturating_add(4096) <= ram_len
+		p.saturating_add(4096) <= ram_total
 	} else {
 		false
 	}
 }
 
-/// Reads guest instruction byte at `lin` (using RO page table walk when paged).
-fn fetch_byte(ram: &[u8], cr3: u32, lin: u32, paging: bool, pae: bool, user: bool, touched: &mut Vec<u32>) -> Option<u8> {
+/// Reads guest instruction byte at `lin` across flat or chunked RAM (RO page table walk).
+fn fetch_byte(ram: &Ram, cr3: u32, lin: u32, paging: bool, pae: bool, user: bool, touched: &mut Vec<u32>) -> Option<u8> {
 	let (phys_page, _) = JitContext::translate_page_ro(ram, cr3, lin, paging, pae, false, user)?;
 	if touched.last().copied() != Some(phys_page) && !touched.contains(&phys_page) {
 		touched.push(phys_page);
 	}
-	let addr = (phys_page + (lin & 0xFFF)) as usize;
-	ram.get(addr).copied()
+	let mut b = [0u8; 1];
+	if ram.read_phys((phys_page as u64) + ((lin & 0xFFF) as u64), &mut b) {
+		Some(b[0])
+	} else {
+		None
+	}
 }
 
 // ================================================================================================
@@ -691,13 +713,11 @@ impl Emitter {
 			self.w.u8(op::END);
 			self.w.u8(op::END);
 
-			// L_PHYS = ram_base + tlb_phys[slot] + (addr & 0xFFF)
-			self.w.lget(L_RAM);
+			// L_PHYS = tlb_phys[slot] + (addr & 0xFFF)  (direct host linear-memory pointer!)
 			self.w.lget(phys_ptr);
 			self.w.lget(L_SLOT);
 			self.w.u8(op::I32_ADD);
 			self.w.load32(0);
-			self.w.u8(op::I32_ADD);
 			self.w.lget(L_ADDR);
 			self.w.u32c(0xFFF);
 			self.w.u8(op::I32_AND);
@@ -1438,7 +1458,7 @@ fn default_seg_for_modrm32(m: &ModRm) -> u8 {
 }
 
 struct Reader<'a> {
-	ram: &'a [u8],
+	ram: &'a Ram,
 	cr3: u32,
 	cur: u32,
 	paging: bool,
@@ -1576,9 +1596,16 @@ enum Instr {
 	Cmc,
 	Cld,
 	Std,
+	Cli,
+	Sti,
+	Pushfd,
+	Popfd { allow_if: bool },
+	Pushad,
+	Popad,
 	Cdq,
 	RepStos { w: u32, rep: bool },
 	RepMovs { w: u32, rep: bool },
+	Lods { w: u32 },
 	// Block terminators
 	JmpRel { target: u32 },
 	JccRel { cc: u8, target: u32, fallthrough: u32 },
@@ -1603,7 +1630,7 @@ struct Block {
 }
 
 fn decode_block(
-	ram: &[u8],
+	ram: &Ram,
 	cr3: u32,
 	entry: u32,
 	paging: bool,
@@ -1730,8 +1757,15 @@ fn decode_block(
 				0xF9 => Some(Instr::Stc),
 				0xFC => Some(Instr::Cld),
 				0xFD => Some(Instr::Std),
+				0xFA if !user => Some(Instr::Cli),
+				0xFB if !user => Some(Instr::Sti),
+				0x9C if is32 && w_full == 4 => Some(Instr::Pushfd),
+				0x9D if is32 && w_full == 4 => Some(Instr::Popfd { allow_if: !user }),
+				0x60 if is32 && w_full == 4 => Some(Instr::Pushad),
+				0x61 if is32 && w_full == 4 => Some(Instr::Popad),
 				0xA4 | 0xA5 if seg.is_none() => Some(Instr::RepMovs { w: if opcode == 0xA4 { 1 } else { w_full }, rep }),
 				0xAA | 0xAB if seg.is_none() => Some(Instr::RepStos { w: if opcode == 0xAA { 1 } else { w_full }, rep }),
+				0xAC | 0xAD if !rep => Some(Instr::Lods { w: if opcode == 0xAC { 1 } else { w_full } }),
 				// ALU r/m, r and r, r/m
 				0x00..=0x3D if (opcode & 7) <= 5 => {
 					let alu = (opcode >> 3) & 7;
@@ -2032,7 +2066,7 @@ pub struct CompiledBatch {
 /// Compiles up to `MAX_BATCH_BLOCKS` starting from `seeds` into one valid WebAssembly module
 /// importing `env.memory` and `env.tlb_miss(va, is_write) -> i32`, exporting `run(entry_id, max_insns) -> i32`.
 pub fn compile_batch(
-	ram: &[u8],
+	ram: &Ram,
 	cr3: u32,
 	seeds: &[u32],
 	paging: bool,
@@ -2643,6 +2677,73 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 			Instr::Cmc => { em.w.lget(L_EFLAGS); em.w.u32c(FLAG_CF); em.w.u8(op::I32_XOR); em.w.lset(L_EFLAGS); count_acc += 1; }
 			Instr::Cld => { em.w.lget(L_EFLAGS); em.w.u32c(!FLAG_DF); em.w.u8(op::I32_AND); em.w.lset(L_EFLAGS); count_acc += 1; }
 			Instr::Std => { em.w.lget(L_EFLAGS); em.w.u32c(FLAG_DF); em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS); count_acc += 1; }
+			Instr::Cli => { em.w.lget(L_EFLAGS); em.w.u32c(!FLAG_IF); em.w.u8(op::I32_AND); em.w.lset(L_EFLAGS); count_acc += 1; }
+			Instr::Sti => { em.w.lget(L_EFLAGS); em.w.u32c(FLAG_IF); em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS); count_acc += 1; }
+			Instr::Pushfd => {
+				em.w.lget(L_EFLAGS); em.w.lset(L_TMP_A);
+				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
+				em.emit_store_mem(4, L_TMP_A, cur, 0);
+				em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				count_acc += 1;
+			}
+			Instr::Popfd { allow_if } => {
+				let mask = if *allow_if { 0x0CD5 | FLAG_IF } else { 0x0CD5 };
+				em.w.lget(L_ESP); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 0); em.w.u32c(mask); em.w.u8(op::I32_AND);
+				em.w.lget(L_EFLAGS); em.w.u32c(!mask); em.w.u8(op::I32_AND);
+				em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS);
+				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
+				count_acc += 1;
+			}
+			Instr::Pushad => {
+				// Save original ESP in L_TMP_B; push EAX,ECX,EDX,EBX,orig_ESP,EBP,ESI,EDI
+				em.w.lget(L_ESP); em.w.lset(L_TMP_B);
+				for i in 0..8u8 {
+					let src_loc = if i == 4 { L_TMP_B } else { WasmBuf::reg_local(i) };
+					em.w.lget(L_TMP_B); em.w.u32c(((i as u32) + 1) * 4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
+					em.emit_store_mem(4, src_loc, cur, 0);
+				}
+				em.w.lget(L_TMP_B); em.w.u32c(32); em.w.u8(op::I32_SUB); em.w.lset(L_ESP);
+				count_acc += 1;
+			}
+			Instr::Popad => {
+				// Guard against page-straddling stacks when paging is on so a TLB miss cannot
+				// leave EDI..ECX partially overwritten before the interpreter re-executes POPAD.
+				if em.paging {
+					if count_acc > 0 {
+						flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+					}
+					em.w.lget(L_ESP); em.w.u32c(0xFFF); em.w.u8(op::I32_AND);
+					em.w.u32c(0xFE0); em.w.u8(op::I32_GT_U);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(cur, EXIT_BAIL, 1);
+					em.w.u8(op::END);
+				}
+				// Pop EDI,ESI,EBP,(skip ESP),EBX,EDX,ECX,EAX
+				em.w.lget(L_ESP); em.w.lset(L_TMP_B);
+				for i in (0..8u8).rev() {
+					if i == 4 { continue; }
+					em.w.lget(L_TMP_B); em.w.u32c((7 - i as u32) * 4); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_load_mem(4, cur, 0);
+					em.w.lset(WasmBuf::reg_local(i));
+				}
+				em.w.lget(L_TMP_B); em.w.u32c(32); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
+				count_acc += 1;
+			}
+			Instr::Lods { w } => {
+				if em.is32 {
+					em.w.lget(L_ESI); em.w.lset(L_ADDR);
+				} else {
+					em.w.lget(L_ESI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_DS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				}
+				em.emit_load_mem(*w, cur, 0);
+				em.emit_set_reg(0, *w);
+				em.w.u32c(*w); em.w.i32c(-(*w as i32));
+				em.w.lget(L_EFLAGS); em.w.u32c(FLAG_DF); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::SELECT); em.w.lget(L_ESI); em.w.u8(op::I32_ADD);
+				em.emit_set_reg(6, if em.is32 { 4 } else { 2 });
+				count_acc += 1;
+			}
 			Instr::Cdq => {
 				em.w.lget(L_EAX); em.w.u32c(31); em.w.u8(op::I32_SHR_S); em.w.lset(L_EDX);
 				count_acc += 1;
@@ -2880,7 +2981,7 @@ mod tests {
 	#[test]
 	fn rep_stos_loop_uses_block_exit_and_emits_valid_wasm_header() {
 		// B9 10 00 00 00 (mov ecx, 16); F3 AB (rep stosd); C3 (ret)
-		let mut ram = vec![0u8; 0x20000];
+		let mut ram = Ram::zeroed(0x11_0000);
 		ram[0x1000..0x1008].copy_from_slice(&[0xB9, 0x10, 0x00, 0x00, 0x00, 0xF3, 0xAB, 0xC3]);
 		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, 0x100, false).expect("batch");
 		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
@@ -2891,7 +2992,7 @@ mod tests {
 	#[test]
 	fn compiles_32bit_tight_loop_and_discovers_cfg() {
 		// 0x1000: 83 E9 01 (sub ecx, 1); 75 FB (jne 0x1000); C3 (ret)
-		let mut ram = vec![0u8; 0x20000];
+		let mut ram = Ram::zeroed(0x11_0000);
 		ram[0x1000..0x1006].copy_from_slice(&[0x83, 0xE9, 0x01, 0x75, 0xFB, 0xC3]);
 		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, 0x100, false).expect("batch");
 		assert!(batch.entries.len() >= 2);
@@ -2902,7 +3003,7 @@ mod tests {
 	#[test]
 	fn compiles_16bit_real_mode_loop() {
 		// 0x1000: 49 (dec cx); 75 FD (jne 0x1000); C3 (ret)
-		let mut ram = vec![0u8; 0x20000];
+		let mut ram = Ram::zeroed(0x11_0000);
 		ram[0x1000..0x1004].copy_from_slice(&[0x49, 0x75, 0xFD, 0xC3]);
 		let batch = compile_batch(&ram, 0, &[0x1000], false, false, false, 0, false, 0x100, false).expect("batch");
 		assert!(batch.entries.len() >= 2);

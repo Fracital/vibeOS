@@ -2484,6 +2484,7 @@ dependencies = [
  "serde",
  "serde_json",
  "v8",
+ "vibe-cpu",
  "vibe-dev",
  "vibe-jit",
  "vibe-kernel",

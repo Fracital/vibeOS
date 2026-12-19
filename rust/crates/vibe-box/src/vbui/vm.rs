@@ -319,6 +319,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	e.set_host_cursor_active(true);
 	let engine_tag = |k: EngineKind| match k {
 		EngineKind::Native => "native",
+		EngineKind::Kvm => "kvm",
 		EngineKind::Legacy => "ts",
 		EngineKind::Rust | EngineKind::Node => "rust",
 	};

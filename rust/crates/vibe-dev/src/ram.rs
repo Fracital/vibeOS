@@ -466,6 +466,73 @@ impl Ram {
 		self.total_bytes > self.flat_len as u64
 	}
 
+	/// Returns a direct host pointer to the 4 KiB page containing physical address `pa` inside
+	/// flat or already-allocated chunked RAM. Returns `None` if `pa` is outside RAM or inside an
+	/// unallocated (all-zero) sparse chunk.
+	pub fn page_ptr_ro(&self, pa: u64) -> Option<*const u8> {
+		let page_pa = pa & !0xFFF;
+		if !self.contains_range(page_pa, 4096) {
+			return None;
+		}
+		let flat_end = self.len() as u64;
+		if page_pa + 4096 <= flat_end {
+			return Some(unsafe { self.as_ptr().add(page_pa as usize) });
+		}
+		let raw_idx = page_pa >> RAM_CHUNK_SHIFT;
+		let chunk_off = (page_pa & RAM_CHUNK_MASK) as usize;
+		if raw_idx >= MAX_CHUNK_INDEX as u64 {
+			return None;
+		}
+		let chunk = self.high.chunks.get(raw_idx as usize)?.as_deref()?;
+		if chunk_off + 4096 > chunk.len() {
+			return None;
+		}
+		Some(unsafe { chunk.as_ptr().add(chunk_off) })
+	}
+
+	/// Returns a writable host pointer to the 4 KiB page containing physical address `pa` inside
+	/// flat or chunked RAM, lazily allocating the backing 4 MiB chunk if `alloc_if_missing` is true.
+	pub fn page_ptr_mut(&mut self, pa: u64, alloc_if_missing: bool) -> Option<*mut u8> {
+		let page_pa = pa & !0xFFF;
+		if !self.contains_range(page_pa, 4096) {
+			return None;
+		}
+		let flat_end = self.len() as u64;
+		if page_pa + 4096 <= flat_end {
+			return Some(unsafe { self.as_mut_ptr().add(page_pa as usize) });
+		}
+		let raw_idx = page_pa >> RAM_CHUNK_SHIFT;
+		let chunk_off = (page_pa & RAM_CHUNK_MASK) as usize;
+		if raw_idx >= MAX_CHUNK_INDEX as u64 {
+			return None;
+		}
+		let chunk_idx = raw_idx as usize;
+		if self.high.chunks.get(chunk_idx).and_then(|c| c.as_ref()).is_none() {
+			if !alloc_if_missing {
+				return None;
+			}
+			let mut buf = Vec::new();
+			if buf.try_reserve_exact(RAM_CHUNK_SIZE).is_err() {
+				return None;
+			}
+			buf.resize(RAM_CHUNK_SIZE, 0);
+			if chunk_idx >= self.high.chunks.len() {
+				let grow = (chunk_idx + 1) - self.high.chunks.len();
+				if self.high.chunks.try_reserve(grow).is_err() {
+					return None;
+				}
+				self.high.chunks.resize_with(chunk_idx + 1, || None);
+			}
+			self.high.chunks[chunk_idx] = Some(buf.into_boxed_slice());
+			self.high.allocated += 1;
+		}
+		let chunk = self.high.chunks.get_mut(chunk_idx)?.as_deref_mut()?;
+		if chunk_off + 4096 > chunk.len() {
+			return None;
+		}
+		Some(unsafe { chunk.as_mut_ptr().add(chunk_off) })
+	}
+
 	/// Visits every non-zero `page_size`-byte page stored in `ChunkedRam` in ascending page order.
 	pub fn for_each_nonzero_chunk_page<'a, F: FnMut(u32, &'a [u8])>(&'a self, page_size: usize, f: F) {
 		self.high.for_each_nonzero_page(page_size, f);

@@ -1322,8 +1322,92 @@ pub(crate) fn plan(st: &JitState, opts: &Options) -> Option<Plan> {
 			}
 		}
 	}
-	for bb in &mut blocks {
-		let mut live = F_ALL;
+	let mut succs: Vec<[Option<usize>; 2]> = Vec::with_capacity(blocks.len());
+	let mut has_ext_exit: Vec<bool> = Vec::with_capacity(blocks.len());
+	for bb in &blocks {
+		let targets = bb_static_targets(bb);
+		let mut s = [None; 2];
+		let mut ext = false;
+		let is_uncond_jmp = bb.insns.last().is_some_and(|i| i.ins.mnemonic() == Mnemonic::Jmp && is_near_rel(&i.ins));
+		let is_cond = bb.insns.last().is_some_and(|i| {
+			matches!(
+				i.ins.mnemonic(),
+				Mnemonic::Jo
+					| Mnemonic::Jno
+					| Mnemonic::Jb
+					| Mnemonic::Jae
+					| Mnemonic::Je
+					| Mnemonic::Jne
+					| Mnemonic::Jbe
+					| Mnemonic::Ja
+					| Mnemonic::Js
+					| Mnemonic::Jns
+					| Mnemonic::Jp
+					| Mnemonic::Jnp
+					| Mnemonic::Jl
+					| Mnemonic::Jge
+					| Mnemonic::Jle
+					| Mnemonic::Jg
+					| Mnemonic::Loop
+					| Mnemonic::Loope
+					| Mnemonic::Loopne
+					| Mnemonic::Jcxz
+					| Mnemonic::Jecxz
+					| Mnemonic::Jrcxz
+			)
+		});
+		if !is_uncond_jmp && !is_cond {
+			// Dynamic/indirect/call/ret/non-branch terminator may exit the superblock.
+			ext = true;
+		}
+		for (k, t) in targets.into_iter().enumerate() {
+			match t {
+				Some(addr) => match blocks.iter().position(|b| b.start == addr) {
+					Some(dst) => s[k] = Some(dst),
+					None => ext = true,
+				},
+				None => {
+					if is_uncond_jmp || is_cond {
+						ext = true;
+					}
+				}
+			}
+		}
+		succs.push(s);
+		has_ext_exit.push(ext);
+	}
+	// Cross-block backward fixed-point dead-flag (EFLAGS) liveness across the entire superblock.
+	let mut live_in: Vec<u8> = vec![F_ALL; blocks.len()];
+	let mut live_out: Vec<u8> = vec![F_ALL; blocks.len()];
+	for _ in 0..8 {
+		let mut changed = false;
+		for bi in (0..blocks.len()).rev() {
+			let mut out = if has_ext_exit[bi] { F_ALL } else { 0 };
+			for dst in succs[bi].into_iter().flatten() {
+				out |= live_in[dst];
+			}
+			live_out[bi] = out;
+			let mut live = out;
+			let bb = &blocks[bi];
+			for i in (0..bb.insns.len()).rev() {
+				if insn_can_fault(&bb.insns[i]) {
+					live = F_ALL;
+				} else {
+					let (r, w) = insn_flag_rw(&bb.insns[i].ins);
+					live = (live & !w) | r;
+				}
+			}
+			if live != live_in[bi] {
+				live_in[bi] = live;
+				changed = true;
+			}
+		}
+		if !changed {
+			break;
+		}
+	}
+	for (bi, bb) in blocks.iter_mut().enumerate() {
+		let mut live = live_out[bi];
 		let mut la = vec![F_ALL; bb.insns.len()];
 		for i in (0..bb.insns.len()).rev() {
 			la[i] = live;
@@ -1443,6 +1527,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		}
 		Clc | Stc => (0, F_CF),
 		Cmc => (F_CF, F_CF),
+		Rcl | Rcr => (F_CF, F_CF | F_OF),
 		Bt | Bts | Btr | Btc => (0, F_CF),
 		Bsf | Bsr => (0, F_ZF),
 		Verr | Verw => (0, F_ZF),
@@ -1463,7 +1548,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		| Cwd | Cdq | Cqo | Cld | Std | Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1
 		| Prefetcht2 | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Clflush | Clflushopt | Reservednop | Pause
 		| Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Crc32 | Movbe | Push | Pop | Pusha | Pushad | Popa | Popad | Leave | Cli | Sti
-		| Movnti | Clts | Xgetbv | Stac | Clac => (0, 0),
+		| Movnti | Clts | Xgetbv | Stac | Clac | Enter | Lds | Les | Lfs | Lgs => (0, 0),
 		Ptest | Vptest | Vtestps | Vtestpd
 		| Pcmpestri | Pcmpestri64 | Pcmpestrm | Pcmpestrm64 | Pcmpistri | Pcmpistrm
 		| Vpcmpestri | Vpcmpestri64 | Vpcmpestrm | Vpcmpestrm64 | Vpcmpistri | Vpcmpistrm => (0, F_ALL),
@@ -2062,13 +2147,13 @@ impl Tr<'_, '_> {
 			let idx = self.b.ins().band_imm_s(h, JMP_CACHE_MASK as i64);
 			self.b.ins().ishl_imm_s(idx, 5) // sizeof(JmpEntry) == 32
 		};
-		let base = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_JMP_CACHE);
+		let base = self.b.ins().load(types::I64, MemFlagsData::trusted().with_readonly(true), self.st, OFF_JMP_CACHE);
 		let ent = self.b.ins().iadd(base, off);
-		let erip = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_RIP);
-		let egen = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_ENTRY_GEN);
-		let sgen = self.b.ins().load(types::I64, mf().with_readonly(true), self.st, OFF_JMP_GEN);
-		let elen = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_LEN);
-		let ef = self.b.ins().load(types::I64, mf(), ent, OFF_JMP_F);
+		let erip = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, OFF_JMP_RIP);
+		let egen = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, OFF_JMP_ENTRY_GEN);
+		let sgen = self.b.ins().load(types::I64, MemFlagsData::trusted().with_readonly(true), self.st, OFF_JMP_GEN);
+		let elen = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, OFF_JMP_LEN);
+		let ef = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, OFF_JMP_F);
 		let bv = self.b.use_var(self.budget);
 		let rip_ok = self.b.ins().icmp(IntCC::Equal, erip, target);
 		let gen_ok = self.b.ins().icmp(IntCC::Equal, egen, sgen);
@@ -2490,7 +2575,7 @@ impl Tr<'_, '_> {
 		let shifted = self.b.ins().ushr_imm_s(lin, 8);
 		let off = self.b.ins().band_imm_s(shifted, (TLB_MASK << 4) as i64); // sizeof(TlbEntry) == 16
 		let ent = self.b.ins().iadd(tlb, off);
-		let tag = self.b.ins().load(types::I64, mf(), ent, 0);
+		let tag = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 0);
 		let end = if size <= 1 { lin } else { self.b.ins().iadd_imm_s(lin, (size - 1) as i64) };
 		let end_page = self.b.ins().band_imm_s(end, !0xFFFi64);
 		let hit = self.b.ins().icmp(IntCC::Equal, tag, end_page);

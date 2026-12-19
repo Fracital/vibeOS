@@ -1767,7 +1767,8 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 	let Some(h) = (unsafe { host(h) }) else { return };
 	let Some(m) = h.machine.as_mut() else { return };
-	const JIT_EFLAGS_MASK: u64 = 0x0CD5; // CF, PF, AF, ZF, SF, DF, OF
+	let is_user = (h.jit.state.mode_flags & jit_emit::MODE_USER) != 0;
+	let eflags_mask: u64 = if is_user { 0x0CD5 } else { 0x0CD5 | 0x0200 }; // allow IF in CPL0
 	for i in 0..8 {
 		m.cpu.gpr[i] = h.jit.state.gpr[i] as u64;
 	}
@@ -1776,7 +1777,7 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 	} else {
 		(h.jit.state.eip & 0xFFFF) as u64
 	};
-	m.cpu.rflags = (m.cpu.rflags & !JIT_EFLAGS_MASK) | ((h.jit.state.eflags as u64) & JIT_EFLAGS_MASK);
+	m.cpu.rflags = (m.cpu.rflags & !eflags_mask) | ((h.jit.state.eflags as u64) & eflags_mask);
 	let exec = h.jit.state.executed as u64;
 	if exec > 0 {
 		m.total_instructions = m.total_instructions.saturating_add(exec);
@@ -1793,13 +1794,13 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_jit_fill_tlb(h: *mut Host, va: u32, is_write: u32) -> i32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
-	let Some(m) = h.machine.as_ref() else { return 0 };
+	let Some(m) = h.machine.as_mut() else { return 0 };
 	let flags = h.jit.state.mode_flags;
 	let paging = (flags & jit_emit::MODE_PAGING) != 0;
 	let pae = (flags & jit_emit::MODE_PAE) != 0;
 	let user = (flags & jit_emit::MODE_USER) != 0;
 	let cr3 = h.jit.state.cr3;
-	h.jit.fill_tlb(&m.board.hw.ram, cr3, va, paging, pae, is_write != 0, user)
+	h.jit.fill_tlb(&mut m.board.hw.ram, cr3, va, paging, pae, is_write != 0, user)
 }
 
 /// Compiles a batch of hot x86 basic blocks starting from `seeds_ptr[0..seed_count]` into a
@@ -1838,7 +1839,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch(
 		return std::ptr::null_mut();
 	};
 	for &page in &batch.code_pages {
-		h.jit.protect_code_page(page);
+		h.jit.protect_code_page(&m.board.hw.ram, page);
 	}
 	h.jit.last_meta.clear();
 	h.jit.last_meta.push(batch.entries.len() as u32);
