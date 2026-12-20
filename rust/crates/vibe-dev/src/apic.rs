@@ -164,17 +164,23 @@ impl LocalApic {
 
 	/// CPU cycles until the timer next reaches zero, or None when it cannot fire.
 	pub fn next_timer_deadline_cycles(&self) -> Option<f64> {
-		if self.timer_initial_count == 0 || self.timer_current_count == 0 {
+		let mode = (self.lvt_timer >> 17) & 3;
+		if self.timer_initial_count == 0 || (self.timer_current_count == 0 && mode != 1) {
 			return None;
 		}
 		if self.lvt_timer & 0x10000 != 0 {
 			return None;
 		}
-		if (self.lvt_timer >> 17) & 3 > 1 {
+		if mode > 1 {
 			return None;
 		}
+		let cur = if self.timer_current_count == 0 {
+			self.timer_initial_count
+		} else {
+			self.timer_current_count
+		};
 		let d = self.timer_divisor() as f64;
-		Some((self.timer_current_count as f64 * d - self.timer_cycle_accumulator).max(1.0))
+		Some((cur as f64 * d - self.timer_cycle_accumulator).max(1.0))
 	}
 
 	pub fn is_enabled(&self) -> bool {
@@ -236,12 +242,19 @@ impl LocalApic {
 
 	/// Advances the timer by `cycles` CPU cycles (LocalApic.tick).
 	pub fn tick_cycles(&mut self, cycles: f64) {
-		if !(cycles > 0.0) || self.timer_initial_count == 0 || self.timer_current_count == 0 {
+		if !(cycles > 0.0) || self.timer_initial_count == 0 {
 			return;
 		}
 		let mode = (self.lvt_timer >> 17) & 3;
 		if mode > 1 {
 			return;
+		}
+		if self.timer_current_count == 0 {
+			if mode != 1 {
+				return;
+			}
+			// Periodic mode with a non-zero initial count auto-reloads instead of stalling at 0.
+			self.timer_current_count = self.timer_initial_count;
 		}
 		let shift = self.timer_divisor_shift();
 		let d_int = 1u64 << shift;
@@ -578,6 +591,10 @@ impl LocalApic {
 		self.timer_current_count = u32_of(v, "timerCurrentCount", 0);
 		self.timer_divide_config = u32_of(v, "timerDivideConfig", 0) & 0x0B;
 		self.timer_cycle_accumulator = v["timerCycleAccumulator"].as_f64().unwrap_or(0.0).max(0.0);
+		if ((self.lvt_timer >> 17) & 3) == 1 && self.timer_initial_count != 0 && self.timer_current_count == 0 {
+			// Ensure periodic timers restored at count 0 reload so callers checking current_count != 0 tick them.
+			self.timer_current_count = self.timer_initial_count;
+		}
 	}
 }
 
@@ -859,5 +876,75 @@ impl Device for IoApic {
 
 	fn import_state(&mut self, v: &Value) {
 		self.import(v);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn periodic_timer_reloads_when_current_is_zero() {
+		let mut lapic = LocalApic::new(0);
+		lapic.svr = 0x1FF;
+		// Mode 1 (periodic), unmasked, vector 0x40, divisor 1 (code 0x0B).
+		lapic.lvt_timer = (1 << 17) | 0x40;
+		lapic.timer_divide_config = 0x0B;
+		lapic.timer_initial_count = 100;
+		lapic.timer_current_count = 0;
+
+		assert_eq!(lapic.next_timer_deadline_cycles(), Some(100.0));
+		lapic.tick_cycles(40.0);
+		assert_eq!(lapic.timer_current_count, 60);
+		assert_eq!(lapic.irr, [0; 8]);
+		lapic.tick_cycles(60.0);
+		assert_eq!(lapic.timer_current_count, 100);
+		assert_ne!(lapic.irr[2] & 1, 0, "periodic timer should raise vector 0x40");
+	}
+
+	#[test]
+	fn periodic_timer_import_reloads_zero_current_count() {
+		let mut lapic = LocalApic::new(0);
+		lapic.import(&json!({
+			"lvtTimer": (1u32 << 17) | 0x40,
+			"timerInitialCount": 500,
+			"timerCurrentCount": 0,
+			"timerDivideConfig": 0x0B,
+		}));
+		assert_eq!(lapic.timer_current_count, 500);
+	}
+
+	#[test]
+	fn oneshot_timer_never_reloads_when_current_is_zero() {
+		let mut lapic = LocalApic::new(0);
+		lapic.svr = 0x1FF;
+		// Mode 0 (one-shot), unmasked, vector 0x41.
+		lapic.lvt_timer = 0x41;
+		lapic.timer_divide_config = 0x0B;
+		lapic.timer_initial_count = 100;
+		lapic.timer_current_count = 0;
+
+		assert_eq!(lapic.next_timer_deadline_cycles(), None);
+		lapic.tick_cycles(150.0);
+		assert_eq!(lapic.timer_current_count, 0);
+		assert_eq!(lapic.irr, [0; 8]);
+
+		lapic.import(&json!({
+			"lvtTimer": 0x41,
+			"timerInitialCount": 500,
+			"timerCurrentCount": 0,
+			"timerDivideConfig": 0x0B,
+		}));
+		assert_eq!(lapic.timer_current_count, 0);
+	}
+
+	#[test]
+	fn masked_periodic_timer_has_no_deadline() {
+		let mut lapic = LocalApic::new(0);
+		lapic.lvt_timer = (1 << 17) | 0x10000 | 0xFD;
+		lapic.timer_divide_config = 0x0B;
+		lapic.timer_initial_count = 100;
+		lapic.timer_current_count = 0;
+		assert_eq!(lapic.next_timer_deadline_cycles(), None);
 	}
 }

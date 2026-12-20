@@ -30,8 +30,10 @@ use vibe_dev::machine::{BlockExecutor, Board};
 
 use crate::{Jit, JitState, JmpEntry, MemoryModel, Options, TlbEntry, JMP_CACHE_SIZE, SS, TLB_MASK, TLB_SIZE};
 
-/// Entries of a block address before it is compiled.
+/// Entries of a block address before it is compiled (single-threaded / fewer than 4 workers).
 pub const DEFAULT_HOT: u32 = 16;
+/// Entries of a block address before it is compiled when background workers >= 4.
+pub const DEFAULT_HOT_PARALLEL: u32 = 8;
 /// Background compile threads.
 pub const DEFAULT_WORKERS: usize = 8;
 
@@ -115,9 +117,11 @@ impl Default for Config {
 		fn env<T: std::str::FromStr>(k: &str) -> Option<T> {
 			std::env::var(k).ok().and_then(|v| v.parse().ok())
 		}
+		let workers: usize = env("VIBE_JIT_WORKERS").unwrap_or(DEFAULT_WORKERS);
+		let default_hot = if workers >= 4 { DEFAULT_HOT_PARALLEL } else { DEFAULT_HOT };
 		Config {
-			hot: env("VIBE_JIT_HOT").unwrap_or(DEFAULT_HOT),
-			workers: env("VIBE_JIT_WORKERS").unwrap_or(DEFAULT_WORKERS),
+			hot: env("VIBE_JIT_HOT").unwrap_or(default_hot),
+			workers,
 			aot: if std::env::var("VIBE_JIT_AOT").is_ok_and(|v| v == "0") { None } else { Some(crate::aot::default_dir()) },
 		}
 	}
@@ -127,6 +131,8 @@ impl Default for Config {
 const AOT_WRITE_EVERY: usize = 4096;
 
 const TLB_DIRTY_CAP: usize = 256;
+const TLB_GLOBAL_WORDS: usize = TLB_SIZE / 64;
+const LARGE_TLB_SIZE: usize = 16;
 const TLB_SLOTS: usize = 32;
 const VCPU_TRACK: usize = 64;
 
@@ -154,6 +160,9 @@ enum PendingTlbAction {
 	#[default]
 	None,
 	Invlpg(u64),
+	/// Non-global TLB flush (MOV CR3 with CR4.PGE set): keeps PTE.G entries valid.
+	FlushNonGlobal,
+	/// Full TLB flush (MOV CR0/CR4, MOV CR3 without CR4.PGE, INVPCID, LMSW, WRMSR).
 	FlushVcpuSlots,
 }
 
@@ -164,32 +173,93 @@ struct VcpuPending {
 	last_icount: u64,
 }
 
+/// Compact TLB action stored in `MissFast` (`Invlpg` is never cached with `left > 0`).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+enum CachedTlbAction {
+	#[default]
+	None = 0,
+	FlushNonGlobal = 1,
+	FlushVcpuSlots = 2,
+}
+
+impl CachedTlbAction {
+	#[inline(always)]
+	fn from_pending(action: PendingTlbAction) -> Self {
+		match action {
+			PendingTlbAction::None | PendingTlbAction::Invlpg(_) => Self::None,
+			PendingTlbAction::FlushNonGlobal => Self::FlushNonGlobal,
+			PendingTlbAction::FlushVcpuSlots => Self::FlushVcpuSlots,
+		}
+	}
+
+	#[inline(always)]
+	fn into_pending(self) -> PendingTlbAction {
+		match self {
+			Self::None => PendingTlbAction::None,
+			Self::FlushNonGlobal => PendingTlbAction::FlushNonGlobal,
+			Self::FlushVcpuSlots => PendingTlbAction::FlushVcpuSlots,
+		}
+	}
+}
+
 /// Direct-mapped cache entry for fast-pathing both stable misses (unsupported/queued) and
 /// cold blocks before touching TLB slots or copying `JitState`.
 #[derive(Clone, Copy)]
 struct MissFast {
 	tag: u64,
-	jit_gen: u64,
+	/// Holds `Jit::inval_generation()` for cold blocks (so unrelated installs do not thrash
+	/// the cache) and `Jit::generation()` for stable misses.
+	epoch: u64,
 	left: u16,
 	skipped: u16,
-	action: PendingTlbAction,
+	action: CachedTlbAction,
 	cold: bool,
 }
 
 impl MissFast {
 	const EMPTY: Self = Self {
 		tag: u64::MAX,
-		jit_gen: 0,
+		epoch: 0,
 		left: 0,
 		skipped: 0,
-		action: PendingTlbAction::None,
+		action: CachedTlbAction::None,
 		cold: false,
+	};
+}
+
+/// Cached 2 MiB / 4 MiB large-page translation for avoiding repeated 4-level page walks.
+#[derive(Clone, Copy)]
+struct LargeTlbEntry {
+	/// Virtual base address (aligned to `mask + 1`), or `u64::MAX` when empty.
+	vbase: u64,
+	/// Physical base address (aligned to `mask + 1`).
+	pbase: u64,
+	/// Page offset mask (`0x1F_FFFF` for 2 MiB, `0x3F_FFFF` for 4 MiB).
+	mask: u64,
+	/// True when the leaf entry has PTE.G set while CR4.PGE is enabled.
+	global: bool,
+	/// True after a `Write` access passed `cpu.sys.translate` (so W=1 and D=1).
+	writable_dirty: bool,
+}
+
+impl LargeTlbEntry {
+	const EMPTY: Self = Self {
+		vbase: u64::MAX,
+		pbase: 0,
+		mask: 0,
+		global: false,
+		writable_dirty: false,
 	};
 }
 
 struct TlbSlot {
 	tlb_r: Box<[TlbEntry; TLB_SIZE]>,
 	tlb_w: Box<[TlbEntry; TLB_SIZE]>,
+	tlb_r_global: Box<[u64; TLB_GLOBAL_WORDS]>,
+	tlb_w_global: Box<[u64; TLB_GLOBAL_WORDS]>,
+	large_tlb: Box<[LargeTlbEntry; LARGE_TLB_SIZE]>,
+	large_tlb_next: usize,
 	jmp_cache: Box<[JmpEntry; JMP_CACHE_SIZE]>,
 	tlb_r_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_r_len: usize,
@@ -198,9 +268,12 @@ struct TlbSlot {
 	tlb_key: TlbKey,
 	jmp_key: JmpKey,
 	jmp_gen: u64,
+	global_epoch: u64,
 	vcpu_mask: u64,
 	last_used: u64,
 	dirty: bool,
+	dirty_nonglobal: bool,
+	has_nonglobal_code: bool,
 	valid: bool,
 }
 
@@ -209,6 +282,10 @@ impl TlbSlot {
 		TlbSlot {
 			tlb_r: Box::new([TlbEntry::EMPTY; TLB_SIZE]),
 			tlb_w: Box::new([TlbEntry::EMPTY; TLB_SIZE]),
+			tlb_r_global: Box::new([0; TLB_GLOBAL_WORDS]),
+			tlb_w_global: Box::new([0; TLB_GLOBAL_WORDS]),
+			large_tlb: Box::new([LargeTlbEntry::EMPTY; LARGE_TLB_SIZE]),
+			large_tlb_next: 0,
 			jmp_cache: Box::new([JmpEntry::EMPTY; JMP_CACHE_SIZE]),
 			tlb_r_dirty: Box::new([0; TLB_DIRTY_CAP]),
 			tlb_r_len: 0,
@@ -217,9 +294,12 @@ impl TlbSlot {
 			tlb_key: (u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0),
 			jmp_key: (u64::MAX, 0, 0, 0, u64::MAX),
 			jmp_gen: 1,
+			global_epoch: 1,
 			vcpu_mask: 0,
 			last_used: 0,
 			dirty: true,
+			dirty_nonglobal: false,
+			has_nonglobal_code: false,
 			valid: false,
 		}
 	}
@@ -233,12 +313,21 @@ struct Ctx {
 	st: *mut JitState,
 	tlb_r: *mut TlbEntry,
 	tlb_w: *mut TlbEntry,
+	tlb_r_global: *mut u64,
+	tlb_w_global: *mut u64,
+	large_tlb: *mut LargeTlbEntry,
+	large_tlb_next: *mut usize,
+	has_nonglobal_code: *mut bool,
 	tlb_r_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_r_len: usize,
 	tlb_w_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_w_len: usize,
 	/// bytes of each watched physical page that compiled blocks came from (bit per byte)
 	code_map: crate::FastMap<u64, Box<[u64; 64]>>,
+	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+	fastmem_arena: *mut crate::fastmem::FastmemArena,
+	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+	fastmem_trap: *mut crate::fastmem::SmcTrap,
 }
 
 unsafe extern "C" fn fpu_sync_cb(st_ptr: *mut c_void) {
@@ -270,6 +359,10 @@ unsafe extern "C" fn on_code_install_cb(bus_ctx: *mut c_void, page: u64) {
 		if !c.board.is_null() {
 			(*c.board).hw.watch_code_page(page);
 		}
+		#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+		if !c.fastmem_arena.is_null() && !c.fastmem_trap.is_null() {
+			let _ = (*c.fastmem_trap).protect_page(&mut *c.fastmem_arena, page);
+		}
 		c.code_map.entry(page).or_insert_with(|| Box::new([0u64; 64]));
 	}
 }
@@ -299,6 +392,30 @@ pub struct JitExecutor {
 	/// VIBE_JIT_PROFILE: count the instructions left to the interpreter, by encoding
 	profile: bool,
 	misses: HashMap<String, u64>,
+	/// VIBE_JIT_PROFILE: exit reasons and RIPs from Jit::run() and early execute() returns
+	exit_reasons: HashMap<String, u64>,
+	exit_rips: HashMap<u64, u64>,
+	exit_runs: u64,
+	exit_retired_sum: u64,
+	budget_min: u64,
+	budget_max: u64,
+	budget_sum: u64,
+	tlb_slot_switches: u64,
+	hot_jmp_hits: u64,
+	hot_jmp_misses: u64,
+	cpl_switches: u64,
+	/// Cached VIBE_JIT_ARENA_MB limit (None = 512 MiB in 64-bit mode, 64 MiB otherwise)
+	max_arena_bytes: Option<usize>,
+	/// Cached VIBE_PERF_BREAKDOWN=1 flag (zero overhead when false)
+	perf_breakdown: bool,
+	perf_setup_ns: u64,
+	perf_run_ns: u64,
+	perf_post_ns: u64,
+	perf_aot_write_ns: u64,
+	perf_total_exec_ns: u64,
+	perf_calls: u64,
+	perf_early_none: u64,
+	perf_retired: u64,
 	/// direct-mapped cache of stable and cold misses before copying `JitState`
 	misses_fast: Box<[MissFast]>,
 	/// Per-context software TLB tables and indirect dispatch caches (LRU across vCPUs / CR3 / CPL).
@@ -309,18 +426,32 @@ pub struct JitExecutor {
 	overflow_pending: bool,
 	/// 1-bit-per-4KiB-page watched-code bitmap for unpaged flat-RAM writes.
 	code_watch: Vec<u8>,
-	/// Cached last fetch code-page translation to skip page walks across calls.
-	last_code_lin_page: u64,
-	last_code_phys_page: u64,
+	/// Cached fetch code-page translations to skip 4-level page walks across calls.
+	code_page_cache: [(u64, u64); CODE_PAGE_CACHE_SIZE],
 	last_code_tlb_key: TlbKey,
+	/// Opt-in `VIBE_JIT_FASTMEM=1` zero-copy `memfd` alias + `PROT_READ` SMC trapping.
+	fastmem_enabled: bool,
+	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+	fastmem_trap: Option<crate::fastmem::SmcTrap>,
+	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+	fastmem_arena: Option<crate::fastmem::FastmemArena>,
+	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+	fastmem_mapped: Option<(i32, usize)>,
+	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+	fastmem_dirty: Vec<u64>,
 }
 
-const MISS_SLOTS: usize = 4096;
+const MISS_BITS: u32 = 14;
+const MISS_SLOTS: usize = 1 << MISS_BITS; // 16384 entries (~384 KiB, fits in L2)
+const CODE_PAGE_CACHE_BITS: u32 = 6;
+const CODE_PAGE_CACHE_SIZE: usize = 1 << CODE_PAGE_CACHE_BITS;
+const CODE_PAGE_CACHE_MASK: usize = CODE_PAGE_CACHE_SIZE - 1;
 
 impl JitExecutor {
 	/// Writes the blocks compiled since the last write to the AOT cache.
 	pub fn write_aot(&mut self) {
 		let (Some(j), Some(db)) = (self.jit.as_mut(), self.aot_db.as_ref()) else { return };
+		let t0 = if self.perf_breakdown { Some(std::time::Instant::now()) } else { None };
 		let recs = j.take_aot_records();
 		match db.write(&recs) {
 			Ok(path) => {
@@ -331,13 +462,54 @@ impl JitExecutor {
 			}
 			Err(e) => eprintln!("[jit] AOT cache write failed: {e}"),
 		}
+		if let Some(t) = t0 {
+			self.perf_aot_write_ns = self.perf_aot_write_ns.saturating_add(t.elapsed().as_nanos() as u64);
+		}
 	}
 }
 
 impl Drop for JitExecutor {
 	fn drop(&mut self) {
 		self.write_aot();
+		if self.perf_breakdown {
+			eprintln!(
+				"[jit-breakdown] jit_run_ms={:.3} jit_setup_ms={:.3} jit_post_ms={:.3} jit_aot_write_ms={:.3} jit_total_exec_ms={:.3} jit_calls={} jit_early_none={} jit_retired={}",
+				self.perf_run_ns as f64 / 1e6,
+				self.perf_setup_ns as f64 / 1e6,
+				self.perf_post_ns as f64 / 1e6,
+				self.perf_aot_write_ns as f64 / 1e6,
+				self.perf_total_exec_ns as f64 / 1e6,
+				self.perf_calls,
+				self.perf_early_none,
+				self.perf_retired,
+			);
+		}
 		if self.profile {
+			let avg_ret = if self.exit_runs > 0 { self.exit_retired_sum as f64 / self.exit_runs as f64 } else { 0.0 };
+			let avg_bud = if self.exit_runs > 0 { self.budget_sum as f64 / self.exit_runs as f64 } else { 0.0 };
+			let min_bud = if self.budget_min == u64::MAX { 0 } else { self.budget_min };
+			eprintln!(
+				"[jit-exit] runs={} avg_retired={:.1} budget_avg={:.1} budget_min={} budget_max={} hot_jmp_hit={} hot_jmp_miss={} slot_switch={} cpl_switch={}",
+				self.exit_runs,
+				avg_ret,
+				avg_bud,
+				min_bud,
+				self.budget_max,
+				self.hot_jmp_hits,
+				self.hot_jmp_misses,
+				self.tlb_slot_switches,
+				self.cpl_switches,
+			);
+			let mut er: Vec<_> = self.exit_reasons.iter().collect();
+			er.sort_by(|a, b| b.1.cmp(a.1));
+			for (k, n) in er.iter().take(25) {
+				eprintln!("[jit-exit] reason {n:>9} {k}");
+			}
+			let mut rips: Vec<_> = self.exit_rips.iter().collect();
+			rips.sort_by(|a, b| b.1.cmp(a.1));
+			for (rip, n) in rips.iter().take(10) {
+				eprintln!("[jit-exit] rip    {n:>9} 0x{rip:016x}");
+			}
 			let mut v: Vec<_> = self.misses.iter().collect();
 			v.sort_by(|a, b| b.1.cmp(a.1));
 			for (k, n) in v.iter().take(40) {
@@ -362,9 +534,15 @@ impl JitExecutor {
 	}
 
 	pub fn with_config(cfg: Config) -> JitExecutor {
-		let mut slots: Vec<TlbSlot> = (0..TLB_SLOTS).map(|_| TlbSlot::new()).collect();
+		let mut slots: Vec<TlbSlot> = Vec::with_capacity(TLB_SLOTS);
+		slots.push(TlbSlot::new());
 		let tlb_r_ptr = slots[0].tlb_r.as_mut_ptr();
 		let tlb_w_ptr = slots[0].tlb_w.as_mut_ptr();
+		let tlb_r_global_ptr = slots[0].tlb_r_global.as_mut_ptr();
+		let tlb_w_global_ptr = slots[0].tlb_w_global.as_mut_ptr();
+		let large_tlb_ptr = slots[0].large_tlb.as_mut_ptr();
+		let large_tlb_next_ptr: *mut usize = &mut slots[0].large_tlb_next;
+		let has_nonglobal_code_ptr: *mut bool = &mut slots[0].has_nonglobal_code;
 		let jmp_cache_ptr = slots[0].jmp_cache.as_mut_ptr();
 		let mut st = Box::new(JitState::new(32));
 		st.bus_read = Some(bus_read);
@@ -374,6 +552,8 @@ impl JitExecutor {
 		st.probe = Some(probe);
 		st.seg_load = Some(seg_load);
 		st.seg_ver = Some(seg_ver);
+		st.hle_cb = Some(hle_cb);
+		st.out8_cb = Some(out8_cb);
 		st.tlb_r = tlb_r_ptr;
 		st.tlb_w = tlb_w_ptr;
 		st.jmp_cache = jmp_cache_ptr;
@@ -387,11 +567,20 @@ impl JitExecutor {
 				st: std::ptr::null_mut(),
 				tlb_r: tlb_r_ptr,
 				tlb_w: tlb_w_ptr,
+				tlb_r_global: tlb_r_global_ptr,
+				tlb_w_global: tlb_w_global_ptr,
+				large_tlb: large_tlb_ptr,
+				large_tlb_next: large_tlb_next_ptr,
+				has_nonglobal_code: has_nonglobal_code_ptr,
 				tlb_r_dirty: Box::new([0; TLB_DIRTY_CAP]),
 				tlb_r_len: 0,
 				tlb_w_dirty: Box::new([0; TLB_DIRTY_CAP]),
 				tlb_w_len: 0,
 				code_map: Default::default(),
+				#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+				fastmem_arena: std::ptr::null_mut(),
+				#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+				fastmem_trap: std::ptr::null_mut(),
 			}),
 			blocks_seen: 0,
 			compile_ns_seen: 0,
@@ -403,6 +592,30 @@ impl JitExecutor {
 			aot_dir: cfg.aot,
 			aot_db: None,
 			misses: HashMap::new(),
+			exit_reasons: HashMap::new(),
+			exit_rips: HashMap::new(),
+			exit_runs: 0,
+			exit_retired_sum: 0,
+			budget_min: u64::MAX,
+			budget_max: 0,
+			budget_sum: 0,
+			tlb_slot_switches: 0,
+			hot_jmp_hits: 0,
+			hot_jmp_misses: 0,
+			cpl_switches: 0,
+			max_arena_bytes: std::env::var("VIBE_JIT_ARENA_MB")
+				.ok()
+				.and_then(|v| v.parse::<usize>().ok())
+				.map(|mb| mb.max(8) * 1024 * 1024),
+			perf_breakdown: std::env::var("VIBE_PERF_BREAKDOWN").is_ok_and(|v| v == "1"),
+			perf_setup_ns: 0,
+			perf_run_ns: 0,
+			perf_post_ns: 0,
+			perf_aot_write_ns: 0,
+			perf_total_exec_ns: 0,
+			perf_calls: 0,
+			perf_early_none: 0,
+			perf_retired: 0,
 			misses_fast: vec![MissFast::EMPTY; MISS_SLOTS].into_boxed_slice(),
 			slots,
 			active_slot: 0,
@@ -410,11 +623,142 @@ impl JitExecutor {
 			vcpu_pending: [VcpuPending::default(); VCPU_TRACK],
 			overflow_pending: false,
 			code_watch: Vec::new(),
-			last_code_lin_page: u64::MAX,
-			last_code_phys_page: 0,
+			code_page_cache: [(u64::MAX, 0); CODE_PAGE_CACHE_SIZE],
 			last_code_tlb_key: (u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0),
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			fastmem_enabled: std::env::var_os("VIBE_JIT_FASTMEM").is_none_or(|v| v != "0"),
+			#[cfg(not(all(unix, target_os = "linux", target_arch = "x86_64")))]
+			fastmem_enabled: false,
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			fastmem_trap: None,
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			fastmem_arena: None,
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			fastmem_mapped: None,
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			fastmem_dirty: Vec::new(),
 		}
 	}
+
+	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+	fn ensure_fastmem(&mut self, board: &Board) -> bool {
+		if !self.fastmem_enabled {
+			return false;
+		}
+		let Some(fd) = board.hw.ram.backing_fd() else {
+			return false;
+		};
+		let aligned_len = board.hw.ram.len() & !(crate::fastmem::FASTMEM_PAGE_SIZE - 1);
+		if aligned_len == 0 {
+			return false;
+		}
+		if self.fastmem_arena.is_none() {
+			let Ok(arena) = crate::fastmem::FastmemArena::new_4gib() else {
+				self.fastmem_enabled = false;
+				return false;
+			};
+			let max_pages = aligned_len / crate::fastmem::FASTMEM_PAGE_SIZE;
+			let Ok(trap) = crate::fastmem::SmcTrap::register(&arena, max_pages) else {
+				self.fastmem_enabled = false;
+				return false;
+			};
+			self.fastmem_arena = Some(arena);
+			self.fastmem_trap = Some(trap);
+		}
+		if self.fastmem_mapped != Some((fd, aligned_len)) {
+			let arena = self.fastmem_arena.as_mut().unwrap();
+			let trap = self.fastmem_trap.as_mut().unwrap();
+			trap.unprotect_all(arena);
+			if arena.map_fd_shared(0, aligned_len, fd).is_err() {
+				self.fastmem_enabled = false;
+				self.fastmem_trap = None;
+				self.fastmem_arena = None;
+				self.fastmem_mapped = None;
+				return false;
+			}
+			let max_pages = aligned_len / crate::fastmem::FASTMEM_PAGE_SIZE;
+			trap.ensure_pages(max_pages);
+			self.fastmem_mapped = Some((fd, aligned_len));
+			// Re-protect all currently watched code pages against the new alias mapping.
+			let pages: Vec<u64> = self.ctx.code_map.keys().copied().collect();
+			for page in pages {
+				let _ = trap.protect_page(arena, page);
+			}
+		}
+		true
+	}
+
+	#[cfg(not(all(unix, target_os = "linux", target_arch = "x86_64")))]
+	fn ensure_fastmem(&mut self, _board: &Board) -> bool {
+		false
+	}
+
+	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+	fn drain_fastmem_dirty(&mut self, board: &mut Board) {
+		let (Some(trap), Some(arena)) = (self.fastmem_trap.as_mut(), self.fastmem_arena.as_mut()) else {
+			return;
+		};
+		self.fastmem_dirty.clear();
+		let overflow = trap.drain_dirty(&mut self.fastmem_dirty);
+		if overflow {
+			if let Some(j) = self.jit.as_mut() {
+				j.flush();
+			}
+			self.ctx.code_map.clear();
+			self.code_watch.fill(0);
+			board.hw.code_pages.clear();
+			trap.unprotect_all(arena);
+			self.mark_all_slots_dirty();
+			self.misses_fast.fill(MissFast::EMPTY);
+			STATS.flushes.fetch_add(1, Ordering::Relaxed);
+			self.fastmem_dirty.clear();
+			return;
+		}
+		if self.fastmem_dirty.is_empty() {
+			return;
+		}
+		self.fastmem_dirty.sort_unstable();
+		self.fastmem_dirty.dedup();
+		let ram: &[u8] = &board.hw.ram;
+		let dirty = std::mem::take(&mut self.fastmem_dirty);
+		let mut watch_pages: Vec<u64> = Vec::new();
+		for &page in &dirty {
+			let p = page as usize;
+			let now = ram.get(p..p + 0x1000).unwrap_or(&[]);
+			let ranges = match self.jit.as_mut() {
+				Some(j) => j.page_written(page, now),
+				None => Some(Vec::new()),
+			};
+			match ranges {
+				None => {
+					watch_pages.push(page);
+					let _ = trap.protect_page(arena, page);
+				}
+				Some(r) if r.is_empty() => {
+					self.ctx.code_map.remove(&page);
+					Self::set_code_watch(&mut self.code_watch, page, false);
+				}
+				Some(r) => {
+					let m = self.ctx.code_map.entry(page).or_insert_with(|| Box::new([0u64; 64]));
+					**m = [0u64; 64];
+					for (o, n) in r {
+						mark(m, o as usize, n as usize);
+					}
+					watch_pages.push(page);
+					let _ = trap.protect_page(arena, page);
+				}
+			}
+		}
+		for page in watch_pages {
+			board.hw.watch_code_page(page);
+		}
+		let mut dirty = dirty;
+		dirty.clear();
+		self.fastmem_dirty = dirty;
+	}
+
+	#[cfg(not(all(unix, target_os = "linux", target_arch = "x86_64")))]
+	fn drain_fastmem_dirty(&mut self, _board: &mut Board) {}
 
 fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 	let pg = (page >> 12) as usize;
@@ -443,14 +787,27 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 	}
 
 	fn invalidate_code_page_cache(&mut self) {
-		self.last_code_lin_page = u64::MAX;
+		self.code_page_cache = [(u64::MAX, 0); CODE_PAGE_CACHE_SIZE];
+		self.last_code_tlb_key = (u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0);
 	}
 
-	fn translate_code_page_cached(&mut self, cpu: &mut Cpu, board: &mut Board, lin: u64) -> Option<u64> {
+	fn translate_code_page_with_key(
+		&mut self,
+		cpu: &mut Cpu,
+		board: &mut Board,
+		lin: u64,
+		tlb_key: TlbKey,
+	) -> Option<u64> {
 		let lp = lin & !0xFFF;
-		let tlb_key = Self::tlb_key_of(cpu, board);
-		if lp == self.last_code_lin_page && self.last_code_tlb_key == tlb_key {
-			return Some(self.last_code_phys_page);
+		let slot = (((lp >> 12) as usize) ^ ((lp >> 20) as usize)) & CODE_PAGE_CACHE_MASK;
+		if self.last_code_tlb_key == tlb_key {
+			let (cached_lp, cached_pp) = self.code_page_cache[slot];
+			if cached_lp == lp {
+				return Some(cached_pp);
+			}
+		} else {
+			self.code_page_cache = [(u64::MAX, 0); CODE_PAGE_CACHE_SIZE];
+			self.last_code_tlb_key = tlb_key;
 		}
 		let phys_page = if !cpu.sys.paging() {
 			(if board.hw.chip.a20 { lin } else { lin & !0x10_0000 }) & !0xFFF
@@ -465,10 +822,36 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				}
 			}
 		};
-		self.last_code_lin_page = lp;
-		self.last_code_phys_page = phys_page;
-		self.last_code_tlb_key = tlb_key;
+		self.code_page_cache[slot] = (lp, phys_page);
 		Some(phys_page)
+	}
+
+	fn translate_code_page_cached(&mut self, cpu: &mut Cpu, board: &mut Board, lin: u64) -> Option<u64> {
+		let tlb_key = Self::tlb_key_of(cpu, board);
+		self.translate_code_page_with_key(cpu, board, lin, tlb_key)
+	}
+
+	#[inline(always)]
+	fn is_global_bit(words: &[u64; TLB_GLOBAL_WORDS], idx: usize) -> bool {
+		(words[idx >> 6] & (1u64 << (idx & 63))) != 0
+	}
+
+	#[inline(always)]
+	unsafe fn set_global_bit_raw(words: *mut u64, idx: usize, global: bool) {
+		unsafe {
+			let p = words.add(idx >> 6);
+			let mask = 1u64 << (idx & 63);
+			if global {
+				*p |= mask;
+			} else {
+				*p &= !mask;
+			}
+		}
+	}
+
+	#[inline(always)]
+	fn clear_global_bit(words: &mut [u64; TLB_GLOBAL_WORDS], idx: usize) {
+		words[idx >> 6] &= !(1u64 << (idx & 63));
 	}
 
 	fn mark_all_slots_dirty(&mut self) {
@@ -492,6 +875,23 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		self.invalidate_code_page_cache();
 	}
 
+	fn mark_vcpu_slots_nonglobal_dirty(&mut self, apic_id: usize) {
+		if apic_id >= VCPU_TRACK {
+			for s in &mut self.slots {
+				s.dirty_nonglobal = true;
+			}
+			self.invalidate_code_page_cache();
+			return;
+		}
+		let bit = 1u64 << apic_id;
+		for s in &mut self.slots {
+			if s.vcpu_mask & bit != 0 {
+				s.dirty_nonglobal = true;
+			}
+		}
+		self.invalidate_code_page_cache();
+	}
+
 	fn switch_to_slot(&mut self, slot_idx: usize) {
 		if slot_idx == self.active_slot {
 			return;
@@ -510,13 +910,24 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 
 		let tlb_r_ptr = new.tlb_r.as_mut_ptr();
 		let tlb_w_ptr = new.tlb_w.as_mut_ptr();
+		let tlb_r_global_ptr = new.tlb_r_global.as_mut_ptr();
+		let tlb_w_global_ptr = new.tlb_w_global.as_mut_ptr();
+		let large_tlb_ptr = new.large_tlb.as_mut_ptr();
+		let large_tlb_next_ptr: *mut usize = &mut new.large_tlb_next;
+		let has_nonglobal_code_ptr: *mut bool = &mut new.has_nonglobal_code;
 		let jmp_cache_ptr = new.jmp_cache.as_mut_ptr();
 		self.ctx.tlb_r = tlb_r_ptr;
 		self.ctx.tlb_w = tlb_w_ptr;
+		self.ctx.tlb_r_global = tlb_r_global_ptr;
+		self.ctx.tlb_w_global = tlb_w_global_ptr;
+		self.ctx.large_tlb = large_tlb_ptr;
+		self.ctx.large_tlb_next = large_tlb_next_ptr;
+		self.ctx.has_nonglobal_code = has_nonglobal_code_ptr;
 		self.st.tlb_r = tlb_r_ptr;
 		self.st.tlb_w = tlb_w_ptr;
 		self.st.jmp_cache = jmp_cache_ptr;
 		self.st.jmp_gen = new.jmp_gen;
+		self.st.tlb_global_epoch = new.global_epoch;
 		self.active_slot = slot_idx;
 	}
 
@@ -533,6 +944,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		}
 		self.ctx.tlb_r_len = 0;
 		slot.tlb_r_len = 0;
+		slot.tlb_r_global.fill(0);
 		if self.ctx.tlb_w_len > TLB_DIRTY_CAP {
 			for e in slot.tlb_w.iter_mut() {
 				e.tag = u64::MAX;
@@ -544,6 +956,81 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		}
 		self.ctx.tlb_w_len = 0;
 		slot.tlb_w_len = 0;
+		slot.tlb_w_global.fill(0);
+		for e in slot.large_tlb.iter_mut() {
+			e.vbase = u64::MAX;
+		}
+		slot.large_tlb_next = 0;
+		slot.has_nonglobal_code = false;
+		let next_global = slot.global_epoch.wrapping_add(1);
+		slot.global_epoch = if next_global == 0 { 1 } else { next_global };
+		self.st.tlb_global_epoch = slot.global_epoch;
+	}
+
+	/// Drops only non-global entries in the active slot, preserving PTE.G entries.
+	/// Returns true when any entry (or non-global code page) was invalidated.
+	fn flush_active_slot_nonglobal(&mut self) -> bool {
+		let slot = &mut self.slots[self.active_slot];
+		let mut dropped = false;
+		if self.ctx.tlb_r_len > TLB_DIRTY_CAP {
+			for (idx, e) in slot.tlb_r.iter_mut().enumerate() {
+				if e.tag != u64::MAX && !Self::is_global_bit(&slot.tlb_r_global, idx) {
+					e.tag = u64::MAX;
+					dropped = true;
+				}
+			}
+		} else {
+			let mut keep = 0usize;
+			for i in 0..self.ctx.tlb_r_len {
+				let idx = self.ctx.tlb_r_dirty[i] as usize;
+				if Self::is_global_bit(&slot.tlb_r_global, idx) {
+					self.ctx.tlb_r_dirty[keep] = idx as u16;
+					keep += 1;
+				} else {
+					if slot.tlb_r[idx].tag != u64::MAX {
+						dropped = true;
+					}
+					slot.tlb_r[idx].tag = u64::MAX;
+				}
+			}
+			self.ctx.tlb_r_len = keep;
+			slot.tlb_r_len = keep;
+		}
+		if self.ctx.tlb_w_len > TLB_DIRTY_CAP {
+			for (idx, e) in slot.tlb_w.iter_mut().enumerate() {
+				if e.tag != u64::MAX && !Self::is_global_bit(&slot.tlb_w_global, idx) {
+					e.tag = u64::MAX;
+					dropped = true;
+				}
+			}
+		} else {
+			let mut keep = 0usize;
+			for i in 0..self.ctx.tlb_w_len {
+				let idx = self.ctx.tlb_w_dirty[i] as usize;
+				if Self::is_global_bit(&slot.tlb_w_global, idx) {
+					self.ctx.tlb_w_dirty[keep] = idx as u16;
+					keep += 1;
+				} else {
+					if slot.tlb_w[idx].tag != u64::MAX {
+						dropped = true;
+					}
+					slot.tlb_w[idx].tag = u64::MAX;
+				}
+			}
+			self.ctx.tlb_w_len = keep;
+			slot.tlb_w_len = keep;
+		}
+		if slot.has_nonglobal_code {
+			dropped = true;
+			slot.has_nonglobal_code = false;
+		}
+		for e in slot.large_tlb.iter_mut() {
+			if e.vbase != u64::MAX && !e.global {
+				e.vbase = u64::MAX;
+				dropped = true;
+			}
+		}
+		dropped
 	}
 
 	fn invlpg_active_slot(&mut self, va: u64) {
@@ -551,8 +1038,17 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		let slot = &mut self.slots[self.active_slot];
 		slot.tlb_r[idx].tag = u64::MAX;
 		slot.tlb_w[idx].tag = u64::MAX;
-		if (va & !0xFFF) == self.last_code_lin_page {
-			self.last_code_lin_page = u64::MAX;
+		Self::clear_global_bit(&mut slot.tlb_r_global, idx);
+		Self::clear_global_bit(&mut slot.tlb_w_global, idx);
+		for e in slot.large_tlb.iter_mut() {
+			if e.vbase != u64::MAX && (va & !e.mask) == e.vbase {
+				e.vbase = u64::MAX;
+			}
+		}
+		let lp = va & !0xFFF;
+		let cslot = (((lp >> 12) as usize) ^ ((lp >> 20) as usize)) & CODE_PAGE_CACHE_MASK;
+		if self.code_page_cache[cslot].0 == lp {
+			self.code_page_cache[cslot].0 = u64::MAX;
 		}
 	}
 
@@ -654,10 +1150,18 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 			};
 		}
 		match ins.mnemonic() {
-			// TlbSlot mixes global and non-global entries across CPLs and CR3s, so MOV CR3 must
-			// dirty every slot on this vCPU (including CPL=3 user slots) even when CR4.PGE is set.
+			// When CR4.PGE is enabled, MOV CR3 only invalidates non-global entries so PTE.G
+			// kernel mappings stay warm. CR0/CR4 (including CR4.PGE toggles), INVPCID, LMSW,
+			// and WRMSR bump the global epoch via FlushVcpuSlots.
+			Mnemonic::Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::CR3 => {
+				if cpu.sys.cr4 & CR4_PGE != 0 {
+					PendingTlbAction::FlushNonGlobal
+				} else {
+					PendingTlbAction::FlushVcpuSlots
+				}
+			}
 			Mnemonic::Mov
-				if ins.op0_kind() == OpKind::Register && matches!(ins.op0_register(), Register::CR0 | Register::CR3 | Register::CR4) =>
+				if ins.op0_kind() == OpKind::Register && matches!(ins.op0_register(), Register::CR0 | Register::CR4) =>
 			{
 				PendingTlbAction::FlushVcpuSlots
 			}
@@ -670,6 +1174,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		}
 	}
 
+	#[inline(always)]
 	fn record_interp_miss(&mut self, cpu: &Cpu, apic_id: usize, action: PendingTlbAction) {
 		if apic_id < VCPU_TRACK {
 			self.vcpu_pending[apic_id] = VcpuPending {
@@ -690,7 +1195,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		apic_id: usize,
 		miss_slot: usize,
 		tag: u64,
-		jit_gen: u64,
+		epoch: u64,
 		lin: u64,
 		code_page: u64,
 		left: u16,
@@ -699,7 +1204,14 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		let action = Self::classify_interp_tlb_action_at(cpu, board, lin, code_page);
 		// Never cache a resolved INVLPG target VA in MissFast because registers can change.
 		let cached_left = if matches!(action, PendingTlbAction::Invlpg(_)) { 0 } else { left };
-		self.misses_fast[miss_slot] = MissFast { tag, jit_gen, left: cached_left, skipped: 0, action, cold };
+		self.misses_fast[miss_slot] = MissFast {
+			tag,
+			epoch,
+			left: cached_left,
+			skipped: 0,
+			action: CachedTlbAction::from_pending(action),
+			cold,
+		};
 		self.record_interp_miss(cpu, apic_id, action);
 		STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 	}
@@ -711,6 +1223,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 			^ cpu.seg[vibe_cpu::CS].base.rotate_left(31)
 			^ ((cpu.seg[vibe_cpu::CS].limit as u64) << 7)
 			^ ((cpu.sys.cr0 & CR0_PG) << 20)
+			^ ((cpu.sys.cr4 & CR4_PGE) << 51)
 			^ ((cpu.seg[SS].big as u64) << 61)
 			^ ((cpu.sys.cpl as u64) << 59)
 	}
@@ -802,12 +1315,67 @@ fn plain(board: &Board, phys: u64, n: usize) -> bool {
 	end <= 0xA0000 || (phys >= 0x10_0000 && end <= board.hw.ram.len() as u64)
 }
 
+#[inline(always)]
+unsafe fn large_tlb_lookup(c: &Ctx, lin: u64, acc: Access) -> Option<(u64, bool)> {
+	if !matches!(acc, Access::Read | Access::Write) {
+		return None;
+	}
+	let need_write = matches!(acc, Access::Write);
+	unsafe {
+		for i in 0..LARGE_TLB_SIZE {
+			let e = *c.large_tlb.add(i);
+			if e.vbase != u64::MAX && (lin & !e.mask) == e.vbase {
+				if need_write && !e.writable_dirty {
+					return None;
+				}
+				return Some((e.pbase | (lin & e.mask), e.global));
+			}
+		}
+	}
+	None
+}
+
+#[inline(always)]
+unsafe fn large_tlb_insert(c: &Ctx, lin: u64, phys: u64, large_shift: u8, global: bool, is_write: bool) {
+	let mask = (1u64 << large_shift) - 1;
+	let vbase = lin & !mask;
+	let pbase = phys & !mask;
+	unsafe {
+		for i in 0..LARGE_TLB_SIZE {
+			let e = &mut *c.large_tlb.add(i);
+			if e.vbase == vbase && e.mask == mask {
+				e.pbase = pbase;
+				e.global = global;
+				if is_write {
+					e.writable_dirty = true;
+				}
+				return;
+			}
+		}
+		for i in 0..LARGE_TLB_SIZE {
+			let e = &mut *c.large_tlb.add(i);
+			if e.vbase == u64::MAX {
+				*e = LargeTlbEntry { vbase, pbase, mask, global, writable_dirty: is_write };
+				return;
+			}
+		}
+		let next = *c.large_tlb_next;
+		*c.large_tlb.add(next) = LargeTlbEntry { vbase, pbase, mask, global, writable_dirty: is_write };
+		*c.large_tlb_next = (next + 1) & (LARGE_TLB_SIZE - 1);
+	}
+}
+
 /// Data translation the way the interpreter's xlate does it.
-unsafe fn xlate(c: &Ctx, lin: u64, acc: Access) -> Option<u64> {
+/// Returns `(phys, Some(is_global))` when served by the large-page TLB or unpaged mode,
+/// or `(phys, None)` when resolved via `cpu.sys.translate`.
+unsafe fn xlate(c: &Ctx, lin: u64, acc: Access) -> Option<(u64, Option<bool>)> {
 	let cpu = unsafe { &mut *c.cpu };
 	let board = unsafe { &mut *c.board };
 	if !cpu.sys.paging() {
-		return Some(lin);
+		return Some((lin, Some(false)));
+	}
+	if let Some((phys, global)) = unsafe { large_tlb_lookup(c, lin, acc) } {
+		return Some((phys, Some(global)));
 	}
 	let cpl = cpu.sys.cpl;
 	let cr2 = cpu.sys.cr2;
@@ -815,7 +1383,7 @@ unsafe fn xlate(c: &Ctx, lin: u64, acc: Access) -> Option<u64> {
 	// changes nothing here
 	let r = cpu.sys.translate(board, lin, acc, cpl);
 	match r {
-		Ok(p) => Some(p),
+		Ok(p) => Some((p, None)),
 		Err(_) => {
 			// the interpreter re-executes the instruction and sets CR2 itself if it faults
 			cpu.sys.cr2 = cr2;
@@ -836,14 +1404,103 @@ fn direct_write(board: &Board, phys: u64, n: usize) -> bool {
 	phys >= lfb && end <= lfb + board.hw.svga.vram.len() as u64
 }
 
+#[derive(Clone, Copy)]
+struct PageInfo {
+	global: bool,
+	/// 0 for 4 KiB pages, 21 for 2 MiB large pages, 22 for 4 MiB large pages.
+	large_shift: u8,
+}
+
+/// Returns global and large-page (2 MiB / 4 MiB) metadata for `lin` by walking the page tables.
+/// Called only on software TLB fill / code_xlate misses.
+fn inspect_page(cpu: &Cpu, board: &mut Board, lin: u64) -> PageInfo {
+	let pge = (cpu.sys.cr4 & CR4_PGE) != 0;
+	if !cpu.sys.paging() {
+		return PageInfo { global: false, large_shift: 0 };
+	}
+	const P: u64 = 1 << 0;
+	const PS: u64 = 1 << 7;
+	const G: u64 = 1 << 8;
+	const ADDR_MASK_64: u64 = 0x000F_FFFF_FFFF_F000;
+	let read_u64 = |board: &mut Board, pa: u64| -> Option<u64> {
+		let mut buf = [0u8; 8];
+		if board.read(pa, &mut buf) { Some(u64::from_le_bytes(buf)) } else { None }
+	};
+	let read_u32 = |board: &mut Board, pa: u64| -> Option<u32> {
+		let mut buf = [0u8; 4];
+		if board.read(pa, &mut buf) { Some(u32::from_le_bytes(buf)) } else { None }
+	};
+	if (cpu.sys.efer & EFER_LMA) != 0 {
+		let pml4e = match read_u64(board, (cpu.sys.cr3 & ADDR_MASK_64) + ((lin >> 39) & 0x1FF) * 8) {
+			Some(v) if v & P != 0 => v,
+			_ => return PageInfo { global: false, large_shift: 0 },
+		};
+		let pdpte = match read_u64(board, (pml4e & ADDR_MASK_64) + ((lin >> 30) & 0x1FF) * 8) {
+			Some(v) if v & P != 0 => v,
+			_ => return PageInfo { global: false, large_shift: 0 },
+		};
+		if pdpte & PS != 0 {
+			return PageInfo { global: pge && (pdpte & G) != 0, large_shift: 0 };
+		}
+		let pde = match read_u64(board, (pdpte & ADDR_MASK_64) + ((lin >> 21) & 0x1FF) * 8) {
+			Some(v) if v & P != 0 => v,
+			_ => return PageInfo { global: false, large_shift: 0 },
+		};
+		if pde & PS != 0 {
+			return PageInfo { global: pge && (pde & G) != 0, large_shift: 21 };
+		}
+		let pte = match read_u64(board, (pde & ADDR_MASK_64) + ((lin >> 12) & 0x1FF) * 8) {
+			Some(v) if v & P != 0 => v,
+			_ => return PageInfo { global: false, large_shift: 0 },
+		};
+		PageInfo { global: pge && (pte & G) != 0, large_shift: 0 }
+	} else if (cpu.sys.cr4 & CR4_PAE) != 0 {
+		let pdpte = match read_u64(board, (cpu.sys.cr3 & 0xFFFF_FFE0) + ((lin >> 30) & 3) * 8) {
+			Some(v) if v & P != 0 => v,
+			_ => return PageInfo { global: false, large_shift: 0 },
+		};
+		let pde = match read_u64(board, (pdpte & ADDR_MASK_64) + ((lin >> 21) & 0x1FF) * 8) {
+			Some(v) if v & P != 0 => v,
+			_ => return PageInfo { global: false, large_shift: 0 },
+		};
+		if pde & PS != 0 {
+			return PageInfo { global: pge && (pde & G) != 0, large_shift: 21 };
+		}
+		let pte = match read_u64(board, (pde & ADDR_MASK_64) + ((lin >> 12) & 0x1FF) * 8) {
+			Some(v) if v & P != 0 => v,
+			_ => return PageInfo { global: false, large_shift: 0 },
+		};
+		PageInfo { global: pge && (pte & G) != 0, large_shift: 0 }
+	} else {
+		let pde = match read_u32(board, (cpu.sys.cr3 & 0xFFFF_F000) + ((lin >> 22) & 0x3FF) * 4) {
+			Some(v) if v as u64 & P != 0 => v as u64,
+			_ => return PageInfo { global: false, large_shift: 0 },
+		};
+		if (pde & PS) != 0 && (cpu.sys.cr4 & CR4_PSE) != 0 {
+			return PageInfo { global: pge && (pde & G) != 0, large_shift: 22 };
+		}
+		let pte = match read_u32(board, (pde & 0xFFFF_F000) + ((lin >> 12) & 0x3FF) * 4) {
+			Some(v) if v as u64 & P != 0 => v as u64,
+			_ => return PageInfo { global: false, large_shift: 0 },
+		};
+		PageInfo { global: pge && (pte & G) != 0, large_shift: 0 }
+	}
+}
+
+/// Returns true when `lin` maps through a present leaf PTE/PDE/PDPTE with the Global bit
+/// (bit 8) set while `CR4.PGE` is enabled. Called only on software TLB fill / code_xlate misses.
+fn is_page_global(cpu: &Cpu, board: &mut Board, lin: u64) -> bool {
+	inspect_page(cpu, board, lin).global
+}
+
 unsafe extern "C" fn bus_read(ctx: *mut c_void, addr: u64, buf: *mut u8, len: u32) -> u32 {
 	let c = unsafe { &mut *(ctx as *mut Ctx) };
 	let out = unsafe { std::slice::from_raw_parts_mut(buf, len as usize) };
 	let first = (0x1000 - (addr & 0xFFF) as usize).min(out.len());
-	let Some(p0) = (unsafe { xlate(c, addr, Access::Read) }) else { return 1 };
+	let Some((p0, g0)) = (unsafe { xlate(c, addr, Access::Read) }) else { return 1 };
 	let p1 = if first < out.len() {
 		match unsafe { xlate(c, addr.wrapping_add(first as u64), Access::Read) } {
-			Some(p) => Some(p),
+			Some((p, _)) => Some(p),
 			None => return 1,
 		}
 	} else {
@@ -859,9 +1516,20 @@ unsafe extern "C" fn bus_read(ctx: *mut c_void, addr: u64, buf: *mut u8, len: u3
 	if plain(board, phys_page, 0x1000) {
 		let vpage = addr & !0xFFF;
 		let idx = ((vpage >> 12) & TLB_MASK) as usize;
+		let is_global = match g0 {
+			Some(g) => g,
+			None => {
+				let info = unsafe { inspect_page(&*c.cpu, board, vpage) };
+				if info.large_shift != 0 {
+					unsafe { large_tlb_insert(c, vpage, phys_page, info.large_shift, info.global, false) };
+				}
+				info.global
+			}
+		};
 		let host_page = unsafe { board.hw.ram.as_ptr().add(phys_page as usize) as u64 };
 		unsafe {
 			*c.tlb_r.add(idx) = TlbEntry { tag: vpage, addend: host_page.wrapping_sub(vpage) };
+			JitExecutor::set_global_bit_raw(c.tlb_r_global, idx, is_global);
 		}
 		if c.tlb_r_len < TLB_DIRTY_CAP {
 			c.tlb_r_dirty[c.tlb_r_len] = idx as u16;
@@ -875,10 +1543,10 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 	let c = unsafe { &mut *(ctx as *mut Ctx) };
 	let data = unsafe { std::slice::from_raw_parts(buf, len as usize) };
 	let first = (0x1000 - (addr & 0xFFF) as usize).min(data.len());
-	let Some(p0) = (unsafe { xlate(c, addr, Access::Write) }) else { return 1 };
+	let Some((p0, g0)) = (unsafe { xlate(c, addr, Access::Write) }) else { return 1 };
 	let p1 = if first < data.len() {
 		match unsafe { xlate(c, addr.wrapping_add(first as u64), Access::Write) } {
-			Some(p) => Some(p),
+			Some((p, _)) => Some(p),
 			None => return 1,
 		}
 	} else {
@@ -917,9 +1585,20 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 	if plain(board, phys_page, 0x1000) && !c.code_map.contains_key(&phys_page) {
 		let vpage = addr & !0xFFF;
 		let idx = ((vpage >> 12) & TLB_MASK) as usize;
+		let is_global = match g0 {
+			Some(g) => g,
+			None => {
+				let info = unsafe { inspect_page(&*c.cpu, board, vpage) };
+				if info.large_shift != 0 {
+					unsafe { large_tlb_insert(c, vpage, phys_page, info.large_shift, info.global, true) };
+				}
+				info.global
+			}
+		};
 		let host_page = unsafe { board.hw.ram.as_mut_ptr().add(phys_page as usize) as u64 };
 		unsafe {
 			*c.tlb_w.add(idx) = TlbEntry { tag: vpage, addend: host_page.wrapping_sub(vpage) };
+			JitExecutor::set_global_bit_raw(c.tlb_w_global, idx, is_global);
 		}
 		if c.tlb_w_len < TLB_DIRTY_CAP {
 			c.tlb_w_dirty[c.tlb_w_len] = idx as u16;
@@ -940,7 +1619,14 @@ unsafe extern "C" fn code_xlate(ctx: *mut c_void, lin: u64) -> u64 {
 	let cpl = cpu.sys.cpl;
 	let cr2 = cpu.sys.cr2;
 	match cpu.sys.translate(board, lin, Access::Fetch, cpl) {
-		Ok(p) => p,
+		Ok(p) => {
+			if !is_page_global(cpu, board, lin) {
+				unsafe {
+					*c.has_nonglobal_code = true;
+				}
+			}
+			p
+		}
 		Err(_) => {
 			cpu.sys.cr2 = cr2;
 			u64::MAX
@@ -965,6 +1651,180 @@ unsafe extern "C" fn probe(ctx: *mut c_void, lin: u64) {
 	let cpl = cpu.sys.cpl;
 	// the interpreter's fetch window leaves CR2 set on a miss, without a fault
 	let _ = cpu.sys.translate(board, lin, Access::Fetch, cpl);
+}
+
+unsafe extern "C" fn out8_cb(ctx: *mut c_void, port: u16, val: u8) -> u32 {
+	let c = unsafe { &*(ctx as *const Ctx) };
+	let board = unsafe { &mut *c.board };
+	if port == 0x20 && val == 0x20 {
+		board.hw.chip.pic[0].write_command(0x20);
+		let st = unsafe { &mut *c.st };
+		st.irq_pending = (board.hw.bsp_nmi
+			|| board.hw.chip.has_pending_irq()
+			|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
+		return 1;
+	}
+	0
+}
+
+unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 {
+	const CB_INT08: u8 = 0x08;
+	const CB_INT16: u8 = 0x16;
+	const CB_INT1C: u8 = 0x1C;
+	const CB_INT28: u8 = 0x28;
+	const BDA_KBD_HEAD: usize = 0x041A;
+	const BDA_KBD_TAIL: usize = 0x041C;
+	const BDA_TIMER_TICKS: usize = 0x046C;
+	const BDA_TIMER_MIDNIGHT: usize = 0x0470;
+	const TIMER_WRAP: u32 = 0x18_00B0;
+	const FLAG_ZF: u64 = 0x40;
+	const FLAG_IF: u64 = 0x200;
+	const FLAG_AC: u64 = 0x4_0000;
+
+	let c = unsafe { &*(ctx as *const Ctx) };
+	let board = unsafe { &mut *c.board };
+	let st = unsafe { &mut *st };
+	if st.cpl != 0 || (st.rflags & VM) != 0 || board.win30_display_resize.is_active() {
+		return 0;
+	}
+	match id {
+		CB_INT1C => 1,
+		CB_INT08 => {
+			if st.mem_base.is_null() || (st.cr0 & (1 << 31)) != 0 || BDA_TIMER_MIDNIGHT + 1 > st.mem_size as usize {
+				return 0;
+			}
+			let ptr = unsafe { st.mem_base.add(BDA_TIMER_TICKS) };
+			let mut t = u32::from_le_bytes(unsafe { std::ptr::read_unaligned(ptr as *const [u8; 4]) }).wrapping_add(1);
+			if t >= TIMER_WRAP {
+				t = 0;
+				unsafe { *st.mem_base.add(BDA_TIMER_MIDNIGHT) = 1 };
+			}
+			unsafe { std::ptr::write_unaligned(ptr as *mut [u8; 4], t.to_le_bytes()) };
+			1
+		}
+		CB_INT16 => {
+			if st.mode != 16 || (st.cr0 & 1) != 0 {
+				return 0;
+			}
+			let ah = ((st.gpr[0] >> 8) & 0xFF) as u8;
+			if ah != 0x01 && ah != 0x11 {
+				return 0;
+			}
+			if st.mem_base.is_null() || (st.cr0 & (1 << 31)) != 0 {
+				return 0;
+			}
+			let mem_size = st.mem_size as usize;
+			if BDA_KBD_TAIL + 2 > mem_size {
+				return 0;
+			}
+			let head = u16::from_le_bytes(unsafe { std::ptr::read_unaligned(st.mem_base.add(BDA_KBD_HEAD) as *const [u8; 2]) });
+			let tail = u16::from_le_bytes(unsafe { std::ptr::read_unaligned(st.mem_base.add(BDA_KBD_TAIL) as *const [u8; 2]) });
+			if head != tail {
+				return 0;
+			}
+			let sp = (st.gpr[4] as u16).wrapping_add(4) as u64;
+			let lin = st.seg_base[SS].wrapping_add(sp);
+			let Some(end) = lin.checked_add(2) else {
+				return 0;
+			};
+			if end as usize > mem_size {
+				return 0;
+			}
+			// Avoid silently mutating a watched code page without invalidating compiled blocks.
+			if !st.code_watch.is_null() {
+				let p0 = (lin >> 12) as usize;
+				let p1 = ((end - 1) >> 12) as usize;
+				let pages = st.code_watch_pages as usize;
+				if p0 >= pages || p1 >= pages {
+					return 0;
+				}
+				let w0 = unsafe { (*st.code_watch.add(p0 >> 3) >> (p0 & 7)) & 1 };
+				let w1 = unsafe { (*st.code_watch.add(p1 >> 3) >> (p1 & 7)) & 1 };
+				if w0 != 0 || w1 != 0 {
+					return 0;
+				}
+			}
+			st.rflags |= FLAG_ZF;
+			let ptr = unsafe { st.mem_base.add(lin as usize) };
+			let f = u16::from_le_bytes(unsafe { std::ptr::read_unaligned(ptr as *const [u8; 2]) }) | (FLAG_ZF as u16);
+			unsafe { std::ptr::write_unaligned(ptr as *mut [u8; 2], f.to_le_bytes()) };
+			1
+		}
+		CB_INT28 => {
+			if st.mode != 16 || (st.cr0 & 1) != 0 || (st.rflags & (FLAG_IF | TF)) != FLAG_IF {
+				return 0;
+			}
+			let cpu = unsafe { &mut *c.cpu };
+			let has_nmi = board.hw.bsp_nmi;
+			let has_lapic = board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram);
+			if has_nmi || has_lapic {
+				return 0;
+			}
+			if board.hw.chip.has_pending_irq() {
+				if st.mem_base.is_null() || (st.cr0 & (1 << 31)) != 0 || cpu.sys.idtr.base != 0 {
+					return 0;
+				}
+				let mem_size = st.mem_size as usize;
+				let sp = st.gpr[4] as u16;
+				let addrs = [
+					st.seg_base[SS].wrapping_add(sp.wrapping_sub(2) as u64),
+					st.seg_base[SS].wrapping_add(sp.wrapping_sub(4) as u64),
+					st.seg_base[SS].wrapping_add(sp.wrapping_sub(6) as u64),
+				];
+				for &lin in &addrs {
+					let Some(end) = lin.checked_add(2) else {
+						return 0;
+					};
+					if end as usize > mem_size {
+						return 0;
+					}
+					if !st.code_watch.is_null() {
+						let p0 = (lin >> 12) as usize;
+						let p1 = ((end - 1) >> 12) as usize;
+						let pages = st.code_watch_pages as usize;
+						if p0 >= pages || p1 >= pages {
+							return 0;
+						}
+						let w0 = unsafe { (*st.code_watch.add(p0 >> 3) >> (p0 & 7)) & 1 };
+						let w1 = unsafe { (*st.code_watch.add(p1 >> 3) >> (p1 & 7)) & 1 };
+						if w0 != 0 || w1 != 0 {
+							return 0;
+						}
+					}
+				}
+				if let Some(vec) = board.hw.chip.ack_irq() {
+					let ivt_off = (vec as usize) * 4;
+					if ivt_off + 4 <= mem_size {
+						let ent = u32::from_le_bytes(unsafe {
+							std::ptr::read_unaligned(st.mem_base.add(ivt_off) as *const [u8; 4])
+						});
+						let fl16 = (st.rflags & 0xFFFF) as u16;
+						let old_cs = st.seg_sel[vibe_cpu::CS];
+						let ret_ip = (st.rip & 0xFFFF) as u16;
+						unsafe {
+							std::ptr::write_unaligned(st.mem_base.add(addrs[0] as usize) as *mut [u8; 2], fl16.to_le_bytes());
+							std::ptr::write_unaligned(st.mem_base.add(addrs[1] as usize) as *mut [u8; 2], old_cs.to_le_bytes());
+							std::ptr::write_unaligned(st.mem_base.add(addrs[2] as usize) as *mut [u8; 2], ret_ip.to_le_bytes());
+						}
+						st.gpr[4] = (st.gpr[4] & !0xFFFF) | (sp.wrapping_sub(6) as u64);
+						st.rflags &= !(FLAG_IF | TF | FLAG_AC);
+						let new_cs = ((ent >> 16) & 0xFFFF) as u16;
+						st.seg_sel[vibe_cpu::CS] = new_cs;
+						st.seg_base[vibe_cpu::CS] = (new_cs as u64) << 4;
+						st.rip = (ent & 0xFFFF) as u64;
+						st.irq_pending = (board.hw.bsp_nmi
+							|| board.hw.chip.has_pending_irq()
+							|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
+						return 1;
+					}
+					return 0;
+				}
+			}
+			cpu.sys.halted = true;
+			2
+		}
+		_ => 0,
+	}
 }
 
 unsafe extern "C" fn seg_load(ctx: *mut c_void, st: *mut JitState, sreg: u32, sel: u16) -> u32 {
@@ -1048,6 +1908,7 @@ unsafe extern "C" fn seg_ver(ctx: *mut c_void, _st: *mut JitState, is_write: u32
 
 impl BlockExecutor for JitExecutor {
 	fn execute(&mut self, cpu: &mut Cpu, board: &mut Board, max: u64) -> Option<u64> {
+		let t_exec = if self.perf_breakdown { Some(std::time::Instant::now()) } else { None };
 		STATS.calls.fetch_add(1, Ordering::Relaxed);
 		if !board.hw.code_writes.is_empty() {
 			let mut pages: Vec<u64> = board.hw.code_writes.drain(..).map(|p| (p as u64) << 12).collect();
@@ -1068,6 +1929,10 @@ impl BlockExecutor for JitExecutor {
 					Some(r) if r.is_empty() => {
 						self.ctx.code_map.remove(&page);
 						Self::set_code_watch(&mut self.code_watch, page, false);
+						#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+						if let (Some(trap), Some(arena)) = (self.fastmem_trap.as_mut(), self.fastmem_arena.as_mut()) {
+							let _ = trap.unprotect_page(arena, page);
+						}
 					}
 					Some(r) => {
 						let m = self.ctx.code_map.entry(page).or_insert_with(|| Box::new([0u64; 64]));
@@ -1080,16 +1945,6 @@ impl BlockExecutor for JitExecutor {
 				}
 			}
 		}
-		if self.jit.as_ref().is_some_and(|j| j.live_blocks() > 200_000) {
-			// compiled code is freed only by a full flush
-			self.jit.as_mut().unwrap().flush();
-			self.ctx.code_map.clear();
-			self.code_watch.fill(0);
-			board.hw.code_pages.clear();
-			self.mark_all_slots_dirty();
-			self.misses_fast.fill(MissFast::EMPTY);
-			STATS.flushes.fetch_add(1, Ordering::Relaxed);
-		}
 		let apic_id = cpu.sys.apic_id as usize;
 		if apic_id < VCPU_TRACK {
 			let vp = self.vcpu_pending[apic_id];
@@ -1098,6 +1953,8 @@ impl BlockExecutor for JitExecutor {
 				let single_step = cpu.sys.icount == vp.last_icount.wrapping_add(1);
 				if !single_step || vp.action == PendingTlbAction::FlushVcpuSlots {
 					self.mark_vcpu_slots_dirty(apic_id);
+				} else if vp.action == PendingTlbAction::FlushNonGlobal {
+					self.mark_vcpu_slots_nonglobal_dirty(apic_id);
 				} else if let PendingTlbAction::Invlpg(va) = vp.action {
 					let page_tag = va & !0xFFF;
 					let active = self.active_slot;
@@ -1111,6 +1968,13 @@ impl BlockExecutor for JitExecutor {
 							let slot_hit = s.tlb_r[idx].tag == page_tag || s.tlb_w[idx].tag == page_tag;
 							s.tlb_r[idx].tag = u64::MAX;
 							s.tlb_w[idx].tag = u64::MAX;
+							Self::clear_global_bit(&mut s.tlb_r_global, idx);
+							Self::clear_global_bit(&mut s.tlb_w_global, idx);
+							for e in s.large_tlb.iter_mut() {
+								if e.vbase != u64::MAX && (va & !e.mask) == e.vbase {
+									e.vbase = u64::MAX;
+								}
+							}
 							if slot_hit {
 								let next = s.jmp_gen.wrapping_add(1);
 								if next == 0 {
@@ -1146,12 +2010,30 @@ impl BlockExecutor for JitExecutor {
 				None => PendingTlbAction::None,
 			};
 			self.record_interp_miss(cpu, apic_id, action);
+			if self.profile {
+				*self.exit_reasons.entry("early:inhibit".to_string()).or_default() += 1;
+			}
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+			if let Some(t0) = t_exec {
+				let el = t0.elapsed().as_nanos() as u64;
+				self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+				self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+				self.perf_early_none = self.perf_early_none.saturating_add(1);
+			}
 			return None;
 		}
 		if cpu.rflags & (TF | VM) != 0 || cpu.sys.dr[7] & 0xFF != 0 || cpu.sys.cr4 & CR4_SMAP != 0 {
 			self.mark_vcpu_slots_dirty(apic_id);
+			if self.profile {
+				*self.exit_reasons.entry("early:tf_vm_dr7_smap".to_string()).or_default() += 1;
+			}
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+			if let Some(t0) = t_exec {
+				let el = t0.elapsed().as_nanos() as u64;
+				self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+				self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+				self.perf_early_none = self.perf_early_none.saturating_add(1);
+			}
 			return None;
 		}
 		// misses that hold until the JIT's generation changes (or cold blocks below `hot`)
@@ -1161,34 +2043,77 @@ impl BlockExecutor for JitExecutor {
 			lin &= 0xFFFF_FFFF;
 		}
 		let tag = Self::miss_tag(cpu, lin);
-		let miss_slot = (lin ^ (lin >> 12)) as usize & (MISS_SLOTS - 1);
+		let miss_slot = (lin.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - MISS_BITS)) as usize;
 		let amd = cpu.amd;
 		if !self.profile && max > 0 {
 			if let Some(j) = &self.jit
 				&& j.options().amd == amd
 			{
 				let jit_gen = j.generation();
+				let inval_gen = j.inval_generation();
 				let m = &mut self.misses_fast[miss_slot];
-				if m.tag == tag && m.jit_gen == jit_gen && m.left > 0 {
+				let expected_gen = if m.cold { inval_gen } else { jit_gen };
+				if m.tag == tag && m.epoch == expected_gen && m.left > 0 {
 					// recheck now and then: a cached miss is only ever a missed chance to run
 					// compiled code, never a wrong result
 					m.left -= 1;
 					if m.cold {
 						m.skipped = m.skipped.saturating_add(1);
 					}
-					let action = m.action;
+					let action = m.action.into_pending();
 					self.record_interp_miss(cpu, apic_id, action);
 					STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+					if let Some(t0) = t_exec {
+						let el = t0.elapsed().as_nanos() as u64;
+						self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+						self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+						self.perf_early_none = self.perf_early_none.saturating_add(1);
+					}
 					return None;
 				}
 			}
 		}
-		if self.jit.as_ref().is_none_or(|j| j.options().amd != amd) {
+		let max_arena_bytes = self.max_arena_bytes.unwrap_or_else(|| {
+			if matches!(cpu.mode, Mode::Bits64) { 512 * 1024 * 1024 } else { 64 * 1024 * 1024 }
+		});
+		if self.jit.as_ref().is_some_and(|j| j.live_blocks() > 200_000 || j.arena_bytes() > max_arena_bytes) {
+			// compiled code is freed only by a full flush
+			self.jit.as_mut().unwrap().flush();
+			self.ctx.code_map.clear();
+			self.code_watch.fill(0);
+			board.hw.code_pages.clear();
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			if let (Some(trap), Some(arena)) = (self.fastmem_trap.as_mut(), self.fastmem_arena.as_mut()) {
+				trap.unprotect_all(arena);
+			}
+			self.mark_all_slots_dirty();
+			self.misses_fast.fill(MissFast::EMPTY);
+			STATS.flushes.fetch_add(1, Ordering::Relaxed);
+		}
+		let unpaged_flat = !cpu.sys.paging() && board.hw.chip.a20 && !board.hw.ram.is_empty();
+		if unpaged_flat {
+			self.drain_fastmem_dirty(board);
+		}
+		let use_fastmem = unpaged_flat && self.ensure_fastmem(board);
+		let mode_bits = match cpu.mode {
+			Mode::Bits16 => 16u32,
+			Mode::Bits32 => 32u32,
+			Mode::Bits64 => 64u32,
+		};
+		if self.jit.as_ref().is_none_or(|j| j.options().amd != amd || j.options().fastmem != use_fastmem) {
 			self.write_aot();
 			let max_insns = std::env::var("VIBE_JIT_MAX_INSNS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(64).clamp(16, 1024);
-			let mut j = Jit::new(Options { memory: MemoryModel::Callback, max_insns, amd, link: true, loops: true, machine: true, hot: self.hot, background: self.workers });
+			let mut j = Jit::new(Options { memory: MemoryModel::Callback, max_insns, amd, link: true, loops: true, machine: true, hot: self.hot, background: self.workers, fastmem: use_fastmem });
 			if let Some(dir) = &self.aot_dir {
-				let db = std::sync::Arc::new(crate::aot::Db::open(dir, j.aot_version()));
+				let part_tag = if amd || mode_bits == 64 {
+					"m64"
+				} else if mode_bits == 16 {
+					"m16"
+				} else {
+					"m32"
+				};
+				let part_dir = crate::aot::mode_subdir(dir, part_tag);
+				let db = std::sync::Arc::new(crate::aot::Db::open(&part_dir, j.aot_version()));
 				STATS.aot_loaded.fetch_add(db.records as u64, Ordering::Relaxed);
 				STATS.aot_load_us.fetch_add((db.load_ms * 1e3) as u64, Ordering::Relaxed);
 				j.set_aot(db.clone());
@@ -1201,13 +2126,7 @@ impl BlockExecutor for JitExecutor {
 			self.misses_fast.fill(MissFast::EMPTY);
 		}
 		let cur_tlb_key = Self::tlb_key_of(cpu, board);
-		let mode_bits = match cpu.mode {
-			Mode::Bits16 => 16u32,
-			Mode::Bits32 => 32u32,
-			Mode::Bits64 => 64u32,
-		};
 		let inval_gen = self.jit.as_ref().unwrap().inval_generation();
-		let unpaged_flat = !cpu.sys.paging() && board.hw.chip.a20 && !board.hw.ram.is_empty();
 		let mut seg_min_arr = [0u64; 6];
 		let mut seg_lim_arr = [u32::MAX; 6];
 		let pmode = mode_bits != 64 && cpu.sys.protected() && cpu.rflags & vibe_cpu::system::FLAG_VM == 0;
@@ -1235,21 +2154,29 @@ impl BlockExecutor for JitExecutor {
 		let cur_jmp_key = (cpu.seg[vibe_cpu::CS].base, cpu.seg[vibe_cpu::CS].limit, cfg_bits, mode_bits, inval_gen);
 		let hot_jmp_hit = {
 			let s = &self.slots[self.active_slot];
-			if s.valid && !s.dirty && s.tlb_key == cur_tlb_key && s.jmp_key == cur_jmp_key && s.jmp_gen != 0 {
-				let set = ((cpu.rip ^ (cpu.rip >> crate::JMP_CACHE_SET_BITS)) & crate::JMP_CACHE_SET_MASK) as usize;
+			if s.valid && !s.dirty && !s.dirty_nonglobal && s.tlb_key == cur_tlb_key && s.jmp_key == cur_jmp_key && s.jmp_gen != 0 {
+				let cs_base = cpu.seg[vibe_cpu::CS].base;
+				let set = ((cpu.rip ^ cs_base ^ (cpu.rip >> crate::JMP_CACHE_SET_BITS)) & crate::JMP_CACHE_SET_MASK) as usize;
 				let base = set * crate::JMP_CACHE_WAYS;
 				let e0 = s.jmp_cache[base];
 				let e1 = s.jmp_cache[base + 1];
-				(e0.rip == cpu.rip && e0.epoch == s.jmp_gen) || (e1.rip == cpu.rip && e1.epoch == s.jmp_gen)
+				(e0.rip == cpu.rip && e0.cs_base == cs_base && e0.epoch == s.jmp_gen)
+					|| (e1.rip == cpu.rip && e1.cs_base == cs_base && e1.epoch == s.jmp_gen)
 			} else {
 				false
 			}
 		};
 		if !hot_jmp_hit && !self.profile && max > 0 {
-			let code_page = self.translate_code_page_cached(cpu, board, lin);
+			let code_page = self.translate_code_page_with_key(cpu, board, lin, cur_tlb_key);
 			let Some(code_page) = code_page else {
 				self.record_interp_miss(cpu, apic_id, PendingTlbAction::None);
 				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+				if let Some(t0) = t_exec {
+					let el = t0.elapsed().as_nanos() as u64;
+					self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+					self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+					self.perf_early_none = self.perf_early_none.saturating_add(1);
+				}
 				return None;
 			};
 			let key = crate::Key::from_parts(cpu.rip, mode_bits, cpu.seg[vibe_cpu::CS].base, code_page, cs_limit, cfg_bits);
@@ -1270,11 +2197,23 @@ impl BlockExecutor for JitExecutor {
 			match precheck {
 				crate::Precheck::RunJit => {}
 				crate::Precheck::Cold { remaining } => {
-					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, jit_gen, lin, code_page, remaining, true);
+					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, inval_gen, lin, code_page, remaining, true);
+					if let Some(t0) = t_exec {
+						let el = t0.elapsed().as_nanos() as u64;
+						self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+						self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+						self.perf_early_none = self.perf_early_none.saturating_add(1);
+					}
 					return None;
 				}
 				crate::Precheck::StableMiss => {
 					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, jit_gen, lin, code_page, 256, false);
+					if let Some(t0) = t_exec {
+						let el = t0.elapsed().as_nanos() as u64;
+						self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+						self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+						self.perf_early_none = self.perf_early_none.saturating_add(1);
+					}
 					return None;
 				}
 			}
@@ -1289,21 +2228,35 @@ impl BlockExecutor for JitExecutor {
 		self.lru_tick = self.lru_tick.wrapping_add(1);
 		let tick = self.lru_tick;
 		if hot_jmp_hit {
+			if self.profile {
+				self.hot_jmp_hits += 1;
+			}
 			let s = &mut self.slots[self.active_slot];
 			s.last_used = tick;
 			if apic_id < VCPU_TRACK {
 				s.vcpu_mask |= 1u64 << apic_id;
 			}
 		} else {
+			if self.profile {
+				self.hot_jmp_misses += 1;
+			}
+			let prev_slot = self.active_slot;
 			let slot_idx = if self.slots[self.active_slot].valid && self.slots[self.active_slot].tlb_key == cur_tlb_key {
 				self.active_slot
 			} else if let Some(idx) = self.slots.iter().position(|s| s.valid && s.tlb_key == cur_tlb_key) {
 				idx
 			} else if let Some(idx) = self.slots.iter().position(|s| !s.valid) {
 				idx
+			} else if self.slots.len() < TLB_SLOTS {
+				let idx = self.slots.len();
+				self.slots.push(TlbSlot::new());
+				idx
 			} else {
 				self.slots.iter().enumerate().min_by_key(|(_, s)| s.last_used).map(|(i, _)| i).unwrap_or(0)
 			};
+			if self.profile && slot_idx != prev_slot {
+				self.tlb_slot_switches += 1;
+			}
 			self.switch_to_slot(slot_idx);
 			self.slots[slot_idx].last_used = tick;
 			if self.slots[slot_idx].dirty || !self.slots[slot_idx].valid || self.slots[slot_idx].tlb_key != cur_tlb_key {
@@ -1313,6 +2266,7 @@ impl BlockExecutor for JitExecutor {
 				s.tlb_key = cur_tlb_key;
 				s.jmp_key = cur_jmp_key;
 				s.dirty = false;
+				s.dirty_nonglobal = false;
 				s.valid = true;
 				s.vcpu_mask = if apic_id < VCPU_TRACK { 1u64 << apic_id } else { 0 };
 			} else {
@@ -1320,8 +2274,21 @@ impl BlockExecutor for JitExecutor {
 				if apic_id < VCPU_TRACK {
 					s.vcpu_mask |= 1u64 << apic_id;
 				}
-				if s.jmp_key != cur_jmp_key {
-					self.bump_active_jmp_gen();
+				let need_nonglobal_flush = s.dirty_nonglobal;
+				let jmp_key_changed = s.jmp_key != cur_jmp_key;
+				let mut bumped = false;
+				if need_nonglobal_flush {
+					let dropped_any = self.flush_active_slot_nonglobal();
+					self.slots[slot_idx].dirty_nonglobal = false;
+					if dropped_any {
+						self.bump_active_jmp_gen();
+						bumped = true;
+					}
+				}
+				if jmp_key_changed {
+					if !bumped {
+						self.bump_active_jmp_gen();
+					}
 					self.slots[slot_idx].jmp_key = cur_jmp_key;
 				}
 			}
@@ -1356,7 +2323,15 @@ impl BlockExecutor for JitExecutor {
 			}
 		}
 		if unpaged_flat {
-			st.mem_base = board.hw.ram.as_mut_ptr();
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			let mem_base = if use_fastmem {
+				self.fastmem_arena.as_ref().unwrap().base_ptr()
+			} else {
+				board.hw.ram.as_mut_ptr()
+			};
+			#[cfg(not(all(unix, target_os = "linux", target_arch = "x86_64")))]
+			let mem_base = board.hw.ram.as_mut_ptr();
+			st.mem_base = mem_base;
 			st.mem_size = board.hw.ram.len() as u64;
 			st.code_watch = self.code_watch.as_mut_ptr();
 			st.code_watch_pages = board.hw.ram.len().div_ceil(0x1000) as u64;
@@ -1378,7 +2353,15 @@ impl BlockExecutor for JitExecutor {
 		st.cr4 = cpu.sys.cr4;
 		st.cr8 = cpu.sys.cr8;
 		st.inhibit = 0;
+		st.irq_pending = (board.hw.bsp_nmi
+			|| board.hw.chip.has_pending_irq()
+			|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
 		st.xcr0 = cpu.sys.xcr0;
+		st.efer = cpu.sys.efer;
+		st.star = cpu.sys.star;
+		st.lstar = cpu.sys.lstar;
+		st.cstar = cpu.sys.cstar;
+		st.sfmask = cpu.sys.sfmask;
 		st.mxcsr = cpu.fpu.mxcsr;
 		st.mxcsr_mask = if cpu.amd { 0x2_FFFF } else { 0xFFFF };
 		st.xmm_ptr = cpu.fpu.xmm.as_mut_ptr();
@@ -1394,9 +2377,41 @@ impl BlockExecutor for JitExecutor {
 		self.ctx.cpu = cpu;
 		self.ctx.board = board;
 		self.ctx.st = st;
+		#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+		if use_fastmem {
+			self.ctx.fastmem_arena = self.fastmem_arena.as_mut().map_or(std::ptr::null_mut(), |a| a as *mut _);
+			self.ctx.fastmem_trap = self.fastmem_trap.as_mut().map_or(std::ptr::null_mut(), |t| t as *mut _);
+		} else {
+			self.ctx.fastmem_arena = std::ptr::null_mut();
+			self.ctx.fastmem_trap = std::ptr::null_mut();
+		}
 		st.bus_ctx = &mut *self.ctx as *mut Ctx as *mut c_void;
+		let prev_cpl = st.cpl;
+		let t_run = if let Some(t0) = t_exec {
+			let now = std::time::Instant::now();
+			self.perf_setup_ns = self.perf_setup_ns.saturating_add(now.duration_since(t0).as_nanos() as u64);
+			Some(now)
+		} else {
+			None
+		};
 		let jit = self.jit.as_mut().unwrap();
-		let _exit = jit.run(st);
+		let exit = jit.run(st);
+		#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+		{
+			self.ctx.fastmem_arena = std::ptr::null_mut();
+			self.ctx.fastmem_trap = std::ptr::null_mut();
+		}
+		let t_post = if let Some(tr) = t_run {
+			let now = std::time::Instant::now();
+			self.perf_run_ns = self.perf_run_ns.saturating_add(now.duration_since(tr).as_nanos() as u64);
+			self.perf_calls = self.perf_calls.saturating_add(1);
+			Some(now)
+		} else {
+			None
+		};
+		let exit_cause = jit.last_exit_cause();
+		let exit_rip = st.rip;
+		let cpl_changed = st.cpl != prev_cpl;
 		st.xmm_ptr = std::ptr::null_mut();
 		st.ymmh_ptr = std::ptr::null_mut();
 		let mut new_code_pages: Vec<u64> = Vec::new();
@@ -1408,6 +2423,10 @@ impl BlockExecutor for JitExecutor {
 			board.hw.watch_code_page(page);
 			if is_new {
 				Self::set_code_watch(&mut self.code_watch, page, true);
+				#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+				if let (Some(trap), Some(arena)) = (self.fastmem_trap.as_mut(), self.fastmem_arena.as_mut()) {
+					let _ = trap.protect_page(arena, page);
+				}
 				new_code_pages.push(page);
 			}
 		}
@@ -1449,6 +2468,37 @@ impl BlockExecutor for JitExecutor {
 		self.blocks_seen = b;
 		self.compile_ns_seen = ns;
 		let retired = (max as i64 - st.budget) as u64;
+		if self.profile {
+			self.exit_runs += 1;
+			self.exit_retired_sum += retired;
+			self.budget_sum += max;
+			if max < self.budget_min {
+				self.budget_min = max;
+			}
+			if max > self.budget_max {
+				self.budget_max = max;
+			}
+			if cpl_changed {
+				self.cpl_switches += 1;
+			}
+			let label = if cpl_changed {
+				format!("{exit:?}/{exit_cause:?}(cpl:{prev_cpl}->{})", st.cpl)
+			} else {
+				format!("{exit:?}/{exit_cause:?}")
+			};
+			*self.exit_reasons.entry(label).or_default() += 1;
+			*self.exit_rips.entry(exit_rip).or_default() += 1;
+			if matches!(exit, crate::Exit::Fault(6)) && self.exit_rips.get(&exit_rip).copied() == Some(1) {
+				let mut b = [0u8; 15];
+				let lin = if st.mode == 64 { st.rip } else { st.seg_base[vibe_cpu::CS].wrapping_add(st.rip) & 0xFFFF_FFFF };
+				let phys = unsafe { code_xlate(st.bus_ctx, lin) };
+				if phys != u64::MAX {
+					board.read(phys, &mut b);
+					let ins = iced_x86::Decoder::new(st.mode, &b, 0).decode();
+					eprintln!("[jit-fault6] rip=0x{exit_rip:x} mode={} cpl={} cs=0x{:x} efer=0x{:x} cr0=0x{:x} cr4=0x{:x} code={:?} bytes={:02x?}", st.mode, st.cpl, st.seg_sel[vibe_cpu::CS], st.efer, st.cr0, st.cr4, ins.code(), &b[..ins.len().max(4).min(15)]);
+				}
+			}
+		}
 		if retired == 0 {
 			let action = Self::classify_interp_tlb_action(cpu, board);
 			if apic_id < VCPU_TRACK {
@@ -1462,22 +2512,24 @@ impl BlockExecutor for JitExecutor {
 			}
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 			if let Some(j) = &self.jit {
+				let cached_action = CachedTlbAction::from_pending(action);
+				let invlpg = matches!(action, PendingTlbAction::Invlpg(_));
 				if j.miss_is_stable() {
 					self.misses_fast[miss_slot] = MissFast {
 						tag,
-						jit_gen: j.generation(),
-						left: 256,
+						epoch: j.generation(),
+						left: if invlpg { 0 } else { 256 },
 						skipped: 0,
-						action,
+						action: cached_action,
 						cold: false,
 					};
 				} else if !self.profile && max > 0 {
 					self.misses_fast[miss_slot] = MissFast {
 						tag,
-						jit_gen: j.generation(),
-						left: j.cold_remaining(),
+						epoch: j.inval_generation(),
+						left: if invlpg { 0 } else { j.cold_remaining() },
 						skipped: 0,
-						action,
+						action: cached_action,
 						cold: true,
 					};
 				}
@@ -1493,6 +2545,13 @@ impl BlockExecutor for JitExecutor {
 					*self.misses.entry(format!("{m:?}")).or_default() += 1;
 				}
 			}
+			if let Some(tp) = t_post {
+				let now = std::time::Instant::now();
+				self.perf_post_ns = self.perf_post_ns.saturating_add(now.duration_since(tp).as_nanos() as u64);
+				if let Some(t0) = t_exec {
+					self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(now.duration_since(t0).as_nanos() as u64);
+				}
+			}
 			return None;
 		}
 		cpu.gpr = st.gpr;
@@ -1501,6 +2560,29 @@ impl BlockExecutor for JitExecutor {
 		if st.mode != 64 {
 			cpu.seg[vibe_cpu::CS].selector = st.seg_sel[vibe_cpu::CS];
 			cpu.seg[vibe_cpu::CS].base = st.seg_base[vibe_cpu::CS];
+			cpu.seg[SS].selector = st.seg_sel[SS];
+			cpu.seg[SS].base = st.seg_base[SS];
+		} else if st.cpl as u8 != cpu.sys.cpl
+			|| st.seg_sel[vibe_cpu::CS] != cpu.seg[vibe_cpu::CS].selector
+			|| st.seg_sel[SS] != cpu.seg[SS].selector
+		{
+			let new_cpl = st.cpl as u8;
+			cpu.sys.cpl = new_cpl;
+			let (cs_attr, ss_attr) = if new_cpl == 0 { (0xA9Bu16, 0xC93u16) } else { (0xAFBu16, 0xCF3u16) };
+			cpu.seg[vibe_cpu::CS] = vibe_cpu::Segment {
+				selector: st.seg_sel[vibe_cpu::CS],
+				base: 0,
+				limit: 0xFFFF_FFFF,
+				big: cs_attr & 0x400 != 0,
+			};
+			cpu.sys.seg_attr[vibe_cpu::CS] = cs_attr;
+			cpu.seg[SS] = vibe_cpu::Segment {
+				selector: st.seg_sel[SS],
+				base: 0,
+				limit: 0xFFFF_FFFF,
+				big: ss_attr & 0x400 != 0,
+			};
+			cpu.sys.seg_attr[SS] = ss_attr;
 		}
 		cpu.seg[vibe_cpu::FS].base = st.seg_base[vibe_cpu::FS];
 		cpu.seg[vibe_cpu::GS].base = st.seg_base[vibe_cpu::GS];
@@ -1545,6 +2627,14 @@ impl BlockExecutor for JitExecutor {
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(retired);
 		cpu.sys.inhibit = st.inhibit != 0;
 		STATS.jit_insns.fetch_add(retired, Ordering::Relaxed);
+		if let Some(tp) = t_post {
+			let now = std::time::Instant::now();
+			self.perf_post_ns = self.perf_post_ns.saturating_add(now.duration_since(tp).as_nanos() as u64);
+			self.perf_retired = self.perf_retired.saturating_add(retired);
+			if let Some(t0) = t_exec {
+				self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(now.duration_since(t0).as_nanos() as u64);
+			}
+		}
 		if pending_aot >= AOT_WRITE_EVERY {
 			self.write_aot();
 		}
@@ -1774,6 +2864,78 @@ mod tests {
 		let _ = cpu.run_step(&mut m.board); // mov cr3, rax
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1)); // nop
 		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before_cr3);
+	}
+
+	#[test]
+	fn mov_cr3_with_pge_preserves_global_entries_and_cr4_bumps_global_epoch() {
+		let mut m = setup_paged_machine(1);
+		// Mark code page 0x11_0000, 0x11_2000 and data page 0x12_0000 as Global (PTE.G = 0x100);
+		// leave 0x12_1000 non-global.
+		for pg in [0x11_0usize, 0x11_2usize, 0x12_0usize] {
+			let off = 0x10_3000 + pg * 8;
+			let mut buf = [0u8; 8];
+			buf.copy_from_slice(&m.board.hw.ram[off..off + 8]);
+			let pte = u64::from_le_bytes(buf) | 0x100;
+			m.board.hw.ram[off..off + 8].copy_from_slice(&pte.to_le_bytes());
+		}
+		// 0x11_0000: mov eax, [0x12_0000]; ud2
+		let code_global = [0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_0000..0x11_0000 + code_global.len()].copy_from_slice(&code_global);
+		// 0x11_2000: mov cr3, rax; nop; ud2
+		let code_cr3 = [0x0F, 0x22, 0xD8, 0x90, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_2000..0x11_2000 + code_cr3.len()].copy_from_slice(&code_cr3);
+		// 0x11_2010: mov cr4, rax; nop; ud2
+		let code_cr4 = [0x0F, 0x22, 0xE0, 0x90, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_2010..0x11_2010 + code_cr4.len()].copy_from_slice(&code_cr4);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits64);
+		init_64_cpu(&mut cpu, 0, 0x10_0000, 0, 0x11_0000);
+
+		let g_idx = ((0x12_0000u64 >> 12) & TLB_MASK) as usize;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[g_idx].tag, 0x12_0000);
+		assert!(JitExecutor::is_global_bit(&ex.slots[ex.active_slot].tlb_r_global, g_idx));
+		let gen_before = ex.slots[ex.active_slot].jmp_gen;
+		let global_epoch_before = ex.slots[ex.active_slot].global_epoch;
+
+		// MOV CR3 with CR4.PGE=1 and only global entries cached must keep both TLB and epochs intact.
+		cpu.rip = 0x11_2000;
+		cpu.gpr[0] = 0x10_0000;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+		let _ = cpu.run_step(&mut m.board);
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[g_idx].tag, 0x12_0000);
+		assert_eq!(ex.slots[ex.active_slot].jmp_gen, gen_before);
+		assert_eq!(ex.slots[ex.active_slot].global_epoch, global_epoch_before);
+
+		// Add a non-global read (0x12_1000) and run MOV CR3 again: global stays, non-global drops.
+		let ng_idx = ((0x12_1000u64 >> 12) & TLB_MASK) as usize;
+		let code_ng = [0x8B, 0x04, 0x25, 0x00, 0x10, 0x12, 0x00, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_0020..0x11_0020 + code_ng.len()].copy_from_slice(&code_ng);
+		cpu.rip = 0x11_0020;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[g_idx].tag, 0x12_0000);
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[ng_idx].tag, 0x12_1000);
+		assert!(!JitExecutor::is_global_bit(&ex.slots[ex.active_slot].tlb_r_global, ng_idx));
+
+		cpu.rip = 0x11_2000;
+		cpu.gpr[0] = 0x10_0000;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+		let _ = cpu.run_step(&mut m.board);
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[g_idx].tag, 0x12_0000);
+		assert_eq!(ex.slots[ex.active_slot].tlb_r[ng_idx].tag, u64::MAX);
+		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before);
+		assert_eq!(ex.slots[ex.active_slot].global_epoch, global_epoch_before);
+
+		// MOV CR4 (toggling CR4.PGE off) bumps global_epoch and drops the global entry too.
+		cpu.rip = 0x11_2010;
+		cpu.gpr[0] = cpu.sys.cr4 & !CR4_PGE;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
+		let _ = cpu.run_step(&mut m.board);
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_ne!(ex.slots[ex.active_slot].global_epoch, global_epoch_before);
 	}
 
 	#[test]

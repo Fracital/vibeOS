@@ -335,6 +335,9 @@ pub struct Chipset {
 	fdc_cyl: [u8; 4],
 	/// IRQ lines asserted since the machine last collected them.
 	pub irq_out: IrqOut,
+	/// Optional lock-free SPSC paravirt input ringbuffer (disabled when `paravirt_input_gpa` is `None`).
+	pub paravirt_input: crate::paravirt_input::ParavirtInputRing,
+	pub paravirt_input_gpa: Option<u64>,
 }
 
 fn to_bcd(n: u32) -> u8 {
@@ -415,6 +418,8 @@ impl Chipset {
 			fdc_sense: VecDeque::new(),
 			fdc_cyl: [0; 4],
 			irq_out: IrqOut::default(),
+			paravirt_input: crate::paravirt_input::ParavirtInputRing::new(),
+			paravirt_input_gpa: None,
 		};
 		c.cmos[0x0A] = 0x26;
 		c.cmos[0x0B] = 0x02;
@@ -618,6 +623,41 @@ impl Chipset {
 	/// A make or break scancode from the host keyboard (set 1).
 	pub fn push_scancode(&mut self, sc: u8) {
 		self.enqueue(sc, false);
+	}
+
+	/// Enables the 4 KiB SPSC paravirt input ringbuffer at guest physical address `gpa`.
+	/// Initializes the ring header in `ram` before storing `gpa` so out-of-bounds addresses
+	/// leave paravirt input disabled.
+	pub fn enable_paravirt_input(&mut self, ram: &mut [u8], gpa: u64) -> Result<(), &'static str> {
+		self.paravirt_input.write_header_to_ram(ram, gpa)?;
+		self.paravirt_input_gpa = Some(gpa);
+		Ok(())
+	}
+
+	/// Pushes an absolute mouse event into the paravirt input ring when enabled and raises
+	/// IRQ 12 via `raise_8042(true)` when `needs_irq()` is true.
+	pub fn push_paravirt_mouse(&mut self, ram: &mut [u8], x: u16, y: u16, buttons: u8, wheel: i8) -> bool {
+		let Some(gpa) = self.paravirt_input_gpa else {
+			return false;
+		};
+		let pushed = self.paravirt_input.push_mouse_event(ram, gpa, x, y, buttons, wheel);
+		if pushed && self.paravirt_input.needs_irq(ram, gpa) {
+			self.raise_8042(true);
+		}
+		pushed
+	}
+
+	/// Pushes a keyboard scancode event into the paravirt input ring when enabled and raises
+	/// IRQ 1 via `raise_8042(false)` when `needs_irq()` is true.
+	pub fn push_paravirt_key(&mut self, ram: &mut [u8], scancode: u8, pressed: bool, extended: bool) -> bool {
+		let Some(gpa) = self.paravirt_input_gpa else {
+			return false;
+		};
+		let pushed = self.paravirt_input.push_key_event(ram, gpa, scancode, pressed, extended);
+		if pushed && self.paravirt_input.needs_irq(ram, gpa) {
+			self.raise_8042(false);
+		}
+		pushed
 	}
 
 	/// A PS/2 mouse movement packet (dx right, dy up), split into steps of at most 255.
@@ -849,8 +889,12 @@ impl Chipset {
 								}
 							}
 						}
+						// Only re-pulse immediately when switching between keyboard and AUX channels;
+						// same-channel bursts are drained by the guest ISR in one pass.
 						let a = self.kbd_queue[0].aux;
-						self.raise_8042(a);
+						if a != e.aux {
+							self.raise_8042(a);
+						}
 					}
 				}
 				self.kbd_last
@@ -861,7 +905,7 @@ impl Chipset {
 			}
 			0x64 => {
 				let has = !self.kbd_queue.is_empty();
-				let aux = if has { self.kbd_queue[0].aux } else { self.kbd_last_aux };
+				let aux = has && self.kbd_queue[0].aux;
 				(has as u8) | if aux { 0x20 } else { 0 } | 0x14
 			}
 			0x71 => self.read_cmos(self.cmos_index),
@@ -1005,11 +1049,7 @@ impl Chipset {
 			}
 			0xDD => self.a20 = false,
 			0xDF => self.a20 = true,
-			_ => {
-				if v < 0xF0 {
-					self.kbd_pending = v;
-				}
-			}
+			_ => {}
 		}
 	}
 
