@@ -188,13 +188,12 @@ static LRESULT CALLBACK vibe_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 void __stdcall vibeapp_entry(void) {
 	char app_id[124];
 	int i = 0;
-	while (i < 123) {
+	while (i < 110) {
 		char c = VIBE_CFG.app_id[i];
 		if (!c) break;
 		app_id[i++] = c;
 	}
 	app_id[i] = '\\0';
-	emit_coexec_port(app_id);
 
 	HINSTANCE hinst = GetModuleHandleA(NULL);
 	WNDCLASSA wc;
@@ -221,8 +220,21 @@ void __stdcall vibeapp_entry(void) {
 	);
 	if (!hwnd) ExitProcess(1);
 
+	// Emit app_id#<8-hex-hwnd> over 0x051B so host correlates DOM <-> real HWND without LIFO guesswork.
+	if (i > 0 && i < 112) {
+		unsigned hval = (unsigned)(uintptr_t)hwnd;
+		static const char HEX[] = "0123456789abcdef";
+		app_id[i++] = '#';
+		for (int s = 28; s >= 0; s -= 4) {
+			app_id[i++] = HEX[(hval >> s) & 0xFU];
+		}
+		app_id[i] = '\\0';
+	}
+	emit_coexec_port(app_id);
+
 	ShowWindow(hwnd, SW_SHOWNORMAL);
 	UpdateWindow(hwnd);
+	emit_hwnd_sync(hwnd);
 
 	MSG msg;
 	while (GetMessageA(&msg, NULL, 0, 0) > 0) {

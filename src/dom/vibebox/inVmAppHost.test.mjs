@@ -50,3 +50,28 @@ test('inVmAppHost routes non-HWND surfaces to parentApi and preserves core hooks
 	assert.ok(src.includes('applyOcclusionForGuestWindows('), 'preserves applyOcclusionForGuestWindows');
 	assert.ok(src.includes('attachClientPaint()'), 'preserves attachClientPaint');
 });
+
+test('parseCoExecHwndCorrelation extracts explicit #hwnd tokens without touching @version qualifiers', () => {
+	const fnMatch = src.match(/export function parseCoExecHwndCorrelation[\s\S]*?\n\}\s*\n/);
+	assert.ok(fnMatch, 'parseCoExecHwndCorrelation exists');
+	const bodyMatch = fnMatch[0].match(/\}\s*\{([\s\S]*)\}\s*$/);
+	assert.ok(bodyMatch, 'parseCoExecHwndCorrelation body extracted');
+	const fn = new Function('rawAppId', bodyMatch[1]);
+	assert.deepEqual(fn('vapp-calc#0001002a'), {
+		appId: 'vapp-calc',
+		expectedHwnd: 0x0001002a,
+	});
+	assert.deepEqual(fn('vapp-calc@win2k#0x1234'), {
+		appId: 'vapp-calc@win2k',
+		expectedHwnd: 0x1234,
+	});
+	assert.deepEqual(fn('vscode'), {
+		appId: 'vscode',
+		expectedHwnd: null,
+	});
+	assert.deepEqual(fn('vapp-calc#00000000'), {
+		appId: 'vapp-calc#00000000',
+		expectedHwnd: null,
+	});
+	assert.ok(!src.includes('most recently opened unbound overlay window'), 'LIFO guesser removed');
+});

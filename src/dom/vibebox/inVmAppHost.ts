@@ -144,6 +144,23 @@ function stopGuestEventBleed(el: HTMLElement): void {
 	}
 }
 
+export function parseCoExecHwndCorrelation(rawAppId: string): {
+	readonly appId: string;
+	readonly expectedHwnd: number | null;
+} {
+	const trimmed = rawAppId.trim();
+	const m = trimmed.match(/^(.*?)#(?:0x)?([0-9a-f]{1,8})$/i);
+	if (!m) {
+		return { appId: trimmed, expectedHwnd: null };
+	}
+	const appId = m[1].trim();
+	const parsed = parseInt(m[2], 16) >>> 0;
+	if (!appId || parsed === 0) {
+		return { appId: trimmed, expectedHwnd: null };
+	}
+	return { appId, expectedHwnd: parsed };
+}
+
 export function createInVmAppHost(
 	parentApi: DesktopAPI,
 	screenEl: HTMLElement,
@@ -163,6 +180,8 @@ export function createInVmAppHost(
 	const windows = new Map<string, OverlayWindowRecord>();
 	const appKeyToWindowId = new Map<string, string>();
 	const hwndToWindowId = new Map<number, string>();
+	const pendingHwndSyncs = new Map<number, GuestHwndSyncEvent>();
+	let activeExpectedHwnd: number | null = null;
 	let nextWindowSeq = 1;
 	let topZ = 20;
 	let activeKey = '';
@@ -597,6 +616,20 @@ export function createInVmAppHost(
 			applyHwndSync,
 		});
 		appKeyToWindowId.set(key, winId);
+		if (activeExpectedHwnd !== null) {
+			const hwnd = activeExpectedHwnd;
+			activeExpectedHwnd = null;
+			bindToHwnd(hwnd);
+			const buffered = pendingHwndSyncs.get(hwnd);
+			if (buffered) {
+				pendingHwndSyncs.delete(hwnd);
+				if (buffered.opcode === 2) {
+					closeWindow(true);
+					return desktopWin;
+				}
+				applyHwndSync(buffered);
+			}
+		}
 		focusWindow();
 
 		try {
@@ -650,13 +683,21 @@ export function createInVmAppHost(
 	});
 
 	const launchAsync = async (rawAppId: string): Promise<void> => {
-		const trimmed = rawAppId.trim();
+		const { appId: trimmed, expectedHwnd } = parseCoExecHwndCorrelation(rawAppId);
 		if (!trimmed || disposed) return;
 		const normalizedKey = trimmed.toLowerCase();
 		const existingId = appKeyToWindowId.get(normalizedKey);
 		if (existingId) {
 			const existing = windows.get(existingId);
 			if (existing) {
+				if (expectedHwnd !== null && existing.getBoundHwnd() === null) {
+					existing.bindToHwnd(expectedHwnd);
+					const buffered = pendingHwndSyncs.get(expectedHwnd);
+					if (buffered) {
+						pendingHwndSyncs.delete(expectedHwnd);
+						existing.applyHwndSync(buffered);
+					}
+				}
 				existing.focus();
 				return;
 			}
@@ -664,6 +705,7 @@ export function createInVmAppHost(
 		}
 
 		activeKey = normalizedKey;
+		activeExpectedHwnd = expectedHwnd;
 		try {
 			if (!inVmAppLauncherDelegate || disposed) return;
 			await inVmAppLauncherDelegate(trimmed, hostApi, presetKey);
@@ -693,6 +735,9 @@ export function createInVmAppHost(
 			if (activeKey === normalizedKey) {
 				activeKey = '';
 			}
+			if (activeExpectedHwnd === expectedHwnd) {
+				activeExpectedHwnd = null;
+			}
 		}
 	};
 
@@ -705,6 +750,7 @@ export function createInVmAppHost(
 			const hwnd = ev.hwnd >>> 0;
 			if (hwnd === 0) return;
 			if (ev.opcode === 2) {
+				pendingHwndSyncs.delete(hwnd);
 				const existingId = hwndToWindowId.get(hwnd);
 				if (existingId) {
 					hwndToWindowId.delete(hwnd);
@@ -722,16 +768,12 @@ export function createInVmAppHost(
 				}
 				hwndToWindowId.delete(hwnd);
 			}
-			// Bind the most recently opened unbound overlay window to this real guest HWND.
-			let candidate: OverlayWindowRecord | null = null;
-			for (const rec of windows.values()) {
-				if (rec.getBoundHwnd() === null) {
-					candidate = rec;
-				}
+			// Buffer uncorrelated events so explicit #hwnd correlation binds cleanly on arrival.
+			pendingHwndSyncs.set(hwnd, ev);
+			if (pendingHwndSyncs.size > 64) {
+				const oldest = pendingHwndSyncs.keys().next().value;
+				if (oldest !== undefined) pendingHwndSyncs.delete(oldest);
 			}
-			if (!candidate) return;
-			candidate.bindToHwnd(hwnd);
-			candidate.applyHwndSync(ev);
 		},
 		reconcileAliveHwnds(aliveHwnds: ReadonlySet<number>) {
 			if (disposed) return;
