@@ -2180,9 +2180,9 @@ impl Engine for KvmEngine {
 			const SLICE_INSNS: u64 = 250_000;
 			const MAX_RESIZE_INSNS: u64 = 120_000_000;
 			const MAX_RESIZE_TIME: Duration = Duration::from_millis(5000);
-			const KVM_ENTRY_SLICE: Duration = Duration::from_millis(20);
-			const MAX_KVM_ENTRY_MISSES: u32 = 16;
-			const MAX_KVM_ENTRY_ATTEMPTS: u32 = 24;
+			const KVM_ENTRY_SLICE: Duration = Duration::from_millis(250);
+			const MAX_KVM_ENTRY_MISSES: u32 = 4;
+			const MAX_KVM_ENTRY_ATTEMPTS: u32 = 8;
 			let t0 = Instant::now();
 			let deadline = t0 + MAX_RESIZE_TIME;
 			let mut executed = 0u64;
@@ -2249,6 +2249,9 @@ impl Engine for KvmEngine {
 									break;
 								}
 								if hits > 0 {
+									continue;
+								}
+								if kvm_entry_misses < MAX_KVM_ENTRY_MISSES {
 									continue;
 								}
 							}
