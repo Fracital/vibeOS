@@ -494,6 +494,10 @@ impl KvmEngine {
 		m.board.win30_display_resize.disarm_all(&mut m.board.hw);
 		m.board.rust_replace.disable_and_disarm(&mut m.board.hw);
 		m.board.win32k.set_enabled(&mut m.board.hw, false);
+		// KVM advances acpi_pm.clock_ns from real monotonic host elapsed time;
+		// disable the 280 ns software-interpreter read tick so KeStallExecutionProcessor
+		// does not spin 10x longer in IN 0x608 exit loops.
+		m.board.hw.acpi_pm.read_tick_ns = None;
 		let mut kvm = KvmSession::new()?;
 		if kvm.tsc_khz() > 0 {
 			m.board.hw.hyperv.tsc_freq_hz = (kvm.tsc_khz() as u64).saturating_mul(1000);
@@ -569,6 +573,11 @@ impl KvmEngine {
 		let io_trace_enabled = std::env::var("VIBE_KVM_IO_TRACE")
 			.map(|v| v == "1")
 			.unwrap_or(false);
+		// Coalesce VGA 64 KB window (0xA0000..0xB0000) writes so planar clears and
+		// mode-switch fills batch in the KVM ring page instead of exiting per write.
+		if kvm.has_coalesced_mmio() {
+			let _ = kvm.register_coalesced_mmio(0xA0000, 0x10000);
+		}
 		let mut eng = Self {
 			m,
 			kvm,
@@ -1480,7 +1489,16 @@ impl KvmEngine {
 		}
 	}
 
+	#[inline]
+	fn flush_coalesced_mmio(&mut self) {
+		let hw = &mut self.m.board.hw;
+		let _ = self.kvm.drain_coalesced_mmio(|phys_addr, data| {
+			let _ = hw.write(phys_addr, data);
+		});
+	}
+
 	fn handle_exit(&mut self, exit: KvmExit) -> bool {
+		self.flush_coalesced_mmio();
 		match exit {
 			KvmExit::IoIn { port, size, count, data_offset } => {
 				self.io_exits += 1;
@@ -2180,7 +2198,7 @@ impl Engine for KvmEngine {
 			const SLICE_INSNS: u64 = 250_000;
 			const MAX_RESIZE_INSNS: u64 = 120_000_000;
 			const MAX_RESIZE_TIME: Duration = Duration::from_millis(5000);
-			const KVM_ENTRY_SLICE: Duration = Duration::from_millis(250);
+			const KVM_ENTRY_SLICE: Duration = Duration::from_millis(50);
 			const MAX_KVM_ENTRY_MISSES: u32 = 4;
 			const MAX_KVM_ENTRY_ATTEMPTS: u32 = 8;
 			let t0 = Instant::now();
@@ -2193,7 +2211,7 @@ impl Engine for KvmEngine {
 			let mut kvm_ret_hits = 0u32;
 			let mut used_kvm = false;
 			let mut kvm_failed = false;
-			let mut kvm_wake_sent = false;
+			let mut kvm_wake_stage = 0u8;
 
 			while self.m.board.display_resize.is_active() && Instant::now() < deadline {
 				if let Some((ret_va, is_64bit)) =
@@ -2225,15 +2243,14 @@ impl Engine for KvmEngine {
 						self.m.board.display_resize.armed_entry_kvm_vas()
 					{
 						// An idle Windows desktop sits blocked in NtUserGetMessage until a
-						// message arrives; inject at most one harmless Left Ctrl break (0x9D)
-						// when the i8042 queue is empty (never Shift/StickyKeys, and 1 byte avoids
-						// a queued second IRQ1 triggering i8042prt's 12,000-iteration 0x64 poll).
-						if !kvm_wake_sent {
-							if self.m.board.hw.chip.kbd_queue_len().0 == 0 {
-								self.m.board.hw.chip.push_scancode(0x9D);
-								self.m.board.hw.service();
-							}
-							kvm_wake_sent = true;
+						// message arrives; inject Left Ctrl make (0x1D) on slice 0 and break
+						// (0x9D) on slice 1 (1 byte at a time so i8042 never double-pulses IRQ1,
+						// and never Shift/StickyKeys).
+						if kvm_wake_stage < 2 && self.m.board.hw.chip.kbd_queue_len().0 == 0 {
+							let sc = if kvm_wake_stage == 0 { 0x1D } else { 0x9D };
+							self.m.board.hw.chip.push_scancode(sc);
+							self.m.board.hw.service();
+							kvm_wake_stage += 1;
 						}
 						kvm_entry_attempts += 1;
 						let entry_deadline = (Instant::now() + KVM_ENTRY_SLICE).min(deadline);
@@ -2450,6 +2467,7 @@ impl Engine for KvmEngine {
 			.now_ns
 			.max(self.m.board.hw.acpi_pm.clock_ns.max(0.0) as u64);
 		self.cpu_dirty = false;
+		self.m.board.hw.acpi_pm.read_tick_ns = None;
 		self.sync_cpu_to_kvm()?;
 		self.sync_platform_state_to_kvm();
 		Ok(())
@@ -2494,6 +2512,7 @@ impl Engine for KvmEngine {
 			.now_ns
 			.max(self.m.board.hw.acpi_pm.clock_ns.max(0.0) as u64);
 		self.cpu_dirty = false;
+		self.m.board.hw.acpi_pm.read_tick_ns = None;
 		self.sync_cpu_to_kvm()?;
 		self.sync_platform_state_to_kvm();
 		Ok(())

@@ -28,6 +28,8 @@ pub mod abi {
 	pub const KVM_GET_SUPPORTED_CPUID: u64 = 0xc008_ae05;
 	pub const KVM_CREATE_VCPU: u64 = 0xae41;
 	pub const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020_ae46;
+	pub const KVM_GET_DIRTY_LOG: u64 = 0x4010_ae42;
+	pub const KVM_MEM_LOG_DIRTY_PAGES: u32 = 1 << 0;
 	pub const KVM_SET_TSS_ADDR: u64 = 0xae47;
 	pub const KVM_SET_IDENTITY_MAP_ADDR: u64 = 0x4008_ae48;
 	pub const KVM_CREATE_IRQCHIP: u64 = 0xae60;
@@ -35,6 +37,7 @@ pub mod abi {
 	pub const KVM_GET_IRQCHIP: u64 = 0xc208_ae62;
 	pub const KVM_SET_IRQCHIP: u64 = 0x8208_ae63;
 	pub const KVM_CREATE_PIT2: u64 = 0x4040_ae77;
+	pub const KVM_REGISTER_COALESCED_MMIO: u64 = 0x4010_ae67;
 	pub const KVM_SET_CLOCK: u64 = 0x4030_ae7b;
 	pub const KVM_RUN: u64 = 0xae80;
 	pub const KVM_GET_REGS: u64 = 0x8090_ae81;
@@ -50,6 +53,7 @@ pub mod abi {
 	pub const KVM_SET_LAPIC: u64 = 0x4400_ae8f;
 	pub const KVM_SET_CPUID2: u64 = 0x4008_ae90;
 	pub const KVM_SET_MP_STATE: u64 = 0x4004_ae99;
+	pub const KVM_SET_GUEST_DEBUG: u64 = 0x4048_ae9b;
 	pub const KVM_GET_PIT2: u64 = 0x8070_ae9f;
 	pub const KVM_SET_PIT2: u64 = 0x4070_aea0;
 	pub const KVM_SET_VCPU_EVENTS: u64 = 0x4040_aea0;
@@ -65,6 +69,11 @@ pub mod abi {
 
 	pub const KVM_MP_STATE_RUNNABLE: u32 = 0;
 	pub const KVM_MP_STATE_HALTED: u32 = 3;
+
+	pub const KVM_GUESTDBG_ENABLE: u32 = 0x0000_0001;
+	pub const KVM_GUESTDBG_SINGLESTEP: u32 = 0x0000_0002;
+	pub const KVM_GUESTDBG_USE_SW_BP: u32 = 0x0001_0000;
+	pub const KVM_GUESTDBG_USE_HW_BP: u32 = 0x0002_0000;
 
 	pub const MSR_IA32_SYSENTER_CS: u32 = 0x174;
 	pub const MSR_IA32_SYSENTER_ESP: u32 = 0x175;
@@ -83,15 +92,23 @@ pub mod abi {
 	pub const KVM_CAP_HLT: u64 = 1;
 	pub const KVM_CAP_USER_MEMORY: u64 = 3;
 	pub const KVM_CAP_MP_STATE: u64 = 14;
+	pub const KVM_CAP_COALESCED_MMIO: u64 = 15;
+	pub const KVM_COALESCED_MMIO_PAGE_OFFSET: u64 = 2;
 	pub const KVM_CAP_PIT2: u64 = 33;
 	pub const KVM_CAP_PIT_STATE2: u64 = 35;
 	pub const KVM_CAP_ADJUST_CLOCK: u64 = 39;
 	pub const KVM_CAP_VCPU_EVENTS: u64 = 41;
+	pub const KVM_CAP_HYPERV: u64 = 44;
+	pub const KVM_CAP_HYPERV_VAPIC: u64 = 45;
+	pub const KVM_CAP_HYPERV_SPIN: u64 = 46;
 	pub const KVM_CAP_XSAVE: u64 = 55;
 	pub const KVM_CAP_SYNC_REGS: u64 = 74;
+	pub const KVM_CAP_HYPERV_TIME: u64 = 96;
 	pub const KVM_CAP_X2APIC_API: u64 = 129;
 	pub const KVM_CAP_IMMEDIATE_EXIT: u64 = 136;
 	pub const KVM_CAP_X86_DISABLE_EXITS: u64 = 143;
+	pub const KVM_CAP_HYPERV_VP_INDEX: u64 = 149;
+	pub const KVM_CAP_HYPERV_CPUID: u64 = 167;
 
 	pub const KVM_PIT_SPEAKER_DUMMY: u32 = 1;
 
@@ -117,6 +134,23 @@ pub mod abi {
 
 	pub const KVM_EXIT_IO_IN: u8 = 0;
 	pub const KVM_EXIT_IO_OUT: u8 = 1;
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmCoalescedMmioZone {
+		pub addr: u64,
+		pub size: u32,
+		pub pio: u32,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmCoalescedMmioEntry {
+		pub phys_addr: u64,
+		pub len: u32,
+		pub pio: u32,
+		pub data: [u8; 8],
+	}
 
 	#[repr(C)]
 	#[derive(Clone, Copy, Debug, Default)]
@@ -362,6 +396,30 @@ pub mod abi {
 	}
 
 	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmGuestDebugArch {
+		pub debugreg: [u64; 8],
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmGuestDebug {
+		pub control: u32,
+		pub pad: u32,
+		pub arch: KvmGuestDebugArch,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmDebugExitArch {
+		pub exception: u32,
+		pub pad: u32,
+		pub pc: u64,
+		pub dr6: u64,
+		pub dr7: u64,
+	}
+
+	#[repr(C)]
 	#[derive(Clone, Copy)]
 	pub struct KvmVcpuEvents {
 		pub raw: [u8; 64],
@@ -527,6 +585,10 @@ pub struct KvmProbe {
 	pub has_user_memory: bool,
 	pub has_immediate_exit: bool,
 	pub has_sync_regs: bool,
+	pub has_hyperv: bool,
+	pub has_hyperv_time: bool,
+	pub has_hyperv_vapic: bool,
+	pub has_hyperv_vp_index: bool,
 	pub disable_exits_mask: u64,
 	pub reason: String,
 }
@@ -539,6 +601,7 @@ pub enum KvmExit {
 	MmioRead { phys_addr: u64, len: u32 },
 	MmioWrite { phys_addr: u64, len: u32, data: [u8; 8] },
 	Hlt,
+	Debug { exception: u32, pc: u64, dr6: u64, dr7: u64 },
 	Interrupted,
 	Shutdown,
 	InternalError,
@@ -568,6 +631,14 @@ pub fn probe_kvm() -> KvmProbe {
 		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_IMMEDIATE_EXIT) } > 0;
 	let has_sync_regs =
 		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_SYNC_REGS) } > 0;
+	let has_hyperv =
+		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV) } > 0;
+	let has_hyperv_time =
+		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_TIME) } > 0;
+	let has_hyperv_vapic =
+		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_VAPIC) } > 0;
+	let has_hyperv_vp_index =
+		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_VP_INDEX) } > 0;
 	let disable_exits_rc =
 		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_X86_DISABLE_EXITS) };
 	let disable_exits_mask = if disable_exits_rc > 0 { disable_exits_rc as u64 } else { 0 };
@@ -592,6 +663,10 @@ pub fn probe_kvm() -> KvmProbe {
 		has_user_memory,
 		has_immediate_exit,
 		has_sync_regs,
+		has_hyperv,
+		has_hyperv_time,
+		has_hyperv_vapic,
+		has_hyperv_vp_index,
 		disable_exits_mask,
 		reason: "ok".into(),
 	}
@@ -722,6 +797,7 @@ pub struct KvmSession {
 	vcpu_fd: i32,
 	run_ptr: *mut u8,
 	run_size: usize,
+	coalesced_ring_ptr: *mut u8,
 	has_irqchip: bool,
 	has_pit2: bool,
 	has_pit_state2: bool,
@@ -730,6 +806,10 @@ pub struct KvmSession {
 	has_adjust_clock: bool,
 	has_xsave: bool,
 	has_sync_regs: bool,
+	has_hyperv: bool,
+	has_hyperv_time: bool,
+	has_hyperv_vapic: bool,
+	has_hyperv_vp_index: bool,
 	disabled_exits: u64,
 	tsc_khz: u32,
 	immediate_exit: KvmImmediateExit,
@@ -819,6 +899,14 @@ impl KvmSession {
 			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_XSAVE) } > 0;
 		let has_sync_regs =
 			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_SYNC_REGS) } > 0;
+		let has_hyperv =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV) } > 0;
+		let has_hyperv_time =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_TIME) } > 0;
+		let has_hyperv_vapic =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_VAPIC) } > 0;
+		let has_hyperv_vp_index =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_VP_INDEX) } > 0;
 		let vcpu_fd = unsafe { abi::ioctl(vm_fd, abi::KVM_CREATE_VCPU, 0u64) };
 		if vcpu_fd < 0 {
 			let err = std::io::Error::last_os_error();
@@ -850,6 +938,28 @@ impl KvmSession {
 			return Err(format!("mmap(kvm_run) failed: {err}"));
 		}
 		let run_ptr = run_ptr.cast::<u8>();
+		let has_coalesced_mmio = unsafe {
+			abi::ioctl(vm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_COALESCED_MMIO)
+		} > 0;
+		let coalesced_ring_ptr = if has_coalesced_mmio {
+			let p = unsafe {
+				abi::mmap(
+					std::ptr::null_mut(),
+					4096,
+					abi::PROT_READ | abi::PROT_WRITE,
+					abi::MAP_SHARED,
+					vcpu_fd,
+					(abi::KVM_COALESCED_MMIO_PAGE_OFFSET * 4096) as i64,
+				)
+			};
+			if p == abi::MAP_FAILED || p.is_null() {
+				std::ptr::null_mut()
+			} else {
+				p.cast::<u8>()
+			}
+		} else {
+			std::ptr::null_mut()
+		};
 		let immediate_exit = KvmImmediateExit::new(run_ptr);
 		Ok(Self {
 			kvm_fd,
@@ -857,6 +967,7 @@ impl KvmSession {
 			vcpu_fd,
 			run_ptr,
 			run_size: run_size as usize,
+			coalesced_ring_ptr,
 			has_irqchip,
 			has_pit2,
 			has_pit_state2,
@@ -865,10 +976,69 @@ impl KvmSession {
 			has_adjust_clock,
 			has_xsave,
 			has_sync_regs,
+			has_hyperv,
+			has_hyperv_time,
+			has_hyperv_vapic,
+			has_hyperv_vp_index,
 			disabled_exits,
 			tsc_khz,
 			immediate_exit,
 		})
+	}
+
+	#[inline]
+	pub fn has_coalesced_mmio(&self) -> bool {
+		!self.coalesced_ring_ptr.is_null()
+	}
+
+	/// Registers a guest physical MMIO range so writes coalesce in the per-vCPU ring page.
+	pub fn register_coalesced_mmio(&self, addr: u64, size: u32) -> Result<(), String> {
+		if self.coalesced_ring_ptr.is_null() {
+			return Err("coalesced MMIO ring unavailable".to_string());
+		}
+		let zone = abi::KvmCoalescedMmioZone { addr, size, pio: 0 };
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_REGISTER_COALESCED_MMIO, &zone) };
+		if rc < 0 {
+			return Err(format!(
+				"KVM_REGISTER_COALESCED_MMIO(0x{addr:x}, 0x{size:x}) failed: {}",
+				std::io::Error::last_os_error()
+			));
+		}
+		Ok(())
+	}
+
+	/// Drains any pending coalesced MMIO writes in FIFO order via `f(phys_addr, data)`.
+	#[inline]
+	pub fn drain_coalesced_mmio<F: FnMut(u64, &[u8])>(&mut self, mut f: F) -> usize {
+		if self.coalesced_ring_ptr.is_null() {
+			return 0;
+		}
+		const MAX_ENTRIES: u32 = ((4096 - 8) / 24) as u32;
+		unsafe {
+			let first_ptr = self.coalesced_ring_ptr.cast::<u32>();
+			let last_ptr = self.coalesced_ring_ptr.add(4).cast::<u32>();
+			let mut first = std::ptr::read_volatile(first_ptr);
+			let last = std::ptr::read_volatile(last_ptr);
+			if first == last {
+				return 0;
+			}
+			std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+			let entries_base = self.coalesced_ring_ptr.add(8).cast::<abi::KvmCoalescedMmioEntry>();
+			let mut drained = 0usize;
+			while first != last && drained < MAX_ENTRIES as usize {
+				let idx = (first % MAX_ENTRIES) as usize;
+				let entry = std::ptr::read_volatile(entries_base.add(idx));
+				let len = (entry.len as usize).min(8);
+				if entry.pio == 0 && len > 0 {
+					f(entry.phys_addr, &entry.data[..len]);
+				}
+				first = (first + 1) % MAX_ENTRIES;
+				drained += 1;
+			}
+			std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+			std::ptr::write_volatile(first_ptr, first);
+			drained
+		}
 	}
 
 	#[inline]
@@ -910,6 +1080,26 @@ impl KvmSession {
 	pub fn has_sync_regs(&self) -> bool {
 		self.has_sync_regs
 			&& self.run_size >= abi::KVM_RUN_SYNC_SREGS_OFFSET + std::mem::size_of::<abi::KvmSregs>()
+	}
+
+	#[inline]
+	pub fn has_hyperv(&self) -> bool {
+		self.has_hyperv
+	}
+
+	#[inline]
+	pub fn has_hyperv_time(&self) -> bool {
+		self.has_hyperv_time
+	}
+
+	#[inline]
+	pub fn has_hyperv_vapic(&self) -> bool {
+		self.has_hyperv_vapic
+	}
+
+	#[inline]
+	pub fn has_hyperv_vp_index(&self) -> bool {
+		self.has_hyperv_vp_index
 	}
 
 	#[inline]
@@ -1160,6 +1350,43 @@ impl KvmSession {
 		Ok(())
 	}
 
+	/// Arms up to four zero-patch DR0..DR3 hardware execute breakpoints, or clears guest debug
+	/// when `addrs` is empty.
+	pub fn set_hw_exec_breakpoints(&self, addrs: &[u64]) -> Result<(), String> {
+		let dbg = if addrs.is_empty() {
+			abi::KvmGuestDebug::default()
+		} else {
+			if addrs.len() > 4 {
+				return Err(format!("too many hardware breakpoints: {} (max 4)", addrs.len()));
+			}
+			let mut debugreg = [0u64; 8];
+			let mut dr7 = 0x400u64;
+			for (i, &pc) in addrs.iter().enumerate() {
+				debugreg[i] = pc;
+				dr7 |= 1u64 << (i * 2);
+			}
+			debugreg[7] = dr7;
+			abi::KvmGuestDebug {
+				control: abi::KVM_GUESTDBG_ENABLE | abi::KVM_GUESTDBG_USE_HW_BP,
+				pad: 0,
+				arch: abi::KvmGuestDebugArch { debugreg },
+			}
+		};
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_GUEST_DEBUG, &dbg) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_GUEST_DEBUG failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	/// Arms a zero-patch DR0 hardware execute breakpoint (`DR7 = 0x401`) or clears guest debug.
+	pub fn set_hw_exec_breakpoint(&self, addr: Option<u64>) -> Result<(), String> {
+		match addr {
+			Some(pc) => self.set_hw_exec_breakpoints(&[pc]),
+			None => self.set_hw_exec_breakpoints(&[]),
+		}
+	}
+
 	pub fn set_vcpu_events(&mut self, events: &abi::KvmVcpuEvents) -> Result<(), String> {
 		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_VCPU_EVENTS, events) };
 		if rc < 0 {
@@ -1198,6 +1425,55 @@ impl KvmSession {
 		unsafe { self.map_user_memory(slot, guest_phys_addr, 0, 0) }
 	}
 
+	/// Maps a host slice directly into guest physical memory (zero-copy) with explicit flags.
+	///
+	/// # Safety
+	/// `userspace_addr` must remain valid and unfreed for as long as the slot is registered.
+	pub unsafe fn map_user_memory_with_flags(
+		&mut self,
+		slot: u32,
+		guest_phys_addr: u64,
+		memory_size: u64,
+		userspace_addr: u64,
+		flags: u32,
+	) -> Result<(), String> {
+		let region = abi::KvmUserspaceMemoryRegion {
+			slot,
+			flags,
+			guest_phys_addr,
+			memory_size,
+			userspace_addr,
+		};
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_SET_USER_MEMORY_REGION, &region) };
+		if rc < 0 {
+			return Err(format!(
+				"KVM_SET_USER_MEMORY_REGION(slot={slot}, pa=0x{guest_phys_addr:x}, len=0x{memory_size:x}, flags={flags:#x}) failed: {}",
+				std::io::Error::last_os_error()
+			));
+		}
+		Ok(())
+	}
+
+	/// Fetches and clears the dirty-page bitmap for a memslot mapped with `KVM_MEM_LOG_DIRTY_PAGES`.
+	pub fn get_dirty_log(&self, slot: u32, bitmap: &mut [u8]) -> Result<(), String> {
+		#[repr(C)]
+		struct KvmDirtyLog {
+			slot: u32,
+			padding1: u32,
+			dirty_bitmap: u64,
+		}
+		let log = KvmDirtyLog {
+			slot,
+			padding1: 0,
+			dirty_bitmap: bitmap.as_mut_ptr() as u64,
+		};
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_GET_DIRTY_LOG, &log) };
+		if rc < 0 {
+			return Err(format!("KVM_GET_DIRTY_LOG(slot={slot}) failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
 	/// Maps a host slice directly into guest physical memory (zero-copy).
 	///
 	/// # Safety
@@ -1209,21 +1485,7 @@ impl KvmSession {
 		memory_size: u64,
 		userspace_addr: u64,
 	) -> Result<(), String> {
-		let region = abi::KvmUserspaceMemoryRegion {
-			slot,
-			flags: 0,
-			guest_phys_addr,
-			memory_size,
-			userspace_addr,
-		};
-		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_SET_USER_MEMORY_REGION, &region) };
-		if rc < 0 {
-			return Err(format!(
-				"KVM_SET_USER_MEMORY_REGION(slot={slot}, pa=0x{guest_phys_addr:x}, len=0x{memory_size:x}) failed: {}",
-				std::io::Error::last_os_error()
-			));
-		}
-		Ok(())
+		unsafe { self.map_user_memory_with_flags(slot, guest_phys_addr, memory_size, userspace_addr, 0) }
 	}
 
 	pub fn get_regs(&self) -> Result<abi::KvmRegs, String> {
@@ -1321,6 +1583,20 @@ impl KvmSession {
 					})
 				}
 			}
+			abi::KVM_EXIT_DEBUG => {
+				let dbg = unsafe {
+					self.run_ptr
+						.add(abi::KVM_RUN_PAYLOAD_OFFSET)
+						.cast::<abi::KvmDebugExitArch>()
+						.read_volatile()
+				};
+				Ok(KvmExit::Debug {
+					exception: dbg.exception,
+					pc: dbg.pc,
+					dr6: dbg.dr6,
+					dr7: dbg.dr7,
+				})
+			}
 			abi::KVM_EXIT_HLT => Ok(KvmExit::Hlt),
 			abi::KVM_EXIT_SHUTDOWN => Ok(KvmExit::Shutdown),
 			abi::KVM_EXIT_INTERNAL_ERROR => Ok(KvmExit::InternalError),
@@ -1369,6 +1645,9 @@ impl Drop for KvmSession {
 	fn drop(&mut self) {
 		self.immediate_exit.detach();
 		unsafe {
+			if !self.coalesced_ring_ptr.is_null() {
+				let _ = abi::munmap(self.coalesced_ring_ptr.cast::<std::ffi::c_void>(), 4096);
+			}
 			if !self.run_ptr.is_null() && self.run_size > 0 {
 				let _ = abi::munmap(self.run_ptr.cast::<std::ffi::c_void>(), self.run_size);
 			}
@@ -1386,6 +1665,8 @@ mod tests {
 	#[test]
 	fn kvm_abi_struct_sizes_match_linux_x86_64_headers() {
 		assert_eq!(std::mem::size_of::<abi::KvmUserspaceMemoryRegion>(), 32);
+		assert_eq!(std::mem::size_of::<abi::KvmCoalescedMmioZone>(), 16);
+		assert_eq!(std::mem::size_of::<abi::KvmCoalescedMmioEntry>(), 24);
 		assert_eq!(std::mem::size_of::<abi::KvmRegs>(), 144);
 		assert_eq!(std::mem::size_of::<abi::KvmSegment>(), 24);
 		assert_eq!(std::mem::size_of::<abi::KvmDtable>(), 16);
@@ -1404,6 +1685,9 @@ mod tests {
 		assert_eq!(std::mem::size_of::<abi::KvmLapicState>(), 1024);
 		assert_eq!(std::mem::size_of::<abi::KvmPitState2>(), 112);
 		assert_eq!(std::mem::size_of::<abi::KvmMpState>(), 4);
+		assert_eq!(std::mem::size_of::<abi::KvmGuestDebugArch>(), 64);
+		assert_eq!(std::mem::size_of::<abi::KvmGuestDebug>(), 72);
+		assert_eq!(std::mem::size_of::<abi::KvmDebugExitArch>(), 32);
 		assert_eq!(std::mem::size_of::<abi::KvmVcpuEvents>(), 64);
 		assert_eq!(std::mem::size_of::<abi::KvmClockData>(), 48);
 		assert_eq!(std::mem::size_of::<abi::KvmXsave>(), 4096);

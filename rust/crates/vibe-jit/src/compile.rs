@@ -2767,6 +2767,14 @@ impl Tr<'_, '_> {
 		} else if size <= 1 {
 			let lin_page = self.b.ins().band_imm_s(lin, !0xFFFi64);
 			self.b.ins().icmp(IntCC::Equal, lin_page, cached.page)
+		} else if size <= 4096 {
+			// Unsigned range check covers both page match and crossing in one compare.
+			// Valid pages have bit 0 == 0 while invalid sentinel 1 has bit 0 == 1;
+			// shifting bit 0 to bit 63 forces sentinel 1 above (4096 - size) for every `lin`.
+			let delta = self.b.ins().isub(lin, cached.page);
+			let invalid = self.b.ins().ishl_imm_s(cached.page, 63);
+			let combined = self.b.ins().bor(delta, invalid);
+			self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, combined, (4096 - size) as i64)
 		} else {
 			let lin_page = self.b.ins().band_imm_s(lin, !0xFFFi64);
 			let end = self.b.ins().iadd_imm_s(lin, (size - 1) as i64);
