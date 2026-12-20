@@ -889,12 +889,8 @@ impl Chipset {
 								}
 							}
 						}
-						// Only re-pulse immediately when switching between keyboard and AUX channels;
-						// same-channel bursts are drained by the guest ISR in one pass.
 						let a = self.kbd_queue[0].aux;
-						if a != e.aux {
-							self.raise_8042(a);
-						}
+						self.raise_8042(a);
 					}
 				}
 				self.kbd_last

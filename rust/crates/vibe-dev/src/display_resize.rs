@@ -476,6 +476,94 @@ impl DisplayResizer {
 		self.disarm_win16(hw);
 	}
 
+	/// Returns true when a guest ChangeDisplaySettings / ShellRealign call is currently in-flight.
+	pub fn is_in_flight(&self) -> bool {
+		self.in_flight.is_some()
+	}
+
+	/// Returns the return-trampoline VA when a guest call is in-flight and safe for a KVM DR0
+	/// hardware execute breakpoint (not using an inline stack trampoline).
+	pub fn in_flight_kvm_ret_va(&self) -> Option<(u64, bool)> {
+		let saved = self.in_flight.as_ref()?;
+		if saved.aborted || saved.use_stack_trampoline || saved.ret_va == 0 {
+			return None;
+		}
+		Some((saved.ret_va, saved.is_64bit))
+	}
+
+	/// Restores original guest bytes at the armed return trampoline without dropping `in_flight`,
+	/// allowing KVM to execute the call natively and trap on `ret_va` via a DR0 breakpoint.
+	pub fn unpatch_ret_for_kvm(&mut self, hw: &mut Hw) {
+		self.disarm_ret(hw);
+	}
+
+	/// Returns up to 4 armed NT entry-hook VAs (highest-frequency message-pump hooks first)
+	/// so KVM can wait for entry using hardware execute breakpoints DR0..DR3 instead of the
+	/// interpreter.
+	pub fn armed_entry_kvm_vas(&self) -> Option<(Vec<u64>, bool)> {
+		if self.in_flight.is_some() || self.win16_batch.is_some() {
+			return None;
+		}
+		let target = self.target.as_ref()?;
+		// Prefer Unicode and wait hooks (indices in HOOK_NAMES_NT: PeekMessageW=0, GetMessageW=1,
+		// WaitMessage=4, MsgWaitForMultipleObjectsEx=5) for the 4 hardware DR0..DR3 slots so idle
+		// NT/x64 Explorer threads wake KVM immediately.
+		const PREFERRED_IDX: &[usize] = &[0, 1, 4, 5];
+		let mut vas: Vec<u64> = Vec::with_capacity(4);
+		for &idx in PREFERRED_IDX {
+			if let Some(h) = target.hooks.get(idx) {
+				if h.armed && h.va != 0 && !vas.contains(&h.va) {
+					vas.push(h.va);
+					if vas.len() == 4 {
+						break;
+					}
+				}
+			}
+		}
+		if vas.len() < 4 {
+			for h in &target.hooks {
+				if h.armed && h.va != 0 && !vas.contains(&h.va) {
+					vas.push(h.va);
+					if vas.len() == 4 {
+						break;
+					}
+				}
+			}
+		}
+		if vas.is_empty() {
+			return None;
+		}
+		Some((vas, target.is_64bit))
+	}
+
+	/// Restores original guest bytes at all armed entry hooks without dropping `target`, allowing
+	/// KVM to trap on entry via DR0..DR3 hardware execute breakpoints.
+	/// Restores original 3-byte prologues in RAM for armed entry hooks before KVM DR0..DR3
+	/// execution without clearing `h.armed`, so `repatch_entries_after_kvm` can re-arm them
+	/// cleanly if the KVM slice times out with zero hits.
+	pub fn unpatch_entries_for_kvm(&mut self, hw: &mut Hw) {
+		let Some(target) = self.target.as_mut() else {
+			return;
+		};
+		for h in &target.hooks {
+			if h.armed && bytes_are(&hw.ram, &h.phys, &TRAP_ENTRY) {
+				write_phys_3(hw, &h.phys, &h.orig);
+			}
+		}
+	}
+
+	/// Re-installs `TRAP_ENTRY` bytes for every entry hook whose `h.armed` flag is still set.
+	pub fn repatch_entries_after_kvm(&mut self, hw: &mut Hw) {
+		let Some(target) = self.target.as_mut() else {
+			return;
+		};
+		for h in &target.hooks {
+			if h.armed && bytes_are(&hw.ram, &h.phys, &h.orig) {
+				write_phys_3(hw, &h.phys, &TRAP_ENTRY);
+			}
+		}
+	}
+
 	/// Returns true when at least one resize entry hook or return trap is armed in guest RAM.
 	pub fn has_active_traps(&self) -> bool {
 		let nt_armed = self.target.as_ref().is_some_and(|t| t.ret_armed || t.hooks.iter().any(|h| h.armed));
@@ -759,12 +847,11 @@ impl DisplayResizer {
 			}
 		}
 
-		// Gently wake a genuinely halted desktop with a harmless Left Shift tap+release.
-		// Never inject input into an actively running guest (some guests BSOD on stray i8042 IRQs).
+		// Gently wake a genuinely halted desktop with a harmless Left Ctrl break (0x9D).
+		// Never inject Shift (can trigger StickyKeys) or stray input into an active guest.
 		if cpu.sys.halted && polls % 3 == 1 && hw.chip.kbd_queue_len().0 == 0 {
 			self.since_wake = 0;
-			hw.chip.push_scancode(0x2A);
-			hw.chip.push_scancode(0xAA);
+			hw.chip.push_scancode(0x9D);
 			hw.service();
 		}
 	}
@@ -787,6 +874,15 @@ impl DisplayResizer {
 
 	fn on_entry_trap(&mut self, cpu: &mut Cpu, hw: &mut Hw) -> bool {
 		let trap_va = cpu.rip.wrapping_sub(3);
+		if std::env::var_os("VIBE_RESIZE_TRACE").is_some() {
+			if let Some(target) = self.target.as_ref() {
+				if let Some((idx, h)) = target.hooks.iter().enumerate().find(|(_, h)| h.va == trap_va) {
+					eprintln!("[resize-trace] entry trap hit idx={idx} va=0x{:x}", h.va);
+				} else {
+					eprintln!("[resize-trace] entry trap hit unknown va=0x{trap_va:x}");
+				}
+			}
+		}
 		// Always disarm entry hooks immediately so no other thread hits them.
 		self.disarm_all_hooks(hw);
 
@@ -1970,12 +2066,13 @@ fn dispatch_shell_step(
 					.as_deref()
 					.unwrap_or("C:\\WINDOWS\\Web\\Wallpaper\\Bliss.bmp");
 				let _ = write_class_name(cpu, hw, str_va, path, false);
+				let f_win_ini = if saved.is_64bit { 0 } else { SPIF_UPDATEINIFILE | SPIF_SENDCHANGE };
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.system_params_info_va,
-					&[SPI_SETDESKWALLPAPER, 0, str_va, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE],
+					&[SPI_SETDESKWALLPAPER, 0, str_va, f_win_ini],
 				);
 			}
 			ShellStep::RedrawAfterWallpaper => {
@@ -1983,12 +2080,13 @@ fn dispatch_shell_step(
 					st.step = ShellStep::Done;
 					continue;
 				}
+				let redraw_flags = if saved.is_64bit { rdw_shell } else { rdw_shell | RDW_UPDATENOW };
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.redraw_window_va,
-					&[0, 0, 0, rdw_shell | RDW_UPDATENOW],
+					&[0, 0, 0, redraw_flags],
 				);
 			}
 			ShellStep::PaintProgman => {
@@ -4488,8 +4586,7 @@ impl DisplayResizer {
 			return;
 		}
 		if need_wake {
-			hw.chip.push_scancode(0x2A);
-			hw.chip.push_scancode(0xAA);
+			hw.chip.push_scancode(0x9D);
 			hw.service();
 		}
 	}

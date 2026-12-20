@@ -421,6 +421,7 @@ pub struct KvmEngine {
 	perf: GuestPerfCounters,
 	io_exits: u64,
 	io_port_counts: HashMap<u16, u64>,
+	mmio_page_counts: HashMap<u64, u64>,
 	mmio_exits: u64,
 	hlt_exits: u64,
 	interrupted_exits: u64,
@@ -574,6 +575,7 @@ impl KvmEngine {
 			perf: GuestPerfCounters::try_open(),
 			io_exits: 0,
 			io_port_counts: HashMap::new(),
+			mmio_page_counts: HashMap::new(),
 			mmio_exits: 0,
 			hlt_exits: 0,
 			interrupted_exits: 0,
@@ -1577,6 +1579,7 @@ impl KvmEngine {
 			}
 			KvmExit::MmioRead { phys_addr, len } => {
 				self.mmio_exits += 1;
+				*self.mmio_page_counts.entry(phys_addr & !0xFFF).or_insert(0) += 1;
 				let n = (len as usize).min(8);
 				let mut buf = [0u8; 8];
 				let _ = self.m.board.hw.read(phys_addr, &mut buf[..n]);
@@ -1585,6 +1588,7 @@ impl KvmEngine {
 			}
 			KvmExit::MmioWrite { phys_addr, len, data } => {
 				self.mmio_exits += 1;
+				*self.mmio_page_counts.entry(phys_addr & !0xFFF).or_insert(0) += 1;
 				let n = (len as usize).min(8);
 				let _ = self.m.board.hw.write(phys_addr, &data[..n]);
 				false
@@ -1760,6 +1764,7 @@ impl KvmEngine {
 		self.service_and_inject_irqs();
 
 		let trace_resize = std::env::var_os("VIBE_RESIZE_TRACE").is_some();
+		let before_mmio_pages = trace_resize.then(|| self.mmio_page_counts.clone());
 		let before_trace = trace_resize.then(|| {
 			(
 				self.io_port_counts.clone(),
@@ -1860,8 +1865,26 @@ impl KvmEngine {
 				self.hlt_exits.saturating_sub(b_hlt),
 				self.interrupted_exits.saturating_sub(b_intr),
 			);
+			let mut mmio_top: Vec<(u64, u64)> = before_mmio_pages
+				.map(|bm| {
+					self.mmio_page_counts
+						.iter()
+						.filter_map(|(&page, &cnt)| {
+							let d = cnt.saturating_sub(bm.get(&page).copied().unwrap_or(0));
+							(d > 0).then_some((page, d))
+						})
+						.collect()
+				})
+				.unwrap_or_default();
+			mmio_top.sort_by(|a, b| b.1.cmp(&a.1));
+			let mmio_str = mmio_top
+				.iter()
+				.take(6)
+				.map(|(p, d)| format!("0x{p:x}:{d}"))
+				.collect::<Vec<_>>()
+				.join(",");
 			eprintln!(
-				"[resize-trace] kvm_until_ret va=0x{ret_va:x} exits={exits} ret_hits={ret_hits} halted={halted} rip=0x{:x} {breakdown}",
+				"[resize-trace] kvm_until_ret va=0x{ret_va:x} exits={exits} ret_hits={ret_hits} halted={halted} rip=0x{:x} {breakdown} mmio_pages=[{mmio_str}]",
 				self.m.cpu.rip
 			);
 		}
@@ -2202,11 +2225,11 @@ impl Engine for KvmEngine {
 						self.m.board.display_resize.armed_entry_kvm_vas()
 					{
 						// An idle Windows desktop sits blocked in NtUserGetMessage until a
-						// message arrives; inject at most one harmless Left Ctrl tap+release
-						// (never Shift, which can trigger StickyKeys) when the i8042 queue is empty.
+						// message arrives; inject at most one harmless Left Ctrl break (0x9D)
+						// when the i8042 queue is empty (never Shift/StickyKeys, and 1 byte avoids
+						// a queued second IRQ1 triggering i8042prt's 12,000-iteration 0x64 poll).
 						if !kvm_wake_sent {
 							if self.m.board.hw.chip.kbd_queue_len().0 == 0 {
-								self.m.board.hw.chip.push_scancode(0x1D);
 								self.m.board.hw.chip.push_scancode(0x9D);
 								self.m.board.hw.service();
 							}
