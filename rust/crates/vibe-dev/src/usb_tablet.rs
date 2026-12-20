@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::device::{DevCtx, Device, IrqSink, PhysMem};
 use crate::snapshot::{flag, num};
+use crate::usb_audio::{UAC1_EP_OUT, UsbAudio};
 
 pub const IO_BASE: u16 = 0xC200;
 pub const IO_SIZE: u16 = 0x20;
@@ -25,6 +26,7 @@ const REG_FRBASEADD: u16 = 0x08;
 const REG_SOFMOD: u16 = 0x0C;
 const REG_PORTSC1: u16 = 0x10;
 const REG_PORTSC2: u16 = 0x12;
+const REG_PORTSC3: u16 = 0x14;
 
 const CMD_RS: u16 = 0x0001;
 const CMD_HCRESET: u16 = 0x0002;
@@ -58,6 +60,7 @@ const TD_NAK: u32 = 0x0008_0000;
 const TD_STALLED: u32 = 0x0040_0000;
 const TD_ACTIVE: u32 = 0x0080_0000;
 const TD_IOC: u32 = 0x0100_0000;
+const TD_ISO: u32 = 0x0200_0000;
 const TD_SPD: u32 = 0x2000_0000;
 
 const PID_SETUP: u32 = 0x2D;
@@ -181,6 +184,9 @@ pub struct UsbTablet {
 	port_sc1: u16,
 	keyboard_enabled: bool,
 	port_sc2: u16,
+	audio_enabled: bool,
+	port_sc3: u16,
+	audio: UsbAudio,
 
 	dev_address: u8,
 	pending_address: i32,
@@ -225,6 +231,13 @@ struct TdResult {
 	link: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UsbTarget {
+	Tablet,
+	Keyboard,
+	Audio,
+}
+
 fn rd32(mem: &PhysMem<'_>, a: u64) -> u32 {
 	if a > u32::MAX as u64 {
 		return 0xFFFF_FFFF;
@@ -259,6 +272,9 @@ impl UsbTablet {
 			port_sc1: PORT_ATTACHED,
 			keyboard_enabled: true,
 			port_sc2: PORT_ATTACHED,
+			audio_enabled: false,
+			port_sc3: PORT_ALWAYS_ONE,
+			audio: UsbAudio::new(),
 			dev_address: 0,
 			pending_address: -1,
 			configuration: 0,
@@ -333,6 +349,39 @@ impl UsbTablet {
 		if self.keyboard_enabled { PORT_ATTACHED } else { PORT_ALWAYS_ONE }
 	}
 
+	fn port3_default(&self) -> u16 {
+		if self.audio_enabled { PORT_ATTACHED } else { PORT_ALWAYS_ONE }
+	}
+
+	pub fn reset_audio_device(&mut self) {
+		self.audio.reset();
+	}
+
+	pub fn set_audio_enabled(&mut self, enabled: bool) {
+		if enabled == self.audio_enabled {
+			return;
+		}
+		self.audio_enabled = enabled;
+		self.reset_audio_device();
+		self.port_sc3 = if enabled { PORT_ATTACHED } else { PORT_CSC | PORT_ALWAYS_ONE };
+	}
+
+	pub fn is_audio_enabled(&self) -> bool {
+		self.audio_enabled
+	}
+
+	pub fn is_audio_configured(&self) -> bool {
+		self.audio_enabled && self.audio.configuration != 0 && self.port_sc3 & PORT_PE != 0
+	}
+
+	pub fn audio(&self) -> &UsbAudio {
+		&self.audio
+	}
+
+	pub fn audio_mut(&mut self) -> &mut UsbAudio {
+		&mut self.audio
+	}
+
 	pub fn reset(&mut self) {
 		self.usb_cmd = 0;
 		self.usb_sts = STS_HCHALTED;
@@ -342,9 +391,11 @@ impl UsbTablet {
 		self.sof_mod = 0x40;
 		self.port_sc1 = PORT_ATTACHED;
 		self.port_sc2 = self.port2_default();
+		self.port_sc3 = self.port3_default();
 		self.irq_asserted = false;
 		self.reset_device();
 		self.reset_keyboard_device();
+		self.reset_audio_device();
 	}
 
 	pub fn set_keyboard_enabled(&mut self, enabled: bool) {
@@ -719,10 +770,13 @@ impl UsbTablet {
 
 		let p1 = self.port_sc1 & PORT_PE != 0;
 		let p2 = self.keyboard_enabled && self.port_sc2 & PORT_PE != 0;
-		let keyboard = if p1 && dev == self.dev_address {
-			false
+		let p3 = self.audio_enabled && self.port_sc3 & PORT_PE != 0;
+		let target = if p1 && dev == self.dev_address {
+			UsbTarget::Tablet
 		} else if p2 && dev == self.kb_dev_address {
-			true
+			UsbTarget::Keyboard
+		} else if p3 && dev == self.audio.dev_address {
+			UsbTarget::Audio
 		} else {
 			// nobody answers: CRC/timeout error
 			wr32(mem, td + 4, (ctrl & !(TD_ACTIVE | 0x7FF)) | TD_CRC_TIMEOUT | 0x7FF);
@@ -736,76 +790,119 @@ impl UsbTablet {
 		let mut act = 0usize;
 		let mut stalled = false;
 		let mut nak = false;
-		if endpt == 0 {
-			if pid == PID_SETUP {
-				if self.setup(mem, buf, keyboard) {
-					act = 8.min(max_len);
+		if target == UsbTarget::Audio {
+			if endpt == 0 {
+				if pid == PID_SETUP {
+					let mut pkt = [0u8; 8];
+					mem.read(buf, &mut pkt);
+					if self.audio.setup(&pkt) {
+						act = 8.min(max_len);
+					} else {
+						stalled = true;
+					}
+				} else if pid == PID_IN {
+					if let Some(data) = self.audio.ctrl_in(max_len) {
+						if !data.is_empty() {
+							copy_out(mem, buf, &data);
+						}
+						act = data.len();
+					} else {
+						stalled = true;
+					}
+				} else if pid == PID_OUT {
+					if max_len > 0 {
+						let mut data = vec![0u8; max_len];
+						mem.read(buf, &mut data);
+						self.audio.ctrl_out(&data);
+					}
+					act = max_len;
 				} else {
 					stalled = true;
 				}
-			} else if pid == PID_IN {
-				let pending = if keyboard { self.kb_pending_address } else { self.pending_address };
-				if pending >= 0 && max_len == 0 {
-					// status stage of SET_ADDRESS
-					if keyboard {
-						self.kb_dev_address = pending as u8;
-						self.kb_pending_address = -1;
-					} else {
-						self.dev_address = pending as u8;
-						self.pending_address = -1;
-					}
-				} else {
-					let c = if keyboard { &mut self.kb_ctrl } else { &mut self.ctrl };
-					let avail = c.data.len().saturating_sub(c.offset);
-					let n = avail.min(max_len);
-					if n > 0 {
-						copy_out(mem, buf, &c.data[c.offset..c.offset + n]);
-					}
-					c.offset += n;
-					act = n;
-				}
-			} else if pid == PID_OUT {
-				if keyboard && self.kb_pending_set_report && max_len > 0 {
-					self.kb_leds = mem.r8(buf) & 0x1F;
-					self.kb_pending_set_report = false;
+			} else if endpt == UAC1_EP_OUT as u32 && pid == PID_OUT {
+				// Isochronous OUT never NAKs; consume the frame even if not in alt 1 so TDs retire cleanly.
+				if max_len > 0 && self.audio.is_streaming() {
+					let mut pcm = vec![0u8; max_len];
+					mem.read(buf, &mut pcm);
+					self.audio.consume_iso_out(&pcm);
 				}
 				act = max_len;
 			} else {
 				stalled = true;
 			}
-		} else if endpt == 1 && pid == PID_IN {
-			if keyboard {
-				if self.kb_configuration == 0 || self.kb_queue.is_empty() {
+		} else {
+			let keyboard = target == UsbTarget::Keyboard;
+			if endpt == 0 {
+				if pid == PID_SETUP {
+					if self.setup(mem, buf, keyboard) {
+						act = 8.min(max_len);
+					} else {
+						stalled = true;
+					}
+				} else if pid == PID_IN {
+					let pending = if keyboard { self.kb_pending_address } else { self.pending_address };
+					if pending >= 0 && max_len == 0 {
+						// status stage of SET_ADDRESS
+						if keyboard {
+							self.kb_dev_address = pending as u8;
+							self.kb_pending_address = -1;
+						} else {
+							self.dev_address = pending as u8;
+							self.pending_address = -1;
+						}
+					} else {
+						let c = if keyboard { &mut self.kb_ctrl } else { &mut self.ctrl };
+						let avail = c.data.len().saturating_sub(c.offset);
+						let n = avail.min(max_len);
+						if n > 0 {
+							copy_out(mem, buf, &c.data[c.offset..c.offset + n]);
+						}
+						c.offset += n;
+						act = n;
+					}
+				} else if pid == PID_OUT {
+					if keyboard && self.kb_pending_set_report && max_len > 0 {
+						self.kb_leds = mem.r8(buf) & 0x1F;
+						self.kb_pending_set_report = false;
+					}
+					act = max_len;
+				} else {
+					stalled = true;
+				}
+			} else if endpt == 1 && pid == PID_IN {
+				if keyboard {
+					if self.kb_configuration == 0 || self.kb_queue.is_empty() {
+						nak = true;
+					} else {
+						let r = self.kb_queue.pop_front().unwrap();
+						let n = r.len().min(max_len);
+						copy_out(mem, buf, &r[..n]);
+						act = n;
+					}
+				} else if self.configuration == 0 || !self.report_pending {
 					nak = true;
 				} else {
-					let r = self.kb_queue.pop_front().unwrap();
+					let r = self.report_bytes();
 					let n = r.len().min(max_len);
 					copy_out(mem, buf, &r[..n]);
+					self.wheel = 0;
+					if let Some((nx, ny, nb, nw)) = self.report_queue.pop_front() {
+						self.abs_x = nx;
+						self.abs_y = ny;
+						self.buttons = nb;
+						self.wheel = nw;
+						self.report_pending = true;
+					} else {
+						self.report_pending = false;
+					}
 					act = n;
 				}
-			} else if self.configuration == 0 || !self.report_pending {
-				nak = true;
 			} else {
-				let r = self.report_bytes();
-				let n = r.len().min(max_len);
-				copy_out(mem, buf, &r[..n]);
-				self.wheel = 0;
-				if let Some((nx, ny, nb, nw)) = self.report_queue.pop_front() {
-					self.abs_x = nx;
-					self.abs_y = ny;
-					self.buttons = nb;
-					self.wheel = nw;
-					self.report_pending = true;
-				} else {
-					self.report_pending = false;
-				}
-				act = n;
+				stalled = true;
 			}
-		} else {
-			stalled = true;
 		}
 
-		if nak {
+		if nak && ctrl & TD_ISO == 0 {
 			if ctrl & TD_NAK == 0 {
 				wr32(mem, td + 4, ctrl | TD_NAK);
 			}
@@ -813,7 +910,7 @@ impl UsbTablet {
 		}
 		let enc = if act > 0 { ((act - 1) & 0x7FF) as u32 } else { 0x7FF };
 		let mut next = (ctrl & !(TD_ACTIVE | TD_NAK | 0x7FF)) | enc;
-		if stalled {
+		if stalled && ctrl & TD_ISO == 0 {
 			next |= TD_STALLED;
 			self.usb_sts |= STS_USBERRINT;
 		}
@@ -903,6 +1000,7 @@ impl UsbTablet {
 			REG_SOFMOD => self.sof_mod as u16,
 			REG_PORTSC1 => self.port_sc1 | PORT_ALWAYS_ONE,
 			REG_PORTSC2 => self.port_sc2 | PORT_ALWAYS_ONE,
+			REG_PORTSC3 if self.audio_enabled => self.port_sc3 | PORT_ALWAYS_ONE,
 			_ => 0xFFFF,
 		}
 	}
@@ -948,8 +1046,10 @@ impl UsbTablet {
 				if v & CMD_GRESET != 0 {
 					self.reset_device();
 					self.reset_keyboard_device();
+					self.reset_audio_device();
 					self.port_sc1 = PORT_ATTACHED;
 					self.port_sc2 = self.port2_default();
+					self.port_sc3 = self.port3_default();
 				}
 				self.usb_cmd = v & !CMD_HCRESET;
 				if self.usb_cmd & CMD_RS != 0 && self.usb_cmd & CMD_EGSM == 0 {
@@ -993,6 +1093,16 @@ impl UsbTablet {
 				}
 				self.port_sc2 = next;
 			}
+			REG_PORTSC3 => {
+				if !self.audio_enabled {
+					return;
+				}
+				let (next, edge) = Self::port_write(self.port_sc3, v);
+				if edge {
+					self.reset_audio_device();
+				}
+				self.port_sc3 = next;
+			}
 			_ => {}
 		}
 	}
@@ -1014,7 +1124,7 @@ impl UsbTablet {
 	}
 
 	pub fn export(&self) -> Value {
-		json!({
+		let mut obj = json!({
 			"ioBase": self.io_base,
 			"usbCmd": self.usb_cmd,
 			"usbSts": self.usb_sts,
@@ -1044,7 +1154,13 @@ impl UsbTablet {
 			"kbModifiers": self.kb_modifiers,
 			"kbPressedKeys": self.kb_pressed,
 			"kbReportQueue": self.kb_queue.iter().map(|r| r.to_vec()).collect::<Vec<_>>(),
-		})
+		});
+		if self.audio_enabled {
+			obj["audioEnabled"] = json!(true);
+			obj["portSc3"] = json!(self.port_sc3);
+			obj["audio"] = self.audio.export();
+		}
+		obj
 	}
 
 	/// importState: missing fields take the TS defaults, null resets the controller.
@@ -1104,6 +1220,9 @@ impl UsbTablet {
 		self.kb_pending_e0 = false;
 		self.kb_pending_set_report = false;
 		self.kb_ctrl = Ctrl::default();
+		self.audio_enabled = flag(v, "audioEnabled");
+		self.port_sc3 = or("portSc3", self.port3_default() as u64) as u16;
+		self.audio.import(&v["audio"]);
 		self.irq_asserted = false;
 	}
 }
@@ -1432,5 +1551,142 @@ mod tests {
 		assert_ne!(tab.port_sc1 & PORT_RD, 0);
 		assert!(tab.is_report_pending());
 		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+	}
+
+	#[test]
+	fn usb_audio_uac1_enumeration_controls_and_iso_out_td() {
+		use crate::usb_audio::{
+			UAC1_AC_TOTAL_LEN, UAC1_CONFIG_DESC, UAC1_CONFIG_TOTAL_LEN, UAC1_DEVICE_DESC,
+			UAC1_EP_OUT, UAC1_SAMPLE_RATE_44K, UAC1_SAMPLE_RATE_48K, UAC1_UNIT_FU,
+		};
+
+		// Verify config descriptor wTotalLength and AC header wTotalLength match exact byte slices.
+		assert_eq!(u16::from_le_bytes([UAC1_CONFIG_DESC[2], UAC1_CONFIG_DESC[3]]) as usize, UAC1_CONFIG_TOTAL_LEN);
+		assert_eq!(u16::from_le_bytes([UAC1_CONFIG_DESC[23], UAC1_CONFIG_DESC[24]]) as usize, UAC1_AC_TOTAL_LEN);
+		assert_eq!(UAC1_DEVICE_DESC[4..7], [0x00, 0x00, 0x00]); // interface-defined class
+
+		let mut tab = UsbTablet::default();
+		let mut irq = IrqSink::default();
+		// Disabled by default so existing UHCI 2-port behavior is untouched.
+		assert!(!tab.is_audio_enabled());
+		assert_eq!(tab.in16(IO_BASE + REG_PORTSC3), 0xFFFF);
+
+		tab.set_audio_enabled(true);
+		assert_ne!(tab.in16(IO_BASE + REG_PORTSC3) & PORT_CCS, 0);
+		assert_ne!(tab.in16(IO_BASE + REG_PORTSC3) & PORT_CSC, 0);
+		tab.out16(&mut irq, IO_BASE + REG_PORTSC3, PORT_PE | PORT_CSC);
+		assert_ne!(tab.port_sc3 & PORT_PE, 0);
+
+		let mut ram = vec![0u8; 0x10000];
+		let fl = 0x1000usize;
+		let td = 0x2000usize;
+		let buf = 0x3000usize;
+		for i in 0..1024 {
+			write_u32(&mut ram, fl + i * 4, 1);
+		}
+		tab.out32(&mut irq, IO_BASE + REG_FRBASEADD, fl as u32);
+		tab.out16(&mut irq, IO_BASE + REG_USBINTR, INTR_IOC | INTR_TIMEOUT);
+		tab.out16(&mut irq, IO_BASE + REG_USBCMD, CMD_RS);
+
+		// Helper to execute one SETUP/IN/OUT TD through UHCI directly on frame 0.
+		let run_td = |tab: &mut UsbTablet, ram: &mut [u8], irq: &mut IrqSink, pid: u32, dev: u8, ep: u32, max_len: usize, iso: bool| -> u32 {
+			tab.fr_num = 0;
+			write_u32(ram, fl, td as u32);
+			write_u32(ram, td, 1);
+			let ctrl = TD_ACTIVE | TD_IOC | if iso { TD_ISO } else { 0 } | 0x7FF;
+			write_u32(ram, td + 4, ctrl);
+			let enc_len = if max_len == 0 { 0x7FF } else { (max_len - 1) as u32 };
+			let token = pid | ((dev as u32) << 8) | (ep << 15) | (enc_len << 21);
+			write_u32(ram, td + 8, token);
+			write_u32(ram, td + 12, buf as u32);
+			let mut ctx = DevCtx { mem: PhysMem { ram }, irq, dma: None, now_ns: 0 };
+			tab.process_frame(&mut ctx);
+			read_u32(ram, td + 4)
+		};
+
+		// Keep tablet at addr 1, keyboard at addr 2 so audio can be enumerated at addr 0 -> 3.
+		tab.dev_address = 1;
+		tab.kb_dev_address = 2;
+
+		// 1. GET_DESCRIPTOR(DEVICE) at addr 0
+		ram[buf..buf + 8].copy_from_slice(&[0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 18, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 0, 0, 8, false) & TD_STALLED, 0);
+		let st = run_td(&mut tab, &mut ram, &mut irq, PID_IN, 0, 0, 18, false);
+		assert_eq!(st & TD_ACTIVE, 0);
+		assert_eq!(st & 0x7FF, 17);
+		assert_eq!(&ram[buf..buf + 18], &UAC1_DEVICE_DESC);
+
+		// 2. GET_DESCRIPTOR(CONFIGURATION) full 113 bytes
+		ram[buf..buf + 8].copy_from_slice(&[0x80, 0x06, 0x00, 0x02, 0x00, 0x00, UAC1_CONFIG_TOTAL_LEN as u8, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 0, 0, 8, false) & TD_STALLED, 0);
+		let st = run_td(&mut tab, &mut ram, &mut irq, PID_IN, 0, 0, UAC1_CONFIG_TOTAL_LEN, false);
+		assert_eq!(st & 0x7FF, (UAC1_CONFIG_TOTAL_LEN - 1) as u32);
+		assert_eq!(&ram[buf..buf + UAC1_CONFIG_TOTAL_LEN], &UAC1_CONFIG_DESC);
+
+		// 3. SET_ADDRESS(3) + status stage
+		ram[buf..buf + 8].copy_from_slice(&[0x00, 0x05, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 0, 0, 8, false) & TD_STALLED, 0);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_IN, 0, 0, 0, false) & TD_STALLED, 0);
+		assert_eq!(tab.audio().dev_address, 3);
+
+		// 4. SET_CONFIGURATION(1) + SET_INTERFACE(if=1, alt=1) + GET_INTERFACE(if=1)
+		ram[buf..buf + 8].copy_from_slice(&[0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 3, 0, 8, false) & TD_STALLED, 0);
+		assert!(tab.is_audio_configured());
+		assert!(!tab.audio().is_streaming());
+
+		ram[buf..buf + 8].copy_from_slice(&[0x01, 0x0B, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 3, 0, 8, false) & TD_STALLED, 0);
+		assert!(tab.audio().is_streaming());
+
+		ram[buf..buf + 8].copy_from_slice(&[0x81, 0x0A, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 3, 0, 8, false) & TD_STALLED, 0);
+		let st = run_td(&mut tab, &mut ram, &mut irq, PID_IN, 3, 0, 1, false);
+		assert_eq!(st & 0x7FF, 0);
+		assert_eq!(ram[buf], 1);
+
+		// 5. UAC1 Feature Unit controls: Volume GET_MIN/MAX/RES/SET_CUR and Mute SET_CUR
+		ram[buf..buf + 8].copy_from_slice(&[0xA1, 0x82, 0x00, 0x02, 0x00, UAC1_UNIT_FU, 0x02, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 3, 0, 8, false) & TD_STALLED, 0);
+		run_td(&mut tab, &mut ram, &mut irq, PID_IN, 3, 0, 2, false);
+		assert_eq!(i16::from_le_bytes([ram[buf], ram[buf + 1]]), -64 * 256);
+
+		ram[buf..buf + 8].copy_from_slice(&[0x21, 0x01, 0x00, 0x02, 0x00, UAC1_UNIT_FU, 0x02, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 3, 0, 8, false) & TD_STALLED, 0);
+		ram[buf..buf + 2].copy_from_slice(&(-12i16 * 256).to_le_bytes());
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_OUT, 3, 0, 2, false) & TD_STALLED, 0);
+		assert_eq!(tab.audio().volume_db256, -12 * 256);
+
+		// 6. UAC1 Endpoint sampling frequency control: default 48 kHz -> switch to 44.1 kHz
+		assert_eq!(tab.audio().sample_rate, UAC1_SAMPLE_RATE_48K);
+		ram[buf..buf + 8].copy_from_slice(&[0x22, 0x01, 0x00, 0x01, UAC1_EP_OUT, 0x00, 0x03, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 3, 0, 8, false) & TD_STALLED, 0);
+		ram[buf..buf + 3].copy_from_slice(&[0x44, 0xAC, 0x00]); // 44100 Hz
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_OUT, 3, 0, 3, false) & TD_STALLED, 0);
+		assert_eq!(tab.audio().sample_rate, UAC1_SAMPLE_RATE_44K);
+
+		// 7. Isochronous OUT TD on EP 2 consumes stereo 16-bit PCM cleanly
+		let samples: [i16; 8] = [100, -100, 2000, -2000, 32000, -32000, 1, -1];
+		for (i, s) in samples.iter().enumerate() {
+			ram[buf + i * 2..buf + i * 2 + 2].copy_from_slice(&s.to_le_bytes());
+		}
+		let st = run_td(&mut tab, &mut ram, &mut irq, PID_OUT, 3, UAC1_EP_OUT as u32, 16, true);
+		assert_eq!(st & TD_ACTIVE, 0);
+		assert_ne!(st & TD_ISO, 0);
+		assert_eq!(st & TD_STALLED, 0);
+		assert_eq!(st & 0x7FF, 15); // 16 bytes transferred -> ActLen = 15
+		assert_eq!(tab.audio().frames_received, 4);
+		assert_eq!(tab.audio().bytes_received, 16);
+		assert_eq!(tab.audio_mut().drain_pcm_i16(16), samples.to_vec());
+
+		// 8. Export/import round-trip preserves audioEnabled and UAC1 settings
+		let exported = tab.export();
+		let mut restored = UsbTablet::default();
+		restored.import(&exported);
+		assert!(restored.is_audio_enabled());
+		assert_eq!(restored.audio().dev_address, 3);
+		assert_eq!(restored.audio().sample_rate, UAC1_SAMPLE_RATE_44K);
+		assert_eq!(restored.audio().volume_db256, -12 * 256);
+		assert!(restored.audio().is_streaming());
 	}
 }

@@ -28,6 +28,7 @@
 pub mod aot;
 pub mod box86_parity;
 mod compile;
+pub mod fastmem;
 #[cfg(feature = "machine")]
 pub mod machine;
 
@@ -96,6 +97,12 @@ pub type SegLoad = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, sre
 /// Segment verification callback for VERR/VERW (`ctx`, `st`, `is_write`, `sel`).
 /// Returns 1 when accessible (ZF=1), 0 otherwise (ZF=0).
 pub type SegVer = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, is_write: u32, sel: u16) -> u32;
+/// Inline HLE BIOS hypercall callback for `0xFE 0x38 <id>` (`ctx`, `st`, `id`).
+/// Returns 1 when handled inline (caller advances IP by 3 and reloads flags), or 0 to fall back to interpreter.
+pub type HleCb = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32;
+/// Inline byte I/O port-out callback (`ctx`, `port`, `val`).
+/// Returns 1 when handled inline, or 0 to fall back to interpreter.
+pub type Out8Cb = unsafe extern "C" fn(ctx: *mut c_void, port: u16, val: u8) -> u32;
 
 /// The arithmetic flags of the last flag-writing instruction, not yet folded into RFLAGS.
 /// Operands and result are zero-extended from `width` bits.
@@ -149,10 +156,11 @@ pub struct JmpEntry {
 	pub f: u64,
 	pub len: u64,
 	pub epoch: u64,
+	pub cs_base: u64,
 }
 
 impl JmpEntry {
-	pub const EMPTY: JmpEntry = JmpEntry { rip: u64::MAX, f: 0, len: u64::MAX, epoch: 0 };
+	pub const EMPTY: JmpEntry = JmpEntry { rip: u64::MAX, f: 0, len: u64::MAX, epoch: 0, cs_base: 0 };
 }
 
 pub static EMPTY_JMP_CACHE: [JmpEntry; JMP_CACHE_SIZE] = [JmpEntry::EMPTY; JMP_CACHE_SIZE];
@@ -183,7 +191,8 @@ pub struct JitState {
 	pub seg_limit: [u32; 6],
 	/// Segment selectors (read by MOV r/m,Sreg and PUSH Sreg; segment loads are not compiled).
 	pub seg_sel: [u16; 6],
-	pub _pad3: u32,
+	/// Nonzero when an external IRQ or NMI may be pending for this vCPU; gates IF 0->1 / STI yields.
+	pub irq_pending: u32,
 	/// Code size: 16, 32 or 64.
 	pub mode: u32,
 	/// SS D/B bit: 32-bit stack pointer outside 64-bit mode.
@@ -214,6 +223,10 @@ pub struct JitState {
 	/// Segment load and verification callbacks (populated by machine executor).
 	pub seg_load: Option<SegLoad>,
 	pub seg_ver: Option<SegVer>,
+	/// Inline HLE hypercall callback for `0xFE 0x38 <id>` traps in machine mode.
+	pub hle_cb: Option<HleCb>,
+	/// Inline byte I/O port-out callback (used for PIC1 EOI `out 0x20, al` in real mode).
+	pub out8_cb: Option<Out8Cb>,
 	/// Physical page of the block being compiled (set by the dispatcher in machine mode).
 	pub code_page: u64,
 	/// System and SSE state for SWAPGS, RDTSC/RDTSCP, FSGSBASE, LDMXCSR/STMXCSR, COMI/UCOMI.
@@ -274,6 +287,15 @@ pub struct JitState {
 	pub fpu_sync: Option<unsafe extern "C" fn(*mut c_void)>,
 	/// Optional synchronous callback invoked when the first block on a physical page is installed.
 	pub on_code_install: Option<unsafe extern "C" fn(*mut c_void, u64)>,
+	/// Monotonic epoch bumped on global TLB invalidations (CR0/CR4 changes, CR3 without CR4.PGE,
+	/// INVPCID, LMSW, WRMSR, full flush). Kept unchanged across non-global CR3 flushes with CR4.PGE.
+	pub tlb_global_epoch: u64,
+	/// MSRs used by inline 64-bit SYSCALL/SYSRET.
+	pub efer: u64,
+	pub star: u64,
+	pub lstar: u64,
+	pub cstar: u64,
+	pub sfmask: u64,
 }
 
 impl JitState {
@@ -287,7 +309,7 @@ impl JitState {
 			seg_min: [0; 6],
 			seg_limit: [u32::MAX; 6],
 			seg_sel: [0; 6],
-			_pad3: 0,
+			irq_pending: 1,
 			mode,
 			ss_big: 1,
 			fault: 0,
@@ -306,6 +328,8 @@ impl JitState {
 			probe: None,
 			seg_load: None,
 			seg_ver: None,
+			hle_cb: None,
+			out8_cb: None,
 			code_page: 0,
 			kernel_gs_base: 0,
 			tsc_base: 0,
@@ -348,6 +372,12 @@ impl JitState {
 			_pad_fpu: [0; 2],
 			fpu_sync: None,
 			on_code_install: None,
+			tlb_global_epoch: 1,
+			efer: 0,
+			star: 0,
+			lstar: 0,
+			cstar: 0,
+			sfmask: 0,
 		}
 	}
 
@@ -495,6 +525,17 @@ unsafe fn fill_pattern_ptr(ptr: *mut u8, chunk_bytes: usize, size: u64, val: u64
 		_ => val,
 	};
 	let mut off = 0usize;
+	// 32-byte (4 x u64) unrolled loop enables LLVM/x86_64 auto-vectorization to 256-bit stores.
+	while off + 32 <= chunk_bytes {
+		unsafe {
+			let base = ptr.add(off) as *mut u64;
+			std::ptr::write_unaligned(base, splat);
+			std::ptr::write_unaligned(base.add(1), splat);
+			std::ptr::write_unaligned(base.add(2), splat);
+			std::ptr::write_unaligned(base.add(3), splat);
+		}
+		off += 32;
+	}
 	while off + 8 <= chunk_bytes {
 		unsafe { std::ptr::write_unaligned(ptr.add(off) as *mut u64, splat) };
 		off += 8;
@@ -2482,6 +2523,22 @@ unsafe extern "C" fn helper_ver_seg(st: *mut JitState, is_write: u32, sel: u32) 
 	}
 }
 
+unsafe extern "C" fn helper_hle(st: *mut JitState, id: u32) -> u32 {
+	let s = unsafe { &mut *st };
+	match s.hle_cb {
+		Some(f) => unsafe { f(s.bus_ctx, st, id as u8) },
+		None => 0,
+	}
+}
+
+unsafe extern "C" fn helper_out8(st: *mut JitState, port: u32, val: u32) -> u32 {
+	let s = unsafe { &mut *st };
+	match s.out8_cb {
+		Some(f) => unsafe { f(s.bus_ctx, port as u16, val as u8) },
+		None => 0,
+	}
+}
+
 /// How compiled code reaches guest memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryModel {
@@ -2518,11 +2575,15 @@ pub struct Options {
 	/// block is reported [`Exit::Cold`] until its worker finishes; the caller interprets it
 	/// meanwhile, so compile time never stalls the guest.
 	pub background: usize,
+	/// Opt-in fastmem mode (`VIBE_JIT_FASTMEM=1`): skips inline `code_watch` bitmap checks on
+	/// unpaged flat-RAM writes in favor of `PROT_READ` + `SIGSEGV` SMC trapping, while keeping
+	/// `unpaged_ram_ok` bounds checks for MMIO holes.
+	pub fastmem: bool,
 }
 
 impl Default for Options {
 	fn default() -> Options {
-		Options { memory: MemoryModel::Flat, max_insns: 64, amd: true, link: true, loops: true, machine: false, hot: 0, background: 0 }
+		Options { memory: MemoryModel::Flat, max_insns: 64, amd: true, link: true, loops: true, machine: false, hot: 0, background: 0, fastmem: false }
 	}
 }
 
@@ -2536,6 +2597,21 @@ pub enum Exit {
 	Unsupported,
 	/// The block at `rip` has not run often enough to be compiled ([`Options::hot`]).
 	Cold,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ExitCause {
+	#[default]
+	None,
+	BudgetZero,
+	BudgetBlockTooBig,
+	BudgetJmpCacheTooBig,
+	TrampCode2,
+	TrampCode3,
+	CodeXlateFault,
+	TrampFault,
+	BlockCold,
+	BlockUnsupported,
 }
 
 #[cfg(feature = "machine")]
@@ -2628,6 +2704,8 @@ pub struct Stats {
 	pub dispatches: u64,
 	pub unsupported: u64,
 	pub compile_ns: u64,
+	/// Summed CPU compile time across background worker threads (not guest-thread wall stall).
+	pub worker_compile_ns: u64,
 	/// machine mode: blocks dropped because their code bytes were overwritten
 	pub invalidated: u64,
 	/// compile time split: decode, IR building, Cranelift code generation, finalize
@@ -2792,6 +2870,9 @@ struct Done {
 struct Pool {
 	jobs: std::sync::mpsc::Sender<Job>,
 	done: std::sync::mpsc::Receiver<Done>,
+	// Set by workers after sending a `Done` item so `precheck_machine` skips `RunJit` while
+	// queued blocks are still compiling and no result is ready to drain.
+	done_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Pool {
@@ -2799,8 +2880,9 @@ impl Pool {
 		let (jtx, jrx) = std::sync::mpsc::channel::<Job>();
 		let (dtx, drx) = std::sync::mpsc::channel::<Done>();
 		let jrx = std::sync::Arc::new(std::sync::Mutex::new(jrx));
+		let done_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 		for i in 0..threads {
-			let (jrx, dtx, isa) = (jrx.clone(), dtx.clone(), isa.clone());
+			let (jrx, dtx, isa, done_ready) = (jrx.clone(), dtx.clone(), isa.clone(), done_ready.clone());
 			std::thread::Builder::new()
 				.name(format!("vibe-jit-{i}"))
 				.spawn(move || {
@@ -2817,11 +2899,12 @@ impl Pool {
 						if dtx.send(done).is_err() {
 							return;
 						}
+						done_ready.store(true, Ordering::Release);
 					}
 				})
 				.expect("vibe-jit worker thread");
 		}
-		Pool { jobs: jtx, done: drx }
+		Pool { jobs: jtx, done: drx, done_ready }
 	}
 }
 
@@ -2922,6 +3005,17 @@ impl CodeArena {
 		}
 	}
 
+	fn bytes(&self) -> usize {
+		#[cfg(unix)]
+		{
+			self.slabs.iter().map(|s| s.len()).sum()
+		}
+		#[cfg(not(unix))]
+		{
+			0
+		}
+	}
+
 	#[cfg(unix)]
 	fn alloc(&mut self, len: usize, align: u64) -> Option<&mut [u8]> {
 		if self.disabled || len == 0 {
@@ -2956,6 +3050,17 @@ impl CodeArena {
 	}
 }
 
+#[derive(Clone, Copy)]
+enum Entry {
+	Compiled(BlockFn, u64),
+	Unsupported,
+	Queued,
+	/// Refcount of queued blocks that contain this key as an inner instruction.
+	Interior(u32),
+	/// Remaining hits are tracked relative to `opts.hot`.
+	Cold(u32),
+}
+
 pub struct Jit {
 	isa: OwnedTargetIsa,
 	module: Option<JITModule>,
@@ -2964,8 +3069,11 @@ pub struct Jit {
 	fctx: FunctionBuilderContext,
 	opts: Options,
 	trampoline: Option<Trampoline>,
-	cache: FastMap<Key, (BlockFn, u64)>,
-	unsupported: FastSet<Key>,
+	/// Unified table of per-key JIT state (replaces separate cache, unsupported, queued, interior, and heat maps).
+	states: FastMap<Key, Entry>,
+	unsupported_by_page: FastMap<u64, Vec<Key>>,
+	live_blocks_count: usize,
+	queued_count: usize,
 	slots: SlotArena,
 	waiting: FastMap<Key, Vec<*const Slot>>,
 	/// machine mode: the blocks compiled from each physical page, with the code bytes they
@@ -2974,30 +3082,29 @@ pub struct Jit {
 	/// the link slots that point at each block, emptied again when it is dropped
 	incoming: FastMap<Key, Vec<*const Slot>>,
 	new_blocks: Vec<(u64, u16, u16)>,
-	/// entries seen per block address before it is compiled
-	heat: FastMap<Key, u32>,
 	cold: bool,
 	cold_remaining: u16,
 	/// background compilation ([`Options::background`]): blocks on a worker and the flush
 	/// generation their results must match
 	pool: Option<Pool>,
-	queued: FastSet<Key>,
 	/// number of jobs currently sent to the worker pool and not yet drained
 	in_flight: usize,
-	/// inner instruction addresses of queued blocks, and the inner addresses of each
-	interior: FastMap<Key, Key>,
+	/// inner instruction addresses of each queued block
 	inner_of: FastMap<Key, Vec<Key>>,
 	was_queued: bool,
-	/// bumped whenever what run() would do at some address can change (a block installed,
-	/// unsupported entries dropped, a flush), for callers that cache misses
+	/// bumped whenever a stable miss (unsupported, queued, interior) at some address can change,
+	/// for callers that cache misses
 	generation: u64,
+	/// bumped on every block install or flush, without invalidating unrelated stable misses
+	install_gen: u64,
 	/// bumped only when previously-installed code is removed (flush or page_written)
 	inval_gen: u64,
 	aot: Option<std::sync::Arc<aot::Db>>,
 	aot_new: Vec<aot::Record>,
 	epoch: u64,
 	next_id: u64,
-	last_ras_ctx: (u64, usize, u64),
+	last_ras_ctx: (u64, usize, u64, u64),
+	last_exit_cause: ExitCause,
 	pub stats: Stats,
 }
 
@@ -3025,29 +3132,30 @@ impl Jit {
 			fctx: FunctionBuilderContext::new(),
 			opts,
 			trampoline: None,
-			cache: FastMap::default(),
-			unsupported: FastSet::default(),
+			states: FastMap::default(),
+			unsupported_by_page: FastMap::default(),
+			live_blocks_count: 0,
+			queued_count: 0,
 			slots: SlotArena::new(),
 			waiting: FastMap::default(),
 			by_page: FastMap::default(),
 			incoming: FastMap::default(),
 			new_blocks: Vec::new(),
-			heat: FastMap::default(),
 			cold: false,
 			cold_remaining: 0,
 			pool: None,
-			queued: FastSet::default(),
 			in_flight: 0,
-			interior: FastMap::default(),
 			inner_of: FastMap::default(),
 			was_queued: false,
 			generation: 0,
+			install_gen: 0,
 			inval_gen: 0,
 			aot: None,
 			aot_new: Vec::new(),
 			epoch: 0,
 			next_id: 0,
-			last_ras_ctx: (0, 0, u64::MAX),
+			last_ras_ctx: (0, 0, u64::MAX, 0),
+			last_exit_cause: ExitCause::None,
 			stats: Stats::default(),
 		};
 		j.flush();
@@ -3063,19 +3171,19 @@ impl Jit {
 
 	/// Drops every compiled block (self-modifying code, a mode or segment change).
 	pub fn flush(&mut self) {
-		self.cache.clear();
-		self.unsupported.clear();
+		self.states.clear();
+		self.unsupported_by_page.clear();
+		self.live_blocks_count = 0;
+		self.queued_count = 0;
 		self.waiting.clear();
 		self.slots.clear();
 		self.by_page.clear();
 		self.incoming.clear();
 		self.new_blocks.clear();
-		self.heat.clear();
-		self.queued.clear();
-		self.interior.clear();
 		self.inner_of.clear();
 		self.epoch += 1;
 		self.generation += 1;
+		self.install_gen += 1;
 		self.inval_gen += 1;
 		self.arena.clear();
 		if let Some(m) = self.module.take() {
@@ -3133,6 +3241,20 @@ impl Jit {
 		unsafe { std::mem::transmute::<*const u8, Trampoline>(p) }
 	}
 
+	fn mark_unsupported(&mut self, key: Key) {
+		match self.states.insert(key, Entry::Unsupported) {
+			Some(Entry::Unsupported) => return,
+			Some(Entry::Compiled(_, _)) => {
+				self.live_blocks_count = self.live_blocks_count.saturating_sub(1);
+			}
+			Some(Entry::Queued) => {
+				self.queued_count = self.queued_count.saturating_sub(1);
+			}
+			_ => {}
+		}
+		self.unsupported_by_page.entry(key.page).or_default().push(key);
+	}
+
 	/// Compiles the block at the state's RIP (or finds it in the cache).
 	fn block(&mut self, st: &JitState) -> Option<(BlockFn, u64)> {
 		self.cold = false;
@@ -3142,34 +3264,42 @@ impl Jit {
 			self.install_finished(st);
 		}
 		let key = Key::of(st);
-		if let Some(&e) = self.cache.get(&key) {
-			return Some(e);
-		}
-		if self.unsupported.contains(&key) {
-			return None;
-		}
-		if let Some(e) = self.from_aot(st, key) {
-			return Some(e);
-		}
-		if self.opts.hot > 1 {
-			let h = self.heat.entry(key).or_insert(0);
-			*h += 1;
-			if *h < self.opts.hot {
+		if let Some(entry) = self.states.get_mut(&key) {
+			match *entry {
+				Entry::Compiled(f, len) => return Some((f, len)),
+				Entry::Unsupported => return None,
+				Entry::Queued | Entry::Interior(_) => {
+					self.cold = true;
+					self.was_queued = true;
+					return None;
+				}
+				Entry::Cold(ref mut h) => {
+					if self.opts.hot > 1 {
+						*h = h.saturating_add(1);
+						if *h < self.opts.hot {
+							self.cold = true;
+							self.cold_remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
+							return None;
+						}
+						self.states.remove(&key);
+					}
+				}
+			}
+		} else {
+			if let Some(e) = self.from_aot(st, key) {
+				return Some(e);
+			}
+			if self.opts.hot > 1 {
+				self.states.insert(key, Entry::Cold(1));
 				self.cold = true;
-				self.cold_remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
+				self.cold_remaining = (self.opts.hot - 2).min(u16::MAX as u32) as u16;
 				return None;
 			}
-			self.heat.remove(&key);
-		}
-		if self.queued.contains(&key) || self.interior.contains_key(&key) {
-			self.cold = true;
-			self.was_queued = true;
-			return None;
 		}
 		let t0 = std::time::Instant::now();
 		let plan = compile::plan(st, &self.opts);
 		let Some(plan) = plan else {
-			self.unsupported.insert(key);
+			self.mark_unsupported(key);
 			self.stats.unsupported += 1;
 			return None;
 		};
@@ -3178,7 +3308,9 @@ impl Jit {
 		let inp = compile::TrInput::of(st);
 		if let Some(pool) = &self.pool {
 			// compiled on a worker; the interpreter runs this code until install_finished()
-			self.queued.insert(key);
+			if !matches!(self.states.insert(key, Entry::Queued), Some(Entry::Queued)) {
+				self.queued_count += 1;
+			}
 			// the interpreter steps through the block while it compiles: its inner addresses
 			// must not heat up into separate blocks of their own meanwhile
 			let inner: Vec<Key> = plan
@@ -3189,7 +3321,13 @@ impl Jit {
 				.map(|i| Key { rip: i.ip, ..key })
 				.collect();
 			for k in &inner {
-				self.interior.insert(*k, key);
+				match self.states.get_mut(k) {
+					Some(Entry::Interior(n)) => *n = n.saturating_add(1),
+					Some(Entry::Compiled(_, _) | Entry::Unsupported | Entry::Queued) => {}
+					Some(Entry::Cold(_)) | None => {
+						self.states.insert(*k, Entry::Interior(1));
+					}
+				}
 			}
 			self.inner_of.insert(key, inner);
 			if pool.jobs.send(Job { key, epoch: self.epoch, plan, inp, page }).is_ok() {
@@ -3213,10 +3351,30 @@ impl Jit {
 	/// Maps a compiled block, enters it in the cache and links it. `fresh`: compiled in this
 	/// process (offered to the AOT cache).
 	fn install(&mut self, st: &JitState, key: Key, block: &CompiledBlock, page: Option<PageInfo>, fresh: bool) -> (BlockFn, u64) {
+		self.install_raw(
+			st,
+			key,
+			&block.code,
+			block.align,
+			block.len,
+			block.slots.len(),
+			block.relocs.iter().copied(),
+			block.slots.iter().copied(),
+			page,
+			if fresh { Some(block) } else { None },
+		)
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	fn install_raw<I, S>(&mut self, st: &JitState, key: Key, code: &[u8], align: u64, len: u64, slots_len: usize, relocs: I, slots: S, page: Option<PageInfo>, fresh_block: Option<&CompiledBlock>) -> (BlockFn, u64)
+	where
+		I: IntoIterator<Item = (u32, u32, u32)>,
+		S: IntoIterator<Item = Option<u64>>,
+	{
 		let t = std::time::Instant::now();
-		let slot_base = self.slots.alloc_n(block.slots.len());
+		let slot_base = self.slots.alloc_n(slots_len);
 		let patch_relocs = |buf: &mut [u8]| {
-			for &(off, ns, idx) in &block.relocs {
+			for (off, ns, idx) in relocs {
 				let v: u64 = match (ns, idx) {
 					(compile::RELOC_SLOT, i) => unsafe { slot_base.add(i as usize) as u64 },
 					(compile::RELOC_HELPER, compile::HELPER_MATERIALIZE) => helper_materialize as *const () as u64,
@@ -3233,36 +3391,53 @@ impl Jit {
 					(compile::RELOC_HELPER, compile::HELPER_X87) => helper_x87 as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_LOAD_SEG) => helper_load_seg as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_VER_SEG) => helper_ver_seg as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_HLE) => helper_hle as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_OUT8) => helper_out8 as *const () as u64,
 					_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 				};
 				buf[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
 			}
 		};
-		let f: BlockFn = if let Some(dst) = self.arena.alloc(block.code.len(), block.align) {
-			dst.copy_from_slice(&block.code);
+		let f: BlockFn = if let Some(dst) = self.arena.alloc(code.len(), align) {
+			dst.copy_from_slice(code);
 			patch_relocs(dst);
 			dst.as_ptr()
 		} else {
-			let mut code = block.code.clone();
-			patch_relocs(&mut code);
+			let mut owned = code.to_vec();
+			patch_relocs(&mut owned);
 			let id = self.next_id;
 			self.next_id += 1;
 			let sig = self.tail_sig();
 			let module = self.module.as_mut().unwrap();
 			let fid = module.declare_function(&format!("b{id}"), Linkage::Local, &sig).unwrap();
-			module.define_function_bytes(fid, block.align, &code, &[]).unwrap();
+			module.define_function_bytes(fid, align, &owned, &[]).unwrap();
 			module.finalize_definitions().unwrap();
 			module.get_finalized_function(fid)
 		};
 		self.stats.finalize_ns += t.elapsed().as_nanos() as u64;
-		let len = block.len;
-		self.generation += 1;
+		self.install_gen += 1;
 		self.stats.blocks += 1;
 		self.stats.guest_insns += len;
-		self.cache.insert(key, (f, len));
+		match self.states.insert(key, Entry::Compiled(f, len)) {
+			Some(Entry::Compiled(_, _)) => {}
+			Some(Entry::Queued) => {
+				self.queued_count = self.queued_count.saturating_sub(1);
+				self.live_blocks_count += 1;
+				self.generation += 1;
+			}
+			Some(Entry::Unsupported | Entry::Interior(_)) => {
+				self.live_blocks_count += 1;
+				self.generation += 1;
+			}
+			_ => {
+				self.live_blocks_count += 1;
+			}
+		}
 		if let Some(p) = page {
-			if fresh && self.aot.is_some() && p.page_2.is_none() {
-				self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, block));
+			if let Some(block) = fresh_block {
+				if self.aot.is_some() && p.page_2.is_none() {
+					self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, block));
+				}
 			}
 			let mut regs = Vec::with_capacity(if p.page_2.is_some() { 2 } else { 1 });
 			regs.push((p.page, p.off, p.code_len, p.bytes, p.page_2));
@@ -3313,13 +3488,13 @@ impl Jit {
 				self.stats.linked_slots += 1;
 			}
 		}
-		for (i, target) in block.slots.iter().enumerate() {
-			let Some(target) = *target else {
+		for (i, target) in slots.into_iter().enumerate() {
+			let Some(target) = target else {
 				continue;
 			};
 			let tkey = Key { rip: target, ..key };
 			let p: *const Slot = unsafe { slot_base.add(i) };
-			if let Some(&(tf, tl)) = self.cache.get(&tkey) {
+			if let Some(&Entry::Compiled(tf, tl)) = self.states.get(&tkey) {
 				unsafe { (*p).fill(tf, tl) };
 				self.incoming.entry(tkey).or_default().push(p);
 				self.stats.linked_slots += 1;
@@ -3334,21 +3509,29 @@ impl Jit {
 	/// was planned (or that was planned before a flush) is dropped and planned again later.
 	fn install_finished(&mut self, st: &JitState) {
 		let Some(pool) = &self.pool else { return };
+		pool.done_ready.swap(false, Ordering::AcqRel);
 		let done: Vec<Done> = pool.done.try_iter().collect();
 		self.in_flight = self.in_flight.saturating_sub(done.len());
 		for d in done {
 			if d.epoch != self.epoch {
 				continue;
 			}
-			self.queued.remove(&d.key);
+			if matches!(self.states.get(&d.key), Some(Entry::Queued)) {
+				self.states.remove(&d.key);
+				self.queued_count = self.queued_count.saturating_sub(1);
+			}
 			for k in self.inner_of.remove(&d.key).unwrap_or_default() {
-				if self.interior.get(&k) == Some(&d.key) {
-					self.interior.remove(&k);
+				if let Some(Entry::Interior(n)) = self.states.get_mut(&k) {
+					if *n <= 1 {
+						self.states.remove(&k);
+					} else {
+						*n -= 1;
+					}
 				}
 			}
 			self.generation += 1;
 			let Some(block) = d.block else {
-				self.unsupported.insert(d.key);
+				self.mark_unsupported(d.key);
 				continue;
 			};
 			if let (Some(p), Some(r)) = (&d.page, st.phys_read) {
@@ -3384,14 +3567,15 @@ impl Jit {
 			}
 			self.stats.codegen_ns += d.codegen_ns;
 			self.stats.translate_ns += d.translate_ns;
-			self.stats.compile_ns += d.codegen_ns + d.translate_ns;
+			// Background worker compile time is summed CPU across worker threads, not guest wall stall.
+			self.stats.worker_compile_ns += d.codegen_ns + d.translate_ns;
 			self.install(st, d.key, &block, d.page, true);
 		}
 	}
 
 	/// Waits for every queued block (aot-compile wants all of them).
 	pub fn drain(&mut self, st: &JitState) {
-		while !self.queued.is_empty() {
+		while self.queued_count > 0 {
 			std::thread::sleep(std::time::Duration::from_millis(1));
 			self.install_finished(st);
 		}
@@ -3404,7 +3588,7 @@ impl Jit {
 		let r = st.phys_read?;
 		let mut stack_buf = [0u8; 4096];
 		let mut heap_buf = Vec::new();
-		let c = db.find(&key, |off, bytes| {
+		let c = db.find_view(&key, |off, bytes| {
 			if off as usize + bytes.len() > 0x1000 {
 				return false;
 			}
@@ -3418,8 +3602,8 @@ impl Jit {
 			now == bytes
 		})?;
 		self.stats.aot_hits += 1;
-		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.clone(), page_2: None, bytes_2: Vec::new() };
-		Some(self.install(st, key, &c.block, Some(page), false))
+		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.to_vec(), page_2: None, bytes_2: Vec::new() };
+		Some(self.install_raw(st, key, c.code, c.align, c.len, c.slots_len(), c.relocs(), c.slots(), Some(page), None))
 	}
 
 	/// Attaches an AOT cache (machine mode). Blocks compiled from now on are recorded for
@@ -3434,9 +3618,14 @@ impl Jit {
 		aot::version(&flags.join(","), self.opts.amd)
 	}
 
-	/// Changes whenever a miss at some address could turn into a hit (see `generation`).
+	/// Changes whenever a stable miss at some address could turn into a hit (see `generation`).
 	pub fn generation(&self) -> u64 {
 		self.generation
+	}
+
+	/// Changes on every block install or flush.
+	pub fn install_generation(&self) -> u64 {
+		self.install_gen
 	}
 
 	/// Changes only when compiled code is removed (`flush` or `page_written`).
@@ -3460,35 +3649,49 @@ impl Jit {
 	/// Fast pre-prologue check in machine mode before copying `JitState` or setting up TLB slots.
 	#[cfg(feature = "machine")]
 	pub(crate) fn precheck_machine(&mut self, key: Key, bonus_heat: u32) -> Precheck {
-		if self.cache.contains_key(&key) {
-			return Precheck::RunJit;
-		}
-		if !self.unsupported.is_empty() && self.unsupported.contains(&key) {
-			return Precheck::StableMiss;
-		}
-		if let Some(db) = &self.aot {
-			if db.contains_key(&key) {
-				return Precheck::RunJit;
+		use std::collections::hash_map::Entry as MapEntry;
+		match self.states.entry(key) {
+			MapEntry::Occupied(mut occ) => match occ.get_mut() {
+				Entry::Compiled(_, _) => Precheck::RunJit,
+				Entry::Unsupported | Entry::Interior(_) => Precheck::StableMiss,
+				Entry::Queued => {
+					// Only enter `Jit::block` to drain `install_finished` once a worker has finished a job.
+					let has_done = self.in_flight > 0
+						&& self.pool.as_ref().is_some_and(|p| p.done_ready.load(Ordering::Acquire));
+					if has_done { Precheck::RunJit } else { Precheck::StableMiss }
+				}
+				Entry::Cold(h) => {
+					if self.opts.hot > 1 {
+						*h = h.saturating_add(bonus_heat).saturating_add(1);
+						if *h < self.opts.hot {
+							let remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
+							return Precheck::Cold { remaining };
+						}
+						// Leave at hot - 1 so `Jit::block()` increments to `hot` and compiles.
+						*h = self.opts.hot - 1;
+					}
+					Precheck::RunJit
+				}
+			},
+			MapEntry::Vacant(vac) => {
+				if let Some(db) = &self.aot {
+					if db.contains_key(&key) {
+						return Precheck::RunJit;
+					}
+				}
+				if self.opts.hot > 1 {
+					let h = bonus_heat.saturating_add(1);
+					if h < self.opts.hot {
+						vac.insert(Entry::Cold(h));
+						let remaining = (self.opts.hot - 1 - h).min(u16::MAX as u32) as u16;
+						return Precheck::Cold { remaining };
+					}
+					// Leave at hot - 1 so `Jit::block()` increments to `hot` and compiles.
+					vac.insert(Entry::Cold(self.opts.hot - 1));
+				}
+				Precheck::RunJit
 			}
 		}
-		if !self.queued.is_empty() && self.queued.contains(&key) {
-			// When workers are active, let `Jit::block` drain `install_finished`.
-			return if self.in_flight > 0 { Precheck::RunJit } else { Precheck::StableMiss };
-		}
-		if !self.interior.is_empty() && self.interior.contains_key(&key) {
-			return Precheck::StableMiss;
-		}
-		if self.opts.hot > 1 {
-			let h = self.heat.entry(key).or_insert(0);
-			*h = h.saturating_add(bonus_heat).saturating_add(1);
-			if *h < self.opts.hot {
-				let remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
-				return Precheck::Cold { remaining };
-			}
-			// Leave at hot - 1 so `Jit::block()` increments to `hot` and compiles.
-			*h = self.opts.hot - 1;
-		}
-		Precheck::RunJit
 	}
 
 	/// Blocks compiled and not yet taken by [`Jit::take_aot_records`].
@@ -3517,8 +3720,15 @@ impl Jit {
 		if list.iter().all(same) {
 			return None;
 		}
-		self.unsupported.retain(|k| k.page != page);
+		if let Some(keys) = self.unsupported_by_page.remove(&page) {
+			for k in keys {
+				if matches!(self.states.get(&k), Some(Entry::Unsupported)) {
+					self.states.remove(&k);
+				}
+			}
+		}
 		self.generation += 1;
+		self.install_gen += 1;
 		self.inval_gen += 1;
 		let list = self.by_page.remove(&page).unwrap();
 		let mut keep = Vec::new();
@@ -3527,7 +3737,9 @@ impl Jit {
 				keep.push(b);
 				continue;
 			}
-			if self.cache.remove(&b.key).is_some() {
+			if matches!(self.states.get(&b.key), Some(Entry::Compiled(_, _))) {
+				self.states.remove(&b.key);
+				self.live_blocks_count = self.live_blocks_count.saturating_sub(1);
 				self.stats.invalidated += 1;
 			}
 			if let Some(partner) = b.partner_page
@@ -3556,7 +3768,16 @@ impl Jit {
 
 	/// Blocks currently compiled (machine mode bounds code memory with a full flush).
 	pub fn live_blocks(&self) -> usize {
-		self.cache.len()
+		self.live_blocks_count
+	}
+
+	pub fn last_exit_cause(&self) -> ExitCause {
+		self.last_exit_cause
+	}
+
+	/// Total bytes held in bump-allocated RWX `CodeArena` slabs (bounds SMC re-map churn).
+	pub fn arena_bytes(&self) -> usize {
+		self.arena.bytes()
 	}
 
 	/// Runs compiled code from `st.rip` until the budget is spent, a fault, or an instruction
@@ -3567,7 +3788,9 @@ impl Jit {
 		let tramp = self.trampoline.unwrap();
 		// a slot left from before a flush may be gone
 		st.ic_slot = 0;
-		let ras_ctx = (st.jmp_gen, st.tlb_r as usize, self.inval_gen);
+		// Keep the RAS valid across non-global CR3 switches when CR4.PGE preserves all cached
+		// global entries in the active slot (neither jmp_gen nor tlb_global_epoch advances).
+		let ras_ctx = (st.jmp_gen, st.tlb_r as usize, self.inval_gen, st.tlb_global_epoch);
 		if self.last_ras_ctx != ras_ctx {
 			st.ras[0].slot = 0;
 			st.ras_top = 0;
@@ -3588,6 +3811,7 @@ impl Jit {
 		let exit = loop {
 			if st.budget <= 0 {
 				st.ic_slot = 0;
+				self.last_exit_cause = ExitCause::BudgetZero;
 				break Exit::Budget;
 			}
 			if self.in_flight > 0 {
@@ -3596,20 +3820,22 @@ impl Jit {
 			// 2-way set-associative block dispatch fast path: avoids code_xlate, Key::of, and HashMap lookup
 			// when the target block is already cached for the active architectural epoch.
 			if has_jmp_cache && st.jmp_gen != 0 {
-				let set = ((st.rip ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
+				let cs_base = st.seg_base[CS];
+				let set = ((st.rip ^ cs_base ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
 				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
 				let ent0 = unsafe { *base };
-				let hit = if ent0.rip == st.rip && ent0.epoch == st.jmp_gen {
+				let hit = if ent0.rip == st.rip && ent0.cs_base == cs_base && ent0.epoch == st.jmp_gen {
 					Some(ent0)
 				} else {
 					let ent1 = unsafe { *base.add(1) };
-					if ent1.rip == st.rip && ent1.epoch == st.jmp_gen { Some(ent1) } else { None }
+					if ent1.rip == st.rip && ent1.cs_base == cs_base && ent1.epoch == st.jmp_gen { Some(ent1) } else { None }
 				};
 				if let Some(ent) = hit {
 					if ent.len as i64 > st.budget {
 						self.cold = false;
 						self.was_queued = false;
 						st.ic_slot = 0;
+						self.last_exit_cause = ExitCause::BudgetJmpCacheTooBig;
 						break Exit::Budget;
 					}
 					let f = ent.f as BlockFn;
@@ -3626,14 +3852,17 @@ impl Jit {
 					let code = unsafe { tramp(st, f) };
 					if code == 1 {
 						st.ic_slot = 0;
+						self.last_exit_cause = ExitCause::TrampFault;
 						break Exit::Fault(st.fault as u8);
 					}
 					if code == 2 {
 						st.ic_slot = 0;
+						self.last_exit_cause = ExitCause::TrampCode2;
 						break Exit::Budget;
 					}
 					if code == 3 {
 						st.ic_slot = 0;
+						self.last_exit_cause = ExitCause::TrampCode3;
 						break Exit::Unsupported;
 					}
 					continue;
@@ -3651,6 +3880,7 @@ impl Jit {
 					let phys = unsafe { x(st.bus_ctx, lin) };
 					if phys == u64::MAX {
 						st.ic_slot = 0;
+						self.last_exit_cause = ExitCause::CodeXlateFault;
 						break Exit::Fault(14);
 					}
 					last_lin_page = lp;
@@ -3660,17 +3890,25 @@ impl Jit {
 			}
 			let Some((f, len)) = self.block(st) else {
 				st.ic_slot = 0;
-				break if self.cold { Exit::Cold } else { Exit::Unsupported };
+				break if self.cold {
+					self.last_exit_cause = ExitCause::BlockCold;
+					Exit::Cold
+				} else {
+					self.last_exit_cause = ExitCause::BlockUnsupported;
+					Exit::Unsupported
+				};
 			};
 			// a block runs whole or not at all, so it must fit in what is left of the budget
 			if len as i64 > st.budget {
 				st.ic_slot = 0;
+				self.last_exit_cause = ExitCause::BudgetBlockTooBig;
 				break Exit::Budget;
 			}
 			if has_jmp_cache {
-				let set = ((st.rip ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
+				let cs_base = st.seg_base[CS];
+				let set = ((st.rip ^ cs_base ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
 				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
-				let entry = JmpEntry { rip: st.rip, f: f as u64, len, epoch: st.jmp_gen };
+				let entry = JmpEntry { rip: st.rip, f: f as u64, len, epoch: st.jmp_gen, cs_base };
 				unsafe {
 					if (*base).epoch != st.jmp_gen {
 						*base = entry;
@@ -3695,14 +3933,17 @@ impl Jit {
 			let code = unsafe { tramp(st, f) };
 			if code == 1 {
 				st.ic_slot = 0;
+				self.last_exit_cause = ExitCause::TrampFault;
 				break Exit::Fault(st.fault as u8);
 			}
 			if code == 2 {
 				st.ic_slot = 0;
+				self.last_exit_cause = ExitCause::TrampCode2;
 				break Exit::Budget;
 			}
 			if code == 3 {
 				st.ic_slot = 0;
+				self.last_exit_cause = ExitCause::TrampCode3;
 				break Exit::Unsupported;
 			}
 		};

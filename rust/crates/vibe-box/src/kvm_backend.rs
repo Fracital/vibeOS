@@ -37,6 +37,8 @@ pub mod abi {
 	pub const KVM_GET_IRQCHIP: u64 = 0xc208_ae62;
 	pub const KVM_SET_IRQCHIP: u64 = 0x8208_ae63;
 	pub const KVM_CREATE_PIT2: u64 = 0x4040_ae77;
+	pub const KVM_IRQFD: u64 = 0x4020_ae76;
+	pub const KVM_IOEVENTFD: u64 = 0x4040_ae79;
 	pub const KVM_REGISTER_COALESCED_MMIO: u64 = 0x4010_ae67;
 	pub const KVM_SET_CLOCK: u64 = 0x4030_ae7b;
 	pub const KVM_RUN: u64 = 0xae80;
@@ -112,6 +114,15 @@ pub mod abi {
 
 	pub const KVM_PIT_SPEAKER_DUMMY: u32 = 1;
 
+	pub const KVM_IOEVENTFD_FLAG_DATAMATCH: u32 = 1 << 0;
+	pub const KVM_IOEVENTFD_FLAG_PIO: u32 = 1 << 1;
+	pub const KVM_IOEVENTFD_FLAG_DEASSIGN: u32 = 1 << 2;
+	pub const KVM_IOEVENTFD_FLAG_VIRTIO_CCW_NOTIFY: u32 = 1 << 3;
+	pub const KVM_IOEVENTFD_FLAG_FAST_MMIO: u32 = 1 << 4;
+
+	pub const KVM_IRQFD_FLAG_DEASSIGN: u32 = 1 << 0;
+	pub const KVM_IRQFD_FLAG_RESAMPLE: u32 = 1 << 1;
+
 	pub const KVM_X86_DISABLE_EXITS_MWAIT: u64 = 1 << 0;
 	pub const KVM_X86_DISABLE_EXITS_HLT: u64 = 1 << 1;
 	pub const KVM_X86_DISABLE_EXITS_PAUSE: u64 = 1 << 2;
@@ -134,6 +145,33 @@ pub mod abi {
 
 	pub const KVM_EXIT_IO_IN: u8 = 0;
 	pub const KVM_EXIT_IO_OUT: u8 = 1;
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug)]
+	pub struct KvmIoeventfd {
+		pub datamatch: u64,
+		pub addr: u64,
+		pub len: u32,
+		pub fd: i32,
+		pub flags: u32,
+		pub pad: [u8; 36],
+	}
+
+	impl Default for KvmIoeventfd {
+		fn default() -> Self {
+			Self { datamatch: 0, addr: 0, len: 0, fd: -1, flags: 0, pad: [0; 36] }
+		}
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmIrqfd {
+		pub fd: u32,
+		pub gsi: u32,
+		pub flags: u32,
+		pub resamplefd: u32,
+		pub pad: [u8; 16],
+	}
 
 	#[repr(C)]
 	#[derive(Clone, Copy, Debug, Default)]
@@ -588,7 +626,9 @@ pub struct KvmProbe {
 	pub has_hyperv: bool,
 	pub has_hyperv_time: bool,
 	pub has_hyperv_vapic: bool,
+	pub has_hyperv_spin: bool,
 	pub has_hyperv_vp_index: bool,
+	pub has_hyperv_cpuid: bool,
 	pub disable_exits_mask: u64,
 	pub reason: String,
 }
@@ -637,8 +677,12 @@ pub fn probe_kvm() -> KvmProbe {
 		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_TIME) } > 0;
 	let has_hyperv_vapic =
 		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_VAPIC) } > 0;
+	let has_hyperv_spin =
+		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_SPIN) } > 0;
 	let has_hyperv_vp_index =
 		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_VP_INDEX) } > 0;
+	let has_hyperv_cpuid =
+		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_CPUID) } > 0;
 	let disable_exits_rc =
 		unsafe { abi::ioctl(fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_X86_DISABLE_EXITS) };
 	let disable_exits_mask = if disable_exits_rc > 0 { disable_exits_rc as u64 } else { 0 };
@@ -666,7 +710,9 @@ pub fn probe_kvm() -> KvmProbe {
 		has_hyperv,
 		has_hyperv_time,
 		has_hyperv_vapic,
+		has_hyperv_spin,
 		has_hyperv_vp_index,
+		has_hyperv_cpuid,
 		disable_exits_mask,
 		reason: "ok".into(),
 	}
@@ -809,7 +855,9 @@ pub struct KvmSession {
 	has_hyperv: bool,
 	has_hyperv_time: bool,
 	has_hyperv_vapic: bool,
+	has_hyperv_spin: bool,
 	has_hyperv_vp_index: bool,
+	has_hyperv_cpuid: bool,
 	disabled_exits: u64,
 	tsc_khz: u32,
 	immediate_exit: KvmImmediateExit,
@@ -905,8 +953,12 @@ impl KvmSession {
 			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_TIME) } > 0;
 		let has_hyperv_vapic =
 			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_VAPIC) } > 0;
+		let has_hyperv_spin =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_SPIN) } > 0;
 		let has_hyperv_vp_index =
 			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_VP_INDEX) } > 0;
+		let has_hyperv_cpuid =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_HYPERV_CPUID) } > 0;
 		let vcpu_fd = unsafe { abi::ioctl(vm_fd, abi::KVM_CREATE_VCPU, 0u64) };
 		if vcpu_fd < 0 {
 			let err = std::io::Error::last_os_error();
@@ -979,7 +1031,9 @@ impl KvmSession {
 			has_hyperv,
 			has_hyperv_time,
 			has_hyperv_vapic,
+			has_hyperv_spin,
 			has_hyperv_vp_index,
+			has_hyperv_cpuid,
 			disabled_exits,
 			tsc_khz,
 			immediate_exit,
@@ -1001,6 +1055,58 @@ impl KvmSession {
 		if rc < 0 {
 			return Err(format!(
 				"KVM_REGISTER_COALESCED_MMIO(0x{addr:x}, 0x{size:x}) failed: {}",
+				std::io::Error::last_os_error()
+			));
+		}
+		Ok(())
+	}
+
+	/// Registers an eventfd to be signaled by KVM on a guest PIO or MMIO write (`KVM_IOEVENTFD`).
+	pub fn register_ioeventfd(
+		&self,
+		addr: u64,
+		len: u32,
+		fd: i32,
+		flags: u32,
+		datamatch: u64,
+	) -> Result<(), String> {
+		let req = abi::KvmIoeventfd {
+			datamatch,
+			addr,
+			len,
+			fd,
+			flags,
+			pad: [0; 36],
+		};
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_IOEVENTFD, &req) };
+		if rc < 0 {
+			return Err(format!(
+				"KVM_IOEVENTFD(addr=0x{addr:x}, len={len}, fd={fd}, flags={flags:#x}) failed: {}",
+				std::io::Error::last_os_error()
+			));
+		}
+		Ok(())
+	}
+
+	/// Registers an eventfd to assert a GSI on the in-kernel irqchip (`KVM_IRQFD`).
+	pub fn register_irqfd(
+		&self,
+		fd: u32,
+		gsi: u32,
+		flags: u32,
+		resamplefd: u32,
+	) -> Result<(), String> {
+		let req = abi::KvmIrqfd {
+			fd,
+			gsi,
+			flags,
+			resamplefd,
+			pad: [0; 16],
+		};
+		let rc = unsafe { abi::ioctl(self.vm_fd, abi::KVM_IRQFD, &req) };
+		if rc < 0 {
+			return Err(format!(
+				"KVM_IRQFD(fd={fd}, gsi={gsi}, flags={flags:#x}) failed: {}",
 				std::io::Error::last_os_error()
 			));
 		}
@@ -1098,8 +1204,18 @@ impl KvmSession {
 	}
 
 	#[inline]
+	pub fn has_hyperv_spin(&self) -> bool {
+		self.has_hyperv_spin
+	}
+
+	#[inline]
 	pub fn has_hyperv_vp_index(&self) -> bool {
 		self.has_hyperv_vp_index
+	}
+
+	#[inline]
+	pub fn has_hyperv_cpuid(&self) -> bool {
+		self.has_hyperv_cpuid
 	}
 
 	#[inline]
@@ -1665,6 +1781,10 @@ mod tests {
 	#[test]
 	fn kvm_abi_struct_sizes_match_linux_x86_64_headers() {
 		assert_eq!(std::mem::size_of::<abi::KvmUserspaceMemoryRegion>(), 32);
+		assert_eq!(std::mem::size_of::<abi::KvmIoeventfd>(), 64);
+		assert_eq!(std::mem::size_of::<abi::KvmIrqfd>(), 32);
+		assert_eq!(abi::KVM_IOEVENTFD, 0x4040_ae79);
+		assert_eq!(abi::KVM_IRQFD, 0x4020_ae76);
 		assert_eq!(std::mem::size_of::<abi::KvmCoalescedMmioZone>(), 16);
 		assert_eq!(std::mem::size_of::<abi::KvmCoalescedMmioEntry>(), 24);
 		assert_eq!(std::mem::size_of::<abi::KvmRegs>(), 144);
@@ -1718,8 +1838,48 @@ mod tests {
 		if probe.available {
 			assert_eq!(probe.api_version, abi::KVM_API_VERSION);
 			assert!(probe.vcpu_mmap_size >= 4096);
+			// Hyper-V spin/cpuid caps are probed cleanly without altering availability.
+			let _ = (probe.has_hyperv_spin, probe.has_hyperv_cpuid);
 		} else {
 			assert!(!probe.reason.is_empty());
 		}
+	}
+
+	#[test]
+	fn kvm_coalesced_mmio_null_ring_is_safe() {
+		let mut flag = 0u8;
+		let mut session = KvmSession {
+			kvm_fd: -1,
+			vm_fd: -1,
+			vcpu_fd: -1,
+			run_ptr: std::ptr::null_mut(),
+			run_size: 0,
+			coalesced_ring_ptr: std::ptr::null_mut(),
+			has_irqchip: false,
+			has_pit2: false,
+			has_pit_state2: false,
+			has_mp_state: false,
+			has_vcpu_events: false,
+			has_adjust_clock: false,
+			has_xsave: false,
+			has_sync_regs: false,
+			has_hyperv: false,
+			has_hyperv_time: false,
+			has_hyperv_vapic: false,
+			has_hyperv_spin: false,
+			has_hyperv_vp_index: false,
+			has_hyperv_cpuid: false,
+			disabled_exits: 0,
+			tsc_khz: 0,
+			immediate_exit: KvmImmediateExit {
+				addr: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(&mut flag as *mut u8 as usize)),
+				vcpu_tid: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+			},
+		};
+		assert!(!session.has_coalesced_mmio());
+		assert!(session.register_coalesced_mmio(0xA0000, 0x10000).is_err());
+		let mut called = false;
+		assert_eq!(session.drain_coalesced_mmio(|_, _| called = true), 0);
+		assert!(!called);
 	}
 }

@@ -2,6 +2,7 @@
 //! model in src/dos/ with the same register behavior and the same snapshot state, so a
 //! VDS1 snapshot saved in the browser resumes here.
 
+pub mod ac97;
 pub mod acpi;
 pub mod ahci;
 pub mod apic;
@@ -28,6 +29,7 @@ pub mod machine;
 pub mod memory;
 pub mod mouse;
 pub mod ne2000;
+pub mod paravirt_input;
 pub mod pci;
 pub mod pool;
 pub mod profiler;
@@ -38,6 +40,7 @@ pub mod serial_mouse;
 pub mod snapshot;
 pub mod svga;
 pub mod ud_intercept;
+pub mod usb_audio;
 pub mod usb_tablet;
 pub mod vbox_vmmdev;
 pub mod vga;
