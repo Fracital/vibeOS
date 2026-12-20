@@ -2239,6 +2239,7 @@ impl Engine for KvmEngine {
 					&& kvm_entry_misses < MAX_KVM_ENTRY_MISSES
 					&& kvm_entry_attempts < MAX_KVM_ENTRY_ATTEMPTS
 				{
+					self.m.board.display_resize.refresh_hooks_if_mapped(&self.m.cpu, &mut self.m.board.hw);
 					if let Some((entry_vas, is_64bit)) =
 						self.m.board.display_resize.armed_entry_kvm_vas()
 					{

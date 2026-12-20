@@ -261,6 +261,7 @@ struct TlbSlot {
 	large_tlb: Box<[LargeTlbEntry; LARGE_TLB_SIZE]>,
 	large_tlb_next: usize,
 	jmp_cache: Box<[JmpEntry; JMP_CACHE_SIZE]>,
+	code_page_cache: Box<[(u64, u64); CODE_PAGE_CACHE_SIZE]>,
 	tlb_r_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_r_len: usize,
 	tlb_w_dirty: Box<[u16; TLB_DIRTY_CAP]>,
@@ -287,6 +288,7 @@ impl TlbSlot {
 			large_tlb: Box::new([LargeTlbEntry::EMPTY; LARGE_TLB_SIZE]),
 			large_tlb_next: 0,
 			jmp_cache: Box::new([JmpEntry::EMPTY; JMP_CACHE_SIZE]),
+			code_page_cache: Box::new([(u64::MAX, 0); CODE_PAGE_CACHE_SIZE]),
 			tlb_r_dirty: Box::new([0; TLB_DIRTY_CAP]),
 			tlb_r_len: 0,
 			tlb_w_dirty: Box::new([0; TLB_DIRTY_CAP]),
@@ -800,7 +802,24 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 	) -> Option<u64> {
 		let lp = lin & !0xFFF;
 		let slot = (((lp >> 12) as usize) ^ ((lp >> 20) as usize)) & CODE_PAGE_CACHE_MASK;
-		if self.last_code_tlb_key == tlb_key {
+		let active = self.active_slot;
+		let slot_idx = if self.slots[active].valid
+			&& !self.slots[active].dirty
+			&& !self.slots[active].dirty_nonglobal
+			&& self.slots[active].tlb_key == tlb_key
+		{
+			Some(active)
+		} else {
+			self.slots
+				.iter()
+				.position(|s| s.valid && !s.dirty && !s.dirty_nonglobal && s.tlb_key == tlb_key)
+		};
+		if let Some(si) = slot_idx {
+			let (cached_lp, cached_pp) = self.slots[si].code_page_cache[slot];
+			if cached_lp == lp {
+				return Some(cached_pp);
+			}
+		} else if self.last_code_tlb_key == tlb_key {
 			let (cached_lp, cached_pp) = self.code_page_cache[slot];
 			if cached_lp == lp {
 				return Some(cached_pp);
@@ -822,7 +841,11 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				}
 			}
 		};
-		self.code_page_cache[slot] = (lp, phys_page);
+		if let Some(si) = slot_idx {
+			self.slots[si].code_page_cache[slot] = (lp, phys_page);
+		} else {
+			self.code_page_cache[slot] = (lp, phys_page);
+		}
 		Some(phys_page)
 	}
 
@@ -960,6 +983,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		for e in slot.large_tlb.iter_mut() {
 			e.vbase = u64::MAX;
 		}
+		slot.code_page_cache.fill((u64::MAX, 0));
 		slot.large_tlb_next = 0;
 		slot.has_nonglobal_code = false;
 		let next_global = slot.global_epoch.wrapping_add(1);
@@ -1023,6 +1047,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		if slot.has_nonglobal_code {
 			dropped = true;
 			slot.has_nonglobal_code = false;
+			slot.code_page_cache.fill((u64::MAX, 0));
 		}
 		for e in slot.large_tlb.iter_mut() {
 			if e.vbase != u64::MAX && !e.global {
@@ -1047,6 +1072,9 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		}
 		let lp = va & !0xFFF;
 		let cslot = (((lp >> 12) as usize) ^ ((lp >> 20) as usize)) & CODE_PAGE_CACHE_MASK;
+		if slot.code_page_cache[cslot].0 == lp {
+			slot.code_page_cache[cslot].0 = u64::MAX;
+		}
 		if self.code_page_cache[cslot].0 == lp {
 			self.code_page_cache[cslot].0 = u64::MAX;
 		}
@@ -1963,6 +1991,7 @@ impl BlockExecutor for JitExecutor {
 						|| self.slots[active].tlb_w[idx].tag == page_tag;
 					self.invlpg_active_slot(va);
 					let bit = 1u64 << apic_id;
+					let cslot = (((page_tag >> 12) as usize) ^ ((page_tag >> 20) as usize)) & CODE_PAGE_CACHE_MASK;
 					for (i, s) in self.slots.iter_mut().enumerate() {
 						if i != active && (s.vcpu_mask & bit != 0) {
 							let slot_hit = s.tlb_r[idx].tag == page_tag || s.tlb_w[idx].tag == page_tag;
@@ -1970,6 +1999,9 @@ impl BlockExecutor for JitExecutor {
 							s.tlb_w[idx].tag = u64::MAX;
 							Self::clear_global_bit(&mut s.tlb_r_global, idx);
 							Self::clear_global_bit(&mut s.tlb_w_global, idx);
+							if s.code_page_cache[cslot].0 == page_tag {
+								s.code_page_cache[cslot].0 = u64::MAX;
+							}
 							for e in s.large_tlb.iter_mut() {
 								if e.vbase != u64::MAX && (va & !e.mask) == e.vbase {
 									e.vbase = u64::MAX;
@@ -2049,27 +2081,27 @@ impl BlockExecutor for JitExecutor {
 			if let Some(j) = &self.jit
 				&& j.options().amd == amd
 			{
-				let jit_gen = j.generation();
-				let inval_gen = j.inval_generation();
 				let m = &mut self.misses_fast[miss_slot];
-				let expected_gen = if m.cold { inval_gen } else { jit_gen };
-				if m.tag == tag && m.epoch == expected_gen && m.left > 0 {
-					// recheck now and then: a cached miss is only ever a missed chance to run
-					// compiled code, never a wrong result
-					m.left -= 1;
-					if m.cold {
-						m.skipped = m.skipped.saturating_add(1);
+				if m.tag == tag && m.left > 0 {
+					let expected_gen = if m.cold { j.inval_generation() } else { j.generation() };
+					if m.epoch == expected_gen {
+						// recheck now and then: a cached miss is only ever a missed chance to run
+						// compiled code, never a wrong result
+						m.left -= 1;
+						if m.cold {
+							m.skipped = m.skipped.saturating_add(1);
+						}
+						let action = m.action.into_pending();
+						self.record_interp_miss(cpu, apic_id, action);
+						STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+						if let Some(t0) = t_exec {
+							let el = t0.elapsed().as_nanos() as u64;
+							self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+							self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+							self.perf_early_none = self.perf_early_none.saturating_add(1);
+						}
+						return None;
 					}
-					let action = m.action.into_pending();
-					self.record_interp_miss(cpu, apic_id, action);
-					STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
-					if let Some(t0) = t_exec {
-						let el = t0.elapsed().as_nanos() as u64;
-						self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
-						self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
-						self.perf_early_none = self.perf_early_none.saturating_add(1);
-					}
-					return None;
 				}
 			}
 		}

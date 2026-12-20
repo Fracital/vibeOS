@@ -150,6 +150,8 @@ struct EntryHook {
 	phys: [u64; 3],
 	orig: [u8; 3],
 	armed: bool,
+	name: &'static str,
+	priority: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -208,6 +210,7 @@ struct User32Target {
 	ret_orig: [u8; 3],
 	ret_armed: bool,
 	hooks: Vec<EntryHook>,
+	unmapped_hooks: Vec<(u64, &'static str, u8)>,
 	shell: User32ShellApi,
 	get_proc_addr_va: u64,
 }
@@ -505,14 +508,20 @@ impl DisplayResizer {
 			return None;
 		}
 		let target = self.target.as_ref()?;
-		// Prefer Unicode and wait hooks (indices in HOOK_NAMES_NT: PeekMessageW=0, GetMessageW=1,
-		// WaitMessage=4, MsgWaitForMultipleObjectsEx=5) for the 4 hardware DR0..DR3 slots so idle
-		// NT/x64 Explorer threads wake KVM immediately.
-		const PREFERRED_IDX: &[usize] = &[0, 1, 4, 5];
+		// Prefer Unicode and wait hooks (PeekMessageW, GetMessageW, WaitMessage,
+		// MsgWaitForMultipleObjectsEx) for the 4 hardware DR0..DR3 slots so idle NT/x64
+		// Explorer/dialog threads wake KVM immediately. Match by name rather than Vec index
+		// so export-table order never skews slot selection.
+		const PREFERRED_NAMES: &[&str] = &[
+			"PeekMessageW",
+			"GetMessageW",
+			"WaitMessage",
+			"MsgWaitForMultipleObjectsEx",
+		];
 		let mut vas: Vec<u64> = Vec::with_capacity(4);
-		for &idx in PREFERRED_IDX {
-			if let Some(h) = target.hooks.get(idx) {
-				if h.armed && h.va != 0 && !vas.contains(&h.va) {
+		for &pref in PREFERRED_NAMES {
+			if let Some(h) = target.hooks.iter().find(|h| h.name == pref && h.armed && h.va != 0) {
+				if !vas.contains(&h.va) {
 					vas.push(h.va);
 					if vas.len() == 4 {
 						break;
@@ -521,12 +530,16 @@ impl DisplayResizer {
 			}
 		}
 		if vas.len() < 4 {
-			for h in &target.hooks {
-				if h.armed && h.va != 0 && !vas.contains(&h.va) {
-					vas.push(h.va);
-					if vas.len() == 4 {
-						break;
-					}
+			let mut rest: Vec<&EntryHook> = target
+				.hooks
+				.iter()
+				.filter(|h| h.armed && h.va != 0 && !vas.contains(&h.va))
+				.collect();
+			rest.sort_by_key(|h| h.priority);
+			for h in rest {
+				vas.push(h.va);
+				if vas.len() == 4 {
+					break;
 				}
 			}
 		}
@@ -534,6 +547,22 @@ impl DisplayResizer {
 			return None;
 		}
 		Some((vas, target.is_64bit))
+	}
+
+	/// Attempts to resolve and arm any previously unmapped USER32 entry hooks under the current
+	/// CPU CR3. Zero-cost when all hooks are already mapped.
+	pub fn refresh_hooks_if_mapped(&mut self, cpu: &Cpu, hw: &mut Hw) -> usize {
+		if self.in_flight.is_some() || self.win16_batch.is_some() {
+			return 0;
+		}
+		if !self
+			.target
+			.as_ref()
+			.is_some_and(|t| !t.unmapped_hooks.is_empty())
+		{
+			return 0;
+		}
+		self.arm_hooks_if_mapped(cpu, hw)
 	}
 
 	/// Restores original guest bytes at all armed entry hooks without dropping `target`, allowing
@@ -877,7 +906,7 @@ impl DisplayResizer {
 		if std::env::var_os("VIBE_RESIZE_TRACE").is_some() {
 			if let Some(target) = self.target.as_ref() {
 				if let Some((idx, h)) = target.hooks.iter().enumerate().find(|(_, h)| h.va == trap_va) {
-					eprintln!("[resize-trace] entry trap hit idx={idx} va=0x{:x}", h.va);
+					eprintln!("[resize-trace] entry trap hit idx={idx} name={} va=0x{:x}", h.name, h.va);
 				} else {
 					eprintln!("[resize-trace] entry trap hit unknown va=0x{trap_va:x}");
 				}
@@ -1511,6 +1540,32 @@ impl DisplayResizer {
 			return 0;
 		};
 		let mut newly_armed = 0;
+		if !target.unmapped_hooks.is_empty() {
+			let mut still_unmapped = Vec::new();
+			let mut promoted = false;
+			for (va, name, priority) in target.unmapped_hooks.drain(..) {
+				let mut orig = [0u8; 3];
+				if let Some(phys) = translate_3(cpu, &hw.ram, va) {
+					if read_guest_virt(cpu, &hw.ram, va, &mut orig) {
+						target.hooks.push(EntryHook {
+							va,
+							phys,
+							orig,
+							armed: false,
+							name,
+							priority,
+						});
+						promoted = true;
+						continue;
+					}
+				}
+				still_unmapped.push((va, name, priority));
+			}
+			target.unmapped_hooks = still_unmapped;
+			if promoted {
+				target.hooks.sort_by_key(|h| h.priority);
+			}
+		}
 		for h in &mut target.hooks {
 			if h.armed {
 				// Check if page is still intact.
@@ -3164,6 +3219,7 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 
 	let mut change_va = None;
 	let mut hooks = Vec::new();
+	let mut unmapped_hooks = Vec::new();
 	let mut shell = User32ShellApi::default();
 
 	for i in 0..num_names {
@@ -3174,7 +3230,11 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 			continue;
 		};
 		let is_change = fname == change_name;
-		let hook_match = hook_names.iter().copied().find(|&h| h == fname);
+		let hook_match = hook_names
+			.iter()
+			.enumerate()
+			.find(|&(_, &h)| h == fname)
+			.map(|(idx, &h)| (h, idx as u8));
 		let is_shell_exp = is_shell_export_name(&fname, is_win9x);
 		if !is_change && hook_match.is_none() && !is_shell_exp {
 			continue;
@@ -3195,7 +3255,7 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 		if is_shell_exp {
 			record_shell_export(&mut shell, &fname, fn_va, is_win9x);
 		}
-		if hook_match.is_some() {
+		if let Some((hname, priority)) = hook_match {
 			let mut orig = [0u8; 3];
 			if let Some(phys) = translate_3(cpu, ram, fn_va) {
 				if read_guest_virt(cpu, ram, fn_va, &mut orig) {
@@ -3204,10 +3264,25 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 						phys,
 						orig,
 						armed: false,
+						name: hname,
+						priority,
 					});
+					continue;
 				}
 			}
+			unmapped_hooks.push((fn_va, hname, priority));
 		}
+	}
+	hooks.sort_by_key(|h| h.priority);
+	if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+		let mapped_desc: Vec<String> = hooks.iter().map(|h| format!("{}:{:#x}", h.name, h.va)).collect();
+		let unmapped_desc: Vec<String> =
+			unmapped_hooks.iter().map(|(va, name, _)| format!("{name}:{va:#x}")).collect();
+		eprintln!(
+			"[display-resize] USER32 at {base:#x}: mapped=[{}] unmapped=[{}]",
+			mapped_desc.join(","),
+			unmapped_desc.join(",")
+		);
 	}
 
 	let change_display_va = match change_va {
@@ -3301,6 +3376,7 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 		ret_orig,
 		ret_armed: false,
 		hooks,
+		unmapped_hooks,
 		shell,
 		get_proc_addr_va: 0,
 	})
@@ -3659,12 +3735,17 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 
 	let mut change_va = None;
 	let mut hooks = Vec::new();
+	let mut unmapped_hooks = Vec::new();
 	let mut shell = User32ShellApi::default();
 	for i in 0..num_names {
 		let Some(nrva) = r32(base + names_rva + i * 4).map(|v| v as u64) else { continue };
 		let Some(fname) = rcstr(base + nrva, 64) else { continue };
 		let is_change = fname == change_name;
-		let hook_match = hook_names.iter().copied().find(|&h| h == fname);
+		let hook_match = hook_names
+			.iter()
+			.enumerate()
+			.find(|&(_, &h)| h == fname)
+			.map(|(idx, &h)| (h, idx as u8));
 		let is_shell_exp = is_shell_export_name(&fname, is_win9x);
 		if !is_change && hook_match.is_none() && !is_shell_exp {
 			continue;
@@ -3681,15 +3762,25 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 		if is_shell_exp {
 			record_shell_export(&mut shell, &fname, fn_va, is_win9x);
 		}
-		if hook_match.is_some() {
+		if let Some((hname, priority)) = hook_match {
 			let mut orig = [0u8; 3];
 			if let Some(phys) = tr3(fn_va) {
 				if read_v(fn_va, &mut orig) {
-					hooks.push(EntryHook { va: fn_va, phys, orig, armed: false });
+					hooks.push(EntryHook {
+						va: fn_va,
+						phys,
+						orig,
+						armed: false,
+						name: hname,
+						priority,
+					});
+					continue;
 				}
 			}
+			unmapped_hooks.push((fn_va, hname, priority));
 		}
 	}
+	hooks.sort_by_key(|h| h.priority);
 
 	let change_display_va = match change_va {
 		Some(v) => v,
@@ -3789,6 +3880,7 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 		ret_orig,
 		ret_armed: false,
 		hooks,
+		unmapped_hooks,
 		shell,
 		get_proc_addr_va: 0,
 	})
@@ -4497,6 +4589,8 @@ impl DisplayResizer {
 				phys,
 				orig,
 				armed: true,
+				name: "win16",
+				priority: 0,
 			});
 		}
 
@@ -5215,5 +5309,48 @@ mod tests {
 		assert!(!shell.has_all());
 		shell.system_params_info_va = 12;
 		assert!(shell.has_all());
+	}
+
+	#[test]
+	fn armed_entry_kvm_vas_prefers_message_pump_by_name_not_index() {
+		let make_hook = |name: &'static str, va: u64, priority: u8| EntryHook {
+			va,
+			phys: [va, va + 1, va + 2],
+			orig: [0x90, 0x90, 0x90],
+			armed: true,
+			name,
+			priority,
+		};
+		// Deliberately store hooks in PE export alphabetical order, not HOOK_NAMES_NT order.
+		let hooks = vec![
+			make_hook("DispatchMessageA", 0x1000, 9),
+			make_hook("DispatchMessageW", 0x1010, 7),
+			make_hook("GetMessageA", 0x1020, 3),
+			make_hook("GetMessageW", 0x1030, 1),
+			make_hook("MsgWaitForMultipleObjects", 0x1040, 6),
+			make_hook("MsgWaitForMultipleObjectsEx", 0x1050, 5),
+			make_hook("PeekMessageA", 0x1060, 2),
+			make_hook("PeekMessageW", 0x1070, 0),
+			make_hook("TranslateMessage", 0x1080, 8),
+			make_hook("WaitMessage", 0x1090, 4),
+		];
+		let mut mgr = DisplayResizer::default();
+		mgr.target = Some(User32Target {
+			base_va: 0x77C0_0000,
+			is_64bit: true,
+			is_win9x: false,
+			change_display_va: 0x77C8_1CF0,
+			ret_va: 0x77C3_FAED,
+			ret_phys: [0, 0, 0],
+			ret_orig: [0xCC, 0xCC, 0xCC],
+			ret_armed: false,
+			hooks,
+			unmapped_hooks: Vec::new(),
+			shell: User32ShellApi::default(),
+			get_proc_addr_va: 0,
+		});
+		let (vas, is_64) = mgr.armed_entry_kvm_vas().expect("expected armed entry VAs");
+		assert!(is_64);
+		assert_eq!(vas, vec![0x1070, 0x1030, 0x1090, 0x1050]);
 	}
 }

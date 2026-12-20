@@ -2169,7 +2169,7 @@ impl Tr<'_, '_> {
 			_ => v,
 		};
 		self.b.def_var(self.regs[i], nv);
-		if !matches!(i, RSP | RBP | RSI | RDI) {
+		if !matches!(i, RSP | RBP | RSI | RDI | RBX | 12 | 13 | 14 | 15) {
 			self.invalidate_tlb_reg(i);
 		}
 	}
@@ -2193,7 +2193,7 @@ impl Tr<'_, '_> {
 			let sh = self.b.ins().ishl_imm_s(lo, 8);
 			let nv = self.b.ins().bor(keep, sh);
 			self.b.def_var(self.regs[i], nv);
-			if !matches!(i, RSP | RBP | RSI | RDI) {
+			if !matches!(i, RSP | RBP | RSI | RDI | RBX | 12 | 13 | 14 | 15) {
 				self.invalidate_tlb_reg(i);
 			}
 			return;
@@ -2740,13 +2740,14 @@ impl Tr<'_, '_> {
 
 	fn tlb_cache_lookup(&self, tag: BaseTag, is_write: bool) -> Option<TlbCacheEntry> {
 		if is_write {
-			self.tlb_cache_w.iter().copied().find(|e| e.tag == tag)
+			self.tlb_cache_w.iter().rev().copied().find(|e| e.tag == tag)
 		} else {
 			self.tlb_cache_r
 				.iter()
+				.rev()
 				.copied()
 				.find(|e| e.tag == tag)
-				.or_else(|| self.tlb_cache_w.iter().copied().find(|e| e.tag == tag))
+				.or_else(|| self.tlb_cache_w.iter().rev().copied().find(|e| e.tag == tag))
 		}
 	}
 

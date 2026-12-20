@@ -530,18 +530,30 @@ impl Chipset {
 
 	/// Re-arms IRQ 1 or IRQ 12 when an unread byte sits at the head of the 8042 output buffer.
 	/// In APIC mode (both 8259 PICs masked), legacy PIC IRR bits stay latched forever, so this
-	/// pulses the I/O APIC line whenever an unread byte is still waiting.
+	/// pulses the I/O APIC line only when no pending raise for that line is already queued.
 	pub fn tick_8042(&mut self) {
 		let Some(head) = self.kbd_queue.front().copied() else {
 			return;
 		};
 		let apic_mode = self.fully_masked();
 		if head.aux {
-			if self.aux_irq_deliverable() && (apic_mode || (self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0)) {
+			let line_idle = if apic_mode {
+				self.irq_out.raise & (1 << 12) == 0
+			} else {
+				self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0
+			};
+			if self.aux_irq_deliverable() && line_idle {
 				self.raise_8042(true);
 			}
-		} else if self.kbd_irq_deliverable() && (apic_mode || (self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0)) {
-			self.raise_8042(false);
+		} else {
+			let line_idle = if apic_mode {
+				self.irq_out.raise & (1 << 1) == 0
+			} else {
+				self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0
+			};
+			if self.kbd_irq_deliverable() && line_idle {
+				self.raise_8042(false);
+			}
 		}
 	}
 
@@ -772,17 +784,20 @@ impl Chipset {
 		if self.aux_expect != 0 {
 			let cmd = self.aux_expect;
 			self.aux_expect = 0;
-			if cmd == 0xF3 {
-				self.aux_sample_rate = v;
-				self.aux_rates = [self.aux_rates[1], self.aux_rates[2], v];
-				if self.aux_rates == [200, 100, 80] {
-					self.aux_device_id = 3;
+			// Reset (0xFF) aborts an interrupted parameter phase instead of being consumed as data.
+			if v != 0xFF {
+				if cmd == 0xF3 {
+					self.aux_sample_rate = v;
+					self.aux_rates = [self.aux_rates[1], self.aux_rates[2], v];
+					if self.aux_rates == [200, 100, 80] {
+						self.aux_device_id = 3;
+					}
+				} else if cmd == 0xE8 {
+					self.aux_resolution = v & 3;
 				}
-			} else if cmd == 0xE8 {
-				self.aux_resolution = v & 3;
+				self.enqueue(0xFA, true);
+				return;
 			}
-			self.enqueue(0xFA, true);
-			return;
 		}
 		match v {
 			0xFF => {
@@ -874,14 +889,16 @@ impl Chipset {
 					self.kbd_last = e.byte;
 					self.kbd_last_aux = e.aux;
 					if !self.kbd_queue.is_empty() {
-						if self.kbd_queue[0].aux && !self.aux_irq_deliverable() {
+						// Do not split an active polled multi-byte AUX response (e.g. reset 0xFA/0xAA/0x00)
+						// by pulling a trailing keyboard byte in front of the remaining AUX bytes.
+						if self.kbd_queue[0].aux && !self.aux_irq_deliverable() && !e.aux {
 							if let Some(k) = self.kbd_queue.iter().position(|q| !q.aux) {
 								if k > 0 {
 									let e = self.kbd_queue.remove(k).unwrap();
 									self.kbd_queue.push_front(e);
 								}
 							}
-						} else if !self.kbd_queue[0].aux && !self.kbd_irq_deliverable() {
+						} else if !self.kbd_queue[0].aux && !self.kbd_irq_deliverable() && e.aux {
 							if let Some(k) = self.kbd_queue.iter().position(|q| q.aux) {
 								if k > 0 {
 									let e = self.kbd_queue.remove(k).unwrap();
@@ -1039,8 +1056,12 @@ impl Chipset {
 			0xAD => self.kbd_command |= 0x10,
 			0xAE => {
 				self.kbd_command &= !0x10;
-				if self.kbd_queue.front().is_some_and(|q| !q.aux) {
-					self.raise_8042(false);
+				if let Some(h) = self.kbd_queue.front().copied() {
+					if !h.aux {
+						self.raise_8042(false);
+					} else if self.kbd_command & 0x20 == 0 {
+						self.raise_8042(true);
+					}
 				}
 			}
 			0xDD => self.a20 = false,
@@ -1319,5 +1340,124 @@ impl Chipset {
 				"cyl": self.fdc_cyl.to_vec(),
 			},
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn poll_byte(chip: &mut Chipset) -> (u8, bool) {
+		let st = chip.in8(0x64);
+		assert_ne!(st & 0x01, 0, "expected output buffer full (OBF)");
+		let aux = st & 0x20 != 0;
+		(chip.in8(0x60), aux)
+	}
+
+	#[test]
+	fn i8042_tick_apic_mode_skips_redundant_and_masked_raises() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.out8(0x21, 0xFF);
+		chip.out8(0xA1, 0xFF);
+		// With default commandByte 0x45 (AUX_INT=0), tick_8042 must not pulse IRQ12.
+		chip.out8(0x64, 0xD3);
+		chip.out8(0x60, 0x5A);
+		chip.irq_out.raise = 0;
+		chip.tick_8042();
+		assert_eq!(chip.irq_out.raise & (1 << 12), 0);
+
+		// Enable AUX_INT=1; tick_8042 re-arms when irq_out is drained and skips when already pending.
+		chip.set_aux_state(true, false, Some(true));
+		chip.irq_out.raise = 0;
+		chip.pic[1].irr = 0;
+		chip.tick_8042();
+		assert_ne!(chip.irq_out.raise & (1 << 12), 0);
+		assert_ne!(chip.pic[1].irr & 0x10, 0);
+		chip.pic[1].irr = 0;
+		chip.tick_8042();
+		assert_eq!(chip.pic[1].irr & 0x10, 0, "redundant tick_8042 skipped while IRQ12 raise is still pending");
+	}
+
+	#[test]
+	fn i8042_enable_kbd_raises_waiting_aux_when_aux_enabled() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.out8(0x21, 0xFF);
+		chip.out8(0xA1, 0xFF);
+		chip.set_aux_state(true, false, Some(true));
+		chip.out8(0x64, 0xAD); // disable kbd
+		chip.out8(0x64, 0xD3);
+		chip.out8(0x60, 0xAA);
+		chip.irq_out.raise = 0;
+		chip.out8(0x64, 0xAE); // enable kbd with AUX head and aux enabled (cmd & 0x20 == 0)
+		assert_ne!(chip.irq_out.raise & (1 << 12), 0);
+
+		// With AUX disabled (0xA7), 0xAE must not raise IRQ12.
+		chip.out8(0x64, 0xA7);
+		chip.irq_out.raise = 0;
+		chip.out8(0x64, 0xAE);
+		assert_eq!(chip.irq_out.raise & (1 << 12), 0);
+	}
+
+	#[test]
+	fn i8042_aux_reset_aborts_pending_param_and_preserves_polled_response() {
+		let mut chip = Chipset::new(16 << 20);
+		// Start 0xF3 (set sample rate) then interrupt with 0xFF (reset).
+		chip.out8(0x64, 0xD4);
+		chip.out8(0x60, 0xF3);
+		assert_eq!(poll_byte(&mut chip), (0xFA, true));
+
+		chip.out8(0x64, 0xD4);
+		chip.out8(0x60, 0xFF);
+		// Queue a keyboard scancode behind the reset reply while AUX_INT=0.
+		chip.kbd_queue.push_back(KbdEntry { byte: 0x1C, aux: false });
+
+		assert_eq!(poll_byte(&mut chip), (0xFA, true));
+		assert_eq!(poll_byte(&mut chip), (0xAA, true));
+		assert_eq!(poll_byte(&mut chip), (0x00, true));
+		assert_eq!(poll_byte(&mut chip), (0x1C, false));
+	}
+
+	#[test]
+	fn i8042prt_ps2_mouse_init_sequence_succeeds() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.out8(0x64, 0x20);
+		assert_eq!(poll_byte(&mut chip), (0x45, false));
+
+		chip.out8(0x64, 0xA8); // enable aux
+		chip.out8(0x64, 0xA9); // test aux port
+		assert_eq!(poll_byte(&mut chip), (0x00, false));
+
+		chip.out8(0x64, 0xD3); // aux loopback
+		chip.out8(0x60, 0x5A);
+		assert_eq!(poll_byte(&mut chip), (0x5A, true));
+
+		chip.out8(0x64, 0xD4); // reset mouse
+		chip.out8(0x60, 0xFF);
+		assert_eq!(poll_byte(&mut chip), (0xFA, true));
+		assert_eq!(poll_byte(&mut chip), (0xAA, true));
+		assert_eq!(poll_byte(&mut chip), (0x00, true));
+
+		// IntelliMouse knock: 200, 100, 80 -> device ID 3.
+		for rate in [200u8, 100, 80] {
+			chip.out8(0x64, 0xD4);
+			chip.out8(0x60, 0xF3);
+			assert_eq!(poll_byte(&mut chip), (0xFA, true));
+			chip.out8(0x64, 0xD4);
+			chip.out8(0x60, rate);
+			assert_eq!(poll_byte(&mut chip), (0xFA, true));
+		}
+		chip.out8(0x64, 0xD4);
+		chip.out8(0x60, 0xF2);
+		assert_eq!(poll_byte(&mut chip), (0xFA, true));
+		assert_eq!(poll_byte(&mut chip), (0x03, true));
+
+		// Enable IRQ12 in command byte and enable data reporting.
+		chip.out8(0x64, 0x60);
+		chip.out8(0x60, 0x47);
+		chip.out8(0x64, 0xD4);
+		chip.out8(0x60, 0xF4);
+		assert_eq!(poll_byte(&mut chip), (0xFA, true));
+		assert!(chip.aux_reporting());
+		assert_eq!(chip.aux_device_id(), 3);
 	}
 }
