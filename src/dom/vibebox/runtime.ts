@@ -3664,6 +3664,23 @@ export function launchVmRuntime(
 				applySeamlessHitTestAtClientPoint(ev.clientX, ev.clientY);
 			};
 
+			const startGuestWindowWatcher = (): void => {
+				if (!(session instanceof VibeDosSession) || closed) return;
+				session.watchGuestWindows(
+					(era, windows) => {
+						seamlessWatchedWindows = seamlessChromeActive && era ? windows : null;
+						if (closed) return;
+						const alive = new Set<number>();
+						for (const w of windows) {
+							alive.add(w.hwnd >>> 0);
+						}
+						inVmAppHost.reconcileAliveHwnds(alive);
+						inVmAppHost.applyOcclusionForGuestWindows(windows);
+					},
+					{ intervalMs: 100 }
+				);
+			};
+
 			const stopSeamlessCompositor = (): void => {
 				if (seamlessTimer) {
 					window.clearTimeout(seamlessTimer);
@@ -3679,9 +3696,6 @@ export function launchVmRuntime(
 				lastSeamlessResizeW = 0;
 				lastSeamlessResizeH = 0;
 				seamlessCompositor.setGuestWindowRects(null);
-				if (session instanceof VibeDosSession) {
-					session.watchGuestWindows(null);
-				}
 				if (seamlessToolbarPeekTimer) {
 					window.clearTimeout(seamlessToolbarPeekTimer);
 					seamlessToolbarPeekTimer = 0;
@@ -3736,22 +3750,7 @@ export function launchVmRuntime(
 				}
 					syncSeamlessCanvasRect();
 					syncGuestCursorToContainers();
-
-					if (session instanceof VibeDosSession) {
-						session.watchGuestWindows(
-							(era, windows) => {
-								seamlessWatchedWindows = era ? windows : null;
-								if (closed) return;
-								const alive = new Set<number>();
-								for (const w of windows) {
-									alive.add(w.hwnd >>> 0);
-								}
-								inVmAppHost.reconcileAliveHwnds(alive);
-								inVmAppHost.applyOcclusionForGuestWindows(windows);
-							},
-							{ intervalMs: 100 }
-						);
-					}
+					startGuestWindowWatcher();
 
 					session.setSeamlessMode?.(true, (normX, normY) => {
 						const rect = getSeamlessRenderedRect();
@@ -3792,9 +3791,6 @@ export function launchVmRuntime(
 					seamlessLastRectsKey = '';
 					seamlessWatchedWindows = null;
 					seamlessCompositor.setGuestWindowRects(null);
-					if (session instanceof VibeDosSession) {
-						session.watchGuestWindows(null);
-					}
 					window.removeEventListener('pointermove', onSeamlessPointerMove);
 					window.removeEventListener('resize', onSeamlessHostResize);
 					session.setSeamlessMode?.(false);
@@ -6481,6 +6477,7 @@ export function launchVmRuntime(
 								checkPreBootCoverReveal();
 							}
 							focusVmDisplay();
+							startGuestWindowWatcher();
 							registerRunningVmDisk(vm, { session });
 						},
 						onError: (msg) => {
@@ -6730,6 +6727,7 @@ export function launchVmRuntime(
 				stopPreBootCoverTimer();
 				syncBootTelemetry(false);
 				if (session instanceof VibeDosSession) {
+					session.watchGuestWindows(null);
 					session.setBootProgressListener(null);
 					session.setSplashReleaseListener(null);
 				} else if (session instanceof VibeRustSession) {

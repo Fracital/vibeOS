@@ -180,8 +180,8 @@ pub struct Hw {
 	coexec_buf: Vec<u8>,
 	/// Queued co-exec app IDs written to port 0x51B.
 	pending_coexec_apps: Vec<String>,
-	/// Fixed 16-byte binary packet buffer for real guest HWND client-rect sync (port 0x51C).
-	hwnd_sync_buf: Vec<u8>,
+	/// Per-vCPU fixed 16-byte binary packet buffers for real guest HWND client-rect sync (port 0x51C).
+	hwnd_sync_bufs: std::collections::HashMap<u8, Vec<u8>>,
 	/// Queued real guest HWND lifecycle and client-rect updates written to port 0x51C.
 	pending_hwnd_syncs: Vec<GuestHwndSyncEvent>,
 }
@@ -502,28 +502,29 @@ impl Hw {
 	}
 
 	fn write_hwnd_sync_byte(&mut self, v: u8) {
+		let vcpu = u8::try_from(self.active_cpu).unwrap_or(0);
+		let buf = self.hwnd_sync_bufs.entry(vcpu).or_default();
 		// Re-sync frame start on magic byte 0x56 ('V') when buffer is empty.
-		if self.hwnd_sync_buf.is_empty() && v != 0x56 {
+		if buf.is_empty() && v != 0x56 {
 			return;
 		}
-		self.hwnd_sync_buf.push(v);
-		if self.hwnd_sync_buf.len() < 16 {
+		buf.push(v);
+		if buf.len() < 16 {
 			return;
 		}
-		let b = &self.hwnd_sync_buf;
-		let valid = b[0] == 0x56 && b[1] == 1 && matches!(b[2], 1 | 2);
+		let valid = buf[0] == 0x56 && buf[1] == 1 && matches!(buf[2], 1 | 2);
 		if valid && self.pending_hwnd_syncs.len() < 64 {
 			self.pending_hwnd_syncs.push(GuestHwndSyncEvent {
-				opcode: b[2],
-				flags: b[3],
-				hwnd: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
-				client_x: i16::from_le_bytes([b[8], b[9]]),
-				client_y: i16::from_le_bytes([b[10], b[11]]),
-				client_w: u16::from_le_bytes([b[12], b[13]]),
-				client_h: u16::from_le_bytes([b[14], b[15]]),
+				opcode: buf[2],
+				flags: buf[3],
+				hwnd: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+				client_x: i16::from_le_bytes([buf[8], buf[9]]),
+				client_y: i16::from_le_bytes([buf[10], buf[11]]),
+				client_w: u16::from_le_bytes([buf[12], buf[13]]),
+				client_h: u16::from_le_bytes([buf[14], buf[15]]),
 			});
 		}
-		self.hwnd_sync_buf.clear();
+		buf.clear();
 	}
 
 	#[inline]
@@ -3092,7 +3093,7 @@ impl Machine {
 			pending_host_launches: Vec::new(),
 			coexec_buf: Vec::new(),
 			pending_coexec_apps: Vec::new(),
-			hwnd_sync_buf: Vec::new(),
+			hwnd_sync_bufs: std::collections::HashMap::new(),
 			pending_hwnd_syncs: Vec::new(),
 		};
 		hw.service();
@@ -3647,7 +3648,7 @@ impl Machine {
 			pending_host_launches: Vec::new(),
 			coexec_buf: Vec::new(),
 			pending_coexec_apps: Vec::new(),
-			hwnd_sync_buf: Vec::new(),
+			hwnd_sync_bufs: std::collections::HashMap::new(),
 			pending_hwnd_syncs: Vec::new(),
 		};
 		if hw.serial_mouse.is_mouse_attached() {
@@ -7070,5 +7071,83 @@ mod tests {
 		assert_eq!(m2.board.hw.e1000.io_base, 0xC800);
 		assert_eq!(m2.board.hw.ahci.mmio_base, 0xFEBC_0000);
 		assert_eq!(m2.board.hw.ne2000.pstart, 0x4C);
+	}
+
+	#[test]
+	fn hwnd_sync_per_vcpu_interleaved_and_resync() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot");
+
+		let encode = |opcode: u8, flags: u8, hwnd: u32, x: i16, y: i16, w: u16, h: u16| -> [u8; 16] {
+			let mut pkt = [0u8; 16];
+			pkt[0] = 0x56;
+			pkt[1] = 1;
+			pkt[2] = opcode;
+			pkt[3] = flags;
+			pkt[4..8].copy_from_slice(&hwnd.to_le_bytes());
+			pkt[8..10].copy_from_slice(&x.to_le_bytes());
+			pkt[10..12].copy_from_slice(&y.to_le_bytes());
+			pkt[12..14].copy_from_slice(&w.to_le_bytes());
+			pkt[14..16].copy_from_slice(&h.to_le_bytes());
+			pkt
+		};
+
+		let pkt0 = encode(1, 0x03, 0x0001_0042, 120, -40, 640, 480);
+		let pkt1 = encode(2, 0x00, 0x0002_0099, 10, 20, 320, 240);
+
+		// Leading torn junk bytes before magic 0x56 are dropped on both vCPUs.
+		m.board.hw.active_cpu = 0;
+		for &junk in &[0x00u8, 0xFF, 0x12, 0x55] {
+			m.board.io_write(VIBEOS_HWND_SYNC_PORT, 1, junk as u32);
+		}
+		m.board.hw.active_cpu = 1;
+		for &junk in &[0xAAu8, 0x01] {
+			m.board.io_write(VIBEOS_HWND_SYNC_PORT, 1, junk as u32);
+		}
+
+		// Interleave byte writes between vCPU 0 and vCPU 1.
+		for i in 0..16 {
+			m.board.hw.active_cpu = 0;
+			m.board.io_write(VIBEOS_HWND_SYNC_PORT, 1, pkt0[i] as u32);
+			m.board.hw.active_cpu = 1;
+			m.board.io_write(VIBEOS_HWND_SYNC_PORT, 1, pkt1[i] as u32);
+		}
+
+		let events = m.board.hw.take_hwnd_syncs();
+		assert_eq!(events.len(), 2);
+		assert_eq!(
+			events[0],
+			GuestHwndSyncEvent {
+				opcode: 1,
+				flags: 0x03,
+				hwnd: 0x0001_0042,
+				client_x: 120,
+				client_y: -40,
+				client_w: 640,
+				client_h: 480,
+			}
+		);
+		assert_eq!(
+			events[1],
+			GuestHwndSyncEvent {
+				opcode: 2,
+				flags: 0x00,
+				hwnd: 0x0002_0099,
+				client_x: 10,
+				client_y: 20,
+				client_w: 320,
+				client_h: 240,
+			}
+		);
+		assert!(!m.board.hw.has_pending_hwnd_sync());
 	}
 }

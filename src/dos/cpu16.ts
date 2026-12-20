@@ -3606,7 +3606,7 @@ export class Cpu16 {
 
 	private checkIoPermission(port: number, width: number): void {
 		if (!this.pmode) return;
-		if (port === 0x051B && width === 1) return;
+		if ((port === 0x051B || port === 0x051C) && width === 1) return;
 		if (!this.v86 && this.cpl <= ((this.eflags >>> 12) & 3)) return;
 		if (!this.tr.present || this.tr.limit < 103) {
 			throw new CpuException(EXC_GP, 0);

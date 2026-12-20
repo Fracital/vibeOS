@@ -3,12 +3,6 @@ import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types';
 import { computePaintedVideoRect } from './core/mouseSync';
 import { computeOcclusionClipPath, type GuestWindowInfo, type RectLike } from './seamlessMode';
 import type { GuestHwndSyncEvent } from './vibeRustProtocol';
-import {
-	OVERLAY_ERA_CHROME_CSS,
-	getOverlayChromeSpec,
-	mountOverlaySystemMenu,
-	resolveOverlayEra,
-} from './inVmOverlayChrome';
 
 export type InVmAppLauncherDelegate = (
 	rawAppId: string,
@@ -76,16 +70,14 @@ function ensureOverlayStyles(): void {
 	position: absolute;
 	display: flex;
 	flex-direction: column;
-	background: #c0c0c0;
-	border: 2px solid #000000;
-	box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35), inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
-	color: #000000;
-	font-family: "MS Sans Serif", Tahoma, "Segoe UI", sans-serif;
-	font-size: 11px;
+	background: transparent;
+	border: 0;
+	box-shadow: none;
+	padding: 0;
+	min-width: 0;
+	min-height: 0;
 	pointer-events: auto;
 	cursor: default !important;
-	min-width: 240px;
-	min-height: 160px;
 }
 .vibebox-invm-window * {
 	cursor: default !important;
@@ -102,79 +94,14 @@ function ensureOverlayStyles(): void {
 	user-select: text !important;
 	-webkit-user-select: text !important;
 }
-.vibebox-invm-titlebar {
-	height: 22px;
-	flex: 0 0 auto;
-	display: flex;
-	align-items: center;
-	gap: 5px;
-	padding: 0 4px;
-	background: #000080;
-	color: #ffffff;
-	font-weight: 700;
-	font-size: 11px;
-	line-height: 22px;
-	user-select: none;
-	border-bottom: 1px solid #000000;
-}
-.vibebox-invm-window[data-active="false"] .vibebox-invm-titlebar {
-	background: #808080;
-	color: #d4d0c8;
-}
-.vibebox-invm-titlebar-icon {
-	width: 14px;
-	height: 14px;
-	flex: 0 0 auto;
-	image-rendering: pixelated;
-}
-.vibebox-invm-titlebar-text {
-	flex: 1 1 auto;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.vibebox-invm-titlebar-controls {
-	display: flex;
-	align-items: center;
-	gap: 2px;
-	flex: 0 0 auto;
-}
-.vibebox-invm-ctrl-btn {
-	width: 16px;
-	height: 16px;
-	padding: 0;
-	border: 1px solid #000000;
-	background: #c0c0c0;
-	box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080;
-	color: #000000;
-	font-size: 11px;
-	font-weight: 700;
-	line-height: 13px;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-}
-.vibebox-invm-ctrl-btn:active {
-	box-shadow: inset -1px -1px 0 #ffffff, inset 1px 1px 0 #808080;
-}
 .vibebox-invm-body {
 	position: relative;
 	flex: 1 1 auto;
 	min-height: 0;
+	margin: 0;
+	border: 0;
 	overflow: auto;
-	background: #ffffff;
-	margin: 2px;
-	border: 1px solid #808080;
-}
-.vibebox-invm-resize-handle {
-	position: absolute;
-	right: 0;
-	bottom: 0;
-	width: 12px;
-	height: 12px;
-	cursor: nwse-resize !important;
-	background: linear-gradient(135deg, transparent 50%, #808080 50%, #808080 65%, transparent 65%, transparent 78%, #404040 78%);
+	background: transparent;
 }
 .vibebox-invm-pointer-shield {
 	display: none;
@@ -188,27 +115,9 @@ function ensureOverlayStyles(): void {
 .vibebox-invm-window[data-interacting="true"] .vibebox-invm-pointer-shield {
 	display: block;
 }
-.vibebox-invm-window[data-frameless="true"] {
-	background: transparent;
-	border: 0 !important;
-	box-shadow: none !important;
-	padding: 0 !important;
-	min-width: 0 !important;
-	min-height: 0 !important;
-}
-.vibebox-invm-window[data-frameless="true"] > .vibebox-invm-titlebar,
-.vibebox-invm-window[data-frameless="true"] > .vibebox-invm-resize-handle {
-	display: none !important;
-}
-.vibebox-invm-window[data-frameless="true"] > .vibebox-invm-body {
-	margin: 0 !important;
-	border: 0 !important;
-	background: transparent;
-}
 .vibebox-invm-window[data-interacting="true"] iframe {
 	pointer-events: none !important;
 }
-${OVERLAY_ERA_CHROME_CSS}
 `;
 	document.head.appendChild(style);
 }
@@ -227,7 +136,7 @@ function stopGuestEventBleed(el: HTMLElement): void {
 		ev.stopPropagation();
 	};
 	// Always preventDefault() on contextmenu so the native browser menu never leaks on overlay
-	// chrome or app surfaces. Do NOT stopPropagation on keydown, keyup, pointermove, pointerup,
+	// app surfaces. Do NOT stopPropagation on keydown, keyup, pointermove, pointerup,
 	// mousemove, or mouseup because hosted apps (such as DOOM) attach input handlers on window/document.
 	el.addEventListener('contextmenu', blockContextMenu);
 	for (const evt of ['pointerdown', 'mousedown', 'click', 'dblclick', 'wheel']) {
@@ -242,13 +151,9 @@ export function createInVmAppHost(
 ): InVmAppHost {
 	ensureOverlayStyles();
 
-	const era = resolveOverlayEra(presetKey);
-	const chromeSpec = getOverlayChromeSpec(era);
-
 	const overlayRoot = document.createElement('div');
 	overlayRoot.className = 'vibebox-invm-overlay';
 	overlayRoot.dataset.preset = presetKey;
-	overlayRoot.dataset.era = era;
 	overlayRoot.addEventListener('contextmenu', (ev) => {
 		ev.preventDefault();
 		ev.stopPropagation();
@@ -316,7 +221,7 @@ export function createInVmAppHost(
 		const root = document.createElement('div');
 		root.className = 'vibebox-invm-window';
 		root.dataset.active = 'true';
-		root.dataset.era = era;
+		root.dataset.frameless = 'true';
 		root.tabIndex = -1;
 		stopGuestEventBleed(root);
 
@@ -358,6 +263,11 @@ export function createInVmAppHost(
 		};
 
 		const applyBounds = (): void => {
+			if (minimized) {
+				root.style.display = 'none';
+				return;
+			}
+			root.style.display = 'flex';
 			if (maximized || fullscreen) {
 				const maxW = Math.max(minWidth + 16, screenEl.clientWidth || 640);
 				const maxH = Math.max(minHeight + 16, screenEl.clientHeight || 480);
@@ -369,91 +279,19 @@ export function createInVmAppHost(
 				root.style.left = `${bounds.left}px`;
 				root.style.top = `${bounds.top}px`;
 				root.style.width = `${bounds.width}px`;
-				root.style.height = minimized ? '26px' : `${bounds.height}px`;
+				root.style.height = `${bounds.height}px`;
 			}
 		};
 
-		const titleBar = document.createElement('div');
-		titleBar.className = 'vibebox-invm-titlebar';
-		const isFramelessOverlay = spec.chrome === false || Boolean(spec.frameless);
-		if (isFramelessOverlay) {
-			root.dataset.frameless = 'true';
-			titleBar.style.display = 'none';
-		}
-
-		const setBtnGlyph = (btn: HTMLButtonElement, src: string): HTMLImageElement => {
-			const img = document.createElement('img');
-			img.className = 'vibebox-invm-ctrl-glyph';
-			img.src = src;
-			img.alt = '';
-			btn.textContent = '';
-			btn.appendChild(img);
-			return img;
-		};
-
-		let iconEl: HTMLImageElement | null = null;
-		let sysMenuBtn: HTMLButtonElement | null = null;
-		if (chromeSpec.hasSystemMenuBox) {
-			sysMenuBtn = document.createElement('button');
-			sysMenuBtn.type = 'button';
-			sysMenuBtn.className = 'vibebox-invm-sysmenu-btn';
-			sysMenuBtn.title = 'System Menu';
-			setBtnGlyph(sysMenuBtn, chromeSpec.systemMenuGlyph);
-			titleBar.appendChild(sysMenuBtn);
-		} else if (chromeSpec.hasAppIcon && spec.icon) {
-			iconEl = document.createElement('img');
-			iconEl.className = 'vibebox-invm-titlebar-icon';
-			iconEl.src = spec.icon;
-			iconEl.alt = '';
-			titleBar.appendChild(iconEl);
-		}
-
-		const titleTextEl = document.createElement('span');
-		titleTextEl.className = 'vibebox-invm-titlebar-text';
-		titleTextEl.textContent = spec.title || 'Application';
-
+		// Detached placeholder satisfies DesktopWindow.controls without rendering fabricated chrome.
 		const controlsEl = document.createElement('div');
-		controlsEl.className = 'vibebox-invm-titlebar-controls';
-
-		const minBtn = document.createElement('button');
-		minBtn.type = 'button';
-		minBtn.className = 'vibebox-invm-ctrl-btn vibebox-invm-ctrl-min';
-		minBtn.title = 'Minimize';
-		setBtnGlyph(minBtn, chromeSpec.minGlyph);
-
-		const maxBtn = document.createElement('button');
-		maxBtn.type = 'button';
-		maxBtn.className = 'vibebox-invm-ctrl-btn vibebox-invm-ctrl-max';
-		maxBtn.title = 'Maximize';
-		const maxGlyphImg = setBtnGlyph(maxBtn, chromeSpec.maxGlyph);
-
-		controlsEl.append(minBtn, maxBtn);
-
-		let closeBtn: HTMLButtonElement | null = null;
-		if (chromeSpec.hasCloseButton) {
-			closeBtn = document.createElement('button');
-			closeBtn.type = 'button';
-			closeBtn.className = 'vibebox-invm-ctrl-btn vibebox-invm-ctrl-close';
-			closeBtn.title = 'Close';
-			setBtnGlyph(closeBtn, chromeSpec.closeGlyph);
-			controlsEl.appendChild(closeBtn);
-		}
-
-		titleBar.append(titleTextEl, controlsEl);
 
 		const contentEl = document.createElement('div');
 		contentEl.className = 'vibebox-invm-body';
 
-		const resizeHandle = document.createElement('div');
-		resizeHandle.className = 'vibebox-invm-resize-handle';
-		if (spec.resizable === false || isFramelessOverlay) {
-			resizeHandle.style.display = 'none';
-		}
-
-		root.append(titleBar, contentEl, resizeHandle);
+		root.append(contentEl);
 		overlayRoot.appendChild(root);
 
-		let sysMenuHandle: ReturnType<typeof mountOverlaySystemMenu> | null = null;
 		const focusAppSurface = (): boolean => {
 			const surface = contentEl.querySelector<HTMLElement>(
 				'canvas[tabindex], iframe, input, textarea, select, [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
@@ -470,8 +308,6 @@ export function createInVmAppHost(
 			if (!force && spec.beforeClose && spec.beforeClose() === false) return;
 			closed = true;
 			stopActiveInteraction();
-			sysMenuHandle?.dispose();
-			sysMenuHandle = null;
 			stateListeners.clear();
 			try {
 				renderCleanup?.();
@@ -503,8 +339,6 @@ export function createInVmAppHost(
 			root.style.minWidth = '0';
 			root.style.minHeight = '0';
 			root.style.pointerEvents = 'auto';
-			titleBar.style.display = 'none';
-			resizeHandle.style.display = 'none';
 			contentEl.style.margin = '0';
 			contentEl.style.border = '0';
 		};
@@ -597,7 +431,6 @@ export function createInVmAppHost(
 					minHeight,
 				);
 			}
-			maxGlyphImg.src = maximized ? chromeSpec.restoreGlyph : chromeSpec.maxGlyph;
 			applyBounds();
 			notifyState();
 		};
@@ -662,121 +495,10 @@ export function createInVmAppHost(
 			return () => handle.removeEventListener('pointerdown', onDown);
 		};
 
-		const sysMenuCallbacks = {
-			onRestore: () => {
-				if (maximized) toggleMaximize();
-				else if (minimized) focusWindow();
-			},
-			onMinimize: () => {
-				if (!minimized) {
-					minimized = true;
-					maximized = false;
-					contentEl.style.display = 'none';
-					applyBounds();
-					notifyState();
-				}
-			},
-			onMaximize: () => {
-				if (!maximized) toggleMaximize();
-			},
-			onClose: () => closeWindow(false),
-		};
-
-		sysMenuHandle = mountOverlaySystemMenu({
-			era,
-			windowEl: root,
-			anchorEl: sysMenuBtn ?? titleBar,
-			isMaximized: () => maximized,
-			isMinimized: () => minimized,
-			isResizable: spec.resizable !== false,
-			callbacks: sysMenuCallbacks,
-		});
-
-		titleBar.addEventListener('contextmenu', (ev) => {
-			ev.preventDefault();
-			ev.stopPropagation();
-			focusWindow(false);
-			sysMenuHandle?.open();
-		});
-
-		bindDrag(titleBar);
-
 		root.addEventListener('pointerdown', (ev) => {
 			const insideContent = contentEl.contains(ev.target as Node | null);
 			// Do not steal focus onto wrapper root when clicking inside contentEl (preserves app canvas/input focus).
 			focusWindow(!insideContent);
-		});
-
-		minBtn.addEventListener('click', (ev) => {
-			ev.stopPropagation();
-			minimized = !minimized;
-			if (minimized) maximized = false;
-			contentEl.style.display = minimized ? 'none' : '';
-			applyBounds();
-			notifyState();
-		});
-		maxBtn.addEventListener('click', (ev) => {
-			ev.stopPropagation();
-			toggleMaximize();
-		});
-		closeBtn?.addEventListener('click', (ev) => {
-			ev.stopPropagation();
-			closeWindow(false);
-		});
-
-		resizeHandle.addEventListener('pointerdown', (ev) => {
-			if (ev.button !== 0 || maximized || fullscreen || closed || spec.resizable === false || boundHwnd !== null) return;
-			ev.stopPropagation();
-			ev.preventDefault();
-			stopActiveInteraction();
-			const startX = ev.clientX;
-			const startY = ev.clientY;
-			const origW = bounds.width;
-			const origH = bounds.height;
-			let rafId: number | null = null;
-			let pendingX = startX;
-			let pendingY = startY;
-			const flushResize = (): void => {
-				rafId = null;
-				if (closed || maximized || fullscreen) return;
-				bounds = clampBounds(
-					bounds.left,
-					bounds.top,
-					origW + (pendingX - startX),
-					origH + (pendingY - startY),
-					minWidth,
-					minHeight,
-				);
-				applyBounds();
-			};
-			const onMove = (moveEv: PointerEvent): void => {
-				pendingX = moveEv.clientX;
-				pendingY = moveEv.clientY;
-				if (rafId === null) {
-					rafId = requestAnimationFrame(flushResize);
-				}
-			};
-			const cleanup = (): void => {
-				if (rafId !== null) {
-					cancelAnimationFrame(rafId);
-					rafId = null;
-				}
-				delete root.dataset.interacting;
-				window.removeEventListener('pointermove', onMove, true);
-				window.removeEventListener('pointerup', onUp, true);
-				window.removeEventListener('pointercancel', onUp, true);
-				if (activeInteractionCleanup === cleanup) {
-					activeInteractionCleanup = null;
-				}
-			};
-			const onUp = (): void => {
-				cleanup();
-			};
-			root.dataset.interacting = 'true';
-			activeInteractionCleanup = cleanup;
-			window.addEventListener('pointermove', onMove, true);
-			window.addEventListener('pointerup', onUp, true);
-			window.addEventListener('pointercancel', onUp, true);
 		});
 
 		applyBounds();
@@ -784,18 +506,11 @@ export function createInVmAppHost(
 			element: root,
 			content: contentEl,
 			controls: controlsEl,
-			setTitle(title: string) {
-				titleTextEl.textContent = title;
+			setTitle() {
+				// Overlay windows are strictly chromeless; guest OS owns window titles.
 			},
-			setIcon(icon: string) {
-				if (!chromeSpec.hasAppIcon) return;
-				if (!iconEl) {
-					iconEl = document.createElement('img');
-					iconEl.className = 'vibebox-invm-titlebar-icon';
-					iconEl.alt = '';
-					titleBar.insertBefore(iconEl, titleTextEl);
-				}
-				iconEl.src = icon;
+			setIcon() {
+				// Overlay windows are strictly chromeless; guest OS owns window icons.
 			},
 			setAppId() {
 				// Window stays scoped to the VM overlay
@@ -910,40 +625,7 @@ export function createInVmAppHost(
 					return (spec: WindowSpec) => createOverlayWindow(spec);
 				case 'openWebApp':
 					return (title: string, url: string, icon?: string, width?: number, height?: number) => {
-						return createOverlayWindow({
-							title,
-							icon,
-							width: width ?? 680,
-							height: height ?? 440,
-							render: (win) => {
-								win.content.style.overflow = 'hidden';
-								const iframe = document.createElement('iframe');
-								iframe.src = url;
-								iframe.allow = 'pointer-lock; autoplay; gamepad; fullscreen';
-								iframe.style.width = '100%';
-								iframe.style.height = '100%';
-								iframe.style.border = '0';
-								iframe.style.display = 'block';
-								const pointerShield = document.createElement('div');
-								pointerShield.className = 'vibebox-invm-pointer-shield';
-								const syncPointerShield = () => {
-									const locked = document.pointerLockElement;
-									const inside = locked !== null && (locked === iframe || win.content.contains(locked));
-									pointerShield.style.pointerEvents = inside ? 'none' : '';
-								};
-								document.addEventListener('pointerlockchange', syncPointerShield);
-								const observer = new MutationObserver(() => {
-									if (!iframe.isConnected) {
-										document.removeEventListener('pointerlockchange', syncPointerShield);
-										observer.disconnect();
-									}
-								});
-								win.content.append(iframe, pointerShield);
-								if (win.content.parentElement) {
-									observer.observe(win.content.parentElement, { childList: true });
-								}
-							},
-						});
+						return parentApi.openWebApp(title, url, icon, width, height);
 					};
 				case 'openBrowser':
 					return (url?: string) => {
@@ -989,7 +671,7 @@ export function createInVmAppHost(
 			const msg = err instanceof Error ? err.message : String(err);
 			console.error(`[inVmAppHost] failed to launch "${trimmed}":`, err);
 			if (!disposed) {
-				createOverlayWindow({
+				parentApi.openWindow({
 					title: `Failed to launch ${trimmed}`,
 					width: 420,
 					height: 180,
