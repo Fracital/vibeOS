@@ -21,6 +21,7 @@
 //     --save-out PATH             (optional .vds or .vds.br output path)
 //     --reboot-wait-ms N          (default: 40000)
 //     --mode start|bind           (default: start; 'bind' also writes Enum\PCI and Control\Class)
+//     --start none|vibevbe|vibeac97|both  (default: both; 'none' stops before sc start)
 //     --vext PATH_OR_NAME         (optional --vext override for raw .vds snapshots)
 //     --keep-image                (keep the generated FAT16 image)
 //     --dry-run                   (build image and print vibebox command only)
@@ -53,6 +54,7 @@ function parseArgs(argv) {
 		saveOut: null,
 		rebootWaitMs: 40000,
 		mode: 'start',
+		start: 'both',
 		vext: null,
 		keepImage: false,
 		dryRun: false,
@@ -83,6 +85,12 @@ function parseArgs(argv) {
 			case '--mode':
 				opts.mode = next();
 				break;
+			case '--start':
+				opts.start = next();
+				if (!['none', 'vibevbe', 'vibeac97', 'both'].includes(opts.start)) {
+					throw new Error(`invalid --start value: ${opts.start} (expected none|vibevbe|vibeac97|both)`);
+				}
+				break;
 			case '--vext':
 				opts.vext = next();
 				break;
@@ -104,6 +112,7 @@ function parseArgs(argv) {
   --save-out PATH             Save raw .vds (and brotli-compress if ending in .br)
   --reboot-wait-ms N          Wait time in ms after --reboot 1 (default: 40000)
   --mode start|bind           Service install mode (default: start)
+  --start none|vibevbe|vibeac97|both  Which driver(s) Phase 2 starts (default: both)
   --vext PATH_OR_NAME         Optional --vext argument for vibebox
   --image-out PATH            Explicit path for generated FAT16 image
   --keep-image                Do not delete the generated FAT16 image
@@ -116,37 +125,128 @@ function parseArgs(argv) {
 	return opts;
 }
 
-function generateInstallCmd(mode) {
+function generateBindCmd() {
+	const lines = [
+		'@echo off',
+		'set DEST=C:\\VIBEOS\\Drivers',
+		'set BLOG=%DEST%\\bind.log',
+		'echo === VibeOSBind SYSTEM start === > "%BLOG%"',
+		'echo USER=%USERNAME% DOMAIN=%USERDOMAIN% PROFILE=%USERPROFILE% >> "%BLOG%"',
+		'for /f "delims=" %%K in (\'reg query "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_1234&DEV_1111&SUBSYS_11001AF4&REV_02" 2^>nul ^| findstr /i "HKEY_LOCAL_MACHINE"\') do (',
+		'  echo VBE1: %%K >> "%BLOG%"',
+		'  reg add "%%K" /v Service /t REG_SZ /d "vibevbe" /f >> "%BLOG%" 2>&1',
+		'  reg add "%%K" /v Class /t REG_SZ /d "Display" /f >> "%BLOG%" 2>&1',
+		'  reg add "%%K" /v ClassGUID /t REG_SZ /d "{4d36e968-e325-11ce-bfc1-08002be10318}" /f >> "%BLOG%" 2>&1',
+		'  reg add "%%K" /v Driver /t REG_SZ /d "{4d36e968-e325-11ce-bfc1-08002be10318}\\0000" /f >> "%BLOG%" 2>&1',
+		')',
+		'for /f "delims=" %%K in (\'reg query "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_1234&DEV_1111&SUBSYS_11111234&REV_02" 2^>nul ^| findstr /i "HKEY_LOCAL_MACHINE"\') do (',
+		'  echo VBE2: %%K >> "%BLOG%"',
+		'  reg add "%%K" /v Service /t REG_SZ /d "vibevbe" /f >> "%BLOG%" 2>&1',
+		'  reg add "%%K" /v Class /t REG_SZ /d "Display" /f >> "%BLOG%" 2>&1',
+		'  reg add "%%K" /v ClassGUID /t REG_SZ /d "{4d36e968-e325-11ce-bfc1-08002be10318}" /f >> "%BLOG%" 2>&1',
+		'  reg add "%%K" /v Driver /t REG_SZ /d "{4d36e968-e325-11ce-bfc1-08002be10318}\\0000" /f >> "%BLOG%" 2>&1',
+		')',
+		'for /f "delims=" %%K in (\'reg query "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_8086&DEV_2415&SUBSYS_24158086&REV_01" 2^>nul ^| findstr /i "HKEY_LOCAL_MACHINE"\') do (',
+		'  echo AC97: %%K >> "%BLOG%"',
+		'  reg add "%%K" /v Service /t REG_SZ /d "vibeac97" /f >> "%BLOG%" 2>&1',
+		'  reg add "%%K" /v Class /t REG_SZ /d "MEDIA" /f >> "%BLOG%" 2>&1',
+		'  reg add "%%K" /v ClassGUID /t REG_SZ /d "{4d36e96c-e325-11ce-bfc1-08002be10318}" /f >> "%BLOG%" 2>&1',
+		'  reg add "%%K" /v Driver /t REG_SZ /d "{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000" /f >> "%BLOG%" 2>&1',
+		')',
+		'echo === VibeOSBind done === >> "%BLOG%"',
+		'',
+	];
+	return lines.join('\r\n');
+}
+
+function generatePhase2Cmd(startMode) {
 	const lines = [
 		'@echo off',
 		'mode con: cols=100 lines=55',
 		'cls',
 		'set DEST=C:\\VIBEOS\\Drivers',
-		'set LOG=%DEST%\\install.log',
-		'set CAB=C:\\WINDOWS\\Driver Cache\\i386\\driver.cab',
-		'if not exist "%DEST%" mkdir "%DEST%"',
-		'echo === vibeOS XP Guest Driver Install (RunOnce) === > "%LOG%"',
-		'echo === vibeOS XP Guest Driver Install (RunOnce) ===',
+		'set LOG=%DEST%\\phase2.log',
+		'set BIND=%DEST%\\BIND.CMD',
+		'set BLOG=%DEST%\\bind.log',
+		'echo === vibeOS XP Phase 2 (Desktop Context, start=' + startMode + ') ===',
+		'echo === vibeOS XP Phase 2 (Desktop Context, start=' + startMode + ') === > "%LOG%"',
+		'dir /b C:\\WINDOWS\\system32\\drivers\\vibe*.sys C:\\WINDOWS\\system32\\drivers\\portcls.sys C:\\WINDOWS\\system32\\drivers\\drmk.sys C:\\WINDOWS\\system32\\drivers\\wdmaud.sys C:\\WINDOWS\\system32\\wdmaud.drv',
 		'',
-		'echo [1] Copying drivers from D:\\ to %DEST% and system32\\drivers...',
-		'copy /y D:\\*.* "%DEST%\\" >> "%LOG%" 2>&1',
-		'copy /y D:\\VIBEVBE.SYS C:\\WINDOWS\\system32\\drivers\\vibevbe.sys >> "%LOG%" 2>&1',
-		'copy /y D:\\VIBEAC97.SYS C:\\WINDOWS\\system32\\drivers\\vibeac97.sys >> "%LOG%" 2>&1',
-		'',
-		'echo [2] Extracting portcls.sys/drmk.sys/wdmaud from XP driver.cab...',
-		'if not exist C:\\WINDOWS\\system32\\drivers\\portcls.sys expand "%CAB%" -F:portcls.sys C:\\WINDOWS\\system32\\drivers\\ >> "%LOG%" 2>&1',
-		'if not exist C:\\WINDOWS\\system32\\drivers\\drmk.sys expand "%CAB%" -F:drmk.sys C:\\WINDOWS\\system32\\drivers\\ >> "%LOG%" 2>&1',
-		'if not exist C:\\WINDOWS\\system32\\drivers\\wdmaud.sys expand "%CAB%" -F:wdmaud.sys C:\\WINDOWS\\system32\\drivers\\ >> "%LOG%" 2>&1',
-		'if not exist C:\\WINDOWS\\system32\\wdmaud.drv expand "%CAB%" -F:wdmaud.drv C:\\WINDOWS\\system32\\ >> "%LOG%" 2>&1',
-		'dir /b C:\\WINDOWS\\system32\\drivers\\vibe*.sys C:\\WINDOWS\\system32\\drivers\\portcls.sys C:\\WINDOWS\\system32\\drivers\\drmk.sys C:\\WINDOWS\\system32\\drivers\\wdmaud.sys 2>nul',
-		'',
-		'echo [3] Creating kernel driver services (sc create)...',
+		'echo [1] Creating kernel driver services...',
 		'sc delete vibevbe >nul 2>&1',
 		'sc delete vibeac97 >nul 2>&1',
 		'sc create vibevbe type= kernel start= demand error= ignore binPath= system32\\drivers\\vibevbe.sys group= Video DisplayName= "vibeOS Bochs VBE Display Miniport"',
-		'sc create vibeac97 type= kernel start= demand error= ignore binPath= system32\\drivers\\vibeac97.sys group= Base DisplayName= "vibeOS Intel ICH AC97 Audio Miniport"',
+		'sc create vibeac97 type= kernel start= demand error= normal binPath= system32\\drivers\\vibeac97.sys group= "Extended Base" DisplayName= "vibeOS Intel ICH AC97 Audio Miniport"',
 		'',
-		'echo [4] Writing Control\\Class keys (Display + MEDIA)...',
+		'echo [2] Binding Enum\\PCI as NT AUTHORITY\\SYSTEM via VibeOSBind...',
+		'if exist "%BLOG%" del /f /q "%BLOG%" >nul 2>&1',
+		'sc delete VibeOSBind >nul 2>&1',
+		'sc create VibeOSBind type= own start= demand binPath= "cmd.exe /c %BIND%"',
+		'sc start VibeOSBind >nul 2>&1',
+		'if exist "%BLOG%" (type "%BLOG%" & type "%BLOG%" >> "%LOG%") else (echo [WARN] bind.log missing & echo [WARN] bind.log missing >> "%LOG%")',
+		'sc delete VibeOSBind >nul 2>&1',
+		'',
+	];
+
+	if (startMode === 'none') {
+		lines.push('echo [3] Ready for sc start (--start none).');
+	} else {
+		lines.push('echo [3] Starting driver service(s): ' + startMode);
+		if (startMode === 'vibevbe' || startMode === 'both') {
+			lines.push('echo --- sc start vibevbe ---');
+			lines.push('echo --- sc start vibevbe --- >> "%LOG%"');
+			lines.push('sc start vibevbe > "%DEST%\\vbe_start.log" 2>&1');
+			lines.push('type "%DEST%\\vbe_start.log"');
+			lines.push('type "%DEST%\\vbe_start.log" >> "%LOG%"');
+		}
+		if (startMode === 'vibeac97' || startMode === 'both') {
+			lines.push('echo --- sc start vibeac97 ---');
+			lines.push('echo --- sc start vibeac97 --- >> "%LOG%"');
+			lines.push('sc start vibeac97 > "%DEST%\\ac97_start.log" 2>&1');
+			lines.push('type "%DEST%\\ac97_start.log"');
+			lines.push('type "%DEST%\\ac97_start.log" >> "%LOG%"');
+		}
+	}
+
+	lines.push(
+		'',
+		'echo [4] sc query type= driver (filtered):',
+		'sc query type= driver | findstr /i "vibevbe vibeac97 VgaSave STATE WIN32_EXIT_CODE"',
+		'sc query vibevbe | findstr /i "SERVICE_NAME STATE WIN32_EXIT_CODE SERVICE_EXIT_CODE"',
+		'sc query vibeac97 | findstr /i "SERVICE_NAME STATE WIN32_EXIT_CODE SERVICE_EXIT_CODE"',
+		'sc query VgaSave | findstr /i "SERVICE_NAME STATE"',
+		'',
+		'echo [5] Enum\\PCI VBE1 check:',
+		'reg query "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_1234&DEV_1111&SUBSYS_11001AF4&REV_02" /s 2>&1 | findstr /i "Service Class Driver HKEY_"',
+		'echo [6] Enum\\PCI AC97 check:',
+		'reg query "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_8086&DEV_2415&SUBSYS_24158086&REV_01" /s 2>&1 | findstr /i "Service Class Driver HKEY_"',
+		'echo === PHASE 2 DONE ===',
+		'',
+	);
+	return lines.join('\r\n');
+}
+
+function generateInstallCmd(mode) {
+	const lines = [
+		'@echo off',
+		'set DEST=C:\\VIBEOS\\Drivers',
+		'set SP3CAB=C:\\WINDOWS\\Driver Cache\\i386\\sp3.cab',
+		'set CAB=C:\\WINDOWS\\Driver Cache\\i386\\driver.cab',
+		'if not exist "%DEST%" mkdir "%DEST%"',
+		'echo === vibeOS XP Phase 1 (RunOnce) ===',
+		'copy /y D:\\*.* "%DEST%\\" >nul 2>&1',
+		'copy /y D:\\VIBEVBE.SYS C:\\WINDOWS\\system32\\drivers\\vibevbe.sys',
+		'copy /y D:\\VIBEAC97.SYS C:\\WINDOWS\\system32\\drivers\\vibeac97.sys',
+		'echo [p1] expanding sp3.cab...',
+		'if not exist C:\\WINDOWS\\system32\\drivers\\portcls.sys expand "%SP3CAB%" -F:portcls.sys C:\\WINDOWS\\system32\\drivers\\ >nul 2>&1',
+		'if not exist C:\\WINDOWS\\system32\\drivers\\portcls.sys expand "%CAB%" -F:portcls.sys C:\\WINDOWS\\system32\\drivers\\ >nul 2>&1',
+		'if not exist C:\\WINDOWS\\system32\\drivers\\drmk.sys expand "%SP3CAB%" -F:drmk.sys C:\\WINDOWS\\system32\\drivers\\ >nul 2>&1',
+		'if not exist C:\\WINDOWS\\system32\\drivers\\drmk.sys expand "%CAB%" -F:drmk.sys C:\\WINDOWS\\system32\\drivers\\ >nul 2>&1',
+		'if not exist C:\\WINDOWS\\system32\\drivers\\wdmaud.sys expand "%SP3CAB%" -F:wdmaud.sys C:\\WINDOWS\\system32\\drivers\\ >nul 2>&1',
+		'if not exist C:\\WINDOWS\\system32\\drivers\\wdmaud.sys expand "%CAB%" -F:wdmaud.sys C:\\WINDOWS\\system32\\drivers\\ >nul 2>&1',
+		'if not exist C:\\WINDOWS\\system32\\wdmaud.drv expand "%SP3CAB%" -F:wdmaud.drv C:\\WINDOWS\\system32\\ >nul 2>&1',
+		'if not exist C:\\WINDOWS\\system32\\wdmaud.drv expand "%CAB%" -F:wdmaud.drv C:\\WINDOWS\\system32\\ >nul 2>&1',
+		'echo [p1] writing Control\\Class...',
 		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000" /v InstalledDisplayDrivers /t REG_MULTI_SZ /d "framebuf" /f >nul 2>&1',
 		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000" /v VgaCompatible /t REG_DWORD /d 1 /f >nul 2>&1',
 		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000" /v DefaultSettings.XResolution /t REG_DWORD /d 1024 /f >nul 2>&1',
@@ -158,34 +258,15 @@ function generateInstallCmd(mode) {
 		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000" /v Driver /t REG_SZ /d "vibeac97.sys" /f >nul 2>&1',
 		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000" /v NTMPDriver /t REG_SZ /d "vibeac97.sys,sbemul.sys" /f >nul 2>&1',
 		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000" /v DriverDesc /t REG_SZ /d "Intel 82801AA (ICH) AC97 Audio Controller (vibeOS)" /f >nul 2>&1',
-		'',
-		'echo [5] Checking/binding Enum\\PCI instance keys...',
-		'for /f "delims=" %%K in (\'reg query "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_1234&DEV_1111&SUBSYS_11001AF4&REV_02" 2^>nul ^| findstr /i "HKEY_LOCAL_MACHINE"\') do (',
-		'  echo   VBE1: %%K',
-		'  reg add "%%K" /v Service /t REG_SZ /d "vibevbe" /f',
-		'  reg add "%%K" /v Class /t REG_SZ /d "Display" /f >nul 2>&1',
-		'  reg add "%%K" /v ClassGUID /t REG_SZ /d "{4d36e968-e325-11ce-bfc1-08002be10318}" /f >nul 2>&1',
-		'  reg add "%%K" /v Driver /t REG_SZ /d "{4d36e968-e325-11ce-bfc1-08002be10318}\\0000" /f >nul 2>&1',
-		')',
-		'for /f "delims=" %%K in (\'reg query "HKLM\\SYSTEM\\CurrentControlSet\\Enum\\PCI\\VEN_8086&DEV_2415&SUBSYS_24158086&REV_01" 2^>nul ^| findstr /i "HKEY_LOCAL_MACHINE"\') do (',
-		'  echo   AC97: %%K',
-		'  reg add "%%K" /v Service /t REG_SZ /d "vibeac97" /f',
-		'  reg add "%%K" /v Class /t REG_SZ /d "MEDIA" /f >nul 2>&1',
-		'  reg add "%%K" /v ClassGUID /t REG_SZ /d "{4d36e96c-e325-11ce-bfc1-08002be10318}" /f >nul 2>&1',
-		'  reg add "%%K" /v Driver /t REG_SZ /d "{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000" /f >nul 2>&1',
-		')',
-		'',
-		'echo [6] Starting services (sc start)...',
-		'echo --- sc start vibevbe ---',
-		'sc start vibevbe',
-		'echo --- sc start vibeac97 ---',
-		'sc start vibeac97',
-		'',
-		'echo [7] sc query results:',
-		'sc query vibevbe | findstr /i "SERVICE_NAME STATE WIN32_EXIT_CODE SERVICE_EXIT_CODE"',
-		'sc query vibeac97 | findstr /i "SERVICE_NAME STATE WIN32_EXIT_CODE SERVICE_EXIT_CODE"',
-		'sc query VgaSave | findstr /i "SERVICE_NAME STATE"',
-		'echo === INSTALL DONE ===',
+		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000\\Drivers" /v SubClasses /t REG_SZ /d "wave,midi,mixer" /f >nul 2>&1',
+		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000\\Drivers\\wave\\wdmaud.drv" /v Driver /t REG_SZ /d "wdmaud.drv" /f >nul 2>&1',
+		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000\\Drivers\\wave\\wdmaud.drv" /v Description /t REG_SZ /d "Intel 82801AA (ICH) AC97 Audio Controller (vibeOS)" /f >nul 2>&1',
+		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000\\Drivers\\midi\\wdmaud.drv" /v Driver /t REG_SZ /d "wdmaud.drv" /f >nul 2>&1',
+		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000\\Drivers\\midi\\wdmaud.drv" /v Description /t REG_SZ /d "Intel 82801AA (ICH) AC97 Audio Controller (vibeOS)" /f >nul 2>&1',
+		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000\\Drivers\\mixer\\wdmaud.drv" /v Driver /t REG_SZ /d "wdmaud.drv" /f >nul 2>&1',
+		'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96c-e325-11ce-bfc1-08002be10318}\\0000\\Drivers\\mixer\\wdmaud.drv" /v Description /t REG_SZ /d "Intel 82801AA (ICH) AC97 Audio Controller (vibeOS)" /f >nul 2>&1',
+		'echo [p1] launching PHASE2.CMD...',
+		'start "vibeOS Driver Phase 2" cmd.exe /k "%DEST%\\PHASE2.CMD"',
 		'',
 	];
 	return lines.join('\r\n');
@@ -206,6 +287,10 @@ function main() {
 
 	const installCmdPath = join(stageDir, 'INSTALL.CMD');
 	writeFileSync(installCmdPath, generateInstallCmd(opts.mode), 'ascii');
+	const phase2CmdPath = join(stageDir, 'PHASE2.CMD');
+	writeFileSync(phase2CmdPath, generatePhase2Cmd(opts.start), 'ascii');
+	const bindCmdPath = join(stageDir, 'BIND.CMD');
+	writeFileSync(bindCmdPath, generateBindCmd(), 'ascii');
 
 	const imgPath = opts.imageOut || join(opts.pngDir, 'vibeos-drivers.img');
 	const hdArgs = [
@@ -216,6 +301,8 @@ function main() {
 		'VIBEOSDRV',
 		...ASSETS.map((a) => `${a.src}:${a.dst}`),
 		`${installCmdPath}:INSTALL.CMD`,
+		`${phase2CmdPath}:PHASE2.CMD`,
+		`${bindCmdPath}:BIND.CMD`,
 	];
 	execFileSync('python3', hdArgs, { stdio: 'inherit' });
 
@@ -240,7 +327,7 @@ function main() {
 		'--ms',
 		'2000',
 		'--type',
-		'reg add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce /v VibeOSDrvInstall /t REG_SZ /d "cmd.exe /k D:\\INSTALL.CMD" /f\\r',
+		'reg add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce /v VibeOSDrvInstall /t REG_SZ /d "cmd.exe /c D:\\INSTALL.CMD" /f\\r',
 		'--ms',
 		'4000',
 		'--type',

@@ -1,0 +1,11 @@
+[package]
+name = "vibe-creg-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows 9x CREG (RGKN/RGDB) registry hive parser ported from src/nt/cregParser.ts to standalone wasm32 (zero imports)"
+
+[lib]
+# cdylib for public/vibedos-wasm/vibe-creg.wasm (tooling/build-vibe-creg-wasm.sh), rlib for unit tests
+crate-type = ["cdylib", "rlib"]

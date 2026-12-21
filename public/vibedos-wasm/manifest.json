@@ -1,12 +1,22 @@
 {
+	"/vibedos-wasm/vibe-calc.wasm": "2ffaa031f0b5",
 	"/vibedos-wasm/vibe-core-mt.wasm": "eb445fe36202",
 	"/vibedos-wasm/vibe-core.wasm": "dadf9dc5a735",
+	"/vibedos-wasm/vibe-creg.wasm": "9de740a5de3d",
 	"/vibedos-wasm/vibe-crt-num.wasm": "a80484e2a732",
 	"/vibedos-wasm/vibe-ddraw.wasm": "d27d6b704086",
 	"/vibedos-wasm/vibe-edge.wasm": "9cf4ffee8120",
 	"/vibedos-wasm/vibe-explorer.wasm": "8ad8caaaef56",
+	"/vibedos-wasm/vibe-freecell.wasm": "d0dd09186d15",
 	"/vibedos-wasm/vibe-gdi.wasm": "3b9dee425b99",
 	"/vibedos-wasm/vibe-gfx.wasm": "a42b6e5d0c04",
 	"/vibedos-wasm/vibe-hot.wasm": "4374228b48f5",
-	"/vibedos-wasm/vibe-native-win.wasm": "7b09f1164f5b"
+	"/vibedos-wasm/vibe-native-win.wasm": "7b09f1164f5b",
+	"/vibedos-wasm/vibe-pe.wasm": "dacb9a790975",
+	"/vibedos-wasm/vibe-pngenc.wasm": "25c28339be31",
+	"/vibedos-wasm/vibe-regf.wasm": "71eae9c9fae9",
+	"/vibedos-wasm/vibe-registry.wasm": "247516868ebf",
+	"/vibedos-wasm/vibe-sol.wasm": "931e4f2549f8",
+	"/vibedos-wasm/vibe-vkmap.wasm": "7d3e8936f401",
+	"/vibedos-wasm/vibe-winmine.wasm": "adb8f4a2a0f9"
 }

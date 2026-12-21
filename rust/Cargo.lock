@@ -2492,6 +2492,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-calc-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-census"
 version = "0.1.0"
 dependencies = [
@@ -2532,6 +2536,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-creg-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-crt-num"
 version = "0.1.0"
 
@@ -2567,6 +2575,10 @@ version = "0.1.0"
 dependencies = [
  "vibe-edge",
 ]
+
+[[package]]
+name = "vibe-freecell-wasm"
+version = "0.1.0"
 
 [[package]]
 name = "vibe-gdi-wasm"
@@ -2684,6 +2696,26 @@ name = "vibe-pe"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-pe-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-pngenc-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-registry-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-sol-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-vkmap-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-wasm"
 version = "0.1.0"
 dependencies = [
@@ -2694,6 +2726,10 @@ dependencies = [
 
 [[package]]
 name = "vibe-win"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-winmine-wasm"
 version = "0.1.0"
 
 [[package]]

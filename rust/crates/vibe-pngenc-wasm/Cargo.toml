@@ -1,0 +1,11 @@
+[package]
+name = "vibe-pngenc-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Uncompressed RGBA PNG, zlib framing, CRC32, Adler32, and base64 encoder ported from src/nt/x86hle/win32Hle.ts to standalone wasm32 (zero imports)"
+
+[lib]
+# cdylib for public/vibedos-wasm/vibe-pngenc.wasm (tooling/build-vibe-pngenc-wasm.sh), rlib for unit tests
+crate-type = ["cdylib", "rlib"]

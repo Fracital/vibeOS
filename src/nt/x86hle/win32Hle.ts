@@ -58,6 +58,8 @@ import { addRefExplorerThreadRef, setExplorerRegistry, tryDispatchExplorerDll } 
 import { UwpRuntimeHost, tryDispatchUwpDll } from '../uwp/uwpDlls';
 import { NtdllRtlRuntime, tryDispatchRtl } from '../ntdll/rtl';
 import { NtdllHleBridge, isNtdllBridgeName } from '../ntdll/hleBridge';
+import { wasmGetKeyName, wasmMapVirtualKeyUs, wasmTranslateVkToUsChar } from './vkmapWasm';
+import { wasmBytesToBase64, wasmRgbaSliceToPngDataUrl } from './pngencWasm';
 import { Win32ThreadManager } from './threading';
 import { Win32NetEngine, type WinNetTransport } from './winNet';
 import { Win32GraphicsEngine } from './winGraphics';
@@ -349,6 +351,8 @@ const US_EXTENDED_SCAN_NAMES: Readonly<Record<number, string>> = {
 };
 
 function mapVirtualKeyUs(uCode: number, uMapType: number): number {
+	const wasmResult = wasmMapVirtualKeyUs(uCode, uMapType);
+	if (wasmResult !== undefined) return wasmResult;
 	const code = uCode & 0xffff;
 	switch (uMapType) {
 		case 0: // MAPVK_VK_TO_VSC
@@ -411,6 +415,8 @@ function mapVirtualKeyUs(uCode: number, uMapType: number): number {
 }
 
 function translateVkToUsChar(vk: number, shiftDown: boolean, capsOn: boolean): string | null {
+	const wasmResult = wasmTranslateVkToUsChar(vk, shiftDown, capsOn);
+	if (wasmResult !== undefined) return wasmResult;
 	if (vk === 0x6f) return '/'; // VK_DIVIDE
 	const entry = US_KEY_BY_VK.get(vk);
 	if (!entry || entry.unshifted === undefined) return null;
@@ -420,6 +426,8 @@ function translateVkToUsChar(vk: number, shiftDown: boolean, capsOn: boolean): s
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
+	const wasmResult = wasmBytesToBase64(bytes);
+	if (wasmResult !== undefined) return wasmResult;
 	let bin = '';
 	const chunk = 0x8000;
 	for (let i = 0; i < bytes.length; i += chunk) {
@@ -484,6 +492,19 @@ function rgbaSliceToPngDataUrl(
 	mapBtnFaceTransparent: boolean,
 	btnFaceColorRef: number,
 ): string {
+	const wasmResult = wasmRgbaSliceToPngDataUrl(
+		rgba,
+		srcW,
+		srcH,
+		sx,
+		sy,
+		sw,
+		sh,
+		maskColor,
+		mapBtnFaceTransparent,
+		btnFaceColorRef,
+	);
+	if (wasmResult !== undefined) return wasmResult;
 	const w = Math.max(1, Math.min(sw, srcW - sx));
 	const h = Math.max(1, Math.min(sh, srcH - sy));
 	const raw = new Uint8Array(h * (1 + w * 4));
@@ -12964,7 +12985,8 @@ export class Win32HleSubsystem {
 				const isWide = fn === 'GetKeyNameTextW';
 				const scan = (lParam >>> 16) & 0xff;
 				const isExt = ((lParam >>> 24) & 1) !== 0;
-				const name = (isExt ? US_EXTENDED_SCAN_NAMES[scan] : undefined)
+				const name = wasmGetKeyName(scan, isExt)
+					?? (isExt ? US_EXTENDED_SCAN_NAMES[scan] : undefined)
 					?? US_KEY_BY_SCAN.get(scan)?.name
 					?? '';
 				if (lpString !== 0 && cchSize > 0 && name.length > 0) {
