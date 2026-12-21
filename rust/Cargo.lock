@@ -2586,6 +2586,10 @@ name = "vibe-dwm-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-dxdiag-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-edge"
 version = "0.1.0"
 dependencies = [
@@ -2635,6 +2639,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-ico-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-io"
 version = "0.1.0"
 
@@ -2671,6 +2679,10 @@ dependencies = [
 
 [[package]]
 name = "vibe-kernel"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-magnify-wasm"
 version = "0.1.0"
 
 [[package]]
@@ -2720,6 +2732,10 @@ name = "vibe-mplay-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-mshearts-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-mspaint-wasm"
 version = "0.1.0"
 
@@ -2764,11 +2780,19 @@ name = "vibe-rtl-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-sndrec-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-sndvol-wasm"
 version = "0.1.0"
 
 [[package]]
 name = "vibe-sol-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-spider-wasm"
 version = "0.1.0"
 
 [[package]]
@@ -2798,6 +2822,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vibe-winver-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-wordpad-wasm"
 version = "0.1.0"
 
 [[package]]

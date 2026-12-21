@@ -2380,8 +2380,13 @@ impl SlirpNatStack {
                 if !self.config.allow_host_io {
                     return Some(TcpBackend::OfflineLoopback);
                 }
+                let target_ip = if key.remote_ip == self.config.gateway_ip {
+                    Ipv4Addr::LOCALHOST
+                } else {
+                    Ipv4Addr::from(key.remote_ip)
+                };
                 let addr = SocketAddr::V4(SocketAddrV4::new(
-                    Ipv4Addr::from(key.remote_ip),
+                    target_ip,
                     key.remote_port,
                 ));
                 let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok()?;

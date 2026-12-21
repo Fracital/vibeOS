@@ -11,6 +11,7 @@
 	"/vibedos-wasm/vibe-crt-string.wasm": "20051b283b3d",
 	"/vibedos-wasm/vibe-ddraw.wasm": "d27d6b704086",
 	"/vibedos-wasm/vibe-dwm.wasm": "761997ae0903",
+	"/vibedos-wasm/vibe-dxdiag.wasm": "e04cb1444024",
 	"/vibedos-wasm/vibe-edge.wasm": "9cf4ffee8120",
 	"/vibedos-wasm/vibe-explorer.wasm": "8ad8caaaef56",
 	"/vibedos-wasm/vibe-font.wasm": "18f6d386a05b",
@@ -18,9 +19,10 @@
 	"/vibedos-wasm/vibe-gdi.wasm": "b44b352b1d44",
 	"/vibedos-wasm/vibe-gfx.wasm": "6fbcd1742ec1",
 	"/vibedos-wasm/vibe-hot.wasm": "4374228b48f5",
+	"/vibedos-wasm/vibe-ico.wasm": "7736ac80f5f6",
 	"/vibedos-wasm/vibe-mplay.wasm": "e9008405a5c6",
 	"/vibedos-wasm/vibe-mspaint.wasm": "cdc524535869",
-	"/vibedos-wasm/vibe-native-win.wasm": "3d340b40256f",
+	"/vibedos-wasm/vibe-native-win.wasm": "cb1fccde904e",
 	"/vibedos-wasm/vibe-ne.wasm": "f849b7193b07",
 	"/vibedos-wasm/vibe-notepad.wasm": "84e3d4c67591",
 	"/vibedos-wasm/vibe-osk.wasm": "892f7ebcc236",
@@ -32,8 +34,10 @@
 	"/vibedos-wasm/vibe-rtl.wasm": "afaaed71ba4d",
 	"/vibedos-wasm/vibe-sndvol.wasm": "9fac9757abc1",
 	"/vibedos-wasm/vibe-sol.wasm": "931e4f2549f8",
+	"/vibedos-wasm/vibe-spider.wasm": "568e8b646904",
 	"/vibedos-wasm/vibe-taskmgr.wasm": "db2c05cae3ff",
 	"/vibedos-wasm/vibe-vkmap.wasm": "7d3e8936f401",
 	"/vibedos-wasm/vibe-winmine.wasm": "adb8f4a2a0f9",
-	"/vibedos-wasm/vibe-winver.wasm": "c976f32fff04"
+	"/vibedos-wasm/vibe-winver.wasm": "c976f32fff04",
+	"/vibedos-wasm/vibe-wordpad.wasm": "d863be1cb237"
 }

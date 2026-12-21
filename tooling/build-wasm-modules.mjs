@@ -147,6 +147,11 @@ const modules = [
 		checkMissingTool: checkRustWasmTarget,
 	},
 	{
+		name: 'vibe-ico.wasm',
+		script: 'tooling/build-vibe-ico-wasm.sh',
+		needs: 'rust-wasm',
+	},
+	{
 		name: 'vibe-ne.wasm',
 		script: 'tooling/build-vibe-ne-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,
@@ -233,6 +238,24 @@ const modules = [
 		name: 'vibe-osk.wasm',
 		script: 'tooling/build-rust-wasm-crate.sh',
 		args: ['vibe-osk-wasm', 'vibe-osk.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-spider.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-spider-wasm', 'vibe-spider.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-dxdiag.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-dxdiag-wasm', 'vibe-dxdiag.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-wordpad.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-wordpad-wasm', 'vibe-wordpad.wasm'],
 		checkMissingTool: checkRustWasmTarget,
 	},
 ];

@@ -5684,15 +5684,53 @@ impl NativeWinWasm {
 	}
 
 	fn desktop_icon_grid_layout(&self) -> DesktopIconGridLayout {
-		let (cell_w, cell_h) = self.current_desktop_icon_cell_size();
+		let (base_cell_w, base_cell_h) = self.current_desktop_icon_cell_size();
 		let left_margin = desktop_icon_left_margin(self.edition);
 		let top_margin = 8;
 		let work_w = self.width as i32;
 		let work_bottom = self.desktop_work_area_bottom();
+		let avail_w = (work_w - left_margin).max(1);
+		let avail_h = (work_bottom - top_margin).max(1);
+
+		let mut cell_w = base_cell_w;
+		let mut cell_h = base_cell_h;
+		let mut max_rows = (avail_h / cell_h).max(1);
+		let mut max_cols = (avail_w / cell_w).max(1);
+
+		let icon_count = self.desktop_icons.len() as i32;
+		if icon_count > max_cols * max_rows {
+			let mut best_area = 0i32;
+			let mut best_w = cell_w;
+			let mut best_h = cell_h;
+			let mut best_cols = max_cols;
+			let mut best_rows = max_rows;
+			let min_cell = 36;
+			let max_try_rows = (avail_h / min_cell).max(1);
+			for rows in max_rows..=max_try_rows {
+				let cols = (icon_count + rows - 1) / rows;
+				let cw = (avail_w / cols).min(base_cell_w);
+				let ch = (avail_h / rows).min(base_cell_h);
+				if cw >= min_cell && ch >= min_cell {
+					let area = cw * ch;
+					if area > best_area {
+						best_area = area;
+						best_w = cw;
+						best_h = ch;
+						best_cols = cols;
+						best_rows = rows;
+					}
+				}
+			}
+			if best_area > 0 {
+				cell_w = best_w;
+				cell_h = best_h;
+				max_cols = best_cols;
+				max_rows = best_rows;
+			}
+		}
+
 		let icon_w = (cell_w - 2).clamp(1, work_w.max(1));
 		let icon_h = (cell_h - 2).clamp(1, work_bottom.max(1));
-		let max_rows = ((work_bottom - top_margin - icon_h).max(0) / cell_h + 1).max(1);
-		let max_cols = ((work_w - left_margin - icon_w).max(0) / cell_w + 1).max(1);
 		let max_x = (work_w - icon_w).max(0);
 		let max_y = (work_bottom - icon_h).max(0);
 		DesktopIconGridLayout {
@@ -28229,7 +28267,10 @@ fn draw_desktop_icon(
 			}
 		}
 	}
-	let (_, _, icon_px) = desktop_icon_grid_metrics(edition);
+	let (_, _, base_icon_px) = desktop_icon_grid_metrics(edition);
+	let icon_px = base_icon_px
+		.min((icon.rect.h - 22).max(16))
+		.min((icon.rect.w - 8).max(16));
 	let ix = icon.rect.x + (icon.rect.w - icon_px) / 2;
 	let iy = icon.rect.y + if edition == WindowsEdition::Win2000 { 2 } else { 4 };
 	let icon_dst = Rect::new(ix, iy, icon_px, icon_px);
@@ -41263,5 +41304,92 @@ mod tests {
 				);
 			}
 		}
+	}
+
+	#[test]
+	fn xp_148_desktop_icons_layout_cleanly_at_800x600_1024x768_1280x720() {
+		let mut host = NativeWinWasm::new(WindowsEdition::WinXp, 800, 600);
+		let expected_count = 1
+			+ WindowsEraFolder::ALL.len()
+			+ xp_desktop_showcase_entries()
+				.iter()
+				.filter(|e| e.id != "my-computer" && e.id != "explorer")
+				.count();
+		assert_eq!(host.desktop_icons.len(), expected_count, "XP desktop must hold My Computer + 16 era folders + all catalog apps");
+		assert!(host.desktop_icons.len() >= 148);
+		assert_eq!(
+			host.desktop_icons.iter().filter(|ic| ic.era_folder.is_some()).count(),
+			16,
+			"all 16 other Windows era folders must be present on XP desktop"
+		);
+
+		for (w, h) in [(800u32, 600u32), (1024u32, 768u32), (1280u32, 720u32)] {
+			host.resize(w, h);
+			let work_bottom = host.desktop_work_area_bottom();
+			let grid = host.desktop_icon_grid_layout();
+			eprintln!(
+				"[xp-showcase] {w}x{h}: icons={} grid={}x{} (slots={}) cell={}x{} icon={}x{} work_bottom={}",
+				host.desktop_icons.len(),
+				grid.max_cols,
+				grid.max_rows,
+				grid.max_cols * grid.max_rows,
+				grid.cell_w,
+				grid.cell_h,
+				grid.icon_w,
+				grid.icon_h,
+				work_bottom
+			);
+			assert!(
+				(grid.max_cols * grid.max_rows) as usize >= host.desktop_icons.len(),
+				"{w}x{h}: grid {}x{} must fit all {} icons",
+				grid.max_cols,
+				grid.max_rows,
+				host.desktop_icons.len()
+			);
+			for (i, a) in host.desktop_icons.iter().enumerate() {
+				assert!(
+					a.rect.x >= 0 && a.rect.x + a.rect.w <= w as i32,
+					"{w}x{h}: icon {i} ({}) overflows horizontally: {:?}",
+					a.label,
+					a.rect
+				);
+				assert!(
+					a.rect.y >= 0 && a.rect.y + a.rect.h <= work_bottom,
+					"{w}x{h}: icon {i} ({}) collides with taskbar (work_bottom={work_bottom}): {:?}",
+					a.label,
+					a.rect
+				);
+				for (j, b) in host.desktop_icons.iter().enumerate().skip(i + 1) {
+					let overlaps = a.rect.x < b.rect.x + b.rect.w
+						&& b.rect.x < a.rect.x + a.rect.w
+						&& a.rect.y < b.rect.y + b.rect.h
+						&& b.rect.y < a.rect.y + a.rect.h;
+					assert!(
+						!overlaps,
+						"{w}x{h}: icons {i} ({}) {:?} and {j} ({}) {:?} overlap",
+						a.label,
+						a.rect,
+						b.label,
+						b.rect
+					);
+				}
+			}
+		}
+
+		// Opening an era folder opens Explorer populated with that era's programs.
+		let w2k_idx = host
+			.desktop_icons
+			.iter()
+			.position(|ic| ic.era_folder == Some(WindowsEraFolder::Win2000))
+			.expect("Windows 2000 era folder icon");
+		host.open_desktop_icon(w2k_idx);
+		let win = host
+			.windows
+			.iter()
+			.find(|w| w.explorer_loc == ExplorerLoc::EraFolder(WindowsEraFolder::Win2000))
+			.expect("Explorer window navigated to Windows 2000 era folder");
+		let entries = NativeWinWasm::explorer_entries_for(win);
+		assert!(entries.iter().any(|(n, _, _)| n == "Blender 1.60"));
+		assert!(entries.iter().any(|(n, _, _)| n == "Blender 2.04"));
 	}
 }

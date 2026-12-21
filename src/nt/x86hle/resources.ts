@@ -5,6 +5,7 @@
 
 import type { PeImageInfo } from '../types';
 import type { GuestMemory } from './memory';
+import { wasmDecodeCursorPayload, wasmDecodeIconPayload } from './icoWasm';
 
 export const IMAGE_DIRECTORY_ENTRY_RESOURCE = 2;
 
@@ -604,6 +605,9 @@ export function decodePngIconPayload(data: Uint8Array): DecodedBitmap | null {
 }
 
 export function decodeIconPayload(data: Uint8Array): DecodedBitmap | null {
+	const wasmResult = wasmDecodeIconPayload(data);
+	if (wasmResult !== undefined) return wasmResult;
+
 	if (isPngPayload(data)) {
 		return decodePngIconPayload(data);
 	}
@@ -638,6 +642,9 @@ export function decodeIconPayload(data: Uint8Array): DecodedBitmap | null {
 }
 
 export function decodeCursorPayload(data: Uint8Array): DecodedCursor | null {
+	const wasmResult = wasmDecodeCursorPayload(data);
+	if (wasmResult !== undefined) return wasmResult;
+
 	if (data.byteLength < 16) return null;
 	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 	const hotspotX = view.getUint16(0, true);

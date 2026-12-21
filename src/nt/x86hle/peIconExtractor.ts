@@ -17,6 +17,7 @@ import {
 	decodeDibToRgba,
 	type DecodedBitmap,
 } from './resources';
+import { wasmDecodeIconDibWithMask } from './icoWasm';
 
 export interface PeIconExtractOptions {
 	// Draws a subtle bottom-right DOS pill badge over the extracted icon.
@@ -118,7 +119,10 @@ function parsePeResourceTable(peBytes: Uint8Array): ResourceTable | null {
 	}
 }
 
-function decodeIconDibWithMask(data: Uint8Array): { bitmap: DecodedBitmap; bitCount: number } | null {
+export function decodeIconDibWithMask(data: Uint8Array): { bitmap: DecodedBitmap; bitCount: number } | null {
+	const wasmResult = wasmDecodeIconDibWithMask(data);
+	if (wasmResult !== undefined) return wasmResult;
+
 	if (data.byteLength < 12) return null;
 	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 	const biSize = view.getUint32(0, true);
