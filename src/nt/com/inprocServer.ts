@@ -42,7 +42,7 @@ export function formatClsid(mem: GuestMemory, p: number): string {
 	return `{${h(mem.readU32(p), 8)}-${h(mem.readU16(p + 4), 4)}-${h(mem.readU16(p + 6), 4)}-${tail.slice(0, 4)}-${tail.slice(4)}}`.toUpperCase();
 }
 
-function writeClsid(mem: GuestMemory, p: number, clsid: string): boolean {
+export function writeClsid(mem: GuestMemory, p: number, clsid: string): boolean {
 	const m = /^\{?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})\}?$/i.exec(clsid.trim());
 	if (!m) return false;
 	mem.writeU32(p, parseInt(m[1], 16) >>> 0);
@@ -53,15 +53,33 @@ function writeClsid(mem: GuestMemory, p: number, clsid: string): boolean {
 	return true;
 }
 
+export type InprocShimFactory = (
+	clsid: string,
+	riid: string,
+	pUnkOuter: number,
+	mem: GuestMemory,
+) => Promise<{ objPtr: number; hr: number }> | { objPtr: number; hr: number };
+
 export class InprocServerActivator {
 	private readonly factories = new Map<string, number>();
 	private readonly failures = new Map<string, number>();
+	private readonly shims = new Map<string, InprocShimFactory>();
 
 	private readonly host: InprocServerHost;
 
 	// no parameter property: Node's type stripping (the bench tools) rejects them
 	constructor(host: InprocServerHost) {
 		this.host = host;
+	}
+
+	// Register an in-process TypeScript COM shim for a CLSID (e.g. CLSID_WebBrowser).
+	registerShim(clsid: string, factory: InprocShimFactory): void {
+		this.shims.set(clsid.trim().toUpperCase(), factory);
+		this.failures.delete(clsid.trim().toUpperCase());
+	}
+
+	hasShim(clsid: string): boolean {
+		return this.shims.has(clsid.trim().toUpperCase());
 	}
 
 	// TreatAs chains (at most 8 hops, as ole32 limits them) end at the CLSID that is activated
@@ -135,7 +153,20 @@ export class InprocServerActivator {
 	// CoCreateInstance: IClassFactory::CreateInstance(pUnkOuter, riid, ppv)
 	async createInstance(rclsidPtr: number, pUnkOuter: number, riidPtr: number, ppv: number): Promise<number> {
 		if (ppv === 0) return E_POINTER;
-		this.host.mem.writeU32(ppv, 0);
+		const { mem } = this.host;
+		mem.writeU32(ppv, 0);
+		const requested = formatClsid(mem, rclsidPtr);
+		const clsid = this.resolveTreatAs(requested);
+		const shim = this.shims.get(clsid);
+		if (shim) {
+			const riid = riidPtr !== 0 ? formatClsid(mem, riidPtr) : '';
+			const res = await shim(clsid, riid, pUnkOuter >>> 0, mem);
+			if (res.hr === S_OK && res.objPtr !== 0) {
+				mem.writeU32(ppv, res.objPtr >>> 0);
+			}
+			this.host.onActivate?.(clsid, 'vibeos-inproc-shim', res.hr);
+			return res.hr >>> 0;
+		}
 		const { factory, hr } = await this.getClassFactory(rclsidPtr);
 		if (factory === 0) return hr;
 		const create = this.vtableSlot(factory, 3);

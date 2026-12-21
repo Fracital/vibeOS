@@ -175,6 +175,12 @@ const modules = [
 		checkMissingTool: checkRustWasmTarget,
 	},
 	{
+		name: 'vibe-iexplore.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-iexplore-wasm', 'vibe-iexplore.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
 		name: 'vibe-ne.wasm',
 		script: 'tooling/build-vibe-ne-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,

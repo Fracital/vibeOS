@@ -2647,6 +2647,10 @@ name = "vibe-ico-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-iexplore-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-io"
 version = "0.1.0"
 

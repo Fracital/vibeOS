@@ -1,0 +1,10 @@
+[package]
+name = "vibe-iexplore-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Compiled WASM Internet Explorer core (URL canonicalizer, Stomp proxy router, history ring, favorites store, patched security zones, IE6/7/8/11 UA/compat headers, and 32bpp RGBA chrome renderer) with zero host imports"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

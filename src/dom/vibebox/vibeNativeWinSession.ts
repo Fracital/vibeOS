@@ -2479,7 +2479,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		const ptr = wasm.vibe_native_win_render(this.handle);
 		if (!ptr) return;
 		const bytes = w * h * 4;
-		const view = new Uint8ClampedArray(wasm.memory.buffer, ptr, bytes);
+		const srcU8 = new Uint8ClampedArray(wasm.memory.buffer, ptr, bytes);
+		let fullUpload = force || sizeChanged;
 		if (!this.cachedImageData || this.cachedImageW !== w || this.cachedImageH !== h) {
 			const buf = new Uint8ClampedArray(bytes);
 			this.cachedImageData =
@@ -2488,9 +2489,69 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 					: ctx.createImageData(w, h);
 			this.cachedImageW = w;
 			this.cachedImageH = h;
+			fullUpload = true;
 		}
-		this.cachedImageData.data.set(view);
-		ctx.putImageData(this.cachedImageData, 0, 0);
+		if (fullUpload) {
+			this.cachedImageData.data.set(srcU8);
+			ctx.putImageData(this.cachedImageData, 0, 0);
+		} else {
+			const dstBuf = this.cachedImageData.data.buffer;
+			const srcOff = srcU8.byteOffset;
+			const dstOff = this.cachedImageData.data.byteOffset;
+			const canF64 = (w & 1) === 0 && (srcOff & 7) === 0 && (dstOff & 7) === 0;
+			let minX = w;
+			let maxX = -1;
+			let minY = h;
+			let maxY = -1;
+			if (canF64) {
+				// Float64Array avoids BigInt boxing in V8 while comparing 2 pixels per step.
+				// NaN !== NaN safely treats any NaN bit pattern as dirty.
+				const w64 = w >>> 1;
+				const src64 = new Float64Array(wasm.memory.buffer, srcOff, (w * h) >>> 1);
+				const dst64 = new Float64Array(dstBuf, dstOff, (w * h) >>> 1);
+				const src32 = new Uint32Array(wasm.memory.buffer, srcOff, w * h);
+				const dst32 = new Uint32Array(dstBuf, dstOff, w * h);
+				for (let y = 0; y < h; y++) {
+					const r64 = y * w64;
+					let qx = 0;
+					while (qx < w64 && src64[r64 + qx] === dst64[r64 + qx]) qx++;
+					if (qx === w64) continue;
+					let rqx = w64 - 1;
+					while (rqx > qx && src64[r64 + rqx] === dst64[r64 + rqx]) rqx--;
+					const r32 = y * w;
+					let x = qx << 1;
+					if (src32[r32 + x] === dst32[r32 + x]) x++;
+					let rx = (rqx << 1) + 1;
+					if (rx > x && src32[r32 + rx] === dst32[r32 + rx]) rx--;
+					dst64.set(src64.subarray(r64 + qx, r64 + rqx + 1), r64 + qx);
+					if (x < minX) minX = x;
+					if (rx > maxX) maxX = rx;
+					if (y < minY) minY = y;
+					maxY = y;
+				}
+			} else {
+				const src32 = new Uint32Array(wasm.memory.buffer, srcOff, w * h);
+				const dst32 = new Uint32Array(dstBuf, dstOff, w * h);
+				for (let y = 0; y < h; y++) {
+					const r32 = y * w;
+					let x = 0;
+					while (x < w && src32[r32 + x] === dst32[r32 + x]) x++;
+					if (x === w) continue;
+					let rx = w - 1;
+					while (rx > x && src32[r32 + rx] === dst32[r32 + rx]) rx--;
+					dst32.set(src32.subarray(r32 + x, r32 + rx + 1), r32 + x);
+					if (x < minX) minX = x;
+					if (rx > maxX) maxX = rx;
+					if (y < minY) minY = y;
+					maxY = y;
+				}
+			}
+			if (maxY < minY || maxX < minX) {
+				// Clean frame: skip putImageData completely.
+				return;
+			}
+			ctx.putImageData(this.cachedImageData, 0, 0, minX, minY, maxX - minX + 1, maxY - minY + 1);
+		}
 		if (this.compositor && (this.trackedElectronWindows.size > 0 || this.compositor.isCompositingActive())) {
 			this.syncCompositorState();
 			if (this.compositor.isCompositingActive()) {

@@ -1278,18 +1278,48 @@ class VibeDosGpuRenderer {
 			let maxX = -1;
 			let minY = height;
 			let maxY = -1;
-			for (let y = scanY0; y < scanY1; y++) {
-				const rowBase = y * width;
-				let x = 0;
-				while (x < width && videoU32[rowBase + x] === shadowU32[rowBase + x]) x++;
-				if (x === width) continue;
-				let rx = width - 1;
-				while (rx > x && videoU32[rowBase + rx] === shadowU32[rowBase + rx]) rx--;
-				shadowU32.set(videoU32.subarray(rowBase + x, rowBase + rx + 1), rowBase + x);
-				if (x < minX) minX = x;
-				if (rx > maxX) maxX = rx;
-				if (y < minY) minY = y;
-				maxY = y;
+			const useF64 =
+				(width & 1) === 0 &&
+				(videoU32.byteOffset & 7) === 0 &&
+				(shadowU32.byteOffset & 7) === 0;
+			if (useF64) {
+				// Float64Array gives zero-allocation 64-bit (2 pixels/step) comparison in V8,
+				// unlike BigUint64Array which boxes BigInts. NaN !== NaN fails safe as dirty.
+				const videoF64 = new Float64Array(videoU32.buffer, videoU32.byteOffset, pixelCount >>> 1);
+				const shadowF64 = new Float64Array(shadowU32.buffer, shadowU32.byteOffset, pixelCount >>> 1);
+				const w64 = width >>> 1;
+				for (let y = scanY0; y < scanY1; y++) {
+					const rowBase64 = y * w64;
+					let qx = 0;
+					while (qx < w64 && videoF64[rowBase64 + qx] === shadowF64[rowBase64 + qx]) qx++;
+					if (qx === w64) continue;
+					let rqx = w64 - 1;
+					while (rqx > qx && videoF64[rowBase64 + rqx] === shadowF64[rowBase64 + rqx]) rqx--;
+					const rowBase = y * width;
+					let x = qx << 1;
+					if (videoU32[rowBase + x] === shadowU32[rowBase + x]) x++;
+					let rx = (rqx << 1) + 1;
+					if (rx > x && videoU32[rowBase + rx] === shadowU32[rowBase + rx]) rx--;
+					shadowF64.set(videoF64.subarray(rowBase64 + qx, rowBase64 + rqx + 1), rowBase64 + qx);
+					if (x < minX) minX = x;
+					if (rx > maxX) maxX = rx;
+					if (y < minY) minY = y;
+					maxY = y;
+				}
+			} else {
+				for (let y = scanY0; y < scanY1; y++) {
+					const rowBase = y * width;
+					let x = 0;
+					while (x < width && videoU32[rowBase + x] === shadowU32[rowBase + x]) x++;
+					if (x === width) continue;
+					let rx = width - 1;
+					while (rx > x && videoU32[rowBase + rx] === shadowU32[rowBase + rx]) rx--;
+					shadowU32.set(videoU32.subarray(rowBase + x, rowBase + rx + 1), rowBase + x);
+					if (x < minX) minX = x;
+					if (rx > maxX) maxX = rx;
+					if (y < minY) minY = y;
+					maxY = y;
+				}
 			}
 			if (maxY < minY || maxX < minX) return false;
 			dx0 = minX;
