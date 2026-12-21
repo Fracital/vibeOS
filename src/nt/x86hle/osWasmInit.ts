@@ -27,6 +27,9 @@
 // - vibe-desktop.wasm (window hit-test, Z-order, dirty rects, icon grid)
 // - vibe-shell.wasm (PIDL/SHITEMID parser & natural sort)
 // - vibe-stdio.wasm (printf format parser & FILE I/O ring)
+// - vibe-moviemk.wasm (Movie Maker timeline/clip/transition state machine)
+// - vibe-wmplayer.wasm (Windows Media Player playlist/EQ/visualizer)
+// - vibe-html-tok.wasm (HTML/CSS tokenizer & selector matcher)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
@@ -57,6 +60,9 @@ import { initMetafileWasmFromUrl, isMetafileWasmEnabled } from '../metafile/wasm
 import { initDesktopWasmFromUrl, isDesktopWasmEnabled } from '../desktop/wasmDesktopLoader';
 import { initShellWasmFromUrl, isShellWasmEnabled } from '../shell/wasmShellLoader';
 import { initStdioWasmFromUrl, isStdioWasmEnabled } from '../stdio/wasmStdioLoader';
+import { initMoviemkWasmFromUrl, isMoviemkWasmEnabled } from '../moviemk/wasmMoviemkLoader';
+import { initWmplayerWasmFromUrl, isWmplayerWasmEnabled } from '../wmplayer/wasmWmplayerLoader';
+import { initHtmlTokWasmFromUrl, isHtmlTokWasmEnabled } from '../html/wasmHtmlTokLoader';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -88,6 +94,9 @@ export const OS_WASM_PATHS = {
 	desktop: '/vibedos-wasm/vibe-desktop.wasm',
 	shell: '/vibedos-wasm/vibe-shell.wasm',
 	stdio: '/vibedos-wasm/vibe-stdio.wasm',
+	moviemk: '/vibedos-wasm/vibe-moviemk.wasm',
+	wmplayer: '/vibedos-wasm/vibe-wmplayer.wasm',
+	htmlTok: '/vibedos-wasm/vibe-html-tok.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
@@ -156,6 +165,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		desktop: isDesktopWasmEnabled(),
 		shell: isShellWasmEnabled(),
 		stdio: isStdioWasmEnabled(),
+		moviemk: isMoviemkWasmEnabled(),
+		wmplayer: isWmplayerWasmEnabled(),
+		htmlTok: isHtmlTokWasmEnabled(),
 	};
 
 	const result: OsWasmInitResult = {
@@ -187,6 +199,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		desktop: false,
 		shell: false,
 		stdio: false,
+		moviemk: false,
+		wmplayer: false,
+		htmlTok: false,
 	};
 
 	const keys = Object.keys(enabled) as OsWasmModuleKey[];
@@ -229,6 +244,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		desktop: enabled.desktop ? initDesktopWasmFromUrl(urlFor('desktop')).then((v) => v !== null) : Promise.resolve(false),
 		shell: enabled.shell ? initShellWasmFromUrl(urlFor('shell')).then((v) => v !== null) : Promise.resolve(false),
 		stdio: enabled.stdio ? initStdioWasmFromUrl(urlFor('stdio')).then((v) => v !== null) : Promise.resolve(false),
+		moviemk: enabled.moviemk ? initMoviemkWasmFromUrl(urlFor('moviemk')).then((v) => v !== null) : Promise.resolve(false),
+		wmplayer: enabled.wmplayer ? initWmplayerWasmFromUrl(urlFor('wmplayer')).then((v) => v !== null) : Promise.resolve(false),
+		htmlTok: enabled.htmlTok ? initHtmlTokWasmFromUrl(urlFor('htmlTok')).then((v) => v !== null) : Promise.resolve(false),
 	};
 
 	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));

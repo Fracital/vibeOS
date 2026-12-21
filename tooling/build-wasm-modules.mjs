@@ -229,6 +229,24 @@ const modules = [
 		checkMissingTool: checkRustWasmTarget,
 	},
 	{
+		name: 'vibe-moviemk.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-moviemk-wasm', 'vibe-moviemk.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-wmplayer.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-wmplayer-wasm', 'vibe-wmplayer.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-html-tok.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-html-tok-wasm', 'vibe-html-tok.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
 		name: 'vibe-ne.wasm',
 		script: 'tooling/build-vibe-ne-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,

@@ -1,0 +1,10 @@
+[package]
+name = "vibe-wmplayer-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows Media Player playlist/transport/EQ state machine and 32bpp RGBA spectrum-bar visualizer renderer compiled to standalone wasm32 (zero imports)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

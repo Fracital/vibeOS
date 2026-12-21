@@ -2655,6 +2655,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-html-tok-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-ico-wasm"
 version = "0.1.0"
 
@@ -2749,6 +2753,10 @@ dependencies = [
 
 [[package]]
 name = "vibe-metafile-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-moviemk-wasm"
 version = "0.1.0"
 
 [[package]]
@@ -2862,6 +2870,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vibe-winver-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-wmplayer-wasm"
 version = "0.1.0"
 
 [[package]]
