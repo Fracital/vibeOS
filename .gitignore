@@ -18,3 +18,4 @@ tooling/driver-signing/keys/
 *.pfx
 *.p12
 *.pem
+tooling/nt51-wasm/out/

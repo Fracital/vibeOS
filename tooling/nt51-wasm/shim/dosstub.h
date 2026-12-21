@@ -1,0 +1,3 @@
+#ifndef VIBEOS_NT51_WASM_DOSSTUB_H
+#define VIBEOS_NT51_WASM_DOSSTUB_H
+#endif
