@@ -377,6 +377,9 @@ fn alloc_icache_ins() -> Box<[iced_x86::Instruction; ICACHE_SIZE]> {
 		.unwrap_or_else(|_| unreachable!())
 }
 
+/// Direct-mapped instruction fetch micro-TLB size (power of two).
+pub(crate) const CODE_TLB_SIZE: usize = 64;
+
 #[derive(Clone, Copy)]
 pub(crate) struct CodePageCache {
 	/// Packed `vpn | ((cpl_smep as u64) << 52)`, or u64::MAX when invalid.
@@ -476,8 +479,8 @@ pub struct Cpu {
 	pub(crate) journal: Journal,
 	/// State after the last completed iteration of a REP string instruction.
 	checkpoint: Option<([u64; 16], u64, u64)>,
-	/// 4-entry MRU instruction fetch micro-TLB.
-	pub(crate) code_cache: [CodePageCache; 4],
+	/// 64-entry direct-mapped instruction fetch micro-TLB.
+	pub(crate) code_cache: [CodePageCache; CODE_TLB_SIZE],
 	/// Direct-mapped verified fast-op decode cache.
 	pub(crate) icache_fast: Box<[FastEntry; ICACHE_SIZE]>,
 	/// Cold iced-x86 Instruction storage for `FastOp::Generic` / `GenericSys` entries.
@@ -521,7 +524,7 @@ impl Cpu {
 			fpu: fpu::Fpu::default(),
 			journal: Journal::default(),
 			checkpoint: None,
-			code_cache: [CodePageCache::default(); 4],
+			code_cache: [CodePageCache::default(); CODE_TLB_SIZE],
 			icache_fast: alloc_icache_fast(),
 			icache_ins: alloc_icache_ins(),
 			flat_segs_mask: 0,

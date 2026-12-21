@@ -2580,6 +2580,10 @@ name = "vibe-ddraw-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-desktop-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-dev"
 version = "0.1.0"
 dependencies = [
@@ -2800,6 +2804,10 @@ name = "vibe-rtl-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-shell-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-sndrec-wasm"
 version = "0.1.0"
 
@@ -2813,6 +2821,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vibe-spider-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-stdio-wasm"
 version = "0.1.0"
 
 [[package]]

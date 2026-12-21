@@ -51,7 +51,9 @@ const DEFAULT_TCP_MSS: u16 = 1460;
 const DEFAULT_TCP_WINDOW: u16 = 65535;
 const UDP_FLOW_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const DNS_CACHE_TTL_SECS: u32 = 300;
-const MAX_HTTP_REQUEST_BYTES: usize = 256 * 1024;
+const MAX_HTTP_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+const MAX_HTTP_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const TCP_PENDING_TO_GUEST_LIMIT: usize = 1024 * 1024;
 
 // ============================================================================
 // NetBackendMode
@@ -1143,13 +1145,13 @@ impl LegacyIeHttpBridge {
         }
 
         let mut raw = Vec::new();
-        let mut buf = [0u8; 8192];
+        let mut buf = [0u8; 65536];
         loop {
             match stream.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
                     raw.extend_from_slice(&buf[..n]);
-                    if raw.len() > 4 * 1024 * 1024 {
+                    if raw.len() > MAX_HTTP_RESPONSE_BYTES {
                         break;
                     }
                 }
@@ -1919,7 +1921,7 @@ impl SlirpNatStack {
                 continue;
             }
             if let UdpBackend::HostSocket(sock) = &flow.backend {
-                let mut buf = [0u8; 2048];
+                let mut buf = [0u8; 16384];
                 loop {
                     match sock.recv_from(&mut buf) {
                         Ok((n, _)) => {
@@ -2391,6 +2393,7 @@ impl SlirpNatStack {
                 ));
                 let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok()?;
                 let _ = stream.set_nonblocking(true);
+                let _ = stream.set_nodelay(true);
                 Some(TcpBackend::HostStream(stream))
             }
             NetBackendMode::Wisp { .. } => {
@@ -2415,7 +2418,7 @@ impl SlirpNatStack {
             if let Some(flow) = self.tcp_flows.get_mut(&key) {
                 if flow.state == TcpConnState::Established {
                     if let TcpBackend::HostStream(stream) = &mut flow.backend {
-                        let mut buf = [0u8; 4096];
+                        let mut buf = [0u8; 65536];
                         loop {
                             match stream.read(&mut buf) {
                                 Ok(0) => {
@@ -2424,7 +2427,7 @@ impl SlirpNatStack {
                                 }
                                 Ok(n) => {
                                     flow.pending_to_guest.extend(&buf[..n]);
-                                    if flow.pending_to_guest.len() >= 65536 {
+                                    if flow.pending_to_guest.len() >= TCP_PENDING_TO_GUEST_LIMIT {
                                         break;
                                     }
                                 }

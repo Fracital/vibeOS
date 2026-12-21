@@ -64,13 +64,13 @@ pub const WISP_STREAM_TCP: u8 = 0x01;
 pub const WISP_STREAM_UDP: u8 = 0x02;
 const WISP_CLOSE_VOLUNTARY: u8 = 0x02;
 const DEFAULT_WISP_BUFFER_SIZE: u32 = 127;
-const MAX_PENDING_WISP_CHUNKS: usize = 256;
+const MAX_PENDING_WISP_CHUNKS: usize = 2048;
 /// Guest bytes a TCP stream may queue past the relay's CONTINUE credit; the advertised window
 /// closes only over the last 64 KiB before it, and nothing the guest was ACKed for is dropped.
-const WISP_TCP_BACKLOG_LIMIT: i64 = 4 * 1024 * 1024;
-const MAX_DNS_CACHE_ENTRIES: usize = 512;
+const WISP_TCP_BACKLOG_LIMIT: i64 = 16 * 1024 * 1024;
+const MAX_DNS_CACHE_ENTRIES: usize = 2048;
 const MAX_DNS_TTL_SEC: u32 = 300;
-const MAX_UDP_FLOWS: usize = 128;
+const MAX_UDP_FLOWS: usize = 512;
 /// The TS scratch buffers are 2048-byte Uint8Arrays: writes past the end vanish, and frames or
 /// Wisp packets that would not fit are refused or truncated exactly where the TS does.
 const SCRATCH: usize = 2048;

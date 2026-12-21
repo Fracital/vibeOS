@@ -18,6 +18,7 @@ use crate::system::{
 };
 use crate::{
 	vector, AluOp, BitCountOp, BtOp, Bus, CodePageCache, Cpu, FastEntry, FastOp, Fault, Mode, MulDivOp, ShiftOp,
+	CODE_TLB_SIZE,
 	SseBinOp, SseMovKind, Width, CS, DS, ES, FS, GS, ICACHE_SIZE, SS,
 };
 
@@ -3402,32 +3403,13 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 			let cpl_smep = cpl | (((cpu.sys.cr4 & CR4_SMEP != 0) as u8) << 2);
 			let tag = vpn | ((cpl_smep as u64) << 52);
 			let flush_seq = cpu.sys.tlb_flush_seq;
-			let c0 = cpu.code_cache[0];
-			if c0.tag == tag && c0.flush_seq == flush_seq {
-				c0.phys | (lin & 0xFFF)
-			} else if cpu.code_cache[1].tag == tag && cpu.code_cache[1].flush_seq == flush_seq {
-				let phys = cpu.code_cache[1].phys;
-				cpu.code_cache.swap(0, 1);
-				phys | (lin & 0xFFF)
-			} else if cpu.code_cache[2].tag == tag && cpu.code_cache[2].flush_seq == flush_seq {
-				let c2 = cpu.code_cache[2];
-				cpu.code_cache[2] = cpu.code_cache[1];
-				cpu.code_cache[1] = c0;
-				cpu.code_cache[0] = c2;
-				c2.phys | (lin & 0xFFF)
-			} else if cpu.code_cache[3].tag == tag && cpu.code_cache[3].flush_seq == flush_seq {
-				let c3 = cpu.code_cache[3];
-				cpu.code_cache[3] = cpu.code_cache[2];
-				cpu.code_cache[2] = cpu.code_cache[1];
-				cpu.code_cache[1] = c0;
-				cpu.code_cache[0] = c3;
-				c3.phys | (lin & 0xFFF)
+			let slot = (vpn as usize) & (CODE_TLB_SIZE - 1);
+			let c = cpu.code_cache[slot];
+			if c.tag == tag && c.flush_seq == flush_seq {
+				c.phys | (lin & 0xFFF)
 			} else {
 				let p = cpu.sys.translate(bus, lin, Access::Fetch, cpl)?;
-				cpu.code_cache[3] = cpu.code_cache[2];
-				cpu.code_cache[2] = cpu.code_cache[1];
-				cpu.code_cache[1] = c0;
-				cpu.code_cache[0] = CodePageCache {
+				cpu.code_cache[slot] = CodePageCache {
 					tag,
 					phys: p & !0xFFF,
 					flush_seq,

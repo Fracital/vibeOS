@@ -74,7 +74,7 @@ const TCP_MSS = 1460;
 const TCP_WINDOW = 65535;
 // Retransmission timeouts are wall clock while the guest runs in an emulator that can stall
 // for hundreds of milliseconds, so the floor is generous.
-const TCP_RTO_MIN_MS = 1000;
+const TCP_RTO_MIN_MS = 200;
 const TCP_RTO_MAX_MS = 8000;
 const TCP_LINGER_MS = 60_000;
 
@@ -95,14 +95,14 @@ export const WISP_STREAM_UDP = 0x02;
 
 const WISP_CLOSE_VOLUNTARY = 0x02;
 const DEFAULT_WISP_BUFFER_SIZE = 127;
-const MAX_PENDING_WISP_CHUNKS = 256;
+const MAX_PENDING_WISP_CHUNKS = 2048;
 // guest bytes a TCP stream may queue past the relay's CONTINUE credit. The queue used to stop at
 // MAX_PENDING_WISP_CHUNKS and drop what the guest had already been ACKed for; now nothing is
 // dropped and the advertised window closes only over the last 64 KiB before this limit
-const WISP_TCP_BACKLOG_LIMIT = 4 * 1024 * 1024;
-const MAX_DNS_CACHE_ENTRIES = 512;
+const WISP_TCP_BACKLOG_LIMIT = 16 * 1024 * 1024;
+const MAX_DNS_CACHE_ENTRIES = 2048;
 const MAX_DNS_TTL_SEC = 300;
-const MAX_UDP_FLOWS = 128;
+const MAX_UDP_FLOWS = 512;
 
 export interface WebSocketLike {
 	binaryType: string;

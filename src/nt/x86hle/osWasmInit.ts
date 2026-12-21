@@ -24,6 +24,9 @@
 // - vibe-crypto.wasm (SHA-256/SHA-1/MD5/HMAC/ASN.1 DER)
 // - vibe-audio-dsp.wasm (IMA-ADPCM decoder & stereo PCM16->F32 mixer)
 // - vibe-metafile.wasm (WMF/EMF binary header & record validator)
+// - vibe-desktop.wasm (window hit-test, Z-order, dirty rects, icon grid)
+// - vibe-shell.wasm (PIDL/SHITEMID parser & natural sort)
+// - vibe-stdio.wasm (printf format parser & FILE I/O ring)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
@@ -51,6 +54,9 @@ import { initWin95ShellWasmFromUrl, isWin95ShellWasmEnabled } from '../win95/was
 import { initCryptoWasmFromUrl, isCryptoWasmEnabled } from '../crypto/wasmCryptoLoader';
 import { initAudioDspWasmFromUrl, isAudioDspWasmEnabled } from '../audio/wasmAudioDspLoader';
 import { initMetafileWasmFromUrl, isMetafileWasmEnabled } from '../metafile/wasmMetafileLoader';
+import { initDesktopWasmFromUrl, isDesktopWasmEnabled } from '../desktop/wasmDesktopLoader';
+import { initShellWasmFromUrl, isShellWasmEnabled } from '../shell/wasmShellLoader';
+import { initStdioWasmFromUrl, isStdioWasmEnabled } from '../stdio/wasmStdioLoader';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -79,6 +85,9 @@ export const OS_WASM_PATHS = {
 	crypto: '/vibedos-wasm/vibe-crypto.wasm',
 	audioDsp: '/vibedos-wasm/vibe-audio-dsp.wasm',
 	metafile: '/vibedos-wasm/vibe-metafile.wasm',
+	desktop: '/vibedos-wasm/vibe-desktop.wasm',
+	shell: '/vibedos-wasm/vibe-shell.wasm',
+	stdio: '/vibedos-wasm/vibe-stdio.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
@@ -144,6 +153,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		crypto: isCryptoWasmEnabled(),
 		audioDsp: isAudioDspWasmEnabled(),
 		metafile: isMetafileWasmEnabled(),
+		desktop: isDesktopWasmEnabled(),
+		shell: isShellWasmEnabled(),
+		stdio: isStdioWasmEnabled(),
 	};
 
 	const result: OsWasmInitResult = {
@@ -172,6 +184,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		crypto: false,
 		audioDsp: false,
 		metafile: false,
+		desktop: false,
+		shell: false,
+		stdio: false,
 	};
 
 	const keys = Object.keys(enabled) as OsWasmModuleKey[];
@@ -211,6 +226,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		crypto: enabled.crypto ? initCryptoWasmFromUrl(urlFor('crypto')).then((v) => v !== null) : Promise.resolve(false),
 		audioDsp: enabled.audioDsp ? initAudioDspWasmFromUrl(urlFor('audioDsp')).then((v) => v !== null) : Promise.resolve(false),
 		metafile: enabled.metafile ? initMetafileWasmFromUrl(urlFor('metafile')).then((v) => v !== null) : Promise.resolve(false),
+		desktop: enabled.desktop ? initDesktopWasmFromUrl(urlFor('desktop')).then((v) => v !== null) : Promise.resolve(false),
+		shell: enabled.shell ? initShellWasmFromUrl(urlFor('shell')).then((v) => v !== null) : Promise.resolve(false),
+		stdio: enabled.stdio ? initStdioWasmFromUrl(urlFor('stdio')).then((v) => v !== null) : Promise.resolve(false),
 	};
 
 	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));

@@ -211,6 +211,24 @@ const modules = [
 		checkMissingTool: checkRustWasmTarget,
 	},
 	{
+		name: 'vibe-desktop.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-desktop-wasm', 'vibe-desktop.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-shell.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-shell-wasm', 'vibe-shell.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-stdio.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-stdio-wasm', 'vibe-stdio.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
 		name: 'vibe-ne.wasm',
 		script: 'tooling/build-vibe-ne-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,
