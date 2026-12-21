@@ -149,7 +149,7 @@ const modules = [
 	{
 		name: 'vibe-ico.wasm',
 		script: 'tooling/build-vibe-ico-wasm.sh',
-		needs: 'rust-wasm',
+		checkMissingTool: checkRustWasmTarget,
 	},
 	{
 		name: 'vibe-ne.wasm',
