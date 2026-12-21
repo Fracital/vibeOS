@@ -451,7 +451,8 @@ pub struct DecodedCursor {
 	pub rgba: Vec<u8>,
 }
 
-/// Locates `public/vibedos-boot/cursors-<era>` under the repo root, `CARGO_MANIFEST_DIR`, or cwd.
+/// Locates `public/vibedos-boot/cursors-<era>` under the repo root, `CARGO_MANIFEST_DIR`, cwd,
+/// or extracted embedded assets in `~/.cache/vibebox/ui/public/`.
 pub fn find_cursor_set_dir(era: &str) -> Option<PathBuf> {
 	let sub = format!("public/vibedos-boot/cursors-{era}");
 	let candidates = [
@@ -459,7 +460,17 @@ pub fn find_cursor_set_dir(era: &str) -> Option<PathBuf> {
 		Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(&sub),
 		PathBuf::from(&sub),
 	];
-	candidates.into_iter().find(|d| d.join("cursors.json").is_file())
+	if let Some(found) = candidates.into_iter().find(|d| d.join("cursors.json").is_file()) {
+		return Some(found);
+	}
+	let cache_base = std::env::var_os("XDG_CACHE_HOME")
+		.map(PathBuf::from)
+		.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+	let cache_pub = cache_base.join("vibebox/ui/public");
+	let _ = std::fs::create_dir_all(&cache_pub);
+	crate::vbui::ensure_embedded_public_assets(&cache_pub);
+	let embedded_dir = cache_pub.join("vibedos-boot").join(format!("cursors-{era}"));
+	embedded_dir.join("cursors.json").is_file().then_some(embedded_dir)
 }
 
 /// Parses a `cursors.json` file into a map of cursor name -> metadata.
@@ -917,16 +928,9 @@ pub fn scale_cursor_rgba(decoded: &DecodedCursor, scale: u32) -> DecodedCursor {
 }
 
 /// Returns the integer cursor texture scale for a GTK4 widget.
-///
-/// On Wayland, `gdk::Cursor::from_texture` interprets textures in logical pixels (so 32x32 is
-/// already 32x32 logical pixels and never shrinks). On X11 HiDPI, Xcursor treats the texture as
-/// device pixels, so we upscale by the widget's `scale_factor` (>= 1).
+/// Always matches `widget.scale_factor()` (>= 1) so custom cursors never shrink on HiDPI displays.
 pub fn cursor_scale_for_widget(widget: &impl WidgetExt) -> u32 {
-	if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-		1
-	} else {
-		widget.scale_factor().max(1) as u32
-	}
+	widget.scale_factor().max(1) as u32
 }
 
 struct EraSet {

@@ -132,7 +132,20 @@ fn main() {
 			}
 		}
 		let mut collected = Vec::new();
-		for sub in ["vibebox-icons", "fonts/open-sans", "fonts/noto-sans"] {
+		for sub in [
+			"vibebox-icons",
+			"fonts/open-sans",
+			"fonts/noto-sans",
+			"vibedos-boot/cursors-win31",
+			"vibedos-boot/cursors-win9x",
+			"vibedos-boot/cursors-nt4",
+			"vibedos-boot/cursors-win2k",
+			"vibedos-boot/cursors-xp",
+			"vibedos-boot/cursors-win7",
+			"vibedos-boot/cursors-win81",
+			"vibedos-boot/cursors-win10",
+			"vibedos-boot/cursors-win11",
+		] {
 			let d = public_dir.join(sub);
 			if d.is_dir() {
 				println!("cargo:rerun-if-changed={}", d.display());

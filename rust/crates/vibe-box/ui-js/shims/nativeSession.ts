@@ -292,6 +292,12 @@ export class NativeVmSession implements VmSession {
 			if (!live()) return;
 			sendMouse(ev);
 		};
+		const onContainerDown = (ev: MouseEvent): void => {
+			if (ev.target === this.canvas) return;
+			const targetEl = ev.target as HTMLElement | null;
+			if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest('.vibebox-invm-window')) return;
+			onDown(ev);
+		};
 		const onContainerMove = (ev: MouseEvent): void => {
 			if (ev.target === this.canvas) return;
 			if (typeof ev.buttons === 'number') this.buttons = ev.buttons & 7;
@@ -315,6 +321,8 @@ export class NativeVmSession implements VmSession {
 		viewport?.addEventListener('mousemove', onContainerMove);
 		window.addEventListener('mousemove', onWindowMove);
 		canvas.addEventListener('mousedown', onDown);
+		container.addEventListener('mousedown', onContainerDown);
+		viewport?.addEventListener('mousedown', onContainerDown);
 		window.addEventListener('mouseup', onUp);
 		canvas.addEventListener('wheel', onWheel as EventListener);
 		container.addEventListener('wheel', onWheel as EventListener);
@@ -329,6 +337,8 @@ export class NativeVmSession implements VmSession {
 			viewport?.removeEventListener('mousemove', onContainerMove);
 			window.removeEventListener('mousemove', onWindowMove);
 			canvas?.removeEventListener('mousedown', onDown);
+			container.removeEventListener('mousedown', onContainerDown);
+			viewport?.removeEventListener('mousedown', onContainerDown);
 			window.removeEventListener('mouseup', onUp);
 			canvas?.removeEventListener('wheel', onWheel as EventListener);
 			container.removeEventListener('wheel', onWheel as EventListener);

@@ -13,9 +13,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use vibe_cpu::Bus;
+use vibe_dev::guest_mouse_sync::{GuestKernelMouseKind, GuestKernelMouseSync, SyncAction};
+use vibe_dev::guest_windows::{self, Root};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use vibe_dev::hyperv;
 use vibe_dev::machine::Machine;
+use vibe_dev::modern_mouse_sync::{ModernMouseSync, ModernSyncAction};
+use vibe_dev::mouse::{ModernCursorShape, MouseTransport};
 use vibe_dev::ram::PCI_HOLE_START;
 
 use crate::engine::{CpuState, Engine, EngineProfileProbe, RunStats};
@@ -437,6 +441,14 @@ pub struct KvmEngine {
 	vram_dirty_bitmap: Vec<u8>,
 	vram_force_full: bool,
 	host_cursor_active: bool,
+	legacy_root_scan_enabled: bool,
+	guest_mouse_sync: GuestKernelMouseSync,
+	modern_mouse_sync: ModernMouseSync,
+	windows_root: Option<Root>,
+	last_root_scan: Option<Instant>,
+	last_cursor_poll: Option<Instant>,
+	last_cursor_shape: Option<ModernCursorShape>,
+	last_buttons: u8,
 	cpu_dirty: bool,
 	timer_stop: Arc<AtomicBool>,
 	timer_gate: Arc<(Mutex<bool>, Condvar)>,
@@ -608,6 +620,14 @@ impl KvmEngine {
 			vram_dirty_bitmap,
 			vram_force_full: true,
 			host_cursor_active: false,
+			legacy_root_scan_enabled: true,
+			guest_mouse_sync: GuestKernelMouseSync::default(),
+			modern_mouse_sync: ModernMouseSync::new(),
+			windows_root: None,
+			last_root_scan: None,
+			last_cursor_poll: None,
+			last_cursor_shape: None,
+			last_buttons: 0,
 			cpu_dirty: false,
 			timer_stop,
 			timer_gate,
@@ -2233,6 +2253,88 @@ impl KvmEngine {
 		}
 		Ok((exits, entry_hits, halted))
 	}
+
+	fn screen_dimensions(&self) -> (u32, u32) {
+		let hw = &self.m.board.hw;
+		if hw.svga.is_enabled() {
+			(hw.svga.xres.max(1), hw.svga.yres.max(1))
+		} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
+			(hw.vga.width as u32, hw.vga.height as u32)
+		} else {
+			let w = (hw.vga.text_cols as u32 * 8).max(640);
+			let h = (hw.vga.text_rows as u32 * 16).max(400);
+			(w, h)
+		}
+	}
+
+	fn reset_cursor_tracking(&mut self) {
+		self.guest_mouse_sync = GuestKernelMouseSync::default();
+		self.modern_mouse_sync = ModernMouseSync::new();
+		self.windows_root = None;
+		self.last_root_scan = None;
+		self.last_cursor_poll = None;
+		self.last_cursor_shape = None;
+		self.last_buttons = 0;
+	}
+
+	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy NT queue hiding)
+	/// and caches the current guest cursor shape for `cursor_name()`.
+	fn poll_guest_cursor_suppression(&mut self) {
+		if self.host_cursor_active && !self.m.host_dom_cursor_active() {
+			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
+		}
+		if !self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode() {
+			return;
+		}
+		let (sw, sh) = self.screen_dimensions();
+		if self.guest_mouse_sync.target().is_none() {
+			let _ = self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh);
+		}
+		if !self.host_cursor_active {
+			return;
+		}
+		if let Some(target) = self.guest_mouse_sync.target() {
+			if target.kind == GuestKernelMouseKind::Win16User {
+				self.m.poll_win16_cursor(target.addr);
+				if !self.m.cpu.sys.protected() {
+					return;
+				}
+			}
+		}
+		if !self.m.cpu.sys.protected() || !self.m.cpu.sys.paging() {
+			return;
+		}
+		let now = Instant::now();
+		if self.last_cursor_poll.is_some_and(|t| now.duration_since(t) < Duration::from_millis(80)) {
+			return;
+		}
+		let (w_i32, h_i32) = (sw as i32, sh as i32);
+		if let Some(root) = self.windows_root {
+			if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&self.m.board.hw.ram, &root) {
+				self.windows_root = None;
+				self.last_root_scan = None;
+			}
+		}
+		let skip_legacy_root_scan = !self.legacy_root_scan_enabled
+			|| self.m.cpu.sys.long_mode()
+			|| self.m.mouse_engine.modern_cursor.is_located();
+		if !skip_legacy_root_scan
+			&& self.windows_root.is_none()
+			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(15))
+		{
+			self.last_root_scan = Some(Instant::now());
+			if let Some(root) = guest_windows::detect(&self.m.board.hw.ram, w_i32, h_i32, false) {
+				self.windows_root = Some(root);
+				self.m.set_host_dom_cursor_active(self.host_cursor_active, self.windows_root.as_ref());
+			}
+		}
+		if let Some(shape) = self.m.poll_cursor_suppression(self.windows_root.as_ref()) {
+			if shape.name.is_some() || self.last_cursor_shape.is_none() {
+				self.last_cursor_shape = Some(shape);
+			}
+		}
+		self.last_cursor_poll = Some(Instant::now());
+	}
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -2276,15 +2378,121 @@ impl Engine for KvmEngine {
 	}
 
 	fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8) {
-		let tr = self.m.mouse_move_abs(x as f64, y as f64, buttons);
-		if self.m.board.hw.usb_tablet.is_active() {
-			self.m.board.hw.tick_usb_frame();
-			self.m.board.hw.service();
+		if self.host_cursor_active && !self.m.host_dom_cursor_active() {
+			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
 		}
+		if self.last_cursor_poll.is_none() {
+			self.poll_guest_cursor_suppression();
+		}
+		let (sw, sh) = self.screen_dimensions();
+		let cx = x.clamp(0, (sw - 1) as i32);
+		let cy = y.clamp(0, (sh - 1) as i32);
+		let btn = buttons & 7;
+		let btn_changed = btn != self.last_buttons;
+		self.last_buttons = btn;
+
+		let transport = self.m.mouse_transport();
+		if matches!(transport, MouseTransport::Win32kHle | MouseTransport::VBoxVmmDev | MouseTransport::VmMouse | MouseTransport::UsbTablet) {
+			let tr = self.m.mouse_move_abs(cx as f64, cy as f64, btn);
+			if self.m.board.hw.usb_tablet.is_active() {
+				self.m.board.hw.tick_usb_frame();
+				self.m.board.hw.service();
+			}
+			if mouse_trace_enabled() {
+				let c = &self.m.board.hw.chip;
+				eprintln!(
+					"[kvm-mouse-trace] abs x={cx} y={cy} btn={btn} tr={tr:?} kbd_cmd=0x{:02x} aux_en={} aux_rep={} usb_active={} pic1_irr=0x{:02x}",
+					c.kbd_command,
+					c.aux_enabled(),
+					c.aux_reporting(),
+					self.m.board.hw.usb_tablet.is_active(),
+					c.pic[1].irr,
+				);
+			}
+			self.kvm.immediate_exit_handle().request();
+			return;
+		}
+
+		if self.m.board.hw.svga.is_enabled() || !self.m.board.hw.vga.is_text_mode() {
+			let pair_hint = self.m.mouse_engine.modern_cursor.pair_pa().map(|pa| {
+				(pa, self.m.mouse_engine.modern_cursor.ptr_bytes())
+			});
+			let modern_action = {
+				let hw = &mut self.m.board.hw;
+				self.modern_mouse_sync.sync_move(
+					&mut hw.ram,
+					&mut hw.irq,
+					hw.now_ns,
+					&mut hw.usb_tablet,
+					&mut hw.vmm_dev,
+					cx as f64,
+					cy as f64,
+					sw,
+					sh,
+					btn,
+					0.0,
+					pair_hint,
+				)
+			};
+			match modern_action {
+				ModernSyncAction::VmmDevAbsolute { .. } => {
+					if btn_changed && self.m.board.hw.chip.aux_reporting() {
+						self.m.board.hw.chip.push_mouse(0, 0, btn);
+					}
+					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+					self.m.board.hw.service();
+					self.m.cpu.sys.halted = false;
+					self.kvm.immediate_exit_handle().request();
+					return;
+				}
+				ModernSyncAction::UsbTabletAbsolute { .. } => {
+					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+					self.m.board.hw.tick_usb_frame();
+					self.m.board.hw.service();
+					self.m.cpu.sys.halted = false;
+					self.kvm.immediate_exit_handle().request();
+					return;
+				}
+				ModernSyncAction::DirectRamWithNudge { dx, dy } => {
+					if dx != 0 || dy != 0 || btn_changed {
+						self.m.mouse_move_rel(dx as f64, dy as f64, btn);
+					}
+					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+					if mouse_trace_enabled() {
+						eprintln!("[kvm-mouse-trace] modern-sync abs x={cx} y={cy} btn={btn} nudge=({dx},{dy})");
+					}
+					self.kvm.immediate_exit_handle().request();
+					return;
+				}
+				ModernSyncAction::Fallback => {}
+			}
+
+			let skip_legacy_sync = self.m.cpu.sys.long_mode()
+				|| (self.m.board.hw.ram.len() >= 1024 * 1024 * 1024
+					&& !self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh));
+			if !skip_legacy_sync {
+				match self.guest_mouse_sync.apply(&mut self.m.board.hw.ram, cx, cy, sw, sh) {
+					SyncAction::SyncedWithNudge { dx, dy } => {
+						if dx != 0 || dy != 0 || btn_changed {
+							self.m.mouse_move_rel(dx as f64, dy as f64, btn);
+						}
+						self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+						if mouse_trace_enabled() {
+							eprintln!("[kvm-mouse-trace] guest-sync abs x={cx} y={cy} btn={btn} nudge=({dx},{dy})");
+						}
+						self.kvm.immediate_exit_handle().request();
+						return;
+					}
+					SyncAction::Fallback => {}
+				}
+			}
+		}
+
+		let tr = self.m.mouse_move_abs(cx as f64, cy as f64, btn);
 		if mouse_trace_enabled() {
 			let c = &self.m.board.hw.chip;
 			eprintln!(
-				"[kvm-mouse-trace] abs x={x} y={y} btn={buttons} tr={tr:?} kbd_cmd=0x{:02x} aux_en={} aux_rep={} usb_active={} pic1_irr=0x{:02x}",
+				"[kvm-mouse-trace] abs x={cx} y={cy} btn={btn} tr={tr:?} kbd_cmd=0x{:02x} aux_en={} aux_rep={} usb_active={} pic1_irr=0x{:02x}",
 				c.kbd_command,
 				c.aux_enabled(),
 				c.aux_reporting(),
@@ -2301,6 +2509,7 @@ impl Engine for KvmEngine {
 	}
 
 	fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
+		self.poll_guest_cursor_suppression();
 		if self.mapped_vram.is_some() {
 			if self.vram_force_full || !self.vram_dirty_log {
 				if self.vram_dirty_log {
@@ -2515,6 +2724,26 @@ impl Engine for KvmEngine {
 	}
 
 	fn cursor_name(&self) -> Option<&'static str> {
+		if let Some(shape) = self.last_cursor_shape.as_ref() {
+			if let Some(name) = shape.name {
+				return Some(match name {
+					"arrow" => "default",
+					"ibeam" | "text" => "text",
+					"wait" => "wait",
+					"appstarting" | "progress" => "progress",
+					"cross" | "crosshair" => "crosshair",
+					"hand" | "pointer" => "pointer",
+					"no" | "not-allowed" => "not-allowed",
+					"sizeall" | "move" => "move",
+					"sizenwse" | "nwse-resize" => "nwse-resize",
+					"sizenesw" | "nesw-resize" => "nesw-resize",
+					"sizewe" | "ew-resize" => "ew-resize",
+					"sizens" | "ns-resize" => "ns-resize",
+					"help" => "help",
+					_ => "default",
+				});
+			}
+		}
 		if !self.host_cursor_active {
 			return None;
 		}
@@ -2523,7 +2752,7 @@ impl Engine for KvmEngine {
 
 	fn set_host_cursor_active(&mut self, active: bool) {
 		self.host_cursor_active = active;
-		self.m.set_host_dom_cursor_active(active, None);
+		self.m.set_host_dom_cursor_active(active, self.windows_root.as_ref());
 	}
 
 	fn take_coexec_apps(&mut self) -> Vec<String> {
@@ -2616,6 +2845,7 @@ impl Engine for KvmEngine {
 		self.vram_dirty_log = vram_dirty_log;
 		self.vram_dirty_bitmap = vram_dirty_bitmap;
 		self.vram_force_full = true;
+		self.reset_cursor_tracking();
 		self.guest_cycles = 0;
 		self.guest_insns = 0;
 		self.io_port_counts.clear();
@@ -2661,6 +2891,7 @@ impl Engine for KvmEngine {
 		self.vram_dirty_log = vram_dirty_log;
 		self.vram_dirty_bitmap = vram_dirty_bitmap;
 		self.vram_force_full = true;
+		self.reset_cursor_tracking();
 		self.guest_cycles = 0;
 		self.guest_insns = 0;
 		self.io_port_counts.clear();
