@@ -58,8 +58,9 @@ use vibe_win::ported::edition_app_variants::calc_variants::{
 	compute_calc_layout, render_calc_variant_with_history_rgba32,
 };
 use vibe_win::full_app_catalog::{
-	CatalogLaunchDispatch, lookup_entry as lookup_catalog_entry,
-	resolve_launch as resolve_catalog_launch,
+	CatalogLaunchDispatch, WindowsEraFolder, era_folder_apps,
+	lookup_entry as lookup_catalog_entry, resolve_launch as resolve_catalog_launch,
+	xp_desktop_showcase_entries,
 };
 use vibe_win::ported::edition_app_variants::notepad_wordpad_variants::{
 	NotepadEdition, compute_notepad_layout, format_notepad_status_bar, render_notepad_variant_rgba32,
@@ -1462,6 +1463,7 @@ enum ExplorerLoc {
 	NetworkDir,
 	ControlPanel,
 	NetworkStatus,
+	EraFolder(WindowsEraFolder),
 }
 
 impl ExplorerLoc {
@@ -1491,6 +1493,7 @@ impl ExplorerLoc {
 			Self::NetworkDir => "Network",
 			Self::ControlPanel => "Control Panel",
 			Self::NetworkStatus => "Network Connections",
+			Self::EraFolder(era) => era.label(),
 		}
 	}
 
@@ -1513,6 +1516,7 @@ impl ExplorerLoc {
 			Self::NetworkDir => "Network",
 			Self::ControlPanel => "Control Panel",
 			Self::NetworkStatus => "Control Panel\\Network and Internet\\Network Connections",
+			Self::EraFolder(era) => era.path_label(),
 		}
 	}
 
@@ -1530,6 +1534,7 @@ impl ExplorerLoc {
 			| Self::MusicDir
 			| Self::VideosDir => Self::UserProfileDir,
 			Self::NetworkStatus => Self::ControlPanel,
+			Self::EraFolder(_) => Self::DesktopDir,
 		}
 	}
 
@@ -1644,6 +1649,7 @@ impl ExplorerLoc {
 				("Default Gateway", "10.0.2.2", None),
 				("DNS Server", "1.1.1.1", None),
 			],
+			Self::EraFolder(_) => &[],
 		}
 	}
 }
@@ -3353,6 +3359,7 @@ struct DesktopIcon {
 	label: String,
 	app: WasmAppKind,
 	host_app_id: Option<&'static str>,
+	era_folder: Option<WindowsEraFolder>,
 	rect: Rect,
 	selected: bool,
 	custom_pos: bool,
@@ -9118,6 +9125,7 @@ impl NativeWinWasm {
 				label,
 				app,
 				host_app_id: None,
+				era_folder: None,
 				rect,
 				selected: false,
 				custom_pos: true,
@@ -9128,6 +9136,7 @@ impl NativeWinWasm {
 				label,
 				app,
 				host_app_id: None,
+				era_folder: None,
 				rect: Rect::new(10, 10 + (idx as i32) * 80, 72, 74),
 				selected: false,
 				custom_pos: false,
@@ -9328,13 +9337,7 @@ impl NativeWinWasm {
 				self.launch_app(WasmAppKind::TaskbarSettings);
 			}
 			ContextAction::DesktopIconOpen(idx) => {
-				if let Some(icon) = self.desktop_icons.get(idx).cloned() {
-					if let Some(hid) = icon.host_app_id {
-						self.launch(hid);
-					} else {
-						self.launch_app(icon.app);
-					}
-				}
+				self.open_desktop_icon(idx);
 			}
 			ContextAction::DesktopIconCut(idx) => {
 				if let Some(icon) = self.desktop_icons.get(idx) {
@@ -9917,13 +9920,36 @@ impl NativeWinWasm {
 		self.dirty = true;
 	}
 
+	fn open_desktop_icon(&mut self, idx: usize) {
+		let Some(icon) = self.desktop_icons.get(idx).cloned() else {
+			return;
+		};
+		if let Some(era) = icon.era_folder {
+			self.launch_app(WasmAppKind::Explorer);
+			if let Some(pos) = self.windows.iter().rposition(|w| w.app == WasmAppKind::Explorer) {
+				self.set_explorer_loc(pos, ExplorerLoc::EraFolder(era), true);
+			}
+			return;
+		}
+		if let Some(hid) = icon.host_app_id {
+			self.launch(hid);
+		} else {
+			self.launch_app(icon.app);
+		}
+	}
+
 	fn explorer_entries_for(win: &NativeWasmWindow) -> Vec<(String, String, Option<ExplorerLoc>)> {
-		let mut raw: Vec<(String, String, Option<ExplorerLoc>)> = win
-			.explorer_loc
-			.entries()
-			.iter()
-			.map(|(n, d, loc)| ((*n).to_string(), (*d).to_string(), *loc))
-			.collect();
+		let mut raw: Vec<(String, String, Option<ExplorerLoc>)> = match win.explorer_loc {
+			ExplorerLoc::EraFolder(era) => era_folder_apps(era)
+				.into_iter()
+				.map(|a| (a.display_name.to_string(), a.launch_token.to_string(), None))
+				.collect(),
+			loc => loc
+				.entries()
+				.iter()
+				.map(|(n, d, sub)| ((*n).to_string(), (*d).to_string(), *sub))
+				.collect(),
+		};
 		for (loc, name) in &win.explorer_extra_folders {
 			if *loc == win.explorer_loc {
 				raw.push((name.clone(), "File Folder".to_string(), None));
@@ -10391,6 +10417,8 @@ impl NativeWinWasm {
 					self.launch(detail);
 				} else if resolve_catalog_launch(name, self.edition_id()).is_some() {
 					self.launch(name);
+				} else if matches!(cur_loc, ExplorerLoc::EraFolder(_)) {
+					self.launch(detail);
 				}
 			}
 		}
@@ -12226,13 +12254,7 @@ impl NativeWinWasm {
 						self.cached_desktop_rev = self.cached_desktop_rev.wrapping_add(1);
 					}
 					if self.explorer_single_click {
-						let app = self.desktop_icons[drag.idx].app;
-						let host_id = self.desktop_icons[drag.idx].host_app_id;
-						if let Some(hid) = host_id {
-							self.launch(hid);
-						} else {
-							self.launch_app(app);
-						}
+						self.open_desktop_icon(drag.idx);
 						self.clear_desktop_icon_selection();
 						self.last_icon_click = None;
 					}
@@ -14422,13 +14444,7 @@ impl NativeWinWasm {
 						})
 						.unwrap_or(false);
 					if is_double && !self.explorer_single_click {
-						let app = self.desktop_icons[idx].app;
-						let host_id = self.desktop_icons[idx].host_app_id;
-						if let Some(hid) = host_id {
-							self.launch(hid);
-						} else {
-							self.launch_app(app);
-						}
+						self.open_desktop_icon(idx);
 						self.clear_desktop_icon_selection();
 						self.last_icon_click = None;
 						self.dragging_icon = None;
@@ -27974,6 +27990,47 @@ fn build_desktop_icons(
 		defs.insert(2, ("PowerShell", WasmAppKind::PowerShell, None));
 	}
 
+	if edition == WindowsEdition::WinXp {
+		let mut xp_defs: Vec<(String, WasmAppKind, Option<&'static str>, Option<WindowsEraFolder>)> = Vec::new();
+		xp_defs.push(("My Computer".to_string(), WasmAppKind::Explorer, None, None));
+		for era in WindowsEraFolder::ALL {
+			xp_defs.push((era.label().to_string(), WasmAppKind::Explorer, None, Some(era)));
+		}
+		for entry in xp_desktop_showcase_entries() {
+			if entry.id == "my-computer" || entry.id == "explorer" {
+				continue;
+			}
+			let app = WasmAppKind::from_command_name(entry.exe_name)
+				.or_else(|| WasmAppKind::from_command_name(entry.id))
+				.unwrap_or(WasmAppKind::Explorer);
+			let host_id = match entry.primary_dispatch() {
+				CatalogLaunchDispatch::HostBundle(b) => Some(b),
+				_ => entry.host_bundle_id,
+			};
+			xp_defs.push((entry.display_name.to_string(), app, host_id, None));
+		}
+		let (cell_w, cell_h, _) = desktop_icon_grid_metrics(edition);
+		let left_margin = desktop_icon_left_margin(edition);
+		let max_rows = ((height as i32 - taskbar_height_for(edition) - 16) / cell_h).max(1) as usize;
+		return xp_defs
+			.into_iter()
+			.enumerate()
+			.map(|(i, (label, app, host_app_id, era_folder))| {
+				let col = (i / max_rows) as i32;
+				let row = (i % max_rows) as i32;
+				DesktopIcon {
+					label,
+					app,
+					host_app_id,
+					era_folder,
+					rect: Rect::new(left_margin + col * cell_w, 8 + row * cell_h, cell_w - 2, cell_h - 2),
+					selected: false,
+					custom_pos: false,
+				}
+			})
+			.collect();
+	}
+
 	let (cell_w, cell_h, _) = desktop_icon_grid_metrics(edition);
 	let left_margin = desktop_icon_left_margin(edition);
 	let max_rows = ((height as i32 - taskbar_height_for(edition) - 16) / cell_h).max(1) as usize;
@@ -27986,6 +28043,7 @@ fn build_desktop_icons(
 				label: label.to_string(),
 				app,
 				host_app_id,
+				era_folder: None,
 				rect: Rect::new(left_margin + col * cell_w, 8 + row * cell_h, cell_w - 2, cell_h - 2),
 				selected: false,
 				custom_pos: false,

@@ -217,6 +217,24 @@ const modules = [
 		args: ['vibe-rtl-wasm', 'vibe-rtl.wasm'],
 		checkMissingTool: checkRustWasmTarget,
 	},
+	{
+		name: 'vibe-cmd.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-cmd-wasm', 'vibe-cmd.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-mspaint.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-mspaint-wasm', 'vibe-mspaint.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-osk.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-osk-wasm', 'vibe-osk.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
 ];
 
 let built = 0;

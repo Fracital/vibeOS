@@ -697,6 +697,300 @@ pub fn all_entries_for_edition(edition_id: u32) -> Vec<FullCatalogEntry> {
     out
 }
 
+/// Versioned era folders displayed on the Windows XP showcase desktop for every
+/// other Windows era (Windows 1.01 through Windows 11, excluding XP itself).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WindowsEraFolder {
+    Win101,
+    Win203,
+    Win30,
+    Win31,
+    Win95,
+    Win98,
+    WinMe,
+    WinNt31,
+    WinNt351,
+    WinNt4,
+    Win2000,
+    WinVista,
+    Win7,
+    Win81,
+    Win10,
+    Win11,
+}
+
+impl WindowsEraFolder {
+    /// All 16 other Windows era folders in chronological order.
+    pub const ALL: [WindowsEraFolder; 16] = [
+        WindowsEraFolder::Win101,
+        WindowsEraFolder::Win203,
+        WindowsEraFolder::Win30,
+        WindowsEraFolder::Win31,
+        WindowsEraFolder::Win95,
+        WindowsEraFolder::Win98,
+        WindowsEraFolder::WinMe,
+        WindowsEraFolder::WinNt31,
+        WindowsEraFolder::WinNt351,
+        WindowsEraFolder::WinNt4,
+        WindowsEraFolder::Win2000,
+        WindowsEraFolder::WinVista,
+        WindowsEraFolder::Win7,
+        WindowsEraFolder::Win81,
+        WindowsEraFolder::Win10,
+        WindowsEraFolder::Win11,
+    ];
+
+    /// Display folder name shown on the Windows XP desktop and Explorer title bar.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Win101 => "Windows 1.01",
+            Self::Win203 => "Windows 2.03",
+            Self::Win30 => "Windows 3.0",
+            Self::Win31 => "Windows 3.1",
+            Self::Win95 => "Windows 95",
+            Self::Win98 => "Windows 98",
+            Self::WinMe => "Windows ME",
+            Self::WinNt31 => "Windows NT 3.1",
+            Self::WinNt351 => "Windows NT 3.51",
+            Self::WinNt4 => "Windows NT 4.0",
+            Self::Win2000 => "Windows 2000",
+            Self::WinVista => "Windows Vista",
+            Self::Win7 => "Windows 7",
+            Self::Win81 => "Windows 8.1",
+            Self::Win10 => "Windows 10",
+            Self::Win11 => "Windows 11",
+        }
+    }
+
+    /// Virtual Explorer path for this era folder.
+    pub const fn path_label(self) -> &'static str {
+        match self {
+            Self::Win101 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 1.01",
+            Self::Win203 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 2.03",
+            Self::Win30 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 3.0",
+            Self::Win31 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 3.1",
+            Self::Win95 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 95",
+            Self::Win98 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 98",
+            Self::WinMe => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows ME",
+            Self::WinNt31 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows NT 3.1",
+            Self::WinNt351 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows NT 3.51",
+            Self::WinNt4 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows NT 4.0",
+            Self::Win2000 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 2000",
+            Self::WinVista => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows Vista",
+            Self::Win7 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 7",
+            Self::Win81 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 8.1",
+            Self::Win10 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 10",
+            Self::Win11 => "C:\\Documents and Settings\\Darcy Reed\\Desktop\\Windows 11",
+        }
+    }
+
+    /// Closest [`WindowsEdition`] in `APP_CATALOG` for this era folder.
+    pub const fn catalog_edition(self) -> Option<WindowsEdition> {
+        match self {
+            Self::Win101 | Self::Win203 | Self::Win30 | Self::WinNt31 => None,
+            Self::Win31 => Some(WindowsEdition::Win31),
+            Self::WinNt351 => Some(WindowsEdition::WinNt351),
+            Self::Win95 => Some(WindowsEdition::Win95),
+            Self::WinNt4 => Some(WindowsEdition::WinNt4),
+            Self::Win98 => Some(WindowsEdition::Win98),
+            Self::WinMe => Some(WindowsEdition::WinMe),
+            Self::Win2000 => Some(WindowsEdition::Win2k),
+            Self::WinVista => Some(WindowsEdition::WinVista),
+            Self::Win7 => Some(WindowsEdition::Win7),
+            Self::Win81 => Some(WindowsEdition::Win81),
+            Self::Win10 => Some(WindowsEdition::Win10),
+            Self::Win11 => Some(WindowsEdition::Win11),
+        }
+    }
+}
+
+/// A launchable program listed inside a [`WindowsEraFolder`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EraFolderApp {
+    pub display_name: &'static str,
+    pub launch_token: &'static str,
+    pub catalog_id: &'static str,
+    pub version_tag: Option<&'static str>,
+}
+
+/// Returns **every** catalog application for the Windows XP (32-bit and x64) showcase desktop
+/// with zero omissions: all 117 `APP_CATALOG` entries (covering all 104 `.vab` bundles) plus
+/// all `EXTRA_CATALOG_ENTRIES` (modern AI/dev apps, DOOM, Control Panel, etc.).
+pub fn xp_desktop_showcase_entries() -> Vec<FullCatalogEntry> {
+    let all = all_entries_for_edition(6);
+    let priority_ids: &[&str] = &[
+        "iexplore",
+        "antigravity",
+        "claude",
+        "vscode",
+        "cursor",
+        "opencode",
+        "vesktop",
+        "prism-launcher",
+        "wmplayer",
+        "moviemk",
+        "blender",
+        "gimp",
+        "inkscape",
+        "audacity",
+        "cavestory",
+        "nethack",
+        "doom",
+        "idafree",
+        "dev-cpp",
+        "borland",
+        "notepadpp",
+        "vlc",
+        "winamp",
+        "milkytracker",
+        "kmforwin2k",
+        "lynx",
+        "picoxt",
+        "freeciv",
+        "cinebench",
+        "xaos",
+        "winzip",
+        "pinball",
+        "winmine",
+        "sol",
+        "freecell",
+        "mspaint",
+        "notepad",
+        "calc",
+        "cmd",
+        "taskmgr",
+        "regedit",
+        "charmap",
+    ];
+    let mut out = Vec::with_capacity(all.len());
+    let mut added = vec![false; all.len()];
+    for &pid in priority_ids {
+        for (idx, entry) in all.iter().enumerate() {
+            if !added[idx] && entry.id == pid {
+                out.push(*entry);
+                added[idx] = true;
+            }
+        }
+    }
+    for (idx, entry) in all.iter().enumerate() {
+        if !added[idx] {
+            out.push(*entry);
+            added[idx] = true;
+        }
+    }
+    out
+}
+
+/// Returns every launchable program belonging to `era`, including distinct versioned
+/// builds across eras (such as Blender 1.60 and Blender 2.04 on Windows 2000).
+pub fn era_folder_apps(era: WindowsEraFolder) -> Vec<EraFolderApp> {
+    let mut out: Vec<EraFolderApp> = Vec::new();
+    match era {
+        WindowsEraFolder::Win101 | WindowsEraFolder::Win203 => {
+            out.extend_from_slice(&[
+                EraFolderApp { display_name: "MS-DOS Executive", launch_token: "winfile.exe", catalog_id: "winfile", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Control Panel", launch_token: "control.exe", catalog_id: "control", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Notepad", launch_token: "notepad.exe", catalog_id: "notepad", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Write", launch_token: "wordpad.exe", catalog_id: "wordpad", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Paint", launch_token: "mspaint.exe", catalog_id: "mspaint", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Calculator", launch_token: "calc.exe", catalog_id: "calc", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Cardfile", launch_token: "cardfile.exe", catalog_id: "cardfile", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Clock", launch_token: "clock.exe", catalog_id: "clock", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Terminal", launch_token: "hypertrm.exe", catalog_id: "hypertrm", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Reversi", launch_token: "reversi.exe", catalog_id: "reversi", version_tag: Some("1.x/2.x") },
+                EraFolderApp { display_name: "Clipboard", launch_token: "clipbrd.exe", catalog_id: "clipbrd", version_tag: Some("1.x/2.x") },
+            ]);
+            return out;
+        }
+        WindowsEraFolder::Win30 => {
+            out.extend_from_slice(&[
+                EraFolderApp { display_name: "Program Manager", launch_token: "progman.exe", catalog_id: "progman", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "File Manager", launch_token: "winfile.exe", catalog_id: "winfile", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Control Panel", launch_token: "control.exe", catalog_id: "control", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Notepad", launch_token: "notepad.exe", catalog_id: "notepad", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Write", launch_token: "wordpad.exe", catalog_id: "wordpad", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Paintbrush", launch_token: "mspaint.exe", catalog_id: "mspaint", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Calculator", launch_token: "calc.exe", catalog_id: "calc", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Cardfile", launch_token: "cardfile.exe", catalog_id: "cardfile", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Clock", launch_token: "clock.exe", catalog_id: "clock", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Solitaire", launch_token: "sol.exe", catalog_id: "sol", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Reversi", launch_token: "reversi.exe", catalog_id: "reversi", version_tag: Some("3.0") },
+                EraFolderApp { display_name: "Clipboard Viewer", launch_token: "clipbrd.exe", catalog_id: "clipbrd", version_tag: Some("3.0") },
+            ]);
+            return out;
+        }
+        WindowsEraFolder::WinNt31 => {
+            out.extend_from_slice(&[
+                EraFolderApp { display_name: "Program Manager", launch_token: "progman.exe", catalog_id: "progman", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "File Manager", launch_token: "winfile.exe", catalog_id: "winfile", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Command Prompt", launch_token: "cmd.exe", catalog_id: "cmd", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Control Panel", launch_token: "control.exe", catalog_id: "control", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Notepad", launch_token: "notepad.exe", catalog_id: "notepad", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Write", launch_token: "wordpad.exe", catalog_id: "wordpad", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Paintbrush", launch_token: "mspaint.exe", catalog_id: "mspaint", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Calculator", launch_token: "calc.exe", catalog_id: "calc", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Cardfile", launch_token: "cardfile.exe", catalog_id: "cardfile", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Clock", launch_token: "clock.exe", catalog_id: "clock", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Minesweeper", launch_token: "winmine.exe", catalog_id: "winmine", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Solitaire", launch_token: "sol.exe", catalog_id: "sol", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "FreeCell", launch_token: "freecell.exe", catalog_id: "freecell", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Registry Editor", launch_token: "regedit.exe", catalog_id: "regedit", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Character Map", launch_token: "charmap.exe", catalog_id: "charmap", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "ClipBook Viewer", launch_token: "clipbrd.exe", catalog_id: "clipbrd", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Media Player", launch_token: "mplay32.exe", catalog_id: "mplay32", version_tag: Some("NT 3.1") },
+                EraFolderApp { display_name: "Volume Control", launch_token: "sndvol32.exe", catalog_id: "sndvol32", version_tag: Some("NT 3.1") },
+            ]);
+            return out;
+        }
+        _ => {}
+    }
+
+    if let Some(edition) = era.catalog_edition() {
+        for entry in APP_CATALOG {
+            if entry.is_available_on(edition) {
+                let token = entry
+                    .pe_bundle_for_edition(edition)
+                    .unwrap_or(entry.exe_name);
+                out.push(EraFolderApp {
+                    display_name: entry.display_name,
+                    launch_token: token,
+                    catalog_id: entry.id,
+                    version_tag: None,
+                });
+            }
+        }
+        // Distinct versioned builds preserved per era (e.g. Blender 1.60 & 2.04 on Win2k,
+        // WinZip 6.3 on Win95/98 vs 10.0 on Win2k, PCE Xenix CGA/MDA, modern suite on Win10/11).
+        match era {
+            WindowsEraFolder::Win2000 => {
+                out.push(EraFolderApp { display_name: "Blender 1.60", launch_token: "vapp-blender@win2k-1.60", catalog_id: "blender", version_tag: Some("1.60") });
+                out.push(EraFolderApp { display_name: "Blender 2.04", launch_token: "vapp-blender@win2k-2.04", catalog_id: "blender", version_tag: Some("2.04") });
+                out.push(EraFolderApp { display_name: "WinZip 10.0", launch_token: "vapp-winzip@win2k", catalog_id: "winzip", version_tag: Some("10.0") });
+                out.push(EraFolderApp { display_name: "Delphi 6", launch_token: "vapp-borland@win2k", catalog_id: "borland", version_tag: Some("6") });
+                out.push(EraFolderApp { display_name: "PCE Xenix (CGA)", launch_token: "vapp-pce@win2k", catalog_id: "pce", version_tag: Some("CGA") });
+                out.push(EraFolderApp { display_name: "PCE Xenix (MDA)", launch_token: "vapp-pce@win2k", catalog_id: "pce", version_tag: Some("MDA") });
+            }
+            WindowsEraFolder::Win95 | WindowsEraFolder::Win98 => {
+                out.push(EraFolderApp { display_name: "WinZip 6.3", launch_token: "vapp-winzip@win95", catalog_id: "winzip", version_tag: Some("6.3") });
+            }
+            WindowsEraFolder::Win10 | WindowsEraFolder::Win11 => {
+                for extra in EXTRA_CATALOG_ENTRIES {
+                    if extra.host_bundle_id.is_some() || extra.id == "doom" {
+                        out.push(EraFolderApp {
+                            display_name: extra.display_name,
+                            launch_token: extra.host_launch_token(),
+                            catalog_id: extra.id,
+                            version_tag: Some(era.label()),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Returns the complete catalog grouped cleanly into the 7 [`AppMenuGroup`] folders,
 /// sorted alphabetically by display name within each group.
 pub fn all_apps_grouped(edition_id: u32) -> Vec<AppMenuGroupSection> {
@@ -1436,5 +1730,99 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn xp_desktop_showcase_includes_100_percent_of_catalog_apps_with_zero_omissions() {
+        let all_xp = all_entries_for_edition(6);
+        let showcase = xp_desktop_showcase_entries();
+        assert_eq!(
+            showcase.len(),
+            all_xp.len(),
+            "XP showcase desktop must include 100% of catalog apps with zero omissions"
+        );
+        for entry in &all_xp {
+            assert!(
+                showcase.iter().any(|s| s.id == entry.id),
+                "missing catalog app {:?} ({}) from XP showcase desktop",
+                entry.id,
+                entry.display_name
+            );
+        }
+        // Verify key flagship apps across all categories are present on XP desktop.
+        for must_have in [
+            "antigravity",
+            "claude",
+            "vscode",
+            "iexplore",
+            "wmplayer",
+            "moviemk",
+            "blender",
+            "gimp",
+            "inkscape",
+            "audacity",
+            "cavestory",
+            "nethack",
+            "idafree",
+            "dev-cpp",
+            "borland",
+            "notepadpp",
+            "vlc",
+            "winamp",
+            "milkytracker",
+            "kmforwin2k",
+            "lynx",
+            "picoxt",
+            "freeciv",
+            "cinebench",
+            "xaos",
+            "winzip",
+            "pinball",
+            "winmine",
+            "sol",
+            "freecell",
+            "mspaint",
+            "notepad",
+            "calc",
+            "cmd",
+            "taskmgr",
+            "regedit",
+            "charmap",
+        ] {
+            assert!(
+                showcase.iter().any(|s| s.id == must_have),
+                "required showcase app {must_have:?} missing from xp_desktop_showcase_entries()"
+            );
+        }
+    }
+
+    #[test]
+    fn all_16_other_windows_era_folders_exist_and_populate_programs() {
+        assert_eq!(WindowsEraFolder::ALL.len(), 16);
+        for era in WindowsEraFolder::ALL {
+            let apps = era_folder_apps(era);
+            assert!(
+                !apps.is_empty(),
+                "era folder {:?} ({}) must list launchable programs",
+                era,
+                era.label()
+            );
+            if let Some(ed) = era.catalog_edition() {
+                for entry in APP_CATALOG {
+                    if entry.is_available_on(ed) {
+                        assert!(
+                            apps.iter().any(|a| a.catalog_id == entry.id),
+                            "APP_CATALOG entry {:?} missing from era folder {}",
+                            entry.id,
+                            era.label()
+                        );
+                    }
+                }
+            }
+        }
+        // Verify multi-version builds exist in Windows 2000 folder (Blender 1.60 & Blender 2.04).
+        let w2k = era_folder_apps(WindowsEraFolder::Win2000);
+        assert!(w2k.iter().any(|a| a.display_name == "Blender 1.60"));
+        assert!(w2k.iter().any(|a| a.display_name == "Blender 2.04"));
     }
 }

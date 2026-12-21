@@ -391,17 +391,61 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
     const char *vsArgs = (vsTgt == elecHost)
         ? "\"C:\\VIBEOS\\electron-apps\\vscode\\app.asar\"" : "";
 
+    const char *winApps[][2] = {
+        { "Notepad",        "C:\\WINDOWS\\system32\\notepad.exe" },
+        { "Paint",          "C:\\WINDOWS\\system32\\mspaint.exe" },
+        { "Calculator",     "C:\\WINDOWS\\system32\\calc.exe" },
+        { "Command Prompt", "C:\\WINDOWS\\system32\\cmd.exe" },
+        { "Task Manager",   "C:\\WINDOWS\\system32\\taskmgr.exe" },
+        { "Registry Editor","C:\\WINDOWS\\regedit.exe" },
+        { "Character Map",  "C:\\WINDOWS\\system32\\charmap.exe" },
+        { "About Windows",  "C:\\WINDOWS\\system32\\winver.exe" },
+        { "ClipBook Viewer","C:\\WINDOWS\\system32\\clipbrd.exe" },
+        { "Volume Control", "C:\\WINDOWS\\system32\\sndvol32.exe" },
+        { "Media Player",   "C:\\WINDOWS\\system32\\mplay32.exe" },
+        { "Solitaire",      "C:\\WINDOWS\\system32\\sol.exe" },
+        { "Minesweeper",    "C:\\WINDOWS\\system32\\winmine.exe" },
+        { "FreeCell",       "C:\\WINDOWS\\system32\\freecell.exe" },
+        { "Spider Solitaire","C:\\WINDOWS\\system32\\spider.exe" },
+        { "Hearts",         "C:\\WINDOWS\\system32\\mshearts.exe" },
+        { "WordPad",        "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe" },
+        { "Windows Media Player", "C:\\Program Files\\Windows Media Player\\wmplayer.exe" },
+        { "Movie Maker",    "C:\\Program Files\\Movie Maker\\moviemk.exe" },
+        { "Pinball",        "C:\\Program Files\\Windows NT\\Pinball\\pinball.exe" },
+        { NULL, NULL }
+    };
+    const char *eraFolders[] = {
+        "Windows 1.01", "Windows 2.03", "Windows 3.0", "Windows 3.1",
+        "Windows 95", "Windows 98", "Windows ME",
+        "Windows NT 3.1", "Windows NT 3.51", "Windows NT 4.0",
+        "Windows 2000", "Windows Vista", "Windows 7", "Windows 8.1",
+        "Windows 10", "Windows 11",
+        NULL
+    };
+    int ai, ei;
+
     if (prefDesk && prefDesk[0]) {
         upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Supermium",         "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
         upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Claude",            claudeTgt, claudeArgs, clIco);
-        if (agTgt == elecHost) {
-            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Antigravity",   agTgt,     agArgs,     agIco);
-        }
-        if (vsTgt == elecHost) {
-            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "VS Code",       vsTgt,     vsArgs,     vsIco);
-        }
+        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Antigravity",       agTgt,     agArgs,     agIco);
+        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "VS Code",           vsTgt,     vsArgs,     vsIco);
         upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "SkiFree",           "C:\\VIBEOS\\skifree.exe",           "", "C:\\VIBEOS\\skifree.exe");
         upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Internet Explorer", ieTarget,                            "", ieTarget);
+
+        for (ai = 0; winApps[ai][0]; ai++) {
+            if (file_exists(winApps[ai][1])) {
+                upsert_desktop_shortcut(userDesk, commDesk, prefDesk, winApps[ai][0], winApps[ai][1], "", winApps[ai][1]);
+            }
+        }
+
+        /* Create versioned Windows era folders directly on the Desktop. */
+        for (ei = 0; eraFolders[ei]; ei++) {
+            char fdir[MAX_PATH];
+            s_copy(fdir, sizeof(fdir), prefDesk);
+            s_cat(fdir, sizeof(fdir), "\\");
+            s_cat(fdir, sizeof(fdir), eraFolders[ei]);
+            CreateDirectoryA(fdir, NULL);
+        }
 
         /* Also update Microsoft Edge shortcut if already present on Desktop */
         char edgeU[MAX_PATH], edgeC[MAX_PATH];

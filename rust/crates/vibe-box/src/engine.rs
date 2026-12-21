@@ -150,6 +150,8 @@ pub struct RustEngine {
 	/// True while an unblanked guest (e.g. ReactOS) still needs one delayed bottom-right park
 	/// nudge after ~350 ms of execution so it actually processes the mouse IRQ after restore.
 	delayed_park_pending: bool,
+	/// Userspace SLIRP NAT + HTTP/HTTPS-bridging proxy (10.0.2.2:8080) connected to the active guest NIC.
+	net: crate::net_backend::SlirpNatStack,
 }
 
 struct SharedDiskBase(std::sync::Arc<std::sync::Mutex<vibe_dev::disk::DiskData>>);
@@ -177,6 +179,10 @@ impl RustEngine {
 			.map(|(&drv, d)| (drv, d.read_only, d.sector_size, std::sync::Arc::clone(&d.data)))
 			.collect();
 		disk_bases.sort_by_key(|(drv, _, _, _)| *drv);
+		let net_mode = match std::env::var("VIBEBOX_NET").ok().as_deref() {
+			Some(spec) => crate::net_backend::NetBackendMode::from_spec(spec),
+			None => crate::net_backend::NetBackendMode::HostNat,
+		};
 		let mut engine = RustEngine {
 			m,
 			disk_bases,
@@ -192,9 +198,20 @@ impl RustEngine {
 			last_cursor_shape: None,
 			needs_cursor_erase_nudge: true,
 			delayed_park_pending: true,
+			net: crate::net_backend::SlirpNatStack::new(net_mode),
 		};
 		engine.poll_guest_cursor_suppression();
 		engine
+	}
+
+	/// Pumps Ethernet frames between the active guest NIC (E1000/NE2000) and `SlirpNatStack`.
+	pub fn pump_net(&mut self) {
+		while let Some(frame) = self.m.poll_net_tx() {
+			self.net.rx_guest_frame(&frame);
+		}
+		for reply in self.net.poll_tx_frames() {
+			let _ = self.m.push_net_rx(&reply);
+		}
 	}
 
 	/// Enables or disables the legacy `guest_windows::detect` RAM scan (useful for skipping
@@ -335,6 +352,7 @@ impl Engine for RustEngine {
 			self.poll_guest_cursor_suppression();
 		}
 		let s = self.m.run_instructions(n);
+		self.pump_net();
 		RunStats { instructions: s.instructions, elapsed: s.elapsed, halted: s.halted }
 	}
 
@@ -349,6 +367,7 @@ impl Engine for RustEngine {
 			// Run within `deadline` even while waiting for `PARK_AFTER_INSTRUCTIONS` so
 			// idle presets keep sleeping in HLT instead of ignoring `deadline` on virtual time.
 			let s = self.m.run_until(deadline);
+			self.pump_net();
 			total_instr += s.instructions;
 			if self.delayed_park_pending
 				&& self.host_cursor_active
