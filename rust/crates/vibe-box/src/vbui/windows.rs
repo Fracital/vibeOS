@@ -288,7 +288,11 @@ pub fn set_vm_cursor_bitmap(
 	if rgba.len() != expected {
 		return;
 	}
+	if !rgba.chunks_exact(4).any(|p| p[3] > 0) {
+		return;
+	}
 	let key = vm_name.trim().to_ascii_lowercase();
+	let fallback = gdk::Cursor::from_name("default", None);
 	let raw = crate::win_cursors::DecodedCursor {
 		width: w,
 		height: h,
@@ -314,7 +318,7 @@ pub fn set_vm_cursor_bitmap(
 							&bytes,
 							(scaled.width * 4) as usize,
 						);
-						let cur = gdk::Cursor::from_texture(&texture, scaled.hot_x, scaled.hot_y, None);
+						let cur = gdk::Cursor::from_texture(&texture, scaled.hot_x, scaled.hot_y, fallback.as_ref());
 						cached = Some((scale, cur.clone()));
 						cur
 					}
@@ -328,7 +332,7 @@ pub fn set_vm_cursor_bitmap(
 						&bytes,
 						(scaled.width * 4) as usize,
 					);
-					let cur = gdk::Cursor::from_texture(&texture, scaled.hot_x, scaled.hot_y, None);
+					let cur = gdk::Cursor::from_texture(&texture, scaled.hot_x, scaled.hot_y, fallback.as_ref());
 					cached = Some((scale, cur.clone()));
 					cur
 				};

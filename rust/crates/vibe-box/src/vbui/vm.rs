@@ -650,7 +650,11 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 					);
 				}
 			}
-		} else if !have_cursor_bitmap {
+		} else {
+			if have_cursor_bitmap {
+				have_cursor_bitmap = false;
+				last_cursor = None;
+			}
 			let cur = e.cursor_name().filter(|&c| !c.is_empty() && c != "none" && c != "auto");
 			if cur != last_cursor {
 				last_cursor = cur;

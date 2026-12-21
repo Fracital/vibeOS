@@ -812,17 +812,21 @@ fn decode_color_cursor(
 
 	if bpp_bytes >= 4 {
 		let mut has_alpha = false;
+		let mut has_rgb = false;
 		for y in 0..h {
 			let row = &color.bytes[y * stride..(y + 1) * stride];
 			for x in 0..w {
-				if row[x * 4 + 3] != 0 {
+				let off = x * 4;
+				if row[off + 3] != 0 {
 					has_alpha = true;
-					break;
+				}
+				if row[off] != 0 || row[off + 1] != 0 || row[off + 2] != 0 {
+					has_rgb = true;
 				}
 			}
-			if has_alpha {
-				break;
-			}
+		}
+		if !has_alpha && !has_rgb && use_mask.is_none() {
+			return None;
 		}
 		for y in 0..h {
 			let row = &color.bytes[y * stride..(y + 1) * stride];
@@ -913,6 +917,9 @@ fn decode_color_cursor(
 		return None;
 	}
 
+	if !rgba.chunks_exact(4).any(|p| p[3] > 0) {
+		return None;
+	}
 	let hx = hot_x.clamp(0, width.saturating_sub(1) as i32);
 	let hy = hot_y.clamp(0, height.saturating_sub(1) as i32);
 	Some((width, height, hx, hy, rgba))
@@ -1905,7 +1912,7 @@ impl ModernCursorSuppressor {
 			} else if log_lo >= 0x8000_0000 && (rec.pa & 0xFFF) == (log_lo as usize & 0xFFF) {
 				if let Some(Some(obj)) = self.by_va.get(&log_lo) {
 					if obj.id == rec.id {
-						anchor = Some((log_lo, 0, rec.pa));
+						anchor = Some((log_lo, if is64 { log_hi } else { 0 }, rec.pa));
 						break;
 					}
 				}
@@ -2360,6 +2367,19 @@ impl NtLogicalCursorSuppressor {
 
 	pub fn blanked_count(&self) -> usize {
 		self.blanked.len()
+	}
+
+	pub fn active_cursor_shape(&self, ram: &[u8]) -> Option<ModernCursorShape> {
+		let (root, layout) = (self.page_root?, self.layout?);
+		let va = self.active_log_va?;
+		let id = Self::cursor_id(ram, root, layout, va)?;
+		let name = modern_ocr_name(id)?;
+		Some(ModernCursorShape {
+			resource_id: id,
+			name: Some(name),
+			hidden: false,
+			animated: id == 32514 || id == 32650,
+		})
 	}
 
 	pub fn active_cursor_image(&self) -> Option<(u32, u32, i32, i32, &[u8])> {
@@ -5065,8 +5085,10 @@ impl MouseEngine {
 		{
 			self.winnt35_cursor.sync(ram, cpu_cr3, active);
 		}
-		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
+		let shape = if is_legacy_era || self.winnt35_cursor.is_suppressed() {
 			None
+		} else if self.nt_logical_cursor.is_suppressed() {
+			self.nt_logical_cursor.active_cursor_shape(ram)
 		} else {
 			self.modern_cursor.read(ram, pos, active)
 		};
@@ -5124,8 +5146,10 @@ impl MouseEngine {
 		{
 			self.winnt35_cursor.sync(ram, cpu_cr3, active);
 		}
-		let shape = if is_legacy_era || self.nt_logical_cursor.is_suppressed() || self.winnt35_cursor.is_suppressed() {
+		let shape = if is_legacy_era || self.winnt35_cursor.is_suppressed() {
 			None
+		} else if self.nt_logical_cursor.is_suppressed() {
+			self.nt_logical_cursor.active_cursor_shape(ram)
 		} else {
 			self.modern_cursor.suppress_immediately(ram, pos, active)
 		};
@@ -6923,5 +6947,20 @@ mod tests {
 		assert_eq!((img.0, img.1), (32, 32));
 		assert_eq!(&img.4[0..4], &[0, 0, 0, 255], "saved original pixel (0,0) decoded as opaque black");
 		assert_eq!(&img.4[4..8], &[0, 0, 0, 0], "pixel (1,0) decoded as transparent");
+	}
+
+	#[test]
+	fn decode_color_cursor_rejects_all_transparent_32bpp_bitmap() {
+		let blank = SavedSurfaceBitmap {
+			width: 4,
+			height: 4,
+			ldelta: 16,
+			bytes: vec![0u8; 4 * 16],
+			is_mono_mask: false,
+		};
+		assert!(
+			decode_color_cursor(&blank, None, 0, 0).is_none(),
+			"all-transparent 32bpp bitmap must not be emitted as an invisible host cursor"
+		);
 	}
 }
