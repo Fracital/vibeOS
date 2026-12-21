@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+NT51="/home/dev/src/NT5.1/Source/XPSP1/NT"
+EXP="${NT51}/shell/explorer"
+OUT_DIR="${HERE}/out"
+OBJ_DIR="${OUT_DIR}/obj_explorer"
+LLD="/home/dev/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
+
+node "${HERE}/prepare_sdk_overlay.mjs"
+mkdir -p "${OBJ_DIR}"
+ln -sf "${NT51}/public/sdk/inc/schemadef.h" "${OUT_DIR}/sdk_overlay/SchemaDef.h"
+# Align g_fCleanBoot linkage between runonce.h and cabinet.h without editing NT5.1.
+sed 's/^extern BOOL g_fCleanBoot;/#ifdef __cplusplus\nextern "C" BOOL g_fCleanBoot;\n#else\nextern BOOL g_fCleanBoot;\n#endif/' "${NT51}/shell/inc/runonce.h" > "${OUT_DIR}/sdk_overlay/runonce.h"
+# Inject shlapip.h (NISP_*) and shlwapi.h (QITAB) into an overlay copy of cabinet.h.
+{
+  cat "${NT51}/shell/explorer/cabinet.h"
+  echo '#include <shlwapi.h>'
+  echo '#include <shlapip.h>'
+} > "${OUT_DIR}/sdk_overlay/cabinet.h"
+
+CLANG_INC="$(clang-19 -print-resource-dir)/include"
+
+COMMON_FLAGS=(
+  --target=wasm32-unknown-unknown
+  -fms-extensions
+  -fms-compatibility
+  -fdelayed-template-parsing
+  -fshort-wchar
+  -Os
+  -nostdinc
+  -isystem "${CLANG_INC}"
+  -fno-builtin
+  -D_X86_ -D_M_IX86 -D_MSC_VER=1300
+  -D_WIN32 -DWIN32 -DNT -D_WIN32_WINNT=0x0501 -DWINVER=0x0501 -D_WIN32_IE=0x0600
+  -DUXCTRL_VERSION=0x0100 -D_USRDLL
+  -D_ATL_NO_UUIDOF
+  -DUNICODE -D_UNICODE
+  '-D__try=if(1)'
+  '-D__except(x)=else if(0)'
+  '-D__finally=if(1)'
+  '-D__leave=break'
+  -Wno-everything
+  -include "${HERE}/sdk_preinc.h"
+  -I"${OUT_DIR}/sdk_overlay"
+  -I"${EXP}"
+  -I"${NT51}/shell/inc"
+  -I"${NT51}/public/sdk/inc"
+  -I"${NT51}/public/sdk/inc/crt"
+  -I"${NT51}/public/sdk/inc/atl30"
+  -I"${NT51}/public/internal/shell/inc"
+  -I"${NT51}/public/internal/base/inc"
+  -I"${NT51}/public/internal/windows/inc"
+  -I"${NT51}/public/internal/com/inc"
+  -I"${NT51}/public/internal/ds/inc"
+)
+
+SRCS=(
+  muext.c
+  dllload.c
+  libx.cpp
+  debug.cpp
+  classfac.cpp
+  ssomgr.cpp
+  traycmn.cpp
+  trayitem.cpp
+  trayclok.cpp
+  trayreg.cpp
+  taskbar.cpp
+  startmnu.cpp
+  util.cpp
+)
+
+OK=()
+FAIL=()
+for f in "${SRCS[@]}"; do
+  extra=()
+  if [[ "${f}" == *.cpp ]]; then
+    extra=(-fno-rtti -fno-exceptions)
+  fi
+  echo "[nt51-explorer] compiling ${f}"
+  if clang-19 "${COMMON_FLAGS[@]}" -iquote "${OUT_DIR}/sdk_overlay" "${extra[@]}" -c "${EXP}/${f}" -o "${OBJ_DIR}/${f%.*}.o"; then
+    echo "  -> OK: ${f}"
+    OK+=("${f}")
+  else
+    echo "  -> FAIL: ${f}"
+    FAIL+=("${f}")
+  fi
+done
+
+echo "[nt51-explorer] summary: OK=${#OK[@]} (${OK[*]:-none}) FAIL=${#FAIL[@]} (${FAIL[*]:-none})"
