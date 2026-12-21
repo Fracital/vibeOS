@@ -1,0 +1,11 @@
+[package]
+name = "vibe-cfb-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "OLE2 Compound File Binary (CFB v3/v4) header, DIFAT, FAT, MiniFAT, directory, and stream parser ported from src/nt/msiexec.ts to standalone wasm32 (zero imports)"
+
+[lib]
+# cdylib for public/vibedos-wasm/vibe-cfb.wasm (tooling/build-vibe-cfb-wasm.sh), rlib for unit tests
+crate-type = ["cdylib", "rlib"]

@@ -17,6 +17,7 @@
 // - vibe-font.wasm (TrueType/bitmap glyph rasterizer)
 // - vibe-ne.wasm (Win16 NE binary parser & relocation patcher)
 // - vibe-ico.wasm (ICO/CUR/DIB+AND-mask icon frame decoder)
+// - vibe-cfb.wasm (OLE2/CFB compound binary parser)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
@@ -37,6 +38,7 @@ import { initDwmWasmFromUrl, isDwmWasmEnabled } from './dwmWasm';
 import { initFontWasmFromUrl, isFontWasmEnabled } from '../fontWasm';
 import { initNeWasmFromUrl, isNeWasmEnabled } from '../win16/neWasm';
 import { initIcoWasmFromUrl, isIcoWasmEnabled } from './icoWasm';
+import { initCfbWasmFromUrl, isCfbWasmEnabled } from '../cfbWasm';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -58,6 +60,7 @@ export const OS_WASM_PATHS = {
 	font: '/vibedos-wasm/vibe-font.wasm',
 	ne: '/vibedos-wasm/vibe-ne.wasm',
 	ico: '/vibedos-wasm/vibe-ico.wasm',
+	cfb: '/vibedos-wasm/vibe-cfb.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
@@ -116,6 +119,7 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		font: isFontWasmEnabled(),
 		ne: isNeWasmEnabled(),
 		ico: isIcoWasmEnabled(),
+		cfb: isCfbWasmEnabled(),
 	};
 
 	const result: OsWasmInitResult = {
@@ -137,6 +141,7 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		font: false,
 		ne: false,
 		ico: false,
+		cfb: false,
 	};
 
 	const keys = Object.keys(enabled) as OsWasmModuleKey[];
@@ -169,6 +174,7 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		font: enabled.font ? initFontWasmFromUrl(urlFor('font'), resolve).then((v) => v !== null) : Promise.resolve(false),
 		ne: enabled.ne ? initNeWasmFromUrl(urlFor('ne'), resolve).then((v) => v !== null) : Promise.resolve(false),
 		ico: enabled.ico ? initIcoWasmFromUrl(urlFor('ico'), resolve).then((v) => v !== null) : Promise.resolve(false),
+		cfb: enabled.cfb ? initCfbWasmFromUrl(urlFor('cfb'), resolve).then((v) => v !== null) : Promise.resolve(false),
 	};
 
 	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));

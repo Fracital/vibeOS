@@ -1,0 +1,10 @@
+[package]
+name = "vibe-mshearts-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows XP Hearts (mshearts.exe) 4-player trick winner, legal play validator, pass direction rotation, and Shoot-the-Moon scoring engine ported to Rust and compiled to standalone wasm32 (zero imports)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

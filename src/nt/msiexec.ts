@@ -5,6 +5,7 @@
 import { NtRegistry } from './registry';
 import type { RegValue } from './types';
 import { RegValueType } from './types';
+import { wasmParseCfb } from './cfbWasm';
 
 export const CFB_SIGNATURE = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 export const MSCF_SIGNATURE = new Uint8Array([0x4d, 0x53, 0x43, 0x46]); // 'MSCF'
@@ -363,6 +364,15 @@ export function parseMsiCommandLine(input: string | string[]): MsiCommandLine {
 }
 
 export function parseCfb(bytes: Uint8Array): CfbDocument {
+	const wasmRes = wasmParseCfb(bytes, decodeMsiStreamName);
+	if (wasmRes !== null) {
+		if (!wasmRes.ok) throw new Error(wasmRes.errorMessage);
+		return wasmRes.document;
+	}
+	return parseCfbTs(bytes);
+}
+
+export function parseCfbTs(bytes: Uint8Array): CfbDocument {
 	if (bytes.length < 512) {
 		throw new Error('CFB buffer too small (< 512 bytes)');
 	}

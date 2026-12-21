@@ -2508,6 +2508,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-cfb-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-charmap-wasm"
 version = "0.1.0"
 

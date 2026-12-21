@@ -152,6 +152,29 @@ const modules = [
 		checkMissingTool: checkRustWasmTarget,
 	},
 	{
+		name: 'vibe-cfb.wasm',
+		script: 'tooling/build-vibe-cfb-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-sndrec.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-sndrec-wasm', 'vibe-sndrec.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-magnify.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-magnify-wasm', 'vibe-magnify.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-mshearts.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-mshearts-wasm', 'vibe-mshearts.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
 		name: 'vibe-ne.wasm',
 		script: 'tooling/build-vibe-ne-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,
