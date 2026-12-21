@@ -2836,6 +2836,19 @@ impl Engine for KvmEngine {
 		self.m.board.hw.take_hwnd_syncs()
 	}
 
+	fn update_seamless_state(
+		&mut self,
+		enabled: bool,
+		windows: Vec<vibe_dev::seamless_bridge::HostWindowEntry>,
+		shortcuts: Vec<vibe_dev::seamless_bridge::HostShortcutEntry>,
+	) {
+		self.m.update_seamless_state(enabled, windows, shortcuts);
+	}
+
+	fn take_seamless_cmds(&mut self) -> Vec<vibe_dev::seamless_bridge::SeamlessGuestCmd> {
+		self.m.take_seamless_cmds()
+	}
+
 	fn cpu_state(&mut self) -> CpuState {
 		if self.cpu_dirty {
 			let _ = self.sync_kvm_to_cpu_light();

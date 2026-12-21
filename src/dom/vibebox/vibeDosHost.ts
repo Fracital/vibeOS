@@ -1686,7 +1686,7 @@ class VibeDosHostApp {
 					this.seamlessHostWidth = 0;
 					this.seamlessHostHeight = 0;
 				}
-				const bg = this.seamlessMode ? 'transparent' : '#000000';
+				const bg = '#000000';
 				document.documentElement.style.background = bg;
 				document.body.style.background = bg;
 				this.container.style.background = bg;

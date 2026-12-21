@@ -237,6 +237,109 @@ fn fs_host(name: &str, arg: &str) -> String {
 	}
 }
 
+fn seamless_host_call(
+	name: &str,
+	arg: &str,
+	registry: &crate::seamless_host::HostShortcutRegistry,
+) -> String {
+	let parsed = json::parse(arg).unwrap_or(json::Json::Null);
+	match name {
+		"seamless.monitors" => {
+			let b = crate::seamless_host::query_monitors();
+			format!(
+				"{{\"ok\":true,\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"monitorCount\":{}}}",
+				b.x, b.y, b.width, b.height, b.monitor_count
+			)
+		}
+		"seamless.windows" => {
+			let wins = crate::seamless_host::discover_x11_windows(None);
+			let mut out = String::from("{\"ok\":true,\"windows\":[");
+			for (i, w) in wins.iter().enumerate() {
+				if i > 0 {
+					out.push(',');
+				}
+				out.push_str(&format!(
+					"{{\"hostWid\":{},\"title\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"flags\":{}}}",
+					w.host_wid,
+					json::quote(&w.title),
+					w.x,
+					w.y,
+					w.w,
+					w.h,
+					w.flags
+				));
+			}
+			out.push_str("]}");
+			out
+		}
+		"seamless.shortcuts" => {
+			let mut out = String::from("{\"ok\":true,\"shortcuts\":[");
+			for (i, sc) in registry.list().iter().enumerate() {
+				if i > 0 {
+					out.push(',');
+				}
+				out.push_str(&format!(
+					"{{\"id\":{},\"name\":{},\"exec\":{},\"icon\":{}}}",
+					json::quote(&sc.id),
+					json::quote(&sc.name),
+					json::quote(&sc.exec),
+					json::quote(&sc.icon)
+				));
+			}
+			out.push_str("]}");
+			out
+		}
+		"seamless.launch" => {
+			let target = parsed
+				.get("target")
+				.and_then(|v| v.as_str())
+				.or_else(|| parsed.get("id").and_then(|v| v.as_str()))
+				.unwrap_or("");
+			let normalized = if target.starts_with(crate::seamless_host::HOST_EXEC_PREFIX) {
+				target.to_string()
+			} else {
+				format!("{}{}", crate::seamless_host::HOST_EXEC_PREFIX, target)
+			};
+			match registry.launch(&normalized) {
+				Ok(pid) => format!("{{\"ok\":true,\"pid\":{pid}}}"),
+				Err(e) => format!("{{\"ok\":false,\"error\":{}}}", json::quote(&e)),
+			}
+		}
+		"seamless.takeover" => {
+			let enabled = parsed.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+			let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+			glib::MainContext::default().invoke(move || {
+				windows::set_seamless_takeover(&id, enabled);
+			});
+			format!("{{\"ok\":true,\"enabled\":{enabled}}}")
+		}
+		"seamless.windowAction" => {
+			let action = parsed.get("action").and_then(|v| v.as_str()).unwrap_or("");
+			let wid = parsed.get("wid").and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
+			if wid == 0 {
+				return "{\"ok\":false,\"error\":\"missing wid\"}".to_string();
+			}
+			let ok = match action {
+				"focus" => crate::seamless_host::focus_x11_window(wid),
+				"minimize" => crate::seamless_host::minimize_x11_window(wid),
+				"maximize" => crate::seamless_host::maximize_x11_window(wid),
+				"restore" => crate::seamless_host::restore_x11_window(wid),
+				"close" => crate::seamless_host::close_x11_window(wid),
+				"moveResize" => {
+					let x = parsed.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
+					let y = parsed.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as i32;
+					let w = parsed.get("w").and_then(|v| v.as_f64()).unwrap_or(1.0) as i32;
+					let h = parsed.get("h").and_then(|v| v.as_f64()).unwrap_or(1.0) as i32;
+					crate::seamless_host::move_resize_x11_window(wid, x, y, w, h)
+				}
+				_ => return format!("{{\"ok\":false,\"error\":{}}}", json::quote(&format!("unknown action {action}"))),
+			};
+			format!("{{\"ok\":{ok}}}")
+		}
+		_ => format!("{{\"ok\":false,\"error\":{}}}", json::quote(&format!("unknown host call {name}"))),
+	}
+}
+
 pub fn run(profile: Option<String>) -> Result<(), String> {
 	crate::check_graphical_display("vibebox gui")?;
 	let desktop_theme = crate::theme::detect_desktop_theme();
@@ -269,6 +372,24 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 	for name in ["fs.mkdir", "fs.writeFile", "fs.open", "app.launch"] {
 		let n = name.to_string();
 		hosts.push((name.into(), Box::new(move |arg: &str| fs_host(&n, arg))));
+	}
+	{
+		let shortcut_registry = Arc::new(crate::seamless_host::HostShortcutRegistry::scan_system());
+		for name in [
+			"seamless.monitors",
+			"seamless.windows",
+			"seamless.shortcuts",
+			"seamless.launch",
+			"seamless.takeover",
+			"seamless.windowAction",
+		] {
+			let n = name.to_string();
+			let reg = shortcut_registry.clone();
+			hosts.push((
+				name.into(),
+				Box::new(move |arg: &str| seamless_host_call(&n, arg, &reg)),
+			));
+		}
 	}
 
 	let mut spec = AppSpec::new("vibebox", public_root(), html);

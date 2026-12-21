@@ -31,6 +31,11 @@ enum Cmd {
 	Screenshot(Sender<Option<(u32, u32, Vec<u32>)>>),
 	Restore(Vec<u8>, Sender<Result<(), String>>),
 	Resize(u32, u32),
+	Seamless {
+		enabled: bool,
+		windows: Vec<vibe_dev::seamless_bridge::HostWindowEntry>,
+		shortcuts: Vec<vibe_dev::seamless_bridge::HostShortcutEntry>,
+	},
 	Profiler {
 		include_debugger: bool,
 		mem_addr: Option<u64>,
@@ -153,6 +158,51 @@ impl Machines {
 				} else {
 					ok(self.send(&id, Cmd::Resize(w, h)))
 				}
+			}
+			"vm.seamless" => {
+				let enabled = a.get("enabled").and_then(Json::as_bool).unwrap_or(false);
+				let windows = a
+					.get("windows")
+					.map(Json::arr)
+					.map(|arr| {
+						arr.iter()
+							.filter_map(|v| {
+								let host_wid = v.get("hostWid").or_else(|| v.get("wid")).and_then(Json::as_f64)? as u64;
+								let title = v.get("title").and_then(Json::as_str).unwrap_or("").to_string();
+								let x = v.get("x").and_then(Json::as_f64).unwrap_or(0.0) as i32;
+								let y = v.get("y").and_then(Json::as_f64).unwrap_or(0.0) as i32;
+								let w = v.get("w").and_then(Json::as_f64).unwrap_or(0.0) as i32;
+								let h = v.get("h").and_then(Json::as_f64).unwrap_or(0.0) as i32;
+								let flags = v.get("flags").and_then(Json::as_f64).unwrap_or(0.0) as u32;
+								Some(vibe_dev::seamless_bridge::HostWindowEntry {
+									host_wid,
+									title,
+									x,
+									y,
+									w,
+									h,
+									flags,
+								})
+							})
+							.collect()
+					})
+					.unwrap_or_default();
+				let shortcuts = a
+					.get("shortcuts")
+					.map(Json::arr)
+					.map(|arr| {
+						arr.iter()
+							.filter_map(|v| {
+								let id = v.get("id").and_then(Json::as_str)?.to_string();
+								let name = v.get("name").and_then(Json::as_str).unwrap_or(&id).to_string();
+								let exec = v.get("exec").and_then(Json::as_str).unwrap_or("").to_string();
+								let icon = v.get("icon").and_then(Json::as_str).unwrap_or("").to_string();
+								Some(vibe_dev::seamless_bridge::HostShortcutEntry { id, name, exec, icon })
+							})
+							.collect()
+					})
+					.unwrap_or_default();
+				ok(self.send(&id, Cmd::Seamless { enabled, windows, shortcuts }))
 			}
 			"vm.profiler" => {
 				let include_debugger = a.get("includeDebugger").and_then(Json::as_bool).unwrap_or(false);
@@ -555,6 +605,9 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							// triggers a guest display mode switch.
 							resize_throttle.request(w, h, Instant::now());
 						}
+						Cmd::Seamless { enabled, windows, shortcuts } => {
+							e.update_seamless_state(enabled, windows, shortcuts);
+						}
 						Cmd::Profiler { include_debugger, mem_addr, enabled, recording, reset, reply } => {
 							if let Some(en) = enabled {
 								profiler_enabled = en;
@@ -628,6 +681,36 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 						ev.opcode, ev.flags, ev.hwnd, ev.client_x, ev.client_y, ev.client_w, ev.client_h
 					),
 				);
+			}
+			// Drain Guest -> Host seamless window & shortcut commands (ports 0x051D/0x051E).
+			for cmd in e.take_seamless_cmds() {
+				let body = match cmd {
+					vibe_dev::seamless_bridge::SeamlessGuestCmd::Focus(wid) => {
+						format!("\"cmd\":{{\"op\":\"focus\",\"wid\":{wid}}}")
+					}
+					vibe_dev::seamless_bridge::SeamlessGuestCmd::Minimize(wid) => {
+						format!("\"cmd\":{{\"op\":\"minimize\",\"wid\":{wid}}}")
+					}
+					vibe_dev::seamless_bridge::SeamlessGuestCmd::Maximize(wid) => {
+						format!("\"cmd\":{{\"op\":\"maximize\",\"wid\":{wid}}}")
+					}
+					vibe_dev::seamless_bridge::SeamlessGuestCmd::Restore(wid) => {
+						format!("\"cmd\":{{\"op\":\"restore\",\"wid\":{wid}}}")
+					}
+					vibe_dev::seamless_bridge::SeamlessGuestCmd::MoveResize { wid, x, y, w, h } => {
+						format!("\"cmd\":{{\"op\":\"moveResize\",\"wid\":{wid},\"x\":{x},\"y\":{y},\"w\":{w},\"h\":{h}}}")
+					}
+					vibe_dev::seamless_bridge::SeamlessGuestCmd::Close(wid) => {
+						format!("\"cmd\":{{\"op\":\"close\",\"wid\":{wid}}}")
+					}
+					vibe_dev::seamless_bridge::SeamlessGuestCmd::LaunchShortcut(id) => {
+						format!("\"cmd\":{{\"op\":\"launchShortcut\",\"id\":{}}}", json::quote(&id))
+					}
+					vibe_dev::seamless_bridge::SeamlessGuestCmd::ToggleSeamless(en) => {
+						format!("\"cmd\":{{\"op\":\"toggleSeamless\",\"enabled\":{en}}}")
+					}
+				};
+				post(&app, &vm, "seamlessCmd", &body);
 			}
 		}
 		let r0 = Instant::now();

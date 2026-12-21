@@ -192,6 +192,8 @@ pub struct Hw {
 	hwnd_sync_bufs: std::collections::HashMap<u8, Vec<u8>>,
 	/// Queued real guest HWND lifecycle and client-rect updates written to port 0x51C.
 	pending_hwnd_syncs: Vec<GuestHwndSyncEvent>,
+	/// Guest-readable host window and desktop shortcut bridge (ports 0x051D / 0x051E).
+	pub seamless_bridge: crate::seamless_bridge::SeamlessBridge,
 }
 
 /// Binary packet emitted over port 0x51C by a real guest Win16/Win32 HWND.
@@ -407,6 +409,12 @@ impl Hw {
 		if port == VIBEOS_HOST_LAUNCH_PORT || port == VIBEOS_HWND_SYNC_PORT {
 			return 0x56;
 		}
+		if port == crate::seamless_bridge::SEAMLESS_PORT_DATA {
+			return self.seamless_bridge.read_data();
+		}
+		if port == crate::seamless_bridge::SEAMLESS_PORT_CTRL {
+			return self.seamless_bridge.read_ctrl();
+		}
 		if let Some(v) = self.dev_in(port, 1) {
 			return v as u8;
 		}
@@ -458,6 +466,14 @@ impl Hw {
 		}
 		if port == VIBEOS_HWND_SYNC_PORT {
 			self.write_hwnd_sync_byte(v);
+			return;
+		}
+		if port == crate::seamless_bridge::SEAMLESS_PORT_DATA {
+			self.seamless_bridge.write_data(v);
+			return;
+		}
+		if port == crate::seamless_bridge::SEAMLESS_PORT_CTRL {
+			self.seamless_bridge.write_ctrl(v);
 			return;
 		}
 		if self.dev_out(port, 1, v as u32) {
@@ -1647,6 +1663,9 @@ impl Bus for Hw {
 		if Svga::owns_port(port) {
 			return self.svga.io_read(port, size);
 		}
+		if port == crate::seamless_bridge::SEAMLESS_PORT_DATA && size == 4 {
+			return self.seamless_bridge.read_data_dword();
+		}
 		if size > 1 {
 			if let Some(v) = self.dev_in(port, size) {
 				return v;
@@ -1680,6 +1699,10 @@ impl Bus for Hw {
 		if Svga::owns_port(port) {
 			self.svga.io_write(port, size, value);
 			self.after_device_write();
+			return;
+		}
+		if port == crate::seamless_bridge::SEAMLESS_PORT_DATA && size == 4 {
+			self.seamless_bridge.write_data_dword(value);
 			return;
 		}
 		if size > 1 {
@@ -3265,6 +3288,7 @@ impl Machine {
 			pending_coexec_apps: Vec::new(),
 			hwnd_sync_bufs: std::collections::HashMap::new(),
 			pending_hwnd_syncs: Vec::new(),
+			seamless_bridge: crate::seamless_bridge::SeamlessBridge::new(),
 		};
 		hw.service();
 		let now = Instant::now();
@@ -3844,6 +3868,7 @@ impl Machine {
 			pending_coexec_apps: Vec::new(),
 			hwnd_sync_bufs: std::collections::HashMap::new(),
 			pending_hwnd_syncs: Vec::new(),
+			seamless_bridge: crate::seamless_bridge::SeamlessBridge::new(),
 		};
 		if hw.serial_mouse.is_mouse_attached() {
 			hw.serial_mouse.attach_bda(&mut hw.ram);
@@ -5227,6 +5252,24 @@ impl Machine {
 	/// Drains co-exec app IDs queued by the guest via dedicated port 0x51B.
 	pub fn take_coexec_apps(&mut self) -> Vec<String> {
 		self.board.hw.take_coexec_apps()
+	}
+
+	/// Updates host-mirrored seamless mode state, windows, and shortcuts for guest ports 0x051D/0x051E.
+	pub fn update_seamless_state(
+		&mut self,
+		enabled: bool,
+		windows: Vec<crate::seamless_bridge::HostWindowEntry>,
+		shortcuts: Vec<crate::seamless_bridge::HostShortcutEntry>,
+	) {
+		let br = &mut self.board.hw.seamless_bridge;
+		br.set_enabled(enabled);
+		br.set_windows(windows);
+		br.set_shortcuts(shortcuts);
+	}
+
+	/// Drains Guest -> Host seamless commands queued via ports 0x051D/0x051E.
+	pub fn take_seamless_cmds(&mut self) -> Vec<crate::seamless_bridge::SeamlessGuestCmd> {
+		self.board.hw.seamless_bridge.take_cmds()
 	}
 
 	fn screen_dimensions(&self) -> (u32, u32) {

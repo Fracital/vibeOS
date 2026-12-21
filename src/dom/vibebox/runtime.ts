@@ -1764,22 +1764,13 @@ export function launchVmRuntime(
 			fsVmName.className = 'vibebox-mini-vm-name';
 			fsVmName.textContent = cleanVmDisplayName(vm.name);
 
-			// Seamless mode cuts the guest's desktop wallpaper out around its windows and taskbar.
-			// Windows 1.x and 2.x tile their windows over the whole screen with no wallpaper and
-			// no taskbar, and DOS, Linux and the rest show one full-screen display: keying those
-			// took the largest flat color (a white window interior) as the wallpaper and left
-			// scattered clock marks and the bottom icon strip floating over the host desktop.
-			// They show the whole guest screen instead.
-			const seamlessKeyable =
-				(vm.osFamily === 'win31' || vm.osFamily === 'win95' || vm.osFamily === 'win98' ||
-					vm.osFamily === 'win2k' || vm.osFamily === 'win7' || vm.osFamily === 'win81' ||
-					vm.osFamily === 'win10' || vm.osFamily === 'win11' || vm.osFamily === 'reactos') &&
-				!/win101|win203|windows ?1\.0|windows ?2\.0/i.test(`${vm.id} ${vm.name}`);
+			// Full-bleed Seamless Mode renders the guest desktop at native resolution without
+			// chroma-key wallpaper tearing so the guest wallpaper, taskbar, and apps stay intact.
 			const seamlessCompositor = new SeamlessCompositor({
 				tolerance: 30,
 				taskbarHeightPx: getSeamlessTaskbarHeightPx(vm.osFamily, `${vm.id} ${vm.name}`),
-				mode: seamlessKeyable ? 'mask' : 'full',
-				useFloodFill: true,
+				mode: 'full',
+				useFloodFill: false,
 			});
 
 			const miniWinActions = document.createElement('div');
@@ -3817,6 +3808,14 @@ export function launchVmRuntime(
 							rect.top + normY * rect.height
 						);
 					});
+					const nativeCall = (globalThis as { vibeNative?: { call?: (name: string, arg?: string) => string } }).vibeNative?.call;
+					if (typeof nativeCall === 'function') {
+						try {
+							nativeCall('seamless.takeover', JSON.stringify({ enabled: true }));
+						} catch {
+							// Ignore when running outside native desktop host.
+						}
+					}
 
 					seamlessLastFrame = null;
 					seamlessLastRectsKey = '';
@@ -3851,6 +3850,14 @@ export function launchVmRuntime(
 					window.removeEventListener('pointermove', onSeamlessPointerMove);
 					window.removeEventListener('resize', onSeamlessHostResize);
 					session.setSeamlessMode?.(false);
+					const nativeCall = (globalThis as { vibeNative?: { call?: (name: string, arg?: string) => string } }).vibeNative?.call;
+					if (typeof nativeCall === 'function') {
+						try {
+							nativeCall('seamless.takeover', JSON.stringify({ enabled: false }));
+						} catch {
+							// Ignore when running outside native desktop host.
+						}
+					}
 					seamlessCanvas.hidden = true;
 					setGuestWindowsOverlayHidden(false);
 					canvasScreen.style.opacity = '';

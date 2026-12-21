@@ -43,6 +43,7 @@ mod parity_crawler;
 mod pe_rsrc_loader;
 mod profile;
 mod resnap;
+mod seamless_host;
 mod service;
 mod snapcache;
 #[allow(dead_code)]

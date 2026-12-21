@@ -134,6 +134,7 @@ struct ViewWin {
 	press: Option<(gdk::Device, u32, f64, f64, u32)>,
 	frame_seq: u64,
 	resize_tracker: ViewResizeTracker,
+	takeover_state: crate::seamless_host::SeamlessTakeoverState,
 }
 
 struct Ui {
@@ -796,7 +797,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			(Shell::Window(win), title, Some(title_label), cursor_era, init_vm_cursor)
 		};
 		wire_input(id, &picture, &ui.app);
-		ui.views.insert(id.to_string(), ViewWin { shell, title, title_label, picture, cursor_era, vm_cursor: init_vm_cursor, x, y, w, h, press: None, frame_seq: 0, resize_tracker: ViewResizeTracker::default() });
+		ui.views.insert(id.to_string(), ViewWin { shell, title, title_label, picture, cursor_era, vm_cursor: init_vm_cursor, x, y, w, h, press: None, frame_seq: 0, resize_tracker: ViewResizeTracker::default(), takeover_state: crate::seamless_host::SeamlessTakeoverState::new(crate::seamless_host::WindowChromeState::default()) });
 	});
 	present(id);
 }
@@ -868,6 +869,64 @@ fn resize_window(win: &gtk::ApplicationWindow, picture: &gtk::Picture, w: i32, h
 	} else {
 		win.queue_resize();
 	}
+}
+
+/// Toggles full-bleed multi-monitor borderless desktop-layer takeover (`_NET_WM_STATE_BELOW`)
+/// for a VM window, cleanly restoring its exact prior bounds, chrome, and stacking on exit.
+/// Must be called on the GTK main thread.
+pub fn set_seamless_takeover(id: &str, enabled: bool) {
+	let monitors = crate::seamless_host::query_monitors();
+	with_ui(|ui| {
+		let target_id = if !id.is_empty() && ui.views.contains_key(id) {
+			Some(id.to_string())
+		} else {
+			ui.focused
+				.as_deref()
+				.filter(|fid| ui.views.contains_key(*fid))
+				.map(str::to_string)
+				.or_else(|| {
+					ui.views
+						.iter()
+						.find(|(_, v)| matches!(v.shell, Shell::Window(_)) && is_vm_runtime_title(&v.title))
+						.map(|(k, _)| k.clone())
+				})
+		};
+		let Some(key) = target_id else { return };
+		let Some(v) = ui.views.get_mut(&key) else { return };
+		let Shell::Window(win) = &v.shell else { return };
+
+		if enabled && !v.takeover_state.is_active() {
+			let cur = crate::seamless_host::WindowChromeState {
+				bounds: crate::seamless_host::MonitorBounds {
+					x: v.x.round() as i32,
+					y: v.y.round() as i32,
+					width: win.width().max(v.w.round() as i32).max(1) as u32,
+					height: win.height().max(v.h.round() as i32).max(1) as u32,
+					monitor_count: 1,
+				},
+				decorated: win.is_decorated(),
+				fullscreen: win.is_fullscreen(),
+				maximized: win.is_maximized(),
+				stacking: crate::seamless_host::StackingLayer::Normal,
+			};
+			v.takeover_state.update_windowed_chrome(cur);
+			let target = v.takeover_state.enter(monitors);
+			if cur.maximized {
+				win.unmaximize();
+			}
+			win.set_decorated(target.decorated);
+			win.fullscreen();
+			win.set_default_size(target.bounds.width as i32, target.bounds.height as i32);
+		} else if !enabled && v.takeover_state.is_active() {
+			let restored = v.takeover_state.exit();
+			win.unfullscreen();
+			win.set_decorated(restored.decorated);
+			win.set_default_size(restored.bounds.width as i32, restored.bounds.height as i32);
+			if restored.maximized {
+				win.maximize();
+			}
+		}
+	});
 }
 
 fn close_view(id: &str) {
