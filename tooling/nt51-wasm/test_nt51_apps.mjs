@@ -53,3 +53,28 @@ test('public/vibedos-wasm/nt51-clipbrd.wasm is a valid NT5.1 ClipBook Viewer WAS
 	assert.ok(exports.includes('MyOpenClipboard'), 'missing MyOpenClipboard export');
 	assert.ok(exports.includes('ReadClipboardFromFile'), 'missing ReadClipboardFromFile export');
 });
+
+test('public/vibedos-wasm/nt51-explorer.wasm is a valid NT5.1 Explorer core WASM binary', () => {
+	const bytes = fs.readFileSync(new URL('nt51-explorer.wasm', wasmDir));
+	const mod = new WebAssembly.Module(bytes);
+	const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
+	assert.ok(bytes.length > 10_000, `expected real binary > 10 KB, got ${bytes.length}`);
+	assert.ok(exports.some((n) => n.includes('ClassFactory_Start')), 'missing ClassFactory_Start export');
+	assert.ok(exports.includes('UEMFireEvent'), 'missing UEMFireEvent export');
+});
+
+test('public/vibedos-wasm/nt51-reversi.wasm is a valid NT5.1 Reversi WASM binary', () => {
+	const bytes = fs.readFileSync(new URL('nt51-reversi.wasm', wasmDir));
+	const mod = new WebAssembly.Module(bytes);
+	const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
+	assert.ok(bytes.length > 10_000, `expected real binary > 10 KB, got ${bytes.length}`);
+	assert.ok(exports.includes('WinMain'), 'missing WinMain export');
+});
+
+test('public/vibedos-wasm/nt51-winchat.wasm is a valid NT5.1 WinChat WASM binary', () => {
+	const bytes = fs.readFileSync(new URL('nt51-winchat.wasm', wasmDir));
+	const mod = new WebAssembly.Module(bytes);
+	const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
+	assert.ok(bytes.length > 20_000, `expected real binary > 20 KB, got ${bytes.length}`);
+	assert.ok(exports.includes('WinMain'), 'missing WinMain export');
+});

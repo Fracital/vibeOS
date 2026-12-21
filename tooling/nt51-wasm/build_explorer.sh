@@ -9,6 +9,7 @@ OBJ_DIR="${OUT_DIR}/obj_explorer"
 LLD="/home/dev/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
 
 node "${HERE}/prepare_sdk_overlay.mjs"
+node "${HERE}/prepare_atl_overlay.mjs"
 mkdir -p "${OBJ_DIR}"
 ln -sf "${NT51}/public/sdk/inc/schemadef.h" "${OUT_DIR}/sdk_overlay/SchemaDef.h"
 # Align g_fCleanBoot linkage between runonce.h and cabinet.h without editing NT5.1.
@@ -20,13 +21,18 @@ mkdir -p "${EXP_SRC}"
 for hf in "${EXP}"/*.h "${EXP}"/*.c "${EXP}"/*.cpp; do
   ln -sf "${hf}" "${EXP_SRC}/$(basename "${hf}")"
 done
-# Inject shlwapi.h (QITAB) and shlapip.h (NISP_*) and align g_fCleanBoot linkage.
+# Inject shlwapi.h/shlwapip.h (QITAB, OS_WIN2000ORGREATER), shlapip.h (NISP_*), and comctrlp.h (ToolBar_*).
 rm -f "${EXP_SRC}/cabinet.h"
 {
   cat "${NT51}/shell/explorer/cabinet.h"
   echo '#include <shlwapi.h>'
+  echo '#include <shlwapip.h>'
   echo '#include <shlapip.h>'
+  echo '#include <comctrlp.h>'
 } > "${EXP_SRC}/cabinet.h"
+# MSVC 6 for-loop scoping compatibility in util.cpp:753 without editing NT5.1.
+rm -f "${EXP_SRC}/util.cpp"
+sed 's/^    for (i = 0; i < iCount; i++)$/    for (int i = 0; i < iCount; i++)/' "${EXP}/util.cpp" > "${EXP_SRC}/util.cpp"
 
 CLANG_INC="$(clang-19 -print-resource-dir)/include"
 
@@ -57,6 +63,7 @@ COMMON_FLAGS=(
   -I"${NT51}/public/sdk/inc"
   -I"${NT51}/public/sdk/inc/crt"
   -I"${NT51}/public/sdk/inc/atl30"
+  -I"${NT51}/public/sdk/inc/wtl10"
   -I"${NT51}/public/internal/shell/inc"
   -I"${NT51}/public/internal/base/inc"
   -I"${NT51}/public/internal/windows/inc"
@@ -98,3 +105,18 @@ for f in "${SRCS[@]}"; do
 done
 
 echo "[nt51-explorer] summary: OK=${#OK[@]} (${OK[*]:-none}) FAIL=${#FAIL[@]} (${FAIL[*]:-none})"
+
+OK_OBJS=()
+for f in "${OK[@]}"; do
+  OK_OBJS+=("${OBJ_DIR}/${f%.*}.o")
+done
+if [[ ${#OK_OBJS[@]} -gt 0 ]]; then
+  echo "[nt51-explorer] linking ${#OK_OBJS[@]} compiled object files -> out/nt51_explorer.wasm"
+  "${LLD}" -flavor wasm \
+    --no-entry \
+    --export-all \
+    --allow-undefined \
+    -o "${OUT_DIR}/nt51_explorer.wasm" \
+    "${OK_OBJS[@]}"
+  ls -lh "${OUT_DIR}/nt51_explorer.wasm"
+fi
