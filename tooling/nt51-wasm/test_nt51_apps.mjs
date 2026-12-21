@@ -31,4 +31,25 @@ test('public/vibedos-wasm/nt51-calc.wasm is a valid NT5.1 Calc WASM binary linke
 	assert.ok(exports.includes('mulrat'), 'missing linked ratpak mulrat export');
 	assert.ok(exports.includes('putrat'), 'missing linked ratpak putrat export');
 	assert.ok(imports.includes('CreateWindowExW'), 'expected CreateWindowExW Win32 import');
+	assert.equal(imports.filter((n) => n.startsWith('_Z')).length, 0, 'unexpected mangled C++ ratpak import');
+});
+
+test('public/vibedos-wasm/nt51-clock.wasm is a valid NT5.1 Clock WASM binary', () => {
+	const bytes = fs.readFileSync(new URL('nt51-clock.wasm', wasmDir));
+	const mod = new WebAssembly.Module(bytes);
+	const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
+	assert.ok(bytes.length > 10_000, `expected real binary > 10 KB, got ${bytes.length}`);
+	assert.ok(exports.includes('WinMain'), 'missing WinMain export');
+	assert.ok(exports.includes('MainWndProc'), 'missing MainWndProc export');
+	assert.ok(exports.includes('ClockPaint'), 'missing ClockPaint export');
+});
+
+test('public/vibedos-wasm/nt51-clipbrd.wasm is a valid NT5.1 ClipBook Viewer WASM binary', () => {
+	const bytes = fs.readFileSync(new URL('nt51-clipbrd.wasm', wasmDir));
+	const mod = new WebAssembly.Module(bytes);
+	const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
+	assert.ok(bytes.length > 10_000, `expected real binary > 10 KB, got ${bytes.length}`);
+	assert.ok(exports.includes('WinMain'), 'missing WinMain export');
+	assert.ok(exports.includes('MyOpenClipboard'), 'missing MyOpenClipboard export');
+	assert.ok(exports.includes('ReadClipboardFromFile'), 'missing ReadClipboardFromFile export');
 });
