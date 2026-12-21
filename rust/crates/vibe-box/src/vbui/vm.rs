@@ -8,6 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,7 @@ enum Cmd {
 
 struct Running {
 	tx: Sender<Cmd>,
+	stop_flag: Arc<AtomicBool>,
 	thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -143,6 +145,7 @@ impl Machines {
 			"vm.stop" => {
 				let r = self.vms.lock().unwrap().remove(&id);
 				if let Some(mut r) = r {
+					r.stop_flag.store(true, Ordering::Release);
 					let _ = r.tx.send(Cmd::Stop);
 					if let Some(t) = r.thread.take() {
 						let _ = t.join();
@@ -323,25 +326,37 @@ impl Machines {
 		let surface = Surface::new(1, 1);
 		app.bind_surface(&surface_name, surface.clone());
 		let (tx, rx) = mpsc::channel();
+		let stop_flag = Arc::new(AtomicBool::new(false));
+		let thread_stop = Arc::clone(&stop_flag);
 		let vm_id = id.to_string();
 		let thread = std::thread::Builder::new()
 			.name(format!("vm-{id}"))
 			.stack_size(64 << 20)
-			.spawn(move || guest_thread(vm_id, o, cursor_era, surface, app, rx))
+			.spawn(move || guest_thread(vm_id, o, cursor_era, surface, app, rx, thread_stop))
 			.map_err(|e| e.to_string())?;
-		self.vms.lock().unwrap().insert(id.to_string(), Running { tx, thread: Some(thread) });
+		self.vms.lock().unwrap().insert(id.to_string(), Running { tx, stop_flag, thread: Some(thread) });
 		Ok(())
+	}
+
+	/// Signals every running VM thread to stop immediately and joins them all in parallel.
+	/// Must be called explicitly when the UI exits because `HostFn` closures also hold `Arc<Machines>`.
+	pub fn stop_all(&self) {
+		let mut running: Vec<Running> = self.vms.lock().unwrap().drain().map(|(_, r)| r).collect();
+		for r in &running {
+			r.stop_flag.store(true, Ordering::Release);
+			let _ = r.tx.send(Cmd::Stop);
+		}
+		for r in &mut running {
+			if let Some(t) = r.thread.take() {
+				let _ = t.join();
+			}
+		}
 	}
 }
 
 impl Drop for Machines {
 	fn drop(&mut self) {
-		for (_, mut r) in self.vms.lock().unwrap().drain() {
-			let _ = r.tx.send(Cmd::Stop);
-			if let Some(t) = r.thread.take() {
-				let _ = t.join();
-			}
-		}
+		self.stop_all();
 	}
 }
 
@@ -350,7 +365,7 @@ fn post(app: &AppHandle, vm: &str, kind: &str, fields: &str) {
 	app.post("vm", &format!("{{\"vmId\":{},\"type\":\"{kind}\"{sep}{fields}}}", json::quote(vm)));
 }
 
-fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static str>, surface: Surface, app: AppHandle, rx: Receiver<Cmd>) {
+fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static str>, surface: Surface, app: AppHandle, rx: Receiver<Cmd>, stop_flag: Arc<AtomicBool>) {
 	let fail = |e: String| {
 		eprintln!("vibebox: {vm}: {e}");
 		post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&e)));
@@ -376,7 +391,10 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			Err(e) => return fail(e),
 		}
 	};
-	let mut e: Box<dyn Engine> = if o.engine == EngineKind::Native {
+	let mut e: Box<dyn Engine> = if stop_flag.load(Ordering::Acquire) {
+		post(&app, &vm, "stopped", "");
+		return;
+	} else if o.engine == EngineKind::Native {
 		match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
 			Ok(e) => e,
 			Err(err) => return fail(err),
@@ -404,6 +422,11 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			}
 		}
 	};
+	if stop_flag.load(Ordering::Acquire) {
+		drop(e);
+		post(&app, &vm, "stopped", "");
+		return;
+	}
 	e.set_host_cursor_active(true);
 	let engine_tag = |k: EngineKind| match k {
 		EngineKind::Native => "native",
@@ -449,6 +472,9 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let mut profiler_total_samples: u64 = 0;
 	let (mut insns, mut frames, mut total_insns, mut total_frames, mut render_ms, mut run_ms) = (0u64, 0u64, 0u64, 0u64, 0.0f64, 0.0f64);
 	loop {
+		if stop_flag.load(Ordering::Acquire) {
+			break;
+		}
 		let start = Instant::now();
 		let mut pending_mouse: Option<(i32, i32, u8)> = None;
 		let flush_mouse = |e: &mut dyn Engine, pending: &mut Option<(i32, i32, u8)>, lw: u32, lh: u32| {
@@ -492,7 +518,12 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 								match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
 									Ok(next) => {
 										e = next;
-										e.set_host_cursor_active(true);
+										if stop_flag.load(Ordering::Acquire) {
+		drop(e);
+		post(&app, &vm, "stopped", "");
+		return;
+	}
+	e.set_host_cursor_active(true);
 									}
 									Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
 								}
@@ -505,7 +536,12 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 									None => match crate::open_cold_engine(&o) {
 										Ok(next) => {
 											e = next;
-											e.set_host_cursor_active(true);
+											if stop_flag.load(Ordering::Acquire) {
+		drop(e);
+		post(&app, &vm, "stopped", "");
+		return;
+	}
+	e.set_host_cursor_active(true);
 										}
 										Err(err) => post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&format!("reset: {err}")))),
 									},
@@ -526,7 +562,12 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 								match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
 									Ok(next) => {
 										e = next;
-										e.set_host_cursor_active(true);
+										if stop_flag.load(Ordering::Acquire) {
+		drop(e);
+		post(&app, &vm, "stopped", "");
+		return;
+	}
+	e.set_host_cursor_active(true);
 										o.engine = kind;
 										println!(
 											"[vibebox] {vm}: {from} -> {} in {:.0} ms (100% Rust native boot)",
@@ -557,7 +598,12 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							match crate::open_engine_with_ram(kind, &o, &state, ram_for) {
 								Ok(next) => {
 									e = next;
-									e.set_host_cursor_active(true);
+									if stop_flag.load(Ordering::Acquire) {
+		drop(e);
+		post(&app, &vm, "stopped", "");
+		return;
+	}
+	e.set_host_cursor_active(true);
 									o.engine = kind;
 									println!(
 										"[vibebox] {vm}: {from} -> {} in {:.0} ms ({})",
@@ -596,7 +642,12 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 								have_cursor_bitmap = false;
 								prev_dims = (0, 0);
 								resize_throttle.reset();
-								e.set_host_cursor_active(true);
+								if stop_flag.load(Ordering::Acquire) {
+		drop(e);
+		post(&app, &vm, "stopped", "");
+		return;
+	}
+	e.set_host_cursor_active(true);
 							}
 							let _ = reply.send(res);
 						}
@@ -648,15 +699,28 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							);
 							let _ = reply.send(payload);
 						}
-						Cmd::Stop => return,
+						Cmd::Stop => {
+							drop(e);
+							post(&app, &vm, "stopped", "");
+							return;
+						}
 					}
 				}
 			}
 		}
+		if stop_flag.load(Ordering::Acquire) {
+			break;
+		}
 		flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
 		if let Some((rw, rh)) = resize_throttle.take_ready((last_w, last_h), Instant::now()) {
+			if stop_flag.load(Ordering::Acquire) {
+				break;
+			}
 			e.request_display_resize(rw, rh);
 			resize_throttle.mark_done(Instant::now());
+		}
+		if stop_flag.load(Ordering::Acquire) {
+			break;
 		}
 		if !paused {
 			match tools.run_until(e.as_mut(), start + frame.saturating_sub(Duration::from_micros(600))) {
@@ -712,6 +776,9 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 				};
 				post(&app, &vm, "seamlessCmd", &body);
 			}
+		}
+		if stop_flag.load(Ordering::Acquire) {
+			break;
 		}
 		let r0 = Instant::now();
 		let (w, h) = e.render(&mut px);
@@ -845,6 +912,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			std::thread::sleep(frame - spent);
 		}
 	}
+	drop(e);
+	post(&app, &vm, "stopped", "");
 }
 
 struct ProfilerTimelineEntry {
@@ -1200,5 +1269,29 @@ mod tests {
 		assert!(guard.should_present(false, t3));
 		assert!(!guard.should_present(true, t3 + Duration::from_millis(10)));
 		assert!(guard.should_present(false, t3 + Duration::from_millis(20)));
+	}
+
+	#[test]
+	fn machines_stop_all_signals_joins_and_clears_all_vms() {
+		let app = Arc::new(OnceLock::new());
+		let machines = Arc::new(Machines::new(app));
+		let stopped = Arc::new(AtomicBool::new(false));
+		let flag_thread = Arc::clone(&stopped);
+		let (tx, rx) = mpsc::channel::<Cmd>();
+		let handle = std::thread::spawn(move || {
+			while !flag_thread.load(Ordering::Acquire) {
+				if matches!(rx.recv_timeout(Duration::from_millis(10)), Ok(Cmd::Stop)) {
+					break;
+				}
+			}
+		});
+		machines.vms.lock().unwrap().insert(
+			"test-vm".into(),
+			Running { tx, stop_flag: stopped.clone(), thread: Some(handle) },
+		);
+		let _held_clone = Arc::clone(&machines);
+		machines.stop_all();
+		assert!(stopped.load(Ordering::Acquire), "stop_flag must be set by stop_all");
+		assert!(machines.vms.lock().unwrap().is_empty(), "vms map must be drained by stop_all");
 	}
 }

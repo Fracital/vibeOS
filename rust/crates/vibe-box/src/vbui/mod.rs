@@ -352,7 +352,7 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 	let app_cell: Arc<OnceLock<AppHandle>> = Arc::new(OnceLock::new());
 	let machines = Arc::new(vm::Machines::new(app_cell.clone()));
 	let mut hosts: Vec<(String, HostFn)> = Vec::new();
-	for name in ["vm.start", "vm.keys", "vm.mouse", "vm.wheel", "vm.type", "vm.pause", "vm.reset", "vm.acpi", "vm.engine", "vm.save", "vm.restore", "vm.screenshot", "vm.stop", "vm.mute", "vm.resize"] {
+	for name in ["vm.start", "vm.keys", "vm.mouse", "vm.wheel", "vm.type", "vm.pause", "vm.reset", "vm.acpi", "vm.engine", "vm.save", "vm.restore", "vm.screenshot", "vm.stop", "vm.mute", "vm.resize", "vm.profiler", "vm.seamless"] {
 		let m = machines.clone();
 		let n = name.to_string();
 		hosts.push((name.into(), Box::new(move |arg: &str| m.host(&n, arg))));
@@ -445,6 +445,7 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 		});
 	}
 	gtk_app.run_with_args::<&str>(&[]);
+	machines.stop_all();
 	if let Some(app) = app_cell.get() {
 		app.quit();
 	}
@@ -687,6 +688,7 @@ mod tests {
 		let valid = machines.host("vm.resize", &format!("{{\"vmId\":{},\"width\":800,\"height\":600}}", json::quote(vm_id)));
 		assert!(valid.contains("\"ok\":true"), "vm.resize 800x600 should succeed: {valid}");
 
+		machines.stop_all();
 		app.quit();
 		drop(machines);
 		let _ = std::fs::remove_dir_all(&temp_storage);
