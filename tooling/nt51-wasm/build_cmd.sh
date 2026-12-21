@@ -32,6 +32,9 @@ for m in re.finditer(r'MessageId\s*=\s*([0-9]+|0x[0-9a-fA-F]+|\+1)?[\s\S]*?Symbo
         seen.add(sym)
         lines.append(f'#define {sym} ((unsigned long){cur_id})')
     cur_id += 1
+lines.append('#ifndef MSG_FIRST_CMD_MSG_ID')
+lines.append('#define MSG_FIRST_CMD_MSG_ID ((unsigned long)10000)')
+lines.append('#endif')
 lines.append('#endif')
 open(sys.argv[2], 'w').write('\n'.join(lines) + '\n')
 print(f'[nt51-cmd] generated {sys.argv[2]} with {len(seen)} message IDs')
@@ -51,9 +54,9 @@ CFLAGS=(
   -fno-builtin
   -D_X86_ -D_M_IX86 -D_MSC_VER=1300
   -D_WIN32 -DWIN32 -DNT -D_WIN32_WINNT=0x0501 -DWINVER=0x0501 -DUNICODE -D_UNICODE
-  '-Dtry=if(1)'
-  '-Dexcept(...)=else if(0)'
-  '-Dfinally=if(1)'
+  '-Dtry=for(int _nt_try=1;_nt_try;_nt_try=0)'
+  '-Dexcept(...)=if(0)'
+  '-Dfinally=for(int _nt_fin=1;_nt_fin;_nt_fin=0)'
   '-Dleave=break'
   -DWIN32_LEAN_AND_MEAN=0
   -Wno-everything
@@ -81,7 +84,12 @@ OBJS=()
 OK=()
 FAIL=()
 for f in "${SRCS[@]}"; do
-  if clang-19 "${CFLAGS[@]}" -c "${CMD}/${f}" -o "${OBJ_DIR}/${f%.c}.o" 2>"${OBJ_DIR}/${f%.c}.err"; then
+  src_file="${CMD}/${f}"
+  if [[ "${f}" == "cbatch.c" ]]; then
+    src_file="${OUT_DIR}/cmd_inc/cbatch.c"
+    sed 's/(pch - AnsiBuf)/((char *)pch - (char *)AnsiBuf)/' "${CMD}/${f}" > "${src_file}"
+  fi
+  if clang-19 "${CFLAGS[@]}" -c "${src_file}" -o "${OBJ_DIR}/${f%.c}.o" 2>"${OBJ_DIR}/${f%.c}.err"; then
     OK+=("${f}")
     OBJS+=("${OBJ_DIR}/${f%.c}.o")
   else
