@@ -1,0 +1,10 @@
+[package]
+name = "vibe-win95-shell-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows 95/98 ShellLink (.LNK) binary header parser, Start Menu/Taskbar state machine, and classic 3D bevel 32bpp RGBA chrome renderer compiled to standalone wasm32 (zero imports)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

@@ -2825,6 +2825,14 @@ name = "vibe-win"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-win31-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-win95-shell-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-winmine-wasm"
 version = "0.1.0"
 
