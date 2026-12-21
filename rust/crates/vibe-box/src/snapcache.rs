@@ -13,11 +13,14 @@
 //!
 //! Cache directory: $VIBEBOX_CACHE, else $XDG_CACHE_HOME/vibebox, else ~/.cache/vibebox.
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::fs::FileExt;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub enum SnapBytes {
 	Mapped(memmap2::Mmap),
@@ -183,13 +186,80 @@ fn fetch(url: &str) -> Result<PathBuf, String> {
 	fetch_to(url, file)
 }
 
+const SNAPSHOT_MANIFEST_URL: &str = "https://vibeos.fracit.al/vibedos-states/manifest.json";
+
+/// Parses `public/vibedos-states/manifest.json` into a map of key -> lowercase hash prefix.
+fn parse_manifest_hashes(text: &str) -> HashMap<String, String> {
+	let Ok(crate::ui::serde_json_lite::Value::Obj(entries)) = crate::ui::serde_json_lite::parse(text) else {
+		return HashMap::new();
+	};
+	let mut out = HashMap::with_capacity(entries.len());
+	for (k, v) in entries {
+		if let Some(s) = v.str() {
+			let hash = s.trim().to_ascii_lowercase();
+			if !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+				out.insert(k, hash);
+			}
+		}
+	}
+	out
+}
+
+/// Fetches the remote snapshot manifest once per process with a short timeout so offline runs
+/// stay fast and never block.
+fn remote_snapshot_manifest() -> &'static HashMap<String, String> {
+	static MANIFEST: OnceLock<HashMap<String, String>> = OnceLock::new();
+	MANIFEST.get_or_init(|| {
+		let out = std::process::Command::new("curl")
+			.args(["-fsSL", "--connect-timeout", "2", "--max-time", "4", SNAPSHOT_MANIFEST_URL])
+			.stderr(std::process::Stdio::null())
+			.output();
+		match out {
+			Ok(o) if o.status.success() => parse_manifest_hashes(&String::from_utf8_lossy(&o.stdout)),
+			_ => HashMap::new(),
+		}
+	})
+}
+
+/// True when `path` lives inside vibeBox's downloaded state cache (`<cache>/states` or
+/// `<cache>/download`), never matching a local repo checkout under `public/vibedos-states/`.
+fn is_in_download_cache(path: &Path) -> bool {
+	let base = cache_dir();
+	path.starts_with(base.join("states")) || path.starts_with(base.join("download"))
+}
+
 /// Resolves a snapshot spec (path, preset stem, `/vibedos-states/...`, or URL) to a local file,
 /// checking local directories first and auto-downloading from the remote state mirrors if missing.
+/// For cached `.br` snapshots, verifies against `manifest.json` and refreshes if stale.
 pub fn resolve_snapshot(spec: &str) -> Result<PathBuf, String> {
-	if let Some(local) = find_local_snapshot(spec) {
-		return Ok(local);
-	}
 	let trimmed = spec.trim();
+	if let Some(local) = find_local_snapshot(spec) {
+		if is_in_download_cache(&local) && local.extension() == Some(OsStr::new("br")) {
+			let manifest = remote_snapshot_manifest();
+			let expected = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+				manifest.get(trimmed)
+			} else {
+				snapshot_stem(trimmed).and_then(|stem| manifest.get(&format!("/vibedos-states/{stem}.vds.br")))
+			};
+			if let Some(want) = expected {
+				if let Some(have) = crate::update::file_sha256(&local) {
+					if !have.starts_with(want.as_str()) {
+						let stem = snapshot_stem(trimmed).unwrap_or_else(|| "snapshot".into());
+						println!("[vibebox] updating cached snapshot {stem} ({} -> {want})...", &have[..want.len().min(have.len())]);
+						let _ = std::fs::remove_file(&local);
+					} else {
+						return Ok(local);
+					}
+				} else {
+					return Ok(local);
+				}
+			} else {
+				return Ok(local);
+			}
+		} else {
+			return Ok(local);
+		}
+	}
 	if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
 		return fetch(trimmed);
 	}
@@ -315,9 +385,12 @@ fn load_inner(spec: &str) -> Result<(SnapBytes, Origin, Option<PathBuf>), String
 	}
 	let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
 	let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-	let stem = path.file_name().map(|f| f.to_string_lossy().trim_end_matches(".br").to_string()).unwrap_or_default();
+	let stem = snapshot_stem(spec)
+		.or_else(|| path.file_name().and_then(|f| f.to_str()).and_then(snapshot_stem))
+		.unwrap_or_default();
+	let safe_stem = safe_name(&stem);
 	let dir = cache_dir().join("states");
-	let cached = dir.join(format!("{}-{}-{}.vds", safe_name(stem.trim_end_matches(".vds")), meta.len(), mtime));
+	let cached = dir.join(format!("{safe_stem}-{}-{mtime}.vds", meta.len()));
 	if let Ok(m) = map(&cached) {
 		return Ok((SnapBytes::Mapped(m), Origin::Cached, Some(cached)));
 	}
@@ -334,11 +407,12 @@ fn load_inner(spec: &str) -> Result<(SnapBytes, Origin, Option<PathBuf>), String
 		} else {
 			kept = Some(cached.clone());
 			// older decodes of the same snapshot name are stale once the source changed
-			let prefix = format!("{}-", safe_name(stem.trim_end_matches(".vds")));
+			let prefix = format!("{safe_stem}-");
 			if let Ok(rd) = std::fs::read_dir(&dir) {
 				for e in rd.flatten() {
 					let n = e.file_name().to_string_lossy().into_owned();
-					if n.starts_with(&prefix) && (n.ends_with(".vds") || n.ends_with(".ram")) && e.path() != cached && e.path() != cached.with_extension("ram") {
+					let matches_stem = n.starts_with(&prefix) || n.contains(&format!("_states_{prefix}"));
+					if matches_stem && (n.ends_with(".vds") || n.ends_with(".ram")) && e.path() != cached && e.path() != cached.with_extension("ram") {
 						let _ = std::fs::remove_file(e.path());
 					}
 				}
@@ -434,5 +508,28 @@ mod tests {
 		assert_eq!(batched_bytes, reference_bytes);
 		// Expect 5 writes: [0..128], [128..140], [145..150], [142], [3].
 		assert_eq!(writes, 5);
+	}
+
+	#[test]
+	fn parse_manifest_hashes_reads_valid_hex_entries() {
+		let json = r#"{
+			"/vibedos-states/winxp.vds.br": "1F21D81C875B",
+			"https://pages.eli.gift/vibedos/states/win2k.vds.br": "b81a7740b379",
+			"/vibedos-states/bad.vds.br": "not-hex",
+			"/vibedos-states/num.vds.br": 123
+		}"#;
+		let map = parse_manifest_hashes(json);
+		assert_eq!(map.get("/vibedos-states/winxp.vds.br").map(String::as_str), Some("1f21d81c875b"));
+		assert_eq!(map.get("https://pages.eli.gift/vibedos/states/win2k.vds.br").map(String::as_str), Some("b81a7740b379"));
+		assert!(!map.contains_key("/vibedos-states/bad.vds.br"));
+		assert!(!map.contains_key("/vibedos-states/num.vds.br"));
+	}
+
+	#[test]
+	fn is_in_download_cache_scopes_to_cache_subdirs() {
+		let base = cache_dir();
+		assert!(is_in_download_cache(&base.join("states/winxp.vds.br")));
+		assert!(is_in_download_cache(&base.join("download/winxp.vds.br")));
+		assert!(!is_in_download_cache(Path::new("/home/dev/src/vibeos/public/vibedos-states/winxp.vds.br")));
 	}
 }

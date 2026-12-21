@@ -192,7 +192,7 @@ fn fetch_url_to_file(url: &str, dst: &Path) -> Result<(), String> {
 	Err(format!("failed to download {url}"))
 }
 
-fn file_sha256(path: &Path) -> Option<String> {
+pub(crate) fn file_sha256(path: &Path) -> Option<String> {
 	#[cfg(unix)]
 	{
 		for (bin, args) in [
