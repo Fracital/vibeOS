@@ -1,6 +1,6 @@
 // Feature-flagged loader for public/vibedos-wasm/vibe-freecell.wasm.
 // Port of Windows XP FreeCell (WINDOWS/system32/freecell.exe) core engine in Rust.
-// Flag: localStorage['vibebox.freecellWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.freecellWasm'] (default ON; set to '0' to opt out).
 
 import { loadWasmManifest, resolveVersionedWasmUrl } from '../x86hle/wasmManifest';
 
@@ -41,9 +41,9 @@ export interface FreecellWasmExports {
 
 export function isFreecellWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(FREECELL_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(FREECELL_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

@@ -85,6 +85,7 @@ if [ "$which" = all ]; then
 		exit 1
 	fi
 	run_wasm_opt "$target/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core.wasm"
+	node "$root/tooling/strip-wasm-name.mjs" "$out/vibe-core.wasm"
 	run_wasm_opt "$target/wasm-mt/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm" --enable-threads
 	run_wasm_opt "$target/wasm-native-win/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-native-win.wasm"
 else
@@ -93,6 +94,7 @@ else
 		RUSTFLAGS="$st_rustflags" \
 			cargo build --profile wasm-release -p vibe-wasm --target wasm32-unknown-unknown
 		run_wasm_opt "$target/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core.wasm"
+		node "$root/tooling/strip-wasm-name.mjs" "$out/vibe-core.wasm"
 	fi
 	if [ "$which" = mt ]; then
 		# its own target dir: build-std with different target features would otherwise rebuild std

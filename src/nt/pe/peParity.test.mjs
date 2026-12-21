@@ -317,9 +317,9 @@ test('isPeBinary and error cases match src/nt/pe.ts', async () => {
 	assert.equal(x.pe_get_error_code(), 2);
 });
 
-test('PeWasmParser loader parity and default-OFF feature flag', async () => {
+test('PeWasmParser loader parity and default-ON feature flag', async () => {
 	assert.equal(PE_WASM_FLAG, 'vibebox.peWasm');
-	assert.equal(isPeWasmEnabled(), false);
+	assert.equal(isPeWasmEnabled(), true);
 	const { bytes } = await loadWasm();
 	const exports = await loadPeWasmFromBytes(bytes);
 	const parser = new PeWasmParser(exports);

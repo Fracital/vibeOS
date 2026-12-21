@@ -2,7 +2,7 @@
 // Port of pure binary/string codecs, value formatting/parsing, and path normalization
 // from src/nt/registry.ts to standalone Rust WASM.
 // Live registry tree state, lazy hive callbacks (RegLazySource), and fs I/O stay in TS.
-// Flag: localStorage['vibebox.registryWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.registryWasm'] (default ON; set to '0' to opt out).
 
 import { RegValueType, type RegHiveName, type RegValue } from '../types';
 import { loadWasmManifest, resolveVersionedWasmUrl } from '../x86hle/wasmManifest';
@@ -47,9 +47,9 @@ export interface RegistryWasmExports {
 
 export function isRegistryWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(REGISTRY_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(REGISTRY_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

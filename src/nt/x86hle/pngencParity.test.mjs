@@ -107,20 +107,20 @@ test('vibe-pngenc.wasm has zero host imports and reports size/brotli', async () 
 	assert.ok(bytes.byteLength > 0);
 });
 
-test('feature flag defaults OFF and respects localStorage', async () => {
+test('feature flag defaults ON and respects localStorage opt-out', async () => {
 	resetPngencWasmForTest();
 	const bytes = readFileSync(wasmPath);
 	await initPngencWasmFromBytes(bytes);
 
 	withMockLocalStorage({}, () => {
+		assert.equal(isPngencWasmEnabled(), true);
+		assert.equal(wasmBytesToBase64(new Uint8Array([0x66, 0x6f, 0x6f])), 'Zm9v');
+	});
+
+	withMockLocalStorage({ [PNGENC_WASM_FLAG]: '0' }, () => {
 		assert.equal(isPngencWasmEnabled(), false);
 		assert.equal(wasmBytesToBase64(new Uint8Array([1, 2, 3])), undefined);
 		assert.equal(wasmRgbaSliceToPngDataUrl(new Uint8ClampedArray(16), 2, 2, 0, 0, 2, 2, null, false, 0), undefined);
-	});
-
-	withMockLocalStorage({ [PNGENC_WASM_FLAG]: '1' }, () => {
-		assert.equal(isPngencWasmEnabled(), true);
-		assert.equal(wasmBytesToBase64(new Uint8Array([0x66, 0x6f, 0x6f])), 'Zm9v');
 	});
 });
 

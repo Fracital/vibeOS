@@ -3692,4 +3692,30 @@ mod tests {
 	fn min_parallel_blit_pixels_is_32k() {
 		assert_eq!(MIN_PARALLEL_BLIT_PIXELS, 32_768);
 	}
+
+	#[test]
+	fn gpu_ring_recovers_on_begin_gpu_frame_after_heavy_frame() {
+		let mut hle = Win32kHle::default();
+		let limits = GpuCmdLimits {
+			fb_w: 1024,
+			fb_h: 768,
+			vram_len: 16 * 1024 * 1024,
+			max_texture_size: 4096,
+		};
+		let cmd = GpuCmd2d::rect_copy(0, 0, 16, 16, 32, 32);
+		for _ in 0..crate::gpu_cmd::MAX_GPU_CMDS_PER_FRAME {
+			assert!(hle.gpu_ring.push(cmd, &limits).is_ok());
+		}
+		assert!(hle.gpu_ring.push(cmd, &limits).is_err());
+		assert!(hle.gpu_ring.is_overflowed());
+
+		hle.begin_gpu_frame();
+		assert!(!hle.gpu_ring.is_overflowed());
+		assert!(hle.gpu_ring.is_empty());
+		assert!(hle.gpu_ring.push(cmd, &limits).is_ok());
+		let drained = hle.take_gpu_cmds();
+		assert_eq!(drained, vec![cmd]);
+		assert!(hle.gpu_ring.is_empty());
+		assert!(!hle.gpu_ring.is_overflowed());
+	}
 }

@@ -208,7 +208,7 @@ test('CREG parity matches src/nt/cregParser.ts field-for-field across multi-bloc
 
 test('isCregHive and error paths match src/nt/cregParser.ts', async () => {
 	assert.equal(CREG_WASM_FLAG, 'vibebox.cregWasm');
-	assert.equal(isCregWasmEnabled(), false);
+	assert.equal(isCregWasmEnabled(), true);
 
 	const { bytes } = await loadWasm();
 	const exports = await loadCregWasmFromBytes(bytes);

@@ -426,6 +426,13 @@ export function wasmRasterizeTriangleScreen(
 ): boolean {
 	const ex = getWinGraphicsWasmExports();
 	if (!ex) return false;
+	const minX = Math.min(v0.sx, v1.sx, v2.sx);
+	const maxX = Math.max(v0.sx, v1.sx, v2.sx);
+	const minY = Math.min(v0.sy, v1.sy, v2.sy);
+	const maxY = Math.max(v0.sy, v1.sy, v2.sy);
+	if (maxX < 0 || minX >= target.width || maxY < 0 || minY >= target.height) {
+		return true;
+	}
 	const rgbaLen = target.rgba.length;
 	const depthLen = target.depth.length;
 	const tex = target.texture;
@@ -481,6 +488,13 @@ export function wasmRasterizeLineScreen(
 ): boolean {
 	const ex = getWinGraphicsWasmExports();
 	if (!ex) return false;
+	const minX = Math.min(v0.sx, v1.sx);
+	const maxX = Math.max(v0.sx, v1.sx);
+	const minY = Math.min(v0.sy, v1.sy);
+	const maxY = Math.max(v0.sy, v1.sy);
+	if (maxX < -1 || minX > target.width || maxY < -1 || minY > target.height) {
+		return true;
+	}
 	const rgbaLen = target.rgba.length;
 	const depthLen = target.depth.length;
 
@@ -521,15 +535,29 @@ export function wasmD2dBlendPixel(
 ): boolean {
 	const ex = getWinGraphicsWasmExports();
 	if (!ex) return false;
-	const rgbaLen = rgba.length;
-	const rgbaPtr = ex.gfx_alloc(rgbaLen) >>> 0;
+	const ix = x | 0;
+	const iy = y | 0;
+	const iw = width | 0;
+	const ih = height | 0;
+	if (ix < 0 || iy < 0 || ix >= iw || iy >= ih) return true;
+	const off = (iy * iw + ix) * 4;
+	if (off < 0 || off + 4 > rgba.length) return true;
+	const pixPtr = ex.gfx_alloc(4) >>> 0;
 	try {
-		new Uint8Array(ex.memory.buffer, rgbaPtr, rgbaLen).set(rgba);
-		ex.gfx_d2d_blend_pixel_wasm(rgbaPtr, rgbaLen, width | 0, height | 0, x | 0, y | 0, r, g, b, a);
-		rgba.set(new Uint8Array(ex.memory.buffer, rgbaPtr, rgbaLen));
+		const dst = new Uint8Array(ex.memory.buffer, pixPtr, 4);
+		dst[0] = rgba[off];
+		dst[1] = rgba[off + 1];
+		dst[2] = rgba[off + 2];
+		dst[3] = rgba[off + 3];
+		ex.gfx_d2d_blend_pixel_wasm(pixPtr, 4, 1, 1, 0, 0, r, g, b, a);
+		const out = new Uint8Array(ex.memory.buffer, pixPtr, 4);
+		rgba[off] = out[0];
+		rgba[off + 1] = out[1];
+		rgba[off + 2] = out[2];
+		rgba[off + 3] = out[3];
 		return true;
 	} finally {
-		ex.gfx_free(rgbaPtr, rgbaLen);
+		ex.gfx_free(pixPtr, 4);
 	}
 }
 
@@ -548,28 +576,42 @@ export function wasmD2dFillRect(
 ): boolean {
 	const ex = getWinGraphicsWasmExports();
 	if (!ex) return false;
-	const rgbaLen = rgba.length;
-	const rgbaPtr = ex.gfx_alloc(rgbaLen) >>> 0;
+	const iw = width | 0;
+	const ih = height | 0;
+	const minY = Math.max(0, Math.floor(Math.min(top, bottom)) - 1);
+	const maxY = Math.min(ih, Math.ceil(Math.max(top, bottom)) + 1);
+	const minX = Math.max(0, Math.floor(Math.min(left, right)) - 1);
+	const maxX = Math.min(iw, Math.ceil(Math.max(left, right)) + 1);
+	if (minY >= maxY || minX >= maxX) return true;
+
+	const stride = iw * 4;
+	const byteStart = minY * stride;
+	const byteEnd = Math.min(rgba.length, maxY * stride);
+	const sliceLen = byteEnd - byteStart;
+	if (sliceLen <= 0) return true;
+
+	const subH = maxY - minY;
+	const rgbaPtr = ex.gfx_alloc(sliceLen) >>> 0;
 	try {
-		new Uint8Array(ex.memory.buffer, rgbaPtr, rgbaLen).set(rgba);
+		new Uint8Array(ex.memory.buffer, rgbaPtr, sliceLen).set(rgba.subarray(byteStart, byteEnd));
 		ex.gfx_d2d_fill_rect_wasm(
 			rgbaPtr,
-			rgbaLen,
-			width | 0,
-			height | 0,
+			sliceLen,
+			iw,
+			subH,
 			left,
-			top,
+			top - minY,
 			right,
-			bottom,
+			bottom - minY,
 			r,
 			g,
 			b,
 			alpha,
 		);
-		rgba.set(new Uint8Array(ex.memory.buffer, rgbaPtr, rgbaLen));
+		rgba.set(new Uint8Array(ex.memory.buffer, rgbaPtr, sliceLen), byteStart);
 		return true;
 	} finally {
-		ex.gfx_free(rgbaPtr, rgbaLen);
+		ex.gfx_free(rgbaPtr, sliceLen);
 	}
 }
 
@@ -589,28 +631,43 @@ export function wasmD2dDrawLine(
 ): boolean {
 	const ex = getWinGraphicsWasmExports();
 	if (!ex) return false;
-	const rgbaLen = rgba.length;
-	const rgbaPtr = ex.gfx_alloc(rgbaLen) >>> 0;
+	const iw = width | 0;
+	const ih = height | 0;
+	const pad = Math.max(2, Math.ceil(Math.abs(strokeWidth)) + 2);
+	const minY = Math.max(0, Math.floor(Math.min(y0, y1)) - pad);
+	const maxY = Math.min(ih, Math.ceil(Math.max(y0, y1)) + pad);
+	const minX = Math.max(0, Math.floor(Math.min(x0, x1)) - pad);
+	const maxX = Math.min(iw, Math.ceil(Math.max(x0, x1)) + pad);
+	if (minY >= maxY || minX >= maxX) return true;
+
+	const stride = iw * 4;
+	const byteStart = minY * stride;
+	const byteEnd = Math.min(rgba.length, maxY * stride);
+	const sliceLen = byteEnd - byteStart;
+	if (sliceLen <= 0) return true;
+
+	const subH = maxY - minY;
+	const rgbaPtr = ex.gfx_alloc(sliceLen) >>> 0;
 	try {
-		new Uint8Array(ex.memory.buffer, rgbaPtr, rgbaLen).set(rgba);
+		new Uint8Array(ex.memory.buffer, rgbaPtr, sliceLen).set(rgba.subarray(byteStart, byteEnd));
 		ex.gfx_d2d_draw_line_wasm(
 			rgbaPtr,
-			rgbaLen,
-			width | 0,
-			height | 0,
+			sliceLen,
+			iw,
+			subH,
 			x0,
-			y0,
+			y0 - minY,
 			x1,
-			y1,
+			y1 - minY,
 			r,
 			g,
 			b,
 			alpha,
 			strokeWidth,
 		);
-		rgba.set(new Uint8Array(ex.memory.buffer, rgbaPtr, rgbaLen));
+		rgba.set(new Uint8Array(ex.memory.buffer, rgbaPtr, sliceLen), byteStart);
 		return true;
 	} finally {
-		ex.gfx_free(rgbaPtr, rgbaLen);
+		ex.gfx_free(rgbaPtr, sliceLen);
 	}
 }

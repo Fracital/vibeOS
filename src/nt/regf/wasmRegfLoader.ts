@@ -1,5 +1,5 @@
 // Feature-flagged loader for public/vibedos-wasm/vibe-regf.wasm.
-// Flag: localStorage['vibebox.regfWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.regfWasm'] (default ON; set to '0' to opt out).
 
 import { loadWasmManifest, resolveVersionedWasmUrl } from '../x86hle/wasmManifest';
 
@@ -31,9 +31,9 @@ export interface RegfWasmExports {
 
 export function isRegfWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(REGF_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(REGF_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

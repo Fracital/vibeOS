@@ -1,5 +1,7 @@
 // 16-bit Windows New Executable (NE, 0x454E) parser and loader for Windows 1.0/2.0/3.x EXE/DLL.
 
+import { wasmIsNeBinary, wasmParseNeImage } from './neWasm';
+
 const DOS_MAGIC = 0x5a4d; // 'MZ'
 const NE_SIGNATURE = 0x454e; // 'NE'
 
@@ -229,6 +231,8 @@ function readLengthPrefixedString(bytes: Uint8Array, offset: number): { text: st
 }
 
 export function isNeBinary(bytes: Uint8Array): boolean {
+	const wasmHit = wasmIsNeBinary(bytes);
+	if (wasmHit !== undefined) return wasmHit;
 	if (bytes.byteLength < 0x40) return false;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	if (view.getUint16(0, true) !== DOS_MAGIC) return false;
@@ -238,6 +242,15 @@ export function isNeBinary(bytes: Uint8Array): boolean {
 }
 
 export function parseNeImage(bytes: Uint8Array): NeImage {
+	const wasmResult = wasmParseNeImage(bytes);
+	if (wasmResult !== null) {
+		if (!wasmResult.ok) throw new NeParseError(wasmResult.errorMessage);
+		return wasmResult.image;
+	}
+	return parseNeImageTs(bytes);
+}
+
+export function parseNeImageTs(bytes: Uint8Array): NeImage {
 	if (bytes.byteLength < 0x40) {
 		throw new NeParseError('File too small for MZ header');
 	}

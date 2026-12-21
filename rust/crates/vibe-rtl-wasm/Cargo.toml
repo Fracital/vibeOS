@@ -1,0 +1,10 @@
+[package]
+name = "vibe-rtl-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Hot NT RTL kernels (CRC32, X65599 string hash, RtlUniform, IPv4 parse/format, VerSetConditionMask, RTL_BITMAP scans) compiled to standalone wasm32 (zero imports)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

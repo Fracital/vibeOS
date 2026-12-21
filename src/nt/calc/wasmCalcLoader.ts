@@ -1,6 +1,6 @@
 // Feature-flagged loader for public/vibedos-wasm/vibe-calc.wasm.
 // Port of Windows XP Calculator (WINDOWS/system32/calc.exe) core engine in Rust.
-// Flag: localStorage['vibebox.calcWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.calcWasm'] (default ON; set to '0' to opt out).
 
 import { loadWasmManifest, resolveVersionedWasmUrl } from '../x86hle/wasmManifest';
 
@@ -55,9 +55,9 @@ export interface CalcWasmExports {
 
 export function isCalcWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(CALC_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(CALC_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

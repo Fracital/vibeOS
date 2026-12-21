@@ -93,23 +93,23 @@ test('vibe-vkmap.wasm has zero host imports and reports size/brotli', async () =
 	assert.ok(bytes.byteLength > 0);
 });
 
-test('feature flag defaults OFF and respects localStorage', async () => {
+test('feature flag defaults ON and respects localStorage opt-out', async () => {
 	resetVkmapWasmForTest();
 	const bytes = readFileSync(wasmPath);
 	await initVkmapWasmFromBytes(bytes);
 
 	withMockLocalStorage({}, () => {
-		assert.equal(isVkmapWasmEnabled(), false);
-		assert.equal(wasmMapVirtualKeyUs(0x41, 0), undefined);
-		assert.equal(wasmTranslateVkToUsChar(0x41, false, false), undefined);
-		assert.equal(wasmGetKeyName(0x1e, false), undefined);
-	});
-
-	withMockLocalStorage({ [VKMAP_WASM_FLAG]: '1' }, () => {
 		assert.equal(isVkmapWasmEnabled(), true);
 		assert.equal(wasmMapVirtualKeyUs(0x41, 0), 0x1e);
 		assert.equal(wasmTranslateVkToUsChar(0x41, false, false), 'a');
 		assert.equal(wasmGetKeyName(0x1e, false), 'A');
+	});
+
+	withMockLocalStorage({ [VKMAP_WASM_FLAG]: '0' }, () => {
+		assert.equal(isVkmapWasmEnabled(), false);
+		assert.equal(wasmMapVirtualKeyUs(0x41, 0), undefined);
+		assert.equal(wasmTranslateVkToUsChar(0x41, false, false), undefined);
+		assert.equal(wasmGetKeyName(0x1e, false), undefined);
 	});
 });
 

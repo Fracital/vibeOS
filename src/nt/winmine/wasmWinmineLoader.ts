@@ -1,6 +1,6 @@
 // Feature-flagged loader for public/vibedos-wasm/vibe-winmine.wasm.
 // Port of Windows XP Minesweeper (WINDOWS/system32/winmine.exe) core engine in Rust.
-// Flag: localStorage['vibebox.winmineWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.winmineWasm'] (default ON; set to '0' to opt out).
 
 import { loadWasmManifest, resolveVersionedWasmUrl } from '../x86hle/wasmManifest';
 
@@ -76,9 +76,9 @@ export interface WinmineWasmExports {
 
 export function isWinmineWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(WINMINE_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(WINMINE_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

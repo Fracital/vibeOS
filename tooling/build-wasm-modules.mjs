@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripWasmNameSectionInPlace } from './strip-wasm-name.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -85,6 +86,56 @@ const modules = [
 		script: 'tooling/build-vibe-crt-num-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,
 	},
+	{
+		name: 'vibe-regf.wasm',
+		script: 'tooling/build-regf-wasm.sh',
+		checkMissingTool: () => (findEmcc() ? null : 'emcc (Emscripten)'),
+	},
+	{
+		name: 'vibe-pe.wasm',
+		script: 'tooling/build-vibe-pe-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-creg.wasm',
+		script: 'tooling/build-vibe-creg-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-registry.wasm',
+		script: 'tooling/build-vibe-registry-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-vkmap.wasm',
+		script: 'tooling/build-vibe-vkmap-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-pngenc.wasm',
+		script: 'tooling/build-vibe-pngenc-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-winmine.wasm',
+		script: 'tooling/build-vibe-winmine-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-freecell.wasm',
+		script: 'tooling/build-vibe-freecell-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-sol.wasm',
+		script: 'tooling/build-vibe-sol-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-calc.wasm',
+		script: 'tooling/build-vibe-calc-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
 ];
 
 let built = 0;
@@ -109,3 +160,11 @@ for (const mod of modules) {
 }
 
 console.log(`[build-wasm-modules] done: built=${built} skipped=${skipped}`);
+
+const coreWasmPath = join(root, 'public/vibedos-wasm/vibe-core.wasm');
+if (existsSync(coreWasmPath)) {
+	const { before, after, removedBytes } = stripWasmNameSectionInPlace(coreWasmPath);
+	if (removedBytes > 0) {
+		console.log(`[build-wasm-modules] stripped custom:name from vibe-core.wasm: ${before} -> ${after} bytes (saved ${removedBytes} bytes)`);
+	}
+}

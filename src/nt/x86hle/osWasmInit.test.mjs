@@ -25,6 +25,50 @@ const wasmFiles = {
 	'/vibedos-wasm/vibe-gdi.wasm': readFileSync(fileURLToPath(new URL('vibe-gdi.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-gfx.wasm': readFileSync(fileURLToPath(new URL('vibe-gfx.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-crt-num.wasm': readFileSync(fileURLToPath(new URL('vibe-crt-num.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-regf.wasm': readFileSync(fileURLToPath(new URL('vibe-regf.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-pe.wasm': readFileSync(fileURLToPath(new URL('vibe-pe.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-creg.wasm': readFileSync(fileURLToPath(new URL('vibe-creg.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-registry.wasm': readFileSync(fileURLToPath(new URL('vibe-registry.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-vkmap.wasm': readFileSync(fileURLToPath(new URL('vibe-vkmap.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-pngenc.wasm': readFileSync(fileURLToPath(new URL('vibe-pngenc.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-winmine.wasm': readFileSync(fileURLToPath(new URL('vibe-winmine.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-freecell.wasm': readFileSync(fileURLToPath(new URL('vibe-freecell.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-sol.wasm': readFileSync(fileURLToPath(new URL('vibe-sol.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-calc.wasm': readFileSync(fileURLToPath(new URL('vibe-calc.wasm', wasmDir))),
+};
+
+const ALL_TRUE_STATUS = {
+	ddraw: true,
+	gdi: true,
+	gfx: true,
+	crtNum: true,
+	regf: true,
+	pe: true,
+	creg: true,
+	registry: true,
+	vkmap: true,
+	pngenc: true,
+	winmine: true,
+	freecell: true,
+	sol: true,
+	calc: true,
+};
+
+const ALL_FALSE_STATUS = {
+	ddraw: false,
+	gdi: false,
+	gfx: false,
+	crtNum: false,
+	regf: false,
+	pe: false,
+	creg: false,
+	registry: false,
+	vkmap: false,
+	pngenc: false,
+	winmine: false,
+	freecell: false,
+	sol: false,
+	calc: false,
 };
 
 function resetAll() {
@@ -235,11 +279,11 @@ test('initCrtNumWasmFromUrl HTTP 500 falls back cleanly and warns once', async (
 	assert.match(warnings[0], /vibe-crt-num\.wasm/);
 });
 
-test('initOsWasmModules initializes all four WASM modules in parallel', async () => {
+test('initOsWasmModules initializes all 14 WASM modules in parallel', async () => {
 	resetAll();
 	await withMockFetch(makeLocalFetch(), async () => {
 		const status = await osWasmInit.initOsWasmModules();
-		assert.deepEqual(status, { ddraw: true, gdi: true, gfx: true, crtNum: true });
+		assert.deepEqual(status, ALL_TRUE_STATUS);
 		assert.ok(ddWasm.getDirectDrawWasmExports());
 		assert.ok(gdiWasm.getGdiWasmExports());
 		assert.ok(gfxWasm.getWinGraphicsWasmExports());
@@ -254,7 +298,7 @@ test('initOsWasmModules tolerates a missing module without breaking others', asy
 			osWasmInit.initOsWasmModules(),
 		),
 	);
-	assert.deepEqual(status, { ddraw: true, gdi: false, gfx: true, crtNum: true });
+	assert.deepEqual(status, { ...ALL_TRUE_STATUS, gdi: false });
 	assert.equal(warnings.length, 1);
 	assert.match(warnings[0], /vibe-gdi\.wasm/);
 });
@@ -269,9 +313,10 @@ test('ensureOsWasmModulesInitialized caches boot promise and avoids duplicate fe
 	}, async () => {
 		const s1 = await osWasmInit.ensureOsWasmModulesInitialized();
 		const s2 = await osWasmInit.ensureOsWasmModulesInitialized();
-		assert.deepEqual(s1, { ddraw: true, gdi: true, gfx: true, crtNum: true });
+		assert.deepEqual(s1, ALL_TRUE_STATUS);
 		assert.deepEqual(s2, s1);
-		// 1 manifest lookup + 4 WASM module fetches, cached across subsequent calls.
+		// 1 manifest lookup + 4 reset WASM module fetches (the other 10 stay cached across calls).
+		// Subsequent ensureOsWasmModulesInitialized() call adds 0 fetches.
 		assert.equal(fetchCount, 5);
 	});
 });
@@ -322,19 +367,41 @@ test('crtString dispatches strtol and strtod through installed WASM implementati
 	crtString.setCrtNumWasm(null);
 });
 
-test('global opt-out flags disable URL init for every OS WASM module', async () => {
+test('global and localStorage opt-out flags disable URL init for every OS WASM module', async () => {
 	resetAll();
 	globalThis.__VIBE_DDRAW_WASM__ = false;
 	globalThis.__VIBE_GDI_WASM__ = false;
 	globalThis.__VIBE_GFX_WASM__ = false;
 	globalThis.VIBE_CRT_NUM_WASM = false;
+	const origLS = globalThis.localStorage;
+	const disabledFlags = new Set([
+		'vibebox.regfWasm',
+		'vibebox.peWasm',
+		'vibebox.cregWasm',
+		'vibebox.registryWasm',
+		'vibebox.vkmapWasm',
+		'vibebox.pngencWasm',
+		'vibebox.winmineWasm',
+		'vibebox.freecellWasm',
+		'vibebox.solWasm',
+		'vibebox.calcWasm',
+	]);
+	globalThis.localStorage = { getItem: (k) => (disabledFlags.has(k) ? '0' : null) };
 	let fetchCount = 0;
-	await withMockFetch(async () => {
-		fetchCount++;
-		throw new Error('fetch should not be called when opted out');
-	}, async () => {
-		const status = await osWasmInit.initOsWasmModules();
-		assert.deepEqual(status, { ddraw: false, gdi: false, gfx: false, crtNum: false });
-		assert.equal(fetchCount, 0);
-	});
+	try {
+		await withMockFetch(async () => {
+			fetchCount++;
+			throw new Error('fetch should not be called when opted out');
+		}, async () => {
+			const status = await osWasmInit.initOsWasmModules();
+			assert.deepEqual(status, ALL_FALSE_STATUS);
+			assert.equal(fetchCount, 0);
+		});
+	} finally {
+		if (origLS === undefined) {
+			delete globalThis.localStorage;
+		} else {
+			globalThis.localStorage = origLS;
+		}
+	}
 });

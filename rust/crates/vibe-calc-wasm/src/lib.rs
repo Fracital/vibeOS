@@ -14,6 +14,8 @@
 
 #![cfg_attr(all(not(test), target_arch = "wasm32"), no_std)]
 
+pub mod ratpak;
+
 #[cfg(all(not(test), target_arch = "wasm32"))]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {

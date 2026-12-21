@@ -1,6 +1,6 @@
 // Feature-flagged loader for public/vibedos-wasm/vibe-sol.wasm.
 // Port of Windows XP Solitaire (WINDOWS/system32/sol.exe) core engine in Rust.
-// Flag: localStorage['vibebox.solWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.solWasm'] (default ON; set to '0' to opt out).
 
 import { loadWasmManifest, resolveVersionedWasmUrl } from '../x86hle/wasmManifest';
 
@@ -45,9 +45,9 @@ export interface SolWasmExports {
 
 export function isSolWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(SOL_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(SOL_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

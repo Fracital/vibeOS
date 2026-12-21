@@ -235,7 +235,7 @@ export async function mountExplorerWasmShell(
 	const loadMs = Number((performance.now() - tLoad0).toFixed(3));
 
 	const initialSize = measureHostSize(container);
-	const chromeHeightEstimate = 26;
+	const chromeHeightEstimate = 0;
 	const explorer = new ExplorerWasmInstance(
 		exports,
 		initialSize.width,
@@ -263,53 +263,49 @@ export async function mountExplorerWasmShell(
 	root.style.fontSize = '11px';
 	root.style.overflow = 'hidden';
 
-	const addrBar = document.createElement('div');
-	addrBar.setAttribute('data-era', dataEra);
-	addrBar.style.display = 'flex';
-	addrBar.style.alignItems = 'center';
-	addrBar.style.gap = '4px';
-	addrBar.style.padding = '3px 6px';
-	addrBar.style.background = theme.barBg;
-	addrBar.style.borderBottom = `1px solid ${theme.barBorder}`;
-	addrBar.style.flex = '0 0 auto';
-
-	const addrLabel = document.createElement('span');
-	addrLabel.textContent = 'Address';
-	addrLabel.style.color = '#222222';
-	addrLabel.style.userSelect = 'none';
-
+	// Overlay the editable DOM address input, Go button, and view-mode buttons directly
+	// into the WASM toolbar/address bands (explorer_core.c:1034-1057) so there is only a
+	// single address bar instead of a stacked duplicate above the canvas.
 	const addressInput = document.createElement('input');
 	addressInput.type = 'text';
 	addressInput.setAttribute('data-era', dataEra);
 	addressInput.setAttribute('data-explorer-address', '1');
 	addressInput.setAttribute('aria-label', 'Address');
-	addressInput.style.flex = '1 1 auto';
-	addressInput.style.minWidth = '80px';
-	addressInput.style.height = '19px';
-	addressInput.style.padding = '0 4px';
+	addressInput.style.position = 'absolute';
+	addressInput.style.boxSizing = 'border-box';
+	addressInput.style.minWidth = '60px';
+	addressInput.style.padding = '0 5px';
 	addressInput.style.border = `1px solid ${theme.inputBorder}`;
 	addressInput.style.background = '#ffffff';
 	addressInput.style.color = '#000000';
 	addressInput.style.fontFamily = theme.fontFamily;
 	addressInput.style.fontSize = '11px';
+	addressInput.style.lineHeight = '16px';
 	addressInput.style.outline = 'none';
+	addressInput.style.zIndex = '2';
 
 	const goBtn = document.createElement('button');
 	goBtn.type = 'button';
 	goBtn.textContent = 'Go';
 	goBtn.setAttribute('data-era', dataEra);
-	goBtn.style.height = '19px';
-	goBtn.style.padding = '0 8px';
+	goBtn.style.position = 'absolute';
+	goBtn.style.boxSizing = 'border-box';
+	goBtn.style.padding = '0 6px';
 	goBtn.style.border = `1px solid ${theme.btnBorder}`;
 	goBtn.style.background = theme.btnBg;
 	goBtn.style.color = '#000000';
 	goBtn.style.fontFamily = theme.fontFamily;
 	goBtn.style.fontSize = '11px';
+	goBtn.style.lineHeight = '16px';
 	goBtn.style.cursor = 'pointer';
+	goBtn.style.zIndex = '2';
 
 	const viewBtnWrap = document.createElement('div');
+	viewBtnWrap.style.position = 'absolute';
 	viewBtnWrap.style.display = 'flex';
+	viewBtnWrap.style.alignItems = 'center';
 	viewBtnWrap.style.gap = '2px';
+	viewBtnWrap.style.zIndex = '2';
 	const viewModes: Array<{ label: string; mode: number }> = [
 		{ label: 'Details', mode: EXPLORER_VIEW_MODE.Details },
 		{ label: 'Icons', mode: EXPLORER_VIEW_MODE.Icons },
@@ -321,7 +317,7 @@ export async function mountExplorerWasmShell(
 		btn.textContent = label;
 		btn.setAttribute('data-era', dataEra);
 		btn.setAttribute('data-view-mode', String(mode));
-		btn.style.height = '19px';
+		btn.style.height = '21px';
 		btn.style.padding = '0 6px';
 		btn.style.border = `1px solid ${theme.btnBorder}`;
 		btn.style.background = theme.btnBg;
@@ -332,11 +328,6 @@ export async function mountExplorerWasmShell(
 		viewBtnWrap.appendChild(btn);
 		return { btn, mode };
 	});
-
-	addrBar.appendChild(addrLabel);
-	addrBar.appendChild(addressInput);
-	addrBar.appendChild(goBtn);
-	addrBar.appendChild(viewBtnWrap);
 
 	const canvasHost = document.createElement('div');
 	canvasHost.style.position = 'relative';
@@ -357,7 +348,9 @@ export async function mountExplorerWasmShell(
 	canvas.style.imageRendering = 'pixelated';
 
 	canvasHost.appendChild(canvas);
-	root.appendChild(addrBar);
+	canvasHost.appendChild(viewBtnWrap);
+	canvasHost.appendChild(addressInput);
+	canvasHost.appendChild(goBtn);
 	root.appendChild(canvasHost);
 
 	container.setAttribute('data-era', dataEra);
@@ -373,6 +366,25 @@ export async function mountExplorerWasmShell(
 	};
 
 	const syncToolbarState = (): void => {
+		const w = explorer.width();
+		const h = explorer.height();
+		if (w > 0 && h > 0) {
+			const boxW = Math.max(60, w - 110);
+			addressInput.style.left = `${(58 / w) * 100}%`;
+			addressInput.style.top = `${(37 / h) * 100}%`;
+			addressInput.style.width = `${(boxW / w) * 100}%`;
+			addressInput.style.height = `${(18 / h) * 100}%`;
+
+			const goX = 58 + boxW + 4;
+			const goW = Math.max(32, w - goX - 8);
+			goBtn.style.left = `${(goX / w) * 100}%`;
+			goBtn.style.top = `${(37 / h) * 100}%`;
+			goBtn.style.width = `${(goW / w) * 100}%`;
+			goBtn.style.height = `${(18 / h) * 100}%`;
+
+			viewBtnWrap.style.top = `${(6 / h) * 100}%`;
+			viewBtnWrap.style.right = `${(8 / w) * 100}%`;
+		}
 		const activeRoot = explorer.getRoot();
 		if (document.activeElement !== addressInput) {
 			addressInput.value = activeRoot;

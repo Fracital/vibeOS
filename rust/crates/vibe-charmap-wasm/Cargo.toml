@@ -1,0 +1,10 @@
+[package]
+name = "vibe-charmap-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows XP Character Map (charmap.exe) grid geometry, Unicode status formatters, Alt+0xxx keystroke hint, and RTF clipboard emitter ported to Rust and compiled to standalone wasm32 (zero imports)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

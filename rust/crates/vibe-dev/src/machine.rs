@@ -5146,7 +5146,10 @@ impl Machine {
 
 	/// Renders the visible screen (SVGA when its DISPI mode is enabled, else VGA) into `out`
 	/// as R, G, B, A bytes per pixel; returns (width, height).
+	/// Advances the win32k GPU command frame boundary so `GpuCmdRing::overflowed` never wedges
+	/// permanently across frames.
 	pub fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
+		self.board.win32k.begin_gpu_frame();
 		let hw = &mut self.board.hw;
 		if hw.svga.is_active_for_render() {
 			hw.svga.tick_mode_switch_hold();
@@ -5158,6 +5161,16 @@ impl Machine {
 		}
 		let ms = self.start.elapsed().as_secs_f64() * 1000.0;
 		hw.vga.render(&hw.ram, ms, out)
+	}
+
+	/// Resets the win32k 2D GPU command ring for the next frame.
+	pub fn begin_gpu_frame(&mut self) {
+		self.board.win32k.begin_gpu_frame();
+	}
+
+	/// Drains validated win32k 2D GPU commands emitted since the last frame boundary.
+	pub fn take_gpu_cmds(&mut self) -> Vec<crate::gpu_cmd::GpuCmd2d> {
+		self.board.win32k.take_gpu_cmds()
 	}
 
 	/// A scancode byte (set 1, with 0xE0 prefixes as separate bytes) from the host keyboard.

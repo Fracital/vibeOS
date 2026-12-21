@@ -44,9 +44,9 @@ async function loadWasm() {
 	return { x: inst.exports, bytes };
 }
 
-test('vibe-registry.wasm has zero imports, valid version, and default-OFF flag', async () => {
+test('vibe-registry.wasm has zero imports, valid version, and default-ON flag', async () => {
 	assert.equal(REGISTRY_WASM_FLAG, 'vibebox.registryWasm');
-	assert.equal(isRegistryWasmEnabled(), false);
+	assert.equal(isRegistryWasmEnabled(), true);
 
 	const { x, bytes } = await loadWasm();
 	const mod = await WebAssembly.compile(bytes);

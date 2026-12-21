@@ -2508,6 +2508,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-charmap-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-clipbrd-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-clr"
 version = "0.1.0"
 dependencies = [
@@ -2540,7 +2548,15 @@ name = "vibe-creg-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-crt-math-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-crt-num"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-crt-string-wasm"
 version = "0.1.0"
 
 [[package]]
@@ -2562,6 +2578,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-dwm-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-edge"
 version = "0.1.0"
 dependencies = [
@@ -2575,6 +2595,10 @@ version = "0.1.0"
 dependencies = [
  "vibe-edge",
 ]
+
+[[package]]
+name = "vibe-font-wasm"
+version = "0.1.0"
 
 [[package]]
 name = "vibe-freecell-wasm"
@@ -2688,6 +2712,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-mplay-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-ne-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-notepad-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-ntvdm"
 version = "0.1.0"
 
@@ -2704,11 +2740,27 @@ name = "vibe-pngenc-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-regedit-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-registry-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-rtl-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-sndvol-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-sol-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-taskmgr-wasm"
 version = "0.1.0"
 
 [[package]]
@@ -2730,6 +2782,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vibe-winmine-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-winver-wasm"
 version = "0.1.0"
 
 [[package]]

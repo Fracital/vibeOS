@@ -136,9 +136,9 @@ class HiveBuilder {
 	}
 }
 
-test('regf WASM flag defaults OFF', () => {
+test('regf WASM flag defaults ON', () => {
 	assert.equal(REGF_WASM_FLAG, 'vibebox.regfWasm');
-	assert.equal(isRegfWasmEnabled(), false);
+	assert.equal(isRegfWasmEnabled(), true);
 });
 
 test('vibe-regf.wasm is zero-import and matches regfParser.ts byte-for-byte', async () => {

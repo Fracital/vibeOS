@@ -1,6 +1,6 @@
 // Feature-flagged loader for public/vibedos-wasm/vibe-vkmap.wasm (rust/crates/vibe-vkmap-wasm).
 // Port of Win32 US-QWERTY key mapping helpers in src/nt/x86hle/win32Hle.ts.
-// Flag: localStorage['vibebox.vkmapWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.vkmapWasm'] (default ON; set to '0' to opt out).
 
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
@@ -23,9 +23,9 @@ let failureWarned = false;
 
 export function isVkmapWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(VKMAP_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(VKMAP_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

@@ -179,6 +179,34 @@ export function wasmDdCodecFromRgb(rgb: number, pf: DdPixelFormat, palette: Uint
 	);
 }
 
+function writeBackDirtyRect(
+	mem: Pick<GuestMemory, 'u8'>,
+	wasmMem: Uint8Array,
+	memPtr: number,
+	base: number,
+	dst: DdBlitSurface,
+	out: DdRect,
+): void {
+	const bppBytes = dst.pf.bpp === 15 ? 2 : dst.pf.bpp >>> 3;
+	if (bppBytes <= 0 || dst.pitch <= 0 || out.right <= out.left || out.bottom <= out.top) {
+		return;
+	}
+	const leftByte = Math.max(0, out.left) * bppBytes;
+	const rightByte = Math.min(dst.width, out.right) * bppBytes;
+	const rowCopyLen = rightByte - leftByte;
+	if (rowCopyLen <= 0) return;
+
+	const top = Math.max(0, out.top);
+	const bottom = Math.min(dst.height, out.bottom);
+	const dstRelBase = dst.pixelAddr - base;
+	for (let y = top; y < bottom; y++) {
+		const rowOff = y * dst.pitch + leftByte;
+		const srcOff = memPtr + dstRelBase + rowOff;
+		const dstOff = dst.pixelAddr + rowOff;
+		mem.u8.set(wasmMem.subarray(srcOff, srcOff + rowCopyLen), dstOff);
+	}
+}
+
 function surfaceSpan(s: DdBlitSurface): [number, number] {
 	if (s.height <= 0 || s.width <= 0) return [0, 0];
 	const end = s.pixelAddr + s.height * s.pitch;
@@ -256,9 +284,10 @@ export function wasmDdBlit(
 			),
 		);
 		if (hit === 0) return null;
-		mem.u8.subarray(base, end).set(new Uint8Array(ex.memory.buffer, memPtr, spanLen));
 		const out = new Int32Array(ex.memory.buffer, outRectPtr, 4);
-		return { left: out[0], top: out[1], right: out[2], bottom: out[3] };
+		const outRect: DdRect = { left: out[0], top: out[1], right: out[2], bottom: out[3] };
+		writeBackDirtyRect(mem, new Uint8Array(ex.memory.buffer), memPtr, base, dst, outRect);
+		return outRect;
 	} finally {
 		ex.dd_free_i32(outRectPtr, 4);
 		ex.dd_free_i32(paramsPtr, 33);
@@ -298,9 +327,10 @@ export function wasmDdFill(
 			outRectPtr,
 		);
 		if (hit === 0) return null;
-		mem.u8.subarray(dStart, dEnd).set(new Uint8Array(ex.memory.buffer, memPtr, spanLen));
 		const out = new Int32Array(ex.memory.buffer, outRectPtr, 4);
-		return { left: out[0], top: out[1], right: out[2], bottom: out[3] };
+		const outRect: DdRect = { left: out[0], top: out[1], right: out[2], bottom: out[3] };
+		writeBackDirtyRect(mem, new Uint8Array(ex.memory.buffer), memPtr, dStart, dst, outRect);
+		return outRect;
 	} finally {
 		ex.dd_free_i32(outRectPtr, 4);
 		ex.dd_free(memPtr, spanLen);

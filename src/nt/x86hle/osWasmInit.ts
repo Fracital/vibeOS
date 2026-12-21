@@ -3,12 +3,32 @@
 // - vibe-gdi.wasm (GDI region algebra)
 // - vibe-gfx.wasm (Win32 software rasterizer + D2D primitives)
 // - vibe-crt-num.wasm (CRT strtoint/strtod)
+// - vibe-regf.wasm (NT registry hive parser)
+// - vibe-pe.wasm (PE32/PE32+ image parser)
+// - vibe-creg.wasm (Win9x CREG registry hive parser)
+// - vibe-registry.wasm (registry codecs/format/path normalization)
+// - vibe-vkmap.wasm (Win32 US-QWERTY virtual key mapping)
+// - vibe-pngenc.wasm (PNG/zlib/CRC32/Adler32/base64 encoding)
+// - vibe-winmine.wasm (Minesweeper core engine)
+// - vibe-freecell.wasm (FreeCell core engine)
+// - vibe-sol.wasm (Solitaire core engine)
+// - vibe-calc.wasm (Calculator core engine)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
 import { initGdiWasmFromUrl, isGdiWasmEnabled } from './gdiWasm';
 import { initWinGraphicsWasmFromUrl, isWinGraphicsWasmEnabled } from './winGraphicsWasm';
 import { crtNumWasmEnabled, initCrtNumWasmFromUrl } from '../crt/crtNumWasm';
+import { isRegfWasmEnabled, loadRegfWasm } from '../regf/wasmRegfLoader';
+import { isPeWasmEnabled, loadPeWasm } from '../pe/wasmPeLoader';
+import { isCregWasmEnabled, loadCregWasm } from '../creg/wasmCregLoader';
+import { isRegistryWasmEnabled, loadRegistryWasm } from '../registry/wasmRegistryLoader';
+import { initVkmapWasmFromUrl, isVkmapWasmEnabled } from './vkmapWasm';
+import { initPngencWasmFromUrl, isPngencWasmEnabled } from './pngencWasm';
+import { isWinmineWasmEnabled, loadWinmineWasm } from '../winmine/wasmWinmineLoader';
+import { isFreecellWasmEnabled, loadFreecellWasm } from '../freecell/wasmFreecellLoader';
+import { isSolWasmEnabled, loadSolWasm } from '../sol/wasmSolLoader';
+import { isCalcWasmEnabled, loadCalcWasm } from '../calc/wasmCalcLoader';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -16,64 +36,123 @@ export const OS_WASM_PATHS = {
 	gdi: '/vibedos-wasm/vibe-gdi.wasm',
 	gfx: '/vibedos-wasm/vibe-gfx.wasm',
 	crtNum: '/vibedos-wasm/vibe-crt-num.wasm',
+	regf: '/vibedos-wasm/vibe-regf.wasm',
+	pe: '/vibedos-wasm/vibe-pe.wasm',
+	creg: '/vibedos-wasm/vibe-creg.wasm',
+	registry: '/vibedos-wasm/vibe-registry.wasm',
+	vkmap: '/vibedos-wasm/vibe-vkmap.wasm',
+	pngenc: '/vibedos-wasm/vibe-pngenc.wasm',
+	winmine: '/vibedos-wasm/vibe-winmine.wasm',
+	freecell: '/vibedos-wasm/vibe-freecell.wasm',
+	sol: '/vibedos-wasm/vibe-sol.wasm',
+	calc: '/vibedos-wasm/vibe-calc.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
+export type OsWasmModuleKey = Exclude<keyof typeof OS_WASM_PATHS, 'explorer'>;
+
 export interface OsWasmInitOptions {
 	resolveUrl?: (path: string) => string;
-	urls?: Partial<Record<'ddraw' | 'gdi' | 'gfx' | 'crtNum', string>>;
+	urls?: Partial<Record<OsWasmModuleKey, string>>;
 	force?: boolean;
 }
 
-export interface OsWasmInitResult {
-	ddraw: boolean;
-	gdi: boolean;
-	gfx: boolean;
-	crtNum: boolean;
-}
+export type OsWasmInitResult = Record<OsWasmModuleKey, boolean>;
 
+const warnedFailures = new Set<OsWasmModuleKey>();
 let bootPromise: Promise<OsWasmInitResult> | null = null;
 
 export function resetOsWasmInitForTest(): void {
 	bootPromise = null;
+	warnedFailures.clear();
+}
+
+function warnOnce(key: OsWasmModuleKey, err: unknown): void {
+	if (warnedFailures.has(key)) return;
+	warnedFailures.add(key);
+	const msg = err instanceof Error ? err.message : String(err);
+	const artifact = OS_WASM_PATHS[key].split('/').pop() ?? key;
+	console.warn(`[${artifact}] failed to initialize (${msg}), falling back to TS`);
+}
+
+function loadSafe(key: OsWasmModuleKey, fn: () => Promise<unknown>): Promise<boolean> {
+	return fn()
+		.then((res) => res !== null && res !== false && res !== undefined)
+		.catch((err) => {
+			warnOnce(key, err);
+			return false;
+		});
 }
 
 export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promise<OsWasmInitResult> {
-	const anyEnabled =
-		isDirectDrawWasmEnabled() ||
-		isGdiWasmEnabled() ||
-		isWinGraphicsWasmEnabled() ||
-		crtNumWasmEnabled();
-	if (!anyEnabled) {
-		return { ddraw: false, gdi: false, gfx: false, crtNum: false };
+	const enabled: OsWasmInitResult = {
+		ddraw: isDirectDrawWasmEnabled(),
+		gdi: isGdiWasmEnabled(),
+		gfx: isWinGraphicsWasmEnabled(),
+		crtNum: crtNumWasmEnabled(),
+		regf: isRegfWasmEnabled(),
+		pe: isPeWasmEnabled(),
+		creg: isCregWasmEnabled(),
+		registry: isRegistryWasmEnabled(),
+		vkmap: isVkmapWasmEnabled(),
+		pngenc: isPngencWasmEnabled(),
+		winmine: isWinmineWasmEnabled(),
+		freecell: isFreecellWasmEnabled(),
+		sol: isSolWasmEnabled(),
+		calc: isCalcWasmEnabled(),
+	};
+
+	const result: OsWasmInitResult = {
+		ddraw: false,
+		gdi: false,
+		gfx: false,
+		crtNum: false,
+		regf: false,
+		pe: false,
+		creg: false,
+		registry: false,
+		vkmap: false,
+		pngenc: false,
+		winmine: false,
+		freecell: false,
+		sol: false,
+		calc: false,
+	};
+
+	const keys = Object.keys(enabled) as OsWasmModuleKey[];
+	if (!keys.some((k) => enabled[k])) {
+		return result;
 	}
 
 	const resolve = options.resolveUrl ?? ((p: string) => p);
-	const needsManifest =
-		!options.urls?.ddraw ||
-		!options.urls?.gdi ||
-		!options.urls?.gfx ||
-		!options.urls?.crtNum;
+	const needsManifest = keys.some((k) => enabled[k] && !options.urls?.[k]);
 	const manifest = needsManifest ? await loadWasmManifest(resolve) : {};
 	const resolveHashed = (path: string): string => resolveVersionedWasmUrl(resolve(path), manifest);
-	const ddrawUrl = options.urls?.ddraw ?? resolveHashed(OS_WASM_PATHS.ddraw);
-	const gdiUrl = options.urls?.gdi ?? resolveHashed(OS_WASM_PATHS.gdi);
-	const gfxUrl = options.urls?.gfx ?? resolveHashed(OS_WASM_PATHS.gfx);
-	const crtNumUrl = options.urls?.crtNum ?? resolveHashed(OS_WASM_PATHS.crtNum);
+	const urlFor = (key: OsWasmModuleKey): string => options.urls?.[key] ?? resolveHashed(OS_WASM_PATHS[key]);
 
-	const [ddraw, gdi, gfx, crtNum] = await Promise.allSettled([
-		initDirectDrawWasmFromUrl(ddrawUrl),
-		initGdiWasmFromUrl(gdiUrl),
-		initWinGraphicsWasmFromUrl(gfxUrl),
-		initCrtNumWasmFromUrl(crtNumUrl),
-	]);
-
-	return {
-		ddraw: ddraw.status === 'fulfilled' && ddraw.value !== null,
-		gdi: gdi.status === 'fulfilled' && gdi.value !== null,
-		gfx: gfx.status === 'fulfilled' && gfx.value !== null,
-		crtNum: crtNum.status === 'fulfilled' && crtNum.value === true,
+	const tasks: Record<OsWasmModuleKey, Promise<boolean>> = {
+		ddraw: enabled.ddraw ? initDirectDrawWasmFromUrl(urlFor('ddraw')).then((v) => v !== null) : Promise.resolve(false),
+		gdi: enabled.gdi ? initGdiWasmFromUrl(urlFor('gdi')).then((v) => v !== null) : Promise.resolve(false),
+		gfx: enabled.gfx ? initWinGraphicsWasmFromUrl(urlFor('gfx')).then((v) => v !== null) : Promise.resolve(false),
+		crtNum: enabled.crtNum ? initCrtNumWasmFromUrl(urlFor('crtNum')).then((v) => v === true) : Promise.resolve(false),
+		regf: enabled.regf ? loadSafe('regf', () => loadRegfWasm(urlFor('regf'), resolve)) : Promise.resolve(false),
+		pe: enabled.pe ? loadSafe('pe', () => loadPeWasm(urlFor('pe'), resolve)) : Promise.resolve(false),
+		creg: enabled.creg ? loadSafe('creg', () => loadCregWasm(urlFor('creg'), resolve)) : Promise.resolve(false),
+		registry: enabled.registry ? loadSafe('registry', () => loadRegistryWasm(urlFor('registry'), resolve)) : Promise.resolve(false),
+		vkmap: enabled.vkmap ? initVkmapWasmFromUrl(urlFor('vkmap'), resolve).then((v) => v !== null) : Promise.resolve(false),
+		pngenc: enabled.pngenc ? initPngencWasmFromUrl(urlFor('pngenc'), resolve).then((v) => v !== null) : Promise.resolve(false),
+		winmine: enabled.winmine ? loadSafe('winmine', () => loadWinmineWasm(urlFor('winmine'), resolve)) : Promise.resolve(false),
+		freecell: enabled.freecell ? loadSafe('freecell', () => loadFreecellWasm(urlFor('freecell'), resolve)) : Promise.resolve(false),
+		sol: enabled.sol ? loadSafe('sol', () => loadSolWasm(urlFor('sol'), resolve)) : Promise.resolve(false),
+		calc: enabled.calc ? loadSafe('calc', () => loadCalcWasm(urlFor('calc'), resolve)) : Promise.resolve(false),
 	};
+
+	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));
+	for (let i = 0; i < keys.length; i++) {
+		const entry = settled[i];
+		result[keys[i]] = entry.status === 'fulfilled' && entry.value === true;
+	}
+	return result;
 }
 
 export function ensureOsWasmModulesInitialized(options: OsWasmInitOptions = {}): Promise<OsWasmInitResult> {

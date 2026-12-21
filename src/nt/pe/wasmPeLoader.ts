@@ -1,6 +1,6 @@
 // Feature-flagged loader for public/vibedos-wasm/vibe-pe.wasm.
 // Port of PE32/PE32+ parser in src/nt/pe.ts to standalone Rust WASM.
-// Flag: localStorage['vibebox.peWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.peWasm'] (default ON; set to '0' to opt out).
 
 import { peMachineName, peSubsystemName, PeParseError } from '../pe';
 import type { PeDataDirectory, PeImageInfo, PeImportDescriptor, PeSection } from '../types';
@@ -44,9 +44,9 @@ export interface PeWasmExports {
 
 export function isPeWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(PE_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(PE_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

@@ -729,4 +729,105 @@ mod tests {
 		);
 		assert!(GpuCmd2d::pat_blt(1200, 20, 100, 50, 0, 0x0000_f0f0).validate(&limits).is_err());
 	}
+
+	/// Pure-Rust reference rasterizer for `GpuCmd2d::RectCopy` on a linear 32bpp BGRA framebuffer.
+	/// Handles overlapping source and destination rectangles with exact memmove semantics.
+	fn ref_rasterize_rect_copy(fb: &mut [u32], fb_w: u32, cmd: &GpuCmd2d) {
+		assert_eq!(cmd.op, GpuCmdOp::RectCopy as u16);
+		let [src_x, src_y, dst_x, dst_y, w, h, _, _] = cmd.args;
+		let stride = fb_w as usize;
+		let w = w as usize;
+		let h = h as usize;
+		let reverse_y = dst_y > src_y;
+		for step in 0..h {
+			let row = if reverse_y { h - 1 - step } else { step };
+			let src_start = (src_y as usize + row) * stride + src_x as usize;
+			let dst_start = (dst_y as usize + row) * stride + dst_x as usize;
+			fb.copy_within(src_start..src_start + w, dst_start);
+		}
+	}
+
+	/// Snapshot-based ground truth rectangle copy (copies from an immutable clone of the source
+	/// framebuffer so overlap order cannot affect the result).
+	fn ground_truth_rect_copy(fb: &mut [u32], fb_w: u32, src_x: u32, src_y: u32, dst_x: u32, dst_y: u32, w: u32, h: u32) {
+		let snapshot = fb.to_vec();
+		let stride = fb_w as usize;
+		for row in 0..h as usize {
+			let s = (src_y as usize + row) * stride + src_x as usize;
+			let d = (dst_y as usize + row) * stride + dst_x as usize;
+			fb[d..d + w as usize].copy_from_slice(&snapshot[s..s + w as usize]);
+		}
+	}
+
+	#[test]
+	fn rect_copy_reference_rasterizer_parity() {
+		let fb_w: u32 = 64;
+		let fb_h: u32 = 48;
+		let limits = GpuCmdLimits {
+			fb_w,
+			fb_h,
+			vram_len: (fb_w * fb_h * 4) as usize,
+			max_texture_size: 4096,
+		};
+
+		// Deterministic unique pixel per (x, y) so any off-by-one or overlap corruption is caught.
+		let make_fb = || -> Vec<u32> {
+			let mut fb = vec![0u32; (fb_w * fb_h) as usize];
+			for y in 0..fb_h {
+				for x in 0..fb_w {
+					fb[(y * fb_w + x) as usize] = 0xFF00_0000 | ((y & 0xFF) << 16) | ((x & 0xFF) << 8) | ((x ^ y) & 0xFF);
+				}
+			}
+			fb
+		};
+
+		let cases: &[(u32, u32, u32, u32, u32, u32)] = &[
+			// Disjoint copy
+			(2, 3, 30, 20, 16, 12),
+			// Overlapping shift down
+			(8, 8, 8, 12, 20, 16),
+			// Overlapping shift up
+			(8, 12, 8, 8, 20, 16),
+			// Overlapping shift right (same row)
+			(10, 10, 15, 10, 18, 10),
+			// Overlapping shift left (same row)
+			(15, 10, 10, 10, 18, 10),
+			// Overlapping diagonal down-right
+			(4, 4, 9, 9, 24, 18),
+			// Overlapping diagonal up-left
+			(9, 9, 4, 4, 24, 18),
+			// Overlapping diagonal down-left
+			(12, 4, 6, 10, 20, 14),
+			// Overlapping diagonal up-right
+			(6, 10, 12, 4, 20, 14),
+			// Same-origin no-op
+			(5, 5, 5, 5, 16, 16),
+			// Full-edge bottom-right corner copy
+			(0, 0, fb_w - 16, fb_h - 12, 16, 12),
+			// 1x1 copy
+			(63, 47, 0, 0, 1, 1),
+		];
+
+		let mut ring = GpuCmdRing::new();
+		for &(sx, sy, dx, dy, w, h) in cases {
+			let mut fb_cmd = make_fb();
+			let mut fb_truth = make_fb();
+
+			ring.begin_frame();
+			let cmd = GpuCmd2d::rect_copy(sx, sy, dx, dy, w, h);
+			let wire = cmd.to_le_bytes();
+			let decoded = GpuCmd2d::from_le_bytes(&wire).expect("decode rect_copy");
+			assert_eq!(ring.push(decoded, &limits), Ok(()));
+
+			for validated in ring.iter_validated(&limits) {
+				ref_rasterize_rect_copy(&mut fb_cmd, fb_w, validated);
+			}
+			ground_truth_rect_copy(&mut fb_truth, fb_w, sx, sy, dx, dy, w, h);
+
+			assert_eq!(
+				fb_cmd, fb_truth,
+				"rect_copy parity mismatch for ({sx},{sy})->({dx},{dy}) {w}x{h}"
+			);
+		}
+	}
 }

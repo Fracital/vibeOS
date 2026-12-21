@@ -1,6 +1,6 @@
 // Feature-flagged loader for public/vibedos-wasm/vibe-pngenc.wasm (rust/crates/vibe-pngenc-wasm).
 // Port of PNG / zlib / CRC32 / Adler32 / base64 helpers in src/nt/x86hle/win32Hle.ts.
-// Flag: localStorage['vibebox.pngencWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.pngencWasm'] (default ON; set to '0' to opt out).
 
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
@@ -41,9 +41,9 @@ let failureWarned = false;
 
 export function isPngencWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(PNGENC_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(PNGENC_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

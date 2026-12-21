@@ -1,6 +1,6 @@
 // Feature-flagged loader for public/vibedos-wasm/vibe-creg.wasm.
 // Port of pure binary RGKN/RGDB parsing in src/nt/cregParser.ts to standalone Rust WASM.
-// Flag: localStorage['vibebox.cregWasm'] === '1' (default OFF).
+// Flag: localStorage['vibebox.cregWasm'] (default ON; set to '0' to opt out).
 
 import { RegValueType, type RegValue } from '../types';
 import { loadWasmManifest, resolveVersionedWasmUrl } from '../x86hle/wasmManifest';
@@ -37,9 +37,9 @@ export interface CregWasmExports {
 
 export function isCregWasmEnabled(): boolean {
 	try {
-		return typeof localStorage !== 'undefined' && localStorage.getItem(CREG_WASM_FLAG) === '1';
+		return typeof localStorage === 'undefined' || localStorage.getItem(CREG_WASM_FLAG) !== '0';
 	} catch {
-		return false;
+		return true;
 	}
 }
 

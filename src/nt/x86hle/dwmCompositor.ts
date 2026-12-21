@@ -5,6 +5,14 @@
 // Win32 apps calling uxtheme!DrawThemeBackground into a GdiSurface.
 
 import type { GdiRect, GdiSurface } from './gdi';
+import {
+	wasmDwmDrawAeroGlossRect,
+	wasmDwmDrawBevel3D,
+	wasmDwmFillHorizontalGradient,
+	wasmDwmFillRect,
+	wasmDwmFillVerticalGradient,
+	wasmDwmStrokeRect,
+} from './dwmWasm';
 
 export type DwmStyleProfile =
 	| 'classic95'
@@ -1190,6 +1198,9 @@ function fillRect(
 	y1: number,
 	color: RgbaColor,
 ): void {
+	if (wasmDwmFillRect(surface, x0, y0, x1, y1, color)) {
+		return;
+	}
 	const left = Math.max(0, Math.floor(x0));
 	const top = Math.max(0, Math.floor(y0));
 	const right = Math.min(surface.width, Math.floor(x1));
@@ -1214,6 +1225,9 @@ function fillVerticalGradient(
 	bottomColor: RgbaColor,
 	cornerRadius = 0,
 ): void {
+	if (wasmDwmFillVerticalGradient(surface, x0, y0, x1, y1, topColor, bottomColor, cornerRadius)) {
+		return;
+	}
 	const left = Math.floor(x0);
 	const top = Math.floor(y0);
 	const right = Math.floor(x1);
@@ -1256,6 +1270,9 @@ function fillHorizontalGradient(
 	leftColor: RgbaColor,
 	rightColor: RgbaColor,
 ): void {
+	if (wasmDwmFillHorizontalGradient(surface, x0, y0, x1, y1, leftColor, rightColor)) {
+		return;
+	}
 	const left = Math.floor(x0);
 	const top = Math.floor(y0);
 	const right = Math.floor(x1);
@@ -1283,6 +1300,9 @@ function strokeRect(
 	y1: number,
 	color: RgbaColor,
 ): void {
+	if (wasmDwmStrokeRect(surface, x0, y0, x1, y1, color)) {
+		return;
+	}
 	const left = Math.floor(x0);
 	const top = Math.floor(y0);
 	const right = Math.floor(x1);
@@ -1310,6 +1330,10 @@ function drawBevel3D(
 	const outerBR = parseHexColor(sunken ? palette.COLOR_3DHILIGHT : palette.COLOR_3DDKSHADOW);
 	const innerBR = parseHexColor(sunken ? palette.COLOR_3DLIGHT : palette.COLOR_3DSHADOW);
 
+	if (wasmDwmDrawBevel3D(surface, x0, y0, x1, y1, outerTL, innerTL, outerBR, innerBR)) {
+		return;
+	}
+
 	fillRect(surface, x0, y0, x1 - 1, y0 + 1, outerTL);
 	fillRect(surface, x0, y0, x0 + 1, y1 - 1, outerTL);
 	fillRect(surface, x0, y1 - 1, x1, y1, outerBR);
@@ -1334,6 +1358,21 @@ function drawAeroGlossRect(
 	borderColor: RgbaColor,
 	cornerRadius: number,
 ): void {
+	if (
+		wasmDwmDrawAeroGlossRect(
+			surface,
+			x0,
+			y0,
+			x1,
+			y1,
+			topColor,
+			bottomColor,
+			borderColor,
+			cornerRadius,
+		)
+	) {
+		return;
+	}
 	const midY = Math.floor((y0 + y1) / 2);
 	const upperShine = lerpColor(topColor, { r: 255, g: 255, b: 255, a: 255 }, 0.35);
 	const lowerBase = lerpColor(bottomColor, { r: 255, g: 255, b: 255, a: 255 }, 0.12);

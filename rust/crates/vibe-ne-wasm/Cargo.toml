@@ -1,0 +1,11 @@
+[package]
+name = "vibe-ne-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "16-bit Windows NE (0x454E) header, segment, relocation, entry, and resource parser ported from src/nt/win16/neLoader.ts to standalone wasm32 (zero imports)"
+
+[lib]
+# cdylib for public/vibedos-wasm/vibe-ne.wasm (tooling/build-vibe-ne-wasm.sh), rlib for unit tests
+crate-type = ["cdylib", "rlib"]

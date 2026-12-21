@@ -7,6 +7,8 @@
 // positions always come from the integer advance widths of the Windows font a
 // face stands in for, so GetTextExtentPoint32 and the painted pixels agree.
 
+import { wasmBitmapGlyphToRaster, wasmOutlineBounds, wasmRasterizeOutline } from './fontWasm';
+
 // ---------------------------------------------------------------------------
 // Code pages
 // ---------------------------------------------------------------------------
@@ -1733,6 +1735,8 @@ class CoverageAccumulator implements PathSink {
 }
 
 export function outlineBounds(o: GlyphOutline, scale: number, tf: GlyphTransform): { left: number; top: number; right: number; bottom: number } {
+	const wasmResult = wasmOutlineBounds(o, scale, tf);
+	if (wasmResult) return wasmResult;
 	let minX = Infinity;
 	let maxX = -Infinity;
 	let minY = Infinity;
@@ -1759,6 +1763,10 @@ export function setCanvasGlyphRasterizer(fn: CanvasGlyphRasterizer | null): void
 }
 
 export function rasterizeOutline(o: GlyphOutline, scale: number, tf: GlyphTransform, mono: boolean, embolden: number): RasterGlyph {
+	if (mono || !canvasRasterizer) {
+		const wasmResult = wasmRasterizeOutline(o, scale, tf, mono, embolden);
+		if (wasmResult) return wasmResult;
+	}
 	const b = outlineBounds(o, scale, tf);
 	const left = b.left;
 	const top = b.top;
@@ -1767,6 +1775,8 @@ export function rasterizeOutline(o: GlyphOutline, scale: number, tf: GlyphTransf
 	let alpha: Uint8Array | null = null;
 	if (!mono && canvasRasterizer && h >= 20) alpha = canvasRasterizer(o, scale, tf, w, h, left, top);
 	if (!alpha) {
+		const wasmResult = wasmRasterizeOutline(o, scale, tf, mono, embolden);
+		if (wasmResult) return wasmResult;
 		const acc = new CoverageAccumulator(w, h);
 		walkOutline(
 			o,
@@ -1851,6 +1861,8 @@ function rowLit(alpha: Uint8Array, w: number, x: number, y: number): boolean {
 }
 
 export function bitmapGlyphToRaster(g: BitmapGlyph, scale: number, embolden: number, shear: number): RasterGlyph {
+	const wasmResult = wasmBitmapGlyphToRaster(g, scale, embolden, shear);
+	if (wasmResult) return wasmResult;
 	const stride = (g.w + 7) >> 3;
 	const extra = shear > 0 ? Math.ceil(g.h * scale * shear) : 0;
 	const w = Math.max(1, g.w * scale + embolden + extra);

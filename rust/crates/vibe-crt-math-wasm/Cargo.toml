@@ -1,0 +1,10 @@
+[package]
+name = "vibe-crt-math-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Hot CRT IEEE-754 math, rounding, classification, and transcendental kernels compiled to standalone wasm32 (zero imports)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
