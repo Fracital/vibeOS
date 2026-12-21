@@ -2449,7 +2449,7 @@ export function launchVmRuntime(
 					failedGuestResizeAt = performance.now();
 					pendingGuestResize = null;
 					applyDisplayScale(true);
-				}, 3000);
+				}, 6000);
 				session.requestGuestResize?.(targetW, targetH);
 				applyDisplayScale(true);
 			};
@@ -2483,6 +2483,20 @@ export function launchVmRuntime(
 				}
 				const sinceLast = performance.now() - lastGuestResizeAt;
 				const targetKey = `${targetW}x${targetH}`;
+				// Skip re-requesting a target that is already in flight so we never spam the guest.
+				if (
+					!immediate &&
+					pendingGuestResize &&
+					pendingGuestResize.targetW === targetW &&
+					pendingGuestResize.targetH === targetH
+				) {
+					if (guestResizeHintTimer) {
+						window.clearTimeout(guestResizeHintTimer);
+						guestResizeHintTimer = 0;
+					}
+					pendingHintTarget = null;
+					return;
+				}
 				// Back off if the guest already rejected or ignored this target mode so we never oscillate.
 				if (
 					!immediate &&
@@ -2497,8 +2511,8 @@ export function launchVmRuntime(
 					pendingHintTarget = null;
 					return;
 				}
-				// Allow retrying the same target after 1s if the guest did not actually reach it.
-				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH && sinceLast < 1000) {
+				// Allow retrying the same target after 6s if the guest did not actually reach it.
+				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH && sinceLast < 6000) {
 					if (guestResizeHintTimer) {
 						window.clearTimeout(guestResizeHintTimer);
 						guestResizeHintTimer = 0;
@@ -2707,22 +2721,19 @@ export function launchVmRuntime(
 					scheduleGuestResizeHint(vpW, vpH);
 				}
 
-				// While a dynamic guest resize is in flight, hold the previous framebuffer at 1:1
-				// unstretched aspect/crop until the new resolution frame lands.
-				const holdingPendingGuestResize = Boolean(pendingGuestResize && !scaledMode && !seamlessMode);
-				const resolvedMode = holdingPendingGuestResize
-					? 'fixed'
-					: resolveGuestCanvasScaleMode({
-							osFamily: vm.osFamily,
-							presetKey: vm.presetKey,
-							scaledMode,
-							seamlessMode,
-							autoResizeGuest,
-							overflowsViewport,
-						});
+				// Keep rendering smoothly in resolvedMode ('fit') while a dynamic guest resize
+				// is in flight; once the guest switches resolution, computeGuestCanvasFit snaps 1:1.
+				const resolvedMode = resolveGuestCanvasScaleMode({
+					osFamily: vm.osFamily,
+					presetKey: vm.presetKey,
+					scaledMode,
+					seamlessMode,
+					autoResizeGuest,
+					overflowsViewport,
+				});
 				const fillWindow = resolvedMode === 'fill';
 				const fitToWindow = resolvedMode === 'fit' || fillWindow;
-				const nextScaled = holdingPendingGuestResize ? false : fitToWindow || overflowsViewport;
+				const nextScaled = fitToWindow || overflowsViewport;
 				if (lastScaledClass !== nextScaled) {
 					lastScaledClass = nextScaled;
 					viewport.classList.toggle('vibebox-scaled', nextScaled);
@@ -2733,18 +2744,10 @@ export function launchVmRuntime(
 				}
 
 				if (!isVibeNativeHost() && (session.isRemote() || session instanceof VibeDosSession)) {
-					setDisplayScaleStyles(
-						'hidden',
-						holdingPendingGuestResize ? `${displayW}px` : '100%',
-						holdingPendingGuestResize ? `${displayH}px` : '100%',
-						holdingPendingGuestResize ? (crt.aspectCorrected ? 'fill' : 'contain') : undefined,
-						holdingPendingGuestResize ? 'pixelated' : undefined
-					);
+					setDisplayScaleStyles('hidden', '100%', '100%', undefined, undefined);
 					applySessionScaleIfChanged(
 						resolvedMode,
-						holdingPendingGuestResize || (autoResizeGuest && !scaledMode)
-							? 1
-							: Math.max(0.5, scalePercent / 100)
+						autoResizeGuest && !scaledMode ? 1 : Math.max(0.5, scalePercent / 100)
 					);
 					if (seamlessMode) syncSeamlessCanvasRect();
 					return;
@@ -2777,13 +2780,7 @@ export function launchVmRuntime(
 				let nextH = '';
 				let nextObjectFit = '';
 
-				if (holdingPendingGuestResize) {
-					nextOverflow = 'hidden';
-					nextW = `${displayW}px`;
-					nextH = `${displayH}px`;
-					nextObjectFit = crt.aspectCorrected ? 'fill' : 'contain';
-					appliedCanvasScale = 1;
-				} else if (fillWindow) {
+				if (fillWindow) {
 					nextW = vpW > 0 ? `${vpW}px` : '100%';
 					nextH = vpH > 0 ? `${vpH}px` : '100%';
 					nextObjectFit = 'fill';
@@ -2807,13 +2804,11 @@ export function launchVmRuntime(
 				// planar VGA guests); smooth only when downscaling so thin 1px strokes remain visible.
 				const nextImageRendering = appliedCanvasScale >= 0.99 ? 'pixelated' : 'auto';
 				setDisplayScaleStyles(nextOverflow, nextW, nextH, nextObjectFit, nextImageRendering);
-				const nextMode = holdingPendingGuestResize
-					? 'fixed'
-					: fillWindow
-						? 'fill'
-						: fitToWindow || overflowsViewport
-							? 'fit'
-							: 'fixed';
+				const nextMode = fillWindow
+					? 'fill'
+					: fitToWindow || overflowsViewport
+						? 'fit'
+						: 'fixed';
 				applySessionScaleIfChanged(nextMode, Math.max(0.25, appliedCanvasScale));
 			};
 
@@ -6685,7 +6680,15 @@ export function launchVmRuntime(
 								) {
 									const vpW = viewport.clientWidth;
 									const vpH = viewport.clientHeight;
-									if (vpW > 0 && vpH > 0 && (vpW - native.width > 16 || vpH - native.height > 16)) {
+									const aligned = computeGuestAutoResizeTarget(vpW, vpH);
+									if (
+										aligned &&
+										(aligned.width !== native.width || aligned.height !== native.height) &&
+										(aligned.width !== lastGuestResizeW || aligned.height !== lastGuestResizeH) &&
+										vpW > 0 &&
+										vpH > 0 &&
+										(vpW - native.width > 16 || vpH - native.height > 16)
+									) {
 										scheduleGuestResizeHint(vpW, vpH, false);
 									}
 								}

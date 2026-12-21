@@ -512,7 +512,7 @@ export function resolveGuestCanvasScaleMode(input: GuestScaleModeInput): GuestCa
 }
 
 /** Clean debounce delay (ms) after window resize motion settles before sending a guest mode-set. */
-export const GUEST_RESIZE_HINT_INTERVAL_MS = 8;
+export const GUEST_RESIZE_HINT_INTERVAL_MS = 80;
 
 /**
  * Delay before sending a guest resize hint. Maximize, restore, drag-end, and explicit

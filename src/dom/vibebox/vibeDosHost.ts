@@ -1655,6 +1655,14 @@ class VibeDosHostApp {
 			case 'request-guest-resize': {
 				const aligned = alignGuestDisplaySize(msg.width, msg.height);
 				if (aligned) {
+					if (aligned.width === this.nativeWidth && aligned.height === this.nativeHeight) {
+						if (this.pendingGuestResizeTimer) {
+							clearTimeout(this.pendingGuestResizeTimer);
+							this.pendingGuestResizeTimer = 0;
+						}
+						this.pendingGuestResize = null;
+						return;
+					}
 					if (
 						this.pendingGuestResize &&
 						this.pendingGuestResize.width === aligned.width &&
@@ -2785,6 +2793,13 @@ class VibeDosHostApp {
 
 	private handleNativeResize(width: number, height: number, forceEmit = false): void {
 		if (width <= 0 || height <= 0) return;
+		if (
+			this.pendingGuestResize &&
+			this.pendingGuestResize.width === width &&
+			this.pendingGuestResize.height === height
+		) {
+			this.pendingGuestResize = null;
+		}
 		if (!forceEmit && width === this.nativeWidth && height === this.nativeHeight) return;
 		this.nativeWidth = width;
 		this.nativeHeight = height;
@@ -2827,6 +2842,13 @@ class VibeDosHostApp {
 		}
 		const ctx = this.ensureFallback2dContext();
 		if (!ctx || !this.imageData) return false;
+		if (
+			this.pendingGuestResize &&
+			this.pendingGuestResize.width === width &&
+			this.pendingGuestResize.height === height
+		) {
+			this.pendingGuestResize = null;
+		}
 		if (
 			width !== this.nativeWidth ||
 			height !== this.nativeHeight ||

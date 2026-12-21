@@ -2171,6 +2171,17 @@ export class VibeRustSession implements VmSession {
 	requestGuestResize(width: number, height: number): void {
 		const aligned = alignGuestDisplaySize(width, height);
 		if (!aligned) return;
+		if (aligned.width === this.width && aligned.height === this.height) {
+			this.pendingGuestResize = null;
+			return;
+		}
+		if (
+			this.pendingGuestResize &&
+			this.pendingGuestResize.width === aligned.width &&
+			this.pendingGuestResize.height === aligned.height
+		) {
+			return;
+		}
 		if (this.worker && this.running) {
 			this.pendingGuestResize = null;
 			this.send({ type: 'displayResize', width: aligned.width, height: aligned.height });

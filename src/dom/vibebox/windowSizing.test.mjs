@@ -445,4 +445,7 @@ test('WinXP dynamic launch opens at exact 1280x720 when chrome-padded boot box f
 	assert.match(src, /const syncOuter = shouldSyncOuterWindowOnGuestResize\(/);
 	assert.match(src, /applyDisplayScale\(!activelyResizing && !vpSizeChanged, vpW, vpH\);/);
 	assert.match(src, /const lockedTarget = !userResizedWindow \? launchAlignedTarget : null;/);
+	// Regression: never force 'fixed' while a resize is in flight or ping-pong on fallback modes.
+	assert.doesNotMatch(src, /holdingPendingGuestResize/);
+	assert.match(src, /aligned\.width !== lastGuestResizeW \|\| aligned\.height !== lastGuestResizeH/);
 });
