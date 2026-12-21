@@ -102,7 +102,7 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disks: &[], vext: Some("winnt4"), cpus: 2, memory_mb: 256 },
 	Preset { name: "win2k", label: "Windows 2000", state: "https://pages.eli.gift/vibedos/states/win2k.vds.br", disks: &[], vext: Some("win2k"), cpus: 2, memory_mb: 256 },
 	Preset { name: "win2k-smp", label: "Windows 2000 SMP", state: "https://pages.eli.gift/vibedos/states/win2k-smp.vds.br", disks: &[], vext: Some("win2k-smp"), cpus: 4, memory_mb: 2048 },
-	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disks: &[], vext: Some("winxp"), cpus: 2, memory_mb: 512 },
+	Preset { name: "winxp", label: "Windows XP", state: "https://pages.eli.gift/vibedos/states/winxp.vds.br", disks: &[], vext: Some("winxp"), cpus: 2, memory_mb: 512 },
 	Preset { name: "winxp-x64", label: "Windows XP x64", state: "https://pages.eli.gift/vibedos/states/winxp-x64.vds.br", disks: &[], vext: Some("winxp-x64"), cpus: 1, memory_mb: 1024 },
 	Preset { name: "reactos", label: "ReactOS", state: "public/vibedos-states/reactos.vds.br", disks: &[], vext: Some("reactos"), cpus: 2, memory_mb: 512 },
 	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disks: &[], vext: Some("win7"), cpus: 4, memory_mb: 2048 },

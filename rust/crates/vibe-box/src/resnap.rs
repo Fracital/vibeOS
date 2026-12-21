@@ -606,9 +606,9 @@ mod tests {
 		let custom = dest_path_for(tiny7, Some(Path::new("/tmp/resnap-out"))).unwrap();
 		assert_eq!(custom, PathBuf::from("/tmp/resnap-out/tiny7.vds.br"));
 
-		let winxp = PRESETS.iter().find(|p| p.name == "winxp").unwrap();
-		let local = dest_path_for(winxp, None).unwrap();
-		assert!(local.ends_with("public/vibedos-states/winxp.vds.br"));
+		let win98 = PRESETS.iter().find(|p| p.name == "win98").unwrap();
+		let local = dest_path_for(win98, None).unwrap();
+		assert!(local.ends_with("public/vibedos-states/win98.vds.br"));
 
 		let mut opts = ResnapOpts::default();
 		opts.target = "all".into();

@@ -789,7 +789,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 32,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
-		stateImageUrl: '/vibedos-states/winxp.vds.br',
+		stateImageUrl: 'https://pages.eli.gift/vibedos/states/winxp.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
