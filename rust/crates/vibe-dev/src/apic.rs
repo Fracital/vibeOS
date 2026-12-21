@@ -850,6 +850,30 @@ impl IoApic {
 		self.irq_line_state = u32_of(v, "irqLineState", 0);
 		self.remote_irr = u32_of(v, "remoteIrr", 0);
 	}
+
+	/// Clears orphaned level-triggered `remote_irr` bits (and mirrored bit 14 of `redir_lo`)
+	/// for any GSI whose vector is not currently set in `active_vecs` (the OR of every LAPIC's
+	/// IRR and ISR bitmaps). Without this, a snapshot captured with a stale `remote_irr` bit
+	/// (such as winxp-x64 GSI 10 / UHCI vector 0x51) wedges that shared PCI GSI forever because
+	/// no EOI can ever arrive. Returns the bitmask of GSIs cleared.
+	pub fn repair_orphaned_remote_irr(&mut self, active_vecs: &[u32; 8]) -> u32 {
+		let mut cleared = 0u32;
+		for g in 0..IOAPIC_ENTRIES {
+			let bit = 1u32 << g;
+			let lo = self.redir_lo[g];
+			if self.remote_irr & bit == 0 && (lo & (1 << 14)) == 0 {
+				continue;
+			}
+			let vec = (lo & 0xFF) as usize;
+			let in_flight = (active_vecs[vec >> 5] & (1u32 << (vec & 31))) != 0;
+			if !in_flight {
+				self.remote_irr &= !bit;
+				self.redir_lo[g] &= !(1 << 14);
+				cleared |= bit;
+			}
+		}
+		cleared
+	}
 }
 
 impl Device for IoApic {
@@ -946,5 +970,34 @@ mod tests {
 		lapic.timer_initial_count = 100;
 		lapic.timer_current_count = 0;
 		assert_eq!(lapic.next_timer_deadline_cycles(), None);
+	}
+
+	#[test]
+	fn repair_orphaned_remote_irr_unblocks_only_unmatched_gsis() {
+		let mut ioapic = IoApic::new(1);
+		ioapic.import(&json!({
+			"ioApicId": 1,
+			"regSel": 0x24,
+			"redirLo": [0x100FF, 0x971, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0xD1, 0xA9B1, 0xA951, 0x100FF, 0x100FF, 0x100FF, 0x991, 0x981, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF],
+			"redirHi": [0, 0x01000000, 0, 0, 0, 0, 0, 0, 0xFF000000u32, 0x01000000, 0x01000000, 0, 0, 0, 0x01000000, 0x01000000, 0, 0, 0, 0, 0, 0, 0, 0],
+			"irqLineState": 0,
+			"remoteIrr": (1u32 << 9) | (1u32 << 10),
+		}));
+		// While remote_irr bit 10 is stuck, raising GSI 10 (USB UHCI) delivers nothing.
+		ioapic.raise_irq(10);
+		assert!(ioapic.delivered.is_empty());
+		ioapic.lower_irq(10);
+
+		// Keep vector 0xB1 (GSI 9) marked in-flight; vector 0x51 (GSI 10) is orphaned.
+		let mut active = [0u32; 8];
+		active[0xB1 >> 5] |= 1u32 << (0xB1 & 31);
+		assert_eq!(ioapic.repair_orphaned_remote_irr(&active), 1u32 << 10);
+		assert_eq!(ioapic.remote_irr, 1u32 << 9);
+		assert_eq!(ioapic.redir_lo[10] & (1 << 14), 0);
+
+		// Raising GSI 10 now delivers vector 0x51 immediately.
+		ioapic.raise_irq(10);
+		assert_eq!(ioapic.delivered.len(), 1);
+		assert_eq!(ioapic.delivered[0].vector, 0x51);
 	}
 }

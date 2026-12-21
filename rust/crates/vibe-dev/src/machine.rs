@@ -3938,6 +3938,14 @@ impl Machine {
 		if idle {
 			hw.lapic.isr = [0; 8];
 		}
+		let mut active_vecs = [0u32; 8];
+		for i in 0..8 {
+			active_vecs[i] = hw.lapic.irr[i] | hw.lapic.isr[i];
+			for ap in &hw.ap_lapics {
+				active_vecs[i] |= ap.irr[i] | ap.isr[i];
+			}
+		}
+		hw.ioapic.repair_orphaned_remote_irr(&active_vecs);
 		if hw.ide.is_irq_pending() && (hw.chip.pic[1].irr & 0x40 == 0) && (hw.chip.pic[1].isr & 0x40 == 0) {
 			hw.chip.raise_irq(14);
 		}

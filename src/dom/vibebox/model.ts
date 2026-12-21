@@ -284,12 +284,24 @@ export interface VmSnapshot {
 	savedState?: boolean;
 }
 
+export const VIBEDOS_PREVIEW_VERSION = '20261221';
+
 export const STATIC_VIBEDOS_PREVIEWS = new Set([
-	'vibedos-msdos',
-	'vibedos-msdos622',
+	'vibedos-86dos',
+	'vibedos-basiclinux',
+	'vibedos-cpm386',
+	'vibedos-drdos',
+	'vibedos-elks',
 	'vibedos-freedos',
 	'vibedos-freegem',
-	'vibedos-drdos',
+	'vibedos-kolibri',
+	'vibedos-msdos',
+	'vibedos-msdos622',
+	'vibedos-netbsd',
+	'vibedos-openbsd',
+	'vibedos-psychdos',
+	'vibedos-reactos',
+	'vibedos-tinycore',
 	'vibedos-win101',
 	'vibedos-win203',
 	'vibedos-win30',
@@ -301,12 +313,19 @@ export const STATIC_VIBEDOS_PREVIEWS = new Set([
 	'vibedos-winnt35',
 	'vibedos-winnt4',
 	'vibedos-win2k',
+	'vibedos-win2k-smp',
 	'vibedos-winxp',
 	'vibedos-winxp-x64',
 	// the Tiny presets ship /vibedos-previews/<key>.png too; without them here the manager showed
-	// the empty black "No preview" box for Windows 2000 SMP, Tiny 7 and Tiny 10
+	// the empty black "No preview" box for Tiny 7, Tiny 8.1, Tiny 10 and Tiny 11
 	...TINY_WINDOWS_PRESETS.filter((p) => p.previewUrl === `/vibedos-previews/${p.key}.png`).map((p) => p.key),
 ]);
+
+export function staticVibeDosPreviewUrl(vmId: string): string | undefined {
+	return STATIC_VIBEDOS_PREVIEWS.has(vmId)
+		? `/vibedos-previews/${vmId}.png?v=${VIBEDOS_PREVIEW_VERSION}`
+		: undefined;
+}
 
 export interface VmSerialPort {
 	port: number;
@@ -2277,10 +2296,7 @@ export class VibeBoxStore {
 				createdAt: Date.UTC(2026, 11, 10, 16, 0, 0),
 				engine,
 				stateUrl: builtInUrl,
-				previewDataUrl:
-					!isV86BackendEngine(engine) && STATIC_VIBEDOS_PREVIEWS.has(vm.id)
-						? `/vibedos-previews/${vm.id}.png`
-						: undefined,
+				previewDataUrl: !isV86BackendEngine(engine) ? staticVibeDosPreviewUrl(vm.id) : undefined,
 				builtIn: true,
 			});
 		}

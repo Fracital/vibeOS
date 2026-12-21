@@ -9,7 +9,7 @@ import { isWindowInteractivelyMovingOrResizing } from '../xfwmBehavior';
 import { mapClientToGuestCoords } from '../../dos/mouseSync';
 import { QMainWindow, QStatusBar } from '../../vqt/widgets';
 import {
-	STATIC_VIBEDOS_PREVIEWS,
+	staticVibeDosPreviewUrl,
 	VIBEDOS_NET_TOOLS_SLOT,
 	defaultEnable3d,
 	defaultGraphicsController,
@@ -1238,8 +1238,9 @@ export function launchVmRuntime(
 			const resolveSavedPreviewUrl = (): string | null => {
 				const livePreview = vibeBoxStore.getPreview(vmId);
 				if (livePreview) return livePreview;
-				if (STATIC_VIBEDOS_PREVIEWS.has(vm.id)) {
-					return assetUrl(`/vibedos-previews/${vm.id}.png`);
+				const staticUrl = staticVibeDosPreviewUrl(vm.id);
+				if (staticUrl) {
+					return assetUrl(staticUrl);
 				}
 				return null;
 			};
