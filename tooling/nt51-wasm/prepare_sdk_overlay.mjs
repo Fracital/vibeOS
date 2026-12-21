@@ -52,6 +52,18 @@ console.log(`[nt51-wasm] wrote ${outPath} (5 x86 __asm helpers replaced with por
 // Also patch ntdef.h (kernel twin of winnt.h) -> extern declarations backed by nt51_wasm_asm.S.
 let ntdef = fs.readFileSync(path.join(nt51SdkInc, 'ntdef.h'), 'utf8').replace(/\r\n/g, '\n');
 ntdef = ntdef
+	.replace(
+		/ULONGLONG\s+NTAPI\s+Int64ShllMod32\s*\(\s*ULONGLONG\s+Value,\s*ULONG\s+ShiftCount\s*\)\s*;/g,
+		'#ifdef __cplusplus\nextern "C" ULONGLONG NTAPI Int64ShllMod32(ULONGLONG Value, ULONG ShiftCount);\n#else\nextern ULONGLONG NTAPI Int64ShllMod32(ULONGLONG Value, ULONG ShiftCount);\n#endif'
+	)
+	.replace(
+		/LONGLONG\s+NTAPI\s+Int64ShraMod32\s*\(\s*LONGLONG\s+Value,\s*ULONG\s+ShiftCount\s*\)\s*;/g,
+		'#ifdef __cplusplus\nextern "C" LONGLONG NTAPI Int64ShraMod32(LONGLONG Value, ULONG ShiftCount);\n#else\nextern LONGLONG NTAPI Int64ShraMod32(LONGLONG Value, ULONG ShiftCount);\n#endif'
+	)
+	.replace(
+		/ULONGLONG\s+NTAPI\s+Int64ShrlMod32\s*\(\s*ULONGLONG\s+Value,\s*ULONG\s+ShiftCount\s*\)\s*;/g,
+		'#ifdef __cplusplus\nextern "C" ULONGLONG NTAPI Int64ShrlMod32(ULONGLONG Value, ULONG ShiftCount);\n#else\nextern ULONGLONG NTAPI Int64ShrlMod32(ULONGLONG Value, ULONG ShiftCount);\n#endif'
+	)
 	.replace(/__inline\s+ULONGLONG\s+NTAPI\s+Int64ShllMod32\s*\([\s\S]*?\n\}/, '#ifdef __cplusplus\nextern "C" ULONGLONG NTAPI Int64ShllMod32(ULONGLONG Value, ULONG ShiftCount);\n#else\nextern ULONGLONG NTAPI Int64ShllMod32(ULONGLONG Value, ULONG ShiftCount);\n#endif')
 	.replace(/__inline\s+LONGLONG\s+NTAPI\s+Int64ShraMod32\s*\([\s\S]*?\n\}/, '#ifdef __cplusplus\nextern "C" LONGLONG NTAPI Int64ShraMod32(LONGLONG Value, ULONG ShiftCount);\n#else\nextern LONGLONG NTAPI Int64ShraMod32(LONGLONG Value, ULONG ShiftCount);\n#endif')
 	.replace(/__inline\s+ULONGLONG\s+NTAPI\s+Int64ShrlMod32\s*\([\s\S]*?\n\}/, '#ifdef __cplusplus\nextern "C" ULONGLONG NTAPI Int64ShrlMod32(ULONGLONG Value, ULONG ShiftCount);\n#else\nextern ULONGLONG NTAPI Int64ShrlMod32(ULONGLONG Value, ULONG ShiftCount);\n#endif');

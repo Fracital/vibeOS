@@ -37,8 +37,13 @@ rm -f "${EXP_SRC}/util.cpp"
   echo '#include <nt.h>'
   echo '#include <ntrtl.h>'
   echo '#include <nturtl.h>'
+  echo 'typedef WCHAR TBYTE;'
   sed 's/^    for (i = 0; i < iCount; i++)$/    for (int i = 0; i < iCount; i++)/' "${EXP}/util.cpp"
 } > "${EXP_SRC}/util.cpp"
+# Real NT5.1 headers for HARDERRORDATA (winuserp.h), RNC_LOGON (winuserp.h), and IDM_MU_DISCONNECT (startids.h).
+rm -f "${EXP_SRC}/taskbar.cpp" "${EXP_SRC}/startmnu.cpp"
+sed 's/^#include "cabinet\.h"/#include "cabinet.h"\n#include <winuserp.h>/' "${EXP}/taskbar.cpp" > "${EXP_SRC}/taskbar.cpp"
+sed 's/^#include "cabinet\.h"/#include "cabinet.h"\n#include <winuserp.h>\n#include <startids.h>/' "${EXP}/startmnu.cpp" > "${EXP_SRC}/startmnu.cpp"
 
 CLANG_INC="$(clang-19 -print-resource-dir)/include"
 
@@ -53,7 +58,7 @@ COMMON_FLAGS=(
   -isystem "${CLANG_INC}"
   -fno-builtin
   -D_X86_ -D_M_IX86 -D_MSC_VER=1300
-  -D_WIN32 -DWIN32 -DNT -D_WIN32_WINNT=0x0501 -DWINVER=0x0501 -D_WIN32_IE=0x0600
+  -D_WIN32 -DWIN32 -DNT -DWINNT -D_WIN32_WINNT=0x0501 -DWINVER=0x0501 -D_WIN32_IE=0x0600
   -DUXCTRL_VERSION=0x0100 -D_USRDLL
   -D_ATL_NO_UUIDOF
   -DUNICODE -D_UNICODE
@@ -75,6 +80,7 @@ COMMON_FLAGS=(
   -I"${NT51}/public/internal/windows/inc"
   -I"${NT51}/public/internal/com/inc"
   -I"${NT51}/public/internal/ds/inc"
+  -I"${NT51}/public/internal/termsrv/inc"
 )
 
 SRCS=(
@@ -123,7 +129,9 @@ if [[ ${#OK_OBJS[@]} -gt 0 ]]; then
     --no-entry \
     --export-all \
     --allow-undefined \
+    --allow-multiple-definition \
     -o "${OUT_DIR}/nt51_explorer.wasm" \
     "${OK_OBJS[@]}"
-  ls -lh "${OUT_DIR}/nt51_explorer.wasm"
+  cp "${OUT_DIR}/nt51_explorer.wasm" "${HERE}/../../public/vibedos-wasm/nt51-explorer.wasm"
+  ls -lh "${OUT_DIR}/nt51_explorer.wasm" "${HERE}/../../public/vibedos-wasm/nt51-explorer.wasm"
 fi
