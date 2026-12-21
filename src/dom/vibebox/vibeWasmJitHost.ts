@@ -24,7 +24,7 @@ export interface JitCoreExports {
 interface CompiledBatch {
 	id: number;
 	run: (entryId: number, maxInsns: number) => number;
-	entries: bigint[];
+	entries: number[];
 	pages: number[];
 	cr3: number;
 }
@@ -35,7 +35,7 @@ interface BlockEntry {
 }
 
 interface PendingCompile {
-	key: bigint;
+	key: number;
 	bytes: Uint8Array;
 	entries: Array<{ eip: number; blockId: number }>;
 	pages: number[];
@@ -77,14 +77,17 @@ const EXIT_SMC = 5;
 const MODE_IS32 = 1 << 0;
 const MODE_PAGING = 1 << 1;
 
-const HOT_THRESHOLD = 2;
+const HOT_THRESHOLD = 8;
 const MAX_COMPILES_PER_SLICE = 16;
 const MAX_CACHED_BATCHES = 2048;
 const MAX_ASYNC_IN_FLIGHT = 8;
 const MAX_PENDING_QUEUE = 64;
 const MAX_BLACKLIST = 8192;
-const JIT_CHUNK_INSNS = 500_000;
-const INTERP_BAIL_INSNS = 256;
+const JIT_CHUNK_INSNS = 1_000_000;
+const JIT_RUN_BUDGET = 262_144;
+const INTERP_BAIL_INSNS = 128;
+const INTERP_SINGLE_BAIL_INSNS = 1;
+const INTERP_SYNC_REJECT_INSNS = 65_536;
 
 export class VibeWasmJitHost {
 	private readonly x: JitCoreExports;
@@ -93,12 +96,12 @@ export class VibeWasmJitHost {
 	private statePtr = 0;
 	private scratchPtr = 0;
 	private nextBatchId = 1;
-	private blocks = new Map<bigint, BlockEntry>();
-	private hotCounts = new Map<bigint, number>();
-	private blacklist = new Set<bigint>();
+	private blocks = new Map<number, BlockEntry>();
+	private hotCounts = new Map<number, number>();
+	private blacklist = new Set<number>();
 	private pageToBatches = new Map<number, Set<CompiledBatch>>();
 	private batches = new Map<number, CompiledBatch>();
-	private inFlight = new Set<bigint>();
+	private inFlight = new Set<number>();
 	private inFlightJobs = new Set<PendingCompile>();
 	private pendingQueue: PendingCompile[] = [];
 	private generation = 0;
@@ -107,6 +110,7 @@ export class VibeWasmJitHost {
 	private cachedU32: Uint32Array | null = null;
 	private readonly tlbMissFn: (va: number, isWrite: number) => number;
 	private enabled = true;
+	private consecutiveSyncRejects = 0;
 
 	readonly stats: JitStats = {
 		enabled: false,
@@ -184,12 +188,18 @@ export class VibeWasmJitHost {
 		return this.cachedU32;
 	}
 
-	private makeKey(modeFlags: number, cr3: number, csBase: number, eip: number): bigint {
-		const is32 = (modeFlags & MODE_IS32) !== 0;
-		const paging = (modeFlags & MODE_PAGING) !== 0;
-		const domain = is32 ? (paging ? cr3 >>> 0 : 0) : csBase >>> 0;
-		const pc = is32 ? eip >>> 0 : eip & 0xffff;
-		return (BigInt(domain) << 32n) | BigInt(pc);
+	// Zero-allocation 52-bit-safe IEEE-754 number key (no BigInt heap allocation on hot chains):
+	// - 32-bit paging: ((cr3 >>> 12) * 2^32) + (eip >>> 0) -> 20 + 32 = 52 bits (< 2^53)
+	// - 32-bit flat:   eip >>> 0
+	// - 16-bit real:   ((csBase >>> 4) * 2^16) + (eip & 0xffff) -> 20 + 16 = 36 bits
+	private makeKey(modeFlags: number, cr3: number, csBase: number, eip: number): number {
+		if ((modeFlags & MODE_IS32) !== 0) {
+			if ((modeFlags & MODE_PAGING) !== 0) {
+				return (cr3 >>> 12) * 4294967296 + (eip >>> 0);
+			}
+			return eip >>> 0;
+		}
+		return ((csBase >>> 4) * 65536 + (eip & 0xffff)) + 4503599627370496;
 	}
 
 	private removeBatchReferences(batch: CompiledBatch, skipPhysPage?: number): void {
@@ -313,7 +323,7 @@ export class VibeWasmJitHost {
 		return firstEntry;
 	}
 
-	private blacklistKey(key: bigint): void {
+	private blacklistKey(key: number): void {
 		if (this.blacklist.size >= MAX_BLACKLIST) this.blacklist.clear();
 		this.blacklist.add(key);
 	}
@@ -444,12 +454,15 @@ export class VibeWasmJitHost {
 			}
 
 			if (this.x.vibe_jit_sync_in!(this.h) === 0) {
-				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_BAIL_INSNS), remMs) >>> 0;
+				this.consecutiveSyncRejects++;
+				const step = this.consecutiveSyncRejects >= 2 ? INTERP_SYNC_REJECT_INSNS : INTERP_BAIL_INSNS;
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), remMs) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
 				if (n === 0) break;
 				continue;
 			}
+			this.consecutiveSyncRejects = 0;
 
 			const sBase = this.statePtr >>> 2;
 			let view = this.u32();
@@ -484,7 +497,7 @@ export class VibeWasmJitHost {
 			let sliceExecuted = 0;
 			const chunkCap = Math.min(maxInsns - total, JIT_CHUNK_INSNS);
 			while (entry && sliceExecuted < chunkCap) {
-				const runBudget = Math.min(chunkCap - sliceExecuted, 65_536);
+				const runBudget = Math.min(chunkCap - sliceExecuted, JIT_RUN_BUDGET);
 				const ran = entry.batch.run(entry.blockId, runBudget) >>> 0;
 				view = this.u32();
 				const reason = view[sBase + ST_EXIT_REASON_IDX] >>> 0;
@@ -536,12 +549,13 @@ export class VibeWasmJitHost {
 			total += sliceExecuted;
 			this.stats.jitInsns += sliceExecuted;
 
-			// If we exited on a bail/miss/SMC, step the interpreter to make forward progress.
+			// If we exited on a bail/miss/SMC, step a single instruction in the interpreter
+			// so execution immediately re-enters compiled WASM blocks on the next instruction.
 			const exitReason = this.u32()[sBase + ST_EXIT_REASON_IDX] >>> 0;
 			if (exitReason === EXIT_BAIL || exitReason === EXIT_TLB_MISS_R || exitReason === EXIT_TLB_MISS_W || exitReason === EXIT_SMC) {
 				const remAfter = deadline - performance.now();
 				if (remAfter <= 0 || total >= maxInsns) break;
-				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_BAIL_INSNS), Math.min(remAfter, 2)) >>> 0;
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_SINGLE_BAIL_INSNS), Math.min(remAfter, 2)) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
 			} else if (sliceExecuted === 0) {

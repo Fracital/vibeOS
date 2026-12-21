@@ -852,7 +852,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					!event.shiftKey &&
 					!event.metaKey &&
 					event.key.toLowerCase() === 'q' &&
-					(w.element.classList.contains('vo-active') || w.element.contains(document.activeElement)) &&
+					w.element.classList.contains('vo-active') &&
 					!childDialogs.hasOpen()
 				) {
 					event.preventDefault();

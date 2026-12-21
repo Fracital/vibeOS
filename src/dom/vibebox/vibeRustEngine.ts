@@ -1276,6 +1276,7 @@ export class VibeRustSession implements VmSession {
 				gl.drawArrays(gl.TRIANGLES, 0, 3);
 				return;
 			}
+			const glRects = !this.dirtyRectsOverflow && this.dirtyRects.length > 0 ? this.dirtyRects.slice() : null;
 			this.resetDirtyRect();
 			const bw = backing.width;
 			const bh = backing.height;
@@ -1290,21 +1291,40 @@ export class VibeRustSession implements VmSession {
 			if (dx + dw > bw) dw = bw - dx;
 			if (dy + dh > bh) dh = bh - dy;
 			if (dw > 0 && dh > 0) {
+				let useSparseRects = false;
+				if (glRects && glRects.length > 1) {
+					let sumArea = 0;
+					for (let i = 0; i < glRects.length; i++) {
+						sumArea += glRects[i].w * glRects[i].h;
+					}
+					if (sumArea * 2 < dw * dh) {
+						useSparseRects = true;
+					}
+				}
 				gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
 				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, bw);
-				gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, dx);
-				gl.pixelStorei(gl.UNPACK_SKIP_ROWS, dy);
-				gl.texSubImage2D(
-					gl.TEXTURE_2D,
-					0,
-					dx,
-					dy,
-					dw,
-					dh,
-					gl.RGBA,
-					gl.UNSIGNED_BYTE,
-					pixels
-				);
+				if (useSparseRects && glRects) {
+					for (let i = 0; i < glRects.length; i++) {
+						const r = glRects[i];
+						let rx = r.x;
+						let ry = r.y;
+						let rw = r.w;
+						let rh = r.h;
+						if (rx < 0) { rw += rx; rx = 0; }
+						if (ry < 0) { rh += ry; ry = 0; }
+						if (rx + rw > bw) rw = bw - rx;
+						if (ry + rh > bh) rh = bh - ry;
+						if (rw > 0 && rh > 0) {
+							gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, rx);
+							gl.pixelStorei(gl.UNPACK_SKIP_ROWS, ry);
+							gl.texSubImage2D(gl.TEXTURE_2D, 0, rx, ry, rw, rh, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+						}
+					}
+				} else {
+					gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, dx);
+					gl.pixelStorei(gl.UNPACK_SKIP_ROWS, dy);
+					gl.texSubImage2D(gl.TEXTURE_2D, 0, dx, dy, dw, dh, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+				}
 				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
 				gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
 				gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);

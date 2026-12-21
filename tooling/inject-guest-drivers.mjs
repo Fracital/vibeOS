@@ -35,7 +35,7 @@ import zlib from 'node:zlib';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
-const DEFAULT_VIBEBOX = '/home/dev/.local/bin/vibebox';
+const DEFAULT_VIBEBOX = '/home/dev/.cache/vibeos-cargo-target/release/vibebox';
 const DEFAULT_PNG_DIR = '/home/dev/.cache/vibebox/snapshots/ephemeral/inject-guest-drivers';
 
 const ASSETS = [

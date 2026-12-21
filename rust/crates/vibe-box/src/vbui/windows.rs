@@ -182,6 +182,11 @@ fn is_vm_runtime_title(title: &str) -> bool {
 		|| title.contains("[Powered Off]")
 }
 
+fn is_vibebox_manager_title(title: &str) -> bool {
+	let t = title.trim();
+	t.eq_ignore_ascii_case("vibebox") || t.to_ascii_lowercase().contains("vibebox manager")
+}
+
 fn resolve_view_cursor_era(title: &str, vm_eras: &HashMap<String, Option<&'static str>>) -> Option<&'static str> {
 	if !is_vm_runtime_title(title) {
 		return None;
@@ -653,14 +658,14 @@ fn wire_keys(widget: &impl IsA<gtk::Widget>, app: &AppHandle, view_id: &str) {
 	let app2 = app.clone();
 	let vid = view_id.to_string();
 	keys.connect_key_pressed(move |_, key, code, state| {
-		// On non-VM windows (e.g. vibeBox Manager), handle Ctrl+Q directly so it closes even when
-		// DOM focus is not inside an input. On VM windows, pass Ctrl+Q straight through to the guest.
-		let is_vm_window = with_ui(|ui| ui.views.get(&vid).map(|v| is_vm_runtime_title(&v.title)).unwrap_or(false)).unwrap_or(false);
+		// Only handle Ctrl+Q directly on the vibeBox Manager window so VM windows (including
+		// titles without "[Running]" such as "Windows XP") pass Ctrl+Q straight to the guest.
+		let is_manager_window = with_ui(|ui| ui.views.get(&vid).map(|v| is_vibebox_manager_title(&v.title)).unwrap_or(false)).unwrap_or(false);
 		let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
 		let alt = state.contains(gdk::ModifierType::ALT_MASK);
 		let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
 		let super_key = state.contains(gdk::ModifierType::SUPER_MASK);
-		if !is_vm_window && ctrl && !alt && !shift && !super_key && (key == gdk::Key::q || key == gdk::Key::Q) {
+		if is_manager_window && ctrl && !alt && !shift && !super_key && (key == gdk::Key::q || key == gdk::Key::Q) {
 			post_win(&app2, &vid, "close", "");
 			return glib::Propagation::Stop;
 		}
@@ -1028,5 +1033,16 @@ mod tests {
 			tracker.on_move_view(&mut vx, &mut vy, &mut vw, &mut vh, 0.0, 0.0, 1024.0, 768.0, 860, 640, t0 + Duration::from_millis(500)),
 			Some((1024, 768))
 		);
+	}
+
+	#[test]
+	fn ctrl_q_only_matches_vibebox_manager_titles() {
+		assert!(is_vibebox_manager_title("vibeBox Manager"));
+		assert!(is_vibebox_manager_title("vibeBox"));
+		assert!(is_vibebox_manager_title("  vibebox manager  "));
+		assert!(!is_vibebox_manager_title("Windows XP"));
+		assert!(!is_vibebox_manager_title("Windows XP x64"));
+		assert!(!is_vibebox_manager_title("Windows XP [Running]"));
+		assert!(!is_vibebox_manager_title("Windows NT 4.0"));
 	}
 }

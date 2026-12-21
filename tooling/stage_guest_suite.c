@@ -369,11 +369,37 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
     }
 
     const char *clIco = file_exists("C:\\VIBEOS\\Icons\\claude.ico") ? "C:\\VIBEOS\\Icons\\claude.ico" : "C:\\VIBEOS\\claude.exe";
+    const char *agIco = file_exists("C:\\VIBEOS\\Icons\\antigravity.ico") ? "C:\\VIBEOS\\Icons\\antigravity.ico" : clIco;
+    const char *vsIco = file_exists("C:\\VIBEOS\\Icons\\vscode.ico") ? "C:\\VIBEOS\\Icons\\vscode.ico" : clIco;
     const char *smIco = file_exists("C:\\VIBEOS\\Icons\\supermium.ico") ? "C:\\VIBEOS\\Icons\\supermium.ico" : "C:\\VIBEOS\\supermium_classic.exe";
+
+    const char *elecHost = file_exists("C:\\VIBEOS\\vibe_electron_win32_x64.exe")
+        ? "C:\\VIBEOS\\vibe_electron_win32_x64.exe"
+        : (file_exists("C:\\VIBEOS\\vibe_electron_win32_x86.exe")
+            ? "C:\\VIBEOS\\vibe_electron_win32_x86.exe"
+            : NULL);
+    const char *claudeTgt = elecHost && file_exists("C:\\VIBEOS\\electron-apps\\claude\\app.asar")
+        ? elecHost : "C:\\VIBEOS\\claude.exe";
+    const char *claudeArgs = (claudeTgt == elecHost)
+        ? "\"C:\\VIBEOS\\electron-apps\\claude\\app.asar\"" : "";
+    const char *agTgt = elecHost && file_exists("C:\\VIBEOS\\electron-apps\\antigravity\\app.asar")
+        ? elecHost : ieTarget;
+    const char *agArgs = (agTgt == elecHost)
+        ? "\"C:\\VIBEOS\\electron-apps\\antigravity\\app.asar\"" : "";
+    const char *vsTgt = elecHost && file_exists("C:\\VIBEOS\\electron-apps\\vscode\\app.asar")
+        ? elecHost : ieTarget;
+    const char *vsArgs = (vsTgt == elecHost)
+        ? "\"C:\\VIBEOS\\electron-apps\\vscode\\app.asar\"" : "";
 
     if (prefDesk && prefDesk[0]) {
         upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Supermium",         "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
-        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Claude",            "C:\\VIBEOS\\claude.exe",            "", clIco);
+        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Claude",            claudeTgt, claudeArgs, clIco);
+        if (agTgt == elecHost) {
+            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Antigravity",   agTgt,     agArgs,     agIco);
+        }
+        if (vsTgt == elecHost) {
+            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "VS Code",       vsTgt,     vsArgs,     vsIco);
+        }
         upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "SkiFree",           "C:\\VIBEOS\\skifree.exe",           "", "C:\\VIBEOS\\skifree.exe");
         upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Internet Explorer", ieTarget,                            "", ieTarget);
 
@@ -383,20 +409,38 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
         if (userDesk[0]) { s_copy(edgeU, sizeof(edgeU), userDesk); s_cat(edgeU, sizeof(edgeU), "\\Microsoft Edge.lnk"); }
         if (commDesk[0]) { s_copy(edgeC, sizeof(edgeC), commDesk); s_cat(edgeC, sizeof(edgeC), "\\Microsoft Edge.lnk"); }
         if ((edgeU[0] && file_exists(edgeU)) || (edgeC[0] && file_exists(edgeC))) {
-            const char *edgeTgt = file_exists("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe")
-                ? "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
-                : "C:\\VIBEOS\\supermium_classic.exe";
+            const char *edgeTgt = file_exists("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe")
+                ? "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
+                : (file_exists("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe")
+                    ? "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+                    : "C:\\VIBEOS\\supermium_classic.exe");
             upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Microsoft Edge", edgeTgt, "", edgeTgt);
         }
     }
 
     if (prefProgs && prefProgs[0]) {
         upsert_prog_shortcut(prefProgs, NULL,                            "Supermium",         "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
-        upsert_prog_shortcut(prefProgs, NULL,                            "Claude",            "C:\\VIBEOS\\claude.exe",            "", clIco);
+        upsert_prog_shortcut(prefProgs, NULL,                            "Claude",            claudeTgt, claudeArgs, clIco);
+        if (agTgt == elecHost) {
+            upsert_prog_shortcut(prefProgs, NULL,                        "Antigravity",       agTgt,     agArgs,     agIco);
+        }
+        if (vsTgt == elecHost) {
+            upsert_prog_shortcut(prefProgs, NULL,                        "VS Code",           vsTgt,     vsArgs,     vsIco);
+        }
         upsert_prog_shortcut(prefProgs, NULL,                            "Internet Explorer", ieTarget,                            "", ieTarget);
         upsert_prog_shortcut(prefProgs, "Games",                         "SkiFree",           "C:\\VIBEOS\\skifree.exe",           "", "C:\\VIBEOS\\skifree.exe");
         upsert_prog_shortcut(prefProgs, "Internet & Communications",     "Supermium",         "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
-        upsert_prog_shortcut(prefProgs, "Development & System",          "Claude",            "C:\\VIBEOS\\claude.exe",            "", clIco);
+        upsert_prog_shortcut(prefProgs, "Development & System",          "Claude",            claudeTgt, claudeArgs, clIco);
+        if (file_exists("C:\\WINDOWS\\system32\\notepad.exe"))
+            upsert_prog_shortcut(prefProgs, "Accessories",               "Notepad",           "C:\\WINDOWS\\system32\\notepad.exe", "", "C:\\WINDOWS\\system32\\notepad.exe");
+        if (file_exists("C:\\WINDOWS\\system32\\mspaint.exe"))
+            upsert_prog_shortcut(prefProgs, "Accessories",               "Paint",             "C:\\WINDOWS\\system32\\mspaint.exe", "", "C:\\WINDOWS\\system32\\mspaint.exe");
+        if (file_exists("C:\\WINDOWS\\system32\\calc.exe"))
+            upsert_prog_shortcut(prefProgs, "Accessories",               "Calculator",        "C:\\WINDOWS\\system32\\calc.exe",    "", "C:\\WINDOWS\\system32\\calc.exe");
+        if (file_exists("C:\\WINDOWS\\system32\\cmd.exe"))
+            upsert_prog_shortcut(prefProgs, "Accessories",               "Command Prompt",    "C:\\WINDOWS\\system32\\cmd.exe",     "", "C:\\WINDOWS\\system32\\cmd.exe");
+        if (file_exists("C:\\WINDOWS\\system32\\taskmgr.exe"))
+            upsert_prog_shortcut(prefProgs, "Development & System",      "Task Manager",      "C:\\WINDOWS\\system32\\taskmgr.exe", "", "C:\\WINDOWS\\system32\\taskmgr.exe");
     }
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
