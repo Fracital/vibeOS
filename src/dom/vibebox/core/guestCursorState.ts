@@ -122,12 +122,60 @@ export class NtGuestCursorState {
 	private readonly cr3s: number[] = [];
 	private cr3 = 0;
 	private failedSearches = 0;
+	private readonly savedLevels = new Map<number, number>();
+	private lastLevelPa = -1;
 
 	reset(): void {
 		this.gpqCursorPa = -1;
 		this.cr3s.length = 0;
 		this.cr3 = 0;
 		this.failedSearches = 0;
+		this.savedLevels.clear();
+		this.lastLevelPa = -1;
+	}
+
+	// Restores any win32k queue iCursorLevel entries that were suppressed to -1.
+	restoreCursorLevels(ram: Uint8Array): boolean {
+		let restored = false;
+		for (const [pa, orig] of this.savedLevels) {
+			if (pa >= 0 && pa + 4 <= ram.length && (rd32(ram, pa) | 0) === -1) {
+				ram[pa] = orig & 0xff;
+				ram[pa + 1] = (orig >>> 8) & 0xff;
+				ram[pa + 2] = (orig >>> 16) & 0xff;
+				ram[pa + 3] = (orig >>> 24) & 0xff;
+				restored = true;
+			}
+		}
+		this.savedLevels.clear();
+		return restored;
+	}
+
+	// Suppresses or restores win32k's input-queue iCursorLevel (-1 hides the guest cursor).
+	// Returns true when the queue's iCursorLevel is actively suppressed.
+	syncCursorLevelSuppression(ram: Uint8Array, cr4: number, suppress: boolean): boolean {
+		if (!suppress) {
+			this.restoreCursorLevels(ram);
+			return false;
+		}
+		if (this.gpqCursorPa < 0 || this.cr3 === 0 || this.gpqCursorPa + 4 > ram.length) return false;
+		const gpqVa = rd32(ram, this.gpqCursorPa);
+		if (gpqVa < 0x80000000) return false;
+		const q = walkGuestPageTables(ram, this.cr3, cr4, gpqVa);
+		if (q < 0) return false;
+		const levelPa = q + this.layout.spcur + 4;
+		if (levelPa < 0 || levelPa + 4 > ram.length) return false;
+		this.lastLevelPa = levelPa;
+		const curLevel = rd32(ram, levelPa) | 0;
+		if (curLevel < -64 || curLevel > 64) return false;
+		if (curLevel >= 0) {
+			this.savedLevels.set(levelPa, curLevel);
+			ram[levelPa] = 0xff;
+			ram[levelPa + 1] = 0xff;
+			ram[levelPa + 2] = 0xff;
+			ram[levelPa + 3] = 0xff;
+			return true;
+		}
+		return this.savedLevels.has(levelPa) && curLevel === -1;
 	}
 
 	// a CR3 seen while the CPU ran win32k or user mode code: such a process maps session space
@@ -147,7 +195,10 @@ export class NtGuestCursorState {
 		const q = walkGuestPageTables(ram, cr3, cr4, gpqVa);
 		if (q < 0) return null;
 		const curVa = rd32(ram, q + this.layout.spcur);
-		const level = rd32(ram, q + this.layout.spcur + 4) | 0;
+		const levelPa = q + this.layout.spcur + 4;
+		this.lastLevelPa = levelPa;
+		const rawLevel = rd32(ram, levelPa) | 0;
+		const level = rawLevel === -1 && this.savedLevels.has(levelPa) ? this.savedLevels.get(levelPa)! : rawLevel;
 		if (level < -64 || level > 64) return null;
 		if (curVa === 0) return { resourceId: 0, name: null, level };
 		if (curVa < 0x80000000) return null;

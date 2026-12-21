@@ -956,6 +956,7 @@ export class VibeDosDedicatedWorker {
 				if (typeof msg.pointerInside === 'boolean') this.hostPointerInside = msg.pointerInside;
 				if (!this.hostDomCursorActive && this.machine) {
 					this.win16CursorState.restoreWin16Cursors(this.machine.memory.ram, this.machine.cpu);
+					this.xpCursorState.syncCursorLevelSuppression(this.machine.memory.ram, this.machine.cpu.mmu.cr4, false);
 					this.lastWin16CursorKey = '';
 					this.cursorSprites.setCurrentKnown(0);
 					this.cursorSprites.setSuppressedInRam(false);
@@ -2038,6 +2039,17 @@ export class VibeDosDedicatedWorker {
 		// session space (win32k: 0xa0000000 on 2000, 0xbf800000 on XP) or user mode
 		if ((eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000) this.xpCursorState.noteCr3(machine.cpu.mmu.cr3);
 		const shape = this.xpCursorState.read(machine.memory.ram, machine.cpu.mmu.cr4, target.addr);
+		const trapped = machine.guestKernelHle.isEnabled() && machine.guestKernelHle.win32k.isPointerTrapped();
+		const suppressed = this.xpCursorState.syncCursorLevelSuppression(
+			machine.memory.ram,
+			machine.cpu.mmu.cr4,
+			this.hostDomCursorActive && !trapped
+		);
+		if (suppressed) {
+			this.cursorSprites.setSuppressedInRam(true);
+		} else if (!this.hostDomCursorActive || trapped) {
+			this.cursorSprites.setSuppressedInRam(false);
+		}
 		const name = shape?.name ?? null;
 		const hidden = shape !== null && shape.level < 0;
 		const key = `${name}|${hidden}`;

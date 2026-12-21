@@ -1050,3 +1050,50 @@ test('bottom-chin container cursor continuity keeps guest cursor and pointer act
 	// 5. Top menubar keeps host default cursor while bottom statusbar chin inherits guest cursor.
 	assert.match(cssSrc, /\.vibebox-runtime-menubar\.vo-gtk-menubar \{[\s\S]*?cursor:\s*var\(--vo-cursor-default, default\) !important;/);
 });
+
+test('NtGuestCursorState suppresses and restores win32k iCursorLevel without reporting hidden to host', async () => {
+	const { NtGuestCursorState, XP_CURSOR_LAYOUT } = await import('./core/guestCursorState.ts');
+	const ram = new Uint8Array(0x40000);
+	const view = new DataView(ram.buffer);
+	const cr3 = 0x10000;
+	const pt = 0x11000;
+	const gpqVa = 0xe1000000;
+	const gpqPa = 0x20000;
+	const curVa = 0xe1001000;
+	const curPa = 0x21000;
+	const cursorAsyncPa = 0x30000;
+	const gpqCursorPa = cursorAsyncPa + XP_CURSOR_LAYOUT.hint;
+
+	// PDE for 0xe1000000 (index 0x384) -> pt
+	view.setUint32(cr3 + (gpqVa >>> 22) * 4, pt | 3, true);
+	// PTEs for 0xe1000000 -> gpqPa, 0xe1001000 -> curPa
+	view.setUint32(pt + ((gpqVa >>> 12) & 0x3ff) * 4, gpqPa | 3, true);
+	view.setUint32(pt + ((curVa >>> 12) & 0x3ff) * 4, curPa | 3, true);
+
+	// gpqCursor points to gpqVa; queue spcur -> curVa, iCursorLevel = 0 (visible)
+	view.setUint32(gpqCursorPa, gpqVa, true);
+	view.setUint32(gpqPa + XP_CURSOR_LAYOUT.spcur, curVa, true);
+	view.setInt32(gpqPa + XP_CURSOR_LAYOUT.spcur + 4, 0, true);
+
+	// CURSOR object: rt = RT_CURSOR (1), strName.Buffer = 32512 (arrow)
+	view.setUint16(curPa + 0x1e, 1, true);
+	view.setUint32(curPa + 0x18, 32512, true);
+
+	const st = new NtGuestCursorState();
+	st.setLayout(XP_CURSOR_LAYOUT);
+	st.noteCr3(cr3);
+	const initial = st.read(ram, 0, cursorAsyncPa);
+	assert.equal(initial?.name, 'arrow');
+	assert.equal(initial?.level, 0);
+
+	// Suppress guest cursor: writes -1 to iCursorLevel, but read() still reports logical level 0.
+	assert.equal(st.syncCursorLevelSuppression(ram, 0, true), true);
+	assert.equal(view.getInt32(gpqPa + XP_CURSOR_LAYOUT.spcur + 4, true), -1);
+	const whileSuppressed = st.read(ram, 0, cursorAsyncPa);
+	assert.equal(whileSuppressed?.name, 'arrow');
+	assert.equal(whileSuppressed?.level, 0);
+
+	// Restore guest cursor (e.g., entering Pointer Lock).
+	assert.equal(st.syncCursorLevelSuppression(ram, 0, false), false);
+	assert.equal(view.getInt32(gpqPa + XP_CURSOR_LAYOUT.spcur + 4, true), 0);
+});
