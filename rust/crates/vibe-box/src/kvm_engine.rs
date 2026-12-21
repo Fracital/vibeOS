@@ -40,6 +40,21 @@ fn irq_trace_enabled() -> bool {
 	})
 }
 
+/// In legacy 8259 PIC mode (LAPIC software-disabled and PIC unmasked), Linux KVM's
+/// `kvm_apic_accept_pic_intr` drops all 8259 PIC interrupts if `LVT0` is masked (`0x10000`).
+/// Restore Virtual Wire ExtINT (`0x0700`) so PIC guests (`win95`, `win98`, `winme`, `winnt4`)
+/// receive PIT/keyboard/mouse/IDE interrupts cleanly without affecting APIC-mode guests.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn effective_kvm_lvt_lint0(lvt_lint0: u32, svr: u32, pic0_imr: u8, pic1_imr: u8) -> u32 {
+	let lapic_sw_enabled = (svr & 0x100) != 0;
+	let pic_active = pic0_imr != 0xFF || pic1_imr != 0xFF;
+	if !lapic_sw_enabled && pic_active && (lvt_lint0 & 0x1_0000) != 0 {
+		0x0000_0700
+	} else {
+		lvt_lint0
+	}
+}
+
 /// Copies vibe-dev's modeled PIT channel fields into a Linux `struct kvm_pit_channel_state`
 /// buffer returned by `KVM_GET_PIT2`, preserving `count_latched`, `status_latched`, `status`,
 /// `read_state`, `write_state`, `write_latch`, `bcd`, `gate`, and `count_load_time`.
@@ -1124,7 +1139,13 @@ impl KvmEngine {
 				put(&mut lapic.regs, 0x320, a.lvt_timer);
 				put(&mut lapic.regs, 0x330, a.lvt_thermal);
 				put(&mut lapic.regs, 0x340, a.lvt_perf);
-				put(&mut lapic.regs, 0x350, a.lvt_lint0);
+				let lvt_lint0 = effective_kvm_lvt_lint0(
+					a.lvt_lint0,
+					a.svr,
+					self.m.board.hw.chip.pic[0].imr,
+					self.m.board.hw.chip.pic[1].imr,
+				);
+				put(&mut lapic.regs, 0x350, lvt_lint0);
 				put(&mut lapic.regs, 0x360, a.lvt_lint1);
 				put(&mut lapic.regs, 0x370, a.lvt_error);
 				put(&mut lapic.regs, 0x380, a.timer_initial_count);
@@ -3159,5 +3180,21 @@ mod tests {
 			assert!(!ctrl_down, "Left Ctrl must not remain stuck after resize slice");
 		}
 		assert_eq!(emitted, vec![0x9D]);
+	}
+
+	#[test]
+	fn effective_kvm_lvt_lint0_enables_extint_for_legacy_pic_only() {
+		// Legacy 8259 PIC mode with masked LVT0 must become Virtual Wire ExtINT (0x0700).
+		assert_eq!(effective_kvm_lvt_lint0(0x0001_0000, 0xFF, 0x00, 0x00), 0x0000_0700);
+		assert_eq!(effective_kvm_lvt_lint0(0x0001_0000, 0x00, 0xE8, 0xFF), 0x0000_0700);
+
+		// APIC mode (LAPIC software-enabled or both PICs masked) must stay unchanged.
+		assert_eq!(effective_kvm_lvt_lint0(0x0001_0000, 0x1FF, 0xFF, 0xFF), 0x0001_0000);
+		assert_eq!(effective_kvm_lvt_lint0(0x0001_0000, 0xFF, 0xFF, 0xFF), 0x0001_0000);
+		assert_eq!(effective_kvm_lvt_lint0(0x0001_0000, 0x1FF, 0x00, 0x00), 0x0001_0000);
+
+		// Explicitly unmasked LVT0 stays untouched.
+		assert_eq!(effective_kvm_lvt_lint0(0x0000_0700, 0xFF, 0x00, 0x00), 0x0000_0700);
+		assert_eq!(effective_kvm_lvt_lint0(0x0000_00F0, 0xFF, 0x00, 0x00), 0x0000_00F0);
 	}
 }
