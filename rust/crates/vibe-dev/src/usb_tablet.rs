@@ -330,6 +330,11 @@ impl UsbTablet {
 		self.resync_pending = true;
 	}
 
+	#[inline]
+	pub fn is_irq_asserted(&self) -> bool {
+		self.irq_asserted
+	}
+
 	pub fn reset_keyboard_device(&mut self) {
 		self.kb_dev_address = 0;
 		self.kb_pending_address = -1;
@@ -346,11 +351,19 @@ impl UsbTablet {
 	}
 
 	fn port2_default(&self) -> u16 {
-		if self.keyboard_enabled { PORT_ATTACHED } else { PORT_ALWAYS_ONE }
+		if self.keyboard_enabled || self.audio_enabled { PORT_ATTACHED } else { PORT_ALWAYS_ONE }
 	}
 
 	fn port3_default(&self) -> u16 {
-		if self.audio_enabled { PORT_ATTACHED } else { PORT_ALWAYS_ONE }
+		if self.audio_enabled && self.keyboard_enabled { PORT_ATTACHED } else { PORT_ALWAYS_ONE }
+	}
+
+	/// Returns true when UAC1 audio is bound to PIIX3 root hub port 2 (`REG_PORTSC2`, `0x12`),
+	/// which happens when audio is enabled and the USB keyboard is disabled. When both are
+	/// enabled, the keyboard keeps port 2 and audio stays on legacy port 3 (`0x14`).
+	#[inline]
+	pub fn is_audio_on_port2(&self) -> bool {
+		self.audio_enabled && !self.keyboard_enabled
 	}
 
 	pub fn reset_audio_device(&mut self) {
@@ -363,7 +376,12 @@ impl UsbTablet {
 		}
 		self.audio_enabled = enabled;
 		self.reset_audio_device();
-		self.port_sc3 = if enabled { PORT_ATTACHED } else { PORT_CSC | PORT_ALWAYS_ONE };
+		if self.keyboard_enabled {
+			self.port_sc3 = if enabled { PORT_ATTACHED } else { PORT_CSC | PORT_ALWAYS_ONE };
+		} else {
+			self.port_sc2 = if enabled { PORT_ATTACHED } else { PORT_CSC | PORT_ALWAYS_ONE };
+			self.port_sc3 = PORT_ALWAYS_ONE;
+		}
 	}
 
 	pub fn is_audio_enabled(&self) -> bool {
@@ -371,7 +389,12 @@ impl UsbTablet {
 	}
 
 	pub fn is_audio_configured(&self) -> bool {
-		self.audio_enabled && self.audio.configuration != 0 && self.port_sc3 & PORT_PE != 0
+		let port_pe = if self.is_audio_on_port2() {
+			self.port_sc2 & PORT_PE != 0
+		} else {
+			self.port_sc3 & PORT_PE != 0
+		};
+		self.audio_enabled && self.audio.configuration != 0 && port_pe
 	}
 
 	pub fn audio(&self) -> &UsbAudio {
@@ -404,7 +427,13 @@ impl UsbTablet {
 		}
 		self.keyboard_enabled = enabled;
 		self.reset_keyboard_device();
-		self.port_sc2 = if enabled { PORT_ATTACHED } else { PORT_CSC | PORT_ALWAYS_ONE };
+		if self.audio_enabled {
+			self.reset_audio_device();
+			self.port_sc2 = PORT_ATTACHED;
+			self.port_sc3 = if enabled { PORT_ATTACHED } else { PORT_ALWAYS_ONE };
+		} else {
+			self.port_sc2 = if enabled { PORT_ATTACHED } else { PORT_CSC | PORT_ALWAYS_ONE };
+		}
 	}
 
 	pub fn is_keyboard_enabled(&self) -> bool {
@@ -615,10 +644,8 @@ impl UsbTablet {
 				self.irq_asserted = true;
 				irq.raise(self.irq);
 			}
-		} else {
-			if self.irq_asserted {
-				self.irq_asserted = false;
-			}
+		} else if self.irq_asserted {
+			self.irq_asserted = false;
 			irq.lower(self.irq);
 		}
 	}
@@ -769,13 +796,17 @@ impl UsbTablet {
 		let max_len = if raw_max == 0x7FF { 0 } else { raw_max as usize + 1 };
 
 		let p1 = self.port_sc1 & PORT_PE != 0;
-		let p2 = self.keyboard_enabled && self.port_sc2 & PORT_PE != 0;
-		let p3 = self.audio_enabled && self.port_sc3 & PORT_PE != 0;
+		let p2_kb = self.keyboard_enabled && self.port_sc2 & PORT_PE != 0;
+		let p_audio = if self.is_audio_on_port2() {
+			self.port_sc2 & PORT_PE != 0
+		} else {
+			self.audio_enabled && self.port_sc3 & PORT_PE != 0
+		};
 		let target = if p1 && dev == self.dev_address {
 			UsbTarget::Tablet
-		} else if p2 && dev == self.kb_dev_address {
+		} else if p2_kb && dev == self.kb_dev_address {
 			UsbTarget::Keyboard
-		} else if p3 && dev == self.audio.dev_address {
+		} else if p_audio && dev == self.audio.dev_address {
 			UsbTarget::Audio
 		} else {
 			// nobody answers: CRC/timeout error
@@ -927,6 +958,7 @@ impl UsbTablet {
 		if !self.is_running() || self.fr_base_add == 0 {
 			return;
 		}
+		let prev_sts = self.usb_sts;
 		let mem = &mut ctx.mem;
 		let idx = (self.fr_num & 0x3FF) as u64;
 		let mut ptr = rd32(mem, self.fr_base_add as u64 + idx * 4);
@@ -959,7 +991,10 @@ impl UsbTablet {
 			}
 		}
 		self.fr_num = (self.fr_num + 1) & 0x7FF;
-		self.update_irq(ctx.irq, true);
+		// Only reassert IRQ when this frame latched a new interrupt status bit; repeating
+		// irq.raise(10) every idle/unacknowledged frame amplifies guest ISR/0xC202 exits.
+		let new_irq_sts = (self.usb_sts & !prev_sts) & (STS_USBINT | STS_USBERRINT | STS_RD) != 0;
+		self.update_irq(ctx.irq, new_irq_sts);
 	}
 
 	fn reg_offset(&self, port: u16) -> u16 {
@@ -1000,7 +1035,7 @@ impl UsbTablet {
 			REG_SOFMOD => self.sof_mod as u16,
 			REG_PORTSC1 => self.port_sc1 | PORT_ALWAYS_ONE,
 			REG_PORTSC2 => self.port_sc2 | PORT_ALWAYS_ONE,
-			REG_PORTSC3 if self.audio_enabled => self.port_sc3 | PORT_ALWAYS_ONE,
+			REG_PORTSC3 if self.audio_enabled && self.keyboard_enabled => self.port_sc3 | PORT_ALWAYS_ONE,
 			_ => 0xFFFF,
 		}
 	}
@@ -1040,7 +1075,11 @@ impl UsbTablet {
 		match self.reg_offset(port) {
 			REG_USBCMD => {
 				if v & CMD_HCRESET != 0 {
+					let was_asserted = self.irq_asserted;
 					self.reset();
+					if was_asserted {
+						irq.lower(self.irq);
+					}
 					return;
 				}
 				if v & CMD_GRESET != 0 {
@@ -1082,19 +1121,26 @@ impl UsbTablet {
 				self.port_sc1 = next;
 			}
 			REG_PORTSC2 => {
-				if !self.keyboard_enabled {
+				if self.is_audio_on_port2() {
+					let (next, edge) = Self::port_write(self.port_sc2, v);
+					if edge {
+						self.reset_audio_device();
+					}
+					self.port_sc2 = next;
+				} else if !self.keyboard_enabled {
 					// nothing attached on port 2: only the change bits clear
 					self.port_sc2 = (self.port_sc2 & !(v & (PORT_CSC | PORT_PEC))) | PORT_ALWAYS_ONE;
 					return;
+				} else {
+					let (next, edge) = Self::port_write(self.port_sc2, v);
+					if edge {
+						self.reset_keyboard_device();
+					}
+					self.port_sc2 = next;
 				}
-				let (next, edge) = Self::port_write(self.port_sc2, v);
-				if edge {
-					self.reset_keyboard_device();
-				}
-				self.port_sc2 = next;
 			}
 			REG_PORTSC3 => {
-				if !self.audio_enabled {
+				if !(self.audio_enabled && self.keyboard_enabled) {
 					return;
 				}
 				let (next, edge) = Self::port_write(self.port_sc3, v);
@@ -1196,6 +1242,7 @@ impl UsbTablet {
 		self.resync_pending = true;
 		self.ctrl = Ctrl::default();
 		self.keyboard_enabled = v["keyboardEnabled"].as_bool().unwrap_or(true);
+		self.audio_enabled = flag(v, "audioEnabled");
 		self.port_sc2 = or("portSc2", self.port2_default() as u64) as u16;
 		self.kb_dev_address = or("kbDevAddress", 0) as u8 & 0x7F;
 		self.kb_pending_address = signed("kbPendingAddress");
@@ -1220,7 +1267,6 @@ impl UsbTablet {
 		self.kb_pending_e0 = false;
 		self.kb_pending_set_report = false;
 		self.kb_ctrl = Ctrl::default();
-		self.audio_enabled = flag(v, "audioEnabled");
 		self.port_sc3 = or("portSc3", self.port3_default() as u64) as u16;
 		self.audio.import(&v["audio"]);
 		self.irq_asserted = false;
@@ -1688,5 +1734,141 @@ mod tests {
 		assert_eq!(restored.audio().sample_rate, UAC1_SAMPLE_RATE_44K);
 		assert_eq!(restored.audio().volume_db256, -12 * 256);
 		assert!(restored.audio().is_streaming());
+	}
+
+	#[test]
+	fn uhci_process_frame_suppresses_spurious_irq_reassert_and_lowers_on_w1c_and_hcreset() {
+		let mut tab = UsbTablet::default();
+		let mut ram = vec![0u8; 0x10000];
+		let mut irq = IrqSink::default();
+		let (td, _buf) = setup_uhci_tablet_in_ram(&mut ram, &mut tab, &mut irq, 0);
+
+		// Idle frame with no active TD should not emit spurious Lower(10) events.
+		tab.fr_num = 1;
+		irq.events.clear();
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.process_frame(&mut ctx);
+		}
+		assert!(irq.events.is_empty(), "idle frame must not spam IrqEvent::Lower");
+
+		// Frame 0 completes a TD with IOC, raising IRQ 10 once.
+		tab.fr_num = 0;
+		tab.report_pending = true;
+		irq.events.clear();
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.process_frame(&mut ctx);
+		}
+		assert_ne!(tab.usb_sts & STS_USBINT, 0);
+		assert_eq!(irq.events.len(), 1);
+		assert!(matches!(irq.events[0], crate::device::IrqEvent::Raise(10)));
+
+		// Subsequent frames with STS_USBINT still latched must not re-raise IRQ 10.
+		irq.events.clear();
+		for f in 1..=3 {
+			tab.fr_num = f;
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.process_frame(&mut ctx);
+		}
+		assert!(irq.events.is_empty(), "unacknowledged STS_USBINT must not reassert IRQ every frame");
+
+		// W1C clear on USBSTS (0xC202) lowers IRQ 10 once.
+		tab.out16(&mut irq, IO_BASE + REG_USBSTS, STS_USBINT);
+		assert_eq!(tab.usb_sts & STS_USBINT, 0);
+		assert_eq!(irq.events.len(), 1);
+		assert!(matches!(irq.events[0], crate::device::IrqEvent::Lower(10)));
+
+		// HCRESET while IRQ is asserted must lower IRQ 10 cleanly.
+		write_u32(&mut ram, 0x2004, td as u32);
+		write_u32(&mut ram, td + 4, TD_ACTIVE | TD_IOC | 0x7FF);
+		tab.fr_num = 0;
+		tab.report_pending = true;
+		irq.events.clear();
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.process_frame(&mut ctx);
+		}
+		assert_eq!(irq.events.len(), 1);
+		assert!(matches!(irq.events[0], crate::device::IrqEvent::Raise(10)));
+		irq.events.clear();
+		tab.out16(&mut irq, IO_BASE + REG_USBCMD, CMD_HCRESET);
+		assert_eq!(irq.events.len(), 1);
+		assert!(matches!(irq.events[0], crate::device::IrqEvent::Lower(10)));
+	}
+
+	#[test]
+	fn usb_audio_uac1_binds_port2_when_keyboard_disabled() {
+		use crate::usb_audio::UAC1_DEVICE_DESC;
+
+		let mut tab = UsbTablet::default();
+		let mut irq = IrqSink::default();
+		assert!(!tab.is_audio_on_port2());
+
+		// PIIX3 only probes ports 1 (0x10) and 2 (0x12). With keyboard disabled, audio binds port 2.
+		tab.set_keyboard_enabled(false);
+		tab.set_audio_enabled(true);
+		assert!(tab.is_audio_on_port2());
+		assert_ne!(tab.in16(IO_BASE + REG_PORTSC2) & PORT_CCS, 0);
+		assert_ne!(tab.in16(IO_BASE + REG_PORTSC2) & PORT_CSC, 0);
+		assert_eq!(tab.in16(IO_BASE + REG_PORTSC3), 0xFFFF);
+
+		// Port 2 reset falling edge resets the audio function to address 0.
+		tab.audio_mut().dev_address = 5;
+		tab.out16(&mut irq, IO_BASE + REG_PORTSC2, PORT_PR | PORT_CSC);
+		assert_eq!(tab.audio().dev_address, 5);
+		tab.out16(&mut irq, IO_BASE + REG_PORTSC2, PORT_PE);
+		assert_eq!(tab.audio().dev_address, 0);
+		assert_ne!(tab.port_sc2 & PORT_PE, 0);
+
+		let mut ram = vec![0u8; 0x10000];
+		let fl = 0x1000usize;
+		let td = 0x2000usize;
+		let buf = 0x3000usize;
+		for i in 0..1024 {
+			write_u32(&mut ram, fl + i * 4, 1);
+		}
+		tab.out32(&mut irq, IO_BASE + REG_FRBASEADD, fl as u32);
+		tab.out16(&mut irq, IO_BASE + REG_USBINTR, INTR_IOC | INTR_TIMEOUT);
+		tab.out16(&mut irq, IO_BASE + REG_USBCMD, CMD_RS);
+		tab.dev_address = 1;
+
+		let run_td = |tab: &mut UsbTablet, ram: &mut [u8], irq: &mut IrqSink, pid: u32, dev: u8, max_len: usize| -> u32 {
+			tab.fr_num = 0;
+			write_u32(ram, fl, td as u32);
+			write_u32(ram, td, 1);
+			write_u32(ram, td + 4, TD_ACTIVE | TD_IOC | 0x7FF);
+			let enc_len = if max_len == 0 { 0x7FF } else { (max_len - 1) as u32 };
+			write_u32(ram, td + 8, pid | ((dev as u32) << 8) | (enc_len << 21));
+			write_u32(ram, td + 12, buf as u32);
+			let mut ctx = DevCtx { mem: PhysMem { ram }, irq, dma: None, now_ns: 0 };
+			tab.process_frame(&mut ctx);
+			read_u32(ram, td + 4)
+		};
+
+		// GET_DESCRIPTOR(DEVICE) through port 2.
+		ram[buf..buf + 8].copy_from_slice(&[0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 18, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 0, 8) & TD_STALLED, 0);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_IN, 0, 18) & 0x7FF, 17);
+		assert_eq!(&ram[buf..buf + 18], &UAC1_DEVICE_DESC);
+
+		// SET_ADDRESS(2) + SET_CONFIGURATION(1).
+		ram[buf..buf + 8].copy_from_slice(&[0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 0, 8) & TD_STALLED, 0);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_IN, 0, 0) & TD_STALLED, 0);
+		assert_eq!(tab.audio().dev_address, 2);
+
+		ram[buf..buf + 8].copy_from_slice(&[0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+		assert_eq!(run_td(&mut tab, &mut ram, &mut irq, PID_SETUP, 2, 8) & TD_STALLED, 0);
+		assert!(tab.is_audio_configured());
+
+		// Import without explicit portSc2 must still default portSc2 to attached when audioEnabled && !keyboardEnabled.
+		let mut snap = tab.export();
+		snap.as_object_mut().unwrap().remove("portSc2");
+		let mut restored = UsbTablet::default();
+		restored.import(&snap);
+		assert!(restored.is_audio_on_port2());
+		assert_ne!(restored.in16(IO_BASE + REG_PORTSC2) & PORT_CCS, 0);
+		assert_eq!(restored.in16(IO_BASE + REG_PORTSC3), 0xFFFF);
 	}
 }

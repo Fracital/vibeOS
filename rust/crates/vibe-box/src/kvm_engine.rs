@@ -762,15 +762,32 @@ impl KvmEngine {
 	}
 
 	fn tick_usb_tablet(&mut self) {
-		if !self.m.board.hw.usb_tablet.is_running() {
+		let usb = &self.m.board.hw.usb_tablet;
+		if !usb.is_running() {
 			self.last_usb_frame = Instant::now();
 			return;
 		}
+		// Tick at 1 ms while enumerating, delivering a pending report, or streaming USB audio.
+		// Once configured and idle, relax to 8 ms (1 frame/tick) so KVM does not reassert UHCI
+		// STS_USBINT / port 0xc202 exits every millisecond with no queued USB work.
+		let busy = !usb.is_configured()
+			|| usb.is_report_pending()
+			|| usb.is_audio_configured()
+			|| (usb.is_keyboard_enabled() && !usb.is_keyboard_configured());
+		let interval = if busy {
+			Duration::from_millis(1)
+		} else {
+			Duration::from_millis(8)
+		};
 		let elapsed = self.last_usb_frame.elapsed();
-		if elapsed < Duration::from_millis(1) {
+		if elapsed < interval {
 			return;
 		}
-		let frames = (elapsed.as_millis() as usize).clamp(1, 4);
+		let frames = if busy {
+			(elapsed.as_millis() as usize).clamp(1, 4)
+		} else {
+			1
+		};
 		self.last_usb_frame = Instant::now();
 		for _ in 0..frames {
 			self.m.board.hw.tick_usb_frame();
@@ -1510,7 +1527,7 @@ impl KvmEngine {
 				let total = unit.saturating_mul(count as usize);
 				let trace = self.io_trace_enabled
 					&& self.io_trace_logged < 20
-					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64);
+					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64 | 0x1f6 | 0x1f7);
 				let mut first_val = 0u32;
 				if let Some(buf) = self.kvm.run_io_data_mut(data_offset, total) {
 					for (i, chunk) in buf.chunks_mut(unit).enumerate() {
@@ -1572,8 +1589,10 @@ impl KvmEngine {
 				let total = unit.saturating_mul(count as usize).min(max_bytes);
 				let trace = self.io_trace_enabled
 					&& self.io_trace_logged < 20
-					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64);
+					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64 | 0x1f6 | 0x1f7);
 				let mut first_val = 0u32;
+				let usb_base = self.m.board.hw.usb_tablet.io_base();
+				let usb_irq_before = self.m.board.hw.usb_tablet.is_irq_asserted();
 				if let Some(buf) = self.kvm.run_io_data(data_offset, total) {
 					for (i, chunk) in buf.chunks(unit).enumerate() {
 						let mut b = [0u8; 4];
@@ -1584,6 +1603,16 @@ impl KvmEngine {
 						}
 						self.m.board.hw.io_write(port, unit as u8, v);
 					}
+				}
+				if usb_irq_before
+					&& port >= usb_base
+					&& port < usb_base.saturating_add(0x20)
+					&& !self.m.board.hw.usb_tablet.is_irq_asserted()
+					&& self.kvm.has_irqchip()
+				{
+					// UHCI INT#A is level-triggered: lower KVM's line as soon as the guest clears USBSTS.
+					let usb_irq = self.m.board.hw.usb_tablet.irq as u32;
+					let _ = self.kvm.irq_line(usb_irq, 0);
 				}
 				if trace {
 					let rip = self.current_guest_rip();
@@ -2194,7 +2223,7 @@ impl Engine for KvmEngine {
 		}
 		let aligned = self.m.request_display_resize(width, height);
 		if self.m.board.display_resize.is_active() {
-			const DISCOVER_SLICE_INSNS: u64 = 16_000;
+			const DISCOVER_SLICE_INSNS: u64 = 4_000;
 			const SLICE_INSNS: u64 = 250_000;
 			const MAX_RESIZE_INSNS: u64 = 120_000_000;
 			const MAX_RESIZE_TIME: Duration = Duration::from_millis(5000);

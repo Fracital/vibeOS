@@ -555,11 +555,9 @@ impl DisplayResizer {
 		if self.in_flight.is_some() || self.win16_batch.is_some() {
 			return 0;
 		}
-		if !self
-			.target
-			.as_ref()
-			.is_some_and(|t| !t.unmapped_hooks.is_empty())
-		{
+		if !self.target.as_ref().is_some_and(|t| {
+			!t.unmapped_hooks.is_empty() || t.hooks.iter().any(|h| !h.armed)
+		}) {
 			return 0;
 		}
 		self.arm_hooks_if_mapped(cpu, hw)
@@ -660,19 +658,12 @@ impl DisplayResizer {
 			return;
 		}
 		if self.target.is_none() {
-			let is_64 = (cpu.sys.efer & 0x400) != 0;
 			let found = if cpu.sys.cpl == 3 {
 				discover_user32(cpu, &hw.ram)
 			} else {
 				None
 			}
-			.or_else(|| {
-				if !is_64 {
-					probe_known_user32(cpu, &hw.ram)
-				} else {
-					None
-				}
-			});
+			.or_else(|| probe_known_user32(cpu, &hw.ram));
 			if let Some(t) = found {
 				self.note(format!(
 					"prewarmed USER32.dll ({}, change_display={:#x}, ret={:#x}, {} hooks)",
@@ -816,16 +807,15 @@ impl DisplayResizer {
 				self.pending = None;
 				return;
 			}
-			let is_64 = (cpu.sys.efer & 0x400) != 0;
 			let found = if cpu.sys.cpl == 3 {
 				discover_user32(cpu, &hw.ram)
 			} else {
 				None
 			}
 			.or_else(|| {
-				// O(1) probe of known fixed 32-bit USER32.dll bases under current CR3 and stock
-				// desktop paging candidates before falling back to any physical RAM scan.
-				if !is_64 && cpu.sys.paging() && (polls == 1 || polls == 15 || polls % 40 == 0) {
+				// O(1) probe of known fixed USER32.dll bases (32-bit and 64-bit) under current
+				// CR3 and stock desktop paging candidates before falling back to a physical RAM scan.
+				if cpu.sys.paging() && (polls == 1 || polls == 5 || polls % 40 == 0) {
 					probe_known_user32(cpu, &hw.ram)
 				} else {
 					None
@@ -833,10 +823,10 @@ impl DisplayResizer {
 			})
 			.or_else(|| {
 				// Cap physical RAM fallback scan to at most 1 attempt per session and guests
-				// <= 512 MiB (prevents 2 GiB scans on win2k-smp/tiny7 and repeated 128 MiB scans
+				// <= 1 GiB (prevents 2 GiB scans on win2k-smp/tiny7 and repeated 128 MiB scans
 				// on 8bpp win95).
 				let allow_phys = !self.phys_scan_attempted && hw.ram.len() <= MAX_PHYS_SCAN_RAM;
-				if allow_phys && polls >= 15 {
+				if allow_phys && polls >= 5 {
 					self.phys_scan_attempted = true;
 					let (sw, sh) = if hw.svga.is_enabled() {
 						(hw.svga.xres as i32, hw.svga.yres as i32)
@@ -3489,6 +3479,14 @@ const KNOWN_USER32_NT_BASES: &[u64] = &[
 	0x77D1_0000,
 ];
 const KNOWN_USER32_9X_BASES: &[u64] = &[0xBFF5_0000, 0xBFF2_0000];
+const KNOWN_USER32_X64_BASES: &[u64] = &[
+	0x77C2_0000, // Windows XP x64 / Server 2003 x64 SP2
+	0x77C3_0000,
+	0x77C1_0000,
+	0x77C0_0000,
+	0x77D4_0000,
+	0x77D0_0000,
+];
 
 /// Stock snapshot desktop page tables matching `guest_windows::KNOWN`. Probed directly because
 /// `guest_windows::detect` falls through to a full RAM scan when no known desktop entry matches.
@@ -3504,10 +3502,22 @@ const KNOWN_9X_PAGING: &[Paging] = &[
 	Paging::X86(0x005e_2000),
 ];
 
-/// O(1) probe of known fixed 32-bit `USER32.dll` image bases under the current CR3 and stock
-/// desktop page table candidates (never scans physical RAM).
+/// O(1) probe of known fixed `USER32.dll` image bases (32-bit and 64-bit) under the current CR3
+/// and stock desktop page table candidates (never scans physical RAM).
 fn probe_known_user32(cpu: &Cpu, ram: &Ram) -> Option<User32Target> {
 	let log_en = std::env::var_os("VIBEBOX_RESIZE_LOG").is_some();
+	let is_64 = (cpu.sys.efer & 0x400) != 0;
+	if is_64 {
+		for &base in KNOWN_USER32_X64_BASES {
+			if let Some(t) = inspect_user32_pe(cpu, ram, base, true, false) {
+				if log_en {
+					eprintln!("[display-resize] probe_known_user32: O(1) hit x64 base {base:#x} (cur cr3)");
+				}
+				return Some(t);
+			}
+		}
+		return None;
+	}
 	for &base in KNOWN_USER32_NT_BASES {
 		if let Some(t) = inspect_user32_pe(cpu, ram, base, false, false) {
 			if log_en {
@@ -3558,7 +3568,7 @@ fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> O
 	let is_64 = (cpu.sys.efer & 0x400) != 0;
 	let log_en = std::env::var_os("VIBEBOX_RESIZE_LOG").is_some();
 
-	if !is_64 && cpu.sys.paging() {
+	if cpu.sys.paging() {
 		if let Some(t) = probe_known_user32(cpu, ram) {
 			return Some(t);
 		}
