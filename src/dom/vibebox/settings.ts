@@ -786,6 +786,8 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 				return nativeHost ? 'vibeDOS (Rust JIT)' : 'vibeDOS (Rust WASM Core)';
 			case 'native':
 				return 'vibeDOS (Native Recomp)';
+			case 'kvm':
+				return 'vibeDOS KVM';
 			case 'v86_64':
 				return 'v86_64 (3rd Party: x86-64 WASM)';
 			case 'v86':

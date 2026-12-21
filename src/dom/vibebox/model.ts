@@ -6,7 +6,7 @@ export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted'
 
 export type VmEngine = 'vibedos';
 
-export type VibeBoxEngine = 'ts' | 'v86' | 'v86_64' | 'v64' | 'rust' | 'native';
+export type VibeBoxEngine = 'ts' | 'v86' | 'v86_64' | 'v64' | 'rust' | 'native' | 'kvm';
 export type SwitchableNativeEngine = VibeBoxEngine;
 export type VibeDosEngine = VibeBoxEngine;
 
@@ -17,7 +17,8 @@ export function isVibeDosEngine(value: unknown): value is VibeDosEngine {
 		value === 'v86_64' ||
 		value === 'v64' ||
 		value === 'rust' ||
-		value === 'native'
+		value === 'native' ||
+		value === 'kvm'
 	);
 }
 
@@ -32,6 +33,7 @@ export const VIBEDOS_ENGINE_LABELS: Record<VibeDosEngine, string> = {
 	v64: 'v64 (x86-64 WASM)',
 	rust: 'vibeDOS Rust',
 	native: 'vibeDOS Native',
+	kvm: 'vibeDOS KVM',
 };
 
 export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
@@ -41,6 +43,7 @@ export const VIBEDOS_ENGINE_BADGES: Record<VibeDosEngine, string> = {
 	v64: '',
 	rust: '',
 	native: '',
+	kvm: '',
 };
 
 export function vibeDosEngineOf(vm?: Pick<VmConfig, 'vibeDosEngine'>): VibeDosEngine {
@@ -63,7 +66,9 @@ export function vibeDosDisplayEngineInfo(
 						? 'vibeDOS WASM JIT'
 						: eng === 'rust'
 							? 'vibe-win / vibe-cpu'
-							: 'vibeDOS Native';
+							: eng === 'kvm'
+								? 'Linux KVM'
+								: 'vibeDOS Native';
 	return {
 		badge: '',
 		label: VIBEDOS_ENGINE_LABELS[eng],
@@ -396,7 +401,7 @@ export function getHostCpuCount(): number {
 }
 
 export function isVibeDosAutoCpuEngine(engine: VibeDosEngine): boolean {
-	return engine === 'ts' || engine === 'rust' || engine === 'native';
+	return engine === 'ts' || engine === 'rust' || engine === 'native' || engine === 'kvm';
 }
 
 export function resolveEffectiveCpuCount(vm: Pick<VmConfig, 'cpuCount' | 'vibeDosEngine'>): number {
@@ -1861,8 +1866,16 @@ export class VibeBoxStore {
 							migrated = true;
 						}
 					}
-					if (def && def.stateImageUrl !== undefined && (norm.stateImageUrl === undefined || norm.stateImageUrl === '/vibedos-states/win2k.vds.br')) {
-						norm.stateImageUrl = def.stateImageUrl;
+					if (def && def.stateImageUrl !== undefined) {
+						const curState = typeof norm.stateImageUrl === 'string' ? norm.stateImageUrl.trim() : '';
+						const defIsRemote = /^https?:\/\//i.test(def.stateImageUrl);
+						const curIsStaleLocal = defIsRemote && curState.startsWith('/vibedos-states/');
+						if (!curState || curState === '/vibedos-states/win2k.vds.br' || curIsStaleLocal) {
+							if (norm.stateImageUrl !== def.stateImageUrl) {
+								norm.stateImageUrl = def.stateImageUrl;
+								migrated = true;
+							}
+						}
 					}
 					if (def && norm.id === 'vibedos-win101' && !norm.storage.hda && def.storage.hda) {
 						norm.storage.hda = { ...def.storage.hda };

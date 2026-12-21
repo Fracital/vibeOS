@@ -52,6 +52,9 @@ fn main() {
 		"ui-js/entry.ts",
 		"ui-js/css-entry.ts",
 		"ui-js/shell.html",
+		"ui-js/shims",
+		"../../../src/dom/vibebox",
+		"../../../src/dom/xfceSettings.ts",
 		"native/bundle.mjs",
 		"native/desktop/entry.ts",
 	] {

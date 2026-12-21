@@ -5,7 +5,7 @@
 //! Surface (the runtime window's .vibebox-canvas shows it with no copy through JS) and posts
 //! 'vm' messages with the screen size and the MIPS and FPS the perf overlay shows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -31,6 +31,14 @@ enum Cmd {
 	Screenshot(Sender<Option<(u32, u32, Vec<u32>)>>),
 	Restore(Vec<u8>, Sender<Result<(), String>>),
 	Resize(u32, u32),
+	Profiler {
+		include_debugger: bool,
+		mem_addr: Option<u64>,
+		enabled: Option<bool>,
+		recording: Option<bool>,
+		reset: bool,
+		reply: Sender<String>,
+	},
 	Stop,
 }
 
@@ -145,6 +153,18 @@ impl Machines {
 				} else {
 					ok(self.send(&id, Cmd::Resize(w, h)))
 				}
+			}
+			"vm.profiler" => {
+				let include_debugger = a.get("includeDebugger").and_then(Json::as_bool).unwrap_or(false);
+				let mem_addr = a.get("memAddr").and_then(Json::as_f64).filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as u64);
+				let enabled = a.get("enabled").and_then(Json::as_bool);
+				let recording = a.get("recording").and_then(Json::as_bool);
+				let reset = a.get("reset").and_then(Json::as_bool).unwrap_or(false);
+				let (tx, rx) = mpsc::channel();
+				if !self.send(&id, Cmd::Profiler { include_debugger, mem_addr, enabled, recording, reset, reply: tx }) {
+					return "{}".into();
+				}
+				rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| "{}".into())
 			}
 			// mute: no audio device in vibe-dev yet
 			"vm.mute" => "{\"ok\":true}".into(),
@@ -365,8 +385,13 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let mut last_cursor: Option<&'static str> = None;
 	let mut black_guard = ResizeBlackGuard::default();
 	let mut last_status = Instant::now();
+	let started_at = Instant::now();
 	let mut tracker = ProfileTracker::new();
 	let mut prof = ProfileState { vm_title: o.title.clone(), engine_name: e.name().to_string(), cpus: o.cpus, ..Default::default() };
+	let mut profiler_enabled = true;
+	let mut profiler_recording = true;
+	let mut profiler_timeline: VecDeque<ProfilerTimelineEntry> = VecDeque::with_capacity(90);
+	let mut profiler_total_samples: u64 = 0;
 	let (mut insns, mut frames, mut total_insns, mut total_frames, mut render_ms, mut run_ms) = (0u64, 0u64, 0u64, 0u64, 0.0f64, 0.0f64);
 	loop {
 		let start = Instant::now();
@@ -517,6 +542,46 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							// Coalesce queued resize requests within one frame so only the final target runs.
 							pending_resize = Some((w, h));
 						}
+						Cmd::Profiler { include_debugger, mem_addr, enabled, recording, reset, reply } => {
+							if let Some(en) = enabled {
+								profiler_enabled = en;
+							}
+							if let Some(rec) = recording {
+								profiler_recording = rec;
+							}
+							if reset {
+								profiler_timeline.clear();
+								profiler_total_samples = 0;
+							}
+							let cpu = e.cpu_state();
+							let probe = e.profile_probe();
+							let profile_json = build_profiler_json(
+								profiler_enabled,
+								profiler_recording,
+								paused,
+								total_insns,
+								total_frames,
+								&cpu,
+								&probe,
+								&prof,
+								&profiler_timeline,
+								profiler_total_samples,
+							);
+							let debugger_json = if include_debugger {
+								Some(build_debugger_json(paused, total_insns, &cpu, &probe, &prof, mem_addr))
+							} else {
+								None
+							};
+							let dbg_field = match debugger_json {
+								Some(d) => json::quote(&d),
+								None => "null".to_string(),
+							};
+							let payload = format!(
+								"{{\"profileJson\":{},\"debuggerJson\":{dbg_field},\"paused\":{paused}}}",
+								json::quote(&profile_json)
+							);
+							let _ = reply.send(payload);
+						}
 						Cmd::Stop => return,
 					}
 				}
@@ -600,6 +665,33 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			prof.height = last_h;
 			prof.total_instructions = total_insns;
 			tracker.update(&mut prof, mips, fps, avg_render_ms, avg_guest_ms, devtools::rss_mb(), paused, &probe, true);
+			if profiler_enabled && profiler_recording {
+				let s = prof.history.latest().copied().unwrap_or_default();
+				let busy_pct = if paused { 0.0 } else { s.cpu_pct.clamp(0.0, 100.0) };
+				let vga_pct = if paused { 0.0 } else { (avg_render_ms / (1000.0 / 60.0) * 100.0).clamp(0.0, 100.0) };
+				let hlt_pct = (100.0 - busy_pct).max(0.0);
+				let top_consumer = prof.consumers.consumers.first();
+				let top_mod = top_consumer.map(|c| c.name.clone()).unwrap_or_else(|| "guest".into());
+				let top_sym = top_consumer.map(|c| c.pid_tid.clone()).unwrap_or_default();
+				if profiler_timeline.len() >= 90 {
+					profiler_timeline.pop_front();
+				}
+				profiler_timeline.push_back(ProfilerTimelineEntry {
+					t_ms: started_at.elapsed().as_secs_f64() * 1e3,
+					instr: total_insns,
+					delta_instr: insns,
+					busy_pct,
+					hlt_pct,
+					vga_pct,
+					irqs: u64::from(probe.disk_irq_pending),
+					mips,
+					top_pc: format!("0x{:08X}", probe.rip & 0xFFFF_FFFF),
+					top_module: top_mod,
+					top_symbol: top_sym,
+					halted: paused,
+				});
+				profiler_total_samples = profiler_total_samples.saturating_add(1);
+			}
 			let extra_json = prof.to_json_fields();
 			post(
 				&app,
@@ -617,6 +709,156 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			std::thread::sleep(frame - spent);
 		}
 	}
+}
+
+struct ProfilerTimelineEntry {
+	t_ms: f64,
+	instr: u64,
+	delta_instr: u64,
+	busy_pct: f64,
+	hlt_pct: f64,
+	vga_pct: f64,
+	irqs: u64,
+	mips: f64,
+	top_pc: String,
+	top_module: String,
+	top_symbol: String,
+	halted: bool,
+}
+
+fn cpu_mode_label(probe: &crate::engine::EngineProfileProbe) -> &'static str {
+	if probe.is_64bit {
+		"long-64"
+	} else if probe.is_protected {
+		"prot-32"
+	} else {
+		"real-16"
+	}
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_profiler_json(
+	enabled: bool,
+	recording: bool,
+	paused: bool,
+	total_insns: u64,
+	total_frames: u64,
+	cpu: &crate::engine::CpuState,
+	probe: &crate::engine::EngineProfileProbe,
+	prof: &ProfileState,
+	timeline: &VecDeque<ProfilerTimelineEntry>,
+	total_samples: u64,
+) -> String {
+	let latest = prof.history.latest().copied().unwrap_or_default();
+	let busy_pct = if paused { 0.0 } else { latest.cpu_pct.clamp(0.0, 100.0) };
+	let hlt_pct = (100.0 - busy_pct).max(0.0);
+	let pc = format!("0x{:08X}", cpu.ip & 0xFFFF_FFFF);
+	let mode = cpu_mode_label(probe);
+	let mut tl = String::from("[");
+	for (i, s) in timeline.iter().enumerate() {
+		if i > 0 {
+			tl.push(',');
+		}
+		tl.push_str(&format!(
+			"{{\"tMs\":{:.1},\"instr\":{},\"deltaInstr\":{},\"busyPct\":{:.1},\"hltPct\":{:.1},\"vgaPct\":{:.1},\"irqs\":{},\"mips\":{:.2},\"topPc\":{},\"topModule\":{},\"topSymbol\":{},\"halted\":{}}}",
+			s.t_ms,
+			s.instr,
+			s.delta_instr,
+			s.busy_pct,
+			s.hlt_pct,
+			s.vga_pct,
+			s.irqs,
+			s.mips,
+			json::quote(&s.top_pc),
+			json::quote(&s.top_module),
+			json::quote(&s.top_symbol),
+			s.halted
+		));
+	}
+	tl.push(']');
+
+	let mut funcs = String::from("[");
+	let mut mods = String::from("[");
+	for (i, c) in prof.consumers.consumers.iter().enumerate() {
+		if i > 0 {
+			funcs.push(',');
+			mods.push(',');
+		}
+		let est_samples = ((c.cpu_pct / 100.0) * total_samples.max(1) as f64).round() as u64;
+		funcs.push_str(&format!(
+			"{{\"module\":{},\"symbol\":{},\"addr\":{},\"samples\":{},\"pct\":{:.2}}}",
+			json::quote(&c.name),
+			json::quote(&c.pid_tid),
+			json::quote(&pc),
+			est_samples,
+			c.cpu_pct
+		));
+		mods.push_str(&format!(
+			"{{\"name\":{},\"samples\":{},\"pct\":{:.2}}}",
+			json::quote(&c.name),
+			est_samples,
+			c.cpu_pct
+		));
+	}
+	funcs.push(']');
+	mods.push(']');
+
+	let mods_count = prof.consumers.consumers.len();
+	let irq_total = timeline.iter().map(|s| s.irqs).sum::<u64>();
+	format!(
+		"{{\"enabled\":{enabled},\"recording\":{recording},\"paused\":{paused},\"totalInstructions\":{total_insns},\"pc\":{},\"mode\":{},\"summary\":{{\"totalSamples\":{total_samples},\"busyPct\":{busy_pct:.1},\"hltPct\":{hlt_pct:.1},\"irqTotal\":{irq_total},\"vgaPresents\":{total_frames},\"vgaAvgMs\":{:.2},\"modulesCount\":{mods_count},\"uniquePcs\":{mods_count}}},\"timeline\":{tl},\"functions\":{funcs},\"modulesHeat\":{mods},\"hle\":[]}}",
+		json::quote(&pc),
+		json::quote(mode),
+		latest.render_ms
+	)
+}
+
+fn build_debugger_json(
+	paused: bool,
+	total_insns: u64,
+	cpu: &crate::engine::CpuState,
+	probe: &crate::engine::EngineProfileProbe,
+	prof: &ProfileState,
+	mem_addr: Option<u64>,
+) -> String {
+	let mode = cpu_mode_label(probe);
+	let lin_pc = format!("0x{:08X}", cpu.ip & 0xFFFF_FFFF);
+	let module = prof.consumers.consumers.first().map(|c| c.name.as_str()).unwrap_or(&prof.engine_name);
+	let symbol = prof.consumers.consumers.first().map(|c| c.pid_tid.as_str()).unwrap_or("live");
+	let regs = format!(
+		"{{\"eax\":\"0x{:08X}\",\"ecx\":\"0x{:08X}\",\"edx\":\"0x{:08X}\",\"ebx\":\"0x{:08X}\",\"esp\":\"0x{:08X}\",\"ebp\":\"0x{:08X}\",\"esi\":\"0x{:08X}\",\"edi\":\"0x{:08X}\",\"eip\":\"0x{:08X}\",\"cr3\":\"0x{:08X}\"}}",
+		cpu.regs[0] & 0xFFFF_FFFF,
+		cpu.regs[1] & 0xFFFF_FFFF,
+		cpu.regs[2] & 0xFFFF_FFFF,
+		cpu.regs[3] & 0xFFFF_FFFF,
+		cpu.regs[4] & 0xFFFF_FFFF,
+		cpu.regs[5] & 0xFFFF_FFFF,
+		cpu.regs[6] & 0xFFFF_FFFF,
+		cpu.regs[7] & 0xFFFF_FFFF,
+		cpu.ip & 0xFFFF_FFFF,
+		probe.cr3 & 0xFFFF_FFFF
+	);
+	let seg_names = ["es", "cs", "ss", "ds", "fs", "gs"];
+	let mut segs = String::from("{");
+	for (i, n) in seg_names.iter().enumerate() {
+		if i > 0 {
+			segs.push(',');
+		}
+		segs.push_str(&format!(
+			"\"{n}\":{{\"selector\":\"0x{:04X}\",\"base\":\"0x00000000\",\"limit\":\"0xFFFFFFFF\"}}",
+			cpu.sregs[i]
+		));
+	}
+	segs.push('}');
+	let mem_addr_str = format!("0x{:08X}", mem_addr.unwrap_or(cpu.ip) & 0xFFFF_FFFF);
+	format!(
+		"{{\"mode\":{},\"halted\":false,\"paused\":{paused},\"hitBreakpoint\":null,\"totalInstructions\":{total_insns},\"linPc\":{},\"module\":{},\"symbol\":{},\"regs\":{regs},\"segs\":{segs},\"flags\":{{}},\"disasm\":[],\"memAddr\":{},\"memBytes\":[],\"stack\":[],\"breakpoints\":[]}}",
+		json::quote(mode),
+		json::quote(&lin_pc),
+		json::quote(module),
+		json::quote(symbol),
+		json::quote(&mem_addr_str)
+	)
 }
 
 /// Returns true when every RGB pixel in the active w x h frame is zero.

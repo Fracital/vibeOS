@@ -593,7 +593,7 @@ export function createDevToolsProfiler(
 		bpChips.innerHTML = bps
 			.map(
 				(bp) =>
-					`<span class="vb-dt-bp-chip">${escapeHtml(bp)}<button type="button" data-del-bp="${escapeHtml(bp)}" title="Remove breakpoint">×</button></span>`
+					`<span class="vb-dt-bp-chip">${escapeHtml(bp)}<button type="button" data-del-bp="${escapeHtml(bp)}" title="Remove breakpoint"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button></span>`
 			)
 			.join('');
 		bpChips.querySelectorAll<HTMLButtonElement>('[data-del-bp]').forEach((btn) => {

@@ -47,7 +47,7 @@ import {
 	type WindowsBootSplashController,
 } from './osBootSplash';
 
-export type SwitchableNativeEngine = 'native' | 'rust' | 'ts' | 'v86' | 'v86_64' | 'v64';
+export type SwitchableNativeEngine = 'native' | 'rust' | 'kvm' | 'ts' | 'v86' | 'v86_64' | 'v64';
 
 interface EngineSwitchableSession {
 	switchEngine(engine: SwitchableNativeEngine): void;
@@ -72,6 +72,7 @@ function activeNativeEngineLabel(s: VmSession): string | null {
 	if (eng === 'v86_64') return 'v86_64 (x86-64)';
 	if (eng === 'v64') return 'v64 (x86-64)';
 	if (eng === 'native') return 'vibeDOS Native';
+	if (eng === 'kvm') return 'vibeDOS KVM';
 	if (eng === 'rust') return 'vibeDOS RS';
 	if (eng === 'ts') return 'vibeDOS TS';
 	return null;

@@ -2338,6 +2338,21 @@ impl KvmEngine {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const KVM_WAKE_CTRL_BREAK: u8 = 0x9D;
+
+/// Returns a single wake scancode for nudging an idle Windows desktop out of
+/// NtUserGetMessage during display resize. Emits only Left Ctrl break (0x9D),
+/// never make (0x1D), so exiting the resize loop early cannot leave Left Ctrl
+/// stuck down in the guest (which turns typed text into Ctrl+<key> and clicks
+/// into Ctrl+Click).
+fn next_kvm_resize_wake_scancode(wake_sent: bool, kbd_queue_len: usize) -> Option<u8> {
+	if !wake_sent && kbd_queue_len == 0 {
+		Some(KVM_WAKE_CTRL_BREAK)
+	} else {
+		None
+	}
+}
+
 impl Engine for KvmEngine {
 	fn name(&self) -> &'static str {
 		"kvm"
@@ -2584,7 +2599,7 @@ impl Engine for KvmEngine {
 			let mut kvm_ret_hits = 0u32;
 			let mut used_kvm = false;
 			let mut kvm_failed = false;
-			let mut kvm_wake_stage = 0u8;
+			let mut kvm_wake_sent = false;
 
 			while self.m.board.display_resize.is_active() && Instant::now() < deadline {
 				if let Some((ret_va, is_64bit)) =
@@ -2617,14 +2632,16 @@ impl Engine for KvmEngine {
 						self.m.board.display_resize.armed_entry_kvm_vas()
 					{
 						// An idle Windows desktop sits blocked in NtUserGetMessage until a
-						// message arrives; inject Left Ctrl make (0x1D) on slice 0 and break
-						// (0x9D) on slice 1 (1 byte at a time so i8042 never double-pulses IRQ1,
-						// and never Shift/StickyKeys).
-						if kvm_wake_stage < 2 && self.m.board.hw.chip.kbd_queue_len().0 == 0 {
-							let sc = if kvm_wake_stage == 0 { 0x1D } else { 0x9D };
+						// message arrives; inject only Left Ctrl break (0x9D) once (1 byte so
+						// i8042 never double-pulses IRQ1, never Shift/StickyKeys, and never
+						// leaves Left Ctrl stuck down on early resize exit).
+						if let Some(sc) = next_kvm_resize_wake_scancode(
+							kvm_wake_sent,
+							self.m.board.hw.chip.kbd_queue_len().0,
+						) {
 							self.m.board.hw.chip.push_scancode(sc);
 							self.m.board.hw.service();
-							kvm_wake_stage += 1;
+							kvm_wake_sent = true;
 						}
 						kvm_entry_attempts += 1;
 						let entry_deadline = (Instant::now() + KVM_ENTRY_SLICE).min(deadline);
@@ -3116,5 +3133,31 @@ mod tests {
 		after.insert(0x60u16, 75);
 		let s = format_resize_exit_delta(&before, &after, 4, 2, 1);
 		assert_eq!(s, "mmio=4 hlt=2 intr=1 ports=[0x608:500,0x64:200,0x60:75]");
+	}
+
+	#[test]
+	fn resize_wake_scancode_never_leaves_modifier_stuck() {
+		// Non-empty queue must not inject a wake byte.
+		assert_eq!(next_kvm_resize_wake_scancode(false, 1), None);
+
+		// Empty queue emits only a break scancode (0x9D, Left Ctrl release) once,
+		// so exiting the resize loop after any slice never leaves Left Ctrl held down.
+		let mut wake_sent = false;
+		let mut ctrl_down = false;
+		let mut emitted = Vec::new();
+		for _slice in 0..4 {
+			if let Some(sc) = next_kvm_resize_wake_scancode(wake_sent, 0) {
+				wake_sent = true;
+				emitted.push(sc);
+				assert_ne!(sc & 0x80, 0, "wake scancode 0x{sc:02X} must be a break code");
+				if sc == 0x1D {
+					ctrl_down = true;
+				} else if sc == 0x9D {
+					ctrl_down = false;
+				}
+			}
+			assert!(!ctrl_down, "Left Ctrl must not remain stuck after resize slice");
+		}
+		assert_eq!(emitted, vec![0x9D]);
 	}
 }

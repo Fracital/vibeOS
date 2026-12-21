@@ -101,6 +101,9 @@ export class NativeVmSession implements VmSession {
 	private diskWrites = 0;
 	private lastScreenshot: string | null = null;
 	private gpuListeners = new Set<() => void>();
+	private profilerListener: ((data: { profileJson: string | null; debuggerJson: string | null; paused: boolean }) => void) | null = null;
+	private profilerEnabled = true;
+	private profilerRecording = true;
 
 	constructor(config: VmConfig, engine: NativeEngine) {
 		this.vmId = config.id;
@@ -141,8 +144,10 @@ export class NativeVmSession implements VmSession {
 	}
 
 	private engineLabel(): string {
-		if (this.nativeEngine === 'native') return 'vibeDOS Native (100% Rust)';
-		return this.nativeEngine === 'rust' ? 'vibeDOS RS' : 'vibeDOS (TypeScript in V8)';
+		if (this.nativeEngine === 'kvm') return 'vibeDOS KVM';
+		if (this.nativeEngine === 'native') return 'vibeDOS Native';
+		if (this.nativeEngine === 'rust') return 'vibeDOS RS';
+		return 'vibeDOS (TypeScript in V8)';
 	}
 
 	private surfaceName(): string {
@@ -727,6 +732,70 @@ export class NativeVmSession implements VmSession {
 	getPaintedFrames(): number {
 		return this.frames;
 	}
+
+	onProfilerData(
+		listener: ((data: { profileJson: string | null; debuggerJson: string | null; paused: boolean }) => void) | null
+	): void {
+		this.profilerListener = listener;
+	}
+
+	requestProfilerPoll(includeDebugger = false, memAddr: number | null = null): void {
+		if (!this.running || !this.profilerListener) return;
+		const r = host<{ profileJson?: string | null; debuggerJson?: string | null; paused?: boolean }>('vm.profiler', {
+			vmId: this.vmId,
+			includeDebugger,
+			memAddr,
+		});
+		if (!r) return;
+		if (r.profileJson !== undefined || r.debuggerJson !== undefined) {
+			this.profilerListener({
+				profileJson: r.profileJson ?? null,
+				debuggerJson: r.debuggerJson ?? null,
+				paused: Boolean(r.paused ?? this.paused),
+			});
+		}
+	}
+
+	setProfilerEnabled(enabled: boolean): void {
+		this.profilerEnabled = enabled;
+		if (this.running) {
+			host('vm.profiler', { vmId: this.vmId, enabled });
+		}
+	}
+
+	setProfilerRecording(recording: boolean): void {
+		this.profilerRecording = recording;
+		if (this.running) {
+			host('vm.profiler', { vmId: this.vmId, recording });
+		}
+	}
+
+	resetProfiler(): void {
+		if (this.running) {
+			host('vm.profiler', { vmId: this.vmId, reset: true });
+		}
+	}
+
+	scanProfilerModules(): void {
+		if (this.running) {
+			this.requestProfilerPoll(false, null);
+		}
+	}
+
+	isProfilerPaused(): boolean {
+		return this.paused;
+	}
+
+	setProfilerPaused(paused: boolean): void {
+		this.paused = paused;
+		if (this.running) {
+			host('vm.pause', { vmId: this.vmId, paused });
+		}
+	}
+
+	addProfilerBreakpoint(_addr: number): void {}
+	removeProfilerBreakpoint(_addr: number): void {}
+	clearProfilerBreakpoints(): void {}
 
 	async destroy(): Promise<void> {
 		host('vm.stop', { vmId: this.vmId });
