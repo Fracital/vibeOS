@@ -672,6 +672,37 @@ struct SavedSurfaceBitmap {
 	is_mono_mask: bool,
 }
 
+/// Returns true when straight-alpha RGBA cursor pixels contain both visible and transparent
+/// pixels and are not mostly opaque black (which indicates a broken/unmasked black-box bitmap).
+pub fn is_valid_cursor_rgba(rgba: &[u8]) -> bool {
+	let pixels = rgba.chunks_exact(4);
+	let total = pixels.len();
+	if total == 0 {
+		return false;
+	}
+	let mut visible = 0usize;
+	let mut transparent = 0usize;
+	let mut opaque_black = 0usize;
+	for p in pixels {
+		let (r, g, b, a) = (p[0], p[1], p[2], p[3]);
+		if a == 0 {
+			transparent += 1;
+		} else {
+			visible += 1;
+			if r < 16 && g < 16 && b < 16 && a > 200 {
+				opaque_black += 1;
+			}
+		}
+	}
+	if visible == 0 || transparent == 0 {
+		return false;
+	}
+	if opaque_black.saturating_mul(4) >= total.saturating_mul(3) {
+		return false;
+	}
+	true
+}
+
 /// Decodes a 1bpp double-height AND/XOR monochrome cursor bitmap into straight RGBA.
 /// Inverted XOR pixels (and=1, xor=1, such as I-beam) render opaque black with a crisp
 /// 4-neighbor opaque white outline on transparent pixels so they stay visible on any background.
@@ -700,7 +731,6 @@ fn decode_mono_and_xor_cursor(
 	let hh = h as usize;
 	let mut rgba = vec![0u8; w * hh * 4];
 	let mut invert_mask = vec![false; w * hh];
-	let mut any_visible = false;
 	for y in 0..hh {
 		let and_row = &bytes[y * stride..(y + 1) * stride];
 		let xor_row = &bytes[(hh + y) * stride..(hh + y + 1) * stride];
@@ -717,14 +747,12 @@ fn decode_mono_and_xor_cursor(
 					rgba[pi + 1] = 0;
 					rgba[pi + 2] = 0;
 					rgba[pi + 3] = 255;
-					any_visible = true;
 				}
 				(false, true) => {
 					rgba[pi] = 255;
 					rgba[pi + 1] = 255;
 					rgba[pi + 2] = 255;
 					rgba[pi + 3] = 255;
-					any_visible = true;
 				}
 				(true, false) => {
 					// Transparent
@@ -735,7 +763,6 @@ fn decode_mono_and_xor_cursor(
 					rgba[pi + 2] = 0;
 					rgba[pi + 3] = 255;
 					invert_mask[idx] = true;
-					any_visible = true;
 				}
 			}
 		}
@@ -769,7 +796,7 @@ fn decode_mono_and_xor_cursor(
 			}
 		}
 	}
-	if !any_visible {
+	if !is_valid_cursor_rgba(&rgba) {
 		return None;
 	}
 	let hx = hot_x.clamp(0, width.saturating_sub(1) as i32);
@@ -812,20 +839,19 @@ fn decode_color_cursor(
 
 	if bpp_bytes >= 4 {
 		let mut has_alpha = false;
-		let mut has_rgb = false;
 		for y in 0..h {
 			let row = &color.bytes[y * stride..(y + 1) * stride];
 			for x in 0..w {
-				let off = x * 4;
-				if row[off + 3] != 0 {
+				if row[x * 4 + 3] != 0 {
 					has_alpha = true;
-				}
-				if row[off] != 0 || row[off + 1] != 0 || row[off + 2] != 0 {
-					has_rgb = true;
+					break;
 				}
 			}
+			if has_alpha {
+				break;
+			}
 		}
-		if !has_alpha && !has_rgb && use_mask.is_none() {
+		if !has_alpha && use_mask.is_none() {
 			return None;
 		}
 		for y in 0..h {
@@ -834,14 +860,13 @@ fn decode_color_cursor(
 				let b = row[x * 4];
 				let g = row[x * 4 + 1];
 				let r = row[x * 4 + 2];
-				let mut a = row[x * 4 + 3];
-				if !has_alpha {
-					if let Some(m) = use_mask {
-						a = if mono_mask_bit(m, x, y) { 0 } else { 255 };
-					} else {
-						a = 255;
-					}
-				}
+				let a = if has_alpha {
+					row[x * 4 + 3]
+				} else if let Some(m) = use_mask {
+					if mono_mask_bit(m, x, y) { 0 } else { 255 }
+				} else {
+					return None;
+				};
 				let pi = (y * w + x) * 4;
 				rgba[pi] = r;
 				rgba[pi + 1] = g;
@@ -917,7 +942,7 @@ fn decode_color_cursor(
 		return None;
 	}
 
-	if !rgba.chunks_exact(4).any(|p| p[3] > 0) {
+	if !is_valid_cursor_rgba(&rgba) {
 		return None;
 	}
 	let hx = hot_x.clamp(0, width.saturating_sub(1) as i32);
@@ -2244,7 +2269,7 @@ impl ModernCursorSuppressor {
 		let obj = if self.ptr_bytes == 8 && hi != self.va_high { None } else { self.by_va.get(&lo).copied().flatten() };
 		match obj {
 			Some(o) => Some(ModernCursorShape { resource_id: o.id, name: modern_ocr_name(o.id), hidden: false, animated: o.acon }),
-			None => Some(ModernCursorShape { resource_id: 0, name: None, hidden: false, animated: false }),
+			None => Some(ModernCursorShape { resource_id: OCR_FIRST, name: Some("arrow"), hidden: false, animated: false }),
 		}
 	}
 
@@ -2373,6 +2398,14 @@ impl NtLogicalCursorSuppressor {
 		let (root, layout) = (self.page_root?, self.layout?);
 		let va = self.active_log_va?;
 		let id = Self::cursor_id(ram, root, layout, va)?;
+		if id == 0 {
+			return Some(ModernCursorShape {
+				resource_id: OCR_FIRST,
+				name: Some("arrow"),
+				hidden: false,
+				animated: false,
+			});
+		}
 		let name = modern_ocr_name(id)?;
 		Some(ModernCursorShape {
 			resource_id: id,
@@ -6962,5 +6995,90 @@ mod tests {
 			decode_color_cursor(&blank, None, 0, 0).is_none(),
 			"all-transparent 32bpp bitmap must not be emitted as an invisible host cursor"
 		);
+	}
+
+	#[test]
+	fn is_valid_cursor_rgba_rejects_black_box_and_fully_opaque() {
+		let all_transparent = vec![0u8; 4 * 4 * 4];
+		assert!(!is_valid_cursor_rgba(&all_transparent));
+
+		let mut solid_black = vec![0u8; 4 * 4 * 4];
+		for p in solid_black.chunks_exact_mut(4) {
+			p[3] = 255;
+		}
+		assert!(!is_valid_cursor_rgba(&solid_black));
+
+		let mut solid_white = vec![255u8; 4 * 4 * 4];
+		assert!(!is_valid_cursor_rgba(&solid_white));
+		solid_white[3] = 0;
+		assert!(is_valid_cursor_rgba(&solid_white));
+
+		let mut mostly_black = vec![0u8; 2 * 2 * 4];
+		for (i, p) in mostly_black.chunks_exact_mut(4).enumerate() {
+			if i < 3 {
+				p[3] = 255; // 3/4 opaque black
+			}
+		}
+		assert!(!is_valid_cursor_rgba(&mostly_black));
+
+		let mut arrow_like = vec![0u8; 2 * 2 * 4];
+		arrow_like[3] = 255; // (0,0) opaque black
+		arrow_like[4..8].copy_from_slice(&[255, 255, 255, 255]); // (1,0) opaque white
+		assert!(is_valid_cursor_rgba(&arrow_like));
+	}
+
+	#[test]
+	fn decode_color_cursor_rejects_maskless_zero_alpha_rgb_bitmap() {
+		let mut bytes = vec![0u8; 4 * 16];
+		for p in bytes.chunks_exact_mut(4) {
+			p[0] = 0x20;
+			p[1] = 0x40;
+			p[2] = 0x80;
+			p[3] = 0; // zero alpha across whole bitmap
+		}
+		let bmp = SavedSurfaceBitmap {
+			width: 4,
+			height: 4,
+			ldelta: 16,
+			bytes,
+			is_mono_mask: false,
+		};
+		assert!(
+			decode_color_cursor(&bmp, None, 0, 0).is_none(),
+			"maskless zero-alpha color bitmap must return None instead of forcing alpha=255"
+		);
+	}
+
+	#[test]
+	fn nt_logical_custom_cursor_falls_back_to_arrow_shape() {
+		let mut ram = vec![0u8; 0x10000];
+		let pd_pa = 0x1000usize;
+		let pt_pa = 0x2000usize;
+		let cur_pa = 0x3000usize;
+		let cur_va = 0x8000_0000u32;
+
+		let pde_idx = (cur_va >> 22) as usize;
+		let pte_idx = ((cur_va >> 12) & 0x3FF) as usize;
+		w32_ram(&mut ram, (pd_pa >> 2) + pde_idx, (pt_pa as u32) | 0x3);
+		w32_ram(&mut ram, (pt_pa >> 2) + pte_idx, (cur_pa as u32) | 0x3);
+
+		// Populate Win2k CURSOR struct with RT_CURSOR and a custom (non-OCR) name pointer (> 0xFFFF)
+		// so cursor_id() returns Some(0).
+		let rt = RT_CURSOR as u16;
+		ram[cur_pa + WIN2K_LOGICAL_LAYOUT.cur_rt..cur_pa + WIN2K_LOGICAL_LAYOUT.cur_rt + 2]
+			.copy_from_slice(&rt.to_le_bytes());
+		ram[cur_pa + WIN2K_LOGICAL_LAYOUT.cur_name..cur_pa + WIN2K_LOGICAL_LAYOUT.cur_name + 4]
+			.copy_from_slice(&0xE123_4000u32.to_le_bytes());
+
+		let mut sup = NtLogicalCursorSuppressor::default();
+		sup.layout = Some(WIN2K_LOGICAL_LAYOUT);
+		sup.page_root = Some(PageRoot { mode: PageMode::P32, root_pa: pd_pa, quad: 0 });
+		sup.active_log_va = Some(cur_va);
+
+		let shape = sup.active_cursor_shape(&ram).expect("custom cursor must fall back to arrow");
+		assert_eq!(shape.resource_id, OCR_FIRST);
+		assert_eq!(shape.name, Some("arrow"));
+		assert!(!shape.hidden);
+		assert!(!shape.animated);
 	}
 }

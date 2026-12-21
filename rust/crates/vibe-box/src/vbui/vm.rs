@@ -380,12 +380,15 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let frame = Duration::from_secs_f64(1.0 / target_fps);
 	let mut paused = false;
 	let mut px: Vec<u32> = Vec::new();
+	let mut prev_px: Vec<u32> = Vec::new();
+	let mut prev_dims: (u32, u32) = (0, 0);
 	let (mut last_w, mut last_h) = (0u32, 0u32);
 	let mut last_sent_buttons: u8 = 0;
 	let mut last_cursor: Option<&'static str> = None;
 	let mut last_cursor_seq: u64 = 0;
 	let mut have_cursor_bitmap = false;
 	let mut black_guard = ResizeBlackGuard::default();
+	let mut resize_throttle = ResizeThrottle::default();
 	let mut last_status = Instant::now();
 	let started_at = Instant::now();
 	let mut tracker = ProfileTracker::new();
@@ -398,7 +401,6 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	loop {
 		let start = Instant::now();
 		let mut pending_mouse: Option<(i32, i32, u8)> = None;
-		let mut pending_resize: Option<(u32, u32)> = None;
 		let flush_mouse = |e: &mut dyn Engine, pending: &mut Option<(i32, i32, u8)>, lw: u32, lh: u32| {
 			if let Some((x, y, b)) = pending.take() {
 				let cx = if lw > 0 { x.clamp(0, lw as i32 - 1) } else { x.max(0) };
@@ -434,6 +436,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 						Cmd::Reset => {
 							last_sent_buttons = 0;
 							last_cursor = None;
+							prev_dims = (0, 0);
+							resize_throttle.reset();
 							if o.engine == EngineKind::Native {
 								match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
 									Ok(next) => {
@@ -464,6 +468,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 						Cmd::SwitchEngine(kind) if kind != o.engine => {
 							last_sent_buttons = 0;
 							last_cursor = None;
+							prev_dims = (0, 0);
+							resize_throttle.reset();
 							let t = Instant::now();
 							let from = e.name();
 							if kind == EngineKind::Native {
@@ -538,13 +544,16 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 								last_cursor = None;
 								last_cursor_seq = 0;
 								have_cursor_bitmap = false;
+								prev_dims = (0, 0);
+								resize_throttle.reset();
 								e.set_host_cursor_active(true);
 							}
 							let _ = reply.send(res);
 						}
 						Cmd::Resize(w, h) => {
-							// Coalesce queued resize requests within one frame so only the final target runs.
-							pending_resize = Some((w, h));
+							// Coalesce and debounce rapid drag-resize ticks so only the settled target
+							// triggers a guest display mode switch.
+							resize_throttle.request(w, h, Instant::now());
 						}
 						Cmd::Profiler { include_debugger, mem_addr, enabled, recording, reset, reply } => {
 							if let Some(en) = enabled {
@@ -592,10 +601,9 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			}
 		}
 		flush_mouse(e.as_mut(), &mut pending_mouse, last_w, last_h);
-		if let Some((rw, rh)) = pending_resize.take() {
-			if (rw, rh) != (last_w, last_h) {
-				e.request_display_resize(rw, rh);
-			}
+		if let Some((rw, rh)) = resize_throttle.take_ready((last_w, last_h), Instant::now()) {
+			e.request_display_resize(rw, rh);
+			resize_throttle.mark_done(Instant::now());
 		}
 		if !paused {
 			match tools.run_until(e.as_mut(), start + frame.saturating_sub(Duration::from_micros(600))) {
@@ -677,13 +685,24 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 				surface.resize(w, h);
 				post(&app, &vm, "size", &format!("\"width\":{w},\"height\":{h},\"graphical\":{}", w != 720 || h != 400));
 			}
-			// the engines draw R, G, B and an unused byte; the surface is straight-alpha RGBA
-			surface.write(|dst, sw, sh| {
-				let n = (sw * sh) as usize;
-				for (d, &s) in dst.chunks_exact_mut(4).zip(px.iter()).take(n) {
-					d.copy_from_slice(&(s | 0xFF00_0000).to_le_bytes());
+			let expected_len = (w as usize).saturating_mul(h as usize);
+			let frame_px = if px.len() >= expected_len { &px[..expected_len] } else { &px[..] };
+			if (w, h) != prev_dims || prev_px.as_slice() != frame_px {
+				// the engines draw R, G, B and an unused byte; the surface is straight-alpha RGBA
+				surface.write(|dst, sw, sh| {
+					let n = (sw * sh) as usize;
+					for (d, &s) in dst.chunks_exact_mut(4).zip(frame_px.iter()).take(n) {
+						d.copy_from_slice(&(s | 0xFF00_0000).to_le_bytes());
+					}
+				});
+				prev_dims = (w, h);
+				if prev_px.len() == frame_px.len() {
+					prev_px.copy_from_slice(frame_px);
+				} else {
+					prev_px.clear();
+					prev_px.extend_from_slice(frame_px);
 				}
-			});
+			}
 		}
 		if last_status.elapsed() >= Duration::from_millis(500) {
 			let secs = last_status.elapsed().as_secs_f64();
@@ -958,9 +977,111 @@ impl ResizeBlackGuard {
 	}
 }
 
+/// Coalesces rapid `Cmd::Resize` requests during native window drags with a settle
+/// debounce and a post-resize cooldown so the guest OS is not flooded with back-to-back
+/// `ChangeDisplaySettings` mode switches.
+pub(crate) struct ResizeThrottle {
+	pending: Option<(u32, u32)>,
+	last_req_at: Option<Instant>,
+	last_done_at: Option<Instant>,
+	debounce: Duration,
+	cooldown: Duration,
+}
+
+impl Default for ResizeThrottle {
+	fn default() -> Self {
+		Self {
+			pending: None,
+			last_req_at: None,
+			last_done_at: None,
+			debounce: Duration::from_millis(180),
+			cooldown: Duration::from_millis(350),
+		}
+	}
+}
+
+impl ResizeThrottle {
+	pub(crate) fn request(&mut self, w: u32, h: u32, now: Instant) {
+		self.pending = Some((w, h));
+		self.last_req_at = Some(now);
+	}
+
+	pub(crate) fn take_ready(&mut self, current: (u32, u32), now: Instant) -> Option<(u32, u32)> {
+		let (rw, rh) = self.pending?;
+		if (rw, rh) == current {
+			self.pending = None;
+			self.last_req_at = None;
+			return None;
+		}
+		let debounced = self.last_req_at.map_or(true, |t| now.saturating_duration_since(t) >= self.debounce);
+		let cooled = self.last_done_at.map_or(true, |t| now.saturating_duration_since(t) >= self.cooldown);
+		if debounced && cooled {
+			self.pending = None;
+			self.last_req_at = None;
+			Some((rw, rh))
+		} else {
+			None
+		}
+	}
+
+	pub(crate) fn mark_done(&mut self, now: Instant) {
+		self.last_done_at = Some(now);
+	}
+
+	pub(crate) fn reset(&mut self) {
+		self.pending = None;
+		self.last_req_at = None;
+		self.last_done_at = None;
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn resize_throttle_coalesces_and_debounces() {
+		let t0 = Instant::now();
+		let mut th = ResizeThrottle::default();
+
+		// Rapid drag ticks reset the 180 ms settle timer and keep only the latest target.
+		th.request(1000, 700, t0);
+		th.request(1100, 720, t0 + Duration::from_millis(16));
+		th.request(1280, 720, t0 + Duration::from_millis(100));
+		assert_eq!(th.take_ready((800, 600), t0 + Duration::from_millis(200)), None);
+		assert_eq!(th.take_ready((800, 600), t0 + Duration::from_millis(279)), None);
+		assert_eq!(th.take_ready((800, 600), t0 + Duration::from_millis(280)), Some((1280, 720)));
+		// Once consumed, nothing else is pending.
+		assert_eq!(th.take_ready((800, 600), t0 + Duration::from_millis(500)), None);
+	}
+
+	#[test]
+	fn resize_throttle_enforces_post_resize_cooldown_and_reset() {
+		let t0 = Instant::now();
+		let mut th = ResizeThrottle::default();
+
+		th.request(1024, 768, t0);
+		let done_at = t0 + Duration::from_millis(180);
+		assert_eq!(th.take_ready((800, 600), done_at), Some((1024, 768)));
+		th.mark_done(done_at);
+
+		// A new request settles after 180 ms, but must still wait for the 350 ms cooldown.
+		let req2 = done_at + Duration::from_millis(20);
+		th.request(1280, 720, req2);
+		assert_eq!(th.take_ready((1024, 768), req2 + Duration::from_millis(180)), None);
+		assert_eq!(th.take_ready((1024, 768), done_at + Duration::from_millis(349)), None);
+		assert_eq!(th.take_ready((1024, 768), done_at + Duration::from_millis(350)), Some((1280, 720)));
+
+		// Matching current dimensions drops pending cleanly.
+		th.request(1280, 720, done_at + Duration::from_millis(400));
+		assert_eq!(th.take_ready((1280, 720), done_at + Duration::from_millis(600)), None);
+
+		// Reset clears pending, debounce, and cooldown state.
+		th.mark_done(done_at + Duration::from_millis(600));
+		th.request(1440, 900, done_at + Duration::from_millis(610));
+		th.reset();
+		assert_eq!(th.take_ready((1280, 720), done_at + Duration::from_millis(1000)), None);
+	}
 
 	#[test]
 	fn frame_is_all_black_checks_rgb_and_bounds() {

@@ -288,7 +288,7 @@ pub fn set_vm_cursor_bitmap(
 	if rgba.len() != expected {
 		return;
 	}
-	if !rgba.chunks_exact(4).any(|p| p[3] > 0) {
+	if !vibe_dev::mouse::is_valid_cursor_rgba(&rgba) {
 		return;
 	}
 	let key = vm_name.trim().to_ascii_lowercase();

@@ -469,6 +469,7 @@ pub struct KvmEngine {
 	timer_gate: Arc<(Mutex<bool>, Condvar)>,
 	timer_thread: Option<JoinHandle<()>>,
 	resize_fast_tick: Arc<AtomicBool>,
+	drag_fast_tick: Arc<AtomicBool>,
 	last_irq_asserted: u16,
 	last_usb_frame: Instant,
 	last_rtc_tick: Instant,
@@ -557,10 +558,12 @@ impl KvmEngine {
 		let timer_stop = Arc::new(AtomicBool::new(false));
 		let timer_gate = Arc::new((Mutex::new(false), Condvar::new()));
 		let resize_fast_tick = Arc::new(AtomicBool::new(false));
+		let drag_fast_tick = Arc::new(AtomicBool::new(false));
 		let timer_thread = {
 			let stop = Arc::clone(&timer_stop);
 			let gate = Arc::clone(&timer_gate);
 			let fast_tick = Arc::clone(&resize_fast_tick);
+			let drag_tick = Arc::clone(&drag_fast_tick);
 			let imm = kvm.immediate_exit_handle();
 			std::thread::Builder::new()
 				.name("vibebox-kvm-tick".into())
@@ -576,6 +579,8 @@ impl KvmEngine {
 						}
 						let interval = if fast_tick.load(Ordering::Acquire) {
 							Duration::from_millis(2)
+						} else if drag_tick.load(Ordering::Acquire) {
+							Duration::from_millis(4)
 						} else {
 							tick_interval
 						};
@@ -648,6 +653,7 @@ impl KvmEngine {
 			timer_gate,
 			timer_thread,
 			resize_fast_tick,
+			drag_fast_tick,
 			last_irq_asserted: 0,
 			last_usb_frame: Instant::now(),
 			last_rtc_tick: Instant::now(),
@@ -2401,6 +2407,8 @@ impl Engine for KvmEngine {
 	}
 
 	fn mouse_rel(&mut self, dx: i32, dy: i32, buttons: u8) {
+		let btn = buttons & 7;
+		self.drag_fast_tick.store(btn != 0, Ordering::Release);
 		let tr = self.m.mouse_move_rel(dx as f64, dy as f64, buttons);
 		if self.m.board.hw.usb_tablet.is_active() {
 			self.m.board.hw.tick_usb_frame();
@@ -2431,6 +2439,7 @@ impl Engine for KvmEngine {
 		let cx = x.clamp(0, (sw - 1) as i32);
 		let cy = y.clamp(0, (sh - 1) as i32);
 		let btn = buttons & 7;
+		self.drag_fast_tick.store(btn != 0, Ordering::Release);
 		let btn_changed = btn != self.last_buttons;
 		self.last_buttons = btn;
 

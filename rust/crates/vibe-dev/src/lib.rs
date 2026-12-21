@@ -36,6 +36,7 @@ pub mod profiler;
 pub mod pv_hypervisor;
 pub mod ram;
 pub mod raster;
+pub mod seamless_bridge;
 pub mod serial_mouse;
 pub mod snapshot;
 pub mod svga;

@@ -12,18 +12,31 @@ registerHooks({
 });
 
 const {
+	HOST_EXEC_PREFIX,
+	HOST_WINDOW_FLAG_FOCUSED,
+	HOST_WINDOW_FLAG_LINUX_HOST,
+	HOST_WINDOW_FLAG_MAXIMIZED,
+	HOST_WINDOW_FLAG_MINIMIZED,
+	HOST_WINDOW_FLAG_VISIBLE,
 	SEAMLESS_SKIP_CONFIRM_KEY,
 	SeamlessBootGuard,
 	SeamlessCompositor,
 	alignGuestDisplaySize,
+	buildHostSeamlessPayload,
 	clientPointToGuestPixel,
+	computeFullBleedSeamlessGeometry,
 	computeSeamlessDisplayGeometry,
+	computeVirtualMonitorBounds,
 	detectWallpaperColor,
 	filterSeamlessGuestWindows,
+	formatHostExecTarget,
+	formatHostShortcutPayload,
+	formatHostWindowPayload,
 	getSeamlessTaskbarHeightPx,
 	isGuestDesktopShellWindow,
 	isGuestTaskbarWindow,
 	isSeamlessConfirmSkipped,
+	parseHostExecTarget,
 	setSeamlessConfirmSkipped,
 } = await import('./seamlessMode.ts');
 
@@ -584,4 +597,87 @@ test('SeamlessCompositor survives 0x0, NaN, and resolution-change transient fram
 	assert.equal(res2.safetyFallbackApplied, false);
 	assert.equal(compositor.isOpaqueAt(300, 200), true);
 	assert.equal(compositor.isOpaqueAt(10, 10), false);
+});
+
+test('computeVirtualMonitorBounds and computeFullBleedSeamlessGeometry handle multi-monitor native resolution without chroma-key', () => {
+	const dual = computeVirtualMonitorBounds([
+		{ x: -1920, y: 0, width: 1920, height: 1080, name: 'HDMI-1' },
+		{ x: 0, y: -120, width: 2560, height: 1440, primary: true, name: 'DP-1' },
+		{ x: 0, y: 0, width: 0, height: 0 }, // invalid entry ignored
+	]);
+	assert.deepEqual(dual, {
+		x: -1920,
+		y: -120,
+		width: 4480,
+		height: 1440,
+		alignedWidth: 4480,
+		alignedHeight: 1440,
+		monitorCount: 2,
+		primaryIndex: 1,
+	});
+
+	const fallback = computeVirtualMonitorBounds([], 1774, 948);
+	assert.equal(fallback.width, 1774);
+	assert.equal(fallback.height, 948);
+	assert.equal(fallback.alignedWidth, 1776);
+	assert.equal(fallback.alignedHeight, 948);
+	assert.equal(fallback.monitorCount, 1);
+
+	const fullBleed = computeFullBleedSeamlessGeometry([
+		{ x: 0, y: 0, width: 1774, height: 948, primary: true },
+	]);
+	assert.equal(fullBleed.scale, 1);
+	assert.equal(fullBleed.chromaKeyEnabled, false);
+	assert.equal(fullBleed.wallpaperPreserved, true);
+	assert.equal(fullBleed.guestWidth, 1776);
+	assert.equal(fullBleed.guestHeight, 948);
+	assert.equal(fullBleed.offsetX, 0);
+	assert.equal(fullBleed.offsetY, 0);
+});
+
+test('host window and shortcut payload helpers format cleanly and validate host-exec targets', () => {
+	const win = formatHostWindowPayload({
+		wid: 0x3200007,
+		title: 'Firefox',
+		x: 100,
+		y: 80,
+		w: 1200,
+		h: 800,
+		visible: true,
+		maximized: true,
+		focused: true,
+	});
+	assert.equal(win.hostWid, 0x3200007);
+	assert.equal(win.title, 'Firefox');
+	assert.ok((win.flags & HOST_WINDOW_FLAG_VISIBLE) !== 0);
+	assert.ok((win.flags & HOST_WINDOW_FLAG_MAXIMIZED) !== 0);
+	assert.ok((win.flags & HOST_WINDOW_FLAG_FOCUSED) !== 0);
+	assert.ok((win.flags & HOST_WINDOW_FLAG_LINUX_HOST) !== 0);
+	assert.equal(win.flags & HOST_WINDOW_FLAG_MINIMIZED, 0);
+
+	const sc = formatHostShortcutPayload({
+		id: 'xfce4-terminal',
+		name: 'Terminal',
+		exec: 'xfce4-terminal',
+		icon: 'utilities-terminal',
+	});
+	assert.equal(formatHostExecTarget(sc.id), `${HOST_EXEC_PREFIX}xfce4-terminal`);
+	assert.equal(parseHostExecTarget('host-exec:xfce4-terminal'), 'xfce4-terminal');
+	assert.equal(parseHostExecTarget('xfce4-terminal'), null);
+	assert.equal(parseHostExecTarget('host-exec:../etc/passwd'), null);
+	assert.equal(parseHostExecTarget('host-exec:term;rm -rf /'), null);
+
+	const payload = buildHostSeamlessPayload({
+		seq: 7,
+		enabled: true,
+		monitors: [{ x: 0, y: 0, width: 1920, height: 1080, primary: true }],
+		windows: [win],
+		shortcuts: [sc],
+	});
+	assert.equal(payload.version, 1);
+	assert.equal(payload.seq, 7);
+	assert.equal(payload.enabled, true);
+	assert.equal(payload.virtualBounds.width, 1920);
+	assert.equal(payload.windows.length, 1);
+	assert.equal(payload.shortcuts.length, 1);
 });

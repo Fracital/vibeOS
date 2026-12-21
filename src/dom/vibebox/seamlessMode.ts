@@ -1430,3 +1430,266 @@ export class SeamlessCompositor {
 		return computeSeamlessDisplayGeometry(hostWidth, hostHeight, gw, gh);
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Full-bleed multi-monitor native-resolution seamless geometry & host payload
+// formatting (zero chroma-key wallpaper tearing).
+// ---------------------------------------------------------------------------
+
+export const HOST_WINDOW_FLAG_VISIBLE = 1 << 0;
+export const HOST_WINDOW_FLAG_MINIMIZED = 1 << 1;
+export const HOST_WINDOW_FLAG_MAXIMIZED = 1 << 2;
+export const HOST_WINDOW_FLAG_FOCUSED = 1 << 3;
+export const HOST_WINDOW_FLAG_LINUX_HOST = 1 << 4;
+
+export const HOST_EXEC_PREFIX = 'host-exec:';
+
+export interface MonitorRect {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	primary?: boolean;
+	name?: string;
+}
+
+export interface VirtualMonitorBounds {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	alignedWidth: number;
+	alignedHeight: number;
+	monitorCount: number;
+	primaryIndex: number;
+}
+
+export interface FullBleedSeamlessGeometry {
+	bounds: VirtualMonitorBounds;
+	guestWidth: number;
+	guestHeight: number;
+	scale: 1;
+	offsetX: number;
+	offsetY: number;
+	chromaKeyEnabled: false;
+	wallpaperPreserved: true;
+}
+
+export interface HostWindowPayload {
+	hostWid: number;
+	title: string;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	flags: number;
+}
+
+export interface HostShortcutPayload {
+	id: string;
+	name: string;
+	exec: string;
+	icon: string;
+}
+
+export interface HostSeamlessPayload {
+	version: 1;
+	seq: number;
+	enabled: boolean;
+	virtualBounds: VirtualMonitorBounds;
+	windows: HostWindowPayload[];
+	shortcuts: HostShortcutPayload[];
+}
+
+/**
+ * Computes the union bounding box spanning all active host monitors at native
+ * resolution, including negative offsets for monitors arranged left/above primary.
+ */
+export function computeVirtualMonitorBounds(
+	monitors: readonly MonitorRect[],
+	fallbackWidth = 1280,
+	fallbackHeight = 720
+): VirtualMonitorBounds {
+	let minX = Number.POSITIVE_INFINITY;
+	let minY = Number.POSITIVE_INFINITY;
+	let maxX = Number.NEGATIVE_INFINITY;
+	let maxY = Number.NEGATIVE_INFINITY;
+	let validCount = 0;
+	let primaryIndex = 0;
+	let sawPrimary = false;
+
+	for (let i = 0; i < monitors.length; i++) {
+		const m = monitors[i];
+		if (
+			!m ||
+			!Number.isFinite(m.x) ||
+			!Number.isFinite(m.y) ||
+			!Number.isFinite(m.width) ||
+			!Number.isFinite(m.height) ||
+			m.width <= 0 ||
+			m.height <= 0
+		) {
+			continue;
+		}
+		const mx = Math.round(m.x);
+		const my = Math.round(m.y);
+		const mw = Math.round(m.width);
+		const mh = Math.round(m.height);
+		if (mx < minX) minX = mx;
+		if (my < minY) minY = my;
+		if (mx + mw > maxX) maxX = mx + mw;
+		if (my + mh > maxY) maxY = my + mh;
+		if (!sawPrimary && m.primary) {
+			primaryIndex = validCount;
+			sawPrimary = true;
+		}
+		validCount++;
+	}
+
+	if (validCount === 0) {
+		const w = Math.max(GUEST_DISPLAY_MIN_WIDTH, Math.round(Number.isFinite(fallbackWidth) ? fallbackWidth : 1280));
+		const h = Math.max(GUEST_DISPLAY_MIN_HEIGHT, Math.round(Number.isFinite(fallbackHeight) ? fallbackHeight : 720));
+		return {
+			x: 0,
+			y: 0,
+			width: w,
+			height: h,
+			alignedWidth: Math.ceil(w / 8) * 8,
+			alignedHeight: Math.ceil(h / 2) * 2,
+			monitorCount: 1,
+			primaryIndex: 0,
+		};
+	}
+
+	const width = Math.max(1, maxX - minX);
+	const height = Math.max(1, maxY - minY);
+	const alignedWidth = Math.max(GUEST_DISPLAY_MIN_WIDTH, Math.ceil(width / 8) * 8);
+	const alignedHeight = Math.max(GUEST_DISPLAY_MIN_HEIGHT, Math.ceil(height / 2) * 2);
+
+	return {
+		x: minX,
+		y: minY,
+		width,
+		height,
+		alignedWidth,
+		alignedHeight,
+		monitorCount: validCount,
+		primaryIndex,
+	};
+}
+
+/**
+ * Returns full-bleed multi-monitor native-resolution geometry for seamless mode
+ * with chroma-keying disabled so the guest wallpaper is never torn apart.
+ */
+export function computeFullBleedSeamlessGeometry(
+	monitors: readonly MonitorRect[],
+	fallbackWidth = 1280,
+	fallbackHeight = 720
+): FullBleedSeamlessGeometry {
+	const bounds = computeVirtualMonitorBounds(monitors, fallbackWidth, fallbackHeight);
+	return {
+		bounds,
+		guestWidth: bounds.alignedWidth,
+		guestHeight: bounds.alignedHeight,
+		scale: 1,
+		offsetX: bounds.x,
+		offsetY: bounds.y,
+		chromaKeyEnabled: false,
+		wallpaperPreserved: true,
+	};
+}
+
+/**
+ * Formats a host window record into the cross-edition SeamlessBridge payload shape.
+ */
+export function formatHostWindowPayload(win: {
+	wid: number;
+	title: string;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	visible?: boolean;
+	minimized?: boolean;
+	maximized?: boolean;
+	focused?: boolean;
+	linuxHost?: boolean;
+}): HostWindowPayload {
+	let flags = 0;
+	if (win.visible !== false) flags |= HOST_WINDOW_FLAG_VISIBLE;
+	if (win.minimized) flags |= HOST_WINDOW_FLAG_MINIMIZED;
+	if (win.maximized) flags |= HOST_WINDOW_FLAG_MAXIMIZED;
+	if (win.focused) flags |= HOST_WINDOW_FLAG_FOCUSED;
+	if (win.linuxHost !== false) flags |= HOST_WINDOW_FLAG_LINUX_HOST;
+
+	return {
+		hostWid: Math.max(0, Math.floor(Number.isFinite(win.wid) ? win.wid : 0)),
+		title: String(win.title ?? ''),
+		x: Math.round(Number.isFinite(win.x) ? win.x : 0),
+		y: Math.round(Number.isFinite(win.y) ? win.y : 0),
+		w: Math.max(0, Math.round(Number.isFinite(win.w) ? win.w : 0)),
+		h: Math.max(0, Math.round(Number.isFinite(win.h) ? win.h : 0)),
+		flags,
+	};
+}
+
+/**
+ * Formats a host desktop shortcut into the cross-edition SeamlessBridge payload shape.
+ */
+export function formatHostShortcutPayload(shortcut: {
+	id: string;
+	name: string;
+	exec: string;
+	icon?: string;
+}): HostShortcutPayload {
+	const id = String(shortcut.id ?? '').trim();
+	const name = String(shortcut.name ?? '').trim();
+	const exec = String(shortcut.exec ?? '').trim();
+	const icon = String(shortcut.icon ?? '').trim();
+	return { id, name, exec, icon };
+}
+
+/**
+ * Formats a validated shortcut ID into a `host-exec:<id>` launch target.
+ */
+export function formatHostExecTarget(id: string): string {
+	return `${HOST_EXEC_PREFIX}${String(id ?? '').trim()}`;
+}
+
+/**
+ * Extracts a safe shortcut ID from a `host-exec:<id>` launch target, or null if
+ * the prefix is missing or the ID contains path traversal / unsafe characters.
+ */
+export function parseHostExecTarget(target: string): string | null {
+	if (typeof target !== 'string' || !target.startsWith(HOST_EXEC_PREFIX)) {
+		return null;
+	}
+	const id = target.slice(HOST_EXEC_PREFIX.length);
+	if (!id || id.length > 128) return null;
+	if (!/^[a-zA-Z0-9._-]+$/.test(id) || id === '.' || id === '..' || id.includes('..')) {
+		return null;
+	}
+	return id;
+}
+
+/**
+ * Builds a complete host-to-guest seamless snapshot payload combining virtual
+ * monitor geometry, live host windows, and merged desktop shortcuts.
+ */
+export function buildHostSeamlessPayload(options: {
+	seq: number;
+	enabled: boolean;
+	monitors: readonly MonitorRect[];
+	windows: readonly HostWindowPayload[];
+	shortcuts: readonly HostShortcutPayload[];
+}): HostSeamlessPayload {
+	return {
+		version: 1,
+		seq: Math.max(0, Math.floor(Number.isFinite(options.seq) ? options.seq : 0)),
+		enabled: Boolean(options.enabled),
+		virtualBounds: computeVirtualMonitorBounds(options.monitors),
+		windows: options.windows.map((w) => ({ ...w })),
+		shortcuts: options.shortcuts.map((s) => ({ ...s })),
+	};
+}

@@ -2246,8 +2246,24 @@ pub(super) fn run(mut spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -
 	final_result
 }
 
+fn frame_period_for_hz(hz: f64) -> Duration {
+	let env_hz = std::env::var("VIBEBOX_FPS")
+		.ok()
+		.and_then(|v| v.parse::<f64>().ok())
+		.filter(|v| v.is_finite())
+		.map(|v| v.clamp(30.0, 240.0));
+	if let Some(fps) = env_hz {
+		return Duration::from_secs_f64(1.0 / fps);
+	}
+	if hz > 60.0 {
+		Duration::from_secs_f64(1.0 / hz.clamp(30.0, 240.0))
+	} else {
+		Duration::from_micros(8333)
+	}
+}
+
 fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<PendingCodeCache>) -> (Option<std::thread::JoinHandle<()>>, LoopExit) {
-	let period = Duration::from_secs_f64(1.0 / hz);
+	let period = frame_period_for_hz(hz);
 	let mut next_frame = Instant::now();
 	let mut pending_input: Option<Instant> = None;
 	let mut lat_n = 0u64;
@@ -2255,10 +2271,20 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<Pe
 	let verbose = std::env::var_os("VIBENATIVE_VERBOSE").is_some();
 	let mut first_turn = true;
 	loop {
-		// input first: everything queued since the last turn
+		// input first: everything queued since the last turn; coalesce consecutive MouseMove
+		// events before any non-MouseMove event so high-polling-rate mice send only the newest
+		// pointer position per batch.
+		let mut pending_move: Option<(f32, f32)> = None;
 		loop {
 			match rx.try_recv() {
+				Ok(Input::MouseMove { x, y }) => {
+					pending_move = Some((x, y));
+				}
 				Ok(i) => {
+					if let Some((mx, my)) = pending_move.take() {
+						deliver_input(r, Input::MouseMove { x: mx, y: my }, &mut pending_input);
+						microtasks(r);
+					}
 					match deliver_input(r, i, &mut pending_input) {
 						InputAction::Continue => {}
 						InputAction::Quit => return (cache_writer, LoopExit::Quit),
@@ -2269,6 +2295,10 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<Pe
 				Err(std::sync::mpsc::TryRecvError::Empty) => break,
 				Err(_) => return (cache_writer, LoopExit::Quit),
 			}
+		}
+		if let Some((mx, my)) = pending_move.take() {
+			deliver_input(r, Input::MouseMove { x: mx, y: my }, &mut pending_input);
+			microtasks(r);
 		}
 		// timers
 		let t_tick = verbose.then(Instant::now);
@@ -2328,12 +2358,36 @@ fn event_loop(r: &Rt, rx: &Receiver<Input>, hz: f64, pending_caches: &mut Vec<Pe
 		}
 		match rx.recv_timeout(wait) {
 			Ok(i) => {
-				match deliver_input(r, i, &mut pending_input) {
-					InputAction::Continue => {}
-					InputAction::Quit => return (cache_writer, LoopExit::Quit),
-					InputAction::Reload { bundle_path, css } => return (cache_writer, LoopExit::Reload { bundle_path, css }),
+				let mut pending_move: Option<(f32, f32)> = None;
+				let mut cur = Some(i);
+				while let Some(ev) = cur.take() {
+					match ev {
+						Input::MouseMove { x, y } => {
+							pending_move = Some((x, y));
+							cur = match rx.try_recv() {
+								Ok(next) => Some(next),
+								Err(std::sync::mpsc::TryRecvError::Empty) => None,
+								Err(_) => return (cache_writer, LoopExit::Quit),
+							};
+						}
+						other => {
+							if let Some((mx, my)) = pending_move.take() {
+								deliver_input(r, Input::MouseMove { x: mx, y: my }, &mut pending_input);
+								microtasks(r);
+							}
+							match deliver_input(r, other, &mut pending_input) {
+								InputAction::Continue => {}
+								InputAction::Quit => return (cache_writer, LoopExit::Quit),
+								InputAction::Reload { bundle_path, css } => return (cache_writer, LoopExit::Reload { bundle_path, css }),
+							}
+							microtasks(r);
+						}
+					}
 				}
-				microtasks(r);
+				if let Some((mx, my)) = pending_move.take() {
+					deliver_input(r, Input::MouseMove { x: mx, y: my }, &mut pending_input);
+					microtasks(r);
+				}
 			}
 			Err(RecvTimeoutError::Timeout) => {}
 			Err(RecvTimeoutError::Disconnected) => return (cache_writer, LoopExit::Quit),
