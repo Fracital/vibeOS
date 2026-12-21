@@ -1097,3 +1097,13 @@ test('NtGuestCursorState suppresses and restores win32k iCursorLevel without rep
 	assert.equal(st.syncCursorLevelSuppression(ram, 0, false), false);
 	assert.equal(view.getInt32(gpqPa + XP_CURSOR_LAYOUT.spcur + 4, true), 0);
 });
+
+test('XP_LOGICAL_CURSOR_LAYOUT targets XP win32k 0xbf800000..0xbfa00000 VA range', async () => {
+	const { XP_LOGICAL_CURSOR_LAYOUT, NtLogicalCursorState } = await import('./core/guestCursorState.ts');
+	assert.equal(XP_LOGICAL_CURSOR_LAYOUT.win32kLo, 0xbf800000);
+	assert.equal(XP_LOGICAL_CURSOR_LAYOUT.win32kHi, 0xbfa00000);
+	assert.equal(XP_LOGICAL_CURSOR_LAYOUT.qSpcur, 0xe4);
+	const st = new NtLogicalCursorState();
+	st.setLayout(XP_LOGICAL_CURSOR_LAYOUT);
+	assert.ok(st);
+});

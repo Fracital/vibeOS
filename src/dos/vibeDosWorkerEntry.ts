@@ -16,6 +16,7 @@ import {
 	WIN2K_LOGICAL_CURSOR_LAYOUT,
 	Win16GuestCursorState,
 	XP_CURSOR_LAYOUT,
+	XP_LOGICAL_CURSOR_LAYOUT,
 } from './guestCursorState';
 import { GuestWindowSync, type GuestWindowEra, type GuestWindowInfo } from './guestWindowSync';
 import { Win31DisplayResizer } from './win31DisplayResize';
@@ -2040,6 +2041,20 @@ export class VibeDosDedicatedWorker {
 		if ((eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000) this.xpCursorState.noteCr3(machine.cpu.mmu.cr3);
 		const shape = this.xpCursorState.read(machine.memory.ram, machine.cpu.mmu.cr4, target.addr);
 		const trapped = machine.guestKernelHle.isEnabled() && machine.guestKernelHle.win32k.isPointerTrapped();
+		// Also blank XP win32k system cursor SURFACE bitmaps (0xbf800000 range) so mouse moves
+		// cannot paint a duplicate software cursor even when iCursorLevel is rewritten by win32k.
+		this.ntCursorState.setLayout(XP_LOGICAL_CURSOR_LAYOUT);
+		if ((eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000) {
+			this.ntCursorState.noteCr3(machine.cpu.mmu.cr3);
+		}
+		this.ntCursorState.read(machine.memory.ram, machine.cpu.mmu.cr4, target.addr);
+		if (this.hostDomCursorActive && !trapped) {
+			if (this.ntCursorState.blankSystemCursors(machine.memory.ram, machine.cpu.mmu.cr4) > 0) {
+				this.cursorSprites.setSuppressedInRam(true);
+			}
+		} else {
+			this.ntCursorState.restoreSystemCursors(machine.memory.ram, machine.cpu.mmu.cr4);
+		}
 		const suppressed = this.xpCursorState.syncCursorLevelSuppression(
 			machine.memory.ram,
 			machine.cpu.mmu.cr4,

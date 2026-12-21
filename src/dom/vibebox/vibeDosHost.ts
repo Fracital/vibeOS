@@ -912,6 +912,7 @@ class VibeDosHostApp {
 	private seamlessHostWidth = 0;
 	private seamlessHostHeight = 0;
 	private pendingGuestResize: { width: number; height: number } | null = null;
+	private pendingGuestResizeTimer = 0;
 	private lastSeamlessPointerSentMs = 0;
 	private lastSeamlessReply = '';
 	private nativeWidth = 720;
@@ -1663,7 +1664,11 @@ class VibeDosHostApp {
 					}
 					this.pendingGuestResize = aligned;
 					this.releaseHeldMouseButtons();
-					this.forwardPendingGuestResize();
+					if (this.pendingGuestResizeTimer) clearTimeout(this.pendingGuestResizeTimer);
+					this.pendingGuestResizeTimer = window.setTimeout(() => {
+						this.pendingGuestResizeTimer = 0;
+						this.forwardPendingGuestResize();
+					}, 180);
 				}
 				return;
 			}
@@ -2766,6 +2771,10 @@ class VibeDosHostApp {
 	}
 
 	private forwardPendingGuestResize(): void {
+		if (this.pendingGuestResizeTimer) {
+			clearTimeout(this.pendingGuestResizeTimer);
+			this.pendingGuestResizeTimer = 0;
+		}
 		if (!this.worker || !this.pendingGuestResize) return;
 		this.postToWorker({
 			type: 'request-display-resize',

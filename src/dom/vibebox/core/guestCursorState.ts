@@ -286,6 +286,9 @@ export interface NtLogicalCursorLayout {
 	gpqHint: number;
 	// spcurCurrent in the queue
 	qSpcur: number;
+	// optional win32k image VA range override (XP loads win32k at 0xbf800000)
+	win32kLo?: number;
+	win32kHi?: number;
 }
 export const NT4_LOGICAL_CURSOR_LAYOUT: NtLogicalCursorLayout = {
 	curName: 0x24,
@@ -306,6 +309,18 @@ export const WIN2K_LOGICAL_CURSOR_LAYOUT: NtLogicalCursorLayout = {
 	logHint: -5068,
 	gpqHint: -5328,
 	qSpcur: 0xd4,
+};
+export const XP_LOGICAL_CURSOR_LAYOUT: NtLogicalCursorLayout = {
+	curName: 0x18,
+	curRt: 0x1e,
+	curMask: 0x28,
+	curColor: 0x2c,
+	tableHint: -5196,
+	logHint: -5068,
+	gpqHint: 1024,
+	qSpcur: 0xe4,
+	win32kLo: 0xbf800000,
+	win32kHi: 0xbfa00000,
 };
 const SYSCUR_TABLE_MIN = 5;
 const SYSCUR_TABLE_MAX = 32;
@@ -435,7 +450,9 @@ export class NtLogicalCursorState {
 	}
 
 	private virtualOf(ram: Uint8Array, cr4: number, pa: number): number {
-		for (let va = WIN32K_LO; va < WIN32K_HI; va += 0x1000) {
+		const lo = this.layout.win32kLo ?? WIN32K_LO;
+		const hi = this.layout.win32kHi ?? WIN32K_HI;
+		for (let va = lo; va < hi; va += 0x1000) {
 			if (this.pa(ram, cr4, va) >>> 12 === pa >>> 12) return (va + (pa & 0xfff)) >>> 0;
 		}
 		return 0;

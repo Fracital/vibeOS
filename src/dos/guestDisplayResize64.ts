@@ -80,6 +80,7 @@ interface EntryHook64 {
 interface User32Target64 {
 	base: bigint;
 	changeVa: bigint;
+	sendNotifyMsgVa: bigint | null;
 	retVa: bigint;
 	hooks: EntryHook64[];
 }
@@ -92,6 +93,10 @@ interface SavedCall64 {
 	regs: BigUint64Array;
 	rflags: bigint;
 	inFlightInstrs: number;
+	phase: 'change' | 'notify';
+	width: number;
+	height: number;
+	bpp: number;
 }
 
 interface ResizeRequest64 {
@@ -318,6 +323,7 @@ export function inspectUser32Pe64(ram: Uint8Array, cr3: bigint, base: bigint): U
 	if (!funcsRva || !namesRva || !ordsRva) return null;
 
 	let changeVa: bigint | null = null;
+	let sendNotifyMsgVa: bigint | null = null;
 	const hooks: EntryHook64[] = [];
 
 	for (let i = 0; i < numNames; i++) {
@@ -326,8 +332,9 @@ export function inspectUser32Pe64(ram: Uint8Array, cr3: bigint, base: bigint): U
 		const fname = readCstrV(ram, cr3, base + BigInt(nrva), 64);
 		if (!fname) continue;
 		const isChange = fname === 'ChangeDisplaySettingsW';
+		const isNotify = fname === 'SendNotifyMessageW';
 		const isHook = HOOK_NAMES_NT.includes(fname);
-		if (!isChange && !isHook) continue;
+		if (!isChange && !isNotify && !isHook) continue;
 
 		const ord = readU16V(ram, cr3, base + BigInt(ordsRva + i * 2));
 		if (ord === null) continue;
@@ -338,6 +345,9 @@ export function inspectUser32Pe64(ram: Uint8Array, cr3: bigint, base: bigint): U
 		const fnVa = (base + BigInt(fnRva)) & MASK64;
 		if (isChange) {
 			changeVa = fnVa;
+		}
+		if (isNotify) {
+			sendNotifyMsgVa = fnVa;
 		}
 		if (isHook) {
 			const phys = translate3(ram, cr3, fnVa);
@@ -357,7 +367,7 @@ export function inspectUser32Pe64(ram: Uint8Array, cr3: bigint, base: bigint): U
 	if (!changeVa || hooks.length === 0) return null;
 	const retVa = findPaddingNear(ram, cr3, changeVa) ?? findPaddingNear(ram, cr3, hooks[0].va);
 	if (!retVa) return null;
-	return { base, changeVa, retVa, hooks };
+	return { base, changeVa, sendNotifyMsgVa, retVa, hooks };
 }
 
 function discoverUser32FromTeb64(ram: Uint8Array, cr3: bigint, gsBase: bigint): User32Target64 | null {
@@ -758,6 +768,10 @@ export class GuestDisplayResizer64 {
 			regs: savedRegs,
 			rflags: x.rflags,
 			inFlightInstrs: 0,
+			phase: 'change',
+			width: req.width,
+			height: req.height,
+			bpp: req.bpp,
 		};
 
 		// Disarm entry hooks so ChangeDisplaySettingsW won't recurse into us, then install ret trap.
@@ -784,6 +798,28 @@ export class GuestDisplayResizer64 {
 		const s = this.savedCall;
 		const status = Number(s.regs ? (x.regs[REG_RAX] & 0xFFFFFFFFn) : 0n) | 0;
 
+		if (s.phase === 'change' && status === DISP_CHANGE_SUCCESSFUL && this.target?.sendNotifyMsgVa) {
+			// Broadcast WM_DISPLAYCHANGE so Shell_TrayWnd (taskbar) and Progman relayout immediately.
+			const origRsp = s.regs[REG_RSP];
+			const base = (origRsp - 0x280n) & ~0xFn;
+			const callRsp = (base - 8n) & MASK64;
+			const frame = new Uint8Array(40);
+			new DataView(frame.buffer).setBigUint64(0, s.retVa, true);
+			const invalidate = (pa: number) => x.jit.invalidateCodePageNum(pa >>> 12);
+			if (writeGuestVirt(ram, x.cr3, callRsp, frame, invalidate)) {
+				s.phase = 'notify';
+				s.inFlightInstrs = 0;
+				x.regs[REG_RCX] = 0xFFFFn; // HWND_BROADCAST
+				x.regs[REG_RDX] = 0x007En; // WM_DISPLAYCHANGE
+				x.regs[8] = BigInt(s.bpp); // R8 = wParam (bpp)
+				x.regs[9] = BigInt(((s.height & 0xFFFF) << 16) | (s.width & 0xFFFF)); // R9 = lParam (WxH)
+				x.regs[REG_RSP] = callRsp;
+				x.rflags = x.rflags & ~(1n << 10n);
+				x.rip = this.target.sendNotifyMsgVa;
+				return true;
+			}
+		}
+
 		this.writePhys3(cpu, ram, s.retPhys, s.retOrig);
 		x.regs.set(s.regs);
 		x.rflags = s.rflags;
@@ -791,7 +827,7 @@ export class GuestDisplayResizer64 {
 		this.savedCall = null;
 
 		if (this.pending) {
-			if (status === DISP_CHANGE_SUCCESSFUL) {
+			if (s.phase === 'notify' || status === DISP_CHANGE_SUCCESSFUL) {
 				this.pending = null;
 			} else {
 				this.pending.attempts++;
