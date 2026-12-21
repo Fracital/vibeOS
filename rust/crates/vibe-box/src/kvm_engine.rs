@@ -434,12 +434,17 @@ impl Drop for GuestPerfCounters {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const IO_LOW_PORTS: usize = 0x800;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub struct KvmEngine {
 	pub m: Machine,
 	kvm: KvmSession,
 	perf: GuestPerfCounters,
 	io_exits: u64,
+	io_low_counts: Box<[u64; IO_LOW_PORTS]>,
 	io_port_counts: HashMap<u16, u64>,
+	cached_cmos_index: Option<u8>,
 	mmio_page_counts: HashMap<u64, u64>,
 	mmio_exits: u64,
 	hlt_exits: u64,
@@ -623,7 +628,9 @@ impl KvmEngine {
 			kvm,
 			perf: GuestPerfCounters::try_open(),
 			io_exits: 0,
+			io_low_counts: Box::new([0u64; IO_LOW_PORTS]),
 			io_port_counts: HashMap::new(),
+			cached_cmos_index: None,
 			mmio_page_counts: HashMap::new(),
 			mmio_exits: 0,
 			hlt_exits: 0,
@@ -1653,28 +1660,88 @@ impl KvmEngine {
 		});
 	}
 
+	#[inline]
+	fn record_io_port(&mut self, port: u16) {
+		let idx = port as usize;
+		if idx < IO_LOW_PORTS {
+			self.io_low_counts[idx] += 1;
+		} else {
+			*self.io_port_counts.entry(port).or_insert(0) += 1;
+		}
+	}
+
+	fn clear_io_port_counts(&mut self) {
+		self.io_low_counts.fill(0);
+		self.io_port_counts.clear();
+	}
+
+	fn snapshot_io_port_counts(&self) -> HashMap<u16, u64> {
+		let mut out = self.io_port_counts.clone();
+		for (port, &count) in self.io_low_counts.iter().enumerate() {
+			if count > 0 {
+				out.insert(port as u16, count);
+			}
+		}
+		out
+	}
+
 	fn handle_exit(&mut self, exit: KvmExit) -> bool {
 		self.flush_coalesced_mmio();
 		match exit {
 			KvmExit::IoIn { port, size, count, data_offset } => {
 				self.io_exits += 1;
-				*self.io_port_counts.entry(port).or_insert(0) += 1;
+				self.record_io_port(port);
 				let unit = (size as usize).clamp(1, 4);
+				let trace = self.io_trace_enabled
+					&& self.io_trace_logged < 20
+					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64 | 0x1f6 | 0x1f7);
+				if !trace && count == 1 {
+					if port == 0x608 && unit == 4 {
+						self.sync_acpi_pm_clock();
+						let v = self
+							.m
+							.board
+							.hw
+							.acpi_pm
+							.read_pm_timer(&mut self.m.board.hw.irq);
+						if let Some(buf) = self.kvm.run_io_data_mut(data_offset, 4) {
+							buf.copy_from_slice(&v.to_le_bytes());
+						}
+						return false;
+					}
+					if unit == 1 {
+						if port == 0x71 {
+							if let Some(reg) = self.cached_cmos_index {
+								let fast_val = match reg {
+									0x0C => {
+										let v = self.m.board.hw.chip.cmos[0x0C];
+										self.m.board.hw.chip.cmos[0x0C] = 0;
+										Some(v)
+									}
+									0x00 | 0x02 | 0x04 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0A
+									| 0x32 | 0x37 => None,
+									r => Some(self.m.board.hw.chip.cmos[(r & 0x7F) as usize]),
+								};
+								if let Some(v) = fast_val {
+									if let Some(buf) = self.kvm.run_io_data_mut(data_offset, 1) {
+										buf[0] = v;
+									}
+									return false;
+								}
+							}
+						}
+						if let Some(v) = self.m.board.hw.ide.read_reg_fast(port) {
+							if let Some(buf) = self.kvm.run_io_data_mut(data_offset, 1) {
+								buf[0] = v;
+							}
+							return false;
+						}
+					}
+				}
 				if port <= 0x60B && port.saturating_add(unit as u16) > 0x608 {
 					self.sync_acpi_pm_clock();
 				}
 				let total = unit.saturating_mul(count as usize);
-				let trace = self.io_trace_enabled
-					&& self.io_trace_logged < 20
-					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64 | 0x1f6 | 0x1f7);
-				if !trace && unit == 1 && count == 1 {
-					if let Some(v) = self.m.board.hw.ide.read_reg_fast(port) {
-						if let Some(buf) = self.kvm.run_io_data_mut(data_offset, 1) {
-							buf[0] = v;
-						}
-						return false;
-					}
-				}
 				let mut first_val = 0u32;
 				if let Some(buf) = self.kvm.run_io_data_mut(data_offset, total) {
 					for (i, chunk) in buf.chunks_mut(unit).enumerate() {
@@ -1726,7 +1793,7 @@ impl KvmEngine {
 			}
 			KvmExit::IoOut { port, size, count, data_offset } => {
 				self.io_exits += 1;
-				*self.io_port_counts.entry(port).or_insert(0) += 1;
+				self.record_io_port(port);
 				// Fast-path dummy POST / I/O delay ports without touching device emulation.
 				if port == 0x80 || port == 0xED {
 					return false;
@@ -1739,6 +1806,16 @@ impl KvmEngine {
 					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64 | 0x1f6 | 0x1f7);
 				if !trace && unit == 1 && count == 1 {
 					if let Some(buf) = self.kvm.run_io_data(data_offset, 1) {
+						if port == 0x70 {
+							let val = buf[0];
+							self.cached_cmos_index = Some(val & 0x7F);
+							self.m.board.hw.chip.out8(0x70, val);
+							return false;
+						}
+						if port == 0x71 {
+							self.m.board.hw.chip.out8(0x71, buf[0]);
+							return false;
+						}
 						if self.m.board.hw.ide.write_reg_fast(port, buf[0]) {
 							return false;
 						}
@@ -1884,7 +1961,8 @@ impl KvmEngine {
 			match run_res {
 				Ok(exit) => {
 					exits += 1;
-					let check_clock = matches!(exit, KvmExit::Hlt | KvmExit::Interrupted) || (exits & 0x3F) == 0;
+					let already_serviced = matches!(exit, KvmExit::Hlt | KvmExit::Interrupted);
+					let check_clock = already_serviced || (exits & 0x3F) == 0;
 					if self.handle_exit(exit) {
 						halted = true;
 						break;
@@ -1899,11 +1977,13 @@ impl KvmEngine {
 					if self.m.board.hw.has_pending_coexec_apps() || self.m.board.hw.has_pending_hwnd_sync() {
 						break;
 					}
-					let irq_pending = self.m.board.hw.chip.pic[0].irr != 0
-						|| self.m.board.hw.chip.pic[1].irr != 0
-						|| self.m.board.hw.chip.irq_out.raise != 0;
-					if irq_pending || (exits & 0x3F == 0) {
-						self.service_and_inject_irqs();
+					if !already_serviced {
+						let irq_pending = self.m.board.hw.chip.pic[0].irr != 0
+							|| self.m.board.hw.chip.pic[1].irr != 0
+							|| self.m.board.hw.chip.irq_out.raise != 0;
+						if irq_pending || (exits & 0xFF) == 0 {
+							self.service_and_inject_irqs();
+						}
 					}
 				}
 				Err(e) => {
@@ -1972,7 +2052,7 @@ impl KvmEngine {
 		let before_mmio_pages = trace_resize.then(|| self.mmio_page_counts.clone());
 		let before_trace = trace_resize.then(|| {
 			(
-				self.io_port_counts.clone(),
+				self.snapshot_io_port_counts(),
 				self.mmio_exits,
 				self.hlt_exits,
 				self.interrupted_exits,
@@ -2047,8 +2127,8 @@ impl KvmEngine {
 				}
 				Ok(exit) => {
 					exits += 1;
-					let check_clock =
-						matches!(exit, KvmExit::Hlt | KvmExit::Interrupted) || (exits & 0x3F) == 0;
+					let already_serviced = matches!(exit, KvmExit::Hlt | KvmExit::Interrupted);
+					let check_clock = already_serviced || (exits & 0x3F) == 0;
 					let t_ex = trace_resize.then(Instant::now);
 					let did_halt = self.handle_exit(exit);
 					if let Some(t) = t_ex {
@@ -2061,11 +2141,13 @@ impl KvmEngine {
 					if check_clock && Instant::now() >= deadline {
 						break;
 					}
-					let irq_pending = self.m.board.hw.chip.pic[0].irr != 0
-						|| self.m.board.hw.chip.pic[1].irr != 0
-						|| self.m.board.hw.chip.irq_out.raise != 0;
-					if check_clock || irq_pending {
-						self.service_and_inject_irqs();
+					if !already_serviced {
+						let irq_pending = self.m.board.hw.chip.pic[0].irr != 0
+							|| self.m.board.hw.chip.pic[1].irr != 0
+							|| self.m.board.hw.chip.irq_out.raise != 0;
+						if irq_pending || (exits & 0xFF) == 0 {
+							self.service_and_inject_irqs();
+						}
 					}
 				}
 				Err(e) => {
@@ -2080,9 +2162,10 @@ impl KvmEngine {
 		let _ = self.sync_kvm_to_cpu();
 		self.cpu_dirty = false;
 		if let Some((before_ports, b_mmio, b_hlt, b_intr)) = before_trace {
+			let after_ports = self.snapshot_io_port_counts();
 			let breakdown = format_resize_exit_delta(
 				&before_ports,
-				&self.io_port_counts,
+				&after_ports,
 				self.mmio_exits.saturating_sub(b_mmio),
 				self.hlt_exits.saturating_sub(b_hlt),
 				self.interrupted_exits.saturating_sub(b_intr),
@@ -2164,7 +2247,7 @@ impl KvmEngine {
 		let trace_resize = std::env::var_os("VIBE_RESIZE_TRACE").is_some();
 		let before_trace = trace_resize.then(|| {
 			(
-				self.io_port_counts.clone(),
+				self.snapshot_io_port_counts(),
 				self.mmio_exits,
 				self.hlt_exits,
 				self.interrupted_exits,
@@ -2263,9 +2346,10 @@ impl KvmEngine {
 		}
 		self.cpu_dirty = false;
 		if let Some((before_ports, b_mmio, b_hlt, b_intr)) = before_trace {
+			let after_ports = self.snapshot_io_port_counts();
 			let breakdown = format_resize_exit_delta(
 				&before_ports,
-				&self.io_port_counts,
+				&after_ports,
 				self.mmio_exits.saturating_sub(b_mmio),
 				self.hlt_exits.saturating_sub(b_hlt),
 				self.interrupted_exits.saturating_sub(b_intr),
@@ -2946,7 +3030,8 @@ impl Engine for KvmEngine {
 		}
 		self.guest_cycles = 0;
 		self.guest_insns = 0;
-		self.io_port_counts.clear();
+		self.clear_io_port_counts();
+		self.cached_cmos_index = None;
 		self.last_irq_asserted = 0;
 		self.last_rtc_tick = Instant::now();
 		self.rtc_pie_accum_ns = 0;
@@ -3004,7 +3089,8 @@ impl Engine for KvmEngine {
 		}
 		self.guest_cycles = 0;
 		self.guest_insns = 0;
-		self.io_port_counts.clear();
+		self.clear_io_port_counts();
+		self.cached_cmos_index = None;
 		self.last_irq_asserted = 0;
 		self.last_rtc_tick = Instant::now();
 		self.rtc_pie_accum_ns = 0;
@@ -3028,8 +3114,9 @@ impl Engine for KvmEngine {
 		let vram_mb = self.mapped_vram.map(|(_, l, _)| l / (1024 * 1024)).unwrap_or(0);
 		let perf_src = if self.perf.has_hw_cycles() { "hw" } else { "rdtsc" };
 		let mut top_io = String::new();
-		if !self.io_port_counts.is_empty() {
-			let mut ports: Vec<(u16, u64)> = self.io_port_counts.iter().map(|(&p, &c)| (p, c)).collect();
+		let all_ports = self.snapshot_io_port_counts();
+		if !all_ports.is_empty() {
+			let mut ports: Vec<(u16, u64)> = all_ports.into_iter().collect();
 			ports.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 			ports.truncate(8);
 			top_io.push_str(" io_top=");

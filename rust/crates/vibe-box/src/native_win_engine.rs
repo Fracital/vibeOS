@@ -36907,6 +36907,7 @@ fn calc_scientific_control_rects(client: DwmRect) -> (DwmRect, DwmRect, DwmRect,
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 fn calc_button_rects(client: DwmRect) -> Vec<(&'static str, DwmRect, CalcBtnColor)> {
     calc_button_rects_for(client, false)
 }

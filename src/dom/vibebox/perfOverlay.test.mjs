@@ -370,6 +370,8 @@ test('createPerfOverlay toggles cleanly, switches VirtualBox tabs, updates SVG g
 
 		overlay.destroy();
 		assert.equal(host.children.length, 0);
+		overlay.setEnabled(true);
+		assert.equal(overlay.isEnabled(), false);
 	} finally {
 		restore();
 	}

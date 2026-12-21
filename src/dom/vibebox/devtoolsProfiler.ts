@@ -896,7 +896,11 @@ export function createDevToolsProfiler(
 				window.clearInterval(pollTimer);
 				pollTimer = 0;
 			}
-			provider.setEnabled?.(false);
+			try {
+				provider.setEnabled?.(false);
+			} catch {
+				// Ignore teardown errors when the VM session is already closed or shimmed.
+			}
 			root.remove();
 		},
 	};

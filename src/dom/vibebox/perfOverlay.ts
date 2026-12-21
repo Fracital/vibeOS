@@ -1379,7 +1379,9 @@ export function createPerfOverlay(
 		renderLatest();
 	};
 
+	let destroyed = false;
 	const setEnabled = (enabled: boolean): void => {
+		if (destroyed) return;
 		el.hidden = !enabled;
 		if (timer) {
 			globalThis.clearInterval(timer);
@@ -1397,7 +1399,7 @@ export function createPerfOverlay(
 	return {
 		element: el,
 		setEnabled,
-		isEnabled: () => !el.hidden,
+		isEnabled: () => !destroyed && !el.hidden,
 		setExpanded,
 		isExpanded: () => expanded,
 		setTab,
@@ -1405,6 +1407,7 @@ export function createPerfOverlay(
 		getHistory: () => history.values(),
 		sampleNow: sample,
 		destroy: () => {
+			destroyed = true;
 			if (timer) globalThis.clearInterval(timer);
 			timer = 0;
 			el.remove();

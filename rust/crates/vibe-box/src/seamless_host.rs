@@ -707,10 +707,12 @@ impl HostShortcutRegistry {
 		Self::from_shortcuts(scan_desktop_shortcuts())
 	}
 
+	#[allow(dead_code)]
 	pub fn len(&self) -> usize {
 		self.by_id.len()
 	}
 
+	#[allow(dead_code)]
 	pub fn is_empty(&self) -> bool {
 		self.by_id.is_empty()
 	}
@@ -762,6 +764,7 @@ fn is_safe_shortcut_id(id: &str) -> bool {
 pub enum StackingLayer {
 	Normal,
 	Below,
+	#[allow(dead_code)]
 	Above,
 }
 
@@ -815,10 +818,12 @@ impl SeamlessTakeoverState {
 		self.active
 	}
 
+	#[allow(dead_code)]
 	pub fn saved_chrome(&self) -> Option<&WindowChromeState> {
 		self.saved_chrome.as_ref()
 	}
 
+	#[allow(dead_code)]
 	pub fn current_chrome(&self) -> &WindowChromeState {
 		&self.current_chrome
 	}
@@ -859,6 +864,7 @@ impl SeamlessTakeoverState {
 	}
 
 	/// Toggles desktop-layer takeover (`Host+L`), returning `(now_active, new_chrome_state)`.
+	#[allow(dead_code)]
 	pub fn toggle(&mut self, monitors: MonitorBounds) -> (bool, WindowChromeState) {
 		if self.active {
 			let state = self.exit();
@@ -870,6 +876,7 @@ impl SeamlessTakeoverState {
 	}
 
 	/// Generates exact `wmctrl` argument vectors representing the current takeover state.
+	#[allow(dead_code)]
 	pub fn to_ewmh_commands(&self, wid: u64) -> Vec<Vec<String>> {
 		let wid_hex = format!("0x{wid:x}");
 		let b = self.current_chrome.bounds;
@@ -911,6 +918,7 @@ impl SeamlessTakeoverState {
 	}
 
 	/// Applies the current takeover state to the live X11 window `wid` via `wmctrl`.
+	#[allow(dead_code)]
 	pub fn apply_to_x11(&self, wid: u64) -> bool {
 		let mut ok = true;
 		for args in self.to_ewmh_commands(wid) {

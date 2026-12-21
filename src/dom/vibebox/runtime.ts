@@ -2115,35 +2115,42 @@ export function launchVmRuntime(
 						return latestDebuggerSnap;
 					},
 					setEnabled: (enabled: boolean) => {
-						ensureProfilerListener()?.setProfilerEnabled(enabled);
+						const rs = ensureProfilerListener();
+						if (rs && typeof rs.setProfilerEnabled === 'function') rs.setProfilerEnabled(enabled);
 					},
 					setRecording: (recording: boolean) => {
-						ensureProfilerListener()?.setProfilerRecording(recording);
+						const rs = ensureProfilerListener();
+						if (rs && typeof rs.setProfilerRecording === 'function') rs.setProfilerRecording(recording);
 					},
 					reset: () => {
 						latestProfileSnap = null;
 						latestDebuggerSnap = null;
-						ensureProfilerListener()?.resetProfiler();
+						const rs = ensureProfilerListener();
+						if (rs && typeof rs.resetProfiler === 'function') rs.resetProfiler();
 					},
 					scanModules: () => {
-						ensureProfilerListener()?.scanProfilerModules();
+						const rs = ensureProfilerListener();
+						if (rs && typeof rs.scanProfilerModules === 'function') rs.scanProfilerModules();
 					},
 					togglePause: () => {
 						const rs = ensureProfilerListener();
-						if (rs) {
+						if (rs && typeof rs.setProfilerPaused === 'function' && typeof rs.isProfilerPaused === 'function') {
 							rs.setProfilerPaused(!rs.isProfilerPaused());
 						} else {
 							togglePause();
 						}
 					},
 					addBreakpoint: (addr: number) => {
-						ensureProfilerListener()?.addProfilerBreakpoint(addr);
+						const rs = ensureProfilerListener();
+						if (rs && typeof rs.addProfilerBreakpoint === 'function') rs.addProfilerBreakpoint(addr);
 					},
 					removeBreakpoint: (addr: number) => {
-						ensureProfilerListener()?.removeProfilerBreakpoint(addr);
+						const rs = ensureProfilerListener();
+						if (rs && typeof rs.removeProfilerBreakpoint === 'function') rs.removeProfilerBreakpoint(addr);
 					},
 					clearBreakpoints: () => {
-						ensureProfilerListener()?.clearProfilerBreakpoints();
+						const rs = ensureProfilerListener();
+						if (rs && typeof rs.clearProfilerBreakpoints === 'function') rs.clearProfilerBreakpoints();
 					},
 				},
 				{ vmName: cleanVmDisplayName(vm.name) }
