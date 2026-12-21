@@ -62,6 +62,7 @@ export interface DirectLoaderCreateOptions {
 	transport: DirectTransportInstance;
 	wasm?: string;
 	obfuscateDom?: boolean;
+	useEdgeBundle?: boolean;
 	apiName?: string;
 	frameBridge?: string;
 	onFrameMessage?: (data: unknown, frame: DirectFrameHandle) => void;
@@ -1951,6 +1952,7 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 				transport: workerTransport,
 				wasm: assetUrl(`${STOMP_DIR}core.wasm`),
 				obfuscateDom: true,
+				useEdgeBundle: false,
 				apiName: '$v$s',
 				frameBridge: FRAME_BRIDGE,
 				onError: (err) => {

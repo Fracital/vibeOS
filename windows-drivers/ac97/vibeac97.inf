@@ -1,12 +1,13 @@
-; vibeac97.inf - Intel 82801AA (ICH) AC'97 Audio Controller WDM Miniport
+; vibeac97.inf - Intel 82801AA (ICH) AC'97 Audio Controller PortCls WaveCyclic Miniport
 ; Matches vibeOS emulated hardware at PCI slot 00:06.0 (VEN_8086&DEV_2415).
+; Imports inbox portcls.sys directly via PE import table (no separate PortCls SCM service override).
 
 [Version]
 Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGUID={4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider=%ProviderName%
-DriverVer=12/21/2026,1.0.0.0
+DriverVer=12/21/2026,1.1.0.0
 CatalogFile=vibeac97.cat
 
 [DestinationDirs]
@@ -34,22 +35,51 @@ vibeac97.sys=1
 %VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415&SUBSYS_24158086&REV_01
 %VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415&CC_040100
 
+[DefaultInstall]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
+CopyFiles=VibeAC97.CopyFiles
+AddReg=VibeAC97_AddReg
+
+[DefaultInstall.Services]
+AddService=vibeac97,0x00000002,VibeAC97_Service_Inst
+
 [VibeAC97_Install.NT]
 Include=ks.inf,wdmaudio.inf
 Needs=KS.Registration,WDMAUDIO.Registration
 CopyFiles=VibeAC97.CopyFiles
 AddReg=VibeAC97_AddReg
 
+[VibeAC97_Install.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Wave%,VibeAC97.Interface.Wave
+AddInterface=%KSCATEGORY_RENDER%,%KSNAME_Wave%,VibeAC97.Interface.Wave
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Topology%,VibeAC97.Interface.Topo
+AddInterface=%KSCATEGORY_TOPOLOGY%,%KSNAME_Topology%,VibeAC97.Interface.Topo
+
+[VibeAC97.Interface.Wave]
+AddReg=VibeAC97.Interface.Wave.AddReg
+
+[VibeAC97.Interface.Wave.AddReg]
+HKR,,FriendlyName,,%VibeAC97.Wave.szPname%
+HKR,,CLSID,,%Proxy.CLSID%
+
+[VibeAC97.Interface.Topo]
+AddReg=VibeAC97.Interface.Topo.AddReg
+
+[VibeAC97.Interface.Topo.AddReg]
+HKR,,FriendlyName,,%VibeAC97.Topo.szPname%
+HKR,,CLSID,,%Proxy.CLSID%
+
 [VibeAC97_Install.NT.Services]
 AddService=vibeac97,0x00000002,VibeAC97_Service_Inst
 
 [VibeAC97_Service_Inst]
 DisplayName=%VibeAC97.SvcDesc%
-ServiceType=1 ; SERVICE_KERNEL_DRIVER
-StartType=3   ; SERVICE_DEMAND_START
-ErrorControl=1 ; SERVICE_ERROR_NORMAL
+ServiceType=1    ; SERVICE_KERNEL_DRIVER
+StartType=3      ; SERVICE_DEMAND_START
+ErrorControl=1   ; SERVICE_ERROR_NORMAL
 ServiceBinary=%12%\vibeac97.sys
-LoadOrderGroup=Base
+LoadOrderGroup=Extended Base
 
 [VibeAC97.CopyFiles]
 vibeac97.sys
@@ -72,4 +102,12 @@ ProviderName="vibeOS Project"
 MfgName="vibeOS Emulated Hardware"
 DiskName="vibeOS Intel ICH AC97 Driver Disk"
 VibeAC97.DeviceDesc="Intel 82801AA (ICH) AC'97 Audio Controller (vibeOS)"
-VibeAC97.SvcDesc="vibeOS Intel ICH AC'97 Audio Miniport"
+VibeAC97.SvcDesc="vibeOS Intel ICH AC'97 PortCls Audio Miniport"
+VibeAC97.Wave.szPname="vibeOS AC'97 Wave"
+VibeAC97.Topo.szPname="vibeOS AC'97 Mixer"
+Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_TOPOLOGY="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+KSNAME_Wave="Wave"
+KSNAME_Topology="Topology"

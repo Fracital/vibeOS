@@ -206,7 +206,7 @@ function main() {
 			dir: "ac97",
 			inf: "vibeac97.inf",
 			classGuid: "{4d36e96c-e325-11ce-bfc1-08002be10318}",
-			requiredFiles: ["vibeac97.inf", "vibeac97.h", "vibeac97.c", "Sources", "DIRS"],
+			requiredFiles: ["vibeac97.inf", "vibeac97.h", "vibeac97.c", "vibeac97_wave.c", "portcls.def", "Sources", "DIRS"],
 			getExpectedIds(_pci, ac97) {
 				const ven = parseHexConst(ac97, "VENDOR_ID");
 				const dev = parseHexConst(ac97, "DEVICE_ID");

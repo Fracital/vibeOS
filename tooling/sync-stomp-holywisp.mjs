@@ -30,6 +30,7 @@ const VENDORED_FILES = [
 	'adblock-resources.json',
 	'adblock-snapshot.dat.gz',
 	'blocker.wasm',
+	'brotliDec.wasm',
 	'build.json',
 	'codec.wasm',
 	'controllerFrame.html',
@@ -41,6 +42,7 @@ const VENDORED_FILES = [
 	'injectDocumentFull.js',
 	'injectWorker.js',
 	'injectWorkerFull.js',
+	'lowerer.wasm',
 	'omnibox.js',
 	'rewriteWorker.js',
 	'rewriter.mjs',
@@ -48,9 +50,12 @@ const VENDORED_FILES = [
 	'rtc.wasm',
 	'rtcStack.js',
 	'rtcWorker.js',
+	'scopedCss.wasm',
 	'serviceWorker.js',
 	'siteFrame.js',
 	'transportWorker.js',
+	'vdomCore.wasm',
+	'vdomWorker.js',
 ];
 
 function run(cmd, args, cwd) {

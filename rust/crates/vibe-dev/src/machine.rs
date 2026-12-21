@@ -1056,7 +1056,11 @@ impl Hw {
 				let bit = 1u8 << (usb_irq - 8);
 				if (self.chip.pic[1].irr | self.chip.pic[1].isr) & bit == 0 {
 					self.chip.pic[1].raise(usb_irq - 8);
-					self.chip.pic[0].raise(2);
+					// Only assert the master cascade line when the slave has an unmasked pending IRQ;
+					// otherwise master INTA for IRQ 2 turns into a spurious IRQ 15.
+					if (self.chip.pic[1].irr & !self.chip.pic[1].imr) != 0 {
+						self.chip.pic[0].raise(2);
+					}
 				}
 			}
 		}
@@ -3065,7 +3069,16 @@ impl Machine {
 		fresh.board.hw.usb_tablet.set_audio_enabled(prev_usb_audio_enabled);
 		if let Some(ebda) = ebda_copy {
 			if fresh.board.hw.ram.len() >= 0xA0000 {
+				// Preserve the fresh ACPI 2.0 RSDP written by boot_cold() at 0x9FC10 so
+				// a reboot never leaves stale RSDT/XSDT pointers in the EBDA.
+				const RSDP_OFF: usize = 0x9FC10;
+				const RSDP_LEN: usize = 36;
+				let mut fresh_rsdp = [0u8; RSDP_LEN];
+				fresh_rsdp.copy_from_slice(&fresh.board.hw.ram[RSDP_OFF..RSDP_OFF + RSDP_LEN]);
 				fresh.board.hw.ram[0x9FC00..0xA0000].copy_from_slice(&ebda);
+				if &fresh_rsdp[..8] == b"RSD PTR " {
+					fresh.board.hw.ram[RSDP_OFF..RSDP_OFF + RSDP_LEN].copy_from_slice(&fresh_rsdp);
+				}
 			}
 		}
 		if let Some(rom) = rom_copy {

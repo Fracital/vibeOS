@@ -1,5 +1,5 @@
 @sysce/stomp nightly (local build)
-built from commit 25dd9317e6c3bc26ee08996427362345937da826 of https://github.com/Fracital/powerMouse
+built from commit 41b89917c25ac0b07418b754d421d1bee8a0b762 of https://github.com/Fracital/powerMouse
 (dist/ without the source maps, the type declarations and the ES module
 entry points controller.mjs, omnibox.mjs and snapshot.mjs, which vibeOS does
 not load; direct.mjs and rewriter.mjs are included for direct no-SW Stomp

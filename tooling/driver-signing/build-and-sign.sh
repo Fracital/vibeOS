@@ -40,14 +40,26 @@ LDFLAGS=(
     -Wl,--minor-subsystem-version,1
 )
 
+echo "=== Building libportcls.a import stub ==="
+i686-w64-mingw32-dlltool -k \
+    -d "${REPO_ROOT}/windows-drivers/ac97/portcls.def" \
+    -l "${BUILD_DIR}/libportcls.a"
+
 echo "=== Building vibeac97.sys ==="
 i686-w64-mingw32-gcc -c "${CFLAGS[@]}" \
     -I"${REPO_ROOT}/windows-drivers/ac97" \
     "${REPO_ROOT}/windows-drivers/ac97/vibeac97.c" \
     -o "${BUILD_DIR}/vibeac97.o"
 
+i686-w64-mingw32-gcc -c "${CFLAGS[@]}" \
+    -I"${REPO_ROOT}/windows-drivers/ac97" \
+    "${REPO_ROOT}/windows-drivers/ac97/vibeac97_wave.c" \
+    -o "${BUILD_DIR}/vibeac97_wave.o"
+
 i686-w64-mingw32-gcc "${LDFLAGS[@]}" \
     "${BUILD_DIR}/vibeac97.o" \
+    "${BUILD_DIR}/vibeac97_wave.o" \
+    -L"${BUILD_DIR}" -lportcls \
     -L/usr/i686-w64-mingw32/lib -lntoskrnl -lhal \
     -o "${REPO_ROOT}/windows-drivers/ac97/vibeac97.sys"
 

@@ -3,6 +3,32 @@
 
 #include <ntddk.h>
 
+/* MinGW-w64 header compatibility guards for pure C PortCls compilation */
+#ifndef TCHAR
+#define TCHAR WCHAR
+#endif
+
+#if defined(__MINGW32__) && !defined(_KSRTAUDIO_HWLATENCY_)
+#define _KSRTAUDIO_HWLATENCY_
+typedef struct _KSRTAUDIO_HWLATENCY {
+    ULONG FifoSize;
+    ULONG ChipsetDelay;
+    ULONG CodecDelay;
+} KSRTAUDIO_HWLATENCY, *PKSRTAUDIO_HWLATENCY;
+typedef struct _KSRTAUDIO_HWREGISTER {
+    PVOID Register;
+    ULONG Width;
+    ULONGLONG Numerator;
+    ULONGLONG Denominator;
+    ULONG Accuracy;
+} KSRTAUDIO_HWREGISTER, *PKSRTAUDIO_HWREGISTER;
+#endif
+
+#include <portcls.h>
+
+/* Pool allocation tag ('CA9V') */
+#define VIBEAC97_POOL_TAG            0x56394143u
+
 /* PCI identification (matches rust/crates/vibe-dev/src/ac97.rs) */
 #define VIBEAC97_VENDOR_ID           0x8086
 #define VIBEAC97_DEVICE_ID           0x2415
@@ -44,7 +70,10 @@
 
 #define NAM_POWERDOWN_READY     0x000F
 #define NAM_EXT_AUDIO_VRA       0x0001
+#define NAM_VOL_MUTE            0x8000
 #define AC97_DEFAULT_RATE       48000
+#define AC97_MIN_RATE           8000
+#define AC97_MAX_RATE           48000
 
 /* NABM (Native Audio Bus Master, BAR1) channel bases */
 #define NABM_PCM_IN_BASE        0x00
@@ -96,8 +125,16 @@
 #define AC97_BDL_ENTRIES        32
 #define AC97_BDL_IOC            (1u << 15)
 #define AC97_BDL_BUP            (1u << 14)
+#define AC97_DMA_BUFFER_BYTES   (64 * 1024)
+#define AC97_BDL_BYTES          (AC97_BDL_ENTRIES * sizeof(VIBEAC97_BDL_ENTRY))
 
-/* Private IOCTLs for smoke-testing or user-mode control */
+/* Pin indices for WaveCyclic and Topology subdevices */
+#define WAVE_PIN_RENDER_STREAM  0
+#define WAVE_PIN_RENDER_BRIDGE  1
+#define TOPO_PIN_WAVE_IN        0
+#define TOPO_PIN_SPEAKER_OUT    1
+
+/* Private IOCTLs retained for hardware smoke-testing */
 #define IOCTL_VIBEAC97_PLAY_BUFFER \
     CTL_CODE(FILE_DEVICE_SOUND, 0x800, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #define IOCTL_VIBEAC97_STOP \
@@ -126,6 +163,8 @@ typedef struct _VIBEAC97_STATUS {
     UCHAR VraSupported;
 } VIBEAC97_STATUS, *PVIBEAC97_STATUS;
 
+typedef struct _VIBEAC97_WAVE_STREAM VIBEAC97_WAVE_STREAM, *PVIBEAC97_WAVE_STREAM;
+
 typedef struct _VIBEAC97_DEVICE_EXT {
     PDEVICE_OBJECT Self;
     PDEVICE_OBJECT PhysicalDevice;
@@ -136,13 +175,7 @@ typedef struct _VIBEAC97_DEVICE_EXT {
     PUCHAR NabmBase;
     ULONG NabmLength;
 
-    PKINTERRUPT InterruptObject;
-    ULONG InterruptVector;
-    KIRQL InterruptIrql;
-    KAFFINITY InterruptAffinity;
-    BOOLEAN InterruptLevelTriggered;
-    BOOLEAN InterruptMapped;
-
+    PINTERRUPTSYNC InterruptSync;
     KSPIN_LOCK HardwareLock;
     KDPC IsrDpc;
 
@@ -153,9 +186,18 @@ typedef struct _VIBEAC97_DEVICE_EXT {
     PHYSICAL_ADDRESS DmaBufferPhys;
     ULONG DmaBufferSize;
 
+    /* PortCls subdevices and active render stream */
+    PPORTWAVECYCLIC PortWave;
+    PPORTTOPOLOGY PortTopo;
+    PSERVICEGROUP ServiceGroup;
+    PVIBEAC97_WAVE_STREAM ActiveStream;
+
     ULONG SampleRate;
     USHORT MasterVolume;
     USHORT PcmOutVolume;
+    LONG VolumeLevelDb; /* 1/65536 dB fixed-point for KSPROPERTY_AUDIO_VOLUMELEVEL */
+    BOOLEAN MasterMuted;
+
     USHORT CodecId1;
     USHORT CodecId2;
     BOOLEAN VraSupported;
@@ -167,26 +209,59 @@ typedef struct _VIBEAC97_DEVICE_EXT {
     ULONG IrqCount;
 } VIBEAC97_DEVICE_EXT, *PVIBEAC97_DEVICE_EXT;
 
-/* Driver entry and WDM dispatch routines */
+/* Driver entry and PortCls callbacks */
 DRIVER_INITIALIZE DriverEntry;
 DRIVER_ADD_DEVICE VibeAc97AddDevice;
-DRIVER_UNLOAD VibeAc97Unload;
-DRIVER_STARTIO VibeAc97StartIo;
+NTSTATUS NTAPI VibeAc97StartDevice(
+    PDEVICE_OBJECT DeviceObject,
+    PIRP Irp,
+    PRESOURCELIST ResourceList
+);
 
-NTSTATUS NTAPI VibeAc97DispatchCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);
-NTSTATUS NTAPI VibeAc97DispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
-NTSTATUS NTAPI VibeAc97DispatchPnP(PDEVICE_OBJECT DeviceObject, PIRP Irp);
-NTSTATUS NTAPI VibeAc97DispatchPower(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+NTSTATUS NTAPI VibeAc97InterruptSyncRoutine(
+    PINTERRUPTSYNC InterruptSync,
+    PVOID DynamicContext
+);
+VOID NTAPI VibeAc97DpcForIsr(
+    PKDPC Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArg1,
+    PVOID SystemArg2
+);
 
-BOOLEAN NTAPI VibeAc97Isr(PKINTERRUPT Interrupt, PVOID ServiceContext);
-VOID NTAPI VibeAc97DpcForIsr(PKDPC Dpc, PVOID DeferredContext, PVOID SystemArg1, PVOID SystemArg2);
+/* Low-level register helpers shared with vibeac97_wave.c */
+USHORT VibeAc97NamRead16(PVIBEAC97_DEVICE_EXT Ext, USHORT Offset);
+VOID VibeAc97NamWrite16(PVIBEAC97_DEVICE_EXT Ext, USHORT Offset, USHORT Value);
+UCHAR VibeAc97NabmRead8(PVIBEAC97_DEVICE_EXT Ext, USHORT Offset);
+VOID VibeAc97NabmWrite8(PVIBEAC97_DEVICE_EXT Ext, USHORT Offset, UCHAR Value);
+USHORT VibeAc97NabmRead16(PVIBEAC97_DEVICE_EXT Ext, USHORT Offset);
+VOID VibeAc97NabmWrite16(PVIBEAC97_DEVICE_EXT Ext, USHORT Offset, USHORT Value);
+ULONG VibeAc97NabmRead32(PVIBEAC97_DEVICE_EXT Ext, USHORT Offset);
+VOID VibeAc97NabmWrite32(PVIBEAC97_DEVICE_EXT Ext, USHORT Offset, ULONG Value);
 
 /* Hardware helpers */
 NTSTATUS VibeAc97HwInitCodec(PVIBEAC97_DEVICE_EXT Ext);
 NTSTATUS VibeAc97HwSetSampleRate(PVIBEAC97_DEVICE_EXT Ext, ULONG RateHz);
 VOID VibeAc97HwSetVolume(PVIBEAC97_DEVICE_EXT Ext, USHORT MasterVol, USHORT PcmVol);
+VOID VibeAc97HwSetMute(PVIBEAC97_DEVICE_EXT Ext, BOOLEAN Muted);
 VOID VibeAc97HwResetChannel(PVIBEAC97_DEVICE_EXT Ext, USHORT ChannelBase);
-VOID VibeAc97HwStartPcmOut(PVIBEAC97_DEVICE_EXT Ext, ULONG BufferBytes);
+VOID VibeAc97HwStartCyclicPcmOut(
+    PVIBEAC97_DEVICE_EXT Ext,
+    ULONG BufferPhysLow,
+    ULONG BufferBytes,
+    ULONG EntryCount
+);
 VOID VibeAc97HwStopPcmOut(PVIBEAC97_DEVICE_EXT Ext);
+
+/* PortCls miniport factories (vibeac97_wave.c) */
+NTSTATUS VibeAc97CreateWaveMiniport(
+    PVIBEAC97_DEVICE_EXT Ext,
+    PMINIPORTWAVECYCLIC *OutMiniport
+);
+NTSTATUS VibeAc97CreateTopoMiniport(
+    PVIBEAC97_DEVICE_EXT Ext,
+    PMINIPORTTOPOLOGY *OutMiniport
+);
+VOID VibeAc97WaveNotifyDpc(PVIBEAC97_DEVICE_EXT Ext);
 
 #endif /* VIBEAC97_H */

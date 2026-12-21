@@ -639,6 +639,8 @@ impl Bios {
 		ram[BDA_KBD_TAIL..BDA_KBD_TAIL + 2].copy_from_slice(&0x001Eu16.to_le_bytes());
 		ram[BDA_KBD_BUF_PTR_START..BDA_KBD_BUF_PTR_START + 2].copy_from_slice(&0x001Eu16.to_le_bytes());
 		ram[BDA_KBD_BUF_PTR_END..BDA_KBD_BUF_PTR_END + 2].copy_from_slice(&0x003Eu16.to_le_bytes());
+		// Bit 4 = 101/102-key enhanced keyboard installed (read by ntdetect.com to enumerate *PNP030b).
+		ram[0x0496] = 0x10;
 		let hdd_count = disks.keys().filter(|&&d| (0x80..0xE0).contains(&d)).count().min(255) as u8;
 		ram[0x0475] = hdd_count;
 
