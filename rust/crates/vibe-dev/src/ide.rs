@@ -228,6 +228,7 @@ struct Drive {
 	udma_mode: i8,
 }
 
+#[derive(Clone, Copy)]
 struct PrdCursor {
 	next: u32,
 	addr: u32,
@@ -852,24 +853,69 @@ impl IdeController {
 				short = true;
 				break;
 			}
-			// Fast path: transfer full sectors directly between disk and guest RAM without
-			// copying through the scratch buffer.
-			let direct_sectors = (cursor.left / SECTOR).min(remaining);
-			if direct_sectors > 0 {
-				let bytes = direct_sectors * SECTOR;
-				let addr = cursor.addr as usize;
-				if addr.checked_add(bytes).is_some_and(|end| end <= ctx.mem.ram.len()) {
-					let drive = self.drives[slot].as_mut().unwrap();
-					if to_guest {
-						read_drive(drive, lba, direct_sectors, &mut ctx.mem.ram[addr..addr + bytes]);
+			// Fast path: coalesce contiguous physical PRD entries and transfer full sectors
+			// directly between disk and guest RAM without copying through the scratch buffer.
+			let ram_len = ctx.mem.ram.len();
+			let max_bytes = remaining * SECTOR;
+			let run_start = cursor.addr as usize;
+			if cursor.left > 0 && run_start <= ram_len {
+				let mut probe = cursor;
+				let first_take = probe.left.min(max_bytes);
+				if run_start.checked_add(first_take).is_some_and(|end| end <= ram_len) {
+					let mut run_bytes = first_take;
+					probe.addr = probe.addr.wrapping_add(first_take as u32);
+					probe.left -= first_take;
+
+					let mut best_bytes = (run_bytes / SECTOR) * SECTOR;
+					let mut best_cursor = if best_bytes == run_bytes {
+						probe
 					} else {
-						write_drive(drive, lba, &ctx.mem.ram[addr..addr + bytes]);
+						let mut c = cursor;
+						c.addr = c.addr.wrapping_add(best_bytes as u32);
+						c.left -= best_bytes;
+						c
+					};
+
+					while probe.left == 0 && run_bytes < max_bytes {
+						if !Self::next_prd(ctx, &mut probe) {
+							break;
+						}
+						let cur_end = run_start + run_bytes;
+						if probe.addr as usize != cur_end {
+							break;
+						}
+						let take = probe.left.min(max_bytes - run_bytes);
+						if cur_end.checked_add(take).map_or(true, |end| end > ram_len) {
+							break;
+						}
+						probe.addr = probe.addr.wrapping_add(take as u32);
+						probe.left -= take;
+						run_bytes += take;
+						let aligned = (run_bytes / SECTOR) * SECTOR;
+						if aligned > best_bytes {
+							let overshoot = run_bytes - aligned;
+							if overshoot <= take {
+								best_bytes = aligned;
+								best_cursor = probe;
+								best_cursor.addr = best_cursor.addr.wrapping_sub(overshoot as u32);
+								best_cursor.left += overshoot;
+							}
+						}
 					}
-					cursor.addr = cursor.addr.wrapping_add(bytes as u32);
-					cursor.left -= bytes;
-					lba += direct_sectors as u64;
-					remaining -= direct_sectors;
-					continue;
+
+					if best_bytes >= SECTOR {
+						let direct_sectors = best_bytes / SECTOR;
+						let drive = self.drives[slot].as_mut().unwrap();
+						if to_guest {
+							read_drive(drive, lba, direct_sectors, &mut ctx.mem.ram[run_start..run_start + best_bytes]);
+						} else {
+							write_drive(drive, lba, &ctx.mem.ram[run_start..run_start + best_bytes]);
+						}
+						cursor = best_cursor;
+						lba += direct_sectors as u64;
+						remaining -= direct_sectors;
+						continue;
+					}
 				}
 			}
 			let n = remaining.min(DMA_CHUNK_SECTORS);
@@ -966,6 +1012,98 @@ impl IdeController {
 			}
 			_ => {}
 		}
+	}
+
+	/// Fast path for side-effect-free single-byte IDE/BMIDE register reads that do not need
+	/// `DevCtx`, `PhysMem`, or `IrqSink`. Deliberately excludes the data port (`base_port`) and
+	/// `ctrl_port + 1` (0x3F7, decoded by the floppy controller before IDE in `Hw`).
+	#[inline]
+	pub fn read_reg_fast(&mut self, port: u16) -> Option<u8> {
+		if self.is_bus_master_port(port) {
+			return Some(self.bus_master_read8(port));
+		}
+		if port == self.ctrl_port {
+			return Some(if self.has_selected() { self.status } else { 0 });
+		}
+		let reg = port.wrapping_sub(self.base_port);
+		if !(1..=7).contains(&reg) {
+			return None;
+		}
+		let hob = self.control & 0x80 != 0;
+		Some(match reg {
+			1 => if hob { self.hob_features } else { self.error },
+			2 => if hob { self.hob_sector_count } else { self.sector_count },
+			3 => if hob { self.hob_lba_low } else { self.lba_low },
+			4 => if hob { self.hob_lba_mid } else { self.lba_mid },
+			5 => if hob { self.hob_lba_high } else { self.lba_high },
+			6 => self.drive_head,
+			7 => {
+				self.irq_pending = false;
+				if self.has_selected() { self.status } else { 0 }
+			}
+			_ => unreachable!(),
+		})
+	}
+
+	/// Fast path for single-byte IDE/BMIDE register writes that cannot trigger DMA or raise an
+	/// IRQ. Returns `false` for `0x1F0` (data), `0x1F7` (command), `0x3F6` (control/reset), and
+	/// primary bus-master start transitions so callers fall back to the full `DevCtx` path.
+	#[inline]
+	pub fn write_reg_fast(&mut self, port: u16, v: u8) -> bool {
+		if self.is_bus_master_port(port) {
+			let off = port.wrapping_sub(self.bm_io_base);
+			let ch = if off >= 8 { 1 } else { 0 };
+			match off & 7 {
+				0 => {
+					let was_started = self.bm_command[ch] & BM_CMD_START != 0;
+					let start = v & BM_CMD_START != 0;
+					if ch == 0 && start && !was_started {
+						return false;
+					}
+					let dir = if was_started { self.bm_command[ch] & BM_CMD_READ } else { v & BM_CMD_READ };
+					self.bm_command[ch] = dir | if start { BM_CMD_START } else { 0 };
+					if start && !was_started {
+						self.bm_status[ch] |= BM_ST_ACTIVE;
+					} else if !start && was_started {
+						self.bm_status[ch] &= !BM_ST_ACTIVE;
+						if ch == 0 && self.dma_dir != Dir::None {
+							self.dma_dir = Dir::None;
+							self.status = SR_DRDY | SR_DSC;
+						}
+					}
+				}
+				2 => {
+					self.bm_status[ch] = (self.bm_status[ch] & BM_ST_ACTIVE)
+						| (self.bm_status[ch] & !v & (BM_ST_ERROR | BM_ST_INTR))
+						| (v & (BM_ST_DRV0_DMA | BM_ST_DRV1_DMA));
+				}
+				4..=7 => {
+					let shift = (off & 3) * 8;
+					let next = (self.bm_prdt[ch] & !(0xFFu32 << shift)) | ((v as u32) << shift);
+					self.bm_prdt[ch] = next & 0xFFFF_FFFC;
+				}
+				_ => {}
+			}
+			return true;
+		}
+		let reg = port.wrapping_sub(self.base_port);
+		if !(1..=6).contains(&reg) {
+			return false;
+		}
+		self.control &= !0x80;
+		match reg {
+			1 => { self.hob_features = self.features; self.features = v; }
+			2 => { self.hob_sector_count = self.sector_count; self.sector_count = v; }
+			3 => { self.hob_lba_low = self.lba_low; self.lba_low = v; }
+			4 => { self.hob_lba_mid = self.lba_mid; self.lba_mid = v; }
+			5 => { self.hob_lba_high = self.lba_high; self.lba_high = v; }
+			6 => {
+				self.drive_head = v;
+				self.status = if self.has_selected() { SR_DRDY | SR_DSC } else { 0 };
+			}
+			_ => unreachable!(),
+		}
+		true
 	}
 
 	#[inline]
@@ -1632,5 +1770,134 @@ mod tests {
 		let back = ide2.read_back(0, 3, 1);
 		assert_eq!(&back[0..2], &0xA000u16.to_le_bytes());
 		assert_eq!(&back[510..512], &0xA0FFu16.to_le_bytes());
+	}
+
+	struct CountingBlockDevice {
+		data: Vec<u8>,
+		read_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+	}
+
+	impl IdeBlockDevice for CountingBlockDevice {
+		fn size_bytes(&self) -> u64 {
+			self.data.len() as u64
+		}
+		fn read_sectors_into(&mut self, lba: u64, count: usize, dest: &mut [u8]) {
+			self.read_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+			let total = count * SECTOR;
+			let off = (lba as usize).saturating_mul(SECTOR).min(self.data.len());
+			let avail = total.min(self.data.len() - off);
+			dest[..avail].copy_from_slice(&self.data[off..off + avail]);
+			dest[avail..total].fill(0);
+		}
+	}
+
+	fn write_prd(ram: &mut [u8], table: usize, idx: usize, addr: u32, count: u16, eot: bool) {
+		let off = table + idx * 8;
+		ram[off..off + 4].copy_from_slice(&addr.to_le_bytes());
+		let ctl = (count as u32) | if eot { 0x8000_0000 } else { 0 };
+		ram[off + 4..off + 8].copy_from_slice(&ctl.to_le_bytes());
+	}
+
+	#[test]
+	fn dma_coalesces_contiguous_prds_into_single_read() {
+		let mut img = vec![0u8; 32 * SECTOR];
+		for (i, b) in img.iter_mut().enumerate() {
+			*b = (i.wrapping_mul(37) ^ 0xA5) as u8;
+		}
+		let read_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+		let mut ide = IdeController::default();
+		ide.attach_drive(0, Box::new(CountingBlockDevice { data: img.clone(), read_calls: read_calls.clone() }), DriveOptions::default());
+
+		let mut ram = vec![0u8; 0x10000];
+		let prdt = 0x0200usize;
+		// Two contiguous 4 KiB PRDs covering 16 sectors starting at 0x1000.
+		write_prd(&mut ram, prdt, 0, 0x1000, 4096, false);
+		write_prd(&mut ram, prdt, 1, 0x2000, 4096, true);
+
+		let mut irq = IrqSink::default();
+		let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+		ide.out32(&mut ctx, BUSMASTER_IO_BASE + 4, prdt as u32);
+		ide.out8(&mut ctx, 0x1F6, 0xE0);
+		ide.out8(&mut ctx, 0x1F2, 16);
+		ide.out8(&mut ctx, 0x1F3, 2);
+		ide.out8(&mut ctx, 0x1F4, 0);
+		ide.out8(&mut ctx, 0x1F5, 0);
+		ide.out8(&mut ctx, 0x1F7, 0xC8); // READ DMA
+		ide.out8(&mut ctx, BUSMASTER_IO_BASE, BM_CMD_START | BM_CMD_READ);
+
+		assert_eq!(read_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+		assert_eq!(&ram[0x1000..0x3000], &img[2 * SECTOR..18 * SECTOR]);
+		assert_eq!(ide.bm_status[0] & BM_ST_ACTIVE, 0);
+		assert_ne!(ide.bm_status[0] & BM_ST_INTR, 0);
+
+		// Two contiguous sub-sector PRDs (256 + 256) also coalesce into one direct sector read.
+		read_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+		write_prd(&mut ram, prdt, 0, 0x4000, 256, false);
+		write_prd(&mut ram, prdt, 1, 0x4100, 256, true);
+		let mut irq = IrqSink::default();
+		let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+		ide.out8(&mut ctx, BUSMASTER_IO_BASE, 0);
+		ide.out8(&mut ctx, 0x1F2, 1);
+		ide.out8(&mut ctx, 0x1F3, 5);
+		ide.out8(&mut ctx, 0x1F7, 0xC8);
+		ide.out8(&mut ctx, BUSMASTER_IO_BASE, BM_CMD_START | BM_CMD_READ);
+
+		assert_eq!(read_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+		assert_eq!(&ram[0x4000..0x4200], &img[5 * SECTOR..6 * SECTOR]);
+		assert_eq!(ide.bm_status[0] & BM_ST_ACTIVE, 0);
+
+		// Non-contiguous PRDs issue separate reads and preserve data.
+		read_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+		write_prd(&mut ram, prdt, 0, 0x6000, 1024, false);
+		write_prd(&mut ram, prdt, 1, 0x5000, 1024, true);
+		let mut irq = IrqSink::default();
+		let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+		ide.out8(&mut ctx, BUSMASTER_IO_BASE, 0);
+		ide.out8(&mut ctx, 0x1F2, 4);
+		ide.out8(&mut ctx, 0x1F3, 1);
+		ide.out8(&mut ctx, 0x1F7, 0xC8);
+		ide.out8(&mut ctx, BUSMASTER_IO_BASE, BM_CMD_START | BM_CMD_READ);
+
+		assert_eq!(read_calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+		assert_eq!(&ram[0x6000..0x6400], &img[SECTOR..3 * SECTOR]);
+		assert_eq!(&ram[0x5000..0x5400], &img[3 * SECTOR..5 * SECTOR]);
+	}
+
+	#[test]
+	fn reg_fast_paths_match_taskfile_and_bmide_semantics() {
+		let mut ide = IdeController::default();
+		ide.attach_drive(0, Box::new(MemoryBlockDevice::new(vec![0u8; 4 * SECTOR], true)), DriveOptions::default());
+
+		assert!(ide.write_reg_fast(0x1F2, 0x04));
+		assert!(ide.write_reg_fast(0x1F3, 0x11));
+		assert!(ide.write_reg_fast(0x1F4, 0x22));
+		assert!(ide.write_reg_fast(0x1F5, 0x33));
+		assert!(ide.write_reg_fast(0x1F6, 0xE0));
+		assert_eq!(ide.read_reg_fast(0x1F2), Some(0x04));
+		assert_eq!(ide.read_reg_fast(0x1F3), Some(0x11));
+		assert_eq!(ide.read_reg_fast(0x1F4), Some(0x22));
+		assert_eq!(ide.read_reg_fast(0x1F5), Some(0x33));
+		assert_eq!(ide.read_reg_fast(0x1F6), Some(0xE0));
+		assert_eq!(ide.read_reg_fast(0x1F7), Some(SR_DRDY | SR_DSC));
+		assert_eq!(ide.read_reg_fast(0x3F6), Some(SR_DRDY | SR_DSC));
+		// Excluded ports must fall back to full path.
+		assert_eq!(ide.read_reg_fast(0x1F0), None);
+		assert_eq!(ide.read_reg_fast(0x3F7), None);
+		assert!(!ide.write_reg_fast(0x1F0, 0));
+		assert!(!ide.write_reg_fast(0x1F7, 0xC8));
+		assert!(!ide.write_reg_fast(0x3F6, 0x04));
+		// BMIDE start transition on primary channel falls back; stop/status/PRDT stay fast.
+		assert!(!ide.write_reg_fast(BUSMASTER_IO_BASE, BM_CMD_START | BM_CMD_READ));
+		assert!(ide.write_reg_fast(BUSMASTER_IO_BASE, 0));
+		ide.bm_status[0] |= BM_ST_INTR | BM_ST_ERROR;
+		assert!(ide.write_reg_fast(BUSMASTER_IO_BASE + 2, BM_ST_INTR | BM_ST_ERROR));
+		assert_eq!(ide.read_reg_fast(BUSMASTER_IO_BASE + 2).unwrap() & (BM_ST_INTR | BM_ST_ERROR), 0);
+		assert_eq!(ide.read_reg_fast(BUSMASTER_IO_BASE), Some(0));
+		// Reading status clears irq_pending while alternate status preserves it.
+		ide.irq_pending = true;
+		assert_eq!(ide.read_reg_fast(0x3F6), Some(SR_DRDY | SR_DSC));
+		assert!(ide.is_irq_pending());
+		assert_eq!(ide.read_reg_fast(0x1F7), Some(SR_DRDY | SR_DSC));
+		assert!(!ide.is_irq_pending());
 	}
 }

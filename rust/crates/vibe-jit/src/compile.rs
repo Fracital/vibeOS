@@ -2344,19 +2344,35 @@ impl Tr<'_, '_> {
 		const ENTRY_SZ: i64 = std::mem::size_of::<JmpEntry>() as i64;
 		const SET_SZ: i64 = ENTRY_SZ * 2;
 		let zero = self.b.ins().iconst(types::I32, 0);
-		let cs_base = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(CS));
-		let h = if let Some(t) = static_target {
-			let folded = t ^ (t >> JMP_CACHE_BITS);
-			self.b.ins().bxor_imm_s(cs_base, folded as i64)
-		} else {
-			let shifted = self.b.ins().ushr_imm_s(target, JMP_CACHE_BITS as i64);
-			let h0 = self.b.ins().bxor(target, shifted);
-			self.b.ins().bxor(h0, cs_base)
-		};
-		let set = self.b.ins().band_imm_s(h, JMP_CACHE_MASK as i64);
-		let off = self.b.ins().imul_imm_s(set, SET_SZ);
+		let is64 = self.is64();
 		let base = self.b.ins().load(types::I64, MemFlagsData::trusted().with_readonly(true), self.st, OFF_JMP_CACHE);
-		let set_ptr = self.b.ins().iadd(base, off);
+		let (cs_base, set_ptr) = if is64 {
+			// In 64-bit long mode CS.base is architecturally always 0.
+			let set_ptr = if let Some(t) = static_target {
+				let folded = (t ^ (t >> JMP_CACHE_BITS)) & JMP_CACHE_MASK as u64;
+				self.b.ins().iadd_imm_s(base, (folded as i64) * SET_SZ)
+			} else {
+				let shifted = self.b.ins().ushr_imm_s(target, JMP_CACHE_BITS as i64);
+				let h = self.b.ins().bxor(target, shifted);
+				let set = self.b.ins().band_imm_s(h, JMP_CACHE_MASK as i64);
+				let off = self.b.ins().imul_imm_s(set, SET_SZ);
+				self.b.ins().iadd(base, off)
+			};
+			(None, set_ptr)
+		} else {
+			let cs_base = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(CS));
+			let h = if let Some(t) = static_target {
+				let folded = t ^ (t >> JMP_CACHE_BITS);
+				self.b.ins().bxor_imm_s(cs_base, folded as i64)
+			} else {
+				let shifted = self.b.ins().ushr_imm_s(target, JMP_CACHE_BITS as i64);
+				let h0 = self.b.ins().bxor(target, shifted);
+				self.b.ins().bxor(h0, cs_base)
+			};
+			let set = self.b.ins().band_imm_s(h, JMP_CACHE_MASK as i64);
+			let off = self.b.ins().imul_imm_s(set, SET_SZ);
+			(Some(cs_base), self.b.ins().iadd(base, off))
+		};
 		let sgen = self.b.ins().load(types::I64, MemFlagsData::trusted().with_readonly(true), self.st, OFF_JMP_GEN);
 		let bv = self.b.use_var(self.budget);
 
@@ -2368,15 +2384,17 @@ impl Tr<'_, '_> {
 
 		// Way 0 (+0)
 		let erip0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_RIP);
-		let ecs0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_CS_BASE);
 		let egen0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_ENTRY_GEN);
 		let elen0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_LEN);
 		let rip_ok0 = self.b.ins().icmp(IntCC::Equal, erip0, target);
-		let cs_ok0 = self.b.ins().icmp(IntCC::Equal, ecs0, cs_base);
 		let gen_ok0 = self.b.ins().icmp(IntCC::Equal, egen0, sgen);
 		let bud_ok0 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen0);
-		let go0 = self.b.ins().band(rip_ok0, cs_ok0);
-		let go0 = self.b.ins().band(go0, gen_ok0);
+		let mut go0 = self.b.ins().band(rip_ok0, gen_ok0);
+		if let Some(cb) = cs_base {
+			let ecs0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_CS_BASE);
+			let cs_ok0 = self.b.ins().icmp(IntCC::Equal, ecs0, cb);
+			go0 = self.b.ins().band(go0, cs_ok0);
+		}
 		let go0 = self.b.ins().band(go0, bud_ok0);
 		self.b.ins().brif(go0, chain0, &[], try1, &[]);
 
@@ -2388,15 +2406,17 @@ impl Tr<'_, '_> {
 		// Way 1 (+ENTRY_SZ)
 		self.b.switch_to_block(try1);
 		let erip1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_RIP);
-		let ecs1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_CS_BASE);
 		let egen1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_ENTRY_GEN);
 		let elen1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_LEN);
 		let rip_ok1 = self.b.ins().icmp(IntCC::Equal, erip1, target);
-		let cs_ok1 = self.b.ins().icmp(IntCC::Equal, ecs1, cs_base);
 		let gen_ok1 = self.b.ins().icmp(IntCC::Equal, egen1, sgen);
 		let bud_ok1 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen1);
-		let go1 = self.b.ins().band(rip_ok1, cs_ok1);
-		let go1 = self.b.ins().band(go1, gen_ok1);
+		let mut go1 = self.b.ins().band(rip_ok1, gen_ok1);
+		if let Some(cb) = cs_base {
+			let ecs1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_CS_BASE);
+			let cs_ok1 = self.b.ins().icmp(IntCC::Equal, ecs1, cb);
+			go1 = self.b.ins().band(go1, cs_ok1);
+		}
 		let go1 = self.b.ins().band(go1, bud_ok1);
 		self.b.ins().brif(go1, chain1, &[], miss, &[]);
 
@@ -2495,16 +2515,16 @@ impl Tr<'_, '_> {
 		}
 		let ret_sa = self.sym(RELOC_SLOT, self.slots.len() as u32);
 		self.slots.push(Some(self.next));
-		let top = self.b.ins().uload32(mf(), self.st, OFF_RAS_TOP);
+		let top = self.b.ins().uload32(MemFlagsData::trusted(), self.st, OFF_RAS_TOP);
 		let next_top = self.b.ins().iadd_imm_s(top, 1);
 		let next_top = self.b.ins().band_imm_s(next_top, 15);
 		let next_top32 = self.b.ins().ireduce(types::I32, next_top);
-		self.b.ins().store(mf(), next_top32, self.st, OFF_RAS_TOP);
+		self.b.ins().store(MemFlagsData::trusted(), next_top32, self.st, OFF_RAS_TOP);
 		let off = self.b.ins().ishl_imm_s(next_top, 4); // sizeof(RasEntry) == 16
 		let ras_base = self.b.ins().iadd_imm_s(self.st, OFF_RAS as i64);
 		let ent_ptr = self.b.ins().iadd(ras_base, off);
-		self.b.ins().store(mf(), ret, ent_ptr, OFF_RAS_ENTRY_RIP);
-		self.b.ins().store(mf(), ret_sa, ent_ptr, OFF_RAS_ENTRY_SLOT);
+		self.b.ins().store(MemFlagsData::trusted(), ret, ent_ptr, OFF_RAS_ENTRY_RIP);
+		self.b.ins().store(MemFlagsData::trusted(), ret_sa, ent_ptr, OFF_RAS_ENTRY_SLOT);
 	}
 
 	/// Ends a RET block: checks the return address stack first (works in both flat and machine
@@ -2516,12 +2536,12 @@ impl Tr<'_, '_> {
 		}
 		self.store_state_mode(target, false);
 		let zero = self.b.ins().iconst(types::I32, 0);
-		let top = self.b.ins().uload32(mf(), self.st, OFF_RAS_TOP);
+		let top = self.b.ins().uload32(MemFlagsData::trusted(), self.st, OFF_RAS_TOP);
 		let off = self.b.ins().ishl_imm_s(top, 4); // sizeof(RasEntry) == 16
 		let ras_base = self.b.ins().iadd_imm_s(self.st, OFF_RAS as i64);
 		let ent_ptr = self.b.ins().iadd(ras_base, off);
-		let pred_slot = self.b.ins().load(types::I64, mf(), ent_ptr, OFF_RAS_ENTRY_SLOT);
-		let pred_rip = self.b.ins().load(types::I64, mf(), ent_ptr, OFF_RAS_ENTRY_RIP);
+		let pred_slot = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent_ptr, OFF_RAS_ENTRY_SLOT);
+		let pred_rip = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent_ptr, OFF_RAS_ENTRY_RIP);
 		let has_slot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pred_slot, 0);
 		let rip_eq = self.b.ins().icmp(IntCC::Equal, pred_rip, target);
 		let hit = self.b.ins().band(has_slot, rip_eq);
@@ -2532,11 +2552,11 @@ impl Tr<'_, '_> {
 		self.b.switch_to_block(ras_hit);
 		// Pop the RAS entry so underflow cannot reuse it.
 		let z64 = self.c(0);
-		self.b.ins().store(mf(), z64, ent_ptr, OFF_RAS_ENTRY_SLOT);
+		self.b.ins().store(MemFlagsData::trusted(), z64, ent_ptr, OFF_RAS_ENTRY_SLOT);
 		let prev_top = self.b.ins().iadd_imm_s(top, -1);
 		let prev_top = self.b.ins().band_imm_s(prev_top, 15);
 		let prev_top32 = self.b.ins().ireduce(types::I32, prev_top);
-		self.b.ins().store(mf(), prev_top32, self.st, OFF_RAS_TOP);
+		self.b.ins().store(MemFlagsData::trusted(), prev_top32, self.st, OFF_RAS_TOP);
 		let f = self.b.ins().load(types::I64, MemFlagsData::trusted(), pred_slot, 0);
 		let bv = self.b.use_var(self.budget);
 		let need = self.b.ins().load(types::I64, MemFlagsData::trusted(), pred_slot, OFF_SLOT_LEN);
@@ -3060,7 +3080,7 @@ impl Tr<'_, '_> {
 					self.b.ins().brif(hit, tlb_hit, &[], slow, &[]);
 
 					self.b.switch_to_block(tlb_hit);
-					let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+					let addend = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 8);
 					self.b.ins().jump(fast, &[BlockArg::Value(end_page), BlockArg::Value(addend)]);
 
 					self.b.switch_to_block(fast);
@@ -3075,7 +3095,7 @@ impl Tr<'_, '_> {
 					self.b.ins().brif(hit, fast, &[], slow, &[]);
 
 					self.b.switch_to_block(fast);
-					let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+					let addend = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 8);
 					let hp = self.b.ins().iadd(lin, addend);
 					let fv = self.b.ins().load(ty, MemFlagsData::new().with_notrap(), hp, 0);
 					let fv = if size == 8 { fv } else { self.b.ins().uextend(types::I64, fv) };
@@ -3452,7 +3472,7 @@ impl Tr<'_, '_> {
 					self.b.ins().brif(hit, tlb_hit, &[], slow, &[]);
 
 					self.b.switch_to_block(tlb_hit);
-					let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+					let addend = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 8);
 					self.b.ins().jump(fast, &[BlockArg::Value(end_page), BlockArg::Value(addend)]);
 
 					self.b.switch_to_block(fast);
@@ -3466,7 +3486,7 @@ impl Tr<'_, '_> {
 					self.b.ins().brif(hit, fast, &[], slow, &[]);
 
 					self.b.switch_to_block(fast);
-					let addend = self.b.ins().load(types::I64, mf(), ent, 8);
+					let addend = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 8);
 					let hp = self.b.ins().iadd(lin, addend);
 					self.b.ins().store(MemFlagsData::new().with_notrap(), nv, hp, 0);
 					if tag.is_some() {
@@ -4073,7 +4093,6 @@ impl Tr<'_, '_> {
 			self.gset(RCX, a, ncx);
 			self.b.ins().jump(after_bulk, &[]);
 			self.b.switch_to_block(after_bulk);
-			self.clear_tlb_cache();
 		}
 		self.clear_tlb_cache();
 		let head = self.b.create_block();

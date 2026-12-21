@@ -1399,6 +1399,89 @@ impl KvmEngine {
 		Ok(())
 	}
 
+	/// Fast GPR/RIP/RFLAGS + minimal sregs sync for intermediate `run_resize_kvm_until_ret` hits.
+	/// Avoids full FPU/MSR/Hyper-V ioctl bursts while keeping `cpl`, `mode`, `cr3`, and segment
+	/// bases (`fs`/`gs` TEB pointers) exact for `display_resize::callback`.
+	fn sync_kvm_regs_only(&mut self) -> Result<(), String> {
+		let (regs, sregs) = if self.kvm.has_sync_regs() {
+			(self.kvm.read_sync_regs(), self.kvm.read_sync_sregs())
+		} else {
+			(self.kvm.get_regs()?, self.kvm.get_sregs()?)
+		};
+		let c = &mut self.m.cpu;
+		c.gpr[0] = regs.rax;
+		c.gpr[1] = regs.rcx;
+		c.gpr[2] = regs.rdx;
+		c.gpr[3] = regs.rbx;
+		c.gpr[4] = regs.rsp;
+		c.gpr[5] = regs.rbp;
+		c.gpr[6] = regs.rsi;
+		c.gpr[7] = regs.rdi;
+		c.gpr[8] = regs.r8;
+		c.gpr[9] = regs.r9;
+		c.gpr[10] = regs.r10;
+		c.gpr[11] = regs.r11;
+		c.gpr[12] = regs.r12;
+		c.gpr[13] = regs.r13;
+		c.gpr[14] = regs.r14;
+		c.gpr[15] = regs.r15;
+		c.rip = regs.rip;
+		c.rflags = regs.rflags;
+
+		for (i, ks) in [sregs.es, sregs.cs, sregs.ss, sregs.ds, sregs.fs, sregs.gs]
+			.into_iter()
+			.enumerate()
+		{
+			let (seg, attr) = kvm_to_seg(ks);
+			c.seg[i] = seg;
+			c.sys.seg_attr[i] = attr;
+		}
+		c.sys.cr0 = sregs.cr0;
+		c.sys.cr2 = sregs.cr2;
+		c.sys.cr3 = sregs.cr3;
+		c.sys.cr4 = sregs.cr4;
+		c.sys.efer = sregs.efer;
+		let in_pmode = (sregs.cr0 & 1) != 0 && (regs.rflags & (1 << 17)) == 0;
+		c.sys.cpl = if in_pmode { (sregs.cs.selector & 3) as u8 } else { 0 };
+		c.mode = if (sregs.efer & (1 << 10)) != 0 && sregs.cs.l != 0 {
+			vibe_cpu::Mode::Bits64
+		} else if sregs.cs.db != 0 {
+			vibe_cpu::Mode::Bits32
+		} else {
+			vibe_cpu::Mode::Bits16
+		};
+		c.sys.halted = false;
+		Ok(())
+	}
+
+	/// Fast GPR/RIP/RFLAGS-only push back to KVM for intermediate `run_resize_kvm_until_ret` hits.
+	/// `display_resize::callback` only mutates GPRs, RIP, and RFLAGS during `CB_DISPLAY_RESIZE_RET`,
+	/// so skipping sregs/FPU/MSR/MP-state saves 6+ ioctls per hit.
+	fn sync_regs_to_kvm_only(&mut self) -> Result<(), String> {
+		let c = &self.m.cpu;
+		let regs = abi::KvmRegs {
+			rax: c.gpr[0],
+			rcx: c.gpr[1],
+			rdx: c.gpr[2],
+			rbx: c.gpr[3],
+			rsp: c.gpr[4],
+			rbp: c.gpr[5],
+			rsi: c.gpr[6],
+			rdi: c.gpr[7],
+			r8: c.gpr[8],
+			r9: c.gpr[9],
+			r10: c.gpr[10],
+			r11: c.gpr[11],
+			r12: c.gpr[12],
+			r13: c.gpr[13],
+			r14: c.gpr[14],
+			r15: c.gpr[15],
+			rip: c.rip,
+			rflags: c.rflags | 0x2,
+		};
+		self.kvm.set_regs(&regs)
+	}
+
 	pub fn sync_kvm_to_cpu(&mut self) -> Result<(), String> {
 		let regs = self.kvm.get_regs()?;
 		let sregs = self.kvm.get_sregs()?;
@@ -1528,6 +1611,14 @@ impl KvmEngine {
 				let trace = self.io_trace_enabled
 					&& self.io_trace_logged < 20
 					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64 | 0x1f6 | 0x1f7);
+				if !trace && unit == 1 && count == 1 {
+					if let Some(v) = self.m.board.hw.ide.read_reg_fast(port) {
+						if let Some(buf) = self.kvm.run_io_data_mut(data_offset, 1) {
+							buf[0] = v;
+						}
+						return false;
+					}
+				}
 				let mut first_val = 0u32;
 				if let Some(buf) = self.kvm.run_io_data_mut(data_offset, total) {
 					for (i, chunk) in buf.chunks_mut(unit).enumerate() {
@@ -1590,6 +1681,13 @@ impl KvmEngine {
 				let trace = self.io_trace_enabled
 					&& self.io_trace_logged < 20
 					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64 | 0x1f6 | 0x1f7);
+				if !trace && unit == 1 && count == 1 {
+					if let Some(buf) = self.kvm.run_io_data(data_offset, 1) {
+						if self.m.board.hw.ide.write_reg_fast(port, buf[0]) {
+							return false;
+						}
+					}
+				}
 				let mut first_val = 0u32;
 				let usb_base = self.m.board.hw.usb_tablet.io_base();
 				let usb_irq_before = self.m.board.hw.usb_tablet.is_irq_asserted();
@@ -1841,7 +1939,7 @@ impl KvmEngine {
 				Ok(KvmExit::Debug { pc, dr6, dr7, exception }) => {
 					exits += 1;
 					if (dr6 & 1) != 0 || pc == ret_va {
-						if let Err(e) = self.sync_kvm_to_cpu() {
+						if let Err(e) = self.sync_kvm_regs_only() {
 							loop_err = Some(e);
 							break;
 						}
@@ -1860,7 +1958,7 @@ impl KvmEngine {
 							&mut self.m.board.hw,
 							vibe_dev::display_resize::CB_DISPLAY_RESIZE_RET,
 						);
-						if let Err(e) = self.sync_cpu_to_kvm() {
+						if let Err(e) = self.sync_regs_to_kvm_only() {
 							loop_err = Some(e);
 							break;
 						}
