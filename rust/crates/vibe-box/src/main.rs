@@ -24,7 +24,8 @@ mod daemon;
 mod desktop_parity_suite;
 mod devtools;
 mod engine;
-mod fastmem;
+#[allow(unused_imports)]
+use vibe_jit::fastmem;
 mod hot_rust;
 mod ipc;
 mod kvm_backend;
@@ -161,6 +162,7 @@ options:
   --ram MB                 guest RAM in MB (up to 65536 MB sparse on-demand; alias --memory)
   --vram MB                SVGA VRAM in MB (up to 8192 MB sparse on-demand)
   --unrestricted           ignore artificial CPU/RAM/VRAM caps (default on native)
+  --usb-audio              bind UAC1 USB audio to UHCI port 2 (disables USB keyboard, uses PS/2 i8042)
   --disk N=img             attach an image as BIOS drive N (0 floppy, 0x80 hard disk);
                            N=chunks:OS[:BYTES] uses the chunk cache in /tmp/vibedos-cache/OS
   --vext PATH|URL|none     streamed hard disk extent map for drive 0x80 (presets set it)
@@ -204,6 +206,7 @@ pub struct RunOpts {
 	pub cpus: u32,
 	pub cpus_explicit: bool,
 	pub unrestricted: bool,
+	pub usb_audio: bool,
 	pub disks: Vec<(u8, String)>,
 	pub vext: Option<String>,
 	pub window: bool,
@@ -459,6 +462,7 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		cpus: 0,
 		cpus_explicit: false,
 		unrestricted: true,
+		usb_audio: false,
 		disks: Vec::new(),
 		vext: None,
 		window: false,
@@ -536,6 +540,7 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 				o.cpus_explicit = true;
 			}
 			"--unrestricted" => o.unrestricted = true,
+			"--usb-audio" => o.usb_audio = true,
 			"--disk" => {
 				let spec = val()?;
 				let (d, p) = spec.split_once('=').ok_or("--disk needs N=path")?;
@@ -747,6 +752,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 		EngineKind::Rust => {
 			let mut cfg = MachineConfig::default();
 			cfg.unrestricted_resources = o.unrestricted;
+			cfg.usb_audio_port2 = o.usb_audio;
 			if o.cpus_explicit {
 				cfg.cpu_count = Some(o.cpus);
 			}
@@ -768,8 +774,9 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				let src = vext::VextSource::parse(&read_vext(v)?)?;
 				cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
 			}
-			let mut m = match ram {
-				Some(ram) => Machine::restore_with_ram(vds, vibe_dev::ram::RamBacking::MapPrivate(ram), cfg),
+			let ram_path = resolve_or_materialize_ram_sidecar(&o.snapshot, vds, ram, o.memory_explicit);
+			let mut m = match &ram_path {
+				Some(ram_path) => Machine::restore_with_ram(vds, vibe_dev::ram::RamBacking::MapPrivate(ram_path.clone()), cfg),
 				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
 			}
 			.map_err(|e| format!("restore: {e}"))?;
@@ -794,6 +801,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 		EngineKind::Kvm => {
 			let mut cfg = MachineConfig::default();
 			cfg.unrestricted_resources = o.unrestricted;
+			cfg.usb_audio_port2 = o.usb_audio;
 			if o.cpus_explicit {
 				cfg.cpu_count = Some(o.cpus);
 			}

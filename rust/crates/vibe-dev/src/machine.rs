@@ -21,6 +21,7 @@ use serde_json::Value;
 use vibe_cpu::system::{SysSeg, ATTR_DB, ATTR_G, ATTR_L};
 use vibe_cpu::{Bus, Cpu, Mode, Segment};
 
+use crate::ac97::Ac97;
 use crate::acpi::{AcpiPm, AcpiPmEvent, build_acpi_tables, AcpiTableOptions};
 use crate::ahci::AhciController;
 use crate::apic::{
@@ -136,9 +137,15 @@ pub struct Hw {
 	pub dma: DualDma,
 	/// Sound Blaster 16 (0x220), OPL3 (0x388), MPU-401 (0x330), PC speaker and gameport (0x201).
 	pub audio: AudioHardware,
+	/// Intel ICH AC'97 (8086:2415) PCI audio controller (00:06.0, BAR0 NAM, BAR1 NABM, INTA#).
+	pub ac97: Ac97,
 	/// Nanosecond accumulator for draining active SB16 DMA playback at 44.1 kHz.
 	audio_playback_ns: u64,
-	/// Virtual timestamp until which a host audio pull owns SB16 playback draining.
+	/// Nanosecond accumulator for draining active AC'97 PCM Out DMA playback.
+	ac97_playback_ns: u64,
+	/// Last asserted state of the AC'97 PCI IRQ line to avoid redundant edge/level raises.
+	ac97_irq_asserted: bool,
+	/// Virtual timestamp until which a host audio pull owns SB16/AC'97 playback draining.
 	audio_host_pull_until_ns: u64,
 	/// Nanosecond accumulator for 1 kHz UHCI frame processing.
 	usb_frame_ns: u64,
@@ -176,9 +183,10 @@ pub struct Hw {
 	host_launch_buf: Vec<u8>,
 	/// Legacy guest-to-host app launch queue (always empty; guest apps never bounce to host).
 	pending_host_launches: Vec<String>,
-	/// Dedicated co-exec channel buffer for real in-VM app hosting (port 0x51B).
+	/// Legacy retired co-exec channel buffer (unused; port 0x51B is disabled).
+	#[allow(dead_code)]
 	coexec_buf: Vec<u8>,
-	/// Queued co-exec app IDs written to port 0x51B.
+	/// Legacy retired co-exec app queue (always empty; port 0x51B is disabled).
 	pending_coexec_apps: Vec<String>,
 	/// Per-vCPU fixed 16-byte binary packet buffers for real guest HWND client-rect sync (port 0x51C).
 	hwnd_sync_bufs: std::collections::HashMap<u8, Vec<u8>>,
@@ -396,7 +404,7 @@ impl Hw {
 		if (0x3B0..=0x3DF).contains(&port) {
 			return self.vga.in8(port);
 		}
-		if port == VIBEOS_HOST_LAUNCH_PORT || port == VIBEOS_COEXEC_PORT || port == VIBEOS_HWND_SYNC_PORT {
+		if port == VIBEOS_HOST_LAUNCH_PORT || port == VIBEOS_HWND_SYNC_PORT {
 			return 0x56;
 		}
 		if let Some(v) = self.dev_in(port, 1) {
@@ -445,7 +453,7 @@ impl Hw {
 			return;
 		}
 		if port == VIBEOS_COEXEC_PORT {
-			self.write_coexec_byte(v);
+			// Retired co-exec backdoor: ignore writes so guest apps run inside the VM.
 			return;
 		}
 		if port == VIBEOS_HWND_SYNC_PORT {
@@ -474,31 +482,21 @@ impl Hw {
 		Vec::new()
 	}
 
-	fn write_coexec_byte(&mut self, v: u8) {
-		if v == 0 || v == b'\n' {
-			if !self.coexec_buf.is_empty() {
-				if let Ok(s) = std::str::from_utf8(&self.coexec_buf) {
-					let trimmed = s.trim();
-					if !trimmed.is_empty() && self.pending_coexec_apps.len() < 32 {
-						self.pending_coexec_apps.push(trimmed.to_string());
-					}
-				}
-				self.coexec_buf.clear();
-			}
-			return;
-		}
-		if (v.is_ascii_graphic() || v == b' ') && self.coexec_buf.len() < 120 {
-			self.coexec_buf.push(v);
-		}
+	#[allow(dead_code)]
+	fn write_coexec_byte(&mut self, _v: u8) {
+		// Guest-to-host co-exec bouncing on port 0x51B is disabled.
+		self.coexec_buf.clear();
+		self.pending_coexec_apps.clear();
 	}
 
 	#[inline]
 	pub fn has_pending_coexec_apps(&self) -> bool {
-		!self.pending_coexec_apps.is_empty()
+		false
 	}
 
 	pub fn take_coexec_apps(&mut self) -> Vec<String> {
-		std::mem::take(&mut self.pending_coexec_apps)
+		self.pending_coexec_apps.clear();
+		Vec::new()
 	}
 
 	fn write_hwnd_sync_byte(&mut self, v: u8) {
@@ -626,6 +624,36 @@ impl Hw {
 			|| port == self.audio.gameport.port
 	}
 
+	fn ac97_port(&self, port: u16) -> bool {
+		let nam = self.ac97.nam_base;
+		let nabm = self.ac97.nabm_base;
+		(nam != 0 && (nam..nam.saturating_add(crate::ac97::NAM_IO_SIZE)).contains(&port))
+			|| (nabm != 0 && (nabm..nabm.saturating_add(crate::ac97::NABM_IO_SIZE)).contains(&port))
+	}
+
+	fn ac97_irq(&self) -> u8 {
+		self.pci
+			.devices
+			.iter()
+			.find(|d| d.vendor_device() == (crate::ac97::VENDOR_ID, crate::ac97::DEVICE_ID))
+			.map(|d| d.config[0x3C])
+			.filter(|&irq| irq > 0 && irq < 16)
+			.unwrap_or(crate::pci::AC97_DEFAULT_IRQ)
+	}
+
+	fn sync_ac97_irq(&mut self, pending: bool) {
+		if pending == self.ac97_irq_asserted {
+			return;
+		}
+		let irq = self.ac97_irq();
+		self.ac97_irq_asserted = pending;
+		if pending {
+			self.irq.raise(irq);
+		} else {
+			self.irq.lower(irq);
+		}
+	}
+
 	/// A port access on one of the Device-trait devices; None when no device decodes the
 	/// port at this width (the caller splits it, as memory.ts in16/in32 do).
 	fn dev_in(&mut self, port: u16, size: u8) -> Option<u32> {
@@ -680,6 +708,26 @@ impl Hw {
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
 			self.audio.port_in(&mut ctx, port, size)
+		} else if self.ac97_port(port) {
+			let nam = self.ac97.nam_base;
+			let val = if nam != 0 && (nam..nam.saturating_add(crate::ac97::NAM_IO_SIZE)).contains(&port) {
+				let off = port - nam;
+				match size {
+					1 => self.ac97.nam_read8(off) as u32,
+					2 => self.ac97.nam_read16(off) as u32,
+					4 => self.ac97.nam_read32(off),
+					_ => return None,
+				}
+			} else {
+				let off = port - self.ac97.nabm_base;
+				match size {
+					1 => self.ac97.nabm_read8(off) as u32,
+					2 => self.ac97.nabm_read16(off) as u32,
+					4 => self.ac97.nabm_read32(off),
+					_ => return None,
+				}
+			};
+			Some(val)
 		} else {
 			return None;
 		};
@@ -737,6 +785,28 @@ impl Hw {
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: Some(&mut self.dma), now_ns: self.now_ns };
 			self.audio.port_out(&mut ctx, port, size, v)
+		} else if self.ac97_port(port) {
+			let nam = self.ac97.nam_base;
+			if nam != 0 && (nam..nam.saturating_add(crate::ac97::NAM_IO_SIZE)).contains(&port) {
+				let off = port - nam;
+				match size {
+					1 => self.ac97.nam_write8(off, v as u8),
+					2 => self.ac97.nam_write16(off, v as u16),
+					4 => self.ac97.nam_write32(off, v),
+					_ => return false,
+				}
+			} else {
+				let off = port - self.ac97.nabm_base;
+				match size {
+					1 => self.ac97.nabm_write8(off, v as u8),
+					2 => self.ac97.nabm_write16(off, v as u16),
+					4 => self.ac97.nabm_write32(off, v),
+					_ => return false,
+				}
+			}
+			let pending = self.ac97.irq_pending();
+			self.sync_ac97_irq(pending);
+			true
 		} else {
 			return false;
 		};
@@ -955,6 +1025,13 @@ impl Hw {
 	/// and the I/O APIC, HPET comparators, I/O APIC deliveries and IPIs to the local APICs,
 	/// local APIC EOIs back to the I/O APIC, and ACPI power events.
 	#[inline]
+	pub fn tick_usb_frame(&mut self) {
+		let (flat, high) = self.ram.split_flat_and_high_mut();
+		let _guard = HighRamGuard::enter(high);
+		let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+		self.usb_tablet.process_frame(&mut ctx);
+	}
+
 	pub fn service(&mut self) {
 		if self.irq.events.is_empty()
 			&& self.chip.irq_out.raise == 0
@@ -1153,10 +1230,7 @@ impl Hw {
 			self.usb_frame_ns = self.usb_frame_ns.saturating_add(ns);
 			if self.usb_frame_ns >= 1_000_000 {
 				self.usb_frame_ns %= 1_000_000;
-				let (flat, high) = self.ram.split_flat_and_high_mut();
-				let _guard = HighRamGuard::enter(high);
-				let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
-				self.usb_tablet.process_frame(&mut ctx);
+				self.tick_usb_frame();
 			}
 		}
 		if self.audio.is_recording() && ns > 0 {
@@ -1181,6 +1255,25 @@ impl Hw {
 			}
 		} else if !self.audio.is_playback_active() {
 			self.audio_playback_ns = 0;
+		}
+		if self.ac97.channels[crate::ac97::CH_PCM_OUT].running() && ns > 0 && self.now_ns >= self.audio_host_pull_until_ns {
+			let ac97_rate = (self.ac97.front_dac_rate() as f64).clamp(8_000.0, 48_000.0);
+			const MAX_AC97_DRAIN_FRAMES: usize = 4800;
+			self.ac97_playback_ns = self.ac97_playback_ns.saturating_add(ns);
+			let raw_frames = ((self.ac97_playback_ns as f64) * ac97_rate / 1e9).floor() as usize;
+			if raw_frames > 0 {
+				let consumed_ns = ((raw_frames as f64) * 1e9 / ac97_rate).round() as u64;
+				self.ac97_playback_ns = self.ac97_playback_ns.saturating_sub(consumed_ns);
+				let frames = raw_frames.min(MAX_AC97_DRAIN_FRAMES);
+				let mut scratch = Vec::with_capacity(frames * 2);
+				let pending = {
+					let (flat, _high) = self.ram.split_flat_and_high_mut();
+					self.ac97.step_playback(flat, frames, &mut scratch)
+				};
+				self.sync_ac97_irq(pending);
+			}
+		} else if !self.ac97.channels[crate::ac97::CH_PCM_OUT].running() {
+			self.ac97_playback_ns = 0;
 		}
 		if self.ram.allocated_chunk_count() > 0 {
 			self.balloon_reclaim_ns = self.balloon_reclaim_ns.saturating_add(ns);
@@ -1424,6 +1517,12 @@ impl Hw {
 					self.vmm_dev.relocate_io_base(base as u16);
 				} else if off == 0x14 {
 					self.vmm_dev.relocate_mmio_base(base);
+				}
+			} else if (slot, func) == (6, 0) {
+				if off == 0x10 {
+					self.ac97.nam_base = base as u16;
+				} else if off == 0x14 {
+					self.ac97.nabm_base = base as u16;
 				}
 			}
 		}
@@ -1941,6 +2040,10 @@ pub struct MachineConfig {
 	pub ram_size: Option<u64>,
 	/// Optional SVGA VRAM size override in bytes (sparse on-demand above flat cap).
 	pub vram_size: Option<u64>,
+	/// When true, disable the UHCI USB keyboard on root hub port 2 (`0x12`) and bind
+	/// the UAC1 USB audio device there instead (leaving keyboard input on PS/2 i8042).
+	/// Defaults to false so existing snapshots and tests keep their port layout.
+	pub usb_audio_port2: bool,
 }
 
 impl Default for MachineConfig {
@@ -1952,6 +2055,7 @@ impl Default for MachineConfig {
 			host_worker_threads: None,
 			ram_size: None,
 			vram_size: None,
+			usb_audio_port2: false,
 		}
 	}
 }
@@ -2064,6 +2168,38 @@ pub struct RunStats {
 	pub elapsed: Duration,
 }
 
+struct PerfBreakdown {
+	enabled: bool,
+	block_exec_ns: u64,
+	block_calls: u64,
+	interp_fallback_ns: u64,
+	interp_steps: u64,
+	device_tick_ns: u64,
+	hooks_ns: u64,
+	hle64_ns: u64,
+	hle64_traps: u64,
+	irq_ns: u64,
+	slice_total_ns: u64,
+}
+
+impl PerfBreakdown {
+	fn from_env() -> Self {
+		Self {
+			enabled: std::env::var("VIBE_PERF_BREAKDOWN").is_ok_and(|v| v == "1"),
+			block_exec_ns: 0,
+			block_calls: 0,
+			interp_fallback_ns: 0,
+			interp_steps: 0,
+			device_tick_ns: 0,
+			hooks_ns: 0,
+			hle64_ns: 0,
+			hle64_traps: 0,
+			irq_ns: 0,
+			slice_total_ns: 0,
+		}
+	}
+}
+
 pub struct Machine {
 	pub cpu: Cpu,
 	/// Application processors (APs 1..N-1), matching `board.hw.ap_lapics`.
@@ -2083,6 +2219,9 @@ pub struct Machine {
 	pit_frac: f64,
 	start: Instant,
 	pub total_instructions: u64,
+	/// Cumulative wall-clock nanoseconds spent in active guest execution inside `run_until`,
+	/// excluding `HLT` sleep intervals.
+	pub busy_ns: u64,
 	/// Instructions left to trace to stderr (VIBEBOX_TRACE=N).
 	pub trace: u64,
 	/// Log every delivered IRQ to stderr (VIBEBOX_TRACE_IRQ set).
@@ -2102,6 +2241,31 @@ pub struct Machine {
 	tsc_rem_ns: u64,
 	/// Optional low-overhead sampling profiler and debugger (zero cost when `enabled == false`).
 	pub profiler: Profiler,
+	/// Cached VIBE_PERF_BREAKDOWN=1 accounting (zero overhead when unset).
+	perf_breakdown: PerfBreakdown,
+}
+
+impl Drop for Machine {
+	fn drop(&mut self) {
+		if self.perf_breakdown.enabled {
+			let p = &self.perf_breakdown;
+			eprintln!(
+				"[dev-breakdown] block_exec_ms={:.3} interp_fallback_ms={:.3} device_tick_ms={:.3} hooks_ms={:.3} (hle64_ms={:.3} hle64_traps={}) irq_ms={:.3} slice_total_ms={:.3} block_calls={} interp_steps={} total_insns={} busy_ms={:.3}",
+				p.block_exec_ns as f64 / 1e6,
+				p.interp_fallback_ns as f64 / 1e6,
+				p.device_tick_ns as f64 / 1e6,
+				p.hooks_ns as f64 / 1e6,
+				p.hle64_ns as f64 / 1e6,
+				p.hle64_traps,
+				p.irq_ns as f64 / 1e6,
+				p.slice_total_ns as f64 / 1e6,
+				p.block_calls,
+				p.interp_steps,
+				self.total_instructions,
+				self.busy_ns as f64 / 1e6,
+			);
+		}
+	}
 }
 
 /// A runner for compiled guest blocks, installed with `Machine::executor`. `execute` has the
@@ -3036,6 +3200,9 @@ impl Machine {
 		let ahci = AhciController::default();
 		let dma = DualDma::new();
 		let audio = AudioHardware::new(0.0);
+		let mut ac97 = Ac97::new();
+		ac97.nam_base = crate::pci::AC97_DEFAULT_NAM_BASE;
+		ac97.nabm_base = crate::pci::AC97_DEFAULT_NABM_BASE;
 
 		let mut hw = Hw {
 			ram,
@@ -3072,7 +3239,10 @@ impl Machine {
 			current_tsc: 0,
 			dma,
 			audio,
+			ac97,
 			audio_playback_ns: 0,
+			ac97_playback_ns: 0,
+			ac97_irq_asserted: false,
 			audio_host_pull_until_ns: 0,
 			usb_frame_ns: 0,
 			kbd_watchdog_ns: 0,
@@ -3113,12 +3283,14 @@ impl Machine {
 			},
 			ud_intercept: UdInterceptor::new(),
 			profiler: Profiler::new(),
+			perf_breakdown: PerfBreakdown::from_env(),
 			idle_halt_resume: false,
 			unimplemented: Vec::new(),
 			pit_time: now,
 			pit_frac: 0.0,
 			start: now,
 			total_instructions: 0,
+			busy_ns: 0,
 			trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
 			trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(),
 			executor: None,
@@ -3317,6 +3489,7 @@ impl Machine {
 		chip.import(&meta["memory"]);
 		let mut pci = PciBus::new();
 		pci.import_state(&meta["pci"], svga.vram.len() as u32);
+		pci.ensure_ac97();
 		let mut bios = Bios::default();
 		bios.import_state(&meta["bios"]);
 		let mut disks: HashMap<u8, Disk> = cfg.disks.into_iter().collect();
@@ -3492,6 +3665,10 @@ impl Machine {
 		if meta["usbTablet"].is_object() {
 			usb_tablet.import(&meta["usbTablet"]);
 		}
+		if cfg.usb_audio_port2 {
+			usb_tablet.set_keyboard_enabled(false);
+			usb_tablet.set_audio_enabled(true);
+		}
 		let mut vmm_dev = VBoxVmmDev::default();
 		if meta["vmmDev"].is_object() {
 			vmm_dev.import(&meta["vmmDev"]);
@@ -3557,7 +3734,10 @@ impl Machine {
 				inport_mouse.set_mouse_attached(false);
 			}
 		}
-		// Sync relocated PCI BARs for IDE Bus Master (1:1 BAR4), USB UHCI (1:2 BAR4), and VBoxVmmDev (5:0 BAR0/BAR1)
+		let mut ac97 = Ac97::new();
+		ac97.nam_base = crate::pci::AC97_DEFAULT_NAM_BASE;
+		ac97.nabm_base = crate::pci::AC97_DEFAULT_NABM_BASE;
+		// Sync relocated PCI BARs for IDE Bus Master (1:1 BAR4), USB UHCI (1:2 BAR4), VBoxVmmDev (5:0 BAR0/BAR1), and AC97 (6:0 BAR0/BAR1)
 		for dev in &pci.devices {
 			if (dev.slot, dev.func) == (1, 1) {
 				if let Some(base) = dev.bar_base(0x20) {
@@ -3588,6 +3768,13 @@ impl Machine {
 				}
 				if let Some(base) = dev.bar_base(0x14) {
 					vmm_dev.relocate_mmio_base(base);
+				}
+			} else if (dev.slot, dev.func) == (6, 0) {
+				if let Some(base) = dev.bar_base(0x10) {
+					ac97.nam_base = base as u16;
+				}
+				if let Some(base) = dev.bar_base(0x14) {
+					ac97.nabm_base = base as u16;
 				}
 			}
 		}
@@ -3627,7 +3814,10 @@ impl Machine {
 			current_tsc: bsp_cycles,
 			dma,
 			audio,
+			ac97,
 			audio_playback_ns: 0,
+			ac97_playback_ns: 0,
+			ac97_irq_asserted: false,
 			audio_host_pull_until_ns: 0,
 			usb_frame_ns: 0,
 			kbd_watchdog_ns: 0,
@@ -3715,7 +3905,9 @@ impl Machine {
 		let mut rust_replace = LiveRustReplacer::new();
 		rust_replace.on_restore(&cpu, &mut hw);
 		let mut hle64 = Hle64Bridge::new();
-		if std::env::var_os("VIBEBOX_HLE64").map_or(true, |v| v != "0")
+		// Opt-in only: win11 UD2 traps patch hot ntdll.dll pages on winxp-x64 and stall it in
+		// user-mode Fault(6) loops (2.8M traps/2s, cpl_switch=0). KVM already detaches hle64.
+		if matches!(std::env::var("VIBEBOX_HLE64").as_deref(), Ok("1"))
 			&& cpu.mode == Mode::Bits64
 			&& cpu.sys.cr3 != 0
 			&& (cpu.sys.cr0 & 0x8000_0001) == 0x8000_0001
@@ -3733,12 +3925,14 @@ impl Machine {
 			board: Board { hw, bios, win32k: Win32kHle::default(), hle64, display_resize, win30_display_resize: Win30DisplayResizer::default(), rust_replace },
 			ud_intercept: UdInterceptor::new(),
 			profiler: Profiler::new(),
+			perf_breakdown: PerfBreakdown::from_env(),
 			idle_halt_resume: false,
 			unimplemented: Vec::new(),
 			pit_time: now,
 			pit_frac: 0.0,
 			start: now,
 			total_instructions: 0,
+			busy_ns: 0,
 			trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
 			trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(),
 			executor: None,
@@ -4156,12 +4350,23 @@ impl Machine {
 			}
 			if self.board.hle64.is_active() && self.ap_cpus[i].mode == Mode::Bits64 {
 				let trap_rip = self.ap_cpus[i].rip;
-				if self.board.hle64.handle_trap(&mut self.ap_cpus[i], &mut self.board.hw) {
+				let t_h = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
+				let handled = self.board.hle64.handle_trap(&mut self.ap_cpus[i], &mut self.board.hw);
+				if let Some(t) = t_h {
+					let el = t.elapsed().as_nanos() as u64;
+					self.perf_breakdown.hooks_ns = self.perf_breakdown.hooks_ns.saturating_add(el);
+					self.perf_breakdown.hle64_ns = self.perf_breakdown.hle64_ns.saturating_add(el);
+				}
+				if handled {
+					if self.perf_breakdown.enabled {
+						self.perf_breakdown.hle64_traps = self.perf_breakdown.hle64_traps.saturating_add(1);
+					}
 					done += 1;
 					continue;
 				}
 				if let Some(va) = self.board.hle64.temporarily_unpatch(&mut self.board.hw, trap_rip) {
 					// Execute the real guest instruction once on decline so patched UD2 never faults on APs.
+					let t_i = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 					step_cpu_with_ud_guard(
 						&mut self.ap_cpus[i],
 						&mut self.board,
@@ -4169,6 +4374,10 @@ impl Machine {
 						&mut self.unimplemented,
 						&mut self.idle_halt_resume,
 					);
+					if let Some(t) = t_i {
+						self.perf_breakdown.interp_fallback_ns = self.perf_breakdown.interp_fallback_ns.saturating_add(t.elapsed().as_nanos() as u64);
+						self.perf_breakdown.interp_steps = self.perf_breakdown.interp_steps.saturating_add(1);
+					}
 					self.board.hle64.repatch_trap(&mut self.board.hw, va);
 					done += 1;
 					if self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
@@ -4188,7 +4397,13 @@ impl Machine {
 			}
 			if let Some(executor) = ex.as_mut() {
 				let max = n - done;
-				if let Some(k) = executor.execute(&mut self.ap_cpus[i], &mut self.board, max) {
+				let t_b = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
+				let res = executor.execute(&mut self.ap_cpus[i], &mut self.board, max);
+				if let Some(t) = t_b {
+					self.perf_breakdown.block_exec_ns = self.perf_breakdown.block_exec_ns.saturating_add(t.elapsed().as_nanos() as u64);
+					self.perf_breakdown.block_calls = self.perf_breakdown.block_calls.saturating_add(1);
+				}
+				if let Some(k) = res {
 					debug_assert!(k >= 1 && k <= max, "ap block retired {} of {}", k, max);
 					done += k.clamp(1, max);
 					if self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
@@ -4214,6 +4429,7 @@ impl Machine {
 			{
 				self.board.hw.current_tsc = effective_tsc(&self.ap_cpus[i]);
 			}
+			let t_i = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 			step_cpu_with_ud_guard(
 				&mut self.ap_cpus[i],
 				&mut self.board,
@@ -4221,6 +4437,10 @@ impl Machine {
 				&mut self.unimplemented,
 				&mut ap_idle_resume,
 			);
+			if let Some(t) = t_i {
+				self.perf_breakdown.interp_fallback_ns = self.perf_breakdown.interp_fallback_ns.saturating_add(t.elapsed().as_nanos() as u64);
+				self.perf_breakdown.interp_steps = self.perf_breakdown.interp_steps.saturating_add(1);
+			}
 			done += 1;
 			if self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
 				self.board.hw.reset_requested = true;
@@ -4284,6 +4504,7 @@ impl Machine {
 	}
 
 	fn run_slice_smp_mode(&mut self, n: u64, advance_virtual_devices: bool) -> u64 {
+		let t_slice = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 		let mut ex = self.executor.take();
 		let mut total_done = 0u64;
 		while total_done < n {
@@ -4314,11 +4535,15 @@ impl Machine {
 				for ap in &mut self.ap_cpus {
 					set_effective_tsc(ap, bsp_eff);
 				}
+				let t_dev = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 				if advance_virtual_devices {
 					let step = done.max(1);
 					self.board.hw.advance_devices(done * 10, step as f64);
 				}
 				self.sync_warp_tsc();
+				if let Some(t) = t_dev {
+					self.perf_breakdown.device_tick_ns = self.perf_breakdown.device_tick_ns.saturating_add(t.elapsed().as_nanos() as u64);
+				}
 				self.apply_ap_pending();
 				if done == 0 && !self.any_ap_runnable() {
 					break;
@@ -4385,18 +4610,23 @@ impl Machine {
 			self.apply_ap_pending();
 
 			total_done += round_instrs;
+			let t_dev = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 			if advance_virtual_devices {
 				self.board.hw.current_tsc = round_max_tsc;
 				let time_cycles = max_vcpu_done.max(1);
 				self.board.hw.advance_devices(time_cycles * 10, time_cycles as f64);
 			}
 			self.sync_warp_tsc();
+			if let Some(t) = t_dev {
+				self.perf_breakdown.device_tick_ns = self.perf_breakdown.device_tick_ns.saturating_add(t.elapsed().as_nanos() as u64);
+			}
 			if round_instrs == 0 {
 				break;
 			}
 		}
 		self.board.hw.active_cpu = 0;
 		self.executor = ex;
+		let t_hook = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 		if self.board.win32k.enabled {
 			self.board.win32k.poll(&self.cpu, &mut self.board.hw, total_done);
 			self.flush_win32k_ring();
@@ -4412,6 +4642,12 @@ impl Machine {
 		}
 		if self.board.rust_replace.enabled {
 			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, total_done);
+		}
+		if let Some(t) = t_hook {
+			self.perf_breakdown.hooks_ns = self.perf_breakdown.hooks_ns.saturating_add(t.elapsed().as_nanos() as u64);
+		}
+		if let Some(t) = t_slice {
+			self.perf_breakdown.slice_total_ns = self.perf_breakdown.slice_total_ns.saturating_add(t.elapsed().as_nanos() as u64);
 		}
 		total_done
 	}
@@ -4432,6 +4668,7 @@ impl Machine {
 			return self.run_slice_smp_mode(n, advance_virtual_devices);
 		}
 		let prof_t0 = if self.profiler.enabled { Some(Instant::now()) } else { None };
+		let t_slice = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 		let done = match self.executor.take() {
 			Some(mut ex) => {
 				let done = self.run_slice_with(n, |cpu, board, max| ex.execute(cpu, board, max));
@@ -4448,6 +4685,7 @@ impl Machine {
 				self.profiler.check_breakpoint(pc);
 			}
 		}
+		let t_dev = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 		if advance_virtual_devices {
 			// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
 			// the local APIC timer counts instructions
@@ -4455,6 +4693,10 @@ impl Machine {
 			self.board.hw.advance_devices(done * 10, done as f64);
 		}
 		self.sync_warp_tsc();
+		if let Some(t) = t_dev {
+			self.perf_breakdown.device_tick_ns = self.perf_breakdown.device_tick_ns.saturating_add(t.elapsed().as_nanos() as u64);
+		}
+		let t_hook = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 		if self.board.win32k.enabled {
 			self.board.win32k.poll(&self.cpu, &mut self.board.hw, done);
 			self.flush_win32k_ring();
@@ -4470,6 +4712,12 @@ impl Machine {
 		}
 		if self.board.rust_replace.enabled {
 			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, done);
+		}
+		if let Some(t) = t_hook {
+			self.perf_breakdown.hooks_ns = self.perf_breakdown.hooks_ns.saturating_add(t.elapsed().as_nanos() as u64);
+		}
+		if let Some(t) = t_slice {
+			self.perf_breakdown.slice_total_ns = self.perf_breakdown.slice_total_ns.saturating_add(t.elapsed().as_nanos() as u64);
 		}
 		done
 	}
@@ -4500,7 +4748,11 @@ impl Machine {
 
 	/// Advances the HPET, PM timer and local APIC timer across `ns` of halted time.
 	fn idle_devices(&mut self, ns: u64) {
+		let t_dev = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 		self.board.hw.advance_devices(ns, ns as f64 / 10.0);
+		if let Some(t) = t_dev {
+			self.perf_breakdown.device_tick_ns = self.perf_breakdown.device_tick_ns.saturating_add(t.elapsed().as_nanos() as u64);
+		}
 	}
 
 	/// The core run loop with a pluggable block runner: before each instruction boundary it
@@ -4516,6 +4768,7 @@ impl Machine {
 		let mut done = 0;
 		let is_smp = !self.ap_cpus.is_empty();
 		let hle64_active = self.board.hle64.is_active();
+		let perf = self.perf_breakdown.enabled;
 		let mut trace_on = self.trace > 0;
 		while done < n {
 			if self.board.hw.powered_off {
@@ -4526,11 +4779,20 @@ impl Machine {
 				self.cpu.sys.halted = false;
 			}
 			if self.cpu.sys.halted {
-				if !self.deliver_irq() {
+				let t_irq = if perf { Some(Instant::now()) } else { None };
+				let woke = self.deliver_irq();
+				if let Some(t) = t_irq {
+					self.perf_breakdown.irq_ns = self.perf_breakdown.irq_ns.saturating_add(t.elapsed().as_nanos() as u64);
+				}
+				if !woke {
 					break;
 				}
 			} else if self.cpu.interruptible() {
+				let t_irq = if perf { Some(Instant::now()) } else { None };
 				self.deliver_irq();
+				if let Some(t) = t_irq {
+					self.perf_breakdown.irq_ns = self.perf_breakdown.irq_ns.saturating_add(t.elapsed().as_nanos() as u64);
+				}
 			}
 			if trace_on {
 				self.trace -= 1;
@@ -4541,12 +4803,23 @@ impl Machine {
 			}
 			if hle64_active && self.cpu.mode == Mode::Bits64 {
 				let trap_rip = self.cpu.rip;
-				if self.board.hle64.handle_trap(&mut self.cpu, &mut self.board.hw) {
+				let t_h = if perf { Some(Instant::now()) } else { None };
+				let handled = self.board.hle64.handle_trap(&mut self.cpu, &mut self.board.hw);
+				if let Some(t) = t_h {
+					let el = t.elapsed().as_nanos() as u64;
+					self.perf_breakdown.hooks_ns = self.perf_breakdown.hooks_ns.saturating_add(el);
+					self.perf_breakdown.hle64_ns = self.perf_breakdown.hle64_ns.saturating_add(el);
+				}
+				if handled {
+					if perf {
+						self.perf_breakdown.hle64_traps = self.perf_breakdown.hle64_traps.saturating_add(1);
+					}
 					done += 1;
 					continue;
 				}
 				if let Some(va) = self.board.hle64.temporarily_unpatch(&mut self.board.hw, trap_rip) {
 					// Execute the real guest instruction once on decline so the patched UD2 trap opcode never faults.
+					let t_i = if perf { Some(Instant::now()) } else { None };
 					step_cpu_with_ud_guard(
 						&mut self.cpu,
 						&mut self.board,
@@ -4554,6 +4827,10 @@ impl Machine {
 						&mut self.unimplemented,
 						&mut self.idle_halt_resume,
 					);
+					if let Some(t) = t_i {
+						self.perf_breakdown.interp_fallback_ns = self.perf_breakdown.interp_fallback_ns.saturating_add(t.elapsed().as_nanos() as u64);
+						self.perf_breakdown.interp_steps = self.perf_breakdown.interp_steps.saturating_add(1);
+					}
 					self.board.hle64.repatch_trap(&mut self.board.hw, va);
 					done += 1;
 					if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
@@ -4571,7 +4848,13 @@ impl Machine {
 			}
 			if self.trace == 0 {
 				let max = n - done;
-				if let Some(k) = block(&mut self.cpu, &mut self.board, max) {
+				let t_b = if perf { Some(Instant::now()) } else { None };
+				let res = block(&mut self.cpu, &mut self.board, max);
+				if let Some(t) = t_b {
+					self.perf_breakdown.block_exec_ns = self.perf_breakdown.block_exec_ns.saturating_add(t.elapsed().as_nanos() as u64);
+					self.perf_breakdown.block_calls = self.perf_breakdown.block_calls.saturating_add(1);
+				}
+				if let Some(k) = res {
 					debug_assert!(k >= 1 && k <= max, "block retired {} of {}", k, max);
 					done += k.clamp(1, max);
 					if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
@@ -4594,6 +4877,7 @@ impl Machine {
 			{
 				self.board.hw.current_tsc = effective_tsc(&self.cpu);
 			}
+			let t_i = if perf { Some(Instant::now()) } else { None };
 			step_cpu_with_ud_guard(
 				&mut self.cpu,
 				&mut self.board,
@@ -4601,6 +4885,10 @@ impl Machine {
 				&mut self.unimplemented,
 				&mut self.idle_halt_resume,
 			);
+			if let Some(t) = t_i {
+				self.perf_breakdown.interp_fallback_ns = self.perf_breakdown.interp_fallback_ns.saturating_add(t.elapsed().as_nanos() as u64);
+				self.perf_breakdown.interp_steps = self.perf_breakdown.interp_steps.saturating_add(1);
+			}
 			done += 1;
 			if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
 				self.board.hw.reset_requested = true;
@@ -4644,7 +4932,9 @@ impl Machine {
 				}
 			}
 			let slice = self.adaptive_slice();
+			let slice_t0 = Instant::now();
 			instr += self.run_slice_realtime(slice);
+			self.busy_ns = self.busy_ns.saturating_add(slice_t0.elapsed().as_nanos() as u64);
 			if self.board.hw.reset_requested || !self.board.hw.pending_coexec_apps.is_empty() {
 				break;
 			}
@@ -4741,12 +5031,16 @@ impl Machine {
 			let slice = self.adaptive_slice();
 			let k = self.run_slice((n - done).min(slice));
 			done += k;
+			let t_dev = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 			let pit_ticks = (k / 1000).max(1) as i64;
 			let hw = &mut self.board.hw;
 			if hw.chip.pit.tick(pit_ticks) {
 				hw.chip.raise_irq(0);
 				hw.tick_rtc();
 				hw.service();
+			}
+			if let Some(t) = t_dev {
+				self.perf_breakdown.device_tick_ns = self.perf_breakdown.device_tick_ns.saturating_add(t.elapsed().as_nanos() as u64);
 			}
 			if self.all_cpus_halted() {
 				// warp to the next timer interrupt (PIT, local APIC or HPET)
@@ -4990,7 +5284,7 @@ impl Machine {
 		} else {
 			0x10000
 		};
-		let out = {
+		let mut out = {
 			let (flat, high) = hw.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx {
@@ -5001,6 +5295,18 @@ impl Machine {
 			};
 			hw.audio.mix_audio_samples(&mut ctx, clamped_frames, rate, Some((p61, ch2_reload)))
 		};
+		if hw.ac97.channels[crate::ac97::CH_PCM_OUT].running() && clamped_frames > 0 {
+			hw.ac97_playback_ns = 0;
+			let mut ac97_pcm = Vec::with_capacity(clamped_frames * 2);
+			let pending = {
+				let (flat, _high) = hw.ram.split_flat_and_high_mut();
+				hw.ac97.step_playback(flat, clamped_frames, &mut ac97_pcm)
+			};
+			for (dst, src) in out.iter_mut().zip(ac97_pcm.iter()) {
+				*dst = (*dst + (*src as f32 / 32_768.0)).clamp(-1.0, 1.0);
+			}
+			hw.sync_ac97_irq(pending);
+		}
 		hw.service();
 		out
 	}
@@ -6724,16 +7030,18 @@ mod tests {
 			"CPUID 0x40000099 writes must be ignored so guest apps never bounce to the host UI"
 		);
 
-		assert_eq!(m.board.io_read(VIBEOS_COEXEC_PORT, 1), 0x56);
+		assert_eq!(m.board.io_read(VIBEOS_COEXEC_PORT, 1), 0xFF);
 		for &b in b"vapp-blender\0" {
 			m.board.io_write(VIBEOS_COEXEC_PORT, 1, b as u32);
 		}
-		assert_eq!(m.take_coexec_apps(), vec!["vapp-blender".to_string()]);
-		assert!(m.take_coexec_apps().is_empty());
+		assert!(
+			m.take_coexec_apps().is_empty(),
+			"port 0x51B writes must be ignored so guest apps never bounce to the host UI"
+		);
 	}
 
 	#[test]
-	fn coexec_queue_breaks_slice_early() {
+	fn coexec_writes_do_not_break_slice() {
 		let mut floppy = vec![0u8; 1440 * 1024];
 		floppy[0] = 0xEB; // JMP -2 (tight spin loop)
 		floppy[1] = 0xFE;
@@ -6753,12 +7061,12 @@ mod tests {
 			}
 			Some(1)
 		});
-		assert_eq!(done, 1, "coexec write on port 0x51B must break the active slice immediately");
-		assert_eq!(m.take_coexec_apps(), vec!["vapp-calc".to_string()]);
+		assert!(done >= 1, "retired port 0x51B writes must not abort execution");
+		assert!(m.take_coexec_apps().is_empty());
 	}
 
 	#[test]
-	fn coexec_drain_unblocks_subsequent_slices() {
+	fn coexec_port_stays_empty_and_unblocked() {
 		let mut floppy = vec![0u8; 1440 * 1024];
 		floppy[0] = 0xEB; // JMP -2
 		floppy[1] = 0xFE;
@@ -6776,13 +7084,12 @@ mod tests {
 			m.board.io_write(VIBEOS_COEXEC_PORT, 1, b as u32);
 		}
 		assert!(
-			m.run_frame(100_000, Instant::now() + std::time::Duration::from_millis(50)).instructions <= 1,
-			"undrained coexec queue must break frame slice immediately"
+			m.take_coexec_apps().is_empty(),
+			"retired port 0x51B must not queue host apps"
 		);
-		assert_eq!(m.take_coexec_apps(), vec!["vesktop".to_string()]);
 		assert!(
 			m.run_frame(100, Instant::now() + std::time::Duration::from_millis(50)).instructions > 0,
-			"draining coexec queue must unblock execution"
+			"guest execution must remain unblocked"
 		);
 	}
 
@@ -7149,5 +7456,34 @@ mod tests {
 			}
 		);
 		assert!(!m.board.hw.has_pending_hwnd_sync());
+	}
+
+	#[test]
+	fn usb_audio_port2_config_enables_uac1_on_restore() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot");
+		let vds = m.save().expect("save");
+
+		let restored_default = Machine::restore(&vds, MachineConfig::default()).expect("restore default");
+		assert!(!restored_default.board.hw.usb_tablet.is_audio_on_port2());
+		assert!(!restored_default.board.hw.usb_tablet.is_audio_enabled());
+		assert!(restored_default.board.hw.usb_tablet.is_keyboard_enabled());
+
+		let mut cfg = MachineConfig::default();
+		cfg.usb_audio_port2 = true;
+		let restored_uac1 = Machine::restore(&vds, cfg).expect("restore with usb_audio_port2");
+		assert!(restored_uac1.board.hw.usb_tablet.is_audio_on_port2());
+		assert!(restored_uac1.board.hw.usb_tablet.is_audio_enabled());
+		assert!(!restored_uac1.board.hw.usb_tablet.is_keyboard_enabled());
+		assert_eq!(restored_uac1.board.hw.usb_tablet.audio().configuration, 0);
 	}
 }

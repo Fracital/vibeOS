@@ -2982,6 +2982,8 @@ struct CodeArena {
 	#[cfg(unix)]
 	pos: usize,
 	#[cfg(unix)]
+	total_bytes: usize,
+	#[cfg(unix)]
 	disabled: bool,
 }
 
@@ -2993,6 +2995,8 @@ impl CodeArena {
 			#[cfg(unix)]
 			pos: 0,
 			#[cfg(unix)]
+			total_bytes: 0,
+			#[cfg(unix)]
 			disabled: false,
 		}
 	}
@@ -3002,13 +3006,15 @@ impl CodeArena {
 		{
 			self.slabs.clear();
 			self.pos = 0;
+			self.total_bytes = 0;
 		}
 	}
 
+	#[inline(always)]
 	fn bytes(&self) -> usize {
 		#[cfg(unix)]
 		{
-			self.slabs.iter().map(|s| s.len()).sum()
+			self.total_bytes
 		}
 		#[cfg(not(unix))]
 		{
@@ -3024,7 +3030,7 @@ impl CodeArena {
 		let align = (align as usize).max(16).next_power_of_two();
 		let aligned = (self.pos + align - 1) & !(align - 1);
 		if self.slabs.is_empty() || aligned.checked_add(len).is_none_or(|e| e > self.slabs.last().unwrap().len()) {
-			const SLAB_BYTES: usize = 4 * 1024 * 1024;
+			const SLAB_BYTES: usize = 16 * 1024 * 1024;
 			let slab_len = SLAB_BYTES.max((len + align + 0xFFF) & !0xFFF);
 			let Ok(mut m) = memmap2::MmapOptions::new().len(slab_len).map_anon() else {
 				self.disabled = true;
@@ -3035,6 +3041,7 @@ impl CodeArena {
 				self.disabled = true;
 				return None;
 			}
+			self.total_bytes = self.total_bytes.saturating_add(m.len());
 			self.slabs.push(m);
 			self.pos = 0;
 		}
@@ -3439,15 +3446,24 @@ impl Jit {
 					self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, block));
 				}
 			}
-			let mut regs = Vec::with_capacity(if p.page_2.is_some() { 2 } else { 1 });
-			regs.push((p.page, p.off, p.code_len, p.bytes, p.page_2));
-			if let Some(p2) = p.page_2 {
-				let b2_len = p.bytes_2.len() as u16;
-				regs.push((p2, 0u16, b2_len, p.bytes_2, Some(p.page)));
-			}
-			for (pg_addr, off, code_len, bytes, partner_page) in regs {
-				let first_on_page = !self.by_page.contains_key(&pg_addr);
-				self.by_page.entry(pg_addr).or_default().push(PageBlock { key, off, code_len, bytes, partner_page });
+			let regs: [Option<(u64, u16, u16, Vec<u8>, Option<u64>)>; 2] = [
+				Some((p.page, p.off, p.code_len, p.bytes, p.page_2)),
+				p.page_2.map(|p2| {
+					let b2_len = p.bytes_2.len() as u16;
+					(p2, 0u16, b2_len, p.bytes_2, Some(p.page))
+				}),
+			];
+			for (pg_addr, off, code_len, bytes, partner_page) in regs.into_iter().flatten() {
+				let first_on_page = match self.by_page.entry(pg_addr) {
+					std::collections::hash_map::Entry::Occupied(mut occ) => {
+						occ.get_mut().push(PageBlock { key, off, code_len, bytes, partner_page });
+						false
+					}
+					std::collections::hash_map::Entry::Vacant(vac) => {
+						vac.insert(vec![PageBlock { key, off, code_len, bytes, partner_page }]);
+						true
+					}
+				};
 				self.new_blocks.push((pg_addr, off, code_len));
 				if first_on_page {
 					if let Some(cb) = st.on_code_install {

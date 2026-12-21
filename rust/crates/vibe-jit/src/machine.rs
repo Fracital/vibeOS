@@ -422,6 +422,8 @@ pub struct JitExecutor {
 	misses_fast: Box<[MissFast]>,
 	/// Per-context software TLB tables and indirect dispatch caches (LRU across vCPUs / CR3 / CPL).
 	slots: Vec<TlbSlot>,
+	/// Compact copy of each slot's `tlb_key` so slot lookup stays L1-resident instead of striding 2 MiB slots.
+	slot_keys: Vec<TlbKey>,
 	active_slot: usize,
 	lru_tick: u64,
 	vcpu_pending: [VcpuPending; VCPU_TRACK],
@@ -619,6 +621,7 @@ impl JitExecutor {
 			perf_early_none: 0,
 			perf_retired: 0,
 			misses_fast: vec![MissFast::EMPTY; MISS_SLOTS].into_boxed_slice(),
+			slot_keys: vec![(u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0); slots.len()],
 			slots,
 			active_slot: 0,
 			lru_tick: 0,
@@ -793,36 +796,46 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		self.last_code_tlb_key = (u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0);
 	}
 
-	fn translate_code_page_with_key(
+	fn translate_code_page_with_key_slot(
 		&mut self,
 		cpu: &mut Cpu,
 		board: &mut Board,
 		lin: u64,
 		tlb_key: TlbKey,
-	) -> Option<u64> {
+	) -> (Option<u64>, Option<usize>) {
 		let lp = lin & !0xFFF;
 		let slot = (((lp >> 12) as usize) ^ ((lp >> 20) as usize)) & CODE_PAGE_CACHE_MASK;
 		let active = self.active_slot;
-		let slot_idx = if self.slots[active].valid
-			&& !self.slots[active].dirty
-			&& !self.slots[active].dirty_nonglobal
-			&& self.slots[active].tlb_key == tlb_key
-		{
-			Some(active)
+		let mut key_match_slot: Option<usize> = None;
+		let slot_idx = if self.slot_keys[active] == tlb_key && self.slots[active].valid {
+			key_match_slot = Some(active);
+			if !self.slots[active].dirty && !self.slots[active].dirty_nonglobal {
+				Some(active)
+			} else {
+				None
+			}
 		} else {
-			self.slots
-				.iter()
-				.position(|s| s.valid && !s.dirty && !s.dirty_nonglobal && s.tlb_key == tlb_key)
+			let mut clean_slot = None;
+			for (i, &k) in self.slot_keys.iter().enumerate() {
+				if k == tlb_key && self.slots[i].valid {
+					key_match_slot = Some(i);
+					if !self.slots[i].dirty && !self.slots[i].dirty_nonglobal {
+						clean_slot = Some(i);
+					}
+					break;
+				}
+			}
+			clean_slot
 		};
 		if let Some(si) = slot_idx {
 			let (cached_lp, cached_pp) = self.slots[si].code_page_cache[slot];
 			if cached_lp == lp {
-				return Some(cached_pp);
+				return (Some(cached_pp), key_match_slot);
 			}
 		} else if self.last_code_tlb_key == tlb_key {
 			let (cached_lp, cached_pp) = self.code_page_cache[slot];
 			if cached_lp == lp {
-				return Some(cached_pp);
+				return (Some(cached_pp), key_match_slot);
 			}
 		} else {
 			self.code_page_cache = [(u64::MAX, 0); CODE_PAGE_CACHE_SIZE];
@@ -837,7 +850,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				Ok(p) => p & !0xFFF,
 				Err(_) => {
 					cpu.sys.cr2 = cr2;
-					return None;
+					return (None, key_match_slot);
 				}
 			}
 		};
@@ -846,7 +859,17 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		} else {
 			self.code_page_cache[slot] = (lp, phys_page);
 		}
-		Some(phys_page)
+		(Some(phys_page), key_match_slot)
+	}
+
+	fn translate_code_page_with_key(
+		&mut self,
+		cpu: &mut Cpu,
+		board: &mut Board,
+		lin: u64,
+		tlb_key: TlbKey,
+	) -> Option<u64> {
+		self.translate_code_page_with_key_slot(cpu, board, lin, tlb_key).0
 	}
 
 	fn translate_code_page_cached(&mut self, cpu: &mut Cpu, board: &mut Board, lin: u64) -> Option<u64> {
@@ -2198,8 +2221,10 @@ impl BlockExecutor for JitExecutor {
 				false
 			}
 		};
+		let mut pre_matched_slot: Option<usize> = None;
 		if !hot_jmp_hit && !self.profile && max > 0 {
-			let code_page = self.translate_code_page_with_key(cpu, board, lin, cur_tlb_key);
+			let (code_page, m_slot) = self.translate_code_page_with_key_slot(cpu, board, lin, cur_tlb_key);
+			pre_matched_slot = m_slot;
 			let Some(code_page) = code_page else {
 				self.record_interp_miss(cpu, apic_id, PendingTlbAction::None);
 				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
@@ -2273,15 +2298,18 @@ impl BlockExecutor for JitExecutor {
 				self.hot_jmp_misses += 1;
 			}
 			let prev_slot = self.active_slot;
-			let slot_idx = if self.slots[self.active_slot].valid && self.slots[self.active_slot].tlb_key == cur_tlb_key {
+			let slot_idx = if let Some(idx) = pre_matched_slot {
+				idx
+			} else if self.slot_keys[self.active_slot] == cur_tlb_key && self.slots[self.active_slot].valid {
 				self.active_slot
-			} else if let Some(idx) = self.slots.iter().position(|s| s.valid && s.tlb_key == cur_tlb_key) {
+			} else if let Some(idx) = self.slot_keys.iter().enumerate().find_map(|(i, &k)| (k == cur_tlb_key && self.slots[i].valid).then_some(i)) {
 				idx
 			} else if let Some(idx) = self.slots.iter().position(|s| !s.valid) {
 				idx
 			} else if self.slots.len() < TLB_SLOTS {
 				let idx = self.slots.len();
 				self.slots.push(TlbSlot::new());
+				self.slot_keys.push((u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0));
 				idx
 			} else {
 				self.slots.iter().enumerate().min_by_key(|(_, s)| s.last_used).map(|(i, _)| i).unwrap_or(0)
@@ -2291,11 +2319,12 @@ impl BlockExecutor for JitExecutor {
 			}
 			self.switch_to_slot(slot_idx);
 			self.slots[slot_idx].last_used = tick;
-			if self.slots[slot_idx].dirty || !self.slots[slot_idx].valid || self.slots[slot_idx].tlb_key != cur_tlb_key {
+			if self.slots[slot_idx].dirty || !self.slots[slot_idx].valid || self.slot_keys[slot_idx] != cur_tlb_key {
 				self.flush_active_slot();
 				self.bump_active_jmp_gen();
 				let s = &mut self.slots[slot_idx];
 				s.tlb_key = cur_tlb_key;
+				self.slot_keys[slot_idx] = cur_tlb_key;
 				s.jmp_key = cur_jmp_key;
 				s.dirty = false;
 				s.dirty_nonglobal = false;
