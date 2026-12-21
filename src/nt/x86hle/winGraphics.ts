@@ -8,6 +8,22 @@
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
 import type { HleImportRegistry } from './peLoader';
+import {
+	wasmD2dBlendPixel,
+	wasmD2dDrawLine,
+	wasmD2dFillRect,
+	wasmMat4Frustum,
+	wasmMat4Identity,
+	wasmMat4LookAt,
+	wasmMat4Multiply,
+	wasmMat4Ortho,
+	wasmMat4Rotate,
+	wasmMat4Scale,
+	wasmMat4TransformVec4,
+	wasmMat4Translate,
+	wasmRasterizeLineScreen,
+	wasmRasterizeTriangleScreen,
+} from './winGraphicsWasm';
 
 export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
@@ -77,7 +93,9 @@ function clampByte(v: number): number {
 // ---------------------------------------------------------------------------
 // Column-major 4x4 matrix math (OpenGL convention: m[col * 4 + row])
 // ---------------------------------------------------------------------------
-function mat4Identity(): Float32Array {
+export function mat4Identity(): Float32Array {
+	const w = wasmMat4Identity();
+	if (w) return w;
 	const m = new Float32Array(16);
 	m[0] = 1;
 	m[5] = 1;
@@ -86,7 +104,9 @@ function mat4Identity(): Float32Array {
 	return m;
 }
 
-function mat4Multiply(a: Float32Array, b: Float32Array): Float32Array {
+export function mat4Multiply(a: Float32Array, b: Float32Array): Float32Array {
+	const w = wasmMat4Multiply(a, b);
+	if (w) return w;
 	const out = new Float32Array(16);
 	for (let col = 0; col < 4; col++) {
 		const b0 = b[col * 4 + 0];
@@ -101,13 +121,15 @@ function mat4Multiply(a: Float32Array, b: Float32Array): Float32Array {
 	return out;
 }
 
-function mat4TransformVec4(
+export function mat4TransformVec4(
 	m: Float32Array,
 	x: number,
 	y: number,
 	z: number,
 	w: number,
 ): [number, number, number, number] {
+	const wr = wasmMat4TransformVec4(m, x, y, z, w);
+	if (wr) return wr;
 	return [
 		m[0] * x + m[4] * y + m[8] * z + m[12] * w,
 		m[1] * x + m[5] * y + m[9] * z + m[13] * w,
@@ -116,7 +138,7 @@ function mat4TransformVec4(
 	];
 }
 
-function mat4Ortho(
+export function mat4Ortho(
 	left: number,
 	right: number,
 	bottom: number,
@@ -124,6 +146,8 @@ function mat4Ortho(
 	zNear: number,
 	zFar: number,
 ): Float32Array {
+	const w = wasmMat4Ortho(left, right, bottom, top, zNear, zFar);
+	if (w) return w;
 	const m = new Float32Array(16);
 	const rl = right - left || 1;
 	const tb = top - bottom || 1;
@@ -138,7 +162,7 @@ function mat4Ortho(
 	return m;
 }
 
-function mat4Frustum(
+export function mat4Frustum(
 	left: number,
 	right: number,
 	bottom: number,
@@ -146,6 +170,8 @@ function mat4Frustum(
 	zNear: number,
 	zFar: number,
 ): Float32Array {
+	const w = wasmMat4Frustum(left, right, bottom, top, zNear, zFar);
+	if (w) return w;
 	const m = new Float32Array(16);
 	const rl = right - left || 1;
 	const tb = top - bottom || 1;
@@ -160,7 +186,9 @@ function mat4Frustum(
 	return m;
 }
 
-function mat4Translate(x: number, y: number, z: number): Float32Array {
+export function mat4Translate(x: number, y: number, z: number): Float32Array {
+	const w = wasmMat4Translate(x, y, z);
+	if (w) return w;
 	const m = mat4Identity();
 	m[12] = x;
 	m[13] = y;
@@ -168,7 +196,9 @@ function mat4Translate(x: number, y: number, z: number): Float32Array {
 	return m;
 }
 
-function mat4Scale(x: number, y: number, z: number): Float32Array {
+export function mat4Scale(x: number, y: number, z: number): Float32Array {
+	const w = wasmMat4Scale(x, y, z);
+	if (w) return w;
 	const m = mat4Identity();
 	m[0] = x;
 	m[5] = y;
@@ -176,7 +206,9 @@ function mat4Scale(x: number, y: number, z: number): Float32Array {
 	return m;
 }
 
-function mat4Rotate(angleDeg: number, x: number, y: number, z: number): Float32Array {
+export function mat4Rotate(angleDeg: number, x: number, y: number, z: number): Float32Array {
+	const w = wasmMat4Rotate(angleDeg, x, y, z);
+	if (w) return w;
 	const len = Math.hypot(x, y, z);
 	if (len === 0) return mat4Identity();
 	const nx = x / len;
@@ -199,7 +231,7 @@ function mat4Rotate(angleDeg: number, x: number, y: number, z: number): Float32A
 	return m;
 }
 
-function mat4LookAt(
+export function mat4LookAt(
 	eyeX: number,
 	eyeY: number,
 	eyeZ: number,
@@ -210,6 +242,8 @@ function mat4LookAt(
 	upY: number,
 	upZ: number,
 ): Float32Array {
+	const w = wasmMat4LookAt(eyeX, eyeY, eyeZ, centerX, centerY, centerZ, upX, upY, upZ);
+	if (w) return w;
 	let fx = centerX - eyeX;
 	let fy = centerY - eyeY;
 	let fz = centerZ - eyeZ;
@@ -554,12 +588,13 @@ function edgeFn(ax: number, ay: number, bx: number, by: number, px: number, py: 
 	return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
 }
 
-function rasterizeTriangleScreen(
+export function rasterizeTriangleScreen(
 	target: RasterTarget,
 	v0: ScreenVertex,
 	v1: ScreenVertex,
 	v2: ScreenVertex,
 ): void {
+	if (wasmRasterizeTriangleScreen(target, v0, v1, v2)) return;
 	let area = edgeFn(v0.sx, v0.sy, v1.sx, v1.sy, v2.sx, v2.sy);
 	if (Math.abs(area) < 1e-6) return;
 
@@ -639,7 +674,8 @@ function rasterizeTriangleScreen(
 	}
 }
 
-function rasterizeLineScreen(target: RasterTarget, v0: ScreenVertex, v1: ScreenVertex): void {
+export function rasterizeLineScreen(target: RasterTarget, v0: ScreenVertex, v1: ScreenVertex): void {
+	if (wasmRasterizeLineScreen(target, v0, v1)) return;
 	let x0 = Math.round(v0.sx);
 	let y0 = Math.round(v0.sy);
 	const x1 = Math.round(v1.sx);
@@ -1404,7 +1440,7 @@ const D2D_FONT_5X7: Record<string, number[]> = {
 	Z: [31, 1, 2, 4, 8, 16, 31],
 };
 
-function d2dBlendPixel(
+export function d2dBlendPixel(
 	rgba: Uint8Array,
 	width: number,
 	height: number,
@@ -1415,6 +1451,7 @@ function d2dBlendPixel(
 	b: number,
 	a: number,
 ): void {
+	if (wasmD2dBlendPixel(rgba, width, height, x, y, r, g, b, a)) return;
 	const px = x | 0;
 	const py = y | 0;
 	if (px < 0 || py < 0 || px >= width || py >= height) return;
@@ -1439,7 +1476,7 @@ function d2dBlendPixel(
 	rgba[idx + 3] = clampByte(Math.round(clamp01(sa + da * inv) * 255));
 }
 
-function d2dFillRect(
+export function d2dFillRect(
 	rt: D2D1RenderTargetObj,
 	left: number,
 	top: number,
@@ -1447,6 +1484,7 @@ function d2dFillRect(
 	bottom: number,
 	brush: D2D1BrushObj,
 ): void {
+	if (wasmD2dFillRect(rt.rgba, rt.width, rt.height, left, top, right, bottom, brush.r, brush.g, brush.b, brush.a * brush.opacity)) return;
 	const x0 = Math.max(0, Math.floor(Math.min(left, right)));
 	const y0 = Math.max(0, Math.floor(Math.min(top, bottom)));
 	const x1 = Math.min(rt.width, Math.ceil(Math.max(left, right)));
@@ -1459,7 +1497,7 @@ function d2dFillRect(
 	}
 }
 
-function d2dDrawLine(
+export function d2dDrawLine(
 	rt: D2D1RenderTargetObj,
 	x0f: number,
 	y0f: number,
@@ -1468,6 +1506,7 @@ function d2dDrawLine(
 	brush: D2D1BrushObj,
 	strokeWidth: number,
 ): void {
+	if (wasmD2dDrawLine(rt.rgba, rt.width, rt.height, x0f, y0f, x1f, y1f, brush.r, brush.g, brush.b, brush.a * brush.opacity, strokeWidth)) return;
 	let x0 = Math.round(x0f);
 	let y0 = Math.round(y0f);
 	const x1 = Math.round(x1f);

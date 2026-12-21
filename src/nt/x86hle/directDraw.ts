@@ -8,6 +8,7 @@ import type { X86Cpu } from './cpu';
 import type { GdiEngine } from './gdi';
 import { createSurface } from './gdi';
 import type { GuestMemory } from './memory';
+import { wasmDdBlit, wasmDdFill } from './directDrawWasm';
 
 export interface DirectDrawWindowTarget {
 	hwnd: number;
@@ -301,7 +302,7 @@ interface DdPalette {
 	users: Set<DdSurface>;
 }
 
-interface DdRect {
+export interface DdRect {
 	left: number;
 	top: number;
 	right: number;
@@ -508,6 +509,8 @@ export function ddBlit(
 	clip: DdRect,
 	opts: DdBlitOptions = {},
 ): DdRect | null {
+	const wasmResult = wasmDdBlit(mem, dst, dstRect, src, srcRect, clip, opts);
+	if (wasmResult !== undefined) return wasmResult;
 	const dw = dstRect.right - dstRect.left;
 	const dh = dstRect.bottom - dstRect.top;
 	const sw = srcRect.right - srcRect.left;
@@ -628,6 +631,8 @@ export function ddBlit(
 }
 
 export function ddFill(mem: GuestMemory, dst: DdBlitSurface, rect: DdRect, raw: number): DdRect | null {
+	const wasmResult = wasmDdFill(mem, dst, rect, raw);
+	if (wasmResult !== undefined) return wasmResult;
 	const c = intersect(rect, { left: 0, top: 0, right: dst.width, bottom: dst.height });
 	if (!c) return null;
 	const v = pixelView(mem, dst.pf.bpp);

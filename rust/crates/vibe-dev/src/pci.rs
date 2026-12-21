@@ -23,6 +23,15 @@ pub struct PciDevice {
 	pub bars: Vec<Bar>,
 }
 
+/// Default PCI I/O bases and IRQ for Intel ICH AC97 (8086:2415) at slot 00:06.0.
+pub const AC97_DEFAULT_NAM_BASE: u16 = 0xC500;
+pub const AC97_DEFAULT_NABM_BASE: u16 = 0xC600;
+pub const AC97_DEFAULT_IRQ: u8 = 11;
+
+/// Declared QEMU/VirtIO subsystem vendor and device IDs for PIIX3 UHCI (00:01.2, 8086:7020).
+pub const UHCI_SUBSYSTEM_VENDOR_ID: u16 = 0x1AF4;
+pub const UHCI_SUBSYSTEM_ID: u16 = 0x1100;
+
 /// BAR layout of the devices pci.ts creates: (slot, func, [(bar index, size, io, prefetchable)]).
 fn bar_layout(slot: u8, func: u8, vendor: u16, device: u16, vram: u32) -> Vec<(u8, u32, bool, bool)> {
 	match (slot, func) {
@@ -38,6 +47,16 @@ fn bar_layout(slot: u8, func: u8, vendor: u16, device: u16, vram: u32) -> Vec<(u
 		}
 		(4, 0) => vec![(5, crate::ahci::MMIO_SIZE, false, false)],
 		(5, 0) => vec![(0, crate::vbox_vmmdev::IO_SIZE as u32, true, false), (1, crate::vbox_vmmdev::MMIO_SIZE, false, false)],
+		(6, 0) => {
+			if (vendor, device) == (crate::ac97::VENDOR_ID, crate::ac97::DEVICE_ID) {
+				vec![
+					(0, crate::ac97::NAM_IO_SIZE as u32, true, false),
+					(1, crate::ac97::NABM_IO_SIZE as u32, true, false),
+				]
+			} else {
+				vec![]
+			}
+		}
 		_ => vec![],
 	}
 }
@@ -209,8 +228,8 @@ impl PciBus {
 			0x00,
 			0x0005,
 			0x0280,
-			0x8086,
-			0x7020,
+			UHCI_SUBSYSTEM_VENDOR_ID,
+			UHCI_SUBSYSTEM_ID,
 			10,
 			4,
 			&[(4, crate::usb_tablet::IO_BASE as u32, crate::usb_tablet::IO_SIZE as u32, true, false)],
@@ -328,6 +347,28 @@ impl PciBus {
 				],
 			);
 		}
+		// 00:06.0: Intel 82801AA (ICH) AC'97 Audio Controller (8086:2415, class 0x040100, INTA#)
+		self.push_device_spec(
+			6,
+			0,
+			crate::ac97::VENDOR_ID,
+			crate::ac97::DEVICE_ID,
+			crate::ac97::REVISION_ID,
+			((crate::ac97::CLASS_CODE >> 16) & 0xFF) as u8,
+			((crate::ac97::CLASS_CODE >> 8) & 0xFF) as u8,
+			(crate::ac97::CLASS_CODE & 0xFF) as u8,
+			0x00,
+			0x0005, // IO Space + Bus Master enable
+			0x0290, // Fast back-to-back + Medium devsel + Capabilities list
+			crate::ac97::SUBSYSTEM_VENDOR_ID,
+			crate::ac97::SUBSYSTEM_ID,
+			AC97_DEFAULT_IRQ,
+			crate::ac97::INT_PIN,
+			&[
+				(0, AC97_DEFAULT_NAM_BASE as u32, crate::ac97::NAM_IO_SIZE as u32, true, false),
+				(1, AC97_DEFAULT_NABM_BASE as u32, crate::ac97::NABM_IO_SIZE as u32, true, false),
+			],
+		);
 	}
 
 	pub fn import_state(&mut self, v: &Value, vram: u32) {
@@ -343,6 +384,12 @@ impl PciBus {
 				let probing: Vec<u64> = d["probingBars"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).collect()).unwrap_or_default();
 				let vendor = u16::from_le_bytes([config[0], config[1]]);
 				let device = u16::from_le_bytes([config[2], config[3]]);
+				// Re-stamp the declared UHCI subsystem ID (1AF4:1100) so older snapshots
+				// carrying stale 8086:7020 bytes still match Windows XP's registry binding.
+				if bus == 0 && slot == 1 && func == 2 && vendor == 0x8086 && device == 0x7020 {
+					config[0x2C..0x2E].copy_from_slice(&UHCI_SUBSYSTEM_VENDOR_ID.to_le_bytes());
+					config[0x2E..0x30].copy_from_slice(&UHCI_SUBSYSTEM_ID.to_le_bytes());
+				}
 				let bars = bar_layout(slot, func, vendor, device, vram)
 					.into_iter()
 					.map(|(i, size, io, pf)| {
@@ -387,6 +434,39 @@ impl PciBus {
 		let before = self.devices.len();
 		self.devices.retain(|d| d.vendor_device() != (crate::vbox_vmmdev::VENDOR_ID, crate::vbox_vmmdev::DEVICE_ID));
 		self.devices.len() != before
+	}
+
+	/// Ensures Intel ICH AC'97 (8086:2415) is present at slot 00:06.0 after restoring
+	/// older snapshots whose serialized PCI table predates AC'97.
+	pub fn ensure_ac97(&mut self) -> bool {
+		if self.devices.iter().any(|d| {
+			(d.bus == 0 && d.slot == 6 && d.func == 0)
+				|| d.vendor_device() == (crate::ac97::VENDOR_ID, crate::ac97::DEVICE_ID)
+		}) {
+			return false;
+		}
+		self.push_device_spec(
+			6,
+			0,
+			crate::ac97::VENDOR_ID,
+			crate::ac97::DEVICE_ID,
+			crate::ac97::REVISION_ID,
+			((crate::ac97::CLASS_CODE >> 16) & 0xFF) as u8,
+			((crate::ac97::CLASS_CODE >> 8) & 0xFF) as u8,
+			(crate::ac97::CLASS_CODE & 0xFF) as u8,
+			0x00,
+			0x0005, // IO Space + Bus Master enable
+			0x0290, // Fast back-to-back + Medium devsel + Capabilities list
+			crate::ac97::SUBSYSTEM_VENDOR_ID,
+			crate::ac97::SUBSYSTEM_ID,
+			AC97_DEFAULT_IRQ,
+			crate::ac97::INT_PIN,
+			&[
+				(0, AC97_DEFAULT_NAM_BASE as u32, crate::ac97::NAM_IO_SIZE as u32, true, false),
+				(1, AC97_DEFAULT_NABM_BASE as u32, crate::ac97::NABM_IO_SIZE as u32, true, false),
+			],
+		);
+		true
 	}
 
 	fn target(&mut self, port: u16) -> Option<(usize, u8)> {
@@ -454,5 +534,55 @@ impl PciBus {
 impl Default for PciBus {
 	fn default() -> Self {
 		Self::new()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn ensure_ac97_attaches_after_import_without_duplicates() {
+		let mut pci = PciBus::new();
+		pci.import_state(&serde_json::json!({"configAddress": 0, "devices": []}), 0);
+		assert!(pci.device(6, 0).is_none());
+		assert!(pci.ensure_ac97());
+		let dev = pci.device(6, 0).expect("AC97 should be attached at 00:06.0");
+		assert_eq!(dev.vendor_device(), (crate::ac97::VENDOR_ID, crate::ac97::DEVICE_ID));
+		assert!(!pci.ensure_ac97());
+		assert_eq!(
+			pci.devices.iter().filter(|d| d.vendor_device() == (crate::ac97::VENDOR_ID, crate::ac97::DEVICE_ID)).count(),
+			1
+		);
+	}
+
+	#[test]
+	fn import_state_preserves_uhci_subsystem_id() {
+		use base64::Engine;
+		let mut cfg = [0u8; 256];
+		cfg[0x00..0x02].copy_from_slice(&0x8086u16.to_le_bytes());
+		cfg[0x02..0x04].copy_from_slice(&0x7020u16.to_le_bytes());
+		// Stale snapshot subsystem ID 8086:7020 and BAR4 0xC201.
+		cfg[0x20..0x24].copy_from_slice(&0xC201u32.to_le_bytes());
+		cfg[0x2C..0x2E].copy_from_slice(&0x8086u16.to_le_bytes());
+		cfg[0x2E..0x30].copy_from_slice(&0x7020u16.to_le_bytes());
+		let state = serde_json::json!({
+			"configAddress": 0,
+			"devices": [{
+				"bus": 0,
+				"slot": 1,
+				"func": 2,
+				"config": base64::engine::general_purpose::STANDARD.encode(cfg),
+				"probingBars": [],
+			}],
+		});
+		let mut pci = PciBus::new();
+		pci.import_state(&state, 0);
+		let uhci = pci.device(1, 2).expect("UHCI should be present at 00:01.2");
+		assert_eq!(uhci.vendor_device(), (0x8086, 0x7020));
+		assert_eq!(u16::from_le_bytes([uhci.config[0x2C], uhci.config[0x2D]]), UHCI_SUBSYSTEM_VENDOR_ID);
+		assert_eq!(u16::from_le_bytes([uhci.config[0x2E], uhci.config[0x2F]]), UHCI_SUBSYSTEM_ID);
+		// Other imported bytes (e.g. BAR4) stay intact.
+		assert_eq!(u32::from_le_bytes([uhci.config[0x20], uhci.config[0x21], uhci.config[0x22], uhci.config[0x23]]), 0xC201);
 	}
 }

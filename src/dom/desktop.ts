@@ -8,6 +8,9 @@ import { browserErrorPage, launchBrowser, mountProxiedWebview, setBrowserHost } 
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { setPythonGuiHost } from './pythonGuiHost';
 import { setQemuCliDesktopApi } from './vibebox/qemuCli';
+import { activeVmSessions } from './vibebox/session';
+import { getMountedVmDisk } from './vmDiskMount';
+import { createMountedDiskSource, type ExplorerFsSource } from '../nt/explorer/explorerFsBridge';
 import { computeDesktopResizeBounds } from './vibebox/windowSizing';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
 import { initCursorTheme } from './cursorTheme';
@@ -1931,7 +1934,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				const iframe = create('iframe', 'vo-web-app-frame');
 				iframe.title = title;
 				iframe.referrerPolicy = 'no-referrer';
-				iframe.allow = 'clipboard-read; clipboard-write; fullscreen';
+				iframe.allow = 'pointer-lock; autoplay; gamepad; fullscreen; clipboard-read; clipboard-write; accelerometer; gyroscope; xr-spatial-tracking; microphone; camera; display-capture; screen-wake-lock; encrypted-media; midi; usb; hid; serial; web-share';
+				iframe.allowFullscreen = true;
 				win.content.append(iframe);
 				let closed = false;
 				let detach = () => {};
@@ -1993,6 +1997,36 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		});
 	};
 
+	const resolveGuestFsSource = (presetKey?: string): ExplorerFsSource | null => {
+		const norm = presetKey?.trim().toLowerCase() ?? '';
+		const matchesPreset = (id: string, cfgPreset?: string): boolean => {
+			if (!norm) return true;
+			const idL = id.toLowerCase();
+			const cfgL = (cfgPreset ?? '').toLowerCase();
+			return (
+				idL === norm ||
+				idL === `vibedos-${norm}` ||
+				cfgL === norm ||
+				cfgL === `vibedos-${norm}` ||
+				(norm === 'winxp' && (idL.includes('winxp') || cfgL.includes('winxp')))
+			);
+		};
+		for (const [id, session] of activeVmSessions) {
+			if (matchesPreset(id, session.config?.presetKey)) {
+				const src = session.getGuestFsSource?.() ?? null;
+				if (src) return src;
+			}
+		}
+		const candidates = norm
+			? [norm, `vibedos-${norm}`, 'vibedos-winxp', 'vibedos-winxp-x64']
+			: ['vibedos-winxp', 'vibedos-winxp-x64'];
+		for (const id of candidates) {
+			const mount = getMountedVmDisk(id);
+			if (mount) return createMountedDiskSource(mount);
+		}
+		return null;
+	};
+
 	const api: DesktopAPI = {
 		openWindow,
 		openWebApp,
@@ -2003,6 +2037,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		installWebApp: async (url, kind, doc) => { await installSite(url, kind, doc); },
 		changeWallpaper,
 		getWallpaper: () => savedWallpaper,
+		getGuestFsSource: resolveGuestFsSource,
 		panel: {
 			listItems: () => docklike?.listItems() ?? [],
 			pin: (id, value) => {docklike?.pin(id, value);},

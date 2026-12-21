@@ -8,6 +8,10 @@ import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import { domCodeToPs2Scancodes } from './vibeDosProtocol';
 import { vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
+import { getMountedVmDisk } from '../vmDiskMount';
+import { createMountedDiskSource, type ExplorerFsSource } from '../../nt/explorer/explorerFsBridge';
+import { ensureOsWasmModulesInitialized } from '../../nt/x86hle/osWasmInit';
+import { preloadExplorerWasm } from './explorerWasmHost';
 import {
 	altSpaceShortcutScancode,
 	ctrlShiftEscShortcutScancode,
@@ -835,27 +839,6 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 			maxW: 48,
 			maxH: 48,
 		},
-		{
-			iconId: 50,
-			name: 'vapp-notepadpp',
-			urls: appIconUrls('vapp-notepadpp', isClassic32 || isWin31 ? 32 : 48),
-			maxW: isClassic32 || isWin31 ? 32 : 48,
-			maxH: isClassic32 || isWin31 ? 32 : 48,
-		},
-		{
-			iconId: 51,
-			name: 'vapp-dev-cpp',
-			urls: appIconUrls('vapp-dev-cpp', isClassic32 || isWin31 ? 32 : 48),
-			maxW: isClassic32 || isWin31 ? 32 : 48,
-			maxH: isClassic32 || isWin31 ? 32 : 48,
-		},
-		{
-			iconId: 52,
-			name: 'vapp-idafree',
-			urls: appIconUrls('vapp-idafree', isClassic32 || isWin31 ? 32 : 48),
-			maxW: isClassic32 || isWin31 ? 32 : 48,
-			maxH: isClassic32 || isWin31 ? 32 : 48,
-		},
 		...(editionId === 7 || editionId === 8
 			? [
 					{ iconId: 27, name: 'aero-cap-min-normal', urls: ['/icons/windows-real/win7-aero/caption-min-normal.png'], maxW: 32, maxH: 24 },
@@ -976,9 +959,6 @@ export function smallIconSpecsForEdition(editionId: number): NativeIconSpec[] {
 		{ iconId: 17, name: 'hard-disk', urls: small('hard-disk'), maxW: 16, maxH: 16 },
 		{ iconId: 18, name: 'cd-drive', urls: small('cd-drive'), maxW: 16, maxH: 16 },
 		{ iconId: 19, name: 'floppy', urls: small('floppy'), maxW: 16, maxH: 16 },
-		{ iconId: 50, name: 'vapp-notepadpp', urls: appIconUrls('vapp-notepadpp', 16), maxW: 16, maxH: 16 },
-		{ iconId: 51, name: 'vapp-dev-cpp', urls: appIconUrls('vapp-dev-cpp', 16), maxW: 16, maxH: 16 },
-		{ iconId: 52, name: 'vapp-idafree', urls: appIconUrls('vapp-idafree', 16), maxW: 16, maxH: 16 },
 	];
 }
 
@@ -2330,6 +2310,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		try {
 			const editionId = nativeWinEditionIdForVm(this.config);
 			this.editionId = editionId;
+			void ensureOsWasmModulesInitialized({ resolveUrl: assetUrl });
+			void preloadExplorerWasm(undefined, assetUrl);
 			this.lastWallpaperPreset = 0;
 			const initialWallpaperUrl = wallpaperUrlForEdition(editionId);
 			const initialWallpaperDecode = initialWallpaperUrl
@@ -4205,6 +4187,11 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		if (!this.restoreNativeSnapshot(new Uint8Array(buf))) {
 			throw new Error('vibeDOS Native failed to restore VBS2 snapshot.');
 		}
+	}
+
+	getGuestFsSource(): ExplorerFsSource | null {
+		const mount = getMountedVmDisk(this.vmId);
+		return mount ? createMountedDiskSource(mount) : null;
 	}
 
 	getStats(): VmSessionStats {

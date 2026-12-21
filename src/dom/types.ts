@@ -116,6 +116,7 @@ export interface DesktopAPI {
 	installWebApp?(url: string, kind: 'stomp' | 'pwa', doc?: Document | null): Promise<void>;
 	changeWallpaper(value: string): void;
 	getWallpaper(): string;
+	getGuestFsSource?(presetKey?: string): import('../nt/explorer/explorerFsBridge').ExplorerFsSource | null;
 	panel?: {
 		listItems(): Array<{
 			id: string;

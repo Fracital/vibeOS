@@ -3486,25 +3486,25 @@ impl PowerShellEngine {
     /// Create a new PowerShell engine populated with realistic Windows VFS,
     /// Registry hives, processes, services, environment variables, and aliases.
     pub fn new() -> Self {
-        let home = String::from("C:\\Users\\Administrator");
+        let home = String::from("C:\\Users\\Darcy Reed");
         let cwd = home.clone();
 
         let mut env = BTreeMap::new();
-        env.insert(String::from("USERNAME"), String::from("Administrator"));
+        env.insert(String::from("USERNAME"), String::from("Darcy Reed"));
         env.insert(String::from("COMPUTERNAME"), String::from("VIBEDOS-PC"));
         env.insert(String::from("USERDOMAIN"), String::from("VIBEDOS-PC"));
         env.insert(String::from("USERPROFILE"), home.clone());
         env.insert(String::from("HOMEDRIVE"), String::from("C:"));
-        env.insert(String::from("HOMEPATH"), String::from("\\Users\\Administrator"));
+        env.insert(String::from("HOMEPATH"), String::from("\\Users\\Darcy Reed"));
         env.insert(String::from("SystemRoot"), String::from("C:\\Windows"));
         env.insert(String::from("windir"), String::from("C:\\Windows"));
         env.insert(
             String::from("TEMP"),
-            String::from("C:\\Users\\Administrator\\AppData\\Local\\Temp"),
+            String::from("C:\\Users\\Darcy Reed\\AppData\\Local\\Temp"),
         );
         env.insert(
             String::from("TMP"),
-            String::from("C:\\Users\\Administrator\\AppData\\Local\\Temp"),
+            String::from("C:\\Users\\Darcy Reed\\AppData\\Local\\Temp"),
         );
         env.insert(String::from("OS"), String::from("Windows_NT"));
         env.insert(String::from("PROCESSOR_ARCHITECTURE"), String::from("AMD64"));
@@ -3759,13 +3759,13 @@ impl PowerShellEngine {
         let dirs = [
             "C:\\",
             "C:\\Users",
-            "C:\\Users\\Administrator",
-            "C:\\Users\\Administrator\\Desktop",
-            "C:\\Users\\Administrator\\Documents",
-            "C:\\Users\\Administrator\\Downloads",
-            "C:\\Users\\Administrator\\AppData",
-            "C:\\Users\\Administrator\\AppData\\Local",
-            "C:\\Users\\Administrator\\AppData\\Local\\Temp",
+            "C:\\Users\\Darcy Reed",
+            "C:\\Users\\Darcy Reed\\Desktop",
+            "C:\\Users\\Darcy Reed\\Documents",
+            "C:\\Users\\Darcy Reed\\Downloads",
+            "C:\\Users\\Darcy Reed\\AppData",
+            "C:\\Users\\Darcy Reed\\AppData\\Local",
+            "C:\\Users\\Darcy Reed\\AppData\\Local\\Temp",
             "C:\\Windows",
             "C:\\Windows\\System32",
             "C:\\Windows\\System32\\WindowsPowerShell",
@@ -3801,7 +3801,7 @@ impl PowerShellEngine {
             },
         );
         vfs.insert(
-            String::from("C:\\Users\\Administrator\\Documents\\readme.txt"),
+            String::from("C:\\Users\\Darcy Reed\\Documents\\readme.txt"),
             VfsEntry {
                 is_dir: false,
                 content: String::from("Welcome to PowerShell on vibeOS.\nType Get-Help or Get-Command to explore cmdlets.\n"),
@@ -3884,7 +3884,7 @@ impl PowerShellEngine {
         }
     }
 
-    /// Return the current PowerShell prompt string (e.g. `PS C:\Users\Administrator> `).
+    /// Return the current PowerShell prompt string (e.g. `PS C:\Users\Darcy Reed> `).
     pub fn prompt(&self) -> String {
         format!("PS {}> ", self.cwd)
     }
@@ -4746,7 +4746,7 @@ impl PowerShellEngine {
                 self.env
                     .get("USERNAME")
                     .cloned()
-                    .unwrap_or_else(|| String::from("Administrator")),
+                    .unwrap_or_else(|| String::from("Darcy Reed")),
             )),
             ("environment", "machinename") => Ok(PsValue::Str(
                 self.env
@@ -7541,7 +7541,7 @@ mod tests {
         assert_eq!(ps.execute("[Math]::Round(3.7)").text, "4");
         assert!(ps.execute("[Math]::PI").text.starts_with("3.14159"));
         assert_eq!(ps.execute("[Environment]::ProcessorCount").text, "4");
-        assert_eq!(ps.execute("[Environment]::UserName").text, "Administrator");
+        assert_eq!(ps.execute("[Environment]::UserName").text, "Darcy Reed");
         assert_eq!(ps.execute("[Environment]::MachineName").text, "VIBEDOS-PC");
         let os = ps.execute("[Environment]::OSVersion");
         assert!(os.text.contains("Win32NT"));
@@ -7628,7 +7628,7 @@ mod tests {
         assert_eq!(ps.execute("'abc123' -match '\\d+'").text, "True");
         assert_eq!(ps.execute("@(1, 2, 3) -contains 2").text, "True");
         assert_eq!(ps.execute("2 -in @(1, 2, 3)").text, "True");
-        assert_eq!(ps.execute("$env:USERNAME").text, "Administrator");
+        assert_eq!(ps.execute("$env:USERNAME").text, "Darcy Reed");
     }
 
     #[test]

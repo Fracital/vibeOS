@@ -148,8 +148,8 @@ test('win32Hle: HtmlHelpW delegates to onOpenHelp and ShellAboutW uses authentic
 	assert.equal(msgBoxes.length, 0);
 	assert.equal(win32.messageBoxes.length, 1);
 	assert.equal(win32.messageBoxes[0].caption, 'About Windows');
-	assert.ok(win32.messageBoxes[0].text.includes('Version 5.1 (Build 2600.xpsp_sp3_gdr.100427-1636 : Service Pack 3)'));
-	assert.ok(win32.messageBoxes[0].text.includes('Copyright (C) 1981-2001 Microsoft Corporation'));
+	assert.ok(win32.messageBoxes[0].text.includes('Version 5.1 (Build 2600 : Service Pack 3)'));
+	assert.ok(win32.messageBoxes[0].text.includes('Copyright (C) Microsoft Corporation. All rights reserved.'));
 	assert.ok(win32.messageBoxes[0].text.includes('End-User License Agreement'));
 	assert.ok(!win32.messageBoxes[0].text.includes('LiberNT'));
 

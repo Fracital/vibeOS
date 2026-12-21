@@ -635,6 +635,13 @@ class PeBufferMemory {
 		this.byteLength = Math.max(info.sizeOfImage, rsrcEnd, bytes.byteLength);
 	}
 
+	// ResourceTable checks every directory and data entry with isMapped first; without
+	// it the constructor throws and parseMsstylesPe returns isValidPe: false
+	isMapped(rva: number, length: number): boolean {
+		const off = rvaToFileOffset(rva >>> 0, this.sections);
+		return off !== null && off + Math.max(0, length) <= this.bytes.byteLength;
+	}
+
 	readU16(rva: number): number {
 		const off = rvaToFileOffset(rva >>> 0, this.sections);
 		if (off === null || off + 2 > this.bytes.byteLength) return 0;

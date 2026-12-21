@@ -218,12 +218,30 @@ fn host_latin1_decode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgume
 	rv.set(s.into());
 }
 
-/// Extent packs: read from the shared pack cache (the same file names as
-/// tooling/record-vm-boot-manifest.mjs uses), downloading a missing pack with curl, and
-/// decompressed here so the JS side never runs its brotli decoder.
-pub fn load_pack(url: &str) -> Option<Vec<u8>> {
+/// Read-only pack bytes backed by either an mmap'd decompressed sidecar file or an owned Vec.
+pub enum PackBuf {
+	Mapped(memmap2::Mmap),
+	Owned(Vec<u8>),
+}
+
+impl std::ops::Deref for PackBuf {
+	type Target = [u8];
+	fn deref(&self) -> &[u8] {
+		match self {
+			PackBuf::Mapped(m) => m,
+			PackBuf::Owned(v) => v,
+		}
+	}
+}
+
+fn pack_cache_path(url: &str) -> PathBuf {
 	let dir = PACK_CACHE.get_or_init(default_pack_cache);
-	let name: String = url.trim_start_matches("https://").trim_start_matches("http://").chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+	let name: String = url
+		.trim_start_matches("https://")
+		.trim_start_matches("http://")
+		.chars()
+		.map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' })
+		.collect();
 	let mut collapsed = String::with_capacity(name.len());
 	for c in name.chars() {
 		if c == '_' && collapsed.ends_with('_') {
@@ -231,16 +249,94 @@ pub fn load_pack(url: &str) -> Option<Vec<u8>> {
 		}
 		collapsed.push(c);
 	}
-	let file = dir.join(&collapsed);
-	if !file.exists() {
+	dir.join(&collapsed)
+}
+
+fn raw_sidecar_path(file: &Path) -> PathBuf {
+	let mut os = file.as_os_str().to_os_string();
+	os.push(".raw");
+	PathBuf::from(os)
+}
+
+fn fetch_pack_file(url: &str, file: &Path) -> bool {
+	static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+	if let Some(dir) = file.parent() {
 		let _ = std::fs::create_dir_all(dir);
-		let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-		let ok = std::process::Command::new("curl").args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o"]).arg(&tmp).arg(url).status().map(|s| s.success()).unwrap_or(false);
-		if !ok || std::fs::rename(&tmp, &file).is_err() {
-			let _ = std::fs::remove_file(&tmp);
+	}
+	let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+	let tmp = file.with_extension(format!("{}.{}.tmp", std::process::id(), seq));
+	let ok = std::process::Command::new("curl")
+		.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o"])
+		.arg(&tmp)
+		.arg(url)
+		.status()
+		.map(|s| s.success())
+		.unwrap_or(false);
+	if !ok || std::fs::rename(&tmp, file).is_err() {
+		let _ = std::fs::remove_file(&tmp);
+		return false;
+	}
+	true
+}
+
+fn is_sidecar_fresh(raw_file: &Path, br_file: &Path) -> bool {
+	let Ok(raw_meta) = std::fs::metadata(raw_file) else { return false };
+	if raw_meta.len() == 0 {
+		return false;
+	}
+	match (raw_meta.modified(), std::fs::metadata(br_file).and_then(|m| m.modified())) {
+		(Ok(rm), Ok(bm)) => rm >= bm,
+		(Ok(_), Err(_)) => true,
+		_ => false,
+	}
+}
+
+fn write_and_map_sidecar(raw_file: &Path, data: &[u8]) -> Option<memmap2::Mmap> {
+	static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+	let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+	let tmp = raw_file.with_extension(format!("raw.{}.{}.tmp", std::process::id(), seq));
+	if std::fs::write(&tmp, data).is_err() {
+		let _ = std::fs::remove_file(&tmp);
+		return None;
+	}
+	if std::fs::rename(&tmp, raw_file).is_err() {
+		let _ = std::fs::remove_file(&tmp);
+		return None;
+	}
+	let f = std::fs::File::open(raw_file).ok()?;
+	unsafe { memmap2::Mmap::map(&f).ok() }
+}
+
+/// Extent packs backed by a lazily created uncompressed `.raw` sidecar file and read-only mmap.
+/// Avoids paying synchronous brotli decompression on every emulator run (e.g. ~35 ms/pack on
+/// winxp-x64). Falls back to an owned Vec if creating or mapping the sidecar fails.
+pub fn load_pack_cached(url: &str) -> Option<PackBuf> {
+	let file = pack_cache_path(url);
+	if !url.ends_with(".br") {
+		if !file.exists() && !fetch_pack_file(url, &file) {
 			eprintln!("vibebox: cannot fetch pack {url}");
 			return None;
 		}
+		if let Ok(f) = std::fs::File::open(&file) {
+			if let Ok(m) = unsafe { memmap2::Mmap::map(&f) } {
+				return Some(PackBuf::Mapped(m));
+			}
+		}
+		return std::fs::read(&file).ok().map(PackBuf::Owned);
+	}
+
+	let raw_file = raw_sidecar_path(&file);
+	if is_sidecar_fresh(&raw_file, &file) {
+		if let Ok(f) = std::fs::File::open(&raw_file) {
+			if let Ok(m) = unsafe { memmap2::Mmap::map(&f) } {
+				return Some(PackBuf::Mapped(m));
+			}
+		}
+	}
+
+	if !file.exists() && !fetch_pack_file(url, &file) {
+		eprintln!("vibebox: cannot fetch pack {url}");
+		return None;
 	}
 	for attempt in 0..2 {
 		let raw = match std::fs::read(&file) {
@@ -248,12 +344,50 @@ pub fn load_pack(url: &str) -> Option<Vec<u8>> {
 			Err(_) => {
 				if attempt == 0 {
 					let _ = std::fs::remove_file(&file);
-					let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-					let ok = std::process::Command::new("curl").args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o"]).arg(&tmp).arg(url).status().map(|s| s.success()).unwrap_or(false);
-					if ok && std::fs::rename(&tmp, &file).is_ok() {
+					let _ = std::fs::remove_file(&raw_file);
+					if fetch_pack_file(url, &file) {
 						continue;
 					}
-					let _ = std::fs::remove_file(&tmp);
+				}
+				return None;
+			}
+		};
+		let mut out = Vec::with_capacity(raw.len() * 4);
+		if brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).is_ok() {
+			if let Some(m) = write_and_map_sidecar(&raw_file, &out) {
+				return Some(PackBuf::Mapped(m));
+			}
+			return Some(PackBuf::Owned(out));
+		}
+		// Corrupt cached .br file: remove both compressed file and sidecar, then re-fetch once.
+		let _ = std::fs::remove_file(&file);
+		let _ = std::fs::remove_file(&raw_file);
+		if attempt == 0 && !fetch_pack_file(url, &file) {
+			eprintln!("vibebox: corrupt pack {url} and re-fetch failed");
+			return None;
+		}
+	}
+	None
+}
+
+/// Extent packs: read from the shared pack cache (the same file names as
+/// tooling/record-vm-boot-manifest.mjs uses), downloading a missing pack with curl, and
+/// decompressed here so the JS side never runs its brotli decoder.
+pub fn load_pack(url: &str) -> Option<Vec<u8>> {
+	let file = pack_cache_path(url);
+	if !file.exists() && !fetch_pack_file(url, &file) {
+		eprintln!("vibebox: cannot fetch pack {url}");
+		return None;
+	}
+	for attempt in 0..2 {
+		let raw = match std::fs::read(&file) {
+			Ok(r) => r,
+			Err(_) => {
+				if attempt == 0 {
+					let _ = std::fs::remove_file(&file);
+					if fetch_pack_file(url, &file) {
+						continue;
+					}
 				}
 				return None;
 			}
@@ -267,14 +401,9 @@ pub fn load_pack(url: &str) -> Option<Vec<u8>> {
 		}
 		// Corrupt cached .br file: remove and re-fetch once before giving up.
 		let _ = std::fs::remove_file(&file);
-		if attempt == 0 {
-			let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-			let ok = std::process::Command::new("curl").args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o"]).arg(&tmp).arg(url).status().map(|s| s.success()).unwrap_or(false);
-			if !ok || std::fs::rename(&tmp, &file).is_err() {
-				let _ = std::fs::remove_file(&tmp);
-				eprintln!("vibebox: corrupt pack {url} and re-fetch failed");
-				return None;
-			}
+		if attempt == 0 && !fetch_pack_file(url, &file) {
+			eprintln!("vibebox: corrupt pack {url} and re-fetch failed");
+			return None;
 		}
 	}
 	None

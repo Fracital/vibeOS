@@ -142,14 +142,14 @@ function digitValue(c: number): number {
 	return -1;
 }
 
-interface ParsedIntResult {
+export interface ParsedIntResult {
 	value: bigint;
 	endIndex: number;
 	overflow: boolean;
 	negative: boolean;
 }
 
-function parseIntCore(
+export function parseIntCoreTs(
 	getChar: (i: number) => number,
 	baseArg: number,
 	signed: boolean,
@@ -234,7 +234,7 @@ function parseIntCore(
 	return { value: uVal, endIndex: i, overflow: false, negative };
 }
 
-function parseFloatCore(getChar: (i: number) => number): { value: number; endIndex: number; overflow: boolean } {
+export function parseFloatCoreTs(getChar: (i: number) => number): { value: number; endIndex: number; overflow: boolean } {
 	let i = 0;
 	while (isSpaceC(getChar(i))) i++;
 
@@ -317,7 +317,56 @@ function parseFloatCore(getChar: (i: number) => number): { value: number; endInd
 	return { value: val, endIndex: i, overflow };
 }
 
-function formatIntRadix(val: bigint, radix: number, signed: boolean): string {
+
+// Rust/WASM number conversion (rust/crates/vibe-crt-num). Default ON: initialized
+// by ensureOsWasmModulesInitialized() (awaited before guest execution on the main
+// thread via createMainThreadHleKernel and in the HLE worker before kernel creation).
+// Opt out with VIBE_CRT_NUM_WASM=0 or globalThis.VIBE_CRT_NUM_WASM = false.
+// Early synchronous callers before init resolves deterministically fall back to
+// parseIntCoreTs/parseFloatCoreTs above.
+export interface CrtNumWasmImpl {
+	parseInt(bytes: Uint8Array, base: number, signed: boolean, bits: 32 | 64): ParsedIntResult;
+	parseFloat(bytes: Uint8Array): { value: number; endIndex: number; overflow: boolean };
+}
+let crtNumWasm: CrtNumWasmImpl | null = null;
+export function setCrtNumWasm(impl: CrtNumWasmImpl | null): void {
+	crtNumWasm = impl;
+}
+export function isCrtNumWasmInstalled(): boolean {
+	return crtNumWasm !== null;
+}
+function snapshotCString(getChar: (i: number) => number): Uint8Array {
+	const out: number[] = [];
+	for (let i = 0; i < 0x10000; i++) {
+		const c = getChar(i);
+		if (c === 0) break;
+		out.push(c);
+	}
+	return Uint8Array.from(out);
+}
+
+function parseIntCore(
+	getChar: (i: number) => number,
+	baseArg: number,
+	signed: boolean,
+	minVal: bigint,
+	maxVal: bigint,
+): ParsedIntResult {
+	if (crtNumWasm !== null && (maxVal === INT32_MAX_N || maxVal === UINT32_MAX_N || maxVal === INT64_MAX || maxVal === UINT64_MAX)) {
+		const bits = maxVal === INT32_MAX_N || maxVal === UINT32_MAX_N ? 32 : 64;
+		return crtNumWasm.parseInt(snapshotCString(getChar), baseArg, signed, bits);
+	}
+	return parseIntCoreTs(getChar, baseArg, signed, minVal, maxVal);
+}
+
+function parseFloatCore(getChar: (i: number) => number): { value: number; endIndex: number; overflow: boolean } {
+	if (crtNumWasm !== null) return crtNumWasm.parseFloat(snapshotCString(getChar));
+	return parseFloatCoreTs(getChar);
+}
+const INT32_MAX_N = BigInt(INT32_MAX);
+const UINT32_MAX_N = BigInt(UINT32_MAX);
+
+export function formatIntRadix(val: bigint, radix: number, signed: boolean): string {
 	if (radix < 2 || radix > 36) return '';
 	if (signed && val < 0n && radix === 10) {
 		return '-' + (-val).toString(10);

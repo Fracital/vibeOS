@@ -834,27 +834,6 @@ def(SH, aw('UrlHash'), 3, (c) => {
 
 const regFn = (c: CoverageCall, stem: string): string => `${stem}${c.wide ? 'W' : 'A'}`;
 
-// REG_EXPAND_SZ comes back expanded as REG_SZ, as SHQueryValueEx documents
-def(SH, aw('SHQueryValueEx'), 6, async (c) => {
-	const [hkey, name, , pType, pData, pcb] = [c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4), c.arg(5)];
-	const typeBuf = c.scratch(4);
-	const r = await c.callHle('advapi32.dll', regFn(c, 'RegQueryValueEx'), [hkey, name, 0, typeBuf, pData, pcb]);
-	const type = c.mem.readU32(typeBuf);
-	c.mem.heapFree(typeBuf);
-	if (r === ERROR_SUCCESS && type === REG_EXPAND_SZ && pData !== 0 && pcb !== 0) {
-		const expanded = expandEnvironment(c.host.env, c.str(pData));
-		const need = (expanded.length + 1) * unit(c);
-		const have = c.mem.readU32(pcb);
-		c.mem.writeU32(pcb, need);
-		if (pType !== 0) c.mem.writeU32(pType, REG_SZ);
-		if (have < need) return c.ret(ERROR_MORE_DATA);
-		c.putStr(pData, expanded, expanded.length + 1);
-		return c.ret(ERROR_SUCCESS);
-	}
-	if (pType !== 0) c.mem.writeU32(pType, type === REG_EXPAND_SZ ? REG_SZ : type);
-	c.ret(r);
-});
-
 def(SH, aw('SHQueryInfoKey'), 5, async (c) => {
 	c.ret(
 		await c.callHle('advapi32.dll', regFn(c, 'RegQueryInfoKey'), [

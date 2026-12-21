@@ -619,7 +619,7 @@ impl AdminEnv {
     pub fn new() -> Self {
         let mut vfs = Vfs::default();
         vfs.ensure_dir("C:\\Windows\\System32");
-        vfs.ensure_dir("C:\\Users\\Administrator\\Documents");
+        vfs.ensure_dir("C:\\Users\\Darcy Reed\\Documents");
         vfs.ensure_dir("C:\\Temp");
 
         let kernel32_bytes = b"MZ\x90\x00VIBEOS_KERNEL32_CLEAN_IMAGE".to_vec();
@@ -630,7 +630,7 @@ impl AdminEnv {
             "C:\\Windows\\System32\\drivers\\etc\\hosts",
             b"127.0.0.1 localhost\n::1 localhost\n",
         );
-        vfs.write_file("C:\\Users\\Administrator\\Documents\\notes.txt", b"vibeOS Admin Notes\n");
+        vfs.write_file("C:\\Users\\Darcy Reed\\Documents\\notes.txt", b"vibeOS Admin Notes\n");
 
         let mut registry = RegistryStore::default();
         registry.set_value(
@@ -957,8 +957,8 @@ impl AdminEnv {
         Self {
             computer_name: "VIBEOS-PC".to_string(),
             domain: "WORKGROUP".to_string(),
-            current_user: "Administrator".to_string(),
-            cwd: "C:\\Users\\Administrator".to_string(),
+            current_user: "Darcy Reed".to_string(),
+            cwd: "C:\\Users\\Darcy Reed".to_string(),
             vfs,
             registry,
             processes,

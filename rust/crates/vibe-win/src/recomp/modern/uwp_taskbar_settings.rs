@@ -2375,24 +2375,40 @@ fn fill_rounded_rect(
     let y0 = r.y.max(0);
     let x1 = (r.x + r.w).min(stride_px as i32);
     let y1 = (r.y + r.h).min(height_px as i32);
-    let r2 = rad * rad;
+    let rad_f = rad as f32;
     for py in y0..y1 {
-        let dy_top = (r.y + rad - py).max(0);
-        let dy_bot = (py - (r.y + r.h - 1 - rad)).max(0);
+        let dy_top = (r.y + rad - py).max(0) as f32;
+        let dy_bot = (py - (r.y + r.h - 1 - rad)).max(0) as f32;
         let dy = dy_top.max(dy_bot);
         let row = (py as usize) * stride_px;
         for px in x0..x1 {
-            if dy > 0 {
-                let dx_left = (r.x + rad - px).max(0);
-                let dx_right = (px - (r.x + r.w - 1 - rad)).max(0);
+            let cov = if dy > 0.0 && rad > 0 {
+                let dx_left = (r.x + rad - px).max(0) as f32;
+                let dx_right = (px - (r.x + r.w - 1 - rad)).max(0) as f32;
                 let dx = dx_left.max(dx_right);
-                if dx * dx + dy * dy > r2 {
-                    continue;
+                if dx > 0.0 {
+                    (rad_f + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0)
+                } else {
+                    1.0
                 }
+            } else {
+                1.0
+            };
+            if cov <= 0.0 {
+                continue;
             }
             let off = (row + px as usize) * 4;
             if off + 4 <= buf.len() {
-                buf[off..off + 4].copy_from_slice(&rgba);
+                if cov >= 0.999 && rgba[3] == 255 {
+                    buf[off..off + 4].copy_from_slice(&rgba);
+                } else {
+                    let sa = (rgba[3] as f32 / 255.0) * cov;
+                    let inv = 1.0 - sa;
+                    buf[off] = (rgba[0] as f32 * sa + buf[off] as f32 * inv + 0.5) as u8;
+                    buf[off + 1] = (rgba[1] as f32 * sa + buf[off + 1] as f32 * inv + 0.5) as u8;
+                    buf[off + 2] = (rgba[2] as f32 * sa + buf[off + 2] as f32 * inv + 0.5) as u8;
+                    buf[off + 3] = (255.0 * (sa + (buf[off + 3] as f32 / 255.0) * inv) + 0.5) as u8;
+                }
             }
         }
     }

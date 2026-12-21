@@ -2532,6 +2532,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-crt-num"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-ddraw-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-dev"
 version = "0.1.0"
 dependencies = [
@@ -2559,6 +2567,14 @@ version = "0.1.0"
 dependencies = [
  "vibe-edge",
 ]
+
+[[package]]
+name = "vibe-gdi-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-gfx-wasm"
+version = "0.1.0"
 
 [[package]]
 name = "vibe-gl"

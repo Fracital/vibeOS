@@ -333,11 +333,10 @@ defCdecl(NT, 'EtwTraceMessage', (c) => c.ret(ERROR_INVALID_HANDLE));
 // ---------------------------------------------------------------------------
 // SQM telemetry: the user never opted in, so no session exists and data points are dropped
 
-def(NT, 'WinSqmIsOptedIn', 0, (c) => c.ret(0));
 def(NT, 'WinSqmEventEnabled', 2, (c) => c.ret(0));
 def(NT, 'WinSqmStartSession', 3, (c) => c.ret(0xffff_ffff));
 def(NT, 'WinSqmEndSession', 1, (c) => c.ret(STATUS_SUCCESS));
-def(NT, ['WinSqmIncrementDWORD', 'WinSqmSetDWORD', 'WinSqmSetString', 'WinSqmSetIfMaxDWORD'], 3, (c) => c.ret(0));
+def(NT, ['WinSqmSetString', 'WinSqmSetIfMaxDWORD'], 3, (c) => c.ret(0));
 def(NT, 'WinSqmAddToStream', 4, (c) => c.ret(0));
 def(NT, 'WinSqmAddToStreamEx', 5, (c) => c.ret(0));
 
@@ -390,8 +389,6 @@ export function sidToString(c: CoverageCall, p: number): string {
 	return s;
 }
 
-def(NT, 'RtlLengthSid', 1, (c) => c.ret(c.arg(0) === 0 ? 0 : sidLen(c, c.arg(0))));
-def(NT, 'RtlLengthRequiredSid', 1, (c) => c.ret(8 + 4 * c.arg(0)));
 def(NT, 'RtlCopySid', 3, (c) => {
 	const [len, dst, src] = [c.arg(0), c.arg(1), c.arg(2)];
 	if (!sidValid(c, src)) return c.ret(STATUS_INVALID_SID);
@@ -2430,50 +2427,7 @@ def(NT, 'RtlIoDecodeMemIoResource', 4, (c) => {
 	c.ret64(len);
 });
 
-// RTL_RESOURCE (56 bytes): CRITICAL_SECTION(24), SharedSemaphore, SharedWaiters, ExclusiveSemaphore,
-// ExclusiveWaiters, NumberActive (+40: >0 shared holders, <0 exclusive recursion), OwningThread (+44)
-def(NT, 'RtlInitializeResource', 1, (c) => {
-	if (c.arg(0) !== 0) c.mem.zero(c.arg(0), 56);
-	c.ret(0);
-});
-def(NT, 'RtlDeleteResource', 1, (c) => {
-	if (c.arg(0) !== 0) c.mem.zero(c.arg(0), 56);
-	c.ret(0);
-});
-def(NT, 'RtlAcquireResourceExclusive', 2, (c) => {
-	const r = c.arg(0);
-	const tid = c.mem.readU32(TEB_ADDR + 0x24);
-	const active = c.mem.readI32(r + 40);
-	if (active === 0 || (active < 0 && c.mem.readU32(r + 44) === tid)) {
-		c.mem.writeU32(r + 40, (active - 1) >>> 0);
-		c.mem.writeU32(r + 44, tid);
-		return c.ret(1);
-	}
-	// held by another thread or by shared owners: the caller does not get it now
-	c.ret(0);
-});
-def(NT, 'RtlAcquireResourceShared', 2, (c) => {
-	const r = c.arg(0);
-	const tid = c.mem.readU32(TEB_ADDR + 0x24);
-	const active = c.mem.readI32(r + 40);
-	if (active < 0 && c.mem.readU32(r + 44) === tid) {
-		c.mem.writeU32(r + 40, (active - 1) >>> 0);
-		return c.ret(1);
-	}
-	if (active < 0) return c.ret(0);
-	c.mem.writeU32(r + 40, active + 1);
-	c.ret(1);
-});
-def(NT, 'RtlReleaseResource', 1, (c) => {
-	const r = c.arg(0);
-	const active = c.mem.readI32(r + 40);
-	if (active > 0) c.mem.writeU32(r + 40, active - 1);
-	else if (active < 0) {
-		c.mem.writeU32(r + 40, (active + 1) >>> 0);
-		if (active + 1 === 0) c.mem.writeU32(r + 44, 0);
-	}
-	c.ret(0);
-});
+
 
 // ---------------------------------------------------------------------------
 // environment blocks: NAME=VALUE strings, each NUL-terminated, then an empty string.

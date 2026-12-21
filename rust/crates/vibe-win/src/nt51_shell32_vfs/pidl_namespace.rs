@@ -443,7 +443,7 @@ pub struct ShellNamespace {
 
 impl Default for ShellNamespace {
     fn default() -> Self {
-        Self::new("Administrator")
+        Self::new("Darcy Reed")
     }
 }
 

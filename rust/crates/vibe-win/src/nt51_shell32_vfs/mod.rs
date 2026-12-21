@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn sh_file_operation_copy_move_rename_delete_and_undo() {
-        let mut ns = ShellNamespace::new("Administrator");
+        let mut ns = ShellNamespace::new("Darcy Reed");
         let mut bb = BitBucket::new();
         let mut engine = ShellFileOpEngine::new();
 
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn assoc_query_string_and_shell_execute_ex() {
-        let mut ns = ShellNamespace::new("Administrator");
+        let mut ns = ShellNamespace::new("Darcy Reed");
         ns.create_file("C:\\notes.txt", b"hi".to_vec(), false)
             .unwrap();
         let assocs = AssocRegistry::new_nt51_defaults();

@@ -22,7 +22,7 @@ html, body {
 </style>
 </head>
 <body>
-<iframe id="frame" title="Web content" referrerpolicy="no-referrer"></iframe>
+<iframe id="frame" title="Web content" referrerpolicy="no-referrer" allowfullscreen allow="pointer-lock; autoplay; gamepad; fullscreen; clipboard-read; clipboard-write; accelerometer; gyroscope; xr-spatial-tracking; microphone; camera; display-capture; screen-wake-lock; encrypted-media; midi; usb; hid; serial; web-share"></iframe>
 <script>
 (function () {
 	'use strict';
@@ -161,11 +161,14 @@ html, body {
 	}
 
 	function onInnerLinkGesture(event) {
-		if (event.button !== 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey) return;
 		var target = event.target;
 		if (!target || typeof target.closest !== 'function') return;
 		var anchor = target.closest('a[href], area[href]');
 		if (!anchor || anchor.hasAttribute('download')) return;
+		var tgt = (anchor.getAttribute('target') || '').toLowerCase();
+		var isBlank = tgt === '_blank';
+		var isModClick = event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey;
+		if (!isBlank && !isModClick) return;
 		var raw = anchor.getAttribute('href');
 		if (!raw || raw.charAt(0) === '#') return;
 		try {
@@ -174,7 +177,7 @@ html, body {
 			if (destination.protocol !== 'http:' && destination.protocol !== 'https:') return;
 			event.preventDefault();
 			event.stopImmediatePropagation();
-			var foreground = !!(event.shiftKey && (event.ctrlKey || event.metaKey));
+			var foreground = isBlank ? !(event.ctrlKey || event.metaKey) : !!(event.shiftKey && (event.ctrlKey || event.metaKey));
 			post({ type: 'openTab', url: destination.href, foreground: foreground });
 		} catch (e) {
 			// Leave invalid links alone.
@@ -274,8 +277,9 @@ html, body {
 				},
 				directory: STOMP_DIR,
 				codec: 'xor',
-				onOpen: function (targetUrl) {
-					post({ type: 'openTab', url: targetUrl, foreground: true });
+				onOpen: function (targetUrl, _name, features) {
+					var hasFeat = typeof features === 'string' && /width\s*=|height\s*=/i.test(features);
+					post({ type: hasFeat ? 'openPopup' : 'openTab', url: targetUrl, features: hasFeat ? features : '', foreground: true });
 				},
 			});
 			await controller.wait();

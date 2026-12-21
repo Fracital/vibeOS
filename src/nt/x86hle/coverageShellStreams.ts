@@ -1161,22 +1161,4 @@ def(SH32, 'SHCreateQueryCancelAutoPlayMoniker', 1, (c) => {
 // classic look. shell32's SHGetShellStyleHInstance asks it for the theme's
 // ShellStyle.dll before falling back to the one in system32.
 
-const THEME_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager';
 
-def('uxtheme.dll', 'GetCurrentThemeName', 6, async (c) => {
-	const [pName, cchName, pColor, cchColor, pSize, cchSize] = [0, 1, 2, 3, 4, 5].map((i) => c.arg(i));
-	if (pName === 0) return c.ret(E_POINTER);
-	const reg = c.host.kernel.registry;
-	const active = reg.queryString(THEME_KEY, 'ThemeActive', '0');
-	const dll = reg.queryString(THEME_KEY, 'DllName', '');
-	if (active !== '1' || dll === '') return c.ret(0x8007_0490);
-	const src = tmpW(c, dll);
-	const out = c.scratch(MAX_PATH * 2);
-	const n = await c.callHle(K32, 'ExpandEnvironmentStringsW', [src, out, MAX_PATH]);
-	const path = n > 0 && n <= MAX_PATH ? c.mem.readWString(out, MAX_PATH) : dll;
-	free(c, src, out);
-	c.putStr(pName, path, cchName | 0, true);
-	if (pColor !== 0) c.putStr(pColor, reg.queryString(THEME_KEY, 'ColorName', ''), cchColor | 0, true);
-	if (pSize !== 0) c.putStr(pSize, reg.queryString(THEME_KEY, 'SizeName', ''), cchSize | 0, true);
-	c.ret(S_OK);
-});

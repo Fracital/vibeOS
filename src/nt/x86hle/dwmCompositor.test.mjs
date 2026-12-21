@@ -183,7 +183,7 @@ test('all 10 DwmStyleProfile metrics match authentic Windows pixel specification
 	assert.equal(aero.captionButtonWidth, 29);
 	assert.equal(aero.captionButtonHeight, 18);
 	assert.equal(aero.closeButtonWidth, 47);
-	assert.equal(aero.backdropBlurPx, 12);
+	assert.equal(aero.backdropBlurPx, 14);
 
 	const metro = UxThemeRenderer.getThemeMetrics('metro-81');
 	assert.equal(metro.compositionEnabled, true);

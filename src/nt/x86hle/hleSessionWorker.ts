@@ -24,6 +24,7 @@ import {
 	type X86HleStepLoopHandle,
 } from './runner';
 import { createFetchWinNetTransport } from './winNet';
+import { ensureOsWasmModulesInitialized } from './osWasmInit';
 
 const scope = self as unknown as {
 	postMessage(msg: HleSessionToPage, transfer?: Transferable[]): void;
@@ -184,6 +185,7 @@ function applyHostInput(k: X86HleKernel, msg: HleSessionHostInput): void {
 
 async function boot(init: HleSessionInit): Promise<void> {
 	const t0 = performance.now();
+	const osWasmReady = ensureOsWasmModulesInitialized();
 	const nk = new NtKernel(remoteFs('kernel'), init.prefix);
 	await nk.init();
 	// the profile's registry hives, as the page's prefix manager loaded them
@@ -194,6 +196,7 @@ async function boot(init: HleSessionInit): Promise<void> {
 			// a damaged hive leaves its keys unset, as on the page
 		}
 	}
+	await osWasmReady;
 	processes = init.processes;
 	const k = new X86HleKernel({
 		kernel: nk,

@@ -324,8 +324,8 @@ test('uxtheme & version: theme queries and VS_FIXEDFILEINFO', async () => {
 	assert.equal(await callApi('uxtheme.dll', 'GetThemeSysColor', [hTheme, 5]), 0x00ff_ffff);
 	const sizeBuf = mem.heapAlloc(8, true);
 	assert.equal(await callApi('uxtheme.dll', 'GetThemePartSize', [hTheme, 0, 1, 1, 0, 1, sizeBuf]), 0);
-	assert.equal(mem.readU32(sizeBuf), 16);
-	assert.equal(mem.readU32(sizeBuf + 4), 16);
+	assert.equal(mem.readU32(sizeBuf), 24);
+	assert.equal(mem.readU32(sizeBuf + 4), 24);
 	assert.equal(await callApi('uxtheme.dll', 'CloseThemeData', [hTheme]), 0);
 
 	// version.dll

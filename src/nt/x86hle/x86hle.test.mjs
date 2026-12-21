@@ -656,7 +656,7 @@ test('E2E: real x86-32 GUI PE binary paints RGBA framebuffer via GDI and emits W
 			asm.movRegReg(REG.EBP, REG.ESP);
 			asm.subEspImm8(96);
 
-			// 1. CreateWindowExA(0, "MyWinClass", "Win32 HLE Window", WS_VISIBLE=0x10000000, 10, 20, 64, 48, 0, 0, 0, 0)
+			// 1. CreateWindowExA(0, "MyWinClass", "Win32 HLE Window", WS_POPUP | WS_VISIBLE=0x90000000, 10, 20, 64, 48, 0, 0, 0, 0)
 			asm.pushImm8(0); // lpParam
 			asm.pushImm8(0); // hInstance
 			asm.pushImm8(0); // hMenu
@@ -665,7 +665,7 @@ test('E2E: real x86-32 GUI PE binary paints RGBA framebuffer via GDI and emits W
 			asm.pushImm32(64); // width
 			asm.pushImm32(20); // y
 			asm.pushImm32(10); // x
-			asm.pushImm32(0x1000_0000); // WS_VISIBLE
+			asm.pushImm32(0x9000_0000); // WS_POPUP | WS_VISIBLE (no overlapped frame clamping)
 			asm.pushImm32(rdataVa + offsets[1]); // title
 			asm.pushImm32(rdataVa + offsets[0]); // className
 			asm.pushImm8(0); // exStyle
@@ -1314,7 +1314,7 @@ test('E2E: real .rsrc RT_STRING and RT_BITMAP with LoadStringA, LoadBitmapA, Cre
 			asm.pushReg(REG.EAX);
 			asm.callIat(iat['kernel32.dll!WriteFile']);
 
-			// 2. CreateWindowExA(0, "RsrcWin", "RsrcTest", WS_VISIBLE, 0, 0, 32, 32, 0, 0, 0, 0)
+			// 2. CreateWindowExA(0, "RsrcWin", "RsrcTest", WS_POPUP | WS_VISIBLE, 0, 0, 32, 32, 0, 0, 0, 0)
 			asm.pushImm8(0);
 			asm.pushImm8(0);
 			asm.pushImm8(0);
@@ -1323,7 +1323,7 @@ test('E2E: real .rsrc RT_STRING and RT_BITMAP with LoadStringA, LoadBitmapA, Cre
 			asm.pushImm32(32);
 			asm.pushImm8(0);
 			asm.pushImm8(0);
-			asm.pushImm32(0x1000_0000);
+			asm.pushImm32(0x9000_0000);
 			asm.pushImm32(rdataVa + titleOff);
 			asm.pushImm32(rdataVa);
 			asm.pushImm8(0);

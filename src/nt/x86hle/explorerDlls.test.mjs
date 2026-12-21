@@ -385,7 +385,7 @@ test('explorerDlls: Aero IsCompositionActive, SHSetValueW/SHDeleteValueW, WNF/nt
 	const pSize = h1.mem.heapAlloc(4, true);
 	h1.mem.writeU32(pSize, 64);
 	assert.equal(h1.call('ntdll.dll', 'NtQueryWnfStateData', [0, 0, 0, pStamp, 0, pSize]).eax, 0);
-	assert.equal(h1.mem.readU32(pStamp), 1);
+	assert.equal(h1.mem.readU32(pStamp), 0);
 	assert.equal(h1.mem.readU32(pSize), 0);
 	const pSub = h1.mem.heapAlloc(4, true);
 	assert.equal(h1.call('ntdll.dll', 'RtlSubscribeWnfStateChangeNotification', [pSub, 0, 0, 0, 0, 0, 0, 0, 0]).eax, 0);

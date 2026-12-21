@@ -889,7 +889,7 @@ impl MenuStateContext {
             progman_auto_arrange: true,
             progman_minimize_on_use: false,
             progman_save_settings_on_exit: true,
-            user_name: "Administrator".to_string(),
+            user_name: "Darcy Reed".to_string(),
         }
     }
 

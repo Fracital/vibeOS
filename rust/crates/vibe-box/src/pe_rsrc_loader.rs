@@ -1375,16 +1375,8 @@ impl WindowsAssetPack {
                 | WindowsEdition::Win8
                 | WindowsEdition::Win81
                 | WindowsEdition::Win10
-                | WindowsEdition::Win11 => &[
-                    "apps/vapp-windows-mail-32.png",
-                    "apps/vapp-outlook-express-32.png",
-                    "apps/vapp-outlook-express.png",
-                ],
-                _ => &[
-                    "apps/vapp-outlook-express-32.png",
-                    "apps/vapp-outlook-express.png",
-                    "cpl/win95/mail-32.png",
-                ],
+                | WindowsEdition::Win11 => &[],
+                _ => &["cpl/win95/mail-32.png"],
             };
             for rel in candidates {
                 let p = r.join(rel);
@@ -1401,14 +1393,8 @@ impl WindowsAssetPack {
                 | WindowsEdition::Win8
                 | WindowsEdition::Win81
                 | WindowsEdition::Win10
-                | WindowsEdition::Win11 => &[
-                    "apps/vapp-windows-mail-16.png",
-                    "apps/vapp-outlook-express-16.png",
-                ],
-                _ => &[
-                    "apps/vapp-outlook-express-16.png",
-                    "cpl/win95/mail-16.png",
-                ],
+                | WindowsEdition::Win11 => &[],
+                _ => &["cpl/win95/mail-16.png"],
             };
             for rel in mail_16_candidates {
                 let p = r.join(rel);

@@ -13,7 +13,7 @@
 // timer set with one still signals but its routine never runs.
 
 import { CoverageCall, def, type CoverageHost } from './apiCoverageCore';
-import { Win32ThreadPool, type Win32ThreadManager, type ManagedThread } from './threading';
+import { type Win32ThreadManager, type ManagedThread } from './threading';
 import { getWin32FallbackBehavior, lookupWin32StdcallArgCount } from './win32ApiCatalog';
 import { localeByLcid, localeByName } from './coverageKernel32';
 import { PEB_ADDR } from './memory';
@@ -1390,70 +1390,6 @@ def(K32, 'GetCalendarDateFormat', 6, (c) => {
 
 // ---------------------------------------------------------------------------
 // processors, languages, NLS
-
-// SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX records (x86: GROUP_AFFINITY is 12 bytes) built
-// from the same core, cache, NUMA and package layout GetLogicalProcessorInformation uses
-def(K32, 'GetLogicalProcessorInformationEx', 3, (c) => {
-	const [rel, buf, pLen] = [c.arg(0), c.arg(1), c.arg(2)];
-	if (pLen === 0) return c.fail(ERROR_INVALID_PARAMETER);
-	if (rel > 4 && rel !== 0xffff) return c.fail(ERROR_INVALID_PARAMETER);
-	const n = Math.max(1, Math.min(32, c.mem.readU32(PEB_ADDR + 0x64) || 1));
-	const mask = n >= 32 ? 0xffff_ffff : ((1 << n) - 1) >>> 0;
-	const info = Win32ThreadPool.prototype.getLogicalProcessorInformation.call({ processorCount: n, systemAffinityMask: mask } as unknown as Win32ThreadPool);
-	const recs: Uint8Array[] = [];
-	const affinity = (b: Uint8Array, o: number, m: number): void => wr32(b, o, m); // Mask, Group 0
-	for (const e of info) {
-		if (rel !== 0xffff && rel !== e.relationship) continue;
-		let b: Uint8Array;
-		if (e.relationship === 0 || e.relationship === 3) {
-			// PROCESSOR_RELATIONSHIP: Flags, EfficiencyClass, Reserved[20], GroupCount, GroupMask[1]
-			b = new Uint8Array(44);
-			b[8] = e.flags ?? 0;
-			wr16(b, 30, 1);
-			affinity(b, 32, e.processorMask);
-		} else if (e.relationship === 1) {
-			// NUMA_NODE_RELATIONSHIP: NodeNumber, Reserved[20], GroupMask
-			b = new Uint8Array(44);
-			wr32(b, 8, e.numaNodeNumber ?? 0);
-			affinity(b, 32, e.processorMask);
-		} else {
-			// CACHE_RELATIONSHIP: Level, Associativity, LineSize, CacheSize, Type, Reserved[20], GroupMask
-			b = new Uint8Array(52);
-			const k = e.cache!;
-			b[8] = k.level;
-			b[9] = k.associativity;
-			wr16(b, 10, k.lineSize);
-			wr32(b, 12, k.size);
-			wr32(b, 16, k.type);
-			affinity(b, 40, e.processorMask);
-		}
-		wr32(b, 0, e.relationship);
-		wr32(b, 4, b.length);
-		recs.push(b);
-	}
-	if (rel === 4 || rel === 0xffff) {
-		// GROUP_RELATIONSHIP: MaximumGroupCount, ActiveGroupCount, Reserved[20], GroupInfo[1]
-		const b = new Uint8Array(76);
-		wr32(b, 0, 4);
-		wr32(b, 4, 76);
-		wr16(b, 8, 1);
-		wr16(b, 10, 1);
-		b[32] = n;
-		b[33] = n;
-		wr32(b, 72, mask);
-		recs.push(b);
-	}
-	const total = recs.reduce((s, r) => s + r.length, 0);
-	const have = c.mem.readU32(pLen);
-	c.mem.writeU32(pLen, total);
-	if (buf === 0 || have < total) return c.fail(ERROR_INSUFFICIENT_BUFFER);
-	let o = buf;
-	for (const r of recs) {
-		c.mem.writeBytes(o, r);
-		o += r.length;
-	}
-	c.ok();
-});
 
 // MUI: en-US is the one installed, full and licensed UI language; any other known language
 // is not installed and falls back to it

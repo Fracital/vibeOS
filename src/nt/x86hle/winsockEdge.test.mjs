@@ -573,14 +573,18 @@ test('WSAAsyncSelect posts each event once and re-posts FD_READ after recv leave
 	const s = await h.call('socket', [AF_INET, SOCK_STREAM, 0]);
 	assert.equal(await h.call('WSAAsyncSelect', [s, 0x1234, 0x0401, FD_CONNECT | FD_READ | FD_WRITE | FD_CLOSE]), 0);
 	assert.equal(await h.call('connect', [s, h.sockaddr(await h.resolve('echo.test'), 7), 16]), SOCKET_ERROR);
-	await tick(10);
 	const events = () => posted.map((p) => p.l & 0xffff);
+	const waitForEvents = async (pred, timeoutMs = 500) => {
+		const deadline = Date.now() + timeoutMs;
+		while (!pred() && Date.now() < deadline) await tick(5);
+	};
+	await waitForEvents(() => events().includes(FD_CONNECT) && events().includes(FD_WRITE));
 	assert.ok(events().includes(FD_CONNECT));
 	assert.ok(events().includes(FD_WRITE));
 	assert.ok(posted.every((p) => p.hwnd === 0x1234 && p.msg === 0x0401 && p.w === s));
 	posted.length = 0;
 	assert.equal(await h.call('send', [s, h.mem.allocStaticStringA('abcdef'), 6, 0]), 6);
-	await tick(10);
+	await waitForEvents(() => events().includes(FD_READ));
 	assert.deepEqual(events(), [FD_READ]);
 	// no second FD_READ until the program reads
 	await tick(5);

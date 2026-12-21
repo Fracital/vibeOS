@@ -2,6 +2,17 @@
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { assetUrl } from '../types';
 import { QPushButton, QWidget } from '../../vqt';
+import { formatCompactBuildAge } from '../xfceSettings';
+
+declare const __VIBEOS_BUILD_TIME__: number | undefined;
+
+function readVibeosBuildTime(): number {
+	if (typeof __VIBEOS_BUILD_TIME__ === 'number' && Number.isFinite(__VIBEOS_BUILD_TIME__)) {
+		return __VIBEOS_BUILD_TIME__;
+	}
+	const fallback = (globalThis as { __VIBEOS_BUILD_TIME__?: unknown }).__VIBEOS_BUILD_TIME__;
+	return typeof fallback === 'number' && Number.isFinite(fallback) ? fallback : 0;
+}
 
 export const VBOX_WINDOW_ICON = '/vibebox-icons/VirtualBox_16px.png';
 
@@ -170,7 +181,16 @@ export function buildAboutDialogContent(): HTMLElement {
 	licenseLine.textContent =
 		'VirtualBox UI artwork is licensed under GPL-3.0.';
 
-	copyWrap.append(copyLine, licenseLine);
+	const buildTime = readVibeosBuildTime();
+	let buildRow: HTMLParagraphElement | null = null;
+	if (buildTime > 0) {
+		buildRow = document.createElement('p');
+		buildRow.className = 'vibebox-about-license vibebox-about-build-age';
+		buildRow.textContent = `Build: ${formatCompactBuildAge(buildTime)}`;
+		copyWrap.append(copyLine, licenseLine, buildRow);
+	} else {
+		copyWrap.append(copyLine, licenseLine);
+	}
 	wrap.append(banner, copyWrap);
 	return wrap;
 }
@@ -202,6 +222,21 @@ export function openAboutWindowDialog(
 			root.element.classList.add('vibebox-settings', 'vibebox-about-window');
 
 			const content = buildAboutDialogContent();
+			const buildTime = readVibeosBuildTime();
+			const buildRow = content.querySelector<HTMLParagraphElement>('.vibebox-about-build-age');
+			let buildTimer: number | null = null;
+			if (buildTime > 0 && buildRow) {
+				buildTimer = window.setInterval(() => {
+					if (!buildRow.isConnected) {
+						if (buildTimer !== null) {
+							window.clearInterval(buildTimer);
+							buildTimer = null;
+						}
+						return;
+					}
+					buildRow.textContent = `Build: ${formatCompactBuildAge(buildTime)}`;
+				}, 1000);
+			}
 
 			const footer = document.createElement('div');
 			footer.className = 'vqt-dialog-footer';
@@ -218,6 +253,10 @@ export function openAboutWindowDialog(
 
 			const unbindEscape = bindDialogEscape(w);
 			return () => {
+				if (buildTimer !== null) {
+					window.clearInterval(buildTimer);
+					buildTimer = null;
+				}
 				unbindEscape();
 				options?.tracker?.remove(w);
 				options?.onClose?.();

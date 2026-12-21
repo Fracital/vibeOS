@@ -1294,7 +1294,7 @@ export class LiberNtDllPack {
 			case 'version':
 				return this.dispatchVersion(fn, cpu, mem, kernel, readArg, returnStdcall);
 			case 'uxtheme':
-				return this.dispatchUxtheme(fn, cpu, mem, readArg, returnStdcall);
+				return this.dispatchUxtheme(fn, cpu, mem, kernel, readArg, returnStdcall);
 			case 'imm32':
 				return this.dispatchImm32(fn, cpu, mem, readArg, returnStdcall);
 			case 'bcrypt':
@@ -5858,6 +5858,7 @@ export class LiberNtDllPack {
 		fn: string,
 		cpu: X86Cpu,
 		mem: GuestMemory,
+		kernel: NtKernel,
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
@@ -6054,9 +6055,16 @@ export class LiberNtDllPack {
 				returnStdcall(cpu, S_OK, 3);
 				return true;
 
-			case 'DrawThemeParentBackgroundEx':
+			case 'DrawThemeParentBackgroundEx': {
+				// HRESULT DrawThemeParentBackgroundEx(hwnd, hdc, dwFlags, prc) -> valid flags are 0x1..0x4
+				const dwFlags = readArg(cpu, 2) >>> 0;
+				if ((dwFlags & ~0x7) !== 0) {
+					returnStdcall(cpu, 0x8007_0057, 4); // E_INVALIDARG
+					return true;
+				}
 				returnStdcall(cpu, S_OK, 4);
 				return true;
+			}
 
 			case 'GetCurrentThemeName': {
 				// HRESULT GetCurrentThemeName(LPWSTR pszThemeFileName, int cchMaxNameChars, LPWSTR pszColorBuff, int cchMaxColorChars, LPWSTR pszSizeBuff, int cchMaxSizeChars)
@@ -6066,14 +6074,31 @@ export class LiberNtDllPack {
 				const cchColor = readArg(cpu, 3) | 0;
 				const pszSize = readArg(cpu, 4) >>> 0;
 				const cchSize = readArg(cpu, 5) | 0;
-				if (pszFile !== 0 && cchFile > 0) {
-					mem.writeWString(pszFile, 'C:\\Windows\\Resources\\Themes\\Aero\\Aero.msstyles', cchFile);
+				if (pszFile === 0) {
+					returnStdcall(cpu, 0x8000_4003, 6); // E_POINTER
+					return true;
+				}
+				const themeKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager';
+				const active = kernel.registry.queryString(themeKey, 'ThemeActive', '0');
+				const rawDll = kernel.registry.queryString(themeKey, 'DllName', '');
+				if (active !== '1' || rawDll === '') {
+					returnStdcall(cpu, 0x8007_0490, 6); // HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
+					return true;
+				}
+				const winDir = kernel.registry.queryString(
+					'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion',
+					'SystemRoot',
+					'C:\\WINDOWS',
+				);
+				const expandedDll = rawDll.replace(/%(SystemRoot|windir)%/gi, winDir);
+				if (cchFile > 0) {
+					mem.writeWString(pszFile, expandedDll, cchFile);
 				}
 				if (pszColor !== 0 && cchColor > 0) {
-					mem.writeWString(pszColor, 'NormalColor', cchColor);
+					mem.writeWString(pszColor, kernel.registry.queryString(themeKey, 'ColorName', ''), cchColor);
 				}
 				if (pszSize !== 0 && cchSize > 0) {
-					mem.writeWString(pszSize, 'NormalSize', cchSize);
+					mem.writeWString(pszSize, kernel.registry.queryString(themeKey, 'SizeName', ''), cchSize);
 				}
 				returnStdcall(cpu, S_OK, 6);
 				return true;

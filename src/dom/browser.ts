@@ -2373,9 +2373,21 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						showError(tab, failedUrl, new Error(message));
 						break;
 					}
-					case 'openTab': {
+					case 'openTab':
+					case 'openPopup':
+					case 'popup': {
 						if (typeof data.url === 'string' && data.url) {
-							createTab(data.url, data.foreground !== false);
+							const features = typeof data.features === 'string' ? data.features : '';
+							const wMatch = /\bwidth\s*=\s*(\d+)/i.exec(features);
+							const hMatch = /\bheight\s*=\s*(\d+)/i.exec(features);
+							const isPopup = data.type !== 'openTab' || (!!wMatch && !!hMatch);
+							if (isPopup && api.openWebApp) {
+								const pw = Math.max(360, Math.min(1440, wMatch ? Number(wMatch[1]) : 920));
+								const ph = Math.max(280, Math.min(900, hMatch ? Number(hMatch[1]) : 640));
+								api.openWebApp(data.url, typeof data.title === 'string' && data.title ? data.title : new URL(data.url).hostname, undefined, pw, ph);
+							} else {
+								createTab(data.url, data.foreground !== false);
+							}
 						}
 						break;
 					}
@@ -2845,15 +2857,16 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const panel = document.createElement('div');
 				panel.className = 'vibe-browser-panel';
 				panel.id = 'vibe-browser-panel-' + id;
-				panel.style.contain = 'strict';
+				panel.style.contain = 'layout style';
 				panel.hidden = true;
 				button.setAttribute('aria-controls', panel.id);
 				const iframe = document.createElement('iframe');
 				iframe.className = 'vibe-browser-frame';
 				iframe.title = 'Browser tab';
 				iframe.referrerPolicy = 'no-referrer';
-				iframe.allow = 'pointer-lock; autoplay; gamepad; fullscreen';
-				iframe.style.contain = 'strict';
+				iframe.allow = 'pointer-lock; autoplay; gamepad; fullscreen; clipboard-read; clipboard-write; accelerometer; gyroscope; xr-spatial-tracking; microphone; camera; display-capture; screen-wake-lock; encrypted-media; midi; usb; hid; serial; web-share';
+				iframe.allowFullscreen = true;
+				iframe.style.contain = 'layout style';
 				iframe.hidden = true;
 				const home = document.createElement('div');
 				home.className = 'vibe-browser-home';

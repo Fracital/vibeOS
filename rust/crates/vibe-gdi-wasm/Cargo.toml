@@ -1,0 +1,11 @@
+[package]
+name = "vibe-gdi-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "GDI region interval algebra kernels compiled to standalone wasm32 (zero imports) for src/nt/x86hle/gdi.ts"
+
+[lib]
+# cdylib for public/vibedos-wasm/vibe-gdi.wasm (tooling/build-vibe-gdi-wasm.sh), rlib for unit tests
+crate-type = ["cdylib", "rlib"]

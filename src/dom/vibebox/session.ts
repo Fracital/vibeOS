@@ -102,6 +102,7 @@ export interface VmSession {
 	getLiveDiskInfo?(): Promise<{ size: number; sectorSize: number; drive: number; readOnly: boolean } | null>;
 	readLiveDisk?(offset: number, length: number): Promise<Uint8Array>;
 	writeLiveDisk?(offset: number, data: Uint8Array): Promise<void>;
+	getGuestFsSource?(): import('../../nt/explorer/explorerFsBridge').ExplorerFsSource | null;
 	getStats(): VmSessionStats;
 	destroy(): Promise<void>;
 }

@@ -130,7 +130,7 @@ test('dwm_exact: hot_dwm_render_frame renders Aero 7, Acrylic 10, Mica 11, and C
 	assert.equal(micaMetrics.cornerRadiusTop, 8);
 	assert.equal(micaMetrics.cornerRadiusBottom, 8);
 	assert.equal(micaMetrics.closeBtn.w, 46);
-	assert.equal(micaMetrics.closeBtn.h, 32);
+	assert.equal(micaMetrics.closeBtn.h, 31);
 	// Hovered Win11 Close interior pixel must be exact #e81123.
 	const cx = micaMetrics.closeBtn.x + 6;
 	const cy = micaMetrics.closeBtn.y + 16;

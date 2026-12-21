@@ -1,8 +1,9 @@
 //! Guest RAM storage.
 //!
-//! Low RAM is stored as one contiguous slice (`Owned(Vec<u8>)` or copy-on-write `MAP_PRIVATE`
-//! `Mapped(MmapMut)`), exposed through `Deref<Target = [u8]>` and `DerefMut` so the JIT fast
-//! path, VGA renderer, and VDS1 snapshot restore operate directly on a flat slice.
+//! Low RAM is stored as one contiguous slice (`Owned(Vec<u8>)`, Linux `memfd_create` +
+//! `MAP_SHARED` `Memfd`, or copy-on-write `MAP_PRIVATE` `Mapped(MmapMut)`), exposed through
+//! `Deref<Target = [u8]>` and `DerefMut` so the JIT fast path, VGA renderer, and VDS1 snapshot
+//! restore operate directly on a flat slice.
 //!
 //! Guests configured with more than the flat cap (default 2 GiB on 64-bit native, 256 MiB on
 //! wasm32) back the remaining physical memory with `ChunkedRam`: lazy 4 MiB chunks allocated
@@ -48,6 +49,41 @@ enum FlatRam {
 	Owned(Vec<u8>),
 	#[cfg(not(target_arch = "wasm32"))]
 	Mapped(memmap2::MmapMut),
+	#[cfg(target_os = "linux")]
+	Memfd {
+		// Declared before `file` so `munmap` runs before `close(fd)` on drop.
+		mmap: memmap2::MmapMut,
+		file: std::fs::File,
+	},
+}
+
+impl FlatRam {
+	fn zeroed(len: usize) -> FlatRam {
+		#[cfg(target_os = "linux")]
+		if let Some((mmap, file)) = alloc_memfd_shared(len) {
+			return FlatRam::Memfd { mmap, file };
+		}
+		// vec![0; n] is calloc: untouched pages stay unmapped until written
+		FlatRam::Owned(vec![0u8; len])
+	}
+
+	fn try_zeroed(len: usize) -> Result<FlatRam, String> {
+		#[cfg(target_os = "linux")]
+		if let Some((mmap, file)) = alloc_memfd_shared(len) {
+			return Ok(FlatRam::Memfd { mmap, file });
+		}
+		alloc_zeroed_vec(len).map(FlatRam::Owned)
+	}
+
+	#[cfg(unix)]
+	#[inline]
+	pub fn backing_fd(&self) -> Option<std::os::unix::io::RawFd> {
+		match self {
+			#[cfg(target_os = "linux")]
+			FlatRam::Memfd { file, .. } => Some(std::os::unix::io::AsRawFd::as_raw_fd(file)),
+			_ => None,
+		}
+	}
 }
 
 /// Sparse, lazily allocated backing store for guest physical RAM above the flat slice.
@@ -223,6 +259,41 @@ pub enum RamBacking {
 	Owned(Vec<u8>),
 }
 
+#[cfg(target_os = "linux")]
+const MFD_CLOEXEC: std::ffi::c_uint = 0x0001;
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+	fn memfd_create(name: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
+}
+
+/// Allocates a zero-initialized anonymous shared mapping backed by a Linux `memfd`
+/// (`memfd_create` + `ftruncate` + `mmap(PROT_READ | PROT_WRITE, MAP_SHARED)`).
+/// Returns `None` if `len == 0` or if any step fails so callers fall back to `alloc_zeroed`.
+#[cfg(target_os = "linux")]
+fn alloc_memfd_shared(len: usize) -> Option<(memmap2::MmapMut, std::fs::File)> {
+	use std::os::unix::io::FromRawFd;
+
+	if len == 0 || len > isize::MAX as usize {
+		return None;
+	}
+	let name = c"vibeos-guest-ram";
+	// SAFETY: `name` is a valid NUL-terminated static C string and `MFD_CLOEXEC` is a valid flag.
+	let fd = unsafe { memfd_create(name.as_ptr(), MFD_CLOEXEC) };
+	if fd < 0 {
+		return None;
+	}
+	// SAFETY: `memfd_create` returned a freshly owned, open file descriptor.
+	let file = unsafe { std::fs::File::from_raw_fd(fd) };
+	if file.set_len(len as u64).is_err() {
+		return None;
+	}
+	// SAFETY: `file` is an anonymous memfd owned exclusively by this `Ram` instance and sized to
+	// `len` bytes. `MmapOptions::map_mut` maps it with `PROT_READ | PROT_WRITE` and `MAP_SHARED`.
+	let mmap = unsafe { memmap2::MmapOptions::new().len(len).map_mut(&file) }.ok()?;
+	Some((mmap, file))
+}
+
 /// Allocates a zeroed `Vec<u8>` via `alloc_zeroed` (`calloc`) so untouched pages stay
 /// demand-paged by the host OS instead of faulting physical RSS upfront.
 fn alloc_zeroed_vec(len: usize) -> Result<Vec<u8>, String> {
@@ -263,8 +334,19 @@ impl Ram {
 			FlatRam::Owned(v) => (v.as_mut_ptr(), v.len()),
 			#[cfg(not(target_arch = "wasm32"))]
 			FlatRam::Mapped(m) => (m.as_mut_ptr(), m.len()),
+			#[cfg(target_os = "linux")]
+			FlatRam::Memfd { mmap, .. } => (mmap.as_mut_ptr(), mmap.len()),
 		};
 		Ram { flat, flat_ptr, flat_len, total_bytes, high: ChunkedRam::default() }
+	}
+
+	/// Returns the Linux `memfd` file descriptor backing contiguous flat RAM when mapped
+	/// `MAP_SHARED`, allowing callers such as `FastmemArena` to alias guest RAM zero-copy.
+	/// Returns `None` on non-Linux targets or when flat RAM uses a `Vec<u8>` or `MAP_PRIVATE`.
+	#[cfg(unix)]
+	#[inline]
+	pub fn backing_fd(&self) -> Option<std::os::unix::io::RawFd> {
+		self.flat.backing_fd()
 	}
 
 	/// Raw read pointer to the contiguous flat RAM buffer (branchless).
@@ -290,8 +372,7 @@ impl Ram {
 	pub fn zeroed(size: usize) -> Ram {
 		let total = size as u64;
 		let flat_len = (total.min(PCI_HOLE_START) as usize).min(default_flat_ram_cap());
-		// vec![0; n] is calloc: untouched pages stay unmapped until written
-		Self::from_flat(FlatRam::Owned(vec![0u8; flat_len]), total)
+		Self::from_flat(FlatRam::zeroed(flat_len), total)
 	}
 
 	/// Fallibly allocates guest RAM of `total_bytes` (supporting >2 GiB via lazy chunked RAM
@@ -312,8 +393,8 @@ impl Ram {
 		}
 		.max(MIN_RAM_SIZE as usize);
 		let flat_len = (total.min(PCI_HOLE_START) as usize).min(effective_cap);
-		let buf = alloc_zeroed_vec(flat_len)?;
-		Ok(Self::from_flat(FlatRam::Owned(buf), total))
+		let flat = FlatRam::try_zeroed(flat_len)?;
+		Ok(Self::from_flat(flat, total))
 	}
 
 	pub fn open(b: RamBacking, size: usize) -> Result<Ram, String> {
@@ -693,5 +774,40 @@ mod tests {
 			assert_eq!(&r_dma, b"DMA_OK");
 			assert_eq!(restored.allocated_chunk_count(), 1);
 		}
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn memfd_shared_backing_aliases_zero_copy() {
+		use std::os::unix::io::BorrowedFd;
+
+		let size = 4 * 1024 * 1024usize;
+		let mut ram = Ram::try_zeroed_with_flat_cap(size as u64, size).expect("alloc memfd RAM");
+		let fd = ram.backing_fd().expect("Linux flat RAM should be backed by memfd");
+		assert!(fd >= 0);
+
+		// Verify a second MAP_SHARED mapping of the same memfd aliases guest RAM zero-copy.
+		let cloned_fd = unsafe { BorrowedFd::borrow_raw(fd) }
+			.try_clone_to_owned()
+			.expect("dup memfd");
+		let alias_file = std::fs::File::from(cloned_fd);
+		let mut alias = unsafe { memmap2::MmapOptions::new().len(size).map_mut(&alias_file) }
+			.expect("map shared alias");
+
+		ram.write_phys(0x1000, b"HOST_TO_ALIAS");
+		assert_eq!(&alias[0x1000..0x100D], b"HOST_TO_ALIAS");
+
+		alias[0x2000..0x200D].copy_from_slice(b"ALIAS_TO_HOST");
+		let mut out = [0u8; 13];
+		assert!(ram.read_phys(0x2000, &mut out));
+		assert_eq!(&out, b"ALIAS_TO_HOST");
+
+		// Ram::zeroed also uses memfd on Linux.
+		let zram = Ram::zeroed(MIN_RAM_SIZE as usize);
+		assert!(zram.backing_fd().is_some());
+
+		// Caller-owned Vec backing reports no memfd.
+		let owned = Ram::open(RamBacking::Owned(vec![0u8; 4096]), 4096).expect("open owned");
+		assert_eq!(owned.backing_fd(), None);
 	}
 }

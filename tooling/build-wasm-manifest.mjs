@@ -1,0 +1,53 @@
+// Generate public/vibedos-wasm/manifest.json mapping each compiled *.wasm module
+// to the first 12 hex chars of its SHA-256 digest. Used by src/nt/x86hle/wasmManifest.ts
+// to append ?h=<hash> so deploys bust browser and CDN caches cleanly.
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HASH_PREFIX_LEN = 12;
+const WASM_FILE_RE = /\.wasm$/i;
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const wasmDir = join(repoRoot, 'public', 'vibedos-wasm');
+const manifestPath = join(wasmDir, 'manifest.json');
+
+export function buildWasmManifest(dir = wasmDir) {
+	const entries = new Map();
+
+	if (existsSync(dir)) {
+		const names = readdirSync(dir)
+			.filter((name) => WASM_FILE_RE.test(name))
+			.filter((name) => {
+				try {
+					return statSync(join(dir, name)).isFile();
+				} catch {
+					return false;
+				}
+			});
+		for (const name of names) {
+			const bytes = readFileSync(join(dir, name));
+			const hash = createHash('sha256').update(bytes).digest('hex').slice(0, HASH_PREFIX_LEN);
+			entries.set(`/vibedos-wasm/${name}`, hash);
+		}
+	}
+
+	const manifest = {};
+	const sortedKeys = Array.from(entries.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+	for (const key of sortedKeys) {
+		manifest[key] = entries.get(key);
+	}
+	return manifest;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	const manifest = buildWasmManifest(wasmDir);
+	const json = JSON.stringify(manifest, null, '\t') + '\n';
+	const existing = existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : null;
+	if (existing !== json) {
+		writeFileSync(manifestPath, json, 'utf8');
+	}
+	const count = Object.keys(manifest).length;
+	console.log(`build-wasm-manifest: ${count} entries -> public/vibedos-wasm/manifest.json`);
+}

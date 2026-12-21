@@ -41,7 +41,18 @@ import {
 	type AppPreviewCatalogEntry,
 	type DecodedAppSnapshot,
 } from '../nt/x86hle/appSnapshot';
+import { ensureOsWasmModulesInitialized } from '../nt/x86hle/osWasmInit';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
+
+// Single main-thread factory choke point for X86HleKernel: ensures default-on OS
+// WASM modules (ddraw, gdi, gfx, crt-num) are initialized and installed before any
+// guest code runs on the main thread.
+async function createMainThreadHleKernel(
+	options: ConstructorParameters<typeof X86HleKernel>[0],
+): Promise<X86HleKernel> {
+	await ensureOsWasmModulesInitialized();
+	return new X86HleKernel(options);
+}
 import {
 	getWinXpMessageBoxIconUrl,
 	renderWin32TextWithLinks,
@@ -899,7 +910,6 @@ const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
 	supermium: 'winxp-supermium',
 	chrome: 'winxp-supermium',
 	chromium: 'winxp-supermium',
-	iexplore: 'winxp-supermium',
 	cmd: 'winxp-cmd',
 	command: 'vapp-dos-command',
 	'command.com': 'vapp-dos-command',
@@ -4376,7 +4386,7 @@ export function openEmulatedWin2kApp(
 						return;
 					}
 
-					const hleKernel = new X86HleKernel({
+					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
@@ -4913,7 +4923,7 @@ export function openBundledWin32App(
 					let delegatedToShell = false;
 					const isShellLauncherStub = /^(control|write)\.exe$/i.test(exeBasename);
 
-					const hleKernel = new X86HleKernel({
+					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
@@ -5309,7 +5319,7 @@ export function openSupermiumWin32App(
 					const { args, commandLine } = buildSupermiumCommandLine(extraArgs);
 					const supermiumDllCache = new Map<string, Uint8Array>();
 
-					const hleKernel = new X86HleKernel({
+					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
@@ -6039,7 +6049,7 @@ export function openWin32ExeFromVmDisk(
 					let delegatedToShell = false;
 					const isShellLauncherStub = /^(control|write)\.exe$/i.test(exeName);
 
-					const hleKernel = new X86HleKernel({
+					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
@@ -9295,7 +9305,7 @@ export function openRealProgmanDesktop(
 					if (disposed || !exeBytes) return;
 
 					const exeFullPath = `${cfg.windowsDir}\\progman.exe`;
-					const hleKernel = new X86HleKernel({
+					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine: exeFullPath,
 						pid: processHandle?.pid,
@@ -9614,7 +9624,7 @@ export function openRealExplorerDesktop(
 						renderer.renderWindowTree(tree);
 					});
 
-					const hleKernel = new X86HleKernel({
+					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine: exeFullPath,
 						pid: processHandle?.pid,
@@ -11089,7 +11099,7 @@ export function openPortableVapp(
 						return;
 					}
 
-					const hleKernel = new X86HleKernel({
+					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,

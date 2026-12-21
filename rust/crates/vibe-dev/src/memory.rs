@@ -340,6 +340,11 @@ pub struct Chipset {
 	pub paravirt_input_gpa: Option<u64>,
 }
 
+fn trace_8042() -> bool {
+	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ON.get_or_init(|| std::env::var_os("TRACE_8042").is_some())
+}
+
 fn to_bcd(n: u32) -> u8 {
 	((((n / 10) % 10) << 4) | (n % 10)) as u8
 }
@@ -909,6 +914,9 @@ impl Chipset {
 						let a = self.kbd_queue[0].aux;
 						self.raise_8042(a);
 					}
+					if trace_8042() {
+						eprintln!("[8042] IN  60 -> {:02X} aux={} qlen={} cmd={:02X} imr={:02X}", e.byte, e.aux as u8, self.kbd_queue.len(), self.kbd_command, self.pic[0].imr);
+					}
 				}
 				self.kbd_last
 			}
@@ -938,6 +946,9 @@ impl Chipset {
 		match port {
 			0x20 => self.pic[0].write_command(v),
 			0x21 => {
+				if trace_8042() {
+					eprintln!("[8042] OUT 21 <- {:02X} (was {:02X})", v, self.pic[0].imr);
+				}
 				self.pic[0].write_data(v);
 				self.tick_8042();
 			}
@@ -948,9 +959,19 @@ impl Chipset {
 			}
 			0x40..=0x42 => self.pit.write_channel((port - 0x40) as usize, v),
 			0x43 => self.pit.write_control(v),
-			0x60 => self.kbd_data_write(v),
+			0x60 => {
+				if trace_8042() {
+					eprintln!("[8042] OUT 60 <- {:02X} (pending={:02X} expect={:02X} cmd={:02X} qlen={})", v, self.kbd_pending, self.kbd_expect, self.kbd_command, self.kbd_queue.len());
+				}
+				self.kbd_data_write(v);
+			}
 			0x61 => self.port61 = v,
-			0x64 => self.kbd_command_write(v),
+			0x64 => {
+				if trace_8042() {
+					eprintln!("[8042] OUT 64 <- {:02X} (cmd={:02X} qlen={})", v, self.kbd_command, self.kbd_queue.len());
+				}
+				self.kbd_command_write(v);
+			}
 			0x70 => self.cmos_index = v & 0x7F,
 			0x71 => self.cmos[self.cmos_index as usize] = v,
 			0x92 => {

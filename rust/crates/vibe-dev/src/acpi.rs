@@ -783,7 +783,8 @@ impl Device for AcpiPm {
 	}
 
 	fn port_in(&mut self, ctx: &mut DevCtx, port: u16, size: u8) -> Option<u32> {
-		self.clock_ns = ctx.now_ns as f64;
+		// Never rewind clock_ns if a caller passes a stale ctx.now_ns (e.g. KVM exit path).
+		self.clock_ns = self.clock_ns.max(ctx.now_ns as f64);
 		Some(match size {
 			1 => self.in8(ctx.irq, port),
 			2 => self.in16(ctx.irq, port),
@@ -792,7 +793,7 @@ impl Device for AcpiPm {
 	}
 
 	fn port_out(&mut self, ctx: &mut DevCtx, port: u16, size: u8, value: u32) -> bool {
-		self.clock_ns = ctx.now_ns as f64;
+		self.clock_ns = self.clock_ns.max(ctx.now_ns as f64);
 		match size {
 			1 => self.out8(port, value),
 			2 => self.out16(port, value),
@@ -802,7 +803,7 @@ impl Device for AcpiPm {
 	}
 
 	fn tick(&mut self, ctx: &mut DevCtx) {
-		self.clock_ns = ctx.now_ns as f64;
+		self.clock_ns = self.clock_ns.max(ctx.now_ns as f64);
 	}
 
 	fn export_state(&self) -> Value {

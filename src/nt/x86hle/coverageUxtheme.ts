@@ -112,49 +112,6 @@ def(UX, 'SetWindowThemeAttribute', 4, async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// parent background: the parent paints into the child's DC with the origin
-// moved to the child's position in the parent and the clip set to the rectangle
-
-async function paintParent(c: CoverageCall, hwnd: number, hdc: number, prc: number, flags: number): Promise<void> {
-	if (!c.host.windows.has(hwnd)) return c.ret(E_HANDLE);
-	const parent = await c.callHle(U32, 'GetParent', [hwnd]);
-	if (parent === 0) return c.ret(S_OK);
-	const pt = c.scratch(16);
-	await c.callHle(U32, 'MapWindowPoints', [hwnd, parent, pt, 1]);
-	const [dx, dy] = [c.mem.readI32(pt), c.mem.readI32(pt + 4)];
-	const saved = await c.callHle(G32, 'SaveDC', [hdc]);
-	if (prc !== 0) {
-		const [l, t, r, b] = rectAt(c, prc);
-		await c.callHle(G32, 'IntersectClipRect', [hdc, l, t, r, b]);
-	}
-	await c.callHle(G32, 'OffsetViewportOrgEx', [hdc, -dx, -dy, 0]);
-	if (flags & 2) {
-		// DTPB_USECTLCOLORSTATIC: the parent's static control brush fills the area
-		const brush = await c.callHle(U32, 'SendMessageW', [parent, 0x0138, hdc, hwnd]); // WM_CTLCOLORSTATIC
-		if (brush !== 0) {
-			const r = c.scratch(16);
-			await c.callHle(U32, 'GetClientRect', [parent, r]);
-			await c.callHle(U32, 'FillRect', [hdc, r, brush]);
-			free(c, r);
-		}
-	} else {
-		const erased = await c.callHle(U32, 'SendMessageW', [parent, 0x0014, hdc, 0]); // WM_ERASEBKGND
-		// DTPB_USEERASEBKGND stops when the parent erased
-		if (!(flags & 4 && erased !== 0)) await c.callHle(U32, 'SendMessageW', [parent, 0x0318, hdc, 0x4]); // WM_PRINTCLIENT, PRF_CLIENT
-	}
-	await c.callHle(G32, 'RestoreDC', [hdc, saved !== 0 ? saved : 0xffff_ffff]);
-	free(c, pt);
-	c.ret(S_OK);
-}
-
-def(UX, 'DrawThemeParentBackground', 3, (c) => paintParent(c, c.arg(0), c.arg(1), c.arg(2), 0));
-// DrawThemeParentBackgroundEx(hwnd, hdc, dwFlags, prc)
-def(UX, 'DrawThemeParentBackgroundEx', 4, (c) => {
-	if (c.arg(2) & ~0x7) return c.ret(E_INVALIDARG);
-	return paintParent(c, c.arg(0), c.arg(1), c.arg(3), c.arg(2));
-});
-
-// ---------------------------------------------------------------------------
 // buffered paint: a memory DC over a 32-bit DIB section the size of the target
 // rectangle, with its window origin at the rectangle so drawing uses target
 // coordinates; EndBufferedPaint copies it back

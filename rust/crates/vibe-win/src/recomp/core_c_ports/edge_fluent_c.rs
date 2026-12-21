@@ -1782,6 +1782,32 @@ impl EdgeFluentApp {
                     edge_draw_line(fb, fb_w, fb_h, cx - 3, cy - 3, cx + 3, cy + 3, muted_col);
                     edge_draw_line(fb, fb_w, fb_h, cx + 3, cy - 3, cx - 3, cy + 3, muted_col);
                 }
+                if let Some(tab) = self.tabs.get(i) {
+                    let tx = tr.x + 12;
+                    let max_x = if (is_active || is_hover) && ly.tab_closes[i].w > 0 {
+                        ly.tab_closes[i].x - 6
+                    } else {
+                        tr.x + tr.w - 8
+                    };
+                    if max_x > tx + 8 {
+                        let tcol = if is_active { icon_col } else { muted_col };
+                        let style = if is_active {
+                            crate::ported::text_render::TextStyle::bold(12.0)
+                        } else {
+                            crate::ported::text_render::TextStyle::regular(12.0)
+                        };
+                        crate::ported::text_render::draw_text_rgba32(
+                            fb,
+                            fb_w as usize,
+                            tx,
+                            tr.y + (tr.h - 14) / 2,
+                            &tab.title,
+                            edge_rgba_bytes(tcol),
+                            style,
+                            max_x,
+                        );
+                    }
+                }
             }
 
             if self.hover.kind == EdgeHitKind::NewTab {
@@ -1882,6 +1908,27 @@ impl EdgeFluentApp {
                 omni_bg,
             );
             edge_stroke_rrect(fb, fb_w, fb_h, ly.omnibox, EDGE_OMNIBOX_RADIUS, omni_border);
+            let omni_max_x = (ly.omnibox_star.x - 8).max(ly.omnibox.x + 16);
+            let omni_label = if !self.omnibox_text.is_empty() {
+                self.omnibox_text.as_str()
+            } else {
+                "Search or enter web address"
+            };
+            let omni_col = if !self.omnibox_text.is_empty() {
+                icon_col
+            } else {
+                muted_col
+            };
+            crate::ported::text_render::draw_text_rgba32(
+                fb,
+                fb_w as usize,
+                ly.omnibox.x + 16,
+                ly.omnibox.y + (ly.omnibox.h - 14) / 2,
+                omni_label,
+                edge_rgba_bytes(omni_col),
+                crate::ported::text_render::TextStyle::regular(12.5),
+                omni_max_x,
+            );
 
             let fav = self
                 .tabs
@@ -2071,6 +2118,23 @@ impl EdgeFluentApp {
         edge_draw_mag_glyph(fb, fb_w, fb_h, ly.ntp_mag_glyph, COL_LIGHT_TEXT_MUTED);
         edge_draw_mic_glyph(fb, fb_w, fb_h, ly.ntp_mic_glyph, COL_LIGHT_ACCENT);
         edge_draw_copilot_glyph(fb, fb_w, fb_h, ly.ntp_copilot_glyph);
+        let ntp_text_x = ly.ntp_mag_glyph.x + ly.ntp_mag_glyph.w + 10;
+        let ntp_text_max = (ly.ntp_mic_glyph.x - 10).max(ntp_text_x + 20);
+        let (ntp_label, ntp_col) = if !self.ntp_search_text.is_empty() {
+            (self.ntp_search_text.as_str(), COL_LIGHT_TEXT)
+        } else {
+            ("Search the web", COL_LIGHT_TEXT_MUTED)
+        };
+        crate::ported::text_render::draw_text_rgba32(
+            fb,
+            fb_w as usize,
+            ntp_text_x,
+            ly.ntp_search_pill.y + (ly.ntp_search_pill.h - 16) / 2,
+            ntp_label,
+            edge_rgba_bytes(ntp_col),
+            crate::ported::text_render::TextStyle::regular(14.0),
+            ntp_text_max,
+        );
 
         /* Clean white rounded quick-link cards. */
         for (i, &card) in ly.ntp_cards.iter().enumerate() {
@@ -2101,8 +2165,32 @@ impl EdgeFluentApp {
 
             let icon = EdgeRect::make(card.x + (card.w - 36) / 2, card.y + 16, 36, 36);
             edge_fill_rrect(fb, fb_w, fb_h, icon, 8, 8, self.quick_links[i].accent_rgba);
-            let dot = EdgeRect::make(icon.x + 12, icon.y + 12, 12, 12);
-            edge_fill_rrect(fb, fb_w, fb_h, dot, 3, 3, COL_WHITE);
+            let glyph_str = self.quick_links[i].glyph.to_string();
+            let g_style = crate::ported::text_render::TextStyle::bold(16.0);
+            let g_w = crate::ported::text_render::measure_text_px(&glyph_str, g_style);
+            crate::ported::text_render::draw_text_rgba32(
+                fb,
+                fb_w as usize,
+                icon.x + (icon.w - g_w) / 2,
+                icon.y + (icon.h - 18) / 2,
+                &glyph_str,
+                edge_rgba_bytes(COL_WHITE),
+                g_style,
+                icon.x + icon.w - 2,
+            );
+            let ql_style = crate::ported::text_render::TextStyle::regular(11.0);
+            let ql_w = crate::ported::text_render::measure_text_px(&self.quick_links[i].title, ql_style);
+            let ql_x = (card.x + (card.w - ql_w) / 2).max(card.x + 6);
+            crate::ported::text_render::draw_text_rgba32(
+                fb,
+                fb_w as usize,
+                ql_x,
+                icon.y + icon.h + 8,
+                &self.quick_links[i].title,
+                edge_rgba_bytes(COL_LIGHT_TEXT),
+                ql_style,
+                card.x + card.w - 6,
+            );
         }
     }
 }
@@ -2110,6 +2198,15 @@ impl EdgeFluentApp {
 /* ------------------------------------------------------------------------- */
 /* Self-contained RGBA32 Fluent Software Rasterizer helpers                  */
 /* ------------------------------------------------------------------------- */
+
+fn edge_rgba_bytes(rgba: u32) -> [u8; 4] {
+    [
+        ((rgba >> 24) & 0xFF) as u8,
+        ((rgba >> 16) & 0xFF) as u8,
+        ((rgba >> 8) & 0xFF) as u8,
+        (rgba & 0xFF) as u8,
+    ]
+}
 
 fn edge_lerp_rgba(c0: u32, c1: u32, num: i32, den: i32) -> u32 {
     if den <= 0 {
@@ -2201,6 +2298,42 @@ fn edge_inside_rrect(lx: i32, ly: i32, w: i32, h: i32, r_top: i32, r_bot: i32) -
     true
 }
 
+fn edge_rrect_coverage(lx: i32, ly: i32, w: i32, h: i32, r_top: i32, r_bot: i32) -> u32 {
+    if lx < 0 || ly < 0 || lx >= w || ly >= h {
+        return 0;
+    }
+    let rad = if r_top > 0 && ly < r_top {
+        r_top
+    } else if r_bot > 0 && ly >= h - r_bot {
+        r_bot
+    } else {
+        return 255;
+    };
+    let cx = if lx < rad {
+        rad as f32 - 0.5
+    } else if lx >= w - rad {
+        (w - rad) as f32 - 0.5
+    } else {
+        return 255;
+    };
+    let cy = if ly < rad {
+        rad as f32 - 0.5
+    } else {
+        (h - rad) as f32 - 0.5
+    };
+    let dx = (lx as f32 + 0.5) - cx;
+    let dy = (ly as f32 + 0.5) - cy;
+    let dist = (dx * dx + dy * dy).sqrt();
+    let cov = (rad as f32 + 0.5 - dist).clamp(0.0, 1.0);
+    (cov * 255.0 + 0.5) as u32
+}
+
+fn edge_scale_alpha(rgba: u32, cov: u32) -> u32 {
+    let a = rgba & 0xFF;
+    let na = (a * cov + 127) / 255;
+    (rgba & !0xFF) | na
+}
+
 fn edge_fill_rrect(
     fb: &mut [u8],
     fb_w: i32,
@@ -2218,8 +2351,10 @@ fn edge_fill_rrect(
     let rb = r_bot.clamp(0, max_r);
     for ly in 0..r.h {
         for lx in 0..r.w {
-            if edge_inside_rrect(lx, ly, r.w, r.h, rt, rb) {
-                edge_blend_px(fb, fb_w, fb_h, r.x + lx, r.y + ly, rgba);
+            let cov = edge_rrect_coverage(lx, ly, r.w, r.h, rt, rb);
+            if cov > 0 {
+                let c = if cov == 255 { rgba } else { edge_scale_alpha(rgba, cov) };
+                edge_blend_px(fb, fb_w, fb_h, r.x + lx, r.y + ly, c);
             }
         }
     }
@@ -2234,10 +2369,15 @@ fn edge_stroke_rrect(fb: &mut [u8], fb_w: i32, fb_h: i32, r: EdgeRect, radius: i
     let inner_rad = (rad - 1).max(0);
     for ly in 0..r.h {
         for lx in 0..r.w {
-            if edge_inside_rrect(lx, ly, r.w, r.h, rad, rad)
-                && !edge_inside_rrect(lx - 1, ly - 1, r.w - 2, r.h - 2, inner_rad, inner_rad)
-            {
-                edge_blend_px(fb, fb_w, fb_h, r.x + lx, r.y + ly, rgba);
+            let outer = edge_rrect_coverage(lx, ly, r.w, r.h, rad, rad);
+            if outer == 0 {
+                continue;
+            }
+            let inner = edge_rrect_coverage(lx - 1, ly - 1, r.w - 2, r.h - 2, inner_rad, inner_rad);
+            let ring = outer.saturating_sub(inner);
+            if ring > 0 {
+                let c = if ring == 255 { rgba } else { edge_scale_alpha(rgba, ring) };
+                edge_blend_px(fb, fb_w, fb_h, r.x + lx, r.y + ly, c);
             }
         }
     }
@@ -2251,9 +2391,14 @@ fn edge_draw_soft_shadow(
     radius: i32,
     layers: i32,
 ) {
-    for s in (1..=layers).rev() {
-        let alpha = (6 + (layers - s) * 5) as u32;
-        let sr = EdgeRect::make(r.x - s, r.y + 2 + s / 2, r.w + s * 2, r.h + s);
+    let n = layers.max(1);
+    for s in (1..=n).rev() {
+        let t = (n - s + 1) as f32 / n as f32;
+        let alpha = (t * t * 18.0).round() as u32;
+        if alpha == 0 {
+            continue;
+        }
+        let sr = EdgeRect::make(r.x - s, r.y + 1 + s / 2, r.w + s * 2, r.h + s + 1);
         edge_fill_rrect(fb, fb_w, fb_h, sr, radius + s, radius + s, alpha);
     }
 }

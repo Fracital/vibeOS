@@ -857,7 +857,7 @@ mod vmware_backdoor_tests {
 	}
 
 	#[test]
-	fn coexec_port_0x51b_byte_io_allowed_at_ring3_iopl0() {
+	fn hwnd_sync_port_0x51c_allowed_and_0x51b_faults_at_ring3_iopl0() {
 		let mut bus = CoExecPortBus { mem: [0; 64], writes: Vec::new(), reads: 0 };
 		// 0: IN AL, DX (0xEC)
 		// 1: OUT DX, AL (0xEE)
@@ -876,44 +876,40 @@ mod vmware_backdoor_tests {
 		cpu.sys.cpl = 3;
 		cpu.rflags &= !system::IOPL_MASK;
 
-		// IN AL, 0x51B succeeds without #GP(0) and reads 0x56.
+		// Retired co-exec port 0x51B must fault with #GP(0) at CPL=3, IOPL=0.
 		cpu.gpr[0] = 0;
 		cpu.gpr[2] = 0x051B;
 		cpu.rip = 0;
-		assert!(cpu.step(&mut bus).is_ok());
-		assert_eq!(bus.reads, 1);
-		assert_eq!(cpu.gpr[0] & 0xFF, 0x56);
+		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
+		assert_eq!(bus.reads, 0);
 
-		// OUT 0x51B, AL succeeds without #GP(0) and writes byte to bus.
 		cpu.gpr[0] = b'v' as u64;
 		cpu.gpr[2] = 0x051B;
 		cpu.rip = 1;
-		assert!(cpu.step(&mut bus).is_ok());
-		assert_eq!(bus.writes, vec![(0x051B, 1, b'v' as u32)]);
+		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
+		assert!(bus.writes.is_empty());
 
-		// Non-byte OUT DX, EAX on 0x51B still faults with #GP(0).
+		// Non-byte OUT DX, EAX and IN EAX, DX on 0x51B still fault with #GP(0).
 		cpu.gpr[0] = 0x1234_5678;
 		cpu.gpr[2] = 0x051B;
 		cpu.rip = 2;
 		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
-
-		// Non-byte IN EAX, DX on 0x51B still faults with #GP(0).
 		cpu.rip = 3;
 		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
 
-		// Port 0x51C byte I/O (HWND client-rect sync) also succeeds at CPL=3, IOPL=0.
+		// Port 0x51C byte I/O (HWND client-rect sync) succeeds at CPL=3, IOPL=0.
 		cpu.gpr[0] = 0;
 		cpu.gpr[2] = 0x051C;
 		cpu.rip = 0;
 		assert!(cpu.step(&mut bus).is_ok());
-		assert_eq!(bus.reads, 2);
+		assert_eq!(bus.reads, 1);
 		assert_eq!(cpu.gpr[0] & 0xFF, 0x56);
 
 		cpu.gpr[0] = 0x56;
 		cpu.gpr[2] = 0x051C;
 		cpu.rip = 1;
 		assert!(cpu.step(&mut bus).is_ok());
-		assert_eq!(bus.writes, vec![(0x051B, 1, b'v' as u32), (0x051C, 1, 0x56)]);
+		assert_eq!(bus.writes, vec![(0x051C, 1, 0x56)]);
 
 		// Non-byte OUT DX, EAX on 0x51C still faults with #GP(0).
 		cpu.gpr[0] = 0x1234_5678;

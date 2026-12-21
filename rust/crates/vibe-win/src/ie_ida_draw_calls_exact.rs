@@ -2611,21 +2611,33 @@ fn draw_edge_rgba32(buf: &mut [u8], w: i32, h: i32, rect: IeRect, sunken: bool) 
     fill_rect_rgba32(buf, w, h, IeRect::new(rect.right - 1, rect.top, rect.right, rect.bottom), br);
 }
 
-fn draw_text_placeholder_rgba32(buf: &mut [u8], w: i32, h: i32, rect: IeRect, text: &str, color: u32) {
-    let mut cx = rect.left + 2;
-    let cy = rect.top + (rect.height() - 8).max(0) / 2;
-    for ch in text.bytes() {
-        if cx + 5 >= rect.right {
-            break;
-        }
-        if ch > b' ' {
-            // Compact deterministic 4x7 glyph bar signature
-            let top_h = if ch.is_ascii_uppercase() { 7 } else { 5 };
-            let glyph_y = cy + (7 - top_h);
-            fill_rect_rgba32(buf, w, h, IeRect::xywh(cx, glyph_y, 4, top_h), color);
-        }
-        cx += 6;
+fn draw_text_in_rect_rgba32(
+    buf: &mut [u8],
+    w: i32,
+    rect: IeRect,
+    text: &str,
+    color: u32,
+    bold: bool,
+) {
+    if text.is_empty() || w <= 0 || rect.width() <= 0 || rect.height() <= 0 {
+        return;
     }
+    let rgba = [
+        ((color >> 16) & 0xFF) as u8,
+        ((color >> 8) & 0xFF) as u8,
+        (color & 0xFF) as u8,
+        ((color >> 24) & 0xFF) as u8,
+    ];
+    let style = crate::ported::text_render::TextStyle {
+        size_px: 11.0,
+        bold,
+        italic: false,
+        mono: false,
+    };
+    let x = rect.left + 2;
+    let y = rect.top + (rect.height() - 11).max(0) / 2;
+    let max_x = rect.right.min(w);
+    crate::ported::text_render::draw_text_rgba32(buf, w as usize, x, y, text, rgba, style, max_x);
 }
 
 /// Render a complete Internet Explorer window (chrome + active interactive state + HTML document)
@@ -2676,9 +2688,11 @@ pub fn render_ie_window_rgba32(
                 fill_rect_rgba32(&mut buf, w, h, *rect, color);
                 frame_rect_rgba32(&mut buf, w, h, *rect, IeChromeMetrics::for_edition(edition).chrome_border);
             }
-            IeDrawCall::DrawThemeTextEx { text, rect, color, .. }
-            | IeDrawCall::DrawTextW { rect, text, color, .. } => {
-                draw_text_placeholder_rgba32(&mut buf, w, h, *rect, text, *color);
+            IeDrawCall::DrawThemeTextEx { text, rect, color, .. } => {
+                draw_text_in_rect_rgba32(&mut buf, w, *rect, text, *color, false);
+            }
+            IeDrawCall::DrawTextW { rect, text, color, bold } => {
+                draw_text_in_rect_rgba32(&mut buf, w, *rect, text, *color, *bold);
             }
             IeDrawCall::DrawIconEx { x, y, cx, cy, icon_id } => {
                 let color = if icon_id.contains("stop_active") {
@@ -2722,13 +2736,13 @@ pub fn render_ie_window_rgba32(
                     fill_rect_rgba32(&mut buf, w, h, *rect, IeChromeMetrics::for_edition(edition).accent_color);
                 }
                 let tr = IeRect::new(rect.left + (*depth as i32) * 14 + 4, rect.top, rect.right, rect.bottom);
-                draw_text_placeholder_rgba32(
+                draw_text_in_rect_rgba32(
                     &mut buf,
                     w,
-                    h,
                     tr,
                     label,
                     if *selected { 0xFFFF_FFFF } else { 0xFF00_0000 },
+                    false,
                 );
             }
             IeDrawCall::DwmExtendFrameIntoClientArea { .. }

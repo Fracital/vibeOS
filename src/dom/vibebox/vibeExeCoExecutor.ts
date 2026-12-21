@@ -166,7 +166,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Microsoft Edge',
 		aliases: ['edge', 'msedge', 'microsoftedge', 'microsoftedgecp'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['win10-msedge@win10', 'vapp-msedge@win10', 'vapp-internet-explorer@win2k'],
+		bundleFallbacks: ['win10-msedge@win10'],
 		trackedRoutines: [
 			'EdgeChrome::PaintTitleBarAndTabStrip',
 			'EdgeOmnibox::LayoutAndRenderAddressBar',
@@ -183,7 +183,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Windows Explorer',
 		aliases: ['explorer'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-explorer@winxp'],
+		bundleFallbacks: [],
 		trackedRoutines: [
 			'ExplorerShell::RenderTaskbarAndStartButton',
 			'ExplorerView::RenderFolderListView',
@@ -196,7 +196,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Notepad',
 		aliases: ['notepad'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['win10-notepad@win10', 'win7-notepad@win7', 'vapp-notepad@winxp', 'win2k-notepad@winxp'],
+		bundleFallbacks: ['win10-notepad@win10', 'win7-notepad@win7', 'win2k-notepad@winxp'],
 		trackedRoutines: [
 			'NotepadEdit::RenderClientEditControl',
 			'NotepadMenu::DispatchMenuCommand',
@@ -220,7 +220,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Paint',
 		aliases: ['mspaint', 'paint', 'pbrush'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-mspaint@winxp', 'winxp-mspaint@winxp'],
+		bundleFallbacks: ['winxp-mspaint@winxp'],
 		trackedRoutines: [
 			'MsPaintCanvas::BitBltSurface',
 			'MsPaintToolbox::RenderToolPalette',
@@ -232,7 +232,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Task Manager',
 		aliases: ['taskmgr'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-taskmgr@winxp', 'win2k-taskmgr@winxp'],
+		bundleFallbacks: ['win2k-taskmgr@winxp'],
 		trackedRoutines: [
 			'TaskMgr::RenderProcessListView',
 			'TaskMgr::RenderPerformanceGraphs',
@@ -244,7 +244,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Command Prompt',
 		aliases: ['cmd', 'command'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['win10-cmd@win10', 'win7-cmd@win7', 'vapp-cmd@winxp', 'winxp-cmd@winxp'],
+		bundleFallbacks: ['win10-cmd@win10', 'win7-cmd@win7', 'winxp-cmd@winxp'],
 		trackedRoutines: [
 			'ConHost::RenderTextBufferCells',
 			'Kernel32::WriteConsoleW',
@@ -256,7 +256,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Control Panel',
 		aliases: ['control', 'controlpanel'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-explorer@winxp'],
+		bundleFallbacks: [],
 		trackedRoutines: [
 			'ControlPanel::RenderCategoryView',
 			'ControlPanel::InvokeCplApplet',
@@ -268,7 +268,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Registry Editor',
 		aliases: ['regedit'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-regedit@winxp', 'win2k-regedit@winxp'],
+		bundleFallbacks: ['win2k-regedit@winxp'],
 		trackedRoutines: [
 			'RegEdit::RenderKeyTreeView',
 			'RegEdit::RenderValueListView',
@@ -280,7 +280,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'WordPad',
 		aliases: ['wordpad', 'write'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-wordpad@winxp', 'winxp-wordpad@winxp'],
+		bundleFallbacks: ['winxp-wordpad@winxp'],
 		trackedRoutines: [
 			'WordPad::RenderRichEditDocument',
 			'WordPad::RenderFormatToolbar',
@@ -292,7 +292,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Internet Explorer',
 		aliases: ['iexplore', 'internet-explorer'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-internet-explorer@win2k'],
+		bundleFallbacks: [],
 		trackedRoutines: [
 			'IEFrame::RenderToolbarAndAddressBar',
 			'MsHtml::LayoutAndPaintDocument',
@@ -328,7 +328,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Minesweeper',
 		aliases: ['winmine', 'minesweeper'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-winmine@winxp', 'win2k-winmine@winxp'],
+		bundleFallbacks: ['win2k-winmine@winxp'],
 		trackedRoutines: ['WinMine::RenderMineGrid', 'Gdi32::BitBlt'],
 	},
 	{
@@ -336,7 +336,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'FreeCell',
 		aliases: ['freecell'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-freecell@winxp', 'win2k-freecell@winxp'],
+		bundleFallbacks: ['win2k-freecell@winxp'],
 		trackedRoutines: ['FreeCell::RenderCardTable', 'Cards::cdtDrawExt'],
 	},
 	{
@@ -344,7 +344,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Character Map',
 		aliases: ['charmap'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-charmap@winxp', 'winxp-charmap@winxp'],
+		bundleFallbacks: ['winxp-charmap@winxp'],
 		trackedRoutines: ['CharMap::RenderGlyphGrid', 'Gdi32::ExtTextOutW'],
 	},
 	{
@@ -352,7 +352,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Solitaire',
 		aliases: ['sol', 'solitaire'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-sol@winxp', 'win2k-sol@winxp'],
+		bundleFallbacks: ['win2k-sol@winxp'],
 		trackedRoutines: ['Sol::RenderCardTable', 'Cards::cdtDrawExt'],
 	},
 	{
@@ -360,7 +360,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'Volume Control',
 		aliases: ['sndvol32', 'sndvol'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-sndvol32@winxp', 'winxp-sndvol32@winxp'],
+		bundleFallbacks: ['winxp-sndvol32@winxp'],
 		trackedRoutines: ['SndVol32::RenderMixerSliders', 'WinMm::mixerGetControlDetailsW'],
 	},
 	{
@@ -368,7 +368,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'About Windows',
 		aliases: ['winver'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-winver@winxp', 'winxp-winver@winxp'],
+		bundleFallbacks: ['winxp-winver@winxp'],
 		trackedRoutines: ['Shell32::ShellAboutW'],
 	},
 	{
@@ -376,7 +376,7 @@ export const CORE_LOCKSTEP_EXE_TARGETS: readonly ExeLockstepTarget[] = [
 		displayName: 'DirectX Diagnostic Tool',
 		aliases: ['dxdiag'],
 		implementationStatus: PROVISIONAL_FAKE_IMPL,
-		bundleFallbacks: ['vapp-dxdiag@winxp', 'winxp-dxdiag@winxp'],
+		bundleFallbacks: ['winxp-dxdiag@winxp'],
 		trackedRoutines: ['DxDiag::RenderSystemTab', 'User32::PropertySheetW'],
 	},
 ];
@@ -497,16 +497,48 @@ interface InternalCoExecSession extends CoExecExeSession {
 
 const MAX_PENDING_INPUTS = 64;
 
+// Built-in Windows executables that must run natively inside the guest VM rather than being
+// hijacked into fake vapp-* replacement bundles.
+const REAL_WINDOWS_BUILTIN_STEMS = new Set([
+	'iexplore',
+	'internet-explorer',
+	'msedge',
+	'edge',
+	'microsoftedge',
+	'microsoftedgecp',
+	'notepad',
+	'calc',
+	'calculator',
+	'mspaint',
+	'paint',
+	'pbrush',
+	'taskmgr',
+	'cmd',
+	'command',
+	'explorer',
+	'regedit',
+	'wordpad',
+	'write',
+	'control',
+	'controlpanel',
+	'winver',
+	'dxdiag',
+	'sndvol32',
+	'sndvol',
+	'winmine',
+	'minesweeper',
+	'freecell',
+	'sol',
+	'solitaire',
+	'charmap',
+]);
+
 // Canonical stem aliases from common Windows executable names to /app-bundles/index.json stems.
 const EXE_STEM_ALIASES: Readonly<Record<string, string>> = {
 	devcpp: 'dev-cpp',
 	'dev-c++': 'dev-cpp',
 	'notepad++': 'notepadpp',
 	npp: 'notepadpp',
-	iexplore: 'internet-explorer',
-	msedge: 'internet-explorer',
-	edge: 'internet-explorer',
-	microsoftedge: 'internet-explorer',
 	pwsh: 'powershell',
 	snip: 'snippingtool',
 	mplayer: 'mplay32',
@@ -640,8 +672,9 @@ export function resolveExeBundle(
 	}
 
 	const editions = buildEditionFallbackList(edition);
+	const isBuiltinWindowsExe = REAL_WINDOWS_BUILTIN_STEMS.has(stem);
 
-	// 2. Edition-ordered match: exact inbox bundle -> cross-edition inbox -> vapp bundle.
+	// 2. Edition-ordered match: exact inbox bundle -> cross-edition inbox -> vapp bundle (non-builtin only).
 	for (const ed of editions) {
 		const exactInbox = keyByLower.get(`${ed}-${stem}@${ed}`);
 		if (exactInbox && bundles[exactInbox]) {
@@ -666,31 +699,35 @@ export function resolveExeBundle(
 				isVapp: false,
 			};
 		}
-		const exactVapp = keyByLower.get(`vapp-${stem}@${ed}`);
-		if (exactVapp && bundles[exactVapp]) {
-			return {
-				bundleKey: exactVapp,
-				entry: bundles[exactVapp]!,
-				exeName,
-				stem,
-				targetEdition: editionFromBundleKey(exactVapp, ed),
-				isVapp: true,
-			};
+		if (!isBuiltinWindowsExe) {
+			const exactVapp = keyByLower.get(`vapp-${stem}@${ed}`);
+			if (exactVapp && bundles[exactVapp]) {
+				return {
+					bundleKey: exactVapp,
+					entry: bundles[exactVapp]!,
+					exeName,
+					stem,
+					targetEdition: editionFromBundleKey(exactVapp, ed),
+					isVapp: true,
+				};
+			}
 		}
 	}
 
 	// 3. Versioned vapp bundle fallback (e.g. vapp-blender@win2k-1.60, vapp-skifree@win32-freeware).
-	const vappPrefix = `vapp-${stem}@`;
-	const anyVapp = keys.find((k) => k.toLowerCase().startsWith(vappPrefix));
-	if (anyVapp && bundles[anyVapp]) {
-		return {
-			bundleKey: anyVapp,
-			entry: bundles[anyVapp]!,
-			exeName,
-			stem,
-			targetEdition: editionFromBundleKey(anyVapp, normalizeEditionSlug(edition)),
-			isVapp: true,
-		};
+	if (!isBuiltinWindowsExe) {
+		const vappPrefix = `vapp-${stem}@`;
+		const anyVapp = keys.find((k) => k.toLowerCase().startsWith(vappPrefix));
+		if (anyVapp && bundles[anyVapp]) {
+			return {
+				bundleKey: anyVapp,
+				entry: bundles[anyVapp]!,
+				exeName,
+				stem,
+				targetEdition: editionFromBundleKey(anyVapp, normalizeEditionSlug(edition)),
+				isVapp: true,
+			};
+		}
 	}
 
 	// 4. Any remaining inbox bundle for this stem across editions.
@@ -710,10 +747,11 @@ export function resolveExeBundle(
 		};
 	}
 
-	// 5. Lockstep target fallback bundles (e.g. msedge.exe -> vapp-internet-explorer@win2k when no msedge .vab exists yet).
+	// 5. Lockstep target fallback bundles (never hijack built-in Windows EXEs into vapp-*).
 	const target = getExeLockstepTarget(exe);
 	if (target) {
 		for (const fbKey of target.bundleFallbacks) {
+			if (isBuiltinWindowsExe && fbKey.toLowerCase().startsWith('vapp-')) continue;
 			const matched = bundles[fbKey] ? fbKey : keyByLower.get(fbKey.toLowerCase());
 			if (matched && bundles[matched]) {
 				return {

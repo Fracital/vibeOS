@@ -1971,7 +1971,15 @@
 	flex: 1 1 auto;
 	min-height: 0;
 	padding: 12px 14px;
-	overflow: auto;
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+
+/* Keep the Close Virtual Machine body unclipped and non-scrolling so its footer border-top
+   cannot collapse across the 32px icon or lead text in vibe-html flex layout. */
+.vibebox-close-window > .vibebox-dialog-body {
+	flex: 1 0 auto;
+	overflow: hidden;
 }
 
 .vibebox-modal-lead {

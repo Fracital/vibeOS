@@ -440,16 +440,6 @@ def(ADV, 'UnlockServiceDatabase', 1, (c) => c.ok());
 // ---------------------------------------------------------------------------
 // LSA, EFS, Safer and the rest
 
-def(ADV, 'LsaOpenPolicy', 4, (c) => {
-	if (c.arg(3) === 0) return c.ret(0xc000_000d); // STATUS_INVALID_PARAMETER
-	c.mem.writeU32(c.arg(3), 0x6a63_0001);
-	c.ret(0);
-});
-def(ADV, 'LsaClose', 1, (c) => c.ret(0));
-def(ADV, 'LsaFreeMemory', 1, async (c) => {
-	if (c.arg(0) !== 0) await c.callHle('kernel32.dll', 'LocalFree', [c.arg(0)]);
-	c.ret(0);
-});
 def(ADV, 'LsaNtStatusToWinError', 1, (c) => c.ret(c.arg(0) === 0 ? 0 : 317)); // ERROR_MR_MID_NOT_FOUND
 // EFS needs an NTFS volume with keys; FileEncryptionStatus reports FILE_SYSTEM_NOT_SUPPORT
 def(ADV, aw('EncryptFile'), 1, (c) => c.fail(ERROR_NOT_SUPPORTED));

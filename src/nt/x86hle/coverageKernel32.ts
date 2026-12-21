@@ -744,13 +744,6 @@ def(K32, 'CloseThreadpoolCleanupGroup', 1, (c) => c.ret(0));
 def(K32, 'CloseThreadpoolCleanupGroupMembers', 3, (c) => c.ret(0));
 def(K32, 'CallbackMayRunLong', 1, (c) => c.ok());
 
-def(K32, 'QueueUserWorkItem', 3, async (c) => {
-	const h = await c.callHle('kernel32.dll', 'CreateThread', [0, 0, c.arg(0), c.arg(1), 0, 0]);
-	if (h === 0) return c.ret(0);
-	await c.callHle('kernel32.dll', 'CloseHandle', [h]);
-	c.ok();
-});
-
 def(K32, 'InitializeProcThreadAttributeList', 4, (c) => {
 	const need = 8 + c.arg(1) * 24;
 	const pSize = c.arg(3);

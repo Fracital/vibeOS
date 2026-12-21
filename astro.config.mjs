@@ -258,6 +258,7 @@ export default defineConfig({
 		define: {
 			__VIBEOS_NATIVE__: JSON.stringify(nativeEnabled),
 			__VIBEOS_COMMITS__: JSON.stringify(buildCommits()),
+			__VIBEOS_BUILD_TIME__: JSON.stringify(Date.now()),
 			// the site is never the embedded desktop (src/dom/embed.ts, docs/EMBED.md)
 			__VIBEOS_EMBED__: 'false',
 			__VIBEOS_DEV_RELAY__: JSON.stringify(process.env.VIBEOS_DEV_RELAY || ''),

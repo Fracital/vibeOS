@@ -15,6 +15,24 @@ import { appearancePage, createSettingsMnemonics, mnemonicNotebook, xfwmStylePag
 import { iconToPanelButtonIcon, openXfceIconChooser } from './xfceIconChooser';
 import './xfceSettings.css';
 
+declare const __VIBEOS_BUILD_TIME__: number | undefined;
+
+export function formatCompactBuildAge(buildMs: number, now = Date.now()): string {
+	const totalSec = Math.max(0, Math.floor((now - buildMs) / 1000));
+	if (totalSec === 0) return 'just now';
+	if (totalSec < 60) return `${totalSec}s ago`;
+	const totalMin = Math.floor(totalSec / 60);
+	if (totalMin < 60) return `${totalMin}m ${totalSec % 60}s ago`;
+	const totalHr = Math.floor(totalMin / 60);
+	if (totalHr < 24) return `${totalHr}h ${totalMin % 60}m ago`;
+	const totalDay = Math.floor(totalHr / 24);
+	if (totalDay < 30) return `${totalDay}d ${totalHr % 24}h ago`;
+	const totalMo = Math.floor(totalDay / 30);
+	if (totalMo < 12) return `${totalMo}mo ${totalDay % 30}d ago`;
+	const years = Math.floor(totalMo / 12);
+	return `${years}y ${totalMo % 12}mo ago`;
+}
+
 export type XfceSettingsPage =
 	| 'manager'
 	| 'appearance'
@@ -1224,6 +1242,19 @@ const aboutPage = (): HTMLElement => {
 	heading.append(image, create('h2', '', 'About vibeOS'));
 	root.append(heading);
 	const system = section('System');
+	const buildTime = typeof __VIBEOS_BUILD_TIME__ === 'number' && Number.isFinite(__VIBEOS_BUILD_TIME__) ? __VIBEOS_BUILD_TIME__ : 0;
+	if (buildTime > 0) {
+		const buildRow = create('p', 'vo-xfce-system-row', 'Build: ' + formatCompactBuildAge(buildTime));
+		buildRow.title = new Date(buildTime).toLocaleString();
+		system.append(buildRow);
+		const timer = window.setInterval(() => {
+			if (!buildRow.isConnected) {
+				window.clearInterval(timer);
+				return;
+			}
+			buildRow.textContent = 'Build: ' + formatCompactBuildAge(buildTime);
+		}, 1000);
+	}
 	for (const text of [
 		'Platform: ' + navigator.platform,
 		'Browser: ' + navigator.userAgent,

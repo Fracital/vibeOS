@@ -1046,6 +1046,20 @@ impl Hw {
 		let _guard = HighRamGuard::enter(high);
 		let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 		self.usb_tablet.process_frame(&mut ctx);
+		// The 8259 PIC model clears IRR on INTA even for level-triggered PCI lines.
+		// If UHCI still holds an unacknowledged interrupt and the slave PIC has neither
+		// IRR nor ISR set for that line, re-assert it on the 8259 pair only (leaving the
+		// level-triggered IOAPIC and KVM irqchip untouched).
+		if self.usb_tablet.is_irq_asserted() {
+			let usb_irq = self.usb_tablet.irq;
+			if (8..16).contains(&usb_irq) {
+				let bit = 1u8 << (usb_irq - 8);
+				if (self.chip.pic[1].irr | self.chip.pic[1].isr) & bit == 0 {
+					self.chip.pic[1].raise(usb_irq - 8);
+					self.chip.pic[0].raise(2);
+				}
+			}
+		}
 	}
 
 	pub fn service(&mut self) {
@@ -3023,6 +3037,8 @@ impl Machine {
 		let disks: Vec<(u8, Disk)> = self.board.hw.disks.iter().map(|(&drv, d)| (drv, d.clone())).collect();
 		let bios_rom = self.board.hw.bios_rom.clone();
 		let pci_state = self.board.hw.pci.export_state();
+		let prev_usb_kb_enabled = self.board.hw.usb_tablet.is_keyboard_enabled();
+		let prev_usb_audio_enabled = self.board.hw.usb_tablet.is_audio_enabled();
 		let ebda_copy = if self.board.hw.ram.len() >= 0xA0000 {
 			Some(self.board.hw.ram[0x9FC00..0xA0000].to_vec())
 		} else {
@@ -3044,6 +3060,9 @@ impl Machine {
 		};
 		let mut fresh = Machine::boot_cold(cfg)?;
 		fresh.board.hw.pci.import_state(&pci_state, vram_size as u32);
+		// Preserve USB port configuration (keyboard vs UAC1 audio on port 2) across guest reboots.
+		fresh.board.hw.usb_tablet.set_keyboard_enabled(prev_usb_kb_enabled);
+		fresh.board.hw.usb_tablet.set_audio_enabled(prev_usb_audio_enabled);
 		if let Some(ebda) = ebda_copy {
 			if fresh.board.hw.ram.len() >= 0xA0000 {
 				fresh.board.hw.ram[0x9FC00..0xA0000].copy_from_slice(&ebda);

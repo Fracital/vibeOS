@@ -6,6 +6,7 @@
 // 6x12 ASCII bitmap fallback until the era font tables have loaded.
 
 import type { GuestMemory } from './memory';
+import { wasmGdiCombineRectSets } from './gdiWasm';
 import {
 	HOT_DIB_FLAG_BITFIELDS,
 	HOT_DIB_FLAG_PRESERVE_ALPHA,
@@ -516,6 +517,8 @@ function combineRectSets(
 	src2: ReadonlyArray<GdiRect>,
 	mode: number,
 ): GdiRect[] {
+	const wasmResult = wasmGdiCombineRectSets(src1, src2, mode);
+	if (wasmResult !== undefined) return wasmResult;
 	if (mode === RGN_COPY) {
 		return src1.filter((r) => r.left < r.right && r.top < r.bottom).map((r) => ({ ...r }));
 	}

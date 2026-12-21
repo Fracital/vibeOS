@@ -652,6 +652,17 @@ impl LiveRustReplacer {
 		self.patches.values().any(|p| p.armed)
 	}
 
+	/// Restores all armed `[0xFE, 0x38, CB_RUST_REPLACE]` traps and disables future polling
+	/// (required before handing execution to KVM silicon, where `FE 38 C3` raises real `#UD`).
+	pub fn disable_and_disarm(&mut self, hw: &mut Hw) {
+		self.enabled = false;
+		self.restore_original_bytes(&mut hw.ram);
+		self.patches.clear();
+		self.pending_rearm.clear();
+		self.seen_cr3s.clear();
+		self.modules.clear();
+	}
+
 	/// Restores the original 3 bytes of every armed patch into `ram` so a snapshot copy
 	/// never contains `[0xFE, 0x38, CB_RUST_REPLACE]` trap bytes.
 	pub fn restore_original_bytes(&self, ram: &mut [u8]) {

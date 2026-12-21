@@ -1,6 +1,7 @@
 import type { DesktopAPI, DesktopWindow } from './types';
 import { launchBrowser } from './browser';
 import { loadAppBundleCatalog, registerElectronWindowsLauncherDelegate } from './vibebox/electronWindowsBridge';
+import { isExplorerWasmEnabled, mountExplorerWasmShell } from './vibebox/explorerWasmHost';
 import { registerInVmAppLauncherDelegate } from './vibebox/inVmAppHost';
 import {
 	KNOWN_VAB_OS_DEFAULTS,
@@ -15,9 +16,7 @@ registerInVmAppLauncherDelegate(
 		const normalizedKey = trimmed.toLowerCase();
 
 		if (
-			normalizedKey === 'iexplore' ||
 			normalizedKey === 'internet-explorer' ||
-			normalizedKey === 'vapp-internet-explorer' ||
 			normalizedKey === 'msedge' ||
 			normalizedKey === 'browser'
 		) {
@@ -2570,6 +2569,20 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			},
 		},
 		{
+			id: 'game-roblox',
+			name: 'Roblox',
+			genericName: 'Online Game Platform',
+			comment: 'Play Roblox on holyWisp (WebClient.wasm, Luau, 51,495-game archive)',
+			icon: siteIconForMenu(cachedSiteInfo('https://roblox.fracit.al/')?.icon, gamesIcon),
+			categories: ['Game'],
+			keywords: ['roblox', 'luau', 'rbxl', 'rbxlx', 'holywisp', 'webclient', 'game', 'games'],
+			launch: () => {
+				const info = cachedSiteInfo('https://roblox.fracit.al/');
+				const icon = siteIconForMenu(info?.icon, gamesIcon);
+				api.openWebApp(info?.title || 'Roblox', info?.startUrl || 'https://roblox.fracit.al/', icon, 1080, 720);
+			},
+		},
+		{
 			id: 'vibedos',
 			name: 'vibeDOS',
 			genericName: 'Windows Compatibility Layer',
@@ -2725,9 +2738,46 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			keywords: ['windows', 'wine', 'win32', 'explorer', 'files', 'folder', 'manager'],
 			accepts: 'files',
 			// explorer.exe run on its own becomes the shell, so a folder request goes through
-			// launchWin32Command, which opens the folder instead of a second desktop
+			// launchWin32Command, which opens the folder instead of a second desktop.
+			// Standalone WASM shell view is ON by default; set localStorage['vibebox.explorerWasm'] = '0' to opt out.
 			launch: (args) => {
-				launchWin32Command(api, 'explorer.exe', args && args.length > 0 ? args.join(' ') : 'C:\\', 'winxp');
+				const initialRoot = args && args.length > 0 ? args.join(' ') : 'C:\\';
+				if (isExplorerWasmEnabled()) {
+					api.openWindow({
+						title: 'Windows Explorer (WASM)',
+						icon: winxpIcon('system-file-manager.png'),
+						width: 640,
+						height: 440,
+						render: (win) => {
+							let disposed = false;
+							let mounted: { dispose(): void } | null = null;
+							win.content.style.padding = '0';
+							win.content.style.overflow = 'hidden';
+							const guestSource = api.getGuestFsSource?.('winxp') ?? undefined;
+							void mountExplorerWasmShell(win.content, {
+								presetKey: 'winxp',
+								initialRoot,
+								source: guestSource,
+								onStatus: (text) => {
+									if (!disposed) win.setTitle(`Windows Explorer - ${text}`);
+								},
+							}).then((shell) => {
+								if (disposed) {
+									shell.dispose();
+								} else {
+									mounted = shell;
+								}
+							});
+							return () => {
+								disposed = true;
+								mounted?.dispose();
+								mounted = null;
+							};
+						},
+					});
+					return;
+				}
+				launchWin32Command(api, 'explorer.exe', initialRoot, 'winxp');
 			},
 		},
 		{
@@ -3875,22 +3925,6 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				}),
 		},
 		{
-			id: 'vapp-moviemaker',
-			name: 'Windows Movie Maker',
-			genericName: 'Video Editor',
-			comment: 'Windows Movie Maker in vibeDOS Suite',
-			icon: winxpIcon('applications-multimedia.png'),
-			categories: ['Wine', 'AudioVideo'],
-			keywords: ['movie maker', 'moviemaker', 'video', 'editor', 'winxp'],
-			launch: (args) =>
-				openPortableVapp(api, 'movie-maker', {
-					osId: 'winxp',
-					title: 'Windows Movie Maker',
-					icon: winxpIcon('applications-multimedia.png'),
-					args,
-				}),
-		},
-		{
 			id: 'vapp-retrozilla',
 			name: 'RetroZilla',
 			genericName: 'Web Browser',
@@ -3909,7 +3943,6 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		...(
 			[
 				// Internet & Communication
-				{ id: 'vapp-internet-explorer', pkg: 'internet-explorer', osId: 'win2k', versionId: 'win2k', name: 'Internet Explorer', genericName: 'Web Browser', comment: 'Microsoft Internet Explorer in vibeDOS Suite', icon: 'web-browser.png', categories: ['Wine', 'Network', 'WebBrowser'], keywords: ['ie', 'iexplore', 'internet explorer', 'browser', 'web', 'microsoft'] },
 				{ id: 'vapp-kmforwin2k', pkg: 'kmforwin2k', osId: 'win2k', versionId: 'win2k', name: 'K-Meleon', genericName: 'Web Browser', comment: 'K-Meleon lightweight Gecko browser in vibeDOS Suite', icon: 'web-browser.png', categories: ['Wine', 'Network', 'WebBrowser'], keywords: ['k-meleon', 'kmeleon', 'kmforwin2k', 'browser', 'web'] },
 				{ id: 'vapp-lynx', pkg: 'lynx', osId: 'win2k', versionId: 'win2k', name: 'Lynx Browser', genericName: 'Text Web Browser', comment: 'Lynx text-mode web browser in vibeDOS Suite', icon: 'applications-internet.png', categories: ['Wine', 'Network', 'WebBrowser'], keywords: ['lynx', 'text', 'browser', 'web', 'terminal'] },
 				{ id: 'vapp-outlook-express', pkg: 'outlook-express', osId: 'win2k', versionId: 'win2k', name: 'Outlook Express', genericName: 'Email Client', comment: 'Microsoft Outlook Express email and news client in vibeDOS Suite', icon: 'mail-client.png', categories: ['Wine', 'Network', 'Office'], keywords: ['outlook', 'outlook express', 'mail', 'email', 'msimn'] },
@@ -4021,6 +4054,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'game-breakout',
 		'game-doom-win32',
 		'game-minecraft-1122',
+		'game-roblox',
 		'vm-floppybird',
 		'vm-tetros',
 		'vm-invaders',
@@ -4101,9 +4135,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'vapp-nethack',
 		'vapp-freeciv',
 		'vapp-xaos',
-		'vapp-moviemaker',
 		'vapp-retrozilla',
-		'vapp-internet-explorer',
 		'vapp-kmforwin2k',
 		'vapp-lynx',
 		'vapp-outlook-express',

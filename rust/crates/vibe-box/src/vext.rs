@@ -3,6 +3,7 @@
 //! from the shared pack cache (legacy::load_pack). The XP, NT 4 and 9x presets boot from these.
 
 use std::io::Read;
+use std::time::Instant;
 
 use vibe_dev::disk::SectorSource;
 
@@ -18,7 +19,10 @@ pub struct VextSource {
 	sector: u64,
 	urls: Vec<String>,
 	extents: Vec<Extent>,
-	packs: Vec<Option<Vec<u8>>>,
+	packs: Vec<Option<crate::legacy::PackBuf>>,
+	trace: bool,
+	loaded_packs: u64,
+	total_load_ms: f64,
 }
 
 fn varint(raw: &[u8], pos: &mut usize) -> Result<u64, String> {
@@ -81,12 +85,29 @@ impl VextSource {
 			prev_pack = pack;
 			prev_pack_end = (off + n * sector) as i64;
 		}
-		Ok(VextSource { total_sectors, sector, packs: (0..urls.len()).map(|_| None).collect(), urls, extents })
+		let trace = std::env::var_os("VIBE_DISK_TRACE").is_some_and(|v| v == "1");
+		Ok(VextSource {
+			total_sectors,
+			sector,
+			packs: (0..urls.len()).map(|_| None).collect(),
+			urls,
+			extents,
+			trace,
+			loaded_packs: 0,
+			total_load_ms: 0.0,
+		})
 	}
 
 	fn pack(&mut self, id: usize) -> Option<&[u8]> {
 		if self.packs[id].is_none() {
-			if let Some(bytes) = crate::legacy::load_pack(&self.urls[id]) {
+			let t0 = if self.trace { Some(Instant::now()) } else { None };
+			if let Some(bytes) = crate::legacy::load_pack_cached(&self.urls[id]) {
+				if let Some(t0) = t0 {
+					let ms = t0.elapsed().as_secs_f64() * 1e3;
+					self.loaded_packs += 1;
+					self.total_load_ms += ms;
+					eprintln!("[vext] loaded pack {id} ({} bytes) in {ms:.2} ms: {}", bytes.len(), self.urls[id]);
+				}
 				self.packs[id] = Some(bytes);
 			} else {
 				return None;
@@ -118,6 +139,14 @@ impl VextSource {
 				eprintln!("[vext] pack {pack_id} failed to load; returning zero sector for lba {lba}");
 				out.fill(0);
 			}
+		}
+	}
+}
+
+impl Drop for VextSource {
+	fn drop(&mut self) {
+		if self.trace {
+			eprintln!("[vext] summary: loaded_packs={} total_load_ms={:.2}", self.loaded_packs, self.total_load_ms);
 		}
 	}
 }

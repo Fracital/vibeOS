@@ -1,0 +1,11 @@
+[package]
+name = "vibe-crt-num"
+version = "0.1.0"
+description = "MSVCRT number conversion (strtol/strtoul/strtoll/strtoull/strtod and itoa) ported from src/nt/crt/crtString.ts into a zero-import wasm32 module with a plain C ABI"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib for public/vibedos-wasm/vibe-crt-num.wasm (tooling/build-vibe-crt-num-wasm.sh), rlib for the tests
+crate-type = ["cdylib", "rlib"]

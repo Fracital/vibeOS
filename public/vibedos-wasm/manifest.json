@@ -1,0 +1,12 @@
+{
+	"/vibedos-wasm/vibe-core-mt.wasm": "eb445fe36202",
+	"/vibedos-wasm/vibe-core.wasm": "dadf9dc5a735",
+	"/vibedos-wasm/vibe-crt-num.wasm": "6f9797163576",
+	"/vibedos-wasm/vibe-ddraw.wasm": "11e7345e9cb2",
+	"/vibedos-wasm/vibe-edge.wasm": "9cf4ffee8120",
+	"/vibedos-wasm/vibe-explorer.wasm": "bad29e65a937",
+	"/vibedos-wasm/vibe-gdi.wasm": "0da8c75a0fc4",
+	"/vibedos-wasm/vibe-gfx.wasm": "0742ebe37c40",
+	"/vibedos-wasm/vibe-hot.wasm": "4374228b48f5",
+	"/vibedos-wasm/vibe-native-win.wasm": "7b09f1164f5b"
+}
