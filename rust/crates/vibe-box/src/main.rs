@@ -263,8 +263,13 @@ pub fn scancode(c: char) -> Option<(u8, bool)> {
 }
 
 pub fn type_text(e: &mut dyn Engine, text: &str) {
+	let pace_ms = std::env::var("VIBEBOX_TYPE_MS")
+		.ok()
+		.and_then(|v| v.parse::<u64>().ok())
+		.map(|v| v.clamp(1, 200))
+		.unwrap_or(20);
 	let pace = |eng: &mut dyn Engine| {
-		eng.run_until(Instant::now() + Duration::from_millis(20));
+		eng.run_until(Instant::now() + Duration::from_millis(pace_ms));
 	};
 	for c in text.chars() {
 		let Some((sc, shift)) = scancode(c) else { continue };
