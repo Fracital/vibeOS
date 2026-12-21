@@ -19,8 +19,7 @@ export function crtNumWasmEnabled(): boolean {
 	return true;
 }
 
-export function createCrtNumWasm(bytes: BufferSource): CrtNumWasmImpl {
-	const x = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports as unknown as Exports;
+function bindCrtNumExports(x: Exports): CrtNumWasmImpl {
 	// One scratch region, reused: 16 bytes of result followed by the string (grown on demand).
 	let cap = 0;
 	let base = 0;
@@ -49,6 +48,11 @@ export function createCrtNumWasm(bytes: BufferSource): CrtNumWasmImpl {
 			return { value: out.getFloat64(0, true), endIndex: out.getUint32(8, true), overflow: out.getUint32(12, true) !== 0 };
 		},
 	};
+}
+
+export function createCrtNumWasm(bytes: BufferSource): CrtNumWasmImpl {
+	const x = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports as unknown as Exports;
+	return bindCrtNumExports(x);
 }
 
 let installed = false;
@@ -86,7 +90,22 @@ export async function initCrtNumWasmFromUrl(
 			}
 			return false;
 		}
-		return installCrtNumWasm(await res.arrayBuffer());
+		if (
+			typeof WebAssembly.instantiateStreaming === 'function' &&
+			res.headers?.get?.('content-type')?.includes('application/wasm')
+		) {
+			const { instance } = await WebAssembly.instantiateStreaming(res, {});
+			setCrtNumWasm(bindCrtNumExports(instance.exports as unknown as Exports));
+			installed = true;
+			failureWarned = false;
+			return true;
+		}
+		const bytes = await res.arrayBuffer();
+		const { instance } = await WebAssembly.instantiate(bytes, {});
+		setCrtNumWasm(bindCrtNumExports(instance.exports as unknown as Exports));
+		installed = true;
+		failureWarned = false;
+		return true;
 	} catch (err) {
 		if (!failureWarned) {
 			failureWarned = true;

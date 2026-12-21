@@ -222,6 +222,15 @@ export async function initWinGraphicsWasmFromUrl(
 			}
 			return null;
 		}
+		if (
+			typeof WebAssembly.instantiateStreaming === 'function' &&
+			res.headers?.get?.('content-type')?.includes('application/wasm')
+		) {
+			const { instance } = await WebAssembly.instantiateStreaming(res, {});
+			cachedExports = instance.exports as unknown as VibeGfxWasmExports;
+			failureWarned = false;
+			return cachedExports;
+		}
 		return await initWinGraphicsWasmFromBytes(await res.arrayBuffer());
 	} catch (err) {
 		if (!failureWarned) {

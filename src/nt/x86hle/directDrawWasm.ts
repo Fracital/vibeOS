@@ -107,6 +107,15 @@ export async function initDirectDrawWasmFromUrl(url = '/vibedos-wasm/vibe-ddraw.
 			}
 			return null;
 		}
+		if (
+			typeof WebAssembly.instantiateStreaming === 'function' &&
+			res.headers?.get?.('content-type')?.includes('application/wasm')
+		) {
+			const { instance } = await WebAssembly.instantiateStreaming(res, {});
+			cachedExports = instance.exports as unknown as VibeDdWasmExports;
+			failureWarned = false;
+			return cachedExports;
+		}
 		return await initDirectDrawWasmFromBytes(await res.arrayBuffer());
 	} catch (err) {
 		if (!failureWarned) {

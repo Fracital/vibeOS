@@ -17,7 +17,7 @@ export function loadWasmManifest(
 	wasmManifestPromise = (async (): Promise<Record<string, string>> => {
 		if (typeof fetch !== 'function') return {};
 		try {
-			const res = await fetch(resolveUrl(WASM_MANIFEST_PATH), { cache: 'no-store' });
+			const res = await fetch(resolveUrl(WASM_MANIFEST_PATH), { cache: 'no-cache' });
 			if (!res.ok) return {};
 			const raw: unknown = await res.json();
 			if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};

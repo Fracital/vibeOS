@@ -29,7 +29,7 @@ mkdir -p "$out_dir"
     -o "$out"
 
 if command -v wasm-opt >/dev/null 2>&1; then
-    wasm-opt -O3 --enable-bulk-memory "$out" -o "$out"
+    wasm-opt -Oz --enable-bulk-memory "$out" -o "$out"
 fi
 
 ls -lh "$out"

@@ -11,6 +11,7 @@ import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessi
 import { getMountedVmDisk } from '../vmDiskMount';
 import { createMountedDiskSource, type ExplorerFsSource } from '../../nt/explorer/explorerFsBridge';
 import { ensureOsWasmModulesInitialized } from '../../nt/x86hle/osWasmInit';
+import { loadWasmManifest, resolveVersionedWasmUrl } from '../../nt/x86hle/wasmManifest';
 import { preloadExplorerWasm } from './explorerWasmHost';
 import {
 	altSpaceShortcutScancode,
@@ -1617,11 +1618,13 @@ const VIBE_NATIVE_WIN_WASM_URL = '/vibedos-wasm/vibe-native-win.wasm';
 function loadNativeWinWasmModule(): Promise<WebAssembly.Module> {
 	if (cachedNativeModule) return cachedNativeModule;
 	cachedNativeModule = (async () => {
-		const res = await fetch(assetUrl(VIBE_NATIVE_WIN_WASM_URL));
+		const manifest = await loadWasmManifest(assetUrl);
+		const url = resolveVersionedWasmUrl(assetUrl(VIBE_NATIVE_WIN_WASM_URL), manifest);
+		const res = await fetch(url);
 		if (!res.ok) throw new Error(`${VIBE_NATIVE_WIN_WASM_URL}: HTTP ${res.status} ${res.statusText}`.trim());
 		if (
 			typeof WebAssembly.compileStreaming === 'function' &&
-			res.headers.get('content-type')?.includes('application/wasm')
+			res.headers?.get?.('content-type')?.includes('application/wasm')
 		) {
 			return await WebAssembly.compileStreaming(res);
 		}

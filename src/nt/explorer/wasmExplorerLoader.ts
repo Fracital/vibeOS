@@ -134,8 +134,22 @@ export function loadExplorerWasm(
 		if (!res.ok) {
 			throw new Error(`Failed to fetch ${resolved}: HTTP ${res.status}`);
 		}
-		const bytes = await res.arrayBuffer();
-		return loadExplorerWasmFromBytes(bytes);
+		if (!cachedModule) {
+			if (
+				typeof WebAssembly.compileStreaming === 'function' &&
+				res.headers?.get?.('content-type')?.includes('application/wasm')
+			) {
+				cachedModule = await WebAssembly.compileStreaming(res);
+			} else {
+				const bytes = await res.arrayBuffer();
+				cachedModule = await WebAssembly.compile(bytes);
+			}
+		}
+		const instance = await WebAssembly.instantiate(cachedModule, {});
+		const exports = instance.exports as unknown as ExplorerWasmExports;
+		cachedExports = exports;
+		warmFailureWarned = false;
+		return exports;
 	})();
 
 	loadPromise = pending;

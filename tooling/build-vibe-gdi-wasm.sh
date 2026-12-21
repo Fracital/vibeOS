@@ -11,8 +11,8 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
 mkdir -p "$out"
 cd "$root/rust"
 
-CARGO_TARGET_DIR="$target" cargo build --release -p vibe-gdi-wasm --target wasm32-unknown-unknown
-cp "$target/wasm32-unknown-unknown/release/vibe_gdi_wasm.wasm" "$out/vibe-gdi.wasm"
+CARGO_TARGET_DIR="$target" cargo build --profile wasm-release -p vibe-gdi-wasm --target wasm32-unknown-unknown
+cp "$target/wasm32-unknown-unknown/wasm-release/vibe_gdi_wasm.wasm" "$out/vibe-gdi.wasm"
 if command -v wasm-opt >/dev/null 2>&1; then
 	wasm-opt -Oz --enable-bulk-memory "$out/vibe-gdi.wasm" -o "$out/vibe-gdi.wasm"
 fi

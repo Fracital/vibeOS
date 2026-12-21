@@ -71,6 +71,15 @@ export async function initGdiWasmFromUrl(url = '/vibedos-wasm/vibe-gdi.wasm'): P
 			}
 			return null;
 		}
+		if (
+			typeof WebAssembly.instantiateStreaming === 'function' &&
+			res.headers?.get?.('content-type')?.includes('application/wasm')
+		) {
+			const { instance } = await WebAssembly.instantiateStreaming(res, {});
+			cachedExports = instance.exports as unknown as VibeGdiWasmExports;
+			failureWarned = false;
+			return cachedExports;
+		}
 		return await initGdiWasmFromBytes(await res.arrayBuffer());
 	} catch (err) {
 		if (!failureWarned) {
