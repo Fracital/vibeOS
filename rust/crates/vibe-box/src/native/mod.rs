@@ -311,6 +311,23 @@ impl Surface {
 		self.notify();
 	}
 
+	/// Writes pixels into the surface and notifies watchers only when `f` returns true.
+	pub fn write_if_changed(&self, f: impl FnOnce(&mut [u8], u32, u32) -> bool) -> bool {
+		let changed = {
+			let mut b = self.0.buf.lock().unwrap();
+			let (w, h) = (b.w, b.h);
+			let changed = f(&mut b.rgba, w, h);
+			if changed {
+				b.seq += 1;
+			}
+			changed
+		};
+		if changed {
+			self.notify();
+		}
+		changed
+	}
+
 	pub fn resize(&self, w: u32, h: u32) {
 		let mut b = self.0.buf.lock().unwrap();
 		if b.w != w || b.h != h {

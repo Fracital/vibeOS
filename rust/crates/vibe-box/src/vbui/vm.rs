@@ -453,7 +453,6 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let frame = Duration::from_secs_f64(1.0 / target_fps);
 	let mut paused = false;
 	let mut px: Vec<u32> = Vec::new();
-	let mut prev_px: Vec<u32> = Vec::new();
 	let mut prev_dims: (u32, u32) = (0, 0);
 	let (mut last_w, mut last_h) = (0u32, 0u32);
 	let mut last_sent_buttons: u8 = 0;
@@ -830,29 +829,22 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			}
 		}
 		if w > 0 && h > 0 && black_guard.should_present(frame_is_all_black(&px, w, h), Instant::now()) {
-			if (w, h) != (last_w, last_h) {
+			let resized = (w, h) != (last_w, last_h);
+			if resized {
 				(last_w, last_h) = (w, h);
 				surface.resize(w, h);
 				post(&app, &vm, "size", &format!("\"width\":{w},\"height\":{h},\"graphical\":{}", w != 720 || h != 400));
 			}
 			let expected_len = (w as usize).saturating_mul(h as usize);
 			let frame_px = if px.len() >= expected_len { &px[..expected_len] } else { &px[..] };
-			if (w, h) != prev_dims || prev_px.as_slice() != frame_px {
-				// the engines draw R, G, B and an unused byte; the surface is straight-alpha RGBA
-				surface.write(|dst, sw, sh| {
-					let n = (sw * sh) as usize;
-					for (d, &s) in dst.chunks_exact_mut(4).zip(frame_px.iter()).take(n) {
-						d.copy_from_slice(&(s | 0xFF00_0000).to_le_bytes());
-					}
-				});
-				prev_dims = (w, h);
-				if prev_px.len() == frame_px.len() {
-					prev_px.copy_from_slice(frame_px);
-				} else {
-					prev_px.clear();
-					prev_px.extend_from_slice(frame_px);
-				}
-			}
+			let force_write = resized || (w, h) != prev_dims;
+			// Single-pass diff + straight-alpha RGBA write directly into the surface buffer,
+			// avoiding a redundant 3.7 MB prev_px clone and comparison on every 120 Hz frame.
+			surface.write_if_changed(|dst, sw, sh| {
+				let n = (sw as usize).saturating_mul(sh as usize).min(frame_px.len());
+				copy_frame_if_changed(dst, &frame_px[..n], force_write)
+			});
+			prev_dims = (w, h);
 		}
 		if last_status.elapsed() >= Duration::from_millis(500) {
 			let secs = last_status.elapsed().as_secs_f64();
@@ -1087,12 +1079,144 @@ fn encode_cursor_png_data_url(w: u32, h: u32, rgba: &[u8]) -> Option<String> {
 	Some(format!("data:image/png;base64,{}", crate::daemon::base64_encode(&buf)))
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn copy_frame_if_changed_sse2(dst_u32: &mut [u32], src: &[u32]) -> bool {
+	use std::arch::x86_64::*;
+	let alpha = _mm_set1_epi32(0xFF00_0000u32 as i32);
+	let zero = _mm_setzero_si128();
+	let mut changed = false;
+	let mut dc = dst_u32.chunks_exact_mut(16);
+	let mut sc = src.chunks_exact(16);
+	for (d, s) in (&mut dc).zip(&mut sc) {
+		// SAFETY: SSE2 is baseline on x86_64; chunks_exact(16) guarantees 64 in-bounds bytes.
+		unsafe {
+			let sp = s.as_ptr() as *const __m128i;
+			let dp = d.as_mut_ptr() as *mut __m128i;
+			let s0 = _mm_or_si128(_mm_loadu_si128(sp), alpha);
+			let s1 = _mm_or_si128(_mm_loadu_si128(sp.add(1)), alpha);
+			let s2 = _mm_or_si128(_mm_loadu_si128(sp.add(2)), alpha);
+			let s3 = _mm_or_si128(_mm_loadu_si128(sp.add(3)), alpha);
+			let x0 = _mm_xor_si128(s0, _mm_loadu_si128(dp));
+			let x1 = _mm_xor_si128(s1, _mm_loadu_si128(dp.add(1)));
+			let x2 = _mm_xor_si128(s2, _mm_loadu_si128(dp.add(2)));
+			let x3 = _mm_xor_si128(s3, _mm_loadu_si128(dp.add(3)));
+			let any = _mm_or_si128(_mm_or_si128(x0, x1), _mm_or_si128(x2, x3));
+			if _mm_movemask_epi8(_mm_cmpeq_epi32(any, zero)) != 0xFFFF {
+				_mm_storeu_si128(dp, s0);
+				_mm_storeu_si128(dp.add(1), s1);
+				_mm_storeu_si128(dp.add(2), s2);
+				_mm_storeu_si128(dp.add(3), s3);
+				changed = true;
+			}
+		}
+	}
+	for (d, &s) in dc.into_remainder().iter_mut().zip(sc.remainder().iter()) {
+		let sv = s | 0xFF00_0000;
+		if *d != sv {
+			*d = sv;
+			changed = true;
+		}
+	}
+	changed
+}
+
+/// Copies `src` (`0xXXBBGGRR` / `0xAABBGGRR` on little-endian) into straight-alpha RGBA `dst`
+/// in a single pass. When `force` is false, unchanged pixels are left untouched and `false` is
+/// returned if the whole frame matched, avoiding redundant surface bumps and GTK repaints.
+fn copy_frame_if_changed(dst: &mut [u8], src: &[u32], force: bool) -> bool {
+	let n = src.len().min(dst.len() / 4);
+	if n == 0 {
+		return false;
+	}
+	#[cfg(target_endian = "little")]
+	{
+		let (prefix, dst_u32, _suffix) = unsafe { dst[..n * 4].align_to_mut::<u32>() };
+		if prefix.is_empty() && dst_u32.len() == n {
+			let src_n = &src[..n];
+			if force {
+				let mut d_chunks = dst_u32.chunks_exact_mut(4);
+				let mut s_chunks = src_n.chunks_exact(4);
+				for (d, s) in (&mut d_chunks).zip(&mut s_chunks) {
+					d[0] = s[0] | 0xFF00_0000;
+					d[1] = s[1] | 0xFF00_0000;
+					d[2] = s[2] | 0xFF00_0000;
+					d[3] = s[3] | 0xFF00_0000;
+				}
+				for (d, &s) in d_chunks.into_remainder().iter_mut().zip(s_chunks.remainder().iter()) {
+					*d = s | 0xFF00_0000;
+				}
+				return true;
+			}
+			#[cfg(target_arch = "x86_64")]
+			{
+				// SAFETY: SSE2 is guaranteed on all x86_64 targets.
+				return unsafe { copy_frame_if_changed_sse2(dst_u32, src_n) };
+			}
+			#[cfg(not(target_arch = "x86_64"))]
+			{
+				let mut changed = false;
+				let mut d_chunks = dst_u32.chunks_exact_mut(4);
+				let mut s_chunks = src_n.chunks_exact(4);
+				for (d, s) in (&mut d_chunks).zip(&mut s_chunks) {
+					let s0 = s[0] | 0xFF00_0000;
+					let s1 = s[1] | 0xFF00_0000;
+					let s2 = s[2] | 0xFF00_0000;
+					let s3 = s[3] | 0xFF00_0000;
+					if d[0] != s0 || d[1] != s1 || d[2] != s2 || d[3] != s3 {
+						d[0] = s0;
+						d[1] = s1;
+						d[2] = s2;
+						d[3] = s3;
+						changed = true;
+					}
+				}
+				for (d, &s) in d_chunks.into_remainder().iter_mut().zip(s_chunks.remainder().iter()) {
+					let sv = s | 0xFF00_0000;
+					if *d != sv {
+						*d = sv;
+						changed = true;
+					}
+				}
+				return changed;
+			}
+		}
+	}
+	let mut changed = force;
+	for (d, &s) in dst[..n * 4].chunks_exact_mut(4).zip(src[..n].iter()) {
+		let bytes = (s | 0xFF00_0000).to_le_bytes();
+		if force || d != bytes {
+			d.copy_from_slice(&bytes);
+			changed = true;
+		}
+	}
+	changed
+}
+
+/// Strided check for an all-black RGB frame. Checks every pixel for small buffers (<= 1024 px)
+/// and samples ~1024 pixels with an odd stride across larger frames so transient-black guarding
+/// stays O(1) at 1280x720x32 instead of scanning all 3.7 MB every frame.
 fn frame_is_all_black(px: &[u32], w: u32, h: u32) -> bool {
 	if w == 0 || h == 0 {
 		return true;
 	}
 	let n = (w as usize).saturating_mul(h as usize).min(px.len());
-	px[..n].iter().all(|&p| (p & 0x00FF_FFFF) == 0)
+	if n == 0 {
+		return true;
+	}
+	let active = &px[..n];
+	if n <= 1024 {
+		return active.iter().all(|&p| (p & 0x00FF_FFFF) == 0);
+	}
+	let step = (n / 1024) | 1;
+	let mut i = 0usize;
+	while i < n {
+		if (active[i] & 0x00FF_FFFF) != 0 {
+			return false;
+		}
+		i += step;
+	}
+	(active[n - 1] & 0x00FF_FFFF) == 0
 }
 
 /// Holds the last painted frame across transient all-black frames emitted during
@@ -1242,6 +1366,39 @@ mod tests {
 		assert!(frame_is_all_black(&[0x0000_0000, 0xFF00_0000], 2, 1));
 		assert!(!frame_is_all_black(&[0xFF00_0000, 0x0000_0001], 2, 1));
 		assert!(frame_is_all_black(&[0x0000_0000, 0x00FF_FFFF], 1, 1));
+		// Large 1280x720 frame: all black, non-black last pixel, and non-black interior pane.
+		let mut big = vec![0xFF00_0000u32; 1280 * 720];
+		assert!(frame_is_all_black(&big, 1280, 720));
+		big[1280 * 720 - 1] = 0xFF10_2030;
+		assert!(!frame_is_all_black(&big, 1280, 720));
+		big[1280 * 720 - 1] = 0xFF00_0000;
+		for y in 200..440 {
+			for x in 400..720 {
+				big[y * 1280 + x] = 0xFF11_2233;
+			}
+		}
+		assert!(!frame_is_all_black(&big, 1280, 720));
+	}
+
+	#[test]
+	fn copy_frame_if_changed_handles_force_unchanged_and_partial_updates() {
+		let w = 64usize;
+		let h = 48usize;
+		let mut src = vec![0x0011_2233u32; w * h];
+		let mut dst = vec![0u8; w * h * 4];
+		// Forced first write populates dst and forces alpha = 0xFF.
+		assert!(copy_frame_if_changed(&mut dst, &src, true));
+		assert_eq!(&dst[0..4], &0xFF11_2233u32.to_le_bytes());
+		// Identical frame with differing unused alpha byte reports unchanged.
+		src[0] = 0xAA11_2233;
+		assert!(!copy_frame_if_changed(&mut dst, &src, false));
+		// Partial Movie Maker monitor-pane update (single pixel) is detected and written.
+		let idx = 20 * w + 30;
+		src[idx] = 0x0044_5566;
+		assert!(copy_frame_if_changed(&mut dst, &src, false));
+		assert_eq!(&dst[idx * 4..idx * 4 + 4], &0xFF44_5566u32.to_le_bytes());
+		// Subsequent identical frame reports unchanged again.
+		assert!(!copy_frame_if_changed(&mut dst, &src, false));
 	}
 
 	#[test]

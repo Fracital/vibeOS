@@ -15,7 +15,8 @@ gcc -O2 -Wall -Wextra -Werror "$TEST_SRC" -o "$OUT_DIR/test-asar-parser"
 "$OUT_DIR/test-asar-parser" "$ASAR_SAMPLE"
 
 echo "[build-electron-win32] compiling i686 (Win32)..."
-i686-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -mwindows \
+i686-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -mwindows -s \
+    -Wl,--disable-dynamicbase,--disable-nxcompat,--major-os-version,4,--minor-os-version,0,--major-subsystem-version,4,--minor-subsystem-version,0 \
     "$SRC" -o "$OUT_DIR/vibe_electron_win32_x86.exe" \
     -luser32 -lgdi32 -lkernel32
 ls -lh "$OUT_DIR/vibe_electron_win32_x86.exe"

@@ -1805,6 +1805,51 @@ impl Svga {
 }
 
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn convert_line_32_ssse3(src: &[u8], line: &mut [u32]) {
+	use std::arch::x86_64::*;
+	let shuf = _mm_setr_epi8(2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1);
+	let alpha = _mm_set1_epi32(OPAQUE_BLACK as i32);
+	let mut out_quads = line.chunks_exact_mut(4);
+	let mut in_quads = src.chunks_exact(16);
+	for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
+		// SAFETY: caller guarantees SSSE3; chunks_exact(4)/(16) guarantee in-bounds accesses.
+		unsafe {
+			let v = _mm_loadu_si128(s.as_ptr() as *const __m128i);
+			let sw = _mm_or_si128(_mm_shuffle_epi8(v, shuf), alpha);
+			_mm_storeu_si128(dst.as_mut_ptr() as *mut __m128i, sw);
+		}
+	}
+	for (p, s) in out_quads.into_remainder().iter_mut().zip(in_quads.remainder().chunks_exact(4)) {
+		let px = u32::from_le_bytes(s.try_into().unwrap());
+		*p = ((px & 0x00FF_00FF).rotate_left(16)) | (px & 0x0000_FF00) | OPAQUE_BLACK;
+	}
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn convert_line_24_ssse3(src: &[u8], line: &mut [u32]) {
+	use std::arch::x86_64::*;
+	let shuf = _mm_setr_epi8(2, 1, 0, -1, 5, 4, 3, -1, 8, 7, 6, -1, 11, 10, 9, -1);
+	let alpha = _mm_set1_epi32(OPAQUE_BLACK as i32);
+	let mut si = 0usize;
+	let mut di = 0usize;
+	while si + 16 <= src.len() && di + 4 <= line.len() {
+		// SAFETY: caller guarantees SSSE3; loop guard ensures 16 readable source bytes and 4 output u32s.
+		unsafe {
+			let v = _mm_loadu_si128(src.as_ptr().add(si) as *const __m128i);
+			let sw = _mm_or_si128(_mm_shuffle_epi8(v, shuf), alpha);
+			_mm_storeu_si128(line.as_mut_ptr().add(di) as *mut __m128i, sw);
+		}
+		si += 12;
+		di += 4;
+	}
+	for (p, s) in line[di..].iter_mut().zip(src[si..].chunks_exact(3)) {
+		*p = rgba(s[2], s[1], s[0]);
+	}
+}
+
 /// One scanline of a DISPI mode starting at VRAM offset `row_src`. Rows fully inside VRAM
 /// take the unchecked loop; a row that runs off the end gets black past the last whole pixel.
 #[inline]
@@ -1846,23 +1891,8 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 				{
 					#[cfg(target_arch = "x86_64")]
 					if std::arch::is_x86_feature_detected!("ssse3") {
-						// Safety: SSSE3 checked at runtime; chunks_exact(4)/(16) guarantee in-bounds 16-byte accesses.
-						unsafe {
-							use std::arch::x86_64::*;
-							let shuf = _mm_setr_epi8(2, 1, 0, -1, 6, 5, 4, -1, 10, 9, 8, -1, 14, 13, 12, -1);
-							let alpha = _mm_set1_epi32(OPAQUE_BLACK as i32);
-							let mut out_quads = line.chunks_exact_mut(4);
-							let mut in_quads = src.chunks_exact(16);
-							for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
-								let v = _mm_loadu_si128(s.as_ptr() as *const __m128i);
-								let sw = _mm_or_si128(_mm_shuffle_epi8(v, shuf), alpha);
-								_mm_storeu_si128(dst.as_mut_ptr() as *mut __m128i, sw);
-							}
-							for (p, s) in out_quads.into_remainder().iter_mut().zip(in_quads.remainder().chunks_exact(4)) {
-								let px = u32::from_le_bytes(s.try_into().unwrap());
-								*p = ((px & 0x00FF_00FF).rotate_left(16)) | (px & 0x0000_FF00) | OPAQUE_BLACK;
-							}
-						}
+						// SAFETY: SSSE3 checked at runtime above.
+						unsafe { convert_line_32_ssse3(src, line) };
 						return;
 					}
 					let mut out_pairs = line.chunks_exact_mut(2);
@@ -1923,6 +1953,12 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 				}
 				#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 				{
+					#[cfg(target_arch = "x86_64")]
+					if std::arch::is_x86_feature_detected!("ssse3") {
+						// SAFETY: SSSE3 checked at runtime above.
+						unsafe { convert_line_24_ssse3(src, line) };
+						return;
+					}
 					for (p, s) in line.iter_mut().zip(src.chunks_exact(3)) {
 						*p = rgba(s[2], s[1], s[0]);
 					}

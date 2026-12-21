@@ -27,6 +27,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <oaidl.h>
 #include <direct.h>
 #else
 #include <sys/stat.h>
@@ -1229,6 +1230,7 @@ static const GUID VIBE_IID_IWebBrowser2 = {
 
 typedef HRESULT (WINAPI *PFN_OleInitialize)(void *);
 typedef void (WINAPI *PFN_OleUninitialize)(void);
+typedef HRESULT (WINAPI *PFN_OleSetContainedObject)(void *, BOOL);
 typedef HRESULT (WINAPI *PFN_CoCreateInstance)(const GUID *, void *, DWORD, const GUID *, void **);
 typedef wchar_t *(WINAPI *PFN_SysAllocString)(const wchar_t *);
 typedef void (WINAPI *PFN_SysFreeString)(wchar_t *);
@@ -1264,6 +1266,13 @@ typedef struct VibeOleSite {
 
 /* IOleInPlaceFrame stubs */
 static HRESULT STDMETHODCALLTYPE frame_qi(void *self, const GUID *riid, void **ppv) {
+    if (!ppv) {
+        return E_POINTER;
+    }
+    *ppv = NULL;
+    if (!riid) {
+        return E_NOINTERFACE;
+    }
     if (vibe_guid_eq(riid, &VIBE_IID_IUnknown) ||
         vibe_guid_eq(riid, &VIBE_IID_IOleWindow) ||
         vibe_guid_eq(riid, &VIBE_IID_IOleInPlaceUIWindow) ||
@@ -1271,12 +1280,14 @@ static HRESULT STDMETHODCALLTYPE frame_qi(void *self, const GUID *riid, void **p
         *ppv = self;
         return S_OK;
     }
-    *ppv = NULL;
     return E_NOINTERFACE;
 }
 static ULONG STDMETHODCALLTYPE frame_addref(void *self) { (void)self; return 1; }
 static ULONG STDMETHODCALLTYPE frame_release(void *self) { (void)self; return 1; }
 static HRESULT STDMETHODCALLTYPE frame_get_window(void *self, HWND *phwnd) {
+    if (!phwnd) {
+        return E_POINTER;
+    }
     *phwnd = ((VibeOleFrame *)self)->hwnd;
     return S_OK;
 }
@@ -1313,17 +1324,23 @@ static void *g_frame_vtbl[] = {
 /* IOleClientSite stubs */
 static HRESULT STDMETHODCALLTYPE site_qi(void *self, const GUID *riid, void **ppv) {
     VibeOleSite *s = (VibeOleSite *)self;
+    if (!ppv) {
+        return E_POINTER;
+    }
+    *ppv = NULL;
+    if (!riid) {
+        return E_NOINTERFACE;
+    }
     if (vibe_guid_eq(riid, &VIBE_IID_IUnknown) || vibe_guid_eq(riid, &VIBE_IID_IOleClientSite)) {
         *ppv = s;
-        s->ref_count++;
+        InterlockedIncrement(&s->ref_count);
         return S_OK;
     }
     if (vibe_guid_eq(riid, &VIBE_IID_IOleWindow) || vibe_guid_eq(riid, &VIBE_IID_IOleInPlaceSite)) {
         *ppv = &s->lpInPlaceVtbl;
-        s->ref_count++;
+        InterlockedIncrement(&s->ref_count);
         return S_OK;
     }
-    *ppv = NULL;
     return E_NOINTERFACE;
 }
 static ULONG STDMETHODCALLTYPE site_addref(void *self) {
@@ -1335,8 +1352,17 @@ static ULONG STDMETHODCALLTYPE site_release(void *self) {
     return (ULONG)InterlockedDecrement(&s->ref_count);
 }
 static HRESULT STDMETHODCALLTYPE site_save_object(void *self) { (void)self; return E_NOTIMPL; }
-static HRESULT STDMETHODCALLTYPE site_get_moniker(void *self, DWORD a, DWORD b, void **c) { (void)self; (void)a; (void)b; (void)c; return E_NOTIMPL; }
-static HRESULT STDMETHODCALLTYPE site_get_container(void *self, void **c) { (void)self; *c = NULL; return E_NOINTERFACE; }
+static HRESULT STDMETHODCALLTYPE site_get_moniker(void *self, DWORD a, DWORD b, void **c) {
+    (void)self; (void)a; (void)b;
+    if (c) *c = NULL;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE site_get_container(void *self, void **c) {
+    (void)self;
+    if (!c) return E_POINTER;
+    *c = NULL;
+    return E_NOINTERFACE;
+}
 static HRESULT STDMETHODCALLTYPE site_show_object(void *self) { (void)self; return S_OK; }
 static HRESULT STDMETHODCALLTYPE site_on_show_win(void *self, BOOL f) { (void)self; (void)f; return S_OK; }
 static HRESULT STDMETHODCALLTYPE site_req_new_layout(void *self) { (void)self; return E_NOTIMPL; }
@@ -1367,6 +1393,9 @@ static ULONG STDMETHODCALLTYPE ips_release(void *self) {
     return site_release(site_from_inplace(self));
 }
 static HRESULT STDMETHODCALLTYPE ips_get_window(void *self, HWND *phwnd) {
+    if (!phwnd) {
+        return E_POINTER;
+    }
     *phwnd = site_from_inplace(self)->hwnd;
     return S_OK;
 }
@@ -1391,11 +1420,14 @@ static HRESULT STDMETHODCALLTYPE ips_get_win_ctx(
         UINT cAccelEntries;
     } VibeOleFrameInfo;
     VibeOleFrameInfo *fi = (VibeOleFrameInfo *)frame_info;
+    if (!pp_frame || !pp_doc || !pos || !clip) {
+        return E_POINTER;
+    }
     *pp_frame = &s->frame;
     *pp_doc = NULL;
     GetClientRect(s->hwnd, pos);
     GetClientRect(s->hwnd, clip);
-    if (fi) {
+    if (fi && fi->cb >= sizeof(VibeOleFrameInfo)) {
         fi->fMDIApp = FALSE;
         fi->hwndFrame = s->hwnd;
         fi->haccel = NULL;
@@ -1455,6 +1487,8 @@ typedef struct {
     void *ole_obj;
     void *inplace_obj;
     void *web_browser;
+    int ole_initialized;
+    int client_site_set;
     int using_webbrowser;
     VibeOleSite site;
 } VibeAppState;
@@ -1607,14 +1641,18 @@ static void vibe_find_html_entry(VibeAppState *app) {
     }
 }
 
+static void vibe_cleanup_webbrowser(VibeAppState *app);
+
 static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
     PFN_OleInitialize pfn_ole_init;
+    PFN_OleSetContainedObject pfn_set_contained;
     PFN_CoCreateInstance pfn_co_create;
     HRESULT hr;
     RECT rc;
     char url[MAX_PATH + 64];
     wchar_t wurl[MAX_PATH + 64];
     wchar_t *bstr_url = NULL;
+    VARIANT v_empty;
     int wlen;
 
     if (!app->html_path[0]) {
@@ -1631,10 +1669,12 @@ static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
     if (!app->h_ole32 || !app->h_oleaut32 || (!app->h_shdocvw && !app->h_mshtml)) {
         vibe_copy_str(app->status_line, sizeof(app->status_line),
                       "Engine: Native Win32 GDI fallback (mshtml/shdocvw unavailable)");
+        vibe_cleanup_webbrowser(app);
         return 0;
     }
 
     pfn_ole_init = (PFN_OleInitialize)(void *)GetProcAddress(app->h_ole32, "OleInitialize");
+    pfn_set_contained = (PFN_OleSetContainedObject)(void *)GetProcAddress(app->h_ole32, "OleSetContainedObject");
     app->pfn_ole_uninit = (PFN_OleUninitialize)(void *)GetProcAddress(app->h_ole32, "OleUninitialize");
     pfn_co_create = (PFN_CoCreateInstance)(void *)GetProcAddress(app->h_ole32, "CoCreateInstance");
     app->pfn_sys_alloc = (PFN_SysAllocString)(void *)GetProcAddress(app->h_oleaut32, "SysAllocString");
@@ -1643,21 +1683,27 @@ static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
     if (!pfn_ole_init || !pfn_co_create || !app->pfn_sys_alloc || !app->pfn_sys_free) {
         vibe_copy_str(app->status_line, sizeof(app->status_line),
                       "Engine: Native Win32 GDI fallback (COM exports missing)");
+        vibe_cleanup_webbrowser(app);
         return 0;
     }
 
     hr = pfn_ole_init(NULL);
     if (FAILED(hr)) {
-        vibe_copy_str(app->status_line, sizeof(app->status_line),
-                      "Engine: Native Win32 GDI fallback (OleInitialize failed)");
+        snprintf(app->status_line, sizeof(app->status_line),
+                 "Engine: Native Win32 GDI fallback (OleInitialize 0x%08lX)",
+                 (unsigned long)hr);
+        vibe_cleanup_webbrowser(app);
         return 0;
     }
+    app->ole_initialized = 1;
 
     hr = pfn_co_create(&VIBE_CLSID_WebBrowser, NULL, VIBE_CLSCTX_INPROC_SERVER,
                        &VIBE_IID_IOleObject, &app->ole_obj);
     if (FAILED(hr) || !app->ole_obj) {
-        vibe_copy_str(app->status_line, sizeof(app->status_line),
-                      "Engine: Native Win32 GDI fallback (CLSID_WebBrowser absent)");
+        snprintf(app->status_line, sizeof(app->status_line),
+                 "Engine: Native Win32 GDI fallback (CLSID_WebBrowser 0x%08lX)",
+                 (unsigned long)hr);
+        vibe_cleanup_webbrowser(app);
         return 0;
     }
 
@@ -1672,9 +1718,16 @@ static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
     /* IOleObject::SetClientSite (vtable slot 3) */
     hr = COM_CALL1(app->ole_obj, 3, HRESULT, void *, &app->site);
     if (FAILED(hr)) {
-        vibe_copy_str(app->status_line, sizeof(app->status_line),
-                      "Engine: Native Win32 GDI fallback (SetClientSite failed)");
+        snprintf(app->status_line, sizeof(app->status_line),
+                 "Engine: Native Win32 GDI fallback (SetClientSite 0x%08lX)",
+                 (unsigned long)hr);
+        vibe_cleanup_webbrowser(app);
         return 0;
+    }
+    app->client_site_set = 1;
+
+    if (pfn_set_contained) {
+        pfn_set_contained(app->ole_obj, TRUE);
     }
 
     GetClientRect(hwnd, &rc);
@@ -1687,8 +1740,10 @@ static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
                    HWND, hwnd,
                    const RECT *, &rc);
     if (FAILED(hr)) {
-        vibe_copy_str(app->status_line, sizeof(app->status_line),
-                      "Engine: Native Win32 GDI fallback (DoVerb failed)");
+        snprintf(app->status_line, sizeof(app->status_line),
+                 "Engine: Native Win32 GDI fallback (DoVerb 0x%08lX)",
+                 (unsigned long)hr);
+        vibe_cleanup_webbrowser(app);
         return 0;
     }
 
@@ -1702,25 +1757,49 @@ static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
     /* QueryInterface IWebBrowser2 */
     hr = COM_CALL2(app->ole_obj, 0, HRESULT, const GUID *, &VIBE_IID_IWebBrowser2, void **, &app->web_browser);
     if (FAILED(hr) || !app->web_browser) {
-        vibe_copy_str(app->status_line, sizeof(app->status_line),
-                      "Engine: Native Win32 GDI fallback (IWebBrowser2 unavailable)");
+        snprintf(app->status_line, sizeof(app->status_line),
+                 "Engine: Native Win32 GDI fallback (IWebBrowser2 0x%08lX)",
+                 (unsigned long)hr);
+        vibe_cleanup_webbrowser(app);
         return 0;
     }
 
     vibe_build_file_url(app->html_path, url, sizeof(url));
     wlen = MultiByteToWideChar(CP_ACP, 0, url, -1, wurl, (int)(sizeof(wurl) / sizeof(wurl[0])));
-    if (wlen > 0) {
-        bstr_url = app->pfn_sys_alloc(wurl);
-        if (bstr_url) {
-            /* IWebBrowser2::Navigate (vtable slot 11) */
-            COM_CALL5(app->web_browser, 11, HRESULT,
-                      wchar_t *, bstr_url,
-                      void *, NULL,
-                      void *, NULL,
-                      void *, NULL,
-                      void *, NULL);
-            app->pfn_sys_free(bstr_url);
-        }
+    if (wlen <= 0) {
+        vibe_copy_str(app->status_line, sizeof(app->status_line),
+                      "Engine: Native Win32 GDI fallback (URL conversion failed)");
+        vibe_cleanup_webbrowser(app);
+        return 0;
+    }
+
+    bstr_url = app->pfn_sys_alloc(wurl);
+    if (!bstr_url) {
+        vibe_copy_str(app->status_line, sizeof(app->status_line),
+                      "Engine: Native Win32 GDI fallback (SysAllocString failed)");
+        vibe_cleanup_webbrowser(app);
+        return 0;
+    }
+
+    /* Pass initialized VT_EMPTY VARIANTs instead of NULL pointers; older
+     * XP SP3 shdocvw/mshtml builds may dereference optional VARIANT args. */
+    memset(&v_empty, 0, sizeof(v_empty));
+    v_empty.vt = VT_EMPTY;
+
+    /* IWebBrowser2::Navigate (vtable slot 11) */
+    hr = COM_CALL5(app->web_browser, 11, HRESULT,
+                   wchar_t *, bstr_url,
+                   VARIANT *, &v_empty,
+                   VARIANT *, &v_empty,
+                   VARIANT *, &v_empty,
+                   VARIANT *, &v_empty);
+    app->pfn_sys_free(bstr_url);
+    if (FAILED(hr)) {
+        snprintf(app->status_line, sizeof(app->status_line),
+                 "Engine: Native Win32 GDI fallback (Navigate 0x%08lX)",
+                 (unsigned long)hr);
+        vibe_cleanup_webbrowser(app);
+        return 0;
     }
 
     app->using_webbrowser = 1;
@@ -1735,19 +1814,29 @@ static void vibe_cleanup_webbrowser(VibeAppState *app) {
         app->web_browser = NULL;
     }
     if (app->inplace_obj) {
+        /* IOleInPlaceObject::InPlaceDeactivate (vtable slot 5) */
+        COM_CALL0(app->inplace_obj, 5, HRESULT);
         COM_CALL0(app->inplace_obj, 2, ULONG);
         app->inplace_obj = NULL;
     }
     if (app->ole_obj) {
         /* IOleObject::Close (vtable slot 6) */
         COM_CALL1(app->ole_obj, 6, HRESULT, DWORD, VIBE_OLECLOSE_NOSAVE);
+        if (app->client_site_set) {
+            /* IOleObject::SetClientSite(NULL) (vtable slot 3) */
+            COM_CALL1(app->ole_obj, 3, HRESULT, void *, NULL);
+            app->client_site_set = 0;
+        }
         COM_CALL0(app->ole_obj, 2, ULONG);
         app->ole_obj = NULL;
     }
-    if (app->pfn_ole_uninit) {
+    if (app->ole_initialized && app->pfn_ole_uninit) {
         app->pfn_ole_uninit();
-        app->pfn_ole_uninit = NULL;
     }
+    app->ole_initialized = 0;
+    app->pfn_ole_uninit = NULL;
+    app->pfn_sys_alloc = NULL;
+    app->pfn_sys_free = NULL;
     if (app->h_mshtml) { FreeLibrary(app->h_mshtml); app->h_mshtml = NULL; }
     if (app->h_shdocvw) { FreeLibrary(app->h_shdocvw); app->h_shdocvw = NULL; }
     if (app->h_oleaut32) { FreeLibrary(app->h_oleaut32); app->h_oleaut32 = NULL; }
