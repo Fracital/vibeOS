@@ -1,0 +1,73 @@
+; vibevbe.inf - Bochs/QEMU VBE Display Miniport Driver
+; Matches vibeOS emulated hardware at PCI slot 00:02.0 (VEN_1234&DEV_1111).
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=Display
+ClassGUID={4d36e968-e325-11ce-bfc1-08002be10318}
+Provider=%ProviderName%
+DriverVer=12/21/2026,1.0.0.0
+CatalogFile=vibevbe.cat
+
+[DestinationDirs]
+DefaultDestDir=12 ; %SystemRoot%\System32\drivers
+VibeVBE.Miniport=12
+VibeVBE.Display=11 ; %SystemRoot%\System32
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+vibevbe.sys=1
+
+[Manufacturer]
+%MfgName%=VibeVBE,NTx86,NTamd64
+
+[VibeVBE.NTx86]
+%VibeVBE.DeviceDesc%=VibeVBE_Install,PCI\VEN_1234&DEV_1111
+%VibeVBE.DeviceDesc%=VibeVBE_Install,PCI\VEN_1234&DEV_1111&SUBSYS_11001AF4
+%VibeVBE.DeviceDesc%=VibeVBE_Install,PCI\VEN_1234&DEV_1111&SUBSYS_11001AF4&REV_02
+%VibeVBE.DeviceDesc%=VibeVBE_Install,PCI\VEN_1234&DEV_1111&CC_030000
+
+[VibeVBE.NTamd64]
+%VibeVBE.DeviceDesc%=VibeVBE_Install,PCI\VEN_1234&DEV_1111
+%VibeVBE.DeviceDesc%=VibeVBE_Install,PCI\VEN_1234&DEV_1111&SUBSYS_11001AF4
+%VibeVBE.DeviceDesc%=VibeVBE_Install,PCI\VEN_1234&DEV_1111&SUBSYS_11001AF4&REV_02
+%VibeVBE.DeviceDesc%=VibeVBE_Install,PCI\VEN_1234&DEV_1111&CC_030000
+
+[VibeVBE_Install.NT]
+CopyFiles=VibeVBE.Miniport
+AddReg=VibeVBE_AddReg
+
+[VibeVBE_Install.NT.Services]
+AddService=vibevbe,0x00000002,VibeVBE_Service_Inst
+
+[VibeVBE_Service_Inst]
+DisplayName=%VibeVBE.SvcDesc%
+ServiceType=1 ; SERVICE_KERNEL_DRIVER
+StartType=1   ; SERVICE_SYSTEM_START
+ErrorControl=0 ; SERVICE_ERROR_IGNORE
+ServiceBinary=%12%\vibevbe.sys
+LoadOrderGroup=Video
+
+[VibeVBE.Miniport]
+vibevbe.sys
+
+[VibeVBE_AddReg]
+; Class key: HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}
+HKR,,InstalledDisplayDrivers,0x00010000,"framebuf"
+HKR,,VgaCompatible,0x00010001,1
+HKR,,DefaultSettings.XResolution,0x00010001,1024
+HKR,,DefaultSettings.YResolution,0x00010001,768
+HKR,,DefaultSettings.BitsPerPel,0x00010001,32
+HKR,,DefaultSettings.VRefresh,0x00010001,60
+HKR,,HardwareInformation.AdapterString,0x00000000,"Bochs/QEMU VBE Display (vibeOS)"
+HKR,,HardwareInformation.ChipType,0x00000000,"BGA DISPI B0C5"
+HKR,,HardwareInformation.DacType,0x00000000,"Internal 8-bit"
+
+[Strings]
+ProviderName="vibeOS Project"
+MfgName="vibeOS Emulated Hardware"
+DiskName="vibeOS Bochs/QEMU VBE Display Driver Disk"
+VibeVBE.DeviceDesc="Bochs/QEMU VBE Display Adapter (vibeOS)"
+VibeVBE.SvcDesc="vibeOS Bochs/QEMU VBE Display Miniport"

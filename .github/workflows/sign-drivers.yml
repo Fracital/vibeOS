@@ -1,0 +1,82 @@
+name: Build and Sign Guest Drivers
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "windows-drivers/**"
+      - "tooling/driver-signing/**"
+      - "tooling/check-guest-drivers.mjs"
+      - ".github/workflows/sign-drivers.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: sign-drivers-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-and-sign:
+    name: Cross-compile and Authenticode-sign Windows guest drivers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout vibeOS
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate driver INFs against emulator hardware IDs
+        run: node tooling/check-guest-drivers.mjs
+
+      - name: Install mingw-w64 and signing dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            gcc-mingw-w64-i686 \
+            binutils-mingw-w64-i686 \
+            openssl \
+            python3 \
+            python3-cryptography
+
+      - name: Verify required signing secrets are configured
+        env:
+          HAS_PFX: ${{ secrets.VIBEOS_CODE_SIGN_PFX != '' }}
+          HAS_PASS: ${{ secrets.VIBEOS_CODE_SIGN_PASS != '' }}
+        run: |
+          set -euo pipefail
+          if [ "${HAS_PFX}" != "true" ] || [ "${HAS_PASS}" != "true" ]; then
+            echo "::error::Missing required signing secrets (VIBEOS_CODE_SIGN_PFX and/or VIBEOS_CODE_SIGN_PASS). See tooling/driver-signing/SIGNING.md."
+            exit 1
+          fi
+
+      - name: Build, Authenticode-sign, and verify drivers
+        env:
+          VIBEOS_CODE_SIGN_PFX: ${{ secrets.VIBEOS_CODE_SIGN_PFX }}
+          VIBEOS_CODE_SIGN_PASS: ${{ secrets.VIBEOS_CODE_SIGN_PASS }}
+          VIBEOS_CODE_SIGN_CER: ${{ secrets.VIBEOS_CODE_SIGN_CER }}
+        run: |
+          set +x
+          set -euo pipefail
+          bash tooling/driver-signing/ci-sign-drivers.sh --out-dir dist/drivers --hash sha1
+
+      - name: Upload signed driver artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vibeos-signed-drivers
+          path: dist/drivers/
+          if-no-files-found: error
+          retention-days: 30

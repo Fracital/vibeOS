@@ -1,0 +1,75 @@
+; vibeac97.inf - Intel 82801AA (ICH) AC'97 Audio Controller WDM Miniport
+; Matches vibeOS emulated hardware at PCI slot 00:06.0 (VEN_8086&DEV_2415).
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=MEDIA
+ClassGUID={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%ProviderName%
+DriverVer=12/21/2026,1.0.0.0
+CatalogFile=vibeac97.cat
+
+[DestinationDirs]
+DefaultDestDir=12 ; %SystemRoot%\System32\drivers
+VibeAC97.CopyFiles=12
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+vibeac97.sys=1
+
+[Manufacturer]
+%MfgName%=VibeAC97,NTx86,NTamd64
+
+[VibeAC97.NTx86]
+%VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415
+%VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415&SUBSYS_24158086
+%VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415&SUBSYS_24158086&REV_01
+%VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415&CC_040100
+
+[VibeAC97.NTamd64]
+%VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415
+%VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415&SUBSYS_24158086
+%VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415&SUBSYS_24158086&REV_01
+%VibeAC97.DeviceDesc%=VibeAC97_Install,PCI\VEN_8086&DEV_2415&CC_040100
+
+[VibeAC97_Install.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
+CopyFiles=VibeAC97.CopyFiles
+AddReg=VibeAC97_AddReg
+
+[VibeAC97_Install.NT.Services]
+AddService=vibeac97,0x00000002,VibeAC97_Service_Inst
+
+[VibeAC97_Service_Inst]
+DisplayName=%VibeAC97.SvcDesc%
+ServiceType=1 ; SERVICE_KERNEL_DRIVER
+StartType=3   ; SERVICE_DEMAND_START
+ErrorControl=1 ; SERVICE_ERROR_NORMAL
+ServiceBinary=%12%\vibeac97.sys
+LoadOrderGroup=Base
+
+[VibeAC97.CopyFiles]
+vibeac97.sys
+
+[VibeAC97_AddReg]
+; Class key: HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,vibeac97.sys
+HKR,,NTMPDriver,,"vibeac97.sys,sbemul.sys"
+HKR,Drivers,SubClasses,,"wave,midi,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%VibeAC97.DeviceDesc%
+HKR,Drivers\midi\wdmaud.drv,Description,,%VibeAC97.DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%VibeAC97.DeviceDesc%
+
+[Strings]
+ProviderName="vibeOS Project"
+MfgName="vibeOS Emulated Hardware"
+DiskName="vibeOS Intel ICH AC97 Driver Disk"
+VibeAC97.DeviceDesc="Intel 82801AA (ICH) AC'97 Audio Controller (vibeOS)"
+VibeAC97.SvcDesc="vibeOS Intel ICH AC'97 Audio Miniport"
