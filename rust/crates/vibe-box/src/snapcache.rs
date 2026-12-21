@@ -180,9 +180,20 @@ fn fetch_to(url: &str, dest: PathBuf) -> Result<PathBuf, String> {
 }
 
 /// Fetches a URL into the cache once (curl, as the pack cache does) and returns the local path.
+/// Refreshes stale cached `.br` snapshots when `manifest.json` publishes a newer SHA-256 prefix.
 fn fetch(url: &str) -> Result<PathBuf, String> {
 	let dir = cache_dir().join("download");
 	let file = dir.join(safe_name(url.trim_start_matches("https://").trim_start_matches("http://")));
+	if file.is_file() && file.extension() == Some(OsStr::new("br")) {
+		if let Some(want) = remote_snapshot_manifest().get(url) {
+			if let Some(have) = crate::update::file_sha256(&file) {
+				if !have.starts_with(want.as_str()) {
+					println!("[vibebox] updating cached snapshot {url} ({} -> {want})...", &have[..want.len().min(have.len())]);
+					let _ = std::fs::remove_file(&file);
+				}
+			}
+		}
+	}
 	fetch_to(url, file)
 }
 
