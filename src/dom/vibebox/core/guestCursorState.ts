@@ -315,7 +315,7 @@ export const XP_LOGICAL_CURSOR_LAYOUT: NtLogicalCursorLayout = {
 	curRt: 0x1e,
 	curMask: 0x28,
 	curColor: 0x2c,
-	tableHint: -5196,
+	tableHint: -69096,
 	logHint: -5068,
 	gpqHint: 1024,
 	qSpcur: 0xe4,
@@ -393,7 +393,11 @@ export class NtLogicalCursorState {
 	}
 
 	isLocated(): boolean {
-		return this.logVa !== 0;
+		return this.tableVa !== 0;
+	}
+
+	hasBlankedCursors(): boolean {
+		return this.blanked.size > 0;
 	}
 
 	private pa(ram: Uint8Array, cr4: number, va: number): number {
@@ -472,6 +476,9 @@ export class NtLogicalCursorState {
 				table = va;
 			}
 			if (count === 0) continue;
+			this.tableVa = table >>> 0;
+			this.tableCount = count;
+			this.asyncVa = asyncVa;
 			const tableEnd = table + count * 8;
 			let log = asyncVa + L.logHint;
 			let found = this.logAt(ram, cr4, log);
@@ -489,24 +496,24 @@ export class NtLogicalCursorState {
 					found = true;
 				}
 			}
-			if (!found) continue;
-			this.tableVa = table >>> 0;
-			this.tableCount = count;
-			this.logVa = log >>> 0;
-			this.asyncVa = asyncVa;
+			// Even if logVa is not found yet (e.g. XP SP3 where gasyscur is at -69096 and
+			// gpcurLogCurrent is elsewhere or NULL), keep tableVa so blankSystemCursors can
+			// still locate gdiTablePa and blank all system cursor SURFACE bitmaps.
+			this.logVa = found ? (log >>> 0) : 0;
 			return true;
 		}
 		return false;
 	}
 
 	read(ram: Uint8Array, cr4: number, cursorAsyncPa: number): GuestCursorShape | null {
-		if (this.logVa === 0) {
+		if (this.tableVa === 0) {
 			if (this.cr3s.length === 0 || this.failedSearches > 40) return null;
 			if (!this.locate(ram, cr4, cursorAsyncPa)) {
 				this.failedSearches++;
 				return null;
 			}
 		}
+		if (this.logVa === 0) return null;
 		let log = this.rv(ram, cr4, this.logVa);
 		if (log < 0) {
 			for (const cr3 of this.cr3s) {
@@ -613,7 +620,7 @@ export class NtLogicalCursorState {
 	// logon, SetSystemCursor, a new scheme) is blanked again on a later call. Returns how many
 	// cursors are blank.
 	blankSystemCursors(ram: Uint8Array, cr4: number): number {
-		if (this.logVa === 0 || this.tableVa === 0) return 0;
+		if (this.tableVa === 0) return 0;
 		const L = this.layout;
 		const pending: { cur: number; mask: number; color: number }[] = [];
 		const seenCur = new Set<number>();
@@ -630,8 +637,10 @@ export class NtLogicalCursorState {
 			enqueueCursor(this.rv(ram, cr4, this.tableVa + i * 8 + 4));
 		}
 		// Also check the currently active cursor in case it lies outside the contiguous gasyscur prefix.
-		const activeLog = this.rv(ram, cr4, this.logVa);
-		if (activeLog > 0) enqueueCursor(activeLog);
+		if (this.logVa !== 0) {
+			const activeLog = this.rv(ram, cr4, this.logVa);
+			if (activeLog > 0) enqueueCursor(activeLog);
+		}
 		if (this.lastLogVa > 0) enqueueCursor(this.lastLogVa);
 		if (pending.length > 0 && this.gdiTablePa < 0 && !this.gdiSearched) {
 			this.gdiSearched = true;
@@ -677,9 +686,11 @@ export class NtLogicalCursorState {
 	// way: its lock count stays one higher, and system cursors are never freed.
 	private forceReshape(ram: Uint8Array, cr4: number): void {
 		const L = this.layout;
-		for (const va of [this.logVa, this.logVa + 4]) {
-			const p = this.pa(ram, cr4, va);
-			if (p >= 0 && (p & 0xfff) <= 0xffc) ram[p] = ram[p + 1] = ram[p + 2] = ram[p + 3] = 0;
+		if (this.logVa !== 0) {
+			for (const va of [this.logVa, this.logVa + 4]) {
+				const p = this.pa(ram, cr4, va);
+				if (p >= 0 && (p & 0xfff) <= 0xffc) ram[p] = ram[p + 1] = ram[p + 2] = ram[p + 3] = 0;
+			}
 		}
 		this.reshapePending = true;
 		const gpq = this.rv(ram, cr4, this.asyncVa + L.gpqHint);

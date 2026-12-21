@@ -2055,12 +2055,15 @@ export class VibeDosDedicatedWorker {
 		} else {
 			this.ntCursorState.restoreSystemCursors(machine.memory.ram, machine.cpu.mmu.cr4);
 		}
+		// Match rust/crates/vibe-dev/src/mouse.rs: when gasyscur bitmaps are blanked, keep
+		// iCursorLevel >= 0 so win32k calls GreSetPointer and flushes any cached pointer shape.
+		const ntBlanked = this.ntCursorState.hasBlankedCursors();
 		const suppressed = this.xpCursorState.syncCursorLevelSuppression(
 			machine.memory.ram,
 			machine.cpu.mmu.cr4,
-			this.hostDomCursorActive && !trapped
+			this.hostDomCursorActive && !trapped && !ntBlanked
 		);
-		if (suppressed) {
+		if (ntBlanked || suppressed) {
 			this.cursorSprites.setSuppressedInRam(true);
 		} else if (!this.hostDomCursorActive || trapped) {
 			this.cursorSprites.setSuppressedInRam(false);
