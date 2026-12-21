@@ -71,6 +71,11 @@ export interface Win32Message {
 export interface Nt51WasmHostOptions {
 	strings?: Record<number, string>;
 	trace?: boolean;
+	onCreateWindow?: (win: Win32Window) => void;
+	onMoveWindow?: (win: Win32Window) => void;
+	onSetWindowText?: (win: Win32Window, text: string) => void;
+	onDestroyWindow?: (win: Win32Window) => void;
+	onQuit?: (exitCode: number) => void;
 }
 
 type WndProcFn = (hwnd: number, msg: number, wParam: number, lParam: number) => number;
@@ -97,11 +102,13 @@ export class Nt51WasmHost {
 	private readonly allocSizes = new Map<number, number>();
 	private readonly strings: Record<number, string>;
 	private readonly trace: boolean;
+	private readonly hooks: Nt51WasmHostOptions;
 	private lastError = 0;
 
 	constructor(options: Nt51WasmHostOptions = {}) {
 		this.strings = options.strings ?? {};
 		this.trace = Boolean(options.trace);
+		this.hooks = options;
 	}
 
 	async instantiate(wasmBytes: ArrayBuffer | Uint8Array): Promise<this> {
@@ -209,6 +216,15 @@ export class Nt51WasmHost {
 		this.messageQueue.push(msg);
 	}
 
+	dispatchMessage(hwnd: number, message: number, wParam = 0, lParam = 0): number {
+		const target = hwnd || this.findMainWindow()?.hwnd || 0;
+		const win = this.windows.get(target);
+		if (win?.wndProc) {
+			return this.callWndProc(win.wndProc, target, message >>> 0, wParam | 0, lParam | 0);
+		}
+		return this.defWindowProc(target, message >>> 0, wParam | 0, lParam | 0);
+	}
+
 	private callWndProc(wndProc: number, hwnd: number, message: number, wParam: number, lParam: number): number {
 		if (!wndProc || !this.table || wndProc >= this.table.length) return 0;
 		const fn = this.table.get(wndProc) as WndProcFn | null;
@@ -220,15 +236,22 @@ export class Nt51WasmHost {
 	private defWindowProc(hwnd: number, message: number, wParam: number, lParam: number): number {
 		const win = this.windows.get(hwnd);
 		if (message === WM_CLOSE) {
-			if (win) win.destroyed = true;
+			if (win) {
+				win.destroyed = true;
+				this.hooks.onDestroyWindow?.(win);
+			}
 			if (win && win.parent === 0) {
 				this.quitPosted = true;
 				this.exitCode = 0;
+				this.hooks.onQuit?.(0);
 			}
 			return 0;
 		}
 		if (message === WM_DESTROY) {
-			if (win) win.destroyed = true;
+			if (win) {
+				win.destroyed = true;
+				this.hooks.onDestroyWindow?.(win);
+			}
 			return 0;
 		}
 		void wParam;
@@ -495,6 +518,7 @@ export class Nt51WasmHost {
 					this.callWndProc(win.wndProc, hwnd, WM_CREATE, 0, cs);
 					this.free(cs);
 				}
+				this.hooks.onCreateWindow?.(win);
 				return hwnd;
 			},
 			DestroyWindow: (hwnd) => {
@@ -502,6 +526,7 @@ export class Nt51WasmHost {
 				if (!win) return 0;
 				if (win.wndProc) this.callWndProc(win.wndProc, win.hwnd, WM_DESTROY, 0, 0);
 				win.destroyed = true;
+				this.hooks.onDestroyWindow?.(win);
 				return 1;
 			},
 			ShowWindow: (hwnd, cmd) => {
@@ -519,6 +544,7 @@ export class Nt51WasmHost {
 				win.width = w | 0;
 				win.height = h | 0;
 				this.moveHistory.push({ hwnd: win.hwnd, x: win.x, y: win.y, w: win.width, h: win.height });
+				this.hooks.onMoveWindow?.(win);
 				return 1;
 			},
 			GetClientRect: (hwnd, rectPtr) => {
@@ -549,6 +575,7 @@ export class Nt51WasmHost {
 				const t = textPtr ? this.readUtf16(textPtr >>> 0) : '';
 				win.title = t;
 				win.text = t;
+				this.hooks.onSetWindowText?.(win, t);
 				return 1;
 			},
 			GetWindowTextW: (hwnd, outPtr, maxChars) => {
@@ -596,6 +623,7 @@ export class Nt51WasmHost {
 			PostQuitMessage: (code) => {
 				this.quitPosted = true;
 				this.exitCode = code | 0;
+				this.hooks.onQuit?.(this.exitCode);
 				return 0;
 			},
 			GetMessageW: (msgPtr) => {

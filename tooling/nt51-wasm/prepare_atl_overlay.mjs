@@ -49,6 +49,10 @@ atlwin = atlwin.replace(/template <class TBase = CWindow>/g, (m) => {
 	return 'template <class TBase>';
 });
 atlwin = atlwin.replace('for(i = 0; i < m_aChainEntry.GetSize(); i++)', 'for(int i = 0; i < m_aChainEntry.GetSize(); i++)');
+atlwin = atlwin.replace(
+	'template <class T, class TBase = CWindow, class TWinTraits = CControlWinTraits>',
+	'template <class T, class TBase, class TWinTraits>'
+);
 fs.writeFileSync(path.join(outDir, 'atlwin.h'), atlwin, 'utf8');
 
 console.log('[nt51-wasm] wrote out/sdk_overlay/{atlbase.h,atlcom.h,atlwin.h}');

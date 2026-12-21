@@ -83,3 +83,29 @@ test('Nt51WasmHost instantiates real compiled NT5.1 Calc linked directly with ra
 	assert.equal(exitCode, 0);
 	assert.ok(host.classes.size > 0, 'expected Calc to register its window class');
 });
+
+test('Nt51WasmHost supports async interactive dispatchMessage and DOM lifecycle hooks', async () => {
+	const created = [];
+	const moved = [];
+	let quitCode = null;
+	const host = new Nt51WasmHost({
+		onCreateWindow: (w) => created.push(w.className.toLowerCase()),
+		onMoveWindow: (w) => moved.push({ cls: w.className.toLowerCase(), w: w.width, h: w.height }),
+		onQuit: (code) => {
+			quitCode = code;
+		},
+	});
+	await host.instantiate(notepadWasmBytes);
+	host.exports.WinMain(0x00400000, 0, host.writeUtf16(''), 5);
+
+	const mainWin = host.findWindowByClass('Notepad');
+	assert.ok(mainWin);
+	assert.ok(created.includes('notepad'));
+	assert.ok(created.includes('edit'));
+
+	host.dispatchMessage(mainWin.hwnd, WM_SIZE, Nt51WasmHost.sizeRestored, host.packLParam(640, 480));
+	assert.ok(moved.some((m) => m.cls === 'edit' && m.w === 640 && m.h === 480));
+
+	host.dispatchMessage(mainWin.hwnd, WM_CLOSE, 0, 0);
+	assert.equal(quitCode, 0);
+});
