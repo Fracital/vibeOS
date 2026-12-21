@@ -57,3 +57,29 @@ test('Nt51WasmHost runs real compiled NT5.1 Notepad WinMain -> RegisterClassExW 
 		`expected NPWndProc WM_SIZE handler to MoveWindow(Edit, 800, 600), got ${JSON.stringify(host.moveHistory)}`
 	);
 });
+
+test('Nt51WasmHost instantiates real compiled NT5.1 Calc linked directly with ratpak and runs WinMain', async () => {
+	const calcBytes = fs.readFileSync(new URL('../../public/vibedos-wasm/nt51-calc.wasm', import.meta.url));
+	const mod = new WebAssembly.Module(calcBytes);
+	const mangledImports = WebAssembly.Module.imports(mod).filter((i) => i.name.startsWith('_Z'));
+	assert.equal(mangledImports.length, 0, `expected 0 mangled _Z imports, got ${mangledImports.map((i) => i.name).join(', ')}`);
+
+	const host = new Nt51WasmHost();
+	await host.instantiate(calcBytes);
+
+	// Verify linked ratpak math inside nt51-calc.wasm executes cleanly.
+	host.exports.ChangeConstants(10, 32);
+	const ra = host.exports.longtorat(6);
+	const rb = host.exports.longtorat(7);
+	const pra = host.alloc(4, true);
+	new DataView(host.memory.buffer).setUint32(pra, ra, true);
+	host.exports.mulrat(pra, rb);
+	const product = host.exports.rattolong(new DataView(host.memory.buffer).getUint32(pra, true), 10);
+	assert.equal(product, 42);
+
+	// Run real Calc WinMain with a queued WM_CLOSE and confirm zero traps.
+	host.postMessage({ hwnd: 0, message: WM_CLOSE, wParam: 0, lParam: 0 });
+	const exitCode = host.exports.WinMain(0x00400000, 0, host.writeUtf16(''), 5);
+	assert.equal(exitCode, 0);
+	assert.ok(host.classes.size > 0, 'expected Calc to register its window class');
+});

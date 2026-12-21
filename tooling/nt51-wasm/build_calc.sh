@@ -66,7 +66,14 @@ CALC_SRCS=(
   wassert.c
 )
 
-# Wrap ratpak.h in extern "C" inside sdk_overlay so C++ calc links directly to C ratpak objects.
+# Stage calc_src with symlinks so #include "scimath.h" resolves to our patched overlay,
+# wrapping ratpak.h in extern "C" so C++ calc links directly to C ratpak objects.
+CALC_SRC="${OUT_DIR}/calc_src"
+rm -rf "${CALC_SRC}"
+mkdir -p "${CALC_SRC}"
+for hf in "${CALC}"/*.h "${CALC}"/*.c; do
+  ln -sf "${hf}" "${CALC_SRC}/$(basename "${hf}")"
+done
 {
   echo '#ifdef __cplusplus'
   echo 'extern "C" {'
@@ -76,22 +83,32 @@ CALC_SRCS=(
   echo '}'
   echo '#endif'
 } > "${OUT_DIR}/sdk_overlay/ratpak.h"
+rm -f "${CALC_SRC}/scimath.h"
+python3 -c "
+p = '${CALC}/scimath.h'
+s = open(p).read().replace('\"..\\\\ratpak\\\\ratpak.h\"', '\"ratpak.h\"')
+assert '\"ratpak.h\"' in s, 'replacement failed'
+open('${CALC_SRC}/scimath.h', 'w').write(s)
+"
 
 OBJS=()
 for f in "${CALC_SRCS[@]}"; do
-  src_file="${CALC}/${f}"
+  src_file="${CALC_SRC}/${f}"
   if [[ "${f}" == "calc.c" ]]; then
-    src_file="${OUT_DIR}/sdk_overlay/calc.c"
+    src_file="${CALC_SRC}/calc.c"
+    rm -f "${src_file}"
     sed 's/\bthrow;/SetLastError(1);/g' "${CALC}/${f}" > "${src_file}"
   elif [[ "${f}" == "scifunc.c" ]]; then
-    src_file="${OUT_DIR}/sdk_overlay/scifunc.c"
+    src_file="${CALC_SRC}/scifunc.c"
+    rm -f "${src_file}"
     sed -e 's/\bthrow nErrCode;/SetLastError(1);/g' -e 's/DisplayError( nErrCode );/DisplayError( (int)GetLastError() );/g' "${CALC}/${f}" > "${src_file}"
   elif [[ "${f}" == "scioper.c" ]]; then
-    src_file="${OUT_DIR}/sdk_overlay/scioper.c"
+    src_file="${CALC_SRC}/scioper.c"
+    rm -f "${src_file}"
     sed -e 's/DisplayError( dwErrCode );/DisplayError( (int)GetLastError() );/g' "${CALC}/${f}" > "${src_file}"
   fi
   echo "[nt51-calc] compiling ${f} (verbatim NT5.1 as C++)"
-  clang-19 "${CFLAGS[@]}" -c "${src_file}" -o "${OBJ_DIR}/${f%.c}.o"
+  clang-19 "${CFLAGS[@]}" -iquote "${OUT_DIR}/sdk_overlay" -c "${src_file}" -o "${OBJ_DIR}/${f%.c}.o"
   OBJS+=("${OBJ_DIR}/${f%.c}.o")
 done
 
