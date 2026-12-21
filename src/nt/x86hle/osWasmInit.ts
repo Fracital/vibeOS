@@ -13,6 +13,9 @@
 // - vibe-freecell.wasm (FreeCell core engine)
 // - vibe-sol.wasm (Solitaire core engine)
 // - vibe-calc.wasm (Calculator core engine)
+// - vibe-dwm.wasm (DWM/UxTheme compositor kernels)
+// - vibe-font.wasm (TrueType/bitmap glyph rasterizer)
+// - vibe-ne.wasm (Win16 NE binary parser & relocation patcher)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
@@ -29,6 +32,9 @@ import { isWinmineWasmEnabled, loadWinmineWasm } from '../winmine/wasmWinmineLoa
 import { isFreecellWasmEnabled, loadFreecellWasm } from '../freecell/wasmFreecellLoader';
 import { isSolWasmEnabled, loadSolWasm } from '../sol/wasmSolLoader';
 import { isCalcWasmEnabled, loadCalcWasm } from '../calc/wasmCalcLoader';
+import { initDwmWasmFromUrl, isDwmWasmEnabled } from './dwmWasm';
+import { initFontWasmFromUrl, isFontWasmEnabled } from '../fontWasm';
+import { initNeWasmFromUrl, isNeWasmEnabled } from '../win16/neWasm';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -46,6 +52,9 @@ export const OS_WASM_PATHS = {
 	freecell: '/vibedos-wasm/vibe-freecell.wasm',
 	sol: '/vibedos-wasm/vibe-sol.wasm',
 	calc: '/vibedos-wasm/vibe-calc.wasm',
+	dwm: '/vibedos-wasm/vibe-dwm.wasm',
+	font: '/vibedos-wasm/vibe-font.wasm',
+	ne: '/vibedos-wasm/vibe-ne.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
@@ -100,6 +109,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		freecell: isFreecellWasmEnabled(),
 		sol: isSolWasmEnabled(),
 		calc: isCalcWasmEnabled(),
+		dwm: isDwmWasmEnabled(),
+		font: isFontWasmEnabled(),
+		ne: isNeWasmEnabled(),
 	};
 
 	const result: OsWasmInitResult = {
@@ -117,6 +129,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		freecell: false,
 		sol: false,
 		calc: false,
+		dwm: false,
+		font: false,
+		ne: false,
 	};
 
 	const keys = Object.keys(enabled) as OsWasmModuleKey[];
@@ -145,6 +160,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		freecell: enabled.freecell ? loadSafe('freecell', () => loadFreecellWasm(urlFor('freecell'), resolve)) : Promise.resolve(false),
 		sol: enabled.sol ? loadSafe('sol', () => loadSolWasm(urlFor('sol'), resolve)) : Promise.resolve(false),
 		calc: enabled.calc ? loadSafe('calc', () => loadCalcWasm(urlFor('calc'), resolve)) : Promise.resolve(false),
+		dwm: enabled.dwm ? initDwmWasmFromUrl(urlFor('dwm'), resolve).then((v) => v !== null) : Promise.resolve(false),
+		font: enabled.font ? initFontWasmFromUrl(urlFor('font'), resolve).then((v) => v !== null) : Promise.resolve(false),
+		ne: enabled.ne ? initNeWasmFromUrl(urlFor('ne'), resolve).then((v) => v !== null) : Promise.resolve(false),
 	};
 
 	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));

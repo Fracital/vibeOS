@@ -6,7 +6,15 @@
 // 6x12 ASCII bitmap fallback until the era font tables have loaded.
 
 import type { GuestMemory } from './memory';
-import { wasmGdiCombineRectSets } from './gdiWasm';
+import {
+	wasmGdiBresenhamLine,
+	wasmGdiCombineRectSets,
+	wasmGdiEllipse,
+	wasmGdiFillPolygon,
+	wasmGdiHatchFillRect,
+	wasmGdiPolyline,
+	wasmGdiRoundRect,
+} from './gdiWasm';
 import {
 	HOT_DIB_FLAG_BITFIELDS,
 	HOT_DIB_FLAG_PRESERVE_ALPHA,
@@ -2460,6 +2468,27 @@ export class GdiEngine {
 		const intersections: number[] = [];
 		const dstU32 = getSurfaceU32(surface);
 
+		if (dc.clipRects === null && (brush.style === BS_SOLID || brush.style === BS_HATCHED)) {
+			const fgPacked = ((brush.colorRef & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+			const bgPacked = ((dc.bkColor & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+			if (
+				wasmGdiFillPolygon(
+					dstU32,
+					surface.width,
+					clip,
+					pts,
+					brush.style,
+					brush.hatch,
+					fgPacked,
+					bgPacked,
+					dc.bkMode !== TRANSPARENT,
+				)
+			) {
+				surface.dirty = true;
+				return;
+			}
+		}
+
 		for (let y = yStart; y <= yEnd; y++) {
 			intersections.length = 0;
 			const fy = y + 0.5;
@@ -2544,6 +2573,11 @@ export class GdiEngine {
 		let cy = y0 | 0;
 		const ex = x1 | 0;
 		const ey = y1 | 0;
+		const rgba = packRgba(r, g, b);
+		if (wasmGdiBresenhamLine(getSurfaceU32(surface), surface.width, clip, cx, cy, ex, ey, rgba, width, excludeEnd)) {
+			surface.dirty = true;
+			return;
+		}
 		const dx = Math.abs(ex - cx);
 		const dy = Math.abs(ey - cy);
 		const sx = cx < ex ? 1 : -1;
@@ -2612,19 +2646,24 @@ export class GdiEngine {
 		if (!pen) return true;
 		const [r, g, b] = colorRefToRgb(pen.colorRef);
 		const clip = this.getClipBounds(dc, surface);
-		for (let i = 0; i < points.length - 1; i++) {
+		const devPts = points.map((p) => ({ x: this.tx(dc, p.x), y: this.ty(dc, p.y) }));
+		if (wasmGdiPolyline(getSurfaceU32(surface), surface.width, clip, devPts, packRgba(r, g, b), pen.width, false)) {
+			surface.dirty = true;
+			return true;
+		}
+		for (let i = 0; i < devPts.length - 1; i++) {
 			this.drawBresenhamLine(
 				surface,
 				clip,
-				this.tx(dc, points[i].x),
-				this.ty(dc, points[i].y),
-				this.tx(dc, points[i + 1].x),
-				this.ty(dc, points[i + 1].y),
+				devPts[i].x,
+				devPts[i].y,
+				devPts[i + 1].x,
+				devPts[i + 1].y,
 				r,
 				g,
 				b,
 				pen.width,
-				i < points.length - 2,
+				i < devPts.length - 2,
 			);
 		}
 		return true;
@@ -2645,6 +2684,10 @@ export class GdiEngine {
 		const pen = this.getPenObj(dc);
 		if (pen) {
 			const [r, g, b] = colorRefToRgb(pen.colorRef);
+			if (wasmGdiPolyline(getSurfaceU32(surface), surface.width, clip, pts, packRgba(r, g, b), pen.width, true)) {
+				surface.dirty = true;
+				return true;
+			}
 			for (let i = 0; i < pts.length; i++) {
 				const p1 = pts[i];
 				const p2 = pts[(i + 1) % pts.length];
@@ -2708,6 +2751,29 @@ export class GdiEngine {
 		if (brush.style === BS_SOLID && !dc.clipRects) {
 			const [cr, cg, cb] = colorRefToRgb(brush.colorRef);
 			this.fillSurfaceRect(surface, clip, l, t, r, b, cr, cg, cb);
+		} else if (brush.style === BS_HATCHED && !dc.clipRects) {
+			const dstU32 = getSurfaceU32(surface);
+			const fgPacked = ((brush.colorRef & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+			const bgPacked = ((dc.bkColor & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+			if (
+				!wasmGdiHatchFillRect(
+					dstU32,
+					surface.width,
+					x0,
+					y0,
+					x1,
+					y1,
+					brush.hatch,
+					fgPacked,
+					bgPacked,
+					dc.bkMode !== TRANSPARENT,
+				)
+			) {
+				for (let y = y0; y < y1; y++) {
+					this.fillSpanWithBrush(dc, surface, dstU32, brush, y, x0, x1);
+				}
+			}
+			surface.dirty = true;
 		} else {
 			const dstU32 = getSurfaceU32(surface);
 			for (let y = y0; y < y1; y++) {
@@ -2879,6 +2945,13 @@ export class GdiEngine {
 		const brushRgb = brush && brush.colorRef >= 0 && brush.style !== BS_NULL ? colorRefToRgb(brush.colorRef) : null;
 		const penRgb = pen ? colorRefToRgb(pen.colorRef) : null;
 
+		const brushPacked = brushRgb ? packRgba(brushRgb[0], brushRgb[1], brushRgb[2]) : null;
+		const penPacked = penRgb ? packRgba(penRgb[0], penRgb[1], penRgb[2]) : null;
+		if (wasmGdiRoundRect(getSurfaceU32(surface), surface.width, clip, l, t, r, b, elWidth, elHeight, brushPacked, penPacked)) {
+			surface.dirty = true;
+			return true;
+		}
+
 		for (let y = y0; y < y1; y++) {
 			for (let x = x0; x < x1; x++) {
 				if (!inside(x, y)) continue;
@@ -2918,6 +2991,13 @@ export class GdiEngine {
 		const pen = this.getPenObj(dc);
 		const brushRgb = brush && brush.colorRef >= 0 && brush.style !== BS_NULL ? colorRefToRgb(brush.colorRef) : null;
 		const penRgb = pen ? colorRefToRgb(pen.colorRef) : null;
+
+		const brushPacked = brushRgb ? packRgba(brushRgb[0], brushRgb[1], brushRgb[2]) : null;
+		const penPacked = penRgb ? packRgba(penRgb[0], penRgb[1], penRgb[2]) : null;
+		if (wasmGdiEllipse(getSurfaceU32(surface), surface.width, clip, l, t, r, b, brushPacked, penPacked)) {
+			surface.dirty = true;
+			return true;
+		}
 
 		const x0 = Math.max(clip.left, l);
 		const y0 = Math.max(clip.top, t);

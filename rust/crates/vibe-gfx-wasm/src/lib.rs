@@ -1,9 +1,9 @@
-//! Standalone software 3D rasterizer, column-major 4x4 matrix math, and D2D
-//! fill/line/blend kernels compiled to `public/vibedos-wasm/vibe-gfx.wasm`
-//! (zero host imports).
+//! Standalone software 3D rasterizer, column-major 4x4 matrix math, D2D
+//! fill/line/blend kernels, and BMP image decoder compiled to
+//! `public/vibedos-wasm/vibe-gfx.wasm` (zero host imports).
 //!
 //! Mirrors the mat4 helpers, `rasterizeTriangleScreen`, `rasterizeLineScreen`,
-//! `d2dBlendPixel`, `d2dFillRect`, and `d2dDrawLine` in
+//! `d2dBlendPixel`, `d2dFillRect`, `d2dDrawLine`, and `decodeBmpToRgba` in
 //! `src/nt/x86hle/winGraphics.ts` with byte-for-byte parity.
 
 // ---------------------------------------------------------------------------
@@ -722,6 +722,572 @@ pub fn d2d_draw_line(
 }
 
 // ---------------------------------------------------------------------------
+// BMP image decoder (1/4/8/16/24/32bpp, BI_RGB/BI_RLE8/BI_RLE4/BI_BITFIELDS)
+// ---------------------------------------------------------------------------
+pub const BI_RGB: u32 = 0;
+pub const BI_RLE8: u32 = 1;
+pub const BI_RLE4: u32 = 2;
+pub const BI_BITFIELDS: u32 = 3;
+pub const BI_ALPHABITFIELDS: u32 = 6;
+
+const BMP_MAX_DIM: usize = 32768;
+const BMP_MAX_PIXELS: u64 = 67_108_864;
+
+#[derive(Clone, Copy, Debug)]
+pub struct BmpHeader {
+    pub width: usize,
+    pub height: usize,
+    pub top_down: bool,
+    pub bpp: u16,
+    pub compression: u32,
+    pub pixel_offset: usize,
+    pub dib_size: usize,
+    pub colors_used: usize,
+    pub palette_entry_size: usize,
+    pub r_mask: u32,
+    pub g_mask: u32,
+    pub b_mask: u32,
+    pub a_mask: u32,
+}
+
+#[inline]
+fn read_u16_le(bytes: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([bytes[off], bytes[off + 1]])
+}
+
+#[inline]
+fn read_u32_le(bytes: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+}
+
+#[inline]
+fn read_i32_le(bytes: &[u8], off: usize) -> i32 {
+    i32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+}
+
+pub fn parse_bmp_header(bytes: &[u8]) -> Option<BmpHeader> {
+    if bytes.len() < 26 || bytes[0] != 0x42 || bytes[1] != 0x4d {
+        return None;
+    }
+    let pixel_offset = read_u32_le(bytes, 10) as usize;
+    let dib_size = read_u32_le(bytes, 14) as usize;
+
+    let (width, height, top_down, bpp, compression, colors_used, palette_entry_size) =
+        if dib_size == 12 {
+            let w = read_u16_le(bytes, 18) as usize;
+            let h = read_u16_le(bytes, 20) as usize;
+            let b = read_u16_le(bytes, 24);
+            (w, h, false, b, BI_RGB, 0usize, 3usize)
+        } else if dib_size >= 40 {
+            if bytes.len() < 54 {
+                return None;
+            }
+            let raw_w = read_i32_le(bytes, 18);
+            let raw_h = read_i32_le(bytes, 22);
+            if raw_w <= 0 || raw_h == 0 || raw_h == i32::MIN {
+                return None;
+            }
+            let w = raw_w as usize;
+            let td = raw_h < 0;
+            let h = raw_h.unsigned_abs() as usize;
+            let b = read_u16_le(bytes, 28);
+            let comp = read_u32_le(bytes, 30);
+            let used = read_u32_le(bytes, 46) as usize;
+            (w, h, td, b, comp, used, 4usize)
+        } else {
+            return None;
+        };
+
+    if width == 0
+        || height == 0
+        || width > BMP_MAX_DIM
+        || height > BMP_MAX_DIM
+        || (width as u64) * (height as u64) > BMP_MAX_PIXELS
+    {
+        return None;
+    }
+    if pixel_offset > bytes.len() {
+        return None;
+    }
+
+    let valid = match compression {
+        BI_RGB => matches!(bpp, 1 | 4 | 8 | 16 | 24 | 32),
+        BI_RLE8 => bpp == 8,
+        BI_RLE4 => bpp == 4,
+        BI_BITFIELDS | BI_ALPHABITFIELDS => (bpp == 16 || bpp == 32) && bytes.len() >= 66,
+        _ => false,
+    };
+    if !valid {
+        return None;
+    }
+
+    let (r_mask, g_mask, b_mask, a_mask) =
+        if compression == BI_BITFIELDS || compression == BI_ALPHABITFIELDS {
+            let rm = read_u32_le(bytes, 54);
+            let gm = read_u32_le(bytes, 58);
+            let bm = read_u32_le(bytes, 62);
+            let am = if (dib_size >= 56 || compression == BI_ALPHABITFIELDS) && bytes.len() >= 70 {
+                read_u32_le(bytes, 66)
+            } else {
+                0
+            };
+            (rm, gm, bm, am)
+        } else {
+            (0, 0, 0, 0)
+        };
+
+    Some(BmpHeader {
+        width,
+        height,
+        top_down,
+        bpp,
+        compression,
+        pixel_offset,
+        dib_size,
+        colors_used,
+        palette_entry_size,
+        r_mask,
+        g_mask,
+        b_mask,
+        a_mask,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct MaskInfo {
+    mask: u32,
+    shift: u32,
+    max_val: u32,
+}
+
+impl MaskInfo {
+    #[inline]
+    fn from_mask(mask: u32) -> Self {
+        if mask == 0 {
+            Self {
+                mask: 0,
+                shift: 0,
+                max_val: 0,
+            }
+        } else {
+            let shift = mask.trailing_zeros();
+            let max_val = mask >> shift;
+            Self {
+                mask,
+                shift,
+                max_val,
+            }
+        }
+    }
+
+    #[inline]
+    fn extract(self, pixel: u32, default_if_zero: u8) -> u8 {
+        if self.mask == 0 {
+            return default_if_zero;
+        }
+        let raw = (pixel & self.mask) >> self.shift;
+        match self.max_val {
+            255 => raw as u8,
+            31 => ((raw << 3) | (raw >> 2)) as u8,
+            63 => ((raw << 2) | (raw >> 4)) as u8,
+            0 => default_if_zero,
+            m => (((raw as u64) * 255 + ((m as u64) >> 1)) / (m as u64)) as u8,
+        }
+    }
+}
+
+fn load_bmp_palette(bytes: &[u8], hdr: &BmpHeader) -> [[u8; 4]; 256] {
+    let mut pal = [[0u8, 0u8, 0u8, 255u8]; 256];
+    let max_entries = 1usize << (hdr.bpp as usize);
+    let num_colors = if hdr.colors_used > 0 && hdr.colors_used <= max_entries {
+        hdr.colors_used
+    } else {
+        max_entries
+    };
+    let pal_start = 14usize.saturating_add(hdr.dib_size);
+    let entry_size = hdr.palette_entry_size;
+    for (i, slot) in pal.iter_mut().take(num_colors).enumerate() {
+        let off = pal_start + i * entry_size;
+        if off + 3 > bytes.len() {
+            break;
+        }
+        slot[0] = bytes[off + 2];
+        slot[1] = bytes[off + 1];
+        slot[2] = bytes[off];
+        slot[3] = 255;
+    }
+    pal
+}
+
+pub fn decode_bmp_to_rgba_into(bytes: &[u8], out_rgba: &mut [u8]) -> Option<(usize, usize)> {
+    let hdr = parse_bmp_header(bytes)?;
+    let width = hdr.width;
+    let height = hdr.height;
+    let out_len = width.checked_mul(height)?.checked_mul(4)?;
+    if out_rgba.len() < out_len {
+        return None;
+    }
+    let rgba = &mut out_rgba[..out_len];
+
+    match hdr.compression {
+        BI_RLE8 => {
+            rgba.fill(0);
+            let pal = load_bmp_palette(bytes, &hdr);
+            let mut pos = hdr.pixel_offset;
+            let mut x: usize = 0;
+            let mut y: usize = 0;
+            while pos + 1 < bytes.len() {
+                let b0 = bytes[pos];
+                let b1 = bytes[pos + 1];
+                pos += 2;
+                if b0 > 0 {
+                    let count = b0 as usize;
+                    let color = pal[b1 as usize];
+                    if y < height {
+                        let dst_y = if hdr.top_down { y } else { height - 1 - y };
+                        let row_base = dst_y * width * 4;
+                        let end_x = (x + count).min(width);
+                        for cx in x..end_x {
+                            let dp = row_base + cx * 4;
+                            rgba[dp..dp + 4].copy_from_slice(&color);
+                        }
+                    }
+                    x += count;
+                } else {
+                    match b1 {
+                        0 => {
+                            x = 0;
+                            y += 1;
+                        }
+                        1 => break,
+                        2 => {
+                            if pos + 1 >= bytes.len() {
+                                break;
+                            }
+                            x += bytes[pos] as usize;
+                            y += bytes[pos + 1] as usize;
+                            pos += 2;
+                        }
+                        count_u8 => {
+                            let count = count_u8 as usize;
+                            let avail = (bytes.len() - pos).min(count);
+                            if y < height {
+                                let dst_y = if hdr.top_down { y } else { height - 1 - y };
+                                let row_base = dst_y * width * 4;
+                                for i in 0..avail {
+                                    let cx = x + i;
+                                    if cx < width {
+                                        let dp = row_base + cx * 4;
+                                        rgba[dp..dp + 4]
+                                            .copy_from_slice(&pal[bytes[pos + i] as usize]);
+                                    }
+                                }
+                            }
+                            x += avail;
+                            pos += avail;
+                            if (count & 1) != 0 && pos < bytes.len() {
+                                pos += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            return Some((width, height));
+        }
+        BI_RLE4 => {
+            rgba.fill(0);
+            let pal = load_bmp_palette(bytes, &hdr);
+            let mut pos = hdr.pixel_offset;
+            let mut x: usize = 0;
+            let mut y: usize = 0;
+            while pos + 1 < bytes.len() {
+                let b0 = bytes[pos];
+                let b1 = bytes[pos + 1];
+                pos += 2;
+                if b0 > 0 {
+                    let count = b0 as usize;
+                    let c_hi = pal[(b1 >> 4) as usize];
+                    let c_lo = pal[(b1 & 0x0f) as usize];
+                    if y < height {
+                        let dst_y = if hdr.top_down { y } else { height - 1 - y };
+                        let row_base = dst_y * width * 4;
+                        for i in 0..count {
+                            let cx = x + i;
+                            if cx < width {
+                                let dp = row_base + cx * 4;
+                                let color = if (i & 1) == 0 { &c_hi } else { &c_lo };
+                                rgba[dp..dp + 4].copy_from_slice(color);
+                            }
+                        }
+                    }
+                    x += count;
+                } else {
+                    match b1 {
+                        0 => {
+                            x = 0;
+                            y += 1;
+                        }
+                        1 => break,
+                        2 => {
+                            if pos + 1 >= bytes.len() {
+                                break;
+                            }
+                            x += bytes[pos] as usize;
+                            y += bytes[pos + 1] as usize;
+                            pos += 2;
+                        }
+                        count_u8 => {
+                            let count = count_u8 as usize;
+                            let byte_count = count.div_ceil(2);
+                            let avail_bytes = (bytes.len() - pos).min(byte_count);
+                            let avail_pixels = (avail_bytes * 2).min(count);
+                            if y < height {
+                                let dst_y = if hdr.top_down { y } else { height - 1 - y };
+                                let row_base = dst_y * width * 4;
+                                for i in 0..avail_pixels {
+                                    let byte = bytes[pos + (i >> 1)];
+                                    let idx = if (i & 1) == 0 {
+                                        (byte >> 4) as usize
+                                    } else {
+                                        (byte & 0x0f) as usize
+                                    };
+                                    let cx = x + i;
+                                    if cx < width {
+                                        let dp = row_base + cx * 4;
+                                        rgba[dp..dp + 4].copy_from_slice(&pal[idx]);
+                                    }
+                                }
+                            }
+                            x += avail_pixels;
+                            pos += avail_bytes;
+                            if (byte_count & 1) != 0 && pos < bytes.len() {
+                                pos += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            return Some((width, height));
+        }
+        _ => {}
+    }
+
+    let row_stride = ((width * hdr.bpp as usize) + 31) / 32 * 4;
+    let needed_end = hdr
+        .pixel_offset
+        .saturating_add(height.saturating_mul(row_stride));
+    if needed_end > bytes.len() {
+        rgba.fill(0);
+    }
+
+    if hdr.compression == BI_BITFIELDS || hdr.compression == BI_ALPHABITFIELDS {
+        if hdr.bpp == 16
+            && hdr.r_mask == 0xf800
+            && hdr.g_mask == 0x07e0
+            && hdr.b_mask == 0x001f
+            && hdr.a_mask == 0
+        {
+            for y in 0..height {
+                let src_y = if hdr.top_down { y } else { height - 1 - y };
+                let src_row = hdr.pixel_offset + src_y * row_stride;
+                if src_row >= bytes.len() {
+                    continue;
+                }
+                let max_x = ((bytes.len() - src_row) / 2).min(width);
+                let src_slice = &bytes[src_row..src_row + max_x * 2];
+                let dst_slice = &mut rgba[y * width * 4..y * width * 4 + max_x * 4];
+                for (s, d) in src_slice.chunks_exact(2).zip(dst_slice.chunks_exact_mut(4)) {
+                    let pix = u16::from_le_bytes([s[0], s[1]]);
+                    let r5 = ((pix >> 11) & 0x1f) as u8;
+                    let g6 = ((pix >> 5) & 0x3f) as u8;
+                    let b5 = (pix & 0x1f) as u8;
+                    d[0] = (r5 << 3) | (r5 >> 2);
+                    d[1] = (g6 << 2) | (g6 >> 4);
+                    d[2] = (b5 << 3) | (b5 >> 2);
+                    d[3] = 255;
+                }
+            }
+            return Some((width, height));
+        }
+        let rm = MaskInfo::from_mask(hdr.r_mask);
+        let gm = MaskInfo::from_mask(hdr.g_mask);
+        let bm = MaskInfo::from_mask(hdr.b_mask);
+        let am = MaskInfo::from_mask(hdr.a_mask);
+        let bpp_bytes = (hdr.bpp >> 3) as usize;
+        for y in 0..height {
+            let src_y = if hdr.top_down { y } else { height - 1 - y };
+            let src_row = hdr.pixel_offset + src_y * row_stride;
+            if src_row >= bytes.len() {
+                continue;
+            }
+            let max_x = ((bytes.len() - src_row) / bpp_bytes).min(width);
+            let dst_row = &mut rgba[y * width * 4..(y + 1) * width * 4];
+            if bpp_bytes == 2 {
+                for x in 0..max_x {
+                    let sp = src_row + x * 2;
+                    let pix = u16::from_le_bytes([bytes[sp], bytes[sp + 1]]) as u32;
+                    let dp = x * 4;
+                    dst_row[dp] = rm.extract(pix, 0);
+                    dst_row[dp + 1] = gm.extract(pix, 0);
+                    dst_row[dp + 2] = bm.extract(pix, 0);
+                    dst_row[dp + 3] = am.extract(pix, 255);
+                }
+            } else {
+                for x in 0..max_x {
+                    let sp = src_row + x * 4;
+                    let pix = u32::from_le_bytes([
+                        bytes[sp],
+                        bytes[sp + 1],
+                        bytes[sp + 2],
+                        bytes[sp + 3],
+                    ]);
+                    let dp = x * 4;
+                    dst_row[dp] = rm.extract(pix, 0);
+                    dst_row[dp + 1] = gm.extract(pix, 0);
+                    dst_row[dp + 2] = bm.extract(pix, 0);
+                    dst_row[dp + 3] = am.extract(pix, 255);
+                }
+            }
+        }
+        return Some((width, height));
+    }
+
+    // BI_RGB uncompressed paths
+    match hdr.bpp {
+        32 => {
+            for y in 0..height {
+                let src_y = if hdr.top_down { y } else { height - 1 - y };
+                let src_row = hdr.pixel_offset + src_y * row_stride;
+                if src_row >= bytes.len() {
+                    continue;
+                }
+                let max_x = ((bytes.len() - src_row) / 4).min(width);
+                let src_slice = &bytes[src_row..src_row + max_x * 4];
+                let dst_slice = &mut rgba[y * width * 4..y * width * 4 + max_x * 4];
+                for (s, d) in src_slice.chunks_exact(4).zip(dst_slice.chunks_exact_mut(4)) {
+                    d[0] = s[2];
+                    d[1] = s[1];
+                    d[2] = s[0];
+                    d[3] = s[3];
+                }
+            }
+        }
+        24 => {
+            for y in 0..height {
+                let src_y = if hdr.top_down { y } else { height - 1 - y };
+                let src_row = hdr.pixel_offset + src_y * row_stride;
+                if src_row >= bytes.len() {
+                    continue;
+                }
+                let max_x = ((bytes.len() - src_row) / 3).min(width);
+                let src_slice = &bytes[src_row..src_row + max_x * 3];
+                let dst_slice = &mut rgba[y * width * 4..y * width * 4 + max_x * 4];
+                for (s, d) in src_slice.chunks_exact(3).zip(dst_slice.chunks_exact_mut(4)) {
+                    d[0] = s[2];
+                    d[1] = s[1];
+                    d[2] = s[0];
+                    d[3] = 255;
+                }
+            }
+        }
+        16 => {
+            for y in 0..height {
+                let src_y = if hdr.top_down { y } else { height - 1 - y };
+                let src_row = hdr.pixel_offset + src_y * row_stride;
+                if src_row >= bytes.len() {
+                    continue;
+                }
+                let max_x = ((bytes.len() - src_row) / 2).min(width);
+                let src_slice = &bytes[src_row..src_row + max_x * 2];
+                let dst_slice = &mut rgba[y * width * 4..y * width * 4 + max_x * 4];
+                for (s, d) in src_slice.chunks_exact(2).zip(dst_slice.chunks_exact_mut(4)) {
+                    let pix = u16::from_le_bytes([s[0], s[1]]);
+                    let r5 = ((pix >> 10) & 0x1f) as u8;
+                    let g5 = ((pix >> 5) & 0x1f) as u8;
+                    let b5 = (pix & 0x1f) as u8;
+                    d[0] = (r5 << 3) | (r5 >> 2);
+                    d[1] = (g5 << 3) | (g5 >> 2);
+                    d[2] = (b5 << 3) | (b5 >> 2);
+                    d[3] = 255;
+                }
+            }
+        }
+        8 => {
+            let pal = load_bmp_palette(bytes, &hdr);
+            for y in 0..height {
+                let src_y = if hdr.top_down { y } else { height - 1 - y };
+                let src_row = hdr.pixel_offset + src_y * row_stride;
+                if src_row >= bytes.len() {
+                    continue;
+                }
+                let max_x = (bytes.len() - src_row).min(width);
+                let src_slice = &bytes[src_row..src_row + max_x];
+                let dst_slice = &mut rgba[y * width * 4..y * width * 4 + max_x * 4];
+                for (&idx, d) in src_slice.iter().zip(dst_slice.chunks_exact_mut(4)) {
+                    d.copy_from_slice(&pal[idx as usize]);
+                }
+            }
+        }
+        4 => {
+            let pal = load_bmp_palette(bytes, &hdr);
+            for y in 0..height {
+                let src_y = if hdr.top_down { y } else { height - 1 - y };
+                let src_row = hdr.pixel_offset + src_y * row_stride;
+                if src_row >= bytes.len() {
+                    continue;
+                }
+                let avail_bytes = bytes.len() - src_row;
+                let max_x = (avail_bytes.saturating_mul(2)).min(width);
+                let dst_row = &mut rgba[y * width * 4..(y + 1) * width * 4];
+                let mut x = 0;
+                while x + 1 < max_x {
+                    let b = bytes[src_row + (x >> 1)];
+                    let dp = x * 4;
+                    dst_row[dp..dp + 4].copy_from_slice(&pal[(b >> 4) as usize]);
+                    dst_row[dp + 4..dp + 8].copy_from_slice(&pal[(b & 0x0f) as usize]);
+                    x += 2;
+                }
+                if x < max_x {
+                    let b = bytes[src_row + (x >> 1)];
+                    let dp = x * 4;
+                    dst_row[dp..dp + 4].copy_from_slice(&pal[(b >> 4) as usize]);
+                }
+            }
+        }
+        1 => {
+            let pal = load_bmp_palette(bytes, &hdr);
+            for y in 0..height {
+                let src_y = if hdr.top_down { y } else { height - 1 - y };
+                let src_row = hdr.pixel_offset + src_y * row_stride;
+                if src_row >= bytes.len() {
+                    continue;
+                }
+                let avail_bytes = bytes.len() - src_row;
+                let max_x = (avail_bytes.saturating_mul(8)).min(width);
+                let dst_row = &mut rgba[y * width * 4..(y + 1) * width * 4];
+                for x in 0..max_x {
+                    let byte = bytes[src_row + (x >> 3)];
+                    let bit = ((byte >> (7 - (x & 7))) & 1) as usize;
+                    let dp = x * 4;
+                    dst_row[dp..dp + 4].copy_from_slice(&pal[bit]);
+                }
+            }
+        }
+        _ => return None,
+    }
+
+    Some((width, height))
+}
+
+pub fn decode_bmp_to_rgba(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    let hdr = parse_bmp_header(bytes)?;
+    let out_len = hdr.width.checked_mul(hdr.height)?.checked_mul(4)?;
+    let mut out = vec![0u8; out_len];
+    let (w, h) = decode_bmp_to_rgba_into(bytes, &mut out)?;
+    Some((w, h, out))
+}
+
+// ---------------------------------------------------------------------------
 // Linear-memory allocator and C ABI exports for WebAssembly
 // ---------------------------------------------------------------------------
 #[unsafe(no_mangle)]
@@ -1185,6 +1751,58 @@ pub unsafe extern "C" fn gfx_d2d_draw_line_wasm(
     );
 }
 
+/// Probes a BMP header in `src_ptr[..src_len]` and writes `[width, height]` to
+/// `out_wh_ptr` (2 `i32`s). Returns 1 on valid BMP header, 0 otherwise.
+///
+/// # Safety
+/// `src_ptr` must be valid for `src_len` readable bytes and `out_wh_ptr` for 2 writable `i32`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gfx_bmp_probe_wasm(
+    src_ptr: *const u8,
+    src_len: usize,
+    out_wh_ptr: *mut i32,
+) -> i32 {
+    if src_ptr.is_null() || out_wh_ptr.is_null() || src_len < 26 {
+        return 0;
+    }
+    let src = unsafe { std::slice::from_raw_parts(src_ptr, src_len) };
+    match parse_bmp_header(src) {
+        Some(hdr) => {
+            unsafe {
+                *out_wh_ptr = hdr.width as i32;
+                *out_wh_ptr.add(1) = hdr.height as i32;
+            }
+            1
+        }
+        None => 0,
+    }
+}
+
+/// Decodes a BMP image from `src_ptr[..src_len]` into `dst_ptr[..dst_len]`
+/// (packed RGBA8888, top-down). Returns 1 on success, 0 on invalid/truncated header
+/// or insufficient destination buffer.
+///
+/// # Safety
+/// `src_ptr` must be valid for `src_len` readable bytes and `dst_ptr` for `dst_len` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gfx_bmp_decode_wasm(
+    src_ptr: *const u8,
+    src_len: usize,
+    dst_ptr: *mut u8,
+    dst_len: usize,
+) -> i32 {
+    if src_ptr.is_null() || dst_ptr.is_null() || src_len < 26 {
+        return 0;
+    }
+    let src = unsafe { std::slice::from_raw_parts(src_ptr, src_len) };
+    let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
+    if decode_bmp_to_rgba_into(src, dst).is_some() {
+        1
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1292,5 +1910,135 @@ mod tests {
         d2d_blend_pixel(&mut rgba, w, h, 2, 2, 0.0, 0.0, 1.0, 0.5);
         let idx = (2 * w as usize + 2) * 4;
         assert_eq!(&rgba[idx..idx + 4], &[128, 0, 128, 255]);
+    }
+
+    fn build_bmp(
+        width: i32,
+        height: i32,
+        bpp: u16,
+        compression: u32,
+        palette: &[[u8; 4]],
+        masks: Option<&[u32]>,
+        pixels: &[u8],
+    ) -> Vec<u8> {
+        let dib_size: u32 = match masks {
+            Some(m) if m.len() == 4 => 56,
+            Some(_) => 40,
+            None => 40,
+        };
+        let extra_masks_len = match masks {
+            Some(m) if dib_size == 40 => m.len() * 4,
+            _ => 0,
+        };
+        let pal_len = palette.len() * 4;
+        let pixel_offset = 14 + dib_size as usize + extra_masks_len + pal_len;
+        let file_size = pixel_offset + pixels.len();
+        let mut out = vec![0u8; file_size];
+        out[0] = b'B';
+        out[1] = b'M';
+        out[2..6].copy_from_slice(&(file_size as u32).to_le_bytes());
+        out[10..14].copy_from_slice(&(pixel_offset as u32).to_le_bytes());
+        out[14..18].copy_from_slice(&dib_size.to_le_bytes());
+        out[18..22].copy_from_slice(&width.to_le_bytes());
+        out[22..26].copy_from_slice(&height.to_le_bytes());
+        out[26..28].copy_from_slice(&1u16.to_le_bytes());
+        out[28..30].copy_from_slice(&bpp.to_le_bytes());
+        out[30..34].copy_from_slice(&compression.to_le_bytes());
+        out[46..50].copy_from_slice(&(palette.len() as u32).to_le_bytes());
+        if let Some(m) = masks {
+            for (i, &mask) in m.iter().enumerate() {
+                let off = 54 + i * 4;
+                out[off..off + 4].copy_from_slice(&mask.to_le_bytes());
+            }
+        }
+        let pal_start = 14 + dib_size as usize + extra_masks_len;
+        for (i, entry) in palette.iter().enumerate() {
+            let off = pal_start + i * 4;
+            out[off..off + 4].copy_from_slice(entry);
+        }
+        out[pixel_offset..].copy_from_slice(pixels);
+        out
+    }
+
+    #[test]
+    fn bmp_decode_24_and_32_bpp_orientation() {
+        // 2x2 bottom-up 24bpp (row stride = 8 bytes with 2 padding bytes)
+        let pix24 = [
+            // bottom row (y=1): blue, green
+            255, 0, 0, 0, 255, 0, 0, 0,
+            // top row (y=0): red, white
+            0, 0, 255, 255, 255, 255, 0, 0,
+        ];
+        let bmp = build_bmp(2, 2, 24, BI_RGB, &[], None, &pix24);
+        let (w, h, rgba) = decode_bmp_to_rgba(&bmp).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(
+            rgba,
+            vec![
+                255, 0, 0, 255, 255, 255, 255, 255,
+                0, 0, 255, 255, 0, 255, 0, 255,
+            ]
+        );
+
+        // 2x1 top-down 32bpp with alpha
+        let pix32 = [10, 20, 30, 40, 50, 60, 70, 80];
+        let bmp32 = build_bmp(2, -1, 32, BI_RGB, &[], None, &pix32);
+        let (w2, h2, rgba2) = decode_bmp_to_rgba(&bmp32).unwrap();
+        assert_eq!((w2, h2), (2, 1));
+        assert_eq!(rgba2, vec![30, 20, 10, 40, 70, 60, 50, 80]);
+    }
+
+    #[test]
+    fn bmp_decode_1_4_8_16_bitfields_and_rle() {
+        // 1bpp 2x1: black and white
+        let pal1 = [[0, 0, 0, 0], [255, 255, 255, 0]];
+        let bmp1 = build_bmp(2, -1, 1, BI_RGB, &pal1, None, &[0b0100_0000, 0, 0, 0]);
+        let (_, _, rgba1) = decode_bmp_to_rgba(&bmp1).unwrap();
+        assert_eq!(rgba1, vec![0, 0, 0, 255, 255, 255, 255, 255]);
+
+        // 16bpp BI_BITFIELDS RGB565: pure red (0xf800), pure green (0x07e0)
+        let pix565 = [0x00, 0xf8, 0xe0, 0x07];
+        let bmp565 = build_bmp(
+            2,
+            -1,
+            16,
+            BI_BITFIELDS,
+            &[],
+            Some(&[0xf800, 0x07e0, 0x001f]),
+            &pix565,
+        );
+        let (_, _, rgba565) = decode_bmp_to_rgba(&bmp565).unwrap();
+        assert_eq!(rgba565, vec![255, 0, 0, 255, 0, 255, 0, 255]);
+
+        // RLE8 4x1 bottom-up: 2 pixels of idx 1, 2 pixels of idx 2, EOB
+        let pal8 = [[0, 0, 0, 0], [0, 0, 255, 0], [0, 255, 0, 0]];
+        let rle8 = [2, 1, 2, 2, 0, 1];
+        let bmp_rle8 = build_bmp(4, 1, 8, BI_RLE8, &pal8, None, &rle8);
+        let (_, _, rgba_rle8) = decode_bmp_to_rgba(&bmp_rle8).unwrap();
+        assert_eq!(
+            rgba_rle8,
+            vec![
+                255, 0, 0, 255, 255, 0, 0, 255,
+                0, 255, 0, 255, 0, 255, 0, 255,
+            ]
+        );
+
+        // RLE4 4x1: encoded alternating (1, 2) x 4
+        let rle4 = [4, 0x12, 0, 1];
+        let bmp_rle4 = build_bmp(4, 1, 4, BI_RLE4, &pal8, None, &rle4);
+        let (_, _, rgba_rle4) = decode_bmp_to_rgba(&bmp_rle4).unwrap();
+        assert_eq!(
+            rgba_rle4,
+            vec![
+                255, 0, 0, 255, 0, 255, 0, 255,
+                255, 0, 0, 255, 0, 255, 0, 255,
+            ]
+        );
+
+        // Malformed inputs return None
+        assert!(decode_bmp_to_rgba(&[]).is_none());
+        assert!(decode_bmp_to_rgba(b"PNG...").is_none());
+        let bad_bpp = build_bmp(2, 2, 7, BI_RGB, &[], None, &[0; 16]);
+        assert!(decode_bmp_to_rgba(&bad_bpp).is_none());
     }
 }

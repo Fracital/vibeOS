@@ -196,6 +196,8 @@ export class VibeDosMachine {
 	readonly apApics: LocalApic[];
 	private activeApic: LocalApic;
 	readonly ioApic: IoApic;
+	private readonly _activeApicVecs = new Uint32Array(8);
+	private _remoteIrrCheckTick = 0;
 	readonly hpet: HpetDevice;
 	readonly acpiPm: AcpiPmDevice;
 	readonly hyperv: HyperVEnlightenments;
@@ -1037,6 +1039,26 @@ export class VibeDosMachine {
 				}
 			}
 		}
+		if (this.ioApic.remoteIrr !== 0 && ((++this._remoteIrrCheckTick) & 63) === 0) {
+			this.repairOrphanedRemoteIrr();
+		}
+	}
+
+	/**
+	 * Clears orphaned I/O APIC `remoteIrr` bits whose vectors are no longer present in any
+	 * Local APIC IRR or ISR bitmap, preventing level-triggered PCI GSIs (such as USB UHCI
+	 * mouse/tablet on winxp-x64) from wedging permanently.
+	 */
+	repairOrphanedRemoteIrr(): number {
+		const active = this._activeApicVecs;
+		for (let i = 0; i < 8; i++) {
+			let bits = (this.apic.irr[i] | this.apic.isr[i]) >>> 0;
+			for (let a = 0; a < this.apApics.length; a++) {
+				bits = (bits | this.apApics[a].irr[i] | this.apApics[a].isr[i]) >>> 0;
+			}
+			active[i] = bits;
+		}
+		return this.ioApic.repairOrphanedRemoteIrr(active);
 	}
 
 	stepFrame(cycles = 50000, dtMs?: number): StepFrameResult {

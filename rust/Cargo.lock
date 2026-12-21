@@ -2524,6 +2524,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-cmd-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-cpu"
 version = "0.1.0"
 dependencies = [
@@ -2716,6 +2720,10 @@ name = "vibe-mplay-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-mspaint-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-ne-wasm"
 version = "0.1.0"
 
@@ -2725,6 +2733,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vibe-ntvdm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-osk-wasm"
 version = "0.1.0"
 
 [[package]]

@@ -1,0 +1,10 @@
+[package]
+name = "vibe-cmd-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows XP Command Processor (cmd.exe) tokenizer, redirection parser, builtin dispatch table, %VAR% expansion, and $P$G prompt formatter ported to Rust and compiled to standalone wasm32 (zero imports)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

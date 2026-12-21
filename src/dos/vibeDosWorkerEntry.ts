@@ -1570,9 +1570,9 @@ export class VibeDosDedicatedWorker {
 				videoBuf = msg.fbBuffer ?? allocated.videoBuffer;
 			}
 
-			// 64-bit Windows guests (tiny81/11, explicit x64) use guestKernelHle64 on X64Engine, NOT 32-bit
+			// 64-bit Windows guests (tiny81/11, winxp-x64, explicit x64) use guestKernelHle64 on X64Engine, NOT 32-bit
 			// guestKernelHle; tiny7 and tiny10 are 32-bit x86 and keep 32-bit guestKernelHle.
-			const is64BitGuest = /tiny(?:81|11)|win(?:7|81|10|11).*(?:x64|64)/i.test(
+			const is64BitGuest = /tiny(?:81|11)|win(?:xp|7|81|10|11).*(?:x64|64)|(?:^|[/_-])x64(?:[._-]|$)/i.test(
 				this.lastHdaRemote?.url ?? ''
 			);
 			const guestKernelHle32 = guestKernelHle && !is64BitGuest;

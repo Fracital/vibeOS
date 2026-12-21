@@ -702,3 +702,78 @@ test('LocalApic respects getCr8 callback and CR8/TPR conversion helpers', () => 
 	assert.equal(lapic.getCr8FromTpr(), 2);
 	assert.equal(lapic.getPendingVector(), 0x31);
 });
+
+test('IoApic.repairOrphanedRemoteIrr unblocks orphaned winxp-x64 USB mouse GSI 10 and keyboard GSI 1', async () => {
+	const deliveries = [];
+	const ioApic = new IoApic(1, (vector, dest, destMode, deliveryMode, level) => {
+		deliveries.push({ vector, dest, destMode, deliveryMode, level });
+	});
+	// Exact winxp-x64 snapshot IOAPIC state: GSI 1 = keyboard (0x71), GSI 9 = ACPI (0xB1), GSI 10 = UHCI USB (0x51).
+	ioApic.importState({
+		ioApicId: 1,
+		regSel: 0x24,
+		redirLo: [
+			0x100FF, 0x971, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF,
+			0xD1, 0xA9B1, 0xA951, 0x100FF, 0x100FF, 0x100FF, 0x991, 0x981,
+			0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF,
+		],
+		redirHi: [
+			0, 0x01000000, 0, 0, 0, 0, 0, 0,
+			0xFF000000, 0x01000000, 0x01000000, 0, 0, 0, 0x01000000, 0x01000000,
+			0, 0, 0, 0, 0, 0, 0, 0,
+		],
+		irqLineState: 0,
+		remoteIrr: ((1 << 9) | (1 << 10)) >>> 0,
+	});
+
+	// While remoteIrr bit 10 is stuck, raising GSI 10 (USB mouse) delivers nothing.
+	ioApic.raiseIrq(10);
+	assert.equal(deliveries.length, 0);
+	ioApic.lowerIrq(10);
+
+	// Keep vector 0xB1 (GSI 9) marked in-flight; vector 0x51 (GSI 10) is orphaned.
+	const active = new Uint32Array(8);
+	active[0xB1 >>> 5] |= 1 << (0xB1 & 31);
+	const cleared = ioApic.repairOrphanedRemoteIrr(active);
+	assert.equal(cleared, (1 << 10) >>> 0);
+	assert.equal(ioApic.remoteIrr, (1 << 9) >>> 0);
+	assert.equal(ioApic.redirLo[10] & (1 << 14), 0);
+
+	// Now both USB mouse (GSI 10 -> vector 0x51) and PS/2 keyboard (GSI 1 -> vector 0x71) deliver immediately.
+	ioApic.raiseIrq(10);
+	ioApic.raiseIrq(1);
+	assert.equal(deliveries.length, 2);
+	assert.equal(deliveries[0].vector, 0x51);
+	assert.equal(deliveries[1].vector, 0x71);
+
+	// End-to-end VibeDosMachine + repairSnapshotInterruptState check
+	const { VibeDosMachine } = await import('./vibeDos.ts');
+	const { repairSnapshotInterruptState } = await import('./snapshot.ts');
+	const vm = new VibeDosMachine({ ramBytes: 16 * 1024 * 1024, cpuCount: 2 });
+	vm.apic.write32(0x0F0, 0x1FF);
+	vm.ioApic.importState({
+		ioApicId: 1,
+		regSel: 0x24,
+		redirLo: [
+			0x100FF, 0x971, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF,
+			0xD1, 0xA9B1, 0xA951, 0x100FF, 0x100FF, 0x100FF, 0x991, 0x981,
+			0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF, 0x100FF,
+		],
+		redirHi: [
+			0, 0x01000000, 0, 0, 0, 0, 0, 0,
+			0xFF000000, 0x01000000, 0x01000000, 0, 0, 0, 0x01000000, 0x01000000,
+			0, 0, 0, 0, 0, 0, 0, 0,
+		],
+		irqLineState: 0,
+		remoteIrr: (1 << 10) >>> 0,
+	});
+	const res = repairSnapshotInterruptState(vm);
+	assert.equal(res.clearedRemoteIrr, (1 << 10) >>> 0);
+	assert.equal(vm.ioApic.remoteIrr, 0);
+	vm.ioApic.raiseIrq(10);
+	vm.ioApic.raiseIrq(1);
+	assert.equal(vm.apic.getPendingVector(), 0x71, 'keyboard vector 0x71 delivered');
+	vm.apic.takePendingVector();
+	vm.apic.write32(0x0B0, 0);
+	assert.equal(vm.apic.getPendingVector(), 0x51, 'USB mouse vector 0x51 delivered after repair');
+});

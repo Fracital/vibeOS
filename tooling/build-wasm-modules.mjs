@@ -136,6 +136,87 @@ const modules = [
 		script: 'tooling/build-vibe-calc-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,
 	},
+	{
+		name: 'vibe-dwm.wasm',
+		script: 'tooling/build-vibe-dwm-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-font.wasm',
+		script: 'tooling/build-vibe-font-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-ne.wasm',
+		script: 'tooling/build-vibe-ne-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-winver.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-winver-wasm', 'vibe-winver.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-notepad.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-notepad-wasm', 'vibe-notepad.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-taskmgr.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-taskmgr-wasm', 'vibe-taskmgr.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-regedit.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-regedit-wasm', 'vibe-regedit.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-charmap.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-charmap-wasm', 'vibe-charmap.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-clipbrd.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-clipbrd-wasm', 'vibe-clipbrd.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-sndvol.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-sndvol-wasm', 'vibe-sndvol.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-mplay.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-mplay-wasm', 'vibe-mplay.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-crt-string.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-crt-string-wasm', 'vibe-crt-string.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-crt-math.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-crt-math-wasm', 'vibe-crt-math.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-rtl.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-rtl-wasm', 'vibe-rtl.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
 ];
 
 let built = 0;
@@ -155,7 +236,8 @@ for (const mod of modules) {
 		continue;
 	}
 	console.log(`[build-wasm-modules] building ${mod.name} via ${mod.script}`);
-	execFileSync('bash', [scriptPath], { cwd: root, stdio: 'inherit' });
+	const scriptArgs = [scriptPath, ...(mod.args ?? [])];
+	execFileSync('bash', scriptArgs, { cwd: root, stdio: 'inherit' });
 	built += 1;
 }
 

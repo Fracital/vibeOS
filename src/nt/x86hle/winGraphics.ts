@@ -12,6 +12,7 @@ import {
 	wasmD2dBlendPixel,
 	wasmD2dDrawLine,
 	wasmD2dFillRect,
+	wasmDecodeBmpToRgba,
 	wasmMat4Frustum,
 	wasmMat4Identity,
 	wasmMat4LookAt,
@@ -1309,31 +1310,375 @@ function decodePngToRgba(bytes: Uint8Array): { width: number; height: number; rg
 	return { width, height, rgba };
 }
 
-function decodeBmpToRgba(bytes: Uint8Array): { width: number; height: number; rgba: Uint8Array } | null {
-	if (bytes.length < 54 || bytes[0] !== 0x42 || bytes[1] !== 0x4d) return null;
+function bmpTrailingZeros32(v: number): number {
+	let n = 0;
+	let x = v >>> 0;
+	if (x === 0) return 32;
+	while ((x & 1) === 0) {
+		x >>>= 1;
+		n++;
+	}
+	return n;
+}
+
+function bmpExtractMaskChannel(
+	pixel: number,
+	mask: number,
+	shift: number,
+	maxVal: number,
+	defaultIfZero: number,
+): number {
+	if (mask === 0 || maxVal === 0) return defaultIfZero;
+	const raw = ((pixel & mask) >>> shift) >>> 0;
+	if (maxVal === 255) return raw & 0xff;
+	if (maxVal === 31) return ((raw << 3) | (raw >>> 2)) & 0xff;
+	if (maxVal === 63) return ((raw << 2) | (raw >>> 4)) & 0xff;
+	return Math.floor((raw * 255 + Math.floor(maxVal / 2)) / maxVal) & 0xff;
+}
+
+export function decodeBmpToRgba(bytes: Uint8Array): { width: number; height: number; rgba: Uint8Array } | null {
+	const wasmRes = wasmDecodeBmpToRgba(bytes);
+	if (wasmRes !== undefined) return wasmRes;
+
+	if (bytes.length < 26 || bytes[0] !== 0x42 || bytes[1] !== 0x4d) return null;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const pixelOffset = view.getUint32(10, true);
-	const width = view.getInt32(18, true);
-	const rawHeight = view.getInt32(22, true);
-	const bpp = view.getUint16(28, true);
-	const topDown = rawHeight < 0;
-	const height = Math.abs(rawHeight);
-	if (width <= 0 || height <= 0 || (bpp !== 24 && bpp !== 32)) return null;
+	const dibSize = view.getUint32(14, true);
 
-	const bytesPerPixel = bpp >> 3;
-	const rowStride = (width * bytesPerPixel + 3) & ~3;
+	let width = 0;
+	let height = 0;
+	let topDown = false;
+	let bpp = 0;
+	let compression = 0;
+	let colorsUsed = 0;
+	let paletteEntrySize = 4;
+
+	if (dibSize === 12) {
+		width = view.getUint16(18, true);
+		height = view.getUint16(20, true);
+		bpp = view.getUint16(24, true);
+		compression = 0;
+		paletteEntrySize = 3;
+	} else if (dibSize >= 40) {
+		if (bytes.length < 54) return null;
+		const rawW = view.getInt32(18, true);
+		const rawH = view.getInt32(22, true);
+		if (rawW <= 0 || rawH === 0 || rawH === -2147483648) return null;
+		width = rawW;
+		topDown = rawH < 0;
+		height = Math.abs(rawH);
+		bpp = view.getUint16(28, true);
+		compression = view.getUint32(30, true);
+		colorsUsed = view.getUint32(46, true);
+		paletteEntrySize = 4;
+	} else {
+		return null;
+	}
+
+	if (width <= 0 || height <= 0 || width > 32768 || height > 32768 || width * height > 67108864) {
+		return null;
+	}
+	if (pixelOffset > bytes.length) return null;
+
+	const BI_RGB = 0;
+	const BI_RLE8 = 1;
+	const BI_RLE4 = 2;
+	const BI_BITFIELDS = 3;
+	const BI_ALPHABITFIELDS = 6;
+
+	const valid =
+		(compression === BI_RGB && (bpp === 1 || bpp === 4 || bpp === 8 || bpp === 16 || bpp === 24 || bpp === 32)) ||
+		(compression === BI_RLE8 && bpp === 8) ||
+		(compression === BI_RLE4 && bpp === 4) ||
+		((compression === BI_BITFIELDS || compression === BI_ALPHABITFIELDS) &&
+			(bpp === 16 || bpp === 32) &&
+			bytes.length >= 66);
+	if (!valid) return null;
+
 	const rgba = new Uint8Array(width * height * 4);
+
+	const loadPalette = (): Uint8Array => {
+		const pal = new Uint8Array(256 * 4);
+		for (let i = 0; i < 256; i++) pal[i * 4 + 3] = 255;
+		const maxEntries = 1 << bpp;
+		const numColors = colorsUsed > 0 && colorsUsed <= maxEntries ? colorsUsed : maxEntries;
+		const palStart = 14 + dibSize;
+		for (let i = 0; i < numColors; i++) {
+			const off = palStart + i * paletteEntrySize;
+			if (off + 3 > bytes.length) break;
+			const pi = i * 4;
+			pal[pi] = bytes[off + 2];
+			pal[pi + 1] = bytes[off + 1];
+			pal[pi + 2] = bytes[off];
+			pal[pi + 3] = 255;
+		}
+		return pal;
+	};
+
+	if (compression === BI_RLE8) {
+		const pal = loadPalette();
+		let pos = pixelOffset;
+		let x = 0;
+		let y = 0;
+		while (pos + 1 < bytes.length) {
+			const b0 = bytes[pos++];
+			const b1 = bytes[pos++];
+			if (b0 > 0) {
+				const pi = b1 * 4;
+				const r = pal[pi];
+				const g = pal[pi + 1];
+				const b = pal[pi + 2];
+				const a = pal[pi + 3];
+				if (y < height) {
+					const dstY = topDown ? y : height - 1 - y;
+					const rowBase = dstY * width * 4;
+					const endX = Math.min(x + b0, width);
+					for (let cx = x; cx < endX; cx++) {
+						const dp = rowBase + cx * 4;
+						rgba[dp] = r;
+						rgba[dp + 1] = g;
+						rgba[dp + 2] = b;
+						rgba[dp + 3] = a;
+					}
+				}
+				x += b0;
+			} else if (b1 === 0) {
+				x = 0;
+				y++;
+			} else if (b1 === 1) {
+				break;
+			} else if (b1 === 2) {
+				if (pos + 1 >= bytes.length) break;
+				x += bytes[pos++];
+				y += bytes[pos++];
+			} else {
+				const count = b1;
+				const avail = Math.min(bytes.length - pos, count);
+				if (y < height) {
+					const dstY = topDown ? y : height - 1 - y;
+					const rowBase = dstY * width * 4;
+					for (let i = 0; i < avail; i++) {
+						const cx = x + i;
+						if (cx < width) {
+							const pi = bytes[pos + i] * 4;
+							const dp = rowBase + cx * 4;
+							rgba[dp] = pal[pi];
+							rgba[dp + 1] = pal[pi + 1];
+							rgba[dp + 2] = pal[pi + 2];
+							rgba[dp + 3] = pal[pi + 3];
+						}
+					}
+				}
+				x += avail;
+				pos += avail;
+				if ((count & 1) !== 0 && pos < bytes.length) pos++;
+			}
+		}
+		return { width, height, rgba };
+	}
+
+	if (compression === BI_RLE4) {
+		const pal = loadPalette();
+		let pos = pixelOffset;
+		let x = 0;
+		let y = 0;
+		while (pos + 1 < bytes.length) {
+			const b0 = bytes[pos++];
+			const b1 = bytes[pos++];
+			if (b0 > 0) {
+				const hiPi = (b1 >>> 4) * 4;
+				const loPi = (b1 & 0x0f) * 4;
+				if (y < height) {
+					const dstY = topDown ? y : height - 1 - y;
+					const rowBase = dstY * width * 4;
+					for (let i = 0; i < b0; i++) {
+						const cx = x + i;
+						if (cx < width) {
+							const pi = (i & 1) === 0 ? hiPi : loPi;
+							const dp = rowBase + cx * 4;
+							rgba[dp] = pal[pi];
+							rgba[dp + 1] = pal[pi + 1];
+							rgba[dp + 2] = pal[pi + 2];
+							rgba[dp + 3] = pal[pi + 3];
+						}
+					}
+				}
+				x += b0;
+			} else if (b1 === 0) {
+				x = 0;
+				y++;
+			} else if (b1 === 1) {
+				break;
+			} else if (b1 === 2) {
+				if (pos + 1 >= bytes.length) break;
+				x += bytes[pos++];
+				y += bytes[pos++];
+			} else {
+				const count = b1;
+				const byteCount = (count + 1) >>> 1;
+				const availBytes = Math.min(bytes.length - pos, byteCount);
+				const availPixels = Math.min(availBytes * 2, count);
+				if (y < height) {
+					const dstY = topDown ? y : height - 1 - y;
+					const rowBase = dstY * width * 4;
+					for (let i = 0; i < availPixels; i++) {
+						const byte = bytes[pos + (i >>> 1)];
+						const idx = (i & 1) === 0 ? byte >>> 4 : byte & 0x0f;
+						const cx = x + i;
+						if (cx < width) {
+							const pi = idx * 4;
+							const dp = rowBase + cx * 4;
+							rgba[dp] = pal[pi];
+							rgba[dp + 1] = pal[pi + 1];
+							rgba[dp + 2] = pal[pi + 2];
+							rgba[dp + 3] = pal[pi + 3];
+						}
+					}
+				}
+				x += availPixels;
+				pos += availBytes;
+				if ((byteCount & 1) !== 0 && pos < bytes.length) pos++;
+			}
+		}
+		return { width, height, rgba };
+	}
+
+	const rowStride = (((width * bpp + 31) >>> 5) << 2) >>> 0;
+
+	if (compression === BI_BITFIELDS || compression === BI_ALPHABITFIELDS) {
+		const rMask = view.getUint32(54, true);
+		const gMask = view.getUint32(58, true);
+		const bMask = view.getUint32(62, true);
+		const aMask =
+			(dibSize >= 56 || compression === BI_ALPHABITFIELDS) && bytes.length >= 70
+				? view.getUint32(66, true)
+				: 0;
+		const rShift = bmpTrailingZeros32(rMask);
+		const gShift = bmpTrailingZeros32(gMask);
+		const bShift = bmpTrailingZeros32(bMask);
+		const aShift = bmpTrailingZeros32(aMask);
+		const rMax = rMask ? (rMask >>> rShift) >>> 0 : 0;
+		const gMax = gMask ? (gMask >>> gShift) >>> 0 : 0;
+		const bMax = bMask ? (bMask >>> bShift) >>> 0 : 0;
+		const aMax = aMask ? (aMask >>> aShift) >>> 0 : 0;
+		const bppBytes = bpp >>> 3;
+
+		for (let y = 0; y < height; y++) {
+			const srcY = topDown ? y : height - 1 - y;
+			const srcRow = pixelOffset + srcY * rowStride;
+			if (srcRow >= bytes.length) continue;
+			const maxX = Math.min(Math.floor((bytes.length - srcRow) / bppBytes), width);
+			for (let x = 0; x < maxX; x++) {
+				const sp = srcRow + x * bppBytes;
+				const pix =
+					bppBytes === 2
+						? bytes[sp] | (bytes[sp + 1] << 8)
+						: (bytes[sp] | (bytes[sp + 1] << 8) | (bytes[sp + 2] << 16) | (bytes[sp + 3] << 24)) >>> 0;
+				const dp = (y * width + x) * 4;
+				rgba[dp] = bmpExtractMaskChannel(pix, rMask, rShift, rMax, 0);
+				rgba[dp + 1] = bmpExtractMaskChannel(pix, gMask, gShift, gMax, 0);
+				rgba[dp + 2] = bmpExtractMaskChannel(pix, bMask, bShift, bMax, 0);
+				rgba[dp + 3] = bmpExtractMaskChannel(pix, aMask, aShift, aMax, 255);
+			}
+		}
+		return { width, height, rgba };
+	}
+
+	if (bpp === 24 || bpp === 32) {
+		const bytesPerPixel = bpp >> 3;
+		for (let y = 0; y < height; y++) {
+			const srcY = topDown ? y : height - 1 - y;
+			const srcRow = pixelOffset + srcY * rowStride;
+			if (srcRow >= bytes.length) continue;
+			const maxX = Math.min(Math.floor((bytes.length - srcRow) / bytesPerPixel), width);
+			for (let x = 0; x < maxX; x++) {
+				const sp = srcRow + x * bytesPerPixel;
+				const dp = (y * width + x) * 4;
+				rgba[dp] = bytes[sp + 2];
+				rgba[dp + 1] = bytes[sp + 1];
+				rgba[dp + 2] = bytes[sp];
+				rgba[dp + 3] = bytesPerPixel === 4 ? bytes[sp + 3] : 255;
+			}
+		}
+		return { width, height, rgba };
+	}
+
+	if (bpp === 16) {
+		for (let y = 0; y < height; y++) {
+			const srcY = topDown ? y : height - 1 - y;
+			const srcRow = pixelOffset + srcY * rowStride;
+			if (srcRow >= bytes.length) continue;
+			const maxX = Math.min(Math.floor((bytes.length - srcRow) / 2), width);
+			for (let x = 0; x < maxX; x++) {
+				const sp = srcRow + x * 2;
+				const pix = bytes[sp] | (bytes[sp + 1] << 8);
+				const r5 = (pix >>> 10) & 0x1f;
+				const g5 = (pix >>> 5) & 0x1f;
+				const b5 = pix & 0x1f;
+				const dp = (y * width + x) * 4;
+				rgba[dp] = (r5 << 3) | (r5 >>> 2);
+				rgba[dp + 1] = (g5 << 3) | (g5 >>> 2);
+				rgba[dp + 2] = (b5 << 3) | (b5 >>> 2);
+				rgba[dp + 3] = 255;
+			}
+		}
+		return { width, height, rgba };
+	}
+
+	const pal = loadPalette();
+	if (bpp === 8) {
+		for (let y = 0; y < height; y++) {
+			const srcY = topDown ? y : height - 1 - y;
+			const srcRow = pixelOffset + srcY * rowStride;
+			if (srcRow >= bytes.length) continue;
+			const maxX = Math.min(bytes.length - srcRow, width);
+			for (let x = 0; x < maxX; x++) {
+				const pi = bytes[srcRow + x] * 4;
+				const dp = (y * width + x) * 4;
+				rgba[dp] = pal[pi];
+				rgba[dp + 1] = pal[pi + 1];
+				rgba[dp + 2] = pal[pi + 2];
+				rgba[dp + 3] = pal[pi + 3];
+			}
+		}
+		return { width, height, rgba };
+	}
+
+	if (bpp === 4) {
+		for (let y = 0; y < height; y++) {
+			const srcY = topDown ? y : height - 1 - y;
+			const srcRow = pixelOffset + srcY * rowStride;
+			if (srcRow >= bytes.length) continue;
+			const maxX = Math.min((bytes.length - srcRow) * 2, width);
+			for (let x = 0; x < maxX; x++) {
+				const byte = bytes[srcRow + (x >>> 1)];
+				const idx = (x & 1) === 0 ? byte >>> 4 : byte & 0x0f;
+				const pi = idx * 4;
+				const dp = (y * width + x) * 4;
+				rgba[dp] = pal[pi];
+				rgba[dp + 1] = pal[pi + 1];
+				rgba[dp + 2] = pal[pi + 2];
+				rgba[dp + 3] = pal[pi + 3];
+			}
+		}
+		return { width, height, rgba };
+	}
+
+	// bpp === 1
 	for (let y = 0; y < height; y++) {
 		const srcY = topDown ? y : height - 1 - y;
 		const srcRow = pixelOffset + srcY * rowStride;
-		for (let x = 0; x < width; x++) {
-			const sp = srcRow + x * bytesPerPixel;
-			if (sp + bytesPerPixel > bytes.length) continue;
+		if (srcRow >= bytes.length) continue;
+		const maxX = Math.min((bytes.length - srcRow) * 8, width);
+		for (let x = 0; x < maxX; x++) {
+			const byte = bytes[srcRow + (x >>> 3)];
+			const bit = (byte >>> (7 - (x & 7))) & 1;
+			const pi = bit * 4;
 			const dp = (y * width + x) * 4;
-			rgba[dp] = bytes[sp + 2];
-			rgba[dp + 1] = bytes[sp + 1];
-			rgba[dp + 2] = bytes[sp];
-			rgba[dp + 3] = bytesPerPixel === 4 ? bytes[sp + 3] : 255;
+			rgba[dp] = pal[pi];
+			rgba[dp + 1] = pal[pi + 1];
+			rgba[dp + 2] = pal[pi + 2];
+			rgba[dp + 3] = pal[pi + 3];
 		}
 	}
 	return { width, height, rgba };

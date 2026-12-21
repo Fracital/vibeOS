@@ -347,3 +347,202 @@ test('combineRectSets parity: deterministic PRNG fuzz (30 random trials)', () =>
 		compareDirectCombine(`fuzz-${t}-m${mode}`, a, b, mode);
 	}
 });
+
+function makeSurfaceDc(engine, w = 128, h = 128) {
+	const hdc = engine.createCompatibleDc(0);
+	const hbmp = engine.createCompatibleBitmap(hdc, w, h);
+	engine.selectObject(hdc, hbmp);
+	const surf = engine.objects.get(hbmp >>> 0).surface;
+	surf.rgba.fill(0x22);
+	return { hdc, hbmp, surf };
+}
+
+function compareDraw(label, drawFn, w = 128, h = 128) {
+	const engTs = new gdi.GdiEngine();
+	const engWasm = new gdi.GdiEngine();
+	const sTs = makeSurfaceDc(engTs, w, h);
+	const sWasm = makeSurfaceDc(engWasm, w, h);
+
+	gdiWasm.setGdiWasmEnabled(false);
+	drawFn(engTs, sTs.hdc);
+
+	gdiWasm.setGdiWasmEnabled(true);
+	drawFn(engWasm, sWasm.hdc);
+
+	assert.deepEqual(sWasm.surf.rgba, sTs.surf.rgba, `${label}: RGBA mismatch`);
+}
+
+test('GDI primitives byte-for-byte parity: hatch fills (6 styles x opaque/transparent)', () => {
+	for (let hatch = 0; hatch <= 5; hatch++) {
+		for (const bkMode of [gdi.OPAQUE, gdi.TRANSPARENT]) {
+			compareDraw(`hatch-${hatch}-bk${bkMode}`, (eng, hdc) => {
+				const dc = eng.dcs.get(hdc >>> 0);
+				dc.bkMode = bkMode;
+				dc.bkColor = 0x0011_2233;
+				const br = eng.createHatchBrush(hatch, 0x00ee_ccaa);
+				eng.fillRect(hdc, 7, 9, 115, 103, br);
+			});
+		}
+	}
+});
+
+test('GDI primitives byte-for-byte parity: Bresenham lineTo and polyline (thin/thick/clipped)', () => {
+	compareDraw('lines-thin-thick', (eng, hdc) => {
+		const pen1 = eng.createPen(0, 1, 0x00ff_3311);
+		eng.selectObject(hdc, pen1);
+		eng.moveToEx(hdc, -10, 5);
+		eng.lineTo(hdc, 140, 120);
+		eng.moveToEx(hdc, 120, 10);
+		eng.lineTo(hdc, 10, 110);
+
+		const pen3 = eng.createPen(0, 3, 0x0011_aaee);
+		eng.selectObject(hdc, pen3);
+		eng.polyline(hdc, [
+			{ x: 5, y: 15 },
+			{ x: 60, y: 20 },
+			{ x: 110, y: 80 },
+			{ x: 25, y: 120 },
+			{ x: 5, y: 15 },
+		]);
+	});
+});
+
+test('GDI primitives byte-for-byte parity: ellipse and roundRect', () => {
+	compareDraw('ellipse-matrix', (eng, hdc) => {
+		const br = eng.createSolidBrush(0x0044_88cc);
+		const pen = eng.createPen(0, 1, 0x00ff_ee22);
+		eng.selectObject(hdc, br);
+		eng.selectObject(hdc, pen);
+		eng.ellipse(hdc, 10, 10, 90, 75);
+		eng.ellipse(hdc, -15, 50, 45, 140);
+		eng.ellipse(hdc, 80, 80, 127, 127);
+	});
+
+	compareDraw('roundRect-matrix', (eng, hdc) => {
+		const br = eng.createSolidBrush(0x0033_9955);
+		const pen = eng.createPen(0, 1, 0x00ee_2244);
+		eng.selectObject(hdc, br);
+		eng.selectObject(hdc, pen);
+		eng.roundRect(hdc, 8, 8, 100, 64, 18, 14);
+		eng.roundRect(hdc, -10, 70, 60, 135, 24, 24);
+		eng.roundRect(hdc, 70, 70, 120, 118, 0, 0);
+	});
+});
+
+test('GDI primitives byte-for-byte parity: polygon scanline fill (solid, hatched, star, pie/chord)', () => {
+	const star = [
+		{ x: 64, y: 6 },
+		{ x: 78, y: 46 },
+		{ x: 120, y: 46 },
+		{ x: 86, y: 72 },
+		{ x: 98, y: 114 },
+		{ x: 64, y: 88 },
+		{ x: 30, y: 114 },
+		{ x: 42, y: 72 },
+		{ x: 8, y: 46 },
+		{ x: 50, y: 46 },
+	];
+
+	compareDraw('polygon-solid-star', (eng, hdc) => {
+		const br = eng.createSolidBrush(0x0022_77dd);
+		const pen = eng.createPen(0, 1, 0x00ff_ffff);
+		eng.selectObject(hdc, br);
+		eng.selectObject(hdc, pen);
+		eng.polygon(hdc, star);
+	});
+
+	compareDraw('polygon-hatched-star', (eng, hdc) => {
+		const dc = eng.dcs.get(hdc >>> 0);
+		dc.bkMode = gdi.OPAQUE;
+		dc.bkColor = 0x0010_2030;
+		const br = eng.createHatchBrush(gdi.HS_DIAGCROSS, 0x00ff_cc00);
+		const pen = eng.createPen(0, 1, 0x00aa_00ff);
+		eng.selectObject(hdc, br);
+		eng.selectObject(hdc, pen);
+		eng.polygon(hdc, star);
+	});
+
+	compareDraw('pie-and-chord', (eng, hdc) => {
+		const br = eng.createSolidBrush(0x0066_bb44);
+		const pen = eng.createPen(0, 1, 0x0011_1111);
+		eng.selectObject(hdc, br);
+		eng.selectObject(hdc, pen);
+		eng.pie(hdc, 6, 6, 70, 70, 70, 38, 38, 6);
+		eng.chord(hdc, 54, 54, 122, 122, 122, 88, 54, 88);
+	});
+});
+
+test('GDI primitives microbenchmark: WASM vs TS', () => {
+	const w = 512;
+	const h = 256;
+	const engTs = new gdi.GdiEngine();
+	const engWasm = new gdi.GdiEngine();
+	const sTs = makeSurfaceDc(engTs, w, h);
+	const sWasm = makeSurfaceDc(engWasm, w, h);
+
+	const hatchTs = engTs.createHatchBrush(gdi.HS_DIAGCROSS, 0x00ff_8800);
+	const hatchWasm = engWasm.createHatchBrush(gdi.HS_DIAGCROSS, 0x00ff_8800);
+	const solidTs = engTs.createSolidBrush(0x0033_66cc);
+	const solidWasm = engWasm.createSolidBrush(0x0033_66cc);
+	const penTs = engTs.createPen(0, 1, 0x00ff_ffff);
+	const penWasm = engWasm.createPen(0, 1, 0x00ff_ffff);
+
+	engTs.selectObject(sTs.hdc, solidTs);
+	engTs.selectObject(sTs.hdc, penTs);
+	engWasm.selectObject(sWasm.hdc, solidWasm);
+	engWasm.selectObject(sWasm.hdc, penWasm);
+
+	const bench = (name, iters, fnTs, fnWasm) => {
+		gdiWasm.setGdiWasmEnabled(false);
+		for (let i = 0; i < 5; i++) fnTs();
+		const t0 = performance.now();
+		for (let i = 0; i < iters; i++) fnTs();
+		const tsMs = performance.now() - t0;
+
+		gdiWasm.setGdiWasmEnabled(true);
+		for (let i = 0; i < 5; i++) fnWasm();
+		const t1 = performance.now();
+		for (let i = 0; i < iters; i++) fnWasm();
+		const wasmMs = performance.now() - t1;
+
+		console.log(
+			`[vibe-gdi.wasm bench] ${name} (${iters}x): TS=${tsMs.toFixed(2)}ms WASM=${wasmMs.toFixed(2)}ms speedup=${(tsMs / wasmMs).toFixed(2)}x`,
+		);
+	};
+
+	bench(
+		'ellipse 480x220',
+		40,
+		() => engTs.ellipse(sTs.hdc, 16, 16, 496, 236),
+		() => engWasm.ellipse(sWasm.hdc, 16, 16, 496, 236),
+	);
+	bench(
+		'roundRect 480x220',
+		40,
+		() => engTs.roundRect(sTs.hdc, 16, 16, 496, 236, 48, 48),
+		() => engWasm.roundRect(sWasm.hdc, 16, 16, 496, 236, 48, 48),
+	);
+	bench(
+		'hatchFillRect 480x220',
+		60,
+		() => engTs.fillRect(sTs.hdc, 16, 16, 496, 236, hatchTs),
+		() => engWasm.fillRect(sWasm.hdc, 16, 16, 496, 236, hatchWasm),
+	);
+
+	const poly = [
+		{ x: 256, y: 10 },
+		{ x: 490, y: 90 },
+		{ x: 410, y: 240 },
+		{ x: 256, y: 160 },
+		{ x: 102, y: 240 },
+		{ x: 22, y: 90 },
+	];
+	bench(
+		'polygon 6-vtx 470x230',
+		60,
+		() => engTs.polygon(sTs.hdc, poly),
+		() => engWasm.polygon(sWasm.hdc, poly),
+	);
+
+	assert.deepEqual(sWasm.surf.rgba, sTs.surf.rgba);
+});

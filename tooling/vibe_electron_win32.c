@@ -23,6 +23,9 @@
 #include <errno.h>
 
 #ifdef _WIN32
+#ifndef VIBE_ASAR_LIB_ONLY
+#include "vibe_loopback_http.h"
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -1491,6 +1494,9 @@ typedef struct {
     int client_site_set;
     int using_webbrowser;
     VibeOleSite site;
+    VibeLoopbackServer loopback;
+    int loopback_running;
+    int supermium_launched;
 } VibeAppState;
 
 static VibeAppState g_app;
@@ -1513,18 +1519,27 @@ static void vibe_sanitize_name(const char *src, char *dst, size_t cap) {
     }
 }
 
-static void vibe_build_file_url(const char *win_path, char *url, size_t cap) {
+static void vibe_build_loopback_url(const VibeAppState *app, char *url, size_t cap) {
+    const char *rel = app->html_path;
+    size_t root_len = strlen(app->extract_dir);
     size_t i = 0;
-    const char *prefix = "file:///";
-    size_t plen = strlen(prefix);
-    if (plen >= cap) {
+    int n;
+
+    if (root_len > 0 && strncmp(app->html_path, app->extract_dir, root_len) == 0) {
+        rel = app->html_path + root_len;
+        while (*rel == '\\' || *rel == '/') rel++;
+    } else {
+        const char *slash = strrchr(app->html_path, '\\');
+        if (slash) rel = slash + 1;
+    }
+    n = snprintf(url, cap, "http://127.0.0.1:%u/", (unsigned)app->loopback.port);
+    if (n < 0 || (size_t)n >= cap) {
         if (cap > 0) url[0] = '\0';
         return;
     }
-    memcpy(url, prefix, plen);
-    i = plen;
-    while (*win_path && i + 4 < cap) {
-        char c = *win_path++;
+    i = (size_t)n;
+    while (*rel && i + 4 < cap) {
+        char c = *rel++;
         if (c == '\\') {
             url[i++] = '/';
         } else if (c == ' ') {
@@ -1764,7 +1779,42 @@ static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
         return 0;
     }
 
-    vibe_build_file_url(app->html_path, url, sizeof(url));
+    /* Start embedded loopback HTTP/1.0 server so Trident never sees file:///
+     * (which triggers IE6 Local Machine Zone lockdown and File Download dialogs). */
+    if (!app->loopback_running) {
+        if (vibe_loopback_start(&app->loopback, app->extract_dir) != 0) {
+            vibe_copy_str(app->status_line, sizeof(app->status_line),
+                          "Engine: Native Win32 GDI fallback (loopback HTTP failed)");
+            vibe_cleanup_webbrowser(app);
+            return 0;
+        }
+        app->loopback_running = 1;
+    }
+
+    vibe_build_loopback_url(app, url, sizeof(url));
+
+    /* Optional: if Supermium (Chromium for XP) is installed, launch in --app= mode. */
+    {
+        char supermium_exe[MAX_PATH];
+        if (!app->supermium_launched && vibe_find_supermium_exe(supermium_exe, sizeof(supermium_exe))) {
+            char cmdline[MAX_PATH + 1024];
+            STARTUPINFOA si;
+            PROCESS_INFORMATION pi;
+            snprintf(cmdline, sizeof(cmdline), "\"%s\" --app=%s", supermium_exe, url);
+            memset(&si, 0, sizeof(si));
+            si.cb = sizeof(si);
+            memset(&pi, 0, sizeof(pi));
+            if (CreateProcessA(supermium_exe, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                app->supermium_launched = 1;
+                snprintf(app->status_line, sizeof(app->status_line),
+                         "Engine: Supermium --app=%s", url);
+                return 0;
+            }
+        }
+    }
+
     wlen = MultiByteToWideChar(CP_ACP, 0, url, -1, wurl, (int)(sizeof(wurl) / sizeof(wurl[0])));
     if (wlen <= 0) {
         vibe_copy_str(app->status_line, sizeof(app->status_line),
@@ -1803,8 +1853,8 @@ static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
     }
 
     app->using_webbrowser = 1;
-    vibe_copy_str(app->status_line, sizeof(app->status_line),
-                  "Engine: IWebBrowser2 (mshtml/shdocvw)");
+    snprintf(app->status_line, sizeof(app->status_line),
+             "Engine: IWebBrowser2 loopback (%s)", url);
     return 1;
 }
 
@@ -1841,6 +1891,10 @@ static void vibe_cleanup_webbrowser(VibeAppState *app) {
     if (app->h_shdocvw) { FreeLibrary(app->h_shdocvw); app->h_shdocvw = NULL; }
     if (app->h_oleaut32) { FreeLibrary(app->h_oleaut32); app->h_oleaut32 = NULL; }
     if (app->h_ole32) { FreeLibrary(app->h_ole32); app->h_ole32 = NULL; }
+    if (app->loopback_running && !app->supermium_launched) {
+        vibe_loopback_stop(&app->loopback);
+        app->loopback_running = 0;
+    }
     app->using_webbrowser = 0;
 }
 

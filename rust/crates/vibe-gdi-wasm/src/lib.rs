@@ -351,6 +351,677 @@ pub unsafe extern "C" fn gdi_rects_bbox_wasm(
     get_region_complexity(rects.len())
 }
 
+// ---------------------------------------------------------------------------
+// Hot GDI 2D drawing kernels: hatch fills, Bresenham lines, polylines,
+// ellipse fill/stroke, rounded-rect fill/stroke, and polygon scanline fill.
+// ---------------------------------------------------------------------------
+
+pub const HS_HORIZONTAL: i32 = 0;
+pub const HS_VERTICAL: i32 = 1;
+pub const HS_FDIAGONAL: i32 = 2;
+pub const HS_BDIAGONAL: i32 = 3;
+pub const HS_CROSS: i32 = 4;
+pub const HS_DIAGCROSS: i32 = 5;
+
+pub const BS_SOLID: i32 = 0;
+pub const BS_HATCHED: i32 = 2;
+
+static mut SCRATCH_FB: Vec<u32> = Vec::new();
+static mut SCRATCH_PTS: Vec<i32> = Vec::new();
+static mut SCRATCH_XS: Vec<f64> = Vec::new();
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gdi_scratch_u32_ptr(min_len: usize) -> *mut u32 {
+    if min_len == 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        let v = &mut *std::ptr::addr_of_mut!(SCRATCH_FB);
+        if v.len() < min_len {
+            v.resize(min_len, 0);
+        }
+        v.as_mut_ptr()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gdi_scratch_pts_ptr(min_len: usize) -> *mut i32 {
+    if min_len == 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        let v = &mut *std::ptr::addr_of_mut!(SCRATCH_PTS);
+        if v.len() < min_len {
+            v.resize(min_len, 0);
+        }
+        v.as_mut_ptr()
+    }
+}
+
+#[inline]
+pub fn is_hatch_foreground(hatch: i32, x: i32, y: i32) -> bool {
+    let mx = x & 7;
+    let my = y & 7;
+    match hatch {
+        HS_HORIZONTAL => my == 0,
+        HS_VERTICAL => mx == 0,
+        HS_FDIAGONAL => mx == my,
+        HS_BDIAGONAL => ((mx + my) & 7) == 7,
+        HS_CROSS => mx == 0 || my == 0,
+        HS_DIAGCROSS => mx == my || ((mx + my) & 7) == 7,
+        _ => true,
+    }
+}
+
+#[inline]
+fn plot_clipped(
+    fb: &mut [u32],
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    x: i32,
+    y: i32,
+    rgba: u32,
+) {
+    if x < clip_l || x >= clip_r || y < clip_t || y >= clip_b {
+        return;
+    }
+    let rel_y = y - band_y;
+    if rel_y < 0 {
+        return;
+    }
+    let idx = (rel_y as usize) * (stride as usize) + (x as usize);
+    if idx < fb.len() {
+        fb[idx] = rgba;
+    }
+}
+
+pub fn hatch_fill_rect(
+    fb: &mut [u32],
+    stride: i32,
+    band_y: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    hatch: i32,
+    fg_rgba: u32,
+    bg_rgba: u32,
+    opaque: bool,
+) {
+    if x0 >= x1 || y0 >= y1 || stride <= 0 {
+        return;
+    }
+    let s = stride as usize;
+    for y in y0..y1 {
+        let rel_y = y - band_y;
+        if rel_y < 0 {
+            continue;
+        }
+        let row_off = (rel_y as usize) * s;
+        if row_off + (x1 as usize) > fb.len() {
+            break;
+        }
+        for x in x0..x1 {
+            if is_hatch_foreground(hatch, x, y) {
+                fb[row_off + (x as usize)] = fg_rgba;
+            } else if opaque {
+                fb[row_off + (x as usize)] = bg_rgba;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_bresenham_line(
+    fb: &mut [u32],
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    rgba: u32,
+    width: i32,
+    exclude_end: bool,
+) {
+    if stride <= 0 {
+        return;
+    }
+    let mut cx = x0;
+    let mut cy = y0;
+    let ex = x1;
+    let ey = y1;
+    let dx = (ex - cx).abs();
+    let dy = (ey - cy).abs();
+    let sx = if cx < ex { 1 } else { -1 };
+    let sy = if cy < ey { 1 } else { -1 };
+    let mut err = dx - dy;
+    let half = width.div_euclid(2);
+
+    loop {
+        if exclude_end && cx == ex && cy == ey {
+            break;
+        }
+        if width <= 1 {
+            plot_clipped(fb, stride, band_y, clip_l, clip_t, clip_r, clip_b, cx, cy, rgba);
+        } else {
+            for wy in -half..(width - half) {
+                for wx in -half..(width - half) {
+                    plot_clipped(
+                        fb,
+                        stride,
+                        band_y,
+                        clip_l,
+                        clip_t,
+                        clip_r,
+                        clip_b,
+                        cx + wx,
+                        cy + wy,
+                        rgba,
+                    );
+                }
+            }
+        }
+        if cx == ex && cy == ey {
+            break;
+        }
+        let e2 = err * 2;
+        if e2 > -dy {
+            err -= dy;
+            cx += sx;
+        }
+        if e2 < dx {
+            err += dx;
+            cy += sy;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_ellipse(
+    fb: &mut [u32],
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    brush_rgba: Option<u32>,
+    pen_rgba: Option<u32>,
+) {
+    if stride <= 0 || (brush_rgba.is_none() && pen_rgba.is_none()) {
+        return;
+    }
+    let cx = (l + r - 1) as f64 / 2.0;
+    let cy = (t + b - 1) as f64 / 2.0;
+    let rx = ((r - l) as f64 / 2.0).max(0.5);
+    let ry = ((b - t) as f64 / 2.0).max(0.5);
+
+    let inside = |x: i32, y: i32| -> bool {
+        let dx = (x as f64 - cx) / rx;
+        let dy = (y as f64 - cy) / ry;
+        dx * dx + dy * dy <= 1.0
+    };
+
+    let x0 = clip_l.max(l);
+    let y0 = clip_t.max(t);
+    let x1 = clip_r.min(r);
+    let y1 = clip_b.min(b);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let s = stride as usize;
+    for y in y0..y1 {
+        let rel_y = y - band_y;
+        if rel_y < 0 {
+            continue;
+        }
+        let row_off = (rel_y as usize) * s;
+        if row_off + (x1 as usize) > fb.len() {
+            break;
+        }
+        for x in x0..x1 {
+            if !inside(x, y) {
+                continue;
+            }
+            let is_edge =
+                !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1);
+            if is_edge {
+                if let Some(p) = pen_rgba {
+                    fb[row_off + (x as usize)] = p;
+                } else if let Some(br) = brush_rgba {
+                    fb[row_off + (x as usize)] = br;
+                }
+            } else if let Some(br) = brush_rgba {
+                fb[row_off + (x as usize)] = br;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_round_rect(
+    fb: &mut [u32],
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    el_w: i32,
+    el_h: i32,
+    brush_rgba: Option<u32>,
+    pen_rgba: Option<u32>,
+) {
+    let w = r - l;
+    let h = b - t;
+    if w <= 0 || h <= 0 || stride <= 0 || (brush_rgba.is_none() && pen_rgba.is_none()) {
+        return;
+    }
+    let rx = 0.max(el_w.div_euclid(2).min(w.div_euclid(2)));
+    let ry = 0.max(el_h.div_euclid(2).min(h.div_euclid(2)));
+    let rx2 = (rx as f64) * (rx as f64);
+    let ry2 = (ry as f64) * (ry as f64);
+
+    let inside = |x: i32, y: i32| -> bool {
+        if x < l || x >= r || y < t || y >= b {
+            return false;
+        }
+        let mut dx = 0i32;
+        let mut dy = 0i32;
+        if x < l + rx {
+            dx = l + rx - x;
+        } else if x >= r - rx {
+            dx = x - (r - 1 - rx);
+        }
+        if y < t + ry {
+            dy = t + ry - y;
+        } else if y >= b - ry {
+            dy = y - (b - 1 - ry);
+        }
+        if dx == 0 || dy == 0 {
+            return true;
+        }
+        if rx == 0 || ry == 0 {
+            return true;
+        }
+        let dxf = dx as f64;
+        let dyf = dy as f64;
+        (dxf * dxf) / rx2 + (dyf * dyf) / ry2 <= 1.05
+    };
+
+    let x0 = clip_l.max(l);
+    let y0 = clip_t.max(t);
+    let x1 = clip_r.min(r);
+    let y1 = clip_b.min(b);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let s = stride as usize;
+    for y in y0..y1 {
+        let rel_y = y - band_y;
+        if rel_y < 0 {
+            continue;
+        }
+        let row_off = (rel_y as usize) * s;
+        if row_off + (x1 as usize) > fb.len() {
+            break;
+        }
+        for x in x0..x1 {
+            if !inside(x, y) {
+                continue;
+            }
+            let is_edge =
+                !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1);
+            if is_edge {
+                if let Some(p) = pen_rgba {
+                    fb[row_off + (x as usize)] = p;
+                } else if let Some(br) = brush_rgba {
+                    fb[row_off + (x as usize)] = br;
+                }
+            } else if let Some(br) = brush_rgba {
+                fb[row_off + (x as usize)] = br;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn fill_polygon_scanline(
+    fb: &mut [u32],
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    pts: &[(i32, i32)],
+    brush_style: i32,
+    hatch: i32,
+    fg_rgba: u32,
+    bg_rgba: u32,
+    opaque: bool,
+    intersections: &mut Vec<f64>,
+) {
+    if pts.len() < 3 || stride <= 0 {
+        return;
+    }
+    let mut min_y = pts[0].1;
+    let mut max_y = pts[0].1;
+    for &(_, py) in pts.iter().skip(1) {
+        if py < min_y {
+            min_y = py;
+        }
+        if py > max_y {
+            max_y = py;
+        }
+    }
+    let y_start = clip_t.max(min_y);
+    let y_end = (clip_b - 1).min(max_y);
+    if y_start > y_end {
+        return;
+    }
+
+    let n = pts.len();
+    let s = stride as usize;
+    for y in y_start..=y_end {
+        intersections.clear();
+        let fy = y as f64 + 0.5;
+        for i in 0..n {
+            let (p1x, p1y) = pts[i];
+            let (p2x, p2y) = pts[(i + 1) % n];
+            let y1 = p1y as f64;
+            let y2 = p2y as f64;
+            if (y1 <= fy && y2 > fy) || (y2 <= fy && y1 > fy) {
+                let t = (fy - y1) / (y2 - y1);
+                intersections.push(p1x as f64 + t * (p2x - p1x) as f64);
+            }
+        }
+        intersections.sort_unstable_by(|a, b| a.total_cmp(b));
+        let rel_y = y - band_y;
+        if rel_y < 0 {
+            continue;
+        }
+        let row_off = (rel_y as usize) * s;
+        let mut i = 0;
+        while i + 1 < intersections.len() {
+            let x0 = clip_l.max(intersections[i].ceil() as i32);
+            let x1 = clip_r.min((intersections[i + 1].floor() as i32) + 1);
+            if x0 < x1 && row_off + (x1 as usize) <= fb.len() {
+                if brush_style == BS_HATCHED {
+                    for x in x0..x1 {
+                        if is_hatch_foreground(hatch, x, y) {
+                            fb[row_off + (x as usize)] = fg_rgba;
+                        } else if opaque {
+                            fb[row_off + (x as usize)] = bg_rgba;
+                        }
+                    }
+                } else {
+                    fb[row_off + (x0 as usize)..row_off + (x1 as usize)].fill(fg_rgba);
+                }
+            }
+            i += 2;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gdi_hatch_fill_rect_wasm(
+    fb_ptr: *mut u32,
+    fb_len: usize,
+    stride: i32,
+    band_y: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    hatch: i32,
+    fg_rgba: u32,
+    bg_rgba: u32,
+    opaque: i32,
+) {
+    if fb_ptr.is_null() || fb_len == 0 {
+        return;
+    }
+    let fb = unsafe { std::slice::from_raw_parts_mut(fb_ptr, fb_len) };
+    hatch_fill_rect(fb, stride, band_y, x0, y0, x1, y1, hatch, fg_rgba, bg_rgba, opaque != 0);
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gdi_bresenham_line_wasm(
+    fb_ptr: *mut u32,
+    fb_len: usize,
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    rgba: u32,
+    width: i32,
+    exclude_end: i32,
+) {
+    if fb_ptr.is_null() || fb_len == 0 {
+        return;
+    }
+    let fb = unsafe { std::slice::from_raw_parts_mut(fb_ptr, fb_len) };
+    draw_bresenham_line(
+        fb,
+        stride,
+        band_y,
+        clip_l,
+        clip_t,
+        clip_r,
+        clip_b,
+        x0,
+        y0,
+        x1,
+        y1,
+        rgba,
+        width,
+        exclude_end != 0,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gdi_polyline_wasm(
+    fb_ptr: *mut u32,
+    fb_len: usize,
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    pts_ptr: *const i32,
+    pts_count: usize,
+    rgba: u32,
+    width: i32,
+    closed: i32,
+) {
+    if fb_ptr.is_null() || fb_len == 0 || pts_ptr.is_null() || pts_count < 2 {
+        return;
+    }
+    let fb = unsafe { std::slice::from_raw_parts_mut(fb_ptr, fb_len) };
+    let raw = unsafe { std::slice::from_raw_parts(pts_ptr, pts_count * 2) };
+    let segs = if closed != 0 { pts_count } else { pts_count - 1 };
+    for i in 0..segs {
+        let j = (i + 1) % pts_count;
+        draw_bresenham_line(
+            fb,
+            stride,
+            band_y,
+            clip_l,
+            clip_t,
+            clip_r,
+            clip_b,
+            raw[i * 2],
+            raw[i * 2 + 1],
+            raw[j * 2],
+            raw[j * 2 + 1],
+            rgba,
+            width,
+            false,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gdi_ellipse_wasm(
+    fb_ptr: *mut u32,
+    fb_len: usize,
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    brush_rgba: u32,
+    has_brush: i32,
+    pen_rgba: u32,
+    has_pen: i32,
+) {
+    if fb_ptr.is_null() || fb_len == 0 {
+        return;
+    }
+    let fb = unsafe { std::slice::from_raw_parts_mut(fb_ptr, fb_len) };
+    draw_ellipse(
+        fb,
+        stride,
+        band_y,
+        clip_l,
+        clip_t,
+        clip_r,
+        clip_b,
+        l,
+        t,
+        r,
+        b,
+        if has_brush != 0 { Some(brush_rgba) } else { None },
+        if has_pen != 0 { Some(pen_rgba) } else { None },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gdi_round_rect_wasm(
+    fb_ptr: *mut u32,
+    fb_len: usize,
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    el_w: i32,
+    el_h: i32,
+    brush_rgba: u32,
+    has_brush: i32,
+    pen_rgba: u32,
+    has_pen: i32,
+) {
+    if fb_ptr.is_null() || fb_len == 0 {
+        return;
+    }
+    let fb = unsafe { std::slice::from_raw_parts_mut(fb_ptr, fb_len) };
+    draw_round_rect(
+        fb,
+        stride,
+        band_y,
+        clip_l,
+        clip_t,
+        clip_r,
+        clip_b,
+        l,
+        t,
+        r,
+        b,
+        el_w,
+        el_h,
+        if has_brush != 0 { Some(brush_rgba) } else { None },
+        if has_pen != 0 { Some(pen_rgba) } else { None },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gdi_fill_polygon_wasm(
+    fb_ptr: *mut u32,
+    fb_len: usize,
+    stride: i32,
+    band_y: i32,
+    clip_l: i32,
+    clip_t: i32,
+    clip_r: i32,
+    clip_b: i32,
+    pts_ptr: *const i32,
+    pts_count: usize,
+    brush_style: i32,
+    hatch: i32,
+    fg_rgba: u32,
+    bg_rgba: u32,
+    opaque: i32,
+) {
+    if fb_ptr.is_null() || fb_len == 0 || pts_ptr.is_null() || pts_count < 3 {
+        return;
+    }
+    let fb = unsafe { std::slice::from_raw_parts_mut(fb_ptr, fb_len) };
+    let raw = unsafe { std::slice::from_raw_parts(pts_ptr, pts_count * 2) };
+    let mut pts = Vec::with_capacity(pts_count);
+    for i in 0..pts_count {
+        pts.push((raw[i * 2], raw[i * 2 + 1]));
+    }
+    let xs = unsafe { &mut *std::ptr::addr_of_mut!(SCRATCH_XS) };
+    fill_polygon_scanline(
+        fb,
+        stride,
+        band_y,
+        clip_l,
+        clip_t,
+        clip_r,
+        clip_b,
+        &pts,
+        brush_style,
+        hatch,
+        fg_rgba,
+        bg_rgba,
+        opaque != 0,
+        xs,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,5 +1106,46 @@ mod tests {
             get_rects_bounding_box(&[r(5, 10, 20, 30), r(-3, 2, 12, 50)]),
             r(-3, 2, 20, 50)
         );
+    }
+
+    #[test]
+    fn hatch_line_ellipse_roundrect_polygon_kernels_work() {
+        let w = 64;
+        let h = 64;
+        let mut fb = vec![0xff00_0000u32; (w * h) as usize];
+
+        hatch_fill_rect(&mut fb, w, 0, 4, 4, 20, 20, HS_DIAGCROSS, 0xffff_0000, 0xff00_ff00, true);
+        assert_eq!(fb[8 * w as usize + 8], 0xffff_0000);
+        assert_eq!(fb[8 * w as usize + 9], 0xff00_ff00);
+
+        draw_bresenham_line(&mut fb, w, 0, 0, 0, w, h, 0, 0, 15, 15, 0xff11_2233, 1, true);
+        assert_eq!(fb[0], 0xff11_2233);
+        assert_eq!(fb[14 * w as usize + 14], 0xff11_2233);
+        assert_ne!(fb[15 * w as usize + 15], 0xff11_2233);
+
+        draw_ellipse(&mut fb, w, 0, 0, 0, w, h, 24, 24, 48, 48, Some(0xff44_5566), Some(0xff77_8899));
+        assert_eq!(fb[36 * w as usize + 36], 0xff44_5566);
+
+        draw_round_rect(&mut fb, w, 0, 0, 0, w, h, 2, 30, 22, 50, 8, 8, Some(0xffaa_bbcc), Some(0xffdd_eeff));
+        assert_eq!(fb[40 * w as usize + 12], 0xffaa_bbcc);
+
+        let mut xs = Vec::new();
+        fill_polygon_scanline(
+            &mut fb,
+            w,
+            0,
+            0,
+            0,
+            w,
+            h,
+            &[(40, 4), (60, 4), (50, 20)],
+            BS_SOLID,
+            0,
+            0xff12_3456,
+            0,
+            false,
+            &mut xs,
+        );
+        assert_eq!(fb[8 * w as usize + 50], 0xff12_3456);
     }
 }

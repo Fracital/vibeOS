@@ -736,7 +736,11 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 // still aimed at the pre-2026-12-11 BIOS default IRET get the EOI-sending default handler
 // a fresh boot installs. Also clears stuck BDA modifier keys, sanitizes out-of-bounds BDA
 // keyboard ring pointers, and re-raises pending IDE/AHCI IRQs.
-export function repairSnapshotInterruptState(machine: VibeDosMachine): { clearedIsr: number; repointedVectors: number } {
+export function repairSnapshotInterruptState(machine: VibeDosMachine): {
+	clearedIsr: number;
+	repointedVectors: number;
+	clearedRemoteIrr: number;
+} {
 	const cpu = machine.cpu;
 	const ifSet = cpu.isLongMode64() ? (cpu.x64.rflags & 0x200n) !== 0n : (cpu.eflags & 0x200) !== 0;
 	let apsIdle = true;
@@ -749,6 +753,7 @@ export function repairSnapshotInterruptState(machine: VibeDosMachine): { cleared
 	if (idle) {
 		machine.apic.isr.fill(0);
 	}
+	const clearedRemoteIrr = machine.repairOrphanedRemoteIrr();
 	// Clear stuck Shift/Ctrl/Alt modifier bits in BDA 0x0417/0x0418 and sanitize ring pointers.
 	const ram = machine.memory.ram;
 	if (ram.byteLength >= 0x500) {
@@ -788,7 +793,7 @@ export function repairSnapshotInterruptState(machine: VibeDosMachine): { cleared
 		}
 	}
 	const repointedVectors = machine.bios.repairHwIrqDefaultVectors();
-	return { clearedIsr, repointedVectors };
+	return { clearedIsr, repointedVectors, clearedRemoteIrr };
 }
 
 export function inspectVibeDosSnapshot(buf: Uint8Array): SnapshotSummary {

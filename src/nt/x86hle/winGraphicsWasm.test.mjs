@@ -486,3 +486,363 @@ test('d2dDrawLine: wide strokeWidth=5 translucent', () => {
 		},
 	);
 });
+
+// ---------------------------------------------------------------------------
+// BMP decoder helpers and byte-for-byte parity tests (WASM vs TS)
+// ---------------------------------------------------------------------------
+function buildBmp({
+	width,
+	height,
+	bpp,
+	compression = 0,
+	palette = [],
+	masks = null,
+	pixels = new Uint8Array(0),
+	dibSize = null,
+	pixelOffsetOverride = null,
+}) {
+	const actualDibSize = dibSize ?? (masks && masks.length === 4 ? 56 : 40);
+	const extraMasksLen = masks && actualDibSize === 40 ? masks.length * 4 : 0;
+	const palEntrySize = actualDibSize === 12 ? 3 : 4;
+	const palLen = palette.length * palEntrySize;
+	const defaultOffset = 14 + actualDibSize + extraMasksLen + palLen;
+	const pixelOffset = pixelOffsetOverride ?? defaultOffset;
+	const fileSize = defaultOffset + pixels.length;
+	const out = new Uint8Array(fileSize);
+	const view = new DataView(out.buffer);
+	out[0] = 0x42;
+	out[1] = 0x4d;
+	view.setUint32(2, fileSize, true);
+	view.setUint32(10, pixelOffset, true);
+	view.setUint32(14, actualDibSize, true);
+	if (actualDibSize === 12) {
+		view.setUint16(18, width, true);
+		view.setUint16(20, height, true);
+		view.setUint16(22, 1, true);
+		view.setUint16(24, bpp, true);
+	} else if (actualDibSize >= 40) {
+		view.setInt32(18, width, true);
+		view.setInt32(22, height, true);
+		view.setUint16(26, 1, true);
+		view.setUint16(28, bpp, true);
+		view.setUint32(30, compression, true);
+		view.setUint32(46, palette.length, true);
+		if (masks) {
+			for (let i = 0; i < masks.length; i++) {
+				view.setUint32(54 + i * 4, masks[i] >>> 0, true);
+			}
+		}
+	}
+	const palStart = 14 + actualDibSize + extraMasksLen;
+	for (let i = 0; i < palette.length; i++) {
+		const [b, g, r, a = 0] = palette[i];
+		const off = palStart + i * palEntrySize;
+		out[off] = b;
+		out[off + 1] = g;
+		out[off + 2] = r;
+		if (palEntrySize === 4) out[off + 3] = a;
+	}
+	if (pixelOffset <= out.length && pixels.length > 0) {
+		const copyLen = Math.min(pixels.length, out.length - pixelOffset);
+		out.set(pixels.subarray(0, copyLen), pixelOffset);
+	}
+	return out;
+}
+
+function makePalette(count) {
+	const pal = [];
+	for (let i = 0; i < count; i++) {
+		pal.push([(i * 37 + 13) & 0xff, (i * 73 + 51) & 0xff, (i * 19 + 97) & 0xff, 0]);
+	}
+	return pal;
+}
+
+function compareBmp(label, bmpBytes, expectNull = false) {
+	gfxWasm.setWinGraphicsWasmEnabled(false);
+	const ts = gfx.decodeBmpToRgba(bmpBytes);
+	gfxWasm.setWinGraphicsWasmEnabled(true);
+	const wasm = gfx.decodeBmpToRgba(bmpBytes);
+	gfxWasm.setWinGraphicsWasmEnabled(false);
+
+	if (expectNull) {
+		assert.equal(ts, null, `${label}: expected TS null`);
+		assert.equal(wasm, null, `${label}: expected WASM null`);
+		return null;
+	}
+	assert.ok(ts !== null, `${label}: TS returned null`);
+	assert.ok(wasm !== null, `${label}: WASM returned null`);
+	assert.equal(wasm.width, ts.width, `${label}: width mismatch`);
+	assert.equal(wasm.height, ts.height, `${label}: height mismatch`);
+	assert.deepEqual(wasm.rgba, ts.rgba, `${label}: rgba byte mismatch`);
+	return wasm;
+}
+
+test('bmp: 1bpp BI_RGB bottom-up and top-down parity (odd width)', () => {
+	const w = 13;
+	const h = 5;
+	const stride = (((w * 1 + 31) >>> 5) << 2);
+	const pixels = new Uint8Array(stride * h);
+	for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 53 + 17) & 0xff;
+	const pal = [
+		[10, 20, 30, 0],
+		[220, 230, 240, 0],
+	];
+	const bu = compareBmp('bmp-1bpp-bu', buildBmp({ width: w, height: h, bpp: 1, palette: pal, pixels }));
+	const td = compareBmp('bmp-1bpp-td', buildBmp({ width: w, height: -h, bpp: 1, palette: pal, pixels }));
+	// Top row of bottom-up should equal bottom row of top-down
+	assert.deepEqual(bu.rgba.subarray(0, w * 4), td.rgba.subarray((h - 1) * w * 4, h * w * 4));
+});
+
+test('bmp: 4bpp BI_RGB bottom-up and top-down parity (odd width)', () => {
+	const w = 11;
+	const h = 6;
+	const stride = (((w * 4 + 31) >>> 5) << 2);
+	const pixels = new Uint8Array(stride * h);
+	for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 41 + 9) & 0xff;
+	const pal = makePalette(16);
+	compareBmp('bmp-4bpp-bu', buildBmp({ width: w, height: h, bpp: 4, palette: pal, pixels }));
+	compareBmp('bmp-4bpp-td', buildBmp({ width: w, height: -h, bpp: 4, palette: pal, pixels }));
+});
+
+test('bmp: 8bpp BI_RGB bottom-up and top-down parity (partial palette)', () => {
+	const w = 15;
+	const h = 7;
+	const stride = (((w * 8 + 31) >>> 5) << 2);
+	const pixels = new Uint8Array(stride * h);
+	for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 29 + 3) & 0xff;
+	const pal = makePalette(128);
+	compareBmp('bmp-8bpp-bu', buildBmp({ width: w, height: h, bpp: 8, palette: pal, pixels }));
+	compareBmp('bmp-8bpp-td', buildBmp({ width: w, height: -h, bpp: 8, palette: pal, pixels }));
+});
+
+test('bmp: 16bpp BI_RGB (X1R5G5B5) bottom-up and top-down parity', () => {
+	const w = 9;
+	const h = 5;
+	const stride = (((w * 16 + 31) >>> 5) << 2);
+	const pixels = new Uint8Array(stride * h);
+	const dv = new DataView(pixels.buffer);
+	for (let y = 0; y < h; y++) {
+		for (let x = 0; x < w; x++) {
+			const r5 = (x * 3 + y) & 0x1f;
+			const g5 = (x + y * 5) & 0x1f;
+			const b5 = (x * 7 + y * 2) & 0x1f;
+			dv.setUint16(y * stride + x * 2, (r5 << 10) | (g5 << 5) | b5, true);
+		}
+	}
+	compareBmp('bmp-16bpp-rgb-bu', buildBmp({ width: w, height: h, bpp: 16, pixels }));
+	compareBmp('bmp-16bpp-rgb-td', buildBmp({ width: w, height: -h, bpp: 16, pixels }));
+});
+
+test('bmp: 16bpp BI_BITFIELDS (RGB565 and BI_ALPHABITFIELDS RGBA4444) parity', () => {
+	const w = 10;
+	const h = 4;
+	const stride = (((w * 16 + 31) >>> 5) << 2);
+	const pixels = new Uint8Array(stride * h);
+	for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 67 + 11) & 0xff;
+	compareBmp(
+		'bmp-16bpp-565',
+		buildBmp({ width: w, height: h, bpp: 16, compression: 3, masks: [0xf800, 0x07e0, 0x001f], pixels }),
+	);
+	compareBmp(
+		'bmp-16bpp-4444',
+		buildBmp({
+			width: w,
+			height: -h,
+			bpp: 16,
+			compression: 6,
+			masks: [0x0f00, 0x00f0, 0x000f, 0xf000],
+			pixels,
+		}),
+	);
+});
+
+test('bmp: 24bpp BI_RGB bottom-up and top-down parity (padded stride)', () => {
+	const w = 13;
+	const h = 7;
+	const stride = (w * 3 + 3) & ~3;
+	const pixels = new Uint8Array(stride * h);
+	for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 31 + 7) & 0xff;
+	compareBmp('bmp-24bpp-bu', buildBmp({ width: w, height: h, bpp: 24, pixels }));
+	compareBmp('bmp-24bpp-td', buildBmp({ width: w, height: -h, bpp: 24, pixels }));
+});
+
+test('bmp: 32bpp BI_RGB and BI_BITFIELDS (RGBA8888 and 10-10-10-2) parity', () => {
+	const w = 8;
+	const h = 6;
+	const pixels = new Uint8Array(w * h * 4);
+	for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 83 + 19) & 0xff;
+	compareBmp('bmp-32bpp-rgb-bu', buildBmp({ width: w, height: h, bpp: 32, pixels }));
+	compareBmp('bmp-32bpp-rgb-td', buildBmp({ width: w, height: -h, bpp: 32, pixels }));
+	compareBmp(
+		'bmp-32bpp-bitfields-rgba',
+		buildBmp({
+			width: w,
+			height: h,
+			bpp: 32,
+			compression: 3,
+			masks: [0xff000000, 0x00ff0000, 0x0000ff00, 0x000000ff],
+			pixels,
+		}),
+	);
+	compareBmp(
+		'bmp-32bpp-bitfields-1010102',
+		buildBmp({
+			width: w,
+			height: -h,
+			bpp: 32,
+			compression: 3,
+			masks: [0x3ff00000, 0x000ffc00, 0x000003ff, 0xc0000000],
+			pixels,
+		}),
+	);
+});
+
+test('bmp: BI_RLE8 encoded, absolute (odd+even pad), delta, EOL, EOB parity', () => {
+	const pal = makePalette(16);
+	const rle8 = new Uint8Array([
+		// row 0: encoded run of 3x idx 1, absolute run of 3 bytes (padded by 1 byte), EOL
+		3, 1, 0, 3, 2, 3, 4, 0, 0, 0,
+		// row 1: delta (+2, +1) -> jumps to (2, 2), absolute run of 4 bytes (no pad), encoded run past width
+		0, 2, 2, 1, 0, 4, 5, 6, 7, 8, 5, 9, 0, 1,
+	]);
+	compareBmp('bmp-rle8-bu', buildBmp({ width: 8, height: 4, bpp: 8, compression: 1, palette: pal, pixels: rle8 }));
+	compareBmp('bmp-rle8-td', buildBmp({ width: 8, height: -4, bpp: 8, compression: 1, palette: pal, pixels: rle8 }));
+});
+
+test('bmp: BI_RLE4 encoded, absolute (odd+even byte-count pad), delta, EOL, EOB parity', () => {
+	const pal = makePalette(16);
+	const rle4 = new Uint8Array([
+		// row 0: encoded alternating 5 pixels of (1, 2), absolute 3 pixels (2 bytes, even -> 0 pad), EOL
+		5, 0x12, 0, 3, 0x34, 0x50, 0, 0,
+		// row 1: absolute 5 pixels (3 bytes, odd -> 1 pad byte), delta (+1, +1)
+		0, 5, 0x67, 0x89, 0xa0, 0x00, 0, 2, 1, 1,
+		// row 2: encoded 6 pixels of (11, 12), EOB
+		6, 0xbc, 0, 1,
+	]);
+	compareBmp('bmp-rle4-bu', buildBmp({ width: 10, height: 4, bpp: 4, compression: 2, palette: pal, pixels: rle4 }));
+	compareBmp('bmp-rle4-td', buildBmp({ width: 10, height: -4, bpp: 4, compression: 2, palette: pal, pixels: rle4 }));
+});
+
+test('bmp: BITMAPCOREHEADER (12-byte header, 3-byte BGR palette) parity', () => {
+	const pal = makePalette(16);
+	const w = 6;
+	const h = 3;
+	const stride8 = (((w * 8 + 31) >>> 5) << 2);
+	const pix8 = new Uint8Array(stride8 * h);
+	for (let i = 0; i < pix8.length; i++) pix8[i] = i & 0x0f;
+	compareBmp('bmp-core-8bpp', buildBmp({ width: w, height: h, bpp: 8, dibSize: 12, palette: pal, pixels: pix8 }));
+
+	const stride24 = (w * 3 + 3) & ~3;
+	const pix24 = new Uint8Array(stride24 * h);
+	for (let i = 0; i < pix24.length; i++) pix24[i] = (i * 23 + 5) & 0xff;
+	compareBmp('bmp-core-24bpp', buildBmp({ width: w, height: h, bpp: 24, dibSize: 12, pixels: pix24 }));
+});
+
+test('bmp: truncated pixel data parity', () => {
+	const full = buildBmp({ width: 8, height: 8, bpp: 24, pixels: new Uint8Array(8 * 8 * 3).fill(0xab) });
+	const truncated = full.subarray(0, 54 + 37);
+	compareBmp('bmp-truncated-24bpp', truncated);
+});
+
+test('bmp: malformed inputs return null in both WASM and TS', () => {
+	compareBmp('bmp-empty', new Uint8Array(0), true);
+	compareBmp('bmp-short', new Uint8Array([0x42, 0x4d, 0, 0]), true);
+	compareBmp('bmp-bad-magic', new Uint8Array(64).fill(0x89), true);
+	compareBmp('bmp-bad-dib-size', buildBmp({ width: 4, height: 4, bpp: 24, dibSize: 20 }), true);
+	compareBmp('bmp-zero-width', buildBmp({ width: 0, height: 4, bpp: 24 }), true);
+	compareBmp('bmp-neg-width', buildBmp({ width: -4, height: 4, bpp: 24 }), true);
+	compareBmp('bmp-zero-height', buildBmp({ width: 4, height: 0, bpp: 24 }), true);
+	compareBmp('bmp-i32min-height', buildBmp({ width: 4, height: -2147483648, bpp: 24 }), true);
+	compareBmp('bmp-bad-bpp', buildBmp({ width: 4, height: 4, bpp: 12 }), true);
+	compareBmp('bmp-bad-compression', buildBmp({ width: 4, height: 4, bpp: 24, compression: 99 }), true);
+	compareBmp('bmp-rle8-wrong-bpp', buildBmp({ width: 4, height: 4, bpp: 24, compression: 1 }), true);
+	compareBmp('bmp-rle4-wrong-bpp', buildBmp({ width: 4, height: 4, bpp: 8, compression: 2 }), true);
+	compareBmp('bmp-bitfields-wrong-bpp', buildBmp({ width: 4, height: 4, bpp: 24, compression: 3 }), true);
+	compareBmp('bmp-offset-past-eof', buildBmp({ width: 4, height: 4, bpp: 24, pixelOffsetOverride: 99999 }), true);
+});
+
+test('bmp: WASM vs TS microbenchmark (512x512 24bpp, 32bpp, 8bpp, 16bpp RGB565, RLE8)', () => {
+	const w = 512;
+	const h = 512;
+	const pal256 = makePalette(256);
+
+	const pix24 = new Uint8Array(w * 3 * h);
+	for (let i = 0; i < pix24.length; i++) pix24[i] = (i * 131 + 7) & 0xff;
+	const bmp24 = buildBmp({ width: w, height: h, bpp: 24, pixels: pix24 });
+
+	const pix32 = new Uint8Array(w * 4 * h);
+	for (let i = 0; i < pix32.length; i++) pix32[i] = (i * 97 + 3) & 0xff;
+	const bmp32 = buildBmp({ width: w, height: h, bpp: 32, pixels: pix32 });
+
+	const pix8 = new Uint8Array(w * h);
+	for (let i = 0; i < pix8.length; i++) pix8[i] = (i * 29 + 11) & 0xff;
+	const bmp8 = buildBmp({ width: w, height: h, bpp: 8, palette: pal256, pixels: pix8 });
+
+	const pix16 = new Uint8Array(w * 2 * h);
+	for (let i = 0; i < pix16.length; i++) pix16[i] = (i * 53 + 17) & 0xff;
+	const bmp565 = buildBmp({
+		width: w,
+		height: h,
+		bpp: 16,
+		compression: 3,
+		masks: [0xf800, 0x07e0, 0x001f],
+		pixels: pix16,
+	});
+
+	// 512x512 RLE8: 64 runs of 8 pixels per row
+	const rle8Data = [];
+	for (let y = 0; y < h; y++) {
+		for (let r = 0; r < 64; r++) {
+			rle8Data.push(8, (y + r * 3) & 0xff);
+		}
+		rle8Data.push(0, 0);
+	}
+	rle8Data.push(0, 1);
+	const bmpRle8 = buildBmp({
+		width: w,
+		height: h,
+		bpp: 8,
+		compression: 1,
+		palette: pal256,
+		pixels: new Uint8Array(rle8Data),
+	});
+
+	const cases = [
+		{ name: '512x512-24bpp', bytes: bmp24, iters: 40 },
+		{ name: '512x512-32bpp', bytes: bmp32, iters: 40 },
+		{ name: '512x512-8bpp', bytes: bmp8, iters: 40 },
+		{ name: '512x512-16bpp-565', bytes: bmp565, iters: 40 },
+		{ name: '512x512-RLE8', bytes: bmpRle8, iters: 40 },
+	];
+
+	for (const c of cases) {
+		// Verify parity first
+		const res = compareBmp(`bench-${c.name}`, c.bytes);
+		assert.equal(res.width, w);
+		assert.equal(res.height, h);
+
+		// Warmup
+		gfxWasm.setWinGraphicsWasmEnabled(false);
+		for (let i = 0; i < 5; i++) gfx.decodeBmpToRgba(c.bytes);
+		gfxWasm.setWinGraphicsWasmEnabled(true);
+		for (let i = 0; i < 5; i++) gfx.decodeBmpToRgba(c.bytes);
+
+		// Measure TS
+		gfxWasm.setWinGraphicsWasmEnabled(false);
+		const t0 = performance.now();
+		for (let i = 0; i < c.iters; i++) gfx.decodeBmpToRgba(c.bytes);
+		const tsMs = (performance.now() - t0) / c.iters;
+
+		// Measure WASM
+		gfxWasm.setWinGraphicsWasmEnabled(true);
+		const t1 = performance.now();
+		for (let i = 0; i < c.iters; i++) gfx.decodeBmpToRgba(c.bytes);
+		const wasmMs = (performance.now() - t1) / c.iters;
+
+		const speedup = tsMs / wasmMs;
+		console.log(
+			`# bench ${c.name}: ts=${tsMs.toFixed(3)}ms wasm=${wasmMs.toFixed(3)}ms speedup=${speedup.toFixed(2)}x`,
+		);
+	}
+	gfxWasm.setWinGraphicsWasmEnabled(true);
+});

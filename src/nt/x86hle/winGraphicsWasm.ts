@@ -45,6 +45,12 @@ export interface GfxRasterTarget {
 	texture: GfxSoftwareTexture | null;
 }
 
+export interface DecodedBmpRgba {
+	width: number;
+	height: number;
+	rgba: Uint8Array;
+}
+
 export interface VibeGfxWasmExports {
 	memory: WebAssembly.Memory;
 	gfx_alloc: (len: number) => number;
@@ -166,11 +172,30 @@ export interface VibeGfxWasmExports {
 		alpha: number,
 		strokeWidth: number,
 	) => void;
+	gfx_bmp_probe_wasm: (srcPtr: number, srcLen: number, outWhPtr: number) => number;
+	gfx_bmp_decode_wasm: (srcPtr: number, srcLen: number, dstPtr: number, dstLen: number) => number;
 }
 
 let cachedExports: VibeGfxWasmExports | null = null;
 let wasmEnabled = true;
 let failureWarned = false;
+
+const BMP_SCRATCH_MAX_KEEP = 8 * 1024 * 1024;
+let bmpScratchEx: VibeGfxWasmExports | null = null;
+let bmpSrcPtr = 0;
+let bmpSrcCap = 0;
+let bmpDstPtr = 0;
+let bmpDstCap = 0;
+let bmpWhPtr = 0;
+
+function resetBmpScratch(): void {
+	bmpScratchEx = null;
+	bmpSrcPtr = 0;
+	bmpSrcCap = 0;
+	bmpDstPtr = 0;
+	bmpDstCap = 0;
+	bmpWhPtr = 0;
+}
 
 export function setWinGraphicsWasmEnabled(enabled: boolean): void {
 	wasmEnabled = enabled;
@@ -196,6 +221,7 @@ export function resetWinGraphicsWasmForTest(): void {
 	cachedExports = null;
 	wasmEnabled = true;
 	failureWarned = false;
+	resetBmpScratch();
 }
 
 export async function initWinGraphicsWasmFromBytes(
@@ -205,6 +231,7 @@ export async function initWinGraphicsWasmFromBytes(
 	const { instance } = await WebAssembly.instantiate(buf as BufferSource, {});
 	cachedExports = instance.exports as unknown as VibeGfxWasmExports;
 	failureWarned = false;
+	resetBmpScratch();
 	return cachedExports;
 }
 
@@ -229,6 +256,7 @@ export async function initWinGraphicsWasmFromUrl(
 			const { instance } = await WebAssembly.instantiateStreaming(res, {});
 			cachedExports = instance.exports as unknown as VibeGfxWasmExports;
 			failureWarned = false;
+			resetBmpScratch();
 			return cachedExports;
 		}
 		return await initWinGraphicsWasmFromBytes(await res.arrayBuffer());
@@ -669,5 +697,71 @@ export function wasmD2dDrawLine(
 		return true;
 	} finally {
 		ex.gfx_free(rgbaPtr, sliceLen);
+	}
+}
+
+export function wasmDecodeBmpToRgba(bytes: Uint8Array): DecodedBmpRgba | null | undefined {
+	const ex = getWinGraphicsWasmExports();
+	if (!ex) return undefined;
+	if (bytes.length < 26 || bytes[0] !== 0x42 || bytes[1] !== 0x4d) return null;
+
+	if (bmpScratchEx !== ex) {
+		resetBmpScratch();
+		bmpScratchEx = ex;
+	}
+	if (!bmpWhPtr) {
+		bmpWhPtr = ex.gfx_alloc_i32(2) >>> 0;
+	}
+
+	const srcLen = bytes.length;
+	let srcPtr: number;
+	let tempSrc = false;
+	if (srcLen <= BMP_SCRATCH_MAX_KEEP) {
+		if (bmpSrcCap < srcLen) {
+			if (bmpSrcPtr) ex.gfx_free(bmpSrcPtr, bmpSrcCap);
+			bmpSrcPtr = ex.gfx_alloc(srcLen) >>> 0;
+			bmpSrcCap = srcLen;
+		}
+		srcPtr = bmpSrcPtr;
+	} else {
+		srcPtr = ex.gfx_alloc(srcLen) >>> 0;
+		tempSrc = true;
+	}
+
+	let dstPtr = 0;
+	let rgbaLen = 0;
+	let tempDst = false;
+	try {
+		new Uint8Array(ex.memory.buffer, srcPtr, srcLen).set(bytes);
+		if (ex.gfx_bmp_probe_wasm(srcPtr, srcLen, bmpWhPtr) === 0) {
+			return null;
+		}
+		const wh = new Int32Array(ex.memory.buffer, bmpWhPtr, 2);
+		const width = wh[0];
+		const height = wh[1];
+		if (width <= 0 || height <= 0) return null;
+		rgbaLen = width * height * 4;
+
+		if (rgbaLen <= BMP_SCRATCH_MAX_KEEP) {
+			if (bmpDstCap < rgbaLen) {
+				if (bmpDstPtr) ex.gfx_free(bmpDstPtr, bmpDstCap);
+				bmpDstPtr = ex.gfx_alloc(rgbaLen) >>> 0;
+				bmpDstCap = rgbaLen;
+			}
+			dstPtr = bmpDstPtr;
+		} else {
+			dstPtr = ex.gfx_alloc(rgbaLen) >>> 0;
+			tempDst = true;
+		}
+
+		if (ex.gfx_bmp_decode_wasm(srcPtr, srcLen, dstPtr, rgbaLen) === 0) {
+			return null;
+		}
+		const rgba = new Uint8Array(rgbaLen);
+		rgba.set(new Uint8Array(ex.memory.buffer, dstPtr, rgbaLen));
+		return { width, height, rgba };
+	} finally {
+		if (tempDst && dstPtr) ex.gfx_free(dstPtr, rgbaLen);
+		if (tempSrc) ex.gfx_free(srcPtr, srcLen);
 	}
 }

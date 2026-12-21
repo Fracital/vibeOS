@@ -789,4 +789,30 @@ export class IoApic implements MmioHandler {
 	restoreState(state: Partial<IoApicState>): void {
 		this.importState(state);
 	}
+
+	/**
+	 * Clears orphaned level-triggered `remoteIrr` bits (and mirrored bit 14 of `redirLo`)
+	 * for any GSI whose vector is not currently set in `activeVecs` (the OR of every LAPIC's
+	 * IRR and ISR bitmaps). Without this, a snapshot captured with a stale `remoteIrr` bit
+	 * (such as winxp-x64 GSI 10 / UHCI vector 0x51) wedges that shared PCI GSI forever because
+	 * no EOI can ever arrive. Returns the bitmask of GSIs cleared.
+	 */
+	repairOrphanedRemoteIrr(activeVecs: Uint32Array): number {
+		let cleared = 0;
+		for (let g = 0; g < IoApic.NUM_ENTRIES; g++) {
+			const bit = (1 << g) >>> 0;
+			const lo = this.redirLo[g];
+			if ((this.remoteIrr & bit) === 0 && (lo & (1 << 14)) === 0) {
+				continue;
+			}
+			const vec = lo & 0xFF;
+			const inFlight = (activeVecs[vec >>> 5] & (1 << (vec & 31))) !== 0;
+			if (!inFlight) {
+				this.remoteIrr = (this.remoteIrr & ~bit) >>> 0;
+				this.redirLo[g] = (lo & ~(1 << 14)) >>> 0;
+				cleared = (cleared | bit) >>> 0;
+			}
+		}
+		return cleared;
+	}
 }
