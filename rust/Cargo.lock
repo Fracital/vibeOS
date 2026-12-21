@@ -2706,6 +2706,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-jvm-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-kernel"
 version = "0.1.0"
 
@@ -2861,7 +2865,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-webview2-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-win"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-win16-wasm"
 version = "0.1.0"
 
 [[package]]

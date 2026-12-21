@@ -33,6 +33,9 @@
 // - vibe-fs.wasm (FAT12/16/32, NTFS, ISO9660 parser)
 // - vibe-ntobj.wasm (NT object path normalizer & handle table)
 // - vibe-winnet.wasm (WinINet URL parser & HTTP chunked decoder)
+// - vibe-win16.wasm (Win16 LDT selector/far-ptr/GlobalAlloc arena)
+// - vibe-jvm.wasm (Java .class header parser & stack integer micro-VM)
+// - vibe-webview2.wasm (WebView2 IPC envelope validator & codec)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
@@ -69,6 +72,9 @@ import { initHtmlTokWasmFromUrl, isHtmlTokWasmEnabled } from '../html/wasmHtmlTo
 import { initFsWasmFromUrl, isFsWasmEnabled } from '../fs/wasmFsLoader';
 import { initNtObjWasmFromUrl, isNtObjWasmEnabled } from '../ntobj/wasmNtObjLoader';
 import { initWinNetWasmFromUrl, isWinNetWasmEnabled } from '../winnet/wasmWinNetLoader';
+import { initWin16WasmFromUrl, isWin16WasmEnabled } from '../win16/wasmWin16Loader';
+import { initJvmWasmFromUrl, isJvmWasmEnabled } from '../java/wasmJvmLoader';
+import { initWebView2WasmFromUrl, isWebView2WasmEnabled } from '../webview2/wasmWebview2Loader';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -106,6 +112,9 @@ export const OS_WASM_PATHS = {
 	fs: '/vibedos-wasm/vibe-fs.wasm',
 	ntobj: '/vibedos-wasm/vibe-ntobj.wasm',
 	winnet: '/vibedos-wasm/vibe-winnet.wasm',
+	win16: '/vibedos-wasm/vibe-win16.wasm',
+	jvm: '/vibedos-wasm/vibe-jvm.wasm',
+	webview2: '/vibedos-wasm/vibe-webview2.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
@@ -180,6 +189,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		fs: isFsWasmEnabled(),
 		ntobj: isNtObjWasmEnabled(),
 		winnet: isWinNetWasmEnabled(),
+		win16: isWin16WasmEnabled(),
+		jvm: isJvmWasmEnabled(),
+		webview2: isWebView2WasmEnabled(),
 	};
 
 	const result: OsWasmInitResult = {
@@ -217,6 +229,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		fs: false,
 		ntobj: false,
 		winnet: false,
+		win16: false,
+		jvm: false,
+		webview2: false,
 	};
 
 	const keys = Object.keys(enabled) as OsWasmModuleKey[];
@@ -265,6 +280,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		fs: enabled.fs ? initFsWasmFromUrl(urlFor('fs')).then((v) => v !== null) : Promise.resolve(false),
 		ntobj: enabled.ntobj ? initNtObjWasmFromUrl(urlFor('ntobj')).then((v) => v !== null) : Promise.resolve(false),
 		winnet: enabled.winnet ? initWinNetWasmFromUrl(urlFor('winnet')).then((v) => v !== null) : Promise.resolve(false),
+		win16: enabled.win16 ? initWin16WasmFromUrl(urlFor('win16')).then((v) => v !== null) : Promise.resolve(false),
+		jvm: enabled.jvm ? initJvmWasmFromUrl(urlFor('jvm')).then((v) => v !== null) : Promise.resolve(false),
+		webview2: enabled.webview2 ? initWebView2WasmFromUrl(urlFor('webview2')).then((v) => v !== null) : Promise.resolve(false),
 	};
 
 	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));
