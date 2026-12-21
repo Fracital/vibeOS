@@ -5101,12 +5101,12 @@ impl MouseEngine {
 				crate::guest_windows::Era::Win16 | crate::guest_windows::Era::Win9x
 			)
 		}) || self.win16_cursor.is_blanked();
-		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
-			|| self.modern_cursor.is_located()
-			|| (root.is_none() && ram.len() >= 768 * 1024 * 1024);
-		// Run NtLogicalCursorSuppressor before WinNt35CursorSuppressor on NT4/2k/XP when root is
-		// None so gasyscur is matched by the NT4/2k/XP suppressor first, and only fall back to
-		// NT 3.51 when neither NtLogicalCursorSuppressor nor ModernCursorSuppressor matched.
+		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61));
+		// Always try NtLogicalCursorSuppressor before ModernCursorSuppressor when root is not
+		// Nt61: Native vibebox boots winxp/winnt4 with 1024 MiB RAM and calls restore with
+		// root=None, so guessing Nt61 from ram.len() >= 768 MiB previously locked out XP/NT4
+		// cursor bitmap blanking. NtLogicalCursorSuppressor validates 32-bit NT4/2k/XP CURSOR
+		// structs and returns 0 on 64-bit winxp-x64 or Win7 Nt61.
 		if !is_legacy_era && !is_modern_nt61 && !self.winnt35_cursor.is_suppressed() {
 			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
 		}
@@ -5162,12 +5162,9 @@ impl MouseEngine {
 				crate::guest_windows::Era::Win16 | crate::guest_windows::Era::Win9x
 			)
 		}) || self.win16_cursor.is_blanked();
-		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61))
-			|| self.modern_cursor.is_located()
-			|| (root.is_none() && ram.len() >= 768 * 1024 * 1024);
-		// Run NtLogicalCursorSuppressor before WinNt35CursorSuppressor on NT4/2k/XP when root is
-		// None so gasyscur is matched by the NT4/2k/XP suppressor first, and only fall back to
-		// NT 3.51 when neither NtLogicalCursorSuppressor nor ModernCursorSuppressor matched.
+		let is_modern_nt61 = root.is_some_and(|r| matches!(r.era, crate::guest_windows::Era::Nt61));
+		// Always try NtLogicalCursorSuppressor before ModernCursorSuppressor when root is not
+		// Nt61 so 1024 MiB XP/NT4 restores with root=None still blank gasyscur bitmaps.
 		if !is_legacy_era && !is_modern_nt61 && !self.winnt35_cursor.is_suppressed() {
 			self.nt_logical_cursor.sync(ram, root, cpu_cr3, cpu_pae, active);
 		}

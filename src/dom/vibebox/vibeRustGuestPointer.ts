@@ -12,6 +12,7 @@ import {
 	WIN2K_LOGICAL_CURSOR_LAYOUT,
 	Win16GuestCursorState,
 	XP_CURSOR_LAYOUT,
+	XP_LOGICAL_CURSOR_LAYOUT,
 } from './core/guestCursorState';
 
 export interface RustPointerCore {
@@ -200,6 +201,40 @@ export class RustGuestPointer {
 			// Record CR3 even while halted in ntoskrnl idle loop so session lookups work on tick 0.
 			this.xpCursor.noteCr3(this.core.reg(REG_CR3));
 			shape = this.xpCursor.read(ram, cr4, target.addr);
+			// Blank XP win32k system cursor bitmaps (0xbf800000 range) and custom cursors so
+			// win32k cannot paint a duplicate software cursor into the framebuffer.
+			this.ntCursor.setLayout(XP_LOGICAL_CURSOR_LAYOUT);
+			this.ntCursor.noteCr3(this.core.reg(REG_CR3));
+			this.ntCursor.read(ram, cr4, target.addr);
+			if (this.hostDomCursorActive) {
+				this.ntCursor.blankSystemCursors(ram, cr4);
+				if (shape && shape.name === null && shape.level >= 0) {
+					const custom = this.ntCursor.blankActiveCustomCursor(ram, cr4);
+					if (custom) {
+						const key = `ntcustom|xp|${custom.handle}|${custom.width}x${custom.height}|${custom.hotX},${custom.hotY}`;
+						if (key === this.lastShapeKey) return null;
+						this.lastShapeKey = key;
+						return {
+							type: 'cursorImage',
+							id: custom.handle,
+							width: custom.width,
+							height: custom.height,
+							hotX: custom.hotX,
+							hotY: custom.hotY,
+							rgba: custom.rgba.slice(),
+						};
+					}
+				}
+			} else {
+				this.ntCursor.restoreSystemCursors(ram, cr4);
+			}
+			// Match vibeDosWorkerEntry.ts and rust/crates/vibe-dev/src/mouse.rs: keep
+			// iCursorLevel >= 0 when gasyscur bitmaps are blanked so win32k calls GreSetPointer.
+			this.xpCursor.syncCursorLevelSuppression(
+				ram,
+				cr4,
+				this.hostDomCursorActive && !this.ntCursor.hasBlankedCursors()
+			);
 		} else if (target.kind === 'winnt4-user' || target.kind === 'winnt-win32k') {
 			set = target.kind === 'winnt4-user' ? 'nt4' : 'win2k';
 			this.ntCursor.setLayout(target.kind === 'winnt4-user' ? NT4_LOGICAL_CURSOR_LAYOUT : WIN2K_LOGICAL_CURSOR_LAYOUT);
