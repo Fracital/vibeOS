@@ -186,24 +186,24 @@ test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypass
 	}
 });
 
-test('createVmSession routes Windows XP to zero-emulation VibeNativeWinSession and other browser Windows VMs to VibeDosSession', () => {
+test('createVmSession routes Windows XP and other browser Windows VMs to real VibeDosSession by default', () => {
 	const vmsByPreset = new Map(vibeBoxStore.getVms().map((vm) => [vm.presetKey, vm]));
 	const xp = vmsByPreset.get('vibedos-winxp');
 	assert.ok(xp, 'missing preset vibedos-winxp');
-	assert.equal(shouldPreferNativeWasmOs(xp), true, 'expected vibedos-winxp to default to zero-emulation VibeNativeWinSession');
-	assert.ok(createVmSession(xp) instanceof VibeNativeWinSession, 'expected vibedos-winxp to create VibeNativeWinSession by default in browser');
+	assert.equal(shouldPreferNativeWasmOs(xp), false, 'expected vibedos-winxp to boot real Windows XP by default');
+	assert.ok(createVmSession(xp) instanceof VibeDosSession, 'expected vibedos-winxp to create VibeDosSession by default in browser');
 
 	const xp64 = vmsByPreset.get('vibedos-winxp-x64') ?? { ...xp, id: 'test-xp-x64', presetKey: 'vibedos-winxp-x64' };
-	assert.equal(shouldPreferNativeWasmOs(xp64), true, 'expected vibedos-winxp-x64 to default to zero-emulation VibeNativeWinSession');
-	assert.ok(createVmSession(xp64) instanceof VibeNativeWinSession, 'expected vibedos-winxp-x64 to create VibeNativeWinSession by default in browser');
+	assert.equal(shouldPreferNativeWasmOs(xp64), false, 'expected vibedos-winxp-x64 to boot real Windows XP x64 by default');
+	assert.ok(createVmSession(xp64) instanceof VibeDosSession, 'expected vibedos-winxp-x64 to create VibeDosSession by default in browser');
 
-	// Opt-out via vibebox.forceX86Emulation=1 restores x86 emulation for Windows XP.
-	localStorage.setItem('vibebox.forceX86Emulation', '1');
+	// Opt-in via vibebox.nativeWasmOs.force=1 enables VibeNativeWinSession for Windows XP.
+	localStorage.setItem('vibebox.nativeWasmOs.force', '1');
 	try {
-		assert.equal(shouldPreferNativeWasmOs(xp), false);
-		assert.ok(createVmSession(xp) instanceof VibeDosSession);
+		assert.equal(shouldPreferNativeWasmOs(xp), true);
+		assert.ok(createVmSession(xp) instanceof VibeNativeWinSession);
 	} finally {
-		localStorage.removeItem('vibebox.forceX86Emulation');
+		localStorage.removeItem('vibebox.nativeWasmOs.force');
 	}
 
 	const windowsJitPresets = [
