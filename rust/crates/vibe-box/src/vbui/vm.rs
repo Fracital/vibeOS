@@ -363,6 +363,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let (mut last_w, mut last_h) = (0u32, 0u32);
 	let mut last_sent_buttons: u8 = 0;
 	let mut last_cursor: Option<&'static str> = None;
+	let mut black_guard = ResizeBlackGuard::default();
 	let mut last_status = Instant::now();
 	let mut tracker = ProfileTracker::new();
 	let mut prof = ProfileState { vm_title: o.title.clone(), engine_name: e.name().to_string(), cpus: o.cpus, ..Default::default() };
@@ -571,7 +572,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 				post(&app, &vm, "cursor", &format!("\"cursor\":{}", json::quote(css)));
 			}
 		}
-		if w > 0 && h > 0 {
+		if w > 0 && h > 0 && black_guard.should_present(frame_is_all_black(&px, w, h), Instant::now()) {
 			if (w, h) != (last_w, last_h) {
 				(last_w, last_h) = (w, h);
 				surface.resize(w, h);
@@ -615,5 +616,90 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 		if spent < frame {
 			std::thread::sleep(frame - spent);
 		}
+	}
+}
+
+/// Returns true when every RGB pixel in the active w x h frame is zero.
+/// Short-circuits on the first non-black pixel.
+fn frame_is_all_black(px: &[u32], w: u32, h: u32) -> bool {
+	if w == 0 || h == 0 {
+		return true;
+	}
+	let n = (w as usize).saturating_mul(h as usize).min(px.len());
+	px[..n].iter().all(|&p| (p & 0x00FF_FFFF) == 0)
+}
+
+/// Holds the last painted frame across transient all-black frames emitted during
+/// guest display mode switches (BGA off/on + cleared VRAM) so the UI does not
+/// flash black or report a resized frame before the guest repaints.
+pub(crate) struct ResizeBlackGuard {
+	have_nonblack: bool,
+	black_since: Option<Instant>,
+	grace: Duration,
+}
+
+impl Default for ResizeBlackGuard {
+	fn default() -> Self {
+		Self {
+			have_nonblack: false,
+			black_since: None,
+			grace: Duration::from_millis(2500),
+		}
+	}
+}
+
+impl ResizeBlackGuard {
+	pub(crate) fn should_present(&mut self, all_black: bool, now: Instant) -> bool {
+		if !all_black {
+			self.have_nonblack = true;
+			self.black_since = None;
+			return true;
+		}
+		if !self.have_nonblack {
+			return true;
+		}
+		let since = *self.black_since.get_or_insert(now);
+		now.saturating_duration_since(since) >= self.grace
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn frame_is_all_black_checks_rgb_and_bounds() {
+		assert!(frame_is_all_black(&[], 0, 0));
+		assert!(frame_is_all_black(&[], 4, 4));
+		assert!(frame_is_all_black(&[0x0000_0000, 0xFF00_0000], 2, 1));
+		assert!(!frame_is_all_black(&[0xFF00_0000, 0x0000_0001], 2, 1));
+		assert!(frame_is_all_black(&[0x0000_0000, 0x00FF_FFFF], 1, 1));
+	}
+
+	#[test]
+	fn resize_black_guard_holds_transient_black_then_releases() {
+		let t0 = Instant::now();
+		let mut guard = ResizeBlackGuard::default();
+
+		// Before any painted frame arrives, black boot frames pass through.
+		assert!(guard.should_present(true, t0));
+
+		// First painted frame arms the guard.
+		let t1 = t0 + Duration::from_millis(100);
+		assert!(guard.should_present(false, t1));
+
+		// Transient black frames during mode switch are suppressed within grace.
+		let t2 = t1 + Duration::from_millis(50);
+		assert!(!guard.should_present(true, t2));
+		assert!(!guard.should_present(true, t2 + Duration::from_millis(2499)));
+
+		// After grace expires (e.g. genuine power-off), black is presented.
+		assert!(guard.should_present(true, t2 + Duration::from_millis(2500)));
+
+		// A painted frame resets the timer immediately.
+		let t3 = t2 + Duration::from_millis(3000);
+		assert!(guard.should_present(false, t3));
+		assert!(!guard.should_present(true, t3 + Duration::from_millis(10)));
+		assert!(guard.should_present(false, t3 + Duration::from_millis(20)));
 	}
 }
