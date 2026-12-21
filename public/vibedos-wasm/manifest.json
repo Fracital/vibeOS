@@ -20,6 +20,7 @@
 	"/vibedos-wasm/vibe-explorer.wasm": "8ad8caaaef56",
 	"/vibedos-wasm/vibe-font.wasm": "18f6d386a05b",
 	"/vibedos-wasm/vibe-freecell.wasm": "d0dd09186d15",
+	"/vibedos-wasm/vibe-fs.wasm": "ac22b31ab4b9",
 	"/vibedos-wasm/vibe-gdi.wasm": "b44b352b1d44",
 	"/vibedos-wasm/vibe-gfx.wasm": "6fbcd1742ec1",
 	"/vibedos-wasm/vibe-hot.wasm": "4374228b48f5",
@@ -35,6 +36,7 @@
 	"/vibedos-wasm/vibe-native-win.wasm": "651e16db5d01",
 	"/vibedos-wasm/vibe-ne.wasm": "f849b7193b07",
 	"/vibedos-wasm/vibe-notepad.wasm": "84e3d4c67591",
+	"/vibedos-wasm/vibe-ntobj.wasm": "6d6ce080e284",
 	"/vibedos-wasm/vibe-osk.wasm": "892f7ebcc236",
 	"/vibedos-wasm/vibe-pe.wasm": "dacb9a790975",
 	"/vibedos-wasm/vibe-pngenc.wasm": "25c28339be31",
@@ -53,6 +55,7 @@
 	"/vibedos-wasm/vibe-win31.wasm": "94c34d58bd0e",
 	"/vibedos-wasm/vibe-win95-shell.wasm": "f9eed25918b7",
 	"/vibedos-wasm/vibe-winmine.wasm": "adb8f4a2a0f9",
+	"/vibedos-wasm/vibe-winnet.wasm": "01a0cddc61ec",
 	"/vibedos-wasm/vibe-winver.wasm": "c976f32fff04",
 	"/vibedos-wasm/vibe-wmplayer.wasm": "94b9505d4e21",
 	"/vibedos-wasm/vibe-wordpad.wasm": "d863be1cb237"

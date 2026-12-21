@@ -59,6 +59,16 @@ import {
 	type VibeDosBugCheck,
 } from './vibeExeCoExecutor';
 import { resolveXpAppRoute, type XpAppRoute } from './xpWasmAppRouter';
+import { ComWebViewDomHost } from './comWebViewHost';
+import { InprocServerActivator, type InprocServerHost } from '../../nt/com/inprocServer';
+import type { GuestMemory } from '../../nt/x86hle/memory';
+import {
+	encodeStompProxyUrl,
+	registerWebViewComShims,
+	type ComClientRect,
+	type WebViewComHostBridge,
+	type WebViewComRegistry,
+} from '../../nt/com/webViewComShim';
 
 export type WinCursorEraSet = 'win31' | 'win9x' | 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
 
@@ -1804,6 +1814,22 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	private cachedBundleIndex: AppBundleIndex | null = null;
 	private cachedAppIconManifest: AppIconManifest | null = null;
 	private compositor: WindowCompositorLayer | null = null;
+	private comWebViewHost: WebViewComHostBridge | null = null;
+	private comWebViewHostOwned = false;
+	private comWebViewRegistry: WebViewComRegistry | null = null;
+	private comActivator: InprocServerActivator | null = null;
+	private readonly mountedWebViews = new Map<
+		number,
+		{
+			viewId: number;
+			exe: string;
+			kind: 'webbrowser2' | 'webview2' | 'supermium';
+			url: string;
+			proxiedUrl: string;
+			rect: ComClientRect;
+		}
+	>();
+	private nextComWebViewId = 1;
 	private readonly trackedElectronWindows = new Map<string, ElectronWindowsHandle>();
 	private readonly statusDecoder = new TextDecoder();
 	private readonly systemAudio: WinSystemAudio;
@@ -2986,6 +3012,117 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		return resolveXpAppRoute(exeName);
 	}
 
+	attachComWebViewHost(host: WebViewComHostBridge, owned = false): void {
+		if (this.comWebViewHost && this.comWebViewHostOwned && this.comWebViewHost instanceof ComWebViewDomHost) {
+			this.comWebViewHost.dispose();
+		}
+		this.comWebViewRegistry?.disposeAll();
+		this.comWebViewHost = host;
+		this.comWebViewHostOwned = owned;
+		const nativeComHost: InprocServerHost = {
+			mem: null as unknown as GuestMemory,
+			queryString: () => null,
+			expandEnv: (text: string) => text,
+			loadLibrary: async () => 0,
+			realProcAddress: () => 0,
+			invokeStdcall: async () => 0,
+		};
+		this.comActivator = new InprocServerActivator(nativeComHost);
+		this.comWebViewRegistry = registerWebViewComShims(this.comActivator, host);
+	}
+
+	getComWebViewHost(): WebViewComHostBridge | null {
+		return this.comWebViewHost;
+	}
+
+	getComWebViewRegistry(): WebViewComRegistry | null {
+		return this.comWebViewRegistry;
+	}
+
+	getMountedWebViews(): ReadonlyArray<{
+		viewId: number;
+		exe: string;
+		kind: 'webbrowser2' | 'webview2' | 'supermium';
+		url: string;
+		proxiedUrl: string;
+		rect: ComClientRect;
+	}> {
+		return [...this.mountedWebViews.values()];
+	}
+
+	closeComWebView(viewId: number): void {
+		if (!this.mountedWebViews.delete(viewId)) return;
+		this.comWebViewHost?.onClose?.(viewId);
+	}
+
+	closeAllComWebViews(): void {
+		for (const viewId of [...this.mountedWebViews.keys()]) {
+			this.closeComWebView(viewId);
+		}
+	}
+
+	mountComWebViewForApp(
+		exeName: string,
+		opts?: { url?: string; hwnd?: number; rect?: ComClientRect }
+	): {
+		viewId: number;
+		exe: string;
+		kind: 'webbrowser2' | 'webview2' | 'supermium';
+		url: string;
+		proxiedUrl: string;
+		rect: ComClientRect;
+	} | null {
+		const route = resolveXpAppRoute(exeName);
+		if (route.mode !== 'wasm') return null;
+
+		let kind: 'webbrowser2' | 'webview2' | 'supermium' | null = null;
+		let defaultUrl = 'https://www.google.com/';
+		switch (route.exe) {
+			case 'iexplore.exe':
+				kind = 'webbrowser2';
+				defaultUrl = 'https://www.google.com/';
+				break;
+			case 'claude.exe':
+				kind = 'webview2';
+				defaultUrl = 'https://claude.ai/';
+				break;
+			case 'antigravity.exe':
+				kind = 'webview2';
+				defaultUrl = 'https://antigravity.google/';
+				break;
+			case 'vscode.exe':
+			case 'code.exe':
+				kind = 'webview2';
+				defaultUrl = 'https://vscode.dev/';
+				break;
+			case 'supermium.exe':
+				kind = 'supermium';
+				defaultUrl = 'https://www.google.com/';
+				break;
+			default:
+				return null;
+		}
+
+		if (!this.comWebViewHost) return null;
+		const viewId = this.nextComWebViewId++;
+		const hwnd = opts?.hwnd ?? (0x0002_0000 | (viewId & 0xffff));
+		const rect: ComClientRect = opts?.rect
+			? { ...opts.rect }
+			: {
+					x: 64,
+					y: 54,
+					width: Math.max(320, this.width - 128),
+					height: Math.max(240, this.height - 134),
+				};
+		const url = opts?.url?.trim() || defaultUrl;
+		const proxiedUrl = encodeStompProxyUrl(url);
+		this.comWebViewHost.onCreate?.(viewId, kind, hwnd, rect);
+		this.comWebViewHost.onNavigate?.(viewId, url, proxiedUrl);
+		const record = { viewId, exe: route.exe, kind, url, proxiedUrl, rect };
+		this.mountedWebViews.set(viewId, record);
+		return record;
+	}
+
 	private launchNativeCommandSync(cmd: string): number {
 		if (!this.wasm || !this.handle || !cmd) return -1;
 		const appRoute = resolveXpAppRoute(cmd);
@@ -2998,6 +3135,9 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			const pid = this.wasm.vibe_native_win_launch(this.handle, ptr, encoded.length);
 			if (pid >= 0) {
 				this.recordHotResumeAppLaunch(cmd);
+				if (appRoute.mode === 'wasm') {
+					this.mountComWebViewForApp(cmd, { hwnd: pid > 0 ? pid : undefined });
+				}
 			}
 			this.paintFrame(false);
 			if (appRoute.mode === 'emulate') {
@@ -3752,10 +3892,28 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			},
 		});
 
+		if (!this.comWebViewHost && typeof document !== 'undefined') {
+			const domHost = new ComWebViewDomHost(container, {
+				guestWidth: this.width,
+				guestHeight: this.height,
+				viewportWidth: container.clientWidth || this.width,
+				viewportHeight: container.clientHeight || this.height,
+			});
+			this.attachComWebViewHost(domHost, true);
+		}
+
 		let ro: ResizeObserver | null = null;
 		if (typeof ResizeObserver !== 'undefined') {
 			ro = new ResizeObserver(() => {
 				this.compositor?.updateLayout();
+				if (this.comWebViewHost instanceof ComWebViewDomHost) {
+					this.comWebViewHost.updateViewportMetrics({
+						guestWidth: this.width,
+						guestHeight: this.height,
+						viewportWidth: container.clientWidth || this.width,
+						viewportHeight: container.clientHeight || this.height,
+					});
+				}
 			});
 			ro.observe(canvas);
 		}
@@ -3764,6 +3922,15 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			detachWindowDrag();
 			ro?.disconnect();
 			this.forwardNativePointer = null;
+			this.closeAllComWebViews();
+			this.comWebViewRegistry?.disposeAll();
+			this.comWebViewRegistry = null;
+			this.comActivator = null;
+			if (this.comWebViewHostOwned && this.comWebViewHost instanceof ComWebViewDomHost) {
+				this.comWebViewHost.dispose();
+			}
+			this.comWebViewHost = null;
+			this.comWebViewHostOwned = false;
 			this.compositor?.dispose();
 			this.compositor = null;
 			window.removeEventListener('keydown', keydown, true);
@@ -3854,6 +4021,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		this.cancelPendingMove();
 		this.buttons = 0;
 		this.keyTracker.releaseAll();
+		this.closeAllComWebViews();
 		this.exeCoExecutor.setEnabled(false);
 		this.exeCoExecutor.setEnabled(this.exeReplacementDefault);
 		void this.clearPersistedNativeSnapshot();

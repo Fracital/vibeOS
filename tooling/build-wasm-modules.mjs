@@ -4,12 +4,47 @@
 // Set VIBEOS_SKIP_WASM_BUILD=1 to bypass all builds.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripWasmNameSectionInPlace } from './strip-wasm-name.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const forceRebuild = process.argv.includes('--force') || process.env.VIBEOS_FORCE_WASM_BUILD === '1';
+
+function newestMtimeMs(targetPath) {
+	if (!existsSync(targetPath)) return 0;
+	const st = statSync(targetPath);
+	if (!st.isDirectory()) return st.mtimeMs;
+	let max = st.mtimeMs;
+	for (const entry of readdirSync(targetPath, { withFileTypes: true })) {
+		const sub = newestMtimeMs(join(targetPath, entry.name));
+		if (sub > max) max = sub;
+	}
+	return max;
+}
+
+function resolveCrateDir(mod) {
+	if (mod.args && mod.args[0]) return join(root, 'rust/crates', mod.args[0]);
+	if (mod.name === 'vibe-explorer.wasm') return join(root, 'src/nt/explorer/wasm');
+	if (mod.name === 'vibe-regf.wasm') return join(root, 'src/nt/regf/wasm');
+	const stem = mod.name.replace(/\.wasm$/, '');
+	const candidate = join(root, 'rust/crates', `${stem}-wasm`);
+	if (existsSync(candidate)) return candidate;
+	const exact = join(root, 'rust/crates', stem);
+	if (existsSync(exact)) return exact;
+	return null;
+}
+
+function isUpToDate(mod, scriptPath) {
+	const outPath = join(root, 'public/vibedos-wasm', mod.name);
+	if (!existsSync(outPath)) return false;
+	const outMtime = statSync(outPath).mtimeMs;
+	if (newestMtimeMs(scriptPath) > outMtime) return false;
+	const crateDir = resolveCrateDir(mod);
+	if (!crateDir) return false;
+	return newestMtimeMs(crateDir) <= outMtime;
+}
 
 if (process.env.VIBEOS_SKIP_WASM_BUILD === '1') {
 	console.log('[build-wasm-modules] VIBEOS_SKIP_WASM_BUILD=1, skipping WASM module builds.');
@@ -247,6 +282,24 @@ const modules = [
 		checkMissingTool: checkRustWasmTarget,
 	},
 	{
+		name: 'vibe-fs.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-fs-wasm', 'vibe-fs.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-ntobj.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-ntobj-wasm', 'vibe-ntobj.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-winnet.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-winnet-wasm', 'vibe-winnet.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
 		name: 'vibe-ne.wasm',
 		script: 'tooling/build-vibe-ne-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,
@@ -357,12 +410,17 @@ const modules = [
 
 let built = 0;
 let skipped = 0;
+let upToDate = 0;
 
 for (const mod of modules) {
 	const scriptPath = join(root, mod.script);
 	if (!existsSync(scriptPath)) {
 		console.warn(`[build-wasm-modules] warning: missing script ${mod.script}, skipping ${mod.name}`);
 		skipped += 1;
+		continue;
+	}
+	if (!forceRebuild && isUpToDate(mod, scriptPath)) {
+		upToDate += 1;
 		continue;
 	}
 	const missingTool = mod.checkMissingTool();
@@ -377,7 +435,7 @@ for (const mod of modules) {
 	built += 1;
 }
 
-console.log(`[build-wasm-modules] done: built=${built} skipped=${skipped}`);
+console.log(`[build-wasm-modules] done: built=${built} upToDate=${upToDate} skipped=${skipped}`);
 
 const coreWasmPath = join(root, 'public/vibedos-wasm/vibe-core.wasm');
 if (existsSync(coreWasmPath)) {

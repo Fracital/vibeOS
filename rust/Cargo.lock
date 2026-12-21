@@ -2629,6 +2629,10 @@ name = "vibe-freecell-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-fs-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-gdi-wasm"
 version = "0.1.0"
 
@@ -2780,6 +2784,10 @@ name = "vibe-notepad-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-ntobj-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-ntvdm"
 version = "0.1.0"
 
@@ -2866,6 +2874,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vibe-winmine-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-winnet-wasm"
 version = "0.1.0"
 
 [[package]]

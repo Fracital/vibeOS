@@ -30,6 +30,9 @@
 // - vibe-moviemk.wasm (Movie Maker timeline/clip/transition state machine)
 // - vibe-wmplayer.wasm (Windows Media Player playlist/EQ/visualizer)
 // - vibe-html-tok.wasm (HTML/CSS tokenizer & selector matcher)
+// - vibe-fs.wasm (FAT12/16/32, NTFS, ISO9660 parser)
+// - vibe-ntobj.wasm (NT object path normalizer & handle table)
+// - vibe-winnet.wasm (WinINet URL parser & HTTP chunked decoder)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
@@ -63,6 +66,9 @@ import { initStdioWasmFromUrl, isStdioWasmEnabled } from '../stdio/wasmStdioLoad
 import { initMoviemkWasmFromUrl, isMoviemkWasmEnabled } from '../moviemk/wasmMoviemkLoader';
 import { initWmplayerWasmFromUrl, isWmplayerWasmEnabled } from '../wmplayer/wasmWmplayerLoader';
 import { initHtmlTokWasmFromUrl, isHtmlTokWasmEnabled } from '../html/wasmHtmlTokLoader';
+import { initFsWasmFromUrl, isFsWasmEnabled } from '../fs/wasmFsLoader';
+import { initNtObjWasmFromUrl, isNtObjWasmEnabled } from '../ntobj/wasmNtObjLoader';
+import { initWinNetWasmFromUrl, isWinNetWasmEnabled } from '../winnet/wasmWinNetLoader';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -97,6 +103,9 @@ export const OS_WASM_PATHS = {
 	moviemk: '/vibedos-wasm/vibe-moviemk.wasm',
 	wmplayer: '/vibedos-wasm/vibe-wmplayer.wasm',
 	htmlTok: '/vibedos-wasm/vibe-html-tok.wasm',
+	fs: '/vibedos-wasm/vibe-fs.wasm',
+	ntobj: '/vibedos-wasm/vibe-ntobj.wasm',
+	winnet: '/vibedos-wasm/vibe-winnet.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
@@ -168,6 +177,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		moviemk: isMoviemkWasmEnabled(),
 		wmplayer: isWmplayerWasmEnabled(),
 		htmlTok: isHtmlTokWasmEnabled(),
+		fs: isFsWasmEnabled(),
+		ntobj: isNtObjWasmEnabled(),
+		winnet: isWinNetWasmEnabled(),
 	};
 
 	const result: OsWasmInitResult = {
@@ -202,6 +214,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		moviemk: false,
 		wmplayer: false,
 		htmlTok: false,
+		fs: false,
+		ntobj: false,
+		winnet: false,
 	};
 
 	const keys = Object.keys(enabled) as OsWasmModuleKey[];
@@ -247,6 +262,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		moviemk: enabled.moviemk ? initMoviemkWasmFromUrl(urlFor('moviemk')).then((v) => v !== null) : Promise.resolve(false),
 		wmplayer: enabled.wmplayer ? initWmplayerWasmFromUrl(urlFor('wmplayer')).then((v) => v !== null) : Promise.resolve(false),
 		htmlTok: enabled.htmlTok ? initHtmlTokWasmFromUrl(urlFor('htmlTok')).then((v) => v !== null) : Promise.resolve(false),
+		fs: enabled.fs ? initFsWasmFromUrl(urlFor('fs')).then((v) => v !== null) : Promise.resolve(false),
+		ntobj: enabled.ntobj ? initNtObjWasmFromUrl(urlFor('ntobj')).then((v) => v !== null) : Promise.resolve(false),
+		winnet: enabled.winnet ? initWinNetWasmFromUrl(urlFor('winnet')).then((v) => v !== null) : Promise.resolve(false),
 	};
 
 	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));

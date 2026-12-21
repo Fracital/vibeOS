@@ -26,7 +26,7 @@
 //    given, the surrounding text; covered hits are listed on every run, and
 //    --strict fails on them too.
 import { spawnSync } from 'node:child_process';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -324,13 +324,53 @@ export const runGate = async (dirArg, options = {}) => {
 	log(`leak-gate: ${result.inventory.js} served scripts: ${inventory.vm.length} VM, ${inventory.exempt.length} literal pool by no_vm_globs, ${inventory.verbatim.length} verbatim, ${inventory.literals.length} literal-pool fallback, ${inventory.unprotected.length} unprotected; ${inventory.inlineScripts} inline HTML scripts, ${inventory.inlineVm} VM`);
 
 	// 3. canary scan of every served file
+	// Cache clean scans of large immutable binary assets (> 1 MiB) keyed by (rulesHash, size, mtimeMs, sha256).
+	// Every text/script/HTML/CSS/JSON/MD file and every file <= 1 MiB is always scanned fresh.
 	const {canaries, watch, exposures} = await loadCanaries(canaryPath);
 	const matcher = buildMatcher([...canaries, ...watch]);
+	const cachePath = process.env.VIBEOS_LEAK_CACHE || '/home/dev/.cache/vibeos-leak-gate-cache.json';
+	const immutableBinaryExt = /\.(?:vab|vds\.br|wasm|iso|exe)$/i;
+	const immutableMinBytes = 1024 * 1024;
+	const rulesHash = sha256(Buffer.concat([
+		await readFile(canaryPath),
+		existsSync(configPath) ? await readFile(configPath) : Buffer.alloc(0),
+		Buffer.from(version.text),
+	]));
+	let scanCache = {rulesHash, files: {}};
+	let cacheDirty = false;
+	let cacheHits = 0;
+	try{
+		if(existsSync(cachePath)){
+			const parsed = JSON.parse(await readFile(cachePath, 'utf8'));
+			if(parsed && parsed.rulesHash === rulesHash && parsed.files && typeof parsed.files === 'object'){
+				scanCache = parsed;
+			}
+		}
+	}catch{
+		scanCache = {rulesHash, files: {}};
+	}
+	const nextCacheFiles = {};
 	const leaks = [];
 	const covered = [];
 	let scannedBytes = 0;
 	for(const path of files){
-		const bytes = await readFile(join(dir, path));
+		const fullPath = join(dir, path);
+		const kept = verbatim.find((item) => item.file === path);
+		const canCache = !kept && immutableBinaryExt.test(path);
+		let fileStat = null;
+		if(canCache){
+			fileStat = await stat(fullPath);
+			if(fileStat.size > immutableMinBytes){
+				const prev = scanCache.files[path];
+				if(prev && prev.size === fileStat.size && prev.mtimeMs === fileStat.mtimeMs && prev.sha256){
+					nextCacheFiles[path] = prev;
+					scannedBytes += fileStat.size;
+					cacheHits++;
+					continue;
+				}
+			}
+		}
+		const bytes = await readFile(fullPath);
 		scannedBytes += bytes.length;
 		const text = bytes.toString('latin1');
 		const hits = scanText(text, matcher);
@@ -348,7 +388,7 @@ export const runGate = async (dirArg, options = {}) => {
 				}
 			}
 		}
-		const kept = verbatim.find((item) => item.file === path);
+		let cleanForCache = canCache && bytes.length > immutableMinBytes && hits.length === 0;
 		for(const hit of hits){
 			const where = `${path}: ${JSON.stringify(hit.item.value)} (${hit.form})`;
 			if(kept){
@@ -357,6 +397,7 @@ export const runGate = async (dirArg, options = {}) => {
 			}
 			if(hit.item.kind === 'canary'){
 				leaks.push(`${where}, canary: ${hit.item.reason}`);
+				cleanForCache = false;
 				continue;
 			}
 			const exposure = exposures.find((entry) => entry.fileTests.some((test) => test.test(path))
@@ -365,17 +406,33 @@ export const runGate = async (dirArg, options = {}) => {
 			if(exposure){
 				exposure.used++;
 				covered.push({path, value: hit.item.value, form: hit.form, reason: exposure.reason});
-			}else leaks.push(`${where}, watched name without a matching exposure: ${hit.item.reason}`);
+				cleanForCache = false;
+			}else{
+				leaks.push(`${where}, watched name without a matching exposure: ${hit.item.reason}`);
+				cleanForCache = false;
+			}
+		}
+		if(cleanForCache && fileStat){
+			nextCacheFiles[path] = {size: fileStat.size, mtimeMs: fileStat.mtimeMs, sha256: sha256(bytes)};
+			cacheDirty = true;
+		}
+	}
+	if(cacheDirty || Object.keys(nextCacheFiles).length !== Object.keys(scanCache.files).length){
+		try{
+			await mkdir(dirname(cachePath), {recursive: true});
+			await writeFile(cachePath, JSON.stringify({rulesHash, files: nextCacheFiles}));
+		}catch{
+			// Non-fatal cache write failure.
 		}
 	}
 	const coveredSummary = [...covered.reduce((map, hit) => {
 		const key = `${hit.path}: ${hit.value}`;
 		return map.set(key, {...hit, count: (map.get(key)?.count ?? 0) + 1});
 	}, new Map()).values()];
-	result.scan = {files: files.length, bytes: scannedBytes, canaries: canaries.length, watch: watch.length, leaks, covered: coveredSummary};
+	result.scan = {files: files.length, bytes: scannedBytes, cacheHits, canaries: canaries.length, watch: watch.length, leaks, covered: coveredSummary};
 	failures.push(...leaks);
 	if(options.strict)for(const hit of coveredSummary)failures.push(`--strict: ${hit.path}: ${JSON.stringify(hit.value)} x${hit.count} (${hit.reason})`);
-	log(`leak-gate: scanned ${files.length} served files (${(scannedBytes / 1024 / 1024).toFixed(1)} MiB) for ${canaries.length} canaries and ${watch.length} watched names: ${leaks.length} leaks, ${coveredSummary.length} documented exposures (${covered.length} hits)`);
+	log(`leak-gate: scanned ${files.length} served files (${(scannedBytes / 1024 / 1024).toFixed(1)} MiB, ${cacheHits} immutable cached) for ${canaries.length} canaries and ${watch.length} watched names: ${leaks.length} leaks, ${coveredSummary.length} documented exposures (${covered.length} hits)`);
 	for(const hit of coveredSummary)log(`leak-gate:   exposure ${hit.path}: ${JSON.stringify(hit.value)} x${hit.count} (${hit.reason})`);
 
 	result.failures = failures;
