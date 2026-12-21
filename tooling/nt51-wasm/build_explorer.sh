@@ -13,12 +13,20 @@ mkdir -p "${OBJ_DIR}"
 ln -sf "${NT51}/public/sdk/inc/schemadef.h" "${OUT_DIR}/sdk_overlay/SchemaDef.h"
 # Align g_fCleanBoot linkage between runonce.h and cabinet.h without editing NT5.1.
 sed 's/^extern BOOL g_fCleanBoot;/#ifdef __cplusplus\nextern "C" BOOL g_fCleanBoot;\n#else\nextern BOOL g_fCleanBoot;\n#endif/' "${NT51}/shell/inc/runonce.h" > "${OUT_DIR}/sdk_overlay/runonce.h"
-# Inject shlapip.h (NISP_*) and shlwapi.h (QITAB) into an overlay copy of cabinet.h.
+# Stage explorer_src with symlinks so #include "cabinet.h" resolves to our patched overlay.
+EXP_SRC="${OUT_DIR}/explorer_src"
+rm -rf "${EXP_SRC}"
+mkdir -p "${EXP_SRC}"
+for hf in "${EXP}"/*.h "${EXP}"/*.c "${EXP}"/*.cpp; do
+  ln -sf "${hf}" "${EXP_SRC}/$(basename "${hf}")"
+done
+# Inject shlwapi.h (QITAB) and shlapip.h (NISP_*) and align g_fCleanBoot linkage.
+rm -f "${EXP_SRC}/cabinet.h"
 {
   cat "${NT51}/shell/explorer/cabinet.h"
   echo '#include <shlwapi.h>'
   echo '#include <shlapip.h>'
-} > "${OUT_DIR}/sdk_overlay/cabinet.h"
+} > "${EXP_SRC}/cabinet.h"
 
 CLANG_INC="$(clang-19 -print-resource-dir)/include"
 
@@ -80,7 +88,7 @@ for f in "${SRCS[@]}"; do
     extra=(-fno-rtti -fno-exceptions)
   fi
   echo "[nt51-explorer] compiling ${f}"
-  if clang-19 "${COMMON_FLAGS[@]}" -iquote "${OUT_DIR}/sdk_overlay" "${extra[@]}" -c "${EXP}/${f}" -o "${OBJ_DIR}/${f%.*}.o"; then
+  if clang-19 "${COMMON_FLAGS[@]}" -iquote "${OUT_DIR}/sdk_overlay" "${extra[@]}" -c "${EXP_SRC}/${f}" -o "${OBJ_DIR}/${f%.*}.o"; then
     echo "  -> OK: ${f}"
     OK+=("${f}")
   else
