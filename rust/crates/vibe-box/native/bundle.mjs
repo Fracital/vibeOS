@@ -59,6 +59,7 @@ const plugin = {
 	},
 };
 
+const buildTimeMs = Number(process.env.VIBEOS_BUILD_TIME_MS) || Date.now();
 const t0 = performance.now();
 const bundle = await rolldown({
 	input: entry,
@@ -66,7 +67,7 @@ const bundle = await rolldown({
 	logLevel: 'warn',
 	treeshake: true,
 	plugins: [plugin],
-	transform: { define: { 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', 'import.meta.env.SSR': 'false', 'import.meta.env.BASE_URL': '"/"', 'import.meta.env.MODE': '"production"', 'import.meta.hot': 'undefined', ...define } },
+	transform: { define: { '__VIBEOS_BUILD_TIME__': String(buildTimeMs), 'import.meta.env.DEV': 'false', 'import.meta.env.PROD': 'true', 'import.meta.env.SSR': 'false', 'import.meta.env.BASE_URL': '"/"', 'import.meta.env.MODE': '"production"', 'import.meta.hot': 'undefined', ...define } },
 });
 const { output } = await bundle.generate({ format: 'iife', codeSplitting: false, sourcemap: false, minify: true });
 await bundle.close();

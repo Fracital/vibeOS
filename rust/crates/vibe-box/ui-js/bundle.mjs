@@ -35,6 +35,7 @@ const SHIMS = {
 };
 
 const isCss = (id) => /\.css(\?.*)?$/.test(id);
+const buildTimeMs = Number(process.env.VIBEOS_BUILD_TIME_MS) || Date.now();
 const t0 = performance.now();
 
 // pass 1: the UI script
@@ -48,6 +49,7 @@ const ui = await rolldown({
 	platform: 'browser',
 	logLevel: 'warn',
 	treeshake: true,
+	transform: { define: { __VIBEOS_BUILD_TIME__: String(buildTimeMs) } },
 	plugins: [
 		{
 			name: 'vibebox-native',

@@ -61,12 +61,19 @@ fn main() {
 		}
 	}
 
+	let build_time_ms = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.unwrap_or_default()
+		.as_millis();
+	println!("cargo:rustc-env=VIBEOS_BUILD_TIME_MS={build_time_ms}");
+
 	if let Some(root) = repo_root {
 		let ui_bundle_script = manifest.join("ui-js/bundle.mjs");
 		if ui_bundle_script.is_file() && root.join("src/dom").is_dir() {
 			let status = Command::new("node")
 				.arg(&ui_bundle_script)
 				.arg(&ui_dir)
+				.env("VIBEOS_BUILD_TIME_MS", build_time_ms.to_string())
 				.current_dir(&root)
 				.status();
 			if !matches!(status, Ok(s) if s.success()) {
@@ -81,6 +88,7 @@ fn main() {
 				.arg(&desktop_bundle_script)
 				.arg(&desktop_entry)
 				.arg(&desktop_js_path)
+				.env("VIBEOS_BUILD_TIME_MS", build_time_ms.to_string())
 				.args([
 					"--define",
 					"__VIBEOS_NATIVE__=true",
