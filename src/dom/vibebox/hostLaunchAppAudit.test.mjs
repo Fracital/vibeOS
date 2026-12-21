@@ -230,6 +230,19 @@ test('short/unprefixed/exe guest aliases resolve cleanly to real apps and NT-ker
 test('suite-qualified display names resolve cleanly without Unknown in-VM app id errors', () => {
 	const vscode = resolveHostLaunchTarget('Visual Studio Code (vibeOS Suite)');
 	assert.deepEqual(vscode, { kind: 'alias', appId: 'vscode' });
+	const vscodeNul = resolveHostLaunchTarget('Visual Studio Code (vibeOS Suite)\0');
+	assert.deepEqual(vscodeNul, { kind: 'alias', appId: 'vscode' });
+	const vscodeDosSuite = resolveHostLaunchTarget('Visual Studio Code (vibeDOS Suite)');
+	assert.deepEqual(vscodeDosSuite, { kind: 'alias', appId: 'vscode' });
 	const supermium = resolveHostLaunchTarget('Supermium (vibeOS Suite)');
 	assert.deepEqual(supermium, { kind: 'alias', appId: 'supermium' });
+	const madonion = resolveHostLaunchTarget('MadOnion 3DMark');
+	assert.equal(madonion?.kind, 'vapp');
+	assert.equal(madonion?.appId, 'vapp-madonion');
+	const madonionSuite = resolveHostLaunchTarget('MadOnion 3DMark (vibeOS Suite)');
+	assert.equal(madonionSuite?.kind, 'vapp');
+	assert.equal(madonionSuite?.appId, 'vapp-madonion');
+	const mark = resolveHostLaunchTarget('3dmark');
+	assert.equal(mark?.kind, 'vapp');
+	assert.equal(mark?.appId, 'vapp-madonion');
 });

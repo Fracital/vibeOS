@@ -545,13 +545,7 @@ export function launchVmRuntime(
 	const initWork = getDesktopWorkarea();
 	const initBootWork = getWindowedBootWorkarea(initWork);
 	const cascadeOffset = (runtimeWindows.size % 6) * 28;
-	const isWinXpX64 =
-		/winxp[-_]?x64/i.test(vm.presetKey ?? '') ||
-		/winxp[-_]?x64/i.test(vm.stateImageUrl ?? '') ||
-		/xp\s*(?:x64|64-bit|professional\s+x64)/i.test(vm.name ?? '');
-	// winxp-x64 has an unhooked 64-bit win32k.sys that ignores or bounces dynamic resize hints
-	// back to 640x480, so keep it fixed-resolution and scale smoothly instead of oscillating.
-	const supportsDynamicGuestResize = !isWinXpX64 && guestSupportsDynamicResize(vm.osFamily, vm.presetKey);
+	const supportsDynamicGuestResize = guestSupportsDynamicResize(vm.osFamily, vm.presetKey);
 
 	const initGuest =
 		session instanceof VibeNativeWinSession
@@ -842,23 +836,15 @@ export function launchVmRuntime(
 			};
 			let lastSyncedCursor: string | null = null;
 			const syncGuestCursorToContainers = (): void => {
-				// On winxp-x64, win32k.sys is 64-bit and not hooked so the guest renders its own
-				// cursor directly into the framebuffer. Hide the host cursor over the viewport
-				// surface so no duplicate/hardcoded cursor overlaps it, while leaving mainWin.element
-				// alone so titlebars, borders, and menus keep the normal host cursor.
-				const cur = isWinXpX64
-					? 'none'
-					: canvasScreen.style.getPropertyValue('cursor') || canvasScreen.style.cursor;
+				const cur = canvasScreen.style.getPropertyValue('cursor') || canvasScreen.style.cursor;
 				if (cur === lastSyncedCursor) return;
 				lastSyncedCursor = cur;
-				if (isWinXpX64) setImportantCursor(canvasScreen, 'none');
 				setImportantCursor(screenEl, cur);
 				setImportantCursor(viewport, cur);
 				setImportantCursor(centralWrap, cur);
-				setImportantCursor(mainWin.element, isWinXpX64 ? '' : cur);
+				setImportantCursor(mainWin.element, cur);
 				setImportantCursor(seamlessCanvas, cur || 'inherit');
 			};
-			if (isWinXpX64) syncGuestCursorToContainers();
 			// Forward pointer moves/clicks on the bottom statusbar chin (whose pointer-events: none
 			// background falls through to mainWin.element) to VibeDosSession with clamped guest coords
 			// so hovering the bottom chin never loses guest mouse activity.

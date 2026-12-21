@@ -77,10 +77,7 @@ function ensureOverlayStyles(): void {
 	min-width: 0;
 	min-height: 0;
 	pointer-events: auto;
-	cursor: default !important;
-}
-.vibebox-invm-window * {
-	cursor: default !important;
+	cursor: default;
 }
 .vibebox-invm-window button,
 .vibebox-invm-window a,
@@ -148,7 +145,7 @@ export function parseCoExecHwndCorrelation(rawAppId: string): {
 	readonly appId: string;
 	readonly expectedHwnd: number | null;
 } {
-	const trimmed = rawAppId.trim();
+	const trimmed = rawAppId.replace(/[\u0000-\u001f\u007f]+/g, '').trim();
 	const m = trimmed.match(/^(.*?)#(?:0x)?([0-9a-f]{1,8})$/i);
 	if (!m) {
 		return { appId: trimmed, expectedHwnd: null };
@@ -719,15 +716,20 @@ export function createInVmAppHost(
 					height: 180,
 					render: (win) => {
 						const body = document.createElement('div');
-						body.style.padding = '12px';
+						body.style.display = 'block';
+						body.style.width = '100%';
+						body.style.boxSizing = 'border-box';
+						body.style.margin = '0';
+						body.style.padding = '14px 16px';
 						body.style.fontFamily = 'sans-serif';
 						body.style.fontSize = '13px';
-						body.style.lineHeight = '1.45';
+						body.style.lineHeight = '20px';
 						body.style.whiteSpace = 'normal';
-						body.style.wordBreak = 'break-word';
+						body.style.overflowWrap = 'break-word';
+						body.style.wordBreak = 'normal';
 						body.style.color = '#111';
 						body.textContent = msg;
-						win.content.appendChild(body);
+						win.content.replaceChildren(body);
 					},
 				});
 			}

@@ -383,6 +383,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let (mut last_w, mut last_h) = (0u32, 0u32);
 	let mut last_sent_buttons: u8 = 0;
 	let mut last_cursor: Option<&'static str> = None;
+	let mut last_cursor_seq: u64 = 0;
+	let mut have_cursor_bitmap = false;
 	let mut black_guard = ResizeBlackGuard::default();
 	let mut last_status = Instant::now();
 	let started_at = Instant::now();
@@ -534,6 +536,8 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							if res.is_ok() {
 								last_sent_buttons = 0;
 								last_cursor = None;
+								last_cursor_seq = 0;
+								have_cursor_bitmap = false;
 								e.set_host_cursor_active(true);
 							}
 							let _ = reply.send(res);
@@ -622,19 +626,45 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 		let (w, h) = e.render(&mut px);
 		render_ms += r0.elapsed().as_secs_f64() * 1e3;
 		frames += 1;
-		let cur = e.cursor_name().filter(|&c| !c.is_empty() && c != "none" && c != "auto");
-		if cur != last_cursor {
-			last_cursor = cur;
-			let css = cur.unwrap_or("default");
-			if let Some(era) = cursor_era {
-				post(&app, &vm, "cursor", &format!("\"cursor\":{},\"era\":{}", json::quote(css), json::quote(era)));
+		if let Some(bmp) = e.cursor_bitmap() {
+			if bmp.seq != last_cursor_seq {
+				last_cursor_seq = bmp.seq;
+				have_cursor_bitmap = true;
 				let vm_title = o.title.clone();
-				let css_owned = css.to_string();
+				let rgba_for_gtk = bmp.rgba.clone();
+				let (bw, bh, bhx, bhy) = (bmp.width, bmp.height, bmp.hot_x, bmp.hot_y);
 				gtk4::glib::MainContext::default().invoke(move || {
-					super::windows::set_vm_cursor(&vm_title, Some(era), &css_owned);
+					super::windows::set_vm_cursor_bitmap(&vm_title, bw, bh, bhx, bhy, rgba_for_gtk);
 				});
-			} else {
-				post(&app, &vm, "cursor", &format!("\"cursor\":{}", json::quote(css)));
+				if let Some(data_url) = encode_cursor_png_data_url(bmp.width, bmp.height, &bmp.rgba) {
+					post(
+						&app,
+						&vm,
+						"cursorBitmap",
+						&format!(
+							"\"dataUrl\":{},\"hotX\":{},\"hotY\":{}",
+							json::quote(&data_url),
+							bmp.hot_x,
+							bmp.hot_y
+						),
+					);
+				}
+			}
+		} else if !have_cursor_bitmap {
+			let cur = e.cursor_name().filter(|&c| !c.is_empty() && c != "none" && c != "auto");
+			if cur != last_cursor {
+				last_cursor = cur;
+				let css = cur.unwrap_or("default");
+				if let Some(era) = cursor_era {
+					post(&app, &vm, "cursor", &format!("\"cursor\":{},\"era\":{}", json::quote(css), json::quote(era)));
+					let vm_title = o.title.clone();
+					let css_owned = css.to_string();
+					gtk4::glib::MainContext::default().invoke(move || {
+						super::windows::set_vm_cursor(&vm_title, Some(era), &css_owned);
+					});
+				} else {
+					post(&app, &vm, "cursor", &format!("\"cursor\":{}", json::quote(css)));
+				}
 			}
 		}
 		if w > 0 && h > 0 && black_guard.should_present(frame_is_all_black(&px, w, h), Instant::now()) {
@@ -863,6 +893,25 @@ fn build_debugger_json(
 
 /// Returns true when every RGB pixel in the active w x h frame is zero.
 /// Short-circuits on the first non-black pixel.
+fn encode_cursor_png_data_url(w: u32, h: u32, rgba: &[u8]) -> Option<String> {
+	if w == 0 || h == 0 || w > 256 || h > 256 {
+		return None;
+	}
+	let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+	if rgba.len() != expected {
+		return None;
+	}
+	let mut buf = Vec::new();
+	{
+		let mut enc = png::Encoder::new(&mut buf, w, h);
+		enc.set_color(png::ColorType::Rgba);
+		enc.set_depth(png::BitDepth::Eight);
+		let mut writer = enc.write_header().ok()?;
+		writer.write_image_data(rgba).ok()?;
+	}
+	Some(format!("data:image/png;base64,{}", crate::daemon::base64_encode(&buf)))
+}
+
 fn frame_is_all_black(px: &[u32], w: u32, h: u32) -> bool {
 	if w == 0 || h == 0 {
 		return true;

@@ -5540,17 +5540,32 @@ impl Machine {
 		false
 	}
 
+	/// Returns the active live guest cursor bitmap in straight-alpha RGBA with hotspot and monotonic `seq`.
+	pub fn active_cursor_bitmap(&self) -> Option<crate::mouse::GuestCursorBitmap> {
+		self.mouse_engine.active_cursor_bitmap(Some(&self.board.hw.svga.hw_cursor))
+	}
+
 	/// Polls guest cursor suppression (modern CURSOR+ACON blanking, NT4/2k/XP bitmap blanking, and legacy queue hiding).
 	/// Skipped during real-mode, pre-paging early boot, and text-mode frames where no
 	/// Windows win32k guest cursor exists.
 	pub fn poll_cursor_suppression(&mut self, root: Option<&Root>) -> Option<ModernCursorShape> {
+		let cr3 = self.cpu.sys.cr3 as u32;
+		let pae = (self.cpu.sys.cr4 & 0x20) != 0;
+		self.poll_cursor_suppression_with_cpu(root, cr3, pae)
+	}
+
+	/// Polls guest cursor suppression with explicit CPU paging context (`cpu_cr3`, `cpu_pae`).
+	pub fn poll_cursor_suppression_with_cpu(
+		&mut self,
+		root: Option<&Root>,
+		cpu_cr3: u32,
+		cpu_pae: bool,
+	) -> Option<ModernCursorShape> {
 		let hw = &mut self.board.hw;
 		if !self.cpu.sys.protected() || !self.cpu.sys.paging() || (!hw.svga.is_enabled() && hw.vga.is_text_mode()) {
 			return None;
 		}
-		let cr3 = self.cpu.sys.cr3 as u32;
-		let pae = (self.cpu.sys.cr4 & 0x20) != 0;
-		let out = self.mouse_engine.poll_cursor_suppression_with_cpu(&mut hw.ram, root, cr3, pae);
+		let out = self.mouse_engine.poll_cursor_suppression_with_cpu(&mut hw.ram, root, cpu_cr3, cpu_pae);
 		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
 			hw.note_code_write(pa, len);
 		}
@@ -5599,13 +5614,23 @@ impl Machine {
 	/// Synchronously completes guest cursor suppression right after snapshot restore (tick 0)
 	/// so no guest cursor pixels are drawn before the first frame.
 	pub fn suppress_cursors_immediately(&mut self, root: Option<&Root>) -> Option<ModernCursorShape> {
+		let cr3 = self.cpu.sys.cr3 as u32;
+		let pae = (self.cpu.sys.cr4 & 0x20) != 0;
+		self.suppress_cursors_immediately_with_cpu(root, cr3, pae)
+	}
+
+	/// Synchronously completes guest cursor suppression with explicit CPU paging context (`cpu_cr3`, `cpu_pae`).
+	pub fn suppress_cursors_immediately_with_cpu(
+		&mut self,
+		root: Option<&Root>,
+		cpu_cr3: u32,
+		cpu_pae: bool,
+	) -> Option<ModernCursorShape> {
 		let hw = &mut self.board.hw;
 		if !self.cpu.sys.protected() || !self.cpu.sys.paging() || (!hw.svga.is_enabled() && hw.vga.is_text_mode()) {
 			return None;
 		}
-		let cr3 = self.cpu.sys.cr3 as u32;
-		let pae = (self.cpu.sys.cr4 & 0x20) != 0;
-		let out = self.mouse_engine.suppress_cursors_immediately_with_cpu(&mut hw.ram, root, cr3, pae);
+		let out = self.mouse_engine.suppress_cursors_immediately_with_cpu(&mut hw.ram, root, cpu_cr3, cpu_pae);
 		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
 			hw.note_code_write(pa, len);
 		}

@@ -105,6 +105,10 @@ pub trait Engine {
 	fn cursor_name(&self) -> Option<&'static str> {
 		None
 	}
+	/// Optional raw straight-alpha RGBA guest cursor bitmap with hotspot and monotonic sequence.
+	fn cursor_bitmap(&self) -> Option<vibe_dev::mouse::GuestCursorBitmap> {
+		None
+	}
 	/// Tells the engine whether the host desktop cursor is active over the VM display so it
 	/// suppresses guest-drawn cursors (avoiding a detached second cursor) or restores them.
 	fn set_host_cursor_active(&mut self, _active: bool) {}
@@ -331,16 +335,9 @@ impl Engine for RustEngine {
 		let t0 = Instant::now();
 		let mut total_instr = 0u64;
 		loop {
-			let s = if self.delayed_park_pending
-				&& self.host_cursor_active
-				&& self.last_mouse.is_none()
-				&& self.m.total_instructions < PARK_AFTER_INSTRUCTIONS
-			{
-				let rem = PARK_AFTER_INSTRUCTIONS - self.m.total_instructions;
-				self.m.run_instructions(rem)
-			} else {
-				self.m.run_until(deadline)
-			};
+			// Run within `deadline` even while waiting for `PARK_AFTER_INSTRUCTIONS` so
+			// idle presets keep sleeping in HLT instead of ignoring `deadline` on virtual time.
+			let s = self.m.run_until(deadline);
 			total_instr += s.instructions;
 			if self.delayed_park_pending
 				&& self.host_cursor_active
@@ -529,6 +526,10 @@ impl Engine for RustEngine {
 		}
 	}
 
+	fn cursor_bitmap(&self) -> Option<vibe_dev::mouse::GuestCursorBitmap> {
+		self.m.active_cursor_bitmap()
+	}
+
 	fn set_host_cursor_active(&mut self, active: bool) {
 		self.host_cursor_active = active;
 		self.m.set_host_dom_cursor_active(active, self.windows_root.as_ref());
@@ -602,15 +603,33 @@ impl Engine for RustEngine {
 		Ok(())
 	}
 
-	// the win32k traps (VIBEBOX_WIN32K_HLE=1)
+	// Busy execution stats for --perf, plus win32k traps when VIBEBOX_WIN32K_HLE=1.
 	fn extra_stats(&mut self) -> String {
-		if !self.m.board.win32k.enabled {
-			return String::new();
-		}
-		let mut s = format!("executed instructions {}\n{}", self.m.total_instructions, self.m.board.win32k.describe());
-		for l in self.m.board.win32k.log.drain(..) {
-			s.push_str(&l);
-			s.push('\n');
+		let busy_ms = self.m.busy_ns as f64 / 1e6;
+		let busy_mips = if self.m.busy_ns > 0 {
+			self.m.total_instructions as f64 / (self.m.busy_ns as f64 / 1e3)
+		} else {
+			0.0
+		};
+		let mut s = if self.m.busy_ns > 0 {
+			format!(
+				"executed instructions {}, busy {:.1} ms ({:.1} busy MIPS)",
+				self.m.total_instructions, busy_ms, busy_mips
+			)
+		} else {
+			String::new()
+		};
+		if self.m.board.win32k.enabled {
+			if !s.is_empty() {
+				s.push('\n');
+			} else {
+				s.push_str(&format!("executed instructions {}\n", self.m.total_instructions));
+			}
+			s.push_str(&self.m.board.win32k.describe());
+			for l in self.m.board.win32k.log.drain(..) {
+				s.push_str(&l);
+				s.push('\n');
+			}
 		}
 		s.trim_end().to_string()
 	}

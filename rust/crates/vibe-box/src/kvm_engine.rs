@@ -2349,7 +2349,14 @@ impl KvmEngine {
 				self.m.set_host_dom_cursor_active(self.host_cursor_active, self.windows_root.as_ref());
 			}
 		}
-		if let Some(shape) = self.m.poll_cursor_suppression(self.windows_root.as_ref()) {
+		let cr3 = self.m.cpu.sys.cr3 as u32;
+		let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
+		if let Some(shape) = self.m.mouse_engine.poll_cursor_suppression_with_cpu(
+			&mut self.m.board.hw.ram,
+			self.windows_root.as_ref(),
+			cr3,
+			pae,
+		) {
 			if shape.name.is_some() || self.last_cursor_shape.is_none() {
 				self.last_cursor_shape = Some(shape);
 			}
@@ -2788,9 +2795,28 @@ impl Engine for KvmEngine {
 		Some("default")
 	}
 
+	fn cursor_bitmap(&self) -> Option<vibe_dev::mouse::GuestCursorBitmap> {
+		self.m.active_cursor_bitmap()
+	}
+
 	fn set_host_cursor_active(&mut self, active: bool) {
+		let turned_on = active && !self.host_cursor_active;
 		self.host_cursor_active = active;
 		self.m.set_host_dom_cursor_active(active, self.windows_root.as_ref());
+		if turned_on && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+			let cr3 = self.m.cpu.sys.cr3 as u32;
+			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
+			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_with_cpu(
+				&mut self.m.board.hw.ram,
+				self.windows_root.as_ref(),
+				cr3,
+				pae,
+			) {
+				if shape.name.is_some() || self.last_cursor_shape.is_none() {
+					self.last_cursor_shape = Some(shape);
+				}
+			}
+		}
 	}
 
 	fn take_coexec_apps(&mut self) -> Vec<String> {
@@ -2884,6 +2910,18 @@ impl Engine for KvmEngine {
 		self.vram_dirty_bitmap = vram_dirty_bitmap;
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
+		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+			let cr3 = self.m.cpu.sys.cr3 as u32;
+			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
+			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_with_cpu(
+				&mut self.m.board.hw.ram,
+				self.windows_root.as_ref(),
+				cr3,
+				pae,
+			) {
+				self.last_cursor_shape = Some(shape);
+			}
+		}
 		self.guest_cycles = 0;
 		self.guest_insns = 0;
 		self.io_port_counts.clear();
@@ -2930,6 +2968,18 @@ impl Engine for KvmEngine {
 		self.vram_dirty_bitmap = vram_dirty_bitmap;
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
+		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+			let cr3 = self.m.cpu.sys.cr3 as u32;
+			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
+			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_with_cpu(
+				&mut self.m.board.hw.ram,
+				self.windows_root.as_ref(),
+				cr3,
+				pae,
+			) {
+				self.last_cursor_shape = Some(shape);
+			}
+		}
 		self.guest_cycles = 0;
 		self.guest_insns = 0;
 		self.io_port_counts.clear();

@@ -19,7 +19,7 @@ use crate::device::{DevCtx, IrqSink, PhysMem};
 use crate::guest_windows::{self, Root};
 use crate::memory::Chipset;
 use crate::serial_mouse::{InPortMouse, MAX_UNACCEL_MOUSE_STEP, SerialMouse, SubpixelDelta};
-use crate::svga::Svga;
+use crate::svga::{HwCursor, Svga};
 use crate::usb_tablet::UsbTablet;
 use crate::vbox_vmmdev::{EVENT_MOUSE_POSITION_CHANGED, VBoxVmmDev};
 use crate::win32k_hle::Win32kHle;
@@ -253,7 +253,7 @@ impl MouseRouter {
 		let ty = y.clamp(0.0, (h - 1) as f64);
 		let btn = buttons & 7;
 
-		let transport = self.select_transport_with_vmmouse(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k, vmmouse.as_deref());
+		let mut transport = self.select_transport_with_vmmouse(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k, vmmouse.as_deref());
 		if transport != self.active_transport || (self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h)) {
 			self.subpixel.reset();
 			if self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h) {
@@ -306,6 +306,11 @@ impl MouseRouter {
 				t.usb_tablet.set_absolute_position(&mut ctx, tx, ty, w as f64, h as f64, btn, 0.0);
 			}
 			MouseTransport::Ps2Aux => {
+				// Ensure IRQ12 is unmasked in i8042 command byte before pushing packets;
+				// snapshots such as winxp-x64 can have aux_reporting=true with commandByte=0x45.
+				if (t.chip.kbd_command & 2) == 0 {
+					t.chip.set_aux_state(true, true, Some(true));
+				}
 				self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, prev| {
 					if is_home {
 						t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, b);
@@ -337,7 +342,25 @@ impl MouseRouter {
 				});
 			}
 			MouseTransport::Int33 | MouseTransport::None => {
-				Self::sync_bios_mouse(t.bios, tx, ty, w, h, btn);
+				if t.chip.aux_enabled() {
+					// Snapshots such as winxp-x64 have no active absolute transport and can have
+					// PS/2 aux enabled with reporting still off. Enable reporting and IRQ12 so
+					// relative packets synthesized from (tx, ty) are delivered instead of dropped.
+					if !t.chip.aux_reporting() || (t.chip.kbd_command & 2) == 0 {
+						t.chip.set_aux_state(true, true, Some(true));
+					}
+					self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, prev| {
+						if is_home {
+							t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, b);
+						} else {
+							Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), b, prev);
+						}
+					});
+					transport = MouseTransport::Ps2Aux;
+					self.active_transport = MouseTransport::Ps2Aux;
+				} else {
+					Self::sync_bios_mouse(t.bios, tx, ty, w, h, btn);
+				}
 			}
 		}
 
@@ -357,7 +380,7 @@ impl MouseRouter {
 		let w = t.screen_w.max(1);
 		let h = t.screen_h.max(1);
 		let btn = buttons & 7;
-		let transport = self.select_transport_with_vmmouse(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k, vmmouse.as_deref());
+		let mut transport = self.select_transport_with_vmmouse(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k, vmmouse.as_deref());
 		if transport != self.active_transport || (self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h)) {
 			self.subpixel.reset();
 			if self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h) {
@@ -411,6 +434,9 @@ impl MouseRouter {
 				t.usb_tablet.set_absolute_position(&mut ctx, nx, ny, w as f64, h as f64, btn, 0.0);
 			}
 			MouseTransport::Ps2Aux => {
+				if (t.chip.kbd_command & 2) == 0 {
+					t.chip.set_aux_state(true, true, Some(true));
+				}
 				let (ix, iy) = self.subpixel.add(dx, dy);
 				if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
 					t.chip.push_mouse(ix as i32, -(iy as i32), btn);
@@ -431,7 +457,19 @@ impl MouseRouter {
 				}
 			}
 			MouseTransport::Int33 | MouseTransport::None => {
-				Self::sync_bios_mouse(t.bios, nx, ny, w, h, btn);
+				if t.chip.aux_enabled() {
+					if !t.chip.aux_reporting() || (t.chip.kbd_command & 2) == 0 {
+						t.chip.set_aux_state(true, true, Some(true));
+					}
+					let (ix, iy) = self.subpixel.add(dx, dy);
+					if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
+						t.chip.push_mouse(ix as i32, -(iy as i32), btn);
+					}
+					transport = MouseTransport::Ps2Aux;
+					self.active_transport = MouseTransport::Ps2Aux;
+				} else {
+					Self::sync_bios_mouse(t.bios, nx, ny, w, h, btn);
+				}
 			}
 		}
 
@@ -614,6 +652,303 @@ struct CursorObject {
 	acon: bool,
 }
 
+/// Decoded live guest cursor bitmap in straight-alpha RGBA for host overlay rendering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestCursorBitmap {
+	pub width: u32,
+	pub height: u32,
+	pub hot_x: i32,
+	pub hot_y: i32,
+	pub rgba: Vec<u8>,
+	pub seq: u64,
+}
+
+#[derive(Clone, Debug)]
+struct SavedSurfaceBitmap {
+	width: u32,
+	height: u32,
+	ldelta: i32,
+	bytes: Vec<u8>,
+	is_mono_mask: bool,
+}
+
+/// Decodes a 1bpp double-height AND/XOR monochrome cursor bitmap into straight RGBA.
+/// Inverted XOR pixels (and=1, xor=1, such as I-beam) render opaque black with a crisp
+/// 4-neighbor opaque white outline on transparent pixels so they stay visible on any background.
+fn decode_mono_and_xor_cursor(
+	width: u32,
+	height: u32,
+	ldelta: i32,
+	bytes: &[u8],
+	hot_x: i32,
+	hot_y: i32,
+) -> Option<(u32, u32, i32, i32, Vec<u8>)> {
+	if width == 0 || width > 256 || height < 2 || (height & 1) != 0 || height > 512 {
+		return None;
+	}
+	let h = height / 2;
+	let stride = ldelta.unsigned_abs() as usize;
+	let min_stride = (width as usize).div_ceil(8);
+	if stride < min_stride {
+		return None;
+	}
+	let needed = stride.checked_mul(height as usize)?;
+	if bytes.len() < needed {
+		return None;
+	}
+	let w = width as usize;
+	let hh = h as usize;
+	let mut rgba = vec![0u8; w * hh * 4];
+	let mut invert_mask = vec![false; w * hh];
+	let mut any_visible = false;
+	for y in 0..hh {
+		let and_row = &bytes[y * stride..(y + 1) * stride];
+		let xor_row = &bytes[(hh + y) * stride..(hh + y + 1) * stride];
+		for x in 0..w {
+			let bit = 0x80u8 >> (x & 7);
+			let bi = x >> 3;
+			let and_bit = (and_row[bi] & bit) != 0;
+			let xor_bit = (xor_row[bi] & bit) != 0;
+			let idx = y * w + x;
+			let pi = idx * 4;
+			match (and_bit, xor_bit) {
+				(false, false) => {
+					rgba[pi] = 0;
+					rgba[pi + 1] = 0;
+					rgba[pi + 2] = 0;
+					rgba[pi + 3] = 255;
+					any_visible = true;
+				}
+				(false, true) => {
+					rgba[pi] = 255;
+					rgba[pi + 1] = 255;
+					rgba[pi + 2] = 255;
+					rgba[pi + 3] = 255;
+					any_visible = true;
+				}
+				(true, false) => {
+					// Transparent
+				}
+				(true, true) => {
+					rgba[pi] = 0;
+					rgba[pi + 1] = 0;
+					rgba[pi + 2] = 0;
+					rgba[pi + 3] = 255;
+					invert_mask[idx] = true;
+					any_visible = true;
+				}
+			}
+		}
+	}
+	// Add a crisp white outline around inverted (XOR) pixels where neighboring pixels are transparent.
+	if invert_mask.iter().any(|&v| v) {
+		for y in 0..hh {
+			for x in 0..w {
+				let idx = y * w + x;
+				if rgba[idx * 4 + 3] != 0 {
+					continue;
+				}
+				let mut near_inv = false;
+				for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+					let nx = x as isize + dx;
+					let ny = y as isize + dy;
+					if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < hh {
+						if invert_mask[ny as usize * w + nx as usize] {
+							near_inv = true;
+							break;
+						}
+					}
+				}
+				if near_inv {
+					let pi = idx * 4;
+					rgba[pi] = 255;
+					rgba[pi + 1] = 255;
+					rgba[pi + 2] = 255;
+					rgba[pi + 3] = 255;
+				}
+			}
+		}
+	}
+	if !any_visible {
+		return None;
+	}
+	let hx = hot_x.clamp(0, width.saturating_sub(1) as i32);
+	let hy = hot_y.clamp(0, h.saturating_sub(1) as i32);
+	Some((width, h, hx, hy, rgba))
+}
+
+#[inline]
+fn mono_mask_bit(mask: &SavedSurfaceBitmap, x: usize, y: usize) -> bool {
+	let stride = mask.ldelta.unsigned_abs() as usize;
+	let row_off = y.saturating_mul(stride);
+	let bi = row_off.saturating_add(x >> 3);
+	if bi >= mask.bytes.len() {
+		return true;
+	}
+	(mask.bytes[bi] & (0x80u8 >> (x & 7))) != 0
+}
+
+fn decode_color_cursor(
+	color: &SavedSurfaceBitmap,
+	mask: Option<&SavedSurfaceBitmap>,
+	hot_x: i32,
+	hot_y: i32,
+) -> Option<(u32, u32, i32, i32, Vec<u8>)> {
+	let width = color.width;
+	let height = color.height;
+	if width == 0 || width > 256 || height == 0 || height > 256 {
+		return None;
+	}
+	let stride = color.ldelta.unsigned_abs() as usize;
+	let needed = stride.checked_mul(height as usize)?;
+	if color.bytes.len() < needed {
+		return None;
+	}
+	let w = width as usize;
+	let h = height as usize;
+	let bpp_bytes = stride / w;
+	let mut rgba = vec![0u8; w * h * 4];
+	let use_mask = mask.filter(|m| m.height >= height && m.width >= width);
+
+	if bpp_bytes >= 4 {
+		let mut has_alpha = false;
+		for y in 0..h {
+			let row = &color.bytes[y * stride..(y + 1) * stride];
+			for x in 0..w {
+				if row[x * 4 + 3] != 0 {
+					has_alpha = true;
+					break;
+				}
+			}
+			if has_alpha {
+				break;
+			}
+		}
+		for y in 0..h {
+			let row = &color.bytes[y * stride..(y + 1) * stride];
+			for x in 0..w {
+				let b = row[x * 4];
+				let g = row[x * 4 + 1];
+				let r = row[x * 4 + 2];
+				let mut a = row[x * 4 + 3];
+				if !has_alpha {
+					if let Some(m) = use_mask {
+						a = if mono_mask_bit(m, x, y) { 0 } else { 255 };
+					} else {
+						a = 255;
+					}
+				}
+				let pi = (y * w + x) * 4;
+				rgba[pi] = r;
+				rgba[pi + 1] = g;
+				rgba[pi + 2] = b;
+				rgba[pi + 3] = a;
+			}
+		}
+	} else if bpp_bytes == 3 {
+		for y in 0..h {
+			let row = &color.bytes[y * stride..(y + 1) * stride];
+			for x in 0..w {
+				let a = use_mask.map_or(255, |m| if mono_mask_bit(m, x, y) { 0 } else { 255 });
+				let pi = (y * w + x) * 4;
+				rgba[pi] = row[x * 3 + 2];
+				rgba[pi + 1] = row[x * 3 + 1];
+				rgba[pi + 2] = row[x * 3];
+				rgba[pi + 3] = a;
+			}
+		}
+	} else if bpp_bytes == 2 {
+		for y in 0..h {
+			let row = &color.bytes[y * stride..(y + 1) * stride];
+			for x in 0..w {
+				let v = u16::from_le_bytes([row[x * 2], row[x * 2 + 1]]);
+				let r = (((v >> 10) & 0x1F) as u32 * 255 / 31) as u8;
+				let g = (((v >> 5) & 0x1F) as u32 * 255 / 31) as u8;
+				let b = ((v & 0x1F) as u32 * 255 / 31) as u8;
+				let a = use_mask.map_or(255, |m| if mono_mask_bit(m, x, y) { 0 } else { 255 });
+				let pi = (y * w + x) * 4;
+				rgba[pi] = r;
+				rgba[pi + 1] = g;
+				rgba[pi + 2] = b;
+				rgba[pi + 3] = a;
+			}
+		}
+	} else if stride >= w {
+		// 8bpp indexed grayscale fallback
+		for y in 0..h {
+			let row = &color.bytes[y * stride..(y + 1) * stride];
+			for x in 0..w {
+				let lum = row[x];
+				let a = use_mask.map_or(255, |m| if mono_mask_bit(m, x, y) { 0 } else { 255 });
+				let pi = (y * w + x) * 4;
+				rgba[pi] = lum;
+				rgba[pi + 1] = lum;
+				rgba[pi + 2] = lum;
+				rgba[pi + 3] = a;
+			}
+		}
+	} else if stride >= w.div_ceil(2) {
+		// 4bpp VGA-16 palette
+		const VGA16: [[u8; 3]; 16] = [
+			[0, 0, 0], [128, 0, 0], [0, 128, 0], [128, 128, 0],
+			[0, 0, 128], [128, 0, 128], [0, 128, 128], [192, 192, 192],
+			[128, 128, 128], [255, 0, 0], [0, 255, 0], [255, 255, 0],
+			[0, 0, 255], [255, 0, 255], [0, 255, 255], [255, 255, 255],
+		];
+		for y in 0..h {
+			let row = &color.bytes[y * stride..(y + 1) * stride];
+			for x in 0..w {
+				let byte = row[x >> 1];
+				let idx = if (x & 1) == 0 { (byte >> 4) & 0x0F } else { byte & 0x0F } as usize;
+				let rgb = VGA16[idx];
+				let a = use_mask.map_or(255, |m| if mono_mask_bit(m, x, y) { 0 } else { 255 });
+				let pi = (y * w + x) * 4;
+				rgba[pi] = rgb[0];
+				rgba[pi + 1] = rgb[1];
+				rgba[pi + 2] = rgb[2];
+				rgba[pi + 3] = a;
+			}
+		}
+	} else {
+		return None;
+	}
+
+	let hx = hot_x.clamp(0, width.saturating_sub(1) as i32);
+	let hy = hot_y.clamp(0, height.saturating_sub(1) as i32);
+	Some((width, height, hx, hy, rgba))
+}
+
+fn decode_cursor_bitmap_set(
+	mask: Option<&SavedSurfaceBitmap>,
+	color: Option<&SavedSurfaceBitmap>,
+	alpha: Option<&SavedSurfaceBitmap>,
+	user_alpha: Option<&SavedSurfaceBitmap>,
+	hot_x: i32,
+	hot_y: i32,
+) -> Option<(u32, u32, i32, i32, Vec<u8>)> {
+	if let Some(ua) = user_alpha {
+		if let Some(img) = decode_color_cursor(ua, None, hot_x, hot_y) {
+			return Some(img);
+		}
+	}
+	if let Some(al) = alpha {
+		if let Some(img) = decode_color_cursor(al, None, hot_x, hot_y) {
+			return Some(img);
+		}
+	}
+	if let Some(col) = color {
+		if let Some(img) = decode_color_cursor(col, mask, hot_x, hot_y) {
+			return Some(img);
+		}
+	}
+	if let Some(m) = mask {
+		if m.is_mono_mask || (m.height >= 16 && (m.height & 1) == 0) {
+			return decode_mono_and_xor_cursor(m.width, m.height, m.ldelta, &m.bytes, hot_x, hot_y);
+		}
+	}
+	None
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CursorRecord {
 	pa: usize,
@@ -771,10 +1106,24 @@ fn find_session_page_root(ram: &[u8], is64: bool, va_lo: u32, va_hi: u32, pa: us
 	}
 
 	let pts = find_parent_64(ram, num_pages, ((va_lo >> 12) & 0x1FF) as usize, &[target_page], true);
-	if pts.is_empty() {
-		return None;
-	}
-	let pds = find_parent_64(ram, num_pages, ((va_lo >> 21) & 0x1FF) as usize, &pts, false);
+	let pds = if !pts.is_empty() {
+		find_parent_64(ram, num_pages, ((va_lo >> 21) & 0x1FF) as usize, &pts, false)
+	} else {
+		// Fallback for 2 MiB large-page kernel/session mappings (PS bit 0x80 set in PDE).
+		let large_target = pa & !0x1F_FFFF;
+		let pd_idx = ((va_lo >> 21) & 0x1FF) as usize;
+		let word_off = pd_idx * 2;
+		let mut found = Vec::new();
+		for p in 0..num_pages {
+			let idx = (p << 10) + word_off;
+			let lo = r32_ram(ram, idx);
+			let hi = r32_ram(ram, idx + 1);
+			if (lo & 0x81) == 0x81 && (hi & 0x000F_FFFF) == 0 && ((lo & !0x1F_FFFF) as usize) == large_target {
+				found.push(p << 12);
+			}
+		}
+		found
+	};
 	if pds.is_empty() {
 		return None;
 	}
@@ -853,7 +1202,13 @@ fn translate_session_va(ram: &[u8], root: PageRoot, va_lo: u32, va_hi: u32) -> O
 			if e3 + 1 >= words || (r32_ram(ram, e3) & 1) == 0 || (r32_ram(ram, e3 + 1) & 0x000F_FFFF) != 0 {
 				return None;
 			}
-			let e2 = ((r32_ram(ram, e3) & !0xFFF) as usize >> 2) + (((va_lo >> 21) & 0x1FF) as usize) * 2;
+			let pdpte_lo = r32_ram(ram, e3);
+			if (pdpte_lo & 0x80) != 0 {
+				// 1 GiB huge page.
+				let pa = ((pdpte_lo & !0x3FFF_FFFF) + (va_lo & 0x3FFF_FFFF)) as usize;
+				return (pa < ram.len()).then_some(pa);
+			}
+			let e2 = ((pdpte_lo & !0xFFF) as usize >> 2) + (((va_lo >> 21) & 0x1FF) as usize) * 2;
 			if e2 + 1 >= words || (r32_ram(ram, e2) & 1) == 0 || (r32_ram(ram, e2 + 1) & 0x000F_FFFF) != 0 {
 				return None;
 			}
@@ -898,6 +1253,11 @@ pub struct ModernCursorSuppressor {
 	blanked_chunks: Vec<BlankedChunk>,
 	suppress_retries: u32,
 	win7_layout: bool,
+	winxp_x64_layout: bool,
+	saved_surfaces: HashMap<u32, SavedSurfaceBitmap>,
+	handle_hotspots: HashMap<u32, (i32, i32)>,
+	active_handles: Option<(u32, u32, u32, u32)>,
+	decoded_active: Option<(u32, u32, i32, i32, Vec<u8>)>,
 }
 
 impl Default for ModernCursorSuppressor {
@@ -927,6 +1287,11 @@ impl Default for ModernCursorSuppressor {
 			blanked_chunks: Vec::new(),
 			suppress_retries: 0,
 			win7_layout: false,
+			winxp_x64_layout: false,
+			saved_surfaces: HashMap::new(),
+			handle_hotspots: HashMap::new(),
+			active_handles: None,
+			decoded_active: None,
 		}
 	}
 }
@@ -956,6 +1321,12 @@ impl ModernCursorSuppressor {
 		self.blanked_chunks.len()
 	}
 
+	pub fn active_cursor_image(&self) -> Option<(u32, u32, i32, i32, &[u8])> {
+		self.decoded_active
+			.as_ref()
+			.map(|(w, h, hx, hy, rgba)| (*w, *h, *hx, *hy, rgba.as_slice()))
+	}
+
 	fn reset_suppression(&mut self) {
 		self.suppress_phase = SuppressPhase::Idle;
 		self.page_root = None;
@@ -969,6 +1340,31 @@ impl ModernCursorSuppressor {
 		self.blanked_chunks.clear();
 		self.suppress_retries = 0;
 		self.win7_layout = false;
+		self.winxp_x64_layout = false;
+		self.saved_surfaces.clear();
+		self.handle_hotspots.clear();
+		self.active_handles = None;
+		self.decoded_active = None;
+	}
+
+	fn refresh_decoded_active(&mut self) {
+		let Some((hmask, hcol, halpha, huser)) = self.active_handles else {
+			return;
+		};
+		let mask = if hmask != 0 { self.saved_surfaces.get(&hmask) } else { None };
+		let color = if hcol != 0 { self.saved_surfaces.get(&hcol) } else { None };
+		let alpha = if halpha != 0 { self.saved_surfaces.get(&halpha) } else { None };
+		let user_alpha = if huser != 0 { self.saved_surfaces.get(&huser) } else { None };
+		if mask.is_none() && color.is_none() && alpha.is_none() && user_alpha.is_none() {
+			return;
+		}
+		let (hx, hy) = [huser, halpha, hcol, hmask]
+			.into_iter()
+			.find_map(|h| if h != 0 { self.handle_hotspots.get(&h).copied() } else { None })
+			.unwrap_or((0, 0));
+		if let Some(decoded) = decode_cursor_bitmap_set(mask, color, alpha, user_alpha, hx, hy) {
+			self.decoded_active = Some(decoded);
+		}
 	}
 
 	fn add_object(&mut self, va: u32, id: u32, acon: bool) {
@@ -1070,13 +1466,35 @@ impl ModernCursorSuppressor {
 							aspcur_lo: if acon { r32_ram(ram, i + 8) } else { 0 },
 							aspcur_hi: if acon { r32_ram(ram, i + 9) } else { 0 },
 						});
+					} else if i >= 15 && r32_ram(ram, i - 15) == POOL_TAG_USCU {
+						// NT 5.2 x64 (Windows XP x64 / Server 2003 x64): no pSelf pointer;
+						// POOL_TAG_USCU sits at i - 15 (pa - 0x3C) and HEAD.h at i - 12 (pa - 0x30).
+						self.ptr_bytes = 8;
+						self.winxp_x64_layout = true;
+						let acon = (r32_ram(ram, i + 4) & CURSORF_ACON) != 0;
+						self.cursor_records.push(CursorRecord {
+							pa: pa - 0x30,
+							va_lo: 0,
+							va_hi: 0,
+							id: v,
+							win7: false,
+							acon,
+							hbm_mask: if acon { 0 } else { r32_ram(ram, i + 6) },
+							hbm_color: if acon { 0 } else { r32_ram(ram, i + 8) },
+							hbm_alpha: if acon { 0 } else { r32_ram(ram, i + 10) },
+							hbm_user_alpha: 0,
+							cpcur: if acon { r32_ram(ram, i + 6) } else { 0 },
+							aspcur_lo: if acon { r32_ram(ram, i + 8) } else { 0 },
+							aspcur_hi: if acon { r32_ram(ram, i + 9) } else { 0 },
+						});
 					}
 				}
 				i += 1;
 			}
 		}
 		// Windows 7 x86 gasyscur table: { DWORD id (low word), PCURSOR }
-		let g_end = to.min(words.saturating_sub(3));
+		// and NT 5.2 x64 (XP x64) gasyscur table: { DWORD id (low word), DWORD pad, QWORD pcur }.
+		let g_end = to.min(words.saturating_sub(8));
 		let mut i = from;
 		while i < g_end {
 			let byte_off = i * 4;
@@ -1086,19 +1504,46 @@ impl ModernCursorSuppressor {
 			}
 			let page_end = (((byte_off & !0xFFF) + 4096) >> 2).min(g_end);
 			while i < page_end {
-				if (r32_ram(ram, i) & 0xFFFF) != OCR_FIRST || r32_ram(ram, i + 1) < 0x8000_0000 || (r32_ram(ram, i + 2) & 0xFFFF) != OCR_FIRST + 1 {
+				if (r32_ram(ram, i) & 0xFFFF) != OCR_FIRST {
 					i += 1;
 					continue;
 				}
-				let mut k = i;
-				while k < i + 64 && k + 1 < words {
-					let id = r32_ram(ram, k) & 0xFFFF;
-					let ptr = r32_ram(ram, k + 1);
-					if !(OCR_FIRST..=OCR_LAST).contains(&id) || ptr < 0x8000_0000 {
-						break;
+				// 64-bit gasyscur (NT 5.2 x64 / winxp-x64): 16 bytes per entry.
+				if r32_ram(ram, i + 1) == 0
+					&& r32_ram(ram, i + 3) >= 0xFFFF_8000
+					&& (r32_ram(ram, i + 4) & 0xFFFF) == OCR_FIRST + 1
+					&& r32_ram(ram, i + 5) == 0
+					&& r32_ram(ram, i + 7) == r32_ram(ram, i + 3)
+				{
+					self.ptr_bytes = 8;
+					self.va_high = r32_ram(ram, i + 3);
+					let mut k = i;
+					while k < i + 128 && k + 3 < words {
+						let id = r32_ram(ram, k) & 0xFFFF;
+						let pad = r32_ram(ram, k + 1);
+						let lo = r32_ram(ram, k + 2);
+						let hi = r32_ram(ram, k + 3);
+						if !(OCR_FIRST..=OCR_LAST).contains(&id) || pad != 0 || hi != self.va_high {
+							break;
+						}
+						self.by_va.entry(lo).or_insert(Some(CursorObject { id, acon: id == 32514 || id == 32650 }));
+						k += 4;
 					}
-					self.by_va.entry(ptr).or_insert(Some(CursorObject { id, acon: id == 32514 || id == 32650 }));
-					k += 2;
+					i += 1;
+					continue;
+				}
+				// 32-bit gasyscur (Win7 x86): 8 bytes per entry.
+				if r32_ram(ram, i + 1) >= 0x8000_0000 && (r32_ram(ram, i + 2) & 0xFFFF) == OCR_FIRST + 1 {
+					let mut k = i;
+					while k < i + 64 && k + 1 < words {
+						let id = r32_ram(ram, k) & 0xFFFF;
+						let ptr = r32_ram(ram, k + 1);
+						if !(OCR_FIRST..=OCR_LAST).contains(&id) || ptr < 0x8000_0000 {
+							break;
+						}
+						self.by_va.entry(ptr).or_insert(Some(CursorObject { id, acon: id == 32514 || id == 32650 }));
+						k += 2;
+					}
 				}
 				i += 1;
 			}
@@ -1371,15 +1816,37 @@ impl ModernCursorSuppressor {
 					self.add_object(log_lo, str_lo, acon);
 				}
 				if !acon {
-					self.register_static_handles(
-						r32_ram(ram, base + 22),
-						r32_ram(ram, base + 24),
-						r32_ram(ram, base + 26),
-						r32_ram(ram, base + 32),
-						&mut collected,
-					);
+					let hmask = r32_ram(ram, base + 22);
+					let hcol = r32_ram(ram, base + 24);
+					let halpha = r32_ram(ram, base + 26);
+					let huser = r32_ram(ram, base + 32);
+					self.active_handles = Some((hmask, hcol, halpha, huser));
+					self.register_static_handles(hmask, hcol, halpha, huser, &mut collected);
 				} else {
+					self.active_handles = None;
 					self.collect_acon_handles(ram, root, false, r32_ram(ram, base + 22), r32_ram(ram, base + 24), r32_ram(ram, base + 25), &mut collected);
+				}
+			} else if self.winxp_x64_layout || (base >= 3 && r32_ram(ram, base - 3) == POOL_TAG_USCU) {
+				// NT 5.2 x64 (XP x64 / Server 2003 x64): strName.Buffer at base + 12 (+0x30),
+				// rt_word at base + 14 (+0x38), flags at base + 16 (+0x40), hbmMask at base + 18 (+0x48).
+				let str_lo = r32_ram(ram, base + 12);
+				let str_hi = r32_ram(ram, base + 13);
+				let rt_word = r32_ram(ram, base + 14);
+				if str_hi == 0 && (rt_word >> 16) == RT_CURSOR && (rt_word & 0xFFFF) >= 0xC000 {
+					let acon = (r32_ram(ram, base + 16) & CURSORF_ACON) != 0;
+					if (OCR_FIRST..=OCR_LAST).contains(&str_lo) {
+						self.add_object(log_lo, str_lo, acon);
+					}
+					if !acon {
+						let hmask = r32_ram(ram, base + 18);
+						let hcol = r32_ram(ram, base + 20);
+						let halpha = r32_ram(ram, base + 22);
+						self.active_handles = Some((hmask, hcol, halpha, 0));
+						self.register_static_handles(hmask, hcol, halpha, 0, &mut collected);
+					} else {
+						self.active_handles = None;
+						self.collect_acon_handles(ram, root, false, r32_ram(ram, base + 18), r32_ram(ram, base + 20), r32_ram(ram, base + 21), &mut collected);
+					}
 				}
 			}
 		} else if r32_ram(ram, base + 6) == log_lo {
@@ -1391,14 +1858,14 @@ impl ModernCursorSuppressor {
 				self.add_object(log_lo, str_buf, acon);
 			}
 			if !acon {
-				self.register_static_handles(
-					r32_ram(ram, base + 13),
-					r32_ram(ram, base + 14),
-					r32_ram(ram, base + 15),
-					r32_ram(ram, base + 20),
-					&mut collected,
-				);
+				let hmask = r32_ram(ram, base + 13);
+				let hcol = r32_ram(ram, base + 14);
+				let halpha = r32_ram(ram, base + 15);
+				let huser = r32_ram(ram, base + 20);
+				self.active_handles = Some((hmask, hcol, halpha, huser));
+				self.register_static_handles(hmask, hcol, halpha, huser, &mut collected);
 			} else {
+				self.active_handles = None;
 				self.collect_acon_handles(ram, root, false, r32_ram(ram, base + 12), r32_ram(ram, base + 14), 0, &mut collected);
 			}
 		} else if self.win7_layout || (base >= 1 && r32_ram(ram, base - 1) == POOL_TAG_USCU) || ((r32_ram(ram, base + 7) >> 16) == RT_CURSOR && (r32_ram(ram, base + 7) & 0xFFFF) >= 0xC000) {
@@ -1410,14 +1877,14 @@ impl ModernCursorSuppressor {
 				self.add_object(log_lo, str_buf, acon);
 			}
 			if !acon {
-				self.register_static_handles(
-					r32_ram(ram, base + 10),
-					r32_ram(ram, base + 11),
-					r32_ram(ram, base + 12),
-					r32_ram(ram, base + 17),
-					&mut collected,
-				);
+				let hmask = r32_ram(ram, base + 10);
+				let hcol = r32_ram(ram, base + 11);
+				let halpha = r32_ram(ram, base + 12);
+				let huser = r32_ram(ram, base + 17);
+				self.active_handles = Some((hmask, hcol, halpha, huser));
+				self.register_static_handles(hmask, hcol, halpha, huser, &mut collected);
 			} else {
+				self.active_handles = None;
 				self.collect_acon_handles(ram, root, true, r32_ram(ram, base + 9), r32_ram(ram, base + 11), 0, &mut collected);
 			}
 		}
@@ -1452,11 +1919,17 @@ impl ModernCursorSuppressor {
 				}
 			}
 		}
-		if anchor.is_none() && !is64 {
+		if anchor.is_none() {
 			for (&va, obj_opt) in &self.by_va {
 				let Some(obj) = obj_opt else { continue };
-				if let Some(m) = self.cursor_records.iter().find(|r| r.win7 && r.id == obj.id && (r.pa & 0xFFF) == (va as usize & 0xFFF)) {
-					anchor = Some((va, 0, m.pa));
+				let va_hi = if is64 { self.va_high } else { 0 };
+				if let Some(m) = self.cursor_records.iter().find(|r| {
+					r.va_lo == 0
+						&& (r.win7 || self.winxp_x64_layout)
+						&& r.id == obj.id
+						&& (r.pa & 0xFFF) == (va as usize & 0xFFF)
+				}) {
+					anchor = Some((va, va_hi, m.pa));
 					break;
 				}
 			}
@@ -1535,6 +2008,13 @@ impl ModernCursorSuppressor {
 		let is_mono_mask = is_mask && self.mono_mask_handles.contains(&h);
 		let double_height_mask = is_mask && (is_mono_mask || cy == cx * 2) && cy >= 16 && (cy & 1) == 0;
 		let half = cj >> 1;
+		let ldelta = if is64 {
+			r32_ram(ram, i + sizl_off + 8) as i32
+		} else {
+			r32_ram(ram, i + sizl_off + 5) as i32
+		};
+		let save_full = !self.saved_surfaces.contains_key(&h) && cj <= 262_144;
+		let mut saved_bytes = if save_full { Vec::with_capacity(cj as usize) } else { Vec::new() };
 		let mut wrote_any = false;
 		let mut all_mapped = true;
 		let mut off = 0u32;
@@ -1549,6 +2029,9 @@ impl ModernCursorSuppressor {
 			if let Some(pa) = translate_session_va(ram, root, va_lo, va_hi) {
 				let clen = chunk as usize;
 				if pa + clen <= ram.len() {
+					if save_full {
+						saved_bytes.extend_from_slice(&ram[pa..pa + clen]);
+					}
 					if !self.blanked_chunk_pas.contains(&pa) {
 						let fill_byte = if is_mask {
 							if !double_height_mask || off < half { 0xFF } else { 0x00 }
@@ -1568,6 +2051,23 @@ impl ModernCursorSuppressor {
 				all_mapped = false;
 			}
 			off += chunk;
+		}
+		if save_full && all_mapped && saved_bytes.len() == cj as usize {
+			let eff_delta = if ldelta != 0 {
+				ldelta
+			} else {
+				(cj / cy.max(1)) as i32
+			};
+			self.saved_surfaces.insert(
+				h,
+				SavedSurfaceBitmap {
+					width: cx,
+					height: cy,
+					ldelta: eff_delta,
+					bytes: saved_bytes,
+					is_mono_mask,
+				},
+			);
 		}
 		if all_mapped && (wrote_any || !self.blanked_chunks.is_empty()) {
 			self.blanked_handles.insert(h);
@@ -1619,11 +2119,13 @@ impl ModernCursorSuppressor {
 		}
 		if wrote_in_slice {
 			self.clear_phys_current(ram);
+			self.refresh_decoded_active();
 		}
 		self.surf_scan_at = to;
 		if to >= words {
 			if !self.blanked_chunks.is_empty() {
 				self.clear_phys_current(ram);
+				self.refresh_decoded_active();
 				self.suppress_phase = SuppressPhase::Blanked;
 			} else {
 				self.suppress_phase = SuppressPhase::Failed;
@@ -1655,6 +2157,7 @@ impl ModernCursorSuppressor {
 				if self.blank_cached_unblanked_surfaces(ram) {
 					self.clear_phys_current(ram);
 				}
+				self.refresh_decoded_active();
 				let need_rescan = active_unblanked
 					.iter()
 					.any(|h| !self.blanked_handles.contains(h) && !self.surface_pas.contains_key(h));
@@ -1668,6 +2171,7 @@ impl ModernCursorSuppressor {
 						self.scan_surfaces_slice(ram);
 						if active_unblanked.iter().all(|h| self.blanked_handles.contains(h)) {
 							self.clear_phys_current(ram);
+							self.refresh_decoded_active();
 							self.suppress_phase = SuppressPhase::Blanked;
 							break;
 						}
@@ -1811,6 +2315,7 @@ const WIN2K_LOGICAL_LAYOUT: NtLogicalLayout = NtLogicalLayout {
 
 #[derive(Clone, Copy, Debug)]
 struct NtGuestBitmap {
+	cx: u32,
 	scan0: u32,
 	delta: i32,
 	height: u32,
@@ -1838,6 +2343,8 @@ pub struct NtLogicalCursorSuppressor {
 	gdi_table_pa: Option<usize>,
 	gdi_searched: bool,
 	blanked: HashMap<u32, (u32, Vec<NtBlankedBitmap>)>,
+	decoded_cursors: HashMap<u32, (u32, u32, i32, i32, Vec<u8>)>,
+	active_log_va: Option<u32>,
 	suppressed: bool,
 	failed_scans: u32,
 }
@@ -1853,6 +2360,18 @@ impl NtLogicalCursorSuppressor {
 
 	pub fn blanked_count(&self) -> usize {
 		self.blanked.len()
+	}
+
+	pub fn active_cursor_image(&self) -> Option<(u32, u32, i32, i32, &[u8])> {
+		if let Some(va) = self.active_log_va {
+			if let Some((w, h, hx, hy, rgba)) = self.decoded_cursors.get(&va) {
+				return Some((*w, *h, *hx, *hy, rgba.as_slice()));
+			}
+		}
+		self.decoded_cursors
+			.values()
+			.next()
+			.map(|(w, h, hx, hy, rgba)| (*w, *h, *hx, *hy, rgba.as_slice()))
 	}
 
 	fn r32_va(ram: &[u8], root: PageRoot, va: u32) -> Option<u32> {
@@ -2188,7 +2707,7 @@ impl NtLogicalCursorSuppressor {
 				{
 					let scan0 = Self::r32_va(ram, root, surf.wrapping_add(o + 16))?;
 					if scan0 >= 0x8000_0000 {
-						return Some(NtGuestBitmap { scan0, delta, height: cy });
+						return Some(NtGuestBitmap { cx, scan0, delta, height: cy });
 					}
 				}
 			}
@@ -2367,6 +2886,9 @@ impl NtLogicalCursorSuppressor {
 			if log_pa + 8 <= ram.len() {
 				let active_log = u32::from_le_bytes(ram[log_pa..log_pa + 4].try_into().unwrap());
 				let active_phys = u32::from_le_bytes(ram[log_pa + 4..log_pa + 8].try_into().unwrap());
+				if active_log >= 0x8000_0000 {
+					self.active_log_va = Some(active_log);
+				}
 				enqueue(active_log);
 				enqueue(active_phys);
 			}
@@ -2412,6 +2934,36 @@ impl NtLogicalCursorSuppressor {
 				ok
 			};
 			if !saved.is_empty() {
+				let (hot_x, hot_y) = translate_session_va(ram, root, cur_va, 0)
+					.and_then(|p| {
+						let h_off = layout.cur_mask.saturating_sub(4);
+						if p + h_off + 4 <= ram.len() {
+							let hx = u16::from_le_bytes([ram[p + h_off], ram[p + h_off + 1]]) as i32;
+							let hy = u16::from_le_bytes([ram[p + h_off + 2], ram[p + h_off + 3]]) as i32;
+							if hx < 64 && hy < 64 {
+								return Some((hx, hy));
+							}
+						}
+						None
+					})
+					.unwrap_or((0, 0));
+				let mask_data = SavedSurfaceBitmap {
+					width: saved[0].bm.cx,
+					height: saved[0].bm.height,
+					ldelta: saved[0].bm.delta,
+					bytes: saved[0].original.clone(),
+					is_mono_mask: color_h == 0,
+				};
+				let color_data = saved.get(1).map(|c| SavedSurfaceBitmap {
+					width: c.bm.cx,
+					height: c.bm.height,
+					ldelta: c.bm.delta,
+					bytes: c.original.clone(),
+					is_mono_mask: false,
+				});
+				if let Some(decoded) = decode_cursor_bitmap_set(Some(&mask_data), color_data.as_ref(), None, None, hot_x, hot_y) {
+					self.decoded_cursors.insert(cur_va, decoded);
+				}
 				if complete {
 					self.blanked.insert(cur_va, (mask_h, saved));
 				}
@@ -3652,6 +4204,7 @@ pub struct Win16GuestCursorState {
 	display_scan_failures: u8,
 	display_scan_ctx: Option<(u32, u32)>,
 	dirty_code_writes: Vec<(u64, usize)>,
+	last_image: Option<Win16CursorImage>,
 }
 
 impl Win16GuestCursorState {
@@ -3667,6 +4220,11 @@ impl Win16GuestCursorState {
 		self.display_scan_failures = 0;
 		self.display_scan_ctx = None;
 		self.dirty_code_writes.clear();
+		self.last_image = None;
+	}
+
+	pub fn active_image(&self) -> Option<&Win16CursorImage> {
+		self.last_image.as_ref()
 	}
 
 	/// Drains guest physical ranges `(pa, len)` modified by live `DISPLAY.DRV` patches,
@@ -4295,6 +4853,8 @@ pub struct MouseEngine {
 	pub legacy_cursor: LegacyCursorSuppressor,
 	pub win16_cursor: Win16GuestCursorState,
 	last_modern_shape: Option<ModernCursorShape>,
+	cursor_bitmap_seq: u64,
+	last_cursor_bitmap: Option<(u32, u32, i32, i32, Vec<u8>)>,
 }
 
 impl MouseEngine {
@@ -4306,6 +4866,85 @@ impl MouseEngine {
 		self.legacy_cursor.reset();
 		self.win16_cursor.reset();
 		self.last_modern_shape = None;
+		self.cursor_bitmap_seq = 0;
+		self.last_cursor_bitmap = None;
+	}
+
+	fn current_cursor_bitmap_raw<'a>(&'a self, hw_cursor: Option<&'a HwCursor>) -> Option<(u32, u32, i32, i32, &'a [u8])> {
+		// 1. Hardware SVGA cursor when visible with non-empty RGBA.
+		if let Some(hc) = hw_cursor {
+			if hc.visible && hc.width > 0 && hc.height > 0 {
+				if let Some(rgba) = hc.rgba.as_deref() {
+					let needed = (hc.width as usize).saturating_mul(hc.height as usize).saturating_mul(4);
+					if !rgba.is_empty() && rgba.len() >= needed {
+						return Some((hc.width, hc.height, hc.hot_x, hc.hot_y, &rgba[..needed]));
+					}
+				}
+			}
+		}
+		// 2. Win16 decoded CURSORSHAPE.
+		if let Some(img) = self.win16_cursor.active_image() {
+			if img.width > 0 && img.height > 0 && !img.rgba.is_empty() {
+				return Some((img.width as u32, img.height as u32, img.hot_x as i32, img.hot_y as i32, img.rgba.as_slice()));
+			}
+		}
+		// 3. NT4 / Win2k / WinXP 32-bit decoded cursor bitmap.
+		if let Some(img) = self.nt_logical_cursor.active_cursor_image() {
+			if img.0 > 0 && img.1 > 0 && !img.4.is_empty() {
+				return Some(img);
+			}
+		}
+		// 4. XP x64 / Vista / Win7 / 8.1 / 10 / 11 decoded cursor bitmap.
+		if let Some(img) = self.modern_cursor.active_cursor_image() {
+			if img.0 > 0 && img.1 > 0 && !img.4.is_empty() {
+				return Some(img);
+			}
+		}
+		None
+	}
+
+	/// Updates the monotonic `cursor_bitmap_seq` only when the decoded bitmap actually changes.
+	pub fn sync_cursor_bitmap_seq(&mut self, hw_cursor: Option<&HwCursor>) {
+		let next = self
+			.current_cursor_bitmap_raw(hw_cursor)
+			.map(|(w, h, hx, hy, rgba)| {
+				let changed = match self.last_cursor_bitmap.as_ref() {
+					Some((pw, ph, phx, phy, prgba)) => {
+						*pw != w || *ph != h || *phx != hx || *phy != hy || prgba.as_slice() != rgba
+					}
+					None => true,
+				};
+				changed.then(|| (w, h, hx, hy, rgba.to_vec()))
+			})
+			.flatten();
+		if let Some(new_bm) = next {
+			self.cursor_bitmap_seq = self.cursor_bitmap_seq.wrapping_add(1);
+			self.last_cursor_bitmap = Some(new_bm);
+		}
+	}
+
+	/// Returns the active live guest cursor bitmap in straight-alpha RGBA with hotspot and monotonic `seq`.
+	pub fn active_cursor_bitmap(&self, hw_cursor: Option<&HwCursor>) -> Option<GuestCursorBitmap> {
+		let (w, h, hx, hy, rgba) = self.current_cursor_bitmap_raw(hw_cursor)?;
+		let changed = match self.last_cursor_bitmap.as_ref() {
+			Some((pw, ph, phx, phy, prgba)) => {
+				*pw != w || *ph != h || *phx != hx || *phy != hy || prgba.as_slice() != rgba
+			}
+			None => true,
+		};
+		let seq = if changed {
+			self.cursor_bitmap_seq.wrapping_add(1)
+		} else {
+			self.cursor_bitmap_seq
+		};
+		Some(GuestCursorBitmap {
+			width: w,
+			height: h,
+			hot_x: hx,
+			hot_y: hy,
+			rgba: rgba.to_vec(),
+			seq,
+		})
 	}
 
 	pub fn host_dom_cursor_active(&self) -> bool {
@@ -4357,7 +4996,12 @@ impl MouseEngine {
 		if !active {
 			self.win16_cursor.restore_win16_cursors(ram);
 		}
-		self.win16_cursor.read_real_mode(ram, pt_cursor_pa, active)
+		let res = self.win16_cursor.read_real_mode(ram, pt_cursor_pa, active);
+		if let Some(ref r) = res {
+			self.win16_cursor.last_image = Some(r.image.clone());
+			self.sync_cursor_bitmap_seq(None);
+		}
+		res
 	}
 
 	/// Polls protected-mode Win16/Win9x cursor blanking/restoration (Windows 3.1 / 95 / 98 / ME)
@@ -4375,7 +5019,12 @@ impl MouseEngine {
 		if !active {
 			self.win16_cursor.restore_win16_cursors(ram);
 		}
-		self.win16_cursor.read_protected_mode(ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4, active)
+		let res = self.win16_cursor.read_protected_mode(ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4, active);
+		if let Some(ref r) = res {
+			self.win16_cursor.last_image = Some(r.image.clone());
+			self.sync_cursor_bitmap_seq(None);
+		}
+		res
 	}
 
 	/// Polls guest cursor suppression (modern CURSOR+ACON blanking, NT4/2k/XP bitmap blanking, and legacy queue hiding).
@@ -4432,6 +5081,7 @@ impl MouseEngine {
 			root,
 			active && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
 		);
+		self.sync_cursor_bitmap_seq(None);
 		shape
 	}
 
@@ -4487,6 +5137,7 @@ impl MouseEngine {
 			root,
 			active && !self.nt_logical_cursor.is_suppressed() && !self.winnt35_cursor.is_suppressed(),
 		);
+		self.sync_cursor_bitmap_seq(None);
 		shape
 	}
 
@@ -5280,6 +5931,64 @@ mod tests {
 	}
 
 	#[test]
+	fn move_abs_falls_back_to_ps2_when_aux_enabled_but_reporting_off_and_abs_inactive() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		// Matches winxp-x64 snapshot state: no win32k/vmmdev/vmmouse/usb_tablet, aux enabled
+		// with reporting still false and IRQ12 unasserted in the 8042 command byte.
+		win32k.enabled = false;
+		chip.set_aux_state(true, false, Some(false));
+		assert!(chip.aux_enabled());
+		assert!(!chip.aux_reporting());
+		assert!(!win32k.enabled);
+		assert!(!vmmdev_mouse_active(&vmm));
+		assert!(!usb.is_active());
+
+		let mut engine = MouseEngine::default();
+		engine.router.set_last_pos(320.0, 240.0);
+
+		let tr = {
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 1280,
+				screen_h: 720,
+			};
+			engine.router.move_abs_with_vmmouse(&mut targets, None, 20.0, 700.0, 1)
+		};
+		assert_eq!(tr, MouseTransport::Ps2Aux);
+		assert!(chip.aux_reporting(), "PS/2 aux reporting must be enabled on fallback");
+		assert_eq!(engine.router.active_transport(), MouseTransport::Ps2Aux);
+		assert_eq!(engine.router.last_pos(), Some((20, 700)));
+
+		let mut sum_x = 0i32;
+		let mut sum_y_screen = 0i32;
+		let mut last_btn = 0u8;
+		while chip.kbd_queue_len().1 >= 3 {
+			let b0 = chip.in8(0x60);
+			let b1 = chip.in8(0x60);
+			let b2 = chip.in8(0x60);
+			let dx = if (b0 & 0x10) != 0 { (b1 as i32) - 256 } else { b1 as i32 };
+			let dy = if (b0 & 0x20) != 0 { (b2 as i32) - 256 } else { b2 as i32 };
+			assert!((-127..=127).contains(&dx), "PS/2 packet dx={dx} outside -127..=127");
+			assert!((-127..=127).contains(&dy), "PS/2 packet dy={dy} outside -127..=127");
+			sum_x += dx;
+			sum_y_screen += -dy;
+			last_btn = b0 & 7;
+		}
+		assert_eq!((sum_x, sum_y_screen), (-300, 460));
+		assert_eq!(last_btn, 1);
+	}
+
+	#[test]
 	fn first_call_click_without_hover_homes_and_moves_before_clicking() {
 		// 1. Ps2Aux: first call with btn=1 must corner-home with btn=0, move to (150, 90) with btn=0, then click.
 		{
@@ -6059,5 +6768,160 @@ mod tests {
 		assert_eq!(shape.and_then(|s| s.name), Some("arrow"));
 		assert!(sup.is_located());
 		assert_eq!(sup.pair_pa, Some(real_pair_pa));
+	}
+
+	#[test]
+	fn decode_mono_and_xor_arrow_and_ibeam_with_outline() {
+		// 8x16 double-height mask -> 8x8 cursor.
+		// Arrow: row 0 pixel 0 black (and=0, xor=0), pixel 1 white (and=0, xor=1), rest transparent (and=1, xor=0).
+		let mut arrow_bytes = vec![0xFFu8; 8]; // AND mask: all transparent
+		arrow_bytes.extend_from_slice(&[0x00u8; 8]); // XOR mask: all 0
+		arrow_bytes[0] = 0x3F; // pixels 0,1 opaque (and=0)
+		arrow_bytes[8] = 0x40; // pixel 1 white (xor=1)
+		let (w, h, hx, hy, rgba) = decode_mono_and_xor_cursor(8, 16, 1, &arrow_bytes, 1, 2).unwrap();
+		assert_eq!((w, h, hx, hy), (8, 8, 1, 2));
+		assert_eq!(&rgba[0..4], &[0, 0, 0, 255], "and=0,xor=0 is opaque black");
+		assert_eq!(&rgba[4..8], &[255, 255, 255, 255], "and=0,xor=1 is opaque white");
+		assert_eq!(&rgba[8..12], &[0, 0, 0, 0], "and=1,xor=0 is transparent");
+
+		// I-beam: inverted pixel at (4, 4) (and=1, xor=1) must render opaque black with white 4-neighbor outline.
+		let mut ibeam_bytes = vec![0xFFu8; 8];
+		ibeam_bytes.extend_from_slice(&[0x00u8; 8]);
+		ibeam_bytes[8 + 4] = 0x08; // bit 4 set in XOR mask (MSB=bit 0 -> 0x80 >> 4 = 0x08)
+		let (w, h, hx, hy, rgba) = decode_mono_and_xor_cursor(8, 16, 1, &ibeam_bytes, 20, 20).unwrap();
+		assert_eq!((w, h, hx, hy), (8, 8, 7, 7), "hotspot clamped to cursor bounds");
+		assert_eq!(&rgba[(4 * 8 + 4) * 4..(4 * 8 + 5) * 4], &[0, 0, 0, 255], "inverted center is black");
+		assert_eq!(&rgba[(4 * 8 + 3) * 4..(4 * 8 + 4) * 4], &[255, 255, 255, 255], "left neighbor gets white outline");
+		assert_eq!(&rgba[(3 * 8 + 4) * 4..(3 * 8 + 5) * 4], &[255, 255, 255, 255], "top neighbor gets white outline");
+	}
+
+	#[test]
+	fn decode_32bpp_bgra_alpha_cursor_and_seq_monotonicity() {
+		let mut bgra = vec![0u8; 4 * 4 * 4];
+		// Pixel (1, 2): B=10, G=20, R=30, A=200
+		let idx = (2 * 4 + 1) * 4;
+		bgra[idx] = 10;
+		bgra[idx + 1] = 20;
+		bgra[idx + 2] = 30;
+		bgra[idx + 3] = 200;
+		let col = SavedSurfaceBitmap {
+			width: 4,
+			height: 4,
+			ldelta: 16,
+			bytes: bgra,
+			is_mono_mask: false,
+		};
+		let (w, h, hx, hy, rgba) = decode_color_cursor(&col, None, 1, 2).unwrap();
+		assert_eq!((w, h, hx, hy), (4, 4, 1, 2));
+		assert_eq!(&rgba[idx..idx + 4], &[30, 20, 10, 200], "BGRA converted to straight RGBA");
+
+		// Verify MouseEngine::active_cursor_bitmap seq increments only when bitmap changes.
+		let mut engine = MouseEngine::default();
+		let mut hc = HwCursor::default();
+		hc.visible = true;
+		hc.width = 4;
+		hc.height = 4;
+		hc.hot_x = 1;
+		hc.hot_y = 2;
+		hc.rgba = Some(rgba.clone());
+
+		engine.sync_cursor_bitmap_seq(Some(&hc));
+		let b1 = engine.active_cursor_bitmap(Some(&hc)).unwrap();
+		assert_eq!(b1.seq, 1);
+		engine.sync_cursor_bitmap_seq(Some(&hc));
+		let b2 = engine.active_cursor_bitmap(Some(&hc)).unwrap();
+		assert_eq!(b2.seq, 1, "unchanged bitmap must not bump seq");
+
+		hc.hot_x = 2;
+		engine.sync_cursor_bitmap_seq(Some(&hc));
+		let b3 = engine.active_cursor_bitmap(Some(&hc)).unwrap();
+		assert_eq!(b3.seq, 2, "hotspot change must bump seq");
+	}
+
+	#[test]
+	fn modern_cursor_winxp_x64_gasyscur_and_uscu_suppression_and_bitmap() {
+		let mut ram = vec![0u8; 32 * 4096];
+		let pml4_pa = 0x1000usize;
+		let pdpt_pa = 0x2000usize;
+		let pd_pa = 0x3000usize;
+		let pt_pa = 0x4000usize;
+		let cur_pa = 0x5000usize;
+		let mask_pa = 0x6000usize;
+		let surf_pa = 0x7000usize;
+		let gasyscur_pa = 0x8000usize;
+		let pair_pa = 0x9000usize;
+
+		let va_hi = 0xFFFF_FA80u32;
+		let cur_va_lo = 0x0060_5000u32;
+		let mask_va_lo = 0x0060_6000u32;
+
+		// Build 64-bit PML4 -> PDPT -> PD -> PT mapping for 0xFFFFFA80_00605000 and 0xFFFFFA80_00606000.
+		let pml4_idx = ((va_hi >> 7) & 0x1FF) as usize;
+		let pdpt_idx = ((((cur_va_lo >> 30) & 3) | ((va_hi & 0x7F) << 2)) & 0x1FF) as usize;
+		let pd_idx = ((cur_va_lo >> 21) & 0x1FF) as usize;
+		w32_ram(&mut ram, (pml4_pa >> 2) + pml4_idx * 2, (pdpt_pa as u32) | 1);
+		w32_ram(&mut ram, (pdpt_pa >> 2) + pdpt_idx * 2, (pd_pa as u32) | 1);
+		w32_ram(&mut ram, (pd_pa >> 2) + pd_idx * 2, (pt_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + (((cur_va_lo >> 12) & 0x1FF) as usize) * 2, (cur_pa as u32) | 1);
+		w32_ram(&mut ram, (pt_pa >> 2) + (((mask_va_lo >> 12) & 0x1FF) as usize) * 2, (mask_pa as u32) | 1);
+
+		// Populate 64-bit gasyscur: { u32 id, u32 0, u64 pcur }
+		w32_ram(&mut ram, gasyscur_pa >> 2, OCR_FIRST);
+		w32_ram(&mut ram, (gasyscur_pa >> 2) + 2, cur_va_lo);
+		w32_ram(&mut ram, (gasyscur_pa >> 2) + 3, va_hi);
+		w32_ram(&mut ram, (gasyscur_pa >> 2) + 4, OCR_FIRST + 1);
+		w32_ram(&mut ram, (gasyscur_pa >> 2) + 6, cur_va_lo + 0x100);
+		w32_ram(&mut ram, (gasyscur_pa >> 2) + 7, va_hi);
+
+		// Populate NT 5.2 x64 CURSOR at cur_pa + 0x10 (POOL_TAG_USCU at +0x04 = i-15, HEAD.h at +0x10 = i-12, strName at +0x40 = i).
+		let h_mask = (GDI_TYPE_BITMAP << 16) | 0x0323;
+		let obj_pa = cur_pa + 0x10;
+		let i_word = (obj_pa + 0x30) >> 2;
+		w32_ram(&mut ram, i_word - 15, POOL_TAG_USCU);
+		w32_ram(&mut ram, i_word - 12, 0x0001_0003); // HEAD.h
+		w32_ram(&mut ram, i_word, OCR_FIRST); // strName.Buffer lo
+		w32_ram(&mut ram, i_word + 1, 0); // strName.Buffer hi
+		w32_ram(&mut ram, i_word + 2, (RT_CURSOR << 16) | 0xC001);
+		w32_ram(&mut ram, i_word + 4, 0x0000_0307); // flags
+		w32_ram(&mut ram, i_word + 6, h_mask); // hbmMask
+
+		// 32x64 mono mask (256 bytes): top half all 0xFF except pixel (0,0) black; bottom half 0x00.
+		ram[mask_pa..mask_pa + 128].fill(0xFF);
+		ram[mask_pa] = 0x7F; // pixel (0,0) and=0, xor=0 -> black
+		ram[mask_pa + 128..mask_pa + 256].fill(0x00);
+
+		// 64-bit SURFACE at surf_pa.
+		w32_ram(&mut ram, surf_pa >> 2, h_mask);
+		w32_ram(&mut ram, (surf_pa >> 2) + 8, h_mask); // hsurf
+		w32_ram(&mut ram, (surf_pa >> 2) + 14, 32); // cx
+		w32_ram(&mut ram, (surf_pa >> 2) + 15, 64); // cy
+		w32_ram(&mut ram, (surf_pa >> 2) + 16, 256); // cjBits
+		w32_ram(&mut ram, (surf_pa >> 2) + 18, mask_va_lo);
+		w32_ram(&mut ram, (surf_pa >> 2) + 19, va_hi);
+		w32_ram(&mut ram, (surf_pa >> 2) + 20, mask_va_lo);
+		w32_ram(&mut ram, (surf_pa >> 2) + 21, va_hi);
+		w32_ram(&mut ram, (surf_pa >> 2) + 22, 4); // lDelta
+
+		// gpcurPhysCurrent == gpcurLogCurrent pair + matching position nearby.
+		let pair_va = cur_va_lo + 0x10;
+		w32_ram(&mut ram, gasyscur_pa >> 2, OCR_FIRST);
+		w32_ram(&mut ram, (gasyscur_pa >> 2) + 2, pair_va);
+		w32_ram(&mut ram, pair_pa >> 2, pair_va);
+		w32_ram(&mut ram, (pair_pa >> 2) + 1, va_hi);
+		w32_ram(&mut ram, (pair_pa >> 2) + 2, pair_va);
+		w32_ram(&mut ram, (pair_pa >> 2) + 3, va_hi);
+		w32_ram(&mut ram, (pair_pa >> 2) + 8, 250);
+		w32_ram(&mut ram, (pair_pa >> 2) + 9, 180);
+
+		let mut sup = ModernCursorSuppressor::default();
+		let shape = sup.suppress_immediately(&mut ram, Some((250, 180)), true);
+		assert_eq!(shape.and_then(|s| s.name), Some("arrow"));
+		assert_eq!(sup.ptr_bytes(), 8);
+		assert!(sup.is_suppressed(), "winxp-x64 arrow surface must be blanked");
+		assert_eq!(ram[mask_pa], 0xFF, "AND mask top half blanked to transparent");
+		let img = sup.active_cursor_image().expect("decoded winxp-x64 cursor bitmap");
+		assert_eq!((img.0, img.1), (32, 32));
+		assert_eq!(&img.4[0..4], &[0, 0, 0, 255], "saved original pixel (0,0) decoded as opaque black");
+		assert_eq!(&img.4[4..8], &[0, 0, 0, 0], "pixel (1,0) decoded as transparent");
 	}
 }

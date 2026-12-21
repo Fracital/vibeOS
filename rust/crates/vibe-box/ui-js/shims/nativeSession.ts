@@ -29,7 +29,7 @@ export interface NativeConsumerInfo {
 
 interface VmEvent {
 	vmId: string;
-	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine' | 'cursor' | 'coexec';
+	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine' | 'cursor' | 'cursorBitmap' | 'coexec';
 	appId?: string;
 	width?: number;
 	height?: number;
@@ -51,6 +51,9 @@ interface VmEvent {
 	engine?: NativeEngine;
 	cursor?: string;
 	era?: string;
+	dataUrl?: string;
+	hotX?: number;
+	hotY?: number;
 	diskReads?: number;
 	diskWrites?: number;
 }
@@ -457,6 +460,13 @@ export class NativeVmSession implements VmSession {
 				break;
 			case 'cursor':
 				this.applyGuestCursor(ev.cursor);
+				break;
+			case 'cursorBitmap':
+				if (ev.dataUrl) {
+					const hx = Math.max(0, Math.round(ev.hotX ?? 0));
+					const hy = Math.max(0, Math.round(ev.hotY ?? 0));
+					this.applyGuestCursor(`url(${ev.dataUrl}) ${hx} ${hy}, default`);
+				}
 				break;
 			case 'coexec':
 				if (ev.appId) cb.onCoExecApp?.(ev.appId);

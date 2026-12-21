@@ -206,6 +206,7 @@ export const GUEST_HOST_APP_ALIASES: Readonly<Record<string, string>> = Object.f
 	cinebnch: 'vapp-cinebench',
 	'3dmark': 'vapp-madonion',
 	madonion: 'vapp-madonion',
+	'madonion-3dmark': 'vapp-madonion',
 	superpi: 'vapp-superpi',
 	foxit: 'vapp-foxit',
 	everything: 'vapp-everything',
@@ -336,11 +337,17 @@ export function inferOsIdFromVersionId(versionId: string | undefined): string | 
  * appId alias or a fully-specified `vapp-*` portable Win32 bundle target.
  */
 export function resolveHostLaunchTarget(rawAppId: string): ResolvedHostLaunchTarget | null {
-	const trimmed = rawAppId.trim().replace(/^["']|["']$/g, '');
+	const trimmed = rawAppId
+		.replace(/[\u0000-\u001f\u007f]+/g, '')
+		.trim()
+		.replace(/^["']|["']$/g, '')
+		.trim();
 	if (!trimmed) return null;
 
 	const lower = trimmed.toLowerCase();
-	const cleaned = lower.replace(/\s*\((vibeos(?:\s+suite)?|vibebox|vibedos)\)\s*$/i, '').trim();
+	const cleaned = lower
+		.replace(/\s*\((vibeos(?:\s+suite)?|vibebox|vibedos(?:\s+suite)?)\)\s*$/i, '')
+		.trim();
 	const basename = cleaned.split(/[\\/]/).pop() ?? cleaned;
 	const withoutExt = basename.replace(/\.(exe|com|bat|cmd|cpl|msc)$/i, '');
 	const slug = withoutExt.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
