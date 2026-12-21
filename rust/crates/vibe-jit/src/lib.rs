@@ -2620,8 +2620,10 @@ pub(crate) enum Precheck {
 	RunJit,
 	/// Block is cold (`heat < opts.hot`), with `remaining` fast-skips before reaching `hot`.
 	Cold { remaining: u16 },
-	/// Miss holds until `Jit::generation()` changes (unsupported or interior of a queued block).
+	/// Miss holds until `Jit::generation()` changes (unsupported).
 	StableMiss,
+	/// Block is queued or an interior instruction of a queued block; recheck when `has_done_ready()`.
+	QueuedMiss,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -3662,6 +3664,20 @@ impl Jit {
 		self.cold_remaining
 	}
 
+	/// Returns true when at least one background compile worker has finished a job waiting to install.
+	#[cfg(feature = "machine")]
+	#[inline(always)]
+	pub(crate) fn has_done_ready(&self) -> bool {
+		self.in_flight > 0 && self.pool.as_ref().is_some_and(|p| p.done_ready.load(Ordering::Acquire))
+	}
+
+	/// True when the last `run()` returned `Exit::Cold` because the block was queued or interior.
+	#[cfg(feature = "machine")]
+	#[inline(always)]
+	pub(crate) fn was_queued(&self) -> bool {
+		self.was_queued
+	}
+
 	/// Fast pre-prologue check in machine mode before copying `JitState` or setting up TLB slots.
 	#[cfg(feature = "machine")]
 	pub(crate) fn precheck_machine(&mut self, key: Key, bonus_heat: u32) -> Precheck {
@@ -3669,12 +3685,10 @@ impl Jit {
 		match self.states.entry(key) {
 			MapEntry::Occupied(mut occ) => match occ.get_mut() {
 				Entry::Compiled(_, _) => Precheck::RunJit,
-				Entry::Unsupported | Entry::Interior(_) => Precheck::StableMiss,
-				Entry::Queued => {
+				Entry::Unsupported => Precheck::StableMiss,
+				Entry::Queued | Entry::Interior(_) => {
 					// Only enter `Jit::block` to drain `install_finished` once a worker has finished a job.
-					let has_done = self.in_flight > 0
-						&& self.pool.as_ref().is_some_and(|p| p.done_ready.load(Ordering::Acquire));
-					if has_done { Precheck::RunJit } else { Precheck::StableMiss }
+					if self.has_done_ready() { Precheck::RunJit } else { Precheck::QueuedMiss }
 				}
 				Entry::Cold(h) => {
 					if self.opts.hot > 1 {

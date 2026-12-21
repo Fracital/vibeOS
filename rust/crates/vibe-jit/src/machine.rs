@@ -215,6 +215,7 @@ struct MissFast {
 	skipped: u16,
 	action: CachedTlbAction,
 	cold: bool,
+	queued: bool,
 }
 
 impl MissFast {
@@ -225,6 +226,7 @@ impl MissFast {
 		skipped: 0,
 		action: CachedTlbAction::None,
 		cold: false,
+		queued: false,
 	};
 }
 
@@ -1251,6 +1253,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		code_page: u64,
 		left: u16,
 		cold: bool,
+		queued: bool,
 	) {
 		let action = Self::classify_interp_tlb_action_at(cpu, board, lin, code_page);
 		// Never cache a resolved INVLPG target VA in MissFast because registers can change.
@@ -1262,6 +1265,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 			skipped: 0,
 			action: CachedTlbAction::from_pending(action),
 			cold,
+			queued,
 		};
 		self.record_interp_miss(cpu, apic_id, action);
 		STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
@@ -2105,7 +2109,7 @@ impl BlockExecutor for JitExecutor {
 				&& j.options().amd == amd
 			{
 				let m = &mut self.misses_fast[miss_slot];
-				if m.tag == tag && m.left > 0 {
+				if m.tag == tag && m.left > 0 && !(m.queued && j.has_done_ready()) {
 					let expected_gen = if m.cold { j.inval_generation() } else { j.generation() };
 					if m.epoch == expected_gen {
 						// recheck now and then: a cached miss is only ever a missed chance to run
@@ -2254,7 +2258,7 @@ impl BlockExecutor for JitExecutor {
 			match precheck {
 				crate::Precheck::RunJit => {}
 				crate::Precheck::Cold { remaining } => {
-					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, inval_gen, lin, code_page, remaining, true);
+					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, inval_gen, lin, code_page, remaining, true, false);
 					if let Some(t0) = t_exec {
 						let el = t0.elapsed().as_nanos() as u64;
 						self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
@@ -2264,7 +2268,17 @@ impl BlockExecutor for JitExecutor {
 					return None;
 				}
 				crate::Precheck::StableMiss => {
-					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, jit_gen, lin, code_page, 256, false);
+					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, jit_gen, lin, code_page, 256, false, false);
+					if let Some(t0) = t_exec {
+						let el = t0.elapsed().as_nanos() as u64;
+						self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+						self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+						self.perf_early_none = self.perf_early_none.saturating_add(1);
+					}
+					return None;
+				}
+				crate::Precheck::QueuedMiss => {
+					self.finish_fast_miss(cpu, board, apic_id, miss_slot, tag, jit_gen, lin, code_page, 256, false, true);
 					if let Some(t0) = t_exec {
 						let el = t0.elapsed().as_nanos() as u64;
 						self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
@@ -2583,6 +2597,7 @@ impl BlockExecutor for JitExecutor {
 						skipped: 0,
 						action: cached_action,
 						cold: false,
+						queued: j.was_queued(),
 					};
 				} else if !self.profile && max > 0 {
 					self.misses_fast[miss_slot] = MissFast {
@@ -2592,6 +2607,7 @@ impl BlockExecutor for JitExecutor {
 						skipped: 0,
 						action: cached_action,
 						cold: true,
+						queued: false,
 					};
 				}
 			}

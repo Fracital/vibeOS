@@ -374,14 +374,57 @@ impl UsbTablet {
 		if enabled == self.audio_enabled {
 			return;
 		}
+		let was_port_susp = if self.keyboard_enabled {
+			self.port_sc3 & PORT_SUSP != 0
+		} else {
+			self.port_sc2 & PORT_SUSP != 0
+		};
 		self.audio_enabled = enabled;
 		self.reset_audio_device();
 		if self.keyboard_enabled {
 			self.port_sc3 = if enabled { PORT_ATTACHED } else { PORT_CSC | PORT_ALWAYS_ONE };
+			if enabled && was_port_susp {
+				self.port_sc3 |= PORT_RD;
+			}
 		} else {
 			self.port_sc2 = if enabled { PORT_ATTACHED } else { PORT_CSC | PORT_ALWAYS_ONE };
+			if enabled && was_port_susp {
+				self.port_sc2 |= PORT_RD;
+			}
 			self.port_sc3 = PORT_ALWAYS_ONE;
 		}
+		// Latch Resume Detect on hot-plug attach when the controller is suspended or the
+		// target root port was selectively suspended so usbuhci.sys wakes and polls PORT_CSC.
+		let host_suspended = self.fr_base_add != 0 && (self.usb_cmd & CMD_EGSM != 0 || self.usb_cmd & CMD_RS == 0);
+		if enabled && (was_port_susp || host_suspended) {
+			self.usb_sts |= STS_RD;
+		}
+	}
+
+	#[inline]
+	pub fn is_port_suspended(&self, port: u8) -> bool {
+		match port {
+			1 => self.port_sc1 & PORT_SUSP != 0,
+			2 => self.port_sc2 & PORT_SUSP != 0,
+			3 => self.port_sc3 & PORT_SUSP != 0,
+			_ => false,
+		}
+	}
+
+	/// Latches Resume Detect on a root port (1..=3) and `USBSTS.RD` without asserting an IRQ.
+	pub fn signal_resume_detect(&mut self, port: u8) {
+		match port {
+			1 => self.port_sc1 |= PORT_RD,
+			2 => self.port_sc2 |= PORT_RD,
+			3 => self.port_sc3 |= PORT_RD,
+			_ => return,
+		}
+		self.usb_sts |= STS_RD;
+	}
+
+	/// Drives the controller's IRQ line to match pending `USBSTS & USBINTR` bits.
+	pub fn sync_irq(&mut self, irq: &mut IrqSink) {
+		self.update_irq(irq, false);
 	}
 
 	pub fn is_audio_enabled(&self) -> bool {
@@ -1870,5 +1913,81 @@ mod tests {
 		assert!(restored.is_audio_on_port2());
 		assert_ne!(restored.in16(IO_BASE + REG_PORTSC2) & PORT_CCS, 0);
 		assert_eq!(restored.in16(IO_BASE + REG_PORTSC3), 0xFFFF);
+	}
+
+	#[test]
+	fn usb_audio_hotplug_on_restored_uhci_sets_port_csc_clears_pe_and_signals_rd_when_suspended() {
+		// Case 1: running UHCI controller with port 2 enabled (keyboard attached).
+		let mut tab = UsbTablet::default();
+		let mut irq = IrqSink::default();
+		tab.out32(&mut irq, IO_BASE + REG_FRBASEADD, 0x1000);
+		tab.out16(&mut irq, IO_BASE + REG_USBINTR, INTR_IOC | INTR_RESUME);
+		tab.out16(&mut irq, IO_BASE + REG_USBCMD, CMD_RS);
+		tab.out16(&mut irq, IO_BASE + REG_PORTSC2, PORT_PE | PORT_CSC);
+		assert_ne!(tab.port_sc2 & PORT_PE, 0);
+		assert_eq!(tab.port_sc2 & PORT_CSC, 0);
+		assert_eq!(tab.usb_sts & STS_RD, 0);
+
+		let snap = tab.export();
+		let mut restored = UsbTablet::default();
+		restored.import(&snap);
+		restored.set_keyboard_enabled(false);
+		restored.set_audio_enabled(true);
+		assert!(restored.is_audio_on_port2());
+		assert_ne!(restored.port_sc2 & PORT_CCS, 0);
+		assert_ne!(restored.port_sc2 & PORT_CSC, 0);
+		assert_eq!(restored.port_sc2 & PORT_PE, 0);
+		assert_eq!(restored.usb_sts & STS_RD, 0);
+
+		// Case 2: globally suspended UHCI controller (CMD_EGSM) with INTR_RESUME enabled.
+		let mut susp = UsbTablet::default();
+		susp.out32(&mut irq, IO_BASE + REG_FRBASEADD, 0x1000);
+		susp.out16(&mut irq, IO_BASE + REG_USBINTR, INTR_RESUME);
+		susp.out16(&mut irq, IO_BASE + REG_PORTSC2, PORT_PE | PORT_SUSP | PORT_CSC);
+		susp.out16(&mut irq, IO_BASE + REG_USBCMD, CMD_EGSM);
+		let susp_snap = susp.export();
+
+		let mut restored_susp = UsbTablet::default();
+		let mut irq2 = IrqSink::default();
+		restored_susp.import(&susp_snap);
+		let was_p2_susp = restored_susp.is_port_suspended(2);
+		assert!(was_p2_susp);
+		restored_susp.set_keyboard_enabled(false);
+		restored_susp.set_audio_enabled(true);
+		if was_p2_susp {
+			restored_susp.signal_resume_detect(2);
+		}
+		restored_susp.sync_irq(&mut irq2);
+
+		assert_ne!(restored_susp.port_sc2 & PORT_CCS, 0);
+		assert_ne!(restored_susp.port_sc2 & PORT_CSC, 0);
+		assert_eq!(restored_susp.port_sc2 & PORT_PE, 0);
+		assert_ne!(restored_susp.port_sc2 & PORT_RD, 0);
+		assert_ne!(restored_susp.usb_sts & STS_RD, 0);
+		assert!(irq2.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+
+		// Case 3: direct set_audio_enabled(true) on a selectively suspended port 2 (keyboard already off).
+		let mut sel = UsbTablet::default();
+		sel.set_keyboard_enabled(false);
+		sel.out32(&mut irq, IO_BASE + REG_FRBASEADD, 0x1000);
+		sel.out16(&mut irq, IO_BASE + REG_USBINTR, INTR_RESUME);
+		sel.out16(&mut irq, IO_BASE + REG_USBCMD, CMD_RS);
+		sel.port_sc2 = PORT_CCS | PORT_PE | PORT_SUSP | PORT_LINE_DPLUS | PORT_ALWAYS_ONE;
+		sel.set_audio_enabled(true);
+		let mut irq3 = IrqSink::default();
+		sel.sync_irq(&mut irq3);
+		assert_ne!(sel.port_sc2 & PORT_CSC, 0);
+		assert_eq!(sel.port_sc2 & PORT_PE, 0);
+		assert_ne!(sel.port_sc2 & PORT_RD, 0);
+		assert_ne!(sel.usb_sts & STS_RD, 0);
+		assert!(irq3.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+
+		// Case 4: uninitialized halted controller (frBaseAdd == 0, usbCmd == 0, like winxp snapshot).
+		let mut halted = UsbTablet::default();
+		halted.set_keyboard_enabled(false);
+		halted.set_audio_enabled(true);
+		assert_ne!(halted.port_sc2 & PORT_CSC, 0);
+		assert_eq!(halted.port_sc2 & PORT_PE, 0);
+		assert_eq!(halted.usb_sts & STS_RD, 0);
 	}
 }

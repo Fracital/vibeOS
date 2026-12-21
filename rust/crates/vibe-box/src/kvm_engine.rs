@@ -441,6 +441,7 @@ pub struct KvmEngine {
 	timer_stop: Arc<AtomicBool>,
 	timer_gate: Arc<(Mutex<bool>, Condvar)>,
 	timer_thread: Option<JoinHandle<()>>,
+	resize_fast_tick: Arc<AtomicBool>,
 	last_irq_asserted: u16,
 	last_usb_frame: Instant,
 	last_rtc_tick: Instant,
@@ -528,9 +529,11 @@ impl KvmEngine {
 		};
 		let timer_stop = Arc::new(AtomicBool::new(false));
 		let timer_gate = Arc::new((Mutex::new(false), Condvar::new()));
+		let resize_fast_tick = Arc::new(AtomicBool::new(false));
 		let timer_thread = {
 			let stop = Arc::clone(&timer_stop);
 			let gate = Arc::clone(&timer_gate);
+			let fast_tick = Arc::clone(&resize_fast_tick);
 			let imm = kvm.immediate_exit_handle();
 			std::thread::Builder::new()
 				.name("vibebox-kvm-tick".into())
@@ -544,8 +547,13 @@ impl KvmEngine {
 						if stop.load(Ordering::Acquire) {
 							break;
 						}
+						let interval = if fast_tick.load(Ordering::Acquire) {
+							Duration::from_millis(2)
+						} else {
+							tick_interval
+						};
 						let (next, timed_out) = cv
-							.wait_timeout(active, tick_interval)
+							.wait_timeout(active, interval)
 							.unwrap_or_else(|e| e.into_inner());
 						if stop.load(Ordering::Acquire) {
 							break;
@@ -604,6 +612,7 @@ impl KvmEngine {
 			timer_stop,
 			timer_gate,
 			timer_thread,
+			resize_fast_tick,
 			last_irq_asserted: 0,
 			last_usb_frame: Instant::now(),
 			last_rtc_tick: Instant::now(),
@@ -1879,9 +1888,11 @@ impl KvmEngine {
 		struct VcpuTidGuard {
 			imm: crate::kvm_backend::KvmImmediateExit,
 			gate: Arc<(Mutex<bool>, Condvar)>,
+			fast_tick: Arc<AtomicBool>,
 		}
 		impl Drop for VcpuTidGuard {
 			fn drop(&mut self) {
+				self.fast_tick.store(false, Ordering::Release);
 				let (lock, cv) = &*self.gate;
 				let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
 				*active = false;
@@ -1893,8 +1904,10 @@ impl KvmEngine {
 		let _imm_guard = VcpuTidGuard {
 			imm: self.kvm.immediate_exit_handle(),
 			gate: Arc::clone(&self.timer_gate),
+			fast_tick: Arc::clone(&self.resize_fast_tick),
 		};
 		_imm_guard.imm.attach_current_thread();
+		self.resize_fast_tick.store(true, Ordering::Release);
 		{
 			let (lock, cv) = &*self.timer_gate;
 			let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1918,6 +1931,9 @@ impl KvmEngine {
 				self.interrupted_exits,
 			)
 		});
+		let mut run_once_ns = 0u128;
+		let mut handle_exit_ns = 0u128;
+		let mut ret_cb_ns = 0u128;
 		let mut exits = 0u64;
 		let mut ret_hits = 0u32;
 		let mut halted = false;
@@ -1935,7 +1951,12 @@ impl KvmEngine {
 			if sync_mask != 0 {
 				self.kvm.set_sync_valid_regs(sync_mask);
 			}
-			match self.kvm.run_once() {
+			let t_run = trace_resize.then(Instant::now);
+			let run_res = self.kvm.run_once();
+			if let Some(t) = t_run {
+				run_once_ns = run_once_ns.saturating_add(t.elapsed().as_nanos());
+			}
+			match run_res {
 				Ok(KvmExit::Debug { pc, dr6, dr7, exception }) => {
 					exits += 1;
 					if (dr6 & 1) != 0 || pc == ret_va {
@@ -1953,11 +1974,15 @@ impl KvmEngine {
 							break;
 						}
 						ret_hits += 1;
+						let t_cb = trace_resize.then(Instant::now);
 						self.m.board.display_resize.callback(
 							&mut self.m.cpu,
 							&mut self.m.board.hw,
 							vibe_dev::display_resize::CB_DISPLAY_RESIZE_RET,
 						);
+						if let Some(t) = t_cb {
+							ret_cb_ns = ret_cb_ns.saturating_add(t.elapsed().as_nanos());
+						}
 						if let Err(e) = self.sync_regs_to_kvm_only() {
 							loop_err = Some(e);
 							break;
@@ -1977,7 +2002,12 @@ impl KvmEngine {
 					exits += 1;
 					let check_clock =
 						matches!(exit, KvmExit::Hlt | KvmExit::Interrupted) || (exits & 0x3F) == 0;
-					if self.handle_exit(exit) {
+					let t_ex = trace_resize.then(Instant::now);
+					let did_halt = self.handle_exit(exit);
+					if let Some(t) = t_ex {
+						handle_exit_ns = handle_exit_ns.saturating_add(t.elapsed().as_nanos());
+					}
+					if did_halt {
 						halted = true;
 						break;
 					}
@@ -1987,7 +2017,7 @@ impl KvmEngine {
 					let irq_pending = self.m.board.hw.chip.pic[0].irr != 0
 						|| self.m.board.hw.chip.pic[1].irr != 0
 						|| self.m.board.hw.chip.irq_out.raise != 0;
-					if irq_pending || (exits & 0x3F == 0) {
+					if check_clock || irq_pending {
 						self.service_and_inject_irqs();
 					}
 				}
@@ -2028,8 +2058,11 @@ impl KvmEngine {
 				.map(|(p, d)| format!("0x{p:x}:{d}"))
 				.collect::<Vec<_>>()
 				.join(",");
+			let run_once_ms = run_once_ns as f64 / 1_000_000.0;
+			let handle_exit_ms = handle_exit_ns as f64 / 1_000_000.0;
+			let ret_cb_ms = ret_cb_ns as f64 / 1_000_000.0;
 			eprintln!(
-				"[resize-trace] kvm_until_ret va=0x{ret_va:x} exits={exits} ret_hits={ret_hits} halted={halted} rip=0x{:x} {breakdown} mmio_pages=[{mmio_str}]",
+				"[resize-trace] kvm_until_ret va=0x{ret_va:x} exits={exits} ret_hits={ret_hits} halted={halted} rip=0x{:x} run_once_ms={run_once_ms:.2} handle_exit_ms={handle_exit_ms:.2} ret_cb_ms={ret_cb_ms:.2} {breakdown} mmio_pages=[{mmio_str}]",
 				self.m.cpu.rip
 			);
 		}
@@ -2048,9 +2081,11 @@ impl KvmEngine {
 		struct VcpuTidGuard {
 			imm: crate::kvm_backend::KvmImmediateExit,
 			gate: Arc<(Mutex<bool>, Condvar)>,
+			fast_tick: Arc<AtomicBool>,
 		}
 		impl Drop for VcpuTidGuard {
 			fn drop(&mut self) {
+				self.fast_tick.store(false, Ordering::Release);
 				let (lock, cv) = &*self.gate;
 				let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
 				*active = false;
@@ -2062,8 +2097,10 @@ impl KvmEngine {
 		let _imm_guard = VcpuTidGuard {
 			imm: self.kvm.immediate_exit_handle(),
 			gate: Arc::clone(&self.timer_gate),
+			fast_tick: Arc::clone(&self.resize_fast_tick),
 		};
 		_imm_guard.imm.attach_current_thread();
+		self.resize_fast_tick.store(true, Ordering::Release);
 		{
 			let (lock, cv) = &*self.timer_gate;
 			let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2156,7 +2193,7 @@ impl KvmEngine {
 					let irq_pending = self.m.board.hw.chip.pic[0].irr != 0
 						|| self.m.board.hw.chip.pic[1].irr != 0
 						|| self.m.board.hw.chip.irq_out.raise != 0;
-					if irq_pending || (exits & 0x3F == 0) {
+					if check_clock || irq_pending {
 						self.service_and_inject_irqs();
 					}
 				}

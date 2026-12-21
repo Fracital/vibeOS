@@ -3666,8 +3666,12 @@ impl Machine {
 			usb_tablet.import(&meta["usbTablet"]);
 		}
 		if cfg.usb_audio_port2 {
+			let was_p2_susp = usb_tablet.is_port_suspended(2);
 			usb_tablet.set_keyboard_enabled(false);
 			usb_tablet.set_audio_enabled(true);
+			if was_p2_susp {
+				usb_tablet.signal_resume_detect(2);
+			}
 		}
 		let mut vmm_dev = VBoxVmmDev::default();
 		if meta["vmmDev"].is_object() {
@@ -3843,6 +3847,9 @@ impl Machine {
 		};
 		if hw.serial_mouse.is_mouse_attached() {
 			hw.serial_mouse.attach_bda(&mut hw.ram);
+		}
+		if cfg.usb_audio_port2 {
+			hw.usb_tablet.sync_irq(&mut hw.irq);
 		}
 		// Clear stuck modifier keys (Shift/Ctrl/Alt) in BDA 0x0417/0x0418 and sanitize
 		// out-of-bounds BDA keyboard ring pointers (0x041A/0x041C vs 0x0480/0x0482).
