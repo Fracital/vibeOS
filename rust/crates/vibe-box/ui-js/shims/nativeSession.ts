@@ -16,7 +16,16 @@ import {
 } from '../../../../../src/dom/vibebox/keyboardShortcuts';
 import { host, native, on } from './vn';
 
-export type NativeEngine = 'native' | 'rust' | 'ts';
+export type NativeEngine = 'native' | 'rust' | 'kvm' | 'ts';
+
+export interface NativeConsumerInfo {
+	name: string;
+	kind: string;
+	pidTid: string;
+	cpuPct: number;
+	memMb: number;
+	load: number;
+}
 
 interface VmEvent {
 	vmId: string;
@@ -30,6 +39,9 @@ interface VmEvent {
 	instructions?: number;
 	frames?: number;
 	renderMs?: number;
+	rssMb?: number;
+	cpuPct?: number;
+	consumers?: NativeConsumerInfo[];
 	message?: string;
 	label?: string;
 	fraction?: number;
@@ -81,6 +93,10 @@ export class NativeVmSession implements VmSession {
 	private frames = 0;
 	private hostFps = 0;
 	private mips = 0;
+	private renderMs = 0;
+	private rssMb = 0;
+	private cpuPct = 0;
+	private consumers: NativeConsumerInfo[] = [];
 	private diskReads = 0;
 	private diskWrites = 0;
 	private lastScreenshot: string | null = null;
@@ -417,6 +433,10 @@ export class NativeVmSession implements VmSession {
 				this.hostFps = ev.fps ?? 0;
 				this.instructions = ev.instructions ?? this.instructions;
 				this.frames = ev.frames ?? this.frames;
+				this.renderMs = ev.renderMs ?? this.renderMs;
+				this.rssMb = ev.rssMb ?? this.rssMb;
+				this.cpuPct = ev.cpuPct ?? this.cpuPct;
+				if (Array.isArray(ev.consumers)) this.consumers = ev.consumers;
 				this.diskReads = ev.diskReads ?? this.diskReads;
 				this.diskWrites = ev.diskWrites ?? this.diskWrites;
 				for (const fn of this.gpuListeners) fn();
@@ -677,8 +697,29 @@ export class NativeVmSession implements VmSession {
 	getNetCounters(): null {
 		return null;
 	}
-	getRenderStats(): { hostFps: number; mips: number } {
-		return { hostFps: this.hostFps, mips: this.mips };
+	getRenderStats(): {
+		hostFps: number;
+		mips: number;
+		paintMs: number;
+		tilesPerFrame: number;
+		render: { mips: number; convertMs: number; tiles: number };
+		rssMb: number;
+		cpuPct: number;
+		consumers: NativeConsumerInfo[];
+	} {
+		return {
+			hostFps: this.hostFps,
+			mips: this.mips,
+			paintMs: this.renderMs,
+			tilesPerFrame: 0,
+			render: { mips: this.mips, convertMs: this.renderMs, tiles: 0 },
+			rssMb: this.rssMb,
+			cpuPct: this.cpuPct,
+			consumers: this.consumers,
+		};
+	}
+	getConsumers(): NativeConsumerInfo[] {
+		return this.consumers;
 	}
 	getHostFps(): number {
 		return this.hostFps;

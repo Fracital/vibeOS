@@ -544,12 +544,20 @@ export function launchVmRuntime(
 	const initWork = getDesktopWorkarea();
 	const initBootWork = getWindowedBootWorkarea(initWork);
 	const cascadeOffset = (runtimeWindows.size % 6) * 28;
+	const isWinXpX64 =
+		/winxp[-_]?x64/i.test(vm.presetKey ?? '') ||
+		/winxp[-_]?x64/i.test(vm.stateImageUrl ?? '') ||
+		/xp\s*(?:x64|64-bit|professional\s+x64)/i.test(vm.name ?? '');
+	// winxp-x64 has an unhooked 64-bit win32k.sys that ignores or bounces dynamic resize hints
+	// back to 640x480, so keep it fixed-resolution and scale smoothly instead of oscillating.
+	const supportsDynamicGuestResize = !isWinXpX64 && guestSupportsDynamicResize(vm.osFamily, vm.presetKey);
+
 	const initGuest =
 		session instanceof VibeNativeWinSession
 			? session.getNativeDisplaySize()
 			: /win30/i.test(vm.presetKey ?? '')
 				? { width: 944, height: 532 }
-				: guestSupportsDynamicResize(vm.osFamily, vm.presetKey)
+				: supportsDynamicGuestResize
 					? { width: 1280, height: 720 }
 					: /win95|winnt35/i.test(vm.presetKey ?? '')
 						? { width: 1024, height: 768 }
@@ -560,7 +568,7 @@ export function launchVmRuntime(
 		chromeWidth: initChromeW,
 		chromeHeight: initChromeH,
 		workarea: initBootWork,
-		dynamicResize: guestSupportsDynamicResize(vm.osFamily, vm.presetKey),
+		dynamicResize: supportsDynamicGuestResize,
 		margin: 0,
 		minWidth: 420,
 		minHeight: 320,
@@ -833,15 +841,23 @@ export function launchVmRuntime(
 			};
 			let lastSyncedCursor: string | null = null;
 			const syncGuestCursorToContainers = (): void => {
-				const cur = canvasScreen.style.getPropertyValue('cursor') || canvasScreen.style.cursor;
+				// On winxp-x64, win32k.sys is 64-bit and not hooked so the guest renders its own
+				// cursor directly into the framebuffer. Hide the host cursor over the viewport
+				// surface so no duplicate/hardcoded cursor overlaps it, while leaving mainWin.element
+				// alone so titlebars, borders, and menus keep the normal host cursor.
+				const cur = isWinXpX64
+					? 'none'
+					: canvasScreen.style.getPropertyValue('cursor') || canvasScreen.style.cursor;
 				if (cur === lastSyncedCursor) return;
 				lastSyncedCursor = cur;
+				if (isWinXpX64) setImportantCursor(canvasScreen, 'none');
 				setImportantCursor(screenEl, cur);
 				setImportantCursor(viewport, cur);
 				setImportantCursor(centralWrap, cur);
-				setImportantCursor(mainWin.element, cur);
+				setImportantCursor(mainWin.element, isWinXpX64 ? '' : cur);
 				setImportantCursor(seamlessCanvas, cur || 'inherit');
 			};
+			if (isWinXpX64) syncGuestCursorToContainers();
 			// Forward pointer moves/clicks on the bottom statusbar chin (whose pointer-events: none
 			// background falls through to mainWin.element) to VibeDosSession with clamped guest coords
 			// so hovering the bottom chin never loses guest mouse activity.
@@ -1979,8 +1995,26 @@ export function launchVmRuntime(
 							processes,
 						};
 					}
-					if (session instanceof VibeRustSession && (session.getActiveEngine() === 'rust' || asEngineSwitchable(session)?.getActiveEngine() === 'native')) {
-						const renderStats = session.getRenderStats();
+					const activeEng = String(
+						asEngineSwitchable(session)?.getActiveEngine() ??
+							(session instanceof VibeRustSession ? session.getActiveEngine() : '')
+					);
+					if (session instanceof VibeRustSession && (activeEng === 'rust' || activeEng === 'kvm' || activeEng === 'native')) {
+						const renderStats = session.getRenderStats() as ReturnType<VibeRustSession['getRenderStats']> & {
+							mips?: number;
+							consumers?: Array<{ name: string; kind: string; pidTid: string; cpuPct: number; memMb: number; load: number }>;
+						};
+						const resolvedProcesses =
+							processes.length > 0 || !renderStats.consumers?.length
+								? processes
+								: renderStats.consumers.map((c, idx) => ({
+										pid: Number.parseInt(c.pidTid, 10) || idx + 1,
+										imageName: c.name,
+										windowTitle: c.kind,
+										workingSetBytes: Math.round(Math.max(0, c.memMb) * 1024 * 1024),
+										cpuMs: Math.round(Math.max(0, c.cpuPct) * 10),
+										state: (c.cpuPct > 0.5 ? 'RUN' : 'IDLE') as 'RUN' | 'IDLE',
+								  }));
 						return {
 							hostFps: renderStats.hostFps,
 							guestFrames: session.getPaintedFrames(),
@@ -2004,13 +2038,13 @@ export function launchVmRuntime(
 							renderTimeMs: renderStats.paintMs,
 							tilesPerFrame: renderStats.tilesPerFrame,
 							guestWindows: renderStats.guestWindows,
-							gpuBackend: 'Tile 2D',
+							gpuBackend: activeEng === 'kvm' ? 'KVM + Tile 2D' : 'Tile 2D',
 							diskReads: stats.diskReads,
 							diskWrites: stats.diskWrites,
 							streamedBytes: renderStats.streamedBytes,
 							audioActive,
 							resolution,
-							processes,
+							processes: resolvedProcesses,
 						};
 					}
 					return null;
@@ -2071,15 +2105,15 @@ export function launchVmRuntime(
 					getFallbackStats: () => {
 						if (!session) return null;
 						if (session instanceof VibeRustSession) {
-							const rs = session.getRenderStats();
+							const rs = session.getRenderStats() as ReturnType<VibeRustSession['getRenderStats']> & { mips?: number };
 							return {
-								mips: rs.render?.mips ?? 0,
+								mips: rs.render?.mips ?? rs.mips ?? 0,
 								fps: rs.hostFps ?? 0,
 								totalInstructions: session.getInstructionCounter(),
 								halted: false,
 								convertMs: rs.render?.convertMs ?? rs.paintMs ?? 0,
 								tiles: rs.render?.tiles ?? rs.tilesPerFrame ?? 0,
-								engineLabel: 'vibeDOS RS',
+								engineLabel: activeNativeEngineLabel(session) ?? 'vibeDOS RS',
 							};
 						}
 						return {
@@ -2166,7 +2200,7 @@ export function launchVmRuntime(
 				}
 			};
 
-			const dynamicGuestResize = guestSupportsDynamicResize(vm.osFamily, vm.presetKey);
+			const dynamicGuestResize = supportsDynamicGuestResize;
 			let launchAlignedTarget: { width: number; height: number } | null =
 				session instanceof VibeNativeWinSession
 					? null
@@ -2373,6 +2407,9 @@ export function launchVmRuntime(
 			};
 
 			let lastGuestResizeAt = 0;
+			let failedGuestResizeKey = '';
+			let failedGuestResizeCount = 0;
+			let failedGuestResizeAt = 0;
 			const flushGuestResizeHint = (): void => {
 				guestResizeHintTimer = 0;
 				if (closed || !pendingHintTarget) return;
@@ -2381,6 +2418,8 @@ export function launchVmRuntime(
 				pendingHintTarget = null;
 				const cur = session.getNativeDisplaySize();
 				if (cur.width === targetW && cur.height === targetH) {
+					failedGuestResizeKey = '';
+					failedGuestResizeCount = 0;
 					lastGuestResizeW = targetW;
 					lastGuestResizeH = targetH;
 					return;
@@ -2399,6 +2438,14 @@ export function launchVmRuntime(
 				pendingGuestResizeTimer = window.setTimeout(() => {
 					pendingGuestResizeTimer = 0;
 					if (closed || !pendingGuestResize) return;
+					const failedKey = `${pendingGuestResize.targetW}x${pendingGuestResize.targetH}`;
+					if (failedGuestResizeKey === failedKey) {
+						failedGuestResizeCount += 1;
+					} else {
+						failedGuestResizeKey = failedKey;
+						failedGuestResizeCount = 1;
+					}
+					failedGuestResizeAt = performance.now();
 					pendingGuestResize = null;
 					applyDisplayScale(true);
 				}, 3000);
@@ -2407,8 +2454,8 @@ export function launchVmRuntime(
 			};
 
 			const scheduleGuestResizeHint = (vpW: number, vpH: number, immediate = false): void => {
-				// Fixed-resolution guests (DOS, Win 1.x/2.x/3.x, Win95/98/ME, NT 3.x/4.0) have no
-				// dynamic VMMDev/VBE mode-set driver; they scale smoothly via 'fit' instead.
+				// Fixed-resolution guests (DOS, Win 1.x/2.x/3.x, Win95/98/ME, NT 3.x/4.0, winxp-x64)
+				// have no active dynamic mode-set driver; they scale smoothly via 'fit' instead.
 				if (!dynamicGuestResize) return;
 				// in seamless mode the guest takes the whole vibeOS desktop size, which the
 				// session sends itself (setSeamlessMode and its window resize listener); the
@@ -2427,11 +2474,28 @@ export function launchVmRuntime(
 						guestResizeHintTimer = 0;
 					}
 					pendingHintTarget = null;
+					failedGuestResizeKey = '';
+					failedGuestResizeCount = 0;
 					lastGuestResizeW = targetW;
 					lastGuestResizeH = targetH;
 					return;
 				}
 				const sinceLast = performance.now() - lastGuestResizeAt;
+				const targetKey = `${targetW}x${targetH}`;
+				// Back off if the guest already rejected or ignored this target mode so we never oscillate.
+				if (
+					!immediate &&
+					failedGuestResizeKey === targetKey &&
+					failedGuestResizeCount >= 2 &&
+					performance.now() - failedGuestResizeAt < 15000
+				) {
+					if (guestResizeHintTimer) {
+						window.clearTimeout(guestResizeHintTimer);
+						guestResizeHintTimer = 0;
+					}
+					pendingHintTarget = null;
+					return;
+				}
 				// Allow retrying the same target after 1s if the guest did not actually reach it.
 				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH && sinceLast < 1000) {
 					if (guestResizeHintTimer) {
@@ -3050,11 +3114,17 @@ export function launchVmRuntime(
 
 			const syncWindowToGuest = (isAuto = true, skipGuestResizeHint = false): void => {
 				if (closed) return;
-				if (
-					!fullscreenMode &&
-					!seamlessMode &&
-					(!isAuto || (!windowHandle.isMaximized() && !userResizedWindow))
-				) {
+				const shouldSyncOuter = isAuto
+					? shouldSyncOuterWindowOnGuestResize({
+							dynamicGuestResize,
+							autoResizeGuest,
+							userResizedWindow,
+							maximized: windowHandle.isMaximized(),
+							fullscreen: fullscreenMode,
+							seamless: seamlessMode,
+						})
+					: !fullscreenMode && !seamlessMode;
+				if (shouldSyncOuter) {
 					adjustWindowSize(isAuto);
 				} else {
 					applyDisplayScale(skipGuestResizeHint);
@@ -3132,7 +3202,7 @@ export function launchVmRuntime(
 					applyDisplayScale();
 					return;
 				}
-				if (!userResizedWindow) {
+				if (!userResizedWindow && (!dynamicGuestResize || !autoResizeGuest)) {
 					adjustWindowSize(true);
 					return;
 				}
@@ -4590,7 +4660,7 @@ export function launchVmRuntime(
 				closeDialogWin = openRuntimeDialogWindow({
 					title: 'Close Virtual Machine',
 					width: 390,
-					height: 240,
+					height: 268,
 					resizable: false,
 					build: (w) => {
 						const content = document.createElement('div');
@@ -6556,8 +6626,25 @@ export function launchVmRuntime(
 							if (osBootSplash?.isVisible() || preBootCoverActive || splashPhase !== 'hidden') return;
 							const native = session.getNativeDisplaySize();
 							if (pendingGuestResize && shouldReportGuestDisplayResize(native, pendingGuestResize)) {
+								failedGuestResizeKey = '';
+								failedGuestResizeCount = 0;
 								clearPendingGuestResize();
 								showStatus(`Guest display resized to ${native.width}x${native.height}`);
+							} else if (
+								pendingGuestResize &&
+								native.width === pendingGuestResize.prevW &&
+								native.height === pendingGuestResize.prevH &&
+								(native.width !== pendingGuestResize.targetW || native.height !== pendingGuestResize.targetH)
+							) {
+								// Guest reported its previous size back without adopting the requested mode.
+								const failedKey = `${pendingGuestResize.targetW}x${pendingGuestResize.targetH}`;
+								if (failedGuestResizeKey === failedKey) {
+									failedGuestResizeCount += 1;
+								} else {
+									failedGuestResizeKey = failedKey;
+									failedGuestResizeCount = 1;
+								}
+								failedGuestResizeAt = performance.now();
 							}
 							const syncOuter = shouldSyncOuterWindowOnGuestResize({
 								dynamicGuestResize,
@@ -6571,6 +6658,20 @@ export function launchVmRuntime(
 								syncWindowToGuest(true, true);
 							} else {
 								applyDisplayScale(true);
+								if (
+									dynamicGuestResize &&
+									autoResizeGuest &&
+									!scaledMode &&
+									!seamlessMode &&
+									!pendingGuestResize &&
+									performance.now() - lastGuestResizeAt > 1500
+								) {
+									const vpW = viewport.clientWidth;
+									const vpH = viewport.clientHeight;
+									if (vpW > 0 && vpH > 0 && (vpW - native.width > 16 || vpH - native.height > 16)) {
+										scheduleGuestResizeHint(vpW, vpH, false);
+									}
+								}
 							}
 						},
 						onStopped: () => {

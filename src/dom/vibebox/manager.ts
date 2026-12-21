@@ -2843,8 +2843,26 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								processes,
 							};
 						}
-						if (liveSession instanceof VibeRustSession && liveSession.getActiveEngine() === 'rust') {
-							const renderStats = liveSession.getRenderStats();
+						const activeEng =
+							liveSession instanceof VibeRustSession ? String(liveSession.getActiveEngine()) : '';
+						if (
+							liveSession instanceof VibeRustSession &&
+							(activeEng === 'rust' || activeEng === 'kvm' || activeEng === 'native')
+						) {
+							const renderStats = liveSession.getRenderStats() as ReturnType<VibeRustSession['getRenderStats']> & {
+								consumers?: Array<{ name: string; kind: string; pidTid: string; cpuPct: number; memMb: number; load: number }>;
+							};
+							const resolvedProcesses =
+								processes.length > 0 || !renderStats.consumers?.length
+									? processes
+									: renderStats.consumers.map((c, idx) => ({
+											pid: Number.parseInt(c.pidTid, 10) || idx + 1,
+											imageName: c.name,
+											windowTitle: c.kind,
+											workingSetBytes: Math.round(Math.max(0, c.memMb) * 1024 * 1024),
+											cpuMs: Math.round(Math.max(0, c.cpuPct) * 10),
+											state: (c.cpuPct > 0.5 ? 'RUN' : 'IDLE') as 'RUN' | 'IDLE',
+									  }));
 							return {
 								hostFps: renderStats.hostFps,
 								guestFrames: liveSession.getPaintedFrames(),
@@ -2868,13 +2886,13 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								renderTimeMs: renderStats.paintMs,
 								tilesPerFrame: renderStats.tilesPerFrame,
 								guestWindows: renderStats.guestWindows,
-								gpuBackend: 'Tile 2D',
+								gpuBackend: activeEng === 'kvm' ? 'KVM + Tile 2D' : 'Tile 2D',
 								diskReads: s.diskReads,
 								diskWrites: s.diskWrites,
 								streamedBytes: renderStats.streamedBytes,
 								audioActive,
 								resolution,
-								processes,
+								processes: resolvedProcesses,
 							};
 						}
 						const legacyCap = liveSession as {

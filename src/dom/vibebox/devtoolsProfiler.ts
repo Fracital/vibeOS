@@ -224,8 +224,8 @@ export function createDevToolsProfiler(
 		</div>
 		<div class="vb-devtools-header-actions">
 			<span class="vb-dt-pill live" data-role="status-pill">LIVE</span>
-			<button class="vb-dt-btn vb-dt-btn-icon" data-action="theme" title="Toggle Dark/Light Theme" type="button">☀</button>
-			<button class="vb-dt-btn vb-dt-btn-icon" data-action="close" title="Close DevTools (Shift+F12)" type="button">✕</button>
+			<button class="vb-dt-btn vb-dt-btn-icon" data-action="theme" title="Toggle Dark/Light Theme" type="button"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3"/></svg></button>
+			<button class="vb-dt-btn vb-dt-btn-icon" data-action="close" title="Close DevTools (Shift+F12)" type="button"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
 		</div>
 	`;
 	root.appendChild(header);
