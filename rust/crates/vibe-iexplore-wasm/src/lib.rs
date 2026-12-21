@@ -406,7 +406,7 @@ pub extern "C" fn ie_canonicalize_url(len: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ie_build_stomp_url(prefix_len: u32, url_len: u32) -> u32 {
+pub extern "C" fn ie_build_proxy_url(prefix_len: u32, url_len: u32) -> u32 {
     let pl = (prefix_len as usize).min(URL_CAP);
     let ul = (url_len as usize).min(URL_CAP);
     unsafe {
@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(&out[..n2], b"http://example.com");
         let n3 = canonicalize_url(b"hello xp", &mut out);
         assert_eq!(&out[..n3], b"http://frogfind.com/?q=hello+xp");
-        let n4 = build_stomp_url(b"/stomp/process?url=", b"http://127.0.0.1:8080/a.html", &mut out);
+        let n4 = build_stomp_url(b"/proxy/process?url=", b"http://127.0.0.1:8080/a.html", &mut out);
         assert_eq!(&out[..n4], b"http://127.0.0.1:8080/a.html");
         assert_eq!(classify_security_zone(b"http://127.0.0.1:8080/"), URLZONE_INTRANET);
         assert_eq!(classify_security_zone(b"https://example.com"), URLZONE_INTERNET);

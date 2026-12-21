@@ -12,7 +12,7 @@ export interface IexploreWasmExports extends WebAssembly.Exports {
 	ie_out_ptr: () => number;
 	ie_chrome_ptr: () => number;
 	ie_canonicalize_url: (len: number) => number;
-	ie_build_stomp_url: (prefixLen: number, urlLen: number) => number;
+	ie_build_proxy_url: (prefixLen: number, urlLen: number) => number;
 	ie_classify_zone: (len: number) => number;
 	ie_allow_inline_render: (len: number, zone: number) => number;
 	ie_set_compat_mode: (mode: number) => void;
@@ -98,6 +98,6 @@ export function ieBuildStompUrl(prefix: string, url: string): string {
 	const u = encoder.encode(url);
 	new Uint8Array(cachedMemory.buffer, cachedExports.ie_meta_ptr(), p.length).set(p);
 	new Uint8Array(cachedMemory.buffer, cachedExports.ie_in_ptr(), u.length).set(u);
-	const n = cachedExports.ie_build_stomp_url(p.length, u.length);
+	const n = cachedExports.ie_build_proxy_url(p.length, u.length);
 	return decoder.decode(new Uint8Array(cachedMemory.buffer, cachedExports.ie_out_ptr(), n));
 }
