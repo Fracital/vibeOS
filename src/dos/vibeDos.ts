@@ -42,6 +42,7 @@ import {
 	CB_DISPLAY_RESIZE_RET,
 	GuestDisplayResizer,
 } from './guestDisplayResize';
+import { GuestDisplayResizer64 } from './guestDisplayResize64';
 import { HPET_BASE, HPET_SIZE, HpetDevice } from './hpet';
 import { HyperVEnlightenments } from './hyperv';
 import {
@@ -189,6 +190,7 @@ export class VibeDosMachine {
 	readonly usbTablet: UsbHidTablet;
 	readonly vmmDev: VBoxVmmDev;
 	readonly displayResizer = new GuestDisplayResizer();
+	readonly displayResizer64 = new GuestDisplayResizer64();
 	readonly enableVmmDev: boolean;
 	readonly dma: DualDmaController;
 	readonly audio: AudioHardware;
@@ -526,10 +528,12 @@ export class VibeDosMachine {
 		this.bios.attachDosExtenders(this.dosExtenders);
 		this.guestKernelHle = new GuestKernelHle(this.memory, { enabled: options?.guestKernelHle ?? false, win32k: { lfb: this.svga } });
 		this.memory.registerCallback<Cpu16>(CB_DISPLAY_RESIZE, (cpu) => {
-			this.displayResizer.onEntryTrap(cpu, this);
+			if (cpu.isLongMode64()) this.displayResizer64.onEntryTrap(cpu, this);
+			else this.displayResizer.onEntryTrap(cpu, this);
 		}, 'retf');
 		this.memory.registerCallback<Cpu16>(CB_DISPLAY_RESIZE_RET, (cpu) => {
-			this.displayResizer.onRetTrap(cpu, this);
+			if (cpu.isLongMode64()) this.displayResizer64.onRetTrap(cpu, this);
+			else this.displayResizer.onRetTrap(cpu, this);
 		}, 'retf');
 		const phys64: GuestPhysMemory64 = {
 			size: this.memory.ramSize,
@@ -789,6 +793,7 @@ export class VibeDosMachine {
 		this.hltWarper.reset();
 		this.vmmDev.reset();
 		this.displayResizer.reset(this);
+		this.displayResizer64.reset(this);
 		this.guestKernelHle.onReset();
 		this.guestKernelHle64.onReset();
 		this.pitInsnAccum = 0;
@@ -1314,6 +1319,9 @@ export class VibeDosMachine {
 		if (this.displayResizer.isActive()) {
 			this.displayResizer.poll(this, executed);
 		}
+		if (this.displayResizer64.isActive()) {
+			this.displayResizer64.poll(this, executed);
+		}
 		return {
 			executed,
 			halted: this.cpu.halted,
@@ -1625,11 +1633,14 @@ export class VibeDosMachine {
 		if (
 			(this.vmmDev.getGuestFilterMask() & VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST) === 0 &&
 			this.svga.isEnabled() &&
-			!this.cpu.isLongMode64() &&
 			(this.cpu.mmu.cr0 & 1) !== 0 &&
 			(this.cpu.mmu.cr0 & 0x8000_0000) !== 0
 		) {
-			this.displayResizer.request(this, size.width, size.height, bpp);
+			if (this.cpu.isLongMode64()) {
+				this.displayResizer64.request(this, size.width, size.height, bpp);
+			} else {
+				this.displayResizer.request(this, size.width, size.height, bpp);
+			}
 		}
 		return size;
 	}

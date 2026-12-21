@@ -6981,6 +6981,27 @@ export class X64WasmJit {
 					terminated = true;
 					break;
 				}
+				if (
+					op === 0xFE &&
+					!p.hasRex &&
+					!p.op16 &&
+					p.seg === 0 &&
+					!p.lock &&
+					p.rep === 0 &&
+					cursor + 2 <= maxBytes &&
+					codeBuf[cursor] === 0x38 &&
+					(codeBuf[cursor + 1] === 0xC1 || codeBuf[cursor + 1] === 0xC2)
+				) {
+					// Exit cleanly at the 0xFE byte so x64.ts dispatches onHostCallback(0xC1/0xC2).
+					const trapRip = (startRip + BigInt(instrStart)) & MASK64;
+					body.emitSpillState(trapRip);
+					body.localGet(LOC.PREV_EXEC);
+					body.i32Const(instrCount);
+					body.op(WASM.I32_ADD);
+					body.op(WASM.RETURN);
+					terminated = true;
+					break;
+				}
 				const sz: 1 | 2 | 4 | 8 = op === 0xFE ? 1 : opSize(p);
 				const m = decodeModRm(p);
 				const sub = m ? (m.reg & 7) : -1;
