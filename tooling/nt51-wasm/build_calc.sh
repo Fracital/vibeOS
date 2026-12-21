@@ -10,8 +10,9 @@ OBJ_DIR="${OUT_DIR}/obj_calc"
 LLD="/home/dev/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
 
 node "${HERE}/prepare_sdk_overlay.mjs"
-mkdir -p "${OBJ_DIR}"
+mkdir -p "${OBJ_DIR}" "${OUT_DIR}/obj"
 cp "${HERE}/shim/CalcErr.h" "${OUT_DIR}/sdk_overlay/CalcErr.h"
+clang-19 --target=wasm32-unknown-unknown -c "${HERE}/nt51_wasm_asm.S" -o "${OUT_DIR}/obj/nt51_wasm_asm.o"
 
 CLANG_INC="$(clang-19 -print-resource-dir)/include"
 
@@ -120,6 +121,7 @@ for rf in basex conv exp fact itrans itransh logic num rat support trans transh;
   OBJS+=("${OUT_DIR}/obj/${rf}.o")
 done
 OBJS+=("${OUT_DIR}/obj/wasm_runtime.o")
+OBJS+=("${OUT_DIR}/obj/nt51_wasm_asm.o")
 
 echo "[nt51-calc] linking out/nt51_calc.wasm"
 "${LLD}" -flavor wasm \

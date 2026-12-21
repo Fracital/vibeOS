@@ -10,7 +10,8 @@ LLD="/home/dev/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x8
 
 node "${HERE}/prepare_sdk_overlay.mjs"
 node "${HERE}/prepare_atl_overlay.mjs"
-mkdir -p "${OBJ_DIR}"
+mkdir -p "${OBJ_DIR}" "${OUT_DIR}/obj"
+clang-19 --target=wasm32-unknown-unknown -c "${HERE}/nt51_wasm_asm.S" -o "${OUT_DIR}/obj/nt51_wasm_asm.o"
 ln -sf "${NT51}/public/sdk/inc/schemadef.h" "${OUT_DIR}/sdk_overlay/SchemaDef.h"
 # Align g_fCleanBoot linkage between runonce.h and cabinet.h without editing NT5.1.
 sed 's/^extern BOOL g_fCleanBoot;/#ifdef __cplusplus\nextern "C" BOOL g_fCleanBoot;\n#else\nextern BOOL g_fCleanBoot;\n#endif/' "${NT51}/shell/inc/runonce.h" > "${OUT_DIR}/sdk_overlay/runonce.h"
@@ -30,9 +31,14 @@ rm -f "${EXP_SRC}/cabinet.h"
   echo '#include <shlapip.h>'
   echo '#include <comctrlp.h>'
 } > "${EXP_SRC}/cabinet.h"
-# MSVC 6 for-loop scoping compatibility in util.cpp:753 without editing NT5.1.
+# MSVC 6 for-loop scoping compatibility in util.cpp:753 and NT internal types without editing NT5.1.
 rm -f "${EXP_SRC}/util.cpp"
-sed 's/^    for (i = 0; i < iCount; i++)$/    for (int i = 0; i < iCount; i++)/' "${EXP}/util.cpp" > "${EXP_SRC}/util.cpp"
+{
+  echo '#include <nt.h>'
+  echo '#include <ntrtl.h>'
+  echo '#include <nturtl.h>'
+  sed 's/^    for (i = 0; i < iCount; i++)$/    for (int i = 0; i < iCount; i++)/' "${EXP}/util.cpp"
+} > "${EXP_SRC}/util.cpp"
 
 CLANG_INC="$(clang-19 -print-resource-dir)/include"
 
@@ -111,6 +117,7 @@ for f in "${OK[@]}"; do
   OK_OBJS+=("${OBJ_DIR}/${f%.*}.o")
 done
 if [[ ${#OK_OBJS[@]} -gt 0 ]]; then
+  OK_OBJS+=("${OUT_DIR}/obj/nt51_wasm_asm.o")
   echo "[nt51-explorer] linking ${#OK_OBJS[@]} compiled object files -> out/nt51_explorer.wasm"
   "${LLD}" -flavor wasm \
     --no-entry \

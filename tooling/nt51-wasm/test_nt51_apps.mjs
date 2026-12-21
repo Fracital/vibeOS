@@ -78,3 +78,37 @@ test('public/vibedos-wasm/nt51-winchat.wasm is a valid NT5.1 WinChat WASM binary
 	assert.ok(bytes.length > 20_000, `expected real binary > 20 KB, got ${bytes.length}`);
 	assert.ok(exports.includes('WinMain'), 'missing WinMain export');
 });
+
+test('public/vibedos-wasm/nt51-wasm-asm.wasm executes all 12 native wasm32 asm replacements with 0 imports', async () => {
+	const bytes = fs.readFileSync(new URL('nt51-wasm-asm.wasm', wasmDir));
+	const mod = new WebAssembly.Module(bytes);
+	assert.equal(WebAssembly.Module.imports(mod).length, 0);
+	const { instance } = await WebAssembly.instantiate(bytes, {});
+	const ex = instance.exports;
+	assert.equal(ex.Int64ShllMod32(0x12345678n, 8), 0x1234567800n);
+	assert.equal(ex.Int64ShrlMod32(0x1234567800n, 8), 0x12345678n);
+	assert.equal(ex.Int64ShraMod32(-256n, 4), -16n);
+	ex.NtSetCurrentTeb(0x7ffde000);
+	assert.equal(ex.NtCurrentTeb() >>> 0, 0x7ffde000);
+	const dv = new DataView(ex.memory.buffer);
+	dv.setUint32(64, 0xdeadbeef, true);
+	ex.SetCurrentFiber(64);
+	assert.equal(ex.GetCurrentFiber(), 64);
+	assert.equal(ex.GetFiberData() >>> 0, 0xdeadbeef);
+	dv.setUint32(128, 0x05, true);
+	ex.RtlInterlockedSetBitsDiscardReturn(128, 0x0a);
+	assert.equal(dv.getUint32(128, true), 0x0f);
+	ex.RtlInterlockedAndBitsDiscardReturn(128, 0x03);
+	assert.equal(dv.getUint32(128, true), 0x03);
+	ex.NtSetTickCount(100, 0x0fa00000);
+	assert.equal(ex.NtGetTickCount(), 1562);
+});
+
+test('public/vibedos-wasm/nt51-cmd.wasm is a valid NT5.1 cmd.exe WASM binary linked with nt51_wasm_asm', () => {
+	const bytes = fs.readFileSync(new URL('nt51-cmd.wasm', wasmDir));
+	const mod = new WebAssembly.Module(bytes);
+	const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
+	assert.ok(bytes.length > 80_000, `expected real binary > 80 KB, got ${bytes.length}`);
+	assert.ok(exports.includes('main'), 'missing main export');
+	assert.ok(exports.includes('NtCurrentTeb'), 'missing linked native wasm32 NtCurrentTeb export');
+});

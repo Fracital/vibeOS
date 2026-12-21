@@ -9,7 +9,8 @@ OBJ_DIR="${OUT_DIR}/obj_notepad"
 LLD="/home/dev/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld"
 
 node "${HERE}/prepare_sdk_overlay.mjs"
-mkdir -p "${OBJ_DIR}"
+mkdir -p "${OBJ_DIR}" "${OUT_DIR}/obj"
+clang-19 --target=wasm32-unknown-unknown -c "${HERE}/nt51_wasm_asm.S" -o "${OUT_DIR}/obj/nt51_wasm_asm.o"
 
 CLANG_INC="$(clang-19 -print-resource-dir)/include"
 
@@ -60,6 +61,7 @@ for f in "${SRCS[@]}"; do
 done
 
 echo "[nt51-notepad] linking out/nt51_notepad.wasm"
+OBJS+=("${OUT_DIR}/obj/nt51_wasm_asm.o")
 "${LLD}" -flavor wasm \
   --no-entry \
   --export-all \
