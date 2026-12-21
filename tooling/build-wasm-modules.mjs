@@ -193,6 +193,24 @@ const modules = [
 		checkMissingTool: checkRustWasmTarget,
 	},
 	{
+		name: 'vibe-crypto.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-crypto-wasm', 'vibe-crypto.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-audio-dsp.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-audio-dsp-wasm', 'vibe-audio-dsp.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
+		name: 'vibe-metafile.wasm',
+		script: 'tooling/build-rust-wasm-crate.sh',
+		args: ['vibe-metafile-wasm', 'vibe-metafile.wasm'],
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
 		name: 'vibe-ne.wasm',
 		script: 'tooling/build-vibe-ne-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,

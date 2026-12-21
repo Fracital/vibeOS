@@ -1,0 +1,10 @@
+[package]
+name = "vibe-audio-dsp-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "WinMM/DirectSound stereo PCM16/F32 mixer with gain/pan, linear resampler, and IMA-ADPCM decoder compiled to standalone wasm32 (zero imports)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

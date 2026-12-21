@@ -43,6 +43,9 @@ const wasmFiles = {
 	'/vibedos-wasm/vibe-iexplore.wasm': readFileSync(fileURLToPath(new URL('vibe-iexplore.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-win31.wasm': readFileSync(fileURLToPath(new URL('vibe-win31.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-win95-shell.wasm': readFileSync(fileURLToPath(new URL('vibe-win95-shell.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-crypto.wasm': readFileSync(fileURLToPath(new URL('vibe-crypto.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-audio-dsp.wasm': readFileSync(fileURLToPath(new URL('vibe-audio-dsp.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-metafile.wasm': readFileSync(fileURLToPath(new URL('vibe-metafile.wasm', wasmDir))),
 };
 
 const ALL_TRUE_STATUS = {
@@ -68,6 +71,9 @@ const ALL_TRUE_STATUS = {
 	iexplore: true,
 	win31: true,
 	win95Shell: true,
+	crypto: true,
+	audioDsp: true,
+	metafile: true,
 };
 
 const ALL_FALSE_STATUS = {
@@ -93,6 +99,9 @@ const ALL_FALSE_STATUS = {
 	iexplore: false,
 	win31: false,
 	win95Shell: false,
+	crypto: false,
+	audioDsp: false,
+	metafile: false,
 };
 
 function resetAll() {
@@ -303,7 +312,7 @@ test('initCrtNumWasmFromUrl HTTP 500 falls back cleanly and warns once', async (
 	assert.match(warnings[0], /vibe-crt-num\.wasm/);
 });
 
-test('initOsWasmModules initializes all 22 WASM modules in parallel', async () => {
+test('initOsWasmModules initializes all 25 WASM modules in parallel', async () => {
 	resetAll();
 	await withMockFetch(makeLocalFetch(), async () => {
 		const status = await osWasmInit.initOsWasmModules();
@@ -417,6 +426,9 @@ test('global and localStorage opt-out flags disable URL init for every OS WASM m
 		'vibebox.iexploreWasm',
 		'vibebox.win31Wasm',
 		'vibebox.win95ShellWasm',
+		'vibebox.cryptoWasm',
+		'vibebox.audioDspWasm',
+		'vibebox.metafileWasm',
 	]);
 	globalThis.localStorage = { getItem: (k) => (disabledFlags.has(k) ? '0' : null) };
 	let fetchCount = 0;

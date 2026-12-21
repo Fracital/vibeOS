@@ -21,6 +21,9 @@
 // - vibe-iexplore.wasm (Patched Internet Explorer core & chrome renderer)
 // - vibe-win31.wasm (Windows 3.1 Progman/INI/MDI/chrome WASM shell)
 // - vibe-win95-shell.wasm (Windows 95/98 ShellLink/Start/Taskbar/bevel WASM shell)
+// - vibe-crypto.wasm (SHA-256/SHA-1/MD5/HMAC/ASN.1 DER)
+// - vibe-audio-dsp.wasm (IMA-ADPCM decoder & stereo PCM16->F32 mixer)
+// - vibe-metafile.wasm (WMF/EMF binary header & record validator)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
@@ -45,6 +48,9 @@ import { initCfbWasmFromUrl, isCfbWasmEnabled } from '../cfbWasm';
 import { initIexploreWasmFromUrl, isIexploreWasmEnabled } from '../iexplore/wasmIexploreLoader';
 import { initWin31WasmFromUrl, isWin31WasmEnabled } from '../win31/wasmWin31Loader';
 import { initWin95ShellWasmFromUrl, isWin95ShellWasmEnabled } from '../win95/wasmWin95ShellLoader';
+import { initCryptoWasmFromUrl, isCryptoWasmEnabled } from '../crypto/wasmCryptoLoader';
+import { initAudioDspWasmFromUrl, isAudioDspWasmEnabled } from '../audio/wasmAudioDspLoader';
+import { initMetafileWasmFromUrl, isMetafileWasmEnabled } from '../metafile/wasmMetafileLoader';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -70,6 +76,9 @@ export const OS_WASM_PATHS = {
 	iexplore: '/vibedos-wasm/vibe-iexplore.wasm',
 	win31: '/vibedos-wasm/vibe-win31.wasm',
 	win95Shell: '/vibedos-wasm/vibe-win95-shell.wasm',
+	crypto: '/vibedos-wasm/vibe-crypto.wasm',
+	audioDsp: '/vibedos-wasm/vibe-audio-dsp.wasm',
+	metafile: '/vibedos-wasm/vibe-metafile.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
@@ -132,6 +141,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		iexplore: isIexploreWasmEnabled(),
 		win31: isWin31WasmEnabled(),
 		win95Shell: isWin95ShellWasmEnabled(),
+		crypto: isCryptoWasmEnabled(),
+		audioDsp: isAudioDspWasmEnabled(),
+		metafile: isMetafileWasmEnabled(),
 	};
 
 	const result: OsWasmInitResult = {
@@ -157,6 +169,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		iexplore: false,
 		win31: false,
 		win95Shell: false,
+		crypto: false,
+		audioDsp: false,
+		metafile: false,
 	};
 
 	const keys = Object.keys(enabled) as OsWasmModuleKey[];
@@ -193,6 +208,9 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		iexplore: enabled.iexplore ? initIexploreWasmFromUrl(urlFor('iexplore')).then((v) => v !== null) : Promise.resolve(false),
 		win31: enabled.win31 ? initWin31WasmFromUrl(urlFor('win31')).then((v) => v !== null) : Promise.resolve(false),
 		win95Shell: enabled.win95Shell ? initWin95ShellWasmFromUrl(urlFor('win95Shell')).then((v) => v !== null) : Promise.resolve(false),
+		crypto: enabled.crypto ? initCryptoWasmFromUrl(urlFor('crypto')).then((v) => v !== null) : Promise.resolve(false),
+		audioDsp: enabled.audioDsp ? initAudioDspWasmFromUrl(urlFor('audioDsp')).then((v) => v !== null) : Promise.resolve(false),
+		metafile: enabled.metafile ? initMetafileWasmFromUrl(urlFor('metafile')).then((v) => v !== null) : Promise.resolve(false),
 	};
 
 	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));

@@ -2473,6 +2473,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vibe-audio-dsp-wasm"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-box"
 version = "0.1.0"
 dependencies = [
@@ -2565,6 +2569,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vibe-crt-string-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-crypto-wasm"
 version = "0.1.0"
 
 [[package]]
@@ -2734,6 +2742,10 @@ dependencies = [
  "ureq",
  "vibe-mc-core",
 ]
+
+[[package]]
+name = "vibe-metafile-wasm"
+version = "0.1.0"
 
 [[package]]
 name = "vibe-mplay-wasm"

@@ -1,4 +1,5 @@
 {
+	"/vibedos-wasm/vibe-audio-dsp.wasm": "7110212ae714",
 	"/vibedos-wasm/vibe-calc.wasm": "ba6d13e3215b",
 	"/vibedos-wasm/vibe-cfb.wasm": "1e1b8e2dc5cb",
 	"/vibedos-wasm/vibe-charmap.wasm": "fbbd7bd5e3c9",
@@ -10,6 +11,7 @@
 	"/vibedos-wasm/vibe-crt-math.wasm": "9541abd6c18c",
 	"/vibedos-wasm/vibe-crt-num.wasm": "a80484e2a732",
 	"/vibedos-wasm/vibe-crt-string.wasm": "20051b283b3d",
+	"/vibedos-wasm/vibe-crypto.wasm": "8acf656164c7",
 	"/vibedos-wasm/vibe-ddraw.wasm": "d27d6b704086",
 	"/vibedos-wasm/vibe-dwm.wasm": "761997ae0903",
 	"/vibedos-wasm/vibe-dxdiag.wasm": "e04cb1444024",
@@ -23,6 +25,7 @@
 	"/vibedos-wasm/vibe-ico.wasm": "7736ac80f5f6",
 	"/vibedos-wasm/vibe-iexplore.wasm": "4ee9383adb27",
 	"/vibedos-wasm/vibe-magnify.wasm": "3e3ce31ed696",
+	"/vibedos-wasm/vibe-metafile.wasm": "c2c0e729eb02",
 	"/vibedos-wasm/vibe-mplay.wasm": "e9008405a5c6",
 	"/vibedos-wasm/vibe-mshearts.wasm": "6dc4f9ad61c6",
 	"/vibedos-wasm/vibe-mspaint.wasm": "cdc524535869",
