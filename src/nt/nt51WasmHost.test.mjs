@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { Nt51WasmHost, WM_CLOSE, WM_SIZE } from './nt51WasmHost.ts';
+import { Nt51RatpakEngine } from './nt51DomBridge.ts';
 
 const notepadWasmPath = new URL('../../public/vibedos-wasm/nt51-notepad.wasm', import.meta.url);
 const notepadWasmBytes = fs.readFileSync(notepadWasmPath);
@@ -108,4 +109,15 @@ test('Nt51WasmHost supports async interactive dispatchMessage and DOM lifecycle 
 
 	host.dispatchMessage(mainWin.hwnd, WM_CLOSE, 0, 0);
 	assert.equal(quitCode, 0);
+});
+
+test('Nt51RatpakEngine executes real NT5.1 arbitrary-precision arithmetic and trig', async () => {
+	const bytes = fs.readFileSync(new URL('../../public/vibedos-wasm/nt51-ratpak.wasm', import.meta.url));
+	const engine = await new Nt51RatpakEngine().instantiate(bytes);
+	assert.equal(engine.binary('add', '12345678901234567890', '98765432109876543210'), '111111111011111111100');
+	assert.equal(engine.binary('mul', '6', '7'), '42');
+	assert.equal(engine.unary('fact', '10'), '3628800');
+	assert.equal(engine.unary('sin', '30', 'deg'), '0.5');
+	assert.equal(engine.unary('sqrt', '2').slice(0, 10), '1.41421356');
+	assert.ok(engine.unary('pi', '0').startsWith('3.141592653589793238462643383279'));
 });

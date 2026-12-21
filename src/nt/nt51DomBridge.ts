@@ -9,7 +9,7 @@ import {
 	WM_SETFOCUS,
 	WM_SIZE,
 	type Win32Window,
-} from './nt51WasmHost';
+} from './nt51WasmHost.ts';
 
 export interface Nt51DomNotepadHandle {
 	host: Nt51WasmHost;
@@ -176,4 +176,118 @@ export async function mountNt51Notepad(
 			textarea.remove();
 		},
 	};
+}
+
+export type RatpakBinaryOp = 'add' | 'sub' | 'mul' | 'div' | 'pow';
+export type RatpakUnaryOp = 'fact' | 'sin' | 'cos' | 'tan' | 'exp' | 'ln' | 'sqrt' | 'pi';
+export type RatpakAngleUnit = 'deg' | 'rad' | 'grad';
+
+const BINARY_OP_CODE: Record<RatpakBinaryOp, number> = {
+	add: 0,
+	sub: 1,
+	mul: 2,
+	div: 3,
+	pow: 4,
+};
+
+const UNARY_OP_CODE: Record<RatpakUnaryOp, number> = {
+	fact: 0,
+	sin: 1,
+	cos: 2,
+	tan: 3,
+	exp: 4,
+	ln: 5,
+	sqrt: 6,
+	pi: 7,
+};
+
+const ANGLE_CODE: Record<RatpakAngleUnit, number> = {
+	deg: 0,
+	rad: 1,
+	grad: 2,
+};
+
+/**
+ * Typed wrapper around the real compiled Microsoft Windows XP SP1 `ratpak`
+ * arbitrary-precision math engine (`public/vibedos-wasm/nt51-ratpak.wasm`).
+ */
+export class Nt51RatpakEngine {
+	private instance!: WebAssembly.Instance;
+	private memory!: WebAssembly.Memory;
+	private precision = 32;
+	private radix = 10;
+
+	async instantiate(wasmBytes?: ArrayBuffer | Uint8Array, wasmUrl = '/vibedos-wasm/nt51-ratpak.wasm'): Promise<this> {
+		let bytes = wasmBytes;
+		if (!bytes) {
+			const res = await fetch(wasmUrl);
+			if (!res.ok) throw new Error(`Failed to fetch ${wasmUrl}: HTTP ${res.status}`);
+			bytes = new Uint8Array(await res.arrayBuffer());
+		}
+		const { instance } = await WebAssembly.instantiate(bytes, {});
+		this.instance = instance;
+		this.memory = instance.exports.memory as WebAssembly.Memory;
+		(instance.exports.ratpak_init as (radix: number, precision: number) => void)(this.radix, this.precision);
+		return this;
+	}
+
+	private writeCStr(s: string): number {
+		const enc = new TextEncoder().encode(`${s}\0`);
+		const alloc = this.instance.exports.ratpak_alloc_buf as (n: number) => number;
+		const ptr = alloc(enc.length);
+		new Uint8Array(this.memory.buffer, ptr, enc.length).set(enc);
+		return ptr;
+	}
+
+	private readCStr(ptr: number): string {
+		const view = new Uint8Array(this.memory.buffer);
+		let end = ptr;
+		while (end < view.length && view[end] !== 0) end++;
+		return new TextDecoder().decode(view.subarray(ptr, end));
+	}
+
+	private freeBuf(ptr: number): void {
+		(this.instance.exports.ratpak_free_buf as (p: number) => void)(ptr);
+	}
+
+	private formatResult(raw: string): string {
+		const trimmed = raw.trim();
+		return trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
+	}
+
+	binary(op: RatpakBinaryOp, a: string, b: string): string {
+		const pa = this.writeCStr(a);
+		const pb = this.writeCStr(b);
+		try {
+			const fn = this.instance.exports.ratpak_eval_binary as (
+				op: number,
+				a: number,
+				b: number,
+				radix: number,
+				precision: number
+			) => number;
+			return this.formatResult(this.readCStr(fn(BINARY_OP_CODE[op], pa, pb, this.radix, this.precision)));
+		} finally {
+			this.freeBuf(pa);
+			this.freeBuf(pb);
+		}
+	}
+
+	unary(op: RatpakUnaryOp, a: string, angleUnit: RatpakAngleUnit = 'deg'): string {
+		const pa = this.writeCStr(a);
+		try {
+			const fn = this.instance.exports.ratpak_eval_unary as (
+				op: number,
+				a: number,
+				angle: number,
+				radix: number,
+				precision: number
+			) => number;
+			return this.formatResult(
+				this.readCStr(fn(UNARY_OP_CODE[op], pa, ANGLE_CODE[angleUnit], this.radix, this.precision))
+			);
+		} finally {
+			this.freeBuf(pa);
+		}
+	}
 }
