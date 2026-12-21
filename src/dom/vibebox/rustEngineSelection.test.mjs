@@ -87,7 +87,7 @@ const {
 } = await import('./vibeRustEngine.ts');
 const { VibeDosSession } = await import('./vibeDosBridge.ts');
 const { VibeNativeWinSession } = await import('./vibeNativeWinSession.ts');
-const { createVmSession, shouldPreferBrowserWasmJit } = await import('./runtime.ts');
+const { createVmSession, shouldPreferBrowserWasmJit, shouldPreferNativeWasmOs } = await import('./runtime.ts');
 
 test('vibeDosEngineOf resolves per-VM engine selection including v86 and persists it in vibeBoxStore', () => {
 	assert.equal(vibeDosEngineOf({ vibeDosEngine: undefined }), 'ts');
@@ -186,8 +186,26 @@ test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypass
 	}
 });
 
-test('createVmSession routes browser wasm32 Windows VMs (Win3.1 through Win11) to VibeDosSession', () => {
+test('createVmSession routes Windows XP to zero-emulation VibeNativeWinSession and other browser Windows VMs to VibeDosSession', () => {
 	const vmsByPreset = new Map(vibeBoxStore.getVms().map((vm) => [vm.presetKey, vm]));
+	const xp = vmsByPreset.get('vibedos-winxp');
+	assert.ok(xp, 'missing preset vibedos-winxp');
+	assert.equal(shouldPreferNativeWasmOs(xp), true, 'expected vibedos-winxp to default to zero-emulation VibeNativeWinSession');
+	assert.ok(createVmSession(xp) instanceof VibeNativeWinSession, 'expected vibedos-winxp to create VibeNativeWinSession by default in browser');
+
+	const xp64 = vmsByPreset.get('vibedos-winxp-x64') ?? { ...xp, id: 'test-xp-x64', presetKey: 'vibedos-winxp-x64' };
+	assert.equal(shouldPreferNativeWasmOs(xp64), true, 'expected vibedos-winxp-x64 to default to zero-emulation VibeNativeWinSession');
+	assert.ok(createVmSession(xp64) instanceof VibeNativeWinSession, 'expected vibedos-winxp-x64 to create VibeNativeWinSession by default in browser');
+
+	// Opt-out via vibebox.forceX86Emulation=1 restores x86 emulation for Windows XP.
+	localStorage.setItem('vibebox.forceX86Emulation', '1');
+	try {
+		assert.equal(shouldPreferNativeWasmOs(xp), false);
+		assert.ok(createVmSession(xp) instanceof VibeDosSession);
+	} finally {
+		localStorage.removeItem('vibebox.forceX86Emulation');
+	}
+
 	const windowsJitPresets = [
 		'vibedos-win31',
 		'vibedos-win95',
@@ -197,7 +215,6 @@ test('createVmSession routes browser wasm32 Windows VMs (Win3.1 through Win11) t
 		'vibedos-winnt35',
 		'vibedos-winnt4',
 		'vibedos-win2k',
-		'vibedos-winxp',
 		'vibedos-tiny7',
 		'vibedos-tiny81',
 		'vibedos-tiny10',
@@ -207,6 +224,7 @@ test('createVmSession routes browser wasm32 Windows VMs (Win3.1 through Win11) t
 	for (const key of windowsJitPresets) {
 		const vm = vmsByPreset.get(key);
 		assert.ok(vm, `missing preset ${key}`);
+		assert.equal(shouldPreferNativeWasmOs(vm), false, `expected ${key} not to route via XP native WASM OS`);
 		assert.equal(shouldPreferBrowserWasmJit(vm), true, `expected ${key} to prefer browser WASM JIT`);
 		const session = createVmSession(vm);
 		assert.ok(session instanceof VibeDosSession, `expected ${key} to default to VibeDosSession in browser`);

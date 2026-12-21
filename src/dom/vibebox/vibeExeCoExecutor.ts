@@ -9,6 +9,7 @@ import type { HleSessionToPage } from '../../nt/x86hle/hleSessionProtocol';
 import type { X86HleMouseKind } from '../../nt/x86hle/runner';
 import type { Win32CompatProfile } from '../../nt/x86hle/win32Hle';
 import type { Win32SessionWorker } from '../win32SessionWorker';
+import { resolveXpAppRoute } from './xpWasmAppRouter';
 
 export type CoExecEventType = 'open' | 'pointer' | 'key' | 'resize' | 'close';
 
@@ -2376,9 +2377,9 @@ export class VibeExeCoExecutor {
 			this.closeSession(ev.winId);
 		}
 
-		// Keep our 1:1 Rust compositor primary for dwm.exe; explorer.exe and all
-		// user EXEs spawn real x86 Win32SessionWorker instances as primary.
-		if (isRustPortPrimaryExe(ev.exe)) {
+		// Keep zero-emulation compiled WASM apps (and dwm.exe) on native WASM without
+		// booting an x86 Win32SessionWorker unless vibebox.forceX86Emulation === '1'.
+		if (isRustPortPrimaryExe(ev.exe) || resolveXpAppRoute(ev.exe).mode === 'wasm') {
 			return;
 		}
 

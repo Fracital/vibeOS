@@ -58,6 +58,7 @@ import {
 	type RoutineDivergenceStat,
 	type VibeDosBugCheck,
 } from './vibeExeCoExecutor';
+import { resolveXpAppRoute, type XpAppRoute } from './xpWasmAppRouter';
 
 export type WinCursorEraSet = 'win31' | 'win9x' | 'nt4' | 'win2k' | 'xp' | 'win7' | 'win81' | 'win10' | 'win11';
 
@@ -2981,8 +2982,13 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		}
 	}
 
+	resolveAppRoute(exeName: string): XpAppRoute {
+		return resolveXpAppRoute(exeName);
+	}
+
 	private launchNativeCommandSync(cmd: string): number {
 		if (!this.wasm || !this.handle || !cmd) return -1;
+		const appRoute = resolveXpAppRoute(cmd);
 		const encoded = new TextEncoder().encode(cmd);
 		if (encoded.length === 0) return -1;
 		const ptr = this.wasm.vibe_alloc(encoded.length);
@@ -2994,7 +3000,9 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				this.recordHotResumeAppLaunch(cmd);
 			}
 			this.paintFrame(false);
-			this.pollExeCoExecEvents();
+			if (appRoute.mode === 'emulate') {
+				this.pollExeCoExecEvents();
+			}
 			this.playSystemSound(pid >= 0 ? 'menuPopup' : 'exclamation');
 			return pid;
 		} catch {

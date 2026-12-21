@@ -124,9 +124,23 @@ export function shouldReportGuestDisplayResize(
 	return native.width !== pending.prevW || native.height !== pending.prevH;
 }
 
-// Real full-system x86 emulation (VibeDosSession / VibeRustSession) is the default engine
-// for all VMs, including every Windows edition. VibeNativeWinSession is only used when
-// explicitly selected via requestedEngine === 'native'.
+import { isX86EmulationForced } from './xpWasmAppRouter';
+
+const NATIVE_WASM_OS_DEFAULT_PRESETS = new Set(['vibedos-winxp', 'vibedos-winxp-x64']);
+
+export function shouldPreferNativeWasmOs(vm: VmConfig): boolean {
+	if (isVibeNativeHost()) return false;
+	if (isX86EmulationForced()) return false;
+	try {
+		if (localStorage.getItem('vibebox.rustEngine.force') === '1') return false;
+	} catch {
+		// storage blocked: default policy applies
+	}
+	return Boolean(vm.presetKey && NATIVE_WASM_OS_DEFAULT_PRESETS.has(vm.presetKey));
+}
+
+// Windows XP defaults to zero-emulation VibeNativeWinSession (vibe-native-win.wasm) in the
+// browser unless vibebox.forceX86Emulation === '1' or an explicit engine is selected.
 export function createVmSession(
 	vm: VmConfig,
 	cold = false,
@@ -146,6 +160,9 @@ export function createVmSession(
 		return new VibeDosSession(vm);
 	}
 	if (configuredEngine === 'native') {
+		return new VibeNativeWinSession(vm);
+	}
+	if (shouldPreferNativeWasmOs(vm)) {
 		return new VibeNativeWinSession(vm);
 	}
 	if (shouldPreferBrowserWasmJit(vm)) {
