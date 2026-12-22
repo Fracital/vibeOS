@@ -24,6 +24,7 @@ import {
 	type X86HleStepLoopHandle,
 } from './runner';
 import { createFetchWinNetTransport } from './winNet';
+import { defaultWinNetStreamOpener } from './wispStream';
 import { ensureOsWasmModulesInitialized } from './osWasmInit';
 
 const scope = self as unknown as {
@@ -198,6 +199,7 @@ async function boot(init: HleSessionInit): Promise<void> {
 	}
 	await osWasmReady;
 	processes = init.processes;
+	const streamOpener = defaultWinNetStreamOpener();
 	const k = new X86HleKernel({
 		kernel: nk,
 		commandLine: init.commandLine,
@@ -207,7 +209,10 @@ async function boot(init: HleSessionInit): Promise<void> {
 		maxMemoryMb: init.maxMemoryMb,
 		resolveDllBytes: init.resolvesDlls ? (name) => rpc<Uint8Array | null>('resolve-dll', [name]) : undefined,
 		systemProvider,
-		netTransport: createFetchWinNetTransport(remoteFetch as Parameters<typeof createFetchWinNetTransport>[0]),
+		netTransport: {
+			...createFetchWinNetTransport(remoteFetch as Parameters<typeof createFetchWinNetTransport>[0]),
+			...(streamOpener ? { openStream: streamOpener } : {}),
+		},
 		callbacks: {
 			onStderr: (text) => post({ type: 'stderr', text }),
 			onShutdown: (flags) => post({ type: 'shutdown', flags }),

@@ -492,3 +492,89 @@ test('x86Jit benchmark: hot Win32 x86-32 loop achieves >= 4x speedup with exact 
 	assert.ok(hitRate > 99, `Expected JIT hit rate > 99%, got ${hitRate.toFixed(2)}%`);
 	assert.ok(speedup >= 4, `Expected JIT speedup >= 4x, got ${speedup.toFixed(2)}x`);
 });
+
+test('x86Jit parity: MMX bn_mul_mont opcodes (movd, movq, pmuludq, paddq, pand, psrlq)', () => {
+	// Test register/memory forms, unaligned memory, self-aliasing, carry in paddq,
+	// 0xffffffff * 0xffffffff in pmuludq, and psrlq imm=0/1/31/32/33/63/64.
+	const code = [
+		// movd mm0, eax (0xffffffff) -> mm0 = 0x00000000_ffffffff
+		0x0f, 0x6e, 0xc0,
+		// movq mm1, mm0 -> mm1 = 0x00000000_ffffffff
+		0x0f, 0x6f, 0xc8,
+		// pmuludq mm0, mm1 -> mm0 = 0xfffffffe_00000001
+		0x0f, 0xf4, 0xc1,
+		// movd [ebx], mm0 -> store low dword (0x00000001)
+		0x0f, 0x7e, 0x03,
+		// movq mm2, [ebx + 8] (0xdeadbeef_ffffffff)
+		0x0f, 0x6f, 0x53, 0x08,
+		// paddq mm2, mm0 -> carry across 32-bit boundary!
+		0x0f, 0xd4, 0xd0,
+		// movq mm3, mm2; paddq mm3, mm3 (self-alias with carry)
+		0x0f, 0x6f, 0xda,
+		0x0f, 0xd4, 0xdb,
+		// movq mm4, [ebx + 17] (unaligned 64-bit load)
+		0x0f, 0x6f, 0x63, 0x11,
+		// paddq mm4, [ebx + 8] (memory source)
+		0x0f, 0xd4, 0x63, 0x08,
+		// pmuludq mm4, [ebx + 17] (unaligned memory source)
+		0x0f, 0xf4, 0x63, 0x11,
+		// pand mm4, mm2
+		0x0f, 0xdb, 0xe2,
+		// pand mm4, [ebx + 8] (memory source)
+		0x0f, 0xdb, 0x63, 0x08,
+		// movd mm5, [ebx + 17] (unaligned 32-bit load, clears high dword)
+		0x0f, 0x6e, 0x6b, 0x11,
+		// movd ecx, mm5
+		0x0f, 0x7e, 0xe9,
+		// psrlq mm0, imm edge cases on mm6/mm7
+		0x0f, 0x6f, 0xf0,             // movq mm6, mm0 (0xfffffffe_00000001)
+		0x0f, 0x73, 0xd6, 0x00,       // psrlq mm6, 0 (no-op)
+		0x0f, 0x73, 0xd6, 0x01,       // psrlq mm6, 1
+		0x0f, 0x7e, 0x73, 0x20,       // movd [ebx+32], mm6
+		0x0f, 0x6f, 0xf8,             // movq mm7, mm0
+		0x0f, 0x73, 0xd7, 0x1f,       // psrlq mm7, 31
+		0x0f, 0x7e, 0x7b, 0x24,       // movd [ebx+36], mm7
+		0x0f, 0x6f, 0xf8,             // movq mm7, mm0
+		0x0f, 0x73, 0xd7, 0x20,       // psrlq mm7, 32
+		0x0f, 0x7e, 0x7b, 0x28,       // movd [ebx+40], mm7
+		0x0f, 0x6f, 0xf8,             // movq mm7, mm0
+		0x0f, 0x73, 0xd7, 0x21,       // psrlq mm7, 33
+		0x0f, 0x7e, 0x7b, 0x2c,       // movd [ebx+44], mm7
+		0x0f, 0x6f, 0xf8,             // movq mm7, mm0
+		0x0f, 0x73, 0xd7, 0x3f,       // psrlq mm7, 63
+		0x0f, 0x7e, 0x7b, 0x30,       // movd [ebx+48], mm7
+		0x0f, 0x6f, 0xf8,             // movq mm7, mm0
+		0x0f, 0x73, 0xd7, 0x40,       // psrlq mm7, 64
+		0x0f, 0x7e, 0x7b, 0x34,       // movd [ebx+52], mm7
+		// 0x66-prefixed SSE2 movd xmm0, eax must NOT be miscompiled as MMX movd
+		0x66, 0x0f, 0x6e, 0xc0,
+		0xcc,                         // int3
+	];
+
+	const initMem = [
+		{
+			addr: DATA_BASE + 8,
+			bytes: [...u32le(0xffff_ffff), ...u32le(0xdead_beef)],
+		},
+		{
+			addr: DATA_BASE + 17,
+			bytes: [...u32le(0x89ab_cdef), ...u32le(0xfedc_ba98)],
+		},
+	];
+
+	const { cpuInterp, cpuJit } = assertJitParity({
+		code,
+		initRegs: {
+			[REG.EAX]: 0xffff_ffff,
+			[REG.EBX]: DATA_BASE,
+		},
+		initMem,
+		checkMemRanges: [[DATA_BASE, 64]],
+	});
+
+	assert.deepEqual(Array.from(cpuJit.mmU32), Array.from(cpuInterp.mmU32), 'MMX mmU32 mismatch');
+	assert.deepEqual(Array.from(cpuJit.xmmU32), Array.from(cpuInterp.xmmU32), 'XMM xmmU32 mismatch');
+	// Verify all 7 MMX opcodes were JIT-compiled (only the 0x66 SSE2 movd + int3 fall back).
+	assert.ok(cpuJit.jitStats.jitInsns >= 34, `Expected >= 34 JIT-compiled insns, got ${cpuJit.jitStats.jitInsns}`);
+	assert.equal(cpuJit.jitStats.interpInsns, 2, `Expected 2 interpreted insns (SSE2 movd + int3), got ${cpuJit.jitStats.interpInsns}`);
+});

@@ -10465,7 +10465,11 @@ export class Win32HleSubsystem {
 					return;
 				}
 				const adv = dwMs === 0 ? 1 : Math.min(dwMs, 1000);
-				this.virtualTimeOffsetMs += adv;
+				// Keep guest clocks aligned to real wall time while sockets are connecting or open
+				// so TLS handshakes and HTTP timeouts do not fire prematurely.
+				if (!this.net.hasActiveStreams()) {
+					this.virtualTimeOffsetMs += adv;
+				}
 				this.audio.advanceVirtualTime(adv);
 				this.returnStdcall(cpu, 0, 2);
 				if (
@@ -10498,7 +10502,11 @@ export class Win32HleSubsystem {
 			case 'Sleep': {
 				const dwMs = this.readArg(cpu, 0) >>> 0;
 				const adv = dwMs === 0 ? 1 : Math.min(dwMs, 1000);
-				this.virtualTimeOffsetMs += adv;
+				// Keep guest clocks aligned to real wall time while sockets are connecting or open
+				// so TLS handshakes and HTTP timeouts do not fire prematurely.
+				if (!this.net.hasActiveStreams()) {
+					this.virtualTimeOffsetMs += adv;
+				}
 				this.audio.advanceVirtualTime(adv);
 				this.returnStdcall(cpu, 0, 1);
 				// Yield the current frame when an interactive GUI app sleeps so
@@ -11284,7 +11292,9 @@ export class Win32HleSubsystem {
 					}
 					if (waitRes === 0x0000_0102) {
 						const adv = Math.min(dwMilliseconds, 16);
-						this.virtualTimeOffsetMs += adv;
+						if (!this.net.hasActiveStreams()) {
+							this.virtualTimeOffsetMs += adv;
+						}
 						this.audio.advanceVirtualTime(adv);
 					}
 				}
@@ -11358,7 +11368,9 @@ export class Win32HleSubsystem {
 					}
 					if (res === 0x0000_0102) {
 						const adv = Math.min(dwMilliseconds, 16);
-						this.virtualTimeOffsetMs += adv;
+						if (!this.net.hasActiveStreams()) {
+							this.virtualTimeOffsetMs += adv;
+						}
 						this.audio.advanceVirtualTime(adv);
 					}
 				}

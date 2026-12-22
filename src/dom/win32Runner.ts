@@ -1159,11 +1159,21 @@ export function launchWin32Command(
 ): boolean {
 	const trimmed = rawCommand.trim();
 	if (!trimmed) return false;
-	if (/^https?:\/\//i.test(trimmed)) {
-		api.openBrowser(trimmed);
+	const unquoted =
+		trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+			? trimmed.slice(1, -1).trim()
+			: trimmed;
+	if (/^https?:\/\//i.test(unquoted)) {
+		api.openBrowser(unquoted);
 		return true;
 	}
-	if (/^ms-settings:/i.test(trimmed)) {
+	if (/^roblox-studio-auth:\/\//i.test(unquoted) || /^roblox-studio:\/\//i.test(unquoted)) {
+		return openVibeosApp('roblox-studio', [unquoted]);
+	}
+	if (/^roblox-player:\/\//i.test(unquoted)) {
+		return openVibeosApp('roblox-player', [unquoted]);
+	}
+	if (/^ms-settings:/i.test(unquoted)) {
 		return openVibeosApp('settings-manager') || openVibeosApp('settings');
 	}
 

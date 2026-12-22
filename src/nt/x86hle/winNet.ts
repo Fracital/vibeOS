@@ -728,6 +728,19 @@ export class Win32NetEngine {
 		this.hooks = hooks;
 	}
 
+	hasActiveStreams(): boolean {
+		for (const sock of this.sockets.values()) {
+			if (sock.connecting) return true;
+			if (sock.stream && !sock.stream.closed) return true;
+			if (sock.udpStreams) {
+				for (const u of sock.udpStreams.values()) {
+					if (!u.closed) return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	private nowMs(): number {
 		return this.hooks.now?.() ?? Date.now();
 	}

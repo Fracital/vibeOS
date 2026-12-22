@@ -2716,6 +2716,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						extraFiles: [
 							{ url: '/roblox-player/RobloxPlayerBeta.dll', name: 'RobloxPlayerBeta.dll' },
 							{ url: '/roblox-player/RobloxCrashHandler.exe', name: 'RobloxCrashHandler.exe' },
+							{ url: '/roblox-player/COPYRIGHT.txt', name: 'COPYRIGHT.txt' },
 						],
 						args: ['-baseUrl', 'https://roblox.in.net'],
 						icon: ROBLOX_PLAYER_ICON,
