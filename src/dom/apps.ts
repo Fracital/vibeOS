@@ -1840,7 +1840,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 	};
 	const game = (id: string, name: string, url: string, width: number, height: number, categories: string[], defaultIcon: string = gamesIcon): VibeosApp => {
 		const info = cachedSiteInfo(new URL(assetUrl(url), location.origin).href);
-		const icon = info?.icon ? siteIconForMenu(info.icon, defaultIcon) : defaultIcon;
+		const icon = defaultIcon !== gamesIcon ? defaultIcon : (info?.icon ? siteIconForMenu(info.icon, defaultIcon) : defaultIcon);
 		return {
 			id,
 			name,
@@ -2640,6 +2640,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						args: ['-baseUrl', 'https://roblox.in.net'],
 						icon: ROBLOX_STUDIO_ICON,
 						preferGui: true,
+						memoryMb: 256,
+						maxMemoryMb: 1024,
 						width: 1120,
 						height: 720,
 						minWidth: 640,
@@ -2675,6 +2677,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						args: ['-baseUrl', 'https://roblox.in.net'],
 						icon: ROBLOX_PLAYER_ICON,
 						preferGui: true,
+						memoryMb: 256,
+						maxMemoryMb: 1024,
 						width: 1120,
 						height: 720,
 						minWidth: 640,
