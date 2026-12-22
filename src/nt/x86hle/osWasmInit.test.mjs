@@ -58,6 +58,7 @@ const wasmFiles = {
 	'/vibedos-wasm/vibe-win16.wasm': readFileSync(fileURLToPath(new URL('vibe-win16.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-jvm.wasm': readFileSync(fileURLToPath(new URL('vibe-jvm.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-webview2.wasm': readFileSync(fileURLToPath(new URL('vibe-webview2.wasm', wasmDir))),
+	'/vibedos-wasm/msdos-wasm-asm.wasm': readFileSync(fileURLToPath(new URL('msdos-wasm-asm.wasm', wasmDir))),
 };
 
 const ALL_TRUE_STATUS = {
@@ -98,6 +99,7 @@ const ALL_TRUE_STATUS = {
 	win16: true,
 	jvm: true,
 	webview2: true,
+	msdos: true,
 };
 
 const ALL_FALSE_STATUS = {
@@ -138,6 +140,7 @@ const ALL_FALSE_STATUS = {
 	win16: false,
 	jvm: false,
 	webview2: false,
+	msdos: false,
 };
 
 function resetAll() {
@@ -477,6 +480,7 @@ test('global and localStorage opt-out flags disable URL init for every OS WASM m
 		'vibebox.win16Wasm',
 		'vibebox.jvmWasm',
 		'vibebox.webview2Wasm',
+		'vibebox.msdosWasm',
 	]);
 	globalThis.localStorage = { getItem: (k) => (disabledFlags.has(k) ? '0' : null) };
 	let fetchCount = 0;

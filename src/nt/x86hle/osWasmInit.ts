@@ -36,6 +36,7 @@
 // - vibe-win16.wasm (Win16 LDT selector/far-ptr/GlobalAlloc arena)
 // - vibe-jvm.wasm (Java .class header parser & stack integer micro-VM)
 // - vibe-webview2.wasm (WebView2 IPC envelope validator & codec)
+// - msdos-wasm-asm.wasm (MS-DOS v4.0 native wasm32 assembly core + lazy v4.0 utilities)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
@@ -75,6 +76,7 @@ import { initWinNetWasmFromUrl, isWinNetWasmEnabled } from '../winnet/wasmWinNet
 import { initWin16WasmFromUrl, isWin16WasmEnabled } from '../win16/wasmWin16Loader';
 import { initJvmWasmFromUrl, isJvmWasmEnabled } from '../java/wasmJvmLoader';
 import { initWebView2WasmFromUrl, isWebView2WasmEnabled } from '../webview2/wasmWebview2Loader';
+import { initMsdosWasmFromUrl, isMsdosWasmEnabled } from '../../dos/wasmMsdosLoader';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -115,6 +117,7 @@ export const OS_WASM_PATHS = {
 	win16: '/vibedos-wasm/vibe-win16.wasm',
 	jvm: '/vibedos-wasm/vibe-jvm.wasm',
 	webview2: '/vibedos-wasm/vibe-webview2.wasm',
+	msdos: '/vibedos-wasm/msdos-wasm-asm.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
@@ -192,6 +195,7 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		win16: isWin16WasmEnabled(),
 		jvm: isJvmWasmEnabled(),
 		webview2: isWebView2WasmEnabled(),
+		msdos: isMsdosWasmEnabled(),
 	};
 
 	const result: OsWasmInitResult = {
@@ -232,6 +236,7 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		win16: false,
 		jvm: false,
 		webview2: false,
+		msdos: false,
 	};
 
 	const keys = Object.keys(enabled) as OsWasmModuleKey[];
@@ -283,6 +288,7 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		win16: enabled.win16 ? initWin16WasmFromUrl(urlFor('win16')).then((v) => v !== null) : Promise.resolve(false),
 		jvm: enabled.jvm ? initJvmWasmFromUrl(urlFor('jvm')).then((v) => v !== null) : Promise.resolve(false),
 		webview2: enabled.webview2 ? initWebView2WasmFromUrl(urlFor('webview2')).then((v) => v !== null) : Promise.resolve(false),
+		msdos: enabled.msdos ? initMsdosWasmFromUrl(urlFor('msdos')).then((v) => v !== null) : Promise.resolve(false),
 	};
 
 	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));
