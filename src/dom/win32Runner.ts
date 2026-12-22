@@ -162,6 +162,7 @@ export interface BundledWin32AppSpec {
 	minHeight?: number;
 	memoryMb?: number;
 	maxMemoryMb?: number;
+	env?: Record<string, string>;
 	consoleStyle?: 'classic' | 'win11-terminal';
 	preferGui?: boolean;
 	compatProfile?: Win32CompatProfile;
@@ -4931,6 +4932,7 @@ export function openBundledWin32App(
 						systemProvider: win32SystemProvider,
 						memoryMb: spec.memoryMb ?? 48,
 						maxMemoryMb: spec.maxMemoryMb ?? 128,
+						...(spec.env ? { env: spec.env } : {}),
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
 						),

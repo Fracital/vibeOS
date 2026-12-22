@@ -623,6 +623,12 @@ export class ModernWin32DllPack {
 	private lastThrownException = 0;
 	private readonly mutexLocks = new Map<number, number>();
 	private readonly condVars = new Set<number>();
+	private nextLocaleId = 1;
+	private readonly localeIds = new Map<number, number>();
+	private defaultLocimp = 0;
+	private locimpVtbl = 0;
+	private falseStrPtr = 0;
+	private trueStrPtr = 0;
 
 	constructor(options: ModernWin32DllPackOptions = {}) {
 		this.imports = options.imports ?? new HleImportRegistry();
@@ -2952,6 +2958,7 @@ export class ModernWin32DllPack {
 		switch (fn) {
 			case '__CxxFrameHandler3':
 			case '__CxxFrameHandler4':
+			case '_except_handler3':
 			case '_except_handler4_common': {
 				// ExceptionContinueSearch = 1
 				this.returnCdecl(cpu, 1);
@@ -3130,9 +3137,324 @@ export class ModernWin32DllPack {
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
+			case '_set_purecall_handler': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '__vibe_locimp_dtor': {
+				this.returnStdcall(cpu, cpu.ecx >>> 0, 1);
+				return true;
+			}
+			case '__vibe_locimp_ref':
+			case '__vibe_locimp_decref': {
+				this.returnStdcall(cpu, 0, 0);
+				return true;
+			}
+			case '??0facet@locale@std@@IAE@I@Z': {
+				// __thiscall facet::facet(size_t refs)
+				const self = cpu.ecx >>> 0;
+				const refs = this.readArg(cpu, 0);
+				if (self !== 0) mem.writeU32(self + 4, refs);
+				this.returnStdcall(cpu, self, 1);
+				return true;
+			}
+			case '??0_Locinfo@std@@QAE@PBD@Z': {
+				// __thiscall _Locinfo::_Locinfo(const char *name)
+				const self = cpu.ecx >>> 0;
+				if (self !== 0) {
+					for (let i = 0; i < 64; i += 4) mem.writeU32(self + i, 0);
+				}
+				this.returnStdcall(cpu, self, 1);
+				return true;
+			}
+			case '??1_Locinfo@std@@QAE@XZ': {
+				// __thiscall _Locinfo::~_Locinfo()
+				this.returnStdcall(cpu, 0, 0);
+				return true;
+			}
+			case '?_Getcvt@_Locinfo@std@@QBE?AU_Cvtvec@@XZ': {
+				// __thiscall _Cvtvec _Locinfo::_Getcvt() const (hidden sret arg)
+				const outPtr = this.readArg(cpu, 0);
+				if (outPtr !== 0) {
+					for (let i = 0; i < 44; i += 4) mem.writeU32(outPtr + i, 0);
+					mem.writeU32(outPtr + 0, 0); // _Page = CP_ACP
+					mem.writeU32(outPtr + 4, 1); // _Mbcurmax = 1
+				}
+				this.returnStdcall(cpu, outPtr, 1);
+				return true;
+			}
+			case '?_Getfalse@_Locinfo@std@@QBEPBDXZ': {
+				if (this.falseStrPtr === 0) {
+					this.falseStrPtr = mem.heapAlloc(6, true);
+					mem.writeCString(this.falseStrPtr, 'false');
+				}
+				this.returnStdcall(cpu, this.falseStrPtr, 0);
+				return true;
+			}
+			case '?_Gettrue@_Locinfo@std@@QBEPBDXZ': {
+				if (this.trueStrPtr === 0) {
+					this.trueStrPtr = mem.heapAlloc(5, true);
+					mem.writeCString(this.trueStrPtr, 'true');
+				}
+				this.returnStdcall(cpu, this.trueStrPtr, 0);
+				return true;
+			}
+			case '??Bid@locale@std@@QAEIXZ': {
+				// __thiscall locale::id::operator size_t()
+				const self = cpu.ecx >>> 0;
+				const isHleDataThunk = self >= 0xf0000000;
+				let id = 0;
+				if (self !== 0) {
+					id = isHleDataThunk ? (this.localeIds.get(self) ?? 0) : mem.readU32(self);
+				}
+				if (id === 0) {
+					id = this.nextLocaleId++;
+					if (self !== 0) {
+						if (isHleDataThunk) this.localeIds.set(self, id);
+						else mem.writeU32(self, id);
+					}
+				}
+				this.returnStdcall(cpu, id, 0);
+				return true;
+			}
+			case '??4?$_Yarn@D@std@@QAEAAV01@PBD@Z': {
+				// __thiscall _Yarn<char>::operator=(const char *)
+				const self = cpu.ecx >>> 0;
+				const strPtr = this.readArg(cpu, 0);
+				if (self !== 0) mem.writeU32(self, strPtr);
+				this.returnStdcall(cpu, self, 1);
+				return true;
+			}
+			case '??0?$codecvt@_WDU_Mbstatet@@@std@@QAE@I@Z': {
+				// __thiscall codecvt<wchar_t, char, mbstate_t>::codecvt(size_t refs)
+				const self = cpu.ecx >>> 0;
+				const refs = this.readArg(cpu, 0);
+				if (self !== 0) mem.writeU32(self + 4, refs);
+				this.returnStdcall(cpu, self, 1);
+				return true;
+			}
+			case '?_Init@locale@std@@CAPAV_Locimp@12@_N@Z': {
+				// __cdecl locale::_Locimp *locale::_Init(bool)
+				if (this.defaultLocimp === 0) {
+					this.defaultLocimp = this.allocLocimp(mem);
+				}
+				this.returnCdecl(cpu, this.defaultLocimp);
+				return true;
+			}
+			case '?_New_Locimp@_Locimp@locale@std@@CAPAV123@ABV123@@Z': {
+				// __cdecl _Locimp::_New_Locimp(const _Locimp &)
+				const ptr = this.allocLocimp(mem);
+				this.returnCdecl(cpu, ptr);
+				return true;
+			}
+			case '?_Locimp_Addfac@_Locimp@locale@std@@CAXPAV123@PAVfacet@23@I@Z': {
+				// __cdecl void _Locimp::_Locimp_Addfac(_Locimp *, facet *, size_t)
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '??0_Lockit@std@@QAE@H@Z': {
+				// __thiscall _Lockit::_Lockit(int kind)
+				this.returnStdcall(cpu, cpu.ecx >>> 0, 1);
+				return true;
+			}
+			case '??1_Lockit@std@@QAE@XZ': {
+				// __thiscall _Lockit::~_Lockit()
+				this.returnStdcall(cpu, 0, 0);
+				return true;
+			}
+			case '?_Getcat@?$codecvt@_WDU_Mbstatet@@@std@@SAIPAPBVfacet@locale@2@PBV42@@Z':
+			case '?_Getcat@?$ctype@D@std@@SAIPAPBVfacet@locale@2@PBV42@@Z':
+			case '?_Getcat@?$ctype@_W@std@@SAIPAPBVfacet@locale@2@PBV42@@Z': {
+				// __cdecl size_t facet::_Getcat(const facet **ppFacet, const locale *pLoc)
+				const ppFacet = this.readArg(cpu, 0);
+				if (ppFacet !== 0 && mem.readU32(ppFacet) === 0) {
+					const facet = this.allocLocimp(mem);
+					if (fn.includes('?$ctype@D@')) {
+						// Populate a real 256-entry MSVC ctype<char> mask table at facet+8
+						const table = mem.heapAlloc(256 * 2, true);
+						for (let ch = 0; ch < 256; ch++) {
+							let mask = 0;
+							if (ch === 9 || ch === 10 || ch === 11 || ch === 12 || ch === 13 || ch === 32) mask |= 0x48; // _SPACE
+							if (ch >= 48 && ch <= 57) mask |= 0x04; // _DIGIT
+							if (ch >= 65 && ch <= 90) mask |= 0x01; // _UPPER
+							if (ch >= 97 && ch <= 122) mask |= 0x02; // _LOWER
+							if ((ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)) mask |= 0x80; // _HEX
+							if (ch < 32 || ch === 127) mask |= 0x20; // _CONTROL
+							if (ch >= 33 && ch <= 126 && !(ch >= 48 && ch <= 57) && !(ch >= 65 && ch <= 90) && !(ch >= 97 && ch <= 122)) mask |= 0x10; // _PUNCT
+							mem.writeU16(table + ch * 2, mask);
+						}
+						mem.writeU32(facet + 8, table);
+					}
+					mem.writeU32(ppFacet, facet);
+				}
+				this.returnCdecl(cpu, 4);
+				return true;
+			}
+			case '?_Decref@facet@locale@std@@UAEPAV_Facet_base@3@XZ':
+			case '?_Incref@facet@locale@std@@UAEXXZ': {
+				this.returnStdcall(cpu, 0, 0);
+				return true;
+			}
+			case '?in@?$codecvt@_WDU_Mbstatet@@@std@@QBEHAAU_Mbstatet@@PBD1AAPBDPA_W3AAPA_W@Z': {
+				// __thiscall result codecvt::in(state, from, from_end, from_next, to, to_end, to_next)
+				let from = this.readArg(cpu, 1);
+				const fromEnd = this.readArg(cpu, 2);
+				const pFromNext = this.readArg(cpu, 3);
+				let to = this.readArg(cpu, 4);
+				const toEnd = this.readArg(cpu, 5);
+				const pToNext = this.readArg(cpu, 6);
+				while (from < fromEnd && to + 2 <= toEnd) {
+					const b = mem.readU8(from++);
+					mem.writeU16(to, b);
+					to += 2;
+				}
+				if (pFromNext !== 0) mem.writeU32(pFromNext, from);
+				if (pToNext !== 0) mem.writeU32(pToNext, to);
+				this.returnStdcall(cpu, from < fromEnd ? 1 : 0, 7); // 0=ok, 1=partial
+				return true;
+			}
+			case '?out@?$codecvt@_WDU_Mbstatet@@@std@@QBEHAAU_Mbstatet@@PB_W1AAPB_WPAD3AAPAD@Z': {
+				// __thiscall result codecvt::out(state, from, from_end, from_next, to, to_end, to_next)
+				let from = this.readArg(cpu, 1);
+				const fromEnd = this.readArg(cpu, 2);
+				const pFromNext = this.readArg(cpu, 3);
+				let to = this.readArg(cpu, 4);
+				const toEnd = this.readArg(cpu, 5);
+				const pToNext = this.readArg(cpu, 6);
+				while (from + 2 <= fromEnd && to < toEnd) {
+					const w = mem.readU16(from);
+					from += 2;
+					mem.writeU8(to++, w & 0xff);
+				}
+				if (pFromNext !== 0) mem.writeU32(pFromNext, from);
+				if (pToNext !== 0) mem.writeU32(pToNext, to);
+				this.returnStdcall(cpu, from < fromEnd ? 1 : 0, 7);
+				return true;
+			}
+			case '?_Xlength_error@std@@YAXPBD@Z': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '?toupper@?$ctype@D@std@@QBEDD@Z': {
+				const ch = this.readArg(cpu, 0) & 0xff;
+				this.returnStdcall(cpu, ch >= 97 && ch <= 122 ? ch - 32 : ch, 1);
+				return true;
+			}
+			case '?tolower@?$ctype@D@std@@QBEDD@Z': {
+				const ch = this.readArg(cpu, 0) & 0xff;
+				this.returnStdcall(cpu, ch >= 65 && ch <= 90 ? ch + 32 : ch, 1);
+				return true;
+			}
+			case '?toupper@?$ctype@D@std@@QBEPBDPADPBD@Z': {
+				let p = this.readArg(cpu, 0);
+				const end = this.readArg(cpu, 1);
+				while (p < end) {
+					const ch = mem.readU8(p);
+					if (ch >= 97 && ch <= 122) mem.writeU8(p, ch - 32);
+					p = (p + 1) >>> 0;
+				}
+				this.returnStdcall(cpu, end, 2);
+				return true;
+			}
+			case '?tolower@?$ctype@D@std@@QBEPBDPADPBD@Z': {
+				let p = this.readArg(cpu, 0);
+				const end = this.readArg(cpu, 1);
+				while (p < end) {
+					const ch = mem.readU8(p);
+					if (ch >= 65 && ch <= 90) mem.writeU8(p, ch + 32);
+					p = (p + 1) >>> 0;
+				}
+				this.returnStdcall(cpu, end, 2);
+				return true;
+			}
+			case '?widen@?$ctype@D@std@@QBEDD@Z': {
+				this.returnStdcall(cpu, this.readArg(cpu, 0) & 0xff, 1);
+				return true;
+			}
+			case '?widen@?$ctype@D@std@@QBEPBDPBD0PAD@Z': {
+				let first = this.readArg(cpu, 0);
+				const last = this.readArg(cpu, 1);
+				let dst = this.readArg(cpu, 2);
+				while (first < last) {
+					mem.writeU8(dst, mem.readU8(first));
+					first = (first + 1) >>> 0;
+					dst = (dst + 1) >>> 0;
+				}
+				this.returnStdcall(cpu, last, 3);
+				return true;
+			}
+			case '?narrow@?$ctype@D@std@@QBEDDD@Z': {
+				this.returnStdcall(cpu, this.readArg(cpu, 0) & 0xff, 2);
+				return true;
+			}
+			case '?narrow@?$ctype@D@std@@QBEPBDPBD0DPAD@Z': {
+				let first = this.readArg(cpu, 0);
+				const last = this.readArg(cpu, 1);
+				let dst = this.readArg(cpu, 3);
+				while (first < last) {
+					mem.writeU8(dst, mem.readU8(first));
+					first = (first + 1) >>> 0;
+					dst = (dst + 1) >>> 0;
+				}
+				this.returnStdcall(cpu, last, 4);
+				return true;
+			}
+			case '?is@?$ctype@D@std@@QBE_NFD@Z': {
+				const mask = this.readArg(cpu, 0) & 0xffff;
+				const ch = this.readArg(cpu, 1) & 0xff;
+				let m = 0;
+				if (ch === 9 || ch === 10 || ch === 11 || ch === 12 || ch === 13 || ch === 32) m |= 0x48;
+				if (ch >= 48 && ch <= 57) m |= 0x04;
+				if (ch >= 65 && ch <= 90) m |= 0x01;
+				if (ch >= 97 && ch <= 122) m |= 0x02;
+				if ((ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)) m |= 0x80;
+				if (ch < 32 || ch === 127) m |= 0x20;
+				if (ch >= 33 && ch <= 126 && !(ch >= 48 && ch <= 57) && !(ch >= 65 && ch <= 90) && !(ch >= 97 && ch <= 122)) m |= 0x10;
+				this.returnStdcall(cpu, (mask & m) !== 0 ? 1 : 0, 2);
+				return true;
+			}
+			case '?toupper@?$ctype@_W@std@@QBE_W_W@Z': {
+				const ch = this.readArg(cpu, 0) & 0xffff;
+				this.returnStdcall(cpu, ch >= 97 && ch <= 122 ? ch - 32 : ch, 1);
+				return true;
+			}
+			case '?tolower@?$ctype@_W@std@@QBE_W_W@Z': {
+				const ch = this.readArg(cpu, 0) & 0xffff;
+				this.returnStdcall(cpu, ch >= 65 && ch <= 90 ? ch + 32 : ch, 1);
+				return true;
+			}
+			case '?widen@?$ctype@_W@std@@QBE_WD@Z': {
+				this.returnStdcall(cpu, this.readArg(cpu, 0) & 0xff, 1);
+				return true;
+			}
+			case '?narrow@?$ctype@_W@std@@QBED_WD@Z': {
+				const ch = this.readArg(cpu, 0) & 0xffff;
+				const dflt = this.readArg(cpu, 1) & 0xff;
+				this.returnStdcall(cpu, ch < 128 ? ch : dflt, 2);
+				return true;
+			}
 			default:
 				return false;
 		}
+	}
+
+	private allocLocimp(mem: GuestMemory): number {
+		if (this.locimpVtbl === 0) {
+			const vtbl = mem.heapAlloc(16 * 4, true);
+			// [0] scalar deleting dtor (1 arg), [1] _Incref (0 args), [2] _Decref (0 args)
+			const dtor = this.imports.register('msvcp140.dll', '__vibe_locimp_dtor').thunkAddr;
+			const ref = this.imports.register('msvcp140.dll', '__vibe_locimp_ref').thunkAddr;
+			const decref = this.imports.register('msvcp140.dll', '__vibe_locimp_decref').thunkAddr;
+			mem.writeU32(vtbl + 0, dtor);
+			mem.writeU32(vtbl + 4, ref);
+			mem.writeU32(vtbl + 8, decref);
+			for (let i = 3; i < 16; i++) mem.writeU32(vtbl + i * 4, ref);
+			this.locimpVtbl = vtbl;
+		}
+		const ptr = mem.heapAlloc(64, true);
+		mem.writeU32(ptr + 0, this.locimpVtbl);
+		mem.writeU32(ptr + 4, 1); // _Refs = 1
+		return ptr;
 	}
 
 	private dispatchGenericCom(cpu: X86Cpu, method: string): boolean {

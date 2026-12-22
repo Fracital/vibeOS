@@ -1389,6 +1389,7 @@ fn main() -> ExitCode {
 		},
 		Some("daemon") => daemon::cmd_daemon(&args[1..]),
 		Some("mcp") => mcp::cmd_mcp(&args[1..]),
+		Some("app") => mcp::cmd_app(&args[1..]),
 		Some("service") => service::cmd_service(&args[1..]),
 		Some("update" | "upgrade") => update::cmd_update(&args[1..]),
 		Some("completions") => completions::cmd_completions(&args[1..]),

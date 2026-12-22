@@ -2040,6 +2040,7 @@ export class Win32HleSubsystem {
 	private nextOsfFd = 3;
 	inCooperativeThread = false;
 	yieldCooperativeThread = false;
+	private lastCoopWaitPumpMs = 0;
 	hasSuspendedGuiThread = false;
 	callbackDepth = 0;
 	activeModalDialog: { hwnd: number; dlgProc: number; argCount: number } | null = null;
@@ -2499,6 +2500,7 @@ export class Win32HleSubsystem {
 				this.exited = true;
 				this.notifyProcessExit(code, 'exit-process');
 			},
+			createThread: (start, param, stackSize, flags) => this.threads.createThread(start, param, stackSize, flags),
 		});
 
 		this.crt = new UnifiedWindowsCrt({
@@ -10781,8 +10783,15 @@ export class Win32HleSubsystem {
 			case 'OpenSemaphoreA':
 			case 'OpenSemaphoreW': {
 				// HANDLE OpenSemaphoreW(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCWSTR lpName)
-				this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
-				this.returnStdcall(cpu, 0, 3);
+				const lpName = this.readArg(cpu, 2);
+				const name = lpName !== 0 ? this.readStr(lpName, fn === 'OpenSemaphoreW') : '';
+				const h = name ? this.threads.openSemaphore(name) : 0;
+				if (h === 0) {
+					this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+				} else {
+					this.mem.setLastError(0);
+				}
+				this.returnStdcall(cpu, h, 3);
 				return;
 			}
 
@@ -10793,9 +10802,10 @@ export class Win32HleSubsystem {
 				const isEx = fn === 'CreateSemaphoreExA' || fn === 'CreateSemaphoreExW';
 				const isWide = fn === 'CreateSemaphoreW' || fn === 'CreateSemaphoreExW';
 				const initialCount = this.readArg(cpu, 1) | 0;
+				const maxCount = this.readArg(cpu, 2) | 0;
 				const lpName = this.readArg(cpu, 3);
 				const name = lpName !== 0 ? this.readStr(lpName, isWide) : null;
-				const h = this.threads.createEvent(true, initialCount > 0, name);
+				const h = this.threads.createSemaphore(initialCount, maxCount, name);
 				this.mem.setLastError(0);
 				this.returnStdcall(cpu, h, isEx ? 6 : 4);
 				return;
@@ -10803,8 +10813,17 @@ export class Win32HleSubsystem {
 
 			case 'ReleaseSemaphore': {
 				// BOOL ReleaseSemaphore(HANDLE hSemaphore, LONG lReleaseCount, LPLONG lpPreviousCount)
+				const hSem = this.readArg(cpu, 0) >>> 0;
+				const lReleaseCount = this.readArg(cpu, 1) | 0;
 				const lpPrev = this.readArg(cpu, 2);
-				if (lpPrev !== 0) this.mem.writeU32(lpPrev, 1);
+				const res = this.threads.releaseSemaphore(hSem, lReleaseCount);
+				if (!res.ok) {
+					this.mem.setLastError(298); // ERROR_TOO_MANY_POSTS
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				if (lpPrev !== 0) this.mem.writeU32(lpPrev, res.previousCount >>> 0);
+				this.mem.setLastError(0);
 				this.returnStdcall(cpu, 1, 3);
 				return;
 			}
@@ -11058,11 +11077,33 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, pollRes, argCount);
 					return;
 				}
-				const waitRes = await this.threads.waitForSingleObject(
+				let waitRes = await this.threads.waitForSingleObject(
 					hHandle,
 					dwMilliseconds,
 					this.threads.getCurrentTid(),
 				);
+				if (waitRes === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
+					const now = performance.now();
+					if (now - this.lastCoopWaitPumpMs >= 2) {
+						this.lastCoopWaitPumpMs = now;
+						const coop = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid());
+						if (coop.length > 0) {
+							for (const ct of coop) {
+								await this.threads.runThreadCooperative(ct);
+							}
+							waitRes = await this.threads.waitForSingleObject(
+								hHandle,
+								0,
+								this.threads.getCurrentTid(),
+							);
+						}
+					}
+					if (waitRes === 0x0000_0102) {
+						const adv = Math.min(dwMilliseconds, 16);
+						this.virtualTimeOffsetMs += adv;
+						this.audio.advanceVirtualTime(adv);
+					}
+				}
 				this.returnStdcall(cpu, waitRes, argCount);
 				return;
 			}
@@ -11103,10 +11144,28 @@ export class Win32HleSubsystem {
 					}
 					return 0x0000_0102; // WAIT_TIMEOUT
 				};
-				const res = await pollHandles();
+				let res = await pollHandles();
 				if (res === 0x0000_0102 && this.inCooperativeThread && dwMilliseconds > 0) {
 					this.yieldCooperativeThread = true;
 					return;
+				}
+				if (res === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
+					const now = performance.now();
+					if (now - this.lastCoopWaitPumpMs >= 2) {
+						this.lastCoopWaitPumpMs = now;
+						const coop = this.threads.getRunnableCooperativeThreads(tid);
+						if (coop.length > 0) {
+							for (const ct of coop) {
+								await this.threads.runThreadCooperative(ct);
+							}
+							res = await pollHandles();
+						}
+					}
+					if (res === 0x0000_0102) {
+						const adv = Math.min(dwMilliseconds, 16);
+						this.virtualTimeOffsetMs += adv;
+						this.audio.advanceVirtualTime(adv);
+					}
 				}
 				this.returnStdcall(cpu, res, argCount);
 				return;
@@ -11863,7 +11922,7 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetTickCount64': {
-				const ms = BigInt(Math.max(0, Math.floor(Date.now() - this.startTimeMs)));
+				const ms = BigInt(Math.max(0, Math.floor(Date.now() - this.startTimeMs + this.virtualTimeOffsetMs)));
 				this.returnU64(cpu, ms, 0);
 				return;
 			}

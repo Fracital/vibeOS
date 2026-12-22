@@ -351,9 +351,6 @@ export class StartupApiPack {
 				returnStdcall(cpu, 1, 5);
 				return true;
 			}
-			case 'UpdateLayeredWindowIndirect':
-				returnStdcall(cpu, 1, 2);
-				return true;
 			default:
 				return false;
 		}

@@ -658,8 +658,48 @@ def(U32, 'GetLayeredWindowAttributes', 4, (c) => {
 	if (c.arg(3) !== 0) c.mem.writeU32(c.arg(3), v[2]);
 	c.ok();
 });
-def(U32, 'UpdateLayeredWindow', 9, (c) => c.ok());
-def(U32, 'UpdateLayeredWindowIndirect', 2, (c) => c.ok());
+async function blitLayeredWindow(
+	c: CoverageCall,
+	hwnd: number,
+	psize: number,
+	hdcSrc: number,
+	pptSrc: number,
+): Promise<void> {
+	if (hwnd === 0 || hdcSrc === 0) return;
+	let w = 0;
+	let h = 0;
+	if (psize !== 0) {
+		w = c.mem.readI32(psize);
+		h = c.mem.readI32(psize + 4);
+	}
+	if (w <= 0 || h <= 0) {
+		const win = c.host.windows?.get?.(hwnd >>> 0);
+		if (win) {
+			w = win.width;
+			h = win.height;
+		}
+	}
+	if (w <= 0 || h <= 0) return;
+	const sx = pptSrc !== 0 ? c.mem.readI32(pptSrc) : 0;
+	const sy = pptSrc !== 0 ? c.mem.readI32(pptSrc + 4) : 0;
+	const winDc = await c.callHle(U32, 'GetDC', [hwnd]);
+	if (winDc !== 0) {
+		await c.callHle('gdi32.dll', 'BitBlt', [winDc, 0, 0, w, h, hdcSrc, sx, sy, 0x00cc0020]);
+		await c.callHle(U32, 'ReleaseDC', [hwnd, winDc]);
+	}
+}
+
+def(U32, 'UpdateLayeredWindow', 9, async (c) => {
+	await blitLayeredWindow(c, c.arg(0), c.arg(3), c.arg(4), c.arg(5));
+	c.ok();
+});
+def(U32, 'UpdateLayeredWindowIndirect', 2, async (c) => {
+	const info = c.arg(1);
+	if (info !== 0) {
+		await blitLayeredWindow(c, c.arg(0), c.mem.readU32(info + 12), c.mem.readU32(info + 16), c.mem.readU32(info + 20));
+	}
+	c.ok();
+});
 def(U32, 'GetWindowCompositionAttribute', 2, (c) => c.ret(0));
 
 def(U32, 'ChangeWindowMessageFilter', 2, (c) => c.ok());

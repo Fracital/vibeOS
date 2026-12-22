@@ -123,19 +123,31 @@ test('RobloxStudioBeta.exe loads all 13 local DLLs via X86HleKernel and runs rea
 	for (const dll of LOCAL_DLLS) {
 		files[dll] = loadBytes(dll);
 	}
-	const qwindowsRel = 'Plugins/Qt5/platforms/qwindows.dll';
-	if (fs.existsSync(path.join(STAGE_DIR, qwindowsRel))) {
-		files[qwindowsRel] = loadBytes(qwindowsRel);
+	const extraRelFiles = [
+		'AppSettings.xml',
+		'Plugins/Qt5/platforms/qwindows.dll',
+		'Plugins/Qt5/styles/qwindowsvistastyle.dll',
+		'Plugins/Qt5/imageformats/qgif.dll',
+		'Plugins/Qt5/imageformats/qjpeg.dll',
+	];
+	for (const rel of extraRelFiles) {
+		const full = path.join(STAGE_DIR, rel);
+		if (fs.existsSync(full)) {
+			files[rel] = loadBytes(rel);
+			if (rel.startsWith('Plugins/Qt5/')) {
+				files[rel.slice('Plugins/Qt5/'.length)] = loadBytes(rel);
+			}
+		}
 	}
 
 	const kernel = new NtKernel(createMemoryFs());
 	const runner = new X86HleKernel({
 		kernel,
 		jitTiering: 'interp-only',
-		memoryMb: 16,
-		maxMemoryMb: 512,
+		memoryMb: 256,
+		maxMemoryMb: 1024,
 		env: {
-			QT_QPA_PLATFORM_PLUGIN_PATH: 'C:\\RobloxStudio\\Plugins\\Qt5\\platforms',
+			QT_QPA_PLATFORM_PLUGIN_PATH: 'C:\\RobloxStudio\\platforms',
 			QT_PLUGIN_PATH: 'C:\\RobloxStudio\\Plugins\\Qt5',
 		},
 	});
@@ -178,14 +190,19 @@ test('RobloxStudioBeta.exe loads all 13 local DLLs via X86HleKernel and runs rea
 	};
 
 	let totalInstructions = 0;
-	for (let f = 0; f < 10; f++) {
-		const res = await runner.runFrame(50_000, 300);
+	let lastRes = null;
+	for (let f = 0; f < 100; f++) {
+		const res = await runner.runFrame(200_000, 1000);
+		lastRes = res;
 		totalInstructions += res.instructions;
 		if (res.exited || res.halted) break;
 	}
 
 	assert.ok(totalInstructions > 100_000, `Expected >100k real x86 instructions, got ${totalInstructions}`);
 	assert.ok(apiCounts.size >= 40, `Expected >=40 unique Win32 APIs hit, got ${apiCounts.size}`);
-	console.log(`[robloxStudioExec] instructions=${totalInstructions} uniqueApis=${apiCounts.size} memMB=${(runner.mem.byteLength / 1048576).toFixed(1)} importStats=${JSON.stringify(runner.moduleLoader.importStats)}`);
-	console.log('[robloxStudioExec] topApis:', [...apiCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15));
+	console.log(`[robloxStudioExec] instructions=${totalInstructions} uniqueApis=${apiCounts.size} memMB=${(runner.mem.byteLength / 1048576).toFixed(1)} exited=${lastRes?.exited} exitCode=${lastRes?.exitCode} halted=${lastRes?.halted} stderr=${JSON.stringify(lastRes?.stderr)} importStats=${JSON.stringify(runner.moduleLoader.importStats)}`);
+	console.log('[robloxStudioExec] modules:', runner.moduleLoader.listModules().map((m) => m.name));
+	console.log('[robloxStudioExec] windows:', runner.win32.getWindowTreeSnapshot?.().windows?.map((w) => ({ hwnd: w.hwnd, title: w.title, className: w.className, visible: w.visible, w: w.width, h: w.height })));
+	console.log('[robloxStudioExec] topApis:', [...apiCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20));
+	assert.ok(!String(lastRes?.stderr ?? '').includes('Could not find the Qt platform plugin'), `Qt platform plugin error still occurred: ${lastRes?.stderr}`);
 });

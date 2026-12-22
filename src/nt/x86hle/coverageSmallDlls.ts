@@ -632,3 +632,38 @@ def('userenv.dll', 'DeriveAppContainerSidFromAppContainerName', 2, (c) => {
 
 defForward('shcore.dll', 'CommandLineToArgvW', 'shell32.dll', 'CommandLineToArgvW');
 defForward('shcore.dll', 'SHQueryValueExW', 'shlwapi.dll', 'SHQueryValueExW');
+
+// ---------------------------------------------------------------------------
+// wintab32: Wacom/tablet digitizer API probed by Qt5 qwindows.dll on startup.
+// Returning 0 with exact stdcall arity reports no tablet attached and avoids
+// stack corruption from unknown-arity fallback thunks.
+
+def('wintab32.dll', ['WTInfoA', 'WTInfoW', 'WTOpenA', 'WTOpenW', 'WTPacket', 'WTGetA', 'WTGetW', 'WTSetA', 'WTSetW'], 3, (c) => {
+	c.ret(0);
+});
+def('wintab32.dll', ['WTEnable', 'WTOverlap', 'WTQueueSizeSet', 'WTQueuePacketsEx'], 2, (c) => {
+	c.ret(0);
+});
+def('wintab32.dll', ['WTClose', 'WTQueueSizeGet'], 1, (c) => {
+	c.ret(0);
+});
+
+// ---------------------------------------------------------------------------
+// advapi32 security helpers probed by Qt5Core.dll on Windows startup
+
+def('advapi32.dll', 'BuildTrusteeWithSidW', 2, (c) => {
+	const pTrustee = c.arg(0);
+	const pSid = c.arg(1);
+	if (pTrustee !== 0) {
+		for (let i = 0; i < 20; i += 4) c.mem.writeU32(pTrustee + i, 0);
+		// TRUSTEE_W.ptstrName at offset 16 (TRUSTEE_IS_SID = 0, TRUSTEE_IS_UNKNOWN = 0)
+		c.mem.writeU32(pTrustee + 16, pSid);
+	}
+	c.ret(0);
+});
+def('advapi32.dll', 'DuplicateToken', 3, (c) => {
+	const existing = c.arg(0);
+	const pOut = c.arg(2);
+	if (pOut !== 0) c.mem.writeU32(pOut, existing !== 0 ? existing : 0x4242);
+	c.ret(1);
+});

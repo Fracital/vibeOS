@@ -187,8 +187,10 @@ export function setCoverageEnabled(on: boolean): void {
 
 export function lookupCoverage(dll: string, fn: string): CoverageEntry | undefined {
 	if (!coverageEnabled) return undefined;
-	const hit = TABLE.get(fn)?.get(dll);
-	if (hit !== undefined || !(dll === 'msvcrt.dll' || dll.startsWith('ucrtbase'))) return hit;
+	const slash = Math.max(dll.lastIndexOf('\\'), dll.lastIndexOf('/'));
+	const base = slash >= 0 ? dll.slice(slash + 1) : dll;
+	const hit = TABLE.get(fn)?.get(dll) ?? (base !== dll ? TABLE.get(fn)?.get(base) : undefined);
+	if (hit !== undefined || !(base === 'msvcrt.dll' || base.startsWith('ucrtbase'))) return hit;
 	// api-ms-win-crt-* resolve to msvcrt.dll and share its dispatcher with ucrtbase; the
 	// private set's _o_<name> exports are the plain functions, and the UCRT-only ones
 	// (__stdio_common_*, _seh_filter_*) are registered under ucrtbase.dll

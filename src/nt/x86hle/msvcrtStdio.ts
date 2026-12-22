@@ -52,6 +52,7 @@ export interface MsvcrtStdioOptions {
 	onStderr?: (text: string) => void;
 	onExit?: (code: number) => void;
 	onHleThunk?: (thunkAddr: number) => Promise<void> | void;
+	createThread?: (startAddr: number, param: number, stackSize: number, flags: number) => { handle: number; tid: number };
 }
 
 const textEncoder = new TextEncoder();
@@ -168,6 +169,7 @@ export class MsvcrtStdio {
 	private readonly onStderr: (text: string) => void;
 	private readonly onExit: (code: number) => void;
 	private onHleThunk?: (thunkAddr: number) => Promise<void> | void;
+	private readonly createThread?: (startAddr: number, param: number, stackSize: number, flags: number) => { handle: number; tid: number };
 
 	private readonly streamsByPtr = new Map<number, MsvcrtFileStream>();
 	private readonly streamsByFd = new Map<number, MsvcrtFileStream>();
@@ -218,6 +220,7 @@ export class MsvcrtStdio {
 		this.onStderr = options.onStderr ?? (() => {});
 		this.onExit = options.onExit ?? (() => {});
 		this.onHleThunk = options.onHleThunk;
+		this.createThread = options.createThread;
 	}
 
 	setHleThunkCallback(cb: (thunkAddr: number) => Promise<void> | void): void {
@@ -1478,7 +1481,7 @@ export class MsvcrtStdio {
 				};
 				if (x64.isX64 && x64.pop64 && x64.callGuestX64Async) {
 					const retAddr64 = x64.pop64();
-					if (startPtr !== 0 && endPtr > startPtr && endPtr - startPtr < 0x10000) {
+					if (startPtr !== 0 && endPtr > startPtr && endPtr - startPtr < 0x400000) {
 						for (let p = startPtr; p < endPtr; p = (p + 8) >>> 0) {
 							const fnPtr = Number(this.mem.readU64(p) & 0xffff_ffffn) >>> 0;
 							if (fnPtr !== 0 && fnPtr < this.mem.byteLength) {
@@ -1493,7 +1496,7 @@ export class MsvcrtStdio {
 				// Pop return address before invoking guest callbacks
 				const retAddr = this.mem.readU32(cpu.esp);
 				cpu.esp = (cpu.esp + 4) >>> 0;
-				if (startPtr !== 0 && endPtr > startPtr && endPtr - startPtr < 0x10000) {
+				if (startPtr !== 0 && endPtr > startPtr && endPtr - startPtr < 0x400000) {
 					for (let p = startPtr; p < endPtr; p = (p + 4) >>> 0) {
 						const fnPtr = this.mem.readU32(p);
 						if (fnPtr !== 0 && fnPtr < this.mem.byteLength) {
@@ -1637,7 +1640,17 @@ export class MsvcrtStdio {
 			}
 
 			case '_beginthreadex': {
+				const stackSize = this.readArg(cpu, 1);
+				const startAddr = this.readArg(cpu, 2);
+				const argList = this.readArg(cpu, 3);
+				const initFlag = this.readArg(cpu, 4);
 				const thrdAddrPtr = this.readArg(cpu, 5);
+				if (this.createThread && startAddr !== 0) {
+					const t = this.createThread(startAddr, argList, stackSize, initFlag);
+					if (thrdAddrPtr !== 0) this.mem.writeU32(thrdAddrPtr, t.tid);
+					this.returnCdecl(cpu, t.handle);
+					return true;
+				}
 				if (thrdAddrPtr !== 0) this.mem.writeU32(thrdAddrPtr, 0x0500);
 				this.returnCdecl(cpu, 0x000b_0001);
 				return true;

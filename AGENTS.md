@@ -152,29 +152,80 @@ legacy engine). Options:
 Drive all future development, testing, visual verification, bugcheck catching, and live kernel
 iteration through the **`vibebox` MCP server** (`vibebox mcp` backed by the `vibebox daemon`
 userspace service on `$XDG_RUNTIME_DIR/vibebox/vibebox.sock`, configured in
-`~/.gemini/config/mcp_config.json`), falling back to `/usr/local/bin/vibebox` (symlinked as
-`vibeos`) only when MCP tools are unavailable. Do not spin up or drive a website or browser dev
-server for development or testing:
+`~/.gemini/config/mcp_config.json` with `/home/dev/.local/bin/vibebox`), falling back to
+`/home/dev/.local/bin/vibebox` (symlinked as `vibeos`) only when MCP tools are unavailable. Do not
+spin up or drive a website or browser dev server for development or testing:
 
 ```
 vibebox service install|status|start|stop|uninstall  # userspace daemon autostart (systemd/launchd/Windows)
 vibebox daemon [--socket PATH]                       # headless multi-VM daemon (Unix socket / Named Pipe)
-vibebox mcp [--socket PATH]                          # native MCP JSON-RPC 2.0 server over stdio (32 tools)
+vibebox mcp [--socket PATH]                          # native MCP JSON-RPC 2.0 server over stdio (40 tools)
+vibebox app list                                     # list bundled Win32 apps and local staging status
+vibebox app verify-menu                              # audit Applications -> Games icons and extraFiles
+vibebox app run --app-id ID [--frames N] [--jit M]   # headless X86HleKernel run + PNG screenshot
+vibebox app smoke-test [--apps A,B|all]              # pre-deploy gate (verify-menu + app runs)
 vibebox test [all|rust|win|kernel|jit|dev|hot|ts|ui] # run Rust, TS, and UI test suites from the CLI
 vibebox hmr <preset> [--window] [--engine=rust|legacy] [--wasm]  # live kernel hot reload
 vibebox watch [--wasm] [--hot] [--core] [--once]     # watch rust/crates/ and rebuild WASM on save
 vibeos --hot                                         # vibeNative desktop with live CSS/JS/WASM HMR
 ```
 
-When using the `vibebox` MCP server:
-- VMs default to headless (`window=false`) and keep ephemeral snapshots/screenshots strictly under
+Headless and acceleration defaults:
+- VM sessions default to `window=false` (headless) with `jit=true` and KVM when `/dev/kvm` is
+  available, keeping ephemeral snapshots and screenshots strictly under
   `~/.cache/vibebox/snapshots/ephemeral/` (never `/tmp` tmpfs). Always call `vm_destroy`
-  (`delete_snapshots=true` by default) when done so local files are disposed cleanly.
-- Use `instance_spawn(tree_path)` and `instance_hot_rebuild(instance_id)` to build and test
-  patches in an isolated agent-owned worktree daemon with structured `cargo --message-format=json`
-  diagnostics and live snapshot handoff.
-- Use `ssh host-bench` (second Ryzen 9 7950X, keep runs under 12G RAM) for heavy parallel `.vds`
-  snapshot builds and emulator runs.
+  (`delete_snapshots=true` by default) when finished.
+- `app_run` executes real PE32/PE32+ binaries through `X86HleKernel` (`tooling/mcp-app-runner.mjs`)
+  headlessly with zero visible windows, `jit_tiering="eager"` by default for maximum acceleration,
+  and `screenshot_format="path"` by default (writes PNGs to
+  `~/.cache/vibebox/snapshots/ephemeral/app-<id>-<ts>.png`, or returns inline MCP `image/png`
+  when `screenshot_format="base64"`). Pass `screenshot_format="none"` to skip PNG output.
+- Direct Node invocation of TypeScript files under `src/nt/x86hle/` requires
+  `node --experimental-transform-types` because `src/nt/x86hle/wispStream.ts` uses parameter
+  properties.
+
+#### `vibebox` MCP tool catalog (40 tools)
+
+- **App quick-launch and headless testing (`app_*`)**:
+  - `app_list`: parse `src/dom/apps.ts` and list every bundled Win32 app with local staging status,
+    `extraFiles` checks, `env`, `args`, and memory budgets.
+  - `app_run`: launch a bundled app by `app_id` (for example `roblox-studio`, `roblox-player`,
+    `game-doom-win32`) or explicit `exe_path` headlessly with `jit_tiering` (`eager`,
+    `aot-first`, `background`, `first-window`, `interp-only`). Returns `exit_code`, `stdout`,
+    `stderr`, `instructions`, `mips`, `loaded_modules`, `import_stats`, `windows`, `top_apis`,
+    `error`, and `screenshot_path` (or inline `image/png` when `screenshot_format="base64"`).
+  - `app_verify_menu`: audit `Applications -> Games` icon paths (existence and uniqueness) and
+    every bundled app's `extraFiles` and required Qt plugin env vars locally.
+  - `app_smoke_test`: run `app_verify_menu` plus `app_run` for target `app_ids` (default
+    `["game-doom-win32", "roblox-studio"]`, or `"all"` for every staged app). Run this before
+    every web deploy.
+- **VM lifecycle (`vm_*`)**:
+  `vm_list_presets`, `vm_create`, `vm_list`, `vm_status`, `vm_run`, `vm_step`, `vm_pause`,
+  `vm_resume`, `vm_reset`, `vm_destroy`, `vm_resize`.
+- **Visual, input, and guest app automation (`vm_*`)**:
+  `vm_screenshot` (supports `format="path"|"base64"`, `roi`, `compare_prev`, `show_guest_cursor`),
+  `vm_text_screen`, `vm_wait_idle`, `vm_wait_screen_change`, `vm_mouse_click`, `vm_mouse_move`,
+  `vm_mouse_drag`, `vm_mouse_wheel`, `vm_type_text`, `vm_key_chord`, `vm_launch_app`.
+- **Snapshots (`vm_snapshot_*`)**:
+  `vm_snapshot_save`, `vm_snapshot_restore`, `vm_snapshot_list`, `vm_snapshot_delete`.
+- **Live debugger (`dbg_*`)**:
+  `dbg_bugcheck_status`, `dbg_regs`, `dbg_mem_read`, `dbg_mem_search`, `dbg_extract_file`,
+  `dbg_trace_dll`.
+- **Isolated worktree daemons (`instance_*`)**:
+  `instance_spawn`, `instance_hot_rebuild`, `instance_dispose`, `instance_list`. Use
+  `instance_spawn(tree_path)` and `instance_hot_rebuild(instance_id)` to build and test patches
+  in an isolated daemon with structured `cargo --message-format=json` diagnostics and live
+  snapshot handoff.
+
+#### Companion MCP servers
+
+- **`holywisp-mcp` (`hw_*`)**: deploys (`hw_deploy(target="vibeos", mode="web"|"cli")`), edge
+  reloads (`hw_edge_reload`), `/etc/holywisp/` config edits (`hw_config_read|edit|apply|test`),
+  service/domain/cloak control, and live logs (`hw_logs`, `hw_audit`, `hw_anomalies`).
+- **`stomp-mcp` (`stomp_*`)**: headless browser/proxy inspection, navigation, DOM snapshots,
+  console/network logs, shadow DOM inspection, and screenshots against live pages.
+- Heavy parallel `.vds` snapshot builds and emulator runs can also be offloaded to
+  `ssh host-bench` (second Ryzen 9 7950X, keep runs under 12G RAM).
 
 Every layer of vibeOS supports live hot updating without losing guest state:
 

@@ -337,7 +337,16 @@ interface ManagedMutex {
 	refCount: number;
 }
 
-type ManagedSyncObject = ManagedEvent | ManagedMutex;
+interface ManagedSemaphore {
+	kind: 'semaphore';
+	handle: number;
+	name: string | null;
+	count: number;
+	maxCount: number;
+	futexSlot: number;
+}
+
+type ManagedSyncObject = ManagedEvent | ManagedMutex | ManagedSemaphore;
 
 export interface WorkerLike {
 	postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -398,6 +407,7 @@ export class Win32ThreadManager {
 	private readonly threadsByTid = new Map<number, ManagedThread>();
 	private readonly syncObjects = new Map<number, ManagedSyncObject>();
 	private readonly namedEvents = new Map<string, number>();
+	private readonly namedSemaphores = new Map<string, number>();
 	private readonly namedMutexes = new Map<string, number>();
 
 	private cooperativeRunner?: CooperativeThreadRunner;
@@ -842,6 +852,51 @@ export class Win32ThreadManager {
 		return true;
 	}
 
+	createSemaphore(initialCount: number, maxCount: number, name?: string | null): number {
+		const normName = name && name.length > 0 ? name.toLowerCase() : null;
+		if (normName && this.namedSemaphores.has(normName)) {
+			return this.namedSemaphores.get(normName)!;
+		}
+		const handle = this.allocHandle();
+		const count = Math.max(0, initialCount | 0);
+		const max = Math.max(1, maxCount | 0);
+		const futexSlot = this.allocFutexSlot(count > 0 ? 1 : 0);
+		const sem: ManagedSemaphore = {
+			kind: 'semaphore',
+			handle,
+			name: normName,
+			count: Math.min(count, max),
+			maxCount: max,
+			futexSlot,
+		};
+		this.syncObjects.set(handle, sem);
+		if (normName) {
+			this.namedSemaphores.set(normName, handle);
+		}
+		return handle;
+	}
+
+	openSemaphore(name: string): number {
+		const normName = name.toLowerCase();
+		return this.namedSemaphores.get(normName) ?? 0;
+	}
+
+	releaseSemaphore(handle: number, releaseCount: number): { ok: boolean; previousCount: number } {
+		const obj = this.syncObjects.get(handle >>> 0);
+		if (!obj || obj.kind !== 'semaphore') {
+			return { ok: false, previousCount: 0 };
+		}
+		const delta = releaseCount | 0;
+		if (delta <= 0 || obj.count + delta > obj.maxCount) {
+			return { ok: false, previousCount: 0 };
+		}
+		const previousCount = obj.count;
+		obj.count += delta;
+		this.futexStore(obj.futexSlot, 1);
+		this.futexNotify(obj.futexSlot, delta);
+		return { ok: true, previousCount };
+	}
+
 	createMutex(initialOwner: boolean, name?: string | null, ownerTid = this.currentTid): number {
 		const normName = name && name.length > 0 ? name.toLowerCase() : null;
 		if (normName && this.namedMutexes.has(normName)) {
@@ -984,6 +1039,45 @@ export class Win32ThreadManager {
 			return tryAcquireEvent() ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 		}
 
+		if (obj.kind === 'semaphore') {
+			const tryAcquireSemaphore = (): boolean => {
+				if (obj.count > 0) {
+					obj.count--;
+					if (obj.count === 0) this.futexStore(obj.futexSlot, 0);
+					return true;
+				}
+				return false;
+			};
+
+			if (tryAcquireSemaphore()) return WAIT_OBJECT_0;
+			if (this.cooperativeRunner) {
+				const anyRunning = [...this.threadsByHandle.values()].some((t) => t.running);
+				if (timeoutMs > 0 || !anyRunning) {
+					const pendingThreads = this.getRunnableCooperativeThreads(callerTid);
+					for (const t of pendingThreads) {
+						await this.runThreadCooperative(t, () => obj.count > 0);
+						if (tryAcquireSemaphore()) return WAIT_OBJECT_0;
+					}
+				}
+			}
+			if (timeoutMs === 0) return WAIT_TIMEOUT;
+			const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
+			if (!hasWorker) {
+				const signalled = (): boolean => obj.count > 0;
+				return (await this.runGuestTimers(timeoutMs, callerTid, signalled, tryAcquireSemaphore)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+			}
+
+			const deadline = timeoutMs === INFINITE ? Date.now() + 1000 : Date.now() + timeoutMs;
+			while (true) {
+				if (tryAcquireSemaphore()) return WAIT_OBJECT_0;
+				const remaining = deadline - Date.now();
+				if (remaining <= 0) break;
+				const status = await this.waitFutexSlotAsync(obj.futexSlot, 0, remaining);
+				if (status === 'timed-out') break;
+			}
+			return tryAcquireSemaphore() ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+		}
+
 		// Mutex
 		const tryAcquireMutex = (): boolean => {
 			if (obj.ownerTid === callerTid && obj.recursionCount > 0) {
@@ -1038,6 +1132,8 @@ export class Win32ThreadManager {
 			this.syncObjects.delete(h);
 			if (obj.kind === 'event' && obj.name) {
 				if (this.namedEvents.get(obj.name) === h) this.namedEvents.delete(obj.name);
+			} else if (obj.kind === 'semaphore' && obj.name) {
+				if (this.namedSemaphores.get(obj.name) === h) this.namedSemaphores.delete(obj.name);
 			} else if (obj.kind === 'mutex' && obj.name) {
 				if (this.namedMutexes.get(obj.name) === h) this.namedMutexes.delete(obj.name);
 			}
