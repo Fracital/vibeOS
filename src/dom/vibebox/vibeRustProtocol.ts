@@ -1,11 +1,12 @@
 // Messages between VibeRustSession on the page (vibeRustEngine.ts) and the machine Worker that runs
 // vibe-core in vibeRustWorker.ts, and the setup message for its tile pool Workers.
 
+import type { WispNetStats } from '../../dos/wispNet';
 import type { GuestWindowEra, GuestWindowInfo } from './vibeDosProtocol';
 
 // page to machine worker
 export type RustWorkerRequest =
-	| { type: 'init'; module: WebAssembly.Module; threads: number; ramMb: number; cpuCount: number }
+	| { type: 'init'; module: WebAssembly.Module; threads: number; ramMb: number; cpuCount: number; wispUrl?: string }
 	| { type: 'diskBegin'; drive: number; size: number }
 	// one DISK_CHUNK piece (the last one may be shorter); all-zero pieces may be skipped
 	| { type: 'diskChunk'; drive: number; index: number; bytes: ArrayBuffer }
@@ -80,7 +81,7 @@ export type RustWorkerEvent =
 	// mouseReporting: the guest enabled PS/2 mouse reporting (motion is dropped until it does)
 	// kernelMouse: the guest cursor the pointer is written to (GuestKernelMouseKind), null when none;
 	// wheel: whether the last wheel input reached the guest (null before any)
-	| { type: 'stats'; totalInstructions: number; halted: boolean; mouseReporting: boolean; kernelMouse: string | null; wheel: boolean | null; inputState: number; inputState2: number; inputState3: number; text: string; render: RustRenderStats }
+	| { type: 'stats'; totalInstructions: number; halted: boolean; mouseReporting: boolean; kernelMouse: string | null; wheel: boolean | null; inputState: number; inputState2: number; inputState3: number; text: string; render: RustRenderStats; net?: WispNetStats }
 	// the guest's window list, front to back, whenever it changes (era null: no list found)
 	| { type: 'windows'; era: GuestWindowEra | null; windows: GuestWindowInfo[] }
 	// packs a streamed disk fetched since the last report, for the progress line

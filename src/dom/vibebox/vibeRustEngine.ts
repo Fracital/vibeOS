@@ -10,6 +10,7 @@
 // vibeDOS RS is the unconditional primary engine for vibeBox VMs. vibeRustEngine.ts runs
 // exclusively on the Rust vibe-core WASM engine with zero VibeDosSession fallback.
 import { assetUrl } from '../types';
+import { getRelayUrl } from '../relayEndpoints';
 import { isVextUrl } from '../vmDiskMount';
 import { GuestWindowLayer } from './guestWindowLayer';
 import { BrowserMicCapture } from './micCapture';
@@ -30,6 +31,7 @@ import {
 	virtualFatManifestUrlFor,
 	type VirtualFatManifest,
 } from '../../dos/virtualFatDisk';
+import type { WispNetStats } from '../../dos/wispNet';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import type { WindowsBootSplashKind } from './osBootSplash';
 import type { GuestHwndSyncEvent, RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
@@ -567,6 +569,7 @@ export class VibeRustSession implements VmSession {
 	private paintedFrames = 0;
 	private diskReads = 0;
 	private diskWrites = 0;
+	private netStats: WispNetStats | null = null;
 	private hotResumeTable: HotResumeHandleTable | null = null;
 	private hotResumeHydrationSeq = 0;
 	private readonly syncedGuestHwnds = new Set<number>();
@@ -732,7 +735,7 @@ export class VibeRustSession implements VmSession {
 			if (gen !== this.generation || this.destroyed || this.worker !== worker) return null;
 			const want = mt ? poolThreads() : 1;
 			const ready = this.waitFor('ready');
-			this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: resolveEffectiveCpuCount(this.config) });
+			this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: resolveEffectiveCpuCount(this.config), wispUrl: getRelayUrl() });
 			return (await ready) as Extract<EngineWorkerEvent, { type: 'ready' }>;
 		});
 
@@ -852,6 +855,13 @@ export class VibeRustSession implements VmSession {
 				this.host.inputState = ev.inputState;
 				this.host.inputState2 = ev.inputState2;
 				this.host.inputState3 = ev.inputState3;
+				if (ev.net) {
+					if (this.netStats) {
+						if (ev.net.framesFromGuest > this.netStats.framesFromGuest) this.callbacks.onNetActivity?.('tx');
+						if (ev.net.framesToGuest > this.netStats.framesToGuest) this.callbacks.onNetActivity?.('rx');
+					}
+					this.netStats = ev.net;
+				}
 				this.publishStats();
 				break;
 			case 'windows': {
@@ -927,6 +937,7 @@ export class VibeRustSession implements VmSession {
 		this.text = '';
 		this.diskReads = 0;
 		this.diskWrites = 0;
+		this.netStats = null;
 		this.paintedFrames = 0;
 		this.lastWindows = [];
 		this.host = createInitialHostStats();
@@ -2573,7 +2584,12 @@ export class VibeRustSession implements VmSession {
 			memoryMb: this.config.memoryMb,
 			cpuCount: Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 1))),
 			engine: this.engine,
-			net: { txPackets: 0, rxPackets: 0, txBytes: 0, rxBytes: 0 },
+			net: {
+				txPackets: this.netStats?.framesFromGuest ?? 0,
+				rxPackets: this.netStats?.framesToGuest ?? 0,
+				txBytes: this.netStats?.bytesFromGuest ?? 0,
+				rxBytes: this.netStats?.bytesToGuest ?? 0,
+			},
 			diskReads: this.diskReads,
 			diskWrites: this.diskWrites,
 		};

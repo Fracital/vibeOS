@@ -15,6 +15,8 @@
 import { CatalogExtentBlockDevice } from './core/catalogExtentBlockDevice';
 import { brotliDecode, isVds1Snapshot } from './core/brotliDecode';
 import { ensureVibeHotLoaded, isVibeHotReady } from './core/vibeHot';
+import type { GuestNic } from '../../dos/guestNic';
+import { DEFAULT_WISP_URL, WispNetworkStack } from '../../dos/wispNet';
 import { classifyBootFrame, type WindowsBootSplashKind } from './osBootSplash';
 import type { GuestWindowEra, GuestWindowInfo, VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import { RustGuestPointer } from './vibeRustGuestPointer';
@@ -111,6 +113,8 @@ interface CoreExports {
 	vibe_push_mic_pcm?(h: number, samples: number, sampleRate: number): void;
 	vibe_is_audio_recording?(h: number): number;
 	vibe_mix_audio_samples?(h: number, outPtr: number, frames: number, sampleRate: number): number;
+	vibe_net_poll_tx?(h: number, outPtr: number, maxLen: number): number;
+	vibe_net_push_rx?(h: number, data: number, len: number): number;
 	vibe_take_host_launch?(h: number, outPtr: number, maxLen: number): number;
 	vibe_take_coexec_app?(h: number, outPtr: number, maxLen: number): number;
 	vibe_take_hwnd_sync?(h: number, outPtr: number, maxLen: number): number;
@@ -300,6 +304,115 @@ function pollAudio(t0: number, t1: number): void {
 
 const HOST_LAUNCH_BUF_LEN = 128;
 let hostLaunchBufPtr = 0;
+
+// Default guest MAC matching rust/crates/vibe-dev/src/{e1000,ne2000}.rs.
+const DEFAULT_GUEST_MAC = new Uint8Array([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+const NET_BUF_INITIAL_CAP = 2048;
+const NET_MAX_TX_PER_SLICE = 64;
+let wispUrl: string = DEFAULT_WISP_URL;
+let wispNet: WispNetworkStack | null = null;
+let netTxBufPtr = 0;
+let netTxBufCap = 0;
+let netRxBufPtr = 0;
+let netRxBufCap = 0;
+let netRxBackpressure = false;
+
+function ensureNetTxBuf(minLen: number): number {
+	if (!x) return 0;
+	if (netTxBufPtr && netTxBufCap >= minLen) return netTxBufPtr;
+	const nextCap = Math.max(NET_BUF_INITIAL_CAP, minLen);
+	const ptr = x.vibe_alloc(nextCap) >>> 0;
+	if (!ptr) return 0;
+	if (netTxBufPtr && netTxBufCap) x.vibe_free(netTxBufPtr, netTxBufCap);
+	netTxBufPtr = ptr;
+	netTxBufCap = nextCap;
+	return netTxBufPtr;
+}
+
+function ensureNetRxBuf(minLen: number): number {
+	if (!x) return 0;
+	if (netRxBufPtr && netRxBufCap >= minLen) return netRxBufPtr;
+	const nextCap = Math.max(NET_BUF_INITIAL_CAP, minLen);
+	const ptr = x.vibe_alloc(nextCap) >>> 0;
+	if (!ptr) return 0;
+	if (netRxBufPtr && netRxBufCap) x.vibe_free(netRxBufPtr, netRxBufCap);
+	netRxBufPtr = ptr;
+	netRxBufCap = nextCap;
+	return netRxBufPtr;
+}
+
+function wakeForNet(): void {
+	if (!x || !h || !running || failed) return;
+	x.vibe_wake(h);
+	if (haltedTimer !== null) {
+		clearTimeout(haltedTimer);
+		haltedTimer = null;
+		tickChannel.port2.postMessage(0);
+	}
+}
+
+const rustGuestNic: GuestNic = {
+	mac: DEFAULT_GUEST_MAC,
+	onTxFrame: null,
+	onRxIrq: () => wakeForNet(),
+	onRxRingFreed: null,
+	receiveFrame(frame: Uint8Array): boolean {
+		if (!x || !h || !restoredMachine || !x.vibe_net_push_rx || frame.length === 0) {
+			return false;
+		}
+		const ptr = ensureNetRxBuf(frame.length);
+		if (!ptr) return false;
+		memU8().set(frame, ptr);
+		const rc = x.vibe_net_push_rx(h, ptr, frame.length);
+		if (rc === 1) {
+			wakeForNet();
+			return true;
+		}
+		if (rc === 0) {
+			netRxBackpressure = true;
+		}
+		return false;
+	},
+	flushRxIrq(): void {
+		wakeForNet();
+	},
+};
+
+function closeWispNet(): void {
+	wispNet?.close();
+	wispNet = null;
+	netRxBackpressure = false;
+	rustGuestNic.onTxFrame = null;
+	rustGuestNic.onRxRingFreed = null;
+}
+
+function initWispNet(): void {
+	closeWispNet();
+	if (!x || !x.vibe_net_poll_tx || !x.vibe_net_push_rx) return;
+	wispNet = new WispNetworkStack(rustGuestNic, { wispUrl });
+}
+
+function pumpNet(): void {
+	if (!x || !h || !restoredMachine || !wispNet || !x.vibe_net_poll_tx) return;
+	if (netRxBackpressure) {
+		netRxBackpressure = false;
+		rustGuestNic.onRxRingFreed?.();
+	}
+	for (let i = 0; i < NET_MAX_TX_PER_SLICE; i++) {
+		const ptr = ensureNetTxBuf(NET_BUF_INITIAL_CAP);
+		if (!ptr) break;
+		let rc = x.vibe_net_poll_tx(h, ptr, netTxBufCap);
+		if (rc < -1) {
+			const needed = -rc;
+			const grown = ensureNetTxBuf(needed);
+			if (!grown) break;
+			rc = x.vibe_net_poll_tx(h, grown, netTxBufCap);
+		}
+		if (rc <= 0) break;
+		const frame = memU8().slice(netTxBufPtr, netTxBufPtr + rc);
+		rustGuestNic.onTxFrame?.(frame);
+	}
+}
 
 function pollHostLaunches(): void {
 	if (!x || !h || (!x.vibe_take_host_launch && !x.vibe_take_coexec_app && !x.vibe_take_hwnd_sync)) return;
@@ -690,7 +803,16 @@ async function startPool(module: WebAssembly.Module, want: number): Promise<void
 	clearTimeout(timer);
 }
 
-async function init(module: WebAssembly.Module, want: number, ramMb: number, cpuCount: number): Promise<void> {
+async function init(module: WebAssembly.Module, want: number, ramMb: number, cpuCount: number, relayUrl?: string): Promise<void> {
+	closeWispNet();
+	if (relayUrl) wispUrl = relayUrl;
+	netTxBufPtr = 0;
+	netTxBufCap = 0;
+	netRxBufPtr = 0;
+	netRxBufCap = 0;
+	audioBufPtr = 0;
+	hostLaunchBufPtr = 0;
+	profilerLenPtr = 0;
 	recycledRectsBuf = null;
 	recycledPixelsBuf = null;
 	inflight = false;
@@ -862,6 +984,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	maybeNudgeEraseBakedCursor();
 	present(now);
 	pollMicDemand();
+	initWispNet();
 	post({ type: 'restored', ms: performance.now() - t0 });
 	if (
 		initialResize &&
@@ -1146,7 +1269,8 @@ function stats(now: number): void {
 	win.convertMs = 0;
 	win.runMs = 0;
 	const text = lastGraphical ? '' : str(ex.vibe_text_screen(h), ex.vibe_text_len(h));
-	post({ type: 'stats', totalInstructions: insns, halted: ex.vibe_is_halted(h) !== 0, mouseReporting: ex.vibe_mouse_reporting(h) !== 0, kernelMouse: pointer.kernelTarget(), wheel: lastWheelOk, inputState: ex.vibe_input_state(h) >>> 0, inputState2: ex.vibe_input_state2(h) >>> 0, inputState3: ex.vibe_input_state3(h) >>> 0, text, render });
+	const net = wispNet ? wispNet.getStats() : undefined;
+	post({ type: 'stats', totalInstructions: insns, halted: ex.vibe_is_halted(h) !== 0, mouseReporting: ex.vibe_mouse_reporting(h) !== 0, kernelMouse: pointer.kernelTarget(), wheel: lastWheelOk, inputState: ex.vibe_input_state(h) >>> 0, inputState2: ex.vibe_input_state2(h) >>> 0, inputState3: ex.vibe_input_state3(h) >>> 0, text, render, ...(net ? { net } : {}) });
 }
 
 // a MessageChannel post runs the next slice right after pending messages, without the 4 ms clamp
@@ -1277,6 +1401,7 @@ function slice(): void {
 			pollAudio(t0, t1);
 			pollMicDemand();
 			pollHostLaunches();
+			pumpNet();
 			schedule(x.vibe_is_halted(h) !== 0);
 			return;
 		}
@@ -1301,6 +1426,7 @@ function slice(): void {
 		pollAudio(t0, t1);
 		pollMicDemand();
 		pollHostLaunches();
+		pumpNet();
 		schedule(x.vibe_is_halted(h) !== 0);
 	} catch (err) {
 		looping = false;
@@ -1325,7 +1451,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 				clearTimeout(haltedTimer);
 				haltedTimer = null;
 			}
-			await init(msg.module, msg.threads, msg.ramMb, msg.cpuCount);
+			await init(msg.module, msg.threads, msg.ramMb, msg.cpuCount, msg.wispUrl);
 			break;
 		case 'diskBegin':
 			if (x!.vibe_disk_begin(h, msg.drive, msg.size) < 0) throw new Error(`disk 0x${msg.drive.toString(16)}: bad size ${msg.size}`);
