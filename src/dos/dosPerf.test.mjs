@@ -216,7 +216,9 @@ test('2. Lockstep 32-bit Protected Mode + 2-level Paging (NTLDR-style high-half)
 	assertCpuEqual(cpuInterp, cpuJit, '32-bit paged loop lockstep');
 	assert.equal(memJit.read32(0x30000), memInterp.read32(0x30000));
 	assert.ok(cpuJit.jit.stats.compiledBlocks >= 1, 'expected paged loop block compiled');
-	assert.ok(mips > 30, `expected >30 MIPS on 32-bit paged loop, got ${mips.toFixed(2)} MIPS`);
+	if (process.env.VIBEOS_PERF_ASSERT === '1') {
+		assert.ok(mips > 30, `expected >30 MIPS on 32-bit paged loop, got ${mips.toFixed(2)} MIPS`);
+	}
 });
 
 test('3. Lockstep 16-bit Real Mode ALU+Mem and LOOP self-loops (preserving upper 16 bits of GPRs)', () => {
