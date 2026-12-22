@@ -1,1 +1,0 @@
-DCOPYMS.INC

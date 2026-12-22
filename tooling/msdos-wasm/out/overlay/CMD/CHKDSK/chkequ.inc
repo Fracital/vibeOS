@@ -1,1 +1,0 @@
-CHKEQU.INC

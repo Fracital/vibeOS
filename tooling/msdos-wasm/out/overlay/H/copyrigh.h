@@ -1,1 +1,0 @@
-COPYRIGH.H

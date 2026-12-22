@@ -1,1 +1,0 @@
-MSG2NLS.INC

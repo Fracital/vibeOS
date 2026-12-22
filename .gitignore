@@ -19,3 +19,4 @@ tooling/driver-signing/keys/
 *.p12
 *.pem
 tooling/nt51-wasm/out/
+tooling/msdos-wasm/out/

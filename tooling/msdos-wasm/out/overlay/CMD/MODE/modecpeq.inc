@@ -1,1 +1,0 @@
-MODECPEQ.INC

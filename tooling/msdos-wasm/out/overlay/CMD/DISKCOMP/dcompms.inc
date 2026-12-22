@@ -1,1 +1,0 @@
-DCOMPMS.INC

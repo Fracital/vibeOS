@@ -1,1 +1,0 @@
-SEL-PAN.INC

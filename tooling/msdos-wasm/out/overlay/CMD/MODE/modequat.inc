@@ -1,1 +1,0 @@
-MODEQUAT.INC

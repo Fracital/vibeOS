@@ -1,1 +1,0 @@
-STRUC.INC

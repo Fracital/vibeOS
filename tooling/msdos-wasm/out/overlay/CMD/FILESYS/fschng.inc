@@ -1,1 +1,0 @@
-FSCHNG.INC
