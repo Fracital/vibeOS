@@ -574,7 +574,135 @@ test('x86Jit parity: MMX bn_mul_mont opcodes (movd, movq, pmuludq, paddq, pand, 
 
 	assert.deepEqual(Array.from(cpuJit.mmU32), Array.from(cpuInterp.mmU32), 'MMX mmU32 mismatch');
 	assert.deepEqual(Array.from(cpuJit.xmmU32), Array.from(cpuInterp.xmmU32), 'XMM xmmU32 mismatch');
-	// Verify all 7 MMX opcodes were JIT-compiled (only the 0x66 SSE2 movd + int3 fall back).
-	assert.ok(cpuJit.jitStats.jitInsns >= 34, `Expected >= 34 JIT-compiled insns, got ${cpuJit.jitStats.jitInsns}`);
-	assert.equal(cpuJit.jitStats.interpInsns, 2, `Expected 2 interpreted insns (SSE2 movd + int3), got ${cpuJit.jitStats.interpInsns}`);
+	// Verify all MMX opcodes AND SSE2 movd xmm0, eax were JIT-compiled (only int3 falls back).
+	assert.ok(cpuJit.jitStats.jitInsns >= 35, `Expected >= 35 JIT-compiled insns, got ${cpuJit.jitStats.jitInsns}`);
+	assert.equal(cpuJit.jitStats.interpInsns, 1, `Expected 1 interpreted insn (int3), got ${cpuJit.jitStats.interpInsns}`);
+});
+
+test('x86Jit parity: MMX movq store/emms/psllq/por/pxor/psubq and SSE2 bn_mul_mont integer ops', () => {
+	const code = [
+		// MMX: movq [ebx], mm0 / movq mm1, mm0 / psllq / por / pxor / psubq / emms
+		0x0f, 0x6f, 0x03,             // movq mm0, [ebx] (aligned)
+		0x0f, 0x7f, 0x43, 0x40,       // movq [ebx+0x40], mm0 (aligned store)
+		0x0f, 0x7f, 0x43, 0x49,       // movq [ebx+0x49], mm0 (unaligned store)
+		0x0f, 0x6f, 0xc8,             // movq mm1, mm0
+		0x0f, 0x73, 0xf1, 0x01,       // psllq mm1, 1
+		0x0f, 0x73, 0xf1, 0x1f,       // psllq mm1, 31
+		0x0f, 0x73, 0xf1, 0x20,       // psllq mm1, 32
+		0x0f, 0x73, 0xf1, 0x40,       // psllq mm1, 64
+		0x0f, 0x6f, 0x53, 0x10,       // movq mm2, [ebx+0x10]
+		0x0f, 0xeb, 0xc2,             // por mm0, mm2
+		0x0f, 0xef, 0xc2,             // pxor mm0, mm2
+		0x0f, 0xfb, 0x43, 0x10,       // psubq mm0, [ebx+0x10] (borrow test)
+		0x0f, 0x7f, 0x43, 0x58,       // movq [ebx+0x58], mm0
+		0x0f, 0x77,                   // emms
+
+		// SSE2: movdqa/movdqu/movq/movd/paddq/psubq/pmuludq/pand/por/pxor/psrlq/psllq
+		0x66, 0x0f, 0x6f, 0x03,       // movdqa xmm0, [ebx]
+		0xf3, 0x0f, 0x6f, 0x4b, 0x11, // movdqu xmm1, [ebx+0x11] (unaligned)
+		0x66, 0x0f, 0x7f, 0x43, 0x60, // movdqa [ebx+0x60], xmm0
+		0xf3, 0x0f, 0x7f, 0x4b, 0x71, // movdqu [ebx+0x71], xmm1 (unaligned)
+		0xf3, 0x0f, 0x7e, 0x53, 0x10, // movq xmm2, [ebx+0x10] (clears high 64 bits)
+		0x66, 0x0f, 0xd6, 0x53, 0x80, // movq [ebx+0x80], xmm2
+		0x66, 0x0f, 0x6e, 0xd8,       // movd xmm3, eax
+		0x66, 0x0f, 0x7e, 0x5b, 0x88, // movd [ebx+0x88], xmm3
+		0x66, 0x0f, 0xd4, 0xc1,       // paddq xmm0, xmm1 (carry across 32-bit lanes)
+		0x66, 0x0f, 0xd4, 0xc0,       // paddq xmm0, xmm0 (self-alias)
+		0x66, 0x0f, 0xfb, 0x43, 0x10, // psubq xmm0, [ebx+0x10] (borrow test)
+		0x66, 0x0f, 0xf4, 0xc1,       // pmuludq xmm0, xmm1 (both qword lanes)
+		0x66, 0x0f, 0xf4, 0x43, 0x11, // pmuludq xmm0, [ebx+0x11] (unaligned mem src)
+		0x66, 0x0f, 0xdb, 0xc1,       // pand xmm0, xmm1
+		0x66, 0x0f, 0xeb, 0xc2,       // por xmm0, xmm2
+		0x66, 0x0f, 0xef, 0xc3,       // pxor xmm0, xmm3
+		0x66, 0x0f, 0x73, 0xf0, 0x06, // psllq xmm0, 6
+		0x66, 0x0f, 0x73, 0xd0, 0x0a, // psrlq xmm0, 10
+		0x66, 0x0f, 0x73, 0xf0, 0x20, // psllq xmm0, 32
+		0x66, 0x0f, 0x73, 0xd0, 0x21, // psrlq xmm0, 33
+		0x66, 0x0f, 0x73, 0xf0, 0x40, // psllq xmm0, 64
+		0x66, 0x0f, 0x6f, 0xe1,       // movdqa xmm4, xmm1
+		0x66, 0x0f, 0x73, 0xd4, 0x1f, // psrlq xmm4, 31
+		0x66, 0x0f, 0x7f, 0x83, 0x90, 0x00, 0x00, 0x00, // movdqa [ebx+0x90], xmm0
+		0x66, 0x0f, 0x7f, 0xa3, 0xa0, 0x00, 0x00, 0x00, // movdqa [ebx+0xa0], xmm4
+		0xcc,                         // int3
+	];
+
+	const initMem = [
+		{
+			addr: DATA_BASE,
+			bytes: [
+				...u32le(0xffff_ffff), ...u32le(0xdead_beef),
+				...u32le(0x1234_5678), ...u32le(0xffff_ffff),
+				...u32le(0x0000_0001), ...u32le(0x8000_0000),
+				...u32le(0x89ab_cdef), ...u32le(0xfedc_ba98),
+			],
+		},
+	];
+
+	const { cpuInterp, cpuJit } = assertJitParity({
+		code,
+		initRegs: {
+			[REG.EAX]: 0xfeed_face,
+			[REG.EBX]: DATA_BASE,
+		},
+		initMem,
+		checkMemRanges: [[DATA_BASE, 0xb0]],
+	});
+
+	assert.deepEqual(Array.from(cpuJit.mmU32), Array.from(cpuInterp.mmU32), 'MMX mmU32 mismatch');
+	assert.deepEqual(Array.from(cpuJit.xmmU32), Array.from(cpuInterp.xmmU32), 'XMM xmmU32 mismatch');
+	assert.equal(cpuJit.fpuTagWord, cpuInterp.fpuTagWord, 'EMMS fpuTagWord mismatch');
+	assert.equal(cpuJit.fpuTop, cpuInterp.fpuTop, 'EMMS fpuTop mismatch');
+	assert.equal(cpuJit.jitStats.interpInsns, 1, `Expected only int3 interpreted, got ${cpuJit.jitStats.interpInsns}`);
+});
+
+test('x86Jit parity: SSE2 PSHUFD/PSHUFLW/PSHUFHW/PSRLDQ/PSLLDQ/PCMPEQD and BT/BTS/BTR/BTC imm8', () => {
+	const code = [
+		0x66, 0x0f, 0x6f, 0x03,       // movdqa xmm0, [ebx]
+		0x66, 0x0f, 0x70, 0xc8, 0xb1, // pshufd xmm1, xmm0, 0xb1
+		0xf2, 0x0f, 0x70, 0xd0, 0xdc, // pshuflw xmm2, xmm0, 0xdc
+		0xf3, 0x0f, 0x70, 0xd8, 0x4e, // pshufhw xmm3, xmm0, 0x4e
+		0x66, 0x0f, 0x70, 0x63, 0x10, 0xcc, // pshufd xmm4, [ebx+0x10], 0xcc
+		0x66, 0x0f, 0x73, 0xfc, 0x06, // pslldq xmm4, 6
+		0x66, 0x0f, 0x73, 0xdc, 0x0a, // psrldq xmm4, 10
+		0x66, 0x0f, 0x73, 0xf9, 0x04, // pslldq xmm1, 4 (aligned word shift)
+		0x66, 0x0f, 0x73, 0xd9, 0x08, // psrldq xmm1, 8 (aligned word shift)
+		0x66, 0x0f, 0x73, 0xfa, 0x00, // pslldq xmm2, 0 (no-op)
+		0x66, 0x0f, 0x73, 0xdb, 0x10, // psrldq xmm3, 16 (zero)
+		0x66, 0x0f, 0x76, 0xc0,       // pcmpeqd xmm0, xmm0 (all 0xffffffff)
+		0x66, 0x0f, 0x76, 0xc4,       // pcmpeqd xmm0, xmm4
+		0x0f, 0xba, 0xe0, 0x1a,       // bt eax, 0x1a (CF=1)
+		0x0f, 0xba, 0xe8, 0x03,       // bts eax, 3
+		0x0f, 0xba, 0xf0, 0x1a,       // btr eax, 0x1a
+		0x0f, 0xba, 0xf8, 0x1f,       // btc eax, 31
+		0x0f, 0xba, 0x23, 0x1a,       // bt [ebx], 0x1a (memory)
+		0x0f, 0xba, 0x6b, 0x04, 0x0d, // bts [ebx+4], 13 (memory)
+		0x0f, 0xba, 0x73, 0x08, 0x13, // btr [ebx+8], 19 (memory)
+		0x0f, 0xba, 0x7b, 0x0c, 0x00, // btc [ebx+12], 0 (memory)
+		0xcc,                         // int3
+	];
+
+	const initMem = [
+		{
+			addr: DATA_BASE,
+			bytes: [
+				...u32le(0x0400_0001), ...u32le(0x1122_3344),
+				...u32le(0x55aa_ff00), ...u32le(0xdead_beef),
+				...u32le(0x1234_5678), ...u32le(0x9abc_def0),
+				...u32le(0x0000_0001), ...u32le(0x8000_0000),
+			],
+		},
+	];
+
+	const { cpuInterp, cpuJit } = assertJitParity({
+		code,
+		initRegs: {
+			[REG.EAX]: 0x0400_0000,
+			[REG.EBX]: DATA_BASE,
+		},
+		initMem,
+		checkMemRanges: [[DATA_BASE, 0x20]],
+	});
+
+	assert.deepEqual(Array.from(cpuJit.xmmU32), Array.from(cpuInterp.xmmU32), 'XMM xmmU32 mismatch');
+	assert.equal(cpuJit.jitStats.interpInsns, 1, `Expected only int3 interpreted, got ${cpuJit.jitStats.interpInsns}`);
 });

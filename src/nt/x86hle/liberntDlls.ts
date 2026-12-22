@@ -22,6 +22,7 @@ import type { X86Cpu } from './cpu';
 import { GuestMemory, PAGE_READWRITE, PEB_ADDR } from './memory';
 import type { HleImportRegistry } from './peLoader';
 import { Win3dEngine, type Win3dEngineOptions } from './win3d';
+import { registerDropTarget, revokeDropTarget } from './coverageOle32';
 
 export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
@@ -1285,7 +1286,7 @@ export class LiberNtDllPack {
 			case 'dcomp':
 				return this.dispatchDcomp(fn, cpu, mem, readArg, returnStdcall);
 			case 'ole32':
-				return await this.dispatchOle32(fn, cpu, mem, readArg, returnStdcall);
+				return await this.dispatchOle32(fn, cpu, mem, kernel, readArg, returnStdcall);
 			case 'oleaut32':
 			case 'olepro32':
 				return this.dispatchOleaut32(fn, cpu, mem, readArg, returnStdcall);
@@ -2956,6 +2957,7 @@ export class LiberNtDllPack {
 		fn: string,
 		cpu: X86Cpu,
 		mem: GuestMemory,
+		kernel: NtKernel,
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): Promise<boolean> {
@@ -3013,11 +3015,32 @@ export class LiberNtDllPack {
 			}
 
 			case 'RegisterDragDrop': {
-				returnStdcall(cpu, S_OK, 2);
+				// HRESULT RegisterDragDrop(HWND hwnd, LPDROPTARGET pDropTarget)
+				const hwnd = readArg(cpu, 0) >>> 0;
+				const pDropTarget = readArg(cpu, 1) >>> 0;
+				const hr = registerDropTarget(kernel, hwnd, pDropTarget);
+				if (hr === S_OK && pDropTarget !== 0 && this.invokeStdcallCb) {
+					const vt = mem.readU32(pDropTarget) >>> 0;
+					const addRef = vt !== 0 ? (mem.readU32(vt + 4) >>> 0) : 0;
+					if (addRef !== 0) await this.invokeStdcallCb(addRef, [pDropTarget]);
+				}
+				returnStdcall(cpu, hr, 2);
 				return true;
 			}
 
 			case 'RevokeDragDrop': {
+				// HRESULT RevokeDragDrop(HWND hwnd)
+				const hwnd = readArg(cpu, 0) >>> 0;
+				const prev = revokeDropTarget(kernel, hwnd);
+				if (prev === 0x8004_0100 /* DRAGDROP_E_NOTREGISTERED */) {
+					returnStdcall(cpu, prev, 1);
+					return true;
+				}
+				if (prev !== 0 && this.invokeStdcallCb) {
+					const vt = mem.readU32(prev) >>> 0;
+					const release = vt !== 0 ? (mem.readU32(vt + 8) >>> 0) : 0;
+					if (release !== 0) await this.invokeStdcallCb(release, [prev]);
+				}
 				returnStdcall(cpu, S_OK, 1);
 				return true;
 			}

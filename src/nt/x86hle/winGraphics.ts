@@ -7264,6 +7264,13 @@ export class Win32GraphicsEngine {
 				returnStdcall(cpu, rc, 1);
 				return true;
 			}
+			case 'IDWriteFactory::GetGdiInterop': {
+				// (this, IDWriteGdiInterop **gdiInterop)
+				const ppInterop = readArg(cpu, 1);
+				if (ppInterop) mem.writeU32(ppInterop, 0);
+				returnStdcall(cpu, 0x8000_4001 /* E_NOTIMPL */, 2);
+				return true;
+			}
 			case 'IDWriteFactory::CreateTextFormat': {
 				// (this, fontFamilyName, fontCollection, fontWeight, fontStyle, fontStretch, fontSize, localeName, textFormatOut)
 				const familyPtr = readArg(cpu, 1);

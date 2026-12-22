@@ -86,6 +86,7 @@ class BlockCompiler {
 	private usesFlags = false;
 	private writesFlags = false;
 	private usesMm = false;
+	private usesXmm = false;
 
 	private readonly insns: EmittedInsn[] = [];
 	private isSelfLoop = false;
@@ -267,6 +268,58 @@ class BlockCompiler {
 		}
 		const src = m.rm * 2;
 		return `${loVar} = mm[${src}]; ${hiVar} = mm[${src + 1}];`;
+	}
+
+	private writeMm64FromExprs(m: DecodedModRm, loExpr: string, hiExpr: string): string {
+		if (m.isMem) {
+			this.usesMem = true;
+			return `a = ${m.addrExpr}; if (a + 8 <= memLen) { if ((a & 3) === 0) { u32[a >>> 2] = (${loExpr}) >>> 0; u32[(a >>> 2) + 1] = (${hiExpr}) >>> 0; } else { view.setUint32(a, (${loExpr}) >>> 0, true); view.setUint32(a + 4, (${hiExpr}) >>> 0, true); } } else { mem.writeU32(a, (${loExpr}) >>> 0); mem.writeU32((a + 4) >>> 0, (${hiExpr}) >>> 0); }`;
+		}
+		const dst = m.rm * 2;
+		return `mm[${dst}] = (${loExpr}) >>> 0; mm[${dst + 1}] = (${hiExpr}) >>> 0;`;
+	}
+
+	private readXmm128ToTemps(m: DecodedModRm): string {
+		this.usesXmm = true;
+		if (m.isMem) {
+			this.usesMem = true;
+			return `a = ${m.addrExpr}; if (a + 16 <= memLen) { if ((a & 3) === 0) { const qi = a >>> 2; x0 = u32[qi]; x1 = u32[qi + 1]; x2 = u32[qi + 2]; x3 = u32[qi + 3]; } else { x0 = view.getUint32(a, true); x1 = view.getUint32(a + 4, true); x2 = view.getUint32(a + 8, true); x3 = view.getUint32(a + 12, true); } } else { x0 = mem.readU32(a); x1 = mem.readU32((a + 4) >>> 0); x2 = mem.readU32((a + 8) >>> 0); x3 = mem.readU32((a + 12) >>> 0); }`;
+		}
+		const src = m.rm * 4;
+		return `x0 = xmm[${src}]; x1 = xmm[${src + 1}]; x2 = xmm[${src + 2}]; x3 = xmm[${src + 3}];`;
+	}
+
+	private writeXmm128FromReg(m: DecodedModRm, srcReg: number): string {
+		this.usesXmm = true;
+		const src = srcReg * 4;
+		if (m.isMem) {
+			this.usesMem = true;
+			return `a = ${m.addrExpr}; if (a + 16 <= memLen) { if ((a & 3) === 0) { const qi = a >>> 2; u32[qi] = xmm[${src}]; u32[qi + 1] = xmm[${src + 1}]; u32[qi + 2] = xmm[${src + 2}]; u32[qi + 3] = xmm[${src + 3}]; } else { view.setUint32(a, xmm[${src}], true); view.setUint32(a + 4, xmm[${src + 1}], true); view.setUint32(a + 8, xmm[${src + 2}], true); view.setUint32(a + 12, xmm[${src + 3}], true); } } else { mem.writeU32(a, xmm[${src}]); mem.writeU32((a + 4) >>> 0, xmm[${src + 1}]); mem.writeU32((a + 8) >>> 0, xmm[${src + 2}]); mem.writeU32((a + 12) >>> 0, xmm[${src + 3}]); }`;
+		}
+		const dst = m.rm * 4;
+		if (dst === src) return '';
+		return `xmm[${dst}] = xmm[${src}]; xmm[${dst + 1}] = xmm[${src + 1}]; xmm[${dst + 2}] = xmm[${src + 2}]; xmm[${dst + 3}] = xmm[${src + 3}];`;
+	}
+
+	private emitMul32x32ToU32Pair(aExpr: string, bExpr: string, dstLo: string, dstHi: string): string {
+		return `ua = ${aExpr}; ub = ${bExpr}; { const aL = ua & 65535, aH = ua >>> 16, bL = ub & 65535, bH = ub >>> 16, p0 = aL * bL, p1 = aL * bH, p2 = aH * bL, p3 = aH * bH, md = (p0 >>> 16) + (p1 & 65535) + (p2 & 65535); ${dstLo} = ((p0 & 65535) | ((md & 65535) << 16)) >>> 0; ${dstHi} = (p3 + (p1 >>> 16) + (p2 >>> 16) + (md >>> 16)) >>> 0; }`;
+	}
+
+	private emitShiftQ64(arr: string, base: number, dir: 'r' | 'l', imm: number): string {
+		if (imm >= 64) {
+			return `${arr}[${base}] = 0; ${arr}[${base + 1}] = 0;`;
+		}
+		if (imm >= 32) {
+			if (dir === 'r') return `${arr}[${base}] = ${arr}[${base + 1}] >>> ${imm - 32}; ${arr}[${base + 1}] = 0;`;
+			return `${arr}[${base + 1}] = (${arr}[${base}] << ${imm - 32}) >>> 0; ${arr}[${base}] = 0;`;
+		}
+		if (imm > 0) {
+			if (dir === 'r') {
+				return `ua = ${arr}[${base}]; ub = ${arr}[${base + 1}]; ${arr}[${base}] = ((ua >>> ${imm}) | (ub << ${32 - imm})) >>> 0; ${arr}[${base + 1}] = ub >>> ${imm};`;
+			}
+			return `ua = ${arr}[${base}]; ub = ${arr}[${base + 1}]; ${arr}[${base}] = (ua << ${imm}) >>> 0; ${arr}[${base + 1}] = ((ub << ${imm}) | (ua >>> ${32 - imm})) >>> 0;`;
+		}
+		return '';
 	}
 
 	private readRm(m: DecodedModRm, bits: 8 | 16 | 32, addrVar = 'a'): string {
@@ -1319,13 +1372,14 @@ class BlockCompiler {
 	}
 
 	private decodeTwoByte(insnEip: number, useFs: boolean, op16: boolean, rep: 0 | 0xf2 | 0xf3): boolean {
-		if (rep !== 0) {
-			// Two-byte ops with F2/F3 prefixes are SSE/POPCNT/TZCNT/LZCNT: let interpreter handle.
+		if (!this.canFetch(1)) { this.eip = insnEip; return false; }
+		const op2 = this.fetchU8();
+
+		// When F2/F3 prefix is present, only lower the explicit SSE2 opcodes below.
+		if (rep !== 0 && op2 !== 0x6f && op2 !== 0x70 && op2 !== 0x7e && op2 !== 0x7f) {
 			this.eip = insnEip;
 			return false;
 		}
-		if (!this.canFetch(1)) { this.eip = insnEip; return false; }
-		const op2 = this.fetchU8();
 
 		// CMOVcc r32/16, r/m (0x0F 0x40..0x4F)
 		if (op2 >= 0x40 && op2 <= 0x4f) {
@@ -1393,57 +1447,194 @@ class BlockCompiler {
 				return true;
 			}
 
-			case 0x6e: { // MOVD mm, r/m32
-				if (op16) break;
+			case 0x6e: { // MOVD xmm (66) / mm (NP), r/m32
+				if (rep !== 0) break;
 				const m = this.decodeModRm(useFs);
 				if (!m) { this.eip = insnEip; return false; }
-				this.usesMm = true;
 				const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
-				const dst = m.reg * 2;
-				const body = `${prefix}mm[${dst}] = (${this.readRm(m, 32)}) >>> 0; mm[${dst + 1}] = 0;`;
-				this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
-				return true;
-			}
-
-			case 0x6f: { // MOVQ mm, mm/m64
-				if (op16) break;
-				const m = this.decodeModRm(useFs);
-				if (!m) { this.eip = insnEip; return false; }
-				this.usesMm = true;
-				const dst = m.reg * 2;
-				const loadSrc = this.readMm64ToTemps(m, 'ua', 'ub');
-				const body = `${loadSrc} mm[${dst}] = ua; mm[${dst + 1}] = ub;`;
-				this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
-				return true;
-			}
-
-			case 0x73: { // PSRLQ mm, imm8 (/2)
-				if (op16) break;
-				const m = this.decodeModRm(useFs);
-				if (!m || m.isMem || m.reg !== 2 || !this.canFetch(1)) { this.eip = insnEip; return false; }
-				const imm = this.fetchU8();
-				this.usesMm = true;
-				const dst = m.rm * 2;
-				let body = '';
-				if (imm >= 64) {
-					body = `mm[${dst}] = 0; mm[${dst + 1}] = 0;`;
-				} else if (imm >= 32) {
-					body = `mm[${dst}] = mm[${dst + 1}] >>> ${imm - 32}; mm[${dst + 1}] = 0;`;
-				} else if (imm > 0) {
-					body = `ua = mm[${dst}]; ub = mm[${dst + 1}]; mm[${dst}] = ((ua >>> ${imm}) | (ub << ${32 - imm})) >>> 0; mm[${dst + 1}] = ub >>> ${imm};`;
+				if (op16) {
+					this.usesXmm = true;
+					const dst = m.reg * 4;
+					const body = `${prefix}xmm[${dst}] = (${this.readRm(m, 32)}) >>> 0; xmm[${dst + 1}] = 0; xmm[${dst + 2}] = 0; xmm[${dst + 3}] = 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const dst = m.reg * 2;
+					const body = `${prefix}mm[${dst}] = (${this.readRm(m, 32)}) >>> 0; mm[${dst + 1}] = 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
 				}
+				return true;
+			}
+
+			case 0x6f: { // MOVDQA (66) / MOVDQU (F3) xmm, xmm/m128 / MOVQ (NP) mm, mm/m64
+				if (rep === 0xf2) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				if (op16 || rep === 0xf3) {
+					const dst = m.reg * 4;
+					const body = `${this.readXmm128ToTemps(m)} xmm[${dst}] = x0; xmm[${dst + 1}] = x1; xmm[${dst + 2}] = x2; xmm[${dst + 3}] = x3;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const dst = m.reg * 2;
+					const loadSrc = this.readMm64ToTemps(m, 'ua', 'ub');
+					const body = `${loadSrc} mm[${dst}] = ua; mm[${dst + 1}] = ub;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0x70: { // PSHUFD (66) / PSHUFHW (F3) / PSHUFLW (F2)
+				if (!op16 && rep === 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m || !this.canFetch(1)) { this.eip = insnEip; return false; }
+				const imm = this.fetchU8();
+				const dst = m.reg * 4;
+				const loadSrc = this.readXmm128ToTemps(m);
+				const i0 = imm & 3;
+				const i1 = (imm >>> 2) & 3;
+				const i2 = (imm >>> 4) & 3;
+				const i3 = (imm >>> 6) & 3;
+				if (rep === 0xf3) { // PSHUFHW xmm, xmm/m128, imm8
+					const pick16 = (idx: number) => idx < 2 ? `((x${idx + 2}) & 65535)` : `((x${idx}) >>> 16)`;
+					const picks = [i0, i1, i2, i3].map((k) => pick16(k));
+					const body = `${loadSrc} xmm[${dst}] = x0; xmm[${dst + 1}] = x1; xmm[${dst + 2}] = (${picks[0]} | (${picks[1]} << 16)) >>> 0; xmm[${dst + 3}] = (${picks[2]} | (${picks[3]} << 16)) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+					return true;
+				}
+				if (rep === 0xf2) { // PSHUFLW xmm, xmm/m128, imm8
+					const lane = (k: number) => k === 0 ? `(x0 & 65535)` : k === 1 ? `(x0 >>> 16)` : k === 2 ? `(x1 & 65535)` : `(x1 >>> 16)`;
+					const body = `${loadSrc} xmm[${dst}] = (${lane(i0)} | (${lane(i1)} << 16)) >>> 0; xmm[${dst + 1}] = (${lane(i2)} | (${lane(i3)} << 16)) >>> 0; xmm[${dst + 2}] = x2; xmm[${dst + 3}] = x3;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+					return true;
+				}
+				// PSHUFD (66)
+				const body = `${loadSrc} xmm[${dst}] = x${i0}; xmm[${dst + 1}] = x${i1}; xmm[${dst + 2}] = x${i2}; xmm[${dst + 3}] = x${i3};`;
 				this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
 				return true;
 			}
 
-			case 0x7e: { // MOVD r/m32, mm
-				if (op16) break;
+			case 0x73: { // PSRLQ / PSLLQ imm8 (/2, /6) for mm/xmm; PSRLDQ / PSLLDQ imm8 (/3, /7) for xmm (66)
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m || m.isMem || !this.canFetch(1)) { this.eip = insnEip; return false; }
+				const imm = this.fetchU8();
+				if (op16 && (m.reg === 3 || m.reg === 7)) {
+					this.usesXmm = true;
+					const dst = m.rm * 4;
+					const n = imm > 16 ? 16 : imm;
+					if (n === 0) {
+						this.insns.push({ body: '', flagCode: '', readsFlags: false, writesAllArith: false });
+						return true;
+					}
+					if (n === 16) {
+						this.insns.push({ body: `xmm[${dst}] = 0; xmm[${dst + 1}] = 0; xmm[${dst + 2}] = 0; xmm[${dst + 3}] = 0;`, flagCode: '', readsFlags: false, writesAllArith: false });
+						return true;
+					}
+					const wholeWords = n >>> 2;
+					const bitShift = (n & 3) * 8;
+					const getSrc = (idx: number) => idx >= 0 && idx < 4 ? `x${idx}` : '0';
+					const outExprs: string[] = [];
+					for (let w = 0; w < 4; w++) {
+						if (m.reg === 3) { // PSRLDQ
+							const lo = getSrc(w + wholeWords);
+							if (bitShift === 0) {
+								outExprs.push(`xmm[${dst + w}] = ${lo};`);
+							} else {
+								const hi = getSrc(w + wholeWords + 1);
+								outExprs.push(`xmm[${dst + w}] = ((${lo} >>> ${bitShift}) | (${hi} << ${32 - bitShift})) >>> 0;`);
+							}
+						} else { // PSLLDQ
+							const hi = getSrc(w - wholeWords);
+							if (bitShift === 0) {
+								outExprs.push(`xmm[${dst + w}] = ${hi};`);
+							} else {
+								const lo = getSrc(w - wholeWords - 1);
+								outExprs.push(`xmm[${dst + w}] = ((${hi} << ${bitShift}) | (${lo} >>> ${32 - bitShift})) >>> 0;`);
+							}
+						}
+					}
+					const body = `x0 = xmm[${dst}]; x1 = xmm[${dst + 1}]; x2 = xmm[${dst + 2}]; x3 = xmm[${dst + 3}]; ${outExprs.join(' ')}`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+					return true;
+				}
+				if (m.reg !== 2 && m.reg !== 6) { this.eip = insnEip; return false; }
+				const dir = m.reg === 2 ? 'r' : 'l';
+				if (op16) {
+					this.usesXmm = true;
+					const dst = m.rm * 4;
+					const body = `${this.emitShiftQ64('xmm', dst, dir, imm)} ${this.emitShiftQ64('xmm', dst + 2, dir, imm)}`.trim();
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const dst = m.rm * 2;
+					const body = this.emitShiftQ64('mm', dst, dir, imm);
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0x76: { // PCMPEQD xmm, xmm/m128 (66)
+				if (!op16 || rep !== 0) break;
 				const m = this.decodeModRm(useFs);
 				if (!m) { this.eip = insnEip; return false; }
-				this.usesMm = true;
-				const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
-				const body = `${prefix}${this.writeRm(m, 32, `mm[${m.reg * 2}]`)}`;
+				const dst = m.reg * 4;
+				const loadSrc = this.readXmm128ToTemps(m);
+				const body = `${loadSrc} xmm[${dst}] = xmm[${dst}] === x0 ? 4294967295 : 0; xmm[${dst + 1}] = xmm[${dst + 1}] === x1 ? 4294967295 : 0; xmm[${dst + 2}] = xmm[${dst + 2}] === x2 ? 4294967295 : 0; xmm[${dst + 3}] = xmm[${dst + 3}] === x3 ? 4294967295 : 0;`;
 				this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				return true;
+			}
+
+			case 0x77: { // EMMS
+				if (op16 || rep !== 0) break;
+				this.insns.push({ body: 'cpu.fpuTagWord = 65535; cpu.fpuTop = 0;', flagCode: '', readsFlags: false, writesAllArith: false });
+				return true;
+			}
+
+			case 0x7e: { // MOVD r/m32, xmm (66) / MOVQ xmm, xmm/m64 (F3) / MOVD r/m32, mm (NP)
+				if (rep === 0xf2) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				if (rep === 0xf3) { // MOVQ xmm, xmm/m64
+					this.usesXmm = true;
+					const dst = m.reg * 4;
+					let loadSrc: string;
+					if (m.isMem) {
+						this.usesMem = true;
+						loadSrc = `a = ${m.addrExpr}; if (a + 8 <= memLen) { if ((a & 3) === 0) { x0 = u32[a >>> 2]; x1 = u32[(a >>> 2) + 1]; } else { x0 = view.getUint32(a, true); x1 = view.getUint32(a + 4, true); } } else { x0 = mem.readU32(a); x1 = mem.readU32((a + 4) >>> 0); }`;
+					} else {
+						const src = m.rm * 4;
+						loadSrc = `x0 = xmm[${src}]; x1 = xmm[${src + 1}];`;
+					}
+					const body = `${loadSrc} xmm[${dst}] = x0; xmm[${dst + 1}] = x1; xmm[${dst + 2}] = 0; xmm[${dst + 3}] = 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else if (op16) { // MOVD r/m32, xmm
+					this.usesXmm = true;
+					const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+					const body = `${prefix}${this.writeRm(m, 32, `xmm[${m.reg * 4}]`)}`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else { // MOVD r/m32, mm
+					this.usesMm = true;
+					const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+					const body = `${prefix}${this.writeRm(m, 32, `mm[${m.reg * 2}]`)}`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0x7f: { // MOVDQA (66) / MOVDQU (F3) xmm/m128, xmm / MOVQ (NP) mm/m64, mm
+				if (rep === 0xf2) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				if (op16 || rep === 0xf3) {
+					const body = this.writeXmm128FromReg(m, m.reg);
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const src = m.reg * 2;
+					const body = this.writeMm64FromExprs(m, `mm[${src}]`, `mm[${src + 1}]`);
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
 				return true;
 			}
 
@@ -1487,6 +1678,44 @@ class BlockCompiler {
 				return true;
 			}
 
+			case 0xba: { // Group 8: BT/BTS/BTR/BTC r/m, imm8
+				const m = this.decodeModRm(useFs);
+				if (!m || !this.canFetch(1) || m.reg < 4 || m.reg > 7) { this.eip = insnEip; return false; }
+				const imm = this.fetchU8();
+				const bitMask = op16 ? 15 : 31;
+				const pos = imm & bitMask;
+				this.usesFlags = true;
+				this.writesFlags = true;
+				const opKind = m.reg - 4; // 0=BT, 1=BTS, 2=BTR, 3=BTC
+				if (!m.isMem) {
+					const val = op16 ? this.getReg16Expr(m.rm) : this.readReg(m.rm);
+					let write = '';
+					if (opKind === 1) {
+						write = op16 ? this.setReg16Stmt(m.rm, `t | ${1 << pos}`) : `${this.touchReg(m.rm)} = (t | ${1 << pos}) | 0;`;
+					} else if (opKind === 2) {
+						write = op16 ? this.setReg16Stmt(m.rm, `t & ${~(1 << pos)}`) : `${this.touchReg(m.rm)} = (t & ${~(1 << pos)}) | 0;`;
+					} else if (opKind === 3) {
+						write = op16 ? this.setReg16Stmt(m.rm, `t ^ ${1 << pos}`) : `${this.touchReg(m.rm)} = (t ^ ${1 << pos}) | 0;`;
+					}
+					const body = `t = ${val}; ${write}`;
+					const flagCode = `ef = (ef & -2) | ((t >>> ${pos}) & 1);`;
+					this.insns.push({ body, flagCode, readsFlags: true, writesAllArith: false });
+				} else {
+					const byteOff = pos >>> 3;
+					const bitInByte = pos & 7;
+					const mask = 1 << bitInByte;
+					const addrCalc = byteOff === 0 ? `a = ${m.addrExpr};` : `a = (${m.addrExpr} + ${byteOff}) >>> 0;`;
+					let write = '';
+					if (opKind === 1) write = this.writeMem8('a', `t | ${mask}`);
+					else if (opKind === 2) write = this.writeMem8('a', `t & ${~mask & 255}`);
+					else if (opKind === 3) write = this.writeMem8('a', `t ^ ${mask}`);
+					const body = `${addrCalc} t = ${this.readMem8('a')}; ${write}`;
+					const flagCode = `ef = (ef & -2) | ((t >>> ${bitInByte}) & 1);`;
+					this.insns.push({ body, flagCode, readsFlags: true, writesAllArith: false });
+				}
+				return true;
+			}
+
 			case 0xbe: { // MOVSX r32/16, r/m8
 				const m = this.decodeModRm(useFs);
 				if (!m) { this.eip = insnEip; return false; }
@@ -1508,41 +1737,137 @@ class BlockCompiler {
 				return true;
 			}
 
-			case 0xd4: { // PADDQ mm, mm/m64
-				if (op16) break;
+			case 0xd4: { // PADDQ mm, mm/m64 (NP) / xmm, xmm/m128 (66)
+				if (rep !== 0) break;
 				const m = this.decodeModRm(useFs);
 				if (!m) { this.eip = insnEip; return false; }
-				this.usesMm = true;
-				const dst = m.reg * 2;
-				const loadSrc = this.readMm64ToTemps(m, 'ua', 'ub');
-				const body = `${loadSrc} f = mm[${dst}] + ua; mm[${dst}] = f >>> 0; mm[${dst + 1}] = (mm[${dst + 1}] + ub + (f > 4294967295 ? 1 : 0)) >>> 0;`;
+				if (op16) {
+					const dst = m.reg * 4;
+					const loadSrc = this.readXmm128ToTemps(m);
+					const body = `${loadSrc} f = xmm[${dst}] + x0; xmm[${dst}] = f >>> 0; xmm[${dst + 1}] = (xmm[${dst + 1}] + x1 + (f > 4294967295 ? 1 : 0)) >>> 0; f = xmm[${dst + 2}] + x2; xmm[${dst + 2}] = f >>> 0; xmm[${dst + 3}] = (xmm[${dst + 3}] + x3 + (f > 4294967295 ? 1 : 0)) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const dst = m.reg * 2;
+					const loadSrc = this.readMm64ToTemps(m, 'ua', 'ub');
+					const body = `${loadSrc} f = mm[${dst}] + ua; mm[${dst}] = f >>> 0; mm[${dst + 1}] = (mm[${dst + 1}] + ub + (f > 4294967295 ? 1 : 0)) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0xd6: { // MOVQ xmm/m64, xmm (66)
+				if (!op16 || rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				this.usesXmm = true;
+				const src = m.reg * 4;
+				let body: string;
+				if (m.isMem) {
+					this.usesMem = true;
+					body = `a = ${m.addrExpr}; if (a + 8 <= memLen) { if ((a & 3) === 0) { u32[a >>> 2] = xmm[${src}]; u32[(a >>> 2) + 1] = xmm[${src + 1}]; } else { view.setUint32(a, xmm[${src}], true); view.setUint32(a + 4, xmm[${src + 1}], true); } } else { mem.writeU32(a, xmm[${src}]); mem.writeU32((a + 4) >>> 0, xmm[${src + 1}]); }`;
+				} else {
+					const dst = m.rm * 4;
+					body = `xmm[${dst}] = xmm[${src}]; xmm[${dst + 1}] = xmm[${src + 1}]; xmm[${dst + 2}] = 0; xmm[${dst + 3}] = 0;`;
+				}
 				this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
 				return true;
 			}
 
-			case 0xdb: { // PAND mm, mm/m64
-				if (op16) break;
+			case 0xdb: { // PAND mm, mm/m64 (NP) / xmm, xmm/m128 (66)
+				if (rep !== 0) break;
 				const m = this.decodeModRm(useFs);
 				if (!m) { this.eip = insnEip; return false; }
-				this.usesMm = true;
-				const dst = m.reg * 2;
-				const loadSrc = this.readMm64ToTemps(m, 'ua', 'ub');
-				const body = `${loadSrc} mm[${dst}] = (mm[${dst}] & ua) >>> 0; mm[${dst + 1}] = (mm[${dst + 1}] & ub) >>> 0;`;
-				this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				if (op16) {
+					const dst = m.reg * 4;
+					const loadSrc = this.readXmm128ToTemps(m);
+					const body = `${loadSrc} xmm[${dst}] = (xmm[${dst}] & x0) >>> 0; xmm[${dst + 1}] = (xmm[${dst + 1}] & x1) >>> 0; xmm[${dst + 2}] = (xmm[${dst + 2}] & x2) >>> 0; xmm[${dst + 3}] = (xmm[${dst + 3}] & x3) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const dst = m.reg * 2;
+					const loadSrc = this.readMm64ToTemps(m, 'ua', 'ub');
+					const body = `${loadSrc} mm[${dst}] = (mm[${dst}] & ua) >>> 0; mm[${dst + 1}] = (mm[${dst + 1}] & ub) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
 				return true;
 			}
 
-			case 0xf4: { // PMULUDQ mm, mm/m64
-				if (op16) break;
+			case 0xeb: { // POR mm, mm/m64 (NP) / xmm, xmm/m128 (66)
+				if (rep !== 0) break;
 				const m = this.decodeModRm(useFs);
 				if (!m) { this.eip = insnEip; return false; }
-				this.usesMm = true;
-				const dst = m.reg * 2;
-				const loadSrc = m.isMem
-					? `a = ${m.addrExpr}; ub = (${this.readMem32('a')}) >>> 0;`
-					: `ub = mm[${m.rm * 2}];`;
-				const body = `${loadSrc} ua = mm[${dst}]; { const aL = ua & 65535, aH = ua >>> 16, bL = ub & 65535, bH = ub >>> 16, p0 = aL * bL, p1 = aL * bH, p2 = aH * bL, p3 = aH * bH, md = (p0 >>> 16) + (p1 & 65535) + (p2 & 65535); mm[${dst}] = ((p0 & 65535) | ((md & 65535) << 16)) >>> 0; mm[${dst + 1}] = (p3 + (p1 >>> 16) + (p2 >>> 16) + (md >>> 16)) >>> 0; }`;
-				this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				if (op16) {
+					const dst = m.reg * 4;
+					const loadSrc = this.readXmm128ToTemps(m);
+					const body = `${loadSrc} xmm[${dst}] = (xmm[${dst}] | x0) >>> 0; xmm[${dst + 1}] = (xmm[${dst + 1}] | x1) >>> 0; xmm[${dst + 2}] = (xmm[${dst + 2}] | x2) >>> 0; xmm[${dst + 3}] = (xmm[${dst + 3}] | x3) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const dst = m.reg * 2;
+					const loadSrc = this.readMm64ToTemps(m, 'ua', 'ub');
+					const body = `${loadSrc} mm[${dst}] = (mm[${dst}] | ua) >>> 0; mm[${dst + 1}] = (mm[${dst + 1}] | ub) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0xef: { // PXOR mm, mm/m64 (NP) / xmm, xmm/m128 (66)
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				if (op16) {
+					const dst = m.reg * 4;
+					const loadSrc = this.readXmm128ToTemps(m);
+					const body = `${loadSrc} xmm[${dst}] = (xmm[${dst}] ^ x0) >>> 0; xmm[${dst + 1}] = (xmm[${dst + 1}] ^ x1) >>> 0; xmm[${dst + 2}] = (xmm[${dst + 2}] ^ x2) >>> 0; xmm[${dst + 3}] = (xmm[${dst + 3}] ^ x3) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const dst = m.reg * 2;
+					const loadSrc = this.readMm64ToTemps(m, 'ua', 'ub');
+					const body = `${loadSrc} mm[${dst}] = (mm[${dst}] ^ ua) >>> 0; mm[${dst + 1}] = (mm[${dst + 1}] ^ ub) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0xf4: { // PMULUDQ mm, mm/m64 (NP) / xmm, xmm/m128 (66)
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				if (op16) {
+					const dst = m.reg * 4;
+					const loadSrc = this.readXmm128ToTemps(m);
+					const body = `${loadSrc} ${this.emitMul32x32ToU32Pair(`xmm[${dst}]`, 'x0', `xmm[${dst}]`, `xmm[${dst + 1}]`)} ${this.emitMul32x32ToU32Pair(`xmm[${dst + 2}]`, 'x2', `xmm[${dst + 2}]`, `xmm[${dst + 3}]`)}`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const dst = m.reg * 2;
+					const loadSrc = m.isMem
+						? `a = ${m.addrExpr}; ub = (${this.readMem32('a')}) >>> 0;`
+						: `ub = mm[${m.rm * 2}];`;
+					const body = `${loadSrc} ${this.emitMul32x32ToU32Pair(`mm[${dst}]`, 'ub', `mm[${dst}]`, `mm[${dst + 1}]`)}`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0xfb: { // PSUBQ mm, mm/m64 (NP) / xmm, xmm/m128 (66)
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				if (op16) {
+					const dst = m.reg * 4;
+					const loadSrc = this.readXmm128ToTemps(m);
+					const body = `${loadSrc} f = xmm[${dst}] - x0; xmm[${dst}] = f >>> 0; xmm[${dst + 1}] = (xmm[${dst + 1}] - x1 - (f < 0 ? 1 : 0)) >>> 0; f = xmm[${dst + 2}] - x2; xmm[${dst + 2}] = f >>> 0; xmm[${dst + 3}] = (xmm[${dst + 3}] - x3 - (f < 0 ? 1 : 0)) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMm = true;
+					const dst = m.reg * 2;
+					const loadSrc = this.readMm64ToTemps(m, 'ua', 'ub');
+					const body = `${loadSrc} f = mm[${dst}] - ua; mm[${dst}] = f >>> 0; mm[${dst + 1}] = (mm[${dst + 1}] - ub - (f < 0 ? 1 : 0)) >>> 0;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
 				return true;
 			}
 		}
@@ -1815,6 +2140,10 @@ class BlockCompiler {
 		}
 		if (this.usesMm) {
 			lines.push('const mm = cpu.mmU32;');
+		}
+		if (this.usesXmm) {
+			lines.push('const xmm = cpu.xmmU32;');
+			lines.push('let x0 = 0, x1 = 0, x2 = 0, x3 = 0;');
 		}
 		lines.push('let a = 0, t = 0, ua = 0, ub = 0, f = 0;');
 		lines.push(`let nextEip = ${endEip};`);

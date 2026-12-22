@@ -24,7 +24,47 @@ const MK_E_UNAVAILABLE = 0x8004_01e3;
 const OLE_E_ADVISENOTSUPPORTED = 0x8004_0003;
 const CONNECT_E_NOCONNECTION = 0x8004_0200;
 const DV_E_FORMATETC = 0x8004_0064;
+const DRAGDROP_S_DROP = 0x0004_0100;
 const DRAGDROP_S_CANCEL = 0x0004_0101;
+const DRAGDROP_E_NOTREGISTERED = 0x8004_0100;
+const DRAGDROP_E_ALREADYREGISTERED = 0x8004_0101;
+
+// Per-kernel HWND -> IDropTarget* registry shared with liberntDlls.ts RegisterDragDrop/RevokeDragDrop.
+const dropTargetRegistries = new WeakMap<object, Map<number, number>>();
+
+function getDropTargetMap(kernel: object): Map<number, number> {
+	let m = dropTargetRegistries.get(kernel);
+	if (!m) {
+		m = new Map();
+		dropTargetRegistries.set(kernel, m);
+	}
+	return m;
+}
+
+export function registerDropTarget(kernel: object, hwnd: number, pDropTarget: number): number {
+	const h = hwnd >>> 0;
+	const dt = pDropTarget >>> 0;
+	if (h === 0 || dt === 0) return E_INVALIDARG;
+	const m = getDropTargetMap(kernel);
+	if (m.has(h)) return DRAGDROP_E_ALREADYREGISTERED;
+	m.set(h, dt);
+	return S_OK;
+}
+
+export function revokeDropTarget(kernel: object, hwnd: number): number {
+	const h = hwnd >>> 0;
+	const m = dropTargetRegistries.get(kernel);
+	if (!m || !m.has(h)) return DRAGDROP_E_NOTREGISTERED;
+	const prev = m.get(h)!;
+	m.delete(h);
+	return prev;
+}
+
+export function getDropTarget(kernel: object, hwnd: number): number {
+	const m = dropTargetRegistries.get(kernel);
+	if (!m) return 0;
+	return m.get(hwnd >>> 0) ?? 0;
+}
 const OLEOBJ_E_NOVERBS = 0x8004_0180;
 const OLE_S_USEREG = 0x0004_0000;
 
@@ -865,10 +905,55 @@ def(OLE, 'OleGetClipboard', 1, async (c) => {
 	c.ret(S_OK);
 });
 
-// no mouse-driven drag loop runs here: the drop source sees the drag cancelled
-def(OLE, 'DoDragDrop', 4, (c) => {
-	if (c.arg(3) !== 0) c.mem.writeU32(c.arg(3), 0);
-	c.ret(DRAGDROP_S_CANCEL);
+// Single-shot in-process OLE drag-and-drop against registered IDropTarget windows.
+// Without a nested modal mouse loop, resolve the target window under the current
+// cursor (walking parents) and invoke DragEnter -> QueryContinueDrag -> Drop/DragLeave.
+def(OLE, 'DoDragDrop', 4, async (c) => {
+	const pDataObj = c.arg(0) >>> 0;
+	const pDropSource = c.arg(1) >>> 0;
+	const dwOKEffects = c.arg(2) >>> 0;
+	const pdwEffect = c.arg(3) >>> 0;
+	if (pdwEffect !== 0) c.mem.writeU32(pdwEffect, 0);
+	if (pDataObj === 0 || pDropSource === 0) return c.ret(E_INVALIDARG);
+
+	const ptPtr = c.scratch(8);
+	const effPtr = c.scratch(4);
+	try {
+		await c.callHle('user32.dll', 'GetCursorPos', [ptPtr]);
+		const x = c.mem.readU32(ptPtr) | 0;
+		const y = c.mem.readU32(ptPtr + 4) | 0;
+		let hwnd = (await c.callHle('user32.dll', 'WindowFromPoint', [x, y])) >>> 0;
+		let pDropTarget = 0;
+		const visited = new Set<number>();
+		while (hwnd !== 0 && !visited.has(hwnd)) {
+			visited.add(hwnd);
+			pDropTarget = getDropTarget(c.host.kernel, hwnd);
+			if (pDropTarget !== 0) break;
+			hwnd = (await c.callHle('user32.dll', 'GetParent', [hwnd])) >>> 0;
+		}
+		if (pDropTarget === 0) {
+			return c.ret(DRAGDROP_S_CANCEL);
+		}
+		c.mem.writeU32(effPtr, dwOKEffects);
+		const hrEnter = (await callComMethod(c, pDropTarget, 3, [pDataObj, 0, x, y, effPtr])) >>> 0;
+		const effect = c.mem.readU32(effPtr) >>> 0;
+		if (hrEnter !== S_OK || effect === 0) {
+			await callComMethod(c, pDropTarget, 5, []);
+			return c.ret(DRAGDROP_S_CANCEL);
+		}
+		const hrCont = (await callComMethod(c, pDropSource, 3, [0, 0])) >>> 0;
+		if (hrCont === DRAGDROP_S_DROP) {
+			c.mem.writeU32(effPtr, effect & dwOKEffects);
+			await callComMethod(c, pDropTarget, 6, [pDataObj, 0, x, y, effPtr]);
+			if (pdwEffect !== 0) c.mem.writeU32(pdwEffect, c.mem.readU32(effPtr) >>> 0);
+			return c.ret(DRAGDROP_S_DROP);
+		}
+		await callComMethod(c, pDropTarget, 5, []);
+		return c.ret(DRAGDROP_S_CANCEL);
+	} finally {
+		c.mem.heapFree(effPtr);
+		c.mem.heapFree(ptPtr);
+	}
 });
 
 def(OLE, 'OleDuplicateData', 3, async (c) => {
