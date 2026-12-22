@@ -459,6 +459,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let mut last_cursor: Option<&'static str> = None;
 	let mut last_cursor_seq: u64 = 0;
 	let mut have_cursor_bitmap = false;
+	let mut last_cursor_suppressed: Option<bool> = None;
 	let mut black_guard = ResizeBlackGuard::default();
 	let mut resize_throttle = ResizeThrottle::default();
 	let mut last_status = Instant::now();
@@ -786,6 +787,14 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 		let (w, h) = e.render(&mut px);
 		render_ms += r0.elapsed().as_secs_f64() * 1e3;
 		frames += 1;
+		let cur_suppressed = e.is_guest_cursor_suppressed();
+		if last_cursor_suppressed != Some(cur_suppressed) {
+			last_cursor_suppressed = Some(cur_suppressed);
+			let vm_title = o.title.clone();
+			gtk4::glib::MainContext::default().invoke(move || {
+				super::windows::set_vm_cursor_suppressed(&vm_title, cur_suppressed);
+			});
+		}
 		if let Some(bmp) = e.cursor_bitmap() {
 			if bmp.seq != last_cursor_seq {
 				last_cursor_seq = bmp.seq;

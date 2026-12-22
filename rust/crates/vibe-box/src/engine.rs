@@ -112,6 +112,12 @@ pub trait Engine {
 	/// Tells the engine whether the host desktop cursor is active over the VM display so it
 	/// suppresses guest-drawn cursors (avoiding a detached second cursor) or restores them.
 	fn set_host_cursor_active(&mut self, _active: bool) {}
+	/// Returns true once the guest software cursor is actively suppressed (or the guest is in
+	/// text mode where no software pointer is painted), so the GTK4/web host cursor can appear
+	/// without causing a duplicate cursor flash.
+	fn is_guest_cursor_suppressed(&self) -> bool {
+		true
+	}
 	/// Drains co-exec app IDs queued by guest launchers via port 0x51B so the slice loop never stalls.
 	fn take_coexec_apps(&mut self) -> Vec<String> {
 		Vec::new()
@@ -144,6 +150,7 @@ pub struct RustEngine {
 	modern_mouse_sync: ModernMouseSync,
 	windows_root: Option<guest_windows::Root>,
 	last_root_scan: Option<Instant>,
+	legacy_root_scan_misses: u32,
 	last_cursor_poll: Option<Instant>,
 	last_cursor_shape: Option<ModernCursorShape>,
 	needs_cursor_erase_nudge: bool,
@@ -169,6 +176,16 @@ impl vibe_dev::disk::SectorSource for SharedDiskBase {
 impl RustEngine {
 	pub fn new(mut m: Machine) -> RustEngine {
 		// Suppress guest-drawn SVGA/modern/legacy cursors immediately at tick 0 so only the 0ms host cursor renders.
+		let (sw, sh) = if m.board.hw.svga.is_enabled() {
+			(m.board.hw.svga.xres.max(1), m.board.hw.svga.yres.max(1))
+		} else if !m.board.hw.vga.is_text_mode() && m.board.hw.vga.width > 0 && m.board.hw.vga.height > 0 {
+			(m.board.hw.vga.width as u32, m.board.hw.vga.height as u32)
+		} else {
+			((m.board.hw.vga.text_cols as u32 * 8).max(640), (m.board.hw.vga.text_rows as u32 * 16).max(400))
+		};
+		if sw > 0 && sh > 0 {
+			m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+		}
 		m.set_host_dom_cursor_active(true, None);
 		let _ = m.suppress_cursors_immediately(None);
 		let mut disk_bases: Vec<_> = m
@@ -194,6 +211,7 @@ impl RustEngine {
 			modern_mouse_sync: ModernMouseSync::new(),
 			windows_root: None,
 			last_root_scan: None,
+			legacy_root_scan_misses: 0,
 			last_cursor_poll: None,
 			last_cursor_shape: None,
 			needs_cursor_erase_nudge: true,
@@ -263,7 +281,7 @@ impl RustEngine {
 			return;
 		}
 		let now = Instant::now();
-		if self.last_cursor_poll.is_some_and(|t| now.duration_since(t) < Duration::from_millis(33)) {
+		if self.last_cursor_poll.is_some_and(|t| now.duration_since(t) < Duration::from_millis(16)) {
 			return;
 		}
 
@@ -281,14 +299,22 @@ impl RustEngine {
 		let skip_legacy_root_scan = !self.legacy_root_scan_enabled
 			|| self.m.cpu.sys.long_mode()
 			|| self.m.mouse_engine.modern_cursor.is_located();
+		let scan_backoff = if !self.m.is_guest_cursor_suppressed() && self.legacy_root_scan_misses < 3 {
+			Duration::from_secs(2)
+		} else {
+			Duration::from_secs(15)
+		};
 		if !skip_legacy_root_scan
 			&& self.windows_root.is_none()
-			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(15))
+			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= scan_backoff)
 		{
 			self.last_root_scan = Some(Instant::now());
 			if let Some(root) = guest_windows::detect(&self.m.board.hw.ram, w_i32, h_i32, false) {
 				self.windows_root = Some(root);
+				self.legacy_root_scan_misses = 0;
 				self.m.set_host_dom_cursor_active(self.host_cursor_active, self.windows_root.as_ref());
+			} else {
+				self.legacy_root_scan_misses = self.legacy_root_scan_misses.saturating_add(1);
 			}
 		}
 		if let Some(shape) = self.m.poll_cursor_suppression(self.windows_root.as_ref()) {
@@ -565,6 +591,11 @@ impl Engine for RustEngine {
 		self.m.set_host_dom_cursor_active(active, self.windows_root.as_ref());
 	}
 
+	fn is_guest_cursor_suppressed(&self) -> bool {
+		self.m.is_guest_cursor_suppressed()
+			|| (!self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode())
+	}
+
 	fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {
 		self.m.request_display_resize(width, height)
 	}
@@ -616,11 +647,22 @@ impl Engine for RustEngine {
 		}
 		fresh.set_host_dom_cursor_active(self.host_cursor_active, None);
 		if self.host_cursor_active {
+			let (sw, sh) = if fresh.board.hw.svga.is_enabled() {
+				(fresh.board.hw.svga.xres.max(1), fresh.board.hw.svga.yres.max(1))
+			} else if !fresh.board.hw.vga.is_text_mode() && fresh.board.hw.vga.width > 0 && fresh.board.hw.vga.height > 0 {
+				(fresh.board.hw.vga.width as u32, fresh.board.hw.vga.height as u32)
+			} else {
+				((fresh.board.hw.vga.text_cols as u32 * 8).max(640), (fresh.board.hw.vga.text_rows as u32 * 16).max(400))
+			};
+			if sw > 0 && sh > 0 {
+				fresh.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+			}
 			let _ = fresh.suppress_cursors_immediately(None);
 		}
 		self.m = fresh;
 		self.windows_root = None;
 		self.last_root_scan = None;
+		self.legacy_root_scan_misses = 0;
 		self.last_cursor_poll = None;
 		self.last_cursor_shape = None;
 		self.last_mouse = None;

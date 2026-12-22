@@ -126,6 +126,8 @@ struct ViewWin {
 	cursor_era: Option<&'static str>,
 	/// Real guest-translated or era-matched cursor active for this VM window.
 	vm_cursor: Option<gdk::Cursor>,
+	/// False while a graphical Windows VM has not yet confirmed guest cursor suppression.
+	guest_cursor_suppressed: bool,
 	x: f32,
 	y: f32,
 	w: f32,
@@ -223,6 +225,10 @@ fn is_vm_chrome_cursor(raw_name: &str) -> bool {
 }
 
 fn apply_view_cursor(v: &mut ViewWin, raw_name: &str) {
+	if !v.guest_cursor_suppressed && is_vm_runtime_title(&v.title) && !is_vm_chrome_cursor(raw_name) {
+		v.picture.set_cursor_from_name(Some("none"));
+		return;
+	}
 	if let Some(era) = v.cursor_era {
 		let scale = crate::win_cursors::cursor_scale_for_widget(&v.picture);
 		let cur = crate::win_cursors::cursor_for(era, raw_name, scale);
@@ -232,6 +238,30 @@ fn apply_view_cursor(v: &mut ViewWin, raw_name: &str) {
 		let css = normalize_host_cursor(raw_name);
 		v.picture.set_cursor_from_name(Some(css));
 	}
+}
+
+/// Updates whether the matching VM has confirmed guest software cursor suppression. While false,
+/// the host GTK4 cursor stays hidden (`none`) except over VM chrome resize handles.
+pub fn set_vm_cursor_suppressed(vm_name: &str, suppressed: bool) {
+	let key = vm_name.trim().to_ascii_lowercase();
+	with_ui(|ui| {
+		for v in ui.views.values_mut() {
+			if matches_vm_view(&v.title, &key) {
+				if v.guest_cursor_suppressed != suppressed {
+					v.guest_cursor_suppressed = suppressed;
+					if suppressed {
+						if let Some(ref cur) = v.vm_cursor {
+							v.picture.set_cursor(Some(cur));
+						} else {
+							apply_view_cursor(v, "arrow");
+						}
+					} else {
+						v.picture.set_cursor_from_name(Some("none"));
+					}
+				}
+			}
+		}
+	});
 }
 
 fn matches_vm_view(title: &str, key: &str) -> bool {
@@ -343,7 +373,11 @@ pub fn set_vm_cursor_bitmap(
 					cur
 				};
 				v.vm_cursor = Some(cursor.clone());
-				v.picture.set_cursor(Some(&cursor));
+				if v.guest_cursor_suppressed || !is_vm_runtime_title(&v.title) {
+					v.picture.set_cursor(Some(&cursor));
+				} else {
+					v.picture.set_cursor_from_name(Some("none"));
+				}
 			}
 		}
 	});
@@ -363,6 +397,8 @@ pub fn event(ev: AppEvent) {
 						if is_vm_chrome_cursor(&name) {
 							let css = normalize_host_cursor(&name);
 							v.picture.set_cursor_from_name(Some(css));
+						} else if !v.guest_cursor_suppressed && is_vm_runtime_title(&v.title) {
+							v.picture.set_cursor_from_name(Some("none"));
 						} else if let Some(ref cur) = v.vm_cursor {
 							v.picture.set_cursor(Some(cur));
 						} else {
@@ -729,10 +765,16 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			picture.add_css_class("vb-content");
 			let (title, _center) = ui.pending.remove(id).unwrap_or_else(|| ("vibeBox".into(), false));
 			let cursor_era = resolve_view_cursor_era(&title, &ui.vm_eras);
+			let is_vm_runtime = is_vm_runtime_title(&title);
+			let guest_cursor_suppressed = !is_vm_runtime || cursor_era.is_none();
 			let init_vm_cursor = cursor_era.and_then(|era| {
 				let scale = crate::win_cursors::cursor_scale_for_widget(&picture);
 				let cur = crate::win_cursors::cursor_for(era, "arrow", scale);
-				picture.set_cursor(cur.as_ref());
+				if guest_cursor_suppressed {
+					picture.set_cursor(cur.as_ref());
+				} else {
+					picture.set_cursor_from_name(Some("none"));
+				}
 				cur
 			});
 			win.set_title(Some(&title));
@@ -802,7 +844,7 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			(Shell::Window(win), title, Some(title_label), cursor_era, init_vm_cursor)
 		};
 		wire_input(id, &picture, &ui.app);
-		ui.views.insert(id.to_string(), ViewWin { shell, title, title_label, picture, cursor_era, vm_cursor: init_vm_cursor, x, y, w, h, press: None, frame_seq: 0, resize_tracker: ViewResizeTracker::default(), takeover_state: crate::seamless_host::SeamlessTakeoverState::new(crate::seamless_host::WindowChromeState::default()) });
+		ui.views.insert(id.to_string(), ViewWin { shell, title: title.clone(), title_label, picture, cursor_era, vm_cursor: init_vm_cursor, guest_cursor_suppressed: !is_vm_runtime_title(&title) || cursor_era.is_none(), x, y, w, h, press: None, frame_seq: 0, resize_tracker: ViewResizeTracker::default(), takeover_state: crate::seamless_host::SeamlessTakeoverState::new(crate::seamless_host::WindowChromeState::default()) });
 	});
 	present(id);
 }

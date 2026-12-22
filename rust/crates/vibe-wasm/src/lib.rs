@@ -1089,6 +1089,20 @@ pub unsafe extern "C" fn vibe_cursor_json(h: *mut Host) -> *const u8 {
 	unsafe { host(h) }.map(|h| h.cursor_json.as_ptr()).unwrap_or(std::ptr::null())
 }
 
+/// Returns 1 when any guest cursor suppressor has actively blanked or hidden the guest software
+/// cursor (or the guest is in text mode where no software pointer is painted), else 0.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_is_guest_cursor_suppressed(h: *mut Host) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_ref() else { return 0 };
+	let suppressed = m.is_guest_cursor_suppressed()
+		|| (!m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode());
+	if suppressed { 1 } else { 0 }
+}
+
 /// 1 when any guest mouse transport (PS/2 AUX, SerialMouse, InPort, USB Tablet, VBoxVmmDev,
 /// win32k HLE) is active and listening, else 0.
 ///

@@ -88,6 +88,7 @@ interface CoreExports {
 	vibe_mouse_wheel?(h: number, notches: number): number;
 	vibe_mouse_transport?(h: number): number;
 	vibe_poll_cursor_suppression?(h: number): number;
+	vibe_is_guest_cursor_suppressed?(h: number): number;
 	vibe_sync_win16_display_cursor?(h: number): number;
 	vibe_cursor_json?(h: number): number;
 	vibe_mouse_reporting(h: number): number;
@@ -223,6 +224,7 @@ let lastWindowsJson = '';
 let windowPollingActive = false;
 let lastCursorPoll = 0;
 let lastRawCursorJson = '';
+let lastRustGuestCursorOwned: boolean | null = null;
 let lastWheelOk: boolean | null = null;
 let hostDomCursorActive = true;
 let needsCursorEraseNudge = false;
@@ -661,6 +663,21 @@ function pollCursor(now: number, force = false): void {
 	// where JS pointer.cursor() decodes and blanks guest RAM directly.
 	if (!usesJsCursorBlanking()) {
 		const modLen = x!.vibe_poll_cursor_suppression?.(h) ?? 0;
+		if (typeof x!.vibe_is_guest_cursor_suppressed === 'function') {
+			const guestOwns = x!.vibe_is_guest_cursor_suppressed(h) === 0;
+			if (guestOwns !== lastRustGuestCursorOwned) {
+				lastRustGuestCursorOwned = guestOwns;
+				post({ type: 'cursorGuestOwned', active: guestOwns });
+				if (!guestOwns) {
+					lastRawCursorJson = '';
+					lastModernShapeKey = '';
+				}
+			}
+			if (guestOwns) {
+				maybeNudgeEraseBakedCursor();
+				return;
+			}
+		}
 		if (modLen > 0 && x!.vibe_cursor_json) {
 			try {
 				const rawJson = str(x!.vibe_cursor_json(h), modLen);
@@ -964,6 +981,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	lastValidCursorName = 'arrow';
 	lastModernShapeKey = '';
 	lastRawCursorJson = '';
+	lastRustGuestCursorOwned = null;
 	lastWindowsScan = -Infinity;
 	lastWindowsMiss = false;
 	lastWindowsJson = '';

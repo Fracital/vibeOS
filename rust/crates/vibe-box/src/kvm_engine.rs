@@ -466,6 +466,7 @@ pub struct KvmEngine {
 	modern_mouse_sync: ModernMouseSync,
 	windows_root: Option<Root>,
 	last_root_scan: Option<Instant>,
+	legacy_root_scan_misses: u32,
 	last_cursor_poll: Option<Instant>,
 	last_cursor_shape: Option<ModernCursorShape>,
 	last_mouse: Option<(i32, i32)>,
@@ -654,6 +655,7 @@ impl KvmEngine {
 			modern_mouse_sync: ModernMouseSync::new(),
 			windows_root: None,
 			last_root_scan: None,
+			legacy_root_scan_misses: 0,
 			last_cursor_poll: None,
 			last_cursor_shape: None,
 			last_mouse: None,
@@ -2387,6 +2389,7 @@ impl KvmEngine {
 		self.modern_mouse_sync = ModernMouseSync::new();
 		self.windows_root = None;
 		self.last_root_scan = None;
+		self.legacy_root_scan_misses = 0;
 		self.last_cursor_poll = None;
 		self.last_cursor_shape = None;
 		self.last_buttons = 0;
@@ -2422,7 +2425,7 @@ impl KvmEngine {
 			return;
 		}
 		let now = Instant::now();
-		if self.last_cursor_poll.is_some_and(|t| now.duration_since(t) < Duration::from_millis(80)) {
+		if self.last_cursor_poll.is_some_and(|t| now.duration_since(t) < Duration::from_millis(16)) {
 			return;
 		}
 		let (w_i32, h_i32) = (sw as i32, sh as i32);
@@ -2435,14 +2438,22 @@ impl KvmEngine {
 		let skip_legacy_root_scan = !self.legacy_root_scan_enabled
 			|| self.m.cpu.sys.long_mode()
 			|| self.m.mouse_engine.modern_cursor.is_located();
+		let scan_backoff = if !self.m.is_guest_cursor_suppressed() && self.legacy_root_scan_misses < 3 {
+			Duration::from_secs(2)
+		} else {
+			Duration::from_secs(15)
+		};
 		if !skip_legacy_root_scan
 			&& self.windows_root.is_none()
-			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(15))
+			&& self.last_root_scan.map_or(true, |t| now.duration_since(t) >= scan_backoff)
 		{
 			self.last_root_scan = Some(Instant::now());
 			if let Some(root) = guest_windows::detect(&self.m.board.hw.ram, w_i32, h_i32, false) {
 				self.windows_root = Some(root);
+				self.legacy_root_scan_misses = 0;
 				self.m.set_host_dom_cursor_active(self.host_cursor_active, self.windows_root.as_ref());
+			} else {
+				self.legacy_root_scan_misses = self.legacy_root_scan_misses.saturating_add(1);
 			}
 		}
 		let cr3 = self.m.cpu.sys.cr3 as u32;
@@ -2947,6 +2958,10 @@ impl Engine for KvmEngine {
 			self.needs_cursor_erase_nudge = true;
 		}
 		if turned_on && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+			let (sw, sh) = self.screen_dimensions();
+			if sw > 0 && sh > 0 {
+				self.m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+			}
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
 			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_with_cpu(
@@ -2964,6 +2979,11 @@ impl Engine for KvmEngine {
 			let (sw, sh) = self.screen_dimensions();
 			self.maybe_nudge_erase_baked_cursor(sw, sh);
 		}
+	}
+
+	fn is_guest_cursor_suppressed(&self) -> bool {
+		self.m.is_guest_cursor_suppressed()
+			|| (!self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode())
 	}
 
 	fn take_coexec_apps(&mut self) -> Vec<String> {
@@ -3071,6 +3091,10 @@ impl Engine for KvmEngine {
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
 		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+			let (sw, sh) = self.screen_dimensions();
+			if sw > 0 && sh > 0 {
+				self.m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+			}
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
 			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_with_cpu(
@@ -3130,6 +3154,10 @@ impl Engine for KvmEngine {
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
 		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+			let (sw, sh) = self.screen_dimensions();
+			if sw > 0 && sh > 0 {
+				self.m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+			}
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
 			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_with_cpu(

@@ -103,6 +103,7 @@ struct Shared {
 	h: u32,
 	serial: u64,
 	cursor_name: Option<&'static str>,
+	guest_cursor_suppressed: bool,
 	status: String,
 	profile: ProfileState,
 	profile_serial: u64,
@@ -458,6 +459,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 		let (w, h) = e.render(&mut px);
 		let rms = r.elapsed().as_secs_f64() * 1e3;
 		let cur_name = e.cursor_name();
+		let cur_suppressed = e.is_guest_cursor_suppressed();
 		render_ms += rms;
 		frames += 1;
 		let mut hold_old_frame = false;
@@ -480,6 +482,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 				s.w = w;
 				s.h = h;
 				s.cursor_name = cur_name;
+				s.guest_cursor_suppressed = cur_suppressed;
 				s.serial += 1;
 			}
 			if s.first_frame_ms.is_none() && w > 0 {
@@ -868,14 +871,13 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				map_widget_to_guest(x, y, pic.width() as f64, pic.height() as f64, gw, gh, geom)
 			}
 		};
-		// Always keep the crisp 0ms host GTK4 cursor visible (never "none") while the engine
-		// suppresses guest-drawn cursors, showing the authentic per-version Windows cursor when
-		// running a Windows guest.
+		// Keep the host GTK4 cursor hidden while the guest software cursor is unsuppressed so
+		// boot/resume never renders two overlapping pointers; once suppression confirms, show the
+		// authentic per-version Windows cursor with 0ms latency.
 		let last_host_cursor: Arc<Mutex<Option<(&'static str, u32)>>> = Arc::new(Mutex::new(None));
-		if let Some(era) = cursor_era {
-			let scale = crate::win_cursors::cursor_scale_for_widget(&picture);
-			picture.set_cursor(crate::win_cursors::cursor_for(era, "arrow", scale).as_ref());
-			*last_host_cursor.lock().unwrap() = Some(("arrow", scale));
+		if cursor_era.is_some() {
+			picture.set_cursor_from_name(Some("none"));
+			*last_host_cursor.lock().unwrap() = Some(("none", 1));
 		}
 		let pointer_inside = std::rc::Rc::new(std::cell::Cell::new(false));
 		let sync_host_cursor = {
@@ -889,8 +891,21 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					}
 					return;
 				}
+				let (raw_opt, suppressed) = {
+					let s = sh.lock().unwrap();
+					(s.cursor_name, s.guest_cursor_suppressed)
+				};
 				if let Some(era) = cursor_era {
-					let raw = sh.lock().unwrap().cursor_name.unwrap_or("arrow");
+					if !suppressed {
+						let desired = Some(("none", 1u32));
+						let mut cur = lhc.lock().unwrap();
+						if *cur != desired {
+							*cur = desired;
+							pic.set_cursor_from_name(Some("none"));
+						}
+						return;
+					}
+					let raw = raw_opt.unwrap_or("arrow");
 					let win_name = crate::win_cursors::css_to_win_cursor_name(raw);
 					let scale = crate::win_cursors::cursor_scale_for_widget(&pic);
 					let desired = Some((win_name, scale));
@@ -901,7 +916,16 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					}
 					return;
 				}
-				let desired = sh.lock().unwrap().cursor_name
+				if !suppressed {
+					let desired = Some(("none", 1u32));
+					let mut cur = lhc.lock().unwrap();
+					if *cur != desired {
+						*cur = desired;
+						pic.set_cursor_from_name(Some("none"));
+					}
+					return;
+				}
+				let desired = raw_opt
 					.filter(|&c| !c.is_empty() && c != "none" && c != "auto")
 					.map(|c| (c, 1u32));
 				let mut cur = lhc.lock().unwrap();

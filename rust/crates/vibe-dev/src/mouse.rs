@@ -2212,7 +2212,13 @@ impl ModernCursorSuppressor {
 			}
 			if self.suppress_phase == SuppressPhase::Scan {
 				let _ = self.inspect_active_cursor(ram, log_lo, log_hi);
-				self.scan_surfaces_slice(ram);
+				let max_slices = ((ram.len() / (SLICE_WORDS * 4)) + 4).max(16);
+				for _ in 0..max_slices {
+					if self.suppress_phase != SuppressPhase::Scan {
+						break;
+					}
+					self.scan_surfaces_slice(ram);
+				}
 			}
 		} else if self.suppress_phase == SuppressPhase::Blanked || (self.suppress_phase == SuppressPhase::Scan && !self.blanked_chunks.is_empty()) {
 			for c in &self.blanked_chunks {
@@ -2260,7 +2266,11 @@ impl ModernCursorSuppressor {
 				self.phase = if keep_objects { ScanPhase::Pairs } else { ScanPhase::Idle };
 				self.scan_at = 0;
 				self.failures = 0;
-				self.reset_suppression();
+				// Preserve already-blanked surfaces across transient pair re-location so
+				// intermittent mode/cursor transitions never re-expose the guest cursor.
+				if !(self.suppress_phase == SuppressPhase::Blanked && !self.blanked_chunks.is_empty()) {
+					self.reset_suppression();
+				}
 			}
 			return None;
 		}
@@ -2379,6 +2389,7 @@ pub struct NtLogicalCursorSuppressor {
 	active_log_va: Option<u32>,
 	suppressed: bool,
 	failed_scans: u32,
+	retry_cooldown: u32,
 }
 
 impl NtLogicalCursorSuppressor {
@@ -2623,6 +2634,8 @@ impl NtLogicalCursorSuppressor {
 					self.page_root = Some(page_root);
 					self.layout = Some(layout);
 					self.table_count = count;
+					self.failed_scans = 0;
+					self.retry_cooldown = 0;
 					self.locate_log_pair(ram);
 					return true;
 				}
@@ -2891,8 +2904,12 @@ impl NtLogicalCursorSuppressor {
 		if !host_dom_cursor_active {
 			return self.restore(ram, hint_root);
 		}
-		if self.failed_scans > 12 {
-			return 0;
+		if self.failed_scans >= 12 {
+			if self.retry_cooldown > 0 {
+				self.retry_cooldown -= 1;
+				return 0;
+			}
+			self.retry_cooldown = 32;
 		}
 		if !self.locate(ram, hint_root, cpu_cr3, cpu_pae) {
 			return 0;
@@ -5002,6 +5019,17 @@ impl MouseEngine {
 
 	pub fn host_dom_cursor_active(&self) -> bool {
 		self.router.host_dom_cursor_active
+	}
+
+	/// Returns true when any guest cursor suppressor (Win16/9x, NT4/2k/XP, NT 3.51,
+	/// modern Vista+/XP-x64, or legacy queue level) has actively blanked or hidden
+	/// the guest software cursor.
+	pub fn is_guest_cursor_suppressed(&self) -> bool {
+		self.win16_cursor.is_blanked()
+			|| self.nt_logical_cursor.is_suppressed()
+			|| self.winnt35_cursor.is_suppressed()
+			|| self.modern_cursor.is_suppressed()
+			|| self.legacy_cursor.is_suppressed()
 	}
 
 	/// Drains guest physical code ranges `(pa, len)` modified by live `DISPLAY.DRV` patches,
@@ -7134,5 +7162,60 @@ mod tests {
 		assert_eq!(shape.name, Some("arrow"));
 		assert!(!shape.hidden);
 		assert!(!shape.animated);
+	}
+
+	#[test]
+	fn nt_logical_cursor_suppressor_recovers_after_failed_scans() {
+		let mut ram = vec![0u8; 0x10000];
+		let mut sup = NtLogicalCursorSuppressor::default();
+		// Burn past the initial 12 failed scans before gasyscur exists.
+		for _ in 0..13 {
+			assert_eq!(sup.sync(&mut ram, None, 0x1000, false, true), 0);
+		}
+		assert!(sup.failed_scans >= 12);
+
+		// Place a valid Win2k gasyscur table + page tables in RAM so retry recovers.
+		let pd_pa = 0x1000usize;
+		let pt_pa = 0x2000usize;
+		let table_pa = 0x3000usize;
+		let cur_base_pa = 0x4000usize;
+		let cur_va_base = 0x8000_0000u32;
+		w32_ram(&mut ram, (pd_pa >> 2) + (cur_va_base >> 22) as usize, (pt_pa as u32) | 0x3);
+		for n in 0..5usize {
+			let cur_pa = cur_base_pa + n * 0x1000;
+			let cur_va = cur_va_base + (n as u32) * 0x1000;
+			let pte_idx = ((cur_va >> 12) & 0x3FF) as usize;
+			w32_ram(&mut ram, (pt_pa >> 2) + pte_idx, (cur_pa as u32) | 0x3);
+			let rt = RT_CURSOR as u16;
+			ram[cur_pa + WIN2K_LOGICAL_LAYOUT.cur_rt..cur_pa + WIN2K_LOGICAL_LAYOUT.cur_rt + 2]
+				.copy_from_slice(&rt.to_le_bytes());
+			let id = OCR_FIRST + n as u32;
+			ram[cur_pa + WIN2K_LOGICAL_LAYOUT.cur_name..cur_pa + WIN2K_LOGICAL_LAYOUT.cur_name + 4]
+				.copy_from_slice(&id.to_le_bytes());
+			w32_ram(&mut ram, (table_pa >> 2) + n * 2, id);
+			w32_ram(&mut ram, (table_pa >> 2) + n * 2 + 1, cur_va);
+		}
+
+		// Within the cooldown window (<= 33 calls), NtLogicalCursorSuppressor must re-scan and locate gasyscur.
+		let mut located = false;
+		for _ in 0..34 {
+			let _ = sup.sync(&mut ram, None, pd_pa as u32, false, true);
+			if sup.gasyscur_pa.is_some() {
+				located = true;
+				break;
+			}
+		}
+		assert!(located, "NtLogicalCursorSuppressor must retry and locate gasyscur after >12 misses");
+		assert_eq!(sup.failed_scans, 0);
+	}
+
+	#[test]
+	fn mouse_engine_reports_guest_cursor_suppressed_transitions() {
+		let mut me = MouseEngine::default();
+		assert!(!me.is_guest_cursor_suppressed());
+		me.legacy_cursor.suppressed = true;
+		assert!(me.is_guest_cursor_suppressed());
+		me.legacy_cursor.suppressed = false;
+		assert!(!me.is_guest_cursor_suppressed());
 	}
 }

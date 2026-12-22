@@ -5354,6 +5354,12 @@ impl Machine {
 		self.mouse_engine.host_dom_cursor_active()
 	}
 
+	/// Returns true when any guest cursor suppressor has actively blanked or hidden
+	/// the guest software cursor.
+	pub fn is_guest_cursor_suppressed(&self) -> bool {
+		self.mouse_engine.is_guest_cursor_suppressed()
+	}
+
 	/// Enables or disables legacy COM1 Serial Mouse ('M' PnP) and InPort Bus Mouse (0x23C).
 	pub fn set_legacy_mice_attached(&mut self, attached: bool) {
 		self.board.hw.serial_mouse.set_mouse_attached(attached);

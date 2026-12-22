@@ -298,6 +298,21 @@ test('RustCursor hides host DOM cursor with cursor: none !important when guestDr
 	assert.equal(canvas.style.getProperty('cursor').value, 'default');
 });
 
+test('RustCursor mutual exclusion transitions cleanly from unsuppressed boot to suppressed Windows cursor', () => {
+	const { canvas } = makeFakeHierarchy();
+	const cursor = new RustCursor(() => canvas, true, false, false, 'xp');
+	// Boot phase: Rust reports guest cursor is NOT suppressed yet -> host hides cursor immediately.
+	cursor.setGuestDrawsCursor(true);
+	assert.equal(cursor.describe(), 'none');
+	assert.equal(canvas.style.getProperty('cursor').value, 'none');
+	assert.equal(canvas.style.getProperty('cursor').priority, 'important');
+	// Suppression confirmed -> host takes over with the authentic Windows XP cursor.
+	cursor.setGuestDrawsCursor(false);
+	cursor.shape('xp', 'arrow', false);
+	assert.notEqual(cursor.describe(), 'none');
+	assert.notEqual(canvas.style.getProperty('cursor').value, 'none');
+});
+
 test('RustGuestPointer on Win 3.1 (win16-user) emits authentic cursorImage and blanks guest RAM instead of cursorGuestOwned', () => {
 	const win31Addr = 0x00020000;
 	const ldtBase = 0x00010000;
