@@ -223,3 +223,55 @@ test('GDI text calls run through the engine', () => {
 	gdi.selectObject(hdc, gdi.createFont(-11, 0, 400, false, false, 'MS Sans Serif'));
 	assert.equal(gdi.getOutlineTextMetricsBytes(hdc, true), null);
 });
+
+test('12px mono GGO_BITMAP glyphs keep continuous vertical stems and bars', () => {
+	const gdi = new GdiEngine();
+	gdi.setCompatProfile('winxp');
+	const hdc = gdi.createCompatibleDc(0);
+	gdi.selectObject(hdc, gdi.createFont(-12, 0, 400, false, false, 'Tahoma'));
+
+	const bitmapRows = (ch) => {
+		const res = gdi.getGlyphOutline(hdc, ch.charCodeAt(0), fe.GGO_BITMAP, false, null);
+		assert.ok(res && res.data.length > 0, `expected GGO_BITMAP data for '${ch}'`);
+		const stride = ((res.blackBoxX + 31) >> 5) * 4;
+		const rows = [];
+		for (let y = 0; y < res.blackBoxY; y++) {
+			let row = '';
+			for (let x = 0; x < res.blackBoxX; x++) {
+				row += (res.data[y * stride + (x >> 3)] & (0x80 >> (x & 7))) ? '#' : '.';
+			}
+			rows.push(row);
+		}
+		return rows;
+	};
+
+	const colSolid = (rows, x, yStart = 0, yEnd = rows.length - 1) => {
+		for (let y = yStart; y <= yEnd; y++) {
+			if (rows[y][x] !== '#') return false;
+		}
+		return true;
+	};
+
+	const lRows = bitmapRows('l');
+	assert.ok(lRows.length >= 9, `unexpected 'l' height ${lRows.length}`);
+	assert.ok(colSolid(lRows, 0), `'l' vertical stem broken:\n${lRows.join('\n')}`);
+
+	const iRows = bitmapRows('i');
+	assert.ok(iRows.length >= 8, `unexpected 'i' height ${iRows.length}`);
+	assert.equal(iRows[0][0], '#', `'i' dot missing:\n${iRows.join('\n')}`);
+	assert.ok(colSolid(iRows, 0, 2), `'i' vertical stem broken:\n${iRows.join('\n')}`);
+
+	const IRows = bitmapRows('I');
+	assert.ok(IRows.length >= 8, `unexpected 'I' height ${IRows.length}`);
+	const iMid = Math.floor(IRows[0].length / 2);
+	assert.ok(colSolid(IRows, iMid), `'I' vertical stem broken:\n${IRows.join('\n')}`);
+
+	const KRows = bitmapRows('K');
+	assert.ok(KRows.length >= 8, `unexpected 'K' height ${KRows.length}`);
+	assert.ok(colSolid(KRows, 0), `'K' vertical stem broken:\n${KRows.join('\n')}`);
+
+	const FRows = bitmapRows('F');
+	assert.ok(FRows.length >= 8, `unexpected 'F' height ${FRows.length}`);
+	assert.ok(colSolid(FRows, 0), `'F' vertical stem broken:\n${FRows.join('\n')}`);
+	assert.ok(!FRows[0].includes('.'), `'F' top bar broken:\n${FRows.join('\n')}`);
+});

@@ -102,7 +102,7 @@ const FILE_TYPE_UNKNOWN: u32 = 0;
 const FILE_TYPE_DISK: u32 = 1;
 const FILE_TYPE_CHAR: u32 = 2;
 
-const MAX_STEPS: u64 = 50_000_000;
+const DEFAULT_MAX_STEPS: u64 = 500_000_000;
 const TRACE_RING_CAP: usize = 64;
 
 #[derive(Debug, Clone)]
@@ -380,6 +380,7 @@ struct PeExecBus {
     atexit_entries: Vec<u32>,
     thread_local_atexit_cb: u32,
     matherr_cb: u32,
+    purecall_handler: u32,
     iob_base: u32,
 }
 
@@ -454,6 +455,7 @@ impl PeExecBus {
             atexit_entries: Vec::new(),
             thread_local_atexit_cb: 0,
             matherr_cb: 0,
+            purecall_handler: 0,
             iob_base: 0,
         }
     }
@@ -2531,6 +2533,34 @@ impl PeExecBus {
                 let n = self.read_wstr(args[0]).map_or(0, |s| s.encode_utf16().count() as u32);
                 DispatchResult::Cdecl { eax: n }
             }
+            (d, "strnlen") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let ptr = args[0];
+                let max_len = args[1];
+                let mut n = 0u32;
+                if ptr != 0 {
+                    while n < max_len {
+                        match self.read_u8_raw(ptr.wrapping_add(n)) {
+                            Some(0) | None => break,
+                            Some(_) => n += 1,
+                        }
+                    }
+                }
+                DispatchResult::Cdecl { eax: n }
+            }
+            (d, "wcsnlen") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let ptr = args[0];
+                let max_len = args[1];
+                let mut n = 0u32;
+                if ptr != 0 {
+                    while n < max_len {
+                        match self.read_u16_raw(ptr.wrapping_add(n.wrapping_mul(2))) {
+                            Some(0) | None => break,
+                            Some(_) => n += 1,
+                        }
+                    }
+                }
+                DispatchResult::Cdecl { eax: n }
+            }
 
             // === UCRT Environment ===
             (d, "getenv_s") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" => {
@@ -2651,9 +2681,79 @@ impl PeExecBus {
             (d, "toupper") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
                 DispatchResult::Cdecl { eax: (args[0] as u8).to_ascii_uppercase() as u32 }
             }
+            (d, "isalpha") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if c.is_ascii_alphabetic() { 1 } else { 0 } }
+            }
+            (d, "isdigit") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if c.is_ascii_digit() { 1 } else { 0 } }
+            }
+            (d, "isalnum") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if c.is_ascii_alphanumeric() { 1 } else { 0 } }
+            }
+            (d, "isspace") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if c.is_ascii_whitespace() { 1 } else { 0 } }
+            }
+            (d, "isupper") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if c.is_ascii_uppercase() { 1 } else { 0 } }
+            }
+            (d, "islower") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if c.is_ascii_lowercase() { 1 } else { 0 } }
+            }
+            (d, "isxdigit") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if c.is_ascii_hexdigit() { 1 } else { 0 } }
+            }
+            (d, "isprint") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if (0x20..=0x7E).contains(&c) { 1 } else { 0 } }
+            }
+            (d, "ispunct") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if c.is_ascii_punctuation() { 1 } else { 0 } }
+            }
+            (d, "iscntrl") if d.starts_with("api-ms-win-crt-") || d == "ucrtbase.dll" || d == "msvcrt.dll" => {
+                let c = args[0] as u8;
+                DispatchResult::Cdecl { eax: if c.is_ascii_control() { 1 } else { 0 } }
+            }
 
-            // === UCRT Math (x87 ST(0) double return, real IEEE-754) ===
+            // === UCRT Math (x87 ST(0) double return or SSE2 XMM0 return, real IEEE-754) ===
             (d, sym) if d == "api-ms-win-crt-math-l1-1-0.dll" || d == "ucrtbase.dll" => {
+                if let Some(base) = sym.strip_prefix("_libm_sse2_") {
+                    let name = base.strip_suffix("_precise").unwrap_or(base);
+                    let sx = f64::from_bits(cpu.fpu.xmm[0] as u64);
+                    let sy = f64::from_bits(cpu.fpu.xmm[1] as u64);
+                    let sres = match name {
+                        "sin" => Some(sx.sin()),
+                        "cos" => Some(sx.cos()),
+                        "tan" => Some(sx.tan()),
+                        "asin" => Some(sx.asin()),
+                        "acos" => Some(sx.acos()),
+                        "atan" => Some(sx.atan()),
+                        "atan2" => Some(sx.atan2(sy)),
+                        "exp" => Some(sx.exp()),
+                        "log" => Some(sx.ln()),
+                        "log10" => Some(sx.log10()),
+                        "log2" => Some(sx.log2()),
+                        "pow" => Some(sx.powf(sy)),
+                        "sqrt" => Some(sx.sqrt()),
+                        "sinh" => Some(sx.sinh()),
+                        "cosh" => Some(sx.cosh()),
+                        "tanh" => Some(sx.tanh()),
+                        _ => None,
+                    };
+                    if let Some(val) = sres {
+                        let bits = val.to_bits() as u128;
+                        cpu.fpu.xmm[0] = (cpu.fpu.xmm[0] & !(u64::MAX as u128)) | bits;
+                        return DispatchResult::Cdecl { eax: 0 };
+                    }
+                    return DispatchResult::Unimplemented;
+                }
                 let x = read_arg_f64(args, 0);
                 let y = read_arg_f64(args, 2);
                 let res = match sym {
@@ -2848,6 +2948,14 @@ impl PeExecBus {
                 let found = hay.find(&needle).map(|i| hay_ptr.wrapping_add(i as u32)).unwrap_or(0);
                 DispatchResult::Cdecl { eax: found }
             }
+            ("vcruntime140.dll", "_set_purecall_handler") => {
+                let prev = self.purecall_handler;
+                self.purecall_handler = args[0];
+                DispatchResult::Cdecl { eax: prev }
+            }
+            ("vcruntime140.dll", "_get_purecall_handler") => {
+                DispatchResult::Cdecl { eax: self.purecall_handler }
+            }
 
             // === MSVCP140.dll Mutex / CondVar / Thread / Time ===
             ("msvcp140.dll", "_Mtx_init_in_situ") => {
@@ -2921,6 +3029,35 @@ impl PeExecBus {
                     eax: freq as u32,
                     edx: Some((freq >> 32) as u32),
                 }
+            }
+            ("msvcp140.dll", "_Xtime_get_ticks") => {
+                let ticks = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs().saturating_mul(10_000_000) + (d.subsec_nanos() as u64) / 100)
+                    .unwrap_or(1);
+                DispatchResult::Stdcall {
+                    arg_count: 0,
+                    eax: ticks as u32,
+                    edx: Some((ticks >> 32) as u32),
+                }
+            }
+            ("msvcp140.dll", "?_Init@locale@std@@CAPAV_Locimp@12@_N@Z") => {
+                // Static std::locale::_Locimp* __cdecl _Init(bool _Do_incref)
+                let p = self.heap_alloc(DEFAULT_HEAP_HANDLE, HEAP_ZERO_MEMORY, 128);
+                // Put a minimal zeroed vtable ptr at [p+0] and refcount=1 at [p+4]
+                let vtbl = self.heap_alloc(DEFAULT_HEAP_HANDLE, HEAP_ZERO_MEMORY, 64);
+                self.write_u32(p, vtbl);
+                self.write_u32(p + 4, 1);
+                DispatchResult::Cdecl { eax: p }
+            }
+            ("msvcp140.dll", "??0facet@locale@std@@IAE@I@Z") => {
+                // std::locale::facet::facet(size_t _Refs) (__thiscall: this=ECX)
+                let this = cpu.gpr[1] as u32;
+                let refs = args[0];
+                if this != 0 {
+                    self.write_u32(this + 4, refs);
+                }
+                DispatchResult::Stdcall { arg_count: 1, eax: this, edx: None }
             }
 
             // Silence unused warning on cpu/esp for future fastcall/thiscall handlers.
@@ -3361,9 +3498,13 @@ fn roblox_studio_pe32_cpu_exec() {
     let entry_bytes = bus.read_bytes_lossy(entry_va as u32, 16);
     println!("ENTRY_BYTES: {}", format_hex_bytes(&entry_bytes));
 
+    let max_steps: u64 = std::env::var("MAX_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_MAX_STEPS);
     let mut executed: u64 = 0;
     let mut eip_ring = [0u32; 32];
-    for step in 0..MAX_STEPS {
+    for step in 0..max_steps {
         bus.current_step = step;
         let pre_eip = cpu.rip as u32;
         eip_ring[(executed as usize) & 31] = pre_eip;
@@ -3390,7 +3531,7 @@ fn roblox_studio_pe32_cpu_exec() {
     let reason = bus
         .stop_reason
         .take()
-        .unwrap_or(StopReason::StepLimit(MAX_STEPS));
+        .unwrap_or(StopReason::StepLimit(max_steps));
 
     println!("INSTRUCTIONS_EXECUTED: {executed}");
     println!(

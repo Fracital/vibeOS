@@ -386,7 +386,7 @@ def(K32, 'SetWaitableTimer', 6, (c) => {
 	if (due < 0n) t.due = now + Number(-due / 10000n);
 	else {
 		const absMs = Number((due - 116444736000000000n) / 10000n);
-		t.due = now + Math.max(0, absMs - Date.now());
+		t.due = Math.max(now, absMs);
 	}
 	t.period = c.argI(2) > 0 ? c.argI(2) : 0;
 	// setting a timer clears its signal
@@ -650,7 +650,21 @@ def(K32, 'SetThreadContext', 2, (c) => {
 		r.regs[4] = m.readU32(p + 0xc4);
 	}
 	// a thread that has not run starts from this context instead of its start routine
-	t.savedContext = { regs: r.regs, eip: r.eip, eflags: r.eflags, fsBase: r.fsBase };
+	const prev = t.savedContext;
+	t.savedContext = {
+		regs: r.regs,
+		eip: r.eip,
+		eflags: r.eflags,
+		fsBase: r.fsBase,
+		xmmU32: prev?.xmmU32 ?? new Uint32Array(32),
+		mxcsr: prev?.mxcsr ?? 0x1f80,
+		mmU32: prev?.mmU32 ?? new Uint32Array(16),
+		st: prev?.st ?? new Float64Array(8),
+		fpuTop: prev?.fpuTop ?? 0,
+		fpuStatusWord: prev?.fpuStatusWord ?? 0,
+		fpuControlWord: prev?.fpuControlWord ?? 0x037f,
+		fpuTagWord: prev?.fpuTagWord ?? 0xffff,
+	};
 	c.ok();
 });
 

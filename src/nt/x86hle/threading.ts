@@ -291,6 +291,21 @@ export class SyscallMailbox {
 	}
 }
 
+export interface CooperativeCpuContext {
+	regs: Uint32Array;
+	eip: number;
+	eflags: number;
+	fsBase: number;
+	xmmU32: Uint32Array;
+	mxcsr: number;
+	mmU32: Uint32Array;
+	st: Float64Array;
+	fpuTop: number;
+	fpuStatusWord: number;
+	fpuControlWord: number;
+	fpuTagWord: number;
+}
+
 export interface ManagedThread {
 	handle: number;
 	tid: number;
@@ -311,12 +326,8 @@ export interface ManagedThread {
 	// CloseHandle on a running thread's handle: the thread keeps running and is dropped from
 	// the table when it exits
 	handleClosed?: boolean;
-	savedContext?: {
-		regs: Uint32Array;
-		eip: number;
-		eflags: number;
-		fsBase: number;
-	};
+	savedContext?: CooperativeCpuContext;
+	contextInitialized?: boolean;
 }
 
 interface ManagedEvent {
@@ -620,7 +631,7 @@ export class Win32ThreadManager {
 		this.nextTid += 4;
 		const handle = this.allocHandle();
 
-		const alignedStackSize = alignUp(Math.max(stackSize >>> 0, 64 * 1024), PAGE_SIZE);
+		const alignedStackSize = alignUp(Math.max(stackSize >>> 0, 256 * 1024), PAGE_SIZE);
 		const stackLimit = this.mem.virtualAlloc(0, alignedStackSize);
 		if (stackLimit === 0) {
 			throw new Error('Failed to allocate guest stack for Win32 thread');
@@ -1106,6 +1117,18 @@ export class Win32ThreadManager {
 			if (status === 'timed-out') break;
 		}
 		return tryAcquireMutex() ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+	}
+
+	duplicateSyncHandle(handle: number, closeSource = false): number | null {
+		const h = handle >>> 0;
+		const obj = this.syncObjects.get(h);
+		if (!obj) return null;
+		const hDup = this.allocHandle();
+		this.syncObjects.set(hDup, obj);
+		if (closeSource) {
+			this.syncObjects.delete(h);
+		}
+		return hDup;
 	}
 
 	closeHandle(handle: number): boolean {

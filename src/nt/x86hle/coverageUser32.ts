@@ -1144,6 +1144,7 @@ def(U32, 'SetThreadDpiAwarenessContext', 1, (c) => c.ret(DPI_UNAWARE));
 def(U32, 'GetWindowDpiAwarenessContext', 1, (c) => c.ret(DPI_UNAWARE));
 def(U32, 'AreDpiAwarenessContextsEqual', 2, (c) => c.ret(c.arg(0) === c.arg(1) ? 1 : 0));
 defConst(U32, 'GetDpiForSystem', 0, 96);
+defConst(U32, 'GetSystemDpiForProcess', 1, 96);
 def(U32, 'GetDpiForMonitorInternal', 4, (c) => {
 	if (c.arg(2) !== 0) c.mem.writeU32(c.arg(2), 96);
 	if (c.arg(3) !== 0) c.mem.writeU32(c.arg(3), 96);

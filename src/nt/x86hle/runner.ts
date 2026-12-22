@@ -20,7 +20,7 @@ import { X64HleCpu } from './x64Hle';
 import { WasmJitCache, type WasmJitStats } from './wasmJit';
 import { prefetchImportClosure, wantsRealImportDll } from './importPrefetch';
 import type { ResourceTable } from './resources';
-import { SharedGuestMemory, Win32ThreadManager, type ManagedThread } from './threading';
+import { SharedGuestMemory, Win32ThreadManager, type CooperativeCpuContext, type ManagedThread } from './threading';
 import type { WinNetTransport } from './winNet';
 import type { LiberNtSystemProvider } from './liberntDlls';
 import {
@@ -493,11 +493,51 @@ export class X86HleKernel {
 	private lastRenderedTreeVersion = -1;
 	private suspendedGuiThread: {
 		thread: ManagedThread;
-		regs: Uint32Array;
-		eip: number;
-		eflags: number;
-		fsBase: number;
+		ctx: CooperativeCpuContext;
 	} | null = null;
+
+	private captureCpuContext(): CooperativeCpuContext {
+		return {
+			regs: new Uint32Array(this.cpu.regs),
+			eip: this.cpu.eip,
+			eflags: this.cpu.eflags,
+			fsBase: this.cpu.fsBase,
+			xmmU32: new Uint32Array(this.cpu.xmmU32),
+			mxcsr: this.cpu.mxcsr,
+			mmU32: new Uint32Array(this.cpu.mmU32),
+			st: new Float64Array(this.cpu.st),
+			fpuTop: this.cpu.fpuTop,
+			fpuStatusWord: this.cpu.fpuStatusWord,
+			fpuControlWord: this.cpu.fpuControlWord,
+			fpuTagWord: this.cpu.fpuTagWord,
+		};
+	}
+
+	private restoreCpuContext(ctx: CooperativeCpuContext): void {
+		this.cpu.regs.set(ctx.regs);
+		this.cpu.eip = ctx.eip;
+		this.cpu.eflags = ctx.eflags;
+		this.cpu.fsBase = ctx.fsBase;
+		this.cpu.xmmU32.set(ctx.xmmU32);
+		this.cpu.mxcsr = ctx.mxcsr;
+		this.cpu.mmU32.set(ctx.mmU32);
+		this.cpu.st.set(ctx.st);
+		this.cpu.fpuTop = ctx.fpuTop;
+		this.cpu.fpuStatusWord = ctx.fpuStatusWord;
+		this.cpu.fpuControlWord = ctx.fpuControlWord;
+		this.cpu.fpuTagWord = ctx.fpuTagWord;
+	}
+
+	private resetCpuFpuSseState(): void {
+		this.cpu.xmmU32.fill(0);
+		this.cpu.mxcsr = 0x1f80;
+		this.cpu.mmU32.fill(0);
+		this.cpu.st.fill(0);
+		this.cpu.fpuTop = 0;
+		this.cpu.fpuStatusWord = 0;
+		this.cpu.fpuControlWord = 0x037f;
+		this.cpu.fpuTagWord = 0xffff;
+	}
 	// Serializes top-level CPU work (runFrame, runLoaded, host-triggered WndProc
 	// calls) so re-entrant callbacks like onWindowTreeUpdate -> resizePrimaryWindow
 	// or async DOM events never interleave on the shared X86Cpu instance.
@@ -1461,12 +1501,14 @@ export class X86HleKernel {
 					}
 				}
 			} else {
-			const onSyncHle = this.getSyncHleHook();
+			this.win32.yieldMainThread = false;
+			const onSyncHle = this.getSyncHleHook(() => this.win32.yieldMainThread);
 			while (
 				!this.cpu.halted &&
 				!this.win32.exited &&
 				!this.win32.waitingForMessage &&
 				!this.win32.waitingForConsoleInput &&
+				!this.win32.yieldMainThread &&
 				steps < maxInstructions &&
 				this.cpu.instructionCount - startInsns < maxInstructions
 			) {
@@ -1821,9 +1863,7 @@ export class X86HleKernel {
 				this.win32.callbackDepth--;
 			}
 		}
-		const savedRegs = new Uint32Array(this.cpu.regs);
-		const savedEip = this.cpu.eip;
-		const savedEflags = this.cpu.eflags;
+		const savedCtx = this.captureCpuContext();
 		this.win32.callbackDepth++;
 		// Push arguments right-to-left (stdcall) and then sentinel return address
 		for (let i = args.length - 1; i >= 0; i--) {
@@ -1880,10 +1920,8 @@ export class X86HleKernel {
 		} finally {
 			this.win32.callbackDepth--;
 			// Restore full CPU context so host-initiated callbacks between frames
-			// never clobber caller-saved registers, EFLAGS, or ESP.
-			this.cpu.regs.set(savedRegs);
-			this.cpu.eip = savedEip;
-			this.cpu.eflags = savedEflags;
+			// never clobber caller-saved registers, EFLAGS, ESP, XMM, MMX, or x87 state.
+			this.restoreCpuContext(savedCtx);
 		}
 
 		return retVal;
@@ -1893,25 +1931,31 @@ export class X86HleKernel {
 		thread: ManagedThread,
 		stopWhen?: () => boolean,
 	): Promise<number> {
-		const savedRegs = new Uint32Array(this.cpu.regs);
-		const savedEip = this.cpu.eip;
-		const savedEflags = this.cpu.eflags;
-		const savedFsBase = this.cpu.fsBase;
+		const savedCtx = this.captureCpuContext();
 		const savedHalted = this.cpu.halted;
 
-		if (thread.savedContext) {
-			this.cpu.regs.set(thread.savedContext.regs);
-			this.cpu.eip = thread.savedContext.eip;
-			this.cpu.eflags = thread.savedContext.eflags;
-			this.cpu.fsBase = thread.savedContext.fsBase;
+		const suspended = this.suspendedGuiThread;
+		if (suspended && suspended.thread === thread) {
+			this.restoreCpuContext(suspended.ctx);
+			this.cpu.halted = false;
+			this.suspendedGuiThread = null;
+			this.win32.hasSuspendedGuiThread = false;
+		} else if (thread.savedContext) {
+			this.restoreCpuContext(thread.savedContext);
 			this.cpu.halted = false;
 			thread.savedContext = undefined;
+		} else if (thread.contextInitialized) {
+			this.restoreCpuContext(savedCtx);
+			this.cpu.halted = savedHalted || this.win32.exited;
+			return 259 /* STILL_ACTIVE */;
 		} else {
 			this.initializeThreadStaticTls(thread.tebAddr);
 			this.cpu.regs.fill(0);
+			this.resetCpuFpuSseState();
 			this.cpu.esp = thread.stackBase;
 			this.cpu.fsBase = thread.tebAddr;
 			this.cpu.halted = false;
+			thread.contextInitialized = true;
 
 			// Win32 ThreadProc is stdcall: DWORD WINAPI ThreadProc(LPVOID lpParameter)
 			this.cpu.push32(thread.param);
@@ -1985,10 +2029,7 @@ export class X86HleKernel {
 			if (this.win32.waitingForMessage && !thread.terminated && !this.win32.exited) {
 				this.suspendedGuiThread = {
 					thread,
-					regs: new Uint32Array(this.cpu.regs),
-					eip: this.cpu.eip,
-					eflags: this.cpu.eflags,
-					fsBase: this.cpu.fsBase,
+					ctx: this.captureCpuContext(),
 				};
 				this.win32.hasSuspendedGuiThread = true;
 				// Only the child GUI thread yielded; let the main thread continue running.
@@ -2002,12 +2043,7 @@ export class X86HleKernel {
 			) {
 				// Save cooperative thread state so it can resume from here on the next slice
 				// (whether yielded by stopWhen, a blocking WaitForSingleObject, or quantum limit).
-				thread.savedContext = {
-					regs: new Uint32Array(this.cpu.regs),
-					eip: this.cpu.eip,
-					eflags: this.cpu.eflags,
-					fsBase: this.cpu.fsBase,
-				};
+				thread.savedContext = this.captureCpuContext();
 				yielded = true;
 			}
 		} finally {
@@ -2022,28 +2058,22 @@ export class X86HleKernel {
 				: thread.terminated
 					? thread.exitCode
 					: (this.cpu.eax >>> 0);
-		this.cpu.regs.set(savedRegs);
-		this.cpu.eip = savedEip;
-		this.cpu.eflags = savedEflags;
-		this.cpu.fsBase = savedFsBase;
+		this.restoreCpuContext(savedCtx);
 		this.cpu.halted = savedHalted || this.win32.exited;
 		return retVal;
 	}
 
 	private async pumpSuspendedGuiThread(maxInstructions: number, deadline: number): Promise<void> {
 		const state = this.suspendedGuiThread;
-		if (!state) return;
+		if (!state || state.thread.running) return;
 
-		const savedRegs = new Uint32Array(this.cpu.regs);
-		const savedEip = this.cpu.eip;
-		const savedEflags = this.cpu.eflags;
-		const savedFsBase = this.cpu.fsBase;
+		const savedCtx = this.captureCpuContext();
 		const savedHalted = this.cpu.halted;
+		const prevTid = this.threads.getCurrentTid();
 
-		this.cpu.regs.set(state.regs);
-		this.cpu.eip = state.eip;
-		this.cpu.eflags = state.eflags;
-		this.cpu.fsBase = state.fsBase;
+		state.thread.running = true;
+		this.restoreCpuContext(state.ctx);
+		this.threads.setCurrentTid(state.thread.tid);
 		this.cpu.halted = false;
 
 		this.win32.callbackDepth++;
@@ -2113,10 +2143,7 @@ export class X86HleKernel {
 				this.suspendedGuiThread = null;
 				this.win32.hasSuspendedGuiThread = false;
 			} else {
-				state.regs.set(this.cpu.regs);
-				state.eip = this.cpu.eip;
-				state.eflags = this.cpu.eflags;
-				state.fsBase = this.cpu.fsBase;
+				state.ctx = this.captureCpuContext();
 				// The GUI thread yielded to wait for messages, but the main thread may still
 				// have background work (e.g. dxdiag.exe gathering system/DirectX data).
 				this.win32.waitingForMessage = false;
@@ -2124,10 +2151,9 @@ export class X86HleKernel {
 		} finally {
 			this.win32.inCooperativeThread = prevInThread;
 			this.win32.callbackDepth--;
-			this.cpu.regs.set(savedRegs);
-			this.cpu.eip = savedEip;
-			this.cpu.eflags = savedEflags;
-			this.cpu.fsBase = savedFsBase;
+			state.thread.running = false;
+			this.threads.setCurrentTid(prevTid);
+			this.restoreCpuContext(savedCtx);
 			this.cpu.halted = savedHalted || this.win32.exited;
 		}
 	}

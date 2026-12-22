@@ -494,6 +494,10 @@ test('crtRuntime: heap, _aligned_malloc, _initterm, onexit tables, getenv/putenv
 	const aligned = await callCdecl('_aligned_malloc', [100, 64]);
 	assert.notEqual(aligned, 0);
 	assert.equal(aligned & 63, 0, 'pointer must be 64-byte aligned');
+	// MSVC stores the raw malloc pointer at [aligned - 4] so callers can pass it to _msize.
+	const rawBackPtr = mem.readU32((aligned - 4) >>> 0);
+	assert.notEqual(rawBackPtr, 0, '[aligned - 4] must store the raw heap pointer');
+	assert.ok((await callCdecl('_msize', [rawBackPtr])) >= 100 + 64 + 4);
 	assert.equal(await callCdecl('_aligned_msize', [aligned, 64, 0]), 100);
 	await callCdecl('_aligned_free', [aligned]);
 

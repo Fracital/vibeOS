@@ -1617,6 +1617,42 @@ export class MsvcrtStdio {
 				return true;
 			}
 
+			case '_libm_sse2_sin_precise':
+			case '_libm_sse2_cos_precise':
+			case '_libm_sse2_tan_precise':
+			case '_libm_sse2_asin_precise':
+			case '_libm_sse2_acos_precise':
+			case '_libm_sse2_atan_precise':
+			case '_libm_sse2_exp_precise':
+			case '_libm_sse2_log_precise':
+			case '_libm_sse2_log10_precise':
+			case '_libm_sse2_sqrt_precise': {
+				const x = cpu.xmmF64[0];
+				let r = 0;
+				if (fn === '_libm_sse2_sin_precise') r = Math.sin(x);
+				else if (fn === '_libm_sse2_cos_precise') r = Math.cos(x);
+				else if (fn === '_libm_sse2_tan_precise') r = Math.tan(x);
+				else if (fn === '_libm_sse2_asin_precise') r = Math.asin(x);
+				else if (fn === '_libm_sse2_acos_precise') r = Math.acos(x);
+				else if (fn === '_libm_sse2_atan_precise') r = Math.atan(x);
+				else if (fn === '_libm_sse2_exp_precise') r = Math.exp(x);
+				else if (fn === '_libm_sse2_log_precise') r = Math.log(x);
+				else if (fn === '_libm_sse2_log10_precise') r = Math.log10(x);
+				else if (fn === '_libm_sse2_sqrt_precise') r = Math.sqrt(x);
+				cpu.xmmF64[0] = r;
+				this.returnCdecl(cpu, cpu.eax);
+				return true;
+			}
+
+			case '_libm_sse2_pow_precise':
+			case '_libm_sse2_atan2_precise': {
+				const a = cpu.xmmF64[0];
+				const b = cpu.xmmF64[2];
+				cpu.xmmF64[0] = fn === '_libm_sse2_pow_precise' ? Math.pow(a, b) : Math.atan2(a, b);
+				this.returnCdecl(cpu, cpu.eax);
+				return true;
+			}
+
 			case 'modf': {
 				const x = this.mem.readF64((cpu.esp + 4) >>> 0);
 				const iptr = this.mem.readU32((cpu.esp + 12) >>> 0);
@@ -1846,93 +1882,8 @@ export class MsvcrtStdio {
 				}
 				const rawPath = isWide ? this.mem.readWString(pathPtr) : this.mem.readCString(pathPtr);
 				const modeStr = isWide ? this.mem.readWString(modePtr) : this.mem.readCString(modePtr);
-				const posixPath = await this.resolvePosixPath(rawPath);
-
-				const baseMode = modeStr.replace(/[bt]/g, '');
-				const isRead = baseMode.startsWith('r');
-				const isWrite = baseMode.startsWith('w');
-				const isAppend = baseMode.startsWith('a');
-				const hasPlus = baseMode.includes('+');
-
-				let data = new Uint8Array(0);
-				let size = 0;
-				let pos = 0;
-				let dirty = false;
-
-				const exists = await this.kernel.fs.exists(posixPath);
-				if (isRead) {
-					if (!exists) {
-						this.setErrno(ENOENT);
-						this.returnCdecl(cpu, 0);
-						return true;
-					}
-					const st = await this.kernel.fs.stat(posixPath);
-					if (st.isDirectory) {
-						this.setErrno(EACCES);
-						this.returnCdecl(cpu, 0);
-						return true;
-					}
-					const bytes = await this.kernel.fs.readFileBytes(posixPath);
-					data = new Uint8Array(bytes);
-					size = bytes.byteLength;
-					pos = 0;
-				} else if (isWrite) {
-					data = new Uint8Array(4096);
-					size = 0;
-					pos = 0;
-					dirty = true;
-				} else if (isAppend) {
-					if (exists) {
-						const bytes = await this.kernel.fs.readFileBytes(posixPath);
-						data = new Uint8Array(Math.max(4096, bytes.byteLength));
-						data.set(bytes);
-						size = bytes.byteLength;
-						pos = size;
-					} else {
-						data = new Uint8Array(4096);
-						size = 0;
-						pos = 0;
-						dirty = true;
-					}
-				} else {
-					this.setErrno(EINVAL);
-					this.returnCdecl(cpu, 0);
-					return true;
-				}
-
-				this.ensureIob();
-				let filePtr = existingFilePtr;
-				let fd: number;
-				if (isReopen && existingFilePtr !== 0 && this.streamsByPtr.has(existingFilePtr)) {
-					const oldStream = this.streamsByPtr.get(existingFilePtr)!;
-					await this.flushStream(oldStream);
-					fd = oldStream.fd;
-				} else {
-					filePtr = this.mem.heapAlloc(FILE_STRUCT_SIZE, true);
-					fd = this.nextFd++;
-					this.mem.writeU32(filePtr + 16, fd);
-				}
-
-				const stream: MsvcrtFileStream = {
-					filePtr,
-					fd,
-					kind: 'file',
-					posixPath,
-					readable: isRead || hasPlus,
-					writable: isWrite || isAppend || hasPlus,
-					append: isAppend,
-					data,
-					size,
-					pos,
-					eof: false,
-					error: false,
-					dirty,
-					ungetByte: -1,
-					mode: modeStr.includes('b') ? 0x8000 : 0x4000,
-				};
-				this.streamsByPtr.set(filePtr, stream);
-				this.streamsByFd.set(fd, stream);
-				this.returnCdecl(cpu, filePtr);
+				const filePtr = await this.openFileStream(rawPath, modeStr, existingFilePtr);
+				this.returnCdecl(cpu, filePtr >>> 0);
 				return true;
 			}
 
@@ -2834,21 +2785,31 @@ export class MsvcrtStdio {
 					this.returnCdecl(cpu, 0);
 					return true;
 				}
+				const want = maxLen - 1;
 				let written = 0;
-				while (written < maxLen - 1) {
-					let b: number;
-					if (stream.ungetByte >= 0) {
-						b = stream.ungetByte;
-						stream.ungetByte = -1;
-					} else if (stream.pos < stream.size) {
-						b = stream.data[stream.pos++];
+				let done = false;
+				if (want > 0 && stream.ungetByte >= 0) {
+					const b = stream.ungetByte;
+					stream.ungetByte = -1;
+					this.mem.writeU8(dstPtr, b);
+					written = 1;
+					if (b === 0x0a) done = true;
+				}
+				const rem = want - written;
+				if (!done && rem > 0) {
+					const start = stream.pos;
+					if (start < stream.size) {
+						const limit = Math.min(stream.size, start + rem);
+						const nl = stream.data.indexOf(0x0a, start);
+						const end = nl >= 0 && nl < limit ? nl + 1 : limit;
+						if (end > start) {
+							this.mem.writeBytes(dstPtr + written, stream.data.subarray(start, end));
+							stream.pos = end;
+							written += end - start;
+						}
 					} else {
 						stream.eof = true;
-						break;
 					}
-					this.mem.writeU8(dstPtr + written, b);
-					written++;
-					if (b === 0x0a) break;
 				}
 				if (written === 0) {
 					this.returnCdecl(cpu, 0);
@@ -4249,5 +4210,96 @@ export class MsvcrtStdio {
 			default:
 				return false;
 		}
+	}
+
+	getStreamByPtr(filePtr: number): MsvcrtFileStream | undefined {
+		return this.streamsByPtr.get(filePtr >>> 0);
+	}
+
+	async openFileStream(rawPath: string, modeStr: string, existingFilePtr = 0): Promise<number> {
+		const posixPath = await this.resolvePosixPath(rawPath);
+
+		const baseMode = modeStr.replace(/[bt]/g, '');
+		const isRead = baseMode.startsWith('r');
+		const isWrite = baseMode.startsWith('w');
+		const isAppend = baseMode.startsWith('a');
+		const hasPlus = baseMode.includes('+');
+
+		let data = new Uint8Array(0);
+		let size = 0;
+		let pos = 0;
+		let dirty = false;
+
+		const exists = await this.kernel.fs.exists(posixPath);
+		if (isRead) {
+			if (!exists) {
+				this.setErrno(ENOENT);
+				return 0;
+			}
+			const st = await this.kernel.fs.stat(posixPath);
+			if (st.isDirectory) {
+				this.setErrno(EACCES);
+				return 0;
+			}
+			const bytes = await this.kernel.fs.readFileBytes(posixPath);
+			data = new Uint8Array(bytes);
+			size = bytes.byteLength;
+			pos = 0;
+		} else if (isWrite) {
+			data = new Uint8Array(4096);
+			size = 0;
+			pos = 0;
+			dirty = true;
+		} else if (isAppend) {
+			if (exists) {
+				const bytes = await this.kernel.fs.readFileBytes(posixPath);
+				data = new Uint8Array(Math.max(4096, bytes.byteLength));
+				data.set(bytes);
+				size = bytes.byteLength;
+				pos = size;
+			} else {
+				data = new Uint8Array(4096);
+				size = 0;
+				pos = 0;
+				dirty = true;
+			}
+		} else {
+			this.setErrno(EINVAL);
+			return 0;
+		}
+
+		this.ensureIob();
+		let filePtr = existingFilePtr;
+		let fd: number;
+		if (existingFilePtr !== 0 && this.streamsByPtr.has(existingFilePtr)) {
+			const oldStream = this.streamsByPtr.get(existingFilePtr)!;
+			await this.flushStream(oldStream);
+			fd = oldStream.fd;
+		} else {
+			filePtr = this.mem.heapAlloc(FILE_STRUCT_SIZE, true);
+			fd = this.nextFd++;
+			this.mem.writeU32(filePtr + 16, fd);
+		}
+
+		const stream: MsvcrtFileStream = {
+			filePtr,
+			fd,
+			kind: 'file',
+			posixPath,
+			readable: isRead || hasPlus,
+			writable: isWrite || isAppend || hasPlus,
+			append: isAppend,
+			data,
+			size,
+			pos,
+			eof: false,
+			error: false,
+			dirty,
+			ungetByte: -1,
+			mode: modeStr.includes('b') ? 0x8000 : 0x4000,
+		};
+		this.streamsByPtr.set(filePtr, stream);
+		this.streamsByFd.set(fd, stream);
+		return filePtr;
 	}
 }

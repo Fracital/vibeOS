@@ -581,16 +581,6 @@ impl<'a> CoverageWalker<'a> {
     }
 }
 
-#[inline(always)]
-fn column_lit(alpha: &[u8], w: usize, h: usize, x: usize, y: usize) -> bool {
-    (y > 0 && alpha[(y - 1) * w + x] != 0) || (y + 1 < h && alpha[(y + 1) * w + x] != 0)
-}
-
-#[inline(always)]
-fn row_lit(alpha: &[u8], w: usize, x: usize, y: usize) -> bool {
-    (x > 0 && alpha[y * w + x - 1] != 0) || (x + 1 < w && alpha[y * w + x + 1] != 0)
-}
-
 fn apply_dropout_control(cov: &[f32], alpha: &mut [u8], w: usize, h: usize) {
     for y in 0..h {
         let row = y * w;
@@ -600,6 +590,7 @@ fn apply_dropout_control(cov: &[f32], alpha: &mut [u8], w: usize, h: usize) {
                 x += 1;
                 continue;
             }
+            let run_start = x;
             let mut best = x;
             let mut any = false;
             let mut sum = 0.0f64;
@@ -614,7 +605,8 @@ fn apply_dropout_control(cov: &[f32], alpha: &mut [u8], w: usize, h: usize) {
                 }
                 x += 1;
             }
-            if !any && sum >= 0.3 && !column_lit(alpha, w, h, best, y) {
+            let run_len = x - run_start;
+            if !any && run_len <= 3 && sum >= 0.3 {
                 alpha[row + best] = 255;
             }
         }
@@ -626,6 +618,7 @@ fn apply_dropout_control(cov: &[f32], alpha: &mut [u8], w: usize, h: usize) {
                 y += 1;
                 continue;
             }
+            let run_start = y;
             let mut best = y;
             let mut any = false;
             let mut sum = 0.0f64;
@@ -640,7 +633,8 @@ fn apply_dropout_control(cov: &[f32], alpha: &mut [u8], w: usize, h: usize) {
                 }
                 y += 1;
             }
-            if !any && sum >= 0.3 && !row_lit(alpha, w, x, best) {
+            let run_len = y - run_start;
+            if !any && run_len <= 3 && sum >= 0.3 {
                 alpha[best * w + x] = 255;
             }
         }

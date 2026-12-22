@@ -227,6 +227,30 @@ test('libEGL.dll + libGLESv2.dll: full ANGLE lifecycle renders exact RGBA pixels
 	callStdcall('libGLESv2.dll', 'glGetIntegerv', [GL_MAX_TEXTURE_SIZE, maxTexOut]);
 	assert.equal(mem.readU32(maxTexOut), 8192);
 
+	// Object generators, shader/program queries, framebuffer completeness, and arity-checked stubs
+	const idsBuf = mem.heapAlloc(8, true);
+	callStdcall('libGLESv2.dll', 'glGenFramebuffers', [2, idsBuf]);
+	const fbo1 = mem.readU32(idsBuf);
+	const fbo2 = mem.readU32(idsBuf + 4);
+	assert.ok(fbo1 > 0 && fbo2 > fbo1);
+	assert.equal(callStdcall('libGLESv2.dll', 'glIsFramebuffer', [fbo1]), 1);
+	assert.equal(callStdcall('libGLESv2.dll', 'glIsFramebuffer', [0]), 0);
+	assert.equal(callStdcall('libGLESv2.dll', 'glCheckFramebufferStatus', [0x8d40]), 0x8cd5);
+	const shader = callStdcall('libGLESv2.dll', 'glCreateShader', [0x8b31]);
+	const prog = callStdcall('libGLESv2.dll', 'glCreateProgram', []);
+	assert.ok(shader > 0 && prog > 0);
+	const statusOut = mem.heapAlloc(4, true);
+	callStdcall('libGLESv2.dll', 'glGetShaderiv', [shader, 0x8b81, statusOut]);
+	assert.equal(mem.readU32(statusOut), 1);
+	callStdcall('libGLESv2.dll', 'glGetProgramiv', [prog, 0x8b82, statusOut]);
+	assert.equal(mem.readU32(statusOut), 1);
+	const rangeOut = mem.heapAlloc(8, true);
+	const precOut = mem.heapAlloc(4, true);
+	callStdcall('libGLESv2.dll', 'glGetShaderPrecisionFormat', [0x8b30, 0x8df2, rangeOut, precOut]);
+	assert.equal(mem.readU32(rangeOut), 127);
+	assert.equal(mem.readU32(precOut), 23);
+	callStdcall('libGLESv2.dll', 'glTexParameteri', [0x0de1, 0x2801, 0x2601]);
+
 	// Clear to exact RGBA (34, 136, 204, 255) and swap
 	callStdcall('libGLESv2.dll', 'glClearColor', [
 		f32Bits(34 / 255),

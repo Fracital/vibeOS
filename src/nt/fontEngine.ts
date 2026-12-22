@@ -1817,6 +1817,7 @@ function applyDropoutControl(cov: Float32Array, alpha: Uint8Array, w: number, h:
 				x++;
 				continue;
 			}
+			const runStart = x;
 			let best = x;
 			let any = false;
 			let sum = 0;
@@ -1827,7 +1828,8 @@ function applyDropoutControl(cov: Float32Array, alpha: Uint8Array, w: number, h:
 				if (v > cov[y * w + best]) best = x;
 				x++;
 			}
-			if (!any && sum >= 0.3 && !columnLit(alpha, w, h, best, y)) alpha[y * w + best] = 255;
+			const runLen = x - runStart;
+			if (!any && runLen <= 3 && sum >= 0.3) alpha[y * w + best] = 255;
 		}
 	}
 	for (let x = 0; x < w; x++) {
@@ -1837,6 +1839,7 @@ function applyDropoutControl(cov: Float32Array, alpha: Uint8Array, w: number, h:
 				y++;
 				continue;
 			}
+			const runStart = y;
 			let best = y;
 			let any = false;
 			let sum = 0;
@@ -1847,17 +1850,10 @@ function applyDropoutControl(cov: Float32Array, alpha: Uint8Array, w: number, h:
 				if (v > cov[best * w + x]) best = y;
 				y++;
 			}
-			if (!any && sum >= 0.3 && !rowLit(alpha, w, x, best)) alpha[best * w + x] = 255;
+			const runLen = y - runStart;
+			if (!any && runLen <= 3 && sum >= 0.3) alpha[best * w + x] = 255;
 		}
 	}
-}
-
-function columnLit(alpha: Uint8Array, w: number, h: number, x: number, y: number): boolean {
-	return (y > 0 && alpha[(y - 1) * w + x] !== 0) || (y + 1 < h && alpha[(y + 1) * w + x] !== 0);
-}
-
-function rowLit(alpha: Uint8Array, w: number, x: number, y: number): boolean {
-	return (x > 0 && alpha[y * w + x - 1] !== 0) || (x + 1 < w && alpha[y * w + x + 1] !== 0);
 }
 
 export function bitmapGlyphToRaster(g: BitmapGlyph, scale: number, embolden: number, shear: number): RasterGlyph {

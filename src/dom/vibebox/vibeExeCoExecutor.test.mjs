@@ -38,6 +38,33 @@ registerHooks({
 
 globalThis.window ??= globalThis;
 globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
+if (typeof globalThis.localStorage === 'undefined') {
+	const store = new Map();
+	globalThis.localStorage = {
+		getItem: (k) => (store.has(k) ? store.get(k) : null),
+		setItem: (k, v) => {
+			store.set(String(k), String(v));
+		},
+		removeItem: (k) => {
+			store.delete(k);
+		},
+		clear: () => {
+			store.clear();
+		},
+	};
+}
+
+function withForcedX86(fn) {
+	const prev = globalThis.localStorage.getItem('vibebox.forceX86Emulation');
+	globalThis.localStorage.setItem('vibebox.forceX86Emulation', '1');
+	const restore = () => {
+		if (prev === null) globalThis.localStorage.removeItem('vibebox.forceX86Emulation');
+		else globalThis.localStorage.setItem('vibebox.forceX86Emulation', prev);
+	};
+	return Promise.resolve()
+		.then(fn)
+		.finally(restore);
+}
 
 const {
 	VibeExeCoExecutor,
@@ -330,24 +357,26 @@ test('VibeNativeWinSession wires WASM poll_exe_events and set_exe_surface into r
 			};
 		};
 
-		const pid = await session.launchNativeCommand('notepad.exe');
-		assert.equal(pid, 101);
-		await new Promise((r) => setTimeout(r, 10));
+		await withForcedX86(async () => {
+			const pid = await session.launchNativeCommand('notepad.exe');
+			assert.equal(pid, 101);
+			await new Promise((r) => setTimeout(r, 10));
 
-		assert.equal(typeof emitFrame, 'function');
-		const frame = new Uint8Array(2 * 2 * 4);
-		frame.set([0xde, 0xad, 0xbe, 0xff], 0);
-		emitFrame(frame, 2, 2);
+			assert.equal(typeof emitFrame, 'function');
+			const frame = new Uint8Array(2 * 2 * 4);
+			frame.set([0xde, 0xad, 0xbe, 0xff], 0);
+			emitFrame(frame, 2, 2);
 
-		assert.equal(setSurfaceCalls.length, 1);
-		assert.deepEqual(setSurfaceCalls[0], {
-			winId: 3,
-			w: 2,
-			h: 2,
-			firstPixel: [0xde, 0xad, 0xbe, 0xff],
+			assert.equal(setSurfaceCalls.length, 1);
+			assert.deepEqual(setSurfaceCalls[0], {
+				winId: 3,
+				w: 2,
+				h: 2,
+				firstPixel: [0xde, 0xad, 0xbe, 0xff],
+			});
+			assert.ok(renderCalls >= 2, 'expected repaint after setExeSurface');
+			assert.ok(putImageCalls >= 2, 'expected canvas putImageData after setExeSurface');
 		});
-		assert.ok(renderCalls >= 2, 'expected repaint after setExeSurface');
-		assert.ok(putImageCalls >= 2, 'expected canvas putImageData after setExeSurface');
 
 		await session.stop();
 		assert.equal(backendDisposed, true);
@@ -391,10 +420,9 @@ test('msedge.exe and all core Windows EXEs are registered as PROVISIONAL_FAKE_IM
 	// Unknown Windows EXEs are also assumed provisional fake until verified.
 	assert.equal(isProvisionalFakeImpl('some_unverified_app.exe'), true);
 
-	// msedge.exe resolves cleanly through fallback bundles when no msedge .vab is present yet.
+	// Built-in Windows EXEs (such as msedge.exe) must never be hijacked into fake vapp-* replacement bundles.
 	const edgeResolved = resolveExeBundle('msedge.exe', undefined, 'win10', realBundleIndex);
-	assert.ok(edgeResolved, 'expected fallback bundle resolution for msedge.exe');
-	assert.equal(edgeResolved.bundleKey, 'vapp-internet-explorer@win2k');
+	assert.equal(edgeResolved, null, 'msedge.exe must not be hijacked into vapp-internet-explorer@win2k');
 });
 
 test('strict-parity mode fires VibeDosBugCheck 0x000000E7 on UI/API/state divergence, supports push-past, and ranks routines', () => {
@@ -619,8 +647,13 @@ test('real-EXE primary path normalizes Rust pointer action, Set-1 scancodes, and
 		'iexplore.exe',
 		'cmd.exe',
 	];
+	const unbundledBuiltins = new Set(['explorer.exe', 'iexplore.exe', 'msedge.exe']);
 	for (const exe of coreExes) {
 		const res = resolveExeBundle(exe, undefined, 'winxp', realBundleIndex);
+		if (unbundledBuiltins.has(exe)) {
+			assert.equal(res, null, `${exe} must not be hijacked into a vapp-* bundle`);
+			continue;
+		}
 		assert.ok(res, `expected real .vab bundle for ${exe}`);
 		const diskPath = join(publicDir, res.entry.url.replace(/^\/+/, ''));
 		assert.equal(existsSync(diskPath), true, `missing .vab on disk for ${exe}: ${diskPath}`);
@@ -672,19 +705,22 @@ test('dwm.exe stays Rust compositor primary while explorer.exe and all user EXEs
 		},
 	});
 
-	// Open event for dwm.exe must NOT spawn an x86 worker.
-	coExec.handleEvent({ type: 'open', winId: 102, exe: 'dwm.exe', edition: 'win11', width: 1024, height: 768 });
-	await new Promise((r) => setTimeout(r, 10));
-	assert.deepEqual(spawned, []);
-	assert.equal(coExec.getActiveSessions().size, 0);
+	await withForcedX86(async () => {
+		// Open event for dwm.exe must NOT spawn an x86 worker.
+		coExec.handleEvent({ type: 'open', winId: 102, exe: 'dwm.exe', edition: 'win11', width: 1024, height: 768 });
+		await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(spawned, []);
+		assert.equal(coExec.getActiveSessions().size, 0);
 
-	// Open events for explorer.exe, notepad.exe, and calc.exe spawn real x86 workers as primary.
-	coExec.handleEvent({ type: 'open', winId: 101, exe: 'explorer.exe', edition: 'winxp', width: 800, height: 560 });
-	coExec.handleEvent({ type: 'open', winId: 103, exe: 'notepad.exe', edition: 'winxp', width: 640, height: 480 });
-	coExec.handleEvent({ type: 'open', winId: 104, exe: 'calc.exe', edition: 'winxp', width: 320, height: 300 });
-	await new Promise((r) => setTimeout(r, 20));
-	assert.deepEqual(spawned, ['explorer.exe', 'notepad.exe', 'calc.exe']);
-	assert.equal(coExec.getActiveSessions().size, 3);
+		// Open events for inbox-bundled notepad.exe and calc.exe spawn real x86 workers when forced.
+		// explorer.exe has no inbox bundle and is never hijacked into vapp-explorer@winxp.
+		coExec.handleEvent({ type: 'open', winId: 101, exe: 'explorer.exe', edition: 'winxp', width: 800, height: 560 });
+		coExec.handleEvent({ type: 'open', winId: 103, exe: 'notepad.exe', edition: 'winxp', width: 640, height: 480 });
+		coExec.handleEvent({ type: 'open', winId: 104, exe: 'calc.exe', edition: 'winxp', width: 320, height: 300 });
+		await new Promise((r) => setTimeout(r, 20));
+		assert.deepEqual(spawned, ['notepad.exe', 'calc.exe']);
+		assert.equal(coExec.getActiveSessions().size, 3);
+	});
 
 	coExec.dispose();
 });
@@ -753,17 +789,22 @@ test('all 22 core Windows EXEs resolve to real .vab bundles cross-compatible acr
 		'spider.exe',
 		'freecell.exe',
 	];
+	const unbundledBuiltins = new Set(['explorer.exe', 'iexplore.exe', 'msedge.exe']);
 	for (const edition of ['winxp', 'win7', 'win81', 'win10', 'win11']) {
 		for (const exe of all22) {
 			const resolved = resolveExeBundle(exe, undefined, edition, realBundleIndex);
+			if (unbundledBuiltins.has(exe)) {
+				assert.equal(resolved, null, `${exe} on ${edition} must not be hijacked into a vapp-* bundle`);
+				continue;
+			}
 			assert.ok(resolved, `expected real .vab bundle for ${exe} on ${edition}`);
 			const diskPath = join(publicDir, resolved.entry.url.replace(/^\/+/, ''));
 			assert.equal(existsSync(diskPath), true, `missing .vab on disk for ${exe} on ${edition}: ${diskPath}`);
 		}
 	}
 	assert.equal(
-		resolveExeBundle('msedge.exe', undefined, 'win11', realBundleIndex)?.bundleKey,
-		'vapp-internet-explorer@win2k',
+		resolveExeBundle('msedge.exe', undefined, 'win11', realBundleIndex),
+		null,
 	);
 	assert.equal(
 		resolveExeBundle('powershell.exe', undefined, 'win10', realBundleIndex)?.bundleKey,
@@ -849,40 +890,42 @@ test('cross-edition fallback .vab propagates active guest edition and GetSysColo
 	assert.equal(compatProfileForEdition('win10'), 'win10');
 	assert.equal(compatProfileForEdition('win11'), 'win11');
 
-	// 2. Booting a WinXP fallback bundle (vapp-mspaint@winxp) inside Win11/Win8.1/Win7/Win98/Win3.1
+	// 2. Booting a WinXP inbox bundle (winxp-mspaint@winxp) inside Win11/Win8.1/Win7/Win98/Win3.1
 	// passes the ACTIVE guest edition (not the bundle's winxp targetEdition) to spawnBackend.
 	const mockIndex = {
 		version: 1,
 		bundles: {
-			'vapp-mspaint@winxp': {
-				id: 'vapp-mspaint',
+			'winxp-mspaint@winxp': {
+				id: 'winxp-mspaint',
 				os: 'winxp',
 				exe: 'mspaint.exe',
-				url: '/app-bundles/vapp-mspaint@winxp.vab',
+				url: '/app-bundles/winxp-mspaint@winxp.vab',
 				size: 1024,
 			},
 		},
 	};
-	for (const guestEd of ['win31', 'win95', 'win98', 'win7', 'win81', 'win10', 'win11']) {
-		let captured = null;
-		const coexec = new VibeExeCoExecutor({
-			edition: guestEd,
-			onSurface: () => {},
-			loadBundleIndex: async () => mockIndex,
-			spawnBackend: async (req) => {
-				captured = req;
-				return { sendPointer() {}, sendKey() {}, resize() {}, dispose() {} };
-			},
-		});
-		coexec.handleEvent({ type: 'open', winId: 77, exe: 'mspaint.exe' });
-		await new Promise((r) => setTimeout(r, 15));
-		assert.ok(captured, `spawnBackend must fire for ${guestEd}`);
-		assert.equal(captured.resolved.bundleKey, 'vapp-mspaint@winxp');
-		assert.equal(captured.resolved.targetEdition, 'winxp');
-		assert.equal(captured.guestEdition, guestEd, `guestEdition must stay ${guestEd}`);
-		assert.equal(captured.event.edition, guestEd, `event.edition must stay ${guestEd}`);
-		coexec.dispose();
-	}
+	await withForcedX86(async () => {
+		for (const guestEd of ['win31', 'win95', 'win98', 'win7', 'win81', 'win10', 'win11']) {
+			let captured = null;
+			const coexec = new VibeExeCoExecutor({
+				edition: guestEd,
+				onSurface: () => {},
+				loadBundleIndex: async () => mockIndex,
+				spawnBackend: async (req) => {
+					captured = req;
+					return { sendPointer() {}, sendKey() {}, resize() {}, dispose() {} };
+				},
+			});
+			coexec.handleEvent({ type: 'open', winId: 77, exe: 'mspaint.exe' });
+			await new Promise((r) => setTimeout(r, 15));
+			assert.ok(captured, `spawnBackend must fire for ${guestEd}`);
+			assert.equal(captured.resolved.bundleKey, 'winxp-mspaint@winxp');
+			assert.equal(captured.resolved.targetEdition, 'winxp');
+			assert.equal(captured.guestEdition, guestEd, `guestEdition must stay ${guestEd}`);
+			assert.equal(captured.event.edition, guestEd, `event.edition must stay ${guestEd}`);
+			coexec.dispose();
+		}
+	});
 
 	// 3. GdiEngine.setCompatProfile emits era-authentic GetSysColor values for every Windows era.
 	const { GdiEngine } = await import('../../nt/x86hle/gdi.ts');

@@ -574,12 +574,14 @@ async function loadV86Constructor(backend: V86Backend = 'v86'): Promise<V86Const
 			const ctor = getGlobalCtor();
 			if (ctor) finishOk(ctor);
 		}, 50);
+		(pollTimer as unknown as { unref?: () => void }).unref?.();
 
 		timeoutTimer = setTimeout(() => {
 			const ctor = getGlobalCtor();
 			if (ctor) finishOk(ctor);
 			else finishErr(`Timed out waiting for ${V86_LIB_URL} to initialize`);
 		}, V86_SCRIPT_LOAD_TIMEOUT_MS);
+		(timeoutTimer as unknown as { unref?: () => void }).unref?.();
 
 		if (existingScript) {
 			existingScript.addEventListener('load', onLoad, { once: true });

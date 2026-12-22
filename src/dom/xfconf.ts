@@ -949,7 +949,7 @@ export class XfconfStore {
 		try{
 			if(typeof localStorage !== 'undefined')localStorage.setItem(panelLayoutMigrationKey,'1');
 		}catch { /* without storage every load starts from the defaults anyway */ }
-		if(typeof window !== 'undefined')window.addEventListener('storage',this.onStorage);
+		if(typeof window !== 'undefined' && typeof window.addEventListener === 'function')window.addEventListener('storage',this.onStorage);
 	}
 	private readStorage(): string | null {
 		try{

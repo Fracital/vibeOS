@@ -761,7 +761,7 @@ export class Win32PipeManager {
 		return serverHandle;
 	}
 
-	connectNamedPipe(handle: number): boolean {
+	connectNamedPipe(handle: number, hasOverlapped = false): boolean {
 		const rec = this.handles.get(handle >>> 0);
 		if (!rec || rec.kind !== 'named-server') {
 			this.lastError = ERROR_INVALID_HANDLE;
@@ -777,6 +777,13 @@ export class Win32PipeManager {
 			inst.state = 'listening';
 			inst.serverToClient.clear();
 			inst.clientToServer.clear();
+		}
+		if (hasOverlapped && (inst.openMode & FILE_FLAG_OVERLAPPED) !== 0) {
+			// Overlapped ConnectNamedPipe waits asynchronously for a client; returning TRUE immediately
+			// makes Qt QLocalServer spin creating/connecting pipes in a tight loop.
+			inst.state = 'listening';
+			this.lastError = 997; // ERROR_IO_PENDING
+			return false;
 		}
 		if (inst.serverWaitMode === PIPE_NOWAIT) {
 			this.lastError = ERROR_PIPE_LISTENING;
@@ -1548,8 +1555,11 @@ export class Win32PipeManager {
 
 			case 'ConnectNamedPipe': {
 				const hNamedPipe = readArg(cpu, 0);
-				// lpOverlapped = arg 1
-				const ok = this.connectNamedPipe(hNamedPipe);
+				const lpOverlapped = readArg(cpu, 1);
+				const ok = this.connectNamedPipe(hNamedPipe, lpOverlapped !== 0);
+				if (!ok && this.lastError === 997 && lpOverlapped !== 0) {
+					mem.writeU32(lpOverlapped, 0x0000_0103); // STATUS_PENDING for GetOverlappedResult
+				}
 				this.setError(this.lastError, mem);
 				returnStdcall(cpu, ok ? 1 : 0, 2);
 				return true;

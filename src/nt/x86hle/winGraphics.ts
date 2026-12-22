@@ -4541,6 +4541,7 @@ export class Win32GraphicsEngine {
 		factory: number;
 		adapter: number;
 		swapChain: number;
+		device: number;
 	} {
 		const dxgiObj = [
 			'QueryInterface',
@@ -4562,6 +4563,14 @@ export class Win32GraphicsEngine {
 			'IsCurrent',
 		];
 		const adapterMethods = [...dxgiObj, 'EnumOutputs', 'GetDesc', 'CheckInterfaceSupport'];
+		const deviceMethods = [
+			...dxgiObj,
+			'GetAdapter',
+			'CreateSurface',
+			'QueryResourceResidency',
+			'SetGPUThreadPriority',
+			'GetGPUThreadPriority',
+		];
 		const swapChainMethods = [
 			...dxgiObj,
 			'GetDevice',
@@ -4580,6 +4589,7 @@ export class Win32GraphicsEngine {
 			factory: this.registerComVtable(mem, 'dxgi.dll', 'IDXGIFactory', factoryMethods),
 			adapter: this.registerComVtable(mem, 'dxgi.dll', 'IDXGIAdapter', adapterMethods),
 			swapChain: this.registerComVtable(mem, 'dxgi.dll', 'IDXGISwapChain', swapChainMethods),
+			device: this.registerComVtable(mem, 'dxgi.dll', 'IDXGIDevice', deviceMethods),
 		};
 	}
 
@@ -4868,7 +4878,8 @@ export class Win32GraphicsEngine {
 			}
 			case 'IDXGIFactory::QueryInterface':
 			case 'IDXGIAdapter::QueryInterface':
-			case 'IDXGISwapChain::QueryInterface': {
+			case 'IDXGISwapChain::QueryInterface':
+			case 'IDXGIDevice::QueryInterface': {
 				const self = readArg(cpu, 0);
 				const ppv = readArg(cpu, 2);
 				if (ppv !== 0) mem.writeU32(ppv, self);
@@ -4877,14 +4888,35 @@ export class Win32GraphicsEngine {
 			}
 			case 'IDXGIFactory::AddRef':
 			case 'IDXGIAdapter::AddRef':
-			case 'IDXGISwapChain::AddRef': {
+			case 'IDXGISwapChain::AddRef':
+			case 'IDXGIDevice::AddRef': {
 				returnStdcall(cpu, 2, 1);
 				return true;
 			}
 			case 'IDXGIFactory::Release':
 			case 'IDXGIAdapter::Release':
-			case 'IDXGISwapChain::Release': {
+			case 'IDXGISwapChain::Release':
+			case 'IDXGIDevice::Release': {
 				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'IDXGIDevice::GetAdapter': {
+				const ppAdapter = readArg(cpu, 1);
+				const vt = this.ensureDxgiVtables(mem);
+				const addr = this.allocComObject(mem, vt.adapter);
+				this.dxgiAdapters.set(addr, { addr, refCount: 1 });
+				if (ppAdapter !== 0) mem.writeU32(ppAdapter, addr);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDXGIDevice::SetGPUThreadPriority': {
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDXGIDevice::GetGPUThreadPriority': {
+				const pPriority = readArg(cpu, 1);
+				if (pPriority !== 0) mem.writeU32(pPriority, 0);
+				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
 			case 'IDXGIFactory::EnumAdapters':
@@ -4925,6 +4957,39 @@ export class Win32GraphicsEngine {
 					mem.writeU32(pDesc + 272, 256 * 1024 * 1024); // DedicatedVideoMemory
 				}
 				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDXGIAdapter::EnumOutputs': {
+				// (this, Output, ppOutput)
+				const ppOut = readArg(cpu, 2);
+				if (ppOut !== 0) mem.writeU32(ppOut, 0);
+				returnStdcall(cpu, DXGI_ERROR_NOT_FOUND, 3);
+				return true;
+			}
+			case 'IDXGIAdapter::GetParent': {
+				// (this, riid, ppParent) -> IDXGIFactory
+				const ppParent = readArg(cpu, 2);
+				const vt = this.ensureDxgiVtables(mem);
+				const addr = this.allocComObject(mem, vt.factory);
+				if (ppParent !== 0) mem.writeU32(ppParent, addr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDXGIDevice::GetParent': {
+				// (this, riid, ppParent) -> IDXGIAdapter
+				const ppParent = readArg(cpu, 2);
+				const vt = this.ensureDxgiVtables(mem);
+				const addr = this.allocComObject(mem, vt.adapter);
+				this.dxgiAdapters.set(addr, { addr, refCount: 1 });
+				if (ppParent !== 0) mem.writeU32(ppParent, addr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDXGIAdapter::CheckInterfaceSupport': {
+				// (this, InterfaceName, pUMDVersion)
+				const pVer = readArg(cpu, 2);
+				if (pVer !== 0) mem.zero(pVer, 8);
+				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
 			case 'IDXGISwapChain::Present': {
@@ -4972,9 +5037,23 @@ export class Win32GraphicsEngine {
 				if (
 					fn.startsWith('IDXGIFactory::') ||
 					fn.startsWith('IDXGIAdapter::') ||
+					fn.startsWith('IDXGIDevice::') ||
 					fn.startsWith('IDXGISwapChain::')
 				) {
-					returnStdcall(cpu, S_OK, 2);
+					const dxgiArity: Record<string, number> = {
+						QueryInterface: 3, AddRef: 1, Release: 1,
+						SetPrivateData: 4, SetPrivateDataInterface: 3, GetPrivateData: 4, GetParent: 3,
+						EnumAdapters: 3, EnumAdapters1: 3, MakeWindowAssociation: 3, GetWindowAssociation: 2,
+						CreateSwapChain: 4, CreateSoftwareAdapter: 3, IsCurrent: 1,
+						EnumOutputs: 3, GetDesc: 2, CheckInterfaceSupport: 3,
+						GetAdapter: 2, CreateSurface: 6, QueryResourceResidency: 4,
+						SetGPUThreadPriority: 2, GetGPUThreadPriority: 2,
+						GetDevice: 3, Present: 3, GetBuffer: 4, SetFullscreenState: 3,
+						GetFullscreenState: 3, ResizeBuffers: 6, ResizeTarget: 2,
+						GetContainingOutput: 2, GetFrameStatistics: 2, GetLastPresentCount: 2,
+					};
+					const method = fn.slice(fn.indexOf('::') + 2);
+					returnStdcall(cpu, S_OK, dxgiArity[method] ?? 1);
 					return true;
 				}
 				return false;
@@ -5327,6 +5406,96 @@ export class Win32GraphicsEngine {
 				returnStdcall(cpu, 0, 3);
 				return true;
 			}
+			case 'ID3D11Device::GetFeatureLevel': {
+				returnStdcall(cpu, D3D_FEATURE_LEVEL_11_0, 1);
+				return true;
+			}
+			case 'ID3D11Device::GetCreationFlags': {
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'ID3D11Device::GetDeviceRemovedReason': {
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+			case 'ID3D11Device::GetImmediateContext': {
+				const dev = this.d3d11Devices.get(readArg(cpu, 0));
+				const ppCtx = readArg(cpu, 1);
+				if (ppCtx !== 0) mem.writeU32(ppCtx, dev ? dev.contextAddr : 0);
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'ID3D11Device::CheckFormatSupport': {
+				const pSupport = readArg(cpu, 2);
+				if (pSupport !== 0) mem.writeU32(pSupport, 0xffff_ffff);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID3D11Device::CheckMultisampleQualityLevels': {
+				const sampleCount = readArg(cpu, 2) >>> 0;
+				const pLevels = readArg(cpu, 3);
+				if (pLevels !== 0) mem.writeU32(pLevels, sampleCount <= 4 ? 1 : 0);
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'ID3D11Device::CheckFeatureSupport': {
+				const pData = readArg(cpu, 2);
+				const dataSize = readArg(cpu, 3) >>> 0;
+				if (pData !== 0 && dataSize > 0) mem.zero(pData, dataSize);
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'ID3D11Device::CreateShaderResourceView':
+			case 'ID3D11Device::CreateUnorderedAccessView':
+			case 'ID3D11Device::CreateDepthStencilView':
+			case 'ID3D11Device::CreateTexture1D':
+			case 'ID3D11Device::CreateTexture3D': {
+				const ppOut = readArg(cpu, 3);
+				if (ppOut !== 0) {
+					const vt = this.ensureD3D11Vtables(mem);
+					mem.writeU32(ppOut, this.allocComObject(mem, vt.resource));
+				}
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'ID3D11Device::CreateBlendState':
+			case 'ID3D11Device::CreateDepthStencilState':
+			case 'ID3D11Device::CreateRasterizerState':
+			case 'ID3D11Device::CreateSamplerState':
+			case 'ID3D11Device::CreateQuery':
+			case 'ID3D11Device::CreatePredicate':
+			case 'ID3D11Device::CreateCounter': {
+				const ppOut = readArg(cpu, 2);
+				if (ppOut !== 0) {
+					const vt = this.ensureD3D11Vtables(mem);
+					mem.writeU32(ppOut, this.allocComObject(mem, vt.resource));
+				}
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID3D11Device::CreateInputLayout': {
+				const ppOut = readArg(cpu, 5);
+				if (ppOut !== 0) {
+					const vt = this.ensureD3D11Vtables(mem);
+					mem.writeU32(ppOut, this.allocComObject(mem, vt.resource));
+				}
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+			case 'ID3D11Device::CreateVertexShader':
+			case 'ID3D11Device::CreatePixelShader':
+			case 'ID3D11Device::CreateGeometryShader':
+			case 'ID3D11Device::CreateHullShader':
+			case 'ID3D11Device::CreateDomainShader':
+			case 'ID3D11Device::CreateComputeShader': {
+				const ppOut = readArg(cpu, 4);
+				if (ppOut !== 0) {
+					const vt = this.ensureD3D11Vtables(mem);
+					mem.writeU32(ppOut, this.allocComObject(mem, vt.resource));
+				}
+				returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
 			case 'ID3D11DeviceContext::Flush': {
 				returnStdcall(cpu, 0, 1);
 				return true;
@@ -5340,7 +5509,26 @@ export class Win32GraphicsEngine {
 					const method = fn.slice(fn.indexOf('::') + 2);
 					if (method === 'QueryInterface') {
 						const self = readArg(cpu, 0);
+						const riid = readArg(cpu, 1);
 						const ppv = readArg(cpu, 2);
+						if (fn.startsWith('ID3D11Device::') && riid !== 0) {
+							const d1 = mem.readU32(riid) >>> 0;
+							const d2 = mem.readU16(riid + 4) >>> 0;
+							const d3 = mem.readU16(riid + 6) >>> 0;
+							// IID_IDXGIDevice / IDXGIDevice1 / IDXGIDevice2 / IDXGIDevice3
+							if (
+								(d1 === 0x54ec77fa && d2 === 0x1377 && d3 === 0x44e6) ||
+								(d1 === 0x77db970f && d2 === 0x6276 && d3 === 0x48ba) ||
+								(d1 === 0x05008617 && d2 === 0xfbfd && d3 === 0x4051) ||
+								(d1 === 0x6007896c && d2 === 0x3244 && d3 === 0x4afd)
+							) {
+								const vt = this.ensureDxgiVtables(mem);
+								const dxgiDev = this.allocComObject(mem, vt.device);
+								if (ppv !== 0) mem.writeU32(ppv, dxgiDev);
+								returnStdcall(cpu, S_OK, 3);
+								return true;
+							}
+						}
 						if (ppv !== 0) mem.writeU32(ppv, self);
 						returnStdcall(cpu, S_OK, 3);
 						return true;
@@ -5353,7 +5541,60 @@ export class Win32GraphicsEngine {
 						returnStdcall(cpu, 0, 1);
 						return true;
 					}
-					returnStdcall(cpu, S_OK, 1);
+					const d3d11Arity: Record<string, number> = {
+						GetDevice: 2,
+						CreateBuffer: 4, CreateTexture1D: 4, CreateTexture2D: 4, CreateTexture3D: 4,
+						CreateShaderResourceView: 4, CreateUnorderedAccessView: 4,
+						CreateRenderTargetView: 4, CreateDepthStencilView: 4,
+						CreateInputLayout: 6,
+						CreateVertexShader: 5, CreateGeometryShader: 5,
+						CreateGeometryShaderWithStreamOutput: 10,
+						CreatePixelShader: 5, CreateHullShader: 5, CreateDomainShader: 5, CreateComputeShader: 5,
+						CreateClassLinkage: 2,
+						CreateBlendState: 3, CreateDepthStencilState: 3, CreateRasterizerState: 3,
+						CreateSamplerState: 3, CreateQuery: 3, CreatePredicate: 3, CreateCounter: 3,
+						CreateDeferredContext: 3, OpenSharedResource: 4,
+						CheckFormatSupport: 3, CheckMultisampleQualityLevels: 4, CheckCounterInfo: 2,
+						CheckCounter: 10, CheckFeatureSupport: 4,
+						GetPrivateData: 4, SetPrivateData: 4, SetPrivateDataInterface: 3,
+						GetFeatureLevel: 1, GetCreationFlags: 1, GetDeviceRemovedReason: 1,
+						GetImmediateContext: 2, SetExceptionMode: 2, GetExceptionMode: 1,
+						VSSetConstantBuffers: 4, PSSetShaderResources: 4, PSSetShader: 4, PSSetSamplers: 4,
+						VSSetShader: 4, DrawIndexed: 4, Draw: 3, Map: 6, Unmap: 3, PSSetConstantBuffers: 4,
+						IASetInputLayout: 2, IASetVertexBuffers: 6, IASetIndexBuffer: 4,
+						DrawIndexedInstanced: 6, DrawInstanced: 5, GSSetConstantBuffers: 4, GSSetShader: 4,
+						IASetPrimitiveTopology: 2, VSSetShaderResources: 4, VSSetSamplers: 4,
+						Begin: 2, End: 2, GetData: 5, SetPredication: 3,
+						GSSetShaderResources: 4, GSSetSamplers: 4,
+						OMSetRenderTargets: 4, OMSetRenderTargetsAndUnorderedAccessViews: 8,
+						OMSetBlendState: 4, OMSetDepthStencilState: 3, SOSetTargets: 4,
+						DrawAuto: 1, DrawIndexedInstancedIndirect: 3, DrawInstancedIndirect: 3,
+						Dispatch: 4, DispatchIndirect: 3,
+						RSSetState: 2, RSSetViewports: 3, RSSetScissorRects: 3,
+						CopySubresourceRegion: 9, CopyResource: 3, UpdateSubresource: 7,
+						CopyStructureCount: 4, ClearRenderTargetView: 3, ClearUnorderedAccessViewUint: 3,
+						ClearUnorderedAccessViewFloat: 3, ClearDepthStencilView: 5,
+						GenerateMips: 2, SetResourceMinLOD: 3, GetResourceMinLOD: 2,
+						ResolveSubresource: 6, ExecuteCommandList: 3,
+						HSSetShaderResources: 4, HSSetShader: 4, HSSetSamplers: 4, HSSetConstantBuffers: 4,
+						DSSetShaderResources: 4, DSSetShader: 4, DSSetSamplers: 4, DSSetConstantBuffers: 4,
+						CSSetShaderResources: 4, CSSetUnorderedAccessViews: 5, CSSetShader: 4,
+						CSSetSamplers: 4, CSSetConstantBuffers: 4,
+						VSGetConstantBuffers: 4, PSGetShaderResources: 4, PSGetShader: 4, PSGetSamplers: 4,
+						VSGetShader: 4, PSGetConstantBuffers: 4, IAGetInputLayout: 2,
+						IAGetVertexBuffers: 6, IAGetIndexBuffer: 4, GSGetConstantBuffers: 4,
+						GSGetShader: 4, IAGetPrimitiveTopology: 2, VSGetShaderResources: 4,
+						VSGetSamplers: 4, GetPredication: 3, GSGetShaderResources: 4, GSGetSamplers: 4,
+						OMGetRenderTargets: 4, OMGetRenderTargetsAndUnorderedAccessViews: 7,
+						OMGetBlendState: 4, OMGetDepthStencilState: 3, SOGetTargets: 3,
+						RSGetState: 2, RSGetViewports: 3, RSGetScissorRects: 3,
+						HSGetShaderResources: 4, HSGetShader: 4, HSGetSamplers: 4, HSGetConstantBuffers: 4,
+						DSGetShaderResources: 4, DSGetShader: 4, DSGetSamplers: 4, DSGetConstantBuffers: 4,
+						CSGetShaderResources: 4, CSGetUnorderedAccessViews: 4, CSGetShader: 4,
+						CSGetSamplers: 4, CSGetConstantBuffers: 4,
+						ClearState: 1, Flush: 1, GetType: 1, GetContextFlags: 1, FinishCommandList: 3,
+					};
+					returnStdcall(cpu, S_OK, d3d11Arity[method] ?? 1);
 					return true;
 				}
 				return false;

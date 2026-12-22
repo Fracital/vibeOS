@@ -11,6 +11,8 @@
 		"dev:wisp-local": "node tooling/dev-holywisp.mjs --relay",
 		"preview:holywisp": "node tooling/dev-holywisp.mjs --static",
 		"build:desktop": "tsc --project tsconfig.dom.json --noEmit --incremental --tsBuildInfoFile /home/dev/.cache/vibeos-tsc.tsbuildinfo",
+		"lint": "node tooling/verify-windows-replays.mjs",
+		"typecheck": "tsc --project tsconfig.dom.json --noEmit",
 		"build:wasm": "bash tooling/build-vibe-core-wasm.sh",
 		"build:wasm:modules": "node tooling/build-wasm-modules.mjs",
 		"build:wasm:manifest": "node tooling/build-wasm-manifest.mjs",

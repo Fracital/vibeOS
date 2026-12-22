@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -543,6 +544,123 @@ async function runApp(repoRoot, opts) {
 		? [quoteWinArg(exeWinPath), ...args.map(quoteWinArg)].join(' ')
 		: quoteWinArg(exeWinPath);
 
+function createNodeTcpStreamOpener() {
+	return (host, port, kind) => {
+		if (kind !== 'tcp') {
+			throw new Error(`Unsupported stream kind: ${kind}`);
+		}
+		const chunks = [];
+		let queuedBytes = 0;
+		let closed = false;
+		let closeReason = 0;
+		let established = false;
+		let onReadable = null;
+		const waiters = [];
+		const estWaiters = [];
+		const wake = (list) => {
+			while (list.length > 0) list.shift()();
+		};
+		const notify = () => {
+			wake(waiters);
+			if (established || closed) wake(estWaiters);
+			onReadable?.();
+		};
+		const sock = net.createConnection({ host, port });
+		sock.setNoDelay(true);
+		sock.on('connect', () => {
+			established = true;
+			notify();
+		});
+		sock.on('data', (buf) => {
+			chunks.push(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice());
+			queuedBytes += buf.byteLength;
+			notify();
+		});
+		sock.on('end', () => {
+			closed = true;
+			closeReason = 0x02;
+			notify();
+		});
+		sock.on('close', (hadError) => {
+			closed = true;
+			if (closeReason === 0) closeReason = hadError ? 0x03 : 0x02;
+			notify();
+		});
+		sock.on('error', (err) => {
+			closed = true;
+			closeReason = err?.code === 'ECONNREFUSED' ? 0x44 : err?.code === 'ETIMEDOUT' ? 0x43 : 0x03;
+			notify();
+		});
+		return {
+			kind,
+			host,
+			port,
+			get available() { return queuedBytes; },
+			get closed() { return closed; },
+			get closeReason() { return closeReason; },
+			get established() { return established; },
+			get bufferedAmount() { return sock.writableLength; },
+			get onReadable() { return onReadable; },
+			set onReadable(fn) { onReadable = fn; },
+			send(data) {
+				if (!closed) sock.write(data);
+			},
+			read(max, peek = false) {
+				if (queuedBytes === 0 || max <= 0) return null;
+				const out = new Uint8Array(Math.min(max, queuedBytes));
+				let off = 0;
+				let ci = 0;
+				while (off < out.length && ci < chunks.length) {
+					const c = chunks[ci];
+					const take = Math.min(c.length, out.length - off);
+					out.set(c.subarray(0, take), off);
+					off += take;
+					if (!peek) {
+						if (take === c.length) chunks.shift();
+						else chunks[0] = c.subarray(take);
+						queuedBytes -= take;
+					} else {
+						ci++;
+					}
+				}
+				return out.subarray(0, off);
+			},
+			waitReadable(timeoutMs = 0) {
+				if (queuedBytes > 0 || closed) return Promise.resolve();
+				return new Promise((resolve) => {
+					const done = () => {
+						if (timer) clearTimeout(timer);
+						resolve();
+					};
+					waiters.push(done);
+					const timer = timeoutMs > 0 ? setTimeout(done, timeoutMs) : null;
+				});
+			},
+			waitEstablished(timeoutMs = 0) {
+				if (established || closed) return Promise.resolve();
+				return new Promise((resolve) => {
+					const done = () => {
+						if (timer) clearTimeout(timer);
+						resolve();
+					};
+					estWaiters.push(done);
+					const timer = timeoutMs > 0 ? setTimeout(done, timeoutMs) : null;
+				});
+			},
+			waitWritable() {
+				return Promise.resolve();
+			},
+			close() {
+				closed = true;
+				if (closeReason === 0) closeReason = 0x02;
+				sock.destroy();
+				notify();
+			},
+		};
+	};
+}
+
+	const baseNet = createFetchWinNetTransport((url, init) => fetch(url, init));
 	const kernel = new NtKernel(createMemoryFs());
 	const runner = new X86HleKernel({
 		kernel,
@@ -551,7 +669,10 @@ async function runApp(repoRoot, opts) {
 		memoryMb,
 		maxMemoryMb,
 		env,
-		netTransport: createFetchWinNetTransport((url, init) => fetch(url, init)),
+		netTransport: {
+			fetch: baseNet.fetch,
+			openStream: createNodeTcpStreamOpener(),
+		},
 		callbacks: {
 			onStdout: (t) => { if (stdoutChunks.length < 128) stdoutChunks.push(t); },
 			onStderr: (t) => { if (stderrChunks.length < 128) stderrChunks.push(t); },
@@ -591,6 +712,7 @@ async function runApp(repoRoot, opts) {
 				exitInfo = { exited: Boolean(res.exited), exit_code: res.exitCode ?? 0, halted: Boolean(res.halted) };
 				break;
 			}
+			await new Promise((resolve) => setImmediate(resolve));
 		}
 	} catch (err) {
 		runtimeError = err instanceof Error ? err.message : String(err);

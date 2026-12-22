@@ -681,6 +681,8 @@ export class WispNetworkStack {
 		if (!this.vlanEnabled || typeof BroadcastChannel === 'undefined') return;
 		try {
 			const ch = new BroadcastChannel(WISP_VLAN_CHANNEL_NAME);
+			// Node (tests, tooling) would otherwise stay alive on the open channel.
+			(ch as unknown as { unref?: () => void }).unref?.();
 			ch.onmessage = (ev: MessageEvent<unknown>) => this.handlePeerMessage(ev.data);
 			this.peerChannel = ch;
 			ch.postMessage({

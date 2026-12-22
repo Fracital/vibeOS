@@ -222,6 +222,9 @@ Headless and acceleration defaults:
 - **`holywisp-mcp` (`hw_*`)**: deploys (`hw_deploy(target="vibeos", mode="web"|"cli")`), edge
   reloads (`hw_edge_reload`), `/etc/holywisp/` config edits (`hw_config_read|edit|apply|test`),
   service/domain/cloak control, and live logs (`hw_logs`, `hw_audit`, `hw_anomalies`).
+- **Pure C11 CI (`holywisp ci`)**: configured in `.holywisp-ci.json` (`lint`, `typecheck`, `build`,
+  `test` for `linux-x64` and `windows-x64`, `autoShip: false`, `sandbox: true`), live at
+  `https://ci.eli.gift/`. Run `holywisp ci watch <runId>` or `holywisp ci latest` after pushes.
 - **`stomp-mcp` (`stomp_*`)**: headless browser/proxy inspection, navigation, DOM snapshots,
   console/network logs, shadow DOM inspection, and screenshots against live pages.
 - Heavy parallel `.vds` snapshot builds and emulator runs can also be offloaded to

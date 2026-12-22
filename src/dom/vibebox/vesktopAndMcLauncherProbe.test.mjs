@@ -791,21 +791,22 @@ test('Vesktop launchAsarApp & bootAsarBytes lifecycle: protocol registration, me
 		const splash = await booted.runtime._resolveProtocolUrl('vesktop://assets/splash');
 		assert.ok(splash && splash.bytes.byteLength > 0, 'vesktop://assets/splash must resolve');
 
-		// Verify launchAsarApp fallback window creates default ApplicationMenu and focuses window cleanly.
+		// Verify launchAsarApp fails cleanly without opening a fake fallback window when ASAR fetch returns 404.
 		const origFetch = globalThis.fetch;
 		globalThis.fetch = async () => new Response(null, { status: 404 });
 		try {
 			const { api: fbApi, windows: fbWindows } = createMockDesktopApi();
-			await launchAsarApp(fbApi, 'https://example.test/missing-vesktop.asar', {
-				appId: 'vesktop-fallback-test',
-				name: 'Vesktop',
-				icon: '/electron-apps/vesktop/icon.png',
-				fallbackUrl: 'https://discord.com/app',
-			});
-			assert.equal(fbWindows.length, 1, 'Fallback BrowserWindow must open when ASAR cannot load');
-			assert.equal(fbWindows[0].win.title, 'Vesktop');
-			assert.equal(fbWindows[0].win.focused, true, 'Opened fallback BrowserWindow must be focused');
-			fbWindows[0].win.close();
+			await assert.rejects(
+				() =>
+					launchAsarApp(fbApi, 'https://example.test/missing-vesktop.asar', {
+						appId: 'vesktop-fallback-test',
+						name: 'Vesktop',
+						icon: '/electron-apps/vesktop/icon.png',
+						fallbackUrl: 'https://discord.com/app',
+					}),
+				/Failed to fetch ASAR archive 'https:\/\/example\.test\/missing-vesktop\.asar': HTTP 404/
+			);
+			assert.equal(fbWindows.length, 0, 'No fake fallback BrowserWindow should open when ASAR cannot load');
 		} finally {
 			globalThis.fetch = origFetch;
 		}

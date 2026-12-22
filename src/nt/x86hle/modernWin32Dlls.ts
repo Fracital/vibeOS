@@ -286,6 +286,9 @@ export interface ModernWin32DllPackOptions {
 	setLastError?: (err: number) => void;
 	getCurrentProcessId?: () => number;
 	getCurrentThreadId?: () => number;
+	getVirtualTimeOffsetMs?: () => number;
+	advanceVirtualTimeMs?: (ms: number) => void;
+	onYieldThread?: () => void;
 }
 
 interface SecPackageDef {
@@ -584,6 +587,9 @@ export class ModernWin32DllPack {
 	private readonly setLastErrorCb?: (err: number) => void;
 	private readonly getCurrentProcessIdCb?: () => number;
 	private readonly getCurrentThreadIdCb?: () => number;
+	private readonly getVirtualTimeOffsetMsCb?: () => number;
+	private readonly advanceVirtualTimeMsCb?: (ms: number) => void;
+	private readonly onYieldThreadCb?: () => void;
 
 	lastError = ERROR_SUCCESS;
 
@@ -646,6 +652,9 @@ export class ModernWin32DllPack {
 		this.setLastErrorCb = options.setLastError;
 		this.getCurrentProcessIdCb = options.getCurrentProcessId;
 		this.getCurrentThreadIdCb = options.getCurrentThreadId;
+		this.getVirtualTimeOffsetMsCb = options.getVirtualTimeOffsetMs;
+		this.advanceVirtualTimeMsCb = options.advanceVirtualTimeMs;
+		this.onYieldThreadCb = options.onYieldThread;
 	}
 
 	private get userProfileDir(): string {
@@ -724,6 +733,36 @@ export class ModernWin32DllPack {
 		cpu.eax = Number(u & 0xffff_ffffn) >>> 0;
 		cpu.edx = Number((u >> 32n) & 0xffff_ffffn) >>> 0;
 		cpu.eip = retAddr;
+	}
+
+	private initBasicStreambuf(mem: GuestMemory, self: number): void {
+		mem.writeU32((self + 0x04) >>> 0, 0); // _Gfirst
+		mem.writeU32((self + 0x08) >>> 0, 0); // _Pfirst
+		mem.writeU32((self + 0x0c) >>> 0, (self + 0x04) >>> 0); // _IGfirst
+		mem.writeU32((self + 0x10) >>> 0, (self + 0x08) >>> 0); // _IPfirst
+		mem.writeU32((self + 0x14) >>> 0, 0); // _Gnext
+		mem.writeU32((self + 0x18) >>> 0, 0); // _Pnext
+		mem.writeU32((self + 0x1c) >>> 0, (self + 0x14) >>> 0); // _IGnext
+		mem.writeU32((self + 0x20) >>> 0, (self + 0x18) >>> 0); // _IPnext
+		mem.writeU32((self + 0x24) >>> 0, 0); // _Gcount
+		mem.writeU32((self + 0x28) >>> 0, 0); // _Pcount
+		mem.writeU32((self + 0x2c) >>> 0, (self + 0x24) >>> 0); // _IGcount
+		mem.writeU32((self + 0x30) >>> 0, (self + 0x28) >>> 0); // _IPcount
+	}
+
+	private classicLocaleAddr = 0;
+	private smanipNoopThunk = 0;
+
+	private ensureClassicLocale(mem: GuestMemory): number {
+		if (this.classicLocaleAddr === 0) {
+			if (this.defaultLocimp === 0) {
+				this.defaultLocimp = this.allocLocimp(mem);
+			}
+			this.classicLocaleAddr = mem.heapAlloc(16, true);
+			mem.writeU32(this.classicLocaleAddr + 0, this.defaultLocimp);
+			mem.writeU32(this.classicLocaleAddr + 4, this.defaultLocimp);
+		}
+		return this.classicLocaleAddr;
 	}
 
 	private registerComVtable(
@@ -3038,6 +3077,21 @@ export class ModernWin32DllPack {
 				this.returnCdecl(cpu, firstByte === 0x2e ? dataPtr + 5 : dataPtr + 4);
 				return true;
 			}
+			case '__std_type_info_hash': {
+				const dataPtr = this.readArg(cpu, 0);
+				if (dataPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				let name = mem.readCString(dataPtr + 4, 512);
+				if (name.startsWith('.')) name = name.slice(1);
+				let hash = 2166136261 >>> 0;
+				for (let i = 0; i < name.length; i++) {
+					hash = Math.imul((hash ^ (name.charCodeAt(i) & 0xff)) >>> 0, 16777619) >>> 0;
+				}
+				this.returnCdecl(cpu, hash >>> 0);
+				return true;
+			}
 			case '_Thrd_id': {
 				const tid = this.getCurrentThreadIdCb ? this.getCurrentThreadIdCb() : 1204;
 				this.returnCdecl(cpu, tid >>> 0);
@@ -3048,14 +3102,16 @@ export class ModernWin32DllPack {
 				return true;
 			}
 			case '_Xtime_get_ticks': {
-				// 100-ns intervals since 1970-01-01
-				const ticks = BigInt(Date.now()) * 10000n;
+				// 100-ns intervals since 1970-01-01, synchronized with Win32 virtual time
+				const offsetMs = Math.floor(this.getVirtualTimeOffsetMsCb?.() ?? 0);
+				const ticks = BigInt(Date.now() + offsetMs) * 10000n;
 				this.returnCdecl64(cpu, ticks);
 				return true;
 			}
 			case '_Query_perf_counter': {
-				// Monotonic 10 MHz counter
-				const nowTicks = BigInt(Math.floor(performance.now() * 10000));
+				// Monotonic 10 MHz counter, synchronized with Win32 virtual time
+				const offsetMs = this.getVirtualTimeOffsetMsCb?.() ?? 0;
+				const nowTicks = BigInt(Math.floor((performance.now() + offsetMs) * 10000));
 				const val = nowTicks > this.lastPerfCounter ? nowTicks : this.lastPerfCounter + 1n;
 				this.lastPerfCounter = val;
 				this.returnCdecl64(cpu, val);
@@ -3080,6 +3136,22 @@ export class ModernWin32DllPack {
 				this.returnCdecl(cpu, this.currentExceptionContextSlot);
 				return true;
 			}
+			case '?__ExceptionPtrCreate@@YAXPAX@Z':
+			case '?__ExceptionPtrDestroy@@YAXPAX@Z': {
+				const ptr = this.readArg(cpu, 0) >>> 0;
+				if (ptr !== 0) {
+					mem.writeU32(ptr, 0);
+					mem.writeU32((ptr + 4) >>> 0, 0);
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '?__ExceptionPtrToBool@@YA_NPBX@Z': {
+				const ptr = this.readArg(cpu, 0) >>> 0;
+				const nonNull = ptr !== 0 && mem.readU32(ptr) !== 0;
+				this.returnCdecl(cpu, nonNull ? 1 : 0);
+				return true;
+			}
 			case '__uncaught_exceptions': {
 				this.returnCdecl(cpu, 0);
 				return true;
@@ -3102,6 +3174,15 @@ export class ModernWin32DllPack {
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
+			case '_Mtx_trylock': {
+				const mtx = this.readArg(cpu, 0);
+				if (mtx !== 0) {
+					const depth = this.mutexLocks.get(mtx) ?? 0;
+					this.mutexLocks.set(mtx, depth + 1);
+				}
+				this.returnCdecl(cpu, 0); // _Thrd_success
+				return true;
+			}
 			case '_Mtx_unlock': {
 				const mtx = this.readArg(cpu, 0);
 				if (mtx !== 0) {
@@ -3117,6 +3198,41 @@ export class ModernWin32DllPack {
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
+			case '_Mtx_current_owns': {
+				const mtx = this.readArg(cpu, 0);
+				const owned = mtx !== 0 && (this.mutexLocks.get(mtx) ?? 0) > 0 ? 1 : 0;
+				this.returnCdecl(cpu, owned);
+				return true;
+			}
+			case '_Thrd_detach': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_Thrd_sleep': {
+				const xt = this.readArg(cpu, 0);
+				if (xt !== 0) {
+					const sec = mem.readI64(xt);
+					const nsec = mem.readI32(xt + 8);
+					const targetMs = Number(sec) * 1000 + Math.floor(nsec / 1_000_000);
+					const nowMs = Date.now() + (this.getVirtualTimeOffsetMsCb?.() ?? 0);
+					const delta = targetMs - nowMs;
+					if (delta > 0 && Number.isFinite(delta)) {
+						this.advanceVirtualTimeMsCb?.(Math.min(delta, 500));
+					}
+				}
+				this.returnCdecl(cpu, 0);
+				this.onYieldThreadCb?.();
+				return true;
+			}
+			case '_Thrd_yield': {
+				this.returnCdecl(cpu, 0);
+				this.onYieldThreadCb?.();
+				return true;
+			}
+			case '?_Throw_Cpp_error@std@@YAXH@Z': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
 			case '_Cnd_init_in_situ': {
 				const cond = this.readArg(cpu, 0);
 				if (cond !== 0) {
@@ -3128,6 +3244,320 @@ export class ModernWin32DllPack {
 			}
 			case '_Cnd_broadcast':
 			case '_Cnd_signal': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_Cnd_wait':
+			case '_Cnd_timedwait': {
+				this.returnCdecl(cpu, 0);
+				this.onYieldThreadCb?.();
+				return true;
+			}
+			case '?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHD@Z': {
+				// __thiscall int basic_streambuf<char>::sputc(char ch) (1 stack arg)
+				const self = cpu.ecx >>> 0;
+				const ch = this.readArg(cpu, 0) & 0xff;
+				if (self !== 0) {
+					const ipnext = mem.readU32((self + 0x20) >>> 0);
+					const ipcount = mem.readU32((self + 0x30) >>> 0);
+					if (ipnext !== 0 && ipcount !== 0) {
+						const pnext = mem.readU32(ipnext);
+						const pcount = mem.readU32(ipcount) | 0;
+						if (pnext !== 0 && pcount > 0) {
+							mem.writeU8(pnext, ch);
+							mem.writeU32(ipnext, (pnext + 1) >>> 0);
+							mem.writeU32(ipcount, (pcount - 1) >>> 0);
+							this.returnStdcall(cpu, ch, 1);
+							return true;
+						}
+					}
+				}
+				this.returnStdcall(cpu, 0xffff_ffff, 1); // EOF
+				return true;
+			}
+			case '?sputn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAE_JPBD_J@Z': {
+				// __thiscall streamsize sputn(const char* ptr, streamsize count) -> 3 stack dwords, returns int64
+				const self = cpu.ecx >>> 0;
+				const ptr = this.readArg(cpu, 0) >>> 0;
+				const count = this.readArg(cpu, 1) | 0;
+				let written = 0;
+				if (self !== 0 && ptr !== 0 && count > 0) {
+					const ipnext = mem.readU32((self + 0x20) >>> 0);
+					const ipcount = mem.readU32((self + 0x30) >>> 0);
+					if (ipnext !== 0 && ipcount !== 0) {
+						const pnext = mem.readU32(ipnext);
+						const pcount = mem.readU32(ipcount) | 0;
+						const take = Math.min(count, Math.max(0, pcount));
+						if (pnext !== 0 && take > 0) {
+							mem.writeBytes(pnext, mem.readBytes(ptr, take));
+							mem.writeU32(ipnext, (pnext + take) >>> 0);
+							mem.writeU32(ipcount, (pcount - take) >>> 0);
+							written = take;
+						}
+					}
+				}
+				const retAddr = mem.readU32(cpu.esp);
+				cpu.esp = (cpu.esp + 4 + 3 * 4) >>> 0;
+				cpu.eax = written >>> 0;
+				cpu.edx = 0;
+				cpu.eip = retAddr;
+				return true;
+			}
+			case '?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z': {
+				// __thiscall void basic_ios::setstate(int state, bool reraise)
+				// MSVC x86 ios_base::_Mystate is at this + 0x0c.
+				const self = cpu.ecx >>> 0;
+				const state = this.readArg(cpu, 0) & 0x7;
+				if (self !== 0 && state !== 0) {
+					const cur = mem.readU32((self + 0x0c) >>> 0);
+					mem.writeU32((self + 0x0c) >>> 0, (cur | state) >>> 0);
+				}
+				this.returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case '?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z': {
+				// __thiscall void basic_ios::clear(int state, bool reraise)
+				const self = cpu.ecx >>> 0;
+				const state = this.readArg(cpu, 0) & 0x7;
+				if (self !== 0) {
+					mem.writeU32((self + 0x0c) >>> 0, state >>> 0);
+				}
+				this.returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case '?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEXPAPAD0PAH001@Z': {
+				// __thiscall void basic_streambuf::_Init(gbeg, gnext, gcnt, pbeg, pnext, pcnt)
+				const self = cpu.ecx >>> 0;
+				if (self !== 0) {
+					mem.writeU32((self + 0x0c) >>> 0, this.readArg(cpu, 0) >>> 0); // _IGfirst
+					mem.writeU32((self + 0x1c) >>> 0, this.readArg(cpu, 1) >>> 0); // _IGnext
+					mem.writeU32((self + 0x2c) >>> 0, this.readArg(cpu, 2) >>> 0); // _IGcount
+					mem.writeU32((self + 0x10) >>> 0, this.readArg(cpu, 3) >>> 0); // _IPfirst
+					mem.writeU32((self + 0x20) >>> 0, this.readArg(cpu, 4) >>> 0); // _IPnext
+					mem.writeU32((self + 0x30) >>> 0, this.readArg(cpu, 5) >>> 0); // _IPcount
+				}
+				this.returnStdcall(cpu, 0, 6);
+				return true;
+			}
+			case '?always_noconv@codecvt_base@std@@QBE_NXZ': {
+				this.returnStdcall(cpu, 1, 0);
+				return true;
+			}
+			case '?write@?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV12@PBD_J@Z': {
+				// __thiscall basic_ostream& write(const char* ptr, streamsize count)
+				const self = cpu.ecx >>> 0;
+				const ptr = this.readArg(cpu, 0) >>> 0;
+				const count = this.readArg(cpu, 1) | 0; // low 32 bits of __int64
+				if (self !== 0 && ptr !== 0 && count > 0) {
+					const vtbl = mem.readU32(self);
+					// Try writing through rdbuf at *(self + 4) if it's a valid streambuf with _IPnext/_IPcount
+					const rdbuf = vtbl !== 0 ? mem.readU32((self + (mem.readI32(vtbl + 4) || 0) + 0x38) >>> 0) : 0;
+					if (rdbuf >= 0x10000 && rdbuf < 0xf0000000) {
+						const ipnext = mem.readU32((rdbuf + 0x20) >>> 0);
+						const ipcount = mem.readU32((rdbuf + 0x30) >>> 0);
+						if (ipnext !== 0 && ipcount !== 0) {
+							let pnext = mem.readU32(ipnext);
+							let pcount = mem.readU32(ipcount) | 0;
+							if (pnext !== 0 && pcount >= count) {
+								const bytes = mem.readBytes(ptr, count);
+								mem.writeBytes(pnext, bytes);
+								mem.writeU32(ipnext, (pnext + count) >>> 0);
+								mem.writeU32(ipcount, (pcount - count) >>> 0);
+							}
+						}
+					}
+				}
+				this.returnStdcall(cpu, self, 3);
+				return true;
+			}
+			case '??1?$basic_streambuf@DU?$char_traits@D@std@@@std@@UAE@XZ':
+			case '??1?$basic_istream@DU?$char_traits@D@std@@@std@@UAE@XZ':
+			case '??1?$basic_ostream@DU?$char_traits@D@std@@@std@@UAE@XZ':
+			case '??1?$basic_iostream@DU?$char_traits@D@std@@@std@@UAE@XZ':
+			case '??1?$basic_ios@DU?$char_traits@D@std@@@std@@UAE@XZ':
+			case '?_Osfx@?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEXXZ':
+			case '?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UAEXXZ':
+			case '?_Unlock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UAEXXZ': {
+				// __thiscall (0 stack args)
+				this.returnStdcall(cpu, 0, 0);
+				return true;
+			}
+			case '??0?$basic_ios@DU?$char_traits@D@std@@@std@@IAE@XZ': {
+				// __thiscall (0 stack args)
+				const self = cpu.ecx >>> 0;
+				if (self !== 0) {
+					mem.writeU32((self + 0x0c) >>> 0, 0); // ios_base::_Mystate = goodbit
+				}
+				this.returnStdcall(cpu, self, 0);
+				return true;
+			}
+			case '??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAE@XZ': {
+				// __thiscall (0 stack args): initialize MSVC x86 basic_streambuf indirect pointers
+				// so _Tidy() writes zero into this object instead of uninitialized stack garbage.
+				const self = cpu.ecx >>> 0;
+				if (self !== 0) {
+					this.initBasicStreambuf(mem, self);
+					mem.writeU32((self + 0x34) >>> 0, 0); // _Plocale
+				}
+				this.returnStdcall(cpu, self, 0);
+				return true;
+			}
+			case '?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEXXZ': {
+				// __thiscall (0 stack args)
+				const self = cpu.ecx >>> 0;
+				if (self !== 0) {
+					this.initBasicStreambuf(mem, self);
+				}
+				this.returnStdcall(cpu, self, 0);
+				return true;
+			}
+			case '??0?$basic_ostream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z':
+			case '??0?$basic_istream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z': {
+				// __thiscall MSVC vbbase ctor: (streambuf*, bool _Isstd, int _Init_vbbase) -> 3 stack args
+				const self = cpu.ecx >>> 0;
+				const strbuf = this.readArg(cpu, 0) >>> 0;
+				if (self !== 0 && strbuf !== 0 && self < mem.byteLength - 8) {
+					const vbptr = mem.readU32(self) >>> 0;
+					const vbOff = vbptr >= 0x1000 && vbptr < mem.byteLength - 8 ? mem.readI32((vbptr + 4) >>> 0) : 0;
+					const iosBase = (self + vbOff) >>> 0;
+					if (vbOff !== 0 && iosBase >= 0x1000 && iosBase < mem.byteLength - 0x40) {
+						mem.writeU32((iosBase + 0x38) >>> 0, strbuf);
+					}
+				}
+				this.returnStdcall(cpu, self, 3);
+				return true;
+			}
+			case '??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@@Z': {
+				// __thiscall MSVC vbbase ctor: (streambuf*, int _Init_vbbase) -> 2 stack args
+				const self = cpu.ecx >>> 0;
+				const strbuf = this.readArg(cpu, 0) >>> 0;
+				if (self !== 0 && strbuf !== 0 && self < mem.byteLength - 8) {
+					const vbptr = mem.readU32(self) >>> 0;
+					const vbOff = vbptr >= 0x1000 && vbptr < mem.byteLength - 8 ? mem.readI32((vbptr + 4) >>> 0) : 0;
+					const iosBase = (self + vbOff) >>> 0;
+					if (vbOff !== 0 && iosBase >= 0x1000 && iosBase < mem.byteLength - 0x40) {
+						mem.writeU32((iosBase + 0x38) >>> 0, strbuf);
+					}
+				}
+				this.returnStdcall(cpu, self, 2);
+				return true;
+			}
+			case '?swap@?$basic_iostream@DU?$char_traits@D@std@@@std@@IAEXAAV12@@Z': {
+				// __thiscall (1 stack arg)
+				this.returnStdcall(cpu, cpu.ecx >>> 0, 1);
+				return true;
+			}
+			case '?swap@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEXAAV12@@Z': {
+				// __thiscall (1 stack arg): swap buffer fields without changing indirect pointers
+				const self = cpu.ecx >>> 0;
+				const other = this.readArg(cpu, 0) >>> 0;
+				if (self !== 0 && other !== 0 && self !== other) {
+					const offsets = [0x04, 0x08, 0x14, 0x18, 0x24, 0x28, 0x34];
+					for (const off of offsets) {
+						const a = mem.readU32((self + off) >>> 0);
+						const b = mem.readU32((other + off) >>> 0);
+						mem.writeU32((self + off) >>> 0, b);
+						mem.writeU32((other + off) >>> 0, a);
+					}
+				}
+				this.returnStdcall(cpu, self, 1);
+				return true;
+			}
+			case '?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV12@_JH@Z':
+			case '?read@?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV12@PAD_J@Z': {
+				// __thiscall (int64 + int32 = 3 stack dwords)
+				this.returnStdcall(cpu, cpu.ecx >>> 0, 3);
+				return true;
+			}
+			case '?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV12@V?$fpos@U_Mbstatet@@@2@@Z': {
+				// __thiscall basic_istream::seekg(fpos<_Mbstatet>): 24-byte struct passed by value (6 stack dwords)
+				this.returnStdcall(cpu, cpu.ecx >>> 0, 6);
+				return true;
+			}
+			case '?tellg@?$basic_istream@DU?$char_traits@D@std@@@std@@QAE?AV?$fpos@U_Mbstatet@@@2@XZ': {
+				// __thiscall returning hidden sret fpos* (1 stack arg)
+				const sret = this.readArg(cpu, 0);
+				if (sret !== 0) mem.zero(sret, 24);
+				this.returnStdcall(cpu, sret, 1);
+				return true;
+			}
+			case '?classic@locale@std@@SAABV12@XZ': {
+				// static __cdecl const std::locale& locale::classic()
+				const loc = this.ensureClassicLocale(mem);
+				this.returnCdecl(cpu, loc);
+				return true;
+			}
+			case '?flush@?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV12@XZ': {
+				// __thiscall basic_ostream& basic_ostream::flush() (0 stack args)
+				this.returnStdcall(cpu, cpu.ecx >>> 0, 0);
+				return true;
+			}
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@H@Z':
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@I@Z':
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@J@Z':
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@K@Z':
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@M@Z':
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@_N@Z':
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@PBX@Z': {
+				// __thiscall basic_ostream& operator<<(32-bit scalar/ptr) (1 stack arg)
+				this.returnStdcall(cpu, cpu.ecx >>> 0, 1);
+				return true;
+			}
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@_J@Z':
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@_K@Z':
+			case '??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@N@Z': {
+				// __thiscall basic_ostream& operator<<(64-bit int64/uint64/double) (2 stack args)
+				this.returnStdcall(cpu, cpu.ecx >>> 0, 2);
+				return true;
+			}
+			case '__vibe_smanip_noop': {
+				// __cdecl void (*_Pfun)(ios_base&, __int64)
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '?setw@std@@YA?AU?$_Smanip@_J@1@_J@Z':
+			case '?setprecision@std@@YA?AU?$_Smanip@_J@1@_J@Z': {
+				// __cdecl _Smanip<__int64> setw/setprecision(__int64) -> hidden sret + int64 (3 stack args)
+				const sret = this.readArg(cpu, 0);
+				const lo = this.readArg(cpu, 1);
+				const hi = this.readArg(cpu, 2);
+				if (this.smanipNoopThunk === 0) {
+					this.smanipNoopThunk = this.imports.register('msvcp140.dll', '__vibe_smanip_noop').thunkAddr;
+				}
+				if (sret !== 0) {
+					mem.writeU32(sret, this.smanipNoopThunk);
+					mem.writeU32((sret + 4) >>> 0, 0);
+					mem.writeU32((sret + 8) >>> 0, lo);
+					mem.writeU32((sret + 12) >>> 0, hi);
+				}
+				this.returnCdecl(cpu, sret);
+				return true;
+			}
+			case '?getloc@ios_base@std@@QBE?AVlocale@2@XZ':
+			case '?getloc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QBE?AVlocale@2@XZ': {
+				// __thiscall std::locale ios_base/basic_streambuf::getloc() const -> hidden sret (1 stack arg)
+				// MSVC x86 std::locale is 8 bytes with _Locimp* _Ptr at +0x04.
+				const sret = this.readArg(cpu, 0);
+				if (sret !== 0) {
+					mem.writeU32(sret, 0);
+					mem.writeU32((sret + 4) >>> 0, 0);
+				}
+				this.returnStdcall(cpu, sret, 1);
+				return true;
+			}
+			case '?imbue@?$basic_ios@DU?$char_traits@D@std@@@std@@QAE?AVlocale@2@ABV32@@Z': {
+				// __thiscall std::locale basic_ios::imbue(const std::locale&) -> hidden sret + ref (2 stack args)
+				// MSVC x86 std::locale is 8 bytes with _Locimp* _Ptr at +0x04.
+				// Zero both dwords so caller's temporary ~locale() skips _Decref on unowned memory.
+				const sret = this.readArg(cpu, 0);
+				if (sret !== 0) {
+					mem.writeU32(sret, 0);
+					mem.writeU32((sret + 4) >>> 0, 0);
+				}
+				this.returnStdcall(cpu, sret, 2);
+				return true;
+			}
+			case '?uncaught_exception@std@@YA_NXZ': {
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
@@ -3262,9 +3692,11 @@ export class ModernWin32DllPack {
 				this.returnStdcall(cpu, 0, 0);
 				return true;
 			}
+			case '?_Getcat@?$codecvt@DDU_Mbstatet@@@std@@SAIPAPBVfacet@locale@2@PBV42@@Z':
 			case '?_Getcat@?$codecvt@_WDU_Mbstatet@@@std@@SAIPAPBVfacet@locale@2@PBV42@@Z':
 			case '?_Getcat@?$ctype@D@std@@SAIPAPBVfacet@locale@2@PBV42@@Z':
-			case '?_Getcat@?$ctype@_W@std@@SAIPAPBVfacet@locale@2@PBV42@@Z': {
+			case '?_Getcat@?$ctype@_W@std@@SAIPAPBVfacet@locale@2@PBV42@@Z':
+			case '?_Getcat@?$time_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@SAIPAPBVfacet@locale@2@PBV42@@Z': {
 				// __cdecl size_t facet::_Getcat(const facet **ppFacet, const locale *pLoc)
 				const ppFacet = this.readArg(cpu, 0);
 				if (ppFacet !== 0 && mem.readU32(ppFacet) === 0) {
@@ -3288,6 +3720,30 @@ export class ModernWin32DllPack {
 					mem.writeU32(ppFacet, facet);
 				}
 				this.returnCdecl(cpu, 4);
+				return true;
+			}
+			case '?put@?$time_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@QBE?AV?$ostreambuf_iterator@DU?$char_traits@D@std@@@2@V32@AAVios_base@2@DPBUtm@@PBD3@Z': {
+				// __thiscall ostreambuf_iterator put(sret, iter_lo, iter_hi, ios_base&, char fill, const tm*, const char* first, const char* last)
+				const sret = this.readArg(cpu, 0) >>> 0;
+				const iterLo = this.readArg(cpu, 1) >>> 0;
+				const iterHi = this.readArg(cpu, 2) >>> 0;
+				if (sret !== 0) {
+					mem.writeU32(sret, iterLo);
+					mem.writeU32((sret + 4) >>> 0, iterHi);
+				}
+				this.returnStdcall(cpu, sret, 8);
+				return true;
+			}
+			case '?flags@ios_base@std@@QAEHH@Z': {
+				// __thiscall int ios_base::flags(int fmtfl) -> MSVC x86 _Fmtfl is at this + 0x14
+				const self = cpu.ecx >>> 0;
+				const next = this.readArg(cpu, 0) >>> 0;
+				let old = 0;
+				if (self !== 0) {
+					old = mem.readU32((self + 0x14) >>> 0);
+					mem.writeU32((self + 0x14) >>> 0, next);
+				}
+				this.returnStdcall(cpu, old, 1);
 				return true;
 			}
 			case '?_Decref@facet@locale@std@@UAEPAV_Facet_base@3@XZ':

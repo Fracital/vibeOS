@@ -317,15 +317,19 @@ export class UnifiedWindowsCrt {
 			this.setErrno(EINVAL);
 			return 0;
 		}
+		const effAlign = Math.max(4, align);
 		const reqSize = Math.max(1, size >>> 0);
-		const rawPtr = this.mem.heapAlloc(reqSize + align + offset, false);
+		const rawPtr = this.mem.heapAlloc(reqSize + effAlign + offset + 4, false);
 		if (rawPtr === 0) {
 			this.setErrno(ENOMEM);
 			return 0;
 		}
-		const mask = align - 1;
-		const aligned = ((((rawPtr + offset + mask) & ~mask) >>> 0) - offset) >>> 0;
-		this.alignedAllocs.set(aligned, { rawPtr, size: reqSize, alignment: align });
+		const mask = effAlign - 1;
+		// Reserve a 4-byte back-pointer slot right before the returned address to match
+		// MSVC's _aligned_malloc layout (callers read `((void**)ptr)[-1]` to pass to _msize).
+		const aligned = ((((rawPtr + 4 + offset + mask) & ~mask) >>> 0) - offset) >>> 0;
+		this.mem.writeU32((aligned - 4) >>> 0, rawPtr);
+		this.alignedAllocs.set(aligned, { rawPtr, size: reqSize, alignment: effAlign });
 		return aligned;
 	}
 

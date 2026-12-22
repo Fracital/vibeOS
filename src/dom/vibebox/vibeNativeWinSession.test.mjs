@@ -37,7 +37,18 @@ registerHooks({
 });
 
 globalThis.window ??= globalThis;
-globalThis.document ??= { createElement: () => ({}), addEventListener: () => {}, removeEventListener: () => {} };
+globalThis.document ??= {
+	createElement: () => ({
+		className: '',
+		style: { setProperty: () => {}, removeProperty: () => {} },
+		addEventListener: () => {},
+		removeEventListener: () => {},
+		appendChild: () => {},
+		remove: () => {},
+	}),
+	addEventListener: () => {},
+	removeEventListener: () => {},
+};
 
 const {
 	MSSTYLES_PART_PUSH_BUTTON,
@@ -395,6 +406,8 @@ test('VibeNativeWinSession coalesces pointermove bursts via rAF, flushes before 
 			vibe_native_win_render: () => 16,
 			vibe_native_win_mouse: (_h, x, y, buttons) => {
 				mouseCalls.push({ x, y, buttons });
+				// Flip a pixel inside the rendered framebuffer so paintFrame's dirty-rect diff uploads.
+				new Uint8Array(mem.buffer)[16] = mouseCalls.length & 0xff;
 				return 1;
 			},
 			vibe_native_win_destroy: () => {},
@@ -579,6 +592,8 @@ test('VibeNativeWinSession preserves middle-click bitmask (bit 4), prevents auto
 			vibe_native_win_render: () => 16,
 			vibe_native_win_mouse: (_h, x, y, buttons) => {
 				mouseCalls.push({ x, y, buttons });
+				// Flip a pixel inside the rendered framebuffer so paintFrame's dirty-rect diff uploads.
+				new Uint8Array(mem.buffer)[16] = mouseCalls.length & 0xff;
 				return 1;
 			},
 			vibe_native_win_key: (_h, scancode, pressed) => {
@@ -1208,6 +1223,8 @@ test('VibeRustSession forwards Win+I and Ctrl+Shift+Escape with preventDefault, 
 	globalThis.document.createElement = () => ({
 		className: '',
 		style: { setProperty: () => {}, removeProperty: () => {} },
+		addEventListener: () => {},
+		removeEventListener: () => {},
 		appendChild: () => {},
 		remove: () => {},
 	});
@@ -1457,6 +1474,8 @@ test('VibeNativeWinSession forwards Win+1..9 and Alt+Space with preventDefault, 
 	globalThis.document.createElement = () => ({
 		className: '',
 		style: { setProperty: () => {}, removeProperty: () => {} },
+		addEventListener: () => {},
+		removeEventListener: () => {},
 		appendChild: () => {},
 		remove: () => {},
 	});

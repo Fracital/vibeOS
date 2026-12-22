@@ -584,3 +584,237 @@ test('msvcrtStdio: swprintf_s, _snwprintf_s, sprintf_s, _snprintf_s, _local_unwi
 	assert.equal(await callCrt('_local_unwind4', [cookiePtr, rn, (-2) >>> 0]), 0);
 	assert.equal(mem.readU32(rn + 12) | 0, -2);
 });
+
+test('msvcp140 basic_streambuf ctor, _Init, and swap preserve indirect pointers', () => {
+	const { cpu, mem, pack } = createHarness();
+	const stackBase = mem.virtualAlloc(0x0080_0000, 0x10000);
+	const initialEsp = (stackBase + 0x8000) >>> 0;
+	const retAddr = 0x0012_3456;
+
+	function callThiscall(fn, selfPtr, args = []) {
+		cpu.ecx = selfPtr >>> 0;
+		cpu.esp = initialEsp;
+		cpu.eip = 0;
+		mem.writeU32(cpu.esp, retAddr);
+		for (let i = 0; i < args.length; i++) {
+			mem.writeU32((cpu.esp + 4 + i * 4) >>> 0, args[i] >>> 0);
+		}
+		const ok = pack.dispatch(cpu, 'msvcp140.dll', fn);
+		assert.equal(ok, true, `${fn} should be handled`);
+		assert.equal(cpu.eip >>> 0, retAddr);
+		assert.equal(cpu.esp >>> 0, (initialEsp + 4 + args.length * 4) >>> 0);
+		return cpu.eax >>> 0;
+	}
+
+	const a = mem.heapAlloc(0x40, true);
+	const b = mem.heapAlloc(0x40, true);
+	// Fill with stack-like garbage so uninitialized indirect pointers are caught
+	for (let off = 0; off < 0x38; off += 4) {
+		mem.writeU32(a + off, 0x0083_6f51);
+		mem.writeU32(b + off, 0x0083_6f51);
+	}
+	mem.writeU32(a + 0x00, 0x03e3_3e40); // vtable
+	mem.writeU32(b + 0x00, 0x03e3_3e44);
+
+	assert.equal(callThiscall('??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAE@XZ', a), a);
+	assert.equal(callThiscall('??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAE@XZ', b), b);
+	// vtable preserved
+	assert.equal(mem.readU32(a + 0x00), 0x03e3_3e40);
+	assert.equal(mem.readU32(b + 0x00), 0x03e3_3e44);
+	// All 6 indirect pointers point into the object itself
+	for (const [indOff, valOff] of [[0x0c, 0x04], [0x10, 0x08], [0x1c, 0x14], [0x20, 0x18], [0x2c, 0x24], [0x30, 0x28]]) {
+		assert.equal(mem.readU32(a + indOff), (a + valOff) >>> 0);
+		assert.equal(mem.readU32(a + valOff), 0);
+		assert.equal(mem.readU32(b + indOff), (b + valOff) >>> 0);
+		assert.equal(mem.readU32(b + valOff), 0);
+	}
+	assert.equal(mem.readU32(a + 0x34), 0);
+
+	// Populate distinct buffer fields, swap, and confirm indirect pointers stay self-referential
+	mem.writeU32(a + 0x04, 0x1111_0001);
+	mem.writeU32(a + 0x08, 0x1111_0002);
+	mem.writeU32(a + 0x34, 0xaaaa_0001);
+	mem.writeU32(b + 0x04, 0x2222_0001);
+	mem.writeU32(b + 0x08, 0x2222_0002);
+	mem.writeU32(b + 0x34, 0xbbbb_0002);
+	assert.equal(callThiscall('?swap@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEXAAV12@@Z', a, [b]), a);
+	assert.equal(mem.readU32(a + 0x04), 0x2222_0001);
+	assert.equal(mem.readU32(a + 0x08), 0x2222_0002);
+	assert.equal(mem.readU32(a + 0x34), 0xbbbb_0002);
+	assert.equal(mem.readU32(b + 0x04), 0x1111_0001);
+	assert.equal(mem.readU32(b + 0x08), 0x1111_0002);
+	assert.equal(mem.readU32(b + 0x34), 0xaaaa_0001);
+	assert.equal(mem.readU32(a + 0x0c), (a + 0x04) >>> 0);
+	assert.equal(mem.readU32(b + 0x0c), (b + 0x04) >>> 0);
+
+	// _Init resets buffer fields and indirect pointers while preserving vtable and _Plocale
+	assert.equal(callThiscall('?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEXXZ', a), a);
+	assert.equal(mem.readU32(a + 0x00), 0x03e3_3e40);
+	assert.equal(mem.readU32(a + 0x04), 0);
+	assert.equal(mem.readU32(a + 0x0c), (a + 0x04) >>> 0);
+	assert.equal(mem.readU32(a + 0x34), 0xbbbb_0002);
+
+	// basic_ios::imbue, ios_base::getloc, basic_ostream::flush, and std::setw
+	const locSret = mem.heapAlloc(16, false);
+	mem.writeU32(locSret, 0xdead_beef);
+	mem.writeU32(locSret + 4, 0x0850_ff18);
+	assert.equal(callThiscall('?imbue@?$basic_ios@DU?$char_traits@D@std@@@std@@QAE?AVlocale@2@ABV32@@Z', a, [locSret, b]), locSret);
+	assert.equal(mem.readU32(locSret), 0);
+	assert.equal(mem.readU32(locSret + 4), 0);
+
+	mem.writeU32(locSret, 0xdead_beef);
+	mem.writeU32(locSret + 4, 0x2d74_6f08);
+	assert.equal(callThiscall('?getloc@ios_base@std@@QBE?AVlocale@2@XZ', a, [locSret]), locSret);
+	assert.equal(mem.readU32(locSret), 0);
+	assert.equal(mem.readU32(locSret + 4), 0);
+
+	assert.equal(callThiscall('?flush@?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV12@XZ', a), a);
+
+	const smanip = mem.heapAlloc(16, true);
+	cpu.esp = initialEsp;
+	mem.writeU32(cpu.esp, retAddr);
+	mem.writeU32(cpu.esp + 4, smanip);
+	mem.writeU32(cpu.esp + 8, 8);
+	mem.writeU32(cpu.esp + 12, 0);
+	assert.equal(pack.dispatch(cpu, 'msvcp140.dll', '?setw@std@@YA?AU?$_Smanip@_J@1@_J@Z'), true);
+	assert.equal(cpu.eax >>> 0, smanip);
+	assert.equal(cpu.esp >>> 0, (initialEsp + 4) >>> 0);
+	assert.ok(mem.readU32(smanip) !== 0);
+	assert.equal(mem.readU32(smanip + 4), 0);
+	assert.equal(mem.readU32(smanip + 8), 8);
+	assert.equal(mem.readU32(smanip + 12), 0);
+});
+
+test('vcruntime140 __std_type_info_hash and msvcrt SSE2 _libm_sse2_*_precise intrinsics', async () => {
+	const { mem, callCdecl } = createHarness();
+	const ti = mem.heapAlloc(64, true);
+	const name = '.?AVexception@std@@';
+	for (let i = 0; i < name.length; i++) mem.writeU8(ti + 4 + i, name.charCodeAt(i));
+	mem.writeU8(ti + 4 + name.length, 0);
+	const h = callCdecl('vcruntime140.dll', '__std_type_info_hash', [ti]);
+	let expected = 2166136261 >>> 0;
+	for (let i = 1; i < name.length; i++) {
+		expected = Math.imul((expected ^ name.charCodeAt(i)) >>> 0, 16777619) >>> 0;
+	}
+	assert.equal(h, expected);
+	assert.equal(callCdecl('vcruntime140.dll', '__std_type_info_hash', [0]), 0);
+
+	const { MsvcrtStdio } = await import('./msvcrtStdio.ts');
+	const { NtKernel } = await import('../ntoskrnl.ts');
+	const cpu = new X86Cpu(mem);
+	const stackBase = mem.virtualAlloc(0x0041_0000, 0x10000);
+	const initialEsp = (stackBase + 0x8000) >>> 0;
+	const retAddr = 0x0012_3456;
+	const crt = new MsvcrtStdio({
+		kernel: new NtKernel({
+			async readFile() { throw new Error('ENOENT'); },
+			async readFileBytes() { throw new Error('ENOENT'); },
+			async writeFile() {},
+			async exists() { return false; },
+			async stat() { throw new Error('ENOENT'); },
+			async listDir() { return []; },
+			async mkdir() {},
+			async deleteFile() {},
+		}),
+		mem,
+		env: new Map(),
+		getCwdPosix: () => '/',
+		getMainModulePath: () => 'C:\\test.exe',
+		getCommandLine: () => 'test.exe',
+		onStdout: () => {},
+		onStderr: () => {},
+		onExit: () => {},
+	});
+
+	cpu.esp = initialEsp;
+	cpu.eax = 0x1357_9bdf;
+	cpu.xmmF64[0] = 10.0;
+	cpu.xmmF64[2] = 6.0;
+	mem.writeU32(cpu.esp, retAddr);
+	assert.equal(await crt.dispatch(cpu, '_libm_sse2_pow_precise'), true);
+	assert.equal(cpu.xmmF64[0], 1_000_000.0);
+	assert.equal(cpu.eax >>> 0, 0x1357_9bdf);
+	assert.equal(cpu.esp >>> 0, (initialEsp + 4) >>> 0);
+
+	cpu.esp = initialEsp;
+	cpu.xmmF64[0] = Math.PI / 2;
+	mem.writeU32(cpu.esp, retAddr);
+	assert.equal(await crt.dispatch(cpu, '_libm_sse2_sin_precise'), true);
+	assert.ok(Math.abs(cpu.xmmF64[0] - 1.0) < 1e-12);
+
+	cpu.esp = initialEsp;
+	cpu.xmmF64[0] = 0.0;
+	mem.writeU32(cpu.esp, retAddr);
+	assert.equal(await crt.dispatch(cpu, '_libm_sse2_cos_precise'), true);
+	assert.equal(cpu.xmmF64[0], 1.0);
+});
+
+test('msvcp140 vbbase ctors pop hidden init-vbbase arg (basic_ostream/istream=3, basic_iostream=2)', () => {
+	const { cpu, mem, pack } = createHarness();
+	const sp = (mem.virtualAlloc(0x0042_0000, 0x10000) + 0x8000) >>> 0;
+	const retAddr = 0x0040_1000;
+	const run = (fn, self, args) => {
+		cpu.esp = sp;
+		cpu.ecx = self;
+		mem.writeU32(sp, retAddr);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i]);
+		assert.equal(pack.dispatch(cpu, 'msvcp140.dll', fn), true);
+		return { eax: cpu.eax >>> 0, espDelta: (cpu.esp - sp) >>> 0 };
+	};
+	const rOut = run('??0?$basic_ostream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z', 0x1000, [0x2000, 0, 0]);
+	assert.equal(rOut.eax, 0x1000);
+	assert.equal(rOut.espDelta, 16); // ret + 3 args
+	const rIn = run('??0?$basic_istream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z', 0x1000, [0x2000, 0, 0]);
+	assert.equal(rIn.eax, 0x1000);
+	assert.equal(rIn.espDelta, 16); // ret + 3 args
+	const rIO = run('??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QAE@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@@Z', 0x1000, [0x2000, 0]);
+	assert.equal(rIO.eax, 0x1000);
+	assert.equal(rIO.espDelta, 12); // ret + 2 args
+});
+
+test('msvcp140 __ExceptionPtr*, time_put::put, and ios_base::flags', () => {
+	const { cpu, mem, pack } = createHarness();
+	const sp = (mem.virtualAlloc(0x0043_0000, 0x10000) + 0x8000) >>> 0;
+	const retAddr = 0x0040_1000;
+	const callCdecl = (fn, args) => {
+		cpu.esp = sp;
+		mem.writeU32(sp, retAddr);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i]);
+		assert.equal(pack.dispatch(cpu, 'msvcp140.dll', fn), true);
+		assert.equal((cpu.esp - sp) >>> 0, 4);
+		return cpu.eax >>> 0;
+	};
+	const ep = mem.heapAlloc(8, false);
+	mem.writeU32(ep, 0x1234_5678);
+	mem.writeU32(ep + 4, 0x9abc_def0);
+	callCdecl('?__ExceptionPtrCreate@@YAXPAX@Z', [ep]);
+	assert.equal(mem.readU32(ep), 0);
+	assert.equal(mem.readU32(ep + 4), 0);
+	assert.equal(callCdecl('?__ExceptionPtrToBool@@YA_NPBX@Z', [ep]), 0);
+	mem.writeU32(ep, 0xdead_beef);
+	assert.equal(callCdecl('?__ExceptionPtrToBool@@YA_NPBX@Z', [ep]), 1);
+	callCdecl('?__ExceptionPtrDestroy@@YAXPAX@Z', [ep]);
+	assert.equal(mem.readU32(ep), 0);
+
+	const ios = mem.heapAlloc(0x40, true);
+	mem.writeU32(ios + 0x14, 0x0201);
+	cpu.esp = sp;
+	cpu.ecx = ios;
+	mem.writeU32(sp, retAddr);
+	mem.writeU32(sp + 4, 0x0402);
+	assert.equal(pack.dispatch(cpu, 'msvcp140.dll', '?flags@ios_base@std@@QAEHH@Z'), true);
+	assert.equal(cpu.eax >>> 0, 0x0201);
+	assert.equal(mem.readU32(ios + 0x14), 0x0402);
+
+	const sret = mem.heapAlloc(8, true);
+	cpu.esp = sp;
+	cpu.ecx = 0x1000;
+	mem.writeU32(sp, retAddr);
+	const args = [sret, 0x1111_2222, 0x3333_4444, ios, 0x20, 0, 0, 0];
+	for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i]);
+	assert.equal(pack.dispatch(cpu, 'msvcp140.dll', '?put@?$time_put@DV?$ostreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@QBE?AV?$ostreambuf_iterator@DU?$char_traits@D@std@@@2@V32@AAVios_base@2@DPBUtm@@PBD3@Z'), true);
+	assert.equal(cpu.eax >>> 0, sret);
+	assert.equal((cpu.esp - sp) >>> 0, 4 + 8 * 4);
+	assert.equal(mem.readU32(sret), 0x1111_2222);
+	assert.equal(mem.readU32(sret + 4), 0x3333_4444);
+});

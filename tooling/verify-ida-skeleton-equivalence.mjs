@@ -25,6 +25,7 @@ const EXPLICIT_STEM_FALLBACKS = new Map([
   ["terminal/ms_terminal_vt_buffer.c", "modern/ms_terminal_core.rs"],
   ["shell/explorer_dwm_draw.c", "dwm/ida_draw_routines.rs"],
   ["shell/uxtheme_core.c", "uxtheme_ida.rs"],
+  ["thirdparty/audacity_c.c", "thirdparty/audacity.rs"],
 ]);
 
 const C_CONTROL_KEYWORDS = new Set([
