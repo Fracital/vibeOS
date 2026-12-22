@@ -474,8 +474,8 @@ test('ELECTRON_WINDOWS_APPS payload, manifest, source, license, and stamp URLs e
 			if (!url) continue;
 			const abs = join(publicDir, url.slice(1));
 			if (!existsSync(abs)) {
-				// Gitignored payload artifacts are absent in clean CI worktrees.
-				if (spec.payloadUrls.includes(url)) {
+				// Gitignored payload/stamp artifacts are absent in clean CI worktrees.
+				if (spec.payloadUrls.includes(url) || spec.stampUrls.includes(url)) {
 					skippedMissing++;
 					continue;
 				}
