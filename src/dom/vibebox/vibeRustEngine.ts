@@ -34,6 +34,22 @@ import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import type { WindowsBootSplashKind } from './osBootSplash';
 import type { GuestHwndSyncEvent, RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
 
+export function isFrameNearlyBlack(rgba: Uint8Array | Uint8ClampedArray, w: number, h: number): boolean {
+	if (w <= 0 || h <= 0) return true;
+	const pixels = Math.min(w * h, rgba.byteLength >>> 2);
+	if (pixels === 0) return true;
+	const samples = Math.min(256, pixels);
+	const step = Math.max(1, Math.floor(pixels / samples));
+	let dark = 0;
+	let total = 0;
+	for (let i = 0; i < pixels; i += step) {
+		const o = i * 4;
+		if (rgba[o] <= 4 && rgba[o + 1] <= 4 && rgba[o + 2] <= 4) dark++;
+		total++;
+	}
+	return total > 0 && dark * 100 >= total * 98;
+}
+
 export type VibeRustSessionCallbacks = VmSessionCallbacks & {
 	onHwndSync?: (ev: GuestHwndSyncEvent) => void;
 };
@@ -568,6 +584,9 @@ export class VibeRustSession implements VmSession {
 	private windowCanvases = false;
 	private lastWindows: GuestWindowInfo[] = [];
 	private backingImage: ImageData | null = null;
+	private haveNonBlackFrame = false;
+	private blackFrameSince = 0;
+	private static readonly BLACK_FRAME_GRACE_MS = 5000;
 	private dirtyMinX = 0;
 	private dirtyMinY = 0;
 	private dirtyMaxX = 0;
@@ -1244,6 +1263,21 @@ export class VibeRustSession implements VmSession {
 		if (!canvas || !backing || (!gl && !ctx) || !this.hasDirty) {
 			this.resetDirtyRect();
 			return;
+		}
+		const nearlyBlack = isFrameNearlyBlack(backing.data, backing.width, backing.height);
+		if (!nearlyBlack) {
+			this.haveNonBlackFrame = true;
+			this.blackFrameSince = 0;
+		} else if (this.haveNonBlackFrame) {
+			const now = performance.now();
+			if (this.blackFrameSince === 0) {
+				this.blackFrameSince = now;
+			}
+			// Hold the last visible desktop frame across transient blackouts during guest mode switches.
+			if (now - this.blackFrameSince < VibeRustSession.BLACK_FRAME_GRACE_MS) {
+				this.resetDirtyRect();
+				return;
+			}
 		}
 		const sizeChanged = canvas.width !== backing.width || canvas.height !== backing.height;
 		let dx = this.dirtyMinX;
@@ -1952,6 +1986,8 @@ export class VibeRustSession implements VmSession {
 		this.cancelPresentRaf();
 		this.resetDirtyRect();
 		this.backingImage = null;
+		this.haveNonBlackFrame = false;
+		this.blackFrameSince = 0;
 		this.disposeWebGl();
 		this.ctx = null;
 		for (const fn of this.cleanup.splice(0)) fn();

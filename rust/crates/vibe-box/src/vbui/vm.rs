@@ -469,6 +469,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let mut profiler_recording = true;
 	let mut profiler_timeline: VecDeque<ProfilerTimelineEntry> = VecDeque::with_capacity(90);
 	let mut profiler_total_samples: u64 = 0;
+	let mut profiler_pc_samples: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
 	let (mut insns, mut frames, mut total_insns, mut total_frames, mut render_ms, mut run_ms) = (0u64, 0u64, 0u64, 0u64, 0.0f64, 0.0f64);
 	loop {
 		if stop_flag.load(Ordering::Acquire) {
@@ -668,6 +669,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							if reset {
 								profiler_timeline.clear();
 								profiler_total_samples = 0;
+								profiler_pc_samples.clear();
 							}
 							let cpu = e.cpu_state();
 							let probe = e.profile_probe();
@@ -682,6 +684,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 								&prof,
 								&profiler_timeline,
 								profiler_total_samples,
+								&profiler_pc_samples,
 							);
 							let debugger_json = if include_debugger {
 								Some(build_debugger_json(paused, total_insns, &cpu, &probe, &prof, mem_addr))
@@ -866,8 +869,13 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 				let vga_pct = if paused { 0.0 } else { (avg_render_ms / (1000.0 / 60.0) * 100.0).clamp(0.0, 100.0) };
 				let hlt_pct = (100.0 - busy_pct).max(0.0);
 				let top_consumer = prof.consumers.consumers.first();
-				let top_mod = top_consumer.map(|c| c.name.clone()).unwrap_or_else(|| "guest".into());
-				let top_sym = top_consumer.map(|c| c.pid_tid.clone()).unwrap_or_default();
+				let sample_pc = probe.rip;
+				if !paused {
+					*profiler_pc_samples.entry(sample_pc).or_insert(0) += 1;
+				}
+				let (fallback_mod, fallback_sym) = classify_real_mode_pc(sample_pc);
+				let top_mod = top_consumer.map(|c| c.name.clone()).unwrap_or_else(|| fallback_mod.to_string());
+				let top_sym = top_consumer.map(|c| c.pid_tid.clone()).unwrap_or(fallback_sym);
 				if profiler_timeline.len() >= 90 {
 					profiler_timeline.pop_front();
 				}
@@ -880,7 +888,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 					vga_pct,
 					irqs: u64::from(probe.disk_irq_pending),
 					mips,
-					top_pc: format!("0x{:08X}", probe.rip & 0xFFFF_FFFF),
+					top_pc: format!("0x{:08X}", sample_pc & 0xFFFF_FFFF),
 					top_module: top_mod,
 					top_symbol: top_sym,
 					halted: paused,
@@ -933,6 +941,22 @@ fn cpu_mode_label(probe: &crate::engine::EngineProfileProbe) -> &'static str {
 	}
 }
 
+fn classify_real_mode_pc(pc: u64) -> (&'static str, String) {
+	if (0xF0000..=0xFFFFF).contains(&pc) {
+		("BIOS_ROM", format!("bios:0x{:05X}", pc))
+	} else if (0xC0000..0xF0000).contains(&pc) {
+		("OPTION_ROM", format!("rom:0x{:05X}", pc))
+	} else if (0xA0000..0xC0000).contains(&pc) {
+		("VGA_VRAM", format!("vram:0x{:05X}", pc))
+	} else if pc < 0x01000 {
+		("DOS_IVT_BDA", format!("low:0x{:04X}", pc))
+	} else if pc < 0xA0000 {
+		("DOS_CONV", format!("dos:0x{:05X}", pc))
+	} else {
+		("GUEST", format!("0x{:08X}", pc))
+	}
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_profiler_json(
 	enabled: bool,
@@ -945,6 +969,7 @@ fn build_profiler_json(
 	prof: &ProfileState,
 	timeline: &VecDeque<ProfilerTimelineEntry>,
 	total_samples: u64,
+	pc_samples: &std::collections::HashMap<u64, u64>,
 ) -> String {
 	let latest = prof.history.latest().copied().unwrap_or_default();
 	let busy_pct = if paused { 0.0 } else { latest.cpu_pct.clamp(0.0, 100.0) };
@@ -976,34 +1001,81 @@ fn build_profiler_json(
 
 	let mut funcs = String::from("[");
 	let mut mods = String::from("[");
-	for (i, c) in prof.consumers.consumers.iter().enumerate() {
-		if i > 0 {
-			funcs.push(',');
-			mods.push(',');
+	let mods_count: usize;
+	let unique_pcs: usize;
+	if !prof.consumers.consumers.is_empty() {
+		for (i, c) in prof.consumers.consumers.iter().enumerate() {
+			if i > 0 {
+				funcs.push(',');
+				mods.push(',');
+			}
+			let est_samples = ((c.cpu_pct / 100.0) * total_samples.max(1) as f64).round() as u64;
+			funcs.push_str(&format!(
+				"{{\"module\":{},\"symbol\":{},\"addr\":{},\"samples\":{},\"pct\":{:.2}}}",
+				json::quote(&c.name),
+				json::quote(&c.pid_tid),
+				json::quote(&pc),
+				est_samples,
+				c.cpu_pct
+			));
+			mods.push_str(&format!(
+				"{{\"name\":{},\"samples\":{},\"pct\":{:.2}}}",
+				json::quote(&c.name),
+				est_samples,
+				c.cpu_pct
+			));
 		}
-		let est_samples = ((c.cpu_pct / 100.0) * total_samples.max(1) as f64).round() as u64;
-		funcs.push_str(&format!(
-			"{{\"module\":{},\"symbol\":{},\"addr\":{},\"samples\":{},\"pct\":{:.2}}}",
-			json::quote(&c.name),
-			json::quote(&c.pid_tid),
-			json::quote(&pc),
-			est_samples,
-			c.cpu_pct
-		));
-		mods.push_str(&format!(
-			"{{\"name\":{},\"samples\":{},\"pct\":{:.2}}}",
-			json::quote(&c.name),
-			est_samples,
-			c.cpu_pct
-		));
+		mods_count = prof.consumers.consumers.len();
+		unique_pcs = mods_count;
+	} else {
+		// Real-mode / DOS fallback: surface sampled PCs and region buckets instead of empty lists.
+		let mut pc_vec: Vec<(u64, u64)> = pc_samples.iter().map(|(&k, &v)| (k, v)).collect();
+		if pc_vec.is_empty() {
+			pc_vec.push((probe.rip, 1));
+		}
+		pc_vec.sort_by(|a, b| b.1.cmp(&a.1));
+		let denom = pc_vec.iter().map(|&(_, v)| v).sum::<u64>().max(1) as f64;
+		let mut mod_totals: std::collections::HashMap<&'static str, u64> = std::collections::HashMap::new();
+		for (i, &(sp, count)) in pc_vec.iter().take(32).enumerate() {
+			let (mname, sname) = classify_real_mode_pc(sp);
+			*mod_totals.entry(mname).or_insert(0) += count;
+			if i > 0 {
+				funcs.push(',');
+			}
+			let pct = (count as f64 / denom) * 100.0;
+			let addr = format!("0x{:08X}", sp & 0xFFFF_FFFF);
+			funcs.push_str(&format!(
+				"{{\"module\":{},\"symbol\":{},\"addr\":{},\"samples\":{},\"pct\":{:.2}}}",
+				json::quote(mname),
+				json::quote(&sname),
+				json::quote(&addr),
+				count,
+				pct
+			));
+		}
+		let mut mod_vec: Vec<(&'static str, u64)> = mod_totals.into_iter().collect();
+		mod_vec.sort_by(|a, b| b.1.cmp(&a.1));
+		for (i, (mname, count)) in mod_vec.iter().enumerate() {
+			if i > 0 {
+				mods.push(',');
+			}
+			let pct = (*count as f64 / denom) * 100.0;
+			mods.push_str(&format!(
+				"{{\"name\":{},\"samples\":{},\"pct\":{:.2}}}",
+				json::quote(mname),
+				count,
+				pct
+			));
+		}
+		mods_count = mod_vec.len();
+		unique_pcs = pc_vec.len();
 	}
 	funcs.push(']');
 	mods.push(']');
 
-	let mods_count = prof.consumers.consumers.len();
 	let irq_total = timeline.iter().map(|s| s.irqs).sum::<u64>();
 	format!(
-		"{{\"enabled\":{enabled},\"recording\":{recording},\"paused\":{paused},\"totalInstructions\":{total_insns},\"pc\":{},\"mode\":{},\"summary\":{{\"totalSamples\":{total_samples},\"busyPct\":{busy_pct:.1},\"hltPct\":{hlt_pct:.1},\"irqTotal\":{irq_total},\"vgaPresents\":{total_frames},\"vgaAvgMs\":{:.2},\"modulesCount\":{mods_count},\"uniquePcs\":{mods_count}}},\"timeline\":{tl},\"functions\":{funcs},\"modulesHeat\":{mods},\"hle\":[]}}",
+		"{{\"enabled\":{enabled},\"recording\":{recording},\"paused\":{paused},\"totalInstructions\":{total_insns},\"pc\":{},\"mode\":{},\"summary\":{{\"totalSamples\":{total_samples},\"busyPct\":{busy_pct:.1},\"hltPct\":{hlt_pct:.1},\"irqTotal\":{irq_total},\"vgaPresents\":{total_frames},\"vgaAvgMs\":{:.2},\"modulesCount\":{mods_count},\"uniquePcs\":{unique_pcs}}},\"timeline\":{tl},\"functions\":{funcs},\"modulesHeat\":{mods},\"hle\":[]}}",
 		json::quote(&pc),
 		json::quote(mode),
 		latest.render_ms
@@ -1205,18 +1277,31 @@ fn frame_is_all_black(px: &[u32], w: u32, h: u32) -> bool {
 		return true;
 	}
 	let active = &px[..n];
+	let is_dark = |p: u32| -> bool {
+		let r = (p >> 16) & 0xFF;
+		let g = (p >> 8) & 0xFF;
+		let b = p & 0xFF;
+		r <= 4 && g <= 4 && b <= 4
+	};
 	if n <= 1024 {
 		return active.iter().all(|&p| (p & 0x00FF_FFFF) == 0);
 	}
 	let step = (n / 1024) | 1;
+	let mut sampled = 0usize;
+	let mut dark = 0usize;
 	let mut i = 0usize;
 	while i < n {
-		if (active[i] & 0x00FF_FFFF) != 0 {
-			return false;
+		sampled += 1;
+		if is_dark(active[i]) {
+			dark += 1;
 		}
 		i += step;
 	}
-	(active[n - 1] & 0x00FF_FFFF) == 0
+	if !is_dark(active[n - 1]) {
+		return false;
+	}
+	// Treat >= 98% near-black frames as transient resize blackouts so a stray cursor/border pixel cannot defeat the guard.
+	dark * 100 >= sampled * 98
 }
 
 /// Holds the last painted frame across transient all-black frames emitted during
@@ -1233,7 +1318,7 @@ impl Default for ResizeBlackGuard {
 		Self {
 			have_nonblack: false,
 			black_since: None,
-			grace: Duration::from_millis(2500),
+			grace: Duration::from_millis(6000),
 		}
 	}
 }
@@ -1416,13 +1501,13 @@ mod tests {
 		// Transient black frames during mode switch are suppressed within grace.
 		let t2 = t1 + Duration::from_millis(50);
 		assert!(!guard.should_present(true, t2));
-		assert!(!guard.should_present(true, t2 + Duration::from_millis(2499)));
+		assert!(!guard.should_present(true, t2 + Duration::from_millis(5999)));
 
 		// After grace expires (e.g. genuine power-off), black is presented.
-		assert!(guard.should_present(true, t2 + Duration::from_millis(2500)));
+		assert!(guard.should_present(true, t2 + Duration::from_millis(6000)));
 
 		// A painted frame resets the timer immediately.
-		let t3 = t2 + Duration::from_millis(3000);
+		let t3 = t2 + Duration::from_millis(6500);
 		assert!(guard.should_present(false, t3));
 		assert!(!guard.should_present(true, t3 + Duration::from_millis(10)));
 		assert!(guard.should_present(false, t3 + Duration::from_millis(20)));

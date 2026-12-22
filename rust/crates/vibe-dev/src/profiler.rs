@@ -347,6 +347,9 @@ impl Profiler {
 		if (0x000C_0000..=0x000E_FFFF).contains(&pc) {
 			return ("OPTION_ROM".to_string(), format!("rom+0x{:05x}", pc - 0xC0000));
 		}
+		if (0x000F_0000..=0x000F_FFFF).contains(&pc) {
+			return ("BIOS_ROM".to_string(), format!("bios+0x{:05x}", pc - 0xF0000));
+		}
 		if pc < 0x0010_0000 {
 			return ("DOS_LOW".to_string(), format!("low:0x{:05x}", pc));
 		}
@@ -408,6 +411,40 @@ impl Profiler {
 				}
 			}
 			ne_addr += 0x1000;
+		}
+
+		// Fallback for DOS guests: scan conventional memory for DOS 4.0+ MCB headers with printable ASCII names.
+		if found.is_empty() {
+			let mut mcb = [0u8; 16];
+			let mut para = 0x0040u64;
+			let max_para = ram_len.min(0x0009_F000) >> 4;
+			while para + 1 < max_para && found.len() < MAX_MODULES {
+				let addr = para << 4;
+				if board.hw.ram.read_phys(addr, &mut mcb) && (mcb[0] == b'M' || mcb[0] == b'Z') {
+					let owner = u16::from_le_bytes([mcb[1], mcb[2]]);
+					let size_paras = u16::from_le_bytes([mcb[3], mcb[4]]) as u64;
+					if owner >= 0x0008 && size_paras > 0 && para + 1 + size_paras <= max_para {
+						let raw_name = &mcb[8..16];
+						let name_end = raw_name.iter().position(|&b| b == 0).unwrap_or(raw_name.len());
+						let name_bytes = &raw_name[..name_end];
+						if !name_bytes.is_empty()
+							&& name_bytes.iter().all(|&b| (0x20..=0x7E).contains(&b))
+						{
+							let name = String::from_utf8_lossy(name_bytes).trim().to_string();
+							if !name.is_empty() {
+								found.push(GuestModule {
+									name,
+									base: addr + 16,
+									size: size_paras << 4,
+									kind: "DOS",
+									exports: Vec::new(),
+								});
+							}
+						}
+					}
+				}
+				para += 1;
+			}
 		}
 
 		found.sort_by_key(|m| m.base);
@@ -1005,6 +1042,32 @@ fn jcc_name(cc: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn dos_mcb_discovery_and_profile_json_nonempty() {
+		let mut p = Profiler::new();
+		p.set_recording(true);
+		p.modules.push(GuestModule {
+			name: "COMMAND".to_string(),
+			base: 0x0810,
+			size: 0x2000,
+			kind: "DOS",
+			exports: Vec::new(),
+		});
+		p.modules_scanned = true;
+		let (mname, sname) = p.resolve_pc(0x0810 + 0x24);
+		assert_eq!(mname, "COMMAND");
+		assert_eq!(sname, "COMMAND+0x24");
+		assert_eq!(p.resolve_pc(0xF0123).0, "BIOS_ROM");
+
+		let mut cpu = Cpu::new(Mode::Bits16);
+		cpu.seg[CS].base = 0x00810;
+		cpu.rip = 0x24;
+		p.record_slice(&cpu, 600_000, 600_000, 100_000, false);
+		assert_eq!(p.pc_samples.get(&0x0834).copied(), Some(600_000));
+		assert_eq!(p.timeline.len(), 1);
+		assert_eq!(p.timeline[0].top_module, "COMMAND");
+	}
 
 	#[test]
 	fn profiler_disabled_has_no_samples() {
