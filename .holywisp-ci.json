@@ -10,5 +10,11 @@
   ],
   "defaultBranch": "master",
   "autoShip": false,
-  "sandbox": true
+  "sandbox": true,
+  "commands": {
+    "lint": "node tooling/verify-windows-replays.mjs",
+    "typecheck": "./node_modules/.bin/tsc --project tsconfig.dom.json --noEmit",
+    "build": "bash tooling/verify.sh build",
+    "test": "node --experimental-transform-types --test 'src/dos/*.test.mjs' 'src/dom/**/*.test.mjs' && node --experimental-transform-types tooling/smoke-browser-imports.mjs"
+  }
 }
