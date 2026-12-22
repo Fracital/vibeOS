@@ -3378,7 +3378,7 @@ impl WinNt35CursorSuppressor {
 }
 
 /// Protected-mode Win16 `hCursor` offsets relative to `ptCursor` (Win 3.1, Win 95, Win 98 SE, Win ME).
-pub const WIN16_CURSOR_OFFSETS: &[isize] = &[63069, -10526, 3912, 12104];
+pub const WIN16_CURSOR_OFFSETS: &[isize] = &[63069, 3685, 3912, 12104];
 
 fn walk_guest_page_tables_32(ram: &[u8], cr3: u32, cr4: u32, va: u32) -> Option<usize> {
 	let limit = ram.len().checked_sub(8)?;
@@ -6360,6 +6360,63 @@ mod tests {
 		assert_eq!(&ram[shape_pa + 12..shape_pa + 12 + 32], &and_mask[..]);
 		assert_eq!(&ram[shape_pa + 12 + 32..shape_pa + 12 + 64], &xor_mask[..]);
 		assert_eq!(&ram[disp_pa..disp_pa + shifted.len()], &shifted[..]);
+	}
+
+	#[test]
+	fn win95_protected_cursor_uses_user_data_offset_not_code_byte_pair() {
+		assert_eq!(WIN16_CURSOR_OFFSETS[1], 3685);
+		assert!(!WIN16_CURSOR_OFFSETS.contains(&-10526));
+
+		let mut ram = vec![0u8; 0x20_0000];
+		let ldtr_base: u32 = 0x10_0000;
+		let pt_cursor_pa: usize = 0x2_0000;
+
+		// Bogus handle 0x14e6 (IDC_UPARROW) at the old -10526 offset (which was E6 14 code in win95.vds.br)
+		let bad_handle: u16 = 0x14E6;
+		let bad_shape_pa: usize = 0x4_0000;
+		let bad_desc = ldtr_base as usize + ((bad_handle | 1) & !7) as usize;
+		ram[bad_desc..bad_desc + 2].copy_from_slice(&0x01FFu16.to_le_bytes());
+		ram[bad_desc + 2] = (bad_shape_pa & 0xFF) as u8;
+		ram[bad_desc + 3] = ((bad_shape_pa >> 8) & 0xFF) as u8;
+		ram[bad_desc + 4] = ((bad_shape_pa >> 16) & 0xFF) as u8;
+		ram[bad_desc + 5] = 0xF3;
+		ram[bad_desc + 7] = ((bad_shape_pa >> 24) & 0xFF) as u8;
+		ram[bad_shape_pa..bad_shape_pa + 2].copy_from_slice(&15u16.to_le_bytes());
+		ram[bad_shape_pa + 2..bad_shape_pa + 4].copy_from_slice(&6u16.to_le_bytes());
+		ram[bad_shape_pa + 4..bad_shape_pa + 6].copy_from_slice(&32u16.to_le_bytes());
+		ram[bad_shape_pa + 6..bad_shape_pa + 8].copy_from_slice(&32u16.to_le_bytes());
+		ram[bad_shape_pa + 8..bad_shape_pa + 10].copy_from_slice(&4u16.to_le_bytes());
+		ram[bad_shape_pa + 10] = 1;
+		ram[bad_shape_pa + 11] = 1;
+		ram[pt_cursor_pa - 10526..pt_cursor_pa - 10526 + 2].copy_from_slice(&bad_handle.to_le_bytes());
+
+		// Real Win95 arrow handle 0x1506 at odd offset +3685 in USER.EXE data segment
+		let arrow_handle: u16 = 0x1506;
+		let arrow_shape_pa: usize = 0x5_0000;
+		let arrow_desc = ldtr_base as usize + ((arrow_handle | 1) & !7) as usize;
+		ram[arrow_desc..arrow_desc + 2].copy_from_slice(&0x01FFu16.to_le_bytes());
+		ram[arrow_desc + 2] = (arrow_shape_pa & 0xFF) as u8;
+		ram[arrow_desc + 3] = ((arrow_shape_pa >> 8) & 0xFF) as u8;
+		ram[arrow_desc + 4] = ((arrow_shape_pa >> 16) & 0xFF) as u8;
+		ram[arrow_desc + 5] = 0xF3;
+		ram[arrow_desc + 7] = ((arrow_shape_pa >> 24) & 0xFF) as u8;
+		ram[arrow_shape_pa..arrow_shape_pa + 2].copy_from_slice(&0u16.to_le_bytes());
+		ram[arrow_shape_pa + 2..arrow_shape_pa + 4].copy_from_slice(&0u16.to_le_bytes());
+		ram[arrow_shape_pa + 4..arrow_shape_pa + 6].copy_from_slice(&32u16.to_le_bytes());
+		ram[arrow_shape_pa + 6..arrow_shape_pa + 8].copy_from_slice(&32u16.to_le_bytes());
+		ram[arrow_shape_pa + 8..arrow_shape_pa + 10].copy_from_slice(&4u16.to_le_bytes());
+		ram[arrow_shape_pa + 10] = 1;
+		ram[arrow_shape_pa + 11] = 1;
+		ram[pt_cursor_pa + 3685..pt_cursor_pa + 3685 + 2].copy_from_slice(&arrow_handle.to_le_bytes());
+
+		let mut state = Win16GuestCursorState::default();
+		let res = state
+			.read_protected_mode(&mut ram, pt_cursor_pa, ldtr_base, 0x1, 0, 0, false)
+			.expect("should resolve Win95 arrow cursor at +3685");
+		assert_eq!(res.handle, arrow_handle);
+		assert_eq!(res.shape_pa, arrow_shape_pa);
+		assert_eq!(res.image.hot_x, 0);
+		assert_eq!(res.image.hot_y, 0);
 	}
 
 	#[test]

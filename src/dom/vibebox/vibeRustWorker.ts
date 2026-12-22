@@ -571,7 +571,9 @@ function pollCursor(now: number, force = false): void {
 			}
 		}
 	} else if (cursorEraSet === 'win31' || cursorEraSet === 'win9x') {
-		x!.vibe_sync_win16_display_cursor?.(h);
+		const rustSync = typeof x!.vibe_sync_win16_display_cursor === 'function';
+		pointer.setRustManagesDisplayDrv(rustSync);
+		if (rustSync) x!.vibe_sync_win16_display_cursor!(h);
 	}
 	if (shouldSkipLegacyCursorScan()) return;
 	const report = pointer.cursor();
@@ -834,7 +836,9 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	needsCursorEraseNudge = hostDomCursorActive;
 	x!.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
 	if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
-		x!.vibe_sync_win16_display_cursor?.(h);
+		const rustSync = typeof x!.vibe_sync_win16_display_cursor === 'function';
+		pointer.setRustManagesDisplayDrv(rustSync);
+		if (rustSync) x!.vibe_sync_win16_display_cursor!(h);
 	}
 	splashHoldSinceMs = 0;
 	splashLastSampleMs = 0;

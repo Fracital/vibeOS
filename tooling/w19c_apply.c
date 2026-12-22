@@ -656,13 +656,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
 	ui1011.usri1011_full_name = (LPWSTR)L"Darcy Reed";
 	NET_API_STATUS nrc = NetUserSetInfo(NULL, username, 1011, (LPBYTE)&ui1011, NULL);
 	logf_w(L"NetUserSetInfo(1011) fullname=Darcy Reed -> %lu", (unsigned long)nrc);
-
-	if (_wcsicmp(username, L"Darcy Reed") != 0) {
-		USER_INFO_0 ui0;
-		ui0.usri0_name = (LPWSTR)L"Darcy Reed";
-		NET_API_STATUS nrc0 = NetUserSetInfo(NULL, username, 0, (LPBYTE)&ui0, NULL);
-		logf_w(L"NetUserSetInfo(0) rename %ls -> Darcy Reed -> %lu", username, (unsigned long)nrc0);
-	}
+	/* Do not rename the SAM account name with NetUserSetInfo(0): renaming the
+	 * built-in Administrator account to a name containing spaces breaks
+	 * User Accounts (nusrmgr.cpl) and mismatches ProfileList. */
 
 	reg_set_sz(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"RegisteredOwner", L"Darcy Reed", 0);
 	reg_set_sz(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"RegisteredOrganization", L"vibeOS", 0);

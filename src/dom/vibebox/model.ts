@@ -600,6 +600,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		stateImageUrl: '/vibedos-states/win203.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
+			fda: { kind: 'fda', source: 'preset', label: 'storage.fda', url: 'virtual-fat://blank-1440', size: 1474560 },
 			hda: {
 				kind: 'hda',
 				source: 'remote',
@@ -628,6 +629,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		stateImageUrl: '/vibedos-states/win30.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
+			fda: { kind: 'fda', source: 'preset', label: 'storage.fda', url: 'virtual-fat://blank-1440', size: 1474560 },
 			hda: {
 				kind: 'hda',
 				source: 'remote',
@@ -654,6 +656,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		stateImageUrl: '/vibedos-states/win31.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
+			fda: { kind: 'fda', source: 'preset', label: 'storage.fda', url: 'virtual-fat://blank-1440', size: 1474560 },
 			hda: {
 				kind: 'hda',
 				source: 'remote',

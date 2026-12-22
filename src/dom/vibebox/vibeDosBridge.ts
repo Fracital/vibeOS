@@ -4,6 +4,7 @@
 // telemetry, and streamed remote disk chunks over a MessagePort.
 import type { WispNetStats } from '../../dos/wispNet';
 import { CatalogExtentBlockDevice, PackReadAhead } from '../../dos/catalogExtentBlockDevice';
+import { trySynthesizeBuiltinVirtualDisk } from '../../dos/virtualFatDisk';
 import { assetUrl } from '../types';
 import { stompFetch } from '../browser';
 import {
@@ -1218,6 +1219,9 @@ export async function loadDiskSlotBytes(
 	onProgress?: (label: string, fraction: number) => void
 ): Promise<Uint8Array | null> {
 	if (!slot || slot.source === 'none') return null;
+
+	const builtinVirtual = trySynthesizeBuiltinVirtualDisk(slot.url);
+	if (builtinVirtual) return builtinVirtual;
 
 	if (slot.source === 'upload' && slot.uploadId) {
 		const entry = vibeBoxStore.uploadedFiles.get(slot.uploadId);

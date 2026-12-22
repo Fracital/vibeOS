@@ -806,6 +806,44 @@ export const VIRTUAL_FAT_MANIFEST_FOR_IMG_URL: Readonly<Record<string, string>> 
 };
 
 /**
+ * Synthesizes a formatted 1.44 MB blank FAT12 floppy matching `blank_fat12_floppy_1440()`
+ * in `rust/crates/vibe-box/src/main.rs`.
+ */
+export function synthesizeBlankFat12Floppy1440(): Uint8Array {
+	const img = new Uint8Array(1_474_560);
+	const dv = new DataView(img.buffer);
+	img[0] = 0xeb;
+	img[1] = 0x3c;
+	img[2] = 0x90;
+	const oem = 'MSDOS5.0';
+	for (let i = 0; i < oem.length; i++) img[3 + i] = oem.charCodeAt(i);
+	dv.setUint16(11, 512, true); // bytes/sector
+	img[13] = 1; // sectors/cluster
+	dv.setUint16(14, 1, true); // reserved sectors
+	img[16] = 2; // FAT count
+	dv.setUint16(17, 224, true); // root dir entries
+	dv.setUint16(19, 2880, true); // total sectors
+	img[21] = 0xf0; // 1.44M media descriptor
+	dv.setUint16(22, 9, true); // sectors/FAT
+	dv.setUint16(24, 18, true); // sectors/track
+	dv.setUint16(26, 2, true); // heads
+	img[38] = 0x29; // extended boot signature
+	dv.setUint32(39, 0x12345678, true);
+	const label = 'FLOPPY     ';
+	for (let i = 0; i < label.length; i++) img[43 + i] = label.charCodeAt(i);
+	const fsType = 'FAT12   ';
+	for (let i = 0; i < fsType.length; i++) img[54 + i] = fsType.charCodeAt(i);
+	img[510] = 0x55;
+	img[511] = 0xaa;
+	for (const fatOff of [512, 512 + 9 * 512]) {
+		img[fatOff] = 0xf0;
+		img[fatOff + 1] = 0xff;
+		img[fatOff + 2] = 0xff;
+	}
+	return img;
+}
+
+/**
  * Returns a synthesized disk synchronously if `url` corresponds to an in-memory built-in
  * virtual disk (such as `/vibedos-extras/vibeos-net-tools.img`), or null otherwise.
  */
@@ -814,6 +852,9 @@ export function trySynthesizeBuiltinVirtualDisk(url: string | undefined): Uint8A
 	const clean = url.split('?')[0].toLowerCase();
 	if (clean.endsWith('/vibeos-net-tools.img') || clean === 'virtual-fat://net-tools') {
 		return synthesizeVibeNetToolsDisk();
+	}
+	if (clean === 'virtual-fat://blank-1440' || clean.endsWith('/storage.fda')) {
+		return synthesizeBlankFat12Floppy1440();
 	}
 	return null;
 }

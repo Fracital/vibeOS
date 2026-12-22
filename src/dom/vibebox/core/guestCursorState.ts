@@ -831,7 +831,7 @@ export class NtLogicalCursorState {
 // an application's own cursor shows exactly as the guest would draw it.
 export const WIN16_CURSOR_OFFSETS: readonly number[] = [
 	63069, // Windows 3.1 (win31.vds.br)
-	-10526, // Windows 95 (win95.vds.br)
+	3685, // Windows 95 (win95.vds.br, odd offset inside USER.EXE data segment)
 	3912, // Windows 98 SE (win98.vds.br)
 	12104, // Windows ME (winme.vds.br)
 ];
@@ -1540,9 +1540,12 @@ export class Win16GuestCursorState {
 		ram: Uint8Array,
 		cpu: Win16CpuLike,
 		ptCursorPa: number,
-		blankInRam = true
+		blankInRam = true,
+		displayManagedByHost = false
 	): Win16CursorReadResult | null {
-		const displayNeutralized = this.syncDisplayDrv(ram, cpu, ptCursorPa, blankInRam);
+		const displayNeutralized = displayManagedByHost
+			? true
+			: this.syncDisplayDrv(ram, cpu, ptCursorPa, blankInRam);
 		const realMode = (cpu.mmu.cr0 & 1) === 0;
 		const tryAt = (off: number): { handle: number; shapePa: number } | null => {
 			if (realMode) {

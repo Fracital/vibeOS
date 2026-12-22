@@ -49,6 +49,7 @@ export class RustGuestPointer {
 	private lastButtons = 0;
 	private lastShapeKey = '';
 	private hostDomCursorActive = true;
+	private rustManagesDisplayDrv = false;
 	private readonly machine: GuestMouseMachineLike;
 
 	constructor(private readonly core: RustPointerCore) {
@@ -81,6 +82,10 @@ export class RustGuestPointer {
 		this.lastShapeKey = '';
 	}
 
+	setRustManagesDisplayDrv(active: boolean): void {
+		this.rustManagesDisplayDrv = Boolean(active);
+	}
+
 	setHostDomCursorActive(active: boolean): void {
 		const next = Boolean(active);
 		if (this.hostDomCursorActive === next) return;
@@ -90,7 +95,9 @@ export class RustGuestPointer {
 			if (this.ntCursor.isLocated()) {
 				this.ntCursor.restoreSystemCursors(ram, this.core.reg(REG_CR4));
 			}
-			this.win16Cursor.restoreWin16Cursors(ram);
+			if (!this.rustManagesDisplayDrv) {
+				this.win16Cursor.restoreWin16Cursors(ram);
+			}
 		}
 	}
 
@@ -172,7 +179,7 @@ export class RustGuestPointer {
 					cr4: cr4 >>> 0,
 				},
 			};
-			const hit = this.win16Cursor.read(ram, cpu, target.addr, true);
+			const hit = this.win16Cursor.read(ram, cpu, target.addr, true, this.rustManagesDisplayDrv);
 			if (!hit) return null;
 			const { image } = hit;
 			const key = `win16|${hit.handle}|${hit.shapePa}|${image.width}x${image.height}|${image.hotX},${image.hotY}`;
