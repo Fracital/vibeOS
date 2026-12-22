@@ -764,6 +764,28 @@ impl NativeModuleLinker {
         handle
     }
 
+    pub fn has_host_export(&self, dll_name: &str, export_name: &str, ordinal: Option<u16>) -> bool {
+        let norm = normalize_dll_name(dll_name);
+        if let Some(LoadedModule {
+            kind: LoadedModuleKind::Host(host),
+            ..
+        }) = self.modules_by_name.get(&norm)
+        {
+            if host
+                .exports_by_name
+                .contains_key(&export_name.to_ascii_lowercase())
+            {
+                return true;
+            }
+            if let Some(ord) = ordinal {
+                if host.exports_by_ordinal.contains_key(&ord) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn register_host_export(
         &mut self,
         dll_name: &str,
@@ -2071,5 +2093,7 @@ impl NativeModuleLinker {
         self.register_host_export("comctl32_v6.dll", "InitCommonControls", Some(17), comctl6_base + 0x1000);
         self.register_host_export("comctl32_v6.dll", "InitCommonControlsEx", Some(18), comctl6_base + 0x1010);
         self.register_host_export("comctl32_v6.dll", "TaskDialogIndirect", Some(345), comctl6_base + 0x1020);
+
+        super::win32_crt_exports::register_extended_win32_crt_exports(self);
     }
 }

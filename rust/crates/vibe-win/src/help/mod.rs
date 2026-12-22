@@ -15,9 +15,10 @@ pub use chm::{
 pub use webview2::{
     COREWEBVIEW2_DEFAULT_USER_AGENT, CoreWebView2, CoreWebView2Controller,
     CoreWebView2Environment, CoreWebView2Settings, DocumentCreatedScript, HostResourceAccessKind,
-    NavigationEvent, VirtualHostMapping, WEBVIEW2_CLIENT_GUID, WEBVIEW2_RUNTIME_NAME,
-    WEBVIEW2_RUNTIME_VERSION, WebMessage, WebResourceContext, WebResourceFilter, WebView2Color,
-    WebView2Host, WebView2Rect, WebView2RegistryEntry,
+    NavigationEvent, StompWebViewBridge, VirtualHostMapping, WEBVIEW2_CLIENT_GUID,
+    WEBVIEW2_RUNTIME_NAME, WEBVIEW2_RUNTIME_VERSION, WebMessage, WebResourceContext,
+    WebResourceFilter, WebView2Color, WebView2Host, WebView2Rect, WebView2RegistryEntry,
+    compare_browser_versions,
 };
 pub use winhelp::{
     BTreeHeader, WinHelpArchive, WinHelpBuilder, WinHelpHeader, WinHelpSystemInfo, WinHelpTopic,

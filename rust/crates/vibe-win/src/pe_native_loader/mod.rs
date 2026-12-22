@@ -8,6 +8,7 @@ pub mod apiset_schema_v6;
 pub mod apiset_sxs_linker;
 pub mod pe_ne_parser;
 pub mod tls_seh_runtime;
+pub mod win32_crt_exports;
 
 pub use apiset_schema_v6::{
     API_SET_SCHEMA_V6_HOST_EXCEPTIONS, API_SET_SCHEMA_V6_TABLE, API_SET_SCHEMA_VERSION,

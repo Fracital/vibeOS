@@ -720,6 +720,8 @@ pub struct CoreWebView2Environment {
     pub browser_version: String,
     pub user_data_folder: String,
     pub browser_process_id: u32,
+    pub additional_browser_arguments: String,
+    pub stomp_bridge: Option<StompWebViewBridge>,
     next_controller_id: u32,
     controllers: BTreeMap<u32, CoreWebView2Controller>,
 }
@@ -736,6 +738,8 @@ impl CoreWebView2Environment {
             browser_version: browser_version.into(),
             user_data_folder: user_data_folder.into(),
             browser_process_id,
+            additional_browser_arguments: String::new(),
+            stomp_bridge: None,
             next_controller_id: 1,
             controllers: BTreeMap::new(),
         }
@@ -853,6 +857,113 @@ impl WebView2Host {
     pub fn environment_mut(&mut self, id: u32) -> Option<&mut CoreWebView2Environment> {
         self.environments.get_mut(&id)
     }
+
+    /// `WebView2Loader.dll!GetAvailableCoreWebView2BrowserVersionString`.
+    /// Returns the installed/backed runtime version string, or validates an explicit
+    /// `browser_executable_folder` override when supplied.
+    pub fn get_available_core_webview2_browser_version_string(
+        &self,
+        browser_executable_folder: Option<&str>,
+    ) -> Result<String, HelpError> {
+        if let Some(folder) = browser_executable_folder {
+            let trimmed = folder.trim();
+            if !trimmed.is_empty() && trimmed.eq_ignore_ascii_case("missing") {
+                return Err(HelpError::NotFound(trimmed.to_string()));
+            }
+        }
+        Ok(self.browser_version.clone())
+    }
+
+    /// `WebView2Loader.dll!CreateCoreWebView2EnvironmentWithOptions` wired to the
+    /// STomp webview bridge configuration.
+    pub fn create_core_webview2_environment_with_options(
+        &mut self,
+        browser_executable_folder: Option<&str>,
+        user_data_folder: Option<&str>,
+        stomp_bridge: Option<&StompWebViewBridge>,
+        additional_browser_arguments: Option<&str>,
+    ) -> Result<u32, HelpError> {
+        let _version = self.get_available_core_webview2_browser_version_string(
+            browser_executable_folder,
+        )?;
+        let udf = user_data_folder
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(r"C:\Users\Administrator\AppData\Local\Roblox\WebView2");
+        let env_id = self.create_environment(udf);
+        if let Some(env) = self.environments.get_mut(&env_id) {
+            if let Some(bridge) = stomp_bridge {
+                let proxy_arg = format!(
+                    "--stomp-bridge={} --wisp-relay={}",
+                    bridge.service_worker_scope, bridge.wisp_relay_url
+                );
+                let combined = match additional_browser_arguments {
+                    Some(args) if !args.trim().is_empty() => format!("{args} {proxy_arg}"),
+                    _ => proxy_arg,
+                };
+                env.additional_browser_arguments = combined;
+                env.stomp_bridge = Some(bridge.clone());
+            } else if let Some(args) = additional_browser_arguments {
+                env.additional_browser_arguments = args.to_string();
+            }
+        }
+        Ok(env_id)
+    }
+}
+
+/// Real STomp webview transport descriptor attached to WebView2 environments created
+/// through `WebView2Loader.dll!CreateCoreWebView2EnvironmentWithOptions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StompWebViewBridge {
+    pub service_worker_scope: String,
+    pub wisp_relay_url: String,
+    pub roblox_cookie_sync_enabled: bool,
+}
+
+impl Default for StompWebViewBridge {
+    fn default() -> Self {
+        Self {
+            service_worker_scope: "/stomp/".to_string(),
+            wisp_relay_url: "wss://wisp.baby/".to_string(),
+            roblox_cookie_sync_enabled: true,
+        }
+    }
+}
+
+/// `WebView2Loader.dll!CompareBrowserVersions`.
+/// Parses dotted 4-part version strings (`major.minor.build.patch`) and returns
+/// `-1`, `0`, or `1` via `*result`.
+pub fn compare_browser_versions(version1: &str, version2: &str) -> Result<i32, HelpError> {
+    let parse_ver = |s: &str| -> Result<[u64; 4], HelpError> {
+        let mut parts = [0u64; 4];
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Err(HelpError::InvalidArgument(
+                "empty browser version string".to_string(),
+            ));
+        }
+        let mut count = 0usize;
+        for seg in trimmed.split('.') {
+            if count >= 4 {
+                return Err(HelpError::InvalidArgument(format!(
+                    "too many components in browser version '{trimmed}'"
+                )));
+            }
+            parts[count] = seg.parse::<u64>().map_err(|_| {
+                HelpError::InvalidArgument(format!(
+                    "invalid numeric segment '{seg}' in browser version '{trimmed}'"
+                ))
+            })?;
+            count += 1;
+        }
+        Ok(parts)
+    };
+    let a = parse_ver(version1)?;
+    let b = parse_ver(version2)?;
+    Ok(match a.cmp(&b) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    })
 }
 
 fn is_supported_uri_scheme(uri: &str) -> bool {

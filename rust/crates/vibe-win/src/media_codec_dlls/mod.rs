@@ -6,9 +6,11 @@
 //! `winspool.drv`, `localspl.dll`, `spoolss.dll`, `mscms.dll`, and `icm32.dll`.
 
 pub mod audio_media_foundation;
+pub mod msdmo;
 pub mod print_color_dlls;
 
 pub use audio_media_foundation::*;
+pub use msdmo::*;
 pub use print_color_dlls::*;
 
 /// Unified facade owning all 16 multimedia, codec, print spooler, and color management DLLs.

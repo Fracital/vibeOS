@@ -3499,14 +3499,25 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	}
 	// an embedding host opens the desktop on its own tabs, not on the welcome screen
 	if(!host){
-		bootWelcome(api);
-		if(!inVibeNativeHost){
-			scheduleIdleAfterPaint(() => {
-				mountDesktopSpotlight({
-					host: root,
-					openUrl: (url) => api.openBrowser(url),
-				});
-			}, 1200, 100);
+		const startupParams = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
+		const startupApp = startupParams?.get('app')?.trim();
+		const isStandalone = startupParams?.get('standalone') === '1';
+		if(startupApp === 'roblox-studio'){
+			root.dataset.standaloneApp = startupApp;
+			if(isStandalone){
+				root.classList.add('vo-standalone-app');
+			}
+			openVibeosApp(startupApp);
+		}else{
+			bootWelcome(api);
+			if(!inVibeNativeHost){
+				scheduleIdleAfterPaint(() => {
+					mountDesktopSpotlight({
+						host: root,
+						openUrl: (url) => api.openBrowser(url),
+					});
+				}, 1200, 100);
+			}
 		}
 	}
 	return api;

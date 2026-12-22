@@ -173,6 +173,7 @@ import { openWelcome, readWelcomeOnBoot, saveWelcomeOnBoot } from './welcome';
 import { openMouseSettings } from './mouse';
 import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
+const ROBLOX_STUDIO_ICON = '/icons/roblox-studio.png';
 const EDGE_ICON_DATA_URL =
 	'data:image/svg+xml;utf8,' +
 	encodeURIComponent(
@@ -2583,6 +2584,41 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			},
 		},
 		{
+			id: 'roblox-studio',
+			name: 'Roblox Studio',
+			genericName: '3D Game Engine & IDE',
+			comment: 'Launch authentic RobloxStudioBeta.exe (PE32) via vibe-win with STomp WebView bridge for https://roblox.in.net',
+			icon: (() => {
+				provideIcon(ROBLOX_STUDIO_ICON, ROBLOX_STUDIO_ICON);
+				return ROBLOX_STUDIO_ICON;
+			})(),
+			categories: ['Development', 'Game', 'Wine'],
+			keywords: ['roblox', 'studio', 'robloxstudiobeta', 'rbxl', 'luau', 'pe32', 'win32', 'ide', '3d'],
+			launch: (args) =>
+				openBundledWin32App(
+					api,
+					{
+						id: 'roblox-studio',
+						title: 'Roblox Studio',
+						exeUrl: '/roblox-studio/RobloxStudioBeta.exe',
+						exeName: 'RobloxStudioBeta.exe',
+						cwd: 'C:\\RobloxStudio',
+						extraFiles: [
+							{ url: '/roblox-studio/AppSettings.xml', name: 'AppSettings.xml' },
+							{ url: '/roblox-studio/Places/Crossroads.rbxl', name: 'Places/Crossroads.rbxl' },
+						],
+						args: ['-baseUrl', 'https://roblox.in.net'],
+						icon: ROBLOX_STUDIO_ICON,
+						preferGui: true,
+						width: 1120,
+						height: 720,
+						minWidth: 640,
+						minHeight: 420,
+					},
+					args ?? []
+				),
+		},
+		{
 			id: 'vibedos',
 			name: 'vibeDOS',
 			genericName: 'Windows Compatibility Layer',
@@ -4055,6 +4091,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'game-doom-win32',
 		'game-minecraft-1122',
 		'game-roblox',
+		'roblox-studio',
 		'vm-floppybird',
 		'vm-tetros',
 		'vm-invaders',
