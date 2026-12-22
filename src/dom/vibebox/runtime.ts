@@ -2209,7 +2209,7 @@ export function launchVmRuntime(
 			let preRevealResizeWaiter: (() => void) | null = null;
 			let preRevealResizeTimer = 0;
 			let preRevealResizeDone = false;
-			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 3500;
+			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 9000;
 
 			const clearPreRevealResizeGate = (): void => {
 				preRevealResizeWaiter = null;
@@ -3163,6 +3163,8 @@ export function launchVmRuntime(
 								lastGuestResizeH = lockedTarget.height;
 								return;
 							}
+							lastGuestResizeW = 0;
+							lastGuestResizeH = 0;
 							scheduleGuestResizeHint(lockedTarget.width, lockedTarget.height, true);
 							return;
 						}
@@ -6682,7 +6684,22 @@ export function launchVmRuntime(
 								fullscreen: fullscreenMode,
 								seamless: seamlessMode,
 							});
-							if (syncOuter) {
+							const keepBootTarget =
+								dynamicGuestResize &&
+								autoResizeGuest &&
+								!userResizedWindow &&
+								!scaledMode &&
+								!seamlessMode &&
+								launchAlignedTarget !== null &&
+								(launchAlignedTarget.width > native.width || launchAlignedTarget.height > native.height);
+							if (keepBootTarget && launchAlignedTarget) {
+								applyDisplayScale(true);
+								if (!pendingGuestResize) {
+									lastGuestResizeW = 0;
+									lastGuestResizeH = 0;
+									scheduleGuestResizeHint(launchAlignedTarget.width, launchAlignedTarget.height, true);
+								}
+							} else if (syncOuter) {
 								syncWindowToGuest(true, true);
 							} else {
 								applyDisplayScale(true);

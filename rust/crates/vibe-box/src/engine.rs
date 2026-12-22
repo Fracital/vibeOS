@@ -390,9 +390,10 @@ impl Engine for RustEngine {
 		let t0 = Instant::now();
 		let mut total_instr = 0u64;
 		loop {
-			// Run within `deadline` even while waiting for `PARK_AFTER_INSTRUCTIONS` so
-			// idle presets keep sleeping in HLT instead of ignoring `deadline` on virtual time.
-			let s = self.m.run_until(deadline);
+			// Slice execution into <=16ms steps so SlirpNatStack / WispVlanHub responds to ARP/ICMP
+			// promptly during long `vibebox run --ms` steps instead of waiting for the full deadline.
+			let slice_deadline = deadline.min(Instant::now() + Duration::from_millis(16));
+			let s = self.m.run_until(slice_deadline);
 			self.pump_net();
 			total_instr += s.instructions;
 			if self.delayed_park_pending
@@ -430,6 +431,9 @@ impl Engine for RustEngine {
 						continue;
 					}
 				}
+			}
+			if Instant::now() < deadline {
+				continue;
 			}
 			return RunStats { instructions: total_instr, elapsed: t0.elapsed(), halted: s.halted };
 		}

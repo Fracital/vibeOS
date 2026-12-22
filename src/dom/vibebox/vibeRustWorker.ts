@@ -1016,7 +1016,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	inflightSinceMs = 0;
 	lastCursorPoll = 0;
 	const now = performance.now();
-	if (splashHoldKind === null) pollCursor(now, true);
+	pollCursor(now, true);
 	maybeNudgeEraseBakedCursor();
 	present(now);
 	pollMicDemand();
@@ -1150,13 +1150,19 @@ function present(now: number): void {
 	let dv = memView();
 	const seq = dv.getUint32(header + OFF_SEQ, true);
 	if (seq & 1) {
-		if (released !== null) post({ type: 'splashRelease', reason: released });
+		if (released !== null) {
+			pollCursor(now, true);
+			post({ type: 'splashRelease', reason: released });
+		}
 		return;
 	}
 	if (n === 0) {
 		dv.setUint32(header + OFF_CONSUMED, seq, true);
 		if (holdState === 'release') emitScreenSize();
-		if (released !== null) post({ type: 'splashRelease', reason: released });
+		if (released !== null) {
+			pollCursor(now, true);
+			post({ type: 'splashRelease', reason: released });
+		}
 		return;
 	}
 	const width = dv.getUint32(header + OFF_WIDTH, true);
@@ -1217,7 +1223,10 @@ function present(now: number): void {
 	}
 	post({ type: 'frame', seq, width, height, isGraphical, count: n, rects: rectsBuf, pixels: pixelsBuf }, [rectsBuf, pixelsBuf]);
 	if (holdState === 'release') emitScreenSize();
-	if (released !== null) post({ type: 'splashRelease', reason: released });
+	if (released !== null) {
+		pollCursor(now, true);
+		post({ type: 'splashRelease', reason: released });
+	}
 }
 
 // full-screen conversion cost of the tile path against the full-frame path the page used before
