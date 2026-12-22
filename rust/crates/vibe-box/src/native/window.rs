@@ -240,6 +240,7 @@ pub fn run(mut spec: AppSpec) -> Result<(), String> {
 	let erx = std::rc::Rc::new(std::cell::RefCell::new(erx));
 	let _ = wake;
 	gapp.connect_activate(move |gapp| {
+		gtk::Window::set_default_icon_name("vibeos");
 		let win = gtk::ApplicationWindow::builder().application(gapp).decorated(true).title(&title).default_width(w as i32).default_height(h as i32 + 28).build();
 		win.add_css_class("vb-window");
 		let (header, title_label) = crate::theme::build_headerbar(&title);

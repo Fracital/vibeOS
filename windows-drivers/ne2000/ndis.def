@@ -1,0 +1,22 @@
+LIBRARY NDIS.SYS
+EXPORTS
+    NdisAllocateMemoryWithTag@12
+    NdisCloseConfiguration@4
+    NdisFreeMemory@12
+    NdisGetFirstBufferFromPacketSafe@24
+    NdisInitializeWrapper@16
+    NdisMDeregisterInterrupt@4
+    NdisMDeregisterIoPortRange@16
+    NdisMGetDeviceProperty@24
+    NdisMQueryAdapterResources@16
+    NdisMRegisterInterrupt@28
+    NdisMRegisterIoPortRange@16
+    NdisMRegisterMiniport@12
+    NdisMSendComplete@12
+    NdisMSetAttributesEx@20
+    NdisMSynchronizeWithInterrupt@12
+    NdisOpenConfiguration@12
+    NdisQueryBufferSafe@16
+    NdisReadConfiguration@20
+    NdisReadNetworkAddress@16
+    NdisReadPciSlotInformation@20

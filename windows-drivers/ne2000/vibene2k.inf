@@ -1,0 +1,76 @@
+; vibene2k.inf - Realtek RTL8029AS / NE2000 PCI NDIS 5.0 Miniport Driver
+; Matches vibeOS emulated hardware (PCI\VEN_10EC&DEV_8029).
+; Based on Windows XP netnovel.inf conventions for NDIS 5.0 Ethernet adapters.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Net
+ClassGUID   = {4d36e972-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 12/22/2026,1.0.0.0
+CatalogFile = vibene2k.cat
+
+[Manufacturer]
+%MfgName% = Realtek, NTx86
+
+[Realtek]
+%RTL8029.DeviceDesc% = RTL8029.ndi, PCI\VEN_10EC&DEV_8029
+%RTL8029.DeviceDesc% = RTL8029.ndi, PCI\VEN_10EC&DEV_8029&SUBSYS_802910EC
+%RTL8029.DeviceDesc% = RTL8029.ndi, PCI\VEN_10EC&DEV_8029&CC_020000
+
+[Realtek.NTx86]
+%RTL8029.DeviceDesc% = RTL8029.ndi, PCI\VEN_10EC&DEV_8029
+%RTL8029.DeviceDesc% = RTL8029.ndi, PCI\VEN_10EC&DEV_8029&SUBSYS_802910EC
+%RTL8029.DeviceDesc% = RTL8029.ndi, PCI\VEN_10EC&DEV_8029&CC_020000
+
+[RTL8029.ndi]
+Characteristics = 0x84    ; NCF_PHYSICAL | NCF_HAS_UI
+BusType         = 5       ; PCI
+AddReg          = RTL8029.reg
+CopyFiles       = RTL8029.CopyFiles
+*IfType         = 6       ; IF_TYPE_ETHERNET_CSMACD
+*MediaType      = 0       ; NdisMedium802_3
+*PhysicalMediaType = 0    ; NdisPhysicalMediumUnspecified
+
+[RTL8029.ndi.Services]
+AddService = vibene2k, 2, RTL8029.Service, RTL8029.EventLog
+
+[RTL8029.reg]
+HKR, Ndi,            Service,    0, "vibene2k"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[RTL8029.Service]
+DisplayName    = %RTL8029.Service.DispName%
+ServiceType    = 1        ; SERVICE_KERNEL_DRIVER
+StartType      = 3        ; SERVICE_DEMAND_START
+ErrorControl   = 1        ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\vibene2k.sys
+LoadOrderGroup = NDIS
+
+[RTL8029.EventLog]
+AddReg = RTL8029.EventLog.reg
+
+[RTL8029.EventLog.reg]
+HKR, , EventMessageFile, 0x00020000, "%%SystemRoot%%\System32\netevent.dll"
+HKR, , TypesSupported,   0x00010001, 7
+
+[RTL8029.CopyFiles]
+vibene2k.sys,,,2
+
+[DestinationDirs]
+DefaultDestDir    = 12    ; %SystemRoot%\System32\drivers
+RTL8029.CopyFiles = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+vibene2k.sys = 1
+
+[Strings]
+ProviderName             = "vibeOS Project"
+MfgName                  = "Realtek"
+DiskName                 = "vibeOS Realtek RTL8029AS / NE2000 Driver Disk"
+RTL8029.DeviceDesc       = "Realtek RTL8029AS PCI Ethernet Adapter (vibeOS NE2000)"
+RTL8029.Service.DispName = "vibeOS Realtek RTL8029AS NE2000 NDIS5 Miniport"

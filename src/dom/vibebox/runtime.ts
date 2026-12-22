@@ -2614,19 +2614,35 @@ export function launchVmRuntime(
 					explicit: true,
 				};
 				applyDisplayScale(true, vpW, vpH);
-				pendingGuestResizeTimer = window.setTimeout(() => {
-					pendingGuestResizeTimer = 0;
-					if (closed || !pendingGuestResize) return;
-					const cur = session.getNativeDisplaySize();
-					const req = pendingGuestResize;
-					pendingGuestResize = null;
-					applyDisplayScale(true);
-					if (shouldReportGuestDisplayResize(cur, req)) {
-						showStatus(`Guest display resized to ${cur.width}x${cur.height}`);
-					} else if (cur.isGraphical && !(cur.width === 720 && cur.height === 400)) {
-						showStatus(`Guest display stayed at ${cur.width}x${cur.height} (target ${req.targetW}x${req.targetH})`);
-					}
-				}, 6000);
+				let resizeWaitAttempts = 0;
+				const schedulePendingResizeCheck = (delayMs: number) => {
+					pendingGuestResizeTimer = window.setTimeout(() => {
+						pendingGuestResizeTimer = 0;
+						if (closed || !pendingGuestResize) return;
+						const cur = session.getNativeDisplaySize();
+						const req = pendingGuestResize;
+						if (shouldReportGuestDisplayResize(cur, req)) {
+							pendingGuestResize = null;
+							applyDisplayScale(true);
+							showStatus(`Guest display resized to ${cur.width}x${cur.height}`);
+							return;
+						}
+						// Slow browser WASM guests (e.g. winxp-x64 at ~6 MIPS) can need >6s for
+						// ChangeDisplaySettings + fallback retries. Give up to 2 extra 4s windows
+						// before reporting that the guest stayed at the previous resolution.
+						if (resizeWaitAttempts < 2) {
+							resizeWaitAttempts += 1;
+							schedulePendingResizeCheck(4000);
+							return;
+						}
+						pendingGuestResize = null;
+						applyDisplayScale(true);
+						if (cur.isGraphical && !(cur.width === 720 && cur.height === 400)) {
+							showStatus(`Guest display stayed at ${cur.width}x${cur.height} (target ${req.targetW}x${req.targetH})`);
+						}
+					}, delayMs);
+				};
+				schedulePendingResizeCheck(6000);
 				showStatus(`Requesting guest display resize to ${aligned.width}x${aligned.height}...`);
 			};
 

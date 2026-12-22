@@ -263,35 +263,45 @@ fn refresh_linux_desktop_entries(install_dir: &Path) -> Result<(), String> {
 	let hicolor_dir = data_home.join("icons/hicolor");
 	std::fs::create_dir_all(&apps_dir)
 		.map_err(|e| format!("failed to create {}: {e}", apps_dir.display()))?;
-	for sz in ["16x16", "32x32", "64x64"] {
+	for sz in ["16x16", "32x32", "48x48", "64x64", "128x128"] {
 		let _ = std::fs::create_dir_all(hicolor_dir.join(sz).join("apps"));
 	}
 	let ui_cache_pub = cache_base_dir().join("vibebox/ui/public");
 	let _ = std::fs::create_dir_all(&ui_cache_pub);
 	crate::vbui::ensure_embedded_public_assets(&ui_cache_pub);
-	for (sz, fname) in [
-		("16x16", "VirtualBox_16px.png"),
-		("32x32", "VirtualBox_32px.png"),
-		("64x64", "VirtualBox_64px.png"),
-	] {
-		let src = ui_cache_pub.join("vibebox-icons").join(fname);
-		let dst = hicolor_dir.join(sz).join("apps/vibebox.png");
-		if src.is_file() {
-			let _ = std::fs::copy(&src, &dst);
+	let icons_dir = ui_cache_pub.join("vibebox-icons");
+	for app_name in ["vibebox", "vibeos", "vibedos"] {
+		for sz in ["16", "32", "48", "64", "128"] {
+			let src = icons_dir.join(format!("{app_name}_{sz}px.png"));
+			let fallback = match (app_name, sz) {
+				("vibebox", "16" | "32" | "64") => Some(icons_dir.join(format!("VirtualBox_{sz}px.png"))),
+				_ => None,
+			};
+			let dst = hicolor_dir.join(format!("{sz}x{sz}/apps/{app_name}.png"));
+			if src.is_file() {
+				let _ = std::fs::copy(&src, &dst);
+			} else if let Some(fb) = fallback.filter(|p| p.is_file()) {
+				let _ = std::fs::copy(&fb, &dst);
+			}
 		}
 	}
-	let icon_64 = hicolor_dir.join("64x64/apps/vibebox.png");
-	let icon_ref = if icon_64.is_file() {
-		icon_64.display().to_string()
-	} else {
-		"vibebox".to_string()
+	let icon_ref_for = |app_name: &str| {
+		let p = hicolor_dir.join(format!("64x64/apps/{app_name}.png"));
+		if p.is_file() {
+			p.display().to_string()
+		} else {
+			app_name.to_string()
+		}
 	};
-	for legacy in ["vibebox.desktop", "vibeos.desktop"] {
+	let vb_icon_ref = icon_ref_for("vibebox");
+	let vo_icon_ref = icon_ref_for("vibeos");
+	let vd_icon_ref = icon_ref_for("vibedos");
+	for legacy in ["vibebox.desktop", "vibeos.desktop", "vibedos.desktop"] {
 		let _ = std::fs::remove_file(apps_dir.join(legacy));
 	}
 	let vb_bin = install_dir.join("vibebox");
 	let vb_desktop = format!(
-		"[Desktop Entry]\nVersion=1.0\nType=Application\nName=vibeBox\nComment=vibeBox VM Manager\nTryExec={b}\nExec={b}\nIcon={icon_ref}\nTerminal=false\nCategories=System;Emulator;\nStartupWMClass=al.fracit.vibebox.ui\n",
+		"[Desktop Entry]\nVersion=1.0\nType=Application\nName=vibeBox\nComment=vibeBox VM Manager\nTryExec={b}\nExec={b}\nIcon={vb_icon_ref}\nTerminal=false\nCategories=System;Emulator;\nStartupWMClass=al.fracit.vibebox.ui\n",
 		b = vb_bin.display()
 	);
 	std::fs::write(apps_dir.join("al.fracit.vibebox.ui.desktop"), vb_desktop)
@@ -299,10 +309,18 @@ fn refresh_linux_desktop_entries(install_dir: &Path) -> Result<(), String> {
 	let vo_bin = install_dir.join("vibeos");
 	if vo_bin.exists() {
 		let vo_desktop = format!(
-			"[Desktop Entry]\nVersion=1.0\nType=Application\nName=vibeOS\nComment=vibeOS Desktop\nTryExec={b}\nExec={b}\nIcon={icon_ref}\nTerminal=false\nCategories=System;Emulator;\nStartupWMClass=al.fracit.vibebox.native\n",
+			"[Desktop Entry]\nVersion=1.0\nType=Application\nName=vibeOS\nComment=vibeOS Desktop\nTryExec={b}\nExec={b}\nIcon={vo_icon_ref}\nTerminal=false\nCategories=System;Emulator;\nStartupWMClass=al.fracit.vibebox.native\n",
 			b = vo_bin.display()
 		);
 		let _ = std::fs::write(apps_dir.join("al.fracit.vibebox.native.desktop"), vo_desktop);
+	}
+	let vd_bin = install_dir.join("vibedos");
+	if vd_bin.exists() {
+		let vd_desktop = format!(
+			"[Desktop Entry]\nVersion=1.0\nType=Application\nName=vibeDOS\nComment=vibeDOS Machine Runner\nTryExec={b}\nExec={b}\nIcon={vd_icon_ref}\nTerminal=false\nCategories=System;Emulator;\nStartupWMClass=al.fracit.vibedos\n",
+			b = vd_bin.display()
+		);
+		let _ = std::fs::write(apps_dir.join("al.fracit.vibedos.desktop"), vd_desktop);
 	}
 	let _ = Command::new("gtk-update-icon-cache")
 		.args(["-f", "-t"])

@@ -413,6 +413,7 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 				return;
 			}
 			let Some(mut spec) = spec.borrow_mut().take() else { return };
+			gtk::Window::set_default_icon_name("vibebox");
 			spec.dpr = native::window::display_dpr();
 			// hold the application while the UI opens its first window
 			let hold = gapp.hold();

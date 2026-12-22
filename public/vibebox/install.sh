@@ -757,11 +757,13 @@ vb_do_uninstall() {
 		if [ "$VB_OS" = "linux" ]; then
 			VB_DATA_HOME="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
 			if [ -n "$VB_DATA_HOME" ]; then
-				for VB_DF in al.fracit.vibebox.ui.desktop al.fracit.vibebox.native.desktop vibebox.desktop vibeos.desktop; do
+				for VB_DF in al.fracit.vibebox.ui.desktop al.fracit.vibebox.native.desktop al.fracit.vibedos.desktop vibebox.desktop vibeos.desktop vibedos.desktop; do
 					rm -f "${VB_DATA_HOME%/}/applications/${VB_DF}" 2>/dev/null || true
 				done
-				for VB_SZ in 16x16 32x32 64x64; do
-					rm -f "${VB_DATA_HOME%/}/icons/hicolor/${VB_SZ}/apps/vibebox.png" 2>/dev/null || true
+				for VB_SZ in 16x16 32x32 48x48 64x64 128x128; do
+					for VB_ICON_NAME in vibebox vibeos vibedos; do
+						rm -f "${VB_DATA_HOME%/}/icons/hicolor/${VB_SZ}/apps/${VB_ICON_NAME}.png" 2>/dev/null || true
+					done
 				done
 				if command -v update-desktop-database >/dev/null 2>&1; then
 					update-desktop-database "${VB_DATA_HOME%/}/applications" >/dev/null 2>&1 || true
@@ -842,24 +844,31 @@ vb_setup_desktop_entries() {
 	mkdir -p "$VB_APPS_DIR" \
 		"${VB_HICOLOR_DIR}/16x16/apps" \
 		"${VB_HICOLOR_DIR}/32x32/apps" \
-		"${VB_HICOLOR_DIR}/64x64/apps" 2>/dev/null || {
+		"${VB_HICOLOR_DIR}/48x48/apps" \
+		"${VB_HICOLOR_DIR}/64x64/apps" \
+		"${VB_HICOLOR_DIR}/128x128/apps" 2>/dev/null || {
 		vb_warn "could not create $VB_APPS_DIR; skipping .desktop shortcuts"
 		return 0
 	}
 	VB_SITE_URL="${VB_BASE_URL%/vibebox}"
-	VB_ICON_64="${VB_HICOLOR_DIR}/64x64/apps/vibebox.png"
 	if [ -n "$VB_SITE_URL" ]; then
-		vb_download_icon "${VB_SITE_URL}/vibebox-icons/VirtualBox_16px.png" "${VB_HICOLOR_DIR}/16x16/apps/vibebox.png" || true
-		vb_download_icon "${VB_SITE_URL}/vibebox-icons/VirtualBox_32px.png" "${VB_HICOLOR_DIR}/32x32/apps/vibebox.png" || true
-		vb_download_icon "${VB_SITE_URL}/vibebox-icons/VirtualBox_64px.png" "$VB_ICON_64" || true
+		for VB_APP_ICON in vibebox vibeos vibedos; do
+			for VB_SZ in 16 32 48 64 128; do
+				vb_download_icon "${VB_SITE_URL}/vibebox-icons/${VB_APP_ICON}_${VB_SZ}px.png" "${VB_HICOLOR_DIR}/${VB_SZ}x${VB_SZ}/apps/${VB_APP_ICON}.png" || true
+			done
+		done
 	fi
-	if [ -s "$VB_ICON_64" ]; then
-		VB_ICON_REF="$VB_ICON_64"
-	else
-		VB_ICON_REF="vibebox"
-	fi
+	VB_BOX_ICON_64="${VB_HICOLOR_DIR}/64x64/apps/vibebox.png"
+	VB_OS_ICON_64="${VB_HICOLOR_DIR}/64x64/apps/vibeos.png"
+	VB_DOS_ICON_64="${VB_HICOLOR_DIR}/64x64/apps/vibedos.png"
+	VB_BOX_ICON_REF="vibebox"
+	VB_OS_ICON_REF="vibeos"
+	VB_DOS_ICON_REF="vibedos"
+	[ -s "$VB_BOX_ICON_64" ] && VB_BOX_ICON_REF="$VB_BOX_ICON_64"
+	[ -s "$VB_OS_ICON_64" ] && VB_OS_ICON_REF="$VB_OS_ICON_64"
+	[ -s "$VB_DOS_ICON_64" ] && VB_DOS_ICON_REF="$VB_DOS_ICON_64"
 	# Remove legacy mismatched desktop entries so launchers do not show duplicates.
-	rm -f "${VB_APPS_DIR}/vibebox.desktop" "${VB_APPS_DIR}/vibeos.desktop" 2>/dev/null || true
+	rm -f "${VB_APPS_DIR}/vibebox.desktop" "${VB_APPS_DIR}/vibeos.desktop" "${VB_APPS_DIR}/vibedos.desktop" 2>/dev/null || true
 	# Filenames and StartupWMClass match GTK4 application_id values in vbui/mod.rs and native/window.rs.
 	cat > "${VB_APPS_DIR}/al.fracit.vibebox.ui.desktop" <<EOF
 [Desktop Entry]
@@ -869,7 +878,7 @@ Name=vibeBox
 Comment=vibeBox VM Manager
 TryExec=${VB_INSTALLED_BIN}
 Exec=${VB_INSTALLED_BIN}
-Icon=${VB_ICON_REF}
+Icon=${VB_BOX_ICON_REF}
 Terminal=false
 Categories=System;Emulator;
 StartupWMClass=al.fracit.vibebox.ui
@@ -884,12 +893,26 @@ Name=vibeOS
 Comment=vibeOS Desktop
 TryExec=${VB_INSTALLED_DIR}/vibeos${VB_EXE_EXT}
 Exec=${VB_INSTALLED_DIR}/vibeos${VB_EXE_EXT}
-Icon=${VB_ICON_REF}
+Icon=${VB_OS_ICON_REF}
 Terminal=false
 Categories=System;Emulator;
 StartupWMClass=al.fracit.vibebox.native
 EOF
 		chmod 0644 "${VB_APPS_DIR}/al.fracit.vibebox.native.desktop" 2>/dev/null || true
+		cat > "${VB_APPS_DIR}/al.fracit.vibedos.desktop" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=vibeDOS
+Comment=vibeDOS Machine Runner
+TryExec=${VB_INSTALLED_DIR}/vibedos${VB_EXE_EXT}
+Exec=${VB_INSTALLED_DIR}/vibedos${VB_EXE_EXT}
+Icon=${VB_DOS_ICON_REF}
+Terminal=false
+Categories=System;Emulator;
+StartupWMClass=al.fracit.vibedos
+EOF
+		chmod 0644 "${VB_APPS_DIR}/al.fracit.vibedos.desktop" 2>/dev/null || true
 	fi
 	if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 		gtk-update-icon-cache -f -t "$VB_HICOLOR_DIR" >/dev/null 2>&1 || true
