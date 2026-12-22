@@ -277,6 +277,12 @@ export class GuestMemory {
 		}
 		const mapped = this.resolveHighMapping(u, size);
 		if (mapped) return mapped.phys;
+		if (isHleThunkAddress(u)) {
+			throw new GuestMemoryError(
+				`Attempted memory access to unbacked HLE thunk address (missing guest DLL data export? size=${size})`,
+				u,
+			);
+		}
 		throw new GuestMemoryError(`Out-of-bounds memory access (size=${size}, limit=0x${this.u8.byteLength.toString(16)})`, u);
 	}
 

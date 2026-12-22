@@ -175,6 +175,7 @@ import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
 const ROBLOX_STUDIO_ICON = '/icons/roblox-studio.png';
 const ROBLOX_PLAYER_ICON = '/icons/roblox-player.png';
+const ROBLOX_WEB_ICON = '/icons/games/roblox-web.png';
 const EDGE_ICON_DATA_URL =
 	'data:image/svg+xml;utf8,' +
 	encodeURIComponent(
@@ -297,6 +298,14 @@ function winxpIcon(file: string): string {
 // so Applications Menu, taskbar, and window titlebars resolve it directly.
 function winRealIcon(relPath: string): string {
 	const path = `/icons/windows-real/${relPath}`;
+	provideIcon(path, path);
+	return path;
+}
+
+// Registers a game icon from public/icons/games/ (or an appfile asset path)
+// so Applications Menu, taskbar, and window titlebars resolve it directly.
+function gameIcon(pathOrFile: string): string {
+	const path = pathOrFile.startsWith('/') ? pathOrFile : `/icons/games/${pathOrFile}`;
 	provideIcon(path, path);
 	return path;
 }
@@ -1829,9 +1838,9 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => api.openWebApp(info?.title || defaultTitle, info?.startUrl || url, icon, width, height),
 		};
 	};
-	const game = (id: string, name: string, url: string, width: number, height: number, categories: string[]): VibeosApp => {
+	const game = (id: string, name: string, url: string, width: number, height: number, categories: string[], defaultIcon: string = gamesIcon): VibeosApp => {
 		const info = cachedSiteInfo(new URL(assetUrl(url), location.origin).href);
-		const icon = siteIconForMenu(info?.icon, gamesIcon);
+		const icon = info?.icon ? siteIconForMenu(info.icon, defaultIcon) : defaultIcon;
 		return {
 			id,
 			name,
@@ -1841,11 +1850,11 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => api.openWebApp(info?.title || name, url, icon, width, height),
 		};
 	};
-	const vmGame = (name: string, profile: string): VibeosApp => ({
+	const vmGame = (name: string, profile: string, icon: string = gamesIcon): VibeosApp => ({
 		id: 'vm-' + profile,
 		name,
 		comment: `${name} in the PC emulator`,
-		icon: gamesIcon,
+		icon,
 		categories: ['Game', 'ArcadeGame', 'X-vibeOS-Emulator'],
 		launch: () => api.openEmulator(profile),
 	});
@@ -2506,17 +2515,17 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Office', 'Viewer'],
 			launch: () => openMarkdown(api, 'Markdown demo', undefined, markdownExample),
 		},
-		game('game-2048', '2048', '/appfiles/2048/index.html', 550, 800, ['LogicGame']),
-		game('game-tetris', 'Tetris', '/appfiles/tetris/index.html', 760, 740, ['BlocksGame']),
-		game('game-breakout', 'Breakout', '/appfiles/breakout/index.html', 700, 570, ['ArcadeGame']),
-		vmGame('Floppy Bird', 'floppybird'),
-		vmGame('TetrOS', 'tetros'),
-		vmGame('Invaders', 'invaders'),
-		vmGame('Pillman', 'pillman'),
-		vmGame('bootRogue', 'bootrogue'),
-		vmGame('dino', 'dino'),
-		vmGame('BootChess', 'bootchess'),
-		vmGame('DOOF', 'doof'),
+		game('game-2048', '2048', '/appfiles/2048/index.html', 550, 800, ['LogicGame'], gameIcon('/appfiles/2048/meta/apple-touch-icon.png')),
+		game('game-tetris', 'Tetris', '/appfiles/tetris/index.html', 760, 740, ['BlocksGame'], gameIcon('tetris.png')),
+		game('game-breakout', 'Breakout', '/appfiles/breakout/index.html', 700, 570, ['ArcadeGame'], gameIcon('breakout.png')),
+		vmGame('Floppy Bird', 'floppybird', gameIcon('floppybird.png')),
+		vmGame('TetrOS', 'tetros', gameIcon('tetros.png')),
+		vmGame('Invaders', 'invaders', gameIcon('invaders.png')),
+		vmGame('Pillman', 'pillman', gameIcon('pillman.png')),
+		vmGame('bootRogue', 'bootrogue', gameIcon('bootrogue.png')),
+		vmGame('Dino', 'dino', gameIcon('dino.png')),
+		vmGame('BootChess', 'bootchess', gameIcon('bootchess.png')),
+		vmGame('DOOF', 'doof', gameIcon('doof.png')),
 		{
 			id: 'game-doom-win32',
 			name: 'DOOM',
@@ -2563,7 +2572,10 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Minecraft Launcher',
 			genericName: 'Game Launcher',
 			comment: 'Install Minecraft versions, manage skins and servers, and start the 1.12.2 client',
-			icon: MINECRAFT_1122_ICON,
+			icon: (() => {
+				provideIcon(MINECRAFT_1122_ICON, MINECRAFT_1122_ICON);
+				return MINECRAFT_1122_ICON;
+			})(),
 			categories: ['Game'],
 			keywords: ['minecraft', 'launcher', 'versions', 'skins', 'servers', 'multiplayer', 'rustlaunchermc'],
 			launch: () => {
@@ -2572,16 +2584,16 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		{
 			id: 'game-roblox',
-			name: 'Roblox',
+			name: 'Roblox (Web)',
 			genericName: 'Online Game Platform',
 			comment: 'Play Roblox on holyWisp (WebClient.wasm, Luau, 51,495-game archive)',
-			icon: siteIconForMenu(cachedSiteInfo('https://roblox.in.net/')?.icon, gamesIcon),
+			icon: gameIcon(ROBLOX_WEB_ICON),
 			categories: ['Game'],
 			keywords: ['roblox', 'luau', 'rbxl', 'rbxlx', 'holywisp', 'webclient', 'game', 'games'],
 			launch: () => {
 				const info = cachedSiteInfo('https://roblox.in.net/');
-				const icon = siteIconForMenu(info?.icon, gamesIcon);
-				api.openWebApp(info?.title || 'Roblox', info?.startUrl || 'https://roblox.in.net/', icon, 1080, 720);
+				const icon = gameIcon(ROBLOX_WEB_ICON);
+				api.openWebApp(info?.title || 'Roblox (Web)', info?.startUrl || 'https://roblox.in.net/', icon, 1080, 720);
 			},
 		},
 		{
@@ -2593,7 +2605,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				provideIcon(ROBLOX_STUDIO_ICON, ROBLOX_STUDIO_ICON);
 				return ROBLOX_STUDIO_ICON;
 			})(),
-			categories: ['Development', 'Game', 'Wine'],
+			categories: ['Development', 'Game'],
 			keywords: ['roblox', 'studio', 'robloxstudiobeta', 'rbxl', 'luau', 'pe32', 'win32', 'ide', '3d'],
 			launch: (args) =>
 				openBundledWin32App(
@@ -2607,6 +2619,23 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						extraFiles: [
 							{ url: '/roblox-studio/AppSettings.xml', name: 'AppSettings.xml' },
 							{ url: '/roblox-studio/Places/Crossroads.rbxl', name: 'Places/Crossroads.rbxl' },
+							{ url: '/roblox-studio/Qt5Core.dll', name: 'Qt5Core.dll' },
+							{ url: '/roblox-studio/Qt5Gui.dll', name: 'Qt5Gui.dll' },
+							{ url: '/roblox-studio/Qt5Widgets.dll', name: 'Qt5Widgets.dll' },
+							{ url: '/roblox-studio/Qt5Network.dll', name: 'Qt5Network.dll' },
+							{ url: '/roblox-studio/Qt5Qml.dll', name: 'Qt5Qml.dll' },
+							{ url: '/roblox-studio/Qt5QmlModels.dll', name: 'Qt5QmlModels.dll' },
+							{ url: '/roblox-studio/Qt5Quick.dll', name: 'Qt5Quick.dll' },
+							{ url: '/roblox-studio/Qt5Xml.dll', name: 'Qt5Xml.dll' },
+							{ url: '/roblox-studio/QtitanBase.dll', name: 'QtitanBase.dll' },
+							{ url: '/roblox-studio/QtitanDocking.dll', name: 'QtitanDocking.dll' },
+							{ url: '/roblox-studio/QtitanRibbon.dll', name: 'QtitanRibbon.dll' },
+							{ url: '/roblox-studio/libfbxsdk.dll', name: 'libfbxsdk.dll' },
+							{ url: '/roblox-studio/sgCore.dll', name: 'sgCore.dll' },
+							{ url: '/roblox-studio/Plugins/Qt5/platforms/qwindows.dll', name: 'Plugins/Qt5/platforms/qwindows.dll' },
+							{ url: '/roblox-studio/Plugins/Qt5/styles/qwindowsvistastyle.dll', name: 'Plugins/Qt5/styles/qwindowsvistastyle.dll' },
+							{ url: '/roblox-studio/Plugins/Qt5/imageformats/qgif.dll', name: 'Plugins/Qt5/imageformats/qgif.dll' },
+							{ url: '/roblox-studio/Plugins/Qt5/imageformats/qjpeg.dll', name: 'Plugins/Qt5/imageformats/qjpeg.dll' },
 						],
 						args: ['-baseUrl', 'https://roblox.in.net'],
 						icon: ROBLOX_STUDIO_ICON,
@@ -2628,7 +2657,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				provideIcon(ROBLOX_PLAYER_ICON, ROBLOX_PLAYER_ICON);
 				return ROBLOX_PLAYER_ICON;
 			})(),
-			categories: ['Game', 'Wine'],
+			categories: ['Game'],
 			keywords: ['roblox', 'player', 'robloxplayerbeta', 'client', 'pe32+', 'x64', 'win32', 'game', '3d'],
 			launch: (args) =>
 				openBundledWin32App(
@@ -4126,6 +4155,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'game-breakout',
 		'game-doom-win32',
 		'game-minecraft-1122',
+		'game-minecraft-launcher',
 		'game-roblox',
 		'roblox-studio',
 		'roblox-player',
