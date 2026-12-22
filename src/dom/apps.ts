@@ -174,6 +174,7 @@ import { openMouseSettings } from './mouse';
 import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
 const ROBLOX_STUDIO_ICON = '/icons/roblox-studio.png';
+const ROBLOX_PLAYER_ICON = '/icons/roblox-player.png';
 const EDGE_ICON_DATA_URL =
 	'data:image/svg+xml;utf8,' +
 	encodeURIComponent(
@@ -2574,13 +2575,13 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Roblox',
 			genericName: 'Online Game Platform',
 			comment: 'Play Roblox on holyWisp (WebClient.wasm, Luau, 51,495-game archive)',
-			icon: siteIconForMenu(cachedSiteInfo('https://roblox.fracit.al/')?.icon, gamesIcon),
+			icon: siteIconForMenu(cachedSiteInfo('https://roblox.in.net/')?.icon, gamesIcon),
 			categories: ['Game'],
 			keywords: ['roblox', 'luau', 'rbxl', 'rbxlx', 'holywisp', 'webclient', 'game', 'games'],
 			launch: () => {
-				const info = cachedSiteInfo('https://roblox.fracit.al/');
+				const info = cachedSiteInfo('https://roblox.in.net/');
 				const icon = siteIconForMenu(info?.icon, gamesIcon);
-				api.openWebApp(info?.title || 'Roblox', info?.startUrl || 'https://roblox.fracit.al/', icon, 1080, 720);
+				api.openWebApp(info?.title || 'Roblox', info?.startUrl || 'https://roblox.in.net/', icon, 1080, 720);
 			},
 		},
 		{
@@ -2609,6 +2610,41 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						],
 						args: ['-baseUrl', 'https://roblox.in.net'],
 						icon: ROBLOX_STUDIO_ICON,
+						preferGui: true,
+						width: 1120,
+						height: 720,
+						minWidth: 640,
+						minHeight: 420,
+					},
+					args ?? []
+				),
+		},
+		{
+			id: 'roblox-player',
+			name: 'Roblox Player',
+			genericName: '3D Game Client',
+			comment: 'Launch authentic RobloxPlayerBeta.exe (PE32+ x64) via vibe-win for https://roblox.in.net',
+			icon: (() => {
+				provideIcon(ROBLOX_PLAYER_ICON, ROBLOX_PLAYER_ICON);
+				return ROBLOX_PLAYER_ICON;
+			})(),
+			categories: ['Game', 'Wine'],
+			keywords: ['roblox', 'player', 'robloxplayerbeta', 'client', 'pe32+', 'x64', 'win32', 'game', '3d'],
+			launch: (args) =>
+				openBundledWin32App(
+					api,
+					{
+						id: 'roblox-player',
+						title: 'Roblox Player',
+						exeUrl: '/roblox-player/RobloxPlayerBeta.exe',
+						exeName: 'RobloxPlayerBeta.exe',
+						cwd: 'C:\\RobloxPlayer',
+						extraFiles: [
+							{ url: '/roblox-player/RobloxPlayerBeta.dll', name: 'RobloxPlayerBeta.dll' },
+							{ url: '/roblox-player/RobloxCrashHandler.exe', name: 'RobloxCrashHandler.exe' },
+						],
+						args: ['-baseUrl', 'https://roblox.in.net'],
+						icon: ROBLOX_PLAYER_ICON,
 						preferGui: true,
 						width: 1120,
 						height: 720,
@@ -4092,6 +4128,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'game-minecraft-1122',
 		'game-roblox',
 		'roblox-studio',
+		'roblox-player',
 		'vm-floppybird',
 		'vm-tetros',
 		'vm-invaders',

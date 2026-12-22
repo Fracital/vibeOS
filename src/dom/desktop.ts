@@ -3502,7 +3502,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const startupParams = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
 		const startupApp = startupParams?.get('app')?.trim();
 		const isStandalone = startupParams?.get('standalone') === '1';
-		if(startupApp === 'roblox-studio'){
+		if(startupApp === 'roblox-studio' || startupApp === 'roblox-player'){
 			root.dataset.standaloneApp = startupApp;
 			if(isStandalone){
 				root.classList.add('vo-standalone-app');

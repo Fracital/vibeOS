@@ -25,7 +25,7 @@ export const defaultStompBookmarks: readonly BrowserBookmark[] = [
 	{title: 'vibeOS', url: 'https://vibeos.fracit.al/', icon: icon('vibeos.png'), color: '#3465a4'},
 	{title: 'estrogen', url: 'https://estro.help/', icon: icon('estrogen.png'), color: '#000', description: 'Estrogen transforms your JavaScript to be more fun for internet crawlers. Running @sysce/estrogen in WASM.'},
 	{title: 'Krunk', url: 'https://krunk.io/', icon: icon('krunker.png'), color: '#ffd95c', description: 'Play Krunker Box Office: the Krunker FPS rebuilt as a native engine. Free fast-paced multiplayer in your browser or as a desktop client. No download required.'},
-	{title: 'Roblox', url: 'https://roblox.fracit.al/', icon: assetUrl('/tango/categories/32/applications-games.png'), color: '#00a2ff', description: 'Play Roblox on holyWisp with WebClient.wasm, real Luau, universal .rbxl/.rbxlx loading, and the 51,495-game archive.'},
+	{title: 'Roblox', url: 'https://roblox.in.net/', icon: assetUrl('/tango/categories/32/applications-games.png'), color: '#00a2ff', description: 'Play Roblox on holyWisp with WebClient.wasm, real Luau, universal .rbxl/.rbxlx loading, and the 51,495-game archive.'},
 	{title: 'Flying Gorilla', url: 'https://pages.eli.gift/fg/', icon: icon('flyinggorilla.png'), color: '#1b7f3b', description: 'Flying Gorilla - swing, fling and glide as far as you can.'},
 	{title: 'Reddit', url: 'https://www.reddit.com/', icon: icon('reddit.png'), color: '#d2612a'},
 	{title: 'Google', url: 'https://www.google.com/', icon: icon('google.png'), color: '#ffffff'},
