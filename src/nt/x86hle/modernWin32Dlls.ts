@@ -635,6 +635,7 @@ export class ModernWin32DllPack {
 	private locimpVtbl = 0;
 	private falseStrPtr = 0;
 	private trueStrPtr = 0;
+	private alignedDefaultResourceAddr = 0;
 
 	constructor(options: ModernWin32DllPackOptions = {}) {
 		this.imports = options.imports ?? new HleImportRegistry();
@@ -863,6 +864,7 @@ export class ModernWin32DllPack {
 			case 'vcruntime140':
 			case 'vcruntime140_1':
 			case 'msvcp140':
+			case 'msvcp140_1':
 				return this.dispatchVcruntime(cpu, fnName);
 			default:
 				return false;
@@ -1207,6 +1209,15 @@ export class ModernWin32DllPack {
 				}
 				const ok = this.writeStringWithLen(mem, bufPtr, sizePtr, formatted, wide, false, ERROR_MORE_DATA);
 				this.returnStdcall(cpu, ok ? 1 : 0, 3);
+				return true;
+			}
+			case 'CompleteAuthToken': {
+				const phContext = this.readArg(cpu, 0);
+				if (phContext === 0) {
+					this.returnStdcall(cpu, SEC_E_INVALID_HANDLE, 2);
+					return true;
+				}
+				this.returnStdcall(cpu, SEC_E_OK, 2);
 				return true;
 			}
 			case 'InitSecurityInterfaceA':
@@ -1631,6 +1642,18 @@ export class ModernWin32DllPack {
 				if (pdwFlags !== 0) mem.writeU32(pdwFlags, resolvedFlag);
 				this.setLastError(ERROR_SUCCESS);
 				this.returnStdcall(cpu, 1, 7);
+				return true;
+			}
+			case 'CertGetCertificateContextProperty': {
+				const pCertContext = this.readArg(cpu, 0);
+				const pcbData = this.readArg(cpu, 3);
+				if (pCertContext === 0 || pcbData === 0) {
+					this.setLastError(ERROR_INVALID_PARAMETER);
+					this.returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				this.setLastError(CRYPT_E_NOT_FOUND);
+				this.returnStdcall(cpu, 0, 4);
 				return true;
 			}
 			case 'CryptBinaryToStringA':
@@ -3569,6 +3592,51 @@ export class ModernWin32DllPack {
 			}
 			case '_set_purecall_handler': {
 				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_purecall': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '__CxxLongjmpUnwind': {
+				this.returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case '_Aligned_get_default_resource': {
+				if (this.alignedDefaultResourceAddr === 0) {
+					const vtbl = mem.heapAlloc(16, true);
+					const allocThunk = this.imports.register('msvcp140_1.dll', '__vibe_pmr_alloc').thunkAddr;
+					const deallocThunk = this.imports.register('msvcp140_1.dll', '__vibe_pmr_dealloc').thunkAddr;
+					const eqThunk = this.imports.register('msvcp140_1.dll', '__vibe_pmr_eq').thunkAddr;
+					const dtorThunk = this.imports.register('msvcp140_1.dll', '__vibe_pmr_dtor').thunkAddr;
+					mem.writeU32(vtbl + 0, dtorThunk);
+					mem.writeU32(vtbl + 4, allocThunk);
+					mem.writeU32(vtbl + 8, deallocThunk);
+					mem.writeU32(vtbl + 12, eqThunk);
+					this.alignedDefaultResourceAddr = mem.heapAlloc(8, true);
+					mem.writeU32(this.alignedDefaultResourceAddr + 0, vtbl);
+				}
+				this.returnCdecl(cpu, this.alignedDefaultResourceAddr);
+				return true;
+			}
+			case '__vibe_pmr_alloc': {
+				const bytes = Math.max(1, this.readArg(cpu, 0));
+				this.returnStdcall(cpu, mem.heapAlloc(bytes, false), 2);
+				return true;
+			}
+			case '__vibe_pmr_dealloc': {
+				const ptr = this.readArg(cpu, 0);
+				if (ptr !== 0) mem.heapFree(ptr);
+				this.returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case '__vibe_pmr_eq': {
+				const other = this.readArg(cpu, 0);
+				this.returnStdcall(cpu, other === (cpu.ecx >>> 0) ? 1 : 0, 1);
+				return true;
+			}
+			case '__vibe_pmr_dtor': {
+				this.returnStdcall(cpu, cpu.ecx >>> 0, 1);
 				return true;
 			}
 			case '__vibe_locimp_dtor': {

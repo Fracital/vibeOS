@@ -1856,3 +1856,130 @@ def(NT, ['NtWaitForSingleObject', 'ZwWaitForSingleObject'], 3, async (c) => {
 	const r = await tm.waitForSingleObject(h, ms, tid);
 	c.ret(r === WAIT_FAILED ? STATUS_INVALID_HANDLE : r === WAIT_TIMEOUT ? STATUS_TIMEOUT : r);
 });
+
+// ---------------------------------------------------------------------------
+// kernel32 K32* PSAPI wrappers and runtime helpers (Windows 7+)
+
+def(K32, 'K32EnumProcessModules', 4, async (c) => {
+	c.ret(await c.callHle('psapi.dll', 'EnumProcessModules', [c.arg(0), c.arg(1), c.arg(2), c.arg(3)]));
+});
+
+def(K32, 'K32GetProcessMemoryInfo', 3, async (c) => {
+	c.ret(await c.callHle('psapi.dll', 'GetProcessMemoryInfo', [c.arg(0), c.arg(1), c.arg(2)]));
+});
+
+def(K32, ['K32GetProcessImageFileNameA', 'K32GetProcessImageFileNameW'], 3, async (c) => {
+	const [, outPtr, nSize] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (outPtr === 0 || nSize === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	const charBytes = c.wide ? 2 : 1;
+	const tmpChars = 512;
+	const tmp = c.scratch(tmpChars * charBytes);
+	let dosPath = 'C:\\app.exe';
+	try {
+		const fn = c.wide ? 'GetModuleFileNameW' : 'GetModuleFileNameA';
+		const got = await c.callHle('kernel32.dll', fn, [0, tmp, tmpChars]);
+		if (got > 0) {
+			const read = c.str(tmp, c.wide);
+			if (read.length > 0) dosPath = read;
+		}
+	} finally {
+		c.mem.heapFree(tmp);
+	}
+	const ntPath = /^[A-Za-z]:[\\/]/.test(dosPath)
+		? `\\Device\\HarddiskVolume1\\${dosPath.slice(3)}`
+		: dosPath;
+	if (ntPath.length >= nSize) {
+		c.mem.setLastError(ERROR_INSUFFICIENT_BUFFER);
+		return c.ret(0);
+	}
+	const written = c.wide
+		? c.mem.writeWString(outPtr, ntPath, nSize)
+		: c.mem.writeCString(outPtr, ntPath, nSize);
+	c.mem.setLastError(0);
+	c.ret(written);
+});
+
+def(K32, 'CheckRemoteDebuggerPresent', 2, (c) => {
+	const pbPresent = c.arg(1);
+	if (pbPresent === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	c.mem.writeU32(pbPresent, 0);
+	c.ok();
+});
+
+def(K32, 'GetCurrentProcessorNumber', 0, (c) => {
+	c.ret(0);
+});
+
+def(K32, 'AttachConsole', 1, (c) => {
+	c.fail(ERROR_INVALID_HANDLE);
+});
+
+def(K32, 'CreateFiber', 3, (c) => {
+	const [stackSize, startAddr, param] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (startAddr === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	const fiberPtr = c.mem.heapAlloc(64, true);
+	if (fiberPtr === 0) return c.fail(ERROR_NOT_ENOUGH_MEMORY);
+	// Match ConvertThreadToFiber layout: [0]=param, [4]=startAddr, [8]=stackSize
+	c.mem.writeU32(fiberPtr + 0, param);
+	c.mem.writeU32(fiberPtr + 4, startAddr);
+	c.mem.writeU32(fiberPtr + 8, stackSize);
+	c.mem.setLastError(0);
+	c.ret(fiberPtr);
+});
+
+def(K32, 'DeleteFiber', 1, (c) => {
+	const fiberPtr = c.arg(0);
+	if (fiberPtr !== 0) c.mem.heapFree(fiberPtr);
+	c.ret(0);
+});
+
+def(K32, 'ConvertFiberToThread', 0, (c) => {
+	c.ok();
+});
+
+def(K32, 'SwitchToFiber', 1, (c) => {
+	c.ret(0);
+});
+
+// ---------------------------------------------------------------------------
+// Async file I/O completion routines (ReadFileEx / WriteFileEx) and condition
+// variable waits (SleepConditionVariableCS)
+
+const ERROR_TIMEOUT = 1460;
+
+async function fileIoEx(c: CoverageCall, isWrite: boolean): Promise<void> {
+	const [hFile, buf, len, ov, completion] = [c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4)];
+	if (ov === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	const xferPtr = c.scratch(4);
+	c.mem.writeU32(xferPtr, 0);
+	const ok = await c.callHle('kernel32.dll', isWrite ? 'WriteFile' : 'ReadFile', [hFile, buf, len, xferPtr, ov]);
+	const xfer = c.mem.readU32(xferPtr);
+	c.mem.heapFree(xferPtr);
+	const err = ok !== 0 ? 0 : c.mem.getLastError();
+	c.mem.writeU32(ov + 0, err === 0 ? 0 : err);
+	c.mem.writeU32(ov + 4, xfer);
+	if (completion !== 0 && ok !== 0) {
+		await c.callGuest(completion, [err, xfer, ov]);
+	}
+	c.ret(ok !== 0 ? 1 : 0);
+}
+
+def(K32, 'ReadFileEx', 5, (c) => fileIoEx(c, false));
+def(K32, 'WriteFileEx', 5, (c) => fileIoEx(c, true));
+
+// SleepConditionVariableCS(ConditionVariable, CriticalSection, dwMilliseconds)
+// Releases the CRITICAL_SECTION, yields cooperatively (spurious wakeups are
+// valid per Win32 contract), and reacquires the CRITICAL_SECTION before returning.
+def(K32, 'SleepConditionVariableCS', 3, async (c) => {
+	const [cv, cs, ms] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (cv === 0 || cs === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	await c.callHle('kernel32.dll', 'LeaveCriticalSection', [cs]);
+	if (ms === 0) {
+		await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
+		return c.fail(ERROR_TIMEOUT);
+	}
+	const yieldMs = ms === 0xffff_ffff ? 1 : Math.min(ms, 1);
+	await c.callHle('kernel32.dll', 'Sleep', [yieldMs]);
+	await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
+	c.ok();
+});

@@ -159,11 +159,48 @@ interface EglSurfaceState {
 	rgba: Uint8Array;
 }
 
+interface DWriteBitmapRenderTargetState extends ComObjectState {
+	hdc: number;
+	width: number;
+	height: number;
+	pixelsPerDip: number;
+	transform: Float32Array;
+	rgba: Uint8Array;
+}
+
+interface DWriteFontState extends ComObjectState {
+	logFont: Uint8Array;
+	faceName: string;
+	weight: number;
+	italic: boolean;
+}
+
+interface EglBufferState {
+	id: number;
+	target: number;
+	data: Uint8Array;
+	usage: number;
+}
+
+interface EglTextureState {
+	id: number;
+	target: number;
+	width: number;
+	height: number;
+	rgba: Uint8Array;
+}
+
 interface EglContextState {
 	handle: number;
 	display: number;
 	clearColor: [number, number, number, number];
 	viewport: [number, number, number, number];
+	scissor: [number, number, number, number];
+	enabledCaps: Set<number>;
+	boundBuffers: Map<number, number>;
+	boundTextures: Map<number, number>;
+	boundFramebuffer: number;
+	currentProgram: number;
 	glError: number;
 }
 
@@ -187,6 +224,12 @@ export class Win3dEngine {
 	private readonly d2dFactories = new Map<number, ComObjectState>();
 	private readonly dwriteFactories = new Map<number, ComObjectState>();
 	private readonly dwriteFontCollections = new Map<number, ComObjectState>();
+	private readonly dwriteGdiInterops = new Map<number, ComObjectState>();
+	private readonly dwriteBitmapRenderTargets = new Map<number, DWriteBitmapRenderTargetState>();
+	private readonly dwriteFonts = new Map<number, DWriteFontState>();
+	private readonly dwriteFontFaces = new Map<number, DWriteFontState>();
+	private readonly eglBuffers = new Map<number, EglBufferState>();
+	private readonly eglTextures = new Map<number, EglTextureState>();
 
 	// EGL / GLESv2 state
 	private readonly eglDisplays = new Map<number, EglDisplayState>();
@@ -900,6 +943,12 @@ export class Win3dEngine {
 					display: dpyHandle,
 					clearColor: [0, 0, 0, 0],
 					viewport: [0, 0, 0, 0],
+					scissor: [0, 0, 0, 0],
+					enabledCaps: new Set<number>(),
+					boundBuffers: new Map<number, number>(),
+					boundTextures: new Map<number, number>(),
+					boundFramebuffer: 0,
+					currentProgram: 0,
 					glError: GL_NO_ERROR,
 				});
 				this.eglLastError = EGL_SUCCESS;
@@ -1195,6 +1244,188 @@ export class Win3dEngine {
 				returnStdcall(cpu, 0, 4);
 				return true;
 			}
+			case 'glScissor': {
+				const x = readArg(cpu, 0) | 0;
+				const y = readArg(cpu, 1) | 0;
+				const width = Math.max(0, readArg(cpu, 2) | 0);
+				const height = Math.max(0, readArg(cpu, 3) | 0);
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) {
+					ctx.scissor = [x, y, width, height];
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'glEnable': {
+				const cap = readArg(cpu, 0) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.enabledCaps.add(cap);
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glDisable': {
+				const cap = readArg(cpu, 0) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.enabledCaps.delete(cap);
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glIsEnabled': {
+				const cap = readArg(cpu, 0) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				returnStdcall(cpu, ctx && ctx.enabledCaps.has(cap) ? 1 : 0, 1);
+				return true;
+			}
+			case 'glBindBuffer': {
+				const target = readArg(cpu, 0) >>> 0;
+				const buffer = readArg(cpu, 1) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.boundBuffers.set(target, buffer);
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glBufferData': {
+				// (target, size, data, usage)
+				const target = readArg(cpu, 0) >>> 0;
+				const size = readArg(cpu, 1) >>> 0;
+				const pData = readArg(cpu, 2) >>> 0;
+				const usage = readArg(cpu, 3) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				const id = ctx ? (ctx.boundBuffers.get(target) ?? 0) : 0;
+				if (id !== 0 && size <= 64 * 1024 * 1024) {
+					const buf = new Uint8Array(size);
+					if (pData !== 0 && size > 0) {
+						buf.set(mem.readBytes(pData, size));
+					}
+					this.eglBuffers.set(id, { id, target, data: buf, usage });
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'glBufferSubData': {
+				// (target, offset, size, data)
+				const target = readArg(cpu, 0) >>> 0;
+				const offset = readArg(cpu, 1) >>> 0;
+				const size = readArg(cpu, 2) >>> 0;
+				const pData = readArg(cpu, 3) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				const id = ctx ? (ctx.boundBuffers.get(target) ?? 0) : 0;
+				const buf = id !== 0 ? this.eglBuffers.get(id) : undefined;
+				if (buf && pData !== 0 && size > 0 && offset + size <= buf.data.length) {
+					buf.data.set(mem.readBytes(pData, size), offset);
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'glDeleteBuffers': {
+				const count = Math.min(4096, readArg(cpu, 0) >>> 0);
+				const pBuffers = readArg(cpu, 1) >>> 0;
+				if (pBuffers !== 0) {
+					for (let i = 0; i < count; i++) {
+						this.eglBuffers.delete(mem.readU32(pBuffers + i * 4) >>> 0);
+					}
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glBindTexture': {
+				const target = readArg(cpu, 0) >>> 0;
+				const texture = readArg(cpu, 1) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.boundTextures.set(target, texture);
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glTexImage2D': {
+				// (target, level, internalformat, width, height, border, format, type, pixels)
+				const target = readArg(cpu, 0) >>> 0;
+				const width = Math.max(0, readArg(cpu, 3) | 0);
+				const height = Math.max(0, readArg(cpu, 4) | 0);
+				const format = readArg(cpu, 6) >>> 0;
+				const pPixels = readArg(cpu, 8) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				const id = ctx ? (ctx.boundTextures.get(target) ?? 0) : 0;
+				if (id !== 0 && width > 0 && height > 0 && width <= 8192 && height <= 8192) {
+					const rgba = new Uint8Array(width * height * 4);
+					if (pPixels !== 0) {
+						// GL_RGBA = 0x1908, GL_RGB = 0x1907, GL_BGRA_EXT = 0x80e1
+						if (format === 0x1907) {
+							const src = mem.readBytes(pPixels, width * height * 3);
+							for (let i = 0, j = 0; i < src.length; i += 3, j += 4) {
+								rgba[j] = src[i];
+								rgba[j + 1] = src[i + 1];
+								rgba[j + 2] = src[i + 2];
+								rgba[j + 3] = 255;
+							}
+						} else if (format === 0x80e1) {
+							const src = mem.readBytes(pPixels, rgba.length);
+							for (let i = 0; i < rgba.length; i += 4) {
+								rgba[i] = src[i + 2];
+								rgba[i + 1] = src[i + 1];
+								rgba[i + 2] = src[i];
+								rgba[i + 3] = src[i + 3];
+							}
+						} else {
+							rgba.set(mem.readBytes(pPixels, rgba.length));
+						}
+					}
+					this.eglTextures.set(id, { id, target, width, height, rgba });
+				}
+				returnStdcall(cpu, 0, 9);
+				return true;
+			}
+			case 'glDeleteTextures': {
+				const count = Math.min(4096, readArg(cpu, 0) >>> 0);
+				const pTextures = readArg(cpu, 1) >>> 0;
+				if (pTextures !== 0) {
+					for (let i = 0; i < count; i++) {
+						this.eglTextures.delete(mem.readU32(pTextures + i * 4) >>> 0);
+					}
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glBindFramebuffer': {
+				const framebuffer = readArg(cpu, 1) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.boundFramebuffer = framebuffer;
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glUseProgram': {
+				const program = readArg(cpu, 0) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.currentProgram = program;
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glReadPixels': {
+				// (x, y, width, height, format, type, pixels)
+				const x = readArg(cpu, 0) | 0;
+				const y = readArg(cpu, 1) | 0;
+				const width = Math.max(0, readArg(cpu, 2) | 0);
+				const height = Math.max(0, readArg(cpu, 3) | 0);
+				const pPixels = readArg(cpu, 6) >>> 0;
+				const surf = this.eglSurfaces.get(this.eglCurrentReadSurface || this.eglCurrentDrawSurface);
+				if (surf && pPixels !== 0 && width > 0 && height > 0) {
+					for (let row = 0; row < height; row++) {
+						const sy = y + row;
+						if (sy < 0 || sy >= surf.height) continue;
+						for (let col = 0; col < width; col++) {
+							const sx = x + col;
+							if (sx < 0 || sx >= surf.width) continue;
+							const si = (sy * surf.width + sx) * 4;
+							const di = pPixels + (row * width + col) * 4;
+							mem.writeU8(di, surf.rgba[si]);
+							mem.writeU8(di + 1, surf.rgba[si + 1]);
+							mem.writeU8(di + 2, surf.rgba[si + 2]);
+							mem.writeU8(di + 3, surf.rgba[si + 3]);
+						}
+					}
+				}
+				returnStdcall(cpu, 0, 7);
+				return true;
+			}
 			case 'glClear': {
 				const mask = readArg(cpu, 0) >>> 0;
 				const ctx = this.eglContexts.get(this.eglCurrentContext);
@@ -1202,11 +1433,28 @@ export class Win3dEngine {
 				if (ctx && surf && (mask & GL_COLOR_BUFFER_BIT) !== 0) {
 					const [r, g, b, a] = ctx.clearColor;
 					const buf = surf.rgba;
-					for (let i = 0; i < buf.length; i += 4) {
-						buf[i] = r;
-						buf[i + 1] = g;
-						buf[i + 2] = b;
-						buf[i + 3] = a;
+					if (ctx.enabledCaps.has(0x0c11 /* GL_SCISSOR_TEST */)) {
+						const [sx, sy, sw, sh] = ctx.scissor;
+						const x0 = Math.max(0, sx);
+						const y0 = Math.max(0, sy);
+						const x1 = Math.min(surf.width, sx + sw);
+						const y1 = Math.min(surf.height, sy + sh);
+						for (let row = y0; row < y1; row++) {
+							for (let col = x0; col < x1; col++) {
+								const i = (row * surf.width + col) * 4;
+								buf[i] = r;
+								buf[i + 1] = g;
+								buf[i + 2] = b;
+								buf[i + 3] = a;
+							}
+						}
+					} else {
+						for (let i = 0; i < buf.length; i += 4) {
+							buf[i] = r;
+							buf[i + 1] = g;
+							buf[i + 2] = b;
+							buf[i + 3] = a;
+						}
 					}
 				}
 				returnStdcall(cpu, 0, 1);
@@ -1473,6 +1721,10 @@ export class Win3dEngine {
 	private ensureDwriteVtables(mem: GuestMemory): {
 		factory: number;
 		fontCollection: number;
+		gdiInterop: number;
+		bitmapRenderTarget: number;
+		font: number;
+		fontFace: number;
 	} {
 		const factoryMethods = [
 			'QueryInterface',
@@ -1509,6 +1761,65 @@ export class Win3dEngine {
 			'FindFamilyName',
 			'GetFontFromFontFace',
 		];
+		const gdiInteropMethods = [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'CreateFontFromLOGFONT',
+			'ConvertFontToLOGFONT',
+			'ConvertFontFaceToLOGFONT',
+			'CreateFontFaceFromHdc',
+			'CreateBitmapRenderTarget',
+		];
+		const bitmapRenderTargetMethods = [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'DrawGlyphRun',
+			'GetMemoryDC',
+			'GetPixelsPerDip',
+			'SetPixelsPerDip',
+			'GetCurrentTransform',
+			'SetCurrentTransform',
+			'GetSize',
+			'Resize',
+		];
+		const fontMethods = [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetFontFamily',
+			'GetWeight',
+			'GetStretch',
+			'GetStyle',
+			'IsSymbolFont',
+			'GetFaceNames',
+			'GetInformationalStrings',
+			'GetSimulations',
+			'GetMetrics',
+			'HasCharacter',
+			'CreateFontFace',
+		];
+		const fontFaceMethods = [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetType',
+			'GetFiles',
+			'GetIndex',
+			'GetSimulations',
+			'IsSymbolFont',
+			'GetMetrics',
+			'GetGlyphCount',
+			'GetDesignGlyphMetrics',
+			'GetGlyphIndices',
+			'TryGetFontTable',
+			'ReleaseFontTable',
+			'GetGlyphRunOutline',
+			'GetRecommendedRenderingMode',
+			'GetGdiCompatibleMetrics',
+			'GetGdiCompatibleGlyphMetrics',
+		];
 		return {
 			factory: this.registerComVtable(mem, 'dwrite.dll', 'IDWriteFactory', factoryMethods),
 			fontCollection: this.registerComVtable(
@@ -1517,7 +1828,41 @@ export class Win3dEngine {
 				'IDWriteFontCollection',
 				fontCollectionMethods,
 			),
+			gdiInterop: this.registerComVtable(mem, 'dwrite.dll', 'IDWriteGdiInterop', gdiInteropMethods),
+			bitmapRenderTarget: this.registerComVtable(
+				mem,
+				'dwrite.dll',
+				'IDWriteBitmapRenderTarget',
+				bitmapRenderTargetMethods,
+			),
+			font: this.registerComVtable(mem, 'dwrite.dll', 'IDWriteFont', fontMethods),
+			fontFace: this.registerComVtable(mem, 'dwrite.dll', 'IDWriteFontFace', fontFaceMethods),
 		};
+	}
+
+	private readLogFontW(mem: GuestMemory, pLogFont: number): {
+		bytes: Uint8Array;
+		faceName: string;
+		weight: number;
+		italic: boolean;
+	} {
+		const LOGFONTW_SIZE = 92;
+		const bytes = new Uint8Array(LOGFONTW_SIZE);
+		if (pLogFont !== 0) {
+			bytes.set(mem.readBytes(pLogFont, LOGFONTW_SIZE));
+			const weight = mem.readI32(pLogFont + 16) || 400;
+			const italic = mem.readU8(pLogFont + 20) !== 0;
+			const faceName = mem.readWString(pLogFont + 28, 32) || 'Segoe UI';
+			return { bytes, faceName, weight, italic };
+		}
+		const view = new DataView(bytes.buffer);
+		view.setInt32(0, -12, true); // lfHeight
+		view.setInt32(16, 400, true); // lfWeight = FW_NORMAL
+		const name = 'Segoe UI';
+		for (let i = 0; i < name.length; i++) {
+			view.setUint16(28 + i * 2, name.charCodeAt(i), true);
+		}
+		return { bytes, faceName: name, weight: 400, italic: false };
 	}
 
 	private dispatchDwrite(
@@ -1539,7 +1884,11 @@ export class Win3dEngine {
 				return true;
 			}
 			case 'IDWriteFactory::QueryInterface':
-			case 'IDWriteFontCollection::QueryInterface': {
+			case 'IDWriteFontCollection::QueryInterface':
+			case 'IDWriteGdiInterop::QueryInterface':
+			case 'IDWriteBitmapRenderTarget::QueryInterface':
+			case 'IDWriteFont::QueryInterface':
+			case 'IDWriteFontFace::QueryInterface': {
 				const self = readArg(cpu, 0);
 				const riid = readArg(cpu, 1) >>> 0;
 				const ppv = readArg(cpu, 2);
@@ -1554,13 +1903,29 @@ export class Win3dEngine {
 					const isIUnknown = d1 === 0x00000000 && d2 === 0x0000 && d3 === 0x0000;
 					const isFactory1 = d1 === 0xb859ee5a && d2 === 0xd838 && d3 === 0x4b5b;
 					const isFontColl = d1 === 0xa84cee02 && d2 === 0x3eea && d3 === 0x4eee;
+					const isGdiInterop = d1 === 0x1edd9491 && d2 === 0x9853 && d3 === 0x4299;
+					const isBmpRt = d1 === 0x5e5a32a3 && d2 === 0x8dff && d3 === 0x4773;
+					const isFont = d1 === 0xacd16696 && d2 === 0x8c14 && d3 === 0x4f5d;
+					const isFontFace = d1 === 0x5f49804d && d2 === 0x7024 && d3 === 0x4d43;
 					matches =
 						isIUnknown ||
 						(fn === 'IDWriteFactory::QueryInterface' && isFactory1) ||
-						(fn === 'IDWriteFontCollection::QueryInterface' && isFontColl);
+						(fn === 'IDWriteFontCollection::QueryInterface' && isFontColl) ||
+						(fn === 'IDWriteGdiInterop::QueryInterface' && isGdiInterop) ||
+						(fn === 'IDWriteBitmapRenderTarget::QueryInterface' && isBmpRt) ||
+						(fn === 'IDWriteFont::QueryInterface' && isFont) ||
+						(fn === 'IDWriteFontFace::QueryInterface' && isFontFace);
 				}
 				if (matches) {
 					if (ppv !== 0) mem.writeU32(ppv, self);
+					const obj =
+						this.dwriteFactories.get(self) ??
+						this.dwriteFontCollections.get(self) ??
+						this.dwriteGdiInterops.get(self) ??
+						this.dwriteBitmapRenderTargets.get(self) ??
+						this.dwriteFonts.get(self) ??
+						this.dwriteFontFaces.get(self);
+					if (obj) obj.refCount++;
 					returnStdcall(cpu, S_OK, 3);
 				} else {
 					if (ppv !== 0) mem.writeU32(ppv, 0);
@@ -1569,24 +1934,282 @@ export class Win3dEngine {
 				return true;
 			}
 			case 'IDWriteFactory::AddRef':
-			case 'IDWriteFontCollection::AddRef': {
+			case 'IDWriteFontCollection::AddRef':
+			case 'IDWriteGdiInterop::AddRef':
+			case 'IDWriteBitmapRenderTarget::AddRef':
+			case 'IDWriteFont::AddRef':
+			case 'IDWriteFontFace::AddRef': {
 				const self = readArg(cpu, 0);
-				const obj = this.dwriteFactories.get(self) ?? this.dwriteFontCollections.get(self);
+				const obj =
+					this.dwriteFactories.get(self) ??
+					this.dwriteFontCollections.get(self) ??
+					this.dwriteGdiInterops.get(self) ??
+					this.dwriteBitmapRenderTargets.get(self) ??
+					this.dwriteFonts.get(self) ??
+					this.dwriteFontFaces.get(self);
 				returnStdcall(cpu, obj ? ++obj.refCount : 2, 1);
 				return true;
 			}
 			case 'IDWriteFactory::Release':
-			case 'IDWriteFontCollection::Release': {
+			case 'IDWriteFontCollection::Release':
+			case 'IDWriteGdiInterop::Release':
+			case 'IDWriteBitmapRenderTarget::Release':
+			case 'IDWriteFont::Release':
+			case 'IDWriteFontFace::Release': {
 				const self = readArg(cpu, 0);
-				const obj = this.dwriteFactories.get(self) ?? this.dwriteFontCollections.get(self);
-				returnStdcall(cpu, obj ? Math.max(0, --obj.refCount) : 0, 1);
+				const obj =
+					this.dwriteFactories.get(self) ??
+					this.dwriteFontCollections.get(self) ??
+					this.dwriteGdiInterops.get(self) ??
+					this.dwriteBitmapRenderTargets.get(self) ??
+					this.dwriteFonts.get(self) ??
+					this.dwriteFontFaces.get(self);
+				const rc = obj ? Math.max(0, --obj.refCount) : 0;
+				if (rc === 0) {
+					this.dwriteFactories.delete(self);
+					this.dwriteFontCollections.delete(self);
+					this.dwriteGdiInterops.delete(self);
+					this.dwriteBitmapRenderTargets.delete(self);
+					this.dwriteFonts.delete(self);
+					this.dwriteFontFaces.delete(self);
+				}
+				returnStdcall(cpu, rc, 1);
 				return true;
 			}
 			case 'IDWriteFactory::GetGdiInterop': {
 				// (this, IDWriteGdiInterop **gdiInterop)
 				const ppInterop = readArg(cpu, 1);
-				if (ppInterop !== 0) mem.writeU32(ppInterop, 0);
-				returnStdcall(cpu, 0x80004001 /* E_NOTIMPL */, 2);
+				if (ppInterop === 0) {
+					returnStdcall(cpu, 0x80004003 /* E_POINTER */, 2);
+					return true;
+				}
+				const vt = this.ensureDwriteVtables(mem);
+				const addr = this.allocComObject(mem, vt.gdiInterop);
+				this.dwriteGdiInterops.set(addr, { addr, refCount: 1 });
+				mem.writeU32(ppInterop, addr);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDWriteGdiInterop::CreateFontFromLOGFONT': {
+				// (this, const LOGFONTW *logFont, IDWriteFont **font)
+				const pLogFont = readArg(cpu, 1);
+				const ppFont = readArg(cpu, 2);
+				if (ppFont === 0) {
+					returnStdcall(cpu, 0x80004003 /* E_POINTER */, 3);
+					return true;
+				}
+				const lf = this.readLogFontW(mem, pLogFont);
+				const vt = this.ensureDwriteVtables(mem);
+				const addr = this.allocComObject(mem, vt.font);
+				this.dwriteFonts.set(addr, {
+					addr,
+					refCount: 1,
+					logFont: lf.bytes,
+					faceName: lf.faceName,
+					weight: lf.weight,
+					italic: lf.italic,
+				});
+				mem.writeU32(ppFont, addr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDWriteGdiInterop::ConvertFontToLOGFONT': {
+				// (this, IDWriteFont *font, LOGFONTW *logFont, BOOL *isSystemFont)
+				const fontAddr = readArg(cpu, 1);
+				const pLogFont = readArg(cpu, 2);
+				const pIsSystem = readArg(cpu, 3);
+				const font = this.dwriteFonts.get(fontAddr);
+				const lf = font ? font.logFont : this.readLogFontW(mem, 0).bytes;
+				if (pLogFont !== 0) mem.writeBytes(pLogFont, lf);
+				if (pIsSystem !== 0) mem.writeU32(pIsSystem, 1);
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'IDWriteGdiInterop::ConvertFontFaceToLOGFONT': {
+				// (this, IDWriteFontFace *font, LOGFONTW *logFont)
+				const faceAddr = readArg(cpu, 1);
+				const pLogFont = readArg(cpu, 2);
+				const face = this.dwriteFontFaces.get(faceAddr);
+				const lf = face ? face.logFont : this.readLogFontW(mem, 0).bytes;
+				if (pLogFont !== 0) mem.writeBytes(pLogFont, lf);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDWriteGdiInterop::CreateFontFaceFromHdc': {
+				// (this, HDC hdc, IDWriteFontFace **fontFace)
+				const ppFace = readArg(cpu, 2);
+				if (ppFace === 0) {
+					returnStdcall(cpu, 0x80004003 /* E_POINTER */, 3);
+					return true;
+				}
+				const lf = this.readLogFontW(mem, 0);
+				const vt = this.ensureDwriteVtables(mem);
+				const addr = this.allocComObject(mem, vt.fontFace);
+				this.dwriteFontFaces.set(addr, {
+					addr,
+					refCount: 1,
+					logFont: lf.bytes,
+					faceName: lf.faceName,
+					weight: lf.weight,
+					italic: lf.italic,
+				});
+				mem.writeU32(ppFace, addr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDWriteGdiInterop::CreateBitmapRenderTarget': {
+				// (this, HDC hdc, UINT32 width, UINT32 height, IDWriteBitmapRenderTarget **renderTarget)
+				const hdc = readArg(cpu, 1) >>> 0;
+				const width = Math.max(0, Math.min(8192, readArg(cpu, 2) >>> 0));
+				const height = Math.max(0, Math.min(8192, readArg(cpu, 3) >>> 0));
+				const ppRt = readArg(cpu, 4);
+				if (ppRt === 0) {
+					returnStdcall(cpu, 0x80004003 /* E_POINTER */, 5);
+					return true;
+				}
+				const vt = this.ensureDwriteVtables(mem);
+				const addr = this.allocComObject(mem, vt.bitmapRenderTarget);
+				const memHdc = hdc !== 0 ? hdc : this.allocHandle();
+				this.dwriteBitmapRenderTargets.set(addr, {
+					addr,
+					refCount: 1,
+					hdc: memHdc,
+					width,
+					height,
+					pixelsPerDip: 1.0,
+					transform: new Float32Array([1, 0, 0, 1, 0, 0]),
+					rgba: new Uint8Array(width * height * 4),
+				});
+				mem.writeU32(ppRt, addr);
+				returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
+			case 'IDWriteBitmapRenderTarget::DrawGlyphRun': {
+				// (this, baselineOriginX, baselineOriginY, measuringMode, glyphRun, renderingParams, textColor, blackBoxRect)
+				const pBlackBox = readArg(cpu, 7);
+				if (pBlackBox !== 0) mem.zero(pBlackBox, 16);
+				returnStdcall(cpu, S_OK, 8);
+				return true;
+			}
+			case 'IDWriteBitmapRenderTarget::GetMemoryDC': {
+				const rt = this.dwriteBitmapRenderTargets.get(readArg(cpu, 0));
+				returnStdcall(cpu, rt ? rt.hdc : 0, 1);
+				return true;
+			}
+			case 'IDWriteBitmapRenderTarget::GetPixelsPerDip': {
+				const rt = this.dwriteBitmapRenderTargets.get(readArg(cpu, 0));
+				f32View[0] = rt ? rt.pixelsPerDip : 1.0;
+				returnStdcall(cpu, u32View[0] >>> 0, 1);
+				return true;
+			}
+			case 'IDWriteBitmapRenderTarget::SetPixelsPerDip': {
+				const rt = this.dwriteBitmapRenderTargets.get(readArg(cpu, 0));
+				const ppd = bitsToF32(readArg(cpu, 1));
+				if (rt && ppd > 0) rt.pixelsPerDip = ppd;
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDWriteBitmapRenderTarget::GetCurrentTransform': {
+				const rt = this.dwriteBitmapRenderTargets.get(readArg(cpu, 0));
+				const pTx = readArg(cpu, 1);
+				if (pTx !== 0) {
+					const m = rt ? rt.transform : [1, 0, 0, 1, 0, 0];
+					for (let i = 0; i < 6; i++) mem.writeF32(pTx + i * 4, m[i]);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDWriteBitmapRenderTarget::SetCurrentTransform': {
+				const rt = this.dwriteBitmapRenderTargets.get(readArg(cpu, 0));
+				const pTx = readArg(cpu, 1);
+				if (rt) {
+					if (pTx !== 0) {
+						for (let i = 0; i < 6; i++) rt.transform[i] = mem.readF32(pTx + i * 4);
+					} else {
+						rt.transform.set([1, 0, 0, 1, 0, 0]);
+					}
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDWriteBitmapRenderTarget::GetSize': {
+				const rt = this.dwriteBitmapRenderTargets.get(readArg(cpu, 0));
+				const pSize = readArg(cpu, 1);
+				if (pSize !== 0) {
+					mem.writeU32(pSize, rt ? rt.width : 0);
+					mem.writeU32(pSize + 4, rt ? rt.height : 0);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDWriteBitmapRenderTarget::Resize': {
+				const rt = this.dwriteBitmapRenderTargets.get(readArg(cpu, 0));
+				const width = Math.max(0, Math.min(8192, readArg(cpu, 1) >>> 0));
+				const height = Math.max(0, Math.min(8192, readArg(cpu, 2) >>> 0));
+				if (rt) {
+					rt.width = width;
+					rt.height = height;
+					rt.rgba = new Uint8Array(width * height * 4);
+				}
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDWriteFont::GetWeight': {
+				const font = this.dwriteFonts.get(readArg(cpu, 0));
+				returnStdcall(cpu, font ? font.weight : 400, 1);
+				return true;
+			}
+			case 'IDWriteFont::GetStretch': {
+				returnStdcall(cpu, 5 /* DWRITE_FONT_STRETCH_NORMAL */, 1);
+				return true;
+			}
+			case 'IDWriteFont::GetStyle': {
+				const font = this.dwriteFonts.get(readArg(cpu, 0));
+				returnStdcall(cpu, font?.italic ? 2 /* ITALIC */ : 0 /* NORMAL */, 1);
+				return true;
+			}
+			case 'IDWriteFont::IsSymbolFont':
+			case 'IDWriteFont::GetSimulations':
+			case 'IDWriteFontFace::IsSymbolFont':
+			case 'IDWriteFontFace::GetSimulations':
+			case 'IDWriteFontFace::GetIndex': {
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'IDWriteFont::CreateFontFace': {
+				const font = this.dwriteFonts.get(readArg(cpu, 0));
+				const ppFace = readArg(cpu, 1);
+				if (ppFace === 0) {
+					returnStdcall(cpu, 0x80004003 /* E_POINTER */, 2);
+					return true;
+				}
+				const lf = font
+					? { bytes: new Uint8Array(font.logFont), faceName: font.faceName, weight: font.weight, italic: font.italic }
+					: this.readLogFontW(mem, 0);
+				const vt = this.ensureDwriteVtables(mem);
+				const addr = this.allocComObject(mem, vt.fontFace);
+				this.dwriteFontFaces.set(addr, {
+					addr,
+					refCount: 1,
+					logFont: lf.bytes,
+					faceName: lf.faceName,
+					weight: lf.weight,
+					italic: lf.italic,
+				});
+				mem.writeU32(ppFace, addr);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDWriteFontFace::GetType': {
+				returnStdcall(cpu, 1 /* DWRITE_FONT_FACE_TYPE_TRUETYPE */, 1);
+				return true;
+			}
+			case 'IDWriteFontFace::GetGlyphCount': {
+				returnStdcall(cpu, 256, 1);
+				return true;
+			}
+			case 'IDWriteFontFace::ReleaseFontTable': {
+				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
 			case 'IDWriteFactory::GetSystemFontCollection': {

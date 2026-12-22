@@ -667,3 +667,376 @@ def('advapi32.dll', 'DuplicateToken', 3, (c) => {
 	if (pOut !== 0) c.mem.writeU32(pOut, existing !== 0 ? existing : 0x4242);
 	c.ret(1);
 });
+
+// ---------------------------------------------------------------------------
+// dwmapi: DwmDefWindowProc defers all hit-testing/caption messages back to DefWindowProc
+
+def('dwmapi.dll', 'DwmDefWindowProc', 5, (c) => {
+	const plResult = c.arg(4);
+	if (plResult !== 0) c.mem.writeU32(plResult, 0);
+	c.ret(0);
+});
+
+// ---------------------------------------------------------------------------
+// dbghelp: stack/symbol/minidump helpers (no PDBs or crash dump writer in HLE)
+
+const DBG = 'dbghelp.dll';
+const ERROR_NOT_SUPPORTED_DBG = 50;
+const ERROR_MOD_NOT_FOUND_DBG = 126;
+const ERROR_INVALID_ADDRESS_DBG = 487;
+
+def(DBG, 'MiniDumpWriteDump', 7, (c) => c.fail(ERROR_NOT_SUPPORTED_DBG));
+def(DBG, 'StackWalk64', 9, (c) => c.ret(0));
+// DWORD64 occupies 2 stack dwords on x86
+def(DBG, 'SymFromAddrW', 5, (c) => c.fail(ERROR_MOD_NOT_FOUND_DBG));
+def(DBG, 'SymFunctionTableAccess64', 3, (c) => c.ret(0));
+def(DBG, 'SymGetLineFromAddr64', 5, (c) => c.fail(ERROR_INVALID_ADDRESS_DBG));
+def(DBG, 'SymGetLineFromAddrW64', 5, (c) => c.fail(ERROR_INVALID_ADDRESS_DBG));
+def(DBG, 'SymGetModuleBase64', 3, (c) => {
+	c.cpu.edx = 0;
+	c.ret(0);
+});
+def(DBG, 'SymGetSymFromAddr64', 5, (c) => c.fail(ERROR_MOD_NOT_FOUND_DBG));
+
+// ---------------------------------------------------------------------------
+// mfplat: minimal real COM IMFMediaBuffer / IMFMediaType / IMFSample + MFTEnumEx
+
+const MF = 'mfplat.dll';
+const S_OK_MF = 0;
+const E_POINTER_MF = 0x8000_4003;
+const E_INVALIDARG_MF = 0x8007_0057;
+const E_NOTIMPL_MF = 0x8000_4001;
+const MF_E_ATTRIBUTENOTFOUND = 0xc00d_36e6;
+
+interface MfBufferState {
+	obj: number;
+	vtbl: number;
+	refs: number;
+	dataPtr: number;
+	maxLen: number;
+	curLen: number;
+}
+interface MfSampleState {
+	obj: number;
+	vtbl: number;
+	refs: number;
+	buffers: number[];
+	time: bigint;
+	duration: bigint;
+}
+interface MfTypeState {
+	obj: number;
+	vtbl: number;
+	refs: number;
+	items: Map<string, { kind: 'u32' | 'u64' | 'f64' | 'guid' | 'bytes'; value: number | bigint | Uint8Array }>;
+}
+
+const mfBuffers = new Map<number, MfBufferState>();
+const mfSamples = new Map<number, MfSampleState>();
+const mfTypes = new Map<number, MfTypeState>();
+
+function makeMfVtbl(c: CoverageCall, tag: string, slots: Array<[string, number]>): number {
+	const vtbl = c.mem.heapAlloc(slots.length * 4, true);
+	slots.forEach(([name, _argc], idx) => {
+		const thunk = c.host.imports.register('vibe-mf.dll', `${tag}_${name}`).thunkAddr;
+		c.mem.writeU32(vtbl + idx * 4, thunk);
+	});
+	return vtbl;
+}
+
+function guidKey(c: CoverageCall, pGuid: number): string {
+	const b = c.mem.readBytes(pGuid, 16);
+	let s = '';
+	for (let i = 0; i < 16; i++) s += b[i].toString(16).padStart(2, '0');
+	return s;
+}
+
+const MF_BUF_SLOTS: Array<[string, number]> = [
+	['QI', 3],
+	['AddRef', 1],
+	['Release', 1],
+	['Lock', 4],
+	['Unlock', 1],
+	['GetCurrentLength', 2],
+	['SetCurrentLength', 2],
+	['GetMaxLength', 2],
+];
+
+def('vibe-mf.dll', 'buf_QI', 3, (c) => {
+	const ppv = c.arg(2);
+	if (ppv === 0) return c.ret(E_POINTER_MF);
+	const st = mfBuffers.get(c.arg(0));
+	if (!st) return c.ret(E_INVALIDARG_MF);
+	st.refs++;
+	c.mem.writeU32(ppv, st.obj);
+	c.ret(S_OK_MF);
+});
+def('vibe-mf.dll', 'buf_AddRef', 1, (c) => {
+	const st = mfBuffers.get(c.arg(0));
+	c.ret(st ? ++st.refs : 0);
+});
+def('vibe-mf.dll', 'buf_Release', 1, (c) => {
+	const st = mfBuffers.get(c.arg(0));
+	if (!st) return c.ret(0);
+	const left = --st.refs;
+	if (left <= 0) {
+		mfBuffers.delete(st.obj);
+		c.mem.heapFree(st.dataPtr);
+		c.mem.heapFree(st.vtbl);
+		c.mem.heapFree(st.obj);
+		return c.ret(0);
+	}
+	c.ret(left);
+});
+def('vibe-mf.dll', 'buf_Lock', 4, (c) => {
+	const st = mfBuffers.get(c.arg(0));
+	const [ppBuf, pMax, pCur] = [c.arg(1), c.arg(2), c.arg(3)];
+	if (!st || ppBuf === 0) return c.ret(E_POINTER_MF);
+	c.mem.writeU32(ppBuf, st.dataPtr);
+	if (pMax !== 0) c.mem.writeU32(pMax, st.maxLen);
+	if (pCur !== 0) c.mem.writeU32(pCur, st.curLen);
+	c.ret(S_OK_MF);
+});
+def('vibe-mf.dll', 'buf_Unlock', 1, (c) => c.ret(mfBuffers.has(c.arg(0)) ? S_OK_MF : E_INVALIDARG_MF));
+def('vibe-mf.dll', 'buf_GetCurrentLength', 2, (c) => {
+	const st = mfBuffers.get(c.arg(0));
+	if (!st || c.arg(1) === 0) return c.ret(E_POINTER_MF);
+	c.mem.writeU32(c.arg(1), st.curLen);
+	c.ret(S_OK_MF);
+});
+def('vibe-mf.dll', 'buf_SetCurrentLength', 2, (c) => {
+	const st = mfBuffers.get(c.arg(0));
+	const len = c.arg(1);
+	if (!st || len > st.maxLen) return c.ret(E_INVALIDARG_MF);
+	st.curLen = len;
+	c.ret(S_OK_MF);
+});
+def('vibe-mf.dll', 'buf_GetMaxLength', 2, (c) => {
+	const st = mfBuffers.get(c.arg(0));
+	if (!st || c.arg(1) === 0) return c.ret(E_POINTER_MF);
+	c.mem.writeU32(c.arg(1), st.maxLen);
+	c.ret(S_OK_MF);
+});
+
+function createMfBuffer(c: CoverageCall, maxLen: number, ppOut: number): number {
+	if (ppOut === 0) return E_POINTER_MF;
+	const allocLen = Math.max(1, maxLen);
+	const dataPtr = c.mem.heapAlloc(allocLen, true);
+	const vtbl = makeMfVtbl(c, 'buf', MF_BUF_SLOTS);
+	const obj = c.mem.heapAlloc(4, true);
+	c.mem.writeU32(obj, vtbl);
+	mfBuffers.set(obj, { obj, vtbl, refs: 1, dataPtr, maxLen, curLen: 0 });
+	c.mem.writeU32(ppOut, obj);
+	return S_OK_MF;
+}
+
+def(MF, 'MFCreateMemoryBuffer', 2, (c) => c.ret(createMfBuffer(c, c.arg(0), c.arg(1))));
+def(MF, 'MFCreateAlignedMemoryBuffer', 3, (c) => c.ret(createMfBuffer(c, c.arg(0), c.arg(2))));
+
+const MF_TYPE_SLOTS: Array<[string, number]> = [
+	['QI', 3],
+	['AddRef', 1],
+	['Release', 1],
+	['GetItem', 3],
+	['GetItemType', 3],
+	['CompareItem', 4],
+	['Compare', 4],
+	['GetUINT32', 3],
+	['GetUINT64', 3],
+	['GetDouble', 3],
+	['GetGUID', 3],
+	['GetStringLength', 3],
+	['GetString', 5],
+	['GetAllocatedString', 4],
+	['GetBlobSize', 3],
+	['GetBlob', 5],
+	['GetAllocatedBlob', 4],
+	['GetUnknown', 4],
+	['SetItem', 3],
+	['DeleteItem', 2],
+	['DeleteAllItems', 1],
+	['SetUINT32', 3],
+	['SetUINT64', 3],
+	['SetDouble', 4],
+	['SetGUID', 3],
+	['SetString', 3],
+	['SetBlob', 4],
+	['SetUnknown', 3],
+	['LockStore', 1],
+	['UnlockStore', 1],
+	['GetCount', 2],
+	['GetItemByIndex', 4],
+	['CopyAllItems', 2],
+	['GetMajorType', 2],
+];
+
+for (const [name, argc] of MF_TYPE_SLOTS) {
+	if (name === 'QI') {
+		def('vibe-mf.dll', 'type_QI', argc, (c) => {
+			const st = mfTypes.get(c.arg(0));
+			if (!st || c.arg(2) === 0) return c.ret(E_POINTER_MF);
+			st.refs++;
+			c.mem.writeU32(c.arg(2), st.obj);
+			c.ret(S_OK_MF);
+		});
+	} else if (name === 'AddRef') {
+		def('vibe-mf.dll', 'type_AddRef', argc, (c) => {
+			const st = mfTypes.get(c.arg(0));
+			c.ret(st ? ++st.refs : 0);
+		});
+	} else if (name === 'Release') {
+		def('vibe-mf.dll', 'type_Release', argc, (c) => {
+			const st = mfTypes.get(c.arg(0));
+			if (!st) return c.ret(0);
+			const left = --st.refs;
+			if (left <= 0) {
+				mfTypes.delete(st.obj);
+				c.mem.heapFree(st.vtbl);
+				c.mem.heapFree(st.obj);
+				return c.ret(0);
+			}
+			c.ret(left);
+		});
+	} else if (name === 'SetUINT32') {
+		def('vibe-mf.dll', 'type_SetUINT32', argc, (c) => {
+			const st = mfTypes.get(c.arg(0));
+			if (!st || c.arg(1) === 0) return c.ret(E_INVALIDARG_MF);
+			st.items.set(guidKey(c, c.arg(1)), { kind: 'u32', value: c.arg(2) });
+			c.ret(S_OK_MF);
+		});
+	} else if (name === 'GetUINT32') {
+		def('vibe-mf.dll', 'type_GetUINT32', argc, (c) => {
+			const st = mfTypes.get(c.arg(0));
+			if (!st || c.arg(1) === 0 || c.arg(2) === 0) return c.ret(E_INVALIDARG_MF);
+			const item = st.items.get(guidKey(c, c.arg(1)));
+			if (!item || item.kind !== 'u32') return c.ret(MF_E_ATTRIBUTENOTFOUND);
+			c.mem.writeU32(c.arg(2), item.value as number);
+			c.ret(S_OK_MF);
+		});
+	} else if (name === 'SetGUID') {
+		def('vibe-mf.dll', 'type_SetGUID', argc, (c) => {
+			const st = mfTypes.get(c.arg(0));
+			if (!st || c.arg(1) === 0 || c.arg(2) === 0) return c.ret(E_INVALIDARG_MF);
+			st.items.set(guidKey(c, c.arg(1)), { kind: 'guid', value: c.mem.readBytes(c.arg(2), 16).slice() });
+			c.ret(S_OK_MF);
+		});
+	} else if (name === 'GetGUID') {
+		def('vibe-mf.dll', 'type_GetGUID', argc, (c) => {
+			const st = mfTypes.get(c.arg(0));
+			if (!st || c.arg(1) === 0 || c.arg(2) === 0) return c.ret(E_INVALIDARG_MF);
+			const item = st.items.get(guidKey(c, c.arg(1)));
+			if (!item || item.kind !== 'guid') return c.ret(MF_E_ATTRIBUTENOTFOUND);
+			c.mem.writeBytes(c.arg(2), item.value as Uint8Array);
+			c.ret(S_OK_MF);
+		});
+	} else if (name === 'GetCount') {
+		def('vibe-mf.dll', 'type_GetCount', argc, (c) => {
+			const st = mfTypes.get(c.arg(0));
+			if (!st || c.arg(1) === 0) return c.ret(E_POINTER_MF);
+			c.mem.writeU32(c.arg(1), st.items.size);
+			c.ret(S_OK_MF);
+		});
+	} else if (name === 'DeleteAllItems') {
+		def('vibe-mf.dll', 'type_DeleteAllItems', argc, (c) => {
+			const st = mfTypes.get(c.arg(0));
+			if (st) st.items.clear();
+			c.ret(S_OK_MF);
+		});
+	} else {
+		def('vibe-mf.dll', `type_${name}`, argc, (c) => c.ret(E_NOTIMPL_MF));
+	}
+}
+
+def(MF, 'MFCreateMediaType', 1, (c) => {
+	const ppOut = c.arg(0);
+	if (ppOut === 0) return c.ret(E_POINTER_MF);
+	const vtbl = makeMfVtbl(c, 'type', MF_TYPE_SLOTS);
+	const obj = c.mem.heapAlloc(4, true);
+	c.mem.writeU32(obj, vtbl);
+	mfTypes.set(obj, { obj, vtbl, refs: 1, items: new Map() });
+	c.mem.writeU32(ppOut, obj);
+	c.ret(S_OK_MF);
+});
+
+const MF_SAMPLE_SLOTS: Array<[string, number]> = [
+	['QI', 3],
+	['AddRef', 1],
+	['Release', 1],
+];
+
+for (const [name, argc] of MF_SAMPLE_SLOTS) {
+	if (name === 'QI') {
+		def('vibe-mf.dll', 'sample_QI', argc, (c) => {
+			const st = mfSamples.get(c.arg(0));
+			if (!st || c.arg(2) === 0) return c.ret(E_POINTER_MF);
+			st.refs++;
+			c.mem.writeU32(c.arg(2), st.obj);
+			c.ret(S_OK_MF);
+		});
+	} else if (name === 'AddRef') {
+		def('vibe-mf.dll', 'sample_AddRef', argc, (c) => {
+			const st = mfSamples.get(c.arg(0));
+			c.ret(st ? ++st.refs : 0);
+		});
+	} else if (name === 'Release') {
+		def('vibe-mf.dll', 'sample_Release', argc, (c) => {
+			const st = mfSamples.get(c.arg(0));
+			if (!st) return c.ret(0);
+			const left = --st.refs;
+			if (left <= 0) {
+				mfSamples.delete(st.obj);
+				c.mem.heapFree(st.vtbl);
+				c.mem.heapFree(st.obj);
+				return c.ret(0);
+			}
+			c.ret(left);
+		});
+	}
+}
+
+def(MF, 'MFCreateSample', 1, (c) => {
+	const ppOut = c.arg(0);
+	if (ppOut === 0) return c.ret(E_POINTER_MF);
+	const vtbl = makeMfVtbl(c, 'sample', MF_SAMPLE_SLOTS);
+	const obj = c.mem.heapAlloc(4, true);
+	c.mem.writeU32(obj, vtbl);
+	mfSamples.set(obj, { obj, vtbl, refs: 1, buffers: [], time: 0n, duration: 0n });
+	c.mem.writeU32(ppOut, obj);
+	c.ret(S_OK_MF);
+});
+
+def(MF, 'MFTEnumEx', 6, (c) => {
+	const [pppActivate, pNum] = [c.arg(4), c.arg(5)];
+	if (pppActivate === 0 || pNum === 0) return c.ret(E_POINTER_MF);
+	c.mem.writeU32(pppActivate, 0);
+	c.mem.writeU32(pNum, 0);
+	c.ret(S_OK_MF);
+});
+
+// ---------------------------------------------------------------------------
+// msdmo: DMO_MEDIA_TYPE allocation and cleanup (72 bytes on x86)
+
+const MSDMO = 'msdmo.dll';
+
+def(MSDMO, 'MoInitMediaType', 2, (c) => {
+	const [pmt, cbFormat] = [c.arg(0), c.arg(1)];
+	if (pmt === 0) return c.ret(E_POINTER_MF);
+	c.mem.zero(pmt, 72);
+	if (cbFormat > 0) {
+		const pbFormat = c.mem.heapAlloc(cbFormat, true);
+		c.mem.writeU32(pmt + 64, cbFormat);
+		c.mem.writeU32(pmt + 68, pbFormat);
+	}
+	c.ret(S_OK_MF);
+});
+
+def(MSDMO, 'MoFreeMediaType', 1, (c) => {
+	const pmt = c.arg(0);
+	if (pmt === 0) return c.ret(E_POINTER_MF);
+	const pbFormat = c.mem.readU32(pmt + 68);
+	if (pbFormat !== 0) c.mem.heapFree(pbFormat);
+	c.mem.writeU32(pmt + 64, 0);
+	c.mem.writeU32(pmt + 68, 0);
+	c.mem.writeU32(pmt + 60, 0);
+	c.ret(S_OK_MF);
+});

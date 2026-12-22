@@ -417,3 +417,136 @@ test('vulkan-1.dll: vkCreateInstance, vkEnumeratePhysicalDevices, vkGetPhysicalD
 	callStdcall('vulkan-1.dll', 'vkDestroyDevice', [device, 0]);
 	callStdcall('vulkan-1.dll', 'vkDestroyInstance', [instance, 0]);
 });
+
+test('dwrite.dll: IDWriteFactory::GetGdiInterop, LOGFONT round-trip, and IDWriteBitmapRenderTarget', () => {
+	const { mem, callStdcall, callCom } = createHarness();
+
+	const ppDwrite = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('dwrite.dll', 'DWriteCreateFactory', [0, 0, ppDwrite]), S_OK);
+	const dwFactory = mem.readU32(ppDwrite);
+
+	// IDWriteFactory::GetGdiInterop (slot 17)
+	const ppInterop = mem.heapAlloc(4, true);
+	assert.equal(callCom(dwFactory, 17, [ppInterop]), S_OK);
+	const gdiInterop = mem.readU32(ppInterop);
+	assert.notEqual(gdiInterop, 0);
+
+	// QueryInterface for IID_IDWriteGdiInterop {1edd9491-9853-4299-898f-6432983b6f3a}
+	const iid = mem.heapAlloc(16, true);
+	mem.writeU32(iid + 0, 0x1edd9491);
+	mem.writeU16(iid + 4, 0x9853);
+	mem.writeU16(iid + 6, 0x4299);
+	const ppQi = mem.heapAlloc(4, true);
+	assert.equal(callCom(gdiInterop, 0, [iid, ppQi]), S_OK);
+	assert.equal(mem.readU32(ppQi), gdiInterop);
+	assert.equal(callCom(gdiInterop, 2, []), 1); // Release QI ref
+
+	// Unknown IID returns E_NOINTERFACE
+	const badIid = mem.heapAlloc(16, true);
+	mem.writeU32(badIid, 0xdeadbeef);
+	assert.equal(callCom(gdiInterop, 0, [badIid, ppQi]), 0x80004002);
+
+	// CreateFontFromLOGFONT (slot 3) with lfWeight=700, lfItalic=1, face="Consolas"
+	const lfIn = mem.heapAlloc(92, true);
+	mem.writeU32(lfIn + 0, (-16) >>> 0);
+	mem.writeU32(lfIn + 16, 700);
+	mem.writeU8(lfIn + 20, 1);
+	const face = 'Consolas';
+	for (let i = 0; i < face.length; i++) mem.writeU16(lfIn + 28 + i * 2, face.charCodeAt(i));
+
+	const ppFont = mem.heapAlloc(4, true);
+	assert.equal(callCom(gdiInterop, 3, [lfIn, ppFont]), S_OK);
+	const font = mem.readU32(ppFont);
+	assert.notEqual(font, 0);
+	assert.equal(callCom(font, 4, []), 700); // GetWeight
+	assert.equal(callCom(font, 6, []), 2); // GetStyle = ITALIC
+
+	// ConvertFontToLOGFONT (slot 4)
+	const lfOut = mem.heapAlloc(92, true);
+	const pIsSys = mem.heapAlloc(4, true);
+	assert.equal(callCom(gdiInterop, 4, [font, lfOut, pIsSys]), S_OK);
+	assert.equal(mem.readI32(lfOut + 16), 700);
+	assert.equal(mem.readWString(lfOut + 28, 32), 'Consolas');
+	assert.equal(mem.readU32(pIsSys), 1);
+
+	// CreateFontFaceFromHdc (slot 6) & ConvertFontFaceToLOGFONT (slot 5)
+	const ppFace = mem.heapAlloc(4, true);
+	assert.equal(callCom(gdiInterop, 6, [0x1234, ppFace]), S_OK);
+	const fontFace = mem.readU32(ppFace);
+	assert.notEqual(fontFace, 0);
+	assert.equal(callCom(fontFace, 3, []), 1); // GetType = TRUETYPE
+	assert.equal(callCom(gdiInterop, 5, [fontFace, lfOut]), S_OK);
+	assert.equal(mem.readWString(lfOut + 28, 32), 'Segoe UI');
+
+	// CreateBitmapRenderTarget (slot 7)
+	const ppRt = mem.heapAlloc(4, true);
+	assert.equal(callCom(gdiInterop, 7, [0, 128, 64, ppRt]), S_OK);
+	const rt = mem.readU32(ppRt);
+	assert.notEqual(rt, 0);
+	assert.notEqual(callCom(rt, 4, []), 0); // GetMemoryDC
+
+	const pSize = mem.heapAlloc(8, true);
+	assert.equal(callCom(rt, 9, [pSize]), S_OK); // GetSize
+	assert.equal(mem.readU32(pSize), 128);
+	assert.equal(mem.readU32(pSize + 4), 64);
+
+	assert.equal(callCom(rt, 10, [256, 32]), S_OK); // Resize
+	assert.equal(callCom(rt, 9, [pSize]), S_OK);
+	assert.equal(mem.readU32(pSize), 256);
+	assert.equal(mem.readU32(pSize + 4), 32);
+
+	assert.equal(callCom(rt, 6, [f32Bits(2.0)]), S_OK); // SetPixelsPerDip
+	assert.equal(callCom(rt, 5, []), f32Bits(2.0)); // GetPixelsPerDip
+
+	const pTx = mem.heapAlloc(24, true);
+	assert.equal(callCom(rt, 7, [pTx]), S_OK); // GetCurrentTransform
+	assert.equal(mem.readF32(pTx + 0), 1.0);
+	assert.equal(mem.readF32(pTx + 12), 1.0);
+});
+
+test('libGLESv2.dll: scissor clear, readPixels, buffers, textures, and program/fbo state', () => {
+	const { mem, callStdcall } = createHarness();
+	const dpy = callStdcall('libEGL.dll', 'eglGetDisplay', [0]);
+	callStdcall('libEGL.dll', 'eglInitialize', [dpy, 0, 0]);
+	const pCfg = mem.heapAlloc(4, true);
+	const pNum = mem.heapAlloc(4, true);
+	callStdcall('libEGL.dll', 'eglChooseConfig', [dpy, 0, pCfg, 1, pNum]);
+	const cfg = mem.readU32(pCfg);
+	const surf = callStdcall('libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, 0x3333, 0]);
+	const ctx = callStdcall('libEGL.dll', 'eglCreateContext', [dpy, cfg, 0, 0]);
+	callStdcall('libEGL.dll', 'eglMakeCurrent', [dpy, surf, surf, ctx]);
+
+	// Clear full surface to black, then scissor-clear (0,0,2,2) to red
+	callStdcall('libGLESv2.dll', 'glClearColor', [f32Bits(0), f32Bits(0), f32Bits(0), f32Bits(1)]);
+	callStdcall('libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	callStdcall('libGLESv2.dll', 'glEnable', [0x0c11]); // GL_SCISSOR_TEST
+	assert.equal(callStdcall('libGLESv2.dll', 'glIsEnabled', [0x0c11]), 1);
+	callStdcall('libGLESv2.dll', 'glScissor', [0, 0, 2, 2]);
+	callStdcall('libGLESv2.dll', 'glClearColor', [f32Bits(1), f32Bits(0), f32Bits(0), f32Bits(1)]);
+	callStdcall('libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+
+	const pxBuf = mem.heapAlloc(16, true);
+	callStdcall('libGLESv2.dll', 'glReadPixels', [1, 1, 2, 1, 0x1908, 0x1401, pxBuf]);
+	assert.deepEqual(Array.from(mem.readBytes(pxBuf, 8)), [255, 0, 0, 255, 0, 0, 0, 255]);
+
+	// Buffer & texture state tracking
+	const ids = mem.heapAlloc(4, true);
+	callStdcall('libGLESv2.dll', 'glGenBuffers', [1, ids]);
+	const vbo = mem.readU32(ids);
+	callStdcall('libGLESv2.dll', 'glBindBuffer', [0x8892, vbo]);
+	const src = mem.heapAlloc(16, true);
+	callStdcall('libGLESv2.dll', 'glBufferData', [0x8892, 16, src, 0x88e4]);
+	callStdcall('libGLESv2.dll', 'glBufferSubData', [0x8892, 0, 8, src]);
+	callStdcall('libGLESv2.dll', 'glDeleteBuffers', [1, ids]);
+
+	callStdcall('libGLESv2.dll', 'glGenTextures', [1, ids]);
+	const tex = mem.readU32(ids);
+	callStdcall('libGLESv2.dll', 'glBindTexture', [0x0de1, tex]);
+	callStdcall('libGLESv2.dll', 'glTexImage2D', [0x0de1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, src]);
+	callStdcall('libGLESv2.dll', 'glDeleteTextures', [1, ids]);
+
+	callStdcall('libGLESv2.dll', 'glUseProgram', [1]);
+	callStdcall('libGLESv2.dll', 'glBindFramebuffer', [0x8d40, 1]);
+	callStdcall('libGLESv2.dll', 'glDisable', [0x0c11]);
+	assert.equal(callStdcall('libGLESv2.dll', 'glIsEnabled', [0x0c11]), 0);
+});

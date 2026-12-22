@@ -429,3 +429,169 @@ test('DirectInput8Create keyboard/mouse state and XInputGetState report live gam
 	// Unconnected controller slot 1 returns ERROR_DEVICE_NOT_CONNECTED (1167)
 	assert.equal(callStdcall('xinput9_1_0.dll', 'XInputGetState', [1, xStateBuf]), 1167);
 });
+
+test('dwrite.dll: IDWriteFactory::GetGdiInterop returns S_OK and real IDWriteGdiInterop vtable', () => {
+	const { callStdcall, callCom, mem } = createHarness();
+
+	const ppFactory = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('dwrite.dll', 'DWriteCreateFactory', [0, 0, ppFactory]), 0);
+	const factory = mem.readU32(ppFactory);
+	assert.notEqual(factory, 0);
+
+	// IDWriteFactory::GetGdiInterop (slot 17)
+	const ppInterop = mem.heapAlloc(4, true);
+	assert.equal(callCom(factory, 17, [ppInterop]), 0);
+	const interop = mem.readU32(ppInterop);
+	assert.notEqual(interop, 0);
+
+	// CreateFontFromLOGFONT (slot 3) & ConvertFontToLOGFONT (slot 4)
+	const lfIn = mem.heapAlloc(92, true);
+	mem.writeU32(lfIn + 16, 600);
+	const face = 'Arial';
+	for (let i = 0; i < face.length; i++) mem.writeU16(lfIn + 28 + i * 2, face.charCodeAt(i));
+
+	const ppFont = mem.heapAlloc(4, true);
+	assert.equal(callCom(interop, 3, [lfIn, ppFont]), 0);
+	const font = mem.readU32(ppFont);
+	assert.notEqual(font, 0);
+	assert.equal(callCom(font, 4, []), 600);
+
+	const lfOut = mem.heapAlloc(92, true);
+	const pSys = mem.heapAlloc(4, true);
+	assert.equal(callCom(interop, 4, [font, lfOut, pSys]), 0);
+	assert.equal(mem.readI32(lfOut + 16), 600);
+	assert.equal(mem.readWString(lfOut + 28, 32), 'Arial');
+	assert.equal(mem.readU32(pSys), 1);
+
+	// CreateBitmapRenderTarget (slot 7) -> GetSize (slot 9) -> Resize (slot 10)
+	const ppRt = mem.heapAlloc(4, true);
+	assert.equal(callCom(interop, 7, [0, 64, 32, ppRt]), 0);
+	const rt = mem.readU32(ppRt);
+	assert.notEqual(rt, 0);
+	assert.notEqual(callCom(rt, 4, []), 0);
+
+	const pSize = mem.heapAlloc(8, true);
+	assert.equal(callCom(rt, 9, [pSize]), 0);
+	assert.equal(mem.readU32(pSize), 64);
+	assert.equal(mem.readU32(pSize + 4), 32);
+
+	assert.equal(callCom(rt, 10, [100, 50]), 0);
+	assert.equal(callCom(rt, 9, [pSize]), 0);
+	assert.equal(mem.readU32(pSize), 100);
+	assert.equal(mem.readU32(pSize + 4), 50);
+});
+
+test('D3D11 ID3D11DeviceContext: DrawIndexed, scissor rects, UpdateSubresource, and CopyResource', () => {
+	const { callStdcall, callCom, mem, presented } = createHarness();
+
+	const descAddr = mem.heapAlloc(60, true);
+	mem.writeU32(descAddr, 16);
+	mem.writeU32(descAddr + 4, 16);
+	mem.writeU32(descAddr + 16, 28);
+	mem.writeU32(descAddr + 44, 0x5000);
+
+	const ppSc = mem.heapAlloc(4, true);
+	const ppDev = mem.heapAlloc(4, true);
+	const ppCtx = mem.heapAlloc(4, true);
+	assert.equal(
+		callStdcall('d3d11.dll', 'D3D11CreateDeviceAndSwapChain', [
+			0, 1, 0, 0, 0, 0, 7, descAddr, ppSc, ppDev, 0, ppCtx,
+		]),
+		0,
+	);
+	const sc = mem.readU32(ppSc);
+	const dev = mem.readU32(ppDev);
+	const ctx = mem.readU32(ppCtx);
+
+	const ppBackBuf = mem.heapAlloc(4, true);
+	callCom(sc, 9, [0, 0, ppBackBuf]);
+	const backBuf = mem.readU32(ppBackBuf);
+	const ppRtv = mem.heapAlloc(4, true);
+	callCom(dev, 9, [backBuf, 0, ppRtv]);
+	const rtv = mem.readU32(ppRtv);
+	callCom(ctx, 33, [1, ppRtv, 0]); // OMSetRenderTargets
+
+	// Clear to black
+	const black = mem.heapAlloc(16, true);
+	mem.writeF32(black + 12, 1.0);
+	callCom(ctx, 50, [rtv, black]); // ClearRenderTargetView
+
+	// Set viewport 16x16
+	const vp = mem.heapAlloc(24, true);
+	mem.writeF32(vp + 8, 16);
+	mem.writeF32(vp + 12, 16);
+	callCom(ctx, 44, [1, vp]); // RSSetViewports
+
+	// Create VB with 3 NDC red vertices (stride 28)
+	const vbData = mem.heapAlloc(3 * 28, true);
+	const verts = [
+		[-1, -1, 0.5, 1, 0, 0, 1],
+		[1, -1, 0.5, 1, 0, 0, 1],
+		[0, 1, 0.5, 1, 0, 0, 1],
+	];
+	for (let i = 0; i < 3; i++) {
+		for (let j = 0; j < 7; j++) mem.writeF32(vbData + i * 28 + j * 4, verts[i][j]);
+	}
+	const vbDesc = mem.heapAlloc(24, true);
+	mem.writeU32(vbDesc, 3 * 28);
+	const vbInit = mem.heapAlloc(12, true);
+	mem.writeU32(vbInit, vbData);
+	const ppVb = mem.heapAlloc(4, true);
+	assert.equal(callCom(dev, 3, [vbDesc, vbInit, ppVb]), 0); // CreateBuffer
+
+	// Create IB with [0, 1, 2] as R16_UINT (57)
+	const ibData = mem.heapAlloc(8, true);
+	mem.writeU16(ibData + 0, 0);
+	mem.writeU16(ibData + 2, 1);
+	mem.writeU16(ibData + 4, 2);
+	const ibDesc = mem.heapAlloc(24, true);
+	mem.writeU32(ibDesc, 8);
+	const ibInit = mem.heapAlloc(12, true);
+	mem.writeU32(ibInit, ibData);
+	const ppIb = mem.heapAlloc(4, true);
+	assert.equal(callCom(dev, 3, [ibDesc, ibInit, ppIb]), 0);
+
+	// Bind VB + IB + DrawIndexed (slot 12)
+	const pStride = mem.heapAlloc(4, true);
+	mem.writeU32(pStride, 28);
+	const pOff = mem.heapAlloc(4, true);
+	callCom(ctx, 18, [0, 1, ppVb, pStride, pOff]); // IASetVertexBuffers
+	callCom(ctx, 19, [mem.readU32(ppIb), 57, 0]); // IASetIndexBuffer
+
+	// Verify IAGetIndexBuffer (slot 80)
+	const ppIbOut = mem.heapAlloc(4, true);
+	const pFmtOut = mem.heapAlloc(4, true);
+	const pOffOut = mem.heapAlloc(4, true);
+	callCom(ctx, 80, [ppIbOut, pFmtOut, pOffOut]);
+	assert.equal(mem.readU32(ppIbOut), mem.readU32(ppIb));
+	assert.equal(mem.readU32(pFmtOut), 57);
+
+	// Restrict scissor to right half [8, 0, 16, 16]
+	const rect = mem.heapAlloc(16, true);
+	mem.writeU32(rect + 0, 8);
+	mem.writeU32(rect + 4, 0);
+	mem.writeU32(rect + 8, 16);
+	mem.writeU32(rect + 12, 16);
+	callCom(ctx, 45, [1, rect]); // RSSetScissorRects
+	callCom(ctx, 12, [3, 0, 0]); // DrawIndexed
+	callCom(ctx, 53, [0, 1, 0x3f800000, 0]); // ClearDepthStencilView
+
+	// Present and check left pixel (4, 12) is clipped (black) while right pixel (10, 12) is red
+	callCom(sc, 8, [0, 0]);
+	const fb = presented[0];
+	const leftIdx = (12 * 16 + 4) * 4;
+	const rightIdx = (12 * 16 + 10) * 4;
+	assert.deepEqual([fb.rgba[leftIdx], fb.rgba[leftIdx + 1], fb.rgba[leftIdx + 2]], [0, 0, 0]);
+	assert.deepEqual([fb.rgba[rightIdx], fb.rgba[rightIdx + 1], fb.rgba[rightIdx + 2]], [255, 0, 0]);
+
+	// UpdateSubresource (slot 48) + CopyResource (slot 47) between buffers
+	const pSrc = mem.heapAlloc(8, true);
+	mem.writeU32(pSrc, 0x11223344);
+	callCom(ctx, 48, [mem.readU32(ppIb), 0, 0, pSrc, 8, 8]);
+	const ppIb2 = mem.heapAlloc(4, true);
+	assert.equal(callCom(dev, 3, [ibDesc, 0, ppIb2]), 0);
+	callCom(ctx, 47, [mem.readU32(ppIb2), mem.readU32(ppIb)]);
+	const pMapped = mem.heapAlloc(12, true);
+	assert.equal(callCom(ctx, 14, [mem.readU32(ppIb2), 0, 1, 0, pMapped]), 0); // Map
+	assert.equal(mem.readU32(mem.readU32(pMapped)), 0x11223344);
+});

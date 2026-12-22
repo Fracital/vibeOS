@@ -5686,7 +5686,8 @@ export class Win32HleSubsystem {
 			dll === 'hid.dll' ||
 			dll === 'vcruntime140.dll' ||
 			dll === 'vcruntime140_1.dll' ||
-			dll === 'msvcp140.dll'
+			dll === 'msvcp140.dll' ||
+			dll === 'msvcp140_1.dll'
 		) {
 			if (fn === '_CxxThrowException') {
 				this.handleCxxThrowException(cpu);
@@ -6682,6 +6683,7 @@ export class Win32HleSubsystem {
 			dll === 'vcruntime140.dll' ||
 			dll === 'vcruntime140_1.dll' ||
 			dll === 'msvcp140.dll' ||
+			dll === 'msvcp140_1.dll' ||
 			isCrtDll(dll)
 		) {
 			if (dll === 'urlmon.dll' && (fn === 'URLDownloadToFileA' || fn === 'URLDownloadToFileW')) {

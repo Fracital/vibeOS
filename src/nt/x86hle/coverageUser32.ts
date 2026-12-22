@@ -1311,3 +1311,128 @@ def(U32, 'OemToCharBuffA', 3, (c) => convert(c, true, false, true));
 def(U32, 'OemToCharBuffW', 3, (c) => convert(c, true, true, true));
 def(U32, 'CharToOemBuffA', 3, (c) => convert(c, false, false, true));
 def(U32, 'CharToOemBuffW', 3, (c) => convert(c, false, true, true));
+
+// ---------------------------------------------------------------------------
+// Raw input devices, touch window query, and RealGetWindowClassW
+
+const RIM_TYPEMOUSE = 0;
+const RIM_TYPEKEYBOARD = 1;
+const RIDI_PREPARSEDDATA = 0x2000_0005;
+const RIDI_DEVICENAME = 0x2000_0007;
+const RIDI_DEVICEINFO = 0x2000_000b;
+const RAW_MOUSE_HANDLE = 0x0001_0001;
+const RAW_KBD_HANDLE = 0x0001_0002;
+const ERROR_INSUFFICIENT_BUFFER = 122;
+
+def(U32, 'GetRawInputDeviceList', 3, (c) => {
+	const [listPtr, countPtr, cbSize] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (countPtr === 0 || cbSize !== 8) {
+		c.mem.setLastError(ERROR_INVALID_PARAMETER);
+		return c.ret(0xffff_ffff);
+	}
+	const devices = [
+		{ hDevice: RAW_MOUSE_HANDLE, dwType: RIM_TYPEMOUSE },
+		{ hDevice: RAW_KBD_HANDLE, dwType: RIM_TYPEKEYBOARD },
+	];
+	if (listPtr === 0) {
+		c.mem.writeU32(countPtr, devices.length);
+		return c.ret(0);
+	}
+	const avail = c.mem.readU32(countPtr);
+	if (avail < devices.length) {
+		c.mem.writeU32(countPtr, devices.length);
+		c.mem.setLastError(ERROR_INSUFFICIENT_BUFFER);
+		return c.ret(0xffff_ffff);
+	}
+	for (let i = 0; i < devices.length; i++) {
+		c.mem.writeU32(listPtr + i * 8, devices[i].hDevice);
+		c.mem.writeU32(listPtr + i * 8 + 4, devices[i].dwType);
+	}
+	c.mem.writeU32(countPtr, devices.length);
+	c.ret(devices.length);
+});
+
+def(U32, 'GetRawInputDeviceInfoA', 4, (c) => {
+	const [hDevice, uiCommand, pData, pcbSize] = [c.arg(0), c.arg(1), c.arg(2), c.arg(3)];
+	if (pcbSize === 0) {
+		c.mem.setLastError(ERROR_INVALID_PARAMETER);
+		return c.ret(0xffff_ffff);
+	}
+	if (hDevice !== RAW_MOUSE_HANDLE && hDevice !== RAW_KBD_HANDLE) {
+		c.mem.setLastError(ERROR_INVALID_HANDLE);
+		return c.ret(0xffff_ffff);
+	}
+	const isMouse = hDevice === RAW_MOUSE_HANDLE;
+	if (uiCommand === RIDI_DEVICENAME) {
+		const name = isMouse
+			? '\\\\?\\HID#VID_0000&PID_0001#mouse#{378de44c-56ef-11d1-bc8c-00a0c91405dd}'
+			: '\\\\?\\HID#VID_0000&PID_0002#keyboard#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}';
+		const needed = name.length + 1;
+		if (pData === 0) {
+			c.mem.writeU32(pcbSize, needed);
+			return c.ret(0);
+		}
+		if (c.mem.readU32(pcbSize) < needed) {
+			c.mem.writeU32(pcbSize, needed);
+			c.mem.setLastError(ERROR_INSUFFICIENT_BUFFER);
+			return c.ret(0xffff_ffff);
+		}
+		c.putStr(pData, name, needed, false);
+		c.mem.writeU32(pcbSize, needed);
+		return c.ret(needed);
+	}
+	if (uiCommand === RIDI_DEVICEINFO) {
+		const needed = 32; // sizeof(RID_DEVICE_INFO) on x86
+		if (pData === 0) {
+			c.mem.writeU32(pcbSize, needed);
+			return c.ret(0);
+		}
+		if (c.mem.readU32(pcbSize) < needed) {
+			c.mem.writeU32(pcbSize, needed);
+			c.mem.setLastError(ERROR_INSUFFICIENT_BUFFER);
+			return c.ret(0xffff_ffff);
+		}
+		c.mem.zero(pData, needed);
+		c.mem.writeU32(pData + 0, needed);
+		c.mem.writeU32(pData + 4, isMouse ? RIM_TYPEMOUSE : RIM_TYPEKEYBOARD);
+		if (isMouse) {
+			c.mem.writeU32(pData + 8, 1); // dwId
+			c.mem.writeU32(pData + 12, 3); // dwNumberOfButtons
+			c.mem.writeU32(pData + 16, 100); // dwSampleRate
+			c.mem.writeU32(pData + 20, 0); // fHasHorizontalWheel
+		} else {
+			c.mem.writeU32(pData + 8, 4); // dwType (enhanced 101/102-key)
+			c.mem.writeU32(pData + 12, 0); // dwSubType
+			c.mem.writeU32(pData + 16, 1); // dwKeyboardMode
+			c.mem.writeU32(pData + 20, 12); // dwNumberOfFunctionKeys
+			c.mem.writeU32(pData + 24, 3); // dwNumberOfIndicators
+			c.mem.writeU32(pData + 28, 104); // dwNumberOfKeysTotal
+		}
+		c.mem.writeU32(pcbSize, needed);
+		return c.ret(needed);
+	}
+	if (uiCommand === RIDI_PREPARSEDDATA) {
+		c.mem.writeU32(pcbSize, 0);
+		return c.ret(0);
+	}
+	c.mem.setLastError(ERROR_INVALID_PARAMETER);
+	c.ret(0xffff_ffff);
+});
+
+def(U32, 'IsTouchWindow', 2, (c) => {
+	const pulFlags = c.arg(1);
+	if (pulFlags !== 0) c.mem.writeU32(pulFlags, 0);
+	c.ret(0);
+});
+
+def(U32, 'RealGetWindowClassW', 3, (c) => {
+	const [hwnd, buf, maxChars] = [c.arg(0), c.arg(1), c.arg(2)];
+	const w = win(c, hwnd);
+	if (!w) {
+		c.mem.setLastError(ERROR_INVALID_WINDOW_HANDLE);
+		return c.ret(0);
+	}
+	if (buf === 0 || maxChars === 0) return c.ret(0);
+	const written = c.putStr(buf, w.className, maxChars, true);
+	c.ret(written);
+});

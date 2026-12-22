@@ -364,3 +364,145 @@ def(WS2, ['WSADuplicateSocketA', 'WSADuplicateSocketW'], 3, async (c) => {
 	c.putStr(info + 116, tcp ? 'MSAFD Tcpip [TCP/IP]' : 'MSAFD Tcpip [UDP/IP]', 256, wide);
 	c.ret(0);
 });
+
+// ---------------------------------------------------------------------------
+// WSAHtonl / WSANtohl / WSANtohs / getnameinfo and mswsock AcceptEx helpers
+
+const WSAEAFNOSUPPORT = 10047;
+const bswap32 = (v: number): number =>
+	(((v & 0xff) << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | ((v >>> 24) & 0xff)) >>> 0;
+const bswap16 = (v: number): number => (((v & 0xff) << 8) | ((v >>> 8) & 0xff)) & 0xffff;
+
+def(WS2, ['WSAHtonl', 'WSANtohl'], 3, async (c) => {
+	const [, val, outPtr] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (outPtr === 0) {
+		await setWsaError(c, WSAEFAULT);
+		return c.ret(SOCKET_ERROR);
+	}
+	c.mem.writeU32(outPtr, bswap32(val));
+	c.ret(0);
+});
+
+def(WS2, 'WSANtohs', 3, async (c) => {
+	const [, val, outPtr] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (outPtr === 0) {
+		await setWsaError(c, WSAEFAULT);
+		return c.ret(SOCKET_ERROR);
+	}
+	c.mem.writeU16(outPtr, bswap16(val));
+	c.ret(0);
+});
+
+function formatIpv6(bytes: Uint8Array): string {
+	const groups: number[] = [];
+	for (let i = 0; i < 16; i += 2) groups.push((bytes[i] << 8) | bytes[i + 1]);
+	let bestStart = -1;
+	let bestLen = 0;
+	for (let i = 0; i < 8; ) {
+		if (groups[i] !== 0) {
+			i++;
+			continue;
+		}
+		let j = i;
+		while (j < 8 && groups[j] === 0) j++;
+		if (j - i > bestLen && j - i >= 2) {
+			bestStart = i;
+			bestLen = j - i;
+		}
+		i = j;
+	}
+	if (bestStart < 0) return groups.map((g) => g.toString(16)).join(':');
+	const left = groups.slice(0, bestStart).map((g) => g.toString(16)).join(':');
+	const right = groups.slice(bestStart + bestLen).map((g) => g.toString(16)).join(':');
+	return `${left}::${right}`;
+}
+
+def(WS2, 'getnameinfo', 7, async (c) => {
+	const [sa, saLen, nodeBuf, nodeSize, svcBuf, svcSize] = [
+		c.arg(0),
+		c.arg(1),
+		c.arg(2),
+		c.arg(3),
+		c.arg(4),
+		c.arg(5),
+	];
+	if (sa === 0 || saLen < 16) {
+		await setWsaError(c, WSAEFAULT);
+		return c.ret(WSAEFAULT);
+	}
+	const family = c.mem.readU16(sa);
+	const port = bswap16(c.mem.readU16(sa + 2));
+	let hostStr: string;
+	if (family === 2) {
+		const b0 = c.mem.readU8(sa + 4);
+		const b1 = c.mem.readU8(sa + 5);
+		const b2 = c.mem.readU8(sa + 6);
+		const b3 = c.mem.readU8(sa + 7);
+		hostStr = `${b0}.${b1}.${b2}.${b3}`;
+	} else if (family === 23 && saLen >= 28) {
+		hostStr = formatIpv6(c.mem.readBytes(sa + 8, 16));
+	} else {
+		await setWsaError(c, WSAEAFNOSUPPORT);
+		return c.ret(WSAEAFNOSUPPORT);
+	}
+	if (nodeBuf !== 0) {
+		if (nodeSize <= hostStr.length) {
+			await setWsaError(c, WSAEFAULT);
+			return c.ret(WSAEFAULT);
+		}
+		c.putStr(nodeBuf, hostStr, nodeSize, false);
+	}
+	if (svcBuf !== 0) {
+		const svcStr = String(port);
+		if (svcSize <= svcStr.length) {
+			await setWsaError(c, WSAEFAULT);
+			return c.ret(WSAEFAULT);
+		}
+		c.putStr(svcBuf, svcStr, svcSize, false);
+	}
+	c.ret(0);
+});
+
+const MSWSOCK = 'mswsock.dll';
+const WSA_IO_PENDING = 997;
+
+def(MSWSOCK, 'AcceptEx', 8, async (c) => {
+	const [sListen, sAccept, outBuf, , localLen, remoteLen, bytesOut] = [
+		c.arg(0),
+		c.arg(1),
+		c.arg(2),
+		c.arg(3),
+		c.arg(4),
+		c.arg(5),
+		c.arg(6),
+	];
+	if (sListen === 0 || sAccept === 0 || outBuf === 0 || localLen < 16 || remoteLen < 16) {
+		await setWsaError(c, WSAEFAULT);
+		return c.ret(0);
+	}
+	if (bytesOut !== 0) c.mem.writeU32(bytesOut, 0);
+	await setWsaError(c, WSA_IO_PENDING);
+	c.ret(0);
+});
+
+def(MSWSOCK, 'GetAcceptExSockaddrs', 8, (c) => {
+	const [outBuf, recvLen, localLen, remoteLen, ppLocal, pLocalLen, ppRemote, pRemoteLen] = [
+		c.arg(0),
+		c.arg(1),
+		c.arg(2),
+		c.arg(3),
+		c.arg(4),
+		c.arg(5),
+		c.arg(6),
+		c.arg(7),
+	];
+	const localPtr = (outBuf + recvLen) >>> 0;
+	const remotePtr = (localPtr + localLen) >>> 0;
+	const localFamily = outBuf !== 0 ? c.mem.readU16(localPtr) : 2;
+	const remoteFamily = outBuf !== 0 ? c.mem.readU16(remotePtr) : 2;
+	if (ppLocal !== 0) c.mem.writeU32(ppLocal, localPtr);
+	if (pLocalLen !== 0) c.mem.writeU32(pLocalLen, localFamily === 23 && localLen >= 28 ? 28 : 16);
+	if (ppRemote !== 0) c.mem.writeU32(ppRemote, remotePtr);
+	if (pRemoteLen !== 0) c.mem.writeU32(pRemoteLen, remoteFamily === 23 && remoteLen >= 28 ? 28 : 16);
+	c.ret(0);
+});

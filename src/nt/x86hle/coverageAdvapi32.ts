@@ -480,3 +480,28 @@ def(ADV, 'GetManagedApplications', 5, (c) => {
 	c.ret(ERROR_SUCCESS);
 });
 def(ADV, 'GetLocalManagedApplicationData', 3, (c) => c.ret(0));
+
+// GetEffectiveRightsFromAclW(pacl, pTrustee, pAccessRights)
+def(ADV, 'GetEffectiveRightsFromAclW', 3, (c) => {
+	const [pacl, pTrustee, pRights] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (pTrustee === 0 || pRights === 0) return c.ret(ERROR_INVALID_PARAMETER);
+	if (pacl === 0) {
+		c.mem.writeU32(pRights, 0x001f_01ff); // NULL DACL grants full access
+		return c.ret(ERROR_SUCCESS);
+	}
+	const aceCount = c.mem.readU16(pacl + 4);
+	let off = pacl + 8;
+	let allowed = 0;
+	let denied = 0;
+	for (let i = 0; i < aceCount; i++) {
+		const aceType = c.mem.readU8(off);
+		const aceSize = c.mem.readU16(off + 2);
+		if (aceSize < 8) break;
+		const mask = c.mem.readU32(off + 4);
+		if (aceType === 0) allowed = (allowed | mask) >>> 0; // ACCESS_ALLOWED_ACE_TYPE
+		else if (aceType === 1) denied = (denied | mask) >>> 0; // ACCESS_DENIED_ACE_TYPE
+		off += aceSize;
+	}
+	c.mem.writeU32(pRights, (allowed & ~denied) >>> 0);
+	c.ret(ERROR_SUCCESS);
+});

@@ -278,3 +278,41 @@ def(UX, 'EndPanningFeedback', 2, async (c) => {
 	panning.delete(root);
 	c.ret(1);
 });
+
+// ---------------------------------------------------------------------------
+// Theme enum/property origin/system font/transition queries
+
+const PO_NOTFOUND = 4;
+
+def(UX, 'GetThemeEnumValue', 5, (c) => {
+	const piVal = c.arg(4);
+	if (piVal === 0) return c.ret(E_INVALIDARG);
+	c.mem.writeU32(piVal, 0);
+	c.ret(E_PROP_ID_UNSUPPORTED);
+});
+
+def(UX, 'GetThemePropertyOrigin', 5, (c) => {
+	const pOrigin = c.arg(4);
+	if (pOrigin === 0) return c.ret(E_INVALIDARG);
+	c.mem.writeU32(pOrigin, PO_NOTFOUND);
+	c.ret(S_OK);
+});
+
+def(UX, 'GetThemeSysFont', 3, (c) => {
+	const plf = c.arg(2);
+	if (plf === 0) return c.ret(E_INVALIDARG);
+	// LOGFONTW is 92 bytes on x86
+	c.mem.zero(plf, 92);
+	c.mem.writeU32(plf + 0, -11 >>> 0); // lfHeight (8pt at 96 DPI)
+	c.mem.writeU32(plf + 16, 400); // lfWeight (FW_NORMAL)
+	c.mem.writeU8(plf + 23, 1); // lfCharSet (DEFAULT_CHARSET)
+	c.putStr(plf + 28, 'Tahoma', 32, true);
+	c.ret(S_OK);
+});
+
+def(UX, 'GetThemeTransitionDuration', 6, (c) => {
+	const pdwDuration = c.arg(5);
+	if (pdwDuration === 0) return c.ret(E_INVALIDARG);
+	c.mem.writeU32(pdwDuration, 0);
+	c.ret(S_OK);
+});

@@ -818,3 +818,253 @@ test('msvcp140 __ExceptionPtr*, time_put::put, and ios_base::flags', () => {
 	assert.equal(mem.readU32(sret), 0x1111_2222);
 	assert.equal(mem.readU32(sret + 4), 0x3333_4444);
 });
+
+test('Studio audit additions: CompleteAuthToken, CertGetCertificateContextProperty, _purecall, __CxxLongjmpUnwind, _Aligned_get_default_resource', () => {
+	const { pack, cpu, mem } = createHarness();
+	const retAddr = 0x0040_9999;
+	const sp = 0x001f_f000;
+
+	const callStd = (dll, fn, args) => {
+		cpu.esp = sp;
+		mem.writeU32(sp, retAddr);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i]);
+		assert.equal(pack.dispatch(cpu, dll, fn), true);
+		assert.equal((cpu.esp - sp) >>> 0, 4 + args.length * 4);
+		assert.equal(cpu.eip >>> 0, retAddr);
+		return cpu.eax >>> 0;
+	};
+	const callCdecl = (dll, fn, args) => {
+		cpu.esp = sp;
+		mem.writeU32(sp, retAddr);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i]);
+		assert.equal(pack.dispatch(cpu, dll, fn), true);
+		assert.equal((cpu.esp - sp) >>> 0, 4);
+		assert.equal(cpu.eip >>> 0, retAddr);
+		return cpu.eax >>> 0;
+	};
+
+	// secur32.dll!CompleteAuthToken
+	assert.equal(callStd('secur32.dll', 'CompleteAuthToken', [0, 0]), 0x8009_0301); // SEC_E_INVALID_HANDLE
+	const hCtx = mem.heapAlloc(8, true);
+	assert.equal(callStd('secur32.dll', 'CompleteAuthToken', [hCtx, 0]), 0); // SEC_E_OK
+
+	// crypt32.dll!CertGetCertificateContextProperty
+	const pcb = mem.heapAlloc(4, true);
+	assert.equal(callStd('crypt32.dll', 'CertGetCertificateContextProperty', [0, 3, 0, pcb]), 0);
+	const fakeCtx = mem.heapAlloc(20, true);
+	assert.equal(callStd('crypt32.dll', 'CertGetCertificateContextProperty', [fakeCtx, 3, 0, pcb]), 0);
+	assert.equal(pack.lastError, 0x8009_2004); // CRYPT_E_NOT_FOUND
+
+	// vcruntime140.dll!_purecall and __CxxLongjmpUnwind
+	assert.equal(callCdecl('vcruntime140.dll', '_purecall', []), 0);
+	assert.equal(callStd('vcruntime140.dll', '__CxxLongjmpUnwind', [0]), 0);
+
+	// msvcp140_1.dll!_Aligned_get_default_resource
+	const resPtr = callCdecl('msvcp140_1.dll', '_Aligned_get_default_resource', []);
+	assert.ok(resPtr !== 0);
+	const resPtr2 = callCdecl('msvcp140_1.dll', '_Aligned_get_default_resource', []);
+	assert.equal(resPtr2, resPtr);
+	assert.ok(mem.readU32(resPtr) !== 0);
+});
+
+test('Studio batch Win32/Networking/Media/Kernel32/DbgHelp coverage exports', async () => {
+	const { lookupCoverage, runCoverage } = await import('./apiCoverage.ts');
+	const mem = new GuestMemory(16, 64);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+	const windows = new Map([
+		[0x101, { hwnd: 0x101, parentHwnd: 0, className: 'RobloxStudioClass', text: '', x: 0, y: 0, width: 100, height: 100, style: 0, exStyle: 0, controlId: 0, visible: true, enabled: true, wndProc: 0, hMenu: 0, userData: 0, extraBytes: new Map() }],
+	]);
+	const host = {
+		kernel: null,
+		mem,
+		imports,
+		env: new Map(),
+		fileHandles: new Map(),
+		openProcessHandles: new Map(),
+		windows,
+		menus: new Map(),
+		compatProfile: 'win10',
+		pid: 1,
+		screenWidth: 1024,
+		screenHeight: 768,
+		currentDir: 'C:\\',
+		messageQueue: [],
+		keyState: new Uint8Array(256),
+		accelTables: new Map(),
+		clipboardFormats: new Map(),
+		windowProps: new Map(),
+		captureHwnd: 0,
+		focusHwnd: 0,
+		activeHwnd: 0,
+		cursorX: 0,
+		cursorY: 0,
+		currentCursor: 0,
+		gdi: { getDc: () => undefined },
+		brushOrgs: new Map(),
+		async dispatch(c, thunkAddr) {
+			const entry = imports.resolve(thunkAddr);
+			if (!entry) return;
+			const fn = entry.funcName;
+			const dll = entry.dllName.toLowerCase();
+			if (dll === 'iphlpapi.dll' && fn === 'GetIfTable') {
+				const buf = mem.readU32(c.esp + 4);
+				const pSize = mem.readU32(c.esp + 8);
+				mem.writeU32(pSize, 4 + 860);
+				if (buf !== 0) {
+					mem.writeU32(buf, 1);
+					mem.writeU32(buf + 4 + 512, 7); // index
+					mem.writeU32(buf + 4 + 516, 6); // MIB_IF_TYPE_ETHERNET
+				}
+				c.eip = mem.readU32(c.esp);
+				c.esp = (c.esp + 16) >>> 0;
+				c.eax = buf === 0 ? 122 : 0;
+			} else if (dll === 'ws2_32.dll' && fn === 'WSASetLastError') {
+				mem.setLastError(mem.readU32(c.esp + 4));
+				c.eip = mem.readU32(c.esp);
+				c.esp = (c.esp + 8) >>> 0;
+				c.eax = 0;
+			} else if (dll === 'kernel32.dll' && (fn === 'LeaveCriticalSection' || fn === 'EnterCriticalSection' || fn === 'Sleep')) {
+				c.eip = mem.readU32(c.esp);
+				c.esp = (c.esp + 8) >>> 0;
+				c.eax = 0;
+			}
+		},
+		tryDispatchSync: () => false,
+		isX64Cpu: () => false,
+		unresolvedImport: () => {},
+	};
+
+	const sp = mem.heapAlloc(4096, true) + 2048;
+	const retAddr = 0x0040_9999;
+	const callCov = async (dll, fn, args = []) => {
+		const entry = lookupCoverage(dll, fn);
+		assert.ok(entry, `Missing coverage entry for ${dll}!${fn}`);
+		cpu.esp = sp;
+		mem.writeU32(sp, retAddr);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		await runCoverage(entry, host, cpu, dll, fn);
+		assert.equal(cpu.eip >>> 0, retAddr, `${dll}!${fn} return address mismatch`);
+		assert.equal((cpu.esp - sp) >>> 0, 4 + args.length * 4, `${dll}!${fn} stdcall stack balance mismatch`);
+		return cpu.eax >>> 0;
+	};
+
+	// ws2_32.dll byte order + getnameinfo
+	const out32 = mem.heapAlloc(4, true);
+	const out16 = mem.heapAlloc(4, true);
+	assert.equal(await callCov('ws2_32.dll', 'WSAHtonl', [1, 0x1234_5678, out32]), 0);
+	assert.equal(mem.readU32(out32), 0x7856_3412);
+	assert.equal(await callCov('ws2_32.dll', 'WSANtohl', [1, 0x7856_3412, out32]), 0);
+	assert.equal(mem.readU32(out32), 0x1234_5678);
+	assert.equal(await callCov('ws2_32.dll', 'WSANtohs', [1, 0x5000, out16]), 0);
+	assert.equal(mem.readU16(out16), 80);
+
+	const sa = mem.heapAlloc(16, true);
+	mem.writeU16(sa, 2); // AF_INET
+	mem.writeU16(sa + 2, 0xbb01); // port 443 in network byte order
+	mem.writeU8(sa + 4, 127); mem.writeU8(sa + 5, 0); mem.writeU8(sa + 6, 0); mem.writeU8(sa + 7, 1);
+	const nodeBuf = mem.heapAlloc(64, true);
+	const svcBuf = mem.heapAlloc(16, true);
+	assert.equal(await callCov('ws2_32.dll', 'getnameinfo', [sa, 16, nodeBuf, 64, svcBuf, 16, 0]), 0);
+	assert.equal(mem.readCString(nodeBuf), '127.0.0.1');
+	assert.equal(mem.readCString(svcBuf), '443');
+
+	// mswsock.dll AcceptEx + GetAcceptExSockaddrs
+	const acceptBuf = mem.heapAlloc(128, true);
+	mem.writeU16(acceptBuf + 16, 2);
+	mem.writeU16(acceptBuf + 48, 2);
+	const ppL = mem.heapAlloc(4, true); const pLL = mem.heapAlloc(4, true);
+	const ppR = mem.heapAlloc(4, true); const pRL = mem.heapAlloc(4, true);
+	await callCov('mswsock.dll', 'GetAcceptExSockaddrs', [acceptBuf, 16, 32, 32, ppL, pLL, ppR, pRL]);
+	assert.equal(mem.readU32(ppL), acceptBuf + 16);
+	assert.equal(mem.readU32(pLL), 16);
+	assert.equal(mem.readU32(ppR), acceptBuf + 48);
+	assert.equal(mem.readU32(pRL), 16);
+	assert.equal(await callCov('mswsock.dll', 'AcceptEx', [1, 2, acceptBuf, 16, 32, 32, out32, 0]), 0);
+
+	// iphlpapi.dll LUID conversions
+	const luidBuf = mem.heapAlloc(8, true);
+	const idxBuf = mem.heapAlloc(4, true);
+	const guidBuf = mem.heapAlloc(16, true);
+	assert.equal(await callCov('iphlpapi.dll', 'ConvertInterfaceIndexToLuid', [7, luidBuf]), 0);
+	assert.equal(await callCov('iphlpapi.dll', 'ConvertInterfaceLuidToIndex', [luidBuf, idxBuf]), 0);
+	assert.equal(mem.readU32(idxBuf), 7);
+	assert.equal(await callCov('iphlpapi.dll', 'ConvertInterfaceLuidToGuid', [luidBuf, guidBuf]), 0);
+
+	// user32.dll RawInput, IsTouchWindow, RealGetWindowClassW
+	const cntBuf = mem.heapAlloc(4, true);
+	assert.equal(await callCov('user32.dll', 'GetRawInputDeviceList', [0, cntBuf, 8]), 0);
+	assert.equal(mem.readU32(cntBuf), 2);
+	const devList = mem.heapAlloc(16, true);
+	assert.equal(await callCov('user32.dll', 'GetRawInputDeviceList', [devList, cntBuf, 8]), 2);
+	const mouseHandle = mem.readU32(devList);
+	const infoSz = mem.heapAlloc(4, true);
+	mem.writeU32(infoSz, 32);
+	const devInfo = mem.heapAlloc(32, true);
+	assert.equal(await callCov('user32.dll', 'GetRawInputDeviceInfoA', [mouseHandle, 0x2000_000b, devInfo, infoSz]), 32);
+	assert.equal(await callCov('user32.dll', 'IsTouchWindow', [0x101, out32]), 0);
+	const clsW = mem.heapAlloc(128, true);
+	assert.equal(await callCov('user32.dll', 'RealGetWindowClassW', [0x101, clsW, 64]), 'RobloxStudioClass'.length);
+
+	// uxtheme.dll
+	assert.equal(await callCov('uxtheme.dll', 'GetThemeEnumValue', [1, 1, 1, 1, out32]), 0x8007_0490);
+	assert.equal(await callCov('uxtheme.dll', 'GetThemePropertyOrigin', [1, 1, 1, 1, out32]), 0);
+	assert.equal(mem.readU32(out32), 4); // PO_NOTFOUND
+	const lfBuf = mem.heapAlloc(92, true);
+	assert.equal(await callCov('uxtheme.dll', 'GetThemeSysFont', [1, 801, lfBuf]), 0);
+	assert.equal(await callCov('uxtheme.dll', 'GetThemeTransitionDuration', [1, 1, 1, 2, 1, out32]), 0);
+
+	// advapi32.dll GetEffectiveRightsFromAclW (NULL DACL)
+	assert.equal(await callCov('advapi32.dll', 'GetEffectiveRightsFromAclW', [0, out32, out32]), 0);
+	assert.equal(mem.readU32(out32), 0x001f_01ff);
+
+	// dwmapi.dll
+	assert.equal(await callCov('dwmapi.dll', 'DwmDefWindowProc', [0x101, 0x84, 0, 0, out32]), 0);
+
+	// dbghelp.dll (DWORD64 = 2 stack dwords on x86)
+	assert.equal(await callCov('dbghelp.dll', 'MiniDumpWriteDump', [1, 2, 3, 0, 0, 0, 0]), 0);
+	assert.equal(await callCov('dbghelp.dll', 'StackWalk64', [0x14c, 1, 2, 0, 0, 0, 0, 0, 0]), 0);
+	assert.equal(await callCov('dbghelp.dll', 'SymFunctionTableAccess64', [1, 0x400000, 0]), 0);
+	assert.equal(await callCov('dbghelp.dll', 'SymGetModuleBase64', [1, 0x400000, 0]), 0);
+	assert.equal(await callCov('dbghelp.dll', 'SymFromAddrW', [1, 0x400000, 0, 0, 0]), 0);
+	assert.equal(await callCov('dbghelp.dll', 'SymGetLineFromAddr64', [1, 0x400000, 0, 0, 0]), 0);
+	assert.equal(await callCov('dbghelp.dll', 'SymGetLineFromAddrW64', [1, 0x400000, 0, 0, 0]), 0);
+	assert.equal(await callCov('dbghelp.dll', 'SymGetSymFromAddr64', [1, 0x400000, 0, 0, 0]), 0);
+
+	// mfplat.dll + msdmo.dll
+	const ppObj = mem.heapAlloc(4, true);
+	assert.equal(await callCov('mfplat.dll', 'MFCreateMemoryBuffer', [64, ppObj]), 0);
+	assert.ok(mem.readU32(ppObj) !== 0);
+	assert.equal(await callCov('mfplat.dll', 'MFCreateAlignedMemoryBuffer', [64, 16, ppObj]), 0);
+	assert.ok(mem.readU32(ppObj) !== 0);
+	assert.equal(await callCov('mfplat.dll', 'MFCreateMediaType', [ppObj]), 0);
+	assert.ok(mem.readU32(ppObj) !== 0);
+	assert.equal(await callCov('mfplat.dll', 'MFCreateSample', [ppObj]), 0);
+	assert.ok(mem.readU32(ppObj) !== 0);
+	assert.equal(await callCov('mfplat.dll', 'MFTEnumEx', [0, 0, 0, 0, ppObj, out32]), 0);
+	assert.equal(mem.readU32(out32), 0);
+
+	const dmoMt = mem.heapAlloc(72, true);
+	assert.equal(await callCov('msdmo.dll', 'MoInitMediaType', [dmoMt, 32]), 0);
+	assert.equal(mem.readU32(dmoMt + 64), 32);
+	assert.ok(mem.readU32(dmoMt + 68) !== 0);
+	assert.equal(await callCov('msdmo.dll', 'MoFreeMediaType', [dmoMt]), 0);
+	assert.equal(mem.readU32(dmoMt + 68), 0);
+
+	// kernel32.dll SleepConditionVariableCS + ReadFileEx/WriteFileEx existence & timeout
+	const cvPtr = mem.heapAlloc(4, true);
+	const csPtr = mem.heapAlloc(24, true);
+	assert.equal(await callCov('kernel32.dll', 'SleepConditionVariableCS', [cvPtr, csPtr, 0]), 0);
+	assert.equal(mem.getLastError(), 1460); // ERROR_TIMEOUT
+	assert.ok(lookupCoverage('kernel32.dll', 'ReadFileEx'));
+	assert.ok(lookupCoverage('kernel32.dll', 'WriteFileEx'));
+
+	// Verify already-implemented exports flagged by regex audit
+	assert.ok(lookupCoverage('advapi32.dll', 'GetNamedSecurityInfoA'));
+	assert.ok(lookupCoverage('advapi32.dll', 'GetNamedSecurityInfoW'));
+	assert.ok(lookupCoverage('advapi32.dll', 'RegisterEventSourceW'));
+	assert.ok(lookupCoverage('advapi32.dll', 'ReportEventW'));
+	assert.ok(lookupCoverage('setupapi.dll', 'SetupDiGetDeviceInterfaceDetailA'));
+	assert.ok(lookupCoverage('setupapi.dll', 'SetupDiGetDeviceRegistryPropertyA'));
+	assert.ok(lookupCoverage('oleaut32.dll', 'Ordinal#26'));
+});

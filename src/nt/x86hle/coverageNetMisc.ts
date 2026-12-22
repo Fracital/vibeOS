@@ -475,6 +475,46 @@ def(IPH, 'FreeMibTable', 1, (c) => {
 	c.ret(0);
 });
 
+def(IPH, 'ConvertInterfaceIndexToLuid', 2, async (c) => {
+	const [index, pLuid] = [c.arg(0), c.arg(1)];
+	if (pLuid === 0) return c.ret(ERROR_INVALID_PARAMETER);
+	const hit = (await interfaces(c)).find((i) => i.index === index);
+	if (!hit) return c.ret(ERROR_FILE_NOT_FOUND);
+	c.mem.writeU64(pLuid, hit.luid);
+	c.ret(0);
+});
+
+def(IPH, 'ConvertInterfaceLuidToIndex', 2, async (c) => {
+	const [pLuid, pIndex] = [c.arg(0), c.arg(1)];
+	if (pLuid === 0 || pIndex === 0) return c.ret(ERROR_INVALID_PARAMETER);
+	const luid = c.mem.readU64(pLuid);
+	const hit = (await interfaces(c)).find((i) => i.luid === luid);
+	if (!hit) return c.ret(ERROR_FILE_NOT_FOUND);
+	c.mem.writeU32(pIndex, hit.index);
+	c.ret(0);
+});
+
+def(IPH, 'ConvertInterfaceLuidToGuid', 2, async (c) => {
+	const [pLuid, pGuid] = [c.arg(0), c.arg(1)];
+	if (pLuid === 0 || pGuid === 0) return c.ret(ERROR_INVALID_PARAMETER);
+	const luid = c.mem.readU64(pLuid);
+	if (luid === 0n) return c.ret(ERROR_INVALID_PARAMETER);
+	const lo = Number(luid & 0xffff_ffffn) >>> 0;
+	const hi = Number((luid >> 32n) & 0xffff_ffffn) >>> 0;
+	c.mem.writeU32(pGuid + 0, lo);
+	c.mem.writeU16(pGuid + 4, hi & 0xffff);
+	c.mem.writeU16(pGuid + 6, 0x4000 | ((hi >>> 16) & 0x0fff));
+	c.mem.writeU8(pGuid + 8, 0x80 | (lo & 0x3f));
+	c.mem.writeU8(pGuid + 9, (lo >>> 8) & 0xff);
+	c.mem.writeU8(pGuid + 10, 0x56);
+	c.mem.writeU8(pGuid + 11, 0x49);
+	c.mem.writeU8(pGuid + 12, 0x42);
+	c.mem.writeU8(pGuid + 13, 0x45);
+	c.mem.writeU8(pGuid + 14, 0x4f);
+	c.mem.writeU8(pGuid + 15, 0x53);
+	c.ret(0);
+});
+
 // ---------------------------------------------------------------------------
 // secur32: AcceptSecurityContext completes at once, as InitializeSecurityContext does, so no
 // token crosses and no session key is negotiated. Sealing and signatures therefore protect
