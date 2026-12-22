@@ -285,3 +285,264 @@ test('TCP send window: the stack never overruns the guest window and resends aft
 	);
 	stack.close();
 });
+
+function withFakeBroadcastChannel(fn) {
+	const prev = globalThis.BroadcastChannel;
+	const channelsByName = new Map();
+	const messages = [];
+
+	class FakeBroadcastChannel {
+		constructor(name) {
+			this.name = name;
+			this.onmessage = null;
+			this.closed = false;
+			let set = channelsByName.get(name);
+			if (!set) {
+				set = new Set();
+				channelsByName.set(name, set);
+			}
+			set.add(this);
+		}
+		postMessage(data) {
+			if (this.closed) return;
+			messages.push({ channel: this.name, data });
+			const set = channelsByName.get(this.name);
+			if (!set) return;
+			for (const peer of set) {
+				if (peer === this || peer.closed || !peer.onmessage) continue;
+				peer.onmessage({ data });
+			}
+		}
+		close() {
+			this.closed = true;
+			const set = channelsByName.get(this.name);
+			if (set) {
+				set.delete(this);
+				if (set.size === 0) channelsByName.delete(this.name);
+			}
+		}
+	}
+
+	globalThis.BroadcastChannel = FakeBroadcastChannel;
+	try {
+		return fn(messages);
+	} finally {
+		if (prev === undefined) delete globalThis.BroadcastChannel;
+		else globalThis.BroadcastChannel = prev;
+	}
+}
+
+function setupGuest(options = {}) {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+	initNe2000(mem, NE2000_PCI_IO_BASE);
+	if (options.guestMac) {
+		nic.mac.set(options.guestMac);
+	}
+	const sockets = [];
+	const stack = new WispNetworkStack(nic, {
+		webSocketFactory: (url) => {
+			const ws = {
+				url,
+				binaryType: '',
+				readyState: 1,
+				sent: [],
+				onopen: null,
+				onmessage: null,
+				onerror: null,
+				onclose: null,
+				send(d) {
+					this.sent.push(new Uint8Array(d).slice());
+				},
+				close() {},
+			};
+			sockets.push(ws);
+			return ws;
+		},
+		httpFetcher: async () => {
+			throw new Error('no fetch');
+		},
+		...options,
+	});
+	return { nic, stack, sockets };
+}
+
+function arpRequest(srcMac, srcIp, targetIp) {
+	const buf = new Uint8Array(42);
+	const v = new DataView(buf.buffer);
+	buf.set([0xff, 0xff, 0xff, 0xff, 0xff, 0xff], 0);
+	buf.set(srcMac, 6);
+	buf[12] = 0x08;
+	buf[13] = 0x06;
+	v.setUint16(14, 1, false);
+	v.setUint16(16, 0x0800, false);
+	buf[18] = 6;
+	buf[19] = 4;
+	v.setUint16(20, 1, false);
+	buf.set(srcMac, 22);
+	v.setUint32(28, srcIp >>> 0, false);
+	v.setUint32(38, targetIp >>> 0, false);
+	return buf;
+}
+
+function ipv4FromTo(srcMac, dstMac, srcIp, dstIp, proto, l4) {
+	const buf = new Uint8Array(34 + l4.length);
+	const v = new DataView(buf.buffer);
+	buf.set(dstMac, 0);
+	buf.set(srcMac, 6);
+	buf[12] = 0x08;
+	buf[14] = 0x45;
+	v.setUint16(16, 20 + l4.length, false);
+	buf[22] = 64;
+	buf[23] = proto;
+	v.setUint32(26, srcIp >>> 0, false);
+	v.setUint32(30, dstIp >>> 0, false);
+	v.setUint16(24, ipv4Checksum(buf, 14, 20), false);
+	buf.set(l4, 34);
+	return buf;
+}
+
+function readDnsAnswerIp(reply) {
+	const dns = reply.subarray(42);
+	assert.equal(dns[3] & 0x0f, 0, 'NOERROR');
+	assert.equal((dns[6] << 8) | dns[7], 1, 'one answer');
+	return (
+		((dns[dns.length - 4] << 24) |
+			(dns[dns.length - 3] << 16) |
+			(dns[dns.length - 2] << 8) |
+			dns[dns.length - 1]) >>>
+		0
+	);
+}
+
+test('VLAN DNS resolves host.wisp to 10.0.2.2 and peer <name>.wisp to peer 10.0.2.x', () => {
+	withFakeBroadcastChannel(() => {
+		const ipA = 0x0a00020f; // 10.0.2.15
+		const ipB = 0x0a000210; // 10.0.2.16
+		const a = setupGuest({ guestIp: ipA, guestName: 'Win95', guestMac: Uint8Array.from([0x52, 0x54, 0x00, 0x00, 0x00, 0x01]) });
+		const b = setupGuest({ guestIp: ipB, guestName: 'WinXP', guestMac: Uint8Array.from([0x52, 0x54, 0x00, 0x00, 0x00, 0x02]) });
+
+		for (const name of ['host', 'host.wisp', 'host.local', 'gateway.wisp']) {
+			a.stack.handleGuestFrame(dnsQuery(a.nic, name, 1));
+			const reply = readRx(a.nic);
+			assert.ok(reply, `expected reply for ${name}`);
+			assert.equal(readDnsAnswerIp(reply), 0x0a000202, `${name} should resolve to 10.0.2.2`);
+		}
+
+		a.stack.handleGuestFrame(dnsQuery(a.nic, 'winxp.wisp', 1));
+		assert.equal(readDnsAnswerIp(readRx(a.nic)), ipB, 'peer winxp.wisp resolves to 10.0.2.16');
+
+		b.stack.handleGuestFrame(dnsQuery(b.nic, 'win95.wisp', 1));
+		assert.equal(readDnsAnswerIp(readRx(b.nic)), ipA, 'peer win95.wisp resolves to 10.0.2.15');
+
+		assert.equal(a.sockets.length, 0);
+		assert.equal(b.sockets.length, 0);
+		a.stack.close();
+		b.stack.close();
+	});
+});
+
+test('VLAN peer switching delivers ARP, unique DHCP IP, unicast peer frames, and non-DHCP broadcasts', () => {
+	withFakeBroadcastChannel(() => {
+		const macA = Uint8Array.from([0x52, 0x54, 0x00, 0x00, 0x00, 0x11]);
+		const macB = Uint8Array.from([0x52, 0x54, 0x00, 0x00, 0x00, 0x22]);
+		const ipA = 0x0a000211; // 10.0.2.17
+		const ipB = 0x0a000212; // 10.0.2.18
+		const a = setupGuest({ guestIp: ipA, guestName: 'alpha', guestMac: macA });
+		const b = setupGuest({ guestIp: ipB, guestName: 'beta', guestMac: macB });
+
+		// DHCP assigns B's unique guestIp (10.0.2.18).
+		const dhcp = new Uint8Array(244);
+		dhcp[0] = 1; // BOOTREQUEST
+		dhcp[1] = 1;
+		dhcp[2] = 6;
+		dhcp.set(macB, 28);
+		dhcp.set([99, 130, 83, 99, 53, 1, 1, 255], 236);
+		const dhcpUdp = new Uint8Array(8 + dhcp.length);
+		const dv = new DataView(dhcpUdp.buffer);
+		dv.setUint16(0, 68, false);
+		dv.setUint16(2, 67, false);
+		dv.setUint16(4, dhcpUdp.length, false);
+		dhcpUdp.set(dhcp, 8);
+		b.stack.handleGuestFrame(ipv4FromTo(macB, [0xff, 0xff, 0xff, 0xff, 0xff, 0xff], 0, 0xffffffff, 17, dhcpUdp));
+		const offer = readRx(b.nic);
+		assert.ok(offer);
+		const offerView = new DataView(offer.buffer, offer.byteOffset, offer.byteLength);
+		assert.equal(offerView.getUint32(42 + 16, false), ipB, 'DHCP YIADDR uses configured guestIp');
+		assert.equal(readRx(a.nic), null, 'DHCP broadcast does not leak to peer A');
+
+		// ARP WHO-HAS for peer B returns B's MAC.
+		a.stack.handleGuestFrame(arpRequest(macA, ipA, ipB));
+		const arpReply = readRx(a.nic);
+		assert.ok(arpReply);
+		assert.deepEqual(Array.from(arpReply.subarray(22, 28)), Array.from(macB), 'ARP SHA is peer B MAC');
+
+		// Unicast UDP frame from A to B is switched over BroadcastChannel and never hits relay.
+		const payload = new TextEncoder().encode('hello-peer');
+		const udp = new Uint8Array(8 + payload.length);
+		const uv = new DataView(udp.buffer);
+		uv.setUint16(0, 4000, false);
+		uv.setUint16(2, 5000, false);
+		uv.setUint16(4, udp.length, false);
+		udp.set(payload, 8);
+		a.stack.handleGuestFrame(ipv4FromTo(macA, macB, ipA, ipB, 17, udp));
+		const rxB = readRx(b.nic);
+		assert.ok(rxB, 'peer B receives unicast frame');
+		assert.equal(new TextDecoder().decode(rxB.subarray(42, 42 + payload.length)), 'hello-peer');
+		assert.equal(a.sockets.length, 0);
+
+		// Non-DHCP broadcast UDP frame from A is delivered to B.
+		a.stack.handleGuestFrame(ipv4FromTo(macA, [0xff, 0xff, 0xff, 0xff, 0xff, 0xff], ipA, 0xffffffff, 17, udp));
+		const bcastB = readRx(b.nic);
+		assert.ok(bcastB, 'peer B receives non-DHCP broadcast frame');
+		assert.equal(new TextDecoder().decode(bcastB.subarray(42, 42 + payload.length)), 'hello-peer');
+
+		a.stack.close();
+		b.stack.close();
+	});
+});
+
+test('VLAN dismantle/close unregisters peer and vlanEnabled:false drops traffic', () => {
+	withFakeBroadcastChannel((messages) => {
+		const macA = Uint8Array.from([0x52, 0x54, 0x00, 0x00, 0x00, 0x31]);
+		const macB = Uint8Array.from([0x52, 0x54, 0x00, 0x00, 0x00, 0x32]);
+		const macC = Uint8Array.from([0x52, 0x54, 0x00, 0x00, 0x00, 0x33]);
+		const ipA = 0x0a000221;
+		const ipB = 0x0a000222;
+		const ipC = 0x0a000223;
+		const a = setupGuest({ guestIp: ipA, guestName: 'nodea', guestMac: macA });
+		const b = setupGuest({ guestIp: ipB, guestName: 'nodeb', guestMac: macB });
+		const c = setupGuest({ guestIp: ipC, guestName: 'nodec', guestMac: macC, vlanEnabled: false });
+
+		assert.equal(a.stack.getLocalVlanPeers().length, 1, 'dismantled guest C did not join VLAN');
+		assert.equal(messages.some((m) => m.data?.type === 'join' && m.data?.name === 'nodec'), false);
+
+		// Frames fed to dismantled guest C are dropped.
+		c.stack.handleGuestFrame(dnsQuery(c.nic, 'host.wisp', 1));
+		assert.equal(readRx(c.nic), null, 'dismantled guest drops DNS frame');
+
+		// Dismantle B: sends leave, A drops B from peers, DNS and ARP no longer resolve B.
+		b.stack.dismantle();
+		assert.equal(messages.some((m) => m.data?.type === 'leave'), true, 'dismantle posts leave');
+		assert.equal(a.stack.getLocalVlanPeers().length, 0);
+
+		a.stack.handleGuestFrame(dnsQuery(a.nic, 'nodeb.wisp', 1));
+		const nx = readRx(a.nic).subarray(42);
+		assert.notEqual(
+			((nx[nx.length - 4] << 24) | (nx[nx.length - 3] << 16) | (nx[nx.length - 2] << 8) | nx[nx.length - 1]) >>> 0,
+			ipB,
+			'departed peer no longer resolves to its old VLAN IP'
+		);
+
+		a.stack.handleGuestFrame(arpRequest(macA, ipA, ipB));
+		assert.equal(readRx(a.nic), null, 'departed peer no longer answers ARP');
+
+		// Frames fed directly after close() are dropped.
+		b.stack.handleGuestFrame(dnsQuery(b.nic, 'host.wisp', 1));
+		assert.equal(readRx(b.nic), null, 'closed stack drops outbound frames');
+
+		a.stack.close();
+		c.stack.close();
+	});
+});

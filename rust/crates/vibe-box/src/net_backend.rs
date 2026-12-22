@@ -11,6 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs, UdpSocket};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 // ============================================================================
@@ -1492,6 +1493,167 @@ struct DnsCacheEntry {
     expires_at: Instant,
 }
 
+// ============================================================================
+// Shared Wisp VLAN Hub (10.0.2.15..=10.0.2.254 peer switching & host routing)
+// ============================================================================
+
+/// A registered guest entry on the local Wisp VLAN (`10.0.2.0/24`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VlanPeerInfo {
+    pub id: u32,
+    pub name: String,
+    pub ip: [u8; 4],
+    pub mac: [u8; 6],
+}
+
+#[derive(Debug)]
+struct VlanPeer {
+    id: u32,
+    name: String,
+    ip: [u8; 4],
+    mac: [u8; 6],
+    rx: VecDeque<Vec<u8>>,
+}
+
+#[derive(Debug, Default)]
+struct WispVlanHub {
+    next_id: u32,
+    peers: Vec<VlanPeer>,
+}
+
+const VLAN_MAX_PEER_RX: usize = 256;
+
+fn mac_for_vlan_octet(octet: u8) -> [u8; 6] {
+    // Preserve the historic 52:54:00:12:34:56 MAC for the primary 10.0.2.15 lease so
+    // existing guest snapshots keep working without re-learning their MAC.
+    if octet == DEFAULT_GUEST_IP[3] {
+        DEFAULT_GUEST_MAC
+    } else {
+        [0x52, 0x54, 0x00, 0x12, 0x34, octet]
+    }
+}
+
+impl WispVlanHub {
+    fn register(&mut self, preferred_name: Option<&str>, preferred_ip: Option<[u8; 4]>) -> VlanPeerInfo {
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let id = self.next_id;
+
+        let chosen_ip = preferred_ip
+            .filter(|ip| ip[0] == 10 && ip[1] == 0 && ip[2] == 2 && ip[3] >= 15 && ip[3] <= 254)
+            .filter(|ip| !self.peers.iter().any(|p| p.ip == *ip))
+            .unwrap_or_else(|| {
+                for octet in 15u8..=254u8 {
+                    let cand = [10, 0, 2, octet];
+                    if !self.peers.iter().any(|p| p.ip == cand) {
+                        return cand;
+                    }
+                }
+                DEFAULT_GUEST_IP
+            });
+
+        let mac = mac_for_vlan_octet(chosen_ip[3]);
+        let name = preferred_name
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("guest-{}", chosen_ip[3]));
+
+        let info = VlanPeerInfo {
+            id,
+            name: name.clone(),
+            ip: chosen_ip,
+            mac,
+        };
+        self.peers.push(VlanPeer {
+            id,
+            name,
+            ip: chosen_ip,
+            mac,
+            rx: VecDeque::new(),
+        });
+        info
+    }
+
+    fn unregister(&mut self, id: u32) {
+        self.peers.retain(|p| p.id != id);
+    }
+
+    fn lookup_by_ip(&self, ip: [u8; 4]) -> Option<VlanPeerInfo> {
+        self.peers
+            .iter()
+            .find(|p| p.ip == ip)
+            .map(|p| VlanPeerInfo {
+                id: p.id,
+                name: p.name.clone(),
+                ip: p.ip,
+                mac: p.mac,
+            })
+    }
+
+    fn lookup_by_name(&self, name: &str) -> Option<VlanPeerInfo> {
+        let key = name.trim_end_matches('.').to_ascii_lowercase();
+        let short = key.strip_suffix(".wisp").unwrap_or(&key);
+        self.peers
+            .iter()
+            .find(|p| p.name == short || format!("{}.wisp", p.name) == key)
+            .map(|p| VlanPeerInfo {
+                id: p.id,
+                name: p.name.clone(),
+                ip: p.ip,
+                mac: p.mac,
+            })
+    }
+
+    fn deliver_unicast(&mut self, sender_id: u32, dst_ip: Option<[u8; 4]>, dst_mac: [u8; 6], frame: &[u8]) -> bool {
+        let Some(peer) = self.peers.iter_mut().find(|p| {
+            p.id != sender_id && (dst_ip == Some(p.ip) || p.mac == dst_mac)
+        }) else {
+            return false;
+        };
+        if peer.rx.len() >= VLAN_MAX_PEER_RX {
+            peer.rx.pop_front();
+        }
+        peer.rx.push_back(frame.to_vec());
+        true
+    }
+
+    fn deliver_broadcast(&mut self, sender_id: u32, frame: &[u8]) {
+        for peer in self.peers.iter_mut() {
+            if peer.id == sender_id {
+                continue;
+            }
+            if peer.rx.len() >= VLAN_MAX_PEER_RX {
+                peer.rx.pop_front();
+            }
+            peer.rx.push_back(frame.to_vec());
+        }
+    }
+
+    fn drain_rx(&mut self, id: u32) -> Vec<Vec<u8>> {
+        let Some(peer) = self.peers.iter_mut().find(|p| p.id == id) else {
+            return Vec::new();
+        };
+        peer.rx.drain(..).collect()
+    }
+}
+
+fn vlan_hub() -> &'static Mutex<WispVlanHub> {
+    static HUB: OnceLock<Mutex<WispVlanHub>> = OnceLock::new();
+    HUB.get_or_init(|| Mutex::new(WispVlanHub::default()))
+}
+
+#[derive(Debug)]
+struct VlanLease {
+    info: VlanPeerInfo,
+}
+
+impl Drop for VlanLease {
+    fn drop(&mut self) {
+        if let Ok(mut hub) = vlan_hub().lock() {
+            hub.unregister(self.info.id);
+        }
+    }
+}
+
 /// Complete VirtualBox-style userspace Ethernet/IPv4/ARP/DHCP/DNS/ICMP/TCP/UDP NAT stack.
 #[derive(Debug)]
 pub struct SlirpNatStack {
@@ -1509,6 +1671,8 @@ pub struct SlirpNatStack {
     wisp_client: Option<WispClientState>,
     wisp_tcp_streams: HashMap<u32, FlowKey>,
     wisp_udp_streams: HashMap<u32, FlowKey>,
+    vlan_lease: Option<VlanLease>,
+    guest_name: Option<String>,
 }
 
 impl Default for SlirpNatStack {
@@ -1523,11 +1687,23 @@ impl SlirpNatStack {
         Self::with_config(mode, SlirpConfig::default())
     }
 
-    /// Creates a new NAT stack with explicit configuration.
-    pub fn with_config(mode: NetBackendMode, config: SlirpConfig) -> Self {
+    /// Creates a new NAT stack with explicit configuration and automatically registers
+    /// on the shared Wisp VLAN (`10.0.2.15..=254`) unless `mode` is `NetBackendMode::None`.
+    pub fn with_config(mode: NetBackendMode, mut config: SlirpConfig) -> Self {
         let wisp_client = match &mode {
             NetBackendMode::Wisp { url } => Some(WispClientState::new(url.clone())),
             _ => None,
+        };
+        let vlan_lease = if !matches!(mode, NetBackendMode::None) {
+            let info = vlan_hub()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .register(None, Some(config.guest_ip));
+            config.guest_ip = info.ip;
+            config.guest_mac = info.mac;
+            Some(VlanLease { info })
+        } else {
+            None
         };
         let ie_bridge = LegacyIeHttpBridge::new(config.allow_host_io);
         Self {
@@ -1545,7 +1721,60 @@ impl SlirpNatStack {
             wisp_client,
             wisp_tcp_streams: HashMap::new(),
             wisp_udp_streams: HashMap::new(),
+            vlan_lease,
+            guest_name: None,
         }
+    }
+
+    /// Creates a new NAT stack with a human-readable VLAN guest hostname (e.g. `"winxp"`).
+    pub fn with_guest_name(mode: NetBackendMode, name: impl Into<String>) -> Self {
+        let name = name.into();
+        let mut stack = Self::new(mode);
+        stack.set_guest_name(name);
+        stack
+    }
+
+    /// Sets the guest's Wisp VLAN hostname (`<name>.wisp`).
+    pub fn set_guest_name(&mut self, name: impl Into<String>) {
+        let norm = name.into().trim().to_ascii_lowercase();
+        self.guest_name = if norm.is_empty() { None } else { Some(norm.clone()) };
+        if let Some(lease) = &mut self.vlan_lease {
+            if !norm.is_empty() {
+                lease.info.name = norm.clone();
+                if let Ok(mut hub) = vlan_hub().lock() {
+                    if let Some(peer) = hub.peers.iter_mut().find(|p| p.id == lease.info.id) {
+                        peer.name = norm;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns the guest's registered Wisp VLAN info, or `None` if dismantled.
+    pub fn vlan_peer(&self) -> Option<&VlanPeerInfo> {
+        self.vlan_lease.as_ref().map(|l| &l.info)
+    }
+
+    /// Returns all currently registered peers on the shared Wisp VLAN.
+    pub fn list_vlan_peers() -> Vec<VlanPeerInfo> {
+        vlan_hub()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .peers
+            .iter()
+            .map(|p| VlanPeerInfo {
+                id: p.id,
+                name: p.name.clone(),
+                ip: p.ip,
+                mac: p.mac,
+            })
+            .collect()
+    }
+
+    /// Dismantles the guest's network connection, unregistering its Wisp VLAN IP/MAC
+    /// and dropping all queued flows and frames until re-attached via `set_mode`.
+    pub fn dismantle(&mut self) {
+        self.set_mode(NetBackendMode::None);
     }
 
     /// Returns the active backend mode.
@@ -1553,16 +1782,28 @@ impl SlirpNatStack {
         &self.mode
     }
 
-    /// Switches the backend mode, resetting active external flows.
+    /// Switches the backend mode, resetting active external flows and updating VLAN registration.
     pub fn set_mode(&mut self, mode: NetBackendMode) {
         self.tcp_flows.clear();
         self.udp_flows.clear();
         self.wisp_tcp_streams.clear();
         self.wisp_udp_streams.clear();
+        self.tx_queue.clear();
         self.wisp_client = match &mode {
             NetBackendMode::Wisp { url } => Some(WispClientState::new(url.clone())),
             _ => None,
         };
+        if matches!(mode, NetBackendMode::None) {
+            self.vlan_lease = None;
+        } else if self.vlan_lease.is_none() {
+            let info = vlan_hub()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .register(self.guest_name.as_deref(), Some(self.config.guest_ip));
+            self.config.guest_ip = info.ip;
+            self.config.guest_mac = info.mac;
+            self.vlan_lease = Some(VlanLease { info });
+        }
         self.mode = mode;
     }
 
@@ -1609,14 +1850,63 @@ impl SlirpNatStack {
         }
         self.stats.rx_frames += 1;
 
+        let mut dst_mac = [0u8; 6];
+        dst_mac.copy_from_slice(&frame[0..6]);
         let mut src_mac = [0u8; 6];
         src_mac.copy_from_slice(&frame[6..12]);
         if src_mac != [0; 6] && src_mac != [0xFF; 6] {
             self.config.guest_mac = src_mac;
+            if let Some(lease) = &mut self.vlan_lease {
+                if lease.info.mac != src_mac {
+                    lease.info.mac = src_mac;
+                    if let Ok(mut hub) = vlan_hub().lock() {
+                        if let Some(peer) = hub.peers.iter_mut().find(|p| p.id == lease.info.id) {
+                            peer.mac = src_mac;
+                        }
+                    }
+                }
+            }
         }
 
         let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
         let payload = &frame[ETH_HEADER_LEN..];
+
+        // Switch unicast L2/IPv4 frames directly to other registered peers on the Wisp VLAN.
+        if let Some(lease) = &self.vlan_lease {
+            let sender_id = lease.info.id;
+            let dst_ip = if ethertype == ETH_TYPE_IPV4 && payload.len() >= 20 {
+                let mut ip = [0u8; 4];
+                ip.copy_from_slice(&payload[16..20]);
+                Some(ip)
+            } else {
+                None
+            };
+            let is_gateway_ip = dst_ip == Some(self.config.gateway_ip) || dst_ip == Some(self.config.dns_ip);
+            let is_broadcast = dst_mac == [0xFF; 6];
+            if !is_broadcast && !is_gateway_ip && dst_mac != self.config.gateway_mac {
+                let delivered = vlan_hub()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .deliver_unicast(sender_id, dst_ip, dst_mac, frame);
+                if delivered {
+                    return;
+                }
+            }
+            // Fan out non-DHCP broadcast Ethernet frames (e.g. peer ARP, LAN discovery) across the VLAN.
+            if is_broadcast {
+                let is_dhcp = ethertype == ETH_TYPE_IPV4
+                    && payload.len() >= 28
+                    && payload[9] == IP_PROTO_UDP
+                    && u16::from_be_bytes([payload[20], payload[21]]) == 68
+                    && u16::from_be_bytes([payload[22], payload[23]]) == 67;
+                if !is_dhcp {
+                    vlan_hub()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .deliver_broadcast(sender_id, frame);
+                }
+            }
+        }
 
         match ethertype {
             ETH_TYPE_ARP => self.handle_arp(src_mac, payload),
@@ -1626,9 +1916,19 @@ impl SlirpNatStack {
     }
 
     /// Polls non-blocking host sockets and Wisp streams, then drains all
-    /// host-to-guest Ethernet frames ready to be delivered to the guest NIC.
+    /// host-to-guest and peer-to-guest Ethernet frames ready for the guest NIC.
     pub fn poll_tx_frames(&mut self) -> Vec<Vec<u8>> {
         if !matches!(self.mode, NetBackendMode::None) {
+            if let Some(lease) = &self.vlan_lease {
+                let peer_frames = vlan_hub()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .drain_rx(lease.info.id);
+                for f in peer_frames {
+                    self.stats.tx_frames += 1;
+                    self.tx_queue.push_back(f);
+                }
+            }
             self.poll_wisp();
             self.poll_tcp_flows();
             self.poll_udp_flows();
@@ -1710,10 +2010,22 @@ impl SlirpNatStack {
         let mut tpa = [0u8; 4];
         tpa.copy_from_slice(&payload[24..28]);
 
-        // Answer WHO-HAS for gateway (10.0.2.2) and DNS (10.0.2.3).
-        if tpa != self.config.gateway_ip && tpa != self.config.dns_ip {
+        // Answer WHO-HAS for gateway (10.0.2.2), DNS (10.0.2.3), or any other peer on the Wisp VLAN.
+        let reply_mac = if tpa == self.config.gateway_ip || tpa == self.config.dns_ip {
+            self.config.gateway_mac
+        } else if let Some(lease) = &self.vlan_lease {
+            let my_id = lease.info.id;
+            let peer = vlan_hub()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .lookup_by_ip(tpa);
+            match peer {
+                Some(p) if p.id != my_id => p.mac,
+                _ => return,
+            }
+        } else {
             return;
-        }
+        };
 
         let mut reply = [0u8; 28];
         reply[0..2].copy_from_slice(&1u16.to_be_bytes());
@@ -1721,7 +2033,7 @@ impl SlirpNatStack {
         reply[4] = 6;
         reply[5] = 4;
         reply[6..8].copy_from_slice(&2u16.to_be_bytes()); // ARP Reply
-        reply[8..14].copy_from_slice(&self.config.gateway_mac);
+        reply[8..14].copy_from_slice(&reply_mac);
         reply[14..18].copy_from_slice(&tpa);
         reply[18..24].copy_from_slice(&sha);
         reply[24..28].copy_from_slice(&spa);
@@ -1875,7 +2187,12 @@ impl SlirpNatStack {
             flow.last_active = now;
             match &flow.backend {
                 UdpBackend::HostSocket(sock) => {
-                    let target = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(dst_ip), dst_port));
+                    let target_ip = if dst_ip == self.config.gateway_ip {
+                        Ipv4Addr::LOCALHOST
+                    } else {
+                        Ipv4Addr::from(dst_ip)
+                    };
+                    let target = SocketAddr::V4(SocketAddrV4::new(target_ip, dst_port));
                     let _ = sock.send_to(payload, target);
                 }
                 UdpBackend::WispStream { stream_id } => {
@@ -2156,8 +2473,15 @@ impl SlirpNatStack {
         if key == "localhost" {
             return Some([127, 0, 0, 1]);
         }
-        if key == "gateway" || key == "vibeos.gateway" {
+        if matches!(key.as_str(), "gateway" | "vibeos.gateway" | "gateway.wisp" | "host" | "host.wisp" | "host.local") {
             return Some(self.config.gateway_ip);
+        }
+        if let Some(peer) = vlan_hub()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lookup_by_name(&key)
+        {
+            return Some(peer.ip);
         }
         if let Ok(ipv4) = key.parse::<Ipv4Addr>() {
             return Some(ipv4.octets());
@@ -2809,8 +3133,17 @@ mod tests {
             stack.rx_guest_frame(&frame);
 
             let replies = stack.poll_tx_frames();
-            assert_eq!(replies.len(), 1);
-            let ip = &replies[0][ETH_HEADER_LEN..];
+            let dhcp_frame = replies
+                .iter()
+                .find(|f| {
+                    f.len() >= ETH_HEADER_LEN + 20 + 8 + 243
+                        && u16::from_be_bytes([f[12], f[13]]) == ETH_TYPE_IPV4
+                        && f[ETH_HEADER_LEN + 9] == IP_PROTO_UDP
+                        && u16::from_be_bytes([f[ETH_HEADER_LEN + 20], f[ETH_HEADER_LEN + 21]]) == 67
+                        && u16::from_be_bytes([f[ETH_HEADER_LEN + 22], f[ETH_HEADER_LEN + 23]]) == 68
+                })
+                .expect("expected DHCP reply frame");
+            let ip = &dhcp_frame[ETH_HEADER_LEN..];
             assert_eq!(ipv4_checksum(&ip[..20]), 0);
             let udp_reply = &ip[20..];
             assert_eq!(u16::from_be_bytes([udp_reply[0], udp_reply[1]]), 67);
@@ -2819,7 +3152,7 @@ mod tests {
             let dhcp = &udp_reply[8..];
             assert_eq!(dhcp[0], 2); // BOOTREPLY
             assert_eq!(&dhcp[4..8], &xid);
-            assert_eq!(&dhcp[16..20], &DEFAULT_GUEST_IP);
+            assert_eq!(&dhcp[16..20], &stack.config().guest_ip);
             assert_eq!(&dhcp[20..24], &DEFAULT_GATEWAY_IP);
             assert_eq!(dhcp[240..243], [53, 1, expected_reply_type]);
         }
@@ -3262,5 +3595,95 @@ mod tests {
         assert_eq!(tcp_checksum(remote_ip, DEFAULT_GUEST_IP, tcp), 0);
         let hdr_len = ((tcp[12] >> 4) as usize) * 4;
         assert_eq!(&tcp[hdr_len..], b"PONG");
+    }
+
+    #[test]
+    fn wisp_vlan_registers_unique_ips_switches_peer_frames_and_dismantles() {
+        let mut a = SlirpNatStack::with_guest_name(NetBackendMode::HostNat, "winxp-vlan-a");
+        let mut b = SlirpNatStack::with_guest_name(NetBackendMode::HostNat, "win98-vlan-b");
+        let pa = a.vlan_peer().cloned().expect("guest A must register");
+        let pb = b.vlan_peer().cloned().expect("guest B must register");
+        assert_ne!(pa.ip, pb.ip);
+        assert_ne!(pa.mac, pb.mac);
+        assert_eq!(&pa.ip[0..3], &[10, 0, 2]);
+        assert_eq!(&pb.ip[0..3], &[10, 0, 2]);
+
+        // DNS resolves host.wisp -> 10.0.2.2 and peer name -> peer's VLAN IP.
+        assert_eq!(a.resolve_a_record("host.wisp"), Some(DEFAULT_GATEWAY_IP));
+        assert_eq!(a.resolve_a_record("win98-vlan-b.wisp"), Some(pb.ip));
+        assert_eq!(b.resolve_a_record("winxp-vlan-a.wisp"), Some(pa.ip));
+
+        // ARP from A for B's IP returns B's registered MAC.
+        let mut arp = vec![0u8; ETH_HEADER_LEN + 28];
+        arp[0..6].copy_from_slice(&[0xFF; 6]);
+        arp[6..12].copy_from_slice(&pa.mac);
+        arp[12..14].copy_from_slice(&ETH_TYPE_ARP.to_be_bytes());
+        let p = &mut arp[ETH_HEADER_LEN..];
+        p[0..2].copy_from_slice(&1u16.to_be_bytes());
+        p[2..4].copy_from_slice(&ETH_TYPE_IPV4.to_be_bytes());
+        p[4] = 6;
+        p[5] = 4;
+        p[6..8].copy_from_slice(&1u16.to_be_bytes());
+        p[8..14].copy_from_slice(&pa.mac);
+        p[14..18].copy_from_slice(&pa.ip);
+        p[24..28].copy_from_slice(&pb.ip);
+        a.rx_guest_frame(&arp);
+        let arp_replies = a.poll_tx_frames();
+        assert!(
+            arp_replies.iter().any(|f| {
+                f.len() >= ETH_HEADER_LEN + 28
+                    && u16::from_be_bytes([f[12], f[13]]) == ETH_TYPE_ARP
+                    && &f[ETH_HEADER_LEN + 8..ETH_HEADER_LEN + 14] == &pb.mac
+                    && &f[ETH_HEADER_LEN + 14..ETH_HEADER_LEN + 18] == &pb.ip
+            }),
+            "expected ARP reply from peer B with B's MAC"
+        );
+
+        // Unicast IPv4 frame from A destined to B is switched into B's RX queue.
+        let mut frame = vec![0u8; ETH_HEADER_LEN + 28];
+        frame[0..6].copy_from_slice(&pb.mac);
+        frame[6..12].copy_from_slice(&pa.mac);
+        frame[12..14].copy_from_slice(&ETH_TYPE_IPV4.to_be_bytes());
+        frame[ETH_HEADER_LEN] = 0x45;
+        frame[ETH_HEADER_LEN + 2..ETH_HEADER_LEN + 4].copy_from_slice(&28u16.to_be_bytes());
+        frame[ETH_HEADER_LEN + 9] = IP_PROTO_UDP;
+        frame[ETH_HEADER_LEN + 12..ETH_HEADER_LEN + 16].copy_from_slice(&pa.ip);
+        frame[ETH_HEADER_LEN + 16..ETH_HEADER_LEN + 20].copy_from_slice(&pb.ip);
+        a.rx_guest_frame(&frame);
+        let rx_b = b.poll_tx_frames();
+        assert!(rx_b.iter().any(|f| f == &frame), "expected peer B to receive switched frame");
+
+        // Dismantling B unregisters it and blocks DNS/routing.
+        b.dismantle();
+        assert!(b.vlan_peer().is_none());
+        assert_eq!(a.resolve_a_record("win98-vlan-b.wisp"), None);
+        b.rx_guest_frame(&arp);
+        assert!(b.poll_tx_frames().is_empty());
+    }
+
+    #[test]
+    fn wisp_vlan_host_route_forwards_gateway_tcp_to_loopback() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+
+        let mut cfg = SlirpConfig::default();
+        cfg.legacy_ie_bridge_enabled = false;
+        cfg.allow_host_io = true;
+        let mut stack = SlirpNatStack::with_config(NetBackendMode::HostNat, cfg);
+        let peer_ip = stack.vlan_peer().unwrap().ip;
+
+        let syn = build_tcp_frame(peer_ip, 50123, DEFAULT_GATEWAY_IP, port, 1000, 0, TCP_FLAG_SYN, &[]);
+        stack.rx_guest_frame(&syn);
+        let replies = stack.poll_tx_frames();
+        assert!(
+            replies.iter().any(|f| {
+                f.len() >= ETH_HEADER_LEN + 40
+                    && f[ETH_HEADER_LEN + 9] == IP_PROTO_TCP
+                    && (f[ETH_HEADER_LEN + 33] & (TCP_FLAG_SYN | TCP_FLAG_ACK)) == (TCP_FLAG_SYN | TCP_FLAG_ACK)
+            }),
+            "expected SYN-ACK from host loopback route via 10.0.2.2:{port}"
+        );
     }
 }

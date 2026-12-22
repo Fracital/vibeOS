@@ -6,7 +6,7 @@ import type { GuestWindowEra, GuestWindowInfo } from './vibeDosProtocol';
 
 // page to machine worker
 export type RustWorkerRequest =
-	| { type: 'init'; module: WebAssembly.Module; threads: number; ramMb: number; cpuCount: number; wispUrl?: string }
+	| { type: 'init'; module: WebAssembly.Module; threads: number; ramMb: number; cpuCount: number; wispUrl?: string; guestIp?: number; guestName?: string; netEnabled?: boolean }
 	| { type: 'diskBegin'; drive: number; size: number }
 	// one DISK_CHUNK piece (the last one may be shorter); all-zero pieces may be skipped
 	| { type: 'diskChunk'; drive: number; index: number; bytes: ArrayBuffer }

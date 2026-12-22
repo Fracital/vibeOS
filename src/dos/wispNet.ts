@@ -46,6 +46,7 @@ export const DEFAULT_WISP_URL = PRIMARY_RELAY;
 export const GUEST_IP = 0x0A00020F; // 10.0.2.15
 export const GATEWAY_IP = 0x0A000202; // 10.0.2.2
 export const DNS_IP = 0x0A000203; // 10.0.2.3
+export const WISP_VLAN_CHANNEL_NAME = 'vibeos-wisp-vlan';
 export const HTTP_PROXY_PORT = 8080; // 10.0.2.2:8080 HTTP/1.1 TLS-offloading proxy
 export const SUBNET_MASK = 0xFFFFFF00; // 255.255.255.0
 export const UPSTREAM_DNS_IP_STR = '1.1.1.1';
@@ -161,10 +162,69 @@ export interface WispNetworkStackOptions {
 	syntheticDns?: boolean;
 	// offer Wisp v2 ('wisp-v2' subprotocol); a relay that does not pick it gets v1 (default on)
 	wispV2?: boolean;
+	// Per-guest private IPv4 address on 10.0.2.0/24 (default 10.0.2.15).
+	guestIp?: number;
+	// Optional explicit 6-byte guest MAC address (defaults to nic.mac).
+	guestMac?: Uint8Array;
+	// Optional friendly hostname advertised as <name>.wisp on the local BroadcastChannel VLAN.
+	guestName?: string;
+	// When false, the guest is dismantled: does not join the VLAN or route frames (default true).
+	vlanEnabled?: boolean;
 	// virtual LAN (holyWisp 0xE6) on a v2 relay that offers it; false keeps the bridge off it.
 	// The bridge joins ROOM ('' is the lobby) as NAME once the handshake is done.
 	vlan?: false | { room?: string; name?: string; clientKey?: Uint8Array };
 	onVlanEvent?: (ev: VlanEvent) => void;
+}
+
+interface LocalVlanPeer {
+	id: string;
+	name: string;
+	ip: number;
+	mac: Uint8Array;
+}
+
+type LocalVlanMessage =
+	| { type: 'join' | 'announce'; id: string; name: string; ip: number; mac: Uint8Array | ArrayLike<number> }
+	| { type: 'leave'; id: string }
+	| { type: 'frame'; fromId: string; dstIp: number; dstMac: Uint8Array | ArrayLike<number>; data: Uint8Array | ArrayLike<number> };
+
+let nextLocalVlanPeerSeq = 1;
+
+function normalizeVlanPeerName(raw: string): string {
+	const cleaned = raw
+		.trim()
+		.toLowerCase()
+		.replace(/\.(?:wisp|local)$/i, '')
+		.replace(/[^a-z0-9-]+/g, '-')
+		.replace(/-+/g, '-')
+		.replace(/^-|-$/g, '');
+	return cleaned || 'guest';
+}
+
+function toUint8Array(data: Uint8Array | ArrayLike<number>): Uint8Array {
+	return data instanceof Uint8Array ? data : Uint8Array.from(data);
+}
+
+function macEquals(a: Uint8Array, aOff: number, b: Uint8Array, bOff = 0): boolean {
+	return (
+		a[aOff] === b[bOff] &&
+		a[aOff + 1] === b[bOff + 1] &&
+		a[aOff + 2] === b[bOff + 2] &&
+		a[aOff + 3] === b[bOff + 3] &&
+		a[aOff + 4] === b[bOff + 4] &&
+		a[aOff + 5] === b[bOff + 5]
+	);
+}
+
+function isBroadcastMac(buf: Uint8Array, off = 0): boolean {
+	return (
+		buf[off] === 0xFF &&
+		buf[off + 1] === 0xFF &&
+		buf[off + 2] === 0xFF &&
+		buf[off + 3] === 0xFF &&
+		buf[off + 4] === 0xFF &&
+		buf[off + 5] === 0xFF
+	);
 }
 
 export interface VlanMember {
@@ -549,6 +609,12 @@ export class WispNetworkStack {
 	private readonly wispBuf = new Uint8Array(2048);
 	private readonly wispView = new DataView(this.wispBuf.buffer);
 	private readonly guestMac = new Uint8Array(6);
+	private readonly guestIp: number;
+	private readonly guestName: string;
+	private readonly vlanEnabled: boolean;
+	private readonly peerId: string;
+	private readonly peersById = new Map<string, LocalVlanPeer>();
+	private peerChannel: BroadcastChannel | null = null;
 
 	private ws: WebSocketLike | null = null;
 	private wsOpen = false;
@@ -582,9 +648,170 @@ export class WispNetworkStack {
 		this.httpFetcher = options?.httpFetcher ?? defaultProxyHttpFetcher;
 		this.interceptHttp = options?.interceptHttp ?? true;
 		this.syntheticDns = options?.syntheticDns ?? true;
-		this.guestMac.set(nic.mac);
-		nic.onTxFrame = (frame) => this.handleGuestFrame(frame);
-		nic.onRxRingFreed = () => this.drainAllTcpRx();
+		this.guestIp = (options?.guestIp ?? GUEST_IP) >>> 0;
+		this.vlanEnabled = options?.vlanEnabled ?? true;
+		const rawName = options?.guestName ?? (this.vlanOptions !== false ? this.vlanOptions.name : undefined) ?? 'vibeos';
+		this.guestName = normalizeVlanPeerName(rawName);
+		this.peerId = `vlan-${nextLocalVlanPeerSeq++}-${Math.random().toString(36).slice(2, 10)}`;
+		if (options?.guestMac && options.guestMac.length === 6) {
+			this.guestMac.set(options.guestMac);
+		} else {
+			this.guestMac.set(nic.mac);
+		}
+		if (this.vlanEnabled) {
+			nic.onTxFrame = (frame) => this.handleGuestFrame(frame);
+			nic.onRxRingFreed = () => this.drainAllTcpRx();
+			this.openPeerChannel();
+		}
+	}
+
+	getGuestIp(): number {
+		return this.guestIp;
+	}
+
+	getGuestName(): string {
+		return this.guestName;
+	}
+
+	getLocalVlanPeers(): Array<{ id: string; name: string; ip: number; mac: Uint8Array }> {
+		return [...this.peersById.values()].map((p) => ({ id: p.id, name: p.name, ip: p.ip, mac: p.mac.slice() }));
+	}
+
+	private openPeerChannel(): void {
+		if (!this.vlanEnabled || typeof BroadcastChannel === 'undefined') return;
+		try {
+			const ch = new BroadcastChannel(WISP_VLAN_CHANNEL_NAME);
+			ch.onmessage = (ev: MessageEvent<unknown>) => this.handlePeerMessage(ev.data);
+			this.peerChannel = ch;
+			ch.postMessage({
+				type: 'join',
+				id: this.peerId,
+				name: this.guestName,
+				ip: this.guestIp,
+				mac: this.guestMac.slice(),
+			} satisfies LocalVlanMessage);
+		} catch {
+			this.peerChannel = null;
+		}
+	}
+
+	private closePeerChannel(): void {
+		const ch = this.peerChannel;
+		this.peerChannel = null;
+		if (ch) {
+			try {
+				ch.postMessage({ type: 'leave', id: this.peerId } satisfies LocalVlanMessage);
+			} catch {
+				// Ignore postMessage errors while tearing down the channel.
+			}
+			try {
+				ch.onmessage = null;
+				ch.close();
+			} catch {
+				// Ignore close errors during teardown.
+			}
+		}
+		this.peersById.clear();
+	}
+
+	private handlePeerMessage(raw: unknown): void {
+		if (this.closed || !this.vlanEnabled || !raw || typeof raw !== 'object') return;
+		const msg = raw as Partial<LocalVlanMessage>;
+		if (msg.type === 'join' || msg.type === 'announce') {
+			if (!msg.id || msg.id === this.peerId || typeof msg.ip !== 'number' || !msg.mac) return;
+			const mac = toUint8Array(msg.mac);
+			if (mac.length !== 6) return;
+			const name = normalizeVlanPeerName(typeof msg.name === 'string' ? msg.name : 'guest');
+			this.peersById.set(msg.id, { id: msg.id, name, ip: msg.ip >>> 0, mac: mac.slice() });
+			if (msg.type === 'join' && this.peerChannel) {
+				try {
+					this.peerChannel.postMessage({
+						type: 'announce',
+						id: this.peerId,
+						name: this.guestName,
+						ip: this.guestIp,
+						mac: this.guestMac.slice(),
+					} satisfies LocalVlanMessage);
+				} catch {
+					// Ignore channel errors during peer announce.
+				}
+			}
+			return;
+		}
+		if (msg.type === 'leave') {
+			if (msg.id && msg.id !== this.peerId) {
+				this.peersById.delete(msg.id);
+			}
+			return;
+		}
+		if (msg.type === 'frame') {
+			if (!msg.fromId || msg.fromId === this.peerId || !msg.data) return;
+			const data = toUint8Array(msg.data);
+			if (data.length < ETH_HDR_LEN) return;
+			const dstIp = typeof msg.dstIp === 'number' ? msg.dstIp >>> 0 : 0;
+			const dstMac = msg.dstMac ? toUint8Array(msg.dstMac) : data.subarray(0, 6);
+			const forMe =
+				isBroadcastMac(dstMac, 0) ||
+				dstIp === this.guestIp ||
+				macEquals(dstMac, 0, this.guestMac, 0);
+			if (!forMe) return;
+			this.toGuest(data);
+		}
+	}
+
+	private findPeerByIp(ip: number): LocalVlanPeer | null {
+		const target = ip >>> 0;
+		for (const peer of this.peersById.values()) {
+			if (peer.ip === target) return peer;
+		}
+		return null;
+	}
+
+	private findPeerByName(name: string): LocalVlanPeer | null {
+		const target = normalizeVlanPeerName(name);
+		for (const peer of this.peersById.values()) {
+			if (peer.name === target) return peer;
+		}
+		return null;
+	}
+
+	private resolveLocalDnsIp(name: string): number | null {
+		const lower = name.toLowerCase();
+		if (lower === 'host' || lower === 'host.wisp' || lower === 'host.local' || lower === 'gateway.wisp') {
+			return GATEWAY_IP;
+		}
+		if (lower.endsWith('.wisp')) {
+			const label = lower.slice(0, -5);
+			if (!label) return null;
+			if (label === this.guestName) return this.guestIp;
+			const peer = this.findPeerByName(label);
+			return peer ? peer.ip : null;
+		}
+		if (lower && !lower.includes('.')) {
+			const peer = this.findPeerByName(lower);
+			return peer ? peer.ip : null;
+		}
+		return null;
+	}
+
+	private isLocalBroadcastIp(ip: number): boolean {
+		const subnetBroadcast = ((this.guestIp & SUBNET_MASK) | ~SUBNET_MASK) >>> 0;
+		return ip === 0xFFFFFFFF || ip === subnetBroadcast || (ip >>> 28) === 0xE;
+	}
+
+	private switchFrameToPeers(frame: Uint8Array, dstIp: number): void {
+		if (!this.peerChannel || this.closed || !this.vlanEnabled) return;
+		try {
+			this.peerChannel.postMessage({
+				type: 'frame',
+				fromId: this.peerId,
+				dstIp: dstIp >>> 0,
+				dstMac: frame.slice(0, 6),
+				data: frame.slice(),
+			} satisfies LocalVlanMessage);
+		} catch {
+			// Ignore BroadcastChannel postMessage failures.
+		}
 	}
 
 	get wispUrl(): string {
@@ -654,8 +881,13 @@ export class WispNetworkStack {
 		return formatIpv4(ip);
 	}
 
+	dismantle(): void {
+		this.close();
+	}
+
 	close(): void {
 		this.closed = true;
+		this.closePeerChannel();
 		if (this.nic.onTxFrame) {
 			this.nic.onTxFrame = null;
 		}
@@ -892,7 +1124,7 @@ export class WispNetworkStack {
 		if (ev.proto === WISP_STREAM_UDP) {
 			const key = `${ev.dstPort}:${ev.srcVip}:${ev.srcPort}`;
 			const flow: UdpFlow = {
-				kind: 'udp', key, streamId: ev.streamId, guestIp: GUEST_IP, guestPort: ev.dstPort, remoteIp: ev.srcVip,
+				kind: 'udp', key, streamId: ev.streamId, guestIp: this.guestIp, guestPort: ev.dstPort, remoteIp: ev.srcVip,
 				remotePort: ev.srcPort, isDns: false, pendingDnsKey: null, wispCredit: this.initialBufferSize,
 				wispPending: [], lastUsedMs: this.now(),
 			};
@@ -905,7 +1137,7 @@ export class WispNetworkStack {
 		if (old) this.destroyTcp(old);
 		const iss = (0x20000000 + (ev.streamId & 0xFFFF) * 0x10000) >>> 0;
 		const conn: TcpConn = {
-			kind: 'tcp', key, streamId: ev.streamId, guestIp: GUEST_IP, guestPort: ev.dstPort, remoteIp: ev.srcVip,
+			kind: 'tcp', key, streamId: ev.streamId, guestIp: this.guestIp, guestPort: ev.dstPort, remoteIp: ev.srcVip,
 			remotePort: ev.srcPort, guestSeq: 0, hostSeq: (iss + 1) >>> 0, state: 'SYN_SENT',
 			wispCredit: this.initialBufferSize, wispPending: [], sndUna: (iss + 1) >>> 0, sndBuf: [], sndBufBytes: 0,
 			sndSent: 0, sndWnd: 0, mss: TCP_MSS, queuedAnyData: false, finQueued: false, finSent: false, guestFin: false,
@@ -1515,6 +1747,7 @@ export class WispNetworkStack {
 
 	// Entry point for outbound Ethernet frames transmitted by the guest NIC.
 	handleGuestFrame(frame: Uint8Array): void {
+		if (this.closed || !this.vlanEnabled) return;
 		if (frame.length < ETH_HDR_LEN) return;
 		this.st.framesFromGuest++;
 		this.st.bytesFromGuest += frame.length;
@@ -1543,15 +1776,20 @@ export class WispNetworkStack {
 		}
 		const targetIp =
 			((frame[off + 24] << 24) | (frame[off + 25] << 16) | (frame[off + 26] << 8) | frame[off + 27]) >>> 0;
-		if (targetIp !== GATEWAY_IP && targetIp !== DNS_IP) {
-			return;
+		let replyMac: Uint8Array | null = null;
+		if (targetIp === GATEWAY_IP || targetIp === DNS_IP) {
+			replyMac = GATEWAY_MAC;
+		} else {
+			const peer = this.findPeerByIp(targetIp);
+			if (peer) replyMac = peer.mac;
 		}
+		if (!replyMac) return;
 
 		// Build 42-byte Ethernet + ARP reply in preallocated txBuf.
 		const out = this.txBuf;
 		// Ethernet header
 		out.set(frame.subarray(6, 12), 0); // dst = requester MAC
-		out.set(GATEWAY_MAC, 6); // src = gateway MAC
+		out.set(replyMac, 6); // src = target MAC
 		out[12] = 0x08;
 		out[13] = 0x06;
 		// ARP payload
@@ -1559,7 +1797,7 @@ export class WispNetworkStack {
 		out[16] = 0x08; out[17] = 0x00; // PTYPE = IPv4
 		out[18] = 6; out[19] = 4; // HLEN, PLEN
 		out[20] = 0x00; out[21] = 0x02; // OPER = Reply
-		out.set(GATEWAY_MAC, 22); // SHA
+		out.set(replyMac, 22); // SHA
 		this.txView.setUint32(28, targetIp, false); // SPA
 		out.set(frame.subarray(off + 8, off + 14), 32); // THA
 		out.set(frame.subarray(off + 14, off + 18), 38); // TPA
@@ -1585,6 +1823,24 @@ export class WispNetworkStack {
 			((frame[ipOff + 16] << 24) | (frame[ipOff + 17] << 16) | (frame[ipOff + 18] << 8) | frame[ipOff + 19]) >>> 0;
 		const l4Off = ipOff + ihl;
 		const l4Len = totalLen - ihl;
+
+		// Switch unicast frames destined to a registered local VLAN peer over BroadcastChannel.
+		if (dstIp !== this.guestIp && this.findPeerByIp(dstIp)) {
+			this.switchFrameToPeers(frame, dstIp);
+			return;
+		}
+
+		// Switch non-DHCP broadcast frames across the local VLAN channel.
+		if (this.isLocalBroadcastIp(dstIp) || isBroadcastMac(frame, 0)) {
+			const isDhcpUdp =
+				proto === IP_PROTO_UDP &&
+				l4Len >= UDP_HDR_LEN &&
+				(((frame[l4Off + 2] << 8) | frame[l4Off + 3]) === 67 ||
+					((frame[l4Off + 2] << 8) | frame[l4Off + 3]) === 68);
+			if (!isDhcpUdp) {
+				this.switchFrameToPeers(frame, dstIp);
+			}
+		}
 
 		if (proto === IP_PROTO_ICMP) {
 			this.handleIcmp(frame, srcIp, dstIp, l4Off, l4Len);
@@ -1696,8 +1952,8 @@ export class WispNetworkStack {
 
 		// broadcast and multicast reach room members on the vLAN (LAN game discovery); without a
 		// room nothing would answer, and the relay refuses those addresses anyway
-		const subnetBroadcast = ((GUEST_IP & SUBNET_MASK) | ~SUBNET_MASK) >>> 0;
-		const isBroadcast = dstIp === 0xFFFFFFFF || dstIp === subnetBroadcast || (dstIp >>> 28) === 0xE;
+		const subnetBroadcast = ((this.guestIp & SUBNET_MASK) | ~SUBNET_MASK) >>> 0;
+		const isBroadcast = this.isLocalBroadcastIp(dstIp);
 		if (isBroadcast) {
 			if (!this.vlan.active || !this.vlan.udp || !this.vlan.joined) return;
 			const host = dstIp === subnetBroadcast ? '255.255.255.255' : formatIpv4(dstIp);
@@ -1758,8 +2014,8 @@ export class WispNetworkStack {
 		this.txBuf.set(frame.subarray(off + 4, off + 8), dhcpOff + 4);
 		// Copy flags (2 bytes)
 		this.txBuf.set(frame.subarray(off + 10, off + 12), dhcpOff + 10);
-		// YIADDR = 10.0.2.15, SIADDR = 10.0.2.2
-		this.txView.setUint32(dhcpOff + 16, GUEST_IP, false);
+		// YIADDR = this.guestIp, SIADDR = 10.0.2.2
+		this.txView.setUint32(dhcpOff + 16, this.guestIp, false);
 		this.txView.setUint32(dhcpOff + 20, GATEWAY_IP, false);
 		// CHADDR (client MAC)
 		this.txBuf.set(frame.subarray(off + 28, off + 34), dhcpOff + 28);
@@ -1809,9 +2065,16 @@ export class WispNetworkStack {
 	): void {
 		if (dataLen < 12) return;
 		const q = parseDnsQuestion(frame, dataOff, dataLen);
-		if (this.syntheticDns && q && q.qclass === 1 && (q.qtype === 1 || q.qtype === 28) && (frame[dataOff + 2] & 0x80) === 0) {
-			this.answerSyntheticDns(frame, srcIp, srcPort, dstIp, dataOff, q.name, q.qtype, q.endOff);
-			return;
+		if (q && q.qclass === 1 && (q.qtype === 1 || q.qtype === 28) && (frame[dataOff + 2] & 0x80) === 0) {
+			const localIp = this.resolveLocalDnsIp(q.name);
+			if (localIp !== null) {
+				this.answerLocalDns(frame, srcIp, srcPort, dstIp, dataOff, q.qtype, q.endOff, localIp);
+				return;
+			}
+			if (this.syntheticDns) {
+				this.answerSyntheticDns(frame, srcIp, srcPort, dstIp, dataOff, q.name, q.qtype, q.endOff);
+				return;
+			}
 		}
 		let cacheKey: string | null = null;
 		if (q && q.qclass === 1 && (q.qtype === 1 || q.qtype === 28 || q.qtype === 5)) {
@@ -1843,6 +2106,55 @@ export class WispNetworkStack {
 
 		const upstreamHost = dstIp === DNS_IP || dstIp === GATEWAY_IP ? UPSTREAM_DNS_IP_STR : formatIpv4(dstIp);
 		this.forwardUdpOverWisp(frame, srcIp, srcPort, dstIp, 53, upstreamHost, dataOff, dataLen, true, cacheKey);
+	}
+
+	private answerLocalDns(
+		frame: Uint8Array,
+		srcIp: number,
+		srcPort: number,
+		dstIp: number,
+		dataOff: number,
+		qtype: number,
+		questionEnd: number,
+		ip: number
+	): void {
+		const questionLen = questionEnd - (dataOff + 12);
+		const withAnswer = qtype === 1;
+		const dnsLen = 12 + questionLen + (withAnswer ? 16 : 0);
+		const udpOff = ETH_HDR_LEN + IP_HDR_LEN;
+		const payloadOff = udpOff + UDP_HDR_LEN;
+		const udpLen = UDP_HDR_LEN + dnsLen;
+		const totalLen = ETH_HDR_LEN + IP_HDR_LEN + udpLen;
+		if (totalLen > this.txBuf.length) return;
+
+		this.writeEthIpHeader(this.guestMac, dstIp, srcIp, IP_PROTO_UDP, udpLen);
+		const out = this.txBuf;
+		out[payloadOff] = frame[dataOff];
+		out[payloadOff + 1] = frame[dataOff + 1];
+		out[payloadOff + 2] = 0x80 | (frame[dataOff + 2] & 0x01); // QR, echo RD
+		out[payloadOff + 3] = 0x80; // RA, NOERROR
+		this.txView.setUint16(payloadOff + 4, 1, false);
+		this.txView.setUint16(payloadOff + 6, withAnswer ? 1 : 0, false);
+		this.txView.setUint32(payloadOff + 8, 0, false);
+		out.set(frame.subarray(dataOff + 12, questionEnd), payloadOff + 12);
+		if (withAnswer) {
+			let a = payloadOff + 12 + questionLen;
+			out[a++] = 0xC0;
+			out[a++] = 0x0C;
+			this.txView.setUint16(a, 1, false); a += 2;
+			this.txView.setUint16(a, 1, false); a += 2;
+			this.txView.setUint32(a, SYNTHETIC_DNS_TTL_SEC, false); a += 4;
+			this.txView.setUint16(a, 4, false); a += 2;
+			this.txView.setUint32(a, ip >>> 0, false);
+		}
+		this.txView.setUint16(udpOff, 53, false);
+		this.txView.setUint16(udpOff + 2, srcPort & 0xFFFF, false);
+		this.txView.setUint16(udpOff + 4, udpLen, false);
+		this.txView.setUint16(udpOff + 6, 0, false);
+		let sum = transportChecksum(out, dstIp, srcIp, IP_PROTO_UDP, udpOff, udpLen);
+		if (sum === 0) sum = 0xFFFF;
+		this.txView.setUint16(udpOff + 6, sum, false);
+		this.toGuest(out.subarray(0, totalLen));
 	}
 
 	// Answers A queries with a synthetic address and AAAA with no records (the guest stacks are

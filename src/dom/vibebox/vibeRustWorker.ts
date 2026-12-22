@@ -310,6 +310,9 @@ const DEFAULT_GUEST_MAC = new Uint8Array([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
 const NET_BUF_INITIAL_CAP = 2048;
 const NET_MAX_TX_PER_SLICE = 64;
 let wispUrl: string = DEFAULT_WISP_URL;
+let guestIp: number | undefined;
+let guestName: string | undefined;
+let netEnabled = true;
 let wispNet: WispNetworkStack | null = null;
 let netTxBufPtr = 0;
 let netTxBufCap = 0;
@@ -388,12 +391,18 @@ function closeWispNet(): void {
 
 function initWispNet(): void {
 	closeWispNet();
+	if (!netEnabled) return;
 	if (!x || !x.vibe_net_poll_tx || !x.vibe_net_push_rx) return;
-	wispNet = new WispNetworkStack(rustGuestNic, { wispUrl });
+	wispNet = new WispNetworkStack(rustGuestNic, {
+		wispUrl,
+		...(guestIp !== undefined ? { guestIp } : {}),
+		...(guestName ? { guestName } : {}),
+		vlanEnabled: netEnabled,
+	});
 }
 
 function pumpNet(): void {
-	if (!x || !h || !restoredMachine || !wispNet || !x.vibe_net_poll_tx) return;
+	if (!netEnabled || !x || !h || !restoredMachine || !wispNet || !x.vibe_net_poll_tx) return;
 	if (netRxBackpressure) {
 		netRxBackpressure = false;
 		rustGuestNic.onRxRingFreed?.();
@@ -803,9 +812,18 @@ async function startPool(module: WebAssembly.Module, want: number): Promise<void
 	clearTimeout(timer);
 }
 
-async function init(module: WebAssembly.Module, want: number, ramMb: number, cpuCount: number, relayUrl?: string): Promise<void> {
+async function init(
+	module: WebAssembly.Module,
+	want: number,
+	ramMb: number,
+	cpuCount: number,
+	opts?: { wispUrl?: string; guestIp?: number; guestName?: string; netEnabled?: boolean }
+): Promise<void> {
 	closeWispNet();
-	if (relayUrl) wispUrl = relayUrl;
+	if (opts?.wispUrl) wispUrl = opts.wispUrl;
+	guestIp = opts?.guestIp;
+	guestName = opts?.guestName;
+	netEnabled = opts?.netEnabled ?? true;
 	netTxBufPtr = 0;
 	netTxBufCap = 0;
 	netRxBufPtr = 0;
@@ -1451,7 +1469,12 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 				clearTimeout(haltedTimer);
 				haltedTimer = null;
 			}
-			await init(msg.module, msg.threads, msg.ramMb, msg.cpuCount, msg.wispUrl);
+			await init(msg.module, msg.threads, msg.ramMb, msg.cpuCount, {
+				wispUrl: msg.wispUrl,
+				guestIp: msg.guestIp,
+				guestName: msg.guestName,
+				netEnabled: msg.netEnabled,
+			});
 			break;
 		case 'diskBegin':
 			if (x!.vibe_disk_begin(h, msg.drive, msg.size) < 0) throw new Error(`disk 0x${msg.drive.toString(16)}: bad size ${msg.size}`);

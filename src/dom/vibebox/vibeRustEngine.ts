@@ -509,6 +509,28 @@ declare global {
 	var __vibeosHotResumeState: HotResumeTableSummary | null | undefined;
 }
 
+const VLAN_IP_PREFIX = 0x0a000200; // 10.0.2.0
+const VLAN_IP_FIRST_HOST = 15; // 10.0.2.15
+const VLAN_IP_LAST_HOST = 254; // 10.0.2.254
+const allocatedGuestIps = new Set<number>();
+
+function allocateGuestIp(): number {
+	for (let host = VLAN_IP_FIRST_HOST; host <= VLAN_IP_LAST_HOST; host++) {
+		const candidate = (VLAN_IP_PREFIX | host) >>> 0;
+		if (!allocatedGuestIps.has(candidate)) {
+			allocatedGuestIps.add(candidate);
+			return candidate;
+		}
+	}
+	return (VLAN_IP_PREFIX | VLAN_IP_FIRST_HOST) >>> 0;
+}
+
+function releaseGuestIp(ip: number | null): void {
+	if (ip !== null) {
+		allocatedGuestIps.delete(ip >>> 0);
+	}
+}
+
 export class VibeRustSession implements VmSession {
 	readonly vmId: string;
 	readonly config: VmConfig;
@@ -570,6 +592,7 @@ export class VibeRustSession implements VmSession {
 	private diskReads = 0;
 	private diskWrites = 0;
 	private netStats: WispNetStats | null = null;
+	private guestIp: number | null = null;
 	private hotResumeTable: HotResumeHandleTable | null = null;
 	private hotResumeHydrationSeq = 0;
 	private readonly syncedGuestHwnds = new Set<number>();
@@ -698,6 +721,24 @@ export class VibeRustSession implements VmSession {
 		}
 	}
 
+	private isNetEnabled(): boolean {
+		const adapters = this.config.adapters;
+		if (!Array.isArray(adapters) || adapters.length === 0) return true;
+		return adapters.some((a) => a.enabled && a.attachment !== 'none');
+	}
+
+	private ensureGuestIp(): number {
+		if (this.guestIp === null) {
+			this.guestIp = allocateGuestIp();
+		}
+		return this.guestIp;
+	}
+
+	private releaseSessionGuestIp(): void {
+		releaseGuestIp(this.guestIp);
+		this.guestIp = null;
+	}
+
 	// loads vibe-core in a new machine Worker, restores the saved state and starts the guest
 	private async boot(gen: number): Promise<void> {
 		const cb = this.callbacks;
@@ -735,7 +776,20 @@ export class VibeRustSession implements VmSession {
 			if (gen !== this.generation || this.destroyed || this.worker !== worker) return null;
 			const want = mt ? poolThreads() : 1;
 			const ready = this.waitFor('ready');
-			this.send({ type: 'init', module, threads: want, ramMb: this.config.memoryMb, cpuCount: resolveEffectiveCpuCount(this.config), wispUrl: getRelayUrl() });
+			const netEnabled = this.isNetEnabled();
+			const guestIp = netEnabled ? this.ensureGuestIp() : undefined;
+			if (!netEnabled) this.releaseSessionGuestIp();
+			this.send({
+				type: 'init',
+				module,
+				threads: want,
+				ramMb: this.config.memoryMb,
+				cpuCount: resolveEffectiveCpuCount(this.config),
+				wispUrl: getRelayUrl(),
+				guestIp,
+				guestName: this.config.name,
+				netEnabled,
+			});
 			return (await ready) as Extract<EngineWorkerEvent, { type: 'ready' }>;
 		});
 
@@ -2030,6 +2084,7 @@ export class VibeRustSession implements VmSession {
 		this.running = false;
 		this.paused = false;
 		this.stopWorker();
+		this.releaseSessionGuestIp();
 		this.clearHotResumeState();
 		this.pauseTelemetryCounters();
 		vibeBoxStore.setState(this.vmId, 'aborted');
@@ -2053,6 +2108,7 @@ export class VibeRustSession implements VmSession {
 		this.audioPlayer.clearQueue();
 		this.syncMicCaptureState();
 		this.send({ type: 'pause' });
+		this.releaseSessionGuestIp();
 		this.pauseTelemetryCounters();
 		vibeBoxStore.setState(this.vmId, 'powered-off');
 		this.callbacks.onStopped?.();
@@ -2604,6 +2660,7 @@ export class VibeRustSession implements VmSession {
 		this.unlockMouse();
 		this.detachDisplay();
 		this.stopWorker();
+		this.releaseSessionGuestIp();
 		this.audioPlayer.dispose();
 		this.clearHotResumeState();
 		if (globalThis.__vibeboxRustStats) delete globalThis.__vibeboxRustStats[this.vmId];
