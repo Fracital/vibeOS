@@ -2373,7 +2373,7 @@ impl Tr<'_, '_> {
 			let off = self.b.ins().imul_imm_s(set, SET_SZ);
 			(Some(cs_base), self.b.ins().iadd(base, off))
 		};
-		let sgen = self.b.ins().load(types::I64, MemFlagsData::trusted().with_readonly(true), self.st, OFF_JMP_GEN);
+		let sgen = self.b.ins().load(types::I64, MemFlagsData::trusted(), self.st, OFF_JMP_GEN);
 		let bv = self.b.use_var(self.budget);
 
 		let chain0 = self.b.create_block();
@@ -3607,14 +3607,19 @@ impl Tr<'_, '_> {
 
 
 	/// Pushes `v` (size bytes); returns the new stack pointer value (not yet committed).
-	fn push_val(&mut self, v: Value, size: u64) -> Value {
+	fn push_val_at(&mut self, sp_in: Value, v: Value, size: u64) -> Value {
 		let sb = self.stack_bits();
-		let sp = self.gget(RSP, sb);
-		let sp = self.b.ins().iadd_imm_s(sp, -(size as i64));
+		let sp = self.b.ins().iadd_imm_s(sp_in, -(size as i64));
 		let sp = self.mask_w(sp, sb);
 		let a = self.linear(SS, sp, size);
 		self.mem_write(a, size as usize, v);
 		sp
+	}
+
+	fn push_val(&mut self, v: Value, size: u64) -> Value {
+		let sb = self.stack_bits();
+		let sp = self.gget(RSP, sb);
+		self.push_val_at(sp, v, size)
 	}
 
 	fn commit_sp(&mut self, sp: Value) {
@@ -5410,9 +5415,8 @@ impl Tr<'_, '_> {
 				let cs = self.c(self.ins.far_branch_selector() as u64);
 				let old_cs = self.b.ins().uload16(types::I64, mf(), self.st, OFF_SEG_SEL + (CS * 2) as i32);
 				let sp1 = self.push_val(old_cs, 2);
-				self.commit_sp(sp1);
 				let ret_ip = self.c(self.next & 0xFFFF);
-				let sp2 = self.push_val(ret_ip, 2);
+				let sp2 = self.push_val_at(sp1, ret_ip, 2);
 				self.commit_sp(sp2);
 				(ip, cs)
 			}
@@ -5425,9 +5429,8 @@ impl Tr<'_, '_> {
 				let cs = self.mem_read(a1, 2);
 				let old_cs = self.b.ins().uload16(types::I64, mf(), self.st, OFF_SEG_SEL + (CS * 2) as i32);
 				let sp1 = self.push_val(old_cs, 2);
-				self.commit_sp(sp1);
 				let ret_ip = self.c(self.next & 0xFFFF);
-				let sp2 = self.push_val(ret_ip, 2);
+				let sp2 = self.push_val_at(sp1, ret_ip, 2);
 				self.commit_sp(sp2);
 				(ip, cs)
 			}
@@ -5573,11 +5576,9 @@ impl Tr<'_, '_> {
 		let old_cs = self.b.ins().uload16(types::I64, mf(), self.st, OFF_SEG_SEL + (CS * 2) as i32);
 		let fl16 = self.b.ins().band_imm_s(old_rf, 0xFFFF);
 		let sp1 = self.push_val(fl16, 2);
-		self.commit_sp(sp1);
-		let sp2 = self.push_val(old_cs, 2);
-		self.commit_sp(sp2);
+		let sp2 = self.push_val_at(sp1, old_cs, 2);
 		let ret_ip = self.c(self.next & 0xFFFF);
-		let sp3 = self.push_val(ret_ip, 2);
+		let sp3 = self.push_val_at(sp2, ret_ip, 2);
 		self.commit_sp(sp3);
 		let new_rf = self.b.ins().band_imm_s(old_rf, !((FLAG_IF | FLAG_TF | FLAG_AC) as i64));
 		self.set_rflags(new_rf);

@@ -238,7 +238,7 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 }
 
 // Bumped from 13 to 14 after deferring 64-bit canonical checks to TLB-miss slow path and adding intra-block TLB caching.
-const AOT_CODEGEN_ABI_VERSION: u32 = 15;
+const AOT_CODEGEN_ABI_VERSION: u32 = 16;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

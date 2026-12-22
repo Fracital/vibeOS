@@ -285,8 +285,8 @@ pub struct JitState {
 	pub _pad_fpu: [u16; 2],
 	/// Optional lazy x87/MMX state loader invoked from compiled code on first FPU/MMX op.
 	pub fpu_sync: Option<unsafe extern "C" fn(*mut c_void)>,
-	/// Optional synchronous callback invoked when the first block on a physical page is installed.
-	pub on_code_install: Option<unsafe extern "C" fn(*mut c_void, u64)>,
+	/// Optional synchronous callback invoked whenever a block range `(page, off, len)` is installed.
+	pub on_code_install: Option<unsafe extern "C" fn(*mut c_void, u64, u16, u16)>,
 	/// Monotonic epoch bumped on global TLB invalidations (CR0/CR4 changes, CR3 without CR4.PGE,
 	/// INVPCID, LMSW, WRMSR, full flush). Kept unchanged across non-global CR3 flushes with CR4.PGE.
 	pub tlb_global_epoch: u64,
@@ -3467,10 +3467,10 @@ impl Jit {
 					}
 				};
 				self.new_blocks.push((pg_addr, off, code_len));
+				if let Some(cb) = st.on_code_install {
+					unsafe { cb(st.bus_ctx, pg_addr, off, code_len) };
+				}
 				if first_on_page {
-					if let Some(cb) = st.on_code_install {
-						unsafe { cb(st.bus_ctx, pg_addr) };
-					}
 					let pg = pg_addr >> 12;
 					if !st.code_watch.is_null() && pg < st.code_watch_pages {
 						unsafe {

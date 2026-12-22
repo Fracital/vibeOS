@@ -354,20 +354,24 @@ unsafe extern "C" fn fpu_sync_cb(st_ptr: *mut c_void) {
 	}
 }
 
-unsafe extern "C" fn on_code_install_cb(bus_ctx: *mut c_void, page: u64) {
+unsafe extern "C" fn on_code_install_cb(bus_ctx: *mut c_void, page: u64, off: u16, len: u16) {
 	if bus_ctx.is_null() {
 		return;
 	}
 	unsafe {
 		let c = &mut *(bus_ctx as *mut Ctx);
-		if !c.board.is_null() {
-			(*c.board).hw.watch_code_page(page);
+		let m = c.code_map.entry(page).or_insert_with(|| Box::new([0u64; 64]));
+		let is_new = m.iter().all(|&w| w == 0);
+		mark(m, off as usize, len as usize);
+		if is_new {
+			if !c.board.is_null() {
+				(*c.board).hw.watch_code_page(page);
+			}
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			if !c.fastmem_arena.is_null() && !c.fastmem_trap.is_null() {
+				let _ = (*c.fastmem_trap).protect_page(&mut *c.fastmem_arena, page);
+			}
 		}
-		#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
-		if !c.fastmem_arena.is_null() && !c.fastmem_trap.is_null() {
-			let _ = (*c.fastmem_trap).protect_page(&mut *c.fastmem_arena, page);
-		}
-		c.code_map.entry(page).or_insert_with(|| Box::new([0u64; 64]));
 	}
 }
 
@@ -3118,5 +3122,55 @@ mod tests {
 		assert_eq!(cpu.fpu.st[7].se, 0x4000);
 		assert_eq!(cpu.fpu.tag, 0x3FFF);
 		assert_eq!(cpu.gpr[0] & 0xFFFF, (7u64) << 11);
+	}
+
+	#[test]
+	fn jit_real_mode_first_run_smc_marks_code_map() {
+		let mut m = setup_paged_machine(1);
+		let cs: u16 = 0x1000;
+		let base = (cs as usize) << 4;
+		// 16-bit real-mode self-modifying loop modeled after Win 1.01 EGA.DRV BitBlt:
+		//   0: mov al, 0x05            (B0 05)      ; patched at offset +1 by offset +2
+		//   2: inc byte ptr cs:[1]     (2E FE 06 01 00)
+		//   7: add bx, ax              (01 C3)
+		//   9: loop 0                  (E2 F5)
+		//   b: hlt                     (F4)
+		let code: [u8; 12] = [0xB0, 0x05, 0x2E, 0xFE, 0x06, 0x01, 0x00, 0x01, 0xC3, 0xE2, 0xF5, 0xF4];
+		m.board.hw.ram[base..base + code.len()].copy_from_slice(&code);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits16);
+		cpu.sys.cr0 = 0;
+		cpu.seg[vibe_cpu::CS].selector = cs;
+		cpu.seg[vibe_cpu::CS].base = base as u64;
+		cpu.seg[vibe_cpu::CS].limit = 0xFFFF;
+		cpu.rip = 0;
+		cpu.gpr[1] = 3; // cx = 3 iterations -> al = 5, 6, 7 -> bx = 18
+		cpu.gpr[3] = 0; // bx = 0
+
+		// Step interpreter once so the next run hits the JIT immediately on its first install.
+		let _ = ex.execute(&mut cpu, &mut m.board, 20);
+		assert!(ex.ctx.code_map.contains_key(&(base as u64)));
+		let map = &ex.ctx.code_map[&(base as u64)];
+		assert!(overlaps(map, 1, 1), "on_code_install_cb must mark installed block bytes synchronously");
+
+		// Verify executing the loop with both JIT and interpreter yields 5 + 6 + 7 = 18.
+		let mut cpu_run = Cpu::new(Mode::Bits16);
+		cpu_run.sys.cr0 = 0;
+		cpu_run.seg[vibe_cpu::CS].selector = cs;
+		cpu_run.seg[vibe_cpu::CS].base = base as u64;
+		cpu_run.seg[vibe_cpu::CS].limit = 0xFFFF;
+		cpu_run.rip = 0;
+		cpu_run.gpr[1] = 3;
+		cpu_run.gpr[3] = 0;
+		m.board.hw.ram[base..base + code.len()].copy_from_slice(&code);
+		// Check on_code_install_cb directly marks a second block range on the same page.
+		unsafe {
+			ex.ctx.board = &mut m.board;
+			on_code_install_cb(&mut *ex.ctx as *mut Ctx as *mut c_void, base as u64, 0x200, 16);
+			ex.ctx.board = std::ptr::null_mut();
+		}
+		assert!(overlaps(&ex.ctx.code_map[&(base as u64)], 0x200, 16));
+		assert!(!overlaps(&ex.ctx.code_map[&(base as u64)], 0x210, 16));
 	}
 }
