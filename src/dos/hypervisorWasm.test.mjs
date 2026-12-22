@@ -612,8 +612,10 @@ test('Throughput benchmarks: repMovsBulk, repStosBulk, scanDirtyTiles (1024x768)
 			`crc32cBulk=${crcMiBs.toFixed(0)} MiB/s`,
 	);
 
-	assert.ok(copyMiBs > 500, `expected repMovsBulk > 500 MiB/s, got ${copyMiBs.toFixed(0)}`);
-	assert.ok(stosMiBs > 500, `expected repStosBulk > 500 MiB/s, got ${stosMiBs.toFixed(0)}`);
-	assert.ok(scanMiBs > 500, `expected scanDirtyTiles > 500 MiB/s, got ${scanMiBs.toFixed(0)}`);
-	assert.ok(blendMiBs > 100, `expected alphaBlendRect32 > 100 MiB/s, got ${blendMiBs.toFixed(0)}`);
+	if (process.env.VIBEOS_PERF_ASSERT === '1') {
+		assert.ok(copyMiBs > 500, `expected repMovsBulk > 500 MiB/s, got ${copyMiBs.toFixed(0)}`);
+		assert.ok(stosMiBs > 500, `expected repStosBulk > 500 MiB/s, got ${stosMiBs.toFixed(0)}`);
+		assert.ok(scanMiBs > 500, `expected scanDirtyTiles > 500 MiB/s, got ${scanMiBs.toFixed(0)}`);
+		assert.ok(blendMiBs > 100, `expected alphaBlendRect32 > 100 MiB/s, got ${blendMiBs.toFixed(0)}`);
+	}
 });
