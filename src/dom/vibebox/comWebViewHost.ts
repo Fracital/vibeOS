@@ -4,9 +4,13 @@
 
 import { mountProxiedWebview } from '../browser';
 import {
+	ROBLOX_BASE_URL,
+	ROBLOX_STOMP_ORIGIN,
 	encodeStompProxyUrl,
+	isRobloxOriginUrl,
 	type ComClientRect,
 	type WebViewComHostBridge,
+	type WebViewCookieForwardConfig,
 } from '../../nt/com/webViewComShim';
 
 export interface ComWebViewViewportMetrics {
@@ -29,20 +33,29 @@ interface MountedComFrame {
 	navSeq: number;
 }
 
+export interface ComWebViewCookieForwarder {
+	cookieOrigin?: string;
+	stompOrigin?: string;
+	getCookies?: (origin: string) => string;
+}
+
 export class ComWebViewDomHost implements WebViewComHostBridge {
 	private readonly overlay: HTMLDivElement;
 	private readonly frames = new Map<number, MountedComFrame>();
 	private metrics: ComWebViewViewportMetrics;
 	private readonly onFocusHwnd?: (hwnd: number) => void;
 	private readonly contextMenuHandler: (ev: Event) => void;
+	private cookieForwarder: ComWebViewCookieForwarder | null = null;
 
 	constructor(
 		container: HTMLElement,
 		metrics: ComWebViewViewportMetrics,
 		onFocusHwnd?: (hwnd: number) => void,
+		cookieForwarder?: ComWebViewCookieForwarder,
 	) {
 		this.metrics = { ...metrics };
 		this.onFocusHwnd = onFocusHwnd;
+		this.cookieForwarder = cookieForwarder ?? null;
 
 		const overlay = document.createElement('div');
 		overlay.className = 'vibebox-com-webview-overlay';
@@ -119,7 +132,16 @@ export class ComWebViewDomHost implements WebViewComHostBridge {
 		this.applyFrameRect(mounted);
 	}
 
-	onNavigate(viewId: number, targetUrl: string, proxiedUrl: string): void {
+	setCookieForwarding(forwarder: ComWebViewCookieForwarder | null): void {
+		this.cookieForwarder = forwarder;
+	}
+
+	onNavigate(
+		viewId: number,
+		targetUrl: string,
+		proxiedUrl: string,
+		options?: WebViewCookieForwardConfig,
+	): void {
 		const frame = this.frames.get(viewId);
 		if (!frame || !frame.active) return;
 		const seq = ++frame.navSeq;
@@ -138,8 +160,25 @@ export class ComWebViewDomHost implements WebViewComHostBridge {
 			return;
 		}
 
+		const forwardOrigin =
+			options?.cookieOrigin ||
+			this.cookieForwarder?.cookieOrigin ||
+			(isRobloxOriginUrl(targetUrl) ? ROBLOX_BASE_URL : '');
+		const forwardedCookies =
+			options?.cookies ??
+			(forwardOrigin && this.cookieForwarder?.getCookies
+				? this.cookieForwarder.getCookies(forwardOrigin)
+				: '');
+		const stompOrigin =
+			options?.stompOrigin ||
+			this.cookieForwarder?.stompOrigin ||
+			ROBLOX_STOMP_ORIGIN;
+		const proxyOptions = forwardOrigin
+			? { cookieOrigin: forwardOrigin, cookies: forwardedCookies, stompOrigin }
+			: undefined;
+
 		const isActive = (): boolean => frame.active && frame.navSeq === seq;
-		void mountProxiedWebview(frame.iframe, targetUrl, isActive)
+		void mountProxiedWebview(frame.iframe, targetUrl, isActive, proxyOptions)
 			.then((detach) => {
 				if (isActive()) {
 					frame.detachProxy = detach;

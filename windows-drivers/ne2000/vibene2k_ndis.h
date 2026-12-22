@@ -248,6 +248,13 @@ typedef struct _NDIS_MINIPORT_BLOCK_IND {
     PVOID BusDataContext;
     ULONG PnpCapabilities;
     PVOID Resources;
+    KTIMER WakeUpDpcTimer_Timer;
+    KDPC WakeUpDpcTimer_Dpc;
+    UNICODE_STRING BaseName;
+    UNICODE_STRING SymbolicLinkName;
+    ULONG CheckForHangSeconds;
+    USHORT CFHangTicks;
+    USHORT CFHangCurrentTick;
     NDIS_STATUS ResetStatus;
     NDIS_HANDLE ResetOpen;
     PVOID EthDB;

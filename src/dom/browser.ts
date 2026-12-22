@@ -474,12 +474,19 @@ setProxyFetch((url, init) => stompFetch(url, init));
 	) => Promise<() => void>;
 }).__vibeosMountProxiedWebview = mountProxiedWebview;
 
+export interface ProxiedWebviewOptions {
+	cookieOrigin?: string;
+	cookies?: string;
+	stompOrigin?: string;
+}
+
 // External webview windows share the same Stomp controller and transport as vibeBrowser.
 // A direct remote iframe would bypass the proxy and often fail to render at all.
 export async function mountProxiedWebview(
 	iframe: HTMLIFrameElement,
 	url: string,
 	isActive: () => boolean,
+	options?: ProxiedWebviewOptions,
 ): Promise<() => void> {
 	if(browserHost?.mountWebview){
 		const detach = await browserHost.mountWebview(iframe, url);
@@ -489,11 +496,28 @@ export async function mountProxiedWebview(
 	const controller = await getController();
 	if(!isActive())return () => {};
 	const frame = controller.createFrame(iframe);
+	const cookieOrigin = options?.cookieOrigin?.trim() || '';
+	const forwardedCookies = options?.cookies?.trim() || '';
 	const hookFrame = (): void => {
 		try {
 			if(iframe.contentWindow)installPortalFileInputHooks(iframe.contentWindow);
 		} catch {
 			// Cross-origin frame cannot be hooked directly.
+		}
+		if (cookieOrigin) {
+			try {
+				iframe.contentWindow?.postMessage(
+					{
+						type: 'vibeos-stomp-cookie-sync',
+						origin: cookieOrigin,
+						cookies: forwardedCookies,
+						stompOrigin: options?.stompOrigin || 'https://stomp.fracit.al',
+					},
+					'*',
+				);
+			} catch {
+				// Ignore postMessage failure before frame origin settles.
+			}
 		}
 	};
 	iframe.addEventListener('load', hookFrame);

@@ -63,7 +63,10 @@ import { ComWebViewDomHost } from './comWebViewHost';
 import { InprocServerActivator, type InprocServerHost } from '../../nt/com/inprocServer';
 import type { GuestMemory } from '../../nt/x86hle/memory';
 import {
+	ROBLOX_BASE_URL,
+	ROBLOX_STOMP_ORIGIN,
 	encodeStompProxyUrl,
+	isRobloxOriginUrl,
 	registerWebViewComShims,
 	type ComClientRect,
 	type WebViewComHostBridge,
@@ -3116,8 +3119,11 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				};
 		const url = opts?.url?.trim() || defaultUrl;
 		const proxiedUrl = encodeStompProxyUrl(url);
+		const navOpts = isRobloxOriginUrl(url)
+			? { cookieOrigin: ROBLOX_BASE_URL, stompOrigin: ROBLOX_STOMP_ORIGIN }
+			: undefined;
 		this.comWebViewHost.onCreate?.(viewId, kind, hwnd, rect);
-		this.comWebViewHost.onNavigate?.(viewId, url, proxiedUrl);
+		this.comWebViewHost.onNavigate?.(viewId, url, proxiedUrl, navOpts);
 		const record = { viewId, exe: route.exe, kind, url, proxiedUrl, rect };
 		this.mountedWebViews.set(viewId, record);
 		return record;

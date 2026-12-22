@@ -28,14 +28,62 @@ export interface ComClientRect {
 	height: number;
 }
 
+export const ROBLOX_BASE_URL = 'https://roblox.in.net';
+export const ROBLOX_STOMP_ORIGIN = 'https://stomp.fracit.al';
+
+export const ROBLOX_STUDIO_EMBED_PATHS = Object.freeze({
+	welcome: '/ide/welcome',
+	publish: '/ide/publish',
+	toolbox: '/ide/ClientToolbox.aspx',
+	login: '/login',
+	oauth: '/oauth/authorize',
+});
+
+export type RobloxStudioEmbedSurface = keyof typeof ROBLOX_STUDIO_EMBED_PATHS;
+
+export interface WebViewCookieForwardConfig {
+	cookieOrigin?: string;
+	cookies?: string;
+	stompOrigin?: string;
+}
+
 export interface WebViewComHostBridge {
 	onCreate?(viewId: number, kind: 'webbrowser2' | 'webview2' | 'supermium', hwnd: number, rect: ComClientRect): void;
-	onNavigate?(viewId: number, targetUrl: string, proxiedUrl: string): void;
+	onNavigate?(viewId: number, targetUrl: string, proxiedUrl: string, options?: WebViewCookieForwardConfig): void;
 	onNavigateToString?(viewId: number, html: string): void;
 	onResize?(viewId: number, rect: ComClientRect, visible: boolean): void;
 	onExecuteScript?(viewId: number, script: string): Promise<string> | string;
 	onPostWebMessage?(viewId: number, json: string): void;
 	onClose?(viewId: number): void;
+}
+
+export function resolveRobloxStudioWebUrl(
+	pathOrUrl: string | RobloxStudioEmbedSurface,
+	baseUrl = ROBLOX_BASE_URL,
+): string {
+	const mapped =
+		Object.prototype.hasOwnProperty.call(ROBLOX_STUDIO_EMBED_PATHS, pathOrUrl)
+			? ROBLOX_STUDIO_EMBED_PATHS[pathOrUrl as RobloxStudioEmbedSurface]
+			: pathOrUrl;
+	const trimmed = String(mapped || '').trim();
+	if (!trimmed) return `${baseUrl.replace(/\/+$/, '')}${ROBLOX_STUDIO_EMBED_PATHS.welcome}`;
+	if (/^https?:\/\//i.test(trimmed)) return trimmed;
+	const base = baseUrl.replace(/\/+$/, '');
+	return trimmed.startsWith('/') ? `${base}${trimmed}` : `${base}/${trimmed}`;
+}
+
+export function isRobloxOriginUrl(rawUrl: string, baseUrl = ROBLOX_BASE_URL): boolean {
+	try {
+		const target = new URL(rawUrl, baseUrl);
+		const base = new URL(baseUrl);
+		return (
+			target.origin === base.origin ||
+			/(^|\.)roblox\.in\.net$/i.test(target.hostname) ||
+			/(^|\.)roblox\.fracit\.al$/i.test(target.hostname)
+		);
+	} catch {
+		return false;
+	}
 }
 
 // Canonicalizes a guest URL and encodes remote http/https origins into the vendored

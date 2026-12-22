@@ -586,18 +586,30 @@ NeIsr(
     IN NDIS_HANDLE MiniportAdapterContext)
 {
     PVIBE_NE2K_ADAPTER A = (PVIBE_NE2K_ADAPTER)MiniportAdapterContext;
+    UCHAR cr;
     UCHAR isr;
 
     *InterruptRecognized = FALSE;
     *QueueMiniportHandleInterrupt = FALSE;
 
+    cr = VibeInB(NePort(A, NE_CR));
+    if ((cr & 0xC0) != 0) {
+        VibeOutB(NePort(A, NE_CR), (UCHAR)(cr & 0x3B));
+    }
+
     isr = VibeInB(NePort(A, NE_P0_ISR));
     if ((isr & A->ImrMask) == 0) {
+        if ((cr & 0xC0) != 0) {
+            VibeOutB(NePort(A, NE_CR), (UCHAR)(cr & ~CR_TXP));
+        }
         return;
     }
 
     A->PendingIsr |= isr;
     VibeOutB(NePort(A, NE_P0_IMR), 0);
+    if ((cr & 0xC0) != 0) {
+        VibeOutB(NePort(A, NE_CR), (UCHAR)(cr & ~CR_TXP));
+    }
     *InterruptRecognized = TRUE;
     *QueueMiniportHandleInterrupt = TRUE;
 }
@@ -606,6 +618,7 @@ static VOID
 NeDrainRxRing(PVIBE_NE2K_ADAPTER A)
 {
     ULONG limit = 64;
+    BOOLEAN indicated = FALSE;
 
     while (limit-- > 0) {
         UCHAR curr;
@@ -650,6 +663,7 @@ NeDrainRxRing(PVIBE_NE2K_ADAPTER A)
                 A->RxBuffer + NE_ETH_HDR_SIZE,
                 (UINT)(frameLen - NE_ETH_HDR_SIZE),
                 (UINT)(frameLen - NE_ETH_HDR_SIZE));
+            indicated = TRUE;
         } else {
             A->RcvErrorAlignment++;
         }
@@ -662,7 +676,9 @@ NeDrainRxRing(PVIBE_NE2K_ADAPTER A)
         VibeOutB(NePort(A, NE_P0_BNRY), bnry);
     }
 
-    NdisMEthIndicateReceiveComplete(A->MiniportAdapterHandle);
+    if (indicated) {
+        NdisMEthIndicateReceiveComplete(A->MiniportAdapterHandle);
+    }
 }
 
 static VOID NTAPI

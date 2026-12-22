@@ -205,7 +205,6 @@ impl Ne2000 {
 			irq.raise(self.irq);
 		} else if !want {
 			self.irq_asserted = false;
-		self.missed_packets = 0;
 		}
 	}
 
@@ -708,5 +707,66 @@ impl Device for Ne2000 {
 
 	fn take_remap(&mut self) -> bool {
 		std::mem::take(&mut self.remapped)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::device::IrqEvent;
+
+	#[test]
+	fn ne2000_rx_ring_header_wrap_and_irq_lower() {
+		let mut nic = Ne2000::default();
+		let mut irq = IrqSink::default();
+
+		// Put NIC in normal running mode (page 0, started, IMR=0x1F)
+		nic.out8(&mut irq, PCI_IO_BASE, CR_STA | CR_RD_ABORT);
+		nic.out8(&mut irq, PCI_IO_BASE + 0x01, 0x46); // PSTART
+		nic.out8(&mut irq, PCI_IO_BASE + 0x02, 0x80); // PSTOP
+		nic.out8(&mut irq, PCI_IO_BASE + 0x03, 0x47); // BNRY (keep >=2 pages free)
+		nic.out8(&mut irq, PCI_IO_BASE + 0x0F, 0x1F); // IMR
+		nic.out8(&mut irq, PCI_IO_BASE, 0x40 | CR_STA | CR_RD_ABORT); // Page 1
+		nic.out8(&mut irq, PCI_IO_BASE + 0x07, 0x7F); // CURR at last page to force wrap
+		nic.out8(&mut irq, PCI_IO_BASE, CR_STA | CR_RD_ABORT); // Page 0
+
+		let mut frame = vec![0xAAu8; 60];
+		frame[0..6].copy_from_slice(&[0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+		assert!(nic.receive_frame(&mut irq, &frame, false));
+		assert_eq!(nic.curr, 0x46); // wrapped from 0x7F -> 0x46
+		assert_eq!(nic.isr & ISR_PRX, ISR_PRX);
+		assert_eq!(irq.events, vec![IrqEvent::Raise(DEFAULT_IRQ)]);
+
+		let hdr_off = (0x7Fusize << 8) - SRAM_BASE;
+		assert_eq!(nic.sram[hdr_off], RSR_PRX);
+		assert_eq!(nic.sram[hdr_off + 1], 0x46); // next page wrapped
+		let total = nic.sram[hdr_off + 2] as u16 | (nic.sram[hdr_off + 3] as u16) << 8;
+		assert_eq!(total, 64);
+
+		// Acknowledging ISR clears irq_asserted; advancing BNRY frees the page so the next frame raises IRQ again
+		irq.events.clear();
+		nic.out8(&mut irq, PCI_IO_BASE + 0x07, ISR_PRX);
+		assert!(!nic.irq_asserted);
+		nic.out8(&mut irq, PCI_IO_BASE + 0x03, 0x7F);
+		assert!(nic.receive_frame(&mut irq, &frame, false));
+		assert_eq!(irq.events, vec![IrqEvent::Raise(DEFAULT_IRQ)]);
+	}
+
+	#[test]
+	fn ne2000_missed_packets_survives_irq_ack() {
+		let mut nic = Ne2000::default();
+		let mut irq = IrqSink::default();
+
+		nic.out8(&mut irq, PCI_IO_BASE, CR_STA | CR_RD_ABORT);
+		nic.out8(&mut irq, PCI_IO_BASE + 0x0F, 0x1F);
+
+		// Oversized frame increments missed_packets
+		let huge = vec![0u8; MAX_FRAME + 1];
+		assert!(!nic.receive_frame(&mut irq, &huge, false));
+
+		// Clearing ISR must not wipe missed_packets before guest reads CNTR2
+		nic.out8(&mut irq, PCI_IO_BASE + 0x07, 0x7F);
+		assert_eq!(nic.in8(&mut irq, PCI_IO_BASE + 0x0F), 1);
+		assert_eq!(nic.in8(&mut irq, PCI_IO_BASE + 0x0F), 0);
 	}
 }

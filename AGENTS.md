@@ -90,6 +90,18 @@ STYLE.md before changing anything. When a rule here conflicts with a tool defaul
   emulator and check the browser console. Validate a narrow and a wide viewport.
 - Do not add further dependencies, build tooling, or test frameworks without asking first.
 
+## Never build fake apps
+
+- Never build, mock, stub, or invent a fake app, fake shell, fake desktop, fake
+  viewport, or placeholder UI for any program (Roblox Player, Roblox Studio,
+  Windows apps, IDEs, browsers, or anything else).
+- Always execute the real binary through the real guest OS or real
+  compatibility layer (`vibe-win` / `vibe-kernel` / `vibebox` PE execution).
+- If a real binary is not staged or hits missing DLLs/imports/APIs, report the
+  exact missing binary or exact missing DLLs/imports and fix the real
+  compatibility layer instead of fabricating a substitute.
+- When delegating to subagents, state this rule explicitly in every brief.
+
 ## vibeBox Native as the test harness
 
 Agents run vibeDOS machines with `vibebox run` (rust/crates/vibe-box) instead of the Node
