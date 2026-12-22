@@ -488,7 +488,11 @@ test('V86Session uses the worker emulator when available and falls back to the m
 		assert.equal(fb.isRunningInWorker(), false);
 		await fb.destroy();
 
-		const bad = new S(makeTestVm(), { useWorker: true, createWorkerEmulator: () => ({ start: async () => { throw new Error('init failed'); } }) });
+		const bad = new S(makeTestVm(), {
+			useWorker: true,
+			createWorkerEmulator: () => ({ start: async () => { throw new Error('init failed'); } }),
+			createV86: () => { throw new Error('no main thread'); },
+		});
 		await assert.rejects(() => bad.start(host, {}));
 		assert.equal(bad.isRunningInWorker(), false);
 	} finally {
