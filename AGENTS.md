@@ -26,9 +26,10 @@ STYLE.md before changing anything. When a rule here conflicts with a tool defaul
 
 ## How the project is built
 
-- Astro builds a static single-page app. Install with `npm install`, develop with `npm run dev`,
-  validate with `npm run check`, and produce a Cloudflare Pages build using `npm run build`
-  (output directory: `dist/`). `src/pages/index.astro` is the single HTML application entry.
+- Astro builds a static single-page app. Develop with `hw_dev_start`, validate with `hw_verify`,
+  build with `hw_build` (output directory: `dist/`), and deploy with `hw_ship`. Do not run `npm`;
+  use `holywisp-mcp`, `vibebox`, or direct `node` / `cargo` commands instead.
+  `src/pages/index.astro` is the single HTML application entry.
 - The active desktop is native HTML and CSS in `src/dom/`, built as a typed ES module by Astro.
   `tsconfig.dom.json` runs strict TypeScript checking. `src/dom/desktop.ts` owns the window
   manager, menu, wallpaper, clock and sizing; `src/dom/apps.ts` implements desktop apps;
@@ -79,9 +80,10 @@ STYLE.md before changing anything. When a rule here conflicts with a tool defaul
 
 ## Testing
 
-- Run `npm run build` to compile the desktop, build the Astro site and compare static assets
-  by SHA-256. Use `npm run dev` to serve the desktop. The emulator and proxy require an HTTP
-  server; the proxy service worker requires a secure context (localhost or HTTPS).
+- Run `hw_verify` or `hw_build` to validate, compile the desktop, build the Astro site and compare
+  static assets by SHA-256. Use `hw_dev_start` to serve the desktop (and `vibebox` for guest and
+  app testing). The emulator and proxy require an HTTP server; the proxy service worker requires a
+  secure context (localhost or HTTPS).
 - For side-by-side parity, the old app lives in `.worktrees/original` at commit `81fde71`.
   Serve the original on port 4322 and the Astro app on port 4321, then run
   `node tooling/parity-browser.mjs` to compare the desktop and open representative apps.
@@ -100,6 +102,15 @@ STYLE.md before changing anything. When a rule here conflicts with a tool defaul
 - If a real binary is not staged or hits missing DLLs/imports/APIs, report the
   exact missing binary or exact missing DLLs/imports and fix the real
   compatibility layer instead of fabricating a substitute.
+- When delegating to subagents, state this rule explicitly in every brief.
+
+## Never use npm
+
+- Never invoke `npm` (`npm install`, `npm run ...`, `npm test`, `npm ci`, `npx`) directly in
+  shell commands or subagent briefs.
+- Use `holywisp-mcp` (`hw_verify`, `hw_build`, `hw_test`, `hw_ship`, `hw_deploy`, `hw_dev_start`,
+  `hw_npm_*`), the `holywisp` CLI (`holywisp test`, `holywisp ci`), `vibebox` MCP/CLI
+  (`vibebox test`, `vibebox app ...`), or direct `node` / `cargo` commands instead.
 - When delegating to subagents, state this rule explicitly in every brief.
 
 ## vibeBox Native as the test harness
@@ -248,7 +259,7 @@ Every layer of vibeOS supports live hot updating without losing guest state:
    `public/vibedos-wasm/*.wasm` every 300 ms. CSS-only edits hot-inject into `vibe-html` without
    restarting V8; WASM edits invoke `globalThis.__vibeNativeWasmHotReload(filename)` in place;
    JS/TS edits re-bundle via rolldown and reload the runtime while keeping the GTK window open.
-4. **Web browser (`npm run dev` + `vibebox watch --wasm`)**:
+4. **Web browser (`hw_dev_start` + `vibebox watch --wasm`)**:
    `tooling/vite-kernel-hmr.mjs` (wired into `astro.config.mjs`) watches `public/vibedos-wasm/*.wasm`,
    `src/dos/**/*.ts`, and `src/nt/**/*.ts`. When `vibe-hot.wasm` rebuilds, `src/dos/kernelHmr.ts`
    and `src/dos/vibeHot.ts` (`reloadVibeHot`) hot-swap the `WebAssembly.Instance` in place with
