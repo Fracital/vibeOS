@@ -454,7 +454,6 @@ fn explorer_location_to_nav_path(loc: ExplorerLocation) -> &'static str {
         ExplorerLocation::RecycleBin => "Recycle Bin",
         ExplorerLocation::Network => "Network",
         ExplorerLocation::ControlPanel => "Control Panel",
-        ExplorerLocation::EraFolder(era) => era.display_name(),
         _ => "This PC",
     }
 }
@@ -1204,72 +1203,6 @@ fn jump_list_app_label(app: NativeAppKind, edition: WindowsEdition) -> &'static 
     }
 }
 
-/// Virtual folder on the Windows XP desktop grouping programs from other Windows eras.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WindowsEraFolder {
-    Win1_0,
-    Win3_1,
-    Win95,
-    Win98,
-    Win2000,
-    Win7,
-    Win10,
-    Win11,
-}
-
-impl WindowsEraFolder {
-    pub const ALL: [WindowsEraFolder; 8] = [
-        Self::Win1_0,
-        Self::Win3_1,
-        Self::Win95,
-        Self::Win98,
-        Self::Win2000,
-        Self::Win7,
-        Self::Win10,
-        Self::Win11,
-    ];
-
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Win1_0 => "Windows 1.0",
-            Self::Win3_1 => "Windows 3.1",
-            Self::Win95 => "Windows 95",
-            Self::Win98 => "Windows 98",
-            Self::Win2000 => "Windows 2000",
-            Self::Win7 => "Windows 7",
-            Self::Win10 => "Windows 10",
-            Self::Win11 => "Windows 11",
-        }
-    }
-
-    pub const fn desktop_icon_id(self) -> u64 {
-        match self {
-            Self::Win1_0 => 70,
-            Self::Win3_1 => 71,
-            Self::Win95 => 72,
-            Self::Win98 => 73,
-            Self::Win2000 => 74,
-            Self::Win7 => 75,
-            Self::Win10 => 76,
-            Self::Win11 => 77,
-        }
-    }
-
-    pub const fn from_desktop_icon_id(id: u64) -> Option<Self> {
-        match id {
-            70 => Some(Self::Win1_0),
-            71 => Some(Self::Win3_1),
-            72 => Some(Self::Win95),
-            73 => Some(Self::Win98),
-            74 => Some(Self::Win2000),
-            75 => Some(Self::Win7),
-            76 => Some(Self::Win10),
-            77 => Some(Self::Win11),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExplorerLocation {
     Computer,
@@ -1292,7 +1225,6 @@ pub enum ExplorerLocation {
     ControlPanel,
     RecycleBin,
     Network,
-    EraFolder(WindowsEraFolder),
 }
 
 impl ExplorerLocation {
@@ -1337,7 +1269,6 @@ impl ExplorerLocation {
                 WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe | WindowsEdition::WinNt4 | WindowsEdition::Win2000 | WindowsEdition::WinXp => "My Network Places".into(),
                 _ => "Network".into(),
             },
-            Self::EraFolder(era) => era.display_name().into(),
         }
     }
 
@@ -1397,13 +1328,6 @@ impl ExplorerLocation {
             Self::ControlPanel => "Control Panel".into(),
             Self::RecycleBin => "Recycle Bin".into(),
             Self::Network => self.display_title(edition, user),
-            Self::EraFolder(era) => {
-                if nt5 {
-                    format!("C:\\Documents and Settings\\{user}\\Desktop\\{}", era.display_name())
-                } else {
-                    format!("C:\\Users\\{user}\\Desktop\\{}", era.display_name())
-                }
-            }
         }
     }
 
@@ -1452,11 +1376,6 @@ impl ExplorerLocation {
             Self::ControlPanel => vec![("Control Panel".into(), Self::ControlPanel), ("All Control Panel Items".into(), Self::ControlPanel)],
             Self::RecycleBin => vec![("Recycle Bin".into(), Self::RecycleBin)],
             Self::Network => vec![(self.display_title(edition, user), Self::Network)],
-            Self::EraFolder(era) => vec![
-                (comp, Self::Computer),
-                ("Desktop".into(), Self::Desktop),
-                (era.display_name().into(), Self::EraFolder(era)),
-            ],
         }
     }
 
@@ -1480,7 +1399,6 @@ impl ExplorerLocation {
             Self::ProgramFiles | Self::WindowsDir | Self::UsersDir => Some(Self::DriveC),
             Self::System32Dir => Some(Self::WindowsDir),
             Self::UserHome => Some(Self::UsersDir),
-            Self::EraFolder(_) => Some(Self::Desktop),
         }
     }
 }
@@ -5408,68 +5326,11 @@ impl NativeWinEngine {
                 (7, "Internet Explorer", NativeAppKind::InternetExplorer),
                 (2, "Recycle Bin", NativeAppKind::Explorer),
             ]
-        } else if edition == WindowsEdition::WinXp {
-            vec![
-                // System icons
-                (1, computer_label, NativeAppKind::Explorer),
-                (6, "My Documents", NativeAppKind::Explorer),
-                (2, "Recycle Bin", NativeAppKind::Explorer),
-                (7, "Internet Explorer", NativeAppKind::InternetExplorer),
-                // AI & modern vibeOS desktop apps
-                (20, "Claude", NativeAppKind::Recomp(RecompAppId::Claude)),
-                (21, "Antigravity", NativeAppKind::Recomp(RecompAppId::Antigravity)),
-                (22, "VS Code", NativeAppKind::Recomp(RecompAppId::VsCode)),
-                (23, "Cursor", NativeAppKind::Recomp(RecompAppId::Cursor)),
-                (24, "OpenCode", NativeAppKind::Recomp(RecompAppId::OpenCode)),
-                (25, "Supermium", NativeAppKind::CatalogHost("supermium")),
-                (26, "Vesktop", NativeAppKind::Recomp(RecompAppId::Vesktop)),
-                (27, "Prism Launcher", NativeAppKind::Recomp(RecompAppId::PrismLauncher)),
-                // Accessories & system tools
-                (30, "Notepad", NativeAppKind::Notepad),
-                (31, "Calculator", NativeAppKind::Calculator),
-                (32, "Paint", NativeAppKind::Paint),
-                (33, "WordPad", NativeAppKind::WordPad),
-                (34, "Command Prompt", NativeAppKind::CmdPrompt),
-                (35, "Task Manager", NativeAppKind::TaskManager),
-                (36, "Registry Editor", NativeAppKind::Regedit),
-                (37, "Control Panel", NativeAppKind::Explorer),
-                (38, "Character Map", NativeAppKind::CharMap),
-                (39, "Clipboard Viewer", NativeAppKind::Recomp(RecompAppId::Clipbrd)),
-                (40, "Volume Control", NativeAppKind::Recomp(RecompAppId::SndVol32)),
-                (41, "Media Player", NativeAppKind::Recomp(RecompAppId::MPlay32)),
-                (42, "Windows Media Player", NativeAppKind::Recomp(RecompAppId::Wmp)),
-                (43, "Movie Maker", NativeAppKind::Recomp(RecompAppId::MovieMaker)),
-                (44, "Outlook Express", NativeAppKind::Recomp(RecompAppId::OutlookExpress)),
-                (45, "Notepad++", NativeAppKind::Recomp(RecompAppId::NotepadPlusPlus)),
-                (46, "Dev-C++", NativeAppKind::DevCpp),
-                (47, "PowerShell", NativeAppKind::PowerShell),
-                (48, "DxDiag", NativeAppKind::DxDiag),
-                // Games & classic utilities
-                (50, "Minesweeper", NativeAppKind::Recomp(RecompAppId::Minesweeper)),
-                (51, "Solitaire", NativeAppKind::Recomp(RecompAppId::Solitaire)),
-                (52, "FreeCell", NativeAppKind::Recomp(RecompAppId::FreeCell)),
-                (53, "Hearts", NativeAppKind::Recomp(RecompAppId::Hearts)),
-                (54, "Spider Solitaire", NativeAppKind::Recomp(RecompAppId::Spider)),
-                (55, "3D Pinball", NativeAppKind::Recomp(RecompAppId::Pinball)),
-                (56, "DOOM", NativeAppKind::CatalogHost("doom")),
-                (57, "Reversi", NativeAppKind::CatalogHost("reversi")),
-                (58, "Cave Story", NativeAppKind::Recomp(RecompAppId::CaveStory)),
-                (59, "Freeciv", NativeAppKind::Recomp(RecompAppId::Freeciv)),
-                (60, "Clock", NativeAppKind::CatalogHost("clock")),
-                (61, "WinChat", NativeAppKind::CatalogHost("winchat")),
-                // Clickable Windows Era folders (programs from other Windows versions)
-                (70, "Windows 1.0", NativeAppKind::Explorer),
-                (71, "Windows 3.1", NativeAppKind::Explorer),
-                (72, "Windows 95", NativeAppKind::Explorer),
-                (73, "Windows 98", NativeAppKind::Explorer),
-                (74, "Windows 2000", NativeAppKind::Explorer),
-                (75, "Windows 7", NativeAppKind::Explorer),
-                (76, "Windows 10", NativeAppKind::Explorer),
-                (77, "Windows 11", NativeAppKind::Explorer),
-            ]
         } else if matches!(
             edition,
-            WindowsEdition::WinMe | WindowsEdition::WinNt4
+            WindowsEdition::WinMe
+                | WindowsEdition::WinNt4
+                | WindowsEdition::WinXp
         ) {
             vec![
                 (1, computer_label, NativeAppKind::Explorer),
@@ -5602,14 +5463,6 @@ impl NativeWinEngine {
                 2 => DesktopIconItem::system(sc.id as u64, sc.label, DesktopItemKind::SystemRecycleBin, 2, 1000 + idx as u64),
                 7 => DesktopIconItem::system(sc.id as u64, sc.label, DesktopItemKind::SystemBrowser, 3, 1000 + idx as u64),
                 8 => DesktopIconItem::system(sc.id as u64, sc.label, DesktopItemKind::SystemNetwork, 4, 1000 + idx as u64),
-                id if WindowsEraFolder::from_desktop_icon_id(id as u64).is_some() => DesktopIconItem::new(
-                    sc.id as u64,
-                    sc.label,
-                    "File folder",
-                    DesktopItemKind::Folder,
-                    0,
-                    1000 + idx as u64,
-                ),
                 _ => DesktopIconItem::new(
                     sc.id as u64,
                     sc.label,
@@ -11481,14 +11334,10 @@ impl NativeWinEngine {
                     _ => NativeAppKind::Notepad,
                 }
             });
-        if let Some(era) = WindowsEraFolder::from_desktop_icon_id(icon_id) {
-            self.open_explorer_at(ExplorerLocation::EraFolder(era));
-        } else if icon_id == 2 && app == NativeAppKind::Explorer {
+        if icon_id == 2 && app == NativeAppKind::Explorer {
             self.open_explorer_at(ExplorerLocation::RecycleBin);
         } else if icon_id == 6 && app == NativeAppKind::Explorer {
             self.open_explorer_at(ExplorerLocation::Documents);
-        } else if icon_id == 37 && app == NativeAppKind::Explorer {
-            self.open_explorer_at(ExplorerLocation::ControlPanel);
         } else {
             self.open_app(app);
         }
@@ -36793,136 +36642,6 @@ fn explorer_content_entries(loc: ExplorerLocation, edition: WindowsEdition, user
         ExplorerLocation::Network => vec![
             ExplorerEntry { label: "USER-PC".into(), sublabel: "Workgroup: WORKGROUP".into(), icon: ExplorerEntryIcon::Computer, cpl_icon_key: None, group: "Computer (1)", target_loc: Some(ExplorerLocation::Computer), target_app: None, capacity_pct: None, type_str: "Computer", size_str: "" },
         ],
-        ExplorerLocation::EraFolder(era) => era_folder_entries(era),
-    }
-}
-
-fn era_folder_app(label: &str, sublabel: &str, icon: ExplorerEntryIcon, app: NativeAppKind) -> ExplorerEntry {
-    ExplorerEntry {
-        label: label.into(),
-        sublabel: sublabel.into(),
-        icon,
-        cpl_icon_key: None,
-        group: "Applications",
-        target_loc: None,
-        target_app: Some(app),
-        capacity_pct: None,
-        type_str: "Application",
-        size_str: "",
-    }
-}
-
-fn era_folder_entries(era: WindowsEraFolder) -> Vec<ExplorerEntry> {
-    match era {
-        WindowsEraFolder::Win1_0 => vec![
-            era_folder_app("MS-DOS Executive", "Windows 1.0 Shell", ExplorerEntryIcon::Computer, NativeAppKind::MsDosExecutive),
-            era_folder_app("Calculator", "Windows 1.0 Accessory", ExplorerEntryIcon::Calc, NativeAppKind::Calculator),
-            era_folder_app("Notepad", "Windows 1.0 Editor", ExplorerEntryIcon::Notepad, NativeAppKind::Notepad),
-            era_folder_app("Paint", "Windows 1.0 Paint", ExplorerEntryIcon::Paint, NativeAppKind::Paint),
-            era_folder_app("Command Prompt", "MS-DOS Prompt", ExplorerEntryIcon::Cmd, NativeAppKind::CmdPrompt),
-            era_folder_app("About Windows", "Version Info", ExplorerEntryIcon::Computer, NativeAppKind::AboutWindows),
-        ],
-        WindowsEraFolder::Win3_1 => vec![
-            era_folder_app("Program Manager", "Windows 3.1 Shell", ExplorerEntryIcon::Computer, NativeAppKind::ProgramManager),
-            era_folder_app("File Manager", "winfile.exe", ExplorerEntryIcon::Explorer, NativeAppKind::Recomp(RecompAppId::WinFile)),
-            era_folder_app("Notepad", "Text Editor", ExplorerEntryIcon::Notepad, NativeAppKind::Notepad),
-            era_folder_app("Write / WordPad", "Document Editor", ExplorerEntryIcon::WordPad, NativeAppKind::WordPad),
-            era_folder_app("Paintbrush", "Bitmap Editor", ExplorerEntryIcon::Paint, NativeAppKind::Paint),
-            era_folder_app("Calculator", "Desktop Calculator", ExplorerEntryIcon::Calc, NativeAppKind::Calculator),
-            era_folder_app("Character Map", "Character Utility", ExplorerEntryIcon::CharMap, NativeAppKind::CharMap),
-            era_folder_app("Minesweeper", "Classic Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Minesweeper)),
-            era_folder_app("Solitaire", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Solitaire)),
-        ],
-        WindowsEraFolder::Win95 => vec![
-            era_folder_app("My Computer", "Explorer", ExplorerEntryIcon::Computer, NativeAppKind::Explorer),
-            era_folder_app("Internet Explorer", "Web Browser", ExplorerEntryIcon::Browser, NativeAppKind::InternetExplorer),
-            era_folder_app("WordPad", "Rich Text Editor", ExplorerEntryIcon::WordPad, NativeAppKind::WordPad),
-            era_folder_app("Paint", "Image Editor", ExplorerEntryIcon::Paint, NativeAppKind::Paint),
-            era_folder_app("Calculator", "Desktop Calculator", ExplorerEntryIcon::Calc, NativeAppKind::Calculator),
-            era_folder_app("Notepad", "Text Editor", ExplorerEntryIcon::Notepad, NativeAppKind::Notepad),
-            era_folder_app("MS-DOS Prompt", "Command Line", ExplorerEntryIcon::Cmd, NativeAppKind::CmdPrompt),
-            era_folder_app("Registry Editor", "regedit.exe", ExplorerEntryIcon::RegEdit, NativeAppKind::Regedit),
-            era_folder_app("Minesweeper", "Classic Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Minesweeper)),
-            era_folder_app("Solitaire", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Solitaire)),
-            era_folder_app("FreeCell", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::FreeCell)),
-            era_folder_app("Hearts", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Hearts)),
-            era_folder_app("Media Player", "mplay32.exe", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::MPlay32)),
-        ],
-        WindowsEraFolder::Win98 => vec![
-            era_folder_app("My Computer", "Explorer", ExplorerEntryIcon::Computer, NativeAppKind::Explorer),
-            era_folder_app("Internet Explorer", "Web Browser", ExplorerEntryIcon::Browser, NativeAppKind::InternetExplorer),
-            era_folder_app("Outlook Express", "E-mail Client", ExplorerEntryIcon::Browser, NativeAppKind::Recomp(RecompAppId::OutlookExpress)),
-            era_folder_app("WordPad", "Rich Text Editor", ExplorerEntryIcon::WordPad, NativeAppKind::WordPad),
-            era_folder_app("Paint", "Image Editor", ExplorerEntryIcon::Paint, NativeAppKind::Paint),
-            era_folder_app("Calculator", "Desktop Calculator", ExplorerEntryIcon::Calc, NativeAppKind::Calculator),
-            era_folder_app("Notepad", "Text Editor", ExplorerEntryIcon::Notepad, NativeAppKind::Notepad),
-            era_folder_app("MS-DOS Prompt", "Command Line", ExplorerEntryIcon::Cmd, NativeAppKind::CmdPrompt),
-            era_folder_app("Registry Editor", "regedit.exe", ExplorerEntryIcon::RegEdit, NativeAppKind::Regedit),
-            era_folder_app("Character Map", "Character Utility", ExplorerEntryIcon::CharMap, NativeAppKind::CharMap),
-            era_folder_app("Minesweeper", "Classic Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Minesweeper)),
-            era_folder_app("Solitaire", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Solitaire)),
-            era_folder_app("FreeCell", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::FreeCell)),
-            era_folder_app("Hearts", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Hearts)),
-            era_folder_app("Media Player", "mplay32.exe", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::MPlay32)),
-        ],
-        WindowsEraFolder::Win2000 => vec![
-            era_folder_app("My Computer", "Explorer", ExplorerEntryIcon::Computer, NativeAppKind::Explorer),
-            era_folder_app("Internet Explorer", "Web Browser", ExplorerEntryIcon::Browser, NativeAppKind::InternetExplorer),
-            era_folder_app("Outlook Express", "E-mail Client", ExplorerEntryIcon::Browser, NativeAppKind::Recomp(RecompAppId::OutlookExpress)),
-            era_folder_app("WordPad", "Rich Text Editor", ExplorerEntryIcon::WordPad, NativeAppKind::WordPad),
-            era_folder_app("Paint", "Image Editor", ExplorerEntryIcon::Paint, NativeAppKind::Paint),
-            era_folder_app("Calculator", "Desktop Calculator", ExplorerEntryIcon::Calc, NativeAppKind::Calculator),
-            era_folder_app("Notepad", "Text Editor", ExplorerEntryIcon::Notepad, NativeAppKind::Notepad),
-            era_folder_app("Command Prompt", "cmd.exe", ExplorerEntryIcon::Cmd, NativeAppKind::CmdPrompt),
-            era_folder_app("Task Manager", "taskmgr.exe", ExplorerEntryIcon::TaskMgr, NativeAppKind::TaskManager),
-            era_folder_app("Registry Editor", "regedit.exe", ExplorerEntryIcon::RegEdit, NativeAppKind::Regedit),
-            era_folder_app("Character Map", "charmap.exe", ExplorerEntryIcon::CharMap, NativeAppKind::CharMap),
-            era_folder_app("Clipboard Viewer", "clipbrd.exe", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Clipbrd)),
-            era_folder_app("Volume Control", "sndvol32.exe", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::SndVol32)),
-            era_folder_app("Event Viewer", "eventvwr.exe", ExplorerEntryIcon::ControlPanel, NativeAppKind::EventVwr),
-            era_folder_app("Performance Monitor", "perfmon.exe", ExplorerEntryIcon::TaskMgr, NativeAppKind::PerfMon),
-            era_folder_app("Minesweeper", "Classic Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Minesweeper)),
-            era_folder_app("Solitaire", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Solitaire)),
-            era_folder_app("FreeCell", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::FreeCell)),
-            era_folder_app("3D Pinball", "pinball.exe", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Pinball)),
-        ],
-        WindowsEraFolder::Win7 => vec![
-            era_folder_app("Windows Explorer", "explorer.exe", ExplorerEntryIcon::Explorer, NativeAppKind::Explorer),
-            era_folder_app("Internet Explorer", "Web Browser", ExplorerEntryIcon::Browser, NativeAppKind::InternetExplorer),
-            era_folder_app("Notepad", "Text Editor", ExplorerEntryIcon::Notepad, NativeAppKind::Notepad),
-            era_folder_app("WordPad", "Rich Text Editor", ExplorerEntryIcon::WordPad, NativeAppKind::WordPad),
-            era_folder_app("Paint", "Image Editor", ExplorerEntryIcon::Paint, NativeAppKind::Paint),
-            era_folder_app("Calculator", "Desktop Calculator", ExplorerEntryIcon::Calc, NativeAppKind::Calculator),
-            era_folder_app("Snipping Tool", "SnippingTool.exe", ExplorerEntryIcon::Paint, NativeAppKind::Recomp(RecompAppId::SnippingTool)),
-            era_folder_app("Task Manager", "taskmgr.exe", ExplorerEntryIcon::TaskMgr, NativeAppKind::TaskManager),
-            era_folder_app("Registry Editor", "regedit.exe", ExplorerEntryIcon::RegEdit, NativeAppKind::Regedit),
-            era_folder_app("Command Prompt", "cmd.exe", ExplorerEntryIcon::Cmd, NativeAppKind::CmdPrompt),
-            era_folder_app("Windows PowerShell", "powershell.exe", ExplorerEntryIcon::PowerShell, NativeAppKind::PowerShell),
-            era_folder_app("Windows Media Player", "wmplayer.exe", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Wmp)),
-            era_folder_app("Photo Viewer", "PhotoViewer.dll", ExplorerEntryIcon::Pictures, NativeAppKind::Recomp(RecompAppId::PhotoViewer)),
-            era_folder_app("Minesweeper", "Classic Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Minesweeper)),
-            era_folder_app("Solitaire", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Solitaire)),
-            era_folder_app("FreeCell", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::FreeCell)),
-            era_folder_app("Spider Solitaire", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Spider)),
-            era_folder_app("Hearts", "Card Game", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Hearts)),
-        ],
-        WindowsEraFolder::Win10 | WindowsEraFolder::Win11 => {
-            let label_ver = era.display_name();
-            vec![
-                era_folder_app("File Explorer", label_ver, ExplorerEntryIcon::Explorer, NativeAppKind::Explorer),
-                era_folder_app("Microsoft Edge", "Web Browser", ExplorerEntryIcon::Browser, NativeAppKind::InternetExplorer),
-                era_folder_app("Notepad", "Text Editor", ExplorerEntryIcon::Notepad, NativeAppKind::Notepad),
-                era_folder_app("Paint", "Image Editor", ExplorerEntryIcon::Paint, NativeAppKind::Paint),
-                era_folder_app("Calculator", "Desktop Calculator", ExplorerEntryIcon::Calc, NativeAppKind::Calculator),
-                era_folder_app("Snipping Tool", "SnippingTool.exe", ExplorerEntryIcon::Paint, NativeAppKind::Recomp(RecompAppId::SnippingTool)),
-                era_folder_app("Task Manager", "taskmgr.exe", ExplorerEntryIcon::TaskMgr, NativeAppKind::TaskManager),
-                era_folder_app("Command Prompt", "cmd.exe", ExplorerEntryIcon::Cmd, NativeAppKind::CmdPrompt),
-                era_folder_app("Windows PowerShell", "powershell.exe", ExplorerEntryIcon::PowerShell, NativeAppKind::PowerShell),
-                era_folder_app("Registry Editor", "regedit.exe", ExplorerEntryIcon::RegEdit, NativeAppKind::Regedit),
-                era_folder_app("Settings", "SystemSettings.exe", ExplorerEntryIcon::ControlPanel, NativeAppKind::Recomp(RecompAppId::Settings)),
-                era_folder_app("Windows Media Player", "wmplayer.exe", ExplorerEntryIcon::Computer, NativeAppKind::Recomp(RecompAppId::Wmp)),
-            ]
-        }
     }
 }
 
@@ -41811,8 +41530,8 @@ mod tests {
             // Empty-desktop drag starting at an unoccupied bottom-right corner sweeping over first 2 icons.
             let ic0 = eng.desktop_icon_mgr.icons[0].clone();
             let ic1 = eng.desktop_icon_mgr.icons[1].clone();
-            let start_x = 760;
-            let start_y = 520;
+            let start_x = 500;
+            let start_y = 400;
             let end_x = ic0.x + 10;
             let end_y = ic0.y + 10;
             eng.mouse_abs(start_x, start_y, 1);
@@ -41872,8 +41591,8 @@ mod tests {
             );
 
             // Clicking empty desktop without dragging clears selection.
-            eng.mouse_abs(760, 520, 1);
-            eng.mouse_abs(760, 520, 0);
+            eng.mouse_abs(600, 420, 1);
+            eng.mouse_abs(600, 420, 0);
             assert!(
                 eng.desktop_icon_mgr.selected_ids().is_empty(),
                 "{ed:?}: clicking empty desktop must clear selection"
@@ -41934,92 +41653,6 @@ mod tests {
                 && eng.shortcuts.iter().all(|s| !s.selected),
             "launching app via double-click must clear desktop icon selection"
         );
-    }
-
-    #[test]
-    fn winxp_desktop_has_all_apps_and_era_folders() {
-        let mut eng = NativeWinEngine::new(WindowsEdition::WinXp);
-        let labels: Vec<&str> = eng.desktop_icon_mgr.icons.iter().map(|i| i.label.as_str()).collect();
-        for required in [
-            "My Computer",
-            "My Documents",
-            "Recycle Bin",
-            "Internet Explorer",
-            "Claude",
-            "Antigravity",
-            "VS Code",
-            "Cursor",
-            "OpenCode",
-            "Supermium",
-            "Vesktop",
-            "Prism Launcher",
-            "Notepad",
-            "Calculator",
-            "Paint",
-            "WordPad",
-            "Command Prompt",
-            "Task Manager",
-            "Registry Editor",
-            "Control Panel",
-            "Character Map",
-            "Clipboard Viewer",
-            "Volume Control",
-            "Media Player",
-            "Windows Media Player",
-            "Movie Maker",
-            "Outlook Express",
-            "Minesweeper",
-            "Solitaire",
-            "FreeCell",
-            "Hearts",
-            "Spider Solitaire",
-            "3D Pinball",
-            "DOOM",
-            "Reversi",
-            "Clock",
-            "WinChat",
-        ] {
-            assert!(
-                labels.contains(&required),
-                "WinXp desktop missing app icon: {required}"
-            );
-        }
-
-        // Every Windows Era folder must appear on the XP desktop as a Folder and open in Explorer.
-        for era in WindowsEraFolder::ALL {
-            let id = era.desktop_icon_id();
-            let item = eng
-                .desktop_icon_mgr
-                .icons
-                .iter()
-                .find(|i| i.id == id)
-                .unwrap_or_else(|| panic!("missing era folder icon for {}", era.display_name()));
-            assert_eq!(item.label, era.display_name());
-            assert_eq!(item.kind, DesktopItemKind::Folder);
-
-            let entries = explorer_content_entries(
-                ExplorerLocation::EraFolder(era),
-                WindowsEdition::WinXp,
-                "Administrator",
-            );
-            assert!(
-                !entries.is_empty(),
-                "era folder {} must list programs",
-                era.display_name()
-            );
-
-            eng.open_desktop_icon(id);
-            let win_id = eng.windows.last().expect("Explorer window should open").id;
-            assert_eq!(
-                eng.explorer_location(win_id),
-                Some(ExplorerLocation::EraFolder(era))
-            );
-        }
-
-        // Control Panel desktop icon must open Explorer directly at Control Panel.
-        eng.open_desktop_icon(37);
-        let cp_win_id = eng.windows.last().expect("Control Panel window should open").id;
-        assert_eq!(eng.explorer_location(cp_win_id), Some(ExplorerLocation::ControlPanel));
     }
 
     #[test]
