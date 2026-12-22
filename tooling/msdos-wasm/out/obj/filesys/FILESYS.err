@@ -1,0 +1,42 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:29:10: warning: non-portable path to file '"PARSE.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   29 | #include "parse.h"              /* allows use of parser */                                                                       /* ;an000; */
+      |          ^~~~~~~~~
+      |          "PARSE.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:30:10: warning: non-portable path to file '"MSGRET.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   30 | #include "msgret.h"             /* allows use of msg ret */                                                                      /* ;an000; */
+      |          ^~~~~~~~~~
+      |          "MSGRET.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:69:1: warning: return type of 'main' is not 'int' [-Wmain-return-type]
+   69 | void    main(int, char *[]);                                                                                                     /* ;an000; */
+      | ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:69:1: note: change return type to 'int'
+   69 | void    main(int, char *[]);                                                                                                     /* ;an000; */
+      | ^~~~
+      | int
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:164:1: warning: return type of 'main' is not 'int' [-Wmain-return-type]
+  164 | void main(argc,argv)                                                                                                             /* ;an000; */
+      | ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:164:1: note: change return type to 'int'
+  164 | void main(argc,argv)                                                                                                             /* ;an000; */
+      | ^~~~
+      | int
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:374:31: warning: adding 'int' to a string does not append to the string [-Wstring-plus-int]
+  374 |   strcpy(p_swt1.p_keyorsw,"/D"+NULL);                                                                                            /* ;an000; */
+      |                           ~~~~^~~~~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:374:31: note: use array indexing to silence this warning
+  374 |   strcpy(p_swt1.p_keyorsw,"/D"+NULL);                                                                                            /* ;an000; */
+      |                               ^    
+      |                           &   [    ]
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:791:25: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+  791 |         unsigned char   regbl;                                                                                                   /* ;an000; */
+      |                         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:78:41: note: previous declaration is here
+   78 | void    check_pause_status(unsigned char, int *, int *, int *);                                                                  /* ;an000; */
+      |                                         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:862:17: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+  862 | unsigned char   Message_Type;                                                                                                    /* ;an000; */
+      |                 ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FILESYS/FILESYS.C:80:43: note: previous declaration is here
+   80 | void    Sub0_Message(int,int,unsigned char);                                                                                     /* ;an000; */
+      |                                           ^
+7 warnings generated.

@@ -93,8 +93,12 @@ const FALLBACK_MODES: &[(u32, u32)] = &[
 	(1280, 960),
 	(1280, 800),
 	(1280, 720),
+	(1280, 680),
 	(1152, 864),
+	(1152, 720),
 	(1024, 768),
+	(1024, 640),
+	(960, 600),
 	(800, 600),
 	(640, 480),
 ];
@@ -4819,9 +4823,11 @@ mod tests {
 
 	#[test]
 	fn fallback_modes_never_overflow_viewport() {
-		// 1120x680: 1024x768 is taller than 680, so best fitting modes are 800x600 then 640x480.
-		assert_eq!(fallback_modes_for(1120, 680), vec![(800, 600), (640, 480)]);
-		// 1300x760: 1280x720 fits cleanly, then 800x600, 640x480.
+		// 1120x680: 1024x768 is taller than 680, so best fitting mode is 1024x640 (not jumping straight to 800x600).
+		let m1120 = fallback_modes_for(1120, 680);
+		assert_eq!(m1120[0], (1024, 640));
+		assert!(m1120.iter().all(|&(w, h)| w <= 1120 && h <= 680));
+		// 1300x760: 1280x720 fits cleanly first.
 		let m1300 = fallback_modes_for(1300, 760);
 		assert_eq!(m1300[0], (1280, 720));
 		assert!(m1300.iter().all(|&(w, h)| w <= 1300 && h <= 760));
@@ -4829,10 +4835,10 @@ mod tests {
 		let m1500 = fallback_modes_for(1500, 950);
 		assert_eq!(m1500[0], (1440, 900));
 		assert!(m1500.iter().all(|&(w, h)| w <= 1500 && h <= 950));
-		// Exact standard mode 1280x720 is excluded from its own fallbacks.
+		// Exact standard mode 1280x720 is excluded from its own fallbacks and prefers 1280x680 over 800x600.
 		let m1280 = fallback_modes_for(1280, 720);
 		assert!(!m1280.contains(&(1280, 720)));
-		assert_eq!(m1280[0], (800, 600));
+		assert_eq!(m1280[0], (1280, 680));
 		// Tiny viewport below 640x480 falls back to 640x480.
 		assert_eq!(fallback_modes_for(500, 400), vec![(640, 480)]);
 	}

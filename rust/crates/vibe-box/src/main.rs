@@ -91,9 +91,9 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "psychdos", label: "PsychDOS", state: "public/vibedos-states/psychdos.vds.br", disks: &[], vext: Some("psychdos"), cpus: 2, memory_mb: 128 },
 	Preset { name: "cpm386", label: "CP/M-386", state: "public/vibedos-states/cpm386.vds.br", disks: &[], vext: Some("cpm386"), cpus: 2, memory_mb: 64 },
 	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disks: &[(0, "scripts/v86/images/windows101.img"), (0x80, "public/vibedos-disks/win101-extras.img")], vext: None, cpus: 2, memory_mb: 16 },
-	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disks: &[], vext: Some("win2"), cpus: 2, memory_mb: 16 },
-	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disks: &[], vext: Some("win30"), cpus: 1, memory_mb: 32 },
-	Preset { name: "win31", label: "Windows 3.1", state: "public/vibedos-states/win31.vds.br", disks: &[], vext: Some("win31"), cpus: 1, memory_mb: 64 },
+	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disks: &[(0, "blank:1440")], vext: Some("win2"), cpus: 2, memory_mb: 16 },
+	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disks: &[(0, "blank:1440")], vext: Some("win30"), cpus: 1, memory_mb: 32 },
+	Preset { name: "win31", label: "Windows 3.1", state: "public/vibedos-states/win31.vds.br", disks: &[(0, "blank:1440")], vext: Some("win31"), cpus: 1, memory_mb: 64 },
 	Preset { name: "win95", label: "Windows 95", state: "public/vibedos-states/win95.vds.br", disks: &[], vext: Some("win95"), cpus: 2, memory_mb: 128 },
 	Preset { name: "win98", label: "Windows 98", state: "public/vibedos-states/win98.vds.br", disks: &[], vext: Some("win98"), cpus: 2, memory_mb: 256 },
 	Preset { name: "winme", label: "Windows Me", state: "public/vibedos-states/winme.vds.br", disks: &[], vext: Some("winme"), cpus: 2, memory_mb: 256 },
@@ -594,7 +594,12 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			}
 			for &(d, img) in p.disks {
 				if !o.disks.iter().any(|(od, _)| *od == d) {
-					o.disks.push((d, root.join(img).display().to_string()));
+					let spec = if img.starts_with("blank:") {
+						img.to_string()
+					} else {
+						root.join(img).display().to_string()
+					};
+					o.disks.push((d, spec));
 				}
 			}
 			if o.vext.is_none() {
@@ -1020,7 +1025,36 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 
 /// Loads a raw disk image from disk, or synthesizes a FAT12/FAT16 disk in memory
 /// when given `dir:<path>` or a directory path on disk.
+fn blank_fat12_floppy_1440() -> Vec<u8> {
+	let mut img = vec![0u8; 1_474_560];
+	img[0..3].copy_from_slice(&[0xEB, 0x3C, 0x90]);
+	img[3..11].copy_from_slice(b"MSDOS5.0");
+	img[11..13].copy_from_slice(&512u16.to_le_bytes()); // bytes/sector
+	img[13] = 1; // sectors/cluster
+	img[14..16].copy_from_slice(&1u16.to_le_bytes()); // reserved sectors
+	img[16] = 2; // FAT count
+	img[17..19].copy_from_slice(&224u16.to_le_bytes()); // root dir entries
+	img[19..21].copy_from_slice(&2880u16.to_le_bytes()); // total sectors
+	img[21] = 0xF0; // 1.44M media descriptor
+	img[22..24].copy_from_slice(&9u16.to_le_bytes()); // sectors/FAT
+	img[24..26].copy_from_slice(&18u16.to_le_bytes()); // sectors/track
+	img[26..28].copy_from_slice(&2u16.to_le_bytes()); // heads
+	img[38] = 0x29; // extended boot signature
+	img[39..43].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+	img[43..54].copy_from_slice(b"FLOPPY     ");
+	img[54..62].copy_from_slice(b"FAT12   ");
+	img[510] = 0x55;
+	img[511] = 0xAA;
+	for fat_off in [512usize, 512 + 9 * 512] {
+		img[fat_off..fat_off + 3].copy_from_slice(&[0xF0, 0xFF, 0xFF]);
+	}
+	img
+}
+
 fn read_or_synthesize_disk(spec: &str) -> Result<Vec<u8>, String> {
+	if spec == "blank:1440" {
+		return Ok(blank_fat12_floppy_1440());
+	}
 	if let Some(dir_str) = spec.strip_prefix("dir:") {
 		return vibe_dev::virtual_fat::synthesize_from_dir(
 			std::path::Path::new(dir_str),

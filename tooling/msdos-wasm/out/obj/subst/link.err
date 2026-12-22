@@ -1,0 +1,11 @@
+rust-lld: warning: function signature mismatch: open
+>>> defined as (i32, i32) -> i32 in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/subst/SUBST.o
+>>> defined as (i32, i32, i32) -> i32 in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/msdos_crt.o
+
+rust-lld: warning: function signature mismatch: exit
+>>> defined as (i32) -> i32 in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/subst/SUBST.o
+>>> defined as (i32) -> void in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/msdos_crt.o
+
+rust-lld: warning: function signature mismatch: printf
+>>> defined as (i32, i32, i32) -> i32 in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/subst/SUBST.o
+>>> defined as (i32, i32) -> i32 in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/msdos_crt.o

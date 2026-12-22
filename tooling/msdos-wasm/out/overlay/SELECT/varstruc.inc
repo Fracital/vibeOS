@@ -1,0 +1,1 @@
+VARSTRUC.INC

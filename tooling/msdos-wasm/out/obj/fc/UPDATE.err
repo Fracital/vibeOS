@@ -1,0 +1,25 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FC/UPDATE.C:12:10: warning: non-portable path to file '"TOOLS.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   12 | #include "tools.h"
+      |          ^~~~~~~~~
+      |          "TOOLS.H"
+In file included from /home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FC/UPDATE.C:12:
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FC/tools.h:70:10: warning: non-portable path to file '"TTYPES.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   70 | #include "ttypes.h"
+      |          ^~~~~~~~~~
+      |          "TTYPES.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FC/UPDATE.C:69:41: warning: comparison between pointer and integer ('char' and 'void *') [-Wpointer-integer-compare]
+   69 |     while (*(p=strbscan(1+(p1=p), ".")) != NULL)
+      |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~ ^  ~~~~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FC/UPDATE.C:72:32: warning: comparison between pointer and integer ('char' and 'void *') [-Wpointer-integer-compare]
+   72 |     if (*strbscan (p1, "\\/:") != NULL || *p1 != '.')
+      |         ~~~~~~~~~~~~~~~~~~~~~~ ^  ~~~~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FC/UPDATE.C:87:43: warning: comparison between pointer and integer ('char' and 'void *') [-Wpointer-integer-compare]
+   87 |     while (*(p=strbscan (p1=p+1, "\\/:")) != NULL)
+      |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ ^  ~~~~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FC/UPDATE.C:118:34: warning: comparison between pointer and integer ('char' and 'void *') [-Wpointer-integer-compare]
+  118 |     if (*(p=strbscan (src, ":")) != NULL)
+      |         ~~~~~~~~~~~~~~~~~~~~~~~~ ^  ~~~~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FC/UPDATE.C:122:43: warning: comparison between pointer and integer ('char' and 'void *') [-Wpointer-integer-compare]
+  122 |     while (*(p=strbscan (p1=p+1, "\\/:")) != NULL)
+      |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ ^  ~~~~
+7 warnings generated.

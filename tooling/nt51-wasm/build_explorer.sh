@@ -25,6 +25,7 @@ done
 # Inject shlwapi.h/shlwapip.h (QITAB, OS_WIN2000ORGREATER), shlapip.h (NISP_*), and comctrlp.h (ToolBar_*).
 rm -f "${EXP_SRC}/cabinet.h"
 {
+  echo '#define __COMMCTRL_DA_DEFINED__'
   cat "${NT51}/shell/explorer/cabinet.h"
   echo '#include <shlwapi.h>'
   echo '#include <shlwapip.h>'
@@ -40,10 +41,20 @@ rm -f "${EXP_SRC}/util.cpp"
   echo 'typedef WCHAR TBYTE;'
   sed 's/^    for (i = 0; i < iCount; i++)$/    for (int i = 0; i < iCount; i++)/' "${EXP}/util.cpp"
 } > "${EXP_SRC}/util.cpp"
-# Real NT5.1 headers for HARDERRORDATA (winuserp.h), RNC_LOGON (winuserp.h), and IDM_MU_DISCONNECT (startids.h).
-rm -f "${EXP_SRC}/taskbar.cpp" "${EXP_SRC}/startmnu.cpp"
+# Real NT5.1 headers for HARDERRORDATA (winuserp.h), RNC_LOGON (winuserp.h), IDM_MU_DISCONNECT (startids.h),
+# DCX_USESTYLE/DCX_NODELETERGN (winuserp.h), dwExStyleRTLMirrorWnd (ccstock.h),
+# and IOrderList2/PORDERITEM (shlobjp.h with __COMMCTRL_DA_DEFINED__).
+rm -f "${EXP_SRC}/taskbar.cpp" "${EXP_SRC}/startmnu.cpp" "${EXP_SRC}/bandsite.cpp" "${EXP_SRC}/taskband.cpp" "${EXP_SRC}/tray.cpp" "${EXP_SRC}/trayprop.cpp"
 sed 's/^#include "cabinet\.h"/#include "cabinet.h"\n#include <winuserp.h>/' "${EXP}/taskbar.cpp" > "${EXP_SRC}/taskbar.cpp"
+sed 's/^#include "cabinet\.h"/#include "cabinet.h"\n#include <winuserp.h>/' "${EXP}/bandsite.cpp" > "${EXP_SRC}/bandsite.cpp"
+sed -e 's/^#include "cabinet\.h"/#include "cabinet.h"\n#include <winuserp.h>/' \
+    -e 's/^        int cVisible = 0;$/        int cVisible = 0;\n        int i;/' \
+    -e 's/^        for (int i = 0; i < iItem; i++)$/        for (i = 0; i < iItem; i++)/' \
+    -e 's/^    for (int i = _tb\.GetButtonCount() - 1; i >= 0; i--)$/    int i;\n    for (i = _tb.GetButtonCount() - 1; i >= 0; i--)/' \
+    "${EXP}/taskband.cpp" > "${EXP_SRC}/taskband.cpp"
+sed 's/^#include "cabinet\.h"/#include "cabinet.h"\n#include <winuserp.h>\nextern const DWORD dwExStyleRTLMirrorWnd;/' "${EXP}/tray.cpp" > "${EXP_SRC}/tray.cpp"
 sed 's/^#include "cabinet\.h"/#include "cabinet.h"\n#include <winuserp.h>\n#include <startids.h>/' "${EXP}/startmnu.cpp" > "${EXP_SRC}/startmnu.cpp"
+sed 's/^#include "cabinet\.h"/#include "cabinet.h"\n#include <comctrlp.h>\n#define __COMMCTRL_DA_DEFINED__\n#include <shlobjp.h>/' "${EXP}/trayprop.cpp" > "${EXP_SRC}/trayprop.cpp"
 
 CLANG_INC="$(clang-19 -print-resource-dir)/include"
 
@@ -81,6 +92,7 @@ COMMON_FLAGS=(
   -I"${NT51}/public/internal/com/inc"
   -I"${NT51}/public/internal/ds/inc"
   -I"${NT51}/public/internal/termsrv/inc"
+  -I"${NT51}/public/internal/multimedia/inc"
 )
 
 SRCS=(
@@ -97,6 +109,13 @@ SRCS=(
   taskbar.cpp
   startmnu.cpp
   util.cpp
+  bandsite.cpp
+  initcab.cpp
+  mixer.cpp
+  taskband.cpp
+  tray.cpp
+  traynot.cpp
+  trayprop.cpp
 )
 
 OK=()

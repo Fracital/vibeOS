@@ -468,6 +468,8 @@ pub struct KvmEngine {
 	last_root_scan: Option<Instant>,
 	last_cursor_poll: Option<Instant>,
 	last_cursor_shape: Option<ModernCursorShape>,
+	last_mouse: Option<(i32, i32)>,
+	needs_cursor_erase_nudge: bool,
 	last_buttons: u8,
 	cpu_dirty: bool,
 	timer_stop: Arc<AtomicBool>,
@@ -654,6 +656,8 @@ impl KvmEngine {
 			last_root_scan: None,
 			last_cursor_poll: None,
 			last_cursor_shape: None,
+			last_mouse: None,
+			needs_cursor_erase_nudge: false,
 			last_buttons: 0,
 			cpu_dirty: false,
 			timer_stop,
@@ -2408,11 +2412,13 @@ impl KvmEngine {
 			if target.kind == GuestKernelMouseKind::Win16User {
 				self.m.poll_win16_cursor(target.addr);
 				if !self.m.cpu.sys.protected() {
+					self.maybe_nudge_erase_baked_cursor(sw, sh);
 					return;
 				}
 			}
 		}
 		if !self.m.cpu.sys.protected() || !self.m.cpu.sys.paging() {
+			self.maybe_nudge_erase_baked_cursor(sw, sh);
 			return;
 		}
 		let now = Instant::now();
@@ -2451,7 +2457,47 @@ impl KvmEngine {
 				self.last_cursor_shape = Some(shape);
 			}
 		}
+		self.maybe_nudge_erase_baked_cursor(sw, sh);
 		self.last_cursor_poll = Some(Instant::now());
+	}
+
+	/// Nudges the guest pointer by 1 pixel once after snapshot restore/cursor blanking so
+	/// DISPLAY.DRV / win32k erases any stale software cursor baked into the restored framebuffer.
+	fn maybe_nudge_erase_baked_cursor(&mut self, sw: u32, sh: u32) {
+		if !self.needs_cursor_erase_nudge || !self.host_cursor_active {
+			return;
+		}
+		if !self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode() {
+			return;
+		}
+		if self.last_mouse.is_some() {
+			self.needs_cursor_erase_nudge = false;
+			return;
+		}
+		let cx = (sw / 2) as i32;
+		let cy = (sh / 2) as i32;
+		let nx = if cx > 0 { cx - 1 } else { (cx + 1).min((sw.saturating_sub(1)) as i32) };
+		let cursor_blanked = self.m.mouse_engine.win16_cursor.is_blanked()
+			|| self.m.mouse_engine.nt_logical_cursor.is_suppressed()
+			|| self.m.mouse_engine.winnt35_cursor.is_suppressed()
+			|| self.m.mouse_engine.modern_cursor.is_suppressed();
+		let has_guest_cursor = cursor_blanked || self.guest_mouse_sync.target().is_some();
+		let transport = self.m.mouse_transport();
+		let has_abs_transport = transport.is_absolute()
+			|| (self.m.board.hw.svga.is_enabled() && matches!(transport, MouseTransport::Ps2Aux));
+		if !has_guest_cursor && !has_abs_transport {
+			return;
+		}
+		self.needs_cursor_erase_nudge = false;
+		let saved_last = self.last_mouse;
+		if cursor_blanked {
+			self.mouse_abs(nx, cy, 0);
+		} else {
+			// Guest cursor sprite is not blanked (e.g. ReactOS): park at bottom-right
+			// corner so no phantom arrow sits in the dead center of the desktop.
+			self.mouse_abs((sw.saturating_sub(1)) as i32, (sh.saturating_sub(1)) as i32, 0);
+		}
+		self.last_mouse = saved_last;
 	}
 }
 
@@ -2525,6 +2571,7 @@ impl Engine for KvmEngine {
 		let btn = buttons & 7;
 		self.drag_fast_tick.store(btn != 0, Ordering::Release);
 		let btn_changed = btn != self.last_buttons;
+		self.last_mouse = Some((cx, cy));
 		self.last_buttons = btn;
 
 		let transport = self.m.mouse_transport();
@@ -2896,6 +2943,9 @@ impl Engine for KvmEngine {
 		let turned_on = active && !self.host_cursor_active;
 		self.host_cursor_active = active;
 		self.m.set_host_dom_cursor_active(active, self.windows_root.as_ref());
+		if turned_on {
+			self.needs_cursor_erase_nudge = true;
+		}
 		if turned_on && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
@@ -2909,6 +2959,10 @@ impl Engine for KvmEngine {
 					self.last_cursor_shape = Some(shape);
 				}
 			}
+		}
+		if turned_on {
+			let (sw, sh) = self.screen_dimensions();
+			self.maybe_nudge_erase_baked_cursor(sw, sh);
 		}
 	}
 

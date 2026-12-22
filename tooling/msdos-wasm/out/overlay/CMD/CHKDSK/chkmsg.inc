@@ -1,0 +1,1 @@
+CHKMSG.INC

@@ -1,0 +1,175 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:53:10: warning: non-portable path to file '"MSGDEF.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   53 | #include "msgdef.h"                                                                                          /* ;an000; */
+      |          ^~~~~~~~~~
+      |          "MSGDEF.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:54:10: warning: non-portable path to file '"PARSE.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   54 | #include "parse.h"                                                                                           /* ;an000; */
+      |          ^~~~~~~~~
+      |          "PARSE.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:206:1: warning: return type of 'main' is not 'int' [-Wmain-return-type]
+  206 | void     main(int, char *[]);                                                                                                    /* ;an000; */
+      | ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:206:1: note: change return type to 'int'
+  206 | void     main(int, char *[]);                                                                                                    /* ;an000; */
+      | ^~~~
+      | int
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:268:1: warning: return type of 'main' is not 'int' [-Wmain-return-type]
+  268 | void     main(argc,argv)                                                                                                         /* ;an000; */
+      | ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:268:1: note: change return type to 'int'
+  268 | void     main(argc,argv)                                                                                                         /* ;an000; */
+      | ^~~~
+      | int
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1065:17: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+ 1065 | unsigned char   Message_Type;                                                                                                    /* ;an000; */
+      |                 ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:235:44: note: previous declaration is here
+  235 | void     Sub0_Message(int,int,unsigned char);                                                                                    /* ;an000; */
+      |                                            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1097:17: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+ 1097 | unsigned char   Message_Type;                                                                                                    /* ;an000; */
+      |                 ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:236:44: note: previous declaration is here
+  236 | void     Sub1_Message(int,int,unsigned char,unsigned long int *);                                                                /* ;an000; */
+      |                                            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1149:17: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+ 1149 | unsigned char   Message_Type;                                                                                                    /* ;an000; */
+      |                 ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:237:44: note: previous declaration is here
+  237 | void     Sub2_Message(int,int,unsigned char,char *,int);                                                                         /* ;an000; */
+      |                                            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1220:19: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+ 1220 | unsigned char     Message_Type;                                                                                                  /* ;an000; */
+      |                   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:238:44: note: previous declaration is here
+  238 | void     Sub3_Message(int,int,unsigned char,                                                                                     /* ;an000; */
+      |                                            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1339:25: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+ 1339 | unsigned char           Message_Type;                                                                                            /* ;an000; */
+      |                         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:243:44: note: previous declaration is here
+  243 | void     Sub4_Message(int,int,unsigned char,                                                                                     /* ;an000; */
+      |                                            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1391:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1391 |                                 sublist[4].size      = Sublist_Length;                                                           /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1392:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1392 |                                 sublist[4].reserved  = Reserved;                                                                 /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1393:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1393 |                                 sublist[4].id        = 4;                                                                        /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1394:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1394 |                                 sublist[4].flags     = Char_Field_ASCIIZ+Left_Align;                                             /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1395:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1395 |                                 sublist[4].max_width = 0;                                                                        /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1396:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1396 |                                 sublist[4].min_width = 10;                                                                       /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1397:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1397 |                                 sublist[4].pad_char  = Blank;                                                                    /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1439:25: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+ 1439 | unsigned char           Message_Type;                                                                                            /* ;an000; */
+      |                         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:249:45: note: previous declaration is here
+  249 | void     Sub4a_Message(int,int,unsigned char,                                                                                    /* ;an000; */
+      |                                             ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1480:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1480 |                                 sublist[4].value     = (unsigned far *)Replace_Message2;                                         /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1481:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1481 |                                 sublist[4].size      = Sublist_Length;                                                           /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1482:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1482 |                                 sublist[4].reserved  = Reserved;                                                                 /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1483:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1483 |                                 sublist[4].id        = 4;                                                                        /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1484:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1484 |                                 sublist[4].flags     = Char_Field_ASCIIZ+Left_Align;                                             /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1485:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1485 |                                 sublist[4].max_width = 0;                                                                        /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1486:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1486 |                                 sublist[4].min_width = 10;                                                                       /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1487:33: warning: array index 4 is past the end of the array (that has type 'struct sublistx[4]') [-Warray-bounds]
+ 1487 |                                 sublist[4].pad_char  = Blank;                                                                    /* ;an000; */
+      |                                 ^       ~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:67:3: note: array 'sublist' declared here
+   67 |   struct sublistx                                                                                                                /* ;an000; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1518:25: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+ 1518 | unsigned char           Message_Type;                                                                                            /* ;an000; */
+      |                         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:255:39: note: previous declaration is here
+  255 | void    EMSPrint(int,int,unsigned char,                                                                                          /* ;an000; */
+      |                                       ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1597:35: warning: adding 'char' to a string does not append to the string [-Wstring-plus-int]
+ 1597 |   strcpy(p_con1.p_keyorsw,"/DEBUG"+NUL);                                                                                         /* ;an000; */
+      |                           ~~~~~~~~^~~~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1597:35: note: use array indexing to silence this warning
+ 1597 |   strcpy(p_con1.p_keyorsw,"/DEBUG"+NUL);                                                                                         /* ;an000; */
+      |                                   ^   
+      |                           &       [   ]
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1604:37: warning: adding 'char' to a string does not append to the string [-Wstring-plus-int]
+ 1604 |   strcpy(p_con2.p_keyorsw,"/PROGRAM"+NUL);                                                                                       /* ;an000; */
+      |                           ~~~~~~~~~~^~~~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1604:37: note: use array indexing to silence this warning
+ 1604 |   strcpy(p_con2.p_keyorsw,"/PROGRAM"+NUL);                                                                                       /* ;an000; */
+      |                                     ^   
+      |                           &         [   ]
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:1641:17: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+ 1641 | unsigned char   Message_Type;                                                   /*;an003; dms;                          */
+      |                 ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/MEM/MEM.C:234:45: note: previous declaration is here
+  234 | void     Parse_Message(int,int,unsigned char);                                                                                    /* ;an000; */
+      |                                             ^
+29 warnings generated.

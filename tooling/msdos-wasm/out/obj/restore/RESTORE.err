@@ -1,0 +1,53 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:95:10: warning: non-portable path to file '"RT.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   95 | #include "rt.h"
+      |          ^~~~~~
+      |          "RT.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:96:10: warning: non-portable path to file '"RT1.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   96 | #include "rt1.h"
+      |          ^~~~~~~
+      |          "RT1.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:97:10: warning: non-portable path to file '"RT2.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   97 | #include "rt2.h"
+      |          ^~~~~~~
+      |          "RT2.H"
+In file included from /home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:97:
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:57:1: warning: return type of 'main' is not 'int' [-Wmain-return-type]
+   57 | void   main(int ,char *[0]);
+      | ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:57:1: note: change return type to 'int'
+   57 | void   main(int ,char *[0]);
+      | ^~~~
+      | int
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:133:30: warning: declaration of 'union REGS' will not be visible outside of this function [-Wvisibility]
+  133 | extern  void    sysloadmsg(union REGS *, union REGS *);   /*_msgret *//*;AN000;6 */
+      |                                  ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:134:30: warning: declaration of 'union REGS' will not be visible outside of this function [-Wvisibility]
+  134 | extern  void    sysdispmsg(union REGS *, union REGS *);   /*_msgret *//*;AN000;6 */
+      |                                  ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:135:28: warning: declaration of 'union REGS' will not be visible outside of this function [-Wvisibility]
+  135 | extern  void    parse     (union REGS *, union REGS *);   /* _parse *//*;AN000;4 */
+      |                                  ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:98:10: warning: non-portable path to file '"RESTPARS.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   98 | #include "restpars.h"                                                 /*;AN000;4*/
+      |          ^~~~~~~~~~~~
+      |          "RESTPARS.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:100:10: warning: non-portable path to file '"COMSUB.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+  100 | #include "comsub.h"             /* common subroutine def'n */
+      |          ^~~~~~~~~~
+      |          "COMSUB.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:101:10: warning: non-portable path to file '"DOSCALLS.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+  101 | #include "doscalls.h"
+      |          ^~~~~~~~~~~~
+      |          "DOSCALLS.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:102:10: warning: non-portable path to file '"ERROR.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+  102 | #include "error.h"
+      |          ^~~~~~~~~
+      |          "ERROR.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:156:1: warning: return type of 'main' is not 'int' [-Wmain-return-type]
+  156 | void main(argc,argv)  /* wrw! */
+      | ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RESTORE.C:156:1: note: change return type to 'int'
+  156 | void main(argc,argv)  /* wrw! */
+      | ^~~~
+      | int
+12 warnings generated.

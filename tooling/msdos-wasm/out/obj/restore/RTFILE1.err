@@ -1,0 +1,86 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:7:10: warning: non-portable path to file '"RT.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+    7 | #include "rt.h"
+      |          ^~~~~~
+      |          "RT.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:8:10: warning: non-portable path to file '"RT1.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+    8 | #include "rt1.h"
+      |          ^~~~~~~
+      |          "RT1.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:9:10: warning: non-portable path to file '"RT2.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+    9 | #include "rt2.h"
+      |          ^~~~~~~
+      |          "RT2.H"
+In file included from /home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:9:
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:57:1: warning: return type of 'main' is not 'int' [-Wmain-return-type]
+   57 | void   main(int ,char *[0]);
+      | ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:57:1: note: change return type to 'int'
+   57 | void   main(int ,char *[0]);
+      | ^~~~
+      | int
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:133:30: warning: declaration of 'union REGS' will not be visible outside of this function [-Wvisibility]
+  133 | extern  void    sysloadmsg(union REGS *, union REGS *);   /*_msgret *//*;AN000;6 */
+      |                                  ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:134:30: warning: declaration of 'union REGS' will not be visible outside of this function [-Wvisibility]
+  134 | extern  void    sysdispmsg(union REGS *, union REGS *);   /*_msgret *//*;AN000;6 */
+      |                                  ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:135:28: warning: declaration of 'union REGS' will not be visible outside of this function [-Wvisibility]
+  135 | extern  void    parse     (union REGS *, union REGS *);   /* _parse *//*;AN000;4 */
+      |                                  ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:10:10: warning: non-portable path to file '"RESTPARS.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   10 | #include "restpars.h"                                                 /*;AN000;4*/
+      |          ^~~~~~~~~~~~
+      |          "RESTPARS.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:11:10: warning: non-portable path to file '"DIRECT.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   11 | #include "direct.h"
+      |          ^~~~~~~~~~
+      |          "DIRECT.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:14:10: warning: non-portable path to file '"COMSUB.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   14 | #include "comsub.h"             /* common subroutine def'n */
+      |          ^~~~~~~~~~
+      |          "COMSUB.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:15:10: warning: non-portable path to file '"DOSCALLS.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   15 | #include "doscalls.h"
+      |          ^~~~~~~~~~~~
+      |          "DOSCALLS.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:16:10: warning: non-portable path to file '"ERROR.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   16 | #include "error.h"
+      |          ^~~~~~~~~
+      |          "ERROR.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:50:6: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+   50 | BYTE destd;
+      |      ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:84:48: note: previous declaration is here
+   84 | WORD   open_dest_file(struct file_info   *,BYTE );
+      |                                                 ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:134:6: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+  134 | BYTE destd;
+      |      ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:85:42: note: previous declaration is here
+   85 | void   build_path_create_file(BYTE *,BYTE,BYTE,DWORD);                /*;AC000;3*/
+      |                                          ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:135:6: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+  135 | BYTE fflag;                                             /*;AN000;3*/
+      |      ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:85:47: note: previous declaration is here
+   85 | void   build_path_create_file(BYTE *,BYTE,BYTE,DWORD);                /*;AC000;3*/
+      |                                               ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:209:6: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+  209 | BYTE    fflag;                                                        /*;AN000;3*/
+      |         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:127:26: note: previous declaration is here
+  127 | WORD    create_the_file(BYTE,DWORD);                                  /*;AN000;3*/
+      |                             ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:307:6: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+  307 | BYTE destd;
+      |      ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:86:57: note: previous declaration is here
+   86 | int    set_attributes_and_close(struct file_info *, BYTE);
+      |                                                         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/RTFILE1.C:393:6: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+  393 | BYTE destd;
+      |      ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/RESTORE/rt2.h:87:36: note: previous declaration is here
+   87 | int    dos_write_error(DWORD ,BYTE );
+      |                                    ^
+18 warnings generated.

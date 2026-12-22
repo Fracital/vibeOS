@@ -221,6 +221,7 @@ let lastCursorPoll = 0;
 let lastRawCursorJson = '';
 let lastWheelOk: boolean | null = null;
 let hostDomCursorActive = true;
+let needsCursorEraseNudge = false;
 let cursorEraSet: string | null = null;
 let lastValidCursorSet: string | null = null;
 let lastValidCursorName = 'arrow';
@@ -505,6 +506,31 @@ function shouldSkipLegacyCursorScan(): boolean {
 	return cursorEraSet === null || isModernCursorEra();
 }
 
+function maybeNudgeEraseBakedCursor(): void {
+	if (!needsCursorEraseNudge || !hostDomCursorActive || !x || !h || !lastGraphical) return;
+	if (lastPointerX !== null || lastPointerY !== null) {
+		needsCursorEraseNudge = false;
+		return;
+	}
+	const sw = x.vibe_get_screen_width(h);
+	const sh = x.vibe_get_screen_height(h);
+	if (sw <= 0 || sh <= 0) return;
+	const tr = x.vibe_mouse_transport?.(h) ?? 0;
+	const cx = Math.floor(sw / 2);
+	const cy = Math.floor(sh / 2);
+	const nx = cx > 0 ? cx - 1 : Math.min(sw - 1, cx + 1);
+	// Absolute transports (1..4: Win32kHle, VBoxVmmDev, VmMouse, UsbTablet) and Ps2Aux (5)
+	// take vibe_mouse_move_abs directly; SerialMouse (6) / InPortMouse (7) on Win 1.x/2.x/3.x
+	// nudge via GuestKernelMouseSync so DISPLAY.DRV erases the baked centered cursor.
+	if (tr >= 1 && tr <= 5 && x.vibe_mouse_move_abs) {
+		needsCursorEraseNudge = false;
+		x.vibe_mouse_move_abs(h, nx, cy, 0);
+	} else if (tr === 6 || tr === 7) {
+		needsCursorEraseNudge = false;
+		pointer.pointer(nx, cy, 0);
+	}
+}
+
 function pollCursor(now: number, force = false): void {
 	if (!force && now - lastCursorPoll < CURSOR_POLL_MS) return;
 	lastCursorPoll = now;
@@ -538,6 +564,7 @@ function pollCursor(now: number, force = false): void {
 					lastModernShapeKey = key;
 					post({ type: 'cursorShape', set, name: resolvedName, hidden: parsed.hidden });
 				}
+				maybeNudgeEraseBakedCursor();
 				return;
 			} catch {
 				// Fall through to legacy cursor reader if JSON is malformed.
@@ -548,6 +575,7 @@ function pollCursor(now: number, force = false): void {
 	}
 	if (shouldSkipLegacyCursorScan()) return;
 	const report = pointer.cursor();
+	maybeNudgeEraseBakedCursor();
 	if (!report) return;
 	if (report.type === 'cursorGuestOwned') {
 		post(report);
@@ -803,6 +831,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	lastPointerX = null;
 	lastPointerY = null;
 	lastAudioPollMs = 0;
+	needsCursorEraseNudge = hostDomCursorActive;
 	x!.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
 	if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
 		x!.vibe_sync_win16_display_cursor?.(h);
@@ -826,19 +855,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	lastCursorPoll = 0;
 	const now = performance.now();
 	if (splashHoldKind === null) pollCursor(now, true);
-	if (hostDomCursorActive && restoredW > 0 && restoredH > 0) {
-		const tr = x!.vibe_mouse_transport?.(h) ?? 0;
-		const cx = Math.floor(restoredW / 2);
-		const cy = Math.floor(restoredH / 2);
-		const nx = cx > 0 ? cx - 1 : Math.min(restoredW - 1, cx + 1);
-		if ((tr === 3 || tr === 4 || tr === 5) && x!.vibe_mouse_move_abs) {
-			x!.vibe_mouse_move_abs(h, nx, cy, 0);
-		} else if (tr === 6 || tr === 7) {
-			// SerialMouse (6) / InPortMouse (7) on Win 1.x/2.x/3.x: nudge via GuestKernelMouseSync
-			// so DISPLAY.DRV immediately erases the stale cursor baked into the restored framebuffer.
-			pointer.pointer(nx, cy, 0);
-		}
-	}
+	maybeNudgeEraseBakedCursor();
 	present(now);
 	pollMicDemand();
 	post({ type: 'restored', ms: performance.now() - t0 });
@@ -1383,11 +1400,13 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 		case 'hostDomCursor':
 			hostDomCursorActive = Boolean(msg.active);
 			pointer.setHostDomCursorActive(hostDomCursorActive);
+			if (hostDomCursorActive) needsCursorEraseNudge = true;
 			if (x && h && !restoring) {
 				x.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
 				if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
 					x.vibe_sync_win16_display_cursor?.(h);
 				}
+				if (hostDomCursorActive) maybeNudgeEraseBakedCursor();
 			}
 			break;
 		case 'windowPolling':

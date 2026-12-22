@@ -1,0 +1,9 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/INC/SYSVAR.C:3:10: warning: non-portable path to file '"SYSVAR.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+    3 | #include "sysvar.h"
+      |          ^~~~~~~~~~
+      |          "SYSVAR.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/INC/SYSVAR.C:5:10: warning: non-portable path to file '"JOINTYPE.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+    5 | #include "jointype.h"
+      |          ^~~~~~~~~~~~
+      |          "JOINTYPE.H"
+2 warnings generated.

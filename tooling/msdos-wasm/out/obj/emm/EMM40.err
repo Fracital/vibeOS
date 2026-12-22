@@ -1,0 +1,5 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/MEMM/EMM/EMM40.C:30:10: warning: non-portable path to file '"EMM.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   30 | #include "emm.h"
+      |          ^~~~~~~
+      |          "EMM.H"
+1 warning generated.

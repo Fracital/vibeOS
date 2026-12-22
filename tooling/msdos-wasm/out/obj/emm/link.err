@@ -1,0 +1,3 @@
+rust-lld: warning: function signature mismatch: free_pages
+>>> defined as (i32) -> i32 in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/emm/EMM40.o
+>>> defined as (i32) -> void in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/emm/EMMFUNCT.o

@@ -1,0 +1,86 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:59:10: warning: non-portable path to file '<FDISK.H>'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   59 | #include <fdisk.h>
+      |          ^~~~~~~~~
+      |          <FDISK.H>
+In file included from /home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:59:
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/fdisk.h:38:10: warning: non-portable path to file '<VERSION.H>'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   38 | #include <version.h>
+      |          ^~~~~~~~~~~
+      |          <VERSION.H>
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:60:10: warning: non-portable path to file '<SUBTYPE.H>'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   60 | #include <subtype.h>
+      |          ^~~~~~~~~~~
+      |          <SUBTYPE.H>
+In file included from /home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:60:
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/subtype.h:92:1: warning: return type of 'main' is not 'int' [-Wmain-return-type]
+   92 | void     main(int,char * []);
+      | ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/subtype.h:92:1: note: change return type to 'int'
+   92 | void     main(int,char * []);
+      | ^~~~
+      | int
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:61:10: warning: non-portable path to file '<EXTERN.H>'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   61 | #include <extern.h>
+      |          ^~~~~~~~~~
+      |          <EXTERN.H>
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:62:10: warning: non-portable path to file '<DOSCALL.H>'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   62 | #include <doscall.h>
+      |          ^~~~~~~~~~~
+      |          <DOSCALL.H>
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:65:10: warning: non-portable path to file '<FDISKMSG.H>'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   65 | #include <fdiskmsg.h>                                                   /* AN000 */
+      |          ^~~~~~~~~~~~
+      |          <FDISKMSG.H>
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:66:10: warning: non-portable path to file '<MSGRET.H>'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+   66 | #include <msgret.h>                                                     /* AN000 */
+      |          ^~~~~~~~~~
+      |          <MSGRET.H>
+In file included from /home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:68:
+/home/dev/src/vibeos/tooling/msdos-wasm/shim/stdio.h:28:14: error: expected identifier or '('
+   28 | extern FILE *stdin;
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/H/msgret.h:14:16: note: expanded from macro 'stdin'
+   14 | #define stdin           0x00   /*;AN000; Standard Input device handle        */
+      |                         ^
+In file included from /home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:68:
+/home/dev/src/vibeos/tooling/msdos-wasm/shim/stdio.h:29:14: error: expected identifier or '('
+   29 | extern FILE *stdout;
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/H/msgret.h:15:17: note: expanded from macro 'stdout'
+   15 | #define stdout          0x01   /*;AN000; Standard Output device handle       */
+      |                         ^
+In file included from /home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:68:
+/home/dev/src/vibeos/tooling/msdos-wasm/shim/stdio.h:30:14: error: expected identifier or '('
+   30 | extern FILE *stderr;
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/H/msgret.h:16:17: note: expanded from macro 'stderr'
+   16 | #define stderr          0x02   /*;AN000; Standard Error Output device handle */
+      |                         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:684:41: error: use of undeclared identifier 'DosStdEr'
+  684 |                 display_msg((int)4,(int)DosStdEr,(int)nosubcnt,(int)nosubptr,c(noinput),c(Utility_Msg_Class)); /* AN000 AC014*/
+      |                                         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:684:55: error: use of undeclared identifier 'nosubcnt'
+  684 |                 display_msg((int)4,(int)DosStdEr,(int)nosubcnt,(int)nosubptr,c(noinput),c(Utility_Msg_Class)); /* AN000 AC014*/
+      |                                                       ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:684:69: error: use of undeclared identifier 'nosubptr'
+  684 |                 display_msg((int)4,(int)DosStdEr,(int)nosubcnt,(int)nosubptr,c(noinput),c(Utility_Msg_Class)); /* AN000 AC014*/
+      |                                                                     ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:684:80: error: use of undeclared identifier 'noinput'
+  684 |                 display_msg((int)4,(int)DosStdEr,(int)nosubcnt,(int)nosubptr,c(noinput),c(Utility_Msg_Class)); /* AN000 AC014*/
+      |                                                                                ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:684:91: error: use of undeclared identifier 'Utility_Msg_Class'
+  684 |                 display_msg((int)4,(int)DosStdEr,(int)nosubcnt,(int)nosubptr,c(noinput),c(Utility_Msg_Class)); /* AN000 AC014*/
+      |                                                                                           ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:911:8: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'char' declared in a previous prototype [-Wknr-promoted-parameter]
+  911 | char   point;
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/subtype.h:93:33: note: previous declaration is here
+   93 | void     load_logical_drive(char,unsigned char);
+      |                                 ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/FDISK.C:912:17: warning: promoted type 'int' of K&R function parameter is not compatible with the parameter type 'unsigned char' declared in a previous prototype [-Wknr-promoted-parameter]
+  912 | unsigned char   drive;
+      |                 ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/FDISK/subtype.h:93:47: note: previous declaration is here
+   93 | void     load_logical_drive(char,unsigned char);
+      |                                               ^
+10 warnings and 8 errors generated.

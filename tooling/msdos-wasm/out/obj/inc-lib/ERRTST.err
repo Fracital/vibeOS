@@ -1,0 +1,17 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/INC/ERRTST.C:2:10: warning: non-portable path to file '"COMSUB.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+    2 | #include "comsub.h"
+      |          ^~~~~~~~~~
+      |          "COMSUB.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/INC/ERRTST.C:3:10: warning: non-portable path to file '"DPB.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+    3 | #include "dpb.h"
+      |          ^~~~~~~
+      |          "DPB.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/INC/ERRTST.C:5:10: warning: non-portable path to file '"JOINTYPE.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+    5 | #include "jointype.h"
+      |          ^~~~~~~~~~~~
+      |          "JOINTYPE.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/INC/ERRTST.C:298:36: warning: result of comparison against a string literal is unspecified (use an explicit string comparison function instead) [-Wstring-compare]
+  298 |   for (fptr; *(unsigned far *)fptr != (unsigned)DBLNULL; fptr += 2) /* ;AN000; */
+      |                                    ^  ~~~~~~~~~~~~~~~~~
+warning: prototype-less function used with conflicting signatures: strcpy
+4 warnings generated.

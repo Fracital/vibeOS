@@ -1,0 +1,3 @@
+rust-lld: warning: function signature mismatch: exit
+>>> defined as (i32) -> i32 in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/inc-lib/ERRTST.o
+>>> defined as (i32) -> void in /home/dev/src/vibeos/tooling/msdos-wasm/out/obj/msdos_crt.o

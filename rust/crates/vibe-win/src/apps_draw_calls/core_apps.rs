@@ -368,6 +368,32 @@ fn emit_taskmgr_led_meter(
 }
 
 /// Emits exact Win32/uxtheme draw calls for `taskmgr.exe`.
+/// Classifies a process image name into its execution engine tag for Task Manager:
+/// `VIBE` for vibeOS/Rust host/runtime services, `WASM` for Windows OS processes and
+/// WASM-compiled Windows apps, and `NT` for other native/emulated Windows executables.
+pub fn process_engine_label(image_name: &str) -> &'static str {
+    let lower = image_name.trim().to_ascii_lowercase();
+    let base = lower.rsplit(['\\', '/']).next().unwrap_or(&lower);
+    if base.contains("vibe")
+        || base.contains("stomp")
+        || base.contains("holywisp")
+        || base.contains("vgtk")
+    {
+        return "VIBE";
+    }
+    match base {
+        "explorer.exe" | "cmd.exe" | "notepad.exe" | "calc.exe" | "clock.exe"
+        | "clipbrd.exe" | "reversi.exe" | "winchat.exe" | "taskmgr.exe" | "mspaint.exe"
+        | "regedit.exe" | "charmap.exe" | "winver.exe" | "sndvol32.exe" | "mplay32.exe"
+        | "wmplayer.exe" | "moviemk.exe" | "winmine.exe" | "freecell.exe" | "sol.exe"
+        | "spider.exe" | "mshearts.exe" | "wordpad.exe" | "dxdiag.exe" | "sndrec32.exe"
+        | "magnify.exe" | "osk.exe" | "dwm.exe" | "iexplore.exe" | "msedge.exe"
+        | "csrss.exe" | "winlogon.exe" | "services.exe" | "lsass.exe" | "svchost.exe"
+        | "smss.exe" | "spoolsv.exe" | "system" | "system idle process" => "WASM",
+        _ => "NT",
+    }
+}
+
 pub fn emit_taskmgr_draws(era: ThemeEra, spec: &TaskMgrDrawSpec) -> DrawList {
     let mut dl = DrawList::new();
     let client = dl.emit_window_chrome(
@@ -567,14 +593,16 @@ pub fn emit_taskmgr_draws(era: ThemeEra, spec: &TaskMgrDrawSpec) -> DrawList {
 
             let hdr_h = 20;
             let w = list_inner.width();
-            let c1 = (w * 38) / 100;
-            let c2 = (w * 24) / 100;
-            let c3 = (w * 14) / 100;
+            let c1 = (w * 32) / 100;
+            let c2 = (w * 20) / 100;
+            let c3 = (w * 12) / 100;
+            let c4 = (w * 14) / 100;
             let cols = [
                 ("Image Name", list_inner.left, list_inner.left + c1),
                 ("User Name", list_inner.left + c1, list_inner.left + c1 + c2),
                 ("CPU", list_inner.left + c1 + c2, list_inner.left + c1 + c2 + c3),
-                ("Mem Usage", list_inner.left + c1 + c2 + c3, list_inner.right),
+                ("Engine", list_inner.left + c1 + c2 + c3, list_inner.left + c1 + c2 + c3 + c4),
+                ("Mem Usage", list_inner.left + c1 + c2 + c3 + c4, list_inner.right),
             ];
             for &(name, x0, x1) in &cols {
                 let hr = Rect::new(x0, list_inner.top, x1, list_inner.top + hdr_h);
@@ -626,6 +654,7 @@ pub fn emit_taskmgr_draws(era: ThemeEra, spec: &TaskMgrDrawSpec) -> DrawList {
                     era.text_color()
                 };
                 let cpu_s = format!("{:02}", proc_row.cpu_pct);
+                let engine_s = process_engine_label(&proc_row.image_name);
                 let mem_s = format!("{} K", proc_row.mem_kb);
                 dl.ext_text_out(
                     Rect::new(cols[0].1 + 4, ry, cols[0].2 - 2, ry + row_h),
@@ -652,7 +681,15 @@ pub fn emit_taskmgr_draws(era: ThemeEra, spec: &TaskMgrDrawSpec) -> DrawList {
                     DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
                 );
                 dl.ext_text_out(
-                    Rect::new(cols[3].1 + 2, ry, cols[3].2 - 4, ry + row_h),
+                    Rect::new(cols[3].1 + 4, ry, cols[3].2 - 2, ry + row_h),
+                    engine_s,
+                    tc,
+                    era.ui_font_name(),
+                    era.ui_font_size(),
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                );
+                dl.ext_text_out(
+                    Rect::new(cols[4].1 + 2, ry, cols[4].2 - 4, ry + row_h),
                     &mem_s,
                     tc,
                     era.ui_font_name(),

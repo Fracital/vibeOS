@@ -1,0 +1,272 @@
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:103:10: warning: non-portable path to file '"COMSUB.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+  103 | #include "comsub.h"                                                            /* ;AN000;P DBCS functions */
+      |          ^~~~~~~~~~
+      |          "COMSUB.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:105:10: warning: non-portable path to file '"REPLACEP.H"'; specified path differs in case from file name on disk [-Wnonportable-include-path]
+  105 | #include "replacep.h"                                                          /* ;AN000;P Parser structures */
+      |          ^~~~~~~~~~~~
+      |          "REPLACEP.H"
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:332:1: warning: return type of 'main' is not 'int' [-Wmain-return-type]
+  332 | void main(argc, argv)                                                          /* ;AC000; */
+      | ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:332:1: note: change return type to 'int'
+  332 | void main(argc, argv)                                                          /* ;AC000; */
+      | ^~~~
+      | int
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:756:46: warning: comparison of distinct pointer types ('char *' and 'unsigned char *') [-Wcompare-distinct-pointer-types]
+  756 |         if ( ((com_strchr(dbcs_search,'\\')) != &dbcs_search[1]) &&            /* ;AN004; DBCS function */
+      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ ^  ~~~~~~~~~~~~~~~
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:820:3: warning: use of out-of-scope declaration of 'dta_save' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  820 |   dta_save(dta_area,128) ;
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:339:8: note: previous declaration is here
+  339 |   void dta_save() ;                                                            /* ;AN000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:823:12: warning: use of out-of-scope declaration of 'dsearchf' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  823 |   status = dsearchf(subdirectory,&file,TATTRIB) ;
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:370:12: note: previous declaration is here
+  370 |   unsigned dsearchf() ;                                                        /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:838:15: warning: use of out-of-scope declaration of 'findfile' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  838 |       index = findfile(files,&file,filecount) ;                                /* if there is a file and it  */
+      |               ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:373:12: note: previous declaration is here
+  373 |   unsigned findfile() ;                                                        /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:845:22: warning: use of out-of-scope declaration of 'docopy' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  845 |             status = docopy(source,target,&file,files[index].time,files[index].date) ; /* ;AN000;U */
+      |                      ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:366:12: note: previous declaration is here
+  366 |   unsigned docopy() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:850:16: warning: use of out-of-scope declaration of 'dsearchn' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  850 |       status = dsearchn(&file) ;
+      |                ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:371:12: note: previous declaration is here
+  371 |   unsigned dsearchn() ;                                                        /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:853:3: warning: use of out-of-scope declaration of 'dta_restore' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  853 |   dta_restore(dta_area,128) ;
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:338:8: note: previous declaration is here
+  338 |   void dta_restore() ;                                                         /* ;AN000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:880:14: warning: use of out-of-scope declaration of 'dsearchf' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  880 |     status = dsearchf(path,&dummy,TATTRIB) ;
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:370:12: note: previous declaration is here
+  370 |   unsigned dsearchf() ;                                                        /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:883:16: warning: use of out-of-scope declaration of 'docopy' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  883 |       status = docopy(source,target,f,f->time,f->date) ;
+      |                ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:366:12: note: previous declaration is here
+  366 |   unsigned docopy() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:936:5: warning: use of out-of-scope declaration of 'display_msg' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  936 |     display_msg(MSG_WARNSAME,source) ;                                         /* ;AC000; File cannot be copied... */
+      |     ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:337:8: note: previous declaration is here
+  337 |   void display_msg() ;                                                         /* ;AN000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:946:7: warning: use of out-of-scope declaration of 'display_msg' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  946 |       display_msg(MSG_QADD,target) ;                                           /* ;AC000; Add? filename */
+      |       ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:337:8: note: previous declaration is here
+  337 |   void display_msg() ;                                                         /* ;AN000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:949:14: warning: use of out-of-scope declaration of 'dcompare' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  949 |     status = dcompare() ;                                                      /* ;AN000; */
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:360:12: note: previous declaration is here
+  360 |   unsigned dcompare() ;                                                        /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:958:5: warning: use of out-of-scope declaration of 'display_msg' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  958 |     display_msg(MSG_ADDING,target) ;                                           /* ;AC000; Adding filename */
+      |     ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:337:8: note: previous declaration is here
+  337 |   void display_msg() ;                                                         /* ;AN000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:964:12: warning: use of out-of-scope declaration of 'dopen' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  964 |   status = dopen(source) ;                                                     /* ;AC000; Extended open */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:368:12: note: previous declaration is here
+  368 |   unsigned dopen() ;                                                           /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:973:3: warning: use of out-of-scope declaration of 'get_ext_attr' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  973 |   get_ext_attr(source_handle,0) ;                                              /* ;AC000;EA Get the source's extd attributes */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:374:12: note: previous declaration is here
+  374 |   unsigned get_ext_attr() ;                                                    /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:988:14: warning: use of out-of-scope declaration of 'dchmod' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  988 |     status = dchmod(target,0) ;
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:358:12: note: previous declaration is here
+  358 |   unsigned dchmod() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:992:7: warning: use of out-of-scope declaration of 'dclose' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+  992 |       dclose(source_handle) ;
+      |       ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:359:12: note: previous declaration is here
+  359 |   unsigned dclose() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1004:9: warning: use of out-of-scope declaration of 'dclose' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1004 |         dclose(source_handle) ;
+      |         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:359:12: note: previous declaration is here
+  359 |   unsigned dclose() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1011:14: warning: use of out-of-scope declaration of 'dcreate' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1011 |     status = dcreate(target,&eaparm_list) ;                                    /* ;AN000;EA   open trgt w/extd attrs */
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:361:12: note: previous declaration is here
+  361 |   unsigned dcreate() ;                                                         /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1019:5: warning: use of out-of-scope declaration of 'dclose' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1019 |     dclose(source_handle) ;
+      |     ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:359:12: note: previous declaration is here
+  359 |   unsigned dclose() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1030:14: warning: use of out-of-scope declaration of 'dread' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1030 |     status = dread(source_handle,segment,0,try) ;
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:369:12: note: previous declaration is here
+  369 |   unsigned dread() ;                                                           /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1034:16: warning: use of out-of-scope declaration of 'dwrite' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1034 |       status = dwrite(target_handle,segment,0,try) ;
+      |                ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:372:12: note: previous declaration is here
+  372 |   unsigned dwrite() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1038:9: warning: use of out-of-scope declaration of 'dclose' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1038 |         dclose(target_handle) ;                                                /* RW Close target file */
+      |         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:359:12: note: previous declaration is here
+  359 |   unsigned dclose() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1039:9: warning: use of out-of-scope declaration of 'ddelete' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1039 |         ddelete(filename) ;                                                    /* RW Then delete target file */
+      |         ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:362:12: note: previous declaration is here
+  362 |   unsigned ddelete() ;                                                         /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1061:14: warning: use of out-of-scope declaration of 'dclose' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1061 |     status = dclose(target_handle) ;                                           /* Close target file */
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:359:12: note: previous declaration is here
+  359 |   unsigned dclose() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1070:18: warning: use of out-of-scope declaration of 'dchmod' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1070 |         status = dchmod(target,1) ;                                            /* Reset attributes on target */
+      |                  ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:358:12: note: previous declaration is here
+  358 |   unsigned dchmod() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1084:3: warning: use of out-of-scope declaration of 'dclose' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1084 |   dclose(source_handle) ;
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:359:12: note: previous declaration is here
+  359 |   unsigned dclose() ;                                                          /* ;AN000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1296:20: warning: use of out-of-scope declaration of 'getbyte' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1296 |     t->attribute = getbyte(_psp,0x80+21) ;
+      |                    ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:350:8: note: previous declaration is here
+  350 |   char getbyte() ;                                                             /* ;AC000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1297:20: warning: use of out-of-scope declaration of 'getword' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1297 |     t->time      = getword(_psp,0x80+22) ;
+      |                    ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:375:12: note: previous declaration is here
+  375 |   unsigned getword() ;                                                         /* ;AC000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1299:20: warning: use of out-of-scope declaration of 'getdword' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1299 |     t->size      = getdword(_psp,0x80+26) ;
+      |                    ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:377:8: note: previous declaration is here
+  377 |   long getdword() ;                                                            /* ;AC000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1322:20: warning: use of out-of-scope declaration of 'getbyte' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1322 |     t->attribute = getbyte(_psp,0x80+21) ;
+      |                    ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:350:8: note: previous declaration is here
+  350 |   char getbyte() ;                                                             /* ;AC000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1323:20: warning: use of out-of-scope declaration of 'getword' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1323 |     t->time      = getword(_psp,0x80+22) ;
+      |                    ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:375:12: note: previous declaration is here
+  375 |   unsigned getword() ;                                                         /* ;AC000; forward declaration */
+      |            ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1325:20: warning: use of out-of-scope declaration of 'getdword' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1325 |     t->size      = getdword(_psp,0x80+26) ;
+      |                    ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:377:8: note: previous declaration is here
+  377 |   long getdword() ;                                                            /* ;AC000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1351:14: warning: use of out-of-scope declaration of 'getbyte' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1351 |     *(t+i) = getbyte(_psp,0x80+i) ;
+      |              ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:350:8: note: previous declaration is here
+  350 |   char getbyte() ;                                                             /* ;AC000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1364:5: warning: use of out-of-scope declaration of 'putbyte' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1364 |     putbyte(_psp,0x80+i,*(t+i)) ;
+      |     ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:342:8: note: previous declaration is here
+  342 |   void putbyte() ;                                                             /* ;AC000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1771:26: warning: use of out-of-scope declaration of 'restore' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1771 |     default           :  restore() ;                                           /* ;AN000;M */
+      |                          ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:345:8: note: previous declaration is here
+  345 |   void restore() ;                                                             /* ;AN000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1784:5: warning: use of out-of-scope declaration of 'restore' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1784 |     restore() ;                                                                /* ;AN000;M */
+      |     ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:345:8: note: previous declaration is here
+  345 |   void restore() ;                                                             /* ;AN000; forward declaration */
+      |        ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:1967:3: warning: use of out-of-scope declaration of 'restore' whose type is not compatible with that of an implicit declaration [-Wout-of-scope-function]
+ 1967 |   restore() ;                                                                  /* ;AN006; */
+      |   ^
+/home/dev/src/vibeos/tooling/msdos-wasm/out/overlay/CMD/REPLACE/REPLACE.C:345:8: note: previous declaration is here
+  345 |   void restore() ;                                                             /* ;AN000; forward declaration */
+      |        ^
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+warning: prototype-less function used with conflicting signatures: strcpy
+41 warnings generated.
