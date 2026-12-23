@@ -4,6 +4,7 @@
 // structured Win32 window/control tree snapshots, stdout/stderr, audio PCM,
 // input, WM_COMMAND, WM_TIMER, and VFS RPC).
 
+import type { NtFsLike, NtFsStat } from '../types';
 import type { NtKernel } from '../ntoskrnl';
 import { GuestMemory, PEB_ADDR, TEB_ADDR } from './memory';
 import {
@@ -487,6 +488,334 @@ function yieldMacrotask(): Promise<void> {
 	return new Promise((res) => setTimeout(res, 0));
 }
 
+function createEnoentError(posixPath: string): Error {
+	const err = new Error(`ENOENT: no such file or directory, ${posixPath}`) as Error & { code?: string };
+	err.code = 'ENOENT';
+	return err;
+}
+
+function normalizePosixKey(p: string): string {
+	const norm = p.replace(/\\/g, '/').replace(/\/+/g, '/');
+	if (norm.length > 1 && norm.endsWith('/')) return norm.slice(0, -1).toLowerCase();
+	return (norm.startsWith('/') ? norm : `/${norm}`).toLowerCase();
+}
+
+function normalizePosixDisplay(p: string): string {
+	const norm = p.replace(/\\/g, '/').replace(/\/+/g, '/');
+	if (norm.length > 1 && norm.endsWith('/')) return norm.slice(0, -1);
+	return norm.startsWith('/') ? norm : `/${norm}`;
+}
+
+function parentPosixOf(p: string): string {
+	const idx = p.lastIndexOf('/');
+	return idx > 0 ? p.slice(0, idx) : '/';
+}
+
+function basePosixOf(p: string): string {
+	const idx = p.lastIndexOf('/');
+	return idx >= 0 ? p.slice(idx + 1) : p;
+}
+
+interface BundleOverlayFileEntry {
+	posixPath: string;
+	data: Uint8Array;
+	mtimeMs: number;
+}
+
+interface BundleOverlayDirEntry {
+	name: string;
+	isDirectory: boolean;
+	size: number;
+	mtimeMs: number;
+}
+
+/**
+ * In-memory O(1) read-only overlay for static app bundles placed in front of
+ * the backing NtFsLike (Dusk LiveEncryptedFs / CatalogShadowFs). Mounting
+ * thousands of immutable bundle files runs synchronously in a few milliseconds
+ * without hitting IndexedDB, OPFS, encryption, SHA-256 hashing, or overlay
+ * journal persistence. All guest writes (AppData, logs, cookies, temp files)
+ * pass straight through to the backing FS.
+ */
+export class BundleOverlayFs implements NtFsLike {
+	readonly backing: NtFsLike;
+	private readonly files = new Map<string, BundleOverlayFileEntry>();
+	private readonly dirs = new Map<string, Map<string, BundleOverlayDirEntry>>();
+	private readonly deleted = new Set<string>();
+	private readonly textDecoder = new TextDecoder();
+
+	constructor(backing: NtFsLike) {
+		this.backing = backing;
+	}
+
+	get fileCount(): number {
+		return this.files.size;
+	}
+
+	private ensureDirEntry(posixDir: string, mtimeMs: number): Map<string, BundleOverlayDirEntry> {
+		const display = normalizePosixDisplay(posixDir);
+		const key = display.toLowerCase();
+		let children = this.dirs.get(key);
+		if (!children) {
+			children = new Map();
+			this.dirs.set(key, children);
+			this.deleted.delete(key);
+			if (key !== '/') {
+				const parentDisplay = parentPosixOf(display);
+				const parentChildren = this.ensureDirEntry(parentDisplay, mtimeMs);
+				const name = basePosixOf(display);
+				parentChildren.set(name.toLowerCase(), {
+					name,
+					isDirectory: true,
+					size: 0,
+					mtimeMs,
+				});
+			}
+		}
+		return children;
+	}
+
+	mountBatch(
+		entries: ReadonlyArray<{ path: string; data: Uint8Array }>,
+		dirs: ReadonlyArray<string> = [],
+	): number {
+		const now = Date.now();
+		for (let i = 0; i < dirs.length; i++) {
+			this.ensureDirEntry(dirs[i], now);
+		}
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			const display = normalizePosixDisplay(entry.path);
+			const key = display.toLowerCase();
+			this.deleted.delete(key);
+			this.files.set(key, {
+				posixPath: display,
+				data: entry.data,
+				mtimeMs: now,
+			});
+			const parentDisplay = parentPosixOf(display);
+			const parentChildren = this.ensureDirEntry(parentDisplay, now);
+			const name = basePosixOf(display);
+			parentChildren.set(name.toLowerCase(), {
+				name,
+				isDirectory: false,
+				size: entry.data.byteLength,
+				mtimeMs: now,
+			});
+		}
+		return entries.length;
+	}
+
+	private unshadowForWrite(key: string): void {
+		this.deleted.delete(key);
+		if (this.files.delete(key)) {
+			const parentKey = parentPosixOf(key);
+			const parentChildren = this.dirs.get(parentKey);
+			if (parentChildren) {
+				parentChildren.delete(basePosixOf(key));
+			}
+		}
+	}
+
+	async readFile(path: string): Promise<string> {
+		const key = normalizePosixKey(path);
+		const hit = this.files.get(key);
+		if (hit) return this.textDecoder.decode(hit.data);
+		if (this.deleted.has(key)) throw createEnoentError(path);
+		return this.backing.readFile(path);
+	}
+
+	async readFileBytes(path: string): Promise<Uint8Array> {
+		const key = normalizePosixKey(path);
+		const hit = this.files.get(key);
+		if (hit) return hit.data;
+		if (this.deleted.has(key)) throw createEnoentError(path);
+		return this.backing.readFileBytes(path);
+	}
+
+	async writeFile(path: string, data: string): Promise<void> {
+		this.unshadowForWrite(normalizePosixKey(path));
+		return this.backing.writeFile(path, data);
+	}
+
+	async writeFileBytes(path: string, data: Uint8Array): Promise<void> {
+		this.unshadowForWrite(normalizePosixKey(path));
+		return this.backing.writeFileBytes(path, data);
+	}
+
+	async exists(path: string): Promise<boolean> {
+		const key = normalizePosixKey(path);
+		if (this.files.has(key) || this.dirs.has(key)) return true;
+		if (this.deleted.has(key)) return false;
+		return this.backing.exists(path);
+	}
+
+	async stat(path: string): Promise<NtFsStat> {
+		const key = normalizePosixKey(path);
+		const file = this.files.get(key);
+		if (file) {
+			return {
+				isFile: true,
+				isDirectory: false,
+				size: file.data.byteLength,
+				mtimeMs: file.mtimeMs,
+			};
+		}
+		if (this.dirs.has(key)) {
+			return {
+				isFile: false,
+				isDirectory: true,
+				size: 0,
+				mtimeMs: 0,
+			};
+		}
+		if (this.deleted.has(key)) throw createEnoentError(path);
+		return this.backing.stat(path);
+	}
+
+	async readdir(path: string): Promise<string[]> {
+		const key = normalizePosixKey(path);
+		const overlayDir = this.dirs.get(key);
+		let backingNames: string[] | null = null;
+		if (!this.deleted.has(key)) {
+			try {
+				backingNames = await this.backing.readdir(path);
+			} catch {
+				backingNames = null;
+			}
+		}
+		if (!overlayDir) {
+			if (backingNames !== null) {
+				if (this.deleted.size === 0) return backingNames;
+				const prefix = key === '/' ? '/' : `${key}/`;
+				return backingNames.filter((n) => !this.deleted.has(`${prefix}${n.toLowerCase()}`));
+			}
+			throw createEnoentError(path);
+		}
+		const merged = new Map<string, string>();
+		for (const [lowerName, entry] of overlayDir) {
+			merged.set(lowerName, entry.name);
+		}
+		if (backingNames !== null) {
+			const prefix = key === '/' ? '/' : `${key}/`;
+			for (const name of backingNames) {
+				const lower = name.toLowerCase();
+				if (!merged.has(lower) && !this.deleted.has(`${prefix}${lower}`)) {
+					merged.set(lower, name);
+				}
+			}
+		}
+		return Array.from(merged.values());
+	}
+
+	async listDirWithStats(posixDir: string): Promise<BundleOverlayDirEntry[]> {
+		const key = normalizePosixKey(posixDir);
+		const overlayDir = this.dirs.get(key);
+		const backingAny = this.backing as Partial<{ listDirWithStats(d: string): Promise<BundleOverlayDirEntry[]> }>;
+		let backingEntries: BundleOverlayDirEntry[] | null = null;
+		if (!this.deleted.has(key)) {
+			try {
+				if (typeof backingAny.listDirWithStats === 'function') {
+					backingEntries = await backingAny.listDirWithStats(posixDir);
+				} else {
+					const names = await this.backing.readdir(posixDir);
+					const display = normalizePosixDisplay(posixDir);
+					const sep = display === '/' ? '' : '/';
+					backingEntries = await Promise.all(
+						names.map(async (name) => {
+							try {
+								const st = await this.backing.stat(`${display}${sep}${name}`);
+								return { name, isDirectory: st.isDirectory, size: st.size, mtimeMs: st.mtimeMs ?? 0 };
+							} catch {
+								return { name, isDirectory: false, size: 0, mtimeMs: 0 };
+							}
+						}),
+					);
+				}
+			} catch {
+				backingEntries = null;
+			}
+		}
+		if (!overlayDir) {
+			if (backingEntries !== null) {
+				if (this.deleted.size === 0) return backingEntries;
+				const prefix = key === '/' ? '/' : `${key}/`;
+				return backingEntries.filter((e) => !this.deleted.has(`${prefix}${e.name.toLowerCase()}`));
+			}
+			throw createEnoentError(posixDir);
+		}
+		const merged = new Map<string, BundleOverlayDirEntry>();
+		for (const [lowerName, entry] of overlayDir) {
+			merged.set(lowerName, entry);
+		}
+		if (backingEntries !== null) {
+			const prefix = key === '/' ? '/' : `${key}/`;
+			for (const e of backingEntries) {
+				const lower = e.name.toLowerCase();
+				if (!merged.has(lower) && !this.deleted.has(`${prefix}${lower}`)) {
+					merged.set(lower, e);
+				}
+			}
+		}
+		return Array.from(merged.values());
+	}
+
+	async mkdir(path: string, opts?: { recursive?: boolean }): Promise<void> {
+		this.deleted.delete(normalizePosixKey(path));
+		return this.backing.mkdir(path, opts);
+	}
+
+	async rm(path: string, opts?: { recursive?: boolean }): Promise<void> {
+		const key = normalizePosixKey(path);
+		const hadFile = this.files.delete(key);
+		const hadDir = this.dirs.delete(key);
+		const parentChildren = this.dirs.get(parentPosixOf(key));
+		if (parentChildren) {
+			parentChildren.delete(basePosixOf(key));
+		}
+		if (opts?.recursive) {
+			const prefix = key === '/' ? '/' : `${key}/`;
+			for (const k of this.files.keys()) {
+				if (k.startsWith(prefix)) this.files.delete(k);
+			}
+			for (const k of this.dirs.keys()) {
+				if (k.startsWith(prefix)) this.dirs.delete(k);
+			}
+		}
+		if (hadFile || hadDir) {
+			this.deleted.add(key);
+		}
+		try {
+			await this.backing.rm(path, opts);
+		} catch (err) {
+			if (!hadFile && !hadDir) throw err;
+		}
+	}
+
+	async rename(from: string, to: string): Promise<void> {
+		const fromKey = normalizePosixKey(from);
+		const toKey = normalizePosixKey(to);
+		const hit = this.files.get(fromKey);
+		if (hit) {
+			await this.backing.writeFileBytes(to, hit.data);
+			this.files.delete(fromKey);
+			this.deleted.add(fromKey);
+			this.deleted.delete(toKey);
+			const parentChildren = this.dirs.get(parentPosixOf(fromKey));
+			if (parentChildren) parentChildren.delete(basePosixOf(fromKey));
+			return;
+		}
+		this.deleted.delete(toKey);
+		return this.backing.rename(from, to);
+	}
+
+	clear(): void {
+		this.files.clear();
+		this.dirs.clear();
+		this.deleted.clear();
+	}
+}
+
 export class X86HleKernel {
 	readonly kernel: NtKernel;
 	readonly mem: GuestMemory;
@@ -510,6 +839,8 @@ export class X86HleKernel {
 	readonly win32: Win32HleSubsystem;
 	loadedImage: LoadedPeImage | null = null;
 	readonly mountedBundleFiles = new Map<string, Uint8Array>();
+	private readonly mountedBundleByBase = new Map<string, Uint8Array>();
+	private bundleOverlay: BundleOverlayFs | null = null;
 	private readonly modulePaths = new Map<number, string>();
 	private readonly peb64LdrEntries = new Map<number, number>();
 	// module base -> resources of its en-US\<name>.mui satellite (Vista and later keep string
@@ -748,6 +1079,8 @@ export class X86HleKernel {
 		this.activeStepLoopWake = null;
 		this.timers.clear();
 		this.mountedBundleFiles.clear();
+		this.mountedBundleByBase.clear();
+		this.bundleOverlay?.clear();
 		this.muiResources.clear();
 		this.muiChecked.clear();
 		this.pendingDllMains.length = 0;
@@ -764,6 +1097,15 @@ export class X86HleKernel {
 		this.activeStepLoopWake?.();
 	}
 
+	private setMountedBundleFile(keyLower: string, data: Uint8Array): void {
+		this.mountedBundleFiles.set(keyLower, data);
+		const slash = keyLower.lastIndexOf('/');
+		const base = slash >= 0 ? keyLower.slice(slash + 1) : keyLower;
+		if (base && !this.mountedBundleByBase.has(base)) {
+			this.mountedBundleByBase.set(base, data);
+		}
+	}
+
 	private resolveDllBytesSync(dllName: string): Uint8Array | null {
 		const slashIdx = Math.max(dllName.lastIndexOf('/'), dllName.lastIndexOf('\\'));
 		const base = (slashIdx >= 0 ? dllName.slice(slashIdx + 1) : dllName).trim().toLowerCase();
@@ -772,11 +1114,8 @@ export class X86HleKernel {
 		for (const cand of candidates) {
 			const direct = this.mountedBundleFiles.get(cand);
 			if (direct) return direct;
-			for (const [key, bytes] of this.mountedBundleFiles.entries()) {
-				if (key === cand || key.endsWith(`/${cand}`)) {
-					return bytes;
-				}
-			}
+			const byBase = this.mountedBundleByBase.get(cand);
+			if (byBase) return byBase;
 		}
 		return null;
 	}
@@ -833,7 +1172,7 @@ export class X86HleKernel {
 			try {
 				const resolved = await this.customDllResolver(dllName);
 				if (resolved && resolved.length > 0) {
-					this.mountedBundleFiles.set(base.toLowerCase(), resolved);
+					this.setMountedBundleFile(base.toLowerCase(), resolved);
 					return resolved;
 				}
 			} catch {
@@ -1229,7 +1568,7 @@ export class X86HleKernel {
 						(lowerBase) => this.resolveDllBytesSync(lowerBase) !== null,
 						(dllName) => this.resolveDllBytesAsync(dllName),
 					);
-					for (const [dll, dllBytes] of prefetched.files) this.mountedBundleFiles.set(dll, dllBytes);
+					for (const [dll, dllBytes] of prefetched.files) this.setMountedBundleFile(dll, dllBytes);
 				}
 				const res = this.moduleLoader.loadDll(name, bytes, (dep) => this.resolveDllBytesSync(dep));
 				this.cpu.prefetchAotForPe(bytes, res.module.loadBase);
@@ -1340,7 +1679,7 @@ export class X86HleKernel {
 			const slashIdx = fullPosix.lastIndexOf('/');
 			if (slashIdx > 0) queueDir(fullPosix.slice(0, slashIdx));
 			pendingWrites.push({ path: fullPosix, data });
-			this.mountedBundleFiles.set(rel.toLowerCase(), data);
+			this.setMountedBundleFile(rel.toLowerCase(), data);
 			mountedFiles.push(fullPosix);
 
 			if (rel.toLowerCase() === wantedExeLower || rel.toLowerCase().endsWith(`/${wantedExeLower}`)) {
@@ -1349,25 +1688,21 @@ export class X86HleKernel {
 			}
 		}
 
-		for (const dir of dirsToCreate) {
-			await this.kernel.fs.mkdir(dir, { recursive: true });
-		}
-
-		const WRITE_CONCURRENCY = 64;
-		let writeIdx = 0;
-		const workerCount = Math.min(WRITE_CONCURRENCY, pendingWrites.length);
-		if (workerCount > 0) {
-			const workers: Promise<void>[] = [];
-			for (let w = 0; w < workerCount; w++) {
-				workers.push((async () => {
-					while (writeIdx < pendingWrites.length) {
-						const entry = pendingWrites[writeIdx++];
-						await this.kernel.fs.writeFileBytes(entry.path, entry.data);
-					}
-				})());
+		// Mount static read-only bundle assets into an O(1) in-memory overlay so
+		// large bundles (thousands of files, hundreds of MB) mount in milliseconds
+		// instead of triggering thousands of persistent IndexedDB/OPFS writes,
+		// SHA-256 hashes, and overlay journal flushes. Writable guest paths
+		// (AppData, logs, cookies, temp files) pass through to the backing FS.
+		if (!this.bundleOverlay) {
+			if (this.kernel.fs instanceof BundleOverlayFs) {
+				this.bundleOverlay = this.kernel.fs;
+			} else {
+				const overlay = new BundleOverlayFs(this.kernel.fs);
+				(this.kernel as { fs: NtFsLike }).fs = overlay;
+				this.bundleOverlay = overlay;
 			}
-			await Promise.all(workers);
 		}
+		this.bundleOverlay.mountBatch(pendingWrites, dirsToCreate);
 
 		if (!matchedExeKey) {
 			throw new Error(`Bundle is missing executable "${bundle.exeName}"`);
@@ -1408,7 +1743,7 @@ export class X86HleKernel {
 				(lowerBase) => this.resolveDllBytesSync(lowerBase) !== null,
 				(dllName) => this.resolveDllBytesAsync(dllName),
 			);
-			for (const [name, bytes] of prefetched.files) this.mountedBundleFiles.set(name, bytes);
+			for (const [name, bytes] of prefetched.files) this.setMountedBundleFile(name, bytes);
 		}
 		const loaded = this.loadExe(bundle.exeName, exeBytes, loadOptions);
 		this.modulePaths.set(loaded.loadBase, mounted.exeWinPath);

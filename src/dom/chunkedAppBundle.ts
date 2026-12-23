@@ -100,6 +100,16 @@ export const CHUNKED_APP_BUNDLE_ROUTES: readonly ChunkedBundleRoute[] = Object.f
 const DUMMY_ORIGIN = 'http://vibeos.invalid';
 const DEFAULT_MAX_CONCURRENT_CHUNKS = 6;
 const HEX_DIGITS = '0123456789abcdef';
+export const APP_BUNDLE_CACHE_NAME = 'vibeos-app-bundles-v1';
+
+function toCacheKeyUrl(chunkUrl: string): string {
+	try {
+		const base = typeof globalThis.location?.href === 'string' ? globalThis.location.href : DUMMY_ORIGIN;
+		return new URL(chunkUrl, base).href;
+	} catch {
+		return chunkUrl;
+	}
+}
 
 interface LoadedManifest {
 	manifest: ChunkedBundleManifest;
@@ -265,6 +275,16 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 	const fileInFlight = new Map<string, Promise<Uint8Array>>();
 	const chunkInFlight = new Map<string, Promise<Uint8Array>>();
 	const urlMatchCache = new Map<string, MatchedChunkedBundleUrl | null>();
+	let chunkCachePromise: Promise<Cache | null> | null = null;
+
+	const openChunkCache = (): Promise<Cache | null> => {
+		if (chunkCachePromise) return chunkCachePromise;
+		if (typeof caches === 'undefined' || caches === null || typeof caches.open !== 'function') {
+			return Promise.resolve(null);
+		}
+		chunkCachePromise = caches.open(APP_BUNDLE_CACHE_NAME).catch(() => null);
+		return chunkCachePromise;
+	};
 
 	const matchUrl = (url: string): MatchedChunkedBundleUrl | null => {
 		const cached = urlMatchCache.get(url);
@@ -302,6 +322,23 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 		if (inFlight) return inFlight;
 
 		const pending = (async (): Promise<Uint8Array> => {
+			const cache = await openChunkCache();
+			const cacheKey = cache ? toCacheKeyUrl(chunkUrl) : '';
+			if (cache) {
+				try {
+					const cachedRes = await cache.match(cacheKey);
+					if (cachedRes) {
+						const cachedBytes = new Uint8Array(await cachedRes.arrayBuffer());
+						if (cachedBytes.byteLength === expectedSize) {
+							return cachedBytes;
+						}
+						void cache.delete(cacheKey).catch(() => {});
+					}
+				} catch {
+					// Ignore CacheStorage read errors and fall through to network fetch.
+				}
+			}
+
 			const res = await fetchImpl(chunkUrl);
 			if (!res.ok) {
 				throw new Error(`HTTP ${res.status} ${res.statusText || ''} fetching chunk ${chunkUrl}`.trim());
@@ -317,6 +354,23 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 				throw new Error(
 					`Chunk SHA-256 mismatch for ${chunkUrl}: expected ${expectedHash.toLowerCase()}, got ${actualHash}`,
 				);
+			}
+
+			if (cache) {
+				const bodyCopy = new Uint8Array(bytes.byteLength);
+				bodyCopy.set(bytes);
+				void cache
+					.put(
+						cacheKey,
+						new Response(bodyCopy, {
+							status: 200,
+							headers: {
+								'Content-Type': 'application/octet-stream',
+								'Cache-Control': 'public, max-age=31536000, immutable',
+							},
+						}),
+					)
+					.catch(() => {});
 			}
 			return bytes;
 		})().finally(() => {
@@ -480,6 +534,7 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 			fileInFlight.clear();
 			chunkInFlight.clear();
 			urlMatchCache.clear();
+			chunkCachePromise = null;
 		},
 	};
 }

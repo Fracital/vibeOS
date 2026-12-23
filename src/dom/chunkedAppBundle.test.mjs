@@ -204,3 +204,78 @@ test('createChunkedBundleResolver reports chunk download progress via onProgress
 	assert.equal(events[2].totalBytes, 24);
 	assert.equal(events[2].chunksDone, 3);
 });
+
+test('createChunkedBundleResolver caches immutable chunks in CacheStorage and handles corrupt size eviction', async () => {
+	const payload = new Uint8Array(20);
+	for (let i = 0; i < payload.length; i++) payload[i] = (i * 13 + 7) & 0xff;
+	const { manifest, chunks } = makeFixtureBundle({ 'RobloxStudioBeta.exe': payload }, { chunkSize: 10 });
+
+	const store = new Map();
+	const openedCaches = [];
+	const mockCache = {
+		async match(key) {
+			const entry = store.get(String(key));
+			return entry ? entry.clone() : undefined;
+		},
+		async put(key, response) {
+			store.set(String(key), response.clone());
+		},
+		async delete(key) {
+			return store.delete(String(key));
+		},
+	};
+	const origCaches = globalThis.caches;
+	Object.defineProperty(globalThis, 'caches', {
+		configurable: true,
+		value: {
+			async open(name) {
+				openedCaches.push(name);
+				return mockCache;
+			},
+		},
+	});
+
+	try {
+		let chunkFetches = 0;
+		const fetchImpl = async (url) => {
+			if (url === '/app-bundles/roblox-studio/manifest.json') {
+				return new Response(JSON.stringify(manifest), { status: 200 });
+			}
+			const m = /^\/app-bundles\/roblox-studio\/chunks\/([0-9a-f]{64})\.bin$/.exec(String(url));
+			if (m && chunks.has(m[1])) {
+				chunkFetches += 1;
+				return new Response(chunks.get(m[1]), { status: 200 });
+			}
+			return new Response(null, { status: 404 });
+		};
+
+		const resolver1 = createChunkedBundleResolver({ fetchImpl });
+		const first = await resolver1.resolveUrl('/roblox-studio/RobloxStudioBeta.exe');
+		assert.deepEqual(first, payload);
+		assert.equal(chunkFetches, 2);
+		assert.deepEqual(openedCaches, ['vibeos-app-bundles-v1']);
+		// Wait a microtask for fire-and-forget cache.put writes to settle.
+		await new Promise((r) => setTimeout(r, 10));
+		assert.equal(store.size, 2);
+
+		// Second fresh resolver (simulating page reload) serves both chunks from CacheStorage.
+		const resolver2 = createChunkedBundleResolver({ fetchImpl });
+		const second = await resolver2.resolveUrl('/roblox-studio/RobloxStudioBeta.exe');
+		assert.deepEqual(second, payload);
+		assert.equal(chunkFetches, 2);
+
+		// Corrupt one cached chunk's size and confirm eviction + refetch.
+		const firstKey = store.keys().next().value;
+		store.set(firstKey, new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+		const resolver3 = createChunkedBundleResolver({ fetchImpl });
+		const third = await resolver3.resolveUrl('/roblox-studio/RobloxStudioBeta.exe');
+		assert.deepEqual(third, payload);
+		assert.equal(chunkFetches, 3);
+	} finally {
+		if (origCaches === undefined) {
+			delete globalThis.caches;
+		} else {
+			Object.defineProperty(globalThis, 'caches', { configurable: true, value: origCaches });
+		}
+	}
+});

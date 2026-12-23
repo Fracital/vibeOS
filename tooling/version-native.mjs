@@ -75,7 +75,11 @@ try {
 		const re = /<script\s+type=(?:"application\/json"|application\/json)\s+id=(?:"vibeos-native-pointer"|vibeos-native-pointer)>[^<]*<\/script>/;
 		const replacement = `<script type=application/json id=vibeos-native-pointer>{"base":"/native/v/${version}/"}</script>`;
 		let rewritten = re.test(html) ? html.replace(re, replacement) : html;
+		// Also rewrite any previously stamped /native/v/<16-hex>/ URL so re-running
+		// version-native.mjs on an already-stamped index.html never leaves stale
+		// preload hashes behind (e.g. apps-catalog.json pointing at an older build).
 		rewritten = rewritten.replaceAll('/native/session/', `/native/v/${version}/`);
+		rewritten = rewritten.replace(/\/native\/v\/[0-9a-f]{16}\//g, `/native/v/${version}/`);
 		if(rewritten !== html){
 			await writeFile(indexPath, rewritten);
 			console.log(`version-native: stamped /native/v/${version}/ into index.html`);
