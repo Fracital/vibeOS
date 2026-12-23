@@ -898,7 +898,7 @@ test('12. X64WasmJit asyncCompile installs hot blocks via WebAssembly.instantiat
 	assert.equal(syncModuleCalls, 0, 'X64 asyncCompile must not call synchronous WebAssembly.Module');
 	assert.equal(cpu.regs[REG_RAX], 22n);
 
-	await new Promise((r) => setTimeout(r, 25));
+	await cpu.jit.waitForPendingCompiles();
 	assert.ok(cpu.jit.stats.compiledBlocks >= 1, 'async compiled x64 block should be installed');
 
 	cpu.halted = false;
@@ -915,7 +915,7 @@ test('12. X64WasmJit asyncCompile installs hot blocks via WebAssembly.instantiat
 	cpu.rip = 0x10000n;
 	cpu.run(10);
 	cpu.jit.clearCache();
-	await new Promise((r) => setTimeout(r, 25));
+	await cpu.jit.waitForPendingCompiles();
 	assert.equal(cpu.jit.stats.compiledBlocks, beforeCount, 'stale x64 async compile must be discarded after clearCache');
 });
 

@@ -1,0 +1,15 @@
+[package]
+name = "vibe-sess"
+version = "0.1.0"
+description = "The vibeOS session service: a loopback HTTP front end for the vibeBox daemon, with a bearer token, per-session leases, a devbox job queue, and a machine readable tool catalogue"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vibe-sess"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

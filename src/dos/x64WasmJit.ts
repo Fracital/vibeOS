@@ -2923,6 +2923,7 @@ export class X64WasmJit {
 	private burstCompileMs = 0;
 	private readonly pendingCompilesK = new Set<number>();
 	private readonly pendingCompilesU = new Set<number>();
+	private readonly pendingCompilePromises = new Set<Promise<void>>();
 	private readonly warmQueueK: WarmCompileCandidate[] = [];
 	private readonly warmQueueU: WarmCompileCandidate[] = [];
 	private readonly warmQueuedK = new Set<number>();
@@ -3287,6 +3288,13 @@ export class X64WasmJit {
 			}
 			this.dispatchIdx.fill(0);
 			this.stats.cacheFlushes++;
+		}
+	}
+
+	// Wait for all in-flight async WebAssembly.instantiate compiles to settle.
+	async waitForPendingCompiles(): Promise<void> {
+		while (this.pendingCompilePromises.size > 0) {
+			await Promise.all(Array.from(this.pendingCompilePromises));
 		}
 	}
 
@@ -5009,9 +5017,9 @@ export class X64WasmJit {
 			if (asyncInstall) {
 				const pendingSet = asyncInstall.isUser ? this.pendingCompilesU : this.pendingCompilesK;
 				pendingSet.add(asyncInstall.paddrNum);
-				WebAssembly.instantiate(bytes as unknown as BufferSource, imports)
+				const compilePromise: Promise<void> = WebAssembly.instantiate(bytes as unknown as BufferSource, imports)
 					.then((res) => {
-						pendingSet.delete(asyncInstall.paddrNum);
+						if (this.cacheGen === asyncInstall.gen) pendingSet.delete(asyncInstall.paddrNum);
 						this.coherency.storeSharedModule(
 							{
 								physStart,
@@ -5051,8 +5059,12 @@ export class X64WasmJit {
 						this.installCompiledBlock(compiled, asyncInstall.paddrNum, asyncInstall.physPage, asyncInstall.fastSlot);
 					})
 					.catch(() => {
-						pendingSet.delete(asyncInstall.paddrNum);
+						if (this.cacheGen === asyncInstall.gen) pendingSet.delete(asyncInstall.paddrNum);
+					})
+					.finally(() => {
+						this.pendingCompilePromises.delete(compilePromise);
 					});
+				this.pendingCompilePromises.add(compilePromise);
 				return null;
 			}
 			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
