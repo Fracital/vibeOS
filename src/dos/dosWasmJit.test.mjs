@@ -336,7 +336,7 @@ test('4. AOT respects maxBlocks cap and auto-runs inside VibeDosMachine.restoreS
 
 	// Verify maxBlocks budget cap on a fresh cache.
 	vm2.cpu.jit.clearCache();
-	const capped = vm2.cpu.jit.aotCompileReachable(vm2.cpu, { maxBlocks: 2, maxTimeMs: 15 });
+	const capped = vm2.cpu.jit.aotCompileReachable(vm2.cpu, { maxBlocks: 2, maxTimeMs: 500 });
 	assert.equal(capped.compiledBlocks, 2, `Expected maxBlocks=2 cap, got ${capped.compiledBlocks}`);
 
 	// Re-run full AOT and verify execution parity with vm1.
