@@ -1400,7 +1400,7 @@ test('17. DosWasmJit asyncCompile installs hot blocks via WebAssembly.instantiat
 	assert.equal(cpu.regs[0] >>> 0, 12);
 
 	// Wait for background WebAssembly.instantiate promise to install the block.
-	await new Promise((r) => setTimeout(r, 25));
+	await cpu.jit.waitForPendingCompiles();
 	assert.ok(cpu.jit.stats.compiledBlocks >= 1, 'async compiled block should be installed in cache');
 
 	// Next execution hits the installed WASM JIT block directly.
@@ -1422,7 +1422,7 @@ test('17. DosWasmJit asyncCompile installs hot blocks via WebAssembly.instantiat
 	mem.write32(0x40000, 0x26010);
 	cpu.run(10);
 	cpu.jit.clearCache();
-	await new Promise((r) => setTimeout(r, 25));
+	await cpu.jit.waitForPendingCompiles();
 	assert.equal(cpu.jit.stats.compiledBlocks, beforeCount, 'stale async compile must be discarded after clearCache');
 });
 

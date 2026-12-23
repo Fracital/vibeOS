@@ -3448,6 +3448,7 @@ export class DosWasmJit {
 	private readonly uncompilable = new Set<number>();
 	private readonly uncompilableByPage = new Map<number, Set<number>>();
 	private readonly pendingCompiles = new Set<number>();
+	private readonly pendingCompilePromises = new Set<Promise<void>>();
 
 	private readonly bodyScratch = new Uint8Array(65536);
 	private readonly fullScratch = new Uint8Array(65536);
@@ -3832,6 +3833,12 @@ export class DosWasmJit {
 			this.memory.jitCodePages[pageIdx] = 0;
 		}
 		this.coldSkipRem = 0;
+	}
+
+	async waitForPendingCompiles(): Promise<void> {
+		while (this.pendingCompilePromises.size > 0) {
+			await Promise.allSettled([...this.pendingCompilePromises]);
+		}
 	}
 
 	clearCache(): void {
@@ -5260,9 +5267,11 @@ export class DosWasmJit {
 			? (emitted.isUser ? this.pagedUserImports : this.pagedImports)
 			: this.physImports;
 		this.pendingCompiles.add(key);
-		WebAssembly.instantiate(bytes as unknown as BufferSource, imports)
+		const promise = WebAssembly.instantiate(bytes as unknown as BufferSource, imports)
 			.then((result) => {
-				this.pendingCompiles.delete(key);
+				if (this.cacheGen === gen) {
+					this.pendingCompiles.delete(key);
+				}
 				if (!this.enabled || this.cacheGen !== gen || this.memory.smcVersion !== smcVer || this.blocks.has(key)) {
 					return;
 				}
@@ -5311,8 +5320,14 @@ export class DosWasmJit {
 				this.stats.compiledBlocks++;
 			})
 			.catch(() => {
-				this.pendingCompiles.delete(key);
+				if (this.cacheGen === gen) {
+					this.pendingCompiles.delete(key);
+				}
+			})
+			.finally(() => {
+				this.pendingCompilePromises.delete(promise);
 			});
+		this.pendingCompilePromises.add(promise);
 	}
 
 	private instantiateEmittedBatch(
