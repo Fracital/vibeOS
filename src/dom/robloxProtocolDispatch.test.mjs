@@ -66,6 +66,14 @@ test('matchWin32ProtocolApp matches single-slash and double-slash Roblox Studio 
 		{ appId: 'roblox-studio', uri: 'roblox-studio-auth://callback?code=abc123' },
 	);
 	assert.deepEqual(
+		matchWin32ProtocolApp('roblox-studio-auth-in:/?code=abc123&state=xyz789'),
+		{ appId: 'roblox-studio', uri: 'roblox-studio-auth-in:/?code=abc123&state=xyz789' },
+	);
+	assert.deepEqual(
+		matchWin32ProtocolApp('roblox-studio-auth-in://callback?code=abc123&state=xyz789'),
+		{ appId: 'roblox-studio', uri: 'roblox-studio-auth-in://callback?code=abc123&state=xyz789' },
+	);
+	assert.deepEqual(
 		matchWin32ProtocolApp('"ROBLOX-STUDIO:/launch?placeId=1"'),
 		{ appId: 'roblox-studio', uri: 'ROBLOX-STUDIO:/launch?placeId=1' },
 	);

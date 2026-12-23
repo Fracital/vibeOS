@@ -375,7 +375,7 @@ test('main-thread win32Runner and worker hleSessionWorker await OS WASM init at 
 	assert.match(runnerSrc, /async function createMainThreadHleKernel\([\s\S]*?await ensureOsWasmModulesInitialized\(\);[\s\S]*?return new X86HleKernel\(options\);/);
 
 	const factoryCalls = runnerSrc.match(/await\s+createMainThreadHleKernel\s*\(/g) ?? [];
-	assert.equal(factoryCalls.length, 7, 'all 7 main-thread X86HleKernel call sites must go through createMainThreadHleKernel');
+	assert.equal(factoryCalls.length, 8, 'all 8 main-thread X86HleKernel call sites must go through createMainThreadHleKernel');
 
 	const workerSrc = readFileSync(`${repoRoot}src/nt/x86hle/hleSessionWorker.ts`, 'utf8');
 	assert.match(workerSrc, /const osWasmReady = ensureOsWasmModulesInitialized\(\);[\s\S]*?await osWasmReady;[\s\S]*?new X86HleKernel\(/);

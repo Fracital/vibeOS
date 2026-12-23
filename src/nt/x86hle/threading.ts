@@ -358,7 +358,7 @@ interface ManagedSemaphore {
 	futexSlot: number;
 }
 
-type ManagedSyncObject = ManagedEvent | ManagedMutex | ManagedSemaphore;
+export type ManagedSyncObject = ManagedEvent | ManagedMutex | ManagedSemaphore;
 
 export interface WorkerLike {
 	postMessage(message: unknown, transfer?: Transferable[]): void;

@@ -171,3 +171,68 @@ test('VerifyVersionInfoW handles lexicographical SP/build checks under win11 and
 	assert.equal(await callApi('kernel32.dll', 'WaitForMultipleObjectsEx', [0, handleBuf, 1, 60000, 0]), 0);
 	assert.equal(await callApi('kernel32.dll', 'WaitForMultipleObjects', [0, 0, 1, 60000]), 0xffff_ffff);
 });
+
+test('owned top-level window keeps screen origin (0, 0) instead of inheriting owner border offset', async () => {
+	const { mem, callApi } = await createSubsystem({ compatProfile: 'win11' });
+
+	const writeWide = (str) => {
+		const ptr = mem.heapAlloc((str.length + 1) * 2, true);
+		for (let i = 0; i < str.length; i++) mem.writeU16(ptr + i * 2, str.charCodeAt(i));
+		return ptr;
+	};
+
+	const WS_VISIBLE = 0x1000_0000;
+	const WS_POPUP = 0x8000_0000;
+	const WS_BORDER = 0x0080_0000;
+	const WS_CHILD = 0x4000_0000;
+
+	const cls = writeWide('STATIC');
+	const title = writeWide('');
+
+	// Owner window at (0, 0) with 1px WS_BORDER (outer 1024x708, client 1022x706 at screen (1, 1)).
+	const owner = await callApi('user32.dll', 'CreateWindowExW', [
+		0, cls, title, (WS_POPUP | WS_BORDER | WS_VISIBLE) >>> 0,
+		0, 0, 1024, 708, 0, 0, 0, 0,
+	]);
+	assert.ok(owner !== 0);
+
+	// Owned top-level window (non-WS_CHILD) with owner passed as hWndParent.
+	const ownedPopup = await callApi('user32.dll', 'CreateWindowExW', [
+		0, cls, title, (WS_POPUP | WS_VISIBLE) >>> 0,
+		0, 0, 1022, 706, owner, 0, 0, 0,
+	]);
+	assert.ok(ownedPopup !== 0);
+	assert.equal(await callApi('user32.dll', 'SetWindowPos', [ownedPopup, 0, 0, 0, 1022, 706, 0x0004]), 1);
+
+	const rc = mem.heapAlloc(16, true);
+	assert.equal(await callApi('user32.dll', 'GetWindowRect', [ownedPopup, rc]), 1);
+	assert.equal(mem.readI32(rc + 0), 0);
+	assert.equal(mem.readI32(rc + 4), 0);
+	assert.equal(mem.readI32(rc + 8), 1022);
+	assert.equal(mem.readI32(rc + 12), 706);
+
+	// Real WS_CHILD window still positions relative to parent client origin (1, 1).
+	const child = await callApi('user32.dll', 'CreateWindowExW', [
+		0, cls, title, (WS_CHILD | WS_VISIBLE) >>> 0,
+		0, 0, 1022, 706, owner, 0, 0, 0,
+	]);
+	assert.ok(child !== 0);
+	assert.equal(await callApi('user32.dll', 'GetWindowRect', [child, rc]), 1);
+	assert.equal(mem.readI32(rc + 0), 1);
+	assert.equal(mem.readI32(rc + 4), 1);
+	assert.equal(mem.readI32(rc + 8), 1023);
+	assert.equal(mem.readI32(rc + 12), 707);
+
+	// Owned top-level window with WS_BORDER also computes its own NC insets on SetWindowPos.
+	const ownedBordered = await callApi('user32.dll', 'CreateWindowExW', [
+		0, cls, title, (WS_POPUP | WS_BORDER | WS_VISIBLE) >>> 0,
+		0, 0, 200, 100, owner, 0, 0, 0,
+	]);
+	assert.ok(ownedBordered !== 0);
+	assert.equal(await callApi('user32.dll', 'SetWindowPos', [ownedBordered, 0, 0, 0, 200, 100, 0x0004]), 1);
+	assert.equal(await callApi('user32.dll', 'GetWindowRect', [ownedBordered, rc]), 1);
+	assert.equal(mem.readI32(rc + 0), 0);
+	assert.equal(mem.readI32(rc + 4), 0);
+	assert.equal(mem.readI32(rc + 8), 200);
+	assert.equal(mem.readI32(rc + 12), 100);
+});

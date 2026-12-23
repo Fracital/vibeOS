@@ -410,6 +410,20 @@ export const INTERACTIVE_STEADY_MAX_WALL_MS = 14;
 export const INTERACTIVE_STEADY_MAX_INSNS_PER_FRAME = 8_000_000;
 export const INTERACTIVE_BOOT_MAX_WALL_MS = 250;
 export const INTERACTIVE_BOOT_MAX_INSNS_PER_FRAME = 20_000_000;
+export const INTERACTIVE_SPLASH_MAX_WALL_MS = 100;
+export const SPLASH_WINDOW_MAX_WIDTH = 640;
+export const SPLASH_WINDOW_MAX_HEIGHT = 360;
+
+export function isLikelySplashWindow(w: { visible: boolean; parentHwnd: number; width: number; height: number }): boolean {
+	return (
+		w.visible &&
+		w.parentHwnd === 0 &&
+		w.width > 0 &&
+		w.height > 0 &&
+		w.width <= SPLASH_WINDOW_MAX_WIDTH &&
+		w.height <= SPLASH_WINDOW_MAX_HEIGHT
+	);
+}
 
 export interface InteractiveBootConfig {
 	jitTiering: 'aot-first' | 'eager';
@@ -2250,14 +2264,33 @@ export class X86HleKernel {
 			this.win32
 				.getAllWindows()
 				.some((w) => w.visible && w.parentHwnd === 0 && w.width > 0 && w.height > 0);
-		const isBootBudgetActive = (): boolean =>
-			(bootMaxWallMs !== undefined || bootMaxPerFrame !== undefined) && !hasVisibleTopLevelWindow();
+		const isLargeBootImage = (): boolean =>
+			(this.loadedImage?.sizeOfImage ?? 0) >= LARGE_PE_IMAGE_BYTES;
+		// Large C++ binaries (e.g. Qt5/Roblox Studio) display a compact splash screen
+		// (600x300) long before MainWindow or Login finishes initializing. Keep yielding
+		// via macrotask with a 100ms slice while only a splash window is visible, then
+		// drop to the 14ms rAF budget once a real non-splash window opens.
+		const hasVisibleMainWindow = (): boolean =>
+			this.win32.getAllWindows().some((w) => {
+				if (!w.visible || w.parentHwnd !== 0 || w.width <= 0 || w.height <= 0) return false;
+				return isLargeBootImage() ? !isLikelySplashWindow(w) : true;
+			});
+		const getBootBudgetPhase = (): 'cold' | 'splash' | 'steady' => {
+			if (bootMaxWallMs === undefined && bootMaxPerFrame === undefined) return 'steady';
+			if (hasVisibleMainWindow()) return 'steady';
+			return hasVisibleTopLevelWindow() && isLargeBootImage() ? 'splash' : 'cold';
+		};
 		let running = true;
 		let tickInFlight = false;
 		let wakeQueued = false;
 		let wakeMicrotaskQueued = false;
 		let consecutiveIdleFrames = 0;
 		let totalSteps = 0;
+		let frameCount = 0;
+		const loopStartMs = performance.now();
+		let lastTelemetryMs = loopStartMs;
+		let lastTelemetryInsns = this.x64Cpu ? this.x64Cpu.instructionCount : this.cpu.instructionCount;
+		let currentMips = 0;
 		let rafId: number | null = null;
 		let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
@@ -2296,10 +2329,10 @@ export class X86HleKernel {
 					return;
 				}
 			}
-			// During pre-window cold boot with a boosted wall budget, yield via macrotask
-			// instead of waiting on a 16.67 ms vsync callback that stalls in headless or
-			// backgrounded tabs; return to rAF once the first visible top-level window opens.
-			if (bootMaxWallMs !== undefined && bootMaxWallMs > maxWallMs && !hasVisibleTopLevelWindow()) {
+			// During pre-window cold boot or large-image splash startup with a boosted wall
+			// budget, yield via macrotask instead of waiting on a 16.67 ms vsync callback
+			// that stalls in headless or backgrounded tabs; return to rAF once a real window opens.
+			if (bootMaxWallMs !== undefined && bootMaxWallMs > maxWallMs && getBootBudgetPhase() !== 'steady') {
 				yieldThenTick();
 				return;
 			}
@@ -2406,13 +2439,42 @@ export class X86HleKernel {
 			tickInFlight = true;
 			wakeQueued = false;
 			try {
-				const booting = isBootBudgetActive();
+				const bootPhase = getBootBudgetPhase();
 				const frameMaxPerFrame =
-					booting && bootMaxPerFrame !== undefined ? Math.max(maxPerFrame, bootMaxPerFrame) : maxPerFrame;
+					bootPhase !== 'steady' && bootMaxPerFrame !== undefined ? Math.max(maxPerFrame, bootMaxPerFrame) : maxPerFrame;
 				const frameMaxWallMs =
-					booting && bootMaxWallMs !== undefined ? Math.max(maxWallMs, bootMaxWallMs) : maxWallMs;
+					bootPhase === 'cold' && bootMaxWallMs !== undefined
+						? Math.max(maxWallMs, bootMaxWallMs)
+						: bootPhase === 'splash' && bootMaxWallMs !== undefined
+							? Math.max(maxWallMs, Math.min(bootMaxWallMs, INTERACTIVE_SPLASH_MAX_WALL_MS))
+							: maxWallMs;
 				const frame = await this.runFrame(frameMaxPerFrame, frameMaxWallMs);
 				totalSteps += frame.steps;
+				frameCount++;
+				const nowMs = performance.now();
+				if (nowMs - lastTelemetryMs >= 1000) {
+					const dtSec = (nowMs - lastTelemetryMs) / 1000;
+					currentMips = dtSec > 0 ? ((frame.instructions - lastTelemetryInsns) / 1e6) / dtSec : 0;
+					lastTelemetryMs = nowMs;
+					lastTelemetryInsns = frame.instructions;
+				}
+				const g = globalThis as { __vibeWin32Debug?: Record<string, unknown> };
+				g.__vibeWin32Debug = {
+					frame: frameCount,
+					totalInsns: frame.instructions,
+					mips: Number(currentMips.toFixed(2)),
+					bootPhase,
+					frameMaxWallMs,
+					waitingForMessage: this.win32.waitingForMessage,
+					jsJitEnabled: this.cpu.jitEnabled,
+					jsJitPending: this.cpu.jit.pendingCompiles,
+					wasmJitActive: this.jit !== null,
+					wasmJitPending: this.jit?.pendingCompiles ?? 0,
+					windows: this.win32
+						.getAllWindows()
+						.filter((w) => w.visible && w.parentHwnd === 0)
+						.map((w) => ({ hwnd: w.hwnd, title: w.text, cls: w.className, w: w.width, h: w.height })),
+				};
 				if (this.win32.waitingForMessage && frame.dirtyWindows.length === 0) {
 					consecutiveIdleFrames = Math.min(consecutiveIdleFrames + 1, 100);
 				} else {

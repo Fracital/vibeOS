@@ -21,6 +21,7 @@ const {
 	getInteractiveBootConfig,
 	INTERACTIVE_BOOT_MAX_INSNS_PER_FRAME,
 	INTERACTIVE_BOOT_MAX_WALL_MS,
+	INTERACTIVE_SPLASH_MAX_WALL_MS,
 	INTERACTIVE_STEADY_MAX_WALL_MS,
 	LARGE_PE_IMAGE_BYTES,
 	X86HleKernel,
@@ -122,4 +123,43 @@ test('X86HleKernel.stepLoop uses boot budget until a visible non-empty top-level
 	assert.equal(calls.length, 2);
 	assert.deepEqual(calls[0], { maxInsns: 20_000_000, maxWallMs: 250 });
 	assert.deepEqual(calls[1], { maxInsns: 8_000_000, maxWallMs: 14 });
+});
+
+test('X86HleKernel.stepLoop keeps boosted splash budget on large PE32 images until a main window opens', async () => {
+	const hle = new X86HleKernel({ kernel: new NtKernel(createEmptyMemoryFs()), jitTiering: 'eager' });
+	hle.loadedImage = { sizeOfImage: 95 * 1024 * 1024 };
+	const calls = [];
+	let currentWindows = [];
+	hle.win32.getAllWindows = () => currentWindows;
+	hle.getNextIdleDelayMs = () => -1;
+	let loopHandle;
+	await new Promise((resolve) => {
+		hle.runFrame = async (maxInsns, maxWallMs) => {
+			calls.push({ maxInsns, maxWallMs });
+			if (calls.length === 1) {
+				// Splash window (600x300) must stay in boosted splash phase on large images.
+				currentWindows = [{ visible: true, parentHwnd: 0, width: 600, height: 300 }];
+			} else if (calls.length === 2) {
+				// Main IDE / Login window (> 640x360) transitions to steady 14ms rAF budget.
+				currentWindows = [...currentWindows, { visible: true, parentHwnd: 0, width: 800, height: 600 }];
+			} else if (calls.length === 3) {
+				loopHandle?.stop();
+				resolve();
+			}
+			return { steps: 1, instructions: calls.length, exited: false, exitCode: 0, halted: false, dirtyWindows: [] };
+		};
+		loopHandle = hle.stepLoop({
+			maxInstructionsPerFrame: 8_000_000,
+			maxWallMs: 14,
+			bootMaxInstructionsPerFrame: 20_000_000,
+			bootMaxWallMs: 250,
+			frameIntervalMs: 16,
+		});
+	});
+	hle.dispose();
+
+	assert.equal(calls.length, 3);
+	assert.deepEqual(calls[0], { maxInsns: 20_000_000, maxWallMs: INTERACTIVE_BOOT_MAX_WALL_MS });
+	assert.deepEqual(calls[1], { maxInsns: 20_000_000, maxWallMs: INTERACTIVE_SPLASH_MAX_WALL_MS });
+	assert.deepEqual(calls[2], { maxInsns: 8_000_000, maxWallMs: INTERACTIVE_STEADY_MAX_WALL_MS });
 });

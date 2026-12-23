@@ -32,11 +32,18 @@ import {
 import { getPeStubRegistry } from '../nt/peStubPack';
 import { fetchWithAppBundle, loadAppBundleIndex, openAppBundle } from '../nt/appBundles';
 import {
+	APP_BUNDLE_CACHE_NAME,
 	defaultChunkedBundleResolver,
 	matchChunkedBundleUrl,
 	resolveChunkedBundleAsset,
 	type ChunkedBundleProgress,
 } from './chunkedAppBundle';
+import {
+	decodeHleSnapshot,
+	restoreX86HleSnapshot,
+	type HleSnapshot,
+	type HleSnapshotManifest,
+} from '../nt/x86hle/hleSnapshot';
 import { defaultAotWasmLoader } from '../nt/x86hle/aotWasmLoader';
 import { resetExplorerDllState } from '../nt/x86hle/explorerDlls';
 import {
@@ -1401,7 +1408,7 @@ export function matchWin32ProtocolApp(
 		trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
 			? trimmed.slice(1, -1).trim()
 			: trimmed;
-	if (/^roblox-studio-auth:\/+/i.test(unquoted) || /^roblox-studio:\/+/i.test(unquoted)) {
+	if (/^roblox-studio-auth(?:-in)?:\/+/i.test(unquoted) || /^roblox-studio:\/+/i.test(unquoted)) {
 		return { appId: 'roblox-studio', uri: unquoted };
 	}
 	if (/^roblox-player:\/+/i.test(unquoted)) {
@@ -3167,12 +3174,15 @@ function createHostWindowSync(
 	ensureWin32RunnerControlStyles();
 
 	const measureFrameChrome = (): { frameW: number; frameH: number } => {
-		const outerW = win.element.offsetWidth;
-		const outerH = win.element.offsetHeight;
-		const innerW = stage.clientWidth > 0 ? stage.clientWidth : win.content.clientWidth;
-		const innerH = stage.clientHeight > 0 ? stage.clientHeight : win.content.clientHeight;
-		const frameW = outerW > innerW && innerW > 0 ? outerW - innerW : 2;
-		const frameH = outerH > innerH && innerH > 0 ? outerH - innerH : 32;
+		const outerRect = win.element.getBoundingClientRect();
+		const innerEl = stage.clientWidth > 0 ? stage : win.content;
+		const innerRect = innerEl.getBoundingClientRect();
+		const outerW = outerRect.width > 0 ? outerRect.width : win.element.offsetWidth;
+		const outerH = outerRect.height > 0 ? outerRect.height : win.element.offsetHeight;
+		const innerW = innerRect.width > 0 ? innerRect.width : innerEl.clientWidth;
+		const innerH = innerRect.height > 0 ? innerRect.height : innerEl.clientHeight;
+		const frameW = outerW > innerW && innerW > 0 ? Math.round(outerW - innerW) : 2;
+		const frameH = outerH > innerH && innerH > 0 ? Math.round(outerH - innerH) : 32;
 		return { frameW, frameH };
 	};
 
@@ -3248,7 +3258,8 @@ function createHostWindowSync(
 
 			const rawClientW = Math.max(1, Math.round(primary.clientRect.right - primary.clientRect.left));
 			const rawClientH = Math.max(1, Math.round(primary.clientRect.bottom - primary.clientRect.top));
-			const menuBarH = primary.menu && primary.menu.items.length > 0 ? 19 : 0;
+			const measuredMenuBarH = getRenderer()?.getPrimaryMenuBarHeight() ?? 0;
+			const menuBarH = primary.menu && primary.menu.items.length > 0 ? (measuredMenuBarH > 0 ? measuredMenuBarH : 19) : 0;
 			const isThickFrame = (primary.style & WS_THICKFRAME) !== 0;
 			const isPureCanvas = primary.children.length === 0;
 			let clientW = rawClientW;
@@ -3501,9 +3512,11 @@ function mountWin32ConhostView(options: {
 		const availW = Math.max(160, Math.floor(rect.width - padX));
 		const availH = Math.max(90, Math.floor(rect.height - padY));
 
-		if (canvas.width !== Math.floor(availW * dpr) || canvas.height !== Math.floor(availH * dpr)) {
-			canvas.width = Math.floor(availW * dpr);
-			canvas.height = Math.floor(availH * dpr);
+		const targetW = Math.round(availW * dpr);
+		const targetH = Math.round(availH * dpr);
+		if (canvas.width !== targetW || canvas.height !== targetH) {
+			canvas.width = targetW;
+			canvas.height = targetH;
 		}
 
 		ctx.save();
@@ -5358,6 +5371,150 @@ export function openEmulatedWinXpApp(
 	return openEmulatedWin2kApp(api, { ...spec, companionPaths, source: spec.source ?? 'winxp' }, args);
 }
 
+const ROBLOX_STUDIO_MENU_SNAPSHOT_MANIFEST_URL =
+	'/app-bundles/roblox-studio/menu-snapshot/studio-menu.manifest.json';
+
+interface MenuSnapshotLoadProgress {
+	loadedBytes: number;
+	totalBytes: number;
+	chunksDone: number;
+	chunksTotal: number;
+	phase: 'manifest' | 'downloading' | 'decompressing';
+}
+
+async function fetchAndDecodeHleMenuSnapshot(
+	manifestUrl: string,
+	signal: AbortSignal,
+	onProgress?: (progress: MenuSnapshotLoadProgress) => void,
+): Promise<HleSnapshot | null> {
+	if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+	onProgress?.({ loadedBytes: 0, totalBytes: 0, chunksDone: 0, chunksTotal: 0, phase: 'manifest' });
+
+	let manifestRes: Response;
+	try {
+		manifestRes = await fetch(manifestUrl, { signal });
+	} catch (err) {
+		if (signal.aborted) throw err;
+		return null;
+	}
+	if (!manifestRes.ok) return null;
+	const ct = manifestRes.headers.get('content-type') ?? '';
+	if (ct.includes('text/html')) return null;
+
+	const manifest = (await manifestRes.json()) as HleSnapshotManifest & {
+		chunkedCodec?: 'gzip-per-chunk';
+		rawBytes?: number;
+	};
+	if (
+		!manifest ||
+		manifest.format !== 'HLE1' ||
+		!Array.isArray(manifest.chunks) ||
+		manifest.chunks.length === 0 ||
+		(manifest.codec !== 'gzip' && manifest.codec !== 'none')
+	) {
+		return null;
+	}
+
+	const baseDir = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
+	const totalBytes = manifest.chunks.reduce((acc, c) => acc + (c.byteLength || 0), 0) || manifest.totalBytes || 0;
+	const chunksTotal = manifest.chunks.length;
+	const isGzipPerChunk = manifest.chunkedCodec === 'gzip-per-chunk';
+	let loadedBytes = 0;
+	let chunksDone = 0;
+
+	let cache: Cache | null = null;
+	if (typeof caches !== 'undefined' && typeof caches.open === 'function') {
+		try {
+			cache = await caches.open(APP_BUNDLE_CACHE_NAME);
+		} catch {
+			cache = null;
+		}
+	}
+
+	const chunkBuffers = await Promise.all(
+		manifest.chunks.map(async (chunk) => {
+			const chunkUrl = `${baseDir}${chunk.name}`;
+			const cacheKey = (() => {
+				try {
+					const base =
+						typeof globalThis.location?.href === 'string'
+							? globalThis.location.href
+							: 'http://vibeos.invalid';
+					return new URL(chunkUrl, base).href;
+				} catch {
+					return chunkUrl;
+				}
+			})();
+
+			let res: Response | undefined;
+			if (cache) {
+				try {
+					res = await cache.match(cacheKey);
+				} catch {
+					res = undefined;
+				}
+			}
+			if (!res || !res.ok) {
+				const fetched = await fetch(chunkUrl, { signal });
+				if (!fetched.ok) {
+					throw new Error(`HTTP ${fetched.status} fetching snapshot chunk ${chunkUrl}`);
+				}
+				if (cache) {
+					try {
+						void cache.put(cacheKey, fetched.clone()).catch(() => {});
+					} catch {
+						// Ignore CacheStorage quota or opaque-response errors.
+					}
+				}
+				res = fetched;
+			}
+			const compressed = new Uint8Array(await res.arrayBuffer());
+			loadedBytes += compressed.byteLength;
+			chunksDone++;
+			onProgress?.({ loadedBytes, totalBytes, chunksDone, chunksTotal, phase: 'downloading' });
+			if (isGzipPerChunk) {
+				const out = await new Response(
+					new Blob([compressed as BlobPart])
+						.stream()
+						.pipeThrough(
+							new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
+						),
+				).arrayBuffer();
+				return new Uint8Array(out);
+			}
+			return compressed;
+		}),
+	);
+
+	onProgress?.({ loadedBytes, totalBytes, chunksDone, chunksTotal, phase: 'decompressing' });
+	let rawBytes: Uint8Array;
+	if (manifest.codec === 'gzip' && !isGzipPerChunk) {
+		const chunkStream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				for (const buf of chunkBuffers) {
+					controller.enqueue(buf);
+				}
+				controller.close();
+			},
+		});
+		const decompressed = await new Response(
+			chunkStream.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>),
+		).arrayBuffer();
+		rawBytes = new Uint8Array(decompressed);
+	} else {
+		let total = 0;
+		for (const buf of chunkBuffers) total += buf.byteLength;
+		rawBytes = new Uint8Array(total);
+		let off = 0;
+		for (const buf of chunkBuffers) {
+			rawBytes.set(buf, off);
+			off += buf.byteLength;
+		}
+	}
+
+	return decodeHleSnapshot(rawBytes);
+}
+
 export function openBundledWin32App(
 	api: DesktopAPI,
 	spec: BundledWin32AppSpec,
@@ -5939,6 +6096,235 @@ export function openBundledWin32App(
 
 			const boot = async (): Promise<void> => {
 				try {
+					const launchArgs = [...(spec.args ?? []), ...extraArgs].filter((a) => a.length > 0);
+					const exeWinPath = `${mountCwd.replace(/\\+$/, '')}\\${exeBasename}`;
+					const commandLine =
+						launchArgs.length > 0
+							? [quoteWinArg(exeWinPath), ...launchArgs.map(quoteWinArg)].join(' ')
+							: quoteWinArg(exeWinPath);
+
+					if (spec.id === 'roblox-studio') {
+						setBootStatus('Resuming Roblox Studio menu...', {
+							detail: 'Loading menu snapshot...',
+							progress: 0.05,
+							forceLog: true,
+						});
+						const [ntKernelResult, snapshotResult] = await Promise.allSettled([
+							getKernel().then((vibeKernel) =>
+								initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
+							),
+							fetchAndDecodeHleMenuSnapshot(
+								ROBLOX_STUDIO_MENU_SNAPSHOT_MANIFEST_URL,
+								abortController.signal,
+								(p) => {
+									if (p.phase === 'downloading') {
+										const frac = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : 0;
+										setBootStatus('Resuming Roblox Studio menu...', {
+											detail: `${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${p.chunksDone}/${p.chunksTotal} chunks)`,
+											progress: 0.08 + frac * 0.78,
+										});
+									} else if (p.phase === 'decompressing') {
+										setBootStatus('Resuming Roblox Studio menu...', {
+											detail: 'Decompressing snapshot...',
+											progress: 0.9,
+											forceLog: true,
+										});
+									}
+								},
+							),
+						]);
+						if (disposed || !renderer) return;
+						if (snapshotResult.status === 'rejected' && isAbortError(snapshotResult.reason)) {
+							return;
+						}
+						if (ntKernelResult.status === 'rejected' && isAbortError(ntKernelResult.reason)) {
+							return;
+						}
+						if (
+							ntKernelResult.status === 'fulfilled' &&
+							snapshotResult.status === 'fulfilled' &&
+							snapshotResult.value
+						) {
+							try {
+								const ntKernel = ntKernelResult.value;
+								const decodedSnapshot = snapshotResult.value;
+								const tRestore0 = performance.now();
+
+								let revealedOnce = false;
+								const treeSink = createCoalescedTreeSink(
+									(tree) => {
+										if (disposed || !renderer) return;
+										renderer.renderWindowTree(tree);
+										hostSync.onWindowTree(tree);
+										if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+											dismissBootOverlay();
+											previewLayer.dismiss();
+										}
+									},
+									(tree) => {
+										if (!revealedOnce && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+											revealedOnce = true;
+											return true;
+										}
+										return false;
+									},
+								);
+
+								const wv2Host = createWin32WebView2Host(stage);
+								activeWv2Host = wv2Host;
+								const hleKernel = await createMainThreadHleKernel({
+									kernel: ntKernel,
+									commandLine,
+									pid: processHandle.pid,
+									compatProfile: resolvedCompatProfile,
+									jitTiering: 'eager',
+									systemProvider: win32SystemProvider,
+									webView2HostAdapter: wv2Host.adapter,
+									memoryMb: spec.memoryMb ?? 256,
+									maxMemoryMb: spec.maxMemoryMb ?? 1024,
+									...(spec.env ? { env: spec.env } : {}),
+									netTransport: createFetchWinNetTransport((url, init) =>
+										stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+									),
+									callbacks: {
+										onStderr: (text) => {
+											if (stderrChunks.length < 64) stderrChunks.push(text);
+										},
+										onShutdown: (flags) => {
+											if (!disposed) sessionShutdown?.(flags);
+										},
+										onWindowTreeUpdate: (tree) => {
+											if (disposed || !renderer) return;
+											treeSink.push(tree);
+										},
+										onFramebufferUpdate: (hwnd, width, height, rgba) => {
+											if (disposed || !renderer) return;
+											renderer.updateFramebuffer(hwnd, width, height, rgba);
+											if (previewLayer.shouldDismissOnFramebuffer(hwnd, width, height, rgba)) {
+												dismissBootOverlay();
+												previewLayer.dismiss();
+											}
+										},
+										onMessageBox: (event) => {
+											if (!disposed) {
+												dismissBootOverlay();
+												previewLayer.dismiss();
+												openWin32MessageBox(api, event, win);
+											}
+											return 1;
+										},
+										onOpenHelp: ({ helpFile, command }) => {
+											if (!disposed) {
+												openWin32HtmlHelp(api, helpFile, command);
+											}
+										},
+										onFileDialog: (req) => {
+											if (disposed) return Promise.resolve(null);
+											return handleWin32FileDialog(ntKernel, req);
+										},
+										onFontDialog: (req) => {
+											if (disposed) return Promise.resolve(null);
+											return openWin32FontDialog(api, req, win, resolvedCompatProfile);
+										},
+										onColorDialog: (req) => {
+											if (disposed) return Promise.resolve(null);
+											return openWin32ColorDialog(api, req, win, resolvedCompatProfile);
+										},
+										onShellExecute: (req) => {
+											if (disposed) return false;
+											return handleWin32ShellExecute(api, req, resolvedCompatProfile);
+										},
+										onRunFileDialog: (req) => {
+											if (disposed) return Promise.resolve(null);
+											return openWin32RunDialog(api, ntKernel, req, win, resolvedCompatProfile);
+										},
+										onBrowseFolder: (req) => {
+											if (disposed) return Promise.resolve(null);
+											return handleWin32BrowseFolder(ntKernel, req);
+										},
+										onAudioPcm: (packet) => {
+											if (disposed || !renderer) return;
+											renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
+										},
+										onExit: (exitCode, reason) => {
+											if (disposed) return;
+											if (exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit')) {
+												closeImmediately();
+											}
+										},
+									},
+								});
+
+								if (disposed || !renderer) return;
+								restoreX86HleSnapshot(hleKernel, decodedSnapshot, {
+									queueActivation: true,
+									emitCallbacks: false,
+								});
+								activeKernel = hleKernel;
+								isConsoleApp = false;
+								detachRenderer = renderer.attachToKernel(hleKernel);
+								hostSync.attachKernel(hleKernel);
+								const restoredTree = hleKernel.getWindowTreeSnapshot();
+								hostSync.onWindowTree(restoredTree);
+								dismissBootOverlay();
+								previewLayer.dismiss();
+								renderer.focusPrimaryWindow();
+								console.info(
+									'[win32] %s resumed menu snapshot in %.1f ms (windows=%d)',
+									exeBasename,
+									performance.now() - tRestore0,
+									restoredTree.windows.length,
+								);
+
+								const bootConfig = getInteractiveBootConfig(60 * 1024 * 1024);
+								stepLoopHandle = hleKernel.stepLoop({
+									maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
+									maxWallMs: bootConfig.maxWallMs,
+									bootMaxInstructionsPerFrame: 250_000,
+									bootMaxWallMs: 8,
+									frameIntervalMs: bootConfig.frameIntervalMs,
+									onExit: (result: X86HleRunResult) => {
+										if (disposed) return;
+										if (result.exitCode === 0 && hostSync.sawPrimaryWindow()) {
+											closeImmediately();
+											return;
+										}
+										if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
+											const extra = result.stderr.trim() || result.stdout.trim();
+											const msg = extra
+												? `${exeBasename} exited with code ${result.exitCode}\n\n${extra}`
+												: `${exeBasename} exited with code ${result.exitCode} after ${result.instructions} instructions.`;
+											showError(`${spec.title} exited`, new Error(msg));
+										}
+									},
+									onError: (err: unknown) => {
+										if (disposed || isAbortError(err)) return;
+										showError(`Win32 runtime error in ${exeBasename}`, err);
+									},
+								});
+								return;
+							} catch (snapErr) {
+								if (disposed || isAbortError(snapErr)) return;
+								console.warn(
+									'[win32] %s menu snapshot restore failed, falling back to cold boot:',
+									exeBasename,
+									snapErr,
+								);
+								if (activeWv2Host) {
+									activeWv2Host.dispose();
+									activeWv2Host = null;
+								}
+								activeKernel = null;
+							}
+						} else if (snapshotResult.status === 'rejected') {
+							console.warn(
+								'[win32] %s menu snapshot fetch failed, falling back to cold boot:',
+								exeBasename,
+								snapshotResult.reason,
+							);
+						}
+					}
+
 					const extraList = spec.extraFiles ?? [];
 					const extraDirList = spec.extraDirs ?? [];
 					setBootStatus('Loading bundle manifest...', { progress: 0.02, forceLog: true });
@@ -6061,13 +6447,6 @@ export function openBundledWin32App(
 					for (const [name, data] of extraDirEntries) {
 						files[name] = data;
 					}
-
-					const launchArgs = [...(spec.args ?? []), ...extraArgs].filter((a) => a.length > 0);
-					const exeWinPath = `${mountCwd.replace(/\\+$/, '')}\\${exeBasename}`;
-					const commandLine =
-						launchArgs.length > 0
-							? [quoteWinArg(exeWinPath), ...launchArgs.map(quoteWinArg)].join(' ')
-							: quoteWinArg(exeWinPath);
 
 					let revealedOnce = false;
 					const treeSink = createCoalescedTreeSink(

@@ -3258,6 +3258,7 @@ export class ModernWin32DllPack {
 				if (mtx !== 0) {
 					const depth = (this.mutexLocks.get(mtx) ?? 0) + 1;
 					this.mutexLocks.set(mtx, depth);
+					mem.writeU32(mtx, depth >>> 0);
 				}
 				this.returnCdecl(cpu, 0);
 				return true;
@@ -3265,8 +3266,9 @@ export class ModernWin32DllPack {
 			case '_Mtx_trylock': {
 				const mtx = this.readArg(cpu, 0);
 				if (mtx !== 0) {
-					const depth = this.mutexLocks.get(mtx) ?? 0;
-					this.mutexLocks.set(mtx, depth + 1);
+					const depth = (this.mutexLocks.get(mtx) ?? 0) + 1;
+					this.mutexLocks.set(mtx, depth);
+					mem.writeU32(mtx, depth >>> 0);
 				}
 				this.returnCdecl(cpu, 0); // _Thrd_success
 				return true;
@@ -3276,19 +3278,23 @@ export class ModernWin32DllPack {
 				if (mtx !== 0) {
 					const depth = Math.max(0, (this.mutexLocks.get(mtx) ?? 1) - 1);
 					this.mutexLocks.set(mtx, depth);
+					mem.writeU32(mtx, depth >>> 0);
 				}
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
 			case '_Mtx_destroy_in_situ': {
 				const mtx = this.readArg(cpu, 0);
-				if (mtx !== 0) this.mutexLocks.delete(mtx);
+				if (mtx !== 0) {
+					this.mutexLocks.delete(mtx);
+					mem.writeU32(mtx, 0);
+				}
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
 			case '_Mtx_current_owns': {
 				const mtx = this.readArg(cpu, 0);
-				const owned = mtx !== 0 && (this.mutexLocks.get(mtx) ?? 0) > 0 ? 1 : 0;
+				const owned = mtx !== 0 && ((this.mutexLocks.get(mtx) ?? mem.readU32(mtx)) > 0) ? 1 : 0;
 				this.returnCdecl(cpu, owned);
 				return true;
 			}

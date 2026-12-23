@@ -20,6 +20,7 @@ import type { LiveWin32ProcessInfo, LiberNtSystemProvider } from './liberntDlls'
 import {
 	X86HleKernel,
 	computeFramebufferHash,
+	getInteractiveBootConfig,
 	normalizeOpaqueRgbaInPlace,
 	type X86HleStepLoopHandle,
 } from './runner';
@@ -466,12 +467,15 @@ async function boot(init: HleSessionInit): Promise<void> {
 		robloxStudioBridge?.dispose();
 		robloxStudioBridge = createWorkerRobloxStudioBridge();
 	}
+	const exeByteLength = init.files[init.exeName]?.byteLength ?? 0;
+	const bootConfig = getInteractiveBootConfig(exeByteLength);
 	const streamOpener = defaultWinNetStreamOpener();
 	const k = new X86HleKernel({
 		kernel: nk,
 		commandLine: init.commandLine,
 		pid: init.pid,
 		compatProfile: init.compatProfile,
+		jitTiering: bootConfig.jitTiering,
 		memoryMb: init.memoryMb,
 		maxMemoryMb: init.maxMemoryMb,
 		resolveDllBytes: init.resolvesDlls ? (name) => rpc<Uint8Array | null>('resolve-dll', [name]) : undefined,
@@ -534,9 +538,11 @@ async function boot(init: HleSessionInit): Promise<void> {
 	}
 	for (const msg of early.splice(0)) applyHostInput(k, msg);
 	loop = k.stepLoop({
-		maxInstructionsPerFrame: 4_000_000,
-		maxWallMs: init.maxWallMs,
-		frameIntervalMs: 16,
+		maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
+		maxWallMs: init.maxWallMs || bootConfig.maxWallMs,
+		bootMaxInstructionsPerFrame: bootConfig.bootMaxInstructionsPerFrame,
+		bootMaxWallMs: bootConfig.bootMaxWallMs,
+		frameIntervalMs: bootConfig.frameIntervalMs,
 		onExit: (res) => {
 			post({ type: 'loop-exit', result: { exitCode: res.exitCode, instructions: res.instructions, stdout: res.stdout, stderr: res.stderr } });
 		},

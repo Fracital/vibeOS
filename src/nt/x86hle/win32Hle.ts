@@ -4188,8 +4188,9 @@ export class Win32HleSubsystem {
 				const maxY = this.mem.readI32(mmiPtr + 36);
 				this.mem.heapFree(mmiPtr);
 				const nc = this.getWindowNonClientInsets(win);
-				const ncW = win.parentHwnd === 0 ? nc.left + nc.right : 0;
-				const ncH = win.parentHwnd === 0 ? nc.top + nc.bottom : 0;
+				const isTopLevel = !this.isChildWindow(win);
+				const ncW = isTopLevel ? nc.left + nc.right : 0;
+				const ncH = isTopLevel ? nc.top + nc.bottom : 0;
 				if (minX > 0 && minX < 2048) {
 					const clientMinW = Math.max(1, minX > ncW ? minX - ncW : minX);
 					if (win.minTrackWidth !== clientMinW) this.windowTreeVersion++;
@@ -15590,8 +15591,9 @@ export class Win32HleSubsystem {
 					const nc = this.getWindowNonClientInsets(win);
 					const ncW = nc.left + nc.right;
 					const ncH = nc.top + nc.bottom;
-					const w = win.parentHwnd === 0 && rawW > ncW ? rawW - ncW : rawW;
-					const h = win.parentHwnd === 0 && rawH > ncH ? rawH - ncH : rawH;
+					const isTopLevel = !this.isChildWindow(win);
+					const w = isTopLevel && rawW > ncW ? rawW - ncW : rawW;
+					const h = isTopLevel && rawH > ncH ? rawH - ncH : rawH;
 					const sizeChanged = w !== win.width || h !== win.height;
 					const moved = x !== win.x || y !== win.y;
 					win.hasExplicitSize = true;
@@ -15630,12 +15632,13 @@ export class Win32HleSubsystem {
 					const nc = this.getWindowNonClientInsets(win);
 					const ncW = nc.left + nc.right;
 					const ncH = nc.top + nc.bottom;
+					const isTopLevel = !this.isChildWindow(win);
 					let nw = (uFlags & 0x0001) !== 0
 						? win.width
-						: Math.max(1, win.parentHwnd === 0 && cx > ncW ? cx - ncW : cx); // SWP_NOSIZE
+						: Math.max(1, isTopLevel && cx > ncW ? cx - ncW : cx); // SWP_NOSIZE
 					let nh = (uFlags & 0x0001) !== 0
 						? win.height
-						: Math.max(1, win.parentHwnd === 0 && cy > ncH ? cy - ncH : cy);
+						: Math.max(1, isTopLevel && cy > ncH ? cy - ncH : cy);
 					// Prevent top-level captioned dialogs from collapsing to 1x1 when reading uninitialized saved placement.
 					// Never clamp borderless shell windows (Shell_TrayWnd, Progman, tooltips, popups).
 					if (
@@ -17715,12 +17718,13 @@ export class Win32HleSubsystem {
 					const nc = this.getWindowNonClientInsets(win);
 					const ncW = nc.left + nc.right;
 					const ncH = nc.top + nc.bottom;
+					const isTopLevel = !this.isChildWindow(win);
 					const nw = (uFlags & 0x0001) !== 0
 						? win.width
-						: Math.max(1, win.parentHwnd === 0 && cx > ncW ? cx - ncW : cx); // SWP_NOSIZE
+						: Math.max(1, isTopLevel && cx > ncW ? cx - ncW : cx); // SWP_NOSIZE
 					const nh = (uFlags & 0x0001) !== 0
 						? win.height
-						: Math.max(1, win.parentHwnd === 0 && cy > ncH ? cy - ncH : cy);
+						: Math.max(1, isTopLevel && cy > ncH ? cy - ncH : cy);
 					const sizeChanged = nw !== win.width || nh !== win.height;
 					const wasVisible = win.visible;
 					if ((uFlags & 0x0001) === 0) win.hasExplicitSize = true;
@@ -19292,12 +19296,17 @@ export class Win32HleSubsystem {
 		};
 	}
 
+	private isChildWindow(win: GuestWindow): boolean {
+		return (win.style & WS_CHILD) !== 0 && win.parentHwnd !== 0;
+	}
+
 	private getWindowNonClientInsets(win: GuestWindow): { left: number; top: number; right: number; bottom: number } {
-		return this.computeNonClientInsets(win.style, win.hMenu !== 0, win.parentHwnd !== 0);
+		return this.computeNonClientInsets(win.style, win.hMenu !== 0, this.isChildWindow(win));
 	}
 
 	private getWindowScreenOrigin(win: GuestWindow, depth = 0): { x: number; y: number } {
-		if (win.parentHwnd === 0 || depth >= 32) {
+		// Owned top-level windows store owner HWND in parentHwnd but use screen coordinates.
+		if (!this.isChildWindow(win) || depth >= 32) {
 			return { x: win.x, y: win.y };
 		}
 		const parent = this.windows.get(win.parentHwnd);
