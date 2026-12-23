@@ -493,6 +493,11 @@ interface NamedPipeInstance {
 	maxCollectionCount: number;
 	collectDataTimeout: number;
 	userName: string;
+	pendingConnectOverlapped: {
+		overlappedPtr: number;
+		eventHandle: number;
+		mem: GuestMemory;
+	} | null;
 }
 
 interface MailslotState {
@@ -570,6 +575,7 @@ export interface MailslotInfoResult {
 export interface Win32PipeManagerOptions {
 	onConsoleRead?: (maxBytes: number) => Uint8Array;
 	onConsoleWrite?: (data: Uint8Array) => void;
+	onSignalEvent?: (eventHandle: number) => void;
 	userName?: string;
 }
 
@@ -602,13 +608,19 @@ export class Win32PipeManager {
 	private readonly mailslots = new Map<string, MailslotState>();
 	private readonly onConsoleRead: (maxBytes: number) => Uint8Array;
 	private readonly onConsoleWrite: (data: Uint8Array) => void;
+	private onSignalEvent: ((eventHandle: number) => void) | null;
 	private readonly defaultUserName: string;
 	lastError = ERROR_SUCCESS;
 
 	constructor(options: Win32PipeManagerOptions = {}) {
 		this.onConsoleRead = options.onConsoleRead ?? (() => new Uint8Array(0));
 		this.onConsoleWrite = options.onConsoleWrite ?? (() => {});
+		this.onSignalEvent = options.onSignalEvent ?? null;
 		this.defaultUserName = options.userName ?? 'vibeOS';
+	}
+
+	setSignalEventCallback(cb: ((eventHandle: number) => void) | null): void {
+		this.onSignalEvent = cb;
 	}
 
 	private allocHandle(record: HandleRecord): number {
@@ -751,6 +763,7 @@ export class Win32PipeManager {
 			maxCollectionCount: 0,
 			collectDataTimeout: 0,
 			userName: this.defaultUserName,
+			pendingConnectOverlapped: null,
 		};
 
 		const serverHandle = this.allocHandle({ kind: 'named-server', pipe: inst });
@@ -768,8 +781,10 @@ export class Win32PipeManager {
 			return false;
 		}
 		const inst = rec.pipe;
-		if (inst.state === 'connected' && inst.clientOpen) {
-			// Per Win32 docs: if client already connected before ConnectNamedPipe, return FALSE + ERROR_PIPE_CONNECTED
+		if (inst.state === 'connected' && (inst.clientOpen || inst.clientToServer.totalBytesAvailable > 0)) {
+			// Per Win32 docs: if a client connected between CreateNamedPipe and ConnectNamedPipe
+			// (even if it already wrote data and closed its handle), return FALSE + ERROR_PIPE_CONNECTED
+			// so the server accepts the connection and drains the buffered bytes.
 			this.lastError = ERROR_PIPE_CONNECTED;
 			return false;
 		}
@@ -803,6 +818,7 @@ export class Win32PipeManager {
 		inst.state = 'disconnected';
 		inst.clientOpen = false;
 		inst.clientHandle = null;
+		inst.pendingConnectOverlapped = null;
 		inst.serverToClient.clear();
 		inst.clientToServer.clear();
 		this.lastError = ERROR_SUCCESS;
@@ -821,7 +837,10 @@ export class Win32PipeManager {
 			return INVALID_HANDLE_VALUE;
 		}
 
-		const target = instances.find((inst) => inst.serverOpen && inst.state === 'listening');
+		// Prefer an instance already parked in overlapped ConnectNamedPipe so its event is signaled immediately.
+		const target =
+			instances.find((inst) => inst.serverOpen && inst.state === 'listening' && inst.pendingConnectOverlapped !== null) ??
+			instances.find((inst) => inst.serverOpen && inst.state === 'listening');
 		if (!target) {
 			this.lastError = ERROR_PIPE_BUSY;
 			return INVALID_HANDLE_VALUE;
@@ -833,8 +852,64 @@ export class Win32PipeManager {
 		target.clientReadMode = PIPE_READMODE_BYTE;
 		target.clientWaitMode = PIPE_WAIT;
 		target.state = 'connected';
+		const pendingOv = target.pendingConnectOverlapped;
+		if (pendingOv) {
+			target.pendingConnectOverlapped = null;
+			pendingOv.mem.writeU32(pendingOv.overlappedPtr, ERROR_SUCCESS);
+			pendingOv.mem.writeU32(pendingOv.overlappedPtr + 4, 0);
+			if (pendingOv.eventHandle !== 0) {
+				this.onSignalEvent?.(pendingOv.eventHandle);
+			}
+		}
 		this.lastError = ERROR_SUCCESS;
 		return clientHandle;
+	}
+
+	listListeningNamedPipes(): string[] {
+		const out: string[] = [];
+		for (const [name, instances] of this.namedPipes.entries()) {
+			if (instances.some((inst) => inst.serverOpen && inst.state === 'listening')) {
+				out.push(name);
+			}
+		}
+		return out;
+	}
+
+	findListeningNamedPipe(pattern: string | RegExp): string | null {
+		if (typeof pattern === 'string') {
+			const normalized = normalizePipeName(pattern);
+			if (!normalized) return null;
+			const instances = this.namedPipes.get(normalized);
+			if (instances?.some((inst) => inst.serverOpen && inst.state === 'listening')) {
+				return normalized;
+			}
+			return null;
+		}
+		for (const [name, instances] of this.namedPipes.entries()) {
+			if (instances.some((inst) => inst.serverOpen && inst.state === 'listening') && pattern.test(name)) {
+				return name;
+			}
+		}
+		return null;
+	}
+
+	writeToNamedPipeAsClient(
+		rawName: string,
+		data: Uint8Array,
+		options: { closeAfterWrite?: boolean } = {},
+	): PipeWriteResult {
+		const clientHandle = this.openNamedPipeClient(rawName);
+		if (clientHandle === INVALID_HANDLE_VALUE) {
+			return { ok: false, bytesWritten: 0, error: this.lastError };
+		}
+		const closeAfterWrite = options.closeAfterWrite ?? true;
+		try {
+			return this.writeHandle(clientHandle, data);
+		} finally {
+			if (closeAfterWrite) {
+				this.closeHandle(clientHandle);
+			}
+		}
 	}
 
 	waitNamedPipe(rawName: string, _timeout = NMPWAIT_USE_DEFAULT_WAIT): boolean {
@@ -1459,6 +1534,7 @@ export class Win32PipeManager {
 				const inst = rec.pipe;
 				inst.serverOpen = false;
 				inst.state = 'closed';
+				inst.pendingConnectOverlapped = null;
 				const list = this.namedPipes.get(inst.name);
 				if (list) {
 					const remaining = list.filter((item) => item !== inst);
@@ -1557,8 +1633,26 @@ export class Win32PipeManager {
 				const hNamedPipe = readArg(cpu, 0);
 				const lpOverlapped = readArg(cpu, 1);
 				const ok = this.connectNamedPipe(hNamedPipe, lpOverlapped !== 0);
-				if (!ok && this.lastError === 997 && lpOverlapped !== 0) {
-					mem.writeU32(lpOverlapped, 0x0000_0103); // STATUS_PENDING for GetOverlappedResult
+				if (!ok && lpOverlapped !== 0) {
+					if (this.lastError === 997) {
+						mem.writeU32(lpOverlapped, 0x0000_0103); // STATUS_PENDING for GetOverlappedResult
+						const rec = this.handles.get(hNamedPipe >>> 0);
+						if (rec && rec.kind === 'named-server') {
+							const eventHandle = mem.readU32(lpOverlapped + 16) >>> 0;
+							rec.pipe.pendingConnectOverlapped = {
+								overlappedPtr: lpOverlapped >>> 0,
+								eventHandle,
+								mem,
+							};
+						}
+					} else if (this.lastError === ERROR_PIPE_CONNECTED) {
+						mem.writeU32(lpOverlapped, ERROR_SUCCESS);
+						mem.writeU32(lpOverlapped + 4, 0);
+						const eventHandle = mem.readU32(lpOverlapped + 16) >>> 0;
+						if (eventHandle !== 0) {
+							this.onSignalEvent?.(eventHandle);
+						}
+					}
 				}
 				this.setError(this.lastError, mem);
 				returnStdcall(cpu, ok ? 1 : 0, 2);

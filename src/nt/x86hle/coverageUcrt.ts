@@ -25,6 +25,7 @@ for (const [from, to] of [
 for (const d of VCRT) {
 	defForward(d, '__std_terminate', MSVCRT, 'terminate');
 	defForward(d, '__RTDynamicCast', MSVCRT, '__RTDynamicCast');
+	defForward(d, '_except_handler3', MSVCRT, '_except_handler3');
 }
 
 // FILE is 32 bytes on x86 (msvcrt's _iob layout)

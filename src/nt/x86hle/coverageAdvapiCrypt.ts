@@ -1936,3 +1936,309 @@ def(C32, 'CryptVerifyMessageSignature', 7, async (c) => {
 	else certsOf(c).freeCertContextInternal(c.mem, certAddr);
 	c.ok();
 });
+
+// ---------------------------------------------------------------------------
+// advapi32 CryptoAPI: CryptEnumProviders, CryptGetProvParam, CryptGetUserKey,
+// CryptSetHashParam, CryptSignHash (wired into securityDlls capiHashes/capiKeys)
+
+const ERROR_NO_MORE_ITEMS = 259;
+const NTE_BAD_TYPE = 0x8009_000a;
+const NTE_NO_KEY = 0x8009_000d;
+const CALG_RSA_SIGN = 0x2400;
+const CALG_RSA_KEYX = 0xa400;
+const CALG_MD5 = 0x8003;
+const CALG_SHA1 = 0x8004;
+const CALG_SHA_256 = 0x800c;
+const CALG_HMAC = 0x8009;
+const HP_HASHVAL = 2;
+const HP_HMAC_INFO = 5;
+const CRYPT_FIRST = 1;
+const CRYPT_NEXT = 2;
+const CRYPT_NOHASHOID = 1;
+
+interface CapiHashEntryView {
+	algId: number;
+	hashAlg: 'MD5' | 'SHA1' | 'SHA256';
+	state: StreamingHash;
+	finishedDigest: Uint8Array | null;
+}
+interface CapiKeyEntryView {
+	algId: number;
+	keyBytes: Uint8Array;
+}
+interface SecurityDllsCapiView {
+	capiHashes: Map<number, CapiHashEntryView>;
+	capiKeys: Map<number, CapiKeyEntryView>;
+	allocHandle(): number;
+}
+const capiOf = (c: CoverageCall): SecurityDllsCapiView | null => {
+	const sec = (c.host as unknown as { securityDlls?: SecurityDllsCapiView }).securityDlls;
+	return sec && sec.capiHashes && sec.capiKeys ? sec : null;
+};
+
+// Real 1024-bit RSA keypair for CryptGetUserKey / CryptSignHashW so exported
+// PUBLICKEYBLOBs and signatures round-trip through CryptVerifySignatureW.
+const RSA_USER_N_HEX =
+	'b3b293e308f14b3e4a3c45f5e6478b35942c792e6d2e706752646b6e8c8a3576' +
+	'244402eb7053ae279fe3cfbc6b93fe9f57b80742511b88a33aadd78b2ae736ea' +
+	'2e7831e1261d92024c4c4bf064d29d82032f900c3b323bbe0f5e493a1601df4a' +
+	'01eb4fecc89e3c91db37eb6d530bb86a0db7c28605656372267f94bffe75aa35';
+const RSA_USER_D_HEX =
+	'ab2a2995b359eb9afca926d6902f8b995077804249bb5754037625a2da79776c' +
+	'fe244e47a6e9fe543e07884368914292d2c2371fe313fff5c319fddad0d60646' +
+	'37723f4dbddc9d6f3b09c9a89f624d025a2335e8c0fea57abbee032e251ed6ff' +
+	'2760483ac51f103dea6122a80db4238448a58f5d765330b7182651c78a2e36c1';
+const RSA_USER_E = 65537n;
+
+function hexToBytes(hex: string): Uint8Array {
+	const out = new Uint8Array(hex.length >>> 1);
+	for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+	return out;
+}
+
+const RSA_USER_N_BYTES = hexToBytes(RSA_USER_N_HEX);
+const RSA_USER_N_BIG = BigInt(`0x${RSA_USER_N_HEX}`);
+const RSA_USER_D_BIG = BigInt(`0x${RSA_USER_D_HEX}`);
+const RSA_USER_KEY: RsaKey = { n: RSA_USER_N_BYTES, e: RSA_USER_E };
+
+function rsaSignPkcs1v15(digest: Uint8Array, digestOid: string | null): Uint8Array | null {
+	if (digest.length === 0) return null;
+	const prefix = digestOid ? DIGEST_INFO_PREFIX[digestOid]?.[0] : [];
+	if (!prefix) return null;
+	if (digestOid && prefix.length > 0 && digest.length !== prefix[prefix.length - 1]) return null;
+	const k = RSA_USER_N_BYTES.length;
+	const tLen = prefix.length + digest.length;
+	if (k < tLen + 11) return null;
+	const em = new Uint8Array(k);
+	em[0] = 0x00;
+	em[1] = 0x01;
+	const psLen = k - tLen - 3;
+	em.fill(0xff, 2, 2 + psLen);
+	em[2 + psLen] = 0x00;
+	for (let i = 0; i < prefix.length; i++) em[3 + psLen + i] = prefix[i];
+	em.set(digest, 3 + psLen + prefix.length);
+	let s = modPow(toBig(em), RSA_USER_D_BIG, RSA_USER_N_BIG);
+	// CryptoAPI CryptSignHash writes signatures in little-endian byte order
+	const sigLe = new Uint8Array(k);
+	for (let i = 0; i < k; i++) {
+		sigLe[i] = Number(s & 0xffn);
+		s >>= 8n;
+	}
+	return sigLe;
+}
+
+const CAPI_PROVIDERS: ReadonlyArray<{ type: number; name: string }> = [
+	{ type: 1, name: 'Microsoft Enhanced Cryptographic Provider v1.0' }, // PROV_RSA_FULL
+	{ type: 24, name: 'Microsoft Enhanced RSA and AES Cryptographic Provider' }, // PROV_RSA_AES
+	{ type: 1, name: 'Microsoft Base Cryptographic Provider v1.0' },
+	{ type: 1, name: 'Microsoft Strong Cryptographic Provider' },
+];
+
+// CryptEnumProvidersA/W(dwIndex, pdwReserved, dwFlags, pdwProvType, pszProvName, pcbProvName)
+def(ADV, ['CryptEnumProvidersA', 'CryptEnumProvidersW'], 6, (c) => {
+	const [dwIndex, pdwReserved, dwFlags, pdwProvType, pszProvName, pcbProvName] = [0, 1, 2, 3, 4, 5].map((i) => c.arg(i));
+	if (pdwReserved !== 0 || dwFlags !== 0 || pdwProvType === 0 || pcbProvName === 0) {
+		return c.fail(ERROR_INVALID_PARAMETER);
+	}
+	if (dwIndex >= CAPI_PROVIDERS.length) return c.fail(ERROR_NO_MORE_ITEMS);
+	const prov = CAPI_PROVIDERS[dwIndex];
+	c.mem.writeU32(pdwProvType, prov.type);
+	const cw = c.wide ? 2 : 1;
+	const needBytes = (prov.name.length + 1) * cw;
+	const haveBytes = c.mem.readU32(pcbProvName);
+	c.mem.writeU32(pcbProvName, needBytes);
+	if (pszProvName === 0) return c.ok();
+	if (haveBytes < needBytes) return c.fail(ERROR_MORE_DATA);
+	if (c.wide) c.mem.writeWString(pszProvName, prov.name, prov.name.length + 1);
+	else c.mem.writeCString(pszProvName, prov.name, prov.name.length + 1);
+	c.ok();
+});
+
+const CAPI_PROV_ALGS: ReadonlyArray<{ algId: number; bits: number; minBits: number; maxBits: number; name: string; longName: string }> = [
+	{ algId: CALG_MD5, bits: 128, minBits: 128, maxBits: 128, name: 'MD5', longName: 'Message Digest 5 (MD5)' },
+	{ algId: CALG_SHA1, bits: 160, minBits: 160, maxBits: 160, name: 'SHA-1', longName: 'Secure Hash Algorithm (SHA-1)' },
+	{ algId: CALG_SHA_256, bits: 256, minBits: 256, maxBits: 256, name: 'SHA-256', longName: 'Secure Hash Algorithm (SHA-256)' },
+	{ algId: 0x660e, bits: 128, minBits: 128, maxBits: 128, name: 'AES-128', longName: 'Advanced Encryption Standard (AES-128)' },
+	{ algId: 0x6610, bits: 256, minBits: 256, maxBits: 256, name: 'AES-256', longName: 'Advanced Encryption Standard (AES-256)' },
+	{ algId: CALG_RSA_SIGN, bits: 1024, minBits: 384, maxBits: 16384, name: 'RSA_SIGN', longName: 'RSA Signature' },
+	{ algId: CALG_RSA_KEYX, bits: 1024, minBits: 384, maxBits: 16384, name: 'RSA_KEYX', longName: 'RSA Key Exchange' },
+];
+
+const provEnumAlgIdxByHost = new WeakMap<object, Map<number, number>>();
+const provEnumContIdxByHost = new WeakMap<object, Map<number, number>>();
+function hostEnumMap(wm: WeakMap<object, Map<number, number>>, host: object): Map<number, number> {
+	let m = wm.get(host);
+	if (!m) {
+		m = new Map();
+		wm.set(host, m);
+	}
+	return m;
+}
+
+function writeAsciiParam(c: CoverageCall, pbData: number, pdwDataLen: number, text: string): void {
+	const need = text.length + 1;
+	const have = c.mem.readU32(pdwDataLen);
+	c.mem.writeU32(pdwDataLen, need);
+	if (pbData === 0) return c.ok();
+	if (have < need) return c.fail(ERROR_MORE_DATA);
+	c.mem.writeCString(pbData, text, need);
+	c.ok();
+}
+
+function writeDwordParam(c: CoverageCall, pbData: number, pdwDataLen: number, val: number): void {
+	const have = c.mem.readU32(pdwDataLen);
+	c.mem.writeU32(pdwDataLen, 4);
+	if (pbData === 0) return c.ok();
+	if (have < 4) return c.fail(ERROR_MORE_DATA);
+	c.mem.writeU32(pbData, val >>> 0);
+	c.ok();
+}
+
+// CryptGetProvParam(hProv, dwParam, pbData, pdwDataLen, dwFlags)
+def(ADV, 'CryptGetProvParam', 5, (c) => {
+	const [hProv, dwParam, pbData, pdwDataLen, dwFlags] = [0, 1, 2, 3, 4].map((i) => c.arg(i));
+	if (hProv === 0) return c.fail(ERROR_INVALID_HANDLE);
+	if (pdwDataLen === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	switch (dwParam) {
+		case 1: // PP_ENUMALGS (PROV_ENUMALGS: aiAlgid, dwBitLen, dwNameLen, szName[20] = 32 bytes)
+		case 22: { // PP_ENUMALGS_EX (PROV_ENUMALGS_EX: 88 bytes)
+			const isEx = dwParam === 22;
+			const structSize = isEx ? 88 : 32;
+			const provEnumAlgIdx = hostEnumMap(provEnumAlgIdxByHost, c.host);
+			const idx = dwFlags & CRYPT_FIRST ? 0 : (provEnumAlgIdx.get(hProv) ?? 0);
+			if (idx >= CAPI_PROV_ALGS.length) return c.fail(ERROR_NO_MORE_ITEMS);
+			const have = c.mem.readU32(pdwDataLen);
+			c.mem.writeU32(pdwDataLen, structSize);
+			if (pbData === 0) {
+				if (dwFlags & CRYPT_FIRST) provEnumAlgIdx.set(hProv, 0);
+				return c.ok();
+			}
+			if (have < structSize) return c.fail(ERROR_MORE_DATA);
+			const alg = CAPI_PROV_ALGS[idx];
+			c.mem.zero(pbData, structSize);
+			c.mem.writeU32(pbData, alg.algId);
+			c.mem.writeU32(pbData + 4, alg.bits);
+			if (isEx) {
+				c.mem.writeU32(pbData + 8, alg.minBits);
+				c.mem.writeU32(pbData + 12, alg.maxBits);
+				c.mem.writeU32(pbData + 16, 0); // dwProtocols
+				c.mem.writeU32(pbData + 20, alg.name.length + 1);
+				c.mem.writeCString(pbData + 24, alg.name, 20);
+				c.mem.writeU32(pbData + 44, alg.longName.length + 1);
+				c.mem.writeCString(pbData + 48, alg.longName, 40);
+			} else {
+				c.mem.writeU32(pbData + 8, alg.name.length + 1);
+				c.mem.writeCString(pbData + 12, alg.name, 20);
+			}
+			provEnumAlgIdx.set(hProv, idx + 1);
+			return c.ok();
+		}
+		case 2: { // PP_ENUMCONTAINERS
+			const provEnumContIdx = hostEnumMap(provEnumContIdxByHost, c.host);
+			const idx = dwFlags & CRYPT_FIRST ? 0 : (provEnumContIdx.get(hProv) ?? 0);
+			if (idx > 0) return c.fail(ERROR_NO_MORE_ITEMS);
+			const name = 'vibeOS-default-container';
+			const need = name.length + 1;
+			const have = c.mem.readU32(pdwDataLen);
+			c.mem.writeU32(pdwDataLen, need);
+			if (pbData === 0) {
+				if (dwFlags & CRYPT_FIRST) provEnumContIdx.set(hProv, 0);
+				return c.ok();
+			}
+			if (have < need) return c.fail(ERROR_MORE_DATA);
+			c.mem.writeCString(pbData, name, need);
+			provEnumContIdx.set(hProv, idx + 1);
+			return c.ok();
+		}
+		case 3: // PP_IMPTYPE
+			return writeDwordParam(c, pbData, pdwDataLen, 2); // CRYPT_IMPL_SOFTWARE
+		case 4: // PP_NAME
+			return writeAsciiParam(c, pbData, pdwDataLen, CAPI_PROVIDERS[1].name);
+		case 5: // PP_VERSION
+			return writeDwordParam(c, pbData, pdwDataLen, 0x0000_0200);
+		case 6: // PP_CONTAINER
+		case 36: // PP_UNIQUE_CONTAINER
+			return writeAsciiParam(c, pbData, pdwDataLen, 'vibeOS-default-container');
+		case 16: // PP_PROVTYPE
+			return writeDwordParam(c, pbData, pdwDataLen, 24); // PROV_RSA_AES
+		case 34: // PP_SIG_KEYSIZE_INC
+		case 35: // PP_KEYX_KEYSIZE_INC
+			return writeDwordParam(c, pbData, pdwDataLen, 8);
+		case 39: // PP_KEYSPEC
+			return writeDwordParam(c, pbData, pdwDataLen, 3); // AT_KEYEXCHANGE | AT_SIGNATURE
+		default:
+			if (dwFlags & ~(CRYPT_FIRST | CRYPT_NEXT)) return c.fail(NTE_BAD_FLAGS);
+			return c.fail(NTE_BAD_TYPE);
+	}
+});
+
+// CryptGetUserKey(hProv, dwKeySpec, phUserKey): returns a real key handle in
+// securityDlls.capiKeys whose PUBLICKEYBLOB matches the RSA-1024 user keypair.
+def(ADV, 'CryptGetUserKey', 3, (c) => {
+	const [hProv, dwKeySpec, phUserKey] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (hProv === 0) return c.fail(ERROR_INVALID_HANDLE);
+	if (phUserKey === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	if (dwKeySpec !== 1 && dwKeySpec !== 2) return c.fail(NTE_NO_KEY); // AT_KEYEXCHANGE=1, AT_SIGNATURE=2
+	const sec = capiOf(c);
+	if (!sec) return c.fail(NTE_NO_KEY);
+	const algId = dwKeySpec === 2 ? CALG_RSA_SIGN : CALG_RSA_KEYX;
+	const hKey = sec.allocHandle();
+	sec.capiKeys.set(hKey, { algId, keyBytes: rsaToBlob(RSA_USER_KEY, algId) });
+	c.mem.writeU32(phUserKey, hKey);
+	c.ok();
+});
+
+// CryptSetHashParam(hHash, dwParam, pbData, dwFlags)
+def(ADV, 'CryptSetHashParam', 4, (c) => {
+	const [hHash, dwParam, pbData, dwFlags] = [c.arg(0), c.arg(1), c.arg(2), c.arg(3)];
+	if (dwFlags !== 0) return c.fail(NTE_BAD_FLAGS);
+	const sec = capiOf(c);
+	const entry = sec?.capiHashes.get(hHash);
+	if (!entry) return c.fail(NTE_BAD_HASH);
+	if (pbData === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	if (dwParam === HP_HASHVAL) {
+		const size = entry.state.digestSize;
+		entry.finishedDigest = new Uint8Array(c.mem.readBytes(pbData, size));
+		return c.ok();
+	}
+	if (dwParam === HP_HMAC_INFO) {
+		const hashAlgId = c.mem.readU32(pbData);
+		if (hashAlgId === CALG_MD5) {
+			entry.hashAlg = 'MD5';
+			entry.state = new Md5State();
+		} else if (hashAlgId === CALG_SHA1) {
+			entry.hashAlg = 'SHA1';
+			entry.state = new Sha1State();
+		} else if (hashAlgId === CALG_SHA_256) {
+			entry.hashAlg = 'SHA256';
+			entry.state = new Sha256State();
+		} else if (entry.algId !== CALG_HMAC) {
+			return c.fail(NTE_BAD_TYPE);
+		}
+		entry.finishedDigest = null;
+		return c.ok();
+	}
+	c.fail(NTE_BAD_TYPE);
+});
+
+// CryptSignHashA/W(hHash, dwKeySpec, sDescription, dwFlags, pbSignature, pdwSigLen)
+def(ADV, ['CryptSignHashA', 'CryptSignHashW'], 6, (c) => {
+	const [hHash, dwKeySpec, , dwFlags, pbSignature, pdwSigLen] = [0, 1, 2, 3, 4, 5].map((i) => c.arg(i));
+	if (pdwSigLen === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	if (dwFlags & ~(CRYPT_NOHASHOID | 2 | 8)) return c.fail(NTE_BAD_FLAGS);
+	if (dwKeySpec !== 0 && dwKeySpec !== 1 && dwKeySpec !== 2) return c.fail(NTE_NO_KEY);
+	const sec = capiOf(c);
+	const entry = sec?.capiHashes.get(hHash);
+	if (!entry) return c.fail(NTE_BAD_HASH);
+	const digest = entry.finishedDigest ?? (entry.finishedDigest = entry.state.digest());
+	const oid = dwFlags & CRYPT_NOHASHOID ? null : (CALG_TO_OID[entry.algId] ?? null);
+	if (!(dwFlags & CRYPT_NOHASHOID) && oid === null) return c.fail(NTE_BAD_HASH);
+	const sigLe = rsaSignPkcs1v15(digest, oid);
+	if (!sigLe) return c.fail(NTE_BAD_HASH);
+	const have = c.mem.readU32(pdwSigLen);
+	c.mem.writeU32(pdwSigLen, sigLe.length);
+	if (pbSignature === 0) return c.ok();
+	if (have < sigLe.length) return c.fail(ERROR_MORE_DATA);
+	c.mem.writeBytes(pbSignature, sigLe);
+	c.ok();
+});

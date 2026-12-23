@@ -784,7 +784,18 @@ export class GuestMemory {
 		// PEB64 fields
 		this.writeU8(PEB_ADDR + 0x02, 0); // BeingDebugged
 		this.writeU64(PEB_ADDR + 0x10, BigInt(imageBase >>> 0)); // ImageBaseAddress
+		const ldrAddr = (PEB_ADDR + 0x400) >>> 0;
+		this.writeU64(PEB_ADDR + 0x18, BigInt(ldrAddr)); // Ldr (PEB_LDR_DATA*)
 		this.writeU64(PEB_ADDR + 0x30, BigInt(this.defaultHeapHandle >>> 0)); // ProcessHeap
+		// Initialize empty circular 64-bit PEB_LDR_DATA lists so guest PEB walkers terminate cleanly.
+		this.writeU32(ldrAddr + 0x00, 0x58); // Length
+		this.writeU32(ldrAddr + 0x04, 1); // Initialized = TRUE
+		this.writeU64(ldrAddr + 0x10, BigInt((ldrAddr + 0x10) >>> 0)); // InLoadOrderModuleList.Flink
+		this.writeU64(ldrAddr + 0x18, BigInt((ldrAddr + 0x10) >>> 0)); // InLoadOrderModuleList.Blink
+		this.writeU64(ldrAddr + 0x20, BigInt((ldrAddr + 0x20) >>> 0)); // InMemoryOrderModuleList.Flink
+		this.writeU64(ldrAddr + 0x28, BigInt((ldrAddr + 0x20) >>> 0)); // InMemoryOrderModuleList.Blink
+		this.writeU64(ldrAddr + 0x30, BigInt((ldrAddr + 0x30) >>> 0)); // InInitializationOrderModuleList.Flink
+		this.writeU64(ldrAddr + 0x38, BigInt((ldrAddr + 0x30) >>> 0)); // InInitializationOrderModuleList.Blink
 		this.writeU32(PEB_ADDR + 0x118, 10); // OSMajorVersion
 		this.writeU32(PEB_ADDR + 0x11c, 0); // OSMinorVersion
 		this.writeU16(PEB_ADDR + 0x120, 22621); // OSBuildNumber (Windows 11)
@@ -1148,8 +1159,10 @@ export class GuestMemory {
 			return this.bumpHeapBlock(allocSize, bucket, zeroInit);
 		}
 
-		// Large block path (> 4096 bytes) with first-fit reuse and remainder splitting
-		const alignedSize = alignUp(reqSize, 8);
+		// Large block path (> 4096 bytes) with first-fit reuse and remainder splitting.
+		// Keep 16-byte alignment (Windows x64 MEMORY_ALLOCATION_ALIGNMENT) so subsequent
+		// bump allocations stay 16-byte aligned for SSE movdqa/movaps accesses.
+		const alignedSize = alignUp(reqSize, 16);
 		for (let i = 0; i < this.freeLargeHeapBlocks.length; i++) {
 			const blk = this.freeLargeHeapBlocks[i];
 			if (blk.size >= alignedSize) {

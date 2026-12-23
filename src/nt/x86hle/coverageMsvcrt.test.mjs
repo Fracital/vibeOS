@@ -582,3 +582,271 @@ test('msvcrt coverage: spawn and popen go through CreateProcess', async () => {
 	assert.equal(await crt('_pclose', [fp]), 0);
 	assert.equal(await crt('_pclose', [fp]), 0xffff_ffff);
 });
+
+// Builds a minimal MSVC x86 _ThrowInfo + _CatchableTypeArray + _CatchableType + TypeDescriptor
+// plus a std::exception-compatible object { vfptr, whatPtr, doFree }.
+function buildMsvcCxxThrowData(mem, rawTypeName, whatText) {
+	const td = mem.heapAlloc(16 + rawTypeName.length + 1, true);
+	mem.writeCString(td + 8, rawTypeName);
+
+	const ct = mem.heapAlloc(28, true);
+	mem.writeU32(ct + 4, td); // pType
+	mem.writeU32(ct + 20, 12); // sizeOrOffset
+
+	const cta = mem.heapAlloc(8, true);
+	mem.writeU32(cta, 1); // nCatchableTypes
+	mem.writeU32(cta + 4, ct);
+
+	const throwInfo = mem.heapAlloc(16, true);
+	mem.writeU32(throwInfo + 12, cta);
+
+	const whatPtr = mem.heapAlloc(whatText.length + 1, true);
+	mem.writeCString(whatPtr, whatText);
+	const obj = mem.heapAlloc(12, true);
+	mem.writeU32(obj + 0, 0x0040_9000); // vfptr
+	mem.writeU32(obj + 4, whatPtr); // _What
+	mem.writeU32(obj + 8, 0); // _DoFree
+
+	return { obj, throwInfo, td };
+}
+
+test('exception propagation: uncaught C++ throw faults at the throw site with type name and what()', async () => {
+	const { cpu, mem, imports, win32, stackTop } = await createSubsystem();
+	const { obj, throwInfo } = buildMsvcCxxThrowData(mem, '.?AVruntime_error@std@@', 'missing PlatformContent/pc');
+	const u32 = (v) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+
+	const base = mem.heapAlloc(128, true);
+	const iatThrow = base + 0x60;
+	mem.writeU32(iatThrow, imports.register('vcruntime140.dll', '_CxxThrowException').thunkAddr);
+
+	// push pThrowInfo; push pObj; call [iatThrow]; <noreturn garbage 0xff 0xff 0xff 0xff>
+	const code = [
+		0x68,
+		...u32(throwInfo),
+		0x68,
+		...u32(obj),
+		0xff,
+		0x15,
+		...u32(iatThrow),
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+	];
+	mem.writeBytes(base, new Uint8Array(code));
+	const expectedThrowSite = (base + 16) >>> 0;
+
+	cpu.esp = stackTop;
+	await assert.rejects(
+		async () => {
+			await cpu.callGuestCdeclAsync(base, [], (t) => {
+				if (win32.tryDispatchSync(cpu, t)) return;
+				return win32.dispatch(cpu, t);
+			});
+		},
+		(err) => {
+			assert.equal(err.name, 'GuestExceptionError');
+			assert.equal(err.code, 0xe06d_7363);
+			assert.equal(err.eip, expectedThrowSite);
+			assert.equal(err.typeName, 'std::runtime_error');
+			assert.equal(err.what, 'missing PlatformContent/pc');
+			assert.equal(err.report.exceptionObject, obj);
+			assert.equal(err.report.throwInfo, throwInfo);
+			assert.equal(err.report.source, '_CxxThrowException');
+			assert.match(err.message, /std::runtime_error/);
+			assert.match(err.message, /missing PlatformContent\/pc/);
+			return true;
+		},
+	);
+	assert.equal(cpu.halted, true);
+	assert.equal(cpu.eip >>> 0, expectedThrowSite);
+});
+
+test('exception propagation: caught C++ throw via _CxxThrowException unwinds into catch block without fault', async () => {
+	const { cpu, mem, imports, win32, stackTop } = await createSubsystem();
+	const { obj, throwInfo, td } = buildMsvcCxxThrowData(mem, '.?AVruntime_error@std@@', 'handled error');
+	const u32 = (v) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+
+	const base = mem.heapAlloc(256, true);
+	const iatThrow = base + 0xc0;
+	const iatHandler = base + 0xc4;
+	mem.writeU32(iatThrow, imports.register('vcruntime140.dll', '_CxxThrowException').thunkAddr);
+	mem.writeU32(iatHandler, imports.register('vcruntime140.dll', '__CxxFrameHandler3').thunkAddr);
+
+	// Continuation address inside the function (returns 0x77)
+	const contOffset = 0x50;
+	const contAddr = (base + contOffset) >>> 0;
+
+	// Catch funclet: returns continuation address in EAX
+	const catchFunclet = base + 0x80;
+	mem.writeBytes(catchFunclet, new Uint8Array([0xb8, ...u32(contAddr), 0xc3]));
+
+	// HandlerType { adjectives=8 (by ref), pType=td, dispCatchObj=-0x14, addressOfHandler=catchFunclet }
+	const handlerType = mem.heapAlloc(16, true);
+	mem.writeU32(handlerType + 0, 8);
+	mem.writeU32(handlerType + 4, td);
+	mem.writeU32(handlerType + 8, (-0x14) >>> 0);
+	mem.writeU32(handlerType + 12, catchFunclet);
+
+	// TryBlockMapEntry { tryLow=0, tryHigh=0, catchHigh=1, nCatches=1, pHandlerArray=handlerType }
+	const tryBlockMap = mem.heapAlloc(20, true);
+	mem.writeU32(tryBlockMap + 0, 0);
+	mem.writeU32(tryBlockMap + 4, 0);
+	mem.writeU32(tryBlockMap + 8, 1);
+	mem.writeU32(tryBlockMap + 12, 1);
+	mem.writeU32(tryBlockMap + 16, handlerType);
+
+	// FuncInfo { magic=0x19930522, maxState=2, pUnwindMap=0, nTryBlocks=1, pTryBlockMap=tryBlockMap }
+	const funcInfo = mem.heapAlloc(36, true);
+	mem.writeU32(funcInfo + 0, 0x1993_0522);
+	mem.writeU32(funcInfo + 4, 2);
+	mem.writeU32(funcInfo + 8, 0);
+	mem.writeU32(funcInfo + 12, 1);
+	mem.writeU32(funcInfo + 16, tryBlockMap);
+
+	// __ehhandler stub: mov eax, funcInfo; jmp [iatHandler]
+	const ehHandler = base + 0x90;
+	mem.writeBytes(ehHandler, new Uint8Array([0xb8, ...u32(funcInfo), 0xff, 0x25, ...u32(iatHandler)]));
+
+	// Function prologue installing MSVC C++ EH frame at [ebp-0x0c], saving esp at [ebp-0x10],
+	// then throwing via _CxxThrowException. Continuation at offset 0x50 restores fs:[0] and returns 0x77.
+	const code = [
+		0x55, // push ebp
+		0x8b, 0xec, // mov ebp, esp
+		0x6a, 0x00, // push 0 (state = 0 -> inside try block)
+		0x68, ...u32(ehHandler), // push ehHandler
+		0x64, 0xa1, 0, 0, 0, 0, // mov eax, fs:[0]
+		0x50, // push eax -> node is at ebp - 0x0c
+		0x64, 0x89, 0x25, 0, 0, 0, 0, // mov fs:[0], esp
+		0x83, 0xec, 0x10, // sub esp, 0x10 (locals + saved esp slot at ebp-0x10)
+		0x89, 0x65, 0xf0, // mov [ebp-0x10], esp
+		0x68, ...u32(throwInfo), // push throwInfo
+		0x68, ...u32(obj), // push obj
+		0xff, 0x15, ...u32(iatThrow), // call [_CxxThrowException]
+		// Should never reach here
+		0xb8, 0x99, 0, 0, 0, // mov eax, 0x99
+		0xeb, 0x00,
+	];
+	assert.ok(code.length <= contOffset);
+	mem.writeBytes(base, new Uint8Array(code));
+	// Continuation at base + contOffset: unlink fs:[0], load caught ptr check, return 0x77
+	const contCode = [
+		0x8b, 0x4d, 0xf4, // mov ecx, [ebp-0x0c] (prev fs:[0])
+		0x64, 0x89, 0x0d, 0, 0, 0, 0, // mov fs:[0], ecx
+		0xb8, 0x77, 0, 0, 0, // mov eax, 0x77
+		0x8b, 0xe5, // mov esp, ebp
+		0x5d, // pop ebp
+		0xc3, // ret
+	];
+	mem.writeBytes(contAddr, new Uint8Array(contCode));
+
+	cpu.esp = stackTop;
+	const fs0 = mem.readU32(cpu.fsBase);
+	const res = await cpu.callGuestCdeclAsync(base, [], (t) => {
+		if (win32.tryDispatchSync(cpu, t)) return;
+		return win32.dispatch(cpu, t);
+	});
+	assert.equal(res >>> 0, 0x77);
+	assert.equal(cpu.halted, false);
+	assert.equal(mem.readU32(cpu.fsBase), fs0);
+});
+
+test('exception propagation: unhandled SEH RaiseException and RtlRaiseException produce precise fault reports', async () => {
+	const { cpu, mem, imports, win32, stackTop } = await createSubsystem();
+	const fn = buildSehFunction(mem, imports);
+	// Patch the exception code pushed inside buildSehFunction from 0xE0000001 to 0xE0000002
+	// so the SEH3 filter (which only matches 0xE0000001) declines it and search falls off FS:[0].
+	let codeOff = -1;
+	for (let off = 0; off < 0x48; off++) {
+		if (mem.readU8(fn + off) === 0x68 && mem.readU32(fn + off + 1) === 0xe000_0001) {
+			codeOff = off + 1;
+			break;
+		}
+	}
+	assert.ok(codeOff > 0, 'found push 0xE0000001 in buildSehFunction');
+	mem.writeU32(fn + codeOff, 0xe000_0002);
+	// `call dword ptr [raisePtr]` is 6 bytes immediately after the 4-byte immediate
+	const expectedRaiseSite = (fn + codeOff + 4 + 6) >>> 0;
+
+	cpu.esp = stackTop;
+	await assert.rejects(
+		async () => {
+			await cpu.callGuestCdeclAsync(fn, [], (t) => win32.dispatch(cpu, t));
+		},
+		(err) => {
+			assert.equal(err.name, 'GuestExceptionError');
+			assert.equal(err.report.kind, 'seh');
+			assert.equal(err.code, 0xe000_0002);
+			assert.equal(err.eip, expectedRaiseSite);
+			assert.equal(err.report.source, 'RaiseException');
+			assert.ok(err.report.sehChainDepth >= 1);
+			return true;
+		},
+	);
+	assert.equal(cpu.halted, true);
+	assert.equal(cpu.eip >>> 0, expectedRaiseSite);
+
+	// RtlRaiseException with an unhandled EXCEPTION_RECORD (STATUS_ACCESS_VIOLATION)
+	cpu.halted = false;
+	const rec = mem.heapAlloc(80, true);
+	mem.writeU32(rec + 0, 0xc000_0005); // ExceptionCode
+	mem.writeU32(rec + 4, 1); // EXCEPTION_NONCONTINUABLE
+	mem.writeU32(rec + 12, 0x0040_5555); // ExceptionAddress
+	cpu.esp = (stackTop - 8) >>> 0;
+	mem.writeU32(cpu.esp, 0x0040_4444);
+	mem.writeU32(cpu.esp + 4, rec);
+	mem.writeU32(cpu.fsBase, 0xffff_ffff);
+	await assert.rejects(
+		async () => {
+			await win32.dispatch(cpu, imports.register('ntdll.dll', 'RtlRaiseException').thunkAddr);
+		},
+		(err) => {
+			assert.equal(err.name, 'GuestExceptionError');
+			assert.equal(err.report.kind, 'seh');
+			assert.equal(err.code, 0xc000_0005);
+			assert.equal(err.eip, 0x0040_5555);
+			assert.equal(err.report.source, 'RtlRaiseException');
+			return true;
+		},
+	);
+	assert.equal(cpu.halted, true);
+});
+
+test('exception propagation: CRT raise() with SIG_DFL faults with signal report, SIG_IGN returns 0', async () => {
+	const { cpu, mem, imports, win32, stackTop } = await createSubsystem();
+	// Default SIG_DFL = 0: raise(SIGABRT) must halt with a precise signal fault at the call site
+	cpu.esp = (stackTop - 8) >>> 0;
+	mem.writeU32(cpu.esp, 0x0040_7777);
+	mem.writeU32(cpu.esp + 4, 22);
+	await assert.rejects(
+		async () => {
+			await win32.dispatch(cpu, imports.register('msvcrt.dll', 'raise').thunkAddr);
+		},
+		(err) => {
+			assert.equal(err.name, 'GuestExceptionError');
+			assert.equal(err.report.kind, 'signal');
+			assert.equal(err.report.signal, 22);
+			assert.equal(err.report.signalName, 'SIGABRT');
+			assert.equal(err.eip, 0x0040_7777);
+			assert.equal(err.report.source, 'raise');
+			return true;
+		},
+	);
+	assert.equal(cpu.halted, true);
+	assert.equal(cpu.eip >>> 0, 0x0040_7777);
+
+	// SIG_IGN = 1 registered in UnifiedWindowsCrt ignores the signal and returns 0
+	cpu.halted = false;
+	cpu.esp = (stackTop - 12) >>> 0;
+	mem.writeU32(cpu.esp, 0x0040_8888);
+	mem.writeU32(cpu.esp + 4, 22);
+	mem.writeU32(cpu.esp + 8, 1); // SIG_IGN
+	assert.equal(await win32.crt.dispatch(cpu, 'ucrtbase.dll', 'signal'), true);
+	cpu.esp = (stackTop - 8) >>> 0;
+	mem.writeU32(cpu.esp, 0x0040_8899);
+	mem.writeU32(cpu.esp + 4, 22);
+	await win32.dispatch(cpu, imports.register('msvcrt.dll', 'raise').thunkAddr);
+	assert.equal(cpu.halted, false);
+	assert.equal(cpu.eax >>> 0, 0);
+	assert.equal(cpu.eip >>> 0, 0x0040_8899);
+});

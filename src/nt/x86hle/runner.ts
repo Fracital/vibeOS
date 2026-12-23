@@ -5,7 +5,7 @@
 // input, WM_COMMAND, WM_TIMER, and VFS RPC).
 
 import type { NtKernel } from '../ntoskrnl';
-import { GuestMemory, TEB_ADDR } from './memory';
+import { GuestMemory, PEB_ADDR, TEB_ADDR } from './memory';
 import {
 	HLE_OVERRIDE_DLLS,
 	HleImportRegistry,
@@ -16,13 +16,21 @@ import {
 	mapResourceDataFile,
 } from './peLoader';
 import { X86Cpu } from './cpu';
+import { X64Fault } from '../../dos/x64';
 import { X64HleCpu } from './x64Hle';
+import {
+	installCompanionSystemModules64,
+	installSyntheticSystemModules64,
+	neutralizeHyperionCrashSite,
+} from './hyperionBypass';
 import { WasmJitCache, type WasmJitStats } from './wasmJit';
 import { prefetchImportClosure, wantsRealImportDll } from './importPrefetch';
 import type { ResourceTable } from './resources';
 import { SharedGuestMemory, Win32ThreadManager, type CooperativeCpuContext, type ManagedThread } from './threading';
 import type { WinNetTransport } from './winNet';
 import type { LiberNtSystemProvider } from './liberntDlls';
+import type { WebView2HostAdapter } from './webview2';
+import type { PipeWriteResult } from './winPipes';
 import {
 	selectPrimaryWin32Window,
 	Win32HleSubsystem,
@@ -286,6 +294,7 @@ export interface X86HleRunOptions {
 	screenWidth?: number;
 	screenHeight?: number;
 	resolveDllBytes?: (dllName: string) => Promise<Uint8Array | null>;
+	webView2HostAdapter?: WebView2HostAdapter;
 }
 
 /**
@@ -383,10 +392,47 @@ export interface X86HleFrameResult {
 export interface X86HleStepLoopOptions {
 	maxInstructionsPerFrame?: number;
 	maxWallMs?: number;
+	// Optional cold-boot allowance used only while no visible top-level window
+	// (visible, parentHwnd === 0, width > 0, height > 0) exists yet.
+	bootMaxInstructionsPerFrame?: number;
+	bootMaxWallMs?: number;
 	frameIntervalMs?: number;
 	onFrame?: (result: X86HleFrameResult) => void;
 	onExit?: (result: X86HleRunResult) => void;
 	onError?: (error: unknown) => void;
+}
+
+export const LARGE_PE_IMAGE_BYTES = 16 * 1024 * 1024;
+export const INTERACTIVE_STEADY_MAX_WALL_MS = 14;
+export const INTERACTIVE_STEADY_MAX_INSNS_PER_FRAME = 8_000_000;
+export const INTERACTIVE_BOOT_MAX_WALL_MS = 250;
+export const INTERACTIVE_BOOT_MAX_INSNS_PER_FRAME = 20_000_000;
+
+export interface InteractiveBootConfig {
+	jitTiering: 'aot-first' | 'eager';
+	maxInstructionsPerFrame: number;
+	maxWallMs: number;
+	bootMaxInstructionsPerFrame: number;
+	bootMaxWallMs: number;
+	frameIntervalMs: number;
+}
+
+// Large C++ PE32 bundles (>= 16 MiB, such as RobloxStudioBeta.exe) have no AOT
+// coverage and stall on aot-first's hotThreshold=64 plus the 14 ms rAF budget.
+// Enable eager JS JIT and a 250 ms pre-window boot slice that drops back to
+// 14 ms / rAF as soon as the guest creates a visible top-level window.
+export function getInteractiveBootConfig(exeByteLength: number): InteractiveBootConfig {
+	const isLarge = exeByteLength >= LARGE_PE_IMAGE_BYTES;
+	return {
+		jitTiering: isLarge ? 'eager' : 'aot-first',
+		maxInstructionsPerFrame: INTERACTIVE_STEADY_MAX_INSNS_PER_FRAME,
+		maxWallMs: INTERACTIVE_STEADY_MAX_WALL_MS,
+		bootMaxInstructionsPerFrame: isLarge
+			? INTERACTIVE_BOOT_MAX_INSNS_PER_FRAME
+			: INTERACTIVE_STEADY_MAX_INSNS_PER_FRAME,
+		bootMaxWallMs: isLarge ? INTERACTIVE_BOOT_MAX_WALL_MS : INTERACTIVE_STEADY_MAX_WALL_MS,
+		frameIntervalMs: 16,
+	};
 }
 
 export interface X86HleStepLoopHandle {
@@ -463,6 +509,7 @@ export class X86HleKernel {
 	loadedImage: LoadedPeImage | null = null;
 	readonly mountedBundleFiles = new Map<string, Uint8Array>();
 	private readonly modulePaths = new Map<number, string>();
+	private readonly peb64LdrEntries = new Map<number, number>();
 	// module base -> resources of its en-US\<name>.mui satellite (Vista and later keep string
 	// tables, menus and dialogs there; the module itself has only a 'MUI' configuration resource)
 	private readonly muiResources = new Map<number, { base: number; resources: ResourceTable }>();
@@ -593,6 +640,7 @@ export class X86HleKernel {
 		// on the hot path except 'eager'
 		const deferJit = jitEnabled && (tiering === 'first-window' || tiering === 'aot-first');
 		const aotFirst = jitEnabled && tiering === 'aot-first';
+		const eagerDeferWasm = jitEnabled && tiering === 'eager';
 		this.backgroundJit = jitEnabled && tiering === 'background';
 		this.aotWaitMs = options.aotWaitMs ?? 250;
 		if (this.backgroundJit) {
@@ -603,11 +651,19 @@ export class X86HleKernel {
 			this.cpu.jit.deferCompile = options.jitDeferJs ?? false;
 		}
 		// aot-first keeps the CPU's JIT path on (it is where AOT modules run) with a high
-		// threshold so only hot uncovered blocks compile before promotion
+		// threshold so only hot uncovered blocks compile before promotion.
+		// eager runs the JS JIT from instruction 0 and defers WasmJitCache until the first
+		// visible window so large C++ binaries (e.g. Qt5/Roblox Studio) do not stall compiling
+		// thousands of one-shot static initializer blocks into WebAssembly modules.
 		this.cpu.jitEnabled = jitEnabled && (!deferJit || aotFirst);
 		if (aotFirst) this.cpu.jit.hotThreshold = Math.max(this.cpu.jit.hotThreshold, 64);
-		this.jit = jitEnabled && !deferJit ? new WasmJitCache(options.jitThreshold ?? 2, undefined, { background: this.backgroundJit }) : null;
-		if (deferJit) this.jitTierPending = { threshold: options.jitThreshold ?? 2, firstVisibleAt: 0, aotFirst };
+		this.jit =
+			jitEnabled && !deferJit && !eagerDeferWasm
+				? new WasmJitCache(options.jitThreshold ?? 2, undefined, { background: this.backgroundJit })
+				: null;
+		if (deferJit || eagerDeferWasm) {
+			this.jitTierPending = { threshold: options.jitThreshold ?? 2, firstVisibleAt: 0, aotFirst };
+		}
 		this.maxSteps = options.maxSteps ?? 10_000_000;
 		this.callbacks = options.callbacks ?? {};
 		this.customDllResolver = options.resolveDllBytes;
@@ -643,6 +699,7 @@ export class X86HleKernel {
 			compatProfile: options.compatProfile,
 			screenWidth: options.screenWidth,
 			screenHeight: options.screenHeight,
+			webView2HostAdapter: options.webView2HostAdapter,
 			callbacks: {
 				...options.callbacks,
 				onAudioPlay: bridgedAudioPlay,
@@ -653,6 +710,28 @@ export class X86HleKernel {
 		});
 		this.win32.setModuleLookup(this.createModuleLookup());
 		this.win32.setWakeCallback(() => this.activeStepLoopWake?.());
+		this.win32.pipes.setSignalEventCallback((eventHandle) => {
+			if (this.win32.threads.setEvent(eventHandle)) {
+				this.activeStepLoopWake?.();
+			}
+		});
+	}
+
+	listListeningNamedPipes(): string[] {
+		return this.win32.pipes.listListeningNamedPipes();
+	}
+
+	writeNamedPipe(
+		pipeName: string,
+		data: Uint8Array | string,
+		options?: { closeAfterWrite?: boolean },
+	): PipeWriteResult {
+		const payload = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+		const res = this.win32.pipes.writeToNamedPipeAsClient(pipeName, payload, options);
+		if (res.ok) {
+			this.activeStepLoopWake?.();
+		}
+		return res;
 	}
 
 	clearKeyState(emitKeyUp = true): void {
@@ -771,6 +850,69 @@ export class X86HleKernel {
 			this.win32.moduleNamesByHandle.set(mod.loadBase, mod.name);
 			if (!this.modulePaths.has(mod.loadBase)) {
 				this.modulePaths.set(mod.loadBase, `${dirPrefix}\\${mod.name}`);
+			}
+		}
+		if (this.x64Cpu !== null || this.loadedImage?.info.isPe32Plus) {
+			this.syncPeb64LdrModules();
+		}
+	}
+
+	private syncPeb64LdrModules(): void {
+		const ldrAddr = Number(this.mem.readU64(PEB_ADDR + 0x18) & 0xffff_ffffn) >>> 0;
+		if (ldrAddr === 0 || ldrAddr + 0x58 > this.mem.byteLength) return;
+
+		const loadHead = (ldrAddr + 0x10) >>> 0;
+		const memHead = (ldrAddr + 0x20) >>> 0;
+		const initHead = (ldrAddr + 0x30) >>> 0;
+
+		const resetList = (head: number): void => {
+			this.mem.writeU64(head, BigInt(head));
+			this.mem.writeU64((head + 8) >>> 0, BigInt(head));
+		};
+		const appendList = (head: number, node: number): void => {
+			const tail = Number(this.mem.readU64((head + 8) >>> 0) & 0xffff_ffffn) >>> 0;
+			this.mem.writeU64(node, BigInt(head));
+			this.mem.writeU64((node + 8) >>> 0, BigInt(tail));
+			this.mem.writeU64(tail, BigInt(node));
+			this.mem.writeU64((head + 8) >>> 0, BigInt(node));
+		};
+		const writeUnicodeString = (usAddr: number, text: string): void => {
+			const bytesLen = text.length * 2;
+			const bufAddr = this.mem.allocStaticStringW(text);
+			this.mem.writeU16(usAddr, bytesLen);
+			this.mem.writeU16(usAddr + 2, bytesLen + 2);
+			this.mem.writeU32(usAddr + 4, 0);
+			this.mem.writeU64(usAddr + 8, BigInt(bufAddr >>> 0));
+		};
+
+		resetList(loadHead);
+		resetList(memHead);
+		resetList(initHead);
+
+		for (const mod of this.moduleLoader.listModules()) {
+			const fullPath = this.modulePaths.get(mod.loadBase) ?? `C:\\Windows\\System32\\${mod.name}`;
+			const slashIdx = fullPath.lastIndexOf('\\');
+			const baseName = slashIdx >= 0 ? fullPath.slice(slashIdx + 1) : mod.name;
+			let entry = this.peb64LdrEntries.get(mod.loadBase);
+			if (entry === undefined) {
+				entry = this.mem.heapAlloc(0x100, true);
+				if (entry === 0) continue;
+				this.peb64LdrEntries.set(mod.loadBase, entry);
+				this.mem.writeU64((entry + 0x30) >>> 0, BigInt(mod.loadBase >>> 0)); // DllBase
+				this.mem.writeU64((entry + 0x38) >>> 0, BigInt(mod.entryPoint >>> 0)); // EntryPoint
+				this.mem.writeU32((entry + 0x40) >>> 0, mod.sizeOfImage >>> 0); // SizeOfImage
+				writeUnicodeString((entry + 0x48) >>> 0, fullPath); // FullDllName
+				writeUnicodeString((entry + 0x58) >>> 0, baseName); // BaseDllName
+				this.mem.writeU32((entry + 0x68) >>> 0, mod.isDll ? 0x000c_0004 : 0x0008_0000); // Flags
+				this.mem.writeU16((entry + 0x6c) >>> 0, 0xffff); // LoadCount
+			} else {
+				writeUnicodeString((entry + 0x48) >>> 0, fullPath);
+				writeUnicodeString((entry + 0x58) >>> 0, baseName);
+			}
+			appendList(loadHead, entry);
+			appendList(memHead, (entry + 0x10) >>> 0);
+			if (mod.isDll) {
+				appendList(initHead, (entry + 0x20) >>> 0);
 			}
 		}
 	}
@@ -940,30 +1082,65 @@ export class X86HleKernel {
 		this.mem.writeU32((tebAddr + 0x2c) >>> 0, arr);
 	}
 
+	private async runX64InitCallback(
+		activeX64: X64HleCpu,
+		entryAddr: number,
+		hModule: number,
+	): Promise<void> {
+		const savedRip = activeX64.rip;
+		const savedRsp = activeX64.rsp;
+		const onHle = async (thunkAddr: number): Promise<void> => {
+			const cpuProxy = activeX64 as unknown as X86Cpu;
+			if (this.win32.tryDispatchSync(cpuProxy, thunkAddr)) return;
+			const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, thunkAddr);
+			if (pending !== undefined) await pending;
+		};
+		const statusForFault = (vec: number): number => {
+			switch (vec) {
+				case 0: return 0xc000_0094; // STATUS_INTEGER_DIVIDE_BY_ZERO
+				case 3: return 0x8000_0003; // STATUS_BREAKPOINT
+				case 6: return 0xc000_001d; // STATUS_ILLEGAL_INSTRUCTION
+				case 13: return 0xc000_0005; // STATUS_ACCESS_VIOLATION
+				case 14: return 0xc000_0005; // STATUS_ACCESS_VIOLATION
+				default: return 0xc000_0001; // STATUS_UNSUCCESSFUL
+			}
+		};
+		try {
+			await activeX64.callGuestX64Async(
+				entryAddr,
+				[hModule, DLL_PROCESS_ATTACH, 0],
+				onHle,
+				40_000_000,
+			);
+		} catch (err) {
+			if (err instanceof X64Fault) {
+				const faultRip = Number(activeX64.rip & 0xffff_ffffn) >>> 0;
+				const handled = await this.win32.dispatchException64(
+					activeX64,
+					statusForFault(err.vector),
+					faultRip,
+					err.cr2 ?? 0n,
+					err.cr2 !== undefined ? 2 : 1,
+				);
+				if (handled) {
+					activeX64.rip = savedRip;
+					activeX64.rsp = savedRsp;
+					return;
+				}
+			}
+			activeX64.rip = savedRip;
+			activeX64.rsp = savedRsp;
+			throw err;
+		}
+	}
+
 	private async flushPendingDllMains(): Promise<void> {
 		const activeX64 = this.x64Cpu;
 		while (this.pendingTlsCallbacks.length > 0) {
 			const entry = this.pendingTlsCallbacks.shift()!;
 			if (entry.callbackAddr === 0) continue;
 			if (activeX64) {
-				const savedRip = activeX64.rip;
-				const savedRsp = activeX64.rsp;
-				try {
-					await activeX64.callGuestX64Async(
-						entry.callbackAddr,
-						[entry.hModule, DLL_PROCESS_ATTACH, 0],
-						async (thunkAddr) => {
-							const cpuProxy = activeX64 as unknown as X86Cpu;
-							if (this.win32.tryDispatchSync(cpuProxy, thunkAddr)) return;
-							const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, thunkAddr);
-							if (pending !== undefined) await pending;
-						},
-						2_000_000,
-					);
-				} catch {
-					activeX64.rip = savedRip;
-					activeX64.rsp = savedRsp;
-				}
+				await this.runX64InitCallback(activeX64, entry.callbackAddr, entry.hModule);
 				continue;
 			}
 			const savedEip = this.cpu.eip;
@@ -992,24 +1169,7 @@ export class X86HleKernel {
 			}
 			this.initializedDlls.add(entry.hModule);
 			if (activeX64) {
-				const savedRip = activeX64.rip;
-				const savedRsp = activeX64.rsp;
-				try {
-					await activeX64.callGuestX64Async(
-						entry.entryPoint,
-						[entry.hModule, DLL_PROCESS_ATTACH, 0],
-						async (thunkAddr) => {
-							const cpuProxy = activeX64 as unknown as X86Cpu;
-							if (this.win32.tryDispatchSync(cpuProxy, thunkAddr)) return;
-							const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, thunkAddr);
-							if (pending !== undefined) await pending;
-						},
-						2_000_000,
-					);
-				} catch {
-					activeX64.rip = savedRip;
-					activeX64.rsp = savedRsp;
-				}
+				await this.runX64InitCallback(activeX64, entry.entryPoint, entry.hModule);
 				continue;
 			}
 			const savedEip = this.cpu.eip;
@@ -1153,6 +1313,16 @@ export class X86HleKernel {
 		const wantedExeLower = sanitizeRelativeBundlePath(bundle.exeName).toLowerCase();
 
 		for (const [rawName, data] of Object.entries(bundle.files)) {
+			if (/^[A-Za-z]:[\\/]/.test(rawName)) {
+				const fullPosix = this.kernel.objectManager.windowsToPosix(rawName);
+				const slashIdx = fullPosix.lastIndexOf('/');
+				if (slashIdx > 0) {
+					await this.kernel.fs.mkdir(fullPosix.slice(0, slashIdx), { recursive: true });
+				}
+				await this.kernel.fs.writeFileBytes(fullPosix, data);
+				mountedFiles.push(fullPosix);
+				continue;
+			}
 			const rel = sanitizeRelativeBundlePath(rawName);
 			const fullPosix = `${cwdPosix}/${rel}`;
 			const slashIdx = fullPosix.lastIndexOf('/');
@@ -1210,6 +1380,9 @@ export class X86HleKernel {
 		}
 		const loaded = this.loadExe(bundle.exeName, exeBytes, loadOptions);
 		this.modulePaths.set(loaded.loadBase, mounted.exeWinPath);
+		if (this.x64Cpu !== null || this.loadedImage?.info.isPe32Plus) {
+			this.syncPeb64LdrModules();
+		}
 		await this.attachMuiSatellites();
 		await this.flushPendingDllMains();
 
@@ -1246,6 +1419,13 @@ export class X86HleKernel {
 		const processReturnThunk = this.imports.register('kernel32.dll', '__ProcessReturn', null);
 		if (loaded.info.isPe32Plus) {
 			this.x64Cpu = new X64HleCpu(this.mem);
+			const sysMods = installSyntheticSystemModules64(this.moduleLoader, this.imports, this.modulePaths);
+			this.x64Cpu.setSyscallTable(sysMods.ssnToZwName);
+			const robloxDll = this.moduleLoader.modulesByName.get('robloxplayerbeta.dll');
+			if (robloxDll) {
+				neutralizeHyperionCrashSite(this.mem, robloxDll.loadBase);
+				installCompanionSystemModules64(this.moduleLoader, this.imports, this.modulePaths);
+			}
 			const sp64 = ((loaded.stackTop & ~0xf) - 8) >>> 0;
 			this.x64Cpu.rip = BigInt(loaded.entryPoint >>> 0);
 			this.x64Cpu.rsp = BigInt(sp64);
@@ -1306,6 +1486,13 @@ export class X86HleKernel {
 					}
 					continue;
 				}
+				if (x64.jitEnabled) {
+					const burst = x64.runBurst(Math.min(50_000, maxSteps - steps));
+					if (burst > 0) {
+						steps += burst;
+						continue;
+					}
+				}
 				steps++;
 				const res = x64.step();
 				if (res.kind === 'hle') {
@@ -1313,7 +1500,10 @@ export class X86HleKernel {
 						const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, res.thunkAddr);
 						if (pending !== undefined) await pending;
 					}
-				} else if (res.kind === 'int3' || res.kind === 'halted') {
+				} else if (res.kind === 'int3') {
+					if (await this.win32.dispatchBreakpointException64(x64, res.eip)) continue;
+					break;
+				} else if (res.kind === 'halted') {
 					break;
 				}
 			}
@@ -1414,14 +1604,20 @@ export class X86HleKernel {
 			pending.firstVisibleAt = now;
 		}
 		const windowUp = pending.firstVisibleAt !== 0;
+		const smallImage = (this.loadedImage?.sizeOfImage ?? 0) < 16 * 1024 * 1024;
 		const promote =
 			(windowUp && (this.win32.waitingForMessage || now - pending.firstVisibleAt > 500)) ||
-			this.cpu.instructionCount > 50_000_000;
+			(smallImage && this.cpu.instructionCount > 50_000_000);
 		if (!promote) return;
 		this.jitTierPending = null;
 		this.cpu.jitEnabled = true;
 		if (pending.aotFirst) this.cpu.jit.hotThreshold = 8;
-		this.jit = new WasmJitCache(pending.threshold);
+		// For large C++ binaries (>= 16 MiB), post-splash startup still executes thousands
+		// of 2-to-5-hit initialization blocks. Use a higher hot threshold and background
+		// WebAssembly.compile so promotion neither stalls the main thread nor fills the
+		// 4,096-block Wasm cache with cold startup code.
+		const wasmThreshold = smallImage ? pending.threshold : Math.max(pending.threshold, 32);
+		this.jit = new WasmJitCache(wasmThreshold, undefined, { background: this.backgroundJit || !smallImage });
 	}
 
 	private async runFrameInternal(maxInstructions = 50_000, maxWallMs = 10): Promise<X86HleFrameResult> {
@@ -1444,6 +1640,24 @@ export class X86HleKernel {
 		let steps = 0;
 		const startInsns = this.x64Cpu ? this.x64Cpu.instructionCount : this.cpu.instructionCount;
 		const deadline = maxWallMs > 0 ? performance.now() + maxWallMs : Number.POSITIVE_INFINITY;
+		// During cold startup before any visible window exists, large C++ binaries (e.g. Qt5/Roblox Studio)
+		// run >12M static initializer instructions before reaching main() and CreateWindowExW. Even after a
+		// splash window becomes visible (e.g. Studio's 600x300 splash at frame 4), startup still needs ~900M
+		// instructions before the main IDE window opens. Interactive browser frames pass maxWallMs=14 (< 100)
+		// and stay strictly at maxInstructions / deadline; headless callers that pass maxWallMs >= 100 get a
+		// wall-clock-bounded slice (up to 20M pre-window, up to 4M post-window) that still exits immediately
+		// on waitingForMessage, yieldMainThread, deadline, or halt.
+		const hasVisibleWindow = this.win32.getAllWindows().some((w) => w.visible);
+		const effectiveMaxInsns =
+			maxWallMs >= 100
+				? Math.max(
+						maxInstructions,
+						Math.min(
+							hasVisibleWindow ? 4_000_000 : 20_000_000,
+							Math.floor(maxWallMs * (hasVisibleWindow ? 4_000 : 20_000)),
+						),
+					)
+				: maxInstructions;
 
 		this.win32.beginWindowTreeBatch();
 		try {
@@ -1496,7 +1710,10 @@ export class X86HleKernel {
 							const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, res.thunkAddr);
 							if (pending !== undefined) await pending;
 						}
-					} else if (res.kind === 'int3' || res.kind === 'halted') {
+					} else if (res.kind === 'int3') {
+						if (await this.win32.dispatchBreakpointException64(x64, res.eip)) continue;
+						break;
+					} else if (res.kind === 'halted') {
 						break;
 					}
 				}
@@ -1509,8 +1726,8 @@ export class X86HleKernel {
 				!this.win32.waitingForMessage &&
 				!this.win32.waitingForConsoleInput &&
 				!this.win32.yieldMainThread &&
-				steps < maxInstructions &&
-				this.cpu.instructionCount - startInsns < maxInstructions
+				steps < effectiveMaxInsns &&
+				this.cpu.instructionCount - startInsns < effectiveMaxInsns
 			) {
 				if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
 					break;
@@ -1524,7 +1741,7 @@ export class X86HleKernel {
 					continue;
 				}
 				if (this.jit && !this.cpu.jit.aotCovers(this.cpu.eip >>> 0)) {
-					const remaining = Math.min(maxInstructions - steps, maxInstructions - (this.cpu.instructionCount - startInsns));
+					const remaining = Math.min(effectiveMaxInsns - steps, effectiveMaxInsns - (this.cpu.instructionCount - startInsns));
 					const burst = this.jit.tryExecuteBurst(this.cpu, Math.min(remaining, 100_000), undefined, onSyncHle);
 					if (burst > 0) {
 						steps += burst;
@@ -1535,7 +1752,7 @@ export class X86HleKernel {
 					}
 				}
 				if (this.cpu.jitEnabled) {
-					const remaining = Math.min(maxInstructions - steps, maxInstructions - (this.cpu.instructionCount - startInsns));
+					const remaining = Math.min(effectiveMaxInsns - steps, effectiveMaxInsns - (this.cpu.instructionCount - startInsns));
 					const burst = this.cpu.stepBurst(Math.min(remaining, 100_000), onSyncHle);
 					if (burst > 0) {
 						steps += burst;
@@ -1629,7 +1846,15 @@ export class X86HleKernel {
 	stepLoop(options: X86HleStepLoopOptions = {}): X86HleStepLoopHandle {
 		const maxPerFrame = options.maxInstructionsPerFrame ?? 50_000;
 		const maxWallMs = options.maxWallMs ?? 12;
+		const bootMaxPerFrame = options.bootMaxInstructionsPerFrame;
+		const bootMaxWallMs = options.bootMaxWallMs;
 		const intervalMs = options.frameIntervalMs ?? 16;
+		const hasVisibleTopLevelWindow = (): boolean =>
+			this.win32
+				.getAllWindows()
+				.some((w) => w.visible && w.parentHwnd === 0 && w.width > 0 && w.height > 0);
+		const isBootBudgetActive = (): boolean =>
+			(bootMaxWallMs !== undefined || bootMaxPerFrame !== undefined) && !hasVisibleTopLevelWindow();
 		let running = true;
 		let tickInFlight = false;
 		let wakeQueued = false;
@@ -1673,6 +1898,13 @@ export class X86HleKernel {
 					}, Math.min(backedOff, 60_000));
 					return;
 				}
+			}
+			// During pre-window cold boot with a boosted wall budget, yield via macrotask
+			// instead of waiting on a 16.67 ms vsync callback that stalls in headless or
+			// backgrounded tabs; return to rAF once the first visible top-level window opens.
+			if (bootMaxWallMs !== undefined && bootMaxWallMs > maxWallMs && !hasVisibleTopLevelWindow()) {
+				yieldThenTick();
+				return;
 			}
 			const g = globalThis as unknown as {
 				requestAnimationFrame?: (cb: () => void) => number;
@@ -1777,7 +2009,12 @@ export class X86HleKernel {
 			tickInFlight = true;
 			wakeQueued = false;
 			try {
-				const frame = await this.runFrame(maxPerFrame, maxWallMs);
+				const booting = isBootBudgetActive();
+				const frameMaxPerFrame =
+					booting && bootMaxPerFrame !== undefined ? Math.max(maxPerFrame, bootMaxPerFrame) : maxPerFrame;
+				const frameMaxWallMs =
+					booting && bootMaxWallMs !== undefined ? Math.max(maxWallMs, bootMaxWallMs) : maxWallMs;
+				const frame = await this.runFrame(frameMaxPerFrame, frameMaxWallMs);
 				totalSteps += frame.steps;
 				if (this.win32.waitingForMessage && frame.dirtyWindows.length === 0) {
 					consecutiveIdleFrames = Math.min(consecutiveIdleFrames + 1, 100);

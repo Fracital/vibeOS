@@ -490,7 +490,11 @@ test('WinINet options and InternetAttemptConnect', async () => {
 });
 
 test('Winsock extended APIs: inet_pton/ntop, GetAddrInfoW, WSAPoll, WSA events, WSAIoctl, peer/sockname, string/addr, overlapped', async () => {
-	const { mem, callStdcall } = createHarness();
+	const { mem, callStdcall } = createHarness({
+		async fetch() {
+			return { status: 200, statusText: 'OK', headers: {}, body: new Uint8Array(0) };
+		},
+	});
 	const wsaData = mem.heapAlloc(400, true);
 	assert.equal(await callStdcall('ws2_32.dll', 'WSAStartup', [0x0202, wsaData]), 0);
 

@@ -56,6 +56,12 @@
   Content-Type: application/json
   Cache-Control: no-cache
 
+/app-bundles/*/manifest.json
+  ! Cache-Control
+  ! Content-Type
+  Content-Type: application/json
+  Cache-Control: no-cache
+
 # Static Windows media, icons, wallpapers, WASM and JSON snapshots
 /icons/windows-real/*
   Cache-Control: public, max-age=86400

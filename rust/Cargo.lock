@@ -2621,6 +2621,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibe-exe2c"
+version = "0.1.0"
+dependencies = [
+ "iced-x86",
+ "serde_json",
+ "vibe-pe",
+]
+
+[[package]]
 name = "vibe-font-wasm"
 version = "0.1.0"
 

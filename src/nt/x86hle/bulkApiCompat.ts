@@ -9,6 +9,12 @@
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
 import { normalizeWin32DllName } from './win32ApiCatalog';
+import {
+	CANONICAL_LOCAL_APPDATA,
+	CANONICAL_ROAMING_APPDATA,
+	CANONICAL_USER_NAME,
+	CANONICAL_USER_PROFILE,
+} from './knownFolders';
 
 // Common status constants
 const S_OK = 0x0000_0000;
@@ -285,16 +291,16 @@ const DEFAULT_ENV_VARS: Readonly<Record<string, string>> = {
 	SYSTEMDRIVE: 'C:',
 	TEMP: 'C:\\Windows\\Temp',
 	TMP: 'C:\\Windows\\Temp',
-	USERPROFILE: 'C:\\Users\\User',
-	HOMEPATH: '\\Users\\User',
+	USERPROFILE: CANONICAL_USER_PROFILE,
+	HOMEPATH: `\\Users\\${CANONICAL_USER_NAME}`,
 	HOMEDRIVE: 'C:',
-	APPDATA: 'C:\\Users\\User\\AppData\\Roaming',
-	LOCALAPPDATA: 'C:\\Users\\User\\AppData\\Local',
+	APPDATA: CANONICAL_ROAMING_APPDATA,
+	LOCALAPPDATA: CANONICAL_LOCAL_APPDATA,
 	PROGRAMFILES: 'C:\\Program Files',
 	'PROGRAMFILES(X86)': 'C:\\Program Files',
 	COMMONPROGRAMFILES: 'C:\\Program Files\\Common Files',
 	COMPUTERNAME: 'VIBEOS',
-	USERNAME: 'User',
+	USERNAME: CANONICAL_USER_NAME,
 	COMSPEC: 'C:\\Windows\\System32\\cmd.exe',
 	OS: 'Windows_NT',
 	PATH: 'C:\\Windows\\System32;C:\\Windows',
@@ -480,8 +486,24 @@ function dispatchImm32(cpu: X86Cpu, mem: GuestMemory, fn: string): boolean {
 		case 'ImmAssociateContextEx': {
 			const hwnd = readArg(cpu, mem, 0);
 			const newImc = readArg(cpu, mem, 1);
-			if (newImc === 0) hwndToImc.delete(hwnd);
-			else hwndToImc.set(hwnd, newImc);
+			const flags = readArg(cpu, mem, 2);
+			if (hwnd === 0) {
+				returnStdcall(cpu, mem, 0, 3);
+				return true;
+			}
+			const IACE_DEFAULT = 0x0010;
+			const IACE_IGNORENOCONTEXT = 0x0020;
+			if (flags & IACE_DEFAULT) {
+				let h = hwndToImc.get(hwnd);
+				if (!h) {
+					h = allocHandle(IMC_HANDLE_BASE);
+					imcs.set(h, { open: false, conversionMode: 0, sentenceMode: 0 });
+					hwndToImc.set(hwnd, h);
+				}
+			} else if (!(flags & IACE_IGNORENOCONTEXT) || hwndToImc.has(hwnd)) {
+				if (newImc === 0) hwndToImc.delete(hwnd);
+				else hwndToImc.set(hwnd, newImc);
+			}
 			returnStdcall(cpu, mem, 1, 3);
 			return true;
 		}
@@ -525,13 +547,26 @@ function dispatchImm32(cpu: X86Cpu, mem: GuestMemory, fn: string): boolean {
 		case 'ImmSetCompositionFontW':
 		case 'ImmGetCompositionFontA':
 		case 'ImmGetCompositionFontW':
-		case 'ImmSetCandidateWindow':
 			returnStdcall(cpu, mem, 1, 2);
 			return true;
+		case 'ImmSetCandidateWindow': {
+			const himc = readArg(cpu, mem, 0);
+			const pCand = readArg(cpu, mem, 1);
+			if (himc === 0 || pCand === 0 || mem.readU32(pCand) >= 4) {
+				returnStdcall(cpu, mem, 0, 2);
+				return true;
+			}
+			returnStdcall(cpu, mem, 1, 2);
+			return true;
+		}
 		case 'ImmNotifyIME':
 			returnStdcall(cpu, mem, 1, 4);
 			return true;
-		case 'ImmGetDefaultIMEWnd':
+		case 'ImmGetDefaultIMEWnd': {
+			const hwnd = readArg(cpu, mem, 0);
+			returnStdcall(cpu, mem, hwnd !== 0 ? hwnd : 0, 1);
+			return true;
+		}
 		case 'ImmIsIME':
 			returnStdcall(cpu, mem, 0, 1);
 			return true;
@@ -997,6 +1032,12 @@ function dispatchOle32(cpu: X86Cpu, mem: GuestMemory, fn: string): boolean {
 		case 'ReleaseStgMedium': {
 			const pmedium = readArg(cpu, mem, 0);
 			if (pmedium !== 0) {
+				const tymed = mem.readU32(pmedium);
+				const handle = mem.readU32((pmedium + 4) >>> 0);
+				const punk = mem.readU32((pmedium + 8) >>> 0);
+				if (punk === 0 && handle !== 0 && (tymed === 1 || tymed === 2 || tymed === 32)) {
+					mem.heapFree(handle);
+				}
 				zeroMemory(mem, pmedium, 12);
 			}
 			returnStdcall(cpu, mem, 0, 1);
@@ -1004,7 +1045,19 @@ function dispatchOle32(cpu: X86Cpu, mem: GuestMemory, fn: string): boolean {
 		}
 		case 'PropVariantClear': {
 			const pvar = readArg(cpu, mem, 0);
-			if (pvar !== 0) zeroMemory(mem, pvar, 16);
+			if (pvar !== 0) {
+				const vt = mem.readU16(pvar);
+				if ((vt & 0x4000) === 0) {
+					const ptr = mem.readU32((pvar + 8) >>> 0);
+					if (vt === VT_BSTR) freeBstr(mem, ptr);
+					else if ((vt === 30 || vt === 31 || vt === 72) && ptr !== 0) mem.heapFree(ptr); // VT_LPSTR, VT_LPWSTR, VT_CLSID
+					else if (vt === 65) {
+						const blobPtr = mem.readU32((pvar + 12) >>> 0);
+						if (blobPtr !== 0) mem.heapFree(blobPtr);
+					}
+				}
+				zeroMemory(mem, pvar, 16);
+			}
 			returnStdcall(cpu, mem, S_OK, 1);
 			return true;
 		}

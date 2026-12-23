@@ -42,20 +42,22 @@ const DISP_CHANGE_FAILED: i32 = -1;
 const DISP_CHANGE_BADMODE: i32 = -2;
 const DISP_CHANGE_BADPARAM: i32 = -5;
 
-const WM_PAINT: u64 = 0x000F;
 const WM_DISPLAYCHANGE: u64 = 0x007E;
 const LVM_ARRANGE: u64 = 0x1016;
+const SPI_SETWORKAREA: u64 = 0x002F;
 
-const GW_HWNDNEXT: u64 = 2;
 const GW_CHILD: u64 = 5;
+const HWND_TOPMOST: u64 = u64::MAX;
 
 const SMTO_ABORTIFHUNG: u64 = 0x0002;
 const SMTO_TIMEOUT_MS: u64 = 50;
 
 const SWP_NOZORDER: u64 = 0x0004;
+const SWP_NOREDRAW: u64 = 0x0008;
 const SWP_NOACTIVATE: u64 = 0x0010;
 const SWP_FRAMECHANGED: u64 = 0x0020;
 const SWP_SHOWWINDOW: u64 = 0x0040;
+const SWP_NOSENDCHANGING: u64 = 0x0400;
 const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
 
 const RDW_INVALIDATE: u64 = 0x0001;
@@ -226,6 +228,11 @@ enum ShellStep {
 	ResolveSendMsgTimeout,
 	ResolveSendNotifyMsg,
 	ResolveSystemParamsInfo,
+	FindTray,
+	RectTray,
+	SetWorkArea,
+	NotifyTray,
+	PosTray,
 	FindProgman,
 	PosProgman,
 	NotifyProgman,
@@ -234,32 +241,17 @@ enum ShellStep {
 	GetListView,
 	PosListView,
 	ArrangeListView,
-	FindTray,
-	RectTray,
-	NotifyTray,
-	PosTray,
 	FindWorkerW,
 	CheckWorkerVisible,
 	PosWorkerW,
 	GetForeground,
 	CheckFgZoomed,
 	PosFg,
-	RedrawAllDesktop,
 	QueryWallpaper,
 	ClearWallpaper,
 	RestoreWallpaper,
 	RedrawAfterWallpaper,
-	PaintProgman,
-	PaintDefView,
-	PaintListView,
-	PaintTray,
-	GetTrayFirstChild,
-	PaintTrayChild,
-	GetTrayFirstGrandchild,
-	PaintTrayGrandchild,
-	GetTrayNextGrandchild,
-	GetTrayNextChild,
-	PaintFg,
+	RedrawTray,
 	Done,
 }
 
@@ -272,10 +264,6 @@ struct ShellRealignState {
 	hwnd_defview: u64,
 	hwnd_listview: u64,
 	hwnd_tray: u64,
-	hwnd_tray_child: u64,
-	hwnd_tray_grandchild: u64,
-	tray_children_painted: u8,
-	tray_grandchildren_painted: u8,
 	hwnd_worker: u64,
 	hwnd_fg: u64,
 	tb_h: u32,
@@ -1219,10 +1207,6 @@ impl DisplayResizer {
 								hwnd_defview: 0,
 								hwnd_listview: 0,
 								hwnd_tray: 0,
-								hwnd_tray_child: 0,
-								hwnd_tray_grandchild: 0,
-								tray_children_painted: 0,
-								tray_grandchildren_painted: 0,
 								hwnd_worker: 0,
 								hwnd_fg: 0,
 								tb_h: 0,
@@ -1335,40 +1319,11 @@ impl DisplayResizer {
 							}
 							resolved_any = true;
 						}
-						state.step = ShellStep::FindProgman;
-					}
-					ShellStep::FindProgman => {
-						state.hwnd_progman = ret_val;
-						state.step = if ret_val != 0 { ShellStep::PosProgman } else { ShellStep::FindTray };
-					}
-					ShellStep::PosProgman => {
-						state.step = ShellStep::NotifyProgman;
-					}
-					ShellStep::NotifyProgman => {
-						state.step = ShellStep::GetDefView;
-					}
-					ShellStep::GetDefView => {
-						state.hwnd_defview = ret_val;
-						state.step = if ret_val != 0 { ShellStep::PosDefView } else { ShellStep::FindTray };
-					}
-					ShellStep::PosDefView => {
-						state.step = ShellStep::GetListView;
-					}
-					ShellStep::GetListView => {
-						state.hwnd_listview = ret_val;
-						state.step = if ret_val != 0 { ShellStep::PosListView } else { ShellStep::FindTray };
-					}
-					ShellStep::PosListView => {
-						// Skip redundant LVM_ARRANGE to avoid wiping/re-painting every desktop
-						// icon and label twice under the pure interpreter.
-						state.step = ShellStep::FindTray;
-					}
-					ShellStep::ArrangeListView => {
 						state.step = ShellStep::FindTray;
 					}
 					ShellStep::FindTray => {
 						state.hwnd_tray = ret_val;
-						state.step = if ret_val != 0 { ShellStep::RectTray } else { ShellStep::FindWorkerW };
+						state.step = if ret_val != 0 { ShellStep::RectTray } else { ShellStep::SetWorkArea };
 					}
 					ShellStep::RectTray => {
 						let mut rect_buf = [0u8; 16];
@@ -1380,12 +1335,42 @@ impl DisplayResizer {
 						} else {
 							30
 						};
-						state.step = ShellStep::NotifyTray;
+						state.step = ShellStep::SetWorkArea;
+					}
+					ShellStep::SetWorkArea => {
+						state.step = if state.hwnd_tray != 0 { ShellStep::NotifyTray } else { ShellStep::FindProgman };
 					}
 					ShellStep::NotifyTray => {
 						state.step = ShellStep::PosTray;
 					}
 					ShellStep::PosTray => {
+						state.step = ShellStep::FindProgman;
+					}
+					ShellStep::FindProgman => {
+						state.hwnd_progman = ret_val;
+						state.step = if ret_val != 0 { ShellStep::PosProgman } else { ShellStep::FindWorkerW };
+					}
+					ShellStep::PosProgman => {
+						state.step = ShellStep::NotifyProgman;
+					}
+					ShellStep::NotifyProgman => {
+						state.step = ShellStep::GetDefView;
+					}
+					ShellStep::GetDefView => {
+						state.hwnd_defview = ret_val;
+						state.step = if ret_val != 0 { ShellStep::PosDefView } else { ShellStep::FindWorkerW };
+					}
+					ShellStep::PosDefView => {
+						state.step = ShellStep::GetListView;
+					}
+					ShellStep::GetListView => {
+						state.hwnd_listview = ret_val;
+						state.step = if ret_val != 0 { ShellStep::PosListView } else { ShellStep::FindWorkerW };
+					}
+					ShellStep::PosListView => {
+						state.step = ShellStep::ArrangeListView;
+					}
+					ShellStep::ArrangeListView => {
 						state.step = ShellStep::FindWorkerW;
 					}
 					ShellStep::FindWorkerW => {
@@ -1409,7 +1394,7 @@ impl DisplayResizer {
 							state.hwnd_fg = ret_val;
 							state.step = ShellStep::CheckFgZoomed;
 						} else {
-							state.step = ShellStep::RedrawAllDesktop;
+							state.step = ShellStep::QueryWallpaper;
 						}
 					}
 					ShellStep::CheckFgZoomed => {
@@ -1423,9 +1408,6 @@ impl DisplayResizer {
 					ShellStep::PosFg => {
 						state.step = ShellStep::QueryWallpaper;
 					}
-					ShellStep::RedrawAllDesktop => {
-						state.step = ShellStep::QueryWallpaper;
-					}
 					ShellStep::QueryWallpaper => {
 						state.step = ShellStep::ClearWallpaper;
 					}
@@ -1436,65 +1418,9 @@ impl DisplayResizer {
 						state.step = ShellStep::RedrawAfterWallpaper;
 					}
 					ShellStep::RedrawAfterWallpaper => {
-						state.step = ShellStep::PaintProgman;
+						state.step = ShellStep::RedrawTray;
 					}
-					ShellStep::PaintProgman => {
-						state.step = ShellStep::PaintDefView;
-					}
-					ShellStep::PaintDefView => {
-						state.step = ShellStep::PaintListView;
-					}
-					ShellStep::PaintListView => {
-						state.step = ShellStep::PaintTray;
-					}
-					ShellStep::PaintTray => {
-						state.step = ShellStep::GetTrayFirstChild;
-					}
-					ShellStep::GetTrayFirstChild => {
-						state.hwnd_tray_child = ret_val;
-						state.tray_children_painted = 0;
-						state.step = if ret_val != 0 { ShellStep::PaintTrayChild } else { ShellStep::PaintFg };
-					}
-					ShellStep::PaintTrayChild => {
-						state.tray_children_painted = state.tray_children_painted.saturating_add(1);
-						state.step = ShellStep::GetTrayFirstGrandchild;
-					}
-					ShellStep::GetTrayFirstGrandchild => {
-						state.hwnd_tray_grandchild = ret_val;
-						state.tray_grandchildren_painted = 0;
-						state.step = if ret_val != 0 {
-							ShellStep::PaintTrayGrandchild
-						} else if state.tray_children_painted < 8 {
-							ShellStep::GetTrayNextChild
-						} else {
-							ShellStep::PaintFg
-						};
-					}
-					ShellStep::PaintTrayGrandchild => {
-						state.tray_grandchildren_painted = state.tray_grandchildren_painted.saturating_add(1);
-						state.step = if state.tray_grandchildren_painted < 6 {
-							ShellStep::GetTrayNextGrandchild
-						} else if state.tray_children_painted < 8 {
-							ShellStep::GetTrayNextChild
-						} else {
-							ShellStep::PaintFg
-						};
-					}
-					ShellStep::GetTrayNextGrandchild => {
-						state.hwnd_tray_grandchild = ret_val;
-						state.step = if ret_val != 0 {
-							ShellStep::PaintTrayGrandchild
-						} else if state.tray_children_painted < 8 {
-							ShellStep::GetTrayNextChild
-						} else {
-							ShellStep::PaintFg
-						};
-					}
-					ShellStep::GetTrayNextChild => {
-						state.hwnd_tray_child = ret_val;
-						state.step = if ret_val != 0 { ShellStep::PaintTrayChild } else { ShellStep::PaintFg };
-					}
-					ShellStep::PaintFg | ShellStep::Done => {
+					ShellStep::RedrawTray | ShellStep::Done => {
 						state.step = ShellStep::Done;
 					}
 				}
@@ -1517,10 +1443,15 @@ impl DisplayResizer {
 				}
 
 				if let CallPhase::ShellRealign(ref st) = saved.phase {
+					let (swp, rdw, spi, smto) = self
+						.target
+						.as_ref()
+						.map(|t| (t.shell.set_window_pos_va, t.shell.redraw_window_va, t.shell.system_params_info_va, t.shell.send_msg_timeout_va))
+						.unwrap_or((0, 0, 0, 0));
 					self.note(format!(
-						"shell realign done ({}x{}, progman={:#x} defview={:#x} lv={:#x}, tray={:#x} h={} children={}, worker={:#x}, fg={:#x})",
+						"shell realign done ({}x{}, progman={:#x} defview={:#x} lv={:#x}, tray={:#x} h={}, worker={:#x}, fg={:#x}, swp={:#x} rdw={:#x} spi={:#x} smto={:#x})",
 						st.actual_w, st.actual_h, st.hwnd_progman, st.hwnd_defview, st.hwnd_listview,
-						st.hwnd_tray, st.tb_h, st.tray_children_painted, st.hwnd_worker, st.hwnd_fg
+						st.hwnd_tray, st.tb_h, st.hwnd_worker, st.hwnd_fg, swp, rdw, spi, smto
 					));
 				}
 				self.finish_in_flight(cpu, hw, &saved);
@@ -1770,6 +1701,7 @@ fn dispatch_shell_step(
 		let bpp = st.actual_bpp as u64;
 		let lparam = ((h & 0xFFFF) << 16) | (w & 0xFFFF);
 		let swp_shell = SWP_NOZORDER
+			| SWP_NOREDRAW
 			| SWP_NOACTIVATE
 			| SWP_SHOWWINDOW
 			| if is_shell { 0 } else { SWP_ASYNCWINDOWPOS };
@@ -1819,14 +1751,100 @@ fn dispatch_shell_step(
 				return dispatch_win32_call(cpu, hw, saved, gpa_va, &[user32_base, str_va]);
 			}
 			ShellStep::ResolveSystemParamsInfo => {
-				if is_win9x || shell.system_params_info_va != 0 || gpa_va == 0 || user32_base == 0 {
-					st.step = ShellStep::FindProgman;
+				if shell.system_params_info_va != 0 || gpa_va == 0 || user32_base == 0 {
+					st.step = ShellStep::FindTray;
 					continue;
 				}
-				if !write_class_name(cpu, hw, str_va, "SystemParametersInfoW", true) {
+				let name = if is_win9x { "SystemParametersInfoA" } else { "SystemParametersInfoW" };
+				if !write_class_name(cpu, hw, str_va, name, true) {
 					return false;
 				}
 				return dispatch_win32_call(cpu, hw, saved, gpa_va, &[user32_base, str_va]);
+			}
+			ShellStep::FindTray => {
+				if shell.find_window_va == 0 {
+					st.step = ShellStep::SetWorkArea;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "Shell_TrayWnd", is_win9x) {
+					return false;
+				}
+				return dispatch_win32_call(cpu, hw, saved, shell.find_window_va, &[str_va, 0]);
+			}
+			ShellStep::RectTray => {
+				if shell.get_window_rect_va == 0 {
+					st.tb_h = 30;
+					st.step = ShellStep::SetWorkArea;
+					continue;
+				}
+				let hwnd = st.hwnd_tray;
+				return dispatch_win32_call(cpu, hw, saved, shell.get_window_rect_va, &[hwnd, rect_va]);
+			}
+			ShellStep::SetWorkArea => {
+				if shell.system_params_info_va == 0 {
+					st.step = if st.hwnd_tray != 0 { ShellStep::NotifyTray } else { ShellStep::FindProgman };
+					continue;
+				}
+				let work_h = if st.hwnd_tray != 0 {
+					h.saturating_sub(st.tb_h.clamp(24, 64) as u64)
+				} else {
+					h
+				};
+				let mut rect = [0u8; 16];
+				rect[0..4].copy_from_slice(&0i32.to_le_bytes());
+				rect[4..8].copy_from_slice(&0i32.to_le_bytes());
+				rect[8..12].copy_from_slice(&(w as i32).to_le_bytes());
+				rect[12..16].copy_from_slice(&(work_h as i32).to_le_bytes());
+				if !write_guest_virt(cpu, hw, rect_va, &rect) {
+					st.step = if st.hwnd_tray != 0 { ShellStep::NotifyTray } else { ShellStep::FindProgman };
+					continue;
+				}
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.system_params_info_va,
+					&[SPI_SETWORKAREA, 0, rect_va, 0],
+				);
+			}
+			ShellStep::NotifyTray => {
+				let hwnd = st.hwnd_tray;
+				if shell.send_msg_timeout_va != 0 {
+					return dispatch_win32_call(
+						cpu,
+						hw,
+						saved,
+						shell.send_msg_timeout_va,
+						&[hwnd, WM_DISPLAYCHANGE, bpp, lparam, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+					);
+				}
+				let nva = shell.notify_va();
+				if nva == 0 {
+					st.step = ShellStep::PosTray;
+					continue;
+				}
+				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, WM_DISPLAYCHANGE, bpp, lparam]);
+			}
+			ShellStep::PosTray => {
+				if shell.set_window_pos_va == 0 {
+					st.step = ShellStep::FindProgman;
+					continue;
+				}
+				let tb_h = st.tb_h.clamp(24, 64) as u64;
+				let tb_y = h.saturating_sub(tb_h);
+				let hwnd = st.hwnd_tray;
+				let swp_tray = SWP_NOACTIVATE
+					| SWP_SHOWWINDOW
+					| SWP_FRAMECHANGED
+					| SWP_NOSENDCHANGING
+					| if is_shell { 0 } else { SWP_ASYNCWINDOWPOS };
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.set_window_pos_va,
+					&[hwnd, HWND_TOPMOST, 0, tb_y, w, tb_h, swp_tray],
+				);
 			}
 			ShellStep::FindProgman => {
 				if shell.find_window_va == 0 {
@@ -1872,7 +1890,7 @@ fn dispatch_shell_step(
 			}
 			ShellStep::GetDefView => {
 				if shell.get_window_va == 0 {
-					st.step = ShellStep::FindTray;
+					st.step = ShellStep::FindWorkerW;
 					continue;
 				}
 				let hwnd = st.hwnd_progman;
@@ -1894,7 +1912,7 @@ fn dispatch_shell_step(
 			}
 			ShellStep::GetListView => {
 				if shell.get_window_va == 0 {
-					st.step = ShellStep::FindTray;
+					st.step = ShellStep::FindWorkerW;
 					continue;
 				}
 				let hwnd = st.hwnd_defview;
@@ -1905,19 +1923,24 @@ fn dispatch_shell_step(
 					st.step = ShellStep::ArrangeListView;
 					continue;
 				}
+				let work_h = if st.hwnd_tray != 0 {
+					h.saturating_sub(st.tb_h.clamp(24, 64) as u64)
+				} else {
+					h
+				};
 				let hwnd = st.hwnd_listview;
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.set_window_pos_va,
-					&[hwnd, 0, 0, 0, w, h, swp_shell],
+					&[hwnd, 0, 0, 0, w, work_h, swp_shell],
 				);
 			}
 			ShellStep::ArrangeListView => {
 				let hwnd = st.hwnd_listview;
 				if hwnd == 0 {
-					st.step = ShellStep::FindTray;
+					st.step = ShellStep::FindWorkerW;
 					continue;
 				}
 				if shell.send_msg_timeout_va != 0 {
@@ -1931,63 +1954,10 @@ fn dispatch_shell_step(
 				}
 				let nva = shell.notify_va();
 				if nva == 0 {
-					st.step = ShellStep::FindTray;
-					continue;
-				}
-				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, LVM_ARRANGE, 0, 0]);
-			}
-			ShellStep::FindTray => {
-				if shell.find_window_va == 0 {
-					st.step = ShellStep::GetForeground;
-					continue;
-				}
-				if !write_class_name(cpu, hw, str_va, "Shell_TrayWnd", is_win9x) {
-					return false;
-				}
-				return dispatch_win32_call(cpu, hw, saved, shell.find_window_va, &[str_va, 0]);
-			}
-			ShellStep::RectTray => {
-				if shell.get_window_rect_va == 0 {
-					st.tb_h = 30;
-					st.step = ShellStep::NotifyTray;
-					continue;
-				}
-				let hwnd = st.hwnd_tray;
-				return dispatch_win32_call(cpu, hw, saved, shell.get_window_rect_va, &[hwnd, rect_va]);
-			}
-			ShellStep::NotifyTray => {
-				let hwnd = st.hwnd_tray;
-				if shell.send_msg_timeout_va != 0 {
-					return dispatch_win32_call(
-						cpu,
-						hw,
-						saved,
-						shell.send_msg_timeout_va,
-						&[hwnd, WM_DISPLAYCHANGE, bpp, lparam, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
-					);
-				}
-				let nva = shell.notify_va();
-				if nva == 0 {
-					st.step = ShellStep::PosTray;
-					continue;
-				}
-				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, WM_DISPLAYCHANGE, bpp, lparam]);
-			}
-			ShellStep::PosTray => {
-				if shell.set_window_pos_va == 0 {
 					st.step = ShellStep::FindWorkerW;
 					continue;
 				}
-				let tb_h = st.tb_h.clamp(24, 64) as u64;
-				let tb_y = h.saturating_sub(tb_h);
-				let hwnd = st.hwnd_tray;
-				return dispatch_win32_call(
-					cpu,
-					hw,
-					saved,
-					shell.set_window_pos_va,
-					&[hwnd, 0, 0, tb_y, w, tb_h, swp_shell | SWP_FRAMECHANGED],
-				);
+				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, LVM_ARRANGE, 0, 0]);
 			}
 			ShellStep::FindWorkerW => {
 				if shell.find_window_va == 0 {
@@ -2018,7 +1988,7 @@ fn dispatch_shell_step(
 			}
 			ShellStep::GetForeground => {
 				if shell.get_foreground_va == 0 || shell.is_zoomed_va == 0 || shell.set_window_pos_va == 0 {
-					st.step = ShellStep::RedrawAllDesktop;
+					st.step = ShellStep::QueryWallpaper;
 					continue;
 				}
 				return dispatch_win32_call(cpu, hw, saved, shell.get_foreground_va, &[]);
@@ -2039,13 +2009,9 @@ fn dispatch_shell_step(
 					&[hwnd, 0, 0, 0, w, work_h, flags],
 				);
 			}
-			ShellStep::RedrawAllDesktop => {
-				st.step = ShellStep::QueryWallpaper;
-				continue;
-			}
 			ShellStep::QueryWallpaper => {
 				if is_win9x || shell.system_params_info_va == 0 {
-					st.step = ShellStep::Done;
+					st.step = ShellStep::RedrawAfterWallpaper;
 					continue;
 				}
 				const SPI_GETDESKWALLPAPER: u64 = 0x0073;
@@ -2061,11 +2027,12 @@ fn dispatch_shell_step(
 			}
 			ShellStep::ClearWallpaper => {
 				// Windows XP's xxxSetDeskWallpaper short-circuits when the new path equals the
-				// current path, leaving the solid background color after resize. Capture the
-				// queried path (falling back to Bliss.bmp if empty or .jpg) and first clear to
-				// "" with fWinIni = 0 so the subsequent RestoreWallpaper forces a full redraw.
+				// current path, leaving the solid background color after resize. Only refresh
+				// when SPI_GETDESKWALLPAPER actually returned a non-empty .bmp path (NT 4.0 does
+				// not implement SPI_GETDESKWALLPAPER and returns empty, so never overwrite its
+				// wallpaper with a hardcoded XP path).
 				if is_win9x || shell.system_params_info_va == 0 {
-					st.step = ShellStep::Done;
+					st.step = ShellStep::RedrawAfterWallpaper;
 					continue;
 				}
 				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
@@ -2086,11 +2053,13 @@ fn dispatch_shell_step(
 				let queried_is_bmp = !units.is_empty() && !lower.ends_with(".jpg") && !lower.ends_with(".jpeg");
 				if queried_is_bmp {
 					*saved_wallpaper = Some(queried.clone());
-				} else if saved_wallpaper.is_none() {
-					*saved_wallpaper = Some("C:\\WINDOWS\\Web\\Wallpaper\\Bliss.bmp".to_string());
 				}
 				if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
 					eprintln!("[display-resize] QueryWallpaper='{queried}' target={saved_wallpaper:?}");
+				}
+				if !queried_is_bmp {
+					st.step = ShellStep::RedrawAfterWallpaper;
+					continue;
 				}
 				let _ = write_guest_virt(cpu, hw, str_va, &[0u8, 0u8]);
 				return dispatch_win32_call(
@@ -2102,32 +2071,31 @@ fn dispatch_shell_step(
 				);
 			}
 			ShellStep::RestoreWallpaper => {
-				// Step 2: re-apply the saved wallpaper path (default Bliss.bmp) with
-				// SPIF_UPDATEINIFILE | SPIF_SENDCHANGE now that the previous step cleared it.
+				// Re-apply the queried wallpaper path with fWinIni = 0 so win32k reloads and
+				// stretches the bitmap in-kernel without stalling on a synchronous
+				// WM_SETTINGCHANGE broadcast across every window.
 				if is_win9x || shell.system_params_info_va == 0 {
-					st.step = ShellStep::Done;
+					st.step = ShellStep::RedrawAfterWallpaper;
 					continue;
 				}
+				let Some(path) = saved_wallpaper.as_deref() else {
+					st.step = ShellStep::RedrawAfterWallpaper;
+					continue;
+				};
 				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
-				const SPIF_UPDATEINIFILE: u64 = 0x0001;
-				const SPIF_SENDCHANGE: u64 = 0x0002;
-				let path = saved_wallpaper
-					.as_deref()
-					.unwrap_or("C:\\WINDOWS\\Web\\Wallpaper\\Bliss.bmp");
 				let _ = write_class_name(cpu, hw, str_va, path, false);
-				let f_win_ini = if saved.is_64bit { 0 } else { SPIF_UPDATEINIFILE | SPIF_SENDCHANGE };
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.system_params_info_va,
-					&[SPI_SETDESKWALLPAPER, 0, str_va, f_win_ini],
+					&[SPI_SETDESKWALLPAPER, 0, str_va, 0],
 				);
 			}
 			ShellStep::RedrawAfterWallpaper => {
 				if shell.redraw_window_va == 0 {
 					st.step = ShellStep::Done;
-					continue;
+					return false;
 				}
 				let redraw_flags = if saved.is_64bit { rdw_shell } else { rdw_shell | RDW_UPDATENOW };
 				return dispatch_win32_call(
@@ -2138,114 +2106,19 @@ fn dispatch_shell_step(
 					&[0, 0, 0, redraw_flags],
 				);
 			}
-			ShellStep::PaintProgman => {
-				if shell.send_msg_timeout_va == 0 || st.hwnd_progman == 0 {
-					st.step = ShellStep::PaintDefView;
-					continue;
-				}
-				let hwnd = st.hwnd_progman;
-				return dispatch_win32_call(
-					cpu,
-					hw,
-					saved,
-					shell.send_msg_timeout_va,
-					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
-				);
-			}
-			ShellStep::PaintDefView => {
-				if shell.send_msg_timeout_va == 0 || st.hwnd_defview == 0 {
-					st.step = ShellStep::PaintListView;
-					continue;
-				}
-				let hwnd = st.hwnd_defview;
-				return dispatch_win32_call(
-					cpu,
-					hw,
-					saved,
-					shell.send_msg_timeout_va,
-					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
-				);
-			}
-			ShellStep::PaintListView => {
-				if shell.send_msg_timeout_va == 0 || st.hwnd_listview == 0 {
-					st.step = ShellStep::PaintTray;
-					continue;
-				}
-				let hwnd = st.hwnd_listview;
-				return dispatch_win32_call(
-					cpu,
-					hw,
-					saved,
-					shell.send_msg_timeout_va,
-					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
-				);
-			}
-			ShellStep::PaintTray => {
-				if shell.send_msg_timeout_va == 0 || st.hwnd_tray == 0 {
-					st.step = ShellStep::GetTrayFirstChild;
-					continue;
-				}
-				let hwnd = st.hwnd_tray;
-				return dispatch_win32_call(
-					cpu,
-					hw,
-					saved,
-					shell.send_msg_timeout_va,
-					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
-				);
-			}
-			ShellStep::GetTrayFirstChild => {
-				if shell.get_window_va == 0 || shell.send_msg_timeout_va == 0 || st.hwnd_tray == 0 {
-					st.step = ShellStep::PaintFg;
-					continue;
-				}
-				let hwnd = st.hwnd_tray;
-				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_CHILD]);
-			}
-			ShellStep::PaintTrayChild => {
-				let hwnd = st.hwnd_tray_child;
-				return dispatch_win32_call(
-					cpu,
-					hw,
-					saved,
-					shell.send_msg_timeout_va,
-					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
-				);
-			}
-			ShellStep::GetTrayFirstGrandchild => {
-				let hwnd = st.hwnd_tray_child;
-				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_CHILD]);
-			}
-			ShellStep::PaintTrayGrandchild => {
-				let hwnd = st.hwnd_tray_grandchild;
-				return dispatch_win32_call(
-					cpu,
-					hw,
-					saved,
-					shell.send_msg_timeout_va,
-					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
-				);
-			}
-			ShellStep::GetTrayNextGrandchild => {
-				let hwnd = st.hwnd_tray_grandchild;
-				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_HWNDNEXT]);
-			}
-			ShellStep::GetTrayNextChild => {
-				let hwnd = st.hwnd_tray_child;
-				return dispatch_win32_call(cpu, hw, saved, shell.get_window_va, &[hwnd, GW_HWNDNEXT]);
-			}
-			ShellStep::PaintFg => {
-				if shell.send_msg_timeout_va == 0 || st.hwnd_fg == 0 {
+			ShellStep::RedrawTray => {
+				if shell.redraw_window_va == 0 || st.hwnd_tray == 0 {
 					st.step = ShellStep::Done;
 					return false;
 				}
-				let hwnd = st.hwnd_fg;
+				let redraw_flags = if saved.is_64bit { rdw_shell } else { rdw_shell | RDW_UPDATENOW };
+				let hwnd = st.hwnd_tray;
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
-					shell.send_msg_timeout_va,
-					&[hwnd, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
+					shell.redraw_window_va,
+					&[hwnd, 0, 0, redraw_flags],
 				);
 			}
 			ShellStep::Done => return false,
@@ -3166,47 +3039,125 @@ fn discover_user32(cpu: &Cpu, ram: &Ram) -> Option<User32Target> {
 	None
 }
 
-fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: bool) -> Option<User32Target> {
-	if read_u16_v(cpu, ram, base)? != 0x5A4D {
-		return None;
-	}
-	let lfanew = read_u32_v(cpu, ram, base + 0x3C)? as u64;
-	if lfanew == 0 || lfanew > 0x1000 {
-		return None;
-	}
-	let pe = base + lfanew;
-	if read_u32_v(cpu, ram, pe)? != 0x0000_4550 {
-		return None;
-	}
-	let num_sections = read_u16_v(cpu, ram, pe + 6)?;
-	let opt_size = read_u16_v(cpu, ram, pe + 20)? as u64;
-	let opt = pe + 24;
-	let magic = read_u16_v(cpu, ram, opt)?;
-	let (export_dir_rva, export_dir_size) = match magic {
-		0x010B if !is_64 => (
-			read_u32_v(cpu, ram, opt + 96)? as u64,
-			read_u32_v(cpu, ram, opt + 100).unwrap_or(0) as u64,
-		),
-		0x020B if is_64 => (
-			read_u32_v(cpu, ram, opt + 112)? as u64,
-			read_u32_v(cpu, ram, opt + 116).unwrap_or(0) as u64,
-		),
-		_ => return None,
-	};
-	if export_dir_rva == 0 {
-		return None;
-	}
-	let exp = base + export_dir_rva;
-	let name_rva = read_u32_v(cpu, ram, exp + 12)? as u64;
-	let dll_name = read_cstr_v(cpu, ram, base + name_rva, 64)?;
-	if !dll_name.eq_ignore_ascii_case("USER32.dll") {
+/// Fallback for Win9x `USER32.dll` when demand paging has evicted page 0 (the MZ/PE header)
+/// while code and export pages (`base + 0x1000..`) remain resident in RAM.
+///
+/// Scans mapped pages in `base + 0x1000 .. base + 0x20000` for `"USER32.dll\0"` and a matching
+/// 40-byte `IMAGE_EXPORT_DIRECTORY` whose `Name` RVA points to it.
+/// Returns `(export_dir_rva, num_names, funcs_rva, names_rva, ords_rva)`.
+fn find_headerless_user32_export_dir<R>(read_v: R, base: u64) -> Option<(u64, u64, u64, u64, u64)>
+where
+	R: Fn(u64, &mut [u8]) -> bool,
+{
+	const SCAN_LIMIT: u64 = 0x20000;
+	const NEEDLE: &[u8] = b"user32.dll\0";
+
+	let mut probe = [0u8; 4];
+	if !read_v(base + 0x1000, &mut probe) {
 		return None;
 	}
 
-	let num_names = read_u32_v(cpu, ram, exp + 24)?.min(4096) as u64;
-	let funcs_rva = read_u32_v(cpu, ram, exp + 28)? as u64;
-	let names_rva = read_u32_v(cpu, ram, exp + 32)? as u64;
-	let ords_rva = read_u32_v(cpu, ram, exp + 36)? as u64;
+	let mut pages: Vec<(u64, [u8; 0x1000])> = Vec::new();
+	let mut name_rvas: Vec<u32> = Vec::new();
+	let mut rva = 0x1000u64;
+	while rva < SCAN_LIMIT {
+		let mut buf = [0u8; 0x1000];
+		if read_v(base + rva, &mut buf) {
+			for i in 0..=(0x1000 - NEEDLE.len()) {
+				if buf[i..i + NEEDLE.len()].eq_ignore_ascii_case(NEEDLE) {
+					name_rvas.push((rva + i as u64) as u32);
+				}
+			}
+			pages.push((rva, buf));
+		}
+		rva += 0x1000;
+	}
+	if name_rvas.is_empty() {
+		return None;
+	}
+
+	for &(page_rva, ref buf) in &pages {
+		let mut off = 0usize;
+		while off + 40 <= 0x1000 {
+			let chars = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+			let name_rva = u32::from_le_bytes(buf[off + 12..off + 16].try_into().unwrap());
+			if chars == 0 && name_rvas.contains(&name_rva) {
+				let num_funcs = u32::from_le_bytes(buf[off + 20..off + 24].try_into().unwrap());
+				let num_names = u32::from_le_bytes(buf[off + 24..off + 28].try_into().unwrap());
+				let funcs_rva = u32::from_le_bytes(buf[off + 28..off + 32].try_into().unwrap());
+				let names_rva = u32::from_le_bytes(buf[off + 32..off + 36].try_into().unwrap());
+				let ords_rva = u32::from_le_bytes(buf[off + 36..off + 40].try_into().unwrap());
+				if (100..=4096).contains(&num_funcs)
+					&& (100..=num_funcs).contains(&num_names)
+					&& (0x1000..0x40000).contains(&funcs_rva)
+					&& (0x1000..0x40000).contains(&names_rva)
+					&& (0x1000..0x40000).contains(&ords_rva)
+				{
+					return Some((
+						page_rva + off as u64,
+						num_names as u64,
+						funcs_rva as u64,
+						names_rva as u64,
+						ords_rva as u64,
+					));
+				}
+			}
+			off += 4;
+		}
+	}
+	None
+}
+
+fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: bool) -> Option<User32Target> {
+	let (num_sections, opt, opt_size, export_dir_rva, export_dir_size, num_names, funcs_rva, names_rva, ords_rva) =
+		if let Some(mz) = read_u16_v(cpu, ram, base) {
+			if mz != 0x5A4D {
+				return None;
+			}
+			let lfanew = read_u32_v(cpu, ram, base + 0x3C)? as u64;
+			if lfanew == 0 || lfanew > 0x1000 {
+				return None;
+			}
+			let pe = base + lfanew;
+			if read_u32_v(cpu, ram, pe)? != 0x0000_4550 {
+				return None;
+			}
+			let num_sections = read_u16_v(cpu, ram, pe + 6)?;
+			let opt_size = read_u16_v(cpu, ram, pe + 20)? as u64;
+			let opt = pe + 24;
+			let magic = read_u16_v(cpu, ram, opt)?;
+			let (export_dir_rva, export_dir_size) = match magic {
+				0x010B if !is_64 => (
+					read_u32_v(cpu, ram, opt + 96)? as u64,
+					read_u32_v(cpu, ram, opt + 100).unwrap_or(0) as u64,
+				),
+				0x020B if is_64 => (
+					read_u32_v(cpu, ram, opt + 112)? as u64,
+					read_u32_v(cpu, ram, opt + 116).unwrap_or(0) as u64,
+				),
+				_ => return None,
+			};
+			if export_dir_rva == 0 {
+				return None;
+			}
+			let exp = base + export_dir_rva;
+			let name_rva = read_u32_v(cpu, ram, exp + 12)? as u64;
+			let dll_name = read_cstr_v(cpu, ram, base + name_rva, 64)?;
+			if !dll_name.eq_ignore_ascii_case("USER32.dll") {
+				return None;
+			}
+			let num_names = read_u32_v(cpu, ram, exp + 24)?.min(4096) as u64;
+			let funcs_rva = read_u32_v(cpu, ram, exp + 28)? as u64;
+			let names_rva = read_u32_v(cpu, ram, exp + 32)? as u64;
+			let ords_rva = read_u32_v(cpu, ram, exp + 36)? as u64;
+			(num_sections, opt, opt_size, export_dir_rva, export_dir_size, num_names, funcs_rva, names_rva, ords_rva)
+		} else if !is_64 && is_win9x {
+			let (export_dir_rva, num_names, funcs_rva, names_rva, ords_rva) =
+				find_headerless_user32_export_dir(|va, buf| read_guest_virt(cpu, ram, va, buf), base)?;
+			(0u16, 0u64, 0u64, export_dir_rva, 0u64, num_names, funcs_rva, names_rva, ords_rva)
+		} else {
+			return None;
+		};
 
 	let change_name = if is_win9x { "ChangeDisplaySettingsA" } else { "ChangeDisplaySettingsW" };
 	let hook_names = if is_win9x { HOOK_NAMES_9X } else { HOOK_NAMES_NT };
@@ -3552,7 +3503,9 @@ fn probe_known_user32(cpu: &Cpu, ram: &Ram) -> Option<User32Target> {
 	}
 	for &pg in KNOWN_9X_PAGING {
 		for &base in KNOWN_USER32_9X_BASES {
-			if guest_windows::translate(ram, pg, base as u32).is_some() {
+			if guest_windows::translate(ram, pg, base as u32).is_some()
+				|| guest_windows::translate(ram, pg, (base + 0x1000) as u32).is_some()
+			{
 				if let Some(t) = inspect_user32_pe_with_paging(ram, pg, base, true) {
 					if log_en {
 						eprintln!("[display-resize] probe_known_user32: O(1) hit Win9x base {base:#x} ({pg:?})");
@@ -3710,39 +3663,48 @@ fn inspect_user32_pe_with_paging(ram: &Ram, paging: Paging, base: u64, is_win9x:
 		String::from_utf8(buf).ok()
 	};
 
-	if r16(base)? != 0x5A4D {
-		return None;
-	}
-	let lfanew = r32(base + 0x3C)? as u64;
-	if lfanew == 0 || lfanew > 0x1000 {
-		return None;
-	}
-	let pe = base + lfanew;
-	if r32(pe)? != 0x0000_4550 {
-		return None;
-	}
-	let num_sections = r16(pe + 6)?;
-	let opt_size = r16(pe + 20)? as u64;
-	let opt = pe + 24;
-	if r16(opt)? != 0x010B {
-		return None;
-	}
-	let export_dir_rva = r32(opt + 96)? as u64;
-	let export_dir_size = r32(opt + 100).unwrap_or(0) as u64;
-	if export_dir_rva == 0 {
-		return None;
-	}
-	let exp = base + export_dir_rva;
-	let name_rva = r32(exp + 12)? as u64;
-	let dll_name = rcstr(base + name_rva, 64)?;
-	if !dll_name.eq_ignore_ascii_case("USER32.dll") {
-		return None;
-	}
-
-	let num_names = r32(exp + 24)?.min(4096) as u64;
-	let funcs_rva = r32(exp + 28)? as u64;
-	let names_rva = r32(exp + 32)? as u64;
-	let ords_rva = r32(exp + 36)? as u64;
+	let (num_sections, opt, opt_size, export_dir_rva, export_dir_size, num_names, funcs_rva, names_rva, ords_rva) =
+		if let Some(mz) = r16(base) {
+			if mz != 0x5A4D {
+				return None;
+			}
+			let lfanew = r32(base + 0x3C)? as u64;
+			if lfanew == 0 || lfanew > 0x1000 {
+				return None;
+			}
+			let pe = base + lfanew;
+			if r32(pe)? != 0x0000_4550 {
+				return None;
+			}
+			let num_sections = r16(pe + 6)?;
+			let opt_size = r16(pe + 20)? as u64;
+			let opt = pe + 24;
+			if r16(opt)? != 0x010B {
+				return None;
+			}
+			let export_dir_rva = r32(opt + 96)? as u64;
+			let export_dir_size = r32(opt + 100).unwrap_or(0) as u64;
+			if export_dir_rva == 0 {
+				return None;
+			}
+			let exp = base + export_dir_rva;
+			let name_rva = r32(exp + 12)? as u64;
+			let dll_name = rcstr(base + name_rva, 64)?;
+			if !dll_name.eq_ignore_ascii_case("USER32.dll") {
+				return None;
+			}
+			let num_names = r32(exp + 24)?.min(4096) as u64;
+			let funcs_rva = r32(exp + 28)? as u64;
+			let names_rva = r32(exp + 32)? as u64;
+			let ords_rva = r32(exp + 36)? as u64;
+			(num_sections, opt, opt_size, export_dir_rva, export_dir_size, num_names, funcs_rva, names_rva, ords_rva)
+		} else if is_win9x {
+			let (export_dir_rva, num_names, funcs_rva, names_rva, ords_rva) =
+				find_headerless_user32_export_dir(&read_v, base)?;
+			(0u16, 0u64, 0u64, export_dir_rva, 0u64, num_names, funcs_rva, names_rva, ords_rva)
+		} else {
+			return None;
+		};
 
 	let change_name = if is_win9x { "ChangeDisplaySettingsA" } else { "ChangeDisplaySettingsW" };
 	let hook_names = if is_win9x { HOOK_NAMES_9X } else { HOOK_NAMES_NT };
@@ -5368,5 +5330,84 @@ mod tests {
 		let (vas, is_64) = mgr.armed_entry_kvm_vas().expect("expected armed entry VAs");
 		assert!(is_64);
 		assert_eq!(vas, vec![0x1070, 0x1030, 0x1090, 0x1050]);
+	}
+
+	#[test]
+	fn win98_headerless_user32_discovery_with_paged_out_pe_header() {
+		let mut ram = Ram::zeroed(4 * 1024 * 1024);
+		let pd_pa: u32 = 0x0010_0000;
+		let pt_pa: u32 = 0x0010_1000;
+		let base: u64 = 0xBFF5_0000;
+
+		// PDE for 0xBFC0_0000..0xC000_0000 (index = 0xBFF5_0000 >> 22 = 767).
+		let pde_idx = ((base as u32) >> 22) as u64;
+		assert!(ram.write_phys(pd_pa as u64 + pde_idx * 4, &(pt_pa | 0x07).to_le_bytes()));
+
+		// Page 0 (0xBFF5_0000, MZ/PE header) is intentionally NOT present (P=0), matching
+		// Win98 demand-paging eviction. Pages 1..=9 (0xBFF5_1000..0xBFF5_9000) are mapped.
+		let pte_base = (((base as u32) >> 12) & 0x3FF) as u64;
+		assert!(ram.write_phys(pt_pa as u64 + pte_base * 4, &0x0134_A204u32.to_le_bytes()));
+		for p in 1u64..=9 {
+			let pa = 0x0020_0000u32 + (p as u32) * 0x1000;
+			assert!(ram.write_phys(pt_pa as u64 + (pte_base + p) * 4, &(pa | 0x25).to_le_bytes()));
+		}
+
+		// Write valid code bytes at ChangeDisplaySettingsA (RVA 0x3275), PeekMessageA (RVA 0x580D),
+		// and GetMessageA (RVA 0x573D), plus 3x 0xCC padding near PeekMessageA.
+		assert!(ram.write_phys(0x0020_3000 + 0x275, &[0xB1, 0x1C, 0x55, 0x8B, 0xEC]));
+		assert!(ram.write_phys(0x0020_5000 + 0x73D, &[0xE8, 0x68, 0x2A, 0x00, 0x00]));
+		assert!(ram.write_phys(0x0020_5000 + 0x800, &[0xCC, 0xCC, 0xCC, 0xCC]));
+		assert!(ram.write_phys(0x0020_5000 + 0x80D, &[0xE8, 0x98, 0x29, 0x00, 0x00]));
+
+		// Write IMAGE_EXPORT_DIRECTORY at RVA 0x83B0 (page 8, pa 0x0020_83B0).
+		let exp_pa = 0x0020_83B0u64;
+		let name_rva: u32 = 0x9D28;
+		let funcs_rva: u32 = 0x8400;
+		let names_rva: u32 = 0x8800;
+		let ords_rva: u32 = 0x8C00;
+		let num_exports: u32 = 128;
+		assert!(ram.write_phys(exp_pa, &0u32.to_le_bytes())); // Characteristics
+		assert!(ram.write_phys(exp_pa + 12, &name_rva.to_le_bytes())); // Name
+		assert!(ram.write_phys(exp_pa + 16, &1u32.to_le_bytes())); // Base
+		assert!(ram.write_phys(exp_pa + 20, &num_exports.to_le_bytes())); // NumberOfFunctions
+		assert!(ram.write_phys(exp_pa + 24, &num_exports.to_le_bytes())); // NumberOfNames
+		assert!(ram.write_phys(exp_pa + 28, &funcs_rva.to_le_bytes())); // AddressOfFunctions
+		assert!(ram.write_phys(exp_pa + 32, &names_rva.to_le_bytes())); // AddressOfNames
+		assert!(ram.write_phys(exp_pa + 36, &ords_rva.to_le_bytes())); // AddressOfNameOrdinals
+
+		// DLL name and 3 export names in page 9 (pa 0x0020_9000).
+		assert!(ram.write_phys(0x0020_9D28, b"USER32.dll\0"));
+		let entries: &[(&[u8], u32, u32)] = &[
+			(b"ChangeDisplaySettingsA\0", 0x9D40, 0x3275),
+			(b"GetMessageA\0", 0x9D60, 0x573D),
+			(b"PeekMessageA\0", 0x9D80, 0x580D),
+		];
+		for (idx, &(name_bytes, str_rva, fn_rva)) in entries.iter().enumerate() {
+			let i = idx as u64;
+			assert!(ram.write_phys(0x0020_0000 + str_rva as u64, name_bytes));
+			assert!(ram.write_phys(0x0020_0000 + funcs_rva as u64 + i * 4, &fn_rva.to_le_bytes()));
+			assert!(ram.write_phys(0x0020_0000 + names_rva as u64 + i * 4, &str_rva.to_le_bytes()));
+			assert!(ram.write_phys(0x0020_0000 + ords_rva as u64 + i * 2, &(idx as u16).to_le_bytes()));
+		}
+
+		// Explicit paging discovery must succeed for Win9x and fail for NT.
+		let pg = Paging::X86(pd_pa as usize);
+		assert!(inspect_user32_pe_with_paging(&ram, pg, base, false).is_none());
+		let target = inspect_user32_pe_with_paging(&ram, pg, base, true)
+			.expect("Win98 headerless USER32.dll discovery should succeed with paged-out page 0");
+		assert!(target.is_win9x);
+		assert_eq!(target.base_va, base);
+		assert_eq!(target.change_display_va, base + 0x3275);
+		let hook_names: Vec<&str> = target.hooks.iter().map(|h| h.name).collect();
+		assert_eq!(hook_names, vec!["PeekMessageA", "GetMessageA"]);
+
+		// Live CPU CR3 O(1) probe must also succeed without physical RAM scan.
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cr0 = 0x8000_0001; // PE + PG
+		cpu.sys.cr3 = pd_pa as u64;
+		let live = probe_known_user32(&cpu, &ram)
+			.expect("probe_known_user32 should discover headerless Win98 USER32.dll via CR3");
+		assert!(live.is_win9x);
+		assert_eq!(live.change_display_va, base + 0x3275);
 	}
 }

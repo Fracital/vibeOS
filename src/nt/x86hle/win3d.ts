@@ -10,6 +10,12 @@
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
 import { HleImportRegistry } from './peLoader';
+import {
+	rasterizeTriangleScreen,
+	type RasterTarget,
+	type ScreenVertex,
+	type SoftwareTexture,
+} from './winGraphics';
 
 export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
@@ -190,6 +196,33 @@ interface EglTextureState {
 	rgba: Uint8Array;
 }
 
+interface EglVertexAttribState {
+	enabled: boolean;
+	size: number;
+	type: number;
+	normalized: boolean;
+	stride: number;
+	pointer: number;
+	bufferId: number;
+	divisor: number;
+}
+
+interface EglProgramState {
+	id: number;
+	attribs: Map<string, number>;
+	uniforms: Map<string, number>;
+	uniformValues: Map<number, Float32Array>;
+	nextAttribLoc: number;
+	nextUniformLoc: number;
+	mvpLoc: number;
+	colorLoc: number;
+}
+
+interface EglFramebufferState {
+	id: number;
+	colorTexId: number;
+}
+
 interface EglContextState {
 	handle: number;
 	display: number;
@@ -199,6 +232,16 @@ interface EglContextState {
 	enabledCaps: Set<number>;
 	boundBuffers: Map<number, number>;
 	boundTextures: Map<number, number>;
+	activeTextureUnit: number;
+	textureUnits: Map<number, Map<number, number>>;
+	vertexAttribs: Map<number, EglVertexAttribState>;
+	blendSrc: number;
+	blendDst: number;
+	depthMask: boolean;
+	depthFunc: number;
+	cullMode: number;
+	frontFace: number;
+	depthBuffer: Float32Array;
 	boundFramebuffer: number;
 	currentProgram: number;
 	glError: number;
@@ -224,10 +267,13 @@ export class Win3dEngine {
 	private readonly d2dFactories = new Map<number, ComObjectState>();
 	private readonly dwriteFactories = new Map<number, ComObjectState>();
 	private readonly dwriteFontCollections = new Map<number, ComObjectState>();
+	private readonly dwriteFontFamilies = new Map<number, ComObjectState & { familyName: string }>();
 	private readonly dwriteGdiInterops = new Map<number, ComObjectState>();
 	private readonly dwriteBitmapRenderTargets = new Map<number, DWriteBitmapRenderTargetState>();
 	private readonly dwriteFonts = new Map<number, DWriteFontState>();
 	private readonly dwriteFontFaces = new Map<number, DWriteFontState>();
+	private readonly eglPrograms = new Map<number, EglProgramState>();
+	private readonly eglFramebuffers = new Map<number, EglFramebufferState>();
 	private readonly eglBuffers = new Map<number, EglBufferState>();
 	private readonly eglTextures = new Map<number, EglTextureState>();
 
@@ -947,6 +993,16 @@ export class Win3dEngine {
 					enabledCaps: new Set<number>(),
 					boundBuffers: new Map<number, number>(),
 					boundTextures: new Map<number, number>(),
+					activeTextureUnit: 0,
+					textureUnits: new Map<number, Map<number, number>>(),
+					vertexAttribs: new Map<number, EglVertexAttribState>(),
+					blendSrc: 0x0302 /* GL_SRC_ALPHA */,
+					blendDst: 0x0303 /* GL_ONE_MINUS_SRC_ALPHA */,
+					depthMask: true,
+					depthFunc: 0x0201 /* GL_LESS */,
+					cullMode: 0x0405 /* GL_BACK */,
+					frontFace: 0x0901 /* GL_CCW */,
+					depthBuffer: new Float32Array(0),
 					boundFramebuffer: 0,
 					currentProgram: 0,
 					glError: GL_NO_ERROR,
@@ -1320,20 +1376,333 @@ export class Win3dEngine {
 			case 'glDeleteBuffers': {
 				const count = Math.min(4096, readArg(cpu, 0) >>> 0);
 				const pBuffers = readArg(cpu, 1) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
 				if (pBuffers !== 0) {
 					for (let i = 0; i < count; i++) {
-						this.eglBuffers.delete(mem.readU32(pBuffers + i * 4) >>> 0);
+						const id = mem.readU32(pBuffers + i * 4) >>> 0;
+						this.eglBuffers.delete(id);
+						if (ctx) {
+							for (const [t, b] of ctx.boundBuffers) {
+								if (b === id) ctx.boundBuffers.set(t, 0);
+							}
+						}
 					}
 				}
 				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glActiveTexture': {
+				const unit = readArg(cpu, 0) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.activeTextureUnit = unit >= 0x84c0 && unit < 0x84c0 + 32 ? unit - 0x84c0 : 0;
+				returnStdcall(cpu, 0, 1);
 				return true;
 			}
 			case 'glBindTexture': {
 				const target = readArg(cpu, 0) >>> 0;
 				const texture = readArg(cpu, 1) >>> 0;
 				const ctx = this.eglContexts.get(this.eglCurrentContext);
-				if (ctx) ctx.boundTextures.set(target, texture);
+				if (ctx) {
+					let unitMap = ctx.textureUnits.get(ctx.activeTextureUnit);
+					if (!unitMap) {
+						unitMap = new Map();
+						ctx.textureUnits.set(ctx.activeTextureUnit, unitMap);
+					}
+					unitMap.set(target, texture);
+					if (ctx.activeTextureUnit === 0) ctx.boundTextures.set(target, texture);
+				}
 				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glTexSubImage2D': {
+				// (target, level, xoffset, yoffset, width, height, format, type, pixels)
+				const target = readArg(cpu, 0) >>> 0;
+				const xoff = readArg(cpu, 2) | 0;
+				const yoff = readArg(cpu, 3) | 0;
+				const width = Math.max(0, readArg(cpu, 4) | 0);
+				const height = Math.max(0, readArg(cpu, 5) | 0);
+				const format = readArg(cpu, 6) >>> 0;
+				const pPixels = readArg(cpu, 8) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				const id = ctx ? (ctx.textureUnits.get(ctx.activeTextureUnit)?.get(target) ?? 0) : 0;
+				const tex = id !== 0 ? this.eglTextures.get(id) : undefined;
+				if (tex && pPixels !== 0 && width > 0 && height > 0 && width <= 8192 && height <= 8192) {
+					const bpp = format === 0x1907 ? 3 : format === 0x1906 || format === 0x1909 || format === 0x1903 ? 1 : 4;
+					const src = mem.readBytes(pPixels, width * height * bpp);
+					for (let row = 0; row < height; row++) {
+						const dy = yoff + row;
+						if (dy < 0 || dy >= tex.height) continue;
+						for (let col = 0; col < width; col++) {
+							const dx = xoff + col;
+							if (dx < 0 || dx >= tex.width) continue;
+							const di = (dy * tex.width + dx) * 4;
+							const si = (row * width + col) * bpp;
+							if (bpp === 1) {
+								tex.rgba[di] = 255;
+								tex.rgba[di + 1] = 255;
+								tex.rgba[di + 2] = 255;
+								tex.rgba[di + 3] = src[si];
+							} else if (bpp === 3) {
+								tex.rgba[di] = src[si];
+								tex.rgba[di + 1] = src[si + 1];
+								tex.rgba[di + 2] = src[si + 2];
+								tex.rgba[di + 3] = 255;
+							} else if (format === 0x80e1) {
+								tex.rgba[di] = src[si + 2];
+								tex.rgba[di + 1] = src[si + 1];
+								tex.rgba[di + 2] = src[si];
+								tex.rgba[di + 3] = src[si + 3];
+							} else {
+								tex.rgba[di] = src[si];
+								tex.rgba[di + 1] = src[si + 1];
+								tex.rgba[di + 2] = src[si + 2];
+								tex.rgba[di + 3] = src[si + 3];
+							}
+						}
+					}
+				}
+				returnStdcall(cpu, 0, 9);
+				return true;
+			}
+			case 'glFramebufferTexture2D': {
+				// (target, attachment, textarget, texture, level)
+				const attachment = readArg(cpu, 1) >>> 0;
+				const texId = readArg(cpu, 3) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx && ctx.boundFramebuffer !== 0 && attachment === 0x8ce0 /* GL_COLOR_ATTACHMENT0 */) {
+					this.eglFramebuffers.set(ctx.boundFramebuffer, { id: ctx.boundFramebuffer, colorTexId: texId });
+				}
+				returnStdcall(cpu, 0, 5);
+				return true;
+			}
+			case 'glBlitFramebuffer': {
+				// (srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter)
+				const sx0 = readArg(cpu, 0) | 0;
+				const sy0 = readArg(cpu, 1) | 0;
+				const sx1 = readArg(cpu, 2) | 0;
+				const sy1 = readArg(cpu, 3) | 0;
+				const dx0 = readArg(cpu, 4) | 0;
+				const dy0 = readArg(cpu, 5) | 0;
+				const dx1 = readArg(cpu, 6) | 0;
+				const dy1 = readArg(cpu, 7) | 0;
+				const surf = this.eglSurfaces.get(this.eglCurrentDrawSurface);
+				const readSurf = this.eglSurfaces.get(this.eglCurrentReadSurface || this.eglCurrentDrawSurface);
+				if (surf && readSurf && dx1 > dx0 && dy1 > dy0 && sx1 > sx0 && sy1 > sy0) {
+					const sw = sx1 - sx0;
+					const sh = sy1 - sy0;
+					const dw = dx1 - dx0;
+					const dh = dy1 - dy0;
+					for (let y = 0; y < dh; y++) {
+						const ty = dy0 + y;
+						if (ty < 0 || ty >= surf.height) continue;
+						const fy = Math.min(readSurf.height - 1, Math.max(0, sy0 + Math.floor((y * sh) / dh)));
+						for (let x = 0; x < dw; x++) {
+							const tx = dx0 + x;
+							if (tx < 0 || tx >= surf.width) continue;
+							const fx = Math.min(readSurf.width - 1, Math.max(0, sx0 + Math.floor((x * sw) / dw)));
+							const si = (fy * readSurf.width + fx) * 4;
+							const di = (ty * surf.width + tx) * 4;
+							surf.rgba[di] = readSurf.rgba[si];
+							surf.rgba[di + 1] = readSurf.rgba[si + 1];
+							surf.rgba[di + 2] = readSurf.rgba[si + 2];
+							surf.rgba[di + 3] = readSurf.rgba[si + 3];
+						}
+					}
+				}
+				returnStdcall(cpu, 0, 10);
+				return true;
+			}
+			case 'glBlendFunc': {
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) {
+					ctx.blendSrc = readArg(cpu, 0) >>> 0;
+					ctx.blendDst = readArg(cpu, 1) >>> 0;
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glBlendFuncSeparate': {
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) {
+					ctx.blendSrc = readArg(cpu, 0) >>> 0;
+					ctx.blendDst = readArg(cpu, 1) >>> 0;
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'glDepthFunc': {
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.depthFunc = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glDepthMask': {
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.depthMask = (readArg(cpu, 0) & 0xff) !== 0;
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glCullFace': {
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.cullMode = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glFrontFace': {
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx) ctx.frontFace = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glBindAttribLocation': {
+				const progId = readArg(cpu, 0) >>> 0;
+				const index = readArg(cpu, 1) >>> 0;
+				const pName = readArg(cpu, 2) >>> 0;
+				const prog = this.eglPrograms.get(progId);
+				if (prog && pName !== 0) {
+					prog.attribs.set(mem.readCString(pName, 128), index);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'glVertexAttribPointer': {
+				// (index, size, type, normalized, stride, pointer)
+				const index = readArg(cpu, 0) >>> 0;
+				const size = readArg(cpu, 1) | 0;
+				const type = readArg(cpu, 2) >>> 0;
+				const normalized = (readArg(cpu, 3) & 0xff) !== 0;
+				const stride = readArg(cpu, 4) | 0;
+				const pointer = readArg(cpu, 5) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx && index < 32) {
+					const prev = ctx.vertexAttribs.get(index);
+					ctx.vertexAttribs.set(index, {
+						enabled: prev?.enabled ?? false,
+						size,
+						type,
+						normalized,
+						stride,
+						pointer,
+						bufferId: ctx.boundBuffers.get(0x8892 /* GL_ARRAY_BUFFER */) ?? 0,
+						divisor: prev?.divisor ?? 0,
+					});
+				}
+				returnStdcall(cpu, 0, 6);
+				return true;
+			}
+			case 'glEnableVertexAttribArray':
+			case 'glDisableVertexAttribArray': {
+				const index = readArg(cpu, 0) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				if (ctx && index < 32) {
+					const prev = ctx.vertexAttribs.get(index);
+					const enabled = fn === 'glEnableVertexAttribArray';
+					if (prev) prev.enabled = enabled;
+					else {
+						ctx.vertexAttribs.set(index, {
+							enabled,
+							size: 4,
+							type: 0x1406 /* GL_FLOAT */,
+							normalized: false,
+							stride: 0,
+							pointer: 0,
+							bufferId: 0,
+							divisor: 0,
+						});
+					}
+				}
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glVertexAttribDivisor': {
+				const index = readArg(cpu, 0) >>> 0;
+				const divisor = readArg(cpu, 1) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				const prev = ctx?.vertexAttribs.get(index);
+				if (prev) prev.divisor = divisor;
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glUniform1f':
+			case 'glUniform2f':
+			case 'glUniform3f':
+			case 'glUniform4f': {
+				const loc = readArg(cpu, 0) | 0;
+				const count = fn === 'glUniform1f' ? 1 : fn === 'glUniform2f' ? 2 : fn === 'glUniform3f' ? 3 : 4;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				const prog = ctx ? this.eglPrograms.get(ctx.currentProgram) : undefined;
+				if (prog && loc >= 0) {
+					const arr = new Float32Array(count);
+					for (let i = 0; i < count; i++) arr[i] = bitsToF32(readArg(cpu, 1 + i));
+					prog.uniformValues.set(loc, arr);
+				}
+				returnStdcall(cpu, 0, 1 + count);
+				return true;
+			}
+			case 'glUniform4fv': {
+				const loc = readArg(cpu, 0) | 0;
+				const count = Math.min(64, Math.max(0, readArg(cpu, 1) | 0));
+				const pVal = readArg(cpu, 2) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				const prog = ctx ? this.eglPrograms.get(ctx.currentProgram) : undefined;
+				if (prog && loc >= 0 && pVal !== 0 && count > 0) {
+					const arr = new Float32Array(count * 4);
+					for (let i = 0; i < arr.length; i++) arr[i] = mem.readF32(pVal + i * 4);
+					prog.uniformValues.set(loc, arr);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'glUniformMatrix4fv': {
+				// (location, count, transpose, value)
+				const loc = readArg(cpu, 0) | 0;
+				const count = Math.max(0, readArg(cpu, 1) | 0);
+				const transpose = (readArg(cpu, 2) & 0xff) !== 0;
+				const pVal = readArg(cpu, 3) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
+				const prog = ctx ? this.eglPrograms.get(ctx.currentProgram) : undefined;
+				if (prog && loc >= 0 && pVal !== 0 && count > 0) {
+					const mat = new Float32Array(16);
+					for (let i = 0; i < 16; i++) mat[i] = mem.readF32(pVal + i * 4);
+					if (transpose) {
+						const t = new Float32Array(16);
+						for (let r = 0; r < 4; r++) {
+							for (let c = 0; c < 4; c++) t[c * 4 + r] = mat[r * 4 + c];
+						}
+						prog.uniformValues.set(loc, t);
+					} else {
+						prog.uniformValues.set(loc, mat);
+					}
+					if (prog.mvpLoc < 0) prog.mvpLoc = loc;
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'glDrawArrays':
+			case 'glDrawArraysInstanced': {
+				const isInstanced = fn === 'glDrawArraysInstanced';
+				const mode = readArg(cpu, 0) >>> 0;
+				const first = Math.max(0, readArg(cpu, 1) | 0);
+				const count = Math.max(0, readArg(cpu, 2) | 0);
+				const primCount = isInstanced ? Math.max(0, readArg(cpu, 3) | 0) : 1;
+				if (count > 0 && primCount > 0) {
+					this.rasterizeGlesDraw(mem, mode, first, count, false, 0, 0);
+				}
+				returnStdcall(cpu, 0, isInstanced ? 4 : 3);
+				return true;
+			}
+			case 'glDrawElements':
+			case 'glDrawElementsInstanced': {
+				const isInstanced = fn === 'glDrawElementsInstanced';
+				const mode = readArg(cpu, 0) >>> 0;
+				const count = Math.max(0, readArg(cpu, 1) | 0);
+				const indexType = readArg(cpu, 2) >>> 0;
+				const indicesPtr = readArg(cpu, 3) >>> 0;
+				const primCount = isInstanced ? Math.max(0, readArg(cpu, 4) | 0) : 1;
+				if (count > 0 && primCount > 0) {
+					this.rasterizeGlesDraw(mem, mode, 0, count, true, indexType, indicesPtr);
+				}
+				returnStdcall(cpu, 0, isInstanced ? 5 : 4);
 				return true;
 			}
 			case 'glTexImage2D': {
@@ -1344,12 +1713,27 @@ export class Win3dEngine {
 				const format = readArg(cpu, 6) >>> 0;
 				const pPixels = readArg(cpu, 8) >>> 0;
 				const ctx = this.eglContexts.get(this.eglCurrentContext);
-				const id = ctx ? (ctx.boundTextures.get(target) ?? 0) : 0;
+				const id = ctx ? (ctx.textureUnits.get(ctx.activeTextureUnit)?.get(target) ?? 0) : 0;
 				if (id !== 0 && width > 0 && height > 0 && width <= 8192 && height <= 8192) {
 					const rgba = new Uint8Array(width * height * 4);
 					if (pPixels !== 0) {
-						// GL_RGBA = 0x1908, GL_RGB = 0x1907, GL_BGRA_EXT = 0x80e1
-						if (format === 0x1907) {
+						// GL_RGBA = 0x1908, GL_RGB = 0x1907, GL_BGRA_EXT = 0x80e1, GL_ALPHA = 0x1906, GL_LUMINANCE = 0x1909, GL_RED = 0x1903
+						if (format === 0x1906 || format === 0x1909 || format === 0x1903) {
+							const src = mem.readBytes(pPixels, width * height);
+							for (let i = 0, j = 0; i < src.length; i++, j += 4) {
+								if (format === 0x1906) {
+									rgba[j] = 255;
+									rgba[j + 1] = 255;
+									rgba[j + 2] = 255;
+									rgba[j + 3] = src[i];
+								} else {
+									rgba[j] = src[i];
+									rgba[j + 1] = src[i];
+									rgba[j + 2] = src[i];
+									rgba[j + 3] = 255;
+								}
+							}
+						} else if (format === 0x1907) {
 							const src = mem.readBytes(pPixels, width * height * 3);
 							for (let i = 0, j = 0; i < src.length; i += 3, j += 4) {
 								rgba[j] = src[i];
@@ -1377,9 +1761,21 @@ export class Win3dEngine {
 			case 'glDeleteTextures': {
 				const count = Math.min(4096, readArg(cpu, 0) >>> 0);
 				const pTextures = readArg(cpu, 1) >>> 0;
+				const ctx = this.eglContexts.get(this.eglCurrentContext);
 				if (pTextures !== 0) {
 					for (let i = 0; i < count; i++) {
-						this.eglTextures.delete(mem.readU32(pTextures + i * 4) >>> 0);
+						const id = mem.readU32(pTextures + i * 4) >>> 0;
+						this.eglTextures.delete(id);
+						if (ctx) {
+							for (const [t, b] of ctx.boundTextures) {
+								if (b === id) ctx.boundTextures.set(t, 0);
+							}
+							for (const unitMap of ctx.textureUnits.values()) {
+								for (const [t, b] of unitMap) {
+									if (b === id) unitMap.set(t, 0);
+								}
+							}
+						}
 					}
 				}
 				returnStdcall(cpu, 0, 2);
@@ -1403,11 +1799,18 @@ export class Win3dEngine {
 				// (x, y, width, height, format, type, pixels)
 				const x = readArg(cpu, 0) | 0;
 				const y = readArg(cpu, 1) | 0;
-				const width = Math.max(0, readArg(cpu, 2) | 0);
-				const height = Math.max(0, readArg(cpu, 3) | 0);
+				const width = Math.min(8192, Math.max(0, readArg(cpu, 2) | 0));
+				const height = Math.min(8192, Math.max(0, readArg(cpu, 3) | 0));
+				const format = readArg(cpu, 4) >>> 0;
 				const pPixels = readArg(cpu, 6) >>> 0;
 				const surf = this.eglSurfaces.get(this.eglCurrentReadSurface || this.eglCurrentDrawSurface);
 				if (surf && pPixels !== 0 && width > 0 && height > 0) {
+					const bpp =
+						format === 0x1907 || format === 0x80e0
+							? 3
+							: format === 0x1906 || format === 0x1903 || format === 0x1909
+								? 1
+								: 4;
 					for (let row = 0; row < height; row++) {
 						const sy = y + row;
 						if (sy < 0 || sy >= surf.height) continue;
@@ -1415,11 +1818,30 @@ export class Win3dEngine {
 							const sx = x + col;
 							if (sx < 0 || sx >= surf.width) continue;
 							const si = (sy * surf.width + sx) * 4;
-							const di = pPixels + (row * width + col) * 4;
-							mem.writeU8(di, surf.rgba[si]);
-							mem.writeU8(di + 1, surf.rgba[si + 1]);
-							mem.writeU8(di + 2, surf.rgba[si + 2]);
-							mem.writeU8(di + 3, surf.rgba[si + 3]);
+							const di = (pPixels + (row * width + col) * bpp) >>> 0;
+							if (bpp === 1) {
+								mem.writeU8(di, format === 0x1906 ? surf.rgba[si + 3] : surf.rgba[si]);
+							} else if (bpp === 3) {
+								if (format === 0x80e0) {
+									mem.writeU8(di, surf.rgba[si + 2]);
+									mem.writeU8(di + 1, surf.rgba[si + 1]);
+									mem.writeU8(di + 2, surf.rgba[si]);
+								} else {
+									mem.writeU8(di, surf.rgba[si]);
+									mem.writeU8(di + 1, surf.rgba[si + 1]);
+									mem.writeU8(di + 2, surf.rgba[si + 2]);
+								}
+							} else if (format === 0x80e1) {
+								mem.writeU8(di, surf.rgba[si + 2]);
+								mem.writeU8(di + 1, surf.rgba[si + 1]);
+								mem.writeU8(di + 2, surf.rgba[si]);
+								mem.writeU8(di + 3, surf.rgba[si + 3]);
+							} else {
+								mem.writeU8(di, surf.rgba[si]);
+								mem.writeU8(di + 1, surf.rgba[si + 1]);
+								mem.writeU8(di + 2, surf.rgba[si + 2]);
+								mem.writeU8(di + 3, surf.rgba[si + 3]);
+							}
 						}
 					}
 				}
@@ -1429,31 +1851,65 @@ export class Win3dEngine {
 			case 'glClear': {
 				const mask = readArg(cpu, 0) >>> 0;
 				const ctx = this.eglContexts.get(this.eglCurrentContext);
-				const surf = this.eglSurfaces.get(this.eglCurrentDrawSurface);
-				if (ctx && surf && (mask & GL_COLOR_BUFFER_BIT) !== 0) {
-					const [r, g, b, a] = ctx.clearColor;
-					const buf = surf.rgba;
-					if (ctx.enabledCaps.has(0x0c11 /* GL_SCISSOR_TEST */)) {
-						const [sx, sy, sw, sh] = ctx.scissor;
-						const x0 = Math.max(0, sx);
-						const y0 = Math.max(0, sy);
-						const x1 = Math.min(surf.width, sx + sw);
-						const y1 = Math.min(surf.height, sy + sh);
-						for (let row = y0; row < y1; row++) {
-							for (let col = x0; col < x1; col++) {
-								const i = (row * surf.width + col) * 4;
-								buf[i] = r;
-								buf[i + 1] = g;
-								buf[i + 2] = b;
-								buf[i + 3] = a;
+				let targetWidth = 0;
+				let targetHeight = 0;
+				let targetBuf: Uint8Array | null = null;
+				if (ctx && ctx.boundFramebuffer !== 0) {
+					const fbo = this.eglFramebuffers.get(ctx.boundFramebuffer);
+					const tex = fbo ? this.eglTextures.get(fbo.colorTexId) : undefined;
+					if (tex) {
+						targetWidth = tex.width;
+						targetHeight = tex.height;
+						targetBuf = tex.rgba;
+					}
+				}
+				if (!targetBuf) {
+					const surf = this.eglSurfaces.get(this.eglCurrentDrawSurface);
+					if (surf) {
+						targetWidth = surf.width;
+						targetHeight = surf.height;
+						targetBuf = surf.rgba;
+					}
+				}
+				if (ctx && targetBuf && targetWidth > 0 && targetHeight > 0) {
+					const scissorOn = ctx.enabledCaps.has(0x0c11 /* GL_SCISSOR_TEST */);
+					const [sx, sy, sw, sh] = ctx.scissor;
+					const x0 = scissorOn ? Math.max(0, sx) : 0;
+					const y0 = scissorOn ? Math.max(0, sy) : 0;
+					const x1 = scissorOn ? Math.min(targetWidth, sx + sw) : targetWidth;
+					const y1 = scissorOn ? Math.min(targetHeight, sy + sh) : targetHeight;
+					if ((mask & GL_COLOR_BUFFER_BIT) !== 0) {
+						const [r, g, b, a] = ctx.clearColor;
+						if (scissorOn) {
+							for (let row = y0; row < y1; row++) {
+								for (let col = x0; col < x1; col++) {
+									const i = (row * targetWidth + col) * 4;
+									targetBuf[i] = r;
+									targetBuf[i + 1] = g;
+									targetBuf[i + 2] = b;
+									targetBuf[i + 3] = a;
+								}
+							}
+						} else {
+							for (let i = 0; i < targetBuf.length; i += 4) {
+								targetBuf[i] = r;
+								targetBuf[i + 1] = g;
+								targetBuf[i + 2] = b;
+								targetBuf[i + 3] = a;
 							}
 						}
-					} else {
-						for (let i = 0; i < buf.length; i += 4) {
-							buf[i] = r;
-							buf[i + 1] = g;
-							buf[i + 2] = b;
-							buf[i + 3] = a;
+					}
+					if ((mask & 0x0100 /* GL_DEPTH_BUFFER_BIT */) !== 0) {
+						if (ctx.depthBuffer.length !== targetWidth * targetHeight) {
+							ctx.depthBuffer = new Float32Array(targetWidth * targetHeight).fill(1.0);
+						} else if (scissorOn) {
+							for (let row = y0; row < y1; row++) {
+								for (let col = x0; col < x1; col++) {
+									ctx.depthBuffer[row * targetWidth + col] = 1.0;
+								}
+							}
+						} else {
+							ctx.depthBuffer.fill(1.0);
 						}
 					}
 				}
@@ -1494,7 +1950,18 @@ export class Win3dEngine {
 				return true;
 			}
 			case 'glCreateProgram': {
-				returnStdcall(cpu, this.nextGlObjectId++, 0);
+				const id = this.nextGlObjectId++;
+				this.eglPrograms.set(id, {
+					id,
+					attribs: new Map<string, number>(),
+					uniforms: new Map<string, number>(),
+					uniformValues: new Map<number, Float32Array>(),
+					nextAttribLoc: 3,
+					nextUniformLoc: 1,
+					mvpLoc: -1,
+					colorLoc: -1,
+				});
+				returnStdcall(cpu, id, 0);
 				return true;
 			}
 			case 'glGetShaderiv':
@@ -1519,9 +1986,50 @@ export class Win3dEngine {
 				returnStdcall(cpu, 0, 4);
 				return true;
 			}
-			case 'glGetAttribLocation':
+			case 'glGetAttribLocation': {
+				const progId = readArg(cpu, 0) >>> 0;
+				const pName = readArg(cpu, 1) >>> 0;
+				const prog = this.eglPrograms.get(progId);
+				let loc = 0;
+				if (prog && pName !== 0) {
+					const name = mem.readCString(pName, 128);
+					const existing = prog.attribs.get(name);
+					if (existing !== undefined) {
+						loc = existing;
+					} else {
+						const lower = name.toLowerCase();
+						if (lower.includes('pos') || lower.includes('vert')) loc = 0;
+						else if (lower.includes('tex') || lower.includes('uv') || lower.includes('coord')) loc = 1;
+						else if (lower.includes('col')) loc = 2;
+						else loc = prog.nextAttribLoc++;
+						prog.attribs.set(name, loc);
+					}
+				}
+				returnStdcall(cpu, loc, 2);
+				return true;
+			}
 			case 'glGetUniformLocation': {
-				returnStdcall(cpu, 0, 2);
+				const progId = readArg(cpu, 0) >>> 0;
+				const pName = readArg(cpu, 1) >>> 0;
+				const prog = this.eglPrograms.get(progId);
+				let loc = 0;
+				if (prog && pName !== 0) {
+					const name = mem.readCString(pName, 128);
+					const existing = prog.uniforms.get(name);
+					if (existing !== undefined) {
+						loc = existing;
+					} else {
+						loc = prog.nextUniformLoc++;
+						prog.uniforms.set(name, loc);
+						const lower = name.toLowerCase();
+						if (lower.includes('matrix') || lower.includes('mvp') || lower.includes('proj')) {
+							prog.mvpLoc = loc;
+						} else if (lower.includes('color') || lower.includes('tint')) {
+							prog.colorLoc = loc;
+						}
+					}
+				}
+				returnStdcall(cpu, loc, 2);
 				return true;
 			}
 			case 'glCheckFramebufferStatus': {
@@ -1636,6 +2144,186 @@ export class Win3dEngine {
 		}
 	}
 
+	private rasterizeGlesDraw(
+		mem: GuestMemory,
+		mode: number,
+		first: number,
+		count: number,
+		indexed: boolean,
+		indexType: number,
+		indicesPtr: number,
+	): void {
+		const ctx = this.eglContexts.get(this.eglCurrentContext);
+		if (!ctx) return;
+
+		let outWidth = 0;
+		let outHeight = 0;
+		let outRgba: Uint8Array | null = null;
+		if (ctx.boundFramebuffer !== 0) {
+			const fbo = this.eglFramebuffers.get(ctx.boundFramebuffer);
+			const tex = fbo ? this.eglTextures.get(fbo.colorTexId) : undefined;
+			if (tex) {
+				outWidth = tex.width;
+				outHeight = tex.height;
+				outRgba = tex.rgba;
+			}
+		}
+		if (!outRgba) {
+			const surf = this.eglSurfaces.get(this.eglCurrentDrawSurface);
+			if (!surf) return;
+			outWidth = surf.width;
+			outHeight = surf.height;
+			outRgba = surf.rgba;
+		}
+		if (outWidth <= 0 || outHeight <= 0) return;
+
+		const posAttrib = ctx.vertexAttribs.get(0);
+		if (!posAttrib || !posAttrib.enabled) return;
+		const uvAttrib = ctx.vertexAttribs.get(1);
+		const colAttrib = ctx.vertexAttribs.get(2);
+
+		const readAttribFloat = (attr: EglVertexAttribState, vertIdx: number, comp: number): number => {
+			if (comp >= attr.size || attr.size <= 0 || vertIdx < 0) return comp === 3 ? 1 : 0;
+			const compBytes = attr.type === 0x1401 /* GL_UNSIGNED_BYTE */ ? 1 : attr.type === 0x1402 || attr.type === 0x1403 ? 2 : 4;
+			const stride = attr.stride > 0 ? attr.stride : attr.size * compBytes;
+			const byteOff = attr.pointer + vertIdx * stride + comp * compBytes;
+			if (attr.bufferId !== 0) {
+				const buf = this.eglBuffers.get(attr.bufferId);
+				if (!buf || byteOff < 0 || byteOff + compBytes > buf.data.length) return comp === 3 ? 1 : 0;
+				const dv = new DataView(buf.data.buffer, buf.data.byteOffset, buf.data.byteLength);
+				if (attr.type === 0x1401) return attr.normalized ? dv.getUint8(byteOff) / 255 : dv.getUint8(byteOff);
+				if (attr.type === 0x1402) return attr.normalized ? dv.getInt16(byteOff, true) / 32767 : dv.getInt16(byteOff, true);
+				if (attr.type === 0x1403) return attr.normalized ? dv.getUint16(byteOff, true) / 65535 : dv.getUint16(byteOff, true);
+				return dv.getFloat32(byteOff, true);
+			}
+			if (attr.pointer === 0 || byteOff < 0) return comp === 3 ? 1 : 0;
+			const guestAddr = byteOff >>> 0;
+			if (attr.type === 0x1401) return attr.normalized ? mem.readU8(guestAddr) / 255 : mem.readU8(guestAddr);
+			if (attr.type === 0x1402) {
+				const raw = mem.readU16(guestAddr);
+				const s16 = raw >= 0x8000 ? raw - 0x10000 : raw;
+				return attr.normalized ? s16 / 32767 : s16;
+			}
+			if (attr.type === 0x1403) return attr.normalized ? mem.readU16(guestAddr) / 65535 : mem.readU16(guestAddr);
+			return mem.readF32(guestAddr);
+		};
+
+		const prog = this.eglPrograms.get(ctx.currentProgram);
+		const mvp = prog && prog.mvpLoc >= 0 ? prog.uniformValues.get(prog.mvpLoc) : undefined;
+		const uColor = prog && prog.colorLoc >= 0 ? prog.uniformValues.get(prog.colorLoc) : undefined;
+		const boundTexId =
+			ctx.textureUnits.get(0)?.get(0x0de1 /* GL_TEXTURE_2D */) ??
+			ctx.boundTextures.get(0x0de1 /* GL_TEXTURE_2D */) ??
+			0;
+		const boundTex = boundTexId !== 0 ? this.eglTextures.get(boundTexId) : undefined;
+		const swTex: SoftwareTexture | null = boundTex
+			? { width: boundTex.width, height: boundTex.height, data: boundTex.rgba, minFilter: 0x2601, magFilter: 0x2601, wrapS: 0x812f, wrapT: 0x812f }
+			: null;
+
+		const vpX = ctx.viewport[0];
+		const vpY = ctx.viewport[1];
+		const vpW = ctx.viewport[2] || outWidth;
+		const vpH = ctx.viewport[3] || outHeight;
+		if (ctx.depthBuffer.length !== outWidth * outHeight) {
+			ctx.depthBuffer = new Float32Array(outWidth * outHeight).fill(1.0);
+		}
+		const target: RasterTarget = {
+			width: outWidth,
+			height: outHeight,
+			rgba: outRgba,
+			depth: ctx.depthBuffer,
+			viewportX: vpX,
+			viewportY: vpY,
+			viewportW: vpW,
+			viewportH: vpH,
+			scissorEnabled: ctx.enabledCaps.has(0x0c11 /* GL_SCISSOR_TEST */),
+			scissorX: ctx.scissor[0],
+			scissorY: ctx.scissor[1],
+			scissorW: ctx.scissor[2],
+			scissorH: ctx.scissor[3],
+			depthTest: ctx.enabledCaps.has(0x0b71 /* GL_DEPTH_TEST */),
+			depthMask: ctx.depthMask,
+			depthFunc: ctx.depthFunc,
+			blendEnabled: ctx.enabledCaps.has(0x0be2 /* GL_BLEND */),
+			blendSrc: ctx.blendSrc,
+			blendDst: ctx.blendDst,
+			cullEnabled: ctx.enabledCaps.has(0x0b44 /* GL_CULL_FACE */),
+			cullMode: ctx.cullMode,
+			frontFace: ctx.frontFace,
+			texture: swTex,
+		};
+
+		const eboId = ctx.boundBuffers.get(0x8893 /* GL_ELEMENT_ARRAY_BUFFER */) ?? 0;
+		const ebo = eboId !== 0 ? this.eglBuffers.get(eboId) : undefined;
+		if (indexed && eboId !== 0 && !ebo) return;
+		const eboView = ebo ? new DataView(ebo.data.buffer, ebo.data.byteOffset, ebo.data.byteLength) : null;
+		const idxBytes = indexType === 0x1401 ? 1 : indexType === 0x1405 ? 4 : 2;
+		const capped = Math.min(count, 65536);
+		const verts: ScreenVertex[] = [];
+		for (let i = 0; i < capped; i++) {
+			let vIdx = first + i;
+			if (indexed) {
+				const off = indicesPtr + i * idxBytes;
+				if (eboView) {
+					if (off < 0 || off + idxBytes > eboView.byteLength) break;
+					vIdx = idxBytes === 1 ? eboView.getUint8(off) : idxBytes === 4 ? eboView.getUint32(off, true) : eboView.getUint16(off, true);
+				} else if (indicesPtr !== 0) {
+					vIdx = idxBytes === 1 ? mem.readU8(off >>> 0) : idxBytes === 4 ? mem.readU32(off >>> 0) : mem.readU16(off >>> 0);
+				} else {
+					break;
+				}
+			}
+			const x = readAttribFloat(posAttrib, vIdx, 0);
+			const y = readAttribFloat(posAttrib, vIdx, 1);
+			const z = posAttrib.size >= 3 ? readAttribFloat(posAttrib, vIdx, 2) : 0;
+			const w = posAttrib.size >= 4 ? readAttribFloat(posAttrib, vIdx, 3) : 1;
+			let cx = x;
+			let cy = y;
+			let cz = z;
+			let cw = w;
+			if (mvp && mvp.length === 16) {
+				cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12] * w;
+				cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13] * w;
+				cz = mvp[2] * x + mvp[6] * y + mvp[10] * z + mvp[14] * w;
+				cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15] * w;
+			}
+			const invW = Math.abs(cw) > 1e-6 ? 1 / cw : 1;
+			const ndcX = cx * invW;
+			const ndcY = cy * invW;
+			const ndcZ = cz * invW;
+			const sx = vpX + (ndcX * 0.5 + 0.5) * vpW;
+			const sy = vpY + (0.5 - ndcY * 0.5) * vpH;
+			let r = uColor && uColor.length >= 3 ? uColor[0] : 1;
+			let g = uColor && uColor.length >= 3 ? uColor[1] : 1;
+			let b = uColor && uColor.length >= 3 ? uColor[2] : 1;
+			let a = uColor && uColor.length >= 4 ? uColor[3] : 1;
+			if (colAttrib?.enabled) {
+				r = readAttribFloat(colAttrib, vIdx, 0);
+				g = readAttribFloat(colAttrib, vIdx, 1);
+				b = readAttribFloat(colAttrib, vIdx, 2);
+				a = colAttrib.size >= 4 ? readAttribFloat(colAttrib, vIdx, 3) : 1;
+			}
+			const u = uvAttrib?.enabled ? readAttribFloat(uvAttrib, vIdx, 0) : 0;
+			const v = uvAttrib?.enabled ? readAttribFloat(uvAttrib, vIdx, 1) : 0;
+			verts.push({ sx, sy, z: Math.max(0, Math.min(1, ndcZ * 0.5 + 0.5)), invW, r, g, b, a, u, v });
+		}
+
+		if (mode === 0x0005 /* GL_TRIANGLE_STRIP */) {
+			for (let i = 0; i + 2 < verts.length; i++) {
+				if ((i & 1) === 0) rasterizeTriangleScreen(target, verts[i], verts[i + 1], verts[i + 2]);
+				else rasterizeTriangleScreen(target, verts[i + 1], verts[i], verts[i + 2]);
+			}
+		} else if (mode === 0x0006 /* GL_TRIANGLE_FAN */) {
+			for (let i = 1; i + 1 < verts.length; i++) {
+				rasterizeTriangleScreen(target, verts[0], verts[i], verts[i + 1]);
+			}
+		} else if (mode === 0x0004 /* GL_TRIANGLES */) {
+			for (let i = 0; i + 2 < verts.length; i += 3) {
+				rasterizeTriangleScreen(target, verts[i], verts[i + 1], verts[i + 2]);
+			}
+		}
+	}
+
 	// =========================================================================
 	// 3a. d2d1.dll
 	// =========================================================================
@@ -1721,6 +2409,7 @@ export class Win3dEngine {
 	private ensureDwriteVtables(mem: GuestMemory): {
 		factory: number;
 		fontCollection: number;
+		fontFamily: number;
 		gdiInterop: number;
 		bitmapRenderTarget: number;
 		font: number;
@@ -1820,6 +2509,17 @@ export class Win3dEngine {
 			'GetGdiCompatibleMetrics',
 			'GetGdiCompatibleGlyphMetrics',
 		];
+		const fontFamilyMethods = [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetFontCollection',
+			'GetFontCount',
+			'GetFont',
+			'GetFamilyNames',
+			'GetFirstMatchingFont',
+			'GetMatchingFonts',
+		];
 		return {
 			factory: this.registerComVtable(mem, 'dwrite.dll', 'IDWriteFactory', factoryMethods),
 			fontCollection: this.registerComVtable(
@@ -1828,6 +2528,7 @@ export class Win3dEngine {
 				'IDWriteFontCollection',
 				fontCollectionMethods,
 			),
+			fontFamily: this.registerComVtable(mem, 'dwrite.dll', 'IDWriteFontFamily', fontFamilyMethods),
 			gdiInterop: this.registerComVtable(mem, 'dwrite.dll', 'IDWriteGdiInterop', gdiInteropMethods),
 			bitmapRenderTarget: this.registerComVtable(
 				mem,
@@ -2086,8 +2787,83 @@ export class Win3dEngine {
 			}
 			case 'IDWriteBitmapRenderTarget::DrawGlyphRun': {
 				// (this, baselineOriginX, baselineOriginY, measuringMode, glyphRun, renderingParams, textColor, blackBoxRect)
-				const pBlackBox = readArg(cpu, 7);
-				if (pBlackBox !== 0) mem.zero(pBlackBox, 16);
+				const rt = this.dwriteBitmapRenderTargets.get(readArg(cpu, 0));
+				const originX = bitsToF32(readArg(cpu, 1));
+				const originY = bitsToF32(readArg(cpu, 2));
+				const pRun = readArg(cpu, 4) >>> 0;
+				const colorRef = readArg(cpu, 6) >>> 0;
+				const pBlackBox = readArg(cpu, 7) >>> 0;
+				const cr = colorRef & 0xff;
+				const cg = (colorRef >>> 8) & 0xff;
+				const cb = (colorRef >>> 16) & 0xff;
+
+				let minX = rt ? rt.width : 0;
+				let minY = rt ? rt.height : 0;
+				let maxX = 0;
+				let maxY = 0;
+
+				if (
+					rt &&
+					rt.width > 0 &&
+					rt.height > 0 &&
+					rt.rgba.length >= rt.width * rt.height * 4 &&
+					pRun !== 0 &&
+					Number.isFinite(originX) &&
+					Number.isFinite(originY)
+				) {
+					const rawEm = mem.readF32(pRun + 4);
+					const emSize = Math.max(6, Math.min(128, Number.isFinite(rawEm) && rawEm > 0 ? rawEm : 12));
+					const glyphCount = Math.min(512, mem.readU32(pRun + 8) >>> 0);
+					const pIndices = mem.readU32(pRun + 12) >>> 0;
+					const pAdvances = mem.readU32(pRun + 16) >>> 0;
+					const cellW = Math.max(4, Math.round(emSize * 0.58));
+					const cellH = Math.max(6, Math.round(emSize * 0.85));
+					let penX = originX;
+					for (let i = 0; i < glyphCount; i++) {
+						const glyphId = pIndices !== 0 ? mem.readU16(pIndices + i * 2) : 0;
+						const adv = pAdvances !== 0 ? mem.readF32(pAdvances + i * 4) : cellW;
+						if (glyphId !== 0 && glyphId !== 0x20 && Number.isFinite(penX)) {
+							const gx0 = Math.floor(penX);
+							const gy0 = Math.floor(originY - cellH * 0.8);
+							const stroke = Math.max(1, Math.round(emSize / 12));
+							for (let py = 0; py < cellH; py++) {
+								const dy = gy0 + py;
+								if (dy < 0 || dy >= rt.height) continue;
+								for (let px = 0; px < cellW - 1; px++) {
+									const dx = gx0 + px;
+									if (dx < 0 || dx >= rt.width) continue;
+									const onBorder =
+										px < stroke ||
+										px >= cellW - 1 - stroke ||
+										py < stroke ||
+										py >= cellH - stroke ||
+										((glyphId & 1) !== 0 && Math.abs(py - (cellH >> 1)) < stroke);
+									if (!onBorder) continue;
+									const idx = (dy * rt.width + dx) * 4;
+									rt.rgba[idx] = cr;
+									rt.rgba[idx + 1] = cg;
+									rt.rgba[idx + 2] = cb;
+									rt.rgba[idx + 3] = 255;
+									if (dx < minX) minX = dx;
+									if (dy < minY) minY = dy;
+									if (dx + 1 > maxX) maxX = dx + 1;
+									if (dy + 1 > maxY) maxY = dy + 1;
+								}
+							}
+						}
+						penX += Number.isFinite(adv) && adv > 0 ? adv : cellW;
+					}
+				}
+				if (pBlackBox !== 0) {
+					if (maxX > minX && maxY > minY) {
+						mem.writeU32(pBlackBox, minX >>> 0);
+						mem.writeU32(pBlackBox + 4, minY >>> 0);
+						mem.writeU32(pBlackBox + 8, maxX >>> 0);
+						mem.writeU32(pBlackBox + 12, maxY >>> 0);
+					} else {
+						mem.zero(pBlackBox, 16);
+					}
+				}
 				returnStdcall(cpu, S_OK, 8);
 				return true;
 			}
@@ -2205,7 +2981,154 @@ export class Win3dEngine {
 				return true;
 			}
 			case 'IDWriteFontFace::GetGlyphCount': {
-				returnStdcall(cpu, 256, 1);
+				returnStdcall(cpu, 65535, 1);
+				return true;
+			}
+			case 'IDWriteFontFace::GetMetrics':
+			case 'IDWriteFont::GetMetrics': {
+				// (this, DWRITE_FONT_METRICS *fontFaceMetrics) - 20 bytes
+				const pMetrics = readArg(cpu, 1) >>> 0;
+				if (pMetrics !== 0) {
+					mem.writeU16(pMetrics, 2048); // designUnitsPerEm
+					mem.writeU16(pMetrics + 2, 1854); // ascent
+					mem.writeU16(pMetrics + 4, 434); // descent
+					mem.writeU16(pMetrics + 6, 67); // lineGap
+					mem.writeU16(pMetrics + 8, 1434); // capHeight
+					mem.writeU16(pMetrics + 10, 1024); // xHeight
+					mem.writeU16(pMetrics + 12, (-217) & 0xffff); // underlinePosition
+					mem.writeU16(pMetrics + 14, 105); // underlineThickness
+					mem.writeU16(pMetrics + 16, 530); // strikethroughPosition
+					mem.writeU16(pMetrics + 18, 105); // strikethroughThickness
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'IDWriteFontFace::GetGdiCompatibleMetrics': {
+				// (this, emSize, pixelsPerDip, transform, fontFaceMetrics)
+				const pMetrics = readArg(cpu, 4) >>> 0;
+				if (pMetrics !== 0) {
+					mem.writeU16(pMetrics, 2048);
+					mem.writeU16(pMetrics + 2, 1854);
+					mem.writeU16(pMetrics + 4, 434);
+					mem.writeU16(pMetrics + 6, 67);
+					mem.writeU16(pMetrics + 8, 1434);
+					mem.writeU16(pMetrics + 10, 1024);
+					mem.writeU16(pMetrics + 12, (-217) & 0xffff);
+					mem.writeU16(pMetrics + 14, 105);
+					mem.writeU16(pMetrics + 16, 530);
+					mem.writeU16(pMetrics + 18, 105);
+				}
+				returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
+			case 'IDWriteFontFace::GetGlyphIndices': {
+				// (this, codePoints, codePointCount, glyphIndices)
+				const pCodePoints = readArg(cpu, 1) >>> 0;
+				const count = Math.min(4096, readArg(cpu, 2) >>> 0);
+				const pOut = readArg(cpu, 3) >>> 0;
+				if (pCodePoints !== 0 && pOut !== 0) {
+					for (let i = 0; i < count; i++) {
+						const cp = mem.readU32(pCodePoints + i * 4) >>> 0;
+						mem.writeU16(pOut + i * 2, cp & 0xffff);
+					}
+				}
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'IDWriteFontFace::GetDesignGlyphMetrics': {
+				// (this, glyphIndices, glyphCount, glyphMetrics, isSideways) - 28 bytes each
+				const count = Math.min(4096, readArg(cpu, 2) >>> 0);
+				const pOut = readArg(cpu, 3) >>> 0;
+				if (pOut !== 0) {
+					for (let i = 0; i < count; i++) {
+						const base = pOut + i * 28;
+						mem.writeU32(base, 64); // leftSideBearing
+						mem.writeU32(base + 4, 1228); // advanceWidth
+						mem.writeU32(base + 8, 64); // rightSideBearing
+						mem.writeU32(base + 12, 200); // topSideBearing
+						mem.writeU32(base + 16, 2288); // advanceHeight
+						mem.writeU32(base + 20, 200); // bottomSideBearing
+						mem.writeU32(base + 24, 1854); // verticalOriginY
+					}
+				}
+				returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
+			case 'IDWriteFontFace::GetGdiCompatibleGlyphMetrics': {
+				// (this, emSize, pixelsPerDip, transform, useGdiNatural, glyphIndices, glyphCount, glyphMetrics, isSideways)
+				const count = Math.min(4096, readArg(cpu, 6) >>> 0);
+				const pOut = readArg(cpu, 7) >>> 0;
+				if (pOut !== 0) {
+					for (let i = 0; i < count; i++) {
+						const base = pOut + i * 28;
+						mem.writeU32(base, 64);
+						mem.writeU32(base + 4, 1228);
+						mem.writeU32(base + 8, 64);
+						mem.writeU32(base + 12, 200);
+						mem.writeU32(base + 16, 2288);
+						mem.writeU32(base + 20, 200);
+						mem.writeU32(base + 24, 1854);
+					}
+				}
+				returnStdcall(cpu, S_OK, 9);
+				return true;
+			}
+			case 'IDWriteFontCollection::GetFontFamily': {
+				// (this, index, IDWriteFontFamily **fontFamily)
+				const ppFamily = readArg(cpu, 2) >>> 0;
+				if (ppFamily === 0) {
+					returnStdcall(cpu, 0x80004003, 3);
+					return true;
+				}
+				const vt = this.ensureDwriteVtables(mem);
+				const addr = this.allocComObject(mem, vt.fontFamily);
+				this.dwriteFontFamilies.set(addr, { addr, refCount: 1, familyName: 'Segoe UI' });
+				mem.writeU32(ppFamily, addr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDWriteFontFamily::AddRef': {
+				const fam = this.dwriteFontFamilies.get(readArg(cpu, 0));
+				returnStdcall(cpu, fam ? ++fam.refCount : 2, 1);
+				return true;
+			}
+			case 'IDWriteFontFamily::Release': {
+				const self = readArg(cpu, 0);
+				const fam = this.dwriteFontFamilies.get(self);
+				const rc = fam ? Math.max(0, --fam.refCount) : 0;
+				if (rc === 0) this.dwriteFontFamilies.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'IDWriteFontFamily::GetFontCount': {
+				returnStdcall(cpu, 1, 1);
+				return true;
+			}
+			case 'IDWriteFontFamily::GetFont':
+			case 'IDWriteFontFamily::GetFirstMatchingFont': {
+				// GetFont: (this, index, ppFont)
+				// GetFirstMatchingFont: (this, weight, stretch, style, ppFont)
+				const isFirst = fn === 'IDWriteFontFamily::GetFirstMatchingFont';
+				const ppFont = readArg(cpu, isFirst ? 4 : 2) >>> 0;
+				if (ppFont === 0) {
+					returnStdcall(cpu, 0x80004003, isFirst ? 5 : 3);
+					return true;
+				}
+				const weight = isFirst ? (readArg(cpu, 1) || 400) : 400;
+				const italic = isFirst ? readArg(cpu, 3) !== 0 : false;
+				const lf = this.readLogFontW(mem, 0);
+				const vt = this.ensureDwriteVtables(mem);
+				const addr = this.allocComObject(mem, vt.font);
+				this.dwriteFonts.set(addr, {
+					addr,
+					refCount: 1,
+					logFont: lf.bytes,
+					faceName: lf.faceName,
+					weight,
+					italic,
+				});
+				mem.writeU32(ppFont, addr);
+				returnStdcall(cpu, S_OK, isFirst ? 5 : 3);
 				return true;
 			}
 			case 'IDWriteFontFace::ReleaseFontTable': {

@@ -26,10 +26,21 @@
 //
 // Usage: node tooling/build-app-bundles.mjs [--traces=tooling/data/app-bundle-traces.json]
 //   [--out=public/app-bundles] [--keys=a,b] [--base] [--cache=~/.cache/vibeos-app-bundles]
-//   [--aot-dir=~/.cache/vibeos-aot-full|none] [--force]
+//   [--aot-dir=~/.cache/vibeos-aot-full|none] [--force] [--dry-run] [--verify]
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+	copyFileSync,
+	existsSync,
+	linkSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	unlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { registerHooks } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -50,12 +61,266 @@ const cacheDir = resolve(argValue('cache', join(homedir(), '.cache/vibeos-app-bu
 const onlyKeys = argValue('keys', '') ? new Set(argValue('keys', '').split(',')) : null;
 const useBase = args.includes('--base');
 const force = args.includes('--force');
+const dryRun = args.includes('--dry-run');
+const verifyOnly = args.includes('--verify');
 const aotDirArg = argValue('aot-dir', join(homedir(), '.cache/vibeos-aot-full')).replace(/^~/, homedir());
 const aotDir = aotDirArg !== 'none' && existsSync(aotDirArg) ? aotDirArg : null;
 const MAX_BUNDLE_BYTES = 24 * 1024 * 1024;
+const CF_PAGES_MAX_FILE_BYTES = 25 * 1024 * 1024;
+const CF_PAGES_MAX_FILES = 20000;
 const AOT_BASE = 'https://pages.eli.gift/vibedos/catalogs/aot';
 const AOT_CACHE = 'vibeos-aot-wasm-v1';
 const ORIGIN = 'http://vibeos.invalid';
+
+const CHUNKED_APP_BUNDLES = [
+	{
+		id: 'roblox-studio',
+		sourceDir: resolve(
+			(process.env.ROBLOX_STUDIO_BUNDLE_OUT || join(homedir(), '.cache', 'vibeos-roblox-studio', 'bundle')).replace(
+				/^~/,
+				homedir(),
+			),
+		),
+	},
+	{
+		id: 'roblox-player',
+		sourceDir: resolve(
+			(process.env.ROBLOX_PLAYER_BUNDLE_OUT || join(homedir(), '.cache', 'vibeos-roblox-player', 'bundle')).replace(
+				/^~/,
+				homedir(),
+			),
+		),
+	},
+];
+
+function linkOrCopyFile(srcPath, dstPath) {
+	if (existsSync(dstPath)) {
+		unlinkSync(dstPath);
+	}
+	try {
+		linkSync(srcPath, dstPath);
+	} catch (err) {
+		if (err && (err.code === 'EXDEV' || err.code === 'EPERM' || err.code === 'ENOTSUP' || err.code === 'EACCES')) {
+			copyFileSync(srcPath, dstPath);
+		} else {
+			throw err;
+		}
+	}
+}
+
+function publishChunkedBundles(targetOutDir, opts = {}) {
+	const isDryRun = Boolean(opts.dryRun);
+	const results = [];
+	let totalPublishedFiles = 0;
+
+	for (const spec of CHUNKED_APP_BUNDLES) {
+		const srcManifestPath = join(spec.sourceDir, 'manifest.json');
+		if (!existsSync(srcManifestPath)) {
+			console.warn(`chunked bundle ${spec.id}: not staged at ${spec.sourceDir}, skipping`);
+			continue;
+		}
+		const manifestText = readFileSync(srcManifestPath, 'utf8');
+		const manifestBytes = Buffer.byteLength(manifestText, 'utf8');
+		if (manifestBytes >= CF_PAGES_MAX_FILE_BYTES) {
+			throw new Error(`chunked bundle ${spec.id}: manifest.json exceeds 25 MiB (${manifestBytes} bytes)`);
+		}
+		const manifest = JSON.parse(manifestText);
+		if (manifest.version !== 1 || !Array.isArray(manifest.files)) {
+			throw new Error(`chunked bundle ${spec.id}: unsupported manifest schema in ${srcManifestPath}`);
+		}
+		const chunkDirName = (typeof manifest.chunkDir === 'string' && manifest.chunkDir.trim() ? manifest.chunkDir : 'chunks').replace(
+			/^\/+|\/+$/g,
+			'',
+		);
+		const srcChunksDir = join(spec.sourceDir, chunkDirName);
+
+		const chunkSizes = new Map();
+		for (const file of manifest.files) {
+			for (const ref of file.chunks ?? []) {
+				if (!chunkSizes.has(ref.hash)) {
+					chunkSizes.set(ref.hash, ref.size);
+				}
+			}
+		}
+
+		const dstBundleDir = join(targetOutDir, spec.id);
+		const dstChunksDir = join(dstBundleDir, chunkDirName);
+		if (!isDryRun) {
+			mkdirSync(dstChunksDir, { recursive: true });
+		}
+
+		let totalChunkBytes = 0;
+		let maxChunkBytes = 0;
+		let syncedChunks = 0;
+		let skippedChunks = 0;
+		const expectedFilenames = new Set();
+
+		for (const [hash, expectedSize] of chunkSizes) {
+			const filename = `${hash}.bin`;
+			expectedFilenames.add(filename);
+			const srcChunkPath = join(srcChunksDir, filename);
+			if (!existsSync(srcChunkPath)) {
+				throw new Error(`chunked bundle ${spec.id}: missing source chunk ${srcChunkPath}`);
+			}
+			const st = statSync(srcChunkPath);
+			if (st.size !== expectedSize) {
+				throw new Error(`chunked bundle ${spec.id}: source chunk ${filename} size ${st.size} != manifest ${expectedSize}`);
+			}
+			if (st.size >= CF_PAGES_MAX_FILE_BYTES) {
+				throw new Error(`chunked bundle ${spec.id}: chunk ${filename} exceeds 25 MiB (${st.size} bytes)`);
+			}
+			totalChunkBytes += st.size;
+			if (st.size > maxChunkBytes) maxChunkBytes = st.size;
+
+			if (!isDryRun) {
+				const dstChunkPath = join(dstChunksDir, filename);
+				let upToDate = false;
+				if (existsSync(dstChunkPath)) {
+					const dstSt = statSync(dstChunkPath);
+					if (dstSt.size === st.size && (dstSt.ino === st.ino || dstSt.mtimeMs >= st.mtimeMs)) {
+						upToDate = true;
+					}
+				}
+				if (upToDate) {
+					skippedChunks++;
+				} else {
+					linkOrCopyFile(srcChunkPath, dstChunkPath);
+					syncedChunks++;
+				}
+			}
+		}
+
+		if (!isDryRun) {
+			for (const existing of readdirSync(dstChunksDir)) {
+				if (!expectedFilenames.has(existing)) {
+					unlinkSync(join(dstChunksDir, existing));
+				}
+			}
+			const dstManifestPath = join(dstBundleDir, 'manifest.json');
+			let manifestUpToDate = false;
+			if (existsSync(dstManifestPath)) {
+				const dstManifestBytes = statSync(dstManifestPath).size;
+				if (dstManifestBytes === manifestBytes && readFileSync(dstManifestPath, 'utf8') === manifestText) {
+					manifestUpToDate = true;
+				}
+			}
+			if (!manifestUpToDate) {
+				writeFileSync(dstManifestPath, manifestText, 'utf8');
+			}
+		}
+
+		totalPublishedFiles += chunkSizes.size + 1;
+		if (totalPublishedFiles >= CF_PAGES_MAX_FILES) {
+			throw new Error(`chunked bundles output file count ${totalPublishedFiles} exceeds Cloudflare Pages ${CF_PAGES_MAX_FILES} limit`);
+		}
+
+		results.push({
+			id: spec.id,
+			sourceDir: spec.sourceDir,
+			outDir: dstBundleDir,
+			sourceFiles: manifest.files.length,
+			uniqueChunks: chunkSizes.size,
+			totalChunkBytes,
+			maxChunkBytes,
+			syncedChunks,
+			skippedChunks,
+		});
+	}
+
+	return results;
+}
+
+function verifyPublishedChunkedBundles(targetOutDir) {
+	const reports = [];
+	let totalOutputFiles = 0;
+
+	for (const spec of CHUNKED_APP_BUNDLES) {
+		const bundleDir = join(targetOutDir, spec.id);
+		const manifestPath = join(bundleDir, 'manifest.json');
+		if (!existsSync(manifestPath)) {
+			throw new Error(`Published chunked bundle missing: ${manifestPath}`);
+		}
+		const manifestStat = statSync(manifestPath);
+		if (manifestStat.size >= CF_PAGES_MAX_FILE_BYTES) {
+			throw new Error(`${manifestPath} exceeds 25 MiB (${manifestStat.size} bytes)`);
+		}
+		const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+		if (manifest.version !== 1 || !Array.isArray(manifest.files)) {
+			throw new Error(`Invalid manifest schema in ${manifestPath}`);
+		}
+		const chunkDirName = (typeof manifest.chunkDir === 'string' && manifest.chunkDir.trim() ? manifest.chunkDir : 'chunks').replace(
+			/^\/+|\/+$/g,
+			'',
+		);
+		const chunksDir = join(bundleDir, chunkDirName);
+		const verifiedChunks = new Set();
+		let maxChunkBytes = 0;
+
+		for (const file of manifest.files) {
+			let offset = 0;
+			const fileHasher = createHash('sha256');
+			for (const ref of file.chunks) {
+				if (ref.offset !== offset) {
+					throw new Error(`Offset mismatch in ${spec.id}/${file.path}: expected ${offset}, got ${ref.offset}`);
+				}
+				const chunkPath = join(chunksDir, `${ref.hash}.bin`);
+				if (!existsSync(chunkPath)) {
+					throw new Error(`Missing published chunk ${chunkPath} referenced by ${file.path}`);
+				}
+				const data = readFileSync(chunkPath);
+				if (data.length !== ref.size) {
+					throw new Error(`Chunk size mismatch for ${chunkPath}: expected ${ref.size}, got ${data.length}`);
+				}
+				if (data.length >= CF_PAGES_MAX_FILE_BYTES) {
+					throw new Error(`Chunk ${chunkPath} exceeds Cloudflare Pages 25 MiB limit (${data.length} bytes)`);
+				}
+				if (!verifiedChunks.has(ref.hash)) {
+					const actual = createHash('sha256').update(data).digest('hex');
+					if (actual !== ref.hash) {
+						throw new Error(`Chunk SHA-256 mismatch for ${chunkPath}: expected ${ref.hash}, got ${actual}`);
+					}
+					verifiedChunks.add(ref.hash);
+				}
+				if (data.length > maxChunkBytes) maxChunkBytes = data.length;
+				fileHasher.update(data);
+				offset += data.length;
+			}
+			if (offset !== file.size) {
+				throw new Error(`File size mismatch for ${spec.id}/${file.path}: expected ${file.size}, got ${offset}`);
+			}
+			const fullHash = fileHasher.digest('hex');
+			if (fullHash !== file.sha256) {
+				throw new Error(`File SHA-256 mismatch for ${spec.id}/${file.path}: expected ${file.sha256}, got ${fullHash}`);
+			}
+		}
+
+		totalOutputFiles += verifiedChunks.size + 1;
+		reports.push({
+			id: spec.id,
+			outDir: bundleDir,
+			verifiedFiles: manifest.files.length,
+			verifiedChunks: verifiedChunks.size,
+			maxChunkBytes,
+		});
+	}
+
+	if (totalOutputFiles >= CF_PAGES_MAX_FILES) {
+		throw new Error(`Published chunked bundle file count ${totalOutputFiles} exceeds Cloudflare Pages ${CF_PAGES_MAX_FILES} limit`);
+	}
+	return { totalOutputFiles, bundles: reports };
+}
+
+if (verifyOnly) {
+	const summary = verifyPublishedChunkedBundles(outDir);
+	console.log(JSON.stringify({ mode: 'verify', outDir, ...summary }, null, 2));
+	process.exit(0);
+}
+
+if (dryRun) {
+	const planned = publishChunkedBundles(outDir, { dryRun: true });
+	console.log(JSON.stringify({ mode: 'dry-run', outDir, chunkedBundles: planned }, null, 2));
+	process.exit(0);
+}
 
 function computeInputHash() {
 	const h = createHash('sha256');
@@ -101,9 +366,14 @@ if (!force) {
 					existingBytes += entry.bytes;
 				}
 				if (allPresent) {
+					const chunked = publishChunkedBundles(outDir, { dryRun: false });
+					const chunkedSummary = chunked
+						.map((c) => `${c.id}: ${c.uniqueChunks} chunks (${(c.totalChunkBytes / 1048576).toFixed(1)} MiB, ${c.syncedChunks} synced)`)
+						.join(', ');
 					console.log(
 						`app bundles: up to date (${entries.length} bundles, ${(existingBytes / 1048576).toFixed(1)} MiB in ${outDir}, ` +
-							`${(performance.now() - tStart).toFixed(0)} ms; pass --force to rebuild)`,
+							`${(performance.now() - tStart).toFixed(0)} ms; pass --force to rebuild)` +
+							(chunkedSummary ? `; chunked: ${chunkedSummary}` : ''),
 					);
 					process.exit(0);
 				}
@@ -556,8 +826,13 @@ for (const [key, entries] of collected) {
 	console.log(`${key.padEnd(28)} ${String(info.entries).padStart(3)} entries ${(info.bytes / 1024).toFixed(0).padStart(7)} KiB`);
 }
 writeFileSync(join(outDir, 'index.json'), JSON.stringify(index));
+const chunked = publishChunkedBundles(outDir, { dryRun: false });
+const chunkedSummary = chunked
+	.map((c) => `${c.id}: ${c.uniqueChunks} chunks (${(c.totalChunkBytes / 1048576).toFixed(1)} MiB)`)
+	.join(', ');
 const files = readdirSync(outDir).length;
 console.log(
-	`app bundles: ${Object.keys(index.bundles).length} bundles, ${files} files, ${(totalBytes / 1048576).toFixed(1)} MiB in ${outDir}, ` +
-		`${networkFetches} network fetches, ${((performance.now() - t0) / 1000).toFixed(1)} s`,
+	`app bundles: ${Object.keys(index.bundles).length} bundles, ${files} entries, ${(totalBytes / 1048576).toFixed(1)} MiB in ${outDir}, ` +
+		`${networkFetches} network fetches, ${((performance.now() - t0) / 1000).toFixed(1)} s` +
+		(chunkedSummary ? `; chunked: ${chunkedSummary}` : ''),
 );

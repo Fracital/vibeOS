@@ -29,6 +29,7 @@ const {
 	COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
 	COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
 	COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+	COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
 } = await import('./webview2.ts');
 
 const f64Buf = new ArrayBuffer(8);
@@ -211,6 +212,7 @@ test('Full slavcp/glorp WebView2 COM flow: env -> controller -> webview -> setti
 		resourceSwaps: [],
 		virtualHosts: [],
 	};
+	let hostCallbacks = {};
 	const hostAdapter = {
 		createSurface(controllerId, hwnd, bounds, visible) {
 			hostLog.surfaces.push({ controllerId, hwnd, bounds, visible });
@@ -244,6 +246,9 @@ test('Full slavcp/glorp WebView2 COM flow: env -> controller -> webview -> setti
 		},
 		onResourceSwap(controllerId, uri, response) {
 			hostLog.resourceSwaps.push({ controllerId, uri, response });
+		},
+		setCallbacks(cbs) {
+			hostCallbacks = cbs;
 		},
 		close() {},
 	};
@@ -392,12 +397,15 @@ test('Full slavcp/glorp WebView2 COM flow: env -> controller -> webview -> setti
 	assert.equal(callCom(wvAddr, 34, [webMsgHandler, tokenOut]), S_OK);
 
 	// 9. Navigate("https://krunker.io/") (slot 5)
+	// With a real hostAdapter, NavigationCompleted must NOT fire synchronously before the load finishes.
 	assert.equal(callCom(wvAddr, 5, [allocWStr('https://krunker.io/')]), S_OK);
+	assert.deepEqual(navEvents, [{ type: 'start', uri: 'https://krunker.io/' }]);
+	assert.equal(hostLog.navigations[0].url, 'https://krunker.io/');
+	hostCallbacks.onNavigationCompleted(hostLog.navigations[0].controllerId, 'https://krunker.io/', true, 200, 0);
 	assert.deepEqual(navEvents, [
 		{ type: 'start', uri: 'https://krunker.io/' },
 		{ type: 'complete', ok: true },
 	]);
-	assert.equal(hostLog.navigations[0].url, 'https://krunker.io/');
 	assert.deepEqual(hostLog.navigations[0].mappedHosts, ['glorp.local']);
 
 	// 10. PostWebMessageAsJson (slot 32) & host -> guest WebMessageReceived
@@ -556,4 +564,436 @@ test('CookieManager, Profile, and createStompWebView2Host bridge', () => {
 	assert.ok(proxied[0].includes('krunker.io'));
 	assert.equal(host.executeScript(1, '1+1'), 'null');
 	host.close(1);
+});
+
+function createMockDomContainer() {
+	const listenersByEl = new WeakMap();
+	function makeEl(tag) {
+		const attrs = new Map();
+		const el = {
+			tagName: tag.toUpperCase(),
+			style: {},
+			children: [],
+			src: '',
+			srcdoc: '',
+			contentWindow: {
+				location: { href: 'about:blank' },
+				eval() {},
+				postMessage() {},
+			},
+			ownerDocument: doc,
+			setAttribute(k, v) {
+				attrs.set(k, String(v));
+			},
+			getAttribute(k) {
+				return attrs.get(k) ?? null;
+			},
+			removeAttribute(k) {
+				attrs.delete(k);
+				if (k === 'srcdoc') el.srcdoc = '';
+			},
+			appendChild(child) {
+				el.children.push(child);
+				return child;
+			},
+			remove() {
+				const idx = container.children.indexOf(el);
+				if (idx >= 0) container.children.splice(idx, 1);
+			},
+			addEventListener(type, fn) {
+				let map = listenersByEl.get(el);
+				if (!map) {
+					map = new Map();
+					listenersByEl.set(el, map);
+				}
+				const arr = map.get(type) ?? [];
+				arr.push(fn);
+				map.set(type, arr);
+			},
+			dispatchEvent(type) {
+				const arr = listenersByEl.get(el)?.get(type) ?? [];
+				for (const fn of arr) fn({ type });
+			},
+		};
+		return el;
+	}
+	const doc = {
+		createElement(tag) {
+			return makeEl(tag);
+		},
+	};
+	const container = makeEl('div');
+	return { doc, container };
+}
+
+test('Real host adapter suppresses fake synchronous NavigationCompleted(200) and reports load failure accurately', () => {
+	const { mem, engine, callStdcall, callCom, makeComHandler, allocWStr } = createHarness();
+	const { container } = createMockDomContainer();
+
+	let envAddr = 0;
+	assert.equal(
+		callStdcall('WebView2Loader.dll', 'CreateCoreWebView2Environment', [
+			makeComHandler(([, _hr, e]) => {
+				envAddr = e;
+				return S_OK;
+			}),
+		]),
+		S_OK,
+	);
+	let ctrlAddr = 0;
+	assert.equal(
+		callCom(envAddr, 3, [
+			0x3001,
+			makeComHandler(([, _hr, c]) => {
+				ctrlAddr = c;
+				return S_OK;
+			}),
+		]),
+		S_OK,
+	);
+	const wvOut = mem.heapAlloc(4, true);
+	assert.equal(callCom(ctrlAddr, 25, [wvOut]), S_OK);
+	const wvAddr = mem.readU32(wvOut);
+
+	engine.mountToContainer(container);
+	const iframe = engine.getControllerIframe(1);
+	assert.ok(iframe);
+
+	const navEvents = [];
+	const tokenOut = mem.heapAlloc(8, true);
+	const startHandler = makeComHandler(([, _sender, argsAddr]) => {
+		const uriOut = mem.heapAlloc(4, true);
+		callCom(argsAddr, 3, [uriOut]);
+		navEvents.push({ type: 'start', uri: mem.readWString(mem.readU32(uriOut)) });
+		return S_OK;
+	});
+	const compHandler = makeComHandler(([, _sender, argsAddr]) => {
+		const okOut = mem.heapAlloc(4, true);
+		const errOut = mem.heapAlloc(4, true);
+		const statusOut = mem.heapAlloc(4, true);
+		callCom(argsAddr, 3, [okOut]); // get_IsSuccess
+		callCom(argsAddr, 4, [errOut]); // get_WebErrorStatus
+		callCom(argsAddr, 6, [statusOut]); // get_HttpStatusCode
+		navEvents.push({
+			type: 'complete',
+			isSuccess: mem.readI32(okOut) === 1,
+			webErrorStatus: mem.readU32(errOut),
+			httpStatusCode: mem.readI32(statusOut),
+		});
+		return S_OK;
+	});
+	assert.equal(callCom(wvAddr, 7, [startHandler, tokenOut]), S_OK);
+	assert.equal(callCom(wvAddr, 15, [compHandler, tokenOut]), S_OK);
+
+	// Navigate must NOT synchronously emit NavigationCompleted(200)
+	assert.equal(callCom(wvAddr, 5, [allocWStr('https://authorize.roblox.com/login')]), S_OK);
+	assert.deepEqual(navEvents, [{ type: 'start', uri: 'https://authorize.roblox.com/login' }]);
+
+	// Simulate iframe load error -> NavigationCompleted(isSuccess=false, status=0, CANNOT_CONNECT)
+	iframe.dispatchEvent('error');
+	assert.deepEqual(navEvents, [
+		{ type: 'start', uri: 'https://authorize.roblox.com/login' },
+		{
+			type: 'complete',
+			isSuccess: false,
+			webErrorStatus: COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+			httpStatusCode: 0,
+		},
+	]);
+});
+
+test('Redirected iframe URL is reported as final source and callbacks reach WebView2Engine', () => {
+	const { mem, engine, callStdcall, callCom, makeComHandler, allocWStr } = createHarness();
+	const { container } = createMockDomContainer();
+
+	let envAddr = 0;
+	callStdcall('WebView2Loader.dll', 'CreateCoreWebView2Environment', [
+		makeComHandler(([, _hr, e]) => {
+			envAddr = e;
+			return S_OK;
+		}),
+	]);
+	let ctrlAddr = 0;
+	callCom(envAddr, 3, [
+		0x3002,
+		makeComHandler(([, _hr, c]) => {
+			ctrlAddr = c;
+			return S_OK;
+		}),
+	]);
+	const wvOut = mem.heapAlloc(4, true);
+	callCom(ctrlAddr, 25, [wvOut]);
+	const wvAddr = mem.readU32(wvOut);
+
+	const completedFromHost = [];
+	engine.mountToContainer(container, {
+		stompProxyUrl: (u) => `https://vibeos.local/stomp/service/${encodeURIComponent(u)}`,
+		onNavigationCompleted: (cid, uri, ok, code) => {
+			completedFromHost.push({ cid, uri, ok, code });
+		},
+	});
+	const iframe = engine.getControllerIframe(1);
+	assert.ok(iframe);
+
+	const tokenOut = mem.heapAlloc(8, true);
+	let compCount = 0;
+	callCom(wvAddr, 15, [
+		makeComHandler(() => {
+			compCount++;
+			return S_OK;
+		}),
+		tokenOut,
+	]);
+
+	const receivedMsgs = [];
+	callCom(wvAddr, 34, [
+		makeComHandler(([, _sender, argsAddr]) => {
+			const jsonOut = mem.heapAlloc(4, true);
+			callCom(argsAddr, 4, [jsonOut]);
+			receivedMsgs.push(mem.readWString(mem.readU32(jsonOut)));
+			return S_OK;
+		}),
+		tokenOut,
+	]);
+
+	// Start navigation to initial URL, then simulate server redirect to final URL inside Stomp proxy
+	callCom(wvAddr, 5, [allocWStr('https://authorize.roblox.com/v1/authorize')]);
+	assert.equal(compCount, 0);
+	const redirectedUrl = 'https://www.roblox.com/login?returnUrl=studio';
+	iframe.contentWindow.location.href = `https://vibeos.local/stomp/service/${encodeURIComponent(redirectedUrl)}`;
+	iframe.dispatchEvent('load');
+
+	assert.equal(compCount, 1);
+	assert.equal(completedFromHost.length, 1);
+	assert.equal(completedFromHost[0].uri, redirectedUrl);
+
+	// ICoreWebView2::get_Source (slot 4) must reflect the redirected URL, not the initial URL
+	const srcOut = mem.heapAlloc(4, true);
+	assert.equal(callCom(wvAddr, 4, [srcOut]), S_OK);
+	assert.equal(mem.readWString(mem.readU32(srcOut)), redirectedUrl);
+
+	// Verify onWebMessageFromPage callback wired by mountToContainer reaches WebMessageReceived
+	engine.dispatchWebMessageFromHost(wvAddr, mem, '{"event":"ready"}', true);
+	assert.deepEqual(receivedMsgs, ['{"event":"ready"}']);
+});
+
+test('Custom URI scheme redirect (roblox-studio-auth:/) fires LaunchingExternalUriScheme without fake 200', () => {
+	const { mem, engine, callStdcall, callCom, makeComHandler, allocWStr } = createHarness();
+	const { container } = createMockDomContainer();
+
+	let envAddr = 0;
+	callStdcall('WebView2Loader.dll', 'CreateCoreWebView2Environment', [
+		makeComHandler(([, _hr, e]) => {
+			envAddr = e;
+			return S_OK;
+		}),
+	]);
+	let ctrlAddr = 0;
+	callCom(envAddr, 3, [
+		0x3003,
+		makeComHandler(([, _hr, c]) => {
+			ctrlAddr = c;
+			return S_OK;
+		}),
+	]);
+	const wvOut = mem.heapAlloc(4, true);
+	callCom(ctrlAddr, 25, [wvOut]);
+	const wvAddr = mem.readU32(wvOut);
+
+	engine.mountToContainer(container);
+	const iframe = engine.getControllerIframe(1);
+	assert.ok(iframe);
+
+	const tokenOut = mem.heapAlloc(8, true);
+	const launchedSchemes = [];
+	const navCompleted = [];
+
+	// add_LaunchingExternalUriScheme is slot 117 on ICoreWebView2_18
+	const extHandler = makeComHandler(([, _sender, argsAddr]) => {
+		const uriOut = mem.heapAlloc(4, true);
+		const originOut = mem.heapAlloc(4, true);
+		const userInitOut = mem.heapAlloc(4, true);
+		assert.equal(callCom(argsAddr, 3, [uriOut]), S_OK); // get_Uri
+		assert.equal(callCom(argsAddr, 4, [originOut]), S_OK); // get_InitiatingOrigin
+		assert.equal(callCom(argsAddr, 5, [userInitOut]), S_OK); // get_IsUserInitiated
+		assert.equal(callCom(argsAddr, 7, [1]), S_OK); // put_Cancel(true)
+		launchedSchemes.push({
+			uri: mem.readWString(mem.readU32(uriOut)),
+			origin: mem.readWString(mem.readU32(originOut)),
+			isUserInitiated: mem.readI32(userInitOut) === 1,
+		});
+		return S_OK;
+	});
+	assert.equal(callCom(wvAddr, 117, [extHandler, tokenOut]), S_OK);
+	assert.equal(
+		callCom(wvAddr, 15, [
+			makeComHandler(() => {
+				navCompleted.push(true);
+				return S_OK;
+			}),
+			tokenOut,
+		]),
+		S_OK,
+	);
+
+	// 1. Direct Navigate to custom scheme
+	const directCallbackUri = 'roblox-studio-auth:/v1/callback?code=pkce_abc&state=s1';
+	assert.equal(callCom(wvAddr, 5, [allocWStr(directCallbackUri)]), S_OK);
+	assert.equal(launchedSchemes.length, 1);
+	assert.equal(launchedSchemes[0].uri, directCallbackUri);
+	assert.equal(navCompleted.length, 0);
+
+	// 2. HTTP navigation that redirects to custom scheme on iframe load
+	assert.equal(callCom(wvAddr, 5, [allocWStr('https://authorize.roblox.com/v1/authorize')]), S_OK);
+	const redirectCallbackUri = 'roblox-studio-auth:/v1/callback?code=pkce_def&state=s2';
+	iframe.contentWindow.location.href = redirectCallbackUri;
+	iframe.dispatchEvent('load');
+
+	assert.equal(launchedSchemes.length, 2);
+	assert.equal(launchedSchemes[1].uri, redirectCallbackUri);
+	assert.equal(launchedSchemes[1].origin, 'https://authorize.roblox.com/v1/authorize');
+	assert.equal(navCompleted.length, 0);
+});
+
+test('mountToContainer wires host window message events (webMessage + externalUri) and X86HleKernel plumbs webView2HostAdapter', async () => {
+	const { mem, engine, callStdcall, callCom, makeComHandler } = createHarness();
+	const { container } = createMockDomContainer();
+
+	// Install temporary mock global window for message event delivery
+	const prevWindow = globalThis.window;
+	const winListeners = [];
+	globalThis.window = {
+		addEventListener(type, fn) {
+			if (type === 'message') winListeners.push(fn);
+		},
+		removeEventListener(type, fn) {
+			if (type === 'message') {
+				const idx = winListeners.indexOf(fn);
+				if (idx >= 0) winListeners.splice(idx, 1);
+			}
+		},
+	};
+
+	try {
+		let envAddr = 0;
+		callStdcall('WebView2Loader.dll', 'CreateCoreWebView2Environment', [
+			makeComHandler(([, _hr, e]) => {
+				envAddr = e;
+				return S_OK;
+			}),
+		]);
+		let ctrlAddr = 0;
+		callCom(envAddr, 3, [
+			0x3004,
+			makeComHandler(([, _hr, c]) => {
+				ctrlAddr = c;
+				return S_OK;
+			}),
+		]);
+		const wvOut = mem.heapAlloc(4, true);
+		callCom(ctrlAddr, 25, [wvOut]);
+		const wvAddr = mem.readU32(wvOut);
+
+		engine.mountToContainer(container);
+
+		const tokenOut = mem.heapAlloc(8, true);
+		const receivedMsgs = [];
+		const launchedSchemes = [];
+		callCom(wvAddr, 34, [
+			makeComHandler(([, _sender, argsAddr]) => {
+				const jsonOut = mem.heapAlloc(4, true);
+				callCom(argsAddr, 4, [jsonOut]);
+				receivedMsgs.push(mem.readWString(mem.readU32(jsonOut)));
+				return S_OK;
+			}),
+			tokenOut,
+		]);
+		callCom(wvAddr, 117, [
+			makeComHandler(([, _sender, argsAddr]) => {
+				const uriOut = mem.heapAlloc(4, true);
+				callCom(argsAddr, 3, [uriOut]);
+				launchedSchemes.push(mem.readWString(mem.readU32(uriOut)));
+				return S_OK;
+			}),
+			tokenOut,
+		]);
+
+		// Simulate postMessage from iframe -> host -> WebView2Engine
+		for (const fn of [...winListeners]) {
+			fn({
+				data: {
+					__vibeWv2: true,
+					controllerId: 1,
+					isJson: true,
+					message: '{"from":"login-page"}',
+				},
+			});
+			fn({
+				data: {
+					__vibeWv2ExternalUri: true,
+					controllerId: 1,
+					uri: 'roblox-studio-auth:/v1/callback?code=msg_pkce',
+					initiatingOrigin: 'https://authorize.roblox.com',
+					isUserInitiated: true,
+				},
+			});
+		}
+
+		assert.deepEqual(receivedMsgs, ['{"from":"login-page"}']);
+		assert.deepEqual(launchedSchemes, ['roblox-studio-auth:/v1/callback?code=msg_pkce']);
+	} finally {
+		if (prevWindow === undefined) delete globalThis.window;
+		else globalThis.window = prevWindow;
+	}
+
+	// Verify X86HleKernel forwards options.webView2HostAdapter into win32.webview2
+	const { NtKernel } = await import('../ntoskrnl.ts');
+	const { X86HleKernel } = await import('./runner.ts');
+	const memFs = {
+		async readFile() {
+			throw new Error('ENOENT');
+		},
+		async writeFile() {},
+		async readFileBytes() {
+			throw new Error('ENOENT');
+		},
+		async writeFileBytes() {},
+		async readdir() {
+			return [];
+		},
+		async mkdir() {},
+		async rm() {},
+		async exists() {
+			return false;
+		},
+		async stat() {
+			return { size: 0, isDirectory: () => false, isFile: () => true, mtimeMs: 0 };
+		},
+		async rename() {},
+	};
+	const nk = new NtKernel(memFs);
+	await nk.init();
+	let callbacksBound = false;
+	const probeAdapter = {
+		createSurface() {},
+		updateBounds() {},
+		setVisible() {},
+		navigate() {},
+		navigateToString() {},
+		reload() {},
+		stop() {},
+		executeScript() {
+			return 'null';
+		},
+		addDocumentCreatedScript() {},
+		removeDocumentCreatedScript() {},
+		postWebMessage() {},
+		setCallbacks() {
+			callbacksBound = true;
+		},
+		close() {},
+	};
+	const k = new X86HleKernel({ kernel: nk, webView2HostAdapter: probeAdapter });
+	assert.equal(callbacksBound, true);
+	k.dispose();
 });

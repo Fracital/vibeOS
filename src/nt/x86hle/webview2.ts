@@ -84,6 +84,18 @@ export const COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN = 0;
 export const COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP = 1;
 export const COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN = 2;
 export const COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP = 3;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN = 0;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE = 6;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT = 7;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED = 8;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED = 9;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED = 10;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR = 11;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT = 14;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED = 15;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET = 16;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED = 17;
+export const COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE = 18;
 
 export interface WebView2Rect {
 	left: number;
@@ -119,6 +131,38 @@ export interface WebView2ResourceResponseData {
 	streamPtr: number;
 }
 
+export interface WebView2HostCallbacks {
+	onWebMessageFromPage?: (controllerId: number, message: string, isJson: boolean) => void;
+	onNavigationStarting?: (controllerId: number, uri: string) => boolean | void;
+	onNavigationCompleted?: (
+		controllerId: number,
+		uri: string,
+		isSuccess: boolean,
+		statusCode: number,
+		webErrorStatus?: number,
+	) => void;
+	onLaunchingExternalUriScheme?: (
+		controllerId: number,
+		uri: string,
+		initiatingOrigin: string,
+		isUserInitiated: boolean,
+	) => boolean | void;
+	onResourceRequest?: (
+		controllerId: number,
+		uri: string,
+		method: string,
+		headers: Record<string, string>,
+	) => WebView2ResourceResponseData | null;
+}
+
+export interface StompFrameLike {
+	url: string | null;
+	go(url: string): Promise<void>;
+	back(): Promise<boolean>;
+	forward(): Promise<boolean>;
+	reload(): Promise<boolean>;
+}
+
 export interface WebView2HostAdapter {
 	createSurface(controllerId: number, hwnd: number, bounds: WebView2Rect, visible: boolean): void;
 	updateBounds(controllerId: number, bounds: WebView2Rect, zoomFactor: number): void;
@@ -131,6 +175,7 @@ export interface WebView2HostAdapter {
 	goBack?(controllerId: number): void;
 	goForward?(controllerId: number): void;
 	executeScript(controllerId: number, script: string): string;
+	executeScriptAsync?(controllerId: number, script: string): Promise<string>;
 	addDocumentCreatedScript(controllerId: number, scriptId: string, script: string): void;
 	removeDocumentCreatedScript(controllerId: number, scriptId: string): void;
 	postWebMessage(controllerId: number, message: string, isJson: boolean): void;
@@ -138,6 +183,7 @@ export interface WebView2HostAdapter {
 	clearVirtualHostMapping?(controllerId: number, hostName: string): void;
 	onResourceSwap?(controllerId: number, uri: string, response: WebView2ResourceResponseData): void;
 	getSurfaceIframe?(controllerId: number): HTMLIFrameElement | null;
+	setCallbacks?(callbacks: WebView2HostCallbacks): void;
 	close(controllerId: number): void;
 }
 
@@ -155,13 +201,27 @@ export interface WebView2EngineOptions {
 export interface StompWebView2HostOptions {
 	getHostContainer: (hwnd: number) => HTMLElement | null;
 	stompProxyUrl?: (url: string) => string;
+	unwrapStompUrl?: (proxiedUrl: string) => string | null;
+	createStompFrame?: (iframe: HTMLIFrameElement) => Promise<StompFrameLike | null>;
 	resolveVirtualFile?: (
 		folderPath: string,
 		relativePath: string,
 	) => { body: string | Uint8Array; mimeType?: string } | null;
 	onWebMessageFromPage?: (controllerId: number, message: string, isJson: boolean) => void;
-	onNavigationStarting?: (controllerId: number, uri: string) => void;
-	onNavigationCompleted?: (controllerId: number, uri: string, isSuccess: boolean, statusCode: number) => void;
+	onNavigationStarting?: (controllerId: number, uri: string) => boolean | void;
+	onNavigationCompleted?: (
+		controllerId: number,
+		uri: string,
+		isSuccess: boolean,
+		statusCode: number,
+		webErrorStatus?: number,
+	) => void;
+	onLaunchingExternalUriScheme?: (
+		controllerId: number,
+		uri: string,
+		initiatingOrigin: string,
+		isUserInitiated: boolean,
+	) => boolean | void;
 	onResourceRequest?: (
 		controllerId: number,
 		uri: string,
@@ -272,6 +332,7 @@ export const WEBVIEW2_IIDS = {
 	ICoreWebView2AcceleratorKeyPressedEventArgs: '9f760f8a-fb79-42be-9990-7b56900fa9c7',
 	ICoreWebView2PermissionRequestedEventArgs: '973ae2ef-ff18-4894-8fb2-3c758f046810',
 	ICoreWebView2DownloadStartingEventArgs: 'e99bbe21-43e9-4544-a732-282764eafa60',
+	ICoreWebView2LaunchingExternalUriSchemeEventArgs: '07d1a6c3-7175-4ba1-9306-e593ca07e46c',
 } as const;
 
 const ENV_IID_SET = new Set<string>([
@@ -935,6 +996,18 @@ const DOWNLOAD_STARTING_ARGS_METHODS = [
 	'GetDeferral',
 ] as const;
 
+const LAUNCHING_EXTERNAL_URI_SCHEME_ARGS_METHODS = [
+	'QueryInterface',
+	'AddRef',
+	'Release',
+	'get_Uri',
+	'get_InitiatingOrigin',
+	'get_IsUserInitiated',
+	'get_Cancel',
+	'put_Cancel',
+	'GetDeferral',
+] as const;
+
 // ============================================================================
 // Float64 / GUID / string / version helpers
 // ============================================================================
@@ -1027,6 +1100,49 @@ export function matchWebView2Filter(pattern: string, uri: string): boolean {
 	const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
 	const re = new RegExp(`^${escaped}$`, 'i');
 	return re.test(uri);
+}
+
+const INTERNAL_URI_SCHEMES = new Set([
+	'http',
+	'https',
+	'about',
+	'data',
+	'blob',
+	'javascript',
+	'file',
+	'ws',
+	'wss',
+]);
+
+export function isExternalUriScheme(uri: string): boolean {
+	const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(uri.trim());
+	if (!match) return false;
+	return !INTERNAL_URI_SCHEMES.has(match[1].toLowerCase());
+}
+
+export function unwrapStompServiceUrl(href: string): string | null {
+	if (!href) return null;
+	try {
+		const parsed = new URL(href);
+		const svcMatch = /\/stomp\/service\/(.+)$/i.exec(parsed.pathname);
+		if (svcMatch) {
+			const decoded = decodeURIComponent(svcMatch[1]);
+			if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) {
+				return decoded + parsed.search + parsed.hash;
+			}
+		}
+	} catch {
+		const svcMatch = /\/stomp\/service\/(.+)$/i.exec(href);
+		if (svcMatch) {
+			try {
+				const decoded = decodeURIComponent(svcMatch[1]);
+				if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded)) return decoded;
+			} catch {
+				// Malformed encoding
+			}
+		}
+	}
+	return null;
 }
 
 function parseRawHeaders(raw: string): Map<string, string[]> {
@@ -1274,6 +1390,13 @@ export interface WebView2DownloadArgsState extends ComBase {
 	handled: boolean;
 }
 
+export interface WebView2LaunchingExternalUriSchemeArgsState extends ComBase {
+	uri: string;
+	initiatingOrigin: string;
+	isUserInitiated: boolean;
+	cancel: boolean;
+}
+
 export interface WebView2State extends ComBase {
 	controllerId: number;
 	controllerAddr: number;
@@ -1282,6 +1405,8 @@ export interface WebView2State extends ComBase {
 	profileAddr: number;
 	cookieManagerAddr: number;
 	source: string;
+	pendingNavigationId: bigint;
+	pendingNavigationUri: string | null;
 	documentTitle: string;
 	statusBarText: string;
 	faviconUri: string;
@@ -1357,19 +1482,80 @@ export class WebView2Engine {
 	private readonly acceleratorKeyArgs = new Map<number, WebView2AcceleratorKeyArgsState>();
 	private readonly permissionArgs = new Map<number, WebView2PermissionArgsState>();
 	private readonly downloadArgs = new Map<number, WebView2DownloadArgsState>();
+	private readonly launchingExternalUriArgs = new Map<number, WebView2LaunchingExternalUriSchemeArgsState>();
+	private lastMem?: GuestMemory;
 
 	constructor(imports?: HleImportRegistry | null, options: WebView2EngineOptions = {}) {
 		this.imports = imports ?? new HleImportRegistry();
 		this.browserVersion = options.browserVersion ?? DEFAULT_WEBVIEW2_VERSION;
 		this.defaultUserDataFolder = options.userDataFolder ?? 'C:\\Users\\Default\\AppData\\Local\\WebView2\\UserData';
-		this.hostAdapter = options.hostAdapter;
-		if (!this.hostAdapter && (options.getHostContainer || options.hostContainer)) {
-			const resolver = options.getHostContainer ?? (() => options.hostContainer ?? null);
-			this.hostAdapter = createStompWebView2Host({ getHostContainer: resolver });
-		}
 		this.invokeGuestStdcall = options.invokeGuestStdcall;
 		this.readStreamBytesFn = options.readStreamBytes;
 		this.getWindowBounds = options.getWindowBounds;
+		if (options.hostAdapter) {
+			this.setHostAdapter(options.hostAdapter);
+		} else if (options.getHostContainer || options.hostContainer) {
+			const resolver = options.getHostContainer ?? (() => options.hostContainer ?? null);
+			const adapter = createStompWebView2Host({
+				getHostContainer: resolver,
+			});
+			this.setHostAdapter(adapter);
+		}
+	}
+
+	private createEngineHostCallbacks(): WebView2HostCallbacks {
+		return {
+			onNavigationStarting: (controllerId, uri) => {
+				const wv = this.getWebViewByControllerId(controllerId);
+				const mem = this.lastMem;
+				if (!wv || !mem) return false;
+				if (isExternalUriScheme(uri)) {
+					const ext = this.dispatchLaunchingExternalUriScheme(wv.addr, mem, uri, wv.source, false);
+					return ext.cancelled || true;
+				}
+				// Avoid double-firing NavigationStarting for the initial guest-triggered Navigate(uri)
+				if (wv.pendingNavigationId !== 0n && wv.pendingNavigationUri === uri) {
+					return false;
+				}
+				const nav = this.dispatchNavigationStarting(wv.addr, mem, uri, false, wv.pendingNavigationId !== 0n);
+				return nav.cancelled;
+			},
+			onNavigationCompleted: (controllerId, uri, isSuccess, statusCode, webErrorStatus) => {
+				const wv = this.getWebViewByControllerId(controllerId);
+				const mem = this.lastMem;
+				if (!wv || !mem) return;
+				if (isExternalUriScheme(uri)) {
+					this.dispatchLaunchingExternalUriScheme(wv.addr, mem, uri, wv.source, false);
+					return;
+				}
+				this.dispatchNavigationCompleted(wv.addr, mem, uri, isSuccess, statusCode, webErrorStatus);
+			},
+			onWebMessageFromPage: (controllerId, message, isJson) => {
+				const wv = this.getWebViewByControllerId(controllerId);
+				const mem = this.lastMem;
+				if (!wv || !mem) return;
+				this.dispatchWebMessageFromHost(wv.addr, mem, message, isJson);
+			},
+			onLaunchingExternalUriScheme: (controllerId, uri, initiatingOrigin, isUserInitiated) => {
+				const wv = this.getWebViewByControllerId(controllerId);
+				const mem = this.lastMem;
+				if (!wv || !mem) return false;
+				return this.dispatchLaunchingExternalUriScheme(wv.addr, mem, uri, initiatingOrigin, isUserInitiated).cancelled;
+			},
+			onResourceRequest: (controllerId, uri, method, headers) => {
+				const wv = this.getWebViewByControllerId(controllerId);
+				const mem = this.lastMem;
+				if (!wv || !mem) return null;
+				return this.dispatchWebResourceRequest(wv.addr, mem, uri, method, headers);
+			},
+		};
+	}
+
+	getWebViewByControllerId(controllerId: number): WebView2State | undefined {
+		for (const wv of this.webviews.values()) {
+			if (wv.controllerId === controllerId) return wv;
+		}
+		return undefined;
 	}
 
 	getImportRegistry(): HleImportRegistry {
@@ -1378,6 +1564,7 @@ export class WebView2Engine {
 
 	setHostAdapter(adapter: WebView2HostAdapter | undefined): void {
 		this.hostAdapter = adapter;
+		adapter?.setCallbacks?.(this.createEngineHostCallbacks());
 	}
 
 	mountToContainer(
@@ -1389,7 +1576,7 @@ export class WebView2Engine {
 			...options,
 			getHostContainer: resolver,
 		});
-		this.hostAdapter = adapter;
+		this.setHostAdapter(adapter);
 		for (const ctrl of this.controllers.values()) {
 			if (ctrl.closed) continue;
 			adapter.createSurface(ctrl.id, ctrl.parentWindow, ctrl.bounds, ctrl.isVisible);
@@ -1710,6 +1897,8 @@ export class WebView2Engine {
 			profileAddr: profileObj.addr,
 			cookieManagerAddr: cookieMgr.addr,
 			source: 'about:blank',
+			pendingNavigationId: 0n,
+			pendingNavigationUri: null,
 			documentTitle: '',
 			statusBarText: '',
 			faviconUri: '',
@@ -1821,15 +2010,20 @@ export class WebView2Engine {
 	// Host-to-guest event dispatchers (for iframe bridge and tests)
 	// =========================================================================
 
-	dispatchNavigationEvents(
+	dispatchNavigationStarting(
 		webviewAddr: number,
 		mem: GuestMemory,
 		uri: string,
 		isUserInitiated = false,
 		isRedirected = false,
-	): { cancelled: boolean; navigationId: bigint } {
+	): { cancelled: boolean; navigationId: bigint; externalScheme?: boolean } {
+		this.lastMem = mem;
 		const wv = this.webviews.get(webviewAddr >>> 0);
 		if (!wv) return { cancelled: false, navigationId: 0n };
+		if (isExternalUriScheme(uri)) {
+			this.dispatchLaunchingExternalUriScheme(wv.addr, mem, uri, wv.source, isUserInitiated);
+			return { cancelled: true, navigationId: 0n, externalScheme: true };
+		}
 		const navigationId = this.nextNavigationId++;
 		const reqHeaders = this.createHeadersObject(mem, false);
 		const startArgsAddr = this.allocComObject(
@@ -1851,20 +2045,47 @@ export class WebView2Engine {
 		this.fireEvent(mem, wv.events, 'NavigationStarting', wv.addr, startArgsAddr);
 
 		if (startState.cancel) {
+			wv.pendingNavigationId = 0n;
+			wv.pendingNavigationUri = null;
 			return { cancelled: true, navigationId };
 		}
 
-		wv.source = uri;
-		if (wv.history[wv.historyIndex] !== uri) {
+		wv.pendingNavigationId = navigationId;
+		wv.pendingNavigationUri = uri;
+		return { cancelled: false, navigationId };
+	}
+
+	dispatchNavigationCompleted(
+		webviewAddr: number,
+		mem: GuestMemory,
+		finalUri: string,
+		isSuccess = true,
+		httpStatusCode = isSuccess ? 200 : 0,
+		webErrorStatus = isSuccess ? 0 : COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR,
+	): { navigationId: bigint } {
+		this.lastMem = mem;
+		const wv = this.webviews.get(webviewAddr >>> 0);
+		if (!wv) return { navigationId: 0n };
+		const navigationId = wv.pendingNavigationId !== 0n ? wv.pendingNavigationId : this.nextNavigationId++;
+		wv.pendingNavigationId = 0n;
+		wv.pendingNavigationUri = null;
+
+		const resolvedUri = finalUri || wv.source;
+		if (resolvedUri !== wv.source) {
+			wv.source = resolvedUri;
+		}
+		if (isSuccess && wv.history[wv.historyIndex] !== resolvedUri) {
 			wv.history = wv.history.slice(0, wv.historyIndex + 1);
-			wv.history.push(uri);
+			wv.history.push(resolvedUri);
 			wv.historyIndex = wv.history.length - 1;
 		}
 
 		this.fireEvent(mem, wv.events, 'SourceChanged', wv.addr, 0);
 		this.fireEvent(mem, wv.events, 'HistoryChanged', wv.addr, 0);
-		this.fireEvent(mem, wv.events, 'ContentLoading', wv.addr, 0);
-		this.fireEvent(mem, wv.events, 'DOMContentLoaded', wv.addr, 0);
+		if (isSuccess) {
+			this.fireEvent(mem, wv.events, 'ContentLoading', wv.addr, 0);
+			this.fireEvent(mem, wv.events, 'DOMContentLoaded', wv.addr, 0);
+		}
 
 		const compArgsAddr = this.allocComObject(
 			mem,
@@ -1874,15 +2095,58 @@ export class WebView2Engine {
 		const compState: WebView2NavigationCompletedArgsState = {
 			addr: compArgsAddr,
 			refCount: 1,
-			isSuccess: true,
-			webErrorStatus: 0,
+			isSuccess,
+			webErrorStatus: isSuccess ? 0 : (webErrorStatus || COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR),
 			navigationId,
-			httpStatusCode: 200,
+			httpStatusCode: httpStatusCode | 0,
 		};
 		this.navCompletedArgs.set(compArgsAddr, compState);
 		this.fireEvent(mem, wv.events, 'NavigationCompleted', wv.addr, compArgsAddr);
 
-		return { cancelled: false, navigationId };
+		return { navigationId };
+	}
+
+	dispatchLaunchingExternalUriScheme(
+		webviewAddr: number,
+		mem: GuestMemory,
+		uri: string,
+		initiatingOrigin = '',
+		isUserInitiated = false,
+	): { cancelled: boolean } {
+		this.lastMem = mem;
+		const wv = this.webviews.get(webviewAddr >>> 0);
+		if (!wv) return { cancelled: false };
+		const argsAddr = this.allocComObject(
+			mem,
+			'ICoreWebView2LaunchingExternalUriSchemeEventArgs',
+			LAUNCHING_EXTERNAL_URI_SCHEME_ARGS_METHODS,
+		);
+		const state: WebView2LaunchingExternalUriSchemeArgsState = {
+			addr: argsAddr,
+			refCount: 1,
+			uri,
+			initiatingOrigin,
+			isUserInitiated,
+			cancel: false,
+		};
+		this.launchingExternalUriArgs.set(argsAddr, state);
+		this.fireEvent(mem, wv.events, 'LaunchingExternalUriScheme', wv.addr, argsAddr);
+		return { cancelled: state.cancel };
+	}
+
+	dispatchNavigationEvents(
+		webviewAddr: number,
+		mem: GuestMemory,
+		uri: string,
+		isUserInitiated = false,
+		isRedirected = false,
+	): { cancelled: boolean; navigationId: bigint } {
+		const start = this.dispatchNavigationStarting(webviewAddr, mem, uri, isUserInitiated, isRedirected);
+		if (start.cancelled) {
+			return { cancelled: true, navigationId: start.navigationId };
+		}
+		this.dispatchNavigationCompleted(webviewAddr, mem, uri, true, 200, 0);
+		return { cancelled: false, navigationId: start.navigationId };
 	}
 
 	dispatchWebMessageFromHost(webviewAddr: number, mem: GuestMemory, message: string, isJson = true): void {
@@ -2045,6 +2309,7 @@ export class WebView2Engine {
 	): boolean {
 		const d = normalizeDllName(dll);
 		if (d !== 'webview2loader' && d !== 'embeddedbrowserwebview') return false;
+		this.lastMem = mem;
 
 		// 1. Flat WebView2Loader.dll exports
 		if (!fn.includes('::')) {
@@ -2109,6 +2374,8 @@ export class WebView2Engine {
 				return this.dispatchPermissionArgs(method, cpu, mem, readArg, returnStdcall);
 			case 'ICoreWebView2DownloadStartingEventArgs':
 				return this.dispatchDownloadArgs(method, cpu, mem, readArg, returnStdcall);
+			case 'ICoreWebView2LaunchingExternalUriSchemeEventArgs':
+				return this.dispatchLaunchingExternalUriSchemeArgs(method, cpu, mem, readArg, returnStdcall);
 			default:
 				return false;
 		}
@@ -2755,9 +3022,18 @@ export class WebView2Engine {
 					return true;
 				}
 				const uri = mem.readWString(uriPtr);
-				const nav = this.dispatchNavigationEvents(wv.addr, mem, uri);
-				if (!nav.cancelled) {
-					this.hostAdapter?.navigate(wv.controllerId, uri, wv.virtualHosts);
+				if (isExternalUriScheme(uri)) {
+					this.dispatchLaunchingExternalUriScheme(wv.addr, mem, uri, wv.source, false);
+					returnStdcall(cpu, S_OK, 2);
+					return true;
+				}
+				if (this.hostAdapter) {
+					const nav = this.dispatchNavigationStarting(wv.addr, mem, uri);
+					if (!nav.cancelled) {
+						this.hostAdapter.navigate(wv.controllerId, uri, wv.virtualHosts);
+					}
+				} else {
+					this.dispatchNavigationEvents(wv.addr, mem, uri);
 				}
 				returnStdcall(cpu, S_OK, 2);
 				return true;
@@ -2769,8 +3045,14 @@ export class WebView2Engine {
 					return true;
 				}
 				const html = mem.readWString(htmlPtr);
-				this.dispatchNavigationEvents(wv.addr, mem, 'about:blank');
-				this.hostAdapter?.navigateToString(wv.controllerId, html);
+				if (this.hostAdapter) {
+					const nav = this.dispatchNavigationStarting(wv.addr, mem, 'about:blank');
+					if (!nav.cancelled) {
+						this.hostAdapter.navigateToString(wv.controllerId, html);
+					}
+				} else {
+					this.dispatchNavigationEvents(wv.addr, mem, 'about:blank');
+				}
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -2781,9 +3063,18 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_INVALIDARG, 2);
 					return true;
 				}
-				const nav = this.dispatchNavigationEvents(wv.addr, mem, req.uri);
-				if (!nav.cancelled) {
-					this.hostAdapter?.navigate(wv.controllerId, req.uri, wv.virtualHosts);
+				if (isExternalUriScheme(req.uri)) {
+					this.dispatchLaunchingExternalUriScheme(wv.addr, mem, req.uri, wv.source, false);
+					returnStdcall(cpu, S_OK, 2);
+					return true;
+				}
+				if (this.hostAdapter) {
+					const nav = this.dispatchNavigationStarting(wv.addr, mem, req.uri);
+					if (!nav.cancelled) {
+						this.hostAdapter.navigate(wv.controllerId, req.uri, wv.virtualHosts);
+					}
+				} else {
+					this.dispatchNavigationEvents(wv.addr, mem, req.uri);
 				}
 				returnStdcall(cpu, S_OK, 2);
 				return true;
@@ -2826,6 +3117,27 @@ export class WebView2Engine {
 					return true;
 				}
 				const script = mem.readWString(jsPtr);
+				if (this.hostAdapter?.executeScriptAsync) {
+					const asyncExec = this.hostAdapter.executeScriptAsync(wv.controllerId, script);
+					void asyncExec.then(
+						(resultJson) => {
+							wv.executedScripts.push({ script, resultJson });
+							if (handlerPtr !== 0) {
+								const resPtr = allocCoTaskWString(mem, resultJson);
+								this.invokeComCallback(mem, handlerPtr, [S_OK, resPtr]);
+							}
+						},
+						() => {
+							wv.executedScripts.push({ script, resultJson: 'null' });
+							if (handlerPtr !== 0) {
+								const resPtr = allocCoTaskWString(mem, 'null');
+								this.invokeComCallback(mem, handlerPtr, [S_OK, resPtr]);
+							}
+						},
+					);
+					returnStdcall(cpu, S_OK, 3);
+					return true;
+				}
 				const resultJson = this.hostAdapter ? this.hostAdapter.executeScript(wv.controllerId, script) : 'null';
 				wv.executedScripts.push({ script, resultJson });
 				if (handlerPtr !== 0) {
@@ -2843,30 +3155,41 @@ export class WebView2Engine {
 					return true;
 				}
 				const script = mem.readWString(jsPtr);
-				const resultJson = this.hostAdapter ? this.hostAdapter.executeScript(wv.controllerId, script) : 'null';
-				wv.executedScripts.push({ script, resultJson });
-				if (handlerPtr !== 0) {
-					let strVal: string | null = null;
-					try {
-						const parsed = JSON.parse(resultJson);
-						if (typeof parsed === 'string') strVal = parsed;
-					} catch {
-						// non-string JSON
+				const finishWithResult = (resultJson: string, succeeded: boolean): void => {
+					wv.executedScripts.push({ script, resultJson });
+					if (handlerPtr !== 0) {
+						let strVal: string | null = null;
+						try {
+							const parsed = JSON.parse(resultJson);
+							if (typeof parsed === 'string') strVal = parsed;
+						} catch {
+							// non-string JSON
+						}
+						const resObjAddr = this.allocComObject(
+							mem,
+							'ICoreWebView2ExecuteScriptResult',
+							EXECUTE_SCRIPT_RESULT_METHODS,
+						);
+						this.executeScriptResults.set(resObjAddr, {
+							addr: resObjAddr,
+							refCount: 1,
+							succeeded,
+							resultAsJson: resultJson,
+							resultAsString: strVal,
+						});
+						this.invokeComCallback(mem, handlerPtr, [S_OK, resObjAddr]);
 					}
-					const resObjAddr = this.allocComObject(
-						mem,
-						'ICoreWebView2ExecuteScriptResult',
-						EXECUTE_SCRIPT_RESULT_METHODS,
+				};
+				if (this.hostAdapter?.executeScriptAsync) {
+					void this.hostAdapter.executeScriptAsync(wv.controllerId, script).then(
+						(resultJson) => finishWithResult(resultJson, true),
+						() => finishWithResult('null', false),
 					);
-					this.executeScriptResults.set(resObjAddr, {
-						addr: resObjAddr,
-						refCount: 1,
-						succeeded: true,
-						resultAsJson: resultJson,
-						resultAsString: strVal,
-					});
-					this.invokeComCallback(mem, handlerPtr, [S_OK, resObjAddr]);
+					returnStdcall(cpu, S_OK, 3);
+					return true;
 				}
+				const resultJson = this.hostAdapter ? this.hostAdapter.executeScript(wv.controllerId, script) : 'null';
+				finishWithResult(resultJson, true);
 				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
@@ -4793,6 +5116,54 @@ export class WebView2Engine {
 				return false;
 		}
 	}
+
+	private dispatchLaunchingExternalUriSchemeArgs(
+		method: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		const self = readArg(cpu, 0) >>> 0;
+		const args = this.launchingExternalUriArgs.get(self);
+		const iidSet = new Set([IID_IUNKNOWN, WEBVIEW2_IIDS.ICoreWebView2LaunchingExternalUriSchemeEventArgs]);
+		if (this.handleIUnknown(method, args, iidSet, cpu, mem, readArg, returnStdcall)) return true;
+		if (!args) {
+			returnStdcall(cpu, E_POINTER, 1);
+			return true;
+		}
+
+		switch (method) {
+			case 'get_Uri':
+				mem.writeU32(readArg(cpu, 1), allocCoTaskWString(mem, args.uri));
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'get_InitiatingOrigin':
+				mem.writeU32(readArg(cpu, 1), allocCoTaskWString(mem, args.initiatingOrigin));
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'get_IsUserInitiated':
+				mem.writeU32(readArg(cpu, 1), args.isUserInitiated ? 1 : 0);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'get_Cancel':
+				mem.writeU32(readArg(cpu, 1), args.cancel ? 1 : 0);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'put_Cancel':
+				args.cancel = readArg(cpu, 1) !== 0;
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'GetDeferral': {
+				const def = this.createDeferralObject(mem);
+				mem.writeU32(readArg(cpu, 1), def.addr);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
 }
 
 // ============================================================================
@@ -4803,6 +5174,8 @@ interface IframeSurfaceRecord {
 	controllerId: number;
 	hwnd: number;
 	iframe: HTMLIFrameElement | null;
+	stompFrame?: StompFrameLike | null;
+	stompFramePromise?: Promise<StompFrameLike | null> | null;
 	bounds: WebView2Rect;
 	zoomFactor: number;
 	visible: boolean;
@@ -4859,6 +5232,27 @@ function buildChromeWebViewBootstrap(
 				listeners.forEach(function(fn) { try { fn(msgEv); } catch (_e) {} });
 			}
 		});
+		const internalSchemes = { http: 1, https: 1, about: 1, data: 1, blob: 1, javascript: 1, file: 1, ws: 1, wss: 1 };
+		if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+			document.addEventListener('click', function(ev) {
+				const target = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+				if (!target) return;
+				const href = target.getAttribute('href') || '';
+				const m = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(href.trim());
+				if (m && !internalSchemes[m[1].toLowerCase()]) {
+					ev.preventDefault();
+					if (window.parent && window.parent !== window) {
+						window.parent.postMessage({
+							__vibeWv2ExternalUri: true,
+							controllerId: controllerId,
+							uri: href.trim(),
+							initiatingOrigin: window.location ? window.location.origin : '',
+							isUserInitiated: true,
+						}, '*');
+					}
+				}
+			}, true);
+		}
 		const swaps = ${JSON.stringify(swapEntries)};
 		if (swaps.length > 0 && typeof window.fetch === 'function') {
 			const origFetch = window.fetch.bind(window);
@@ -4881,6 +5275,74 @@ function buildChromeWebViewBootstrap(
 export function createStompWebView2Host(options: StompWebView2HostOptions): WebView2HostAdapter {
 	const surfaces = new Map<number, IframeSurfaceRecord>();
 	const proxyUrl = options.stompProxyUrl ?? ((url: string) => url);
+	let engineCallbacks: WebView2HostCallbacks = {};
+
+	function emitNavigationStarting(controllerId: number, uri: string): boolean {
+		const c1 = options.onNavigationStarting?.(controllerId, uri) === true;
+		const c2 = engineCallbacks.onNavigationStarting?.(controllerId, uri) === true;
+		return c1 || c2;
+	}
+
+	function emitNavigationCompleted(
+		controllerId: number,
+		finalUrl: string,
+		isSuccess: boolean,
+		statusCode: number,
+		webErrorStatus?: number,
+	): void {
+		options.onNavigationCompleted?.(controllerId, finalUrl, isSuccess, statusCode, webErrorStatus);
+		engineCallbacks.onNavigationCompleted?.(controllerId, finalUrl, isSuccess, statusCode, webErrorStatus);
+	}
+
+	function emitWebMessageFromPage(controllerId: number, message: string, isJson: boolean): void {
+		options.onWebMessageFromPage?.(controllerId, message, isJson);
+		engineCallbacks.onWebMessageFromPage?.(controllerId, message, isJson);
+	}
+
+	function emitLaunchingExternalUriScheme(
+		controllerId: number,
+		uri: string,
+		initiatingOrigin: string,
+		isUserInitiated: boolean,
+	): boolean {
+		const c1 = options.onLaunchingExternalUriScheme?.(controllerId, uri, initiatingOrigin, isUserInitiated) === true;
+		const c2 = engineCallbacks.onLaunchingExternalUriScheme?.(controllerId, uri, initiatingOrigin, isUserInitiated) === true;
+		return c1 || c2;
+	}
+
+	function emitResourceRequest(
+		controllerId: number,
+		uri: string,
+		method: string,
+		headers: Record<string, string>,
+	): WebView2ResourceResponseData | null {
+		return (
+			options.onResourceRequest?.(controllerId, uri, method, headers) ??
+			engineCallbacks.onResourceRequest?.(controllerId, uri, method, headers) ??
+			null
+		);
+	}
+
+	function resolveFinalIframeUrl(rec: IframeSurfaceRecord): string {
+		if (rec.stompFrame?.url && typeof rec.stompFrame.url === 'string' && rec.stompFrame.url.length > 0) {
+			return rec.stompFrame.url;
+		}
+		try {
+			const href = rec.iframe?.contentWindow?.location?.href;
+			if (href && typeof href === 'string' && href !== 'about:srcdoc') {
+				const customUnwrapped = options.unwrapStompUrl?.(href);
+				if (customUnwrapped) return customUnwrapped;
+				const stompUnwrapped = unwrapStompServiceUrl(href);
+				if (stompUnwrapped) return stompUnwrapped;
+				if (href !== 'about:blank' || rec.currentUrl === 'about:blank') {
+					return href;
+				}
+			}
+		} catch {
+			// Cross-origin frame location is unreadable; fall back to tracked URL
+		}
+		return rec.currentUrl;
+	}
 
 	function applyGeometry(rec: IframeSurfaceRecord): void {
 		const iframe = rec.iframe;
@@ -4966,7 +5428,23 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 				applyGeometry(rec);
 				iframe.addEventListener('load', () => {
 					injectIntoContentWindow(rec);
-					options.onNavigationCompleted?.(controllerId, rec.currentUrl, true, 200);
+					const prevUrl = rec.currentUrl;
+					const finalUrl = resolveFinalIframeUrl(rec);
+					if (isExternalUriScheme(finalUrl)) {
+						emitLaunchingExternalUriScheme(controllerId, finalUrl, prevUrl, false);
+						return;
+					}
+					rec.currentUrl = finalUrl;
+					emitNavigationCompleted(controllerId, finalUrl, true, 200, 0);
+				});
+				iframe.addEventListener('error', () => {
+					emitNavigationCompleted(
+						controllerId,
+						rec.currentUrl,
+						false,
+						0,
+						COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+					);
 				});
 				container.appendChild(iframe);
 			}
@@ -4974,11 +5452,49 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 			if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
 				const listener = (ev: MessageEvent) => {
 					const d = ev.data as
-						| { __vibeWv2?: boolean; controllerId?: number; message?: string; isJson?: boolean }
+						| {
+								__vibeWv2?: boolean;
+								__vibeWv2ExternalUri?: boolean;
+								__vibeWv2NavCompleted?: boolean;
+								controllerId?: number;
+								message?: string;
+								isJson?: boolean;
+								uri?: string;
+								initiatingOrigin?: string;
+								isUserInitiated?: boolean;
+								isSuccess?: boolean;
+								statusCode?: number;
+								webErrorStatus?: number;
+						  }
 						| null
 						| undefined;
-					if (d && d.__vibeWv2 === true && d.controllerId === controllerId && typeof d.message === 'string') {
-						options.onWebMessageFromPage?.(controllerId, d.message, d.isJson !== false);
+					if (!d || d.controllerId !== controllerId) return;
+					if (d.__vibeWv2 === true && typeof d.message === 'string') {
+						emitWebMessageFromPage(controllerId, d.message, d.isJson !== false);
+						return;
+					}
+					if (d.__vibeWv2ExternalUri === true && typeof d.uri === 'string') {
+						emitLaunchingExternalUriScheme(
+							controllerId,
+							d.uri,
+							typeof d.initiatingOrigin === 'string' ? d.initiatingOrigin : rec.currentUrl,
+							Boolean(d.isUserInitiated),
+						);
+						return;
+					}
+					if (d.__vibeWv2NavCompleted === true && typeof d.uri === 'string') {
+						if (isExternalUriScheme(d.uri)) {
+							emitLaunchingExternalUriScheme(controllerId, d.uri, rec.currentUrl, false);
+							return;
+						}
+						rec.currentUrl = d.uri;
+						emitNavigationCompleted(
+							controllerId,
+							d.uri,
+							d.isSuccess !== false,
+							typeof d.statusCode === 'number' ? d.statusCode : (d.isSuccess !== false ? 200 : 0),
+							typeof d.webErrorStatus === 'number' ? d.webErrorStatus : undefined,
+						);
 					}
 				};
 				rec.messageListener = listener;
@@ -4986,6 +5502,10 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 			}
 
 			surfaces.set(controllerId, rec);
+		},
+
+		setCallbacks(callbacks: WebView2HostCallbacks): void {
+			engineCallbacks = callbacks;
 		},
 
 		updateBounds(controllerId: number, bounds: WebView2Rect, zoomFactor: number): void {
@@ -5013,9 +5533,15 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 		navigate(controllerId: number, url: string, virtualHostMap: ReadonlyMap<string, VirtualHostMapping>): void {
 			const rec = surfaces.get(controllerId);
 			if (!rec) return;
+			if (isExternalUriScheme(url)) {
+				emitLaunchingExternalUriScheme(controllerId, url, rec.currentUrl, false);
+				return;
+			}
+			if (emitNavigationStarting(controllerId, url)) {
+				return;
+			}
 			rec.currentUrl = url;
-			options.onNavigationStarting?.(controllerId, url);
-			const swapped = options.onResourceRequest?.(controllerId, url, 'GET', {});
+			const swapped = emitResourceRequest(controllerId, url, 'GET', {});
 			if (swapped) {
 				rec.resourceSwaps.set(url, swapped);
 				if (rec.iframe) {
@@ -5030,6 +5556,37 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 				if (resolved.srcdocHtml !== null) {
 					const bootstrap = buildChromeWebViewBootstrap(controllerId, rec.documentScripts, rec.resourceSwaps);
 					rec.iframe.srcdoc = `<script>${bootstrap}</script>${resolved.srcdocHtml}`;
+				} else if (/^https?:\/\//i.test(url) && options.createStompFrame) {
+					rec.iframe.removeAttribute('srcdoc');
+					const framePromise =
+						rec.stompFramePromise ??
+						(rec.stompFramePromise = options
+							.createStompFrame(rec.iframe)
+							.then((frame) => {
+								rec.stompFrame = frame;
+								return frame;
+							})
+							.catch(() => {
+								rec.stompFramePromise = null;
+								return null;
+							}));
+					void framePromise.then((frame) => {
+						if (!surfaces.has(controllerId)) return;
+						if (frame) {
+							void frame.go(url).catch(() => {
+								if (!surfaces.has(controllerId)) return;
+								emitNavigationCompleted(
+									controllerId,
+									url,
+									false,
+									0,
+									COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+								);
+							});
+						} else if (rec.iframe && resolved.proxiedUrl !== null) {
+							rec.iframe.src = resolved.proxiedUrl;
+						}
+					});
 				} else if (resolved.proxiedUrl !== null) {
 					rec.iframe.removeAttribute('srcdoc');
 					rec.iframe.src = resolved.proxiedUrl;

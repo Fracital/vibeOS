@@ -4,6 +4,7 @@
 
 import type { X86Cpu } from '../x86hle/cpu';
 import type { GuestMemory } from '../x86hle/memory';
+import { haltWithSignalFault } from '../x86hle/guestException';
 import { CRT_MATH_FUNCTIONS, dispatchCrtMath } from './crtMath';
 import { CRT_STRING_FUNCTIONS, dispatchCrtString } from './crtString';
 import { CRT_TIME_LOCALE_FUNCTIONS, CrtTimeLocaleState, dispatchCrtTimeLocale } from './crtTimeLocale';
@@ -1122,9 +1123,13 @@ export class UnifiedWindowsCrt {
 			case 'raise': {
 				const sig = readArgI32(cpu, mem, 0);
 				const retAddr = mem.readU32(cpu.esp);
-				cpu.esp = (cpu.esp + 4) >>> 0;
 				const handler = this.signalHandlers.get(sig) ?? 0;
 				// SIG_DFL = 0, SIG_IGN = 1
+				if (handler === 0) {
+					this.ctx.onProcessExit(3);
+					haltWithSignalFault(cpu, sig, retAddr, 'raise');
+				}
+				cpu.esp = (cpu.esp + 4) >>> 0;
 				if (handler > 1) {
 					this.signalHandlers.set(sig, 0);
 					await cpu.callGuestCdeclAsync(handler, [sig >>> 0], this.onHleThunk);

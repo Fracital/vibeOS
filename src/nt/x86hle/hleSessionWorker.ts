@@ -26,6 +26,29 @@ import {
 import { createFetchWinNetTransport } from './winNet';
 import { defaultWinNetStreamOpener } from './wispStream';
 import { ensureOsWasmModulesInitialized } from './osWasmInit';
+import type {
+	VirtualHostMapping,
+	WebView2Color,
+	WebView2HostAdapter,
+	WebView2HostCallbacks,
+	WebView2Rect,
+} from './webview2';
+import {
+	RobloxViewportBridge,
+	type RobloxDeltaEvent,
+} from './robloxViewportBridge';
+import {
+	buildStudioMimePayload,
+	mapCanvasPointerToQogre,
+	ToolboxDragController,
+	translateKeyEvent,
+	translatePointerEvent,
+	translateWheelEvent,
+	type DomKeyEventLike,
+	type DomPointerEventLike,
+	type DomWheelEventLike,
+	type StudioAssetKind,
+} from './robloxToolboxDnd';
 
 const scope = self as unknown as {
 	postMessage(msg: HleSessionToPage, transfer?: Transferable[]): void;
@@ -104,6 +127,239 @@ const early: HleSessionHostInput[] = [];
 // per-HWND last posted framebuffer hash so unchanged frames are never copied or transferred
 const lastFramebufferHashes = new Map<number, number>();
 
+// Bridge WebView2 host adapter calls across the worker -> page postMessage boundary.
+// DOM iframes and Stomp frames live on the page thread; navigation, message, and
+// external-URI-scheme callbacks return via win32-call("__webview2Event", ...).
+function createWorkerWebView2HostBridge(): {
+	adapter: WebView2HostAdapter;
+	handleHostEvent: (args: unknown[]) => void;
+	reset: () => void;
+} {
+	let callbacks: WebView2HostCallbacks = {};
+	let nextExecId = 1;
+	const pendingExec = new Map<number, (resultJson: string) => void>();
+
+	const postWv2 = (payload: Record<string, unknown>): void => {
+		scope.postMessage({ type: 'webview2', ...payload } as unknown as HleSessionToPage);
+	};
+
+	const adapter: WebView2HostAdapter = {
+		createSurface(controllerId: number, hwnd: number, bounds: WebView2Rect, visible: boolean): void {
+			postWv2({ op: 'createSurface', controllerId, hwnd, bounds, visible });
+		},
+		updateBounds(controllerId: number, bounds: WebView2Rect, zoomFactor: number): void {
+			postWv2({ op: 'updateBounds', controllerId, bounds, zoomFactor });
+		},
+		setVisible(controllerId: number, visible: boolean): void {
+			postWv2({ op: 'setVisible', controllerId, visible });
+		},
+		setBackgroundColor(controllerId: number, color: WebView2Color): void {
+			postWv2({ op: 'setBackgroundColor', controllerId, color });
+		},
+		navigate(controllerId: number, url: string, virtualHostMap: ReadonlyMap<string, VirtualHostMapping>): void {
+			postWv2({
+				op: 'navigate',
+				controllerId,
+				url,
+				virtualHosts: [...virtualHostMap.entries()],
+			});
+		},
+		navigateToString(controllerId: number, html: string): void {
+			postWv2({ op: 'navigateToString', controllerId, html });
+		},
+		reload(controllerId: number): void {
+			postWv2({ op: 'reload', controllerId });
+		},
+		stop(controllerId: number): void {
+			postWv2({ op: 'stop', controllerId });
+		},
+		goBack(controllerId: number): void {
+			postWv2({ op: 'goBack', controllerId });
+		},
+		goForward(controllerId: number): void {
+			postWv2({ op: 'goForward', controllerId });
+		},
+		executeScript(controllerId: number, script: string): string {
+			postWv2({ op: 'executeScript', controllerId, script });
+			return 'null';
+		},
+		executeScriptAsync(controllerId: number, script: string): Promise<string> {
+			const requestId = nextExecId++;
+			return new Promise<string>((resolve) => {
+				pendingExec.set(requestId, resolve);
+				postWv2({ op: 'executeScript', controllerId, script, requestId });
+			});
+		},
+		addDocumentCreatedScript(controllerId: number, scriptId: string, script: string): void {
+			postWv2({ op: 'addDocumentCreatedScript', controllerId, scriptId, script });
+		},
+		removeDocumentCreatedScript(controllerId: number, scriptId: string): void {
+			postWv2({ op: 'removeDocumentCreatedScript', controllerId, scriptId });
+		},
+		postWebMessage(controllerId: number, message: string, isJson: boolean): void {
+			postWv2({ op: 'postWebMessage', controllerId, message, isJson });
+		},
+		setVirtualHostMapping(controllerId: number, hostName: string, folderPath: string, accessKind: number): void {
+			postWv2({ op: 'setVirtualHostMapping', controllerId, hostName, folderPath, accessKind });
+		},
+		clearVirtualHostMapping(controllerId: number, hostName: string): void {
+			postWv2({ op: 'clearVirtualHostMapping', controllerId, hostName });
+		},
+		setCallbacks(next: WebView2HostCallbacks): void {
+			callbacks = next;
+		},
+		close(controllerId: number): void {
+			postWv2({ op: 'close', controllerId });
+		},
+	};
+
+	const handleHostEvent = (args: unknown[]): void => {
+		const kind = String(args[0] ?? '');
+		const controllerId = Number(args[1] ?? 0);
+		switch (kind) {
+			case 'nav-start':
+				callbacks.onNavigationStarting?.(controllerId, String(args[2] ?? ''));
+				return;
+			case 'nav-complete':
+				callbacks.onNavigationCompleted?.(
+					controllerId,
+					String(args[2] ?? ''),
+					Boolean(args[3]),
+					Number(args[4] ?? 0),
+					args[5] !== undefined ? Number(args[5]) : undefined,
+				);
+				return;
+			case 'web-message':
+				callbacks.onWebMessageFromPage?.(controllerId, String(args[2] ?? ''), Boolean(args[3]));
+				return;
+			case 'external-uri':
+				callbacks.onLaunchingExternalUriScheme?.(
+					controllerId,
+					String(args[2] ?? ''),
+					String(args[3] ?? ''),
+					Boolean(args[4]),
+				);
+				return;
+			case 'exec-result': {
+				const requestId = Number(args[2] ?? 0);
+				const resultJson = String(args[3] ?? 'null');
+				const resolve = pendingExec.get(requestId);
+				if (resolve) {
+					pendingExec.delete(requestId);
+					resolve(resultJson);
+				}
+				return;
+			}
+		}
+	};
+
+	return {
+		adapter,
+		handleHostEvent,
+		reset: () => {
+			callbacks = {};
+			for (const resolve of pendingExec.values()) resolve('null');
+			pendingExec.clear();
+		},
+	};
+}
+
+const wv2Bridge = createWorkerWebView2HostBridge();
+
+interface WorkerRobloxStudioBridge {
+	viewport: RobloxViewportBridge;
+	dragController: ToolboxDragController;
+	handleCall: (method: string, args: unknown[]) => boolean;
+	dispose: () => void;
+}
+
+function createWorkerRobloxStudioBridge(): WorkerRobloxStudioBridge {
+	const viewport = new RobloxViewportBridge({
+		fetchImpl: remoteFetch as Parameters<typeof RobloxViewportBridge>[0] extends { fetchImpl?: infer F } ? F : never,
+	});
+	const dragController = new ToolboxDragController();
+
+	const handleCall = (method: string, args: unknown[]): boolean => {
+		switch (method) {
+			case '__robloxViewportDelta': {
+				const delta = args[0] as RobloxDeltaEvent | undefined;
+				if (delta && typeof delta === 'object' && 'op' in delta) {
+					viewport.enqueueDelta(delta);
+				}
+				return true;
+			}
+			case '__robloxViewportCamera': {
+				const cframe = args[0] as readonly number[] | undefined;
+				const fov = typeof args[1] === 'number' ? args[1] : undefined;
+				if (Array.isArray(cframe)) {
+					void viewport.syncCamera(cframe, fov).catch(() => {});
+				}
+				return true;
+			}
+			case '__robloxQogreEvent': {
+				const kind = String(args[0] ?? '');
+				const rect = (args[2] as { left: number; top: number; width: number; height: number } | undefined) ?? {
+					left: 0,
+					top: 0,
+					width: 1024,
+					height: 640,
+				};
+				const size = (args[3] as { width: number; height: number } | undefined) ?? {
+					width: rect.width,
+					height: rect.height,
+				};
+				const dpr = typeof args[4] === 'number' ? args[4] : 1;
+				if (kind === 'pointer' && args[1]) {
+					translatePointerEvent(args[1] as DomPointerEventLike, rect, size, dpr);
+				} else if (kind === 'wheel' && args[1]) {
+					translateWheelEvent(args[1] as DomWheelEventLike, rect, size, dpr);
+				} else if (kind === 'key' && args[1]) {
+					translateKeyEvent(args[1] as DomKeyEventLike);
+				}
+				return true;
+			}
+			case '__robloxToolboxDrop': {
+				const rawBytes = args[0];
+				const assetKind = (args[1] === 'rbxl' ? 'rbxl' : 'rbxm') as StudioAssetKind;
+				const point = (args[2] as { x: number; y: number } | undefined) ?? { x: 0, y: 0 };
+				const rect = (args[3] as { left: number; top: number; width: number; height: number } | undefined) ?? {
+					left: 0,
+					top: 0,
+					width: 1024,
+					height: 640,
+				};
+				const size = (args[4] as { width: number; height: number } | undefined) ?? {
+					width: rect.width,
+					height: rect.height,
+				};
+				const assetId = typeof args[5] === 'number' ? args[5] : undefined;
+				if (rawBytes instanceof Uint8Array || rawBytes instanceof ArrayBuffer) {
+					const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+					const payload = buildStudioMimePayload(bytes, assetKind, assetId);
+					const mapped = mapCanvasPointerToQogre(point, rect, size, 1);
+					if (dragController.getState() === 'dragging') dragController.cancelDrag('replaced');
+					dragController.beginDrag(payload, mapped);
+					dragController.commitDrop(mapped);
+				}
+				return true;
+			}
+			default:
+				return false;
+		}
+	};
+
+	const dispose = (): void => {
+		if (dragController.getState() === 'dragging') {
+			dragController.cancelDrag('stopped');
+		}
+		viewport.dispose();
+	};
+
+	return { viewport, dragController, handleCall, dispose };
+}
+
+let robloxStudioBridge: WorkerRobloxStudioBridge | null = null;
+
 function postFramebufferIfChanged(hwnd: number, width: number, height: number, rgba: Uint8ClampedArray): void {
 	if (width <= 0 || height <= 0 || rgba.length === 0) return;
 	const hash = computeFramebufferHash(rgba, width, height);
@@ -149,6 +405,13 @@ function applyHostInput(k: X86HleKernel, msg: HleSessionHostInput): void {
 			return;
 		}
 		case 'win32-call': {
+			if (msg.method === '__webview2Event') {
+				wv2Bridge.handleHostEvent(msg.args);
+				return;
+			}
+			if (robloxStudioBridge?.handleCall(msg.method, msg.args)) {
+				return;
+			}
 			const fn = (k.win32 as unknown as Record<string, (...a: unknown[]) => unknown>)[msg.method];
 			if (typeof fn === 'function') void fn.apply(k.win32, msg.args);
 			return;
@@ -199,6 +462,10 @@ async function boot(init: HleSessionInit): Promise<void> {
 	}
 	await osWasmReady;
 	processes = init.processes;
+	if (/^robloxstudiobeta\.exe$/i.test(init.exeName)) {
+		robloxStudioBridge?.dispose();
+		robloxStudioBridge = createWorkerRobloxStudioBridge();
+	}
 	const streamOpener = defaultWinNetStreamOpener();
 	const k = new X86HleKernel({
 		kernel: nk,
@@ -209,6 +476,7 @@ async function boot(init: HleSessionInit): Promise<void> {
 		maxMemoryMb: init.maxMemoryMb,
 		resolveDllBytes: init.resolvesDlls ? (name) => rpc<Uint8Array | null>('resolve-dll', [name]) : undefined,
 		systemProvider,
+		webView2HostAdapter: wv2Bridge.adapter,
 		netTransport: {
 			...createFetchWinNetTransport(remoteFetch as Parameters<typeof createFetchWinNetTransport>[0]),
 			...(streamOpener ? { openStream: streamOpener } : {}),
@@ -311,6 +579,9 @@ scope.onmessage = (ev) => {
 			loop?.stop();
 			loop = null;
 			hle = null;
+			robloxStudioBridge?.dispose();
+			robloxStudioBridge = null;
+			wv2Bridge.reset();
 			lastFramebufferHashes.clear();
 			early.length = 0;
 			for (const p of pendingRpc.values()) p.reject(new Error('session stopped'));

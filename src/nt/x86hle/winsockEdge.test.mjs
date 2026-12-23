@@ -806,3 +806,107 @@ test('a parked cooperative thread re-runs a blocking recv instead of holding the
 	assert.equal(await h.callRaw('recv', [s, buf, 16, 0]), 4);
 	assert.ok(yields >= 2);
 });
+
+test('waitAnyActiveStream awaits pending connect and ignores already-closed sockets', async () => {
+	const streams = [];
+	const mem = new GuestMemory(16, 64);
+	mem.initTebPeb(0x0040_0000);
+	const cpu = new X86Cpu(mem);
+	const net = new Win32NetEngine({
+		async fetch() { throw new Error('the HTTP bridge must not run'); },
+		openStream(host, port, kind) {
+			let established = false;
+			let closed = false;
+			const estWaiters = [];
+			const readWaiters = [];
+			const wake = (list) => { while (list.length > 0) list.shift()(); };
+			const s = {
+				kind, host, port,
+				get available() { return 0; },
+				get closed() { return closed; },
+				get closeReason() { return closed ? 0x02 : 0; },
+				get established() { return established; },
+				get bufferedAmount() { return 0; },
+				onReadable: null,
+				send() {},
+				read() { return null; },
+				waitReadable(ms = 0) {
+					if (closed) return Promise.resolve();
+					return new Promise((r) => {
+						const done = () => { if (t) clearTimeout(t); r(); };
+						readWaiters.push(done);
+						const t = ms > 0 ? setTimeout(done, ms) : null;
+					});
+				},
+				waitEstablished(ms = 0) {
+					if (established || closed) return Promise.resolve();
+					return new Promise((r) => {
+						const done = () => { if (t) clearTimeout(t); r(); };
+						estWaiters.push(done);
+						const t = ms > 0 ? setTimeout(done, ms) : null;
+					});
+				},
+				waitWritable() { return Promise.resolve(); },
+				close() { closed = true; wake(estWaiters); wake(readWaiters); s.onReadable?.(); },
+				confirm() { established = true; wake(estWaiters); s.onReadable?.(); },
+			};
+			streams.push(s);
+			return s;
+		},
+	});
+	const readArg = (c, index) => mem.readU32((c.esp + 4 + index * 4) >>> 0);
+	const returnStdcall = (c, retVal, argCount) => {
+		const retAddr = mem.readU32(c.esp);
+		c.esp = (c.esp + 4 + argCount * 4) >>> 0;
+		c.eax = retVal >>> 0;
+		c.eip = retAddr;
+	};
+	const call = async (fn, args = []) => {
+		for (let i = args.length - 1; i >= 0; i--) cpu.push32(args[i] >>> 0);
+		cpu.push32(0x0040_1234);
+		cpu.eip = 0x0077_0000;
+		assert.equal(await net.dispatch('ws2_32.dll', fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.eax | 0;
+	};
+
+	const AF_INET = 2;
+	const SOCK_STREAM = 1;
+	const IPPROTO_TCP = 6;
+	const FIONBIO = 0x8004_667e;
+
+	// Socket 1: connect, establish, then close without closesocket().
+	const s1 = await call('socket', [AF_INET, SOCK_STREAM, IPPROTO_TCP]);
+	const nb = mem.heapAlloc(4, true);
+	mem.writeU32(nb, 1);
+	await call('ioctlsocket', [s1, FIONBIO, nb]);
+	const aiPtr = mem.heapAlloc(4, true);
+	await call('getaddrinfo', [mem.allocStaticStringA('first.example'), mem.allocStaticStringA('443'), 0, aiPtr]);
+	const sa1 = mem.readU32(mem.readU32(aiPtr) + 0x18);
+	assert.equal(await call('connect', [s1, sa1, 16]), -1);
+	streams[0].confirm();
+	streams[0].close();
+	assert.equal(await call('recv', [s1, mem.heapAlloc(8, true), 8, 0]), 0);
+
+	// Socket 2: pending non-blocking connect.
+	const s2 = await call('socket', [AF_INET, SOCK_STREAM, IPPROTO_TCP]);
+	await call('ioctlsocket', [s2, FIONBIO, nb]);
+	await call('getaddrinfo', [mem.allocStaticStringA('second.example'), mem.allocStaticStringA('443'), 0, aiPtr]);
+	const sa2 = mem.readU32(mem.readU32(aiPtr) + 0x18);
+	assert.equal(await call('connect', [s2, sa2, 16]), -1);
+	assert.equal(net.hasActiveStreams(), true);
+
+	// Must actually wait for s2 rather than returning immediately on closed s1.
+	const t0 = performance.now();
+	setTimeout(() => streams[1].confirm(), 25);
+	const woke = await net.waitAnyActiveStream(150);
+	const elapsed = performance.now() - t0;
+	assert.equal(woke, true);
+	assert.ok(elapsed >= 15, `expected waitAnyActiveStream to wait for s2 connect, got ${elapsed}ms`);
+
+	// select(writefds=[s2]) must now report s2 writable.
+	const wfds = mem.heapAlloc(68, true);
+	mem.writeU32(wfds, 1);
+	mem.writeU32(wfds + 4, s2);
+	const tv = mem.heapAlloc(8, true);
+	assert.equal(await call('select', [0, 0, wfds, 0, tv]), 1);
+});

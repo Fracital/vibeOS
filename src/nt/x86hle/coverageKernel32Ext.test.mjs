@@ -301,6 +301,44 @@ test('kernel32: timer queue timers, registered waits and pool callbacks run on p
 	assert.deepEqual(subs, [0x77]);
 });
 
+test('kernel32: UnregisterWaitEx succeeds cleanly for already-completed WT_EXECUTEONLYONCE and WAIT_FAILED waits', async () => {
+	const { call, mem, win32, cpu, imports } = await createSubsystem();
+	const pump = installRunner(win32, cpu, mem);
+	const fired = [];
+	def('vibetest.dll', 'OnceWaitCb', 2, (c) => {
+		fired.push([c.arg(0), c.arg(1)]);
+		c.ret(0);
+	});
+	const ph = mem.heapAlloc(4, true);
+	const obj = (await call(K, 'CreateEventW', [0, 0, 0, 0])).eax;
+	const cb = imports.register('vibetest.dll', 'OnceWaitCb').thunkAddr;
+
+	// WT_EXECUTEONLYONCE (0x8) fires and auto-completes before UnregisterWaitEx is called
+	assert.equal((await call(K, 'RegisterWaitForSingleObject', [ph, obj, cb, 0x42, 0xffff_ffff, 0x8])).eax, 1);
+	const onceHandle = mem.readU32(ph);
+	await call(K, 'SetEvent', [obj]);
+	await pump();
+	assert.deepEqual(fired, [[0x42, 0]]);
+
+	const completion = (await call(K, 'CreateEventW', [0, 1, 0, 0])).eax;
+	mem.setLastError(0);
+	assert.equal((await call(K, 'UnregisterWaitEx', [onceHandle, completion])).eax, 1, 'already-completed handle returns TRUE');
+	assert.equal(mem.getLastError(), 0);
+	assert.equal((await call(K, 'WaitForSingleObject', [completion, 0])).eax, 0, 'completion event is signaled');
+	assert.equal((await call(K, 'UnregisterWaitEx', [onceHandle, 0])).eax, 0, 'second unregister returns FALSE');
+	assert.equal(mem.getLastError(), 6, 'second unregister reports ERROR_INVALID_HANDLE');
+
+	// WAIT_FAILED path when the waited handle is closed before UnregisterWaitEx
+	const obj2 = (await call(K, 'CreateEventW', [0, 0, 0, 0])).eax;
+	assert.equal((await call(K, 'RegisterWaitForSingleObject', [ph, obj2, cb, 0x99, 0xffff_ffff, 0])).eax, 1);
+	const closedHandle = mem.readU32(ph);
+	await call(K, 'CloseHandle', [obj2]);
+	await pump();
+	assert.equal((await call(K, 'UnregisterWaitEx', [closedHandle, 0xffff_ffff])).eax, 1);
+	assert.equal((await call(K, 'UnregisterWaitEx', [0, 0])).eax, 0);
+	assert.equal(mem.getLastError(), 6);
+});
+
 test('kernel32: thread context and termination', async () => {
 	const { call, mem, win32 } = await createSubsystem();
 	const tidp = mem.heapAlloc(4, true);

@@ -10,6 +10,7 @@ import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
 import { NtRegistry } from '../registry';
 import { RegValueType, type RegValue } from '../types';
+import { CANONICAL_LOCAL_APPDATA } from './knownFolders';
 
 export type ExplorerReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ExplorerReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
@@ -1930,7 +1931,7 @@ function dispatchShell32Ordinals(
 			// HRESULT SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE hToken, PWSTR* ppszPath)
 			const ppszPath = readArg(cpu, 3);
 			if (ppszPath !== 0) {
-				const pathStr = 'C:\\Users\\User\\AppData\\Local';
+				const pathStr = CANONICAL_LOCAL_APPDATA;
 				const buf = mem.heapAlloc((pathStr.length + 1) * 2, true);
 				mem.writeWString(buf, pathStr);
 				mem.writeU32(ppszPath, buf);
@@ -2078,7 +2079,6 @@ function dispatchShell32Ordinals(
 			returnStdcall(cpu, pidl || createEmptyPidl(mem), 3);
 			return true;
 		}
-		case 'Ordinal#155':
 		case 'ILFree': {
 			const pidl = readArg(cpu, 0);
 			if (pidl !== 0) mem.heapFree(pidl);
@@ -2179,13 +2179,6 @@ function dispatchShell32Ordinals(
 		case 'SHCreateSessionKey':
 			returnStdcall(cpu, E_FAIL, 2);
 			return true;
-		case 'Ordinal#727':
-		case 'SHGetImageList': {
-			const ppv = readArg(cpu, 2);
-			if (ppv !== 0) mem.writeU32(ppv, 0);
-			returnStdcall(cpu, E_FAIL, 3);
-			return true;
-		}
 		case 'Ordinal#743':
 		case 'SHCreateFileExtractIconW':
 			returnStdcall(cpu, E_FAIL, 4);

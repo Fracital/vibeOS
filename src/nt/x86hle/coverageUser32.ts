@@ -3,7 +3,7 @@
 // copies, menu and window queries, keyboard layout and input helpers, the DPI
 // and touch APIs of later Windows versions, and shell window registration.
 
-import { CoverageCall, def, defConst, type CoverageHost, type CoverageWindow } from './apiCoverageCore';
+import { CoverageCall, def, defBoth, defConst, type CoverageHost, type CoverageWindow } from './apiCoverageCore';
 import { RegValueType } from '../types';
 
 const U32 = 'user32.dll';
@@ -517,8 +517,24 @@ def(U32, 'GetQueueStatus', 1, (c) => {
 	c.ret(((bits << 16) | bits) >>> 0);
 });
 def(U32, 'GetInputState', 0, (c) => c.ret(queueBits(c) & (QS_KEY | QS_MOUSEBUTTON) ? 1 : 0));
-defConst(U32, 'GetMessageExtraInfo', 0, 0);
-def(U32, 'SetMessageExtraInfo', 1, (c) => c.ret(0));
+const messageExtraInfoByHost = new WeakMap<CoverageHost, Map<number, number>>();
+const currentTidOf = (c: CoverageCall): number =>
+	(c.host as unknown as { threads?: { getCurrentTid(): number } }).threads?.getCurrentTid() ?? 1204;
+const extraInfoMapOf = (host: CoverageHost): Map<number, number> => {
+	let m = messageExtraInfoByHost.get(host);
+	if (!m) messageExtraInfoByHost.set(host, (m = new Map()));
+	return m;
+};
+defBoth(U32, 'GetMessageExtraInfo', 0, (c) => {
+	c.ret(extraInfoMapOf(c.host).get(currentTidOf(c)) ?? 0);
+});
+defBoth(U32, 'SetMessageExtraInfo', 1, (c) => {
+	const map = extraInfoMapOf(c.host);
+	const tid = currentTidOf(c);
+	const prev = map.get(tid) ?? 0;
+	map.set(tid, c.arg(0) >>> 0);
+	c.ret(prev >>> 0);
+});
 // no inter-thread SendMessage reaches a window procedure here
 defConst(U32, 'InSendMessage', 0, 0);
 def(U32, 'InSendMessageEx', 1, (c) => c.ret(0));
@@ -1435,4 +1451,129 @@ def(U32, 'RealGetWindowClassW', 3, (c) => {
 	if (buf === 0 || maxChars === 0) return c.ret(0);
 	const written = c.putStr(buf, w.className, maxChars, true);
 	c.ret(written);
+});
+
+// ---------------------------------------------------------------------------
+// imm32.dll per-HWND IME context association, default IME window, and
+// candidate window bookkeeping backed by user32's window table
+
+const IMM32 = 'imm32.dll';
+const IACE_CHILDREN = 0x0001;
+const IACE_DEFAULT = 0x0010;
+const IACE_IGNORENOCONTEXT = 0x0020;
+
+interface ImmHostState {
+	defaultImeWndByTid: Map<number, number>;
+	candidateForms: Map<number, Map<number, Uint8Array>>;
+	nextImeHwnd: number;
+}
+
+const immHostStates = new WeakMap<CoverageHost, ImmHostState>();
+const immStateOf = (host: CoverageHost): ImmHostState => {
+	let st = immHostStates.get(host);
+	if (!st) {
+		st = { defaultImeWndByTid: new Map(), candidateForms: new Map(), nextImeHwnd: 0x0009_8000 };
+		immHostStates.set(host, st);
+	}
+	return st;
+};
+
+function collectDescendants(c: CoverageCall, root: number): number[] {
+	const out: number[] = [];
+	const visited = new Set<number>([root]);
+	const queue = [root];
+	while (queue.length > 0) {
+		const cur = queue.shift()!;
+		for (const w of c.host.windows.values()) {
+			if (w.parentHwnd === cur && !visited.has(w.hwnd)) {
+				visited.add(w.hwnd);
+				out.push(w.hwnd);
+				queue.push(w.hwnd);
+			}
+		}
+	}
+	return out;
+}
+
+// BOOL ImmAssociateContextEx(HWND hWnd, HIMC hIMC, DWORD dwFlags)
+def(IMM32, 'ImmAssociateContextEx', 3, async (c) => {
+	const [hwnd, himc, flags] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (hwnd === 0) return c.ret(0);
+	if (c.host.windows.size > 0 && !c.host.windows.has(hwnd)) {
+		return c.fail(ERROR_INVALID_WINDOW_HANDLE);
+	}
+	const targets = flags & IACE_CHILDREN ? [hwnd, ...collectDescendants(c, hwnd)] : [hwnd];
+	for (const target of targets) {
+		let nextImc = himc;
+		if (flags & IACE_DEFAULT) {
+			nextImc = await c.callHle(IMM32, 'ImmGetContext', [target]);
+			if (nextImc === 0) nextImc = await c.callHle(IMM32, 'ImmCreateContext', []);
+		} else if (flags & IACE_IGNORENOCONTEXT) {
+			const cur = await c.callHle(IMM32, 'ImmGetContext', [target]);
+			if (cur === 0) continue;
+		}
+		await c.callHle(IMM32, 'ImmAssociateContext', [target, nextImc]);
+	}
+	c.ok();
+});
+
+// HWND ImmGetDefaultIMEWnd(HWND hWnd)
+def(IMM32, 'ImmGetDefaultIMEWnd', 1, (c) => {
+	const hwnd = c.arg(0);
+	if (hwnd !== 0 && c.host.windows.size > 0 && !c.host.windows.has(hwnd)) {
+		return c.fail(ERROR_INVALID_WINDOW_HANDLE);
+	}
+	const st = immStateOf(c.host);
+	const tid = currentTidOf(c);
+	let imeHwnd = st.defaultImeWndByTid.get(tid) ?? 0;
+	if (imeHwnd === 0 || !c.host.windows.has(imeHwnd)) {
+		do {
+			imeHwnd = (st.nextImeHwnd += 4) >>> 0;
+		} while (c.host.windows.has(imeHwnd));
+		c.host.windows.set(imeHwnd, {
+			hwnd: imeHwnd,
+			parentHwnd: 0,
+			className: 'IME',
+			text: 'Default IME',
+			x: 0,
+			y: 0,
+			width: 0,
+			height: 0,
+			style: 0x8000_0000, // WS_POPUP (hidden)
+			exStyle: 0,
+			controlId: 0,
+			visible: false,
+			enabled: true,
+			wndProc: 0,
+			hMenu: 0,
+			userData: 0,
+			extraBytes: new Map(),
+		});
+		st.defaultImeWndByTid.set(tid, imeHwnd);
+	}
+	c.ret(imeHwnd);
+});
+
+// BOOL ImmSetCandidateWindow(HIMC hIMC, LPCANDIDATEFORM lpCandidate)
+// CANDIDATEFORM: { DWORD dwIndex; DWORD dwStyle; POINT ptCurrentPos; RECT rcArea; } = 32 bytes
+def(IMM32, 'ImmSetCandidateWindow', 2, (c) => {
+	const [himc, pCand] = [c.arg(0), c.arg(1)];
+	if (himc === 0 || pCand === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	const idx = c.mem.readU32(pCand);
+	if (idx >= 4) return c.fail(ERROR_INVALID_PARAMETER);
+	const st = immStateOf(c.host);
+	let byIdx = st.candidateForms.get(himc);
+	if (!byIdx) st.candidateForms.set(himc, (byIdx = new Map()));
+	byIdx.set(idx, new Uint8Array(c.mem.readBytes(pCand, 32)));
+	c.ok();
+});
+
+// BOOL ImmGetCandidateWindow(HIMC hIMC, DWORD dwIndex, LPCANDIDATEFORM lpCandidate)
+def(IMM32, 'ImmGetCandidateWindow', 3, (c) => {
+	const [himc, idx, pCand] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (himc === 0 || pCand === 0 || idx >= 4) return c.fail(ERROR_INVALID_PARAMETER);
+	const saved = immStateOf(c.host).candidateForms.get(himc)?.get(idx);
+	if (!saved) return c.ret(0);
+	c.mem.writeBytes(pCand, saved);
+	c.ok();
 });

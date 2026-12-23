@@ -16,7 +16,11 @@ vendor = []
 [options]
 # Bytecode VM is disabled globally (--no-vm in tooling/protect-build.mjs):
 # every served script and inline <script> uses estrogen's ChaCha20 literal pool,
-# identifier mangling, and HTML/CSS/SVG minification, plus the canary leak gate.
+# identifier mangling, and HTML/SVG minification, plus the canary leak gate.
+# CSS is already minified by Astro/Vite; disabling estrogen's lightningcss pass
+# avoids non-idempotent --lightningcss-light/-webkit-text-decoration duplication
+# that causes estrogen --check to flag dist/_astro/a.*.css as unprotected.
 inline_vm = false
+minify_css = false
 no_vm_globs = []
 require_vm = false

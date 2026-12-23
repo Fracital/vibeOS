@@ -17,6 +17,11 @@
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
 import { HleImportRegistry } from './peLoader';
+import { haltWithCxxFault } from './guestException';
+import {
+	CANONICAL_USER_NAME,
+	resolveCanonicalLocalAppData,
+} from './knownFolders';
 
 // Common HRESULT / Win32 / RPC / SSPI / CNG / CFG / HID status constants
 export const S_OK = 0x0000_0000;
@@ -289,6 +294,7 @@ export interface ModernWin32DllPackOptions {
 	getVirtualTimeOffsetMs?: () => number;
 	advanceVirtualTimeMs?: (ms: number) => void;
 	onYieldThread?: () => void;
+	onCondWait?: (timeoutMs?: number) => Promise<void> | void;
 }
 
 interface SecPackageDef {
@@ -590,6 +596,7 @@ export class ModernWin32DllPack {
 	private readonly getVirtualTimeOffsetMsCb?: () => number;
 	private readonly advanceVirtualTimeMsCb?: (ms: number) => void;
 	private readonly onYieldThreadCb?: () => void;
+	private readonly onCondWaitCb?: (timeoutMs?: number) => Promise<void> | void;
 
 	lastError = ERROR_SUCCESS;
 
@@ -635,11 +642,12 @@ export class ModernWin32DllPack {
 	private locimpVtbl = 0;
 	private falseStrPtr = 0;
 	private trueStrPtr = 0;
+	private emptyStrPtr = 0;
 	private alignedDefaultResourceAddr = 0;
 
 	constructor(options: ModernWin32DllPackOptions = {}) {
 		this.imports = options.imports ?? new HleImportRegistry();
-		this.userName = options.userName ?? 'User';
+		this.userName = options.userName ?? CANONICAL_USER_NAME;
 		this.computerName = options.computerName ?? 'VIBEOS';
 		this.fallbackUserProfileDir = options.userProfileDir ?? `C:\\Users\\${this.userName}`;
 		this.fallbackProfilesDir = options.profilesDir ?? 'C:\\Users';
@@ -656,6 +664,38 @@ export class ModernWin32DllPack {
 		this.getVirtualTimeOffsetMsCb = options.getVirtualTimeOffsetMs;
 		this.advanceVirtualTimeMsCb = options.advanceVirtualTimeMs;
 		this.onYieldThreadCb = options.onYieldThread;
+		this.onCondWaitCb = options.onCondWait;
+	}
+
+	needsAsyncDispatch(dllName: string, funcName: string): boolean {
+		if (funcName !== '_Cnd_wait' && funcName !== '_Cnd_timedwait') return false;
+		if (!this.onCondWaitCb) return false;
+		const dll = resolveApiSetDll(dllName).toLowerCase();
+		return dll === 'msvcp140.dll' || dll === 'msvcp140_1.dll';
+	}
+
+	async dispatchAsync(cpu: X86Cpu, dllName: string, funcName: string): Promise<boolean> {
+		if (!this.needsAsyncDispatch(dllName, funcName)) {
+			return this.dispatch(cpu, dllName, funcName);
+		}
+		const mem = cpu.mem;
+		let timeoutMs: number | undefined;
+		if (funcName === '_Cnd_timedwait') {
+			const xt = this.readArg(cpu, 2);
+			if (xt !== 0) {
+				const sec = mem.readI64(xt);
+				const nsec = mem.readI32(xt + 8);
+				const targetMs = Number(sec) * 1000 + Math.floor(nsec / 1_000_000);
+				const nowMs = Date.now() + (this.getVirtualTimeOffsetMsCb?.() ?? 0);
+				const delta = targetMs - nowMs;
+				if (Number.isFinite(delta)) {
+					timeoutMs = Math.max(0, delta);
+				}
+			}
+		}
+		this.returnCdecl(cpu, 0);
+		await this.onCondWaitCb?.(timeoutMs);
+		return true;
 	}
 
 	private get userProfileDir(): string {
@@ -679,6 +719,13 @@ export class ModernWin32DllPack {
 
 	getImportRegistry(): HleImportRegistry {
 		return this.imports;
+	}
+
+	recordThrownException(mem: GuestMemory, pObj: number): void {
+		this.lastThrownException = pObj >>> 0;
+		if (this.currentExceptionSlot !== 0) {
+			mem.writeU32(this.currentExceptionSlot, this.lastThrownException);
+		}
 	}
 
 	private setLastError(err: number): void {
@@ -753,6 +800,26 @@ export class ModernWin32DllPack {
 
 	private classicLocaleAddr = 0;
 	private smanipNoopThunk = 0;
+	private streambufXsputnStubAddr = 0;
+
+	private ensureStreambufXsputnStub(mem: GuestMemory): number {
+		if (this.streambufXsputnStubAddr === 0) {
+			// __thiscall int64 xsputn(this=ecx, const char* ptr, int64 count):
+			// writes inline while put area has room and calls vtable[+0x0c] (overflow)
+			// when full/empty.
+			const code = new Uint8Array([
+				0x53, 0x56, 0x57, 0x55, 0x89, 0xcb, 0x8b, 0x74, 0x24, 0x14, 0x8b, 0x7c, 0x24, 0x18, 0x31, 0xed,
+				0x85, 0xf6, 0x74, 0x3e, 0x85, 0xff, 0x7e, 0x3a, 0x8b, 0x43, 0x20, 0x85, 0xc0, 0x74, 0x1e, 0x8b,
+				0x53, 0x30, 0x85, 0xd2, 0x74, 0x17, 0x8b, 0x08, 0x85, 0xc9, 0x74, 0x11, 0x83, 0x3a, 0x00, 0x7e,
+				0x0c, 0x50, 0x8a, 0x06, 0x88, 0x01, 0x58, 0xff, 0x00, 0xff, 0x0a, 0xeb, 0x10, 0x0f, 0xb6, 0x06,
+				0x50, 0x89, 0xd9, 0x8b, 0x03, 0xff, 0x50, 0x0c, 0x83, 0xf8, 0xff, 0x74, 0x05, 0x46, 0x4f, 0x45,
+				0xeb, 0xc2, 0x89, 0xe8, 0x31, 0xd2, 0x5d, 0x5f, 0x5e, 0x5b, 0xc2, 0x0c, 0x00,
+			]);
+			this.streambufXsputnStubAddr = mem.heapAlloc(code.length, false);
+			mem.writeBytes(this.streambufXsputnStubAddr, code);
+		}
+		return this.streambufXsputnStubAddr;
+	}
 
 	private ensureClassicLocale(mem: GuestMemory): number {
 		if (this.classicLocaleAddr === 0) {
@@ -2075,7 +2142,7 @@ export class ModernWin32DllPack {
 					`COMPUTERNAME=${this.computerName}`,
 					'HOMEDRIVE=C:',
 					`HOMEPATH=\\Users\\${this.userName}`,
-					`LOCALAPPDATA=${this.userProfileDir}\\AppData\\Local`,
+					`LOCALAPPDATA=${resolveCanonicalLocalAppData((k) => (k === 'USERPROFILE' ? this.userProfileDir : this.getEnv?.(k)))}`,
 					'PATH=C:\\Windows\\System32;C:\\Windows',
 					'SYSTEMDRIVE=C:',
 					'SYSTEMROOT=C:\\Windows',
@@ -3020,7 +3087,6 @@ export class ModernWin32DllPack {
 		switch (fn) {
 			case '__CxxFrameHandler3':
 			case '__CxxFrameHandler4':
-			case '_except_handler3':
 			case '_except_handler4_common': {
 				// ExceptionContinueSearch = 1
 				this.returnCdecl(cpu, 1);
@@ -3028,12 +3094,11 @@ export class ModernWin32DllPack {
 			}
 			case '_CxxThrowException': {
 				// __stdcall void _CxxThrowException(void *pExceptionObject, _ThrowInfo *pThrowInfo)
-				this.lastThrownException = this.readArg(cpu, 0);
-				if (this.currentExceptionSlot !== 0) {
-					mem.writeU32(this.currentExceptionSlot, this.lastThrownException);
-				}
-				this.returnStdcall(cpu, 0, 2);
-				return true;
+				const pObj = this.readArg(cpu, 0) >>> 0;
+				const pThrowInfo = this.readArg(cpu, 1) >>> 0;
+				const throwSite = cpu.esp >= 0x1000 && cpu.esp + 4 <= mem.byteLength ? mem.readU32(cpu.esp) : cpu.eip;
+				this.recordThrownException(mem, pObj);
+				haltWithCxxFault(cpu, mem, pObj, pThrowInfo, throwSite, '_CxxThrowException');
 			}
 			case '__std_exception_copy': {
 				const fromPtr = this.readArg(cpu, 0);
@@ -3280,7 +3345,7 @@ export class ModernWin32DllPack {
 				// __thiscall int basic_streambuf<char>::sputc(char ch) (1 stack arg)
 				const self = cpu.ecx >>> 0;
 				const ch = this.readArg(cpu, 0) & 0xff;
-				if (self !== 0) {
+				if (self !== 0 && self < mem.byteLength - 0x34) {
 					const ipnext = mem.readU32((self + 0x20) >>> 0);
 					const ipcount = mem.readU32((self + 0x30) >>> 0);
 					if (ipnext !== 0 && ipcount !== 0) {
@@ -3294,6 +3359,18 @@ export class ModernWin32DllPack {
 							return true;
 						}
 					}
+					// Fast path missed: tail-call virtual overflow(int _Meta) at vtable[+0x0c]
+					// (same __thiscall 1-arg ABI, so [esp] and [esp+4] stay intact).
+					const vtbl = mem.readU32(self) >>> 0;
+					if (vtbl >= 0x10000 && vtbl < mem.byteLength - 0x10) {
+						const overflowFn = mem.readU32((vtbl + 0x0c) >>> 0) >>> 0;
+						if (overflowFn >= 0x10000 && overflowFn < mem.byteLength) {
+							mem.writeU32((cpu.esp + 4) >>> 0, ch);
+							cpu.ecx = self;
+							cpu.eip = overflowFn;
+							return true;
+						}
+					}
 				}
 				this.returnStdcall(cpu, 0xffff_ffff, 1); // EOF
 				return true;
@@ -3304,18 +3381,30 @@ export class ModernWin32DllPack {
 				const ptr = this.readArg(cpu, 0) >>> 0;
 				const count = this.readArg(cpu, 1) | 0;
 				let written = 0;
-				if (self !== 0 && ptr !== 0 && count > 0) {
+				if (self !== 0 && self < mem.byteLength - 0x34 && ptr !== 0 && count > 0) {
 					const ipnext = mem.readU32((self + 0x20) >>> 0);
 					const ipcount = mem.readU32((self + 0x30) >>> 0);
 					if (ipnext !== 0 && ipcount !== 0) {
 						const pnext = mem.readU32(ipnext);
 						const pcount = mem.readU32(ipcount) | 0;
-						const take = Math.min(count, Math.max(0, pcount));
-						if (pnext !== 0 && take > 0) {
-							mem.writeBytes(pnext, mem.readBytes(ptr, take));
-							mem.writeU32(ipnext, (pnext + take) >>> 0);
-							mem.writeU32(ipcount, (pcount - take) >>> 0);
-							written = take;
+						if (pnext !== 0 && pcount >= count) {
+							mem.writeBytes(pnext, mem.readBytes(ptr, count));
+							mem.writeU32(ipnext, (pnext + count) >>> 0);
+							mem.writeU32(ipcount, (pcount - count) >>> 0);
+							written = count;
+						} else {
+							const vtbl = mem.readU32(self) >>> 0;
+							if (vtbl >= 0x10000 && vtbl < mem.byteLength - 0x28) {
+								const xsputnFn = mem.readU32((vtbl + 0x24) >>> 0) >>> 0;
+								if (xsputnFn >= 0x10000 && xsputnFn < mem.byteLength) {
+									cpu.ecx = self;
+									cpu.eip = xsputnFn;
+									return true;
+								}
+							}
+							cpu.ecx = self;
+							cpu.eip = this.ensureStreambufXsputnStub(mem);
+							return true;
 						}
 					}
 				}
@@ -3324,6 +3413,98 @@ export class ModernWin32DllPack {
 				cpu.eax = written >>> 0;
 				cpu.edx = 0;
 				cpu.eip = retAddr;
+				return true;
+			}
+			case '?xsputn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MAE_JPBD_J@Z': {
+				// __thiscall streamsize xsputn(const char* ptr, streamsize count) -> 3 stack dwords, returns int64
+				const self = cpu.ecx >>> 0;
+				const ptr = this.readArg(cpu, 0) >>> 0;
+				const count = this.readArg(cpu, 1) | 0;
+				if (self !== 0 && self < mem.byteLength - 0x34 && ptr !== 0 && count > 0) {
+					const ipnext = mem.readU32((self + 0x20) >>> 0);
+					const ipcount = mem.readU32((self + 0x30) >>> 0);
+					if (ipnext !== 0 && ipcount !== 0) {
+						const pnext = mem.readU32(ipnext);
+						const pcount = mem.readU32(ipcount) | 0;
+						if (pnext !== 0 && pcount >= count) {
+							mem.writeBytes(pnext, mem.readBytes(ptr, count));
+							mem.writeU32(ipnext, (pnext + count) >>> 0);
+							mem.writeU32(ipcount, (pcount - count) >>> 0);
+							const retAddr = mem.readU32(cpu.esp);
+							cpu.esp = (cpu.esp + 4 + 3 * 4) >>> 0;
+							cpu.eax = count >>> 0;
+							cpu.edx = 0;
+							cpu.eip = retAddr;
+							return true;
+						}
+					}
+					cpu.ecx = self;
+					cpu.eip = this.ensureStreambufXsputnStub(mem);
+					return true;
+				}
+				const retAddr = mem.readU32(cpu.esp);
+				cpu.esp = (cpu.esp + 4 + 3 * 4) >>> 0;
+				cpu.eax = 0;
+				cpu.edx = 0;
+				cpu.eip = retAddr;
+				return true;
+			}
+			case '?_Pninc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEPADXZ': {
+				// __thiscall char* basic_streambuf<char>::_Pninc() (0 stack args)
+				const self = cpu.ecx >>> 0;
+				let prev = 0;
+				if (self !== 0 && self < mem.byteLength - 0x34) {
+					const ipnext = mem.readU32((self + 0x20) >>> 0);
+					const ipcount = mem.readU32((self + 0x30) >>> 0);
+					if (ipcount !== 0) {
+						mem.writeU32(ipcount, (mem.readU32(ipcount) - 1) >>> 0);
+					}
+					if (ipnext !== 0) {
+						prev = mem.readU32(ipnext) >>> 0;
+						mem.writeU32(ipnext, (prev + 1) >>> 0);
+					}
+				}
+				this.returnStdcall(cpu, prev, 0);
+				return true;
+			}
+			case '?eback@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IBEPADXZ': {
+				const self = cpu.ecx >>> 0;
+				const ip = self !== 0 ? mem.readU32((self + 0x0c) >>> 0) : 0;
+				this.returnStdcall(cpu, ip !== 0 ? mem.readU32(ip) : 0, 0);
+				return true;
+			}
+			case '?pbase@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IBEPADXZ': {
+				const self = cpu.ecx >>> 0;
+				const ip = self !== 0 ? mem.readU32((self + 0x10) >>> 0) : 0;
+				this.returnStdcall(cpu, ip !== 0 ? mem.readU32(ip) : 0, 0);
+				return true;
+			}
+			case '?gptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IBEPADXZ': {
+				const self = cpu.ecx >>> 0;
+				const ip = self !== 0 ? mem.readU32((self + 0x1c) >>> 0) : 0;
+				this.returnStdcall(cpu, ip !== 0 ? mem.readU32(ip) : 0, 0);
+				return true;
+			}
+			case '?pptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IBEPADXZ': {
+				const self = cpu.ecx >>> 0;
+				const ip = self !== 0 ? mem.readU32((self + 0x20) >>> 0) : 0;
+				this.returnStdcall(cpu, ip !== 0 ? mem.readU32(ip) : 0, 0);
+				return true;
+			}
+			case '?egptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IBEPADXZ': {
+				const self = cpu.ecx >>> 0;
+				const ig = self !== 0 ? mem.readU32((self + 0x1c) >>> 0) : 0;
+				const ic = self !== 0 ? mem.readU32((self + 0x2c) >>> 0) : 0;
+				const v = ig !== 0 && ic !== 0 ? (mem.readU32(ig) + (mem.readU32(ic) | 0)) >>> 0 : 0;
+				this.returnStdcall(cpu, v, 0);
+				return true;
+			}
+			case '?epptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IBEPADXZ': {
+				const self = cpu.ecx >>> 0;
+				const ip = self !== 0 ? mem.readU32((self + 0x20) >>> 0) : 0;
+				const ic = self !== 0 ? mem.readU32((self + 0x30) >>> 0) : 0;
+				const v = ip !== 0 && ic !== 0 ? (mem.readU32(ip) + (mem.readU32(ic) | 0)) >>> 0 : 0;
+				this.returnStdcall(cpu, v, 0);
 				return true;
 			}
 			case '?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z': {
@@ -3490,6 +3671,137 @@ export class ModernWin32DllPack {
 			case '?read@?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV12@PAD_J@Z': {
 				// __thiscall (int64 + int32 = 3 stack dwords)
 				this.returnStdcall(cpu, cpu.ecx >>> 0, 3);
+				return true;
+			}
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@P6AAAVios_base@1@AAV21@@Z@Z': {
+				// __thiscall basic_istream<char>& operator>>(ios_base& (__cdecl *)(ios_base&)) (1 stack arg)
+				// Used by std::istringstream >> std::boolalpha when parsing Roblox FastFlags.
+				// Do not write to iosBase + 0x14 (empirically holds an internal pointer on MSVC x86).
+				const self = cpu.ecx >>> 0;
+				this.returnStdcall(cpu, self, 1);
+				return true;
+			}
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AA_N@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAF@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAG@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAH@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAI@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAJ@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAK@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AA_J@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AA_K@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAM@Z':
+			case '??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAN@Z': {
+				// __thiscall basic_istream<char>& operator>>(T& _Val) (1 stack arg)
+				const self = cpu.ecx >>> 0;
+				const outPtr = this.readArg(cpu, 0) >>> 0;
+				let iosBase = 0;
+				let rdbuf = 0;
+				if (self >= 0x1000 && self + 8 <= mem.byteLength) {
+					const vbptr = mem.readU32(self) >>> 0;
+					const vbOff = vbptr >= 0x1000 && vbptr + 8 <= mem.byteLength ? mem.readI32((vbptr + 4) >>> 0) : 0;
+					iosBase = (self + vbOff) >>> 0;
+					if (vbOff !== 0 && iosBase >= 0x1000 && iosBase + 0x3c <= mem.byteLength) {
+						rdbuf = mem.readU32((iosBase + 0x38) >>> 0) >>> 0;
+					}
+				}
+				let token = '';
+				let sawEof = false;
+				let reachedEof = false;
+				if (rdbuf >= 0x1000 && rdbuf + 0x34 <= mem.byteLength) {
+					const ignext = mem.readU32((rdbuf + 0x1c) >>> 0) >>> 0;
+					const igcount = mem.readU32((rdbuf + 0x2c) >>> 0) >>> 0;
+					if (
+						ignext >= 0x1000 &&
+						ignext + 4 <= mem.byteLength &&
+						igcount >= 0x1000 &&
+						igcount + 4 <= mem.byteLength
+					) {
+						let gnext = mem.readU32(ignext) >>> 0;
+						let gcount = mem.readI32(igcount);
+						while (gcount > 0 && gnext >= 0x1000 && gnext < mem.byteLength) {
+							const b = mem.readU8(gnext);
+							if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d || b === 0x0b || b === 0x0c) {
+								gnext = (gnext + 1) >>> 0;
+								gcount--;
+							} else {
+								break;
+							}
+						}
+						while (gcount > 0 && token.length < 64 && gnext >= 0x1000 && gnext < mem.byteLength) {
+							const b = mem.readU8(gnext);
+							if (b === 0 || b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d || b === 0x0b || b === 0x0c) {
+								break;
+							}
+							token += String.fromCharCode(b);
+							gnext = (gnext + 1) >>> 0;
+							gcount--;
+						}
+						mem.writeU32(ignext, gnext);
+						mem.writeU32(igcount, Math.max(0, gcount) >>> 0);
+						if (gcount <= 0) reachedEof = true;
+						if (token.length === 0) sawEof = true;
+					}
+				}
+				let ok = false;
+				if (token.length > 0 && outPtr >= 0x1000 && outPtr + 8 <= mem.byteLength) {
+					if (fn.endsWith('@AA_N@Z')) {
+						const lower = token.toLowerCase();
+						if (lower === 'true' || lower === '1') {
+							mem.writeU8(outPtr, 1);
+							ok = true;
+						} else if (lower === 'false' || lower === '0') {
+							mem.writeU8(outPtr, 0);
+							ok = true;
+						}
+					} else if (fn.endsWith('@AAF@Z') || fn.endsWith('@AAG@Z')) {
+						const n = Number.parseInt(token, 10);
+						if (Number.isFinite(n)) {
+							mem.writeU16(outPtr, n & 0xffff);
+							ok = true;
+						}
+					} else if (fn.endsWith('@AAH@Z') || fn.endsWith('@AAI@Z') || fn.endsWith('@AAJ@Z') || fn.endsWith('@AAK@Z')) {
+						const n = Number.parseInt(token, 10);
+						if (Number.isFinite(n)) {
+							mem.writeU32(outPtr, n >>> 0);
+							ok = true;
+						}
+					} else if (fn.endsWith('@AA_J@Z') || fn.endsWith('@AA_K@Z')) {
+						try {
+							const bn = BigInt(token);
+							mem.writeU32(outPtr, Number(bn & 0xffff_ffffn));
+							mem.writeU32((outPtr + 4) >>> 0, Number((bn >> 32n) & 0xffff_ffffn));
+							ok = true;
+						} catch {}
+					} else if (fn.endsWith('@AAM@Z')) {
+						const f = Number.parseFloat(token);
+						if (Number.isFinite(f)) {
+							const buf = new ArrayBuffer(4);
+							new DataView(buf).setFloat32(0, f, true);
+							mem.writeU32(outPtr, new DataView(buf).getUint32(0, true));
+							ok = true;
+						}
+					} else if (fn.endsWith('@AAN@Z')) {
+						const d = Number.parseFloat(token);
+						if (Number.isFinite(d)) {
+							const buf = new ArrayBuffer(8);
+							new DataView(buf).setFloat64(0, d, true);
+							mem.writeU32(outPtr, new DataView(buf).getUint32(0, true));
+							mem.writeU32((outPtr + 4) >>> 0, new DataView(buf).getUint32(4, true));
+							ok = true;
+						}
+					}
+				}
+				if (ok) {
+					if (reachedEof && iosBase >= 0x1000 && iosBase + 0x10 <= mem.byteLength) {
+						const curState = mem.readU32((iosBase + 0x0c) >>> 0);
+						mem.writeU32((iosBase + 0x0c) >>> 0, (curState | 0x01) >>> 0);
+					}
+				} else if (iosBase >= 0x1000 && iosBase + 0x10 <= mem.byteLength) {
+					const curState = mem.readU32((iosBase + 0x0c) >>> 0);
+					mem.writeU32((iosBase + 0x0c) >>> 0, (curState | 0x02 | (sawEof ? 0x01 : 0)) >>> 0);
+				}
+				this.returnStdcall(cpu, self, 1);
 				return true;
 			}
 			case '?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV12@V?$fpos@U_Mbstatet@@@2@@Z': {
@@ -3681,6 +3993,16 @@ export class ModernWin32DllPack {
 				this.returnStdcall(cpu, outPtr, 1);
 				return true;
 			}
+			case '?_Getcoll@_Locinfo@std@@QBE?AU_Collvec@@XZ': {
+				// __thiscall _Collvec _Locinfo::_Getcoll() const (hidden sret arg)
+				const outPtr = this.readArg(cpu, 0);
+				if (outPtr !== 0) {
+					mem.writeU32(outPtr + 0, 0); // _Page = CP_ACP / C locale
+					mem.writeU32(outPtr + 4, 0); // _LocaleName = NULL
+				}
+				this.returnStdcall(cpu, outPtr, 1);
+				return true;
+			}
 			case '?_Getfalse@_Locinfo@std@@QBEPBDXZ': {
 				if (this.falseStrPtr === 0) {
 					this.falseStrPtr = mem.heapAlloc(6, true);
@@ -3721,6 +4043,21 @@ export class ModernWin32DllPack {
 				const strPtr = this.readArg(cpu, 0);
 				if (self !== 0) mem.writeU32(self, strPtr);
 				this.returnStdcall(cpu, self, 1);
+				return true;
+			}
+			case '?c_str@?$_Yarn@D@std@@QBEPBDXZ': {
+				// __thiscall const char *_Yarn<char>::c_str() const
+				const self = cpu.ecx >>> 0;
+				const ptr = self !== 0 ? mem.readU32(self) >>> 0 : 0;
+				if (ptr !== 0) {
+					this.returnStdcall(cpu, ptr, 0);
+				} else {
+					if (this.emptyStrPtr === 0) {
+						this.emptyStrPtr = mem.heapAlloc(1, true);
+						mem.writeU8(this.emptyStrPtr, 0);
+					}
+					this.returnStdcall(cpu, this.emptyStrPtr, 0);
+				}
 				return true;
 			}
 			case '??0?$codecvt@_WDU_Mbstatet@@@std@@QAE@I@Z': {

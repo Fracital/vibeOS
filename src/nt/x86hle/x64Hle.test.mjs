@@ -452,3 +452,219 @@ test('Real Windows 11 x64 PE32+ dwm.exe and Windows 10/7 x86 dwm.exe execute cle
 		assert.ok(res.windowTree.windows.length >= 1, 'Windows 7 dwm.exe should create its Dwm window');
 	}
 });
+
+test('GuestMemory.heapAlloc preserves 16-byte alignment for x64 movdqa after large allocations', () => {
+	const mem = new GuestMemory();
+	mem.initTebPeb64(0x0040_0000, 1234, 5678);
+	const cpu = new X64HleCpu(mem);
+
+	// Odd multiple of 8 (> 4096 bytes) previously knocked heapCursor to +8 mod 16,
+	// making subsequent HeapAlloc returns fault on SSE movdqa [rax], xmm1.
+	const large1 = mem.heapAlloc(0x1008, false);
+	const small = mem.heapAlloc(0x80, false);
+	const large2 = mem.heapAlloc(0x2008, false);
+	assert.equal(large1 & 0xf, 0);
+	assert.equal(small & 0xf, 0);
+	assert.equal(large2 & 0xf, 0);
+
+	// Split a freed large block with another odd multiple of 8 and check the remainder.
+	mem.heapFree(large2);
+	const splitA = mem.heapAlloc(0x1008, false);
+	const splitB = mem.heapAlloc(0x1000, false);
+	assert.equal(splitA & 0xf, 0);
+	assert.equal(splitB & 0xf, 0);
+
+	// Fill target buffer with non-zero bytes, then execute pxor xmm1, xmm1; movdqa [rax], xmm1; int3.
+	mem.writeBytes(small, new Uint8Array(16).fill(0xaa));
+	const codeAddr = 0x0040_1000;
+	mem.ensureCapacity(0x0041_0000);
+	mem.writeBytes(codeAddr, new Uint8Array([0x66, 0x0f, 0xef, 0xc9, 0x66, 0x0f, 0x7f, 0x08, 0xcc]));
+	cpu.rax = BigInt(small);
+	cpu.rip = BigInt(codeAddr);
+
+	let hitInt3 = false;
+	for (let i = 0; i < 10; i++) {
+		const res = cpu.step();
+		if (res.kind === 'int3') {
+			hitInt3 = true;
+			break;
+		}
+	}
+	assert.equal(hitInt3, true);
+	assert.deepEqual(Array.from(mem.readBytes(small, 16)), new Array(16).fill(0));
+});
+
+test('x64 OUTSD/OUTSW (0x6F) faults with #GP(0) when CPL > IOPL without IOPB and completes when IOPL permits', () => {
+	const mem = new GuestMemory();
+	mem.initTebPeb64(0x0040_0000, 1234, 5678);
+	const cpu = new X64HleCpu(mem);
+
+	const codeAddr = 0x0040_1000;
+	const dataAddr = 0x0040_1100;
+	mem.ensureCapacity(0x0041_0000);
+	mem.writeU32(dataAddr, 0x1234_5678);
+	// outsd (6f), outsw (66 6f), int3 (cc)
+	mem.writeBytes(codeAddr, new Uint8Array([0x6f, 0x66, 0x6f, 0xcc]));
+
+	// Privileged user-mode case: CPL=3, IOPL=0, no TSS I/O bitmap -> #GP(0).
+	cpu.engine.cpl = 3;
+	cpu.rflags = 0x202n;
+	cpu.rsi = BigInt(dataAddr);
+	cpu.rdx = 0x80n;
+	cpu.rip = BigInt(codeAddr);
+	assert.throws(
+		() => cpu.step(),
+		(err) => err && err.name === 'X64Fault' && err.vector === 13 && err.errorCode === 0,
+	);
+
+	// Permitted case: IOPL=3 allows OUTSD (advances RSI by 4) and 16-bit OUTSW (advances RSI by 2).
+	cpu.rflags = 0x3202n;
+	cpu.rsi = BigInt(dataAddr);
+	cpu.rdx = 0x80n;
+	cpu.rip = BigInt(codeAddr);
+	assert.equal(cpu.step().kind, 'ok');
+	assert.equal(cpu.rsi, BigInt(dataAddr + 4));
+	assert.equal(cpu.step().kind, 'ok');
+	assert.equal(cpu.rsi, BigInt(dataAddr + 6));
+	assert.equal(cpu.step().kind, 'int3');
+});
+
+test('E2E: x64 INT 3 dispatches EXCEPTION_BREAKPOINT to AddVectoredExceptionHandler and resumes execution', async () => {
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({
+		kernel,
+		commandLine: 'C:\\veh_bp_test.exe',
+		enableJit: false,
+	});
+
+	const imports = [
+		{
+			dll: 'kernel32.dll',
+			funcs: ['AddVectoredExceptionHandler', 'RemoveVectoredExceptionHandler', 'ExitProcess'],
+		},
+	];
+	const rdataPayload = new Uint8Array(0x10); // +0x00: observed ExceptionCode, +0x08: observed ExceptionAddress
+	const probe = buildPe64({ imports, rdataPayload });
+	const addRva = probe.iatSlots.get('kernel32.dll!AddVectoredExceptionHandler');
+	const remRva = probe.iatSlots.get('kernel32.dll!RemoveVectoredExceptionHandler');
+	const exitRva = probe.iatSlots.get('kernel32.dll!ExitProcess');
+	const textRva = probe.textRva;
+	const obsCodeRva = probe.rdataRva;
+	const obsAddrRva = probe.rdataRva + 0x08;
+
+	const code = new Uint8Array(0x100);
+	const dv = new DataView(code.buffer);
+	let o = 0;
+	const emit = (...bs) => { for (const b of bs) code[o++] = b; };
+	const emitRel = (targetRva) => {
+		dv.setInt32(o, targetRva - (textRva + o + 4), true);
+		o += 4;
+	};
+
+	// Entry (textRva): register VEH handler, trigger INT 3 (handled -> sets rax=0x1337, rip+=1),
+	// remove VEH handler, exit with rax.
+	emit(0x48, 0x83, 0xec, 0x28);                   // sub rsp, 0x28
+	emit(0xb9, 0x01, 0x00, 0x00, 0x00);             // mov ecx, 1 (First = TRUE)
+	emit(0x48, 0x8d, 0x15); emitRel(textRva + 0x80);// lea rdx, [rip + veh]
+	emit(0xff, 0x15); emitRel(addRva);              // call [rip + AddVectoredExceptionHandler]
+	emit(0x49, 0x89, 0xc4);                         // mov r12, rax
+	const int3Rva = textRva + o;
+	emit(0xcc);                                     // int3
+	emit(0x4c, 0x89, 0xe1);                         // mov rcx, r12
+	emit(0x49, 0x89, 0xc5);                         // mov r13, rax
+	emit(0xff, 0x15); emitRel(remRva);              // call [rip + RemoveVectoredExceptionHandler]
+	emit(0x4c, 0x89, 0xe9);                         // mov rcx, r13
+	emit(0xff, 0x15); emitRel(exitRva);             // call [rip + ExitProcess]
+	emit(0xc3);
+
+	// VEH handler (textRva + 0x80): record ExceptionCode & ExceptionAddress, bump Rip by 1, set Rax=0x1337, return -1.
+	o = 0x80;
+	emit(0x4c, 0x8b, 0x01);                         // mov r8, [rcx + 0x00] (ExceptionRecord)
+	emit(0x4c, 0x8b, 0x49, 0x08);                   // mov r9, [rcx + 0x08] (ContextRecord)
+	emit(0x41, 0x8b, 0x00);                         // mov eax, [r8 + 0x00] (ExceptionCode)
+	emit(0x89, 0x05); emitRel(obsCodeRva);          // mov [rip + obs_code], eax
+	emit(0x4d, 0x8b, 0x50, 0x10);                   // mov r10, [r8 + 0x10] (ExceptionAddress)
+	emit(0x4c, 0x89, 0x15); emitRel(obsAddrRva);    // mov [rip + obs_addr], r10
+	emit(0x49, 0x83, 0x81, 0xf8, 0x00, 0x00, 0x00, 0x01); // add qword [r9 + 0xf8], 1 (Rip += 1)
+	emit(0x49, 0xc7, 0x81, 0x78, 0x00, 0x00, 0x00, 0x37, 0x13, 0x00, 0x00); // mov qword [r9 + 0x78], 0x1337
+	emit(0xb8, 0xff, 0xff, 0xff, 0xff);             // mov eax, -1 (EXCEPTION_CONTINUE_EXECUTION)
+	emit(0xc3);                                     // ret
+
+	const { bytes } = buildPe64({ imports, code, rdataPayload });
+	const loaded = runner.loadExe('veh_bp_test.exe', bytes);
+	const res = await runner.runLoaded(5_000);
+	assert.equal(res.exited, true);
+	assert.equal(res.exitCode, 0x1337);
+	assert.equal(runner.mem.readU32(loaded.loadBase + obsCodeRva), 0x8000_0003);
+	assert.equal(runner.mem.readU64(loaded.loadBase + obsAddrRva), BigInt(loaded.loadBase + int3Rva));
+});
+
+test('PEB64->Ldr populates InLoadOrder/InMemoryOrder/InInitializationOrder lists and x64 callback return address is readable', async () => {
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({
+		kernel,
+		commandLine: 'C:\\ldr_check.exe',
+		enableJit: false,
+	});
+
+	// Entry reads return address from [rsp], reads [ret - 0x128] (must not OOB fault),
+	// reads PEB64->Ldr->InLoadOrderModuleList.Flink, stores DllBase into rdata[0], returns 1.
+	const rdataPayload = new Uint8Array(0x10);
+	const probe = buildPe64({
+		imports: [{ dll: 'kernel32.dll', funcs: ['ExitProcess'] }],
+		rdataPayload,
+	});
+	const exitRva = probe.iatSlots.get('kernel32.dll!ExitProcess');
+	const textRva = probe.textRva;
+	const outBaseRva = probe.rdataRva;
+	const outProbeRva = probe.rdataRva + 8;
+
+	const code = new Uint8Array(0x80);
+	const dv = new DataView(code.buffer);
+	let o = 0;
+	const emit = (...bs) => { for (const b of bs) code[o++] = b; };
+	const emitRel = (targetRva) => {
+		dv.setInt32(o, targetRva - (textRva + o + 4), true);
+		o += 4;
+	};
+	// Callback target at textRva + 0x40: reads [rsp], then [ret - 0x128], saves to outProbeRva, returns 7.
+	emit(0x48, 0x83, 0xec, 0x28);                   // sub rsp, 0x28
+	emit(0x65, 0x48, 0x8b, 0x04, 0x25, 0x60, 0x00, 0x00, 0x00); // mov rax, gs:[0x60] (PEB64)
+	emit(0x48, 0x8b, 0x40, 0x18);                   // mov rax, [rax + 0x18] (Ldr)
+	emit(0x48, 0x8b, 0x40, 0x10);                   // mov rax, [rax + 0x10] (InLoadOrderModuleList.Flink)
+	emit(0x48, 0x8b, 0x40, 0x30);                   // mov rax, [rax + 0x30] (DllBase)
+	emit(0x48, 0x89, 0x05); emitRel(outBaseRva);    // mov [rip + outBase], rax
+	emit(0xb9, 0x00, 0x00, 0x00, 0x00);             // mov ecx, 0
+	emit(0xff, 0x15); emitRel(exitRva);             // call [rip + ExitProcess]
+
+	o = 0x40;
+	emit(0x4c, 0x8b, 0x14, 0x24);                   // mov r10, [rsp]
+	emit(0x4d, 0x8b, 0x92, 0xd8, 0xfe, 0xff, 0xff); // mov r10, [r10 - 0x128]
+	emit(0x4c, 0x89, 0x15); emitRel(outProbeRva);   // mov [rip + outProbe], r10
+	emit(0xb8, 0x07, 0x00, 0x00, 0x00);             // mov eax, 7
+	emit(0xc3);                                     // ret
+
+	const { bytes } = buildPe64({
+		imports: [{ dll: 'kernel32.dll', funcs: ['ExitProcess'] }],
+		code,
+		rdataPayload,
+	});
+	const loaded = runner.loadExe('ldr_check.exe', bytes);
+
+	const ldrAddr = Number(runner.mem.readU64(PEB_ADDR + 0x18));
+	assert.equal(ldrAddr, PEB_ADDR + 0x400);
+	const firstLoad = Number(runner.mem.readU64(ldrAddr + 0x10));
+	assert.notEqual(firstLoad, ldrAddr + 0x10);
+	assert.equal(runner.mem.readU64(firstLoad + 0x30), BigInt(loaded.loadBase));
+
+	const cbRet = await runner.x64Cpu.callGuestX64Async(loaded.loadBase + textRva + 0x40, []);
+	assert.equal(cbRet, 7);
+	assert.equal(runner.mem.readU64(loaded.loadBase + outProbeRva), 0x9090_9090_9090_9090n);
+
+	const res = await runner.runLoaded(5_000);
+	assert.equal(res.exited, true);
+	assert.equal(res.exitCode, 0);
+	assert.equal(runner.mem.readU64(loaded.loadBase + outBaseRva), BigInt(loaded.loadBase));
+});

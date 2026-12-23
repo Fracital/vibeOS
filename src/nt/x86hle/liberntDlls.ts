@@ -5052,12 +5052,8 @@ export class LiberNtDllPack {
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
 		const resolved =
-			fn === 'Ordinal#2' ? 'SysAllocString' :
 			fn === 'Ordinal#4' ? 'SysAllocStringLen' :
-			fn === 'Ordinal#6' ? 'SysFreeString' :
 			fn === 'Ordinal#7' ? 'SysStringLen' :
-			fn === 'Ordinal#8' ? 'VariantInit' :
-			fn === 'Ordinal#9' ? 'VariantClear' :
 			fn === 'Ordinal#10' ? 'VariantCopy' :
 			fn === 'Ordinal#12' ? 'VariantChangeType' :
 			fn === 'Ordinal#149' ? 'SysStringByteLen' :
@@ -5178,17 +5174,6 @@ export class LiberNtDllPack {
 				returnStdcall(cpu, 0x8000_4001, 1); // E_NOTIMPL
 				return true;
 			}
-			case 'SysAllocString': {
-				const psz = readArg(cpu, 0);
-				if (psz === 0) {
-					returnStdcall(cpu, 0, 1);
-					return true;
-				}
-				const len = mem.readWString(psz).length;
-				returnStdcall(cpu, this.allocBstrLen(mem, psz, len), 1);
-				return true;
-			}
-
 			case 'SysAllocStringLen': {
 				const psz = readArg(cpu, 0);
 				const cch = readArg(cpu, 1);
@@ -5212,12 +5197,6 @@ export class LiberNtDllPack {
 				return true;
 			}
 
-			case 'SysFreeString': {
-				this.freeBstr(mem, readArg(cpu, 0));
-				returnStdcall(cpu, 0, 1);
-				return true;
-			}
-
 			case 'SysStringLen': {
 				const bstr = readArg(cpu, 0);
 				const len = bstr !== 0 && bstr >= 4 ? (mem.readU32((bstr - 4) >>> 0) >>> 1) : 0;
@@ -5229,30 +5208,6 @@ export class LiberNtDllPack {
 				const bstr = readArg(cpu, 0);
 				const len = bstr !== 0 && bstr >= 4 ? mem.readU32((bstr - 4) >>> 0) : 0;
 				returnStdcall(cpu, len, 1);
-				return true;
-			}
-
-			case 'VariantInit': {
-				const pvarg = readArg(cpu, 0);
-				if (pvarg !== 0) mem.zero(pvarg, 16);
-				returnStdcall(cpu, 0, 1);
-				return true;
-			}
-
-			case 'VariantClear': {
-				const pvarg = readArg(cpu, 0);
-				if (pvarg === 0) {
-					returnStdcall(cpu, E_INVALIDARG, 1);
-					return true;
-				}
-				const vt = mem.readU16(pvarg);
-				if (vt === 8) {
-					// VT_BSTR
-					const bstr = mem.readU32(pvarg + 8);
-					this.freeBstr(mem, bstr);
-				}
-				mem.zero(pvarg, 16);
-				returnStdcall(cpu, S_OK, 1);
 				return true;
 			}
 
@@ -5319,17 +5274,6 @@ export class LiberNtDllPack {
 					mem.writeU32(dstOff + 4, mem.readU32(srcOff + 4));
 				}
 				returnStdcall(cpu, psa, 3);
-				return true;
-			}
-
-			case 'SafeArrayDestroy': {
-				const psa = readArg(cpu, 0);
-				if (psa !== 0) {
-					const pvData = mem.readU32(psa + 12);
-					if (pvData !== 0) mem.heapFree(pvData);
-					mem.heapFree(psa);
-				}
-				returnStdcall(cpu, S_OK, 1);
 				return true;
 			}
 

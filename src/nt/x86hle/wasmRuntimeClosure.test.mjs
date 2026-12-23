@@ -26,13 +26,21 @@ const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const wasmDirUrl = new URL('../../../public/vibedos-wasm/', import.meta.url);
 const manifestDiskPath = fileURLToPath(new URL('manifest.json', wasmDirUrl));
 
-const wasmBytes = {
-	'/vibedos-wasm/vibe-ddraw.wasm': readFileSync(fileURLToPath(new URL('vibe-ddraw.wasm', wasmDirUrl))),
-	'/vibedos-wasm/vibe-gdi.wasm': readFileSync(fileURLToPath(new URL('vibe-gdi.wasm', wasmDirUrl))),
-	'/vibedos-wasm/vibe-gfx.wasm': readFileSync(fileURLToPath(new URL('vibe-gfx.wasm', wasmDirUrl))),
-	'/vibedos-wasm/vibe-crt-num.wasm': readFileSync(fileURLToPath(new URL('vibe-crt-num.wasm', wasmDirUrl))),
-	'/vibedos-wasm/vibe-explorer.wasm': readFileSync(fileURLToPath(new URL('vibe-explorer.wasm', wasmDirUrl))),
-};
+const OS_WASM_KEYS = Object.keys(osWasmInit.OS_WASM_PATHS).filter((k) => k !== 'explorer');
+const ALL_TRUE_STATUS = Object.fromEntries(OS_WASM_KEYS.map((k) => [k, true]));
+const CORE_WASM_PATHS = [
+	'/vibedos-wasm/vibe-ddraw.wasm',
+	'/vibedos-wasm/vibe-gdi.wasm',
+	'/vibedos-wasm/vibe-gfx.wasm',
+	'/vibedos-wasm/vibe-crt-num.wasm',
+];
+
+const wasmBytes = Object.fromEntries(
+	Object.values(osWasmInit.OS_WASM_PATHS).map((urlPath) => {
+		const file = urlPath.replace(/^\/vibedos-wasm\//, '');
+		return [urlPath, readFileSync(fileURLToPath(new URL(file, wasmDirUrl)))];
+	}),
+);
 
 function sha12(buf) {
 	return createHash('sha256').update(buf).digest('hex').slice(0, 12);
@@ -206,35 +214,28 @@ test('initOsWasmModules fetches hashed ?h=<hash> URLs from manifest', async () =
 	const seen = [];
 	await withMockFetch(makeManifestAndWasmFetch(manifest, seen), async () => {
 		const res = await osWasmInit.initOsWasmModules();
-		assert.deepEqual(res, { ddraw: true, gdi: true, gfx: true, crtNum: true });
+		assert.deepEqual(res, ALL_TRUE_STATUS);
 	});
 	assert.equal(seen[0], '/vibedos-wasm/manifest.json');
-	for (const key of [
-		'/vibedos-wasm/vibe-ddraw.wasm',
-		'/vibedos-wasm/vibe-gdi.wasm',
-		'/vibedos-wasm/vibe-gfx.wasm',
-		'/vibedos-wasm/vibe-crt-num.wasm',
-	]) {
-		assert.ok(seen.includes(`${key}?h=${manifest[key]}`), `expected hashed fetch for ${key}, got ${seen.join(', ')}`);
+	for (const key of OS_WASM_KEYS) {
+		const urlPath = osWasmInit.OS_WASM_PATHS[key];
+		assert.ok(seen.includes(`${urlPath}?h=${manifest[urlPath]}`), `expected hashed fetch for ${urlPath}, got ${seen.join(', ')}`);
 	}
 });
 
 test('initOsWasmModules skips manifest fetch when all explicit urls are supplied', async () => {
 	resetAll();
 	const seen = [];
+	const explicitUrls = Object.fromEntries(OS_WASM_KEYS.map((k) => [k, osWasmInit.OS_WASM_PATHS[k]]));
 	await withMockFetch(makeManifestAndWasmFetch({}, seen), async () => {
-		const res = await osWasmInit.initOsWasmModules({
-			urls: {
-				ddraw: '/vibedos-wasm/vibe-ddraw.wasm',
-				gdi: '/vibedos-wasm/vibe-gdi.wasm',
-				gfx: '/vibedos-wasm/vibe-gfx.wasm',
-				crtNum: '/vibedos-wasm/vibe-crt-num.wasm',
-			},
-		});
-		assert.deepEqual(res, { ddraw: true, gdi: true, gfx: true, crtNum: true });
+		const res = await osWasmInit.initOsWasmModules({ urls: explicitUrls });
+		assert.deepEqual(res, ALL_TRUE_STATUS);
 	});
 	assert.equal(seen.includes('/vibedos-wasm/manifest.json'), false);
-	assert.equal(seen.length, 4);
+	assert.ok(seen.length >= CORE_WASM_PATHS.length && seen.length <= OS_WASM_KEYS.length);
+	for (const urlPath of CORE_WASM_PATHS) {
+		assert.ok(seen.includes(urlPath), `expected direct unhashed fetch for ${urlPath}, got ${seen.join(', ')}`);
+	}
 });
 
 test('ensureOsWasmModulesInitialized deduplicates concurrent callers into one fetch wave', async () => {
@@ -247,11 +248,16 @@ test('ensureOsWasmModulesInitialized deduplicates concurrent callers into one fe
 			osWasmInit.ensureOsWasmModulesInitialized(),
 			osWasmInit.ensureOsWasmModulesInitialized(),
 		]);
-		assert.deepEqual(a, { ddraw: true, gdi: true, gfx: true, crtNum: true });
+		assert.deepEqual(a, ALL_TRUE_STATUS);
 		assert.deepEqual(b, a);
 		assert.deepEqual(c, a);
 	});
-	assert.equal(seen.length, 5);
+	assert.equal(seen.filter((u) => u === '/vibedos-wasm/manifest.json').length, 1);
+	assert.equal(new Set(seen).size, seen.length, `expected no duplicate URLs in a single wave, got ${seen.join(', ')}`);
+	assert.ok(seen.length >= 1 + CORE_WASM_PATHS.length && seen.length <= 1 + OS_WASM_KEYS.length);
+	for (const urlPath of CORE_WASM_PATHS) {
+		assert.ok(seen.includes(`${urlPath}?h=${manifest[urlPath]}`), `expected hashed fetch for ${urlPath}, got ${seen.join(', ')}`);
+	}
 });
 
 test('warmExplorerWasm preloads vibe-explorer.wasm using hashed manifest URL', async () => {

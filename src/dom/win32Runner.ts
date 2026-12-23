@@ -1,7 +1,7 @@
 import type { DesktopAPI, DesktopWindow } from './types';
 import { iconUrl } from './types';
 import { openVibeosApp } from './appRegistry';
-import { stompFetch } from './browser';
+import { getStompController, stompFetch } from './browser';
 import { getKernel } from './kernel';
 import {
 	recordWin32NetworkTransfer,
@@ -31,6 +31,7 @@ import {
 } from '../nt/appPackageManager';
 import { getPeStubRegistry } from '../nt/peStubPack';
 import { fetchWithAppBundle, loadAppBundleIndex, openAppBundle } from '../nt/appBundles';
+import { defaultChunkedBundleResolver, matchChunkedBundleUrl, resolveChunkedBundleAsset } from './chunkedAppBundle';
 import { defaultAotWasmLoader } from '../nt/x86hle/aotWasmLoader';
 import { resetExplorerDllState } from '../nt/x86hle/explorerDlls';
 import {
@@ -42,7 +43,38 @@ import {
 	type DecodedAppSnapshot,
 } from '../nt/x86hle/appSnapshot';
 import { ensureOsWasmModulesInitialized } from '../nt/x86hle/osWasmInit';
-import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
+import { getInteractiveBootConfig, X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
+import {
+	deliverRobloxStudioAuthCallback,
+	onRobloxTestModeLaunch,
+	type RobloxStudioTestModeLaunchEvent,
+} from '../nt/x86hle/robloxAuthPipe';
+import {
+	computeOverlayRect,
+	RobloxViewportBridge,
+	STUDIO_GRAPHICS_MODE_NO_GRAPHICS,
+	STUDIO_VIEWPORT_SCHEMA_VERSION,
+	type OverlayCanvasRect,
+	type QOgreWidgetRect,
+	type RobloxViewportBridgeOptions,
+} from '../nt/x86hle/robloxViewportBridge';
+import {
+	buildStudioMimePayload,
+	mapCanvasPointerToQogre,
+	ToolboxDragController,
+	translateKeyEvent,
+	translatePointerEvent,
+	translateWheelEvent,
+	type DomKeyEventLike,
+	type DomPointerEventLike,
+	type DomWheelEventLike,
+	type QogreKeyDispatch,
+	type QogrePointerDispatch,
+	type QogreWheelDispatch,
+	type StudioAssetKind,
+	type ToolboxDragSnapshot,
+	type ToolboxDropDispatch,
+} from '../nt/x86hle/robloxToolboxDnd';
 
 // Single main-thread factory choke point for X86HleKernel: ensures default-on OS
 // WASM modules (ddraw, gdi, gfx, crt-num) are initialized and installed before any
@@ -52,6 +84,159 @@ async function createMainThreadHleKernel(
 ): Promise<X86HleKernel> {
 	await ensureOsWasmModulesInitialized();
 	return new X86HleKernel(options);
+}
+
+interface MountedWin32WebView2Host {
+	adapter: WebView2HostAdapter;
+	dispose: () => void;
+}
+
+function createWin32WebView2Host(
+	stage: HTMLElement,
+	callbacks: Pick<
+		StompWebView2HostOptions,
+		'onNavigationStarting' | 'onNavigationCompleted' | 'onWebMessageFromPage' | 'onLaunchingExternalUriScheme'
+	> = {},
+): MountedWin32WebView2Host {
+	const activeControllers = new Set<number>();
+	const baseAdapter = createStompWebView2Host({
+		getHostContainer: (hwnd) => {
+			if (!stage.isConnected) return null;
+			const inStage =
+				stage.querySelector<HTMLElement>(`[data-hwnd="${hwnd}"] > .w32-client`) ??
+				stage.querySelector<HTMLElement>(`[data-hwnd="${hwnd}"]`);
+			if (inStage) return inStage;
+			const doc = stage.ownerDocument;
+			const inDoc =
+				doc?.querySelector<HTMLElement>(`[data-hwnd="${hwnd}"] > .w32-client`) ??
+				doc?.querySelector<HTMLElement>(`[data-hwnd="${hwnd}"]`);
+			return inDoc ?? stage;
+		},
+		stompProxyUrl: (url) => (/^https?:\/\//i.test(url) ? `/stomp/service/${encodeURIComponent(url)}` : url),
+		createStompFrame: (iframe) =>
+			getStompController()
+				.then((ctrl) => ctrl.createFrame(iframe))
+				.catch(() => null),
+		...callbacks,
+	});
+	const adapter: WebView2HostAdapter = {
+		...baseAdapter,
+		createSurface(controllerId, hwnd, bounds, visible) {
+			activeControllers.add(controllerId);
+			baseAdapter.createSurface(controllerId, hwnd, bounds, visible);
+		},
+		close(controllerId) {
+			activeControllers.delete(controllerId);
+			baseAdapter.close(controllerId);
+		},
+	};
+	return {
+		adapter,
+		dispose: () => {
+			for (const id of [...activeControllers]) {
+				baseAdapter.close(id);
+			}
+			activeControllers.clear();
+		},
+	};
+}
+
+interface WorkerWebView2Message {
+	type: 'webview2';
+	op: string;
+	controllerId: number;
+	hwnd?: number;
+	bounds?: WebView2Rect;
+	visible?: boolean;
+	zoomFactor?: number;
+	color?: WebView2Color;
+	url?: string;
+	virtualHosts?: Array<[string, VirtualHostMapping]>;
+	html?: string;
+	script?: string;
+	scriptId?: string;
+	requestId?: number;
+	message?: string;
+	isJson?: boolean;
+	hostName?: string;
+	folderPath?: string;
+	accessKind?: number;
+}
+
+function dispatchWorkerWebView2Message(
+	adapter: WebView2HostAdapter,
+	msg: WorkerWebView2Message,
+	onExecuteScriptResult?: (controllerId: number, requestId: number, resultJson: string) => void,
+): void {
+	const cid = msg.controllerId;
+	switch (msg.op) {
+		case 'createSurface':
+			if (msg.bounds) adapter.createSurface(cid, msg.hwnd ?? 0, msg.bounds, msg.visible ?? true);
+			return;
+		case 'updateBounds':
+			if (msg.bounds) adapter.updateBounds(cid, msg.bounds, msg.zoomFactor ?? 1);
+			return;
+		case 'setVisible':
+			adapter.setVisible(cid, msg.visible ?? true);
+			return;
+		case 'setBackgroundColor':
+			if (msg.color) adapter.setBackgroundColor?.(cid, msg.color);
+			return;
+		case 'navigate':
+			adapter.navigate(cid, msg.url ?? 'about:blank', new Map(msg.virtualHosts ?? []));
+			return;
+		case 'navigateToString':
+			adapter.navigateToString(cid, msg.html ?? '');
+			return;
+		case 'reload':
+			adapter.reload(cid);
+			return;
+		case 'stop':
+			adapter.stop(cid);
+			return;
+		case 'goBack':
+			adapter.goBack?.(cid);
+			return;
+		case 'goForward':
+			adapter.goForward?.(cid);
+			return;
+		case 'executeScript': {
+			const script = msg.script ?? '';
+			const reqId = msg.requestId;
+			if (reqId !== undefined && onExecuteScriptResult) {
+				if (adapter.executeScriptAsync) {
+					void adapter.executeScriptAsync(cid, script).then(
+						(resultJson) => onExecuteScriptResult(cid, reqId, resultJson),
+						() => onExecuteScriptResult(cid, reqId, 'null'),
+					);
+				} else {
+					const resultJson = adapter.executeScript(cid, script);
+					onExecuteScriptResult(cid, reqId, resultJson);
+				}
+			} else {
+				adapter.executeScript(cid, script);
+			}
+			return;
+		}
+		case 'addDocumentCreatedScript':
+			adapter.addDocumentCreatedScript(cid, msg.scriptId ?? '', msg.script ?? '');
+			return;
+		case 'removeDocumentCreatedScript':
+			adapter.removeDocumentCreatedScript(cid, msg.scriptId ?? '');
+			return;
+		case 'postWebMessage':
+			adapter.postWebMessage(cid, msg.message ?? '', msg.isJson !== false);
+			return;
+		case 'setVirtualHostMapping':
+			adapter.setVirtualHostMapping?.(cid, msg.hostName ?? '', msg.folderPath ?? '', msg.accessKind ?? 0);
+			return;
+		case 'clearVirtualHostMapping':
+			adapter.clearVirtualHostMapping?.(cid, msg.hostName ?? '');
+			return;
+		case 'close':
+			adapter.close(cid);
+			return;
+	}
 }
 import {
 	getWinXpMessageBoxIconUrl,
@@ -88,6 +273,14 @@ import {
 	type Win32WindowTreeSnapshot,
 } from '../nt/x86hle/win32Hle';
 import { createFetchWinNetTransport } from '../nt/x86hle/winNet';
+import {
+	createStompWebView2Host,
+	type StompWebView2HostOptions,
+	type VirtualHostMapping,
+	type WebView2Color,
+	type WebView2HostAdapter,
+	type WebView2Rect,
+} from '../nt/x86hle/webview2';
 import {
 	CAMPBELL_PALETTE_16,
 	VGA_PALETTE_16,
@@ -147,12 +340,31 @@ export interface BundledWin32AppExtraFile {
 	name: string;
 }
 
+export interface BundledWin32AppExtraDir {
+	url: string;
+	name: string;
+}
+
+interface MemoizedExtraDirEntry {
+	url: string;
+	name: string;
+	nameLower: string;
+}
+
+// Memoize expanded extraDirs listings per loaded manifest object and
+// (bundleBaseUrl, urlWithSlash, dirFilePrefixLower, namePrefix) so relaunches
+// skip rescanning manifest.files while automatically invalidating if a new
+// manifest is fetched.
+const extraDirListingCache = new WeakMap<object, Map<string, readonly MemoizedExtraDirEntry[]>>();
+
 export interface BundledWin32AppSpec {
 	id: string;
 	title: string;
 	exeUrl: string;
 	exeName: string;
+	manifestUrl?: string;
 	extraFiles?: readonly BundledWin32AppExtraFile[];
+	extraDirs?: readonly BundledWin32AppExtraDir[];
 	args?: readonly string[];
 	cwd?: string;
 	icon?: string;
@@ -1151,6 +1363,75 @@ function explorerFolderToPrefixPath(profile: Win32CompatProfile, winPath: string
 	return `${root}/drive_${m[1].toLowerCase()}${rest ? `/${rest}` : ''}`;
 }
 
+export interface ActiveWin32AppInstance {
+	readonly appId: string;
+	focus(): void;
+	// Returns true only when the URI was actually delivered to the running guest process.
+	deliverProtocolUri?: (uri: string) => boolean;
+}
+
+const activeWin32AppInstances = new Map<string, Set<ActiveWin32AppInstance>>();
+
+export function registerActiveWin32AppInstance(instance: ActiveWin32AppInstance): () => void {
+	let bucket = activeWin32AppInstances.get(instance.appId);
+	if (!bucket) {
+		bucket = new Set();
+		activeWin32AppInstances.set(instance.appId, bucket);
+	}
+	bucket.add(instance);
+	return () => {
+		const cur = activeWin32AppInstances.get(instance.appId);
+		if (!cur) return;
+		cur.delete(instance);
+		if (cur.size === 0) activeWin32AppInstances.delete(instance.appId);
+	};
+}
+
+export function matchWin32ProtocolApp(
+	rawCommand: string,
+): { appId: 'roblox-studio' | 'roblox-player'; uri: string } | null {
+	const trimmed = rawCommand.trim();
+	if (!trimmed) return null;
+	const unquoted =
+		trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+			? trimmed.slice(1, -1).trim()
+			: trimmed;
+	if (/^roblox-studio-auth:\/+/i.test(unquoted) || /^roblox-studio:\/+/i.test(unquoted)) {
+		return { appId: 'roblox-studio', uri: unquoted };
+	}
+	if (/^roblox-player:\/+/i.test(unquoted)) {
+		return { appId: 'roblox-player', uri: unquoted };
+	}
+	return null;
+}
+
+export function dispatchWin32ProtocolUri(
+	rawCommand: string,
+	openApp: (appId: string, args: readonly string[]) => boolean = openVibeosApp,
+): boolean {
+	const match = matchWin32ProtocolApp(rawCommand);
+	if (!match) return false;
+	const running = activeWin32AppInstances.get(match.appId);
+	if (running && running.size > 0) {
+		const instances = [...running];
+		for (let i = instances.length - 1; i >= 0; i--) {
+			const inst = instances[i];
+			if (inst.deliverProtocolUri && inst.deliverProtocolUri(match.uri)) {
+				inst.focus();
+				return true;
+			}
+		}
+		// Avoid spawning a duplicate process that does not hold the running instance's PKCE state.
+		instances[instances.length - 1].focus();
+		console.warn(
+			'[win32] cannot deliver protocol URI to running %s: no cross-process QLocalServer/named-pipe IPC handler is wired yet',
+			match.appId,
+		);
+		return false;
+	}
+	return openApp(match.appId, [match.uri]);
+}
+
 export function launchWin32Command(
 	api: DesktopAPI,
 	rawCommand: string,
@@ -1167,11 +1448,9 @@ export function launchWin32Command(
 		api.openBrowser(unquoted);
 		return true;
 	}
-	if (/^roblox-studio-auth:\/\//i.test(unquoted) || /^roblox-studio:\/\//i.test(unquoted)) {
-		return openVibeosApp('roblox-studio', [unquoted]);
-	}
-	if (/^roblox-player:\/\//i.test(unquoted)) {
-		return openVibeosApp('roblox-player', [unquoted]);
+	const protocolMatch = matchWin32ProtocolApp(unquoted);
+	if (protocolMatch) {
+		return dispatchWin32ProtocolUri(unquoted);
 	}
 	if (/^ms-settings:/i.test(unquoted)) {
 		return openVibeosApp('settings-manager') || openVibeosApp('settings');
@@ -3821,9 +4100,431 @@ interface Win32WorkerSessionContext {
 
 // A GUI program in its own worker (src/dom/win32SessionWorker.ts): one core per program,
 // so a busy guest never stalls the desktop. The exit rules match the page-thread path.
+export function buildRobloxTestModeClientUrl(event: RobloxStudioTestModeLaunchEvent): string {
+	const rawBase = (event.baseUrl ?? 'https://roblox.in.net').replace(/\/+$/, '');
+	const url = new URL(`${rawBase}/play`);
+	url.searchParams.set('FFlagDebugLocalRccServerConnection', 'True');
+	url.searchParams.set('parentSessionGuid', event.parentSessionGuid);
+	url.searchParams.set('instanceId', event.instanceId);
+	url.searchParams.set('port', String(event.port ?? 53640));
+	if (event.localPlaceFile) {
+		url.searchParams.set('localPlaceFile', event.localPlaceFile);
+	}
+	if (event.task) {
+		url.searchParams.set('task', event.task);
+	}
+	if (event.channel) {
+		url.searchParams.set('channel', event.channel);
+	}
+	return url.toString();
+}
+
+interface ActiveRobloxTestModeSession {
+	instanceId: string;
+	baseUrl: string;
+	clientWindow: DesktopWindow;
+	stop: () => void;
+}
+
+function startRobloxTestModeSession(
+	api: DesktopAPI,
+	event: RobloxStudioTestModeLaunchEvent,
+	icon: string,
+	onStopped: (instanceId: string) => void,
+): ActiveRobloxTestModeSession {
+	const baseUrl = (event.baseUrl ?? 'https://roblox.in.net').replace(/\/+$/, '');
+	const clientUrl = buildRobloxTestModeClientUrl(event);
+	let stopped = false;
+
+	// Notify local-rcc-ext on the configured Roblox host to bind a real server instance
+	// for Studio's temp .rbxl file before the WebClient.wasm window connects.
+	void stompFetch(`${baseUrl}/api/local-rcc/start`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({
+			instanceId: event.instanceId,
+			parentSessionGuid: event.parentSessionGuid,
+			port: event.port ?? 53640,
+			task: event.task,
+			channel: event.channel,
+			localPlaceFile: event.localPlaceFile,
+			FFlagDebugLocalRccServerConnection: true,
+		}),
+	}).catch((err) => {
+		console.warn('[roblox-test-mode] local-rcc-ext start request failed:', err);
+	});
+
+	const title = event.task
+		? `Roblox Test Mode (${event.task})`
+		: 'Roblox Test Mode';
+	const clientWindow = resolveWin32HostApi(api).openWebApp(title, clientUrl, icon, 1080, 720);
+
+	const stop = (): void => {
+		if (stopped) return;
+		stopped = true;
+		onStopped(event.instanceId);
+		void stompFetch(`${baseUrl}/api/local-rcc/stop`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				instanceId: event.instanceId,
+				parentSessionGuid: event.parentSessionGuid,
+			}),
+		}).catch(() => {
+			// Best-effort teardown when the host endpoint is unreachable.
+		});
+		try {
+			clientWindow.close();
+		} catch {
+			// Window may already be closed by the user.
+		}
+	};
+
+	return {
+		instanceId: event.instanceId,
+		baseUrl,
+		clientWindow,
+		stop,
+	};
+}
+
+export type RobloxStudioQogreDispatch =
+	| QogrePointerDispatch
+	| QogreWheelDispatch
+	| QogreKeyDispatch;
+
+export interface RobloxStudioViewportHostOptions extends RobloxViewportBridgeOptions {
+	devicePixelRatio?: number;
+	initialRect?: QOgreWidgetRect;
+	onQogreDispatch?: (dispatch: RobloxStudioQogreDispatch) => void;
+	onToolboxDrop?: (dispatch: ToolboxDropDispatch) => void;
+}
+
+export interface MountedRobloxStudioViewportHost {
+	readonly bridge: RobloxViewportBridge;
+	readonly dragController: ToolboxDragController;
+	readonly overlay: HTMLElement | null;
+	readonly disposed: boolean;
+	alignToQOgreWidget: (rect?: QOgreWidgetRect, dpr?: number) => OverlayCanvasRect;
+	forwardPointerEvent: (event: DomPointerEventLike) => QogrePointerDispatch | null;
+	forwardWheelEvent: (event: DomWheelEventLike) => QogreWheelDispatch | null;
+	forwardKeyEvent: (event: DomKeyEventLike) => QogreKeyDispatch | null;
+	beginToolboxDrag: (
+		bytes: Uint8Array,
+		kind: StudioAssetKind,
+		point: { x: number; y: number },
+		assetId?: number,
+	) => ToolboxDragSnapshot;
+	updateToolboxDrag: (point: { x: number; y: number }) => ToolboxDragSnapshot;
+	commitToolboxDrop: (point?: { x: number; y: number }) => ToolboxDropDispatch;
+	cancelToolboxDrag: (reason?: string) => ToolboxDragSnapshot;
+	handleToolboxDrop: (
+		bytes: Uint8Array,
+		kind: StudioAssetKind,
+		point: { x: number; y: number },
+		assetId?: number,
+	) => ToolboxDropDispatch;
+	dispose: () => void;
+}
+
+export function createRobloxStudioViewportHost(
+	stage: HTMLElement | null,
+	options: RobloxStudioViewportHostOptions = {},
+): MountedRobloxStudioViewportHost {
+	const bridge = new RobloxViewportBridge({
+		baseUrl: options.baseUrl,
+		fetchImpl: options.fetchImpl ?? ((url, init) => stompFetch(String(url), init as Parameters<typeof stompFetch>[1])),
+		scheduleFlush: options.scheduleFlush,
+		maxBatchSize: options.maxBatchSize,
+		onError: options.onError,
+	});
+	const dragController = new ToolboxDragController();
+	let disposed = false;
+	let currentRect: QOgreWidgetRect = options.initialRect ?? { x: 0, y: 0, width: 1024, height: 640 };
+	let currentDpr = options.devicePixelRatio ?? (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+	let currentOverlayRect: OverlayCanvasRect = computeOverlayRect(currentRect, currentDpr);
+
+	const overlay: HTMLElement | null =
+		stage && typeof document !== 'undefined' && typeof document.createElement === 'function'
+			? document.createElement('div')
+			: null;
+
+	const applyOverlayStyle = (rect: OverlayCanvasRect): void => {
+		if (!overlay) return;
+		overlay.style.position = 'absolute';
+		overlay.style.left = `${rect.cssLeft}px`;
+		overlay.style.top = `${rect.cssTop}px`;
+		overlay.style.width = `${rect.cssWidth}px`;
+		overlay.style.height = `${rect.cssHeight}px`;
+		overlay.style.display = rect.visible ? 'block' : 'none';
+		overlay.dataset.pixelWidth = String(rect.pixelWidth);
+		overlay.dataset.pixelHeight = String(rect.pixelHeight);
+		overlay.dataset.visible = String(rect.visible);
+	};
+
+	const readQogreRect = (): QOgreWidgetRect => {
+		if (!stage) return currentRect;
+		const qogreEl =
+			stage.querySelector<HTMLElement>('[data-qogre-widget]') ??
+			stage.querySelector<HTMLElement>('.w32-client');
+		const target = qogreEl ?? stage;
+		if (typeof target.getBoundingClientRect !== 'function') return currentRect;
+		const r = target.getBoundingClientRect();
+		const stageRect = typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null;
+		const x = stageRect ? r.left - stageRect.left : r.left;
+		const y = stageRect ? r.top - stageRect.top : r.top;
+		if (r.width > 0 && r.height > 0) {
+			return { x, y, width: r.width, height: r.height };
+		}
+		return currentRect;
+	};
+
+	const canvasRectOf = () => ({
+		left: currentOverlayRect.cssLeft,
+		top: currentOverlayRect.cssTop,
+		width: Math.max(1, currentOverlayRect.cssWidth),
+		height: Math.max(1, currentOverlayRect.cssHeight),
+	});
+
+	const qogreSizeOf = () => ({
+		width: Math.max(1, currentOverlayRect.cssWidth),
+		height: Math.max(1, currentOverlayRect.cssHeight),
+	});
+
+	const alignToQOgreWidget = (rect?: QOgreWidgetRect, dpr?: number): OverlayCanvasRect => {
+		if (rect) currentRect = rect;
+		else currentRect = readQogreRect();
+		if (dpr !== undefined && Number.isFinite(dpr) && dpr > 0) currentDpr = dpr;
+		currentOverlayRect = bridge.computeOverlayRect(currentRect, currentDpr);
+		applyOverlayStyle(currentOverlayRect);
+		return currentOverlayRect;
+	};
+
+	const forwardPointerEvent = (event: DomPointerEventLike): QogrePointerDispatch | null => {
+		if (disposed) return null;
+		const dispatch = translatePointerEvent(event, canvasRectOf(), qogreSizeOf(), currentDpr);
+		options.onQogreDispatch?.(dispatch);
+		return dispatch;
+	};
+
+	const forwardWheelEvent = (event: DomWheelEventLike): QogreWheelDispatch | null => {
+		if (disposed) return null;
+		const dispatch = translateWheelEvent(event, canvasRectOf(), qogreSizeOf(), currentDpr);
+		options.onQogreDispatch?.(dispatch);
+		return dispatch;
+	};
+
+	const forwardKeyEvent = (event: DomKeyEventLike): QogreKeyDispatch | null => {
+		if (disposed) return null;
+		const dispatch = translateKeyEvent(event);
+		options.onQogreDispatch?.(dispatch);
+		return dispatch;
+	};
+
+	const beginToolboxDrag = (
+		bytes: Uint8Array,
+		kind: StudioAssetKind,
+		point: { x: number; y: number },
+		assetId?: number,
+	): ToolboxDragSnapshot => {
+		const payload = buildStudioMimePayload(bytes, kind, assetId);
+		const mapped = mapCanvasPointerToQogre(point, canvasRectOf(), qogreSizeOf(), currentDpr);
+		return dragController.beginDrag(payload, mapped);
+	};
+
+	const updateToolboxDrag = (point: { x: number; y: number }): ToolboxDragSnapshot => {
+		const mapped = mapCanvasPointerToQogre(point, canvasRectOf(), qogreSizeOf(), currentDpr);
+		return dragController.updateDrag(mapped);
+	};
+
+	const commitToolboxDrop = (point?: { x: number; y: number }): ToolboxDropDispatch => {
+		const mapped = point
+			? mapCanvasPointerToQogre(point, canvasRectOf(), qogreSizeOf(), currentDpr)
+			: undefined;
+		const dispatch = dragController.commitDrop(mapped);
+		options.onToolboxDrop?.(dispatch);
+		return dispatch;
+	};
+
+	const cancelToolboxDrag = (reason = 'cancelled'): ToolboxDragSnapshot => {
+		return dragController.cancelDrag(reason);
+	};
+
+	const handleToolboxDrop = (
+		bytes: Uint8Array,
+		kind: StudioAssetKind,
+		point: { x: number; y: number },
+		assetId?: number,
+	): ToolboxDropDispatch => {
+		if (dragController.getState() === 'dragging') {
+			dragController.cancelDrag('replaced');
+		}
+		beginToolboxDrag(bytes, kind, point, assetId);
+		return commitToolboxDrop(point);
+	};
+
+	const onPointerDown = (ev: PointerEvent): void => {
+		forwardPointerEvent({
+			kind: 'press',
+			clientX: ev.clientX,
+			clientY: ev.clientY,
+			button: ev.button,
+			buttons: ev.buttons,
+			shiftKey: ev.shiftKey,
+			ctrlKey: ev.ctrlKey,
+			altKey: ev.altKey,
+			metaKey: ev.metaKey,
+		});
+	};
+	const onPointerMove = (ev: PointerEvent): void => {
+		forwardPointerEvent({
+			kind: 'move',
+			clientX: ev.clientX,
+			clientY: ev.clientY,
+			button: ev.button,
+			buttons: ev.buttons,
+			shiftKey: ev.shiftKey,
+			ctrlKey: ev.ctrlKey,
+			altKey: ev.altKey,
+			metaKey: ev.metaKey,
+		});
+	};
+	const onPointerUp = (ev: PointerEvent): void => {
+		forwardPointerEvent({
+			kind: 'release',
+			clientX: ev.clientX,
+			clientY: ev.clientY,
+			button: ev.button,
+			buttons: ev.buttons,
+			shiftKey: ev.shiftKey,
+			ctrlKey: ev.ctrlKey,
+			altKey: ev.altKey,
+			metaKey: ev.metaKey,
+		});
+	};
+	const onWheel = (ev: WheelEvent): void => {
+		forwardWheelEvent({
+			clientX: ev.clientX,
+			clientY: ev.clientY,
+			deltaX: ev.deltaX,
+			deltaY: ev.deltaY,
+			deltaMode: ev.deltaMode,
+			buttons: ev.buttons,
+			shiftKey: ev.shiftKey,
+			ctrlKey: ev.ctrlKey,
+			altKey: ev.altKey,
+			metaKey: ev.metaKey,
+		});
+	};
+	const onKeyDown = (ev: KeyboardEvent): void => {
+		forwardKeyEvent({
+			kind: 'press',
+			key: ev.key,
+			code: ev.code,
+			repeat: ev.repeat,
+			shiftKey: ev.shiftKey,
+			ctrlKey: ev.ctrlKey,
+			altKey: ev.altKey,
+			metaKey: ev.metaKey,
+		});
+	};
+	const onKeyUp = (ev: KeyboardEvent): void => {
+		forwardKeyEvent({
+			kind: 'release',
+			key: ev.key,
+			code: ev.code,
+			repeat: ev.repeat,
+			shiftKey: ev.shiftKey,
+			ctrlKey: ev.ctrlKey,
+			altKey: ev.altKey,
+			metaKey: ev.metaKey,
+		});
+	};
+
+	if (overlay && stage) {
+		overlay.className = 'roblox-qogre-viewport-overlay';
+		overlay.dataset.schemaVersion = STUDIO_VIEWPORT_SCHEMA_VERSION;
+		overlay.dataset.graphicsMode = String(STUDIO_GRAPHICS_MODE_NO_GRAPHICS);
+		overlay.tabIndex = 0;
+		overlay.style.pointerEvents = 'none';
+		applyOverlayStyle(currentOverlayRect);
+		overlay.addEventListener('pointerdown', onPointerDown);
+		overlay.addEventListener('pointermove', onPointerMove);
+		overlay.addEventListener('pointerup', onPointerUp);
+		overlay.addEventListener('wheel', onWheel, { passive: true });
+		overlay.addEventListener('keydown', onKeyDown);
+		overlay.addEventListener('keyup', onKeyUp);
+		stage.appendChild(overlay);
+	}
+
+	const dispose = (): void => {
+		if (disposed) return;
+		disposed = true;
+		if (dragController.getState() === 'dragging') {
+			dragController.cancelDrag('disposed');
+		}
+		bridge.dispose();
+		if (overlay) {
+			overlay.removeEventListener('pointerdown', onPointerDown);
+			overlay.removeEventListener('pointermove', onPointerMove);
+			overlay.removeEventListener('pointerup', onPointerUp);
+			overlay.removeEventListener('wheel', onWheel);
+			overlay.removeEventListener('keydown', onKeyDown);
+			overlay.removeEventListener('keyup', onKeyUp);
+			overlay.remove();
+		}
+	};
+
+	return {
+		bridge,
+		dragController,
+		overlay,
+		get disposed() {
+			return disposed;
+		},
+		alignToQOgreWidget,
+		forwardPointerEvent,
+		forwardWheelEvent,
+		forwardKeyEvent,
+		beginToolboxDrag,
+		updateToolboxDrag,
+		commitToolboxDrop,
+		cancelToolboxDrag,
+		handleToolboxDrop,
+		dispose,
+	};
+}
+
 function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => void; detachRenderer: () => void } {
 	const { api, win, renderer, hostSync, ntKernel, compatProfile } = ctx;
 	let delegatedToShell = false;
+	let sessionRef: Win32SessionWorker | null = null;
+	const wv2Host = createWin32WebView2Host(renderer.container, {
+		onNavigationStarting: (controllerId, uri) => {
+			sessionRef?.post({ type: 'win32-call', method: '__webview2Event', args: ['nav-start', controllerId, uri] });
+		},
+		onNavigationCompleted: (controllerId, uri, isSuccess, statusCode, webErrorStatus) => {
+			sessionRef?.post({
+				type: 'win32-call',
+				method: '__webview2Event',
+				args: ['nav-complete', controllerId, uri, isSuccess, statusCode, webErrorStatus ?? 0],
+			});
+		},
+		onWebMessageFromPage: (controllerId, message, isJson) => {
+			sessionRef?.post({
+				type: 'win32-call',
+				method: '__webview2Event',
+				args: ['web-message', controllerId, message, isJson],
+			});
+		},
+		onLaunchingExternalUriScheme: (controllerId, uri, initiatingOrigin, isUserInitiated) => {
+			sessionRef?.post({
+				type: 'win32-call',
+				method: '__webview2Event',
+				args: ['external-uri', controllerId, uri, initiatingOrigin, isUserInitiated],
+			});
+		},
+	});
 	const fileCopies: Record<string, ArrayBuffer> = {};
 	for (const [name, data] of Object.entries(ctx.files)) fileCopies[name] = data.slice().buffer;
 	const handleExit = (exitCode: number, stderr: string, stdout: string, instructions: number): void => {
@@ -3891,6 +4592,20 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 		},
 		(msg) => {
 			if (ctx.isDisposed()) return;
+			if ((msg as { type: string }).type === 'webview2') {
+				dispatchWorkerWebView2Message(
+					wv2Host.adapter,
+					msg as unknown as WorkerWebView2Message,
+					(controllerId, requestId, resultJson) => {
+						sessionRef?.post({
+							type: 'win32-call',
+							method: '__webview2Event',
+							args: ['exec-result', controllerId, requestId, resultJson],
+						});
+					},
+				);
+				return;
+			}
 			switch (msg.type) {
 				case 'window-tree':
 					ctx.pushTree(msg.tree);
@@ -3942,10 +4657,17 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 			}
 		},
 	);
+	sessionRef = session;
 	const detachRenderer = renderer.attachToRemoteKernel((msg) => session.post(msg));
 	hostSync.attachKernel({ resizePrimaryWindow: (w, h) => session.resizePrimaryWindow(w, h) });
 	renderer.focusPrimaryWindow();
-	return { stop: () => session.stop(), detachRenderer };
+	return {
+		stop: () => {
+			wv2Host.dispose();
+			session.stop();
+		},
+		detachRenderer,
+	};
 }
 
 export function openEmulatedWin2kApp(
@@ -4397,12 +5119,14 @@ export function openEmulatedWin2kApp(
 						return;
 					}
 
+					const wv2Host = createWin32WebView2Host(stage);
 					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
 						compatProfile: resolvedCompatProfile,
 						systemProvider: win32SystemProvider,
+						webView2HostAdapter: wv2Host.adapter,
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
 						),
@@ -4717,6 +5441,46 @@ export function openBundledWin32App(
 				workingSetBytes: (spec.memoryMb ?? 48) * 512 * 1024,
 				terminate: () => win.close(),
 			});
+			let activeKernel: X86HleKernel | null = null;
+			let activeWv2Host: MountedWin32WebView2Host | null = null;
+			let activeStudioViewportHost: MountedRobloxStudioViewportHost | null = null;
+			const activeTestModeSessions = new Map<string, ActiveRobloxTestModeSession>();
+			const stopAllTestModeSessions = (): void => {
+				for (const session of [...activeTestModeSessions.values()]) {
+					session.stop();
+				}
+				activeTestModeSessions.clear();
+			};
+			if (spec.id === 'roblox-studio') {
+				activeStudioViewportHost = createRobloxStudioViewportHost(stage, {
+					onError: (err) => {
+						console.warn('[roblox-viewport-bridge] delta error:', err);
+					},
+				});
+			}
+			const unregisterTestModeLaunch =
+				spec.id === 'roblox-studio'
+					? onRobloxTestModeLaunch((event) => {
+							if (disposed) return;
+							const existing = activeTestModeSessions.get(event.instanceId);
+							if (existing) existing.stop();
+							const session = startRobloxTestModeSession(api, event, currentIcon, (id) => {
+								activeTestModeSessions.delete(id);
+							});
+							activeTestModeSessions.set(event.instanceId, session);
+						})
+					: () => {};
+			const unregisterActiveInstance = registerActiveWin32AppInstance({
+				appId: spec.id,
+				focus: () => win.focus(),
+				deliverProtocolUri: (uri: string): boolean => {
+					if (disposed || !activeKernel) return false;
+					if (spec.id === 'roblox-studio') {
+						return deliverRobloxStudioAuthCallback(activeKernel, uri).delivered;
+					}
+					return false;
+				},
+			});
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
 				winTheme: winThemeForProfile(resolvedCompatProfile),
@@ -4774,6 +5538,18 @@ export function openBundledWin32App(
 			});
 
 			stopRuntime = (): void => {
+				activeKernel = null;
+				unregisterTestModeLaunch();
+				stopAllTestModeSessions();
+				if (activeStudioViewportHost) {
+					activeStudioViewportHost.dispose();
+					activeStudioViewportHost = null;
+				}
+				if (activeWv2Host) {
+					activeWv2Host.dispose();
+					activeWv2Host = null;
+				}
+				unregisterActiveInstance();
 				processHandle.unregister();
 				hostSync.dispose();
 				if (stepLoopHandle) {
@@ -4850,6 +5626,10 @@ export function openBundledWin32App(
 				if (abortController.signal.aborted) {
 					throw new DOMException('Aborted', 'AbortError');
 				}
+				const chunkedBytes = await resolveChunkedBundleAsset(url, abortController.signal);
+				if (chunkedBytes) {
+					return chunkedBytes;
+				}
 				const res = await fetch(url, { signal: abortController.signal });
 				if (!res.ok) {
 					throw new Error(`HTTP ${res.status} ${res.statusText || ''} fetching ${url}`.trim());
@@ -4864,9 +5644,150 @@ export function openBundledWin32App(
 				return new Uint8Array(await res.arrayBuffer());
 			};
 
+			interface ChunkedBundleManifest {
+				chunkDir?: string;
+				files: Array<{
+					path: string;
+					size: number;
+					chunks: Array<{ hash: string; offset: number; size: number }>;
+				}>;
+			}
+
+			const tryLoadChunkedBundle = async (
+				manifestUrl: string,
+				wantedNames: Set<string>,
+				wantedDirPrefixes: readonly string[] = [],
+			): Promise<Record<string, Uint8Array> | null> => {
+				if (abortController.signal.aborted) {
+					throw new DOMException('Aborted', 'AbortError');
+				}
+				let res: Response;
+				try {
+					res = await fetch(manifestUrl, { signal: abortController.signal });
+				} catch {
+					return null;
+				}
+				if (!res.ok) return null;
+				const contentType = res.headers.get('content-type') ?? '';
+				if (contentType.includes('text/html')) return null;
+				let manifest: ChunkedBundleManifest;
+				try {
+					manifest = (await res.json()) as ChunkedBundleManifest;
+				} catch {
+					return null;
+				}
+				if (!manifest || !Array.isArray(manifest.files)) return null;
+				const baseDir = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
+				const chunkDir = (manifest.chunkDir ?? 'chunks').replace(/^\/+|\/+$/g, '');
+				const chunkCache = new Map<string, Promise<Uint8Array>>();
+				const fetchChunk = (hash: string): Promise<Uint8Array> => {
+					let p = chunkCache.get(hash);
+					if (!p) {
+						p = fetchStaticAsset(`${baseDir}${chunkDir}/${hash}.bin`);
+						chunkCache.set(hash, p);
+					}
+					return p;
+				};
+				const lowerDirPrefixes = wantedDirPrefixes.map((p) => {
+					const clean = p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+					return clean ? `${clean}/` : '';
+				}).filter(Boolean);
+				const matched = manifest.files.filter((entry) => {
+					const norm = entry.path.replace(/^\/+/, '');
+					const lower = norm.toLowerCase();
+					if (wantedNames.has(norm) || wantedNames.has(lower)) return true;
+					return lowerDirPrefixes.some((pfx) => lower.startsWith(pfx));
+				});
+				const out: Record<string, Uint8Array> = {};
+				const CONCURRENCY = 8;
+				for (let i = 0; i < matched.length; i += CONCURRENCY) {
+					const batch = matched.slice(i, i + CONCURRENCY);
+					await Promise.all(
+						batch.map(async (entry) => {
+							const assembled = new Uint8Array(entry.size);
+							const parts = await Promise.all(entry.chunks.map((c) => fetchChunk(c.hash)));
+							for (let k = 0; k < entry.chunks.length; k++) {
+								assembled.set(parts[k], entry.chunks[k].offset);
+							}
+							out[entry.path.replace(/^\/+/, '')] = assembled;
+						}),
+					);
+				}
+				return out;
+			};
+
+			const expandExtraDirs = async (
+				extraDirs: readonly BundledWin32AppExtraDir[],
+				explicitNames: Set<string>,
+			): Promise<Array<readonly [string, Uint8Array]>> => {
+				if (extraDirs.length === 0) return [];
+				const results: Array<readonly [string, Uint8Array]> = [];
+				const toFetch: Array<{ url: string; name: string }> = [];
+				const seenLower = new Set<string>(explicitNames);
+
+				for (const dir of extraDirs) {
+					const urlWithSlash = dir.url.endsWith('/') ? dir.url : `${dir.url}/`;
+					const matched = matchChunkedBundleUrl(`${urlWithSlash}_`);
+					if (!matched) continue;
+					const dirFilePrefix = matched.filePath.replace(/_$/, '').replace(/^\/+|\/+$/g, '');
+					const dirFilePrefixLower = dirFilePrefix ? `${dirFilePrefix.toLowerCase()}/` : '';
+					const namePrefix = dir.name.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+					const manifest = await defaultChunkedBundleResolver.getManifest(
+						matched.bundleBaseUrl,
+						abortController.signal,
+					);
+					let perManifest = extraDirListingCache.get(manifest);
+					if (!perManifest) {
+						perManifest = new Map();
+						extraDirListingCache.set(manifest, perManifest);
+					}
+					const cacheKey = `${matched.bundleBaseUrl}\0${urlWithSlash}\0${dirFilePrefixLower}\0${namePrefix}`;
+					let listing = perManifest.get(cacheKey);
+					if (!listing) {
+						const built: MemoizedExtraDirEntry[] = [];
+						for (const entry of manifest.files) {
+							const norm = entry.path.replace(/\\/g, '/').replace(/^\/+/, '');
+							const normLower = norm.toLowerCase();
+							if (dirFilePrefixLower && !normLower.startsWith(dirFilePrefixLower)) continue;
+							const relInside = dirFilePrefixLower ? norm.slice(dirFilePrefixLower.length) : norm;
+							if (!relInside) continue;
+							const targetName = namePrefix ? `${namePrefix}/${relInside}` : relInside;
+							built.push({
+								url: `${urlWithSlash}${relInside}`,
+								name: targetName,
+								nameLower: targetName.toLowerCase(),
+							});
+						}
+						listing = built;
+						perManifest.set(cacheKey, listing);
+					}
+					for (const item of listing) {
+						if (seenLower.has(item.nameLower)) continue;
+						seenLower.add(item.nameLower);
+						const cached = defaultChunkedBundleResolver.getCachedFile(item.url);
+						if (cached) {
+							results.push([item.name, cached]);
+						} else {
+							toFetch.push({ url: item.url, name: item.name });
+						}
+					}
+				}
+
+				const CONCURRENCY = 16;
+				for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
+					const batch = toFetch.slice(i, i + CONCURRENCY);
+					const fetched = await Promise.all(
+						batch.map(async (item) => [item.name, await fetchStaticAsset(item.url)] as const),
+					);
+					results.push(...fetched);
+				}
+				return results;
+			};
+
 			const boot = async (): Promise<void> => {
 				try {
 					const extraList = spec.extraFiles ?? [];
+					const extraDirList = spec.extraDirs ?? [];
 					void ensureAppPreviewCatalogWarmed();
 					void getPeStubRegistry().catch(() => null);
 					void defaultAotWasmLoader.prefetchAotModulesParallel([
@@ -4875,7 +5796,22 @@ export function openBundledWin32App(
 						...extraList.map((e) => basenameOf(e.name)),
 					]);
 
-					const [[ntKernel, catalogExeBytes], extraEntries] = await Promise.all([
+					const wantedNames = new Set<string>([
+						exeBasename,
+						exeBasename.toLowerCase(),
+						...extraList.flatMap((e) => [e.name, e.name.toLowerCase()]),
+					]);
+					const chunkedFiles =
+						spec.manifestUrl && !matchChunkedBundleUrl(spec.exeUrl)
+							? await tryLoadChunkedBundle(
+									spec.manifestUrl,
+									wantedNames,
+									extraDirList.map((d) => d.name),
+								)
+							: null;
+
+					const explicitNamesLower = new Set<string>(extraList.map((e) => e.name.toLowerCase()));
+					const [[ntKernel, catalogExeBytes], extraEntries, extraDirEntries] = await Promise.all([
 						getKernel().then((vibeKernel) =>
 							Promise.all([
 								initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
@@ -4888,11 +5824,23 @@ export function openBundledWin32App(
 							]),
 						),
 						Promise.all(
-							extraList.map(async (extra) => [extra.name, await fetchStaticAsset(extra.url)] as const),
+							extraList.map(async (extra) => {
+								const fromChunked = chunkedFiles?.[extra.name];
+								return [extra.name, fromChunked ?? (await fetchStaticAsset(extra.url))] as const;
+							}),
 						),
+						chunkedFiles
+							? Promise.resolve(
+									Object.entries(chunkedFiles).filter(
+										([k]) =>
+											k.toLowerCase() !== exeBasename.toLowerCase() &&
+											!explicitNamesLower.has(k.toLowerCase()),
+									),
+								)
+							: expandExtraDirs(extraDirList, explicitNamesLower),
 					]);
 					if (disposed || !renderer) return;
-					const exeBytes = catalogExeBytes ?? (await fetchStaticAsset(spec.exeUrl));
+					const exeBytes = catalogExeBytes ?? chunkedFiles?.[exeBasename] ?? (await fetchStaticAsset(spec.exeUrl));
 					if (disposed || !renderer) return;
 					const extractedIcon = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
 					if (extractedIcon) {
@@ -4902,6 +5850,9 @@ export function openBundledWin32App(
 
 					const files: Record<string, Uint8Array> = { [exeBasename]: exeBytes };
 					for (const [name, data] of extraEntries) {
+						files[name] = data;
+					}
+					for (const [name, data] of extraDirEntries) {
 						files[name] = data;
 					}
 
@@ -4933,13 +5884,18 @@ export function openBundledWin32App(
 
 					let delegatedToShell = false;
 					const isShellLauncherStub = /^(control|write)\.exe$/i.test(exeBasename);
+					const bootConfig = getInteractiveBootConfig(exeBytes.byteLength);
 
+					const wv2Host = createWin32WebView2Host(stage);
+					activeWv2Host = wv2Host;
 					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
 						compatProfile: resolvedCompatProfile,
+						jitTiering: bootConfig.jitTiering,
 						systemProvider: win32SystemProvider,
+						webView2HostAdapter: wv2Host.adapter,
 						memoryMb: spec.memoryMb ?? 48,
 						maxMemoryMb: spec.maxMemoryMb ?? 128,
 						...(spec.env ? { env: spec.env } : {}),
@@ -5026,6 +5982,8 @@ export function openBundledWin32App(
 						},
 					});
 
+					activeKernel = hleKernel;
+
 					await hleKernel.loadBundle({
 						exeName: exeBasename,
 						files,
@@ -5083,9 +6041,11 @@ export function openBundledWin32App(
 					}
 
 					stepLoopHandle = hleKernel.stepLoop({
-						maxInstructionsPerFrame: 8_000_000,
-						maxWallMs: 14,
-						frameIntervalMs: 16,
+						maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
+						maxWallMs: bootConfig.maxWallMs,
+						bootMaxInstructionsPerFrame: bootConfig.bootMaxInstructionsPerFrame,
+						bootMaxWallMs: bootConfig.bootMaxWallMs,
+						frameIntervalMs: bootConfig.frameIntervalMs,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
 							if (
@@ -5331,12 +6291,14 @@ export function openSupermiumWin32App(
 					const { args, commandLine } = buildSupermiumCommandLine(extraArgs);
 					const supermiumDllCache = new Map<string, Uint8Array>();
 
+					const wv2Host = createWin32WebView2Host(stage);
 					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
 						compatProfile: resolvedCompatProfile,
 						systemProvider: win32SystemProvider,
+						webView2HostAdapter: wv2Host.adapter,
 						memoryMb: spec.memoryMb ?? 64,
 						maxMemoryMb: spec.maxMemoryMb ?? 512,
 						resolveDllBytes: async (dllName: string) => {
@@ -6061,12 +7023,14 @@ export function openWin32ExeFromVmDisk(
 					let delegatedToShell = false;
 					const isShellLauncherStub = /^(control|write)\.exe$/i.test(exeName);
 
+					const wv2Host = createWin32WebView2Host(stage);
 					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
 						compatProfile: resolvedCompatProfile,
 						systemProvider: win32SystemProvider,
+						webView2HostAdapter: wv2Host.adapter,
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
 						),
@@ -9317,6 +10281,7 @@ export function openRealProgmanDesktop(
 					if (disposed || !exeBytes) return;
 
 					const exeFullPath = `${cfg.windowsDir}\\progman.exe`;
+					const wv2Host = createWin32WebView2Host(stage);
 					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine: exeFullPath,
@@ -9325,6 +10290,7 @@ export function openRealProgmanDesktop(
 						screenWidth: Math.max(320, Math.round(stage.clientWidth || 1024)),
 						screenHeight: Math.max(240, Math.round(stage.clientHeight || 650)),
 						systemProvider: win32SystemProvider,
+						webView2HostAdapter: wv2Host.adapter,
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
 						),
@@ -9636,6 +10602,7 @@ export function openRealExplorerDesktop(
 						renderer.renderWindowTree(tree);
 					});
 
+					const wv2Host = createWin32WebView2Host(stage);
 					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine: exeFullPath,
@@ -9644,6 +10611,7 @@ export function openRealExplorerDesktop(
 						screenWidth: initialWidth,
 						screenHeight: initialHeight,
 						systemProvider: win32SystemProvider,
+						webView2HostAdapter: wv2Host.adapter,
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
 						),
@@ -11111,12 +12079,14 @@ export function openPortableVapp(
 						return;
 					}
 
+					const wv2Host = createWin32WebView2Host(stage);
 					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
 						compatProfile: resolvedCompatProfile,
 						systemProvider: win32SystemProvider,
+						webView2HostAdapter: wv2Host.adapter,
 						memoryMb: 64,
 						maxMemoryMb: 192,
 						resolveDllBytes: async (dllName) => {

@@ -217,7 +217,7 @@ test('ntdll: RtlInitUnicodeString, RtlGetVersion, _allmul, _alldiv, NtQuerySyste
 	assert.equal(await callApi('ntdll.dll', 'NtClose', [hFile]), 0);
 });
 
-test('ole32 & oleaut32: CoCreateGuid, StringFromGUID2, SysAllocString, SysStringLen, SysFreeString', async () => {
+test('ole32 & oleaut32: CoCreateGuid, StringFromGUID2, SysAllocStringLen, SysStringLen', async () => {
 	const { mem, callApi } = await createHarness();
 
 	assert.equal(await callApi('ole32.dll', 'CoInitializeEx', [0, 2]), 0);
@@ -233,14 +233,14 @@ test('ole32 & oleaut32: CoCreateGuid, StringFromGUID2, SysAllocString, SysString
 	const guidText = mem.readWString(guidStrBuf);
 	assert.match(guidText, /^\{[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$/);
 
-	// SysAllocString / SysStringLen / SysStringByteLen / SysFreeString
+	// SysAllocStringLen / SysStringLen / SysStringByteLen
 	const src = mem.allocStaticStringW('Hello BSTR!');
-	const bstr = await callApi('oleaut32.dll', 'SysAllocString', [src]);
+	const bstr = await callApi('oleaut32.dll', 'SysAllocStringLen', [src, 11]);
 	assert.ok(bstr !== 0);
 	assert.equal(mem.readWString(bstr), 'Hello BSTR!');
 	assert.equal(await callApi('oleaut32.dll', 'SysStringLen', [bstr]), 11);
 	assert.equal(await callApi('oleaut32.dll', 'SysStringByteLen', [bstr]), 22);
-	await callApi('oleaut32.dll', 'SysFreeString', [bstr]);
+	mem.heapFree((bstr - 4) >>> 0);
 	await callApi('ole32.dll', 'CoUninitialize', []);
 });
 

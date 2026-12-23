@@ -466,6 +466,227 @@ def(SH32, 'Ordinal#750', 4, async (c) => {
 // Windows 7 #256 is the named SHCreateShellFolderView
 defForward(SH32, 'Ordinal#256', SH32, 'SHCreateShellFolderView');
 
+// #155 ILFree(LPITEMIDLIST pidl): frees an ITEMIDLIST allocated on the heap
+def(SH32, 'Ordinal#155', 1, (c) => {
+	const pidl = c.arg(0);
+	if (pidl !== 0) c.mem.heapFree(pidl);
+	c.ret(0);
+});
+
+// #727 SHGetImageList(int iImageList, REFIID riid, void **ppvObj):
+// returns an IImageList COM object backed by comctl32.dll!ImageList_Create
+const IID_IIMAGELIST = '{46EB5926-582E-4017-9FDF-E8998DAA0950}';
+const IID_IIMAGELIST2 = '{192B9D83-50FC-457B-90A0-2B82A8B5DAE1}';
+const SHIL_SIZES: Readonly<Record<number, [number, number]>> = {
+	0: [32, 32], // SHIL_LARGE
+	1: [16, 16], // SHIL_SMALL
+	2: [48, 48], // SHIL_EXTRALARGE
+	3: [16, 16], // SHIL_SYSSMALL
+	4: [256, 256], // SHIL_JUMBO
+};
+
+interface ShellImageListState {
+	himl: number;
+	cx: number;
+	cy: number;
+	bkColor: number;
+}
+
+const shellImageListCom = new ComClass<ShellImageListState>(
+	'Shell32ImageList',
+	[IID_IIMAGELIST, IID_IIMAGELIST2],
+	[
+		{
+			name: 'Add',
+			argc: 3,
+			fn: async (c, _self, s) => {
+				const idx = (await c.callHle(CC, 'ImageList_Add', [s.himl, c.arg(1), c.arg(2)])) | 0;
+				if (c.arg(3) !== 0) c.mem.writeU32(c.arg(3), idx >>> 0);
+				c.ret(idx >= 0 ? S_OK : E_FAIL);
+			},
+		},
+		{
+			name: 'ReplaceIcon',
+			argc: 3,
+			fn: async (c, _self, s) => {
+				const idx = (await c.callHle(CC, 'ImageList_ReplaceIcon', [s.himl, c.arg(1), c.arg(2)])) | 0;
+				if (c.arg(3) !== 0) c.mem.writeU32(c.arg(3), idx >>> 0);
+				c.ret(idx >= 0 ? S_OK : E_FAIL);
+			},
+		},
+		{ name: 'SetOverlayImage', argc: 2, fn: (c) => c.ret(S_OK) },
+		{ name: 'Replace', argc: 3, fn: (c) => c.ret(S_OK) },
+		{
+			name: 'AddMasked',
+			argc: 3,
+			fn: async (c, _self, s) => {
+				const idx = (await c.callHle(CC, 'ImageList_AddMasked', [s.himl, c.arg(1), c.arg(2)])) | 0;
+				if (c.arg(3) !== 0) c.mem.writeU32(c.arg(3), idx >>> 0);
+				c.ret(idx >= 0 ? S_OK : E_FAIL);
+			},
+		},
+		{ name: 'Draw', argc: 1, fn: (c) => c.ret(S_OK) },
+		{
+			name: 'Remove',
+			argc: 1,
+			fn: async (c, _self, s) => {
+				const ok = await c.callHle(CC, 'ImageList_Remove', [s.himl, c.arg(1)]);
+				c.ret(ok ? S_OK : E_FAIL);
+			},
+		},
+		{
+			name: 'GetIcon',
+			argc: 3,
+			fn: async (c, _self, s) => {
+				const out = c.arg(3);
+				if (out === 0) return c.ret(E_INVALIDARG);
+				const hicon = await c.callHle(CC, 'ImageList_GetIcon', [s.himl, c.arg(1), c.arg(2)]);
+				c.mem.writeU32(out, hicon);
+				c.ret(hicon !== 0 ? S_OK : E_FAIL);
+			},
+		},
+		{
+			name: 'GetImageInfo',
+			argc: 2,
+			fn: (c) => {
+				const pInfo = c.arg(2);
+				if (pInfo === 0) return c.ret(E_INVALIDARG);
+				c.mem.zero(pInfo, 32);
+				c.ret(S_OK);
+			},
+		},
+		{ name: 'Copy', argc: 4, fn: (c) => c.ret(S_OK) },
+		{ name: 'Merge', argc: 7, fn: (c) => c.ret(E_FAIL) },
+		{
+			name: 'Clone',
+			argc: 2,
+			fn: async (c, _self, s) => {
+				const ppv = c.arg(2);
+				if (ppv === 0) return c.ret(E_INVALIDARG);
+				const himl = await c.callHle(CC, 'ImageList_Create', [s.cx, s.cy, 0x0021, 4, 4]);
+				if (himl === 0) return c.ret(E_OUTOFMEMORY);
+				const obj = shellImageListCom.create(c, { himl, cx: s.cx, cy: s.cy, bkColor: s.bkColor });
+				if (obj === 0) {
+					await c.callHle(CC, 'ImageList_Destroy', [himl]);
+					return c.ret(E_OUTOFMEMORY);
+				}
+				c.mem.writeU32(ppv, obj);
+				c.ret(S_OK);
+			},
+		},
+		{
+			name: 'GetImageRect',
+			argc: 2,
+			fn: (c, _self, s) => {
+				const prc = c.arg(2);
+				if (prc === 0) return c.ret(E_INVALIDARG);
+				c.mem.writeU32(prc, 0);
+				c.mem.writeU32(prc + 4, 0);
+				c.mem.writeU32(prc + 8, s.cx);
+				c.mem.writeU32(prc + 12, s.cy);
+				c.ret(S_OK);
+			},
+		},
+		{
+			name: 'GetIconSize',
+			argc: 2,
+			fn: (c, _self, s) => {
+				const [pcx, pcy] = [c.arg(1), c.arg(2)];
+				if (pcx === 0 || pcy === 0) return c.ret(E_INVALIDARG);
+				c.mem.writeU32(pcx, s.cx);
+				c.mem.writeU32(pcy, s.cy);
+				c.ret(S_OK);
+			},
+		},
+		{
+			name: 'SetIconSize',
+			argc: 2,
+			fn: (c, _self, s) => {
+				s.cx = c.arg(1);
+				s.cy = c.arg(2);
+				c.ret(S_OK);
+			},
+		},
+		{
+			name: 'GetImageCount',
+			argc: 1,
+			fn: async (c, _self, s) => {
+				const pi = c.arg(1);
+				if (pi === 0) return c.ret(E_INVALIDARG);
+				const count = await c.callHle(CC, 'ImageList_GetImageCount', [s.himl]);
+				c.mem.writeU32(pi, count >>> 0);
+				c.ret(S_OK);
+			},
+		},
+		{ name: 'SetImageCount', argc: 1, fn: (c) => c.ret(S_OK) },
+		{
+			name: 'SetBkColor',
+			argc: 2,
+			fn: (c, _self, s) => {
+				const prev = s.bkColor;
+				s.bkColor = c.arg(1);
+				if (c.arg(2) !== 0) c.mem.writeU32(c.arg(2), prev);
+				c.ret(S_OK);
+			},
+		},
+		{
+			name: 'GetBkColor',
+			argc: 1,
+			fn: (c, _self, s) => {
+				if (c.arg(1) === 0) return c.ret(E_INVALIDARG);
+				c.mem.writeU32(c.arg(1), s.bkColor);
+				c.ret(S_OK);
+			},
+		},
+		{ name: 'BeginDrag', argc: 3, fn: (c) => c.ret(S_OK) },
+		{ name: 'EndDrag', argc: 0, fn: (c) => c.ret(S_OK) },
+		{ name: 'DragEnter', argc: 3, fn: (c) => c.ret(S_OK) },
+		{ name: 'DragLeave', argc: 1, fn: (c) => c.ret(S_OK) },
+		{ name: 'DragMove', argc: 2, fn: (c) => c.ret(S_OK) },
+		{ name: 'SetDragCursorImage', argc: 4, fn: (c) => c.ret(S_OK) },
+		{ name: 'DragShowNolock', argc: 1, fn: (c) => c.ret(S_OK) },
+		{ name: 'GetDragImage', argc: 4, fn: (c) => c.ret(E_FAIL) },
+		{
+			name: 'GetItemFlags',
+			argc: 2,
+			fn: (c) => {
+				if (c.arg(2) !== 0) c.mem.writeU32(c.arg(2), 0);
+				c.ret(S_OK);
+			},
+		},
+		{
+			name: 'GetOverlayImage',
+			argc: 2,
+			fn: (c) => {
+				if (c.arg(2) !== 0) c.mem.writeU32(c.arg(2), 0);
+				c.ret(S_OK);
+			},
+		},
+	]
+);
+
+shellImageListCom.onFinalRelease = async (c, _self, s) => {
+	if (s.himl !== 0) await c.callHle(CC, 'ImageList_Destroy', [s.himl]);
+};
+
+def(SH32, ['Ordinal#727', 'SHGetImageList'], 3, async (c) => {
+	const [iImageList, , ppv] = [c.arg(0), c.arg(1), c.arg(2)];
+	if (ppv === 0) return c.ret(E_INVALIDARG);
+	c.mem.writeU32(ppv, 0);
+	const dims = SHIL_SIZES[iImageList];
+	if (!dims) return c.ret(E_INVALIDARG);
+	const [cx, cy] = dims;
+	const himl = await c.callHle(CC, 'ImageList_Create', [cx, cy, 0x0021, 4, 4]); // ILC_MASK | ILC_COLOR32
+	if (himl === 0) return c.ret(E_OUTOFMEMORY);
+	const obj = shellImageListCom.create(c, { himl, cx, cy, bkColor: 0xffff_ffff });
+	if (obj === 0) {
+		await c.callHle(CC, 'ImageList_Destroy', [himl]);
+		return c.ret(E_OUTOFMEMORY);
+	}
+	c.mem.writeU32(ppv, obj);
+	c.ret(S_OK);
+});
+
 // ---------------------------------------------------------------------------
 // comctl32
 

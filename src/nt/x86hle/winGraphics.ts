@@ -435,7 +435,7 @@ interface RasterVertex {
 	v: number;
 }
 
-interface ScreenVertex {
+export interface ScreenVertex {
 	sx: number;
 	sy: number;
 	z: number;
@@ -448,7 +448,7 @@ interface ScreenVertex {
 	v: number;
 }
 
-interface SoftwareTexture {
+export interface SoftwareTexture {
 	width: number;
 	height: number;
 	data: Uint8Array;
@@ -458,7 +458,7 @@ interface SoftwareTexture {
 	wrapT: number;
 }
 
-interface RasterTarget {
+export interface RasterTarget {
 	width: number;
 	height: number;
 	rgba: Uint8Array;
@@ -533,7 +533,13 @@ function wrapCoord(coord: number, wrapMode: number): number {
 }
 
 function sampleTexture(tex: SoftwareTexture, u: number, v: number): [number, number, number, number] {
-	if (tex.width <= 0 || tex.height <= 0 || tex.data.length === 0) {
+	if (
+		tex.width <= 0 ||
+		tex.height <= 0 ||
+		tex.data.length < tex.width * tex.height * 4 ||
+		!Number.isFinite(u) ||
+		!Number.isFinite(v)
+	) {
 		return [1, 1, 1, 1];
 	}
 	const wu = wrapCoord(u, tex.wrapS);
@@ -600,9 +606,27 @@ export function rasterizeTriangleScreen(
 	v1: ScreenVertex,
 	v2: ScreenVertex,
 ): void {
-	if (wasmRasterizeTriangleScreen(target, v0, v1, v2)) return;
+	if (
+		target.width <= 0 ||
+		target.height <= 0 ||
+		target.rgba.length < target.width * target.height * 4 ||
+		(target.depthTest && target.depth.length < target.width * target.height)
+	) {
+		return;
+	}
+	if (
+		!Number.isFinite(v0.sx) ||
+		!Number.isFinite(v0.sy) ||
+		!Number.isFinite(v1.sx) ||
+		!Number.isFinite(v1.sy) ||
+		!Number.isFinite(v2.sx) ||
+		!Number.isFinite(v2.sy)
+	) {
+		return;
+	}
 	let area = edgeFn(v0.sx, v0.sy, v1.sx, v1.sy, v2.sx, v2.sy);
-	if (Math.abs(area) < 1e-6) return;
+	if (!Number.isFinite(area) || Math.abs(area) < 1e-6) return;
+	if (wasmRasterizeTriangleScreen(target, v0, v1, v2)) return;
 
 	if (target.cullEnabled) {
 		// In screen space where Y goes downward, CCW in GL NDC has negative area.
@@ -870,10 +894,25 @@ interface D3D11RtvObj {
 	resourceAddr: number;
 }
 
+interface D3D11InputElement {
+	semantic: string;
+	semanticIndex: number;
+	format: number;
+	inputSlot: number;
+	alignedByteOffset: number;
+}
+
 interface D3D11GenericObj {
 	addr: number;
 	refCount: number;
-	kind: 'srv' | 'vs' | 'ps' | 'il';
+	kind: 'srv' | 'vs' | 'ps' | 'il' | 'blend' | 'depth' | 'raster' | 'sampler';
+	resourceAddr?: number;
+	bytecode?: Uint8Array;
+	elements?: D3D11InputElement[];
+	blendEnabled?: boolean;
+	depthTest?: boolean;
+	depthMask?: boolean;
+	cullEnabled?: boolean;
 }
 
 interface DxgiSwapChainObj {
@@ -915,6 +954,12 @@ interface D3D11ContextObj {
 	vsAddr: number;
 	psAddr: number;
 	ilAddr: number;
+	vsConstantBuffers: number[];
+	psConstantBuffers: number[];
+	psSrvs: number[];
+	blendStateAddr: number;
+	depthStencilStateAddr: number;
+	rasterizerStateAddr: number;
 	depth: Float32Array;
 }
 
@@ -2660,6 +2705,140 @@ export class Win32GraphicsEngine {
 				returnStdcall(cpu, entry.thunkAddr, 1);
 				return true;
 			}
+			case 'wglCreateContextAttribsARB': {
+				// (hdc, hShareContext, attribList)
+				const hdc = readArg(cpu, 0);
+				const winSize = this.getWindowSize?.(hdc);
+				const w = winSize?.width ?? this.defaultWidth;
+				const h = winSize?.height ?? this.defaultHeight;
+				const ctx = this.createGlContext(hdc, w, h);
+				returnStdcall(cpu, ctx.handle, 3);
+				return true;
+			}
+			case 'wglChoosePixelFormatARB': {
+				// (hdc, piAttribIList, pfAttribFList, nMaxFormats, piFormats, nNumFormats)
+				const nMax = readArg(cpu, 3) | 0;
+				const piFormats = readArg(cpu, 4) >>> 0;
+				const nNumFormats = readArg(cpu, 5) >>> 0;
+				if (piFormats !== 0 && nMax > 0) mem.writeU32(piFormats, 1);
+				if (nNumFormats !== 0) mem.writeU32(nNumFormats, nMax > 0 ? 1 : 0);
+				returnStdcall(cpu, 1, 6);
+				return true;
+			}
+			case 'wglGetPixelFormatAttribivARB': {
+				// (hdc, iPixelFormat, iLayerPlane, nAttributes, piAttributes, piValues)
+				const nAttrs = Math.max(0, Math.min(256, readArg(cpu, 3) | 0));
+				const piAttrs = readArg(cpu, 4) >>> 0;
+				const piValues = readArg(cpu, 5) >>> 0;
+				if (piAttrs !== 0 && piValues !== 0) {
+					for (let i = 0; i < nAttrs; i++) {
+						const attr = mem.readU32(piAttrs + i * 4) >>> 0;
+						let val = 1;
+						if (attr === 0x2014 /* WGL_COLOR_BITS_ARB */) val = 32;
+						else if (attr === 0x2015 || attr === 0x2017 || attr === 0x2019 || attr === 0x201b) val = 8;
+						else if (attr === 0x2022 /* WGL_DEPTH_BITS_ARB */) val = 24;
+						else if (attr === 0x2023 /* WGL_STENCIL_BITS_ARB */) val = 8;
+						else if (attr === 0x2003 /* WGL_ACCELERATION_ARB */) val = 0x2027 /* WGL_FULL_ACCELERATION_ARB */;
+						else if (attr === 0x2013 /* WGL_PIXEL_TYPE_ARB */) val = 0x202b /* WGL_TYPE_RGBA_ARB */;
+						mem.writeU32(piValues + i * 4, val >>> 0);
+					}
+				}
+				returnStdcall(cpu, 1, 6);
+				return true;
+			}
+			case 'wglSwapIntervalEXT': {
+				returnStdcall(cpu, 1, 1);
+				return true;
+			}
+			case 'wglGetExtensionsStringARB':
+			case 'wglGetExtensionsStringEXT': {
+				let addr = this.glStringCache.get(0x70001);
+				if (addr === undefined) {
+					addr = mem.allocStaticStringA(
+						'WGL_ARB_create_context WGL_ARB_create_context_profile WGL_ARB_pixel_format WGL_EXT_swap_control WGL_ARB_extensions_string',
+					);
+					this.glStringCache.set(0x70001, addr);
+				}
+				returnStdcall(cpu, addr, fn === 'wglGetExtensionsStringARB' ? 1 : 0);
+				return true;
+			}
+			case 'wglShareLists': {
+				returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			case 'glReadPixels': {
+				// (x, y, width, height, format, type, pixels)
+				const x = readArg(cpu, 0) | 0;
+				const y = readArg(cpu, 1) | 0;
+				const width = Math.min(8192, Math.max(0, readArg(cpu, 2) | 0));
+				const height = Math.min(8192, Math.max(0, readArg(cpu, 3) | 0));
+				const format = readArg(cpu, 4) >>> 0;
+				const pPixels = readArg(cpu, 6) >>> 0;
+				const ctx = this.getOrCreateActiveGlContext();
+				if (pPixels !== 0 && width > 0 && height > 0) {
+					const bpp =
+						format === 0x1907 || format === 0x80e0
+							? 3
+							: format === 0x1906 || format === 0x1903 || format === 0x1909
+								? 1
+								: 4;
+					for (let row = 0; row < height; row++) {
+						const sy = y + row;
+						if (sy < 0 || sy >= ctx.height) continue;
+						for (let col = 0; col < width; col++) {
+							const sx = x + col;
+							if (sx < 0 || sx >= ctx.width) continue;
+							const si = (sy * ctx.width + sx) * 4;
+							const di = (pPixels + (row * width + col) * bpp) >>> 0;
+							if (bpp === 1) {
+								mem.writeU8(di, format === 0x1906 ? ctx.rgba[si + 3] : ctx.rgba[si]);
+							} else if (bpp === 3) {
+								if (format === 0x80e0) {
+									mem.writeU8(di, ctx.rgba[si + 2]);
+									mem.writeU8(di + 1, ctx.rgba[si + 1]);
+									mem.writeU8(di + 2, ctx.rgba[si]);
+								} else {
+									mem.writeU8(di, ctx.rgba[si]);
+									mem.writeU8(di + 1, ctx.rgba[si + 1]);
+									mem.writeU8(di + 2, ctx.rgba[si + 2]);
+								}
+							} else if (format === 0x80e1) {
+								mem.writeU8(di, ctx.rgba[si + 2]);
+								mem.writeU8(di + 1, ctx.rgba[si + 1]);
+								mem.writeU8(di + 2, ctx.rgba[si]);
+								mem.writeU8(di + 3, ctx.rgba[si + 3]);
+							} else {
+								mem.writeU8(di, ctx.rgba[si]);
+								mem.writeU8(di + 1, ctx.rgba[si + 1]);
+								mem.writeU8(di + 2, ctx.rgba[si + 2]);
+								mem.writeU8(di + 3, ctx.rgba[si + 3]);
+							}
+						}
+					}
+				}
+				returnStdcall(cpu, 0, 7);
+				return true;
+			}
+			case 'glTexParameterf':
+			case 'glTexParameterfv':
+			case 'glPolygonMode':
+			case 'glPolygonOffset':
+			case 'glStencilFunc':
+			case 'glStencilMask':
+			case 'glStencilOp':
+			case 'glClearStencil':
+			case 'glColorMask':
+			case 'glReadBuffer':
+			case 'glCopyTexSubImage2D':
+			case 'glGetTexImage': {
+				const gl11Arity: Record<string, number> = {
+					glTexParameterf: 3, glTexParameterfv: 3, glPolygonMode: 2, glPolygonOffset: 2,
+					glStencilFunc: 3, glStencilMask: 1, glStencilOp: 3, glClearStencil: 1,
+					glColorMask: 4, glReadBuffer: 1, glCopyTexSubImage2D: 8, glGetTexImage: 5,
+				};
+				returnStdcall(cpu, 0, gl11Arity[fn] ?? 1);
+				return true;
+			}
 			case 'wglSwapBuffers':
 			case 'SwapBuffers': {
 				const hdc = readArg(cpu, 0);
@@ -3318,15 +3497,37 @@ export class Win32GraphicsEngine {
 				if (addr === undefined) {
 					let text = '';
 					if (name === GL_VENDOR) text = 'vibeOS DXVK/Software';
-					else if (name === GL_RENDERER) text = 'vibeOS OpenGL 2.1 Software Rasterizer';
-					else if (name === GL_VERSION) text = '2.1 vibeOS-1.0';
+					else if (name === GL_RENDERER) text = 'vibeOS OpenGL 3.3 Software Rasterizer';
+					else if (name === GL_VERSION) text = '3.3.0 vibeOS-1.0';
+					else if (name === 0x8b8c /* GL_SHADING_LANGUAGE_VERSION */) text = '3.30 vibeOS-1.0';
 					else if (name === GL_EXTENSIONS) {
-						text = 'GL_ARB_multitexture GL_EXT_bgra GL_ARB_texture_non_power_of_two';
+						text =
+							'GL_ARB_multitexture GL_EXT_bgra GL_ARB_texture_non_power_of_two GL_ARB_framebuffer_object GL_ARB_vertex_buffer_object GL_ARB_vertex_array_object GL_ARB_shader_objects GL_ARB_vertex_shader GL_ARB_fragment_shader';
 					}
 					addr = mem.allocStaticStringA(text);
 					this.glStringCache.set(name, addr);
 				}
 				returnStdcall(cpu, addr, 1);
+				return true;
+			}
+			case 'glGetStringi': {
+				const idx = readArg(cpu, 1) >>> 0;
+				const exts = [
+					'GL_ARB_framebuffer_object',
+					'GL_ARB_vertex_buffer_object',
+					'GL_ARB_vertex_array_object',
+					'GL_ARB_shader_objects',
+					'GL_ARB_texture_non_power_of_two',
+					'GL_EXT_bgra',
+				];
+				const text = exts[idx] ?? '';
+				const key = 0x71000 + idx;
+				let addr = this.glStringCache.get(key);
+				if (addr === undefined) {
+					addr = mem.allocStaticStringA(text);
+					this.glStringCache.set(key, addr);
+				}
+				returnStdcall(cpu, addr, 2);
 				return true;
 			}
 			case 'glGetIntegerv': {
@@ -3352,6 +3553,12 @@ export class Win32GraphicsEngine {
 					} else if (pname === 0x8069) {
 						// GL_TEXTURE_BINDING_2D
 						mem.writeU32(params, ctx.boundTexture2D);
+					} else if (pname === 0x821b /* GL_MAJOR_VERSION */) {
+						mem.writeU32(params, 3);
+					} else if (pname === 0x821c /* GL_MINOR_VERSION */) {
+						mem.writeU32(params, 3);
+					} else if (pname === 0x821d /* GL_NUM_EXTENSIONS */) {
+						mem.writeU32(params, 6);
 					} else {
 						mem.writeU32(params, 8);
 					}
@@ -4897,6 +5104,12 @@ export class Win32GraphicsEngine {
 			vsAddr: 0,
 			psAddr: 0,
 			ilAddr: 0,
+			vsConstantBuffers: [],
+			psConstantBuffers: [],
+			psSrvs: [],
+			blendStateAddr: 0,
+			depthStencilStateAddr: 0,
+			rasterizerStateAddr: 0,
 			depth,
 		};
 		this.d3d11Devices.set(devAddr, dev);
@@ -5208,39 +5421,156 @@ export class Win32GraphicsEngine {
 				return true;
 			}
 			case 'ID3D11Device::CreateShaderResourceView': {
+				// (this, pResource, pDesc, ppSRView)
+				const resourceAddr = readArg(cpu, 1) >>> 0;
 				const ppSrv = readArg(cpu, 3);
 				const vt = this.ensureD3D11Vtables(mem);
 				const srvAddr = this.allocComObject(mem, vt.resource);
-				this.d3d11Generics.set(srvAddr, { addr: srvAddr, refCount: 1, kind: 'srv' });
+				this.d3d11Generics.set(srvAddr, { addr: srvAddr, refCount: 1, kind: 'srv', resourceAddr });
 				if (ppSrv !== 0) mem.writeU32(ppSrv, srvAddr);
 				returnStdcall(cpu, S_OK, 4);
 				return true;
 			}
 			case 'ID3D11Device::CreateVertexShader': {
+				const pBytecode = readArg(cpu, 1) >>> 0;
+				const bytecodeLen = Math.min(262144, readArg(cpu, 2) >>> 0);
 				const ppVs = readArg(cpu, 4);
 				const vt = this.ensureD3D11Vtables(mem);
 				const vsAddr = this.allocComObject(mem, vt.resource);
-				this.d3d11Generics.set(vsAddr, { addr: vsAddr, refCount: 1, kind: 'vs' });
+				const bytecode = pBytecode !== 0 && bytecodeLen > 0 ? new Uint8Array(mem.readBytes(pBytecode, bytecodeLen)) : undefined;
+				this.d3d11Generics.set(vsAddr, { addr: vsAddr, refCount: 1, kind: 'vs', bytecode });
 				if (ppVs !== 0) mem.writeU32(ppVs, vsAddr);
 				returnStdcall(cpu, S_OK, 5);
 				return true;
 			}
 			case 'ID3D11Device::CreatePixelShader': {
+				const pBytecode = readArg(cpu, 1) >>> 0;
+				const bytecodeLen = Math.min(262144, readArg(cpu, 2) >>> 0);
 				const ppPs = readArg(cpu, 4);
 				const vt = this.ensureD3D11Vtables(mem);
 				const psAddr = this.allocComObject(mem, vt.resource);
-				this.d3d11Generics.set(psAddr, { addr: psAddr, refCount: 1, kind: 'ps' });
+				const bytecode = pBytecode !== 0 && bytecodeLen > 0 ? new Uint8Array(mem.readBytes(pBytecode, bytecodeLen)) : undefined;
+				this.d3d11Generics.set(psAddr, { addr: psAddr, refCount: 1, kind: 'ps', bytecode });
 				if (ppPs !== 0) mem.writeU32(ppPs, psAddr);
 				returnStdcall(cpu, S_OK, 5);
 				return true;
 			}
 			case 'ID3D11Device::CreateInputLayout': {
+				// (this, pInputElementDescs, NumElements, pShaderBytecodeWithInputSignature, BytecodeLength, ppInputLayout)
+				const pDescs = readArg(cpu, 1) >>> 0;
+				const numElems = Math.min(32, readArg(cpu, 2) >>> 0);
 				const ppIl = readArg(cpu, 5);
+				const elements: D3D11InputElement[] = [];
+				let runningOffset = 0;
+				if (pDescs !== 0) {
+					for (let i = 0; i < numElems; i++) {
+						const base = pDescs + i * 28;
+						const pSem = mem.readU32(base) >>> 0;
+						const semantic = pSem !== 0 ? mem.readCString(pSem, 64).toUpperCase() : '';
+						const semanticIndex = mem.readU32(base + 4) >>> 0;
+						const format = mem.readU32(base + 8) >>> 0;
+						const inputSlot = mem.readU32(base + 12) >>> 0;
+						const rawOff = mem.readU32(base + 16) >>> 0;
+						const alignedByteOffset = rawOff === 0xffff_ffff ? runningOffset : rawOff;
+						elements.push({ semantic, semanticIndex, format, inputSlot, alignedByteOffset });
+						const elemBytes = format === 2 ? 16 : format === 6 ? 12 : format === 16 ? 8 : 4;
+						runningOffset = alignedByteOffset + elemBytes;
+					}
+				}
 				const vt = this.ensureD3D11Vtables(mem);
 				const ilAddr = this.allocComObject(mem, vt.resource);
-				this.d3d11Generics.set(ilAddr, { addr: ilAddr, refCount: 1, kind: 'il' });
+				this.d3d11Generics.set(ilAddr, { addr: ilAddr, refCount: 1, kind: 'il', elements });
 				if (ppIl !== 0) mem.writeU32(ppIl, ilAddr);
 				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+			case 'ID3D11Device::CreateBlendState': {
+				const pDesc = readArg(cpu, 1) >>> 0;
+				const ppState = readArg(cpu, 2);
+				const blendEnabled = pDesc !== 0 ? mem.readU32(pDesc + 8) !== 0 : false;
+				const vt = this.ensureD3D11Vtables(mem);
+				const addr = this.allocComObject(mem, vt.resource);
+				this.d3d11Generics.set(addr, { addr, refCount: 1, kind: 'blend', blendEnabled });
+				if (ppState !== 0) mem.writeU32(ppState, addr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID3D11Device::CreateDepthStencilState': {
+				const pDesc = readArg(cpu, 1) >>> 0;
+				const ppState = readArg(cpu, 2);
+				const depthTest = pDesc !== 0 ? mem.readU32(pDesc) !== 0 : true;
+				const depthMask = pDesc !== 0 ? mem.readU32(pDesc + 4) !== 0 : true;
+				const vt = this.ensureD3D11Vtables(mem);
+				const addr = this.allocComObject(mem, vt.resource);
+				this.d3d11Generics.set(addr, { addr, refCount: 1, kind: 'depth', depthTest, depthMask });
+				if (ppState !== 0) mem.writeU32(ppState, addr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID3D11Device::CreateRasterizerState': {
+				const pDesc = readArg(cpu, 1) >>> 0;
+				const ppState = readArg(cpu, 2);
+				const cullMode = pDesc !== 0 ? mem.readU32(pDesc + 4) >>> 0 : 3;
+				const vt = this.ensureD3D11Vtables(mem);
+				const addr = this.allocComObject(mem, vt.resource);
+				this.d3d11Generics.set(addr, { addr, refCount: 1, kind: 'raster', cullEnabled: cullMode !== 1 });
+				if (ppState !== 0) mem.writeU32(ppState, addr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID3D11Device::CreateSamplerState': {
+				const ppState = readArg(cpu, 2);
+				const vt = this.ensureD3D11Vtables(mem);
+				const addr = this.allocComObject(mem, vt.resource);
+				this.d3d11Generics.set(addr, { addr, refCount: 1, kind: 'sampler' });
+				if (ppState !== 0) mem.writeU32(ppState, addr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID3D11DeviceContext::VSSetConstantBuffers':
+			case 'ID3D11DeviceContext::PSSetConstantBuffers': {
+				const ctx = this.d3d11Contexts.get(readArg(cpu, 0));
+				const startSlot = readArg(cpu, 1) >>> 0;
+				const num = Math.min(14, readArg(cpu, 2) >>> 0);
+				const ppBufs = readArg(cpu, 3) >>> 0;
+				if (ctx && ppBufs !== 0) {
+					const arr = fn.startsWith('ID3D11DeviceContext::VS') ? ctx.vsConstantBuffers : ctx.psConstantBuffers;
+					for (let i = 0; i < num; i++) {
+						arr[startSlot + i] = mem.readU32(ppBufs + i * 4) >>> 0;
+					}
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'ID3D11DeviceContext::PSSetShaderResources': {
+				const ctx = this.d3d11Contexts.get(readArg(cpu, 0));
+				const startSlot = readArg(cpu, 1) >>> 0;
+				const num = Math.min(16, readArg(cpu, 2) >>> 0);
+				const ppSrvs = readArg(cpu, 3) >>> 0;
+				if (ctx && ppSrvs !== 0) {
+					for (let i = 0; i < num; i++) {
+						ctx.psSrvs[startSlot + i] = mem.readU32(ppSrvs + i * 4) >>> 0;
+					}
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'ID3D11DeviceContext::OMSetBlendState': {
+				const ctx = this.d3d11Contexts.get(readArg(cpu, 0));
+				if (ctx) ctx.blendStateAddr = readArg(cpu, 1) >>> 0;
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'ID3D11DeviceContext::OMSetDepthStencilState': {
+				const ctx = this.d3d11Contexts.get(readArg(cpu, 0));
+				if (ctx) ctx.depthStencilStateAddr = readArg(cpu, 1) >>> 0;
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'ID3D11DeviceContext::RSSetState': {
+				const ctx = this.d3d11Contexts.get(readArg(cpu, 0));
+				if (ctx) ctx.rasterizerStateAddr = readArg(cpu, 1) >>> 0;
+				returnStdcall(cpu, 0, 2);
 				return true;
 			}
 			case 'ID3D11Device::GetFeatureLevel': {
@@ -5537,11 +5867,19 @@ export class Win32GraphicsEngine {
 				const vertCount = readArg(cpu, 1) >>> 0;
 				const instCount = isInstanced ? (readArg(cpu, 2) >>> 0) : 1;
 				const startVert = readArg(cpu, isInstanced ? 3 : 2) >>> 0;
-				if (ctx && instCount > 0 && ctx.rtvAddrs.length > 0 && ctx.vbAddr !== 0 && ctx.vbStride >= 12) {
+				if (ctx && instCount > 0 && ctx.rtvAddrs.length > 0 && ctx.vbAddr !== 0 && ctx.vbStride >= 8) {
 					const rtv = this.d3d11Rtvs.get(ctx.rtvAddrs[0]);
 					const tex = rtv ? this.d3d11Textures.get(rtv.resourceAddr) : undefined;
 					const vb = this.d3d11Buffers.get(ctx.vbAddr);
 					if (tex && vb) {
+						const blendObj = ctx.blendStateAddr ? this.d3d11Generics.get(ctx.blendStateAddr) : undefined;
+						const depthObj = ctx.depthStencilStateAddr ? this.d3d11Generics.get(ctx.depthStencilStateAddr) : undefined;
+						const rasterObj = ctx.rasterizerStateAddr ? this.d3d11Generics.get(ctx.rasterizerStateAddr) : undefined;
+						const srvObj = ctx.psSrvs[0] ? this.d3d11Generics.get(ctx.psSrvs[0]) : undefined;
+						const boundTex = srvObj?.resourceAddr ? this.d3d11Textures.get(srvObj.resourceAddr) : undefined;
+						const swTex: SoftwareTexture | null = boundTex
+							? { width: boundTex.width, height: boundTex.height, data: boundTex.rgba, minFilter: GL_LINEAR, magFilter: GL_LINEAR, wrapS: GL_REPEAT, wrapT: GL_REPEAT }
+							: null;
 						const target: RasterTarget = {
 							width: tex.width,
 							height: tex.height,
@@ -5558,40 +5896,69 @@ export class Win32GraphicsEngine {
 							scissorY: ctx.scissorY,
 							scissorW: ctx.scissorW,
 							scissorH: ctx.scissorH,
-							depthTest: false,
-							depthMask: false,
+							depthTest: depthObj?.depthTest ?? false,
+							depthMask: depthObj?.depthMask ?? false,
 							depthFunc: GL_LESS,
-							blendEnabled: false,
-							blendSrc: GL_ONE,
-							blendDst: GL_ZERO,
-							cullEnabled: false,
+							blendEnabled: blendObj?.blendEnabled ?? false,
+							blendSrc: GL_SRC_ALPHA,
+							blendDst: GL_ONE_MINUS_SRC_ALPHA,
+							cullEnabled: rasterObj?.cullEnabled ?? false,
 							cullMode: GL_BACK,
 							frontFace: GL_CW,
-							texture: null,
+							texture: swTex,
 						};
+						const ilObj = ctx.ilAddr ? this.d3d11Generics.get(ctx.ilAddr) : undefined;
+						const posElem = ilObj?.elements?.find((e) => e.semantic === 'POSITION' || e.semantic === 'SV_POSITION');
+						const colElem = ilObj?.elements?.find((e) => e.semantic === 'COLOR');
+						const uvElem = ilObj?.elements?.find((e) => e.semantic === 'TEXCOORD');
+						const posOff = posElem?.alignedByteOffset ?? 0;
+						const posIs2D = posElem?.format === 16 || posOff + 12 > ctx.vbStride;
+						const posBytes = posIs2D ? 8 : 12;
+						const colOff = colElem?.alignedByteOffset ?? (ctx.vbStride >= 28 ? 12 : -1);
+						const uvOff = uvElem?.alignedByteOffset ?? -1;
+						const cappedVerts = Math.min(vertCount, 65536);
 						const verts: ScreenVertex[] = [];
-						for (let i = 0; i < vertCount; i++) {
-							const off = (vb.guestAddr + ctx.vbOffset + (startVert + i) * ctx.vbStride) >>> 0;
-							const x = mem.readF32(off);
-							const y = mem.readF32(off + 4);
-							const z = mem.readF32(off + 8);
-							let r = 1;
-							let g = 1;
-							let b = 1;
-							let a = 1;
-							if (ctx.vbStride >= 28) {
-								r = clamp01(mem.readF32(off + 12));
-								g = clamp01(mem.readF32(off + 16));
-								b = clamp01(mem.readF32(off + 20));
-								a = clamp01(mem.readF32(off + 24));
+						if (posOff + posBytes <= ctx.vbStride) {
+							for (let i = 0; i < cappedVerts; i++) {
+								const relOff = ctx.vbOffset + (startVert + i) * ctx.vbStride;
+								if (relOff < 0 || relOff + ctx.vbStride > vb.byteWidth) break;
+								const off = (vb.guestAddr + relOff) >>> 0;
+								const x = mem.readF32(off + posOff);
+								const y = mem.readF32(off + posOff + 4);
+								const z = posIs2D ? 0 : mem.readF32(off + posOff + 8);
+								let r = 1;
+								let g = 1;
+								let b = 1;
+								let a = 1;
+								if (colOff >= 0 && colOff + 4 <= ctx.vbStride && (colElem?.format === 28 || colElem?.format === 87)) {
+									if (colElem.format === 87) {
+										b = mem.readU8(off + colOff) / 255;
+										g = mem.readU8(off + colOff + 1) / 255;
+										r = mem.readU8(off + colOff + 2) / 255;
+										a = mem.readU8(off + colOff + 3) / 255;
+									} else {
+										r = mem.readU8(off + colOff) / 255;
+										g = mem.readU8(off + colOff + 1) / 255;
+										b = mem.readU8(off + colOff + 2) / 255;
+										a = mem.readU8(off + colOff + 3) / 255;
+									}
+								} else if (colOff >= 0 && colOff + 16 <= ctx.vbStride) {
+									r = clamp01(mem.readF32(off + colOff));
+									g = clamp01(mem.readF32(off + colOff + 4));
+									b = clamp01(mem.readF32(off + colOff + 8));
+									a = clamp01(mem.readF32(off + colOff + 12));
+								}
+								const u = uvOff >= 0 && uvOff + 8 <= ctx.vbStride ? mem.readF32(off + uvOff) : 0;
+								const v = uvOff >= 0 && uvOff + 8 <= ctx.vbStride ? mem.readF32(off + uvOff + 4) : 0;
+								const sx = target.viewportX + (x * 0.5 + 0.5) * target.viewportW;
+								const sy = target.viewportY + (0.5 - y * 0.5) * target.viewportH;
+								verts.push({ sx, sy, z: clamp01(z), invW: 1, r, g, b, a, u, v });
 							}
-							const sx = target.viewportX + (x * 0.5 + 0.5) * target.viewportW;
-							const sy = target.viewportY + (0.5 - y * 0.5) * target.viewportH;
-							verts.push({ sx, sy, z: clamp01(z), invW: 1, r, g, b, a, u: 0, v: 0 });
 						}
 						if (ctx.topology === D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP) {
 							for (let i = 0; i + 2 < verts.length; i++) {
-								rasterizeTriangleScreen(target, verts[i], verts[i + 1], verts[i + 2]);
+								if ((i & 1) === 0) rasterizeTriangleScreen(target, verts[i], verts[i + 1], verts[i + 2]);
+								else rasterizeTriangleScreen(target, verts[i + 1], verts[i], verts[i + 2]);
 							}
 						} else {
 							for (let i = 0; i + 2 < verts.length; i += 3) {
@@ -5619,13 +5986,21 @@ export class Win32GraphicsEngine {
 					ctx.rtvAddrs.length > 0 &&
 					ctx.vbAddr !== 0 &&
 					ctx.ibAddr !== 0 &&
-					ctx.vbStride >= 12
+					ctx.vbStride >= 8
 				) {
 					const rtv = this.d3d11Rtvs.get(ctx.rtvAddrs[0]);
 					const tex = rtv ? this.d3d11Textures.get(rtv.resourceAddr) : undefined;
 					const vb = this.d3d11Buffers.get(ctx.vbAddr);
 					const ib = this.d3d11Buffers.get(ctx.ibAddr);
 					if (tex && vb && ib) {
+						const blendObj = ctx.blendStateAddr ? this.d3d11Generics.get(ctx.blendStateAddr) : undefined;
+						const depthObj = ctx.depthStencilStateAddr ? this.d3d11Generics.get(ctx.depthStencilStateAddr) : undefined;
+						const rasterObj = ctx.rasterizerStateAddr ? this.d3d11Generics.get(ctx.rasterizerStateAddr) : undefined;
+						const srvObj = ctx.psSrvs[0] ? this.d3d11Generics.get(ctx.psSrvs[0]) : undefined;
+						const boundTex = srvObj?.resourceAddr ? this.d3d11Textures.get(srvObj.resourceAddr) : undefined;
+						const swTex: SoftwareTexture | null = boundTex
+							? { width: boundTex.width, height: boundTex.height, data: boundTex.rgba, minFilter: GL_LINEAR, magFilter: GL_LINEAR, wrapS: GL_REPEAT, wrapT: GL_REPEAT }
+							: null;
 						const target: RasterTarget = {
 							width: tex.width,
 							height: tex.height,
@@ -5642,45 +6017,76 @@ export class Win32GraphicsEngine {
 							scissorY: ctx.scissorY,
 							scissorW: ctx.scissorW,
 							scissorH: ctx.scissorH,
-							depthTest: false,
-							depthMask: false,
+							depthTest: depthObj?.depthTest ?? false,
+							depthMask: depthObj?.depthMask ?? false,
 							depthFunc: GL_LESS,
-							blendEnabled: false,
-							blendSrc: GL_ONE,
-							blendDst: GL_ZERO,
-							cullEnabled: false,
+							blendEnabled: blendObj?.blendEnabled ?? false,
+							blendSrc: GL_SRC_ALPHA,
+							blendDst: GL_ONE_MINUS_SRC_ALPHA,
+							cullEnabled: rasterObj?.cullEnabled ?? false,
 							cullMode: GL_BACK,
 							frontFace: GL_CW,
-							texture: null,
+							texture: swTex,
 						};
+						const ilObj = ctx.ilAddr ? this.d3d11Generics.get(ctx.ilAddr) : undefined;
+						const posElem = ilObj?.elements?.find((e) => e.semantic === 'POSITION' || e.semantic === 'SV_POSITION');
+						const colElem = ilObj?.elements?.find((e) => e.semantic === 'COLOR');
+						const uvElem = ilObj?.elements?.find((e) => e.semantic === 'TEXCOORD');
+						const posOff = posElem?.alignedByteOffset ?? 0;
+						const posIs2D = posElem?.format === 16 || posOff + 12 > ctx.vbStride;
+						const posBytes = posIs2D ? 8 : 12;
+						const colOff = colElem?.alignedByteOffset ?? (ctx.vbStride >= 28 ? 12 : -1);
+						const uvOff = uvElem?.alignedByteOffset ?? -1;
 						const is32 = ctx.ibFormat === 42 /* DXGI_FORMAT_R32_UINT */;
 						const idxSize = is32 ? 4 : 2;
+						const cappedIndices = Math.min(indexCount, 65536);
 						const verts: ScreenVertex[] = [];
-						for (let i = 0; i < indexCount; i++) {
-							const idxOff = (ib.guestAddr + ctx.ibOffset + (startIndex + i) * idxSize) >>> 0;
-							const vIdx = (is32 ? mem.readU32(idxOff) : mem.readU16(idxOff)) + baseVertex;
-							if (vIdx < 0) continue;
-							const off = (vb.guestAddr + ctx.vbOffset + vIdx * ctx.vbStride) >>> 0;
-							const x = mem.readF32(off);
-							const y = mem.readF32(off + 4);
-							const z = mem.readF32(off + 8);
-							let r = 1;
-							let g = 1;
-							let b = 1;
-							let a = 1;
-							if (ctx.vbStride >= 28) {
-								r = clamp01(mem.readF32(off + 12));
-								g = clamp01(mem.readF32(off + 16));
-								b = clamp01(mem.readF32(off + 20));
-								a = clamp01(mem.readF32(off + 24));
+						if (posOff + posBytes <= ctx.vbStride) {
+							for (let i = 0; i < cappedIndices; i++) {
+								const relIdxOff = ctx.ibOffset + (startIndex + i) * idxSize;
+								if (relIdxOff < 0 || relIdxOff + idxSize > ib.byteWidth) break;
+								const idxOff = (ib.guestAddr + relIdxOff) >>> 0;
+								const vIdx = (is32 ? mem.readU32(idxOff) : mem.readU16(idxOff)) + baseVertex;
+								if (vIdx < 0) continue;
+								const relVbOff = ctx.vbOffset + vIdx * ctx.vbStride;
+								if (relVbOff < 0 || relVbOff + ctx.vbStride > vb.byteWidth) continue;
+								const off = (vb.guestAddr + relVbOff) >>> 0;
+								const x = mem.readF32(off + posOff);
+								const y = mem.readF32(off + posOff + 4);
+								const z = posIs2D ? 0 : mem.readF32(off + posOff + 8);
+								let r = 1;
+								let g = 1;
+								let b = 1;
+								let a = 1;
+								if (colOff >= 0 && colOff + 4 <= ctx.vbStride && (colElem?.format === 28 || colElem?.format === 87)) {
+									if (colElem.format === 87) {
+										b = mem.readU8(off + colOff) / 255;
+										g = mem.readU8(off + colOff + 1) / 255;
+										r = mem.readU8(off + colOff + 2) / 255;
+										a = mem.readU8(off + colOff + 3) / 255;
+									} else {
+										r = mem.readU8(off + colOff) / 255;
+										g = mem.readU8(off + colOff + 1) / 255;
+										b = mem.readU8(off + colOff + 2) / 255;
+										a = mem.readU8(off + colOff + 3) / 255;
+									}
+								} else if (colOff >= 0 && colOff + 16 <= ctx.vbStride) {
+									r = clamp01(mem.readF32(off + colOff));
+									g = clamp01(mem.readF32(off + colOff + 4));
+									b = clamp01(mem.readF32(off + colOff + 8));
+									a = clamp01(mem.readF32(off + colOff + 12));
+								}
+								const u = uvOff >= 0 && uvOff + 8 <= ctx.vbStride ? mem.readF32(off + uvOff) : 0;
+								const v = uvOff >= 0 && uvOff + 8 <= ctx.vbStride ? mem.readF32(off + uvOff + 4) : 0;
+								const sx = target.viewportX + (x * 0.5 + 0.5) * target.viewportW;
+								const sy = target.viewportY + (0.5 - y * 0.5) * target.viewportH;
+								verts.push({ sx, sy, z: clamp01(z), invW: 1, r, g, b, a, u, v });
 							}
-							const sx = target.viewportX + (x * 0.5 + 0.5) * target.viewportW;
-							const sy = target.viewportY + (0.5 - y * 0.5) * target.viewportH;
-							verts.push({ sx, sy, z: clamp01(z), invW: 1, r, g, b, a, u: 0, v: 0 });
 						}
 						if (ctx.topology === D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP) {
 							for (let i = 0; i + 2 < verts.length; i++) {
-								rasterizeTriangleScreen(target, verts[i], verts[i + 1], verts[i + 2]);
+								if ((i & 1) === 0) rasterizeTriangleScreen(target, verts[i], verts[i + 1], verts[i + 2]);
+								else rasterizeTriangleScreen(target, verts[i + 1], verts[i], verts[i + 2]);
 							}
 						} else {
 							for (let i = 0; i + 2 < verts.length; i += 3) {

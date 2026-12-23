@@ -24,6 +24,7 @@
 
 import { CoverageCall, def, defCdecl } from './apiCoverageCore';
 import type { CoverageHost } from './apiCoverageCore';
+import { walkSeh3ScopeTable } from './guestException';
 
 const CRT = [
 	'msvcrt.dll',
@@ -273,14 +274,7 @@ cdecl('_except_handler3', async (c) => {
 	c.mem.writeU32(xp + 4, ctx);
 	c.mem.writeU32(rn - 4, xp);
 	try {
-		const scope = c.mem.readU32(rn + 8);
-		let level = c.mem.readI32(rn + 12);
-		for (let guard = 0; guard < 256 && level !== -1; guard++) {
-			const entry = (scope + level * 12) >>> 0;
-			if (level < 0 || !inGuest(c, entry, 12)) break;
-			const prev = c.mem.readI32(entry);
-			const filter = c.mem.readU32(entry + 4);
-			const handler = c.mem.readU32(entry + 8);
+		for (const { level, prev, filter, handler } of walkSeh3ScopeTable(c.mem, rn)) {
 			if (filter !== 0) {
 				const r = (await callFunclet(c, filter, frameEbp)) | 0;
 				if (r < 0) return c.ret(EXCEPTION_CONTINUE_EXECUTION);
@@ -292,7 +286,6 @@ cdecl('_except_handler3', async (c) => {
 					return c.ret(EXCEPTION_CONTINUE_EXECUTION);
 				}
 			}
-			level = prev;
 		}
 		c.ret(EXCEPTION_CONTINUE_SEARCH);
 	} finally {

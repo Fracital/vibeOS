@@ -15,6 +15,7 @@ import {
 	prefetchShellImportsAndFonts,
 	type ShellPrefetchResult,
 } from './importPrefetch';
+import { resolveCanonicalLocalAppData } from './knownFolders';
 
 // ============================================================================
 // Win32 Winlogon and Window Station Constants
@@ -1144,7 +1145,9 @@ export class WinlogonSessionController {
 			COMPUTERNAME: this.computerName,
 			HOMEDRIVE: 'C:',
 			HOMEPATH: profileDir.slice(2),
-			LOCALAPPDATA: isModernUsersDir ? `${profileDir}\\AppData\\Local` : `${profileDir}\\Local Settings\\Application Data`,
+			LOCALAPPDATA: isModernUsersDir
+				? resolveCanonicalLocalAppData((k) => (k === 'USERPROFILE' ? profileDir : undefined))
+				: `${profileDir}\\Local Settings\\Application Data`,
 			LOGONSERVER: `\\\\${this.computerName}`,
 			OS: this.era === 'win31' || this.era === 'win95' || this.era === 'win98' || this.era === 'winme'
 				? 'Windows_95'

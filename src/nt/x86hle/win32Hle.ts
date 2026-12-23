@@ -22,6 +22,8 @@ import { wantsRealImportDll } from './importPrefetch';
 import { getLoadedPeStubRegistry } from '../peStubPack';
 import type { HwndDomBridge, HwndDomBridgeLike } from './hwndDomBridge';
 import { X86Cpu } from './cpu';
+import type { X64HleCpu } from './x64Hle';
+import { haltWithCxxFault, haltWithSehFault, isInformationalException } from './guestException';
 import {
 	BLACK_PEN,
 	BF_RECT,
@@ -55,6 +57,34 @@ import {
 	type ConhostSnapshot,
 } from './conhost';
 import { addRefExplorerThreadRef, setExplorerRegistry, tryDispatchExplorerDll } from './explorerDlls';
+import {
+	CANONICAL_LOCAL_APPDATA,
+	CANONICAL_ROAMING_APPDATA,
+	CANONICAL_USER_NAME,
+	CANONICAL_USER_PROFILE,
+	resolveCanonicalLocalAppData,
+} from './knownFolders';
+import {
+	getSpoofedSmbiosTable,
+	guestFileTime,
+	guestQpcTicks,
+	guestTickMs,
+	guestTimeline,
+	GUEST_QPC_FREQUENCY,
+	hasSpoofedRegistryKey,
+	isBlockedRegistryKey,
+	isBlockedRegistryValue,
+	isSuspiciousProcessName,
+	lookupSpoofedRegistryValue,
+	sanitizeRegistryString,
+	SPOOFED_COMPUTER_NAME,
+	SPOOFED_CPU_CORES,
+	SPOOFED_FS_NAME,
+	SPOOFED_SYSTEM_VENDOR,
+	SPOOFED_TOTAL_PHYS_BYTES,
+	SPOOFED_VOLUME_NAME,
+	SPOOFED_VOLUME_SERIAL,
+} from './antiVm';
 import { UwpRuntimeHost, tryDispatchUwpDll } from '../uwp/uwpDlls';
 import { NtdllRtlRuntime, tryDispatchRtl } from '../ntdll/rtl';
 import { NtdllHleBridge, isNtdllBridgeName } from '../ntdll/hleBridge';
@@ -75,6 +105,12 @@ import { tryDispatchBulkApiCompat } from './bulkApiCompat';
 import { lookupCoverage, runCoverage, type CoverageHost } from './apiCoverage';
 import { InprocServerActivator } from '../com/inprocServer';
 import { Win32PipeManager, resolveWinDevicePath } from './winPipes';
+import {
+	allocSyntheticTestModeProcessInfo,
+	installRbxProcessesServerPipeHandler,
+	notifyRobloxTestModeLaunch,
+	parseRobloxStudioTestModeArgs,
+} from './robloxAuthPipe';
 import { MsvcrtStdio } from './msvcrtStdio';
 import { UnifiedWindowsCrt, isCrtDll } from '../crt/index';
 import {
@@ -1722,6 +1758,7 @@ export class Win32HleSubsystem {
 	readonly crt: UnifiedWindowsCrt;
 	compatProfile: Win32CompatProfile;
 	cpuCount: number;
+	private readonly explicitCpuCount: boolean;
 	screenWidth: number;
 	screenHeight: number;
 
@@ -1755,7 +1792,11 @@ export class Win32HleSubsystem {
 	private nextModuleHandle = 0x1000_0000;
 	private readonly startTimeMs = Date.now();
 	private virtualTimeOffsetMs = 0;
+	// Last guest instruction count folded into the shared guest timeline, so the
+	// clock advances in proportion to executed code instead of host wall time.
+	private timelineInstructionMark = 0;
 	private readonly coopWaitDeadlines = new Map<number, number>();
+	private readonly mainNetWaitDeadlines = new Map<number, number>();
 	private readonly pid: number;
 	private readonly tid = 1204;
 	private readonly openProcessHandles = new Map<number, number>();
@@ -1969,6 +2010,9 @@ export class Win32HleSubsystem {
 	>();
 	private nextGdiplusHandle = 0x6d00_0010;
 	private unhandledExceptionFilter = 0;
+	private readonly vectoredExceptionHandlers: Array<{ handle: number; handler: number }> = [];
+	private nextVehHandle = 0x0007_0010;
+	private dispatchingBreakpoint64 = false;
 	private cxxCatchReturnThunk = 0;
 	private lastCxxExceptionObj = 0;
 	private lastCxxThrowInfo = 0;
@@ -2045,6 +2089,8 @@ export class Win32HleSubsystem {
 	inCooperativeThread = false;
 	yieldCooperativeThread = false;
 	yieldMainThread = false;
+	readonly netWokenThreadIds = new Set<number>();
+	netWakeSeq = 0;
 	private lastCoopWaitPumpMs = 0;
 	hasSuspendedGuiThread = false;
 	callbackDepth = 0;
@@ -2230,13 +2276,14 @@ export class Win32HleSubsystem {
 		});
 		this.screenWidth = Math.max(320, Math.round(options.screenWidth ?? 1024));
 		this.screenHeight = Math.max(240, Math.round(options.screenHeight ?? 768));
+		this.explicitCpuCount = options.cpuCount !== undefined && Number.isFinite(options.cpuCount);
 		this.cpuCount = Math.max(
 			1,
 			Math.min(
-				options.cpuCount !== undefined && Number.isFinite(options.cpuCount) ? 32 : 2,
+				this.explicitCpuCount ? 32 : 2,
 				Math.floor(
-					options.cpuCount !== undefined && Number.isFinite(options.cpuCount)
-						? options.cpuCount
+					this.explicitCpuCount
+						? options.cpuCount!
 						: defaultHostCpuCount(),
 				),
 			),
@@ -2326,6 +2373,15 @@ export class Win32HleSubsystem {
 				return true;
 			},
 			threadId: () => this.threads.getCurrentTid(),
+			wakeParkedThread: (threadId, _socket) => {
+				this.netWakeSeq++;
+				if (threadId !== 0) {
+					this.netWokenThreadIds.add(threadId >>> 0);
+				}
+				if (this.waitingForMessage || this.waitingForConsoleInput) {
+					this.onWake?.();
+				}
+			},
 		});
 		this.graphics = new Win32GraphicsEngine(imports, {
 			onPresent: (frame) => {
@@ -2456,9 +2512,12 @@ export class Win32HleSubsystem {
 		this.env.set('SYSTEMROOT', 'C:\\Windows');
 		this.env.set('WINDIR', 'C:\\Windows');
 		this.env.set('COMSPEC', 'C:\\Windows\\System32\\cmd.exe');
-		this.env.set('TEMP', 'C:\\Users\\user\\Temp');
-		this.env.set('TMP', 'C:\\Users\\user\\Temp');
-		this.env.set('USERNAME', 'user');
+		this.env.set('TEMP', `${CANONICAL_USER_PROFILE}\\Temp`);
+		this.env.set('TMP', `${CANONICAL_USER_PROFILE}\\Temp`);
+		this.env.set('USERPROFILE', CANONICAL_USER_PROFILE);
+		this.env.set('LOCALAPPDATA', CANONICAL_LOCAL_APPDATA);
+		this.env.set('APPDATA', CANONICAL_ROAMING_APPDATA);
+		this.env.set('USERNAME', CANONICAL_USER_NAME);
 		this.env.set('COMPUTERNAME', 'VIBEOS');
 		if (options.env) {
 			for (const [k, v] of Object.entries(options.env)) {
@@ -2485,6 +2544,72 @@ export class Win32HleSubsystem {
 			onYieldThread: () => {
 				if (this.inCooperativeThread) this.yieldCooperativeThread = true;
 				else this.yieldMainThread = true;
+			},
+			onCondWait: async (timeoutMs) => {
+				if (this.inCooperativeThread) {
+					this.yieldCooperativeThread = true;
+					return;
+				}
+				const tid = this.threads.getCurrentTid();
+				const orderCoop = (list: ReturnType<typeof this.threads.getRunnableCooperativeThreads>) => {
+					if (this.netWokenThreadIds.size === 0 || list.length <= 1) return list;
+					const woken: typeof list = [];
+					const rest: typeof list = [];
+					for (const ct of list) {
+						if (this.netWokenThreadIds.has(ct.tid >>> 0)) woken.push(ct);
+						else rest.push(ct);
+					}
+					return woken.length > 0 ? [...woken, ...rest] : list;
+				};
+				const pumpCoop = async (list: ReturnType<typeof this.threads.getRunnableCooperativeThreads>) => {
+					for (const ct of orderCoop(list)) {
+						this.netWokenThreadIds.delete(ct.tid >>> 0);
+						await this.threads.runThreadCooperative(ct);
+					}
+				};
+				const coopBudgetMs = 400;
+				const coopStartMs = performance.now();
+				let anyCoopBusy = false;
+				const wakeSeqStart = this.netWakeSeq;
+				// Pump runnable cooperative workers while they are actively executing CPU work
+				// (such as TLS ClientHello / cert setup) instead of pausing in waitAnyActiveStream
+				// on a connected-but-unwritten socket after every 2M-instruction slice.
+				for (let slice = 0; slice < 8; slice++) {
+					const coop = this.threads.getRunnableCooperativeThreads(tid);
+					if (coop.length === 0) break;
+					this.lastCoopWaitPumpMs = performance.now();
+					const sliceStartMs = this.lastCoopWaitPumpMs;
+					await pumpCoop(coop);
+					const sliceElapsedMs = performance.now() - sliceStartMs;
+					if (sliceElapsedMs < 4 && this.netWokenThreadIds.size === 0) {
+						anyCoopBusy = false;
+						break;
+					}
+					anyCoopBusy = true;
+					if (performance.now() - coopStartMs >= coopBudgetMs) break;
+				}
+				if (
+					!anyCoopBusy &&
+					this.netWakeSeq === wakeSeqStart &&
+					this.netWokenThreadIds.size === 0 &&
+					this.net.hasActiveStreams() &&
+					(timeoutMs === undefined || timeoutMs > 0)
+				) {
+					// Keep the wait short while cooperative worker threads remain runnable so
+					// an outbound ClientHello/send() worker is never stalled behind a 150 ms
+					// inbound-bytes wait on an idle TLS socket. Always pump runnable threads
+					// after waitAnyActiveStream regardless of whether it returned true or false.
+					const hasRunnableCoop = this.threads.getRunnableCooperativeThreads(tid).length > 0;
+					const capMs = hasRunnableCoop ? 10 : 150;
+					const netWaitMs = timeoutMs !== undefined ? Math.min(timeoutMs, capMs) : capMs;
+					await this.net.waitAnyActiveStream(netWaitMs);
+					const coop2 = this.threads.getRunnableCooperativeThreads(tid);
+					await pumpCoop(coop2);
+				} else if (this.netWokenThreadIds.size > 0) {
+					const coop2 = this.threads.getRunnableCooperativeThreads(tid);
+					await pumpCoop(coop2);
+				}
+				this.yieldMainThread = true;
 			},
 		});
 		this.securityDlls = new WinSecurityDllPack({
@@ -2764,6 +2889,7 @@ export class Win32HleSubsystem {
 			}
 		}
 		let minDelay = Number.POSITIVE_INFINITY;
+		const nowVirtual = now + this.virtualTimeOffsetMs;
 		if (this.sleepUntilMs > 0) {
 			minDelay = Math.min(minDelay, Math.max(0, this.sleepUntilMs - now));
 		}
@@ -2771,7 +2897,7 @@ export class Win32HleSubsystem {
 			minDelay = Math.min(minDelay, 50);
 		}
 		for (const timer of this.timers.values()) {
-			minDelay = Math.min(minDelay, Math.max(0, timer.nextFireMs - now));
+			minDelay = Math.min(minDelay, Math.max(0, timer.nextFireMs - nowVirtual));
 		}
 		for (const entry of this.trackedMouseWindows.values()) {
 			if ((entry.flags & 0x01 /* TME_HOVER */) !== 0 && !entry.hoverSent) {
@@ -4822,6 +4948,22 @@ export class Win32HleSubsystem {
 		this.mem.writeU32(addr, val >>> 0);
 	}
 
+	/**
+	 * Folds the guest's executed instruction count into the shared guest
+	 * timeline. A protection layer that samples the clock around a block of
+	 * guest code and divides the delta by the instruction count expects a
+	 * ratio close to a real CPU's cycles-per-instruction. Reading the host
+	 * wall clock instead would produce a wildly variable ratio, which is a
+	 * much louder signal than the clock value itself.
+	 */
+	private syncGuestTimeline(cpu: X86Cpu): void {
+		const insns = cpu.instructionCount >>> 0;
+		if (insns <= this.timelineInstructionMark) return;
+		const delta = insns - this.timelineInstructionMark;
+		this.timelineInstructionMark = insns;
+		guestTimeline.advanceInstructions(delta);
+	}
+
 	private readArg(cpu: X86Cpu, index: number): number {
 		const x64 = cpu as unknown as { isX64?: boolean; readArg?: (i: number) => number };
 		if (x64.isX64 && x64.readArg) {
@@ -5153,6 +5295,11 @@ export class Win32HleSubsystem {
 		const seenPids = new Set<number>();
 		const pushUnique = (info: LiveWin32ProcessInfo): void => {
 			if (seenPids.has(info.pid)) return;
+			// A VM guest agent, a hypervisor tool or a debugger must never appear
+			// in the process list. Filtering here covers every consumer of this
+			// list at once: the toolhelp snapshot, NtQuerySystemInformation
+			// class 5 and the libernt system provider path.
+			if (isSuspiciousProcessName(info.imageName)) return;
 			seenPids.add(info.pid);
 			out.push(info);
 		};
@@ -5694,6 +5841,7 @@ export class Win32HleSubsystem {
 				return true;
 			}
 			if (dll === 'msvcp140.dll' && this.tryDispatchMsvcIstream(cpu, fn)) return true;
+			if (this.modernDlls.needsAsyncDispatch(dll, fn)) return false;
 			if (this.modernDlls.dispatch(cpu, dll, fn)) return true;
 			if (dll === 'userenv.dll') {
 				return this.tryDispatchUserEnv(cpu, fn);
@@ -5920,20 +6068,27 @@ export class Win32HleSubsystem {
 			case 'GetCurrentThread':
 				this.returnStdcall(cpu, 0xffff_fffe, 0);
 				return true;
-			case 'GetTickCount':
-				this.returnStdcall(cpu, (Date.now() - this.startTimeMs + this.virtualTimeOffsetMs) >>> 0, 0);
+			case 'GetTickCount': {
+				// The guest tick count comes from the shared guest timeline so it
+				// cannot drift away from QueryPerformanceCounter and RDTSC.
+				this.syncGuestTimeline(cpu);
+				const ms = guestTickMs();
+				this.returnStdcall(cpu, Number(ms & 0xffff_ffffn) >>> 0, 0);
 				return true;
+			}
 			case 'GetTickCount64': {
-				const ms = BigInt(Math.max(0, Math.floor(Date.now() - this.startTimeMs + this.virtualTimeOffsetMs)));
+				this.syncGuestTimeline(cpu);
+				const ms = guestTickMs();
 				this.returnU64(cpu, ms, 0);
 				return true;
 			}
 			case 'QueryPerformanceCounter': {
 				const lpPerf = this.readArg(cpu, 0);
 				if (lpPerf !== 0) {
-					const us = BigInt(Date.now() - this.startTimeMs + this.virtualTimeOffsetMs) * 1000n;
-					this.mem.writeU32(lpPerf + 0, Number(us & 0xffff_ffffn));
-					this.mem.writeU32(lpPerf + 4, Number((us >> 32n) & 0xffff_ffffn));
+					this.syncGuestTimeline(cpu);
+					const ticks = guestQpcTicks();
+					this.mem.writeU32(lpPerf + 0, Number(ticks & 0xffff_ffffn));
+					this.mem.writeU32(lpPerf + 4, Number((ticks >> 32n) & 0xffff_ffffn));
 				}
 				this.returnStdcall(cpu, 1, 1);
 				return true;
@@ -5941,8 +6096,8 @@ export class Win32HleSubsystem {
 			case 'QueryPerformanceFrequency': {
 				const lpFreq = this.readArg(cpu, 0);
 				if (lpFreq !== 0) {
-					this.mem.writeU32(lpFreq + 0, 1_000_000);
-					this.mem.writeU32(lpFreq + 4, 0);
+					this.mem.writeU32(lpFreq + 0, Number(GUEST_QPC_FREQUENCY & 0xffff_ffffn));
+					this.mem.writeU32(lpFreq + 4, Number((GUEST_QPC_FREQUENCY >> 32n) & 0xffff_ffffn));
 				}
 				this.returnStdcall(cpu, 1, 1);
 				return true;
@@ -6695,6 +6850,9 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (dll === 'msvcp140.dll' && this.tryDispatchMsvcIstream(cpu, fn)) return;
+			if (this.modernDlls.needsAsyncDispatch(dll, fn)) {
+				if (await this.modernDlls.dispatchAsync(cpu, dll, fn)) return;
+			}
 			if (this.modernDlls.dispatch(cpu, dll, fn)) return;
 			if (dll === 'userenv.dll' && this.tryDispatchUserEnv(cpu, fn)) return;
 			if (isCrtDll(dll)) {
@@ -9369,16 +9527,19 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetTickCount': {
-				this.returnStdcall(cpu, (Date.now() - this.startTimeMs + this.virtualTimeOffsetMs) >>> 0, 0);
+				this.syncGuestTimeline(cpu);
+				const ms = guestTickMs();
+				this.returnStdcall(cpu, Number(ms & 0xffff_ffffn) >>> 0, 0);
 				return;
 			}
 
 			case 'QueryPerformanceCounter': {
 				const lpPerf = this.readArg(cpu, 0);
 				if (lpPerf !== 0) {
-					const us = BigInt(Date.now() - this.startTimeMs + this.virtualTimeOffsetMs) * 1000n;
-					this.mem.writeU32(lpPerf + 0, Number(us & 0xffff_ffffn));
-					this.mem.writeU32(lpPerf + 4, Number((us >> 32n) & 0xffff_ffffn));
+					this.syncGuestTimeline(cpu);
+					const ticks = guestQpcTicks();
+					this.mem.writeU32(lpPerf + 0, Number(ticks & 0xffff_ffffn));
+					this.mem.writeU32(lpPerf + 4, Number((ticks >> 32n) & 0xffff_ffffn));
 				}
 				this.returnStdcall(cpu, 1, 1);
 				return;
@@ -9387,8 +9548,8 @@ export class Win32HleSubsystem {
 			case 'QueryPerformanceFrequency': {
 				const lpFreq = this.readArg(cpu, 0);
 				if (lpFreq !== 0) {
-					this.mem.writeU32(lpFreq + 0, 1_000_000);
-					this.mem.writeU32(lpFreq + 4, 0);
+					this.mem.writeU32(lpFreq + 0, Number(GUEST_QPC_FREQUENCY & 0xffff_ffffn));
+					this.mem.writeU32(lpFreq + 4, Number((GUEST_QPC_FREQUENCY >> 32n) & 0xffff_ffffn));
 				}
 				this.returnStdcall(cpu, 1, 1);
 				return;
@@ -9417,8 +9578,9 @@ export class Win32HleSubsystem {
 			case 'GetSystemTimePreciseAsFileTime': {
 				const lpFt = this.readArg(cpu, 0);
 				if (lpFt !== 0) {
-					// 100-ns intervals since 1601-01-01
-					const ft = (BigInt(Date.now() + Math.floor(this.virtualTimeOffsetMs)) + 11644473600000n) * 10000n;
+					// 100-ns intervals since 1601-01-01, taken from the shared guest
+					// timeline so the wall clock cannot disagree with the QPC/TSC pair.
+					const ft = guestFileTime();
 					this.mem.writeU32(lpFt + 0, Number(ft & 0xffff_ffffn));
 					this.mem.writeU32(lpFt + 4, Number((ft >> 32n) & 0xffff_ffffn));
 				}
@@ -9491,7 +9653,12 @@ export class Win32HleSubsystem {
 			case 'GetNativeSystemInfo': {
 				const lpSysInfo = this.readArg(cpu, 0);
 				if (lpSysInfo !== 0) {
-					const cpus = Math.max(1, Math.min(32, this.cpuCount));
+					// On x64 without an explicit override, report the spoofed CPUID
+					// core count so CPUID leaf 1 and GetSystemInfo agree.
+					const cpus =
+						this.isX64Cpu(cpu) && !this.explicitCpuCount
+							? SPOOFED_CPU_CORES
+							: Math.max(1, Math.min(32, this.cpuCount));
 					const activeMask = cpus >= 32 ? 0xffff_ffff : ((1 << cpus) - 1) >>> 0;
 					if (this.isX64Cpu(cpu)) {
 						this.mem.zero(lpSysInfo, 48);
@@ -9644,8 +9811,13 @@ export class Win32HleSubsystem {
 			case 'GlobalMemoryStatus': {
 				const lpBuf = this.readArg(cpu, 0);
 				if (lpBuf !== 0) {
-					const v = WIN32_COMPAT_PROFILES[this.compatProfile];
-					const totalPhys = Math.min(0xffff_ffff, v.totalPhysMb * 1024 * 1024) >>> 0;
+					const is64 = this.isX64Cpu(cpu);
+					// x64 guests see the fixed 16 GiB anti-VM machine in both the
+					// 32-bit and 64-bit structs; 32-bit guests use compatProfile.
+					const totalPhysBytes = is64
+						? SPOOFED_TOTAL_PHYS_BYTES
+						: BigInt(WIN32_COMPAT_PROFILES[this.compatProfile].totalPhysMb) * 1024n * 1024n;
+					const totalPhys = Math.min(0xffff_ffff, Number(totalPhysBytes)) >>> 0;
 					const availPhys = Math.floor(totalPhys * 0.75) >>> 0;
 					const totalPage = Math.min(0xffff_ffff, totalPhys * 2) >>> 0;
 					const availPage = Math.floor(totalPage * 0.75) >>> 0;
@@ -9655,9 +9827,15 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(lpBuf + 12, availPhys);
 					this.mem.writeU32(lpBuf + 16, totalPage);
 					this.mem.writeU32(lpBuf + 20, availPage);
-					// the guest's real address space, see GuestMemory.availableVirtualBytes
-					this.mem.writeU32(lpBuf + 24, Math.min(0x7ffe_0000, this.mem.maxBytes) >>> 0); // dwTotalVirtual
-					this.mem.writeU32(lpBuf + 28, Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()) >>> 0); // dwAvailVirtual
+					if (is64) {
+						// A 64-bit guest sees a 128 TiB user address space.
+						this.mem.writeU32(lpBuf + 24, 0xffff_ffe0); // dwTotalVirtual
+						this.mem.writeU32(lpBuf + 28, 0xffff_f000); // dwAvailVirtual
+					} else {
+						// the guest's real address space, see GuestMemory.availableVirtualBytes
+						this.mem.writeU32(lpBuf + 24, Math.min(0x7ffe_0000, this.mem.maxBytes) >>> 0); // dwTotalVirtual
+						this.mem.writeU32(lpBuf + 28, Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()) >>> 0); // dwAvailVirtual
+					}
 				}
 				this.returnStdcall(cpu, 0, 1);
 				return;
@@ -9670,8 +9848,10 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0, 1);
 					return;
 				}
-				const v = WIN32_COMPAT_PROFILES[this.compatProfile];
-				const totalPhys = BigInt(v.totalPhysMb) * 1024n * 1024n;
+				const is64 = this.isX64Cpu(cpu);
+				const totalPhys = is64
+					? SPOOFED_TOTAL_PHYS_BYTES
+					: BigInt(WIN32_COMPAT_PROFILES[this.compatProfile].totalPhysMb) * 1024n * 1024n;
 				const availPhys = (totalPhys * 3n) / 4n;
 				const totalPage = totalPhys * 2n;
 				const availPage = (totalPage * 3n) / 4n;
@@ -9681,9 +9861,15 @@ export class Win32HleSubsystem {
 				this.mem.writeU64(lpBuf + 16, availPhys);
 				this.mem.writeU64(lpBuf + 24, totalPage);
 				this.mem.writeU64(lpBuf + 32, availPage);
-				// the guest's real address space, see GuestMemory.availableVirtualBytes
-				this.mem.writeU64(lpBuf + 40, BigInt(Math.min(0x7ffe_0000, this.mem.maxBytes))); // ullTotalVirtual
-				this.mem.writeU64(lpBuf + 48, BigInt(Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()))); // ullAvailVirtual
+				if (is64) {
+					// A 64-bit guest sees a 128 TiB user address space.
+					this.mem.writeU64(lpBuf + 40, 0xffff_ffe0n); // ullTotalVirtual
+					this.mem.writeU64(lpBuf + 48, 0xffff_f000n); // ullAvailVirtual
+				} else {
+					// the guest's real address space, see GuestMemory.availableVirtualBytes
+					this.mem.writeU64(lpBuf + 40, BigInt(Math.min(0x7ffe_0000, this.mem.maxBytes))); // ullTotalVirtual
+					this.mem.writeU64(lpBuf + 48, BigInt(Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()))); // ullAvailVirtual
+				}
 				this.mem.writeU64(lpBuf + 56, 0n); // ullAvailExtendedVirtual
 				this.returnStdcall(cpu, 1, 1);
 				return;
@@ -10495,8 +10681,34 @@ export class Win32HleSubsystem {
 				this.returnStdcall(cpu, 0, 0);
 				return;
 
+			case 'GetSystemFirmwareTable': {
+				// UINT GetSystemFirmwareTable(DWORD FirmwareTableProviderSignature, DWORD FirmwareTableID, PVOID pFirmwareTableBuffer, DWORD BufferSize)
+				const providerSig = this.readArg(cpu, 0) >>> 0;
+				const pBuf = this.readArg(cpu, 2) >>> 0;
+				const bufSize = this.readArg(cpu, 3) >>> 0;
+				// 'RSMB' = 0x52534d42
+				if (providerSig === 0x5253_4d42) {
+					const table = getSpoofedSmbiosTable();
+					if (pBuf !== 0 && bufSize >= table.length) {
+						this.mem.writeBytes(pBuf, table);
+					} else if (bufSize < table.length) {
+						this.mem.setLastError(122); // ERROR_INSUFFICIENT_BUFFER
+					}
+					this.returnStdcall(cpu, table.length >>> 0, 4);
+					return;
+				}
+				this.mem.setLastError(1168); // ERROR_NOT_FOUND
+				this.returnStdcall(cpu, 0, 4);
+				return;
+			}
+
 			case 'OutputDebugStringA':
 			case 'OutputDebugStringW': {
+				// The classic anti-debugger trick is: SetLastError(sentinel);
+				// OutputDebugString(s); GetLastError(). With no debugger attached
+				// the kernel leaves the last error UNCHANGED, so the sentinel
+				// survives and the guest concludes "no debugger". Zeroing it here
+				// would tell the guest the opposite, so the error is left alone.
 				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
@@ -10872,7 +11084,12 @@ export class Win32HleSubsystem {
 			}
 
 			case 'SuspendThread': {
-				this.returnStdcall(cpu, 0, 1);
+				const hThread = this.readArg(cpu, 0);
+				const prev = this.threads.suspendThread(hThread);
+				if (prev === 0xffff_ffff) {
+					this.mem.setLastError(6); // ERROR_INVALID_HANDLE
+				}
+				this.returnStdcall(cpu, prev, 1);
 				return;
 			}
 
@@ -11221,10 +11438,19 @@ export class Win32HleSubsystem {
 
 			case 'WaitForSingleObject':
 			case 'WaitForSingleObjectEx': {
-				const argCount = fn === 'WaitForSingleObjectEx' ? 3 : 2;
+				const isEx = fn === 'WaitForSingleObjectEx';
+				const argCount = isEx ? 3 : 2;
 				const hHandle = this.readArg(cpu, 0);
 				const dwMilliseconds = this.readArg(cpu, 1) >>> 0;
+				const bAlertable = isEx && this.readArg(cpu, 2) !== 0;
 				const curTid = this.threads.getCurrentTid();
+				if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+					this.net.runCompletionRoutines(cpu, (addr) => {
+						void this.dispatch(cpu, addr);
+					});
+					this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+					return;
+				}
 				if (this.inCooperativeThread && dwMilliseconds > 0) {
 					const pollRes = await this.threads.waitForSingleObject(
 						hHandle,
@@ -11232,7 +11458,8 @@ export class Win32HleSubsystem {
 						curTid,
 					);
 					if (pollRes === 0x0000_0102 /* WAIT_TIMEOUT */) {
-						if (dwMilliseconds !== 0xffff_ffff) {
+						// Match main-thread isNearInfinite (0xfffffffe is Boost's unbounded wait sentinel).
+						if (dwMilliseconds < 0xffff_fffe) {
 							const nowMs = Date.now() - this.startTimeMs + this.virtualTimeOffsetMs;
 							const deadline = this.coopWaitDeadlines.get(curTid);
 							if (deadline === undefined) {
@@ -11286,11 +11513,40 @@ export class Win32HleSubsystem {
 						for (const ct of coop) {
 							await this.threads.runThreadCooperative(ct);
 						}
+						if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+							this.net.runCompletionRoutines(cpu, (addr) => {
+								void this.dispatch(cpu, addr);
+							});
+							this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+							return;
+						}
 						waitRes = await this.threads.waitForSingleObject(
 							hHandle,
 							0,
 							this.threads.getCurrentTid(),
 						);
+					}
+					if (waitRes === 0x0000_0102 && this.net.hasActiveStreams()) {
+						const netWaitMs = Math.min(dwMilliseconds, 150);
+						if (await this.net.waitAnyActiveStream(netWaitMs)) {
+							const coop2 = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid());
+							for (const ct of coop2) {
+								await this.threads.runThreadCooperative(ct);
+							}
+							if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+								this.mainNetWaitDeadlines.delete(curTid);
+								this.net.runCompletionRoutines(cpu, (addr) => {
+									void this.dispatch(cpu, addr);
+								});
+								this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+								return;
+							}
+							waitRes = await this.threads.waitForSingleObject(
+								hHandle,
+								0,
+								this.threads.getCurrentTid(),
+							);
+						}
 					}
 					if (waitRes === 0x0000_0102) {
 						const adv = Math.min(dwMilliseconds, 16);
@@ -11298,19 +11554,58 @@ export class Win32HleSubsystem {
 							this.virtualTimeOffsetMs += adv;
 						}
 						this.audio.advanceVirtualTime(adv);
+						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
+						let keepWaitingFinite = false;
+						if (!isNearInfinite && this.net.hasActiveStreams()) {
+							const now = Date.now();
+							let deadline = this.mainNetWaitDeadlines.get(curTid);
+							if (deadline === undefined) {
+								deadline = now + dwMilliseconds;
+								this.mainNetWaitDeadlines.set(curTid, deadline);
+							}
+							if (now < deadline) {
+								keepWaitingFinite = true;
+							} else {
+								this.mainNetWaitDeadlines.delete(curTid);
+							}
+						} else {
+							this.mainNetWaitDeadlines.delete(curTid);
+						}
+						// Never return a spurious WAIT_TIMEOUT on an INFINITE/near-infinite main-thread wait,
+						// or a finite wait whose deadline has not elapsed while network streams are active.
+						if (
+							(isNearInfinite || keepWaitingFinite) &&
+							this.interactiveMode &&
+							this.callbackDepth === 0 &&
+							(coop.length > 0 || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread)
+						) {
+							this.waitHandleCount = Math.max(this.waitHandleCount, 1);
+							this.waitingForMessage = true;
+							return;
+						}
 					}
 				}
+				this.mainNetWaitDeadlines.delete(curTid);
 				this.returnStdcall(cpu, waitRes, argCount);
 				return;
 			}
 
 			case 'WaitForMultipleObjects':
 			case 'WaitForMultipleObjectsEx': {
-				const argCount = fn === 'WaitForMultipleObjectsEx' ? 5 : 4;
+				const isEx = fn === 'WaitForMultipleObjectsEx';
+				const argCount = isEx ? 5 : 4;
 				const nCount = Math.min(64, this.readArg(cpu, 0) >>> 0);
 				const lpHandles = this.readArg(cpu, 1);
 				const bWaitAll = this.readArg(cpu, 2) !== 0;
 				const dwMilliseconds = this.readArg(cpu, 3) >>> 0;
+				const bAlertable = isEx && this.readArg(cpu, 4) !== 0;
+				if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+					this.net.runCompletionRoutines(cpu, (addr) => {
+						void this.dispatch(cpu, addr);
+					});
+					this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+					return;
+				}
 				const handles: number[] = [];
 				for (let i = 0; i < nCount; i++) {
 					handles.push(this.mem.readU32(lpHandles + i * 4));
@@ -11324,15 +11619,10 @@ export class Win32HleSubsystem {
 						return lpHandles !== 0 ? 0 : 0xffff_ffff;
 					}
 					if (bWaitAll) {
-						let allSignaled = true;
-						for (let i = 0; i < handles.length; i++) {
-							const r = await this.threads.waitForSingleObject(handles[i], 0, tid);
-							if (r !== 0) {
-								allSignaled = false;
-								break;
-							}
-						}
-						return allSignaled ? 0 : 0x0000_0102;
+						const allRes = this.threads.tryAcquireAllObjects(handles, tid);
+						if (allRes === 'acquired') return 0; // WAIT_OBJECT_0
+						if (allRes === 'failed') return 0xffff_ffff; // WAIT_FAILED
+						return 0x0000_0102; // WAIT_TIMEOUT
 					}
 					for (let i = 0; i < handles.length; i++) {
 						const r = await this.threads.waitForSingleObject(handles[i], 0, tid);
@@ -11343,7 +11633,8 @@ export class Win32HleSubsystem {
 				let res = await pollHandles();
 				if (this.inCooperativeThread && dwMilliseconds > 0) {
 					if (res === 0x0000_0102) {
-						if (dwMilliseconds !== 0xffff_ffff) {
+						// Match main-thread isNearInfinite (0xfffffffe is Boost's unbounded wait sentinel).
+						if (dwMilliseconds < 0xffff_fffe) {
 							const nowMs = Date.now() - this.startTimeMs + this.virtualTimeOffsetMs;
 							const deadline = this.coopWaitDeadlines.get(tid);
 							if (deadline === undefined) {
@@ -11366,7 +11657,32 @@ export class Win32HleSubsystem {
 						for (const ct of coop) {
 							await this.threads.runThreadCooperative(ct);
 						}
+						if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+							this.net.runCompletionRoutines(cpu, (addr) => {
+								void this.dispatch(cpu, addr);
+							});
+							this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+							return;
+						}
 						res = await pollHandles();
+					}
+					if (res === 0x0000_0102 && this.net.hasActiveStreams()) {
+						const netWaitMs = Math.min(dwMilliseconds, 150);
+						if (await this.net.waitAnyActiveStream(netWaitMs)) {
+							const coop2 = this.threads.getRunnableCooperativeThreads(tid);
+							for (const ct of coop2) {
+								await this.threads.runThreadCooperative(ct);
+							}
+							if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+								this.mainNetWaitDeadlines.delete(tid);
+								this.net.runCompletionRoutines(cpu, (addr) => {
+									void this.dispatch(cpu, addr);
+								});
+								this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+								return;
+							}
+							res = await pollHandles();
+						}
 					}
 					if (res === 0x0000_0102) {
 						const adv = Math.min(dwMilliseconds, 16);
@@ -11374,8 +11690,38 @@ export class Win32HleSubsystem {
 							this.virtualTimeOffsetMs += adv;
 						}
 						this.audio.advanceVirtualTime(adv);
+						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
+						let keepWaitingFinite = false;
+						if (!isNearInfinite && this.net.hasActiveStreams()) {
+							const now = Date.now();
+							let deadline = this.mainNetWaitDeadlines.get(tid);
+							if (deadline === undefined) {
+								deadline = now + dwMilliseconds;
+								this.mainNetWaitDeadlines.set(tid, deadline);
+							}
+							if (now < deadline) {
+								keepWaitingFinite = true;
+							} else {
+								this.mainNetWaitDeadlines.delete(tid);
+							}
+						} else {
+							this.mainNetWaitDeadlines.delete(tid);
+						}
+						// Never return a spurious WAIT_TIMEOUT on an INFINITE/near-infinite main-thread wait,
+						// or a finite wait whose deadline has not elapsed while network streams are active.
+						if (
+							(isNearInfinite || keepWaitingFinite) &&
+							this.interactiveMode &&
+							this.callbackDepth === 0 &&
+							(coop.length > 0 || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread)
+						) {
+							this.waitHandleCount = Math.max(this.waitHandleCount, nCount || 1);
+							this.waitingForMessage = true;
+							return;
+						}
 					}
 				}
+				this.mainNetWaitDeadlines.delete(tid);
 				this.returnStdcall(cpu, res, argCount);
 				return;
 			}
@@ -11904,11 +12250,12 @@ export class Win32HleSubsystem {
 				const lpFileSystemFlags = this.readArg(cpu, 5);
 				const lpFileSystemNameBuffer = this.readArg(cpu, 6);
 				const nFileSystemNameSize = this.readArg(cpu, 7) >>> 0;
+				const useSpoofedVol = this.isX64Cpu(cpu);
 				if (lpVolumeNameBuffer !== 0 && nVolumeNameSize > 0) {
-					this.writeStr(lpVolumeNameBuffer, 'VIBEOS', isWide, nVolumeNameSize);
+					this.writeStr(lpVolumeNameBuffer, useSpoofedVol ? SPOOFED_VOLUME_NAME : 'VIBEOS', isWide, nVolumeNameSize);
 				}
 				if (lpVolumeSerialNumber !== 0) {
-					this.mem.writeU32(lpVolumeSerialNumber, 0x2026_1210);
+					this.mem.writeU32(lpVolumeSerialNumber, useSpoofedVol ? SPOOFED_VOLUME_SERIAL : 0x2026_1210);
 				}
 				if (lpMaximumComponentLength !== 0) {
 					this.mem.writeU32(lpMaximumComponentLength, 255);
@@ -11917,7 +12264,7 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(lpFileSystemFlags, 0x0000_0007); // CASE_PRESERVED | UNICODE_ON_DISK
 				}
 				if (lpFileSystemNameBuffer !== 0 && nFileSystemNameSize > 0) {
-					this.writeStr(lpFileSystemNameBuffer, 'NTFS', isWide, nFileSystemNameSize);
+					this.writeStr(lpFileSystemNameBuffer, SPOOFED_FS_NAME, isWide, nFileSystemNameSize);
 				}
 				this.returnStdcall(cpu, 1, 8);
 				return;
@@ -12131,7 +12478,8 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetTickCount64': {
-				const ms = BigInt(Math.max(0, Math.floor(Date.now() - this.startTimeMs + this.virtualTimeOffsetMs)));
+				this.syncGuestTimeline(cpu);
+				const ms = guestTickMs();
 				this.returnU64(cpu, ms, 0);
 				return;
 			}
@@ -12776,6 +13124,26 @@ export class Win32HleSubsystem {
 					}
 				} else if (file && cmdStr) {
 					parameters = cmdStr;
+				}
+				const testModeLaunch = parseRobloxStudioTestModeArgs(file, parameters);
+				if (testModeLaunch) {
+					const procInfo = allocSyntheticTestModeProcessInfo();
+					installRbxProcessesServerPipeHandler(this.pipes);
+					if (lpProcInfo !== 0) {
+						this.mem.writeU32(lpProcInfo + 0, procInfo.hProcess);
+						this.mem.writeU32(lpProcInfo + 4, procInfo.hThread);
+						this.mem.writeU32(lpProcInfo + 8, procInfo.dwProcessId);
+						this.mem.writeU32(lpProcInfo + 12, procInfo.dwThreadId);
+					}
+					notifyRobloxTestModeLaunch({
+						...testModeLaunch,
+						syntheticPid: procInfo.dwProcessId,
+						syntheticTid: procInfo.dwThreadId,
+					});
+					this.callbacks.onShellExecute?.({ verb: 'open', file, parameters, directory: cwdStr, showCmd: 1 });
+					this.mem.setLastError(0);
+					this.returnStdcall(cpu, 1, 10);
+					return;
 				}
 				const inProcess = file ? await this.openExplorerFrameInProcess(file, parameters) : false;
 				if (inProcess || (file && this.callbacks.onShellExecute?.({ verb: 'open', file, parameters, directory: cwdStr, showCmd: 1 }))) {
@@ -15330,7 +15698,7 @@ export class Win32HleSubsystem {
 					idEvent: nIDEvent,
 					elapseMs: uElapse,
 					timerProc: lpTimerFunc,
-					nextFireMs: Date.now() + uElapse,
+					nextFireMs: Date.now() + this.virtualTimeOffsetMs + uElapse,
 				});
 				this.returnStdcall(cpu, nIDEvent, 4);
 				return;
@@ -17147,29 +17515,101 @@ export class Win32HleSubsystem {
 				const pHandles = this.readArg(cpu, 1);
 				const dwMilliseconds = this.readArg(cpu, isEx ? 2 : 3) >>> 0;
 				const dwWakeMask = this.readArg(cpu, isEx ? 3 : 4) >>> 0;
+				const dwFlags = isEx ? this.readArg(cpu, 4) >>> 0 : 0;
+				const fWaitAll = isEx ? (dwFlags & 0x0001 /* MWMO_WAITALL */) !== 0 : this.readArg(cpu, 2) !== 0;
+				const bAlertable = isEx && (dwFlags & 0x0002 /* MWMO_ALERTABLE */) !== 0;
 				const curTid = this.threads.getCurrentTid();
-				this.pumpExpiredTimers();
-				if (this.findQueuedMessageIndex(curTid) !== -1) {
-					this.returnStdcall(cpu, nCount, 5);
+				if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+					this.net.runCompletionRoutines(cpu, (addr) => {
+						void this.dispatch(cpu, addr);
+					});
+					this.returnStdcall(cpu, 0x0000_00c0, 5); // WAIT_IO_COMPLETION
 					return;
 				}
-				// Check if any waited handle is already signaled (0ms poll) before low-priority WM_PAINT.
+				const handles: number[] = [];
 				if (pHandles !== 0 && nCount > 0 && nCount <= 64) {
 					for (let i = 0; i < nCount; i++) {
-						const h = this.mem.readU32(pHandles + i * 4);
-						const w = await this.threads.waitForSingleObject(h, 0, curTid);
-						if (w === 0 /* WAIT_OBJECT_0 */) {
-							this.returnStdcall(cpu, i, 5);
+						handles.push(this.mem.readU32(pHandles + i * 4));
+					}
+				}
+				const hasPendingPaint = (): boolean => {
+					if (dwWakeMask !== 0 && (dwWakeMask & 0x0020 /* QS_PAINT */) === 0) return false;
+					for (const w of this.windows.values()) {
+						if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0 && this.windowBelongsToThread(w, curTid)) {
+							return true;
+						}
+					}
+					return false;
+				};
+				const pollMsgWait = async (): Promise<number | null> => {
+					this.pumpExpiredTimers();
+					const hasQueuedMsg = this.findQueuedMessageIndex(curTid) !== -1;
+					const hasPaint = !hasQueuedMsg && hasPendingPaint();
+					const hasWakeMsg = hasQueuedMsg || hasPaint;
+					if (fWaitAll) {
+						if (dwWakeMask !== 0 && !hasWakeMsg) return null;
+						if (handles.length > 0) {
+							const allRes = this.threads.tryAcquireAllObjects(handles, curTid);
+							if (allRes === 'acquired') return 0; // WAIT_OBJECT_0
+							if (allRes === 'failed') return 0xffff_ffff; // WAIT_FAILED
+							return null;
+						}
+						return hasWakeMsg ? nCount : 0;
+					}
+					if (hasQueuedMsg) return nCount;
+					// Check if any waited handle is already signaled (0ms poll) before low-priority WM_PAINT.
+					for (let i = 0; i < handles.length; i++) {
+						const w = await this.threads.waitForSingleObject(handles[i], 0, curTid);
+						if (w === 0 /* WAIT_OBJECT_0 */) return i;
+					}
+					if (hasPaint) return nCount;
+					return null;
+				};
+				let ready = await pollMsgWait();
+				if (ready !== null) {
+					this.returnStdcall(cpu, ready, 5);
+					return;
+				}
+				// Advance runnable cooperative worker threads so background work can signal handles or post messages.
+				if (!this.inCooperativeThread && dwMilliseconds > 0) {
+					const coop = this.threads.getRunnableCooperativeThreads(curTid);
+					if (coop.length > 0) {
+						this.lastCoopWaitPumpMs = performance.now();
+						for (const ct of coop) {
+							await this.threads.runThreadCooperative(ct);
+						}
+						if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+							this.net.runCompletionRoutines(cpu, (addr) => {
+								void this.dispatch(cpu, addr);
+							});
+							this.returnStdcall(cpu, 0x0000_00c0, 5); // WAIT_IO_COMPLETION
+							return;
+						}
+						ready = await pollMsgWait();
+						if (ready !== null) {
+							this.returnStdcall(cpu, ready, 5);
 							return;
 						}
 					}
-				}
-				// Wake immediately if any visible window belonging to this thread has a pending WM_PAINT and QS_PAINT is requested.
-				if (dwWakeMask === 0 || (dwWakeMask & 0x0020 /* QS_PAINT */) !== 0) {
-					for (const w of this.windows.values()) {
-						if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0 && this.windowBelongsToThread(w, curTid)) {
-							this.returnStdcall(cpu, nCount, 5);
-							return;
+					if (this.net.hasActiveStreams()) {
+						const netWaitMs = Math.min(dwMilliseconds, 150);
+						if (await this.net.waitAnyActiveStream(netWaitMs)) {
+							const coop2 = this.threads.getRunnableCooperativeThreads(curTid);
+							for (const ct of coop2) {
+								await this.threads.runThreadCooperative(ct);
+							}
+							if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+								this.net.runCompletionRoutines(cpu, (addr) => {
+									void this.dispatch(cpu, addr);
+								});
+								this.returnStdcall(cpu, 0x0000_00c0, 5); // WAIT_IO_COMPLETION
+								return;
+							}
+							ready = await pollMsgWait();
+							if (ready !== null) {
+								this.returnStdcall(cpu, ready, 5);
+								return;
+							}
 						}
 					}
 				}
@@ -17178,12 +17618,12 @@ export class Win32HleSubsystem {
 					this.interactiveMode &&
 					(this.callbackDepth === 0 || (this.inCooperativeThread && this.callbackDepth === 1))
 				) {
-					const hasWin = [...this.windows.values()].some((w) => w.parentHwnd === 0 && (w.visible || dwMilliseconds === 0xffff_ffff));
+					const hasWin = [...this.windows.values()].some((w) => w.parentHwnd === 0 && (w.visible || dwMilliseconds >= 0xffff_fffe));
 					if (hasWin) {
 						// Yield this frame with EIP still at the thunk so it re-enters on the next message/timer.
 						this.ensureShellDesktopAndTaskbar();
 						this.waitHandleCount = nCount;
-						if (dwMilliseconds !== 0xffff_ffff) {
+						if (dwMilliseconds < 0xffff_fffe) {
 							this.sleepUntilMs = Math.max(this.sleepUntilMs, Date.now() + Math.min(dwMilliseconds, 1000));
 						}
 						this.waitingForMessage = true;
@@ -17434,6 +17874,12 @@ export class Win32HleSubsystem {
 				const prev = win ? win.parentHwnd : 0;
 				if (win) {
 					win.parentHwnd = hNewParent;
+					const HWND_MESSAGE = 0xffff_fffd;
+					if (hNewParent !== 0 && (hNewParent >>> 0) !== HWND_MESSAGE) {
+						win.style = (win.style | WS_CHILD) >>> 0;
+					} else if (hNewParent === 0) {
+						win.style = (win.style & ~WS_CHILD) >>> 0;
+					}
 					this.emitWindowTree();
 				}
 				this.returnStdcall(cpu, prev, 2);
@@ -21935,7 +22381,8 @@ export class Win32HleSubsystem {
 	}
 
 	private pumpExpiredTimers(): void {
-		const now = Date.now();
+		const realNow = Date.now();
+		const now = realNow + this.virtualTimeOffsetMs;
 		if (this.timers.size > 0) {
 			for (const timer of this.timers.values()) {
 				if (now >= timer.nextFireMs) {
@@ -21954,7 +22401,7 @@ export class Win32HleSubsystem {
 		}
 		if (this.trackedMouseWindows.size > 0) {
 			for (const [trackedHwnd, entry] of [...this.trackedMouseWindows.entries()]) {
-				if ((entry.flags & 0x01 /* TME_HOVER */) !== 0 && !entry.hoverSent && now - entry.lastMoveTime >= entry.hoverTime) {
+				if ((entry.flags & 0x01 /* TME_HOVER */) !== 0 && !entry.hoverSent && realNow - entry.lastMoveTime >= entry.hoverTime) {
 					const win = this.windows.get(trackedHwnd);
 					let lx = this.cursorX;
 					let ly = this.cursorY;
@@ -25954,46 +26401,74 @@ export class Win32HleSubsystem {
 	private handleCxxThrowException(cpu: X86Cpu): void {
 		const pObj = this.readArg(cpu, 0) >>> 0;
 		const pThrowInfo = this.readArg(cpu, 1) >>> 0;
+		const origEsp = cpu.esp >>> 0;
+		const throwSite = origEsp >= 0x1000 && origEsp + 4 <= this.mem.byteLength ? this.mem.readU32(origEsp) : cpu.eip;
+		const effectiveObj = pObj !== 0 || pThrowInfo !== 0 ? pObj : this.lastCxxExceptionObj;
+		const effectiveThrowInfo = pObj !== 0 || pThrowInfo !== 0 ? pThrowInfo : this.lastCxxThrowInfo;
+		this.modernDlls.recordThrownException(this.mem, effectiveObj);
 		if (this.tryUnwindCxxException(cpu, pObj, pThrowInfo)) return;
-		// No matching catch block found: unwind gracefully via stdcall return
-		this.returnStdcall(cpu, 0, 2);
+		// Uncaught C++ throw: never return to the noreturn caller; halt at the real throw site.
+		haltWithCxxFault(cpu, this.mem, effectiveObj, effectiveThrowInfo, throwSite, '_CxxThrowException');
 	}
 
 	/**
-	 * Win32 SEH dispatcher for kernel32!RaiseException(code, flags, nArgs, lpArgs).
+	 * Win32 SEH dispatcher for kernel32!RaiseException(code, flags, nArgs, lpArgs)
+	 * and ntdll!RtlRaiseException(pExceptionRecord).
 	 * Handles MSVC C++ exceptions (0xe06d7363) directly through tryUnwindCxxException,
 	 * then builds EXCEPTION_RECORD + CONTEXT on the guest stack and walks the FS:[0]
-	 * SEH registration chain.
+	 * SEH registration chain (including _except_handler3).
 	 */
 	private async handleRaiseException(cpu: X86Cpu): Promise<void> {
 		const code = this.readArg(cpu, 0) >>> 0;
 		const flags = this.readArg(cpu, 1) >>> 0;
 		const nArgs = Math.min(this.readArg(cpu, 2) >>> 0, 15);
 		const lpArgs = this.readArg(cpu, 3) >>> 0;
+		const origEsp = cpu.esp >>> 0;
+		const retAddr = origEsp >= 0x1000 && origEsp + 4 <= this.mem.byteLength ? this.mem.readU32(origEsp) : cpu.eip;
+		await this.dispatchStructuredException(cpu, code, flags, nArgs, lpArgs, retAddr, origEsp, 4, 'RaiseException');
+	}
+
+	private async dispatchStructuredException(
+		cpu: X86Cpu,
+		code: number,
+		flags: number,
+		nArgs: number,
+		lpArgs: number,
+		raiseSite: number,
+		origEsp: number,
+		stdcallArgs: number,
+		source: string,
+	): Promise<void> {
 		const limit = this.mem.byteLength;
 		const inBounds = (addr: number, size = 4): boolean => addr >= 0x1000 && addr + size <= limit;
 
 		// MSVC C++ exception (0xe06d7363 = 'msc' | 0xe0000000): args = [magic, pObj, pThrowInfo]
+		let cxxObj = 0;
+		let cxxThrowInfo = 0;
 		if (code === 0xe06d_7363) {
-			let pObj = 0;
-			let pThrowInfo = 0;
 			if (nArgs >= 3 && lpArgs !== 0 && inBounds(lpArgs, 12)) {
-				pObj = this.mem.readU32((lpArgs + 4) >>> 0);
-				pThrowInfo = this.mem.readU32((lpArgs + 8) >>> 0);
+				cxxObj = this.mem.readU32((lpArgs + 4) >>> 0);
+				cxxThrowInfo = this.mem.readU32((lpArgs + 8) >>> 0);
 			}
-			if (this.tryUnwindCxxException(cpu, pObj, pThrowInfo)) return;
+			const effectiveObj = cxxObj !== 0 || cxxThrowInfo !== 0 ? cxxObj : this.lastCxxExceptionObj;
+			const effectiveThrowInfo = cxxObj !== 0 || cxxThrowInfo !== 0 ? cxxThrowInfo : this.lastCxxThrowInfo;
+			this.modernDlls.recordThrownException(this.mem, effectiveObj);
+			if (this.tryUnwindCxxException(cpu, cxxObj, cxxThrowInfo)) return;
+			cxxObj = effectiveObj;
+			cxxThrowInfo = effectiveThrowInfo;
 		}
 
-		const origEsp = cpu.esp >>> 0;
-		const retAddr = inBounds(origEsp, 4) ? this.mem.readU32(origEsp) : 0;
-		const callerEsp = (origEsp + 20) >>> 0; // stdcall: retAddr + 4 args
+		const callerEsp = (origEsp + 4 + stdcallArgs * 4) >>> 0;
 
 		// Allocate scratch space below current ESP for EXCEPTION_RECORD (80B),
 		// CONTEXT (716B), DispatcherContext (16B), and EXCEPTION_POINTERS (8B).
 		const scratchTop = origEsp > 0x2000 ? ((origEsp - 0x400) & ~0xf) >>> 0 : 0;
 		if (scratchTop === 0 || !inBounds(scratchTop, 0x380)) {
-			this.returnStdcall(cpu, 0, 4);
-			return;
+			if (isInformationalException(code, flags)) {
+				this.returnStdcall(cpu, 0, stdcallArgs);
+				return;
+			}
+			haltWithSehFault(cpu, this.mem, code, raiseSite, source, 0, cxxObj, cxxThrowInfo);
 		}
 
 		const pExceptRec = scratchTop;
@@ -26010,7 +26485,7 @@ export class Win32HleSubsystem {
 		this.mem.writeU32(pExceptRec, code);
 		this.mem.writeU32((pExceptRec + 4) >>> 0, flags);
 		this.mem.writeU32((pExceptRec + 8) >>> 0, 0);
-		this.mem.writeU32((pExceptRec + 12) >>> 0, retAddr);
+		this.mem.writeU32((pExceptRec + 12) >>> 0, raiseSite);
 		this.mem.writeU32((pExceptRec + 16) >>> 0, nArgs);
 		if (lpArgs !== 0 && nArgs > 0 && inBounds(lpArgs, nArgs * 4)) {
 			for (let i = 0; i < nArgs; i++) {
@@ -26031,7 +26506,7 @@ export class Win32HleSubsystem {
 		this.mem.writeU32((pContext + 0xac) >>> 0, cpu.ecx >>> 0);
 		this.mem.writeU32((pContext + 0xb0) >>> 0, cpu.eax >>> 0);
 		this.mem.writeU32((pContext + 0xb4) >>> 0, cpu.ebp >>> 0);
-		this.mem.writeU32((pContext + 0xb8) >>> 0, retAddr >>> 0);
+		this.mem.writeU32((pContext + 0xb8) >>> 0, raiseSite >>> 0);
 		this.mem.writeU32((pContext + 0xbc) >>> 0, 0x1b); // SegCs
 		this.mem.writeU32((pContext + 0xc0) >>> 0, cpu.eflags >>> 0);
 		this.mem.writeU32((pContext + 0xc4) >>> 0, callerEsp);
@@ -26054,8 +26529,10 @@ export class Win32HleSubsystem {
 		};
 
 		// Walk FS:[0] EXCEPTION_REGISTRATION_RECORD chain
+		let sehChainDepth = 0;
 		let node = this.mem.readU32(cpu.fsBase >>> 0);
 		for (let depth = 0; depth < 64 && node !== 0 && node !== 0xffff_ffff && inBounds(node, 8); depth++) {
+			sehChainDepth++;
 			const next = this.mem.readU32(node);
 			const handler = this.mem.readU32((node + 4) >>> 0);
 			if (handler !== 0 && inBounds(handler, 4)) {
@@ -26122,9 +26599,136 @@ export class Win32HleSubsystem {
 			}
 		}
 
-		// Unhandled exception: return gracefully to caller instead of crashing the VM
 		cpu.esp = origEsp;
-		this.returnStdcall(cpu, 0, 4);
+		if (isInformationalException(code, flags)) {
+			this.returnStdcall(cpu, 0, stdcallArgs);
+			return;
+		}
+		haltWithSehFault(cpu, this.mem, code, raiseSite, source, sehChainDepth, cxxObj, cxxThrowInfo);
+	}
+
+	async dispatchException64(
+		x64: X64HleCpu,
+		exceptionCode: number,
+		faultRip: number,
+		info0 = 0n,
+		numberParameters = 1,
+	): Promise<boolean> {
+		if (this.dispatchingBreakpoint64) return false;
+		if (this.vectoredExceptionHandlers.length === 0 && this.unhandledExceptionFilter === 0) {
+			return false;
+		}
+		const origRspBig = x64.rsp;
+		const origRsp = Number(origRspBig & 0xffff_ffffn) >>> 0;
+		const scratchTop = origRsp > 0x2000 ? ((origRsp - 0x600) & ~0xf) >>> 0 : 0;
+		if (scratchTop === 0 || scratchTop + 0x580 > this.mem.byteLength) {
+			return false;
+		}
+
+		// Layout: EXCEPTION_RECORD (0x98, padded to 0xa0), 16-byte aligned AMD64 CONTEXT (0x4d0),
+		// EXCEPTION_POINTERS (0x10). Total = 0x580 bytes.
+		const pExceptRec = scratchTop;
+		const pContext = (scratchTop + 0xa0) >>> 0;
+		const pExceptPtrs = (pContext + 0x4d0) >>> 0;
+		this.mem.zero(scratchTop, 0x580);
+
+		const site = faultRip >>> 0;
+		this.mem.writeU32(pExceptRec + 0x00, exceptionCode >>> 0);
+		this.mem.writeU64(pExceptRec + 0x10, BigInt(site));
+		const nParams = Math.max(0, Math.min(numberParameters >>> 0, 15));
+		this.mem.writeU32(pExceptRec + 0x18, nParams);
+		if (nParams > 0) {
+			this.mem.writeU64(pExceptRec + 0x20, info0 & 0xffff_ffff_ffff_ffffn);
+		}
+
+		// AMD64 CONTEXT (CONTEXT_FULL = 0x0010000b)
+		this.mem.writeU32(pContext + 0x30, 0x0010_000b);
+		this.mem.writeU16(pContext + 0x38, 0x33); // SegCs
+		this.mem.writeU16(pContext + 0x3a, 0x2b); // SegDs
+		this.mem.writeU16(pContext + 0x3c, 0x2b); // SegEs
+		this.mem.writeU16(pContext + 0x3e, 0x53); // SegFs
+		this.mem.writeU16(pContext + 0x40, 0x2b); // SegGs
+		this.mem.writeU16(pContext + 0x42, 0x2b); // SegSs
+		this.mem.writeU32(pContext + 0x44, Number(x64.rflags & 0xffff_ffffn) >>> 0);
+		this.mem.writeU64(pContext + 0x78, x64.rax);
+		this.mem.writeU64(pContext + 0x80, x64.rcx);
+		this.mem.writeU64(pContext + 0x88, x64.rdx);
+		this.mem.writeU64(pContext + 0x90, x64.rbx);
+		this.mem.writeU64(pContext + 0x98, origRspBig);
+		this.mem.writeU64(pContext + 0xa0, x64.rbp);
+		this.mem.writeU64(pContext + 0xa8, x64.rsi);
+		this.mem.writeU64(pContext + 0xb0, x64.rdi);
+		this.mem.writeU64(pContext + 0xb8, x64.r8);
+		this.mem.writeU64(pContext + 0xc0, x64.r9);
+		this.mem.writeU64(pContext + 0xc8, x64.r10);
+		this.mem.writeU64(pContext + 0xd0, x64.r11);
+		this.mem.writeU64(pContext + 0xd8, x64.r12);
+		this.mem.writeU64(pContext + 0xe0, x64.r13);
+		this.mem.writeU64(pContext + 0xe8, x64.r14);
+		this.mem.writeU64(pContext + 0xf0, x64.r15);
+		this.mem.writeU64(pContext + 0xf8, BigInt(site));
+
+		this.mem.writeU64(pExceptPtrs + 0x00, BigInt(pExceptRec));
+		this.mem.writeU64(pExceptPtrs + 0x08, BigInt(pContext));
+
+		const restoreContext = (): void => {
+			x64.rax = this.mem.readU64(pContext + 0x78);
+			x64.rcx = this.mem.readU64(pContext + 0x80);
+			x64.rdx = this.mem.readU64(pContext + 0x88);
+			x64.rbx = this.mem.readU64(pContext + 0x90);
+			x64.rsp = this.mem.readU64(pContext + 0x98);
+			x64.rbp = this.mem.readU64(pContext + 0xa0);
+			x64.rsi = this.mem.readU64(pContext + 0xa8);
+			x64.rdi = this.mem.readU64(pContext + 0xb0);
+			x64.r8 = this.mem.readU64(pContext + 0xb8);
+			x64.r9 = this.mem.readU64(pContext + 0xc0);
+			x64.r10 = this.mem.readU64(pContext + 0xc8);
+			x64.r11 = this.mem.readU64(pContext + 0xd0);
+			x64.r12 = this.mem.readU64(pContext + 0xd8);
+			x64.r13 = this.mem.readU64(pContext + 0xe0);
+			x64.r14 = this.mem.readU64(pContext + 0xe8);
+			x64.r15 = this.mem.readU64(pContext + 0xf0);
+			x64.rip = this.mem.readU64(pContext + 0xf8);
+			const newEflags = BigInt(this.mem.readU32(pContext + 0x44) >>> 0);
+			x64.rflags = (x64.rflags & ~0xffff_ffffn) | newEflags;
+		};
+
+		const onHle = async (thunkAddr: number): Promise<void> => {
+			const cpuProxy = x64 as unknown as X86Cpu;
+			if (!this.tryDispatchSync(cpuProxy, thunkAddr)) {
+				const pending: Promise<void> | void = this.dispatch(cpuProxy, thunkAddr);
+				if (pending !== undefined) await pending;
+			}
+		};
+
+		const handlers: number[] = this.vectoredExceptionHandlers.map((e) => e.handler);
+		if (this.unhandledExceptionFilter !== 0) {
+			handlers.push(this.unhandledExceptionFilter);
+		}
+
+		this.dispatchingBreakpoint64 = true;
+		try {
+			for (const handler of handlers) {
+				if (handler === 0 || handler < 0x1000 || handler + 4 > this.mem.byteLength) continue;
+				x64.rsp = BigInt(scratchTop);
+				const disp = await x64.callGuestX64Async(handler, [pExceptPtrs], onHle, 200_000);
+				if ((disp | 0) === -1) {
+					// EXCEPTION_CONTINUE_EXECUTION
+					restoreContext();
+					return true;
+				}
+			}
+			return false;
+		} finally {
+			this.dispatchingBreakpoint64 = false;
+			if (x64.rsp === BigInt(scratchTop)) {
+				x64.rsp = origRspBig;
+			}
+		}
+	}
+
+	async dispatchBreakpointException64(x64: X64HleCpu, breakRip: number): Promise<boolean> {
+		return this.dispatchException64(x64, 0x8000_0003, breakRip, 0n, 1);
 	}
 
 	/**
@@ -26633,15 +27237,33 @@ export class Win32HleSubsystem {
 				// Normalize leading/trailing backslashes (wxWidgets/Audacity pass leading slashes)
 				subKey = subKey.replace(/^\\+|\\+$/g, '');
 				const fullPath = subKey ? `${basePath}\\${subKey}` : basePath;
-				const res = this.kernel.NtOpenKey(fullPath);
-				if (!ntSuccess(res.status)) {
+				// A key that names a VM or sandbox provider does not exist on a
+				// bare-metal consumer machine, so it must read as absent.
+				if (isBlockedRegistryKey(fullPath)) {
 					if (!isEx) this.mem.writeU32(phkResult, 0);
 					this.returnStdcall(cpu, 2, argc); // ERROR_FILE_NOT_FOUND
 					return;
 				}
+				// The overlay keys are always present even when the backing hive
+				// has never been written, because a real machine always has them.
+				const isOverlayKey = hasSpoofedRegistryKey(fullPath);
+				if (!isOverlayKey) {
+					const res = this.kernel.NtOpenKey(fullPath);
+					if (!ntSuccess(res.status)) {
+						if (!isEx) this.mem.writeU32(phkResult, 0);
+						this.returnStdcall(cpu, 2, argc); // ERROR_FILE_NOT_FOUND
+						return;
+					}
+					const guestHkey = this.nextGuestRegHandle;
+					this.nextGuestRegHandle += 4;
+					this.regHandles.set(guestHkey, { ntHandle: res.handle, keyPath: fullPath });
+					if (phkResult !== 0) this.mem.writeU32(phkResult, guestHkey);
+					this.returnStdcall(cpu, 0, argc);
+					return;
+				}
 				const guestHkey = this.nextGuestRegHandle;
 				this.nextGuestRegHandle += 4;
-				this.regHandles.set(guestHkey, { ntHandle: res.handle, keyPath: fullPath });
+				this.regHandles.set(guestHkey, { ntHandle: 0, keyPath: fullPath });
 				if (phkResult !== 0) this.mem.writeU32(phkResult, guestHkey);
 				this.returnStdcall(cpu, 0, argc);
 				return;
@@ -26703,11 +27325,42 @@ export class Win32HleSubsystem {
 				}
 				const valueName = lpValueName !== 0 ? this.readStr(lpValueName, isWide) : '';
 				const rec = this.regHandles.get(hKey);
+				// The overlay wins over the backing hive so the guest always sees
+				// the same bare-metal hardware identity, no matter what a stale
+				// prefix registry file happens to contain.
+				// A sandbox-only value name must read as absent.
+				if (isBlockedRegistryValue(valueName)) {
+					this.returnStdcall(cpu, 2, 6); // ERROR_FILE_NOT_FOUND
+					return;
+				}
+				const overlayValue = lookupSpoofedRegistryValue(
+					rec ? rec.keyPath : keyPath,
+					valueName,
+				);
+				if (overlayValue !== undefined) {
+					const encodedOverlay = this.encodeRegValue(
+						{ type: RegValueType.REG_SZ, data: overlayValue },
+						isWide,
+					);
+					if (lpType !== 0) this.mem.writeU32(lpType, RegValueType.REG_SZ);
+					const overlayBufSize = lpcbData !== 0 ? this.mem.readU32(lpcbData) : 0;
+					if (lpcbData !== 0) this.mem.writeU32(lpcbData, encodedOverlay.length);
+					if (lpData !== 0) {
+						if (overlayBufSize < encodedOverlay.length) {
+							this.returnStdcall(cpu, 234, 6); // ERROR_MORE_DATA
+							return;
+						}
+						this.mem.writeBytes(lpData, encodedOverlay);
+					}
+					this.returnStdcall(cpu, 0, 6);
+					return;
+				}
 				const val = rec
 					? (() => {
-							const res = this.kernel.NtQueryValueKey(rec.ntHandle, valueName);
-							return ntSuccess(res.status) ? res.value : null;
-						})()
+						if (rec.ntHandle === 0) return null;
+						const res = this.kernel.NtQueryValueKey(rec.ntHandle, valueName);
+						return ntSuccess(res.status) ? res.value : null;
+					})()
 					: this.kernel.registry.queryValue(keyPath, valueName);
 				if (!val) {
 					this.returnStdcall(cpu, 2, 6);
@@ -27641,7 +28294,6 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'Ordinal#155':
 			case 'Ordinal#195':
 			case 'ILFree':
 			case 'SHFree': {
@@ -27730,8 +28382,8 @@ export class Win32HleSubsystem {
 				let folder = 'C:\\Documents and Settings\\User\\My Documents';
 				if (csidl === 0x0024) folder = 'C:\\WINDOWS';
 				else if (csidl === 0x0025) folder = 'C:\\WINDOWS\\system32';
-				else if (csidl === 0x001a) folder = 'C:\\Documents and Settings\\User\\Application Data';
-				else if (csidl === 0x001c) folder = 'C:\\Documents and Settings\\User\\Local Settings\\Application Data';
+				else if (csidl === 0x001a) folder = CANONICAL_ROAMING_APPDATA;
+				else if (csidl === 0x001c) folder = resolveCanonicalLocalAppData(this.env);
 				else if (csidl === 0x0023) folder = 'C:\\Documents and Settings\\All Users\\Application Data';
 				else if (csidl === 0x0026) folder = 'C:\\Program Files';
 				else if (csidl === 0x0028) folder = 'C:\\Documents and Settings\\User';
@@ -28271,8 +28923,8 @@ export class Win32HleSubsystem {
 					0x0000: 'C:\\Users\\User\\Desktop',
 					0x0005: 'C:\\Users\\User\\Documents',
 					0x0006: 'C:\\Users\\User\\Favorites',
-					0x001a: 'C:\\Users\\User\\AppData\\Roaming',
-					0x001c: 'C:\\Users\\User\\AppData\\Local',
+					0x001a: CANONICAL_ROAMING_APPDATA,
+					0x001c: resolveCanonicalLocalAppData(this.env),
 					0x0024: 'C:\\Windows',
 					0x0025: 'C:\\Windows\\System32',
 					0x0026: 'C:\\Program Files',
@@ -31130,20 +31782,62 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'RtlAddVectoredExceptionHandler': {
+				const first = this.readArg(cpu, 0) >>> 0;
+				const handler = this.readArg(cpu, 1) >>> 0;
+				if (handler === 0) {
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				const handle = this.nextVehHandle >>> 0;
+				this.nextVehHandle = (handle + 4) >>> 0;
+				if (first !== 0) {
+					this.vectoredExceptionHandlers.unshift({ handle, handler });
+				} else {
+					this.vectoredExceptionHandlers.push({ handle, handler });
+				}
+				this.returnStdcall(cpu, handle, 2);
+				return;
+			}
+
+			case 'RtlRemoveVectoredExceptionHandler': {
+				const handle = this.readArg(cpu, 0) >>> 0;
+				const idx = this.vectoredExceptionHandlers.findIndex((e) => e.handle === handle);
+				if (idx >= 0) {
+					this.vectoredExceptionHandlers.splice(idx, 1);
+					this.returnStdcall(cpu, 1, 1);
+				} else {
+					this.returnStdcall(cpu, 0, 1);
+				}
+				return;
+			}
+
 			case 'RtlRaiseException': {
 				const pExceptRec = this.readArg(cpu, 0) >>> 0;
+				const origEsp = cpu.esp >>> 0;
 				const limit = this.mem.byteLength;
+				const retAddr = origEsp >= 0x1000 && origEsp + 4 <= limit ? this.mem.readU32(origEsp) : cpu.eip;
 				if (pExceptRec >= 0x1000 && pExceptRec + 20 <= limit) {
 					const code = this.mem.readU32(pExceptRec);
+					const flags = this.mem.readU32((pExceptRec + 4) >>> 0);
+					const recAddr = this.mem.readU32((pExceptRec + 12) >>> 0);
 					const nArgs = Math.min(this.mem.readU32((pExceptRec + 16) >>> 0), 15);
-					if (code === 0xe06d_7363 && nArgs >= 3 && pExceptRec + 32 <= limit) {
-						const pObj = this.mem.readU32((pExceptRec + 24) >>> 0);
-						const pThrowInfo = this.mem.readU32((pExceptRec + 28) >>> 0);
-						if (this.tryUnwindCxxException(cpu, pObj, pThrowInfo)) return;
-					}
+					const lpArgs = nArgs > 0 ? ((pExceptRec + 20) >>> 0) : 0;
+					const raiseSite = recAddr !== 0 ? recAddr : retAddr;
+					await this.dispatchStructuredException(
+						cpu,
+						code,
+						flags,
+						nArgs,
+						lpArgs,
+						raiseSite,
+						origEsp,
+						1,
+						'RtlRaiseException',
+					);
+					return;
 				}
-				this.returnStdcall(cpu, 0, 1);
-				return;
+				haltWithSehFault(cpu, this.mem, 0xc000_0005, retAddr, 'RtlRaiseException');
 			}
 
 			case 'NtClose': {
@@ -31413,15 +32107,89 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'LdrAddRefDll': {
+				this.returnStdcall(cpu, 0, 2); // STATUS_SUCCESS
+				return;
+			}
+
+			case 'RtlGetExtendedContextLength': {
+				// NTSTATUS RtlGetExtendedContextLength(ULONG ContextFlags, PULONG ContextLength)
+				const pLen = this.readArg(cpu, 1) >>> 0;
+				if (pLen !== 0) {
+					// sizeof(CONTEXT64)=0x4d0 + CONTEXT_EX header + XSTATE area -> 0x600 bytes
+					this.mem.writeU32(pLen, 0x600);
+				}
+				this.returnStdcall(cpu, 0, 2);
+				return;
+			}
+
+			case 'RtlInitializeExtendedContext': {
+				// NTSTATUS RtlInitializeExtendedContext(PVOID Context, ULONG ContextFlags, PCONTEXT_EX *ContextEx)
+				const pCtx = this.readArg(cpu, 0) >>> 0;
+				const flags = this.readArg(cpu, 1) >>> 0;
+				const pOutEx = this.readArg(cpu, 2) >>> 0;
+				if (pCtx !== 0) {
+					this.mem.zero(pCtx, 0x600);
+					// CONTEXT_EX sits at pCtx + 0x4d0 (Legacy.Offset = -0x4d0, Legacy.Length = 0x4d0)
+					const ctxEx = (pCtx + 0x4d0) >>> 0;
+					this.mem.writeU32(ctxEx + 0, (-0x4d0) >>> 0); // All.Offset
+					this.mem.writeU32(ctxEx + 4, 0x600); // All.Length
+					this.mem.writeU32(ctxEx + 8, (-0x4d0) >>> 0); // Legacy.Offset
+					this.mem.writeU32(ctxEx + 12, 0x4d0); // Legacy.Length
+					this.mem.writeU32(ctxEx + 16, 0x20); // XState.Offset
+					this.mem.writeU32(ctxEx + 20, 0x100); // XState.Length
+					this.mem.writeU32(pCtx + 0x30, flags); // CONTEXT64.ContextFlags
+					if (pOutEx !== 0) this.writePtr(cpu, pOutEx, ctxEx);
+				}
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+
 			case 'NtQuerySystemInformation':
 			case 'ZwQuerySystemInformation': {
 				const infoClass = this.readArg(cpu, 0);
+				if (infoClass === 0x67) {
+					// SystemCodeIntegrityInformation
+					const pInfo = this.readArg(cpu, 1) >>> 0;
+					const length = this.readArg(cpu, 2) >>> 0;
+					const pRetLen = this.readArg(cpu, 3) >>> 0;
+					if (pRetLen !== 0) this.mem.writeU32(pRetLen, 8);
+					if (pInfo !== 0 && length >= 8) {
+						this.mem.writeU32(pInfo, 8);
+						this.mem.writeU32(pInfo + 4, 1); // CODEINTEGRITY_OPTION_ENABLED
+					}
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				if (infoClass === 0x23) {
+					// SystemKernelDebuggerInformation
+					const pInfo = this.readArg(cpu, 1) >>> 0;
+					const length = this.readArg(cpu, 2) >>> 0;
+					const pRetLen = this.readArg(cpu, 3) >>> 0;
+					if (pRetLen !== 0) this.mem.writeU32(pRetLen, 2);
+					if (pInfo !== 0 && length >= 2) {
+						this.mem.writeU8(pInfo, 0); // KernelDebuggerEnabled = FALSE
+						this.mem.writeU8(pInfo + 1, 1); // KernelDebuggerNotPresent = TRUE
+					}
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				if (infoClass === 0x4d) {
+					const pInfo = this.readArg(cpu, 1) >>> 0;
+					const length = this.readArg(cpu, 2) >>> 0;
+					const pRetLen = this.readArg(cpu, 3) >>> 0;
+					const written = Math.min(length, 64);
+					if (pInfo !== 0 && written > 0) this.mem.zero(pInfo, written);
+					if (pRetLen !== 0) this.mem.writeU32(pRetLen, written >>> 0);
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
 				if (infoClass === 5) {
 					// SystemProcessInformation: authentic NT daemon tree + active processes
 					const pInfo = this.readArg(cpu, 1);
 					const length = this.readArg(cpu, 2) >>> 0;
 					const pRetLen = this.readArg(cpu, 3);
-					const procs = this.getSystemProcessList();
+					const procs = this.getSystemProcessList().filter((p) => !isSuspiciousProcessName(p.imageName));
 					const entryBaseSize = 184 + 64;
 					const encodedNames = procs.map((p) => {
 						const buf = new Uint8Array((p.imageName.length + 1) * 2);

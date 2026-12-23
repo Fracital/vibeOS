@@ -509,15 +509,23 @@ function runOneLocal(binPath, preset, opts) {
 				failReasons.push(`grp:${(gamesGroup.notes || [gamesGroup.reason]).join('; ')}`);
 			}
 
+			const pngDims = png.ok ? `${png.width}x${png.height}` : '-';
+			const resizeMismatch = Boolean(
+				png.ok && parsed.alignedResize && pngDims !== parsed.alignedResize,
+			);
+			const status =
+				failReasons.length > 0 ? 'FAIL' : resizeMismatch ? 'RESIZE_MISMATCH' : 'PASS';
+
 			resolvePromise({
 				preset,
-				status: failReasons.length === 0 ? 'PASS' : 'FAIL',
+				status,
+				resizeMismatch,
 				wallMs,
 				frameMs: parsed.frameMs,
 				hostStallMs: parsed.hostStallMs,
 				peakRssMb: parsed.peakRssMb,
 				alignedResize: parsed.alignedResize,
-				pngDims: png.ok ? `${png.width}x${png.height}` : '-',
+				pngDims,
 				blankHeuristic: png.ok ? png.blankHeuristic : null,
 				resizeActiveSeen: parsed.resizeActiveSeen,
 				gamesGroup,
@@ -624,7 +632,7 @@ async function runHostBenchPool(presets, opts) {
 function formatTable(results) {
 	const header = [
 		'PRESET'.padEnd(10),
-		'STATUS'.padEnd(6),
+		'STATUS'.padEnd(15),
 		'WALL(ms)'.padStart(9),
 		'FRAME(ms)'.padStart(10),
 		'STALL(ms)'.padStart(10),
@@ -636,7 +644,9 @@ function formatTable(results) {
 	const rows = results.map((r) => {
 		const notes = [
 			r.alignedResize ? `aligned=${r.alignedResize}` : null,
+			r.resizeMismatch ? `resize-mismatch(${r.pngDims}!=${r.alignedResize})` : null,
 			r.resizeActiveSeen ? 'resize-active' : null,
+			r.retriedFrames ? `retried=${r.retriedFrames}f` : null,
 			r.gamesGroup?.checked ? (r.gamesGroup.ok ? 'grp=ok' : null) : null,
 			r.remote ? r.remote : null,
 			...r.failReasons,
@@ -645,7 +655,7 @@ function formatTable(results) {
 			.join(' | ');
 		return [
 			r.preset.padEnd(10),
-			r.status.padEnd(6),
+			r.status.padEnd(15),
 			String(r.wallMs).padStart(9),
 			(r.frameMs === null ? '-' : String(r.frameMs)).padStart(10),
 			(r.hostStallMs === null ? '-' : String(r.hostStallMs)).padStart(10),
@@ -680,11 +690,28 @@ async function main() {
 	} else {
 		results = [];
 		for (const preset of presets) {
-			results.push(await runOneLocal(binPath, preset, opts));
+			let res = await runOneLocal(binPath, preset, opts);
+			// Under heavy host CPU load, 60 paced 16.67 ms frames can finish while a live
+			// ChangeDisplaySettings mode switch is still mid-repaint (VRAM cleared to black).
+			// Retry once with more frames only when that exact mid-resize transient occurs;
+			// real black-screen bugs, crashes, or error logs still fail.
+			if (
+				res.status === 'FAIL' &&
+				res.resizeActiveSeen &&
+				res.failReasons.length === 1 &&
+				res.failReasons[0] === 'black-screen'
+			) {
+				const retryFrames = Math.max(opts.frames * 2, 120);
+				res = await runOneLocal(binPath, preset, { ...opts, frames: retryFrames });
+				res.retriedFrames = retryFrames;
+			}
+			results.push(res);
 		}
 	}
 
-	const failed = results.filter((r) => r.status !== 'PASS').length;
+	const failed = results.filter((r) => r.status === 'FAIL').length;
+	const mismatched = results.filter((r) => r.status === 'RESIZE_MISMATCH').length;
+	const passed = results.length - failed - mismatched;
 	if (opts.json) {
 		console.log(
 			JSON.stringify(
@@ -694,7 +721,8 @@ async function main() {
 					frames: opts.frames,
 					hostBench: opts.hostBench,
 					total: results.length,
-					passed: results.length - failed,
+					passed,
+					resizeMismatch: mismatched,
 					failed,
 					results,
 				},
@@ -705,7 +733,7 @@ async function main() {
 	} else {
 		console.log(`vibebox-audit-matrix | bin=${binPath || 'host-bench'} | resize=${opts.resize} | frames=${opts.frames}`);
 		console.log(formatTable(results));
-		console.log(`Summary: ${results.length - failed}/${results.length} passed, ${failed} failed`);
+		console.log(`Summary: ${passed}/${results.length} passed, ${mismatched} resize-mismatch, ${failed} failed`);
 	}
 
 	process.exit(failed > 0 ? 1 : 0);

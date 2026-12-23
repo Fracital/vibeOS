@@ -18,7 +18,9 @@ const { HleImportRegistry, ModuleLoader } = await import('./peLoader.ts');
 const { NtKernel } = await import('../ntoskrnl.ts');
 const { X86HleKernel } = await import('./runner.ts');
 
-const STAGE_DIR = '/tmp/roblox-studio-build/stage/RobloxStudio';
+const STAGE_DIR = fs.existsSync('/tmp/roblox-studio-build/stage/RobloxStudio/RobloxStudioBeta.exe')
+	? '/tmp/roblox-studio-build/stage/RobloxStudio'
+	: '/home/dev/.cache/vibeos-roblox-studio/stage';
 const EXE_NAME = 'RobloxStudioBeta.exe';
 const LOCAL_DLLS = [
 	'Qt5Core.dll',
@@ -134,9 +136,6 @@ test('RobloxStudioBeta.exe loads all 13 local DLLs via X86HleKernel and runs rea
 		const full = path.join(STAGE_DIR, rel);
 		if (fs.existsSync(full)) {
 			files[rel] = loadBytes(rel);
-			if (rel.startsWith('Plugins/Qt5/')) {
-				files[rel.slice('Plugins/Qt5/'.length)] = loadBytes(rel);
-			}
 		}
 	}
 
@@ -147,8 +146,12 @@ test('RobloxStudioBeta.exe loads all 13 local DLLs via X86HleKernel and runs rea
 		memoryMb: 256,
 		maxMemoryMb: 1024,
 		env: {
-			QT_QPA_PLATFORM_PLUGIN_PATH: 'C:\\RobloxStudio\\platforms',
 			QT_PLUGIN_PATH: 'C:\\RobloxStudio\\Plugins\\Qt5',
+			QML2_IMPORT_PATH: 'C:\\RobloxStudio\\Qml',
+			QT_QPA_PLATFORM: 'windows',
+			QT_QUICK_BACKEND: 'software',
+			QSG_RHI_PREFER_SOFTWARE_RENDERER: '1',
+			QML_DISABLE_DISK_CACHE: '1',
 		},
 	});
 

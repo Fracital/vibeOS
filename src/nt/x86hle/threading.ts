@@ -320,6 +320,7 @@ export interface ManagedThread {
 	terminated: boolean;
 	started: boolean;
 	suspended: boolean;
+	suspendCount?: number;
 	futexSlot: number;
 	workerBacked: boolean;
 	running?: boolean;
@@ -687,12 +688,28 @@ export class Win32ThreadManager {
 	resumeThread(handle: number): number {
 		const thread = this.threadsByHandle.get(handle >>> 0);
 		if (!thread) return 0xffff_ffff;
-		const prev = thread.suspended ? 1 : 0;
-		thread.suspended = false;
-		if (!thread.started && !thread.terminated) {
+		const prev = thread.suspendCount ?? (thread.suspended ? 1 : 0);
+		const next = prev > 0 ? prev - 1 : 0;
+		thread.suspendCount = next;
+		thread.suspended = next > 0;
+		if (!thread.suspended && !thread.started && !thread.terminated) {
 			this.spawnWorkerThread(thread);
 		}
-		return prev;
+		return prev >>> 0;
+	}
+
+	suspendThread(handle: number): number {
+		const h = handle >>> 0;
+		const thread =
+			h === 0xffff_fffe
+				? this.threadsByTid.get(this.currentTid)
+				: this.threadsByHandle.get(h);
+		if (!thread || thread.terminated) return 0xffff_ffff;
+		const prev = thread.suspendCount ?? (thread.suspended ? 1 : 0);
+		if (prev >= 127) return 0xffff_ffff;
+		thread.suspendCount = prev + 1;
+		thread.suspended = true;
+		return prev >>> 0;
 	}
 
 	// Attempt to dispatch a guest thread onto a pooled Web Worker backed by
@@ -1117,6 +1134,56 @@ export class Win32ThreadManager {
 			if (status === 'timed-out') break;
 		}
 		return tryAcquireMutex() ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+	}
+
+	// Atomically checks whether all handles in `handles` are signaled and, only if
+	// every handle is ready, acquires/consumes them in a second pass. Prevents
+	// bWaitAll=true from consuming earlier auto-reset events or semaphores when a
+	// later handle is not yet signaled.
+	tryAcquireAllObjects(handles: readonly number[], callerTid = this.currentTid): 'acquired' | 'timeout' | 'failed' {
+		const seen = new Set<number>();
+		for (let i = 0; i < handles.length; i++) {
+			const h = handles[i] >>> 0;
+			if (seen.has(h)) return 'failed';
+			seen.add(h);
+			const thread = this.threadsByHandle.get(h);
+			if (thread) {
+				if (!thread.terminated && this.futexLoad(thread.futexSlot) !== 1) return 'timeout';
+				continue;
+			}
+			const obj = this.syncObjects.get(h);
+			if (!obj) return 'failed';
+			if (obj.kind === 'event') {
+				if (this.futexLoad(obj.futexSlot) !== 1) return 'timeout';
+			} else if (obj.kind === 'semaphore') {
+				if (obj.count <= 0) return 'timeout';
+			} else {
+				const ownedByCaller = obj.ownerTid === callerTid && obj.recursionCount > 0;
+				if (!ownedByCaller && this.futexLoad(obj.futexSlot) !== 0) return 'timeout';
+			}
+		}
+		for (let i = 0; i < handles.length; i++) {
+			const h = handles[i] >>> 0;
+			const obj = this.syncObjects.get(h);
+			if (!obj) continue;
+			if (obj.kind === 'event') {
+				if (!obj.manualReset) this.futexStore(obj.futexSlot, 0);
+			} else if (obj.kind === 'semaphore') {
+				if (obj.count > 0) {
+					obj.count--;
+					if (obj.count === 0) this.futexStore(obj.futexSlot, 0);
+				}
+			} else {
+				if (obj.ownerTid === callerTid && obj.recursionCount > 0) {
+					obj.recursionCount++;
+				} else {
+					this.futexStore(obj.futexSlot, 1);
+					obj.ownerTid = callerTid;
+					obj.recursionCount = 1;
+				}
+			}
+		}
+		return 'acquired';
 	}
 
 	duplicateSyncHandle(handle: number, closeSource = false): number | null {

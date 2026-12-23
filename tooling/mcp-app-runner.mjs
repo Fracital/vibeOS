@@ -85,7 +85,7 @@ function resolveAssetUrlToLocal(url, repoRoot) {
 	if (path.isAbsolute(url) && fs.existsSync(url)) return url;
 
 	const mappings = [
-		['/roblox-studio/', ['/tmp/roblox-studio-build/stage/RobloxStudio', '/tmp/roblox-studio-build/stage', '/home/dev/.cache/vibeos-roblox-studio/stage']],
+		['/roblox-studio/', ['/home/dev/.cache/vibeos-roblox-studio/stage', '/tmp/roblox-studio-build/stage/RobloxStudio', '/tmp/roblox-studio-build/stage']],
 		['/roblox-player/', ['/home/dev/.cache/vibeos-roblox-player/stage']],
 		['/win32-games/', [path.join(repoRoot, 'public/win32-games')]],
 		['/appfiles/', [path.join(repoRoot, 'appfiles'), path.join(repoRoot, 'public/appfiles')]],
@@ -231,8 +231,9 @@ function extractEnvField(block) {
 	return out;
 }
 
-function extractExtraFilesField(block) {
-	const m = block.match(/\bextraFiles\s*:\s*\[/);
+function extractUrlNameListField(block, field) {
+	const re = new RegExp(`\\b${field}\\s*:\\s*\\[`);
+	const m = block.match(re);
 	if (!m) return [];
 	const openIdx = m.index + m[0].length - 1;
 	const closeIdx = findMatchingBrace(block, openIdx);
@@ -246,6 +247,33 @@ function extractExtraFilesField(block) {
 		const name = extractStringField(om[1], 'name');
 		if (url && name) out.push({ url, name });
 	}
+	return out;
+}
+
+function extractExtraFilesField(block) {
+	return extractUrlNameListField(block, 'extraFiles');
+}
+
+function extractExtraDirsField(block) {
+	return extractUrlNameListField(block, 'extraDirs');
+}
+
+function collectFilesRecursive(rootDir, namePrefix) {
+	const out = [];
+	const cleanPrefix = String(namePrefix || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+	const walk = (dir, relBase) => {
+		const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+		for (const entry of entries) {
+			const fullPath = path.join(dir, entry.name);
+			const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+			if (entry.isDirectory()) {
+				walk(fullPath, rel);
+			} else if (entry.isFile()) {
+				out.push({ fullPath, name: cleanPrefix ? `${cleanPrefix}/${rel}` : rel });
+			}
+		}
+	};
+	walk(rootDir, '');
 	return out;
 }
 
@@ -303,6 +331,7 @@ function parseBundledApps(repoRoot) {
 			exeName,
 			cwd: extractStringField(specText, 'cwd') ?? `C:\\${exeName.replace(/\.exe$/i, '')}`,
 			extraFiles: extractExtraFilesField(specText),
+			extraDirs: extractExtraDirsField(specText),
 			args: extractStringArrayField(specText, 'args'),
 			env: extractEnvField(specText),
 			memoryMb: extractNumberField(specText, 'memoryMb') ?? 48,
@@ -324,6 +353,13 @@ function summarizeBundledApps(repoRoot) {
 			const lp = resolveAssetUrlToLocal(f.url, repoRoot);
 			if (!lp || !fs.existsSync(lp)) missingExtraFiles.push({ name: f.name, url: f.url, expected: lp });
 		}
+		const missingExtraDirs = [];
+		for (const d of app.extraDirs ?? []) {
+			const lp = resolveAssetUrlToLocal(d.url, repoRoot);
+			if (!lp || !fs.existsSync(lp) || !fs.statSync(lp).isDirectory()) {
+				missingExtraDirs.push({ name: d.name, url: d.url, expected: lp });
+			}
+		}
 		return {
 			id: app.id,
 			title: app.title,
@@ -333,7 +369,9 @@ function summarizeBundledApps(repoRoot) {
 			staged,
 			cwd: app.cwd,
 			extra_files_count: app.extraFiles.length,
+			extra_dirs_count: (app.extraDirs ?? []).length,
 			missing_extra_files: missingExtraFiles,
+			missing_extra_dirs: missingExtraDirs,
 			args: app.args,
 			env: app.env,
 			memory_mb: app.memoryMb,
@@ -396,14 +434,17 @@ function verifyMenu(repoRoot) {
 		title: a.title,
 		staged: a.staged,
 		extra_files_count: a.extra_files_count,
+		extra_dirs_count: a.extra_dirs_count,
 		missing_extra_files_count: a.missing_extra_files.length,
 		missing_extra_files: a.missing_extra_files,
+		missing_extra_dirs_count: a.missing_extra_dirs.length,
+		missing_extra_dirs: a.missing_extra_dirs,
 		has_qt_plugin_env: a.id === 'roblox-studio'
-			? Boolean(a.env.QT_QPA_PLATFORM_PLUGIN_PATH && a.env.QT_PLUGIN_PATH)
+			? Boolean(a.env.QT_PLUGIN_PATH && a.env.QML2_IMPORT_PATH)
 			: undefined,
 	}));
 
-	const appsOk = appsChecked.every((a) => a.staged && a.missing_extra_files_count === 0);
+	const appsOk = appsChecked.every((a) => a.staged && a.missing_extra_files_count === 0 && a.missing_extra_dirs_count === 0);
 	const ok = missingIcons.length === 0 && duplicateIcons.length === 0 && appsOk;
 
 	return {
@@ -508,6 +549,7 @@ async function runApp(repoRoot, opts) {
 	const args = Array.isArray(opts.args) ? opts.args : (spec?.args ?? []);
 	const env = { ...(spec?.env ?? {}), ...(opts.env ?? {}) };
 	const extraFilesSpec = Array.isArray(opts.extra_files) ? opts.extra_files : (spec?.extraFiles ?? []);
+	const extraDirsSpec = Array.isArray(opts.extra_dirs) ? opts.extra_dirs : (spec?.extraDirs ?? []);
 	const memoryMb = Number(opts.memory_mb ?? spec?.memoryMb ?? 48);
 	const maxMemoryMb = Number(opts.max_memory_mb ?? spec?.maxMemoryMb ?? 128);
 	const frames = Math.max(1, Number(opts.frames ?? 60));
@@ -526,6 +568,18 @@ async function runApp(repoRoot, opts) {
 			continue;
 		}
 		files[ef.name] = readAssetBytes(lp, ef.url);
+	}
+	for (const ed of extraDirsSpec) {
+		const lp = ed.path ?? resolveAssetUrlToLocal(ed.url, repoRoot);
+		if (!lp || !fs.existsSync(lp) || !fs.statSync(lp).isDirectory()) {
+			missingExtra.push({ name: ed.name, url: ed.url, expected: lp });
+			continue;
+		}
+		for (const item of collectFilesRecursive(lp, ed.name)) {
+			if (!(item.name in files)) {
+				files[item.name] = new Uint8Array(fs.readFileSync(item.fullPath));
+			}
+		}
 	}
 
 	const { NtKernel } = await import('../src/nt/ntoskrnl.ts');
@@ -689,25 +743,26 @@ function createNodeTcpStreamOpener() {
 	let lastRes = null;
 	const apiCounts = new Map();
 
+	if (runner.win32?.tryDispatchSync) {
+		const origSync = runner.win32.tryDispatchSync.bind(runner.win32);
+		const origDisp = runner.win32.dispatch.bind(runner.win32);
+		const record = (thunkAddr) => {
+			const e = runner.imports.resolve(thunkAddr);
+			const key = e ? `${e.dllName}!${e.funcName}` : `0x${(thunkAddr >>> 0).toString(16)}`;
+			apiCounts.set(key, (apiCounts.get(key) ?? 0) + 1);
+		};
+		runner.win32.tryDispatchSync = (cpu, thunkAddr) => { record(thunkAddr); return origSync(cpu, thunkAddr); };
+		runner.win32.dispatch = (cpu, thunkAddr) => { record(thunkAddr); return origDisp(cpu, thunkAddr); };
+	}
+
 	try {
 		await runner.loadBundle({ exeName, files, cwd });
-
-		if (runner.win32?.tryDispatchSync) {
-			const origSync = runner.win32.tryDispatchSync.bind(runner.win32);
-			const origDisp = runner.win32.dispatch.bind(runner.win32);
-			const record = (thunkAddr) => {
-				const e = runner.imports.resolve(thunkAddr);
-				const key = e ? `${e.dllName}!${e.funcName}` : `0x${(thunkAddr >>> 0).toString(16)}`;
-				apiCounts.set(key, (apiCounts.get(key) ?? 0) + 1);
-			};
-			runner.win32.tryDispatchSync = (cpu, thunkAddr) => { record(thunkAddr); return origSync(cpu, thunkAddr); };
-			runner.win32.dispatch = (cpu, thunkAddr) => { record(thunkAddr); return origDisp(cpu, thunkAddr); };
-		}
 
 		for (let f = 0; f < frames; f++) {
 			const res = await runner.runFrame(maxInsnsPerFrame, maxWallMs);
 			lastRes = res;
-			totalInstructions += res.instructions;
+			// res.instructions is the cumulative cpu.instructionCount, not a per-frame delta.
+			totalInstructions = res.instructions;
 			if (res.exited || res.halted) {
 				exitInfo = { exited: Boolean(res.exited), exit_code: res.exitCode ?? 0, halted: Boolean(res.halted) };
 				break;
@@ -717,6 +772,8 @@ function createNodeTcpStreamOpener() {
 	} catch (err) {
 		runtimeError = err instanceof Error ? err.message : String(err);
 		runtimeErrorStack = err instanceof Error ? err.stack ?? null : null;
+		const activeInsns = runner.x64Cpu ? runner.x64Cpu.instructionCount : runner.cpu.instructionCount;
+		if (activeInsns > totalInstructions) totalInstructions = activeInsns;
 	}
 
 	const elapsedMs = Math.round((performance.now() - t0) * 100) / 100;

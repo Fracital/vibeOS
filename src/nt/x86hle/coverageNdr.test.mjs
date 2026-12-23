@@ -219,13 +219,13 @@ async function createSubsystem() {
 	};
 	const smBuffer = (sm) => mem.readU32(sm + 4);
 	// an unhandled exception filter in guest code (the filter must be a guest address) that
-	// appends each ExceptionCode to a list and returns EXCEPTION_CONTINUE_SEARCH
+	// appends each ExceptionCode to a list and returns EXCEPTION_CONTINUE_EXECUTION (-1)
 	const excCount = mem.heapAlloc(4, true);
 	const excList = mem.heapAlloc(64, true);
 	const watchExceptions = () => {
 		const filter = bytes([
 			0x8b, 0x44, 0x24, 0x04, 0x8b, 0x00, 0x8b, 0x00, 0x8b, 0x0d, ...le(excCount), 0x89, 0x04, 0x8d, ...le(excList),
-			0x41, 0x89, 0x0d, ...le(excCount), 0x31, 0xc0, 0xc2, 0x04, 0x00,
+			0x41, 0x89, 0x0d, ...le(excCount), 0x83, 0xc8, 0xff, 0xc2, 0x04, 0x00,
 		]);
 		return call('kernel32.dll', 'SetUnhandledExceptionFilter', [filter]);
 	};

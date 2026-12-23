@@ -274,11 +274,11 @@ test('userenv.dll GetUserProfileDirectoryW and CreateEnvironmentBlock', () => {
 	// Size query fails with required length written
 	assert.equal(callStdcall('userenv.dll', 'GetUserProfileDirectoryW', [0, 0, sizePtr]), 0);
 	const needed = mem.readU32(sizePtr);
-	assert.equal(needed, 'C:\\Users\\User'.length + 1);
+	assert.equal(needed, 'C:\\Users\\user'.length + 1);
 
 	const dirBuf = mem.heapAlloc(needed * 2, true);
 	assert.equal(callStdcall('userenv.dll', 'GetUserProfileDirectoryW', [0, dirBuf, sizePtr]), 1);
-	assert.equal(mem.readWString(dirBuf, needed), 'C:\\Users\\User');
+	assert.equal(mem.readWString(dirBuf, needed), 'C:\\Users\\user');
 
 	// Environment block
 	const envPtrOut = mem.heapAlloc(4, true);
@@ -430,7 +430,7 @@ test('secur32.dll, ncrypt.dll, cfgmgr32.dll, propsys.dll, oleacc.dll basic workf
 });
 
 test('msvcp140.dll and vcruntime140.dll concurrency, perf counter, mutex, and exception helpers', () => {
-	const { mem, callCdecl, callCdecl64, callStdcall } = createHarness({ hardwareConcurrency: 8 });
+	const { mem, cpu, callCdecl, callCdecl64, callStdcall } = createHarness({ hardwareConcurrency: 8 });
 
 	assert.equal(callCdecl('msvcp140.dll', '_Thrd_hardware_concurrency'), 8);
 	assert.ok(callCdecl('msvcp140.dll', '_Thrd_id') > 0);
@@ -476,8 +476,18 @@ test('msvcp140.dll and vcruntime140.dll concurrency, perf counter, mutex, and ex
 	callCdecl('vcruntime140.dll', '__std_exception_destroy', [excTo]);
 	assert.equal(mem.readU32(excTo), 0);
 
-	// _CxxThrowException is stdcall (2 args)
-	assert.equal(callStdcall('vcruntime140.dll', '_CxxThrowException', [0x1234, 0]), 0);
+	// _CxxThrowException is noreturn: an uncaught throw halts at the throw site with a structured GuestExceptionError
+	assert.throws(
+		() => callStdcall('vcruntime140.dll', '_CxxThrowException', [0x1234, 0]),
+		(err) => {
+			assert.equal(err.name, 'GuestExceptionError');
+			assert.equal(err.code, 0xe06d_7363);
+			assert.equal(err.eip, 0x0040_1000);
+			assert.equal(err.report.exceptionObject, 0x1234);
+			return true;
+		},
+	);
+	cpu.halted = false;
 	const curExcSlot = callCdecl('vcruntime140.dll', '__current_exception');
 	assert.equal(mem.readU32(curExcSlot), 0x1234);
 });
@@ -1067,4 +1077,54 @@ test('Studio batch Win32/Networking/Media/Kernel32/DbgHelp coverage exports', as
 	assert.ok(lookupCoverage('setupapi.dll', 'SetupDiGetDeviceInterfaceDetailA'));
 	assert.ok(lookupCoverage('setupapi.dll', 'SetupDiGetDeviceRegistryPropertyA'));
 	assert.ok(lookupCoverage('oleaut32.dll', 'Ordinal#26'));
+});
+
+test('msvcp140 _Yarn<char>::c_str and _Locinfo::_Getcoll', () => {
+	const { pack, cpu, mem } = createHarness();
+	const retAddr = 0x0040_9999;
+	const sp = 0x001f_f000;
+
+	// _Yarn<char>::c_str returns static empty string when null
+	const yarn = mem.heapAlloc(8, true);
+	cpu.esp = sp;
+	cpu.ecx = yarn;
+	mem.writeU32(sp, retAddr);
+	assert.equal(pack.dispatch(cpu, 'msvcp140.dll', '?c_str@?$_Yarn@D@std@@QBEPBDXZ'), true);
+	const emptyPtr = cpu.eax >>> 0;
+	assert.ok(emptyPtr !== 0);
+	assert.equal(mem.readU8(emptyPtr), 0);
+	assert.equal((cpu.esp - sp) >>> 0, 4);
+
+	// _Yarn<char>::c_str returns stored pointer after operator=
+	const strPtr = mem.heapAlloc(8, true);
+	mem.writeCString(strPtr, 'C');
+	cpu.esp = sp;
+	cpu.ecx = yarn;
+	mem.writeU32(sp, retAddr);
+	mem.writeU32(sp + 4, strPtr);
+	assert.equal(pack.dispatch(cpu, 'msvcp140.dll', '??4?$_Yarn@D@std@@QAEAAV01@PBD@Z'), true);
+	assert.equal(cpu.eax >>> 0, yarn);
+
+	cpu.esp = sp;
+	cpu.ecx = yarn;
+	mem.writeU32(sp, retAddr);
+	assert.equal(pack.dispatch(cpu, 'msvcp140.dll', '?c_str@?$_Yarn@D@std@@QBEPBDXZ'), true);
+	assert.equal(cpu.eax >>> 0, strPtr);
+	assert.equal(mem.readCString(cpu.eax >>> 0), 'C');
+	assert.equal((cpu.esp - sp) >>> 0, 4);
+
+	// _Locinfo::_Getcoll writes zeroed 8-byte _Collvec and returns sret pointer
+	const locinfo = mem.heapAlloc(64, true);
+	const collvec = mem.heapAlloc(16, true);
+	mem.writeU32(collvec, 0xdead_beef);
+	mem.writeU32(collvec + 4, 0xcafe_babe);
+	cpu.esp = sp;
+	cpu.ecx = locinfo;
+	mem.writeU32(sp, retAddr);
+	mem.writeU32(sp + 4, collvec);
+	assert.equal(pack.dispatch(cpu, 'msvcp140.dll', '?_Getcoll@_Locinfo@std@@QBE?AU_Collvec@@XZ'), true);
+	assert.equal(cpu.eax >>> 0, collvec);
+	assert.equal(mem.readU32(collvec), 0);
+	assert.equal(mem.readU32(collvec + 4), 0);
+	assert.equal((cpu.esp - sp) >>> 0, 8);
 });

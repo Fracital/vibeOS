@@ -13,6 +13,7 @@
 // timer set with one still signals but its routine never runs.
 
 import { CoverageCall, def, type CoverageHost } from './apiCoverageCore';
+import { guestTimeline } from './antiVm';
 import { type Win32ThreadManager, type ManagedThread } from './threading';
 import { getWin32FallbackBehavior, lookupWin32StdcallArgCount } from './win32ApiCatalog';
 import { localeByLcid, localeByName } from './coverageKernel32';
@@ -79,12 +80,29 @@ interface HostInternals {
 const hostOf = (c: CoverageCall): HostInternals => c.host as unknown as HostInternals;
 const threadsOf = (c: CoverageCall): Win32ThreadManager => hostOf(c).threads;
 
-// guest clock in ms: Sleep advances it instead of blocking
-const guestNow = (host: CoverageHost): number => Date.now() + ((host as unknown as HostInternals).virtualTimeOffsetMs ?? 0);
+// guest clock in ms: reads guestTimeline.millis() (same monotonic clock as GetTickCount) with
+// zero wall-clock drift, syncing any virtualTimeOffsetMs added outside advanceClock (e.g. Sleep).
+const lastSyncedOffsets = new WeakMap<CoverageHost, number>();
+const syncGuestClock = (host: CoverageHost): void => {
+	const h = host as unknown as HostInternals;
+	const offset = h.virtualTimeOffsetMs ?? 0;
+	const last = lastSyncedOffsets.get(host) ?? 0;
+	if (offset > last) {
+		guestTimeline.advanceMillis(offset - last);
+		lastSyncedOffsets.set(host, offset);
+	}
+};
+const guestNow = (host: CoverageHost): number => {
+	syncGuestClock(host);
+	return Number(guestTimeline.millis());
+};
 const advanceClock = (host: CoverageHost, ms: number): void => {
 	const h = host as unknown as HostInternals;
-	h.virtualTimeOffsetMs = (h.virtualTimeOffsetMs ?? 0) + ms;
+	const next = (h.virtualTimeOffsetMs ?? 0) + ms;
+	h.virtualTimeOffsetMs = next;
+	lastSyncedOffsets.set(host, next);
 	h.audio?.advanceVirtualTime?.(ms);
+	guestTimeline.advanceMillis(ms);
 };
 
 interface SyncView {
@@ -119,12 +137,14 @@ interface Job {
 	running: boolean;
 	worker: boolean;
 	completionEvent: number;
+	unregistered?: boolean;
 }
 interface TimerState {
 	host: CoverageHost;
 	timers: Map<number, WaitableTimer>;
 	jobs: Map<number, Job>;
 	queues: Set<number>;
+	completedWaits: Set<number>;
 	nextId: number;
 }
 const states = new WeakMap<Win32ThreadManager, TimerState>();
@@ -133,7 +153,14 @@ function timerState(c: CoverageCall): TimerState {
 	const tm = threadsOf(c);
 	let st = states.get(tm);
 	if (st) return st;
-	const s: TimerState = { host: c.host, timers: new Map(), jobs: new Map(), queues: new Set(), nextId: 0x7e20_0004 };
+	const s: TimerState = {
+		host: c.host,
+		timers: new Map(),
+		jobs: new Map(),
+		queues: new Set(),
+		completedWaits: new Set(),
+		nextId: 0x7e20_0004,
+	};
 	st = s;
 	states.set(tm, s);
 	if (typeof tm.setTimerHooks === 'function') {
@@ -205,7 +232,10 @@ async function runCallback(c: CoverageCall, s: TimerState, job: Job, args: numbe
 		await c.callHle('kernel32.dll', 'SetEvent', [job.completionEvent]);
 		job.completionEvent = 0;
 	}
-	if (job.deleted) s.jobs.delete(job.id);
+	if (job.deleted) {
+		s.jobs.delete(job.id);
+		if (job.kind === 'wait' && !job.unregistered) s.completedWaits.add(job.id);
+	}
 }
 
 // PoolWorker(job id): the start routine of every pool thread
@@ -241,6 +271,8 @@ def(VK, 'PoolWorker', 1, async (c) => {
 	const r = await threadsOf(c).waitForSingleObject(job.waitHandle, 0, threadsOf(c).getCurrentTid());
 	if (r === WAIT_FAILED) {
 		job.deleted = true;
+		s.jobs.delete(job.id);
+		if (!job.unregistered) s.completedWaits.add(job.id);
 		return exit();
 	}
 	let timedOut = false;
@@ -312,6 +344,7 @@ def(K32, 'ChangeTimerQueueTimer', 4, async (c) => {
 // non-blocking delete, which kernel32 reports as ERROR_IO_PENDING)
 async function deleteJob(c: CoverageCall, s: TimerState, job: Job, completion: number): Promise<boolean> {
 	job.deleted = true;
+	job.unregistered = true;
 	job.due = null;
 	if (job.running) {
 		if (completion !== 0 && completion !== INVALID_HANDLE_VALUE) job.completionEvent = completion;
@@ -386,7 +419,7 @@ def(K32, 'SetWaitableTimer', 6, (c) => {
 	if (due < 0n) t.due = now + Number(-due / 10000n);
 	else {
 		const absMs = Number((due - 116444736000000000n) / 10000n);
-		t.due = Math.max(now, absMs);
+		t.due = now + Math.max(0, absMs - Date.now());
 	}
 	t.period = c.argI(2) > 0 ? c.argI(2) : 0;
 	// setting a timer clears its signal
@@ -442,8 +475,18 @@ def(K32, 'RegisterWaitForSingleObject', 6, async (c) => {
 
 async function unregisterWait(c: CoverageCall, h: number, completion: number, exStyle: boolean): Promise<void> {
 	const s = timerState(c);
+	if (h === 0) return c.fail(ERROR_INVALID_HANDLE);
 	const job = s.jobs.get(h);
-	if (h === 0 || !job || job.kind !== 'wait') return c.fail(ERROR_INVALID_HANDLE);
+	if (!job || job.kind !== 'wait') {
+		if (s.completedWaits.has(h)) {
+			s.completedWaits.delete(h);
+			if (completion !== 0 && completion !== INVALID_HANDLE_VALUE) {
+				await c.callHle('kernel32.dll', 'SetEvent', [completion]);
+			}
+			return c.ok();
+		}
+		return c.fail(ERROR_INVALID_HANDLE);
+	}
 	const done = await deleteJob(c, s, job, completion);
 	// UnregisterWait reports a running callback as pending; UnregisterWaitEx only when it does not block
 	if (!done || (!exStyle && job.running)) return c.fail(ERROR_IO_PENDING);

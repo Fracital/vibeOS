@@ -8,6 +8,7 @@ import type { GuestMemory } from './memory';
 import {
 	WISP_SEND_BUFFER_LIMIT,
 	createLoopbackPair,
+	defaultHeadlessWinNetStreamOpener,
 	defaultWinNetStreamOpener,
 	wrapLoopbackConnectionAsWinNetStream,
 	type WinNetStream,
@@ -316,8 +317,15 @@ export function createFetchWinNetTransport(
 	};
 }
 
+// Ports that the plaintext HTTP/1.x fetch bridge (tryBridgeHttpSocket) can serve when no raw
+// stream opener is available. TLS ports (443, 8443) and arbitrary binary TCP ports must fail
+// connect() instead of faking sock.connected = true with sock.stream = null.
+const FETCH_BRIDGE_HTTP_PORTS = new Set([80, 3000, 5000, 8000, 8008, 8080, 8888]);
+
 export function createDefaultWinNetTransport(): WinNetTransport {
-	return createFetchWinNetTransport((url, init) => globalThis.fetch(url, init));
+	const base = createFetchWinNetTransport((url, init) => globalThis.fetch(url, init));
+	const openStream = defaultHeadlessWinNetStreamOpener();
+	return openStream ? { ...base, openStream } : base;
 }
 
 // WinHttpSetStatusCallback state, on any WinHTTP handle; children without one use their parent's
@@ -410,6 +418,9 @@ interface GuestSocket {
 	// SOCK_DGRAM: one Wisp UDP stream per destination host:port
 	udpStreams?: Map<string, WinNetStream>;
 	receivedAny?: boolean;
+	sentAny?: boolean;
+	// Edge-triggered wakeup flag for waitAnyActiveStream() once connect() settles to writable
+	connectWakePending?: boolean;
 	bound: boolean;
 	listening: boolean;
 	// accepted connections waiting for accept()
@@ -476,6 +487,11 @@ export interface WinNetHostHooks {
 	now?(): number;
 	// non-blocking poll of a kernel event handle passed to WSAWaitForMultipleEvents
 	pollEvent?(handle: number): Promise<boolean>;
+	// Optional scheduler wakeup fired from notifySocket() when a socket settles connect,
+	// receives data, drains its send buffer, or closes. Called with each threadId parked in
+	// blockOn() on that socket, or threadId=0 as a broadcast I/O-ready hint when no thread was
+	// parked yet. Defaults to a no-op when omitted.
+	wakeParkedThread?(threadId: number, socket: number): void;
 }
 
 interface Waitable {
@@ -707,7 +723,7 @@ export class Win32NetEngine {
 	private curlVersionStrAddr = 0;
 	private readonly curlErrorStrAddrs = new Map<number, number>();
 
-	private readonly relayStreams: WinNetStreamOpener | null = defaultWinNetStreamOpener();
+	private readonly relayStreams: WinNetStreamOpener | null;
 	private hooks: WinNetHostHooks = {};
 	// deadline of a blocking call a parked cooperative thread keeps re-running, per thread and call
 	private readonly parkedCalls = new Map<string, { deadline: number; seen: number }>();
@@ -716,12 +732,17 @@ export class Win32NetEngine {
 	private readonly overlappedErrors = new Map<number, number>();
 	// non-blocking senders that hit WSAEWOULDBLOCK and wait for FD_WRITE
 	private readonly wantWrite = new Set<GuestSocket>();
+	// cooperative guest thread IDs currently parked in blockOn() waiting on each socket/waitable
+	private readonly sockParkedThreads = new WeakMap<Waitable, Set<number>>();
 	private serventBufAddr = 0;
 	// woken by WSASetEvent and every socket event, for WSAWaitForMultipleEvents on bare events
 	private readonly eventPulse: Waitable = { waiters: [] };
 
 	constructor(transport?: WinNetTransport) {
 		this.transport = transport ?? createDefaultWinNetTransport();
+		// Explicit fetch-only mock transports in headless Node keep using the HTTP bridge;
+		// browser transports and default headless callers get the default stream opener.
+		this.relayStreams = transport === undefined || typeof location !== 'undefined' ? defaultWinNetStreamOpener() : null;
 	}
 
 	setHostHooks(hooks: WinNetHostHooks): void {
@@ -739,6 +760,72 @@ export class Win32NetEngine {
 			}
 		}
 		return false;
+	}
+
+	async waitAnyActiveStream(timeoutMs: number): Promise<boolean> {
+		const waits: Promise<boolean>[] = [];
+		let clamped = Math.max(1, Math.min(timeoutMs, 200));
+		for (const sock of this.sockets.values()) {
+			const stream = sock.stream;
+			if (stream) {
+				if (sock.connecting) {
+					if (stream.established || stream.closed) {
+						this.settleConnect(sock);
+						sock.connectWakePending = false;
+						return true;
+					}
+					waits.push(
+						stream.waitEstablished(clamped).then(() => {
+							if (stream.established || stream.closed) {
+								this.settleConnect(sock);
+								sock.connectWakePending = false;
+								return true;
+							}
+							return false;
+						}),
+					);
+				} else if (!stream.closed) {
+					if (stream.available > 0) return true;
+					// A freshly connected socket is writable immediately and awaits the guest's first
+					// write (e.g. TLS ClientHello). Wake once immediately so onCondWait does not sleep
+					// 150 ms on waitReadable() while the server waits for the client to speak first.
+					if (sock.connectWakePending && this.isWritable(sock)) {
+						sock.connectWakePending = false;
+						return true;
+					}
+					if (sock.sendBuf.byteLength > 0 && this.isWritable(sock)) return true;
+					const limit = this.sendLimit(sock);
+					if (stream.bufferedAmount >= limit) {
+						waits.push(
+							stream.waitWritable(clamped).then(() => stream.bufferedAmount < limit || stream.closed),
+						);
+					} else {
+						const waitMs = !sock.sentAny ? Math.min(clamped, 10) : clamped;
+						if (waitMs < clamped) clamped = waitMs;
+						waits.push(stream.waitReadable(waitMs).then(() => stream.available > 0 || stream.closed));
+					}
+				} else if (!sock.closeReported && (stream.available > 0 || this.recvHeld(sock) > 0)) {
+					return true;
+				}
+			}
+			if (sock.udpStreams) {
+				for (const u of sock.udpStreams.values()) {
+					if (u.closed) continue;
+					if (u.available > 0) return true;
+					waits.push(u.waitReadable(clamped).then(() => u.available > 0 || u.closed));
+				}
+			}
+		}
+		if (waits.length === 0) return false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const timeoutPromise = new Promise<boolean>((resolve) => {
+			timer = setTimeout(() => resolve(false), clamped);
+		});
+		try {
+			return await Promise.race([...waits, timeoutPromise]);
+		} finally {
+			if (timer) clearTimeout(timer);
+		}
 	}
 
 	private nowMs(): number {
@@ -907,6 +994,7 @@ export class Win32NetEngine {
 		if (st === 0) {
 			sock.connected = true;
 			sock.writeArmed = true;
+			sock.connectWakePending = true;
 			sock.connectedAt = this.nowMs();
 		} else {
 			sock.pendingError = st;
@@ -925,6 +1013,17 @@ export class Win32NetEngine {
 		}
 		const w = sock.waiters.splice(0);
 		for (const fn of w) fn();
+		const wake = this.hooks.wakeParkedThread;
+		if (wake) {
+			const parked = this.sockParkedThreads.get(sock);
+			if (parked && parked.size > 0) {
+				const tids = [...parked];
+				parked.clear();
+				for (const tid of tids) wake(tid, sock.handle);
+			} else {
+				wake(0, sock.handle);
+			}
+		}
 		if (sock.pendingRecvs.length > 0) this.completePendingRecvs(sock);
 		this.signalSocketEvent(sock);
 		this.postAsyncSelect(sock);
@@ -1009,7 +1108,18 @@ export class Win32NetEngine {
 				this.parkedCalls.set(key, entry);
 			}
 			entry.seen = now;
-			if (now < entry.deadline && h.yieldThread()) return true;
+			if (now < entry.deadline) {
+				const tid = h.threadId?.() ?? 0;
+				for (const s of socks) {
+					let set = this.sockParkedThreads.get(s);
+					if (!set) {
+						set = new Set();
+						this.sockParkedThreads.set(s, set);
+					}
+					set.add(tid);
+				}
+				if (h.yieldThread()) return true;
+			}
 			this.parkedCalls.delete(key);
 			if (now >= entry.deadline) return false;
 		}
@@ -3121,8 +3231,8 @@ export class Win32NetEngine {
 						sock.pendingError = 0;
 					} else {
 						const err = this.connectLoopback(sock, netIp, port);
-						if (err !== 0 && opener === null && !this.hasListeners()) {
-							// node runs with no relay keep the fetch based HTTP bridge for any address
+						if (err !== 0 && opener === null && !this.hasListeners() && FETCH_BRIDGE_HTTP_PORTS.has(port)) {
+							// node runs with no relay keep the fetch based HTTP bridge for plaintext HTTP ports
 							sock.connected = true;
 							return ok();
 						}
@@ -3134,6 +3244,10 @@ export class Win32NetEngine {
 					const stream = opener(sock.remoteHost, sock.remotePort, 'tcp');
 					sock.stream = stream;
 					stream.onReadable = () => this.notifySocket(sock);
+				} else if (!FETCH_BRIDGE_HTTP_PORTS.has(port)) {
+					// Without a raw stream opener, tryBridgeHttpSocket() can only parse plaintext HTTP/1.x;
+					// failing connect() here prevents TLS clients (libcurl on 443) from spinning in select()==0.
+					sock.pendingError = WSAENETDOWN;
 				}
 				sock.connecting = true;
 				this.settleConnect(sock);
@@ -3258,7 +3372,7 @@ export class Win32NetEngine {
 				const stream = sock.stream;
 				if (stream) {
 					const err = this.streamErrorFor(sock);
-					if (stream.closed && err !== 0) return fail(err);
+					if (stream.closed) return fail(err || WSAECONNRESET);
 					const limit = Math.max(WISP_SEND_BUFFER_LIMIT, this.optInt(sock, SOL_SOCKET, SO_SNDBUF, 0));
 					if (overlapped === 0 && stream.bufferedAmount >= limit) {
 						if (sock.nonBlocking) {
@@ -3273,12 +3387,19 @@ export class Win32NetEngine {
 							if (await this.blockOn(resolvedFn, [sock], timeout)) return true;
 							if (timeout > 0 && stream.bufferedAmount >= limit) return fail(WSAETIMEDOUT);
 						}
+						if (stream.closed) return fail(this.streamErrorFor(sock) || WSAECONNRESET);
 					}
 					// a non-blocking send takes what fits under the buffer limit, like a full TCP window
 					let n = data.byteLength;
 					if (sock.nonBlocking && overlapped === 0 && !isWsa) n = Math.min(n, Math.max(1, limit - stream.bufferedAmount));
+					sock.sentAny = true;
+					sock.connectWakePending = false;
 					stream.send(n === data.byteLength ? data : data.subarray(0, n));
 					return done(n);
+				}
+				if (sock.sendBuf.byteLength === 0 && data.byteLength >= 2 && data[0] === 0x16 && data[1] === 0x03) {
+					// Raw TLS ClientHello on a fetch-only bridge socket can never complete.
+					return fail(WSAENETDOWN);
 				}
 				sock.sendBuf = concatUint8Arrays([sock.sendBuf, data]);
 				await this.tryBridgeHttpSocket(sock);

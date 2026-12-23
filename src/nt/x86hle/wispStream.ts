@@ -9,6 +9,7 @@
 // that answers v1 gets the v1 protocol unchanged.
 
 import { getRelayUrl, reportRelayFailure } from '../../dom/relayEndpoints';
+import { tryCreateNodeTcpStreamOpener } from './nodeTcpStream';
 import {
 	sharedLoopbackRouter,
 	type LoopbackBindingHandle,
@@ -958,10 +959,15 @@ export function createLoopbackPair(clientHost: string, clientPort: number, serve
 let sharedMux: WispMux | null = null;
 
 // one relay connection for every HLE process in the page or worker; null outside a browser
-// context (node tests keep the fetch based HTTP bridge)
+// context so mock fetch-only transports in Node keep using the HTTP bridge. Headless callers
+// that want raw TCP use createDefaultWinNetTransport() or tryCreateNodeTcpStreamOpener().
 export function defaultWinNetStreamOpener(): WinNetStreamOpener | null {
 	if (typeof WebSocket !== 'function' || typeof location === 'undefined') return null;
 	return (host, port, kind) => hostMux().openStream(host, port, kind);
+}
+
+export function defaultHeadlessWinNetStreamOpener(): WinNetStreamOpener | null {
+	return defaultWinNetStreamOpener() ?? tryCreateNodeTcpStreamOpener();
 }
 
 // the page's own vLAN identity is the stored client key with its last byte flipped, so a vibeDOS

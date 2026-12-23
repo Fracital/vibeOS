@@ -1126,6 +1126,7 @@ interface PendingCompile {
 // yields a macrotask, which batch runs and back-to-back frames may not do for a long time.
 const PENDING_SYNC_HITS = 8;
 const ASYNC_MIN_BYTES = 4096;
+const MAX_PENDING_COMPILES = 64;
 
 function decodeModRmAt(mem: GuestMemory, pc: number): { m: DecodedModRm; nextPc: number } {
 	let p = pc >>> 0;
@@ -3052,6 +3053,9 @@ export class WasmJitCache {
 		// main-thread cost of an asynchronous compile job, so only larger modules (regions,
 		// long blocks) go through WebAssembly.compile
 		if (job.bytes.byteLength < ASYNC_MIN_BYTES) return job.build(new WebAssembly.Module(job.bytes as BufferSource));
+		// Bound concurrent in-flight WebAssembly.compile jobs outside maxCompiledBlocks so
+		// large binaries cannot queue unbounded raw module buffers in memory.
+		if (this.pendingCompiles >= MAX_PENDING_COMPILES) return 'pending';
 		const token = ++this.compileToken;
 		pending.set(eip, { token, minEip: job.minEip, maxEip: job.maxEip, hits: 0, bytes: job.bytes, build: job.build });
 		this.asyncQueued++;

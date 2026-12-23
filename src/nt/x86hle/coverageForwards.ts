@@ -4,6 +4,8 @@
 // hands its frame unchanged to the export that does the work.
 
 import { defForward } from './apiCoverageCore';
+import './coverageOle';
+import './coverageD3D9Perf';
 
 // [export, target DLL, target export]; an empty target DLL means the same DLL
 const FORWARDS: Readonly<Record<string, ReadonlyArray<readonly [string, string, string]>>> = {
@@ -40,6 +42,10 @@ const FORWARDS: Readonly<Record<string, ReadonlyArray<readonly [string, string, 
 		['IIDFromString', 'combase.dll', 'IIDFromString'],
 	],
 	'oleaut32.dll': [
+		['Ordinal#2', '', 'SysAllocString'],
+		['Ordinal#6', '', 'SysFreeString'],
+		['Ordinal#8', '', 'VariantInit'],
+		['Ordinal#9', '', 'VariantClear'],
 		['Ordinal#15', '', 'SafeArrayCreate'],
 		['Ordinal#16', '', 'SafeArrayDestroy'],
 		['Ordinal#415', '', 'OleIconToCursor'],

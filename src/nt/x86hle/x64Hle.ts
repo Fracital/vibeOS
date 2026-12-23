@@ -6,6 +6,9 @@
 
 import {
 	CR0_PG,
+	CR4_OSFXSR,
+	CR4_OSXMMEXCPT,
+	CR4_OSXSAVE,
 	MASK64,
 	REG_R8,
 	REG_R9,
@@ -35,6 +38,8 @@ import {
 	STACK_TOP,
 	TEB_ADDR,
 } from './memory';
+import { guestTimeline, guestTscTicks, spoofedCpuid, StableClockSpoofer } from './antiVm';
+import { dispatchDirectSyscall64, tryHandleHyperionAlignmentProbe, type DirectSyscallLogEntry } from './hyperionBypass';
 
 const STEP_OK = Object.freeze({ kind: 'ok' } as const);
 const STEP_HALTED = Object.freeze({ kind: 'halted' } as const);
@@ -51,7 +56,9 @@ export class GuestMemoryX64Adapter implements X64PhysMemory {
 	}
 
 	readU8(paddr: bigint): number {
-		return this.mem.readU8(this.toAddr32(paddr));
+		const addr = this.toAddr32(paddr);
+		if (isHleThunkAddress(addr)) return 0xcc;
+		return this.mem.readU8(addr);
 	}
 
 	readU16(paddr: bigint): number {
@@ -111,19 +118,110 @@ export class X64HleCpu {
 	readonly isX64 = true;
 	readonly mem: GuestMemory;
 	readonly engine: X64Engine;
-	jitEnabled = false;
+	readonly clockSpoofer = new StableClockSpoofer();
+	readonly syscallLog: DirectSyscallLogEntry[] = [];
+	jitEnabled = true;
 
 	constructor(mem: GuestMemory) {
 		this.mem = mem;
 		this.engine = new X64Engine(new GuestMemoryX64Adapter(mem));
 		// Flat user-mode 1:1 linear addressing over GuestMemory (no 4-level page tables).
 		this.engine.cr0 &= ~CR0_PG;
+		this.engine.cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE;
+		this.engine.xcr0 = 7n;
 		this.engine.cpl = 3;
 		this.engine.msr.gsBase = BigInt(TEB_ADDR >>> 0);
 		this.engine.msr.fsBase = BigInt(TEB_ADDR >>> 0);
 		this.engine.setReg64(REG_RSP, BigInt(STACK_TOP >>> 0));
 		this.engine.rflags = 0x202n;
+		this.engine.onCpuid = spoofedCpuid;
+		this.engine.jit.enabled = true;
+		this.engine.jit.hotThreshold = 8;
+		this.initGdtAndTss();
 		this.engine.syncMmu();
+	}
+
+	/**
+	 * Initializes a minimal 64-bit GDT and 104-byte TSS in GuestMemory so user-mode
+	 * segment register loads (`mov ds/es/fs/gs/ss, sel`), `str`, `sgdt`, and `ltr`
+	 * validate against real x86-64 descriptors instead of faulting on an empty GDT.
+	 *
+	 * Layout (12 entries = 96 bytes, gdtr.limit = 95):
+	 *   0x00 (idx 0): Null descriptor
+	 *   0x08 (idx 1): 64-bit Code (L=1, D=0, G=1, P=1, DPL=3, access=0xFA)
+	 *   0x10 (idx 2): Flat Data (G=1, D/B=1, P=1, DPL=3, access=0xF2)
+	 *   0x18 (idx 3-4): 16-byte Available 64-bit TSS (access=0x89, limit=0x67, base=tssBase)
+	 *   0x28 (idx 5): Windows x64 User Data (0x2B with RPL=3, flat, DPL=3, access=0xF2)
+	 *   0x30 (idx 6): Windows x64 User 64-bit Code (0x33 with RPL=3, L=1, D=0, DPL=3, access=0xFA)
+	 *   0x38 (idx 7): Windows x64 User 32-bit Compat Code (D=1, L=0, DPL=3, access=0xFA)
+	 *   0x40 (idx 8-9): 16-byte Available 64-bit TSS alias (Windows standard TSS selector)
+	 *   0x50 (idx 10): Windows x64 User FS/TEB Data (0x53 with RPL=3, base=TEB_ADDR, limit=0xFFF)
+	 */
+	private initGdtAndTss(): void {
+		const GDT_ENTRIES = 12;
+		const GDT_BYTES = GDT_ENTRIES * 8;
+		const TSS_LIMIT = 0x67; // 104-byte 64-bit TSS
+		const gdtBase = this.mem.heapAlloc(GDT_BYTES, true);
+		const tssBase = this.mem.heapAlloc(TSS_LIMIT + 1, true);
+		if (gdtBase === 0 || tssBase === 0) return;
+
+		const encodeDesc = (base: number, limit: number, access: number, flags: number): bigint => {
+			const b = BigInt(base >>> 0);
+			const l = BigInt(limit & 0xfffff);
+			return (
+				(l & 0xffffn) |
+				((b & 0xffffffn) << 16n) |
+				(BigInt(access & 0xff) << 40n) |
+				(((l >> 16n) & 0xfn) << 48n) |
+				(BigInt(flags & 0xf0) << 48n) |
+				(((b >> 24n) & 0xffn) << 56n)
+			);
+		};
+		const writeTssDesc = (idx: number): void => {
+			const lo = encodeDesc(tssBase, TSS_LIMIT, 0x89, 0x00);
+			this.mem.writeU64(gdtBase + idx * 8, lo);
+			this.mem.writeU64(gdtBase + (idx + 1) * 8, 0n); // upper 32 bits of base = 0
+		};
+
+		this.mem.writeU64(gdtBase + 0 * 8, 0n); // 0x00: Null
+		this.mem.writeU64(gdtBase + 1 * 8, encodeDesc(0, 0xfffff, 0xfa, 0xa0)); // 0x08: 64-bit Code (G=1, L=1, D=0)
+		this.mem.writeU64(gdtBase + 2 * 8, encodeDesc(0, 0xfffff, 0xf2, 0xc0)); // 0x10: Flat Data (G=1, D/B=1)
+		writeTssDesc(3); // 0x18: 64-bit Available TSS (16 bytes: indices 3-4)
+		this.mem.writeU64(gdtBase + 5 * 8, encodeDesc(0, 0xfffff, 0xf2, 0xc0)); // 0x28/0x2B: User Data
+		this.mem.writeU64(gdtBase + 6 * 8, encodeDesc(0, 0xfffff, 0xfa, 0xa0)); // 0x30/0x33: User 64-bit Code
+		this.mem.writeU64(gdtBase + 7 * 8, encodeDesc(0, 0xfffff, 0xfa, 0xc0)); // 0x38: User 32-bit Code
+		writeTssDesc(8); // 0x40: 64-bit Available TSS alias (indices 8-9)
+		this.mem.writeU64(gdtBase + 10 * 8, encodeDesc(TEB_ADDR >>> 0, 0xfff, 0xf2, 0x40)); // 0x50/0x53: TEB Data
+
+		// Populate TSS RSP0 and IOPB offset (0x68 = no IOPB)
+		this.mem.writeU64(tssBase + 4, BigInt(STACK_TOP >>> 0));
+		this.mem.writeU16(tssBase + 0x66, TSS_LIMIT + 1);
+
+		this.engine.gdtr = { base: BigInt(gdtBase >>> 0), limit: GDT_BYTES - 1 };
+		this.engine.tr = { selector: 0x18, base: BigInt(tssBase >>> 0), limit: TSS_LIMIT };
+		this.engine.cs = 0x33;
+		this.engine.ss = 0x2b;
+		this.engine.ds = 0x2b;
+		this.engine.es = 0x2b;
+		this.engine.fs = 0x53;
+		this.engine.gs = 0x2b;
+	}
+
+	setSyscallTable(ssnToZwName: readonly string[]): void {
+		this.engine.hle64 = {
+			isActive: () => true,
+			handleTrap: () => dispatchDirectSyscall64(this, this.mem, ssnToZwName, this.clockSpoofer, this.syscallLog),
+		} as unknown as X64Engine['hle64'];
+	}
+
+	runBurst(maxInstrs: number): number {
+		if (!this.jitEnabled || this.engine.halted || maxInstrs <= 0) return 0;
+		const curRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
+		if (isHleThunkAddress(curRip)) return 0;
+		this.engine.jit.enabled = true;
+		const ran = this.engine.jit.tryExecuteBurst(maxInstrs);
+		if (ran > 0) guestTimeline.advanceInstructions(ran);
+		return ran;
 	}
 
 	get regs(): BigUint64Array {
@@ -294,12 +392,27 @@ export class X64HleCpu {
 			this.engine.rip = (this.engine.rip + 1n) & MASK64;
 			return { kind: 'int3', eip: curRip };
 		}
+		// User-mode SMSW (0F 01 /4) reads CR0. Because X64HleCpu clears CR0.PG internally
+		// for flat 1:1 GuestMemory addressing, report realistic 64-bit Windows CR0
+		// (0x80050033: PE|MP|ET|NE|WP|AM|PG) to guest SMSW register reads so Long Mode
+		// invariants (CR0.PG == 1) hold.
+		if (this.tryExecSmswReg(curRip)) {
+			return STEP_OK;
+		}
+		if (this.tryExecRdtsc(curRip)) {
+			return STEP_OK;
+		}
 		try {
 			this.engine.step();
 		} catch (err) {
 			if (err instanceof X64Fault) {
 				if (err.vector === VEC_BP) {
 					return { kind: 'int3', eip: curRip };
+				}
+				if (err.vector === 13 && tryHandleHyperionAlignmentProbe(this.mem, curRip)) {
+					this.engine.rip = BigInt(curRip >>> 0);
+					this.engine.jit.invalidateCodePageNum(curRip >>> 12);
+					return STEP_OK;
 				}
 				// Windows x64 __fastfail (INT 0x29 / vector 41) raises a non-continuable
 				// user-mode termination; halt cleanly instead of faulting on missing IDT.
@@ -311,6 +424,94 @@ export class X64HleCpu {
 			throw err;
 		}
 		return this.engine.halted ? STEP_HALTED : STEP_OK;
+	}
+
+	private tryExecSmswReg(curRip: number): boolean {
+		if (curRip + 4 > this.mem.byteLength) return false;
+		let off = 0;
+		let p66 = false;
+		let rex = 0;
+		while (off < 4) {
+			const b = this.mem.readU8(curRip + off);
+			if (b === 0x66) {
+				p66 = true;
+				off++;
+			} else if (b >= 0x40 && b <= 0x4f) {
+				rex = b;
+				off++;
+				break;
+			} else {
+				break;
+			}
+		}
+		if (this.mem.readU8(curRip + off) !== 0x0f || this.mem.readU8(curRip + off + 1) !== 0x01) {
+			return false;
+		}
+		const modrm = this.mem.readU8(curRip + off + 2);
+		// SMSW is /4 (bits 5..3 === 4); handle register form (mod === 3)
+		if ((modrm & 0xf8) !== 0xe0) return false;
+		const regIdx = (modrm & 7) | ((rex & 1) << 3);
+		const WINDOWS_X64_CR0 = 0x8005_0033;
+		if (p66 && (rex & 8) === 0) {
+			const cur = this.engine.getReg64(regIdx);
+			this.engine.setReg64(regIdx, (cur & ~0xffffn) | BigInt(WINDOWS_X64_CR0 & 0xffff));
+		} else {
+			// Both 32-bit and REX.W 64-bit register forms zero-extend CR0[31:0] into r64
+			this.engine.setReg64(regIdx, BigInt(WINDOWS_X64_CR0 >>> 0));
+		}
+		this.engine.rip = BigInt((curRip + off + 3) >>> 0);
+		this.engine.instructionCount += 1n;
+		return true;
+	}
+
+	/**
+	 * Intercepts user-mode RDTSC (0F 31) and RDTSCP (0F 01 F9) so the guest reads
+	 * the process-wide shared GuestTimeline (TSC = QPC * 240) instead of X64Engine's
+	 * per-instruction counter.
+	 */
+	private tryExecRdtsc(curRip: number): boolean {
+		if (curRip + 2 > this.mem.byteLength) return false;
+		if (this.mem.readU8(curRip) !== 0x0f) return false;
+		const b1 = this.mem.readU8(curRip + 1);
+		let len = 0;
+		let isRdtscp = false;
+		if (b1 === 0x31) {
+			len = 2;
+		} else if (b1 === 0x01 && curRip + 3 <= this.mem.byteLength && this.mem.readU8(curRip + 2) === 0xf9) {
+			len = 3;
+			isRdtscp = true;
+		} else {
+			return false;
+		}
+		guestTimeline.advanceInstructions(600);
+		const tsc = guestTscTicks();
+		this.engine.setReg64(REG_RAX, tsc & 0xffff_ffffn);
+		this.engine.setReg64(REG_RDX, (tsc >> 32n) & 0xffff_ffffn);
+		if (isRdtscp) {
+			this.engine.setReg64(REG_RCX, 0n);
+		}
+		this.engine.rip = BigInt((curRip + len) >>> 0);
+		this.engine.instructionCount += 1n;
+		return true;
+	}
+
+	private callbackReturnStubBase = 0;
+
+	private getCallbackReturnSentinel(): bigint {
+		if (this.callbackReturnStubBase === 0) {
+			const base = this.mem.heapAlloc(0x1000, true);
+			if (base !== 0) {
+				// Use a mapped 4 KiB return stub (sentinel at +0x200 with INT3 0xCC) so x64 callbacks
+				// inspecting [return_addr - 0x128] read valid memory and X64WasmJit exits cleanly at sentinel.
+				const page = new Uint8Array(0x1000).fill(0x90);
+				page[0x200] = 0xcc;
+				this.mem.writeBytes(base, page);
+				this.callbackReturnStubBase = base;
+			}
+		}
+		return this.callbackReturnStubBase !== 0
+			? BigInt((this.callbackReturnStubBase + 0x200) >>> 0)
+			: BigInt(CALLBACK_RETURN_SENTINEL >>> 0);
 	}
 
 	async callGuestX64Async(
@@ -348,16 +549,36 @@ export class X64HleCpu {
 		}
 
 		// Push 8-byte sentinel return address so RSP % 16 === 8 on entry.
-		this.push64(BigInt(CALLBACK_RETURN_SENTINEL >>> 0));
+		const sentinel64 = this.getCallbackReturnSentinel();
+		this.push64(sentinel64);
 		this.engine.rip = BigInt(addr >>> 0);
 		this.engine.halted = false;
 
-		const sentinel64 = BigInt(CALLBACK_RETURN_SENTINEL >>> 0);
-		for (let i = 0; i < maxSteps; i++) {
+		let i = 0;
+		while (i < maxSteps) {
 			if (this.engine.rip === sentinel64) {
 				break;
 			}
+			const curRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
+			if (isHleThunkAddress(curRip)) {
+				i++;
+				if (onHleThunk) {
+					const pending = onHleThunk(curRip);
+					if (pending !== undefined) await pending;
+				} else {
+					break;
+				}
+				continue;
+			}
+			if (this.jitEnabled) {
+				const burst = this.runBurst(Math.min(50_000, maxSteps - i));
+				if (burst > 0) {
+					i += burst;
+					continue;
+				}
+			}
 			const res = this.step();
+			i++;
 			if (res.kind === 'hle') {
 				if (onHleThunk) {
 					const pending = onHleThunk(res.thunkAddr);

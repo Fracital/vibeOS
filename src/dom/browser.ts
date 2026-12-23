@@ -30,6 +30,26 @@ import {
 	type StompTransportDescriptor,
 } from './holyWispClient';
 
+export function isWin32CustomSchemeUrl(rawUrl: string): boolean {
+	return /^roblox-studio(?:-auth)?:\/+/i.test(rawUrl.trim());
+}
+
+export function tryForwardCustomSchemeNavigation(
+	api: DesktopAPI,
+	rawUrl: string,
+	launcher?: (api: DesktopAPI, url: string) => boolean,
+): boolean {
+	const trimmed = rawUrl.trim();
+	if (!isWin32CustomSchemeUrl(trimmed)) return false;
+	if (launcher) {
+		return launcher(api, trimmed);
+	}
+	void import('./win32Runner').then(({ launchWin32Command }) => {
+		launchWin32Command(api, trimmed);
+	});
+	return true;
+}
+
 interface StompConstructor {
 	new (options: {
 		serviceworker: ServiceWorkerRegistration;
@@ -2105,6 +2125,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				}
 				if (!tab.frame) return;
 				const current = tab.frame.url;
+				if (current && tryForwardCustomSchemeNavigation(api, current)) return;
 				if (current) {
 					if (current !== tab.url) tab.metadataRequest++;
 					tab.url = current;
@@ -2117,7 +2138,6 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				if (inspect) void refreshMetadata(tab);
 			};
 			const onFrameLinkGesture = (event: MouseEvent): void => {
-				if(event.button !== 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey)return;
 				const document = event.currentTarget;
 				const tab = tabs.find((item) => item.innerDocument === document);
 				const target = event.target as Element | null;
@@ -2129,6 +2149,12 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				try {
 					const base = tab.frame?.url || tab.url || tab.iframe.contentDocument?.baseURI || location.href;
 					const destination = new URL(raw, base);
+					if (tryForwardCustomSchemeNavigation(api, destination.href)) {
+						event.preventDefault();
+						event.stopImmediatePropagation();
+						return;
+					}
+					if(event.button !== 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey)return;
 					if(!['http:', 'https:'].includes(destination.protocol))return;
 					if(openGesture(event, destination.href))event.stopImmediatePropagation();
 				}catch {
@@ -2148,6 +2174,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				try {
 					const base = tab.frame?.url || tab.url || tab.iframe.contentDocument?.baseURI || location.href;
 					const dest = new URL(raw, base);
+					if (tryForwardCustomSchemeNavigation(api, dest.href)) {
+						event.preventDefault();
+						event.stopPropagation();
+						return;
+					}
 					if (!['http:', 'https:', 'blob:', 'data:'].includes(dest.protocol)) return;
 					const attrName = anchor.getAttribute('download')?.trim() || '';
 					const pathName = dest.pathname.split('/').filter(Boolean).pop() || 'download';
@@ -2423,6 +2454,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			};
 			const navigate = async (tab: BrowserTab, target: string) => {
 				if (closed || tab.closed) return;
+				if (tryForwardCustomSchemeNavigation(api, target)) return;
 				dismissTabMenu();
 				if (browserHost) {
 					tab.home.hidden = true;
