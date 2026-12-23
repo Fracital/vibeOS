@@ -81,6 +81,15 @@ impl Response {
 		}
 	}
 
+	pub fn not_modified(etag: &str) -> Self {
+		Self {
+			status: 304,
+			content_type: String::new(),
+			headers: vec![("ETag".to_string(), etag.to_string())],
+			body: Vec::new(),
+		}
+	}
+
 	pub fn with_header(mut self, name: &str, value: &str) -> Self {
 		self.headers.push((name.to_string(), value.to_string()));
 		self
@@ -92,6 +101,7 @@ fn reason(status: u16) -> &'static str {
 		200 => "OK",
 		201 => "Created",
 		204 => "No Content",
+		304 => "Not Modified",
 		400 => "Bad Request",
 		401 => "Unauthorized",
 		403 => "Forbidden",
@@ -228,13 +238,22 @@ fn percent_decode(input: &str) -> String {
 }
 
 fn write_response(stream: &mut TcpStream, response: &Response) -> io::Result<()> {
-	let mut head = format!(
-		"HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-		response.status,
-		reason(response.status),
-		response.content_type,
-		response.body.len()
-	);
+	let no_body = matches!(response.status, 204 | 304) && response.body.is_empty();
+	let mut head = if no_body {
+		format!(
+			"HTTP/1.1 {} {}\r\nConnection: close\r\n",
+			response.status,
+			reason(response.status),
+		)
+	} else {
+		format!(
+			"HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+			response.status,
+			reason(response.status),
+			response.content_type,
+			response.body.len()
+		)
+	};
 	for (name, value) in &response.headers {
 		head.push_str(name);
 		head.push_str(": ");
@@ -243,7 +262,7 @@ fn write_response(stream: &mut TcpStream, response: &Response) -> io::Result<()>
 	}
 	head.push_str("\r\n");
 	stream.write_all(head.as_bytes())?;
-	if !response.body.is_empty() {
+	if !no_body && !response.body.is_empty() {
 		stream.write_all(&response.body)?;
 	}
 	stream.flush()

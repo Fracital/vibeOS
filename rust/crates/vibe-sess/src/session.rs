@@ -59,11 +59,15 @@ pub struct Session {
 	pub vm_id: Option<String>,
 	/// The preset or snapshot the guest booted from.
 	pub preset: Option<String>,
+	/// Optional caller-supplied label for the session.
+	pub label: Option<String>,
 	/// The host path of the guest, for a `desktop` session.
 	pub host_path: Option<PathBuf>,
 	/// The width and height the guest renders at.
 	pub width: u32,
 	pub height: u32,
+	/// Hash of the most recently captured screenshot frame, if any.
+	pub last_frame_hash: Option<String>,
 	pub created_at: Instant,
 	pub owner: String,
 	/// The session id the daemon sees, so the daemon scopes the guest to it.
@@ -78,9 +82,11 @@ impl Session {
 			"kind": self.kind.as_str(),
 			"vm_id": self.vm_id,
 			"preset": self.preset,
+			"label": self.label,
 			"host_path": self.host_path.as_ref().map(|p| p.display().to_string()),
 			"width": self.width,
 			"height": self.height,
+			"frame_hash": self.last_frame_hash,
 			"owner": self.owner,
 			"age_secs": self.created_at.elapsed().as_secs(),
 		})
@@ -178,7 +184,12 @@ impl SessionStore {
 	}
 
 	/// Creates a `vm` session: a guest booted from a preset or a snapshot.
-	pub fn create_vm(&self, preset: &str, owner: &str) -> Result<Session, String> {
+	pub fn create_vm(
+		&self,
+		preset: &str,
+		owner: &str,
+		label: Option<String>,
+	) -> Result<Session, String> {
 		let daemon_session = format!("vibe-sess-{}", next_id());
 		self.set_daemon_session(&daemon_session);
 		let created = self.call("vm_create", json!({ "preset": preset }))?;
@@ -193,6 +204,7 @@ impl SessionStore {
 			kind: SessionKind::Vm,
 			vm_id: Some(vm_id),
 			preset: Some(preset.to_string()),
+			label,
 			host_path: None,
 			width: created
 				.get("width")
@@ -202,6 +214,7 @@ impl SessionStore {
 				.get("height")
 				.and_then(Value::as_u64)
 				.unwrap_or(480) as u32,
+			last_frame_hash: None,
 			created_at: Instant::now(),
 			owner: owner.to_string(),
 			daemon_session,
@@ -223,6 +236,7 @@ impl SessionStore {
 		width: u32,
 		height: u32,
 		owner: &str,
+		label: Option<String>,
 	) -> Result<Session, String> {
 		let bin = crate::daemon::find_vibebox_bin().ok_or_else(|| {
 			"vibebox binary not found: set VIBEBOX_BIN or put vibebox on PATH".to_string()
@@ -237,9 +251,11 @@ impl SessionStore {
 			kind: SessionKind::Desktop,
 			vm_id: None,
 			preset: None,
+			label,
 			host_path: Some(dir),
 			width,
 			height,
+			last_frame_hash: None,
 			created_at: Instant::now(),
 			owner: owner.to_string(),
 			daemon_session: format!("vibe-sess-{}", next_id()),
@@ -284,12 +300,24 @@ impl SessionStore {
 		Ok(())
 	}
 
+	/// Records the latest screenshot frame hash for a session.
+	pub fn record_frame_hash(&self, id: &str, hash: String) {
+		if let Some(session) = self
+			.sessions
+			.lock()
+			.unwrap_or_else(|e| e.into_inner())
+			.get_mut(id)
+		{
+			session.last_frame_hash = Some(hash);
+		}
+	}
+
 	/// The PNG bytes of a session's current frame.
 	///
 	/// A `vm` session asks the daemon for a fresh screenshot; a `desktop`
 	/// session serves the frame the desktop wrote.
 	pub fn screenshot(&self, session: &Session) -> Result<Vec<u8>, String> {
-		match session.kind {
+		let png = match session.kind {
 			SessionKind::Vm => {
 				let target = self.target_of(session);
 				let shot = self.call(
@@ -300,16 +328,60 @@ impl SessionStore {
 					.get("base64")
 					.and_then(Value::as_str)
 					.ok_or_else(|| format!("vm_screenshot returned no image: {shot}"))?;
-				decode_base64(b64)
+				decode_base64(b64)?
 			}
 			SessionKind::Desktop => {
 				let desktops = self.desktops.lock().unwrap_or_else(|e| e.into_inner());
 				let desktop = desktops
 					.get(&session.id)
 					.ok_or_else(|| format!("desktop session {} is gone", session.id))?;
-				desktop.screenshot()
+				desktop.screenshot()?
 			}
-		}
+		};
+		let hash = fnv1a_64_hex(&png);
+		self.record_frame_hash(&session.id, hash);
+		Ok(png)
+	}
+
+	/// Sends a key chord to a VM session.
+	pub fn vm_key(&self, session: &Session, chord: &str) -> Result<(), String> {
+		let target = self.target_of(session);
+		self.call("vm_key_chord", json!({ "vm_id": target, "chord": chord }))
+			.map(|_| ())
+	}
+
+	/// Types text into a VM session.
+	pub fn vm_type_text(&self, session: &Session, text: &str) -> Result<(), String> {
+		let target = self.target_of(session);
+		self.call("vm_type_text", json!({ "vm_id": target, "text": text }))
+			.map(|_| ())
+	}
+
+	/// Clicks at guest coordinates in a VM session.
+	pub fn vm_click(&self, session: &Session, x: u32, y: u32, button: &str) -> Result<(), String> {
+		let target = self.target_of(session);
+		self.call(
+			"vm_mouse_click",
+			json!({ "vm_id": target, "x": x, "y": y, "button": button }),
+		)
+		.map(|_| ())
+	}
+
+	/// Moves the pointer in a VM session.
+	pub fn vm_move(&self, session: &Session, x: u32, y: u32) -> Result<(), String> {
+		let target = self.target_of(session);
+		self.call("vm_mouse_move", json!({ "vm_id": target, "x": x, "y": y }))
+			.map(|_| ())
+	}
+
+	/// Scrolls the mouse wheel in a VM session.
+	pub fn vm_wheel(&self, session: &Session, notches: i32) -> Result<(), String> {
+		let target = self.target_of(session);
+		self.call(
+			"vm_mouse_wheel",
+			json!({ "vm_id": target, "notches": notches }),
+		)
+		.map(|_| ())
 	}
 
 	/// Sends a key chord to a desktop session.
@@ -389,6 +461,43 @@ fn next_id() -> u64 {
 	COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Fast 64-bit FNV-1a hash formatted as 16 lowercase hex characters.
+pub fn fnv1a_64_hex(bytes: &[u8]) -> String {
+	const OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+	const PRIME: u64 = 0x00000100000001b3;
+	let mut hash = OFFSET_BASIS;
+	for &b in bytes {
+		hash ^= u64::from(b);
+		hash = hash.wrapping_mul(PRIME);
+	}
+	format!("{hash:016x}")
+}
+
+/// Encodes bytes as standard base64 with `=` padding.
+pub fn encode_base64(bytes: &[u8]) -> String {
+	const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+	for chunk in bytes.chunks(3) {
+		let b0 = u32::from(chunk[0]);
+		let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+		let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+		let n = (b0 << 16) | (b1 << 8) | b2;
+		out.push(TABLE[((n >> 18) & 63) as usize] as char);
+		out.push(TABLE[((n >> 12) & 63) as usize] as char);
+		if chunk.len() > 1 {
+			out.push(TABLE[((n >> 6) & 63) as usize] as char);
+		} else {
+			out.push('=');
+		}
+		if chunk.len() > 2 {
+			out.push(TABLE[(n & 63) as usize] as char);
+		} else {
+			out.push('=');
+		}
+	}
+	out
+}
+
 /// Decodes standard base64.
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
 	const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -418,19 +527,16 @@ mod tests {
 
 	#[test]
 	fn base64_round_trip() {
-		let bytes = b"vibeOS".to_vec();
-		let mut buf = Vec::new();
-		for chunk in bytes.chunks(3) {
-			let b0 = chunk[0] as u32;
-			let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-			let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-			let n = (b0 << 16) | (b1 << 8) | b2;
-			buf.push(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(n >> 18) as usize & 63]);
-			buf.push(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(n >> 12) as usize & 63]);
-			buf.push(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(n >> 6) as usize & 63]);
-			buf.push(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[n as usize & 63]);
+		for sample in [b"".as_slice(), b"a", b"ab", b"abc", b"vibeOS", b"vibeOS!"] {
+			let encoded = encode_base64(sample);
+			assert_eq!(decode_base64(&encoded).unwrap(), sample);
 		}
-		let encoded = String::from_utf8(buf).unwrap();
-		assert_eq!(decode_base64(&encoded).unwrap(), bytes);
+	}
+
+	#[test]
+	fn fnv1a_64_matches_known_vectors() {
+		assert_eq!(fnv1a_64_hex(b""), "cbf29ce484222325");
+		assert_eq!(fnv1a_64_hex(b"foobar"), "85944171f73967e8");
+		assert_ne!(fnv1a_64_hex(b"frame-a"), fnv1a_64_hex(b"frame-b"));
 	}
 }

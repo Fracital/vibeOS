@@ -109,13 +109,18 @@ impl Leases {
 		}
 	}
 
-	/// The current lease holder, if the lease is still live.
-	pub fn holder(&self, session_id: &str) -> Option<String> {
+	/// The current lease, if it is still live.
+	pub fn get(&self, session_id: &str) -> Option<Lease> {
 		let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 		let now = Instant::now();
 		map.get(session_id)
 			.filter(|l| !l.is_expired(now))
-			.map(|l| l.owner.clone())
+			.cloned()
+	}
+
+	/// The current lease holder, if the lease is still live.
+	pub fn holder(&self, session_id: &str) -> Option<String> {
+		self.get(session_id).map(|l| l.owner)
 	}
 
 	/// Checks that `owner` may drive the session.

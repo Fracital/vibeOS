@@ -21,6 +21,78 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+/// Default path to the holywisp CLI used for env-scoped jobs and capacity queries.
+const DEFAULT_HOLYWISP_BIN: &str = "/home/dev/.local/bin/holywisp";
+
+/// Resolves the holywisp CLI path (`HOLYWISP_BIN` overrides the default).
+pub fn holywisp_bin() -> PathBuf {
+	if let Some(p) = std::env::var_os("HOLYWISP_BIN")
+		&& !p.is_empty()
+	{
+		return PathBuf::from(p);
+	}
+	PathBuf::from(DEFAULT_HOLYWISP_BIN)
+}
+
+/// Validates an environment identifier (or capacity kind): `^[a-zA-Z0-9._-]+$`.
+pub fn is_valid_env_id(value: &str) -> bool {
+	!value.is_empty()
+		&& value.len() <= 128
+		&& value
+			.bytes()
+			.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Queries `holywisp env capacity --kind <kind> --json` and returns the parsed JSON.
+pub fn query_capacity(kind: &str) -> Result<Value, String> {
+	if !is_valid_env_id(kind) {
+		return Err(format!("invalid capacity kind '{kind}'"));
+	}
+	let bin = holywisp_bin();
+	let output = Command::new(&bin)
+		.args(["env", "capacity", "--kind", kind, "--json"])
+		.stdin(Stdio::null())
+		.output()
+		.map_err(|e| format!("run {} env capacity: {e}", bin.display()))?;
+	if !output.status.success() {
+		let stderr = String::from_utf8_lossy(&output.stderr);
+		let stderr = stderr.trim();
+		return Err(if stderr.is_empty() {
+			format!("{} env capacity exited with {}", bin.display(), output.status)
+		} else {
+			format!("{} env capacity failed: {stderr}", bin.display())
+		});
+	}
+	let stdout = String::from_utf8_lossy(&output.stdout);
+	serde_json::from_str::<Value>(stdout.trim())
+		.map_err(|e| format!("parse {} env capacity JSON: {e}", bin.display()))
+}
+
+/// Whether a job prefers local execution or capacity-aware offloading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OffloadMode {
+	#[default]
+	Local,
+	Auto,
+}
+
+impl OffloadMode {
+	pub fn as_str(self) -> &'static str {
+		match self {
+			OffloadMode::Local => "local",
+			OffloadMode::Auto => "auto",
+		}
+	}
+
+	pub fn parse(value: &str) -> Option<Self> {
+		match value {
+			"local" => Some(OffloadMode::Local),
+			"auto" => Some(OffloadMode::Auto),
+			_ => None,
+		}
+	}
+}
+
 /// The state a job moves through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobState {
@@ -53,6 +125,8 @@ pub struct Job {
 	pub id: String,
 	pub command: String,
 	pub cwd: PathBuf,
+	pub env_id: Option<String>,
+	pub offload: OffloadMode,
 	pub log_path: PathBuf,
 	pub state: JobState,
 	pub exit_code: Option<i32>,
@@ -68,6 +142,8 @@ pub fn job_json(job: &Job) -> Value {
 		"job_id": job.id,
 		"command": job.command,
 		"cwd": job.cwd.display().to_string(),
+		"env_id": job.env_id,
+		"offload": job.offload.as_str(),
 		"state": job.state.as_str(),
 		"exit_code": job.exit_code,
 		"log_path": job.log_path.display().to_string(),
@@ -106,10 +182,29 @@ impl JobQueue {
 		&self.root
 	}
 
-	/// Queues a command and returns the job.
+	/// Queues a local command and returns the job.
 	pub fn enqueue(&self, command: &str, cwd: &Path, owner: &str) -> Result<Job, String> {
+		self.enqueue_with_options(command, cwd, owner, None, OffloadMode::Local)
+	}
+
+	/// Queues a command with optional `env_id` and `offload` mode.
+	pub fn enqueue_with_options(
+		&self,
+		command: &str,
+		cwd: &Path,
+		owner: &str,
+		env_id: Option<String>,
+		offload: OffloadMode,
+	) -> Result<Job, String> {
 		if command.trim().is_empty() {
 			return Err("command must not be empty".to_string());
+		}
+		if let Some(ref eid) = env_id
+			&& !is_valid_env_id(eid)
+		{
+			return Err(format!(
+				"invalid env_id '{eid}': must match ^[a-zA-Z0-9._-]+$"
+			));
 		}
 		let id = format!(
 			"job-{}-{}",
@@ -128,6 +223,8 @@ impl JobQueue {
 			id: id.clone(),
 			command: command.to_string(),
 			cwd: cwd.to_path_buf(),
+			env_id: env_id.clone(),
+			offload,
 			log_path: log_path.clone(),
 			state: JobState::Queued,
 			exit_code: None,
@@ -166,11 +263,22 @@ impl JobQueue {
 		std::thread::Builder::new()
 			.name(format!("vibe-sess-job-{id}"))
 			.spawn(move || {
-				run_job(state, id_for_thread, command, cwd, log_path, child_slot);
+				run_job(state, id_for_thread, command, cwd, env_id, log_path, child_slot);
 			})
 			.map_err(|e| format!("spawn job worker: {e}"))?;
 
 		Ok(job)
+	}
+
+	/// Number of non-terminal (queued or running) jobs.
+	pub fn active_count(&self) -> usize {
+		self.state
+			.lock()
+			.unwrap_or_else(|e| e.into_inner())
+			.jobs
+			.values()
+			.filter(|j| !j.state.is_terminal())
+			.count()
 	}
 
 	/// Lists every job, oldest first.
@@ -231,6 +339,7 @@ fn run_job(
 	id: String,
 	command: String,
 	cwd: PathBuf,
+	env_id: Option<String>,
 	log_path: PathBuf,
 	child_slot: Arc<Mutex<Option<Child>>>,
 ) {
@@ -242,8 +351,15 @@ fn run_job(
 		}
 	}
 
-	let mut cmd = Command::new("/bin/sh");
-	cmd.arg("-c").arg(&command);
+	let mut cmd = if let Some(ref eid) = env_id {
+		let mut c = Command::new(holywisp_bin());
+		c.args(["env", "exec", eid, "--", "/bin/sh", "-c", &command]);
+		c
+	} else {
+		let mut c = Command::new("/bin/sh");
+		c.arg("-c").arg(&command);
+		c
+	};
 	cmd.current_dir(&cwd);
 	cmd.stdin(Stdio::null());
 	cmd.stdout(Stdio::piped());
@@ -407,5 +523,40 @@ mod tests {
 			return;
 		}
 		panic!("job did not finish");
+	}
+
+	#[test]
+	fn env_id_validation() {
+		assert!(is_valid_env_id("dev-1"));
+		assert!(is_valid_env_id("vibe.env_01"));
+		assert!(!is_valid_env_id(""));
+		assert!(!is_valid_env_id("bad id"));
+		assert!(!is_valid_env_id("bad/id"));
+		assert!(!is_valid_env_id("bad;rm"));
+	}
+
+	#[test]
+	fn offload_mode_parsing() {
+		assert_eq!(OffloadMode::parse("local"), Some(OffloadMode::Local));
+		assert_eq!(OffloadMode::parse("auto"), Some(OffloadMode::Auto));
+		assert_eq!(OffloadMode::parse("remote"), None);
+	}
+
+	#[test]
+	fn enqueue_rejects_bad_env_id() {
+		let dir = std::env::temp_dir().join(format!("vibe-sess-env-test-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let queue = JobQueue::new(dir.clone(), 16);
+		let err = queue
+			.enqueue_with_options(
+				"echo hi",
+				&dir,
+				"tester",
+				Some("bad;id".to_string()),
+				OffloadMode::Auto,
+			)
+			.unwrap_err();
+		assert!(err.contains("invalid env_id"), "err was: {err}");
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 }
