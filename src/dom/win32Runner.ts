@@ -31,7 +31,12 @@ import {
 } from '../nt/appPackageManager';
 import { getPeStubRegistry } from '../nt/peStubPack';
 import { fetchWithAppBundle, loadAppBundleIndex, openAppBundle } from '../nt/appBundles';
-import { defaultChunkedBundleResolver, matchChunkedBundleUrl, resolveChunkedBundleAsset } from './chunkedAppBundle';
+import {
+	defaultChunkedBundleResolver,
+	matchChunkedBundleUrl,
+	resolveChunkedBundleAsset,
+	type ChunkedBundleProgress,
+} from './chunkedAppBundle';
 import { defaultAotWasmLoader } from '../nt/x86hle/aotWasmLoader';
 import { resetExplorerDllState } from '../nt/x86hle/explorerDlls';
 import {
@@ -5430,7 +5435,118 @@ export function openBundledWin32App(
 				fallbackTitle: windowMeta.title,
 			});
 
-			root.append(stage, previewLayer.element);
+			const showBootStatus = Boolean(
+				spec.manifestUrl ||
+					(spec.extraDirs && spec.extraDirs.length > 0) ||
+					matchChunkedBundleUrl(spec.exeUrl),
+			);
+			const bootOverlay = showBootStatus ? document.createElement('div') : null;
+			const bootStatusTextEl = showBootStatus ? document.createElement('div') : null;
+			const bootDetailTextEl = showBootStatus ? document.createElement('div') : null;
+			const bootProgressFillEl = showBootStatus ? document.createElement('div') : null;
+			let bootOverlayDismissed = false;
+			let lastBootLogAt = 0;
+
+			const formatMb = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+			const logBootMilestone = (msg: string, force = false): void => {
+				const now = performance.now();
+				if (!force && now - lastBootLogAt < 5000) return;
+				lastBootLogAt = now;
+				console.info('[win32] %s boot: %s', exeBasename, msg);
+			};
+
+			const setBootStatus = (
+				phase: string,
+				options?: { detail?: string; progress?: number | null; forceLog?: boolean },
+			): void => {
+				if (bootOverlayDismissed || !bootStatusTextEl || !bootDetailTextEl || !bootProgressFillEl) {
+					return;
+				}
+				bootStatusTextEl.textContent = phase;
+				bootDetailTextEl.textContent = options?.detail ?? '';
+				if (typeof options?.progress === 'number' && Number.isFinite(options.progress)) {
+					const pct = Math.max(0, Math.min(100, Math.round(options.progress * 100)));
+					bootProgressFillEl.style.width = `${pct}%`;
+					bootProgressFillEl.style.opacity = '1';
+				} else {
+					bootProgressFillEl.style.width = '100%';
+					bootProgressFillEl.style.opacity = '0.45';
+				}
+				logBootMilestone(
+					options?.detail ? `${phase} (${options.detail})` : phase,
+					options?.forceLog === true,
+				);
+			};
+
+			const dismissBootOverlay = (): void => {
+				if (bootOverlayDismissed) return;
+				bootOverlayDismissed = true;
+				bootOverlay?.remove();
+			};
+
+			if (bootOverlay && bootStatusTextEl && bootDetailTextEl && bootProgressFillEl) {
+				bootOverlay.className = 'vo-win32-boot-status';
+				bootOverlay.dataset.appId = spec.id;
+				bootOverlay.style.position = 'absolute';
+				bootOverlay.style.inset = '0';
+				// Must sit above .vo-w32-live (z-index: 20) so the generic white preview never covers boot progress.
+				bootOverlay.style.zIndex = '30';
+				bootOverlay.style.display = 'flex';
+				bootOverlay.style.flexDirection = 'column';
+				bootOverlay.style.alignItems = 'center';
+				bootOverlay.style.justifyContent = 'center';
+				bootOverlay.style.gap = '10px';
+				bootOverlay.style.padding = '24px';
+				bootOverlay.style.background = 'linear-gradient(180deg, #1b2230 0%, #111620 100%)';
+				bootOverlay.style.color = '#e8edf7';
+				bootOverlay.style.fontFamily = '"Segoe UI", "Tahoma", "Noto Sans", sans-serif';
+				bootOverlay.style.fontSize = '13px';
+				bootOverlay.style.pointerEvents = 'none';
+				bootOverlay.style.textAlign = 'center';
+
+				const iconEl = document.createElement('img');
+				iconEl.src = currentIcon;
+				iconEl.alt = '';
+				iconEl.width = 48;
+				iconEl.height = 48;
+				iconEl.style.width = '48px';
+				iconEl.style.height = '48px';
+				iconEl.style.objectFit = 'contain';
+
+				const headingEl = document.createElement('div');
+				headingEl.textContent = spec.title;
+				headingEl.style.fontSize = '18px';
+				headingEl.style.fontWeight = '600';
+				headingEl.style.letterSpacing = '0.01em';
+
+				bootStatusTextEl.textContent = 'Preparing runtime...';
+				bootStatusTextEl.style.fontSize = '13px';
+				bootStatusTextEl.style.color = '#d2dcf0';
+
+				const barTrack = document.createElement('div');
+				barTrack.style.width = 'min(360px, 80%)';
+				barTrack.style.height = '6px';
+				barTrack.style.borderRadius = '999px';
+				barTrack.style.background = 'rgba(255, 255, 255, 0.14)';
+				barTrack.style.overflow = 'hidden';
+
+				bootProgressFillEl.style.height = '100%';
+				bootProgressFillEl.style.width = '4%';
+				bootProgressFillEl.style.borderRadius = '999px';
+				bootProgressFillEl.style.background = '#4c9aff';
+				bootProgressFillEl.style.transition = 'width 120ms ease-out';
+				barTrack.appendChild(bootProgressFillEl);
+
+				bootDetailTextEl.textContent = '';
+				bootDetailTextEl.style.fontSize = '11px';
+				bootDetailTextEl.style.color = '#97a6c2';
+				bootDetailTextEl.style.fontVariantNumeric = 'tabular-nums';
+
+				bootOverlay.append(iconEl, headingEl, bootStatusTextEl, barTrack, bootDetailTextEl);
+				root.append(stage, previewLayer.element, bootOverlay);
+			} else {
+				root.append(stage, previewLayer.element);
+			}
 			win.content.replaceChildren(root);
 
 			const abortController = new AbortController();
@@ -5538,6 +5654,7 @@ export function openBundledWin32App(
 			});
 
 			stopRuntime = (): void => {
+				dismissBootOverlay();
 				activeKernel = null;
 				unregisterTestModeLaunch();
 				stopAllTestModeSessions();
@@ -5572,6 +5689,7 @@ export function openBundledWin32App(
 
 			const showError = (heading: string, err: unknown): void => {
 				if (disposed) return;
+				dismissBootOverlay();
 				previewLayer.dismiss();
 				stopRuntime();
 				const { summary, detail } = formatError(err);
@@ -5622,11 +5740,14 @@ export function openBundledWin32App(
 				root.replaceChildren(errorPane);
 			};
 
-			const fetchStaticAsset = async (url: string): Promise<Uint8Array> => {
+			const fetchStaticAsset = async (
+				url: string,
+				onProgress?: (progress: ChunkedBundleProgress) => void,
+			): Promise<Uint8Array> => {
 				if (abortController.signal.aborted) {
 					throw new DOMException('Aborted', 'AbortError');
 				}
-				const chunkedBytes = await resolveChunkedBundleAsset(url, abortController.signal);
+				const chunkedBytes = await resolveChunkedBundleAsset(url, abortController.signal, onProgress);
 				if (chunkedBytes) {
 					return chunkedBytes;
 				}
@@ -5716,9 +5837,38 @@ export function openBundledWin32App(
 				return out;
 			};
 
+			const runWithConcurrency = async <T, R>(
+				items: readonly T[],
+				concurrency: number,
+				worker: (item: T, index: number) => Promise<R>,
+			): Promise<R[]> => {
+				const results = new Array<R>(items.length);
+				if (items.length === 0) return results;
+				let nextIdx = 0;
+				const workerCount = Math.min(Math.max(1, concurrency), items.length);
+				const workers: Promise<void>[] = [];
+				for (let w = 0; w < workerCount; w++) {
+					workers.push(
+						(async () => {
+							while (nextIdx < items.length) {
+								if (abortController.signal.aborted) {
+									throw new DOMException('Aborted', 'AbortError');
+								}
+								const idx = nextIdx++;
+								results[idx] = await worker(items[idx]!, idx);
+							}
+						})(),
+					);
+				}
+				await Promise.all(workers);
+				return results;
+			};
+
 			const expandExtraDirs = async (
 				extraDirs: readonly BundledWin32AppExtraDir[],
 				explicitNames: Set<string>,
+				onFileFetched?: (bytes: number, filesDone: number, filesTotal: number) => void,
+				onManifestListed?: (filesToFetch: number, cachedFiles: number) => void,
 			): Promise<Array<readonly [string, Uint8Array]>> => {
 				if (extraDirs.length === 0) return [];
 				const results: Array<readonly [string, Uint8Array]> = [];
@@ -5773,14 +5923,17 @@ export function openBundledWin32App(
 					}
 				}
 
-				const CONCURRENCY = 16;
-				for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
-					const batch = toFetch.slice(i, i + CONCURRENCY);
-					const fetched = await Promise.all(
-						batch.map(async (item) => [item.name, await fetchStaticAsset(item.url)] as const),
-					);
-					results.push(...fetched);
-				}
+				onManifestListed?.(toFetch.length, results.length);
+
+				let filesDone = 0;
+				const filesTotal = toFetch.length;
+				const fetched = await runWithConcurrency(toFetch, 24, async (item) => {
+					const bytes = await fetchStaticAsset(item.url);
+					filesDone++;
+					onFileFetched?.(bytes.byteLength, filesDone, filesTotal);
+					return [item.name, bytes] as const;
+				});
+				results.push(...fetched);
 				return results;
 			};
 
@@ -5788,6 +5941,7 @@ export function openBundledWin32App(
 				try {
 					const extraList = spec.extraFiles ?? [];
 					const extraDirList = spec.extraDirs ?? [];
+					setBootStatus('Loading bundle manifest...', { progress: 0.02, forceLog: true });
 					void ensureAppPreviewCatalogWarmed();
 					void getPeStubRegistry().catch(() => null);
 					void defaultAotWasmLoader.prefetchAotModulesParallel([
@@ -5810,6 +5964,22 @@ export function openBundledWin32App(
 								)
 							: null;
 
+					let totalFilesPlanned = 1 + extraList.length;
+					let filesCompleted = 0;
+					let bytesCompleted = 0;
+					let lastUiUpdateAt = 0;
+					const reportDownloadProgress = (force = false): void => {
+						const now = performance.now();
+						if (!force && now - lastUiUpdateAt < 80) return;
+						lastUiUpdateAt = now;
+						const frac = totalFilesPlanned > 0 ? filesCompleted / totalFilesPlanned : 0;
+						setBootStatus(`Downloading ${spec.title} assets...`, {
+							detail: `${filesCompleted}/${totalFilesPlanned} files · ${formatMb(bytesCompleted)} downloaded`,
+							progress: Math.max(0.03, Math.min(0.92, 0.03 + frac * 0.89)),
+							forceLog: force,
+						});
+					};
+
 					const explicitNamesLower = new Set<string>(extraList.map((e) => e.name.toLowerCase()));
 					const [[ntKernel, catalogExeBytes], extraEntries, extraDirEntries] = await Promise.all([
 						getKernel().then((vibeKernel) =>
@@ -5823,12 +5993,14 @@ export function openBundledWin32App(
 								),
 							]),
 						),
-						Promise.all(
-							extraList.map(async (extra) => {
-								const fromChunked = chunkedFiles?.[extra.name];
-								return [extra.name, fromChunked ?? (await fetchStaticAsset(extra.url))] as const;
-							}),
-						),
+						runWithConcurrency(extraList, 12, async (extra) => {
+							const fromChunked = chunkedFiles?.[extra.name];
+							const data = fromChunked ?? (await fetchStaticAsset(extra.url));
+							filesCompleted++;
+							bytesCompleted += data.byteLength;
+							reportDownloadProgress();
+							return [extra.name, data] as const;
+						}),
 						chunkedFiles
 							? Promise.resolve(
 									Object.entries(chunkedFiles).filter(
@@ -5837,11 +6009,45 @@ export function openBundledWin32App(
 											!explicitNamesLower.has(k.toLowerCase()),
 									),
 								)
-							: expandExtraDirs(extraDirList, explicitNamesLower),
+							: expandExtraDirs(
+									extraDirList,
+									explicitNamesLower,
+									(bytes) => {
+										filesCompleted++;
+										bytesCompleted += bytes;
+										reportDownloadProgress();
+									},
+									(filesToFetch, cachedFiles) => {
+										totalFilesPlanned = 1 + extraList.length + filesToFetch + cachedFiles;
+										filesCompleted += cachedFiles;
+										reportDownloadProgress(true);
+									},
+								),
 					]);
 					if (disposed || !renderer) return;
-					const exeBytes = catalogExeBytes ?? chunkedFiles?.[exeBasename] ?? (await fetchStaticAsset(spec.exeUrl));
+					setBootStatus(`Loading ${exeBasename}...`, {
+						detail: `${formatMb(bytesCompleted)} assets ready`,
+						progress: 0.93,
+						forceLog: true,
+					});
+					const exeBytes =
+						catalogExeBytes ??
+						chunkedFiles?.[exeBasename] ??
+						(await fetchStaticAsset(spec.exeUrl, (p) => {
+							const pct = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : 0;
+							setBootStatus(`Downloading ${exeBasename}...`, {
+								detail: `${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${p.chunksDone}/${p.chunksTotal} chunks)`,
+								progress: 0.93 + pct * 0.05,
+							});
+						}));
 					if (disposed || !renderer) return;
+					filesCompleted++;
+					bytesCompleted += exeBytes.byteLength;
+					setBootStatus(`Initializing ${exeBasename}...`, {
+						detail: `${filesCompleted} files (${formatMb(bytesCompleted)}) · mounting into x86 HLE runtime`,
+						progress: 0.98,
+						forceLog: true,
+					});
 					const extractedIcon = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
 					if (extractedIcon) {
 						currentIcon = extractedIcon;
@@ -5870,6 +6076,7 @@ export function openBundledWin32App(
 							renderer.renderWindowTree(tree);
 							hostSync.onWindowTree(tree);
 							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								dismissBootOverlay();
 								previewLayer.dismiss();
 							}
 						},
@@ -5917,11 +6124,13 @@ export function openBundledWin32App(
 								if (disposed || !renderer) return;
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
 								if (previewLayer.shouldDismissOnFramebuffer(hwnd, width, height, rgba)) {
+									dismissBootOverlay();
 									previewLayer.dismiss();
 								}
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
+									dismissBootOverlay();
 									previewLayer.dismiss();
 									openWin32MessageBox(api, event, win);
 								}
@@ -5991,6 +6200,11 @@ export function openBundledWin32App(
 						cwd: mountCwd,
 					});
 					if (disposed || !renderer) return;
+					setBootStatus(`Starting ${exeBasename}...`, {
+						detail: 'Executing guest entry point',
+						progress: null,
+						forceLog: true,
+					});
 
 					isConsoleApp = hleKernel.loadedImage?.info.subsystem === 3 && !spec.preferGui;
 					let bundledConhostView: MountedConhostView | null = null;

@@ -332,6 +332,86 @@ export function haltWithSehFault(
 }
 
 /**
+ * Returns true if the instruction at `rip` is a user-mode privileged opcode
+ * whose #GP(0) fault maps to STATUS_PRIVILEGED_INSTRUCTION (0xC0000096) on
+ * Windows x64 rather than STATUS_ACCESS_VIOLATION (0xC0000005).
+ */
+export function isPrivilegedX64Opcode(mem: GuestMemory, rip: number): boolean {
+	const base = rip >>> 0;
+	if (base >= mem.byteLength) return false;
+	let off = 0;
+	while (off < 8 && base + off < mem.byteLength) {
+		const b = mem.readU8(base + off);
+		// Legacy prefixes: operand/address size, segment overrides, lock/rep
+		if (
+			b === 0x66 || b === 0x67 ||
+			b === 0x26 || b === 0x2e || b === 0x36 || b === 0x3e || b === 0x64 || b === 0x65 ||
+			b === 0xf0 || b === 0xf2 || b === 0xf3
+		) {
+			off++;
+			continue;
+		}
+		break;
+	}
+	if (base + off < mem.byteLength) {
+		const rex = mem.readU8(base + off);
+		if (rex >= 0x40 && rex <= 0x4f) off++;
+	}
+	if (base + off >= mem.byteLength) return false;
+	const op = mem.readU8(base + off);
+	// INSB/INSW/INSD/OUTSB/OUTSW/OUTSD, IN/OUT imm8/DX, HLT, CLI, STI
+	if (
+		(op >= 0x6c && op <= 0x6f) ||
+		(op >= 0xe4 && op <= 0xe7) ||
+		(op >= 0xec && op <= 0xef) ||
+		op === 0xf4 || op === 0xfa || op === 0xfb
+	) {
+		return true;
+	}
+	if (op === 0x0f && base + off + 1 < mem.byteLength) {
+		const op2 = mem.readU8(base + off + 1);
+		// CLTS, INVD, WBINVD, MOV CR/DR, WRMSR, RDMSR
+		if (
+			op2 === 0x06 || op2 === 0x08 || op2 === 0x09 ||
+			(op2 >= 0x20 && op2 <= 0x23) ||
+			op2 === 0x30 || op2 === 0x32
+		) {
+			return true;
+		}
+		// LGDT/LIDT (0F 01 /2, /3)
+		if (op2 === 0x01 && base + off + 2 < mem.byteLength) {
+			const reg = (mem.readU8(base + off + 2) >> 3) & 7;
+			if (reg === 2 || reg === 3) return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Maps an x86-64 hardware fault vector/error code at `rip` to the matching
+ * Windows NTSTATUS exception code for VEH/SEH dispatch.
+ */
+export function classifyX64FaultStatus(
+	mem: GuestMemory,
+	vector: number,
+	errorCode: number | undefined,
+	rip: number,
+): number {
+	switch (vector) {
+		case 0: return 0xc000_0094; // STATUS_INTEGER_DIVIDE_BY_ZERO
+		case 3: return 0x8000_0003; // STATUS_BREAKPOINT
+		case 6: return 0xc000_001d; // STATUS_ILLEGAL_INSTRUCTION
+		case 13:
+			if ((errorCode ?? 0) === 0 && isPrivilegedX64Opcode(mem, rip)) {
+				return 0xc000_0096; // STATUS_PRIVILEGED_INSTRUCTION
+			}
+			return 0xc000_0005; // STATUS_ACCESS_VIOLATION
+		case 14: return 0xc000_0005; // STATUS_ACCESS_VIOLATION
+		default: return 0xc000_0001; // STATUS_UNSUCCESSFUL
+	}
+}
+
+/**
  * Halts the CPU at the CRT raise() call site and throws a structured
  * GuestExceptionError for an unhandled SIG_DFL signal.
  */

@@ -172,3 +172,35 @@ test('createChunkedBundleResolver rejects chunk size mismatch and missing manife
 		/not found in chunked bundle/,
 	);
 });
+
+test('createChunkedBundleResolver reports chunk download progress via onProgress', async () => {
+	const payload = new Uint8Array(24);
+	for (let i = 0; i < payload.length; i++) payload[i] = i;
+	const { manifest, chunks } = makeFixtureBundle({ 'RobloxStudioBeta.exe': payload }, { chunkSize: 8 });
+
+	const fetchImpl = async (url) => {
+		if (url === '/app-bundles/roblox-studio/manifest.json') {
+			return new Response(JSON.stringify(manifest), { status: 200 });
+		}
+		const m = /^\/app-bundles\/roblox-studio\/chunks\/([0-9a-f]{64})\.bin$/.exec(String(url));
+		if (m && chunks.has(m[1])) {
+			return new Response(chunks.get(m[1]), { status: 200 });
+		}
+		return new Response(null, { status: 404 });
+	};
+
+	const events = [];
+	const resolver = createChunkedBundleResolver({ fetchImpl, maxConcurrentChunks: 1 });
+	const bytes = await resolver.resolveUrl('/roblox-studio/RobloxStudioBeta.exe', undefined, (p) => {
+		events.push({ ...p });
+	});
+
+	assert.deepEqual(bytes, payload);
+	assert.equal(events.length, 3);
+	assert.equal(events[0].loadedBytes, 8);
+	assert.equal(events[0].chunksDone, 1);
+	assert.equal(events[0].chunksTotal, 3);
+	assert.equal(events[2].loadedBytes, 24);
+	assert.equal(events[2].totalBytes, 24);
+	assert.equal(events[2].chunksDone, 3);
+});

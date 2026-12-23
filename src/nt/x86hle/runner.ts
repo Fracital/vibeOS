@@ -18,6 +18,7 @@ import {
 import { X86Cpu } from './cpu';
 import { X64Fault } from '../../dos/x64';
 import { X64HleCpu } from './x64Hle';
+import { classifyX64FaultStatus } from './guestException';
 import {
 	installCompanionSystemModules64,
 	installSyntheticSystemModules64,
@@ -85,6 +86,7 @@ export interface X86HleMountedBundle {
 	exePosixPath: string;
 	exeWinPath: string;
 	mountedFiles: string[];
+	exeBytes?: Uint8Array;
 }
 
 export interface X86HleDemoRecipe {
@@ -1095,15 +1097,15 @@ export class X86HleKernel {
 			const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, thunkAddr);
 			if (pending !== undefined) await pending;
 		};
-		const statusForFault = (vec: number): number => {
-			switch (vec) {
-				case 0: return 0xc000_0094; // STATUS_INTEGER_DIVIDE_BY_ZERO
-				case 3: return 0x8000_0003; // STATUS_BREAKPOINT
-				case 6: return 0xc000_001d; // STATUS_ILLEGAL_INSTRUCTION
-				case 13: return 0xc000_0005; // STATUS_ACCESS_VIOLATION
-				case 14: return 0xc000_0005; // STATUS_ACCESS_VIOLATION
-				default: return 0xc000_0001; // STATUS_UNSUCCESSFUL
-			}
+		const dispatchX64Fault = async (err: X64Fault): Promise<boolean> => {
+			const faultRip = Number(activeX64.rip & 0xffff_ffffn) >>> 0;
+			return this.win32.dispatchException64(
+				activeX64,
+				classifyX64FaultStatus(this.mem, err.vector, err.errorCode, faultRip),
+				faultRip,
+				err.cr2 ?? 0n,
+				err.cr2 !== undefined ? 2 : 1,
+			);
 		};
 		try {
 			await activeX64.callGuestX64Async(
@@ -1114,15 +1116,7 @@ export class X86HleKernel {
 			);
 		} catch (err) {
 			if (err instanceof X64Fault) {
-				const faultRip = Number(activeX64.rip & 0xffff_ffffn) >>> 0;
-				const handled = await this.win32.dispatchException64(
-					activeX64,
-					statusForFault(err.vector),
-					faultRip,
-					err.cr2 ?? 0n,
-					err.cr2 !== undefined ? 2 : 1,
-				);
-				if (handled) {
+				if (await dispatchX64Fault(err)) {
 					activeX64.rip = savedRip;
 					activeX64.rsp = savedRsp;
 					return;
@@ -1309,33 +1303,70 @@ export class X86HleKernel {
 		}
 
 		const mountedFiles: string[] = [];
+		const pendingWrites: Array<{ path: string; data: Uint8Array }> = [];
+		const createdDirs = new Set<string>();
+		const dirsToCreate: string[] = [];
+		const recordDirChain = (dir: string) => {
+			let cur = dir;
+			while (cur.length > 0 && !createdDirs.has(cur)) {
+				createdDirs.add(cur);
+				const slash = cur.lastIndexOf('/');
+				if (slash <= 0) break;
+				cur = cur.slice(0, slash);
+			}
+		};
+		const queueDir = (dir: string) => {
+			if (dir.length === 0 || createdDirs.has(dir)) return;
+			recordDirChain(dir);
+			dirsToCreate.push(dir);
+		};
+		recordDirChain(cwdPosix);
+
 		let matchedExeKey: string | null = null;
+		let matchedExeBytes: Uint8Array | undefined;
 		const wantedExeLower = sanitizeRelativeBundlePath(bundle.exeName).toLowerCase();
 
 		for (const [rawName, data] of Object.entries(bundle.files)) {
 			if (/^[A-Za-z]:[\\/]/.test(rawName)) {
 				const fullPosix = this.kernel.objectManager.windowsToPosix(rawName);
 				const slashIdx = fullPosix.lastIndexOf('/');
-				if (slashIdx > 0) {
-					await this.kernel.fs.mkdir(fullPosix.slice(0, slashIdx), { recursive: true });
-				}
-				await this.kernel.fs.writeFileBytes(fullPosix, data);
+				if (slashIdx > 0) queueDir(fullPosix.slice(0, slashIdx));
+				pendingWrites.push({ path: fullPosix, data });
 				mountedFiles.push(fullPosix);
 				continue;
 			}
 			const rel = sanitizeRelativeBundlePath(rawName);
 			const fullPosix = `${cwdPosix}/${rel}`;
 			const slashIdx = fullPosix.lastIndexOf('/');
-			if (slashIdx > 0) {
-				await this.kernel.fs.mkdir(fullPosix.slice(0, slashIdx), { recursive: true });
-			}
-			await this.kernel.fs.writeFileBytes(fullPosix, data);
+			if (slashIdx > 0) queueDir(fullPosix.slice(0, slashIdx));
+			pendingWrites.push({ path: fullPosix, data });
 			this.mountedBundleFiles.set(rel.toLowerCase(), data);
 			mountedFiles.push(fullPosix);
 
 			if (rel.toLowerCase() === wantedExeLower || rel.toLowerCase().endsWith(`/${wantedExeLower}`)) {
 				matchedExeKey = rel;
+				matchedExeBytes = data;
 			}
+		}
+
+		for (const dir of dirsToCreate) {
+			await this.kernel.fs.mkdir(dir, { recursive: true });
+		}
+
+		const WRITE_CONCURRENCY = 64;
+		let writeIdx = 0;
+		const workerCount = Math.min(WRITE_CONCURRENCY, pendingWrites.length);
+		if (workerCount > 0) {
+			const workers: Promise<void>[] = [];
+			for (let w = 0; w < workerCount; w++) {
+				workers.push((async () => {
+					while (writeIdx < pendingWrites.length) {
+						const entry = pendingWrites[writeIdx++];
+						await this.kernel.fs.writeFileBytes(entry.path, entry.data);
+					}
+				})());
+			}
+			await Promise.all(workers);
 		}
 
 		if (!matchedExeKey) {
@@ -1360,6 +1391,7 @@ export class X86HleKernel {
 			exePosixPath,
 			exeWinPath,
 			mountedFiles,
+			exeBytes: matchedExeBytes,
 		};
 	}
 
@@ -1369,7 +1401,7 @@ export class X86HleKernel {
 	}> {
 		const mounted = await this.mountBundle(bundle);
 		await this.win32.gdi.fontsReady();
-		const exeBytes = await this.kernel.fs.readFileBytes(mounted.exePosixPath);
+		const exeBytes = mounted.exeBytes ?? await this.kernel.fs.readFileBytes(mounted.exePosixPath);
 		if (this.customDllResolver) {
 			const prefetched = await prefetchImportClosure(
 				exeBytes,
@@ -1494,7 +1526,20 @@ export class X86HleKernel {
 					}
 				}
 				steps++;
-				const res = x64.step();
+				let res;
+				try {
+					res = x64.step();
+				} catch (err) {
+					if (err instanceof X64Fault) {
+						const faultRip = Number(x64.rip & 0xffff_ffffn) >>> 0;
+						const status = classifyX64FaultStatus(this.mem, err.vector, err.errorCode, faultRip);
+						if (await this.win32.dispatchException64(x64, status, faultRip, err.cr2 ?? 0n, err.cr2 !== undefined ? 2 : 1)) {
+							continue;
+						}
+						x64.halted = true;
+					}
+					throw err;
+				}
 				if (res.kind === 'hle') {
 					if (!this.win32.tryDispatchSync(cpuProxy, res.thunkAddr)) {
 						const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, res.thunkAddr);
@@ -1502,6 +1547,8 @@ export class X86HleKernel {
 					}
 				} else if (res.kind === 'int3') {
 					if (await this.win32.dispatchBreakpointException64(x64, res.eip)) continue;
+					// Halt on unhandled INT 3 so subsequent calls never slide past 0xCC padding into data.
+					x64.halted = true;
 					break;
 				} else if (res.kind === 'halted') {
 					break;
@@ -1704,7 +1751,20 @@ export class X86HleKernel {
 						continue;
 					}
 					steps++;
-					const res = x64.step();
+					let res;
+					try {
+						res = x64.step();
+					} catch (err) {
+						if (err instanceof X64Fault) {
+							const faultRip = Number(x64.rip & 0xffff_ffffn) >>> 0;
+							const status = classifyX64FaultStatus(this.mem, err.vector, err.errorCode, faultRip);
+							if (await this.win32.dispatchException64(x64, status, faultRip, err.cr2 ?? 0n, err.cr2 !== undefined ? 2 : 1)) {
+								continue;
+							}
+							x64.halted = true;
+						}
+						throw err;
+					}
 					if (res.kind === 'hle') {
 						if (!this.win32.tryDispatchSync(cpuProxy, res.thunkAddr)) {
 							const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, res.thunkAddr);
@@ -1712,6 +1772,8 @@ export class X86HleKernel {
 						}
 					} else if (res.kind === 'int3') {
 						if (await this.win32.dispatchBreakpointException64(x64, res.eip)) continue;
+						// Halt on unhandled INT 3 so subsequent frames never slide past 0xCC padding into data.
+						x64.halted = true;
 						break;
 					} else if (res.kind === 'halted') {
 						break;

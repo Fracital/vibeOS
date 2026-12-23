@@ -20,6 +20,7 @@ registerHooks({
 const { GuestMemory, PEB_ADDR, TEB_ADDR } = await import('./memory.ts');
 const { HleImportRegistry, loadPe64, ModuleLoader } = await import('./peLoader.ts');
 const { X64HleCpu } = await import('./x64Hle.ts');
+const { classifyX64FaultStatus } = await import('./guestException.ts');
 const { X86HleKernel } = await import('./runner.ts');
 const { NtKernel } = await import('../ntoskrnl.ts');
 
@@ -667,4 +668,67 @@ test('PEB64->Ldr populates InLoadOrder/InMemoryOrder/InInitializationOrder lists
 	assert.equal(res.exited, true);
 	assert.equal(res.exitCode, 0);
 	assert.equal(runner.mem.readU64(loaded.loadBase + outBaseRva), BigInt(loaded.loadBase));
+});
+
+test('classifyX64FaultStatus maps privileged #GP(0) opcodes to STATUS_PRIVILEGED_INSTRUCTION (0xC0000096)', () => {
+	const mem = new GuestMemory();
+	const addr = 0x0040_1000;
+	mem.ensureCapacity(0x0040_2000);
+
+	// Privileged opcodes with #GP(0) -> STATUS_PRIVILEGED_INSTRUCTION (0xC0000096)
+	const privSamples = [
+		[0x6c],             // INSB
+		[0x6d],             // INSD
+		[0x6e],             // OUTSB
+		[0x6f],             // OUTSD
+		[0x66, 0x6f],       // OUTSW
+		[0xf3, 0x6f],       // REP OUTSD
+		[0xfa],             // CLI
+		[0xfb],             // STI
+		[0xf4],             // HLT
+		[0x0f, 0x32],       // RDMSR
+	];
+	for (const bytes of privSamples) {
+		mem.writeBytes(addr, new Uint8Array(bytes));
+		assert.equal(classifyX64FaultStatus(mem, 13, 0, addr), 0xc000_0096);
+	}
+
+	// Non-zero error code or non-privileged opcode -> STATUS_ACCESS_VIOLATION (0xC0000005)
+	mem.writeBytes(addr, new Uint8Array([0x6f]));
+	assert.equal(classifyX64FaultStatus(mem, 13, 0x80, addr), 0xc000_0005);
+	mem.writeBytes(addr, new Uint8Array([0x89, 0x01])); // mov [rcx], eax
+	assert.equal(classifyX64FaultStatus(mem, 13, 0, addr), 0xc000_0005);
+	assert.equal(classifyX64FaultStatus(mem, 14, 0, addr), 0xc000_0005);
+	assert.equal(classifyX64FaultStatus(mem, 0, undefined, addr), 0xc000_0094);
+	assert.equal(classifyX64FaultStatus(mem, 6, undefined, addr), 0xc000_001d);
+});
+
+test('E2E: unhandled INT 3 padding halts x64 runFrame instead of sliding into ASCII OUTSD #GP(0)', async () => {
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({
+		kernel,
+		commandLine: 'C:\\int3_pad.exe',
+		enableJit: false,
+	});
+
+	// Mimic RobloxPlayerBeta.exe entry stub: 16x INT 3, zero padding, then "RobloxPlayerBeta.dll" (0x52 0x6f = push rdx; outsd).
+	const code = new Uint8Array(0x40);
+	code.fill(0xcc, 0, 16);
+	// 0x10..0x27 stay 0x00 (add [rax], al)
+	const ascii = new TextEncoder().encode('RobloxPlayerBeta.dll');
+	code.set(ascii, 0x28);
+
+	const { bytes } = buildPe64({ code });
+	const loaded = runner.loadExe('int3_pad.exe', bytes);
+	const startRip = loaded.entryPoint;
+
+	const f0 = await runner.runFrame(10_000, 1000);
+	assert.equal(f0.halted, true);
+	// Must halt on the very first unhandled INT 3 instead of continuing across frames into OUTSD.
+	assert.equal(runner.x64Cpu.eip, (startRip + 1) >>> 0);
+
+	const f1 = await runner.runFrame(10_000, 1000);
+	assert.equal(f1.halted, true);
+	assert.equal(runner.x64Cpu.eip, (startRip + 1) >>> 0);
 });

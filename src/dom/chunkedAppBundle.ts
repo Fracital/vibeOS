@@ -56,15 +56,29 @@ export interface MatchedChunkedBundleUrl {
 	filePath: string;
 }
 
+export interface ChunkedBundleProgress {
+	url: string;
+	filePath: string;
+	loadedBytes: number;
+	totalBytes: number;
+	chunksDone: number;
+	chunksTotal: number;
+}
+
 export interface ChunkedBundleResolverOptions {
 	fetchImpl?: typeof fetch;
 	routes?: readonly ChunkedBundleRoute[];
 	verifyFullFileSha256?: boolean;
 	maxConcurrentChunks?: number;
+	onProgress?: (progress: ChunkedBundleProgress) => void;
 }
 
 export interface ChunkedBundleResolver {
-	resolveUrl(url: string, signal?: AbortSignal): Promise<Uint8Array | null>;
+	resolveUrl(
+		url: string,
+		signal?: AbortSignal,
+		onProgress?: (progress: ChunkedBundleProgress) => void,
+	): Promise<Uint8Array | null>;
 	getCachedFile(url: string): Uint8Array | undefined;
 	getManifest(bundleBaseUrl: string, signal?: AbortSignal): Promise<ChunkedBundleManifest>;
 	clearCache(): void;
@@ -318,6 +332,8 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 		bundleId: string,
 		chunkDir: string,
 		entry: ChunkedBundleFileEntry,
+		url: string,
+		onProgress?: (progress: ChunkedBundleProgress) => void,
 	): Promise<Uint8Array> => {
 		validateFileChunks(entry, bundleId);
 		const out = new Uint8Array(entry.size);
@@ -327,6 +343,25 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 
 		// Fetch chunks with bounded concurrency and place each verified slice at its offset.
 		let nextIdx = 0;
+		let loadedBytes = 0;
+		let chunksDone = 0;
+		const chunksTotal = entry.chunks.length;
+		const emitProgress = (bytesDelta: number): void => {
+			loadedBytes += bytesDelta;
+			chunksDone += 1;
+			if (!onProgress && !options.onProgress) return;
+			const info: ChunkedBundleProgress = {
+				url,
+				filePath: entry.path,
+				loadedBytes,
+				totalBytes: entry.size,
+				chunksDone,
+				chunksTotal,
+			};
+			onProgress?.(info);
+			options.onProgress?.(info);
+		};
+
 		const workerCount = Math.min(maxConcurrentChunks, entry.chunks.length);
 		const workers: Promise<void>[] = [];
 		for (let w = 0; w < workerCount; w++) {
@@ -338,13 +373,25 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 						const chunkUrl = `${bundleBaseUrl}/${chunkDir}/${chunk.hash}.bin`;
 						const data = await fetchVerifiedChunk(chunkUrl, chunk.hash, chunk.size);
 						out.set(data, chunk.offset);
+						emitProgress(data.byteLength);
 					}
 				})(),
 			);
 		}
 		await Promise.all(workers);
 
-		if (verifyFullFileSha256 && typeof entry.sha256 === 'string' && entry.sha256.length === 64) {
+		// A single-chunk file whose chunk hash already matches entry.sha256 was
+		// verified above; skip the redundant second full-buffer SHA-256 pass.
+		const singleChunkVerified =
+			entry.chunks.length === 1 &&
+			typeof entry.sha256 === 'string' &&
+			entry.chunks[0]!.hash.toLowerCase() === entry.sha256.toLowerCase();
+		if (
+			verifyFullFileSha256 &&
+			!singleChunkVerified &&
+			typeof entry.sha256 === 'string' &&
+			entry.sha256.length === 64
+		) {
 			const fullHash = await sha256Hex(out);
 			if (fullHash !== entry.sha256.toLowerCase()) {
 				throw new Error(
@@ -357,7 +404,11 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 	};
 
 	return {
-		async resolveUrl(url: string, signal?: AbortSignal): Promise<Uint8Array | null> {
+		async resolveUrl(
+			url: string,
+			signal?: AbortSignal,
+			onProgress?: (progress: ChunkedBundleProgress) => void,
+		): Promise<Uint8Array | null> {
 			const matched = matchUrl(url);
 			if (!matched) return null;
 			if (signal?.aborted) throw createAbortError();
@@ -394,6 +445,8 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 					loaded.manifest.id || matched.bundleId,
 					loaded.chunkDir,
 					entry,
+					url,
+					onProgress,
 				);
 				fileCache.set(canonicalKey, bytes);
 				fileCacheLower.set(canonicalLowerKey, bytes);
@@ -433,6 +486,10 @@ export function createChunkedBundleResolver(options: ChunkedBundleResolverOption
 
 export const defaultChunkedBundleResolver: ChunkedBundleResolver = createChunkedBundleResolver();
 
-export function resolveChunkedBundleAsset(url: string, signal?: AbortSignal): Promise<Uint8Array | null> {
-	return defaultChunkedBundleResolver.resolveUrl(url, signal);
+export function resolveChunkedBundleAsset(
+	url: string,
+	signal?: AbortSignal,
+	onProgress?: (progress: ChunkedBundleProgress) => void,
+): Promise<Uint8Array | null> {
+	return defaultChunkedBundleResolver.resolveUrl(url, signal, onProgress);
 }
