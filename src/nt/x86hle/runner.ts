@@ -2271,10 +2271,21 @@ export class X86HleKernel {
 		this.win32.beginWindowTreeBatch();
 		const prevCoopDeadline = this.activeCoopDeadlineMs;
 		const prevCoopMaxInsns = this.activeCoopMaxInsns;
+		const gCoop = globalThis as {
+			__vibeLegacyCoopPreemption?: boolean;
+			__vibeNoCoopPreempt?: boolean;
+		};
+		const legacyCoop = Boolean(gCoop.__vibeLegacyCoopPreemption);
+		const noCoopPreempt = Boolean(gCoop.__vibeNoCoopPreempt);
 		const eventLoopYieldIntervalMs = 12;
 		let nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
-		this.activeCoopDeadlineMs = deadline;
-		this.activeCoopMaxInsns = Math.min(200_000, Math.max(25_000, maxInstructions));
+		this.activeCoopDeadlineMs =
+			legacyCoop || noCoopPreempt ? Number.POSITIVE_INFINITY : deadline;
+		this.activeCoopMaxInsns = noCoopPreempt
+			? Number.POSITIVE_INFINITY
+			: legacyCoop
+				? 2_000_000
+				: Math.min(200_000, Math.max(25_000, maxInstructions));
 		try {
 			if (this.win32.activeModalDialog) {
 				const ended = await this.win32.pumpModalDialogMessages();
@@ -2287,28 +2298,39 @@ export class X86HleKernel {
 				this.suspendedGuiThreads.size > 0 &&
 				!this.win32.exited &&
 				!this.win32.inCooperativeThread &&
-				performance.now() < deadline
+				(legacyCoop || noCoopPreempt || performance.now() < deadline)
 			) {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
 
-			if (!this.win32.exited && !this.win32.inCooperativeThread && performance.now() < deadline) {
+			if (
+				!this.win32.exited &&
+				!this.win32.inCooperativeThread &&
+				(legacyCoop || noCoopPreempt || performance.now() < deadline)
+			) {
 				const coopThreads = this.threads.getRunnableCooperativeThreads(
 					this.threads.getCurrentTid(),
 					performance.now(),
 				);
 				const count = coopThreads.length;
 				if (count > 0) {
-					const startIdx = this.coopRoundRobinCursor % count;
-					let ran = 0;
-					for (let i = 0; i < count; i++) {
-						if (this.win32.exited || performance.now() >= deadline) break;
-						const ct = coopThreads[(startIdx + i) % count];
-						if (this.suspendedGuiThreads.has(ct.tid)) continue;
-						await this.threads.runThreadCooperative(ct);
-						ran++;
+					if (legacyCoop || noCoopPreempt) {
+						for (const ct of coopThreads) {
+							if (this.suspendedGuiThreads.has(ct.tid)) continue;
+							await this.threads.runThreadCooperative(ct);
+						}
+					} else {
+						const startIdx = this.coopRoundRobinCursor % count;
+						let ran = 0;
+						for (let i = 0; i < count; i++) {
+							if (this.win32.exited || performance.now() >= deadline) break;
+							const ct = coopThreads[(startIdx + i) % count];
+							if (this.suspendedGuiThreads.has(ct.tid)) continue;
+							await this.threads.runThreadCooperative(ct);
+							ran++;
+						}
+						this.coopRoundRobinCursor = (startIdx + Math.max(1, ran)) % count;
 					}
-					this.coopRoundRobinCursor = (startIdx + Math.max(1, ran)) % count;
 				}
 			}
 
@@ -3041,8 +3063,22 @@ export class X86HleKernel {
 		this.win32.inCooperativeThread = true;
 		this.win32.yieldCooperativeThread = false;
 		this.win32.waitingForMessage = false;
-		const maxGuard = Math.min(2_000_000, this.activeCoopMaxInsns);
-		const coopDeadline = Math.min(this.activeCoopDeadlineMs, performance.now() + 6);
+		const gCoop = globalThis as {
+			__vibeLegacyCoopPreemption?: boolean;
+			__vibeNoCoopPreempt?: boolean;
+		};
+		const legacyCoop = Boolean(gCoop.__vibeLegacyCoopPreemption);
+		const noCoopPreempt = Boolean(gCoop.__vibeNoCoopPreempt);
+		const maxGuard = noCoopPreempt
+			? Number.POSITIVE_INFINITY
+			: legacyCoop
+				? 2_000_000
+				: Math.min(2_000_000, this.activeCoopMaxInsns);
+		const coopDeadline =
+			legacyCoop || noCoopPreempt
+				? Number.POSITIVE_INFINITY
+				: Math.min(this.activeCoopDeadlineMs, performance.now() + 6);
+		const burstCap = legacyCoop || noCoopPreempt ? 100_000 : 25_000;
 		const onSyncHle = this.getSyncHleHook(
 			() =>
 				thread.terminated ||
@@ -3076,7 +3112,7 @@ export class X86HleKernel {
 				if (this.jit) {
 					const burst = this.jit.tryExecuteBurst(
 						this.cpu,
-						Math.min(maxGuard - guard, 25_000),
+						Math.min(maxGuard - guard, burstCap),
 						WNDPROC_RETURN_SENTINEL,
 						onSyncHle,
 					);
@@ -3089,7 +3125,7 @@ export class X86HleKernel {
 					}
 				}
 				if (this.cpu.jitEnabled) {
-					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 25_000), onSyncHle);
+					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, burstCap), onSyncHle);
 					if (burst > 0) {
 						guard += burst;
 						if (performance.now() >= coopDeadline) {
@@ -3161,7 +3197,15 @@ export class X86HleKernel {
 	private async pumpSuspendedGuiThread(maxInstructions: number, deadline: number): Promise<void> {
 		if (this.suspendedGuiThreads.size === 0 || this.win32.exited) return;
 		const entries = Array.from(this.suspendedGuiThreads.entries());
-		const perThreadBudget = Math.min(200_000, Math.max(1, Math.floor(maxInstructions / entries.length)));
+		const gCoop = globalThis as {
+			__vibeLegacyCoopPreemption?: boolean;
+			__vibeNoCoopPreempt?: boolean;
+		};
+		const rawPerThread = Math.max(1, Math.floor(maxInstructions / entries.length));
+		const perThreadBudget =
+			gCoop.__vibeLegacyCoopPreemption || gCoop.__vibeNoCoopPreempt
+				? rawPerThread
+				: Math.min(200_000, rawPerThread);
 
 		for (const [tid, state] of entries) {
 			if (this.win32.exited) break;
