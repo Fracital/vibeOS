@@ -297,7 +297,7 @@ test('Default cooperative preemption uses pre-Commit-T 2M guard without 6 ms wal
 	kernel.dispose();
 });
 
-test('Resume validation guard refuses corrupted non-executable EIP or out-of-range ESP without executing guest instructions', async () => {
+test('Resume validation guard allows loaded PE module EIP (even in PAGE_READWRITE virtualBlock) and refuses heap, unmapped EIP, or out-of-range ESP', async () => {
 	const stderrLines = [];
 	const nt = new NtKernel(createMemoryFs());
 	await nt.init();
@@ -316,12 +316,60 @@ test('Resume validation guard refuses corrupted non-executable EIP or out-of-ran
 
 	// Allocate a non-executable PAGE_READWRITE (0x04) virtual block to simulate heap corruption.
 	const rwBlock = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x04);
+	// Allocate a second PAGE_READWRITE (0x04) virtual block registered as a loaded PE module
+	// image range (mirroring RobloxStudioBeta.exe at 0x2b4a00f where virtualBlock protect=0x4).
+	const modBase = kernel.mem.virtualAlloc(0, 0x4000, 0x3000, 0x04);
+	const modCode = (modBase + 0x100) >>> 0;
+	// mov eax, 0x1337; ret 4
+	kernel.mem.writeU8(modCode + 0, 0xb8);
+	kernel.mem.writeU32(modCode + 1, 0x1337);
+	kernel.mem.writeU8(modCode + 5, 0xc2);
+	kernel.mem.writeU8(modCode + 6, 0x04);
+	kernel.mem.writeU8(modCode + 7, 0x00);
+	kernel.moduleLoader.modulesByHandle.set(modBase, {
+		name: 'robloxstudiobeta.exe',
+		loadBase: modBase,
+		sizeOfImage: 0x4000,
+		entryPoint: modCode,
+		isDll: false,
+	});
+
 	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	kernel.mem.writeU8(codeArea, 0xc2);
 	kernel.mem.writeU8(codeArea + 1, 0x04);
 	kernel.mem.writeU8(codeArea + 2, 0x00);
 
-	// Case 1: non-executable EIP in PAGE_READWRITE block.
+	const WNDPROC_RETURN_SENTINEL = 0xf0ff_fffc;
+
+	// Case 0: valid EIP inside a loaded PE module image range (even with virtualBlock protect=0x04)
+	// and valid ESP inside [stackLimit, stackBase] must be allowed to resume and execute.
+	const w0 = kernel.threads.createThread(modCode, 0, 0, false);
+	const t0 = kernel.threads.getThreadByTid(w0.tid);
+	const esp0 = (t0.stackBase - 8) >>> 0;
+	kernel.mem.writeU32(esp0, WNDPROC_RETURN_SENTINEL);
+	kernel.mem.writeU32((esp0 + 4) >>> 0, 0);
+	t0.contextInitialized = true;
+	t0.savedContext = {
+		regs: new Uint32Array([0, 0, 0, 0, esp0, 0, 0, 0]),
+		eip: modCode,
+		eflags: 0x202,
+		fsBase: t0.tebAddr,
+		xmmU32: new Uint32Array(32),
+		mxcsr: 0x1f80,
+		mmU32: new Uint32Array(16),
+		st: new Float64Array(8),
+		fpuTop: 0,
+		fpuStatusWord: 0,
+		fpuControlWord: 0x037f,
+		fpuTagWord: 0xffff,
+	};
+	const insnsBefore0 = kernel.cpu.instructionCount;
+	const ret0 = await kernel.threads.runThreadCooperative(t0);
+	assert.equal(ret0, 0x1337, 'loaded PE module EIP must resume and return 0x1337');
+	assert.equal(t0.terminated, true);
+	assert.ok(kernel.cpu.instructionCount > insnsBefore0, 'must execute guest instructions in loaded PE module');
+
+	// Case 1: non-executable EIP in PAGE_READWRITE heap block (outside any loaded module).
 	const w1 = kernel.threads.createThread(codeArea, 0, 0, false);
 	const t1 = kernel.threads.getThreadByTid(w1.tid);
 	t1.contextInitialized = true;
@@ -341,7 +389,7 @@ test('Resume validation guard refuses corrupted non-executable EIP or out-of-ran
 	};
 	const insnsBefore1 = kernel.cpu.instructionCount;
 	const ret1 = await kernel.threads.runThreadCooperative(t1);
-	assert.equal(ret1, 0xc000_0005, 'non-executable EIP must terminate with STATUS_ACCESS_VIOLATION');
+	assert.equal(ret1, 0xc000_0005, 'non-executable heap EIP must terminate with STATUS_ACCESS_VIOLATION');
 	assert.equal(t1.terminated, true);
 	assert.equal(kernel.cpu.instructionCount, insnsBefore1, 'must execute 0 guest instructions');
 

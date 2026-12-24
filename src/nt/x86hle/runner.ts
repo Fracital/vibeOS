@@ -1994,6 +1994,24 @@ export class X86HleKernel {
 		return this.enqueueCpuTask(() => this.runLoadedInternal(maxSteps));
 	}
 
+	private isEipInLoadedModule(eip: number): boolean {
+		for (const mod of this.moduleLoader.modulesByHandle.values()) {
+			const base = mod.loadBase >>> 0;
+			const size = mod.sizeOfImage >>> 0;
+			if (size > 0 && eip >= base && eip < base + size) {
+				return true;
+			}
+		}
+		if (this.loadedImage) {
+			const base = this.loadedImage.loadBase >>> 0;
+			const size = this.loadedImage.sizeOfImage >>> 0;
+			if (size > 0 && eip >= base && eip < base + size) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private validateCooperativeResumeContext(
 		thread: ManagedThread,
 		ctx: CooperativeCpuContext,
@@ -2010,6 +2028,9 @@ export class X86HleKernel {
 		}
 		if (!this.mem.isMapped(eip, 1)) {
 			return `eip-unmapped (eip=0x${eip.toString(16)})`;
+		}
+		if (this.isEipInLoadedModule(eip)) {
+			return null;
 		}
 		const vblk = this.mem.getVirtualBlock(eip);
 		if (vblk && (vblk.protect & 0xf0) === 0) {
