@@ -12799,9 +12799,14 @@ export class Win32HleSubsystem {
 				if (waitRes === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
 					const coop = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid(), performance.now());
 					if (coop.length > 0) {
-						this.lastCoopWaitPumpMs = performance.now();
+						let lastYieldMs = performance.now();
+						this.lastCoopWaitPumpMs = lastYieldMs;
 						for (const ct of coop) {
 							await this.threads.runThreadCooperative(ct);
+							if (performance.now() - lastYieldMs >= 16) {
+								await new Promise<void>((resolve) => setTimeout(resolve, 0));
+								lastYieldMs = performance.now();
+							}
 						}
 						if (bAlertable && this.net.pendingCompletionRoutines > 0) {
 							this.net.runCompletionRoutines(cpu, (addr) => {
@@ -12841,8 +12846,11 @@ export class Win32HleSubsystem {
 					if (waitRes === 0x0000_0102) {
 						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
 						if (isNearInfinite && this.callbackDepth > 0) {
+							const cbLoopStartMs = performance.now();
+							let lastYieldMs = cbLoopStartMs;
 							for (let round = 0; round < 64 && waitRes === 0x0000_0102 && !this.exited; round++) {
 								const nowMs = performance.now();
+								if (nowMs - cbLoopStartMs >= 1500) break;
 								let coopRound = this.threads.getRunnableCooperativeThreads(curTid, nowMs);
 								if (coopRound.length === 0) {
 									const nextDelay = this.threads.getNextCooperativeWakeDelayMs(curTid, null, nowMs);
@@ -12870,6 +12878,12 @@ export class Win32HleSubsystem {
 									}
 									waitRes = await this.threads.waitForSingleObject(hHandle, 0, curTid);
 									if (waitRes !== 0x0000_0102) break;
+									const tNow = performance.now();
+									if (tNow - cbLoopStartMs >= 1500) break;
+									if (tNow - lastYieldMs >= 16) {
+										await new Promise<void>((resolve) => setTimeout(resolve, 0));
+										lastYieldMs = performance.now();
+									}
 								}
 							}
 						}
@@ -12996,9 +13010,14 @@ export class Win32HleSubsystem {
 				if (res === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
 					const coop = this.threads.getRunnableCooperativeThreads(tid, performance.now());
 					if (coop.length > 0) {
-						this.lastCoopWaitPumpMs = performance.now();
+						let lastYieldMs = performance.now();
+						this.lastCoopWaitPumpMs = lastYieldMs;
 						for (const ct of coop) {
 							await this.threads.runThreadCooperative(ct);
+							if (performance.now() - lastYieldMs >= 16) {
+								await new Promise<void>((resolve) => setTimeout(resolve, 0));
+								lastYieldMs = performance.now();
+							}
 						}
 						if (bAlertable && this.net.pendingCompletionRoutines > 0) {
 							this.net.runCompletionRoutines(cpu, (addr) => {
@@ -13030,8 +13049,11 @@ export class Win32HleSubsystem {
 					if (res === 0x0000_0102) {
 						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
 						if (isNearInfinite && this.callbackDepth > 0) {
+							const cbLoopStartMs = performance.now();
+							let lastYieldMs = cbLoopStartMs;
 							for (let round = 0; round < 64 && res === 0x0000_0102 && !this.exited; round++) {
 								const nowMs = performance.now();
+								if (nowMs - cbLoopStartMs >= 1500) break;
 								let coopRound = this.threads.getRunnableCooperativeThreads(tid, nowMs);
 								if (coopRound.length === 0) {
 									const nextDelay = this.threads.getNextCooperativeWakeDelayMs(tid, null, nowMs);
@@ -13059,6 +13081,12 @@ export class Win32HleSubsystem {
 									}
 									res = await pollHandles();
 									if (res !== 0x0000_0102) break;
+									const tNow = performance.now();
+									if (tNow - cbLoopStartMs >= 1500) break;
+									if (tNow - lastYieldMs >= 16) {
+										await new Promise<void>((resolve) => setTimeout(resolve, 0));
+										lastYieldMs = performance.now();
+									}
 								}
 							}
 						}
