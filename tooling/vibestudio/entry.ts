@@ -61,6 +61,7 @@ import {
 } from '../../src/nt/x86hle/studioStartPageResume';
 import {
 	enableStudioOpenGLViewportFlags,
+	enableStudioRespectHostQsgRenderLoopFlags,
 	isHostWebGL2Available,
 } from '../../src/nt/x86hle/webgl2Bridge';
 import { createStompWebView2Host } from '../../src/nt/x86hle/webview2';
@@ -1322,6 +1323,7 @@ export async function bootRobloxStudio(): Promise<void> {
 		}
 		if (hostWebGL2) {
 			enableStudioOpenGLViewportFlags(hleKernel.mem);
+			enableStudioRespectHostQsgRenderLoopFlags(hleKernel.mem);
 		}
 		enableStudioDefaultDockLayoutFlags(hleKernel.mem);
 		enableStudioLocalCoreScriptsFlag(hleKernel.mem);

@@ -141,6 +141,27 @@ export function enableStudioOpenGLViewportFlags(mem: GuestMemory): void {
 	mem.writeU32(ROBLOX_STUDIO_GRAPHICS_VAS.CACHED_GRAPHICS_MODE, 4); // CRenderSettings::GraphicsMode::OpenGL
 }
 
+export const ROBLOX_STUDIO_QML_ENV_VAS = {
+	FFLAG_STUDIO_USE_FSTRING_FOR_QML_ENV_VARIABLE: 0x05849b7c,
+	FFLAG_STUDIO_IGNORE_QSG_RENDER_LOOP: 0x05830154,
+} as const;
+
+/**
+ * Prevents Roblox Studio 0.578 (0x007914c0, called from 0x0078d52c) from overwriting
+ * QSG_RENDER_LOOP with "basic" via qputenv at 0x00791898 (and QT_ANGLE_PLATFORM with
+ * "d3d9" at 0x00791934) after menu-snapshot restore. Setting both flags takes the
+ * 0x0079164d -> 0x007916f6 and 0x00791873 -> 0x007918ad branches so Qt5Quick sees the
+ * host-supplied QSG_RENDER_LOOP value when QSGRenderLoop::instance() runs.
+ */
+export function enableStudioRespectHostQsgRenderLoopFlags(mem: GuestMemory): void {
+	if (mem.isMapped(ROBLOX_STUDIO_QML_ENV_VAS.FFLAG_STUDIO_USE_FSTRING_FOR_QML_ENV_VARIABLE, 1)) {
+		mem.writeU8(ROBLOX_STUDIO_QML_ENV_VAS.FFLAG_STUDIO_USE_FSTRING_FOR_QML_ENV_VARIABLE, 1);
+	}
+	if (mem.isMapped(ROBLOX_STUDIO_QML_ENV_VAS.FFLAG_STUDIO_IGNORE_QSG_RENDER_LOOP, 1)) {
+		mem.writeU8(ROBLOX_STUDIO_QML_ENV_VAS.FFLAG_STUDIO_IGNORE_QSG_RENDER_LOOP, 1);
+	}
+}
+
 export type WebGL2ContextFactory = (
 	width: number,
 	height: number,
