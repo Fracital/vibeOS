@@ -1,0 +1,354 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		const clean = specifier.split('?')[0];
+		if (clean.endsWith('.css') || specifier.includes('?raw') || specifier.includes('?inline')) {
+			return { shortCircuit: true, url: 'data:text/javascript,export default "";' };
+		}
+		if (specifier.startsWith('.') && context.parentURL?.startsWith('file:')) {
+			const dir = path.dirname(new URL(context.parentURL).pathname);
+			if (clean.endsWith('.js')) {
+				const jsPath = path.resolve(dir, clean);
+				const tsPath = path.resolve(dir, clean.slice(0, -3) + '.ts');
+				if (!fs.existsSync(jsPath) && fs.existsSync(tsPath)) {
+					return next(clean.slice(0, -3) + '.ts', context);
+				}
+			}
+			if (!/\.[a-z0-9]+$/i.test(clean)) {
+				const base = path.resolve(dir, clean);
+				if (fs.existsSync(base + '.ts')) {
+					return next(clean + '.ts', context);
+				}
+				if (fs.existsSync(path.join(base, 'index.ts'))) {
+					return next(clean + '/index.ts', context);
+				}
+			}
+		}
+		return next(specifier, context);
+	},
+});
+
+const { NtKernel } = await import('../ntoskrnl.ts');
+const { X86HleKernel } = await import('./runner.ts');
+const {
+	ROBLOX_GUI_IDLE_EIP,
+	ROBLOX_SHOW_START_PAGE_VA,
+	ROBLOX_START_PAGE_ALT_HWND,
+	ROBLOX_START_PAGE_QML_CONTROLLER_THIS,
+	createStudioStartPageResumeController,
+	isStartPageSurfacePainted,
+	measureStartPageSurface,
+	requestStartPageExpose,
+} = await import('./studioStartPageResume.ts');
+
+const EGL_TRUE = 1;
+const GL_COLOR_BUFFER_BIT = 0x0000_4000;
+const GL_SCISSOR_TEST = 0x0c11;
+const WM_ERASEBKGND = 0x0014;
+
+function f32Bits(v) {
+	const buf = new ArrayBuffer(4);
+	new DataView(buf).setFloat32(0, v, true);
+	return new DataView(buf).getUint32(0, true);
+}
+
+function countDistinctRgbColors(rgba) {
+	const colors = new Set();
+	for (let i = 0; i < rgba.length; i += 4) {
+		colors.add((rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2]);
+	}
+	return colors.size;
+}
+
+function callLiberNtWin3d(kernel, dll, fn, args = []) {
+	const sp = 0x001f_f000;
+	kernel.cpu.regs[4] = sp;
+	kernel.mem.writeU32(sp, 0x0040_1234);
+	for (let i = 0; i < args.length; i++) {
+		kernel.mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+	}
+	const readArg = (c, idx) => kernel.mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+	const returnStdcall = (c, ret, argc) => {
+		c.regs[0] = ret >>> 0;
+		c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+	};
+	const handled = kernel.win32.libernt.win3d.dispatch(dll, fn, kernel.cpu, kernel.mem, readArg, returnStdcall);
+	assert.equal(handled, true, `expected ${dll}!${fn} to be dispatched`);
+	return kernel.cpu.regs[0] >>> 0;
+}
+
+async function callWin32Api(kernel, dll, fn, args = []) {
+	const thunkAddr = kernel.imports.register(dll, fn).thunkAddr;
+	const sp = 0x001f_f000;
+	kernel.cpu.regs[4] = sp;
+	kernel.mem.writeU32(sp, 0x0040_1234);
+	for (let i = 0; i < args.length; i++) {
+		kernel.mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+	}
+	await kernel.win32.dispatch(kernel.cpu, thunkAddr);
+	return kernel.cpu.regs[0] >>> 0;
+}
+
+async function createChildQtWindow(kernel, width, height) {
+	const clsPtr = kernel.mem.allocStaticStringW('Qt5159QWindowIcon');
+	const titlePtr = kernel.mem.allocStaticStringW('RobloxStudio');
+	const parentHwnd = await callWin32Api(kernel, 'user32.dll', 'CreateWindowExW', [
+		0,
+		clsPtr,
+		titlePtr,
+		0x10cf_0000, // WS_VISIBLE | WS_OVERLAPPEDWINDOW
+		0,
+		0,
+		width,
+		height,
+		0,
+		0,
+		0,
+		0,
+	]);
+	const childHwnd = await callWin32Api(kernel, 'user32.dll', 'CreateWindowExW', [
+		0,
+		clsPtr,
+		titlePtr,
+		0x5600_0000, // WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+		0,
+		0,
+		width,
+		height,
+		parentHwnd,
+		0,
+		0,
+		0,
+	]);
+	return childHwnd;
+}
+
+test('EGL-presented multi-color frame survives eglDestroySurface and late WM_ERASEBKGND with more than one distinct color in getWindowFramebuffer', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+	});
+
+	const width = 64;
+	const height = 48;
+	const hwnd = await createChildQtWindow(kernel, width, height);
+
+	// Initial GDI backing store is flat COLOR_BTNFACE (#f0f0f0, 1 distinct color).
+	const initialFb = kernel.getWindowFramebuffer(hwnd);
+	assert.ok(initialFb);
+	assert.equal(countDistinctRgbColors(initialFb.rgba), 1);
+
+	const dpy = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglGetDisplay', [0]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglInitialize', [dpy, 0, 0]), EGL_TRUE);
+	const cfgOut = kernel.mem.heapAlloc(4, true);
+	const numCfg = kernel.mem.heapAlloc(4, true);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglChooseConfig', [dpy, 0, cfgOut, 1, numCfg]), EGL_TRUE);
+	const cfg = kernel.mem.readU32(cfgOut);
+	const surf1 = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, hwnd, 0]);
+	const ctx = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglCreateContext', [dpy, cfg, 0, 0]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglMakeCurrent', [dpy, surf1, surf1, ctx]), EGL_TRUE);
+
+	// Paint a multi-color frame using real libGLESv2.dll calls:
+	// 1. White canvas background (#ffffff)
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClearColor', [f32Bits(1), f32Bits(1), f32Bits(1), f32Bits(1)]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	// 2. Left sidebar (#07588c)
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glEnable', [GL_SCISSOR_TEST]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glScissor', [0, 0, 12, height]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClearColor', [
+		f32Bits(0x07 / 255),
+		f32Bits(0x58 / 255),
+		f32Bits(0x8c / 255),
+		f32Bits(1),
+	]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	// 3. Template card 1 (#2e7d32)
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glScissor', [18, 12, 16, 20]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClearColor', [
+		f32Bits(0x2e / 255),
+		f32Bits(0x7d / 255),
+		f32Bits(0x32 / 255),
+		f32Bits(1),
+	]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	// 4. Template card 2 (#0074bd)
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glScissor', [40, 12, 16, 20]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClearColor', [
+		f32Bits(0x00 / 255),
+		f32Bits(0x74 / 255),
+		f32Bits(0xbd / 255),
+		f32Bits(1),
+	]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glDisable', [GL_SCISSOR_TEST]);
+
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglSwapBuffers', [dpy, surf1]), EGL_TRUE);
+
+	// Guest destroys the EGL window surface (matching Qt 5.15 basic-loop hide/releaseResources).
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglMakeCurrent', [dpy, 0, 0, 0]), EGL_TRUE);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglDestroySurface', [dpy, surf1]), EGL_TRUE);
+
+	// Late WM_ERASEBKGND and empty BeginPaint/EndPaint must NOT flatten the surface to #f0f0f0.
+	const hdc = await callWin32Api(kernel, 'user32.dll', 'GetDC', [hwnd]);
+	assert.notEqual(hdc, 0);
+	const erased = await callWin32Api(kernel, 'user32.dll', 'DefWindowProcW', [hwnd, WM_ERASEBKGND, hdc, 0]);
+	assert.equal(erased, 1);
+	await callWin32Api(kernel, 'user32.dll', 'ReleaseDC', [hwnd, hdc]);
+
+	const psPtr = kernel.mem.heapAlloc(64, true);
+	const paintHdc = await callWin32Api(kernel, 'user32.dll', 'BeginPaint', [hwnd, psPtr]);
+	assert.notEqual(paintHdc, 0);
+	await callWin32Api(kernel, 'user32.dll', 'EndPaint', [hwnd, psPtr]);
+
+	const fbAfterErase = kernel.getWindowFramebuffer(hwnd);
+	assert.ok(fbAfterErase);
+	const distinctAfterErase = countDistinctRgbColors(fbAfterErase.rgba);
+	assert.ok(
+		distinctAfterErase > 1,
+		`expected more than one distinct color after late WM_ERASEBKGND, got ${distinctAfterErase}`,
+	);
+	assert.equal(distinctAfterErase, 4, 'all 4 presented colors must survive eglDestroySurface + WM_ERASEBKGND');
+
+	// Verify post-expose surface recreation and second swap also lands in getWindowFramebuffer.
+	const surf2 = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, hwnd, 0]);
+	assert.notEqual(surf2, 0);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglMakeCurrent', [dpy, surf2, surf2, ctx]), EGL_TRUE);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClearColor', [f32Bits(1), f32Bits(1), f32Bits(1), f32Bits(1)]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glEnable', [GL_SCISSOR_TEST]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glScissor', [16, 10, 20, 20]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClearColor', [
+		f32Bits(0xd8 / 255),
+		f32Bits(0x43 / 255),
+		f32Bits(0x15 / 255),
+		f32Bits(1),
+	]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glDisable', [GL_SCISSOR_TEST]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglSwapBuffers', [dpy, surf2]), EGL_TRUE);
+
+	const fbAfterRecreate = kernel.getWindowFramebuffer(hwnd);
+	assert.ok(fbAfterRecreate);
+	assert.equal(countDistinctRgbColors(fbAfterRecreate.rgba), 2);
+	const cardPx = (15 * width + 20) * 4;
+	assert.deepEqual(Array.from(fbAfterRecreate.rgba.slice(cardPx, cardPx + 4)), [0xd8, 0x43, 0x15, 0xff]);
+});
+
+test('studioStartPageResume does not skip flat #f0f0f0 surface and delivers post-transition WM_PAINT expose', async () => {
+	const w = 1022;
+	const h = 680;
+	const flatBtnFace = new Uint8ClampedArray(w * h * 4);
+	for (let i = 0; i < flatBtnFace.length; i += 4) {
+		flatBtnFace[i] = 0xf0;
+		flatBtnFace[i + 1] = 0xf0;
+		flatBtnFace[i + 2] = 0xf0;
+		flatBtnFace[i + 3] = 0xff;
+	}
+
+	const flatMetrics = measureStartPageSurface({ width: w, height: h, rgba: flatBtnFace }, ROBLOX_START_PAGE_ALT_HWND);
+	assert.ok(flatMetrics);
+	assert.equal(flatMetrics.cardGridRegion.distinctColors, 1);
+	assert.ok(flatMetrics.lowerNw > 15_000, 'flat #f0f0f0 has lowerNw > 15000');
+	assert.equal(
+		isStartPageSurfacePainted(flatMetrics),
+		false,
+		'flat single-color #f0f0f0 surface must never be classified as already painted',
+	);
+
+	const windows = new Map([
+		[0x10024, { hwnd: 0x10024, parentHwnd: 0, visible: true, width: 1024, height: 708, className: 'Qt5159QWindowIcon' }],
+		[
+			ROBLOX_START_PAGE_ALT_HWND,
+			{
+				hwnd: ROBLOX_START_PAGE_ALT_HWND,
+				parentHwnd: 0x1005c,
+				visible: true,
+				width: w,
+				height: h,
+				className: 'Qt5159QWindowIcon',
+				lastFramebufferSource: 'present',
+				needsPaint: false,
+				hasUpdateRegion: false,
+				dirty: false,
+			},
+		],
+	]);
+	const calls = [];
+	const kernel = {
+		cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 100 },
+		mem: { u8: new Uint8Array(64), byteLength: 64, readU32: () => 0 },
+		win32: { exited: false, waitingForMessage: true, messageQueue: [], windows },
+		getWindowFramebuffer: (hwnd) =>
+			hwnd === ROBLOX_START_PAGE_ALT_HWND ? { width: w, height: h, rgba: flatBtnFace } : null,
+		invokeGuestThiscall: async (va, thisPtr) => {
+			calls.push({ va, thisPtr });
+			return { retVal: 0, returnedNormally: true, instructions: 500, espDelta: 0 };
+		},
+	};
+
+	const ctrl = createStudioStartPageResumeController({
+		kernel,
+		prebakedAuthenticated: false,
+		getFramebufferUpdates: () => 1,
+	});
+
+	// 1. Observing showNativeStartPageWidgets immediately delivers a WM_PAINT expose to 0x10078.
+	ctrl.onGuestLog('2026-12-24T11:50:00.000Z [FLog::RobloxMainWindow] RobloxMainWindow::showNativeStartPageWidgets');
+	const qvWin = windows.get(ROBLOX_START_PAGE_ALT_HWND);
+	assert.equal(qvWin.needsPaint, true);
+	assert.equal(qvWin.hasUpdateRegion, true);
+	assert.equal(qvWin.dirty, true);
+
+	// 2. Clear flags and run triggerNow(false): must NOT skip flat #f0f0f0 as already painted.
+	qvWin.needsPaint = false;
+	qvWin.hasUpdateRegion = false;
+	qvWin.dirty = false;
+	const st = await ctrl.triggerNow(false);
+	assert.equal(st.status, 'triggered');
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].va, ROBLOX_SHOW_START_PAGE_VA);
+	assert.equal(calls[0].thisPtr, ROBLOX_START_PAGE_QML_CONTROLLER_THIS);
+	assert.equal(qvWin.needsPaint, true);
+	assert.equal(qvWin.hasUpdateRegion, true);
+	assert.equal(qvWin.dirty, true);
+	ctrl.stop();
+
+	// 3. Multi-color card grid surface IS recognized as painted.
+	const paintedRgba = new Uint8ClampedArray(w * h * 4);
+	paintedRgba.fill(0xff);
+	for (let y = 280; y < 520; y++) {
+		for (let x = 260; x < 760; x++) {
+			const i = (y * w + x) * 4;
+			const band = ((x - 260) >> 5) & 0x0f;
+			paintedRgba[i] = (band * 15) & 0xff;
+			paintedRgba[i + 1] = ((band * 23 + 40) & 0xff);
+			paintedRgba[i + 2] = ((band * 31 + 80) & 0xff);
+			paintedRgba[i + 3] = 0xff;
+		}
+	}
+	const paintedMetrics = measureStartPageSurface({ width: w, height: h, rgba: paintedRgba }, ROBLOX_START_PAGE_ALT_HWND);
+	assert.equal(isStartPageSurfacePainted(paintedMetrics), true);
+
+	// 4. Direct helper requestStartPageExpose targets 0x10078 and sets paint flags.
+	qvWin.needsPaint = false;
+	assert.equal(requestStartPageExpose(kernel), ROBLOX_START_PAGE_ALT_HWND);
+	assert.equal(qvWin.needsPaint, true);
+});
+
+test('roblox-studio app manifest configures QT_OPENGL=angle and QSG_RENDER_LOOP=threaded', () => {
+	const appsPath = path.resolve(process.cwd(), 'src/dom/apps.ts');
+	const src = fs.readFileSync(appsPath, 'utf8');
+	const studioIdx = src.indexOf("id: 'roblox-studio'");
+	assert.ok(studioIdx >= 0, 'expected roblox-studio entry in src/dom/apps.ts');
+	const nextAppIdx = src.indexOf("id: 'roblox-player'", studioIdx);
+	const studioBlock = src.slice(studioIdx, nextAppIdx > studioIdx ? nextAppIdx : studioIdx + 4000);
+	assert.match(studioBlock, /QT_OPENGL:\s*['"]angle['"]/);
+	assert.match(studioBlock, /QSG_RENDER_LOOP:\s*['"]threaded['"]/);
+});

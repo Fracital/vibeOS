@@ -2680,6 +2680,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 							QML2_IMPORT_PATH: 'C:\\RobloxStudio\\Qml',
 							QT_QPA_PLATFORM: 'windows',
 							QT_OPENGL: 'angle',
+							QSG_RENDER_LOOP: 'threaded',
 							QML_DISABLE_DISK_CACHE: '1',
 						},
 						args: ['-baseUrl', 'https://roblox.in.net'],

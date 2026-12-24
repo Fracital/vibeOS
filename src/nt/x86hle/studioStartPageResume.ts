@@ -395,6 +395,45 @@ export function measureStartPageSurface(
 	};
 }
 
+export const START_PAGE_MIN_PAINTED_DISTINCT_COLORS = 8;
+
+/**
+ * Returns true only when the Start Page surface contains real multi-color
+ * template card content rather than a flat single-color blank (such as
+ * COLOR_BTNFACE #f0f0f0 or unpainted #000000) or the loading spinner.
+ */
+export function isStartPageSurfacePainted(
+	surf: StartPageSurfaceMetrics | null,
+): boolean {
+	if (!surf) return false;
+	if (surf.spinnerPresent) return false;
+	if (surf.lowerNw <= 15_000) return false;
+	return (
+		surf.cardRegion.distinctColors >= START_PAGE_MIN_PAINTED_DISTINCT_COLORS &&
+		surf.cardGridRegion.distinctColors >= START_PAGE_MIN_PAINTED_DISTINCT_COLORS
+	);
+}
+
+/**
+ * Mark the active Start Page QQuickView child HWND for a real WM_PAINT cycle so
+ * qwindows.dll delivers QWindowSystemInterface::handleExposeEvent, triggering
+ * QQuickWindow::exposeEvent -> QSGGuiThreadRenderLoop::renderWindow and recreating
+ * any EGL window surface destroyed during the login-to-Start-Page transition.
+ */
+export function requestStartPageExpose(
+	kernel: StartPageResumeKernelLike,
+	hwnd?: number,
+): number {
+	const activeHwnd = hwnd ?? resolveStartPageHwnd(kernel);
+	const qvWin = kernel.win32.windows?.get(activeHwnd);
+	if (qvWin) {
+		qvWin.needsPaint = true;
+		qvWin.hasUpdateRegion = true;
+		qvWin.dirty = true;
+	}
+	return activeHwnd;
+}
+
 export function isGuiThreadIdleAtMsgWait(kernel: StartPageResumeKernelLike): boolean {
 	if (kernel.win32.exited) return false;
 	const eip = kernel.cpu.eip >>> 0;
@@ -499,7 +538,7 @@ export function createStudioStartPageResumeController(
 			kernel.getWindowFramebuffer(startPageHwnd),
 			startPageHwnd,
 		);
-		if (!force && surfBefore && !surfBefore.spinnerPresent && surfBefore.lowerNw > 15_000) {
+		if (!force && isStartPageSurfacePainted(surfBefore)) {
 			state.triggered = true;
 			state.status = 'skipped-already-painted';
 			state.surfaceBefore = surfBefore;
@@ -533,14 +572,8 @@ export function createStudioStartPageResumeController(
 			state.callRetVal = res.retVal;
 			state.callReturnedNormally = res.returnedNormally;
 			state.callEspDelta = res.espDelta;
-			// Flush the active QQuickView Start Page window via a real WM_PAINT cycle.
-			const activeHwnd = resolveStartPageHwnd(kernel);
-			const qvWin = kernel.win32.windows?.get(activeHwnd);
-			if (qvWin) {
-				qvWin.needsPaint = true;
-				qvWin.hasUpdateRegion = true;
-				qvWin.dirty = true;
-			}
+			// Flush the active QQuickView Start Page window via a real WM_PAINT expose cycle.
+			const activeHwnd = requestStartPageExpose(kernel);
 			state.fbUpdatesAfter = getFramebufferUpdates();
 			state.guiEipAfter = kernel.cpu.eip >>> 0;
 			state.utf16BaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Baseplate');
@@ -562,7 +595,8 @@ export function createStudioStartPageResumeController(
 			emit();
 		}
 
-		// Keep polling briefly after trigger so diag captures post-paint surface and RAM updates.
+		// Keep polling briefly after trigger so diag captures post-paint surface and RAM updates,
+		// and re-request a WM_PAINT expose if QML finished its StackView swap after the first paint.
 		setTimeout(() => {
 			if (disposed) return;
 			const activeHwnd = resolveStartPageHwnd(kernel);
@@ -574,6 +608,9 @@ export function createStudioStartPageResumeController(
 				kernel.getWindowFramebuffer(activeHwnd),
 				activeHwnd,
 			);
+			if (!kernel.win32.exited && !isStartPageSurfacePainted(state.surfaceAfter)) {
+				requestStartPageExpose(kernel, activeHwnd);
+			}
 			emit();
 		}, 4000);
 
@@ -649,6 +686,7 @@ export function createStudioStartPageResumeController(
 				line.includes('RobloxMainWindow::showNativeStartPageWidgets')
 			) {
 				state.firstTransitionObserved = true;
+				requestStartPageExpose(kernel);
 				emit();
 			}
 		},
