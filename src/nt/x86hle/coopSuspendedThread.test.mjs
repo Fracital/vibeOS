@@ -595,3 +595,220 @@ test('Stall reproduction: two threads park on waitingForMessage then main INFINI
 	);
 	kernel.dispose();
 });
+
+test('Commit F INFINITE WaitForSingleObjectEx: main parks without spinning while wait-blocked worker wakes, signals event, and unblocks main', async () => {
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\infinite-wait-wake.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+	});
+
+	const waitSingleExThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObjectEx').thunkAddr >>> 0;
+	const sleepThunk = kernel.imports.register('kernel32.dll', 'Sleep').thunkAddr >>> 0;
+	const setEventThunk = kernel.imports.register('kernel32.dll', 'SetEvent').thunkAddr >>> 0;
+
+	const hEvent = kernel.threads.createEvent(true, false, null);
+	const dataArea = kernel.mem.heapAlloc(0x100, true);
+	const mainWaitRet = dataArea + 0x00;
+	const mainDone = dataArea + 0x04;
+	const workerDone = dataArea + 0x08;
+
+	const pushU32 = (arr, v) =>
+		arr.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+
+	// Main thread: WaitForSingleObjectEx(hEvent, INFINITE, FALSE); [mainWaitRet]=eax; [mainDone]=0x77770001; hlt
+	const mainBytes = [];
+	mainBytes.push(0x6a, 0x00); // push FALSE (bAlertable)
+	mainBytes.push(0x68); pushU32(mainBytes, 0xffff_ffff); // push INFINITE
+	mainBytes.push(0x68); pushU32(mainBytes, hEvent >>> 0); // push hEvent
+	mainBytes.push(0xb8); pushU32(mainBytes, waitSingleExThunk); // mov eax, WaitForSingleObjectEx
+	mainBytes.push(0xff, 0xd0); // call eax
+	mainBytes.push(0xa3); pushU32(mainBytes, mainWaitRet); // mov [mainWaitRet], eax
+	mainBytes.push(0xc7, 0x05); pushU32(mainBytes, mainDone); pushU32(mainBytes, 0x7777_0001);
+	mainBytes.push(0xf4); // hlt
+
+	kernel.loadPe(buildMinimalPe32(new Uint8Array(mainBytes)));
+	kernel.win32.interactiveMode = true;
+
+	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	// Worker thread: Sleep(25); SetEvent(hEvent); [workerDone]=0x88880001; eax=0x42; ret 4
+	const wBytes = [];
+	wBytes.push(0x6a, 25); // push 25
+	wBytes.push(0xb8); pushU32(wBytes, sleepThunk);
+	wBytes.push(0xff, 0xd0); // call Sleep(25)
+	wBytes.push(0x68); pushU32(wBytes, hEvent >>> 0);
+	wBytes.push(0xb8); pushU32(wBytes, setEventThunk);
+	wBytes.push(0xff, 0xd0); // call SetEvent(hEvent)
+	wBytes.push(0xc7, 0x05); pushU32(wBytes, workerDone); pushU32(wBytes, 0x8888_0001);
+	wBytes.push(0xb8); pushU32(wBytes, 0x42);
+	wBytes.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < wBytes.length; i++) kernel.mem.writeU8(codeArea + i, wBytes[i]);
+
+	const worker = kernel.threads.createThread(codeArea, 0, 0, false);
+
+	// Frame 1: worker enters Sleep(25) (wait-blocked), main enters WaitForSingleObjectEx(INFINITE) and parks.
+	await kernel.runFrame(50_000, 50);
+	const insnsAfterPark = kernel.cpu.instructionCount;
+	assert.equal(kernel.mem.readU32(mainDone), 0, 'main thread must be parked in WaitForSingleObjectEx');
+	assert.equal(kernel.win32.waitingForMessage, true, 'main thread must yield instead of spinning');
+
+	// Verify idle delay is finite (<= 50 ms) so stepLoop wakes when worker's Sleep(25) expires.
+	const idleDelay = kernel.getNextIdleDelayMs();
+	assert.ok(idleDelay >= 0 && idleDelay <= 50, `expected bounded idle delay, got ${idleDelay}`);
+
+	// Wait for worker's Sleep(25) to expire, then run frames until main completes.
+	await new Promise((r) => setTimeout(r, 35));
+	let frames = 0;
+	while (kernel.mem.readU32(mainDone) === 0 && frames < 5) {
+		await kernel.runFrame(50_000, 50);
+		frames++;
+	}
+	const insnsAtReturn = kernel.cpu.instructionCount;
+	const insnsDuringWait = insnsAtReturn - insnsAfterPark;
+
+	assert.equal(kernel.mem.readU32(workerDone), 0x8888_0001, 'worker must wake from Sleep and signal event');
+	assert.equal(kernel.mem.readU32(mainWaitRet), 0, 'WaitForSingleObjectEx(INFINITE) must return WAIT_OBJECT_0');
+	assert.equal(kernel.mem.readU32(mainDone), 0x7777_0001, 'main thread must resume past INFINITE wait');
+	assert.equal(kernel.threads.getExitCodeThread(worker.handle).exitCode, 0x42);
+	assert.ok(insnsDuringWait < 1000, `no spin burn during wait (spent ${insnsDuringWait} insns)`);
+	console.log(
+		`[infinite-wait-wake] insnsAfterPark=${insnsAfterPark} insnsAtReturn=${insnsAtReturn} insnsDuringWait=${insnsDuringWait} frames=${frames}`,
+	);
+	kernel.dispose();
+});
+
+test('Qt QWaitCondition pattern: main unlocks mutex and waits INFINITE on manual-reset event while worker acquires mutex, reads guest RAM, and signals wakeOne', async () => {
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\qt-waitcond.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+	});
+
+	const waitSingleThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObject').thunkAddr >>> 0;
+	const waitSingleExThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObjectEx').thunkAddr >>> 0;
+	const releaseMutexThunk = kernel.imports.register('kernel32.dll', 'ReleaseMutex').thunkAddr >>> 0;
+	const setEventThunk = kernel.imports.register('kernel32.dll', 'SetEvent').thunkAddr >>> 0;
+	const resetEventThunk = kernel.imports.register('kernel32.dll', 'ResetEvent').thunkAddr >>> 0;
+	const sleepThunk = kernel.imports.register('kernel32.dll', 'Sleep').thunkAddr >>> 0;
+
+	// Unnamed manual-reset event (matching QWaitCondition::wait event 0x00070218) and initially-owned mutex.
+	const hEvent = kernel.threads.createEvent(true, false, null);
+	const hMutex = kernel.threads.createMutex(true, null, kernel.threads.mainTid);
+
+	const dataArea = kernel.mem.heapAlloc(0x100, true);
+	const qrcDataAddr = dataArea + 0x00;
+	const workerReadAddr = dataArea + 0x04;
+	const mainWaitRetAddr = dataArea + 0x08;
+	const mainRelockRetAddr = dataArea + 0x0c;
+	const mainDoneAddr = dataArea + 0x10;
+	// Simulated compiled-in QResource payload in shared guest RAM.
+	kernel.mem.writeU32(qrcDataAddr, 0x514d_4c35); // "QML5"
+
+	const pushU32 = (arr, v) =>
+		arr.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+
+	// Main thread (models QWaitCondition::wait(QMutex*, INFINITE)):
+	//   ReleaseMutex(hMutex)
+	//   eax = WaitForSingleObjectEx(hEvent, INFINITE, FALSE)
+	//   [mainWaitRetAddr] = eax
+	//   eax = WaitForSingleObject(hMutex, INFINITE)
+	//   [mainRelockRetAddr] = eax
+	//   ResetEvent(hEvent)
+	//   [mainDoneAddr] = 0x600dcafe
+	//   hlt
+	const mainBytes = [];
+	mainBytes.push(0x68); pushU32(mainBytes, hMutex >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, releaseMutexThunk);
+	mainBytes.push(0xff, 0xd0);
+	mainBytes.push(0x6a, 0x00); // bAlertable = FALSE
+	mainBytes.push(0x68); pushU32(mainBytes, 0xffff_ffff); // INFINITE
+	mainBytes.push(0x68); pushU32(mainBytes, hEvent >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, waitSingleExThunk);
+	mainBytes.push(0xff, 0xd0);
+	mainBytes.push(0xa3); pushU32(mainBytes, mainWaitRetAddr);
+	mainBytes.push(0x68); pushU32(mainBytes, 0xffff_ffff);
+	mainBytes.push(0x68); pushU32(mainBytes, hMutex >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, waitSingleThunk);
+	mainBytes.push(0xff, 0xd0);
+	mainBytes.push(0xa3); pushU32(mainBytes, mainRelockRetAddr);
+	mainBytes.push(0x68); pushU32(mainBytes, hEvent >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, resetEventThunk);
+	mainBytes.push(0xff, 0xd0);
+	mainBytes.push(0xc7, 0x05); pushU32(mainBytes, mainDoneAddr); pushU32(mainBytes, 0x600d_cafe);
+	mainBytes.push(0xf4);
+
+	kernel.loadPe(buildMinimalPe32(new Uint8Array(mainBytes)));
+	kernel.win32.interactiveMode = true;
+
+	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	// Worker thread (models QQmlTypeLoaderThread):
+	//   Sleep(20)
+	//   WaitForSingleObject(hMutex, INFINITE)
+	//   eax = [qrcDataAddr]; [workerReadAddr] = eax
+	//   SetEvent(hEvent) (QWaitCondition::wakeOne)
+	//   ReleaseMutex(hMutex)
+	//   eax = 0x77; ret 4
+	const wBytes = [];
+	wBytes.push(0x6a, 20);
+	wBytes.push(0xb8); pushU32(wBytes, sleepThunk);
+	wBytes.push(0xff, 0xd0);
+	wBytes.push(0x68); pushU32(wBytes, 0xffff_ffff);
+	wBytes.push(0x68); pushU32(wBytes, hMutex >>> 0);
+	wBytes.push(0xb8); pushU32(wBytes, waitSingleThunk);
+	wBytes.push(0xff, 0xd0);
+	wBytes.push(0xa1); pushU32(wBytes, qrcDataAddr); // mov eax, [qrcDataAddr]
+	wBytes.push(0xa3); pushU32(wBytes, workerReadAddr); // mov [workerReadAddr], eax
+	wBytes.push(0x68); pushU32(wBytes, hEvent >>> 0);
+	wBytes.push(0xb8); pushU32(wBytes, setEventThunk);
+	wBytes.push(0xff, 0xd0);
+	wBytes.push(0x68); pushU32(wBytes, hMutex >>> 0);
+	wBytes.push(0xb8); pushU32(wBytes, releaseMutexThunk);
+	wBytes.push(0xff, 0xd0);
+	wBytes.push(0xb8); pushU32(wBytes, 0x77);
+	wBytes.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < wBytes.length; i++) kernel.mem.writeU8(codeArea + i, wBytes[i]);
+
+	const worker = kernel.threads.createThread(codeArea, 0, 0, false);
+
+	// Frame 1: worker sleeps 20ms, main calls ReleaseMutex(hMutex) (which wakes cooperative
+	// waiters via threading.ts:releaseMutex -> wakeCooperativeThreads()) and then enters
+	// WaitForSingleObjectEx(hEvent, INFINITE). Worker acquires hMutex, reads QRC RAM, signals
+	// hEvent, and releases hMutex so main completes without stalling or spinning.
+	const insnsBefore = kernel.cpu.instructionCount;
+	let frames = 0;
+	while (kernel.mem.readU32(mainDoneAddr) === 0 && frames < 5) {
+		await kernel.runFrame(50_000, 50);
+		frames++;
+		if (kernel.mem.readU32(mainDoneAddr) === 0) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+	}
+	const insnsAtReturn = kernel.cpu.instructionCount;
+	const insnsSpent = insnsAtReturn - insnsBefore;
+
+	assert.equal(kernel.mem.readU32(workerReadAddr), 0x514d_4c35, 'worker must read shared QRC guest RAM');
+	assert.equal(kernel.mem.readU32(mainWaitRetAddr), 0, 'QWaitCondition event wait must return WAIT_OBJECT_0');
+	assert.equal(kernel.mem.readU32(mainRelockRetAddr), 0, 'QMutex relock must return WAIT_OBJECT_0');
+	assert.equal(kernel.mem.readU32(mainDoneAddr), 0x600d_cafe, 'main thread must complete past QWaitCondition::wait');
+	// Worker yielded via stopWhen immediately after ReleaseMutex; let it finish its final ret 4.
+	const workerObj = kernel.threads.getThreadByTid(worker.tid);
+	if (workerObj && !workerObj.terminated) {
+		await kernel.threads.runThreadCooperative(workerObj);
+	}
+	assert.equal(kernel.threads.getExitCodeThread(worker.handle).exitCode, 0x77);
+	assert.ok(insnsSpent < 1000, `no spin burn during QWaitCondition wait (spent ${insnsSpent} insns)`);
+	console.log(
+		`[qt-waitcond] insnsBefore=${insnsBefore} insnsAtReturn=${insnsAtReturn} insnsSpent=${insnsSpent} frames=${frames}`,
+	);
+	kernel.dispose();
+});
