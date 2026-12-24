@@ -1835,6 +1835,14 @@ export class Win32HleSubsystem {
 	private timelineInstructionMark = 0;
 	private readonly coopWaitDeadlines = new Map<number, number>();
 	private readonly mainNetWaitDeadlines = new Map<number, number>();
+	private readonly mainInfiniteWaitDeadlines = new Map<
+		number,
+		{ key: string; startedAtMs: number; deadlineMs: number; loggedPark: boolean }
+	>();
+	// Bounded wall-clock deadline (ms) for main-thread INFINITE/near-infinite waits at
+	// callbackDepth === 0 when no network stream is active. Long enough for the 3-6 s
+	// OAuth login flow while preventing permanent stalls on never-signaled handles.
+	mainInfiniteWaitTimeoutMs = 15_000;
 	private readonly pid: number;
 	private readonly tid = 1204;
 	private readonly openProcessHandles = new Map<number, number>();
@@ -5285,6 +5293,84 @@ export class Win32HleSubsystem {
 		win.dirty = false;
 		win.lastFramebufferSource = 'present';
 		win.gdiDrewSincePresent = false;
+	}
+
+	private describeWaitHandle(handle: number): string {
+		const h = handle >>> 0;
+		const thread = this.threads.getThreadByHandle(h);
+		if (thread) {
+			return `0x${h.toString(16)}:thread(tid=0x${(thread.tid >>> 0).toString(16)},start=0x${(thread.startAddr >>> 0).toString(16)},terminated=${thread.terminated},suspended=${thread.suspended})`;
+		}
+		const kind = this.threads.getSyncObjectKind(h);
+		if (kind) {
+			const syncMap = (
+				this.threads as unknown as {
+					syncObjects?: Map<number, { name?: string; manualReset?: boolean }>;
+				}
+			).syncObjects;
+			const obj = syncMap?.get(h);
+			const namePart = obj?.name ? `,name=${JSON.stringify(obj.name)}` : '';
+			const resetPart = kind === 'event' && obj ? `,manualReset=${Boolean(obj.manualReset)}` : '';
+			return `0x${h.toString(16)}:${kind}(${namePart ? namePart.slice(1) : 'unnamed'}${resetPart})`;
+		}
+		return `0x${h.toString(16)}:unknown`;
+	}
+
+	private logUnsignaledMainWait(
+		fn: string,
+		curTid: number,
+		handles: readonly number[],
+		elapsedMs: number,
+		timedOut: boolean,
+	): void {
+		const desc = handles.map((h) => this.describeWaitHandle(h)).join(', ');
+		const phase = timedOut ? 'timeout' : 'parked';
+		const msg = `[win32-wait] ${fn} ${phase} tid=0x${(curTid >>> 0).toString(16)} elapsed=${Math.round(elapsedMs)}ms handles=[${desc}] activeNet=${this.net.hasActiveStreams()}`;
+		console.warn(msg);
+		this.callbacks.onStderr?.(`${msg}\n`);
+	}
+
+	// Returns true if the main thread should remain parked on an INFINITE/near-infinite wait,
+	// or false if the bounded wall-clock deadline has elapsed (after logging the handle).
+	// Never fires the deadline while a network stream is active.
+	private shouldKeepMainInfiniteWaitParked(
+		fn: string,
+		curTid: number,
+		handles: readonly number[],
+	): boolean {
+		const now = Date.now();
+		const key = `${fn}:${handles.map((h) => h >>> 0).join(',')}`;
+		let entry = this.mainInfiniteWaitDeadlines.get(curTid);
+		if (!entry || entry.key !== key) {
+			entry = {
+				key,
+				startedAtMs: now,
+				deadlineMs: now + this.mainInfiniteWaitTimeoutMs,
+				loggedPark: false,
+			};
+			this.mainInfiniteWaitDeadlines.set(curTid, entry);
+		}
+		if (this.net.hasActiveStreams()) {
+			// Pause the deadline while network I/O is still in flight so login/API waits cannot abort early.
+			entry.deadlineMs = now + this.mainInfiniteWaitTimeoutMs;
+			return true;
+		}
+		const elapsedMs = now - entry.startedAtMs;
+		if (!entry.loggedPark && elapsedMs >= Math.min(1000, this.mainInfiniteWaitTimeoutMs / 2)) {
+			entry.loggedPark = true;
+			this.logUnsignaledMainWait(fn, curTid, handles, elapsedMs, false);
+		}
+		if (now < entry.deadlineMs) {
+			return true;
+		}
+		this.mainInfiniteWaitDeadlines.delete(curTid);
+		this.logUnsignaledMainWait(fn, curTid, handles, elapsedMs, true);
+		return false;
+	}
+
+	private clearMainWaitDeadlines(tid: number): void {
+		this.mainNetWaitDeadlines.delete(tid);
+		this.mainInfiniteWaitDeadlines.delete(tid);
 	}
 
 	private isX64Cpu(cpu: X86Cpu): boolean {
@@ -11956,16 +12042,38 @@ export class Win32HleSubsystem {
 				) {
 					// Poll non-blockingly first; if still unsignaled (e.g. waiting for a live
 					// cooperative GUI thread to exit or signal an event), yield this frame with
-					// EIP still at WaitForSingleObject so the GUI thread can keep pumping.
+					// EIP still at WaitForSingleObject so the GUI thread can keep pumping,
+					// bounded by a wall-clock deadline so a never-signaled handle cannot stall forever.
 					const pollRes = await this.threads.waitForSingleObject(
 						hHandle,
 						0,
 						this.threads.getCurrentTid(),
 					);
 					if (pollRes === 0x0000_0102 /* WAIT_TIMEOUT */) {
-						this.waitingForMessage = true;
-						return;
+						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
+						let keepWaiting = false;
+						if (isNearInfinite) {
+							keepWaiting = this.shouldKeepMainInfiniteWaitParked(fn, curTid, [hHandle]);
+						} else {
+							const now = Date.now();
+							let deadline = this.mainNetWaitDeadlines.get(curTid);
+							if (deadline === undefined) {
+								deadline = now + dwMilliseconds;
+								this.mainNetWaitDeadlines.set(curTid, deadline);
+							}
+							if (now < deadline) {
+								keepWaiting = true;
+							} else {
+								this.mainNetWaitDeadlines.delete(curTid);
+							}
+						}
+						if (keepWaiting) {
+							this.waitHandleCount = Math.max(this.waitHandleCount, 1);
+							this.waitingForMessage = true;
+							return;
+						}
 					}
+					this.clearMainWaitDeadlines(curTid);
 					this.returnStdcall(cpu, pollRes, argCount);
 					return;
 				}
@@ -12077,21 +12185,28 @@ export class Win32HleSubsystem {
 						}
 						const hasCoopThreads =
 							coop.length > 0 || Number.isFinite(this.threads.getNextCooperativeWakeDelayMs(curTid));
-						// Never return a spurious WAIT_TIMEOUT on an INFINITE/near-infinite main-thread wait,
-						// or a finite wait whose deadline has not elapsed while network streams are active.
-						if (
-							(isNearInfinite || keepWaitingFinite) &&
+						// Park main-thread INFINITE/near-infinite waits without spinning, bounded by
+						// mainInfiniteWaitTimeoutMs (paused while network streams are active) so a
+						// never-signaled handle cannot permanently wedge the GUI thread.
+						const canParkInfinite =
+							isNearInfinite &&
 							this.interactiveMode &&
 							this.callbackDepth === 0 &&
-							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread)
-						) {
+							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread) &&
+							this.shouldKeepMainInfiniteWaitParked(fn, curTid, [hHandle]);
+						const canParkFinite =
+							keepWaitingFinite &&
+							this.interactiveMode &&
+							this.callbackDepth === 0 &&
+							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread);
+						if (canParkInfinite || canParkFinite) {
 							this.waitHandleCount = Math.max(this.waitHandleCount, 1);
 							this.waitingForMessage = true;
 							return;
 						}
 					}
 				}
-				this.mainNetWaitDeadlines.delete(curTid);
+				this.clearMainWaitDeadlines(curTid);
 				this.returnStdcall(cpu, waitRes, argCount);
 				return;
 			}
@@ -12252,21 +12367,28 @@ export class Win32HleSubsystem {
 						}
 						const hasCoopThreads =
 							coop.length > 0 || Number.isFinite(this.threads.getNextCooperativeWakeDelayMs(tid));
-						// Never return a spurious WAIT_TIMEOUT on an INFINITE/near-infinite main-thread wait,
-						// or a finite wait whose deadline has not elapsed while network streams are active.
-						if (
-							(isNearInfinite || keepWaitingFinite) &&
+						// Park main-thread INFINITE/near-infinite waits without spinning, bounded by
+						// mainInfiniteWaitTimeoutMs (paused while network streams are active) so a
+						// never-signaled handle cannot permanently wedge the GUI thread.
+						const canParkInfinite =
+							isNearInfinite &&
 							this.interactiveMode &&
 							this.callbackDepth === 0 &&
-							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread)
-						) {
+							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread) &&
+							this.shouldKeepMainInfiniteWaitParked(fn, tid, handles);
+						const canParkFinite =
+							keepWaitingFinite &&
+							this.interactiveMode &&
+							this.callbackDepth === 0 &&
+							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread);
+						if (canParkInfinite || canParkFinite) {
 							this.waitHandleCount = Math.max(this.waitHandleCount, nCount || 1);
 							this.waitingForMessage = true;
 							return;
 						}
 					}
 				}
-				this.mainNetWaitDeadlines.delete(tid);
+				this.clearMainWaitDeadlines(tid);
 				this.returnStdcall(cpu, res, argCount);
 				return;
 			}

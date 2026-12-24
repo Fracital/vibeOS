@@ -678,3 +678,101 @@ test('WS_CHILD QQuickView created with WS_VISIBLE under a hidden parent receives
 	assert.equal(kernel.mem.readU32(msgPtr + 0), qvHwnd);
 	assert.equal(kernel.mem.readU32(msgPtr + 4), 0x000f /* WM_PAINT */);
 });
+
+test('main-thread INFINITE wait on a never-signaled handle parks without spinning, logs handle, and returns WAIT_TIMEOUT within deadline', async () => {
+	const ntKernel = new NtKernel();
+	const stderrLines = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onStderr: (text) => stderrLines.push(text),
+		},
+	});
+
+	kernel.win32.interactiveMode = true;
+	kernel.win32.mainInfiniteWaitTimeoutMs = 80;
+	// Register an active timer so the park condition (timers.size > 0) holds.
+	const hwnd = await createChildQtWindow(kernel, 16, 12);
+	await callWin32Api(kernel, 'user32.dll', 'SetTimer', [hwnd, 1, 1000, 0]);
+
+	const evNamePtr = kernel.mem.allocStaticStringW('StudioTestNeverSignaledEvent');
+	const hEvent = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, evNamePtr]);
+	assert.notEqual(hEvent, 0);
+
+	const wfsoThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObject').thunkAddr;
+	const sp = 0x001f_f000;
+	const retAddr = 0x0040_1234;
+	const setupCall = () => {
+		kernel.cpu.eip = wfsoThunk;
+		kernel.cpu.regs[4] = sp;
+		kernel.mem.writeU32(sp, retAddr);
+		kernel.mem.writeU32(sp + 4, hEvent >>> 0);
+		kernel.mem.writeU32(sp + 8, 0xffff_ffff); // INFINITE
+	};
+
+	const insnsBefore = kernel.cpu.instructionCount;
+	setupCall();
+	let parkedFrames = 0;
+	const t0 = Date.now();
+	while (Date.now() - t0 < 500) {
+		kernel.win32.waitingForMessage = false;
+		await kernel.win32.dispatch(kernel.cpu, wfsoThunk);
+		if (kernel.win32.waitingForMessage) {
+			parkedFrames += 1;
+			assert.ok(kernel.win32.waitHandleCount >= 1, 'parked wait must set waitHandleCount >= 1');
+			await new Promise((r) => setTimeout(r, 15));
+			continue;
+		}
+		break;
+	}
+	const insnsSpent = kernel.cpu.instructionCount - insnsBefore;
+
+	assert.ok(parkedFrames >= 1, `expected main thread to park before deadline, got parkedFrames=${parkedFrames}`);
+	assert.equal(kernel.cpu.regs[0] >>> 0, 0x0000_0102, 'must return WAIT_TIMEOUT after bounded deadline');
+	assert.equal(insnsSpent, 0, `expected 0 guest spin instructions during wait, got ${insnsSpent}`);
+	assert.ok(
+		stderrLines.some(
+			(l) => l.includes('[win32-wait]') && l.includes('timeout') && l.toLowerCase().includes('studiotestneversignaledevent'),
+		),
+		`expected unsignaled handle log with event name, got: ${JSON.stringify(stderrLines)}`,
+	);
+
+	// Signal check: if SetEvent is called while parked, next check immediately returns WAIT_OBJECT_0.
+	setupCall();
+	kernel.win32.waitingForMessage = false;
+	await kernel.win32.dispatch(kernel.cpu, wfsoThunk);
+	assert.equal(kernel.win32.waitingForMessage, true, 'must park while event is unsignaled');
+	await callWin32Api(kernel, 'kernel32.dll', 'SetEvent', [hEvent]);
+	setupCall();
+	kernel.win32.waitingForMessage = false;
+	await kernel.win32.dispatch(kernel.cpu, wfsoThunk);
+	assert.equal(kernel.win32.waitingForMessage, false);
+	assert.equal(kernel.cpu.regs[0] >>> 0, 0, 'signaled event must immediately return WAIT_OBJECT_0');
+
+	// Verify hasSuspendedGuiThread early-return path also sets waitHandleCount and times out cleanly.
+	const hEvent2 = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, 0]);
+	kernel.win32.hasSuspendedGuiThread = true;
+	kernel.win32.waitHandleCount = 0;
+	let suspendedParked = 0;
+	const t1 = Date.now();
+	while (Date.now() - t1 < 500) {
+		kernel.cpu.eip = wfsoThunk;
+		kernel.cpu.regs[4] = sp;
+		kernel.mem.writeU32(sp, retAddr);
+		kernel.mem.writeU32(sp + 4, hEvent2 >>> 0);
+		kernel.mem.writeU32(sp + 8, 0xffff_ffff);
+		kernel.win32.waitingForMessage = false;
+		await kernel.win32.dispatch(kernel.cpu, wfsoThunk);
+		if (kernel.win32.waitingForMessage) {
+			suspendedParked += 1;
+			assert.ok(kernel.win32.waitHandleCount >= 1, 'hasSuspendedGuiThread park must set waitHandleCount >= 1');
+			await new Promise((r) => setTimeout(r, 15));
+			continue;
+		}
+		break;
+	}
+	assert.ok(suspendedParked >= 1);
+	assert.equal(kernel.cpu.regs[0] >>> 0, 0x0000_0102, 'hasSuspendedGuiThread path must not stall forever');
+});
