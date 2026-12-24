@@ -153,6 +153,9 @@ export class GuestMemory {
 	private readonly freeHeapBuckets: HeapBlock[][] = HEAP_SIZE_CLASSES.map(() => []);
 	private readonly freeLargeHeapBlocks: HeapBlock[] = [];
 	private readonly freeLargeEndMap = new Map<number, HeapBlock>();
+	private readonly guardRanges: Array<{ start: number; end: number }> = [];
+	private guardMin = 0xffff_ffff;
+	private guardMax = 0;
 	private heapCursor = 0;
 	private heapLimit = 0;
 	readonly defaultHeapHandle = 0x0001_0000;
@@ -356,14 +359,62 @@ export class GuestMemory {
 		return null;
 	}
 
+	addGuardRange(base: number, size: number): void {
+		const start = base >>> 0;
+		const len = size >>> 0;
+		if (len === 0) return;
+		const end = (start + len) >>> 0;
+		for (let i = 0; i < this.guardRanges.length; i++) {
+			if (this.guardRanges[i].start === start && this.guardRanges[i].end === end) return;
+		}
+		this.guardRanges.push({ start, end });
+		if (start < this.guardMin) this.guardMin = start;
+		if (end > this.guardMax) this.guardMax = end;
+	}
+
+	removeGuardRange(base: number): void {
+		const start = base >>> 0;
+		const idx = this.guardRanges.findIndex((g) => g.start === start);
+		if (idx < 0) return;
+		this.guardRanges.splice(idx, 1);
+		let min = 0xffff_ffff;
+		let max = 0;
+		for (let i = 0; i < this.guardRanges.length; i++) {
+			if (this.guardRanges[i].start < min) min = this.guardRanges[i].start;
+			if (this.guardRanges[i].end > max) max = this.guardRanges[i].end;
+		}
+		this.guardMin = min;
+		this.guardMax = max;
+	}
+
+	getGuardRanges(): ReadonlyArray<{ start: number; end: number }> {
+		return this.guardRanges;
+	}
+
+	private checkGuard(u: number, size: number): void {
+		if (this.guardRanges.length > 0 && u + size > this.guardMin && u < this.guardMax) {
+			for (let i = 0; i < this.guardRanges.length; i++) {
+				const g = this.guardRanges[i];
+				if (u + size > g.start && u < g.end) {
+					throw new GuestMemoryError(
+						`Stack guard page fault (range=0x${g.start.toString(16)}..0x${g.end.toString(16)}, size=${size})`,
+						u,
+					);
+				}
+			}
+		}
+	}
+
 	private checkBounds(addr: number, size: number): number {
 		const u = addr >>> 0;
 		if (u + size <= this.u8.byteLength) {
+			this.checkGuard(u, size);
 			return u;
 		}
 		if (this.u8.buffer !== this.wasmMemory.buffer) {
 			this.refreshViews();
 			if (u + size <= this.u8.byteLength) {
+				this.checkGuard(u, size);
 				return u;
 			}
 		}
@@ -402,6 +453,9 @@ export class GuestMemory {
 	readU32(addr: number): number {
 		const u = addr >>> 0;
 		if (u + 4 <= this.u8.byteLength) {
+			if (this.guardRanges.length > 0 && u + 4 > this.guardMin && u < this.guardMax) {
+				this.checkGuard(u, 4);
+			}
 			return (u & 3) === 0 ? (this.u32[u >>> 2] >>> 0) : this.view.getUint32(u, true);
 		}
 		const mapped = this.checkBounds(u, 4);
@@ -411,6 +465,9 @@ export class GuestMemory {
 	readI32(addr: number): number {
 		const u = addr >>> 0;
 		if (u + 4 <= this.u8.byteLength) {
+			if (this.guardRanges.length > 0 && u + 4 > this.guardMin && u < this.guardMax) {
+				this.checkGuard(u, 4);
+			}
 			return (u & 3) === 0 ? (this.u32[u >>> 2] | 0) : this.view.getInt32(u, true);
 		}
 		const mapped = this.checkBounds(u, 4);
@@ -454,6 +511,9 @@ export class GuestMemory {
 	writeU32(addr: number, value: number): void {
 		const u = addr >>> 0;
 		if (u + 4 <= this.u8.byteLength) {
+			if (this.guardRanges.length > 0 && u + 4 > this.guardMin && u < this.guardMax) {
+				this.checkGuard(u, 4);
+			}
 			if ((u & 3) === 0) {
 				this.u32[u >>> 2] = value >>> 0;
 			} else {

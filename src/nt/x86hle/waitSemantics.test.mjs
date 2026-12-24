@@ -300,3 +300,34 @@ test('WaitForMultipleObjectsEx with finite timeout returns WAIT_TIMEOUT when han
 	assert.equal(r.eax, WAIT_TIMEOUT);
 	assert.equal(win32.waitingForMessage, false);
 });
+
+test('secondary guest thread gets 1 MiB stack with 64 KiB guard region that faults cleanly on overflow without corrupting heap', async () => {
+	const { mem, win32 } = await createHarness();
+	const sentinelAddr = mem.heapAlloc(64, true);
+	mem.writeU32(sentinelAddr, 0xdead_beef);
+
+	const second = win32.threads.createThread(0x0040_2000, 0, 0, 0x4 /* CREATE_SUSPENDED */);
+	const usableBytes = (second.stackBase + 0x100 - second.stackLimit) >>> 0;
+	assert.ok(usableBytes >= 1024 * 1024, `expected >= 1 MiB usable stack, got ${usableBytes}`);
+
+	// Top and bottom of the usable stack are readable/writable.
+	mem.writeU32(second.stackBase - 4, 0x1122_3344);
+	assert.equal(mem.readU32(second.stackBase - 4), 0x1122_3344);
+	mem.writeU32(second.stackLimit, 0x5566_7788);
+	assert.equal(mem.readU32(second.stackLimit), 0x5566_7788);
+
+	// Growing the stack past stackLimit into the 64 KiB guard region must take a clean fault.
+	assert.throws(
+		() => mem.writeU32((second.stackLimit - 4) >>> 0, 0x99aa_bbcc),
+		/Stack guard page fault/,
+		'overflowing past stackLimit must throw a clean Stack guard page fault',
+	);
+	assert.throws(
+		() => mem.readU32((second.stackLimit - 0x1000) >>> 0),
+		/Stack guard page fault/,
+		'reading inside the stack guard region must throw a clean Stack guard page fault',
+	);
+
+	// Adjacent heap memory remains completely intact.
+	assert.equal(mem.readU32(sentinelAddr), 0xdead_beef);
+});

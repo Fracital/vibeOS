@@ -635,11 +635,18 @@ export class Win32ThreadManager {
 		this.nextTid += 4;
 		const handle = this.allocHandle();
 
-		const alignedStackSize = alignUp(Math.max(stackSize >>> 0, 256 * 1024), PAGE_SIZE);
-		const stackLimit = this.mem.virtualAlloc(0, alignedStackSize);
-		if (stackLimit === 0) {
+		// Match Windows PE SizeOfStackReserve default (1 MiB) and reserve a 64 KiB
+		// guard region immediately below stackLimit so a stack overflow faults
+		// cleanly instead of silently corrupting the preceding heap/VirtualAlloc block.
+		const DEFAULT_THREAD_STACK_SIZE = 1024 * 1024;
+		const STACK_GUARD_SIZE = 64 * 1024;
+		const alignedStackSize = alignUp(Math.max(stackSize >>> 0, DEFAULT_THREAD_STACK_SIZE), PAGE_SIZE);
+		const guardBase = this.mem.virtualAlloc(0, STACK_GUARD_SIZE + alignedStackSize);
+		if (guardBase === 0) {
 			throw new Error('Failed to allocate guest stack for Win32 thread');
 		}
+		this.mem.addGuardRange(guardBase, STACK_GUARD_SIZE);
+		const stackLimit = (guardBase + STACK_GUARD_SIZE) >>> 0;
 		const stackBase = (stackLimit + alignedStackSize - 0x100) >>> 0;
 
 		const tebAddr = this.mem.virtualAlloc(0, PAGE_SIZE);

@@ -1894,6 +1894,13 @@ function restorePostMemoryState(
 		};
 		threadsInt.threadsByHandle.set(managed.handle, managed);
 		threadsInt.threadsByTid.set(managed.tid, managed);
+		if (managed.stackLimit >= 0x0081_0000) {
+			const guardBase = (managed.stackLimit - 0x10000) >>> 0;
+			const guardBlk = (kernel.mem as unknown as GuestMemoryInternal).virtualBlocks.get(guardBase);
+			if (guardBlk && guardBlk.base === guardBase && guardBlk.base + guardBlk.size > managed.stackLimit) {
+				kernel.mem.addGuardRange(guardBase, 0x10000);
+			}
+		}
 	}
 	threadsInt.syncObjects.clear();
 	// Deduplicate sync objects aliased via DuplicateHandle: both handles share

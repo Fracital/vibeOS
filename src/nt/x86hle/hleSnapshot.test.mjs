@@ -148,7 +148,7 @@ test('hleSnapshot round-trips sparse RAM, CPU regs, threads, import thunks, hand
 	k1.mem.writeU8(codeAddr + 2, 0x41);
 	k1.mem.writeU8(codeAddr + 3, 0x90);
 	k1.mem.writeU32(TEB_ADDR + 0x34, 123); // lastError
-	const highDataAddr = 0x0090_5004;
+	const highDataAddr = 0x00c0_5004;
 	k1.mem.writeU32(highDataAddr, 0xfeed_face);
 
 	// 3. ImportTable thunk map.
