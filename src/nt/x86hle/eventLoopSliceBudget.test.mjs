@@ -98,7 +98,7 @@ function buildMinimalPe32(codeBytes) {
 	return buf;
 }
 
-test('Event loop slice budget: hot main thread and hot cooperative workers keep setTimeout latency bounded while guest advances', async () => {
+test('Event loop slice budget: hot main thread keeps setTimeout latency bounded while guest advances', async () => {
 	const nt = new NtKernel(createMemoryFs());
 	await nt.init();
 	const kernel = new X86HleKernel({
@@ -112,29 +112,6 @@ test('Event loop slice budget: hot main thread and hot cooperative workers keep 
 
 	// Main thread hot loop: inc eax; jmp $-3 (40 EB FD)
 	kernel.loadPe(buildMinimalPe32(new Uint8Array([0x40, 0xeb, 0xfd])));
-
-	// Two hot cooperative workers each incrementing their own guest RAM counter in a tight loop.
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
-	const dataArea = kernel.mem.heapAlloc(0x40, true);
-	const counterA = dataArea + 0x00;
-	const counterB = dataArea + 0x04;
-	const emitCounterLoop = (addr, targetPtr) => {
-		// inc dword ptr [targetPtr] (FF 05 imm32); jmp $-8 (EB F8)
-		const b = [
-			0xff,
-			0x05,
-			targetPtr & 0xff,
-			(targetPtr >>> 8) & 0xff,
-			(targetPtr >>> 16) & 0xff,
-			(targetPtr >>> 24) & 0xff,
-			0xeb,
-			0xf8,
-		];
-		for (let i = 0; i < b.length; i++) kernel.mem.writeU8(addr + i, b[i]);
-		return addr >>> 0;
-	};
-	kernel.threads.createThread(emitCounterLoop(codeArea + 0x00, counterA), 0, 0, false);
-	kernel.threads.createThread(emitCounterLoop(codeArea + 0x40, counterB), 0, 0, false);
 
 	const lags = [];
 	let lastT = performance.now();
@@ -157,16 +134,12 @@ test('Event loop slice budget: hot main thread and hot cooperative workers keep 
 	const sorted = [...lags].sort((a, b) => a - b);
 	const p95LagMs = sorted[Math.floor(sorted.length * 0.95)] ?? 0;
 	const insns = kernel.cpu.instructionCount;
-	const countA = kernel.mem.readU32(counterA);
-	const countB = kernel.mem.readU32(counterB);
 
 	assert.ok(lags.length >= 15, `expected event loop timer to fire repeatedly (got ${lags.length} samples)`);
 	assert.ok(maxLagMs < 80, `event loop max lag must stay bounded (< 80 ms), got ${maxLagMs.toFixed(1)} ms`);
 	assert.ok(insns > 100_000, `guest instructions must keep advancing (got ${insns})`);
-	assert.ok(countA > 0, `cooperative worker A must advance (got ${countA})`);
-	assert.ok(countB > 0, `cooperative worker B must advance (got ${countB})`);
 	console.log(
-		`[slice-budget] samples=${lags.length} maxLagMs=${maxLagMs.toFixed(1)} p95LagMs=${p95LagMs.toFixed(1)} insns=${insns} workerA=${countA} workerB=${countB}`,
+		`[slice-budget] samples=${lags.length} maxLagMs=${maxLagMs.toFixed(1)} p95LagMs=${p95LagMs.toFixed(1)} insns=${insns}`,
 	);
 	kernel.dispose();
 });
@@ -285,5 +258,123 @@ test('Reentrancy guard & resume equivalence: nested runFrame during yield does n
 	console.log(
 		`[resume-equiv] nestedSteps=${nestedStepsObserved} midEip=0x${midYieldEip.toString(16)} writtenVal=${writtenVal} abTimerMs=${abTimerFiredAt.toFixed(1)}`,
 	);
+	kernel.dispose();
+});
+
+test('Default cooperative preemption uses pre-Commit-T 2M guard without 6 ms wall-clock preemption', async () => {
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\coop-default.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+	});
+	kernel.loadPe(buildMinimalPe32(new Uint8Array([0xf4]))); // hlt
+
+	// Cooperative worker runs a 300,000-iteration countdown loop (600,000+ insns, > 200k and > 6 ms
+	// in interpreter) and exits with 0x99 in a SINGLE slice without being preempted.
+	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const dataArea = kernel.mem.heapAlloc(0x40, true);
+	const donePtr = dataArea >>> 0;
+	const pushU32 = (a, v) => a.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+	const wb = [];
+	wb.push(0xb9); pushU32(wb, 300_000); // mov ecx, 300000
+	wb.push(0x49); // dec ecx
+	wb.push(0x75, 0xfd); // jnz -3
+	wb.push(0xc7, 0x05); pushU32(wb, donePtr); pushU32(wb, 0x1122_3344);
+	wb.push(0xb8); pushU32(wb, 0x99);
+	wb.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < wb.length; i++) kernel.mem.writeU8(codeArea + i, wb[i]);
+
+	const worker = kernel.threads.createThread(codeArea, 0, 0, false);
+	await kernel.runFrame(50_000, 12);
+
+	assert.equal(kernel.mem.readU32(donePtr), 0x1122_3344, 'worker must complete 600k-insn loop in one slice under 2M default guard');
+	assert.equal(kernel.threads.getExitCodeThread(worker.handle).exitCode, 0x99);
+	kernel.dispose();
+});
+
+test('Resume validation guard refuses corrupted non-executable EIP or out-of-range ESP without executing guest instructions', async () => {
+	const stderrLines = [];
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\resume-guard.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+		callbacks: {
+			onStderr: (line) => stderrLines.push(line),
+		},
+	});
+	kernel.loadPe(buildMinimalPe32(new Uint8Array([0xf4])));
+
+	// Allocate a non-executable PAGE_READWRITE (0x04) virtual block to simulate heap corruption.
+	const rwBlock = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x04);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
+	kernel.mem.writeU8(codeArea, 0xc2);
+	kernel.mem.writeU8(codeArea + 1, 0x04);
+	kernel.mem.writeU8(codeArea + 2, 0x00);
+
+	// Case 1: non-executable EIP in PAGE_READWRITE block.
+	const w1 = kernel.threads.createThread(codeArea, 0, 0, false);
+	const t1 = kernel.threads.getThreadByTid(w1.tid);
+	t1.contextInitialized = true;
+	t1.savedContext = {
+		regs: new Uint32Array([0, 0, 0, 0, t1.stackBase, 0, 0, 0]),
+		eip: (rwBlock + 0x120) >>> 0,
+		eflags: 0x202,
+		fsBase: t1.tebAddr,
+		xmmU32: new Uint32Array(32),
+		mxcsr: 0x1f80,
+		mmU32: new Uint32Array(16),
+		st: new Float64Array(8),
+		fpuTop: 0,
+		fpuStatusWord: 0,
+		fpuControlWord: 0x037f,
+		fpuTagWord: 0xffff,
+	};
+	const insnsBefore1 = kernel.cpu.instructionCount;
+	const ret1 = await kernel.threads.runThreadCooperative(t1);
+	assert.equal(ret1, 0xc000_0005, 'non-executable EIP must terminate with STATUS_ACCESS_VIOLATION');
+	assert.equal(t1.terminated, true);
+	assert.equal(kernel.cpu.instructionCount, insnsBefore1, 'must execute 0 guest instructions');
+
+	// Case 2: unmapped wild EIP (0x56346a0b).
+	const w2 = kernel.threads.createThread(codeArea, 0, 0, false);
+	const t2 = kernel.threads.getThreadByTid(w2.tid);
+	t2.contextInitialized = true;
+	t2.savedContext = {
+		...t1.savedContext,
+		regs: new Uint32Array([0, 0, 0, 0, t2.stackBase, 0, 0, 0]),
+		eip: 0x5634_6a0b,
+		fsBase: t2.tebAddr,
+	};
+	const ret2 = await kernel.threads.runThreadCooperative(t2);
+	assert.equal(ret2, 0xc000_0005, 'unmapped wild EIP must terminate with STATUS_ACCESS_VIOLATION');
+	assert.equal(t2.terminated, true);
+
+	// Case 3: out-of-range ESP.
+	const w3 = kernel.threads.createThread(codeArea, 0, 0, false);
+	const t3 = kernel.threads.getThreadByTid(w3.tid);
+	t3.contextInitialized = true;
+	t3.savedContext = {
+		...t1.savedContext,
+		regs: new Uint32Array([0, 0, 0, 0, 0x0000_1000, 0, 0, 0]),
+		eip: codeArea,
+		fsBase: t3.tebAddr,
+	};
+	const ret3 = await kernel.threads.runThreadCooperative(t3);
+	assert.equal(ret3, 0xc000_0005, 'out-of-range ESP must terminate with STATUS_ACCESS_VIOLATION');
+	assert.equal(t3.terminated, true);
+
+	assert.ok(stderrLines.some((l) => l.includes('eip-non-executable')));
+	assert.ok(stderrLines.some((l) => l.includes('eip-unmapped')));
+	assert.ok(stderrLines.some((l) => l.includes('esp-out-of-stack')));
 	kernel.dispose();
 });

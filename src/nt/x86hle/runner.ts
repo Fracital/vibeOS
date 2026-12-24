@@ -894,11 +894,6 @@ export class X86HleKernel {
 	private readonly missingDlls = new Set<string>();
 	private readonly timers = new Map<string, RegisteredTimer>();
 	private lastRenderedTreeVersion = -1;
-	// Per-frame cooperative slice controls so hot workers stay within the frame wall-clock
-	// budget and rotate fairly without starving the host event loop or sibling threads.
-	private activeCoopDeadlineMs = Number.POSITIVE_INFINITY;
-	private activeCoopMaxInsns = 250_000;
-	private coopRoundRobinCursor = 0;
 	private coopExecInProgress = false;
 	macrotaskYieldEnabled: boolean;
 	private readonly suspendedGuiThreads = new Map<
@@ -1999,6 +1994,30 @@ export class X86HleKernel {
 		return this.enqueueCpuTask(() => this.runLoadedInternal(maxSteps));
 	}
 
+	private validateCooperativeResumeContext(
+		thread: ManagedThread,
+		ctx: CooperativeCpuContext,
+	): string | null {
+		const eip = ctx.eip >>> 0;
+		const esp = ctx.regs[4] >>> 0;
+		const stackMin = thread.stackLimit >>> 0;
+		const stackMax = (thread.stackBase + 0x100) >>> 0;
+		if (stackMin > 0 && stackMax >= stackMin && (esp < stackMin || esp > stackMax)) {
+			return `esp-out-of-stack (esp=0x${esp.toString(16)}, range=0x${stackMin.toString(16)}..0x${stackMax.toString(16)})`;
+		}
+		if (eip === WNDPROC_RETURN_SENTINEL || this.mem.isHleThunk(eip)) {
+			return null;
+		}
+		if (!this.mem.isMapped(eip, 1)) {
+			return `eip-unmapped (eip=0x${eip.toString(16)})`;
+		}
+		const vblk = this.mem.getVirtualBlock(eip);
+		if (vblk && (vblk.protect & 0xf0) === 0) {
+			return `eip-non-executable (eip=0x${eip.toString(16)}, protect=0x${vblk.protect.toString(16)})`;
+		}
+		return null;
+	}
+
 	private shouldYieldMacrotask(): boolean {
 		if (!this.macrotaskYieldEnabled) return false;
 		const g = globalThis as { __vibeDisableMacrotaskYield?: boolean };
@@ -2269,23 +2288,8 @@ export class X86HleKernel {
 				: maxInstructions;
 
 		this.win32.beginWindowTreeBatch();
-		const prevCoopDeadline = this.activeCoopDeadlineMs;
-		const prevCoopMaxInsns = this.activeCoopMaxInsns;
-		const gCoop = globalThis as {
-			__vibeLegacyCoopPreemption?: boolean;
-			__vibeNoCoopPreempt?: boolean;
-		};
-		const legacyCoop = Boolean(gCoop.__vibeLegacyCoopPreemption);
-		const noCoopPreempt = Boolean(gCoop.__vibeNoCoopPreempt);
 		const eventLoopYieldIntervalMs = 12;
 		let nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
-		this.activeCoopDeadlineMs =
-			legacyCoop || noCoopPreempt ? Number.POSITIVE_INFINITY : deadline;
-		this.activeCoopMaxInsns = noCoopPreempt
-			? Number.POSITIVE_INFINITY
-			: legacyCoop
-				? 2_000_000
-				: Math.min(200_000, Math.max(25_000, maxInstructions));
 		try {
 			if (this.win32.activeModalDialog) {
 				const ended = await this.win32.pumpModalDialogMessages();
@@ -2294,43 +2298,18 @@ export class X86HleKernel {
 				}
 			}
 
-			if (
-				this.suspendedGuiThreads.size > 0 &&
-				!this.win32.exited &&
-				!this.win32.inCooperativeThread &&
-				(legacyCoop || noCoopPreempt || performance.now() < deadline)
-			) {
+			if (this.suspendedGuiThreads.size > 0 && !this.win32.exited && !this.win32.inCooperativeThread) {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
 
-			if (
-				!this.win32.exited &&
-				!this.win32.inCooperativeThread &&
-				(legacyCoop || noCoopPreempt || performance.now() < deadline)
-			) {
+			if (!this.win32.exited && !this.win32.inCooperativeThread) {
 				const coopThreads = this.threads.getRunnableCooperativeThreads(
 					this.threads.getCurrentTid(),
 					performance.now(),
 				);
-				const count = coopThreads.length;
-				if (count > 0) {
-					if (legacyCoop || noCoopPreempt) {
-						for (const ct of coopThreads) {
-							if (this.suspendedGuiThreads.has(ct.tid)) continue;
-							await this.threads.runThreadCooperative(ct);
-						}
-					} else {
-						const startIdx = this.coopRoundRobinCursor % count;
-						let ran = 0;
-						for (let i = 0; i < count; i++) {
-							if (this.win32.exited || performance.now() >= deadline) break;
-							const ct = coopThreads[(startIdx + i) % count];
-							if (this.suspendedGuiThreads.has(ct.tid)) continue;
-							await this.threads.runThreadCooperative(ct);
-							ran++;
-						}
-						this.coopRoundRobinCursor = (startIdx + Math.max(1, ran)) % count;
-					}
+				for (const ct of coopThreads) {
+					if (this.suspendedGuiThreads.has(ct.tid)) continue;
+					await this.threads.runThreadCooperative(ct);
 				}
 			}
 
@@ -2478,8 +2457,6 @@ export class X86HleKernel {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
 		} finally {
-			this.activeCoopDeadlineMs = prevCoopDeadline;
-			this.activeCoopMaxInsns = prevCoopMaxInsns;
 			this.win32.endWindowTreeBatch();
 		}
 
@@ -3020,12 +2997,38 @@ export class X86HleKernel {
 		try {
 		const suspended = this.suspendedGuiThreads.get(thread.tid);
 		if (suspended) {
+			const invalidReason = this.validateCooperativeResumeContext(thread, suspended.ctx);
+			if (invalidReason !== null) {
+				const msg = `[x86hle] Refusing to resume suspended worker tid=0x${thread.tid.toString(16)}: ${invalidReason}\n`;
+				this.callbacks.onStderr?.(msg);
+				console.error(msg.trimEnd());
+				this.suspendedGuiThreads.delete(thread.tid);
+				this.syncHasSuspendedGuiThread();
+				thread.savedContext = undefined;
+				const exitCode = 0xc000_0005; // STATUS_ACCESS_VIOLATION
+				this.threads.exitThread(thread.tid, exitCode);
+				this.restoreCpuContext(savedCtx);
+				this.cpu.halted = savedHalted || this.win32.exited;
+				return exitCode;
+			}
 			this.restoreCpuContext(suspended.ctx);
 			this.cpu.halted = false;
 			this.suspendedGuiThreads.delete(thread.tid);
 			this.syncHasSuspendedGuiThread();
 			thread.savedContext = undefined;
 		} else if (thread.savedContext) {
+			const invalidReason = this.validateCooperativeResumeContext(thread, thread.savedContext);
+			if (invalidReason !== null) {
+				const msg = `[x86hle] Refusing to resume cooperative worker tid=0x${thread.tid.toString(16)}: ${invalidReason}\n`;
+				this.callbacks.onStderr?.(msg);
+				console.error(msg.trimEnd());
+				thread.savedContext = undefined;
+				const exitCode = 0xc000_0005; // STATUS_ACCESS_VIOLATION
+				this.threads.exitThread(thread.tid, exitCode);
+				this.restoreCpuContext(savedCtx);
+				this.cpu.halted = savedHalted || this.win32.exited;
+				return exitCode;
+			}
 			this.restoreCpuContext(thread.savedContext);
 			this.cpu.halted = false;
 			thread.savedContext = undefined;
@@ -3067,18 +3070,11 @@ export class X86HleKernel {
 			__vibeLegacyCoopPreemption?: boolean;
 			__vibeNoCoopPreempt?: boolean;
 		};
-		const legacyCoop = Boolean(gCoop.__vibeLegacyCoopPreemption);
+		// __vibeLegacyCoopPreemption is kept as a no-op alias since the pre-Commit-T
+		// 2,000,000-insn guard with no wall-clock preemption is now the default.
+		void gCoop.__vibeLegacyCoopPreemption;
 		const noCoopPreempt = Boolean(gCoop.__vibeNoCoopPreempt);
-		const maxGuard = noCoopPreempt
-			? Number.POSITIVE_INFINITY
-			: legacyCoop
-				? 2_000_000
-				: Math.min(2_000_000, this.activeCoopMaxInsns);
-		const coopDeadline =
-			legacyCoop || noCoopPreempt
-				? Number.POSITIVE_INFINITY
-				: Math.min(this.activeCoopDeadlineMs, performance.now() + 6);
-		const burstCap = legacyCoop || noCoopPreempt ? 100_000 : 25_000;
+		const maxGuard = noCoopPreempt ? Number.POSITIVE_INFINITY : 2_000_000;
 		const onSyncHle = this.getSyncHleHook(
 			() =>
 				thread.terminated ||
@@ -3098,9 +3094,6 @@ export class X86HleKernel {
 				this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
 				guard < maxGuard
 			) {
-				if ((guard & 0x1fff) === 0 && guard > 0 && performance.now() >= coopDeadline) {
-					break;
-				}
 				if (this.mem.isHleThunk(this.cpu.eip)) {
 					guard++;
 					if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
@@ -3112,25 +3105,19 @@ export class X86HleKernel {
 				if (this.jit) {
 					const burst = this.jit.tryExecuteBurst(
 						this.cpu,
-						Math.min(maxGuard - guard, burstCap),
+						Math.min(maxGuard - guard, 100_000),
 						WNDPROC_RETURN_SENTINEL,
 						onSyncHle,
 					);
 					if (burst > 0) {
 						guard += burst;
-						if (performance.now() >= coopDeadline) {
-							break;
-						}
 						continue;
 					}
 				}
 				if (this.cpu.jitEnabled) {
-					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, burstCap), onSyncHle);
+					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 100_000), onSyncHle);
 					if (burst > 0) {
 						guard += burst;
-						if (performance.now() >= coopDeadline) {
-							break;
-						}
 						continue;
 					}
 				}
@@ -3197,15 +3184,7 @@ export class X86HleKernel {
 	private async pumpSuspendedGuiThread(maxInstructions: number, deadline: number): Promise<void> {
 		if (this.suspendedGuiThreads.size === 0 || this.win32.exited) return;
 		const entries = Array.from(this.suspendedGuiThreads.entries());
-		const gCoop = globalThis as {
-			__vibeLegacyCoopPreemption?: boolean;
-			__vibeNoCoopPreempt?: boolean;
-		};
-		const rawPerThread = Math.max(1, Math.floor(maxInstructions / entries.length));
-		const perThreadBudget =
-			gCoop.__vibeLegacyCoopPreemption || gCoop.__vibeNoCoopPreempt
-				? rawPerThread
-				: Math.min(200_000, rawPerThread);
+		const perThreadBudget = Math.max(1, Math.floor(maxInstructions / entries.length));
 
 		for (const [tid, state] of entries) {
 			if (this.win32.exited) break;
@@ -3219,6 +3198,18 @@ export class X86HleKernel {
 				continue;
 			}
 			if (performance.now() >= deadline) break;
+
+			const invalidReason = this.validateCooperativeResumeContext(state.thread, state.ctx);
+			if (invalidReason !== null) {
+				const msg = `[x86hle] Refusing to pump suspended worker tid=0x${state.thread.tid.toString(16)}: ${invalidReason}\n`;
+				this.callbacks.onStderr?.(msg);
+				console.error(msg.trimEnd());
+				state.thread.savedContext = undefined;
+				this.suspendedGuiThreads.delete(tid);
+				this.syncHasSuspendedGuiThread();
+				this.threads.exitThread(state.thread.tid, 0xc000_0005);
+				continue;
+			}
 
 			const savedCtx = this.captureCpuContext();
 			const savedHalted = this.cpu.halted;
