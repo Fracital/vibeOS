@@ -12296,7 +12296,9 @@ export class Win32HleSubsystem {
 							this.mainNetWaitDeadlines.delete(curTid);
 						}
 						const hasCoopThreads =
-							coop.length > 0 || Number.isFinite(this.threads.getNextCooperativeWakeDelayMs(curTid));
+							coop.length > 0 ||
+							Number.isFinite(this.threads.getNextCooperativeWakeDelayMs(curTid)) ||
+							this.threads.hasWaitBlockedCooperativeThread(curTid);
 						// Park main-thread INFINITE/near-infinite waits without spinning, bounded by
 						// mainInfiniteWaitTimeoutMs (paused while network streams are active) so a
 						// never-signaled handle cannot permanently wedge the GUI thread.
@@ -12483,7 +12485,9 @@ export class Win32HleSubsystem {
 							this.mainNetWaitDeadlines.delete(tid);
 						}
 						const hasCoopThreads =
-							coop.length > 0 || Number.isFinite(this.threads.getNextCooperativeWakeDelayMs(tid));
+							coop.length > 0 ||
+							Number.isFinite(this.threads.getNextCooperativeWakeDelayMs(tid)) ||
+							this.threads.hasWaitBlockedCooperativeThread(tid);
 						// Park main-thread INFINITE/near-infinite waits without spinning, bounded by
 						// mainInfiniteWaitTimeoutMs (paused while network streams are active) so a
 						// never-signaled handle cannot permanently wedge the GUI thread.

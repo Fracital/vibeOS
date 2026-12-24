@@ -1093,3 +1093,47 @@ test('main thread parked on event wakes via worker SetEvent in runFrame with WAI
 		`live HTTP stream must extend wait past 60 ms base timeout toward 150 ms cap, got ${elapsedAtTimeout} ms`,
 	);
 });
+
+test('main thread INFINITE wait still parks when all cooperative workers are INFINITE-blocked (waitBlockedUntilMs=Infinity) with zero timers', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+	});
+	kernel.win32.interactiveMode = true;
+	kernel.win32.mainInfiniteWaitTimeoutMs = 5_000;
+
+	// Create a cooperative worker and park it on an INFINITE wait so waitBlockedUntilMs === Infinity
+	// and getNextCooperativeWakeDelayMs(mainTid) === Infinity (NOT finite!).
+	const hWorkerEv = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, 0]);
+	const workerTidOut = kernel.mem.heapAlloc(4, true);
+	const workerProc = 0x0040_3400;
+	kernel.mem.writeBytes(workerProc, new Uint8Array([0x31, 0xc0, 0xc2, 0x04, 0x00]));
+	await callWin32Api(kernel, 'kernel32.dll', 'CreateThread', [0, 0, workerProc, 0, 0, workerTidOut]);
+	const workerTid = kernel.mem.readU32(workerTidOut) >>> 0;
+	kernel.win32.threads.markCooperativeWaitBlocked(workerTid, 0xffff_ffff, performance.now(), hWorkerEv);
+	const mainTid = kernel.win32.threads.getCurrentTid();
+	const workerThread = kernel.win32.threads.getThreadByTid(workerTid);
+	assert.ok(workerThread);
+	assert.equal(workerThread.waitBlockedUntilMs, Number.POSITIVE_INFINITY);
+	assert.equal(kernel.win32.threads.hasWaitBlockedCooperativeThread(mainTid), true);
+
+	// Zero timers, zero active net streams, no suspended GUI thread: main thread calls
+	// WaitForSingleObjectEx(hMainEv, INFINITE, FALSE) and MUST park (never immediate WAIT_TIMEOUT).
+	const hMainEv = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, 0]);
+	const wfsoExThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObjectEx').thunkAddr;
+	const sp = 0x001f_f000;
+	kernel.cpu.eip = wfsoExThunk;
+	kernel.cpu.regs[4] = sp;
+	kernel.mem.writeU32(sp, 0x0040_1234);
+	kernel.mem.writeU32(sp + 4, hMainEv >>> 0);
+	kernel.mem.writeU32(sp + 8, 0xffff_ffff);
+	kernel.mem.writeU32(sp + 12, 0);
+	kernel.win32.waitingForMessage = false;
+	await kernel.win32.dispatch(kernel.cpu, wfsoExThunk);
+
+	assert.equal(kernel.win32.waitingForMessage, true, 'main thread must park when cooperative workers are INFINITE-blocked');
+	assert.ok(kernel.win32.waitHandleCount >= 1);
+	assert.equal(kernel.cpu.eip >>> 0, wfsoExThunk >>> 0, 'EIP must remain at thunk instead of returning spurious WAIT_TIMEOUT');
+});
