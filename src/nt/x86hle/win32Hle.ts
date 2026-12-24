@@ -2488,6 +2488,7 @@ export class Win32HleSubsystem {
 				const win = this.windows.get(hwnd);
 				return win ? { width: win.width, height: win.height } : null;
 			},
+			getCurrentTid: () => this.threads.getCurrentTid(),
 		});
 		this.libernt.setThemeProfile(this.compatProfile, (idx) => this.gdi.getSysColor(idx));
 		this.libernt.setDrawThemeBackgroundCallback((classList, hdc, partId, stateId, rect, clipRect) => {

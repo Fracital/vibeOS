@@ -550,3 +550,61 @@ test('libGLESv2.dll: scissor clear, readPixels, buffers, textures, and program/f
 	callStdcall('libGLESv2.dll', 'glDisable', [0x0c11]);
 	assert.equal(callStdcall('libGLESv2.dll', 'glIsEnabled', [0x0c11]), 0);
 });
+
+test('libEGL.dll keeps eglMakeCurrent isolated per guest TID (GUI thread vs QSGRenderThread)', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+	const presented = [];
+	let currentTid = 1204; // GUI thread
+	const engine = new Win3dEngine(imports, {
+		defaultWidth: 8,
+		defaultHeight: 8,
+		onPresent: (f) => presented.push(f),
+		getCurrentTid: () => currentTid,
+	});
+	const callStdcall = (dll, fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(engine.dispatch(dll, fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+
+	const EGL_TRUE = 1;
+	const dpy = callStdcall('libEGL.dll', 'eglGetDisplay', [0]);
+	assert.equal(callStdcall('libEGL.dll', 'eglInitialize', [dpy, 0, 0]), EGL_TRUE);
+	const cfgOut = mem.heapAlloc(4, true);
+	const numCfg = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('libEGL.dll', 'eglChooseConfig', [dpy, 0, cfgOut, 1, numCfg]), EGL_TRUE);
+	const cfg = mem.readU32(cfgOut);
+	const surf = callStdcall('libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, 0x10078, 0]);
+	const ctx = callStdcall('libEGL.dll', 'eglCreateContext', [dpy, cfg, 0, 0]);
+
+	// QSGRenderThread (tid 1248) makes (surf, ctx) current.
+	currentTid = 1248;
+	assert.equal(callStdcall('libEGL.dll', 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_TRUE);
+	assert.equal(callStdcall('libEGL.dll', 'eglGetCurrentContext', []), ctx);
+
+	// GUI thread (tid 1204) releases its own context: must NOT clobber QSGRenderThread (tid 1248).
+	currentTid = 1204;
+	assert.equal(callStdcall('libEGL.dll', 'eglMakeCurrent', [dpy, 0, 0, 0]), EGL_TRUE);
+	assert.equal(callStdcall('libEGL.dll', 'eglGetCurrentContext', []), 0);
+
+	// Switch back to QSGRenderThread (tid 1248): context, surface, clear, and eglSwapBuffers stay intact.
+	currentTid = 1248;
+	assert.equal(callStdcall('libEGL.dll', 'eglGetCurrentContext', []), ctx);
+	assert.equal(callStdcall('libEGL.dll', 'eglGetCurrentDisplay', []), dpy);
+	callStdcall('libGLESv2.dll', 'glClearColor', [f32Bits(0), f32Bits(0.5), f32Bits(1), f32Bits(1)]);
+	callStdcall('libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	assert.equal(callStdcall('libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_TRUE);
+	assert.equal(presented.length, 1);
+	assert.equal(presented[0].hwnd, 0x10078);
+	assert.deepEqual(Array.from(presented[0].rgba.slice(0, 4)), [0, 128, 255, 255]);
+});

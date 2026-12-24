@@ -36,6 +36,7 @@ export interface Win3dEngineOptions {
 	defaultHeight?: number;
 	onPresent?: (frame: Win3dPresentedFrame) => void;
 	getWindowSize?: (hwnd: number) => { width: number; height: number } | null;
+	getCurrentTid?: () => number;
 }
 
 // Common HRESULT / status constants
@@ -283,11 +284,32 @@ export class Win3dEngine {
 	private readonly eglSurfaces = new Map<number, EglSurfaceState>();
 	private readonly eglContexts = new Map<number, EglContextState>();
 	private readonly eglDefaultConfig = 0x5100_00f0;
-	private eglCurrentDisplay = 0;
-	private eglCurrentDrawSurface = 0;
-	private eglCurrentReadSurface = 0;
-	private eglCurrentContext = 0;
-	private eglCurrentApi = EGL_OPENGL_ES_API;
+	// Per-thread EGL current context/surface state keyed by guest TID so threaded QSG render loops
+	// (QSG_RENDER_LOOP=threaded) cannot clobber QSGRenderThread's current context from the GUI thread.
+	private readonly eglThreadStates = new Map<
+		number,
+		{ display: number; drawSurface: number; readSurface: number; context: number; api: number }
+	>();
+	private readonly getCurrentTid?: () => number;
+	private getEglThreadState(): { display: number; drawSurface: number; readSurface: number; context: number; api: number } {
+		const tid = this.getCurrentTid?.() ?? 0;
+		let st = this.eglThreadStates.get(tid);
+		if (!st) {
+			st = { display: 0, drawSurface: 0, readSurface: 0, context: 0, api: EGL_OPENGL_ES_API };
+			this.eglThreadStates.set(tid, st);
+		}
+		return st;
+	}
+	private get eglCurrentDisplay(): number { return this.getEglThreadState().display; }
+	private set eglCurrentDisplay(v: number) { this.getEglThreadState().display = v; }
+	private get eglCurrentDrawSurface(): number { return this.getEglThreadState().drawSurface; }
+	private set eglCurrentDrawSurface(v: number) { this.getEglThreadState().drawSurface = v; }
+	private get eglCurrentReadSurface(): number { return this.getEglThreadState().readSurface; }
+	private set eglCurrentReadSurface(v: number) { this.getEglThreadState().readSurface = v; }
+	private get eglCurrentContext(): number { return this.getEglThreadState().context; }
+	private set eglCurrentContext(v: number) { this.getEglThreadState().context = v; }
+	private get eglCurrentApi(): number { return this.getEglThreadState().api; }
+	private set eglCurrentApi(v: number) { this.getEglThreadState().api = v; }
 	private eglLastError = EGL_SUCCESS;
 	private nextGlObjectId = 1;
 	private webgl2Backend: WebGL2EglBackend | null = null;
@@ -310,6 +332,7 @@ export class Win3dEngine {
 		this.defaultHeight = Math.max(1, options.defaultHeight ?? 480);
 		this.onPresent = options.onPresent;
 		this.getWindowSize = options.getWindowSize;
+		this.getCurrentTid = options.getCurrentTid;
 	}
 
 	getImportRegistry(): HleImportRegistry {
@@ -1157,8 +1180,10 @@ export class Win3dEngine {
 			case 'eglDestroySurface': {
 				const surfHandle = readArg(cpu, 1) >>> 0;
 				this.eglSurfaces.delete(surfHandle);
-				if (this.eglCurrentDrawSurface === surfHandle) this.eglCurrentDrawSurface = 0;
-				if (this.eglCurrentReadSurface === surfHandle) this.eglCurrentReadSurface = 0;
+				for (const st of this.eglThreadStates.values()) {
+					if (st.drawSurface === surfHandle) st.drawSurface = 0;
+					if (st.readSurface === surfHandle) st.readSurface = 0;
+				}
 				this.eglLastError = EGL_SUCCESS;
 				returnStdcall(cpu, EGL_TRUE, 2);
 				return true;
@@ -1166,7 +1191,9 @@ export class Win3dEngine {
 			case 'eglDestroyContext': {
 				const ctxHandle = readArg(cpu, 1) >>> 0;
 				this.eglContexts.delete(ctxHandle);
-				if (this.eglCurrentContext === ctxHandle) this.eglCurrentContext = 0;
+				for (const st of this.eglThreadStates.values()) {
+					if (st.context === ctxHandle) st.context = 0;
+				}
 				this.eglLastError = EGL_SUCCESS;
 				returnStdcall(cpu, EGL_TRUE, 2);
 				return true;
