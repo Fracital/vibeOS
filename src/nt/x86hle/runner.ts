@@ -2100,21 +2100,12 @@ export class X86HleKernel {
 		return false;
 	}
 
-	private validateCooperativeResumeContext(
-		thread: ManagedThread,
-		ctx: CooperativeCpuContext,
-	): string | null {
-		const eip = ctx.eip >>> 0;
-		const esp = ctx.regs[4] >>> 0;
-		const stackMin = thread.stackLimit >>> 0;
-		const stackMax = (thread.stackBase + 0x100) >>> 0;
-		if (stackMin > 0 && stackMax >= stackMin && (esp < stackMin || esp > stackMax)) {
-			return `esp-out-of-stack (esp=0x${esp.toString(16)}, range=0x${stackMin.toString(16)}..0x${stackMax.toString(16)})`;
-		}
+	private validateCooperativeEntryAddress(entryEip: number): string | null {
+		const eip = entryEip >>> 0;
 		if (eip === WNDPROC_RETURN_SENTINEL || this.mem.isHleThunk(eip)) {
 			return null;
 		}
-		if (eip < 0x1000) {
+		if (eip < PAGE_SIZE) {
 			return `eip-null-page (eip=0x${eip.toString(16)})`;
 		}
 		if (!this.mem.isMapped(eip, 1)) {
@@ -2128,6 +2119,19 @@ export class X86HleKernel {
 			return `eip-non-executable (eip=0x${eip.toString(16)}, protect=0x${vblk.protect.toString(16)})`;
 		}
 		return null;
+	}
+
+	private validateCooperativeResumeContext(
+		thread: ManagedThread,
+		ctx: CooperativeCpuContext,
+	): string | null {
+		const esp = ctx.regs[4] >>> 0;
+		const stackMin = thread.stackLimit >>> 0;
+		const stackMax = (thread.stackBase + 0x100) >>> 0;
+		if (stackMin > 0 && stackMax >= stackMin && (esp < stackMin || esp > stackMax)) {
+			return `esp-out-of-stack (esp=0x${esp.toString(16)}, range=0x${stackMin.toString(16)}..0x${stackMax.toString(16)})`;
+		}
+		return this.validateCooperativeEntryAddress(ctx.eip >>> 0);
 	}
 
 	private shouldYieldMacrotask(): boolean {
@@ -3182,6 +3186,17 @@ export class X86HleKernel {
 			this.cpu.halted = savedHalted || this.win32.exited;
 			return exitCode;
 		} else {
+			const invalidEntry = this.validateCooperativeEntryAddress(thread.startAddr);
+			if (invalidEntry !== null) {
+				const msg = `[x86hle] Refusing to start cooperative worker tid=0x${thread.tid.toString(16)}: ${invalidEntry}\n`;
+				this.callbacks.onStderr?.(msg);
+				console.error(msg.trimEnd());
+				const exitCode = 0xc000_0005; // STATUS_ACCESS_VIOLATION
+				this.threads.exitThread(thread.tid, exitCode);
+				this.restoreCpuContext(savedCtx);
+				this.cpu.halted = savedHalted || this.win32.exited;
+				return exitCode;
+			}
 			this.initializeThreadStaticTls(thread.tebAddr);
 			this.cpu.regs.fill(0);
 			this.resetCpuFpuSseState();
@@ -3219,6 +3234,7 @@ export class X86HleKernel {
 		);
 		let guard = 0;
 		let yielded = false;
+		let retVal = 259 /* STILL_ACTIVE */;
 		try {
 			while (
 				!this.cpu.halted &&
@@ -3301,6 +3317,12 @@ export class X86HleKernel {
 					this.threads.exitThread(thread.tid, 259);
 				}
 			}
+			retVal =
+				yielded || this.suspendedGuiThreads.has(thread.tid)
+					? 259 /* STILL_ACTIVE */
+					: thread.terminated
+						? thread.exitCode
+						: (this.cpu.eax >>> 0);
 		} catch (err) {
 			this.handleGuestExecutionError(err);
 		} finally {
@@ -3308,16 +3330,12 @@ export class X86HleKernel {
 			this.win32.yieldCooperativeThread = prevYield;
 			this.win32.waitingForMessage = savedWaitingForMessage;
 			this.win32.callbackDepth--;
+			// Always restore the caller's CPU context (even on worker throw) so a
+			// crashing cooperative worker never leaks its stack/EIP onto the main thread.
+			this.restoreCpuContext(savedCtx);
+			this.cpu.halted = savedHalted || this.win32.exited;
 		}
 
-		const retVal =
-			yielded || this.suspendedGuiThreads.has(thread.tid)
-				? 259 /* STILL_ACTIVE */
-				: thread.terminated
-					? thread.exitCode
-					: (this.cpu.eax >>> 0);
-		this.restoreCpuContext(savedCtx);
-		this.cpu.halted = savedHalted || this.win32.exited;
 		return retVal;
 		} finally {
 			this.coopExecInProgress = false;

@@ -1701,7 +1701,8 @@ function prepareGuestMemoryForRestore(
 	const isFreshGuestMemory =
 		kernel.cpu.instructionCount === 0 &&
 		!kernel.loadedImage &&
-		memInt.virtualBlocks.size === 0 &&
+		(memInt.virtualBlocks.size === 0 ||
+			(memInt.virtualBlocks.size === 1 && memInt.virtualBlocks.has(0))) &&
 		memInt.imageBlocks.size === 0 &&
 		memInt.heapBlocks.size === 0 &&
 		memInt.highMappings.length === 0;
@@ -1738,6 +1739,17 @@ function restoreMemoryMetadata(
 	memInt.virtualBlocks.clear();
 	for (const [k, v] of header.mem.virtualBlocks) {
 		memInt.virtualBlocks.set(k, { ...v });
+	}
+	// Ensure page 0 (0x0000_0000..0x0000_0fff) stays mapped as non-executable RW data
+	// even when restoring older snapshots that predated the page 0 block entry.
+	const page0 = memInt.virtualBlocks.get(0);
+	if (!page0 || (page0.protect & 0xf0) !== 0) {
+		memInt.virtualBlocks.set(0, {
+			base: 0,
+			size: 0x1000,
+			protect: 0x04 /* PAGE_READWRITE */,
+			state: 0x1000 /* MEM_COMMIT */,
+		});
 	}
 	memInt.imageBlocks.clear();
 	for (const [k, v] of header.mem.imageBlocks) {

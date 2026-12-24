@@ -438,6 +438,66 @@ test('Resume validation guard allows loaded PE module EIP (even in PAGE_READWRIT
 	const ret4 = await kernel.threads.runThreadCooperative(t4);
 	assert.equal(ret4, 0xc000_0005, 'null-page EIP 0x3c0 must terminate with STATUS_ACCESS_VIOLATION');
 	assert.ok(stderrLines.some((l) => l.includes('eip-null-page')));
+
+	// Case 5: cooperative worker resumed with eip=0xfffffffc (-4) must be refused with 0 insns executed.
+	const w5 = kernel.threads.createThread(codeArea, 0, 0, false);
+	const t5 = kernel.threads.getThreadByTid(w5.tid);
+	t5.contextInitialized = true;
+	t5.savedContext = {
+		...t1.savedContext,
+		regs: new Uint32Array([0xffff_fffc, 0, 0, 0, t5.stackBase, 0, 0, 0]),
+		eip: 0xffff_fffc,
+		fsBase: t5.tebAddr,
+	};
+	const insnsBefore5 = kernel.cpu.instructionCount;
+	const ret5 = await kernel.threads.runThreadCooperative(t5);
+	assert.equal(ret5, 0xc000_0005, 'eip=0xfffffffc must terminate with STATUS_ACCESS_VIOLATION');
+	assert.equal(t5.terminated, true);
+	assert.equal(kernel.cpu.instructionCount, insnsBefore5, 'must execute 0 guest instructions for eip=0xfffffffc');
+
+	// Case 6: cooperative worker resumed with another thread's ESP must be refused with esp-out-of-stack.
+	const w6 = kernel.threads.createThread(codeArea, 0, 0, false);
+	const t6 = kernel.threads.getThreadByTid(w6.tid);
+	t6.contextInitialized = true;
+	t6.savedContext = {
+		...t1.savedContext,
+		regs: new Uint32Array([0, 0, 0, 0, t0.stackBase, 0, 0, 0]),
+		eip: modCode,
+		fsBase: t6.tebAddr,
+	};
+	const insnsBefore6 = kernel.cpu.instructionCount;
+	const ret6 = await kernel.threads.runThreadCooperative(t6);
+	assert.equal(ret6, 0xc000_0005, 'cross-thread ESP must terminate with STATUS_ACCESS_VIOLATION');
+	assert.equal(t6.terminated, true);
+	assert.equal(kernel.cpu.instructionCount, insnsBefore6, 'must execute 0 guest instructions for cross-thread ESP');
+
+	// Case 7: first-entry worker with invalid startAddr=0xfffffffc must be refused before executing,
+	// and a worker throwing mid-slice must still restore the main thread's CPU context in finally.
+	const w7 = kernel.threads.createThread(0xffff_fffc, 0, 0, false);
+	const t7 = kernel.threads.getThreadByTid(w7.tid);
+	const ret7 = await kernel.threads.runThreadCooperative(t7);
+	assert.equal(ret7, 0xc000_0005, 'invalid startAddr=0xfffffffc must be refused on first entry');
+	assert.equal(t7.terminated, true);
+
+	const mainEspBefore = kernel.cpu.esp >>> 0;
+	const mainEipBefore = kernel.cpu.eip >>> 0;
+	const crashCode = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
+	// mov eax, 0x3c0; jmp eax (triggers GuestMemoryError on page 0 inside worker)
+	kernel.mem.writeU8(crashCode + 0, 0xb8);
+	kernel.mem.writeU32(crashCode + 1, 0x3c0);
+	kernel.mem.writeU8(crashCode + 5, 0xff);
+	kernel.mem.writeU8(crashCode + 6, 0xe0);
+	const w8 = kernel.threads.createThread(crashCode, 0, 0, false);
+	const t8 = kernel.threads.getThreadByTid(w8.tid);
+	let workerErr = null;
+	try {
+		await kernel.threads.runThreadCooperative(t8);
+	} catch (err) {
+		workerErr = err;
+	}
+	assert.ok(workerErr, 'crashing worker must propagate GuestMemoryError');
+	assert.equal(kernel.cpu.esp >>> 0, mainEspBefore, 'main thread ESP must be restored in finally after worker throw');
+	assert.equal(kernel.cpu.eip >>> 0, mainEipBefore, 'main thread EIP must be restored in finally after worker throw');
 	kernel.dispose();
 });
 

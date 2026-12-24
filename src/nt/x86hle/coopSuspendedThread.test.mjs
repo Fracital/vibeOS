@@ -214,7 +214,7 @@ async function createKernelWithMainWaitLoop(callbacks = {}) {
 
 test('Part 1: two cooperative threads parking on waitingForMessage both keep their contexts and later run to completion', async () => {
 	const { kernel, waitMsgThunk } = await createKernelWithMainWaitLoop();
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	const dataArea = kernel.mem.heapAlloc(0x100, true);
 
 	const beforeA = dataArea + 0x00;
@@ -287,7 +287,7 @@ test('Part 2: contextInitialized without savedContext does not deadlock at STILL
 	const { kernel } = await createKernelWithMainWaitLoop({
 		onStderr: (text) => stderrLines.push(text),
 	});
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	// Simple ret 4 stub (should not be executed when savedContext was lost after init)
 	kernel.mem.writeU8(codeArea, 0xc2);
 	kernel.mem.writeU8(codeArea + 1, 0x04);
@@ -316,7 +316,7 @@ test('Part 2: contextInitialized without savedContext does not deadlock at STILL
 test('Part 3: suspended thread is pumped while the main thread enters waitingForMessage in the same frame', async () => {
 	const { kernel, waitMsgThunk } = await createKernelWithMainWaitLoop();
 	const postMsgThunk = kernel.imports.register('user32.dll', 'PostMessageW').thunkAddr >>> 0;
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	const dataArea = kernel.mem.heapAlloc(0x100, true);
 	const beforeAddr = dataArea + 0x00;
 	const afterAddr = dataArea + 0x04;
@@ -384,7 +384,7 @@ test('Part 3: suspended thread is pumped while the main thread enters waitingFor
 
 test('Part 4: snapshot round-trip preserves multiple parked suspendedGuiThreads and resumes them cleanly', async () => {
 	const { kernel, waitMsgThunk } = await createKernelWithMainWaitLoop();
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	const dataArea = kernel.mem.heapAlloc(0x100, true);
 
 	const beforeA = dataArea + 0x00;
@@ -530,7 +530,7 @@ test('Stall reproduction: two threads park on waitingForMessage then main INFINI
 	kernel.loadPe(buildMinimalPe32(new Uint8Array(mainBytes)));
 	kernel.win32.interactiveMode = true;
 
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 
 	// Thread 1: [before1] = 0x11110001; WaitMessage(); SetEvent(hEvent); [after1] = 0x11110002; eax = 0x1001; ret 4
 	const t1Bytes = [];
@@ -635,7 +635,7 @@ test('Commit F INFINITE WaitForSingleObjectEx: main parks without spinning while
 	kernel.loadPe(buildMinimalPe32(new Uint8Array(mainBytes)));
 	kernel.win32.interactiveMode = true;
 
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	// Worker thread: Sleep(25); SetEvent(hEvent); [workerDone]=0x88880001; eax=0x42; ret 4
 	const wBytes = [];
 	wBytes.push(0x6a, 25); // push 25
@@ -750,7 +750,7 @@ test('Qt QWaitCondition pattern: main unlocks mutex and waits INFINITE on manual
 	kernel.loadPe(buildMinimalPe32(new Uint8Array(mainBytes)));
 	kernel.win32.interactiveMode = true;
 
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	// Worker thread (models QQmlTypeLoaderThread):
 	//   Sleep(20)
 	//   WaitForSingleObject(hMutex, INFINITE)
@@ -873,7 +873,7 @@ test('Two-thread mutex handoff across QWaitCondition-style wait: mutex changes h
 	kernel.loadPe(buildMinimalPe32(new Uint8Array(mainBytes)));
 	kernel.win32.interactiveMode = true;
 
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 
 	// Thread A: acquires hMutex, increments [stageAddr], signals hEvA, releases hMutex, exits 0xa1
 	const aBytes = [];
@@ -1003,7 +1003,7 @@ test('Manual-reset event: signal before waiter arrives wakes both waiters immedi
 	kernel.loadPe(buildMinimalPe32(new Uint8Array(mainBytes)));
 	kernel.win32.interactiveMode = true;
 
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	// Second waiter on the same pre-signaled manual-reset event hEvPre:
 	const emitWaiter = (addr, outPtr, exitCode) => {
 		const b = [];

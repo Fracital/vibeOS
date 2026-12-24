@@ -135,7 +135,7 @@ test('Test 1: cooperative worker parked with INFINITE stays parked across 500 ms
 	const hNever = kernel.threads.createEvent(true, false, null);
 	const hOther = kernel.threads.createEvent(true, false, null);
 
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	kernel.mem.writeU8(codeArea, 0xc2);
 	kernel.mem.writeU8(codeArea + 1, 0x04);
 	kernel.mem.writeU8(codeArea + 2, 0x00);
@@ -168,7 +168,7 @@ test('Test 2: cooperative worker waiting with finite dwMilliseconds is released 
 	const waitSingleExThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObjectEx').thunkAddr >>> 0;
 	const hEv = kernel.threads.createEvent(true, false, null);
 
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	const dataArea = kernel.mem.heapAlloc(0x40, true);
 	const outRet = dataArea + 0x00;
 	const pushU32 = (a, v) => a.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
@@ -216,7 +216,7 @@ test('Test 3 & 4: cooperative worker waiting with INFINITE wakes with WAIT_OBJEC
 	const waitSingleExThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObjectEx').thunkAddr >>> 0;
 	const hEv = kernel.threads.createEvent(true, false, null);
 
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	const dataArea = kernel.mem.heapAlloc(0x40, true);
 	const outRet = dataArea + 0x00;
 	const pushU32 = (a, v) => a.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);

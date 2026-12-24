@@ -224,6 +224,15 @@ export class GuestMemory {
 			this.view = new DataView(this.wasmMemory.buffer);
 		}
 		this.initKUserSharedData();
+		// Map page 0 (0x0000_0000..0x0000_0fff) as a readable/writable data page that is
+		// never executable so guest null-pointer data writes behave cleanly while any
+		// instruction fetch on page 0 faults instead of executing arbitrary data bytes.
+		this.virtualBlocks.set(0, {
+			base: 0,
+			size: PAGE_SIZE,
+			protect: PAGE_READWRITE,
+			state: MEM_COMMIT,
+		});
 	}
 
 	private initKUserSharedData(): void {
@@ -1045,6 +1054,15 @@ export class GuestMemory {
 		return this.findContainingVirtualBlock(u, 1) ?? undefined;
 	}
 
+	isExecutableAddress(addr: number): boolean {
+		const u = addr >>> 0;
+		if (u < PAGE_SIZE) return false;
+		if (!this.isMapped(u, 1)) return false;
+		const blk = this.findContainingVirtualBlock(u, 1);
+		if (blk && (blk.protect & 0xf0) === 0) return false;
+		return true;
+	}
+
 	virtualAlloc(preferredAddr: number, size: number, allocType = MEM_COMMIT | MEM_RESERVE, protect = PAGE_READWRITE): number {
 		const reqAddr = preferredAddr >>> 0;
 		const reqSize = Math.max(1, size >>> 0);
@@ -1142,7 +1160,7 @@ export class GuestMemory {
 
 	virtualFree(addr: number, size = 0, freeType = MEM_RELEASE): boolean {
 		const reqAddr = addr >>> 0;
-		if (reqAddr === 0) return false;
+		if (reqAddr < PAGE_SIZE) return false;
 		if ((freeType & MEM_DECOMMIT) !== 0) {
 			const pageBase = reqAddr & ~(PAGE_SIZE - 1);
 			const blk = this.findContainingVirtualBlock(pageBase, PAGE_SIZE);
