@@ -61,7 +61,10 @@ const reportFailures = (dir, report) => {
 		const path = relative(dir, resolve(file.path)).split(sep).join('/');
 		const how = file.protection == null ? `${file.status}${file.skip ? ': ' + file.skip : ''}` : `${file.protection}${file.fallback ? ': ' + file.fallback : ''}`;
 		if(file.protection == null){
-			if(file.status === 'skipped' && file.skip === 'already obfuscated')failures.push(`${path}: ${how}, not obfuscated by this run`);
+			// dist/vibestudio-runtime/ is built separately by tooling/vibestudio/build-runtime.mjs
+			// and is not wiped by astro build, so a second verify.sh build sees it already obfuscated;
+			// vmInventory and runGate still verify every script inside it.
+			if(file.status === 'skipped' && file.skip === 'already obfuscated' && !path.startsWith('vibestudio-runtime/'))failures.push(`${path}: ${how}, not obfuscated by this run`);
 		}else if(file.protection.startsWith('vm')){
 			failures.push(`${path}: ${how}, bytecode VM is disabled`);
 		}

@@ -27,7 +27,7 @@
 //    --strict fails on them too.
 import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sha256 } from './immutable-assets.mjs';
@@ -43,6 +43,21 @@ const configFiles = new Set(['_headers', '_redirects', '_routes.json', '_worker.
 const jsExtension = /\.(?:js|mjs|cjs)$/;
 const base64Chars = /^[A-Za-z0-9+/=_-]+$/;
 const contextWindow = 160;
+// Pure ES module re-export barrel chunks emitted into vibestudio-runtime/chunks/*.js
+// (for example `export { t as BoxRef } from "./host-<hash>.js";`) have no executable
+// code, local bindings, or non-specifier strings, so `estrogen --no-vm` leaves them
+// unchanged without a header. Match the directory rule (surviving content-hash renames)
+// and verify the file contains only ES module re-export statements.
+const pureReexportChunkPattern = /^vibestudio-runtime\/chunks\/[^/]+\.js$/;
+const pureReexportStmt = /^export\s+(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{\s*[A-Za-z_$][\w$]*(?:\s+as\s+[A-Za-z_$][\w$]*)?(?:\s*,\s*[A-Za-z_$][\w$]*(?:\s+as\s+[A-Za-z_$][\w$]*)?)*\s*,?\s*\})\s+from\s+(?:"[^"\r\n\\]+"|'[^'\r\n\\]+')\s*;?$/;
+
+const isPureReexportShim = (path, code) => {
+	if(!pureReexportChunkPattern.test(path))return false;
+	const stripped = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').trim();
+	if(!stripped)return false;
+	const stmts = stripped.split(/;\s*/).map((s) => s.trim()).filter(Boolean);
+	return stmts.length > 0 && stmts.every((stmt) => pureReexportStmt.test(stmt));
+};
 
 // ESTROGEN_BINARY (or ESTROGEN_BIN) points at another estrogen build, for
 // testing a release candidate without changing the npm dependency
@@ -119,6 +134,8 @@ export const vmInventory = async (dir, exempt, verbatim = []) => {
 				else failures.push(`${path}: a copy of ${original} with other bytes`);
 			}else if(pool || protectedNoStrings){
 				inventory.literals.push(path);
+			}else if(isPureReexportShim(path, code)){
+				inventory.verbatim.push(path);
 			}else if(vm){
 				inventory.vm.push(path);
 				failures.push(`${path}: bytecode VM chunk (VM is disabled; use literal pool)`);
@@ -273,7 +290,7 @@ const runCheck = (dir, canaryPath, configPath, version, verbatim = []) => {
 		if(!match)continue;
 		const [, status, path] = match;
 		const name = relative(dir, resolve(path)).split(sep).join('/');
-		if(status !== 'skipped' && keptAsIs.has(name)){
+		if(status !== 'skipped' && (keptAsIs.has(name) || (pureReexportChunkPattern.test(name) && existsSync(resolve(dir, name)) && isPureReexportShim(name, readFileSync(resolve(dir, name), 'utf8'))))){
 			keptUnchanged = true;
 			continue;
 		}

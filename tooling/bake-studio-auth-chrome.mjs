@@ -333,7 +333,7 @@ async function main() {
 		let lastTransitionSec = null;
 		let firstModelPopulatedSec = null;
 		let fbAtStartPage = null;
-		const MAX_SEC = 540;
+		const MAX_SEC = 780;
 
 		while ((Date.now() - tStart) / 1000 < MAX_SEC) {
 			await sleep(5000);
@@ -348,12 +348,22 @@ async function main() {
 						const gl = typeof d.getWebGL2Stats === 'function' ? d.getWebGL2Stats() : null;
 						const wt = typeof d.getWindowTree === 'function' ? d.getWindowTree() : null;
 						const visWins = [];
+						const allWins = [];
 						const walkWins = (nodes, ox, oy) => {
 							for (const w of nodes || []) {
-								if (!w.visible) continue;
 								const r = w.rect || { left: 0, top: 0, right: 0, bottom: 0 };
 								const absRect = { left: ox + r.left, top: oy + r.top, right: ox + r.right, bottom: oy + r.bottom };
-								visWins.push({ hwnd: w.hwnd, text: w.text, rect: absRect });
+								allWins.push({
+									hwnd: '0x' + (w.hwnd >>> 0).toString(16),
+									cls: w.className || '',
+									text: w.text || '',
+									vis: Boolean(w.visible),
+									w: Math.max(0, r.right - r.left),
+									h: Math.max(0, r.bottom - r.top),
+								});
+								if (w.visible) {
+									visWins.push({ hwnd: w.hwnd, cls: w.className || '', text: w.text, rect: absRect });
+								}
 								if (w.children && w.children.length > 0) walkWins(w.children, absRect.left, absRect.top);
 							}
 						};
@@ -402,6 +412,7 @@ async function main() {
 							bs,
 							gl,
 							visWins,
+							allWins,
 						};
 					})()`,
 					returnByValue: true,
@@ -434,14 +445,18 @@ async function main() {
 			if (st.retriggerFired && (!lastTransitionSec || elapsed > lastTransitionSec)) {
 				lastTransitionSec = Math.round(elapsed * 10) / 10;
 			}
-			const loginWin = st.visWins.find((w) => w.hwnd === 0x10078);
+			const loginWin = st.visWins.find((w) => {
+				const rw = w.rect ? w.rect.right - w.rect.left : 0;
+				const rh = w.rect ? w.rect.bottom - w.rect.top : 0;
+				return rw >= 460 && rw <= 500 && rh >= 160 && rh <= 190 && /Roblox Studio/i.test(w.text || '');
+			});
 			if (loginWin && !seenGuid && loginAttempts < LOGIN_OFFSETS.length) {
 				const r = loginWin.rect || { left: 480, top: 379, right: 960, bottom: 552 };
 				const [ox, oy] = LOGIN_OFFSETS[loginAttempts];
 				const fx = r.left + 20, fy = r.top + 20;
 				const cx = r.left + ox, cy = r.top + oy;
 				loginAttempts++;
-				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] attempt #${loginAttempts}: 0x10078 rect=(${r.left},${r.top},${r.right - r.left}x${r.bottom - r.top}), focus (${fx},${fy}) then click (${cx},${cy})`);
+				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] attempt #${loginAttempts}: 0x${loginWin.hwnd.toString(16)} rect=(${r.left},${r.top},${r.right - r.left}x${r.bottom - r.top}), focus (${fx},${fy}) then click (${cx},${cy})`);
 				await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fx, y: fy });
 				await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: fx, y: fy, button: 'left', clickCount: 1 });
 				await sleep(60);
@@ -459,8 +474,12 @@ async function main() {
 			const qDelta = qLen - prevQLen;
 			prevQLen = qLen;
 			console.log(
-				`[chrome-bake ${elapsed.toFixed(0)}s] stage=${st.stage} insns=${bs.instructionCount || 0} guiEip=0x${(bs.guiEip || 0).toString(16)} gfxMode=${bs.cachedGfxMode} fb=${st.fbUpdates} qLen=${qLen} qDelta=${Number.isFinite(qDelta) ? qDelta : 0} wins=${st.visWins.length} guid=${st.hasGuid} preloaded=${st.hasPluginsPreloaded} startPage=${st.hasShowStartPage} patchErr=${st.hasPatchErr} locErr=${st.hasLocErr} load=${os.loadavg()[0].toFixed(2)}`,
+				`[chrome-bake ${elapsed.toFixed(0)}s] stage=${st.stage} insns=${bs.instructionCount || 0} guiEip=0x${(bs.guiEip || 0).toString(16)} gfxMode=${bs.cachedGfxMode} fb=${st.fbUpdates} qLen=${qLen} qDelta=${Number.isFinite(qDelta) ? qDelta : 0} wins=${st.visWins.length}/${(st.allWins || []).length} glInit=${st.gl?.glContextInitCalls ?? st.gl?.contextInitCalls ?? 0} guid=${st.hasGuid} preloaded=${st.hasPluginsPreloaded} startPage=${st.hasShowStartPage} patchErr=${st.hasPatchErr} locErr=${st.hasLocErr} load=${os.loadavg()[0].toFixed(2)}`,
 			);
+			if (st.allWins && st.allWins.length !== (globalThis.__lastAllWinsCount || 0)) {
+				globalThis.__lastAllWinsCount = st.allWins.length;
+				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] allWins=${JSON.stringify(st.allWins)}`);
+			}
 			if (bs.exited) {
 				console.log('[chrome-bake] guestLogs tail:', JSON.stringify(st.lastLogs || [], null, 2));
 				throw new Error(`Guest exited early with exitCode=${bs.exitCode} at insns=${bs.instructionCount} guiEip=0x${(bs.guiEip || 0).toString(16)}`);
@@ -468,12 +487,14 @@ async function main() {
 			if (st.stage === 'error') {
 				throw new Error(`Runtime stage=error at ${elapsed.toFixed(0)}s: ${st.error || 'unknown'}`);
 			}
-			if (seenShowStartPage && seenPreloaded && !guiInCond && bs.cachedGfxMode !== 9 && qDelta <= 50 && (st.fbUpdates > 60 || snapArg === 'auth')) {
+			if (seenShowStartPage && (seenPreloaded || snapArg === 'menu') && !guiInCond && bs.cachedGfxMode !== 9 && qDelta <= 50 && (st.fbUpdates > 60 || snapArg === 'auth')) {
 				const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 20000);
 				const pngBuf = Buffer.from(shot.data, 'base64');
 				const pngPath = path.join(ARTIFACTS_DIR, 'chrome-bake-startpage.png');
 				fs.writeFileSync(pngPath, pngBuf);
-				const qvWin = st.visWins.find((w) => w.hwnd === 0x10074);
+				const qvWin =
+					st.visWins.find((w) => /OwnDC/i.test(w.cls || '') && w.rect && (w.rect.right - w.rect.left) >= 800) ||
+					st.visWins.find((w) => w.hwnd === 0x10074);
 				const qvW = qvWin && qvWin.rect ? Math.max(1, qvWin.rect.right - qvWin.rect.left) : 0;
 				const qvH = qvWin && qvWin.rect ? Math.max(1, qvWin.rect.bottom - qvWin.rect.top) : 0;
 				const cardRegion = qvWin && qvWin.rect
