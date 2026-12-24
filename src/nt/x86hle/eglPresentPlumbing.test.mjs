@@ -777,7 +777,7 @@ test('main-thread INFINITE wait on a never-signaled handle parks without spinnin
 	assert.equal(kernel.cpu.regs[0] >>> 0, 0x0000_0102, 'hasSuspendedGuiThread path must not stall forever');
 });
 
-test('cooperative worker INFINITE wait on a never-signaled handle yields without spinning, logs per-TID, returns WAIT_TIMEOUT within deadline, and wakes immediately on SetEvent', async () => {
+test('cooperative worker INFINITE wait never spuriously times out, finite wait honors dwMilliseconds, and SetEvent releases without ResetEvent', async () => {
 	const ntKernel = new NtKernel();
 	const stderrLines = [];
 	const kernel = new X86HleKernel({
@@ -789,12 +789,12 @@ test('cooperative worker INFINITE wait on a never-signaled handle yields without
 		},
 	});
 
-	kernel.win32.mainInfiniteWaitTimeoutMs = 80;
-	const evNamePtr = kernel.mem.allocStaticStringW('CoopWorkerStuckEvent');
+	// Short main-thread safety timeout (50 ms): cooperative workers must IGNORE it.
+	kernel.win32.mainInfiniteWaitTimeoutMs = 50;
+	const evNamePtr = kernel.mem.allocStaticStringW('CoopWorkerIdleEvent');
 	const hEvent = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, evNamePtr]);
 	assert.notEqual(hEvent, 0);
 
-	// Create a cooperative worker TID distinct from main TID so per-TID tracking is exercised.
 	const workerTidOut = kernel.mem.heapAlloc(4, true);
 	const workerProc = 0x0040_2200;
 	kernel.mem.writeBytes(workerProc, new Uint8Array([0x31, 0xc0, 0xc2, 0x04, 0x00]));
@@ -816,7 +816,7 @@ test('cooperative worker INFINITE wait on a never-signaled handle yields without
 	const workerThread = kernel.win32.threads.getThreadByTid(workerTid);
 	assert.ok(workerThread);
 	const origTid = kernel.win32.threads.getCurrentTid();
-	const runWorkerWfso = async () => {
+	const runWorkerWfso = async (handle, timeoutMs) => {
 		kernel.win32.inCooperativeThread = true;
 		kernel.win32.yieldCooperativeThread = false;
 		workerThread.running = true;
@@ -824,8 +824,8 @@ test('cooperative worker INFINITE wait on a never-signaled handle yields without
 		kernel.cpu.eip = wfsoThunk;
 		kernel.cpu.regs[4] = sp;
 		kernel.mem.writeU32(sp, retAddr);
-		kernel.mem.writeU32(sp + 4, hEvent >>> 0);
-		kernel.mem.writeU32(sp + 8, 0xffff_ffff); // INFINITE
+		kernel.mem.writeU32(sp + 4, handle >>> 0);
+		kernel.mem.writeU32(sp + 8, timeoutMs >>> 0);
 		try {
 			await kernel.win32.dispatch(kernel.cpu, wfsoThunk);
 			return {
@@ -839,53 +839,60 @@ test('cooperative worker INFINITE wait on a never-signaled handle yields without
 		}
 	};
 
+	// 1. INFINITE wait on a never-signaled event must stay parked well past mainInfiniteWaitTimeoutMs (50 ms).
 	const insnsBefore = kernel.cpu.instructionCount;
 	let yieldedCount = 0;
-	let lastRet = -1;
 	const t0 = Date.now();
-	while (Date.now() - t0 < 500) {
-		const r = await runWorkerWfso();
-		if (r.yielded) {
-			yieldedCount += 1;
-			await new Promise((res) => setTimeout(res, 15));
-			continue;
-		}
-		lastRet = r.ret;
-		break;
+	while (Date.now() - t0 < 120) {
+		const r = await runWorkerWfso(hEvent, 0xffff_ffff);
+		assert.equal(r.yielded, true, 'cooperative worker INFINITE wait must never spuriously time out');
+		yieldedCount += 1;
+		await new Promise((res) => setTimeout(res, 15));
 	}
-	const insnsSpent = kernel.cpu.instructionCount - insnsBefore;
-
-	assert.ok(yieldedCount >= 1, `expected cooperative worker to yield before deadline, got ${yieldedCount}`);
-	assert.equal(lastRet, 0x0000_0102, 'cooperative worker INFINITE wait must return WAIT_TIMEOUT after deadline');
-	assert.equal(insnsSpent, 0, `expected 0 guest spin instructions during worker wait, got ${insnsSpent}`);
-	assert.ok(
-		stderrLines.some(
-			(l) =>
-				l.includes('[win32-wait]') &&
-				l.includes('timeout') &&
-				l.includes(`tid=0x${workerTid.toString(16)}`) &&
-				l.toLowerCase().includes('coopworkerstuckevent'),
-		),
-		`expected per-TID unsignaled handle log for worker 0x${workerTid.toString(16)}, got: ${JSON.stringify(stderrLines)}`,
+	assert.ok(yieldedCount >= 4);
+	assert.equal(kernel.cpu.instructionCount - insnsBefore, 0, 'zero spin during worker INFINITE wait');
+	assert.equal(
+		stderrLines.some((l) => l.includes('[win32-wait]') && l.includes(`tid=0x${workerTid.toString(16)}`)),
+		false,
+		'cooperative worker must never trigger main-thread safety-net timeout',
 	);
 
-	// Signal check: while worker is parked on hEvent, SetEvent makes the next poll return WAIT_OBJECT_0 immediately.
-	const rParked = await runWorkerWfso();
-	assert.equal(rParked.yielded, true, 'worker must yield while event is unsignaled');
+	// 2. INFINITE wait is released ONLY by SetEvent -> WAIT_OBJECT_0 immediately, with zero ResetEvent calls.
 	await callWin32Api(kernel, 'kernel32.dll', 'SetEvent', [hEvent]);
 	assert.ok(
 		stderrLines.some(
 			(l) =>
 				l.includes('[win32-event] SetEvent') &&
-				l.includes('kind=event') &&
 				l.includes('signaled=true') &&
 				l.includes(`0x${workerTid.toString(16)}`),
 		),
 		`expected SetEvent diagnostic with parked worker TID, got: ${JSON.stringify(stderrLines)}`,
 	);
-	const rWoken = await runWorkerWfso();
+	const rWoken = await runWorkerWfso(hEvent, 0xffff_ffff);
 	assert.equal(rWoken.yielded, false, 'signaled event must resume worker immediately');
 	assert.equal(rWoken.ret, 0, 'signaled event must return WAIT_OBJECT_0');
+	assert.equal(
+		stderrLines.some((l) => l.includes('[win32-event] ResetEvent')),
+		false,
+		'waking a cooperative worker via SetEvent must not trigger ResetEvent',
+	);
+
+	// 3. Finite dwMilliseconds wait on an unsignaled event returns WAIT_TIMEOUT when its own deadline expires.
+	const hFiniteEvent = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, 0]);
+	let finiteRet = -1;
+	const tFin = Date.now();
+	while (Date.now() - tFin < 300) {
+		const r = await runWorkerWfso(hFiniteEvent, 45);
+		if (r.yielded) {
+			await new Promise((res) => setTimeout(res, 15));
+			continue;
+		}
+		finiteRet = r.ret;
+		break;
+	}
+	assert.equal(finiteRet, 0x0000_0102, 'cooperative worker finite wait must return WAIT_TIMEOUT at its own dwMilliseconds');
+
+	// Verify ResetEvent diagnostic still logs when guest explicitly calls ResetEvent.
 	await callWin32Api(kernel, 'kernel32.dll', 'ResetEvent', [hEvent]);
 	assert.ok(
 		stderrLines.some(
