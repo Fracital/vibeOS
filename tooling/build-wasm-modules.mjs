@@ -112,6 +112,11 @@ const modules = [
 		checkMissingTool: checkRustWasmTarget,
 	},
 	{
+		name: 'vibe-surface.wasm',
+		script: 'tooling/build-vibe-surface-wasm.sh',
+		checkMissingTool: checkRustWasmTarget,
+	},
+	{
 		name: 'vibe-gfx.wasm',
 		script: 'tooling/build-vibe-gfx-wasm.sh',
 		checkMissingTool: checkRustWasmTarget,

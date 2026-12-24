@@ -1,0 +1,14 @@
+[package]
+name = "vibe-hle-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "wasm32-unknown-unknown x86-32 PE32 HLE execution engine (vibe-cpu + WASM-owned guest RAM + fast in-WASM Win32/CRT HLE + WASM-owned RGBA8888 framebuffer egress)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vibe-cpu = { path = "../vibe-cpu" }
+vibe-surface-wasm = { path = "../vibe-surface-wasm" }
