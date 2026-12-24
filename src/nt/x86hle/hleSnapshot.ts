@@ -1951,6 +1951,16 @@ function restorePostMemoryState(
 		const key = `${hydrated.kind}:${canonicalHandle}:${futexSlot}`;
 		let shared = syncByKey.get(key);
 		if (!shared) {
+			if (hydrated.kind === 'event' && futexSlot >= 0 && futexSlot < kernel.threads.futex.length) {
+				const rawSignaled = (hydrated as { signaled?: unknown }).signaled;
+				if (typeof rawSignaled === 'boolean') {
+					if (rawSignaled && kernel.threads.futex[futexSlot] !== 1) {
+						kernel.threads.futex[futexSlot] = 1;
+					}
+				} else {
+					(hydrated as { signaled: boolean }).signaled = kernel.threads.futex[futexSlot] === 1;
+				}
+			}
 			shared = hydrated;
 			syncByKey.set(key, shared);
 		}

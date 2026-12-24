@@ -342,6 +342,7 @@ interface ManagedEvent {
 	handle: number;
 	name: string | null;
 	manualReset: boolean;
+	signaled: boolean;
 	futexSlot: number;
 }
 
@@ -398,6 +399,7 @@ export interface Win32ThreadManagerOptions {
 	maxPoolWorkers?: number;
 	workerFactory?: WorkerFactory;
 	cooperativeRunner?: CooperativeThreadRunner;
+	onDiagnostic?: (line: string) => void;
 }
 
 interface PooledWorker {
@@ -429,6 +431,7 @@ export class Win32ThreadManager {
 	private readonly namedMutexes = new Map<string, number>();
 
 	private cooperativeRunner?: CooperativeThreadRunner;
+	private onDiagnostic?: (line: string) => void;
 	private timerHooks: GuestTimerHooks | null = null;
 	private readonly workerScriptUrl?: string;
 	private readonly maxPoolWorkers: number;
@@ -443,6 +446,7 @@ export class Win32ThreadManager {
 		this.nextTid = this.mainTid + 4;
 		this.maxSyncSlots = options.maxSyncSlots ?? 1024;
 		this.cooperativeRunner = options.cooperativeRunner;
+		this.onDiagnostic = options.onDiagnostic;
 		this.workerScriptUrl = options.workerScriptUrl;
 		this.maxPoolWorkers = options.maxPoolWorkers ?? 4;
 		this.workerFactory = options.workerFactory;
@@ -970,6 +974,34 @@ export class Win32ThreadManager {
 		};
 	}
 
+	setDiagnosticSink(sink: ((line: string) => void) | null): void {
+		this.onDiagnostic = sink ?? undefined;
+	}
+
+	getParkedTidsForHandle(handle: number): number[] {
+		const h = handle >>> 0;
+		const out: number[] = [];
+		for (const t of this.threadsByHandle.values()) {
+			if (t.terminated) continue;
+			if (t.waitBlockedHandle === h || (t.waitBlockedHandles && t.waitBlockedHandles.includes(h))) {
+				out.push(t.tid >>> 0);
+			}
+		}
+		return out;
+	}
+
+	private emitEventDiagnostic(
+		op: 'SetEvent' | 'ResetEvent',
+		obj: ManagedEvent,
+		signaled: boolean,
+	): void {
+		const parked = obj.manualReset ? this.getParkedTidsForHandle(obj.handle) : [];
+		const parkedStr = parked.map((tid) => `0x${tid.toString(16)}`).join(',');
+		const line = `[win32-event] ${op} handle=0x${(obj.handle >>> 0).toString(16).padStart(8, '0')} kind=${obj.manualReset ? 'manual-reset' : 'auto-reset'} signaled=${signaled} parkedTids=[${parkedStr}] callerTid=0x${(this.currentTid >>> 0).toString(16)}`;
+		console.warn(line);
+		this.onDiagnostic?.(line + '\n');
+	}
+
 	createEvent(manualReset: boolean, initialState: boolean, name?: string | null): number {
 		const normName = name && name.length > 0 ? name.toLowerCase() : null;
 		if (normName && this.namedEvents.has(normName)) {
@@ -982,6 +1014,7 @@ export class Win32ThreadManager {
 			handle,
 			name: normName,
 			manualReset,
+			signaled: Boolean(initialState),
 			futexSlot,
 		};
 		this.syncObjects.set(handle, ev);
@@ -999,7 +1032,9 @@ export class Win32ThreadManager {
 	setEvent(handle: number): boolean {
 		const obj = this.syncObjects.get(handle >>> 0);
 		if (!obj || obj.kind !== 'event') return false;
+		obj.signaled = true;
 		this.futexStore(obj.futexSlot, 1);
+		this.emitEventDiagnostic('SetEvent', obj, true);
 		this.futexNotify(obj.futexSlot, obj.manualReset ? 0x7fff_ffff : 1);
 		this.wakeCooperativeThreads();
 		return true;
@@ -1008,7 +1043,9 @@ export class Win32ThreadManager {
 	resetEvent(handle: number): boolean {
 		const obj = this.syncObjects.get(handle >>> 0);
 		if (!obj || obj.kind !== 'event') return false;
+		obj.signaled = false;
 		this.futexStore(obj.futexSlot, 0);
+		this.emitEventDiagnostic('ResetEvent', obj, false);
 		return true;
 	}
 
@@ -1173,9 +1210,15 @@ export class Win32ThreadManager {
 		if (obj.kind === 'event') {
 			const tryAcquireEvent = (): boolean => {
 				if (obj.manualReset) {
-					return this.futexLoad(obj.futexSlot) === 1;
+					const isSet = this.futexLoad(obj.futexSlot) === 1 || obj.signaled === true;
+					if (isSet && !obj.signaled) obj.signaled = true;
+					return isSet;
 				}
-				return this.futexCompareExchange(obj.futexSlot, 1, 0) === 1;
+				if (this.futexCompareExchange(obj.futexSlot, 1, 0) === 1) {
+					obj.signaled = false;
+					return true;
+				}
+				return false;
 			};
 
 			if (tryAcquireEvent()) return WAIT_OBJECT_0;
@@ -1313,7 +1356,7 @@ export class Win32ThreadManager {
 			const obj = this.syncObjects.get(h);
 			if (!obj) return 'failed';
 			if (obj.kind === 'event') {
-				if (this.futexLoad(obj.futexSlot) !== 1) return 'timeout';
+				if (this.futexLoad(obj.futexSlot) !== 1 && !(obj.manualReset && obj.signaled)) return 'timeout';
 			} else if (obj.kind === 'semaphore') {
 				if (obj.count <= 0) return 'timeout';
 			} else {
@@ -1326,7 +1369,10 @@ export class Win32ThreadManager {
 			const obj = this.syncObjects.get(h);
 			if (!obj) continue;
 			if (obj.kind === 'event') {
-				if (!obj.manualReset) this.futexStore(obj.futexSlot, 0);
+				if (!obj.manualReset) {
+					obj.signaled = false;
+					this.futexStore(obj.futexSlot, 0);
+				}
 			} else if (obj.kind === 'semaphore') {
 				if (obj.count > 0) {
 					obj.count--;

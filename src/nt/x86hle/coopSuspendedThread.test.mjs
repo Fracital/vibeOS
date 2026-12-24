@@ -940,3 +940,172 @@ test('Two-thread mutex handoff across QWaitCondition-style wait: mutex changes h
 	console.log(`[mutex-handoff] insnsSpent=${insnsSpent} frames=${frames} stage=${kernel.mem.readU32(stageAddr)}`);
 	kernel.dispose();
 });
+
+test('Manual-reset event: signal before waiter arrives wakes both waiters immediately with zero spin, and park-then-signal wakes on next poll', async () => {
+	const diagLines = [];
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\manual-reset-event.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+	});
+	kernel.threads.setDiagnosticSink((line) => diagLines.push(line));
+
+	const waitSingleExThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObjectEx').thunkAddr >>> 0;
+	const setEventThunk = kernel.imports.register('kernel32.dll', 'SetEvent').thunkAddr >>> 0;
+	const resetEventThunk = kernel.imports.register('kernel32.dll', 'ResetEvent').thunkAddr >>> 0;
+
+	const hEvPre = kernel.threads.createEvent(true, false, null);
+	const hEvPost = kernel.threads.createEvent(true, false, null);
+
+	// Order A: SetEvent fires BEFORE either waiter arrives.
+	assert.equal(kernel.threads.setEvent(hEvPre), true);
+	const dataArea = kernel.mem.heapAlloc(0x100, true);
+	const w1Ret = dataArea + 0x00;
+	const w2Ret = dataArea + 0x04;
+	const mainRet = dataArea + 0x08;
+	const mainPostRet = dataArea + 0x0c;
+	const mainDone = dataArea + 0x10;
+
+	const pushU32 = (arr, v) =>
+		arr.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+
+	// Main thread:
+	//   1) WaitForSingleObjectEx(hEvPre, INFINITE, FALSE) -> must return 0 immediately (signal-before-waiter)
+	//   2) WaitForSingleObjectEx(hEvPost, INFINITE, FALSE) -> parks first, then woken by SetEvent(hEvPost)
+	//   3) ResetEvent(hEvPre)
+	//   4) [mainDone] = 0xfeedface; hlt
+	const mainBytes = [];
+	mainBytes.push(0x6a, 0x00);
+	mainBytes.push(0x68); pushU32(mainBytes, 0xffff_ffff);
+	mainBytes.push(0x68); pushU32(mainBytes, hEvPre >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, waitSingleExThunk);
+	mainBytes.push(0xff, 0xd0);
+	mainBytes.push(0xa3); pushU32(mainBytes, mainRet);
+
+	mainBytes.push(0x6a, 0x00);
+	mainBytes.push(0x68); pushU32(mainBytes, 0xffff_ffff);
+	mainBytes.push(0x68); pushU32(mainBytes, hEvPost >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, waitSingleExThunk);
+	mainBytes.push(0xff, 0xd0);
+	mainBytes.push(0xa3); pushU32(mainBytes, mainPostRet);
+
+	mainBytes.push(0x68); pushU32(mainBytes, hEvPre >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, resetEventThunk);
+	mainBytes.push(0xff, 0xd0);
+	mainBytes.push(0xc7, 0x05); pushU32(mainBytes, mainDone); pushU32(mainBytes, 0xfeed_face);
+	mainBytes.push(0xf4);
+
+	kernel.loadPe(buildMinimalPe32(new Uint8Array(mainBytes)));
+	kernel.win32.interactiveMode = true;
+
+	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	// Second waiter on the same pre-signaled manual-reset event hEvPre:
+	const emitWaiter = (addr, outPtr, exitCode) => {
+		const b = [];
+		b.push(0x6a, 0x00);
+		b.push(0x68); pushU32(b, 0xffff_ffff);
+		b.push(0x68); pushU32(b, hEvPre >>> 0);
+		b.push(0xb8); pushU32(b, waitSingleExThunk);
+		b.push(0xff, 0xd0);
+		b.push(0xa3); pushU32(b, outPtr);
+		b.push(0xb8); pushU32(b, exitCode);
+		b.push(0xc2, 0x04, 0x00);
+		for (let i = 0; i < b.length; i++) kernel.mem.writeU8(addr + i, b[i]);
+		return addr >>> 0;
+	};
+	const t1 = kernel.threads.createThread(emitWaiter(codeArea, w1Ret, 0xc1), 0, 0, false);
+	const t2 = kernel.threads.createThread(emitWaiter(codeArea + 0x80, w2Ret, 0xc2), 0, 0, false);
+	// Third cooperative thread parked on hEvPost so hasCoopThreads is true when main parks on hEvPost.
+	const w3Ret = dataArea + 0x14;
+	const b3 = [];
+	b3.push(0x6a, 0x00);
+	b3.push(0x68); pushU32(b3, 0xffff_ffff);
+	b3.push(0x68); pushU32(b3, hEvPost >>> 0);
+	b3.push(0xb8); pushU32(b3, waitSingleExThunk);
+	b3.push(0xff, 0xd0);
+	b3.push(0xa3); pushU32(b3, w3Ret);
+	b3.push(0xb8); pushU32(b3, 0xc3);
+	b3.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < b3.length; i++) kernel.mem.writeU8(codeArea + 0x100 + i, b3[i]);
+	const t3 = kernel.threads.createThread(codeArea + 0x100, 0, 0, false);
+
+	// Frame 1: both t1 and t2 AND main must observe hEvPre signaled immediately without consuming it,
+	// then t3 and main park on hEvPost (unsignaled).
+	await kernel.runFrame(50_000, 50);
+	const insnsAfterPreAndPark = kernel.cpu.instructionCount;
+
+	assert.equal(kernel.mem.readU32(w1Ret), 0, 'waiter 1 must observe pre-signaled manual-reset event');
+	assert.equal(kernel.mem.readU32(w2Ret), 0, 'waiter 2 must also observe manual-reset event still signaled');
+	assert.equal(kernel.mem.readU32(mainRet), 0, 'main must observe pre-signaled manual-reset event');
+	assert.equal(kernel.threads.getExitCodeThread(t1.handle).exitCode, 0xc1);
+	assert.equal(kernel.threads.getExitCodeThread(t2.handle).exitCode, 0xc2);
+	assert.equal(kernel.mem.readU32(mainDone), 0, 'main must now be parked on unsignaled hEvPost');
+
+	// Order B: waiter parked first, now SetEvent(hEvPost) fires -> both t3 and main wake on the next poll.
+	assert.equal(kernel.threads.setEvent(hEvPost), true);
+	await kernel.runFrame(50_000, 50);
+	const insnsAfterPostWake = kernel.cpu.instructionCount;
+	const insnsDuringPostWait = insnsAfterPostWake - insnsAfterPreAndPark;
+
+	assert.equal(kernel.mem.readU32(w3Ret), 0, 'parked worker t3 must wake with WAIT_OBJECT_0 after SetEvent');
+	assert.equal(kernel.threads.getExitCodeThread(t3.handle).exitCode, 0xc3);
+	assert.equal(kernel.mem.readU32(mainPostRet), 0, 'parked main must wake with WAIT_OBJECT_0 after SetEvent');
+	assert.equal(kernel.mem.readU32(mainDone), 0xfeed_face);
+	assert.ok(insnsDuringPostWait < 100, `zero spin during post-park wake (spent ${insnsDuringPostWait} insns)`);
+
+	// After ResetEvent(hEvPre), a 0ms poll must return WAIT_TIMEOUT (0x102).
+	const afterResetPoll = await kernel.threads.waitForSingleObject(hEvPre, 0, kernel.threads.mainTid);
+	assert.equal(afterResetPoll, 0x0000_0102, 'ResetEvent must clear manual-reset signaled state');
+
+	// Verify SetEvent and ResetEvent diagnostics were emitted with handle, kind, signaled, and parkedTids.
+	assert.ok(
+		diagLines.some((l) => l.includes('[win32-event] SetEvent') && l.includes('kind=manual-reset') && l.includes('signaled=true') && l.includes('parkedTids=')),
+		'SetEvent diagnostic must be emitted',
+	);
+	assert.ok(
+		diagLines.some((l) => l.includes('[win32-event] ResetEvent') && l.includes('kind=manual-reset') && l.includes('signaled=false') && l.includes('parkedTids=')),
+		'ResetEvent diagnostic must be emitted',
+	);
+	console.log(
+		`[manual-reset-event] insnsAfterPreAndPark=${insnsAfterPreAndPark} insnsDuringPostWait=${insnsDuringPostWait}`,
+	);
+	kernel.dispose();
+});
+
+test('Auto-reset event: SetEvent wakes exactly one waiter and consumes the signal while second waiter gets WAIT_TIMEOUT', async () => {
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\auto-reset-event.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+	});
+
+	const hAuto = kernel.threads.createEvent(false, false, null);
+	const insnsBefore = kernel.cpu.instructionCount;
+	assert.equal(kernel.threads.setEvent(hAuto), true);
+
+	// First waiter consumes the auto-reset signal immediately with 0 guest instructions spent.
+	const firstRes = await kernel.threads.waitForSingleObject(hAuto, 0, kernel.threads.mainTid);
+	const insnsAfterFirst = kernel.cpu.instructionCount;
+	// Second waiter on the same auto-reset event must see WAIT_TIMEOUT (0x102).
+	const secondRes = await kernel.threads.waitForSingleObject(hAuto, 0, kernel.threads.mainTid);
+	const insnsAfterSecond = kernel.cpu.instructionCount;
+
+	assert.equal(firstRes, 0, 'first waiter on signaled auto-reset event must get WAIT_OBJECT_0');
+	assert.equal(secondRes, 0x0000_0102, 'second waiter on auto-reset event must get WAIT_TIMEOUT');
+	assert.equal(insnsAfterFirst - insnsBefore, 0, 'immediate poll spends 0 guest instructions');
+	assert.equal(insnsAfterSecond - insnsBefore, 0, 'second poll spends 0 guest instructions');
+	console.log(
+		`[auto-reset-event] firstRes=${firstRes} secondRes=0x${secondRes.toString(16)} insnsSpent=${insnsAfterSecond - insnsBefore}`,
+	);
+	kernel.dispose();
+});
