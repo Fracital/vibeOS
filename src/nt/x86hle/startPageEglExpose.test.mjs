@@ -36,11 +36,14 @@ registerHooks({
 const { NtKernel } = await import('../ntoskrnl.ts');
 const { X86HleKernel } = await import('./runner.ts');
 const {
+	ROBLOX_GUI_DEFAULT_MAIN_TID,
 	ROBLOX_GUI_IDLE_EIP,
 	ROBLOX_SHOW_START_PAGE_VA,
 	ROBLOX_START_PAGE_ALT_HWND,
 	ROBLOX_START_PAGE_QML_CONTROLLER_THIS,
+	countGuiThreadQueuedMessages,
 	createStudioStartPageResumeController,
+	isGuiThreadIdleAtMsgWait,
 	isStartPageControllerLive,
 	isStartPageSurfacePainted,
 	measureStartPageSurface,
@@ -369,10 +372,167 @@ test('studioStartPageResume does not skip flat #f0f0f0 surface and delivers post
 	const paintedMetrics = measureStartPageSurface({ width: w, height: h, rgba: paintedRgba }, ROBLOX_START_PAGE_ALT_HWND);
 	assert.equal(isStartPageSurfacePainted(paintedMetrics), true);
 
-	// 4. Direct helper requestStartPageExpose targets 0x10078 and sets paint flags.
+	// 4. Direct helper requestStartPageExpose targets 0x10078, sets paint flags, and invokes onWake().
 	qvWin.needsPaint = false;
+	let wakeCalls = 0;
+	kernel.win32.waitingForMessage = true;
+	kernel.win32.onWake = () => {
+		wakeCalls++;
+	};
 	assert.equal(requestStartPageExpose(kernel), ROBLOX_START_PAGE_ALT_HWND);
 	assert.equal(qvWin.needsPaint, true);
+	assert.equal(qvWin.hasUpdateRegion, true);
+	assert.equal(qvWin.dirty, true);
+	assert.equal(wakeCalls, 1);
+});
+
+test('isGuiThreadIdleAtMsgWait counts only GUI mainTid (0x4b4) messages and ignores other threads', () => {
+	const windows = new Map([
+		[0x10024, { hwnd: 0x10024, parentHwnd: 0, ownerTid: ROBLOX_GUI_DEFAULT_MAIN_TID, visible: true }],
+		[0x10099, { hwnd: 0x10099, parentHwnd: 0, ownerTid: 0x53c, visible: false }],
+	]);
+	const makeKernel = (messageQueue) => ({
+		cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 1 },
+		mem: { byteLength: 64, readU32: () => 0 },
+		threads: { mainTid: ROBLOX_GUI_DEFAULT_MAIN_TID },
+		win32: {
+			exited: false,
+			waitingForMessage: true,
+			messageQueue,
+			windows,
+		},
+		getWindowFramebuffer: () => null,
+		invokeGuestThiscall: async () => ({ retVal: 0, returnedNormally: true, instructions: 1, espDelta: 0 }),
+	});
+
+	// 11 messages belonging to non-GUI worker threads (targetTid !== 0x4b4 or ownerTid === 0x53c).
+	const otherThreadMsgs = [
+		...new Array(8).fill({ hwnd: 0, targetTid: 0x53c, message: 0x0400 }),
+		...new Array(3).fill({ hwnd: 0x10099, targetTid: 0, message: 0x0401 }),
+	];
+	const idleKernel = makeKernel(otherThreadMsgs);
+	assert.equal(countGuiThreadQueuedMessages(idleKernel), 0);
+	assert.equal(isGuiThreadIdleAtMsgWait(idleKernel), true);
+
+	// A message targeting mainTid directly blocks idle.
+	const directGuiKernel = makeKernel([
+		...otherThreadMsgs,
+		{ hwnd: 0, targetTid: ROBLOX_GUI_DEFAULT_MAIN_TID, message: 0x0402 },
+	]);
+	assert.equal(countGuiThreadQueuedMessages(directGuiKernel), 1);
+	assert.equal(isGuiThreadIdleAtMsgWait(directGuiKernel), false);
+
+	// A message with targetTid=0 targeting a window owned by mainTid blocks idle.
+	const hwndGuiKernel = makeKernel([
+		...otherThreadMsgs,
+		{ hwnd: 0x10024, targetTid: 0, message: 0x000f },
+	]);
+	assert.equal(countGuiThreadQueuedMessages(hwndGuiKernel), 1);
+	assert.equal(isGuiThreadIdleAtMsgWait(hwndGuiKernel), false);
+});
+
+test('pollTick fires immediately when non-GUI messages inflate global qLen, and bounded fallback fires on stuck GUI message', async () => {
+	const w = 1022;
+	const h = 680;
+	const flatBtnFace = new Uint8ClampedArray(w * h * 4);
+	for (let i = 0; i < flatBtnFace.length; i += 4) {
+		flatBtnFace[i] = 0xf0;
+		flatBtnFace[i + 1] = 0xf0;
+		flatBtnFace[i + 2] = 0xf0;
+		flatBtnFace[i + 3] = 0xff;
+	}
+	const memBuf = new Uint8Array(1024);
+	const writeUtf16 = (off, s) => {
+		for (let i = 0; i < s.length; i++) {
+			const c = s.charCodeAt(i);
+			memBuf[off + i * 2] = c & 0xff;
+			memBuf[off + i * 2 + 1] = (c >> 8) & 0xff;
+		}
+	};
+	writeUtf16(32, 'Baseplate');
+	writeUtf16(128, 'Classic Baseplate');
+
+	const makeEnv = (messageQueue, waitingForMessage) => {
+		const windows = new Map([
+			[0x10024, { hwnd: 0x10024, parentHwnd: 0, ownerTid: ROBLOX_GUI_DEFAULT_MAIN_TID, visible: true, width: 1024, height: 708, className: 'Qt5159QWindowIcon' }],
+			[
+				ROBLOX_START_PAGE_ALT_HWND,
+				{
+					hwnd: ROBLOX_START_PAGE_ALT_HWND,
+					parentHwnd: 0x1005c,
+					ownerTid: ROBLOX_GUI_DEFAULT_MAIN_TID,
+					visible: true,
+					width: w,
+					height: h,
+					className: 'Qt5159QWindowIcon',
+					lastFramebufferSource: 'present',
+					needsPaint: false,
+					hasUpdateRegion: false,
+					dirty: false,
+				},
+			],
+		]);
+		const calls = [];
+		let wakeCalls = 0;
+		const kernel = {
+			cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 5_000_000_000 },
+			mem: { u8: memBuf, byteLength: memBuf.byteLength, readU32: () => 0 },
+			threads: { mainTid: ROBLOX_GUI_DEFAULT_MAIN_TID },
+			win32: {
+				exited: false,
+				waitingForMessage,
+				messageQueue,
+				windows,
+				onWake: () => {
+					wakeCalls++;
+				},
+			},
+			getWindowFramebuffer: (hwnd) =>
+				hwnd === ROBLOX_START_PAGE_ALT_HWND ? { width: w, height: h, rgba: flatBtnFace } : null,
+			invokeGuestThiscall: async (va, thisPtr) => {
+				calls.push({ va, thisPtr });
+				return { retVal: 0, returnedNormally: true, instructions: 1000, espDelta: 0 };
+			},
+		};
+		return { kernel, windows, calls, getWakeCalls: () => wakeCalls };
+	};
+
+	// Case 1: 11 messages for other TIDs -> GUI thread 0x4b4 is idle immediately.
+	const env1 = makeEnv(new Array(11).fill({ hwnd: 0, targetTid: 0x53c, message: 0x0400 }), true);
+	const ctrl1 = createStudioStartPageResumeController({
+		kernel: env1.kernel,
+		prebakedAuthenticated: false,
+		getFramebufferUpdates: () => 80,
+		pollIntervalMs: 15,
+	});
+	ctrl1.onGuestLog('2026-12-24T14:00:00.000Z [FLog::RobloxMainWindow] RobloxMainWindow::showNativeStartPageWidgets');
+	ctrl1.start();
+	await new Promise((r) => setTimeout(r, 80));
+	ctrl1.stop();
+
+	assert.equal(env1.calls.length, 1, 'pollTick must fire showStartPage() when only non-GUI messages are queued');
+	assert.equal(env1.calls[0].va, ROBLOX_SHOW_START_PAGE_VA);
+	assert.equal(env1.calls[0].thisPtr, ROBLOX_START_PAGE_QML_CONTROLLER_THIS);
+	assert.equal(ctrl1.getState().status, 'triggered');
+	assert.equal(env1.windows.get(ROBLOX_START_PAGE_ALT_HWND).needsPaint, true);
+	assert.ok(env1.getWakeCalls() >= 1, 'requestStartPageExpose must invoke win32.onWake()');
+
+	// Case 2: Stuck GUI message (targetTid === 0x4b4) + waitingForMessage=false -> bounded fallback fires after N ticks.
+	const env2 = makeEnv([{ hwnd: 0x10024, targetTid: ROBLOX_GUI_DEFAULT_MAIN_TID, message: 0x0400 }], false);
+	const ctrl2 = createStudioStartPageResumeController({
+		kernel: env2.kernel,
+		prebakedAuthenticated: false,
+		getFramebufferUpdates: () => 80,
+		pollIntervalMs: 15,
+		boundedFallbackTicks: 3,
+	});
+	ctrl2.onGuestLog('2026-12-24T14:00:00.000Z [FLog::RobloxMainWindow] RobloxMainWindow::showNativeStartPageWidgets');
+	ctrl2.start();
+	await new Promise((r) => setTimeout(r, 120));
+	ctrl2.stop();
+
+	assert.equal(env2.calls.length, 1, 'bounded fallback must fire showStartPage() after boundedFallbackTicks');
+	assert.equal(ctrl2.getState().status, 'triggered');
 });
 
 test('roblox-studio app manifest configures QT_OPENGL=angle and QSG_RENDER_LOOP=threaded', () => {

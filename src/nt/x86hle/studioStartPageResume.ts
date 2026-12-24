@@ -20,6 +20,7 @@ export const ROBLOX_START_PAGE_QML_CONTROLLER_THIS = 0x05f66528;
 export const ROBLOX_TEMPLATE_CTRL_INSTANCE_VA = 0x008c3130;
 export const ROBLOX_TEMPLATE_CTRL_REFRESH_VA = 0x008c3270;
 export const ROBLOX_GUI_IDLE_EIP = 0xf10003e0;
+export const ROBLOX_GUI_DEFAULT_MAIN_TID = 0x4b4;
 // Software-backend snapshots allocate the Start Page QQuickView child at 0x10074,
 // while ANGLE/EGL boots allocate an extra pre-QQuick window and place it at 0x10078.
 export const ROBLOX_START_PAGE_HWND = 0x10074;
@@ -146,6 +147,7 @@ export interface StartPageResumeState {
 export interface StartPageResumeWindowLike {
 	hwnd?: number;
 	parentHwnd?: number;
+	ownerTid?: number;
 	visible?: boolean;
 	width?: number;
 	height?: number;
@@ -156,14 +158,21 @@ export interface StartPageResumeWindowLike {
 	dirty?: boolean;
 }
 
+export interface StartPageResumeThreadsLike {
+	readonly mainTid?: number;
+	getCurrentTid?(): number;
+}
+
 export interface StartPageResumeKernelLike {
 	cpu: { eip: number; instructionCount: number };
 	mem: { u8?: Uint8Array; byteLength?: number; readU32(addr: number): number };
+	threads?: StartPageResumeThreadsLike;
 	win32: {
 		exited: boolean;
 		waitingForMessage: boolean;
 		messageQueue: unknown[];
 		windows?: Map<number, StartPageResumeWindowLike>;
+		threads?: StartPageResumeThreadsLike;
 	};
 	getWindowFramebuffer(
 		hwnd: number,
@@ -253,6 +262,8 @@ export interface StartPageResumeOptions {
 	getFramebufferUpdates: () => number;
 	pollIntervalMs?: number;
 	modelPollTimeoutMs?: number;
+	stagnantQueueThresholdTicks?: number;
+	boundedFallbackTicks?: number;
 	maxCallSteps?: number;
 	onStateChange?: (state: StartPageResumeState) => void;
 	log?: (msg: string) => void;
@@ -416,10 +427,11 @@ export function isStartPageSurfacePainted(
 }
 
 /**
- * Mark the active Start Page QQuickView child HWND for a real WM_PAINT cycle so
- * qwindows.dll delivers QWindowSystemInterface::handleExposeEvent, triggering
- * QQuickWindow::exposeEvent -> QSGGuiThreadRenderLoop::renderWindow and recreating
- * any EGL window surface destroyed during the login-to-Start-Page transition.
+ * Mark the active Start Page QQuickView child HWND for a real WM_PAINT cycle and
+ * wake the GUI step loop via win32.onWake() so a GUI thread parked in
+ * MsgWaitForMultipleObjectsEx re-enters pollMsgWait(), sees hasPendingPaint(),
+ * delivers WM_PAINT -> QWindowSystemInterface::handleExposeEvent ->
+ * QQuickWindow::exposeEvent, and schedules QSGRenderThread for the next swap.
  */
 export function requestStartPageExpose(
 	kernel: StartPageResumeKernelLike,
@@ -431,8 +443,61 @@ export function requestStartPageExpose(
 		qvWin.needsPaint = true;
 		qvWin.hasUpdateRegion = true;
 		qvWin.dirty = true;
+		const win32WithWake = kernel.win32 as StartPageResumeKernelLike['win32'] & {
+			onWake?: (() => void) | null;
+		};
+		win32WithWake.onWake?.();
 	}
 	return activeHwnd;
+}
+
+/**
+ * Resolve the main Win32 GUI thread ID (0x4b4 by default in Win32ThreadManager).
+ */
+export function resolveGuiMainTid(kernel: StartPageResumeKernelLike): number {
+	const tid =
+		kernel.win32.threads?.mainTid ??
+		kernel.threads?.mainTid ??
+		kernel.win32.threads?.getCurrentTid?.() ??
+		kernel.threads?.getCurrentTid?.() ??
+		ROBLOX_GUI_DEFAULT_MAIN_TID;
+	return (tid >>> 0) || ROBLOX_GUI_DEFAULT_MAIN_TID;
+}
+
+/**
+ * Count queued Win32 messages that belong to the main GUI thread, matching
+ * Win32Hle.messageBelongsToThread (src/nt/x86hle/win32Hle.ts:7235-7246):
+ * (targetTid === 0 || targetTid === mainTid) && (ownerTid === 0 || ownerTid === mainTid).
+ * Messages targeting non-GUI worker threads cannot be dequeued by the GUI thread
+ * and must not inflate the GUI idle check.
+ */
+export function countGuiThreadQueuedMessages(
+	kernel: StartPageResumeKernelLike,
+	mainTid?: number,
+): number {
+	const queue = kernel.win32.messageQueue;
+	if (!Array.isArray(queue) || queue.length === 0) return 0;
+	const guiTid = (mainTid ?? resolveGuiMainTid(kernel)) >>> 0;
+	const windows = kernel.win32.windows;
+	let count = 0;
+	for (let i = 0; i < queue.length; i++) {
+		const raw = queue[i];
+		if (!raw || typeof raw !== 'object') {
+			count++;
+			continue;
+		}
+		const msg = raw as { hwnd?: number; targetTid?: number };
+		const targetTid = (msg.targetTid ?? 0) >>> 0;
+		if (targetTid !== 0 && targetTid !== guiTid) continue;
+		const hwnd = (msg.hwnd ?? 0) >>> 0;
+		if (hwnd !== 0 && windows) {
+			const win = windows.get(hwnd);
+			const ownerTid = (win?.ownerTid ?? 0) >>> 0;
+			if (ownerTid !== 0 && ownerTid !== guiTid) continue;
+		}
+		count++;
+	}
+	return count;
 }
 
 /**
@@ -459,12 +524,18 @@ export function isStartPageControllerLive(
 	return dPtr >= 0x0001_0000;
 }
 
-export function isGuiThreadIdleAtMsgWait(kernel: StartPageResumeKernelLike): boolean {
+export function isGuiThreadParkedAtMsgWait(kernel: StartPageResumeKernelLike): boolean {
 	if (kernel.win32.exited) return false;
 	const eip = kernel.cpu.eip >>> 0;
-	const qLen = Array.isArray(kernel.win32.messageQueue) ? kernel.win32.messageQueue.length : 0;
-	return eip === ROBLOX_GUI_IDLE_EIP && Boolean(kernel.win32.waitingForMessage) && qLen === 0;
+	return eip === ROBLOX_GUI_IDLE_EIP && Boolean(kernel.win32.waitingForMessage);
 }
+
+export function isGuiThreadIdleAtMsgWait(kernel: StartPageResumeKernelLike): boolean {
+	if (!isGuiThreadParkedAtMsgWait(kernel)) return false;
+	return countGuiThreadQueuedMessages(kernel) === 0;
+}
+
+export const START_PAGE_DEFAULT_BOUNDED_FALLBACK_TICKS = 8;
 
 export function createStudioStartPageResumeController(
 	opts: StartPageResumeOptions,
@@ -475,6 +546,7 @@ export function createStudioStartPageResumeController(
 		getFramebufferUpdates,
 		pollIntervalMs = 1500,
 		modelPollTimeoutMs = 45_000,
+		boundedFallbackTicks = START_PAGE_DEFAULT_BOUNDED_FALLBACK_TICKS,
 		maxCallSteps = 450_000_000,
 		onStateChange,
 		log,
@@ -483,6 +555,8 @@ export function createStudioStartPageResumeController(
 	const tStart = Date.now();
 	let timer: ReturnType<typeof setInterval> | null = null;
 	let disposed = false;
+	let nonIdleTicks = 0;
+	let preTriggerExposeCount = 0;
 
 	const state: StartPageResumeState = {
 		status: 'waiting',
@@ -671,8 +745,33 @@ export function createStudioStartPageResumeController(
 		// Condition C: first transition already fired (either observed in guest logs or prebaked auth snapshot).
 		if (!state.firstTransitionObserved) return;
 
-		// Condition A: GUI thread idle at MsgWaitForMultipleObjectsEx (0xf10003e0) with empty queue.
-		if (!isGuiThreadIdleAtMsgWait(kernel)) return;
+		// Condition A: GUI thread parked at MsgWaitForMultipleObjectsEx (0xf10003e0)
+		// with zero pending messages belonging to mainTid (0x4b4). Global
+		// win32.messageQueue entries targeting other threads are excluded by
+		// countGuiThreadQueuedMessages(). If the GUI thread remains non-idle for
+		// boundedFallbackTicks (default 8 ticks = 12 s at 1500 ms), proceed anyway
+		// so a single stuck GUI message can never block Start Page forever.
+		if (!isGuiThreadIdleAtMsgWait(kernel)) {
+			nonIdleTicks++;
+			if (preTriggerExposeCount < 3) {
+				const activeHwnd = resolveStartPageHwnd(kernel);
+				const surf = measureStartPageSurface(kernel.getWindowFramebuffer(activeHwnd), activeHwnd);
+				if (!isStartPageSurfacePainted(surf)) {
+					requestStartPageExpose(kernel, activeHwnd);
+					preTriggerExposeCount++;
+				}
+			}
+			if (nonIdleTicks < boundedFallbackTicks) return;
+			const guiQLen = countGuiThreadQueuedMessages(kernel);
+			const globalQLen = Array.isArray(kernel.win32.messageQueue)
+				? kernel.win32.messageQueue.length
+				: 0;
+			log?.(
+				`[startpage-resume] bounded fallback reached after ${nonIdleTicks} non-idle ticks (guiQ=${guiQLen}, globalQ=${globalQLen}, eip=0x${(kernel.cpu.eip >>> 0).toString(16)}, waiting=${Boolean(kernel.win32.waitingForMessage)}); proceeding`,
+			);
+		} else {
+			nonIdleTicks = 0;
+		}
 		if (!state.guiIdleObserved) {
 			state.guiIdleObserved = true;
 			state.idleReachedMs = Date.now() - tStart;
