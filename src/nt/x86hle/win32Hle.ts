@@ -1949,7 +1949,7 @@ export class Win32HleSubsystem {
 
 	// FindFirstFile pattern split into the directory and a matcher for its entries
 	private findPattern(winPath: string): { dirPosix: string; match: (name: string) => boolean } | null {
-		const normWin = winPath.replace(/\//g, '\\');
+		const normWin = winPath.replace(/\//g, '\\').replace(/^(?:\\\\\?\\|\\\?\?\\)/, '');
 		if (!normWin.includes('*') && !normWin.includes('?')) return null;
 		const lastSlash = normWin.lastIndexOf('\\');
 		const dirWin = lastSlash >= 0 ? normWin.slice(0, lastSlash + 1) : this.currentDir.endsWith('\\') ? this.currentDir : `${this.currentDir}\\`;

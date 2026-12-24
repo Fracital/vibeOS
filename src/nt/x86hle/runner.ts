@@ -1150,11 +1150,12 @@ export class X86HleKernel {
 		const missKey = base.toLowerCase();
 		if (this.missingDlls.has(missKey)) return null;
 		// a full path names the file itself (uxtheme loads the visual style with
-		// LoadLibraryEx("C:\\...\\Mizu.msstyles", LOAD_LIBRARY_AS_DATAFILE)); the search below
-		// only tries the base name in the system directories
-		if (/^[a-z]:[\\/]/i.test(dllName.trim())) {
+		// LoadLibraryEx("C:\\...\\Mizu.msstyles", LOAD_LIBRARY_AS_DATAFILE)); strip
+		// Win32 extended-length prefixes (\\?\ or \??\) before checking for a drive path
+		const trimmedDll = dllName.trim().replace(/^(?:\\\\\?\\|\\\?\?\\)/, '');
+		if (/^[a-z]:[\\/]/i.test(trimmedDll)) {
 			try {
-				const posix = this.kernel.objectManager.windowsToPosix(dllName.trim());
+				const posix = this.kernel.objectManager.windowsToPosix(trimmedDll);
 				if (await this.kernel.fs.exists(posix)) return await this.kernel.fs.readFileBytes(posix);
 			} catch {
 				// fall back to the search by base name
@@ -1350,7 +1351,42 @@ export class X86HleKernel {
 		return newAddr;
 	}
 
+	private reconstructStaticTlsFromLoadedModules(): void {
+		if (this.initializedTlsModules.size > 0) return;
+		const is64Bit = this.x64Cpu !== null;
+		const existingMainArr = is64Bit
+			? Number(this.mem.readU64(TEB_ADDR + 0x58) & 0xffff_ffffn) >>> 0
+			: this.mem.readU32(TEB_ADDR + 0x2c) >>> 0;
+		if (existingMainArr === 0) return;
+		let maxIdx = 0;
+		for (const mod of this.moduleLoader.listModules()) {
+			const tls = mod.tls;
+			if (!tls) continue;
+			this.initializedTlsModules.add(mod.loadBase);
+			const tlsIndex =
+				tls.tlsIndexAddr !== 0 && this.mem.isMapped(tls.tlsIndexAddr, 4)
+					? this.mem.readU32(tls.tlsIndexAddr) >>> 0
+					: maxIdx;
+			const rawSize =
+				tls.tlsDataEnd > tls.tlsDataStart ? (tls.tlsDataEnd - tls.tlsDataStart) >>> 0 : 0;
+			const totalSize = Math.max(16, rawSize + (tls.tlsZeroFillSize >>> 0));
+			this.staticTlsTemplates.push({
+				index: tlsIndex,
+				dataStart: tls.tlsDataStart,
+				rawSize,
+				totalSize,
+			});
+			if (tlsIndex + 1 > maxIdx) maxIdx = tlsIndex + 1;
+		}
+		if (maxIdx > 0) {
+			this.tlsArrayAddr = existingMainArr;
+			this.tlsArrayCapacity = Math.max(64, maxIdx);
+			this.nextStaticTlsIndex = maxIdx;
+		}
+	}
+
 	private setupStaticTlsForLoadedModules(): void {
+		this.reconstructStaticTlsFromLoadedModules();
 		const is64Bit = this.x64Cpu !== null;
 		const slotSize = is64Bit ? 8 : 4;
 		for (const mod of this.moduleLoader.listModules()) {
@@ -1393,6 +1429,11 @@ export class X86HleKernel {
 			} else {
 				this.mem.writeU32((arrayAddr + tlsIndex * 4) >>> 0, blockAddr);
 				this.mem.writeU32(TEB_ADDR + 0x2c, arrayAddr);
+				// Also populate the newly loaded DLL's TLS slot on the active worker thread TEB.
+				const curTeb = this.cpu.fsBase >>> 0;
+				if (curTeb !== 0 && curTeb !== TEB_ADDR && this.mem.isMapped((curTeb + 0x2c) >>> 0, 4)) {
+					this.initializeThreadStaticTls(curTeb);
+				}
 			}
 
 			if (tls.tlsCallbacksAddr !== 0) {
@@ -1421,12 +1462,19 @@ export class X86HleKernel {
 	}
 
 	private initializeThreadStaticTls(tebAddr: number): void {
+		this.reconstructStaticTlsFromLoadedModules();
 		if (tebAddr === 0 || this.staticTlsTemplates.length === 0) return;
-		if (this.mem.readU32((tebAddr + 0x2c) >>> 0) !== 0) return;
+		let arr = this.mem.readU32((tebAddr + 0x2c) >>> 0) >>> 0;
 		const cap = Math.max(64, this.nextStaticTlsIndex);
-		const arr = this.mem.heapAlloc(cap * 4, true);
-		if (arr === 0) return;
+		if (arr === 0) {
+			arr = this.mem.heapAlloc(cap * 4, true);
+			if (arr === 0) return;
+			this.mem.writeU32((tebAddr + 0x2c) >>> 0, arr);
+		}
 		for (const tmpl of this.staticTlsTemplates) {
+			if (tmpl.index >= cap) continue;
+			const slotAddr = (arr + tmpl.index * 4) >>> 0;
+			if (!this.mem.isMapped(slotAddr, 4) || this.mem.readU32(slotAddr) !== 0) continue;
 			const block = this.mem.heapAlloc(tmpl.totalSize, true);
 			if (
 				block !== 0 &&
@@ -1437,9 +1485,8 @@ export class X86HleKernel {
 				const rawBytes = this.mem.readBytes(tmpl.dataStart, tmpl.rawSize);
 				this.mem.writeBytes(block, rawBytes);
 			}
-			this.mem.writeU32((arr + tmpl.index * 4) >>> 0, block);
+			this.mem.writeU32(slotAddr, block);
 		}
-		this.mem.writeU32((tebAddr + 0x2c) >>> 0, arr);
 	}
 
 	private async runX64InitCallback(
@@ -1578,17 +1625,17 @@ export class X86HleKernel {
 				const bytes = await this.resolveDllBytesAsync(name);
 				if (!bytes || bytes.byteLength < 0x40) return null;
 				// loadDll binds imports synchronously from the bundle map; without
-				// this a COM server or applet pulled in at run time (timedate.cpl
-				// from CoCreateInstance) bound atl.dll, mfc42.dll and the other real
-				// system DLLs to stub thunks with guessed stack sizes and faulted
-				if (this.customDllResolver) {
-					const prefetched = await prefetchImportClosure(
-						bytes,
-						(lowerBase) => this.resolveDllBytesSync(lowerBase) !== null,
-						(dllName) => this.resolveDllBytesAsync(dllName),
-					);
-					for (const [dll, dllBytes] of prefetched.files) this.setMountedBundleFile(dll, dllBytes);
-				}
+				// prefetching the import closure from VFS/customDllResolver, a dynamically
+				// loaded plugin (such as Qt QML plugins importing Qt5QmlWorkerScript.dll)
+				// or COM server binds unloaded real DLLs to stub thunks and faults.
+				const prefetched = await prefetchImportClosure(
+					bytes,
+					(lowerBase) =>
+						Boolean(this.moduleLoader.getModule(lowerBase)) ||
+						this.resolveDllBytesSync(lowerBase) !== null,
+					(dllName) => this.resolveDllBytesAsync(dllName),
+				);
+				for (const [dll, dllBytes] of prefetched.files) this.setMountedBundleFile(dll, dllBytes);
 				const res = this.moduleLoader.loadDll(name, bytes, (dep) => this.resolveDllBytesSync(dep));
 				this.cpu.prefetchAotForPe(bytes, res.module.loadBase);
 				this.setupStaticTlsForLoadedModules();
