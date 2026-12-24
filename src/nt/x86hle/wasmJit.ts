@@ -2997,11 +2997,18 @@ function finishOrDefer(wasmBytes: Uint8Array, minEip: number, maxEip: number, bu
 const FAST_TABLE_SIZE = 4096;
 const FAST_TABLE_MASK = FAST_TABLE_SIZE - 1;
 const DEFAULT_MAX_COMPILED_BLOCKS = 4096;
+// Once a process compiles more than this many distinct blocks (e.g. multi-DLL C++/Qt5 apps),
+// switch to non-blocking async WebAssembly.compile with a higher hot threshold so synchronous
+// module compilation never stalls the main thread or thrashes the 4096-entry cache.
+const ADAPTIVE_BG_BLOCKS = 256;
+const ADAPTIVE_HOT_THRESHOLD = 64;
 
 export class WasmJitCache {
 	private readonly blocks = new Map<number, CompiledWasmBlock | null>();
+	private readonly failedEips = new Set<number>();
 	private readonly fastBlocks: (CompiledWasmBlock | null)[] = new Array<CompiledWasmBlock | null>(FAST_TABLE_SIZE).fill(null);
 	private readonly hitCounts = new Uint16Array(FAST_TABLE_SIZE);
+	private readonly hitTags = new Uint32Array(FAST_TABLE_SIZE);
 	private readonly subscribedMemories = new WeakSet<GuestMemory>();
 	readonly threshold: number;
 	readonly maxCompiledBlocks: number;
@@ -3022,20 +3029,31 @@ export class WasmJitCache {
 		this.background = options.background ?? false;
 	}
 
+	private isAsyncMode(): boolean {
+		return this.background || this.compiledBlocks >= ADAPTIVE_BG_BLOCKS;
+	}
+
+	private effectiveThreshold(): number {
+		return this.compiledBlocks >= ADAPTIVE_BG_BLOCKS
+			? Math.max(this.threshold, ADAPTIVE_HOT_THRESHOLD)
+			: this.threshold;
+	}
+
 	// Runs `compile` with deferSink pointed at this cache. Returns the block when it was built
 	// synchronously (or null when the code cannot be compiled), or 'pending' when it was handed
 	// to WebAssembly.compile; the block is installed when that resolves unless the code under
 	// it was written in the meantime.
 	private compileMaybeDeferred(eip: number, region: boolean, compile: () => CompiledWasmBlock | null): CompiledWasmBlock | null | 'pending' {
-		if (!this.background) return compile();
+		if (!this.isAsyncMode()) return compile();
 		const pending = region ? this.pendingRegions : this.pendingBlocks;
-		const inFlight = pending.get(eip);
-		if (inFlight) {
-			if (++inFlight.hits < PENDING_SYNC_HITS) return 'pending';
-			// dropping the entry makes the async result stale (token check) when it lands
-			pending.delete(eip);
-			return inFlight.build(new WebAssembly.Module(inFlight.bytes as BufferSource));
+		if (pending.has(eip)) {
+			// Stay non-blocking in background mode so X86HleJit keeps running while
+			// WebAssembly.compile finishes off the main thread.
+			return 'pending';
 		}
+		// Bound concurrent in-flight WebAssembly.compile jobs before encoding bytecode
+		// so large binaries do not waste CPU building modules that cannot be queued.
+		if (this.pendingCompiles >= MAX_PENDING_COMPILES) return 'pending';
 		const holder: { job: { bytes: Uint8Array; minEip: number; maxEip: number; build: BlockBuilder } | null } = { job: null };
 		deferSink = (bytes, minEip, maxEip, build) => {
 			holder.job = { bytes, minEip, maxEip, build };
@@ -3049,13 +3067,6 @@ export class WasmJitCache {
 		}
 		const job = holder.job;
 		if (!lastCompileDeferred || job === null) return built;
-		// a single small block compiles synchronously in about 0.1 ms with Liftoff, less than the
-		// main-thread cost of an asynchronous compile job, so only larger modules (regions,
-		// long blocks) go through WebAssembly.compile
-		if (job.bytes.byteLength < ASYNC_MIN_BYTES) return job.build(new WebAssembly.Module(job.bytes as BufferSource));
-		// Bound concurrent in-flight WebAssembly.compile jobs outside maxCompiledBlocks so
-		// large binaries cannot queue unbounded raw module buffers in memory.
-		if (this.pendingCompiles >= MAX_PENDING_COMPILES) return 'pending';
 		const token = ++this.compileToken;
 		pending.set(eip, { token, minEip: job.minEip, maxEip: job.maxEip, hits: 0, bytes: job.bytes, build: job.build });
 		this.asyncQueued++;
@@ -3105,6 +3116,11 @@ export class WasmJitCache {
 				if (p.minEip < end && p.maxEip > start) pending.delete(eip);
 			}
 		}
+		if (this.failedEips.size > 0) {
+			for (const feip of this.failedEips) {
+				if (feip >= start && feip < end) this.failedEips.delete(feip);
+			}
+		}
 		if (this.blocks.size === 0) return;
 		for (const [eip, block] of this.blocks) {
 			if (block === null) {
@@ -3121,6 +3137,7 @@ export class WasmJitCache {
 					this.fastBlocks[slot] = null;
 				}
 				this.hitCounts[slot] = 0;
+				this.hitTags[slot] = 0;
 			}
 		}
 	}
@@ -3147,29 +3164,45 @@ export class WasmJitCache {
 		if (fast !== null && fast.startEip === eip) {
 			return fast;
 		}
-		let block = this.blocks.get(eip);
-		if (block !== undefined) {
-			if (block !== null) {
-				this.fastBlocks[slot] = block;
+		const existing = this.blocks.get(eip);
+		if (existing !== undefined) {
+			if (existing !== null) {
+				this.fastBlocks[slot] = existing;
 			}
-			return block;
+			return existing;
 		}
-		const count = this.hitCounts[slot] + 1;
-		if (count < this.threshold) {
-			this.hitCounts[slot] = count;
+		if (this.failedEips.has(eip)) {
 			return null;
 		}
-		this.hitCounts[slot] = 0;
+		// Tagged hit counter prevents hash-collision aliasing across large C++ binaries
+		// from triggering spurious compiles on 1-hit cold blocks.
+		const thresh = this.effectiveThreshold();
+		if (this.hitTags[slot] === eip) {
+			const count = this.hitCounts[slot] + 1;
+			if (count < thresh) {
+				this.hitCounts[slot] = count;
+				return null;
+			}
+			this.hitCounts[slot] = 0;
+		} else {
+			this.hitTags[slot] = eip;
+			if (thresh > 1) {
+				this.hitCounts[slot] = 1;
+				return null;
+			}
+			this.hitCounts[slot] = 0;
+		}
 		const built = this.compileMaybeDeferred(eip, false, () => compileBasicBlock(mem, eip));
 		if (built === 'pending') return null;
-		block = built;
-		this.evictOldestIfFull();
-		this.blocks.set(eip, block);
-		if (block !== null) {
-			this.fastBlocks[slot] = block;
-			this.compiledBlocks++;
+		if (built === null) {
+			this.failedEips.add(eip);
+			return null;
 		}
-		return block;
+		this.evictOldestIfFull();
+		this.blocks.set(eip, built);
+		this.fastBlocks[slot] = built;
+		this.compiledBlocks++;
+		return built;
 	}
 
 	tryExecute(cpu: X86Cpu): boolean {
@@ -3283,8 +3316,10 @@ export class WasmJitCache {
 
 	invalidateAll(): void {
 		this.blocks.clear();
+		this.failedEips.clear();
 		this.fastBlocks.fill(null);
 		this.hitCounts.fill(0);
+		this.hitTags.fill(0);
 		this.pendingBlocks.clear();
 		this.pendingRegions.clear();
 	}

@@ -41,6 +41,7 @@
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
 import { initGdiWasmFromUrl, isGdiWasmEnabled } from './gdiWasm';
+import { initSurfaceWasmFromUrl, isSurfaceWasmEnabled } from './surfaceWasm';
 import { initWinGraphicsWasmFromUrl, isWinGraphicsWasmEnabled } from './winGraphicsWasm';
 import { crtNumWasmEnabled, initCrtNumWasmFromUrl } from '../crt/crtNumWasm';
 import { isRegfWasmEnabled, loadRegfWasm } from '../regf/wasmRegfLoader';
@@ -82,6 +83,7 @@ import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 export const OS_WASM_PATHS = {
 	ddraw: '/vibedos-wasm/vibe-ddraw.wasm',
 	gdi: '/vibedos-wasm/vibe-gdi.wasm',
+	surface: '/vibedos-wasm/vibe-surface.wasm',
 	gfx: '/vibedos-wasm/vibe-gfx.wasm',
 	crtNum: '/vibedos-wasm/vibe-crt-num.wasm',
 	regf: '/vibedos-wasm/vibe-regf.wasm',
@@ -160,6 +162,7 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 	const enabled: OsWasmInitResult = {
 		ddraw: isDirectDrawWasmEnabled(),
 		gdi: isGdiWasmEnabled(),
+		surface: isSurfaceWasmEnabled(),
 		gfx: isWinGraphicsWasmEnabled(),
 		crtNum: crtNumWasmEnabled(),
 		regf: isRegfWasmEnabled(),
@@ -201,6 +204,7 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 	const result: OsWasmInitResult = {
 		ddraw: false,
 		gdi: false,
+		surface: false,
 		gfx: false,
 		crtNum: false,
 		regf: false,
@@ -253,6 +257,7 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 	const tasks: Record<OsWasmModuleKey, Promise<boolean>> = {
 		ddraw: enabled.ddraw ? initDirectDrawWasmFromUrl(urlFor('ddraw')).then((v) => v !== null) : Promise.resolve(false),
 		gdi: enabled.gdi ? initGdiWasmFromUrl(urlFor('gdi')).then((v) => v !== null) : Promise.resolve(false),
+		surface: enabled.surface ? initSurfaceWasmFromUrl(urlFor('surface')).then((v) => v !== null) : Promise.resolve(false),
 		gfx: enabled.gfx ? initWinGraphicsWasmFromUrl(urlFor('gfx')).then((v) => v !== null) : Promise.resolve(false),
 		crtNum: enabled.crtNum ? initCrtNumWasmFromUrl(urlFor('crtNum')).then((v) => v === true) : Promise.resolve(false),
 		regf: enabled.regf ? loadSafe('regf', () => loadRegfWasm(urlFor('regf'), resolve)) : Promise.resolve(false),

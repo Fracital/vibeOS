@@ -71,6 +71,10 @@ const HTML_STAND_IN_CONTROL_CLASSES = new Set([
 
 // a top-level window that becomes the active window when it is shown: not a tool window,
 // a WS_EX_NOACTIVATE window or a captionless popup (combo box lists, tooltips, menus)
+function isBorderlessPopup(snap: Win32WindowSnapshot): boolean {
+	return (snap.style & WS_POPUP) !== 0 && (snap.style & WS_CAPTION) !== WS_CAPTION;
+}
+
 function isActivatingWindow(snap: Win32WindowSnapshot): boolean {
 	if ((snap.exStyle & 0x0800_0080) !== 0) return false; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
 	return (snap.style & WS_POPUP) === 0 || (snap.style & WS_CAPTION) === WS_CAPTION;
@@ -331,6 +335,8 @@ interface CachedFramebuffer {
 
 interface ChildCanvasRecord {
 	canvas: HTMLCanvasElement;
+	targetWidth?: number;
+	targetHeight?: number;
 	ctx: CanvasRenderingContext2D | null;
 	imageData: ImageData | null;
 	lastBlittedRevision: number;
@@ -376,13 +382,16 @@ interface ControlRenderCache {
 	scrollInfo: Win32WindowSnapshot['scrollInfo'];
 	progress: Win32WindowSnapshot['progress'];
 	headerItems: Win32WindowSnapshot['headerItems'];
+	// True when the child HWND covered the parent client area, so the flush class was applied.
+	snapFlush: boolean;
 }
 
-interface WindowDomRecord {
+interface WindowDomRecord extends ChildCanvasRecord {
 	hwnd: number;
 	// set the first time the window is shown; a window activates then, not when created hidden
 	everShown?: boolean;
 	isPrimaryEmbedded: boolean;
+	isBorderlessPopup: boolean;
 	isShellTaskbar: boolean;
 	externalHost: Win32SecondaryWindowHost | null;
 	lastExternalTitle: string;
@@ -392,10 +401,6 @@ interface WindowDomRecord {
 	titleText: HTMLSpanElement | null;
 	menuBar: HTMLDivElement | null;
 	clientArea: HTMLDivElement;
-	canvas: HTMLCanvasElement;
-	ctx: CanvasRenderingContext2D | null;
-	imageData: ImageData | null;
-	lastBlittedRevision: number;
 	controlsLayer: HTMLDivElement;
 	controls: Map<number, HTMLElement>;
 	controlCaches: Map<number, ControlRenderCache>;
@@ -408,6 +413,9 @@ interface WindowDomRecord {
 	lastWinKey: string;
 	lastPureCanvas: boolean;
 	lastSyncPass: number;
+	// Full-surface child HWNDs detected as 1-2px inset wrappers (e.g. Qt QQuickView).
+	// Remembered across resizes so the child stays flush even before the guest repaints.
+	flushedFullChildHwnds?: Set<number>;
 	// SC_KEYMENU requests already acted on (Win32WindowSnapshot.keyMenu.seq)
 	keyMenuSeq: number;
 }
@@ -2505,8 +2513,8 @@ const RENDERER_CSS = `
 	max-height: calc(100% - 8px);
 }
 .w32-window.w32-embedded-secondary > .w32-vo-titlebar {
-	height: 28px;
-	min-height: 28px;
+	height: 30px;
+	min-height: 30px;
 	width: 100%;
 	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #2f343f));
 	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.28)));
@@ -2549,7 +2557,7 @@ const RENDERER_CSS = `
 }
 .w32-window.w32-embedded-secondary > .w32-client {
 	max-width: 100%;
-	max-height: calc(100% - 28px);
+	max-height: calc(100% - 30px);
 	overflow: auto;
 }
 .w32-window.w32-embedded-primary > .w32-menubar {
@@ -2573,11 +2581,21 @@ const RENDERER_CSS = `
 	align-items: center;
 	justify-content: center;
 }
+.w32-window[data-w32-class^="Qt5"],
+.w32-window[data-w32-class^="Qt5"] > .w32-client,
+.w32-window.w32-embedded-primary.w32-pure-canvas[data-w32-class^="Qt5"],
+.w32-window.w32-embedded-primary.w32-pure-canvas[data-w32-class^="Qt5"] > .w32-client {
+	background: #ffffff;
+}
 .w32-window.w32-embedded-primary.w32-pure-canvas > .w32-client > .w32-gdi-canvas {
 	position: static;
+	object-fit: contain;
+}
+.w32-window.w32-embedded-primary.w32-pure-canvas > .w32-client > .w32-gdi-canvas,
+.w32-window.w32-external-secondary > .w32-client > .w32-gdi-canvas,
+.w32-snap-flush {
 	width: 100% !important;
 	height: 100% !important;
-	object-fit: contain;
 }
 .w32-window.w32-borderless {
 	border: none;
@@ -8183,12 +8201,39 @@ export class Win32HtmlRenderer {
 		}
 	}
 
+	recenterEmbeddedWindows(): void {
+		if (!this.embedded) return;
+		const deskW = this.desktopEl.clientWidth;
+		const deskH = this.desktopEl.clientHeight;
+		if (deskW <= 0 || deskH <= 0) return;
+		for (const rec of this.windows.values()) {
+			if (rec.isPrimaryEmbedded || rec.externalHost || rec.userMoved || rec.isBorderlessPopup) continue;
+			if (rec.root.style.display === 'none') continue;
+			const titleH = rec.titleBar ? rec.titleBar.offsetHeight || 30 : 0;
+			const clientW = parseInt(rec.clientArea.style.width || '0', 10) || 0;
+			const clientH = parseInt(rec.clientArea.style.height || '0', 10) || 0;
+			const dialogW = rec.root.offsetWidth || (clientW > 0 ? clientW + 2 : 0);
+			const dialogH = rec.root.offsetHeight || (clientH > 0 ? clientH + titleH + 2 : 0);
+			if (dialogW <= 0 || dialogH <= 0) continue;
+			const leftPx = `${Math.max(0, Math.round((deskW - dialogW) / 2))}px`;
+			const topPx = `${Math.max(0, Math.round((deskH - dialogH) / 2))}px`;
+			if (rec.root.style.left !== leftPx) rec.root.style.left = leftPx;
+			if (rec.root.style.top !== topPx) rec.root.style.top = topPx;
+			rec.lastWinKey = '';
+		}
+	}
+
 	updateFramebuffer(hwnd: number, width: number, height: number, rgba: Uint8ClampedArray | ArrayBuffer): void {
 		const pixels = rgba instanceof Uint8ClampedArray ? rgba : new Uint8ClampedArray(rgba);
 		const w = Math.max(1, Math.trunc(width));
 		const h = Math.max(1, Math.trunc(height));
 		const revision = this.fbRevision++;
 		this.fbCache.set(hwnd, { width: w, height: h, rgba: pixels, revision });
+		// Hidden or occluded custom child HWNDs keep their latest pixels in fbCache
+		// without allocating a backing canvas or scheduling a rAF blit until visible.
+		if (!this.windows.has(hwnd) && !this.childCanvases.has(hwnd)) {
+			return;
+		}
 		// a guest can present the same window many times in one tick (UpdateWindow, every
 		// DirectDraw Blt); copying each one to the canvas on the spot made one busy window
 		// stall the title bars, menus and other windows, so canvases take the newest pixels
@@ -8227,6 +8272,18 @@ export class Win32HtmlRenderer {
 		}
 	}
 
+	private scaleSource?: HTMLCanvasElement;
+
+	private fitCanvas(rec: ChildCanvasRecord, hwnd: number, width?: number, height?: number): void {
+		if (rec.targetWidth === width && rec.targetHeight === height) return;
+		rec.targetWidth = width;
+		rec.targetHeight = height;
+		const frame = this.fbCache.get(hwnd);
+		if (frame) {
+			this.blitToChildCanvas(rec, frame.width, frame.height, frame.rgba, frame.revision);
+		}
+	}
+
 	private blitToChildCanvas(
 		rec: ChildCanvasRecord,
 		width: number,
@@ -8234,11 +8291,17 @@ export class Win32HtmlRenderer {
 		pixels: Uint8ClampedArray,
 		revision?: number,
 	): void {
-		if (revision !== undefined && revision === rec.lastBlittedRevision) return;
-		const resized = rec.canvas.width !== width || rec.canvas.height !== height;
+		const targetW = rec.targetWidth ?? width;
+		const targetH = rec.targetHeight ?? height;
+		const resized = rec.canvas.width !== targetW || rec.canvas.height !== targetH;
+		if (!resized && revision !== undefined && revision === rec.lastBlittedRevision) return;
 		if (resized) {
-			rec.canvas.width = width;
-			rec.canvas.height = height;
+			rec.canvas.width = targetW;
+			rec.canvas.height = targetH;
+			if (rec.targetWidth === undefined && rec.targetHeight === undefined) {
+				rec.canvas.style.width = `${width}px`;
+				rec.canvas.style.height = `${height}px`;
+			}
 		}
 		if (!rec.ctx) {
 			rec.ctx = rec.canvas.getContext('2d', { alpha: false });
@@ -8247,27 +8310,96 @@ export class Win32HtmlRenderer {
 		const expectedLen = width * height * 4;
 		if (pixels.length < expectedLen) return;
 		const view = pixels.length === expectedLen ? pixels : pixels.subarray(0, expectedLen);
-		if (!resized && rec.imageData && rec.imageData.width === width && rec.imageData.height === height) {
-			if (revision === undefined && pixelsEqual(rec.imageData.data, view)) {
-				return;
+		const canDirtyRect =
+			!resized &&
+			width === targetW &&
+			height === targetH &&
+			rec.imageData != null &&
+			rec.imageData.width === width &&
+			rec.imageData.height === height;
+		if (canDirtyRect && rec.imageData) {
+			const dst = rec.imageData.data;
+			const dst32 = new Uint32Array(dst.buffer, dst.byteOffset, width * height);
+			const src32 =
+				(view.byteOffset & 3) === 0
+					? new Uint32Array(view.buffer, view.byteOffset, width * height)
+					: null;
+			let minX = width;
+			let minY = height;
+			let maxX = -1;
+			let maxY = -1;
+			if (src32) {
+				for (let y = 0; y < height; y++) {
+					const row = y * width;
+					for (let x = 0; x < width; x++) {
+						const idx = row + x;
+						if (dst32[idx] !== src32[idx]) {
+							if (x < minX) minX = x;
+							if (x > maxX) maxX = x;
+							if (y < minY) minY = y;
+							if (y > maxY) maxY = y;
+							dst32[idx] = src32[idx];
+						}
+					}
+				}
+			} else {
+				for (let y = 0; y < height; y++) {
+					const row = y * width * 4;
+					for (let x = 0; x < width; x++) {
+						const p = row + x * 4;
+						if (
+							dst[p] !== view[p] ||
+							dst[p + 1] !== view[p + 1] ||
+							dst[p + 2] !== view[p + 2] ||
+							dst[p + 3] !== view[p + 3]
+						) {
+							if (x < minX) minX = x;
+							if (x > maxX) maxX = x;
+							if (y < minY) minY = y;
+							if (y > maxY) maxY = y;
+							dst[p] = view[p];
+							dst[p + 1] = view[p + 1];
+							dst[p + 2] = view[p + 2];
+							dst[p + 3] = view[p + 3];
+						}
+					}
+				}
 			}
-		} else {
+			if (maxX >= minX && maxY >= minY) {
+				rec.ctx.putImageData(rec.imageData, 0, 0, minX, minY, maxX - minX + 1, maxY - minY + 1);
+			}
+			if (revision !== undefined) rec.lastBlittedRevision = revision;
+			return;
+		}
+		if (!rec.imageData || rec.imageData.width !== width || rec.imageData.height !== height) {
 			rec.imageData = rec.ctx.createImageData(width, height);
 		}
 		rec.imageData.data.set(view);
-		rec.ctx.putImageData(rec.imageData, 0, 0);
+		if (width === targetW && height === targetH) {
+			rec.ctx.putImageData(rec.imageData, 0, 0);
+		} else {
+			// putImageData ignores transforms. Scale the original guest pixels until the guest repaints.
+			const source = (this.scaleSource ??= this.doc.createElement('canvas'));
+			if (source.width !== width) source.width = width;
+			if (source.height !== height) source.height = height;
+			const ctx = source.getContext('2d', { alpha: false });
+			if (!ctx) return;
+			ctx.putImageData(rec.imageData, 0, 0);
+			rec.ctx.drawImage(source, 0, 0, targetW, targetH);
+		}
 		if (revision !== undefined) rec.lastBlittedRevision = revision;
 	}
 
 	private bindChildCanvasMouseEvents(canvas: HTMLCanvasElement, hwnd: number): void {
 		const getCoords = (ev: MouseEvent): { x: number; y: number } => {
 			const rect = canvas.getBoundingClientRect();
-			const maxW = Math.max(1, canvas.width || Math.round(rect.width));
-			const maxH = Math.max(1, canvas.height || Math.round(rect.height));
-			const scaleX = rect.width > 0 ? maxW / rect.width : 1;
-			const scaleY = rect.height > 0 ? maxH / rect.height : 1;
-			const rawX = Math.floor((ev.clientX - rect.left) * scaleX);
-			const rawY = Math.floor((ev.clientY - rect.top) * scaleY);
+			const frame = this.fbCache.get(hwnd);
+			const maxW = Math.max(1, frame?.width || canvas.width || Math.round(rect.width));
+			const maxH = Math.max(1, frame?.height || canvas.height || Math.round(rect.height));
+			// Child canvases are sized 1:1 to their own guest client framebuffer, so
+			// map pointer offsets directly into child client pixels without scaling.
+			const rawX = Math.floor(ev.clientX - rect.left);
+			const rawY = Math.floor(ev.clientY - rect.top);
 			const captured = ev instanceof PointerEvent && typeof canvas.hasPointerCapture === 'function' && canvas.hasPointerCapture(ev.pointerId);
 			const x = captured ? rawX : Math.max(0, Math.min(maxW - 1, rawX));
 			const y = captured ? rawY : Math.max(0, Math.min(maxH - 1, rawY));
@@ -8278,6 +8410,15 @@ export class Win32HtmlRenderer {
 		});
 		canvas.addEventListener('pointerdown', (ev: PointerEvent) => {
 			ev.preventDefault();
+			const topWinEl = canvas.closest<HTMLElement>('.w32-window[data-hwnd]');
+			if (topWinEl) {
+				const topHwnd = Number(topWinEl.dataset.hwnd);
+				if (topHwnd) {
+					this.focusWindow(topHwnd);
+					const topRec = this.windows.get(topHwnd);
+					topRec?.root.focus({ preventScroll: true });
+				}
+			}
 			ev.stopPropagation();
 			try {
 				canvas.setPointerCapture(ev.pointerId);
@@ -8299,7 +8440,6 @@ export class Win32HtmlRenderer {
 		});
 		const onChildPointerUp = (ev: PointerEvent) => {
 			ev.preventDefault();
-			ev.stopPropagation();
 			const { x, y } = getCoords(ev);
 			try {
 				if (canvas.hasPointerCapture(ev.pointerId)) canvas.releasePointerCapture(ev.pointerId);
@@ -8331,6 +8471,26 @@ export class Win32HtmlRenderer {
 				buttons: mouseButtonsToWin32Mk(ev),
 			});
 		});
+		canvas.addEventListener(
+			'wheel',
+			(ev: WheelEvent) => {
+				ev.preventDefault();
+				const { x, y } = getCoords(ev);
+				const rawDelta = Math.round((-ev.deltaY / 100) * 120);
+				const wheelDelta = rawDelta === 0 ? (ev.deltaY < 0 ? 120 : ev.deltaY > 0 ? -120 : 0) : rawDelta;
+				if (wheelDelta === 0) return;
+				this.emitHostMessage({
+					type: 'mouse-event',
+					hwnd,
+					kind: 'wheel',
+					x,
+					y,
+					buttons: mouseButtonsToWin32Mk(ev),
+					wheelDelta,
+				});
+			},
+			{ passive: false },
+		);
 	}
 
 	private blitToCanvas(
@@ -8340,6 +8500,10 @@ export class Win32HtmlRenderer {
 		pixels: Uint8ClampedArray,
 		revision?: number,
 	): void {
+		if (rec.externalHost) {
+			this.blitToChildCanvas(rec, width, height, pixels, revision);
+			return;
+		}
 		if (revision !== undefined && revision === rec.lastBlittedRevision) return;
 		const resized = rec.canvas.width !== width || rec.canvas.height !== height;
 		if (resized) {
@@ -8425,11 +8589,14 @@ export class Win32HtmlRenderer {
 
 		const clsLower = snap.className.toLowerCase();
 		const isShellChromeless = !this.embedded && isChromelessShellWindow(snap);
+		const borderlessPopup = !isPrimaryEmbedded && isBorderlessPopup(snap);
 		const isProgman = clsLower === 'progman' || clsLower === 'workerw';
 		const isTaskbar = clsLower === 'shell_traywnd' || clsLower === 'shell_secondarytraywnd';
 		const isShellPopup = clsLower === 'dv2controlhost' || clsLower === 'basebar' || clsLower === 'launchertipwnd';
 		if (isShellChromeless) {
 			root.classList.add('w32-borderless', 'w32-shell-window');
+		} else if (borderlessPopup) {
+			root.classList.add('w32-borderless');
 		}
 		if (isProgman) {
 			root.classList.add('w32-shell-progman');
@@ -8444,6 +8611,7 @@ export class Win32HtmlRenderer {
 		const hasCaption =
 			!isPrimaryEmbedded &&
 			!isShellChromeless &&
+			!borderlessPopup &&
 			(this.embedded || (snap.style & WS_CAPTION) === WS_CAPTION || snap.style === 0);
 		let titleBar: HTMLDivElement | null = null;
 		let titleText: HTMLSpanElement | null = null;
@@ -8618,6 +8786,7 @@ export class Win32HtmlRenderer {
 		const rec: WindowDomRecord = {
 			hwnd: snap.hwnd,
 			isPrimaryEmbedded,
+			isBorderlessPopup: borderlessPopup,
 			isShellTaskbar: isTaskbar,
 			externalHost,
 			lastExternalTitle: '',
@@ -8725,16 +8894,30 @@ export class Win32HtmlRenderer {
 			});
 		}
 
-		// Pixel-exact (or proportionally scaled) client mouse forwarding on the GDI canvas
+		// Map pointer coordinates directly against rec.canvas: 1:1 raw CSS pixels for
+		// unscaled canvases (such as embedded dialogs and multi-child windows), and
+		// proportional scaling only for genuinely CSS-scaled surfaces (pure-canvas / external).
+		const isScaledCanvas = (): boolean =>
+			rec.root.classList.contains('w32-pure-canvas') || rec.root.classList.contains('w32-external-secondary');
+
 		const getClientCoords = (ev: MouseEvent): { x: number; y: number } => {
-			const targetEl = rec.root.classList.contains('w32-pure-canvas') ? rec.canvas : rec.clientArea;
-			const rect = targetEl.getBoundingClientRect();
-			const maxW = Math.max(1, rec.canvas.width || Math.round(rect.width));
-			const maxH = Math.max(1, rec.canvas.height || Math.round(rect.height));
-			const scaleX = rect.width > 0 ? maxW / rect.width : 1;
-			const scaleY = rect.height > 0 ? maxH / rect.height : 1;
-			const x = Math.max(0, Math.min(maxW - 1, Math.floor((ev.clientX - rect.left) * scaleX)));
-			const y = Math.max(0, Math.min(maxH - 1, Math.floor((ev.clientY - rect.top) * scaleY)));
+			const rect = rec.canvas.getBoundingClientRect();
+			const frame = this.fbCache.get(rec.hwnd);
+			const maxW = Math.max(1, frame?.width || rec.canvas.width || Math.round(rect.width));
+			const maxH = Math.max(1, frame?.height || rec.canvas.height || Math.round(rect.height));
+			let rawX: number;
+			let rawY: number;
+			if (isScaledCanvas()) {
+				const scaleX = rect.width > 0 ? maxW / rect.width : 1;
+				const scaleY = rect.height > 0 ? maxH / rect.height : 1;
+				rawX = Math.floor((ev.clientX - rect.left) * scaleX);
+				rawY = Math.floor((ev.clientY - rect.top) * scaleY);
+			} else {
+				rawX = Math.floor(ev.clientX - rect.left);
+				rawY = Math.floor(ev.clientY - rect.top);
+			}
+			const x = Math.max(0, Math.min(maxW - 1, rawX));
+			const y = Math.max(0, Math.min(maxH - 1, rawY));
 			return { x, y };
 		};
 
@@ -8765,11 +8948,17 @@ export class Win32HtmlRenderer {
 				rec.canvas.hasPointerCapture(ev.pointerId);
 			if (!captured) return getClientCoords(ev);
 			const rect = rec.canvas.getBoundingClientRect();
-			const scaleX = rect.width > 0 ? Math.max(1, rec.canvas.width) / rect.width : 1;
-			const scaleY = rect.height > 0 ? Math.max(1, rec.canvas.height) / rect.height : 1;
+			if (isScaledCanvas()) {
+				const scaleX = rect.width > 0 ? Math.max(1, rec.canvas.width) / rect.width : 1;
+				const scaleY = rect.height > 0 ? Math.max(1, rec.canvas.height) / rect.height : 1;
+				return {
+					x: Math.floor((ev.clientX - rect.left) * scaleX),
+					y: Math.floor((ev.clientY - rect.top) * scaleY),
+				};
+			}
 			return {
-				x: Math.floor((ev.clientX - rect.left) * scaleX),
-				y: Math.floor((ev.clientY - rect.top) * scaleY),
+				x: Math.floor(ev.clientX - rect.left),
+				y: Math.floor(ev.clientY - rect.top),
 			};
 		};
 
@@ -8830,6 +9019,27 @@ export class Win32HtmlRenderer {
 				buttons: mouseButtonsToWin32Mk(ev),
 			});
 		});
+
+		rec.canvas.addEventListener(
+			'wheel',
+			(ev: WheelEvent) => {
+				ev.preventDefault();
+				const { x, y } = getCanvasClientCoords(ev);
+				const rawDelta = Math.round((-ev.deltaY / 100) * 120);
+				const wheelDelta = rawDelta === 0 ? (ev.deltaY < 0 ? 120 : ev.deltaY > 0 ? -120 : 0) : rawDelta;
+				if (wheelDelta === 0) return;
+				this.emitHostMessage({
+					type: 'mouse-event',
+					hwnd: rec.hwnd,
+					kind: 'wheel',
+					x,
+					y,
+					buttons: mouseButtonsToWin32Mk(ev),
+					wheelDelta,
+				});
+			},
+			{ passive: false },
+		);
 
 		// Keyboard forwarding when window has focus (skip normal typing inside HTML inputs,
 		// but always forward Win32 app shortcuts and modifier state).
@@ -8969,7 +9179,7 @@ export class Win32HtmlRenderer {
 		const clientH = Math.max(1, Math.round(snap.clientRect.bottom - snap.clientRect.top));
 		const rectLeft = Math.round(snap.rect.left);
 		const rectTop = Math.round(snap.rect.top);
-		const isPureCanvas = rec.isPrimaryEmbedded && !rec.externalHost && snap.children.length === 0;
+		const isPureCanvas = rec.isPrimaryEmbedded && snap.children.length === 0;
 		const hasMenu = Boolean(snap.menu && snap.menu.items.length > 0);
 		const useDeskDims =
 			!rec.isPrimaryEmbedded && !rec.userMoved && (this.embedded || (this.desktopShell && rec.isShellTaskbar));
@@ -8986,20 +9196,28 @@ export class Win32HtmlRenderer {
 			let embeddedDialogW = 0;
 			let embeddedDialogH = 0;
 			if (!rec.isPrimaryEmbedded && !rec.userMoved && this.embedded) {
-				const titleH = rec.titleBar ? rec.titleBar.offsetHeight || 28 : 0;
+				const titleH = rec.titleBar ? rec.titleBar.offsetHeight || 30 : 0;
 				embeddedDialogW = rec.root.offsetWidth || clientW + 2;
 				embeddedDialogH = rec.root.offsetHeight || clientH + titleH + 2;
 			}
 
 			rec.lastWinKey = winKey;
 
+			const wasHidden = !rec.everShown || rec.root.style.display === 'none';
 			const nextDisplay = snap.visible ? 'flex' : 'none';
 			if (rec.root.style.display !== nextDisplay) {
 				rec.root.style.display = nextDisplay;
 			}
-			if (snap.visible && !rec.everShown) {
+			if (snap.visible && wasHidden) {
 				rec.everShown = true;
-				if (isActivatingWindow(snap)) this.focusWindow(snap.hwnd);
+				if (isActivatingWindow(snap)) {
+					this.focusWindow(snap.hwnd);
+				} else if (rec.isBorderlessPopup) {
+					// Captionless WS_POPUP menus (FILE system menu, Switch Windows, context popups)
+					// do not steal activation, but must stack above the primary embedded window.
+					this.zCounter = Math.max(this.zCounter + 1, 9600);
+					rec.root.style.zIndex = String(this.zCounter);
+				}
 			}
 
 			if (rec.titleText) {
@@ -9031,9 +9249,25 @@ export class Win32HtmlRenderer {
 			}
 
 			if (!rec.isPrimaryEmbedded && !rec.userMoved) {
-				if (this.embedded) {
+				if (this.embedded && !rec.isBorderlessPopup) {
 					const leftPx = `${deskW > 0 ? Math.max(0, Math.round((deskW - embeddedDialogW) / 2)) : 0}px`;
 					const topPx = `${deskH > 0 ? Math.max(0, Math.round((deskH - embeddedDialogH) / 2)) : 0}px`;
+					if (rec.root.style.left !== leftPx) rec.root.style.left = leftPx;
+					if (rec.root.style.top !== topPx) rec.root.style.top = topPx;
+				} else if (this.embedded && rec.isBorderlessPopup) {
+					// Place borderless popups at their guest anchor coordinates relative to the
+					// primary window's client origin (which is (0, 0) in the embedded stage).
+					const primaryOrigin = this.attachedKernel?.win32
+						.getMouseInputState()
+						.windowOrigins.find((w) => w.hwnd === this.primaryEmbeddedHwnd);
+					const offX = primaryOrigin ? primaryOrigin.clientOriginX : 0;
+					const offY = primaryOrigin ? primaryOrigin.clientOriginY : 0;
+					const maxLeft = deskW > 0 ? Math.max(0, deskW - clientW) : Math.max(0, rectLeft - offX);
+					const maxTop = deskH > 0 ? Math.max(0, deskH - clientH) : Math.max(0, rectTop - offY);
+					const left = Math.max(0, Math.min(maxLeft, Math.round(rectLeft - offX)));
+					const top = Math.max(0, Math.min(maxTop, Math.round(rectTop - offY)));
+					const leftPx = `${left}px`;
+					const topPx = `${top}px`;
 					if (rec.root.style.left !== leftPx) rec.root.style.left = leftPx;
 					if (rec.root.style.top !== topPx) rec.root.style.top = topPx;
 				} else {
@@ -9061,7 +9295,7 @@ export class Win32HtmlRenderer {
 			}
 		}
 
-		// Sync 1:1 canvas size if no larger framebuffer has been blitted yet
+		if (rec.externalHost) this.fitCanvas(rec, snap.hwnd, clientW, clientH);
 		const cached = this.fbCache.get(snap.hwnd);
 		if (cached) {
 			if (cached.revision !== rec.lastBlittedRevision) {
@@ -9079,7 +9313,7 @@ export class Win32HtmlRenderer {
 			rec.keyMenuSeq = snap.keyMenu.seq;
 			this.enterKeyboardMenu(rec, snap.hwnd, snap.keyMenu.ch);
 		}
-		this.syncChildControls(rec, snap.hwnd, snap.children);
+		this.syncChildControls(rec, snap.hwnd, snap.children, clientW, clientH);
 	}
 
 	private menuMnemonic(el: HTMLElement): string {
@@ -9371,9 +9605,25 @@ export class Win32HtmlRenderer {
 		return popup;
 	}
 
+	private computeMenuSignature(menu: Win32MenuSnapshot | null): string {
+		if (!menu || menu.items.length === 0) return '';
+		const parts: string[] = [];
+		const walk = (items: Win32MenuItemExtended[]) => {
+			parts.push(String(items.length));
+			for (let i = 0; i < items.length; i++) {
+				const it = items[i];
+				parts.push(`${it.id ?? 0}:${it.flags}:${it.text}:${it.subMenu ?? 0}`);
+				const sub = it.subItems ?? it.children;
+				if (sub && sub.length > 0) walk(sub);
+			}
+		};
+		walk(menu.items as Win32MenuItemExtended[]);
+		return parts.join('|');
+	}
+
 	private syncMenuBar(rec: WindowDomRecord, hwnd: number, menu: Win32MenuSnapshot | null): void {
 		if (menu === rec.lastMenuRef && (menu !== null || rec.menuSignature === '')) return;
-		const sig = menu ? JSON.stringify(menu) : '';
+		const sig = this.computeMenuSignature(menu);
 		rec.lastMenuRef = menu;
 		if (sig === rec.menuSignature) return;
 		rec.menuSignature = sig;
@@ -9482,12 +9732,29 @@ export class Win32HtmlRenderer {
 		rec: WindowDomRecord,
 		parentHwnd: number,
 		children: Win32WindowSnapshot[],
+		parentW = 0,
+		parentH = 0,
 	): void {
 		if (children.length === 0 && rec.controls.size === 0) return;
 
 		const pass = ++rec.controlSyncPass;
 		let seenCount = 0;
 		const inShellTaskbar = this.desktopShell && rec.isShellTaskbar;
+		const canvasEntries: Array<{
+			hwnd: number;
+			el: HTMLElement;
+			left: number;
+			top: number;
+			right: number;
+			bottom: number;
+			occLeft: number;
+			occTop: number;
+			occRight: number;
+			occBottom: number;
+			visible: boolean;
+			snapFlush: boolean;
+			opaqueOccluder: boolean;
+		}> = [];
 
 		const walk = (
 			nodes: Win32WindowSnapshot[],
@@ -9495,6 +9762,7 @@ export class Win32HtmlRenderer {
 			offsetX: number,
 			offsetY: number,
 			parentVisible: boolean,
+			parentSnappedFlush = false,
 		) => {
 			let radioGroupIdx = 0;
 			for (const child of nodes) {
@@ -9549,6 +9817,7 @@ export class Win32HtmlRenderer {
 						scrollInfo: undefined,
 						progress: undefined,
 						headerItems: undefined,
+						snapFlush: false,
 					};
 					rec.controlCaches.set(child.hwnd, cache);
 				}
@@ -9557,21 +9826,119 @@ export class Win32HtmlRenderer {
 					seenCount++;
 				}
 				const effectiveVisible = parentVisible && child.visible;
-				this.updateControlElement(el, child, offsetX, offsetY, effectiveVisible, radioGroupIdx, inShellTaskbar, cache);
+				const rawLeft = offsetX + child.rect.left;
+				const rawTop = offsetY + child.rect.top;
+				const rawW = child.rect.right - child.rect.left;
+				const rawH = child.rect.bottom - child.rect.top;
+				// Only snap-flush a child whose own guest client size already matches
+				// the parent within the 1-4 px Qt5 border inset. Never latch flush across
+				// a resize mismatch so a smaller guest surface is never stretched.
+				const snapFlush =
+					rec.isPrimaryEmbedded &&
+					!child.isStandardControl &&
+					parentW >= 200 &&
+					parentH >= 200 &&
+					((rawLeft > 0 &&
+						rawLeft <= 2 &&
+						rawTop > 0 &&
+						rawTop <= 2 &&
+						rawLeft + rawW >= parentW - 2 &&
+						rawTop + rawH >= parentH - 2) ||
+						(parentSnappedFlush &&
+							child.rect.left === 0 &&
+							child.rect.top === 0 &&
+							rawW >= parentW - 4 &&
+							rawH >= parentH - 4));
+				// Only touch the class list when the flush state changes, so unchanged frames
+				// keep the zero DOM write guarantee the uiGraphPerf budget checks.
+				if (cache.snapFlush !== snapFlush) {
+					cache.snapFlush = snapFlush;
+					el.classList.toggle('w32-snap-flush', snapFlush);
+				}
+				const effChild = snapFlush
+					? { ...child, rect: { left: 0, top: 0, right: parentW, bottom: parentH } }
+					: child;
+				const effOffX = snapFlush ? 0 : offsetX;
+				const effOffY = snapFlush ? 0 : offsetY;
+				this.updateControlElement(el, effChild, effOffX, effOffY, effectiveVisible, radioGroupIdx, inShellTaskbar, cache);
+
+				if (this.isCanvasBackedControl(child)) {
+					const left = snapFlush ? 0 : rawLeft;
+					const top = snapFlush ? 0 : rawTop;
+					const right = snapFlush ? parentW : rawLeft + rawW;
+					const bottom = snapFlush ? parentH : rawTop + rawH;
+					// Every .w32-child-canvas uses getContext('2d', { alpha: false }), so only
+					// WS_EX_TRANSPARENT (0x20) prevents a visible child from occluding lower layers.
+					// Use the child's actual guest rect (rawLeft/rawTop/rawW/rawH) for occlusion
+					// testing so a snapFlush child never falsely occludes window-edge siblings
+					// (such as Qt's FILE / Roblox top bar) outside its real guest bounds.
+					const isTransparent = (child.exStyle & 0x0000_0020) !== 0;
+					canvasEntries.push({
+						hwnd: child.hwnd,
+						el,
+						left,
+						top,
+						right,
+						bottom,
+						occLeft: rawLeft,
+						occTop: rawTop,
+						occRight: rawLeft + rawW,
+						occBottom: rawTop + rawH,
+						visible: effectiveVisible,
+						snapFlush,
+						opaqueOccluder: effectiveVisible && !isTransparent && rawW > 0 && rawH > 0,
+					});
+				}
 
 				if (child.children.length > 0) {
 					walk(
 						child.children,
 						child.hwnd,
-						offsetX + child.rect.left,
-						offsetY + child.rect.top,
+						snapFlush ? 0 : offsetX + child.rect.left,
+						snapFlush ? 0 : offsetY + child.rect.top,
 						effectiveVisible,
+						snapFlush,
 					);
 				}
 			}
 		};
 
 		walk(children, parentHwnd, 0, 0, true);
+
+		if (canvasEntries.length > 0) {
+			const occluders: Array<{ occLeft: number; occTop: number; occRight: number; occBottom: number }> = [];
+			for (let i = canvasEntries.length - 1; i >= 0; i--) {
+				const entry = canvasEntries[i];
+				let occluded = false;
+				if (entry.visible) {
+					for (let j = 0; j < occluders.length; j++) {
+						const occ = occluders[j];
+						if (
+							occ.occLeft <= entry.left &&
+							occ.occTop <= entry.top &&
+							occ.occRight >= entry.right &&
+							occ.occBottom >= entry.bottom
+						) {
+							occluded = true;
+							break;
+						}
+					}
+					if (entry.opaqueOccluder && !occluded) {
+						occluders.push(entry);
+					}
+				}
+				if (entry.visible && !occluded) {
+					const surface = this.ensureChildCanvas(entry.el, entry.hwnd);
+					// Never stretch child canvases to parentW x parentH: keep every child
+					// canvas strictly 1:1 with its own guest framebuffer dimensions.
+					if (surface.targetWidth !== undefined || surface.targetHeight !== undefined) {
+						this.fitCanvas(surface, entry.hwnd, undefined, undefined);
+					}
+				} else {
+					this.releaseChildCanvas(entry.hwnd);
+				}
+			}
+		}
 
 		if (seenCount !== rec.controls.size) {
 			for (const [hwnd, el] of rec.controls.entries()) {
@@ -9580,11 +9947,52 @@ export class Win32HtmlRenderer {
 					el.remove();
 					rec.controls.delete(hwnd);
 					rec.controlCaches.delete(hwnd);
-					this.childCanvases.delete(hwnd);
+					rec.flushedFullChildHwnds?.delete(hwnd);
+					this.releaseChildCanvas(hwnd);
 					this.fbCache.delete(hwnd);
 				}
 			}
 		}
+	}
+
+	private isCanvasBackedControl(snap: Win32WindowSnapshot): boolean {
+		if (isGuestDrawnControl(snap)) return true;
+		const cls = snap.className.toLowerCase();
+		if (cls === 'button' && (snap.style & BS_TYPEMASK) === BS_OWNERDRAW) return true;
+		return !snap.isStandardControl && cls !== '#32770';
+	}
+
+	private ensureChildCanvas(wrap: HTMLElement, hwnd: number): ChildCanvasRecord {
+		const existing = this.childCanvases.get(hwnd);
+		if (existing) return existing;
+		const childCanvas = this.doc.createElement('canvas');
+		childCanvas.className = 'w32-child-canvas';
+		wrap.appendChild(childCanvas);
+		const childRec: ChildCanvasRecord = {
+			canvas: childCanvas,
+			ctx: null,
+			imageData: null,
+			lastBlittedRevision: -1,
+		};
+		this.childCanvases.set(hwnd, childRec);
+		this.bindChildCanvasMouseEvents(childCanvas, hwnd);
+		const cached = this.fbCache.get(hwnd);
+		if (cached) {
+			this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba, cached.revision);
+		}
+		return childRec;
+	}
+
+	private releaseChildCanvas(hwnd: number): void {
+		const existing = this.childCanvases.get(hwnd);
+		if (!existing) return;
+		existing.canvas.width = 0;
+		existing.canvas.height = 0;
+		existing.canvas.remove();
+		existing.ctx = null;
+		existing.imageData = null;
+		this.childCanvases.delete(hwnd);
+		this.pendingBlits.delete(hwnd);
 	}
 
 	private createControlElement(parentHwnd: number, snap: Win32WindowSnapshot, radioGroupIdx = 0): HTMLElement {
@@ -9593,16 +10001,6 @@ export class Win32HtmlRenderer {
 		if (isGuestDrawnControl(snap)) {
 			const wrap = this.doc.createElement('div');
 			wrap.className = 'w32-ctrl w32-custom-child w32-guest-control';
-			const childCanvas = this.doc.createElement('canvas');
-			childCanvas.className = 'w32-child-canvas';
-			wrap.appendChild(childCanvas);
-			const childRec: ChildCanvasRecord = { canvas: childCanvas, ctx: null, imageData: null, lastBlittedRevision: -1 };
-			this.childCanvases.set(snap.hwnd, childRec);
-			this.bindChildCanvasMouseEvents(childCanvas, snap.hwnd);
-			const cached = this.fbCache.get(snap.hwnd);
-			if (cached) {
-				this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba, cached.revision);
-			}
 			return wrap;
 		}
 
@@ -9611,12 +10009,6 @@ export class Win32HtmlRenderer {
 			if (btnType === BS_OWNERDRAW) {
 				const wrap = this.doc.createElement('div');
 				wrap.className = 'w32-ctrl w32-custom-child w32-ownerdraw-btn';
-				const childCanvas = this.doc.createElement('canvas');
-				childCanvas.className = 'w32-child-canvas';
-				wrap.appendChild(childCanvas);
-				const childRec: ChildCanvasRecord = { canvas: childCanvas, ctx: null, imageData: null, lastBlittedRevision: -1 };
-				this.childCanvases.set(snap.hwnd, childRec);
-				this.bindChildCanvasMouseEvents(childCanvas, snap.hwnd);
 				wrap.addEventListener('click', (ev) => {
 					ev.stopPropagation();
 					const ctrlId = Number(wrap.dataset.controlId) || snap.controlId;
@@ -9628,10 +10020,6 @@ export class Win32HtmlRenderer {
 						controlHwnd: snap.hwnd,
 					});
 				});
-				const cached = this.fbCache.get(snap.hwnd);
-				if (cached) {
-					this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba, cached.revision);
-				}
 				return wrap;
 			}
 			if (btnType === BS_GROUPBOX) {
@@ -9973,16 +10361,6 @@ export class Win32HtmlRenderer {
 		if (!snap.isStandardControl && cls !== '#32770') {
 			const wrap = this.doc.createElement('div');
 			wrap.className = 'w32-ctrl w32-custom-child';
-			const childCanvas = this.doc.createElement('canvas');
-			childCanvas.className = 'w32-child-canvas';
-			wrap.appendChild(childCanvas);
-			const childRec: ChildCanvasRecord = { canvas: childCanvas, ctx: null, imageData: null, lastBlittedRevision: -1 };
-			this.childCanvases.set(snap.hwnd, childRec);
-			this.bindChildCanvasMouseEvents(childCanvas, snap.hwnd);
-			const cached = this.fbCache.get(snap.hwnd);
-			if (cached) {
-				this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba, cached.revision);
-			}
 			return wrap;
 		}
 
@@ -11247,10 +11625,19 @@ export class Win32HtmlRenderer {
 	// Convenience helper for in-process rendering directly beside an X86HleKernel.
 	attachToKernel(kernel: X86HleKernel): () => void {
 		this.attachedKernel = kernel;
+		// Forward Win32 SetCursor as native OS CSS cursor keywords only (no SVG data URLs or hidden cursor).
+		kernel.win32.setHostCursorTarget(null, (ev) => {
+			const raw = ev.rule?.cursorValue || '';
+			const commaIdx = raw.lastIndexOf(',');
+			const nativeKw = (commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw).trim() || 'default';
+			if (!nativeKw.includes('url(') && nativeKw !== 'none') {
+				this.desktopEl.style.cursor = nativeKw;
+			}
+		});
 		const prevHandler = this.onHostMessage;
 		this.onHostMessage = (msg) => {
 			if (msg.type === 'mouse-event') {
-				kernel.injectMouseEvent(msg.hwnd, msg.kind, msg.x, msg.y, msg.buttons);
+				kernel.injectMouseEvent(msg.hwnd, msg.kind, msg.x, msg.y, msg.buttons, msg.wheelDelta);
 			} else if (msg.type === 'key-event') {
 				kernel.injectKeyEvent(msg.hwnd, msg.kind, msg.keyCode, msg.lParam ?? 0);
 			} else if (msg.type === 'command') {
@@ -11285,6 +11672,8 @@ export class Win32HtmlRenderer {
 		return () => {
 			if (this.attachedKernel === kernel) {
 				this.attachedKernel = null;
+				kernel.win32.setHostCursorTarget(null, undefined);
+				this.desktopEl.style.cursor = '';
 			}
 			this.onHostMessage = prevHandler;
 		};
@@ -11357,4 +11746,133 @@ export class Win32HtmlRenderer {
 		this.lastRenderedTreeRef = null;
 		this.desktopEl.remove();
 	}
+}
+
+export interface EmbeddedStageResizeResult {
+	requestedWidth: number;
+	requestedHeight: number;
+	actualWidth: number;
+	actualHeight: number;
+	clamped: boolean;
+	primaryHwnd: number;
+}
+
+export interface EmbeddedStageResizeSyncOptions {
+	stage: HTMLElement;
+	kernel: Pick<X86HleKernel, 'resizePrimaryWindow' | 'getWindowTreeSnapshot'>;
+	renderer: Pick<Win32HtmlRenderer, 'renderWindowTree' | 'recenterEmbeddedWindows'> & {
+		getPrimaryMenuBarHeight?: () => number;
+	};
+	onResizeApplied?: (result: EmbeddedStageResizeResult) => void;
+	warn?: (message: string) => void;
+}
+
+export interface EmbeddedStageResizeSyncHandle {
+	syncNow(): void;
+	dispose(): void;
+}
+
+/**
+ * Drives the real guest primary window client size from a standalone embedded
+ * stage element (for example `#studio-stage` on `/studiowin`) via
+ * `ResizeObserver` plus a `window.resize` fallback. Keeps strict 1:1 guest-to-
+ * host pixels (no CSS scaling) and re-centers embedded secondary dialogs (such
+ * as the `0x10078` Studio login dialog) on every stage resize.
+ */
+export function createEmbeddedStageResizeSync(
+	options: EmbeddedStageResizeSyncOptions,
+): EmbeddedStageResizeSyncHandle {
+	const { stage, kernel, renderer, onResizeApplied } = options;
+	const warn = options.warn ?? ((msg: string) => console.warn(msg));
+	let disposed = false;
+	let resizePending = false;
+	let queuedResize = false;
+	let lastRequestedW = 0;
+	let lastRequestedH = 0;
+	let lastLoggedClampKey = '';
+
+	const syncNow = (): void => {
+		if (disposed) return;
+		renderer.recenterEmbeddedWindows();
+		const rect = stage.getBoundingClientRect();
+		const stageW = Math.round(rect.width);
+		const stageH = Math.round(rect.height);
+		if (stageW < 16 || stageH < 16) return;
+		const menuBarH = Math.max(0, Math.round(renderer.getPrimaryMenuBarHeight?.() ?? 0));
+		const targetW = Math.max(1, stageW);
+		const targetH = Math.max(1, stageH - menuBarH);
+		if (resizePending) {
+			queuedResize = true;
+			return;
+		}
+		if (targetW === lastRequestedW && targetH === lastRequestedH) return;
+		lastRequestedW = targetW;
+		lastRequestedH = targetH;
+		resizePending = true;
+		queuedResize = false;
+
+		void kernel
+			.resizePrimaryWindow(targetW, targetH)
+			.then(() => {
+				if (disposed) return;
+				const tree = kernel.getWindowTreeSnapshot();
+				renderer.renderWindowTree(tree);
+				renderer.recenterEmbeddedWindows();
+				const primary = selectPrimaryWin32Window(tree.windows);
+				if (!primary) return;
+				const actualW = Math.max(1, Math.round(primary.clientRect.right - primary.clientRect.left));
+				const actualH = Math.max(1, Math.round(primary.clientRect.bottom - primary.clientRect.top));
+				const clamped = actualW !== targetW || actualH !== targetH;
+				if (clamped) {
+					const clampKey = `${targetW}x${targetH}->${actualW}x${actualH}`;
+					if (clampKey !== lastLoggedClampKey) {
+						lastLoggedClampKey = clampKey;
+						warn(
+							`[vibestudio] guest primary hwnd=0x${primary.hwnd.toString(16)} clamped resize ${targetW}x${targetH} -> ${actualW}x${actualH}`,
+						);
+					}
+				} else {
+					lastLoggedClampKey = '';
+				}
+				onResizeApplied?.({
+					requestedWidth: targetW,
+					requestedHeight: targetH,
+					actualWidth: actualW,
+					actualHeight: actualH,
+					clamped,
+					primaryHwnd: primary.hwnd,
+				});
+			})
+			.finally(() => {
+				resizePending = false;
+				if (queuedResize && !disposed) {
+					queuedResize = false;
+					syncNow();
+				}
+			});
+	};
+
+	let resizeObserver: ResizeObserver | null = null;
+	if (typeof ResizeObserver !== 'undefined') {
+		resizeObserver = new ResizeObserver(() => {
+			syncNow();
+		});
+		resizeObserver.observe(stage);
+	}
+	const ownerWin = stage.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+	ownerWin?.addEventListener('resize', syncNow);
+
+	return {
+		syncNow,
+		dispose(): void {
+			if (disposed) return;
+			disposed = true;
+			queuedResize = false;
+			if (resizeObserver) {
+				resizeObserver.disconnect();
+				resizeObserver = null;
+			}
+			ownerWin?.removeEventListener('resize', syncNow);
+		},
+	};
 }

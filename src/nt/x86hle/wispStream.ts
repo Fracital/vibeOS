@@ -53,6 +53,11 @@ const WISP_CONTINUE = 0x03;
 const WISP_CLOSE = 0x04;
 const WISP_CLOSE_VOLUNTARY = 0x02;
 const WISP_CLOSE_NETWORK = 0x03;
+const WISP_CLOSE_TIMEOUT = 0x43;
+const WISP_CLOSE_BLOCKED = 0x48;
+const DEFAULT_WISP_HANDSHAKE_TIMEOUT_MS = 5_000;
+const DEFAULT_RECONNECT_DELAYS_MS: readonly number[] = [250, 500, 1000, 1500];
+const MAX_REPLAY_CLIENT_HELLO_BYTES = 4096;
 
 // receive window granted per stream with 0xE2; the relay sends no more than this past what the
 // guest has read, so a socket nobody reads stops the remote end instead of filling the page.
@@ -123,7 +128,7 @@ interface WebSocketLike {
 	protocol?: string;
 	onopen: (() => void) | null;
 	onmessage: ((ev: { data: unknown }) => void) | null;
-	onclose: (() => void) | null;
+	onclose: ((ev?: { code?: number }) => void) | null;
 	onerror: (() => void) | null;
 	send(data: Uint8Array): void;
 	close(): void;
@@ -178,10 +183,14 @@ class MuxStream implements WinNetStream {
 	private readonly writeWaiters: Waiter[] = [];
 	readonly openedAt: number;
 	answered = false;
+	// Single TLS ClientHello (0x16) buffered before any server bytes arrive so a mid-reload
+	// Wisp WebSocket drop (code 1001/1006) can transparently reconnect and replay it safely.
+	replayClientHello: Uint8Array | null = null;
+	sentTotalBytes = 0;
 
 	constructor(
 		private readonly mux: WispMux,
-		readonly id: number,
+		public id: number,
 		readonly kind: WinNetStreamKind,
 		readonly host: string,
 		readonly port: number,
@@ -252,6 +261,7 @@ class MuxStream implements WinNetStream {
 	}
 
 	push(payload: Uint8Array): void {
+		this.replayClientHello = null;
 		this.inQueue.push(payload);
 		this.inBytes += payload.byteLength;
 		wakeAll(this.readWaiters);
@@ -297,6 +307,10 @@ export interface WispMuxOptions {
 	// offer the 'wisp-v2' subprotocol (default on)
 	offerV2?: boolean;
 	creditWindow?: number;
+	// fail a stalled WebSocket connect or v2 INFO/CONTINUE handshake quickly instead of waiting for guest timeouts (0 disables)
+	handshakeTimeoutMs?: number;
+	// bounded backoff delays (ms) when a live Wisp WebSocket closes with code 1001/1006 during an edge reload
+	reconnectDelaysMs?: readonly number[];
 	// virtual LAN (holyWisp 0xE6): false keeps the mux off it. The mux joins ROOM ('' is the lobby)
 	// as NAME once something asks (vlanEnsure or a listener) and the relay offers the extension
 	vlan?: false | { room?: string; name?: string; clientKey?: Uint8Array };
@@ -329,6 +343,12 @@ export class WispMux {
 	private initialCredit = 128;
 	private readonly offerV2: boolean;
 	private readonly wantCreditWindow: number;
+	private readonly handshakeTimeoutMs: number;
+	private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+	private readonly reconnectDelaysMs: readonly number[];
+	private reconnectAttempt = 0;
+	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private readonly recoverableStreams: MuxStream[] = [];
 	private readonly vlanOptions: false | { room?: string; name?: string; clientKey?: Uint8Array };
 	private readonly onVlanState: ((state: VlanAdapterState) => void) | null;
 	// the relay offered 0xE6 and the INFO named it back
@@ -354,6 +374,8 @@ export class WispMux {
 	) {
 		this.offerV2 = options.offerV2 ?? true;
 		this.wantCreditWindow = Math.max(16384, options.creditWindow ?? WISP_STREAM_CREDIT_WINDOW);
+		this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_WISP_HANDSHAKE_TIMEOUT_MS;
+		this.reconnectDelaysMs = options.reconnectDelaysMs ?? DEFAULT_RECONNECT_DELAYS_MS;
 		this.vlanOptions = options.vlan ?? {};
 		this.onVlanState = options.onVlanState ?? null;
 	}
@@ -567,24 +589,34 @@ export class WispMux {
 		return { ...this.st, streamsOpen: this.streams.size };
 	}
 
+	private encodeConnectPacket(s: MuxStream): Uint8Array {
+		const name = new TextEncoder().encode(s.host);
+		const pkt = new Uint8Array(8 + name.byteLength);
+		const v = new DataView(pkt.buffer);
+		pkt[0] = WISP_CONNECT;
+		v.setUint32(1, s.id, true);
+		pkt[5] = s.kind === 'tcp' ? 0x01 : 0x02;
+		v.setUint16(6, s.port & 0xFFFF, true);
+		pkt.set(name, 8);
+		return pkt;
+	}
+
 	openStream(host: string, port: number, kind: WinNetStreamKind): WinNetStream {
-		this.ensureSocket();
 		const id = this.nextId++;
 		const s = new MuxStream(this, id, kind, host, port, this.initialCredit);
+		this.st.streamsTotal++;
+		// If a bounded reconnect backoff timer is active after an edge reload (code 1001/1006),
+		// park new streams until the backoff timer fires instead of hammering the reloading edge.
+		if (this.reconnectTimer !== null && kind === 'tcp') {
+			this.recoverableStreams.push(s);
+			return s;
+		}
+		this.ensureSocket();
 		// without confirmation nothing tells an open stream from a pending one; UDP is never confirmed
 		if (kind === 'udp' || (this.ready && !this.confirm)) s.established = true;
 		if (this.ready) this.armStream(s);
 		this.streams.set(id, s);
-		this.st.streamsTotal++;
-		const name = new TextEncoder().encode(host);
-		const pkt = new Uint8Array(8 + name.byteLength);
-		const v = new DataView(pkt.buffer);
-		pkt[0] = WISP_CONNECT;
-		v.setUint32(1, id, true);
-		pkt[5] = kind === 'tcp' ? 0x01 : 0x02;
-		v.setUint16(6, port & 0xFFFF, true);
-		pkt.set(name, 8);
-		this.wire(pkt);
+		this.wire(this.encodeConnectPacket(s));
 		return s;
 	}
 
@@ -596,6 +628,20 @@ export class WispMux {
 	}
 
 	sendData(s: MuxStream, data: Uint8Array): void {
+		if (
+			s.kind === 'tcp' &&
+			s.sentTotalBytes === 0 &&
+			s.rxRead === 0 &&
+			!s.answered &&
+			data.byteLength > 0 &&
+			data.byteLength <= MAX_REPLAY_CLIENT_HELLO_BYTES &&
+			data[0] === 0x16
+		) {
+			s.replayClientHello = data.slice();
+		} else {
+			s.replayClientHello = null;
+		}
+		s.sentTotalBytes += data.byteLength;
 		this.st.bytesOut += data.byteLength;
 		for (let off = 0; off < data.byteLength; off += MAX_DATA_PAYLOAD) {
 			s.outQueue.push(data.subarray(off, Math.min(data.byteLength, off + MAX_DATA_PAYLOAD)));
@@ -663,6 +709,8 @@ export class WispMux {
 	}
 
 	closeStream(s: MuxStream): void {
+		const recIdx = this.recoverableStreams.indexOf(s);
+		if (recIdx >= 0) this.recoverableStreams.splice(recIdx, 1);
 		if (!this.streams.delete(s.id)) return;
 		const pkt = new Uint8Array(6);
 		pkt[0] = WISP_CLOSE;
@@ -689,7 +737,20 @@ export class WispMux {
 		}
 	}
 
+	private clearHandshakeTimer(): void {
+		if (this.handshakeTimer !== null) {
+			clearTimeout(this.handshakeTimer);
+			this.handshakeTimer = null;
+		}
+	}
+
 	private becomeReady(): void {
+		this.clearHandshakeTimer();
+		this.reconnectAttempt = 0;
+		if (this.reconnectTimer !== null) {
+			clearTimeout(this.reconnectTimer);
+			this.reconnectTimer = null;
+		}
 		this.ready = true;
 		this.st.version = this.v2 ? 2 : 1;
 		this.st.streamConfirm = this.confirm;
@@ -702,7 +763,94 @@ export class WispMux {
 		const q = this.preOpen.splice(0);
 		for (const p of q) this.wireNow(p);
 		for (const s of this.streams.values()) this.flush(s);
+		for (const s of this.recoverableStreams.splice(0)) {
+			if (s.closed) continue;
+			s.id = this.nextId++;
+			s.credit = this.initialCredit;
+			s.upLimit = -1;
+			s.upSent = 0;
+			s.rxGranted = 0;
+			this.streams.set(s.id, s);
+			this.armStream(s);
+			this.wireNow(this.encodeConnectPacket(s));
+			if (!this.confirm) s.markEstablished();
+			this.flush(s);
+		}
 		if (this.vlanWanted) this.vlanSendJoin();
+	}
+
+	private isStreamRecoverable(s: MuxStream): boolean {
+		return (
+			s.kind === 'tcp' &&
+			!s.closed &&
+			!s.answered &&
+			s.rxRead === 0 &&
+			(s.sentTotalBytes === 0 || s.replayClientHello !== null)
+		);
+	}
+
+	private failSocket(ws: WebSocketLike, reason: number, logMessage?: string, closeCode = 0): void {
+		if (this.ws !== ws) return;
+		this.clearHandshakeTimer();
+		const failedUrl = this.url;
+		this.ws = null;
+		this.ready = false;
+		this.preOpen.length = 0;
+		if (logMessage) console.warn(logMessage);
+		if (this.fixedUrl === null) reportRelayFailure(failedUrl);
+
+		const canRecover =
+			reason === WISP_CLOSE_NETWORK &&
+			(closeCode === 1001 || closeCode === 1006) &&
+			this.reconnectAttempt < this.reconnectDelaysMs.length;
+		const recoveredNow: MuxStream[] = [];
+		for (const s of this.streams.values()) {
+			if (canRecover && this.isStreamRecoverable(s)) {
+				s.established = false;
+				s.upLimit = -1;
+				s.upSent = 0;
+				s.rxGranted = 0;
+				s.credit = this.initialCredit;
+				if (s.replayClientHello && s.outQueue.length === 0) {
+					s.outQueue.push(s.replayClientHello.slice());
+					s.outBytes = s.replayClientHello.byteLength;
+				}
+				recoveredNow.push(s);
+			} else {
+				s.markClosed(reason);
+			}
+		}
+		this.streams.clear();
+		if (canRecover && (recoveredNow.length > 0 || this.recoverableStreams.length > 0)) {
+			for (const s of recoveredNow) {
+				if (!this.recoverableStreams.includes(s)) this.recoverableStreams.push(s);
+			}
+			const delayMs = this.reconnectDelaysMs[this.reconnectAttempt++];
+			if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+			const timer = setTimeout(() => {
+				this.reconnectTimer = null;
+				if (this.recoverableStreams.length > 0) this.ensureSocket();
+			}, delayMs);
+			(timer as unknown as { unref?: () => void }).unref?.();
+			this.reconnectTimer = timer;
+		} else {
+			this.reconnectAttempt = 0;
+			if (this.reconnectTimer !== null) {
+				clearTimeout(this.reconnectTimer);
+				this.reconnectTimer = null;
+			}
+			for (const s of this.recoverableStreams.splice(0)) s.markClosed(reason);
+		}
+		if (this.vlan.state !== 'off' && this.vlan.state !== 'released') {
+			this.vlanJoinSent = false;
+			this.vlan.lastError = reason === WISP_CLOSE_TIMEOUT ? 'relay handshake timed out' : 'relay connection closed';
+			this.vlanResetMembership('down');
+		}
+		try {
+			ws.close();
+		} catch {
+			// closing a socket that failed to open can throw
+		}
 	}
 
 	private ensureSocket(): void {
@@ -719,6 +867,17 @@ export class WispMux {
 		this.uploadWindow = 0;
 		this.vlanActive = false;
 		this.vlanJoinSent = false;
+		this.clearHandshakeTimer();
+		if (this.handshakeTimeoutMs > 0) {
+			this.handshakeTimer = setTimeout(() => {
+				if (this.ws !== ws || this.ready) return;
+				this.failSocket(
+					ws,
+					WISP_CLOSE_TIMEOUT,
+					`[wispStream] relay handshake timed out after ${this.handshakeTimeoutMs}ms for ${url}`,
+				);
+			}, this.handshakeTimeoutMs);
+		}
 		const opened = (): void => {
 			this.v2 = ws.protocol === WISP_V2_PROTOCOL;
 			// v2: the relay's INFO comes first, and its stream-0 CONTINUE after ours ends the handshake
@@ -736,19 +895,10 @@ export class WispMux {
 			else if (ArrayBuffer.isView(d)) this.onPacket(new Uint8Array(d.buffer, d.byteOffset, d.byteLength));
 		};
 		ws.onerror = () => undefined;
-		ws.onclose = () => {
-			if (this.ws !== ws) return;
-			this.ws = null;
-			this.ready = false;
-			this.preOpen.length = 0;
-			if (this.fixedUrl === null) reportRelayFailure(this.url);
-			for (const s of this.streams.values()) s.markClosed(WISP_CLOSE_NETWORK);
-			this.streams.clear();
-			if (this.vlan.state !== 'off' && this.vlan.state !== 'released') {
-				this.vlanJoinSent = false;
-				this.vlan.lastError = 'relay connection closed';
-				this.vlanResetMembership('down');
-			}
+		ws.onclose = (ev?: { code?: number }) => {
+			const code = typeof ev?.code === 'number' ? ev.code : 0;
+			const msg = !this.ready ? `[wispStream] relay closed before handshake completed for ${this.url}` : undefined;
+			this.failSocket(ws, WISP_CLOSE_NETWORK, msg, code);
 		};
 	}
 
@@ -843,8 +993,14 @@ export class WispMux {
 			return;
 		}
 		if (type === WISP_CLOSE) {
+			const reason = pkt.byteLength >= 6 ? pkt[5] : WISP_CLOSE_VOLUNTARY;
+			if (reason === WISP_CLOSE_BLOCKED || (!s.established && reason !== WISP_CLOSE_VOLUNTARY)) {
+				console.warn(
+					`[wispStream] relay closed ${s.host}:${s.port} with reason 0x${reason.toString(16)} (${this.url})`,
+				);
+			}
 			this.streams.delete(id);
-			s.markClosed(pkt.byteLength >= 6 ? pkt[5] : WISP_CLOSE_VOLUNTARY);
+			s.markClosed(reason);
 		}
 	}
 

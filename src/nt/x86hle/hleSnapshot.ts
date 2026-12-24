@@ -6,6 +6,7 @@
 // Supports Cloudflare Pages chunking (< 25 MiB per file) and pluggable gzip/deflate/brotli codecs.
 
 import { PAGE_SIZE, TEB_ADDR, type VirtualAllocBlock } from './memory';
+import { parsePeImage } from '../pe';
 import type { X86HleKernel } from './runner';
 import type { HleThunkEntry } from './peLoader';
 import type { CooperativeCpuContext, ManagedSyncObject, ManagedThread } from './threading';
@@ -13,6 +14,12 @@ import {
 	selectPrimaryWin32Window,
 	type Win32WindowTreeSnapshot,
 } from './win32Hle';
+import { ByteRingBuffer, PipeChannel } from './winPipes';
+import {
+	restoreTimerPoolState,
+	serializeTimerPoolState,
+	type SerializedTimerPoolState,
+} from './coverageKernel32Ext';
 
 export const HLE_SNAPSHOT_MAGIC = 'HLE1\0\0\0\0';
 export const HLE_SNAPSHOT_VERSION = 1;
@@ -150,6 +157,7 @@ export interface HleSnapshotNamedPipe {
 	maxCollectionCount: number;
 	collectDataTimeout: number;
 	userName: string;
+	pendingConnectOverlapped?: { overlappedPtr: number; eventHandle: number } | null;
 }
 
 export interface HleSnapshotAnonPipe {
@@ -300,6 +308,7 @@ export interface HleSnapshotHeader {
 			dcs: Array<[number, Record<string, unknown>]>;
 		};
 		pipes: HleSnapshotPipesState;
+		timerPool?: SerializedTimerPoolState | null;
 		mutexLocks?: Array<[number, number]>;
 		condVars?: number[];
 		windowTree: Win32WindowTreeSnapshot;
@@ -312,6 +321,8 @@ export interface HleSnapshot {
 	header: HleSnapshotHeader;
 	pageBlob: Uint8Array;
 	bitmapBlob: Uint8Array;
+	/** Optional zero-copy chunked backing for pageBlob (avoids concatenating 400+ MB buffers). */
+	pageChunks?: Uint8Array[];
 }
 
 export interface SaveHleSnapshotOptions {
@@ -326,6 +337,17 @@ export interface RestoreHleSnapshotOptions {
 	decompress?: (bytes: Uint8Array) => Uint8Array;
 	queueActivation?: boolean;
 	emitCallbacks?: boolean;
+}
+
+export interface RestoreHleSnapshotAsyncOptions extends RestoreHleSnapshotOptions {
+	/** Max synchronous work per main-thread slice in milliseconds (default 8). */
+	budgetMs?: number;
+	/** Optional AbortSignal to cancel an in-flight chunked restore. */
+	signal?: AbortSignal;
+	/** Custom yield hook (defaults to scheduler.yield() or setTimeout(0)). */
+	yieldToMain?: () => Promise<void>;
+	/** Optional progress callback emitted between slices. */
+	onProgress?: (progress: { phase: 'pages' | 'heap' | 'state' | 'bitmaps'; done: number; total: number }) => void;
 }
 
 export interface HleSnapshotChunkMeta {
@@ -556,7 +578,7 @@ interface NamedPipeInternal {
 	maxCollectionCount: number;
 	collectDataTimeout: number;
 	userName: string;
-	pendingConnectOverlapped: unknown;
+	pendingConnectOverlapped: { overlappedPtr: number; eventHandle: number; mem?: unknown } | null;
 }
 
 interface MailslotInternal {
@@ -730,6 +752,12 @@ function serializePipes(pipes: PipeManagerInternal): HleSnapshotPipesState {
 			maxCollectionCount: inst.maxCollectionCount,
 			collectDataTimeout: inst.collectDataTimeout,
 			userName: inst.userName,
+			pendingConnectOverlapped: inst.pendingConnectOverlapped
+				? {
+						overlappedPtr: inst.pendingConnectOverlapped.overlappedPtr >>> 0,
+						eventHandle: inst.pendingConnectOverlapped.eventHandle >>> 0,
+					}
+				: null,
 		});
 		return id;
 	};
@@ -824,10 +852,132 @@ function makeChannelFromSnapshot(src: HleSnapshotPipeChannel): PipeChannelIntern
 	return ch;
 }
 
-function restorePipes(pipes: PipeManagerInternal, src: HleSnapshotPipesState, protoSource: {
-	sampleChannel?: PipeChannelInternal;
-	sampleRing?: RingBufferInternal;
-}): void {
+function recoverAllPendingConnectOverlapped(
+	mem: X86HleKernel['mem'],
+	pageIndices: readonly number[],
+	serverHandles: readonly number[],
+	syncObjects: Map<number, ManagedSyncObject>,
+): Map<number, { overlappedPtr: number; eventHandle: number; mem: X86HleKernel['mem'] }> {
+	const results = new Map<number, { overlappedPtr: number; eventHandle: number; mem: X86HleKernel['mem'] }>();
+	if (serverHandles.length === 0 || pageIndices.length === 0) return results;
+
+	const STATUS_PENDING = 0x0000_0103;
+	const pending = new Set<number>();
+	let minHandle = 0xffff_ffff;
+	let maxHandle = 0;
+	for (let i = 0; i < serverHandles.length; i++) {
+		const h = serverHandles[i] >>> 0;
+		pending.add(h);
+		if (h < minHandle) minHandle = h;
+		if (h > maxHandle) maxHandle = h;
+	}
+
+	const u32 = mem.u32;
+	const wordsPerPage = PAGE_SIZE >>> 2;
+	const pageCount = pageIndices.length;
+	for (let pi = 0; pi < pageCount && pending.size > 0; pi++) {
+		const baseWord = pageIndices[pi] * wordsPerPage;
+		const endWord = baseWord + wordsPerPage - 6;
+		for (let w = baseWord; w <= endWord; w++) {
+			const v = u32[w];
+			if (v < minHandle || v > maxHandle) continue;
+			if (!pending.has(v)) continue;
+			if (u32[w + 1] !== STATUS_PENDING) continue;
+			const evHandle = u32[w + 5] >>> 0;
+			const sync = syncObjects.get(evHandle);
+			if (sync && sync.kind === 'event') {
+				results.set(v, {
+					overlappedPtr: ((w + 1) * 4) >>> 0,
+					eventHandle: evHandle,
+					mem,
+				});
+				pending.delete(v);
+				if (pending.size === 0) return results;
+			}
+		}
+	}
+	return results;
+}
+
+async function recoverAllPendingConnectOverlappedAsync(
+	mem: X86HleKernel['mem'],
+	pageIndices: readonly number[],
+	serverHandles: readonly number[],
+	syncObjects: Map<number, ManagedSyncObject>,
+	budgetMs: number,
+	yieldToMain: () => Promise<void>,
+	checkAbort: () => void,
+): Promise<Map<number, { overlappedPtr: number; eventHandle: number; mem: X86HleKernel['mem'] }>> {
+	const results = new Map<number, { overlappedPtr: number; eventHandle: number; mem: X86HleKernel['mem'] }>();
+	if (serverHandles.length === 0 || pageIndices.length === 0) return results;
+
+	const STATUS_PENDING = 0x0000_0103;
+	const pending = new Set<number>();
+	let minHandle = 0xffff_ffff;
+	let maxHandle = 0;
+	for (let i = 0; i < serverHandles.length; i++) {
+		const h = serverHandles[i] >>> 0;
+		pending.add(h);
+		if (h < minHandle) minHandle = h;
+		if (h > maxHandle) maxHandle = h;
+	}
+
+	const u32 = mem.u32;
+	const wordsPerPage = PAGE_SIZE >>> 2;
+	const pageCount = pageIndices.length;
+	let sliceStart = performance.now();
+	for (let pi = 0; pi < pageCount && pending.size > 0; pi++) {
+		const baseWord = pageIndices[pi] * wordsPerPage;
+		const endWord = baseWord + wordsPerPage - 6;
+		for (let w = baseWord; w <= endWord; w++) {
+			const v = u32[w];
+			if (v < minHandle || v > maxHandle) continue;
+			if (!pending.has(v)) continue;
+			if (u32[w + 1] !== STATUS_PENDING) continue;
+			const evHandle = u32[w + 5] >>> 0;
+			const sync = syncObjects.get(evHandle);
+			if (sync && sync.kind === 'event') {
+				results.set(v, {
+					overlappedPtr: ((w + 1) * 4) >>> 0,
+					eventHandle: evHandle,
+					mem,
+				});
+				pending.delete(v);
+				if (pending.size === 0) return results;
+			}
+		}
+		if ((pi & 511) === 511 && pi + 1 < pageCount && performance.now() - sliceStart >= budgetMs) {
+			await yieldToMain();
+			checkAbort();
+			sliceStart = performance.now();
+		}
+	}
+	return results;
+}
+
+function collectPendingOverlappedPipeHandles(src: HleSnapshotPipesState): number[] {
+	const FILE_FLAG_OVERLAPPED = 0x4000_0000;
+	const handlesToRecover: number[] = [];
+	for (const np of src.namedPipes) {
+		if (
+			!(np.pendingConnectOverlapped && np.pendingConnectOverlapped.overlappedPtr !== 0) &&
+			np.state === 'listening' &&
+			(np.openMode & FILE_FLAG_OVERLAPPED) !== 0
+		) {
+			handlesToRecover.push(np.serverHandle >>> 0);
+		}
+	}
+	return handlesToRecover;
+}
+
+function restorePipes(
+	pipes: PipeManagerInternal,
+	src: HleSnapshotPipesState,
+	mem: X86HleKernel['mem'],
+	syncObjects: Map<number, ManagedSyncObject>,
+	pageIndices: readonly number[],
+	preRecoveredOverlapped?: Map<number, { overlappedPtr: number; eventHandle: number; mem: X86HleKernel['mem'] }>,
+): void {
 	pipes.nextHandle = src.nextHandle >>> 0;
 	pipes.lastError = src.lastError >>> 0;
 	pipes.handles.clear();
@@ -835,17 +985,27 @@ function restorePipes(pipes: PipeManagerInternal, src: HleSnapshotPipesState, pr
 	pipes.mailslots.clear();
 
 	const namedById = new Map<number, NamedPipeInternal>();
-	const channelProto = protoSource.sampleChannel ? Object.getPrototypeOf(protoSource.sampleChannel) : null;
-	const ringProto = protoSource.sampleRing ? Object.getPrototypeOf(protoSource.sampleRing) : null;
 
 	const reviveChannel = (snap: HleSnapshotPipeChannel): PipeChannelInternal => {
 		const ch = makeChannelFromSnapshot(snap);
-		if (ringProto) Object.setPrototypeOf(ch.ring, ringProto);
-		if (channelProto) Object.setPrototypeOf(ch, channelProto);
+		Object.setPrototypeOf(ch.ring, ByteRingBuffer.prototype);
+		Object.setPrototypeOf(ch, PipeChannel.prototype);
 		return ch;
 	};
 
+	const recoveredOverlapped =
+		preRecoveredOverlapped ??
+		recoverAllPendingConnectOverlapped(mem, pageIndices, collectPendingOverlappedPipeHandles(src), syncObjects);
+
 	for (const np of src.namedPipes) {
+		const restoredPending =
+			np.pendingConnectOverlapped && np.pendingConnectOverlapped.overlappedPtr !== 0
+				? {
+						overlappedPtr: np.pendingConnectOverlapped.overlappedPtr >>> 0,
+						eventHandle: np.pendingConnectOverlapped.eventHandle >>> 0,
+						mem,
+					}
+				: recoveredOverlapped.get(np.serverHandle >>> 0) ?? null;
 		const inst: NamedPipeInternal = {
 			name: np.name,
 			openMode: np.openMode,
@@ -868,7 +1028,7 @@ function restorePipes(pipes: PipeManagerInternal, src: HleSnapshotPipesState, pr
 			maxCollectionCount: np.maxCollectionCount,
 			collectDataTimeout: np.collectDataTimeout,
 			userName: np.userName,
-			pendingConnectOverlapped: null,
+			pendingConnectOverlapped: restoredPending,
 		};
 		namedById.set(np.id, inst);
 		const key = inst.name.toLowerCase();
@@ -885,7 +1045,7 @@ function restorePipes(pipes: PipeManagerInternal, src: HleSnapshotPipesState, pr
 			tail: ap.ringTail,
 			len: ap.ringLen,
 		};
-		if (ringProto) Object.setPrototypeOf(ring, ringProto);
+		Object.setPrototypeOf(ring, ByteRingBuffer.prototype);
 		anonById.set(ap.id, {
 			buffer: ring,
 			bufSize: ap.bufSize,
@@ -923,28 +1083,6 @@ function restorePipes(pipes: PipeManagerInternal, src: HleSnapshotPipesState, pr
 			pipes.handles.set(h >>> 0, { kind: rec.kind });
 		}
 	}
-}
-
-// Capture prototypes from a throwaway pipe instance so restored ByteRingBuffer
-// and PipeChannel objects keep their real methods without editing winPipes.ts.
-function capturePipePrototypes(pipes: PipeManagerInternal): {
-	sampleChannel?: PipeChannelInternal;
-	sampleRing?: RingBufferInternal;
-} {
-	for (const list of pipes.namedPipes.values()) {
-		if (list.length > 0) {
-			return { sampleChannel: list[0].serverToClient, sampleRing: list[0].serverToClient.ring };
-		}
-	}
-	for (const rec of pipes.handles.values()) {
-		if (rec.kind === 'named-server' || rec.kind === 'named-client') {
-			return { sampleChannel: rec.pipe.serverToClient, sampleRing: rec.pipe.serverToClient.ring };
-		}
-		if (rec.kind === 'anon-read' || rec.kind === 'anon-write') {
-			return { sampleRing: rec.pipe.buffer };
-		}
-	}
-	return {};
 }
 
 export function isHleSnapshotMagic(bytes: Uint8Array): boolean {
@@ -1275,6 +1413,7 @@ export function saveX86HleSnapshot(
 				dcs: serializedGdiDcs,
 			},
 			pipes: serializePipes(pipesInt),
+			timerPool: serializeTimerPoolState(kernel.threads),
 			...(win32Int.modernDlls
 				? {
 						mutexLocks: Array.from(win32Int.modernDlls.mutexLocks.entries()).map(([k, v]) => [k >>> 0, v | 0] as [number, number]),
@@ -1369,6 +1508,142 @@ export function decodeHleSnapshot(
 	return { header, pageBlob, bitmapBlob };
 }
 
+function readBytesFromChunks(chunks: Uint8Array[], startOff: number, byteLen: number): Uint8Array {
+	if (byteLen <= 0) return new Uint8Array(0);
+	let cursor = 0;
+	for (let i = 0; i < chunks.length; i++) {
+		const chunk = chunks[i];
+		const end = cursor + chunk.byteLength;
+		if (startOff >= cursor && startOff + byteLen <= end) {
+			const rel = startOff - cursor;
+			return chunk.subarray(rel, rel + byteLen);
+		}
+		cursor = end;
+	}
+	const out = new Uint8Array(byteLen);
+	let dst = 0;
+	let remaining = byteLen;
+	let wantStart = startOff;
+	cursor = 0;
+	for (let i = 0; i < chunks.length && remaining > 0; i++) {
+		const chunk = chunks[i];
+		const end = cursor + chunk.byteLength;
+		if (wantStart < end) {
+			const rel = Math.max(0, wantStart - cursor);
+			const take = Math.min(remaining, chunk.byteLength - rel);
+			out.set(chunk.subarray(rel, rel + take), dst);
+			dst += take;
+			remaining -= take;
+			wantStart += take;
+		}
+		cursor = end;
+	}
+	return out;
+}
+
+function sliceChunksRange(chunks: Uint8Array[], startOff: number, byteLen: number): Uint8Array[] {
+	const out: Uint8Array[] = [];
+	if (byteLen <= 0) return out;
+	let remaining = byteLen;
+	let wantStart = startOff;
+	let cursor = 0;
+	for (let i = 0; i < chunks.length && remaining > 0; i++) {
+		const chunk = chunks[i];
+		const end = cursor + chunk.byteLength;
+		if (wantStart < end) {
+			const rel = Math.max(0, wantStart - cursor);
+			const take = Math.min(remaining, chunk.byteLength - rel);
+			out.push(chunk.subarray(rel, rel + take));
+			remaining -= take;
+			wantStart += take;
+		}
+		cursor = end;
+	}
+	return out;
+}
+
+function copyPageRangeFromChunks(
+	pageChunks: Uint8Array[],
+	chunkOffsets: number[],
+	srcOff: number,
+	dst: Uint8Array,
+	dstOff: number,
+	byteLen: number,
+): void {
+	let lo = 0;
+	let hi = pageChunks.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >>> 1;
+		if (chunkOffsets[mid] <= srcOff) lo = mid;
+		else hi = mid - 1;
+	}
+	let idx = lo;
+	let curSrc = srcOff;
+	let curDst = dstOff;
+	let remaining = byteLen;
+	while (remaining > 0 && idx < pageChunks.length) {
+		const chunk = pageChunks[idx];
+		const rel = curSrc - chunkOffsets[idx];
+		const take = Math.min(remaining, chunk.byteLength - rel);
+		dst.set(chunk.subarray(rel, rel + take), curDst);
+		curSrc += take;
+		curDst += take;
+		remaining -= take;
+		idx++;
+	}
+}
+
+/**
+ * Decode an uncompressed HLE1 binary container directly from an ordered array of
+ * decompressed chunk buffers without allocating a contiguous 400+ MB combined buffer.
+ * Keeps `pageChunks` as zero-copy subarrays into the input chunks so restore copies
+ * directly into GuestMemory.
+ */
+export function decodeHleSnapshotFromChunks(chunks: Uint8Array[]): HleSnapshot {
+	let totalLen = 0;
+	for (let i = 0; i < chunks.length; i++) totalLen += chunks[i].byteLength;
+	if (totalLen < 20) {
+		throw new Error('Invalid HLE1 snapshot magic header');
+	}
+	const prefix = readBytesFromChunks(chunks, 0, 12);
+	if (!isHleSnapshotMagic(prefix)) {
+		throw new Error('Invalid HLE1 snapshot magic header');
+	}
+	const prefixView = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength);
+	let pos = 8;
+	const headerLen = prefixView.getUint32(pos, true);
+	pos += 4;
+	if (pos + headerLen + 8 > totalLen) {
+		throw new Error('Truncated HLE1 header');
+	}
+	const headerBytes = readBytesFromChunks(chunks, pos, headerLen);
+	const header = JSON.parse(utf8Decoder.decode(headerBytes)) as HleSnapshotHeader;
+	pos += headerLen;
+	if (header.version !== HLE_SNAPSHOT_VERSION) {
+		throw new Error(`Unsupported HLE1 snapshot version ${header.version}`);
+	}
+
+	const pageLenBytes = readBytesFromChunks(chunks, pos, 4);
+	const pageBlobLen = new DataView(pageLenBytes.buffer, pageLenBytes.byteOffset, 4).getUint32(0, true);
+	pos += 4;
+	if (pos + pageBlobLen + 4 > totalLen) {
+		throw new Error('Truncated HLE1 page blob');
+	}
+	const pageChunks = sliceChunksRange(chunks, pos, pageBlobLen);
+	pos += pageBlobLen;
+
+	const bitmapLenBytes = readBytesFromChunks(chunks, pos, 4);
+	const bitmapBlobLen = new DataView(bitmapLenBytes.buffer, bitmapLenBytes.byteOffset, 4).getUint32(0, true);
+	pos += 4;
+	if (pos + bitmapBlobLen > totalLen) {
+		throw new Error('Truncated HLE1 bitmap blob');
+	}
+	const bitmapBlob = readBytesFromChunks(chunks, pos, bitmapBlobLen);
+
+	const pageBlob = pageChunks.length === 1 ? pageChunks[0] : new Uint8Array(0);
+	return { header, pageBlob, bitmapBlob, pageChunks };
+}
+
 /**
  * Convenience helper: save and encode (with optional compression callback) to bytes.
  */
@@ -1381,43 +1656,58 @@ export function saveX86HleSnapshotBytes(
 	return options.compress ? options.compress(raw) : raw;
 }
 
-/**
- * Restore a saved HleSnapshot or encoded HLE1 byte buffer into an X86HleKernel.
- */
-export function restoreX86HleSnapshot(
-	kernel: X86HleKernel,
-	snapshotOrBytes: HleSnapshot | Uint8Array,
-	options: RestoreHleSnapshotOptions = {},
-): HleSnapshotHeader {
-	const snapshot =
-		snapshotOrBytes instanceof Uint8Array
-			? decodeHleSnapshot(snapshotOrBytes, { decompress: options.decompress })
-			: snapshotOrBytes;
-	const { header, pageBlob, bitmapBlob } = snapshot;
+const DEFAULT_RESTORE_SLICE_BUDGET_MS = 8;
+const MAX_PAGE_RUN_SLICE_PAGES = 1024; // 4 MiB per sub-step before checking time budget
+const HEAP_BLOCK_SLICE_STRIDE = 16_384;
 
+function defaultYieldToMain(): Promise<void> {
+	const sched = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+	if (sched && typeof sched.yield === 'function') {
+		return sched.yield();
+	}
+	return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function prepareGuestMemoryForRestore(
+	kernel: X86HleKernel,
+	header: HleSnapshotHeader,
+): void {
 	const mem = kernel.mem;
 	const memInt = mem as unknown as GuestMemoryInternal;
-	const cpu = kernel.cpu;
-	const win32Int = kernel.win32 as unknown as Win32Internal;
-	const threadsInt = kernel.threads as unknown as ThreadManagerInternal;
-	const importsInt = kernel.imports as unknown as ImportRegistryInternal;
-	const pipesInt = kernel.win32.pipes as unknown as PipeManagerInternal;
+	const prevByteLength = mem.u8.byteLength;
+	// A freshly constructed X86HleKernel has WebAssembly.Memory pages guaranteed zero
+	// by spec except for low init pages (KUSER_SHARED_DATA, TEB, PEB, initial stringCursor).
+	// Zeroing only that low range avoids faulting hundreds of megabytes of unused zero pages.
+	const isFreshGuestMemory =
+		kernel.cpu.instructionCount === 0 &&
+		!kernel.loadedImage &&
+		memInt.virtualBlocks.size === 0 &&
+		memInt.imageBlocks.size === 0 &&
+		memInt.heapBlocks.size === 0 &&
+		memInt.highMappings.length === 0;
 
-	// 1. Restore GuestMemory sparse 4 KiB pages + allocator state.
-	if (header.mem.byteLength > mem.u8.byteLength) {
-		mem.ensureCapacity(header.mem.byteLength);
-	}
-	mem.u8.fill(0);
-	const pageCount = header.mem.pageIndices.length;
-	for (let i = 0; i < pageCount; i++) {
-		const pageIdx = header.mem.pageIndices[i];
-		const dstOff = pageIdx * PAGE_SIZE;
-		const srcOff = i * PAGE_SIZE;
-		if (dstOff + PAGE_SIZE <= mem.u8.byteLength && srcOff + PAGE_SIZE <= pageBlob.byteLength) {
-			mem.u8.set(pageBlob.subarray(srcOff, srcOff + PAGE_SIZE), dstOff);
+	if (isFreshGuestMemory) {
+		const dirtyEnd = Math.min(prevByteLength, Math.max(0x10_0000, memInt.stringCursor >>> 0));
+		if (dirtyEnd > 0) {
+			mem.u8.fill(0, 0, dirtyEnd);
+		}
+		if (header.mem.byteLength > prevByteLength) {
+			mem.ensureCapacity(header.mem.byteLength);
+		}
+	} else {
+		// Zero only previously allocated capacity before growing; newly grown Wasm pages are already zero.
+		mem.u8.fill(0, 0, prevByteLength);
+		if (header.mem.byteLength > prevByteLength) {
+			mem.ensureCapacity(header.mem.byteLength);
 		}
 	}
+}
 
+function restoreMemoryMetadata(
+	kernel: X86HleKernel,
+	header: HleSnapshotHeader,
+): void {
+	const memInt = kernel.mem as unknown as GuestMemoryInternal;
 	memInt.stringCursor = header.mem.stringCursor >>> 0;
 	memInt.virtualCursor = header.mem.virtualCursor >>> 0;
 	memInt.imageCursor = header.mem.imageCursor >>> 0;
@@ -1441,19 +1731,71 @@ export function restoreX86HleSnapshot(
 	for (const bucket of memInt.freeHeapBuckets) bucket.length = 0;
 	memInt.freeLargeHeapBlocks.length = 0;
 	memInt.freeLargeEndMap.clear();
-	for (const [k, v] of header.mem.heapBlocks) {
+}
+
+function restoreHeapBlockSlice(
+	memInt: GuestMemoryInternal,
+	heapBlocks: HleSnapshotMemState['heapBlocks'],
+	start: number,
+	end: number,
+): void {
+	const heapMap = memInt.heapBlocks;
+	const freeBuckets = memInt.freeHeapBuckets;
+	const bucketCount = freeBuckets.length;
+	const freeLarge = memInt.freeLargeHeapBlocks;
+	const freeLargeEnd = memInt.freeLargeEndMap;
+	for (let i = start; i < end; i++) {
+		const entry = heapBlocks[i];
+		const k = entry[0];
+		const v = entry[1];
 		const bucket = typeof v.bucket === 'number' ? v.bucket : heapBucketForSize(v.size);
-		const blk: HleSnapshotHeapBlock = { addr: v.addr, size: v.size, bucket, free: v.free };
-		memInt.heapBlocks.set(k, blk);
-		if (blk.free) {
-			if (bucket >= 0 && bucket < memInt.freeHeapBuckets.length) {
-				memInt.freeHeapBuckets[bucket].push(blk);
+		v.bucket = bucket;
+		heapMap.set(k, v);
+		if (v.free) {
+			if (bucket >= 0 && bucket < bucketCount) {
+				freeBuckets[bucket].push(v);
 			} else {
-				memInt.freeLargeHeapBlocks.push(blk);
-				memInt.freeLargeEndMap.set((blk.addr + blk.size) >>> 0, blk);
+				freeLarge.push(v);
+				freeLargeEnd.set((v.addr + v.size) >>> 0, v);
 			}
 		}
 	}
+}
+
+function healCorruptedQmlPoolChunks(mem: X86HleKernel['mem'], memInt: GuestMemoryInternal): number {
+	// Repair Qt5Qml 28,688-byte (0x7008) pool chunks whose (prev, rem) header was
+	// overwritten with 0xffffffff by pre-fix qt_memfill32_sse2 64-byte overruns.
+	const QML_POOL_CHUNK_SIZE = 28688;
+	const limit = mem.byteLength >>> 0;
+	let healed = 0;
+	for (const [rawAddr, blk] of memInt.heapBlocks.entries()) {
+		if (blk.free || blk.size !== QML_POOL_CHUNK_SIZE) continue;
+		const addr = rawAddr >>> 0;
+		if (addr + 0x24 > limit) continue;
+		if (mem.readU32(addr) !== 0xffffffff || mem.readU32((addr + 4) >>> 0) !== 0xffffffff) continue;
+		const slot0Pool = mem.readU32((addr + 0x20) >>> 0);
+		if (slot0Pool < 0x00100000 || slot0Pool + 0x10 > limit) continue;
+		mem.writeU32(addr, 0);
+		mem.writeU32((addr + 4) >>> 0, 0);
+		healed++;
+	}
+	return healed;
+}
+
+function restorePostMemoryState(
+	kernel: X86HleKernel,
+	header: HleSnapshotHeader,
+	bitmapBlob: Uint8Array,
+	options: RestoreHleSnapshotOptions,
+	preRecoveredOverlapped?: Map<number, { overlappedPtr: number; eventHandle: number; mem: X86HleKernel['mem'] }>,
+): void {
+	const mem = kernel.mem;
+	const cpu = kernel.cpu;
+	const win32Int = kernel.win32 as unknown as Win32Internal;
+	const threadsInt = kernel.threads as unknown as ThreadManagerInternal;
+	const importsInt = kernel.imports as unknown as ImportRegistryInternal;
+	const pipesInt = kernel.win32.pipes as unknown as PipeManagerInternal;
+
 	mem.notifyCodeWrite(0, mem.u8.byteLength);
 
 	// 2. Restore CPU state.
@@ -1552,8 +1894,25 @@ export function restoreX86HleSnapshot(
 		threadsInt.threadsByTid.set(managed.tid, managed);
 	}
 	threadsInt.syncObjects.clear();
+	// Deduplicate sync objects aliased via DuplicateHandle: both handles share
+	// the same underlying ManagedSyncObject (matching canonical .handle + .futexSlot)
+	// so ReleaseSemaphore/SetEvent on one handle is visible through the duplicate.
+	const syncByKey = new Map<string, ManagedSyncObject>();
 	for (const [h, obj] of header.threads.syncObjects) {
-		threadsInt.syncObjects.set(h >>> 0, hydrateFromJson(obj) as ManagedSyncObject);
+		const hydrated = hydrateFromJson(obj) as ManagedSyncObject;
+		const canonicalHandle = typeof (hydrated as { handle?: unknown }).handle === 'number'
+			? (hydrated as { handle: number }).handle >>> 0
+			: h >>> 0;
+		const futexSlot = typeof (hydrated as { futexSlot?: unknown }).futexSlot === 'number'
+			? (hydrated as { futexSlot: number }).futexSlot
+			: -1;
+		const key = `${hydrated.kind}:${canonicalHandle}:${futexSlot}`;
+		let shared = syncByKey.get(key);
+		if (!shared) {
+			shared = hydrated;
+			syncByKey.set(key, shared);
+		}
+		threadsInt.syncObjects.set(h >>> 0, shared);
 	}
 	threadsInt.namedEvents.clear();
 	for (const [k, v] of header.threads.namedEvents) {
@@ -1574,6 +1933,27 @@ export function restoreX86HleSnapshot(
 	win32Int.commandLineStr = w.commandLineStr;
 	win32Int.mainModuleBase = w.mainModuleBase >>> 0;
 	win32Int.mainModulePath = w.mainModulePath;
+	if (w.mainModulePath) {
+		const kernelCwdRef = kernel as unknown as {
+			mountedCwdWin: string | null;
+			mountedCwdPosix: string | null;
+			modulePaths?: Map<number, string>;
+		};
+		const lastSlash = Math.max(w.mainModulePath.lastIndexOf('\\'), w.mainModulePath.lastIndexOf('/'));
+		if (lastSlash > 0) {
+			const dirWin = w.mainModulePath.slice(0, lastSlash);
+			if (!kernelCwdRef.mountedCwdWin) {
+				kernelCwdRef.mountedCwdWin = dirWin;
+			}
+			if (!kernelCwdRef.mountedCwdPosix) {
+				kernelCwdRef.mountedCwdPosix = kernel.kernel.objectManager.windowsToPosix(dirWin);
+			}
+		}
+		const mainBase = w.mainModuleBase >>> 0;
+		if (mainBase !== 0) {
+			kernelCwdRef.modulePaths?.set(mainBase, w.mainModulePath);
+		}
+	}
 	win32Int.nextHwnd = w.nextHwnd >>> 0;
 	win32Int.nextMenu = w.nextMenu >>> 0;
 	win32Int.nextAccel = w.nextAccel >>> 0;
@@ -1602,6 +1982,33 @@ export function restoreX86HleSnapshot(
 	for (const [k, v] of w.loadedModules) kernel.win32.loadedModules.set(k, v >>> 0);
 	kernel.win32.moduleNamesByHandle.clear();
 	for (const [k, v] of w.moduleNamesByHandle) kernel.win32.moduleNamesByHandle.set(k >>> 0, v);
+
+	// Re-register already-mapped real PE DLLs (Qt5Core, Qt5Qml, Qt5Quick, etc.)
+	// into kernel.moduleLoader from guest RAM so dynamically loaded plugins
+	// (such as QtQuick.Layouts after login) resolve real exports instead of
+	// falling back to synthetic HLE thunks.
+	for (const [modName, rawBase] of kernel.win32.loadedModules.entries()) {
+		const base = rawBase >>> 0;
+		if (base < 0x10000 || base + 0x1000 > mem.byteLength) continue;
+		if (mem.readU16(base) !== 0x5a4d) continue; // 'MZ'
+		if (kernel.moduleLoader.getModule(base)) continue;
+		try {
+			const headerSlice = mem.u8.subarray(base, Math.min(mem.byteLength, base + 0x2000));
+			const info = parsePeImage(headerSlice);
+			kernel.moduleLoader.registerExistingModule(modName, {
+				loadBase: base,
+				sizeOfImage: info.sizeOfImage,
+				entryPoint: (base + info.entryPointRva) >>> 0,
+				stackTop: 0,
+				stackLimit: 0,
+				relocationsApplied: 0,
+				resolvedImports: [],
+				info,
+			});
+		} catch {
+			// Pseudo-modules or non-standard headers are handled by HLE.
+		}
+	}
 
 	if (!kernel.loadedImage) {
 		const meta = header.loadedImage;
@@ -1760,8 +2167,109 @@ export function restoreX86HleSnapshot(
 	}
 
 	// Restore pipes (preserving any existing host-side pipeRequestHandlers).
-	const pipeProtos = capturePipePrototypes(pipesInt);
-	restorePipes(pipesInt, w.pipes, pipeProtos);
+	restorePipes(pipesInt, w.pipes, mem, threadsInt.syncObjects, header.mem.pageIndices, preRecoveredOverlapped);
+
+	// Restore kernel32 timer-queue and RegisterWaitForSingleObject pool jobs.
+	if (w.timerPool) {
+		restoreTimerPoolState(kernel.threads, kernel.win32 as unknown as Parameters<typeof restoreTimerPoolState>[1], w.timerPool);
+	} else {
+		// Legacy snapshots saved before timerPool serialization: recover active
+		// Qt5Core QWinEventNotifier RegisterWaitForSingleObject jobs from live
+		// PoolWorker threads so overlapped pipe notifications wake QLocalServer.
+		const poolWorkerEntry = importsInt.entries.find(
+			(e) => e && e.dllName === 'vibe-k32.dll' && e.funcName === 'PoolWorker',
+		);
+		const qt5CoreBase = kernel.win32.loadedModules.get('qt5core.dll') ?? 0;
+		if (poolWorkerEntry && qt5CoreBase !== 0) {
+			// Scan Qt5Core.dll .text for QWinEventNotifier::registerWait:
+			// 6a 08 6a ff 51 68 <callback> ff 71 30 8d 41 34 50 ff 15
+			let waitCallback = 0;
+			const scanStart = qt5CoreBase >>> 0;
+			const scanEnd = Math.min(mem.byteLength - 20, scanStart + 0x500000);
+			const u8 = mem.u8;
+			for (let i = scanStart; i < scanEnd; i++) {
+				if (
+					u8[i] === 0x6a &&
+					u8[i + 1] === 0x08 &&
+					u8[i + 2] === 0x6a &&
+					u8[i + 3] === 0xff &&
+					u8[i + 4] === 0x51 &&
+					u8[i + 5] === 0x68 &&
+					u8[i + 10] === 0xff &&
+					u8[i + 11] === 0x71 &&
+					u8[i + 12] === 0x30 &&
+					u8[i + 13] === 0x8d &&
+					u8[i + 14] === 0x41 &&
+					u8[i + 15] === 0x34 &&
+					u8[i + 16] === 0x50 &&
+					u8[i + 17] === 0xff &&
+					u8[i + 18] === 0x15
+				) {
+					waitCallback = mem.readU32(i + 6) >>> 0;
+					break;
+				}
+			}
+			if (waitCallback !== 0) {
+				const recoveredJobs: SerializedTimerPoolState['jobs'] = [];
+				let maxId = 0x7e20_0004;
+				const u32 = mem.u32;
+				const wordsPerPage = PAGE_SIZE >>> 2;
+				for (const t of threadsInt.threadsByTid.values()) {
+					if (t.terminated || t.startAddr !== poolWorkerEntry.thunkAddr) continue;
+					const jobId = t.param >>> 0;
+					if (jobId === 0) continue;
+					if (jobId >= maxId) maxId = (jobId + 4) >>> 0;
+					// Locate QWinEventNotifierPrivate where [ecx+0x30] = eventHandle and [ecx+0x34] = jobId.
+					let found = false;
+					for (let pi = 0; pi < header.mem.pageIndices.length && !found; pi++) {
+						const baseWord = header.mem.pageIndices[pi] * wordsPerPage;
+						const endWord = baseWord + wordsPerPage;
+						for (let wi = baseWord + 1; wi < endWord; wi++) {
+							if (u32[wi] !== jobId) continue;
+							const evHandle = u32[wi - 1] >>> 0;
+							const sync = threadsInt.syncObjects.get(evHandle);
+							if (!sync || sync.kind !== 'event') continue;
+							const ctxPtr = ((wi * 4) - 0x34) >>> 0;
+							recoveredJobs.push([
+								jobId,
+								{
+									id: jobId,
+									kind: 'wait',
+									callback: waitCallback,
+									param: ctxPtr,
+									flags: 0x8, // WT_EXECUTEONLYONCE
+									queue: 0,
+									due: null,
+									period: 0,
+									waitHandle: evHandle,
+									timeout: 0xffff_ffff,
+									deleted: false,
+									running: false,
+									worker: true,
+									completionEvent: 0,
+								},
+							]);
+							found = true;
+							break;
+						}
+					}
+				}
+				if (recoveredJobs.length > 0) {
+					restoreTimerPoolState(
+						kernel.threads,
+						kernel.win32 as unknown as Parameters<typeof restoreTimerPoolState>[1],
+						{
+							nextId: maxId,
+							queues: [],
+							completedWaits: [],
+							timers: [],
+							jobs: recoveredJobs,
+						},
+					);
+				}
+			}
+		}
+	}
 
 	// Restore msvcp140 mutex lock counts and condition variable set so threads
 	// resumed inside locked std::mutex critical sections do not trip _Mtx_current_owns.
@@ -1816,6 +2324,216 @@ export function restoreX86HleSnapshot(
 			}
 		}
 	}
+}
+
+/**
+ * Restore a saved HleSnapshot or encoded HLE1 byte buffer into an X86HleKernel.
+ */
+export function restoreX86HleSnapshot(
+	kernel: X86HleKernel,
+	snapshotOrBytes: HleSnapshot | Uint8Array,
+	options: RestoreHleSnapshotOptions = {},
+): HleSnapshotHeader {
+	const snapshot =
+		snapshotOrBytes instanceof Uint8Array
+			? decodeHleSnapshot(snapshotOrBytes, { decompress: options.decompress })
+			: snapshotOrBytes;
+	const { header, pageBlob, bitmapBlob, pageChunks } = snapshot;
+
+	const mem = kernel.mem;
+	const memInt = mem as unknown as GuestMemoryInternal;
+
+	prepareGuestMemoryForRestore(kernel, header);
+	const pageIndices = header.mem.pageIndices;
+	const pageCount = pageIndices.length;
+	const u8 = mem.u8;
+	const memLen = u8.byteLength;
+	let blobLen = pageBlob.byteLength;
+	let chunkOffsets: number[] | null = null;
+	if (pageChunks && pageChunks.length > 0 && blobLen === 0) {
+		chunkOffsets = new Array<number>(pageChunks.length);
+		let off = 0;
+		for (let c = 0; c < pageChunks.length; c++) {
+			chunkOffsets[c] = off;
+			off += pageChunks[c].byteLength;
+		}
+		blobLen = off;
+	}
+	for (let i = 0; i < pageCount; ) {
+		const startIdx = pageIndices[i];
+		let runLen = 1;
+		while (i + runLen < pageCount && pageIndices[i + runLen] === startIdx + runLen) {
+			runLen++;
+		}
+		const srcOff = i * PAGE_SIZE;
+		const dstOff = startIdx * PAGE_SIZE;
+		const byteLen = runLen * PAGE_SIZE;
+		if (dstOff + byteLen <= memLen && srcOff + byteLen <= blobLen) {
+			if (chunkOffsets && pageChunks) {
+				copyPageRangeFromChunks(pageChunks, chunkOffsets, srcOff, u8, dstOff, byteLen);
+			} else {
+				u8.set(pageBlob.subarray(srcOff, srcOff + byteLen), dstOff);
+			}
+		} else {
+			for (let j = 0; j < runLen; j++) {
+				const pDst = (startIdx + j) * PAGE_SIZE;
+				const pSrc = (i + j) * PAGE_SIZE;
+				if (pDst + PAGE_SIZE <= memLen && pSrc + PAGE_SIZE <= blobLen) {
+					if (chunkOffsets && pageChunks) {
+						copyPageRangeFromChunks(pageChunks, chunkOffsets, pSrc, u8, pDst, PAGE_SIZE);
+					} else {
+						u8.set(pageBlob.subarray(pSrc, pSrc + PAGE_SIZE), pDst);
+					}
+				}
+			}
+		}
+		i += runLen;
+	}
+
+	restoreMemoryMetadata(kernel, header);
+	restoreHeapBlockSlice(memInt, header.mem.heapBlocks, 0, header.mem.heapBlocks.length);
+	healCorruptedQmlPoolChunks(kernel.mem, memInt);
+	restorePostMemoryState(kernel, header, bitmapBlob, options);
+
+	return header;
+}
+
+/**
+ * Time-sliced asynchronous variant of restoreX86HleSnapshot for browser main-thread
+ * callers. Yields between page-copy and heap-table chunks so frame times stay under
+ * budgetMs (default 8 ms) without blocking animation frames.
+ */
+export async function restoreX86HleSnapshotAsync(
+	kernel: X86HleKernel,
+	snapshotOrBytes: HleSnapshot | Uint8Array,
+	options: RestoreHleSnapshotAsyncOptions = {},
+): Promise<HleSnapshotHeader> {
+	const budgetMs = Math.max(1, options.budgetMs ?? DEFAULT_RESTORE_SLICE_BUDGET_MS);
+	const yieldToMain = options.yieldToMain ?? defaultYieldToMain;
+	const signal = options.signal;
+	const checkAbort = () => {
+		if (signal?.aborted) {
+			throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+		}
+	};
+	checkAbort();
+
+	const snapshot =
+		snapshotOrBytes instanceof Uint8Array
+			? decodeHleSnapshot(snapshotOrBytes, { decompress: options.decompress })
+			: snapshotOrBytes;
+	const { header, pageBlob, bitmapBlob, pageChunks } = snapshot;
+
+	const mem = kernel.mem;
+	const memInt = mem as unknown as GuestMemoryInternal;
+	let sliceStart = performance.now();
+
+	prepareGuestMemoryForRestore(kernel, header);
+	const pageIndices = header.mem.pageIndices;
+	const pageCount = pageIndices.length;
+	const u8 = mem.u8;
+	const memLen = u8.byteLength;
+	let blobLen = pageBlob.byteLength;
+	let chunkOffsets: number[] | null = null;
+	if (pageChunks && pageChunks.length > 0 && blobLen === 0) {
+		chunkOffsets = new Array<number>(pageChunks.length);
+		let off = 0;
+		for (let c = 0; c < pageChunks.length; c++) {
+			chunkOffsets[c] = off;
+			off += pageChunks[c].byteLength;
+		}
+		blobLen = off;
+	}
+
+	for (let i = 0; i < pageCount; ) {
+		const startIdx = pageIndices[i];
+		let runLen = 1;
+		while (
+			runLen < MAX_PAGE_RUN_SLICE_PAGES &&
+			i + runLen < pageCount &&
+			pageIndices[i + runLen] === startIdx + runLen
+		) {
+			runLen++;
+		}
+		const srcOff = i * PAGE_SIZE;
+		const dstOff = startIdx * PAGE_SIZE;
+		const byteLen = runLen * PAGE_SIZE;
+		if (dstOff + byteLen <= memLen && srcOff + byteLen <= blobLen) {
+			if (chunkOffsets && pageChunks) {
+				copyPageRangeFromChunks(pageChunks, chunkOffsets, srcOff, u8, dstOff, byteLen);
+			} else {
+				u8.set(pageBlob.subarray(srcOff, srcOff + byteLen), dstOff);
+			}
+		} else {
+			for (let j = 0; j < runLen; j++) {
+				const pDst = (startIdx + j) * PAGE_SIZE;
+				const pSrc = (i + j) * PAGE_SIZE;
+				if (pDst + PAGE_SIZE <= memLen && pSrc + PAGE_SIZE <= blobLen) {
+					if (chunkOffsets && pageChunks) {
+						copyPageRangeFromChunks(pageChunks, chunkOffsets, pSrc, u8, pDst, PAGE_SIZE);
+					} else {
+						u8.set(pageBlob.subarray(pSrc, pSrc + PAGE_SIZE), pDst);
+					}
+				}
+			}
+		}
+		i += runLen;
+		if (i < pageCount && performance.now() - sliceStart >= budgetMs) {
+			options.onProgress?.({ phase: 'pages', done: i, total: pageCount });
+			await yieldToMain();
+			checkAbort();
+			sliceStart = performance.now();
+		}
+	}
+	options.onProgress?.({ phase: 'pages', done: pageCount, total: pageCount });
+
+	restoreMemoryMetadata(kernel, header);
+	const heapBlocks = header.mem.heapBlocks;
+	const heapTotal = heapBlocks.length;
+	for (let i = 0; i < heapTotal; i += HEAP_BLOCK_SLICE_STRIDE) {
+		const end = Math.min(heapTotal, i + HEAP_BLOCK_SLICE_STRIDE);
+		restoreHeapBlockSlice(memInt, heapBlocks, i, end);
+		if (end < heapTotal && performance.now() - sliceStart >= budgetMs) {
+			options.onProgress?.({ phase: 'heap', done: end, total: heapTotal });
+			await yieldToMain();
+			checkAbort();
+			sliceStart = performance.now();
+		}
+	}
+	options.onProgress?.({ phase: 'heap', done: heapTotal, total: heapTotal });
+	healCorruptedQmlPoolChunks(kernel.mem, memInt);
+
+	if (performance.now() - sliceStart >= budgetMs) {
+		await yieldToMain();
+		checkAbort();
+		sliceStart = performance.now();
+	}
+	// Pre-recover pending overlapped ConnectNamedPipe structs in time-sliced chunks
+	// before restorePostMemoryState so the 225 MiB guest page scan never blocks a frame.
+	const pipeHandlesToRecover = collectPendingOverlappedPipeHandles(header.win32.pipes);
+	let preRecoveredOverlapped:
+		| Map<number, { overlappedPtr: number; eventHandle: number; mem: X86HleKernel['mem'] }>
+		| undefined;
+	if (pipeHandlesToRecover.length > 0) {
+		const syncObjectsForRecovery = new Map<number, ManagedSyncObject>();
+		for (const [h, obj] of header.threads.syncObjects) {
+			syncObjectsForRecovery.set(h >>> 0, obj as unknown as ManagedSyncObject);
+		}
+		preRecoveredOverlapped = await recoverAllPendingConnectOverlappedAsync(
+			mem,
+			pageIndices,
+			pipeHandlesToRecover,
+			syncObjectsForRecovery,
+			budgetMs,
+			yieldToMain,
+			checkAbort,
+		);
+		await yieldToMain();
+		checkAbort();
+	}
+	options.onProgress?.({ phase: 'state', done: 0, total: 1 });
+	restorePostMemoryState(kernel, header, bitmapBlob, options, preRecoveredOverlapped);
+	options.onProgress?.({ phase: 'bitmaps', done: header.bitmaps.length, total: header.bitmaps.length });
 
 	return header;
 }

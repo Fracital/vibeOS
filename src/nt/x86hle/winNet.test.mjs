@@ -20,6 +20,7 @@ const {
 } = await import('./audio.ts');
 const {
 	Win32NetEngine,
+	TLS_HANDSHAKE_SLOT_TIMEOUT_MS,
 	WINHTTP_QUERY_STATUS_CODE,
 	WINHTTP_QUERY_CONTENT_LENGTH,
 	WINHTTP_QUERY_RAW_HEADERS_CRLF,
@@ -897,4 +898,8 @@ test('WinHTTP async session reports each completion to the status callback with 
 	const r2 = await callStdcall('winhttp.dll', 'WinHttpOpenRequest', [c2, mem.allocStaticStringW('GET'), mem.allocStaticStringW('/'), 0, 0, 0, 0]);
 	assert.equal(await callStdcall('winhttp.dll', 'WinHttpSendRequest', [r2, 0, 0, 0, 0, 0, 0]), 1);
 	assert.equal(mem.readU32(counter), n);
+});
+
+test('TLS handshake slot timeout matches edge 120 s handshake_timeout_ms', () => {
+	assert.equal(TLS_HANDSHAKE_SLOT_TIMEOUT_MS, 120_000);
 });

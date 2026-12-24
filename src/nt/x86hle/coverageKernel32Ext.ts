@@ -149,6 +149,59 @@ interface TimerState {
 }
 const states = new WeakMap<Win32ThreadManager, TimerState>();
 
+export interface SerializedTimerPoolState {
+	nextId: number;
+	queues: number[];
+	completedWaits: number[];
+	timers: Array<[number, WaitableTimer]>;
+	jobs: Array<[number, Job]>;
+}
+
+export function serializeTimerPoolState(tm: Win32ThreadManager): SerializedTimerPoolState | null {
+	const s = states.get(tm);
+	if (!s) return null;
+	return {
+		nextId: s.nextId >>> 0,
+		queues: [...s.queues],
+		completedWaits: [...s.completedWaits],
+		timers: [...s.timers.entries()].map(([h, t]) => [h >>> 0, { due: t.due, period: t.period }]),
+		jobs: [...s.jobs.entries()].map(([id, j]) => [id >>> 0, { ...j }]),
+	};
+}
+
+export function restoreTimerPoolState(
+	tm: Win32ThreadManager,
+	host: CoverageHost,
+	src: SerializedTimerPoolState | null | undefined,
+): void {
+	if (!src) return;
+	const s: TimerState = {
+		host,
+		timers: new Map(src.timers.map(([h, t]) => [h >>> 0, { due: t.due, period: t.period }])),
+		jobs: new Map(src.jobs.map(([id, j]) => [id >>> 0, { ...j, id: id >>> 0 }])),
+		queues: new Set(src.queues.map((q) => q >>> 0)),
+		completedWaits: new Set(src.completedWaits.map((w) => w >>> 0)),
+		nextId: src.nextId >>> 0,
+	};
+	states.set(tm, s);
+	if (typeof tm.setTimerHooks === 'function') {
+		tm.setTimerHooks({
+			poll: () => pollTimers(tm, s),
+			advance: (ms: number) => {
+				const now = guestNow(s.host);
+				let next = Number.POSITIVE_INFINITY;
+				for (const t of s.timers.values()) if (t.due !== null) next = Math.min(next, t.due);
+				for (const j of s.jobs.values()) if (!j.deleted && !j.running && j.worker && j.due !== null) next = Math.min(next, j.due);
+				if (next === Number.POSITIVE_INFINITY) return 0;
+				const step = Math.max(1, Math.ceil(next - now));
+				if (step > ms) return 0;
+				advanceClock(s.host, step);
+				return step;
+			},
+		});
+	}
+}
+
 function timerState(c: CoverageCall): TimerState {
 	const tm = threadsOf(c);
 	let st = states.get(tm);

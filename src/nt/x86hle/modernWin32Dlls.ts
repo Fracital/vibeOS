@@ -295,6 +295,7 @@ export interface ModernWin32DllPackOptions {
 	advanceVirtualTimeMs?: (ms: number) => void;
 	onYieldThread?: () => void;
 	onCondWait?: (timeoutMs?: number) => Promise<void> | void;
+	onThrowCxxException?: (cpu: X86Cpu, typeNames: string[], message: string, source: string) => boolean;
 }
 
 interface SecPackageDef {
@@ -597,6 +598,7 @@ export class ModernWin32DllPack {
 	private readonly advanceVirtualTimeMsCb?: (ms: number) => void;
 	private readonly onYieldThreadCb?: () => void;
 	private readonly onCondWaitCb?: (timeoutMs?: number) => Promise<void> | void;
+	private readonly onThrowCxxExceptionCb?: (cpu: X86Cpu, typeNames: string[], message: string, source: string) => boolean;
 
 	lastError = ERROR_SUCCESS;
 
@@ -635,6 +637,8 @@ export class ModernWin32DllPack {
 	private currentExceptionContextSlot = 0;
 	private lastThrownException = 0;
 	private readonly mutexLocks = new Map<number, number>();
+	private readonly mutexThreadLocks = new Map<number, Map<number, number>>();
+	private readonly mutexTypes = new Map<number, number>();
 	private readonly condVars = new Set<number>();
 	private nextLocaleId = 1;
 	private readonly localeIds = new Map<number, number>();
@@ -665,6 +669,7 @@ export class ModernWin32DllPack {
 		this.advanceVirtualTimeMsCb = options.advanceVirtualTimeMs;
 		this.onYieldThreadCb = options.onYieldThread;
 		this.onCondWaitCb = options.onCondWait;
+		this.onThrowCxxExceptionCb = options.onThrowCxxException;
 	}
 
 	needsAsyncDispatch(dllName: string, funcName: string): boolean {
@@ -679,6 +684,11 @@ export class ModernWin32DllPack {
 			return this.dispatch(cpu, dllName, funcName);
 		}
 		const mem = cpu.mem;
+		const mtx = this.readArg(cpu, 1) >>> 0;
+		const curTid = this.getCurrentTid();
+		if (mtx !== 0) {
+			this.ensureMutexOwnedByTid(mem, mtx, curTid);
+		}
 		let timeoutMs: number | undefined;
 		if (funcName === '_Cnd_timedwait') {
 			const xt = this.readArg(cpu, 2);
@@ -695,7 +705,73 @@ export class ModernWin32DllPack {
 		}
 		this.returnCdecl(cpu, 0);
 		await this.onCondWaitCb?.(timeoutMs);
+		if (mtx !== 0) {
+			this.ensureMutexOwnedByTid(mem, mtx, curTid);
+		}
 		return true;
+	}
+
+	private getCurrentTid(): number {
+		return (this.getCurrentThreadIdCb?.() ?? 0) >>> 0;
+	}
+
+	private syncMutexTotalDepth(mem: GuestMemory, mtx: number): number {
+		const perTid = this.mutexThreadLocks.get(mtx);
+		let total = 0;
+		if (perTid) {
+			for (const d of perTid.values()) {
+				if (d > 0) total += d;
+			}
+		}
+		this.mutexLocks.set(mtx, total);
+		mem.writeU32(mtx, total >>> 0);
+		return total;
+	}
+
+	private lockMutexForTid(mem: GuestMemory, mtx: number, tid: number): void {
+		let perTid = this.mutexThreadLocks.get(mtx);
+		if (!perTid) {
+			perTid = new Map<number, number>();
+			this.mutexThreadLocks.set(mtx, perTid);
+		}
+		perTid.set(tid, (perTid.get(tid) ?? 0) + 1);
+		this.syncMutexTotalDepth(mem, mtx);
+	}
+
+	private ensureMutexOwnedByTid(mem: GuestMemory, mtx: number, tid: number): void {
+		let perTid = this.mutexThreadLocks.get(mtx);
+		if (!perTid) {
+			perTid = new Map<number, number>();
+			this.mutexThreadLocks.set(mtx, perTid);
+		}
+		if ((perTid.get(tid) ?? 0) <= 0) {
+			perTid.set(tid, 1);
+			this.syncMutexTotalDepth(mem, mtx);
+		}
+	}
+
+	private unlockMutexForTid(mem: GuestMemory, mtx: number, tid: number): void {
+		const perTid = this.mutexThreadLocks.get(mtx);
+		if (perTid && perTid.has(tid)) {
+			const next = Math.max(0, (perTid.get(tid) ?? 0) - 1);
+			perTid.set(tid, next);
+			this.syncMutexTotalDepth(mem, mtx);
+			return;
+		}
+		// Fallback for locks acquired before an HLE1 snapshot restore (no per-tid entry yet).
+		if (!perTid || perTid.size === 0) {
+			const depth = Math.max(0, (this.mutexLocks.get(mtx) ?? 1) - 1);
+			this.mutexLocks.set(mtx, depth);
+			mem.writeU32(mtx, depth >>> 0);
+		}
+	}
+
+	private isMutexOwnedByTid(mem: GuestMemory, mtx: number, tid: number): boolean {
+		const perTid = this.mutexThreadLocks.get(mtx);
+		if (perTid && perTid.has(tid)) {
+			return (perTid.get(tid) ?? 0) > 0;
+		}
+		return (this.mutexLocks.get(mtx) ?? mem.readU32(mtx)) > 0;
 	}
 
 	private get userProfileDir(): string {
@@ -3245,56 +3321,74 @@ export class ModernWin32DllPack {
 				return true;
 			}
 			case '_Mtx_init_in_situ': {
-				const mtx = this.readArg(cpu, 0);
+				const mtx = this.readArg(cpu, 0) >>> 0;
+				const mtxType = this.readArg(cpu, 1) >>> 0;
 				if (mtx !== 0) {
 					this.mutexLocks.set(mtx, 0);
+					this.mutexThreadLocks.delete(mtx);
+					this.mutexTypes.set(mtx, mtxType);
 					mem.writeU32(mtx, 0);
 				}
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
 			case '_Mtx_lock': {
-				const mtx = this.readArg(cpu, 0);
+				const mtx = this.readArg(cpu, 0) >>> 0;
 				if (mtx !== 0) {
-					const depth = (this.mutexLocks.get(mtx) ?? 0) + 1;
-					this.mutexLocks.set(mtx, depth);
-					mem.writeU32(mtx, depth >>> 0);
+					this.lockMutexForTid(mem, mtx, this.getCurrentTid());
 				}
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
 			case '_Mtx_trylock': {
-				const mtx = this.readArg(cpu, 0);
+				const mtx = this.readArg(cpu, 0) >>> 0;
 				if (mtx !== 0) {
-					const depth = (this.mutexLocks.get(mtx) ?? 0) + 1;
-					this.mutexLocks.set(mtx, depth);
-					mem.writeU32(mtx, depth >>> 0);
+					const curTid = this.getCurrentTid();
+					const perTid = this.mutexThreadLocks.get(mtx);
+					const mtxType = this.mutexTypes.get(mtx) ?? 1;
+					const isRecursive = (mtxType & 0x100) !== 0;
+					let heldByOther = false;
+					let heldBySelf = false;
+					if (perTid) {
+						for (const [tid, depth] of perTid.entries()) {
+							if (depth > 0) {
+								if (tid === curTid) heldBySelf = true;
+								else heldByOther = true;
+							}
+						}
+					}
+					if (heldByOther || (heldBySelf && !isRecursive)) {
+						this.setLastError(258); // WAIT_TIMEOUT
+						this.returnCdecl(cpu, 2); // _Thrd_busy
+						return true;
+					}
+					this.lockMutexForTid(mem, mtx, curTid);
 				}
 				this.returnCdecl(cpu, 0); // _Thrd_success
 				return true;
 			}
 			case '_Mtx_unlock': {
-				const mtx = this.readArg(cpu, 0);
+				const mtx = this.readArg(cpu, 0) >>> 0;
 				if (mtx !== 0) {
-					const depth = Math.max(0, (this.mutexLocks.get(mtx) ?? 1) - 1);
-					this.mutexLocks.set(mtx, depth);
-					mem.writeU32(mtx, depth >>> 0);
+					this.unlockMutexForTid(mem, mtx, this.getCurrentTid());
 				}
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
 			case '_Mtx_destroy_in_situ': {
-				const mtx = this.readArg(cpu, 0);
+				const mtx = this.readArg(cpu, 0) >>> 0;
 				if (mtx !== 0) {
 					this.mutexLocks.delete(mtx);
+					this.mutexThreadLocks.delete(mtx);
+					this.mutexTypes.delete(mtx);
 					mem.writeU32(mtx, 0);
 				}
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
 			case '_Mtx_current_owns': {
-				const mtx = this.readArg(cpu, 0);
-				const owned = mtx !== 0 && ((this.mutexLocks.get(mtx) ?? mem.readU32(mtx)) > 0) ? 1 : 0;
+				const mtx = this.readArg(cpu, 0) >>> 0;
+				const owned = mtx !== 0 && this.isMutexOwnedByTid(mem, mtx, this.getCurrentTid()) ? 1 : 0;
 				this.returnCdecl(cpu, owned);
 				return true;
 			}
@@ -3324,8 +3418,16 @@ export class ModernWin32DllPack {
 				return true;
 			}
 			case '?_Throw_Cpp_error@std@@YAXH@Z': {
-				this.returnCdecl(cpu, 0);
-				return true;
+				// [[noreturn]]: unwind to a matching guest SEH/C++ catch handler if present,
+				// otherwise halt cleanly rather than returning into post-call 0xCC padding.
+				const errCode = this.readArg(cpu, 0) | 0;
+				const source = `?_Throw_Cpp_error@std@@YAXH@Z(${errCode})`;
+				const typeNames = ['.?AVsystem_error@std@@', '.?AVruntime_error@std@@', '.?AVexception@std@@'];
+				if (this.onThrowCxxExceptionCb?.(cpu, typeNames, `std::_Throw_Cpp_error(${errCode})`, source)) {
+					return true;
+				}
+				const throwSite = cpu.esp >= 0x1000 && cpu.esp + 4 <= mem.byteLength ? mem.readU32(cpu.esp) : cpu.eip;
+				haltWithCxxFault(cpu, mem, 0, 0, throwSite, source);
 			}
 			case '_Cnd_init_in_situ': {
 				const cond = this.readArg(cpu, 0);
@@ -3343,6 +3445,10 @@ export class ModernWin32DllPack {
 			}
 			case '_Cnd_wait':
 			case '_Cnd_timedwait': {
+				const mtx = this.readArg(cpu, 1) >>> 0;
+				if (mtx !== 0) {
+					this.ensureMutexOwnedByTid(mem, mtx, this.getCurrentTid());
+				}
 				this.returnCdecl(cpu, 0);
 				this.onYieldThreadCb?.();
 				return true;
@@ -3535,6 +3641,55 @@ export class ModernWin32DllPack {
 				this.returnStdcall(cpu, 0, 2);
 				return true;
 			}
+			case '?exceptions@ios_base@std@@QAEXH@Z': {
+				// __thiscall void ios_base::exceptions(iostate mask) (1 stack arg)
+				// MSVC x86 ios_base::_Except is at this + 0x10.
+				const self = cpu.ecx >>> 0;
+				const mask = this.readArg(cpu, 0) & 0x7;
+				if (self !== 0 && self < mem.byteLength - 0x14) {
+					mem.writeU32((self + 0x10) >>> 0, mask >>> 0);
+				}
+				this.returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case '?sgetc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHXZ': {
+				// __thiscall int basic_streambuf<char>::sgetc() (0 stack args)
+				const self = cpu.ecx >>> 0;
+				let ret = 0xffffffff; // traits_type::eof()
+				if (self !== 0 && self < mem.byteLength - 0x34) {
+					const ignext = mem.readU32((self + 0x1c) >>> 0);
+					const igcount = mem.readU32((self + 0x2c) >>> 0);
+					if (ignext !== 0 && igcount !== 0) {
+						const cnt = mem.readU32(igcount) | 0;
+						const ptr = mem.readU32(ignext) >>> 0;
+						if (cnt > 0 && ptr !== 0 && ptr < mem.byteLength) {
+							ret = mem.readU8(ptr);
+						}
+					}
+				}
+				this.returnStdcall(cpu, ret, 0);
+				return true;
+			}
+			case '?sbumpc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHXZ': {
+				// __thiscall int basic_streambuf<char>::sbumpc() (0 stack args)
+				const self = cpu.ecx >>> 0;
+				let ret = 0xffffffff; // traits_type::eof()
+				if (self !== 0 && self < mem.byteLength - 0x34) {
+					const ignext = mem.readU32((self + 0x1c) >>> 0);
+					const igcount = mem.readU32((self + 0x2c) >>> 0);
+					if (ignext !== 0 && igcount !== 0) {
+						const cnt = mem.readU32(igcount) | 0;
+						const ptr = mem.readU32(ignext) >>> 0;
+						if (cnt > 0 && ptr !== 0 && ptr < mem.byteLength) {
+							ret = mem.readU8(ptr);
+							mem.writeU32(ignext, (ptr + 1) >>> 0);
+							mem.writeU32(igcount, (cnt - 1) >>> 0);
+						}
+					}
+				}
+				this.returnStdcall(cpu, ret, 0);
+				return true;
+			}
 			case '?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEXPAPAD0PAH001@Z': {
 				// __thiscall void basic_streambuf::_Init(gbeg, gnext, gcnt, pbeg, pnext, pcnt)
 				const self = cpu.ecx >>> 0;
@@ -3593,10 +3748,24 @@ export class ModernWin32DllPack {
 				return true;
 			}
 			case '??0?$basic_ios@DU?$char_traits@D@std@@@std@@IAE@XZ': {
-				// __thiscall (0 stack args)
+				// __thiscall (0 stack args): initialize MSVC x86 ios_base / basic_ios fields
+				// so stack-allocated ostringstream/istringstream objects do not read uninitialized
+				// _Wide (int64 at +0x20), _Tiestr (+0x3c), or _Fillch (+0x40) in operator<<.
 				const self = cpu.ecx >>> 0;
-				if (self !== 0) {
+				if (self !== 0 && self < mem.byteLength - 0x44) {
 					mem.writeU32((self + 0x0c) >>> 0, 0); // ios_base::_Mystate = goodbit
+					mem.writeU32((self + 0x10) >>> 0, 0); // ios_base::_Except = goodbit
+					mem.writeU32((self + 0x14) >>> 0, 0x0201); // ios_base::_Fmtfl = skipws | dec
+					mem.writeU32((self + 0x18) >>> 0, 6); // ios_base::_Prec lo = 6
+					mem.writeU32((self + 0x1c) >>> 0, 0); // ios_base::_Prec hi = 0
+					mem.writeU32((self + 0x20) >>> 0, 0); // ios_base::_Wide lo = 0
+					mem.writeU32((self + 0x24) >>> 0, 0); // ios_base::_Wide hi = 0
+					mem.writeU32((self + 0x28) >>> 0, 0); // ios_base::_Arr = null
+					mem.writeU32((self + 0x2c) >>> 0, 0); // ios_base::_Calls = null
+					mem.writeU32((self + 0x30) >>> 0, 0); // ios_base::_Ploc = null
+					mem.writeU32((self + 0x38) >>> 0, 0); // basic_ios::_Mystrbuf = null
+					mem.writeU32((self + 0x3c) >>> 0, 0); // basic_ios::_Tiestr = null
+					mem.writeU8((self + 0x40) >>> 0, 0x20); // basic_ios::_Fillch = ' '
 				}
 				this.returnStdcall(cpu, self, 0);
 				return true;
@@ -3630,8 +3799,12 @@ export class ModernWin32DllPack {
 					const vbptr = mem.readU32(self) >>> 0;
 					const vbOff = vbptr >= 0x1000 && vbptr < mem.byteLength - 8 ? mem.readI32((vbptr + 4) >>> 0) : 0;
 					const iosBase = (self + vbOff) >>> 0;
-					if (vbOff !== 0 && iosBase >= 0x1000 && iosBase < mem.byteLength - 0x40) {
+					if (vbOff !== 0 && iosBase >= 0x1000 && iosBase < mem.byteLength - 0x44) {
+						mem.writeU32((iosBase + 0x20) >>> 0, 0); // _Wide lo
+						mem.writeU32((iosBase + 0x24) >>> 0, 0); // _Wide hi
 						mem.writeU32((iosBase + 0x38) >>> 0, strbuf);
+						mem.writeU32((iosBase + 0x3c) >>> 0, 0); // _Tiestr
+						mem.writeU8((iosBase + 0x40) >>> 0, 0x20); // _Fillch = ' '
 					}
 				}
 				this.returnStdcall(cpu, self, 3);
@@ -3645,8 +3818,12 @@ export class ModernWin32DllPack {
 					const vbptr = mem.readU32(self) >>> 0;
 					const vbOff = vbptr >= 0x1000 && vbptr < mem.byteLength - 8 ? mem.readI32((vbptr + 4) >>> 0) : 0;
 					const iosBase = (self + vbOff) >>> 0;
-					if (vbOff !== 0 && iosBase >= 0x1000 && iosBase < mem.byteLength - 0x40) {
+					if (vbOff !== 0 && iosBase >= 0x1000 && iosBase < mem.byteLength - 0x44) {
+						mem.writeU32((iosBase + 0x20) >>> 0, 0); // _Wide lo
+						mem.writeU32((iosBase + 0x24) >>> 0, 0); // _Wide hi
 						mem.writeU32((iosBase + 0x38) >>> 0, strbuf);
+						mem.writeU32((iosBase + 0x3c) >>> 0, 0); // _Tiestr
+						mem.writeU8((iosBase + 0x40) >>> 0, 0x20); // _Fillch = ' '
 					}
 				}
 				this.returnStdcall(cpu, self, 2);
@@ -3913,8 +4090,9 @@ export class ModernWin32DllPack {
 				return true;
 			}
 			case '_purecall': {
-				this.returnCdecl(cpu, 0);
-				return true;
+				// [[noreturn]]: pure virtual function call must halt cleanly rather than returning into 0xCC padding.
+				const throwSite = cpu.esp >= 0x1000 && cpu.esp + 4 <= mem.byteLength ? mem.readU32(cpu.esp) : cpu.eip;
+				haltWithCxxFault(cpu, mem, 0, 0, throwSite, '_purecall');
 			}
 			case '__CxxLongjmpUnwind': {
 				this.returnStdcall(cpu, 0, 1);
@@ -4198,9 +4376,61 @@ export class ModernWin32DllPack {
 				this.returnStdcall(cpu, from < fromEnd ? 1 : 0, 7);
 				return true;
 			}
-			case '?_Xlength_error@std@@YAXPBD@Z': {
-				this.returnCdecl(cpu, 0);
-				return true;
+			case '?_Xlength_error@std@@YAXPBD@Z':
+			case '?_Xout_of_range@std@@YAXPBD@Z':
+			case '?_Xinvalid_argument@std@@YAXPBD@Z':
+			case '?_Xoverflow_error@std@@YAXPBD@Z': {
+				// [[noreturn]]: unwind to a matching guest SEH/C++ catch handler if present,
+				// otherwise halt cleanly rather than returning into post-call 0xCC padding.
+				const msgPtr = this.readArg(cpu, 0) >>> 0;
+				const msg = msgPtr >= 0x1000 && msgPtr < mem.byteLength ? mem.readCString(msgPtr, 128) : '';
+				const source = `${fn}("${msg}")`;
+				const typeNames = fn.includes('_Xout_of_range')
+					? ['.?AVout_of_range@std@@', '.?AVlogic_error@std@@', '.?AVexception@std@@']
+					: fn.includes('_Xinvalid_argument')
+						? ['.?AVinvalid_argument@std@@', '.?AVlogic_error@std@@', '.?AVexception@std@@']
+						: fn.includes('_Xoverflow_error')
+							? ['.?AVoverflow_error@std@@', '.?AVruntime_error@std@@', '.?AVexception@std@@']
+							: ['.?AVlength_error@std@@', '.?AVlogic_error@std@@', '.?AVexception@std@@'];
+				if (this.onThrowCxxExceptionCb?.(cpu, typeNames, msg || fn, source)) {
+					return true;
+				}
+				const throwSite = cpu.esp >= 0x1000 && cpu.esp + 4 <= mem.byteLength ? mem.readU32(cpu.esp) : cpu.eip;
+				haltWithCxxFault(cpu, mem, 0, 0, throwSite, source);
+			}
+			case '?_Xbad_alloc@std@@YAXXZ':
+			case '?_Xbad_function_call@std@@YAXXZ':
+			case '?_Throw_C_error@std@@YAXH@Z':
+			case '?_Throw_future_error@std@@YAXABVerror_code@1@@Z':
+			case '?_Rethrow_future_exception@std@@YAXVexception_ptr@1@@Z':
+			case '?__ExceptionPtrRethrow@@YAXPBX@Z':
+			case '?_Xregex_error@std@@YAXW4error_type@regex_constants@1@@Z': {
+				// [[noreturn]]: unwind to a matching guest SEH/C++ catch handler if present,
+				// otherwise halt cleanly rather than returning into post-call 0xCC padding.
+				const codeArg =
+					fn.includes('_Throw_C_error') || fn.includes('_Xregex_error')
+						? (this.readArg(cpu, 0) | 0)
+						: 0;
+				const source =
+					fn.includes('_Throw_C_error') || fn.includes('_Xregex_error')
+						? `${fn}(${codeArg})`
+						: fn;
+				const typeNames = fn.includes('_Xbad_alloc')
+					? ['.?AVbad_alloc@std@@', '.?AVexception@std@@']
+					: fn.includes('_Xbad_function_call')
+						? ['.?AVbad_function_call@std@@', '.?AVexception@std@@']
+						: fn.includes('_Throw_C_error')
+							? ['.?AVsystem_error@std@@', '.?AVruntime_error@std@@', '.?AVexception@std@@']
+							: fn.includes('_Throw_future_error')
+								? ['.?AVfuture_error@std@@', '.?AVlogic_error@std@@', '.?AVexception@std@@']
+								: fn.includes('_Xregex_error')
+									? ['.?AVregex_error@std@@', '.?AVruntime_error@std@@', '.?AVexception@std@@']
+									: ['.?AVexception@std@@'];
+				if (this.onThrowCxxExceptionCb?.(cpu, typeNames, source, source)) {
+					return true;
+				}
+				const throwSite = cpu.esp >= 0x1000 && cpu.esp + 4 <= mem.byteLength ? mem.readU32(cpu.esp) : cpu.eip;
+				haltWithCxxFault(cpu, mem, 0, 0, throwSite, source);
 			}
 			case '?toupper@?$ctype@D@std@@QBEDD@Z': {
 				const ch = this.readArg(cpu, 0) & 0xff;

@@ -92,19 +92,56 @@ export function isHleThunkAddress(addr: number): boolean {
 	return u >= HLE_THUNK_BASE && u < HLE_THUNK_LIMIT;
 }
 
+export interface WasmGuestRamBackend {
+	wasmMemory: WebAssembly.Memory;
+	getRamPtr(): number;
+	getRamLen(): number;
+	ensureCapacity(minBytes: number): boolean;
+	onHighMappingAdded?(vaStart: number, vaEnd: number, physBase: number): void;
+}
+
 export interface GuestMemoryOptions {
 	shared?: boolean;
 	wasmMemory?: WebAssembly.Memory;
+	wasmBackend?: WasmGuestRamBackend;
 }
 
 export class GuestMemory {
-	readonly wasmMemory: WebAssembly.Memory;
+	wasmMemory: WebAssembly.Memory;
 	readonly isShared: boolean;
 	readonly maxBytes: number;
+	private wasmBackend: WasmGuestRamBackend | null;
 	u8: Uint8Array;
 	u16: Uint16Array;
 	u32: Uint32Array;
 	view: DataView;
+
+	/**
+	 * Rebinds this GuestMemory in place to a WASM-owned linear memory backend
+	 * (zero-copy view over `backend.wasmMemory.buffer` at `backend.getRamPtr()`).
+	 * Copies the initial reserved low-memory pages (0..KERNEL_STRINGS_LIMIT) so
+	 * KUSER_SHARED_DATA, TEB, PEB, and static kernel strings are preserved.
+	 */
+	attachWasmBackend(backend: WasmGuestRamBackend): void {
+		const prevU8 = this.u8;
+		const copyLen = Math.min(prevU8.byteLength, KERNEL_STRINGS_LIMIT);
+		const targetBytes = Math.max(this.byteLength, backend.getRamLen());
+		if (targetBytes > backend.getRamLen()) {
+			backend.ensureCapacity(targetBytes);
+		}
+		this.wasmBackend = backend;
+		this.wasmMemory = backend.wasmMemory;
+		const ptr = backend.getRamPtr() >>> 0;
+		const len = backend.getRamLen() >>> 0;
+		this.u8 = new Uint8Array(this.wasmMemory.buffer, ptr, len);
+		this.u16 = new Uint16Array(this.wasmMemory.buffer, ptr, len >>> 1);
+		this.u32 = new Uint32Array(this.wasmMemory.buffer, ptr, len >>> 2);
+		this.view = new DataView(this.wasmMemory.buffer, ptr, len);
+		this.u8.set(prevU8.subarray(0, Math.min(copyLen, len)), 0);
+		for (const m of this.highMappings) {
+			backend.onHighMappingAdded?.(m.vaStart, m.vaEnd, m.physBase);
+		}
+	}
 
 	private stringCursor = KERNEL_STRINGS_BASE;
 	private virtualCursor = DYNAMIC_ALLOC_BASE;
@@ -142,7 +179,10 @@ export class GuestMemory {
 		const initialPages = Math.max(256, Math.ceil((initialMb * 1024 * 1024) / WASM_PAGE_SIZE));
 		const maximumPages = Math.max(initialPages, Math.ceil((maxMb * 1024 * 1024) / WASM_PAGE_SIZE));
 		this.maxBytes = maximumPages * WASM_PAGE_SIZE;
-		if (options.wasmMemory) {
+		this.wasmBackend = options.wasmBackend ?? null;
+		if (this.wasmBackend) {
+			this.wasmMemory = this.wasmBackend.wasmMemory;
+		} else if (options.wasmMemory) {
 			this.wasmMemory = options.wasmMemory;
 		} else if (options.shared && typeof SharedArrayBuffer !== 'undefined') {
 			let mem: WebAssembly.Memory;
@@ -167,10 +207,19 @@ export class GuestMemory {
 		}
 		this.isShared =
 			typeof SharedArrayBuffer !== 'undefined' && this.wasmMemory.buffer instanceof SharedArrayBuffer;
-		this.u8 = new Uint8Array(this.wasmMemory.buffer);
-		this.u16 = new Uint16Array(this.wasmMemory.buffer);
-		this.u32 = new Uint32Array(this.wasmMemory.buffer);
-		this.view = new DataView(this.wasmMemory.buffer);
+		if (this.wasmBackend) {
+			const ptr = this.wasmBackend.getRamPtr() >>> 0;
+			const len = this.wasmBackend.getRamLen() >>> 0;
+			this.u8 = new Uint8Array(this.wasmMemory.buffer, ptr, len);
+			this.u16 = new Uint16Array(this.wasmMemory.buffer, ptr, len >>> 1);
+			this.u32 = new Uint32Array(this.wasmMemory.buffer, ptr, len >>> 2);
+			this.view = new DataView(this.wasmMemory.buffer, ptr, len);
+		} else {
+			this.u8 = new Uint8Array(this.wasmMemory.buffer);
+			this.u16 = new Uint16Array(this.wasmMemory.buffer);
+			this.u32 = new Uint32Array(this.wasmMemory.buffer);
+			this.view = new DataView(this.wasmMemory.buffer);
+		}
 		this.initKUserSharedData();
 	}
 
@@ -192,10 +241,28 @@ export class GuestMemory {
 	}
 
 	get byteLength(): number {
+		if (this.u8.buffer !== this.wasmMemory.buffer) {
+			this.refreshViews();
+		}
 		return this.u8.byteLength;
 	}
 
-	private refreshViews(): void {
+	refreshViews(): void {
+		if (this.wasmBackend) {
+			const ptr = this.wasmBackend.getRamPtr() >>> 0;
+			const len = this.wasmBackend.getRamLen() >>> 0;
+			if (
+				this.u8.buffer !== this.wasmMemory.buffer ||
+				this.u8.byteOffset !== ptr ||
+				this.u8.byteLength !== len
+			) {
+				this.u8 = new Uint8Array(this.wasmMemory.buffer, ptr, len);
+				this.u16 = new Uint16Array(this.wasmMemory.buffer, ptr, len >>> 1);
+				this.u32 = new Uint32Array(this.wasmMemory.buffer, ptr, len >>> 2);
+				this.view = new DataView(this.wasmMemory.buffer, ptr, len);
+			}
+			return;
+		}
 		if (this.u8.buffer !== this.wasmMemory.buffer || this.u8.byteLength !== this.wasmMemory.buffer.byteLength) {
 			this.u8 = new Uint8Array(this.wasmMemory.buffer);
 			this.u16 = new Uint16Array(this.wasmMemory.buffer);
@@ -212,6 +279,16 @@ export class GuestMemory {
 				`Guest memory limit exceeded (requested ${target} bytes, max ${this.maxBytes})`,
 				target,
 			);
+		}
+		if (this.wasmBackend) {
+			if (!this.wasmBackend.ensureCapacity(target)) {
+				throw new GuestMemoryError(
+					`WASM guest memory limit exceeded (requested ${target} bytes, max ${this.maxBytes})`,
+					target,
+				);
+			}
+			this.refreshViews();
+			return;
 		}
 		const neededPages = Math.ceil((target - this.byteLength) / WASM_PAGE_SIZE);
 		this.wasmMemory.grow(neededPages);
@@ -231,6 +308,7 @@ export class GuestMemory {
 		const physBase = this.virtualAlloc(0, alignedSize);
 		if (physBase === 0) return false;
 		this.highMappings.push({ vaStart, vaEnd, physBase });
+		this.wasmBackend?.onHighMappingAdded?.(vaStart, vaEnd, physBase);
 		return true;
 	}
 
@@ -245,12 +323,20 @@ export class GuestMemory {
 	isMapped(addr: number, size = 1): boolean {
 		const u = addr >>> 0;
 		if (u + size <= this.u8.byteLength) return true;
+		if (this.u8.buffer !== this.wasmMemory.buffer) {
+			this.refreshViews();
+			if (u + size <= this.u8.byteLength) return true;
+		}
 		return this.resolveHighMapping(u, size) !== null;
 	}
 
 	toPhysical(addr: number, size = 1): number {
 		const u = addr >>> 0;
 		if (u + size <= this.u8.byteLength) return u;
+		if (this.u8.buffer !== this.wasmMemory.buffer) {
+			this.refreshViews();
+			if (u + size <= this.u8.byteLength) return u;
+		}
 		const mapped = this.resolveHighMapping(u, size);
 		return mapped ? mapped.phys : -1;
 	}
@@ -274,6 +360,12 @@ export class GuestMemory {
 		const u = addr >>> 0;
 		if (u + size <= this.u8.byteLength) {
 			return u;
+		}
+		if (this.u8.buffer !== this.wasmMemory.buffer) {
+			this.refreshViews();
+			if (u + size <= this.u8.byteLength) {
+				return u;
+			}
 		}
 		const mapped = this.resolveHighMapping(u, size);
 		if (mapped) return mapped.phys;

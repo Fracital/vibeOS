@@ -680,6 +680,7 @@ async function blitLayeredWindow(
 	psize: number,
 	hdcSrc: number,
 	pptSrc: number,
+	prcDirty = 0,
 ): Promise<void> {
 	if (hwnd === 0 || hdcSrc === 0) return;
 	let w = 0;
@@ -698,9 +699,25 @@ async function blitLayeredWindow(
 	if (w <= 0 || h <= 0) return;
 	const sx = pptSrc !== 0 ? c.mem.readI32(pptSrc) : 0;
 	const sy = pptSrc !== 0 ? c.mem.readI32(pptSrc + 4) : 0;
+	let dx = 0;
+	let dy = 0;
+	let bw = w;
+	let bh = h;
+	if (prcDirty !== 0) {
+		const dl = Math.max(0, c.mem.readI32(prcDirty));
+		const dt = Math.max(0, c.mem.readI32(prcDirty + 4));
+		const dr = Math.min(w, c.mem.readI32(prcDirty + 8));
+		const db = Math.min(h, c.mem.readI32(prcDirty + 12));
+		if (dr > dl && db > dt) {
+			dx = dl;
+			dy = dt;
+			bw = dr - dl;
+			bh = db - dt;
+		}
+	}
 	const winDc = await c.callHle(U32, 'GetDC', [hwnd]);
 	if (winDc !== 0) {
-		await c.callHle('gdi32.dll', 'BitBlt', [winDc, 0, 0, w, h, hdcSrc, sx, sy, 0x00cc0020]);
+		await c.callHle('gdi32.dll', 'BitBlt', [winDc, dx, dy, bw, bh, hdcSrc, sx + dx, sy + dy, 0x00cc0020]);
 		await c.callHle(U32, 'ReleaseDC', [hwnd, winDc]);
 	}
 }
@@ -712,7 +729,14 @@ def(U32, 'UpdateLayeredWindow', 9, async (c) => {
 def(U32, 'UpdateLayeredWindowIndirect', 2, async (c) => {
 	const info = c.arg(1);
 	if (info !== 0) {
-		await blitLayeredWindow(c, c.arg(0), c.mem.readU32(info + 12), c.mem.readU32(info + 16), c.mem.readU32(info + 20));
+		await blitLayeredWindow(
+			c,
+			c.arg(0),
+			c.mem.readU32(info + 12),
+			c.mem.readU32(info + 16),
+			c.mem.readU32(info + 20),
+			c.mem.readU32(info + 36),
+		);
 	}
 	c.ok();
 });

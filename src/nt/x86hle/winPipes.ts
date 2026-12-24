@@ -263,7 +263,7 @@ export function resolveWinDevicePath(rawPath: string): WinDevicePath {
  * Circular FIFO byte ring buffer that grows dynamically when needed so
  * single-threaded HLE writers never deadlock before a reader drains the pipe.
  */
-class ByteRingBuffer {
+export class ByteRingBuffer {
 	private buf: Uint8Array;
 	private head = 0;
 	private tail = 0;
@@ -350,7 +350,7 @@ class ByteRingBuffer {
  * Dual-mode pipe channel supporting both byte-stream (ring buffer) and
  * message-framed (discrete datagram queue with partial-read tracking) semantics.
  */
-class PipeChannel {
+export class PipeChannel {
 	readonly messageMode: boolean;
 	private readonly ring: ByteRingBuffer;
 	private readonly messages: Uint8Array[] = [];

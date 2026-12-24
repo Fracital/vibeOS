@@ -16,6 +16,11 @@ import {
 	wasmGdiRoundRect,
 } from './gdiWasm';
 import {
+	wasmSurfaceComposeOver,
+	wasmSurfaceDib32ToRgbaBlit,
+	wasmSurfaceSrccopyOpaque,
+} from './surfaceWasm';
+import {
 	HOT_DIB_FLAG_BITFIELDS,
 	HOT_DIB_FLAG_PRESERVE_ALPHA,
 	HOT_DIB_FLAG_TOP_DOWN,
@@ -1658,7 +1663,16 @@ export class GdiEngine {
 	}
 
 	// Copy guest DIB section pixel memory (dibBitsAddr) into the bitmap's RGBA surface.
-	syncDibSectionBitmap(hbm: number, mem: GuestMemory, dc?: GdiDc): boolean {
+	// Optional sub-rect (subX, subY, subW, subH) limits decoding to the region actually read.
+	syncDibSectionBitmap(
+		hbm: number,
+		mem: GuestMemory,
+		dc?: GdiDc,
+		subX?: number,
+		subY?: number,
+		subW?: number,
+		subH?: number,
+	): boolean {
 		const obj = this.getObject(hbm);
 		if (!obj || obj.kind !== 'bitmap' || !obj.dibBitsAddr) return false;
 
@@ -1673,11 +1687,64 @@ export class GdiEngine {
 		const memU8 = mem.u8;
 		const memLen = memU8.length;
 		const dstU32 = getSurfaceU32(surface);
+
+		let rx0 = 0;
+		let ry0 = 0;
+		let rx1 = width;
+		let ry1 = height;
+		let isSubRect = false;
+		if (subX !== undefined && subY !== undefined && subW !== undefined && subH !== undefined) {
+			rx0 = Math.max(0, subX | 0);
+			ry0 = Math.max(0, subY | 0);
+			rx1 = Math.min(width, (subX | 0) + (subW | 0));
+			ry1 = Math.min(height, (subY | 0) + (subH | 0));
+			if (rx0 >= rx1 || ry0 >= ry1) return true;
+			isSubRect = rx0 > 0 || ry0 > 0 || rx1 < width || ry1 < height;
+		}
+
+		// Fast 32-bit word path for aligned 32bpp non-bitfield DIBSections (Qt5 QImage backing stores).
+		if (bpp === 32 && !obj.dibBitfields && (baseBits & 3) === 0 && (stride & 3) === 0 && baseBits + height * stride <= memLen) {
+			const memU32 = mem.u32;
+			const baseU32 = baseBits >>> 2;
+			const strideU32 = stride >>> 2;
+			if (
+				!wasmSurfaceDib32ToRgbaBlit(
+					memU32,
+					baseU32,
+					strideU32,
+					height,
+					rx0,
+					ry0,
+					dstU32,
+					width,
+					rx0,
+					ry0,
+					rx1 - rx0,
+					ry1 - ry0,
+					topDown,
+					false,
+				)
+			) {
+				for (let row = ry0; row < ry1; row++) {
+					const memRow = topDown ? row : height - 1 - row;
+					let sIdx = baseU32 + memRow * strideU32 + rx0;
+					let dIdx = row * width + rx0;
+					const dEnd = row * width + rx1;
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						const px = memU32[sIdx];
+						dstU32[dIdx] = ((px & 0xff00_ff00) | ((px & 0x00ff_0000) >>> 16) | ((px & 0x0000_00ff) << 16)) >>> 0;
+					}
+				}
+			}
+			surface.dirty = true;
+			return true;
+		}
+
 		const srcBytes = baseBits < memLen
 			? memU8.subarray(baseBits, Math.min(memLen, baseBits + height * stride))
 			: new Uint8Array(0);
 
-		if (bpp === 32 || bpp === 24 || bpp === 16 || bpp === 15) {
+		if (!isSubRect && (bpp === 32 || bpp === 24 || bpp === 16 || bpp === 15)) {
 			const bf = (bpp === 32 || bpp === 16) ? obj.dibBitfields : undefined;
 			let dibFlags = topDown ? HOT_DIB_FLAG_TOP_DOWN : 0;
 			if (bf) {
@@ -1871,10 +1938,17 @@ export class GdiEngine {
 	}
 
 	// Copy guest DIB section pixel memory (dibBitsAddr) into the selected bitmap's RGBA surface.
-	syncDibSection(hdc: number, mem: GuestMemory): boolean {
+	syncDibSection(
+		hdc: number,
+		mem: GuestMemory,
+		subX?: number,
+		subY?: number,
+		subW?: number,
+		subH?: number,
+	): boolean {
 		const dc = this.dcs.get(hdc >>> 0);
 		if (!dc) return false;
-		return this.syncDibSectionBitmap(dc.selectedBitmap, mem, dc);
+		return this.syncDibSectionBitmap(dc.selectedBitmap, mem, dc, subX, subY, subW, subH);
 	}
 
 	// Write a DIB section bitmap's RGBA surface back to guest memory (dibBitsAddr) so GDI drawing
@@ -3700,6 +3774,98 @@ export class GdiEngine {
 	// -------------------------------------------------------------------------
 	// Blitting: BitBlt, StretchBlt, PatBlt, TransparentBlt, DIBs
 	// -------------------------------------------------------------------------
+	// Fused single-pass SRCCOPY directly from an aligned 32bpp guest DIBSection
+	// into a window surface, skipping the intermediate bitmap surface decode+copy.
+	// Returns null when the fast path does not apply so the caller falls back to
+	// syncDibSection + bitBlt.
+	bitBltFromDibDirect(
+		hdcDst: number,
+		dx: number,
+		dy: number,
+		cx: number,
+		cy: number,
+		hdcSrc: number,
+		sx: number,
+		sy: number,
+		rop: number,
+		mem: GuestMemory,
+	): boolean | null {
+		if ((rop >>> 0) !== SRCCOPY || hdcSrc === 0 || hdcSrc === hdcDst) return null;
+		const dstDc = this.dcs.get(hdcDst >>> 0);
+		if (!dstDc || dstDc.isMemoryDc || dstDc.clipRects !== null) return null;
+		const srcDc = this.dcs.get(hdcSrc >>> 0);
+		if (!srcDc || this.isMonoDc(srcDc) || this.isMonoDc(dstDc)) return null;
+		const srcObj = this.getObject(srcDc.selectedBitmap);
+		if (!srcObj || srcObj.kind !== 'bitmap' || !srcObj.dibBitsAddr) return null;
+		if ((srcObj.bpp || 32) !== 32 || srcObj.dibBitfields) return null;
+
+		const srcW = srcObj.surface.width;
+		const srcH = srcObj.surface.height;
+		const baseBits = srcObj.dibBitsAddr >>> 0;
+		const stride = srcW << 2;
+		if ((baseBits & 3) !== 0 || baseBits + srcH * stride > mem.u8.length) return null;
+
+		const dstSurface = this.getActiveSurface(dstDc);
+		if (!dstSurface) return false;
+		const w = cx | 0;
+		const h = cy | 0;
+		if (w <= 0 || h <= 0) return true;
+
+		const clip = this.getClipBounds(dstDc, dstSurface);
+		const x = this.tx(dstDc, dx);
+		const y = this.ty(dstDc, dy);
+		const srcOx = this.tx(srcDc, sx);
+		const srcOy = this.ty(srcDc, sy);
+
+		const rowStart = Math.max(0, clip.top - y, -srcOy);
+		const rowEnd = Math.min(h, clip.bottom - y, srcH - srcOy);
+		const colStart = Math.max(0, clip.left - x, -srcOx);
+		const colEnd = Math.min(w, clip.right - x, srcW - srcOx);
+		if (rowStart >= rowEnd || colStart >= colEnd) return true;
+
+		const dstU32 = getSurfaceU32(dstSurface);
+		const dstW = dstSurface.width;
+		const memU32 = mem.u32;
+		const baseU32 = baseBits >>> 2;
+		const topDown = srcObj.dibTopDown === true;
+		const span = colEnd - colStart;
+		const dstCol0 = x + colStart;
+		const srcCol0 = srcOx + colStart;
+
+		if (
+			!wasmSurfaceDib32ToRgbaBlit(
+				memU32,
+				baseU32,
+				srcW,
+				srcH,
+				srcCol0,
+				srcOy + rowStart,
+				dstU32,
+				dstW,
+				dstCol0,
+				y + rowStart,
+				span,
+				rowEnd - rowStart,
+				topDown,
+				true,
+			)
+		) {
+			for (let row = rowStart; row < rowEnd; row++) {
+				const sRow = srcOy + row;
+				const memRow = topDown ? sRow : srcH - 1 - sRow;
+				let sIdx = baseU32 + memRow * srcW + srcCol0;
+				let dIdx = (y + row) * dstW + dstCol0;
+				const dEnd = dIdx + span;
+				for (; dIdx < dEnd; dIdx++, sIdx++) {
+					const px = memU32[sIdx];
+					dstU32[dIdx] = (((px & 0x0000_ff00) | ((px & 0x00ff_0000) >>> 16) | ((px & 0x0000_00ff) << 16)) | 0xff00_0000) >>> 0;
+				}
+			}
+		}
+		dstSurface.dirty = true;
+		return true;
+	}
+
 	bitBlt(
 		hdcDst: number,
 		dx: number,
@@ -3820,7 +3986,21 @@ export class GdiEngine {
 					// Window/display SRCCOPY forces opaque alpha (0xFF) so 32bpp BGRX DIBSections never turn invisible
 					const srcU32 = getSurfaceU32(srcSurface);
 					const sRows = sRowEnd - sRowStart;
-					if (!hotGdiRop3Blt(dstU32, dstW, x + sColStart, y + sRowStart, span, sRows, srcU32, srcW, srcOx + sColStart, srcOy + sRowStart, ropIdx, 0, false)) {
+					if (
+						!wasmSurfaceSrccopyOpaque(
+							srcU32,
+							srcW,
+							srcOx + sColStart,
+							srcOy + sRowStart,
+							dstU32,
+							dstW,
+							x + sColStart,
+							y + sRowStart,
+							span,
+							sRows,
+						) &&
+						!hotGdiRop3Blt(dstU32, dstW, x + sColStart, y + sRowStart, span, sRows, srcU32, srcW, srcOx + sColStart, srcOy + sRowStart, ropIdx, 0, false)
+					) {
 						for (let row = sRowStart; row < sRowEnd; row++) {
 							let dIdx = (y + row) * dstW + (x + sColStart);
 							let sIdx = (srcOy + row) * srcW + (srcOx + sColStart);
@@ -4396,6 +4576,35 @@ export class GdiEngine {
 		const dstW = dstSurface.width;
 		const srcW = srcSurface.width;
 		const preserveDstAlpha = dstDc.isMemoryDc;
+
+		if (
+			!hasComplexClip &&
+			srcSurface !== dstSurface &&
+			dw === sw &&
+			dh === sh &&
+			srcX0 + colStart >= 0 &&
+			srcX0 + colEnd <= srcW &&
+			srcY0 + rowStart >= 0 &&
+			srcY0 + rowEnd <= srcSurface.height &&
+			wasmSurfaceComposeOver(
+				dstU32,
+				dstW,
+				dstX0 + colStart,
+				dstY0 + rowStart,
+				getSurfaceU32(srcSurface),
+				srcW,
+				srcX0 + colStart,
+				srcY0 + rowStart,
+				span,
+				rows,
+				sca,
+				useSrcAlpha,
+				preserveDstAlpha,
+			)
+		) {
+			dstSurface.dirty = true;
+			return true;
+		}
 
 		if (
 			!hasComplexClip &&

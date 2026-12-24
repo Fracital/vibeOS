@@ -13,6 +13,7 @@ registerHooks({
 
 const ddWasm = await import('./directDrawWasm.ts');
 const gdiWasm = await import('./gdiWasm.ts');
+const surfaceWasm = await import('./surfaceWasm.ts');
 const gfxWasm = await import('./winGraphicsWasm.ts');
 const crtNumWasm = await import('../crt/crtNumWasm.ts');
 const crtString = await import('../crt/crtString.ts');
@@ -23,6 +24,7 @@ const wasmDir = new URL('../../../public/vibedos-wasm/', import.meta.url);
 const wasmFiles = {
 	'/vibedos-wasm/vibe-ddraw.wasm': readFileSync(fileURLToPath(new URL('vibe-ddraw.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-gdi.wasm': readFileSync(fileURLToPath(new URL('vibe-gdi.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-surface.wasm': readFileSync(fileURLToPath(new URL('vibe-surface.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-gfx.wasm': readFileSync(fileURLToPath(new URL('vibe-gfx.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-crt-num.wasm': readFileSync(fileURLToPath(new URL('vibe-crt-num.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-regf.wasm': readFileSync(fileURLToPath(new URL('vibe-regf.wasm', wasmDir))),
@@ -64,6 +66,7 @@ const wasmFiles = {
 const ALL_TRUE_STATUS = {
 	ddraw: true,
 	gdi: true,
+	surface: true,
 	gfx: true,
 	crtNum: true,
 	regf: true,
@@ -105,6 +108,7 @@ const ALL_TRUE_STATUS = {
 const ALL_FALSE_STATUS = {
 	ddraw: false,
 	gdi: false,
+	surface: false,
 	gfx: false,
 	crtNum: false,
 	regf: false,
@@ -146,12 +150,14 @@ const ALL_FALSE_STATUS = {
 function resetAll() {
 	ddWasm.resetDirectDrawWasmForTest();
 	gdiWasm.resetGdiWasmForTest();
+	surfaceWasm.resetSurfaceWasmForTest();
 	gfxWasm.resetWinGraphicsWasmForTest();
 	crtNumWasm.resetCrtNumWasmForTest();
 	osWasmInit.resetOsWasmInitForTest();
 	wasmManifest.resetWasmManifestForTest();
 	delete globalThis.__VIBE_DDRAW_WASM__;
 	delete globalThis.__VIBE_GDI_WASM__;
+	delete globalThis.__VIBE_SURFACE_WASM__;
 	delete globalThis.__VIBE_GFX_WASM__;
 	delete globalThis.VIBE_CRT_NUM_WASM;
 }
@@ -358,6 +364,7 @@ test('initOsWasmModules initializes all 37 WASM modules in parallel', async () =
 		assert.deepEqual(status, ALL_TRUE_STATUS);
 		assert.ok(ddWasm.getDirectDrawWasmExports());
 		assert.ok(gdiWasm.getGdiWasmExports());
+		assert.ok(surfaceWasm.getSurfaceWasmExports());
 		assert.ok(gfxWasm.getWinGraphicsWasmExports());
 		assert.equal(crtNumWasm.isCrtNumWasmReady(), true);
 	});
@@ -387,9 +394,9 @@ test('ensureOsWasmModulesInitialized caches boot promise and avoids duplicate fe
 		const s2 = await osWasmInit.ensureOsWasmModulesInitialized();
 		assert.deepEqual(s1, ALL_TRUE_STATUS);
 		assert.deepEqual(s2, s1);
-		// 1 manifest lookup + 4 reset WASM module fetches (the other 10 stay cached across calls).
+		// 1 manifest lookup + 5 reset WASM module fetches (the rest stay cached across calls).
 		// Subsequent ensureOsWasmModulesInitialized() call adds 0 fetches.
-		assert.equal(fetchCount, 5);
+		assert.equal(fetchCount, 6);
 	});
 });
 
@@ -443,6 +450,7 @@ test('global and localStorage opt-out flags disable URL init for every OS WASM m
 	resetAll();
 	globalThis.__VIBE_DDRAW_WASM__ = false;
 	globalThis.__VIBE_GDI_WASM__ = false;
+	globalThis.__VIBE_SURFACE_WASM__ = false;
 	globalThis.__VIBE_GFX_WASM__ = false;
 	globalThis.VIBE_CRT_NUM_WASM = false;
 	const origLS = globalThis.localStorage;

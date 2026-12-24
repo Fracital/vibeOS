@@ -2319,7 +2319,9 @@ export class RealizedFont {
 			return bitmapGlyphToRaster(g, this.strikeScale, this.boldSim, this.italicSim);
 		}
 		const mono = forceMono ?? this.mono;
-		if (mono && !matrix && this.strike && this.boldSim === 0 && this.italicSim === 0) {
+		const isIdentityMatrix =
+			!matrix || (matrix.xx === 1 && matrix.xy === 0 && matrix.yx === 0 && matrix.yy === 1);
+		if (mono && isIdentityMatrix && this.strike && this.boldSim === 0 && this.italicSim === 0) {
 			const sg = this.strike.glyphs.get(gid);
 			if (sg) return bitmapGlyphToRaster(sg, 1, 0, 0);
 		}

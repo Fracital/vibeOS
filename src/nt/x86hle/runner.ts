@@ -45,6 +45,7 @@ import {
 	WM_LBUTTONDOWN,
 	WM_LBUTTONUP,
 	WM_MOUSEMOVE,
+	WM_MOUSEWHEEL,
 	type Win32HelpRequest,
 	type Win32HleCallbacks,
 	type Win32MessageBoxEvent,
@@ -71,7 +72,7 @@ export const MK_SHIFT = 0x0004;
 export const MK_CONTROL = 0x0008;
 export const MK_MBUTTON = 0x0010;
 
-export type X86HleMouseKind = 'move' | 'ldown' | 'lup' | 'rdown' | 'rup' | 'mdown' | 'mup';
+export type X86HleMouseKind = 'move' | 'ldown' | 'lup' | 'rdown' | 'rup' | 'mdown' | 'mup' | 'wheel';
 
 export interface X86HleBundle {
 	exeName: string;
@@ -1061,6 +1062,10 @@ export class X86HleKernel {
 			if (this.win32.threads.setEvent(eventHandle)) {
 				this.activeStepLoopWake?.();
 			}
+		});
+		this.win32.webview2.enableAsyncComCallbacks({
+			onQueued: () => this.activeStepLoopWake?.(),
+			invokeSync: (fnAddr, args) => this.invokeGuestStdcallSync(fnAddr, args),
 		});
 	}
 
@@ -2069,7 +2074,10 @@ export class X86HleKernel {
 			}
 
 			if (!this.win32.exited && !this.win32.inCooperativeThread) {
-				const coopThreads = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid());
+				const coopThreads = this.threads.getRunnableCooperativeThreads(
+					this.threads.getCurrentTid(),
+					performance.now(),
+				);
 				for (const ct of coopThreads) {
 					if (this.suspendedGuiThread?.thread === ct) continue;
 					await this.threads.runThreadCooperative(ct);
@@ -2201,6 +2209,12 @@ export class X86HleKernel {
 		const dirtyWindows: number[] = [];
 		for (const win of this.win32.getAllWindows()) {
 			if (win.dirty || win.surface.dirty) {
+				// Hold back emission of a freshly-reallocated resized child surface
+				// until the guest actually paints into it (resizeWindowSurface sets
+				// win.dirty=true + win.needsPaint=true while surface.dirty is still false).
+				if (win.parentHwnd !== 0 && win.wndProc !== 0 && win.needsPaint && !win.surface.dirty) {
+					continue;
+				}
 				win.dirty = false;
 				win.surface.dirty = false;
 				dirtyWindows.push(win.hwnd);
@@ -2232,18 +2246,21 @@ export class X86HleKernel {
 		if (!this.win32.waitingForMessage && !this.win32.waitingForConsoleInput) {
 			return -1;
 		}
+		if (this.win32.webview2.hasPendingComCallbacks()) {
+			return -1;
+		}
 		if (this.backgroundJit && (this.cpu.jit.pendingCompiles > 0 || (this.jit && this.jit.pendingCompiles > 0))) {
 			return -1;
 		}
-		if (
-			!this.win32.inCooperativeThread &&
-			this.threads
-				.getRunnableCooperativeThreads(this.threads.getCurrentTid())
-				.some((ct) => this.suspendedGuiThread?.thread !== ct)
-		) {
-			return -1;
-		}
 		let delay = this.win32.getNextWakeDelayMs(now);
+		if (!this.win32.inCooperativeThread) {
+			const coopDelay = this.threads.getNextCooperativeWakeDelayMs(
+				this.threads.getCurrentTid(),
+				this.suspendedGuiThread?.thread,
+			);
+			if (coopDelay < 0) return -1;
+			if (coopDelay < delay) delay = coopDelay;
+		}
 		for (const timer of this.timers.values()) {
 			const rem = Math.max(0, timer.lastFiredMs + timer.intervalMs - now);
 			if (rem < delay) delay = rem;
@@ -2279,6 +2296,21 @@ export class X86HleKernel {
 			if (bootMaxWallMs === undefined && bootMaxPerFrame === undefined) return 'steady';
 			if (hasVisibleMainWindow()) return 'steady';
 			return hasVisibleTopLevelWindow() && isLargeBootImage() ? 'splash' : 'cold';
+		};
+		const isResizeSettling = (): boolean => {
+			if (this.resizeSettleUntilMs <= 0) return false;
+			if (performance.now() >= this.resizeSettleUntilMs) {
+				this.resizeSettleUntilMs = 0;
+				return false;
+			}
+			const hasPendingPaint = this.win32
+				.getAllWindows()
+				.some((w) => w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0);
+			if (this.win32.waitingForMessage && !hasPendingPaint) {
+				this.resizeSettleUntilMs = 0;
+				return false;
+			}
+			return true;
 		};
 		let running = true;
 		let tickInFlight = false;
@@ -2329,10 +2361,13 @@ export class X86HleKernel {
 					return;
 				}
 			}
-			// During pre-window cold boot or large-image splash startup with a boosted wall
-			// budget, yield via macrotask instead of waiting on a 16.67 ms vsync callback
-			// that stalls in headless or backgrounded tabs; return to rAF once a real window opens.
-			if (bootMaxWallMs !== undefined && bootMaxWallMs > maxWallMs && getBootBudgetPhase() !== 'steady') {
+			// During pre-window cold boot, large-image splash startup, or an active
+			// post-resize settle burst, yield via macrotask instead of waiting on a
+			// 16.67 ms vsync callback that stalls in headless or backgrounded tabs.
+			if (
+				(bootMaxWallMs !== undefined && bootMaxWallMs > maxWallMs && getBootBudgetPhase() !== 'steady') ||
+				isResizeSettling()
+			) {
 				yieldThenTick();
 				return;
 			}
@@ -2439,7 +2474,13 @@ export class X86HleKernel {
 			tickInFlight = true;
 			wakeQueued = false;
 			try {
+				if (this.win32.webview2.hasPendingComCallbacks() && this.win32.callbackDepth === 0) {
+					await this.win32.webview2.drainPendingComCallbacks((fnAddr, args) =>
+						this.invokeGuestStdcall(fnAddr, args),
+					);
+				}
 				const bootPhase = getBootBudgetPhase();
+				const resizeSettling = bootPhase === 'steady' && isResizeSettling();
 				const frameMaxPerFrame =
 					bootPhase !== 'steady' && bootMaxPerFrame !== undefined ? Math.max(maxPerFrame, bootMaxPerFrame) : maxPerFrame;
 				const frameMaxWallMs =
@@ -2447,7 +2488,9 @@ export class X86HleKernel {
 						? Math.max(maxWallMs, bootMaxWallMs)
 						: bootPhase === 'splash' && bootMaxWallMs !== undefined
 							? Math.max(maxWallMs, Math.min(bootMaxWallMs, INTERACTIVE_SPLASH_MAX_WALL_MS))
-							: maxWallMs;
+							: resizeSettling
+								? Math.max(maxWallMs, 50)
+								: maxWallMs;
 				const frame = await this.runFrame(frameMaxPerFrame, frameMaxWallMs);
 				totalSteps += frame.steps;
 				frameCount++;
@@ -2537,6 +2580,44 @@ export class X86HleKernel {
 			windowTree: this.win32.getWindowTreeSnapshot(),
 			messageBoxes: [...this.win32.messageBoxes],
 		};
+	}
+
+	private invokeGuestStdcallSync(entryAddr: number, args: number[], maxInstructions = 8192): number {
+		if (this.x64Cpu) return 0;
+		const savedCtx = this.captureCpuContext();
+		this.win32.callbackDepth++;
+		for (let i = args.length - 1; i >= 0; i--) {
+			this.cpu.push32(args[i]);
+		}
+		this.cpu.push32(WNDPROC_RETURN_SENTINEL);
+		this.cpu.eip = entryAddr >>> 0;
+		let guard = 0;
+		let retVal = 0;
+		try {
+			while (!this.cpu.halted && !this.win32.exited && this.cpu.eip !== WNDPROC_RETURN_SENTINEL && guard < maxInstructions) {
+				if (this.mem.isHleThunk(this.cpu.eip)) {
+					guard++;
+					if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
+						break;
+					}
+					continue;
+				}
+				guard++;
+				const res = this.cpu.step();
+				if (res.kind === 'hle') {
+					if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
+						break;
+					}
+				} else if (res.kind === 'halted' || res.kind === 'int3') {
+					break;
+				}
+			}
+			retVal = this.cpu.regs[0] >>> 0;
+		} finally {
+			this.win32.callbackDepth--;
+			this.restoreCpuContext(savedCtx);
+		}
+		return retVal;
 	}
 
 	private async invokeGuestStdcall(entryAddr: number, args: number[]): Promise<number> {
@@ -2885,7 +2966,7 @@ export class X86HleKernel {
 		this.activeStepLoopWake?.();
 	}
 
-	injectMouseEvent(hwnd: number, kind: X86HleMouseKind, x: number, y: number, buttons?: number): void {
+	injectMouseEvent(hwnd: number, kind: X86HleMouseKind, x: number, y: number, buttons?: number, wheelDelta?: number): void {
 		let message: number;
 		let defaultButtons = 0;
 		switch (kind) {
@@ -2913,15 +2994,23 @@ export class X86HleKernel {
 			case 'mup':
 				message = WM_MBUTTONUP;
 				break;
+			case 'wheel':
+				message = WM_MOUSEWHEEL;
+				break;
 		}
 		const ix = Math.trunc(x);
 		const iy = Math.trunc(y);
 		const lParam = ((iy & 0xffff) << 16) | (ix & 0xffff);
 		message = this.toDoubleClick(hwnd, message, ix, iy);
+		const keyBits = (buttons !== undefined ? buttons : defaultButtons) & 0xffff;
+		const wParam =
+			message === WM_MOUSEWHEEL
+				? ((((Math.trunc(wheelDelta ?? 0) & 0xffff) << 16) | keyBits) >>> 0)
+				: keyBits >>> 0;
 		this.win32.postMessage({
 			hwnd,
 			message,
-			wParam: (buttons !== undefined ? buttons : defaultButtons) >>> 0,
+			wParam,
 			lParam: lParam >>> 0,
 			time: Date.now() >>> 0,
 			ptX: ix,
@@ -2938,6 +3027,64 @@ export class X86HleKernel {
 		const fn = this.moduleLoader.resolveExport(mod.loadBase, exportName, (dep) => this.resolveDllBytesSync(dep));
 		if (!fn) return null;
 		return this.invokeGuestStdcall(fn, args);
+	}
+
+	/**
+	 * Safely invoke a guest PE32 __thiscall method on the GUI thread, serialized
+	 * through enqueueCpuTask so it never interleaves with runFrame or stepLoop.
+	 * Saves and restores EAX, ECX, EDX and the full CooperativeCpuContext so the
+	 * caller's idle frame (for example MsgWaitForMultipleObjectsEx) stays intact.
+	 */
+	async invokeGuestThiscall(
+		entryAddr: number,
+		thisPtr: number,
+		args: number[] = [],
+		maxSteps = 5_000_000,
+	): Promise<{
+		retVal: number;
+		returnedNormally: boolean;
+		instructions: number;
+		espDelta: number;
+	}> {
+		const result = await this.enqueueCpuTask(async () => {
+			const savedCtx = this.captureCpuContext();
+			const savedEax = this.cpu.regs[0] >>> 0;
+			const savedEcx = this.cpu.regs[1] >>> 0;
+			const savedEdx = this.cpu.regs[2] >>> 0;
+			const savedEsp = this.cpu.regs[4] >>> 0;
+			const insnsBefore = this.cpu.instructionCount;
+			this.win32.callbackDepth++;
+			this.cpu.regs[1] = thisPtr >>> 0;
+			try {
+				const retVal = await this.cpu.callGuestStdcallAsync(
+					entryAddr >>> 0,
+					args,
+					async (thunkAddr) => {
+						if (!this.win32.tryDispatchSync(this.cpu, thunkAddr)) {
+							const pending: Promise<void> | void = this.win32.dispatch(this.cpu, thunkAddr);
+							if (pending !== undefined) await pending;
+						}
+					},
+					maxSteps,
+				);
+				const espDelta = ((this.cpu.regs[4] >>> 0) - savedEsp) | 0;
+				const instructions = this.cpu.instructionCount - insnsBefore;
+				return {
+					retVal: retVal >>> 0,
+					returnedNormally: espDelta === 0,
+					instructions,
+					espDelta,
+				};
+			} finally {
+				this.win32.callbackDepth--;
+				this.cpu.regs[0] = savedEax;
+				this.cpu.regs[1] = savedEcx;
+				this.cpu.regs[2] = savedEdx;
+				this.restoreCpuContext(savedCtx);
+			}
+		});
+		this.activeStepLoopWake?.();
+		return result;
 	}
 
 	private lastButtonDown: { hwnd: number; message: number; x: number; y: number; time: number } | null = null;
@@ -3010,12 +3157,16 @@ export class X86HleKernel {
 		this.activeStepLoopWake?.();
 	}
 
+	private resizeSettleUntilMs = 0;
+
 	async resizeWindow(hwnd: number, width: number, height: number): Promise<void> {
+		this.resizeSettleUntilMs = performance.now() + 5000;
 		await this.enqueueCpuTask(() => this.win32.resizeWindowFromHost(hwnd, width, height));
 		this.activeStepLoopWake?.();
 	}
 
 	async resizePrimaryWindow(width: number, height: number): Promise<void> {
+		this.resizeSettleUntilMs = performance.now() + 5000;
 		await this.enqueueCpuTask(async () => {
 			const primary = selectPrimaryWin32Window(this.win32.getWindowTreeSnapshot().windows);
 			if (!primary) return;
@@ -3084,7 +3235,7 @@ export type X86HleHostMessage =
 			stepMode?: 'run' | 'loop';
 	  }
 	| { type: 'key-event'; hwnd: number; kind: 'down' | 'up' | 'char'; keyCode: number; lParam?: number }
-	| { type: 'mouse-event'; hwnd: number; kind: X86HleMouseKind; x: number; y: number; buttons?: number }
+	| { type: 'mouse-event'; hwnd: number; kind: X86HleMouseKind; x: number; y: number; buttons?: number; wheelDelta?: number }
 	| { type: 'command'; hwnd: number; id: number; notifyCode?: number; controlHwnd?: number }
 	| { type: 'timer'; hwnd?: number; timerId?: number; nowMs?: number }
 	| { type: 'close-window'; hwnd: number }
@@ -3219,7 +3370,7 @@ export function attachX86HleWorkerPort(
 			return;
 		}
 		if (msg.type === 'mouse-event') {
-			activeRunner?.injectMouseEvent(msg.hwnd, msg.kind, msg.x, msg.y, msg.buttons);
+			activeRunner?.injectMouseEvent(msg.hwnd, msg.kind, msg.x, msg.y, msg.buttons, msg.wheelDelta);
 			return;
 		}
 		if (msg.type === 'command') {

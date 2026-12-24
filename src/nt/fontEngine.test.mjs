@@ -275,3 +275,78 @@ test('12px mono GGO_BITMAP glyphs keep continuous vertical stems and bars', () =
 	assert.ok(colSolid(FRows, 0), `'F' vertical stem broken:\n${FRows.join('\n')}`);
 	assert.ok(!FRows[0].includes('.'), `'F' top bar broken:\n${FRows.join('\n')}`);
 });
+
+test('win10 GDI TextOut/ExtTextOut/DrawText render grayscale antialiased UI text at 11-12px', () => {
+	const countIntermediate = (surf, bgRgb, fgRgb) => {
+		let bg = 0;
+		let fg = 0;
+		let mid = 0;
+		for (let i = 0; i < surf.width * surf.height; i++) {
+			const r = surf.rgba[i * 4];
+			const g = surf.rgba[i * 4 + 1];
+			const b = surf.rgba[i * 4 + 2];
+			if (r === bgRgb[0] && g === bgRgb[1] && b === bgRgb[2]) bg++;
+			else if (r === fgRgb[0] && g === fgRgb[1] && b === fgRgb[2]) fg++;
+			else mid++;
+		}
+		return { bg, fg, mid };
+	};
+
+	const renderLabel = (profile, face, height, quality, bkMode, drawFn) => {
+		const gdi = new GdiEngine();
+		gdi.setCompatProfile(profile);
+		const hdc = gdi.createCompatibleDc(0);
+		const bmp = gdi.createCompatibleBitmap(hdc, 240, 24);
+		gdi.selectObject(hdc, bmp);
+		const dc = gdi.getDc(hdc);
+		const surf = gdi.getObject(bmp).surface;
+		const bg = [243, 243, 243];
+		for (let i = 0; i < surf.width * surf.height; i++) {
+			surf.rgba[i * 4] = bg[0];
+			surf.rgba[i * 4 + 1] = bg[1];
+			surf.rgba[i * 4 + 2] = bg[2];
+			surf.rgba[i * 4 + 3] = 255;
+		}
+		gdi.selectObject(hdc, gdi.createFont(height, 0, 400, false, false, face, false, { quality }));
+		dc.bkMode = bkMode;
+		dc.bkColor = bg[0] | (bg[1] << 8) | (bg[2] << 16);
+		dc.textColor = 0x000000;
+		drawFn(gdi, hdc);
+		return { rf: gdi.getRealizedFont(hdc), counts: countIntermediate(surf, bg, [0, 0, 0]) };
+	};
+
+	// Win10 DEFAULT_QUALITY (0), ANTIALIASED_QUALITY (4), CLEARTYPE_QUALITY (5) all antialias 11-12px text
+	for (const quality of [0, 4, 5]) {
+		const rText = renderLabel('win10', 'Tahoma', -11, quality, 1, (gdi, hdc) => {
+			gdi.textOut(hdc, 4, 4, 'FILE HOME MODEL');
+		});
+		assert.equal(rText.rf.mono, false, `win10 Tahoma -11 quality=${quality} must not be mono`);
+		assert.ok(rText.counts.mid > 100, `expected >100 antialiased edge pixels for quality=${quality}, got ${rText.counts.mid}`);
+
+		const rExt = renderLabel('win10', 'Segoe UI', -12, quality, 2, (gdi, hdc) => {
+			gdi.extTextOut(hdc, 4, 4, 0, null, 'Explorer Properties', null);
+		});
+		assert.equal(rExt.rf.mono, false, `win10 Segoe UI -12 quality=${quality} must not be mono`);
+		assert.ok(rExt.counts.mid > 100, `expected >100 antialiased edge pixels in OPAQUE ExtTextOut, got ${rExt.counts.mid}`);
+
+		const rDraw = renderLabel('win10', 'Arial', -12, quality, 1, (gdi, hdc) => {
+			gdi.drawText(hdc, 'Run a command', { left: 4, top: 4, right: 236, bottom: 22 }, 0x20);
+		});
+		assert.equal(rDraw.rf.mono, false);
+		assert.ok(rDraw.counts.mid > 100, `expected >100 antialiased edge pixels in DrawText, got ${rDraw.counts.mid}`);
+	}
+
+	// NONANTIALIASED_QUALITY (3) explicitly disables smoothing
+	const rMono = renderLabel('win10', 'Tahoma', -11, 3, 1, (gdi, hdc) => {
+		gdi.extTextOut(hdc, 4, 4, 0, null, 'FILE HOME MODEL', null);
+	});
+	assert.equal(rMono.rf.mono, true);
+	assert.equal(rMono.counts.mid, 0, 'NONANTIALIASED_QUALITY must produce 0 intermediate pixels');
+
+	// WinXP with explicit ANTIALIASED_QUALITY (4) / CLEARTYPE_QUALITY (5) also smooths <15ppem
+	const rXpAa = renderLabel('winxp', 'Tahoma', -11, 4, 1, (gdi, hdc) => {
+		gdi.extTextOut(hdc, 4, 4, 0, null, 'FILE HOME MODEL', null);
+	});
+	assert.equal(rXpAa.rf.mono, false);
+	assert.ok(rXpAa.counts.mid > 100, `expected >100 antialiased pixels on winxp with ANTIALIASED_QUALITY, got ${rXpAa.counts.mid}`);
+});

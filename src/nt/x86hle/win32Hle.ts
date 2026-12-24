@@ -251,6 +251,7 @@ export const WM_RBUTTONUP = 0x0205;
 export const WM_RBUTTONDBLCLK = 0x0206;
 export const WM_MBUTTONDOWN = 0x0207;
 export const WM_MBUTTONUP = 0x0208;
+export const WM_MOUSEWHEEL = 0x020a;
 export const BM_GETCHECK = 0x00f0;
 export const BM_SETCHECK = 0x00f1;
 
@@ -1332,6 +1333,39 @@ export interface Win32HleCallbacks {
 	onTrayIconChange?: (event: Win32TrayIconEvent) => void;
 }
 
+export interface Win32MouseMessageRecord {
+	hwnd: number;
+	message: number;
+	wParam: number;
+	lParam: number;
+	clientX: number;
+	clientY: number;
+	screenX: number;
+	screenY: number;
+	seq: number;
+}
+
+export interface Win32MouseInputState {
+	cursorX: number;
+	cursorY: number;
+	captureHwnd: number;
+	lastPostedMouseMsg: Win32MouseMessageRecord | null;
+	lastDispatchedMouseMsg: Win32MouseMessageRecord | null;
+	windowOrigins: Array<{
+		hwnd: number;
+		parentHwnd: number;
+		isChild: boolean;
+		x: number;
+		y: number;
+		width: number;
+		height: number;
+		clientOriginX: number;
+		clientOriginY: number;
+		ncLeft: number;
+		ncTop: number;
+	}>;
+}
+
 export type Win32CompatProfile =
 	| 'win95'
 	| 'win98'
@@ -2042,6 +2076,9 @@ export class Win32HleSubsystem {
 	private activeHwnd = 0;
 	private cursorX = 0;
 	private cursorY = 0;
+	private lastPostedMouseMsg: Win32MouseMessageRecord | null = null;
+	private lastDispatchedMouseMsg: Win32MouseMessageRecord | null = null;
+	private mouseMsgSeq = 0;
 	private currentCursor = 0x0001_0001;
 	private cursorShowCount = 0;
 	private nextHwnd = 0x0001_0010;
@@ -2377,6 +2414,9 @@ export class Win32HleSubsystem {
 				this.netWakeSeq++;
 				if (threadId !== 0) {
 					this.netWokenThreadIds.add(threadId >>> 0);
+					this.threads.wakeCooperativeThreads(threadId >>> 0);
+				} else {
+					this.threads.wakeCooperativeThreads();
 				}
 				if (this.waitingForMessage || this.waitingForConsoleInput) {
 					this.onWake?.();
@@ -2387,6 +2427,17 @@ export class Win32HleSubsystem {
 			onPresent: (frame) => {
 				const dc = this.gdi.getDc(frame.hwnd);
 				if (dc && dc.hwnd && !this.windows.has(frame.hwnd)) {
+					if (frame.api === 'opengl' && this.graphics.hasGlContextForDc(frame.hwnd)) {
+						if (this.callbacks.onFramebufferUpdate) {
+							const clamped = new Uint8ClampedArray(
+								frame.rgba.buffer,
+								frame.rgba.byteOffset,
+								frame.rgba.byteLength,
+							);
+							this.callbacks.onFramebufferUpdate(dc.hwnd, frame.width, frame.height, clamped);
+						}
+						return;
+					}
 					// SwapBuffers(hdc) called by a GDI app (e.g. doom.exe): mark its window dirty
 					// instead of emitting an empty GL buffer under the raw HDC handle.
 					this.markDcDirty(frame.hwnd);
@@ -2403,7 +2454,13 @@ export class Win32HleSubsystem {
 			},
 			getWindowSize: (hwnd) => {
 				const win = this.windows.get(hwnd);
-				return win ? { width: win.width, height: win.height } : null;
+				if (win) return { width: win.width, height: win.height };
+				const dc = this.gdi.getDc(hwnd);
+				if (dc && dc.hwnd) {
+					const dcWin = this.windows.get(dc.hwnd);
+					if (dcWin) return { width: dcWin.width, height: dcWin.height };
+				}
+				return null;
 			},
 		});
 		this.ntdllRtl = new NtdllRtlRuntime(this.mem);
@@ -2545,8 +2602,14 @@ export class Win32HleSubsystem {
 				if (this.inCooperativeThread) this.yieldCooperativeThread = true;
 				else this.yieldMainThread = true;
 			},
+			onThrowCxxException: (cpu, typeNames, message, source) =>
+				this.tryThrowSyntheticCxxException(cpu, typeNames, message, source),
 			onCondWait: async (timeoutMs) => {
 				if (this.inCooperativeThread) {
+					this.threads.markCooperativeWaitBlocked(
+						this.threads.getCurrentTid(),
+						timeoutMs !== undefined && timeoutMs > 0 ? Math.min(timeoutMs, 100) : 50,
+					);
 					this.yieldCooperativeThread = true;
 					return;
 				}
@@ -2768,6 +2831,23 @@ export class Win32HleSubsystem {
 		if (
 			msg.message === WM_KEYDOWN ||
 			msg.message === WM_KEYUP ||
+			msg.message === WM_CHAR ||
+			msg.message === 0x0104 /* WM_SYSKEYDOWN */ ||
+			msg.message === 0x0105 /* WM_SYSKEYUP */ ||
+			msg.message === 0x0106 /* WM_SYSCHAR */
+		) {
+			// Per Win32 keyboard input routing, key messages aimed at a top-level window
+			// route to the focused child HWND (SetFocus) within that same top-level tree.
+			if (this.focusHwnd !== 0 && this.focusHwnd !== msg.hwnd) {
+				const focusWin = this.windows.get(this.focusHwnd);
+				if (focusWin && focusWin.visible && this.getTopLevelAncestor(this.focusHwnd) === msg.hwnd) {
+					msg = { ...msg, hwnd: this.focusHwnd };
+				}
+			}
+		}
+		if (
+			msg.message === WM_KEYDOWN ||
+			msg.message === WM_KEYUP ||
 			msg.message === 0x0104 /* WM_SYSKEYDOWN */ ||
 			msg.message === 0x0105 /* WM_SYSKEYUP */
 		) {
@@ -2797,7 +2877,8 @@ export class Win32HleSubsystem {
 			msg.message === WM_MBUTTONUP ||
 			msg.message === 0x0203 /* WM_LBUTTONDBLCLK */ ||
 			msg.message === 0x0206 /* WM_RBUTTONDBLCLK */ ||
-			msg.message === 0x0209 /* WM_MBUTTONDBLCLK */
+			msg.message === 0x0209 /* WM_MBUTTONDBLCLK */ ||
+			msg.message === WM_MOUSEWHEEL
 		) {
 			const clientX = (msg.lParam << 16) >> 16;
 			const clientY = msg.lParam >> 16;
@@ -2813,9 +2894,47 @@ export class Win32HleSubsystem {
 			msg.ptX = screenX;
 			msg.ptY = screenY;
 
-			if (this.captureHwnd !== 0) {
+			if (msg.message === WM_MOUSEWHEEL) {
+				// Per Win32 spec, WM_MOUSEWHEEL lParam carries screen coordinates, not client coordinates.
+				msg = {
+					...msg,
+					lParam: (((screenY & 0xffff) << 16) | (screenX & 0xffff)) >>> 0,
+					ptX: screenX,
+					ptY: screenY,
+				};
+			} else if (this.captureHwnd !== 0) {
 				const capWin = this.windows.get(this.captureHwnd);
-				if (capWin) {
+				const anyButtonHeld =
+					(this.keyState[0x01] & 0x80) !== 0 ||
+					(this.keyState[0x02] & 0x80) !== 0 ||
+					(this.keyState[0x04] & 0x80) !== 0 ||
+					(msg.wParam & 0x0013 /* MK_LBUTTON | MK_RBUTTON | MK_MBUTTON */) !== 0;
+				const isButtonUp =
+					msg.message === WM_LBUTTONUP ||
+					msg.message === WM_RBUTTONUP ||
+					msg.message === WM_MBUTTONUP;
+				const differentTopLevel =
+					capWin !== undefined &&
+					targetWin !== undefined &&
+					this.getTopLevelAncestor(capWin.hwnd) !== this.getTopLevelAncestor(targetWin.hwnd);
+				if (!capWin || !capWin.visible) {
+					this.captureHwnd = 0;
+				} else if (differentTopLevel && !anyButtonHeld && !isButtonUp) {
+					// Per Win32 SetCapture rules, a background window's capture must not hijack
+					// pointer moves or fresh clicks targeting another top-level window (such as
+					// an owned modal dialog) when no drag button is held.
+					const oldCap = this.captureHwnd;
+					this.captureHwnd = 0;
+					this.messageQueue.push({
+						hwnd: oldCap,
+						message: 0x0215, // WM_CAPTURECHANGED
+						wParam: 0,
+						lParam: targetWin.hwnd >>> 0,
+						time: (Date.now() - this.startTimeMs) >>> 0,
+						ptX: screenX,
+						ptY: screenY,
+					});
+				} else {
 					const capOrigin = this.getClientScreenOrigin(capWin);
 					const capLocalX = screenX - capOrigin.x;
 					const capLocalY = screenY - capOrigin.y;
@@ -2826,10 +2945,22 @@ export class Win32HleSubsystem {
 						ptX: screenX,
 						ptY: screenY,
 					};
-				} else {
-					this.captureHwnd = 0;
 				}
 			}
+
+			const finalClientX = msg.message === WM_MOUSEWHEEL ? clientX : (msg.lParam << 16) >> 16;
+			const finalClientY = msg.message === WM_MOUSEWHEEL ? clientY : msg.lParam >> 16;
+			this.lastPostedMouseMsg = {
+				hwnd: msg.hwnd,
+				message: msg.message,
+				wParam: msg.wParam >>> 0,
+				lParam: msg.lParam >>> 0,
+				clientX: finalClientX,
+				clientY: finalClientY,
+				screenX,
+				screenY,
+				seq: ++this.mouseMsgSeq,
+			};
 
 			if (msg.message === WM_LBUTTONDOWN) this.keyState[0x01] = 0x81;
 			if (msg.message === WM_LBUTTONUP) this.keyState[0x01] = 0x00;
@@ -4215,24 +4346,73 @@ export class Win32HleSubsystem {
 		}
 
 		if (win.width === nw && win.height === nh) return;
+		if (!this.isChildWindow(win)) {
+			// Keep virtual screen bounds at least as large as the resized host stage so
+			// GetSystemMetrics(SM_CXSCREEN/SM_CYSCREEN), SPI_GETWORKAREA, and GetMonitorInfo
+			// do not clamp Qt5 popups and layouts to the initial 1024x768 defaults.
+			if (nw > this.screenWidth) this.screenWidth = nw;
+			if (nh > this.screenHeight) this.screenHeight = nh;
+		}
 		this.resizeWindowSurface(win, win.x, win.y, nw, nh);
 
 		if (win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
-			// Dispatch WM_WINDOWPOSCHANGED (WINDOWPOS: 7 * 4 = 28 bytes).
+			// Dispatch WM_WINDOWPOSCHANGED (WINDOWPOS: 7 * 4 = 28 bytes) with outer dimensions.
+			const nc = this.getWindowNonClientInsets(win);
 			const wpPtr = this.mem.heapAlloc(28, true);
 			if (wpPtr !== 0) {
 				this.mem.writeU32(wpPtr + 0, win.hwnd >>> 0);
 				this.mem.writeU32(wpPtr + 4, 0);
 				this.mem.writeU32(wpPtr + 8, win.x >>> 0);
 				this.mem.writeU32(wpPtr + 12, win.y >>> 0);
-				this.mem.writeU32(wpPtr + 16, nw >>> 0);
-				this.mem.writeU32(wpPtr + 20, nh >>> 0);
+				this.mem.writeU32(wpPtr + 16, (nw + nc.left + nc.right) >>> 0);
+				this.mem.writeU32(wpPtr + 20, (nh + nc.top + nc.bottom) >>> 0);
 				this.mem.writeU32(wpPtr + 24, 0x0014); // SWP_NOZORDER | SWP_NOACTIVATE
 				await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, WM_WINDOWPOSCHANGED, 0, wpPtr);
 				this.mem.heapFree(wpPtr);
 			}
 			const lParam = ((nh & 0xffff) << 16) | (nw & 0xffff);
 			await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, WM_SIZE, 0, lParam >>> 0);
+		}
+		// Re-center visible owned captioned WS_POPUP modal dialogs over the resized owner window.
+		// Leave captionless WS_POPUP menus (such as the FILE system menu or context popups) at their anchor coords.
+		for (const owned of this.windows.values()) {
+			if (
+				owned.hwnd === win.hwnd ||
+				!owned.visible ||
+				owned.parentHwnd !== win.hwnd ||
+				(owned.style & WS_CHILD) !== 0 ||
+				(owned.style & WS_POPUP) === 0 ||
+				(owned.style & 0x00c0_0000 /* WS_CAPTION */) !== 0x00c0_0000
+			) {
+				continue;
+			}
+			const nextX = Math.max(0, Math.round(win.x + (nw - owned.width) / 2));
+			const nextY = Math.max(0, Math.round(win.y + (nh - owned.height) / 2));
+			if (owned.x !== nextX || owned.y !== nextY) {
+				owned.x = nextX;
+				owned.y = nextY;
+				this.windowTreeVersion++;
+				if (owned.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
+					// Notify the guest dialog of its new screen position so frameworks like Qt5
+					// update cached window geometry instead of computing stale hit-test offsets.
+					const ownedNc = this.getWindowNonClientInsets(owned);
+					const ownedWp = this.mem.heapAlloc(28, true);
+					if (ownedWp !== 0) {
+						this.mem.writeU32(ownedWp + 0, owned.hwnd >>> 0);
+						this.mem.writeU32(ownedWp + 4, 0);
+						this.mem.writeU32(ownedWp + 8, owned.x >>> 0);
+						this.mem.writeU32(ownedWp + 12, owned.y >>> 0);
+						this.mem.writeU32(ownedWp + 16, (owned.width + ownedNc.left + ownedNc.right) >>> 0);
+						this.mem.writeU32(ownedWp + 20, (owned.height + ownedNc.top + ownedNc.bottom) >>> 0);
+						this.mem.writeU32(ownedWp + 24, 0x0015); // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+						await this.callbacks.onInvokeWndProc(owned.wndProc, owned.hwnd, WM_WINDOWPOSCHANGED, 0, ownedWp);
+						this.mem.heapFree(ownedWp);
+					}
+					const ownedOrigin = this.getClientScreenOrigin(owned);
+					const moveLParam = (((ownedOrigin.y & 0xffff) << 16) | (ownedOrigin.x & 0xffff)) >>> 0;
+					await this.callbacks.onInvokeWndProc(owned.wndProc, owned.hwnd, 0x0003 /* WM_MOVE */, 0, moveLParam);
+				}
+			}
 		}
 		this.emitWindowTree();
 	}
@@ -4915,12 +5095,21 @@ export class Win32HleSubsystem {
 	}
 
 	private emitFramebuffer(win: GuestWindow): void {
-		win.dirty = false;
-		win.surface.dirty = false;
 		if (win.domBacked) {
+			win.dirty = false;
+			win.surface.dirty = false;
 			this.hwndDomBridge?.recordSkippedFramebufferEmit(win.hwnd);
 			return;
 		}
+		// Inside a runFrame batch, coalesce multiple paints/blits to the same HWND
+		// so runFrame's end-of-frame flush publishes at most once per window per frame.
+		if (this.windowTreeBatchDepth > 0) {
+			win.dirty = true;
+			win.surface.dirty = true;
+			return;
+		}
+		win.dirty = false;
+		win.surface.dirty = false;
 		if (this.callbacks.onFramebufferUpdate) {
 			this.callbacks.onFramebufferUpdate(win.hwnd, win.width, win.height, win.framebuffer);
 		}
@@ -5170,6 +5359,7 @@ export class Win32HleSubsystem {
 			case 0x200a: return dword(this.compatProfile === 'winxp' ? 1 : modern ? 2 : 1); // SPI_GETFONTSMOOTHINGTYPE: standard, ClearType on 7+
 			case 0x200c: return dword(1200); // SPI_GETFONTSMOOTHINGCONTRAST
 			case 0x200e: case 0x2010: return dword(1); // SPI_GETFOCUSBORDERWIDTH / HEIGHT
+			case 0x2012: return dword(1); // SPI_GETFONTSMOOTHINGORIENTATION: FE_FONTSMOOTHINGORIENTATION_RGB
 			default:
 				return false;
 		}
@@ -6710,7 +6900,17 @@ export class Win32HleSubsystem {
 						dstBuf = (os + 8) >>> 0;
 					}
 					if (dstBuf >= 0x1000 && dstBuf < this.mem.byteLength - 0x44) {
-						const heapBuf = this.mem.heapAlloc(bytes.length + 1, true);
+						const allocSize = bytes.length + 1;
+						let heapBuf: number;
+						if (bytes.length >= 0x1000) {
+							// Match MSVC _Allocate_manually_vector_aligned so basic_stringbuf::_Tidy
+							// (_Deallocate >= 0x1000 check) finds a valid back-pointer at [heapBuf - 4].
+							const rawPtr = this.mem.heapAlloc(allocSize + 0x23, true);
+							heapBuf = ((rawPtr + 0x23) & ~0x1f) >>> 0;
+							this.mem.writeU32((heapBuf - 4) >>> 0, rawPtr >>> 0);
+						} else {
+							heapBuf = this.mem.heapAlloc(allocSize, true);
+						}
 						this.mem.writeBytes(heapBuf, bytes);
 						this.mem.writeU32((dstBuf + 0x04) >>> 0, heapBuf); // _Gfirst
 						this.mem.writeU32((dstBuf + 0x08) >>> 0, heapBuf); // _Pfirst
@@ -8251,8 +8451,15 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.pipes.isPipeOrDeviceHandle(hFile)) {
+					const lpOverlapped = this.readArg(cpu, 4) >>> 0;
 					const res = this.pipes.writeHandle(hFile, data);
 					if (lpWritten !== 0) this.mem.writeU32(lpWritten, res.bytesWritten);
+					if (lpOverlapped !== 0) {
+						this.mem.writeU32(lpOverlapped, res.ok ? 0 : res.error);
+						this.mem.writeU32(lpOverlapped + 4, res.bytesWritten);
+						const hEvent = this.mem.readU32(lpOverlapped + 16) >>> 0;
+						if (hEvent !== 0) this.threads.setEvent(hEvent);
+					}
 					this.mem.setLastError(res.error);
 					this.returnStdcall(cpu, res.ok ? 1 : 0, 5);
 					return;
@@ -8353,11 +8560,28 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.pipes.isPipeOrDeviceHandle(hFile)) {
+					const lpOverlapped = this.readArg(cpu, 4) >>> 0;
 					const res = this.pipes.readHandle(hFile, nBytes);
 					if (res.data.length > 0) {
 						this.mem.writeBytes(lpBuffer, res.data);
 					}
 					if (lpRead !== 0) this.mem.writeU32(lpRead, res.data.length);
+					if (lpOverlapped !== 0) {
+						if (res.ok && res.data.length === 0 && !res.eof) {
+							// Overlapped ReadFile on an open pipe with 0 buffered bytes must report
+							// ERROR_IO_PENDING instead of completing synchronously with 0 bytes.
+							this.mem.writeU32(lpOverlapped, 0x0000_0103); // STATUS_PENDING
+							this.mem.writeU32(lpOverlapped + 4, 0);
+							this.mem.setLastError(997); // ERROR_IO_PENDING
+							this.returnStdcall(cpu, 0, 5);
+							return;
+						}
+						const ovStatus = res.ok ? 0 : (res.error === 109 ? 0xc000_014b : res.error);
+						this.mem.writeU32(lpOverlapped, ovStatus);
+						this.mem.writeU32(lpOverlapped + 4, res.data.length);
+						const hEvent = this.mem.readU32(lpOverlapped + 16) >>> 0;
+						if (hEvent !== 0) this.threads.setEvent(hEvent);
+					}
 					this.mem.setLastError(res.error);
 					this.returnStdcall(cpu, res.ok ? 1 : 0, 5);
 					return;
@@ -11473,6 +11697,7 @@ export class Win32HleSubsystem {
 						}
 						// Yield cooperative thread back to caller with EIP still at WaitForSingleObject
 						// so the main thread can signal the event and resume us later.
+						this.threads.markCooperativeWaitBlocked(curTid, Math.min(dwMilliseconds, 100));
 						this.yieldCooperativeThread = true;
 						return;
 					}
@@ -11646,6 +11871,7 @@ export class Win32HleSubsystem {
 								return;
 							}
 						}
+						this.threads.markCooperativeWaitBlocked(tid, Math.min(dwMilliseconds, 100));
 						this.yieldCooperativeThread = true;
 						return;
 					}
@@ -13413,6 +13639,17 @@ export class Win32HleSubsystem {
 			this.mem.setLastError(126);
 			return 0;
 		}
+		// On real Windows, libEGL.dll is not a system DLL: LoadLibrary("libEGL") fails with
+		// ERROR_MOD_NOT_FOUND unless an app ships libEGL.dll on disk or a real WebGL2 host
+		// backend backs libEGL + libGLESv2. In headless Node (no WebGL2), return 0 with
+		// ERROR_MOD_NOT_FOUND so Qt takes its real no-EGL fallback path instead of a fake stub.
+		if (baseName === 'libegl.dll' || baseName === 'libglesv2.dll') {
+			if (!this.libernt.win3d.hasRealWebGL2Backend()) {
+				this.mem.setLastError(126);
+				return 0;
+			}
+			return this.ensureModuleHandle(baseName);
+		}
 		if (
 			baseName.startsWith('libgcc_s') ||
 			nameLower.endsWith('.qts') ||
@@ -13435,6 +13672,21 @@ export class Win32HleSubsystem {
 		}
 		const dllName = this.moduleNamesByHandle.get(hModule) ?? 'kernel32.dll';
 		const funcName = isOrd ? `Ordinal#${nameOrOrd & 0xffff}` : nameOrOrd;
+		// On real Windows, ntdll.dll does not export Wine-specific probes.
+		// Apps like Roblox Studio probe ntdll!wine_get_version expecting NULL;
+		// returning a synthetic thunk tricks them into taking Wine workarounds
+		// (for example skipping embedded WebView2 login).
+		if (
+			!isOrd &&
+			dllName.toLowerCase() === 'ntdll.dll' &&
+			(funcName === 'wine_get_version' ||
+				funcName === 'wine_get_build_id' ||
+				funcName === 'wine_get_host_version' ||
+				funcName === 'wine_get_dos_file_name' ||
+				funcName === 'wine_get_unix_file_name')
+		) {
+			return 0;
+		}
 		// On real Windows, advapi32.dll does not export Netapi32 Net* functions.
 		// Apps like Foxit Reader probe advapi32!NetUserGetLocalGroups expecting NULL
 		// to skip a broken legacy code path.
@@ -14078,7 +14330,9 @@ export class Win32HleSubsystem {
 							win.needsPaint = false;
 							await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_PAINT, 0, 0);
 						}
-						this.emitFramebuffer(win);
+						if (win.dirty || win.surface.dirty) {
+							this.emitFramebuffer(win);
+						}
 					}
 				}
 				this.returnStdcall(cpu, win ? 1 : 0, 1);
@@ -14189,7 +14443,21 @@ export class Win32HleSubsystem {
 
 			case 'SetFocus': {
 				const prev = this.focusHwnd;
-				this.focusHwnd = this.readArg(cpu, 0);
+				const next = this.readArg(cpu, 0) >>> 0;
+				if (next === 0 || this.windows.has(next)) {
+					this.focusHwnd = next;
+					if (prev !== next) {
+						const invoke = this.callbacks.onInvokeWndProc;
+						const prevWin = prev !== 0 ? this.windows.get(prev) : undefined;
+						const nextWin = next !== 0 ? this.windows.get(next) : undefined;
+						if (invoke && prevWin && isGuestCodeWndProc(prevWin.wndProc)) {
+							await invoke(prevWin.wndProc, prev, 0x0008 /* WM_KILLFOCUS */, next >>> 0, 0);
+						}
+						if (invoke && nextWin && isGuestCodeWndProc(nextWin.wndProc)) {
+							await invoke(nextWin.wndProc, next, WM_SETFOCUS, prev >>> 0, 0);
+						}
+					}
+				}
 				this.returnStdcall(cpu, prev, 1);
 				return;
 			}
@@ -14956,11 +15224,21 @@ export class Win32HleSubsystem {
 							this.returnStdcall(cpu, 1, 1);
 							return;
 						}
-						if ((vk >= 0x20 && vk <= 0x7e) || vk === 0x08 || vk === 0x0d || vk === 0x1b) {
+						const shiftDown =
+							((this.keyState[0x10] | this.keyState[0xa0] | this.keyState[0xa1]) & 0x80) !== 0;
+						const capsOn = (this.keyState[0x14] & 0x01) !== 0;
+						const translated = translateVkToUsChar(vk & 0xff, shiftDown, capsOn);
+						let charCode = 0;
+						if (translated !== null && translated.length > 0) {
+							charCode = translated.charCodeAt(0);
+						} else if (vk === 0x08 || vk === 0x09 || vk === 0x0d || vk === 0x1b) {
+							charCode = vk;
+						}
+						if (charCode !== 0) {
 							this.messageQueue.unshift({
 								hwnd,
 								message: WM_CHAR,
-								wParam: vk,
+								wParam: charCode,
 								lParam: isX64 ? this.readPtr(cpu, lpMsg + 24) : this.mem.readU32(lpMsg + 12),
 								time: (Date.now() - this.startTimeMs) >>> 0,
 								ptX: this.cursorX,
@@ -14984,6 +15262,38 @@ export class Win32HleSubsystem {
 				const wParam = isX64 ? this.readPtr(cpu, lpMsg + 16) : this.mem.readU32(lpMsg + 8);
 				const lParam = isX64 ? this.readPtr(cpu, lpMsg + 24) : this.mem.readU32(lpMsg + 12);
 				const win = this.windows.get(hwnd);
+				if (
+					message === WM_MOUSEMOVE ||
+					message === WM_LBUTTONDOWN ||
+					message === WM_LBUTTONUP ||
+					message === WM_LBUTTONDBLCLK ||
+					message === WM_RBUTTONDOWN ||
+					message === WM_RBUTTONUP ||
+					message === WM_RBUTTONDBLCLK ||
+					message === WM_MBUTTONDOWN ||
+					message === WM_MBUTTONUP ||
+					message === 0x0209 ||
+					message === WM_MOUSEWHEEL
+				) {
+					const rawX = (lParam << 16) >> 16;
+					const rawY = lParam >> 16;
+					const origin = win ? this.getClientScreenOrigin(win) : { x: 0, y: 0 };
+					const clientX = message === WM_MOUSEWHEEL ? rawX - origin.x : rawX;
+					const clientY = message === WM_MOUSEWHEEL ? rawY - origin.y : rawY;
+					const screenX = message === WM_MOUSEWHEEL ? rawX : origin.x + rawX;
+					const screenY = message === WM_MOUSEWHEEL ? rawY : origin.y + rawY;
+					this.lastDispatchedMouseMsg = {
+						hwnd,
+						message,
+						wParam: wParam >>> 0,
+						lParam: lParam >>> 0,
+						clientX,
+						clientY,
+						screenX,
+						screenY,
+						seq: ++this.mouseMsgSeq,
+					};
+				}
 				if (win && message === WM_PAINT && this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
 					await this.paintOwnerDrawControl(win);
 					this.returnStdcall(cpu, 0, 1);
@@ -15135,7 +15445,7 @@ export class Win32HleSubsystem {
 					this.gdi.deleteDc(hdc);
 				}
 				const win = this.windows.get(hwnd);
-				if (win) this.emitFramebuffer(win);
+				if (win && (win.dirty || win.surface.dirty)) this.emitFramebuffer(win);
 				this.returnStdcall(cpu, 1, 2);
 				return;
 			}
@@ -15181,20 +15491,13 @@ export class Win32HleSubsystem {
 						this.hwndDomBridge?.recordSuppressedPaint(hwnd);
 						this.hwndDomBridge?.syncInvalidate(win);
 					} else {
-						win.dirty = true;
+						// In Win32, InvalidateRect marks the update region (needsPaint) rather than
+						// pushing duplicate WM_PAINT entries onto the FIFO queue; GetMessage/PeekMessage
+						// synthesize WM_PAINT at low priority once per invalidated window.
 						win.needsPaint = true;
 						win.hasUpdateRegion = true;
 						if (bErase) win.needsErase = true;
 						win.ctlColorDirty = true;
-						this.messageQueue.push({
-							hwnd,
-							message: WM_PAINT,
-							wParam: 0,
-							lParam: 0,
-							time: (Date.now() - this.startTimeMs) >>> 0,
-							ptX: this.cursorX,
-							ptY: this.cursorY,
-						});
 					}
 				}
 				this.returnStdcall(cpu, 1, 3);
@@ -15213,7 +15516,6 @@ export class Win32HleSubsystem {
 						this.suppressedPaintCount++;
 						this.hwndDomBridge?.recordSuppressedPaint(hwnd);
 					} else {
-						win.dirty = true;
 						win.needsPaint = true;
 						win.hasUpdateRegion = true;
 						win.ctlColorDirty = true;
@@ -15250,7 +15552,6 @@ export class Win32HleSubsystem {
 					} else {
 						win.needsPaint = true;
 						win.hasUpdateRegion = true;
-						win.dirty = true;
 						// RDW_INVALIDATE | RDW_ERASE owes the window (and with RDW_ALLCHILDREN its
 						// children) a WM_ERASEBKGND at its next paint; a themed window paints its
 						// background only there
@@ -15269,13 +15570,12 @@ export class Win32HleSubsystem {
 									w.needsErase = true;
 									w.needsPaint = true;
 									w.hasUpdateRegion = true;
-									w.dirty = true;
 								}
 							}
 						}
 						if ((flags & 0x0100 /* RDW_UPDATENOW */) !== 0 && this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
 							await this.paintOwnerDrawControl(win);
-						} else {
+						} else if (win.dirty || win.surface.dirty) {
 							this.emitFramebuffer(win);
 						}
 					}
@@ -16693,11 +16993,17 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(pvParam + 12, workH >>> 0);
 				} else if (uiAction === 0x0029 && pvParam !== 0) { // SPI_GETNONCLIENTMETRICS
 					const lfSize = isWide ? 92 : 60;
+					const isModernNcm =
+						this.compatProfile === 'win7' ||
+						this.compatProfile === 'win81' ||
+						this.compatProfile === 'win10' ||
+						this.compatProfile === 'win11';
 					const writeLogFont = (base: number, height: number, weight: number, face: string): void => {
 						for (let i = 0; i < lfSize; i += 4) this.mem.writeU32((base + i) >>> 0, 0);
 						this.mem.writeU32(base + 0, height >>> 0); // lfHeight
 						this.mem.writeU32(base + 16, weight >>> 0); // lfWeight
 						this.mem.writeU8(base + 23, 1); // DEFAULT_CHARSET
+						this.mem.writeU8(base + 26, isModernNcm ? 5 : 0); // lfQuality: CLEARTYPE_QUALITY on Win7+
 						this.writeStr((base + 28) >>> 0, face, isWide, 32);
 					};
 					const fontFace =
@@ -17280,7 +17586,7 @@ export class Win32HleSubsystem {
 				const py = this.readArg(cpu, 2) | 0;
 				let hit = hwndParent;
 				for (const w of this.windows.values()) {
-					if (w.parentHwnd === hwndParent && w.visible) {
+					if (w.parentHwnd === hwndParent && this.isChildWindow(w) && w.visible) {
 						if (px >= w.x && px < w.x + w.width && py >= w.y && py < w.y + w.height) {
 							hit = w.hwnd;
 							break;
@@ -17575,7 +17881,7 @@ export class Win32HleSubsystem {
 				}
 				// Advance runnable cooperative worker threads so background work can signal handles or post messages.
 				if (!this.inCooperativeThread && dwMilliseconds > 0) {
-					const coop = this.threads.getRunnableCooperativeThreads(curTid);
+					const coop = this.threads.getRunnableCooperativeThreads(curTid, performance.now());
 					if (coop.length > 0) {
 						this.lastCoopWaitPumpMs = performance.now();
 						for (const ct of coop) {
@@ -17875,17 +18181,24 @@ export class Win32HleSubsystem {
 				const hChild = this.readArg(cpu, 0);
 				const hNewParent = this.readArg(cpu, 1);
 				const win = this.windows.get(hChild);
-				const prev = win ? win.parentHwnd : 0;
-				if (win) {
-					win.parentHwnd = hNewParent;
-					const HWND_MESSAGE = 0xffff_fffd;
-					if (hNewParent !== 0 && (hNewParent >>> 0) !== HWND_MESSAGE) {
-						win.style = (win.style | WS_CHILD) >>> 0;
-					} else if (hNewParent === 0) {
-						win.style = (win.style & ~WS_CHILD) >>> 0;
-					}
-					this.emitWindowTree();
+				if (!win) {
+					this.mem.setLastError(1400 /* ERROR_INVALID_WINDOW_HANDLE */);
+					this.returnStdcall(cpu, 0, 2);
+					return;
 				}
+				const HWND_DESKTOP = 0x0001_0000;
+				const HWND_MESSAGE = 0xffff_fffd;
+				// On Windows, a top-level window's previous parent is the desktop window,
+				// never NULL (NULL indicates failure and causes Qt's setParent_sys to fail).
+				const prev = win.parentHwnd !== 0 ? win.parentHwnd : HWND_DESKTOP;
+				const isDesktopTarget = hNewParent === 0 || (hNewParent >>> 0) === HWND_DESKTOP;
+				win.parentHwnd = isDesktopTarget ? 0 : hNewParent;
+				if (!isDesktopTarget && (hNewParent >>> 0) !== HWND_MESSAGE) {
+					win.style = (win.style | WS_CHILD) >>> 0;
+				} else if (isDesktopTarget) {
+					win.style = (win.style & ~WS_CHILD) >>> 0;
+				}
+				this.emitWindowTree();
 				this.returnStdcall(cpu, prev, 2);
 				return;
 			}
@@ -18901,7 +19214,7 @@ export class Win32HleSubsystem {
 				const flags = this.readArg(cpu, 3) >>> 0;
 				let hit = hwndParent;
 				for (const w of this.windows.values()) {
-					if (w.parentHwnd !== hwndParent) continue;
+					if (w.parentHwnd !== hwndParent || !this.isChildWindow(w)) continue;
 					if ((flags & 1) !== 0 && !w.visible) continue; // CWP_SKIPINVISIBLE
 					if ((flags & 2) !== 0 && !w.enabled) continue; // CWP_SKIPDISABLED
 					if (px >= w.x && px < w.x + w.width && py >= w.y && py < w.y + w.height) {
@@ -19443,7 +19756,8 @@ export class Win32HleSubsystem {
 
 	private getTopLevelAncestor(hwnd: number): number {
 		let cur = this.windows.get(hwnd);
-		for (let depth = 0; cur && cur.parentHwnd !== 0 && depth < 64; depth++) {
+		// Owned top-level windows store their owner in parentHwnd without WS_CHILD.
+		for (let depth = 0; cur && this.isChildWindow(cur) && depth < 64; depth++) {
 			const parent = this.windows.get(cur.parentHwnd);
 			if (!parent) break;
 			cur = parent;
@@ -22396,15 +22710,22 @@ export class Win32HleSubsystem {
 			for (const timer of this.timers.values()) {
 				if (now >= timer.nextFireMs) {
 					timer.nextFireMs = now + timer.elapseMs;
-					this.messageQueue.push({
-						hwnd: timer.hwnd,
-						message: WM_TIMER,
-						wParam: timer.idEvent,
-						lParam: timer.timerProc,
-						time: (now - this.startTimeMs) >>> 0,
-						ptX: this.cursorX,
-						ptY: this.cursorY,
-					});
+					// Win32 coalesces WM_TIMER: keep at most one pending message per (hwnd, idEvent)
+					// so slow QML/plugin frames cannot flood messageQueue with hundreds of stale ticks.
+					const alreadyQueued = this.messageQueue.some(
+						(m) => m.message === WM_TIMER && m.hwnd === timer.hwnd && m.wParam === timer.idEvent,
+					);
+					if (!alreadyQueued) {
+						this.messageQueue.push({
+							hwnd: timer.hwnd,
+							message: WM_TIMER,
+							wParam: timer.idEvent,
+							lParam: timer.timerProc,
+							time: (now - this.startTimeMs) >>> 0,
+							ptX: this.cursorX,
+							ptY: this.cursorY,
+						});
+					}
 				}
 			}
 		}
@@ -22910,7 +23231,15 @@ export class Win32HleSubsystem {
 				const pvBuffer = this.readArg(cpu, 5);
 				const lpmat = this.readArg(cpu, 6);
 				const fixed = (off: number) => this.mem.readI32((lpmat + off) >>> 0) / 65536;
-				const matrix = lpmat !== 0 ? { xx: fixed(0), xy: fixed(4), yx: fixed(8), yy: fixed(12) } : null;
+				const rawMatrix = lpmat !== 0 ? { xx: fixed(0), xy: fixed(4), yx: fixed(8), yy: fixed(12) } : null;
+				const matrix =
+					rawMatrix &&
+					rawMatrix.xx === 1 &&
+					rawMatrix.xy === 0 &&
+					rawMatrix.yx === 0 &&
+					rawMatrix.yy === 1
+						? null
+						: rawMatrix;
 				const isIndex = (format & 0x80) !== 0; // GGO_GLYPH_INDEX
 				const code = isIndex || fn === 'GetGlyphOutlineW' ? uChar & 0xffff : uChar & 0xff;
 				const res = this.gdi.getGlyphOutline(hdc, code, format & ~0x180, isIndex, matrix);
@@ -23232,7 +23561,14 @@ export class Win32HleSubsystem {
 				const bpp = pbmi !== 0 ? ((biSize === 12 ? this.mem.readU16(pbmi + 10) : this.mem.readU16(pbmi + 14)) || 32) : 32;
 				const comp = pbmi !== 0 && biSize >= 40 ? this.mem.readU32(pbmi + 16) : 0;
 				const stride = (((width * bpp + 31) >>> 5) << 2);
-				const bitsAddr = this.mem.heapAlloc(Math.max(4, stride * height), true);
+				const dibBytes = Math.max(4, stride * height);
+				// On Windows, CreateDIBSection is backed by a page-aligned section object.
+				// Allocating >= 4 KiB DIBs via virtualAlloc (+1 guard page) prevents Qt/GDI
+				// row-rounded or SIMD stores from overrunning into adjacent heap objects (e.g.
+				// QHashData bucket headers right after 0xc160510).
+				const bitsAddr = dibBytes >= 4096
+					? this.mem.virtualAlloc(0, dibBytes + 4096)
+					: this.mem.heapAlloc(dibBytes, true);
 				if (ppvBits !== 0) this.mem.writeU32(ppvBits, bitsAddr);
 				let dibBitfields: GdiBitfields | undefined;
 				if (pbmi !== 0 && comp === 3 /* BI_BITFIELDS */ && (bpp === 16 || bpp === 32)) {
@@ -24284,20 +24620,25 @@ export class Win32HleSubsystem {
 
 			case 'BitBlt': {
 				const hdcDst = this.readArg(cpu, 0);
+				const dx = this.readArg(cpu, 1) | 0;
+				const dy = this.readArg(cpu, 2) | 0;
+				const cx = this.readArg(cpu, 3) | 0;
+				const cy = this.readArg(cpu, 4) | 0;
 				const hdcSrc = this.readArg(cpu, 5);
-				this.syncDibDc(hdcDst);
-				if (hdcSrc !== 0 && hdcSrc !== hdcDst) this.syncDibDc(hdcSrc);
-				const ok = this.gdi.bitBlt(
-					hdcDst,
-					this.readArg(cpu, 1) | 0,
-					this.readArg(cpu, 2) | 0,
-					this.readArg(cpu, 3) | 0,
-					this.readArg(cpu, 4) | 0,
-					hdcSrc,
-					this.readArg(cpu, 6) | 0,
-					this.readArg(cpu, 7) | 0,
-					this.readArg(cpu, 8),
-				);
+				const sx = this.readArg(cpu, 6) | 0;
+				const sy = this.readArg(cpu, 7) | 0;
+				const rop = this.readArg(cpu, 8);
+				const directOk = this.gdi.bitBltFromDibDirect(hdcDst, dx, dy, cx, cy, hdcSrc, sx, sy, rop, this.mem);
+				let ok: boolean;
+				if (directOk !== null) {
+					ok = directOk;
+				} else {
+					this.syncDibDc(hdcDst);
+					if (hdcSrc !== 0 && hdcSrc !== hdcDst) {
+						this.gdi.syncDibSection(hdcSrc, this.mem, sx, sy, cx, cy);
+					}
+					ok = this.gdi.bitBlt(hdcDst, dx, dy, cx, cy, hdcSrc, sx, sy, rop);
+				}
 				if (ok) this.markDcDirty(hdcDst);
 				this.returnStdcall(cpu, ok ? 1 : 0, 9);
 				return;
@@ -25036,17 +25377,7 @@ export class Win32HleSubsystem {
 			case 'realloc': {
 				const ptr = this.readArg(cpu, 0);
 				const newSize = this.readArg(cpu, 1);
-				if (ptr === 0) {
-					this.returnCdecl(cpu, this.mem.heapAlloc(newSize, false));
-					return;
-				}
-				const oldSize = this.mem.heapSize(ptr);
-				const next = this.mem.heapAlloc(newSize, false);
-				if (next !== 0 && oldSize > 0) {
-					this.mem.writeBytes(next, this.mem.readBytes(ptr, Math.min(oldSize, newSize)));
-					this.mem.heapFree(ptr);
-				}
-				this.returnCdecl(cpu, next);
+				this.returnCdecl(cpu, this.mem.heapRealloc(ptr, newSize, false));
 				return;
 			}
 
@@ -26147,9 +26478,61 @@ export class Win32HleSubsystem {
 
 			case 'exit':
 			case '_exit':
-			case '_amsg_exit': {
+			case '_Exit':
+			case '_amsg_exit':
+			case 'quick_exit': {
 				const code = this.readArg(cpu, 0) | 0;
 				this.exitCode = code;
+				this.exited = true;
+				cpu.halted = true;
+				return;
+			}
+
+			case 'terminate':
+			case '?terminate@@YAXXZ':
+			case '__std_terminate':
+			case '_invoke_watson':
+			case '_invalid_parameter':
+			case '_invalid_parameter_noinfo_noreturn':
+			case '_wassert': {
+				const esp = cpu.esp >>> 0;
+				const ebp = cpu.ebp >>> 0;
+				const memLen = this.mem.byteLength;
+				const caller = esp >= 0x1000 && esp < memLen - 4 ? this.mem.readU32(esp) >>> 0 : 0;
+				const chain: string[] = [];
+				let cur = ebp;
+				for (let i = 0; i < 8 && cur >= 0x1000 && cur < memLen - 8; i++) {
+					const next = this.mem.readU32(cur) >>> 0;
+					const ret = this.mem.readU32(cur + 4) >>> 0;
+					chain.push(`0x${ret.toString(16)}`);
+					if (next <= cur || next - cur > 0x100000) break;
+					cur = next;
+				}
+				const stackWords: string[] = [];
+				const stackStrs: string[] = [];
+				for (let i = 0; i < 12; i++) {
+					const addr = (esp + i * 4) >>> 0;
+					if (addr < 0x1000 || addr >= memLen - 4) break;
+					const val = this.mem.readU32(addr) >>> 0;
+					stackWords.push(`+${i * 4}:0x${val.toString(16)}`);
+					if (val >= 0x10000 && val < memLen - 8) {
+						// Check UTF-16LE (wchar_t) printable string
+						let w = '';
+						for (let c = 0; c < 120 && val + c * 2 + 1 < memLen; c++) {
+							const ch = this.mem.readU16((val + c * 2) >>> 0);
+							if (ch === 0) break;
+							if (ch < 0x20 || ch > 0x7e) { w = ''; break; }
+							w += String.fromCharCode(ch);
+						}
+						if (w.length >= 4) {
+							stackStrs.push(`[esp+${i * 4}]W="${w}"`);
+						}
+					}
+				}
+				const tid = this.threads.getCurrentTid();
+				const msg = `[crt-abort] ${fn} tid=${tid} caller=0x${caller.toString(16)} esp=0x${esp.toString(16)} ebp=0x${ebp.toString(16)} eax=0x${(cpu.eax >>> 0).toString(16)} ecx=0x${(cpu.ecx >>> 0).toString(16)} edx=0x${(cpu.edx >>> 0).toString(16)} chain=${chain.join('<-')} stack=[${stackWords.join(' ')}]${stackStrs.length ? ' strs=' + stackStrs.join(' ') : ''}\n`;
+				this.writeStderr(msg);
+				this.exitCode = 3;
 				this.exited = true;
 				cpu.halted = true;
 				return;
@@ -26160,6 +26543,46 @@ export class Win32HleSubsystem {
 				if (this.tryCatalogFallback(cpu, 'msvcrt.dll', fn)) return;
 				return this.unresolvedImport(cpu, 'msvcrt.dll', fn, true);
 		}
+	}
+
+	/**
+	 * Allocates a guest-readable MSVC std::exception object and synthetic _ThrowInfo /
+	 * CatchableTypeArray / TypeDescriptor chain in guest RAM, then runs the same
+	 * tryUnwindCxxException fs:[0] SEH walk used by _CxxThrowException.
+	 */
+	private tryThrowSyntheticCxxException(
+		cpu: X86Cpu,
+		typeNames: string[],
+		message: string,
+		_source: string,
+	): boolean {
+		const msgAddr = this.mem.heapAlloc(message.length + 1, true);
+		if (msgAddr === 0) return false;
+		this.mem.writeCString(msgAddr, message);
+
+		// Minimal MSVC std::exception layout in guest RAM: [vptr=0, what=msgAddr, doFree=0]
+		const pObj = this.mem.heapAlloc(12, true);
+		if (pObj === 0) return false;
+		this.mem.writeU32((pObj + 4) >>> 0, msgAddr);
+
+		const count = Math.min(typeNames.length, 8);
+		const pCta = this.mem.heapAlloc(4 + count * 4, true);
+		const pThrowInfo = this.mem.heapAlloc(16, true);
+		if (pCta === 0 || pThrowInfo === 0) return false;
+		this.mem.writeU32(pCta, count);
+		for (let i = 0; i < count; i++) {
+			const name = typeNames[i];
+			const pType = this.mem.heapAlloc(8 + name.length + 1, true);
+			const pCt = this.mem.heapAlloc(28, true);
+			if (pType === 0 || pCt === 0) return false;
+			this.mem.writeCString((pType + 8) >>> 0, name);
+			this.mem.writeU32((pCt + 4) >>> 0, pType);
+			this.mem.writeU32((pCt + 20) >>> 0, 12);
+			this.mem.writeU32((pCta + 4 + i * 4) >>> 0, pCt);
+		}
+		this.mem.writeU32((pThrowInfo + 12) >>> 0, pCta);
+		this.modernDlls.recordThrownException(this.mem, pObj);
+		return this.tryUnwindCxxException(cpu, pObj, pThrowInfo);
 	}
 
 	/**
@@ -29224,6 +29647,36 @@ export class Win32HleSubsystem {
 
 	getCurrentWallpaperPath(): string {
 		return this.currentWallpaperPath;
+	}
+
+	getMouseInputState(): Win32MouseInputState {
+		const windowOrigins: Win32MouseInputState['windowOrigins'] = [];
+		for (const win of this.windows.values()) {
+			if (!win.visible) continue;
+			const origin = this.getClientScreenOrigin(win);
+			const nc = this.getWindowNonClientInsets(win);
+			windowOrigins.push({
+				hwnd: win.hwnd,
+				parentHwnd: win.parentHwnd,
+				isChild: this.isChildWindow(win),
+				x: win.x,
+				y: win.y,
+				width: win.width,
+				height: win.height,
+				clientOriginX: origin.x,
+				clientOriginY: origin.y,
+				ncLeft: nc.left,
+				ncTop: nc.top,
+			});
+		}
+		return {
+			cursorX: this.cursorX,
+			cursorY: this.cursorY,
+			captureHwnd: this.captureHwnd,
+			lastPostedMouseMsg: this.lastPostedMouseMsg ? { ...this.lastPostedMouseMsg } : null,
+			lastDispatchedMouseMsg: this.lastDispatchedMouseMsg ? { ...this.lastDispatchedMouseMsg } : null,
+			windowOrigins,
+		};
 	}
 
 	setHostCursorTarget(

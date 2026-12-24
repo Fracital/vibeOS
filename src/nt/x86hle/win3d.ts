@@ -10,6 +10,7 @@
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
 import { HleImportRegistry } from './peLoader';
+import { isWebGL2Available, WebGL2EglBackend } from './webgl2EglBackend';
 import {
 	rasterizeTriangleScreen,
 	type RasterTarget,
@@ -289,6 +290,7 @@ export class Win3dEngine {
 	private eglCurrentApi = EGL_OPENGL_ES_API;
 	private eglLastError = EGL_SUCCESS;
 	private nextGlObjectId = 1;
+	private webgl2Backend: WebGL2EglBackend | null = null;
 
 	// SHCore state
 	private processDpiAwareness = 2; // PROCESS_PER_MONITOR_DPI_AWARE
@@ -312,6 +314,10 @@ export class Win3dEngine {
 
 	getImportRegistry(): HleImportRegistry {
 		return this.imports;
+	}
+
+	hasRealWebGL2Backend(): boolean {
+		return isWebGL2Available();
 	}
 
 	getWindowFramebuffer(hwnd: number): Win3dPresentedFrame | undefined {
@@ -1038,8 +1044,23 @@ export class Win3dEngine {
 				this.eglCurrentContext = ctxHandle;
 				const ctx = this.eglContexts.get(ctxHandle);
 				const surf = this.eglSurfaces.get(draw);
+				if (surf && !surf.isPbuffer && surf.hwnd) {
+					const live = this.getWindowSize?.(surf.hwnd);
+					if (live && live.width > 0 && live.height > 0 && (live.width !== surf.width || live.height !== surf.height)) {
+						surf.width = live.width;
+						surf.height = live.height;
+						surf.rgba = new Uint8Array(surf.width * surf.height * 4);
+					}
+				}
 				if (ctx && surf && ctx.viewport[2] === 0 && ctx.viewport[3] === 0) {
 					ctx.viewport = [0, 0, surf.width, surf.height];
+				}
+				if (ctxHandle !== 0 && surf && isWebGL2Available()) {
+					if (!this.webgl2Backend) {
+						this.webgl2Backend = new WebGL2EglBackend(surf.width, surf.height);
+					} else {
+						this.webgl2Backend.resize(surf.width, surf.height);
+					}
 				}
 				this.eglLastError = EGL_SUCCESS;
 				returnStdcall(cpu, EGL_TRUE, 4);
@@ -1053,6 +1074,29 @@ export class Win3dEngine {
 					this.eglLastError = EGL_BAD_SURFACE;
 					returnStdcall(cpu, EGL_FALSE, 2);
 					return true;
+				}
+				if (!surf.isPbuffer && surf.hwnd) {
+					const live = this.getWindowSize?.(surf.hwnd);
+					if (live && live.width > 0 && live.height > 0 && (live.width !== surf.width || live.height !== surf.height)) {
+						surf.width = live.width;
+						surf.height = live.height;
+					}
+				}
+				if (this.webgl2Backend?.isReady) {
+					const frame = this.webgl2Backend.swapBuffers(surf.width, surf.height);
+					if (frame) {
+						this.emitPresent({
+							api: 'egl',
+							hwnd: surf.hwnd,
+							surface: surf.handle,
+							width: frame.width,
+							height: frame.height,
+							rgba: frame.rgba,
+						});
+						this.eglLastError = EGL_SUCCESS;
+						returnStdcall(cpu, EGL_TRUE, 2);
+						return true;
+					}
 				}
 				this.emitPresent({
 					api: 'egl',
@@ -1159,6 +1203,13 @@ export class Win3dEngine {
 					returnStdcall(cpu, EGL_FALSE, 4);
 					return true;
 				}
+				if (!surf.isPbuffer && surf.hwnd) {
+					const live = this.getWindowSize?.(surf.hwnd);
+					if (live && live.width > 0 && live.height > 0) {
+						surf.width = live.width;
+						surf.height = live.height;
+					}
+				}
 				let val = 0;
 				if (attr === EGL_WIDTH) val = surf.width;
 				else if (attr === EGL_HEIGHT) val = surf.height;
@@ -1196,6 +1247,11 @@ export class Win3dEngine {
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
+		if (this.webgl2Backend?.isReady) {
+			if (this.webgl2Backend.dispatch(fn, cpu, mem, readArg, returnStdcall)) {
+				return true;
+			}
+		}
 		switch (fn) {
 			case 'glGetString': {
 				const name = readArg(cpu, 0) >>> 0;

@@ -459,6 +459,75 @@ test('msvcp140.dll and vcruntime140.dll concurrency, perf counter, mutex, and ex
 	assert.equal(callCdecl('msvcp140.dll', '_Cnd_broadcast', [cnd]), 0);
 	assert.equal(callCdecl('msvcp140.dll', '_Cnd_destroy_in_situ', [cnd]), 0);
 
+	// Per-thread mutex ownership across cooperative _Cnd_timedwait + noreturn _Throw_Cpp_error
+	{
+		let activeTid = 1244;
+		const mtPack = new ModernWin32DllPack({
+			getCurrentThreadId: () => activeTid,
+		});
+		const mtStack = mem.heapAlloc(0x10000, true);
+		const callMt = (fn, args = []) => {
+			cpu.esp = (mtStack + 0x8000) >>> 0;
+			for (let i = args.length - 1; i >= 0; i--) cpu.push32(args[i]);
+			cpu.push32(0x12345678);
+			assert.equal(mtPack.dispatch(cpu, 'msvcp140.dll', fn), true);
+			return cpu.eax >>> 0;
+		};
+		const sharedMtx = mem.heapAlloc(48, true);
+		const sharedCnd = mem.heapAlloc(48, true);
+		assert.equal(callMt('_Mtx_init_in_situ', [sharedMtx, 1]), 0);
+		assert.equal(callMt('_Cnd_init_in_situ', [sharedCnd]), 0);
+		// Worker thread 1244 acquires sharedMtx and yields in _Cnd_timedwait
+		activeTid = 1244;
+		assert.equal(callMt('_Mtx_lock', [sharedMtx]), 0);
+		assert.equal(callMt('_Mtx_current_owns', [sharedMtx]), 1);
+		assert.equal(callMt('_Cnd_timedwait', [sharedCnd, sharedMtx, 0]), 0);
+		// Main thread 1204 acquires and releases sharedMtx while 1244 is waiting
+		activeTid = 1204;
+		assert.equal(callMt('_Mtx_lock', [sharedMtx]), 0);
+		assert.equal(callMt('_Mtx_unlock', [sharedMtx]), 0);
+		assert.equal(callMt('_Mtx_current_owns', [sharedMtx]), 0);
+		// Worker thread 1244 resumes and checks _Mtx_current_owns: must STILL be 1!
+		activeTid = 1244;
+		assert.equal(callMt('_Mtx_current_owns', [sharedMtx]), 1);
+		// _Mtx_trylock on a non-recursive mutex held by another tid OR same tid returns _Thrd_busy (2) + WAIT_TIMEOUT (258)
+		activeTid = 1204;
+		assert.equal(callMt('_Mtx_trylock', [sharedMtx]), 2);
+		assert.equal(mtPack.lastError, 258);
+		activeTid = 1244;
+		assert.equal(callMt('_Mtx_trylock', [sharedMtx]), 2);
+		assert.equal(mtPack.lastError, 258);
+		assert.equal(callMt('_Mtx_unlock', [sharedMtx]), 0);
+		assert.equal(callMt('_Mtx_current_owns', [sharedMtx]), 0);
+		// Recursive mutex (_Mtx_recursive = 0x100) allows same-tid _Mtx_trylock
+		const recMtx = mem.heapAlloc(48, true);
+		assert.equal(callMt('_Mtx_init_in_situ', [recMtx, 0x101]), 0);
+		assert.equal(callMt('_Mtx_trylock', [recMtx]), 0);
+		assert.equal(callMt('_Mtx_trylock', [recMtx]), 0);
+		assert.equal(callMt('_Mtx_unlock', [recMtx]), 0);
+		assert.equal(callMt('_Mtx_unlock', [recMtx]), 0);
+		// [[noreturn]] ?_Throw_Cpp_error@std@@YAXH@Z routes through onThrowCxxException when provided
+		const caughtCalls = [];
+		const catchPack = new ModernWin32DllPack({
+			getCurrentThreadId: () => 1244,
+			onThrowCxxException: (_c, types, msg, src) => {
+				caughtCalls.push({ types, msg, src });
+				return true;
+			},
+		});
+		cpu.esp = (mtStack + 0x8000) >>> 0;
+		cpu.push32(4);
+		cpu.push32(0x12345678);
+		assert.equal(catchPack.dispatch(cpu, 'msvcp140.dll', '?_Throw_Cpp_error@std@@YAXH@Z'), true);
+		assert.equal(caughtCalls.length, 1);
+		assert.ok(caughtCalls[0].types.includes('.?AVsystem_error@std@@'));
+		// Unhandled [[noreturn]] ?_Throw_Cpp_error@std@@YAXH@Z must throw/halt, never return into 0xCC padding
+		assert.throws(
+			() => callMt('?_Throw_Cpp_error@std@@YAXH@Z', [4]),
+			/\?_Throw_Cpp_error@std@@YAXH@Z\(4\)/,
+		);
+	}
+
 	// vcruntime140 exception & RTTI helpers
 	assert.equal(callCdecl('vcruntime140.dll', '__CxxFrameHandler3', [0, 0, 0, 0]), 1);
 	assert.equal(callCdecl('vcruntime140_1.dll', '__CxxFrameHandler4', [0, 0, 0, 0]), 1);
@@ -865,8 +934,10 @@ test('Studio audit additions: CompleteAuthToken, CertGetCertificateContextProper
 	assert.equal(callStd('crypt32.dll', 'CertGetCertificateContextProperty', [fakeCtx, 3, 0, pcb]), 0);
 	assert.equal(pack.lastError, 0x8009_2004); // CRYPT_E_NOT_FOUND
 
-	// vcruntime140.dll!_purecall and __CxxLongjmpUnwind
-	assert.equal(callCdecl('vcruntime140.dll', '_purecall', []), 0);
+	// vcruntime140.dll!_purecall ([[noreturn]] must halt cleanly, never return into 0xCC padding)
+	assert.throws(() => callCdecl('vcruntime140.dll', '_purecall', []), /_purecall/);
+	assert.equal(cpu.halted, true);
+	cpu.halted = false;
 	assert.equal(callStd('vcruntime140.dll', '__CxxLongjmpUnwind', [0]), 0);
 
 	// msvcp140_1.dll!_Aligned_get_default_resource
@@ -1127,4 +1198,91 @@ test('msvcp140 _Yarn<char>::c_str and _Locinfo::_Getcoll', () => {
 	assert.equal(mem.readU32(collvec), 0);
 	assert.equal(mem.readU32(collvec + 4), 0);
 	assert.equal((cpu.esp - sp) >>> 0, 8);
+});
+
+test('all audited [[noreturn]] msvcp140/vcruntime140/CRT handlers unwind or halt and never return into 0xCC padding', async () => {
+	const { pack, cpu, mem, imports } = createHarness();
+	const retAddr = 0x0040_9999;
+	const sp = 0x001f_f000;
+	const msgPtr = mem.heapAlloc(32, true);
+	mem.writeCString(msgPtr, 'bounds error');
+
+	const msvcpNoreturn = [
+		['?_Xbad_alloc@std@@YAXXZ', []],
+		['?_Xout_of_range@std@@YAXPBD@Z', [msgPtr]],
+		['?_Xinvalid_argument@std@@YAXPBD@Z', [msgPtr]],
+		['?_Xoverflow_error@std@@YAXPBD@Z', [msgPtr]],
+		['?_Xbad_function_call@std@@YAXXZ', []],
+		['?_Throw_C_error@std@@YAXH@Z', [12]],
+		['?_Throw_future_error@std@@YAXABVerror_code@1@@Z', [0]],
+		['?_Rethrow_future_exception@std@@YAXVexception_ptr@1@@Z', [0]],
+		['?__ExceptionPtrRethrow@@YAXPBX@Z', [0]],
+		['?_Xregex_error@std@@YAXW4error_type@regex_constants@1@@Z', [2]],
+	];
+
+	// 1. Uncaught path: every [[noreturn]] helper must halt/throw, never return to retAddr.
+	for (const [fn, args] of msvcpNoreturn) {
+		cpu.halted = false;
+		cpu.eip = 0x1234_0000;
+		cpu.esp = sp;
+		mem.writeU32(sp, retAddr);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i]);
+		assert.throws(() => pack.dispatch(cpu, 'msvcp140.dll', fn), /Unhandled C\+\+ exception/);
+		assert.equal(cpu.halted, true, `${fn} must halt CPU when uncaught`);
+		assert.equal(cpu.esp >>> 0, sp, `${fn} must not pop return address and return into post-call padding`);
+	}
+
+	// 2. Caught path: routes through onThrowCxxException when a guest catch block matches.
+	const caught = [];
+	const catchPack = new ModernWin32DllPack({
+		onThrowCxxException: (_cpu, typeNames, _msg, source) => {
+			caught.push({ typeNames, source });
+			return true;
+		},
+	});
+	for (const [fn, args] of msvcpNoreturn) {
+		cpu.halted = false;
+		cpu.esp = sp;
+		mem.writeU32(sp, retAddr);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i]);
+		assert.equal(catchPack.dispatch(cpu, 'msvcp140.dll', fn), true);
+		assert.equal(cpu.halted, false);
+	}
+	assert.equal(caught.length, msvcpNoreturn.length);
+
+	// 3. CRT [[noreturn]] exports in Win32HleSubsystem: _Exit, ?terminate@@YAXXZ, _wassert.
+	const { Win32HleSubsystem } = await import('./win32Hle.ts');
+	const { NtKernel } = await import('../ntoskrnl.ts');
+	const dummyFs = {
+		async readFile() { throw new Error('ENOENT'); },
+		async writeFile() {},
+		async readFileBytes() { throw new Error('ENOENT'); },
+		async writeFileBytes() {},
+		async readdir() { return []; },
+		async mkdir() {},
+		async stat() { return null; },
+		async rm() {},
+		async exists() { return false; },
+		async rename() {},
+	};
+	for (const [dll, fn, args, expectedExit] of [
+		['api-ms-win-crt-runtime-l1-1-0.dll', '_Exit', [42], 42],
+		['msvcrt.dll', '?terminate@@YAXXZ', [], 3],
+		['api-ms-win-crt-runtime-l1-1-0.dll', '_wassert', [0, 0, 99], 3],
+	]) {
+		const subMem = new GuestMemory(16, 64);
+		const subCpu = new X86Cpu(subMem);
+		const subImports = new HleImportRegistry();
+		const win32 = new Win32HleSubsystem(new NtKernel(dummyFs), subMem, subImports, { compatProfile: 'win10' });
+		const subSp = subMem.heapAlloc(4096, true) + 2048;
+		subCpu.esp = subSp;
+		subMem.writeU32(subSp, retAddr);
+		for (let i = 0; i < args.length; i++) subMem.writeU32(subSp + 4 + i * 4, args[i]);
+		const stub = subImports.register(dll, fn).thunkAddr;
+		await win32.dispatch(subCpu, stub);
+		assert.equal(subCpu.halted, true, `${dll}!${fn} must halt CPU`);
+		assert.equal(win32.exited, true, `${dll}!${fn} must mark process exited`);
+		assert.equal(win32.exitCode, expectedExit, `${dll}!${fn} exit code`);
+		assert.notEqual(subCpu.eip >>> 0, retAddr, `${dll}!${fn} must not return to caller`);
+	}
 });

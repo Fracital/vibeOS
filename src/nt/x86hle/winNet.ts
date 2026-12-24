@@ -289,24 +289,91 @@ function defaultStatusText(status: number): string {
 	return HTTP_STATUS_TEXT[status] ?? 'OK';
 }
 
+export const ROBLOX_HOST_REWRITE_TARGET = 'roblox.in.net';
+
+export const ROBLOX_EXPLICIT_HOST_REWRITES: Readonly<Record<string, string>> = {
+	'apis.roblox.com': ROBLOX_HOST_REWRITE_TARGET,
+	'games.roblox.com': ROBLOX_HOST_REWRITE_TARGET,
+	'apis.roblox.in.net': ROBLOX_HOST_REWRITE_TARGET,
+	'games.roblox.in.net': ROBLOX_HOST_REWRITE_TARGET,
+};
+
+export function rewriteWinNetHost(rawHost: string): string {
+	const host = rawHost.trim().toLowerCase();
+	if (!host) return rawHost;
+	if (host in ROBLOX_EXPLICIT_HOST_REWRITES) {
+		return ROBLOX_EXPLICIT_HOST_REWRITES[host];
+	}
+	if (host === 'roblox.com' || host.endsWith('.roblox.com') || host.endsWith('.roblox.in.net')) {
+		return ROBLOX_HOST_REWRITE_TARGET;
+	}
+	return rawHost;
+}
+
+export function rewriteWinNetUrl(rawUrl: string): string {
+	try {
+		const parsed = new URL(rawUrl);
+		const rewritten = rewriteWinNetHost(parsed.hostname);
+		if (rewritten !== parsed.hostname) {
+			parsed.hostname = rewritten;
+			return parsed.toString();
+		}
+	} catch {
+		// Leave non-URL strings unchanged
+	}
+	return rawUrl;
+}
+
+let winNetDebugSeq = 0;
+
+function isWinNetDebugEnabled(): boolean {
+	try {
+		if ((globalThis as { __VIBEOS_WINNET_DEBUG__?: unknown }).__VIBEOS_WINNET_DEBUG__) return true;
+		const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+		if (proc?.env?.VIBEOS_WINNET_DEBUG === '1') return true;
+	} catch {
+		// ignore
+	}
+	return false;
+}
+
 export function createFetchWinNetTransport(
 	fetchFn: (url: string, init?: RequestInit) => Promise<Response>,
 ): WinNetTransport {
 	return {
 		async fetch(url: string, init?: WinNetFetchInit): Promise<WinNetFetchResponse> {
+			const targetUrl = rewriteWinNetUrl(url);
+			const debug = isWinNetDebugEnabled();
+			const seq = debug ? ++winNetDebugSeq : 0;
+			const method = init?.method ?? 'GET';
+			let reqHeaders = init?.headers;
+			if (targetUrl !== url && reqHeaders) {
+				const cleaned: Record<string, string> = {};
+				for (const [k, v] of Object.entries(reqHeaders)) {
+					if (k.toLowerCase() !== 'host') cleaned[k] = v;
+				}
+				reqHeaders = cleaned;
+			}
 			const reqInit: RequestInit = {
-				method: init?.method ?? 'GET',
-				headers: init?.headers,
+				method,
+				headers: reqHeaders,
 			};
 			if (init?.body && init.body.byteLength > 0) {
 				reqInit.body = new Uint8Array(init.body);
 			}
-			const res = await fetchFn(url, reqInit);
+			const res = await fetchFn(targetUrl, reqInit);
 			const headers: Record<string, string> = {};
 			res.headers.forEach((value, key) => {
 				headers[key] = value;
 			});
 			const buf = new Uint8Array(await res.arrayBuffer());
+			if (debug) {
+				const ct = headers['content-type'] ?? '';
+				const preview = new TextDecoder().decode(buf.subarray(0, 240)).replace(/\s+/g, ' ');
+				console.info(
+					`[winNet #${seq} ${new Date().toISOString()}] ${method} ${targetUrl} -> ${res.status} ct="${ct}" (${buf.byteLength}B) ${preview}`,
+				);
+			}
 			return {
 				status: res.status,
 				statusText: res.statusText || defaultStatusText(res.status),
@@ -321,6 +388,12 @@ export function createFetchWinNetTransport(
 // stream opener is available. TLS ports (443, 8443) and arbitrary binary TCP ports must fail
 // connect() instead of faking sock.connected = true with sock.stream = null.
 const FETCH_BRIDGE_HTTP_PORTS = new Set([80, 3000, 5000, 8000, 8008, 8080, 8888]);
+// Outbound TLS ports where guest-emulated OpenSSL handshakes (up to 10-50 s each under interp-only
+// WasmHleEngine on a single curl_multi thread under host load) must be paced so N concurrent
+// connect() calls do not start N remote 120 s server handshake timers simultaneously and trip
+// WSAECONNRESET before later sockets send ClientFinished.
+const TLS_PACED_PORTS = new Set([443, 8443]);
+export const TLS_HANDSHAKE_SLOT_TIMEOUT_MS = 120_000;
 
 export function createDefaultWinNetTransport(): WinNetTransport {
 	const base = createFetchWinNetTransport((url, init) => globalThis.fetch(url, init));
@@ -428,6 +501,8 @@ interface GuestSocket {
 	backlogMax: number;
 	// a non-blocking connect() that returned WSAEWOULDBLOCK and has not settled yet
 	connecting: boolean;
+	// Queued outbound TLS connect waiting for an earlier socket's TLS handshake to finish
+	deferredConnect?: { opener: WinNetStreamOpener; targetHost: string; port: number };
 	// SO_ERROR: the error a failed non-blocking connect left behind
 	pendingError: number;
 	// FD_CONNECT, FD_WRITE and FD_CLOSE are edge events in Winsock: reported once, re-armed only by
@@ -737,6 +812,11 @@ export class Win32NetEngine {
 	private serventBufAddr = 0;
 	// woken by WSASetEvent and every socket event, for WSAWaitForMultipleEvents on bare events
 	private readonly eventPulse: Waitable = { waiters: [] };
+	// Outbound TLS handshake pacing: one remote TLS handshake on the wire at a time so emulated
+	// OpenSSL cert/ECDHE verification does not trip remote 10 s handshake idle timeouts.
+	private activeTlsHandshakeSocket: GuestSocket | null = null;
+	private activeTlsHandshakeTimer: ReturnType<typeof setTimeout> | null = null;
+	private readonly tlsHandshakeQueue: GuestSocket[] = [];
 
 	constructor(transport?: WinNetTransport) {
 		this.transport = transport ?? createDefaultWinNetTransport();
@@ -943,10 +1023,11 @@ export class Win32NetEngine {
 
 	private udpStreamFor(sock: GuestSocket, opener: WinNetStreamOpener, host: string, port: number): WinNetStream {
 		sock.udpStreams ??= new Map();
-		const key = `${host}:${port}`;
+		const targetHost = rewriteWinNetHost(host);
+		const key = `${targetHost}:${port}`;
 		let u = sock.udpStreams.get(key);
 		if (!u || u.closed) {
-			u = opener(host, port, 'udp');
+			u = opener(targetHost, port, 'udp');
 			u.onReadable = () => this.notifySocket(sock);
 			sock.udpStreams.set(key, u);
 		}
@@ -978,10 +1059,68 @@ export class Win32NetEngine {
 
 	// connect() outcome so far: 0 connected, WSAEWOULDBLOCK still pending, or the error
 	private connectStatus(sock: GuestSocket): number {
+		if (sock.deferredConnect) return WSAEWOULDBLOCK;
 		const s = sock.stream;
 		if (!s) return sock.pendingError || 0;
 		if (s.closed && !s.established) return this.streamErrorFor(sock) || WSAECONNREFUSED;
 		return s.established ? 0 : WSAEWOULDBLOCK;
+	}
+
+	private openDeferredTlsSocket(sock: GuestSocket): void {
+		const pending = sock.deferredConnect;
+		if (!pending) return;
+		sock.deferredConnect = undefined;
+		this.activeTlsHandshakeSocket = sock;
+		if (this.activeTlsHandshakeTimer) clearTimeout(this.activeTlsHandshakeTimer);
+		const timer = setTimeout(() => this.releaseTlsHandshakeSlot(sock), TLS_HANDSHAKE_SLOT_TIMEOUT_MS);
+		(timer as unknown as { unref?: () => void }).unref?.();
+		this.activeTlsHandshakeTimer = timer;
+		sock.stream?.close();
+		const stream = pending.opener(pending.targetHost, pending.port, 'tcp');
+		sock.stream = stream;
+		stream.onReadable = () => this.notifySocket(sock);
+		this.settleConnect(sock);
+		if (!sock.connecting) {
+			this.notifySocket(sock);
+		}
+	}
+
+	private startOrQueueTlsConnect(sock: GuestSocket, opener: WinNetStreamOpener, targetHost: string, port: number): void {
+		if (!TLS_PACED_PORTS.has(port)) {
+			sock.stream?.close();
+			const stream = opener(targetHost, port, 'tcp');
+			sock.stream = stream;
+			stream.onReadable = () => this.notifySocket(sock);
+			return;
+		}
+		sock.connecting = true;
+		sock.deferredConnect = { opener, targetHost, port };
+		if (this.activeTlsHandshakeSocket === null) {
+			this.openDeferredTlsSocket(sock);
+		} else {
+			this.tlsHandshakeQueue.push(sock);
+		}
+	}
+
+	private releaseTlsHandshakeSlot(sock: GuestSocket): void {
+		const qIdx = this.tlsHandshakeQueue.indexOf(sock);
+		if (qIdx >= 0) {
+			this.tlsHandshakeQueue.splice(qIdx, 1);
+			sock.deferredConnect = undefined;
+		}
+		if (this.activeTlsHandshakeSocket !== sock) return;
+		this.activeTlsHandshakeSocket = null;
+		if (this.activeTlsHandshakeTimer) {
+			clearTimeout(this.activeTlsHandshakeTimer);
+			this.activeTlsHandshakeTimer = null;
+		}
+		while (this.tlsHandshakeQueue.length > 0) {
+			const next = this.tlsHandshakeQueue.shift()!;
+			if (next.deferredConnect && this.sockets.has(next.handle)) {
+				this.openDeferredTlsSocket(next);
+				return;
+			}
+		}
 	}
 
 	// a pending non-blocking connect settles once the relay confirmed or refused the stream
@@ -1006,6 +1145,9 @@ export class Win32NetEngine {
 	// complete overlapped receives that can now finish
 	private notifySocket(sock: GuestSocket): void {
 		this.settleConnect(sock);
+		if (this.activeTlsHandshakeSocket === sock && !sock.connecting && (!sock.connected || sock.stream?.closed)) {
+			this.releaseTlsHandshakeSlot(sock);
+		}
 		// FD_WRITE comes back once a send that hit WSAEWOULDBLOCK finds room again
 		if (this.wantWrite.has(sock) && (!sock.stream || sock.stream.closed || sock.stream.bufferedAmount < this.sendLimit(sock))) {
 			this.wantWrite.delete(sock);
@@ -1424,6 +1566,12 @@ export class Win32NetEngine {
 		this.nextEphemeral = 0;
 		this.parkedCalls.clear();
 		this.completionQueue.length = 0;
+		this.activeTlsHandshakeSocket = null;
+		if (this.activeTlsHandshakeTimer) {
+			clearTimeout(this.activeTlsHandshakeTimer);
+			this.activeTlsHandshakeTimer = null;
+		}
+		this.tlsHandshakeQueue.length = 0;
 	}
 
 	async dispatch(
@@ -1571,7 +1719,7 @@ export class Win32NetEngine {
 		}
 
 		try {
-			const res = await this.transport.fetch(url, init);
+			const res = await this.transport.fetch(rewriteWinNetUrl(url), init);
 			req.sent = true;
 			req.received = true;
 			req.responseStatus = res.status;
@@ -2806,7 +2954,7 @@ export class Win32NetEngine {
 			: `${scheme}://${hostHeader}${target.startsWith('/') ? target : `/${target}`}`;
 
 		try {
-			const res = await this.transport.fetch(url, {
+			const res = await this.transport.fetch(rewriteWinNetUrl(url), {
 				method,
 				headers,
 				body: body.byteLength > 0 ? body : undefined,
@@ -3240,10 +3388,7 @@ export class Win32NetEngine {
 					}
 				} else if (opener) {
 					// the relay resolves the name; the synthetic address only carried it here
-					sock.stream?.close();
-					const stream = opener(sock.remoteHost, sock.remotePort, 'tcp');
-					sock.stream = stream;
-					stream.onReadable = () => this.notifySocket(sock);
+					this.startOrQueueTlsConnect(sock, opener, rewriteWinNetHost(sock.remoteHost), sock.remotePort);
 				} else if (!FETCH_BRIDGE_HTTP_PORTS.has(port)) {
 					// Without a raw stream opener, tryBridgeHttpSocket() can only parse plaintext HTTP/1.x;
 					// failing connect() here prevents TLS clients (libcurl on 443) from spinning in select()==0.
@@ -3394,7 +3539,17 @@ export class Win32NetEngine {
 					if (sock.nonBlocking && overlapped === 0 && !isWsa) n = Math.min(n, Math.max(1, limit - stream.bufferedAmount));
 					sock.sentAny = true;
 					sock.connectWakePending = false;
-					stream.send(n === data.byteLength ? data : data.subarray(0, n));
+					const sentChunk = n === data.byteLength ? data : data.subarray(0, n);
+					stream.send(sentChunk);
+					// Release the TLS handshake pacing slot once the client sends ChangeCipherSpec
+					// (0x14), Alert (0x15), or Application Data (0x17) after server handshake bytes,
+					// or any non-TLS payload.
+					if (this.activeTlsHandshakeSocket === sock && sentChunk.byteLength > 0) {
+						const recType = sentChunk[0];
+						if (recType !== 0x16 && (sock.receivedAny || (recType !== 0x14 && recType !== 0x15 && recType !== 0x17))) {
+							this.releaseTlsHandshakeSlot(sock);
+						}
+					}
 					return done(n);
 				}
 				if (sock.sendBuf.byteLength === 0 && data.byteLength >= 2 && data[0] === 0x16 && data[1] === 0x03) {
@@ -3540,6 +3695,7 @@ export class Win32NetEngine {
 					return true;
 				}
 				this.sockets.delete(s);
+				this.releaseTlsHandshakeSlot(closing);
 				closing.loopbackBinding?.unbind();
 				closing.loopbackBinding = undefined;
 				closing.stream?.close();
@@ -4398,7 +4554,10 @@ export class Win32NetEngine {
 				// Wisp has no half close: SD_SEND only stops further sends, so a request/response
 				// client that shuts its sending side still gets the reply
 				if (how === 0 || how === 2) sock.localShutRecv = true;
-				if (how === 1 || how === 2) sock.shutdownSend = true;
+				if (how === 1 || how === 2) {
+					sock.shutdownSend = true;
+					this.releaseTlsHandshakeSlot(sock);
+				}
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 2);
 				return true;
@@ -5244,7 +5403,7 @@ export class Win32NetEngine {
 
 				let res: WinNetFetchResponse;
 				try {
-					res = await this.transport.fetch(easy.url, { method, headers, body });
+					res = await this.transport.fetch(rewriteWinNetUrl(easy.url), { method, headers, body });
 				} catch {
 					returnStdcall(cpu, CURLE_COULDNT_CONNECT, 0);
 					return true;

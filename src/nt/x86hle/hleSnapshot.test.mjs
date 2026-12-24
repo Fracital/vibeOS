@@ -22,6 +22,7 @@ const {
 	saveX86HleSnapshotBytes,
 	encodeHleSnapshot,
 	decodeHleSnapshot,
+	decodeHleSnapshotFromChunks,
 	restoreX86HleSnapshot,
 	splitSnapshotChunks,
 	joinSnapshotChunks,
@@ -320,4 +321,63 @@ test('hleSnapshot supports brotli compression and magic detection', async () => 
 	assert.equal(decoded.header.appId, 'demo');
 	assert.equal(decoded.header.codec, 'brotli');
 	assert.ok(decoded.pageBlob.byteLength >= PAGE_SIZE);
+});
+
+test('hleSnapshot restores ByteRingBuffer and PipeChannel prototypes into an empty X86HleKernel', async () => {
+	const k1 = await makeKernel();
+	const pipeName = '\\\\.\\pipe\\RBX_STUDIO_NS-1200';
+	const serverHandle = k1.win32.pipes.createNamedPipe(pipeName, 3, 0, 1, 4096, 4096, 0);
+	assert.notEqual(serverHandle, 0xffff_ffff);
+
+	const rawBytes = saveX86HleSnapshotBytes(k1, {
+		appId: 'roblox-studio',
+		stage: 'pipe-proto',
+		codec: 'none',
+	});
+	const decoded = decodeHleSnapshot(rawBytes);
+
+	const k2 = await makeKernel('C:\\placeholder.exe');
+	assert.equal(k2.win32.pipes.findListeningNamedPipe(/^RBX_STUDIO_NS-\d+$/i), null);
+	restoreX86HleSnapshot(k2, decoded);
+
+	const payload = enc.encode('roblox-studio://test');
+	const writeRes = k2.win32.pipes.writeToNamedPipeAsClient(pipeName, payload, { closeAfterWrite: false });
+	assert.equal(writeRes.ok, true);
+	assert.equal(writeRes.bytesWritten, payload.byteLength);
+
+	const readRes = k2.win32.pipes.readHandle(serverHandle, 128);
+	assert.equal(readRes.ok, true);
+	assert.deepEqual(Array.from(readRes.data), Array.from(payload));
+});
+
+test('decodeHleSnapshotFromChunks restores bit-identical RAM and bitmaps across arbitrary chunk boundaries', async () => {
+	const k1 = await makeKernel('C:\\chunked.exe');
+	const addrA = 0x0050_1000;
+	const addrB = 0x0050_5000;
+	k1.mem.writeU32(addrA, 0x1234_abcd);
+	k1.mem.writeU32(addrB, 0xdead_beef);
+	k1.cpu.regs[0] = 0x7788_99aa;
+
+	const rawBytes = saveX86HleSnapshotBytes(k1, {
+		appId: 'chunked-test',
+		stage: 'running',
+		codec: 'none',
+	});
+
+	// Split at awkward non-page-aligned boundaries (1733 bytes) so header, pageBlob, and bitmapBlob all span chunks.
+	const chunks = [];
+	for (let off = 0; off < rawBytes.byteLength; off += 1733) {
+		chunks.push(rawBytes.slice(off, Math.min(rawBytes.byteLength, off + 1733)));
+	}
+	assert.ok(chunks.length > 5);
+
+	const decoded = decodeHleSnapshotFromChunks(chunks);
+	assert.ok(Array.isArray(decoded.pageChunks) && decoded.pageChunks.length > 1);
+	assert.equal(decoded.pageBlob.byteLength, 0);
+
+	const k2 = await makeKernel('C:\\placeholder.exe');
+	restoreX86HleSnapshot(k2, decoded);
+	assert.equal(k2.mem.readU32(addrA), 0x1234_abcd);
+	assert.equal(k2.mem.readU32(addrB), 0xdead_beef);
+	assert.equal(k2.cpu.regs[0], 0x7788_99aa);
 });

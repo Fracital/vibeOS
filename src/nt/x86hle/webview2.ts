@@ -183,6 +183,7 @@ export interface WebView2HostAdapter {
 	clearVirtualHostMapping?(controllerId: number, hostName: string): void;
 	onResourceSwap?(controllerId: number, uri: string, response: WebView2ResourceResponseData): void;
 	getSurfaceIframe?(controllerId: number): HTMLIFrameElement | null;
+	syncContainers?(): void;
 	setCallbacks?(callbacks: WebView2HostCallbacks): void;
 	close(controllerId: number): void;
 }
@@ -310,6 +311,7 @@ export const WEBVIEW2_IIDS = {
 	// Cookie, HTTP, Resource, EventArgs, Deferral, DevTools
 	ICoreWebView2CookieManager: '177cd9e7-b6f5-451a-94a0-5d7a3a4c4141',
 	ICoreWebView2Cookie: 'ad26d6be-1486-43e6-bf87-a2034006ca21',
+	ICoreWebView2CookieList: 'f7f6f714-5d2a-43c6-9503-346ece02d186',
 	ICoreWebView2HttpRequestHeaders: 'e86cac0e-5523-465c-b536-8fb9fc8c8c60',
 	ICoreWebView2HttpResponseHeaders: '03c5ff5a-9b45-4a88-881c-89a9f328619c',
 	ICoreWebView2WebResourceRequest: '97055cd4-512c-4264-8b5f-e3f446cea6a5',
@@ -780,6 +782,14 @@ const COOKIE_METHODS = [
 	'get_IsSecure',
 	'put_IsSecure',
 	'get_IsSession',
+] as const;
+
+const COOKIE_LIST_METHODS = [
+	'QueryInterface',
+	'AddRef',
+	'Release',
+	'get_Count',
+	'GetValueAtIndex',
 ] as const;
 
 const HTTP_REQUEST_HEADERS_METHODS = [
@@ -1444,6 +1454,16 @@ export class WebView2Engine {
 	private readonly defaultUserDataFolder: string;
 	private hostAdapter?: WebView2HostAdapter;
 	private invokeGuestStdcall?: (funcAddr: number, args: number[]) => number;
+	private invokeGuestStdcallSync?: (funcAddr: number, args: number[]) => number;
+	private asyncComCallbacksEnabled = false;
+	private onComCallbackQueued?: () => void;
+	private readonly pendingComCallbacks: Array<{
+		handlerPtr: number;
+		invokeAddr: number;
+		releaseAddr: number;
+		args: number[];
+		releaseAfter: boolean;
+	}> = [];
 	private readonly readStreamBytesFn?: (streamPtr: number, mem: GuestMemory) => Uint8Array | null;
 	private readonly getWindowBounds?: (hwnd: number) => WebView2Rect | null;
 
@@ -1463,6 +1483,7 @@ export class WebView2Engine {
 	private readonly profiles = new Map<number, WebView2ProfileState>();
 	private readonly cookieManagers = new Map<number, WebView2CookieManagerState>();
 	private readonly cookies = new Map<number, WebView2CookieState>();
+	private readonly cookieLists = new Map<number, { addr: number; refCount: number; cookieAddrs: number[] }>();
 	private readonly requestHeaders = new Map<number, WebView2HeadersState>();
 	private readonly responseHeaders = new Map<number, WebView2HeadersState>();
 	private readonly resourceRequests = new Map<number, WebView2ResourceRequestState>();
@@ -1602,6 +1623,37 @@ export class WebView2Engine {
 		this.invokeGuestStdcall = invoker;
 	}
 
+	enableAsyncComCallbacks(options: {
+		onQueued?: () => void;
+		invokeSync?: (funcAddr: number, args: number[]) => number;
+	} = {}): void {
+		this.asyncComCallbacksEnabled = true;
+		this.onComCallbackQueued = options.onQueued;
+		this.invokeGuestStdcallSync = options.invokeSync;
+	}
+
+	hasPendingComCallbacks(): boolean {
+		return this.pendingComCallbacks.length > 0;
+	}
+
+	async drainPendingComCallbacks(
+		invokeAsync: (funcAddr: number, args: number[]) => Promise<number>,
+		maxPerDrain = 16,
+	): Promise<number> {
+		let count = 0;
+		while (this.pendingComCallbacks.length > 0 && count < maxPerDrain) {
+			const item = this.pendingComCallbacks.shift()!;
+			count++;
+			if (item.invokeAddr !== 0) {
+				await invokeAsync(item.invokeAddr, item.args);
+			}
+			if (item.releaseAfter && item.releaseAddr !== 0 && item.handlerPtr !== 0) {
+				await invokeAsync(item.releaseAddr, [item.handlerPtr]);
+			}
+		}
+		return count;
+	}
+
 	registerStreamBytes(streamPtr: number, data: Uint8Array): void {
 		this.streamPayloads.set(streamPtr >>> 0, new Uint8Array(data));
 	}
@@ -1663,15 +1715,60 @@ export class WebView2Engine {
 		return obj >>> 0;
 	}
 
+	private addRefComHandler(mem: GuestMemory, handlerPtr: number): void {
+		const h = handlerPtr >>> 0;
+		if (h === 0 || !this.invokeGuestStdcallSync) return;
+		const vtable = mem.readU32(h);
+		if (vtable === 0) return;
+		const addRefAddr = mem.readU32((vtable + 4) >>> 0);
+		if (addRefAddr !== 0) {
+			this.invokeGuestStdcallSync(addRefAddr, [h]);
+		}
+	}
+
+	private queueReleaseComHandler(mem: GuestMemory, handlerPtr: number): void {
+		const h = handlerPtr >>> 0;
+		if (h === 0 || !this.asyncComCallbacksEnabled) return;
+		const vtable = mem.readU32(h);
+		if (vtable === 0) return;
+		const releaseAddr = mem.readU32((vtable + 8) >>> 0);
+		if (releaseAddr === 0) return;
+		this.pendingComCallbacks.push({
+			handlerPtr: h,
+			invokeAddr: 0,
+			releaseAddr,
+			args: [],
+			releaseAfter: true,
+		});
+		this.onComCallbackQueued?.();
+	}
+
 	private invokeComCallback(mem: GuestMemory, handlerPtr: number, args: number[]): number {
 		const h = handlerPtr >>> 0;
-		if (h === 0 || !this.invokeGuestStdcall) return S_OK;
+		if (h === 0) return S_OK;
 		const vtable = mem.readU32(h);
 		if (vtable === 0) return E_POINTER;
 		// COM callback interfaces put Invoke at vtable slot 3 (after IUnknown)
 		const invokeAddr = mem.readU32((vtable + 12) >>> 0);
 		if (invokeAddr === 0) return E_POINTER;
-		return this.invokeGuestStdcall(invokeAddr, [h, ...args]) >>> 0;
+		if (this.invokeGuestStdcall) {
+			return this.invokeGuestStdcall(invokeAddr, [h, ...args]) >>> 0;
+		}
+		if (this.asyncComCallbacksEnabled) {
+			// Hold a reference across the async hop because WRL callers Release()
+			// immediately after passing the handler to CreateCoreWebView2* / GetCookies.
+			this.addRefComHandler(mem, h);
+			const releaseAddr = mem.readU32((vtable + 8) >>> 0);
+			this.pendingComCallbacks.push({
+				handlerPtr: h,
+				invokeAddr,
+				releaseAddr,
+				args: [h, ...args],
+				releaseAfter: true,
+			});
+			this.onComCallbackQueued?.();
+		}
+		return S_OK;
 	}
 
 	private addEventHandler(
@@ -1686,6 +1783,9 @@ export class WebView2Engine {
 		if (!map) {
 			map = new Map<bigint, number>();
 			events.set(eventName, map);
+		}
+		if (this.asyncComCallbacksEnabled && !this.invokeGuestStdcall) {
+			this.addRefComHandler(mem, handlerPtr);
 		}
 		const token = this.nextToken++;
 		map.set(token, handlerPtr >>> 0);
@@ -1702,7 +1802,14 @@ export class WebView2Engine {
 		tokenHi: number,
 	): number {
 		const token = BigInt(tokenLo >>> 0) | (BigInt(tokenHi >>> 0) << 32n);
-		events.get(eventName)?.delete(token);
+		const map = events.get(eventName);
+		const existing = map?.get(token);
+		if (existing !== undefined) {
+			map?.delete(token);
+			if (this.asyncComCallbacksEnabled && !this.invokeGuestStdcall && this.lastMem) {
+				this.queueReleaseComHandler(this.lastMem, existing);
+			}
+		}
 		return S_OK;
 	}
 
@@ -2020,10 +2127,7 @@ export class WebView2Engine {
 		this.lastMem = mem;
 		const wv = this.webviews.get(webviewAddr >>> 0);
 		if (!wv) return { cancelled: false, navigationId: 0n };
-		if (isExternalUriScheme(uri)) {
-			this.dispatchLaunchingExternalUriScheme(wv.addr, mem, uri, wv.source, isUserInitiated);
-			return { cancelled: true, navigationId: 0n, externalScheme: true };
-		}
+		const external = isExternalUriScheme(uri);
 		const navigationId = this.nextNavigationId++;
 		const reqHeaders = this.createHeadersObject(mem, false);
 		const startArgsAddr = this.allocComObject(
@@ -2043,6 +2147,15 @@ export class WebView2Engine {
 		};
 		this.navStartingArgs.set(startArgsAddr, startState);
 		this.fireEvent(mem, wv.events, 'NavigationStarting', wv.addr, startArgsAddr);
+
+		if (external) {
+			if (!startState.cancel) {
+				this.dispatchLaunchingExternalUriScheme(wv.addr, mem, uri, wv.source, isUserInitiated);
+			}
+			wv.pendingNavigationId = 0n;
+			wv.pendingNavigationUri = null;
+			return { cancelled: true, navigationId: 0n, externalScheme: true };
+		}
 
 		if (startState.cancel) {
 			wv.pendingNavigationId = 0n;
@@ -2336,6 +2449,8 @@ export class WebView2Engine {
 				return this.dispatchCookieManager(method, cpu, mem, readArg, returnStdcall);
 			case 'ICoreWebView2Cookie':
 				return this.dispatchCookie(method, cpu, mem, readArg, returnStdcall);
+			case 'ICoreWebView2CookieList':
+				return this.dispatchCookieList(method, cpu, mem, readArg, returnStdcall);
 			case 'ICoreWebView2HttpRequestHeaders':
 				return this.dispatchHttpRequestHeaders(method, cpu, mem, readArg, returnStdcall);
 			case 'ICoreWebView2HttpResponseHeaders':
@@ -4046,8 +4161,27 @@ export class WebView2Engine {
 				return true;
 			}
 			case 'GetCookies': {
+				const uriPtr = readArg(cpu, 1);
 				const handlerPtr = readArg(cpu, 2);
-				if (handlerPtr !== 0) this.invokeComCallback(mem, handlerPtr, [S_OK, 0]);
+				const uri = uriPtr !== 0 ? mem.readWString(uriPtr) : '';
+				let host = '';
+				if (uri) {
+					try {
+						host = new URL(uri).hostname.toLowerCase();
+					} catch {
+						host = '';
+					}
+				}
+				const matched: number[] = [];
+				for (const c of cm.cookies.values()) {
+					const cd = c.domain.replace(/^\./, '').toLowerCase();
+					if (!host || !cd || host === cd || host.endsWith(`.${cd}`)) {
+						matched.push(c.addr);
+					}
+				}
+				const listAddr = this.allocComObject(mem, 'ICoreWebView2CookieList', COOKIE_LIST_METHODS);
+				this.cookieLists.set(listAddr, { addr: listAddr, refCount: 1, cookieAddrs: matched });
+				if (handlerPtr !== 0) this.invokeComCallback(mem, handlerPtr, [S_OK, listAddr]);
 				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
@@ -4086,6 +4220,56 @@ export class WebView2Engine {
 			case 'DeleteAllCookies': {
 				cm.cookies.clear();
 				returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	private dispatchCookieList(
+		method: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		const self = readArg(cpu, 0) >>> 0;
+		const list = this.cookieLists.get(self);
+		const iidSet = new Set([IID_IUNKNOWN, WEBVIEW2_IIDS.ICoreWebView2CookieList]);
+		if (this.handleIUnknown(method, list, iidSet, cpu, mem, readArg, returnStdcall)) return true;
+		if (!list) {
+			returnStdcall(cpu, E_POINTER, 2);
+			return true;
+		}
+		switch (method) {
+			case 'get_Count': {
+				const outPtr = readArg(cpu, 1);
+				if (outPtr === 0) {
+					returnStdcall(cpu, E_POINTER, 2);
+					return true;
+				}
+				mem.writeU32(outPtr, list.cookieAddrs.length >>> 0);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'GetValueAtIndex': {
+				const idx = readArg(cpu, 1) >>> 0;
+				const outPtr = readArg(cpu, 2);
+				if (outPtr === 0) {
+					returnStdcall(cpu, E_POINTER, 3);
+					return true;
+				}
+				if (idx >= list.cookieAddrs.length) {
+					mem.writeU32(outPtr, 0);
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const cookieAddr = list.cookieAddrs[idx];
+				const c = this.cookies.get(cookieAddr);
+				if (c) c.refCount++;
+				mem.writeU32(outPtr, cookieAddr >>> 0);
+				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
 			default:
@@ -5366,12 +5550,22 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 
 	function injectIntoContentWindow(rec: IframeSurfaceRecord): void {
 		const win = rec.iframe?.contentWindow as (Window & { eval?: (s: string) => unknown }) | null | undefined;
-		if (!win || typeof win.eval !== 'function') return;
+		if (!win) return;
 		try {
+			if (typeof win.eval !== 'function') return;
 			const bootstrap = buildChromeWebViewBootstrap(rec.controllerId, rec.documentScripts, rec.resourceSwaps);
 			win.eval(bootstrap);
 		} catch {
-			// Cross-origin frame cannot be directly eval'd; srcdoc / Stomp SW handles injection.
+			// Cross-origin or opaque-origin frame throws SecurityError when reading win.eval;
+			// srcdoc / Stomp SW handles injection instead.
+		}
+	}
+
+	function syncHostContainer(rec: IframeSurfaceRecord): void {
+		if (!rec.iframe) return;
+		const nextContainer = options.getHostContainer(rec.hwnd);
+		if (nextContainer && rec.iframe.parentElement !== nextContainer) {
+			nextContainer.appendChild(rec.iframe);
 		}
 	}
 
@@ -5511,6 +5705,7 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 		updateBounds(controllerId: number, bounds: WebView2Rect, zoomFactor: number): void {
 			const rec = surfaces.get(controllerId);
 			if (!rec) return;
+			syncHostContainer(rec);
 			rec.bounds = { ...bounds };
 			rec.zoomFactor = zoomFactor;
 			applyGeometry(rec);
@@ -5519,6 +5714,7 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 		setVisible(controllerId: number, visible: boolean): void {
 			const rec = surfaces.get(controllerId);
 			if (!rec) return;
+			syncHostContainer(rec);
 			rec.visible = visible;
 			applyGeometry(rec);
 		},
@@ -5700,6 +5896,12 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 
 		getSurfaceIframe(controllerId: number): HTMLIFrameElement | null {
 			return surfaces.get(controllerId)?.iframe ?? null;
+		},
+
+		syncContainers(): void {
+			for (const rec of surfaces.values()) {
+				syncHostContainer(rec);
+			}
 		},
 
 		close(controllerId: number): void {

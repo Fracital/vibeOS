@@ -329,6 +329,9 @@ export interface ManagedThread {
 	handleClosed?: boolean;
 	savedContext?: CooperativeCpuContext;
 	contextInitialized?: boolean;
+	// Wall-clock timestamp (performance.now()) until which a cooperative thread
+	// that yielded on an unsignaled wait can remain parked unless woken by a signal.
+	waitBlockedUntilMs?: number;
 }
 
 interface ManagedEvent {
@@ -814,15 +817,61 @@ export class Win32ThreadManager {
 		}
 	}
 
-	getRunnableCooperativeThreads(excludeTid?: number): ManagedThread[] {
+	markCooperativeWaitBlocked(tid: number, delayMs: number, nowMs = performance.now()): void {
+		const thread = this.threadsByTid.get(tid >>> 0);
+		if (!thread) return;
+		const clamped = Math.max(0, Math.min(delayMs, 100));
+		thread.waitBlockedUntilMs = clamped > 0 ? nowMs + clamped : 0;
+	}
+
+	wakeCooperativeThreads(tid?: number): void {
+		if (tid !== undefined) {
+			const thread = this.threadsByTid.get(tid >>> 0);
+			if (thread) thread.waitBlockedUntilMs = 0;
+			return;
+		}
+		for (const t of this.threadsByHandle.values()) {
+			t.waitBlockedUntilMs = 0;
+		}
+	}
+
+	getRunnableCooperativeThreads(excludeTid?: number, nowMs?: number): ManagedThread[] {
 		return [...this.threadsByHandle.values()].filter(
 			(t) =>
 				!t.workerBacked &&
 				!t.suspended &&
 				!t.terminated &&
 				!t.running &&
-				t.tid !== excludeTid,
+				t.tid !== excludeTid &&
+				(nowMs === undefined || !t.waitBlockedUntilMs || t.waitBlockedUntilMs <= nowMs),
 		);
+	}
+
+	// Returns -1 if any cooperative thread is immediately runnable, a non-negative
+	// delay in ms if all cooperative threads are wait-blocked, or Infinity if none exist.
+	getNextCooperativeWakeDelayMs(
+		excludeTid?: number,
+		ignoreThread?: ManagedThread | null,
+		nowMs = performance.now(),
+	): number {
+		let minDelay = Number.POSITIVE_INFINITY;
+		for (const t of this.threadsByHandle.values()) {
+			if (
+				t.workerBacked ||
+				t.suspended ||
+				t.terminated ||
+				t.running ||
+				t.tid === excludeTid ||
+				(ignoreThread && t === ignoreThread)
+			) {
+				continue;
+			}
+			const until = t.waitBlockedUntilMs ?? 0;
+			if (until <= nowMs) return -1;
+			const rem = until - nowMs;
+			if (rem < minDelay) minDelay = rem;
+		}
+		return minDelay;
 	}
 
 	exitThread(tid: number, exitCode: number): void {
@@ -870,6 +919,7 @@ export class Win32ThreadManager {
 		if (!obj || obj.kind !== 'event') return false;
 		this.futexStore(obj.futexSlot, 1);
 		this.futexNotify(obj.futexSlot, obj.manualReset ? 0x7fff_ffff : 1);
+		this.wakeCooperativeThreads();
 		return true;
 	}
 
@@ -922,6 +972,7 @@ export class Win32ThreadManager {
 		obj.count += delta;
 		this.futexStore(obj.futexSlot, 1);
 		this.futexNotify(obj.futexSlot, delta);
+		this.wakeCooperativeThreads();
 		return { ok: true, previousCount };
 	}
 
@@ -967,6 +1018,7 @@ export class Win32ThreadManager {
 		obj.ownerTid = 0;
 		this.futexStore(obj.futexSlot, 0);
 		this.futexNotify(obj.futexSlot, 1);
+		this.wakeCooperativeThreads();
 		return true;
 	}
 

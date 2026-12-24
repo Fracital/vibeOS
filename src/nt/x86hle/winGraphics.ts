@@ -25,6 +25,7 @@ import {
 	wasmRasterizeLineScreen,
 	wasmRasterizeTriangleScreen,
 } from './winGraphicsWasm';
+import { WebGL2OpenGLBridge } from './webgl2Bridge';
 
 export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
@@ -791,6 +792,7 @@ interface GlContext {
 	vertexPtr: { size: number; type: number; stride: number; ptr: number };
 	colorPtr: { size: number; type: number; stride: number; ptr: number };
 	texCoordPtr: { size: number; type: number; stride: number; ptr: number };
+	webgl2?: WebGL2OpenGLBridge;
 }
 
 // ---------------------------------------------------------------------------
@@ -2369,9 +2371,42 @@ export class Win32GraphicsEngine {
 			vertexPtr: { size: 4, type: GL_FLOAT, stride: 0, ptr: 0 },
 			colorPtr: { size: 4, type: GL_FLOAT, stride: 0, ptr: 0 },
 			texCoordPtr: { size: 2, type: GL_FLOAT, stride: 0, ptr: 0 },
+			webgl2: WebGL2OpenGLBridge.tryCreate(w, h) ?? undefined,
 		};
 		this.glContexts.set(handle, ctx);
 		return ctx;
+	}
+
+	hasGlContextForDc(hdc: number): boolean {
+		if (hdc === 0) return false;
+		if (this.currentGlHandle !== 0 && this.currentGlDc === hdc) return true;
+		for (const ctx of this.glContexts.values()) {
+			if (ctx.hdc === hdc) return true;
+		}
+		return false;
+	}
+
+	getWebGL2Stats(): {
+		active: boolean;
+		width: number;
+		height: number;
+		drawCallCount: number;
+		swapCount: number;
+		shaderCompileCount: number;
+		shaderCompileErrors: string[];
+	} | null {
+		const ctx = this.glContexts.get(this.currentGlHandle);
+		const bridge = ctx?.webgl2;
+		if (!bridge) return null;
+		return {
+			active: true,
+			width: bridge.width,
+			height: bridge.height,
+			drawCallCount: bridge.drawCallCount,
+			swapCount: bridge.swapCount,
+			shaderCompileCount: bridge.shaderCompileCount,
+			shaderCompileErrors: [...bridge.shaderCompileErrors],
+		};
 	}
 
 	private getOrCreateActiveGlContext(): GlContext {
@@ -2655,6 +2690,14 @@ export class Win32GraphicsEngine {
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
+		if (fn.startsWith('gl')) {
+			const activeCtx = this.glContexts.get(this.currentGlHandle);
+			if (activeCtx?.webgl2) {
+				if (activeCtx.webgl2.dispatch(fn, cpu, mem, readArg, returnStdcall)) {
+					return true;
+				}
+			}
+		}
 		switch (fn) {
 			case 'wglCreateContext': {
 				const hdc = readArg(cpu, 0);
@@ -2843,13 +2886,29 @@ export class Win32GraphicsEngine {
 			case 'SwapBuffers': {
 				const hdc = readArg(cpu, 0);
 				const ctx = this.getOrCreateActiveGlContext();
-				this.emitPresent({
-					rgba: ctx.rgba,
-					width: ctx.width,
-					height: ctx.height,
-					hwnd: hdc || ctx.hdc,
-					api: 'opengl',
-				});
+				const targetDc = hdc || ctx.hdc;
+				if (ctx.webgl2) {
+					const winSize = this.getWindowSize?.(targetDc);
+					if (winSize && winSize.width > 0 && winSize.height > 0) {
+						ctx.webgl2.resize(winSize.width, winSize.height);
+					}
+					const frame = ctx.webgl2.presentToRgba();
+					this.emitPresent({
+						rgba: frame.rgba,
+						width: frame.width,
+						height: frame.height,
+						hwnd: targetDc,
+						api: 'opengl',
+					});
+				} else {
+					this.emitPresent({
+						rgba: ctx.rgba,
+						width: ctx.width,
+						height: ctx.height,
+						hwnd: targetDc,
+						api: 'opengl',
+					});
+				}
 				returnStdcall(cpu, 1, 1);
 				return true;
 			}

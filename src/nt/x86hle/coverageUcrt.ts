@@ -18,7 +18,6 @@ for (const [from, to] of [
 	['_wcstod_l', 'wcstod'],
 	['_isctype_l', '_isctype'],
 	['fgetwc', 'getwc'],
-	['__std_terminate', 'terminate'],
 ] as const) {
 	defForward(UCRT, from, MSVCRT, to);
 }
