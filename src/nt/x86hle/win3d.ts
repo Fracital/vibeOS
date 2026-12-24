@@ -306,18 +306,32 @@ export class Win3dEngine {
 	private readonly eglSurfaces = new Map<number, EglSurfaceState>();
 	private readonly eglContexts = new Map<number, EglContextState>();
 	private readonly eglDefaultConfig = 0x5100_00f0;
-	// Per-thread EGL current context/surface state keyed by guest TID so threaded QSG render loops
-	// (QSG_RENDER_LOOP=threaded) cannot clobber QSGRenderThread's current context from the GUI thread.
+	// Per-thread EGL current context/surface/error state keyed by guest TID so threaded QSG render
+	// loops (QSG_RENDER_LOOP=threaded) cannot clobber QSGRenderThread's state from the GUI thread.
 	private readonly eglThreadStates = new Map<
 		number,
-		{ display: number; drawSurface: number; readSurface: number; context: number; api: number }
+		{ display: number; drawSurface: number; readSurface: number; context: number; api: number; lastError: number }
 	>();
 	private readonly getCurrentTid?: () => number;
-	private getEglThreadState(): { display: number; drawSurface: number; readSurface: number; context: number; api: number } {
+	private getEglThreadState(): {
+		display: number;
+		drawSurface: number;
+		readSurface: number;
+		context: number;
+		api: number;
+		lastError: number;
+	} {
 		const tid = this.getCurrentTid?.() ?? 0;
 		let st = this.eglThreadStates.get(tid);
 		if (!st) {
-			st = { display: 0, drawSurface: 0, readSurface: 0, context: 0, api: EGL_OPENGL_ES_API };
+			st = {
+				display: 0,
+				drawSurface: 0,
+				readSurface: 0,
+				context: 0,
+				api: EGL_OPENGL_ES_API,
+				lastError: EGL_SUCCESS,
+			};
 			this.eglThreadStates.set(tid, st);
 		}
 		return st;
@@ -332,7 +346,8 @@ export class Win3dEngine {
 	private set eglCurrentContext(v: number) { this.getEglThreadState().context = v; }
 	private get eglCurrentApi(): number { return this.getEglThreadState().api; }
 	private set eglCurrentApi(v: number) { this.getEglThreadState().api = v; }
-	private eglLastError = EGL_SUCCESS;
+	private get eglLastError(): number { return this.getEglThreadState().lastError; }
+	private set eglLastError(v: number) { this.getEglThreadState().lastError = v; }
 	private eglLastRecordedError = EGL_SUCCESS;
 	private eglInitializeCount = 0;
 	private eglChooseConfigCount = 0;
