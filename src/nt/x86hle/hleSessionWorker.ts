@@ -40,6 +40,7 @@ import {
 } from './robloxViewportBridge';
 import {
 	buildStudioMimePayload,
+	hasRobloxBinaryMagic,
 	mapCanvasPointerToQogre,
 	ToolboxDragController,
 	translateKeyEvent,
@@ -50,9 +51,10 @@ import {
 	type DomWheelEventLike,
 	type StudioAssetKind,
 } from './robloxToolboxDnd';
+import type { Win32MessageBoxEvent } from './win32Hle';
 
-const scope = self as unknown as {
-	postMessage(msg: HleSessionToPage, transfer?: Transferable[]): void;
+const scope = (typeof self !== 'undefined' ? self : globalThis) as unknown as {
+	postMessage?: (msg: HleSessionToPage, transfer?: Transferable[]) => void;
 	onmessage: ((ev: MessageEvent<HleSessionToWorker>) => void) | null;
 };
 
@@ -63,7 +65,7 @@ function rpc<T>(op: HleSessionRpcOp, args: unknown[], transfer: Transferable[] =
 	const id = nextRpcId++;
 	return new Promise<T>((resolve, reject) => {
 		pendingRpc.set(id, { resolve: resolve as (v: unknown) => void, reject });
-		scope.postMessage({ type: 'rpc', id, op, args }, transfer);
+		scope.postMessage?.({ type: 'rpc', id, op, args }, transfer);
 	});
 }
 
@@ -116,7 +118,7 @@ let processes: LiveWin32ProcessInfo[] = [];
 const systemProvider: LiberNtSystemProvider = {
 	listProcesses: () => processes,
 	terminateProcess: (pid) => {
-		scope.postMessage({ type: 'terminate-process', pid });
+		scope.postMessage?.({ type: 'terminate-process', pid });
 		return true;
 	},
 };
@@ -141,7 +143,7 @@ function createWorkerWebView2HostBridge(): {
 	const pendingExec = new Map<number, (resultJson: string) => void>();
 
 	const postWv2 = (payload: Record<string, unknown>): void => {
-		scope.postMessage({ type: 'webview2', ...payload } as unknown as HleSessionToPage);
+		scope.postMessage?.({ type: 'webview2', ...payload } as unknown as HleSessionToPage);
 	};
 
 	const adapter: WebView2HostAdapter = {
@@ -276,7 +278,7 @@ interface WorkerRobloxStudioBridge {
 
 function createWorkerRobloxStudioBridge(): WorkerRobloxStudioBridge {
 	const viewport = new RobloxViewportBridge({
-		fetchImpl: remoteFetch as Parameters<typeof RobloxViewportBridge>[0] extends { fetchImpl?: infer F } ? F : never,
+		fetchImpl: remoteFetch as ConstructorParameters<typeof RobloxViewportBridge>[0] extends { fetchImpl?: infer F } ? F : never,
 	});
 	const dragController = new ToolboxDragController();
 
@@ -360,6 +362,339 @@ function createWorkerRobloxStudioBridge(): WorkerRobloxStudioBridge {
 }
 
 let robloxStudioBridge: WorkerRobloxStudioBridge | null = null;
+let pendingLaunchPlace: { placeId: string; title: string } | null = null;
+let disposeStudioWindowListeners: (() => void) | null = null;
+
+export interface UserActivationNavigatorLike {
+	readonly userActivation?: { readonly isActive?: boolean } | null;
+}
+
+export interface VibeStudioLaunchPlacePayload {
+	placeId?: string | number;
+	title?: string;
+}
+
+export interface VibeStudioDropPlaceDetail {
+	name?: string;
+	file?: { name?: string; arrayBuffer?: () => Promise<ArrayBuffer> };
+	bytes?: ArrayBuffer | Uint8Array | ArrayBufferView;
+}
+
+export interface VibeStudioShortcutDetail {
+	code?: string;
+	ctrl?: boolean;
+	shift?: boolean;
+	alt?: boolean;
+}
+
+export interface StudioWindowLike {
+	__vibeStudioLaunchPlace?: VibeStudioLaunchPlacePayload | null;
+	__vibeStudioDroppedPlace?: VibeStudioDropPlaceDetail | null;
+	__vibeStudioOpenPlace?: ((placeId: string) => void) | null;
+	addEventListener?: (type: string, listener: (ev: Event) => void) => void;
+	removeEventListener?: (type: string, listener: (ev: Event) => void) => void;
+	dispatchEvent?: (ev: Event) => boolean;
+}
+
+export function emitHostToast(
+	summary: string,
+	body: string,
+	postFn: (msg: HleSessionToPage) => void = post,
+	targetWindow: StudioWindowLike | undefined = typeof window !== 'undefined' ? (window as unknown as StudioWindowLike) : undefined,
+): void {
+	const detail = {
+		summary,
+		body,
+		appName: 'Roblox Studio',
+		urgency: 'normal' as const,
+	};
+	// Use vibeOS's existing desktop notification bus (src/dom/notificationCenter.ts)
+	// when running on a window context.
+	if (
+		targetWindow &&
+		typeof targetWindow.dispatchEvent === 'function' &&
+		typeof CustomEvent === 'function'
+	) {
+		try {
+			targetWindow.dispatchEvent(new CustomEvent('vibeos:notify', { detail }));
+		} catch {
+			// Ignore dispatch errors in restricted contexts.
+		}
+	}
+	// Also post over the worker channel so page hosts can forward to notifyDesktop
+	// when this module runs inside a dedicated Web Worker.
+	try {
+		postFn({ type: 'toast', ...detail } as unknown as HleSessionToPage);
+	} catch {
+		// Ignore when no worker postMessage port is attached.
+	}
+}
+
+export async function dispatchWorkerMessageBox(
+	event: Win32MessageBoxEvent,
+	rpcCall: <T>(op: HleSessionRpcOp, args: unknown[]) => Promise<T>,
+	postFallback: (msg: HleSessionToPage) => void,
+): Promise<number> {
+	try {
+		const buttonId = await rpcCall<number | undefined>('message-box' as HleSessionRpcOp, [event]);
+		if (typeof buttonId === 'number' && Number.isFinite(buttonId) && buttonId > 0) {
+			return buttonId;
+		}
+		return 1;
+	} catch {
+		postFallback({ type: 'message-box', event });
+		return 1;
+	}
+}
+
+export async function guardedFilePickerRpc<T>(
+	op: 'file-dialog' | 'browse-folder',
+	req: unknown,
+	rpcCall: <R>(op: HleSessionRpcOp, args: unknown[]) => Promise<R>,
+	options?: {
+		navigator?: UserActivationNavigatorLike | null;
+		postToast?: (summary: string, body: string) => void;
+	},
+): Promise<T | null> {
+	const nav =
+		options && 'navigator' in options
+			? options.navigator
+			: (globalThis.navigator as UserActivationNavigatorLike | undefined);
+	if (nav && nav.userActivation && nav.userActivation.isActive !== true) {
+		const summary = op === 'browse-folder' ? 'Folder picker blocked' : 'File picker blocked';
+		const body = 'Click inside the Studio window before opening a file dialog.';
+		if (options?.postToast) {
+			options.postToast(summary, body);
+		} else {
+			emitHostToast(summary, body);
+		}
+		return null;
+	}
+	return rpcCall<T | null>(op, [req]);
+}
+
+export function mapDomCodeToWin32Vk(code: string | undefined): number {
+	if (!code || typeof code !== 'string') return 0;
+	if (code.length === 4 && code.startsWith('Key')) {
+		const ch = code.charCodeAt(3);
+		if (ch >= 0x41 && ch <= 0x5a) return ch;
+	}
+	if (code.length === 6 && code.startsWith('Digit')) {
+		const ch = code.charCodeAt(5);
+		if (ch >= 0x30 && ch <= 0x39) return ch;
+	}
+	if (code.startsWith('F')) {
+		const num = Number(code.slice(1));
+		if (Number.isInteger(num) && num >= 1 && num <= 12) {
+			return 0x6f + num;
+		}
+	}
+	return 0;
+}
+
+function sanitizeDroppedPlaceFilename(rawName: string | undefined): string {
+	const base = (rawName ?? '').replace(/^.*[\\/]/, '').trim();
+	const cleaned = base.replace(/[^A-Za-z0-9._-]/g, '_');
+	if (!cleaned) return 'dropped.rbxl';
+	if (/\.(rbxl|rbxlx)$/i.test(cleaned)) return cleaned;
+	return `${cleaned}.rbxl`;
+}
+
+async function extractDroppedPlaceBytes(detail: VibeStudioDropPlaceDetail): Promise<Uint8Array | null> {
+	const raw = detail.bytes;
+	if (raw instanceof Uint8Array) return raw.byteLength > 0 ? raw : null;
+	if (raw instanceof ArrayBuffer) return raw.byteLength > 0 ? new Uint8Array(raw) : null;
+	if (ArrayBuffer.isView(raw)) {
+		return raw.byteLength > 0
+			? new Uint8Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+			: null;
+	}
+	if (detail.file && typeof detail.file.arrayBuffer === 'function') {
+		try {
+			const buf = await detail.file.arrayBuffer();
+			return buf.byteLength > 0 ? new Uint8Array(buf) : null;
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+export function normalizeLaunchPlacePayload(
+	args: unknown[],
+): { placeId: string; title: string } | null {
+	const first = args[0];
+	let rawPlaceId: unknown;
+	let rawTitle: unknown;
+	if (first && typeof first === 'object') {
+		const obj = first as VibeStudioLaunchPlacePayload;
+		rawPlaceId = obj.placeId;
+		rawTitle = obj.title;
+	} else {
+		rawPlaceId = first;
+		rawTitle = args[1];
+	}
+	const placeId = rawPlaceId !== undefined && rawPlaceId !== null ? String(rawPlaceId).trim() : '';
+	if (!placeId) return null;
+	const title = rawTitle !== undefined && rawTitle !== null ? String(rawTitle).trim() : '';
+	return { placeId, title };
+}
+
+export function handleStudioLaunchPlace(
+	args: unknown[],
+	postFn: (msg: HleSessionToPage) => void = post,
+): { placeId: string; title: string } | null {
+	const normalized = normalizeLaunchPlacePayload(args);
+	if (!normalized) return null;
+	pendingLaunchPlace = normalized;
+	postFn({
+		type: 'studio-launch-place',
+		placeId: normalized.placeId,
+		title: normalized.title,
+	} as unknown as HleSessionToPage);
+	return normalized;
+}
+
+export async function handleStudioDropPlace(
+	rawDetail: unknown,
+	ctx: {
+		kernel: Pick<X86HleKernel, 'kernel'> | null;
+		bridge: Pick<WorkerRobloxStudioBridge, 'viewport' | 'dragController'> | null;
+		postFn?: (msg: HleSessionToPage) => void;
+	},
+): Promise<{ name: string; guestPath: string; byteLength: number } | null> {
+	if (!rawDetail || typeof rawDetail !== 'object') return null;
+	const detail = (
+		'detail' in (rawDetail as Record<string, unknown>) &&
+		(rawDetail as { detail?: unknown }).detail &&
+		typeof (rawDetail as { detail?: unknown }).detail === 'object'
+			? (rawDetail as { detail: VibeStudioDropPlaceDetail }).detail
+			: rawDetail
+	) as VibeStudioDropPlaceDetail;
+	const bytes = await extractDroppedPlaceBytes(detail);
+	if (!bytes) return null;
+	const safeName = sanitizeDroppedPlaceFilename(detail.name ?? detail.file?.name);
+	const guestDir = 'C:\\Users\\user\\Documents\\DroppedPlaces';
+	const guestPath = `${guestDir}\\${safeName}`;
+
+	if (ctx.kernel) {
+		try {
+			const posixDir = ctx.kernel.kernel.objectManager.windowsToPosix(guestDir);
+			const posixPath = ctx.kernel.kernel.objectManager.windowsToPosix(guestPath);
+			await ctx.kernel.kernel.fs.mkdir(posixDir, { recursive: true });
+			await ctx.kernel.kernel.fs.writeFileBytes(posixPath, bytes);
+		} catch {
+			// Continue to bridge notification even if guest FS staging fails.
+		}
+	}
+
+	if (ctx.bridge) {
+		if (hasRobloxBinaryMagic(bytes)) {
+			try {
+				const payload = buildStudioMimePayload(bytes, 'rbxl');
+				const mapped = mapCanvasPointerToQogre(
+					{ x: 0, y: 0 },
+					{ left: 0, top: 0, width: 1024, height: 640 },
+					{ width: 1024, height: 640 },
+					1,
+				);
+				if (ctx.bridge.dragController.getState() === 'dragging') {
+					ctx.bridge.dragController.cancelDrag('replaced');
+				}
+				ctx.bridge.dragController.beginDrag(payload, mapped);
+				ctx.bridge.dragController.commitDrop(mapped);
+			} catch {
+				// Non-fatal if drag controller rejects the payload.
+			}
+		}
+		void ctx.bridge.viewport.sendSnapshot(bytes).catch(() => {});
+	}
+
+	const postFn = ctx.postFn ?? post;
+	postFn({
+		type: 'studio-drop-place',
+		name: safeName,
+		guestPath,
+		byteLength: bytes.byteLength,
+	} as unknown as HleSessionToPage);
+	return { name: safeName, guestPath, byteLength: bytes.byteLength };
+}
+
+export function resolveShortcutTargetHwnd(
+	k: Pick<X86HleKernel, 'win32'>,
+): number {
+	const wins = k.win32.getAllWindows();
+	const topVisible = wins.find((w) => w.visible && w.parentHwnd === 0);
+	if (topVisible) return topVisible.hwnd;
+	const anyVisible = wins.find((w) => w.visible);
+	return anyVisible ? anyVisible.hwnd : 0;
+}
+
+export function handleStudioShortcut(
+	rawDetail: unknown,
+	k: Pick<X86HleKernel, 'win32' | 'injectKeyEvent'>,
+): boolean {
+	if (!rawDetail || typeof rawDetail !== 'object') return false;
+	const detail = rawDetail as VibeStudioShortcutDetail;
+	const vk = mapDomCodeToWin32Vk(detail.code);
+	if (!vk) return false;
+	const hwnd = resolveShortcutTargetHwnd(k);
+	const ctrl = Boolean(detail.ctrl);
+	const shift = Boolean(detail.shift);
+	const alt = Boolean(detail.alt);
+	const altBit = alt ? 0x20000000 : 0;
+	const upFlags = 0xc0000001 | altBit;
+
+	if (ctrl) k.injectKeyEvent(hwnd, 'down', 0x11, 1);
+	if (shift) k.injectKeyEvent(hwnd, 'down', 0x10, 1);
+	if (alt) k.injectKeyEvent(hwnd, 'down', 0x12, 0x20000001);
+	k.injectKeyEvent(hwnd, 'down', vk, 1 | altBit);
+	k.injectKeyEvent(hwnd, 'up', vk, upFlags);
+	if (alt) k.injectKeyEvent(hwnd, 'up', 0x12, 0xe0000001);
+	if (shift) k.injectKeyEvent(hwnd, 'up', 0x10, 0xc0000001);
+	if (ctrl) k.injectKeyEvent(hwnd, 'up', 0x11, 0xc0000001);
+	return true;
+}
+
+export function attachStudioWindowListeners(
+	targetWindow: StudioWindowLike,
+	dispatch: (method: '__vibeStudioLaunchPlace' | 'vibestudio:drop-place' | 'vibestudio:shortcut', args: unknown[]) => void,
+): () => void {
+	const onDropPlace = (ev: Event): void => {
+		const detail = (ev as CustomEvent<VibeStudioDropPlaceDetail | undefined>).detail;
+		if (detail) dispatch('vibestudio:drop-place', [detail]);
+	};
+	const onShortcut = (ev: Event): void => {
+		const detail = (ev as CustomEvent<VibeStudioShortcutDetail | undefined>).detail;
+		if (detail) dispatch('vibestudio:shortcut', [detail]);
+	};
+
+	targetWindow.addEventListener?.('vibestudio:drop-place', onDropPlace);
+	targetWindow.addEventListener?.('vibestudio:shortcut', onShortcut);
+
+	// Consume window.__vibeStudioLaunchPlace if /studio populated it before boot.
+	if (targetWindow.__vibeStudioLaunchPlace?.placeId) {
+		dispatch('__vibeStudioLaunchPlace', [targetWindow.__vibeStudioLaunchPlace]);
+	}
+	if (typeof targetWindow.__vibeStudioOpenPlace !== 'function') {
+		targetWindow.__vibeStudioOpenPlace = (placeId: string): void => {
+			dispatch('__vibeStudioLaunchPlace', [
+				{
+					placeId,
+					title: targetWindow.__vibeStudioLaunchPlace?.title ?? '',
+				},
+			]);
+		};
+	}
+	if (targetWindow.__vibeStudioDroppedPlace) {
+		dispatch('vibestudio:drop-place', [targetWindow.__vibeStudioDroppedPlace]);
+	}
+
+	return () => {
+		targetWindow.removeEventListener?.('vibestudio:drop-place', onDropPlace);
+		targetWindow.removeEventListener?.('vibestudio:shortcut', onShortcut);
+	};
+}
 
 function postFramebufferIfChanged(hwnd: number, width: number, height: number, rgba: Uint8ClampedArray): void {
 	if (width <= 0 || height <= 0 || rgba.length === 0) return;
@@ -395,7 +730,7 @@ function enqueueCoalescedEarly(msg: HleSessionHostInput): void {
 }
 
 function post(msg: HleSessionToPage, transfer?: Transferable[]): void {
-	scope.postMessage(msg, transfer);
+	scope.postMessage?.(msg, transfer);
 }
 
 function applyHostInput(k: X86HleKernel, msg: HleSessionHostInput): void {
@@ -408,6 +743,22 @@ function applyHostInput(k: X86HleKernel, msg: HleSessionHostInput): void {
 		case 'win32-call': {
 			if (msg.method === '__webview2Event') {
 				wv2Bridge.handleHostEvent(msg.args);
+				return;
+			}
+			if (msg.method === '__vibeStudioLaunchPlace') {
+				handleStudioLaunchPlace(msg.args, post);
+				return;
+			}
+			if (msg.method === 'vibestudio:drop-place') {
+				void handleStudioDropPlace(msg.args[0], {
+					kernel: k,
+					bridge: robloxStudioBridge,
+					postFn: post,
+				});
+				return;
+			}
+			if (msg.method === 'vibestudio:shortcut') {
+				handleStudioShortcut(msg.args[0], k);
 				return;
 			}
 			if (robloxStudioBridge?.handleCall(msg.method, msg.args)) {
@@ -492,17 +843,14 @@ async function boot(init: HleSessionInit): Promise<void> {
 			onFramebufferUpdate: (hwnd, width, height, rgba) => {
 				postFramebufferIfChanged(hwnd, width, height, rgba);
 			},
-			onMessageBox: (event) => {
-				post({ type: 'message-box', event });
-				return 1;
-			},
+			onMessageBox: async (event) => dispatchWorkerMessageBox(event, rpc, post),
 			onOpenHelp: (req) => post({ type: 'open-help', req }),
-			onFileDialog: (req) => rpc<string | null>('file-dialog', [req]),
+			onFileDialog: (req) => guardedFilePickerRpc<string>('file-dialog', req, rpc),
 			onFontDialog: (req) => rpc('font-dialog', [req]),
 			onColorDialog: (req) => rpc<number | null>('color-dialog', [req]),
 			onShellExecute: (req) => rpc<boolean>('shell-execute', [req]),
 			onRunFileDialog: (req) => rpc<string | null>('run-dialog', [req]),
-			onBrowseFolder: (req) => rpc<string | null>('browse-folder', [req]),
+			onBrowseFolder: (req) => guardedFilePickerRpc<string>('browse-folder', req, rpc),
 			onAudioPcm: (packet) => {
 				const copy = packet.pcm.slice(0);
 				post({ type: 'audio', sampleRate: packet.sampleRate, channels: packet.channels, format: packet.format, pcm: copy }, [copy]);
@@ -537,6 +885,28 @@ async function boot(init: HleSessionInit): Promise<void> {
 		}
 	}
 	for (const msg of early.splice(0)) applyHostInput(k, msg);
+	if (typeof window !== 'undefined') {
+		disposeStudioWindowListeners?.();
+		disposeStudioWindowListeners = attachStudioWindowListeners(
+			window as unknown as StudioWindowLike,
+			(method, args) => {
+				const hostMsg: HleSessionHostInput = {
+					type: 'win32-call',
+					method,
+					args: args as Array<number | string | boolean>,
+				};
+				if (hle) applyHostInput(hle, hostMsg);
+				else enqueueCoalescedEarly(hostMsg);
+			},
+		);
+	}
+	if (pendingLaunchPlace) {
+		post({
+			type: 'studio-launch-place',
+			placeId: pendingLaunchPlace.placeId,
+			title: pendingLaunchPlace.title,
+		} as unknown as HleSessionToPage);
+	}
 	loop = k.stepLoop({
 		maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
 		maxWallMs: init.maxWallMs || bootConfig.maxWallMs,
@@ -585,6 +955,9 @@ scope.onmessage = (ev) => {
 			loop?.stop();
 			loop = null;
 			hle = null;
+			disposeStudioWindowListeners?.();
+			disposeStudioWindowListeners = null;
+			pendingLaunchPlace = null;
 			robloxStudioBridge?.dispose();
 			robloxStudioBridge = null;
 			wv2Bridge.reset();
