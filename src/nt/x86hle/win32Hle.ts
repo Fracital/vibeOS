@@ -5209,16 +5209,19 @@ export class Win32HleSubsystem {
 		return this.suppressedPaintCount;
 	}
 
-	private hasLiveEglWindowSurface(hwnd: number): boolean {
+	// Returns true if hwnd has ever created or presented an EGL window surface.
+	// Keeps the EGL-preservation guard engaged even after the guest calls
+	// eglDestroySurface (for example during a QSG basic render loop hide/show
+	// transition), so a subsequent WM_ERASEBKGND or empty EndPaint never wipes
+	// the last presented EGL framebuffer with flat COLOR_BTNFACE (#f0f0f0).
+	private hasPresentedEglWindowSurface(hwnd: number): boolean {
 		const win3d = this.libernt?.win3d;
 		if (!win3d) return false;
 		const h = hwnd >>> 0;
 		const stats = win3d.getEglStats();
-		if (stats.eglCreateWindowSurfaceCount <= stats.eglDestroySurfaceCount) {
-			return false;
-		}
 		return (
 			stats.eglCreateWindowSurfaceHwnds.includes(h) ||
+			stats.eglSwapBuffersHwnds.includes(h) ||
 			win3d.getWindowFramebuffer(h)?.api === 'egl'
 		);
 	}
@@ -5230,14 +5233,14 @@ export class Win32HleSubsystem {
 			this.hwndDomBridge?.recordSkippedFramebufferEmit(win.hwnd);
 			return;
 		}
-		// Do not clobber a live EGL-presented window with a flat GDI flush (for example
+		// Do not clobber an EGL-presented window with a flat GDI flush (for example
 		// an empty BeginPaint/EndPaint or WM_ERASEBKGND cycle) when no real GDI draw call
-		// has painted into this window since the last EGL present. If uncertain, prefer
-		// the EGL present so presented Qt Quick frames stay visible.
+		// has painted into this window since the last EGL present, even if the guest
+		// destroyed the EGL surface afterward.
 		if (
 			win.lastFramebufferSource === 'present' &&
 			!win.gdiDrewSincePresent &&
-			this.hasLiveEglWindowSurface(win.hwnd)
+			this.hasPresentedEglWindowSurface(win.hwnd)
 		) {
 			win.dirty = false;
 			win.surface.dirty = false;
@@ -20314,10 +20317,11 @@ export class Win32HleSubsystem {
 					win &&
 					win.lastFramebufferSource === 'present' &&
 					!win.gdiDrewSincePresent &&
-					this.hasLiveEglWindowSurface(hwnd)
+					this.hasPresentedEglWindowSurface(hwnd)
 				) {
-					// Preserve the live EGL-presented pixels instead of filling with the flat
-					// class background brush (#f0f0f0) on a post-present WM_ERASEBKGND.
+					// Preserve the EGL-presented pixels instead of filling with the flat
+					// class background brush (#f0f0f0) on a post-present WM_ERASEBKGND,
+					// even after eglDestroySurface.
 					ret = 1;
 				} else {
 					const cls = win ? this.windowClasses.get(win.className.toLowerCase()) : undefined;

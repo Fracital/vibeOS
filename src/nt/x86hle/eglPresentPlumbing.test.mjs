@@ -1137,3 +1137,66 @@ test('main thread INFINITE wait still parks when all cooperative workers are INF
 	assert.ok(kernel.win32.waitHandleCount >= 1);
 	assert.equal(kernel.cpu.eip >>> 0, wfsoExThunk >>> 0, 'EIP must remain at thunk instead of returning spurious WAIT_TIMEOUT');
 });
+
+test('EGL-presented pixels remain protected against WM_ERASEBKGND and empty EndPaint even after guest calls eglDestroySurface', async () => {
+	const ntKernel = new NtKernel();
+	const updates = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onFramebufferUpdate: (hwnd, width, height, rgba) => {
+				updates.push({ hwnd, width, height, firstPixel: Array.from(rgba.slice(0, 4)) });
+			},
+		},
+	});
+
+	const hwnd = await createChildQtWindow(kernel, 16, 12);
+	const EGL_TRUE = 1;
+	const GL_COLOR_BUFFER_BIT = 0x0000_4000;
+	const dpy = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglGetDisplay', [0]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglInitialize', [dpy, 0, 0]), EGL_TRUE);
+	const cfgOut = kernel.mem.heapAlloc(4, true);
+	const numCfg = kernel.mem.heapAlloc(4, true);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglChooseConfig', [dpy, 0, cfgOut, 1, numCfg]), EGL_TRUE);
+	const cfg = kernel.mem.readU32(cfgOut);
+	const surf = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, hwnd, 0]);
+	const ctx = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglCreateContext', [dpy, cfg, 0, 0]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_TRUE);
+
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClearColor', [
+		f32Bits(40 / 255),
+		f32Bits(180 / 255),
+		f32Bits(220 / 255),
+		f32Bits(1),
+	]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_TRUE);
+
+	// Guest destroys the EGL window surface (eglDestroySurfaceCount === eglCreateWindowSurfaceCount === 1).
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglDestroySurface', [dpy, surf]), EGL_TRUE);
+	const stats = kernel.win32.libernt.win3d.getEglStats();
+	assert.equal(stats.eglCreateWindowSurfaceCount, 1);
+	assert.equal(stats.eglDestroySurfaceCount, 1);
+
+	const updatesAfterDestroy = updates.length;
+	const win = kernel.win32.getWindow(hwnd);
+	assert.ok(win);
+
+	// Post-destroy WM_ERASEBKGND + empty BeginPaint/EndPaint must NOT wipe presented pixels to #f0f0f0.
+	const hdc = await callWin32Api(kernel, 'user32.dll', 'GetDC', [hwnd]);
+	await callWin32Api(kernel, 'user32.dll', 'DefWindowProcW', [hwnd, 0x0014 /* WM_ERASEBKGND */, hdc, 0]);
+	win.dirty = true;
+	win.surface.dirty = true;
+	const psPtr = kernel.mem.heapAlloc(64, true);
+	await callWin32Api(kernel, 'user32.dll', 'BeginPaint', [hwnd, psPtr]);
+	await callWin32Api(kernel, 'user32.dll', 'EndPaint', [hwnd, psPtr]);
+	await callWin32Api(kernel, 'user32.dll', 'ReleaseDC', [hwnd, hdc]);
+
+	assert.equal(updates.length, updatesAfterDestroy, 'post-destroy empty GDI flush must not overwrite presented frame');
+	assert.equal(win.lastFramebufferSource, 'present');
+	const fb = kernel.getWindowFramebuffer(hwnd);
+	assert.ok(fb);
+	assert.deepEqual(Array.from(fb.rgba.slice(0, 4)), [40, 180, 220, 255]);
+});
