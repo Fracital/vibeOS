@@ -257,6 +257,7 @@ export interface HleSnapshotHeader {
 		commandLineStr: string;
 		mainModuleBase: number;
 		mainModulePath: string;
+		winNetIpToHost?: Array<[number, string]>;
 		nextHwnd: number;
 		nextMenu: number;
 		nextAccel: number;
@@ -1364,6 +1365,7 @@ export function saveX86HleSnapshot(
 			commandLineStr: win32Int.commandLineStr,
 			mainModuleBase: win32Int.mainModuleBase >>> 0,
 			mainModulePath: win32Int.mainModulePath,
+			winNetIpToHost: kernel.win32.net.exportSyntheticDnsMap(),
 			nextHwnd: win32Int.nextHwnd >>> 0,
 			nextMenu: win32Int.nextMenu >>> 0,
 			nextAccel: win32Int.nextAccel >>> 0,
@@ -1933,6 +1935,9 @@ function restorePostMemoryState(
 	win32Int.commandLineStr = w.commandLineStr;
 	win32Int.mainModuleBase = w.mainModuleBase >>> 0;
 	win32Int.mainModulePath = w.mainModulePath;
+	if (w.winNetIpToHost && w.winNetIpToHost.length > 0) {
+		kernel.win32.net.importSyntheticDnsMap(w.winNetIpToHost);
+	}
 	if (w.mainModulePath) {
 		const kernelCwdRef = kernel as unknown as {
 			mountedCwdWin: string | null;
