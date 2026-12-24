@@ -1109,3 +1109,61 @@ test('Auto-reset event: SetEvent wakes exactly one waiter and consumes the signa
 	);
 	kernel.dispose();
 });
+
+test('runGuestTimers yields to browser macrotasks every 16ms and enforces wall-clock cap without starving concurrent timers', async () => {
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\guest-timers-yield.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+	});
+
+	const hNever = kernel.threads.createEvent(true, false, null);
+	// Simulate a periodic guest timer that always advances 1ms and burns ~5ms of CPU per poll,
+	// reproducing the post-login 0x70218 wait that previously starved Chrome's macrotask queue.
+	kernel.threads.setTimerHooks({
+		advance(maxMs) {
+			return Math.min(1, maxMs);
+		},
+		poll() {
+			const end = performance.now() + 5;
+			while (performance.now() < end) {
+				// busy work simulating cooperative guest execution
+			}
+		},
+	});
+
+	const macrotaskTicks = [];
+	const t0 = performance.now();
+	const timerId = setInterval(() => {
+		macrotaskTicks.push(Math.round(performance.now() - t0));
+	}, 20);
+
+	const warnLines = [];
+	const origWarn = console.warn;
+	console.warn = (...args) => warnLines.push(args.map(String).join(' '));
+	let res;
+	try {
+		// 250ms timeout -> wall-clock cap is 250ms; without macrotask yields, 250 rounds * 5ms = 1250ms
+		// synchronous freeze with 0 macrotaskTicks firing during the wait.
+		res = await kernel.threads.waitForSingleObject(hNever, 250, kernel.threads.mainTid);
+	} finally {
+		console.warn = origWarn;
+		clearInterval(timerId);
+	}
+	const elapsedMs = Math.round(performance.now() - t0);
+
+	assert.equal(res, 0x0000_0102, 'never-signaled event must return WAIT_TIMEOUT');
+	assert.ok(elapsedMs <= 400, `runGuestTimers wall-clock cap must bound wait near 250ms (got ${elapsedMs}ms)`);
+	assert.ok(macrotaskTicks.length >= 3, `concurrent macrotasks must fire during runGuestTimers (got ${macrotaskTicks.length})`);
+	const diag = warnLines.find((l) => l.includes('[runGuestTimers]'));
+	assert.ok(diag, 'runGuestTimers diagnostic line must be emitted for waits >= 50ms');
+	const yieldsMatch = diag.match(/yields=(\d+)/);
+	assert.ok(yieldsMatch && Number(yieldsMatch[1]) > 0, `expected yields > 0 in ${diag}`);
+	console.log(`[runGuestTimers-test] elapsedMs=${elapsedMs} macrotaskTicks=${macrotaskTicks.length} diag="${diag}"`);
+	kernel.dispose();
+});

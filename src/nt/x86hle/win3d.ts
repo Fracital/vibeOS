@@ -1048,6 +1048,9 @@ export class Win3dEngine {
 				const width = Math.max(1, winSize?.width ?? this.defaultWidth);
 				const height = Math.max(1, winSize?.height ?? this.defaultHeight);
 				const handle = this.allocHandle();
+				console.warn(
+					`[egl-surf] create handle=0x${handle.toString(16)} hwnd=0x${hwnd.toString(16)} winSize=${winSize ? `${winSize.width}x${winSize.height}` : 'null'} surfSize=${width}x${height} tid=0x${(this.getCurrentTid?.() ?? 0).toString(16)}`,
+				);
 				this.eglSurfaces.set(handle, {
 					handle,
 					display: dpyHandle,
@@ -1203,6 +1206,11 @@ export class Win3dEngine {
 				if (this.webgl2Backend?.isReady) {
 					const frame = this.webgl2Backend.swapBuffers(surf.width, surf.height);
 					if (frame) {
+						if (this.eglSwapBuffersCount <= 10) {
+							console.warn(
+								`[egl-swap #${this.eglSwapBuffersCount}] handle=0x${surf.handle.toString(16)} hwnd=0x${surf.hwnd.toString(16)} size=${frame.width}x${frame.height} draws=${this.webgl2Backend.totalDraws} tid=0x${(this.getCurrentTid?.() ?? 0).toString(16)}`,
+							);
+						}
 						this.emitPresent({
 							api: 'egl',
 							hwnd: surf.hwnd,

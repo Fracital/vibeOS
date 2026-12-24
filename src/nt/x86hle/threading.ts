@@ -510,31 +510,58 @@ export class Win32ThreadManager {
 		const startMs = performance.now();
 		let lastYieldMs = startMs;
 		const maxWallMs = timeoutMs === INFINITE ? 15_000 : Math.max(50, Math.min(timeoutMs, 15_000));
-		// bounded so a periodic timer that never wakes the waiter cannot spin forever
-		for (let round = 0; round < 10_000 && left > 0; round++) {
-			const now = performance.now();
-			if (now - startMs >= maxWallMs) return false;
-			if (now - lastYieldMs >= 16) {
-				await new Promise<void>((resolve) => setTimeout(resolve, 0));
-				lastYieldMs = performance.now();
-				if (acquire()) return true;
-			}
-			const step = hooks.advance(left);
-			if (step <= 0) return false;
-			left -= step;
-			hooks.poll();
-			if (acquire()) return true;
-			for (const t of this.getRunnableCooperativeThreads(callerTid, performance.now())) {
-				await this.runThreadCooperative(t, signalled);
-				if (acquire()) return true;
-				if (performance.now() - lastYieldMs >= 16) {
+		let rounds = 0;
+		let yields = 0;
+		let result = false;
+		try {
+			// bounded so a periodic timer that never wakes the waiter cannot spin forever
+			for (let round = 0; round < 10_000 && left > 0; round++) {
+				rounds = round + 1;
+				const now = performance.now();
+				if (now - startMs >= maxWallMs) return false;
+				if (now - lastYieldMs >= 16) {
+					yields++;
 					await new Promise<void>((resolve) => setTimeout(resolve, 0));
 					lastYieldMs = performance.now();
-					if (acquire()) return true;
+					if (acquire()) {
+						result = true;
+						return true;
+					}
+				}
+				const step = hooks.advance(left);
+				if (step <= 0) return false;
+				left -= step;
+				hooks.poll();
+				if (acquire()) {
+					result = true;
+					return true;
+				}
+				for (const t of this.getRunnableCooperativeThreads(callerTid, performance.now())) {
+					await this.runThreadCooperative(t, signalled);
+					if (acquire()) {
+						result = true;
+						return true;
+					}
+					if (performance.now() - lastYieldMs >= 16) {
+						yields++;
+						await new Promise<void>((resolve) => setTimeout(resolve, 0));
+						lastYieldMs = performance.now();
+						if (acquire()) {
+							result = true;
+							return true;
+						}
+					}
 				}
 			}
+			return false;
+		} finally {
+			const wallMs = Math.round(performance.now() - startMs);
+			if (wallMs >= 50 || yields > 0) {
+				console.warn(
+					`[runGuestTimers] tid=0x${(callerTid >>> 0).toString(16)} rounds=${rounds} wallMs=${wallMs} yields=${yields} acquired=${result} capMs=${maxWallMs}`,
+				);
+			}
 		}
-		return false;
 	}
 
 	private allocHandle(): number {

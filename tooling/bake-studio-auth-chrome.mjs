@@ -241,10 +241,11 @@ async function main() {
 		await cdp.send('Runtime.enable');
 		await cdp.send('Network.enable');
 		await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+const BASE_URL = (process.env.BAKE_BASE_URL || 'https://roblox.in.net').replace(/\/+$/, '');
 		await cdp.send('Fetch.enable', {
 			patterns: [
-				{ urlPattern: 'https://roblox.in.net/vibestudio-runtime/*', requestStage: 'Request' },
-				{ urlPattern: 'https://roblox.in.net/roblox-studio/menu-snapshot/*', requestStage: 'Request' },
+				{ urlPattern: `${BASE_URL}/vibestudio-runtime/*`, requestStage: 'Request' },
+				{ urlPattern: `${BASE_URL}/roblox-studio/menu-snapshot/*`, requestStage: 'Request' },
 			],
 		});
 
@@ -374,7 +375,7 @@ async function main() {
 			throw new Error(`Invalid --stage=${stageArg}; expected final or intermediate`);
 		}
 		const qsgParam = qsgLoopArg ? `&qsg_render_loop=${encodeURIComponent(qsgLoopArg)}` : '';
-		const url = `https://roblox.in.net/studiowin?snapshot=${snapArg}${qsgParam}&t=${Date.now()}`;
+		const url = `${BASE_URL}/studiowin?snapshot=${snapArg}${qsgParam}&t=${Date.now()}`;
 		console.log(`[chrome-bake] navigating to ${url} (stage=${stageArg}${qsgLoopArg ? ` qsgRenderLoop=${qsgLoopArg}` : ''}${noExportArg ? ' noExport=true' : ''})`);
 		await cdp.send('Page.navigate', { url });
 
