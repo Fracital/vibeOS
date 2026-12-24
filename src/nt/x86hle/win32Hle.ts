@@ -2612,6 +2612,15 @@ export class Win32HleSubsystem {
 				if (this.inCooperativeThread) this.yieldCooperativeThread = true;
 				else this.yieldMainThread = true;
 			},
+			onCondSignal: () => {
+				const hadBlocked =
+					!this.inCooperativeThread &&
+					this.threads.hasWaitBlockedCooperativeThread(this.threads.getCurrentTid());
+				this.threads.wakeCooperativeThreads();
+				if (hadBlocked) {
+					this.yieldMainThread = true;
+				}
+			},
 			onThrowCxxException: (cpu, typeNames, message, source) =>
 				this.tryThrowSyntheticCxxException(cpu, typeNames, message, source),
 			onCondWait: async (timeoutMs) => {
@@ -10236,8 +10245,16 @@ export class Win32HleSubsystem {
 
 			case 'OpenMutexA':
 			case 'OpenMutexW': {
-				this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
-				this.returnStdcall(cpu, 0, 3);
+				// HANDLE OpenMutexW(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCWSTR lpName)
+				const lpName = this.readArg(cpu, 2);
+				const name = lpName !== 0 ? this.readStr(lpName, fn === 'OpenMutexW') : '';
+				const h = name ? this.threads.openMutex(name) : 0;
+				if (h === 0) {
+					this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+				} else {
+					this.mem.setLastError(0);
+				}
+				this.returnStdcall(cpu, h, 3);
 				return;
 			}
 
@@ -10972,6 +10989,17 @@ export class Win32HleSubsystem {
 				}
 				this.audio.advanceVirtualTime(adv);
 				this.returnStdcall(cpu, 0, 2);
+				if (this.inCooperativeThread) {
+					if (dwMs > 0) {
+						this.threads.markCooperativeWaitBlocked(this.threads.getCurrentTid(), Math.min(dwMs, 100));
+					}
+					this.yieldCooperativeThread = true;
+					return;
+				}
+				if (dwMs === 0) {
+					this.yieldMainThread = true;
+					return;
+				}
 				if (
 					dwMs > 0 &&
 					this.interactiveMode &&
@@ -11035,6 +11063,17 @@ export class Win32HleSubsystem {
 				}
 				this.audio.advanceVirtualTime(adv);
 				this.returnStdcall(cpu, 0, 1);
+				if (this.inCooperativeThread) {
+					if (dwMs > 0) {
+						this.threads.markCooperativeWaitBlocked(this.threads.getCurrentTid(), Math.min(dwMs, 100));
+					}
+					this.yieldCooperativeThread = true;
+					return;
+				}
+				if (dwMs === 0) {
+					this.yieldMainThread = true;
+					return;
+				}
 				// Yield the current frame when an interactive GUI app sleeps so
 				// PeekMessage + Sleep loops do not burn 100% of the frame budget.
 				if (
@@ -11450,8 +11489,16 @@ export class Win32HleSubsystem {
 
 			case 'OpenEventA':
 			case 'OpenEventW': {
-				this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
-				this.returnStdcall(cpu, 0, 3);
+				// HANDLE OpenEventW(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCWSTR lpName)
+				const lpName = this.readArg(cpu, 2);
+				const name = lpName !== 0 ? this.readStr(lpName, fn === 'OpenEventW') : '';
+				const h = name ? this.threads.openEvent(name) : 0;
+				if (h === 0) {
+					this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+				} else {
+					this.mem.setLastError(0);
+				}
+				this.returnStdcall(cpu, h, 3);
 				return;
 			}
 
@@ -11529,6 +11576,9 @@ export class Win32HleSubsystem {
 				const hSem = this.readArg(cpu, 0) >>> 0;
 				const lReleaseCount = this.readArg(cpu, 1) | 0;
 				const lpPrev = this.readArg(cpu, 2);
+				const hadWaiter =
+					!this.inCooperativeThread &&
+					this.threads.hasCooperativeWaiterForHandle(hSem, this.threads.getCurrentTid());
 				const res = this.threads.releaseSemaphore(hSem, lReleaseCount);
 				if (!res.ok) {
 					this.mem.setLastError(298); // ERROR_TOO_MANY_POSTS
@@ -11536,6 +11586,9 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (lpPrev !== 0) this.mem.writeU32(lpPrev, res.previousCount >>> 0);
+				if (hadWaiter) {
+					this.yieldMainThread = true;
+				}
 				this.mem.setLastError(0);
 				this.returnStdcall(cpu, 1, 3);
 				return;
@@ -11639,6 +11692,17 @@ export class Win32HleSubsystem {
 
 			case 'WakeConditionVariable':
 			case 'WakeAllConditionVariable': {
+				const ptr = this.readArg(cpu, 0) >>> 0;
+				if (ptr !== 0) {
+					this.mem.writeU32(ptr, (this.mem.readU32(ptr) + 1) >>> 0);
+				}
+				const hadBlocked =
+					!this.inCooperativeThread &&
+					this.threads.hasWaitBlockedCooperativeThread(this.threads.getCurrentTid());
+				this.threads.wakeCooperativeThreads();
+				if (hadBlocked) {
+					this.yieldMainThread = true;
+				}
 				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
@@ -11729,7 +11793,13 @@ export class Win32HleSubsystem {
 
 			case 'SetEvent': {
 				const hEvent = this.readArg(cpu, 0);
+				const hadWaiter =
+					!this.inCooperativeThread &&
+					this.threads.hasCooperativeWaiterForHandle(hEvent, this.threads.getCurrentTid());
 				const ok = this.threads.setEvent(hEvent);
+				if (ok && hadWaiter) {
+					this.yieldMainThread = true;
+				}
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
 				return;
 			}
@@ -11784,7 +11854,7 @@ export class Win32HleSubsystem {
 						}
 						// Yield cooperative thread back to caller with EIP still at WaitForSingleObject
 						// so the main thread can signal the event and resume us later.
-						this.threads.markCooperativeWaitBlocked(curTid, Math.min(dwMilliseconds, 100));
+						this.threads.markCooperativeWaitBlocked(curTid, Math.min(dwMilliseconds, 100), undefined, hHandle >>> 0);
 						this.yieldCooperativeThread = true;
 						return;
 					}
@@ -11862,6 +11932,42 @@ export class Win32HleSubsystem {
 						}
 					}
 					if (waitRes === 0x0000_0102) {
+						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
+						if (isNearInfinite && this.callbackDepth > 0) {
+							for (let round = 0; round < 64 && waitRes === 0x0000_0102 && !this.exited; round++) {
+								const nowMs = performance.now();
+								let coopRound = this.threads.getRunnableCooperativeThreads(curTid, nowMs);
+								if (coopRound.length === 0) {
+									const nextDelay = this.threads.getNextCooperativeWakeDelayMs(curTid, null, nowMs);
+									if (!Number.isFinite(nextDelay)) break;
+									if (nextDelay > 0) {
+										const advWait = Math.min(nextDelay, 16);
+										if (!this.net.hasActiveStreams()) {
+											this.virtualTimeOffsetMs += advWait;
+										}
+										this.audio.advanceVirtualTime(advWait);
+										coopRound = this.threads.getRunnableCooperativeThreads(curTid, nowMs + nextDelay);
+									}
+									if (coopRound.length === 0) break;
+								}
+								this.lastCoopWaitPumpMs = performance.now();
+								for (const ct of coopRound) {
+									await this.threads.runThreadCooperative(ct);
+									if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+										this.mainNetWaitDeadlines.delete(curTid);
+										this.net.runCompletionRoutines(cpu, (addr) => {
+											void this.dispatch(cpu, addr);
+										});
+										this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+										return;
+									}
+									waitRes = await this.threads.waitForSingleObject(hHandle, 0, curTid);
+									if (waitRes !== 0x0000_0102) break;
+								}
+							}
+						}
+					}
+					if (waitRes === 0x0000_0102) {
 						const adv = Math.min(dwMilliseconds, 16);
 						if (!this.net.hasActiveStreams()) {
 							this.virtualTimeOffsetMs += adv;
@@ -11884,13 +11990,15 @@ export class Win32HleSubsystem {
 						} else {
 							this.mainNetWaitDeadlines.delete(curTid);
 						}
+						const hasCoopThreads =
+							coop.length > 0 || Number.isFinite(this.threads.getNextCooperativeWakeDelayMs(curTid));
 						// Never return a spurious WAIT_TIMEOUT on an INFINITE/near-infinite main-thread wait,
 						// or a finite wait whose deadline has not elapsed while network streams are active.
 						if (
 							(isNearInfinite || keepWaitingFinite) &&
 							this.interactiveMode &&
 							this.callbackDepth === 0 &&
-							(coop.length > 0 || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread)
+							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread)
 						) {
 							this.waitHandleCount = Math.max(this.waitHandleCount, 1);
 							this.waitingForMessage = true;
@@ -11958,7 +12066,7 @@ export class Win32HleSubsystem {
 								return;
 							}
 						}
-						this.threads.markCooperativeWaitBlocked(tid, Math.min(dwMilliseconds, 100));
+						this.threads.markCooperativeWaitBlocked(tid, Math.min(dwMilliseconds, 100), undefined, handles);
 						this.yieldCooperativeThread = true;
 						return;
 					}
@@ -11999,6 +12107,42 @@ export class Win32HleSubsystem {
 						}
 					}
 					if (res === 0x0000_0102) {
+						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
+						if (isNearInfinite && this.callbackDepth > 0) {
+							for (let round = 0; round < 64 && res === 0x0000_0102 && !this.exited; round++) {
+								const nowMs = performance.now();
+								let coopRound = this.threads.getRunnableCooperativeThreads(tid, nowMs);
+								if (coopRound.length === 0) {
+									const nextDelay = this.threads.getNextCooperativeWakeDelayMs(tid, null, nowMs);
+									if (!Number.isFinite(nextDelay)) break;
+									if (nextDelay > 0) {
+										const advWait = Math.min(nextDelay, 16);
+										if (!this.net.hasActiveStreams()) {
+											this.virtualTimeOffsetMs += advWait;
+										}
+										this.audio.advanceVirtualTime(advWait);
+										coopRound = this.threads.getRunnableCooperativeThreads(tid, nowMs + nextDelay);
+									}
+									if (coopRound.length === 0) break;
+								}
+								this.lastCoopWaitPumpMs = performance.now();
+								for (const ct of coopRound) {
+									await this.threads.runThreadCooperative(ct);
+									if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+										this.mainNetWaitDeadlines.delete(tid);
+										this.net.runCompletionRoutines(cpu, (addr) => {
+											void this.dispatch(cpu, addr);
+										});
+										this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+										return;
+									}
+									res = await pollHandles();
+									if (res !== 0x0000_0102) break;
+								}
+							}
+						}
+					}
+					if (res === 0x0000_0102) {
 						const adv = Math.min(dwMilliseconds, 16);
 						if (!this.net.hasActiveStreams()) {
 							this.virtualTimeOffsetMs += adv;
@@ -12021,13 +12165,15 @@ export class Win32HleSubsystem {
 						} else {
 							this.mainNetWaitDeadlines.delete(tid);
 						}
+						const hasCoopThreads =
+							coop.length > 0 || Number.isFinite(this.threads.getNextCooperativeWakeDelayMs(tid));
 						// Never return a spurious WAIT_TIMEOUT on an INFINITE/near-infinite main-thread wait,
 						// or a finite wait whose deadline has not elapsed while network streams are active.
 						if (
 							(isNearInfinite || keepWaitingFinite) &&
 							this.interactiveMode &&
 							this.callbackDepth === 0 &&
-							(coop.length > 0 || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread)
+							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread)
 						) {
 							this.waitHandleCount = Math.max(this.waitHandleCount, nCount || 1);
 							this.waitingForMessage = true;

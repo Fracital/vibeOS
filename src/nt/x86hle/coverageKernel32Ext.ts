@@ -71,7 +71,9 @@ interface HostInternals {
 	virtualTimeOffsetMs?: number;
 	audio?: { advanceVirtualTime?: (ms: number) => void };
 	yieldCooperativeThread: boolean;
+	yieldMainThread?: boolean;
 	inCooperativeThread: boolean;
+	callbackDepth?: number;
 	exited: boolean;
 	exitCode: number;
 	conhost?: { width: number; bufferRows: number; chars: Uint16Array; attrs: Uint16Array };
@@ -2064,18 +2066,85 @@ def(K32, 'ReadFileEx', 5, (c) => fileIoEx(c, false));
 def(K32, 'WriteFileEx', 5, (c) => fileIoEx(c, true));
 
 // SleepConditionVariableCS(ConditionVariable, CriticalSection, dwMilliseconds)
-// Releases the CRITICAL_SECTION, yields cooperatively (spurious wakeups are
-// valid per Win32 contract), and reacquires the CRITICAL_SECTION before returning.
+// Releases the CRITICAL_SECTION, parks and yields cooperatively until
+// WakeConditionVariable / WakeAllConditionVariable bumps the CV sequence word
+// or dwMilliseconds expires, then reacquires the CRITICAL_SECTION.
+interface ParkedCvWait {
+	cv: number;
+	seq: number;
+	deadlineMs: number;
+}
+const parkedCvWaits = new WeakMap<CoverageHost, Map<number, ParkedCvWait>>();
+const getParkedCvMap = (host: CoverageHost): Map<number, ParkedCvWait> => {
+	let m = parkedCvWaits.get(host);
+	if (!m) {
+		m = new Map();
+		parkedCvWaits.set(host, m);
+	}
+	return m;
+};
+
 def(K32, 'SleepConditionVariableCS', 3, async (c) => {
-	const [cv, cs, ms] = [c.arg(0), c.arg(1), c.arg(2)];
+	const [cv, cs, ms] = [c.arg(0) >>> 0, c.arg(1) >>> 0, c.arg(2) >>> 0];
 	if (cv === 0 || cs === 0) return c.fail(ERROR_INVALID_PARAMETER);
-	await c.callHle('kernel32.dll', 'LeaveCriticalSection', [cs]);
 	if (ms === 0) {
+		await c.callHle('kernel32.dll', 'LeaveCriticalSection', [cs]);
 		await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
 		return c.fail(ERROR_TIMEOUT);
 	}
-	const yieldMs = ms === 0xffff_ffff ? 1 : Math.min(ms, 1);
-	await c.callHle('kernel32.dll', 'Sleep', [yieldMs]);
+	const h = hostOf(c);
+	const tm = h.threads;
+	const curTid = tm.getCurrentTid();
+	if (h.inCooperativeThread) {
+		const waits = getParkedCvMap(c.host);
+		const existing = waits.get(curTid);
+		const curSeq = c.mem.readU32(cv) >>> 0;
+		const nowClock = Date.now() + (h.virtualTimeOffsetMs ?? 0);
+		if (existing && existing.cv === cv) {
+			if (curSeq !== existing.seq) {
+				waits.delete(curTid);
+				await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
+				c.ok();
+				return;
+			}
+			if (ms < 0xffff_fffe && nowClock >= existing.deadlineMs) {
+				waits.delete(curTid);
+				await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
+				return c.fail(ERROR_TIMEOUT);
+			}
+			tm.markCooperativeWaitBlocked(curTid, Math.min(ms, 100));
+			yieldThread(c);
+			return;
+		}
+		await c.callHle('kernel32.dll', 'LeaveCriticalSection', [cs]);
+		waits.set(curTid, {
+			cv,
+			seq: curSeq,
+			deadlineMs: ms < 0xffff_fffe ? nowClock + ms : Number.POSITIVE_INFINITY,
+		});
+		tm.markCooperativeWaitBlocked(curTid, Math.min(ms, 100));
+		yieldThread(c);
+		return;
+	}
+	const seqBefore = c.mem.readU32(cv) >>> 0;
+	await c.callHle('kernel32.dll', 'LeaveCriticalSection', [cs]);
+	const maxRounds = ms >= 0xffff_fffe && (h.callbackDepth ?? 0) > 0 ? 64 : 1;
+	for (let round = 0; round < maxRounds && !h.exited; round++) {
+		const coop = tm.getRunnableCooperativeThreads(curTid, performance.now());
+		if (coop.length === 0) break;
+		for (const ct of coop) {
+			await tm.runThreadCooperative(ct, () => (c.mem.readU32(cv) >>> 0) !== seqBefore);
+			if ((c.mem.readU32(cv) >>> 0) !== seqBefore) break;
+		}
+		if ((c.mem.readU32(cv) >>> 0) !== seqBefore) break;
+	}
 	await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
+	if ((c.mem.readU32(cv) >>> 0) !== seqBefore) {
+		c.ok();
+		return;
+	}
+	const adv = Math.min(ms, 16);
+	advanceClock(c.host, adv);
+	h.yieldMainThread = true;
 	c.ok();
 });

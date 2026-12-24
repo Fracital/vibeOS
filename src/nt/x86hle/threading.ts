@@ -332,6 +332,9 @@ export interface ManagedThread {
 	// Wall-clock timestamp (performance.now()) until which a cooperative thread
 	// that yielded on an unsignaled wait can remain parked unless woken by a signal.
 	waitBlockedUntilMs?: number;
+	// Optional handle(s) the cooperative thread is currently wait-blocked on.
+	waitBlockedHandle?: number;
+	waitBlockedHandles?: number[];
 }
 
 interface ManagedEvent {
@@ -824,22 +827,70 @@ export class Win32ThreadManager {
 		}
 	}
 
-	markCooperativeWaitBlocked(tid: number, delayMs: number, nowMs = performance.now()): void {
+	markCooperativeWaitBlocked(
+		tid: number,
+		delayMs: number,
+		nowMs = performance.now(),
+		waitTarget?: number | readonly number[],
+	): void {
 		const thread = this.threadsByTid.get(tid >>> 0);
 		if (!thread) return;
 		const clamped = Math.max(0, Math.min(delayMs, 100));
 		thread.waitBlockedUntilMs = clamped > 0 ? nowMs + clamped : 0;
+		if (typeof waitTarget === 'number') {
+			thread.waitBlockedHandle = waitTarget >>> 0;
+			thread.waitBlockedHandles = undefined;
+		} else if (Array.isArray(waitTarget)) {
+			thread.waitBlockedHandle = undefined;
+			thread.waitBlockedHandles = waitTarget.map((h) => h >>> 0);
+		} else {
+			thread.waitBlockedHandle = undefined;
+			thread.waitBlockedHandles = undefined;
+		}
 	}
 
 	wakeCooperativeThreads(tid?: number): void {
 		if (tid !== undefined) {
 			const thread = this.threadsByTid.get(tid >>> 0);
-			if (thread) thread.waitBlockedUntilMs = 0;
+			if (thread) {
+				thread.waitBlockedUntilMs = 0;
+				thread.waitBlockedHandle = undefined;
+				thread.waitBlockedHandles = undefined;
+			}
 			return;
 		}
 		for (const t of this.threadsByHandle.values()) {
 			t.waitBlockedUntilMs = 0;
+			t.waitBlockedHandle = undefined;
+			t.waitBlockedHandles = undefined;
 		}
+	}
+
+	hasWaitBlockedCooperativeThread(excludeTid?: number, nowMs = performance.now()): boolean {
+		for (const t of this.threadsByHandle.values()) {
+			if (t.workerBacked || t.suspended || t.terminated || t.running || t.tid === excludeTid) {
+				continue;
+			}
+			if ((t.waitBlockedUntilMs ?? 0) > nowMs) return true;
+		}
+		return false;
+	}
+
+	hasCooperativeWaiterForHandle(handle: number, excludeTid?: number, nowMs = performance.now()): boolean {
+		const h = handle >>> 0;
+		for (const t of this.threadsByHandle.values()) {
+			if (t.workerBacked || t.suspended || t.terminated || t.running || t.tid === excludeTid) {
+				continue;
+			}
+			if ((t.waitBlockedUntilMs ?? 0) <= nowMs) continue;
+			if (t.waitBlockedHandle === h) return true;
+			if (t.waitBlockedHandles && t.waitBlockedHandles.includes(h)) return true;
+		}
+		return false;
+	}
+
+	getSyncObjectKind(handle: number): 'event' | 'semaphore' | 'mutex' | null {
+		return this.syncObjects.get(handle >>> 0)?.kind ?? null;
 	}
 
 	getRunnableCooperativeThreads(excludeTid?: number, nowMs?: number): ManagedThread[] {
@@ -919,6 +970,11 @@ export class Win32ThreadManager {
 			this.namedEvents.set(normName, handle);
 		}
 		return handle;
+	}
+
+	openEvent(name: string): number {
+		const normName = name.toLowerCase();
+		return this.namedEvents.get(normName) ?? 0;
 	}
 
 	setEvent(handle: number): boolean {
@@ -1009,6 +1065,18 @@ export class Win32ThreadManager {
 			this.namedMutexes.set(normName, handle);
 		}
 		return handle;
+	}
+
+	openMutex(name: string): number {
+		const normName = name.toLowerCase();
+		const h = this.namedMutexes.get(normName) ?? 0;
+		if (h !== 0) {
+			const obj = this.syncObjects.get(h);
+			if (obj && obj.kind === 'mutex') {
+				obj.refCount++;
+			}
+		}
+		return h;
 	}
 
 	releaseMutex(handle: number, callerTid = this.currentTid): boolean {
@@ -1180,9 +1248,22 @@ export class Win32ThreadManager {
 		};
 
 		if (tryAcquireMutex()) return WAIT_OBJECT_0;
+		if (this.cooperativeRunner) {
+			const anyRunning = [...this.threadsByHandle.values()].some((t) => t.running);
+			if (timeoutMs > 0 || !anyRunning) {
+				const pendingThreads = this.getRunnableCooperativeThreads(callerTid, performance.now());
+				for (const t of pendingThreads) {
+					await this.runThreadCooperative(t, () => obj.ownerTid === 0 || obj.ownerTid === callerTid);
+					if (tryAcquireMutex()) return WAIT_OBJECT_0;
+				}
+			}
+		}
 		if (timeoutMs === 0) return WAIT_TIMEOUT;
 		const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
-		if (!hasWorker) return WAIT_TIMEOUT;
+		if (!hasWorker) {
+			const signalled = (): boolean => obj.ownerTid === 0 || obj.ownerTid === callerTid;
+			return (await this.runGuestTimers(timeoutMs, callerTid, signalled, tryAcquireMutex)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+		}
 
 		const deadline = timeoutMs === INFINITE ? Date.now() + 1000 : Date.now() + timeoutMs;
 		while (true) {

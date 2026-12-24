@@ -1905,11 +1905,30 @@ export class X86HleKernel {
 			await this.flushPendingDllMains();
 		}
 		this.win32.waitingForConsoleInput = false;
+		this.win32.yieldMainThread = false;
+		const pumpCooperativeThreads = async (): Promise<void> => {
+			if (this.win32.exited || this.win32.inCooperativeThread) return;
+			const coopThreads = this.threads.getRunnableCooperativeThreads(
+				this.threads.getCurrentTid(),
+				performance.now(),
+			);
+			for (const ct of coopThreads) {
+				if (this.suspendedGuiThread?.thread === ct) continue;
+				await this.threads.runThreadCooperative(ct);
+			}
+		};
 		if (this.x64Cpu) {
 			const x64 = this.x64Cpu;
 			const cpuProxy = x64 as unknown as X86Cpu;
 			let steps = 0;
+			let nextCoopPump = 100_000;
 			while (!x64.halted && !this.win32.exited && !this.win32.waitingForConsoleInput && steps < maxSteps) {
+				if (this.win32.yieldMainThread || steps >= nextCoopPump) {
+					this.win32.yieldMainThread = false;
+					await pumpCooperativeThreads();
+					nextCoopPump = steps + 100_000;
+					if (x64.halted || this.win32.exited || this.win32.waitingForConsoleInput) break;
+				}
 				const curRip = x64.eip;
 				if (this.mem.isHleThunk(curRip)) {
 					steps++;
@@ -1958,12 +1977,19 @@ export class X86HleKernel {
 			return this.buildRunResult(steps);
 		}
 		await this.awaitInitialAot();
-		const onSyncHle = this.getSyncHleHook();
+		const onSyncHle = this.getSyncHleHook(() => this.win32.yieldMainThread);
 		let steps = 0;
 		// batch runs (console tools) have no frames to promote the JITs from
 		let nextTierCheck = this.jitTierPending ? 1_000_000 : Number.POSITIVE_INFINITY;
 		let nextDrain = this.backgroundJit ? 100_000 : Number.POSITIVE_INFINITY;
+		let nextCoopPump = 100_000;
 		while (!this.cpu.halted && !this.win32.exited && !this.win32.waitingForConsoleInput && steps < maxSteps) {
+			if (this.win32.yieldMainThread || steps >= nextCoopPump) {
+				this.win32.yieldMainThread = false;
+				await pumpCooperativeThreads();
+				nextCoopPump = steps + 100_000;
+				if (this.cpu.halted || this.win32.exited || this.win32.waitingForConsoleInput) break;
+			}
 			if (steps >= nextTierCheck) {
 				this.maybePromoteJit();
 				nextTierCheck = this.jitTierPending ? steps + 1_000_000 : Number.POSITIVE_INFINITY;
@@ -1980,15 +2006,19 @@ export class X86HleKernel {
 				}
 				continue;
 			}
+			const hasCoop = Number.isFinite(
+				this.threads.getNextCooperativeWakeDelayMs(this.threads.getCurrentTid()),
+			);
+			const burstBudget = hasCoop ? Math.min(maxSteps - steps, 100_000) : maxSteps - steps;
 			if (this.jit && !this.cpu.jit.aotCovers(this.cpu.eip >>> 0)) {
-				const burst = this.jit.tryExecuteBurst(this.cpu, maxSteps - steps, undefined, onSyncHle);
+				const burst = this.jit.tryExecuteBurst(this.cpu, burstBudget, undefined, onSyncHle);
 				if (burst > 0) {
 					steps += burst;
 					continue;
 				}
 			}
 			if (this.cpu.jitEnabled) {
-				const burst = this.cpu.stepBurst(maxSteps - steps, onSyncHle);
+				const burst = this.cpu.stepBurst(burstBudget, onSyncHle);
 				if (burst > 0) {
 					steps += burst;
 					continue;
@@ -2131,6 +2161,7 @@ export class X86HleKernel {
 				}
 			}
 
+			this.win32.yieldMainThread = false;
 			if (this.x64Cpu) {
 				const x64 = this.x64Cpu;
 				const cpuProxy = x64 as unknown as X86Cpu;
@@ -2139,6 +2170,7 @@ export class X86HleKernel {
 					!this.win32.exited &&
 					!this.win32.waitingForMessage &&
 					!this.win32.waitingForConsoleInput &&
+					!this.win32.yieldMainThread &&
 					steps < maxInstructions &&
 					x64.instructionCount - startInsns < maxInstructions
 				) {
@@ -2184,7 +2216,6 @@ export class X86HleKernel {
 					}
 				}
 			} else {
-			this.win32.yieldMainThread = false;
 			const onSyncHle = this.getSyncHleHook(() => this.win32.yieldMainThread);
 			while (
 				!this.cpu.halted &&

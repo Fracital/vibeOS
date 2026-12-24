@@ -295,6 +295,7 @@ export interface ModernWin32DllPackOptions {
 	advanceVirtualTimeMs?: (ms: number) => void;
 	onYieldThread?: () => void;
 	onCondWait?: (timeoutMs?: number) => Promise<void> | void;
+	onCondSignal?: () => void;
 	onThrowCxxException?: (cpu: X86Cpu, typeNames: string[], message: string, source: string) => boolean;
 }
 
@@ -598,6 +599,7 @@ export class ModernWin32DllPack {
 	private readonly advanceVirtualTimeMsCb?: (ms: number) => void;
 	private readonly onYieldThreadCb?: () => void;
 	private readonly onCondWaitCb?: (timeoutMs?: number) => Promise<void> | void;
+	private readonly onCondSignalCb?: () => void;
 	private readonly onThrowCxxExceptionCb?: (cpu: X86Cpu, typeNames: string[], message: string, source: string) => boolean;
 
 	lastError = ERROR_SUCCESS;
@@ -669,6 +671,7 @@ export class ModernWin32DllPack {
 		this.advanceVirtualTimeMsCb = options.advanceVirtualTimeMs;
 		this.onYieldThreadCb = options.onYieldThread;
 		this.onCondWaitCb = options.onCondWait;
+		this.onCondSignalCb = options.onCondSignal;
 		this.onThrowCxxExceptionCb = options.onThrowCxxException;
 	}
 
@@ -3440,6 +3443,12 @@ export class ModernWin32DllPack {
 			}
 			case '_Cnd_broadcast':
 			case '_Cnd_signal': {
+				const cond = this.readArg(cpu, 0) >>> 0;
+				if (cond !== 0) {
+					this.condVars.add(cond);
+					mem.writeU32(cond, (mem.readU32(cond) + 1) >>> 0);
+				}
+				this.onCondSignalCb?.();
 				this.returnCdecl(cpu, 0);
 				return true;
 			}

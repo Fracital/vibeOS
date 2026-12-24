@@ -8,6 +8,7 @@
 // ERROR_INVALID_HANDLE: CreateFile never opens a COM device here.
 
 import { CoverageCall, def, defConst, fileTimeToMs, msToFileTime } from './apiCoverageCore';
+import type { Win32ThreadManager } from './threading';
 
 const K32 = ['kernel32.dll', 'kernelbase.dll'];
 
@@ -673,11 +674,39 @@ def(K32, 'LocalCompact', 1, (c) => c.ret(0x10_0000));
 
 def(K32, 'PulseEvent', 1, async (c) => {
 	const ok = await c.callHle('kernel32.dll', 'SetEvent', [c.arg(0)]);
-	if (ok) await c.callHle('kernel32.dll', 'ResetEvent', [c.arg(0)]);
+	if (ok) {
+		const threads = (c.host as unknown as { threads?: Win32ThreadManager }).threads;
+		if (threads) {
+			const curTid = threads.getCurrentTid();
+			const coop = threads.getRunnableCooperativeThreads(curTid, performance.now());
+			for (const ct of coop) {
+				await threads.runThreadCooperative(ct);
+			}
+		}
+		await c.callHle('kernel32.dll', 'ResetEvent', [c.arg(0)]);
+	}
 	c.ret(ok);
 });
 def(K32, 'SignalObjectAndWait', 4, async (c) => {
-	await c.callHle('kernel32.dll', 'SetEvent', [c.arg(0)]);
+	const hToSignal = c.arg(0) >>> 0;
+	const threads = (c.host as unknown as { threads?: Win32ThreadManager }).threads;
+	const kind = threads?.getSyncObjectKind(hToSignal) ?? null;
+	let ok = 0;
+	if (kind === 'event') {
+		ok = await c.callHle('kernel32.dll', 'SetEvent', [hToSignal]);
+	} else if (kind === 'semaphore') {
+		ok = await c.callHle('kernel32.dll', 'ReleaseSemaphore', [hToSignal, 1, 0]);
+	} else if (kind === 'mutex') {
+		ok = await c.callHle('kernel32.dll', 'ReleaseMutex', [hToSignal]);
+	} else {
+		c.mem.setLastError(ERROR_INVALID_HANDLE);
+		c.ret(0xffff_ffff);
+		return;
+	}
+	if (!ok) {
+		c.ret(0xffff_ffff);
+		return;
+	}
 	c.ret(await c.callHle('kernel32.dll', 'WaitForSingleObjectEx', [c.arg(1), c.arg(2), c.arg(3)]));
 });
 def(K32, 'ReinitializeCriticalSection', 1, async (c) => {
