@@ -73,6 +73,17 @@ interface HeapBlock {
 	free: boolean;
 }
 
+export interface VirtualProtectBlockChange {
+	base: number;
+	size: number;
+	oldProtect: number;
+}
+
+export interface VirtualProtectResult {
+	oldProtect: number;
+	oldProtects: VirtualProtectBlockChange[];
+}
+
 export class GuestMemoryError extends Error {
 	readonly addr: number;
 	constructor(message: string, addr: number) {
@@ -1061,6 +1072,45 @@ export class GuestMemory {
 		const blk = this.findContainingVirtualBlock(u, 1);
 		if (blk && (blk.protect & 0xf0) === 0) return false;
 		return true;
+	}
+
+	/**
+	 * Update protection on every virtualBlocks entry overlapping [addr, addr + size).
+	 * Refuses any range touching page 0 (addr < PAGE_SIZE) by returning false without
+	 * mutating any block. Preserves every block's base and size.
+	 */
+	virtualProtect(addr: number, size: number, newProtect: number): VirtualProtectResult | false {
+		const reqStart = addr >>> 0;
+		if (reqStart < PAGE_SIZE) return false;
+		const reqLen = Math.max(1, size >>> 0);
+		const reqEnd = reqStart + reqLen;
+		const nextProtect = newProtect >>> 0;
+
+		const overlapping: VirtualAllocBlock[] = [];
+		for (const blk of this.virtualBlocks.values()) {
+			const blkEnd = blk.base + blk.size;
+			if (blk.base < reqEnd && blkEnd > reqStart) {
+				if (blk.base < PAGE_SIZE) return false;
+				overlapping.push(blk);
+			}
+		}
+		if (overlapping.length === 0 && !this.isMapped(reqStart, 1)) {
+			return false;
+		}
+		overlapping.sort((a, b) => a.base - b.base);
+		const oldProtects: VirtualProtectBlockChange[] = [];
+		for (const blk of overlapping) {
+			oldProtects.push({
+				base: blk.base,
+				size: blk.size,
+				oldProtect: blk.protect,
+			});
+			blk.protect = nextProtect;
+		}
+		return {
+			oldProtect: oldProtects.length > 0 ? oldProtects[0].oldProtect : PAGE_READWRITE,
+			oldProtects,
+		};
 	}
 
 	virtualAlloc(preferredAddr: number, size: number, allocType = MEM_COMMIT | MEM_RESERVE, protect = PAGE_READWRITE): number {
