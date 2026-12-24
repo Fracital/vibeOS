@@ -1184,6 +1184,11 @@ export async function bootRobloxStudio(): Promise<void> {
 			return winPath;
 		};
 
+		const qsgRenderLoopParam = new URLSearchParams(window.location.search).get('qsg_render_loop');
+		const qsgRenderLoop =
+			(qsgRenderLoopParam && qsgRenderLoopParam.trim()) ||
+			String((globalThis as { __VIBE_QSG_RENDER_LOOP?: unknown }).__VIBE_QSG_RENDER_LOOP || '').trim() ||
+			'threaded';
 		const hostWebGL2 = isHostWebGL2Available();
 		const hleKernel = new X86HleKernel({
 			kernel: ntKernel,
@@ -1193,7 +1198,7 @@ export async function bootRobloxStudio(): Promise<void> {
 			jitTiering: useWasmHleEngine ? 'interp-only' : 'eager',
 			memoryMb: useWasmHleEngine ? 16 : 256,
 			maxMemoryMb: 1024,
-			env: hostWebGL2 ? { QT_OPENGL: 'angle', QSG_RENDER_LOOP: 'basic' } : undefined,
+			env: hostWebGL2 ? { QT_OPENGL: 'angle', QSG_RENDER_LOOP: qsgRenderLoop } : undefined,
 			netTransport: createFetchWinNetTransport((url, init) => {
 				const reqInit: RequestInit = { ...init };
 				try {

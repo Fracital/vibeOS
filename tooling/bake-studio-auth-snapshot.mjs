@@ -410,7 +410,7 @@ async function main() {
 		maxMemoryMb: 1024,
 		env: {
 			QT_OPENGL: 'angle',
-			QSG_RENDER_LOOP: 'basic',
+			QSG_RENDER_LOOP: process.env.QSG_RENDER_LOOP || 'threaded',
 		},
 		netTransport,
 		callbacks: {

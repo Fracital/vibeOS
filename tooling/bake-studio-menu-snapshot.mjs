@@ -424,7 +424,7 @@ async function main() {
 		QML2_IMPORT_PATH: `${studioCwd}\\Qml`,
 		QT_QPA_PLATFORM: 'windows',
 		QT_OPENGL: 'angle',
-		QSG_RENDER_LOOP: 'basic',
+		QSG_RENDER_LOOP: process.env.QSG_RENDER_LOOP || 'threaded',
 		RBX_QT_BYPASS_QFATAL_IN_QQMLNOTIFIER: '1',
 		QML_DISABLE_DISK_CACHE: '1',
 	};
