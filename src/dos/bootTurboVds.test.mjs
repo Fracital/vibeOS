@@ -164,17 +164,20 @@ test('2. fastCopyNonZeroPages 16 MiB sparse RAM benchmark shows real speedup ove
 		assertBuffersEqual(w2, w1, '16MiB-warmup');
 	}
 
-	// Paired rotated rounds on freshly-allocated zeroed 16 MiB buffers.
-	// Compare best-of-N per-round timings so scheduler and page-fault noise on
-	// shared CI does not invert the comparison while real regressions still fail.
-	const rounds = 7;
+	// Paired rotated rounds on freshly-allocated demand-zero 16 MiB buffers.
+	// Hold all round buffers live until the loop ends so V8 GC cannot recycle a
+	// previous round's already-faulted ArrayBuffer into dstA (which would turn
+	// dstA.set into a 0-fault ~2ms memcpy and invert the demand-zero comparison).
+	const rounds = 5;
+	const dstAs = Array.from({ length: rounds }, () => new Uint8Array(sizeBytes));
+	const dstBs = Array.from({ length: rounds }, () => new Uint8Array(sizeBytes));
 	const naiveRounds = [];
 	const turboRounds = [];
 	let lastStats = null;
 
 	for (let r = 0; r < rounds; r++) {
-		const dstA = new Uint8Array(sizeBytes);
-		const dstB = new Uint8Array(sizeBytes);
+		const dstA = dstAs[r];
+		const dstB = dstBs[r];
 
 		if (r % 2 === 0) {
 			const t0 = performance.now();
@@ -195,23 +198,27 @@ test('2. fastCopyNonZeroPages 16 MiB sparse RAM benchmark shows real speedup ove
 		}
 	}
 
-	const naiveBestMs = Math.min(...naiveRounds);
-	const turboBestMs = Math.min(...turboRounds);
+	const median = (arr) => {
+		const sorted = [...arr].sort((a, b) => a - b);
+		return sorted[sorted.length >> 1];
+	};
+	const naiveMedianMs = median(naiveRounds);
+	const turboMedianMs = median(turboRounds);
 	const naiveTotalMs = naiveRounds.reduce((a, b) => a + b, 0);
 	const turboTotalMs = turboRounds.reduce((a, b) => a + b, 0);
-	const speedup = naiveBestMs / Math.max(0.001, turboBestMs);
+	const speedup = naiveMedianMs / Math.max(0.001, turboMedianMs);
 	console.log(
 		`[bootTurboVds] 16 MiB sparse RAM (${rounds} rounds, ${populatedPages}/${totalPages} non-zero pages): ` +
-			`dst.set best=${naiveBestMs.toFixed(2)}ms (total=${naiveTotalMs.toFixed(2)}ms), ` +
-			`fastCopyNonZeroPages best=${turboBestMs.toFixed(2)}ms (total=${turboTotalMs.toFixed(2)}ms) (${speedup.toFixed(2)}x speedup)`,
+			`dst.set median=${naiveMedianMs.toFixed(2)}ms (total=${naiveTotalMs.toFixed(2)}ms), ` +
+			`fastCopyNonZeroPages median=${turboMedianMs.toFixed(2)}ms (total=${turboTotalMs.toFixed(2)}ms) (${speedup.toFixed(2)}x speedup)`,
 	);
 
 	assert.ok(lastStats !== null);
 	assert.equal(lastStats.copiedPages, populatedPages);
 	assert.equal(lastStats.skippedPages, totalPages - populatedPages);
 	assert.ok(
-		turboBestMs < naiveBestMs,
-		`expected fastCopyNonZeroPages best (${turboBestMs.toFixed(2)}ms) to beat dst.set best (${naiveBestMs.toFixed(2)}ms)`,
+		turboMedianMs < naiveMedianMs,
+		`expected fastCopyNonZeroPages median (${turboMedianMs.toFixed(2)}ms) to beat dst.set median (${naiveMedianMs.toFixed(2)}ms)`,
 	);
 });
 
