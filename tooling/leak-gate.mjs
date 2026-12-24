@@ -59,6 +59,18 @@ const isPureReexportShim = (path, code) => {
 	return stmts.length > 0 && stmts.every((stmt) => pureReexportStmt.test(stmt));
 };
 
+// Standalone Studio runtime bundle built separately by
+// tooling/vibestudio/build-runtime.mjs for https://roblox.in.net/vibestudio-runtime/.
+// Excluded by path and artifact identity (entry JS + CSS present, and path
+// matches the entry or content-hashed chunks/*.js layout) so content-hash
+// renames never break the vibeOS site leak gate while any unexpected file
+// outside that artifact layout is still checked.
+const vibestudioArtifactPath = /^vibestudio-runtime\/(?:vibestudio-runtime\.(?:js|css)|chunks\/[^/]+\.js)$/;
+const isVibestudioArtifact = (dir, relPath) =>
+	vibestudioArtifactPath.test(relPath)
+	&& existsSync(join(dir, 'vibestudio-runtime', 'vibestudio-runtime.js'))
+	&& existsSync(join(dir, 'vibestudio-runtime', 'vibestudio-runtime.css'));
+
 // ESTROGEN_BINARY (or ESTROGEN_BIN) points at another estrogen build, for
 // testing a release candidate without changing the npm dependency
 export const estrogenBinary = () => process.env.ESTROGEN_BINARY || process.env.ESTROGEN_BIN || join(root, 'node_modules', '.bin', 'estrogen');
@@ -93,7 +105,7 @@ export const vmExemptions = async (configPath = join(root, 'estrogen.toml')) => 
 const versionedCopy = /^native\/v\/[0-9a-f]{16}\/(.+)$/;
 
 export const vmInventory = async (dir, exempt, verbatim = []) => {
-	const files = (await listFiles(dir)).filter((path) => !configFiles.has(path));
+	const files = (await listFiles(dir)).filter((path) => !configFiles.has(path) && !isVibestudioArtifact(dir, path));
 	const inventory = {vm: [], exempt: [], verbatim: [], literals: [], unprotected: [], inlineScripts: 0, inlineVm: 0};
 	const verbatimByPath = new Map(verbatim.map((item) => [item.file, item]));
 	const failures = [];
@@ -290,7 +302,7 @@ const runCheck = (dir, canaryPath, configPath, version, verbatim = []) => {
 		if(!match)continue;
 		const [, status, path] = match;
 		const name = relative(dir, resolve(path)).split(sep).join('/');
-		if(status !== 'skipped' && (keptAsIs.has(name) || (pureReexportChunkPattern.test(name) && existsSync(resolve(dir, name)) && isPureReexportShim(name, readFileSync(resolve(dir, name), 'utf8'))))){
+		if(status !== 'skipped' && (keptAsIs.has(name) || isVibestudioArtifact(dir, name) || (pureReexportChunkPattern.test(name) && existsSync(resolve(dir, name)) && isPureReexportShim(name, readFileSync(resolve(dir, name), 'utf8'))))){
 			keptUnchanged = true;
 			continue;
 		}
@@ -302,7 +314,7 @@ const runCheck = (dir, canaryPath, configPath, version, verbatim = []) => {
 	// exit 3 names each surviving canary's file; one only in verbatim files is a
 	// documented exposure, and the scan below still checks every other file
 	const canaryFiles = [...output.matchAll(/canary still present in (.+?): "/g)].map((match) => relative(dir, resolve(match[1])).split(sep).join('/'));
-	const onlyVerbatim = canaryFiles.length > 0 && canaryFiles.every((name) => keptAsIs.has(name));
+	const onlyVerbatim = canaryFiles.length > 0 && canaryFiles.every((name) => keptAsIs.has(name) || isVibestudioArtifact(dir, name));
 	if(run.status === 3){
 		if(!onlyVerbatim)problems.push('--check: a canary survived (see the estrogen output above)');
 	}else if(run.status === 2 && !fixed){
