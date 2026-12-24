@@ -20,6 +20,6 @@
     "lint": "node tooling/verify-windows-replays.mjs",
     "typecheck": "./node_modules/.bin/tsc --project tsconfig.dom.json --noEmit",
     "build": "bash tooling/verify.sh build",
-    "test": "node --experimental-transform-types --test 'src/dos/*.test.mjs' 'src/dom/**/*.test.mjs' && node --experimental-transform-types tooling/smoke-browser-imports.mjs"
+    "test": "node --experimental-transform-types --test --test-concurrency=4 'src/dos/*.test.mjs' 'src/dom/**/*.test.mjs' && node --experimental-transform-types tooling/smoke-browser-imports.mjs"
   }
 }
