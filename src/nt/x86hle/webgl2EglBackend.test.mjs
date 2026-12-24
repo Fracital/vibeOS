@@ -152,4 +152,14 @@ test('WebGL2EglBackend marshals GLSL shaders, uniforms, BGRA textures, client-si
 	assert.ok(frame);
 	assert.deepEqual(Array.from(frame.rgba.slice(0, 4)), [0, 255, 0, 255]);
 	assert.deepEqual(Array.from(frame.rgba.slice(8, 12)), [255, 0, 0, 255]);
+
+	// Binding queries return tracked integer IDs (required by QOpenGLFramebufferObject::bind)
+	const outInt = strArr + 700;
+	call('glGetIntegerv', [0x8b8d /* GL_CURRENT_PROGRAM */, outInt]);
+	assert.equal(mem.readU32(outInt), prog);
+	call('glGetVertexAttribiv', [0, 0x8622 /* GL_VERTEX_ATTRIB_ARRAY_ENABLED */, outInt]);
+	assert.equal(mem.readU32(outInt), 1);
+	call('glGetVertexAttribiv', [0, 0x8623 /* GL_VERTEX_ATTRIB_ARRAY_SIZE */, outInt]);
+	assert.equal(mem.readU32(outInt), 2);
+	call('glPointSize', [0x3f800000]);
 });

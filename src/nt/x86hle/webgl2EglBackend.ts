@@ -161,6 +161,7 @@ export class WebGL2EglBackend {
 	private boundRenderbufferId = 0;
 	private boundVaoId = 0;
 	private activeTextureUnit = 0;
+	private readonly boundTexture2DByUnit = new Map<number, number>();
 	private unpackAlignment = 4;
 	private packAlignment = 4;
 	private readonly attribs = new Map<number, ClientVertexAttribState>();
@@ -452,6 +453,28 @@ export class WebGL2EglBackend {
 				if (pData !== 0) {
 					if (pname === 0x821d /* GL_NUM_EXTENSIONS */) {
 						mem.writeU32(pData, 7);
+					} else if (pname === 0x821b /* GL_MAJOR_VERSION */) {
+						mem.writeU32(pData, 2);
+					} else if (pname === 0x821c /* GL_MINOR_VERSION */) {
+						mem.writeU32(pData, 0);
+					} else if (pname === 0x8ca6 /* GL_FRAMEBUFFER_BINDING */) {
+						mem.writeU32(pData, this.boundFramebufferId >>> 0);
+					} else if (pname === 0x8caa /* GL_READ_FRAMEBUFFER_BINDING */) {
+						mem.writeU32(pData, this.boundReadFramebufferId >>> 0);
+					} else if (pname === 0x8ca7 /* GL_RENDERBUFFER_BINDING */) {
+						mem.writeU32(pData, this.boundRenderbufferId >>> 0);
+					} else if (pname === 0x8894 /* GL_ARRAY_BUFFER_BINDING */) {
+						mem.writeU32(pData, this.boundArrayBufferId >>> 0);
+					} else if (pname === 0x8895 /* GL_ELEMENT_ARRAY_BUFFER_BINDING */) {
+						mem.writeU32(pData, this.boundElementArrayBufferId >>> 0);
+					} else if (pname === 0x8b8d /* GL_CURRENT_PROGRAM */) {
+						mem.writeU32(pData, this.currentProgramId >>> 0);
+					} else if (pname === 0x85b5 /* GL_VERTEX_ARRAY_BINDING */) {
+						mem.writeU32(pData, this.boundVaoId >>> 0);
+					} else if (pname === 0x8069 /* GL_TEXTURE_BINDING_2D */) {
+						mem.writeU32(pData, (this.boundTexture2DByUnit.get(this.activeTextureUnit) ?? 0) >>> 0);
+					} else if (pname === 0x84e0 /* GL_ACTIVE_TEXTURE */) {
+						mem.writeU32(pData, (GL_TEXTURE0 + this.activeTextureUnit) >>> 0);
 					} else if (pname === 0x8b4c /* GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS */) {
 						mem.writeU32(pData, Number(gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) ?? 16) >>> 0);
 					} else {
@@ -1176,6 +1199,9 @@ export class WebGL2EglBackend {
 			case 'glBindTexture': {
 				const target = readArg(cpu, 0) >>> 0;
 				const id = readArg(cpu, 1) >>> 0;
+				if (target === 0x0de1 /* GL_TEXTURE_2D */) {
+					this.boundTexture2DByUnit.set(this.activeTextureUnit, id);
+				}
 				gl.bindTexture(target, this.textures.get(id) ?? null);
 				returnStdcall(cpu, 0, 2);
 				return true;
@@ -1391,6 +1417,199 @@ export class WebGL2EglBackend {
 				else if (internalformat === 0x1907 /* GL_RGB */) internalformat = gl.RGB8;
 				gl.renderbufferStorage(target, internalformat, width, height);
 				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'glRenderbufferStorageMultisample': {
+				const target = readArg(cpu, 0) >>> 0;
+				const samples = readArg(cpu, 1) | 0;
+				let internalformat = readArg(cpu, 2) >>> 0;
+				const width = readArg(cpu, 3) | 0;
+				const height = readArg(cpu, 4) | 0;
+				if (internalformat === 0x1908 /* GL_RGBA */) internalformat = gl.RGBA8;
+				else if (internalformat === 0x1907 /* GL_RGB */) internalformat = gl.RGB8;
+				gl.renderbufferStorageMultisample(target, samples, internalformat, width, height);
+				returnStdcall(cpu, 0, 5);
+				return true;
+			}
+			case 'glDrawBuffer': {
+				const mode = readArg(cpu, 0) >>> 0;
+				if (this.boundFramebufferId !== 0 && typeof gl.drawBuffers === 'function') {
+					gl.drawBuffers([mode]);
+				}
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glDrawBuffers': {
+				const n = Math.min(16, Math.max(0, readArg(cpu, 0) | 0));
+				const pBufs = readArg(cpu, 1) >>> 0;
+				if (n > 0 && pBufs !== 0 && typeof gl.drawBuffers === 'function') {
+					const bufs: number[] = [];
+					for (let i = 0; i < n; i++) bufs.push(mem.readU32(pBufs + i * 4) >>> 0);
+					gl.drawBuffers(bufs);
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glReadBuffer': {
+				const mode = readArg(cpu, 0) >>> 0;
+				if (typeof gl.readBuffer === 'function') gl.readBuffer(mode);
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glPointSize': {
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glCompressedTexImage2D': {
+				const target = readArg(cpu, 0) >>> 0;
+				const level = readArg(cpu, 1) | 0;
+				const internalformat = readArg(cpu, 2) >>> 0;
+				const width = readArg(cpu, 3) | 0;
+				const height = readArg(cpu, 4) | 0;
+				const border = readArg(cpu, 5) | 0;
+				const imageSize = Math.max(0, readArg(cpu, 6) | 0);
+				const pData = readArg(cpu, 7) >>> 0;
+				if (pData !== 0 && imageSize > 0) {
+					gl.compressedTexImage2D(target, level, internalformat, width, height, border, mem.readBytes(pData, imageSize));
+				}
+				returnStdcall(cpu, 0, 8);
+				return true;
+			}
+			case 'glCompressedTexSubImage2D': {
+				const target = readArg(cpu, 0) >>> 0;
+				const level = readArg(cpu, 1) | 0;
+				const xoffset = readArg(cpu, 2) | 0;
+				const yoffset = readArg(cpu, 3) | 0;
+				const width = readArg(cpu, 4) | 0;
+				const height = readArg(cpu, 5) | 0;
+				const format = readArg(cpu, 6) >>> 0;
+				const imageSize = Math.max(0, readArg(cpu, 7) | 0);
+				const pData = readArg(cpu, 8) >>> 0;
+				if (pData !== 0 && imageSize > 0) {
+					gl.compressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, mem.readBytes(pData, imageSize));
+				}
+				returnStdcall(cpu, 0, 9);
+				return true;
+			}
+			case 'glGetVertexAttribiv': {
+				const index = readArg(cpu, 0) >>> 0;
+				const pname = readArg(cpu, 1) >>> 0;
+				const pParams = readArg(cpu, 2) >>> 0;
+				if (pParams !== 0) {
+					const attr = this.attribs.get(index);
+					let val = 0;
+					if (pname === 0x8622 /* GL_VERTEX_ATTRIB_ARRAY_ENABLED */) val = attr?.enabled ? 1 : 0;
+					else if (pname === 0x8623 /* GL_VERTEX_ATTRIB_ARRAY_SIZE */) val = attr?.size ?? 4;
+					else if (pname === 0x8624 /* GL_VERTEX_ATTRIB_ARRAY_STRIDE */) val = attr?.stride ?? 0;
+					else if (pname === 0x8625 /* GL_VERTEX_ATTRIB_ARRAY_TYPE */) val = attr?.type ?? GL_FLOAT;
+					else if (pname === 0x886a /* GL_VERTEX_ATTRIB_ARRAY_NORMALIZED */) val = attr?.normalized ? 1 : 0;
+					else if (pname === 0x889f /* GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING */) val = attr?.bufferId ?? 0;
+					mem.writeU32(pParams, val >>> 0);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'glGetActiveUniform':
+			case 'glGetActiveAttrib': {
+				const prog = this.programs.get(readArg(cpu, 0) >>> 0);
+				const index = readArg(cpu, 1) >>> 0;
+				const bufSize = Math.max(0, readArg(cpu, 2) | 0);
+				const pLength = readArg(cpu, 3) >>> 0;
+				const pSize = readArg(cpu, 4) >>> 0;
+				const pType = readArg(cpu, 5) >>> 0;
+				const pName = readArg(cpu, 6) >>> 0;
+				const info = prog
+					? fn === 'glGetActiveUniform'
+						? gl.getActiveUniform(prog, index)
+						: gl.getActiveAttrib(prog, index)
+					: null;
+				if (info) {
+					if (pSize !== 0) mem.writeU32(pSize, info.size >>> 0);
+					if (pType !== 0) mem.writeU32(pType, info.type >>> 0);
+					const encoded = new TextEncoder().encode(info.name);
+					const copyLen = Math.min(encoded.length, Math.max(0, bufSize - 1));
+					if (pLength !== 0) mem.writeU32(pLength, copyLen);
+					if (pName !== 0 && bufSize > 0) {
+						if (copyLen > 0) mem.writeBytes(pName, encoded.subarray(0, copyLen));
+						mem.writeU8(pName + copyLen, 0);
+					}
+				} else {
+					if (pLength !== 0) mem.writeU32(pLength, 0);
+					if (pSize !== 0) mem.writeU32(pSize, 0);
+					if (pType !== 0) mem.writeU32(pType, 0);
+					if (pName !== 0 && bufSize > 0) mem.writeU8(pName, 0);
+				}
+				returnStdcall(cpu, 0, 7);
+				return true;
+			}
+			case 'glGetFramebufferAttachmentParameteriv': {
+				const target = readArg(cpu, 0) >>> 0;
+				const attachment = readArg(cpu, 1) >>> 0;
+				const pname = readArg(cpu, 2) >>> 0;
+				const pParams = readArg(cpu, 3) >>> 0;
+				if (pParams !== 0) {
+					const val = gl.getFramebufferAttachmentParameter(target, attachment, pname);
+					mem.writeU32(pParams, typeof val === 'number' ? val | 0 : 0);
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'glGetRenderbufferParameteriv': {
+				const target = readArg(cpu, 0) >>> 0;
+				const pname = readArg(cpu, 1) >>> 0;
+				const pParams = readArg(cpu, 2) >>> 0;
+				if (pParams !== 0) {
+					const val = gl.getRenderbufferParameter(target, pname);
+					mem.writeU32(pParams, typeof val === 'number' ? val | 0 : 0);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'glGetTexParameteriv': {
+				const target = readArg(cpu, 0) >>> 0;
+				const pname = readArg(cpu, 1) >>> 0;
+				const pParams = readArg(cpu, 2) >>> 0;
+				if (pParams !== 0) {
+					const val = gl.getTexParameter(target, pname);
+					mem.writeU32(pParams, typeof val === 'number' ? val | 0 : 0);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'glGetBufferParameteriv': {
+				const target = readArg(cpu, 0) >>> 0;
+				const pname = readArg(cpu, 1) >>> 0;
+				const pParams = readArg(cpu, 2) >>> 0;
+				if (pParams !== 0) {
+					const val = gl.getBufferParameter(target, pname);
+					mem.writeU32(pParams, typeof val === 'number' ? val | 0 : 0);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'glVertexAttrib1f':
+				gl.vertexAttrib1f(readArg(cpu, 0) >>> 0, bitsToF32(readArg(cpu, 1)));
+				returnStdcall(cpu, 0, 2);
+				return true;
+			case 'glVertexAttrib2f':
+				gl.vertexAttrib2f(readArg(cpu, 0) >>> 0, bitsToF32(readArg(cpu, 1)), bitsToF32(readArg(cpu, 2)));
+				returnStdcall(cpu, 0, 3);
+				return true;
+			case 'glVertexAttrib3f':
+				gl.vertexAttrib3f(readArg(cpu, 0) >>> 0, bitsToF32(readArg(cpu, 1)), bitsToF32(readArg(cpu, 2)), bitsToF32(readArg(cpu, 3)));
+				returnStdcall(cpu, 0, 4);
+				return true;
+			case 'glVertexAttrib4f':
+				gl.vertexAttrib4f(readArg(cpu, 0) >>> 0, bitsToF32(readArg(cpu, 1)), bitsToF32(readArg(cpu, 2)), bitsToF32(readArg(cpu, 3)), bitsToF32(readArg(cpu, 4)));
+				returnStdcall(cpu, 0, 5);
+				return true;
+			case 'glVertexAttrib4fv': {
+				const idx = readArg(cpu, 0) >>> 0;
+				const pV = readArg(cpu, 1) >>> 0;
+				if (pV !== 0) {
+					gl.vertexAttrib4f(idx, mem.readF32(pV), mem.readF32(pV + 4), mem.readF32(pV + 8), mem.readF32(pV + 12));
+				}
+				returnStdcall(cpu, 0, 2);
 				return true;
 			}
 			case 'glGenVertexArrays': {
