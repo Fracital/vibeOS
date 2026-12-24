@@ -3484,10 +3484,6 @@ export class Win32HleSubsystem {
 		if (this.waitHandleCount > 0) {
 			minDelay = Math.min(minDelay, 50);
 		}
-		const coopDelay = this.threads.getNextCooperativeWakeDelayMs(this.threads.mainTid);
-		if (coopDelay < minDelay) {
-			minDelay = coopDelay;
-		}
 		for (const timer of this.timers.values()) {
 			minDelay = Math.min(minDelay, Math.max(0, timer.nextFireMs - nowVirtual));
 		}
@@ -12671,14 +12667,14 @@ export class Win32HleSubsystem {
 
 			case 'SetEvent': {
 				const hEvent = this.readArg(cpu, 0);
-				const hadWaiter =
-					!this.inCooperativeThread &&
-					this.threads.hasCooperativeWaiterForHandle(hEvent, this.threads.getCurrentTid());
 				const ok = this.threads.setEvent(hEvent);
 				this.logEventSignalDiagnostic('SetEvent', hEvent, ok);
-				if (ok && hadWaiter) {
-					this.yieldMainThread = true;
-				}
+				// Do not set yieldMainThread = true here: callers like Qt
+				// QSGThreadedRenderLoop::polishAndSync call SetEvent(workerWake) while
+				// still holding the sync mutex and before enqueuing their own wait event
+				// in QWaitCondition::wait(); preempting mid-critical-section causes a
+				// lost wake on the return barrier event. The main thread will yield
+				// cleanly when it enters WaitForSingleObjectEx or at frame end.
 				if (ok && (this.waitingForMessage || this.waitingForConsoleInput || this.mainInfiniteWaitDeadlines.size > 0)) {
 					this.onWake?.();
 				}
