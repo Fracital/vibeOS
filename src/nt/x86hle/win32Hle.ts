@@ -2048,6 +2048,61 @@ export class Win32HleSubsystem {
 
 	// Heap / Global / Local / TLS / Sync / INI / Resource state
 	private nextHeapHandle = 0x0002_0000;
+	private readonly threadpoolWorks = new Map<
+		number,
+		{ pfnwk: number; pv: number; pcbe: number; pendingThreads: number[]; closed: boolean }
+	>();
+	private threadpoolTrampolinePage = 0;
+	private threadpoolTrampolineCursor = 0;
+
+	// Allocate a small x86 stdcall trampoline inside a PAGE_EXECUTE_READWRITE page so
+	// Threadpool work/simple callbacks (3-arg PTP_WORK_CALLBACK or 2-arg PTP_SIMPLE_CALLBACK)
+	// run on real cooperative guest threads without deadlocking or overflowing callbackDepth.
+	private allocThreadpoolTrampoline(pfn: number, args: readonly number[]): number {
+		// Code size: 5 bytes per push + 5 (mov eax, pfn) + 2 (call eax) + 2 (xor eax, eax) + 3 (ret 4)
+		const codeLen = args.length * 5 + 12;
+		const alignedLen = (codeLen + 15) & ~15;
+		if (
+			this.threadpoolTrampolinePage === 0 ||
+			this.threadpoolTrampolineCursor + alignedLen > 0x1000
+		) {
+			const page = this.mem.virtualAlloc(
+				0,
+				0x1000,
+				0x3000 /* MEM_COMMIT | MEM_RESERVE */,
+				0x40 /* PAGE_EXECUTE_READWRITE */,
+			);
+			if (page === 0) return 0;
+			this.threadpoolTrampolinePage = page;
+			this.threadpoolTrampolineCursor = 0;
+		}
+		const addr = (this.threadpoolTrampolinePage + this.threadpoolTrampolineCursor) >>> 0;
+		this.threadpoolTrampolineCursor += alignedLen;
+		const code = new Uint8Array(codeLen);
+		const dv = new DataView(code.buffer);
+		let off = 0;
+		// Push arguments right-to-left (stdcall).
+		for (let i = args.length - 1; i >= 0; i--) {
+			code[off] = 0x68; // push imm32
+			dv.setUint32(off + 1, args[i]! >>> 0, true);
+			off += 5;
+		}
+		code[off] = 0xb8; // mov eax, pfn
+		dv.setUint32(off + 1, pfn >>> 0, true);
+		off += 5;
+		code[off] = 0xff; // call eax
+		code[off + 1] = 0xd0;
+		off += 2;
+		code[off] = 0x31; // xor eax, eax
+		code[off + 1] = 0xc0;
+		off += 2;
+		code[off] = 0xc2; // ret 4 (stdcall LPTHREAD_START_ROUTINE)
+		code[off + 1] = 0x04;
+		code[off + 2] = 0x00;
+		this.mem.writeBytes(addr, code);
+		return addr;
+	}
+
 	private readonly customHeaps = new Set<number>();
 	private readonly tlsSlots = new Map<number, number>();
 	private nextTlsIndex = 0;
@@ -9701,25 +9756,163 @@ export class Win32HleSubsystem {
 
 			case 'CreateThreadpoolWork': {
 				// PTP_WORK CreateThreadpoolWork(PTP_WORK_CALLBACK pfnwk, PVOID pv, PTP_CALLBACK_ENVIRON pcbe)
+				const pfnwk = this.readArg(cpu, 0) >>> 0;
+				const pv = this.readArg(cpu, 1) >>> 0;
+				const pcbe = this.readArg(cpu, 2) >>> 0;
+				if (pfnwk === 0) {
+					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
 				const handle = this.mem.heapAlloc(16, true);
+				if (handle !== 0) {
+					this.mem.writeU32(handle + 0, pfnwk);
+					this.mem.writeU32(handle + 4, pv);
+					this.mem.writeU32(handle + 8, pcbe);
+					this.threadpoolWorks.set(handle >>> 0, {
+						pfnwk,
+						pv,
+						pcbe,
+						pendingThreads: [],
+						closed: false,
+					});
+				}
 				this.returnStdcall(cpu, handle, 3);
 				return;
 			}
 
 			case 'SubmitThreadpoolWork': {
+				// VOID SubmitThreadpoolWork(PTP_WORK pwk)
+				const pwk = this.readArg(cpu, 0) >>> 0;
+				const work = this.threadpoolWorks.get(pwk);
+				if (work && work.pfnwk !== 0) {
+					// Run PTP_WORK_CALLBACK(Instance, Context, Work) on a real cooperative guest
+					// thread (matching QueueUserWorkItem) so long or blocking Win32 calls inside
+					// the callback cannot deadlock or overflow callbackDepth.
+					const tramp = this.allocThreadpoolTrampoline(work.pfnwk, [pwk, work.pv, pwk]);
+					if (tramp !== 0) {
+						const thread = this.threads.createThread(tramp, pwk, 0, 0);
+						work.pendingThreads.push(thread.handle);
+					}
+				}
 				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
 
 			case 'WaitForThreadpoolWorkCallbacks': {
+				// VOID WaitForThreadpoolWorkCallbacks(PTP_WORK pwk, BOOL fCancelPendingCallbacks)
+				const pwk = this.readArg(cpu, 0) >>> 0;
+				const work = this.threadpoolWorks.get(pwk);
+				if (work && work.pendingThreads.length > 0) {
+					const curTid = this.threads.getCurrentTid();
+					const remaining: number[] = [];
+					for (const hThread of work.pendingThreads) {
+						const t = this.threads.getThreadByHandle(hThread);
+						if (!t || t.terminated) continue;
+						if (!this.inCooperativeThread) {
+							await this.threads.waitForSingleObject(hThread, 0xffff_ffff, curTid);
+						}
+						if (!t.terminated) {
+							remaining.push(hThread);
+						}
+					}
+					work.pendingThreads = remaining;
+				}
 				this.returnStdcall(cpu, 0, 2);
 				return;
 			}
 
 			case 'CloseThreadpoolWork': {
-				const pwk = this.readArg(cpu, 0);
-				if (pwk !== 0) this.mem.heapFree(pwk);
+				const pwk = this.readArg(cpu, 0) >>> 0;
+				if (pwk !== 0) {
+					this.threadpoolWorks.delete(pwk);
+					this.mem.heapFree(pwk);
+				}
 				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'TrySubmitThreadpoolCallback': {
+				// BOOL TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK pfns, PVOID pv, PTP_CALLBACK_ENVIRON pcbe)
+				const pfns = this.readArg(cpu, 0) >>> 0;
+				const pv = this.readArg(cpu, 1) >>> 0;
+				if (pfns === 0) {
+					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				const tramp = this.allocThreadpoolTrampoline(pfns, [0, pv]);
+				if (tramp === 0) {
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				this.threads.createThread(tramp, pv, 0, 0);
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'CreateThreadpool': {
+				// PTP_POOL CreateThreadpool(PVOID reserved)
+				const pool = this.mem.heapAlloc(16, true);
+				this.returnStdcall(cpu, pool, 1);
+				return;
+			}
+
+			case 'CloseThreadpool': {
+				// VOID CloseThreadpool(PTP_POOL ptpp)
+				const ptpp = this.readArg(cpu, 0) >>> 0;
+				if (ptpp !== 0) this.mem.heapFree(ptpp);
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'InitializeThreadpoolEnvironment': {
+				// VOID InitializeThreadpoolEnvironment(PTP_CALLBACK_ENVIRON pcbe)
+				const pcbe = this.readArg(cpu, 0) >>> 0;
+				if (pcbe !== 0) {
+					this.mem.zero(pcbe, this.isX64Cpu(cpu) ? 72 : 40);
+					this.mem.writeU32(pcbe, 3); // Version = 3
+				}
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'DestroyThreadpoolEnvironment': {
+				// VOID DestroyThreadpoolEnvironment(PTP_CALLBACK_ENVIRON pcbe)
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'SetThreadpoolCallbackPool': {
+				// VOID SetThreadpoolCallbackPool(PTP_CALLBACK_ENVIRON pcbe, PTP_POOL ptpp)
+				const pcbe = this.readArg(cpu, 0) >>> 0;
+				const ptpp = this.readArg(cpu, 1) >>> 0;
+				if (pcbe !== 0) this.mem.writeU32(pcbe + 4, ptpp);
+				this.returnStdcall(cpu, 0, 2);
+				return;
+			}
+
+			case 'SetThreadpoolCallbackCleanupPolicy':
+			case 'SetThreadpoolCallbackCleanupGroup': {
+				// VOID SetThreadpoolCallbackCleanupGroup(PTP_CALLBACK_ENVIRON pcbe, PTP_CLEANUP_GROUP ptpcg, PTP_CLEANUP_GROUP_CANCEL_CALLBACK pfng)
+				const pcbe = this.readArg(cpu, 0) >>> 0;
+				const ptpcg = this.readArg(cpu, 1) >>> 0;
+				const pfng = this.readArg(cpu, 2) >>> 0;
+				if (pcbe !== 0) {
+					this.mem.writeU32(pcbe + 8, ptpcg);
+					this.mem.writeU32(pcbe + 12, pfng);
+				}
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+
+			case 'SetThreadpoolThreadMaximum': {
+				this.returnStdcall(cpu, 0, 2);
+				return;
+			}
+
+			case 'SetThreadpoolThreadMinimum': {
+				this.returnStdcall(cpu, 1, 2);
 				return;
 			}
 
@@ -9940,11 +10133,34 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'VirtualProtect': {
-				// (lpAddress, dwSize, flNewProtect, lpflOldProtect)
-				const lpflOldProtect = this.readArg(cpu, 3);
-				if (lpflOldProtect !== 0) this.mem.writeU32(lpflOldProtect, 0x04); // PAGE_READWRITE
-				this.returnStdcall(cpu, 1, 4);
+			case 'VirtualProtect':
+			case 'VirtualProtectEx': {
+				// VirtualProtect(lpAddress, dwSize, flNewProtect, lpflOldProtect)
+				// VirtualProtectEx(hProcess, lpAddress, dwSize, flNewProtect, lpflOldProtect)
+				const isEx = fn === 'VirtualProtectEx';
+				const argCount = isEx ? 5 : 4;
+				const off = isEx ? 1 : 0;
+				const lpAddress = this.readArg(cpu, off + 0) >>> 0;
+				const dwSize = this.readArg(cpu, off + 1) >>> 0;
+				const flNewProtect = this.readArg(cpu, off + 2) >>> 0;
+				const lpflOldProtect = this.readArg(cpu, off + 3) >>> 0;
+				const effSize = Math.max(1, dwSize);
+				// Refuse to change protection on page 0 (lpAddress < PAGE_SIZE or wraparound).
+				if (lpAddress < 0x1000 || lpAddress + effSize > 0x1_0000_0000) {
+					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
+					this.returnStdcall(cpu, 0, argCount);
+					return;
+				}
+				const res = this.mem.virtualProtect(lpAddress, effSize, flNewProtect);
+				if (!res) {
+					this.mem.setLastError(487); // ERROR_INVALID_ADDRESS
+					this.returnStdcall(cpu, 0, argCount);
+					return;
+				}
+				if (lpflOldProtect !== 0) {
+					this.mem.writeU32(lpflOldProtect, res.oldProtect >>> 0);
+				}
+				this.returnStdcall(cpu, 1, argCount);
 				return;
 			}
 

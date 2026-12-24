@@ -1200,3 +1200,137 @@ test('EGL-presented pixels remain protected against WM_ERASEBKGND and empty EndP
 	assert.ok(fb);
 	assert.deepEqual(Array.from(fb.rgba.slice(0, 4)), [40, 180, 220, 255]);
 });
+
+test('VirtualAlloc PAGE_READWRITE then VirtualProtect PAGE_EXECUTE_READWRITE makes isExecutableAddress true and returns oldProtect', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+	});
+	const base = await callWin32Api(kernel, 'kernel32.dll', 'VirtualAlloc', [
+		0,
+		0x2000,
+		0x3000 /* MEM_COMMIT | MEM_RESERVE */,
+		0x04 /* PAGE_READWRITE */,
+	]);
+	assert.notEqual(base, 0);
+	assert.equal(kernel.mem.isExecutableAddress(base), false, 'fresh PAGE_READWRITE block must not be executable');
+
+	const oldProtPtr = kernel.mem.heapAlloc(4, true);
+	const ok = await callWin32Api(kernel, 'kernel32.dll', 'VirtualProtect', [
+		base,
+		0x2000,
+		0x40 /* PAGE_EXECUTE_READWRITE */,
+		oldProtPtr,
+	]);
+	assert.equal(ok, 1);
+	assert.equal(kernel.mem.readU32(oldProtPtr), 0x04, 'lpflOldProtect must receive previous PAGE_READWRITE');
+	assert.equal(kernel.mem.isExecutableAddress(base), true, 'VirtualProtect PAGE_EXECUTE_READWRITE must make range executable');
+	assert.equal(kernel.mem.isExecutableAddress(base + 0x1000), true);
+
+	// Flip to PAGE_EXECUTE_READ (0x20) and verify oldProtect === 0x40 and still executable.
+	const ok2 = await callWin32Api(kernel, 'kernel32.dll', 'VirtualProtect', [
+		base,
+		0x2000,
+		0x20 /* PAGE_EXECUTE_READ */,
+		oldProtPtr,
+	]);
+	assert.equal(ok2, 1);
+	assert.equal(kernel.mem.readU32(oldProtPtr), 0x40);
+	assert.equal(kernel.mem.isExecutableAddress(base), true);
+});
+
+test('VirtualProtect refuses page 0 with ERROR_INVALID_PARAMETER', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+	});
+	const oldProtPtr = kernel.mem.heapAlloc(4, true);
+	const ok0 = await callWin32Api(kernel, 'kernel32.dll', 'VirtualProtect', [
+		0,
+		0x1000,
+		0x40 /* PAGE_EXECUTE_READWRITE */,
+		oldProtPtr,
+	]);
+	assert.equal(ok0, 0, 'VirtualProtect on address 0 must fail');
+	assert.equal(kernel.mem.getLastError(), 87, 'must set ERROR_INVALID_PARAMETER (87)');
+
+	const okLow = await callWin32Api(kernel, 'kernel32.dll', 'VirtualProtect', [
+		0x800,
+		0x1000,
+		0x40,
+		oldProtPtr,
+	]);
+	assert.equal(okLow, 0, 'VirtualProtect overlapping page 0 (< PAGE_SIZE) must fail');
+	assert.equal(kernel.mem.getLastError(), 87);
+	assert.equal(kernel.mem.isExecutableAddress(0x800), false);
+});
+
+test('CreateThreadpoolWork + SubmitThreadpoolWork + WaitForThreadpoolWorkCallbacks invokes callback with exact context and work pointer', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+	});
+
+	// Allocate an executable page for PTP_WORK_CALLBACK(Instance, Context, Work):
+	// mov eax, [esp+8]  ; Context (points to output buffer)
+	// mov ecx, [esp+12] ; Work handle
+	// mov dword ptr [eax], 0x13572468
+	// mov dword ptr [eax+4], ecx
+	// ret 12
+	const cbAddr = await callWin32Api(kernel, 'kernel32.dll', 'VirtualAlloc', [
+		0,
+		0x1000,
+		0x3000,
+		0x40 /* PAGE_EXECUTE_READWRITE */,
+	]);
+	const cbBytes = new Uint8Array([
+		0x8b, 0x44, 0x24, 0x08, // mov eax, [esp+8]
+		0x8b, 0x4c, 0x24, 0x0c, // mov ecx, [esp+12]
+		0xc7, 0x00, 0x68, 0x24, 0x57, 0x13, // mov dword ptr [eax], 0x13572468
+		0x89, 0x48, 0x04, // mov dword ptr [eax+4], ecx
+		0xc2, 0x0c, 0x00, // ret 12
+	]);
+	kernel.mem.writeBytes(cbAddr, cbBytes);
+
+	const outBuf = kernel.mem.heapAlloc(16, true);
+	const pwk = await callWin32Api(kernel, 'kernel32.dll', 'CreateThreadpoolWork', [cbAddr, outBuf, 0]);
+	assert.notEqual(pwk, 0);
+	assert.equal(kernel.mem.readU32(pwk + 0), cbAddr >>> 0);
+	assert.equal(kernel.mem.readU32(pwk + 4), outBuf >>> 0);
+
+	await callWin32Api(kernel, 'kernel32.dll', 'SubmitThreadpoolWork', [pwk]);
+	await callWin32Api(kernel, 'kernel32.dll', 'WaitForThreadpoolWorkCallbacks', [pwk, 0]);
+
+	assert.equal(kernel.mem.readU32(outBuf + 0) >>> 0, 0x1357_2468, 'threadpool work callback must execute');
+	assert.equal(kernel.mem.readU32(outBuf + 4) >>> 0, pwk >>> 0, 'callback must receive exact PTP_WORK handle');
+
+	await callWin32Api(kernel, 'kernel32.dll', 'CloseThreadpoolWork', [pwk]);
+
+	// Also verify TrySubmitThreadpoolCallback + InitializeThreadpoolEnvironment.
+	const envBuf = kernel.mem.heapAlloc(64, true);
+	await callWin32Api(kernel, 'kernel32.dll', 'InitializeThreadpoolEnvironment', [envBuf]);
+	assert.equal(kernel.mem.readU32(envBuf), 3);
+	const simpleCb = cbAddr + 0x40;
+	// PTP_SIMPLE_CALLBACK(Instance, Context): mov eax, [esp+8]; mov dword ptr [eax], 0xCAFEBABE; ret 8
+	kernel.mem.writeBytes(
+		simpleCb,
+		new Uint8Array([
+			0x8b, 0x44, 0x24, 0x08,
+			0xc7, 0x00, 0xbe, 0xba, 0xfe, 0xca,
+			0xc2, 0x08, 0x00,
+		]),
+	);
+	const out2 = kernel.mem.heapAlloc(8, true);
+	const submitted = await callWin32Api(kernel, 'kernel32.dll', 'TrySubmitThreadpoolCallback', [simpleCb, out2, envBuf]);
+	assert.equal(submitted, 1);
+	for (const ct of kernel.win32.threads.getRunnableCooperativeThreads(kernel.win32.threads.getCurrentTid())) {
+		await kernel.win32.threads.runThreadCooperative(ct);
+	}
+	assert.equal(kernel.mem.readU32(out2) >>> 0, 0xcafe_babe, 'TrySubmitThreadpoolCallback must execute simple callback');
+});
