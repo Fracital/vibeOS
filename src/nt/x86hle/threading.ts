@@ -507,8 +507,18 @@ export class Win32ThreadManager {
 		const hooks = this.timerHooks;
 		if (!hooks) return false;
 		let left = timeoutMs === INFINITE ? Number.POSITIVE_INFINITY : timeoutMs;
+		const startMs = performance.now();
+		let lastYieldMs = startMs;
+		const maxWallMs = timeoutMs === INFINITE ? 15_000 : Math.max(50, Math.min(timeoutMs, 15_000));
 		// bounded so a periodic timer that never wakes the waiter cannot spin forever
 		for (let round = 0; round < 10_000 && left > 0; round++) {
+			const now = performance.now();
+			if (now - startMs >= maxWallMs) return false;
+			if (now - lastYieldMs >= 16) {
+				await new Promise<void>((resolve) => setTimeout(resolve, 0));
+				lastYieldMs = performance.now();
+				if (acquire()) return true;
+			}
 			const step = hooks.advance(left);
 			if (step <= 0) return false;
 			left -= step;
@@ -517,6 +527,11 @@ export class Win32ThreadManager {
 			for (const t of this.getRunnableCooperativeThreads(callerTid, performance.now())) {
 				await this.runThreadCooperative(t, signalled);
 				if (acquire()) return true;
+				if (performance.now() - lastYieldMs >= 16) {
+					await new Promise<void>((resolve) => setTimeout(resolve, 0));
+					lastYieldMs = performance.now();
+					if (acquire()) return true;
+				}
 			}
 		}
 		return false;

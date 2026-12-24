@@ -685,6 +685,18 @@ async function main() {
 					console.log(`[chrome-bake] FIRST_EGL_SWAP_PNG_ERR=${e1.message}`);
 				}
 			}
+			if ((egl?.eglCreateWindowSurfaceCount ?? 0) >= 2 && !globalThis.__loggedSecondEglSurfDom) {
+				globalThis.__loggedSecondEglSurfDom = true;
+				try {
+					const dom2 = await cdp.send('Runtime.evaluate', {
+						expression: `JSON.stringify(Array.from(document.querySelectorAll('[data-hwnd]')).map(el => { const cs = Array.from(el.querySelectorAll(':scope > canvas')).map(c => ({ w: c.width, h: c.height, cw: c.clientWidth, ch: c.clientHeight, conn: c.isConnected })); return { hwnd: el.getAttribute('data-hwnd'), hex: '0x' + Number(el.getAttribute('data-hwnd')).toString(16), cls: el.className, r: el.getBoundingClientRect().toJSON(), directCanvases: cs, totalCanvases: el.querySelectorAll('canvas').length, conn: el.isConnected }; }))`,
+						returnByValue: true,
+					}, 10000);
+					console.log(`[chrome-bake ${elapsed.toFixed(1)}s] SECOND_EGL_SURF_DOM=${dom2.result?.value}`);
+				} catch (e2) {
+					console.log(`[chrome-bake] SECOND_EGL_SURF_DOM_ERR=${e2.message}`);
+				}
+			}
 			if (bs.exited) {
 				console.log('[chrome-bake] guestLogs tail:', JSON.stringify(st.lastLogs || [], null, 2));
 				throw new Error(`Guest exited early with exitCode=${bs.exitCode} at insns=${bs.instructionCount} guiEip=0x${(bs.guiEip || 0).toString(16)}`);
